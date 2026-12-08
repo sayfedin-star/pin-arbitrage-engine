@@ -2,7 +2,7 @@
  * Pin Dossier Trajectory Sanitizer
  */
 
-import { parseNullableFiniteNumber, isMultiStageHydrationJump } from './math-hydration.mjs';
+import { parseNullableFiniteNumber, isMultiStageHydrationJump, isRepinHydrationJump } from './math-hydration.mjs';
 
 /**
  * In-memory trajectory sanitizer for Pin Dossier payloads.
@@ -189,14 +189,29 @@ export function sanitizeDossierTrajectory(dossier) {
         curr.window_24h_velocity = curr.daily_save_velocity;
       }
 
+      const isPriorCalRepinJump = priorCalSnap ? isRepinHydrationJump(priorCalSnap, curr, stepOpts) : false;
+      const isPrevRepinJump = isRepinHydrationJump(prev, curr, stepOpts);
       if (currRepins === null) {
         curr.daily_repin_velocity = existingRepinVel;
-      } else if (priorCalSnap && priorCalRepins !== null && (priorCalRepins > 0 || priorCalSnap.is_hydrated === true)) {
-        const calRepinDiff = Math.max(0, currRepins - priorCalRepins);
-        curr.daily_repin_velocity = clampVel(calRepinDiff / priorCalElapsed);
+      } else if (priorCalSnap && priorCalRepins !== null) {
+        if (isPriorCalRepinJump) {
+          curr.daily_repin_velocity = 0;
+          curr.is_repin_hydration_jump = true;
+        } else {
+          const calRepinDiff = Math.max(0, currRepins - priorCalRepins);
+          curr.daily_repin_velocity = clampVel(calRepinDiff / priorCalElapsed);
+        }
       } else if (prevRepins !== null && (prevRepins > 0 || (prevRepins === 0 && prev.is_hydrated === true && rawStepElapsed >= 1))) {
-        const stepRepinDiff = Math.max(0, currRepins - prevRepins);
-        curr.daily_repin_velocity = clampVel(stepRepinDiff / elapsed);
+        if (isPrevRepinJump) {
+          curr.daily_repin_velocity = 0;
+          curr.is_repin_hydration_jump = true;
+        } else {
+          const stepRepinDiff = Math.max(0, currRepins - prevRepins);
+          curr.daily_repin_velocity = clampVel(stepRepinDiff / elapsed);
+        }
+      } else if (isPrevRepinJump || isPriorCalRepinJump) {
+        curr.daily_repin_velocity = 0;
+        curr.is_repin_hydration_jump = true;
       } else {
         curr.daily_repin_velocity = existingRepinVel !== null ? clampVel(existingRepinVel) : 0;
       }

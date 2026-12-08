@@ -52,7 +52,7 @@ export async function getCompetitorRelatedIntersections(sql, competitorId, optio
       INNER JOIN candidate_graph_nodes cgn ON cgn.seed_pin_id = csp.pin_id
       WHERE csp.workspace_id = ${wid}
         AND csp.competitor_id = ${numericId}
-        AND (csp.last_crawled_at IS NOT NULL OR cgn.extracted_at >= csp.created_at);
+        AND csp.last_crawled_at IS NOT NULL;
     `,
     sql`
       WITH scoped_edges AS (
@@ -69,7 +69,7 @@ export async function getCompetitorRelatedIntersections(sql, competitorId, optio
         INNER JOIN candidate_graph_nodes cgn ON cgn.seed_pin_id = csp.pin_id
         WHERE csp.workspace_id = ${wid}
           AND csp.competitor_id = ${numericId}
-          AND (csp.last_crawled_at IS NOT NULL OR cgn.extracted_at >= csp.created_at)
+          AND csp.last_crawled_at IS NOT NULL
       )
       SELECT
         se.candidate_pin_id,
@@ -111,7 +111,7 @@ export async function getCompetitorRelatedIntersections(sql, competitorId, optio
         INNER JOIN candidate_graph_nodes cgn ON cgn.seed_pin_id = csp.pin_id
         WHERE csp.workspace_id = ${wid}
           AND csp.competitor_id = ${numericId}
-          AND (csp.last_crawled_at IS NOT NULL OR cgn.extracted_at >= csp.created_at)
+          AND csp.last_crawled_at IS NOT NULL
       )
       SELECT COUNT(*)::int AS total
       FROM (

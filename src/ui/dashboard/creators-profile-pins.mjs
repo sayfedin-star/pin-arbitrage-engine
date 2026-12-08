@@ -277,7 +277,7 @@ export function renderCreatorsProfilePins() {
                                   x-text="decodeText(p.board_name || 'General')"></button>
                         </td>
                         <td class="py-2.5 px-3 text-right font-semibold text-slate-900 dark:text-slate-100" x-text="formatNumber(p.saves ?? p.save_count ?? 0)"></td>
-                        <td class="py-2.5 px-3 text-right text-slate-700 dark:text-slate-300" x-text="formatNumber(p.repins ?? p.repin_count ?? 0)"></td>
+                        <td class="py-2.5 px-3 text-right text-slate-700 dark:text-slate-300" x-text="(p.repins ?? p.repin_count) != null ? formatNumber(p.repins ?? p.repin_count) : '—'"></td>
                         <td class="py-2.5 px-3 text-right">
                           <template x-if="Number(p.delta_saves_24h ?? p.velocity ?? 0) > 0">
                             <span class="inline-flex items-center px-1.5 py-0.5 rounded text-[10px] font-semibold bg-emerald-50 text-emerald-700 dark:bg-emerald-950/60 dark:text-emerald-400"

@@ -129,58 +129,45 @@ async function fetchProfileRowForDetail(sql, { numericId, cleanUsername, wid, ge
   return { profile, cleanUsername: resolvedUsername };
 }
 
-async function fetchCreatorBoardsForDetail(sql, { compId, normUser, fallbackUsername }) {
+const toNullableBoardNum = (val) => (val === null || val === undefined || val === '' ? null : (Number.isFinite(Number(val)) ? Number(val) : null));
+
+async function fetchCreatorBoardsForDetail(sql, { compId, normUser, fallbackUsername, effectiveFullSweep = true }) {
   const rows = await sql`
     SELECT
       cb.id, cb.competitor_id, cb.board_id, cb.name, cb.url,
       cb.pin_count, cb.follower_count, cb.section_count,
+      cb.prev_pin_count, cb.pin_count_delta, cb.follower_count_delta, cb.section_count_delta,
+      cb.prev_last_pinned_at, cb.first_indexed_at, cb.is_new_board, cb.last_metadata_synced_at,
       cb.total_saves, cb.total_repins,
       cb.saves_gain_last_sweep, cb.repins_gain_last_sweep, cb.pins_gain_last_sweep,
       cb.last_pinned_at, cb.board_created_at, cb.last_swept_at,
       cb.created_at, cb.updated_at, cb.metadata
     FROM competitor_boards cb
     WHERE cb.competitor_id = ${compId}
-    ORDER BY cb.pin_count DESC;
+    ORDER BY cb.pin_count DESC NULLS LAST;
   `;
-  if (rows && rows.length > 0) return rows;
+  if ((rows && rows.length > 0) || !effectiveFullSweep) return Array.isArray(rows) ? rows : [];
 
   const rawBoards = await sql`
-    SELECT
-      COALESCE(NULLIF(TRIM(ump.board_name), ''), 'General') AS name,
-      COUNT(*)::int AS pin_count,
-      0::int AS follower_count,
-      COALESCE(SUM(COALESCE(ump.save_count, 0)), 0)::bigint AS total_saves,
+    SELECT COALESCE(NULLIF(TRIM(ump.board_name), ''), 'General') AS name, COUNT(*)::int AS pin_count,
+      0::int AS follower_count, COALESCE(SUM(COALESCE(ump.save_count, 0)), 0)::bigint AS total_saves,
       COALESCE(SUM(COALESCE(ump.repin_count, 0)), 0)::bigint AS total_repins,
-      MAX(ump.created_at_pinterest) AS last_pinned_at,
-      MIN(ump.created_at_pinterest) AS board_created_at
-    FROM competitor_board_pins cbp
-    JOIN universal_master_pins ump ON ump.pin_id = cbp.pin_id
+      MAX(ump.created_at_pinterest) AS last_pinned_at, MIN(ump.created_at_pinterest) AS board_created_at
+    FROM competitor_board_pins cbp JOIN universal_master_pins ump ON ump.pin_id = cbp.pin_id
     WHERE cbp.competitor_id = ${compId} AND ump.board_name IS NOT NULL AND TRIM(ump.board_name) <> ''
-    GROUP BY name
-    ORDER BY pin_count DESC;
+    GROUP BY name ORDER BY pin_count DESC NULLS LAST;
   `;
   return (Array.isArray(rawBoards) ? rawBoards : []).map((b, idx) => ({
-    id: idx + 1,
-    competitor_id: compId,
-    board_id: null,
-    name: b.name,
+    id: idx + 1, competitor_id: compId, board_id: null, name: b.name,
     url: `https://www.pinterest.com/${normUser || fallbackUsername}/${encodeURIComponent(b.name.toLowerCase().replace(/\s+/g, '-'))}/`,
-    pin_count: b.pin_count,
-    follower_count: 0,
-    section_count: 0,
-    total_saves: Number(b.total_saves || 0),
-    total_repins: Number(b.total_repins || 0),
-    saves_gain_last_sweep: 0,
-    repins_gain_last_sweep: 0,
-    pins_gain_last_sweep: 0,
-    last_pinned_at: b.last_pinned_at,
-    board_created_at: b.board_created_at,
-    created_at: b.board_created_at,
-    metadata: {}
+    pin_count: b.pin_count, follower_count: 0, section_count: 0,
+    total_saves: Number(b.total_saves || 0), total_repins: Number(b.total_repins || 0),
+    saves_gain_last_sweep: 0, repins_gain_last_sweep: 0, pins_gain_last_sweep: 0,
+    last_pinned_at: b.last_pinned_at, board_created_at: b.board_created_at, created_at: b.board_created_at, metadata: {}
   }));
 }
 
-function formatDetailBoards(rawBoards) {
+function formatDetailBoards(rawBoards, effectiveFullSweep = true) {
   const uniqueDetailBoardMap = new Map();
   for (const b of (rawBoards || [])) {
     const decodedName = decodeHtmlEntities(toSafePrimitiveString(b.name)).trim();
@@ -207,11 +194,21 @@ function formatDetailBoards(rawBoards) {
         board_created_at: boardCreatedAt,
         board_age_days: computeBoardAgeDays(boardCreatedAt),
         section_count: Number(b.section_count ?? meta.section_count ?? 0),
-        total_saves: Number(b.total_saves || 0),
-        total_repins: Number(b.total_repins || 0),
-        saves_gain_last_sweep: Number(b.saves_gain_last_sweep || 0),
-        repins_gain_last_sweep: Number(b.repins_gain_last_sweep || 0),
-        image_cover_url: sanitizeCreatorUrl(b.image_cover_url) || sanitizeCreatorUrl(meta.image_cover_url),
+        prev_pin_count: toNullableBoardNum(b.prev_pin_count),
+        pin_count_delta: toNullableBoardNum(b.pin_count_delta),
+        follower_count_delta: toNullableBoardNum(b.follower_count_delta),
+        section_count_delta: toNullableBoardNum(b.section_count_delta),
+        prev_last_pinned_at: b.prev_last_pinned_at || null,
+        first_indexed_at: b.first_indexed_at || null,
+        is_new_board: Boolean(b.is_new_board),
+        last_metadata_synced_at: b.last_metadata_synced_at || null,
+        total_saves: effectiveFullSweep ? toNullableBoardNum(b.total_saves) : null,
+        total_repins: effectiveFullSweep ? toNullableBoardNum(b.total_repins) : null,
+        saves_gain_last_sweep: effectiveFullSweep ? toNullableBoardNum(b.saves_gain_last_sweep) : null,
+        repins_gain_last_sweep: effectiveFullSweep ? toNullableBoardNum(b.repins_gain_last_sweep) : null,
+        pins_gain_last_sweep: effectiveFullSweep ? toNullableBoardNum(b.pins_gain_last_sweep) : null,
+        last_swept_at: effectiveFullSweep ? (b.last_swept_at || null) : null,
+        image_cover_url: sanitizeCreatorUrl(b.image_cover_url) || sanitizeCreatorUrl(meta.image_cover_url) || sanitizeCreatorUrl(meta.cover_url),
         board_vase: safeVase,
         description: decodeHtmlEntities(toSafePrimitiveString(b.description) || toSafePrimitiveString(meta.description))
       };
@@ -280,9 +277,12 @@ export async function getCompetitorDetail(sql, competitorIdOrUsername, {
   }
   if (initialPrimaryDomain && isPinterestInternalDomain(initialPrimaryDomain)) initialPrimaryDomain = '';
 
-  const boardsPromise = !effectiveFullSweep
-    ? Promise.resolve([])
-    : fetchCreatorBoardsForDetail(sql, { compId, normUser, fallbackUsername: profile.username });
+  const boardsPromise = fetchCreatorBoardsForDetail(sql, {
+    compId,
+    normUser,
+    fallbackUsername: profile.username,
+    effectiveFullSweep
+  });
 
   const snapshotsPromise = sql`
     SELECT id, competitor_id, monthly_reach, profile_views, follower_count, total_pins, total_boards, recorded_date, metadata, created_at
@@ -338,7 +338,7 @@ export async function getCompetitorDetail(sql, competitorIdOrUsername, {
   if (Number(profile.monthly_reach || 0) === PINTEREST_CEILING_VALUE && runningMaxReach > PINTEREST_CEILING_VALUE) profile.monthly_reach = runningMaxReach;
   if (Number(profile.profile_views || 0) === PINTEREST_CEILING_VALUE && runningMaxViews > PINTEREST_CEILING_VALUE) profile.profile_views = runningMaxViews;
 
-  const boards = formatDetailBoards(rawBoards);
+  const boards = formatDetailBoards(rawBoards, effectiveFullSweep);
 
   let profileMeta = profile.metadata;
   if (typeof profileMeta === 'string') { try { profileMeta = JSON.parse(profileMeta); } catch (_) { profileMeta = {}; } }
@@ -364,7 +364,9 @@ export async function getCompetitorDetail(sql, competitorIdOrUsername, {
       follower_count: Number(profile.follower_count || 0),
       following_count: Number(profile.following_count || 0),
       total_pins: Number(profile.total_pins || boards.reduce((acc, b) => acc + (b.pin_count || 0), 0) || summary.totalCatalog || 0),
-      total_boards: (effectiveFullSweep && boards.length > 0) ? boards.length : Number(profile.total_boards || 0),
+      total_boards: Math.max(Number(profile.total_boards || 0), boards.length),
+      boards_baseline_indexed_at: profile.boards_baseline_indexed_at || null,
+      boards_last_synced_at: profile.boards_last_synced_at || null,
       website_domain: resolvedPrimaryDomain || (decodedWebsiteUrl ? decodedWebsiteUrl.replace(/^https?:\/\//, '').replace(/\/.*$/, '') : ''),
       verified_domain: Boolean(resolvedPrimaryDomain || decodedWebsiteUrl),
       notes: profile.bio ? decodeHtmlEntities(profile.bio) : (safeProfileMeta?.notes || 'No internal notes set for this competitor.'),
@@ -405,23 +407,18 @@ export async function getCompetitorDetail(sql, competitorIdOrUsername, {
       created_at: s.created_at
     })),
     boards: boards.map((b) => ({
-      id: toNullableInt(b.id),
-      board_id: b.board_id,
-      name: b.name,
-      url: b.url,
-      image_cover_url: b.image_cover_url,
-      board_vase: b.board_vase,
-      pin_count: Number(b.pin_count || 0),
-      follower_count: Number(b.follower_count || 0),
-      section_count: Number(b.section_count || 0),
-      total_saves: Number(b.total_saves || 0),
-      total_repins: Number(b.total_repins || 0),
-      saves_gain_last_sweep: Number(b.saves_gain_last_sweep || 0),
-      repins_gain_last_sweep: Number(b.repins_gain_last_sweep || 0),
-      last_pinned_at: b.last_pinned_at,
-      board_created_at: b.board_created_at,
-      board_age_days: b.board_age_days,
-      created_at: b.board_created_at || b.created_at || null
+      id: toNullableInt(b.id), board_id: b.board_id, name: b.name, url: b.url,
+      image_cover_url: b.image_cover_url, board_vase: b.board_vase,
+      pin_count: Number(b.pin_count || 0), follower_count: Number(b.follower_count || 0), section_count: Number(b.section_count || 0),
+      prev_pin_count: b.prev_pin_count, pin_count_delta: b.pin_count_delta,
+      follower_count_delta: b.follower_count_delta, section_count_delta: b.section_count_delta,
+      prev_last_pinned_at: b.prev_last_pinned_at, first_indexed_at: b.first_indexed_at,
+      is_new_board: Boolean(b.is_new_board), last_metadata_synced_at: b.last_metadata_synced_at,
+      total_saves: b.total_saves, total_repins: b.total_repins,
+      saves_gain_last_sweep: b.saves_gain_last_sweep, repins_gain_last_sweep: b.repins_gain_last_sweep,
+      pins_gain_last_sweep: b.pins_gain_last_sweep, last_swept_at: b.last_swept_at,
+      last_pinned_at: b.last_pinned_at, board_created_at: b.board_created_at,
+      board_age_days: b.board_age_days, created_at: b.board_created_at || b.created_at || null
     }))
   };
 }

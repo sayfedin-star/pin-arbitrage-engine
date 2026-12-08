@@ -232,7 +232,7 @@ export async function getTopDestinationUrlPins(sql, competitorId, {
       board_id: r.board_id || null,
       board_name: decodeHtmlEntities(r.board_name || ''),
       save_count: Number(r.save_count || 0),
-      repin_count: Number(r.repin_count || 0),
+      repin_count: r.repin_count != null ? Number(r.repin_count) : null,
       comment_count: Number(r.comment_count || 0),
       velocity_24h: ((v) => (v !== null && v !== undefined && Number.isFinite(Number(v)) ? Number(v) : null))(r.delta_saves_24h ?? r.daily_save_velocity),
       created_at_pinterest: r.created_at_pinterest || null,

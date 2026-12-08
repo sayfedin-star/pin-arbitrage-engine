@@ -151,22 +151,22 @@ export async function queryBreakoutCreators(sql, folderIdNum, wid = 1) {
         cprof.last_synced_at,
         CASE
           WHEN COALESCE(cprof.delta_reach_24h, 0) <> 0 THEN cprof.delta_reach_24h
-          WHEN sp1.prev_reach_1d IS NOT NULL AND sp1.prev_reach_1d > 0 THEN (cprof.monthly_reach - sp1.prev_reach_1d)
+          WHEN sp1.prev_reach_1d IS NOT NULL AND sp1.prev_reach_1d > 0 THEN (COALESCE(cprof.monthly_reach, 0) - sp1.prev_reach_1d)
           ELSE 0
         END AS effective_delta_reach_24h,
         CASE
           WHEN COALESCE(cprof.delta_views_24h, 0) <> 0 THEN cprof.delta_views_24h
-          WHEN sp1.prev_views_1d IS NOT NULL AND sp1.prev_views_1d > 0 THEN (cprof.profile_views - sp1.prev_views_1d)
+          WHEN sp1.prev_views_1d IS NOT NULL AND sp1.prev_views_1d > 0 THEN (COALESCE(cprof.profile_views, 0) - sp1.prev_views_1d)
           ELSE 0
         END AS effective_delta_views_24h,
         CASE
           WHEN COALESCE(cprof.reach_delta_7d, 0) <> 0 THEN cprof.reach_delta_7d
-          WHEN sp7.prev_reach_7d IS NOT NULL AND sp7.prev_reach_7d > 0 THEN (cprof.monthly_reach - sp7.prev_reach_7d)
+          WHEN sp7.prev_reach_7d IS NOT NULL AND sp7.prev_reach_7d > 0 THEN (COALESCE(cprof.monthly_reach, 0) - sp7.prev_reach_7d)
           ELSE 0
         END AS effective_reach_delta_7d,
         CASE
           WHEN COALESCE(cprof.views_delta_7d, 0) <> 0 THEN cprof.views_delta_7d
-          WHEN sp7.prev_views_7d IS NOT NULL AND sp7.prev_views_7d > 0 THEN (cprof.profile_views - sp7.prev_views_7d)
+          WHEN sp7.prev_views_7d IS NOT NULL AND sp7.prev_views_7d > 0 THEN (COALESCE(cprof.profile_views, 0) - sp7.prev_views_7d)
           ELSE 0
         END AS effective_views_delta_7d
       FROM competitor_profiles cprof
@@ -206,9 +206,9 @@ export async function queryBreakoutCreators(sql, folderIdNum, wid = 1) {
       WHERE (effective_delta_reach_24h > 0 OR effective_reach_delta_7d > 0 OR monthly_reach > 0)
         AND NOT (monthly_reach = 1 AND profile_views = 1)
       ORDER BY
-        effective_delta_reach_24h DESC,
-        effective_reach_delta_7d DESC,
-        monthly_reach DESC
+        effective_delta_reach_24h DESC NULLS LAST,
+        effective_reach_delta_7d DESC NULLS LAST,
+        monthly_reach DESC NULLS LAST
       LIMIT 60
     ),
     scoped_driver_pins AS (
@@ -282,8 +282,8 @@ export async function queryBreakoutCreators(sql, folderIdNum, wid = 1) {
         ROW_NUMBER() OVER (
           PARTITION BY dcp.competitor_id
           ORDER BY (CASE WHEN GREATEST(dcp.delta_saves_24h, dcp.daily_save_velocity) > 0 THEN 1 ELSE 0 END) DESC,
-                   GREATEST(dcp.delta_saves_24h, dcp.daily_save_velocity) DESC,
-                   dcp.save_count DESC
+                   GREATEST(dcp.delta_saves_24h, dcp.daily_save_velocity) DESC NULLS LAST,
+                   dcp.save_count DESC NULLS LAST
         ) AS rn
       FROM deduped_creator_pins dcp
       WHERE dcp.daily_save_velocity > 0 OR dcp.delta_saves_24h > 0 OR dcp.save_count > 0
@@ -322,8 +322,8 @@ export async function queryBreakoutCreators(sql, folderIdNum, wid = 1) {
     FROM top_creators tc
     LEFT JOIN driver_pins_agg dpa ON dpa.competitor_id = tc.id
     ORDER BY
-      GREATEST(tc.effective_delta_reach_24h, tc.effective_delta_views_24h) DESC,
-      tc.monthly_reach DESC;
+      GREATEST(tc.effective_delta_reach_24h, tc.effective_delta_views_24h) DESC NULLS LAST,
+      tc.monthly_reach DESC NULLS LAST;
   `;
   const rows = await execComposedSql(sql, q.strings, ...q.values);
   return (Array.isArray(rows) ? rows : []).map((r) => markWireDecoded({

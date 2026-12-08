@@ -1,9 +1,9 @@
 /**
  * src/routes/domains.mjs
  *
- * Domain Intelligence & SERP Monopoly Native Fastify Route Plugin.
+ * Domain Intelligence & SERP Monopoly Native Fastify Route Plugin (`< 320 LOC`).
  * Handles workspace-isolated domain leaderboard, deep dossiers, arbitrage blueprints,
- * and WHOIS age / ads.txt monetization enrichment endpoints.
+ * and registers enrichment/status routes via `./domains-enrichment-routes.mjs`.
  */
 
 import { normalizeExternalDomain } from '../domain/pin-intelligence.mjs';
@@ -16,19 +16,6 @@ import {
   getDomainDeepDossier,
   generateDomainArbitrageBlueprint
 } from '../modules/domains/dossier-blueprint-service.mjs';
-import {
-  fetchAndCacheDomainAdNetwork,
-  enrichMissingAdNetworksBatch,
-  getDatabaseMonetizationStats,
-  enrichNextUncheckedAdsBatch
-} from '../modules/domains/ad-network-service.mjs';
-import {
-  fetchAndCacheDomainAge,
-  enrichMissingDomainsBatch,
-  getDatabaseEnrichmentStats,
-  enrichNextUncheckedBatch
-} from '../modules/domains/whois-age-service.mjs';
-import { queryAllowedDomainsInWorkspace } from '../modules/domains/enrichment-scope-sql.mjs';
 import {
   apiOk,
   apiError,
@@ -50,6 +37,7 @@ import {
   buildEmptyDomainsResponse,
   bustDomainCaches
 } from './domains-helpers.mjs';
+import { registerDomainEnrichmentRoutes } from './domains-enrichment-routes.mjs';
 import { API_ERROR_RESPONSES } from './schemas/hot-responses.mjs';
 import { DOMAINS_LIST_200_SCHEMA } from './schemas/domains-pulse-schema.mjs';
 
@@ -290,174 +278,6 @@ export async function domainsRoutesPlugin(app) {
     }
   });
 
-  // 4..9 Enrichment & Status Routes (workspace-scoped, zero-oracle ownership gate)
-  const safeInt = (v, fb) => ((typeof v === 'number' || typeof v === 'string') && Number(v) ? Number(v) : fb);
-
-  async function parseAndAuthorizeEnrichTarget(sql, numericWid, body, searchParams, defaultBatchLimit) {
-    if (Array.isArray(body.domains) && body.domains.length > 0) {
-      if (body.domains.length > 100) {
-        return { ok: false, response: jsonResponse({ success: false, error: 'Maximum 100 domains per batch request' }, 400) };
-      }
-      const batchLimit = Math.max(1, Math.min(safeInt(body.limit, defaultBatchLimit), 50));
-      const normalized = [];
-      const seen = new Set();
-      for (const rawItem of body.domains) {
-        if (typeof rawItem !== 'string' || isOrganicVaultName(rawItem)) {
-          return { ok: false, response: jsonResponse({ success: false, error: 'Invalid domain format' }, 400) };
-        }
-        const clean = normalizeExternalDomain(rawItem);
-        if (!clean) return { ok: false, response: jsonResponse({ success: false, error: 'Invalid domain format' }, 400) };
-        if (!seen.has(clean)) {
-          seen.add(clean);
-          normalized.push(clean);
-        }
-      }
-      const allowedSet = await queryAllowedDomainsInWorkspace(sql, normalized, numericWid);
-      if (normalized.some((d) => !allowedSet.has(d))) {
-        return { ok: false, response: jsonResponse({ success: false, error: 'NOT_FOUND', message: 'Domain not found in current workspace' }, 404) };
-      }
-      return { ok: true, mode: 'batch', domains: normalized.slice(0, batchLimit), batchLimit };
-    }
-
-    const singleDomain = body.domain || searchParams.get('domain');
-    if (!singleDomain || typeof singleDomain !== 'string') {
-      return { ok: false, response: jsonResponse({ error: 'domain or domains[] is required' }, 400) };
-    }
-    if (isOrganicVaultName(singleDomain)) {
-      return { ok: false, response: jsonResponse({ success: false, error: 'Invalid domain format' }, 400) };
-    }
-    const clean = normalizeExternalDomain(singleDomain);
-    if (!clean) return { ok: false, response: jsonResponse({ success: false, error: 'Invalid domain format' }, 400) };
-    const isAllowed = await queryIsDomainAllowedInWorkspace(sql, numericWid, clean);
-    if (!isAllowed) {
-      return { ok: false, response: jsonResponse({ success: false, error: 'NOT_FOUND', message: 'Domain not found in current workspace' }, 404) };
-    }
-    return { ok: true, mode: 'single', domain: clean };
-  }
-
-  app.post('/api/domains/enrich-age', async (request) => {
-    const { sql, workspaceId, searchParams } = request.paeApi;
-    const numericWid = Number(workspaceId) || 1;
-    try {
-      const body = await request.json().catch(() => ({}));
-      const target = await parseAndAuthorizeEnrichTarget(sql, numericWid, body, searchParams, 50);
-      if (!target.ok) return target.response;
-      if (target.mode === 'batch') {
-        const batchRes = await enrichMissingDomainsBatch(sql, target.domains, target.batchLimit, {
-          forceRefresh: Boolean(body.force),
-          throwOnDbError: true,
-          workspaceId: numericWid
-        });
-        await bustDomainCaches(numericWid);
-        return jsonResponse({ success: true, ...batchRes });
-      }
-      const ageData = await fetchAndCacheDomainAge(sql, target.domain, {
-        forceRefresh: Boolean(body.force),
-        throwOnDbError: true,
-        workspaceId: numericWid
-      });
-      await bustDomainCaches(numericWid);
-      return jsonResponse({ success: true, age_info: ageData });
-    } catch (err) {
-      return jsonResponse({ success: false, error: redactSecrets(err.message) }, getErrorStatus(err, 500));
-    }
-  });
-
-  app.post('/api/domains/enrich-ads', async (request) => {
-    const { sql, workspaceId, searchParams } = request.paeApi;
-    const numericWid = Number(workspaceId) || 1;
-    try {
-      const body = await request.json().catch(() => ({}));
-      const target = await parseAndAuthorizeEnrichTarget(sql, numericWid, body, searchParams, 20);
-      if (!target.ok) return target.response;
-      if (target.mode === 'batch') {
-        const batchRes = await enrichMissingAdNetworksBatch(sql, target.domains, target.batchLimit, {
-          forceRefresh: Boolean(body.force),
-          throwOnDbError: true,
-          workspaceId: numericWid
-        });
-        await bustDomainCaches(numericWid);
-        return jsonResponse({ success: true, ...batchRes });
-      }
-      const adData = await fetchAndCacheDomainAdNetwork(sql, target.domain, {
-        forceRefresh: Boolean(body.force),
-        throwOnDbError: true,
-        workspaceId: numericWid
-      });
-      await bustDomainCaches(numericWid);
-      return jsonResponse({ success: true, ad_info: adData });
-    } catch (err) {
-      return jsonResponse({ success: false, error: redactSecrets(err.message) }, getErrorStatus(err, 500));
-    }
-  });
-
-  app.get('/api/domains/ads-status', async (request) => {
-    const { sql, workspaceId } = request.paeApi;
-    const numericWid = Number(workspaceId) || 1;
-    try {
-      const stats = await getDatabaseMonetizationStats(sql, { workspaceId: numericWid, throwOnError: true });
-      if (stats?.error) return jsonResponse({ success: false, error: redactSecrets(stats.error) }, 500, 0);
-      return jsonResponse({ success: true, workspace_id: numericWid, stats }, 200, 5);
-    } catch (err) {
-      return jsonResponse({ success: false, error: redactSecrets(err.message) }, getErrorStatus(err, 500));
-    }
-  });
-
-  app.get('/api/domains/enrich-status', async (request) => {
-    const { sql, workspaceId } = request.paeApi;
-    const numericWid = Number(workspaceId) || 1;
-    try {
-      const stats = await getDatabaseEnrichmentStats(sql, { workspaceId: numericWid, throwOnError: true });
-      if (stats?.error) return jsonResponse({ success: false, error: redactSecrets(stats.error) }, 500, 0);
-      return jsonResponse({ success: true, workspace_id: numericWid, stats }, 200, 5);
-    } catch (err) {
-      return jsonResponse({ success: false, error: redactSecrets(err.message) }, getErrorStatus(err, 500));
-    }
-  });
-
-  app.post('/api/domains/enrich-all', async (request) => {
-    const { sql, workspaceId } = request.paeApi;
-    const numericWid = Number(workspaceId) || 1;
-    try {
-      const body = await request.json().catch(() => ({}));
-      const batchSize = Math.max(1, Math.min(safeInt(body.batch_size, 20), 50));
-      const concurrency = Math.max(1, Math.min(safeInt(body.concurrency, 3), 5));
-      const forceRefresh = Boolean(body.force);
-      const excludeDomains = Array.isArray(body.exclude_domains) ? body.exclude_domains.slice(0, 5000) : [];
-      const result = await enrichNextUncheckedBatch(sql, {
-        workspaceId: numericWid,
-        batchSize,
-        concurrency,
-        forceRefresh,
-        excludeDomains
-      });
-      await bustDomainCaches(numericWid);
-      return jsonResponse({ success: true, workspace_id: numericWid, ...result });
-    } catch (err) {
-      return jsonResponse({ success: false, error: redactSecrets(err.message) }, getErrorStatus(err, 500));
-    }
-  });
-
-  app.post('/api/domains/enrich-ads-all', async (request) => {
-    const { sql, workspaceId } = request.paeApi;
-    const numericWid = Number(workspaceId) || 1;
-    try {
-      const body = await request.json().catch(() => ({}));
-      const batchSize = Math.max(1, Math.min(safeInt(body.batch_size, 15), 50));
-      const concurrency = Math.max(1, Math.min(safeInt(body.concurrency, 2), 4));
-      const forceRefresh = Boolean(body.force);
-      const excludeDomains = Array.isArray(body.exclude_domains) ? body.exclude_domains.slice(0, 5000) : [];
-      const result = await enrichNextUncheckedAdsBatch(sql, {
-        workspaceId: numericWid,
-        batchSize,
-        concurrency,
-        forceRefresh,
-        excludeDomains
-      });
-      await bustDomainCaches(numericWid);
-      return jsonResponse({ success: true, workspace_id: numericWid, ...result });
-    } catch (err) {
-      return jsonResponse({ success: false, error: redactSecrets(err.message) }, getErrorStatus(err, 500));
-    }
-  });
+  // 4..10 Enrichment & Status Routes (+1 unified POST /api/domains/enrich)
+  registerDomainEnrichmentRoutes(app);
 }

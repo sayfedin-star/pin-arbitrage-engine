@@ -59,23 +59,16 @@ const makeGridPin = (id, title = 'Grid Pin', overrides = {}) => ({
 describe('41. Phase 1.6 Closure — Capability Isolation, Unhydrated Metric Truth, Partial-Index Parity & SSOT', () => {
   it('P0-1 & P0-2: guest_only_discovery=true isolates strictly to Discovery Studio while preserving Vault auth in Related, Lens, SERP & Trends', async () => {
     const guestWsRow = {
-      workspace_id: 1,
-      guest_only_discovery: true,
-      pinterest_cookie_enc: ENC_WS1_COOKIE,
-      cookie_health: 'valid',
+      workspace_id: 1, guest_only_discovery: true, pinterest_cookie_enc: ENC_WS1_COOKIE, cookie_health: 'valid',
       pin_graph_rules: { engine_mode: 'seo_pure', min_repins: 1500, max_pin_age_days: 365, seed_dedup_days: 14 }
     };
-
     const preflight = await validateNewbornPreflightSurfaces(createMockSql(() => [guestWsRow]), {
-      workspaceId: 1,
-      env: { COOKIE_ENCRYPTION_KEY: TEST_ENC_KEY },
+      workspaceId: 1, env: { COOKIE_ENCRYPTION_KEY: TEST_ENC_KEY },
       wsSettings: { ...guestWsRow, updated_at: new Date().toISOString(), extraction_targets: { related_pins: { enabled: true }, search: { enabled: true } } },
       resolvedCookie: { rawCookie: RAW_VAULT_COOKIE, source: 'workspace:1' },
       settingsOverrides: { discovery: { surfaces: { related_pin_snowball: { enabled: true }, pin_serp_capsules: { enabled: true } } } }
     });
-    assert.equal(preflight.guest_only_discovery, true);
-    assert.equal(preflight.has_cookie, false);
-    assert.ok(preflight.stripped_surfaces.includes('related_pin_snowball'));
+    assert.deepEqual([preflight.guest_only_discovery, preflight.has_cookie, preflight.stripped_surfaces.includes('related_pin_snowball')], [true, false, true]);
     assert.equal(computeWorkspaceZoneRoutingMode({ hasCookie: true, cookieHealth: 'valid', guestOnlyDiscovery: true }), 'pure_guest_discovery_override');
 
     const acctCalls = [];
@@ -158,9 +151,13 @@ describe('41. Phase 1.6 Closure — Capability Isolation, Unhydrated Metric Trut
     assert.equal(fmtGrid.has_explicit_repins, false);
     assert.equal(fmtGrid.save_count, 6400);
 
-    const fmtHydratedZero = formatPin({ ...rawGrid, _source: 'PinResource', is_hydrated: true });
-    assert.equal(fmtHydratedZero.repin_count, 0);
-    assert.equal(fmtHydratedZero.has_explicit_repins, true);
+    const fmtPinResourceZero = formatPin({ ...rawGrid, _source: 'PinResource', is_hydrated: true });
+    assert.equal(fmtPinResourceZero.repin_count, null);
+    assert.equal(fmtPinResourceZero.has_explicit_repins, false);
+
+    const fmtPidgetsZero = formatPin({ ...rawGrid, _repin_source: 'pidgets', is_hydrated: true });
+    assert.equal(fmtPidgetsZero.repin_count, 0);
+    assert.equal(fmtPidgetsZero.has_explicit_repins, true);
 
     const parsedCand = parsePinCandidate(rawGrid);
     assert.equal(parsedCand.repins, null);
@@ -297,14 +294,11 @@ describe('41. Phase 1.6 Closure — Capability Isolation, Unhydrated Metric Trut
     assert.equal(plan.settingsOverrides?.discovery?.surfaces?.pin_serp_capsules?.enabled, false);
 
     const aliasPlan = planNewbornFleetShards({
-      keywords: ['cozy kitchen'],
-      requestedShards: 6,
+      keywords: ['cozy kitchen'], requestedShards: 6,
       settingsOverrides: { discovery: { enabled_surfaces: ['boards'] } },
       workspaceSettings: { extraction_targets: { search: { enabled: true }, idea_page: { enabled: true }, boards: { enabled: true } } }
     });
-    assert.equal(aliasPlan.units.some((u) => u.type === 'pin_serp_capsules'), false);
-    assert.equal(aliasPlan.units.some((u) => u.type === 'ideas_feeds'), false);
-    assert.equal(aliasPlan.units.some((u) => u.type === 'query_boards_slice'), true);
+    assert.deepEqual([aliasPlan.units.some((u) => u.type === 'pin_serp_capsules'), aliasPlan.units.some((u) => u.type === 'ideas_feeds'), aliasPlan.units.some((u) => u.type === 'query_boards_slice')], [false, false, true]);
 
     let persistedConfig = null;
     const fleetSql = createMockSql((q, vals) => {
@@ -316,11 +310,7 @@ describe('41. Phase 1.6 Closure — Capability Isolation, Unhydrated Metric Trut
       return [];
     });
     await withMockedGlobalFetch(async () => new Response(null, { status: 204 }), async () => {
-      await createFleetBackedNewbornRun(fleetSql, {
-        workspaceId: 1,
-        seedQueries: ['cozy kitchen'],
-        env: { GITHUB_TOKEN: 'ghp_test_token', GITHUB_REPOSITORY: 'owner/repo' }
-      });
+      await createFleetBackedNewbornRun(fleetSql, { workspaceId: 1, seedQueries: ['cozy kitchen'], env: { GITHUB_TOKEN: 'ghp_test_token', GITHUB_REPOSITORY: 'owner/repo' } });
     });
     assert.equal(persistedConfig?.discovery?.surfaces?.pin_serp_capsules?.enabled, false);
   });
@@ -331,34 +321,24 @@ describe('41. Phase 1.6 Closure — Capability Isolation, Unhydrated Metric Trut
     let observedDedupDays = null;
     const sql = createMockSql((q, vals) => {
       if (q.includes('FROM workspace_settings')) return [{ workspace_id: 1, pin_graph_rules: customWsRules }];
-      if (q.includes('WITH seed_history')) {
-        observedDedupDays = vals.find((v) => Number(v) === 30) ?? null;
-        return [{ pin_id: '100000000001', last_crawled_at: '2026-11-20T00:00:00.000Z' }];
-      }
+      if (q.includes('WITH seed_history')) { observedDedupDays = vals.find((v) => Number(v) === 30) ?? null; return [{ pin_id: '100000000001', last_crawled_at: '2026-11-20T00:00:00.000Z' }]; }
       if (q.includes('FROM candidate_graph_nodes')) {
         return [
           { seed_pin_id: '100000000001', candidate_pin_id: '710000000001', repins: 2000, saves: 3000, pin_created_at: '2026-12-01T00:00:00.000Z', extracted_at: '2026-11-20T00:00:00.000Z' },
           { seed_pin_id: '100000000001', candidate_pin_id: '710000000002', repins: 6200, saves: 9000, pin_created_at: '2026-12-01T00:00:00.000Z', extracted_at: '2026-11-20T00:00:00.000Z' }
         ];
       }
-      if (q.includes('INSERT INTO workspace_newborn_pins')) {
-        const rows = vals.map(unwrapJsonbVal).find((v) => Array.isArray(v)) || [];
-        for (const r of rows) stagedPinIds.push(r.pin_id);
-      }
+      if (q.includes('INSERT INTO workspace_newborn_pins')) { for (const r of (vals.map(unwrapJsonbVal).find((v) => Array.isArray(v)) || [])) stagedPinIds.push(r.pin_id); }
       return [];
     });
-
     const dedup = await evaluateStandaloneSeedDedup(sql, { pin_id: '100000000001', workspace_id: 1, label: 'Standalone Seed' }, { nowMs: Date.parse('2026-12-08T00:00:00Z') });
-    assert.equal(dedup.skipHttpCrawl, true);
-    assert.equal(Number(observedDedupDays), 30);
-    assert.deepEqual(stagedPinIds, ['710000000002']);
+    assert.deepEqual([dedup.skipHttpCrawl, Number(observedDedupDays), stagedPinIds], [true, 30, ['710000000002']]);
 
     stagedPinIds.length = 0;
     await finalizeCrawledSeedStaging(sql, {
       seed: { pin_id: '100000000001', workspace_id: 1, label: 'Fresh Standalone' },
       crawlRes: {
-        totalCandidates: 2,
-        workspacePinGraphRules: customWsRules,
+        totalCandidates: 2, workspacePinGraphRules: customWsRules,
         candidates: [
           { candidate_pin_id: '710000000001', repins: 2000, saves: 3000, pin_created_at: '2026-12-01T00:00:00.000Z', is_hydrated: true },
           { candidate_pin_id: '710000000002', repins: 6200, saves: 9000, pin_created_at: '2026-12-01T00:00:00.000Z', is_hydrated: true }
@@ -374,30 +354,19 @@ describe('41. Phase 1.6 Closure — Capability Isolation, Unhydrated Metric Trut
     const rawEntry = { rawPin: { id: 'e1_tier3_zero_repin', repin_count: 0, created_at: 'Mon, 01 Dec 2026 00:00:00 +0000', pinner: { username: 'maker_studio' }, images: { '736x': { url: `https://i.pinimg.com/736x/b1/c2/d3/${sig}.jpg` } } } };
 
     const resOk = await resolveGuestE1CandidatesZeroCookie([rawEntry], {
-      sql: createMockSql(() => []),
-      nowMs: Date.parse('2026-12-08T00:00:00Z'),
-      router: {
-        pidgetsBreaker: { isOpen: () => false },
-        async requestJson() {
-          return { ok: true, status: 200, data: { data: { pins: [{ id: '880000000001', repin_count: 3333, images: { '736x': { url: `https://i.pinimg.com/736x/b1/c2/d3/${sig}.jpg` } } }] } } };
-        }
-      }
+      sql: createMockSql(() => []), nowMs: Date.parse('2026-12-08T00:00:00Z'),
+      router: { pidgetsBreaker: { isOpen: () => false }, async requestJson() { return { ok: true, status: 200, data: { data: { pins: [{ id: '880000000001', repin_count: 3333, images: { '736x': { url: `https://i.pinimg.com/736x/b1/c2/d3/${sig}.jpg` } } }] } } }; } }
     });
-    assert.equal(resOk.stats.tier3_pidgets_resolved, 1);
-    assert.equal(resOk.stats.pidgets_creators_queried, 1);
-    assert.equal(resOk.resolvedPins[0].repin_count, 3333);
+    assert.deepEqual([resOk.stats.tier3_pidgets_resolved, resOk.stats.pidgets_creators_queried, resOk.resolvedPins[0].repin_count], [1, 1, 3333]);
 
     let calledOpen = false;
     const resOpen = await resolveGuestE1CandidatesZeroCookie([rawEntry], {
-      sql: createMockSql(() => []),
-      nowMs: Date.parse('2026-12-08T00:00:00Z'),
+      sql: createMockSql(() => []), nowMs: Date.parse('2026-12-08T00:00:00Z'),
       router: { pidgetsBreaker: { isOpen: () => true }, async requestJson() { calledOpen = true; return { ok: false, status: 503 }; } }
     });
-    assert.equal(calledOpen, false);
-    assert.equal(resOpen.stats.pidgets_creators_queried, 0);
+    assert.deepEqual([calledOpen, resOpen.stats.pidgets_creators_queried], [false, 0]);
 
-    let dbInserts = 0;
-    let fetchCount = 0;
+    let dbInserts = 0, fetchCount = 0;
     const sql = createMockSql((q) => {
       if (q.includes('FROM pin_visual_search_cache')) return [{ matches: [{ pin_id: '790000000001', title: 'Stale', image_url: 'https://i.pinimg.com/736x/x.jpg', engine_mode: 'personalized', degraded_fallback: true }], updated_at: new Date().toISOString() }];
       if (q.includes('INSERT INTO pin_visual_search_cache')) { dbInserts++; return []; }
@@ -405,20 +374,13 @@ describe('41. Phase 1.6 Closure — Capability Isolation, Unhydrated Metric Trut
       return [];
     });
     const fetchStub = async () => { fetchCount++; return okJson({ resource_response: { data: [makeGridPin('790000000010')] } }); };
-
     const first = await fetchVisualSearchLens(sql, '790000000002', '', null, { workspaceId: 1, engineMode: 'seo_pure', fetchImpl: fetchStub });
-    assert.equal(first.source_mode, 'related_modules_guest_fallback');
-    assert.equal(first.degraded_fallback, true);
-    assert.equal(dbInserts, 0);
     const second = await fetchVisualSearchLens(sql, '790000000002', '', null, { workspaceId: 1, engineMode: 'seo_pure', fetchImpl: fetchStub });
-    assert.equal(second.cached, false);
-    assert.equal(fetchCount, 2);
+    assert.deepEqual([first.source_mode, first.degraded_fallback, dbInserts, second.cached, fetchCount], ['related_modules_guest_fallback', true, 0, false, 2]);
   });
 
   it('P2-4: unifies Cookie Vault zone_routing_mode SSOT, guards isVaultCookieSource, and clamps seed_dedup_days to 1..365', async () => {
-    let guestOnlyFlag = true;
-    let savedEnc = ENC_WS1_COOKIE;
-    let health = 'valid';
+    let guestOnlyFlag = true, savedEnc = ENC_WS1_COOKIE, health = 'valid';
     const sql = createMockSql((q) => {
       if (q.includes('FROM workspaces')) return [{ id: 1, name: 'Default', slug: 'default', is_default: true }];
       if (q.includes('FROM workspace_settings')) return [{ workspace_id: 1, pinterest_cookie_enc: savedEnc, cookie_health: health, guest_only_discovery: guestOnlyFlag }];
@@ -427,48 +389,31 @@ describe('41. Phase 1.6 Closure — Capability Isolation, Unhydrated Metric Trut
       if (q.includes('UPDATE workspace_settings')) return [{ workspace_id: 1, cookie_health: health, guest_only_discovery: guestOnlyFlag }];
       return [];
     });
-
     const app = makeTestApp({ sql, env: { COOKIE_ENCRYPTION_KEY: TEST_ENC_KEY } });
     try {
       const getRes = await app.inject({ method: 'GET', url: '/api/workspaces/cookie', headers: { 'x-api-key': TEST_API_KEY } });
-      assert.equal(getRes.json().zone_routing_mode, 'pure_guest_discovery_override');
-      assert.equal(getRes.json().guest_only_discovery, true);
-
+      assert.deepEqual([getRes.json().zone_routing_mode, getRes.json().guest_only_discovery], ['pure_guest_discovery_override', true]);
       const postRes = await app.inject({ method: 'POST', url: '/api/workspaces/cookie', headers: { 'x-api-key': TEST_API_KEY, 'content-type': 'application/json' }, payload: JSON.stringify({ cookie: RAW_VAULT_COOKIE }) });
-      assert.equal(postRes.json().zone_routing_mode, 'pure_guest_discovery_override');
-      assert.equal(postRes.json().guest_only_discovery, true);
-
+      assert.deepEqual([postRes.json().zone_routing_mode, postRes.json().guest_only_discovery], ['pure_guest_discovery_override', true]);
       const nbStatus = await getNewbornCookieStatus(sql, { COOKIE_ENCRYPTION_KEY: TEST_ENC_KEY }, { workspaceId: 1, wsSettings: { guest_only_discovery: true, cookie_health: 'valid' } });
-      assert.equal(nbStatus.zone_routing_mode, 'pure_guest_discovery_override');
-      assert.deepEqual(nbStatus.auth_surfaces_unlocked, []);
-
+      assert.deepEqual([nbStatus.zone_routing_mode, nbStatus.auth_surfaces_unlocked], ['pure_guest_discovery_override', []]);
       guestOnlyFlag = false;
       const delRes = await app.inject({ method: 'DELETE', url: '/api/workspaces/cookie', headers: { 'x-api-key': TEST_API_KEY } });
-      assert.equal(delRes.json().zone_routing_mode, 'guest_zero_cookie_fallback');
-      assert.equal(delRes.json().guest_only_discovery, false);
-    } finally {
-      await app.close();
-    }
+      assert.deepEqual([delRes.json().zone_routing_mode, delRes.json().guest_only_discovery], ['guest_zero_cookie_fallback', false]);
+    } finally { await app.close(); }
 
     let vaultMutated = false;
     const adHocRouter = new NewbornCookieRouter({
       sql: createMockSql((q) => { if (q.includes('UPDATE workspace_settings')) vaultMutated = true; return []; }),
-      workspaceId: 1,
-      rawCookie: '_pinterest_sess=adHocTest; _auth=1',
-      cookieSource: 'runtime_adhoc',
+      workspaceId: 1, rawCookie: '_pinterest_sess=adHocTest; _auth=1', cookieSource: 'runtime_adhoc',
       fetchImpl: async () => new Response('Unauthorized', { status: 401 })
     });
     const res401 = await adHocRouter.requestJson('https://www.pinterest.com/resource/RelatedPinFeedResource/get/', { endpointKey: 'related_pin_feed' });
-    assert.equal(res401.ok, false);
-    assert.equal(vaultMutated, false);
-
-    assert.equal(normalizePinGraphRules({ seed_dedup_days: 0 }).seed_dedup_days, 1);
-    assert.equal(normalizePinGraphRules({ seed_dedup_days: 999 }).seed_dedup_days, 365);
+    assert.deepEqual([res401.ok, vaultMutated], [false, false]);
+    assert.deepEqual([normalizePinGraphRules({ seed_dedup_days: 0 }).seed_dedup_days, normalizePinGraphRules({ seed_dedup_days: 999 }).seed_dedup_days], [1, 365]);
     assert.throws(() => sanitizeFolderPinGraphRules({ seed_dedup_days: 0 }), /positive finite number/i);
-    assert.equal(sanitizeFolderPinGraphRules({ seed_dedup_days: 1 }).seed_dedup_days, 1);
-    assert.equal(sanitizeFolderPinGraphRules({ seed_dedup_days: 999 }).seed_dedup_days, 365);
-    assert.equal(mergeCampaignPinGraphRules({ seed_dedup_days: 0 }, {}).seed_dedup_days, 1);
-    assert.equal(mergeCampaignPinGraphRules({ seed_dedup_days: 999 }, {}).seed_dedup_days, 365);
+    assert.deepEqual([sanitizeFolderPinGraphRules({ seed_dedup_days: 1 }).seed_dedup_days, sanitizeFolderPinGraphRules({ seed_dedup_days: 999 }).seed_dedup_days], [1, 365]);
+    assert.deepEqual([mergeCampaignPinGraphRules({ seed_dedup_days: 0 }, {}).seed_dedup_days, mergeCampaignPinGraphRules({ seed_dedup_days: 999 }, {}).seed_dedup_days], [1, 365]);
   });
 
   it('P1-1A, P1-3A & P2-4A: UMP NULL-repin hydration, Fleet shard enabled_surfaces/alias isolation & clearZoneACookie SSOT', runPhase16VerifierEdgeCaseTests);

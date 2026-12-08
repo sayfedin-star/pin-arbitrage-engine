@@ -14,7 +14,7 @@ export function getFoldersSettingsViewHtml() {
           <div class="flex items-center justify-between flex-wrap gap-4 pb-5 border-b border-slate-200 dark:border-slate-800">
             <div>
               <h3 class="text-base font-bold text-slate-900 dark:text-slate-100 flex items-center gap-2">
-                <i data-lucide="sliders" class="w-4 h-4 text-slate-500 shrink-0"></i>
+                <i data-lucide="sliders" class="w-4 h-4 text-slate-500 shrink-0" aria-hidden="true"></i>
                 <span>Campaign Settings &amp; Pruning</span>
               </h3>
               <p class="text-xs text-slate-500 dark:text-slate-400 mt-1">Manage independent campaign automation switches, identity, and bulk pin pruning.</p>
@@ -102,7 +102,7 @@ export function getFoldersSettingsViewHtml() {
                           :class="getEffectiveAutoTrackSerpCreators() ? 'bg-emerald-50 text-emerald-700 border-emerald-200 dark:bg-emerald-950/60 dark:text-emerald-400 dark:border-emerald-800' : 'bg-slate-100 text-slate-600 border-slate-200 dark:bg-slate-800 dark:text-slate-400 dark:border-slate-700'"
                           x-text="getEffectiveAutoTrackSerpCreators() ? 'Effective: ON' : 'Effective: OFF'"></span>
                   </div>
-                  <p class="text-[11px] text-slate-500 dark:text-slate-400">Auto-enroll active SERP creators in metrics-only tracking (excludes 0/0 and 1/1 dead accounts).</p>
+                  <p class="text-[11px] text-slate-500 dark:text-slate-400">Auto-link active SERP creators into Campaign Creators for daily metrics-only tracking without adding them to your Watchlist. Dead (0, 0) and (1, 1) accounts are pruned automatically.</p>
                   <div role="radiogroup" aria-labelledby="room5-auto-track-label" class="grid grid-cols-3 gap-1 p-1 rounded-xl bg-slate-100 dark:bg-slate-900 border border-slate-200 dark:border-slate-800">
                     <button type="button" role="radio"
                             :aria-checked="folderSettings.auto_track_serp_creators_mode === 'inherit' ? 'true' : 'false'"
@@ -165,8 +165,8 @@ export function getFoldersSettingsViewHtml() {
                     </div>
                     <button type="button" @click="triggerNewbornHuntNow()" :disabled="newbornHuntDispatching || !folderSettings.newborn_crawl_enabled"
                             class="px-2.5 py-1 rounded-lg border border-slate-200 dark:border-slate-800 bg-white hover:bg-slate-100 dark:bg-slate-900 dark:hover:bg-slate-800 text-[11px] font-semibold text-slate-800 dark:text-slate-200 disabled:opacity-40 disabled:cursor-not-allowed transition-colors inline-flex items-center gap-1.5 cursor-pointer focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-slate-400">
-                      <span x-show="!newbornHuntDispatching" class="inline-flex"><i data-lucide="radar" class="w-3 h-3"></i></span>
-                      <span x-show="newbornHuntDispatching" class="inline-flex"><i data-lucide="loader-2" class="w-3 h-3 animate-spin"></i></span>
+                      <span x-show="!newbornHuntDispatching" class="inline-flex"><i data-lucide="radar" class="w-3 h-3" aria-hidden="true"></i></span>
+                      <span x-show="newbornHuntDispatching" class="inline-flex"><i data-lucide="loader-2" class="w-3 h-3 animate-spin" aria-hidden="true"></i></span>
                       <span x-text="newbornHuntDispatching ? 'Hunting...' : 'Hunt Newborn Now'"></span>
                     </button>
                   </div>
@@ -189,7 +189,7 @@ export function getFoldersSettingsViewHtml() {
               <div class="p-4 rounded-xl border border-slate-200 dark:border-slate-800 bg-slate-50 dark:bg-slate-950 space-y-2.5">
                 <div class="flex items-center justify-between flex-wrap gap-2">
                   <span class="text-xs font-semibold text-slate-900 dark:text-slate-100 flex items-center gap-1.5">
-                    <i data-lucide="git-branch" class="w-3.5 h-3.5 text-slate-500"></i>
+                    <i data-lucide="git-branch" class="w-3.5 h-3.5 text-slate-500" aria-hidden="true"></i>
                     <span>Related Pins Rules</span>
                   </span>
                   <div class="flex items-center gap-2 text-[11px]">

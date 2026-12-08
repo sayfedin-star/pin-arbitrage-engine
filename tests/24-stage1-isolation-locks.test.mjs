@@ -10,33 +10,20 @@ import assert from 'node:assert/strict';
 
 import { buildTargetPinSeeds } from '../scripts/cluster-intelligence.mjs';
 import { crawlSeed } from '../scripts/lib/cluster-intel-crawl.mjs';
-import {
-  fetchDueOwnedClusterSeeds,
-  recordCampaignRelatedPins,
-  evaluateSeedDedupBeforeCrawl
-} from '../scripts/lib/cluster-intel-campaign.mjs';
+import { fetchDueOwnedClusterSeeds, recordCampaignRelatedPins, evaluateSeedDedupBeforeCrawl } from '../scripts/lib/cluster-intel-campaign.mjs';
 import { runAccountRelatedCrawler } from '../scripts/account-related-crawler.mjs';
 import { runStage0KeywordExpansions } from '../scripts/lib/keyword-fleet-expansion.mjs';
 import { runNewbornFleetWorker } from '../scripts/lib/newborn-fleet-worker.mjs';
-import {
-  stampPhase1ABarrierToken,
-  resolveSerpCookieForKeyword,
-  runPhase1ASerpHarvestForKeyword
-} from '../scripts/lib/keyword-velocity-db.mjs';
+import { stampPhase1ABarrierToken, resolveSerpCookieForKeyword, runPhase1ASerpHarvestForKeyword } from '../scripts/lib/keyword-velocity-db.mjs';
 import { bulkCreateClusterSeedsService } from '../src/modules/related-pins/seed-writer.mjs';
 import { runGlobalKeywordSweepMode } from '../scripts/lib/keyword-velocity-mode-a.mjs';
 import { runSingleKeywordPartitionMode } from '../scripts/lib/keyword-velocity-mode-b.mjs';
 import { runFolderPinPartitionMode } from '../scripts/lib/keyword-velocity-modes-bc.mjs';
 import { runSingleAccountSwarm } from '../scripts/lib/creator-velocity-swarm.mjs';
-
 import { assertPinVisibleWithAnchor, queryWorkspaceOwnedPinIds } from '../src/modules/workspaces/ownership-sql.mjs';
 import { assertPinSoleOwnerForDestructiveOp } from '../src/modules/workspaces/pin-admission-sql.mjs';
 import { listCampaignPinGraphSeeds, removeCampaignPinGraphSeed } from '../src/modules/workspaces/pin-graph-seeds-service.mjs';
-import {
-  reapOrphanedCreatorsAfterUnlink,
-  reapOrphanedKeywordsAfterUnlink,
-  deleteWorkspaceWithOrphanReap
-} from '../src/modules/workspaces/entity-lifecycle.mjs';
+import { reapOrphanedCreatorsAfterUnlink, reapOrphanedKeywordsAfterUnlink, deleteWorkspaceWithOrphanReap } from '../src/modules/workspaces/entity-lifecycle.mjs';
 import { listFolderCreatorsWithDiscovery, autoDiscoverFolderCreatorsForKeyword } from '../src/modules/keywords/folders-creators-discovery.mjs';
 import { getKeywordDisplacedPins, ignoreAndRemoveSerpPin } from '../src/modules/keywords/displaced-and-tombstones.mjs';
 import { batchAddKeywordsToFolder } from '../src/modules/keywords/folders-crud.mjs';
@@ -66,23 +53,15 @@ describe('24. Stage 1 — P0-1.1a Standalone seed_deep & Scripts WS1 Fallback Sw
   it('propagates workspace_id on standalone baseSeed and fails closed in crawlSeed / fleet helpers when workspace_id is missing', async () => {
     const seeds = buildTargetPinSeeds(['900000000001'], {
       existingMap: new Map([['900000000001', { pin_id: '900000000001', label: 'Target Pin Override', is_competitor: false, velocity: 0, last_crawled_at: null }]]),
-      campaignLinksByPin: new Map(),
-      workspaceFilterId: 2,
-      folderFilterId: 20
+      campaignLinksByPin: new Map(), workspaceFilterId: 2, folderFilterId: 20
     });
-    assert.equal(seeds.length, 1);
-    assert.equal(seeds[0].workspace_id, 2);
-    assert.equal(seeds[0].folder_id, 20);
+    assert.deepEqual([seeds.length, seeds[0].workspace_id, seeds[0].folder_id], [1, 2, 20]);
 
     let fetchAttempted = false;
     const failClosedSql = createMockSql(() => []);
-    await assert.rejects(
-      () => crawlSeed(failClosedSql, { pin_id: '900000000001', label: 'No WS' }, {
-        fetchImpl: async () => { fetchAttempted = true; return new Response('{}', { status: 200 }); },
-        skipDelay: true
-      }),
-      RangeError
-    );
+    await assert.rejects(() => crawlSeed(failClosedSql, { pin_id: '900000000001', label: 'No WS' }, {
+      fetchImpl: async () => { fetchAttempted = true; return new Response('{}', { status: 200 }); }, skipDelay: true
+    }), RangeError);
     assert.equal(fetchAttempted, false, 'crawlSeed must perform 0 HTTP requests when workspace_id is missing');
     assert.equal(failClosedSql.calls.length, 0, 'crawlSeed must perform 0 DB queries when workspace_id is missing');
 
@@ -288,32 +267,15 @@ describe('24. Stage 1 — P1-1.1g/h/i Barriers & Workspace-Scoped Cache Invalida
 
       await runGlobalKeywordSweepMode({
         sql: barrierSql,
-        cfg: {
-          workerIndex: 1, workerTotal: 2, hasExplicitKeywordIdsEnv: true, keywordIdsInput: [], serpKeywordIdsInput: [],
-          hasExplicitAllSerpKeywordIdsEnv: true, allSerpKeywordIdsInput: [10], hasExplicitAllKeywordIdsEnv: true,
-          allKeywordIdsInput: [], velocityKeywordIdsInput: [], scopedKeywordsEnv: true, rawTargetKeyword: 'matcha',
-          targetKeyword: 'matcha', workspaceIdInput: 1, enableSerpHarvest: true, crawlScope: 'all_pins',
-          explicitMaxSerpPins: null, maxCatalogInspect: 0, cookie: '', stepSummaryPath: null
-        }
+        cfg: { workerIndex: 1, workerTotal: 2, hasExplicitKeywordIdsEnv: true, keywordIdsInput: [], serpKeywordIdsInput: [], hasExplicitAllSerpKeywordIdsEnv: true, allSerpKeywordIdsInput: [10], hasExplicitAllKeywordIdsEnv: true, allKeywordIdsInput: [], velocityKeywordIdsInput: [], scopedKeywordsEnv: true, rawTargetKeyword: 'matcha', targetKeyword: 'matcha', workspaceIdInput: 1, enableSerpHarvest: true, crawlScope: 'all_pins', explicitMaxSerpPins: null, maxCatalogInspect: 0, cookie: '', stepSummaryPath: null }
       });
       await runSingleKeywordPartitionMode({
         sql: barrierSql,
-        cfg: {
-          workerIndex: 1, workerTotal: 2, targetKeyword: 'matcha', keywordIdInput: 10,
-          hasExplicitKeywordIdsEnv: true, keywordIdsInput: [10], serpKeywordIdsInput: [10],
-          workspaceIdInput: 1, enableSerpHarvest: true, crawlScope: 'all_pins',
-          explicitMaxSerpPins: null, maxCatalogInspect: 0, cookie: '', stepSummaryPath: null,
-          hasExplicitAllKeywordIdsEnv: true, allKeywordIdsInput: [], velocityKeywordIdsInput: []
-        }
+        cfg: { workerIndex: 1, workerTotal: 2, targetKeyword: 'matcha', keywordIdInput: 10, hasExplicitKeywordIdsEnv: true, keywordIdsInput: [10], serpKeywordIdsInput: [10], workspaceIdInput: 1, enableSerpHarvest: true, crawlScope: 'all_pins', explicitMaxSerpPins: null, maxCatalogInspect: 0, cookie: '', stepSummaryPath: null, hasExplicitAllKeywordIdsEnv: true, allKeywordIdsInput: [], velocityKeywordIdsInput: [] }
       });
       await runFolderPinPartitionMode({
         sql: barrierSql,
-        cfg: {
-          workerIndex: 1, workerTotal: 2, folderIdInput: 20, workspaceIdInput: 2, keywordIdsInput: [],
-          allSerpKeywordIdsInput: [10], allKeywordIdsInput: [], rawTargetKeyword: '', scopedKeywordsEnv: false,
-          enableSerpHarvest: true, crawlScope: 'all_pins', explicitMaxSerpPins: null, maxCatalogInspect: 0,
-          cookie: '', stepSummaryPath: null
-        }
+        cfg: { workerIndex: 1, workerTotal: 2, folderIdInput: 20, workspaceIdInput: 2, keywordIdsInput: [], allSerpKeywordIdsInput: [10], allKeywordIdsInput: [], rawTargetKeyword: '', scopedKeywordsEnv: false, enableSerpHarvest: true, crawlScope: 'all_pins', explicitMaxSerpPins: null, maxCatalogInspect: 0, cookie: '', stepSummaryPath: null }
       });
 
       const phase1aPolls = barrierSql.calls.filter((c) => /metadata->'phase1a_runs'/i.test(c.sql));
@@ -438,11 +400,14 @@ describe('24. Stage 1 — P2-1.1a/b, P2-1.2b (Domains) & P2-1.2c (Folders Read S
     await planSeedDedupAndReuse(reuseSql, { workspaceId: 2, folderId: 20, seedPins: ['900000000555'], rules: { auto_trigger_enabled: true }, linkReusedToCampaign: true });
     assert.match(reuseSql.calls.find((c) => /INSERT INTO campaign_pin_graph_seeds/i.test(c.sql)).sql, /last_crawled_at = NOW\(\)/i);
 
+    const callsBeforeEval = reuseSql.calls.length;
     await evaluateSeedDedupBeforeCrawl(reuseSql, {
       pin_id: '900000000555', workspace_id: 2,
       campaign_links: [{ folder_id: 20, workspace_id: 2, pin_id: '900000000555', pin_graph_rules: { auto_trigger_enabled: false } }]
     });
-    assert.match(reuseSql.calls.find((c) => /UPDATE campaign_pin_graph_seeds/i.test(c.sql)).sql, /THEN NOW\(\) ELSE/i);
+    const evalUpsert = reuseSql.calls.slice(callsBeforeEval).find((c) => /INSERT INTO campaign_pin_graph_seeds/i.test(c.sql));
+    assert.ok(evalUpsert, 'V6: evaluateSeedDedupBeforeCrawl must unconditionally link & stamp NOW() on reused campaign seed');
+    assert.match(evalUpsert.sql, /last_crawled_at = NOW\(\)[\s\S]*WHERE campaign_pin_graph_seeds\.workspace_id = \$\d+/i);
 
     const remRes = await removeCampaignPinGraphSeed(reuseSql, { folderId: 20, workspaceId: 2, pinId: '900000000555' });
     assert.equal(remRes.removed, 1);
@@ -471,6 +436,6 @@ describe('24. Stage 1 — P2-1.1a/b, P2-1.2b (Domains) & P2-1.2c (Folders Read S
     const fQuery = fReadSql.calls[0].sql;
     assert.match(fQuery, /WITH scoped_folders AS \([\s\S]*WHERE project_id = \$1[\s\S]*AND workspace_id = \$2/i);
     assert.match(fQuery, /kw_counts AS \([\s\S]*JOIN scoped_folders sf ON sf\.id = kfi\.folder_id/i);
-    assert.match(fQuery, /folder_pins AS \([\s\S]*JOIN scoped_folders sf ON sf\.id = kfi\.folder_id/i);
+    assert.match(fQuery, /folder_pin_sources AS \([\s\S]*JOIN scoped_folders sf ON sf\.id = kfi\.folder_id/i);
   });
 });

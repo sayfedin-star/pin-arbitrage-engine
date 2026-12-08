@@ -31,23 +31,7 @@ export function getFoldersClientInboxMembers() {
         _inboxReqGate: null,
 
         _getInboxReqGate() {
-          if (!this._inboxReqGate) {
-            if (typeof window !== 'undefined' && window.PAE && typeof window.PAE.createRequestGate === 'function') {
-              this._inboxReqGate = window.PAE.createRequestGate();
-            } else {
-              let seq = 0;
-              let ctrl = null;
-              this._inboxReqGate = {
-                next() {
-                  const s = ++seq;
-                  if (ctrl && typeof ctrl.abort === 'function') { try { ctrl.abort(); } catch (_) {} }
-                  ctrl = typeof AbortController !== 'undefined' ? new AbortController() : null;
-                  const sig = ctrl ? ctrl.signal : undefined;
-                  return { seq: s, signal: sig, isCurrent: () => s === seq && !(sig && sig.aborted) };
-                }
-              };
-            }
-          }
+          if (!this._inboxReqGate) this._inboxReqGate = this.createRequestGate();
           return this._inboxReqGate;
         },
 

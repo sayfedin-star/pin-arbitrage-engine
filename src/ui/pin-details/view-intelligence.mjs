@@ -254,11 +254,15 @@ export function getPinDetailsIntelligenceHtml() {
                           <span class="font-mono text-slate-700 dark:text-slate-300 truncate" x-text="[dossier.domain_summary.facts.ads_txt_status, dossier.domain_summary.facts.ad_manager_domain].filter(Boolean).join(' · ')"></span>
                         </div>
                       </template>
+                      <div class="flex justify-end pt-1">
+                        <button type="button" @click="enrichPinDomain(true)" :disabled="isEnrichingDomain" class="text-[10.5px] font-semibold text-slate-600 dark:text-slate-300 hover:text-slate-900 dark:hover:text-white hover:underline cursor-pointer disabled:opacity-50 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-slate-500 rounded px-1" x-text="isEnrichingDomain ? 'Enriching...' : 'Refresh WHOIS & ads.txt'"></button>
+                      </div>
                     </div>
                   </template>
                   <template x-if="!dossier?.domain_summary?.facts">
-                    <div class="text-[11px] text-slate-500 dark:text-slate-400 pt-1 border-t border-slate-100 dark:border-slate-800">
-                      WHOIS and ads.txt enrichment not yet populated for this domain.
+                    <div class="flex items-center justify-between gap-2 pt-2 border-t border-slate-100 dark:border-slate-800 text-[11px]">
+                      <span class="text-slate-500 dark:text-slate-400">WHOIS and ads.txt enrichment not yet populated for this domain.</span>
+                      <button type="button" @click="enrichPinDomain(false)" :disabled="isEnrichingDomain" class="px-2.5 py-1 rounded-lg border border-slate-200 dark:border-slate-700 bg-slate-900 hover:bg-slate-800 text-white dark:bg-slate-100 dark:hover:bg-white dark:text-slate-900 text-[10.5px] font-semibold shrink-0 transition cursor-pointer disabled:opacity-50 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-slate-500" x-text="isEnrichingDomain ? 'Enriching...' : 'Enrich Domain'"></button>
                     </div>
                   </template>
                 </div>
@@ -344,9 +348,14 @@ export function getPinDetailsIntelligenceHtml() {
             <!-- ROW 2 RIGHT (7/12): REACTIONS & VISUAL TELEMETRY -->
             <section class="xl:col-span-7 p-5 rounded-2xl border border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-900 shadow-xs flex flex-col justify-between gap-4 text-xs">
               <div class="space-y-3">
-                <div class="flex items-center justify-between border-b border-slate-100 dark:border-slate-800 pb-2">
+                <div class="flex items-center justify-between gap-2 border-b border-slate-100 dark:border-slate-800 pb-2">
                   <span class="text-[10.5px] font-semibold uppercase tracking-wider text-slate-500 dark:text-slate-400">Reactions &amp; Creative Signals</span>
-                  <span class="font-mono tabular-nums text-[11px] font-semibold text-slate-700 dark:text-slate-300" x-text="formatViralityRatio()"></span>
+                  <div class="flex items-center gap-2">
+                    <span class="font-mono tabular-nums text-[11px] font-semibold text-slate-700 dark:text-slate-300" x-text="formatViralityRatio()"></span>
+                    <template x-if="dossier?.creative?.repin_count == null">
+                      <button type="button" @click="triggerPidgetsRepinSync()" :disabled="isSyncingRepins" class="px-2 py-0.5 rounded-md border border-slate-200 dark:border-slate-700 bg-slate-50 hover:bg-slate-100 dark:bg-slate-800 dark:hover:bg-slate-700 text-[10px] font-semibold text-slate-700 dark:text-slate-200 cursor-pointer disabled:opacity-50 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-slate-500" x-text="isSyncingRepins ? 'Syncing...' : 'Sync Repins'"></button>
+                    </template>
+                  </div>
                 </div>
 
                 <div class="rounded-xl border border-slate-200 dark:border-slate-800 bg-slate-50/70 dark:bg-slate-950/60 overflow-hidden">

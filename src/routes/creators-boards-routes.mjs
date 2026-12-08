@@ -304,7 +304,6 @@ export async function creatorsBoardsRoutesPlugin(app) {
       competitorId: null
     }, numericWid);
     if (!own.ok) return jsonResponse(own.payload, own.status);
-    if (own.owned?.hasFullSweep !== true) return jsonResponse(FULL_SWEEP_REQUIRED_PAYLOAD, 403);
 
     const ownedCompId = Number(own.owned?.id);
     if (!Number.isInteger(ownedCompId) || ownedCompId <= 0) {

@@ -21,7 +21,8 @@
 export const CANONICAL_V6_MIGRATIONS = Object.freeze([
   Object.freeze({ version: '001', name: 'clean_schema' }),
   Object.freeze({ version: '002', name: 'workspace_settings_watchlist_and_defaults' }),
-  Object.freeze({ version: '003', name: 'related_engine_and_guest_discovery' })
+  Object.freeze({ version: '003', name: 'related_engine_and_guest_discovery' }),
+  Object.freeze({ version: '004', name: 'v6_watchlist_boards_and_studio_hygiene' })
 ]);
 
 export function isAppliedMapCanonicalV6(appliedMap, knownFiles = null) {

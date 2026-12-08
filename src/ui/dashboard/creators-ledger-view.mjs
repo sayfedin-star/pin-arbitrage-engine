@@ -49,7 +49,7 @@ export function renderCreatorsLedgerView({ safeFolderId = '' } = {}) {
                     <h2 class="text-sm font-semibold text-slate-900 dark:text-slate-100">Campaign Creators</h2>
                     <span class="px-2 py-0.5 rounded-md text-[11px] font-mono tabular-nums font-semibold bg-slate-100 dark:bg-slate-800 text-slate-700 dark:text-slate-300 border border-slate-200 dark:border-slate-700" x-text="(filteredCompetitors ? filteredCompetitors.length : 0) + ' creators'"></span>
                   </div>
-                  <p class="text-xs text-slate-500 dark:text-slate-400 mt-0.5">Creators tracked and discovered in this campaign.</p>
+                  <p class="text-xs text-slate-500 dark:text-slate-400 mt-0.5">Creators linked manually or discovered from campaign SERPs.</p>
                 </div>
                 <div class="flex flex-wrap items-center gap-2">
                   <button type="button" @click="openAssignExistingCreatorModal()"
@@ -183,8 +183,16 @@ export function renderCreatorsLedgerView({ safeFolderId = '' } = {}) {
                           <div class="min-w-0">
                             <div class="font-semibold text-slate-900 dark:text-slate-100 group-hover:underline truncate max-w-[220px]"
                                  x-text="decodeText(c.display_name || cleanHandle(c.username))"></div>
-                            <div class="text-[11px] font-mono tabular-nums text-slate-500 dark:text-slate-400 truncate max-w-[220px]"
-                                 x-text="'@' + cleanHandle(c.username)"></div>
+                            <div class="flex items-center gap-1.5 min-w-0 mt-0.5">
+                              <span class="text-[11px] font-mono tabular-nums text-slate-500 dark:text-slate-400 truncate max-w-[160px]"
+                                    x-text="'@' + cleanHandle(c.username)"></span>
+                              <template x-if="isCreatorWatchlisted(c)">
+                                <span class="inline-flex items-center px-1.5 py-0.5 rounded text-[10px] font-semibold bg-slate-900 text-white dark:bg-slate-100 dark:text-slate-900 shrink-0">Watchlisted</span>
+                              </template>
+                              <template x-if="!isCreatorWatchlisted(c) && (c.discovery_source === 'serp_auto' || c.discovery_source === 'discovered' || c.auto_discovered)">
+                                <span class="inline-flex items-center px-1.5 py-0.5 rounded text-[10px] font-semibold bg-slate-100 text-slate-600 border border-slate-200 dark:bg-slate-800 dark:text-slate-300 dark:border-slate-700 shrink-0">SERP Discovered</span>
+                              </template>
+                            </div>
                           </div>
                         </a>
                       </td>
@@ -244,26 +252,26 @@ export function renderCreatorsLedgerView({ safeFolderId = '' } = {}) {
                         <div class="inline-flex items-center justify-end gap-1.5">
                           <button type="button" @click.stop="openCreatorVisualFeed(c.username)"
                                   aria-label="Quick Peek 50 pins"
-                                  class="px-2.5 py-1 rounded-lg border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-900 hover:bg-slate-100 dark:hover:bg-slate-800 text-[11px] font-semibold text-slate-700 dark:text-slate-300 transition cursor-pointer whitespace-nowrap">
+                                  class="px-2.5 py-1 rounded-lg border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-900 hover:bg-slate-100 dark:hover:bg-slate-800 text-[11px] font-semibold text-slate-700 dark:text-slate-300 transition cursor-pointer whitespace-nowrap focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-slate-500">
                             Quick Peek 50
                           </button>
                           <button type="button" @click.stop="toggleCreatorWatchlist(c)"
-                                  class="inline-flex items-center gap-1 px-2.5 py-1 rounded-lg text-[11px] font-semibold transition cursor-pointer whitespace-nowrap"
-                                  :class="isCreatorWatchlisted(c.username)
+                                  class="inline-flex items-center gap-1 px-2.5 py-1 rounded-lg text-[11px] font-semibold transition cursor-pointer whitespace-nowrap focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-slate-500"
+                                  :class="isCreatorWatchlisted(c)
                                     ? 'bg-slate-900 text-white dark:bg-slate-100 dark:text-slate-900'
                                     : 'border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-900 hover:bg-slate-100 dark:hover:bg-slate-800 text-slate-700 dark:text-slate-300'">
-                            <span x-show="isCreatorWatchlisted(c.username)" class="inline-flex items-center gap-1">
+                            <span x-show="isCreatorWatchlisted(c)" class="inline-flex items-center gap-1">
                               <i data-lucide="check" class="w-3 h-3" aria-hidden="true"></i>
                               <span>Watchlisted</span>
                             </span>
-                            <span x-show="!isCreatorWatchlisted(c.username)" class="inline-flex items-center gap-1">
+                            <span x-show="!isCreatorWatchlisted(c)" class="inline-flex items-center gap-1">
                               <i data-lucide="plus" class="w-3 h-3" aria-hidden="true"></i>
                               <span>Watchlist</span>
                             </span>
                           </button>
                           <button type="button" @click.stop="deleteCompetitor(c)"
                                   :aria-label="scopedFolderId ? ('Remove @' + cleanHandle(c.username) + ' from campaign') : ('Remove @' + cleanHandle(c.username))"
-                                  class="px-2.5 py-1 rounded-lg border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-900 hover:bg-slate-100 dark:hover:bg-slate-800 text-[11px] font-semibold text-slate-600 dark:text-slate-400 hover:text-slate-900 dark:hover:text-slate-100 transition cursor-pointer">
+                                  class="px-2.5 py-1 rounded-lg border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-900 hover:bg-slate-100 dark:hover:bg-slate-800 text-[11px] font-semibold text-slate-600 dark:text-slate-400 hover:text-slate-900 dark:hover:text-slate-100 transition cursor-pointer focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-slate-500">
                             Remove
                           </button>
                         </div>

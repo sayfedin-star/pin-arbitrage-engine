@@ -211,9 +211,17 @@ export function buildUnifiedDossier({
 
   const creativeTitle = (masterRecord?.title || '') || `Pin ${cleanPinId}`;
   const creativeDescription = masterRecord?.description || '';
-  const creatorUsername = normalizePinterestUsername(masterRecord?.creator_username)
+  const pinnerUsername = normalizePinterestUsername(
+    pin?.pinner_username || masterRecord?.pinner_username || snapMeta.pinner?.username || newbornContextRow?.pinner_username || ''
+  ) || '';
+  const originCreatorUsername = normalizePinterestUsername(
+    pin?.origin_creator_username || masterRecord?.origin_creator_username ||
+    snapMeta.native_creator?.username || snapMeta.origin_pinner?.username || newbornContextRow?.origin_creator_username || ''
+  ) || '';
+  const creatorUsername = originCreatorUsername
+    || pinnerUsername
+    || normalizePinterestUsername(masterRecord?.creator_username)
     || normalizePinterestUsername(hubSerpRows[0]?.creator_username)
-    || normalizePinterestUsername(snapMeta.pinner?.username)
     || normalizePinterestUsername(snapMeta.domain_official_user?.username)
     || '';
   const boardName = toSafePrimitiveString(masterRecord?.board_name || hubSerpRows[0]?.board_name || snapMeta?.board_name || '');
@@ -314,6 +322,7 @@ export function buildUnifiedDossier({
     seed_status: relatedRaw.seed_status || 'not_seeded',
     last_crawled_at: relatedRaw.last_crawled_at || null,
     total_related_pins: Number(relatedRaw.total_related_pins || 0),
+    fresh_30d_count: Number(relatedRaw.fresh_30d_count ?? relatedRaw.arbitrage_summary?.fresh_candidate_count ?? 0),
     launch_url: relatedRaw.launch_url || `/api/pins/${cleanPinId}/related-pins/crawl`,
     arbitrage_summary: relatedRaw.arbitrage_summary || null,
     nodes: Array.isArray(relatedRaw.nodes) ? relatedRaw.nodes : [],
@@ -324,10 +333,7 @@ export function buildUnifiedDossier({
     success: true,
     pin_id: cleanPinId,
     focused_keyword_id: parsedFocusKwId,
-    watchlist: {
-      is_watchlisted: isWatchlisted,
-      item_id: watchlistItemId
-    },
+    watchlist: { is_watchlisted: isWatchlisted, item_id: watchlistItemId },
     creative: {
       title: creativeTitle,
       description: creativeDescription,
@@ -360,8 +366,8 @@ export function buildUnifiedDossier({
       is_carousel: isCarousel,
       has_ai_disclosure: Boolean(pin?.has_ai_disclosure ?? masterRecord?.has_ai_disclosure ?? newbornContextRow?.has_ai_disclosure ?? false),
       is_deleted: Boolean(masterRecord?.metadata?.is_deleted || (masterRecord?.metadata?.status === 'archived_404')),
-      pinner_username: normalizePinterestUsername(pin?.pinner_username || masterRecord?.pinner_username || snapMeta.pinner?.username || newbornContextRow?.pinner_username || '') || null,
-      origin_creator_username: normalizePinterestUsername(pin?.origin_creator_username || masterRecord?.origin_creator_username || snapMeta.origin_pinner?.username || newbornContextRow?.origin_creator_username || '') || null,
+      pinner_username: pinnerUsername || (isRepin ? (normalizePinterestUsername(masterRecord?.creator_username) || null) : null),
+      origin_creator_username: originCreatorUsername || null,
       board_id: pin?.board_id || masterRecord?.board_id || newbornContextRow?.board_id || null,
       board_name: boardName,
       board_url: boardUrl,
@@ -416,6 +422,9 @@ export function buildUnifiedDossier({
         sanitized.creative.daily_save_velocity = 0;
         sanitized.creative.daily_repin_velocity = 0;
         if (sanitized.creative.delta_saves_24h !== null) sanitized.creative.delta_saves_24h = 0;
+        if (sanitized.creative.delta_repins_24h !== null) sanitized.creative.delta_repins_24h = 0;
+      } else if (headRow.is_repin_hydration_jump) {
+        sanitized.creative.daily_repin_velocity = 0;
         if (sanitized.creative.delta_repins_24h !== null) sanitized.creative.delta_repins_24h = 0;
       } else if (headRow.daily_repin_velocity !== null && headRow.daily_repin_velocity !== undefined && Number.isFinite(Number(headRow.daily_repin_velocity))) {
         sanitized.creative.daily_repin_velocity = Number(headRow.daily_repin_velocity);

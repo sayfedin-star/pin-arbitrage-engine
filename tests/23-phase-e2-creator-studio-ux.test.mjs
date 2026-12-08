@@ -166,7 +166,7 @@ describe('Phase E2: Self-Sufficient Creator Studio View B, Unified Modal & Hygie
     });
   });
 
-  it('3. View B Show 50 Pins & Board Peek 50 enforce Full Sweep gate, data.success envelope, and boardFeedModalTitle reset', async () => {
+  it('3. View B Show 50 Pins & Board Peek 50 work in zero-cookie metrics_only mode, enforce data.success envelope, and reset boardFeedModalTitle', async () => {
     const { app, requests } = makeDashboardRig({
       fetchImpl: async (url) => {
         if (url === '/api/creators/artisan_baker/latest-pins') {
@@ -195,26 +195,27 @@ describe('Phase E2: Self-Sufficient Creator Studio View B, Unified Modal & Hygie
     app.activeCreator = { id: 12, username: 'artisan_baker', display_name: 'Artisan Baker' };
     app.activeCreatorDetail = { has_full_sweep: false, domains: [], profile: { website_domain: 'bakingpro.com' } };
 
-    // Board Peek 50 is blocked cleanly in metrics_only mode (zero network requests)
+    // V6: Board Peek 50 is unlocked in zero-cookie metrics_only mode (zero Full Sweep wall)
     await app.openBoardVisualFeed({ board_id: 'b_501', name: 'Sourdough Starters' });
-    assert.equal(requests.length, 0, 'openBoardVisualFeed must not call board endpoint when has_full_sweep === false');
-    assert.equal(app.isVisualFeedModalOpen, false);
+    assert.ok(requests.some((r) => r.url.startsWith('/api/creators/artisan_baker/boards/b_501/latest-pins')), 'openBoardVisualFeed must fetch board latest-pins even when has_full_sweep === false');
+    assert.equal(app.isVisualFeedModalOpen, true);
+    assert.equal(app.boardFeedModalTitle, 'Sourdough Starters');
+    assert.equal(app.visualFeedPins.length, 1);
+    assert.equal(app.visualFeedPins[0].id, '111000000000003');
 
-    // Creator Show 50 Pins works in metrics_only mode via GET /api/creators/:username/latest-pins
+    // Creator Show 50 Pins clears stale boardFeedModalTitle and preserves in_workspace_db gating
     await app.openCreatorVisualFeed('artisan_baker');
     assert.equal(app.isVisualFeedModalOpen, true);
-    assert.equal(app.boardFeedModalTitle, '', 'Creator Show 50 Pins must leave boardFeedModalTitle empty');
+    assert.equal(app.boardFeedModalTitle, '', 'Creator Show 50 Pins must clear boardFeedModalTitle');
     assert.equal(app.visualFeedPins.length, 2);
     assert.equal(app.visualFeedPins[0].in_workspace_db, false);
     assert.equal(app.visualFeedPins[1].in_workspace_db, true);
 
-    // Board Peek 50 succeeds once has_full_sweep === true
+    // Board Peek 50 continues to work when has_full_sweep === true
     app.activeCreatorDetail = { has_full_sweep: true, domains: [], profile: { website_domain: 'bakingpro.com' } };
     await app.openBoardVisualFeed({ board_id: 'b_501', name: 'Sourdough Starters' });
-    assert.ok(requests.some((r) => r.url.startsWith('/api/creators/artisan_baker/boards/b_501/latest-pins')));
     assert.equal(app.boardFeedModalTitle, 'Sourdough Starters');
     assert.equal(app.visualFeedPins.length, 1);
-    assert.equal(app.visualFeedPins[0].id, '111000000000003');
 
     // Re-opening Creator Show 50 Pins clears stale boardFeedModalTitle
     await app.openCreatorVisualFeed('artisan_baker');

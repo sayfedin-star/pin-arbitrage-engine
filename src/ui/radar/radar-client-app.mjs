@@ -33,27 +33,13 @@ export function getRadarClientAppScript() {
         var rawFolderId = String(pageData.folderId || '').trim();
         var scopedFolderId = /^\\d+$/.test(rawFolderId) ? rawFolderId : '';
 
-        function makeRequestGate() {
-          if (typeof window !== 'undefined' && window.PAE && typeof window.PAE.createRequestGate === 'function') {
-            return window.PAE.createRequestGate();
-          }
-          return {
-            _seq: 0,
-            next: function() {
-              var s = ++this._seq;
-              var selfGate = this;
-              return { seq: s, signal: undefined, isCurrent: function() { return s === selfGate._seq; } };
-            }
-          };
-        }
-        var pulseGate = makeRequestGate();
-        var creatorsGate = makeRequestGate();
-        var domainsGate = makeRequestGate();
+        var base = window.PAE.createStudioBaseMethods({ decodeMethodNames: ['decodeTitle'] });
+        var pulseGate = base.createRequestGate();
+        var creatorsGate = base.createRequestGate();
+        var domainsGate = base.createRequestGate();
 
         return {
-          ...window.PAE.createStudioBaseMethods({
-            decodeMethodNames: ['decodeTitle']
-          }),
+          ...base,
           isDark: (typeof document !== 'undefined' && document.documentElement)
             ? document.documentElement.classList.contains('dark')
             : false,
@@ -113,12 +99,8 @@ export function getRadarClientAppScript() {
             this.loadAll();
           },
 
-          fmtNum(n) {
-            return window.PAE.formatCeilingMetric(n, { compact: true });
-          },
-
           fmtSigned(n) {
-            return window.PAE.formatSignedDelta(n, { compact: true });
+            return this.formatSignedDelta(n, { compact: true });
           },
 
           isOrganicDomain(dom) {

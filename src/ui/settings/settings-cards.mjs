@@ -93,7 +93,7 @@ export function getSettingsCoreCardsHtml() {
                 Auto-Track SERP Creators
               </label>
               <p class="text-[11px] text-slate-500 dark:text-slate-400 leading-relaxed">
-                Automatically enroll active SERP creators into daily metrics-only tracking. Dead (0, 0) and (1, 1) accounts are excluded while keeping their pins.
+                Automatically link active SERP creators into Campaign Creators for daily metrics-only tracking without adding them to your Watchlist. Dead (0, 0) and (1, 1) accounts are pruned automatically while keeping their pins.
               </p>
             </div>
             <div class="flex items-center gap-2 shrink-0 pt-0.5">

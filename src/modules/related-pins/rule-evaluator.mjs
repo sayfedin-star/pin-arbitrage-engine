@@ -12,13 +12,52 @@
  *   across `campaign_pin_graph_seeds` & `competitor_seed_pins` with cached `candidate_graph_nodes` reuse.
  */
 
+import { runInTx } from '../../db/client.mjs';
 import {
   DEFAULT_WORKSPACE_ID,
   DEFAULT_WORKSPACE_SETTINGS,
   normalizePinGraphRules,
   parsePositiveWorkspaceId
 } from '../workspaces/context.mjs';
+import { ingestPinsBatch } from '../pins/repository.mjs';
+import { enrollCampaignTrackedPinsTx } from '../keywords/campaign-enrollment.mjs';
 import { isValidPinId } from '../../http/security-and-response.mjs';
+
+export function buildMasterRecordFromRelatedCandidate(c) {
+  const pid = String(c?.candidate_pin_id || c?.pin_id || '').trim();
+  const rawSaves = c?.saves ?? c?.save_count;
+  const hasSaves = rawSaves !== null && rawSaves !== undefined && Number.isFinite(Number(rawSaves));
+  const rawRepins = c?.repins ?? c?.repin_count;
+  const parsedRepins = rawRepins !== null && rawRepins !== undefined && Number.isFinite(Number(rawRepins))
+    ? Math.max(0, Math.round(Number(rawRepins)))
+    : null;
+  const isUnhydratedZeroRepin = parsedRepins === 0 && c?.has_explicit_repins === false && c?.is_hydrated !== true;
+  const effectiveRepins = isUnhydratedZeroRepin ? null : parsedRepins;
+  const hasRepins = effectiveRepins !== null;
+  return {
+    pin_id: pid,
+    title: c?.title || '',
+    image_url: c?.image_url || '',
+    dominant_color: c?.dominant_color || '#888888',
+    domain: c?.clean_domain || c?.domain || null,
+    clean_domain: c?.clean_domain || null,
+    destination_url: c?.destination_url || null,
+    creator_username: c?.creator_username || null,
+    created_at_pinterest: c?.pin_created_at || c?.created_at_pinterest || null,
+    save_count: hasSaves ? Math.max(0, Math.round(Number(rawSaves))) : null,
+    has_explicit_saves: hasSaves,
+    repin_count: effectiveRepins,
+    has_explicit_repins: hasRepins,
+    is_hydrated: Boolean(c?.is_hydrated || hasRepins),
+    is_product: Boolean(c?.is_product),
+    is_video: Boolean(c?.is_video),
+    was_live_scraped: false,
+    metadata: {
+      related_seed_pin_id: c?.seed_pin_id || null,
+      provenance_engine: c?.provenance_engine || 'P2P_TWO_TOWER'
+    }
+  };
+}
 
 const MS_PER_DAY = 86_400_000;
 
@@ -241,6 +280,19 @@ export async function planSeedDedupAndReuse(sql, {
               WHERE cgn_chk.seed_pin_id = csp.pin_id
             )
           GROUP BY csp.pin_id
+          UNION ALL
+          SELECT ww.entity_key AS pin_id, MAX(ww.last_swept_at) AS last_crawled_at
+          FROM workspace_watchlist ww
+          WHERE ww.workspace_id = ${wid}
+            AND ww.entity_type = 'pin'
+            AND ww.entity_key = ANY(${allSeedIds}::text[])
+            AND ww.last_swept_at IS NOT NULL
+            AND ww.last_swept_at >= NOW() - make_interval(days => ${dedupDays}::int)
+            AND EXISTS (
+              SELECT 1 FROM candidate_graph_nodes cgn_chk
+              WHERE cgn_chk.seed_pin_id = ww.entity_key
+            )
+          GROUP BY ww.entity_key
         )
         SELECT pin_id, MAX(last_crawled_at) AS last_crawled_at
         FROM seed_history
@@ -276,7 +328,7 @@ export async function planSeedDedupAndReuse(sql, {
       SELECT
         cgn.seed_pin_id,
         cgn.candidate_pin_id,
-        COALESCE(ump.title, cgn.title) AS title,
+        COALESCE(NULLIF(BTRIM(ump.title), ''), NULLIF(BTRIM(cgn.title), '')) AS title,
         COALESCE(ump.image_url, cgn.image_url) AS image_url,
         COALESCE(ump.dominant_color, cgn.dominant_color) AS dominant_color,
         COALESCE(ump.creator_username, cgn.creator_username) AS creator_username,
@@ -298,68 +350,70 @@ export async function planSeedDedupAndReuse(sql, {
     `;
     reusedEdges = Array.isArray(cachedNodes) ? cachedNodes : [];
 
-    const qualifiedSet = new Set();
+    const qualifiedEdgesByPin = new Map();
     for (const edge of reusedEdges) {
       const candPinId = String(edge?.candidate_pin_id || '').trim();
-      if (!isValidPinId(candPinId)) continue;
-      if (evaluatePinGraphCandidateRules(edge, mergedRules, { nowMs })) {
-        qualifiedSet.add(candPinId);
+      if (!isValidPinId(candPinId) || candPinId === String(edge?.seed_pin_id || '').trim()) continue;
+      if (evaluatePinGraphCandidateRules(edge, mergedRules, { nowMs }) && !qualifiedEdgesByPin.has(candPinId)) {
+        qualifiedEdgesByPin.set(candPinId, edge);
       }
     }
-    qualifiedReusedPinIds.push(...Array.from(qualifiedSet).sort((a, b) => a.localeCompare(b)));
+    qualifiedReusedPinIds.push(...Array.from(qualifiedEdgesByPin.keys()).sort((a, b) => a.localeCompare(b)));
 
     if (fid !== null && linkReusedToCampaign) {
-      // Stamp caller workspace's own NOW() crawl timestamp (never a foreign workspace's earlier timestamp)
-      await sql`
-        INSERT INTO universal_master_pins (pin_id, first_discovered_pillar, first_discovered_at, last_scraped_at)
-        SELECT p.pin_id, 'related', NOW(), NOW()
-        FROM UNNEST(${freshIds}::text[]) AS p(pin_id)
-        ORDER BY p.pin_id ASC
-        ON CONFLICT (pin_id) DO NOTHING;
-      `;
-      await sql`
-        INSERT INTO campaign_pin_graph_seeds (
-          folder_id, workspace_id, seed_pin_id, source_type, status, last_crawled_at, created_at
-        )
-        SELECT
-          ${fid},
-          ${wid},
-          p.pin_id,
-          'trigger',
-          'crawled',
-          NOW(),
-          NOW()
-        FROM UNNEST(${freshIds}::text[]) AS p(pin_id)
-        ORDER BY p.pin_id ASC
-        ON CONFLICT (folder_id, seed_pin_id) DO UPDATE SET
-          status = 'crawled',
-          last_crawled_at = NOW()
-        WHERE campaign_pin_graph_seeds.workspace_id = ${wid};
-      `;
-
-      if (qualifiedReusedPinIds.length > 0) {
-        await sql`
+      // Stamp caller workspace's own NOW() crawl timestamp and atomically enroll qualifying
+      // non-discarded candidates via UMP-first `ingestPinsBatch` + `enrollCampaignTrackedPinsTx`.
+      linkedCampaignCount = await runInTx(sql, async (tx) => {
+        await tx`
           INSERT INTO universal_master_pins (pin_id, first_discovered_pillar, first_discovered_at, last_scraped_at)
           SELECT p.pin_id, 'related', NOW(), NOW()
-          FROM UNNEST(${qualifiedReusedPinIds}::text[]) AS p(pin_id)
+          FROM UNNEST(${freshIds}::text[]) AS p(pin_id)
           ORDER BY p.pin_id ASC
           ON CONFLICT (pin_id) DO NOTHING;
         `;
-        const linked = await sql`
-          INSERT INTO campaign_tracked_pins (
-            folder_id, workspace_id, pin_id, source_type, source_ref, is_active, added_at
+        await tx`
+          INSERT INTO campaign_pin_graph_seeds (
+            folder_id, workspace_id, seed_pin_id, source_type, status, last_crawled_at, created_at
           )
-          SELECT ${fid}, ${wid}, p.pin_id, 'related', 'pin_graph_cache_reuse', TRUE, NOW()
-          FROM UNNEST(${qualifiedReusedPinIds}::text[]) AS p(pin_id)
+          SELECT
+            ${fid},
+            ${wid},
+            p.pin_id,
+            'trigger',
+            'crawled',
+            NOW(),
+            NOW()
+          FROM UNNEST(${freshIds}::text[]) AS p(pin_id)
           ORDER BY p.pin_id ASC
-          ON CONFLICT (folder_id, pin_id, source_type) DO UPDATE SET
-            is_active = TRUE
-          RETURNING pin_id;
+          ON CONFLICT (folder_id, seed_pin_id) DO UPDATE SET
+            status = 'crawled',
+            last_crawled_at = NOW()
+          WHERE campaign_pin_graph_seeds.workspace_id = ${wid};
         `;
-        linkedCampaignCount = Array.isArray(linked) && linked.length > 0
-          ? linked.length
-          : qualifiedReusedPinIds.length;
-      }
+
+        if (qualifiedReusedPinIds.length === 0) return 0;
+
+        const discardedRows = await tx`
+          SELECT pin_id
+          FROM workspace_newborn_pins
+          WHERE workspace_id = ${wid}
+            AND pin_id = ANY(${qualifiedReusedPinIds}::text[])
+            AND stage = 'discarded';
+        `;
+        const discardedSet = new Set((Array.isArray(discardedRows) ? discardedRows : []).map((r) => String(r?.pin_id || '').trim()));
+        const activePinIds = qualifiedReusedPinIds.filter((pid) => !discardedSet.has(pid));
+        if (activePinIds.length === 0) return 0;
+
+        const masterBatch = activePinIds.map((pid) => buildMasterRecordFromRelatedCandidate(qualifiedEdgesByPin.get(pid)));
+        await ingestPinsBatch(tx, masterBatch, { pillar: 'related', inTransaction: true });
+        return await enrollCampaignTrackedPinsTx(tx, {
+          folderId: fid,
+          workspaceId: wid,
+          pinIds: activePinIds,
+          sourceType: 'related',
+          sourceRef: 'pin_graph_cache_reuse'
+        });
+      });
     }
   }
 

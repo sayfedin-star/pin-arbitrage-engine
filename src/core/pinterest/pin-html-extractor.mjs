@@ -1,19 +1,21 @@
 /**
  * src/core/pinterest/pin-html-extractor.mjs
  *
- * Multi-stage HTML / Relay v3 / JSON-LD / OpenGraph Pin Extraction.
+ * Multi-stage HTML / Relay v3 / JSON-LD / OpenGraph Pin Extraction (`< 430 LOC`).
+ * Resolves authentic pin titles via `L0` `pin-title-engine.mjs` and captures AI vision
+ * captions strictly into `auto_alt_text` without double-decoding HTML entities.
  */
 
 import { decodeHtmlEntities } from '../../domain/normalizers.mjs';
+import { extractAuthenticPinTitle, isAiVisionCaptionTitle } from '../../domain/pin-title-engine.mjs';
 import { parseCleanMetric } from './pin-metrics.mjs';
 import { findPinInTree, formatPin } from './pin-formatter.mjs';
+
+const FORBIDDEN_KEYS = new Set(['__proto__', 'constructor', 'prototype']);
 
 /**
  * Extracts all JSON payloads from __PWS_RELAY_REGISTER_COMPLETED_REQUEST__(requestId, payload)
  * calls using quote/escape-aware balanced brace parsing.
- *
- * @param {string} rawHtml
- * @returns {Array<object>} Array of parsed JSON payloads
  */
 export function extractRelayCompletedPayloads(rawHtml) {
   if (!rawHtml || typeof rawHtml !== 'string') return [];
@@ -37,30 +39,21 @@ export function extractRelayCompletedPayloads(rawHtml) {
     for (let i = cursor + 1; i < html.length; i++) {
       const ch = html[i];
       if (argQuote) {
-        if (argEscaped) {
-          argEscaped = false;
-        } else if (ch === '\\') {
-          argEscaped = true;
-        } else if (ch === argQuote) {
-          argQuote = null;
-        }
-      } else {
-        if (ch === '"' || ch === "'" || ch === '`') {
-          argQuote = ch;
-        } else if (ch === '(' || ch === '{' || ch === '[') {
-          argDepth++;
-        } else if (ch === '}' || ch === ']') {
-          if (argDepth > 0) argDepth--;
-        } else if (ch === ')') {
-          if (argDepth === 0) {
-            searchPos = i + 1;
-            break;
-          }
-          argDepth--;
-        } else if (ch === ',' && argDepth === 0) {
-          firstComma = i;
-          break;
-        }
+        if (argEscaped) argEscaped = false;
+        else if (ch === '\\') argEscaped = true;
+        else if (ch === argQuote) argQuote = null;
+      } else if (ch === '"' || ch === "'" || ch === '`') {
+        argQuote = ch;
+      } else if (ch === '(' || ch === '{' || ch === '[') {
+        argDepth++;
+      } else if (ch === '}' || ch === ']') {
+        if (argDepth > 0) argDepth--;
+      } else if (ch === ')') {
+        if (argDepth === 0) { searchPos = i + 1; break; }
+        argDepth--;
+      } else if (ch === ',' && argDepth === 0) {
+        firstComma = i;
+        break;
       }
     }
 
@@ -80,44 +73,27 @@ export function extractRelayCompletedPayloads(rawHtml) {
     let inString = false;
     let isEscaped = false;
     let foundEnd = -1;
-
     for (let i = braceStart; i < html.length; i++) {
       const ch = html[i];
       if (inString) {
-        if (isEscaped) {
-          isEscaped = false;
-        } else if (ch === '\\') {
-          isEscaped = true;
-        } else if (ch === '"') {
-          inString = false;
-        }
-      } else {
-        if (ch === '"') {
-          inString = true;
-        } else if (ch === '{') {
-          depth++;
-        } else if (ch === '}') {
-          depth--;
-          if (depth === 0) {
-            foundEnd = i + 1;
-            break;
-          }
-        }
+        if (isEscaped) isEscaped = false;
+        else if (ch === '\\') isEscaped = true;
+        else if (ch === '"') inString = false;
+      } else if (ch === '"') {
+        inString = true;
+      } else if (ch === '{') {
+        depth++;
+      } else if (ch === '}') {
+        depth--;
+        if (depth === 0) { foundEnd = i + 1; break; }
       }
     }
 
-    if (foundEnd === -1) {
-      searchPos = braceStart + 1;
-      continue;
-    }
-
+    if (foundEnd === -1) { searchPos = braceStart + 1; continue; }
     searchPos = foundEnd;
     try {
-      const jsonStr = html.slice(braceStart, foundEnd);
-      const parsed = JSON.parse(jsonStr);
-      if (parsed && typeof parsed === 'object') {
-        results.push(parsed);
-      }
+      const parsed = JSON.parse(html.slice(braceStart, foundEnd));
+      if (parsed && typeof parsed === 'object') results.push(parsed);
     } catch (_) {}
   }
 
@@ -126,8 +102,7 @@ export function extractRelayCompletedPayloads(rawHtml) {
 
 function extractMetaContent(html, attrName, attrValue, { decode = true } = {}) {
   const escapedVal = attrValue.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
-  const tagRegex = new RegExp(`<meta\\b[^>]*\\b${attrName}=["']${escapedVal}["'][^>]*>`, 'i');
-  const tagMatch = html.match(tagRegex);
+  const tagMatch = html.match(new RegExp(`<meta\\b[^>]*\\b${attrName}=["']${escapedVal}["'][^>]*>`, 'i'));
   if (!tagMatch) return undefined;
   const contentMatch = tagMatch[0].match(/\bcontent=["']([^"']*)["']/i);
   return contentMatch ? (decode ? decodeHtmlEntities(contentMatch[1]) : contentMatch[1]) : undefined;
@@ -136,19 +111,21 @@ function extractMetaContent(html, attrName, attrValue, { decode = true } = {}) {
 function mergePinFieldsNonDestructive(target, incoming) {
   if (!incoming || typeof incoming !== 'object') return;
   for (const [k, v] of Object.entries(incoming)) {
-    if (k === '__proto__' || k === 'constructor' || k === 'prototype') continue;
-    if (v === undefined || v === null) continue;
+    if (FORBIDDEN_KEYS.has(k) || v === undefined || v === null) continue;
     const existing = target[k];
     const isEmptyIncoming =
       v === '' ||
       (Array.isArray(v) && v.length === 0) ||
       (typeof v === 'object' && !Array.isArray(v) && Object.keys(v).length === 0);
-    if (existing !== undefined && existing !== null && existing !== '' && isEmptyIncoming) {
-      continue;
-    }
-    if (existing === undefined || existing === null || existing === '') {
-      target[k] = v;
-    }
+    if (existing !== undefined && existing !== null && existing !== '' && isEmptyIncoming) continue;
+    if (existing === undefined || existing === null || existing === '') target[k] = v;
+  }
+}
+
+function captureAiAlt(target, rawVal) {
+  if (typeof rawVal !== 'string' || !rawVal.trim()) return;
+  if (isAiVisionCaptionTitle(rawVal) && !target.auto_alt_text) {
+    target.auto_alt_text = decodeHtmlEntities(rawVal).replace(/\s+/g, ' ').trim().slice(0, 300);
   }
 }
 
@@ -161,10 +138,7 @@ function mergeRelayV3Pin(target, v3) {
   const prevPinner = target.pinner && typeof target.pinner === 'object' ? { ...target.pinner } : null;
 
   for (const [k, v] of Object.entries(v3 || {})) {
-    if (k === '__proto__' || k === 'constructor' || k === 'prototype') continue;
-    if (v !== undefined && v !== null) {
-      target[k] = v;
-    }
+    if (!FORBIDDEN_KEYS.has(k) && v !== undefined && v !== null) target[k] = v;
   }
 
   if (prevTitle && !v3.title) target.title = prevTitle;
@@ -181,8 +155,11 @@ function mergeRelayV3Pin(target, v3) {
     if (v3.imageSpec_orig) target.images['orig'] = v3.imageSpec_orig;
   }
 
-  if (v3.seoAltText) target.seoAltText = v3.seoAltText;
-  if (v3.altText) target.altText = v3.altText;
+  if (v3.autoAltText || v3.auto_alt_text) {
+    target.auto_alt_text = decodeHtmlEntities(String(v3.autoAltText || v3.auto_alt_text)).replace(/\s+/g, ' ').trim().slice(0, 300);
+  }
+  if (v3.seoAltText) { target.seoAltText = v3.seoAltText; captureAiAlt(target, v3.seoAltText); }
+  if (v3.altText) { target.altText = v3.altText; captureAiAlt(target, v3.altText); }
   if (v3.title) target.title = v3.title;
   if (v3.gridTitle && !target.title) target.title = v3.gridTitle;
 
@@ -191,27 +168,15 @@ function mergeRelayV3Pin(target, v3) {
   if (v3.description && (!target.description || v3.description.length > target.description.length)) {
     target.description = v3.description;
   }
-  if (v3.gridDescription && !target.description) {
-    target.description = v3.gridDescription;
+  if (v3.gridDescription && !target.description) target.description = v3.gridDescription;
+
+  for (const key of ['seoTitle', 'seoDescription', 'link', 'domain', 'dominantColor', 'createdAt', 'created_at']) {
+    if (v3[key]) target[key] = v3[key];
   }
 
-  if (v3.seoTitle) target.seoTitle = v3.seoTitle;
-  if (v3.seoDescription) target.seoDescription = v3.seoDescription;
-  if (v3.link) target.link = v3.link;
-  if (v3.domain) target.domain = v3.domain;
-  if (v3.dominantColor) target.dominantColor = v3.dominantColor;
-  if (v3.createdAt) target.createdAt = v3.createdAt;
-  if (v3.created_at) target.created_at = v3.created_at;
-
   const isCarouselPin = Boolean(
-    v3.isCarousel ||
-    v3.is_carousel ||
-    v3.carouselData ||
-    v3.carousel_data ||
-    v3.carousel_slots ||
-    v3.method === 'carousel' ||
-    v3.creation_method === 'carousel' ||
-    v3.creationMethod === 'carousel'
+    v3.isCarousel || v3.is_carousel || v3.carouselData || v3.carousel_data || v3.carousel_slots ||
+    v3.method === 'carousel' || v3.creation_method === 'carousel' || v3.creationMethod === 'carousel'
   );
   if (isCarouselPin) {
     target.is_carousel = true;
@@ -228,9 +193,7 @@ function mergeRelayV3Pin(target, v3) {
   if (v3.attribution?.provider_name) target.provider_name = v3.attribution.provider_name;
 
   if (v3.aggregatedPinData) {
-    if (v3.aggregatedPinData.entityId) {
-      target.aggregated_pin_data_id = String(v3.aggregatedPinData.entityId);
-    }
+    if (v3.aggregatedPinData.entityId) target.aggregated_pin_data_id = String(v3.aggregatedPinData.entityId);
     if (v3.aggregatedPinData.aggregatedStats) {
       const incomingStats = v3.aggregatedPinData.aggregatedStats;
       const mergedSaves = incomingStats.saves ?? incomingStats.saveCount ?? prevAggStats?.saves ?? prevAggStats?.save_count ?? null;
@@ -246,16 +209,13 @@ function mergeRelayV3Pin(target, v3) {
     }
   }
 
-  if (prevPinner && !target.pinner) {
-    target.pinner = prevPinner;
-  }
+  if (prevPinner && !target.pinner) target.pinner = prevPinner;
   if (v3.closeupUnifiedAttribution) {
     target.closeupUnifiedAttribution = v3.closeupUnifiedAttribution;
     if (!target.pinner) target.pinner = { ...(prevPinner || {}) };
     if (v3.closeupUnifiedAttribution.followerCount !== undefined && v3.closeupUnifiedAttribution.followerCount !== null) {
       target.pinner.follower_count = v3.closeupUnifiedAttribution.followerCount;
     }
-    // Only assign authentic handle (`username`); never copy display `name` into `username`
     if (v3.closeupUnifiedAttribution.username) {
       target.pinner.username = v3.closeupUnifiedAttribution.username;
     } else if (prevPinner?.username && !target.pinner.username) {
@@ -268,13 +228,9 @@ function mergeRelayV3Pin(target, v3) {
 }
 
 /**
- * Extract pin data from raw HTML using the multi-stage fallback hierarchy:
- * 1. __PWS_DATA__ SSR JSON script tag
- * 2. Relay Completed Requests (__PWS_RELAY_REGISTER_COMPLETED_REQUEST__)
- * 3. Prefetched Queries (__PWS_RELAY_PREFETCHED_QUERIES__)
- * 4. Inline JSON Data Blocks (<script type="application/json">)
- * 5. JSON-LD schema (<script type="application/ld+json">)
- * 6. OpenGraph / pinterest:* meta tags
+ * Extract pin data from raw HTML using the 6-stage fallback hierarchy:
+ * 1. __PWS_DATA__  2. Relay Completed Requests  3. Prefetched Queries
+ * 4. Inline application/json  5. JSON-LD + pinterest:* meta  6. OpenGraph meta
  */
 export function extractPinFromHtml(rawHtml, pinId) {
   if (!rawHtml || typeof rawHtml !== 'string') return null;
@@ -282,30 +238,20 @@ export function extractPinFromHtml(rawHtml, pinId) {
 
   let mergedPin = null;
 
-  // Stage 1: __PWS_DATA__ script tag
   const pwsMatch = html.match(/<script[^>]*id="__PWS_DATA__"[^>]*>([\s\S]*?)<\/script>/i);
   if (pwsMatch) {
     try {
-      const data = JSON.parse(pwsMatch[1]);
-      const found = findPinInTree(data, pinId);
-      if (found) {
-        mergedPin = { ...found };
-      }
+      const found = findPinInTree(JSON.parse(pwsMatch[1]), pinId);
+      if (found) mergedPin = { ...found };
     } catch (_) {}
   }
 
-  // Stage 2: Relay Completed Requests
-  const relayPayloads = extractRelayCompletedPayloads(html);
-  for (const payload of relayPayloads) {
+  const targetId = String(pinId || '').trim();
+  for (const payload of extractRelayCompletedPayloads(html)) {
     try {
       const v3 = payload?.data?.v3GetPinQueryv2?.data;
-      const targetId = String(pinId || '').trim();
       const v3ExactMatch = Boolean(
-        v3 && (
-          !targetId ||
-          String(v3.entityId || '') === targetId ||
-          String(v3.id || '') === targetId
-        )
+        v3 && (!targetId || String(v3.entityId || '') === targetId || String(v3.id || '') === targetId)
       );
       if (v3ExactMatch) {
         if (!mergedPin) mergedPin = {};
@@ -320,12 +266,10 @@ export function extractPinFromHtml(rawHtml, pinId) {
     } catch (_) {}
   }
 
-  // Stage 3: Prefetched Queries (non-destructive merge)
   const prefetchMatch = html.match(/__PWS_RELAY_PREFETCHED_QUERIES__\s*=\s*([\s\S]*?);<\/script>/i);
   if (prefetchMatch) {
     try {
-      const data = JSON.parse(prefetchMatch[1]);
-      const found = findPinInTree(data, pinId);
+      const found = findPinInTree(JSON.parse(prefetchMatch[1]), pinId);
       if (found) {
         if (!mergedPin) mergedPin = { ...found };
         else mergePinFieldsNonDestructive(mergedPin, found);
@@ -333,12 +277,9 @@ export function extractPinFromHtml(rawHtml, pinId) {
     } catch (_) {}
   }
 
-  // Stage 4: Inline application/json script blocks (non-destructive merge)
-  const jsonBlocks = html.matchAll(/<script[^>]*type="application\/json"[^>]*>([\s\S]*?)<\/script>/gi);
-  for (const block of jsonBlocks) {
+  for (const block of html.matchAll(/<script[^>]*type="application\/json"[^>]*>([\s\S]*?)<\/script>/gi)) {
     try {
-      const data = JSON.parse(block[1]);
-      const found = findPinInTree(data, pinId);
+      const found = findPinInTree(JSON.parse(block[1]), pinId);
       if (found) {
         if (!mergedPin) mergedPin = { ...found };
         else mergePinFieldsNonDestructive(mergedPin, found);
@@ -346,19 +287,16 @@ export function extractPinFromHtml(rawHtml, pinId) {
     } catch (_) {}
   }
 
-  // Stage 5: JSON-LD Schema (all blocks) + Attribute-Order-Agnostic pinterest:* Meta Tags
   const pinSavesMeta = extractMetaContent(html, 'name', 'pinterest:saves');
   const pinRepinsMeta = extractMetaContent(html, 'name', 'pinterest:repins');
   let ogSaves = pinSavesMeta !== undefined ? parseCleanMetric(pinSavesMeta, null, { preserveCeiling: true }) : null;
   const ogRepins = pinRepinsMeta !== undefined ? parseCleanMetric(pinRepinsMeta, null, { preserveCeiling: true }) : null;
   let ldReactionCount = null;
 
-  const jsonLdBlocks = html.matchAll(/<script[^>]*type=["']application\/ld\+json["'][^>]*>([\s\S]*?)<\/script>/gi);
-  for (const jsonLdMatch of jsonLdBlocks) {
+  for (const jsonLdMatch of html.matchAll(/<script[^>]*type=["']application\/ld\+json["'][^>]*>([\s\S]*?)<\/script>/gi)) {
     try {
       const ld = JSON.parse(jsonLdMatch[1]);
-      const ldItems = Array.isArray(ld) ? ld : [ld];
-      for (const ldObj of ldItems) {
+      for (const ldObj of (Array.isArray(ld) ? ld : [ld])) {
         if (!ldObj || typeof ldObj !== 'object') continue;
         if (!mergedPin) mergedPin = {};
         if (ldObj.name && !mergedPin.title) mergedPin.title = ldObj.name;
@@ -387,12 +325,9 @@ export function extractPinFromHtml(rawHtml, pinId) {
           for (const stat of ldObj.interactionStatistic) {
             if (!stat || typeof stat !== 'object') continue;
             const rawCount = stat.userInteractionCount;
-            const cleanedRawCount = rawCount !== undefined && rawCount !== null
-              ? String(rawCount).replace(/,/g, '').trim()
-              : '';
-            const hasFiniteCount = cleanedRawCount !== '' && Number.isFinite(Number(cleanedRawCount));
-            if (!hasFiniteCount) continue;
-            const count = parseCleanMetric(cleanedRawCount, null, { preserveCeiling: true });
+            const cleanedRaw = rawCount !== undefined && rawCount !== null ? String(rawCount).replace(/,/g, '').trim() : '';
+            if (!cleanedRaw || !Number.isFinite(Number(cleanedRaw))) continue;
+            const count = parseCleanMetric(cleanedRaw, null, { preserveCeiling: true });
             if (count === null) continue;
             const interactionType = String(stat.interactionType || stat.name || '');
             if (interactionType.includes('SaveAction') || interactionType.includes('BookmarkAction')) {
@@ -406,25 +341,45 @@ export function extractPinFromHtml(rawHtml, pinId) {
     } catch (_) {}
   }
 
-  // Stage 6: Attribute-Order-Agnostic OpenGraph Meta Tags
+  const ogTitleRaw = extractMetaContent(html, 'property', 'og:title', { decode: false });
   if (!mergedPin || !mergedPin.title || !mergedPin.image_url) {
-    const ogTitle = extractMetaContent(html, 'property', 'og:title', { decode: false });
     const ogDesc = extractMetaContent(html, 'property', 'og:description', { decode: false });
     const ogImage = extractMetaContent(html, 'property', 'og:image');
-    if (ogTitle || ogImage) {
+    if (ogTitleRaw || ogImage) {
       if (!mergedPin) mergedPin = {};
-      if (ogTitle && !mergedPin.title) mergedPin.title = ogTitle;
+      if (ogTitleRaw && !mergedPin.title) mergedPin.title = ogTitleRaw;
       if (ogDesc && !mergedPin.description) mergedPin.description = ogDesc;
       if (ogImage && !mergedPin.image_url) mergedPin.image_url = ogImage;
     }
   }
-
-  if (mergedPin && !mergedPin.id && pinId) {
-    mergedPin.id = pinId;
+  if (mergedPin && ogTitleRaw && !mergedPin.html_title) {
+    mergedPin.html_title = decodeHtmlEntities(ogTitleRaw);
   }
+  if (mergedPin && !mergedPin.id && pinId) mergedPin.id = pinId;
 
   const formatted = formatPin(mergedPin);
   if (formatted) {
+    const titleInfo = extractAuthenticPinTitle(
+      {
+        pin_id: formatted.pin_id,
+        title: formatted.title,
+        closeup_unified_title: formatted.unauth_on_page_title,
+        rich_metadata: formatted.rich_metadata,
+        seo_title: formatted.seo_title,
+        html_title: mergedPin?.html_title || '',
+        description: formatted.description,
+        alt_text: formatted.alt_text,
+        auto_alt_text: mergedPin?.auto_alt_text || formatted.auto_alt_text || '',
+        destination_url: formatted.link
+      },
+      { allowSlugFallback: true, allowTagFallback: false, decodeEntities: false }
+    );
+    formatted.title = titleInfo.title;
+    formatted.title_tier = titleInfo.title_tier;
+    const capturedAiAlt = titleInfo.auto_alt_text
+      || (isAiVisionCaptionTitle(formatted.alt_text) ? formatted.alt_text.slice(0, 300) : '');
+    if (capturedAiAlt) formatted.auto_alt_text = capturedAiAlt;
+
     if (ogSaves !== null && (formatted.saves === null || formatted.saves === 0)) {
       formatted.saves = ogSaves;
       formatted.save_count = ogSaves;

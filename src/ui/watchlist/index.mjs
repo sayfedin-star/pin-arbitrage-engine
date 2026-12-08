@@ -194,6 +194,14 @@ ${renderAppSidebar({
                       <div class="inline-flex items-center gap-1.5">
                         <button
                           type="button"
+                          @click="openCreatorVisualFeed(item.entity_key, item.creator_display_name || item.notes || '')"
+                          class="inline-flex items-center gap-1 px-2.5 py-1 rounded-lg border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-900 hover:bg-slate-100 dark:hover:bg-slate-800 text-[11px] font-semibold text-slate-700 dark:text-slate-200 transition cursor-pointer focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-slate-500"
+                          :aria-label="'Quick Peek 50 latest pins for @' + item.entity_key">
+                          <i data-lucide="eye" class="w-3 h-3" aria-hidden="true"></i>
+                          <span>Quick Peek 50</span>
+                        </button>
+                        <button
+                          type="button"
                           @click="togglePauseCreator(item)"
                           :disabled="Boolean(togglingPauseIds[item.id])"
                           class="px-2.5 py-1 rounded-lg border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-900 hover:bg-slate-100 dark:hover:bg-slate-800 text-[11px] font-semibold text-slate-700 dark:text-slate-200 transition cursor-pointer disabled:opacity-50"
@@ -293,6 +301,33 @@ ${renderAppSidebar({
       <!-- TAB 3: PINS -->
       <template x-if="activeTab === 'pin'">
         <div class="bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-2xl overflow-hidden shadow-2xs">
+          <div class="px-4 py-3 border-b border-slate-200 dark:border-slate-800 bg-slate-50/80 dark:bg-slate-950/40 flex flex-wrap items-center justify-between gap-3">
+            <div class="flex items-center gap-2.5">
+              <button
+                type="button"
+                role="switch"
+                :aria-checked="watchlistPinsAutoRelatedEnabled ? 'true' : 'false'"
+                aria-label="Daily Auto-Extract related pins for Watchlist Pins"
+                @click="toggleWatchlistPinsAutoRelated()"
+                :disabled="isSavingPinsAutoRelated"
+                class="relative inline-flex h-5 w-9 shrink-0 items-center rounded-full border transition cursor-pointer disabled:opacity-50 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-slate-500"
+                :class="watchlistPinsAutoRelatedEnabled ? 'bg-slate-900 border-slate-900 dark:bg-slate-100 dark:border-slate-100' : 'bg-slate-200 border-slate-300 dark:bg-slate-800 dark:border-slate-700'">
+                <span class="inline-block h-3.5 w-3.5 rounded-full transition-transform" :class="watchlistPinsAutoRelatedEnabled ? 'translate-x-4 bg-white dark:bg-slate-900' : 'translate-x-0.5 bg-white dark:bg-slate-400'"></span>
+              </button>
+              <div class="text-xs">
+                <span class="font-semibold text-slate-900 dark:text-slate-100">Daily Auto-Extract</span>
+                <span class="text-slate-500 dark:text-slate-400 ml-1.5 font-mono tabular-nums text-[11px]" x-text="'(opt-in · up to ' + watchlistPinsRelatedLimit + ' pins/day)'"></span>
+              </div>
+            </div>
+            <button
+              type="button"
+              @click="extractAllWatchlistPinsRelated()"
+              :disabled="isBulkExtractingPins || (counts.pin || 0) === 0"
+              class="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-xl bg-slate-900 hover:bg-slate-800 text-white dark:bg-slate-100 dark:text-slate-900 dark:hover:bg-white text-xs font-semibold transition cursor-pointer disabled:opacity-50 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-slate-500">
+              <i data-lucide="git-branch" class="w-3.5 h-3.5" aria-hidden="true"></i>
+              <span x-text="isBulkExtractingPins ? 'Dispatching...' : 'Extract All Watchlist Pins'"></span>
+            </button>
+          </div>
           <div class="overflow-x-auto">
             <table class="w-full text-left border-collapse">
               <thead>
@@ -302,6 +337,7 @@ ${renderAppSidebar({
                   <th class="px-4 py-3 text-right">Saves</th>
                   <th class="px-4 py-3 text-right">Re-pins</th>
                   <th class="px-4 py-3 text-right">24h Velocity</th>
+                  <th class="px-4 py-3 text-right">Related</th>
                   <th class="px-4 py-3">Campaign</th>
                   <th class="px-4 py-3 text-right">Actions</th>
                 </tr>
@@ -342,6 +378,17 @@ ${renderAppSidebar({
                         </template>
                       </div>
                     </td>
+                    <td class="px-4 py-3 text-right font-mono tabular-nums whitespace-nowrap">
+                      <template x-if="(item.related_count || 0) > 0">
+                        <a :href="'/pin/' + encodeURIComponent(item.entity_key) + '?tab=related'" class="inline-flex items-center gap-1 px-2 py-0.5 rounded-md text-[11px] font-semibold bg-slate-100 dark:bg-slate-800 text-slate-900 dark:text-slate-100 border border-slate-200 dark:border-slate-700 hover:bg-slate-200 dark:hover:bg-slate-700 transition focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-slate-500" :aria-label="'Inspect ' + item.related_count + ' related pins for Pin ' + item.entity_key">
+                          <span x-text="fmtNum(item.related_count)"></span>
+                          <i data-lucide="arrow-up-right" class="w-3 h-3" aria-hidden="true"></i>
+                        </a>
+                      </template>
+                      <template x-if="!(item.related_count > 0)">
+                        <span class="text-slate-400 dark:text-slate-500">0</span>
+                      </template>
+                    </td>
                     <td class="px-4 py-3">
                       <div class="flex flex-wrap items-center gap-1.5">
                         <template x-for="c in (item.campaigns || [])" :key="c.folder_id">
@@ -360,7 +407,10 @@ ${renderAppSidebar({
                       </div>
                     </td>
                     <td class="px-4 py-3 text-right whitespace-nowrap">
-                      <button type="button" @click="removeWatchlistItem(item)" :disabled="Boolean(removingIds[item.id])" class="px-2 py-1 rounded-lg border border-slate-200 dark:border-slate-700 text-slate-600 dark:text-slate-400 hover:text-slate-900 dark:hover:text-slate-100 hover:bg-slate-100 dark:hover:bg-slate-800 text-[11px] font-semibold transition cursor-pointer disabled:opacity-50" title="Remove pin from Watchlist" aria-label="Remove pin from Watchlist">Remove</button>
+                      <div class="inline-flex items-center gap-1.5">
+                        <button type="button" @click="extractWatchlistPinRelated(item)" :disabled="Boolean(extractingPinKeys[item.entity_key])" class="px-2.5 py-1 rounded-lg bg-slate-900 hover:bg-slate-800 text-white dark:bg-slate-100 dark:text-slate-900 dark:hover:bg-white text-[11px] font-semibold transition cursor-pointer disabled:opacity-50 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-slate-500" :aria-label="'Extract Related pins for Pin ' + item.entity_key" x-text="extractingPinKeys[item.entity_key] ? 'Extracting...' : 'Extract Related'"></button>
+                        <button type="button" @click="removeWatchlistItem(item)" :disabled="Boolean(removingIds[item.id])" class="px-2 py-1 rounded-lg border border-slate-200 dark:border-slate-700 text-slate-600 dark:text-slate-400 hover:text-slate-900 dark:hover:text-slate-100 hover:bg-slate-100 dark:hover:bg-slate-800 text-[11px] font-semibold transition cursor-pointer disabled:opacity-50" title="Remove pin from Watchlist" aria-label="Remove pin from Watchlist">Remove</button>
+                      </div>
                     </td>
                   </tr>
                 </template>

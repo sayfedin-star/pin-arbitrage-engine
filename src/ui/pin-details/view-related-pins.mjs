@@ -61,8 +61,8 @@ export function getPinDetailsRelatedPinsHtml() {
                   <div class="text-base font-bold font-mono tabular-nums text-slate-900 dark:text-slate-100 mt-0.5" x-text="formatNumber(dossier.related_pins.arbitrage_summary.navboost_count)"></div>
                 </div>
                 <div class="p-3.5">
-                  <div class="text-[10px] font-semibold uppercase tracking-wider text-slate-500 dark:text-slate-400">Fresh Pins</div>
-                  <div class="text-base font-bold font-mono tabular-nums text-slate-900 dark:text-slate-100 mt-0.5" x-text="formatNumber(dossier.related_pins.arbitrage_summary.fresh_candidate_count)"></div>
+                  <div class="text-[10px] font-semibold uppercase tracking-wider text-slate-500 dark:text-slate-400">Fresh Pins (&lt;= 30d)</div>
+                  <div class="text-base font-bold font-mono tabular-nums text-slate-900 dark:text-slate-100 mt-0.5" x-text="formatNumber(dossier.related_pins.fresh_30d_count ?? dossier.related_pins.arbitrage_summary.fresh_candidate_count)"></div>
                 </div>
                 <div class="p-3.5">
                   <div class="text-[10px] font-semibold uppercase tracking-wider text-slate-500 dark:text-slate-400">Commercial Gap</div>
@@ -82,6 +82,8 @@ export function getPinDetailsRelatedPinsHtml() {
                       <th class="py-3 px-4">Related Pin</th>
                       <th class="py-3 px-4">Domain</th>
                       <th class="py-3 px-4 text-right">Saves</th>
+                      <th class="py-3 px-4 text-right">Re-pins</th>
+                      <th class="py-3 px-4 text-right">Age</th>
                       <th class="py-3 px-4 text-right">24h Vel</th>
                       <th class="py-3 px-4">Engine</th>
                       <th class="py-3 px-4 text-right">Dossier</th>
@@ -107,6 +109,8 @@ export function getPinDetailsRelatedPinsHtml() {
                         </td>
                         <td class="py-2.5 px-4 font-mono text-[11px] text-slate-600 dark:text-slate-300 whitespace-nowrap" x-text="node.is_linkless ? 'Uploaded by user' : (node.domain || '—')"></td>
                         <td class="py-2.5 px-4 text-right font-mono tabular-nums font-semibold text-slate-900 dark:text-slate-100 whitespace-nowrap" x-text="formatNumber(node.save_count)"></td>
+                        <td class="py-2.5 px-4 text-right font-mono tabular-nums text-slate-700 dark:text-slate-300 whitespace-nowrap" x-text="formatNumber(node.repins ?? node.repin_count)"></td>
+                        <td class="py-2.5 px-4 text-right font-mono tabular-nums text-slate-600 dark:text-slate-300 whitespace-nowrap" x-text="formatUniversalAge(node.pin_created_at || node.created_at_pinterest || node.age_days)"></td>
                         <td class="py-2.5 px-4 text-right font-mono tabular-nums text-slate-600 dark:text-slate-300 whitespace-nowrap" x-text="node.daily_save_velocity != null ? ((Number(node.daily_save_velocity) > 0 ? '+' : '') + formatNumber(node.daily_save_velocity) + '/d') : '—'"></td>
                         <td class="py-2.5 px-4 whitespace-nowrap">
                           <span class="px-2 py-0.5 rounded-md text-[10px] font-mono bg-slate-100 dark:bg-slate-800 text-slate-700 dark:text-slate-300 border border-slate-200 dark:border-slate-700" x-text="node.provenance_engine || 'P2P'"></span>

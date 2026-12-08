@@ -10,6 +10,7 @@
 
 import { isCommercialOrAdPin } from '../../domain/ad-classifier.mjs';
 import { toSafePrimitiveString, extractImageSignature } from '../../domain/normalizers.mjs';
+import { extractAuthenticPinTitle } from '../../domain/pin-title-engine.mjs';
 import {
   sanitizeDestinationUrl,
   sanitizeHttpUrl,
@@ -301,34 +302,36 @@ export function formatPin(pin) {
         : cleanDecodedText(i)))
       : []);
 
+  const titleExtract = extractAuthenticPinTitle(pin, { decodeEntities: false });
+  const authenticTitle = cleanDecodedText(titleExtract.title);
+  const richTitle = cleanDecodedText(pin.rich_title || pin.rich_metadata?.title || pin.richMetadata?.title || pin.rich_summary?.display_name || '') || null;
+  const pinnerUsername = safeString(
+    pin.pinner?.username || pin.creator?.username || pin.pinner_username ||
+    pin.closeupUnifiedAttribution?.username || pin.closeup_attribution?.username || ''
+  );
+  const nativeCreatorObj = (pin.native_creator && typeof pin.native_creator === 'object') ? pin.native_creator
+    : ((pin.nativeCreator && typeof pin.nativeCreator === 'object') ? pin.nativeCreator : null);
+  const originPinnerObj = (pin.originPinner && typeof pin.originPinner === 'object') ? pin.originPinner
+    : ((pin.origin_pinner && typeof pin.origin_pinner === 'object') ? pin.origin_pinner : null);
+  const originCreatorUsername = safeString(
+    nativeCreatorObj?.username || originPinnerObj?.username || pin.origin_creator_username || ''
+  );
+  const resolvedCreatorUsername = isRepin
+    ? (originCreatorUsername || '')
+    : (originCreatorUsername || pinnerUsername || safeString(pin.creator_username || ''));
+
   return {
     pin_id: pinId,
-    title: cleanDecodedText(
-      pin.grid_title ||
-      pin.title ||
-      pin.headline ||
-      pin.unauthOnPageTitle ||
-      pin.unauth_on_page_title ||
-      pin.closeupUnifiedTitle ||
-      pin.grid_description ||
-      pin.rich_summary?.display_name ||
-      pin.rich_metadata?.title ||
-      pin.seoTitle ||
-      pin.seo_title ||
-      pin.seoAltText ||
-      pin.seo_alt_text ||
-      pin.altText ||
-      pin.alt_text ||
-      pin.auto_alt_text ||
-      ''
-    ),
+    title: authenticTitle,
+    title_tier: titleExtract.title_tier,
+    auto_alt_text: titleExtract.auto_alt_text || cleanDecodedText(pin.auto_alt_text || '') || null,
+    ...(richTitle ? { rich_title: richTitle } : {}),
+    ...(pin._source ? { _source: String(pin._source) } : {}),
+    ...(pin._repin_source ? { _repin_source: String(pin._repin_source) } : {}),
     description: cleanDecodedText(
-      pin.closeupUnifiedDescription ||
-      pin.closeup_unified_description ||
-      pin.unauthOnPageDescription ||
-      pin.unauth_on_page_description ||
-      pin.description ||
-      pin.articleBody
+      pin.closeupUnifiedDescription || pin.closeup_unified_description ||
+      pin.unauthOnPageDescription || pin.unauth_on_page_description ||
+      pin.description || pin.articleBody
     ),
     grid_description: cleanDecodedText(pin.description || pin.gridDescription || ''),
     alt_text: altText,
@@ -338,16 +341,25 @@ export function formatPin(pin) {
     domain,
     board_id: safeString(pin.board?.entityId || pin.board?.id || pin.board_id || '') || null,
     board_name: cleanDecodedText(pin.board?.name || pin.board_name),
-    creator_username: safeString(pin.pinner?.username || pin.creator?.username || pin.creator_username || pin.origin_pinner?.username || pin.closeupUnifiedAttribution?.username || pin.closeup_attribution?.username || ''),
+    creator_username: resolvedCreatorUsername,
+    pinner_username: pinnerUsername || null,
+    origin_creator_username: originCreatorUsername || null,
     creator_name: creatorName,
     creator_avatar_url: sanitizeHttpUrl(pin.pinner?.image_url || pin.pinner?.imageMediumUrl || pin.pinner?.imageSmallUrl || pin.creator?.image_url || pin.closeupUnifiedAttribution?.imageMediumUrl || '') || null,
     creator_followers: creatorFollowers,
     pinner: {
-      username: safeString(pin.pinner?.username || pin.creator?.username || pin.creator_username || pin.closeupUnifiedAttribution?.username || ''),
+      username: pinnerUsername,
       full_name: pinnerFullName,
       follower_count: creatorFollowers,
       image_url: sanitizeHttpUrl(pin.pinner?.image_url || pin.pinner?.imageMediumUrl || pin.creator?.image_url || pin.closeupUnifiedAttribution?.imageMediumUrl || '') || null
     },
+    ...(nativeCreatorObj ? {
+      native_creator: {
+        username: safeString(nativeCreatorObj.username || ''),
+        full_name: cleanDecodedText(nativeCreatorObj.full_name || nativeCreatorObj.fullName || ''),
+        image_url: sanitizeHttpUrl(nativeCreatorObj.image_medium_url || nativeCreatorObj.imageMediumUrl || nativeCreatorObj.image_small_url || '') || null
+      }
+    } : {}),
     created_at: createdAtPinterest,
     created_at_pinterest: createdAtPinterest,
     method: method || 'pinterest_platform',

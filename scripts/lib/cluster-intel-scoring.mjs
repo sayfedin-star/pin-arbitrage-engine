@@ -96,41 +96,6 @@ export function classifySequenceRole(title = '', description = '', ocrText = '')
   return 'NAVBOOST_CO_VISITOR';
 }
 
-export function cleanHumanTitle(rawAltText = '', rawDesc = '', boardName = '') {
-  let cleaned = '';
-
-  if (rawAltText && typeof rawAltText === 'string') {
-    let text = rawAltText.trim();
-    text = text.replace(/^(the\s+|a\s+|an\s+)?(recipe|instructions|directions|guide|tutorial|advertisement|ad|photo|picture|image|dish|menu)\s+(for|to\s+make|to|of)\s+/i, '');
-    text = text.replace(/^(a\s+|an\s+)?(close\s*up\s+of|top\s+view\s+of|overhead\s+view\s+of)\s+/i, '');
-    text = text.replace(/\s+(is|are)\s+(shown|displayed).*$/i, '');
-    text = text.replace(/\s+(on\s+a\s+(white\s+)?(table|plate|bowl|counter|board|background)).*$/i, '');
-    text = text.replace(/[\s.,;:–—-]+$/, '').trim();
-    if (text.length >= 3 && !/^(shown|image|photo|recipe|instructions|ad|advertisement)$/i.test(text)) {
-      cleaned = text.charAt(0).toUpperCase() + text.slice(1);
-    }
-  }
-
-  if (!cleaned && rawDesc && typeof rawDesc === 'string') {
-    const desc = rawDesc.trim();
-    const firstSegment = desc.split(/[\r\n|•–—]|\.\s+/)[0]?.trim();
-    if (firstSegment && firstSegment.length >= 4 && firstSegment.length <= 90) {
-      cleaned = firstSegment.charAt(0).toUpperCase() + firstSegment.slice(1);
-    } else if (desc.length > 0) {
-      cleaned = desc.slice(0, 60).trim();
-    }
-  }
-
-  if (!cleaned && boardName && typeof boardName === 'string') {
-    const bName = boardName.trim();
-    if (bName.length >= 3 && !/^(pins?|my\s+pins?|food|recipes?)$/i.test(bName)) {
-      cleaned = `${bName} Inspiration`;
-    }
-  }
-
-  return cleaned.replace(/[\s.,;:–—-]+$/, '').trim();
-}
-
 function quantizeHex(hex) {
   if (!hex || typeof hex !== 'string') return null;
   const clean = hex.replace('#', '').toLowerCase();

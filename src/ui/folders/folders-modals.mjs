@@ -65,6 +65,6 @@ export function getFoldersModalsHtml() {
     </div>
   </div>
 
-${renderCreatorVisualFeedModal({ variant: 'folders' })}
+${renderCreatorVisualFeedModal()}
 `;
 }

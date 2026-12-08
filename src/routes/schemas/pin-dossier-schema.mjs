@@ -184,6 +184,7 @@ export const PIN_DOSSIER_200_SCHEMA = {
         seed_status: { type: 'string' },
         last_crawled_at: { type: ['string', 'null'] },
         total_related_pins: { type: 'integer' },
+        fresh_30d_count: { type: ['integer', 'null'] },
         launch_url: { type: 'string' },
         arbitrage_summary: { type: ['object', 'null'], additionalProperties: true },
         nodes: { type: 'array', items: { type: 'object', additionalProperties: true } },

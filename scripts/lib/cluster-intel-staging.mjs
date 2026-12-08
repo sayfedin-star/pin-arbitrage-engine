@@ -9,12 +9,88 @@
 
 import { isFatalPgSqlError } from '../../src/db/retry.mjs';
 import { redactSecrets } from '../../src/http/security-and-response.mjs';
+import { shardModSql } from '../../src/lib/sql-guards.mjs';
 import { getWorkspaceSettings, parsePositiveWorkspaceId } from '../../src/modules/workspaces/context.mjs';
 import {
   mergeCampaignPinGraphRules,
   planSeedDedupAndReuse
 } from '../../src/modules/related-pins/rule-evaluator.mjs';
 import { stageRelatedCandidatesToNewbornInbox } from '../../src/modules/related-pins/inbox-writer.mjs';
+
+export async function stampWatchlistPinLastSwept(dbSql, workspaceId, pinId) {
+  const wid = parsePositiveWorkspaceId(workspaceId);
+  const cleanPinId = String(pinId || '').trim();
+  if (!wid || !cleanPinId || typeof dbSql !== 'function') return;
+  try {
+    await dbSql`
+      UPDATE workspace_watchlist
+      SET last_swept_at = NOW(),
+          updated_at = NOW()
+      WHERE workspace_id = ${wid}
+        AND entity_type = 'pin'
+        AND entity_key = ${cleanPinId};
+    `;
+  } catch (err) {
+    if (isFatalPgSqlError(err)) throw err;
+    console.warn(`[cluster-intel-staging] Failed stamping workspace_watchlist.last_swept_at (ws=${wid}, pin=${cleanPinId}): ${redactSecrets(err?.message || String(err))}`);
+  }
+}
+
+export async function fetchDueWatchlistPinSeeds(dbSql, {
+  workspaceId = null,
+  shardIdx = null,
+  shardTotal = 20,
+  limit = 100
+} = {}) {
+  const wid = parsePositiveWorkspaceId(workspaceId);
+  const effShardTot = Number.isInteger(Number(shardTotal)) && Number(shardTotal) > 0 ? Number(shardTotal) : 20;
+  const lim = Math.max(1, Math.min(200, Number(limit) || 100));
+  const rows = await dbSql`
+    SELECT
+      w.workspace_id,
+      w.entity_key AS pin_id,
+      COALESCE(NULLIF(BTRIM(ump.title), ''), 'Watchlist Pin ' || w.entity_key) AS label,
+      cs.last_crawled_at,
+      ws.pin_graph_rules
+    FROM workspace_watchlist w
+    LEFT JOIN workspace_settings ws ON ws.workspace_id = w.workspace_id
+    LEFT JOIN universal_master_pins ump ON ump.pin_id = w.entity_key
+    LEFT JOIN cluster_seeds cs ON cs.pin_id = w.entity_key
+    WHERE w.entity_type = 'pin'
+      AND w.is_paused = FALSE
+      AND (
+        (${wid}::int IS NOT NULL AND w.workspace_id = ${wid}::int)
+        OR (${wid}::int IS NULL AND COALESCE(ws.watchlist_pins_auto_related_enabled, FALSE) = TRUE)
+      )
+      AND (w.last_swept_at IS NULL OR w.last_swept_at < NOW() - INTERVAL '14 DAYS')
+      AND (cs.crawl_lease_until IS NULL OR cs.crawl_lease_until < NOW())
+      AND (${shardIdx}::int IS NULL OR ${shardModSql(dbSql, 'w.entity_key', shardIdx ?? 0, effShardTot)})
+    ORDER BY w.last_swept_at ASC NULLS FIRST, w.created_at ASC, w.entity_key ASC
+    LIMIT ${lim};
+  `;
+  const list = Array.isArray(rows) ? rows : [];
+  for (const r of list) {
+    const pid = String(r.pin_id || '').trim();
+    if (!pid) continue;
+    await dbSql`
+      INSERT INTO cluster_seeds (pin_id, label, is_competitor, velocity)
+      VALUES (${pid}, ${String(r.label || `Watchlist Pin ${pid}`).slice(0, 250)}, false, 0)
+      ON CONFLICT (pin_id) DO NOTHING;
+    `.catch((err) => {
+      if (isFatalPgSqlError(err)) throw err;
+    });
+  }
+  return list.map((r) => ({
+    pin_id: String(r.pin_id),
+    label: String(r.label || `Watchlist Pin ${r.pin_id}`).slice(0, 250),
+    is_competitor: false,
+    velocity: 0,
+    last_crawled_at: r.last_crawled_at || null,
+    workspace_id: Number(r.workspace_id),
+    workspace_pin_graph_rules: r.pin_graph_rules && typeof r.pin_graph_rules === 'object' ? r.pin_graph_rules : {},
+    is_watchlist_pin: true
+  }));
+}
 
 async function resolveWorkspacePinGraphRules(dbSql, workspaceId, preloadedRules = null) {
   if (preloadedRules && typeof preloadedRules === 'object' && Object.keys(preloadedRules).length > 0) {
@@ -72,6 +148,7 @@ export async function evaluateStandaloneSeedDedup(dbSql, seed, { nowMs = Date.no
           nowMs
         });
       }
+      await stampWatchlistPinLastSwept(dbSql, standaloneWid, seed.pin_id);
       console.log(
         `[Dedup] Standalone seed ${seed.pin_id} crawled within ${plan.dedup_days}d window (${plan.reused_edges_count} cached edges); skipping redundant Pinterest HTTP crawl.`
       );
@@ -113,6 +190,11 @@ export async function finalizeCrawledSeedStaging(dbSql, {
 
   const standaloneWid = workspaceFilterId
     ?? (Number.isSafeInteger(Number(seed.workspace_id)) && Number(seed.workspace_id) > 0 ? Number(seed.workspace_id) : null);
+  const stampedWatchlistWids = new Set();
+  if (crawlRes && crawlRes.totalCandidates > 0 && standaloneWid !== null) {
+    stampedWatchlistWids.add(standaloneWid);
+    await stampWatchlistPinLastSwept(dbSql, standaloneWid, seed.pin_id);
+  }
   if (crawlRes && crawlRes.totalCandidates > 0 && activeLinks.length === 0 && standaloneWid !== null) {
     try {
       const wsRules = await resolveWorkspacePinGraphRules(
@@ -171,7 +253,7 @@ export async function finalizeCrawledSeedStaging(dbSql, {
             workspaceRules: link.workspace_pin_graph_rules
           });
           if (trackRes.tracked > 0) {
-            console.log(`[+] Auto-tracked ${trackRes.tracked} related pin(s) into Campaign #${link.folder_id} (auto_trigger_enabled=true).`);
+            console.log(`[+] Enrolled ${trackRes.tracked} related pin(s) into Campaign #${link.folder_id} (source_type=related).`);
           }
         } catch (err) {
           linkStagingFailed = true;
@@ -189,6 +271,10 @@ export async function finalizeCrawledSeedStaging(dbSql, {
         seedPinId: link.pin_id,
         status: nextStatus
       });
+      if (nextStatus === 'crawled' && !stampedWatchlistWids.has(Number(link.workspace_id))) {
+        stampedWatchlistWids.add(Number(link.workspace_id));
+        await stampWatchlistPinLastSwept(dbSql, link.workspace_id, link.pin_id);
+      }
     }
   }
 

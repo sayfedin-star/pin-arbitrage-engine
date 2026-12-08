@@ -111,7 +111,7 @@ export async function runRoutesIdorAndRetirementsTests({ rulesShimRetired = fals
         assert.equal(typeof rulesRes.json().rules.tier1_min_saves, 'number');
       }
 
-      // Zero-VPS-Egress: POST /api/creators defaults fetchLive=false (0 outbound Pinterest HTTP calls)
+      // Zero-VPS-Egress + handle/checkbox validation on POST /api/creators
       const createRes = await foreignApp.inject({
         method: 'POST',
         url: '/api/creators',
@@ -120,6 +120,22 @@ export async function runRoutesIdorAndRetirementsTests({ rulesShimRetired = fals
       });
       assert.equal(createRes.statusCode, 200);
       assert.equal(outboundFetches, 0, 'POST /api/creators must default fetchLive=false with 0 outbound Pinterest calls');
+
+      const badPreviewRes = await foreignApp.inject({
+        method: 'POST',
+        url: '/api/creators',
+        headers: ws1Headers,
+        payload: { username: 'preview_example_com' }
+      });
+      assert.equal(badPreviewRes.statusCode, 400, 'POST /api/creators must reject preview_* shadow handles');
+
+      const badWatchFlagRes = await foreignApp.inject({
+        method: 'POST',
+        url: '/api/creators',
+        headers: ws1Headers,
+        payload: { username: 'valid_creator_x', add_to_watchlist: 'yes' }
+      });
+      assert.equal(badWatchFlagRes.statusCode, 400, 'POST /api/creators must validate add_to_watchlist as boolean');
 
       // Zero-VPS-Egress: POST /api/creators/dispatch-crawl without GITHUB_TOKEN -> 503 GITHUB_TOKEN_MISSING (0 outbound calls)
       const prevGhToken = process.env.GITHUB_TOKEN;
@@ -191,9 +207,9 @@ export async function runRoutesIdorAndRetirementsTests({ rulesShimRetired = fals
       await foreignApp.close();
     }
 
-    // W1 Multi-Strike + full_sweep safety: Strike 1 records strike without destroying sole-owner creator;
-    // Strike 2 on a distinct UTC day unlinks & reaps across quickPulseCreator & runFullSweepCreator
-    const makeDeadSql = ({ withPriorStrike = false, fullSweep = false } = {}) => createMockSql((q) => {
+    // Single-strike dead pruning: explicit user-watchlisted creators stay protected (stamped last_synced_at + profile_status);
+    // non-watchlisted dead creators unlink & reap immediately across quickPulseCreator & runFullSweepCreator
+    const makeDeadSql = ({ isWatchlisted = false } = {}) => createMockSql((q) => {
       if (/BOOL_OR\(wid\s*=|WITH creator_workspaces AS/i.test(q)) return [{ owned: true, other_workspace_count: 0 }];
       if (/FROM competitor_profiles cp[\s\S]*NOT EXISTS/i.test(q)) return [{ id: 88 }];
       if (/FROM competitor_profiles/i.test(q)) {
@@ -205,33 +221,32 @@ export async function runRoutesIdorAndRetirementsTests({ rulesShimRetired = fals
           total_pins: 0,
           total_boards: 0,
           follower_count: 0,
-          has_full_sweep_watchlist: fullSweep,
-          has_catalog_pins: fullSweep,
-          has_catalog_boards: fullSweep,
-          metadata: withPriorStrike ? { dead_strike_dates: ['2026-12-01'] } : {}
+          is_watchlisted: isWatchlisted,
+          metadata: {}
         }];
       }
       if (/FROM keyword_folders/i.test(q)) return [{ id: 5, name: 'F5', workspace_id: 2, metadata: {} }];
       return [];
     });
 
-    // Strike 1 protects sole-owner full_sweep creator (records strike, zero deletes)
-    const strike1Sql = makeDeadSql({ withPriorStrike: false, fullSweep: true });
-    const strike1Res = await quickPulseCreator(strike1Sql, 88, '', { disableGlobalCookieFallback: true, workspaceId: 2 });
-    assert.equal(strike1Res.pruned, false);
-    assert.equal(strike1Res.deleted, false);
-    assert.equal(strike1Res.strike_recorded, true);
-    assert.equal(strike1Sql.calls.some((c) => /DELETE FROM competitor_profiles/i.test(c.sql)), false);
-    assert.ok(strike1Sql.calls.some((c) => /UPDATE competitor_profiles/i.test(c.sql) && c.sql.includes('dead_strike_dates')));
+    // Explicit watchlisted creator stays protected (stamped last_synced_at + profile_status, zero deletes, zero dead_strike_dates)
+    const protectedSql = makeDeadSql({ isWatchlisted: true });
+    const protectedRes = await quickPulseCreator(protectedSql, 88, '', { disableGlobalCookieFallback: true, workspaceId: 2 });
+    assert.equal(protectedRes.pruned, false);
+    assert.equal(protectedRes.deleted, false);
+    assert.equal(protectedRes.protected, true);
+    assert.equal(protectedSql.calls.some((c) => /DELETE FROM competitor_profiles/i.test(c.sql)), false);
+    assert.equal(protectedSql.calls.some((c) => /dead_strike_dates/i.test(c.sql)), false);
+    assert.ok(protectedSql.calls.some((c) => /UPDATE competitor_profiles/i.test(c.sql) && /profile_status/i.test(c.sql) && /last_synced_at\s*=\s*NOW\(\)/i.test(c.sql)));
 
-    // Strike 2 (distinct UTC day) unlinks & reaps across quickPulseCreator & runFullSweepCreator
-    const qpSql = makeDeadSql({ withPriorStrike: true });
+    // Non-watchlisted dead creator unlinks & reaps immediately on single strike across quickPulseCreator & runFullSweepCreator
+    const qpSql = makeDeadSql({ isWatchlisted: false });
     const qpRes = await quickPulseCreator(qpSql, 88, '', { disableGlobalCookieFallback: true, workspaceId: 2 });
     assert.equal(qpRes.pruned, true);
     assert.equal(qpRes.deleted, true);
     assert.ok(qpSql.calls.some((c) => /DELETE FROM competitor_profiles/i.test(c.sql)));
 
-    const fsSql = makeDeadSql({ withPriorStrike: true });
+    const fsSql = makeDeadSql({ isWatchlisted: false });
     const fsRes = await runFullSweepCreator(fsSql, 88, { workspaceId: 2 });
     assert.equal(fsRes.pruned, true);
     assert.equal(fsRes.deleted, true);
@@ -271,15 +286,15 @@ export async function runRoutesIdorAndRetirementsTests({ rulesShimRetired = fals
       ];
     }
     if (/FROM keyword_folders/i.test(q)) return [{ id: 42, name: 'Folder 42', workspace_id: 1, metadata: {} }];
-    if (/FROM folder_competitor_items fci/i.test(q) && /ORDER BY cp\.monthly_reach DESC/i.test(q)) {
-      return [{ id: 31, username: 'folder42_creator', display_name: 'Folder &amp; 42', monthly_reach: 5000, profile_views: 9000, total_pins: 40 }];
+    if (/FROM folder_competitor_items fci/i.test(q) && /ORDER BY cp\.monthly_reach DESC NULLS LAST/i.test(q)) {
+      return [{ id: 31, username: 'folder42_creator', display_name: 'Folder &amp; 42', monthly_reach: 5000, profile_views: 9000, total_pins: 40, is_watchlisted: false, discovery_source: 'serp_auto' }];
     }
     if (/FROM folder_competitor_items fci/i.test(q)) return [{ competitor_id: 31, handle: 'folder42_creator' }];
     if (/WITH ws_profiles AS/i.test(q)) {
       return [{ total_scoped_creators: 1, active_count: 1, paused_count: 0, total_audience: 5000, total_impressions: 9000, pins_tracked: 40 }];
     }
-    if (/FROM competitor_profiles/i.test(q) && /ORDER BY monthly_reach DESC/i.test(q)) {
-      return [{ id: 31, username: 'folder42_creator', display_name: 'Folder &amp; 42', monthly_reach: 5000, profile_views: 9000, total_pins: 40 }];
+    if (/FROM competitor_profiles/i.test(q) && /ORDER BY monthly_reach DESC NULLS LAST/i.test(q)) {
+      return [{ id: 31, username: 'folder42_creator', display_name: 'Folder &amp; 42', monthly_reach: 5000, profile_views: 9000, total_pins: 40, is_watchlisted: false, discovery_source: 'serp_auto' }];
     }
     return [];
   });
@@ -293,9 +308,37 @@ export async function runRoutesIdorAndRetirementsTests({ rulesShimRetired = fals
     const payload = folderCreatorsRes.json();
     assert.equal(payload.competitors.length, 1);
     assert.equal(payload.competitors[0].display_name, 'Folder & 42');
+    assert.equal(payload.competitors[0].is_watchlisted, false);
+    assert.equal(payload.competitors[0].discovery_source, 'serp_auto');
     assert.equal(folderScopedSql.calls.some((c) => /account_type/i.test(c.sql)), false);
   } finally {
     await folderCreatorsApp.close();
+  }
+
+  // POST /api/creators with add_to_watchlist: false + folder_id writes folder_competitor_items ONLY (0 workspace_watchlist writes)
+  const noWlCalls = [];
+  const noWlSql = createMockSql((q) => {
+    noWlCalls.push(q);
+    if (q.includes('FROM workspaces w')) {
+      return [{ id: 1, name: 'Default Workspace', slug: 'default', icon: 'briefcase', is_default: true, campaign_count: 1 }];
+    }
+    if (/FROM keyword_folders/i.test(q)) return [{ id: 42, name: 'Folder 42', workspace_id: 1, metadata: {} }];
+    if (/INSERT INTO competitor_profiles/i.test(q)) return [{ id: 301, username: 'folder_only_chef', display_name: 'folder_only_chef' }];
+    return [];
+  });
+  const noWlApp = makeTestApp({ sql: noWlSql });
+  try {
+    const addRes = await noWlApp.inject({
+      method: 'POST',
+      url: '/api/creators',
+      headers: { 'x-api-key': TEST_API_KEY, 'x-workspace-id': '1', 'content-type': 'application/json' },
+      payload: { username: 'folder_only_chef', folder_id: 42, add_to_watchlist: false }
+    });
+    assert.equal(addRes.statusCode, 200);
+    assert.equal(noWlCalls.some((q) => /INSERT INTO workspace_watchlist/i.test(q)), false, 'add_to_watchlist: false must NEVER write workspace_watchlist');
+    assert.ok(noWlCalls.some((q) => /INSERT INTO folder_competitor_items/i.test(q)), 'add_to_watchlist: false with folder_id must still enroll folder_competitor_items');
+  } finally {
+    await noWlApp.close();
   }
 }
 

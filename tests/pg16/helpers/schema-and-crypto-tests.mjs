@@ -55,6 +55,9 @@ export async function runPg16SchemaAndCryptoTests(sql) {
       to_regclass('public.idx_cgn_seed_mod20') AS idx_cgn_mod20,
       to_regclass('public.idx_cpgs_queued_mod20') AS idx_cpgs_mod20,
       to_regclass('public.idx_ww_pin_active_mod20') AS idx_ww_pin_mod20,
+      to_regclass('public.idx_ww_pin_related_due') AS idx_ww_pin_rel_due,
+      to_regclass('public.idx_wnp_ws_source_kw_seen') AS idx_wnp_src_kw,
+      to_regclass('public.idx_wnp_ws_seed_query_lower_seen') AS idx_wnp_seed_q,
       to_regclass('public.idx_ump_root_pin_id') AS dropped_idx_root,
       to_regclass('public.idx_ump_unhydrated') AS dropped_idx_unhyd,
       to_regclass('public.idx_ump_hashtext_mod20') AS dropped_idx_ump_mod20,
@@ -75,6 +78,9 @@ export async function runPg16SchemaAndCryptoTests(sql) {
   assert.ok(created.idx_cgn_mod20, 'idx_cgn_seed_mod20 must exist');
   assert.ok(created.idx_cpgs_mod20, 'idx_cpgs_queued_mod20 must exist');
   assert.ok(created.idx_ww_pin_mod20, 'idx_ww_pin_active_mod20 must exist');
+  assert.ok(created.idx_ww_pin_rel_due, '004 idx_ww_pin_related_due must exist');
+  assert.ok(created.idx_wnp_src_kw, '004 idx_wnp_ws_source_kw_seen must exist');
+  assert.ok(created.idx_wnp_seed_q, '004 idx_wnp_ws_seed_query_lower_seen must exist');
   assert.equal(created.dropped_idx_root, null, 'idx_ump_root_pin_id must be dropped');
   assert.equal(created.dropped_idx_unhyd, null, 'idx_ump_unhydrated must be dropped');
   assert.equal(created.dropped_idx_ump_mod20, null, 'idx_ump_hashtext_mod20 must be dropped');
@@ -119,6 +125,25 @@ export async function runPg16SchemaAndCryptoTests(sql) {
   assert.equal(ws1?.slug, 'default');
   assert.equal(ws1?.is_default, true);
 
+  const col004Rows = await sql`
+    SELECT table_name, column_name, is_nullable
+    FROM information_schema.columns
+    WHERE table_schema = 'public'
+      AND (
+        (table_name = 'competitor_profiles' AND column_name IN ('boards_baseline_indexed_at', 'boards_last_synced_at'))
+        OR (table_name = 'competitor_boards' AND column_name IN (
+          'prev_pin_count', 'pin_count_delta', 'follower_count_delta', 'section_count_delta',
+          'prev_last_pinned_at', 'first_indexed_at', 'is_new_board', 'last_metadata_synced_at',
+          'total_saves', 'total_repins', 'saves_gain_last_sweep', 'repins_gain_last_sweep', 'pins_gain_last_sweep'
+        ))
+      );
+  `;
+  assert.equal(col004Rows.length, 15, '004 must define all 2 competitor_profiles + 8 new + 5 nullable competitor_boards columns');
+  for (const nullableName of ['total_saves', 'total_repins', 'saves_gain_last_sweep', 'repins_gain_last_sweep', 'pins_gain_last_sweep']) {
+    const match = col004Rows.find((r) => r.table_name === 'competitor_boards' && r.column_name === nullableName);
+    assert.equal(match?.is_nullable, 'YES', `competitor_boards.${nullableName} must be nullable after 004`);
+  }
+
   const [ws1Settings] = await sql`
     SELECT
       workspace_id,
@@ -130,6 +155,8 @@ export async function runPg16SchemaAndCryptoTests(sql) {
       watchlist_daily_metrics_enabled,
       watchlist_full_sweep_enabled,
       watchlist_sweep_interval_days,
+      watchlist_pins_auto_related_enabled,
+      watchlist_pins_related_limit,
       execution_mode,
       extraction_targets,
       pin_graph_rules
@@ -145,6 +172,8 @@ export async function runPg16SchemaAndCryptoTests(sql) {
   assert.equal(ws1Settings?.watchlist_daily_metrics_enabled, true);
   assert.equal(ws1Settings?.watchlist_full_sweep_enabled, true);
   assert.equal(Number(ws1Settings?.watchlist_sweep_interval_days), 7);
+  assert.equal(ws1Settings?.watchlist_pins_auto_related_enabled, false);
+  assert.equal(Number(ws1Settings?.watchlist_pins_related_limit), 30);
   assert.equal(ws1Settings?.execution_mode, 'fleet');
   assert.equal(ws1Settings?.extraction_targets?.related_pins?.enabled, false);
   assert.equal(ws1Settings?.extraction_targets?.home_feed?.enabled, false);
@@ -177,6 +206,32 @@ export async function runPg16SchemaAndCryptoTests(sql) {
       INSERT INTO public.workspace_watchlist (workspace_id, entity_type, entity_key)
       VALUES (1, 'creator', '@BadCaseHandle');
     `,
+    (err) => String(err?.code || '') === '23514'
+  );
+
+  // 004 CHECK constraints: related limit bounds + symmetric creator handle hygiene
+  await assert.rejects(
+    () => sql`UPDATE public.workspace_settings SET watchlist_pins_related_limit = 9 WHERE workspace_id = 1;`,
+    (err) => String(err?.code || '') === '23514'
+  );
+  await assert.rejects(
+    () => sql`UPDATE public.workspace_settings SET watchlist_pins_related_limit = 51 WHERE workspace_id = 1;`,
+    (err) => String(err?.code || '') === '23514'
+  );
+  await assert.rejects(
+    () => sql`INSERT INTO public.competitor_profiles (username) VALUES ('preview_evil_com');`,
+    (err) => String(err?.code || '') === '23514'
+  );
+  await assert.rejects(
+    () => sql`INSERT INTO public.competitor_profiles (username) VALUES ('pinterest');`,
+    (err) => String(err?.code || '') === '23514'
+  );
+  await assert.rejects(
+    () => sql`INSERT INTO public.workspace_watchlist (workspace_id, entity_type, entity_key) VALUES (1, 'creator', 'preview_evil_com');`,
+    (err) => String(err?.code || '') === '23514'
+  );
+  await assert.rejects(
+    () => sql`INSERT INTO public.workspace_watchlist (workspace_id, entity_type, entity_key) VALUES (1, 'creator', 'community_curator');`,
     (err) => String(err?.code || '') === '23514'
   );
 

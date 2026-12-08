@@ -202,21 +202,20 @@ describe('26. Stage 1 — Pin Dossier Trajectory Math (States 1/2/3), Pre-Anchor
     const wsSeedsBlock = cte.slice(cte.indexOf('WITH ws_seeds AS'), cte.indexOf('seed_summary AS'));
     assert.match(wsSeedsBlock, /\(cpgs\.status = 'crawled'\)\s+AS is_crawled/i);
     assert.doesNotMatch(wsSeedsBlock, /cpgs\.status = 'crawled'\s+OR\s+cpgs\.last_crawled_at/i);
-    assert.match(wsSeedsBlock, /NULL::timestamptz AS csp_created_at/i);
     assert.match(wsSeedsBlock, /CASE WHEN cpgs\.status = 'crawled' THEN cpgs\.last_crawled_at ELSE NULL END AS last_crawled_at/i);
+    assert.match(wsSeedsBlock, /\(csp\.last_crawled_at IS NOT NULL\)\s+AS is_crawled/i);
+    assert.match(wsSeedsBlock, /FROM workspace_watchlist ww[\s\S]*ww\.entity_type = 'pin'[\s\S]*ww\.last_swept_at IS NOT NULL/i);
 
-    assert.match(cte, /MIN\(csp_created_at\)\s+AS min_csp_created_at/i);
-    assert.match(cte, /ss\.has_crawled = TRUE OR \(ss\.min_csp_created_at IS NOT NULL AND cgn\.extracted_at >= ss\.min_csp_created_at\)/i);
-    assert.match(cte, /ss\.has_crawled = TRUE OR \(ss\.min_csp_created_at IS NOT NULL AND cs\.last_crawled_at >= ss\.min_csp_created_at\)/i);
-    assert.match(cte, /ss\.has_crawled = TRUE OR \(ss\.min_csp_created_at IS NOT NULL AND cam\.analyzed_at >= ss\.min_csp_created_at\)/i);
-    assert.match(cte, /ss\.has_crawled = TRUE OR \(ss\.min_csp_created_at IS NOT NULL AND cgn_c\.extracted_at >= ss\.min_csp_created_at\)/i);
-    assert.doesNotMatch(cte, /ss\.min_created_at IS NOT NULL AND (cgn|cs|cam|cgn_c)\./i);
+    assert.doesNotMatch(cte, /csp_created_at/i, 'V6: leaky csp_created_at bypass must be completely deleted');
+    assert.doesNotMatch(cte, /extracted_at\s*>=\s*(?:ss|wrs|csp|cpgs)\./i, 'V6: leaky extracted_at >= created_at bypasses must be completely deleted');
+    assert.match(cte, /JOIN candidate_graph_nodes cgn[\s\S]*ss\.seed_count > 0[\s\S]*ss\.has_crawled = TRUE/i);
+    assert.match(cte, /JOIN cluster_seeds cs[\s\S]*ss\.seed_count > 0[\s\S]*ss\.has_crawled = TRUE/i);
 
-    const revBlock = cte.slice(cte.indexOf('ws_owned_rev_seeds AS'), cte.indexOf('cluster_meta AS'));
-    assert.match(revBlock, /FROM campaign_pin_graph_seeds cpgs[\s\S]*WHERE cpgs\.workspace_id = \$\d+[\s\S]*AND cpgs\.status = 'crawled'/i);
-    assert.match(revBlock, /SELECT cpgs\.seed_pin_id AS pin_id,\s*NULL::timestamptz AS csp_created_at,\s*TRUE AS is_crawled/i);
-    assert.match(revBlock, /wrs\.is_crawled = TRUE OR \(wrs\.csp_created_at IS NOT NULL AND cgn_r\.extracted_at >= wrs\.csp_created_at\)/i);
-    assert.doesNotMatch(revBlock, /cgn_r\.extracted_at >= wrs\.created_at/i);
+    const revBlock = cte.slice(cte.indexOf('reverse_nodes AS'), cte.indexOf('cluster_meta AS'));
+    assert.match(revBlock, /FROM campaign_pin_graph_seeds cpgs[\s\S]*cpgs\.workspace_id = \$\d+[\s\S]*cpgs\.status = 'crawled'/i);
+    assert.match(revBlock, /FROM competitor_seed_pins csp[\s\S]*csp\.workspace_id = \$\d+[\s\S]*csp\.last_crawled_at IS NOT NULL/i);
+    assert.match(revBlock, /FROM workspace_watchlist ww_g[\s\S]*ww_g\.entity_type = 'pin'[\s\S]*ww_g\.last_swept_at IS NOT NULL/i);
+    assert.doesNotMatch(revBlock, /cgn_r\.extracted_at\s*>=/i);
 
     const app = makeTestApp({ sql });
     try {

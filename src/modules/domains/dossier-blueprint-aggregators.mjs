@@ -82,7 +82,7 @@ export function consolidateDomainPins({ serpPins = [], umpPins = [], kId = null,
         saves: Number(row.saves || 0),
         raw_saves: row.saves != null ? Number(row.saves) : null,
         is_hydrated: Boolean(row.is_hydrated ?? (row.saves != null)),
-        repins: Number(row.repins || 0),
+        repins: row.repins != null ? Number(row.repins) : null,
         comments: Number(row.comments || 0),
         shares: Number(row.shares || 0),
         reactions: Number(row.reactions || 0),
@@ -119,7 +119,8 @@ export function consolidateDomainPins({ serpPins = [], umpPins = [], kId = null,
         if (Number(row.saves || 0) > 0) existing.saves = Number(row.saves);
         if (row.saves != null && existing.raw_saves == null) existing.raw_saves = Number(row.saves);
         if (row.is_hydrated) existing.is_hydrated = true;
-        if (Number(row.repins || 0) > 0) existing.repins = Number(row.repins);
+        if (row.repins != null && Number(row.repins) > 0) existing.repins = Number(row.repins);
+        else if (existing.repins == null && row.repins != null) existing.repins = Number(row.repins);
         if (Number(row.velocity || 0) > 0) existing.velocity = Number(row.velocity);
         if (Number(row.repin_velocity || 0) > 0) existing.repin_velocity = Number(row.repin_velocity);
         if (Number(row.delta_saves_24h || 0) !== 0) existing.delta_saves_24h = Number(row.delta_saves_24h);
@@ -133,7 +134,8 @@ export function consolidateDomainPins({ serpPins = [], umpPins = [], kId = null,
         if (Number(row.reactions || 0) > 0) existing.reactions = Number(row.reactions);
       } else {
         if (!existing.saves && Number(row.saves || 0) > 0) existing.saves = Number(row.saves);
-        if (!existing.repins && Number(row.repins || 0) > 0) existing.repins = Number(row.repins);
+        if (existing.repins == null && row.repins != null) existing.repins = Number(row.repins);
+        else if (!existing.repins && Number(row.repins || 0) > 0) existing.repins = Number(row.repins);
         if (!existing.velocity && Number(row.velocity || 0) > 0) existing.velocity = Number(row.velocity);
         if (!existing.gains_7d && Number(row.gains_7d || 0) !== 0) existing.gains_7d = Number(row.gains_7d);
       }
@@ -260,7 +262,7 @@ export function consolidateDomainPins({ serpPins = [], umpPins = [], kId = null,
         last_known_rank: lastKnown,
         is_displaced: Boolean(row.is_displaced),
         saves: Number(row.saves || 0),
-        repins: Number(row.repins || 0),
+        repins: row.repins != null ? Number(row.repins) : null,
         velocity: Number(row.velocity || 0),
         delta_saves_24h: Number(row.delta_saves_24h || 0),
         gains_7d: Number(row.gains_7d || 0),
@@ -343,7 +345,7 @@ export function consolidateDomainPins({ serpPins = [], umpPins = [], kId = null,
         saves: Number(row.saves || 0),
         raw_saves: row.saves != null ? Number(row.saves) : null,
         is_hydrated: Boolean(row.is_hydrated ?? (row.saves != null)),
-        repins: Number(row.repins || 0),
+        repins: row.repins != null ? Number(row.repins) : null,
         comments: Number(row.comments || 0),
         shares: Number(row.shares || 0),
         reactions: Number(row.reactions || 0),

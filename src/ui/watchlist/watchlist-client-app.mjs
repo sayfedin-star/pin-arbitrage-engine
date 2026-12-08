@@ -27,6 +27,7 @@ window.watchlistApp = function watchlistApp() {
       refreshIconsMethodName: 'refreshIcons',
       onToggleTheme() { this.refreshIcons(); }
     }),
+    ...window.PAE.createVisualFeedMixin({ toastMethodName: 'showToast' }),
     isDark: false,
     isSidebarCollapsed: false,
     isMobileMenuOpen: false,
@@ -53,6 +54,11 @@ window.watchlistApp = function watchlistApp() {
     togglingModeIds: {},
     togglingPauseIds: {},
     syncingCreatorKeys: {},
+    extractingPinKeys: {},
+    isBulkExtractingPins: false,
+    watchlistPinsAutoRelatedEnabled: false,
+    watchlistPinsRelatedLimit: 30,
+    isSavingPinsAutoRelated: false,
     removingIds: {},
     isImportingFromRadar: false,
 
@@ -73,13 +79,17 @@ window.watchlistApp = function watchlistApp() {
         this.isSidebarCollapsed = localStorage.getItem('pae_sidebar_collapsed') === 'true';
       } catch (_) {}
 
-      await this.loadWatchlist();
+      await Promise.all([
+        this.loadWatchlist(),
+        this.loadWatchlistPinSettings()
+      ]);
       this.refreshIcons();
       if (typeof this.$watch === 'function') {
         const refresh = () => this.refreshIcons();
         this.$watch('activeTab', refresh);
         this.$watch('showAddCreatorModal', refresh);
         this.$watch('showAddDomainModal', refresh);
+        this.$watch('isVisualFeedModalOpen', refresh);
       }
     },
 

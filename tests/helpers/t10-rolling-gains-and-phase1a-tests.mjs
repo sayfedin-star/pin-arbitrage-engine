@@ -235,7 +235,7 @@ export async function runAccountRelatedCrawlerScopingTests() {
 }
 
 export async function runCreatorFleetAndPhase1APurgeTests() {
-  // 1. creator-fleet dispatch & consolidate invoke pruneDeadZeroOneCreators with requireMultiStrike: false and count workspace_creator_tracked_pins
+  // 1. creator-fleet dispatch & consolidate invoke single-strike pruneDeadZeroOneCreators (0 requireMultiStrike) and count workspace_creator_tracked_pins
   const pruneInvocations = [];
   const mockPruneFn = async (_sql, opts) => {
     pruneInvocations.push(opts);
@@ -285,7 +285,7 @@ export async function runCreatorFleetAndPhase1APurgeTests() {
   assert.equal(dispatchRes.activeTrackedPinsCount, 42);
   assert.equal(dispatchRes.fullSweepDueCreators, 2);
   assert.equal(dispatchRes.matrixTasks[0]?.tracked_pins_total, 42);
-  assert.deepEqual(pruneInvocations[0], { requireMultiStrike: true });
+  assert.deepEqual(pruneInvocations[0], {});
 
   const consolidateRes = await runCreatorFleetConsolidate({
     sql: fleetSql,
@@ -294,7 +294,7 @@ export async function runCreatorFleetAndPhase1APurgeTests() {
   });
   assert.equal(consolidateRes.prunedCount, 2);
   assert.equal(consolidateRes.activeTrackedPinsCount, 42);
-  assert.deepEqual(pruneInvocations[1], { requireMultiStrike: true });
+  assert.deepEqual(pruneInvocations[1], {});
 
   // Verify ZERO references to dropped columns and P2-2 idx_ump_creator_clean alignment across fleet SQL queries
   for (const call of fleetSql.calls) {
@@ -347,10 +347,12 @@ export async function runCreatorFleetAndPhase1APurgeTests() {
         flushedChunks.push(chunk);
       },
       pruneDeadZeroOneCreatorsFn: async (_sql, opts) => {
-        assert.equal(opts.requireMultiStrike, true);
+        assert.equal(opts.requireMultiStrike, undefined);
+        assert.equal(opts.includeUnsynced, true);
         assert.equal(opts.confirmedDead, true);
+        assert.equal(opts.deadReason, 'inactive');
         assert.deepEqual(opts.competitorIds, [201, 202]);
-        return { deleted_count: 1, deleted_ids: [201], deleted_usernames: ['dead_zero_zero'], deleted_watchlist_count: 1, strike_recorded_ids: [202] };
+        return { deleted_count: 1, deleted_ids: [201], deleted_usernames: ['dead_zero_zero'], deleted_watchlist_count: 0, protected_ids: [202] };
       }
     }
   );
@@ -362,7 +364,7 @@ export async function runCreatorFleetAndPhase1APurgeTests() {
   assert.deepEqual(flushedIds, [203, 204], 'Only asymmetric (1/424208) and healthy creators may be flushed; 0/0 and 1/1 must be excluded');
   assert.equal(phase1aRes.deadIds.has(201), true);
   assert.equal(phase1aRes.deadIds.has(202), true);
-  assert.equal(phase1aRes.prunedCount, 1, 'W1 multi-strike gate must only delete confirmed multi-strike creators without bypassing protection');
+  assert.equal(phase1aRes.prunedCount, 1, 'Single-strike gate must delete non-watchlisted dead creators while protecting explicit watchlisted ones');
   assert.equal(
     phase1aSql.calls.some((c) => c.sql.includes('DELETE FROM public.competitor_profiles')),
     false,

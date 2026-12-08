@@ -17,6 +17,7 @@ import {
   assertPinVisibleWithAnchor,
   queryWorkspaceOwnedPinIds
 } from './ownership-sql.mjs';
+import { otherWorkspaceCrawledGraphCandidateLinksSql } from './seed-ownership-sql.mjs';
 
 /**
  * Serialized sole-owner guard for destructive pin operations inside canonical `runInTx`.
@@ -67,15 +68,9 @@ export async function assertPinSoleOwnerForDestructiveOp(tx, pinId, workspaceId)
       UNION
       SELECT cpgs.workspace_id FROM campaign_pin_graph_seeds cpgs WHERE cpgs.seed_pin_id = ${cleanPinId} AND cpgs.workspace_id <> ${wid}
       UNION
-      SELECT cpgs.workspace_id FROM candidate_graph_nodes cgn
-      JOIN campaign_pin_graph_seeds cpgs ON cpgs.seed_pin_id = cgn.seed_pin_id
-      WHERE cgn.candidate_pin_id = ${cleanPinId} AND cpgs.workspace_id <> ${wid} AND cpgs.status = 'crawled'
-      UNION
       SELECT csp.workspace_id FROM competitor_seed_pins csp WHERE csp.pin_id = ${cleanPinId} AND csp.workspace_id <> ${wid}
       UNION
-      SELECT csp.workspace_id FROM candidate_graph_nodes cgn_c
-      JOIN competitor_seed_pins csp ON csp.pin_id = cgn_c.seed_pin_id
-      WHERE cgn_c.candidate_pin_id = ${cleanPinId} AND csp.workspace_id <> ${wid}
+      ${otherWorkspaceCrawledGraphCandidateLinksSql(tx, wid, cleanPinId)}
     )
     SELECT EXISTS (SELECT 1 FROM caller_links) AS owned,
       (SELECT COUNT(DISTINCT wid)::int FROM other_ws_links) AS other_workspace_count;

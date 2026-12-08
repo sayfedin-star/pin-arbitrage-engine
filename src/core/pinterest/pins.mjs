@@ -119,7 +119,8 @@ export async function fetchPinFromPinResource(pinId, dispatcherOrOptions = null,
       const body = await res.json();
       const pinData = body?.resource_response?.data;
       if (pinData) {
-        formattedPin = attachPinExplicitFlagsAndStructure(formatPin(pinData), pinData);
+        const taggedPinData = (pinData && typeof pinData === 'object') ? { ...pinData, _source: pinData._source || 'PinResource' } : pinData;
+        formattedPin = attachPinExplicitFlagsAndStructure(formatPin(taggedPinData), pinData);
       } else {
         const apiHttpStatus = Number(body?.resource_response?.http_status || 0);
         if (apiHttpStatus === 404 || apiHttpStatus === 410) {

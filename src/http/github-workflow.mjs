@@ -17,7 +17,7 @@ export const VALID_WORKFLOW_CHOICES = Object.freeze({
     mode: Object.freeze(['auto_cycle', 'discovery', 'watchlist_poll', 'snowball', 'db_run'])
   }),
   'related-pins-crawler.yml': Object.freeze({
-    mode: Object.freeze(['seed_deep', 'account_quick'])
+    mode: Object.freeze(['seed_deep', 'account_quick', 'watchlist_pins'])
   }),
   'ci.yml': Object.freeze({
     mode: Object.freeze(['verify_only', 'deploy_and_verify'])

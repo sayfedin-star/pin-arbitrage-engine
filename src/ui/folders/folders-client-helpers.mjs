@@ -1,8 +1,11 @@
 /**
- * Campaign Folders Client App — Campaign CRUD, Shortlink & Formatting Helpers
+ * Campaign Folders Client App — Campaign CRUD, Shortlink & Visual Feed Mixin
+ * Inherits `formatNumber`, `formatUniversalAge`, and visual feed handlers from `window.PAE`.
  */
 export function getFoldersClientHelperMembers() {
-  return `        async createFolder() {
+  return `        ...window.PAE.createVisualFeedMixin(),
+
+        async createFolder() {
           if (!this.newFolderName.trim()) return;
           try {
             const res = await (window.safeApiFetch || fetch)('/api/folders', {
@@ -73,37 +76,6 @@ export function getFoldersClientHelperMembers() {
           } catch (_) {}
         },
 
-        async openCreatorVisualFeed(username) {
-          const cleanUser = String(username || '').replace(/^@+/, '').trim();
-          if (!cleanUser) return;
-          this.boardFeedModalTitle = '';
-          this.visualFeedUsername = cleanUser;
-          this.visualFeedUser = { username: cleanUser };
-          this.visualFeedPins = [];
-          this.isVisualFeedLoading = true;
-          this.isVisualFeedModalOpen = true;
-          this._refreshIcons();
-          try {
-            const res = await window.apiFetch('/api/creators/' + encodeURIComponent(cleanUser) + '/latest-pins');
-            if (res.ok) {
-              const data = await res.json().catch(() => ({}));
-              if (data?.success) {
-                this.visualFeedPins = data.pins || [];
-                if (data.user) this.visualFeedUser = data.user;
-              } else {
-                this.showToast('Failed to fetch visual feed: ' + (data.message || data.error || 'Unknown error'), 'error');
-              }
-            } else {
-              this.showToast('Could not load visual feed', 'error');
-            }
-          } catch (err) {
-            this.showToast('Network error loading visual feed: ' + err.message, 'error');
-          } finally {
-            this.isVisualFeedLoading = false;
-            this._refreshIcons();
-          }
-        },
-
         scrollToSection(id) {
           if (typeof this.$nextTick === 'function') {
             this.$nextTick(() => {
@@ -111,22 +83,5 @@ export function getFoldersClientHelperMembers() {
               if (el && typeof el.scrollIntoView === 'function') el.scrollIntoView({ behavior: 'smooth' });
             });
           }
-        },
-
-        formatUniversalAge(days) {
-          if (typeof window !== 'undefined' && window.PAEFormatters && typeof window.PAEFormatters.formatUniversalAge === 'function') {
-            return window.PAEFormatters.formatUniversalAge(days);
-          }
-          if (days == null || isNaN(days) || days === '') return '—';
-          const numDays = Number(days);
-          return numDays >= 365 ? (numDays / 365).toFixed(1) + 'y' : Math.floor(numDays) + 'd';
-        },
-
-        formatNumber(n) {
-          if (n === null || n === undefined || n === '') return '—';
-          if (typeof window !== 'undefined' && window.PAEFormatters && typeof window.PAEFormatters.formatNumber === 'function') {
-            return window.PAEFormatters.formatNumber(n);
-          }
-          return Number(n).toLocaleString();
         }`;
 }

@@ -154,23 +154,11 @@ export function getNewbornClientFormattersJs() {
         },
 
         formatNullableCount(val) {
-          if (val === null || val === undefined || val === '') return '—';
-          const n = Number(val);
-          return Number.isFinite(n) ? n.toLocaleString() : '—';
-        },
-
-        formatVelocity(val) {
-          if (val === null || val === undefined || (typeof val === 'string' && val.trim() === '')) return '—';
-          const n = Number(val);
-          if (!Number.isFinite(n)) return '—';
-          const abs = Math.abs(n);
-          const disp = abs >= 10 ? Math.round(abs) : Number(abs.toFixed(1));
-          if (disp === 0) return '0/d';
-          return (n > 0 ? '+' : '-') + (abs >= 10 ? String(disp) : disp.toFixed(1)) + '/d';
+          return this.formatNumber(val);
         },
 
         formatReach(val) {
-          return window.PAE.formatCeilingMetric(val, { compact: true });
+          return this.fmtNum(val);
         },
 
         formatBoardUrl(rawUrl) {

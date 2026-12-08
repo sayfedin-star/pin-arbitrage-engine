@@ -13,6 +13,14 @@ export {
   normalizeWordLemma
 } from './pin-intelligence-domain.mjs';
 export {
+  PIN_TITLE_TIERS,
+  hasUnicodeAlnum,
+  isAiVisionCaptionTitle,
+  cleanPinTitleCandidate,
+  extractAuthenticPinTitle,
+  resolveAuthenticPinTitle
+} from './pin-title-engine.mjs';
+export {
   CORRUPTED_OBJECT_STRING_RE,
   normalizeAnnotationTag,
   formatTagTitleCase,

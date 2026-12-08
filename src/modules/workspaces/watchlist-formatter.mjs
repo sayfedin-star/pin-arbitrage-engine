@@ -200,6 +200,7 @@ export function formatWatchlistMutationRow(item, wid, fallbackMode = 'metrics_on
   if (!item) return null;
   const entityType = String(item.entity_type || '').toLowerCase();
   const isCreator = entityType === 'creator';
+  const isPin = entityType === 'pin';
   const sweepMode = isCreator
     ? normalizeWatchlistSweepMode(item.sweep_mode ?? item.creator_tracking_mode ?? fallbackMode)
     : null;
@@ -215,7 +216,7 @@ export function formatWatchlistMutationRow(item, wid, fallbackMode = 'metrics_on
     notes: typeof item.notes === 'string' ? decodeHtmlEntities(item.notes) : '',
     added_from_folder_id: item.added_from_folder_id != null ? Number(item.added_from_folder_id) : null,
     ...(item.metadata !== undefined ? { metadata: item.metadata != null ? sanitizeWireMetadata(item.metadata) : null } : {}),
-    last_swept_at: isCreator ? (item.last_swept_at || null) : null,
+    last_swept_at: (isCreator || isPin) ? (item.last_swept_at || null) : null,
     next_sweep_at: isCreator ? (item.next_sweep_at || null) : null,
     is_active: !isPaused,
     added_at: item.created_at || null,
@@ -287,8 +288,15 @@ export function formatWatchlistListItem(r, wid, { campaignsByPin, campaignsByCre
     const cleanPinImage = r.pin_image_url
       ? (sanitizeHttpUrl(String(r.pin_image_url), { allowRelative: false }) || null)
       : null;
+    const lastSweptAt = r.last_swept_at || null;
+    const relatedCount = lastSweptAt
+      ? Math.max(0, Number(r.pin_related_count ?? r.related_count ?? 0) || 0)
+      : 0;
     return {
       ...base,
+      last_swept_at: lastSweptAt,
+      related_count: relatedCount,
+      pin_related_count: relatedCount,
       pin_title: decodedTitle,
       pin_image_url: cleanPinImage,
       pin_save_count: parseOptionalNum(r.pin_save_count),

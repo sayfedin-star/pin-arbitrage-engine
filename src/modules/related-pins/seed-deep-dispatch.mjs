@@ -154,3 +154,112 @@ export async function launchManualRelatedSeedDeep(sql, {
     force_recrawl: Boolean(forceRecrawl)
   };
 }
+
+/**
+ * Registers Watchlist Pin seed(s) in `cluster_seeds` and dispatches `related-pins-crawler.yml`
+ * in `mode: 'watchlist_pins'`. Pre-flights GitHub credentials strictly before mutating DB state.
+ */
+export async function launchWatchlistPinsRelatedFleet(sql, {
+  workspaceId = DEFAULT_WORKSPACE_ID,
+  pinIds = [],
+  maxPages = 20,
+  forceRecrawl = false,
+  env = null
+} = {}) {
+  const wid = parsePositiveWorkspaceId(workspaceId) || DEFAULT_WORKSPACE_ID;
+  const rawPinList = Array.isArray(pinIds) ? pinIds : (pinIds === null || pinIds === undefined ? [] : [pinIds]);
+  if (rawPinList.some((id) => (typeof id !== 'string' && typeof id !== 'number') || !isValidPinId(String(id).trim()))) {
+    throw createHttpError(400, 'Provide valid numeric pin_id values (10-30 digits).', { code: 'BAD_REQUEST' });
+  }
+  const cleanPinIds = Array.from(new Set(rawPinList.map((id) => String(id).trim())))
+    .sort((a, b) => a.localeCompare(b))
+    .slice(0, 50);
+  if (cleanPinIds.length === 0) {
+    return {
+      ok: true,
+      dispatched: false,
+      mode: 'watchlist_pins',
+      workflow: 'related-pins-crawler.yml',
+      workspace_id: wid,
+      seed_pin_ids: [],
+      seed_count: 0
+    };
+  }
+
+  const clampedPages = Math.max(1, Math.min(200, Math.round(Number(maxPages) || 20)));
+  const { githubToken, githubRepo } = resolveGitHubAuth(env, { allowPat: true });
+  if (!githubToken || !githubRepo) {
+    return {
+      ok: false,
+      status: 503,
+      missingToken: !githubToken,
+      error: !githubToken ? 'GITHUB_TOKEN_MISSING' : 'GITHUB_REPOSITORY_MISSING',
+      message: !githubToken
+        ? 'GITHUB_TOKEN or GITHUB_PAT is required to dispatch Related Pins Fleet (`related-pins-crawler.yml`).'
+        : 'Missing GITHUB_REPOSITORY in environment.'
+    };
+  }
+
+  const labelRows = typeof sql === 'function'
+    ? await sql`
+        SELECT pin_id, title
+        FROM universal_master_pins
+        WHERE pin_id = ANY(${cleanPinIds}::text[]);
+      `
+    : [];
+  const titleByPin = new Map((labelRows || []).map((r) => [String(r.pin_id), String(r.title || '').trim()]));
+  const seedPayloads = cleanPinIds.map((pid) => ({
+    pin_id: pid,
+    label: (titleByPin.get(pid) || `Watchlist Pin ${pid}`).slice(0, 250),
+    is_competitor: false
+  }));
+
+  if (typeof sql === 'function') {
+    await runInTx(sql, async (tx) => {
+      await bulkCreateClusterSeedsService(tx, seedPayloads, {
+        workspaceId: wid,
+        folderId: null,
+        sourceType: 'manual',
+        status: 'queued'
+      });
+    });
+  }
+
+  const ghRes = await dispatchGitHubWorkflow(env, {
+    workflowFile: 'related-pins-crawler.yml',
+    allowPat: true,
+    timeoutMs: 10_000,
+    inputs: {
+      mode: 'watchlist_pins',
+      seed_pin_id: cleanPinIds.join(','),
+      pin_ids: '',
+      max_pages: String(clampedPages),
+      workspace_id: String(wid),
+      folder_id: '',
+      force_recrawl: forceRecrawl ? 'true' : 'false'
+    }
+  });
+
+  if (!ghRes.ok) {
+    return {
+      ok: false,
+      status: ghRes.missingToken ? 503 : (ghRes.status || 502),
+      missingToken: Boolean(ghRes.missingToken),
+      error: ghRes.missingToken ? 'GITHUB_TOKEN_MISSING' : 'DISPATCH_FAILED',
+      message: redactSecrets(ghRes.error || 'Failed to dispatch related-pins-crawler.yml workflow.')
+    };
+  }
+
+  return {
+    ok: true,
+    dispatched: true,
+    mode: 'watchlist_pins',
+    workflow: 'related-pins-crawler.yml',
+    repo: ghRes.githubRepo,
+    workspace_id: wid,
+    seed_pin_ids: cleanPinIds,
+    seed_count: cleanPinIds.length,
+    max_pages: clampedPages,
+    force_recrawl: Boolean(forceRecrawl)
+  };
+}

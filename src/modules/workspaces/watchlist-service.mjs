@@ -9,7 +9,11 @@
  */
 
 import { runInTx } from '../../db/client.mjs';
-import { decodeHtmlEntities } from '../../domain/normalizers.mjs';
+import {
+  decodeHtmlEntities,
+  isValidCreatorHandle,
+  normalizePinterestUsername
+} from '../../domain/normalizers.mjs';
 import {
   DEFAULT_WORKSPACE_ID,
   VALID_WATCHLIST_TYPES,
@@ -17,6 +21,7 @@ import {
   normalizeWatchlistSweepMode
 } from './context.mjs';
 import { reapOrphanedCreatorsAfterUnlink } from './entity-lifecycle.mjs';
+import { clusterSeedHasAnyOwnerSql } from './seed-ownership-sql.mjs';
 import {
   assertPinAdmissibleInWorkspace,
   assertDomainAdmissibleInWorkspace
@@ -46,8 +51,8 @@ export function normalizeWatchlistEntityKey(entityType, rawKey) {
   const raw = String(rawKey).trim();
   if (!raw) return '';
   if (type === 'creator') {
-    const u = raw.replace(/^@+/, '').replace(/^https?:\/\/(www\.)?pinterest\.[a-z.]+\//i, '').replace(/\/.*$/, '').trim().toLowerCase();
-    return u && !/[\s[\]{}<>"']/.test(u) ? u : '';
+    const u = normalizePinterestUsername(raw);
+    return u && isValidCreatorHandle(u) ? u : '';
   }
   if (type === 'domain') {
     const d = raw.replace(/^https?:\/\//i, '').replace(/^www\./i, '').replace(/\/.*$/, '').trim().toLowerCase();
@@ -112,6 +117,10 @@ export async function listWatchlist(sql, { workspaceId = DEFAULT_WORKSPACE_ID, e
         CASE WHEN COALESCE(pin_anchor.has_multi_day, FALSE) THEN ump.delta_saves_24h ELSE NULL END AS pin_delta_saves_24h,
         CASE WHEN COALESCE(pin_anchor.has_multi_day, FALSE) THEN ump.delta_repins_24h ELSE NULL END AS pin_delta_repins_24h,
         COALESCE(ump.clean_domain, ump.domain, '') AS pin_domain,
+        CASE
+          WHEN w.entity_type = 'pin' AND w.last_swept_at IS NOT NULL THEN COALESCE(pin_rel.related_count, 0)::int
+          ELSE 0
+        END AS pin_related_count,
         dir.total_pins AS domain_total_pins,
         dir.total_saves AS domain_total_saves,
         dir.daily_saves_velocity AS domain_daily_saves_velocity,
@@ -129,6 +138,13 @@ export async function listWatchlist(sql, { workspaceId = DEFAULT_WORKSPACE_ID, e
           AND pdm.pin_id = ump.pin_id
           AND pdm.recorded_date >= (w.created_at AT TIME ZONE 'UTC')::date
       ) pin_anchor ON TRUE
+      LEFT JOIN LATERAL (
+        SELECT COUNT(*)::int AS related_count
+        FROM candidate_graph_nodes cgn
+        WHERE w.entity_type = 'pin'
+          AND w.last_swept_at IS NOT NULL
+          AND cgn.seed_pin_id = w.entity_key
+      ) pin_rel ON TRUE
       LEFT JOIN domain_intelligence_rollup dir
         ON w.entity_type = 'domain' AND dir.workspace_id = w.workspace_id AND LOWER(dir.domain) = LOWER(w.entity_key)
       LEFT JOIN domain_facts df
@@ -197,32 +213,44 @@ export async function upsertWatchlistItem(sql, {
   const parsedFolderId = (typeof addedFromFolderId === 'number' || typeof addedFromFolderId === 'string') ? Number(addedFromFolderId) : NaN;
   const cleanFolderId = Number.isInteger(parsedFolderId) && parsedFolderId > 0 ? parsedFolderId : null;
 
-  const existingRows = await sql`
-    SELECT id, sweep_mode, is_paused
-    FROM workspace_watchlist
-    WHERE workspace_id = ${wid}
-      AND entity_type = ${cleanType}
-      AND entity_key = ${cleanKey}
-    LIMIT 1;
-  `;
-  const existing = Array.isArray(existingRows) ? existingRows[0] : null;
+  const { existing, item } = await runInTx(sql, async (tx) => {
+    const existingRows = await tx`
+      SELECT id, sweep_mode, is_paused
+      FROM workspace_watchlist
+      WHERE workspace_id = ${wid}
+        AND entity_type = ${cleanType}
+        AND entity_key = ${cleanKey}
+      LIMIT 1;
+    `;
+    const prev = Array.isArray(existingRows) ? existingRows[0] : null;
 
-  const [item] = await sql`
-    INSERT INTO workspace_watchlist (
-      workspace_id, entity_type, entity_key,
-      sweep_mode, is_paused, notes, added_from_folder_id, created_at, updated_at
-    ) VALUES (
-      ${wid}, ${cleanType}, ${cleanKey},
-      ${cleanMode}, ${cleanIsPaused}, ${cleanNotes}, ${cleanFolderId}, NOW(), NOW()
-    )
-    ON CONFLICT (workspace_id, entity_type, entity_key) DO UPDATE SET
-      sweep_mode = EXCLUDED.sweep_mode,
-      is_paused = CASE WHEN ${hasExplicitPaused} THEN EXCLUDED.is_paused ELSE workspace_watchlist.is_paused END,
-      notes = CASE WHEN EXCLUDED.notes <> '' THEN EXCLUDED.notes ELSE workspace_watchlist.notes END,
-      added_from_folder_id = COALESCE(EXCLUDED.added_from_folder_id, workspace_watchlist.added_from_folder_id),
-      updated_at = NOW()
-    RETURNING *;
-  `;
+    const [upserted] = await tx`
+      INSERT INTO workspace_watchlist (
+        workspace_id, entity_type, entity_key,
+        sweep_mode, is_paused, notes, added_from_folder_id, created_at, updated_at
+      ) VALUES (
+        ${wid}, ${cleanType}, ${cleanKey},
+        ${cleanMode}, ${cleanIsPaused}, ${cleanNotes}, ${cleanFolderId}, NOW(), NOW()
+      )
+      ON CONFLICT (workspace_id, entity_type, entity_key) DO UPDATE SET
+        sweep_mode = EXCLUDED.sweep_mode,
+        is_paused = CASE WHEN ${hasExplicitPaused} THEN EXCLUDED.is_paused ELSE workspace_watchlist.is_paused END,
+        notes = CASE WHEN EXCLUDED.notes <> '' THEN EXCLUDED.notes ELSE workspace_watchlist.notes END,
+        added_from_folder_id = COALESCE(EXCLUDED.added_from_folder_id, workspace_watchlist.added_from_folder_id),
+        updated_at = NOW()
+      RETURNING *;
+    `;
+
+    if (cleanType === 'creator') {
+      await tx`
+        INSERT INTO competitor_profiles (username, display_name, updated_at)
+        VALUES (${cleanKey}, ${cleanKey}, NOW())
+        ON CONFLICT (username) DO NOTHING;
+      `;
+    }
+
+    return { existing: prev, item: upserted };
+  });
 
   const formatted = formatWatchlistMutationRow(item, wid, cleanMode);
   const becameActiveFullSweep = Boolean(
@@ -305,6 +333,22 @@ export async function updateWatchlistItem(sql, {
   return attachDispatchTransitionFlag(formatted, transitionedToActiveFullSweep);
 }
 
+async function reapOrphanedPinClusterSeedTx(tx, pinId) {
+  const cleanPinId = String(pinId || '').trim();
+  if (!cleanPinId) return;
+  await tx`
+    SELECT pin_id
+    FROM cluster_seeds
+    WHERE pin_id = ${cleanPinId}
+    FOR UPDATE;
+  `;
+  await tx`
+    DELETE FROM cluster_seeds cs
+    WHERE cs.pin_id = ${cleanPinId}
+      AND NOT ${clusterSeedHasAnyOwnerSql(tx, 'cs')};
+  `;
+}
+
 export async function removeWatchlistItem(sql, { workspaceId = DEFAULT_WORKSPACE_ID, id } = {}) {
   const wid = parsePositiveWorkspaceId(workspaceId) || DEFAULT_WORKSPACE_ID;
   const itemId = Number(id);
@@ -321,7 +365,8 @@ export async function removeWatchlistItem(sql, { workspaceId = DEFAULT_WORKSPACE
         AND workspace_id = ${wid}
       RETURNING *;
     `;
-    if (deletedRow && String(deletedRow.entity_type || '').toLowerCase() === 'creator') {
+    const deletedType = String(deletedRow?.entity_type || '').toLowerCase();
+    if (deletedRow && deletedType === 'creator') {
       const [cp] = await tx`
         SELECT id FROM competitor_profiles
         WHERE LOWER(username) = LOWER(${deletedRow.entity_key})
@@ -330,6 +375,8 @@ export async function removeWatchlistItem(sql, { workspaceId = DEFAULT_WORKSPACE
       if (cp?.id) {
         await reapOrphanedCreatorsAfterUnlink(tx, [Number(cp.id)], wid);
       }
+    } else if (deletedRow && deletedType === 'pin') {
+      await reapOrphanedPinClusterSeedTx(tx, deletedRow.entity_key);
     }
     return deletedRow || null;
   });
@@ -367,7 +414,8 @@ export async function removeWatchlistItemByEntity(sql, { workspaceId = DEFAULT_W
         AND entity_key = ${cleanKey}
       RETURNING *;
     `;
-    if (deletedRow && String(deletedRow.entity_type || '').toLowerCase() === 'creator') {
+    const deletedType = String(deletedRow?.entity_type || '').toLowerCase();
+    if (deletedRow && deletedType === 'creator') {
       const [cp] = await tx`
         SELECT id FROM competitor_profiles
         WHERE LOWER(username) = LOWER(${deletedRow.entity_key})
@@ -376,6 +424,8 @@ export async function removeWatchlistItemByEntity(sql, { workspaceId = DEFAULT_W
       if (cp?.id) {
         await reapOrphanedCreatorsAfterUnlink(tx, [Number(cp.id)], wid);
       }
+    } else if (deletedRow && deletedType === 'pin') {
+      await reapOrphanedPinClusterSeedTx(tx, deletedRow.entity_key);
     }
     return deletedRow || null;
   });

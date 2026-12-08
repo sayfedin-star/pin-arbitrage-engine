@@ -3,20 +3,23 @@
  *
  * Pin candidate parsing, nested entity extraction, and Guided Search Capsule extraction
  * from `RelatedModulesResource/get` payloads.
+ * Routes AI vision captions strictly to `auto_alt_text` and resolves authentic titles
+ * via `L0` `src/domain/pin-title-engine.mjs`.
  */
 
 import { normalizeExternalDomain } from '../../src/domain/pin-intelligence.mjs';
+import { extractAuthenticPinTitle, isAiVisionCaptionTitle } from '../../src/domain/pin-title-engine.mjs';
 import { extractCreatorAndLinkMeta } from '../../src/modules/related-pins/graph-writer.mjs';
 import {
   cleanString,
   detectEngineProvenance,
-  classifySequenceRole,
-  cleanHumanTitle
+  classifySequenceRole
 } from './cluster-intel-scoring.mjs';
 import { redactKeyword } from '../../src/lib/ci-redaction.mjs';
 
 /**
- * Extract pin fields with complete fallback chain (never fabricating 180d age when date is omitted).
+ * Extract pin fields with complete fallback chain (never fabricating 180d age when date is omitted,
+ * never promoting Pinterest AI vision captions into `title` or `ocr_text`).
  */
 export function parsePinCandidate(pin, seedPinId, parentEntity = null, utilityWeights = null, { defaultProvenanceEngine = null } = {}) {
   if (!pin || typeof pin !== 'object') return null;
@@ -26,30 +29,42 @@ export function parsePinCandidate(pin, seedPinId, parentEntity = null, utilityWe
     return null;
   }
 
-  let title = (
-    cleanString(pin.title) ||
-    cleanString(pin.grid_title) ||
-    cleanString(pin.seo_alt_text) ||
-    cleanString(pin.rich_summary?.display_name) ||
-    cleanString(pin.story_pin_data?.metadata?.pin_title)
-  );
-
-  if (!title || /^(the\s+|a\s+)?(recipe|instructions|advertisement)\s+for\b.*(shown|displayed)/i.test(title)) {
-    const humanTitle = cleanHumanTitle(cleanString(pin.auto_alt_text), pin.description, cleanString(pin.board?.name));
-    if (humanTitle) title = humanTitle;
-  }
-
-  if (!title) {
-    const boardName = cleanString(pin.board?.name);
-    const domainName = cleanString(pin.domain) || cleanString(pin.link_domain?.id);
-    if (boardName) title = `${boardName} Idea`;
-    else if (domainName && !['uploaded by user', 'uploaded-by-user', 'organic'].includes(domainName.toLowerCase())) {
-      title = `Content via ${domainName}`;
-    } else if (pin.is_video || pin.story_pin_data) title = '[Video Pin without Title]';
-    else title = '[Pin without Title]';
-  }
-
   const creatorLinkMeta = extractCreatorAndLinkMeta(pin, { rawText: true });
+  const rawAutoAlt = cleanString(pin.auto_alt_text);
+  const rawSeoAlt = cleanString(pin.seo_alt_text);
+  const rawAlt = cleanString(pin.alt_text);
+  const rawOcr = cleanString(pin.ocr_text);
+
+  let autoAltText = '';
+  let ocrText = '';
+  for (const cand of [rawOcr, rawSeoAlt, rawAutoAlt, rawAlt]) {
+    if (!cand) continue;
+    if (isAiVisionCaptionTitle(cand)) {
+      if (!autoAltText) autoAltText = cand.slice(0, 300);
+    } else if (!ocrText) {
+      ocrText = cand;
+    }
+  }
+
+  const titleInfo = extractAuthenticPinTitle(
+    {
+      pin_id: candidatePinId,
+      grid_title: cleanString(pin.grid_title),
+      closeup_unified_title: cleanString(pin.closeup_unified_title),
+      title: cleanString(pin.title),
+      rich_title: cleanString(pin.rich_summary?.display_name) || cleanString(pin.story_pin_data?.metadata?.pin_title) || cleanString(pin.rich_metadata?.title),
+      seo_title: cleanString(pin.seo_title),
+      ocr_text: ocrText,
+      description: cleanString(pin.description),
+      alt_text: !isAiVisionCaptionTitle(rawSeoAlt) ? rawSeoAlt : (!isAiVisionCaptionTitle(rawAlt) ? rawAlt : ''),
+      auto_alt_text: autoAltText,
+      destination_url: creatorLinkMeta.destination_url || cleanString(pin.link)
+    },
+    { allowSlugFallback: true, allowTagFallback: false, decodeEntities: true }
+  );
+  const title = titleInfo.title || '';
+  const resolvedAutoAlt = autoAltText || titleInfo.auto_alt_text || null;
+
   const rawDomain = cleanString(pin.domain) || cleanString(pin.link_domain?.id) || cleanString(pin.link);
   const cleanDomain = creatorLinkMeta.clean_domain || normalizeExternalDomain(rawDomain) || null;
   const normalizedRawDomain = rawDomain && !['uploaded by user', 'uploaded-by-user', 'organic'].includes(rawDomain.toLowerCase())
@@ -96,8 +111,7 @@ export function parsePinCandidate(pin, seedPinId, parentEntity = null, utilityWe
     Number.isFinite(Number(rawExplicitRepins));
   const parsedRepins = hasParsedRepins ? Math.max(0, Math.round(Number(rawExplicitRepins))) : null;
   const isHydratedRepinProof = Boolean(pin.is_hydrated === true || pin.has_explicit_repins === true);
-  // Pinterest grid feeds (RelatedPinFeedResource / RelatedModulesResource) emit `repin_count: 0` placeholders
-  // until Pidgets / PinResource hydration runs; keep unhydrated 0 as `null` so enrichment hydrates authentic counts.
+  // Pinterest grid feeds emit `repin_count: 0` placeholders until Pidgets / PinResource hydration runs.
   const repins = (parsedRepins === 0 && !isHydratedRepinProof) ? null : parsedRepins;
   const hasExplicitRepins = repins !== null;
   const effectiveRepins = repins ?? 0;
@@ -120,7 +134,6 @@ export function parsePinCandidate(pin, seedPinId, parentEntity = null, utilityWe
     pin.product_metadata ||
     (Array.isArray(pin.shopping_flags) && pin.shopping_flags.length > 0)
   );
-  const ocrText = cleanString(pin.auto_alt_text) || cleanString(pin.seo_alt_text);
 
   let pinCreatedAt = null;
   let hasExplicitDate = false;
@@ -139,7 +152,6 @@ export function parsePinCandidate(pin, seedPinId, parentEntity = null, utilityWe
   }
 
   let ageDays = null;
-  // Strictly never synthesize fake `saves / ageDays` velocity; real velocity is measured from multi-day snapshots.
   const dailyVelocity = null;
   if (hasExplicitDate && pinCreatedAt) {
     ageDays = Math.max(1, Math.floor((Date.now() - new Date(pinCreatedAt).getTime()) / 86400000));
@@ -231,6 +243,8 @@ export function parsePinCandidate(pin, seedPinId, parentEntity = null, utilityWe
     seed_pin_id: String(seedPinId),
     candidate_pin_id: candidatePinId,
     title,
+    title_tier: titleInfo.title_tier,
+    auto_alt_text: resolvedAutoAlt,
     dominant_color: dominantColor,
     aspect_ratio: aspectRatio,
     saves,

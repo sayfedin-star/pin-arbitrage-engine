@@ -77,6 +77,9 @@ export async function fetchUserResource(username, _activeCookie = '', options = 
       }
       const unauthRes = await fetchUserProfileUnauth(cleanUser, { dispatcher, signal: options.signal, timeoutMs, ...breakerOpt });
       if (unauthRes.ok) return unauthRes;
+      if (res.status === 404 || unauthRes.status === 404 || unauthRes.error === 'user_not_found') {
+        return { ok: false, notFound: true, status: 404, error: 'user_not_found' };
+      }
       return { ok: false, status: res.status };
     }
 
@@ -84,6 +87,9 @@ export async function fetchUserResource(username, _activeCookie = '', options = 
     if (json.resource_response?.status === 'failure' || json.resource_response?.error) {
       const unauthRes = await fetchUserProfileUnauth(cleanUser, { dispatcher, signal: options.signal, timeoutMs, ...breakerOpt });
       if (unauthRes.ok) return unauthRes;
+      if (unauthRes.status === 404 || unauthRes.error === 'user_not_found') {
+        return { ok: false, notFound: true, status: 404, error: 'user_not_found' };
+      }
       const errMsg = json.resource_response?.error?.message || json.resource_response?.message || 'Pinterest resource failure';
       return { ok: false, error: errMsg };
     }
@@ -92,6 +98,9 @@ export async function fetchUserResource(username, _activeCookie = '', options = 
     if (!data) {
       const unauthRes = await fetchUserProfileUnauth(cleanUser, { dispatcher, signal: options.signal, timeoutMs, ...breakerOpt });
       if (unauthRes.ok) return unauthRes;
+      if (unauthRes.status === 404 || unauthRes.error === 'user_not_found') {
+        return { ok: false, notFound: true, status: 404, error: 'user_not_found' };
+      }
       return { ok: false, error: 'no_data' };
     }
 
@@ -271,7 +280,7 @@ export async function fetchUserActivityPinsResource(username, bookmarkOrOptions 
 
       const pagePins = [];
       for (const raw of rawList) {
-        const p = formatPin(raw);
+        const p = formatPin(raw && typeof raw === 'object' ? { ...raw, _source: raw._source || 'UserPinsResource' } : raw);
         if (p && p.pin_id) {
           pagePins.push(p);
           if (!seenPinIds.has(p.pin_id)) {

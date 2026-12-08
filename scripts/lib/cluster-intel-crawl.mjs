@@ -193,6 +193,25 @@ export async function crawlSeed(sql, seed, {
      authoritativeCandidateCounts.two_tower_count > 0)
   );
 
+  const countFreshCandidates30d = (list) => {
+    const cutoffMs = Date.now() - (30 * 86_400_000);
+    let count = 0;
+    for (const c of list) {
+      const rawDate = c?.pin_created_at ?? c?.created_at_pinterest ?? null;
+      if (rawDate) {
+        const ts = new Date(rawDate).getTime();
+        if (!Number.isNaN(ts)) {
+          if (ts >= cutoffMs) count++;
+          continue;
+        }
+      }
+      if (c?.age_days !== null && c?.age_days !== undefined && Number.isFinite(Number(c.age_days)) && Number(c.age_days) <= 30) {
+        count++;
+      }
+    }
+    return count;
+  };
+
   if (hasAuthoritativeCounts) {
     if (authoritativeCandidateCounts.recgpt_count === 0) {
       try {
@@ -217,7 +236,7 @@ export async function crawlSeed(sql, seed, {
       recgpt_count: allCandidates.filter((c) => c.provenance_engine === 'P2P_RECGPT').length,
       randomwalk_count: allCandidates.filter((c) => c.provenance_engine === 'P2P_RANDOMWALK').length,
       two_tower_count: allCandidates.filter((c) => c.provenance_engine === 'P2P_TWO_TOWER' || c.provenance_engine === 'P2P_SEO_PURE').length,
-      fresh_candidate_count: allCandidates.filter((c) => c.provenance_engine === 'FRESH_COLD_START').length
+      fresh_candidate_count: countFreshCandidates30d(allCandidates)
     });
     try {
       const prevMetrics = await sql`
@@ -323,13 +342,17 @@ export async function crawlSeed(sql, seed, {
     console.warn(`[!] Post-enrichment candidate reload warning for seed ${pinId}: ${redactSecrets(reloadErr?.message || String(reloadErr))}`);
   }
 
-  const candidatePoolTotal = (authoritativeCandidateCounts && (
-    authoritativeCandidateCounts.recgpt_count +
-    authoritativeCandidateCounts.navboost_count +
-    authoritativeCandidateCounts.randomwalk_count +
-    authoritativeCandidateCounts.two_tower_count +
-    authoritativeCandidateCounts.fresh_candidate_count
-  )) || totalCandidates;
+  // Engine-agnostic live Fresh Pins (<= 30d) computed post-enrichment across all candidates
+  const liveFreshCandidateCount = countFreshCandidates30d(allCandidates);
+  const enginePoolSum = authoritativeCandidateCounts
+    ? (
+        authoritativeCandidateCounts.recgpt_count +
+        authoritativeCandidateCounts.navboost_count +
+        authoritativeCandidateCounts.randomwalk_count +
+        authoritativeCandidateCounts.two_tower_count
+      )
+    : 0;
+  const candidatePoolTotal = Math.max(totalCandidates, enginePoolSum);
 
   const insertMetricsSql = noRetrySql || sql;
   await insertMetricsSql`
@@ -345,7 +368,7 @@ export async function crawlSeed(sql, seed, {
       ${authoritativeCandidateCounts.navboost_count},
       ${authoritativeCandidateCounts.randomwalk_count},
       ${authoritativeCandidateCounts.two_tower_count},
-      ${authoritativeCandidateCounts.fresh_candidate_count},
+      ${liveFreshCandidateCount},
       ${productCount},
       ${commercialGapRatio},
       ${jsonbParam(sql, centroids)},

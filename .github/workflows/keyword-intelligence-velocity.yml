@@ -365,3 +365,25 @@ jobs:
           if [ "$HTTP_CODE" -lt 200 ] || [ "$HTTP_CODE" -ge 300 ]; then
             echo "⚠️ Non-2xx response from scheduled-rehunt trigger (non-fatal): $(head -c 200 /tmp/newborn-rehunt.out 2>/dev/null || true)"
           fi
+
+      - name: 9. Trigger Server-Authenticated Watchlist Pins Related Extraction
+        if: success() && (github.event_name == 'schedule' || (inputs.folder_id == '' && inputs.target_keyword == ''))
+        env:
+          API_SECRET_KEY: ${{ secrets.API_SECRET_KEY }}
+          APP_PUBLIC_URL: ${{ secrets.APP_PUBLIC_URL || 'https://app.hymum.com' }}
+          WORKSPACE_ID: ${{ inputs.workspace_id || 'all' }}
+        run: |
+          if [ -z "$API_SECRET_KEY" ]; then
+            echo "⚠️ API_SECRET_KEY secret is not configured — skipping server-authenticated Watchlist Pins related trigger."
+            exit 0
+          fi
+          PAYLOAD=$(jq -nc --arg ws "$WORKSPACE_ID" --arg src "${GITHUB_EVENT_NAME:-daily_pulse_stage2}" '{source: $src, workspace_id: $ws}')
+          HTTP_CODE=$(curl -s -o /tmp/watchlist-pins-related.out -w "%{http_code}" --max-time 25 \
+            -X POST "${APP_PUBLIC_URL}/api/watchlist/pins/scheduled-related/trigger" \
+            -H "x-api-key: $API_SECRET_KEY" \
+            -H "Content-Type: application/json" \
+            -d "$PAYLOAD" || echo "000")
+          echo "Server-authenticated Watchlist Pins related trigger (${APP_PUBLIC_URL}/api/watchlist/pins/scheduled-related/trigger) returned HTTP ${HTTP_CODE}."
+          if [ "$HTTP_CODE" -lt 200 ] || [ "$HTTP_CODE" -ge 300 ]; then
+            echo "⚠️ Non-2xx response from watchlist-pins scheduled-related trigger (non-fatal): $(head -c 200 /tmp/watchlist-pins-related.out 2>/dev/null || true)"
+          fi

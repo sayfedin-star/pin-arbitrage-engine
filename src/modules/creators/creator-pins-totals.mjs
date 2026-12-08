@@ -7,9 +7,105 @@
  */
 
 import { PINTEREST_INTERNAL_DOMAIN_SQL_REGEX } from '../domains/domain-constants.mjs';
+import { decodeHtmlEntities } from '../../domain/normalizers.mjs';
+import { sanitizeHttpUrl, sanitizeDestinationUrl, sanitizeWireAnnotations } from '../../domain/wire-sanitizer.mjs';
 import { workspaceOwnsVisiblePinSql } from '../workspaces/pin-admission-sql.mjs';
 import { buildCreatorFolderScopeFilterSql } from './creator-detail-helpers.mjs';
 import { buildCreatorPinVelocityGateCtesSql } from './creator-velocity-anchor-sql.mjs';
+
+export function computePinStage(velocity, deltaSaves = 0, ageDays = null) {
+  if (velocity < 0.5) return 'DORMANT';
+  if (deltaSaves < 0 && velocity < 2) return 'COOLING';
+  if (ageDays !== null && ageDays !== undefined && ageDays <= 14) return 'NEW';
+  if (velocity >= 10) return 'GROWING';
+  if (velocity >= 2) return 'MATURE';
+  return 'COOLING';
+}
+
+export function sanitizeExternalPinUrl(raw) {
+  if (!raw) return '';
+  const s = String(raw).trim();
+  if (s.startsWith('/') && !s.startsWith('//')) return '';
+  return sanitizeDestinationUrl(s);
+}
+
+export function formatCreatorPinsListPayload({
+  rows, boardsRows, unfilteredRow, curatorRow, cleanUsername, primaryDomain, activeScope, pNum, pLim
+}) {
+  const now = Date.now();
+  const safeRows = Array.isArray(rows) ? rows : [];
+  const dataRows = safeRows.filter((r) => r && r.pin_id != null);
+  const total = safeRows.length > 0 ? Number(safeRows[0].full_count ?? dataRows.length) : 0;
+  const catalog_total = unfilteredRow ? (unfilteredRow.catalog_total ?? total) : total;
+  const curator_pins_total = Number(curatorRow?.curator_pins_total || 0);
+  const ecosystem_catalog_total = catalog_total + curator_pins_total;
+  const officialQualified = Number(unfilteredRow?.qualified_total || 0);
+  const curatorQualified = Number(curatorRow?.curator_qualified_total || 0);
+  const officialRanked = Number(unfilteredRow?.ranked_total || 0);
+  const curatorRanked = Number(curatorRow?.curator_ranked_total || 0);
+  const officialActiveSerp = Number(unfilteredRow?.active_serp_total || 0);
+  const curatorActiveSerp = Number(curatorRow?.curator_active_serp_total || 0);
+  const officialVaultSerp = Number(unfilteredRow?.vault_serp_total || Math.max(0, officialRanked - officialActiveSerp));
+  const curatorVaultSerp = Number(curatorRow?.curator_vault_serp_total || Math.max(0, curatorRanked - curatorActiveSerp));
+  const isEcosystemScope = activeScope === 'ecosystem' || activeScope === 'all';
+  const isCuratorScope = activeScope === 'curators';
+
+  const toFixedOrNull = (val) => {
+    const n = (val !== null && val !== undefined && val !== '') ? Number(val) : NaN;
+    return Number.isFinite(n) ? Number(n.toFixed(1)) : null;
+  };
+
+  return {
+    pins: dataRows.map((rawRow) => {
+      const { _page_ord: _dropOrd, ...r } = rawRow || {};
+      const velocityVal = toFixedOrNull(r.velocity);
+      const deltaSaves24hVal = toFixedOrNull(r.delta_saves_24h);
+      const deltaRepins24hVal = toFixedOrNull(r.delta_repins_24h);
+      const rawCreatedDate = r.created_at_pinterest || r.first_seen_at || null;
+      const parsedMs = rawCreatedDate ? Date.parse(String(rawCreatedDate)) : NaN;
+      const ageDays = Number.isFinite(parsedMs) ? Math.max(1, Math.round((now - parsedMs) / 86_400_000)) : null;
+      const repinsVal = (r.repin_count !== null && r.repin_count !== undefined && r.repin_count !== '' && Number.isFinite(Number(r.repin_count)))
+        ? Number(r.repin_count)
+        : null;
+      return {
+        ...r,
+        title: decodeHtmlEntities(r.title || ''),
+        description: decodeHtmlEntities(r.description || ''),
+        alt_text: decodeHtmlEntities(r.alt_text || ''),
+        board_name: decodeHtmlEntities(r.board_name || ''),
+        image_url: sanitizeHttpUrl(r.image_url, { allowRelative: false }),
+        destination_url: sanitizeExternalPinUrl(r.destination_url),
+        annotations: sanitizeWireAnnotations(r.annotations),
+        active_keyword: r.active_keyword ? decodeHtmlEntities(r.active_keyword) : null,
+        attribution_source: r.attribution_source || 'official',
+        curator_username: r.curator_username || cleanUsername || '',
+        saves: Number(r.save_count || 0),
+        repins: repinsVal,
+        repin_count: repinsVal,
+        comments: Number(r.comment_count || 0),
+        share_count: Number(r.share_count || 0),
+        velocity: velocityVal, daily_save_velocity: velocityVal,
+        delta_saves_24h: deltaSaves24hVal, delta_repins_24h: deltaRepins24hVal,
+        age_days: ageDays, stage: computePinStage(velocityVal ?? 0, deltaSaves24hVal ?? 0, ageDays),
+        is_linkless: Boolean(r.is_linkless), is_product: Boolean(r.is_product),
+        is_qualified: Boolean(r.is_qualified), is_ranked: Boolean(r.is_ranked),
+        is_active_serp: Boolean(r.is_active_serp), is_vault_serp: Boolean(r.is_vault_serp),
+        is_tracked: Boolean(r.is_tracked)
+      };
+    }),
+    total,
+    scope_total: isCuratorScope ? curator_pins_total : (isEcosystemScope ? ecosystem_catalog_total : catalog_total),
+    catalog_total, external_pins_total: Number(unfilteredRow?.external_pins_total || 0),
+    curator_pins_total, ecosystem_catalog_total, primary_domain: primaryDomain || null, scope: activeScope,
+    qualified_total: isCuratorScope ? curatorQualified : (isEcosystemScope ? (officialQualified + curatorQualified) : officialQualified),
+    ranked_total: isCuratorScope ? curatorRanked : (isEcosystemScope ? (officialRanked + curatorRanked) : officialRanked),
+    active_serp_total: isCuratorScope ? curatorActiveSerp : (isEcosystemScope ? (officialActiveSerp + curatorActiveSerp) : officialActiveSerp),
+    vault_serp_total: isCuratorScope ? curatorVaultSerp : (isEcosystemScope ? (officialVaultSerp + curatorVaultSerp) : officialVaultSerp),
+    high_velocity_total: unfilteredRow ? (unfilteredRow.high_velocity_total || 0) : 0,
+    page: pNum, limit: pLim, total_pages: Math.ceil(total / pLim),
+    boards: (boardsRows || []).map((b) => ({ ...b, board_name: decodeHtmlEntities(b.board_name || '') }))
+  };
+}
 
 export async function fetchCreatorPinsFacetsAndTotals(sql, {
   numericId,

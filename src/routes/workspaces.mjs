@@ -19,6 +19,7 @@ import {
   defaultLivePinterestCookieProbe,
   persistCookieProbeHealth
 } from './workspaces-cookie-probe.mjs';
+import { normalizeWatchlistPinsRelatedLimit } from '../modules/workspaces/settings-helpers.mjs';
 import {
   DEFAULT_WORKSPACE_ID,
   VALID_WATCHLIST_SWEEP_INTERVALS,
@@ -56,6 +57,13 @@ function buildWorkspaceSettingsPayload(rawSettings, numericWid) {
   const watchlistFullSweepEnabled = typeof rawSettings?.watchlist_full_sweep_enabled === 'boolean'
     ? rawSettings.watchlist_full_sweep_enabled
     : true;
+  const watchlistPinsAutoRelatedEnabled = typeof rawSettings?.watchlist_pins_auto_related_enabled === 'boolean'
+    ? rawSettings.watchlist_pins_auto_related_enabled
+    : false;
+  const watchlistPinsRelatedLimit = normalizeWatchlistPinsRelatedLimit(
+    rawSettings?.watchlist_pins_related_limit,
+    30
+  );
   const guestOnlyDiscovery = typeof rawSettings?.guest_only_discovery === 'boolean'
     ? rawSettings.guest_only_discovery
     : false;
@@ -69,6 +77,8 @@ function buildWorkspaceSettingsPayload(rawSettings, numericWid) {
       watchlist_daily_metrics_enabled: watchlistDailyMetricsEnabled,
       watchlist_full_sweep_enabled: watchlistFullSweepEnabled,
       watchlist_sweep_interval_days: sweepIntervalDays,
+      watchlist_pins_auto_related_enabled: watchlistPinsAutoRelatedEnabled,
+      watchlist_pins_related_limit: watchlistPinsRelatedLimit,
       related_pins_status: relatedPinsStatus
     }
     : rawSettings;
@@ -79,6 +89,8 @@ function buildWorkspaceSettingsPayload(rawSettings, numericWid) {
     watchlist_daily_metrics_enabled: watchlistDailyMetricsEnabled,
     watchlist_full_sweep_enabled: watchlistFullSweepEnabled,
     watchlist_sweep_interval_days: sweepIntervalDays,
+    watchlist_pins_auto_related_enabled: watchlistPinsAutoRelatedEnabled,
+    watchlist_pins_related_limit: watchlistPinsRelatedLimit,
     related_pins_status: relatedPinsStatus,
     valid_watchlist_sweep_intervals: VALID_WATCHLIST_SWEEP_INTERVALS,
     valid_newborn_cadence_days: VALID_NEWBORN_CADENCE_DAYS,
@@ -165,6 +177,11 @@ export async function workspacesRoutesPlugin(app) {
     if (body.default_serp_top_n !== undefined && body.default_serp_top_n !== null && body.default_serp_top_n !== '') {
       if (!parsePositiveWorkspaceId(body.default_serp_top_n)) {
         return jsonResponse({ success: false, error: 'BAD_REQUEST', message: 'Valid positive integer default_serp_top_n is required.' }, 400, -1);
+      }
+    }
+    if (body.watchlist_pins_related_limit !== undefined && body.watchlist_pins_related_limit !== null && body.watchlist_pins_related_limit !== '') {
+      if (!parsePositiveWorkspaceId(body.watchlist_pins_related_limit)) {
+        return jsonResponse({ success: false, error: 'BAD_REQUEST', message: 'Valid positive integer watchlist_pins_related_limit (10-50) is required.' }, 400, -1);
       }
     }
     const rawSaved = await updateWorkspaceSettings(sql, workspaceId, body);

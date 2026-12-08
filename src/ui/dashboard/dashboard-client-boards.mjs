@@ -131,7 +131,8 @@ export function getDashboardClientUrlsBoardsMembers() {
           if (!target || this.isSyncingBoards || this.isSyncingActiveCreator) return false;
           this.isSyncingBoards = true;
           try {
-            const ok = await this.dispatchCreatorCrawlScope('full_sweep', { creator: target });
+            const mode = this.hasActiveCreatorFullSweep() ? 'full_sweep' : 'pulse_only';
+            const ok = await this.dispatchCreatorCrawlScope(mode, { creator: target });
             if (ok) {
               this._clientCache?.boards?.clear();
               await this.fetchCreatorBoards(target, true);

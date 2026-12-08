@@ -237,6 +237,7 @@ export function buildRichPinMetadataPayload(pin = {}, existingMeta = {}) {
 
   const treasureKeys = [
     'is_repin',
+    'native_creator',
     'origin_pinner',
     'via_pinner',
     'domain_official_user',
@@ -292,6 +293,33 @@ export function buildRichPinMetadataPayload(pin = {}, existingMeta = {}) {
   const slimSeoInterests = slimSeoRelatedInterests(pin.seo_related_interests ?? incomingMeta.seo_related_interests ?? merged.seo_related_interests);
   if (slimSeoInterests) merged.seo_related_interests = slimSeoInterests;
   else delete merged.seo_related_interests;
+
+  const rawRichTitle = toSafePrimitiveString(
+    pin.rich_title ??
+    incomingMeta.rich_title ??
+    pin.rich_metadata?.title ??
+    pin.rich_metadata?.article_title ??
+    pin.rich_metadata?.article?.name ??
+    incomingMeta.rich_metadata?.title ??
+    incomingMeta.rich_metadata?.article_title ??
+    merged.rich_metadata?.title ??
+    merged.rich_metadata?.article_title ??
+    pin.rich_summary?.display_name ??
+    incomingMeta.rich_summary?.display_name ??
+    merged.rich_title
+  ).trim();
+  if (rawRichTitle) merged.rich_title = rawRichTitle.slice(0, 200);
+
+  const rawRssTitle = toSafePrimitiveString(pin.rss_title ?? incomingMeta.rss_title ?? merged.rss_title).trim();
+  if (rawRssTitle) merged.rss_title = rawRssTitle.slice(0, 200);
+
+  const rawAutoAlt = toSafePrimitiveString(pin.auto_alt_text ?? incomingMeta.auto_alt_text ?? merged.auto_alt_text).trim();
+  if (rawAutoAlt) merged.auto_alt_text = rawAutoAlt.slice(0, 300);
+
+  const rawTitleTier = toFiniteNumOrNull(pin.title_tier ?? incomingMeta.title_tier ?? merged.title_tier);
+  if (rawTitleTier !== null && rawTitleTier >= 0 && rawTitleTier <= 5) {
+    merged.title_tier = Math.round(rawTitleTier);
+  }
 
   for (const blobKey of BLOATED_METADATA_BLOB_KEYS) {
     delete merged[blobKey];

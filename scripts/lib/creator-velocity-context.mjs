@@ -311,7 +311,7 @@ export async function flushCreatorProfilesChunk(targetSql, sortedChunk) {
       follower_count = CASE WHEN u.follower_count > 0 THEN u.follower_count ELSE cp.follower_count END,
       following_count = GREATEST(cp.following_count, COALESCE(u.following_count, 0)),
       activity_status = COALESCE(NULLIF(u.activity_status, ''), cp.activity_status),
-      metadata = ((CASE WHEN jsonb_typeof(cp.metadata) = 'object' THEN cp.metadata ELSE '{}'::jsonb END) - 'dead_strike_dates') || (CASE WHEN jsonb_typeof(u.meta_update) = 'object' THEN u.meta_update ELSE '{}'::jsonb END),
+      metadata = ((CASE WHEN jsonb_typeof(cp.metadata) = 'object' THEN cp.metadata ELSE '{}'::jsonb END) - 'profile_status') || (CASE WHEN jsonb_typeof(u.meta_update) = 'object' THEN u.meta_update ELSE '{}'::jsonb END),
       last_synced_at = NOW(),
       updated_at = NOW()
     FROM jsonb_to_recordset(${jsonbParam(targetSql, sortedChunk)}) AS u(

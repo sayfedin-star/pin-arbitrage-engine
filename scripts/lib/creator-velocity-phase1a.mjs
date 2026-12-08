@@ -12,6 +12,7 @@ import {
 } from '../../src/domain/normalizers.mjs';
 import { sanitizeDestinationUrl } from '../../src/domain/wire-sanitizer.mjs';
 import { pruneDeadZeroOneCreators } from '../../src/modules/creators/competitors-crud.mjs';
+import { syncCompetitorBoardsMetadata } from '../../src/modules/creators/boards-metadata-sync.mjs';
 import {
   PINTEREST_CEILING_VALUE,
   normalizeCeilingMetric,
@@ -26,51 +27,67 @@ import { flushCreatorProfilesChunk } from './creator-velocity-context.mjs';
 import { redactCreator } from '../../src/lib/ci-redaction.mjs';
 
 /**
- * Delegates dead `(0, 0)` / `(1, 1)` creator candidates to the `W1` multi-strike +
- * `full_sweep`/catalog-protected `pruneDeadZeroOneCreators` gate (`requireMultiStrike: true`).
- * Never bypasses multi-strike or catalog protections with a raw unconditional delete.
+ * Delegates dead `(0, 0)` / `(1, 1)` / `404` creator candidates to the single-strike
+ * `pruneDeadZeroOneCreators` gate (protecting ONLY explicit user-watchlisted creators).
  */
 export async function purgeDeadCreatorsImmediate(
   targetSql,
   deadEntries = [],
-  { pruneDeadZeroOneCreatorsFn = pruneDeadZeroOneCreators, requireMultiStrike = true } = {}
+  { pruneDeadZeroOneCreatorsFn = pruneDeadZeroOneCreators, deadReason = 'inactive' } = {}
 ) {
   const emptyRes = {
     deleted_count: 0, deleted_ids: [], deleted_usernames: [],
-    deleted_watchlist_count: 0, strike_recorded_ids: [], protected_ids: []
+    deleted_watchlist_count: 0, protected_ids: []
   };
   if (!targetSql || !Array.isArray(deadEntries) || deadEntries.length === 0) return emptyRes;
 
-  const normalizedMap = new Map();
+  const idsByReason = new Map();
   for (const item of deadEntries) {
     const id = Number(typeof item === 'object' && item !== null ? item.id : item);
     if (!Number.isInteger(id) || id <= 0) continue;
-    const rawUser = typeof item === 'object' && item !== null ? item.username : '';
-    const cleanUser = normalizePinterestUsername(rawUser) || String(rawUser || '').replace(/^@+/, '').trim().toLowerCase();
-    if (!normalizedMap.has(id) || (cleanUser && !normalizedMap.get(id))) {
-      normalizedMap.set(id, cleanUser);
-    }
+    const rawReason = (typeof item === 'object' && item !== null && item.deadReason) ? String(item.deadReason) : deadReason;
+    const reason = rawReason === 'not_found' ? 'not_found' : 'inactive';
+    if (!idsByReason.has(reason)) idsByReason.set(reason, new Set());
+    idsByReason.get(reason).add(id);
   }
 
-  const allIds = [...normalizedMap.keys()].sort((a, b) => a - b);
-  if (allIds.length === 0 || typeof pruneDeadZeroOneCreatorsFn !== 'function') return emptyRes;
+  if (idsByReason.size === 0 || typeof pruneDeadZeroOneCreatorsFn !== 'function') return emptyRes;
+
+  const deletedIdsSet = new Set();
+  const deletedUsernamesSet = new Set();
+  const protectedIdsSet = new Set();
+  let deletedWatchlistCount = 0;
 
   try {
-    const baseRes = await pruneDeadZeroOneCreatorsFn(targetSql, {
-      competitorIds: allIds,
-      requireMultiStrike: Boolean(requireMultiStrike),
-      includeUnsynced: true,
-      confirmedDead: true
-    });
-    const deletedIds = (baseRes?.deleted_ids || []).map(Number).filter((id) => Number.isInteger(id) && id > 0).sort((a, b) => a - b);
-    const deletedUsernames = [...new Set((baseRes?.deleted_usernames || []).map((u) => String(u).toLowerCase()).filter(Boolean))].sort();
+    for (const [reason, idSet] of idsByReason.entries()) {
+      const competitorIds = [...idSet].sort((a, b) => a - b);
+      const baseRes = await pruneDeadZeroOneCreatorsFn(targetSql, {
+        competitorIds,
+        includeUnsynced: true,
+        confirmedDead: true,
+        deadReason: reason
+      });
+      for (const id of (baseRes?.deleted_ids || [])) {
+        const n = Number(id);
+        if (Number.isInteger(n) && n > 0) deletedIdsSet.add(n);
+      }
+      for (const u of (baseRes?.deleted_usernames || [])) {
+        const cleanU = normalizePinterestUsername(u) || String(u || '').toLowerCase().trim();
+        if (cleanU) deletedUsernamesSet.add(cleanU);
+      }
+      for (const pid of (baseRes?.protected_ids || [])) {
+        const n = Number(pid);
+        if (Number.isInteger(n) && n > 0) protectedIdsSet.add(n);
+      }
+      deletedWatchlistCount += Number(baseRes?.deleted_watchlist_count || 0);
+    }
+    const deletedIds = [...deletedIdsSet].sort((a, b) => a - b);
     return {
       deleted_count: deletedIds.length,
       deleted_ids: deletedIds,
-      deleted_usernames: deletedUsernames,
-      deleted_watchlist_count: Number(baseRes?.deleted_watchlist_count || 0),
-      strike_recorded_ids: Array.isArray(baseRes?.strike_recorded_ids) ? baseRes.strike_recorded_ids : [],
-      protected_ids: Array.isArray(baseRes?.protected_ids) ? baseRes.protected_ids : []
+      deleted_usernames: [...deletedUsernamesSet].sort(),
+      deleted_watchlist_count: deletedWatchlistCount,
+      protected_ids: [...protectedIdsSet].sort((a, b) => a - b)
     };
   } catch (err) {
     console.warn('[Phase 1A] pruneDeadZeroOneCreators delegation warning:', redactSecrets(err?.message || String(err)));
@@ -79,8 +96,9 @@ export async function purgeDeadCreatorsImmediate(
 }
 
 /**
- * Phase 1A: Daily lightweight zero-cookie `UserResource/get` pulse for active creators
- * with immediate zero-tolerance `(0, 0)` & `(1, 1)` purge in the same pass.
+ * Phase 1A: Daily lightweight zero-cookie `UserResource/get` pulse + zero-cookie
+ * `BoardsResource/get` metadata delta sync for ALL active creators (`ww` OR active `fci`)
+ * with immediate single-strike `(0, 0)` / `(1, 1)` / `404` purge in the same pass.
  */
 export async function runPhase1ABatchPulse(
   targetSql,
@@ -90,14 +108,20 @@ export async function runPhase1ABatchPulse(
     fetchUserResourceFn = fetchUserResource,
     flushProfilesFn = flushCreatorProfilesChunk,
     pruneDeadZeroOneCreatorsFn = pruneDeadZeroOneCreators,
+    syncBoardsMetadataFn = syncCompetitorBoardsMetadata,
+    syncBoardsMetadata = undefined,
     concurrency = 6,
     batchSize = 100,
     skipJitter = false
   } = {}
 ) {
   if (!Array.isArray(accounts) || accounts.length === 0 || signal?.aborted) {
-    return { accountsProcessed: 0, flushedCount: 0, deadIds: new Set(), prunedCount: 0 };
+    return { accountsProcessed: 0, flushedCount: 0, deadIds: new Set(), prunedCount: 0, boardsSyncedCount: 0 };
   }
+  const liveBoardTargets = [];
+  const shouldSyncBoardsMeta = syncBoardsMetadata !== undefined
+    ? Boolean(syncBoardsMetadata)
+    : (syncBoardsMetadataFn !== syncCompetitorBoardsMetadata || fetchUserResourceFn === fetchUserResource);
 
   console.log(`\n[*] [Phase 1A] Lightweight Zero-Cookie Pulse for ${accounts.length} active creator(s) (Semaphore: ${concurrency}, Batch: ${batchSize})...`);
   const accountIds = accounts.map((a) => Number(a.id)).filter((id) => Number.isInteger(id) && id > 0);
@@ -214,7 +238,13 @@ export async function runPhase1ABatchPulse(
 
     try {
       const res = await fetchUserResourceFn(cleanUser, '');
-      if (!res?.ok) return;
+      if (!res?.ok) {
+        if (res?.notFound === true || res?.status === 404) {
+          deadEntries.push({ id: Number(acc.id), username: cleanUser, deadReason: 'not_found' });
+          deadIds.add(Number(acc.id));
+        }
+        return;
+      }
 
       const rawReach = Number(res.monthly_reach ?? res.total_audience ?? 0);
       const rawViews = Number(res.profile_views ?? res.monthly_views ?? 0);
@@ -246,7 +276,7 @@ export async function runPhase1ABatchPulse(
       const baselineViews = Number(baseline7d?.profile_views || 0);
 
       if (isDeadZeroOrOneCreator({ monthly_reach: rawReach, profile_views: rawViews, is_synced: true })) {
-        deadEntries.push({ id: Number(acc.id), username: cleanUser });
+        deadEntries.push({ id: Number(acc.id), username: cleanUser, deadReason: 'inactive' });
         deadIds.add(Number(acc.id));
         return;
       }
@@ -254,7 +284,7 @@ export async function runPhase1ABatchPulse(
       const monthlyReach = normalizeCeilingMetric(rawReach, prevExistingReach, priorReach, baselineReach);
       const profileViews = normalizeCeilingMetric(rawViews, prevExistingViews, priorViews, baselineViews);
       if (isDeadZeroOrOneCreator({ monthly_reach: monthlyReach, profile_views: profileViews, is_synced: true })) {
-        deadEntries.push({ id: Number(acc.id), username: cleanUser });
+        deadEntries.push({ id: Number(acc.id), username: cleanUser, deadReason: 'inactive' });
         deadIds.add(Number(acc.id));
         return;
       }
@@ -327,6 +357,7 @@ export async function runPhase1ABatchPulse(
         snap_meta: snapMeta
       });
 
+      liveBoardTargets.push({ competitorId: Number(acc.id), username: cleanUser, totalBoards });
       if (pulseBuffer.length >= batchSize) {
         const chunkToFlush = pulseBuffer.splice(0, batchSize);
         await flushPulseBatch(chunkToFlush);
@@ -360,6 +391,43 @@ export async function runPhase1ABatchPulse(
     }
   }
 
-  console.log(`[✓] [Phase 1A] Completed batch pulse for ${accounts.length} creators (flushed=${flushedCount}, pruned=${prunedCount}).`);
-  return { accountsProcessed, flushedCount, deadIds, prunedCount };
+  let boardsSyncedCount = 0;
+  if (shouldSyncBoardsMeta && liveBoardTargets.length > 0 && typeof syncBoardsMetadataFn === 'function' && !signal?.aborted) {
+    const baselineMap = new Map();
+    try {
+      const targetIds = liveBoardTargets.map((t) => t.competitorId).filter((id) => Number.isInteger(id) && id > 0);
+      if (targetIds.length > 0) {
+        const bRows = await targetSql`
+          SELECT id, boards_baseline_indexed_at
+          FROM competitor_profiles
+          WHERE id = ANY(${targetIds}::int[]);
+        `;
+        for (const r of (Array.isArray(bRows) ? bRows : [])) {
+          baselineMap.set(Number(r.id), !r.boards_baseline_indexed_at);
+        }
+      }
+    } catch (_) {}
+
+    const boardsSem = new Semaphore(Math.max(1, Math.min(4, Number(concurrency) || 4)));
+    await Promise.allSettled(liveBoardTargets.map((t) => boardsSem.run(async () => {
+      if (signal?.aborted) return;
+      try {
+        const isBaseline = baselineMap.has(t.competitorId) ? baselineMap.get(t.competitorId) : undefined;
+        const bmRes = await syncBoardsMetadataFn(targetSql, {
+          competitorId: t.competitorId,
+          username: t.username,
+          ...(isBaseline !== undefined ? { isBaseline } : {}),
+          ...(signal ? { signal } : {})
+        });
+        if (bmRes?.ok) boardsSyncedCount += 1;
+      } catch (bmErr) {
+        console.warn(`[!] [Phase 1A] Boards metadata sync warning for ${redactCreator(t.username, { id: t.competitorId })}:`, redactSecrets(bmErr?.message || String(bmErr)));
+      } finally {
+        if (!skipJitter) await sleep(randomJitterMs(100, 220));
+      }
+    })));
+  }
+
+  console.log(`[✓] [Phase 1A] Completed batch pulse for ${accounts.length} creators (flushed=${flushedCount}, boardsMeta=${boardsSyncedCount}, pruned=${prunedCount}).`);
+  return { accountsProcessed, flushedCount, deadIds, prunedCount, boardsSyncedCount };
 }

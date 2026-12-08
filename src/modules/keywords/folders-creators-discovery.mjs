@@ -5,7 +5,7 @@
  * Re-exported via `folders-creators.mjs` and `folders-crud.mjs`.
  */
 
-import { decodeHtmlEntities } from '../../domain/normalizers.mjs';
+import { decodeHtmlEntities, isValidCreatorHandle, SQL_BLOCKED_CREATOR_HANDLES } from '../../domain/normalizers.mjs';
 import { sanitizeHttpUrl } from '../../domain/wire-sanitizer.mjs';
 import { sanitizeStoredCeilingDelta } from '../creators/competitors-crud.mjs';
 import { normalizeFolderMetadata } from './folders-crossover-helpers.mjs';
@@ -15,6 +15,7 @@ import { resolveEffectiveAutoTrackSerpCreators, workspaceOwnsCreatorSql } from '
 import { isAliveFolderCreatorRow } from './folders-crud-helpers.mjs';
 
 const EMPTY_TOTALS = { total_linked: 0, total_discovered: 0, total_creators: 0, combined_audience: 0, combined_impressions: 0, combined_pins: 0, avg_pinning_cadence: 0 };
+const BLOCKED_CREATOR_HANDLES = [...SQL_BLOCKED_CREATOR_HANDLES];
 
 export async function listFolderCreatorsWithDiscovery(sql, folderId, { vaultScope = 'high_signal', workspaceId = null, verifiedFolder: preVerifiedFolder = null } = {}) {
   const fid = Number(folderId);
@@ -29,13 +30,17 @@ export async function listFolderCreatorsWithDiscovery(sql, folderId, { vaultScop
       FROM keyword_folder_items kfi JOIN keyword_serp_positions ksp ON ksp.workspace_id = ${wid} AND ksp.keyword_id = kfi.keyword_id JOIN universal_master_pins ump ON ump.pin_id = ksp.pin_id
       WHERE kfi.folder_id = ${fid} AND kfi.workspace_id = ${wid} AND NOT EXISTS (SELECT 1 FROM keyword_ignored_pins kip WHERE kip.workspace_id = ${wid} AND kip.keyword_id = ksp.keyword_id AND kip.pin_id = ksp.pin_id)
         AND ump.creator_username IS NOT NULL AND BTRIM(ump.creator_username) <> ''
-        AND LOWER(TRIM(BOTH FROM REPLACE(COALESCE(ump.creator_username, ''), '@', ''))) NOT IN ('uploaded by user', 'uploaded by pinner', 'pinterest', 'anonymous')
+        AND LOWER(TRIM(BOTH FROM REPLACE(COALESCE(ump.creator_username, ''), '@', ''))) !~ '^(preview_|__system_)'
+        AND LOWER(TRIM(BOTH FROM REPLACE(COALESCE(ump.creator_username, ''), '@', ''))) ~ '^[a-z0-9][a-z0-9._-]{1,49}$'
+        AND NOT (LOWER(TRIM(BOTH FROM REPLACE(COALESCE(ump.creator_username, ''), '@', ''))) = ANY(${BLOCKED_CREATOR_HANDLES}::text[]))
       UNION ALL
       SELECT ctp.folder_id, NULL::int AS keyword_id, ctp.pin_id, LOWER(TRIM(BOTH FROM REPLACE(COALESCE(ump.creator_username, ''), '@', ''))) AS clean_username,
         ump.save_count, ump.daily_save_velocity, NULL::int AS current_rank, FALSE AS is_displaced
       FROM campaign_tracked_pins ctp JOIN universal_master_pins ump ON ump.pin_id = ctp.pin_id
       WHERE ctp.folder_id = ${fid} AND ctp.workspace_id = ${wid} AND ctp.is_active = TRUE AND ump.creator_username IS NOT NULL AND BTRIM(ump.creator_username) <> ''
-        AND LOWER(TRIM(BOTH FROM REPLACE(COALESCE(ump.creator_username, ''), '@', ''))) NOT IN ('uploaded by user', 'uploaded by pinner', 'pinterest', 'anonymous')
+        AND LOWER(TRIM(BOTH FROM REPLACE(COALESCE(ump.creator_username, ''), '@', ''))) !~ '^(preview_|__system_)'
+        AND LOWER(TRIM(BOTH FROM REPLACE(COALESCE(ump.creator_username, ''), '@', ''))) ~ '^[a-z0-9][a-z0-9._-]{1,49}$'
+        AND NOT (LOWER(TRIM(BOTH FROM REPLACE(COALESCE(ump.creator_username, ''), '@', ''))) = ANY(${BLOCKED_CREATOR_HANDLES}::text[]))
     ),
     aggregated_creators AS (
       SELECT afp.clean_username, COUNT(DISTINCT afp.pin_id)::int AS pin_count, COUNT(DISTINCT afp.pin_id) FILTER (WHERE NOT afp.is_displaced)::int AS active_pin_count,
@@ -51,7 +56,9 @@ export async function listFolderCreatorsWithDiscovery(sql, folderId, { vaultScop
       fcs.pin_count, fcs.active_pin_count, fcs.vault_pin_count, fcs.has_active_pins, fcs.has_vault_pins, fcs.top_pin_saves, fcs.max_velocity,
       cp.display_name, cp.avatar_url, COALESCE(cp.monthly_reach, 0)::bigint AS monthly_reach, COALESCE(cp.profile_views, 0)::bigint AS profile_views,
       COALESCE(cp.total_pins, 0)::int AS total_pins, COALESCE(cp.total_boards, 0)::int AS total_boards, cp.follower_count, cp.activity_status, cp.last_synced_at,
-      COALESCE(fci.tracking_mode, 'metrics_only') AS tracking_mode, COALESCE(fci.custom_label, '') AS custom_label, COALESCE(fci.source, 'discovered') AS discovery_source,
+      COALESCE(fci.tracking_mode, 'metrics_only') AS tracking_mode, COALESCE(fci.custom_label, '') AS custom_label,
+      COALESCE(fci.source, CASE WHEN ww.id IS NOT NULL THEN 'watchlist' ELSE 'discovered' END) AS discovery_source,
+      (ww.id IS NOT NULL) AS is_watchlisted, ww.id AS watchlist_id, ww.sweep_mode AS watchlist_sweep_mode, COALESCE(ww.is_paused, FALSE) AS watchlist_is_paused,
       COALESCE(cp.delta_reach_24h, 0)::bigint AS delta_reach_24h, COALESCE(cp.reach_delta_7d, 0)::bigint AS reach_delta_7d, COALESCE(cp.delta_views_24h, 0)::bigint AS delta_views_24h,
       COALESCE(cp.views_delta_7d, 0)::bigint AS views_delta_7d, COALESCE(cp.delta_pins_24h, 0)::int AS delta_pins_24h, COALESCE(cp.delta_boards_24h, 0)::int AS delta_boards_24h,
       COALESCE(cp.pins_delta_7d, 0)::int AS pins_delta_7d, COALESCE(cp.boards_delta_7d, 0)::int AS boards_delta_7d, (fci.id IS NOT NULL) AS is_linked, (fci.id IS NOT NULL) AS is_tracked, (fci.id IS NULL) AS auto_discovered
@@ -60,6 +67,7 @@ export async function listFolderCreatorsWithDiscovery(sql, folderId, { vaultScop
       ON LOWER(TRIM(BOTH FROM REPLACE(COALESCE(cp.username, ''), '@', ''))) = fcs.clean_username
      AND ${workspaceOwnsCreatorSql(sql, wid, 'cp')}
     LEFT JOIN folder_competitor_items fci ON fci.folder_id = ${fid} AND fci.workspace_id = ${wid} AND fci.competitor_id = cp.id
+    LEFT JOIN workspace_watchlist ww ON ww.workspace_id = ${wid} AND ww.entity_type = 'creator' AND LOWER(ww.entity_key) = fcs.clean_username
     WHERE cp.id IS NULL
        OR cp.last_synced_at IS NULL
        OR (
@@ -91,10 +99,12 @@ export async function listFolderCreatorsWithDiscovery(sql, folderId, { vaultScop
       COALESCE(ac.max_velocity, 0)::numeric AS max_velocity, cp.display_name, cp.avatar_url, COALESCE(cp.monthly_reach, 0)::bigint AS monthly_reach, COALESCE(cp.profile_views, 0)::bigint AS profile_views,
       COALESCE(cp.total_pins, 0)::int AS total_pins, COALESCE(cp.total_boards, 0)::int AS total_boards, cp.follower_count, cp.activity_status, cp.last_synced_at,
       COALESCE(fci.tracking_mode, 'metrics_only') AS tracking_mode, COALESCE(fci.custom_label, '') AS custom_label, COALESCE(fci.source, 'manual') AS discovery_source,
+      (ww.id IS NOT NULL) AS is_watchlisted, ww.id AS watchlist_id, ww.sweep_mode AS watchlist_sweep_mode, COALESCE(ww.is_paused, FALSE) AS watchlist_is_paused,
       COALESCE(cp.delta_reach_24h, 0)::bigint AS delta_reach_24h, COALESCE(cp.reach_delta_7d, 0)::bigint AS reach_delta_7d, COALESCE(cp.delta_views_24h, 0)::bigint AS delta_views_24h,
       COALESCE(cp.views_delta_7d, 0)::bigint AS views_delta_7d, COALESCE(cp.delta_pins_24h, 0)::int AS delta_pins_24h, COALESCE(cp.delta_boards_24h, 0)::int AS delta_boards_24h,
       COALESCE(cp.pins_delta_7d, 0)::int AS pins_delta_7d, COALESCE(cp.boards_delta_7d, 0)::int AS boards_delta_7d, TRUE AS is_linked, TRUE AS is_tracked, FALSE AS auto_discovered
     FROM folder_competitor_items fci JOIN competitor_profiles cp ON cp.id = fci.competitor_id
+    LEFT JOIN workspace_watchlist ww ON ww.workspace_id = ${wid} AND ww.entity_type = 'creator' AND LOWER(ww.entity_key) = LOWER(TRIM(BOTH FROM REPLACE(COALESCE(cp.username, ''), '@', '')))
     LEFT JOIN aggregated_creators ac ON ac.clean_username = LOWER(TRIM(BOTH FROM REPLACE(COALESCE(cp.username, ''), '@', '')))
     WHERE fci.folder_id = ${fid} AND fci.workspace_id = ${wid}
       AND (
@@ -108,11 +118,15 @@ export async function listFolderCreatorsWithDiscovery(sql, folderId, { vaultScop
 
   const existingUsernames = new Set((rows || []).map((r) => (r.username || '').toLowerCase()));
   const allRows = [...(rows || []), ...(linkedItems || []).filter((r) => !existingUsernames.has((r.username || '').toLowerCase()))]
-    .filter((r) => (r && r.competitor_id == null && r.last_synced_at == null) || isAliveFolderCreatorRow(r))
+    .filter((r) => isValidCreatorHandle(r?.username) && ((r && r.competitor_id == null && r.last_synced_at == null) || isAliveFolderCreatorRow(r)))
     .map((r) => {
     const [monthlyReach, profileViews, pinsDelta7d, deltaPins24h] = [Number(r.monthly_reach || 0), Number(r.profile_views || 0), Number(r.pins_delta_7d || 0), Number(r.delta_pins_24h || 0)];
     return {
       ...r, avatar_url: sanitizeHttpUrl(r.avatar_url) || null, display_name: r.display_name ? decodeHtmlEntities(String(r.display_name)) : r.username,
+      is_watchlisted: Boolean(r.is_watchlisted),
+      watchlist_id: r.watchlist_id != null ? Number(r.watchlist_id) : null,
+      watchlist_sweep_mode: r.watchlist_sweep_mode || null,
+      watchlist_is_paused: Boolean(r.watchlist_is_paused),
       pin_count: Number(r.pin_count || 0), active_pin_count: Number(r.active_pin_count || 0), vault_pin_count: Number(r.vault_pin_count || 0),
       has_active_pins: Boolean(r.has_active_pins), has_vault_pins: Boolean(r.has_vault_pins), top_pin_saves: Number(r.top_pin_saves || 0),
       follower_count: Number(r.follower_count || 0), monthly_reach: monthlyReach, profile_views: profileViews, total_pins: Number(r.total_pins || 0), total_boards: Number(r.total_boards || 0),
@@ -174,7 +188,9 @@ export async function autoDiscoverFolderCreatorsForKeyword(sql, keywordId, { wor
         WHERE ksp.workspace_id = ${folderWid} AND ksp.keyword_id = ${kid} AND ksp.is_displaced IS FALSE
           AND NOT EXISTS (SELECT 1 FROM keyword_ignored_pins kip WHERE kip.workspace_id = ${folderWid} AND kip.keyword_id = ksp.keyword_id AND kip.pin_id = ksp.pin_id)
           AND ump.creator_username IS NOT NULL AND BTRIM(ump.creator_username) <> ''
-          AND LOWER(TRIM(BOTH FROM REPLACE(COALESCE(ump.creator_username, ''), '@', ''))) NOT IN ('uploaded by user', 'uploaded by pinner', 'pinterest', 'anonymous')
+          AND LOWER(TRIM(BOTH FROM REPLACE(COALESCE(ump.creator_username, ''), '@', ''))) !~ '^(preview_|__system_)'
+          AND LOWER(TRIM(BOTH FROM REPLACE(COALESCE(ump.creator_username, ''), '@', ''))) ~ '^[a-z0-9][a-z0-9._-]{1,49}$'
+          AND NOT (LOWER(TRIM(BOTH FROM REPLACE(COALESCE(ump.creator_username, ''), '@', ''))) = ANY(${BLOCKED_CREATOR_HANDLES}::text[]))
       ),
       ensured_profiles AS (
         INSERT INTO competitor_profiles (username, display_name, created_at, updated_at)
@@ -200,13 +216,6 @@ export async function autoDiscoverFolderCreatorsForKeyword(sql, keywordId, { wor
             (COALESCE(cp.monthly_reach, 0) > 0 OR COALESCE(cp.profile_views, 0) > 0)
             AND NOT (COALESCE(cp.monthly_reach, 0) = 1 AND COALESCE(cp.profile_views, 0) = 1)
           )
-      ),
-      enrolled_watchlist AS (
-        INSERT INTO workspace_watchlist (workspace_id, entity_type, entity_key, sweep_mode, is_paused, created_at, updated_at)
-        SELECT ${folderWid}, 'creator', LOWER(LTRIM(BTRIM(atp.username), '@')), 'metrics_only', FALSE, NOW(), NOW()
-        FROM alive_target_profiles atp
-        ORDER BY LOWER(LTRIM(BTRIM(atp.username), '@')) ASC
-        ON CONFLICT (workspace_id, entity_type, entity_key) DO NOTHING
       )
       INSERT INTO folder_competitor_items (folder_id, workspace_id, competitor_id, tracking_mode, custom_label, source, added_at)
       SELECT ${fid}, ${folderWid}, atp.id, 'metrics_only', ${customLabel}, 'serp_auto', NOW()

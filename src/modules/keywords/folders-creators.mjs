@@ -7,7 +7,7 @@
  */
 
 import { createHttpError } from '../../http/security-and-response.mjs';
-import { normalizePinterestUsername, decodeHtmlEntities } from '../../domain/normalizers.mjs';
+import { normalizePinterestUsername, decodeHtmlEntities, isValidCreatorHandle } from '../../domain/normalizers.mjs';
 import { sanitizeHttpUrl } from '../../domain/wire-sanitizer.mjs';
 import { runInTx } from '../../db/client.mjs';
 import { invalidateFolderCache } from '../../lib/cache-registry.mjs';
@@ -79,12 +79,19 @@ export async function listFolderCreators(sql, folderId, { workspaceId = null, ve
     JOIN competitor_profiles cp ON cp.id = fci.competitor_id
     WHERE fci.folder_id = ${fid}
       AND fci.workspace_id = ${wid}
-      AND (COALESCE(cp.monthly_reach, 0) > 0 OR COALESCE(cp.profile_views, 0) > 0)
-      AND NOT (COALESCE(cp.monthly_reach, 0) = 1 AND COALESCE(cp.profile_views, 0) = 1)
+      AND (
+        cp.last_synced_at IS NULL
+        OR (
+          (COALESCE(cp.monthly_reach, 0) > 0 OR COALESCE(cp.profile_views, 0) > 0)
+          AND NOT (COALESCE(cp.monthly_reach, 0) = 1 AND COALESCE(cp.profile_views, 0) = 1)
+        )
+      )
     ORDER BY fci.added_at DESC;
   `;
 
-  return (rows || []).filter(isAliveFolderCreatorRow).map((r) => ({
+  return (rows || [])
+    .filter((r) => isValidCreatorHandle(r?.username) && isAliveFolderCreatorRow({ ...r, is_linked: true }))
+    .map((r) => ({
     ...r,
     avatar_url: sanitizeHttpUrl(r.avatar_url) || null,
     display_name: r.display_name ? decodeHtmlEntities(String(r.display_name)) : r.username

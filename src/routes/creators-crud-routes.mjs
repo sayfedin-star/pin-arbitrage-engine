@@ -13,8 +13,8 @@ import {
   sanitizeCreatorProfileWire
 } from '../modules/creators/competitors-seeds-and-admin.mjs';
 import {
-  normalizePinterestUsername,
-  RESERVED_PINTEREST_PATHS
+  isValidCreatorHandle,
+  normalizePinterestUsername
 } from '../domain/normalizers.mjs';
 import { DEFAULT_WORKSPACE_ID } from '../modules/workspaces/context.mjs';
 import { jsonResponse, clampLimit, buildCanonicalCacheKey, getCachedOrFetch, redactSecrets } from '../http/security-and-response.mjs';
@@ -116,8 +116,15 @@ export async function creatorsCrudRoutesPlugin(app) {
       if (!own.ok) return jsonResponse(own.payload, own.status);
       if (!cleanUser) cleanUser = normalizePinterestUsername(own.owned?.username);
     }
-    if (!cleanUser || cleanUser.startsWith('__system_') || RESERVED_PINTEREST_PATHS.has(cleanUser)) {
+    if (!cleanUser || !isValidCreatorHandle(cleanUser)) {
       return jsonResponse({ success: false, error: 'BAD_REQUEST', message: 'Valid Pinterest creator username is required.' }, 400);
+    }
+    let addToWatchlist;
+    if (body && Object.prototype.hasOwnProperty.call(body, 'add_to_watchlist') && body.add_to_watchlist !== undefined) {
+      if (typeof body.add_to_watchlist !== 'boolean') {
+        return jsonResponse({ success: false, error: 'BAD_REQUEST', message: 'add_to_watchlist must be a boolean.' }, 400);
+      }
+      addToWatchlist = body.add_to_watchlist;
     }
     const [existing] = await sql`
       SELECT id, username, display_name, avatar_url, website_url
@@ -129,12 +136,13 @@ export async function creatorsCrudRoutesPlugin(app) {
     if (existing?.id) {
       const own = await checkCreatorOwnership(sql, existing.id, numericWid);
       if (!own.ok || Number(own.owned?.otherWorkspaceCount || 0) > 0) {
-        await enrollCreatorWorkspaceLink(sql, {
+        const enrollRes = await enrollCreatorWorkspaceLink(sql, {
           workspaceId: numericWid,
           folderId: validatedFolderId,
           username: cleanUser,
           competitorId: Number(existing.id),
-          sweepMode: requestedSweepMode
+          sweepMode: requestedSweepMode,
+          addToWatchlist
         });
         await invalidateCreatorsCache(numericWid);
         const cleanExisting = sanitizeCreatorProfileWire(existing);
@@ -147,7 +155,8 @@ export async function creatorsCrudRoutesPlugin(app) {
             avatar_url: cleanExisting.avatar_url,
             website_url: cleanExisting.website_url,
             handle: `@${cleanExisting.username}`,
-            is_active: true
+            is_active: true,
+            is_watchlisted: Boolean(enrollRes?.linkedWatchlist)
           }
         });
       }
@@ -163,6 +172,8 @@ export async function creatorsCrudRoutesPlugin(app) {
       notes: body?.notes,
       workspaceId: numericWid,
       folderId: validatedFolderId,
+      addToWatchlist,
+      add_to_watchlist: addToWatchlist,
       is_synced: false,
       fetchLive: false
     });

@@ -117,11 +117,11 @@ export async function persistCompetitorSyncArtifacts(sql, {
         await sql`
           INSERT INTO competitor_boards (
             competitor_id, board_id, name, url, pin_count, follower_count,
-            section_count, last_pinned_at, board_created_at, updated_at
+            section_count, last_pinned_at, board_created_at, last_metadata_synced_at, updated_at
           )
           SELECT
             r.competitor_id, r.board_id, r.name, r.url, r.pin_count, r.follower_count,
-            r.section_count, r.last_pinned_at::timestamptz, r.board_created_at::timestamptz, NOW()
+            r.section_count, r.last_pinned_at::timestamptz, r.board_created_at::timestamptz, NOW(), NOW()
           FROM jsonb_to_recordset(${jsonbParam(sql, boardsPayload)}) AS r(
             competitor_id int, board_id text, name text, url text, pin_count int,
             follower_count int, section_count int, last_pinned_at text, board_created_at text
@@ -129,11 +129,43 @@ export async function persistCompetitorSyncArtifacts(sql, {
           ON CONFLICT (competitor_id, board_id) DO UPDATE SET
             name = EXCLUDED.name,
             url = EXCLUDED.url,
+            prev_pin_count = CASE
+              WHEN competitor_boards.last_metadata_synced_at IS NULL OR (competitor_boards.last_metadata_synced_at AT TIME ZONE 'UTC')::date < (NOW() AT TIME ZONE 'UTC')::date
+              THEN competitor_boards.pin_count
+              ELSE COALESCE(competitor_boards.prev_pin_count, competitor_boards.pin_count)
+            END,
+            pin_count_delta = CASE
+              WHEN competitor_boards.last_metadata_synced_at IS NULL OR (competitor_boards.last_metadata_synced_at AT TIME ZONE 'UTC')::date < (NOW() AT TIME ZONE 'UTC')::date
+              THEN EXCLUDED.pin_count - COALESCE(competitor_boards.pin_count, 0)
+              WHEN competitor_boards.prev_pin_count IS NOT NULL THEN EXCLUDED.pin_count - competitor_boards.prev_pin_count
+              ELSE COALESCE(competitor_boards.pin_count_delta, 0) + (EXCLUDED.pin_count - COALESCE(competitor_boards.pin_count, 0))
+            END,
+            follower_count_delta = CASE
+              WHEN competitor_boards.last_metadata_synced_at IS NULL OR (competitor_boards.last_metadata_synced_at AT TIME ZONE 'UTC')::date < (NOW() AT TIME ZONE 'UTC')::date
+              THEN EXCLUDED.follower_count - COALESCE(competitor_boards.follower_count, 0)
+              ELSE COALESCE(competitor_boards.follower_count_delta, 0) + (EXCLUDED.follower_count - COALESCE(competitor_boards.follower_count, 0))
+            END,
+            section_count_delta = CASE
+              WHEN competitor_boards.last_metadata_synced_at IS NULL OR (competitor_boards.last_metadata_synced_at AT TIME ZONE 'UTC')::date < (NOW() AT TIME ZONE 'UTC')::date
+              THEN EXCLUDED.section_count - COALESCE(competitor_boards.section_count, 0)
+              ELSE COALESCE(competitor_boards.section_count_delta, 0) + (EXCLUDED.section_count - COALESCE(competitor_boards.section_count, 0))
+            END,
+            prev_last_pinned_at = CASE
+              WHEN competitor_boards.last_metadata_synced_at IS NULL OR (competitor_boards.last_metadata_synced_at AT TIME ZONE 'UTC')::date < (NOW() AT TIME ZONE 'UTC')::date
+              THEN competitor_boards.last_pinned_at
+              ELSE competitor_boards.prev_last_pinned_at
+            END,
             pin_count = EXCLUDED.pin_count,
             follower_count = EXCLUDED.follower_count,
-            section_count = GREATEST(competitor_boards.section_count, EXCLUDED.section_count),
+            section_count = EXCLUDED.section_count,
             last_pinned_at = COALESCE(EXCLUDED.last_pinned_at, competitor_boards.last_pinned_at),
             board_created_at = COALESCE(EXCLUDED.board_created_at, competitor_boards.board_created_at),
+            is_new_board = CASE
+              WHEN competitor_boards.last_metadata_synced_at IS NULL OR (competitor_boards.last_metadata_synced_at AT TIME ZONE 'UTC')::date < (NOW() AT TIME ZONE 'UTC')::date
+              THEN FALSE
+              ELSE COALESCE(competitor_boards.is_new_board, FALSE)
+            END,
+            last_metadata_synced_at = NOW(),
             updated_at = NOW()
           WHERE competitor_boards.name IS DISTINCT FROM EXCLUDED.name
              OR competitor_boards.pin_count IS DISTINCT FROM EXCLUDED.pin_count

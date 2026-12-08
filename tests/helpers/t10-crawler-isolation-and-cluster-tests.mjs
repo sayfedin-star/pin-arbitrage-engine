@@ -245,23 +245,25 @@ export async function runWatchlistContextAndPinGraphTests() {
   assert.equal(queued.length, 1);
   assert.equal(await markCampaignPinGraphSeedStatus(sql, { folderId: 10, seedPinId: '123456789012345', status: 'crawled' }), true);
 
-  const skipped = await recordCampaignRelatedPins(sql, {
+  const unmatched = await recordCampaignRelatedPins(sql, {
     folderId: 10,
     workspaceId: 2,
     seedPinId: '123456789012345',
     candidates: [{ candidate_pin_id: '223456789012345', repin_count: 500 }],
-    rules: { auto_trigger_enabled: false }
+    rules: { auto_trigger_enabled: false, min_repins: 1000 }
   });
-  assert.equal(skipped.skippedReason, 'auto_trigger_disabled');
+  assert.equal(unmatched.tracked, 0);
+  assert.equal(unmatched.skippedReason, 'no_matching_candidates');
 
-  const tracked = await recordCampaignRelatedPins(sql, {
+  const trackedManualAutoOff = await recordCampaignRelatedPins(sql, {
     folderId: 10,
     workspaceId: 2,
     seedPinId: '123456789012345',
     candidates: [{ candidate_pin_id: '223456789012345', repin_count: 500 }],
-    rules: { auto_trigger_enabled: true, min_repins: 100 }
+    rules: { auto_trigger_enabled: false, min_repins: 100 }
   });
-  assert.equal(tracked.tracked, 1);
+  assert.equal(trackedManualAutoOff.tracked, 1);
+  assert.equal(trackedManualAutoOff.skippedReason, null);
 
   // fetchWithRetry 403 single cancel + single breaker failure
   let cancelCount = 0;

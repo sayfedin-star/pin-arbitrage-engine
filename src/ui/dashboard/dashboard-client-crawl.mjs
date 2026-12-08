@@ -183,41 +183,5 @@ export function getDashboardClientCrawlMembers() {
           } finally {
             this.isSyncingActiveCreator = false;
           }
-        },
-
-        async openBoardVisualFeed(board) {
-          const targetBoard = board || this.activeBoard;
-          const boardId = String(targetBoard?.board_id || targetBoard?.id || '').trim();
-          const creator = this.activeBoardCreator || this.activeCreator;
-          const cleanUser = this.cleanHandle(creator?.username || '');
-          if (!cleanUser || !boardId) return;
-          if (!this.hasActiveCreatorFullSweep()) {
-            this.showToast('Board visual preview requires Full Sweep mode.', 'warning');
-            return;
-          }
-          this.visualFeedUsername = cleanUser;
-          this.visualFeedUser = { username: cleanUser, full_name: creator?.display_name || ('@' + cleanUser), image_medium_url: creator?.avatar_url || '' };
-          this.boardFeedModalTitle = this.decodeText(targetBoard?.name || this.activeBoardName || 'Board');
-          this.visualFeedPins = [];
-          this.isVisualFeedLoading = true;
-          this.isVisualFeedModalOpen = true;
-          this.$nextTick(() => { if (typeof window !== 'undefined' && window.lucide) window.lucide.createIcons(); });
-          try {
-            const slug = this.normalizeBoardSlug(targetBoard?.name || '');
-            const qs = slug ? ('?slug=' + encodeURIComponent(slug)) : '';
-            const res = await (window.apiFetch || fetch)('/api/creators/' + encodeURIComponent(cleanUser) + '/boards/' + encodeURIComponent(boardId) + '/latest-pins' + qs);
-            const data = await res.json().catch(() => ({}));
-            if (res.ok && data.success) {
-              this.visualFeedPins = Array.isArray(data.pins) ? data.pins : [];
-              if (data.board?.name) this.boardFeedModalTitle = this.decodeText(data.board.name);
-            } else {
-              this.showToast(data.message || data.error || 'Could not load board visual feed.', 'error');
-            }
-          } catch (err) {
-            this.showToast('Network error loading board visual feed: ' + err.message, 'error');
-          } finally {
-            this.isVisualFeedLoading = false;
-            this.$nextTick(() => { if (typeof window !== 'undefined' && window.lucide) window.lucide.createIcons(); });
-          }
         }`;
 }

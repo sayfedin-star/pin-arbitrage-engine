@@ -6,8 +6,7 @@
 export function getDomainsClientStateMembers() {
   return `        ...window.PAE.createStudioBaseMethods({
           defaultColorFallback: '#64748b',
-          decodeMethodNames: ['decodeHtmlEntities'],
-          onToggleSidebar() { this._refreshIcons(); }
+          decodeMethodNames: ['decodeHtmlEntities']
         }),
         scopedFolderId: scopedFolderId || '',
         activeFolder: null,
@@ -210,16 +209,6 @@ export function getDomainsClientStateMembers() {
           }
         },
 
-        formatNumber(num) {
-          if (typeof window !== 'undefined' && window.PAEFormatters && typeof window.PAEFormatters.formatNumber === 'function') {
-            return window.PAEFormatters.formatNumber(num);
-          }
-          if (num === null || num === undefined || num === '') return '—';
-          const n = Number(num);
-          if (!Number.isFinite(n)) return '—';
-          return Math.round(n).toLocaleString('en-US');
-        },
-
         formatPinsPerUrl(val, suffix = 'x') {
           if (val === null || val === undefined || (typeof val === 'string' && val.trim() === '')) return '—';
           const n = Number(val);
@@ -238,34 +227,12 @@ export function getDomainsClientStateMembers() {
         },
 
         formatDomainAge(days) {
-          if (days == null || days === '' || isNaN(days)) return '—';
-          const numDays = Math.max(0, Math.floor(Number(days)));
-          if (numDays >= 365) {
-            return (numDays / 365.25).toFixed(1) + 'y';
-          }
-          return numDays + 'd';
-        },
-
-        formatVelocity(val) {
-          if (val === null || val === undefined || (typeof val === 'string' && val.trim() === '')) return '—';
-          const n = Number(val);
-          if (!Number.isFinite(n)) return '—';
-          const abs = Math.abs(n);
-          const disp = abs >= 100 ? Math.round(abs) : Number(abs.toFixed(1));
-          if (disp === 0) return '0/d';
-          const absFmt = abs >= 100 ? disp.toLocaleString('en-US') : String(disp);
-          return (n > 0 ? '+' : '-') + absFmt + '/d';
-        },
-
-        formatSignedDelta(val) {
-          return window.PAE.formatSignedDelta(val);
+          return this.formatAgeDays(days);
         },
 
         formatAgeDays(days) {
           if (days == null || days === '' || !Number.isFinite(Number(days))) return '—';
-          const d = Math.max(0, Math.floor(Number(days)));
-          if (d >= 365) return (d / 365.25).toFixed(1) + 'y';
-          return d + 'd';
+          return this.formatUniversalAge(Math.max(0, Math.floor(Number(days))));
         },
 
         formatAgeRange(minDays, maxDays, newestIso = null, oldestIso = null) {

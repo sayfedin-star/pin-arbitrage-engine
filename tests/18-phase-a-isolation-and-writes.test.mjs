@@ -47,48 +47,46 @@ const WS_HEADERS = (wid) => ({
 });
 
 describe('18. Phase A Write Collisions (W1-W4), Wired Columns & Guest Deadlock Closure', () => {
-  it('W1: enforces multi-strike dead_strike_dates, protects full_sweep/catalog creators, and purges only on 2nd distinct UTC strike', async () => {
-    const strikeWrites = [];
+  it('W1: single-strike prunes non-watchlisted dead/404 creators immediately and stamps explicit watchlisted creators with last_synced_at + profile_status', async () => {
+    const statusStamps = [];
     const deletedIds = [];
-    const todayUtc = new Date().toISOString().slice(0, 10);
-    const yesterdayUtc = new Date(Date.now() - 86400000).toISOString().slice(0, 10);
 
     const sql = createMockSql((q, vals) => {
-      if (/FROM competitor_profiles cp/i.test(q) && /has_full_sweep_watchlist/i.test(q)) {
+      if (/FROM competitor_profiles cp/i.test(q) && /AS is_watchlisted/i.test(q)) {
+        assert.equal(/has_catalog_pins|has_catalog_boards|dead_strike_dates/i.test(q), false, 'W1 must remove catalog protection loopholes and dead_strike_dates');
         return [
-          { id: 101, username: 'protected_full', has_full_sweep_watchlist: true, has_catalog_pins: true, has_catalog_boards: true, metadata: {} },
-          { id: 102, username: 'day1_dead', has_full_sweep_watchlist: false, has_catalog_pins: false, has_catalog_boards: false, metadata: {} },
-          { id: 103, username: 'day2_dead', has_full_sweep_watchlist: false, has_catalog_pins: false, has_catalog_boards: false, metadata: { dead_strike_dates: [yesterdayUtc] } }
+          { id: 101, username: 'protected_wl', is_watchlisted: true },
+          { id: 102, username: 'serp_dead_day1', is_watchlisted: false }
         ];
       }
-      if (/UPDATE competitor_profiles/i.test(q) && /dead_strike_dates/i.test(q)) {
-        const raw = vals[0]?.value ?? vals[0];
-        const parsed = typeof raw === 'string' ? JSON.parse(raw) : raw;
-        for (const item of (Array.isArray(parsed) ? parsed : [])) strikeWrites.push(item);
+      if (/UPDATE competitor_profiles AS cp/i.test(q) && /profile_status/i.test(q)) {
+        assert.match(q, /last_synced_at\s*=\s*NOW\(\)/i, 'Protected watchlisted creator must be stamped with last_synced_at = NOW()');
+        assert.match(q, /CASE\s+WHEN\s+jsonb_typeof\(cp\.metadata\)\s*=\s*'object'/i);
+        statusStamps.push({ reason: vals[0], ids: vals[1] });
         return [];
       }
       if (/DELETE FROM competitor_profiles/i.test(q)) {
         const ids = (Array.isArray(vals[0]) ? vals[0] : []).map(Number);
         for (const id of ids) deletedIds.push(id);
-        return ids.map((id) => ({ id, username: id === 103 ? 'day2_dead' : `c_${id}` }));
+        return ids.map((id) => ({ id, username: id === 102 ? 'serp_dead_day1' : `c_${id}` }));
       }
       return [];
     });
 
     const res = await purgeDeadCreatorsImmediate(sql, [
-      { id: 101, username: 'protected_full' },
-      { id: 102, username: 'day1_dead' },
-      { id: 103, username: 'day2_dead' }
+      { id: 101, username: 'protected_wl' },
+      { id: 102, username: 'serp_dead_day1' }
     ]);
 
-    assert.deepEqual(res.protected_ids, [101], 'full_sweep / catalog creator must be protected from dead purge');
-    assert.deepEqual(res.strike_recorded_ids, [101, 102], 'Day-1 dead creators must only record strikes without deletion');
-    assert.deepEqual(res.deleted_ids, [103], 'Only 2nd distinct UTC strike creator may be purged');
-    assert.deepEqual(deletedIds, [103]);
-    assert.ok(strikeWrites.some((w) => w.id === 102 && Array.isArray(w.strikes) && w.strikes.includes(todayUtc)));
+    assert.deepEqual(res.protected_ids, [101], 'Explicit user-watchlisted creator must be protected from dead purge');
+    assert.deepEqual(res.deleted_ids, [102], 'Non-watchlisted dead creator must be purged immediately on single strike');
+    assert.deepEqual(deletedIds, [102]);
+    assert.equal(sql.calls.some((c) => /DELETE FROM universal_master_pins/i.test(c.sql)), false, '100% of universal_master_pins must be preserved');
+    assert.deepEqual(statusStamps[0], { reason: 'inactive', ids: [101] });
 
-    const directRes = await pruneDeadZeroOneCreators(sql, { competitorIds: [101], requireMultiStrike: false });
-    assert.deepEqual(directRes.protected_ids, [101], 'full_sweep/catalog creator remains protected even when requireMultiStrike=false');
+    const notFoundRes = await pruneDeadZeroOneCreators(sql, { competitorIds: [101], includeUnsynced: true, confirmedDead: true, deadReason: 'not_found' });
+    assert.deepEqual(notFoundRes.protected_ids, [101]);
+    assert.deepEqual(statusStamps[1], { reason: 'not_found', ids: [101] });
   });
 
   it('W2, W3 & W4: namespaces phase1_runs, preserves catalog rollups in pulse_only, enforces monotonic GREATEST counters, and wires following_count & newborn_cadence_override_days', async () => {
@@ -188,16 +186,7 @@ describe('18. Phase A W5 Asymmetric Creator Mode (WS2=metrics_only vs WS1=full_s
       if (/WITH target AS/i.test(q) && /FROM competitor_profiles/i.test(q)) {
         const wid = Number(vals[vals.length - 1]);
         const hasFullSweep = wid === 1 || watchlistUpserts.some((u) => u.wid === wid && u.mode === 'full_sweep');
-        return [{
-          id: 10,
-          username: 'shared_chef',
-          display_name: 'Shared Chef',
-          owned: true,
-          other_workspace_count: 1,
-          has_full_sweep: hasFullSweep,
-          total_boards: hasFullSweep ? 12 : 0,
-          metadata: {}
-        }];
+        return [{ id: 10, username: 'shared_chef', display_name: 'Shared Chef', owned: true, other_workspace_count: 1, has_full_sweep: hasFullSweep, total_boards: hasFullSweep ? 12 : 0, metadata: {} }];
       }
       if (/INSERT INTO workspace_watchlist/i.test(q)) {
         const wid = Number(vals[0]);
@@ -238,45 +227,22 @@ describe('18. Phase A W5 Asymmetric Creator Mode (WS2=metrics_only vs WS1=full_s
         { username: 'shared_chef', crawl_mode: 'refresh', execution_mode: 'fleet' },
         { username: 'shared_chef', crawl_mode: 'discovery', execution_mode: 'fleet' }
       ]) {
-        const res = await app.inject({
-          method: 'POST',
-          url: '/api/creators/dispatch-crawl',
-          headers: WS_HEADERS(2),
-          payload: JSON.stringify(body)
-        });
+        const res = await app.inject({ method: 'POST', url: '/api/creators/dispatch-crawl', headers: WS_HEADERS(2), payload: JSON.stringify(body) });
         assert.equal(res.statusCode, 403, `WS2 metrics_only POST /api/creators/dispatch-crawl (${body.crawl_mode}) must return 403 FULL_SWEEP_REQUIRED, got ${res.statusCode}`);
         assert.equal(res.json().error, 'FULL_SWEEP_REQUIRED');
       }
 
-      // Pulse-only crawl_mode remains permitted for WS2 metrics_only (proceeds to 503 GITHUB_TOKEN_MISSING)
-      const ws2Pulse = await app.inject({
-        method: 'POST',
-        url: '/api/creators/dispatch-crawl',
-        headers: WS_HEADERS(2),
-        payload: JSON.stringify({ username: 'shared_chef', crawl_mode: 'metrics_only', execution_mode: 'fleet' })
-      });
+      const ws2Pulse = await app.inject({ method: 'POST', url: '/api/creators/dispatch-crawl', headers: WS_HEADERS(2), payload: JSON.stringify({ username: 'shared_chef', crawl_mode: 'metrics_only', execution_mode: 'fleet' }) });
       assert.equal(ws2Pulse.statusCode, 503);
       assert.equal(ws2Pulse.json().error, 'GITHUB_TOKEN_MISSING');
 
-      // WS1 (full_sweep) is permitted on board-detail GET (200) and passes the gate on dispatch-crawl (reaches 503 GITHUB_TOKEN_MISSING)
       const ws1BoardGet = await app.inject({ method: 'GET', url: '/api/creators/board-detail?username=shared_chef&board=Dinner', headers: WS_HEADERS(1) });
       assert.equal(ws1BoardGet.statusCode, 200);
-      const ws1Sync = await app.inject({
-        method: 'POST',
-        url: '/api/creators/dispatch-crawl',
-        headers: WS_HEADERS(1),
-        payload: JSON.stringify({ username: 'shared_chef', crawl_mode: 'full_sweep', execution_mode: 'fleet' })
-      });
+      const ws1Sync = await app.inject({ method: 'POST', url: '/api/creators/dispatch-crawl', headers: WS_HEADERS(1), payload: JSON.stringify({ username: 'shared_chef', crawl_mode: 'full_sweep', execution_mode: 'fleet' }) });
       assert.equal(ws1Sync.statusCode, 503);
       assert.equal(ws1Sync.json().error, 'GITHUB_TOKEN_MISSING');
 
-      // WS2 passing upgrade_to_full_sweep: true clears the 403 read gate without mutating watchlist before 503 GITHUB_TOKEN_MISSING (P2-1.1c)
-      const ws2Upgrade = await app.inject({
-        method: 'POST',
-        url: '/api/creators/dispatch-crawl',
-        headers: WS_HEADERS(2),
-        payload: JSON.stringify({ username: 'shared_chef', crawl_mode: 'full_sweep', execution_mode: 'fleet', upgrade_to_full_sweep: true })
-      });
+      const ws2Upgrade = await app.inject({ method: 'POST', url: '/api/creators/dispatch-crawl', headers: WS_HEADERS(2), payload: JSON.stringify({ username: 'shared_chef', crawl_mode: 'full_sweep', execution_mode: 'fleet', upgrade_to_full_sweep: true }) });
       assert.equal(ws2Upgrade.statusCode, 503, 'Dry-run upgrade must clear 403 gate and fail closed 503 when GITHUB_TOKEN is absent');
       assert.equal(watchlistUpserts.length, 0, 'Pre-flight 503 GITHUB_TOKEN_MISSING must NOT mutate workspace_watchlist');
     } finally {
@@ -294,10 +260,7 @@ describe('18. Phase A W6 Destructive Lock & Zero-Oracle Admission', () => {
       if (/FROM workspaces w/i.test(q)) return WORKSPACES_FIXTURE;
       if (/WITH visible_links/i.test(q)) return [{ owned: true, anchor_ts: '2026-01-01T00:00:00.000Z' }];
       if (/WITH caller_links AS/i.test(q)) return [{ owned: true, other_workspace_count: 1 }];
-      if (/DELETE FROM universal_master_pins/i.test(q)) {
-        globalPinDeleted = true;
-        return [];
-      }
+      if (/DELETE FROM universal_master_pins/i.test(q)) { globalPinDeleted = true; return []; }
       return [];
     });
 
@@ -331,21 +294,13 @@ describe('18. Phase A W6 Destructive Lock & Zero-Oracle Admission', () => {
     const sql = createMockSql((q) => {
       if (/FROM workspaces w/i.test(q)) return WORKSPACES_FIXTURE;
       if (/FROM keyword_folders/i.test(q)) return [{ id: 20, workspace_id: 2, name: 'WS2 Camp', metadata: {} }];
-      if (/WITH creator_workspaces/i.test(q)) {
-        return [{ owned: true, other_workspace_count: 1 }];
-      }
-      if (/WITH target AS/i.test(q) && /FROM competitor_profiles/i.test(q)) {
-        return [{ id: 201, username: 'ws2_chef', owned: true, other_workspace_count: 0, has_full_sweep: true }];
-      }
-      if (/WITH creator_workspaces/i.test(q)) return [{ owned: true, other_workspace_count: 0 }];
+      if (/WITH creator_workspaces/i.test(q)) return [{ owned: true, other_workspace_count: 1 }];
+      if (/WITH target AS/i.test(q) && /FROM competitor_profiles/i.test(q)) return [{ id: 201, username: 'ws2_chef', owned: true, other_workspace_count: 0, has_full_sweep: true }];
       if (/FROM (?:public\.)?competitor_profiles/i.test(q)) return [{ id: 201, username: 'ws2_chef' }];
       if (/WITH visible_links/i.test(q)) return [{ owned: false, anchor_ts: null }];
       if (/WITH visible_pins/i.test(q)) return [];
       if (/FROM folder_pinned_domains fpd/i.test(q) && /AS admissible/i.test(q)) return [{ admissible: false }];
-      if (/INSERT INTO campaign_pin_graph_seeds/i.test(q)) {
-        seedInserts.push(q);
-        return [{ seed_pin_id: '999999999901' }];
-      }
+      if (/INSERT INTO campaign_pin_graph_seeds/i.test(q)) { seedInserts.push(q); return [{ seed_pin_id: '999999999901' }]; }
       return [];
     });
 
@@ -410,7 +365,8 @@ describe('18. Phase A All 5 Shared-Pin (P_shared) Leak Closures', () => {
     const relCteCall = queries.find((q) => /WITH ws_seeds AS/i.test(q));
     assert.ok(relCteCall && /campaign_pin_graph_seeds/i.test(relCteCall) && /competitor_seed_pins/i.test(relCteCall));
     assert.match(relCteCall, /ON\s+ss\.seed_count\s*>\s*0/i, 'Outgoing candidate_graph_nodes branch must enforce workspace seed_count > 0');
-    assert.match(relCteCall, /ss\.has_crawled\s*=\s*TRUE\s+OR\s*\(\s*ss\.min_csp_created_at\s+IS\s+NOT\s+NULL\s+AND\s+cgn\.extracted_at\s*>=\s*ss\.min_csp_created_at\s*\)/i, 'Outgoing candidate_graph_nodes branch must enforce post-crawl gate');
+    assert.match(relCteCall, /ss\.has_crawled\s*=\s*TRUE/i, 'Outgoing candidate_graph_nodes branch must enforce strict post-crawl gate');
+    assert.equal(/min_csp_created_at|cgn\.extracted_at\s*>=\s*ss\./i.test(relCteCall), false, 'Outgoing candidate_graph_nodes must NOT retain leaky extracted_at >= created_at fallback');
     assert.match(relCteCall, /ws_pdm\.has_ws_vel/i, 'Outgoing candidate_graph_nodes branch must compute workspace-anchored velocity');
 
     const seededSql = createMockSql((q) => (/WITH ws_seeds AS/i.test(q) ? [{

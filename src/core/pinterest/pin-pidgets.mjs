@@ -240,6 +240,7 @@ export async function fetchPinsBatchFromPidgets(pinIds = [], options = {}) {
             repins,
             repin_count: repins,
             has_explicit_repins: repins !== null,
+            _repin_source: 'pidgets',
             comments,
             comment_count: comments,
             title,

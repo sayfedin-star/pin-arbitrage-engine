@@ -24,9 +24,7 @@ import { fetchCreatorLatestPinsPidgets } from '../src/core/pinterest/creators-pi
 import { fetchPinsBatchFromPidgets } from '../src/core/pinterest/pin-pidgets.mjs';
 import { checkPinterestCircuitBreaker, resetPinterestCircuitBreaker } from '../src/http/security-and-response.mjs';
 import {
-  parseWorkerRuntimeEnv,
-  prehydrateCreatorCatalogWithPidgets,
-  runPhase2TrackedPinsHydration
+  parseWorkerRuntimeEnv, prehydrateCreatorCatalogWithPidgets, runPhase2TrackedPinsHydration
 } from '../scripts/creator-velocity-crawler.mjs';
 import { TEST_API_KEY, createMockSql, makeTestApp, withMockedGlobalFetch } from './helpers/mock-harness.mjs';
 
@@ -38,24 +36,14 @@ const WS_HEADERS = (wid = 1) => ({ 'x-api-key': TEST_API_KEY, 'x-workspace-id': 
 
 describe('20. Phase C — Creator Studio API, Isolation & Latest-Pins Previews', () => {
   it('merges assertCompetitorInWorkspace into 1 query and serves self-sufficient GET /api/creators/detail with inline domains[], linkless_summary, following_count & metrics_only isolation', async () => {
-    const ownSql = createMockSql((q) => {
-      if (/creator_workspaces/i.test(q)) {
-        return [{
-          id: 55, username: 'chef_studio', display_name: 'Chef Studio', following_count: 320,
-          monthly_reach: 120000, profile_views: 250000, follower_count: 45000, total_pins: 180, total_boards: 14,
-          website_url: 'https://chefstudio.com', owned: true, other_workspace_count: 0,
-          watchlist_mode: 'full_sweep', has_full_sweep: true
-        }];
-      }
-      return [];
-    });
+    const ownSql = createMockSql((q) => (/creator_workspaces/i.test(q) ? [{
+      id: 55, username: 'chef_studio', display_name: 'Chef Studio', following_count: 320,
+      monthly_reach: 120000, profile_views: 250000, follower_count: 45000, total_pins: 180, total_boards: 14,
+      website_url: 'https://chefstudio.com', owned: true, other_workspace_count: 0, watchlist_mode: 'full_sweep', has_full_sweep: true
+    }] : []));
     const owned = await assertCompetitorInWorkspace(ownSql, 55, 2);
     assert.equal(ownSql.calls.length, 1, 'assertCompetitorInWorkspace must execute in exactly 1 SQL query');
-    assert.equal(owned.id, 55);
-    assert.equal(owned.username, 'chef_studio');
-    assert.equal(owned.hasFullSweep, true);
-    assert.equal(owned.watchlistMode, 'full_sweep');
-    assert.equal(owned.profile?.following_count, 320);
+    assert.deepEqual([owned.id, owned.username, owned.hasFullSweep, owned.watchlistMode, owned.profile?.following_count], [55, 'chef_studio', true, 'full_sweep', 320]);
 
     // Full-sweep detail response with Fastify v5 CREATOR_DETAIL_200_SCHEMA + 100% external websites
     let mode = 'full_sweep';
@@ -71,7 +59,7 @@ describe('20. Phase C — Creator Studio API, Isolation & Latest-Pins Previews',
         }];
       }
       if (/FROM competitor_boards cb/i.test(q)) {
-        return [{ board_id: 'b_1', name: 'Dinners', pin_count: 80, follower_count: 900, url: '/chef_studio/dinners/' }];
+        return [{ board_id: 'b_1', name: 'Dinners', pin_count: 80, pin_count_delta: 4, is_new_board: false, follower_count: 900, total_saves: 1200, total_repins: 300, url: '/chef_studio/dinners/' }];
       }
       if (/FROM competitor_history_snapshots/i.test(q)) {
         return [{ id: 1, competitor_id: 55, monthly_reach: 120000, recorded_date: '2026-12-01' }];
@@ -99,31 +87,20 @@ describe('20. Phase C — Creator Studio API, Isolation & Latest-Pins Previews',
       const fullRes = await app.inject({ method: 'GET', url: '/api/creators/detail?id=55&bypass_cache=1', headers: WS_HEADERS(2) });
       assert.equal(fullRes.statusCode, 200);
       const body = fullRes.json();
-      assert.equal(body.has_full_sweep, true);
-      assert.equal(body.watchlist_mode, 'full_sweep');
-      assert.equal(body.profile.following_count, 320);
-      assert.equal(body.profile.display_name, 'Chef & Co');
+      assert.deepEqual([body.has_full_sweep, body.watchlist_mode, body.profile.following_count, body.profile.display_name, body.boards.length], [true, 'full_sweep', 320, 'Chef & Co', 1]);
       assert.equal(body.profile.metadata.custom_extra_flag, true, 'additionalProperties: true must preserve extra metadata keys');
-      assert.equal(body.boards.length, 1);
       assert.deepEqual(body.domains.map((d) => d.domain), ['chefstudio.com', 'youtube.com', 'amzn.to'], '100% external websites visible; Pinterest internal hosts excluded');
-      assert.equal(body.domains[0].is_primary, true);
-      assert.equal(body.domains[0].is_watchlisted, true);
-      assert.equal(body.domains[0].share_pct, 60);
+      assert.deepEqual([body.domains[0].is_primary, body.domains[0].is_watchlisted, body.domains[0].share_pct], [true, true, 60]);
       assert.deepEqual(body.linkless_summary, { pin_count: 25, share_pct: 25 });
-      const metricsCalls = detailSql.calls.filter((c) => /WITH base_direct_pins AS MATERIALIZED/i.test(c.sql));
-      assert.equal(metricsCalls.length, 1, 'detail must collapse direct_pins into 1 MATERIALIZED CTE query');
+      assert.equal(detailSql.calls.filter((c) => /WITH base_direct_pins AS MATERIALIZED/i.test(c.sql)).length, 1, 'detail must collapse direct_pins into 1 MATERIALIZED CTE query');
 
-      // Switch to metrics_only: must skip competitor_boards, preserve profile.total_boards, and pass effectiveFullSweep=false
+      // Switch to metrics_only: unlocks zero-cookie competitor_boards metadata (null swept sums, 0 competitor_board_pins queries) while binding effectiveFullSweep=false
       mode = 'metrics_only';
-      const boardsBefore = detailSql.calls.filter((c) => /FROM competitor_boards cb/i.test(c.sql)).length;
       const metricsRes = await app.inject({ method: 'GET', url: '/api/creators/detail?id=55&bypass_cache=1', headers: WS_HEADERS(2) });
       assert.equal(metricsRes.statusCode, 200);
       const mBody = metricsRes.json();
-      assert.equal(mBody.has_full_sweep, false);
-      assert.equal(mBody.watchlist_mode, 'metrics_only');
-      assert.deepEqual(mBody.boards, []);
-      assert.equal(mBody.profile.total_boards, 14);
-      assert.equal(detailSql.calls.filter((c) => /FROM competitor_boards cb/i.test(c.sql)).length, boardsBefore, 'metrics_only must never query competitor_boards');
+      assert.deepEqual([mBody.has_full_sweep, mBody.watchlist_mode, mBody.boards.length, mBody.boards[0].pin_count_delta, mBody.boards[0].total_saves, mBody.boards[0].total_repins, mBody.profile.total_boards], [false, 'metrics_only', 1, 4, null, null, 14]);
+      assert.equal(detailSql.calls.some((c) => /FROM competitor_board_pins cbp JOIN universal_master_pins/i.test(c.sql)), false, 'metrics_only must never query competitor_board_pins fallback');
       const lastMetricsCall = detailSql.calls.filter((c) => /WITH base_direct_pins AS MATERIALIZED/i.test(c.sql)).at(-1);
       assert.equal(lastMetricsCall.values[0], false, 'metrics_only must bind effectiveFullSweep=false to prevent WS1 catalog leak');
     } finally {
@@ -166,7 +143,7 @@ describe('20. Phase C — Creator Studio API, Isolation & Latest-Pins Previews',
     assert.ok(trackedCalls.length >= 2 && trackedCalls.every((c) => c.sql.includes('source_folder_id =') && c.values.includes(12)), 'tracked-pins must filter by source_folder_id');
   });
 
-  it('separates www vs pidgets CBs on latest-pins, adds board latest-pins with full_sweep + workspace-safe in_workspace_db, and mounts exact 172 total (Stage B clean slate) / 142 /api/* routes', async () => {
+  it('separates www vs pidgets CBs on latest-pins, unlocks zero-cookie board latest-pins in metrics_only, and mounts exact 175 total / 145 /api/* routes', async () => {
     const sql = createMockSql((q, vals) => {
       if (/FROM workspaces w/i.test(q)) return WORKSPACES_FIXTURE;
       if (/creator_workspaces/i.test(q)) {
@@ -175,9 +152,12 @@ describe('20. Phase C — Creator Studio API, Isolation & Latest-Pins Previews',
         return [{ id: 80, username: 'live_chef', owned: true, other_workspace_count: 0, has_full_sweep: true, watchlist_mode: 'full_sweep' }];
       }
       if (/FROM competitor_boards/i.test(q)) {
-        return String(vals[0]) === 'b_owned' && Number(vals[1]) === 80
-          ? [{ board_id: 'b_owned', name: 'Summer Salad', url: '/live_chef/summer-salad/', pin_count: 42 }]
-          : [];
+        const cid = Number(vals[1]);
+        if (String(vals[0]) === 'b_owned' && (cid === 80 || cid === 81)) {
+          const slugOwner = cid === 81 ? 'metrics_chef' : 'live_chef';
+          return [{ board_id: 'b_owned', name: 'Summer Salad', url: `/${slugOwner}/summer-salad/`, pin_count: 42 }];
+        }
+        return [];
       }
       if (/WITH visible_pins/i.test(q)) return [{ pin_id: '900000000001' }];
       return [];
@@ -194,14 +174,15 @@ describe('20. Phase C — Creator Studio API, Isolation & Latest-Pins Previews',
     resetPinterestCircuitBreaker();
     try {
       await app.ready();
-      // Route count check: 180 pre-Stage-B minus 8 Stage B retired routes (6 /api/* + 2 SSR redirects) = 172 total / 142 /api/*
+      // Route count check: 172 Stage B + 2 Track 3 Watchlist Related + 1 Track 4 POST /api/domains/enrich = 175 total / 145 /api/*
       const apiRoutes = [...mountedRoutes].filter((k) => k.includes(' /api/'));
-      assert.ok(mountedRoutes.has('GET /api/creators/:username/boards/:boardId/latest-pins'), 'New board latest-pins route must be mounted');
+      assert.ok(mountedRoutes.has('GET /api/creators/:username/boards/:boardId/latest-pins'), 'Board latest-pins route must be mounted');
+      assert.ok(mountedRoutes.has('POST /api/domains/enrich'), 'Unified POST /api/domains/enrich route must be mounted');
       assert.ok(mountedRoutes.has('GET /pulse'), 'Stage 3 /pulse SSR parity route must be mounted');
-      assert.equal(mountedRoutes.size, 172, `Expected exact 172 mounted non-HEAD routes (Stage B clean slate), got ${mountedRoutes.size}`);
-      assert.equal(apiRoutes.length, 142, `Expected exact 142 mounted /api/* routes after Stage B, got ${apiRoutes.length}`);
+      assert.equal(mountedRoutes.size, 175, `Expected exact 175 mounted non-HEAD routes (V6 Session 2), got ${mountedRoutes.size}`);
+      assert.equal(apiRoutes.length, 145, `Expected exact 145 mounted /api/* routes (V6 Session 2), got ${apiRoutes.length}`);
 
-      // A. Board latest-pins happy path (200 + workspace-safe in_workspace_db), 403 FULL_SWEEP_REQUIRED, and 404 foreign board
+      // A. Board latest-pins happy path (full_sweep + metrics_only unlocked with workspace-safe in_workspace_db), 403 on swept board-detail, and 404 foreign board
       await withMockedGlobalFetch(async () => new Response(JSON.stringify({
         data: {
           board: { name: 'Summer Salad', pin_count: 42 },
@@ -214,15 +195,15 @@ describe('20. Phase C — Creator Studio API, Isolation & Latest-Pins Previews',
         const okBoard = await app.inject({ method: 'GET', url: '/api/creators/live_chef/boards/b_owned/latest-pins', headers: WS_HEADERS(2), remoteAddress: '127.0.0.41' });
         assert.equal(okBoard.statusCode, 200);
         const bJson = okBoard.json();
-        assert.equal(bJson.success, true);
-        assert.equal(bJson.count, 2);
-        assert.equal(bJson.board.board_id, 'b_owned');
-        assert.equal(bJson.pins[0].in_workspace_db, true);
-        assert.equal(bJson.pins[1].in_workspace_db, false);
+        assert.deepEqual([bJson.success, bJson.count, bJson.board.board_id, bJson.pins[0].in_workspace_db, bJson.pins[1].in_workspace_db], [true, 2, 'b_owned', true, false]);
         assert.ok(sql.calls.some((c) => /WITH visible_pins/i.test(c.sql)), 'in_workspace_db must use workspace-safe queryWorkspaceOwnedPinIds');
+
+        const metricsPeek = await app.inject({ method: 'GET', url: '/api/creators/metrics_chef/boards/b_owned/latest-pins', headers: WS_HEADERS(2), remoteAddress: '127.0.0.41' });
+        assert.equal(metricsPeek.statusCode, 200, 'Zero-cookie Board Peek 50 must be unlocked in metrics_only');
+        assert.equal(metricsPeek.json().pins[0].in_workspace_db, true);
       });
 
-      const fsBlocked = await app.inject({ method: 'GET', url: '/api/creators/metrics_chef/boards/b_owned/latest-pins', headers: WS_HEADERS(2), remoteAddress: '127.0.0.41' });
+      const fsBlocked = await app.inject({ method: 'GET', url: '/api/creators/board-detail?username=metrics_chef&board=Summer%20Salad', headers: WS_HEADERS(2), remoteAddress: '127.0.0.41' });
       assert.equal(fsBlocked.statusCode, 403);
       assert.equal(fsBlocked.json().error, 'FULL_SWEEP_REQUIRED');
 
@@ -318,11 +299,14 @@ describe('20. Phase C — Hot-Endpoint SQL Collapses & Fastify v5 Schemas', () =
       assert.equal(dossierRes.statusCode, 404);
       assert.equal(dossierRes.json().error, 'NOT_FOUND');
 
-      // /api/domains serialized cleanly through DOMAINS_LIST_200_SCHEMA
+      // /api/domains serialized cleanly through DOMAINS_LIST_200_SCHEMA + SSRF-safe POST /api/domains/enrich
       const listRes = await app.inject({ method: 'GET', url: '/api/domains?bypass_cache=1', headers: WS_HEADERS(2) });
       assert.equal(listRes.statusCode, 200);
       assert.equal(listRes.json().domains[0].domain, 'chefstudio.com');
       assert.equal(listRes.json().overview.total_domains, 1);
+
+      const ssrfRes = await app.inject({ method: 'POST', url: '/api/domains/enrich', headers: WS_HEADERS(2), payload: { domain: '127.0.0.1' } });
+      assert.equal(ssrfRes.statusCode, 400, 'POST /api/domains/enrich must reject loopback/private SSRF targets');
     } finally {
       await app.close();
     }
@@ -367,23 +351,15 @@ describe('20. Phase C — Hot-Endpoint SQL Collapses & Fastify v5 Schemas', () =
       const pRes = await pulseApp.inject({ method: 'GET', url: '/api/pulse/24h?bypass_cache=1', headers: WS_HEADERS(2) });
       assert.equal(pRes.statusCode, 200);
       const pBody = pRes.json();
-      assert.equal(pBody.kpis.total_active_serp_pins, 12);
-      assert.equal(pBody.kpis.active_domains_24h, 3);
-      assert.equal(pBody.kpis.matview_refreshed_at, undefined);
-      assert.equal(pBody.kpis.from_matview, undefined);
-      assert.equal(pBody.pinarchive_winners, undefined);
+      assert.deepEqual([pBody.kpis.total_active_serp_pins, pBody.kpis.active_domains_24h, pBody.kpis.matview_refreshed_at, pBody.kpis.from_matview, pBody.pinarchive_winners], [12, 3, undefined, undefined, undefined]);
       assert.ok(pulseSql.calls.some((c) => /base_serp_and_tracked AS MATERIALIZED/i.test(c.sql)));
     } finally {
       await pulseApp.close();
     }
 
     // getFolder parallel Promise.all + workspace-scoped dead_owned_creator_handles
-    const folderSql = createMockSql((q) => {
-      if (/FROM keyword_folders f/i.test(q)) return [];
-      return [];
-    });
-    const missingFolder = await getFolder(folderSql, 99, { workspaceId: 2 });
-    assert.equal(missingFolder, null);
+    const folderSql = createMockSql(() => []);
+    assert.equal(await getFolder(folderSql, 99, { workspaceId: 2 }), null);
     assert.equal(folderSql.calls.length, 2, 'getFolder must run querySingleFolderWithCounts and queryFolderItems in parallel');
     const folderQuery = folderSql.calls.find((c) => /dead_owned_creator_handles/i.test(c.sql));
     assert.ok(folderQuery && /LOWER\(TRIM\(BOTH FROM REPLACE\(COALESCE\(cp\.username, ''\), '@', ''\)\)\) IN \(SELECT creator_key FROM folder_pins/i.test(folderQuery.sql), 'dead_owned_creator_handles must scope strictly to normalized folder_pins handles');
@@ -400,20 +376,14 @@ describe('20. Phase C — Hot-Endpoint SQL Collapses & Fastify v5 Schemas', () =
 describe('20. Phase C — Pinterest Extraction & Hydration Speedups', () => {
   it('passes full pidgetsIds concurrently, raises PHASE2_MAX_PINS=1000 & PHASE2_MAX_DEEP_FALLBACK=100, caps Stage 2 fallbacks, and tunes widgets AIMD max=8 + 25ms pacing', async () => {
     const defCfg = parseWorkerRuntimeEnv({});
-    assert.equal(defCfg.phase2MaxPins, 1000);
-    assert.equal(defCfg.phase2MaxDeepFallback, 100);
     const clampedCfg = parseWorkerRuntimeEnv({ PHASE2_MAX_PINS: '99999', PHASE2_MAX_DEEP_FALLBACK: '50' });
-    assert.equal(clampedCfg.phase2MaxPins, 5000);
-    assert.equal(clampedCfg.phase2MaxDeepFallback, 50);
+    assert.deepEqual([defCfg.phase2MaxPins, defCfg.phase2MaxDeepFallback, clampedCfg.phase2MaxPins, clampedCfg.phase2MaxDeepFallback], [1000, 100, 5000, 50]);
 
-    // Concurrent full-array pass-through + signal forwarding in prehydrateCreatorCatalogWithPidgets
     const ac = new AbortController();
     const calls = [];
     const sampleRows = Array.from({ length: 120 }, (_, i) => ({ pin_id: String(97000000000001 + i) }));
     await prehydrateCreatorCatalogWithPidgets(sampleRows, {
-      useFreshnessGate: false,
-      includeAllValidPins: true,
-      signal: ac.signal,
+      useFreshnessGate: false, includeAllValidPins: true, signal: ac.signal,
       batchPidgetsFn: async (ids, opts) => {
         calls.push({ len: ids.length, concurrency: opts?.concurrency, hasSignal: opts?.signal === ac.signal });
         return new Map();
@@ -421,23 +391,14 @@ describe('20. Phase C — Pinterest Extraction & Hydration Speedups', () => {
     });
     assert.deepEqual(calls, [{ len: 120, concurrency: 4, hasSignal: true }]);
 
-    // Stage 2 deep fallback cap in runPhase2TrackedPinsHydration
     const fiveTracked = Array.from({ length: 5 }, (_, i) => ({
-      pin_id: String(96000000000001 + i),
-      competitor_id: 10,
-      save_count: 10,
-      repin_count: 2,
-      is_hydrated: false,
-      is_linkless: false,
-      title: 'T',
-      updated_at: '2026-12-01T00:00:00.000Z',
-      last_metrics_updated_at: '2026-12-01T00:00:00.000Z'
+      pin_id: String(96000000000001 + i), competitor_id: 10, save_count: 10, repin_count: 2,
+      is_hydrated: false, is_linkless: false, title: 'T', updated_at: '2026-12-01T00:00:00.000Z', last_metrics_updated_at: '2026-12-01T00:00:00.000Z'
     }));
     const p2Sql = createMockSql((q) => (/FROM public\.workspace_creator_tracked_pins/i.test(q) ? fiveTracked : []));
     let deepCalls = 0;
     const p2Res = await runPhase2TrackedPinsHydration(p2Sql, {
-      workerIndex: 0, workerTotal: 1, workspaceId: 1, forceRefresh: true, skipJitter: true,
-      maxDeepFallback: 2,
+      workerIndex: 0, workerTotal: 1, workspaceId: 1, forceRefresh: true, skipJitter: true, maxDeepFallback: 2,
       batchPidgetsFn: async () => new Map(),
       fetchPinFromPinResourceFn: async (id) => {
         deepCalls += 1;
@@ -446,11 +407,8 @@ describe('20. Phase C — Pinterest Extraction & Hydration Speedups', () => {
       fetchPinFromPinterestFn: async () => null,
       ingestPinsBatchFn: async () => ({ inserted: 0, updated: 0 })
     });
-    assert.equal(deepCalls, 2, 'Stage 2 www deep fallback must stop at maxDeepFallback=2');
-    assert.equal(p2Res.deepFallbackCount, 2);
-    assert.equal(p2Res.deepFallbackCappedCount, 3);
+    assert.deepEqual([deepCalls, p2Res.deepFallbackCount, p2Res.deepFallbackCappedCount], [2, 2, 3]);
 
-    // widgets AIMD max=8 and fetchPinsBatchFromPidgets 25ms pacing when AIMD >= 4 vs >= 50ms backoff when < 4
     const aimd = new AimdConcurrencyController();
     for (let i = 0; i < 100; i++) aimd.recordSuccess('widgets', 120, 200);
     assert.equal(aimd.getLimit('widgets'), 8, 'widgets AIMD max must be 8');
@@ -458,23 +416,15 @@ describe('20. Phase C — Pinterest Extraction & Hydration Speedups', () => {
     const fastDelays = [];
     const ids100 = Array.from({ length: 100 }, (_, i) => String(95000000000001 + i));
     await withMockedGlobalFetch(async () => new Response(JSON.stringify({ data: [] }), { status: 200, headers: { 'content-type': 'application/json' } }), async () => {
-      await fetchPinsBatchFromPidgets(ids100, {
-        concurrency: 1,
-        aimdController: aimd,
-        sleepFn: async (ms) => { fastDelays.push(ms); }
-      });
+      await fetchPinsBatchFromPidgets(ids100, { concurrency: 1, aimdController: aimd, sleepFn: async (ms) => { fastDelays.push(ms); } });
     });
     assert.deepEqual(fastDelays, [25], 'Inter-chunk delay must be 25ms when widgets AIMD limit >= 4');
 
     const lowAimd = new AimdConcurrencyController();
-    lowAimd.recordFailure('widgets', 429); // 4 -> 2 (< 4)
+    lowAimd.recordFailure('widgets', 429);
     const slowDelays = [];
     await withMockedGlobalFetch(async () => new Response(JSON.stringify({ data: [] }), { status: 200, headers: { 'content-type': 'application/json' } }), async () => {
-      await fetchPinsBatchFromPidgets(ids100, {
-        concurrency: 1,
-        aimdController: lowAimd,
-        sleepFn: async (ms) => { slowDelays.push(ms); }
-      });
+      await fetchPinsBatchFromPidgets(ids100, { concurrency: 1, aimdController: lowAimd, sleepFn: async (ms) => { slowDelays.push(ms); } });
     });
     assert.ok(slowDelays.length === 1 && slowDelays[0] >= 50, `Inter-chunk delay must back off >= 50ms when AIMD limit < 4, got ${slowDelays}`);
   });

@@ -10,33 +10,22 @@
 
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
-import {
-  randomJitterMs,
-  sleep,
-  setDefaultDispatcher
-} from '../src/core/pinterest/index.mjs';
+import { randomJitterMs, sleep, setDefaultDispatcher } from '../src/core/pinterest/index.mjs';
 import { redactSecrets } from '../src/http/security-and-response.mjs';
 import { fetchRelatedModulesWithZoneA } from '../src/modules/newborn/cookie-router.mjs';
 import { getWorkspaceSettingsBundle, normalizeRelatedPinEngineMode } from '../src/modules/workspaces/context.mjs';
 import {
-  RELATED_ENGINE_KEYS,
-  buildRelatedPinFeedUrl,
-  buildRelatedModulesUrl,
-  resolveRelatedEngineSequence,
-  computeDualEnginePageBudgets,
-  extractRelatedPinFeedItems,
-  extractRelatedResourceBookmark
+  RELATED_ENGINE_KEYS, buildRelatedPinFeedUrl, buildRelatedModulesUrl,
+  resolveRelatedEngineSequence, computeDualEnginePageBudgets,
+  extractRelatedPinFeedItems, extractRelatedResourceBookmark
 } from '../src/modules/related-pins/engine-requests.mjs';
 import { upsertCandidateGraphEdges } from '../src/modules/related-pins/graph-writer.mjs';
 import { enrichCandidatesWithPinMetrics } from './lib/cluster-intel-enrichment.mjs';
 import { runFleetLifecycle } from './lib/fleet-runner.mjs';
 import { redactCreator } from '../src/lib/ci-redaction.mjs';
 import {
-  parseAccountCrawlerRuntimeConfig,
-  extractRelatedPinEdges,
-  resolveOrAutoRegisterCompetitor,
-  resolveAndEnsureSeedPins,
-  logAccountRetentionSummary
+  parseAccountCrawlerRuntimeConfig, extractRelatedPinEdges,
+  resolveOrAutoRegisterCompetitor, resolveAndEnsureSeedPins, logAccountRetentionSummary
 } from './lib/account-related-helpers.mjs';
 
 let sql = null;
@@ -215,6 +204,13 @@ async function crawlSeedPin(competitorId, seedPinId, targetUsername, options = {
       WHERE workspace_id = ${workspaceId}
         AND competitor_id = ${competitorId}
         AND pin_id = ${String(seedPinId)};
+    `;
+    await dbSql`
+      UPDATE workspace_watchlist
+      SET last_swept_at = NOW(), updated_at = NOW()
+      WHERE workspace_id = ${workspaceId}
+        AND entity_type = 'pin'
+        AND entity_key = ${String(seedPinId)};
     `;
   }
 

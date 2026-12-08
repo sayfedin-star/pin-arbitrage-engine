@@ -1,6 +1,6 @@
 /**
  * Pin Details UI — Left Visual Asset & Provenance Rail
- * (`src/ui/pin-details/view-left-rail.mjs`, <= 265 LOC)
+ * (`src/ui/pin-details/view-left-rail.mjs`, <= 325 LOC)
  */
 
 export function getPinDetailsLeftRailHtml() {
@@ -22,7 +22,7 @@ export function getPinDetailsLeftRailHtml() {
 
         <!-- Media Metadata Strip -->
         <div class="p-3.5 border-t border-slate-200 dark:border-slate-800 bg-slate-50/70 dark:bg-slate-900/80 space-y-2.5">
-          <div class="pb-2 border-b border-slate-200 dark:border-slate-800">
+          <div class="pb-2 border-b border-slate-200 dark:border-slate-800 space-y-1.5">
             <button
               type="button"
               @click="downloadHdAsset(dossier?.creative?.image_url, pinId)"
@@ -31,6 +31,16 @@ export function getPinDetailsLeftRailHtml() {
             >
               <i data-lucide="download" class="w-3.5 h-3.5" aria-hidden="true"></i>
               <span>Download HD Asset</span>
+            </button>
+            <button
+              type="button"
+              @click="triggerPidgetsRepinSync()"
+              :disabled="isSyncingRepins"
+              class="w-full py-1.5 px-3 rounded-xl border border-slate-200 dark:border-slate-700 bg-slate-50 dark:bg-slate-800/80 hover:bg-slate-100 dark:hover:bg-slate-700 text-slate-700 dark:text-slate-200 text-[11px] font-semibold transition flex items-center justify-center gap-1.5 cursor-pointer disabled:opacity-50 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-slate-500"
+              title="Hydrate live repin count from zero-cookie Pinterest Pidgets"
+            >
+              <i data-lucide="repeat-2" class="w-3.5 h-3.5" aria-hidden="true"></i>
+              <span x-text="isSyncingRepins ? 'Syncing Repins...' : (dossier?.creative?.repin_count == null ? 'Sync Repins (Pidgets)' : 'Refresh Repins')"></span>
             </button>
           </div>
 
@@ -74,46 +84,101 @@ export function getPinDetailsLeftRailHtml() {
           <span class="font-mono tabular-nums text-slate-500 dark:text-slate-400">#<span x-text="pinId"></span></span>
         </div>
 
-        <!-- Creator Attribution & 1-Click Watchlist Toggle -->
-        <div class="flex items-start justify-between gap-2">
-          <span class="text-slate-500 dark:text-slate-400 shrink-0">Creator</span>
-          <div class="text-right min-w-0">
-            <template x-if="getCreatorUsername()">
-              <div class="flex flex-col items-end gap-1.5">
-                <div class="flex items-center justify-end gap-1.5 flex-wrap">
+        <!-- Creator Attribution & 1-Click Watchlist Toggle (Origin Creator vs Curated By on Repins) -->
+        <template x-if="dossier?.creative?.is_repin">
+          <div class="space-y-2.5">
+            <div class="flex items-start justify-between gap-2">
+              <span class="text-slate-500 dark:text-slate-400 shrink-0">Origin Creator</span>
+              <div class="text-right min-w-0">
+                <template x-if="getOriginCreatorUsername()">
                   <a
-                    :href="getCreatorProfileUrl()"
+                    :href="getCreatorProfileUrlFor(getOriginCreatorUsername())"
                     class="font-mono font-semibold text-slate-900 dark:text-slate-100 hover:underline inline-flex items-center gap-0.5 truncate max-w-[190px]"
-                    :title="'Open Creator Studio for @' + getCreatorUsername()"
+                    :title="'Open Creator Studio for @' + getOriginCreatorUsername()"
                   >
-                    <span>@</span><span x-text="getCreatorUsername()"></span>
+                    <span>@</span><span x-text="getOriginCreatorUsername()"></span>
                   </a>
-                  <template x-if="dossier?.creator_summary?.is_verified_merchant">
-                    <span class="inline-flex items-center text-slate-500 dark:text-slate-400" title="Verified Merchant">
-                      <svg class="w-3 h-3" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M12 22s8-4 8-10V5l-8-3-8 3v7c0 6 8 10 8 10z"/><path d="m9 12 2 2 4-4"/></svg>
-                    </span>
-                  </template>
-                </div>
-                <button
-                  type="button"
-                  @click="toggleCreatorWatchlist(getCreatorUsername())"
-                  :disabled="isCreatorWatchlistBusy"
-                  :aria-pressed="isCreatorWatchlisted ? 'true' : 'false'"
-                  :class="isCreatorWatchlisted
-                    ? 'bg-slate-900 text-white border-slate-900 dark:bg-slate-100 dark:text-slate-900 dark:border-slate-100'
-                    : 'bg-slate-50 hover:bg-slate-100 text-slate-700 border-slate-200 dark:bg-slate-800 dark:hover:bg-slate-700 dark:text-slate-200 dark:border-slate-700'"
-                  class="px-2 py-0.5 rounded-md text-[10px] font-semibold border transition inline-flex items-center gap-1 cursor-pointer disabled:opacity-50 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-slate-500"
-                  :title="isCreatorWatchlisted ? 'Remove creator from Watchlist' : 'Add creator to Watchlist'"
-                >
-                  <span x-text="isCreatorWatchlistBusy ? 'Saving...' : (isCreatorWatchlisted ? 'Watchlisted' : '+ Watchlist')"></span>
-                </button>
+                </template>
+                <template x-if="!getOriginCreatorUsername()">
+                  <span class="text-slate-500 dark:text-slate-400 font-medium">Unknown (Repin)</span>
+                </template>
               </div>
-            </template>
-            <template x-if="!getCreatorUsername()">
-              <span class="text-slate-500 dark:text-slate-400">Unattributed</span>
-            </template>
+            </div>
+            <div class="flex items-start justify-between gap-2 border-t border-slate-100 dark:border-slate-800 pt-2.5">
+              <span class="text-slate-500 dark:text-slate-400 shrink-0">Curated By</span>
+              <div class="text-right min-w-0">
+                <template x-if="getCuratorUsername() || getCreatorUsername()">
+                  <div class="flex flex-col items-end gap-1.5">
+                    <a
+                      :href="getCreatorProfileUrlFor(getCuratorUsername() || getCreatorUsername())"
+                      class="font-mono font-semibold text-slate-900 dark:text-slate-100 hover:underline inline-flex items-center gap-0.5 truncate max-w-[190px]"
+                      :title="'Open Creator Studio for @' + (getCuratorUsername() || getCreatorUsername())"
+                    >
+                      <span>@</span><span x-text="getCuratorUsername() || getCreatorUsername()"></span>
+                    </a>
+                    <button
+                      type="button"
+                      @click="toggleCreatorWatchlist(getCuratorUsername() || getCreatorUsername())"
+                      :disabled="isCreatorWatchlistBusy"
+                      :aria-pressed="isCreatorWatchlisted ? 'true' : 'false'"
+                      :class="isCreatorWatchlisted
+                        ? 'bg-slate-900 text-white border-slate-900 dark:bg-slate-100 dark:text-slate-900 dark:border-slate-100'
+                        : 'bg-slate-50 hover:bg-slate-100 text-slate-700 border-slate-200 dark:bg-slate-800 dark:hover:bg-slate-700 dark:text-slate-200 dark:border-slate-700'"
+                      class="px-2 py-0.5 rounded-md text-[10px] font-semibold border transition inline-flex items-center gap-1 cursor-pointer disabled:opacity-50 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-slate-500"
+                      :title="isCreatorWatchlisted ? 'Remove curator from Watchlist' : 'Add curator to Watchlist'"
+                    >
+                      <span x-text="isCreatorWatchlistBusy ? 'Saving...' : (isCreatorWatchlisted ? 'Watchlisted' : '+ Watchlist')"></span>
+                    </button>
+                  </div>
+                </template>
+                <template x-if="!getCuratorUsername() && !getCreatorUsername()">
+                  <span class="text-slate-500 dark:text-slate-400">Unattributed</span>
+                </template>
+              </div>
+            </div>
           </div>
-        </div>
+        </template>
+        <template x-if="!dossier?.creative?.is_repin">
+          <div class="flex items-start justify-between gap-2">
+            <span class="text-slate-500 dark:text-slate-400 shrink-0">Origin Creator</span>
+            <div class="text-right min-w-0">
+              <template x-if="getCreatorUsername()">
+                <div class="flex flex-col items-end gap-1.5">
+                  <div class="flex items-center justify-end gap-1.5 flex-wrap">
+                    <a
+                      :href="getCreatorProfileUrl()"
+                      class="font-mono font-semibold text-slate-900 dark:text-slate-100 hover:underline inline-flex items-center gap-0.5 truncate max-w-[190px]"
+                      :title="'Open Creator Studio for @' + getCreatorUsername()"
+                    >
+                      <span>@</span><span x-text="getCreatorUsername()"></span>
+                    </a>
+                    <template x-if="dossier?.creator_summary?.is_verified_merchant">
+                      <span class="inline-flex items-center text-slate-500 dark:text-slate-400" title="Verified Merchant">
+                        <svg class="w-3 h-3" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M12 22s8-4 8-10V5l-8-3-8 3v7c0 6 8 10 8 10z"/><path d="m9 12 2 2 4-4"/></svg>
+                      </span>
+                    </template>
+                  </div>
+                  <button
+                    type="button"
+                    @click="toggleCreatorWatchlist(getCreatorUsername())"
+                    :disabled="isCreatorWatchlistBusy"
+                    :aria-pressed="isCreatorWatchlisted ? 'true' : 'false'"
+                    :class="isCreatorWatchlisted
+                      ? 'bg-slate-900 text-white border-slate-900 dark:bg-slate-100 dark:text-slate-900 dark:border-slate-100'
+                      : 'bg-slate-50 hover:bg-slate-100 text-slate-700 border-slate-200 dark:bg-slate-800 dark:hover:bg-slate-700 dark:text-slate-200 dark:border-slate-700'"
+                    class="px-2 py-0.5 rounded-md text-[10px] font-semibold border transition inline-flex items-center gap-1 cursor-pointer disabled:opacity-50 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-slate-500"
+                    :title="isCreatorWatchlisted ? 'Remove creator from Watchlist' : 'Add creator to Watchlist'"
+                  >
+                    <span x-text="isCreatorWatchlistBusy ? 'Saving...' : (isCreatorWatchlisted ? 'Watchlisted' : '+ Watchlist')"></span>
+                  </button>
+                </div>
+              </template>
+              <template x-if="!getCreatorUsername()">
+                <span class="text-slate-500 dark:text-slate-400">Unattributed</span>
+              </template>
+            </div>
+          </div>
+        </template>
 
         <!-- Board Name & Clickable Board URL -->
         <div class="flex items-start justify-between gap-2 border-t border-slate-100 dark:border-slate-800 pt-2.5">

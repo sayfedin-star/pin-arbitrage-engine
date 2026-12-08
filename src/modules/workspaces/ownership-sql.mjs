@@ -8,6 +8,10 @@
 
 import { assertSafeTableAlias } from '../../lib/sql-guards.mjs';
 import { DEFAULT_WORKSPACE_ID, parsePositiveWorkspaceId } from './settings-helpers.mjs';
+import {
+  workspaceCrawledGraphCandidateLinksSql,
+  workspaceCrawledGraphCandidatePinIdsSql
+} from './seed-ownership-sql.mjs';
 
 function makeSqlFragment(sql, prefix, arg, suffix) {
   if (typeof sql === 'function' && typeof sql.unsafe === 'function') {
@@ -70,12 +74,13 @@ export function resolveEffectiveAutoTrackSerpCreators(folderRow = null, workspac
 }
 
 /**
- * Canonical 11-branch workspace pin visibility SQL fragment shared by
+ * Canonical 12-branch workspace pin visibility SQL fragment shared by
  * `assertPinVisibleWithAnchor` (`includeAnchorTs: true`) and
  * `assertPinSoleOwnerForDestructiveOp` (`includeAnchorTs: false`).
  */
 export function pinVisibleLinksSql(sql, wid, cleanPinId, { includeAnchorTs = false } = {}) {
   const s = (expr) => (typeof sql.unsafe === 'function' ? sql.unsafe(includeAnchorTs ? expr : '1') : (includeAnchorTs ? expr : '1'));
+  const graphCandidateLinks = workspaceCrawledGraphCandidateLinksSql(sql, wid, cleanPinId, { includeAnchorTs });
   return sql`
     SELECT ${s('ctp.added_at')} FROM campaign_tracked_pins ctp
     WHERE ctp.workspace_id = ${wid} AND ctp.pin_id = ${cleanPinId} AND ctp.is_active = TRUE
@@ -111,20 +116,10 @@ export function pinVisibleLinksSql(sql, wid, cleanPinId, { includeAnchorTs = fal
     SELECT ${s('GREATEST(cpgs.created_at, COALESCE(cpgs.last_crawled_at, cpgs.created_at))')} FROM campaign_pin_graph_seeds cpgs
     WHERE cpgs.workspace_id = ${wid} AND cpgs.seed_pin_id = ${cleanPinId} AND cpgs.status = 'crawled'
     UNION ALL
-    SELECT ${s('GREATEST(cpgs.created_at, COALESCE(cpgs.last_crawled_at, cpgs.created_at), COALESCE(cgn.extracted_at, cpgs.created_at))')}
-    FROM candidate_graph_nodes cgn
-    JOIN campaign_pin_graph_seeds cpgs ON cpgs.seed_pin_id = cgn.seed_pin_id
-    WHERE cpgs.workspace_id = ${wid} AND cgn.candidate_pin_id = ${cleanPinId}
-      AND cpgs.status = 'crawled'
-    UNION ALL
     SELECT ${s('csp.created_at')} FROM competitor_seed_pins csp
     WHERE csp.workspace_id = ${wid} AND csp.pin_id = ${cleanPinId}
     UNION ALL
-    SELECT ${s('GREATEST(csp.created_at, COALESCE(cgn_c.extracted_at, csp.created_at))')}
-    FROM candidate_graph_nodes cgn_c
-    JOIN competitor_seed_pins csp ON csp.pin_id = cgn_c.seed_pin_id
-    WHERE csp.workspace_id = ${wid} AND cgn_c.candidate_pin_id = ${cleanPinId}
-      AND (csp.last_crawled_at IS NOT NULL OR cgn_c.extracted_at >= csp.created_at)
+    ${graphCandidateLinks}
   `;
 }
 
@@ -225,18 +220,10 @@ export async function queryWorkspaceOwnedPinIds(sql, pinIds, workspaceId) {
       SELECT cpgs.seed_pin_id FROM campaign_pin_graph_seeds cpgs
       WHERE cpgs.workspace_id = ${wid} AND cpgs.seed_pin_id = ANY(${cleanIds}::text[]) AND cpgs.status = 'crawled'
       UNION
-      SELECT cgn.candidate_pin_id FROM candidate_graph_nodes cgn
-      JOIN campaign_pin_graph_seeds cpgs ON cpgs.seed_pin_id = cgn.seed_pin_id
-      WHERE cpgs.workspace_id = ${wid} AND cgn.candidate_pin_id = ANY(${cleanIds}::text[])
-        AND cpgs.status = 'crawled'
-      UNION
       SELECT csp.pin_id FROM competitor_seed_pins csp
       WHERE csp.workspace_id = ${wid} AND csp.pin_id = ANY(${cleanIds}::text[])
       UNION
-      SELECT cgn_c.candidate_pin_id FROM candidate_graph_nodes cgn_c
-      JOIN competitor_seed_pins csp ON csp.pin_id = cgn_c.seed_pin_id
-      WHERE csp.workspace_id = ${wid} AND cgn_c.candidate_pin_id = ANY(${cleanIds}::text[])
-        AND (csp.last_crawled_at IS NOT NULL OR cgn_c.extracted_at >= csp.created_at)
+      ${workspaceCrawledGraphCandidatePinIdsSql(sql, wid, cleanIds)}
     )
     SELECT DISTINCT pin_id FROM visible_pins;
   `;

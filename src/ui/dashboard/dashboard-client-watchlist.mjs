@@ -37,14 +37,50 @@ export function getDashboardClientWatchlistMembers() {
           }
         },
 
-        isCreatorWatchlisted(username) {
-          const clean = this.cleanHandle(username).toLowerCase();
-          return Boolean(clean && this.watchlistedCreators && this.watchlistedCreators[clean]);
+        isCreatorWatchlisted(creatorOrUsername) {
+          if (creatorOrUsername && typeof creatorOrUsername === 'object') {
+            const cleanObj = this.cleanHandle(creatorOrUsername.username).toLowerCase();
+            if (cleanObj && this.watchlistedCreators && Object.prototype.hasOwnProperty.call(this.watchlistedCreators, cleanObj)) {
+              return Boolean(this.watchlistedCreators[cleanObj]);
+            }
+            if (typeof creatorOrUsername.is_watchlisted === 'boolean') return creatorOrUsername.is_watchlisted;
+            return false;
+          }
+          const clean = this.cleanHandle(creatorOrUsername).toLowerCase();
+          if (!clean) return false;
+          if (this.watchlistedCreators && Object.prototype.hasOwnProperty.call(this.watchlistedCreators, clean)) {
+            return Boolean(this.watchlistedCreators[clean]);
+          }
+          const found = (this.competitors || []).find((c) => this.cleanHandle(c?.username).toLowerCase() === clean);
+          if (found && typeof found.is_watchlisted === 'boolean') return found.is_watchlisted;
+          const activeUser = this.activeCreator ? this.cleanHandle(this.activeCreator.username).toLowerCase() : '';
+          if (activeUser && activeUser === clean && this.activeCreatorDetail?.watchlist_mode) {
+            return this.activeCreatorDetail.watchlist_mode !== 'not_watched';
+          }
+          return false;
         },
 
         getCreatorWatchlistItem(username) {
           const clean = this.cleanHandle(username).toLowerCase();
-          return (clean && this.watchlistedCreators && this.watchlistedCreators[clean]) || null;
+          if (!clean) return null;
+          if (this.watchlistedCreators && this.watchlistedCreators[clean]) return this.watchlistedCreators[clean];
+          const found = (this.competitors || []).find((c) => this.cleanHandle(c?.username).toLowerCase() === clean && c.is_watchlisted === true);
+          if (found) {
+            return {
+              id: found.watchlist_id || null,
+              sweep_mode: found.watchlist_sweep_mode || found.tracking_mode || 'metrics_only',
+              is_paused: Boolean(found.watchlist_is_paused)
+            };
+          }
+          const activeUser = this.activeCreator ? this.cleanHandle(this.activeCreator.username).toLowerCase() : '';
+          if (activeUser && activeUser === clean && this.activeCreatorDetail?.watchlist_mode && this.activeCreatorDetail.watchlist_mode !== 'not_watched') {
+            return {
+              id: null,
+              sweep_mode: this.activeCreatorDetail.watchlist_mode === 'full_sweep' ? 'full_sweep' : 'metrics_only',
+              is_paused: false
+            };
+          }
+          return null;
         },
 
         isDomainWatchlisted(domain) {
@@ -52,27 +88,31 @@ export function getDashboardClientWatchlistMembers() {
           return Boolean(clean && this.watchlistedDomains && this.watchlistedDomains[clean]);
         },
 
-        async loadWatchlistStatus() {
-          try {
-            const res = await (window.safeApiFetch || window.apiFetch || fetch)('/api/watchlist?limit=500');
-            if (!res.ok) return;
-            const data = await res.json().catch(() => ({}));
-            const items = Array.isArray(data.items) ? data.items : [];
-            const creatorMap = {};
-            const domainMap = {};
-            for (const it of items) {
-              const type = String(it.entity_type || '').toLowerCase();
-              const key = this.cleanHandle(it.entity_key).toLowerCase();
-              if (!key) continue;
-              if (type === 'creator') {
-                creatorMap[key] = { id: it.id, sweep_mode: it.sweep_mode || 'metrics_only', is_paused: Boolean(it.is_paused) };
-              } else if (type === 'domain') {
-                domainMap[key.replace(/^www\\./, '')] = { id: it.id };
-              }
+        loadWatchlistStatus() {
+          const list = Array.isArray(this.competitors) ? this.competitors : [];
+          if (!list.some((c) => c && typeof c.is_watchlisted === 'boolean')) return;
+          const creatorMap = {};
+          for (const c of list) {
+            if (!c || c.is_watchlisted !== true) continue;
+            const key = this.cleanHandle(c.username).toLowerCase();
+            if (!key) continue;
+            creatorMap[key] = {
+              id: c.watchlist_id || null,
+              sweep_mode: c.watchlist_sweep_mode || c.tracking_mode || 'metrics_only',
+              is_paused: Boolean(c.watchlist_is_paused)
+            };
+          }
+          this.watchlistedCreators = creatorMap;
+        },
+
+        _patchCompetitorWatchlistRow(cleanHandleKey, patch) {
+          const clean = this.cleanHandle(cleanHandleKey).toLowerCase();
+          if (!clean || !Array.isArray(this.competitors)) return;
+          for (const row of this.competitors) {
+            if (row && this.cleanHandle(row.username).toLowerCase() === clean) {
+              Object.assign(row, patch);
             }
-            this.watchlistedCreators = creatorMap;
-            this.watchlistedDomains = domainMap;
-          } catch (_) {}
+          }
         },
 
         async _syncActiveCreatorAfterWatchlistChange(cleanHandleKey, { hasFullSweep = false, watchlistMode = null } = {}) {
@@ -154,6 +194,8 @@ export function getDashboardClientWatchlistMembers() {
                 const next = { ...this.watchlistedCreators };
                 delete next[clean];
                 this.watchlistedCreators = next;
+                if (creator && typeof creator === 'object') creator.is_watchlisted = false;
+                this._patchCompetitorWatchlistRow(clean, { is_watchlisted: false, watchlist_id: null, watchlist_sweep_mode: null, watchlist_is_paused: false });
                 await this._syncActiveCreatorAfterWatchlistChange(clean, { hasFullSweep: false, watchlistMode: null });
                 this.showToast('Removed @' + clean + ' from Watchlist.', 'info');
               } else {
@@ -173,6 +215,13 @@ export function getDashboardClientWatchlistMembers() {
                   ...this.watchlistedCreators,
                   [clean]: { id: data.item?.id || null, sweep_mode: nextMode, is_paused: nextPaused }
                 };
+                if (creator && typeof creator === 'object') creator.is_watchlisted = true;
+                this._patchCompetitorWatchlistRow(clean, {
+                  is_watchlisted: true,
+                  watchlist_id: data.item?.id || null,
+                  watchlist_sweep_mode: nextMode,
+                  watchlist_is_paused: nextPaused
+                });
                 await this._syncActiveCreatorAfterWatchlistChange(clean, {
                   hasFullSweep: nextMode === 'full_sweep' && !nextPaused,
                   watchlistMode: nextMode
@@ -217,6 +266,13 @@ export function getDashboardClientWatchlistMembers() {
                 ...this.watchlistedCreators,
                 [clean]: { id: data.item?.id || existing?.id || null, sweep_mode: sweepMode, is_paused: isPaused }
               };
+              this._patchCompetitorWatchlistRow(clean, {
+                is_watchlisted: true,
+                watchlist_id: data.item?.id || existing?.id || null,
+                watchlist_sweep_mode: sweepMode,
+                tracking_mode: sweepMode,
+                watchlist_is_paused: isPaused
+              });
               await this._syncActiveCreatorAfterWatchlistChange(clean, {
                 hasFullSweep: sweepMode === 'full_sweep' && !isPaused,
                 watchlistMode: sweepMode

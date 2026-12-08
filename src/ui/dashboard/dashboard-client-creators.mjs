@@ -28,6 +28,7 @@ export function getDashboardClientCreatorsMembers() {
               if (!req.isCurrent()) return;
               this.competitorsOverview = data.overview || { tracked_profiles: 0, combined_reach: 0, total_audience: 0, pins_tracked: 0 };
               this.competitors = data.competitors || [];
+              if (typeof this.loadWatchlistStatus === 'function') this.loadWatchlistStatus();
               if (requestedLimit >= 5000) this._competitorsFullyLoaded = true;
             } else {
               this.competitors = [];
@@ -36,8 +37,8 @@ export function getDashboardClientCreatorsMembers() {
             if (this._isAbortError(e, req.signal)) return;
             this.competitors = [];
           } finally {
-            if (req.isCurrent()) {
-              this.$nextTick(() => { if (typeof window !== 'undefined' && window.lucide) window.lucide.createIcons(); });
+            if (req.isCurrent() && typeof this._refreshIcons === 'function') {
+              this._refreshIcons();
             }
           }
         },
@@ -86,6 +87,7 @@ export function getDashboardClientCreatorsMembers() {
                 this.scopedFolderCreatorIds = linkedIds;
                 this.folderCompetitorTotalsData = data.totals || null;
                 this.competitors = allList;
+                if (typeof this.loadWatchlistStatus === 'function') this.loadWatchlistStatus();
               }
             } catch (_) {
             } finally {
@@ -93,8 +95,8 @@ export function getDashboardClientCreatorsMembers() {
                 this._loadingFolderCreatorsKey = null;
                 this._loadingFolderCreatorsPromise = null;
               }
-              if (req.isCurrent()) {
-                this.$nextTick(() => { if (typeof window !== 'undefined' && window.lucide) window.lucide.createIcons(); });
+              if (req.isCurrent() && typeof this._refreshIcons === 'function') {
+                this._refreshIcons();
               }
             }
           })();
@@ -131,7 +133,7 @@ export function getDashboardClientCreatorsMembers() {
           this.assignCreatorSearch = '';
           this.isAssignExistingCreatorModalOpen = true;
           this.fetchAssignCatalogCreators('');
-          this.$nextTick(() => { if (typeof window !== 'undefined' && window.lucide) window.lucide.createIcons(); });
+          if (typeof this._refreshIcons === 'function') this._refreshIcons();
         },
 
         closeAssignExistingCreatorModal() {
@@ -272,7 +274,7 @@ export function getDashboardClientCreatorsMembers() {
           this.newCompetitorAddToWatchlist = true;
           this.newCompetitorSyncNow = true;
           this.isAddCompetitorModalOpen = true;
-          this.$nextTick(() => { if (typeof window !== 'undefined' && window.lucide) window.lucide.createIcons(); });
+          if (typeof this._refreshIcons === 'function') this._refreshIcons();
         },
 
         async submitTrackCreatorUnified() {
@@ -287,10 +289,12 @@ export function getDashboardClientCreatorsMembers() {
             } catch (_) {}
           }
           handle = this.cleanHandle(handle).toLowerCase();
-          if (!handle || !/^[a-z0-9_.-]{2,64}$/.test(handle)) {
+          if (!handle || !/^[a-z0-9][a-z0-9._-]{1,49}$/.test(handle) || handle.startsWith('preview_') || handle.startsWith('__system_')) {
             this.showToast('Enter a valid Pinterest creator handle or profile URL.', 'warning');
             return;
           }
+          const addToWatchlist = Boolean(this.newCompetitorAddToWatchlist);
+          const targetFolderId = this.scopedFolderId || this.folderFilter;
           this.isSubmittingCreator = true;
           try {
             const res = await (window.apiFetch || fetch)('/api/creators', {
@@ -299,7 +303,8 @@ export function getDashboardClientCreatorsMembers() {
               body: JSON.stringify({
                 username: handle,
                 is_active: true,
-                ...(this.scopedFolderId ? { folder_id: Number(this.scopedFolderId) } : {})
+                add_to_watchlist: addToWatchlist,
+                ...(targetFolderId ? { folder_id: Number(targetFolderId) } : {})
               })
             });
             const data = await res.json().catch(() => ({}));
@@ -307,8 +312,11 @@ export function getDashboardClientCreatorsMembers() {
               this.showToast(data.message || data.error || 'Could not add creator.', 'error');
               return;
             }
-            if (this.newCompetitorAddToWatchlist && !this.isCreatorWatchlisted(handle)) {
-              await this.toggleCreatorWatchlist(handle);
+            if (addToWatchlist && !this.isCreatorWatchlisted(handle)) {
+              this.watchlistedCreators = {
+                ...this.watchlistedCreators,
+                [handle]: { id: null, sweep_mode: 'metrics_only', is_paused: false }
+              };
             }
             if (this.newCompetitorSyncNow) {
               const wl = typeof this.getCreatorWatchlistItem === 'function' ? this.getCreatorWatchlistItem(handle) : null;
@@ -324,7 +332,7 @@ export function getDashboardClientCreatorsMembers() {
               const syncData = await syncRes.json().catch(() => ({}));
               this._handleFleetResponse(syncRes, syncData, 'Initial sync for @' + handle);
             } else {
-              this.showToast('Added @' + handle + ' to Creators.', 'success');
+              this.showToast('Added @' + handle + (addToWatchlist ? ' to Watchlist.' : ' to Creators.'), 'success');
             }
             this.newCompetitorHandle = '';
             this.isAddCompetitorModalOpen = false;
@@ -364,32 +372,5 @@ export function getDashboardClientCreatorsMembers() {
           link.click();
           document.body.removeChild(link);
           URL.revokeObjectURL(url);
-        },
-
-        async openCreatorVisualFeed(username) {
-          const cleanUser = this.cleanHandle(username);
-          if (!cleanUser) return;
-          this.boardFeedModalTitle = '';
-          this.visualFeedUsername = cleanUser;
-          this.visualFeedUser = { username: cleanUser };
-          this.visualFeedPins = [];
-          this.isVisualFeedLoading = true;
-          this.isVisualFeedModalOpen = true;
-          this.$nextTick(() => { if (typeof window !== 'undefined' && window.lucide) window.lucide.createIcons(); });
-          try {
-            const res = await (window.apiFetch || fetch)('/api/creators/' + encodeURIComponent(cleanUser) + '/latest-pins');
-            const data = await res.json().catch(() => ({}));
-            if (res.ok && data.success) {
-              this.visualFeedPins = data.pins || [];
-              if (data.user) this.visualFeedUser = data.user;
-            } else {
-              this.showToast(data.message || data.error || 'Could not load visual feed.', 'error');
-            }
-          } catch (err) {
-            this.showToast('Network error loading visual feed: ' + err.message, 'error');
-          } finally {
-            this.isVisualFeedLoading = false;
-            this.$nextTick(() => { if (typeof window !== 'undefined' && window.lucide) window.lucide.createIcons(); });
-          }
         }`;
 }

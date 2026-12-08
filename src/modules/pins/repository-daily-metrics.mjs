@@ -1,0 +1,159 @@
+/**
+ * src/modules/pins/repository-daily-metrics.mjs
+ *
+ * Extracted Layer L3 SQL CTE builders for `ingestPinsBatch` (`< 165 LOC`, 0 SCCs):
+ * - `buildPinIngestVelocityCtesSql`: 3-State Hydration vs Organic Zero-Save + `has_explicit_repins` DB guard
+ * - `buildUpsertDailyMetricsCteSql`: `upsert_daily` CTE into `pins_daily_metrics`
+ */
+
+import { jsonbParam } from '../../db/client.mjs';
+
+export function buildPinIngestVelocityCtesSql(tx, rows) {
+  return tx`
+      raw_batch AS (
+        SELECT * FROM jsonb_to_recordset(${jsonbParam(tx, rows)}) AS u(
+          pin_id text, creator_username text, pinner_username text, origin_creator_username text,
+          board_id text, board_name text, board_slug text, board_url text, board_order_modified_at text,
+          title text, title_tier int, domain text, clean_domain text, destination_url text, is_linkless boolean,
+          image_url text, description text, alt_text text, dominant_color text,
+          visual_annotations jsonb, created_at_pinterest text,
+          save_count bigint, repin_count bigint, has_explicit_repins boolean,
+          comment_count int, share_count int, reaction_count int,
+          is_hydrated boolean, daily_save_velocity double precision, daily_repin_velocity double precision,
+          delta_saves_24h bigint, delta_repins_24h bigint,
+          gains_5d bigint, gains_7d bigint, gains_10d bigint, gains_15d bigint,
+          is_product boolean, is_video boolean, is_carousel boolean, has_ai_disclosure boolean, is_repin boolean,
+          creation_method text, upload_provenance text, image_signature text, seo_noindex_reason text,
+          canonical_pin_id text, root_pin_id text, root_age_verified boolean,
+          first_discovered_pillar text, was_live_scraped boolean, is_cached_carryover boolean, metadata jsonb
+        )
+      ),
+      evaluated_batch AS (
+        SELECT
+          rb.*, prev.save_count AS prev_save_count, prev.repin_count AS prev_repin_count,
+          prev.is_hydrated AS prev_is_hydrated, prev.recorded_date AS prev_recorded_date,
+          ((prev.recorded_date IS NOT NULL AND (prev.save_count IS NULL OR COALESCE(prev.is_hydrated, FALSE) = FALSE))
+            OR (prev.recorded_date IS NULL AND ump_prev.pin_id IS NOT NULL AND (ump_prev.save_count IS NULL OR COALESCE(ump_prev.is_hydrated, FALSE) = FALSE))) AS is_unhydrated_baseline,
+          CASE
+            WHEN ((prev.recorded_date IS NOT NULL AND (prev.save_count IS NULL OR COALESCE(prev.is_hydrated, FALSE) = FALSE))
+              OR (prev.recorded_date IS NULL AND ump_prev.pin_id IS NOT NULL AND (ump_prev.save_count IS NULL OR COALESCE(ump_prev.is_hydrated, FALSE) = FALSE)))
+              AND rb.save_count IS NOT NULL AND rb.save_count >= 0 THEN true
+            WHEN prev.save_count = 0 AND COALESCE(prev.is_hydrated, FALSE) = TRUE AND rb.save_count IS NOT NULL AND rb.save_count > 0 THEN
+              NOT ((rb.recorded_date - prev.recorded_date) >= 1 AND COALESCE(rb.safe_repin_count, 0) < 25
+                AND (rb.save_count < 25 OR (COALESCE(NULLIF(TRIM(rb.created_at_pinterest), '')::timestamptz, ump_prev.created_at_pinterest) IS NOT NULL
+                  AND EXTRACT(EPOCH FROM (NOW() - COALESCE(NULLIF(TRIM(rb.created_at_pinterest), '')::timestamptz, ump_prev.created_at_pinterest))) >= 0
+                  AND EXTRACT(EPOCH FROM (NOW() - COALESCE(NULLIF(TRIM(rb.created_at_pinterest), '')::timestamptz, ump_prev.created_at_pinterest))) / 86400.0 <= 14
+                  AND rb.save_count < 50)))
+            WHEN prev.save_count IS NOT NULL AND rb.save_count IS NOT NULL AND rb.save_count > prev.save_count AND (
+              prev.save_count < 0
+              OR (COALESCE(prev.repin_count, 0) > 0 AND prev.save_count = prev.repin_count AND rb.save_count > COALESCE(NULLIF(rb.safe_repin_count, 0), prev.repin_count) * 1.35)
+              OR (COALESCE(prev.repin_count, 0) = 0 AND COALESCE(rb.safe_repin_count, 0) >= 25 AND rb.save_count >= prev.save_count * 2.5)
+              OR (prev.save_count > 0 AND rb.save_count >= prev.save_count * 4 AND (rb.save_count - prev.save_count) >= 2500)
+              OR (prev.save_count < 500 AND (rb.save_count - prev.save_count) > 2000 AND (prev.save_count <= 0 OR (rb.save_count::numeric / GREATEST(1, prev.save_count)) > 20))
+            ) THEN true ELSE false
+          END AS is_save_jump,
+          CASE
+            WHEN ((prev.recorded_date IS NOT NULL AND (prev.repin_count IS NULL OR COALESCE(prev.is_hydrated, FALSE) = FALSE))
+              OR (prev.recorded_date IS NULL AND ump_prev.pin_id IS NOT NULL AND (ump_prev.repin_count IS NULL OR COALESCE(ump_prev.is_hydrated, FALSE) = FALSE)))
+              AND rb.safe_repin_count IS NOT NULL AND rb.safe_repin_count >= 0 THEN true
+            WHEN prev.repin_count IS NOT NULL AND rb.safe_repin_count IS NOT NULL AND rb.safe_repin_count > prev.repin_count AND (
+              (prev.repin_count <= 0 AND rb.safe_repin_count >= 25)
+              OR (prev.repin_count > 0 AND prev.repin_count < 100 AND rb.safe_repin_count >= 500
+                  AND (rb.save_count IS NULL OR prev.save_count IS NULL OR GREATEST(0, rb.save_count - prev.save_count) < (rb.safe_repin_count - prev.repin_count) * 0.25))
+              OR (prev.repin_count > 0 AND rb.safe_repin_count >= prev.repin_count * 4 AND (rb.safe_repin_count - prev.repin_count) >= 200
+                  AND (rb.save_count IS NULL OR prev.save_count IS NULL OR GREATEST(0, rb.save_count - prev.save_count) < (rb.safe_repin_count - prev.repin_count) * 0.15))
+            ) THEN true ELSE false
+          END AS is_repin_jump
+        FROM (
+          SELECT rb_sub.*,
+            CASE WHEN rb_sub.repin_count IS NULL THEN NULL::bigint WHEN rb_sub.repin_count > 0 THEN rb_sub.repin_count
+              WHEN rb_sub.repin_count = 0 AND COALESCE(rb_sub.has_explicit_repins, FALSE) = TRUE THEN 0::bigint ELSE NULL::bigint END AS safe_repin_count,
+            (NOW() AT TIME ZONE 'UTC')::date AS recorded_date
+          FROM raw_batch rb_sub
+        ) rb
+        LEFT JOIN universal_master_pins ump_prev ON ump_prev.pin_id = rb.pin_id
+        LEFT JOIN LATERAL (
+          SELECT pm.save_count, pm.repin_count, pm.is_hydrated, pm.recorded_date FROM pins_daily_metrics pm
+          WHERE pm.pin_id = rb.pin_id AND pm.recorded_date < rb.recorded_date ORDER BY pm.recorded_date DESC LIMIT 1
+        ) prev ON TRUE
+      ),
+      computed_batch AS (
+        SELECT eb.*,
+          CASE
+            WHEN eb.was_live_scraped = FALSE OR COALESCE(eb.is_cached_carryover, FALSE) = TRUE THEN NULL::double precision
+            WHEN eb.save_count IS NULL THEN NULL
+            WHEN eb.is_unhydrated_baseline OR eb.is_save_jump THEN 0::double precision
+            WHEN eb.prev_save_count IS NOT NULL AND (eb.prev_save_count > 0 OR (eb.prev_save_count = 0 AND COALESCE(eb.prev_is_hydrated, FALSE) = TRUE))
+             AND (eb.recorded_date - eb.prev_recorded_date) >= 1 THEN
+              LEAST(25000::double precision, ROUND(GREATEST(0, eb.save_count - eb.prev_save_count)::numeric / GREATEST(1, (eb.recorded_date - eb.prev_recorded_date)), 2)::double precision)
+            WHEN eb.prev_save_count IS NULL THEN NULL::double precision
+            WHEN eb.daily_save_velocity IS NOT NULL THEN LEAST(25000::double precision, GREATEST(0::double precision, eb.daily_save_velocity))
+            ELSE NULL::double precision
+          END AS effective_save_velocity,
+          CASE
+            WHEN eb.was_live_scraped = FALSE OR COALESCE(eb.is_cached_carryover, FALSE) = TRUE THEN NULL::double precision
+            WHEN eb.safe_repin_count IS NULL THEN NULL
+            WHEN eb.is_unhydrated_baseline OR eb.is_repin_jump OR eb.is_save_jump THEN 0::double precision
+            WHEN eb.prev_repin_count IS NOT NULL AND (eb.prev_repin_count > 0 OR (eb.prev_repin_count = 0 AND COALESCE(eb.prev_is_hydrated, FALSE) = TRUE))
+             AND (eb.recorded_date - eb.prev_recorded_date) >= 1 THEN
+              LEAST(25000::double precision, ROUND(GREATEST(0, eb.safe_repin_count - eb.prev_repin_count)::numeric / GREATEST(1, (eb.recorded_date - eb.prev_recorded_date)), 2)::double precision)
+            WHEN eb.prev_save_count IS NULL THEN NULL::double precision
+            WHEN eb.daily_repin_velocity IS NOT NULL THEN LEAST(25000::double precision, GREATEST(0::double precision, eb.daily_repin_velocity))
+            ELSE NULL::double precision
+          END AS effective_repin_velocity,
+          CASE
+            WHEN eb.was_live_scraped = FALSE OR COALESCE(eb.is_cached_carryover, FALSE) = TRUE THEN NULL::bigint
+            WHEN eb.save_count IS NULL OR eb.is_unhydrated_baseline THEN NULL::bigint
+            WHEN eb.is_save_jump THEN 0::bigint
+            WHEN eb.prev_save_count IS NOT NULL AND (eb.prev_save_count > 0 OR (eb.prev_save_count = 0 AND COALESCE(eb.prev_is_hydrated, FALSE) = TRUE))
+             AND (eb.recorded_date - eb.prev_recorded_date) >= 1 THEN
+              LEAST(25000::bigint, ROUND(GREATEST(0, eb.save_count - eb.prev_save_count)::numeric / GREATEST(1, (eb.recorded_date - eb.prev_recorded_date)))::bigint)
+            WHEN eb.prev_save_count IS NULL THEN NULL::bigint
+            WHEN eb.delta_saves_24h IS NOT NULL THEN LEAST(25000::bigint, GREATEST(0::bigint, eb.delta_saves_24h))
+            WHEN eb.daily_save_velocity IS NOT NULL THEN LEAST(25000::bigint, ROUND(GREATEST(0::numeric, eb.daily_save_velocity::numeric))::bigint)
+            ELSE NULL::bigint
+          END AS true_delta_saves_24h,
+          CASE
+            WHEN eb.was_live_scraped = FALSE OR COALESCE(eb.is_cached_carryover, FALSE) = TRUE THEN NULL::bigint
+            WHEN eb.safe_repin_count IS NULL OR eb.is_unhydrated_baseline THEN NULL::bigint
+            WHEN eb.is_repin_jump OR eb.is_save_jump THEN 0::bigint
+            WHEN eb.prev_repin_count IS NOT NULL AND (eb.prev_repin_count > 0 OR (eb.prev_repin_count = 0 AND COALESCE(eb.prev_is_hydrated, FALSE) = TRUE))
+             AND (eb.recorded_date - eb.prev_recorded_date) >= 1 THEN
+              LEAST(25000::bigint, ROUND(GREATEST(0, eb.safe_repin_count - eb.prev_repin_count)::numeric / GREATEST(1, (eb.recorded_date - eb.prev_recorded_date)))::bigint)
+            WHEN eb.prev_save_count IS NULL THEN NULL::bigint
+            WHEN eb.delta_repins_24h IS NOT NULL THEN LEAST(25000::bigint, GREATEST(0::bigint, eb.delta_repins_24h::bigint))
+            ELSE NULL::bigint
+          END AS true_delta_repins_24h
+        FROM evaluated_batch eb
+      )
+  `;
+}
+
+export function buildUpsertDailyMetricsCteSql(tx) {
+  return tx`
+      upsert_daily AS (
+        INSERT INTO pins_daily_metrics (
+          pin_id, recorded_date, is_hydrated, save_count, repin_count, comment_count, share_count, reaction_count,
+          daily_save_velocity, daily_repin_velocity, updated_at
+        )
+        SELECT cb.pin_id, cb.recorded_date, (cb.is_hydrated OR cb.save_count IS NOT NULL),
+          cb.save_count, cb.safe_repin_count, cb.comment_count, cb.share_count, cb.reaction_count,
+          cb.effective_save_velocity, cb.effective_repin_velocity, NOW()
+        FROM computed_batch cb
+        WHERE (cb.was_live_scraped = TRUE AND COALESCE(cb.is_cached_carryover, FALSE) = FALSE)
+           OR (cb.save_count IS NOT NULL AND cb.prev_recorded_date IS NULL
+               AND NOT EXISTS (SELECT 1 FROM pins_daily_metrics pdm_ex WHERE pdm_ex.pin_id = cb.pin_id))
+        ORDER BY cb.pin_id ASC
+        ON CONFLICT (pin_id, recorded_date) DO UPDATE SET
+          is_hydrated = (pins_daily_metrics.is_hydrated OR EXCLUDED.is_hydrated),
+          save_count = CASE WHEN COALESCE(EXCLUDED.save_count, 0) > 0 THEN EXCLUDED.save_count WHEN COALESCE(pins_daily_metrics.save_count, 0) > 0 THEN pins_daily_metrics.save_count ELSE COALESCE(EXCLUDED.save_count, pins_daily_metrics.save_count) END,
+          repin_count = CASE WHEN COALESCE(EXCLUDED.repin_count, 0) > 0 THEN EXCLUDED.repin_count WHEN COALESCE(pins_daily_metrics.repin_count, 0) > 0 THEN pins_daily_metrics.repin_count ELSE COALESCE(EXCLUDED.repin_count, pins_daily_metrics.repin_count) END,
+          comment_count = COALESCE(EXCLUDED.comment_count, pins_daily_metrics.comment_count),
+          share_count = COALESCE(EXCLUDED.share_count, pins_daily_metrics.share_count),
+          reaction_count = COALESCE(EXCLUDED.reaction_count, pins_daily_metrics.reaction_count),
+          daily_save_velocity = COALESCE(EXCLUDED.daily_save_velocity, pins_daily_metrics.daily_save_velocity),
+          daily_repin_velocity = COALESCE(EXCLUDED.daily_repin_velocity, pins_daily_metrics.daily_repin_velocity),
+          updated_at = NOW()
+      )
+  `;
+}

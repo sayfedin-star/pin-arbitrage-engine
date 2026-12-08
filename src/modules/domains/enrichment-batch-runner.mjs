@@ -1,0 +1,133 @@
+/**
+ * src/modules/domains/enrichment-batch-runner.mjs
+ *
+ * Layer L3 shared batch enrichment runners extracted from `enrichment-scope-sql.mjs` (`< 150 LOC`, 0 SCCs):
+ * - `runDomainCandidateBatch`: bounded candidate-list runner with deduplication & jitter pacing
+ * - `runNextUncheckedDomainBatchCore`: workspace-or-global priority unchecked domain batch runner
+ */
+
+import { sleep, randomJitterMs } from '../../core/pinterest/index.mjs';
+import { chunkArray } from '../../utils.mjs';
+import { parseStrictPositiveInt } from '../../lib/validators.mjs';
+import { normalizeExternalDomain } from '../../domain/pin-intelligence.mjs';
+import { redactSecrets } from '../../http/security-and-response.mjs';
+import { redactDomain, redactText } from '../../lib/ci-redaction.mjs';
+import { sqlFrag, execComposedSql } from './rollup-workspace-scope.mjs';
+
+/**
+ * Shared bounded candidate-list domain enrichment runner (`enrichMissingAdNetworksBatch`,
+ * `enrichMissingDomainsBatch`) with strict external-domain deduplication and jitter pacing.
+ */
+export async function runDomainCandidateBatch(
+  sql,
+  candidateDomains = [],
+  { maxBatch, defaultMaxBatch = 10, jitterRangeMs = [250, 600], enrichOne, delayFn = sleep } = {}
+) {
+  if (!Array.isArray(candidateDomains)) return { enriched: 0, results: [] };
+  const safeMax = Math.max(1, Math.min(Number(maxBatch) || defaultMaxBatch, 50));
+  const safeCandidates = candidateDomains.slice(0, 100);
+  const unique = [...new Set(safeCandidates.map((d) => normalizeExternalDomain(d)).filter(Boolean))].slice(0, safeMax);
+  if (unique.length === 0) return { enriched: 0, results: [] };
+
+  const [minJitter, maxJitter] = jitterRangeMs;
+  const results = [];
+  for (let i = 0; i < unique.length; i++) {
+    const res = await enrichOne(sql, unique[i]);
+    if (res) results.push(res);
+    if (i < unique.length - 1 && !res?.cached) {
+      await delayFn(randomJitterMs(minJitter, maxJitter));
+    }
+  }
+  return { enriched: results.length, results };
+}
+
+/**
+ * Shared workspace-or-global priority unchecked domain batch runner core with fail-closed DB error
+ * propagation (`if (err?.isDbError) throw err`) and `getStats(sql, { workspaceId: wid, throwOnError: true })`.
+ */
+export async function runNextUncheckedDomainBatchCore(sql, scopeCte, {
+  workspaceId = null,
+  batchSize,
+  defaultBatchSize = 15,
+  concurrency,
+  defaultConcurrency = 2,
+  maxConcurrency = 4,
+  excludeDomains = [],
+  stalenessWhereFrag,
+  enrichOne,
+  getStats,
+  onExternalError,
+  logTag = 'domain-enrichment',
+  formatExtra = null
+} = {}) {
+  const wid = parseStrictPositiveInt(workspaceId);
+  const lim = Math.max(1, Math.min(Number(batchSize) || defaultBatchSize, 50));
+  const conc = Math.max(1, Math.min(Number(concurrency) || defaultConcurrency, maxConcurrency));
+  const normalizedExcludes = Array.isArray(excludeDomains)
+    ? [...new Set(excludeDomains.map((d) => normalizeExternalDomain(d)).filter(Boolean))]
+    : [];
+
+  const selectTail = sqlFrag`
+    SELECT sed.domain
+    FROM scoped_external_domains sed
+    LEFT JOIN domain_facts df ON df.domain = sed.domain
+    WHERE (
+      ${normalizedExcludes.length === 0} = TRUE
+      OR NOT (REGEXP_REPLACE(LOWER(sed.domain), '^www\\.', '') = ANY(${normalizedExcludes}::text[]))
+    )
+    AND (${stalenessWhereFrag})
+    ORDER BY sed.visibility_score DESC, sed.total_saves DESC
+    LIMIT ${lim};
+  `;
+  const candidateRows = await execComposedSql(sql, ['', ' ', ''], scopeCte, selectTail);
+
+  const domainList = candidateRows
+    .map((r) => normalizeExternalDomain(r.domain))
+    .filter(Boolean);
+
+  if (domainList.length === 0) {
+    const stats = await getStats(sql, { workspaceId: wid, throwOnError: true });
+    const extra = typeof formatExtra === 'function' ? formatExtra([]) : {};
+    return {
+      batch_size: 0,
+      enriched: 0,
+      ...extra,
+      results: [],
+      stats,
+      is_complete: stats.unchecked_domains === 0 || candidateRows.length < lim
+    };
+  }
+
+  const results = [];
+  const chunks = chunkArray(domainList, conc);
+  for (let idx = 0; idx < chunks.length; idx++) {
+    const slice = chunks[idx];
+    const chunkPromises = slice.map(async (dom) => {
+      try {
+        return await enrichOne(sql, dom);
+      } catch (err) {
+        if (err?.isDbError) {
+          console.error(`[${logTag}] Fatal DB error during batch enrichment of ${redactDomain(dom)}:`, redactSecrets(redactText(err?.message || String(err), { domains: [dom] })));
+          throw err;
+        }
+        return onExternalError(dom, err);
+      }
+    });
+    const batchOutputs = await Promise.all(chunkPromises);
+    results.push(...batchOutputs.filter(Boolean));
+    if (idx + 1 < chunks.length && batchOutputs.some((r) => r && !r.cached)) {
+      await sleep(randomJitterMs(250, 500));
+    }
+  }
+
+  const stats = await getStats(sql, { workspaceId: wid, throwOnError: true });
+  const extra = typeof formatExtra === 'function' ? formatExtra(results) : {};
+  return {
+    batch_size: domainList.length,
+    enriched: results.length,
+    ...extra,
+    results,
+    stats,
+    is_complete: stats.unchecked_domains === 0 || candidateRows.length < lim
+  };
+}

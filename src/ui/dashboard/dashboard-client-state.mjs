@@ -7,9 +7,9 @@
 
 export function getDashboardClientStateMembers() {
   return `        ...window.PAE.createStudioBaseMethods({
-          defaultColorFallback: '#cbd5e1',
-          onToggleSidebar() { this._refreshIcons(); }
+          defaultColorFallback: '#cbd5e1'
         }),
+        ...window.PAE.createVisualFeedMixin(),
         _hasInitialized: false,
         _requestGates: null,
         _competitorsFullyLoaded: false,
@@ -74,12 +74,6 @@ export function getDashboardClientStateMembers() {
         assignCreatorSearch: '',
         assignCatalogCreators: [],
         isLoadingAssignCatalog: false,
-
-        isVisualFeedModalOpen: false,
-        visualFeedUser: null,
-        visualFeedUsername: '',
-        visualFeedPins: [],
-        isVisualFeedLoading: false,
 
         isBoardSectionsModalOpen: false,
         boardSectionsTitle: '',
@@ -176,28 +170,7 @@ export function getDashboardClientStateMembers() {
 
         _nextGate(slot) {
           if (!this._requestGates) this._requestGates = {};
-          if (!this._requestGates[slot]) {
-            if (typeof window !== 'undefined' && window.PAE && typeof window.PAE.createRequestGate === 'function') {
-              this._requestGates[slot] = window.PAE.createRequestGate();
-            } else {
-              let seq = 0;
-              let ctrl = null;
-              this._requestGates[slot] = {
-                next() {
-                  const s = ++seq;
-                  if (ctrl && typeof ctrl.abort === 'function') { try { ctrl.abort(); } catch (_) {} }
-                  ctrl = typeof AbortController !== 'undefined' ? new AbortController() : null;
-                  const sig = ctrl ? ctrl.signal : undefined;
-                  return { seq: s, signal: sig, isCurrent: () => s === seq && !(sig && sig.aborted) };
-                },
-                abort() {
-                  seq += 1;
-                  if (ctrl && typeof ctrl.abort === 'function') { try { ctrl.abort(); } catch (_) {} }
-                  ctrl = null;
-                }
-              };
-            }
-          }
+          if (!this._requestGates[slot]) this._requestGates[slot] = this.createRequestGate();
           return this._requestGates[slot].next();
         },
 
@@ -231,56 +204,15 @@ export function getDashboardClientStateMembers() {
           return String(str).toLowerCase().replace(/[^\\p{L}\\p{N}]+/gu, '-').replace(/^-|-$/g, '');
         },
 
-        formatNumber(num, abbrev = false) {
-          if (typeof window !== 'undefined' && window.PAEFormatters && typeof window.PAEFormatters.formatNumber === 'function') {
-            return window.PAEFormatters.formatNumber(num, { compact: Boolean(abbrev) });
-          }
-          if (num === null || num === undefined || num === '') return '0';
-          const val = Number(num);
-          if (!Number.isFinite(val)) return '0';
-          if (abbrev) {
-            if (val >= 1000000) return (val / 1000000).toFixed(1) + 'M';
-            if (val >= 1000) return (val / 1000).toFixed(1) + 'K';
-          }
-          return val.toLocaleString();
-        },
-
-        formatCeilingMetric(num) {
-          return window.PAE.formatCeilingMetric(num);
-        },
-
-        formatVelocity(val) {
-          if (val === null || val === undefined || (typeof val === 'string' && val.trim() === '')) return '—';
-          const n = Number(val);
-          if (!Number.isFinite(n)) return '—';
-          const abs = Math.abs(n);
-          const disp = abs >= 10 ? Math.round(abs) : Number(abs.toFixed(1));
-          if (disp === 0) return '0/d';
-          const formatted = abs >= 10 ? this.formatNumber(disp) : disp.toFixed(1);
-          return (n > 0 ? '+' : '-') + formatted + '/d';
-        },
-
         formatDelta(val, suffix = '') {
-          return window.PAE.formatSignedDelta(val, { suffix });
+          return this.formatSignedDelta(val, { suffix });
         },
 
         formatAgeDays(days) {
           if (days === null || days === undefined || days === '') return '—';
           const n = Number(days);
           if (!Number.isFinite(n) || n < 0) return '—';
-          if (typeof window !== 'undefined' && window.PAEFormatters && typeof window.PAEFormatters.formatUniversalAge === 'function') {
-            return window.PAEFormatters.formatUniversalAge(n);
-          }
-          if (n >= 365) return (n / 365).toFixed(1) + 'y';
-          if (n >= 30) return Math.round(n / 30) + 'mo';
-          return Math.round(n) + 'd';
-        },
-
-        formatUniversalAge(raw) {
-          if (typeof window !== 'undefined' && window.PAEFormatters && typeof window.PAEFormatters.formatUniversalAge === 'function') {
-            return window.PAEFormatters.formatUniversalAge(raw);
-          }
-          return raw ? String(raw) : '—';
+          return this.formatUniversalAge(n);
         },
 
         formatSnapshotDate(dateStr) {

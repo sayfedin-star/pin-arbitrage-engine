@@ -208,7 +208,7 @@ export function getDomainsStudioHubArticlesHtml() {
 
                               <div class="py-3 px-3 text-right font-mono tabular-nums">
                                 <div class="text-xs font-bold text-slate-900 dark:text-slate-100" x-text="formatNumber(art.total_saves) + ' saves'"></div>
-                                <div class="text-[10px] text-slate-500 dark:text-slate-400" x-text="formatNumber(art.total_repins || 0) + ' repins · ' + formatNumber(art.total_shares || 0) + ' sh'"></div>
+                                <div class="text-[10px] text-slate-500 dark:text-slate-400" x-text="(art.total_repins != null ? formatNumber(art.total_repins) : '—') + ' repins · ' + formatNumber(art.total_shares || 0) + ' sh'"></div>
                                 <template x-if="art.url_global_saves != null && Number(art.url_global_saves) > 0">
                                   <div class="text-[10px] text-slate-600 dark:text-slate-300 font-semibold mt-0.5"
                                        x-text="formatNumber(art.url_global_saves) + ' global' + ((Number(art.url_global_saves) / Math.max(1, Number(art.total_saves || 1))) >= 5.0 ? ' [' + (Number(art.url_global_saves) / Math.max(1, Number(art.total_saves || 1))).toFixed(1) + 'x]' : '')"></div>
@@ -337,7 +337,7 @@ export function getDomainsStudioHubArticlesHtml() {
                                           </td>
                                           <td class="py-2.5 px-3 text-right font-mono tabular-nums">
                                             <div class="font-bold text-slate-900 dark:text-slate-100" x-text="formatNumber(p.saves) + ' saves'"></div>
-                                            <div class="text-[10px] text-slate-500 dark:text-slate-400" x-text="formatNumber(p.repins || 0) + ' rep' + (Number(p.delta_repins_24h || 0) !== 0 ? ' (' + formatSignedDelta(p.delta_repins_24h) + ')' : '')"></div>
+                                            <div class="text-[10px] text-slate-500 dark:text-slate-400" x-text="(p.repins != null ? formatNumber(p.repins) : '—') + ' rep' + (p.delta_repins_24h != null && Number(p.delta_repins_24h) !== 0 ? ' (' + formatSignedDelta(p.delta_repins_24h) + ')' : '')"></div>
                                             <div class="text-[9.5px] text-slate-400" x-text="formatNumber(p.shares || 0) + ' sh · ' + formatNumber(p.comments || 0) + ' cm · ' + formatNumber(p.reactions || 0) + ' rx'"></div>
                                           </td>
                                           <td class="py-2.5 px-3 text-right font-mono tabular-nums">

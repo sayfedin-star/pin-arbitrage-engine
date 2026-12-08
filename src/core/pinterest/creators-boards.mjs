@@ -351,7 +351,7 @@ export async function fetchBoardFeedResource(boardId, boardUrl, bookmark = null,
 
     const formattedPins = [];
     for (const raw of rawList) {
-      const p = formatPin(raw);
+      const p = formatPin(raw && typeof raw === 'object' ? { ...raw, _source: raw._source || 'BoardFeedResource' } : raw);
       if (p && p.pin_id) formattedPins.push(p);
     }
 

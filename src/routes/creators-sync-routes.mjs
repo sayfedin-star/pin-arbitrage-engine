@@ -9,6 +9,7 @@
 import { isTransientPgConnectionError } from '../db/client.mjs';
 import { isFatalPgSqlError } from '../db/retry.mjs';
 import { fastRefreshCompetitorArchivedPins } from '../modules/creators/creator-ingest.mjs';
+import { syncCompetitorProfile } from '../modules/creators/competitors-crud.mjs';
 import { getOrSyncBoardDetail, syncCompetitorBoardPins } from '../modules/creators/boards-service.mjs';
 import { quickPulseCreator, runFullSweepCreator } from '../modules/creators/creator-analytics.mjs';
 import { normalizeFolderMetadata } from '../modules/keywords/folders-crossover-helpers.mjs';
@@ -78,9 +79,14 @@ async function executeDirectCreatorCrawl({
         return apiOk({ execution_mode: 'direct', crawl_mode: 'pulse_only', ...result });
       }
       const results = [];
+      const batchSkipBoardsMeta = body.sync_boards !== true;
       for (const t of targets) {
         try {
-          const r = await quickPulseCreator(sql, t.id, cookie, { workspaceId: numericWid, pulseOnly: true });
+          const r = await quickPulseCreator(sql, t.id, cookie, {
+            workspaceId: numericWid,
+            pulseOnly: true,
+            syncCompetitorProfileFn: (s, u, c, o) => syncCompetitorProfile(s, u, c, { ...o, skipBoardsMetadata: batchSkipBoardsMeta })
+          });
           results.push({ id: t.rawId, username: t.username, ok: true, ...r });
         } catch (itemErr) {
           if (isTransientPgConnectionError(itemErr) || isFatalPgSqlError(itemErr)) throw itemErr;
@@ -148,7 +154,7 @@ async function executeDirectCreatorCrawl({
             SELECT board_id, name, url, pin_count, follower_count, metadata
             FROM competitor_boards
             WHERE competitor_id = ${numericPrimaryId}
-            ORDER BY (CASE WHEN board_id NOT LIKE 'cb-%' THEN 0 ELSE 1 END) ASC, pin_count DESC;
+            ORDER BY (CASE WHEN board_id NOT LIKE 'cb-%' THEN 0 ELSE 1 END) ASC, pin_count DESC NULLS LAST;
           `
         : [];
       const boardsToSync = [];

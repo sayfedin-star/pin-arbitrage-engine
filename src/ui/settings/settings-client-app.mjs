@@ -11,8 +11,8 @@ export function getSettingsClientAppJs() {
   return `
 window.settingsApp = function settingsApp() {
   const reqFetch = (url, opts) => (
-    typeof window !== 'undefined' && typeof window.apiFetch === 'function'
-      ? window.apiFetch(url, opts)
+    typeof window !== 'undefined'
+      ? (window.apiFetch || window.PAE?.safeApiFetch || fetch)(url, opts)
       : fetch(url, opts)
   );
   const VALID_HEALTH_STATES = ['missing', 'untested', 'valid', 'expired', 'decrypt_failed'];
@@ -22,8 +22,7 @@ window.settingsApp = function settingsApp() {
 
   return {
     ...window.PAE.createStudioBaseMethods({
-      toastMethodName: 'notify',
-      onToggleTheme() { this._refreshIcons(); }
+      toastMethodName: 'notify'
     }),
     isDark: false,
     isSidebarCollapsed: false,

@@ -20,7 +20,12 @@ import {
   extractImageSignature
 } from '../../domain/normalizers.mjs';
 import { sanitizeDestinationUrl, sanitizeHttpUrl } from '../../domain/wire-sanitizer.mjs';
+import { extractAuthenticPinTitle } from '../../domain/pin-title-engine.mjs';
 import { extractCanonicalNumericPinId } from '../../core/pinterest/pin-formatter.mjs';
+import {
+  UNHYDRATED_GRID_REPIN_RESOURCES,
+  isTrueIdeaPin
+} from '../../core/pinterest/pin-formatter-helpers.mjs';
 import {
   mergeDuplicateMasterRow,
   mergeSerpPositionRow,
@@ -159,10 +164,14 @@ export function extractCanonicalUmpFields(p = {}, richMeta = {}, extraCtx = {}) 
   );
   const originCreatorUsername = cleanHandle(
     p.origin_creator_username ?? p.originCreatorUsername
+    ?? resolveUsernameFromObjOrStr(p.native_creator)
+    ?? resolveUsernameFromObjOrStr(p.nativeCreator)
     ?? resolveUsernameFromObjOrStr(p.origin_pinner)
     ?? resolveUsernameFromObjOrStr(p.originPinner)
     ?? meta.origin_creator_username
+    ?? resolveUsernameFromObjOrStr(meta.native_creator)
     ?? resolveUsernameFromObjOrStr(meta.origin_pinner)
+    ?? resolveUsernameFromObjOrStr(rm.native_creator)
     ?? resolveUsernameFromObjOrStr(rm.origin_pinner)
   );
 
@@ -304,18 +313,46 @@ export function prepareBatchIngestionPayload(pins = [], accountUsernameOrOptions
       const createdAtIso = safeParseIsoTimestamp(p.created_at_pinterest || p.created_at);
       const canon = extractCanonicalUmpFields(p, richMeta, { pinId: pid, createdAtIso, destUrl, cleanDomain });
       const effExplicitSaves = p.has_explicit_saves !== undefined ? p.has_explicit_saves : (p.is_hydrated === false ? false : undefined);
-      const effExplicitRepins = p.has_explicit_repins !== undefined ? p.has_explicit_repins : (p.is_hydrated === false ? false : undefined);
+      const srcTag = String(p._source || p.resource || '');
+      const isPidgetsRepin = p._repin_source === 'pidgets';
+      const isUnhydratedRepinSrc = Boolean(p._repin_unhydrated === true || UNHYDRATED_GRID_REPIN_RESOURCES.has(srcTag));
+      let effExplicitRepins = p.has_explicit_repins !== undefined ? p.has_explicit_repins : (p.is_hydrated === false ? false : undefined);
+      if (!isPidgetsRepin && isUnhydratedRepinSrc) effExplicitRepins = false;
       const saveCount = parseStrictNonNegMetric(p.save_count ?? p.saves, effExplicitSaves);
       const isUnhydratedSaves = saveCount === null;
       const repinCount = parseStrictNonNegMetric(p.repin_count ?? p.repins, effExplicitRepins);
+      const hasExplicitRepins = Boolean(
+        repinCount !== null && (repinCount > 0 || isPidgetsRepin || (!isUnhydratedRepinSrc && effExplicitRepins !== false))
+      );
       const isHydrated = Boolean(p.is_hydrated === true || (saveCount !== null && Number.isFinite(saveCount)));
       const velNum = parseStrictFiniteMetric(p.velocity);
-      const creatorUsername = cleanHandle(p.creator_username || p.account_username || cleanAccount);
+      const rawCreatorHandle = cleanHandle(p.creator_username || p.account_username || cleanAccount);
+      const creatorUsername = canon.is_repin
+        ? (canon.origin_creator_username || null)
+        : rawCreatorHandle;
+      const resolvedPinnerUsername = canon.pinner_username || (canon.is_repin ? rawCreatorHandle : null);
       const isCachedCarryover = Boolean(p.from_hydration_cache === true || p.scrape_failed === true || p.fromCache === true);
       const wasLiveScraped = p.was_live_scraped !== undefined
         ? Boolean(p.was_live_scraped)
         : Boolean(!isCachedCarryover && !isUnhydratedSaves);
       const rawColor = toSafePrimitiveString(p.dominant_color || p.dominantColor).trim();
+      const titleInfo = extractAuthenticPinTitle({
+        ...p,
+        pin_id: pid,
+        destination_url: destUrl || p.destination_url || p.link,
+        metadata: richMeta
+      });
+      const resolvedTitle = titleInfo.title || '';
+      const rawCanonMethod = normalizeCanonicalCreationMethod(p.creation_method || richMeta.creation_method, { isHydrated: true }) || 'pinterest_platform';
+      const resolvedCreationMethod = (rawCanonMethod === 'idea_pin' && !isTrueIdeaPin({ ...p, destination_url: destUrl, domain: cleanDomain, is_linkless: canon.is_linkless }))
+        ? (Boolean(p.is_video || richMeta.is_video) ? 'video' : 'pinterest_platform')
+        : rawCanonMethod;
+      const enrichedMeta = {
+        ...richMeta,
+        ...(titleInfo.title_tier > 0 ? { title_tier: titleInfo.title_tier } : {}),
+        ...(titleInfo.auto_alt_text && !richMeta.auto_alt_text ? { auto_alt_text: titleInfo.auto_alt_text } : {}),
+        ...(resolvedCreationMethod !== rawCanonMethod ? { creation_method: resolvedCreationMethod, method: resolvedCreationMethod } : {})
+      };
 
       masterPinDedupMap.set(pid, {
         pin_id: pid,
@@ -323,7 +360,8 @@ export function prepareBatchIngestionPayload(pins = [], accountUsernameOrOptions
         board_id: boardId,
         board_name: boardName,
         board_slug: boardSlug,
-        title: decodeHtmlEntities(toSafePrimitiveString(p.title)).trim(),
+        title: resolvedTitle,
+        title_tier: titleInfo.title_tier,
         domain: cleanDomain || null,
         clean_domain: cleanDomain || null,
         destination_url: destUrl || null,
@@ -335,6 +373,7 @@ export function prepareBatchIngestionPayload(pins = [], accountUsernameOrOptions
         created_at_pinterest: safeParseIsoTimestamp(p.created_at_pinterest || p.created_at),
         save_count: saveCount,
         repin_count: repinCount,
+        has_explicit_repins: hasExplicitRepins,
         comment_count: parseStrictNonNegMetric(p.comment_count ?? p.comments),
         share_count: parseStrictNonNegMetric(p.share_count ?? p.shares),
         reaction_count: resolveReactionCount(p, richMeta),
@@ -351,13 +390,14 @@ export function prepareBatchIngestionPayload(pins = [], accountUsernameOrOptions
         gains_15d: parseStrictBigIntMetric(p.gains_15d),
         is_product: Boolean(p.is_product || richMeta.is_product),
         is_video: Boolean(p.is_video || richMeta.is_video),
-        creation_method: normalizeCanonicalCreationMethod(p.creation_method || richMeta.creation_method, { isHydrated: true }) || 'pinterest_platform',
+        creation_method: resolvedCreationMethod,
         image_signature: extractImageSignature(p, toSafePrimitiveString(p.image_url || p.imageUrl).trim()) || extractImageSignature(richMeta) || null,
         ...canon,
+        pinner_username: resolvedPinnerUsername,
         first_discovered_pillar: pillar,
         was_live_scraped: wasLiveScraped,
         is_cached_carryover: isCachedCarryover,
-        metadata: richMeta
+        metadata: enrichedMeta
       });
     } else {
       mergeDuplicateMasterRow(masterPinDedupMap.get(pid), p, {

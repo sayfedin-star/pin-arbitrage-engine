@@ -6,7 +6,11 @@
  */
 
 import { runInTx } from '../db/client.mjs';
-import { fetchPinFromPinterest, fetchPinFromPinResource } from '../core/pinterest/index.mjs';
+import {
+  fetchPinFromPinterest,
+  fetchPinFromPinResource,
+  fetchPinsBatchFromPidgets
+} from '../core/pinterest/index.mjs';
 import { invalidateFolderCache, invalidateGlobalPulseCache } from '../lib/cache-registry.mjs';
 import { assertPinSoleOwnerForDestructiveOp } from '../modules/workspaces/pin-admission-sql.mjs';
 import { reapOrphanedCreatorsAfterUnlink } from '../modules/workspaces/entity-lifecycle.mjs';
@@ -43,10 +47,49 @@ export async function invalidatePinMutationCaches(_targetPinId, effectiveWid, ex
 
 /**
  * Fetches live telemetry for `POST /api/pins/:pin_id/sync`.
- * Calls PinResource/get PRIMARY and skips SSR HTML when explicit save/repin metrics exist;
- * falls back to SSR HTML only when metrics are missing, preserving structural PinResource metadata.
+ * Supports `{ mode: 'pidgets' }` (zero-cookie Pidgets repin hydration) or default full sync
+ * (PinResource/get primary with SSR HTML fallback).
  */
-export async function resolveLivePinForSync(pinId) {
+export async function resolveLivePinForSync(pinId, { mode = 'full' } = {}) {
+  const cleanMode = String(mode || 'full').trim().toLowerCase();
+  if (cleanMode === 'pidgets') {
+    if (!/^\d{10,30}$/.test(pinId)) {
+      return { ok: false, status: 400, error: 'Numeric pin ID is required for Pidgets sync.' };
+    }
+    try {
+      const pidgetsMap = await fetchPinsBatchFromPidgets([pinId]);
+      const pPin = pidgetsMap instanceof Map ? pidgetsMap.get(pinId) : null;
+      if (!pPin || pPin.is_missing || pPin.is_transient_error) {
+        return {
+          ok: false,
+          status: pPin?.is_missing ? 404 : 502,
+          rate_limited: Boolean(pPin?.rate_limited || pPin?.status === 429),
+          error: pPin?.is_missing
+            ? 'Pin not returned by Pinterest Pidgets API.'
+            : 'Failed to fetch repin telemetry from Pinterest Pidgets API.'
+        };
+      }
+      return {
+        ok: true,
+        mode: 'pidgets',
+        pin: {
+          ...pPin,
+          _repin_source: 'pidgets',
+          _has_explicit_saves: pPin.has_explicit_saves === true,
+          _has_explicit_repins: pPin.repin_count !== null && pPin.repin_count !== undefined,
+          has_explicit_repins: pPin.repin_count !== null && pPin.repin_count !== undefined
+        }
+      };
+    } catch (pidgetsErr) {
+      return {
+        ok: false,
+        status: 502,
+        rate_limited: Number(pidgetsErr?.status) === 429 || pidgetsErr?.code === 'CIRCUIT_BREAKER_OPEN',
+        error: pidgetsErr?.message || 'Pidgets sync error.'
+      };
+    }
+  }
+
   let resourcePin = null;
   if (/^\d{10,25}$/.test(pinId)) {
     try {

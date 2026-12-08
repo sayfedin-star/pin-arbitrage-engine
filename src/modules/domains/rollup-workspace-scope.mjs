@@ -118,6 +118,7 @@ export function buildWorkspaceRepinVelocityExprSql(anchorExpr) {
                 FROM pins_daily_metrics pdm_c
                 WHERE pdm_c.pin_id = ump.pin_id
                   AND pdm_c.recorded_date >= ((${anchorExpr}) AT TIME ZONE 'UTC')::date
+                  AND pdm_c.repin_count IS NOT NULL
               ) >= 2 THEN
                 ROUND(
                   GREATEST(0, COALESCE(ump.repin_count, 0) - pdm_r.repin_count)::numeric

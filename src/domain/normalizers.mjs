@@ -94,6 +94,42 @@ export const RESERVED_PINTEREST_PATHS = new Set([
   'newborn'
 ]);
 
+export const INVALID_CREATOR_HANDLE_PREFIXES = Object.freeze(['preview_', '__system_']);
+
+// Exact 1:1 parity with migration 004 chk_cp_valid_creator_handle / chk_ww_valid_creator_handle.
+export const SQL_BLOCKED_CREATOR_HANDLES = Object.freeze([
+  'pin', 'pins', 'ideas', 'idea', 'search', 'today', 'explore', 'business', 'settings',
+  'login', 'signup', 'logout', 'about', 'help', 'topics', 'categories', 'blog', 'shop',
+  'shopping', 'watch', 'videos', 'create', 'convert', 'source', 'redirect', 'offsite',
+  'ads', 'creators', 'newsroom', 'policy', 'legal', 'insights', 'trends', 'developers',
+  'press', 'careers', 'invite', 'oauth', 'resource', 'v3', 'api', 'static', 'assets',
+  'images', 'cdn', 'www', 'preview', 'user', 'users', 'pinner', 'pinners', 'account',
+  'accounts', 'profile', 'profiles', 'discover', 'home', 'saved', 'created',
+  'pinterest', 'anonymous', 'community_curator', 'uploaded', 'unknown', 'null', 'undefined'
+]);
+
+export const RESERVED_PINTEREST_HANDLES = new Set([
+  ...SQL_BLOCKED_CREATOR_HANDLES,
+  ...RESERVED_PINTEREST_PATHS
+]);
+
+const CREATOR_HANDLE_RE = /^[a-z0-9][a-z0-9._-]{1,49}$/;
+
+/**
+ * Strict creator handle validator matching migration 004 CHECK constraints and reserved paths.
+ */
+export function isValidCreatorHandle(raw) {
+  const trimmed = toSafePrimitiveString(raw).trim();
+  if (!trimmed) return false;
+  const stripped = trimmed.replace(/^@+/, '');
+  if (!stripped || /[\s/?#@]/.test(stripped)) return false;
+  const lower = stripped.toLowerCase();
+  for (const prefix of INVALID_CREATOR_HANDLE_PREFIXES) {
+    if (lower.startsWith(prefix)) return false;
+  }
+  return CREATOR_HANDLE_RE.test(lower) && !RESERVED_PINTEREST_HANDLES.has(lower);
+}
+
 /**
  * Normalize Pinterest handle or full URL to clean lowercase username.
  */
@@ -106,20 +142,17 @@ export function normalizePinterestUsername(input) {
       if (/(?:^|\.)pinterest\.[a-z.]+$/i.test(url.hostname)) {
         const parts = url.pathname.split('/').filter(Boolean);
         if (parts.length > 0) {
-          const candidate = parts[0].replace(/^@+/, '').toLowerCase().trim();
-          if (RESERVED_PINTEREST_PATHS.has(candidate)) return '';
-          if (/^[a-z0-9_.-]{3,64}$/.test(candidate)) return candidate;
-          return '';
+          const candidate = parts[0].replace(/^@+/, '').trim().toLowerCase();
+          return isValidCreatorHandle(candidate) ? candidate : '';
         }
       }
+      return '';
     }
   } catch (_) {}
 
   str = str.replace(/^(?:https?:\/\/)?(?:[a-z0-9_-]+\.)?pinterest\.[a-z.]+\/+/i, '');
   const candidate = str.split('?')[0].split('#')[0].split('/')[0].replace(/^@+/, '').trim().toLowerCase();
-  if (RESERVED_PINTEREST_PATHS.has(candidate)) return '';
-  if (/^[a-z0-9_.-]{3,64}$/.test(candidate)) return candidate;
-  return '';
+  return isValidCreatorHandle(candidate) ? candidate : '';
 }
 
 /**

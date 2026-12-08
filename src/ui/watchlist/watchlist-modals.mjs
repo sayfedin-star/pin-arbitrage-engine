@@ -7,6 +7,8 @@
  * - Assign Saved Pin to Campaign
  */
 
+import { renderCreatorVisualFeedModal } from '../shared/creator-visual-feed-modal.mjs';
+
 export function getWatchlistModalsHtml() {
   return `
     <!-- Modal: + Add Creator -->
@@ -128,5 +130,6 @@ export function getWatchlistModalsHtml() {
           </template>
         </div>
       </div>
-    </template>`;
+    </template>
+${renderCreatorVisualFeedModal()}`;
 }

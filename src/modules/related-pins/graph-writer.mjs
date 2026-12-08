@@ -1,21 +1,49 @@
 /**
- * Shared Related Pins Graph Writer & Cleanup Core Module
+ * Shared Related Pins Graph Writer & Cleanup Core Module (`< 440 LOC`)
  *
  * Single SSOT for:
  *  - Extracting creator attribution & destination URL metadata from Pinterest pin objects
  *  - Deduplicating & deterministically sorting (seed_pin_id, candidate_pin_id) edge batches
  *  - Non-destructive batch upserts into unified `candidate_graph_nodes` (`deep` and `quick` modes)
- *  - Orphan-safe edge pruning across `cluster_seeds` and `competitor_seed_pins`
- *  - Dynamic `is_same_account` handle normalization/matching
+ *    with L0 quality-tier title healing (heals `"."`/empty/AI captions, never clobbers authentic titles)
+ *  - Orphan-safe edge pruning across `cluster_seeds`, `competitor_seed_pins`, and `campaign_pin_graph_seeds`
  */
 
 import { chunkArray } from '../../utils.mjs';
 import { toNullableNumber } from '../../lib/validators.mjs';
 import { normalizeExternalDomain } from '../../domain/pin-intelligence.mjs';
+import { extractAuthenticPinTitle, isAiVisionCaptionTitle } from '../../domain/pin-title-engine.mjs';
 import { jsonbParam } from '../../db/client.mjs';
 import { toSafePrimitiveString } from '../../domain/normalizers.mjs';
 import { decodeWireTextOnce, isWireDecoded, markWireDecoded } from '../../domain/wire-sanitizer.mjs';
 import { sanitizeDestinationUrl } from '../../core/pinterest/pins.mjs';
+
+const AI_VISION_SQL_RE =
+  '^(?:(?:this is )?(?:an? )?(?:close[- ]?up |overhead |top[- ]?down )?(?:image|photo|picture|photograph|collage|screenshot|graphic|illustration|drawing|painting|poster|flyer|infographic|banner|sign|card|quote|meme|diagram|chart) (?:of|with|showing|featuring|depicting|containing|that says)\\y|(?:may be|might be) (?:an? )?image (?:of|with|containing)\\y|image may contain\\y|(?:someone|a person|a woman|a man|a girl|a boy|a child|a hand|hands|people) (?:is |are )?(?:holding|wearing|standing|sitting|making|pouring|cooking|baking|cutting|eating|drinking|showing|pointing|looking)\\y|someone is\\y|there (?:is|are) (?:a|an|some|two|three|four|five|several|many)\\y|(?:an? )?(?:close[- ]?up|view|shot) of\\y|.*(?:text that says|words that say|text reading)\\y)';
+const SYNTHETIC_TITLE_SQL_RE =
+  '^(\\[pin without title\\]|\\[video pin without title\\]|untitled( pin)?|pin( #?\\w+)?|pinterest( pin)?|not[\\s_-]?given|null|undefined|n/a|none|image|photo)$';
+const PUNCT_ONLY_SQL_RE = '[[:space:][:punct:]…•·–—]+';
+const HASHTAG_SQL_RE = '(^|[[:space:]])#[^[:space:]]+';
+
+function buildTitleQualityConflictSql(sql) {
+  return sql`CASE
+    WHEN NULLIF(BTRIM(COALESCE(EXCLUDED.title, '')), '') IS NULL
+      OR regexp_replace(BTRIM(COALESCE(EXCLUDED.title, '')), ${PUNCT_ONLY_SQL_RE}, '', 'g') = ''
+      OR LOWER(BTRIM(COALESCE(EXCLUDED.title, ''))) ~ ${AI_VISION_SQL_RE}
+      OR LOWER(BTRIM(COALESCE(EXCLUDED.title, ''))) ~ ${SYNTHETIC_TITLE_SQL_RE}
+    THEN candidate_graph_nodes.title
+    WHEN NULLIF(BTRIM(COALESCE(candidate_graph_nodes.title, '')), '') IS NULL
+      OR regexp_replace(BTRIM(COALESCE(candidate_graph_nodes.title, '')), ${PUNCT_ONLY_SQL_RE}, '', 'g') = ''
+      OR LOWER(BTRIM(COALESCE(candidate_graph_nodes.title, ''))) ~ ${AI_VISION_SQL_RE}
+      OR LOWER(BTRIM(COALESCE(candidate_graph_nodes.title, ''))) ~ ${SYNTHETIC_TITLE_SQL_RE}
+      OR (LENGTH(BTRIM(candidate_graph_nodes.title)) > 140 AND LENGTH(BTRIM(EXCLUDED.title)) <= 140)
+      OR (candidate_graph_nodes.title ~ ${HASHTAG_SQL_RE} AND EXCLUDED.title !~ ${HASHTAG_SQL_RE})
+    THEN EXCLUDED.title
+    WHEN LENGTH(BTRIM(EXCLUDED.title)) > 140 OR EXCLUDED.title ~ ${HASHTAG_SQL_RE}
+    THEN candidate_graph_nodes.title
+    ELSE EXCLUDED.title
+  END`;
+}
 
 /**
  * Normalize a Pinterest creator handle for case-insensitive, `@`-stripped comparison.
@@ -71,7 +99,7 @@ function parseNullableInt(val) {
 
 /**
  * Normalize a raw candidate graph edge into a canonical `candidate_graph_nodes` payload record.
- * Preserves `saves = null` when explicit saves are omitted (unhydrated state invariant).
+ * Preserves `saves = null` when explicit saves are omitted and strips AI captions from `title`/`ocr_text`.
  */
 export function normalizeCandidateGraphEdge(edge, { defaultSeedPinId = '', rawText = false } = {}) {
   if (!edge || typeof edge !== 'object') return null;
@@ -94,13 +122,28 @@ export function normalizeCandidateGraphEdge(edge, { defaultSeedPinId = '', rawTe
   const creatorUsername = toSafePrimitiveString(edge.creator_username).trim().replace(/^@+/, '').trim().slice(0, 100);
   const creatorName = decodeWireTextOnce(edge.creator_name || '', skipDecode).trim().slice(0, 255);
 
+  const rawOcr = typeof edge.ocr_text === 'string' ? decodeWireTextOnce(edge.ocr_text, skipDecode).trim() : '';
+  const ocrText = rawOcr && !isAiVisionCaptionTitle(rawOcr) ? rawOcr : '';
+
+  const titleInfo = extractAuthenticPinTitle(
+    {
+      ...edge,
+      pin_id: candidatePinId,
+      title: typeof edge.title === 'string' ? edge.title : '',
+      ocr_text: ocrText,
+      destination_url: destinationUrl
+    },
+    { allowSlugFallback: true, allowTagFallback: false, decodeEntities: !skipDecode }
+  );
+
   const saves = parseNullableInt(edge.saves);
   const repins = parseNullableInt(edge.repins);
 
   const normalized = {
     seed_pin_id: seedPinId.slice(0, 64),
     candidate_pin_id: candidatePinId.slice(0, 64),
-    title: typeof edge.title === 'string' ? decodeWireTextOnce(edge.title, skipDecode).trim().slice(0, 500) : '',
+    title: titleInfo.title.slice(0, 500),
+    title_tier: titleInfo.title_tier,
     image_url: typeof edge.image_url === 'string' ? edge.image_url.trim() : '',
     dominant_color: dominantColor,
     aspect_ratio: toNullableNumber(edge.aspect_ratio),
@@ -110,7 +153,7 @@ export function normalizeCandidateGraphEdge(edge, { defaultSeedPinId = '', rawTe
     domain,
     destination_url: destinationUrl,
     is_product: Boolean(edge.is_product),
-    ocr_text: typeof edge.ocr_text === 'string' ? decodeWireTextOnce(edge.ocr_text, skipDecode).trim() : '',
+    ocr_text: ocrText,
     pin_created_at: edge.pin_created_at ? String(edge.pin_created_at).trim() : null,
     age_days: toNullableNumber(edge.age_days),
     daily_velocity: toNullableNumber(edge.daily_velocity),
@@ -153,10 +196,15 @@ export function deduplicateAndSortCandidateEdges(edges, options = {}) {
       normalized.saves !== null && (existing.saves === null || normalized.saves > existing.saves);
     const primary = incomingHasHigherSaves ? normalized : existing;
     const secondary = incomingHasHigherSaves ? existing : normalized;
+    const bestTitle = (secondary.title && Number(secondary.title_tier || 0) > Number(primary.title_tier || 0))
+      ? secondary.title
+      : (primary.title || secondary.title);
+    const bestTitleTier = Math.max(Number(primary.title_tier || 0), Number(secondary.title_tier || 0));
 
     edgeMap.set(key, {
       ...primary,
-      title: primary.title || secondary.title,
+      title: bestTitle,
+      title_tier: bestTitleTier,
       image_url: primary.image_url || secondary.image_url,
       dominant_color: primary.dominant_color || secondary.dominant_color,
       domain: primary.domain || secondary.domain,
@@ -183,17 +231,7 @@ export function deduplicateAndSortCandidateEdges(edges, options = {}) {
 }
 
 /**
- * Batch upsert unified directed edges into `candidate_graph_nodes`.
- *
- * Modes:
- *  - `quick` (`account-related-crawler.mjs`, `harvestSinglePinRelatedLive`):
- *      Inserts defaults for deep fields when creating a new row, and on conflict ONLY
- *      merges quick-crawl metadata non-destructively — NEVER clobbering deep-crawl
- *      analytics (`ocr_text`, `sequence_role`, `aspect_ratio`, `daily_velocity`, etc.).
- *  - `deep` (`cluster-intelligence.mjs`, `importRawJsonClusterDataService`):
- *      Persists full algorithmic signals + creator/destination metadata while merging
- *      non-destructively via `COALESCE(NULLIF(..., ''), existing)` so empty deep fields
- *      never erase populated quick-crawl metadata.
+ * Batch upsert unified directed edges into `candidate_graph_nodes` (`quick` & `deep` modes).
  */
 export async function upsertCandidateGraphEdges(sql, edges, {
   mode = 'quick',
@@ -210,6 +248,7 @@ export async function upsertCandidateGraphEdges(sql, edges, {
   const chunks = chunkArray(prepared, safeChunkSize);
 
   for (const chunk of chunks) {
+    const titleMergeSql = buildTitleQualityConflictSql(sql);
     if (mode === 'deep') {
       await execQuery(() => sql`
         INSERT INTO candidate_graph_nodes (
@@ -247,36 +286,17 @@ export async function upsertCandidateGraphEdges(sql, edges, {
           NULLIF(x.creator_username, ''),
           NULLIF(x.creator_name, '')
         FROM (
-          SELECT *
-          FROM jsonb_to_recordset(${jsonbParam(sql, chunk)}) AS raw(
-            seed_pin_id varchar,
-            candidate_pin_id varchar,
-            title text,
-            dominant_color varchar,
-            aspect_ratio numeric,
-            saves bigint,
-            repins bigint,
-            save_rate numeric,
-            domain text,
-            destination_url text,
-            is_product boolean,
-            ocr_text text,
-            pin_created_at text,
-            age_days numeric,
-            daily_velocity numeric,
-            provenance_engine varchar,
-            individual_prod_score numeric,
-            recgpt_transition_score numeric,
-            sequence_role varchar,
-            image_url text,
-            is_video boolean,
-            creator_username varchar,
-            creator_name varchar
-          )
-          ORDER BY raw.seed_pin_id ASC, raw.candidate_pin_id ASC
+          SELECT * FROM jsonb_to_recordset(${jsonbParam(sql, chunk)}) AS raw(
+            seed_pin_id varchar, candidate_pin_id varchar, title text, dominant_color varchar,
+            aspect_ratio numeric, saves bigint, repins bigint, save_rate numeric, domain text,
+            destination_url text, is_product boolean, ocr_text text, pin_created_at text,
+            age_days numeric, daily_velocity numeric, provenance_engine varchar,
+            individual_prod_score numeric, recgpt_transition_score numeric, sequence_role varchar,
+            image_url text, is_video boolean, creator_username varchar, creator_name varchar
+          ) ORDER BY raw.seed_pin_id ASC, raw.candidate_pin_id ASC
         ) x
         ON CONFLICT (seed_pin_id, candidate_pin_id) DO UPDATE SET
-          title = COALESCE(NULLIF(EXCLUDED.title, ''), candidate_graph_nodes.title),
+          title = ${titleMergeSql},
           dominant_color = COALESCE(NULLIF(NULLIF(EXCLUDED.dominant_color, ''), '#888888'), candidate_graph_nodes.dominant_color),
           aspect_ratio = COALESCE(EXCLUDED.aspect_ratio, candidate_graph_nodes.aspect_ratio),
           saves = CASE
@@ -296,7 +316,11 @@ export async function upsertCandidateGraphEdges(sql, edges, {
           domain = COALESCE(NULLIF(EXCLUDED.domain, ''), candidate_graph_nodes.domain),
           destination_url = COALESCE(NULLIF(EXCLUDED.destination_url, ''), candidate_graph_nodes.destination_url),
           is_product = COALESCE(candidate_graph_nodes.is_product, FALSE) OR COALESCE(EXCLUDED.is_product, FALSE),
-          ocr_text = COALESCE(NULLIF(EXCLUDED.ocr_text, ''), candidate_graph_nodes.ocr_text),
+          ocr_text = CASE
+            WHEN NULLIF(BTRIM(COALESCE(EXCLUDED.ocr_text, '')), '') IS NOT NULL THEN EXCLUDED.ocr_text
+            WHEN LOWER(BTRIM(COALESCE(candidate_graph_nodes.ocr_text, ''))) ~ ${AI_VISION_SQL_RE} THEN ''
+            ELSE candidate_graph_nodes.ocr_text
+          END,
           extracted_at = NOW(),
           pin_created_at = COALESCE(EXCLUDED.pin_created_at, candidate_graph_nodes.pin_created_at),
           age_days = COALESCE(EXCLUDED.age_days, candidate_graph_nodes.age_days),
@@ -357,7 +381,7 @@ export async function upsertCandidateGraphEdges(sql, edges, {
           ORDER BY raw.seed_pin_id ASC, raw.candidate_pin_id ASC
         ) x
         ON CONFLICT (seed_pin_id, candidate_pin_id) DO UPDATE SET
-          title = COALESCE(NULLIF(EXCLUDED.title, ''), candidate_graph_nodes.title),
+          title = ${titleMergeSql},
           image_url = COALESCE(NULLIF(EXCLUDED.image_url, ''), candidate_graph_nodes.image_url),
           dominant_color = COALESCE(NULLIF(NULLIF(EXCLUDED.dominant_color, ''), '#888888'), candidate_graph_nodes.dominant_color),
           saves = CASE
@@ -386,8 +410,6 @@ export async function upsertCandidateGraphEdges(sql, edges, {
 
 /**
  * Orphan-safe pruning of `candidate_graph_nodes` edges for given seed pin IDs.
- * Only deletes edges whose `seed_pin_id` is absent from `cluster_seeds`,
- * `competitor_seed_pins`, AND `campaign_pin_graph_seeds`, preventing cross-queue data loss on shared seeds.
  */
 export async function pruneOrphanCandidateGraphNodes(sql, seedPinIds) {
   const list = Array.isArray(seedPinIds) ? seedPinIds : [seedPinIds];
@@ -405,6 +427,10 @@ export async function pruneOrphanCandidateGraphNodes(sql, seedPinIds) {
       )
       AND NOT EXISTS (
         SELECT 1 FROM campaign_pin_graph_seeds cpgs WHERE cpgs.seed_pin_id = cgn.seed_pin_id
+      )
+      AND NOT EXISTS (
+        SELECT 1 FROM workspace_watchlist ww
+        WHERE ww.entity_type = 'pin' AND ww.entity_key = cgn.seed_pin_id AND ww.last_swept_at IS NOT NULL
       );
   `;
 

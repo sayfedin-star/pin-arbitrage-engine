@@ -143,7 +143,7 @@ export async function getCompetitorsOverview(sql, options = {}) {
           JOIN competitor_profiles cp ON cp.id = fci.competitor_id
           WHERE fci.folder_id = ${fid} AND fci.workspace_id = ${wid}
             AND cp.monthly_reach > 0
-          ORDER BY cp.monthly_reach DESC
+          ORDER BY cp.monthly_reach DESC NULLS LAST
           LIMIT 1;
         `
       : wid !== null
@@ -152,14 +152,14 @@ export async function getCompetitorsOverview(sql, options = {}) {
             FROM competitor_profiles cp
             WHERE cp.monthly_reach > 0
               AND ${workspaceOwnsCreatorSql(sql, wid, 'cp')}
-            ORDER BY cp.monthly_reach DESC
+            ORDER BY cp.monthly_reach DESC NULLS LAST
             LIMIT 1;
           `
         : await sql`
             SELECT username, monthly_reach
             FROM competitor_profiles
             WHERE monthly_reach > 0
-            ORDER BY monthly_reach DESC
+            ORDER BY monthly_reach DESC NULLS LAST
             LIMIT 1;
           `;
     const topProfile = topProfileRes?.[0] || null;
@@ -206,16 +206,16 @@ export async function listCompetitors(sql, { search = '', limit = 1000, offset =
       ? await sql`
           SELECT
             cp.id, cp.username, cp.display_name, cp.avatar_url, cp.website_url,
-            COALESCE(
-              (SELECT NOT ww.is_paused FROM workspace_watchlist ww WHERE ww.workspace_id = ${wid} AND ww.entity_type = 'creator' AND LOWER(ww.entity_key) = LOWER(cp.username) LIMIT 1),
-              fci.is_active,
-              TRUE
-            ) AS is_active,
-            COALESCE(
-              (SELECT ww.sweep_mode FROM workspace_watchlist ww WHERE ww.workspace_id = ${wid} AND ww.entity_type = 'creator' AND LOWER(ww.entity_key) = LOWER(cp.username) LIMIT 1),
-              fci.tracking_mode,
-              'metrics_only'
-            ) AS tracking_mode,
+            (ww.id IS NOT NULL) AS is_watchlisted,
+            ww.id AS watchlist_id,
+            ww.sweep_mode AS watchlist_sweep_mode,
+            COALESCE(ww.is_paused, FALSE) AS watchlist_is_paused,
+            CASE
+              WHEN ww.id IS NOT NULL THEN 'watchlist'
+              ELSE COALESCE(NULLIF(BTRIM(fci.source), ''), 'manual')
+            END AS discovery_source,
+            COALESCE(NOT ww.is_paused, fci.is_active, TRUE) AS is_active,
+            COALESCE(ww.sweep_mode, fci.tracking_mode, 'metrics_only') AS tracking_mode,
             COALESCE(NULLIF(BTRIM(fci.custom_label), ''), '') AS custom_label,
             cp.monthly_reach, cp.delta_reach_24h, cp.reach_delta_7d,
             cp.profile_views, cp.delta_views_24h, cp.views_delta_7d,
@@ -233,6 +233,8 @@ export async function listCompetitors(sql, { search = '', limit = 1000, offset =
             cp.follower_count, cp.activity_status, cp.last_synced_at, cp.updated_at, cp.created_at
           FROM folder_competitor_items fci
           JOIN competitor_profiles cp ON cp.id = fci.competitor_id
+          LEFT JOIN workspace_watchlist ww
+            ON ww.workspace_id = ${wid} AND ww.entity_type = 'creator' AND LOWER(ww.entity_key) = LOWER(cp.username)
           WHERE fci.folder_id = ${fid} AND fci.workspace_id = ${wid}
             AND (
               cp.last_synced_at IS NULL
@@ -242,23 +244,34 @@ export async function listCompetitors(sql, { search = '', limit = 1000, offset =
               )
             )
             AND (${searchPattern}::text IS NULL OR LOWER(cp.username) LIKE ${searchPattern} ESCAPE '\\' OR LOWER(COALESCE(cp.display_name, '')) LIKE ${searchPattern} ESCAPE '\\')
-          ORDER BY cp.monthly_reach DESC
+          ORDER BY cp.monthly_reach DESC NULLS LAST
           LIMIT ${lim} OFFSET ${off};
         `
       : wid !== null
         ? await sql`
             SELECT
               cp.id, cp.username, cp.display_name, cp.avatar_url, cp.website_url,
+              (ww.id IS NOT NULL) AS is_watchlisted,
+              ww.id AS watchlist_id,
+              ww.sweep_mode AS watchlist_sweep_mode,
+              COALESCE(ww.is_paused, FALSE) AS watchlist_is_paused,
               COALESCE(
-                (SELECT NOT ww.is_paused FROM workspace_watchlist ww WHERE ww.workspace_id = ${wid} AND ww.entity_type = 'creator' AND LOWER(ww.entity_key) = LOWER(cp.username) LIMIT 1),
+                NOT ww.is_paused,
                 (SELECT BOOL_OR(fci.is_active) FROM folder_competitor_items fci WHERE fci.workspace_id = ${wid} AND fci.competitor_id = cp.id),
                 TRUE
               ) AS is_active,
               COALESCE(
-                (SELECT ww.sweep_mode FROM workspace_watchlist ww WHERE ww.workspace_id = ${wid} AND ww.entity_type = 'creator' AND LOWER(ww.entity_key) = LOWER(cp.username) LIMIT 1),
+                ww.sweep_mode,
                 (SELECT fci.tracking_mode FROM folder_competitor_items fci WHERE fci.workspace_id = ${wid} AND fci.competitor_id = cp.id ORDER BY fci.added_at DESC LIMIT 1),
                 'metrics_only'
               ) AS tracking_mode,
+              CASE
+                WHEN ww.id IS NOT NULL THEN 'watchlist'
+                ELSE COALESCE(
+                  (SELECT NULLIF(BTRIM(fci.source), '') FROM folder_competitor_items fci WHERE fci.workspace_id = ${wid} AND fci.competitor_id = cp.id ORDER BY CASE WHEN fci.source = 'manual' THEN 0 ELSE 1 END, fci.added_at DESC LIMIT 1),
+                  'manual'
+                )
+              END AS discovery_source,
               COALESCE(
                 (SELECT NULLIF(BTRIM(fci.custom_label), '') FROM folder_competitor_items fci WHERE fci.workspace_id = ${wid} AND fci.competitor_id = cp.id ORDER BY fci.added_at DESC LIMIT 1),
                 ''
@@ -278,6 +291,8 @@ export async function listCompetitors(sql, { search = '', limit = 1000, offset =
               cp.delta_boards_24h, cp.boards_delta_7d,
               cp.follower_count, cp.activity_status, cp.last_synced_at, cp.updated_at, cp.created_at
             FROM competitor_profiles cp
+            LEFT JOIN workspace_watchlist ww
+              ON ww.workspace_id = ${wid} AND ww.entity_type = 'creator' AND LOWER(ww.entity_key) = LOWER(cp.username)
             WHERE (${searchPattern}::text IS NULL OR LOWER(cp.username) LIKE ${searchPattern} ESCAPE '\\' OR LOWER(COALESCE(cp.display_name, '')) LIKE ${searchPattern} ESCAPE '\\')
               AND ${workspaceOwnsCreatorSql(sql, wid, 'cp')}
               AND (
@@ -287,12 +302,17 @@ export async function listCompetitors(sql, { search = '', limit = 1000, offset =
                   AND NOT (COALESCE(cp.monthly_reach, 0) = 1 AND COALESCE(cp.profile_views, 0) = 1)
                 )
               )
-            ORDER BY cp.monthly_reach DESC
+            ORDER BY cp.monthly_reach DESC NULLS LAST
             LIMIT ${lim} OFFSET ${off};
           `
         : await sql`
             SELECT
               id, username, display_name, avatar_url, website_url,
+              FALSE AS is_watchlisted,
+              NULL::int AS watchlist_id,
+              NULL::text AS watchlist_sweep_mode,
+              FALSE AS watchlist_is_paused,
+              'manual'::text AS discovery_source,
               TRUE AS is_active,
               'metrics_only'::text AS tracking_mode,
               ''::text AS custom_label,
@@ -310,7 +330,7 @@ export async function listCompetitors(sql, { search = '', limit = 1000, offset =
                   AND NOT (COALESCE(monthly_reach, 0) = 1 AND COALESCE(profile_views, 0) = 1)
                 )
               )
-            ORDER BY monthly_reach DESC
+            ORDER BY monthly_reach DESC NULLS LAST
             LIMIT ${lim} OFFSET ${off};
           `;
 
@@ -320,10 +340,16 @@ export async function listCompetitors(sql, { search = '', limit = 1000, offset =
       const mReach = Number(p.monthly_reach || 0);
       const pViews = Number(p.profile_views || 0);
       const clean = sanitizeCreatorProfileWire(p);
+      const isWatchlisted = Boolean(p.is_watchlisted);
 
       return {
         ...clean,
         handle: `@${p.username}`,
+        is_watchlisted: isWatchlisted,
+        watchlist_id: p.watchlist_id != null ? Number(p.watchlist_id) : null,
+        watchlist_sweep_mode: p.watchlist_sweep_mode || null,
+        watchlist_is_paused: Boolean(p.watchlist_is_paused),
+        discovery_source: p.discovery_source || (isWatchlisted ? 'watchlist' : 'manual'),
         monthly_reach: mReach,
         delta_reach_24h: sanitizeStoredCeilingDelta(mReach, p.delta_reach_24h),
         reach_delta_7d: sanitizeStoredCeilingDelta(mReach, p.reach_delta_7d),

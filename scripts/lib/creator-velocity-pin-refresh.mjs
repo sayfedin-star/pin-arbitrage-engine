@@ -1,102 +1,28 @@
 /**
  * scripts/lib/creator-velocity-pin-refresh.mjs
  *
- * 50-pin Pidgets pre-hydration and PinResource/HTML fallback enrichment
- * for Creator Fleet Phase 2 & Mode B catalog refresh.
+ * Pin metric computation and catalog refresh orchestration for Creator Fleet
+ * Phase 2 & Mode B (`< 350 LOC`). Delegates hydration & L0 title resolution
+ * to `./creator-velocity-pin-hydrate.mjs`.
  */
 
-import {
-  fetchPinFromPinResource,
-  fetchPinsBatchFromPidgets,
-  fetchPinFromPinterest
-} from '../../src/core/pinterest/index.mjs';
 import { isRepinHydrationJump } from '../../src/lib/math.mjs';
 import { shouldSkipFreshPinEnrichment, sanitizeVisualAnnotations } from '../../src/domain/pin-intelligence.mjs';
 import { hasFreshDeepDnaCheck } from '../../src/domain/pin-intelligence-meta.mjs';
-import {
-  CREATOR_PIDGETS_DEDUP_WINDOW_MS
-} from './creator-velocity-context.mjs';
+import { CREATOR_PIDGETS_DEDUP_WINDOW_MS } from './creator-velocity-context.mjs';
 import {
   resolveCreatorForceRefresh,
   isWithinCreatorPidgetsDedupWindow,
   computeNormalized24hVelocity
 } from './creator-velocity-velocity.mjs';
+import {
+  hasFreshRepinBackfillCheck,
+  prehydrateCreatorCatalogWithPidgets,
+  hydrateCreatorCatalogPinSource,
+  resolveRefreshedPinTitle
+} from './creator-velocity-pin-hydrate.mjs';
 
-const REPIN_BACKFILL_COOLDOWN_MS = 24 * 3600 * 1000;
-
-function hasFreshRepinBackfillCheck(meta, nowMs = Date.now(), windowMs = REPIN_BACKFILL_COOLDOWN_MS) {
-  const raw = meta?.repin_backfill_checked_at;
-  if (!raw) return false;
-  const ts = Date.parse(String(raw));
-  return Number.isFinite(ts) && ts <= nowMs && (nowMs - ts) < windowMs;
-}
-
-/**
- * Stage-1 concurrent 50-pin Pidgets pre-pass for Phase 2 slices.
- * Passes the full `pidgetsIds` array directly into `batchPidgetsFn` so `fetchPinsBatchFromPidgets`
- * executes its built-in concurrent worker pool (`concurrency: 4`) while respecting `widgets` AIMD.
- */
-export async function prehydrateCreatorCatalogWithPidgets(slicePins, options = {}) {
-  const {
-    useFreshnessGate = true,
-    useUmpFields = false,
-    includeAllValidPins = false,
-    batchPidgetsFn = fetchPinsBatchFromPidgets,
-    concurrency = 4,
-    signal = null,
-    nowMs = Date.now(),
-    dedupWindowMs = CREATOR_PIDGETS_DEDUP_WINDOW_MS
-  } = options;
-  const forceRefresh = resolveCreatorForceRefresh(options);
-  const effectiveConcurrency = Math.max(1, Math.min(8, Number(concurrency) || 4));
-
-  const seenIds = new Set();
-  const pidgetsIds = [];
-  for (const p of (Array.isArray(slicePins) ? slicePins : [])) {
-    const pid = String(p?.pin_id || '').trim();
-    if (!/^\d{10,30}$/.test(pid) || seenIds.has(pid)) continue;
-    const rawPrevSaves = useUmpFields ? (p.ump_saves ?? p.save_count) : (p.saves ?? p.save_count);
-    const prevSaves = rawPrevSaves != null ? Math.max(0, Number(rawPrevSaves)) : null;
-    const meta = (p.ump_metadata && typeof p.ump_metadata === 'object')
-      ? p.ump_metadata
-      : (p.metadata && typeof p.metadata === 'object' ? p.metadata : {});
-    const rawPrevRepins = useUmpFields ? (p.ump_repins ?? p.repin_count) : (p.repins ?? p.repin_count);
-    const prevRepins = rawPrevRepins != null ? Math.max(0, Number(rawPrevRepins)) : null;
-    const needsRepinHydration = prevRepins === null && !hasFreshRepinBackfillCheck(meta, nowMs);
-    if (useFreshnessGate && !forceRefresh && prevSaves != null && !needsRepinHydration) {
-      if (isWithinCreatorPidgetsDedupWindow(p.last_scraped_at, nowMs, dedupWindowMs)) {
-        continue;
-      }
-    }
-    if (includeAllValidPins || needsRepinHydration) {
-      seenIds.add(pid);
-      pidgetsIds.push(pid);
-      continue;
-    }
-    const cleanAnnotations = sanitizeVisualAnnotations(p.visual_annotations ?? meta.visual_annotations, { maxItems: 15 });
-    const hasAnnotationsOrFreshCheck = cleanAnnotations.length > 0 || hasFreshDeepDnaCheck(meta, { nowMs });
-    if (hasAnnotationsOrFreshCheck && p.created_at_pinterest) {
-      seenIds.add(pid);
-      pidgetsIds.push(pid);
-    }
-  }
-
-  const combined = new Map();
-  if (pidgetsIds.length === 0) return combined;
-
-  try {
-    const res = await batchPidgetsFn(pidgetsIds, {
-      concurrency: effectiveConcurrency,
-      ...(signal ? { signal } : {})
-    });
-    if (res instanceof Map) {
-      for (const [k, v] of res.entries()) {
-        combined.set(String(k), v);
-      }
-    }
-  } catch (_) {}
-  return combined;
-}
+export { prehydrateCreatorCatalogWithPidgets };
 
 /**
  * Shared pin enrichment and metric computation helper for Mode A Phase 2 & Mode B catalog refresh.
@@ -133,9 +59,8 @@ export async function processCreatorCatalogPin(p, options, collectors) {
     ? p.ump_metadata
     : (p.metadata && typeof p.metadata === 'object' ? p.metadata : {});
   const cleanExistingAnnotations = sanitizeVisualAnnotations(p.visual_annotations ?? meta.visual_annotations, { maxItems: 15 });
-  const hasExistingAnnotations = cleanExistingAnnotations.length > 0;
   const hasFreshDeepDna = hasFreshDeepDnaCheck(meta, { nowMs });
-  const hasAnnotationsOrFreshDeepDna = hasExistingAnnotations || hasFreshDeepDna;
+  const hasAnnotationsOrFreshDeepDna = cleanExistingAnnotations.length > 0 || hasFreshDeepDna;
 
   const masterSnapshot = {
     last_scraped_at: p.last_scraped_at,
@@ -155,6 +80,7 @@ export async function processCreatorCatalogPin(p, options, collectors) {
     Boolean(p.created_at_pinterest) &&
     isWithinCreatorPidgetsDedupWindow(p.last_scraped_at, nowMs, 18 * 3600 * 1000)
   );
+
   const pushCacheHit = (stampRepinBackfillCheck = false) => {
     refreshedPins.push({
       pin_id: String(p.pin_id),
@@ -169,13 +95,14 @@ export async function processCreatorCatalogPin(p, options, collectors) {
       was_live_scraped: false
     });
     if (stampRepinBackfillCheck) {
+      const existingTitle = resolveRefreshedPinTitle(null, p, meta);
       masterPinsToSync.push({
         pin_id: String(p.pin_id),
         competitor_id: p.competitor_id != null ? Number(p.competitor_id) : (options.competitorId != null ? Number(options.competitorId) : null),
         board_id: String(p.board_id || '').trim() || null,
         creator_username: useUmpFields ? fallbackUsername : (p.account_username || fallbackUsername || ''),
         board_name: p.board_name || '',
-        title: p.title || '',
+        title: existingTitle.title || p.title || '',
         domain: useUmpFields ? '' : (p.domain || ''),
         destination_url: p.destination_url || p.link || '',
         image_url: p.image_url || '',
@@ -260,49 +187,16 @@ export async function processCreatorCatalogPin(p, options, collectors) {
     }
   }
 
-  let actuallyUsedPidgets = canUsePidgets || fallbackToRepinOnlyPidgets;
-  let fresh = actuallyUsedPidgets
-    ? { ...pidgetsPin, visual_annotations: cleanExistingAnnotations }
-    : await (typeof fetchPinFromPinResourceFn === 'function' ? fetchPinFromPinResourceFn(p.pin_id) : fetchPinFromPinResource(p.pin_id)).catch(() => null);
-  const rawSaves = fresh ? Math.max(0, Number(fresh.saves || fresh.save_count || 0)) : 0;
-  const skipHtmlFallbackForRepinOnlyPidgets = Boolean(actuallyUsedPidgets && pidgetsHasExplicitRepins && pidgetsSaves === null);
-
-  if (!fresh || (!skipHtmlFallbackForRepinOnlyPidgets && ((rawSaves === 0 && (prevSaves ?? 0) > 0) || (prevSaves != null && prevSaves > 0 && rawSaves < prevSaves * 0.8)))) {
-    actuallyUsedPidgets = false;
-    const fetchRes = await (typeof fetchPinFromPinterestFn === 'function' ? fetchPinFromPinterestFn(p.pin_id, '') : fetchPinFromPinterest(p.pin_id, '')).catch(() => null);
-    if (fetchRes?.ok && fetchRes?.pin) {
-      if (fresh) {
-        const mergedIsRepin = Boolean(fresh.is_repin === true || fetchRes.pin.is_repin === true);
-        const hasExplicitRepin = Boolean(fresh.has_explicit_repin_flag || fetchRes.pin.has_explicit_repin_flag || mergedIsRepin);
-        const mergedRootPinId = fresh.root_pin_id || fetchRes.pin.root_pin_id || null;
-        const mergedRootAgeVerified = mergedIsRepin
-          ? Boolean((fresh.root_age_verified === true || fetchRes.pin.root_age_verified === true) && mergedRootPinId)
-          : Boolean(fresh.root_age_verified === true || fetchRes.pin.root_age_verified === true);
-        fresh = {
-          ...fresh,
-          ...fetchRes.pin,
-          ...(hasExplicitRepin ? { is_repin: mergedIsRepin, has_explicit_repin_flag: true } : {}),
-          ...(mergedRootPinId ? { root_pin_id: mergedRootPinId } : {}),
-          ...(typeof fresh.root_age_verified === 'boolean' || typeof fetchRes.pin.root_age_verified === 'boolean'
-            ? { root_age_verified: mergedRootAgeVerified }
-            : {})
-        };
-      } else {
-        fresh = fetchRes.pin;
-      }
-    }
-  }
-
-  const freshHasRepins = Boolean(fresh && (fresh.has_explicit_repins === true || Number(fresh.repins || fresh.repin_count || 0) > 0));
-  if (fresh && pidgetsHasExplicitRepins && !freshHasRepins) {
-    fresh = { ...fresh, repins: pidgetsPin.repins, repin_count: pidgetsPin.repins, has_explicit_repins: true };
-  }
-
-  if (!fresh && pidgetsPin && !pidgetsPin.is_missing && !pidgetsPin.is_transient_error && (pidgetsSaves !== null || pidgetsHasExplicitRepins)) {
-    actuallyUsedPidgets = true;
-    fresh = { ...pidgetsPin, visual_annotations: cleanExistingAnnotations };
-  }
-
+  const { fresh, actuallyUsedPidgets } = await hydrateCreatorCatalogPinSource(p, {
+    pidgetsPin,
+    pidgetsSaves,
+    pidgetsHasExplicitRepins,
+    prevSaves,
+    cleanExistingAnnotations,
+    actuallyUsedPidgets: canUsePidgets || fallbackToRepinOnlyPidgets,
+    fetchPinFromPinResourceFn,
+    fetchPinFromPinterestFn
+  });
   if (!fresh) return { refreshed: false, usedPidgets: false, fromCache: false };
 
   const hasExplicitFreshSaves = fresh.has_explicit_saves === true || (fresh.saves != null && Number.isFinite(Number(fresh.saves))) || (fresh.save_count != null && Number.isFinite(Number(fresh.save_count)));
@@ -319,14 +213,13 @@ export async function processCreatorCatalogPin(p, options, collectors) {
   const freshRepins = (rawFreshRepins !== null && (rawFreshRepins > 0 || hasExplicitFreshRepins)) ? rawFreshRepins : prevRepins;
   const freshSaves = (rawFreshSaves !== null && (rawFreshSaves > 0 || hasExplicitFreshSaves)) ? rawFreshSaves : prevSaves;
   const freshComments = rawFreshComments >= 0 && (fresh.comments != null || fresh.comment_count != null) ? rawFreshComments : prevComments;
-
   const totalReactions = (typeof fresh.reactions === 'object' && fresh.reactions !== null)
     ? Object.values(fresh.reactions).reduce((acc, v) => acc + (Number(v) || 0), 0)
     : Number(fresh.reactions || 0);
 
-  const resolvedBoardId = String(
-    p.board_id || fresh.board_id || fresh.board?.entityId || fresh.board?.id || ''
-  ).trim() || null;
+  const resolvedBoardId = String(p.board_id || fresh.board_id || fresh.board?.entityId || fresh.board?.id || '').trim() || null;
+  const titleInfo = resolveRefreshedPinTitle(fresh, p, meta);
+  const rawDomColor = String(fresh.dominant_color || (useUmpFields ? '' : (p.dominant_color || ''))).trim();
 
   const baseMasterRecord = {
     pin_id: String(p.pin_id),
@@ -334,16 +227,14 @@ export async function processCreatorCatalogPin(p, options, collectors) {
     board_id: resolvedBoardId,
     creator_username: useUmpFields ? fallbackUsername : (p.account_username || fallbackUsername || ''),
     board_name: p.board_name || fresh.board_name || fresh.board?.name || '',
-    title: fresh.title || p.title || '',
+    title: titleInfo.title || '',
+    title_tier: titleInfo.title_tier,
     domain: fresh.domain || fresh.link_domain || (useUmpFields ? '' : (p.domain || '')),
     destination_url: fresh.link || fresh.destination_url || p.destination_url || p.link || '',
     image_url: fresh.image_url || p.image_url || '',
     description: fresh.description || (useUmpFields ? (p.description || '') : ''),
     alt_text: fresh.alt_text || (useUmpFields ? '' : (p.alt_text || '')),
-    dominant_color: (() => {
-      const c = String(fresh.dominant_color || (useUmpFields ? '' : (p.dominant_color || ''))).trim();
-      return (!c || c.toLowerCase() === '#888888') ? null : c;
-    })(),
+    dominant_color: (!rawDomColor || rawDomColor.toLowerCase() === '#888888') ? null : rawDomColor,
     visual_annotations: sanitizeVisualAnnotations(
       fresh.visual_annotations || fresh.annotations || (useUmpFields ? cleanExistingAnnotations : (p.annotations || cleanExistingAnnotations)),
       { maxItems: 15 }
@@ -367,6 +258,8 @@ export async function processCreatorCatalogPin(p, options, collectors) {
     metadata: {
       ...meta,
       ...(fresh.metadata && typeof fresh.metadata === 'object' ? fresh.metadata : {}),
+      title_tier: titleInfo.title_tier,
+      ...(titleInfo.auto_alt_text ? { auto_alt_text: titleInfo.auto_alt_text } : {}),
       ...(!actuallyUsedPidgets ? { deep_dna_checked_at: new Date(nowMs).toISOString() } : {}),
       ...(prevRepins === null && freshRepins === null ? { repin_backfill_checked_at: new Date(nowMs).toISOString() } : {})
     }
@@ -374,22 +267,12 @@ export async function processCreatorCatalogPin(p, options, collectors) {
 
   if (freshSaves === null) {
     refreshedPins.push({
-      pin_id: String(p.pin_id),
-      saves: null,
-      repins: freshRepins,
-      comments: freshComments,
-      share_count: freshShares,
-      velocity: null,
-      delta_saves: null,
-      delta_repins: null
+      pin_id: String(p.pin_id), saves: null, repins: freshRepins, comments: freshComments,
+      share_count: freshShares, velocity: null, delta_saves: null, delta_repins: null
     });
     masterPinsToSync.push({
-      ...baseMasterRecord,
-      saves: null,
-      velocity: null,
-      daily_repin_velocity: null,
-      delta_repins_24h: null,
-      is_hydrated: false
+      ...baseMasterRecord, saves: null, velocity: null, daily_repin_velocity: null,
+      delta_repins_24h: null, is_hydrated: false
     });
   } else {
     const prevIsHydrated = Boolean(p.is_hydrated);
@@ -403,12 +286,7 @@ export async function processCreatorCatalogPin(p, options, collectors) {
     let elapsedDays = 0;
     if (hasLiveFreshSaves) {
       const saveVel = computeNormalized24hVelocity(
-        p,
-        freshSaves,
-        prevSaves,
-        prevVelocity ?? 0,
-        hasFreshRepins ? freshRepins : 0,
-        prevRepins,
+        p, freshSaves, prevSaves, prevVelocity ?? 0, hasFreshRepins ? freshRepins : 0, prevRepins,
         { prevIsHydrated, pinCreatedAt, nowMs }
       );
       velocity = saveVel.velocity;
@@ -432,27 +310,15 @@ export async function processCreatorCatalogPin(p, options, collectors) {
     }
 
     refreshedPins.push({
-      pin_id: String(p.pin_id),
-      saves: freshSaves,
-      repins: freshRepins,
-      comments: freshComments,
-      share_count: freshShares,
-      velocity,
-      delta_saves: deltaSaves,
-      delta_repins: deltaRepins,
+      pin_id: String(p.pin_id), saves: freshSaves, repins: freshRepins, comments: freshComments,
+      share_count: freshShares, velocity, delta_saves: deltaSaves, delta_repins: deltaRepins,
       ...(!hasLiveFreshSaves ? { from_hydration_cache: true, was_live_scraped: false } : {})
     });
 
     if (Array.isArray(metricSnapshots) && hasLiveFreshSaves) {
       metricSnapshots.push({
-        pin_id: String(p.pin_id),
-        saves: freshSaves,
-        repins: freshRepins,
-        comments: freshComments,
-        share_count: freshShares,
-        reaction_count: totalReactions,
-        velocity,
-        repin_velocity: dailyRepinVelocity
+        pin_id: String(p.pin_id), saves: freshSaves, repins: freshRepins, comments: freshComments,
+        share_count: freshShares, reaction_count: totalReactions, velocity, repin_velocity: dailyRepinVelocity
       });
     }
 

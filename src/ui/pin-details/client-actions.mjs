@@ -1,10 +1,13 @@
 /**
  * Pin Details Client App — Dossier Loading, Sync, Related Fleet & Annotations Inspector
- * (`src/ui/pin-details/client-actions.mjs`, <= 255 LOC)
+ * (`src/ui/pin-details/client-actions.mjs`, <= 340 LOC)
  */
 
 export function getPinDetailsClientActionsMembers() {
-  return `        async loadDossier(forceRefresh = false, silent = false) {
+  return `        isSyncingRepins: false,
+        isEnrichingDomain: false,
+
+        async loadDossier(forceRefresh = false, silent = false) {
           if (!this._dossierGate) {
             this._dossierGate = (typeof window !== 'undefined' && window.PAE && typeof window.PAE.createRequestGate === 'function')
               ? window.PAE.createRequestGate()
@@ -140,6 +143,68 @@ export function getPinDetailsClientActionsMembers() {
             this.showToast('Sync error: ' + err.message, 'error');
           } finally {
             this.isSyncing = false;
+          }
+        },
+
+        async triggerPidgetsRepinSync() {
+          if (this.isSyncingRepins || !this.pinId) return;
+          this.isSyncingRepins = true;
+          this.showToast('Hydrating repins via Pidgets...');
+          try {
+            const fetcher = typeof window !== 'undefined' ? (window.safeApiFetch || fetch) : fetch;
+            const res = await fetcher('/api/pins/' + encodeURIComponent(this.pinId) + '/sync', {
+              method: 'POST',
+              headers: { 'Content-Type': 'application/json', Accept: 'application/json' },
+              body: JSON.stringify({ mode: 'pidgets' })
+            });
+            const data = await res.json().catch(() => ({}));
+            if (res.ok && data?.success !== false) {
+              if (data?.dossier && typeof data.dossier === 'object') {
+                this.dossier = data.dossier;
+                this.rebuildDateMapCache();
+              } else {
+                await this.loadDossier(true, true);
+              }
+              const repinsVal = this.dossier?.creative?.repin_count ?? data?.pin?.repin_count;
+              const repLabel = repinsVal != null ? (this.formatNumber(repinsVal) + ' repins') : 'repins updated';
+              this.showToast('Pin #' + this.pinId + ' hydrated (' + repLabel + ').');
+            } else if (res.status === 429) {
+              this.showToast(data?.message || 'Pidgets rate limit active. Please retry shortly.', 'error');
+            } else {
+              this.showToast(data?.message || data?.error || ('Repin sync failed (HTTP ' + res.status + ')'), 'error');
+            }
+          } catch (err) {
+            this.showToast('Repin sync error: ' + err.message, 'error');
+          } finally {
+            this.isSyncingRepins = false;
+          }
+        },
+
+        async enrichPinDomain(force = false) {
+          const domain = this.getPinDomain();
+          if (!domain || this.isEnrichingDomain) return;
+          this.isEnrichingDomain = true;
+          this.showToast('Enriching WHOIS & ads.txt for ' + domain + '...');
+          try {
+            const fetcher = typeof window !== 'undefined' ? (window.safeApiFetch || fetch) : fetch;
+            const res = await fetcher('/api/domains/enrich', {
+              method: 'POST',
+              headers: { 'Content-Type': 'application/json', Accept: 'application/json' },
+              body: JSON.stringify({ domain, pin_id: this.pinId, force: Boolean(force) })
+            });
+            const data = await res.json().catch(() => ({}));
+            if (res.ok && data?.success !== false && data?.facts) {
+              if (!this.dossier) this.dossier = {};
+              if (!this.dossier.domain_summary) this.dossier.domain_summary = { clean_domain: domain, is_linkless: false };
+              this.dossier.domain_summary.facts = data.facts;
+              this.showToast('Enriched ' + domain + ' (' + (data.facts.ad_network || 'checked') + ').');
+            } else {
+              this.showToast(data?.message || data?.error || ('Domain enrichment failed (HTTP ' + res.status + ')'), 'error');
+            }
+          } catch (err) {
+            this.showToast('Domain enrichment error: ' + err.message, 'error');
+          } finally {
+            this.isEnrichingDomain = false;
           }
         },
 

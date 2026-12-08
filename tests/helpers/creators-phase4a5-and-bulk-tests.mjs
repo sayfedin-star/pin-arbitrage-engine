@@ -265,9 +265,18 @@ export async function runPhase4A6BulkAndAutoDiscoverTests() {
   assert.ok(autoInsertCall, 'autoDiscoverFolderCreatorsForKeyword must execute folder_competitor_items CTE');
   assert.equal(autoInsertCall.sql.includes('source_folder_id'), false, 'autoDiscover must never reference retired cp.source_folder_id');
   assert.equal(autoInsertCall.sql.includes('preserved_ws1'), false, 'autoDiscover must be symmetric with zero WS1 preservation hacks');
-  assert.ok(autoInsertCall.sql.includes('enrolled_watchlist AS ('), 'autoDiscover must symmetrically enroll creator into workspace_watchlist');
+  assert.equal(autoInsertCall.sql.includes('enrolled_watchlist'), false, 'autoDiscover must NEVER pollute workspace_watchlist');
+  assert.equal(autoInsertCall.sql.includes('INSERT INTO workspace_watchlist'), false, 'autoDiscover must NEVER insert into workspace_watchlist');
+  assert.ok(autoInsertCall.sql.includes("'serp_auto'"), 'autoDiscover must link folder_competitor_items with source = serp_auto');
+  assert.ok(autoInsertCall.sql.includes('preview_'), 'autoDiscover must reject preview_* handles');
+  assert.ok(
+    autoInsertCall.values.some((v) => Array.isArray(v) && v.includes('pinterest') && v.includes('anonymous') && v.includes('community_curator')),
+    'autoDiscover must bind SQL_BLOCKED_CREATOR_HANDLES array'
+  );
 
   const listedCreators = await listFolderCreators(folderCreatorsSql, 22, { workspaceId: 2 });
+  const listCreatorsQuery = folderCreatorsSql.calls.find((c) => c.sql.includes('FROM folder_competitor_items fci') && c.sql.includes('ORDER BY fci.added_at DESC'));
+  assert.ok(listCreatorsQuery && /cp\.last_synced_at IS NULL/i.test(listCreatorsQuery.sql), 'listFolderCreators must include OR cp.last_synced_at IS NULL for unsynced manual creators');
   assert.equal(listedCreators[0].avatar_url, null, 'listFolderCreators must strip tab-obfuscated javascript: avatar_url');
   assert.equal(listedCreators[1].avatar_url, null, 'listFolderCreators must reject non-Pinterest protocol-relative avatar_url');
   assert.equal(listedCreators[2].avatar_url, expectedSafePinUrl, 'listFolderCreators must promote Pinterest CDN protocol-relative avatar_url');

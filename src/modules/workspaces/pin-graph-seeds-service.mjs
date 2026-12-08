@@ -13,6 +13,7 @@ import {
   resolveVerifiedFolder
 } from './context.mjs';
 import { assertPinAdmissibleInWorkspace } from './pin-admission-sql.mjs';
+import { clusterSeedHasAnyOwnerSql } from './seed-ownership-sql.mjs';
 
 const VALID_PIN_GRAPH_SEED_STATUSES = Object.freeze(['queued', 'crawled', 'failed']);
 const VALID_PIN_GRAPH_SEED_SOURCES = Object.freeze(['manual', 'trigger', 'newborn', 'search']);
@@ -177,12 +178,7 @@ export async function removeCampaignPinGraphSeed(sql, { folderId, workspaceId, p
       const reaped = await tx`
         DELETE FROM cluster_seeds cs
         WHERE cs.pin_id = ${cleanPinId}
-          AND NOT EXISTS (
-            SELECT 1 FROM campaign_pin_graph_seeds cpgs WHERE cpgs.seed_pin_id = cs.pin_id
-          )
-          AND NOT EXISTS (
-            SELECT 1 FROM competitor_seed_pins csp WHERE csp.pin_id = cs.pin_id
-          )
+          AND NOT ${clusterSeedHasAnyOwnerSql(tx, 'cs')}
         RETURNING cs.pin_id;
       `;
       reapedClusterSeed = Array.isArray(reaped) && reaped.length > 0;

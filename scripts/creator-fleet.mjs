@@ -94,7 +94,7 @@ export async function runCreatorFleetDispatch({
   await healCreatorCeilings(sql, { includeSnapshots: false });
 
   try {
-    const prePruneRes = await pruneDeadZeroOneCreatorsFn(sql, { requireMultiStrike: true });
+    const prePruneRes = await pruneDeadZeroOneCreatorsFn(sql, {});
     if (prePruneRes?.deleted_count > 0) {
       console.log(
         `[*] Dispatch pre-pass permanently purged ${prePruneRes.deleted_count} dead (0/0 or 1/1) creator account(s) ` +
@@ -344,7 +344,7 @@ export async function runCreatorFleetConsolidate({
 
   let pruneRes = { deleted_count: 0, deleted_ids: [], deleted_usernames: [], deleted_watchlist_count: 0 };
   try {
-    pruneRes = await pruneDeadZeroOneCreatorsFn(sql, { requireMultiStrike: true });
+    pruneRes = await pruneDeadZeroOneCreatorsFn(sql, {});
     if (pruneRes?.deleted_count > 0) {
       console.log(
         `[*] Permanently purged ${pruneRes.deleted_count} dead (0/0 or 1/1) creator account(s) ` +

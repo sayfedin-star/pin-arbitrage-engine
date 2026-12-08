@@ -26,11 +26,7 @@ const WORKSPACES_FIXTURE = [
   { id: 2, name: 'WS2 Secondary', slug: 'ws-2', icon: 'flame', is_default: false, campaign_count: 1 }
 ];
 
-const WS_HEADERS = (wid) => ({
-  'x-api-key': TEST_API_KEY,
-  'x-workspace-id': String(wid),
-  'content-type': 'application/json'
-});
+const WS_HEADERS = (wid) => ({ 'x-api-key': TEST_API_KEY, 'x-workspace-id': String(wid), 'content-type': 'application/json' });
 
 describe('33. Cutover P1-02 — Sole-Owner Destructive Lock Cascade Protection', () => {
   it('protects other workspace queued/failed campaign_pin_graph_seeds from ON DELETE CASCADE while keeping candidate_graph_nodes crawled-gated', async () => {
@@ -152,41 +148,21 @@ describe('33. Cutover P1-03 — Zero-Oracle Seed Admission & Atomic dispatch_now
         ghDials++;
         return new Response(null, { status: 204 });
       }, async () => {
-        for (const badPayload of [
-          { pin_ids: [] },
-          { pin_ids: ['not-numeric'] },
-          { pin_ids: ['900000000811', 'bad'] },
-          { pin_ids: [{ toString: 1 }] }
-        ]) {
-          const r400 = await noTokApp.inject({
-            method: 'POST', url: '/api/folders/20/pin-graph-seeds',
-            headers: WS_HEADERS(2), payload: JSON.stringify(badPayload)
-          });
+        for (const badPayload of [{ pin_ids: [] }, { pin_ids: ['not-numeric'] }, { pin_ids: ['900000000811', 'bad'] }, { pin_ids: [{ toString: 1 }] }]) {
+          const r400 = await noTokApp.inject({ method: 'POST', url: '/api/folders/20/pin-graph-seeds', headers: WS_HEADERS(2), payload: JSON.stringify(badPayload) });
           assert.equal(r400.statusCode, 400, `Expected 400 for ${JSON.stringify(badPayload)}, got ${r400.statusCode}`);
         }
 
-        const r404Queue = await noTokApp.inject({
-          method: 'POST', url: '/api/folders/20/pin-graph-seeds',
-          headers: WS_HEADERS(2), payload: JSON.stringify({ pin_ids: ['999999999901'] })
-        });
+        const r404Queue = await noTokApp.inject({ method: 'POST', url: '/api/folders/20/pin-graph-seeds', headers: WS_HEADERS(2), payload: JSON.stringify({ pin_ids: ['999999999901'] }) });
         assert.equal(r404Queue.statusCode, 404);
         assert.equal(r404Queue.json().error, 'NOT_FOUND');
 
-        const r404Dispatch = await noTokApp.inject({
-          method: 'POST', url: '/api/folders/20/pin-graph-seeds',
-          headers: WS_HEADERS(2), payload: JSON.stringify({ pin_ids: ['999999999901'], dispatch_now: true })
-        });
+        const r404Dispatch = await noTokApp.inject({ method: 'POST', url: '/api/folders/20/pin-graph-seeds', headers: WS_HEADERS(2), payload: JSON.stringify({ pin_ids: ['999999999901'], dispatch_now: true }) });
         assert.equal(r404Dispatch.statusCode, 404, 'Unowned pin with dispatch_now: true must fail 404 before token pre-flight');
 
-        const r503 = await noTokApp.inject({
-          method: 'POST', url: '/api/folders/20/pin-graph-seeds',
-          headers: WS_HEADERS(2), payload: JSON.stringify({ pin_ids: ['900000000811'], dispatch_now: true })
-        });
+        const r503 = await noTokApp.inject({ method: 'POST', url: '/api/folders/20/pin-graph-seeds', headers: WS_HEADERS(2), payload: JSON.stringify({ pin_ids: ['900000000811'], dispatch_now: true }) });
         assert.equal(r503.statusCode, 503, `Expected 503 GITHUB_TOKEN_MISSING, got ${r503.statusCode}: ${r503.body}`);
-        assert.equal(r503.json().success, false);
-        assert.equal(r503.json().error, 'GITHUB_TOKEN_MISSING');
-        assert.equal(writeOps.length, 0, 'Pre-flight 503 must NEVER leave orphaned queued campaign_pin_graph_seeds rows');
-        assert.equal(ghDials, 0);
+        assert.deepEqual([r503.json().success, r503.json().error, writeOps.length, ghDials], [false, 'GITHUB_TOKEN_MISSING', 0, 0]);
       });
     } finally {
       await noTokApp.close();
@@ -286,7 +262,7 @@ describe('33. Cutover P1-03 — Workspace-Scoped 14-Day Seed Reuse Isolation', (
     assert.equal(dedupOutcome.reusedLinksCount, 1);
     assert.deepEqual(dedupOutcome.linksNeedingCrawl.map((l) => l.folder_id), [20, 30]);
     assert.equal(statusUpdates.length, 1, 'Only WS1 reused link may be marked crawled via dedup');
-    assert.match(statusUpdates[0].q, /THEN NOW\(\) ELSE/i);
+    assert.match(statusUpdates[0].q, /INSERT INTO campaign_pin_graph_seeds[\s\S]*last_crawled_at = NOW\(\)[\s\S]*WHERE campaign_pin_graph_seeds\.workspace_id = \$\d+/i);
 
     // WS1 auto-trigger reuse stamps last_crawled_at = NOW() scoped to workspace_id
     statusUpdates.length = 0;
@@ -376,7 +352,9 @@ describe('33. Cutover P1-05 & P2-04 — Related-Graph Trajectory Anchor & Visual
     assert.deepEqual(lens.matches, []);
     assert.ok(cgnQueries.length >= 2, 'Visual lens Stage 2 must query candidate_graph_nodes rows and count');
     for (const q of cgnQueries) {
-      assert.match(q, /FROM campaign_pin_graph_seeds cpgs[\s\S]*cpgs\.workspace_id = \$\d+[\s\S]*\(cpgs\.status = 'crawled' OR cpgs\.last_crawled_at IS NOT NULL\)/i);
+      assert.match(q, /FROM campaign_pin_graph_seeds cpgs[\s\S]*cpgs\.workspace_id = \$\d+[\s\S]*cpgs\.status = 'crawled'/i);
+      assert.match(q, /FROM competitor_seed_pins csp[\s\S]*csp\.workspace_id = \$\d+[\s\S]*csp\.last_crawled_at IS NOT NULL/i);
+      assert.match(q, /FROM workspace_watchlist ww_g[\s\S]*ww_g\.entity_type = 'pin'[\s\S]*ww_g\.last_swept_at IS NOT NULL/i);
       assert.doesNotMatch(q, /cgn\.extracted_at\s*>=\s*cpgs\.created_at/i, 'Queued cpgs rows must never bypass crawled gate via cgn.extracted_at >= cpgs.created_at');
     }
   });
@@ -420,45 +398,19 @@ describe('33. Cutover P2-06 — Snowball Direct-Mode Ownership Parity', () => {
       }
     });
     try {
-      // 1. Unowned pin in direct mode -> 404 NOT_FOUND, 0 newborn_runs inserts, 0 outbound calls
-      const rUnowned = await app.inject({
-        method: 'POST', url: '/api/newborn/snowball',
-        headers: WS_HEADERS(2),
-        payload: JSON.stringify({ execution_mode: 'direct', seed_pin_ids: ['999999999901'] })
-      });
-      assert.equal(rUnowned.statusCode, 404, rUnowned.body);
-      assert.equal(rUnowned.json().error, 'NOT_FOUND');
-
-      // 2. Mixed batch (1 owned + 1 unowned) in direct mode -> 404 NOT_FOUND
-      const rMixed = await app.inject({
-        method: 'POST', url: '/api/newborn/snowball',
-        headers: WS_HEADERS(2),
-        payload: JSON.stringify({ execution_mode: 'direct', seed_pin_ids: ['900000000951', '999999999901'] })
-      });
-      assert.equal(rMixed.statusCode, 404, rMixed.body);
-      assert.equal(rMixed.json().error, 'NOT_FOUND');
-
-      // 3. Malformed pin ID in direct mode -> 400 BAD_REQUEST
-      const rBad = await app.inject({
-        method: 'POST', url: '/api/newborn/snowball',
-        headers: WS_HEADERS(2),
-        payload: JSON.stringify({ execution_mode: 'direct', seed_pin_ids: ['bad-pin-id'] })
-      });
-      assert.equal(rBad.statusCode, 400, rBad.body);
-      assert.equal(rBad.json().error, 'BAD_REQUEST');
-
+      // 1-3: Unowned, mixed, and malformed direct snowball batches fail closed with 0 inserts & 0 outbound calls
+      const rUnowned = await app.inject({ method: 'POST', url: '/api/newborn/snowball', headers: WS_HEADERS(2), payload: JSON.stringify({ execution_mode: 'direct', seed_pin_ids: ['999999999901'] }) });
+      assert.deepEqual([rUnowned.statusCode, rUnowned.json().error], [404, 'NOT_FOUND']);
+      const rMixed = await app.inject({ method: 'POST', url: '/api/newborn/snowball', headers: WS_HEADERS(2), payload: JSON.stringify({ execution_mode: 'direct', seed_pin_ids: ['900000000951', '999999999901'] }) });
+      assert.deepEqual([rMixed.statusCode, rMixed.json().error], [404, 'NOT_FOUND']);
+      const rBad = await app.inject({ method: 'POST', url: '/api/newborn/snowball', headers: WS_HEADERS(2), payload: JSON.stringify({ execution_mode: 'direct', seed_pin_ids: ['bad-pin-id'] }) });
+      assert.deepEqual([rBad.statusCode, rBad.json().error], [400, 'BAD_REQUEST']);
       assert.equal(runInserts.length, 0, 'Rejected direct snowball requests must NEVER enqueue newborn_runs');
       assert.equal(outboundCalls, 0, 'Rejected direct snowball requests must make ZERO outbound HTTP calls');
 
       // 4. Owned pin in direct mode -> passes assertPinVisibleWithAnchor and returns 202
-      const rOwned = await app.inject({
-        method: 'POST', url: '/api/newborn/snowball',
-        headers: WS_HEADERS(2),
-        payload: JSON.stringify({ execution_mode: 'direct', seed_pin_ids: ['900000000951'] })
-      });
-      assert.equal(rOwned.statusCode, 202, rOwned.body);
-      assert.equal(rOwned.json().success, true);
-      assert.equal(runInserts.length, 1);
+      const rOwned = await app.inject({ method: 'POST', url: '/api/newborn/snowball', headers: WS_HEADERS(2), payload: JSON.stringify({ execution_mode: 'direct', seed_pin_ids: ['900000000951'] }) });
+      assert.deepEqual([rOwned.statusCode, rOwned.json().success, runInserts.length], [202, true, 1]);
     } finally {
       await app.close();
     }

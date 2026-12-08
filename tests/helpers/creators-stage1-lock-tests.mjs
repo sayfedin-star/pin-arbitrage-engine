@@ -120,7 +120,7 @@ export async function runSnapshotTxLockTest() {
 }
 
 export async function runWorkspaceMultiStrikeDeadSyncTest() {
-  const makeSyncSql = ({ strikes = [], fullSweep = true, reaped = true } = {}) => {
+  const makeSyncSql = ({ isWatchlisted = true, reaped = true } = {}) => {
     const log = [];
     const sql = createMockSql((q) => {
       log.push(q);
@@ -132,10 +132,8 @@ export async function runWorkspaceMultiStrikeDeadSyncTest() {
           monthly_reach: 0,
           profile_views: 0,
           last_synced_at: '2026-12-01T00:00:00Z',
-          has_full_sweep_watchlist: fullSweep,
-          has_catalog_pins: fullSweep,
-          has_catalog_boards: fullSweep,
-          metadata: strikes.length > 0 ? { dead_strike_dates: strikes } : {}
+          is_watchlisted: isWatchlisted,
+          metadata: {}
         }];
       }
       return [];
@@ -146,50 +144,52 @@ export async function runWorkspaceMultiStrikeDeadSyncTest() {
 
   const deadFetch = async () => ({ ok: true, monthly_reach: 0, profile_views: 0 });
 
-  const s1Sql = makeSyncSql({ strikes: [], fullSweep: true });
-  const s1Profile = await syncCompetitorProfile(s1Sql, 'sole_full_chef', '', {
-    workspaceId: 1, nowUtcDate: '2026-12-07', fetchUserResource: deadFetch
+  // Explicit watchlisted creator stays protected with last_synced_at = NOW() + profile_status across all 3 sync entry points
+  const wlSql = makeSyncSql({ isWatchlisted: true });
+  const wlProfile = await syncCompetitorProfile(wlSql, 'sole_full_chef', '', {
+    workspaceId: 1, fetchUserResource: deadFetch
   });
-  assert.equal(s1Profile.pruned, false);
-  assert.equal(s1Profile.deleted, false);
-  assert.equal(s1Profile.unlinked_only, false);
-  assert.equal(s1Profile.strike_recorded, true);
-  assert.equal(s1Profile.protected, true);
-  assert.equal(s1Sql.log.some((q) => /DELETE FROM/i.test(q)), false, 'Strike 1 must perform zero DELETEs');
-  assert.ok(s1Sql.log.some((q) => /UPDATE competitor_profiles/i.test(q) && /dead_strike_dates/i.test(q)));
+  assert.equal(wlProfile.pruned, false);
+  assert.equal(wlProfile.deleted, false);
+  assert.equal(wlProfile.unlinked_only, false);
+  assert.equal(wlProfile.protected, true);
+  assert.equal(wlSql.log.some((q) => /DELETE FROM/i.test(q)), false, 'Explicit watchlisted creator must perform zero DELETEs');
+  assert.equal(wlSql.log.some((q) => /dead_strike_dates/i.test(q)), false);
+  assert.ok(wlSql.log.some((q) => /UPDATE competitor_profiles/i.test(q) && /profile_status/i.test(q) && /last_synced_at\s*=\s*NOW\(\)/i.test(q)));
 
-  const s1TrackSql = makeSyncSql({ strikes: [], fullSweep: true });
-  const s1Track = await trackCompetitor(s1TrackSql, {
+  const wlTrackSql = makeSyncSql({ isWatchlisted: true });
+  const wlTrack = await trackCompetitor(wlTrackSql, {
     username: 'sole_full_chef', monthly_reach: 0, profile_views: 0, is_synced: true, workspaceId: 1
   });
-  assert.equal(s1Track.pruned, false);
-  assert.equal(s1Track.strike_recorded, true);
+  assert.equal(wlTrack.pruned, false);
+  assert.equal(wlTrack.protected, true);
 
-  const s1PinSql = makeSyncSql({ strikes: [], fullSweep: true });
-  const s1Pin = await syncCompetitorPins(s1PinSql, 55, 'sole_full_chef', {
-    workspaceId: 1, nowUtcDate: '2026-12-07', profileTelemetry: { monthly_reach: 1, profile_views: 1 }
+  const wlPinSql = makeSyncSql({ isWatchlisted: true });
+  const wlPin = await syncCompetitorPins(wlPinSql, 55, 'sole_full_chef', {
+    workspaceId: 1, profileTelemetry: { monthly_reach: 1, profile_views: 1 }
   });
-  assert.equal(s1Pin.pruned, false);
-  assert.equal(s1Pin.strike_recorded, true);
-  assert.equal(s1Pin.protected, true);
+  assert.equal(wlPin.pruned, false);
+  assert.equal(wlPin.protected, true);
 
-  const s2SharedSql = makeSyncSql({ strikes: ['2026-12-06'], fullSweep: true, reaped: false });
-  const s2Shared = await syncCompetitorProfile(s2SharedSql, 'sole_full_chef', '', {
-    workspaceId: 2, nowUtcDate: '2026-12-07', fetchUserResource: deadFetch
+  // Non-watchlisted dead creator shared across workspaces unlinks caller workspace only on single strike
+  const sharedSql = makeSyncSql({ isWatchlisted: false, reaped: false });
+  const sharedRes = await syncCompetitorProfile(sharedSql, 'sole_full_chef', '', {
+    workspaceId: 2, fetchUserResource: deadFetch
   });
-  assert.equal(s2Shared.pruned, true);
-  assert.equal(s2Shared.deleted, false);
-  assert.equal(s2Shared.unlinked_only, true);
-  assert.equal(s2SharedSql.log.some((q) => /DELETE FROM competitor_profiles/i.test(q)), false);
+  assert.equal(sharedRes.pruned, true);
+  assert.equal(sharedRes.deleted, false);
+  assert.equal(sharedRes.unlinked_only, true);
+  assert.equal(sharedSql.log.some((q) => /DELETE FROM competitor_profiles/i.test(q)), false);
 
-  const s2SoleSql = makeSyncSql({ strikes: ['2026-12-06'], fullSweep: true, reaped: true });
-  const s2Sole = await syncCompetitorProfile(s2SoleSql, 'sole_full_chef', '', {
-    workspaceId: 1, nowUtcDate: '2026-12-07', fetchUserResource: deadFetch
+  // Non-watchlisted dead sole-owner creator is immediately reaped on single strike
+  const soleSql = makeSyncSql({ isWatchlisted: false, reaped: true });
+  const soleRes = await syncCompetitorProfile(soleSql, 'sole_full_chef', '', {
+    workspaceId: 1, fetchUserResource: deadFetch
   });
-  assert.equal(s2Sole.pruned, true);
-  assert.equal(s2Sole.deleted, true);
-  assert.equal(s2Sole.unlinked_only, false);
-  assert.ok(s2SoleSql.log.some((q) => /DELETE FROM competitor_profiles/i.test(q)));
+  assert.equal(soleRes.pruned, true);
+  assert.equal(soleRes.deleted, true);
+  assert.equal(soleRes.unlinked_only, false);
+  assert.ok(soleSql.log.some((q) => /DELETE FROM competitor_profiles/i.test(q)));
 }
 
 export async function runSeedSortAndPreFlight503Tests() {

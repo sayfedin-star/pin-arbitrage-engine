@@ -9,17 +9,24 @@
  */
 
 import { parseStrictPositiveInt as parsePositiveWorkspaceId } from '../../src/lib/validators.mjs';
+import { runInTx } from '../../src/db/client.mjs';
 import { isFatalPgSqlError } from '../../src/db/retry.mjs';
 import { activeCampaignFolderFilterSql, shardModSql } from '../../src/lib/sql-guards.mjs';
+import { ingestPinsBatch } from '../../src/modules/pins/repository.mjs';
+import { enrollCampaignTrackedPinsTx } from '../../src/modules/keywords/campaign-enrollment.mjs';
 import {
   mergeCampaignPinGraphRules,
   evaluatePinGraphCandidateRules,
-  planSeedDedupAndReuse
+  planSeedDedupAndReuse,
+  buildMasterRecordFromRelatedCandidate
 } from '../../src/modules/related-pins/rule-evaluator.mjs';
 import { stageRelatedCandidatesToNewbornInbox } from '../../src/modules/related-pins/inbox-writer.mjs';
 import { normalizeRelatedPinEngineMode } from '../../src/modules/workspaces/settings-helpers.mjs';
 import { redactSecrets } from '../../src/http/security-and-response.mjs';
-import { evaluateStandaloneSeedDedup } from './cluster-intel-staging.mjs';
+import {
+  evaluateStandaloneSeedDedup,
+  stampWatchlistPinLastSwept
+} from './cluster-intel-staging.mjs';
 
 export function parseShardConfig(env = process.env) {
   const shardNumberRaw = env.SHARD_NUMBER;
@@ -159,6 +166,13 @@ export async function fetchDueOwnedClusterSeeds(
         SELECT csp.workspace_id, 2 AS pri, csp.created_at
         FROM competitor_seed_pins csp
         WHERE csp.pin_id = cs.pin_id
+        UNION ALL
+        SELECT ww.workspace_id, 3 AS pri, ww.created_at
+        FROM workspace_watchlist ww
+        WHERE ww.entity_type = 'pin'
+          AND ww.entity_key = cs.pin_id
+          AND ww.last_swept_at IS NOT NULL
+          AND ww.is_paused = FALSE
       ) ws_links
       ORDER BY pri ASC, created_at ASC, workspace_id ASC
       LIMIT 1
@@ -279,9 +293,10 @@ export async function markCampaignPinGraphSeedStatus(dbSql, {
 }
 
 /**
- * Conditionally records qualifying Related Pins into `campaign_tracked_pins` (`source_type = 'related'`)
- * ONLY when `rules.auto_trigger_enabled === true`, using canonical `mergeCampaignPinGraphRules`
- * and `evaluatePinGraphCandidateRules` from `rule-evaluator.mjs`.
+ * Unconditionally enrolls qualifying Related Pins for a crawled Campaign seed into
+ * `campaign_tracked_pins` (`source_type = 'related'`) inside `runInTx` via UMP-first
+ * `ingestPinsBatch` + `enrollCampaignTrackedPinsTx`, permanently respecting
+ * `workspace_newborn_pins.stage = 'discarded'` (decoupled from `auto_trigger_enabled`).
  */
 export async function recordCampaignRelatedPins(dbSql, {
   folderId,
@@ -298,43 +313,46 @@ export async function recordCampaignRelatedPins(dbSql, {
     return { tracked: 0, skippedReason: 'invalid_args' };
   }
   const merged = mergeCampaignPinGraphRules(workspaceRules || {}, rules);
-  if (merged.auto_trigger_enabled !== true) {
-    return { tracked: 0, skippedReason: 'auto_trigger_disabled' };
-  }
   const hasAgeRule = workspaceRules !== undefined || (rules && rules.max_pin_age_days !== undefined);
   const evalRules = hasAgeRule ? merged : { ...merged, max_pin_age_days: 0 };
 
-  const matchingIds = Array.from(new Set(
-    (Array.isArray(candidates) ? candidates : [])
-      .filter((c) => evaluatePinGraphCandidateRules(c, evalRules))
-      .map((c) => String(c.candidate_pin_id || c.pin_id || '').trim())
-      .filter((id) => /^\d{10,30}$/.test(id) && id !== seedId)
-  )).sort((a, b) => a.localeCompare(b));
-
+  const matchedByPin = new Map();
+  for (const cand of (Array.isArray(candidates) ? candidates : [])) {
+    const pid = String(cand?.candidate_pin_id || cand?.pin_id || '').trim();
+    if (!/^\d{10,30}$/.test(pid) || pid === seedId || matchedByPin.has(pid)) continue;
+    if (evaluatePinGraphCandidateRules({ ...cand, candidate_pin_id: pid }, evalRules)) {
+      matchedByPin.set(pid, { ...cand, candidate_pin_id: pid, seed_pin_id: cand?.seed_pin_id || seedId });
+    }
+  }
+  const matchingIds = Array.from(matchedByPin.keys()).sort((a, b) => a.localeCompare(b));
   if (matchingIds.length === 0) {
     return { tracked: 0, skippedReason: 'no_matching_candidates' };
   }
 
-  await dbSql`
-    INSERT INTO universal_master_pins (pin_id, first_discovered_pillar, first_discovered_at, last_scraped_at)
-    SELECT p.pin_id, 'related', NOW(), NOW()
-    FROM UNNEST(${matchingIds}::text[]) AS p(pin_id)
-    ORDER BY p.pin_id ASC
-    ON CONFLICT (pin_id) DO NOTHING;
-  `;
-
   const sourceRef = `seed:${seedId}`;
-  const inserted = await dbSql`
-    INSERT INTO campaign_tracked_pins (folder_id, workspace_id, pin_id, source_type, source_ref, is_active, added_at)
-    SELECT ${fid}, ${wid}, p.pin_id, 'related', ${sourceRef}, TRUE, NOW()
-    FROM UNNEST(${matchingIds}::varchar[]) AS p(pin_id)
-    ORDER BY p.pin_id ASC
-    ON CONFLICT (folder_id, pin_id, source_type) DO UPDATE SET
-      is_active = TRUE,
-      source_ref = EXCLUDED.source_ref
-    RETURNING pin_id;
-  `;
-  return { tracked: Array.isArray(inserted) ? inserted.length : 0, skippedReason: null };
+  const tracked = await runInTx(dbSql, async (tx) => {
+    const discardedRows = await tx`
+      SELECT pin_id
+      FROM workspace_newborn_pins
+      WHERE workspace_id = ${wid}
+        AND pin_id = ANY(${matchingIds}::text[])
+        AND stage = 'discarded';
+    `;
+    const discardedSet = new Set((Array.isArray(discardedRows) ? discardedRows : []).map((r) => String(r?.pin_id || '').trim()));
+    const activeIds = matchingIds.filter((pid) => !discardedSet.has(pid));
+    if (activeIds.length === 0) return 0;
+
+    const masterBatch = activeIds.map((pid) => buildMasterRecordFromRelatedCandidate(matchedByPin.get(pid)));
+    await ingestPinsBatch(tx, masterBatch, { pillar: 'related', inTransaction: true });
+    return await enrollCampaignTrackedPinsTx(tx, {
+      folderId: fid,
+      workspaceId: wid,
+      pinIds: activeIds,
+      sourceType: 'related',
+      sourceRef
+    });
+  });
+  return { tracked: Number(tracked || 0), skippedReason: tracked > 0 ? null : 'all_discarded' };
 }
 
 /**
@@ -356,6 +374,7 @@ export async function evaluateSeedDedupBeforeCrawl(dbSql, seed, { forceRecrawl =
 
   if (campaignLinks.length > 0) {
     const linksNeedingCrawl = [];
+    const stampedWatchlistWids = new Set();
     let reusedLinksCount = 0;
     let linkedCampaignPinsCount = 0;
 
@@ -377,7 +396,7 @@ export async function evaluateSeedDedupBeforeCrawl(dbSql, seed, { forceRecrawl =
           folderId: link.folder_id,
           seedPins: [{ pin_id: String(seed.pin_id), label: seed.label || link.label || `Pin ${seed.pin_id}`, is_competitor: Boolean(seed.is_competitor) }],
           rules: mergedRules,
-          linkReusedToCampaign: Boolean(mergedRules.auto_trigger_enabled),
+          linkReusedToCampaign: true,
           nowMs
         });
       } catch (dedupErr) {
@@ -399,16 +418,12 @@ export async function evaluateSeedDedupBeforeCrawl(dbSql, seed, { forceRecrawl =
             nowMs
           });
         }
+        if (!stampedWatchlistWids.has(linkWid)) {
+          stampedWatchlistWids.add(linkWid);
+          await stampWatchlistPinLastSwept(dbSql, linkWid, link.pin_id || seed.pin_id);
+        }
         reusedLinksCount++;
         linkedCampaignPinsCount += Number(plan.linked_campaign_count || 0);
-        if (!mergedRules.auto_trigger_enabled) {
-          await markCampaignPinGraphSeedStatus(dbSql, {
-            folderId: link.folder_id,
-            workspaceId: linkWid,
-            seedPinId: link.pin_id || seed.pin_id,
-            status: 'crawled'
-          });
-        }
         console.log(
           `[Dedup] Seed ${seed.pin_id} (Campaign #${link.folder_id}) crawled within ${plan.dedup_days}d window -> reused ${plan.reused_edges_count} cached edge(s) (${plan.linked_campaign_count} linked).`
         );

@@ -2,7 +2,7 @@
  * scripts/lib/cluster-intel-enrichment.mjs
  *
  * Stage 1 (50-pin Pidgets batch) & Stage 2 (bounded PinResource fallback)
- * candidate metric enrichment for `candidate_graph_nodes`.
+ * candidate metric & authentic-title enrichment for `candidate_graph_nodes`.
  */
 
 import { jsonbParam } from '../../src/db/client.mjs';
@@ -12,7 +12,30 @@ import {
   fetchPinFromPinResource,
   fetchPinsBatchFromPidgets
 } from '../../src/core/pinterest/index.mjs';
+import { extractAuthenticPinTitle, isAiVisionCaptionTitle } from '../../src/domain/pin-title-engine.mjs';
 import { redactSecrets } from '../../src/http/security-and-response.mjs';
+
+function resolveEnrichedTitle(candidate, enriched) {
+  const existingEval = extractAuthenticPinTitle(
+    { pin_id: candidate?.candidate_pin_id, title: candidate?.title || '' },
+    { allowSlugFallback: false, allowTagFallback: false, decodeEntities: true }
+  );
+  const rawOcr = typeof candidate?.ocr_text === 'string' ? candidate.ocr_text.trim() : '';
+  const cleanOcr = rawOcr && !isAiVisionCaptionTitle(rawOcr) ? rawOcr : '';
+  const incomingEval = extractAuthenticPinTitle(
+    {
+      ...(enriched && typeof enriched === 'object' ? enriched : {}),
+      pin_id: candidate?.candidate_pin_id,
+      ocr_text: cleanOcr,
+      destination_url: enriched?.destination_url || enriched?.link || candidate?.destination_url || ''
+    },
+    { allowSlugFallback: true, allowTagFallback: false, decodeEntities: true }
+  );
+  if (incomingEval.title && incomingEval.title_tier > existingEval.title_tier) {
+    return incomingEval.title;
+  }
+  return null;
+}
 
 async function fetchPinDetails(pinId, _baseHeaders, options = {}) {
   try {
@@ -39,8 +62,14 @@ async function fetchPinDetails(pinId, _baseHeaders, options = {}) {
         ? Math.max(0, Math.round(Number(rawReactionCount)))
         : Object.values(reactions).reduce((acc, v) => acc + (Number.isFinite(Number(v)) ? Math.max(0, Number(v)) : 0), 0);
 
+      const titleInfo = extractAuthenticPinTitle(formatted, { allowSlugFallback: true, allowTagFallback: false, decodeEntities: true });
       return {
         id: String(formatted.pin_id || formatted.id),
+        title: titleInfo.title || null,
+        title_tier: titleInfo.title_tier,
+        auto_alt_text: titleInfo.auto_alt_text || null,
+        description: formatted.description || '',
+        destination_url: formatted.link || '',
         repins,
         saves,
         reactions,
@@ -80,6 +109,9 @@ export async function enrichCandidatesWithPinMetrics(seedPinId, baseHeaders, can
       candidatesNeedingEnrichment = await dbSql`
         SELECT
           candidate_pin_id,
+          title,
+          ocr_text,
+          destination_url,
           saves,
           daily_velocity,
           pin_created_at,
@@ -118,7 +150,7 @@ export async function enrichCandidatesWithPinMetrics(seedPinId, baseHeaders, can
       console.warn(`[!] Stage 1 Pidgets pre-pass warning for seed ${seedPinId}: ${redactSecrets(pidgetsErr?.message || String(pidgetsErr))}`);
     }
 
-    const pushEnriched = (candidate, repinsVal, savesVal) => {
+    const pushEnriched = (candidate, repinsVal, savesVal, sourceObj = null) => {
       const repins = Number(repinsVal || 0);
       const currentSaves = (savesVal !== null && savesVal !== undefined && Number.isFinite(Number(savesVal)) && Number(savesVal) >= 0)
         ? Number(savesVal)
@@ -133,6 +165,7 @@ export async function enrichCandidatesWithPinMetrics(seedPinId, baseHeaders, can
       const updatedVelocity = (currentSaves !== null && currentSaves > 0 && explicitAgeDays !== null)
         ? Math.min(1000.0, Number((currentSaves / explicitAgeDays).toFixed(2)) || Number(candidate.daily_velocity || 0))
         : Number(candidate.daily_velocity || 0);
+      const healedTitle = resolveEnrichedTitle(candidate, sourceObj);
 
       enrichedBatch.push({
         seed_pin_id: String(seedPinId),
@@ -140,7 +173,8 @@ export async function enrichCandidatesWithPinMetrics(seedPinId, baseHeaders, can
         repins,
         saves: currentSaves,
         save_rate: saveRate,
-        daily_velocity: updatedVelocity
+        daily_velocity: updatedVelocity,
+        title: healedTitle
       });
     };
 
@@ -151,7 +185,7 @@ export async function enrichCandidatesWithPinMetrics(seedPinId, baseHeaders, can
       const hasValidRepins = Boolean(p && !p.is_missing && p.repins !== undefined && p.repins !== null);
       if (hasValidRepins && options.requireDeepFields !== true) {
         pidgetsHits++;
-        pushEnriched(candidate, p.repins, p.saves);
+        pushEnriched(candidate, p.repins, p.saves, p);
       } else if (maxFallbackCalls > 0 && fallbackCandidates.length < maxFallbackCalls) {
         fallbackCandidates.push(candidate);
       }
@@ -170,7 +204,7 @@ export async function enrichCandidatesWithPinMetrics(seedPinId, baseHeaders, can
           fallbackCalls++;
           const pinData = await fallbackDetailsFn(candidate.candidate_pin_id, baseHeaders, { signal, dispatcher });
           if (pinData && pinData.repins !== undefined && pinData.repins !== null) {
-            pushEnriched(candidate, pinData.repins, pinData.saves);
+            pushEnriched(candidate, pinData.repins, pinData.saves, pinData);
           }
         } catch (pinErr) {
           console.warn(`[!] Stage 2 fallback error for candidate ${candidate.candidate_pin_id}: ${redactSecrets(pinErr?.message || String(pinErr))}`);
@@ -190,9 +224,10 @@ export async function enrichCandidatesWithPinMetrics(seedPinId, baseHeaders, can
           repins = x.repins,
           saves = x.saves,
           save_rate = x.save_rate,
-          daily_velocity = x.daily_velocity
+          daily_velocity = x.daily_velocity,
+          title = COALESCE(NULLIF(BTRIM(x.title), ''), cgn.title)
         FROM jsonb_to_recordset(${jsonbParam(dbSql, enrichedBatch)}) AS x(
-          seed_pin_id text, candidate_pin_id text, repins bigint, saves bigint, save_rate numeric, daily_velocity numeric
+          seed_pin_id text, candidate_pin_id text, repins bigint, saves bigint, save_rate numeric, daily_velocity numeric, title text
         )
         WHERE cgn.seed_pin_id = x.seed_pin_id
           AND cgn.candidate_pin_id = x.candidate_pin_id;

@@ -253,7 +253,7 @@ export function buildCreatorBreakouts({ creatorBreakoutRows, minAudience }) {
             daily_save_velocity: vel > 0 ? vel : dSaves,
             delta_saves_24h: dSaves > 0 ? dSaves : vel,
             save_count: saves,
-            repin_count: Number(dp.repin_count || 0)
+            repin_count: dp.repin_count != null ? Number(dp.repin_count) : null
           };
         });
       const positiveDriverPins = mappedDriverPins.filter(dp => dp.daily_save_velocity > 0 || dp.delta_saves_24h > 0);

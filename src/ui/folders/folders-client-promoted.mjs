@@ -154,7 +154,7 @@ export function getFoldersClientPromotedMembers() {
           try {
             return new Date(ms).toLocaleDateString(undefined, { month: 'short', day: 'numeric' });
           } catch (_) {
-            return String(iso).slice(0, 10);
+            return this.formatDate(iso);
           }
         }`;
 }

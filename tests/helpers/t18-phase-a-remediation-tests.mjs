@@ -25,25 +25,19 @@ import { buildUnifiedDossier } from '../../src/modules/pins/dossier-builder.mjs'
 import { deletePinAtomicallyInWorkspace } from '../../src/routes/pins-helpers.mjs';
 
 export async function runPhaseARemediationW1SyncPinsTests() {
-  // 1A. Global fleet syncCompetitorPins (no workspaceId) on Strike-1 / full_sweep creator must NEVER globally delete
+  // 1A. Global fleet syncCompetitorPins (no workspaceId) on explicit watchlisted creator must protect & stamp last_synced_at + profile_status
   const globalDeleted = [];
-  const strikeUpdates = [];
+  const statusUpdates = [];
   const globalSql = createMockSql((q, vals) => {
-    if (/FROM competitor_profiles cp/i.test(q) && /has_full_sweep_watchlist/i.test(q)) {
-      return [{
-        id: 101,
-        username: 'protected_full',
-        has_full_sweep_watchlist: true,
-        has_catalog_pins: true,
-        has_catalog_boards: true,
-        metadata: {}
-      }];
+    if (/FROM competitor_profiles cp/i.test(q) && /AS is_watchlisted/i.test(q)) {
+      return [{ id: 101, username: 'protected_wl', is_watchlisted: true }];
     }
     if (/FROM competitor_profiles/i.test(q)) {
-      return [{ id: 101, username: 'protected_full', monthly_reach: 0, profile_views: 0, last_synced_at: new Date().toISOString(), metadata: {} }];
+      return [{ id: 101, username: 'protected_wl', monthly_reach: 0, profile_views: 0, last_synced_at: new Date().toISOString(), metadata: {} }];
     }
-    if (/UPDATE competitor_profiles/i.test(q) && /dead_strike_dates/i.test(q)) {
-      strikeUpdates.push(vals[0]?.value ?? vals[0]);
+    if (/UPDATE competitor_profiles AS cp/i.test(q) && /profile_status/i.test(q)) {
+      assert.match(q, /last_synced_at\s*=\s*NOW\(\)/i);
+      statusUpdates.push({ reason: vals[0], ids: vals[1] });
       return [];
     }
     if (/DELETE FROM competitor_profiles/i.test(q)) {
@@ -53,17 +47,17 @@ export async function runPhaseARemediationW1SyncPinsTests() {
     return [];
   });
 
-  const fleetRes = await syncCompetitorPins(globalSql, 101, 'protected_full', {
+  const fleetRes = await syncCompetitorPins(globalSql, 101, 'protected_wl', {
     profileTelemetry: { monthly_reach: 0, profile_views: 0 }
   });
   assert.equal(fleetRes.ok, true);
-  assert.equal(fleetRes.deleted, false, 'Global fleet syncCompetitorPins must NOT purge Strike-1/protected creator');
-  assert.equal(fleetRes.strike_recorded, true);
+  assert.equal(fleetRes.deleted, false, 'Global fleet syncCompetitorPins must NOT purge explicit watchlisted creator');
   assert.equal(fleetRes.protected, true);
   assert.equal(globalDeleted.length, 0);
-  assert.equal(strikeUpdates.length, 1);
+  assert.equal(statusUpdates.length, 1);
+  assert.equal(statusUpdates[0].reason, 'inactive');
 
-  // 1B. Workspace-scoped syncCompetitorPins (workspaceId: 2) on shared creator unlinks WS2 only (0 global profile deletes)
+  // 1B. Workspace-scoped syncCompetitorPins (workspaceId: 2) on non-watchlisted shared creator unlinks WS2 only on single strike (0 global deletes)
   let ws2Unlinked = false;
   let sharedGlobalPurged = false;
   const wsSql = createMockSql((q) => {
@@ -79,7 +73,7 @@ export async function runPhaseARemediationW1SyncPinsTests() {
       return [];
     }
     if (/FROM competitor_profiles/i.test(q)) {
-      return [{ id: 101, username: 'shared_chef', monthly_reach: 1, profile_views: 1, last_synced_at: new Date().toISOString(), metadata: { dead_strike_dates: ['2026-12-01'] } }];
+      return [{ id: 101, username: 'shared_chef', monthly_reach: 1, profile_views: 1, last_synced_at: new Date().toISOString(), is_watchlisted: false, metadata: {} }];
     }
     if (/DELETE FROM folder_competitor_items/i.test(q)) {
       ws2Unlinked = true;

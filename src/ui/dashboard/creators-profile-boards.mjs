@@ -66,17 +66,22 @@ export function renderCreatorsProfileBoards() {
               <div x-show="!isLoadingBoards && activeCreatorDetail?.has_full_sweep === false && filteredCreatorBoards.length === 0"
                    class="p-6 flex flex-col lg:flex-row lg:items-center justify-between gap-4">
                 <div class="space-y-1 max-w-xl">
-                  <p class="text-sm font-semibold text-slate-900 dark:text-slate-100">Boards are not indexed in Metrics Only mode</p>
-                  <p class="text-xs text-slate-500 dark:text-slate-400">Preview this creator's latest pins live or upgrade to Full Sweep to unlock board intelligence, section inspection, and multi-board crawls.</p>
+                  <p class="text-sm font-semibold text-slate-900 dark:text-slate-100">No boards indexed yet</p>
+                  <p class="text-xs text-slate-500 dark:text-slate-400">Click Sync Boards to index this creator's public boards and daily pin deltas via zero-cookie metadata, or upgrade to Full Sweep for cumulative saves and sections.</p>
                 </div>
                 <div class="flex flex-wrap items-center gap-2 shrink-0">
+                  <button type="button" @click="syncCompetitorBoardsAction(activeCreator)" :disabled="isSyncingBoards || isSyncingActiveCreator"
+                          class="inline-flex h-9 items-center gap-1.5 px-3.5 rounded-xl border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-900 hover:bg-slate-100 dark:hover:bg-slate-800 text-xs font-semibold text-slate-700 dark:text-slate-200 transition disabled:opacity-50 cursor-pointer focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-slate-500">
+                    <i data-lucide="refresh-cw" class="w-3.5 h-3.5" :class="isSyncingBoards ? 'animate-spin' : ''" aria-hidden="true"></i>
+                    <span>Sync Boards</span>
+                  </button>
                   <button type="button" @click="openCreatorVisualFeed(activeCreator.username)"
-                          class="inline-flex h-9 items-center gap-1.5 px-3.5 rounded-xl border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-900 hover:bg-slate-100 dark:hover:bg-slate-800 text-xs font-semibold text-slate-700 dark:text-slate-200 transition cursor-pointer">
+                          class="inline-flex h-9 items-center gap-1.5 px-3.5 rounded-xl border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-900 hover:bg-slate-100 dark:hover:bg-slate-800 text-xs font-semibold text-slate-700 dark:text-slate-200 transition cursor-pointer focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-slate-500">
                     <i data-lucide="grid-2x2" class="w-3.5 h-3.5" aria-hidden="true"></i>
                     <span>Show 50 Pins (Pidgets)</span>
                   </button>
                   <button type="button" @click="dispatchCreatorCrawlScope('full_sweep')" :disabled="isSyncingActiveCreator"
-                          class="inline-flex h-9 items-center gap-1.5 px-3.5 rounded-xl bg-slate-900 text-white hover:bg-slate-800 dark:bg-slate-100 dark:text-slate-900 dark:hover:bg-white text-xs font-semibold transition disabled:opacity-50 cursor-pointer">
+                          class="inline-flex h-9 items-center gap-1.5 px-3.5 rounded-xl bg-slate-900 text-white hover:bg-slate-800 dark:bg-slate-100 dark:text-slate-900 dark:hover:bg-white text-xs font-semibold transition disabled:opacity-50 cursor-pointer focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-slate-500">
                     <i data-lucide="layers" class="w-3.5 h-3.5" aria-hidden="true"></i>
                     <span>Upgrade to Full Sweep</span>
                   </button>
@@ -139,6 +144,9 @@ export function renderCreatorsProfileBoards() {
                                         class="font-semibold text-slate-900 dark:text-slate-100 hover:underline text-left truncate max-w-[200px] cursor-pointer"
                                         :title="'Filter Account Pins by ' + decodeText(b.name)"
                                         x-text="decodeText(b.name)"></button>
+                                <template x-if="b.is_new_board === true">
+                                  <span class="px-1.5 py-0.5 rounded text-[10px] font-mono font-semibold uppercase tracking-wide bg-emerald-50 text-emerald-700 dark:bg-emerald-950/60 dark:text-emerald-400 border border-emerald-200 dark:border-emerald-800 shrink-0">NEW</span>
+                                </template>
                                 <button type="button" @click="openBoardPage(b, activeCreator)"
                                         aria-label="Open dedicated board view"
                                         class="text-slate-400 hover:text-slate-900 dark:hover:text-slate-100 transition cursor-pointer shrink-0">
@@ -161,13 +169,24 @@ export function renderCreatorsProfileBoards() {
                         <td class="py-3 px-3 text-slate-600 dark:text-slate-300"
                             x-text="b.last_pinned_at ? new Date(b.last_pinned_at).toLocaleDateString() : '—'"></td>
 
-                        <!-- Pin Count -->
-                        <td class="py-3 px-3 text-right font-semibold text-slate-900 dark:text-slate-100"
-                            x-text="formatNumber(b.pin_count || 0)"></td>
+                        <!-- Pin Count + Daily Delta -->
+                        <td class="py-3 px-3 text-right">
+                          <div class="font-semibold text-slate-900 dark:text-slate-100" x-text="formatNumber(b.pin_count || 0)"></div>
+                          <template x-if="b.pin_count_delta != null && Number(b.pin_count_delta) !== 0">
+                            <span class="inline-flex items-center px-1.5 py-0.5 mt-0.5 rounded text-[10px] font-semibold"
+                                  :class="Number(b.pin_count_delta) > 0 ? 'bg-emerald-50 text-emerald-700 dark:bg-emerald-950/60 dark:text-emerald-400' : 'bg-slate-100 text-slate-600 dark:bg-slate-800 dark:text-slate-400'"
+                                  x-text="(Number(b.pin_count_delta) > 0 ? '+' : '') + formatNumber(b.pin_count_delta) + ' pins'"></span>
+                          </template>
+                        </td>
 
-                        <!-- Follower Count -->
-                        <td class="py-3 px-3 text-right text-slate-700 dark:text-slate-300"
-                            x-text="formatNumber(b.follower_count || 0)"></td>
+                        <!-- Follower Count + Daily Delta -->
+                        <td class="py-3 px-3 text-right text-slate-700 dark:text-slate-300">
+                          <div x-text="formatNumber(b.follower_count || 0)"></div>
+                          <template x-if="b.follower_count_delta != null && Number(b.follower_count_delta) > 0">
+                            <span class="text-[10px] text-emerald-700 dark:text-emerald-400 font-semibold"
+                                  x-text="'+' + formatNumber(b.follower_count_delta)"></span>
+                          </template>
+                        </td>
 
                         <!-- Sections -->
                         <td class="py-3 px-3 text-center">
@@ -179,13 +198,15 @@ export function renderCreatorsProfileBoards() {
                           </button>
                         </td>
 
-                        <!-- Total Saves -->
-                        <td class="py-3 px-3 text-right font-semibold text-slate-900 dark:text-slate-100"
-                            x-text="formatNumber(b.total_saves || 0)"></td>
+                        <!-- Total Saves (honest em-dash when unswept) -->
+                        <td class="py-3 px-3 text-right font-semibold"
+                            :class="b.total_saves != null ? 'text-slate-900 dark:text-slate-100' : 'text-slate-400 dark:text-slate-500'"
+                            x-text="b.total_saves != null ? formatNumber(b.total_saves) : '—'"></td>
 
-                        <!-- Total Repins -->
-                        <td class="py-3 px-3 text-right text-slate-700 dark:text-slate-300"
-                            x-text="formatNumber(b.total_repins || 0)"></td>
+                        <!-- Total Repins (honest em-dash when unswept) -->
+                        <td class="py-3 px-3 text-right"
+                            :class="b.total_repins != null ? 'text-slate-700 dark:text-slate-300' : 'text-slate-400 dark:text-slate-500'"
+                            x-text="b.total_repins != null ? formatNumber(b.total_repins) : '—'"></td>
 
                         <!-- 24h / Weekly Gain -->
                         <td class="py-3 px-3 text-right">
@@ -209,17 +230,15 @@ export function renderCreatorsProfileBoards() {
                           </div>
                         </td>
 
-                        <!-- Row Actions: Peek 50 (Full Sweep only) + Crawl Board -->
+                        <!-- Row Actions: Peek 50 (Zero-Cookie, unlocked in Metrics Only) + Crawl Board -->
                         <td class="py-3 px-4 text-right font-sans">
                           <div class="inline-flex items-center justify-end gap-1.5">
-                            <template x-if="activeCreatorDetail?.has_full_sweep === true">
-                              <button type="button" @click="openBoardVisualFeed(b)"
-                                      :aria-label="'Peek 50 pins in ' + decodeText(b.name || 'board')"
-                                      class="inline-flex items-center gap-1 px-2 py-1 rounded-lg border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-900 hover:bg-slate-100 dark:hover:bg-slate-800 text-[11px] font-semibold text-slate-700 dark:text-slate-300 transition cursor-pointer whitespace-nowrap">
-                                <i data-lucide="grid-2x2" class="w-3 h-3" aria-hidden="true"></i>
-                                <span>Peek 50</span>
-                              </button>
-                            </template>
+                            <button type="button" @click="openBoardVisualFeed(b)"
+                                    :aria-label="'Peek 50 pins in ' + decodeText(b.name || 'board')"
+                                    class="inline-flex items-center gap-1 px-2 py-1 rounded-lg border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-900 hover:bg-slate-100 dark:hover:bg-slate-800 text-[11px] font-semibold text-slate-700 dark:text-slate-300 transition cursor-pointer whitespace-nowrap focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-slate-500">
+                              <i data-lucide="grid-2x2" class="w-3 h-3" aria-hidden="true"></i>
+                              <span>Peek 50</span>
+                            </button>
                             <button type="button"
                                     @click="dispatchCreatorCrawlScope('single_board', { boardIds: [b.board_id || b.id], boardName: b.name })"
                                     :disabled="isSyncingActiveCreator"

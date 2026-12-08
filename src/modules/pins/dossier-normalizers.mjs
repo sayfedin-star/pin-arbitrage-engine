@@ -6,6 +6,7 @@
  */
 
 import { extractIdeaIdFromUrl as extractIdeaIdFromAnnotationUrl } from '../../core/pinterest/pin-formatter-annotations.mjs';
+import { isTrueIdeaPin } from '../../core/pinterest/pin-formatter-helpers.mjs';
 import { normalizeCanonicalCreationMethod, toSafePrimitiveString } from '../../domain/normalizers.mjs';
 import {
   decodeWireTextOnce,
@@ -244,7 +245,7 @@ export function synthesizeCanonicalMasterRecord({ pin = null, newbornContextRow 
     wnpMeta.is_carousel
   );
 
-  const resolvedMethod = resolveBestCanonicalMethod([
+  const rawResolvedMethod = resolveBestCanonicalMethod([
     pin?.creation_method,
     pinMeta.creation_method,
     pinMeta.method,
@@ -252,6 +253,17 @@ export function synthesizeCanonicalMasterRecord({ pin = null, newbornContextRow 
     wnpMeta.creation_method,
     wnpMeta.method
   ], { isHydrated, isCarousel });
+  const methodCandidatePin = {
+    ...(wnpMeta || {}),
+    ...(pinMeta || {}),
+    ...(newbornContextRow || {}),
+    ...(pin || {}),
+    destination_url: pin?.destination_url || newbornContextRow?.destination_url || pinMeta.destination_url || '',
+    domain: pin?.clean_domain || pin?.domain || newbornContextRow?.clean_domain || pinMeta.domain || ''
+  };
+  const resolvedMethod = (rawResolvedMethod === 'idea_pin' && !isTrueIdeaPin(methodCandidatePin))
+    ? (Boolean(pin?.is_video || newbornContextRow?.is_video) ? 'video' : 'pinterest_platform')
+    : rawResolvedMethod;
 
   const mergedLinkedAnnotations = mergeLinkedAnnotations(
     pinMeta.annotations_with_links,
@@ -382,8 +394,8 @@ export function synthesizeCanonicalMasterRecord({ pin = null, newbornContextRow 
     first_discovered_at: firstSeenIso,
     last_scraped_at: lastSeenIso,
     updated_at: repoSafeIsoDate(wnp.updated_at || wnp.last_seen_at || wnp.first_seen_at),
-    save_count: wnp.save_count != null ? Number(wnp.save_count) : 0,
-    repin_count: wnp.repin_count != null ? Number(wnp.repin_count) : 0,
+    save_count: wnp.save_count != null ? Number(wnp.save_count) : null,
+    repin_count: wnp.repin_count != null ? Number(wnp.repin_count) : null,
     comment_count: wnp.comment_count != null ? Number(wnp.comment_count) : 0,
     share_count: wnp.share_count != null ? Number(wnp.share_count) : 0,
     reaction_count: wnp.reaction_count != null ? Number(wnp.reaction_count) : 0,

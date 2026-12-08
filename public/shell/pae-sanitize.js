@@ -48,7 +48,7 @@
   function decodeHtmlEntities(raw) {
     var str = toSafePrimitiveString(raw);
     if (!str || str.indexOf('&') === -1) return str;
-    return str.replace(/&(?:#(\d+)|#x([0-9a-fA-F]+)|([a-zA-Z]+));/g, function(match, dec, hex, named) {
+    return str.replace(/&(?:#(\d+)|#[xX]([0-9a-fA-F]+)|([a-zA-Z]+));/g, function(match, dec, hex, named) {
       if (dec !== undefined) {
         var cpDec = parseInt(dec, 10);
         if (Number.isInteger(cpDec) && cpDec > 0 && cpDec <= 0x10FFFF && !(cpDec >= 0xD800 && cpDec <= 0xDFFF)) {
@@ -137,10 +137,11 @@
     }
     var num = Number(val);
     if (!Number.isFinite(num)) return '—';
-    if (options && options.compact) {
+    var isCompact = options === true || Boolean(options && options.compact);
+    if (isCompact) {
       var abs = Math.abs(num);
       var sign = num < 0 ? '-' : '';
-      var dec = options.decimals !== undefined ? options.decimals : 1;
+      var dec = (options && typeof options === 'object' && options.decimals !== undefined) ? options.decimals : 1;
       if (abs >= 1000000000) return sign + (abs / 1000000000).toFixed(dec).replace(/\.0+$/, '') + 'B';
       if (abs >= 1000000) return sign + (abs / 1000000).toFixed(dec).replace(/\.0+$/, '') + 'M';
       if (abs >= 1000) return sign + (abs / 1000).toFixed(dec).replace(/\.0+$/, '') + 'K';
@@ -150,6 +151,10 @@
     }
     var rounded = Math.round(num) || 0;
     return rounded.toLocaleString('en-US');
+  }
+
+  function formatCompactNum(val, decimals) {
+    return formatNumber(val, { compact: true, decimals: decimals !== undefined ? decimals : 1 });
   }
 
   function formatCeilingMetric(val, options) {
@@ -319,6 +324,7 @@
     safeColor: safeColor,
     sanitizeCsvCell: sanitizeCsvCell,
     formatNumber: formatNumber,
+    formatCompactNum: formatCompactNum,
     formatCeilingMetric: formatCeilingMetric,
     formatSignedDelta: formatSignedDelta,
     formatUniversalAge: formatUniversalAge,
@@ -344,6 +350,7 @@
   if (!win.safeColor) win.safeColor = safeColor;
   if (!win.sanitizeCsvCell) win.sanitizeCsvCell = sanitizeCsvCell;
   if (!win.formatNumber) win.formatNumber = formatNumber;
+  if (!win.formatCompactNum) win.formatCompactNum = formatCompactNum;
   if (!win.formatCeilingMetric) win.formatCeilingMetric = formatCeilingMetric;
   if (!win.formatSignedDelta) win.formatSignedDelta = formatSignedDelta;
   if (!win.formatUniversalAge) win.formatUniversalAge = formatUniversalAge;

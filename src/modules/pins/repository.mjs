@@ -1,15 +1,18 @@
 /**
  * src/modules/pins/repository.mjs
  *
- * Layer L3 Atomic Batch Writer (`ingestPinsBatch` - Unified CTE SSOT).
- * Upserts `universal_master_pins` (all 13 canonical structural DNA columns),
- * `pins_daily_metrics` (including `is_hydrated`), `keyword_serp_positions`,
- * and `competitor_board_pins` in a single transaction with 100% SQL parity
- * for 3-State Hydration vs Organic Zero-Save velocity math.
+ * Layer L3 Atomic Batch Writer (`ingestPinsBatch` - Unified CTE SSOT, `< 360 LOC`).
+ * Upserts `universal_master_pins` (all 13 canonical structural DNA columns, `has_explicit_repins`
+ * DB guard, L0 `title_tier` ON CONFLICT healing, false `idea_pin` healing),
+ * `pins_daily_metrics` (via `repository-daily-metrics.mjs`), `keyword_serp_positions`,
+ * and `competitor_board_pins` in a single atomic transaction.
  */
 
-import { jsonbParam } from '../../db/client.mjs';
 import { prepareBatchIngestionPayload } from './ingest-normalizer.mjs';
+import {
+  buildPinIngestVelocityCtesSql,
+  buildUpsertDailyMetricsCteSql
+} from './repository-daily-metrics.mjs';
 import {
   upsertSerpPositionsBatch,
   upsertCompetitorBoardPinsBatch,
@@ -43,148 +46,8 @@ export async function ingestPinsBatch(sql, pins = [], accountUsernameOrOptions =
   const isLiveSync = Boolean(options.isLiveSync);
 
   const executeAtomicBatch = async (tx) => {
-    // 1. Execute upsert_pins (universal_master_pins + pins_daily_metrics) FIRST before child FK tables
     const res = rows.length > 0 ? await tx`
-      WITH raw_batch AS (
-        SELECT *
-        FROM jsonb_to_recordset(${jsonbParam(tx, rows)}) AS u(
-          pin_id text, creator_username text, pinner_username text, origin_creator_username text,
-          board_id text, board_name text, board_slug text, board_url text, board_order_modified_at text,
-          title text, domain text, clean_domain text, destination_url text, is_linkless boolean,
-          image_url text, description text, alt_text text, dominant_color text,
-          visual_annotations jsonb, created_at_pinterest text,
-          save_count bigint, repin_count bigint, comment_count int, share_count int, reaction_count int,
-          is_hydrated boolean, daily_save_velocity double precision, daily_repin_velocity double precision,
-          delta_saves_24h bigint, delta_repins_24h bigint,
-          gains_5d bigint, gains_7d bigint, gains_10d bigint, gains_15d bigint,
-          is_product boolean, is_video boolean, is_carousel boolean, has_ai_disclosure boolean, is_repin boolean,
-          creation_method text, upload_provenance text, image_signature text, seo_noindex_reason text,
-          canonical_pin_id text, root_pin_id text, root_age_verified boolean,
-          first_discovered_pillar text, was_live_scraped boolean, is_cached_carryover boolean, metadata jsonb
-        )
-      ),
-      evaluated_batch AS (
-        SELECT
-          rb.*,
-          prev.save_count AS prev_save_count,
-          prev.repin_count AS prev_repin_count,
-          prev.is_hydrated AS prev_is_hydrated,
-          prev.recorded_date AS prev_recorded_date,
-          (
-            (prev.recorded_date IS NOT NULL AND (prev.save_count IS NULL OR COALESCE(prev.is_hydrated, FALSE) = FALSE))
-            OR (prev.recorded_date IS NULL AND ump_prev.pin_id IS NOT NULL AND (ump_prev.save_count IS NULL OR COALESCE(ump_prev.is_hydrated, FALSE) = FALSE))
-          ) AS is_unhydrated_baseline,
-          CASE
-            WHEN (
-              (prev.recorded_date IS NOT NULL AND (prev.save_count IS NULL OR COALESCE(prev.is_hydrated, FALSE) = FALSE))
-              OR (prev.recorded_date IS NULL AND ump_prev.pin_id IS NOT NULL AND (ump_prev.save_count IS NULL OR COALESCE(ump_prev.is_hydrated, FALSE) = FALSE))
-            ) AND rb.save_count IS NOT NULL AND rb.save_count >= 0 THEN true
-            WHEN prev.save_count = 0 AND COALESCE(prev.is_hydrated, FALSE) = TRUE AND rb.save_count IS NOT NULL AND rb.save_count > 0 THEN
-              NOT (
-                (rb.recorded_date - prev.recorded_date) >= 1
-                AND COALESCE(rb.repin_count, 0) < 25
-                AND (
-                  rb.save_count < 25
-                  OR (
-                    COALESCE(NULLIF(TRIM(rb.created_at_pinterest), '')::timestamptz, ump_prev.created_at_pinterest) IS NOT NULL
-                    AND EXTRACT(EPOCH FROM (NOW() - COALESCE(NULLIF(TRIM(rb.created_at_pinterest), '')::timestamptz, ump_prev.created_at_pinterest))) >= 0
-                    AND EXTRACT(EPOCH FROM (NOW() - COALESCE(NULLIF(TRIM(rb.created_at_pinterest), '')::timestamptz, ump_prev.created_at_pinterest))) / 86400.0 <= 14
-                    AND rb.save_count < 50
-                  )
-                )
-              )
-            WHEN prev.save_count IS NOT NULL AND rb.save_count IS NOT NULL AND rb.save_count > prev.save_count AND (
-              prev.save_count < 0
-              OR (COALESCE(prev.repin_count, 0) > 0 AND prev.save_count = prev.repin_count AND rb.save_count > COALESCE(NULLIF(rb.repin_count, 0), prev.repin_count) * 1.35)
-              OR (COALESCE(prev.repin_count, 0) = 0 AND COALESCE(rb.repin_count, 0) >= 25 AND rb.save_count >= prev.save_count * 2.5)
-              OR (prev.save_count > 0 AND rb.save_count >= prev.save_count * 4 AND (rb.save_count - prev.save_count) >= 2500)
-              OR (prev.save_count < 500 AND (rb.save_count - prev.save_count) > 2000 AND (prev.save_count <= 0 OR (rb.save_count::numeric / GREATEST(1, prev.save_count)) > 20))
-            ) THEN true ELSE false
-          END AS is_save_jump,
-          CASE
-            WHEN (
-              (prev.recorded_date IS NOT NULL AND (prev.repin_count IS NULL OR COALESCE(prev.is_hydrated, FALSE) = FALSE))
-              OR (prev.recorded_date IS NULL AND ump_prev.pin_id IS NOT NULL AND (ump_prev.repin_count IS NULL OR COALESCE(ump_prev.is_hydrated, FALSE) = FALSE))
-            ) AND rb.repin_count IS NOT NULL AND rb.repin_count >= 0 THEN true
-            WHEN prev.repin_count IS NOT NULL AND rb.repin_count IS NOT NULL AND rb.repin_count > prev.repin_count AND (
-              (prev.repin_count <= 0 AND rb.repin_count >= 25)
-              OR (prev.repin_count > 0 AND prev.repin_count < 100 AND rb.repin_count >= 500
-                  AND (rb.save_count IS NULL OR prev.save_count IS NULL OR GREATEST(0, rb.save_count - prev.save_count) < (rb.repin_count - prev.repin_count) * 0.25))
-              OR (prev.repin_count > 0 AND rb.repin_count >= prev.repin_count * 4 AND (rb.repin_count - prev.repin_count) >= 200
-                  AND (rb.save_count IS NULL OR prev.save_count IS NULL OR GREATEST(0, rb.save_count - prev.save_count) < (rb.repin_count - prev.repin_count) * 0.15))
-            ) THEN true ELSE false
-          END AS is_repin_jump
-        FROM (
-          SELECT rb_sub.*, (NOW() AT TIME ZONE 'UTC')::date AS recorded_date
-          FROM raw_batch rb_sub
-        ) rb
-        LEFT JOIN universal_master_pins ump_prev ON ump_prev.pin_id = rb.pin_id
-        LEFT JOIN LATERAL (
-          SELECT pm.save_count, pm.repin_count, pm.is_hydrated, pm.recorded_date
-          FROM pins_daily_metrics pm
-          WHERE pm.pin_id = rb.pin_id
-            AND pm.recorded_date < rb.recorded_date
-          ORDER BY pm.recorded_date DESC
-          LIMIT 1
-        ) prev ON TRUE
-      ),
-      computed_batch AS (
-        SELECT
-          eb.*,
-          CASE
-            WHEN eb.was_live_scraped = FALSE OR COALESCE(eb.is_cached_carryover, FALSE) = TRUE THEN NULL::double precision
-            WHEN eb.save_count IS NULL THEN NULL
-            WHEN eb.is_unhydrated_baseline THEN 0::double precision
-            WHEN eb.is_save_jump THEN 0::double precision
-            WHEN eb.prev_save_count IS NOT NULL
-             AND (eb.prev_save_count > 0 OR (eb.prev_save_count = 0 AND COALESCE(eb.prev_is_hydrated, FALSE) = TRUE))
-             AND (eb.recorded_date - eb.prev_recorded_date) >= 1 THEN
-              LEAST(25000::double precision, ROUND(GREATEST(0, eb.save_count - eb.prev_save_count)::numeric / GREATEST(1, (eb.recorded_date - eb.prev_recorded_date)), 2)::double precision)
-            WHEN eb.prev_save_count IS NULL THEN NULL::double precision
-            WHEN eb.daily_save_velocity IS NOT NULL THEN LEAST(25000::double precision, GREATEST(0::double precision, eb.daily_save_velocity))
-            ELSE NULL::double precision
-          END AS effective_save_velocity,
-          CASE
-            WHEN eb.was_live_scraped = FALSE OR COALESCE(eb.is_cached_carryover, FALSE) = TRUE THEN NULL::double precision
-            WHEN eb.repin_count IS NULL THEN NULL
-            WHEN eb.is_unhydrated_baseline OR eb.is_repin_jump OR eb.is_save_jump THEN 0::double precision
-            WHEN eb.prev_repin_count IS NOT NULL
-             AND (eb.prev_repin_count > 0 OR (eb.prev_repin_count = 0 AND COALESCE(eb.prev_is_hydrated, FALSE) = TRUE))
-             AND (eb.recorded_date - eb.prev_recorded_date) >= 1 THEN
-              LEAST(25000::double precision, ROUND(GREATEST(0, eb.repin_count - eb.prev_repin_count)::numeric / GREATEST(1, (eb.recorded_date - eb.prev_recorded_date)), 2)::double precision)
-            WHEN eb.prev_save_count IS NULL THEN NULL::double precision
-            WHEN eb.daily_repin_velocity IS NOT NULL THEN LEAST(25000::double precision, GREATEST(0::double precision, eb.daily_repin_velocity))
-            ELSE NULL::double precision
-          END AS effective_repin_velocity,
-          CASE
-            WHEN eb.was_live_scraped = FALSE OR COALESCE(eb.is_cached_carryover, FALSE) = TRUE THEN NULL::bigint
-            WHEN eb.save_count IS NULL THEN NULL
-            WHEN eb.is_unhydrated_baseline THEN NULL::bigint
-            WHEN eb.is_save_jump THEN 0::bigint
-            WHEN eb.prev_save_count IS NOT NULL
-             AND (eb.prev_save_count > 0 OR (eb.prev_save_count = 0 AND COALESCE(eb.prev_is_hydrated, FALSE) = TRUE))
-             AND (eb.recorded_date - eb.prev_recorded_date) >= 1 THEN
-              LEAST(25000::bigint, ROUND(GREATEST(0, eb.save_count - eb.prev_save_count)::numeric / GREATEST(1, (eb.recorded_date - eb.prev_recorded_date)))::bigint)
-            WHEN eb.prev_save_count IS NULL THEN NULL::bigint
-            WHEN eb.delta_saves_24h IS NOT NULL THEN LEAST(25000::bigint, GREATEST(0::bigint, eb.delta_saves_24h))
-            WHEN eb.daily_save_velocity IS NOT NULL THEN LEAST(25000::bigint, ROUND(GREATEST(0::numeric, eb.daily_save_velocity::numeric))::bigint)
-            ELSE NULL::bigint
-          END AS true_delta_saves_24h,
-          CASE
-            WHEN eb.was_live_scraped = FALSE OR COALESCE(eb.is_cached_carryover, FALSE) = TRUE THEN NULL::bigint
-            WHEN eb.repin_count IS NULL THEN NULL
-            WHEN eb.is_unhydrated_baseline THEN NULL::bigint
-            WHEN eb.is_repin_jump OR eb.is_save_jump THEN 0::bigint
-            WHEN eb.prev_repin_count IS NOT NULL
-             AND (eb.prev_repin_count > 0 OR (eb.prev_repin_count = 0 AND COALESCE(eb.prev_is_hydrated, FALSE) = TRUE))
-             AND (eb.recorded_date - eb.prev_recorded_date) >= 1 THEN
-              LEAST(25000::bigint, ROUND(GREATEST(0, eb.repin_count - eb.prev_repin_count)::numeric / GREATEST(1, (eb.recorded_date - eb.prev_recorded_date)))::bigint)
-            WHEN eb.prev_save_count IS NULL THEN NULL::bigint
-            WHEN eb.delta_repins_24h IS NOT NULL THEN LEAST(25000::bigint, GREATEST(0::bigint, eb.delta_repins_24h::bigint))
-            ELSE NULL::bigint
-          END AS true_delta_repins_24h
-        FROM evaluated_batch eb
-      ),
+      WITH ${buildPinIngestVelocityCtesSql(tx, rows)},
       upsert_pins AS (
         INSERT INTO universal_master_pins (
           pin_id, creator_username, pinner_username, origin_creator_username,
@@ -203,12 +66,11 @@ export async function ingestPinsBatch(sql, pins = [], accountUsernameOrOptions =
           cb.pin_id, cb.creator_username, cb.pinner_username, cb.origin_creator_username,
           cb.board_id, cb.board_name, cb.board_slug, cb.board_url,
           NULLIF(TRIM(cb.board_order_modified_at), '')::timestamptz,
-          cb.title, NULLIF(BTRIM(cb.domain), ''),
-          NULLIF(BTRIM(cb.clean_domain), ''),
+          cb.title, NULLIF(BTRIM(cb.domain), ''), NULLIF(BTRIM(cb.clean_domain), ''),
           cb.destination_url, COALESCE(cb.is_linkless, FALSE),
           cb.image_url, cb.description, cb.alt_text, cb.dominant_color, cb.visual_annotations,
           NULLIF(TRIM(cb.created_at_pinterest), '')::timestamptz,
-          cb.save_count, cb.repin_count, cb.comment_count, cb.share_count, cb.reaction_count,
+          cb.save_count, cb.safe_repin_count, cb.comment_count, cb.share_count, cb.reaction_count,
           (cb.is_hydrated OR cb.save_count IS NOT NULL),
           cb.effective_save_velocity, cb.effective_repin_velocity, cb.true_delta_saves_24h, cb.true_delta_repins_24h,
           cb.gains_5d, cb.gains_7d, cb.gains_10d, cb.gains_15d,
@@ -223,7 +85,13 @@ export async function ingestPinsBatch(sql, pins = [], accountUsernameOrOptions =
         FROM computed_batch cb
         ORDER BY cb.pin_id ASC
         ON CONFLICT (pin_id) DO UPDATE SET
-          creator_username = COALESCE(NULLIF(EXCLUDED.creator_username, ''), universal_master_pins.creator_username),
+          creator_username = CASE
+            WHEN COALESCE(NULLIF(EXCLUDED.origin_creator_username, ''), NULLIF(universal_master_pins.origin_creator_username, '')) IS NOT NULL
+              THEN COALESCE(NULLIF(EXCLUDED.origin_creator_username, ''), NULLIF(universal_master_pins.origin_creator_username, ''))
+            WHEN (universal_master_pins.is_repin OR COALESCE(EXCLUDED.is_repin, FALSE))
+              THEN NULL
+            ELSE COALESCE(NULLIF(EXCLUDED.creator_username, ''), universal_master_pins.creator_username)
+          END,
           pinner_username = COALESCE(NULLIF(EXCLUDED.pinner_username, ''), universal_master_pins.pinner_username),
           origin_creator_username = COALESCE(NULLIF(EXCLUDED.origin_creator_username, ''), universal_master_pins.origin_creator_username),
           board_id = COALESCE(NULLIF(EXCLUDED.board_id, ''), universal_master_pins.board_id),
@@ -235,6 +103,17 @@ export async function ingestPinsBatch(sql, pins = [], accountUsernameOrOptions =
             WHEN EXCLUDED.title IS NOT NULL AND BTRIM(EXCLUDED.title) <> ''
              AND EXCLUDED.title !~* '(^|\\s)(Inspiration|Idea)$'
              AND EXCLUDED.title !~* '^(Untitled(\\s+Pin)?|Pin(\\s*#?\\s*\\w+)?|Pinterest\\s+(Visual\\s+Guide|Pin\\s+Idea))$'
+             AND (
+               universal_master_pins.title IS NULL
+               OR BTRIM(universal_master_pins.title) = ''
+               OR universal_master_pins.title ~ '^[\\s.,!?:;\\-_~|•·/\\\\()\\[\\]{}]+$'
+               OR universal_master_pins.title ~* '^(Untitled(\\s+Pin)?|Pin(\\s*#?\\s*\\w+)?|Pinterest\\s+(Visual\\s+Guide|Pin\\s+Idea))$'
+               OR universal_master_pins.title ~* '(^|\\s)(Inspiration|Idea)$'
+               OR universal_master_pins.title ~* '^(this\\s+is\\s+)?(an?\\s+)?(close[- ]?up\\s+|overhead\\s+|top[- ]?down\\s+)?(image|photo|picture|photograph|collage|screenshot|poster|infographic)\\s+(of|with|showing|featuring|depicting|containing)\\b'
+               OR universal_master_pins.title ~* '^(someone|a\\s+person|a\\s+woman|a\\s+man|hands?)\\s+(is\\s+|are\\s+)?(holding|wearing|standing|sitting|making|pouring|cooking|baking|cutting|eating|drinking|showing)\\b'
+               OR (CASE WHEN (EXCLUDED.metadata->>'title_tier') ~ '^\\d+$' THEN (EXCLUDED.metadata->>'title_tier')::int ELSE 0 END)
+                  >= (CASE WHEN (universal_master_pins.metadata->>'title_tier') ~ '^\\d+$' THEN (universal_master_pins.metadata->>'title_tier')::int ELSE 0 END)
+             )
             THEN EXCLUDED.title
             ELSE COALESCE(NULLIF(universal_master_pins.title, ''), EXCLUDED.title)
           END,
@@ -305,6 +184,9 @@ export async function ingestPinsBatch(sql, pins = [], accountUsernameOrOptions =
           is_repin = (universal_master_pins.is_repin OR COALESCE(EXCLUDED.is_repin, FALSE)),
           creation_method = CASE
             WHEN NULLIF(TRIM(EXCLUDED.creation_method), '') IS NOT NULL AND LOWER(TRIM(EXCLUDED.creation_method)) NOT IN ('pinterest_platform', 'unhydrated_stub') THEN EXCLUDED.creation_method
+            WHEN LOWER(TRIM(COALESCE(universal_master_pins.creation_method, ''))) = 'idea_pin'
+             AND COALESCE(EXCLUDED.is_linkless, universal_master_pins.is_linkless, FALSE) = FALSE
+             AND NULLIF(TRIM(EXCLUDED.creation_method), '') IS NOT NULL THEN EXCLUDED.creation_method
             WHEN LOWER(TRIM(COALESCE(universal_master_pins.creation_method, ''))) = 'unhydrated_stub' AND NULLIF(TRIM(EXCLUDED.creation_method), '') IS NOT NULL THEN EXCLUDED.creation_method
             ELSE COALESCE(NULLIF(universal_master_pins.creation_method, ''), EXCLUDED.creation_method)
           END,
@@ -335,11 +217,15 @@ export async function ingestPinsBatch(sql, pins = [], accountUsernameOrOptions =
                    CASE WHEN (EXCLUDED.metadata->>'reaction_count') ~ '^\\d+$' THEN (EXCLUDED.metadata->>'reaction_count')::int ELSE 0 END,
                    COALESCE(universal_master_pins.reaction_count, 0),
                    COALESCE(EXCLUDED.reaction_count, 0)
+                 ),
+                 'title_tier', GREATEST(
+                   CASE WHEN (universal_master_pins.metadata->>'title_tier') ~ '^\\d+$' THEN (universal_master_pins.metadata->>'title_tier')::int ELSE 0 END,
+                   CASE WHEN (EXCLUDED.metadata->>'title_tier') ~ '^\\d+$' THEN (EXCLUDED.metadata->>'title_tier')::int ELSE 0 END
                  )
                )
             || CASE
                  WHEN COALESCE(NULLIF(universal_master_pins.metadata->>'creation_method', ''), NULLIF(universal_master_pins.metadata->>'method', '')) IS NOT NULL
-                  AND LOWER(TRIM(COALESCE(NULLIF(universal_master_pins.metadata->>'creation_method', ''), NULLIF(universal_master_pins.metadata->>'method', '')))) NOT IN ('pinterest_platform', 'unhydrated_stub')
+                  AND LOWER(TRIM(COALESCE(NULLIF(universal_master_pins.metadata->>'creation_method', ''), NULLIF(universal_master_pins.metadata->>'method', '')))) NOT IN ('pinterest_platform', 'unhydrated_stub', 'idea_pin')
                   AND (COALESCE(NULLIF(EXCLUDED.metadata->>'creation_method', ''), NULLIF(EXCLUDED.metadata->>'method', '')) IS NULL
                        OR LOWER(TRIM(COALESCE(NULLIF(EXCLUDED.metadata->>'creation_method', ''), NULLIF(EXCLUDED.metadata->>'method', '')))) IN ('pinterest_platform', 'unhydrated_stub'))
                  THEN jsonb_build_object(
@@ -362,7 +248,7 @@ export async function ingestPinsBatch(sql, pins = [], accountUsernameOrOptions =
                          'id', 'intra_' || (FLOOR(EXTRACT(EPOCH FROM universal_master_pins.last_scraped_at) * 1000))::bigint::text || '_' || (FLOOR(EXTRACT(EPOCH FROM clock_timestamp()) * 1000) % 10000)::int::text,
                          'snapshot_date', ((NOW() AT TIME ZONE 'UTC')::date)::text,
                          'recorded_at', to_char(universal_master_pins.last_scraped_at AT TIME ZONE 'UTC', 'YYYY-MM-DD"T"HH24:MI:SS"Z"'),
-                         'save_count', COALESCE(universal_master_pins.save_count, 0), 'repin_count', COALESCE(universal_master_pins.repin_count, 0),
+                         'save_count', COALESCE(universal_master_pins.save_count, 0), 'repin_count', universal_master_pins.repin_count,
                          'comment_count', COALESCE(universal_master_pins.comment_count, 0), 'share_count', COALESCE(universal_master_pins.share_count, 0)
                        ))
                      ) WITH ORDINALITY AS t(elem, ord) ORDER BY ord DESC LIMIT 24
@@ -400,6 +286,7 @@ export async function ingestPinsBatch(sql, pins = [], accountUsernameOrOptions =
           OR (EXCLUDED.is_linkless = TRUE AND universal_master_pins.is_linkless = FALSE AND NULLIF(BTRIM(COALESCE(universal_master_pins.clean_domain, universal_master_pins.destination_url, '')), '') IS NULL)
           OR (EXCLUDED.is_carousel = TRUE AND universal_master_pins.is_carousel = FALSE)
           OR (EXCLUDED.has_ai_disclosure = TRUE AND universal_master_pins.has_ai_disclosure = FALSE)
+          OR (LOWER(TRIM(COALESCE(universal_master_pins.creation_method, ''))) = 'idea_pin' AND COALESCE(EXCLUDED.is_linkless, FALSE) = FALSE AND EXCLUDED.creation_method IS DISTINCT FROM universal_master_pins.creation_method)
           OR (EXCLUDED.save_count IS NOT NULL AND EXCLUDED.save_count IS DISTINCT FROM universal_master_pins.save_count)
           OR (EXCLUDED.repin_count IS NOT NULL AND EXCLUDED.repin_count IS DISTINCT FROM universal_master_pins.repin_count)
           OR (EXCLUDED.comment_count IS NOT NULL AND EXCLUDED.comment_count > COALESCE(universal_master_pins.comment_count, -1))
@@ -417,44 +304,16 @@ export async function ingestPinsBatch(sql, pins = [], accountUsernameOrOptions =
               AND EXCLUDED.metadata->>'repin_backfill_checked_at' IS DISTINCT FROM universal_master_pins.metadata->>'repin_backfill_checked_at')
         RETURNING pin_id, (xmax = 0) AS is_insert
       ),
-      upsert_daily AS (
-        INSERT INTO pins_daily_metrics (
-          pin_id, recorded_date, is_hydrated, save_count, repin_count, comment_count, share_count, reaction_count,
-          daily_save_velocity, daily_repin_velocity, updated_at
-        )
-        SELECT cb.pin_id, cb.recorded_date, (cb.is_hydrated OR cb.save_count IS NOT NULL),
-          cb.save_count, cb.repin_count, cb.comment_count, cb.share_count, cb.reaction_count,
-          cb.effective_save_velocity, cb.effective_repin_velocity, NOW()
-        FROM computed_batch cb
-        WHERE (cb.was_live_scraped = TRUE AND COALESCE(cb.is_cached_carryover, FALSE) = FALSE)
-           OR (cb.save_count IS NOT NULL AND cb.prev_recorded_date IS NULL
-               AND NOT EXISTS (SELECT 1 FROM pins_daily_metrics pdm_ex WHERE pdm_ex.pin_id = cb.pin_id))
-        ORDER BY cb.pin_id ASC
-        ON CONFLICT (pin_id, recorded_date) DO UPDATE SET
-          is_hydrated = (pins_daily_metrics.is_hydrated OR EXCLUDED.is_hydrated),
-          save_count = CASE WHEN COALESCE(EXCLUDED.save_count, 0) > 0 THEN EXCLUDED.save_count WHEN COALESCE(pins_daily_metrics.save_count, 0) > 0 THEN pins_daily_metrics.save_count ELSE COALESCE(EXCLUDED.save_count, pins_daily_metrics.save_count) END,
-          repin_count = CASE WHEN COALESCE(EXCLUDED.repin_count, 0) > 0 THEN EXCLUDED.repin_count WHEN COALESCE(pins_daily_metrics.repin_count, 0) > 0 THEN pins_daily_metrics.repin_count ELSE COALESCE(EXCLUDED.repin_count, pins_daily_metrics.repin_count) END,
-          comment_count = COALESCE(EXCLUDED.comment_count, pins_daily_metrics.comment_count),
-          share_count = COALESCE(EXCLUDED.share_count, pins_daily_metrics.share_count),
-          reaction_count = COALESCE(EXCLUDED.reaction_count, pins_daily_metrics.reaction_count),
-          daily_save_velocity = COALESCE(EXCLUDED.daily_save_velocity, pins_daily_metrics.daily_save_velocity),
-          daily_repin_velocity = COALESCE(EXCLUDED.daily_repin_velocity, pins_daily_metrics.daily_repin_velocity),
-          updated_at = NOW()
-      )
+      ${buildUpsertDailyMetricsCteSql(tx)}
       SELECT pin_id, is_insert FROM upsert_pins;
     ` : [];
 
-    // 2. SERP Positions upsert (runs strictly AFTER upsert_pins so FK pin_id exists)
     if (!options.skipSerpUpsert && serpRows.length > 0) {
       await upsertSerpPositionsBatch(tx, serpRows);
     }
-
-    // 3. Competitor board pins join table upsert (runs strictly AFTER upsert_pins so FK pin_id exists)
     if (competitorRows.length > 0) {
       await upsertCompetitorBoardPinsBatch(tx, competitorRows);
     }
-
-    // 4. Auto-promote any matching `keyword_serp_guest_unresolved` rows once numeric pin arrives
     if (!options.skipGuestPromotion && rows.some((r) => typeof r.image_signature === 'string' && /^[0-9a-f]{32}$/.test(r.image_signature))) {
       await promoteUnresolvedGuestPinsBatch(tx, rows);
     }

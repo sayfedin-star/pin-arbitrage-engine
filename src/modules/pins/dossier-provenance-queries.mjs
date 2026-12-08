@@ -41,8 +41,8 @@ export async function loadPinCreatorProfileRow(sql, cleanPinId, cleanWid, effect
       cp.delta_views_24h,
       cp.total_pins,
       cp.delta_pins_24h,
-      CASE WHEN ${fullSweepSql} THEN cp.total_boards ELSE NULL END AS total_boards,
-      CASE WHEN ${fullSweepSql} THEN cp.delta_boards_24h ELSE NULL END AS delta_boards_24h,
+      cp.total_boards,
+      cp.delta_boards_24h,
       cp.follower_count,
       cp.following_count,
       (
@@ -83,15 +83,22 @@ export async function loadPinCreatorProfileRow(sql, cleanPinId, cleanWid, effect
       cp.metadata
     FROM competitor_profiles cp
     JOIN (
-      SELECT NULLIF(TRIM(BOTH FROM REPLACE(COALESCE(creator_username, ''), '@', '')), '') AS username, 1 AS priority
-      FROM public.universal_master_pins
-      WHERE pin_id = ${cleanPinId} AND creator_username IS NOT NULL AND btrim(creator_username) <> ''
-      UNION ALL
       SELECT COALESCE(
         NULLIF(TRIM(BOTH FROM REPLACE(COALESCE(origin_creator_username, ''), '@', '')), ''),
+        NULLIF(TRIM(BOTH FROM REPLACE(COALESCE(metadata->'native_creator'->>'username', ''), '@', '')), ''),
+        NULLIF(TRIM(BOTH FROM REPLACE(COALESCE(metadata->'origin_pinner'->>'username', ''), '@', '')), ''),
+        CASE WHEN COALESCE(is_repin, FALSE) = FALSE
+          THEN NULLIF(TRIM(BOTH FROM REPLACE(COALESCE(creator_username, ''), '@', '')), '')
+          ELSE NULL
+        END
+      ) AS username, 1 AS priority
+      FROM public.universal_master_pins
+      WHERE pin_id = ${cleanPinId}
+      UNION ALL
+      SELECT COALESCE(
         NULLIF(TRIM(BOTH FROM REPLACE(COALESCE(pinner_username, ''), '@', '')), ''),
         NULLIF(TRIM(BOTH FROM REPLACE(COALESCE(metadata->'pinner'->>'username', ''), '@', '')), ''),
-        NULLIF(TRIM(BOTH FROM REPLACE(COALESCE(metadata->'origin_pinner'->>'username', ''), '@', '')), ''),
+        NULLIF(TRIM(BOTH FROM REPLACE(COALESCE(creator_username, ''), '@', '')), ''),
         NULLIF(TRIM(BOTH FROM REPLACE(COALESCE(metadata->'domain_official_user'->>'username', ''), '@', '')), '')
       ) AS username, 2 AS priority
       FROM public.universal_master_pins

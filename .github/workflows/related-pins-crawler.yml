@@ -5,15 +5,16 @@ on:
   workflow_dispatch:
     inputs:
       mode:
-        description: 'Execution mode: seed_deep (dynamic-shard cluster deep crawl) | account_quick (single-runner competitor overlap)'
+        description: 'Execution mode: seed_deep (dynamic-shard cluster deep crawl) | account_quick (single-runner competitor overlap) | watchlist_pins (Watchlist Pins related extraction)'
         required: true
         type: choice
         default: seed_deep
         options:
           - seed_deep
           - account_quick
+          - watchlist_pins
       seed_pin_id:
-        description: '[seed_deep] Target Seed Pin ID(s), comma-separated (leave empty to sweep all queued cluster_seeds)'
+        description: '[seed_deep|watchlist_pins] Target Seed Pin ID(s), comma-separated (leave empty to sweep due seeds)'
         required: false
         type: string
         default: ''
@@ -62,7 +63,7 @@ env:
 jobs:
   check-seeds:
     name: Stage 0 - Verify Active Cluster Seeds
-    if: github.event_name == 'workflow_dispatch' && inputs.mode == 'seed_deep'
+    if: github.event_name == 'workflow_dispatch' && (inputs.mode == 'seed_deep' || inputs.mode == 'watchlist_pins')
     runs-on: ubuntu-latest
     timeout-minutes: 5
     outputs:
@@ -111,6 +112,7 @@ jobs:
           INSTABOX_MACHINE_ID: ${{ vars.INSTABOX_MACHINE_ID || 'm_agq2t32m5xv5joj67rqoze5h4u' }}
           WORKSPACE_ID: ${{ inputs.workspace_id || 'all' }}
           FOLDER_ID: ${{ inputs.folder_id || '' }}
+          CRAWL_MODE: ${{ inputs.mode || 'seed_deep' }}
         run: |
           TARGET_PIN_ID="$(jq -r '[.inputs.seed_pin_id // "", .inputs.pin_ids // ""] | map(select(length > 0)) | join(",")' "$GITHUB_EVENT_PATH" 2>/dev/null || true)"
           if [ -n "$TARGET_PIN_ID" ]; then
@@ -154,41 +156,62 @@ jobs:
             const wsId = /^\d+$/.test(rawWs) && Number(rawWs) > 0 ? Number(rawWs) : null;
             const rawFid = String(process.env.FOLDER_ID || '').trim();
             const folderId = /^\d+$/.test(rawFid) && Number(rawFid) > 0 ? Number(rawFid) : null;
+            const crawlMode = String(process.env.CRAWL_MODE || 'seed_deep').trim().toLowerCase();
             try {
-              let clusterDue = 0;
-              if (wsId === null && folderId === null) {
-                const rows = await sql\`
+              if (crawlMode === 'watchlist_pins') {
+                const wlRows = await sql\`
                   SELECT COUNT(*)::int AS cnt
-                  FROM cluster_seeds cs
-                  WHERE (cs.last_crawled_at IS NULL OR cs.last_crawled_at < NOW() - INTERVAL '14 DAYS')
-                    AND (cs.crawl_lease_until IS NULL OR cs.crawl_lease_until < NOW())
+                  FROM workspace_watchlist w
+                  LEFT JOIN workspace_settings ws ON ws.workspace_id = w.workspace_id
+                  WHERE w.entity_type = 'pin'
+                    AND w.is_paused = FALSE
                     AND (
-                      EXISTS (
-                        SELECT 1
-                        FROM campaign_pin_graph_seeds cpgs
-                        JOIN keyword_folders kf ON kf.id = cpgs.folder_id AND kf.workspace_id = cpgs.workspace_id
-                        WHERE cpgs.seed_pin_id = cs.pin_id
-                          AND cpgs.status = 'crawled'
-                          AND \${activeCampaignFolderFilterSql(sql, 'kf')}
-                      )
-                      OR EXISTS (
-                        SELECT 1 FROM competitor_seed_pins csp WHERE csp.pin_id = cs.pin_id
-                      )
+                      (\${wsId}::int IS NOT NULL AND w.workspace_id = \${wsId}::int)
+                      OR (\${wsId}::int IS NULL AND COALESCE(ws.watchlist_pins_auto_related_enabled, FALSE) = TRUE)
                     )
+                    AND (w.last_swept_at IS NULL OR w.last_swept_at < NOW() - INTERVAL '14 DAYS')
                 \`;
-                clusterDue = Number(rows[0]?.cnt || 0);
+                console.log(Number(wlRows[0]?.cnt || 0));
+              } else {
+                let clusterDue = 0;
+                if (wsId === null && folderId === null) {
+                  const rows = await sql\`
+                    SELECT COUNT(*)::int AS cnt
+                    FROM cluster_seeds cs
+                    WHERE (cs.last_crawled_at IS NULL OR cs.last_crawled_at < NOW() - INTERVAL '14 DAYS')
+                      AND (cs.crawl_lease_until IS NULL OR cs.crawl_lease_until < NOW())
+                      AND (
+                        EXISTS (
+                          SELECT 1
+                          FROM campaign_pin_graph_seeds cpgs
+                          JOIN keyword_folders kf ON kf.id = cpgs.folder_id AND kf.workspace_id = cpgs.workspace_id
+                          WHERE cpgs.seed_pin_id = cs.pin_id
+                            AND cpgs.status = 'crawled'
+                            AND \${activeCampaignFolderFilterSql(sql, 'kf')}
+                        )
+                        OR EXISTS (
+                          SELECT 1 FROM competitor_seed_pins csp WHERE csp.pin_id = cs.pin_id
+                        )
+                        OR EXISTS (
+                          SELECT 1 FROM workspace_watchlist ww
+                          WHERE ww.entity_type = 'pin' AND ww.entity_key = cs.pin_id AND ww.last_swept_at IS NOT NULL
+                        )
+                      )
+                  \`;
+                  clusterDue = Number(rows[0]?.cnt || 0);
+                }
+                const cRows = await sql\`
+                  SELECT COUNT(*)::int AS cnt
+                  FROM campaign_pin_graph_seeds cpgs
+                  JOIN keyword_folders kf ON kf.id = cpgs.folder_id AND kf.workspace_id = cpgs.workspace_id
+                  WHERE cpgs.status = 'queued'
+                    AND \${activeCampaignFolderFilterSql(sql, 'kf')}
+                    AND (\${wsId}::int IS NULL OR cpgs.workspace_id = \${wsId}::int)
+                    AND (\${folderId}::int IS NULL OR cpgs.folder_id = \${folderId}::int)
+                \`;
+                const campaignQueued = Number(cRows[0]?.cnt || 0);
+                console.log(clusterDue + campaignQueued);
               }
-              const cRows = await sql\`
-                SELECT COUNT(*)::int AS cnt
-                FROM campaign_pin_graph_seeds cpgs
-                JOIN keyword_folders kf ON kf.id = cpgs.folder_id AND kf.workspace_id = cpgs.workspace_id
-                WHERE cpgs.status = 'queued'
-                  AND \${activeCampaignFolderFilterSql(sql, 'kf')}
-                  AND (\${wsId}::int IS NULL OR cpgs.workspace_id = \${wsId}::int)
-                  AND (\${folderId}::int IS NULL OR cpgs.folder_id = \${folderId}::int)
-              \`;
-              const campaignQueued = Number(cRows[0]?.cnt || 0);
-              console.log(clusterDue + campaignQueued);
             } finally {
               await sql.end({ timeout: 2 }).catch(() => {});
             }
@@ -271,6 +294,7 @@ jobs:
           COOKIE_ENCRYPTION_KEY_PREV: ${{ secrets.COOKIE_ENCRYPTION_KEY_PREV }}
           WORKSPACE_ID: ${{ inputs.workspace_id || 'all' }}
           FOLDER_ID: ${{ inputs.folder_id || '' }}
+          CRAWL_MODE: ${{ inputs.mode || 'seed_deep' }}
           FORCE_RECRAWL: ${{ inputs.force_recrawl && 'true' || 'false' }}
           MAX_PAGES: ${{ inputs.max_pages || '60' }}
           SHARD_NUMBER: ${{ matrix.shard }}

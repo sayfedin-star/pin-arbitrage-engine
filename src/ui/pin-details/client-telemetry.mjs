@@ -68,10 +68,28 @@ export function getPinDetailsClientTelemetryMembers() {
         },
 
         formatViralityRatio() {
+          const rawRepins = this.dossier?.creative?.repin_count;
+          if (rawRepins === null || rawRepins === undefined) return '— repin ratio';
           const saves = Number(this.dossier?.creative?.save_count || 0);
-          const repins = Number(this.dossier?.creative?.repin_count || 0);
+          const repins = Number(rawRepins);
+          if (!Number.isFinite(repins)) return '— repin ratio';
           if (saves > 0) return ((repins / saves) * 100).toFixed(1) + '% repin ratio';
           return '0% repin ratio';
+        },
+
+        getOriginCreatorUsername() {
+          const raw = this.dossier?.creative?.origin_creator_username || '';
+          return String(raw).replace(/^@+/, '').trim();
+        },
+
+        getCuratorUsername() {
+          const raw = this.dossier?.creative?.pinner_username || '';
+          return String(raw).replace(/^@+/, '').trim();
+        },
+
+        getCreatorProfileUrlFor(handle) {
+          const user = String(handle || '').replace(/^@+/, '').trim();
+          return user ? ('/creators/@' + encodeURIComponent(user)) : '/creators';
         },
 
         getCreatorUsername() {
@@ -290,8 +308,11 @@ export function getPinDetailsClientTelemetryMembers() {
         },
 
         formatOriginPinner() {
-          const originUser = this.dossier?.creative?.origin_creator_username || this.dossier?.creator_summary?.username || '';
-          return originUser ? ('@' + String(originUser).replace(/^@+/, '')) : 'Original Creator';
+          const originUser = this.getOriginCreatorUsername();
+          if (originUser) return '@' + originUser;
+          if (this.dossier?.creative?.is_repin) return 'Unknown (Repin)';
+          const fallbackUser = this.dossier?.creator_summary?.username || this.getCuratorUsername();
+          return fallbackUser ? ('@' + String(fallbackUser).replace(/^@+/, '')) : 'Original Creator';
         },
 
         formatInterestName(interest) {

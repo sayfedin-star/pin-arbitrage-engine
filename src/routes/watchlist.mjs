@@ -27,6 +27,7 @@ import {
   removeWatchlistItemByEntity
 } from '../modules/workspaces/tracking.mjs';
 import { API_ERROR_RESPONSES, WATCHLIST_GET_200_SCHEMA } from './schemas/hot-responses.mjs';
+import { registerWatchlistRelatedRoutes } from './watchlist-related-routes.mjs';
 
 async function bustRadarCaches(workspaceId) {
   const effectiveWid = Number.isInteger(Number(workspaceId)) && Number(workspaceId) > 0 ? Number(workspaceId) : 1;
@@ -230,4 +231,7 @@ export async function watchlistRoutesPlugin(app) {
       return jsonResponse({ success: false, error: redactSecrets(err?.message || String(err)) }, err.status || 400, -1);
     }
   });
+
+  // 5. Watchlist Pins Related Extraction (+2 routes: extract-related & scheduled-related/trigger)
+  registerWatchlistRelatedRoutes(app);
 }

@@ -27,10 +27,50 @@ import {
   sanitizeCreatorProfileWire
 } from './competitors-seeds-and-admin.mjs';
 import { persistCompetitorSyncArtifacts } from './competitors-sync-persist.mjs';
+import { syncCompetitorBoardsMetadata } from './boards-metadata-sync.mjs';
+import { isFatalPgSqlError } from '../../db/retry.mjs';
+import { redactSecrets } from '../../http/security-and-response.mjs';
 
 function sanitizeOptionalImageUrl(raw) {
   if (!raw || typeof raw !== 'string') return null;
   return sanitizeHttpUrl(raw, { allowRelative: false }) || null;
+}
+
+async function pruneOrReportDeadCreator(sql, { existingId, username, workspaceId, deadReason, monthlyReach = 0, profileViews = 0 }) {
+  const reasonCode = deadReason === 'not_found' ? 'USER_NOT_FOUND_404' : 'DEAD_ZERO_OR_ONE_CREATOR';
+  if (existingId) {
+    const pruneRes = await pruneDeadZeroOneCreators(sql, {
+      competitorIds: [existingId],
+      includeUnsynced: true,
+      confirmedDead: true,
+      deadReason,
+      ...(workspaceId !== null ? { workspaceId } : {})
+    });
+    const wasPurged = Number(pruneRes?.deleted_count || 0) > 0;
+    const wasUnlinkedOnly = !wasPurged && Number(pruneRes?.unlinked_count || 0) > 0;
+    const isProtected = Array.isArray(pruneRes?.protected_ids) && pruneRes.protected_ids.length > 0;
+    return {
+      pruned: wasPurged || wasUnlinkedOnly,
+      deleted: wasPurged,
+      unlinked_only: wasUnlinkedOnly,
+      ...(isProtected ? { protected: true } : {}),
+      username,
+      monthly_reach: Number(monthlyReach || 0),
+      profile_views: Number(profileViews || 0),
+      ...(deadReason === 'not_found' ? { status: 404 } : {}),
+      reason: reasonCode
+    };
+  }
+  return {
+    pruned: true,
+    deleted: true,
+    unlinked_only: false,
+    username,
+    monthly_reach: Number(monthlyReach || 0),
+    profile_views: Number(profileViews || 0),
+    ...(deadReason === 'not_found' ? { status: 404 } : {}),
+    reason: reasonCode
+  };
 }
 
 /**
@@ -43,16 +83,16 @@ export async function trackCompetitor(
   {
     username, display_name, is_active = undefined, auto_archive_winning = undefined,
     tracking_mode = null, sweep_mode = null, monthly_reach = null, profile_views = null,
-    is_synced = false, fetchLive = false, workspaceId = null, folderId = null
+    is_synced = false, fetchLive = false, workspaceId = null, folderId = null,
+    addToWatchlist = undefined, add_to_watchlist = undefined
   } = {}
 ) {
   const cleanUsername = normalizePinterestUsername(username);
   if (!cleanUsername) throw new Error('Username is required.');
   if (cleanUsername.startsWith('__system_')) throw new Error('Reserved system profile.');
 
-  let evaluatedReach = monthly_reach;
-  let evaluatedViews = profile_views;
-  let hasSyncedTelemetry = Boolean(is_synced) && evaluatedReach !== null && evaluatedReach !== undefined && evaluatedViews !== null && evaluatedViews !== undefined;
+  let evaluatedReach = monthly_reach, evaluatedViews = profile_views, liveNotFound = false;
+  let hasSyncedTelemetry = Boolean(is_synced) && evaluatedReach != null && evaluatedViews != null;
 
   if (fetchLive) {
     const res = await fetchUserResource(cleanUsername, '');
@@ -61,46 +101,22 @@ export async function trackCompetitor(
       evaluatedViews = Number(res.profile_views ?? res.monthly_views ?? 0);
       hasSyncedTelemetry = true;
       if (!display_name && res.display_name) display_name = res.display_name;
+    } else if (res?.notFound === true || res?.status === 404) {
+      liveNotFound = true;
     }
   }
 
   const parsedTrackWid = Number.isInteger(Number(workspaceId)) && Number(workspaceId) > 0 ? Number(workspaceId) : null;
-  if (hasSyncedTelemetry && isDeadZeroOrOneCreator({ monthly_reach: evaluatedReach, profile_views: evaluatedViews, is_synced: true })) {
+  if (liveNotFound || (hasSyncedTelemetry && isDeadZeroOrOneCreator({ monthly_reach: evaluatedReach, profile_views: evaluatedViews, is_synced: true }))) {
     const [existing] = await sql`SELECT id FROM competitor_profiles WHERE LOWER(username) = ${cleanUsername} LIMIT 1;`;
-    if (existing?.id) {
-      const pruneRes = await pruneDeadZeroOneCreators(sql, {
-        competitorIds: [existing.id],
-        requireMultiStrike: true,
-        includeUnsynced: true,
-        confirmedDead: true,
-        ...(parsedTrackWid !== null ? { workspaceId: parsedTrackWid } : {})
-      });
-      const wasPurged = Number(pruneRes?.deleted_count || 0) > 0;
-      const wasUnlinkedOnly = !wasPurged && Number(pruneRes?.unlinked_count || 0) > 0;
-      const wasPruned = wasPurged || wasUnlinkedOnly;
-      const isProtected = Array.isArray(pruneRes?.protected_ids) && pruneRes.protected_ids.length > 0;
-      return {
-        pruned: wasPruned,
-        deleted: wasPurged,
-        unlinked_only: wasUnlinkedOnly,
-        strike_recorded: !wasPruned && Array.isArray(pruneRes?.strike_recorded_ids) && pruneRes.strike_recorded_ids.length > 0,
-        ...(isProtected ? { protected: true } : {}),
-        username: cleanUsername,
-        monthly_reach: Number(evaluatedReach || 0),
-        profile_views: Number(evaluatedViews || 0),
-        reason: 'DEAD_ZERO_OR_ONE_CREATOR'
-      };
-    }
-    return {
-      pruned: true,
-      deleted: true,
-      unlinked_only: false,
-      strike_recorded: false,
+    return pruneOrReportDeadCreator(sql, {
+      existingId: existing?.id || null,
       username: cleanUsername,
-      monthly_reach: Number(evaluatedReach || 0),
-      profile_views: Number(evaluatedViews || 0),
-      reason: 'DEAD_ZERO_OR_ONE_CREATOR'
-    };
+      workspaceId: parsedTrackWid,
+      deadReason: liveNotFound ? 'not_found' : 'inactive',
+      monthlyReach: liveNotFound ? 0 : evaluatedReach,
+      profileViews: liveNotFound ? 0 : evaluatedViews
+    });
   }
 
   const requestedMode = sweep_mode !== null && sweep_mode !== undefined ? sweep_mode : tracking_mode;
@@ -137,12 +153,16 @@ export async function trackCompetitor(
   `;
 
   if (Number.isInteger(Number(workspaceId)) && Number(workspaceId) > 0 && row?.id) {
+    const resolvedAddToWatchlist = addToWatchlist !== undefined
+      ? Boolean(addToWatchlist)
+      : (add_to_watchlist !== undefined ? Boolean(add_to_watchlist) : true);
     await enrollCreatorWorkspaceLink(sql, {
       workspaceId: Number(workspaceId),
       folderId,
       username: cleanUsername,
       competitorId: Number(row.id),
-      sweepMode: requestedMode
+      sweepMode: requestedMode,
+      addToWatchlist: resolvedAddToWatchlist
     });
   }
   return row ? { ...sanitizeCreatorProfileWire(row, { skipDisplayNameDecode: Boolean(explicitDisplayName) }), is_active: is_active !== false } : row;
@@ -190,10 +210,21 @@ export async function syncCompetitorProfile(sql, username, cookie = '', options 
     resolvedCookie = active?.rawCookie || '';
   }
   const formattedCookie = formatPinterestCookie(resolvedCookie);
+  const rawSyncWid = options.workspaceId ?? options.workspace_id ?? null;
+  const parsedSyncWid = Number.isInteger(Number(rawSyncWid)) && Number(rawSyncWid) > 0 ? Number(rawSyncWid) : null;
+
   const fetchUserFn = typeof options.fetchUserResource === 'function' ? options.fetchUserResource : fetchUserResource;
   const res = await fetchUserFn(cleanUsername, formattedCookie);
   if (!res.ok) {
-    if (res.status === 404) {
+    if (res.notFound === true || res.status === 404) {
+      if (existingProfile?.id) {
+        return pruneOrReportDeadCreator(sql, {
+          existingId: existingProfile.id,
+          username: cleanUsername,
+          workspaceId: parsedSyncWid,
+          deadReason: 'not_found'
+        });
+      }
       throw new Error(`Competitor @${cleanUsername} does not exist or was renamed on Pinterest.`);
     } else if (res.status === 429) {
       throw new Error('Pinterest rate limit reached (HTTP 429). Please wait a moment before syncing again.');
@@ -206,47 +237,16 @@ export async function syncCompetitorProfile(sql, username, cookie = '', options 
   const rawReach = Number(res.monthly_reach ?? res.total_audience ?? 0);
   const rawViews = Number(res.profile_views ?? res.monthly_views ?? 0);
 
-  const rawSyncWid = options.workspaceId ?? options.workspace_id ?? null;
-  const parsedSyncWid = Number.isInteger(Number(rawSyncWid)) && Number(rawSyncWid) > 0 ? Number(rawSyncWid) : null;
-
-  // W1 Dead-account gate: multi-strike + full_sweep/catalog protection for BOTH global and workspace-scoped syncs.
-  // Workspace-scoped 2nd+ strike unlinks caller workspace only and reaps competitor_profiles iff sole owner.
+  // Single-strike dead-account gate: protects ONLY explicit user-watchlisted creators.
   if (isDeadZeroOrOneCreator({ monthly_reach: rawReach, profile_views: rawViews, is_synced: true })) {
-    if (existingProfile?.id) {
-      const pruneRes = await pruneDeadZeroOneCreators(sql, {
-        competitorIds: [existingProfile.id],
-        requireMultiStrike: true,
-        includeUnsynced: true,
-        confirmedDead: true,
-        ...(parsedSyncWid !== null ? { workspaceId: parsedSyncWid } : {}),
-        ...(options.nowUtcDate ? { nowUtcDate: options.nowUtcDate } : {})
-      });
-      const wasPurged = Number(pruneRes?.deleted_count || 0) > 0;
-      const wasUnlinkedOnly = !wasPurged && Number(pruneRes?.unlinked_count || 0) > 0;
-      const wasPruned = wasPurged || wasUnlinkedOnly;
-      const isProtected = Array.isArray(pruneRes?.protected_ids) && pruneRes.protected_ids.length > 0;
-      return {
-        pruned: wasPruned,
-        deleted: wasPurged,
-        unlinked_only: wasUnlinkedOnly,
-        strike_recorded: !wasPruned && Array.isArray(pruneRes?.strike_recorded_ids) && pruneRes.strike_recorded_ids.length > 0,
-        ...(isProtected ? { protected: true } : {}),
-        username: cleanUsername,
-        monthly_reach: rawReach,
-        profile_views: rawViews,
-        reason: 'DEAD_ZERO_OR_ONE_CREATOR'
-      };
-    }
-    return {
-      pruned: true,
-      deleted: true,
-      unlinked_only: false,
-      strike_recorded: false,
+    return pruneOrReportDeadCreator(sql, {
+      existingId: existingProfile?.id || null,
       username: cleanUsername,
-      monthly_reach: rawReach,
-      profile_views: rawViews,
-      reason: 'DEAD_ZERO_OR_ONE_CREATOR'
-    };
+      workspaceId: parsedSyncWid,
+      deadReason: 'inactive',
+      monthlyReach: rawReach,
+      profileViews: rawViews
+    });
   }
 
   const rawPins = Number(res.total_pins ?? res.pin_count ?? 0);
@@ -255,7 +255,7 @@ export async function syncCompetitorProfile(sql, username, cookie = '', options 
   const rawFollowing = Number(res.following_count ?? 0);
   const avatarUrl = sanitizeOptionalImageUrl(res.avatar_url) || sanitizeOptionalImageUrl(existingProfile?.avatar_url);
   const displayName = decodeHtmlEntities(res.display_name || existingProfile?.display_name || cleanUsername);
-  const decodedBio = res.bio !== undefined && res.bio !== null ? decodeHtmlEntities(res.bio) : (existingProfile?.bio ? decodeHtmlEntities(existingProfile.bio) : null);
+  const decodedBio = res.bio != null ? decodeHtmlEntities(res.bio) : (existingProfile?.bio ? decodeHtmlEntities(existingProfile.bio) : null);
   const decodedWebsite = decodeOptionalUrl(res.website_url) || decodeOptionalUrl(existingProfile?.website_url);
 
   const prevExistingReach = Number(existingProfile?.monthly_reach || 0);
@@ -279,67 +279,46 @@ export async function syncCompetitorProfile(sql, username, cookie = '', options 
       WITH p24 AS (
         SELECT monthly_reach, profile_views, total_pins, total_boards, recorded_date
         FROM competitor_history_snapshots
-        WHERE competitor_id = ${existingProfile.id}
-          AND recorded_date < (NOW() AT TIME ZONE 'UTC')::date
-        ORDER BY recorded_date DESC
-        LIMIT 1
+        WHERE competitor_id = ${existingProfile.id} AND recorded_date < (NOW() AT TIME ZONE 'UTC')::date
+        ORDER BY recorded_date DESC LIMIT 1
       ),
       b7d AS (
         SELECT monthly_reach, profile_views, total_pins, total_boards, recorded_date
         FROM competitor_history_snapshots
-        WHERE competitor_id = ${existingProfile.id}
-          AND recorded_date <= ((NOW() AT TIME ZONE 'UTC')::date - INTERVAL '6 days')::date
-        ORDER BY recorded_date DESC
-        LIMIT 1
+        WHERE competitor_id = ${existingProfile.id} AND recorded_date <= ((NOW() AT TIME ZONE 'UTC')::date - INTERVAL '6 days')::date
+        ORDER BY recorded_date DESC LIMIT 1
       ),
       earliest AS (
         SELECT monthly_reach, profile_views, total_pins, total_boards, recorded_date
         FROM competitor_history_snapshots
-        WHERE competitor_id = ${existingProfile.id}
-          AND recorded_date < (NOW() AT TIME ZONE 'UTC')::date
-        ORDER BY recorded_date ASC
-        LIMIT 1
+        WHERE competitor_id = ${existingProfile.id} AND recorded_date < (NOW() AT TIME ZONE 'UTC')::date
+        ORDER BY recorded_date ASC LIMIT 1
       )
-      SELECT
-        (SELECT row_to_json(p24) FROM p24) AS prior_24h,
-        COALESCE((SELECT row_to_json(b7d) FROM b7d), (SELECT row_to_json(earliest) FROM earliest)) AS baseline_7d;
+      SELECT (SELECT row_to_json(p24) FROM p24) AS prior_24h,
+             COALESCE((SELECT row_to_json(b7d) FROM b7d), (SELECT row_to_json(earliest) FROM earliest)) AS baseline_7d;
     `;
     prior24h = historyRow?.prior_24h || null;
     baseline7d = historyRow?.baseline_7d || null;
   }
 
-  const priorReach = Number(prior24h?.monthly_reach || 0);
-  const priorViews = Number(prior24h?.profile_views || 0);
-  const baselineReach = Number(baseline7d?.monthly_reach || 0);
-  const baselineViews = Number(baseline7d?.profile_views || 0);
-
-  if (rawReach === PINTEREST_CEILING_VALUE) {
-    monthlyReach = normalizeCeilingMetric(rawReach, monthlyReach, priorReach, baselineReach);
-  }
-  if (rawViews === PINTEREST_CEILING_VALUE) {
-    profileViews = normalizeCeilingMetric(rawViews, profileViews, priorViews, baselineViews);
-  }
+  const priorReach = Number(prior24h?.monthly_reach || 0), priorViews = Number(prior24h?.profile_views || 0);
+  const baselineReach = Number(baseline7d?.monthly_reach || 0), baselineViews = Number(baseline7d?.profile_views || 0);
+  if (rawReach === PINTEREST_CEILING_VALUE) monthlyReach = normalizeCeilingMetric(rawReach, monthlyReach, priorReach, baselineReach);
+  if (rawViews === PINTEREST_CEILING_VALUE) profileViews = normalizeCeilingMetric(rawViews, profileViews, priorViews, baselineViews);
 
   const deltaReach24h = prior24h ? sanitizeCeilingDelta(monthlyReach, priorReach, rawReach) : 0;
   const deltaViews24h = prior24h ? sanitizeCeilingDelta(profileViews, priorViews, rawViews) : 0;
   const deltaPins24h = (prior24h && totalPins > 0) ? (totalPins - Number(prior24h.total_pins || 0)) : 0;
   const deltaBoards24h = (prior24h && totalBoards > 0) ? (totalBoards - Number(prior24h.total_boards || 0)) : 0;
-
   const reachDelta7d = baseline7d ? sanitizeCeilingDelta(monthlyReach, baselineReach, rawReach) : 0;
   const viewsDelta7d = baseline7d ? sanitizeCeilingDelta(profileViews, baselineViews, rawViews) : 0;
   const pinsDelta7d = (baseline7d && totalPins > 0) ? (totalPins - Number(baseline7d.total_pins || 0)) : 0;
   const boardsDelta7d = (baseline7d && totalBoards > 0) ? (totalBoards - Number(baseline7d.total_boards || 0)) : 0;
 
   const metaUpdate = {};
-  if (res.account_created_at) metaUpdate.account_created_at = res.account_created_at;
-  if (res.last_pin_save_time) metaUpdate.last_pin_save_time = res.last_pin_save_time;
-  if (res.pinterest_id) metaUpdate.pinterest_id = res.pinterest_id;
-  if (res.group_board_count !== undefined) metaUpdate.group_board_count = res.group_board_count;
-  if (res.domain_verified !== undefined) metaUpdate.domain_verified = res.domain_verified;
-  if (res.is_verified_merchant !== undefined) metaUpdate.is_verified_merchant = res.is_verified_merchant;
-  if (res.has_catalog !== undefined) metaUpdate.has_catalog = res.has_catalog;
-  if (res.video_pin_count !== undefined) metaUpdate.video_pin_count = res.video_pin_count;
-  if (res.story_pin_count !== undefined) metaUpdate.story_pin_count = res.story_pin_count;
+  for (const k of ['account_created_at', 'last_pin_save_time', 'pinterest_id', 'group_board_count', 'domain_verified', 'is_verified_merchant', 'has_catalog', 'video_pin_count', 'story_pin_count']) {
+    if (res[k] !== undefined && res[k] !== null && res[k] !== '') metaUpdate[k] = res[k];
+  }
 
   let activityStatus = 'just now';
   if (res.last_pin_save_time) {
@@ -397,7 +376,7 @@ export async function syncCompetitorProfile(sql, username, cookie = '', options 
       follower_count = CASE WHEN EXCLUDED.follower_count > 0 THEN EXCLUDED.follower_count ELSE competitor_profiles.follower_count END,
       following_count = GREATEST(competitor_profiles.following_count, EXCLUDED.following_count),
       activity_status = ${activityStatus},
-      metadata = ((CASE WHEN jsonb_typeof(competitor_profiles.metadata) = 'object' THEN competitor_profiles.metadata ELSE '{}'::jsonb END) - 'profile_pulse_only' - 'dead_strike_dates') || ${jsonbParam(sql, metaUpdate)},
+      metadata = ((CASE WHEN jsonb_typeof(competitor_profiles.metadata) = 'object' THEN competitor_profiles.metadata ELSE '{}'::jsonb END) - 'profile_pulse_only') || ${jsonbParam(sql, metaUpdate)},
       last_synced_at = NOW(),
       updated_at = NOW()
     RETURNING
@@ -432,6 +411,26 @@ export async function syncCompetitorProfile(sql, username, cookie = '', options 
       },
       initialBoards: res.initial_boards
     });
+    const shouldRunPulseBoardsMeta = isPulseOnly && options.skipBoardsMetadata !== true && (
+      typeof options.syncBoardsMetadataFn === 'function' ||
+      options.syncBoardsMetadata === true ||
+      typeof options.fetchUserResource !== 'function'
+    );
+    if (shouldRunPulseBoardsMeta && updated.id) {
+      const syncBoardsMetaFn = typeof options.syncBoardsMetadataFn === 'function'
+        ? options.syncBoardsMetadataFn
+        : syncCompetitorBoardsMetadata;
+      try {
+        await syncBoardsMetaFn(sql, {
+          competitorId: updated.id,
+          username: cleanUsername,
+          ...(options.signal ? { signal: options.signal } : {})
+        });
+      } catch (bmErr) {
+        if (isFatalPgSqlError(bmErr)) throw bmErr;
+        console.warn('[syncCompetitorProfile] Zero-cookie boards metadata sync warning:', redactSecrets(bmErr?.message || String(bmErr)));
+      }
+    }
   }
 
   return updated ? sanitizeCreatorProfileWire(updated, { skipDisplayNameDecode: true, skipBioDecode: true }) : updated;

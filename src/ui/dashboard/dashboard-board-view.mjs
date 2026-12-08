@@ -19,9 +19,9 @@ export function getDashboardBoardViewHtml() {
         </div>
 
         <div class="flex items-center gap-2 flex-wrap">
-          <template x-if="activeCreatorDetail?.has_full_sweep === true && (activeBoard?.board_id || activeBoard?.id)">
+          <template x-if="activeBoard?.board_id || activeBoard?.id">
             <button type="button" @click="openBoardVisualFeed(activeBoard)"
-                    class="px-3 py-1.5 rounded-xl border border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-900 hover:bg-slate-100 dark:hover:bg-slate-800 text-xs font-semibold text-slate-700 dark:text-slate-300 transition inline-flex items-center gap-1.5 cursor-pointer">
+                    class="px-3 py-1.5 rounded-xl border border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-900 hover:bg-slate-100 dark:hover:bg-slate-800 text-xs font-semibold text-slate-700 dark:text-slate-300 transition inline-flex items-center gap-1.5 cursor-pointer focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-slate-500">
               <i data-lucide="grid-2x2" class="w-3.5 h-3.5" aria-hidden="true"></i>
               <span>Peek 50</span>
             </button>
@@ -95,7 +95,7 @@ export function getDashboardBoardViewHtml() {
         </div>
         <div class="p-4 rounded-2xl border border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-900 space-y-1">
           <div class="text-[10px] font-sans font-semibold uppercase tracking-wider text-slate-500 dark:text-slate-400">Total Saves</div>
-          <div class="text-xl font-bold text-slate-900 dark:text-slate-100" x-text="formatNumber(boardTotalSaves)"></div>
+          <div class="text-xl font-bold text-slate-900 dark:text-slate-100" x-text="boardTotalSaves != null ? formatNumber(boardTotalSaves) : '—'"></div>
           <div class="text-[11px] font-sans text-slate-500 dark:text-slate-400">Cumulative saves</div>
         </div>
         <div class="p-4 rounded-2xl border border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-900 space-y-1">
@@ -203,7 +203,7 @@ export function getDashboardBoardViewHtml() {
                     <div class="text-[11px] font-mono text-slate-500 dark:text-slate-400 mt-0.5" x-text="p.link_domain || p.domain || '—'"></div>
                   </td>
                   <td class="py-2.5 px-4 text-right font-semibold text-slate-900 dark:text-slate-100" x-text="formatNumber(p.saves ?? p.save_count ?? 0)"></td>
-                  <td class="py-2.5 px-4 text-right text-slate-700 dark:text-slate-300" x-text="formatNumber(p.repins ?? p.repin_count ?? 0)"></td>
+                  <td class="py-2.5 px-4 text-right text-slate-700 dark:text-slate-300" x-text="(p.repins ?? p.repin_count) != null ? formatNumber(p.repins ?? p.repin_count) : '—'"></td>
                   <td class="py-2.5 px-4 text-right">
                     <span :class="Number(p.delta_saves_24h ?? p.velocity ?? 0) > 0 ? 'text-emerald-700 dark:text-emerald-400 font-semibold' : 'text-slate-500 dark:text-slate-400'"
                           x-text="formatVelocity(p.delta_saves_24h ?? p.velocity)"></span>

@@ -35,13 +35,13 @@ describe('PG16 Real-Database Integration (001_clean_schema & Behavioral Invarian
   before(async () => {
     sql = createSqlClient(DATABASE_URL, { max: 4, applicationName: 'pae-pg16-test' });
     const pass1 = await runMigrations({ sqlClient: sql });
-    assert.equal(pass1.total, 3, `Expected exactly 3 canonical migrations, got ${pass1.total}`);
+    assert.equal(pass1.total, 4, `Expected exactly 4 canonical migrations, got ${pass1.total}`);
     // Verify 2nd pass on injected sqlClient is strictly idempotent
     const pass2 = await runMigrations({ sqlClient: sql });
     assert.equal(pass2.applied, 0, '2nd migration pass must apply 0 migrations');
     // Verify --force replay is 100% idempotent on already-migrated schema
     const passForce = await runMigrations({ sqlClient: sql, force: true });
-    assert.equal(passForce.applied, 3, '--force replay must re-apply canonical migrations cleanly');
+    assert.equal(passForce.applied, 4, '--force replay must re-apply canonical migrations cleanly');
     const pass3 = await runMigrations({ sqlClient: sql });
     assert.equal(pass3.applied, 0, 'Post-force pass must apply 0 migrations');
   });

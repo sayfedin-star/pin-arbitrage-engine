@@ -372,9 +372,9 @@ export function buildDossierSnapshotsAndTrajectory({
     const cpId = toSafePrimitiveString(cp.id) || toSafePrimitiveString(cp.recorded_at);
     if (!cpDate || (anchorIso && cpDate < anchorIso) || deletedSnapshotDates.has(cpDate) || (cpId && deletedSnapshotDates.has(cpId))) continue;
     const parentDay = dailyMap.get(cpDate);
-    const cpSaves = Number(cp.save_count || 0);
-    const cpRepins = Number(cp.repin_count || 0);
-    if (parentDay && cpSaves === Number(parentDay.save_count || 0) && cpRepins === Number(parentDay.repin_count || 0)) {
+    const cpSaves = toNullNum(cp.save_count);
+    const cpRepins = toNullNum(cp.repin_count);
+    if (parentDay && cpSaves === toNullNum(parentDay.save_count) && cpRepins === toNullNum(parentDay.repin_count)) {
       continue;
     }
     const dedupIntra = `${cpDate}_${cpSaves}_${cpRepins}`;

@@ -117,10 +117,19 @@ export async function fastRefreshCompetitorArchivedPins(sql, competitorIdOrUsern
         const liveHasValidSaves = Boolean(live && liveSaves != null && Number.isFinite(Number(liveSaves)) && Number(liveSaves) >= 0);
         if (!liveHasValidSaves && hasPidgetsMetrics) {
           live = pidgetsPin;
+        } else if (live && pidgetsPin && (live.repins == null && live.repin_count == null) && (pidgetsPin.repins != null || pidgetsPin.repin_count != null)) {
+          const pRep = Number(pidgetsPin.repins ?? pidgetsPin.repin_count);
+          if (Number.isFinite(pRep)) {
+            live = { ...live, repins: pRep, repin_count: pRep, has_explicit_repins: true, _repin_source: 'pidgets' };
+          }
         }
       }
 
       const finalSaves = live?.saves ?? live?.save_count;
+      const rawFinalRepins = live?.repins ?? live?.repin_count;
+      const finalRepins = (rawFinalRepins !== null && rawFinalRepins !== undefined && rawFinalRepins !== '' && Number.isFinite(Number(rawFinalRepins)))
+        ? Number(rawFinalRepins)
+        : null;
       if (live && finalSaves != null && Number.isFinite(Number(finalSaves)) && Number(finalSaves) >= 0) {
         const mergedMeta = {
           ...meta,
@@ -140,7 +149,7 @@ export async function fastRefreshCompetitorArchivedPins(sql, competitorIdOrUsern
           metadata: mergedMeta
         });
         refreshedCount++;
-        results.push({ pin_id: pid, saves: Number(finalSaves), repins: Number(live.repins ?? live.repin_count ?? 0) });
+        results.push({ pin_id: pid, saves: Number(finalSaves), repins: finalRepins });
       }
     } catch (err) {
       const status = Number(err?.status || err?.statusCode || 0);

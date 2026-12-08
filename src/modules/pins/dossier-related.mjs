@@ -14,6 +14,7 @@ import { toNullableNumber as toNullableNum } from '../../lib/validators.mjs';
 import { decodeHtmlEntities } from '../../domain/normalizers.mjs';
 import { sanitizeHttpUrl } from '../../domain/wire-sanitizer.mjs';
 import { DEFAULT_WORKSPACE_ID, parsePositiveWorkspaceId } from '../workspaces/context.mjs';
+import { workspaceOwnsCrawledGraphSeedSql } from '../workspaces/seed-ownership-sql.mjs';
 
 function toIsoOrNull(val) {
   if (!val) return null;
@@ -77,6 +78,7 @@ export function buildEmptyRelatedPinsContext(cleanPinId) {
     seed_status: 'not_seeded',
     last_crawled_at: null,
     total_related_pins: 0,
+    fresh_30d_count: 0,
     launch_url: `/api/pins/${cleanPinId}/related-pins/crawl`,
     arbitrage_summary: null,
     nodes: [],
@@ -107,7 +109,6 @@ export async function loadPinRelatedPinsContext(sql, pinId, {
       WITH ws_seeds AS (
         SELECT
           cpgs.created_at,
-          NULL::timestamptz AS csp_created_at,
           (cpgs.status = 'crawled') AS is_crawled,
           CASE WHEN cpgs.status = 'crawled' THEN cpgs.last_crawled_at ELSE NULL END AS last_crawled_at,
           cpgs.status,
@@ -117,25 +118,35 @@ export async function loadPinRelatedPinsContext(sql, pinId, {
         UNION ALL
         SELECT
           csp.created_at,
-          csp.created_at AS csp_created_at,
           (csp.last_crawled_at IS NOT NULL) AS is_crawled,
           csp.last_crawled_at,
           CASE WHEN csp.last_crawled_at IS NOT NULL THEN 'crawled' ELSE 'queued' END AS status,
           CASE WHEN csp.last_crawled_at IS NOT NULL THEN 1 ELSE 0 END AS status_pri
         FROM competitor_seed_pins csp
         WHERE csp.workspace_id = ${wid} AND csp.pin_id = ${cleanPinId}
+        UNION ALL
+        SELECT
+          ww.created_at,
+          TRUE AS is_crawled,
+          ww.last_swept_at AS last_crawled_at,
+          'crawled'::text AS status,
+          1 AS status_pri
+        FROM workspace_watchlist ww
+        WHERE ww.workspace_id = ${wid}
+          AND ww.entity_type = 'pin'
+          AND ww.entity_key = ${cleanPinId}
+          AND ww.last_swept_at IS NOT NULL
       ),
       seed_summary AS (
         SELECT
           COUNT(*)::int AS seed_count,
           MIN(
             CASE
-              WHEN is_crawled = TRUE OR csp_created_at IS NOT NULL
+              WHEN is_crawled = TRUE
                 THEN GREATEST(created_at, COALESCE(last_crawled_at, created_at))
               ELSE NULL
             END
           ) AS ws_anchor_ts,
-          MIN(csp_created_at) AS min_csp_created_at,
           COALESCE(BOOL_OR(is_crawled), FALSE) AS has_crawled,
           MAX(last_crawled_at) AS ws_last_crawled_at,
           (ARRAY_AGG(status ORDER BY status_pri ASC, created_at DESC))[1] AS seed_status
@@ -145,7 +156,7 @@ export async function loadPinRelatedPinsContext(sql, pinId, {
         SELECT
           cgn.seed_pin_id,
           cgn.candidate_pin_id,
-          COALESCE(ump.title, cgn.title) AS title,
+          COALESCE(NULLIF(BTRIM(ump.title), ''), NULLIF(BTRIM(cgn.title), '')) AS title,
           COALESCE(ump.image_url, cgn.image_url) AS image_url,
           COALESCE(ump.dominant_color, cgn.dominant_color) AS dominant_color,
           cgn.aspect_ratio,
@@ -174,8 +185,8 @@ export async function loadPinRelatedPinsContext(sql, pinId, {
         FROM seed_summary ss
         JOIN candidate_graph_nodes cgn
           ON ss.seed_count > 0
+         AND ss.has_crawled = TRUE
          AND cgn.seed_pin_id = ${cleanPinId}
-         AND (ss.has_crawled = TRUE OR (ss.min_csp_created_at IS NOT NULL AND cgn.extracted_at >= ss.min_csp_created_at))
         LEFT JOIN universal_master_pins ump ON ump.pin_id = cgn.candidate_pin_id
         LEFT JOIN workspace_newborn_pins wnp
           ON wnp.workspace_id = ${wid}
@@ -194,21 +205,23 @@ export async function loadPinRelatedPinsContext(sql, pinId, {
         ORDER BY cgn.extracted_at DESC NULLS LAST, COALESCE(ump.save_count, cgn.saves) DESC NULLS LAST, cgn.candidate_pin_id ASC
         LIMIT ${clampedLimit} OFFSET ${clampedOffset}
       ),
-      ws_owned_rev_seeds AS (
-        SELECT cpgs.seed_pin_id AS pin_id, NULL::timestamptz AS csp_created_at, TRUE AS is_crawled
-        FROM campaign_pin_graph_seeds cpgs
-        WHERE cpgs.workspace_id = ${wid}
-          AND cpgs.status = 'crawled'
-        UNION ALL
-        SELECT csp.pin_id, csp.created_at AS csp_created_at, (csp.last_crawled_at IS NOT NULL) AS is_crawled
-        FROM competitor_seed_pins csp
-        WHERE csp.workspace_id = ${wid}
+      live_fresh_stats AS (
+        SELECT
+          COUNT(*) FILTER (
+            WHERE COALESCE(ump_f.created_at_pinterest, cgn_f.pin_created_at) >= NOW() - INTERVAL '30 days'
+          )::int AS live_fresh_30d_count
+        FROM seed_summary ss
+        JOIN candidate_graph_nodes cgn_f
+          ON ss.seed_count > 0
+         AND ss.has_crawled = TRUE
+         AND cgn_f.seed_pin_id = ${cleanPinId}
+        LEFT JOIN universal_master_pins ump_f ON ump_f.pin_id = cgn_f.candidate_pin_id
       ),
       reverse_nodes AS (
         SELECT DISTINCT ON (cgn_r.seed_pin_id)
           cgn_r.seed_pin_id,
           cgn_r.candidate_pin_id,
-          COALESCE(ump_s.title, '') AS seed_title,
+          COALESCE(NULLIF(BTRIM(ump_s.title), ''), '') AS seed_title,
           COALESCE(ump_s.image_url, '') AS seed_image_url,
           ump_s.dominant_color AS seed_dominant_color,
           ump_s.save_count AS seed_save_count,
@@ -221,12 +234,10 @@ export async function loadPinRelatedPinsContext(sql, pinId, {
           cgn_r.ocr_text,
           cgn_r.extracted_at
         FROM candidate_graph_nodes cgn_r
-        JOIN ws_owned_rev_seeds wrs
-          ON wrs.pin_id = cgn_r.seed_pin_id
-         AND (wrs.is_crawled = TRUE OR (wrs.csp_created_at IS NOT NULL AND cgn_r.extracted_at >= wrs.csp_created_at))
         LEFT JOIN universal_master_pins ump_s ON ump_s.pin_id = cgn_r.seed_pin_id
         WHERE cgn_r.candidate_pin_id = ${cleanPinId}
           AND cgn_r.seed_pin_id <> ${cleanPinId}
+          AND ${workspaceOwnsCrawledGraphSeedSql(sql, wid, 'cgn_r.seed_pin_id')}
         ORDER BY cgn_r.seed_pin_id, cgn_r.extracted_at DESC NULLS LAST
         LIMIT 20
       ),
@@ -235,8 +246,8 @@ export async function loadPinRelatedPinsContext(sql, pinId, {
         FROM seed_summary ss
         JOIN cluster_seeds cs
           ON ss.seed_count > 0
+         AND ss.has_crawled = TRUE
          AND cs.pin_id = ${cleanPinId}
-         AND (ss.has_crawled = TRUE OR (ss.min_csp_created_at IS NOT NULL AND cs.last_crawled_at >= ss.min_csp_created_at))
         LIMIT 1
       ),
       arb_meta AS (
@@ -247,8 +258,8 @@ export async function loadPinRelatedPinsContext(sql, pinId, {
         FROM seed_summary ss
         JOIN cluster_arbitrage_metrics cam
           ON ss.seed_count > 0
+         AND ss.has_crawled = TRUE
          AND cam.seed_pin_id = ${cleanPinId}
-         AND (ss.has_crawled = TRUE OR (ss.min_csp_created_at IS NOT NULL AND cam.analyzed_at >= ss.min_csp_created_at))
         ORDER BY cam.analyzed_at DESC
         LIMIT 1
       )
@@ -258,14 +269,14 @@ export async function loadPinRelatedPinsContext(sql, pinId, {
         ss.ws_last_crawled_at,
         ss.seed_status,
         (SELECT cluster_last_crawled_at FROM cluster_meta LIMIT 1) AS cluster_last_crawled_at,
+        COALESCE((SELECT live_fresh_30d_count FROM live_fresh_stats LIMIT 1), 0)::int AS live_fresh_30d_count,
         COALESCE(
           (SELECT MAX(total_count) FROM outgoing_nodes),
           CASE
-            WHEN ${clampedOffset} > 0 AND ss.seed_count > 0 THEN (
+            WHEN ${clampedOffset} > 0 AND ss.seed_count > 0 AND ss.has_crawled = TRUE THEN (
               SELECT COUNT(*)::int
               FROM candidate_graph_nodes cgn_c
               WHERE cgn_c.seed_pin_id = ${cleanPinId}
-                AND (ss.has_crawled = TRUE OR (ss.min_csp_created_at IS NOT NULL AND cgn_c.extracted_at >= ss.min_csp_created_at))
             )
             ELSE 0
           END
@@ -306,11 +317,16 @@ export async function loadPinRelatedPinsContext(sql, pinId, {
   const lastCrawledAt = toIsoOrNull(row.ws_last_crawled_at || row.cluster_last_crawled_at);
   const seedStatus = row.seed_status || (total > 0 || lastCrawledAt ? 'crawled' : 'not_seeded');
   const metrics = parseJsonObject(row.arbitrage_json);
+  const hasLiveFresh = row.live_fresh_30d_count !== undefined && row.live_fresh_30d_count !== null;
+  const liveFresh30dCount = hasLiveFresh
+    ? Math.max(0, Number(row.live_fresh_30d_count) || 0)
+    : Number(metrics?.fresh_candidate_count || 0);
 
   return {
     seed_status: seedStatus,
     last_crawled_at: lastCrawledAt,
     total_related_pins: total,
+    fresh_30d_count: liveFresh30dCount,
     launch_url: `/api/pins/${cleanPinId}/related-pins/crawl`,
     arbitrage_summary: metrics ? {
       total_candidates: Number(metrics.total_candidates || 0),
@@ -318,7 +334,7 @@ export async function loadPinRelatedPinsContext(sql, pinId, {
       navboost_count: Number(metrics.navboost_count || 0),
       randomwalk_count: Number(metrics.randomwalk_count || 0),
       two_tower_count: Number(metrics.two_tower_count || 0),
-      fresh_candidate_count: Number(metrics.fresh_candidate_count || 0),
+      fresh_candidate_count: liveFresh30dCount,
       product_count: Number(metrics.product_count || 0),
       commercial_gap_ratio: toNullableNum(metrics.commercial_gap_ratio),
       winning_color_centroids: Array.isArray(metrics.winning_color_centroids) ? metrics.winning_color_centroids : [],

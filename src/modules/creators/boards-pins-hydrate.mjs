@@ -13,6 +13,7 @@ import { chunkArray } from '../../utils.mjs';
 import { fetchPinsBatchFromPidgets } from '../../core/pinterest/index.mjs';
 import { redactSecrets, tripPinterestCircuitBreaker } from '../../http/security-and-response.mjs';
 import { qualifyPin } from '../../domain/normalizers.mjs';
+import { cleanPinTitleCandidate, extractAuthenticPinTitle } from '../../domain/pin-title-engine.mjs';
 
 const PIDGETS_HYDRATE_BATCH_SIZE = 50;
 
@@ -20,14 +21,6 @@ export function isRateLimitOrForbidden(status, errorMsg = '') {
   const numericStatus = Number(status || 0);
   if (numericStatus === 429 || numericStatus === 403) return true;
   return /\b(429|403)\b|rate\s*limit|access\s*denied/i.test(String(errorMsg || ''));
-}
-
-function isPlaceholderBoardPinTitle(title, pinId = '') {
-  const clean = String(title || '').trim();
-  if (!clean) return true;
-  if (/^pin\s*#?\s*\d{6,}$/i.test(clean)) return true;
-  if (pinId && clean.toLowerCase() === `pin ${String(pinId).trim().toLowerCase()}`) return true;
-  return false;
 }
 
 function pinNeedsPidgetsHydration(pin) {
@@ -41,7 +34,7 @@ function pinNeedsPidgetsHydration(pin) {
   const hasNumericRepins = rawRepins !== null && rawRepins !== undefined && rawRepins !== '' && Number.isFinite(Number(rawRepins));
   if (!hasNumericRepins || pin.has_explicit_repins === false) return true;
   if (pin.is_hydrated === false) return true;
-  if (isPlaceholderBoardPinTitle(pin.title, pid)) return true;
+  if (!cleanPinTitleCandidate(pin.title, { pinId: pid })) return true;
   return false;
 }
 
@@ -146,13 +139,16 @@ async function hydrateDiscoveredBoardPins(
     const hasLiveRepins = liveRepins !== null && liveRepins !== undefined && liveRepins !== '' && Number.isFinite(Number(liveRepins)) && Number(liveRepins) >= 0;
     const canApplyLiveRepins = hasLiveRepins
       && !(existingRepins !== null && existingRepins > 0 && Number(liveRepins) === 0);
-    const resolvedTitle = isPlaceholderBoardPinTitle(pin.title, pid)
-      ? (live.title || live.description || pin.title || '')
-      : pin.title;
+    const existingTitleInfo = extractAuthenticPinTitle({ ...pin, pin_id: pid });
+    const liveTitleInfo = extractAuthenticPinTitle({ ...live, pin_id: pid });
+    const resolvedTitle = (liveTitleInfo.title && liveTitleInfo.title_tier > existingTitleInfo.title_tier)
+      ? liveTitleInfo.title
+      : (existingTitleInfo.title || liveTitleInfo.title || pin.title || '');
 
     return {
       ...pin,
       title: resolvedTitle,
+      title_tier: Math.max(existingTitleInfo.title_tier, liveTitleInfo.title_tier),
       description: pin.description || live.description || '',
       destination_url: pin.destination_url || live.destination_url || live.link || '',
       domain: pin.domain || live.domain || '',
@@ -161,7 +157,7 @@ async function hydrateDiscoveredBoardPins(
       creator_username: pin.creator_username || live.creator_username || '',
       created_at_pinterest: pin.created_at_pinterest || live.created_at_pinterest || null,
       ...(canApplyLiveSaves ? { save_count: Number(liveSaves), saves: Number(liveSaves), has_explicit_saves: true } : {}),
-      ...(canApplyLiveRepins ? { repin_count: Number(liveRepins), repins: Number(liveRepins), has_explicit_repins: true } : {}),
+      ...(canApplyLiveRepins ? { repin_count: Number(liveRepins), repins: Number(liveRepins), has_explicit_repins: true, _repin_source: 'pidgets' } : {}),
       ...(live.comment_count != null && pin.comment_count == null ? { comment_count: Number(live.comment_count) } : {}),
       is_hydrated: Boolean(pin.is_hydrated || canApplyLiveSaves || (existingSaves !== null && pin.has_explicit_saves !== false && pin.is_hydrated !== false) || live.is_hydrated),
       was_live_scraped: true

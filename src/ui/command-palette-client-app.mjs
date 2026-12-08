@@ -22,6 +22,12 @@ export function getAppSidebarClientScriptCode() {
         { groupKey: 'intel', groupTitle: 'Deep Studios', uid: 'static-domains', kind: 'static', title: 'Domain Radar', metric: '/domains', iconGlyph: 'G', iconClass: SLATE_BADGE, url: '/domains' }
       ];
 
+      function refreshPaletteIcons() {
+        if (typeof window !== 'undefined' && window.PAE && typeof window.PAE.refreshIcons === 'function') {
+          window.PAE.refreshIcons();
+        }
+      }
+
       function formatCompactNum(val) {
         var n = Number(val || 0);
         if (!isFinite(n) || n <= 0) return '0';
@@ -207,9 +213,7 @@ export function getAppSidebarClientScriptCode() {
               this.$nextTick(function() {
                 var el = document.getElementById('pae-global-cmd-input');
                 if (el) el.focus();
-                if (typeof window !== 'undefined' && window.lucide && typeof window.lucide.createIcons === 'function') {
-                  window.lucide.createIcons();
-                }
+                refreshPaletteIcons();
               });
             },
 
@@ -274,11 +278,7 @@ export function getAppSidebarClientScriptCode() {
                 this.cmdResults = cached.entities;
                 this.cmdActiveIndex = 0;
                 if (typeof this.$nextTick === 'function') {
-                  this.$nextTick(function() {
-                    if (typeof window !== 'undefined' && window.PAE && typeof window.PAE.refreshIcons === 'function') {
-                      window.PAE.refreshIcons();
-                    }
-                  });
+                  this.$nextTick(refreshPaletteIcons);
                 }
                 return;
               }
@@ -320,11 +320,7 @@ export function getAppSidebarClientScriptCode() {
                 this.cmdHasQueried = true;
                 this.cmdActiveIndex = 0;
                 if (typeof this.$nextTick === 'function') {
-                  this.$nextTick(function() {
-                    if (typeof window !== 'undefined' && window.PAE && typeof window.PAE.refreshIcons === 'function') {
-                      window.PAE.refreshIcons();
-                    }
-                  });
+                  this.$nextTick(refreshPaletteIcons);
                 }
               } catch (err) {
                 if (err && err.name === 'AbortError') return;

@@ -47,7 +47,7 @@ export async function getCompetitorSeeds(sql, competitorId, options = {}) {
     FROM competitor_seed_pins csp
     LEFT JOIN candidate_graph_nodes cgn
       ON cgn.seed_pin_id = csp.pin_id
-     AND (csp.last_crawled_at IS NOT NULL OR cgn.extracted_at >= csp.created_at)
+     AND csp.last_crawled_at IS NOT NULL
     WHERE csp.workspace_id = ${wid}
       AND csp.competitor_id = ${numericId}
     GROUP BY

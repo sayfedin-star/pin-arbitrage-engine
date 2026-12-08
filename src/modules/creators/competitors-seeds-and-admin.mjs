@@ -2,7 +2,7 @@
  * src/modules/creators/competitors-seeds-and-admin.mjs
  *
  * Layer 3/4a helper for Competitors CRUD:
- * - Immediate zero-tolerance 0/0 & 1/1 dead-account purge (`pruneDeadZeroOneCreators`)
+ * - Single-strike dead-account purge (`pruneDeadZeroOneCreators`)
  * - 100% Symmetric Workspace Ownership Guard (`assertCompetitorInWorkspace` via `ownership-sql.mjs` SSOT)
  * - Competitor & snapshot deletion, workspace link enrollment, and ID resolution
  */
@@ -79,10 +79,22 @@ function normalizeGuardWatchlistMode(rawMode, hasFullSweep) {
   return hasFullSweep ? 'full_sweep' : 'not_watched';
 }
 
+function extractGuardProfile(row) {
+  const hasFullProfile = Boolean(
+    row && row.id != null && typeof row.username === 'string' && row.username.trim() !== '' &&
+    (Object.prototype.hasOwnProperty.call(row, 'monthly_reach') ||
+      Object.prototype.hasOwnProperty.call(row, 'website_url') ||
+      Object.prototype.hasOwnProperty.call(row, 'display_name') ||
+      Object.prototype.hasOwnProperty.call(row, 'total_pins'))
+  );
+  if (!hasFullProfile) return null;
+  const { owned: _o, direct_owned: _do, other_workspace_count: _oc, has_full_sweep: _hf, watchlist_mode: _wm, ...profileFields } = row;
+  return profileFields;
+}
+
 /**
  * Symmetrically verifies that a creator profile belongs to `workspaceId` via the 3 canonical V6
  * workspace link tables (`folder_competitor_items`, `workspace_watchlist`, `workspace_creator_tracked_pins`).
- * Zero Workspace 1 exemptions (`WS1 === WSN`) and zero `competitor_profiles.source_folder_id` queries.
  */
 export async function assertCompetitorInWorkspace(sql, idOrUsername, workspaceId) {
   const wid = Number(workspaceId);
@@ -90,29 +102,21 @@ export async function assertCompetitorInWorkspace(sql, idOrUsername, workspaceId
     throw Object.assign(new Error('Valid positive integer workspaceId is required'), { status: 400 });
   }
   const { id: numId, username: cleanUser, label } = parseCreatorGuardTarget(idOrUsername);
-
   const fallbackId = (!isNaN(numId) && numId > 0) ? numId : null;
+
   const rows = fallbackId !== null
     ? await sql`
         WITH target AS (SELECT cp.* FROM competitor_profiles cp WHERE cp.id = ${fallbackId} LIMIT 1),
         creator_workspaces AS (
-          SELECT DISTINCT kf.workspace_id AS wid FROM folder_competitor_items fci JOIN keyword_folders kf ON kf.id = fci.folder_id
-          WHERE fci.competitor_id = COALESCE((SELECT t.id FROM target t LIMIT 1), ${fallbackId}::int)
+          SELECT DISTINCT kf.workspace_id AS wid FROM folder_competitor_items fci JOIN keyword_folders kf ON kf.id = fci.folder_id WHERE fci.competitor_id = COALESCE((SELECT t.id FROM target t LIMIT 1), ${fallbackId}::int)
           UNION
-          SELECT DISTINCT ww.workspace_id AS wid FROM workspace_watchlist ww
-          WHERE ww.entity_type = 'creator' AND LOWER(ww.entity_key) = (SELECT LOWER(t.username) FROM target t LIMIT 1)
+          SELECT DISTINCT ww.workspace_id AS wid FROM workspace_watchlist ww WHERE ww.entity_type = 'creator' AND LOWER(ww.entity_key) = (SELECT LOWER(t.username) FROM target t LIMIT 1)
           UNION
-          SELECT DISTINCT wctp.workspace_id AS wid FROM workspace_creator_tracked_pins wctp
-          WHERE wctp.competitor_id = COALESCE((SELECT t.id FROM target t LIMIT 1), ${fallbackId}::int)
+          SELECT DISTINCT wctp.workspace_id AS wid FROM workspace_creator_tracked_pins wctp WHERE wctp.competitor_id = COALESCE((SELECT t.id FROM target t LIMIT 1), ${fallbackId}::int)
         ),
         ws_agg AS (SELECT BOOL_OR(wid = ${wid}) AS owned, COUNT(*) FILTER (WHERE wid <> ${wid})::int AS other_workspace_count FROM creator_workspaces),
-        ws_watch AS (
-          SELECT ww.sweep_mode, ww.is_paused FROM workspace_watchlist ww
-          WHERE ww.workspace_id = ${wid} AND ww.entity_type = 'creator' AND LOWER(ww.entity_key) = (SELECT LOWER(t.username) FROM target t LIMIT 1) LIMIT 1
-        )
-        SELECT t.*,
-          COALESCE(wa.owned, ${workspaceOwnsCreatorSql(sql, wid, 't')}, FALSE) AS owned,
-          COALESCE(wa.other_workspace_count, 0)::int AS other_workspace_count,
+        ws_watch AS (SELECT ww.sweep_mode, ww.is_paused FROM workspace_watchlist ww WHERE ww.workspace_id = ${wid} AND ww.entity_type = 'creator' AND LOWER(ww.entity_key) = (SELECT LOWER(t.username) FROM target t LIMIT 1) LIMIT 1)
+        SELECT t.*, COALESCE(wa.owned, ${workspaceOwnsCreatorSql(sql, wid, 't')}, FALSE) AS owned, COALESCE(wa.other_workspace_count, 0)::int AS other_workspace_count,
           CASE WHEN wsw.sweep_mode = 'full_sweep' AND COALESCE(wsw.is_paused, FALSE) = FALSE THEN 'full_sweep' WHEN wsw.sweep_mode IS NOT NULL THEN 'metrics_only' ELSE 'not_watched' END AS watchlist_mode,
           COALESCE((wsw.sweep_mode = 'full_sweep' AND COALESCE(wsw.is_paused, FALSE) = FALSE), ${workspaceHasFullSweepCreatorSql(sql, wid, 't')}, FALSE) AS has_full_sweep
         FROM ws_agg wa LEFT JOIN target t ON TRUE LEFT JOIN ws_watch wsw ON TRUE;
@@ -120,78 +124,37 @@ export async function assertCompetitorInWorkspace(sql, idOrUsername, workspaceId
     : await sql`
         WITH target AS (SELECT cp.* FROM competitor_profiles cp WHERE LOWER(cp.username) = ${cleanUser} LIMIT 1),
         creator_workspaces AS (
-          SELECT DISTINCT kf.workspace_id AS wid FROM folder_competitor_items fci JOIN keyword_folders kf ON kf.id = fci.folder_id
-          WHERE fci.competitor_id = (SELECT t.id FROM target t LIMIT 1)
+          SELECT DISTINCT kf.workspace_id AS wid FROM folder_competitor_items fci JOIN keyword_folders kf ON kf.id = fci.folder_id WHERE fci.competitor_id = (SELECT t.id FROM target t LIMIT 1)
           UNION
-          SELECT DISTINCT ww.workspace_id AS wid FROM workspace_watchlist ww
-          WHERE ww.entity_type = 'creator' AND LOWER(ww.entity_key) = ${cleanUser}
+          SELECT DISTINCT ww.workspace_id AS wid FROM workspace_watchlist ww WHERE ww.entity_type = 'creator' AND LOWER(ww.entity_key) = ${cleanUser}
           UNION
-          SELECT DISTINCT wctp.workspace_id AS wid FROM workspace_creator_tracked_pins wctp
-          WHERE wctp.competitor_id = (SELECT t.id FROM target t LIMIT 1)
+          SELECT DISTINCT wctp.workspace_id AS wid FROM workspace_creator_tracked_pins wctp WHERE wctp.competitor_id = (SELECT t.id FROM target t LIMIT 1)
         ),
         ws_agg AS (SELECT BOOL_OR(wid = ${wid}) AS owned, COUNT(*) FILTER (WHERE wid <> ${wid})::int AS other_workspace_count FROM creator_workspaces),
-        ws_watch AS (
-          SELECT ww.sweep_mode, ww.is_paused FROM workspace_watchlist ww
-          WHERE ww.workspace_id = ${wid} AND ww.entity_type = 'creator' AND LOWER(ww.entity_key) = ${cleanUser} LIMIT 1
-        )
-        SELECT t.*,
-          COALESCE(wa.owned, ${workspaceOwnsCreatorSql(sql, wid, 't')}, FALSE) AS owned,
-          COALESCE(wa.other_workspace_count, 0)::int AS other_workspace_count,
+        ws_watch AS (SELECT ww.sweep_mode, ww.is_paused FROM workspace_watchlist ww WHERE ww.workspace_id = ${wid} AND ww.entity_type = 'creator' AND LOWER(ww.entity_key) = ${cleanUser} LIMIT 1)
+        SELECT t.*, COALESCE(wa.owned, ${workspaceOwnsCreatorSql(sql, wid, 't')}, FALSE) AS owned, COALESCE(wa.other_workspace_count, 0)::int AS other_workspace_count,
           CASE WHEN wsw.sweep_mode = 'full_sweep' AND COALESCE(wsw.is_paused, FALSE) = FALSE THEN 'full_sweep' WHEN wsw.sweep_mode IS NOT NULL THEN 'metrics_only' ELSE 'not_watched' END AS watchlist_mode,
           COALESCE((wsw.sweep_mode = 'full_sweep' AND COALESCE(wsw.is_paused, FALSE) = FALSE), ${workspaceHasFullSweepCreatorSql(sql, wid, 't')}, FALSE) AS has_full_sweep
         FROM ws_agg wa LEFT JOIN target t ON TRUE LEFT JOIN ws_watch wsw ON TRUE;
       `;
 
   const row = Array.isArray(rows) ? (rows[0] || null) : null;
-  const owned = Boolean(row?.owned ?? row?.direct_owned);
-  const otherWorkspaceCount = Number(row?.other_workspace_count || 0);
-  if (!owned) {
+  if (!Boolean(row?.owned ?? row?.direct_owned)) {
     throw Object.assign(new Error(`Creator ${label} not found in current workspace`), { status: 404 });
   }
-
-  const targetId = row?.id != null && Number.isFinite(Number(row.id)) ? Number(row.id) : fallbackId;
-  const targetUser = cleanUser || (row?.username ? normalizePinterestUsername(row.username) : '');
   const hasFullSweep = Boolean(row?.has_full_sweep);
-  const watchlistMode = normalizeGuardWatchlistMode(row?.watchlist_mode, hasFullSweep);
-
-  const hasFullProfile = Boolean(
-    row &&
-    row.id != null &&
-    typeof row.username === 'string' &&
-    row.username.trim() !== '' &&
-    (
-      Object.prototype.hasOwnProperty.call(row, 'monthly_reach') ||
-      Object.prototype.hasOwnProperty.call(row, 'website_url') ||
-      Object.prototype.hasOwnProperty.call(row, 'display_name') ||
-      Object.prototype.hasOwnProperty.call(row, 'total_pins')
-    )
-  );
-  let profile = null;
-  if (hasFullProfile) {
-    const {
-      owned: _owned,
-      direct_owned: _directOwned,
-      other_workspace_count: _otherCount,
-      has_full_sweep: _hasFull,
-      watchlist_mode: _watchMode,
-      ...profileFields
-    } = row;
-    profile = profileFields;
-  }
-
   return {
-    id: targetId,
-    username: targetUser,
-    otherWorkspaceCount,
+    id: row?.id != null && Number.isFinite(Number(row.id)) ? Number(row.id) : fallbackId,
+    username: cleanUser || (row?.username ? normalizePinterestUsername(row.username) : ''),
+    otherWorkspaceCount: Number(row?.other_workspace_count || 0),
     hasFullSweep,
-    watchlistMode,
-    profile
+    watchlistMode: normalizeGuardWatchlistMode(row?.watchlist_mode, hasFullSweep),
+    profile: extractGuardProfile(row)
   };
 }
 
 /**
  * Batched fail-closed creator ownership guard (`O(1)` DB query for `N` targets).
- * Preserves exact input-order 400/404 Error parity with `assertCompetitorInWorkspace`.
  */
 export async function assertCompetitorsInWorkspace(sql, targets = [], workspaceId) {
   const wid = Number(workspaceId);
@@ -259,59 +222,72 @@ export async function deleteCompetitorSnapshot(sql, snapshotId, options = {}) {
   const wid = Number.isInteger(Number(rawWid)) && Number(rawWid) > 0 ? Number(rawWid) : null;
   if (!isNaN(numId)) {
     await runInTx(sql, async (tx) => {
-      if (wid !== null) {
-        const [snap] = await tx`
-          SELECT id, competitor_id
-          FROM competitor_history_snapshots
-          WHERE id = ${numId}
-          LIMIT 1;
-        `;
-        if (!snap || snap.competitor_id == null) {
-          const err = new Error('Creator snapshot not found in current workspace');
-          err.status = 404;
-          throw err;
-        }
-        const compId = Number(snap.competitor_id);
-        // Lock parent creator row FOR UPDATE before sole-owner verification & DELETE (canonical parent->child lock order)
-        await tx`
-          SELECT id
-          FROM competitor_profiles
-          WHERE id = ${compId}
-          FOR UPDATE;
-        `;
-        let ownership;
-        try {
-          ownership = await assertCompetitorInWorkspace(tx, compId, wid);
-        } catch (ownErr) {
-          if (ownErr?.status === 404) {
-            const err = new Error('Creator snapshot not found in current workspace');
-            err.status = 404;
-            throw err;
-          }
-          throw ownErr;
-        }
-        if (Number(ownership?.otherWorkspaceCount || 0) > 0) {
-          const err = new Error('Creator is shared across multiple workspaces; historical snapshots cannot be deleted globally.');
-          err.status = 409;
-          err.code = 'CREATOR_SNAPSHOT_SHARED';
-          throw err;
-        }
-        await tx`
-          DELETE FROM competitor_history_snapshots
-          WHERE id = ${numId} AND competitor_id = ${compId};
-        `;
+      if (wid === null) {
+        await tx`DELETE FROM competitor_history_snapshots WHERE id = ${numId};`;
         return;
       }
-      await tx`DELETE FROM competitor_history_snapshots WHERE id = ${numId};`;
+      const [snap] = await tx`SELECT id, competitor_id FROM competitor_history_snapshots WHERE id = ${numId} LIMIT 1;`;
+      if (!snap || snap.competitor_id == null) {
+        throw Object.assign(new Error('Creator snapshot not found in current workspace'), { status: 404 });
+      }
+      const compId = Number(snap.competitor_id);
+      await tx`SELECT id FROM competitor_profiles WHERE id = ${compId} FOR UPDATE;`;
+      let ownership;
+      try {
+        ownership = await assertCompetitorInWorkspace(tx, compId, wid);
+      } catch (ownErr) {
+        if (ownErr?.status === 404) {
+          throw Object.assign(new Error('Creator snapshot not found in current workspace'), { status: 404 });
+        }
+        throw ownErr;
+      }
+      if (Number(ownership?.otherWorkspaceCount || 0) > 0) {
+        throw Object.assign(new Error('Creator is shared across multiple workspaces; historical snapshots cannot be deleted globally.'), {
+          status: 409,
+          code: 'CREATOR_SNAPSHOT_SHARED'
+        });
+      }
+      await tx`DELETE FROM competitor_history_snapshots WHERE id = ${numId} AND competitor_id = ${compId};`;
     });
   }
   return { success: true };
 }
 
+async function unlinkCompetitorLinksTx(tx, { targetId, targetUsername, wid }) {
+  if (targetId) {
+    if (wid !== null) {
+      await tx`
+        DELETE FROM folder_competitor_items fci
+        USING keyword_folders kf
+        WHERE fci.folder_id = kf.id AND kf.workspace_id = ${wid} AND fci.competitor_id = ${targetId};
+      `;
+      await tx`DELETE FROM workspace_creator_tracked_pins WHERE workspace_id = ${wid} AND competitor_id = ${targetId};`;
+    } else {
+      await tx`DELETE FROM competitor_board_pins WHERE competitor_id = ${targetId};`;
+      await tx`DELETE FROM competitor_boards WHERE competitor_id = ${targetId};`;
+      await tx`DELETE FROM competitor_history_snapshots WHERE competitor_id = ${targetId};`;
+      await tx`DELETE FROM workspace_creator_tracked_pins WHERE competitor_id = ${targetId};`;
+      await tx`DELETE FROM folder_competitor_items WHERE competitor_id = ${targetId};`;
+    }
+    const deletedSeeds = wid !== null
+      ? await tx`DELETE FROM competitor_seed_pins WHERE workspace_id = ${wid} AND competitor_id = ${targetId} RETURNING pin_id;`
+      : await tx`DELETE FROM competitor_seed_pins WHERE competitor_id = ${targetId} RETURNING pin_id;`;
+    if (Array.isArray(deletedSeeds) && deletedSeeds.length > 0) {
+      await pruneOrphanCandidateGraphNodes(tx, deletedSeeds.map((r) => r.pin_id));
+    }
+  }
+  if (targetUsername) {
+    if (wid !== null) {
+      await tx`DELETE FROM workspace_watchlist WHERE workspace_id = ${wid} AND entity_type = 'creator' AND LOWER(entity_key) = ${targetUsername};`;
+    } else {
+      await tx`DELETE FROM workspace_watchlist WHERE entity_type = 'creator' AND LOWER(entity_key) = ${targetUsername};`;
+    }
+  }
+}
+
 /**
  * Delete a competitor profile (workspace-scoped atomic unlink + in-tx orphan reap when
- * `options.workspaceId` is provided; global purge only when invoked internally without `workspaceId`,
- * e.g., dead 0/0 or 1/1 creator ingest gate). Zero TOCTOU cross-tenant race.
+ * `options.workspaceId` is provided; global purge only when invoked internally without `workspaceId`).
  */
 export async function deleteCompetitor(sql, idOrUsername, options = {}) {
   if (!sql) throw new Error('Database client is required');
@@ -322,11 +298,7 @@ export async function deleteCompetitor(sql, idOrUsername, options = {}) {
   const rawWid = options?.workspaceId ?? options?.workspace_id ?? null;
   const wid = Number.isInteger(Number(rawWid)) && Number(rawWid) > 0 ? Number(rawWid) : null;
 
-  let ownership = null;
-  if (wid !== null) {
-    ownership = await assertCompetitorInWorkspace(sql, idOrUsername, wid);
-  }
-
+  const ownership = wid !== null ? await assertCompetitorInWorkspace(sql, idOrUsername, wid) : null;
   let targetUsername = ownership?.username || cleanUser;
   let targetId = ownership?.id || ((!isNaN(numId) && numId > 0) ? numId : null);
   let purged = false;
@@ -344,92 +316,33 @@ export async function deleteCompetitor(sql, idOrUsername, options = {}) {
     targetId = targetProfile?.id ? Number(targetProfile.id) : targetId;
     targetUsername = cleanUser || (targetProfile?.username ? normalizePinterestUsername(targetProfile.username) : targetUsername);
 
+    await unlinkCompetitorLinksTx(tx, { targetId, targetUsername, wid });
+
     if (wid !== null) {
-      if (targetId) {
-        await tx`
-          DELETE FROM folder_competitor_items fci
-          USING keyword_folders kf
-          WHERE fci.folder_id = kf.id
-            AND kf.workspace_id = ${wid}
-            AND fci.competitor_id = ${targetId};
-        `;
-        await tx`
-          DELETE FROM workspace_creator_tracked_pins
-          WHERE workspace_id = ${wid}
-            AND competitor_id = ${targetId};
-        `;
-        const deletedSeeds = await tx`
-          DELETE FROM competitor_seed_pins
-          WHERE workspace_id = ${wid}
-            AND competitor_id = ${targetId}
-          RETURNING pin_id;
-        `;
-        if (Array.isArray(deletedSeeds) && deletedSeeds.length > 0) {
-          await pruneOrphanCandidateGraphNodes(tx, deletedSeeds.map((r) => r.pin_id));
-        }
-      }
-      if (targetUsername) {
-        await tx`
-          DELETE FROM workspace_watchlist
-          WHERE workspace_id = ${wid}
-            AND entity_type = 'creator'
-            AND LOWER(entity_key) = ${targetUsername};
-        `;
-      }
-      // Atomically check remaining ownership across all 3 link tables inside the same transaction
       if (targetId) {
         const reaped = await reapOrphanedCreatorsAfterUnlink(tx, [targetId], wid);
         purged = reaped.includes(targetId);
       }
     } else {
       purged = true;
-      if (targetId) {
-        await tx`DELETE FROM competitor_board_pins WHERE competitor_id = ${targetId};`;
-        await tx`DELETE FROM competitor_boards WHERE competitor_id = ${targetId};`;
-        await tx`DELETE FROM competitor_history_snapshots WHERE competitor_id = ${targetId};`;
-        const deletedSeeds = await tx`
-          DELETE FROM competitor_seed_pins
-          WHERE competitor_id = ${targetId}
-          RETURNING pin_id;
-        `;
-        if (Array.isArray(deletedSeeds) && deletedSeeds.length > 0) {
-          await pruneOrphanCandidateGraphNodes(tx, deletedSeeds.map((r) => r.pin_id));
-        }
-        await tx`DELETE FROM workspace_creator_tracked_pins WHERE competitor_id = ${targetId};`;
-        await tx`DELETE FROM folder_competitor_items WHERE competitor_id = ${targetId};`;
-      }
-      if (targetUsername) {
-        await tx`
-          DELETE FROM workspace_watchlist
-          WHERE entity_type = 'creator' AND LOWER(entity_key) = ${targetUsername};
-        `;
-        await tx`DELETE FROM competitor_profiles WHERE LOWER(username) = ${targetUsername};`;
-      }
-      if (targetId) {
-        await tx`DELETE FROM competitor_profiles WHERE id = ${targetId};`;
-      }
+      if (targetUsername) await tx`DELETE FROM competitor_profiles WHERE LOWER(username) = ${targetUsername};`;
+      if (targetId) await tx`DELETE FROM competitor_profiles WHERE id = ${targetId};`;
       await tx`DELETE FROM competitor_profiles WHERE username IS NULL OR TRIM(username) = '';`;
     }
   });
 
-  return {
-    ok: true,
-    deleted: targetUsername || targetId,
-    purged,
-    unlinked_only: !purged
-  };
+  return { ok: true, deleted: targetUsername || targetId, purged, unlinked_only: !purged };
 }
 
 function normalizeRequestedSweepMode(rawMode) {
   const s = String(rawMode || '').trim().toLowerCase();
-  if (s === 'full_sweep' || s === 'full') return 'full_sweep';
-  return 'metrics_only';
+  return (s === 'full_sweep' || s === 'full') ? 'full_sweep' : 'metrics_only';
 }
 
 /**
- * Atomically enrolls a creator handle into `workspace_watchlist` (strict `metrics_only` default,
- * upgrading to `full_sweep` when explicitly requested) and optional `folder_competitor_items`
- * without mutating global `competitor_profiles`.
+ * Atomically enrolls a creator handle into `workspace_watchlist` (strictly respecting explicit
+ * `addToWatchlist === false` so folder-only adds never pollute `workspace_watchlist`) and
+ * optional `folder_competitor_items` without mutating global `competitor_profiles`.
  */
 export async function enrollCreatorWorkspaceLink(sql, {
   workspaceId,
@@ -437,7 +350,9 @@ export async function enrollCreatorWorkspaceLink(sql, {
   username,
   competitorId = null,
   sweepMode = null,
-  trackingMode = null
+  trackingMode = null,
+  addToWatchlist = undefined,
+  add_to_watchlist = undefined
 } = {}) {
   const wid = Number.isInteger(Number(workspaceId)) && Number(workspaceId) > 0 ? Number(workspaceId) : null;
   const cleanUsername = normalizePinterestUsername(username);
@@ -450,25 +365,31 @@ export async function enrollCreatorWorkspaceLink(sql, {
   const requestedRaw = sweepMode !== null && sweepMode !== undefined ? sweepMode : trackingMode;
   const resolvedSweepMode = normalizeRequestedSweepMode(requestedRaw);
   const isExplicitFull = resolvedSweepMode === 'full_sweep';
+  const rawWatchFlag = addToWatchlist !== undefined ? addToWatchlist : add_to_watchlist;
+  const shouldWriteWatchlist = rawWatchFlag === undefined || rawWatchFlag === null ? true : Boolean(rawWatchFlag);
 
-  await sql`
-    INSERT INTO workspace_watchlist (workspace_id, entity_type, entity_key, sweep_mode, is_paused, added_from_folder_id, created_at, updated_at)
-    VALUES (${wid}, 'creator', ${cleanUsername}, ${resolvedSweepMode}, FALSE, ${fid}, NOW(), NOW())
-    ON CONFLICT (workspace_id, entity_type, entity_key) DO UPDATE SET
-      sweep_mode = CASE WHEN ${isExplicitFull} THEN 'full_sweep' ELSE workspace_watchlist.sweep_mode END,
-      is_paused = CASE WHEN ${isExplicitFull} THEN FALSE ELSE workspace_watchlist.is_paused END,
-      added_from_folder_id = COALESCE(workspace_watchlist.added_from_folder_id, EXCLUDED.added_from_folder_id),
-      updated_at = NOW();
-  `;
+  let linkedWatchlist = false;
+  if (shouldWriteWatchlist) {
+    await sql`
+      INSERT INTO workspace_watchlist (workspace_id, entity_type, entity_key, sweep_mode, is_paused, added_from_folder_id, created_at, updated_at)
+      VALUES (${wid}, 'creator', ${cleanUsername}, ${resolvedSweepMode}, FALSE, ${fid}, NOW(), NOW())
+      ON CONFLICT (workspace_id, entity_type, entity_key) DO UPDATE SET
+        sweep_mode = CASE WHEN ${isExplicitFull} THEN 'full_sweep' ELSE workspace_watchlist.sweep_mode END,
+        is_paused = CASE WHEN ${isExplicitFull} THEN FALSE ELSE workspace_watchlist.is_paused END,
+        added_from_folder_id = COALESCE(workspace_watchlist.added_from_folder_id, EXCLUDED.added_from_folder_id),
+        updated_at = NOW();
+    `;
+    linkedWatchlist = true;
+  }
   let linkedFolder = false;
   if (fid !== null && cid !== null) {
     await sql`
-      INSERT INTO folder_competitor_items (folder_id, workspace_id, competitor_id, tracking_mode, added_at)
-      VALUES (${fid}, ${wid}, ${cid}, ${resolvedSweepMode}, NOW())
+      INSERT INTO folder_competitor_items (folder_id, workspace_id, competitor_id, tracking_mode, source, added_at)
+      VALUES (${fid}, ${wid}, ${cid}, ${resolvedSweepMode}, 'manual', NOW())
       ON CONFLICT (folder_id, competitor_id) DO UPDATE SET
         tracking_mode = CASE WHEN ${isExplicitFull} THEN 'full_sweep' ELSE folder_competitor_items.tracking_mode END;
     `;
     linkedFolder = true;
   }
-  return { linkedWatchlist: true, linkedFolder, sweepMode: resolvedSweepMode };
+  return { linkedWatchlist, linkedFolder, sweepMode: resolvedSweepMode };
 }

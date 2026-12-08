@@ -22,7 +22,16 @@ export function getPinDetailsClientStateMembers() {
         errorMessage: '',
         isSilentRefreshing: false,
         dossier: null,
-        activeTab: 'intelligence',
+        activeTab: (() => {
+          try {
+            if (typeof window !== 'undefined' && window.location && window.location.search) {
+              const rawTab = String(new URLSearchParams(window.location.search).get('tab') || '').trim().toLowerCase();
+              const aliases = { intelligence: 'intelligence', ledger: 'ledger', snapshots: 'ledger', rankings: 'rankings', serp: 'rankings', related: 'related', related_pins: 'related' };
+              if (aliases[rawTab]) return aliases[rawTab];
+            }
+          } catch (_) {}
+          return 'intelligence';
+        })(),
         tabOrder: ['intelligence', 'ledger', 'rankings', 'related'],
         onTabKeydown(event, idx) {
           if (!event || !Array.isArray(this.tabOrder) || !this.tabOrder.length) return;
@@ -339,6 +348,13 @@ export function getPinDetailsClientStateMembers() {
         },
 
         _hydrateBreadcrumbContext() {
+          if (typeof window !== 'undefined' && window.location && window.location.search) {
+            try {
+              const rawTab = String(new URLSearchParams(window.location.search).get('tab') || '').trim().toLowerCase();
+              const aliases = { intelligence: 'intelligence', ledger: 'ledger', snapshots: 'ledger', rankings: 'rankings', serp: 'rankings', related: 'related', related_pins: 'related' };
+              if (aliases[rawTab]) this.activeTab = aliases[rawTab];
+            } catch (_) {}
+          }
           const ctx = this._resolveBreadcrumbFromUrl()
             || this._resolveBreadcrumbFromSession()
             || this._resolveBreadcrumbFromReferrer();
@@ -355,7 +371,13 @@ export function getPinDetailsClientStateMembers() {
           if (!ctx.fromUrl) return;
           this._persistBreadcrumbContext();
           if (typeof window !== 'undefined' && window.history && typeof window.history.replaceState === 'function') {
-            try { window.history.replaceState(null, '', '/pin/' + encodeURIComponent(this.pinId)); } catch (_) {}
+            try {
+              const curParams = new URLSearchParams(window.location.search || '');
+              const hasTab = Boolean(String(curParams.get('tab') || '').trim());
+              const nextUrl = '/pin/' + encodeURIComponent(this.pinId)
+                + (hasTab && this.tabOrder.includes(this.activeTab) ? ('?tab=' + encodeURIComponent(this.activeTab)) : '');
+              window.history.replaceState(null, '', nextUrl);
+            } catch (_) {}
           }
         },
 

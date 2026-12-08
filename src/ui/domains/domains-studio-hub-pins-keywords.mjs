@@ -136,7 +136,7 @@ export function getDomainsStudioHubPinsKeywordsHtml() {
                           <td class="py-3 px-3 text-right font-mono tabular-nums text-xs">
                             <div class="font-bold text-slate-900 dark:text-slate-100" x-text="formatNumber(p.saves) + ' saves'"></div>
                             <div class="text-[10px] text-slate-500 dark:text-slate-400"
-                                 x-text="formatNumber(p.repins || 0) + ' rep' + (Number(p.delta_repins_24h || 0) !== 0 ? ' (' + formatSignedDelta(p.delta_repins_24h) + ')' : '') + ' · ' + formatNumber(p.shares || 0) + ' sh'"></div>
+                                 x-text="(p.repins != null ? formatNumber(p.repins) : '—') + ' rep' + (p.delta_repins_24h != null && Number(p.delta_repins_24h) !== 0 ? ' (' + formatSignedDelta(p.delta_repins_24h) + ')' : '') + ' · ' + formatNumber(p.shares || 0) + ' sh'"></div>
                             <template x-if="(p.comments || 0) > 0 || (p.reactions || 0) > 0">
                               <div class="text-[9.5px] text-slate-400" x-text="formatNumber(p.comments || 0) + ' cm · ' + formatNumber(p.reactions || 0) + ' rx'"></div>
                             </template>
@@ -346,7 +346,7 @@ export function getDomainsStudioHubPinsKeywordsHtml() {
                                           </td>
                                           <td class="py-2 px-3 text-right">
                                             <span class="font-bold text-slate-900 dark:text-slate-100" x-text="formatNumber(slot.saves)"></span>
-                                            <span class="text-[10px] text-slate-500 dark:text-slate-400 ml-1" x-text="'/ ' + formatNumber(slot.repins || 0) + 'r'"></span>
+                                            <span class="text-[10px] text-slate-500 dark:text-slate-400 ml-1" x-text="'/ ' + (slot.repins != null ? formatNumber(slot.repins) : '—') + 'r'"></span>
                                           </td>
                                           <td class="py-2 px-3 text-right">
                                             <template x-if="getPinAgeBadgeFromDays(slot.pin_age_days, slot.created_at_pinterest)">

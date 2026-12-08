@@ -103,6 +103,9 @@ function makeEmptyV5DbSql() {
         pinterest_cookie_enc: null
       }];
     }
+    if (q.includes('FROM workspace_watchlist')) {
+      return [];
+    }
     if (q.includes('COUNT(*)') || q.includes('AS total')) {
       return [{ total: 0, total_domains: 0, cnt: 0, count: 0, tracked_profiles: 0, pins_tracked: 0, combined_reach: 0, total_impressions: 0 }];
     }

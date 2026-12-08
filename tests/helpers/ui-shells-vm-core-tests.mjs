@@ -352,7 +352,7 @@ export async function runCoreShellAndPaletteVmTests() {
       });
     }
     if (u.startsWith('/api/folders/8/creators')) {
-      return new Response(JSON.stringify({ creators: [{ id: 80, username: 'f8', is_linked: true }] }), { status: 200, headers: { 'content-type': 'application/json' } });
+      return new Response(JSON.stringify({ creators: [{ id: 80, username: 'f8', is_linked: true, is_watchlisted: true, watchlist_id: 99, watchlist_sweep_mode: 'full_sweep', watchlist_is_paused: false }] }), { status: 200, headers: { 'content-type': 'application/json' } });
     }
     return new Response(JSON.stringify({ folders: [], items: [], competitors: [], overview: {} }), { status: 200, headers: { 'content-type': 'application/json' } });
   };
@@ -373,7 +373,7 @@ export async function runCoreShellAndPaletteVmTests() {
   dashApp.$watch = () => {};
   await dashApp.initDashboard();
   await new Promise((r) => setTimeout(r, 20));
-  assert.equal(dashFetchUrls.filter((u) => u.startsWith('/api/watchlist')).length, 1, 'C-09.1: boot must fetch /api/watchlist once');
+  assert.equal(dashFetchUrls.filter((u) => u.startsWith('/api/watchlist')).length, 0, 'V6: boot must NOT fetch /api/watchlist?limit=500 (hydrates locally from SQL is_watchlisted)');
 
   const p7a = dashApp.loadFolderCreators('7');
   const inflight7 = dashApp._loadingFolderCreatorsPromise;
@@ -386,6 +386,8 @@ export async function runCoreShellAndPaletteVmTests() {
   resolveFolder7();
   await Promise.all([p7a, p7b]);
   assert.equal(dashApp.competitors[0]?.username, 'f8', 'C-09.2: newer folder request must supersede stale aborted folder');
+  dashApp.loadWatchlistStatus();
+  assert.equal(dashApp.isCreatorWatchlisted('f8'), true, 'V6: watchlistedCreators must hydrate locally from SQL is_watchlisted');
 
   dashApp.activeCreator = { id: 1, username: 'demo' };
   const slowPins = dashApp.fetchCreatorAllPins();

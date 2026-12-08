@@ -1,53 +1,14 @@
 /**
  * src/ui/command-palette-workspace-switcher.mjs
  *
- * Pure JS runtime fragment for `window.paeWorkspaceSwitcher`, Lucide icon
- * refresh scheduler, and `Ctrl+B` / `Cmd+B` sidebar toggle shortcut.
- * Composed into `src/ui/command-palette-client-app.mjs`.
+ * Pure JS runtime fragment for `window.paeWorkspaceSwitcher` and
+ * `Ctrl+B` / `Cmd+B` sidebar toggle shortcut. Icon hydration is owned
+ * centrally by `PAE.refreshIcons` in `public/shell/pae-studio-base.js`.
  */
 
 export function getWorkspaceSwitcherAndBootstrapJs() {
   return `
     (function() {
-      var _iconTimer = null;
-      var _iconRaf = null;
-      var _lastIconRunTs = 0;
-
-      function runLucidePass() {
-        _iconTimer = null;
-        _iconRaf = null;
-        if (typeof window === 'undefined' || !window.lucide || typeof window.lucide.createIcons !== 'function') {
-          return;
-        }
-        if (typeof document !== 'undefined' && typeof document.querySelector === 'function') {
-          var pendingIcon = document.querySelector('i[data-lucide], [data-lucide]:not(svg)');
-          if (!pendingIcon) return;
-        }
-        _lastIconRunTs = Date.now();
-        window.lucide.createIcons();
-      }
-
-      function refreshAppSidebarIcons() {
-        if (typeof window === 'undefined') return;
-        if (_iconTimer !== null && typeof clearTimeout === 'function') {
-          clearTimeout(_iconTimer);
-          _iconTimer = null;
-        }
-        if (_iconRaf !== null && typeof cancelAnimationFrame === 'function') {
-          cancelAnimationFrame(_iconRaf);
-          _iconRaf = null;
-        }
-        var now = Date.now();
-        var elapsed = now - _lastIconRunTs;
-        if (elapsed >= 60 && typeof requestAnimationFrame === 'function') {
-          _iconRaf = requestAnimationFrame(runLucidePass);
-        } else if (typeof setTimeout === 'function') {
-          _iconTimer = setTimeout(runLucidePass, 60);
-        } else {
-          runLucidePass();
-        }
-      }
-
       var _sharedWorkspacesPromise = null;
       var _sharedWorkspacesData = null;
 
@@ -205,24 +166,12 @@ export function getWorkspaceSwitcherAndBootstrapJs() {
       }
 
       if (typeof window !== 'undefined') {
-        if (window.PAE && !window.PAE.refreshIcons) {
-          window.PAE.refreshIcons = refreshAppSidebarIcons;
-        }
         if (window.__paeSidebarBootstrapped) {
-          refreshAppSidebarIcons();
+          if (window.PAE && typeof window.PAE.refreshIcons === 'function') window.PAE.refreshIcons();
           return;
         }
         window.__paeSidebarBootstrapped = true;
-      }
-
-      if (typeof document !== 'undefined') {
-        if (document.readyState === 'loading') {
-          document.addEventListener('DOMContentLoaded', refreshAppSidebarIcons, { once: true });
-        } else {
-          refreshAppSidebarIcons();
-        }
-        if (typeof window !== 'undefined') {
-          window.addEventListener('load', refreshAppSidebarIcons, { once: true });
+        if (typeof document !== 'undefined') {
           window.addEventListener('keydown', function(e) {
             if ((e.metaKey || e.ctrlKey) && (e.key === 'b' || e.key === 'B')) {
               var activeEl = document.activeElement;
@@ -243,7 +192,6 @@ export function getWorkspaceSwitcherAndBootstrapJs() {
             }
           });
         }
-        document.addEventListener('alpine:initialized', refreshAppSidebarIcons, { once: true });
       }
     })();`;
 }

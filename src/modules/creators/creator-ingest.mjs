@@ -105,7 +105,9 @@ export async function upsertCompetitorPins(sql, competitorId, pins, options = {}
       ...p,
       pin_id: pinId,
       competitor_id: numericId,
-      creator_username: p.creator_username || options.creator_username || p.account_username || options.account_username || null,
+      creator_username: p.is_repin === true
+        ? (p.origin_creator_username || p.creator_username || null)
+        : (p.creator_username || options.creator_username || p.account_username || options.account_username || null),
       account_username: p.account_username || options.account_username || p.creator_username || options.creator_username || null,
       title: decodeHtmlEntities(p.title || ''),
       description: decodeHtmlEntities(p.description || ''),
@@ -144,20 +146,19 @@ export async function upsertCompetitorPins(sql, competitorId, pins, options = {}
   return (res.inserted || 0) + (res.updated || 0) || cleanedPins.length;
 }
 
-async function handleDeadZeroOrOneInPinSync(sql, profile, cleanUsername, reach, views, parsedWid, nowUtcDate = null) {
+async function handleDeadZeroOrOneInPinSync(sql, profile, cleanUsername, reach, views, parsedWid) {
   if (!profile?.id) {
     return {
-      ok: true, pruned: true, deleted: true, unlinked_only: false, strike_recorded: false, username: cleanUsername,
+      ok: true, pruned: true, deleted: true, unlinked_only: false, protected: false, username: cleanUsername,
       monthly_reach: reach, profile_views: views, reason: 'DEAD_ZERO_OR_ONE_CREATOR'
     };
   }
   const pruneRes = await pruneDeadZeroOneCreators(sql, {
     competitorIds: [profile.id],
-    requireMultiStrike: true,
     includeUnsynced: true,
     confirmedDead: true,
-    ...(parsedWid !== null ? { workspaceId: parsedWid } : {}),
-    ...(nowUtcDate ? { nowUtcDate } : {})
+    deadReason: 'inactive',
+    ...(parsedWid !== null ? { workspaceId: parsedWid } : {})
   });
   const wasPurged = Number(pruneRes?.deleted_count || 0) > 0;
   const wasUnlinkedOnly = !wasPurged && Number(pruneRes?.unlinked_count || 0) > 0;
@@ -167,7 +168,6 @@ async function handleDeadZeroOrOneInPinSync(sql, profile, cleanUsername, reach, 
     pruned: wasPruned,
     deleted: wasPurged,
     unlinked_only: wasUnlinkedOnly,
-    strike_recorded: !wasPruned && Array.isArray(pruneRes?.strike_recorded_ids) && pruneRes.strike_recorded_ids.length > 0,
     protected: Array.isArray(pruneRes?.protected_ids) && pruneRes.protected_ids.length > 0,
     username: cleanUsername,
     monthly_reach: reach,
@@ -196,7 +196,6 @@ export async function syncCompetitorPins(
     profileTelemetry = null,
     workspaceId = null,
     workspace_id = null,
-    nowUtcDate = null,
     signal = null,
     fetchActivityPinsFn = fetchUserActivityPinsResource
   } = {}
@@ -239,8 +238,7 @@ export async function syncCompetitorPins(
       cleanUsername,
       Number(profileTelemetry.monthly_reach ?? 0),
       Number(profileTelemetry.profile_views ?? 0),
-      parsedSyncWid,
-      nowUtcDate
+      parsedSyncWid
     );
   }
   if (
@@ -254,8 +252,7 @@ export async function syncCompetitorPins(
       cleanUsername,
       Number(profile.monthly_reach || 0),
       Number(profile.profile_views || 0),
-      parsedSyncWid,
-      nowUtcDate
+      parsedSyncWid
     );
   }
 

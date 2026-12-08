@@ -259,7 +259,7 @@ export async function runWorkspaceTxAndCacheInvalidationTests() {
       return new Response(null, { status: 204 });
     },
     async () => {
-      // Without GITHUB_TOKEN -> skips dispatch cleanly
+      // Without GITHUB_TOKEN -> still upserts atomic competitor_profiles stub in tx, skips dispatch cleanly
       const noTokenApp = makeTestApp({ sql: wlSql, env: { GITHUB_TOKEN: '' } });
       try {
         const rNoTok = await noTokenApp.inject({
@@ -271,12 +271,12 @@ export async function runWorkspaceTxAndCacheInvalidationTests() {
         assert.equal(rNoTok.statusCode, 201);
         assert.equal(rNoTok.json().fleet_dispatched, false);
         assert.equal(dispatchCalls.length, 0);
-        assert.equal(stubInserts.length, 0);
+        assert.equal(stubInserts.length, 1);
       } finally {
         await noTokenApp.close();
       }
 
-      // With GITHUB_TOKEN -> upserts stub competitor_profiles row + dispatches crawler-pipeline.yml (0 Pinterest HTTP calls)
+      // With GITHUB_TOKEN -> upserts atomic stub + clears profile_pulse_only + dispatches crawler-pipeline.yml (0 Pinterest HTTP calls)
       const withTokenApp = makeTestApp({
         sql: wlSql,
         env: { GITHUB_TOKEN: 'ghp_test_token_123456', GITHUB_REPOSITORY: 'org/repo' }
@@ -290,7 +290,7 @@ export async function runWorkspaceTxAndCacheInvalidationTests() {
         });
         assert.equal(rPost.statusCode, 201);
         assert.equal(rPost.json().fleet_dispatched, true);
-        assert.equal(stubInserts.length, 1);
+        assert.equal(stubInserts.length, 3);
         assert.equal(dispatchCalls.length, 1);
         assert.match(dispatchCalls[0].url, /\/actions\/workflows\/crawler-pipeline\.yml\/dispatches$/);
         assert.deepEqual(dispatchCalls[0].body.inputs, {

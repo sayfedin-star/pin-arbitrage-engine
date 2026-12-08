@@ -379,10 +379,10 @@ export function getFoldersClientSettingsMembers() {
         async executePrune() {
           if (!this.activeFolderId) return;
           const count = Number(this.prunePreviewResult?.candidates_count ?? this.prunePreviewResult?.matched_count ?? 0);
-          const confirmFn = typeof window !== 'undefined' ? window.PAE?.confirm : null;
-          const confirmed = typeof confirmFn === 'function'
-            ? await confirmFn('Prune ' + count + ' matching pin(s) from this campaign?', { title: 'Prune Candidate Pins', confirmLabel: 'Prune ' + count + ' Pins', danger: true })
-            : false;
+          const confirmed = await this.confirmAction(
+            'Prune ' + count + ' matching pin(s) from this campaign?',
+            { title: 'Prune Candidate Pins', confirmLabel: 'Prune ' + count + ' Pins', danger: true }
+          );
           if (!confirmed) return;
           this.pruningLoading = true;
           try {

@@ -38,50 +38,34 @@ export function getFoldersClientPinsMembers() {
           return !d || d === 'uploaded by user' || d === 'uploaded-by-user' || d === 'organic';
         },
 
+        _toSignedInt(v) {
+          if (v === null || v === undefined || (typeof v === 'string' && v.trim() === '')) return null;
+          const n = Number(v);
+          return Number.isFinite(n) ? Math.round(n) : null;
+        },
+
         getSelectedWindowLabel() {
-          const map = { '24h': '24h Velocity', '5d': '5d Gains', '7d': '7d Gains', '10d': '10d Gains', '15d': '15d Gains', 'all': 'All-Time Saves' };
-          return map[this.selectedTimeWindow] || 'Daily Velocity';
+          return ({ '24h': '24h Velocity', '5d': '5d Gains', '7d': '7d Gains', '10d': '10d Gains', '15d': '15d Gains', all: 'All-Time Saves' })[this.selectedTimeWindow] || 'Daily Velocity';
         },
 
         getPinWindowGain(sp) {
           if (!sp) return null;
           const win = this.selectedTimeWindow;
-          const toSigned = (v) => (v === null || v === undefined || (typeof v === 'string' && v.trim() === '') || !Number.isFinite(Number(v)) ? null : Math.round(Number(v)));
-          if (win === '24h') return toSigned(sp.effective_velocity ?? sp.delta_saves_24h ?? sp.daily_save_velocity);
-          if (win === '5d') return toSigned(sp.gains_5d);
-          if (win === '7d') return toSigned(sp.gains_7d);
-          if (win === '10d') return toSigned(sp.gains_10d);
-          if (win === '15d') return toSigned(sp.gains_15d);
-          const allVal = toSigned(sp.save_count);
-          return allVal !== null ? Math.max(0, allVal) : null;
+          if (win === '24h') return this._toSignedInt(sp.effective_velocity ?? sp.delta_saves_24h ?? sp.daily_save_velocity);
+          if (win === 'all') { const v = this._toSignedInt(sp.save_count); return v !== null ? Math.max(0, v) : null; }
+          return this._toSignedInt(sp['gains_' + win]);
         },
 
         getPinWindowRepins(sp) {
           if (!sp) return null;
           const win = this.selectedTimeWindow;
-          const toSigned = (v) => (v === null || v === undefined || (typeof v === 'string' && v.trim() === '') || !Number.isFinite(Number(v)) ? null : Math.round(Number(v)));
-          if (win === 'all') {
-            const v = toSigned(sp.repin_count);
-            return v !== null ? Math.max(0, v) : null;
-          }
-          if (win === '24h') return toSigned(sp.delta_repins_24h ?? sp.daily_repin_velocity);
-          if (win === '5d') return toSigned(sp.repins_gains_5d);
-          if (win === '7d') return toSigned(sp.repins_gains_7d);
-          if (win === '10d') return toSigned(sp.repins_gains_10d);
-          if (win === '15d') return toSigned(sp.repins_gains_15d);
-          return null;
+          if (win === 'all') { const v = this._toSignedInt(sp.repin_count); return v !== null ? Math.max(0, v) : null; }
+          if (win === '24h') return this._toSignedInt(sp.delta_repins_24h ?? sp.daily_repin_velocity);
+          return this._toSignedInt(sp['repins_gains_' + win]);
         },
 
         formatVelocityPill(val) {
-          if (typeof window !== 'undefined' && window.PAE && typeof window.PAE.formatVelocity === 'function') {
-            return window.PAE.formatVelocity(val);
-          }
-          if (val === null || val === undefined || (typeof val === 'string' && val.trim() === '')) return '—';
-          const n = Number(val);
-          if (!Number.isFinite(n)) return '—';
-          const absRounded = Math.round(Math.abs(n));
-          if (absRounded === 0) return '0/d';
-          return (n > 0 ? '+' : '-') + this.formatNumber(absRounded) + '/d';
+          return window.PAE.formatSignedDelta(val, { suffix: '/d' });
         },
 
         formatPinWindowPrimary(sp) {
@@ -92,12 +76,12 @@ export function getFoldersClientPinsMembers() {
           return (gain > 0 ? '+' : '') + this.formatNumber(gain) + ' (' + this.selectedTimeWindow + ')';
         },
 
-        get clusterWindowSavesGains() {
+        _computeClusterWindowSum(metricKey, covKey, pinGetter) {
           const win = this.selectedTimeWindow;
           const summaryWin = this.crossoverData?.summary?.multi_window_gains?.[win];
-          if (summaryWin && summaryWin.saves !== undefined && summaryWin.saves !== null && Number.isFinite(Number(summaryWin.saves))) {
-            if (win !== '24h' && win !== 'all' && summaryWin.saves_coverage === 0) return null;
-            const rounded = Math.round(Number(summaryWin.saves));
+          if (summaryWin && summaryWin[metricKey] !== undefined && summaryWin[metricKey] !== null && Number.isFinite(Number(summaryWin[metricKey]))) {
+            if (win !== '24h' && win !== 'all' && summaryWin[covKey] === 0) return null;
+            const rounded = Math.round(Number(summaryWin[metricKey]));
             return win === 'all' ? Math.max(0, rounded) : rounded;
           }
           const pins = this.crossoverData?.all_pins || this.crossoverData?.super_pins || [];
@@ -105,29 +89,18 @@ export function getFoldersClientPinsMembers() {
           let sum = 0;
           let covered = 0;
           for (const p of pins) {
-            const g = this.getPinWindowGain(p);
-            if (g !== null) { sum += g; covered++; }
+            const v = pinGetter.call(this, p);
+            if (v !== null) { sum += v; covered++; }
           }
           return covered === 0 ? null : sum;
         },
 
+        get clusterWindowSavesGains() {
+          return this._computeClusterWindowSum('saves', 'saves_coverage', this.getPinWindowGain);
+        },
+
         get clusterWindowRepinsGains() {
-          const win = this.selectedTimeWindow;
-          const summaryWin = this.crossoverData?.summary?.multi_window_gains?.[win];
-          if (summaryWin && summaryWin.repins !== undefined && summaryWin.repins !== null && Number.isFinite(Number(summaryWin.repins))) {
-            if (win !== '24h' && win !== 'all' && summaryWin.repins_coverage === 0) return null;
-            const rounded = Math.round(Number(summaryWin.repins));
-            return win === 'all' ? Math.max(0, rounded) : rounded;
-          }
-          const pins = this.crossoverData?.all_pins || this.crossoverData?.super_pins || [];
-          if (!pins.length) return null;
-          let sum = 0;
-          let covered = 0;
-          for (const p of pins) {
-            const r = this.getPinWindowRepins(p);
-            if (r !== null) { sum += r; covered++; }
-          }
-          return covered === 0 ? null : sum;
+          return this._computeClusterWindowSum('repins', 'repins_coverage', this.getPinWindowRepins);
         },
 
         get clusterAvgVelocity() {
@@ -257,15 +230,21 @@ export function getFoldersClientPinsMembers() {
             const res = await (window.safeApiFetch || fetch)('/api/folders/' + this.activeFolderId + '/pin-graph-seeds', {
               method: 'POST',
               headers: { 'Content-Type': 'application/json' },
-              body: JSON.stringify({ pin_ids: pinIds, depth: 1 })
+              body: JSON.stringify({ pin_ids: pinIds, depth: 1, dispatch_now: true })
             });
             const data = await res.json().catch(() => ({}));
             if (res.ok && data.success) {
-              this.showToast('Queued ' + (data.added || pinIds.length) + ' seed pin(s) for Related Pins', 'success');
+              const count = data.added || pinIds.length;
+              this.showToast(
+                data.dispatch?.dispatched
+                  ? ('Dispatched Related Pins crawl for ' + count + ' seed pin(s)')
+                  : ('Queued ' + count + ' seed pin(s) for Related Pins'),
+                'success'
+              );
               this.selectedStudioPinIds = [];
               await this.loadPinGraphSeeds();
             } else {
-              this.showToast(data.error || 'Failed to queue Related Pins seeds', 'error');
+              this.showToast(data.message || data.error || 'Failed to launch Related Pins crawl', 'error');
             }
           } catch (err) {
             this.showToast('Network error: ' + err.message, 'error');
@@ -454,10 +433,6 @@ export function getFoldersClientPinsMembers() {
             'Keywords: ' + (kws.join(', ') || 'Campaign Discovery'),
             'Visual Tags: ' + (tags.join(', ') || 'None')
           ].join('\\n');
-          if (typeof window !== 'undefined' && window.PAE && typeof window.PAE.copyText === 'function') {
-            window.PAE.copyText(blueprint, { toast: true, successMessage: 'Copied blueprint for Pin #' + sp.pin_id });
-          } else if (typeof navigator !== 'undefined' && navigator.clipboard) {
-            navigator.clipboard.writeText(blueprint).then(() => this.showToast('Copied blueprint for Pin #' + sp.pin_id, 'success')).catch(() => {});
-          }
+          window.PAE.copyText(blueprint, { toast: true, successMessage: 'Copied blueprint for Pin #' + sp.pin_id });
         }`;
 }

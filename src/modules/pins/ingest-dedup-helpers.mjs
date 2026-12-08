@@ -6,7 +6,9 @@
  */
 
 import { buildRichPinMetadataPayload, isSyntheticGarbageTitle, sanitizeVisualAnnotations } from '../../domain/pin-intelligence.mjs';
+import { extractAuthenticPinTitle } from '../../domain/pin-title-engine.mjs';
 import { decodeHtmlEntities, toSafePrimitiveString, extractImageSignature, deriveIsLinkless, isOrganicLinklessDomain } from '../../domain/normalizers.mjs';
+import { UNHYDRATED_GRID_REPIN_RESOURCES, isTrueIdeaPin } from '../../core/pinterest/pin-formatter-helpers.mjs';
 
 const maxMetric = (cur, inc) => (cur != null ? Math.max(Number(cur), inc) : inc);
 const primNum = (v) => ((typeof v === 'number' || typeof v === 'string') && v !== '' && Number.isFinite(Number(v)) ? Number(v) : null);
@@ -21,14 +23,24 @@ export function mergeDuplicateMasterRow(existing, p, ctx, h) {
   const createdAtIso = h.safeParseIsoTimestamp(p.created_at_pinterest || p.created_at) || existing.created_at_pinterest;
   const canon = h.extractCanonicalUmpFields(p, richMeta, { pinId: pid, createdAtIso, existingIsRepin: existing.is_repin, destUrl, cleanDomain });
   const effSaves = p.has_explicit_saves !== undefined ? p.has_explicit_saves : (p.is_hydrated === false ? false : undefined);
-  const effRepins = p.has_explicit_repins !== undefined ? p.has_explicit_repins : (p.is_hydrated === false ? false : undefined);
+  const srcTag = String(p._source || p.resource || '');
+  const isPidgetsRepin = p._repin_source === 'pidgets';
+  const isUnhydratedRepinSrc = Boolean(p._repin_unhydrated === true || UNHYDRATED_GRID_REPIN_RESOURCES.has(srcTag));
+  let effRepins = p.has_explicit_repins !== undefined ? p.has_explicit_repins : (p.is_hydrated === false ? false : undefined);
+  if (!isPidgetsRepin && isUnhydratedRepinSrc) effRepins = false;
   const incomingSaves = h.parseStrictNonNegMetric(p.save_count ?? p.saves, effSaves);
   const incomingRepins = h.parseStrictNonNegMetric(p.repin_count ?? p.repins, effRepins);
+  const incomingExplicitRepins = Boolean(
+    incomingRepins !== null && (incomingRepins > 0 || isPidgetsRepin || (!isUnhydratedRepinSrc && effRepins !== false))
+  );
   const incomingCached = Boolean(p.from_hydration_cache === true || p.scrape_failed === true || p.fromCache === true);
   const incomingWasLive = p.was_live_scraped !== undefined ? Boolean(p.was_live_scraped) : Boolean(!incomingCached && incomingSaves !== null);
 
   if (incomingSaves !== null) existing.save_count = maxMetric(existing.save_count, incomingSaves);
-  if (incomingRepins !== null) existing.repin_count = maxMetric(existing.repin_count, incomingRepins);
+  if (incomingRepins !== null && (incomingRepins > 0 || incomingExplicitRepins)) {
+    existing.repin_count = maxMetric(existing.repin_count, incomingRepins);
+    existing.has_explicit_repins = Boolean(existing.has_explicit_repins || incomingExplicitRepins);
+  }
   for (const [k, alt] of [['comment_count', 'comments'], ['share_count', 'shares']]) {
     const val = h.parseStrictNonNegMetric(p[k] ?? p[alt]);
     if (val !== null) existing[k] = maxMetric(existing[k], val);
@@ -51,8 +63,12 @@ export function mergeDuplicateMasterRow(existing, p, ctx, h) {
   existing.was_live_scraped = Boolean(existing.was_live_scraped || incomingWasLive);
   existing.is_cached_carryover = Boolean(existing.is_cached_carryover && incomingCached && !existing.was_live_scraped);
 
-  const candidateTitle = decodeHtmlEntities(toSafePrimitiveString(p.title)).trim();
-  if (((!existing.title || isSyntheticGarbageTitle(existing.title, pid)) && candidateTitle && !isSyntheticGarbageTitle(candidateTitle, pid)) || (!existing.title && candidateTitle)) existing.title = candidateTitle;
+  const incTitleInfo = extractAuthenticPinTitle({ ...p, pin_id: pid, destination_url: destUrl || existing.destination_url, metadata: richMeta });
+  const existingTier = Number(existing.title_tier || 0);
+  if (incTitleInfo.title && (incTitleInfo.title_tier > existingTier || !existing.title || isSyntheticGarbageTitle(existing.title, pid))) {
+    existing.title = incTitleInfo.title;
+    existing.title_tier = incTitleInfo.title_tier;
+  }
   const incDesc = decodeHtmlEntities(toSafePrimitiveString(p.description)).trim();
   if (!existing.description && incDesc) existing.description = incDesc;
   const incAlt = decodeHtmlEntities(toSafePrimitiveString(p.alt_text)).trim();
@@ -65,7 +81,15 @@ export function mergeDuplicateMasterRow(existing, p, ctx, h) {
   const safeDomain = safeCleanDomain || (domainRaw && !isOrganicLinklessDomain(domainRaw) ? domainRaw : null);
   if ((!existing.clean_domain || isOrganicLinklessDomain(existing.clean_domain)) && safeCleanDomain) existing.clean_domain = safeCleanDomain;
   if ((!existing.domain || isOrganicLinklessDomain(existing.domain)) && safeDomain) existing.domain = safeDomain;
-  if (!existing.creator_username && (p.creator_username || p.account_username || cleanAccount)) existing.creator_username = h.cleanHandle(p.creator_username || p.account_username || cleanAccount);
+  const mergedIsRepin = Boolean(existing.is_repin || canon.is_repin);
+  const incHandle = h.cleanHandle(p.creator_username || p.account_username || cleanAccount);
+  const mergedOrigin = existing.origin_creator_username || canon.origin_creator_username || null;
+  if (mergedIsRepin) {
+    existing.pinner_username = existing.pinner_username || canon.pinner_username || incHandle || existing.creator_username || null;
+    existing.creator_username = mergedOrigin;
+  } else if (!existing.creator_username && incHandle) {
+    existing.creator_username = incHandle;
+  }
   const incColor = toSafePrimitiveString(p.dominant_color || p.dominantColor).trim();
   if ((!existing.dominant_color || existing.dominant_color === '#888888') && incColor) existing.dominant_color = incColor;
   const incAnns = h.extractVisualAnnotations(p);
@@ -86,14 +110,20 @@ export function mergeDuplicateMasterRow(existing, p, ctx, h) {
   });
   if ((!existing.upload_provenance || existing.upload_provenance === 'UNKNOWN') && canon.upload_provenance && canon.upload_provenance !== 'UNKNOWN') existing.upload_provenance = canon.upload_provenance;
   for (const textCol of UMP_TEXT_COLS) if (!existing[textCol] && canon[textCol]) existing[textCol] = canon[textCol];
-  const incomingMethod = toSafePrimitiveString(p.creation_method || p.method).trim();
+  const rawIncomingMethod = toSafePrimitiveString(p.creation_method || p.method).trim();
+  const incomingMethod = (rawIncomingMethod.toLowerCase() === 'idea_pin' && !isTrueIdeaPin({ ...p, destination_url: destUrl || existing.destination_url, domain: cleanDomain || existing.clean_domain, is_linkless: existing.is_linkless }))
+    ? 'pinterest_platform'
+    : rawIncomingMethod;
   if ((!existing.creation_method || existing.creation_method === 'pinterest_platform' || existing.creation_method === 'unhydrated_stub')
     && incomingMethod && incomingMethod.toLowerCase() !== 'unhydrated_stub') {
     existing.creation_method = incomingMethod;
   }
   existing.is_product = Boolean(existing.is_product || p.is_product || richMeta.is_product);
   existing.is_video = Boolean(existing.is_video || p.is_video || richMeta.is_video);
-  existing.metadata = richMeta;
+  existing.metadata = {
+    ...richMeta,
+    ...(Number(existing.title_tier || 0) > 0 ? { title_tier: Number(existing.title_tier) } : {})
+  };
 }
 
 export function mergeSerpPositionRow(serpPositionDedupMap, p, { pid, kwId, wid }) {

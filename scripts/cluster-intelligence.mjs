@@ -38,7 +38,10 @@ import {
   evaluateSeedDedupBeforeCrawl
 } from './lib/cluster-intel-campaign.mjs';
 import { crawlSeed } from './lib/cluster-intel-crawl.mjs';
-import { finalizeCrawledSeedStaging } from './lib/cluster-intel-staging.mjs';
+import {
+  fetchDueWatchlistPinSeeds,
+  finalizeCrawledSeedStaging
+} from './lib/cluster-intel-staging.mjs';
 
 export function buildTargetPinSeeds(rawIds, {
   existingMap = new Map(),
@@ -139,6 +142,7 @@ async function main({ signal = null, dispatcher = null } = {}) {
 
   const workspaceFilterId = parseOptionalWorkspaceIdEnv(process.env.WORKSPACE_ID);
   const folderFilterId = parseOptionalWorkspaceIdEnv(process.env.FOLDER_ID);
+  const crawlMode = String(process.env.CRAWL_MODE || 'seed_deep').trim().toLowerCase();
   if (workspaceFilterId !== null) {
     console.log(`[*] Workspace filter active: WORKSPACE_ID=${workspaceFilterId}`);
   }
@@ -177,13 +181,15 @@ async function main({ signal = null, dispatcher = null } = {}) {
     `);
 
     const existingMap = new Map((existing || []).map((s) => [String(s.pin_id), s]));
-    const matchedCampaignSeeds = await fetchQueuedCampaignPinGraphSeeds(sql, {
-      pinIds: rawIds,
-      workspaceId: workspaceFilterId,
-      folderId: folderFilterId,
-      includeAllStatuses: true,
-      limit: Math.min(500, Math.max(20, rawIds.length * 5))
-    });
+    const matchedCampaignSeeds = crawlMode === 'watchlist_pins'
+      ? []
+      : await fetchQueuedCampaignPinGraphSeeds(sql, {
+          pinIds: rawIds,
+          workspaceId: workspaceFilterId,
+          folderId: folderFilterId,
+          includeAllStatuses: true,
+          limit: Math.min(500, Math.max(20, rawIds.length * 5))
+        });
     const campaignLinksByPin = new Map();
     for (const cs of matchedCampaignSeeds) {
       const list = campaignLinksByPin.get(cs.pin_id) || [];
@@ -196,6 +202,19 @@ async function main({ signal = null, dispatcher = null } = {}) {
       workspaceFilterId,
       folderFilterId
     });
+  } else if (crawlMode === 'watchlist_pins') {
+    const effectiveShardTot = (shardTot !== null && !isNaN(shardTot) && shardTot > 0) ? shardTot : 20;
+    console.log('[*] Querying due active Watchlist Pins needing related extraction...');
+    seedsToProcess = await sqlWithRetry(() => fetchDueWatchlistPinSeeds(sql, {
+      workspaceId: workspaceFilterId,
+      shardIdx,
+      shardTotal: effectiveShardTot,
+      limit: 100
+    }));
+    if (shardIdx !== null && seedsToProcess.length === 0) {
+      console.log(`[+] Shard ${shardIdx + 1}/${effectiveShardTot}: No Watchlist Pins assigned to this shard index. Exiting cleanly.`);
+      return;
+    }
   } else {
     const effectiveShardTot = (shardTot !== null && !isNaN(shardTot) && shardTot > 0) ? shardTot : 20;
     console.log('[*] Querying seeds needing crawl (gated by 14-day seed_dedup_days)...');

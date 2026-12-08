@@ -27,11 +27,7 @@ export function getPinDetailsClientCampaignsMembers() {
               this.showToast('Failed to load campaigns list: ' + (err?.message || 'network error'), 'error');
             }
           }
-          if (typeof this.$nextTick === 'function') {
-            this.$nextTick(() => {
-              if (typeof window !== 'undefined' && window.lucide) window.lucide.createIcons();
-            });
-          }
+          this._refreshIcons();
         },
 
         get uniqueTrackedCampaigns() {
@@ -191,14 +187,18 @@ export function getPinDetailsClientCampaignsMembers() {
             const res = await fetcher('/api/folders/' + encodeURIComponent(this.v4SelectedFolderId) + '/pin-graph-seeds', {
               method: 'POST',
               headers: { 'Content-Type': 'application/json', Accept: 'application/json' },
-              body: JSON.stringify({ pin_ids: [String(this.pinId)], source_type: 'manual' })
+              body: JSON.stringify({ pin_ids: [String(this.pinId)], source_type: 'manual', dispatch_now: true })
             });
             const data = await res.json().catch(() => ({}));
             if (res.ok && data?.success) {
-              this.showToast('Queued Pin #' + this.pinId + ' as campaign graph seed');
+              this.showToast(
+                data?.dispatch?.dispatched
+                  ? ('Dispatched Related Pins crawl for Pin #' + this.pinId)
+                  : ('Queued Pin #' + this.pinId + ' as campaign graph seed')
+              );
               this.v4CampaignModalOpen = false;
             } else {
-              this.showToast(data?.error || 'Failed to queue graph seed', 'error');
+              this.showToast(data?.message || data?.error || 'Failed to launch Related Pins crawl', 'error');
             }
           } catch (err) {
             this.showToast('Seed queue error: ' + err.message, 'error');

@@ -8,6 +8,7 @@
 
 import { toSafePrimitiveString } from './normalizers.mjs';
 import { normalizeWordLemma } from './pin-intelligence-domain.mjs';
+import { extractAuthenticPinTitle } from './pin-title-engine.mjs';
 
 const ANNOTATION_STOPWORDS = new Set([
   'the', 'and', 'for', 'with', 'from', 'that', 'this', 'your', 'you', 'are', 'was',
@@ -215,74 +216,11 @@ export function isSyntheticGarbageTitle(rawTitle, pinId = '') {
 export function resolveCanonicalPinTitle(pin) {
   if (!pin || typeof pin !== 'object') return 'Pinterest Pin';
   const pinId = toSafePrimitiveString(pin.pin_id || pin.id).trim();
-  const meta = (pin.metadata && typeof pin.metadata === 'object') ? pin.metadata : {};
 
-  // Tier 1: Direct Title or Rich SEO Title
-  const candidates = [
-    pin.title,
-    pin.grid_title,
-    meta.seo_title,
-    meta.rich_metadata?.title,
-    meta.rich_metadata?.article_title,
-    meta.grid_title,
-    pin.seo_alt_text
-  ];
-  for (const cand of candidates) {
-    if (cand && typeof cand === 'string') {
-      const cleaned = cand
-        .replace(/\s*\|\s*Pinterest\s*$/i, '')
-        .replace(/\s+/g, ' ')
-        .trim();
-      if (!isSyntheticGarbageTitle(cleaned, pinId)) {
-        return cleaned.slice(0, 140);
-      }
-    }
-  }
-
-  // Tier 2: Destination URL Slug
-  const rawUrl = pin.destination_url || pin.link || meta.tracked_link || meta.utm_link || '';
-  if (rawUrl && typeof rawUrl === 'string' && rawUrl.startsWith('http')) {
-    try {
-      const u = new URL(rawUrl);
-      const segments = u.pathname
-        .split('/')
-        .map((s) => s.trim())
-        .filter((s) => s && !/^(index|home|page|post|blog|p|pin|article|category|tag|archives|\d+)(\.[a-z0-9]+)?$/i.test(s));
-      const lastSeg = segments[segments.length - 1];
-      if (lastSeg) {
-        const slugText = decodeURIComponent(lastSeg)
-          .replace(/\.[a-z0-9]{2,5}$/i, '')
-          .replace(/[-_]+/g, ' ')
-          .replace(/\b\d{4,}\b/g, '')
-          .replace(/\s+/g, ' ')
-          .trim();
-        if (slugText.length >= 5 && slugText.split(' ').length >= 2 && !isSyntheticGarbageTitle(slugText, pinId)) {
-          return formatTagTitleCase(slugText).slice(0, 120);
-        }
-      }
-    } catch (_) {}
-  }
-
-  // Tier 3: Alt Text or Description First Sentence
-  const descCandidates = [
-    pin.alt_text,
-    pin.seo_alt_text,
-    meta.alt_text,
-    pin.description,
-    meta.description
-  ];
-  for (const rawDesc of descCandidates) {
-    if (rawDesc && typeof rawDesc === 'string') {
-      const firstClause = rawDesc
-        .replace(/https?:\/\/\S+/gi, '')
-        .replace(/#\S+/g, '')
-        .split(/[.!?\n|]/)[0]
-        .replace(/\s+/g, ' ')
-        .trim();
-      if (firstClause.length >= 6 && !isSyntheticGarbageTitle(firstClause, pinId)) {
-        return firstClause.slice(0, 120);
-      }
-    }
+  // Tiers 1-3: Delegate through canonical L0 extractAuthenticPinTitle (Store-Raw / Decode-1x preserving raw entities)
+  const authentic = extractAuthenticPinTitle(pin, { allowSlugFallback: true, allowTagFallback: false, decodeEntities: false });
+  if (authentic.title) {
+    return authentic.title;
   }
 
   // Tier 4: Visual Annotations Synthesis

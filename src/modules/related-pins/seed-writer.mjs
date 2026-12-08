@@ -71,6 +71,21 @@ export async function bulkCreateClusterSeedsService(
           AND cpgs.status = 'crawled'
           AND (${wid}::int IS NOT NULL AND cpgs.workspace_id <> ${wid})
       )
+      AND NOT EXISTS (
+        SELECT 1
+        FROM competitor_seed_pins csp
+        WHERE csp.pin_id = cluster_seeds.pin_id
+          AND csp.last_crawled_at IS NOT NULL
+          AND (${wid}::int IS NOT NULL AND csp.workspace_id <> ${wid})
+      )
+      AND NOT EXISTS (
+        SELECT 1
+        FROM workspace_watchlist ww
+        WHERE ww.entity_type = 'pin'
+          AND ww.entity_key = cluster_seeds.pin_id
+          AND ww.last_swept_at IS NOT NULL
+          AND (${wid}::int IS NOT NULL AND ww.workspace_id <> ${wid})
+      )
       RETURNING pin_id, label, is_competitor, last_crawled_at;
     `;
 

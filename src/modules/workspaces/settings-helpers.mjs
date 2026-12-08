@@ -40,6 +40,8 @@ export const DEFAULT_WORKSPACE_SETTINGS = Object.freeze({
   watchlist_daily_metrics_enabled: true,
   watchlist_full_sweep_enabled: true,
   watchlist_sweep_interval_days: 7,
+  watchlist_pins_auto_related_enabled: false,
+  watchlist_pins_related_limit: 30,
   execution_mode: 'fleet',
   extraction_targets: {
     search: { enabled: true, target_pins: 500 },
@@ -109,6 +111,14 @@ export function normalizeWatchlistSweepInterval(raw, fallback = 7) {
     }
   }
   return closest;
+}
+
+/**
+ * Clamps `watchlist_pins_related_limit` strictly to `[10, 50]` (default `30`), matching migration 004 CHECK.
+ */
+export function normalizeWatchlistPinsRelatedLimit(raw, fallback = 30) {
+  const safeFallback = clampInt(fallback, 30, 10, 50);
+  return clampInt(raw, safeFallback, 10, 50);
 }
 
 /**

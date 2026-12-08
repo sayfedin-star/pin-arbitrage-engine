@@ -74,12 +74,13 @@ export async function getOrSyncBoardDetail(sql, username, boardNameOrSlug, optio
           url ILIKE ${'%' + escapeSqlWildcards(encodeURIComponent(rawBoard.toLowerCase().replace(/\s+/g, '-'))) + '%'} ESCAPE '\\' OR
           url ILIKE ${'%' + escapeSqlWildcards(rawBoard.toLowerCase().replace(/\s+/g, '-')) + '%'} ESCAPE '\\'
         )
-      ORDER BY (CASE WHEN board_id NOT LIKE 'cb-%' THEN 0 ELSE 1 END) ASC, pin_count DESC
+      ORDER BY (CASE WHEN board_id NOT LIKE 'cb-%' THEN 0 ELSE 1 END) ASC, pin_count DESC NULLS LAST
       LIMIT 1;
     `;
     existingBoard = Array.isArray(rows) ? (rows[0] || null) : null;
   }
 
+  const toNullableNum = (v) => (v === null || v === undefined || v === '' ? null : (Number.isFinite(Number(v)) ? Number(v) : null));
   const existingMeta = (typeof existingBoard?.metadata === 'object' && existingBoard?.metadata !== null) ? existingBoard.metadata : {};
   const existingVase = decodeWireBoardVase(
     Array.isArray(existingBoard?.board_vase) && existingBoard.board_vase.length > 0 ? existingBoard.board_vase : existingMeta.board_vase
@@ -92,13 +93,13 @@ export async function getOrSyncBoardDetail(sql, username, boardNameOrSlug, optio
     pin_count: Number(existingBoard.pin_count || 0),
     follower_count: Number(existingBoard.follower_count || 0),
     section_count: Number(existingBoard.section_count ?? existingMeta.section_count ?? 0),
-    total_saves: Number(existingBoard.total_saves || 0),
-    total_repins: Number(existingBoard.total_repins || 0),
-    saves_gain_last_sweep: Number(existingBoard.saves_gain_last_sweep || 0),
-    repins_gain_last_sweep: Number(existingBoard.repins_gain_last_sweep || 0),
-    pins_gain_last_sweep: Number(existingBoard.pins_gain_last_sweep || 0),
+    total_saves: toNullableNum(existingBoard.total_saves),
+    total_repins: toNullableNum(existingBoard.total_repins),
+    saves_gain_last_sweep: toNullableNum(existingBoard.saves_gain_last_sweep),
+    repins_gain_last_sweep: toNullableNum(existingBoard.repins_gain_last_sweep),
+    pins_gain_last_sweep: toNullableNum(existingBoard.pins_gain_last_sweep),
     last_swept_at: existingBoard.last_swept_at || null,
-    image_cover_url: sanitizeBoardCoverUrl(existingBoard.image_cover_url) || sanitizeBoardCoverUrl(existingMeta.image_cover_url),
+    image_cover_url: sanitizeBoardCoverUrl(existingBoard.image_cover_url) || sanitizeBoardCoverUrl(existingMeta.image_cover_url) || sanitizeBoardCoverUrl(existingMeta.cover_url),
     description: decodeHtmlEntities(toSafePrimitiveString(existingBoard.description) || toSafePrimitiveString(existingMeta.description)),
     board_vase: existingVase,
     last_pinned_at: existingBoard.last_pinned_at || null,
@@ -196,7 +197,7 @@ export async function getOrSyncBoardDetail(sql, username, boardNameOrSlug, optio
               url = EXCLUDED.url,
               pin_count = GREATEST(competitor_boards.pin_count, EXCLUDED.pin_count),
               follower_count = EXCLUDED.follower_count,
-              section_count = GREATEST(competitor_boards.section_count, EXCLUDED.section_count),
+              section_count = EXCLUDED.section_count,
               board_created_at = COALESCE(EXCLUDED.board_created_at, competitor_boards.board_created_at),
               metadata = EXCLUDED.metadata,
               updated_at = NOW();
@@ -215,11 +216,11 @@ export async function getOrSyncBoardDetail(sql, username, boardNameOrSlug, optio
       pin_count: Number(scraped.pin_count || 0),
       follower_count: Number(scraped.follower_count || 0),
       section_count: sectionCount,
-      total_saves: Number(existingBoard?.total_saves || 0),
-      total_repins: Number(existingBoard?.total_repins || 0),
-      saves_gain_last_sweep: Number(existingBoard?.saves_gain_last_sweep || 0),
-      repins_gain_last_sweep: Number(existingBoard?.repins_gain_last_sweep || 0),
-      pins_gain_last_sweep: Number(existingBoard?.pins_gain_last_sweep || 0),
+      total_saves: toNullableNum(existingBoard?.total_saves),
+      total_repins: toNullableNum(existingBoard?.total_repins),
+      saves_gain_last_sweep: toNullableNum(existingBoard?.saves_gain_last_sweep),
+      repins_gain_last_sweep: toNullableNum(existingBoard?.repins_gain_last_sweep),
+      pins_gain_last_sweep: toNullableNum(existingBoard?.pins_gain_last_sweep),
       last_swept_at: existingBoard?.last_swept_at || null,
       image_cover_url: safeCoverUrl,
       description: decodedDesc,

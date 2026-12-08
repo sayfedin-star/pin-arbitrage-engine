@@ -41,6 +41,7 @@ import {
   normalizeRelatedPinEngineMode,
   parsePositiveWorkspaceId
 } from '../workspaces/context.mjs';
+import { workspaceOwnsCrawledGraphSeedSql } from '../workspaces/seed-ownership-sql.mjs';
 
 function isDbCacheCompatibleWithEngineMode(matches, requestedEngineMode) {
   if (!Array.isArray(matches) || matches.length === 0) return false;
@@ -141,28 +142,13 @@ async function lookupSeedPinRow(sql, cleanPin) {
 async function loadExistingRelatedGraphPreview(sql, cleanPin, seedRow, wid, limit = 24) {
   if (!sql || typeof sql !== 'function') return { total: 0, matches: [] };
   const numericWid = parsePositiveWorkspaceId(wid) || DEFAULT_WORKSPACE_ID;
-  const wsSeedGateSql = sql`
-    (
-      EXISTS (
-        SELECT 1 FROM campaign_pin_graph_seeds cpgs
-        WHERE cpgs.workspace_id = ${numericWid}
-          AND cpgs.seed_pin_id = cgn.seed_pin_id
-          AND (cpgs.status = 'crawled' OR cpgs.last_crawled_at IS NOT NULL)
-      )
-      OR EXISTS (
-        SELECT 1 FROM competitor_seed_pins csp
-        WHERE csp.workspace_id = ${numericWid}
-          AND csp.pin_id = cgn.seed_pin_id
-          AND (csp.last_crawled_at IS NOT NULL OR cgn.extracted_at >= csp.created_at)
-      )
-    )
-  `;
+  const wsSeedGateSql = workspaceOwnsCrawledGraphSeedSql(sql, numericWid, 'cgn.seed_pin_id');
   try {
     const [rows, countRows] = await Promise.all([
       sql`
         SELECT
           cgn.candidate_pin_id,
-          COALESCE(ump.title, cgn.title) AS title,
+          COALESCE(NULLIF(BTRIM(ump.title), ''), NULLIF(BTRIM(cgn.title), '')) AS title,
           COALESCE(ump.image_url, cgn.image_url) AS image_url,
           COALESCE(ump.clean_domain, cgn.domain, '') AS domain,
           COALESCE(ump.destination_url, cgn.destination_url, '') AS destination_url,

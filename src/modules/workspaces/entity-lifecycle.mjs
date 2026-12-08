@@ -14,6 +14,7 @@
 import { parseStrictPositiveInt } from '../../lib/validators.mjs';
 import { runInTx } from '../../db/client.mjs';
 import { DEFAULT_WORKSPACE_ID, parsePositiveWorkspaceId } from './settings-helpers.mjs';
+import { clusterSeedHasAnyOwnerSql } from './seed-ownership-sql.mjs';
 
 export { parseStrictPositiveInt };
 
@@ -283,7 +284,13 @@ export async function deleteWorkspaceWithOrphanReap(sql, workspaceId, { ownerUse
       UNION
       SELECT DISTINCT csp.pin_id AS pin_id
       FROM competitor_seed_pins csp
-      WHERE csp.workspace_id = ${wid};
+      WHERE csp.workspace_id = ${wid}
+      UNION
+      SELECT DISTINCT ww.entity_key AS pin_id
+      FROM workspace_watchlist ww
+      WHERE ww.workspace_id = ${wid}
+        AND ww.entity_type = 'pin'
+        AND ww.last_swept_at IS NOT NULL;
     `;
     const affectedSeedPinIds = Array.from(new Set(
       (seedRows || []).map((r) => String(r?.pin_id || '').trim()).filter(Boolean)
@@ -315,9 +322,9 @@ export async function deleteWorkspaceWithOrphanReap(sql, workspaceId, { ownerUse
     }
     if (affectedCompetitorIds.length > 0) {
       await tx`DELETE FROM folder_competitor_items WHERE workspace_id = ${wid};`;
-      await tx`DELETE FROM workspace_watchlist WHERE workspace_id = ${wid};`;
       await tx`DELETE FROM workspace_creator_tracked_pins WHERE workspace_id = ${wid};`;
     }
+    await tx`DELETE FROM workspace_watchlist WHERE workspace_id = ${wid};`;
 
     await reapOrphanedKeywordsAfterUnlink(tx, affectedKeywordIds, wid);
     await reapOrphanedCreatorsAfterUnlink(tx, affectedCompetitorIds, wid);
@@ -331,8 +338,7 @@ export async function deleteWorkspaceWithOrphanReap(sql, workspaceId, { ownerUse
       await tx`
         DELETE FROM cluster_seeds cs
         WHERE cs.pin_id = ANY(${affectedSeedPinIds}::text[])
-          AND NOT EXISTS (SELECT 1 FROM campaign_pin_graph_seeds cpgs WHERE cpgs.seed_pin_id = cs.pin_id)
-          AND NOT EXISTS (SELECT 1 FROM competitor_seed_pins csp WHERE csp.pin_id = cs.pin_id);
+          AND NOT ${clusterSeedHasAnyOwnerSql(tx, 'cs')};
       `;
     }
     return deleted;

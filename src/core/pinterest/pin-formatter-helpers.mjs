@@ -16,7 +16,7 @@ export { cleanDecodedText, extractAnnotations } from './pin-formatter-annotation
 
 export const NUMERIC_PIN_ID_REGEX = /^\d{10,30}$/;
 
-const UNHYDRATED_GRID_REPIN_RESOURCES = new Set([
+export const UNHYDRATED_GRID_REPIN_RESOURCES = new Set([
   'BaseSearchResource',
   'BestPinsFeedAltResource',
   'RelatedPinFeedResource',
@@ -24,7 +24,10 @@ const UNHYDRATED_GRID_REPIN_RESOURCES = new Set([
   'UserHomefeedResource',
   'BoardContentRecommendationResource',
   'BoardFeedResource',
-  'SearchTabResource'
+  'SearchTabResource',
+  'PinResource',
+  'UserPinsResource',
+  'UserActivityPinsResource'
 ]);
 
 /**
@@ -76,16 +79,15 @@ export function extractPinMetrics(pin, st) {
     pin.has_explicit_saves === false
   );
 
-  const isHydratedRepinProof = Boolean(
-    pin.is_hydrated === true ||
-    pin.has_explicit_repins === true ||
-    pin._repin_source === 'pidgets'
+  const sourceTag = String(pin._source || pin.resource || '');
+  const isPidgetsRepin = pin._repin_source === 'pidgets';
+  const isKnownUnhydratedRepinSource = Boolean(
+    pin._repin_unhydrated === true || UNHYDRATED_GRID_REPIN_RESOURCES.has(sourceTag)
   );
-  const isUnhydratedGridRepin = !isHydratedRepinProof && Boolean(
-    pin._repin_unhydrated === true ||
-    UNHYDRATED_GRID_REPIN_RESOURCES.has(String(pin._source || '')) ||
-    UNHYDRATED_GRID_REPIN_RESOURCES.has(String(pin.resource || ''))
+  const isHydratedRepinProof = isPidgetsRepin || (
+    !isKnownUnhydratedRepinSource && Boolean(pin.is_hydrated === true || pin.has_explicit_repins === true)
   );
+  const isUnhydratedGridRepin = !isHydratedRepinProof && isKnownUnhydratedRepinSource;
 
   let repins = null;
   if (
@@ -200,52 +202,65 @@ export function extractPinMetrics(pin, st) {
 }
 
 /**
+ * Canonical SSOT classifier for genuine native Pinterest Idea/Story Pins.
+ * Returns true ONLY when real native story pages/blocks exist OR a linkless story pin has no direct outbound URL.
+ * Never classifies direct-outbound-link standard image pins with bare `story_pin_data_id` as `idea_pin`.
+ */
+export function isTrueIdeaPin(pin) {
+  if (!pin || typeof pin !== 'object') return false;
+  const sp = pin.story_pin_data || pin.storyPinData || pin.pin_join?.story_pin_data || pin.pinJoin?.storyPinData || null;
+  const pages = Array.isArray(sp?.pages) ? sp.pages : [];
+  if (pages.length > 1 || Number(sp?.page_count || 0) > 1) return true;
+  if (pages.length === 1 && Array.isArray(pages[0]?.blocks) && pages[0].blocks.length > 0) return true;
+
+  const rawLink = safeString(pin.link || pin.destination_url || pin.tracked_link || pin.utm_link || '');
+  const normDom = normalizeDomain(pin.domain || '', rawLink);
+  const hasDirectOutbound = Boolean(
+    rawLink &&
+    pin.is_linkless !== true &&
+    pin.is_go_linkless !== true &&
+    pin.isGoLinkless !== true &&
+    normDom &&
+    normDom !== 'uploaded by user' &&
+    !normDom.endsWith('pinterest.com') &&
+    normDom !== 'pin.it'
+  );
+  if (hasDirectOutbound) return false;
+
+  return Boolean(
+    sp || pin.story_pin_data_id || pin.storyPinDataId ||
+    pin.is_story_pin === true || pin.isStoryPin === true || pin.is_idea_pin === true
+  );
+}
+
+/**
  * Classifies carousel/video/idea/product media flags and canonical creation method.
  */
 export function extractCreationMethodAndMedia(pin, { hasExplicitSaves, isUnhydratedStub }) {
   const isCarousel = Boolean(
-    pin.is_carousel ||
-    pin.isCarousel ||
-    pin.method === 'carousel' ||
-    pin.creation_method === 'carousel' ||
-    pin.creationMethod === 'carousel' ||
-    pin.type === 'carousel' ||
+    pin.is_carousel || pin.isCarousel || pin.method === 'carousel' ||
+    pin.creation_method === 'carousel' || pin.creationMethod === 'carousel' || pin.type === 'carousel' ||
     (Array.isArray(pin.carousel_data?.slots) && pin.carousel_data.slots.length > 0) ||
     (Array.isArray(pin.carouselData?.slots) && pin.carouselData.slots.length > 0) ||
     (Array.isArray(pin.carousel_slots) && pin.carousel_slots.length > 0)
   );
   const isVideoPin = Boolean(
-    pin.is_video ||
-    pin.isVideo ||
-    pin.isVideoPin ||
-    pin.video_status ||
-    pin.videos?.video_list ||
-    pin.videos === true ||
+    pin.is_video || pin.isVideo || pin.isVideoPin || pin.video_status ||
+    pin.videos?.video_list || pin.videos === true ||
     (Array.isArray(pin.story_pin_data?.pages) && pin.story_pin_data.pages.some((page) =>
       Array.isArray(page?.blocks) && page.blocks.some((b) => b?.video != null || b?.block_type === 3)
     ))
   );
-  const isIdeaPin = Boolean(
-    pin.story_pin_data ||
-    pin.storyPinData ||
-    pin.story_pin_data_id ||
-    pin.is_story_pin ||
-    pin.isStoryPin ||
-    pin.is_idea_pin
-  );
+  const isIdeaPin = isTrueIdeaPin(pin);
 
   const explicitMethodCandidate = safeString(
-    pin.method ||
-    pin.creation_method ||
-    pin.creationMethod ||
-    pin.originType ||
-    pin.origin_type ||
-    pin.pinJoin?.originType ||
-    ''
+    pin.method || pin.creation_method || pin.creationMethod || pin.originType || pin.origin_type || pin.pinJoin?.originType || ''
   );
+  const lowerExplicitMethod = explicitMethodCandidate.toLowerCase();
   const hasSpecificExplicitMethod = Boolean(
     explicitMethodCandidate &&
-    !['pinterest_platform', 'unhydrated_stub'].includes(explicitMethodCandidate.toLowerCase())
+    !['pinterest_platform', 'unhydrated_stub'].includes(lowerExplicitMethod) &&
+    !(lowerExplicitMethod === 'idea_pin' && !isIdeaPin)
   );
 
   const rawProvider = safeString(
