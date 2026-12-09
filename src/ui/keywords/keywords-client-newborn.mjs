@@ -1,16 +1,18 @@
 /**
- * Keywords Client App — Standalone Newborn Discoveries Tab (`keywords-client-newborn.mjs`)
+ * Keywords Client App — Integrated Newborn Scope Controls & Actions (`keywords-client-newborn.mjs`)
  *
- * Powers GET /api/keywords/:id/newborn, POST /api/keywords/:id/newborn/extract
- * (works standalone when activeFolderId === null), and 1-click Pin Watchlist toggle.
+ * Powers eager Newborn hydration, inline Window/Stage filtering inside SERP & Newborn Matrix,
+ * POST /api/keywords/:id/newborn/extract, and per-pin Track / Dismiss stage updates.
  */
 export function getKeywordsClientNewbornMembers() {
-  return `        // Standalone Newborn Tab state
+  return `        // Newborn Scope state
         newbornPins: [],
         newbornTotal: 0,
         newbornWindow: 'all',
         newbornStage: 'all',
         newbornSort: 'recent',
+        newbornAgeWindow: 'all',
+        newbornStageFilter: 'all',
         newbornWindowCounts: { today: 0, yesterday: 0, '7d': 0, all: 0 },
         newbornStageCounts: { discovered: 0, watchlist: 0, promoted: 0, discarded: 0 },
         newbornSummary: {
@@ -27,12 +29,21 @@ export function getKeywordsClientNewbornMembers() {
         isExtractingNewborn: false,
         newbornError: '',
         newbornWatchlistBusyId: null,
+        newbornActionBusyId: null,
+
+        get newbornScopedCount() {
+          const scopedLen = (this._cachedNewbornScopedPins || []).length;
+          if (this.newbornLoadedForKeywordId === this.selectedKeyword?.id) {
+            return Math.max(Number(this.newbornTotal || 0), scopedLen);
+          }
+          return Math.max(
+            Number(this.selectedKeywordDetails?.newborn_count ?? this.selectedKeyword?.newborn_count ?? this.newbornTotal ?? 0),
+            scopedLen
+          );
+        },
 
         get newbornTabCount() {
-          if (this.newbornLoadedForKeywordId === this.selectedKeyword?.id) {
-            return Number(this.newbornWindowCounts?.all ?? this.newbornTotal ?? 0);
-          }
-          return Number(this.selectedKeywordDetails?.newborn_count ?? this.selectedKeyword?.newborn_count ?? 0);
+          return this.newbornScopedCount;
         },
 
         _resetNewbornState() {
@@ -41,6 +52,8 @@ export function getKeywordsClientNewbornMembers() {
           this.newbornWindow = 'all';
           this.newbornStage = 'all';
           this.newbornSort = 'recent';
+          this.newbornAgeWindow = 'all';
+          this.newbornStageFilter = 'all';
           this.newbornWindowCounts = { today: 0, yesterday: 0, '7d': 0, all: 0 };
           this.newbornStageCounts = { discovered: 0, watchlist: 0, promoted: 0, discarded: 0 };
           this.newbornSummary = {
@@ -57,23 +70,38 @@ export function getKeywordsClientNewbornMembers() {
           this.isExtractingNewborn = false;
           this.newbornError = '';
           this.newbornWatchlistBusyId = null;
+          this.newbornActionBusyId = null;
         },
 
         async openNewbornTab() {
-          this.activeTab = 'newborn';
+          this.setStudioTab('newborn');
           const kwId = this.selectedKeyword?.id;
           if (kwId && this.newbornLoadedForKeywordId !== kwId) {
-            await this.fetchKeywordNewborn(false);
+            await this.fetchKeywordNewborn({ resetOffset: true });
           }
+        },
+
+        setNewbornAgeWindow(winKey) {
+          const valid = ['all', '7d', '14d', '30d', '60d', '90d'];
+          this.newbornAgeWindow = valid.includes(winKey) ? winKey : 'all';
+          this.pinPage = 1;
+        },
+
+        setNewbornStageFilter(stageKey) {
+          const valid = ['all', 'discovered', 'tracked'];
+          this.newbornStageFilter = valid.includes(stageKey) ? stageKey : 'all';
+          this.pinPage = 1;
         },
 
         async setNewbornWindow(winKey) {
           const valid = ['today', 'yesterday', '7d', 'all'];
           this.newbornWindow = valid.includes(winKey) ? winKey : 'all';
-          await this.fetchKeywordNewborn(true);
+          await this.fetchKeywordNewborn({ resetOffset: true, force: true });
         },
 
-        async fetchKeywordNewborn(force = false) {
+        async fetchKeywordNewborn(optsOrForce = false) {
+          const opts = (optsOrForce && typeof optsOrForce === 'object') ? optsOrForce : { force: Boolean(optsOrForce) };
+          const force = Boolean(opts.force || opts.resetOffset);
           const kwId = this.selectedKeyword?.id;
           if (!kwId) return;
           if (this.isNewbornLoading && !force) return;
@@ -81,14 +109,17 @@ export function getKeywordsClientNewbornMembers() {
           this.isNewbornLoading = true;
           this.newbornError = '';
           try {
+            const validWin = ['today', 'yesterday', '7d', 'all'].includes(this.newbornWindow) ? this.newbornWindow : 'all';
+            const validStage = ['all', 'discovered', 'watchlist', 'promoted', 'discarded'].includes(this.newbornStage) ? this.newbornStage : 'all';
             const qs = new URLSearchParams({
-              window: this.newbornWindow || 'all',
-              stage: this.newbornStage || 'all',
-              sort: this.newbornSort || 'recent'
+              window: validWin,
+              stage: validStage,
+              sort: this.newbornSort || 'recent',
+              limit: '150'
             });
             const url = this.getApiUrl('/api/keywords/' + encodeURIComponent(kwId) + '/newborn?' + qs.toString());
-            const opts = req.signal ? { signal: req.signal } : undefined;
-            const res = await (window.apiFetch || fetch)(url, opts);
+            const fetchOpts = req.signal ? { signal: req.signal } : undefined;
+            const res = await (window.apiFetch || fetch)(url, fetchOpts);
             if (!req.isCurrent() || String(this.selectedKeyword?.id) !== String(kwId)) return;
             const data = await res.json().catch(() => ({}));
             if (!req.isCurrent() || String(this.selectedKeyword?.id) !== String(kwId)) return;
@@ -123,12 +154,17 @@ export function getKeywordsClientNewbornMembers() {
               promoted_count: Number(sum.promoted_count ?? 0)
             };
             this.newbornLoadedForKeywordId = kwId;
+            if (typeof this._recomputePinScopes === 'function') this._recomputePinScopes();
           } catch (err) {
             if ((err && err.name === 'AbortError') || !req.isCurrent()) return;
             this.newbornError = err.message || 'Failed to load newborn pins.';
           } finally {
             if (req.isCurrent()) this.isNewbornLoading = false;
           }
+        },
+
+        async triggerKeywordNewbornExtract() {
+          return this.extractKeywordNewborn();
         },
 
         async extractKeywordNewborn() {
@@ -160,6 +196,60 @@ export function getKeywordsClientNewbornMembers() {
             this.showToast('Newborn extraction failed: ' + err.message, 'error');
           } finally {
             this.isExtractingNewborn = false;
+          }
+        },
+
+        isNewbornPinTracked(pin) {
+          if (!pin) return false;
+          const st = String(pin.newborn_stage || pin.stage || '').toLowerCase();
+          return st === 'watchlist' || st === 'promoted' || pin.is_watchlisted === true;
+        },
+
+        async trackNewbornPin(pin) {
+          const pid = String(pin?.pin_id || '').trim();
+          if (!pid || this.newbornActionBusyId === pid) return;
+          this.newbornActionBusyId = pid;
+          const nextStage = this.isNewbornPinTracked(pin) ? 'discovered' : 'watchlist';
+          try {
+            const res = await (window.apiFetch || fetch)(this.getApiUrl('/api/newborn/candidates/stage'), {
+              method: 'POST',
+              headers: { 'Content-Type': 'application/json' },
+              body: JSON.stringify({ pin_ids: [pid], stage: nextStage })
+            });
+            const data = await res.json().catch(() => ({}));
+            if (!res.ok) throw new Error(data?.message || data?.error || ('HTTP ' + res.status));
+            this.newbornPins = (this.newbornPins || []).map(p => (
+              String(p.pin_id) === pid ? { ...p, stage: nextStage, is_watchlisted: nextStage === 'watchlist' } : p
+            ));
+            this._recomputePinScopes();
+            this.showToast(nextStage === 'watchlist' ? 'Newborn pin marked as tracked.' : 'Newborn pin returned to discovered.', 'success');
+          } catch (err) {
+            this.showToast('Failed to update newborn pin: ' + err.message, 'error');
+          } finally {
+            this.newbornActionBusyId = null;
+          }
+        },
+
+        async dismissNewbornPin(pin) {
+          const pid = String(pin?.pin_id || '').trim();
+          if (!pid || this.newbornActionBusyId === pid) return;
+          this.newbornActionBusyId = pid;
+          try {
+            const res = await (window.apiFetch || fetch)(this.getApiUrl('/api/newborn/candidates/stage'), {
+              method: 'POST',
+              headers: { 'Content-Type': 'application/json' },
+              body: JSON.stringify({ pin_ids: [pid], stage: 'discarded' })
+            });
+            const data = await res.json().catch(() => ({}));
+            if (!res.ok) throw new Error(data?.message || data?.error || ('HTTP ' + res.status));
+            this.newbornPins = (this.newbornPins || []).filter(p => String(p.pin_id) !== pid);
+            this.newbornTotal = Math.max(0, Number(this.newbornTotal || 0) - 1);
+            this._recomputePinScopes();
+            this.showToast('Newborn pin dismissed.', 'success');
+          } catch (err) {
+            this.showToast('Failed to dismiss newborn pin: ' + err.message, 'error');
+          } finally {
+            this.newbornActionBusyId = null;
           }
         },
 
@@ -200,7 +290,7 @@ export function getKeywordsClientNewbornMembers() {
         },
 
         formatNewbornSurface(pin) {
-          const raw = String(pin?.first_surface || (Array.isArray(pin?.discovered_surfaces) ? pin.discovered_surfaces[0] : '') || '').toLowerCase();
+          const raw = String(pin?.newborn_surface || pin?.first_surface || (Array.isArray(pin?.discovered_surfaces) ? pin.discovered_surfaces[0] : '') || '').toLowerCase();
           if (!raw) return 'Search';
           if (raw.includes('idea')) return 'Idea Page';
           if (raw.includes('board')) return 'Boards';
@@ -214,7 +304,7 @@ export function getKeywordsClientNewbornMembers() {
           if (raw !== null && raw !== undefined && raw !== '' && Number.isFinite(Number(raw))) {
             return this.formatAge(Number(raw));
           }
-          return this.formatPinAge(pin) || '—';
+          return this.formatPinAge(pin) || '';
         },
 
         newbornWindowBtnClass(winKey) {
@@ -226,7 +316,7 @@ export function getKeywordsClientNewbornMembers() {
         newbornStageBadgeClass(stage) {
           const s = String(stage || 'discovered').toLowerCase();
           if (s === 'promoted') return 'bg-emerald-50 dark:bg-emerald-950/60 text-emerald-700 dark:text-emerald-400 border-emerald-200 dark:border-emerald-800';
-          if (s === 'watchlist') return 'bg-sky-50 dark:bg-sky-950/60 text-sky-700 dark:text-sky-300 border-sky-200 dark:border-sky-800';
+          if (s === 'watchlist' || s === 'tracked') return 'bg-sky-50 dark:bg-sky-950/60 text-sky-700 dark:text-sky-300 border-sky-200 dark:border-sky-800';
           return 'bg-slate-100 dark:bg-slate-800 text-slate-600 dark:text-slate-300 border-slate-200 dark:border-slate-700';
         }`;
 }

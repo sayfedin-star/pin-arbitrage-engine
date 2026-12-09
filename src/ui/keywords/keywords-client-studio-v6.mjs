@@ -1,14 +1,13 @@
 /**
- * Keywords Client App — V5.1/V6 SERP Studio Capabilities (< 380 LOC)
+ * Keywords Client App — V6 SERP Studio Capabilities (< 420 LOC)
  *
  * Powers:
- * - Untruncated clickable `/ideas/<slug>/<id>/` taxonomy chain & leaf Search Volume (`—` when null)
+ * - Untruncated clickable `/ideas/<slug>/<id>/` taxonomy chain & Trends-prioritized leaf Search Volume
+ * - Signed 7d/30d/1y Trends momentum badges
  * - Compact inline SERP Movement (`25/25`) & Dual-SERP telemetry
- * - Dual-SERP `Auth` / `Guest` rank badges, `Guest Gems` (`guest_only` + `unresolved_guest_pins`)
- * - `Promoted Ads` tab (`GET /api/keywords/promoted`)
- * - SERP Matrix `Columns` picker (`board: false`, `comments: false` default)
- * - Floating hover full-image preview & `#Annotation` `+N` overflow popover
- * - Hybrid Visual Lens `Launch Related Pins Graph` (`POST /api/pins/:pin_id/related-pins/crawl`)
+ * - Dual-SERP `Auth` / `Guest` / `Newborn` rank badges & `Guest Gems` (`guest_only` + `unresolved_guest_pins`)
+ * - `Promoted Ads` tab (`GET /api/keywords/promoted`) with workspace-visible Dossier telemetry & Zero-404 links
+ * - Official 9-Pin `/736x/` Popular Pins (0 `/pin/:id` links)
  */
 export function getKeywordsClientStudioV6Members() {
   return `        get effectiveSerpTopN() {
@@ -18,6 +17,30 @@ export function getKeywordsClientStudioV6Members() {
             ?? 25;
           const n = Number(raw);
           return Number.isFinite(n) && n >= 5 ? Math.min(100, Math.round(n)) : 25;
+        },
+
+        isValidPinId(pinId) {
+          return /^\\d{10,30}$/.test(String(pinId ?? '').trim());
+        },
+
+        hasSignedPct(val) {
+          return val !== null && val !== undefined && val !== '' && Number.isFinite(Number(val));
+        },
+
+        formatSignedPct(val) {
+          if (!this.hasSignedPct(val)) return '—';
+          const n = Math.round(Number(val));
+          if (n > 0) return '+' + n + '%';
+          if (n < 0) return n + '%';
+          return '0%';
+        },
+
+        signedPctBadgeClass(val) {
+          if (!this.hasSignedPct(val)) return 'kw-p';
+          const n = Number(val);
+          if (n > 0) return 'kw-em';
+          if (n < 0) return 'kw-rose';
+          return 'kw-p';
         },
 
         _slugifyIdeaTerm(term) {
@@ -45,12 +68,12 @@ export function getKeywordsClientStudioV6Members() {
 
         get taxonomyBreadcrumbs() {
           const sources = [
+            this.trendsData?.category_tree_links,
             this.selectedKeywordDetails?.taxonomy_chain,
             this.selectedKeywordDetails?.keyword?.taxonomy_chain,
             this.selectedKeywordDetails?.keyword?.seo_breadcrumbs,
             this.selectedKeyword?.taxonomy_chain,
             this.selectedKeyword?.seo_breadcrumbs,
-            this.trendsData?.category_tree_links,
             this.trendsData?.category_tree
           ];
           let rawList = [];
@@ -90,14 +113,20 @@ export function getKeywordsClientStudioV6Members() {
         },
 
         get leafSearchVolume() {
+          const tExact = this.trendsData?.exact_volume;
+          if (tExact !== null && tExact !== undefined && tExact !== '' && Number.isFinite(Number(tExact)) && Number(tExact) > 0) {
+            return Math.round(Number(tExact));
+          }
+          const tEst = this.trendsData?.estimated_volume;
+          if (tEst !== null && tEst !== undefined && tEst !== '' && Number.isFinite(Number(tEst)) && Number(tEst) > 0) {
+            return Math.round(Number(tEst));
+          }
           const chain = this.taxonomyBreadcrumbs;
           const leafCrumbVol = chain.length > 0 ? chain[chain.length - 1]?.search_volume : null;
           const candidates = [
             this.selectedKeywordDetails?.keyword?.search_volume,
             this.selectedKeyword?.search_volume,
-            leafCrumbVol,
-            this.trendsData?.exact_volume,
-            this.trendsData?.estimated_volume
+            leafCrumbVol
           ];
           for (const c of candidates) {
             if (c !== null && c !== undefined && c !== '') {
@@ -161,6 +190,7 @@ export function getKeywordsClientStudioV6Members() {
 
         getPinPresence(pin) {
           if (!pin) return 'displaced';
+          if (pin.is_newborn_only) return 'newborn';
           if (pin.is_displaced) return 'displaced';
           const raw = String(pin.serp_presence || '').trim().toLowerCase();
           if (raw === 'dual' || raw === 'auth_only' || raw === 'guest_only' || raw === 'guest_unresolved' || raw === 'displaced') {
@@ -176,16 +206,13 @@ export function getKeywordsClientStudioV6Members() {
 
         getPrimaryRankLabel(pin) {
           if (!pin) return '—';
+          if (pin.is_newborn_only) return 'Newborn · ' + this.formatNewbornSurface(pin);
           if (pin.is_displaced) {
             const prev = pin.last_known_rank ?? pin.last_known_guest_rank ?? pin.rank_position;
             return prev != null ? ('Vault · Was #' + prev) : 'Vault';
           }
-          if (pin.rank_position != null && pin.rank_position !== '') {
-            return 'Auth #' + pin.rank_position;
-          }
-          if (pin.guest_rank_position != null && pin.guest_rank_position !== '') {
-            return 'Guest #' + pin.guest_rank_position;
-          }
+          if (pin.rank_position != null && pin.rank_position !== '') return 'Auth #' + pin.rank_position;
+          if (pin.guest_rank_position != null && pin.guest_rank_position !== '') return 'Guest #' + pin.guest_rank_position;
           if (pin.last_known_rank != null || pin.last_known_guest_rank != null) {
             return 'Was #' + (pin.last_known_rank ?? pin.last_known_guest_rank);
           }
@@ -193,7 +220,7 @@ export function getKeywordsClientStudioV6Members() {
         },
 
         getPinRankMovement(pin) {
-          if (!pin || pin.is_displaced) return 0;
+          if (!pin || pin.is_displaced || pin.is_newborn_only) return 0;
           if (pin.rank_position != null && pin.rank_position !== '') {
             if (pin.rank_movement != null) return Number(pin.rank_movement) || 0;
             if (pin.prev_rank_position != null) return Number(pin.prev_rank_position) - Number(pin.rank_position);
@@ -208,6 +235,7 @@ export function getKeywordsClientStudioV6Members() {
 
         getEffectiveSortRank(pin) {
           if (!pin) return 99999;
+          if (pin.is_newborn_only) return 9500;
           if (pin.is_displaced) {
             return 10000 + Number(pin.catalog_rank || pin.last_known_rank || pin.last_known_guest_rank || 999);
           }
@@ -232,13 +260,11 @@ export function getKeywordsClientStudioV6Members() {
           const list = this.unresolvedGuestPins;
           const q = (this.pinSearch || '').trim().toLowerCase();
           if (!q) return list;
-          return list.filter(u => {
-            return String(u.title || '').toLowerCase().includes(q)
-              || String(u.clean_domain || u.domain || '').toLowerCase().includes(q)
-              || String(u.creator_username || '').toLowerCase().includes(q)
-              || String(u.board_name || '').toLowerCase().includes(q)
-              || String(u.image_signature || '').toLowerCase().includes(q);
-          });
+          return list.filter(u => String(u.title || '').toLowerCase().includes(q)
+            || String(u.clean_domain || u.domain || '').toLowerCase().includes(q)
+            || String(u.creator_username || '').toLowerCase().includes(q)
+            || String(u.board_name || '').toLowerCase().includes(q)
+            || String(u.image_signature || '').toLowerCase().includes(q));
         },
 
         get guestGemPinsCount() {
@@ -255,20 +281,40 @@ export function getKeywordsClientStudioV6Members() {
           return Number(detailCount || 0);
         },
 
+        promotedAdHasDossier(ad) {
+          return Boolean(ad && ad.has_dossier === true && this.isValidPinId(ad.pin_id));
+        },
+
+        promotedAdInternalHref(ad) {
+          if (!this.promotedAdHasDossier(ad)) return '';
+          const raw = String(ad.internal_pin_href || '').trim();
+          const base = raw.startsWith('/pin/') ? raw : ('/pin/' + encodeURIComponent(String(ad.pin_id).trim()));
+          if (this.activeFolderId && !base.includes('folder_id=')) {
+            return base + (base.includes('?') ? '&' : '?') + 'folder_id=' + encodeURIComponent(this.activeFolderId);
+          }
+          return base;
+        },
+
+        promotedAdExternalHref(ad) {
+          if (!ad || typeof ad !== 'object') return '#';
+          const cand = ad.external_href || ad.destination_url || (this.isValidPinId(ad.pin_id) ? ('https://www.pinterest.com/pin/' + encodeURIComponent(String(ad.pin_id).trim()) + '/') : '');
+          return this.safeUrl(cand);
+        },
+
+        promotedAdPrimaryHref(ad) {
+          return this.promotedAdHasDossier(ad) ? this.promotedAdInternalHref(ad) : this.promotedAdExternalHref(ad);
+        },
+
         get filteredPromotedPins() {
           let list = Array.isArray(this.promotedPins) ? this.promotedPins : [];
-          if (this.promotedActiveOnly) {
-            list = list.filter(a => Boolean(a.is_active_latest));
-          }
+          if (this.promotedActiveOnly) list = list.filter(a => Boolean(a.is_active_latest));
           const q = (this.promotedSearch || '').trim().toLowerCase();
           if (q) {
-            list = list.filter(a => {
-              return String(a.title || '').toLowerCase().includes(q)
-                || String(a.advertiser_name || '').toLowerCase().includes(q)
-                || String(a.promoter_username || '').toLowerCase().includes(q)
-                || String(a.clean_domain || a.domain || '').toLowerCase().includes(q)
-                || String(a.pin_id || '').includes(q);
-            });
+            list = list.filter(a => String(a.title || '').toLowerCase().includes(q)
+              || String(a.advertiser_name || '').toLowerCase().includes(q)
+              || String(a.promoter_username || '').toLowerCase().includes(q)
+              || String(a.clean_domain || a.domain || '').toLowerCase().includes(q)
+              || String(a.pin_id || '').includes(q));
           }
           return list;
         },
@@ -310,87 +356,48 @@ export function getKeywordsClientStudioV6Members() {
             if (!res.ok) throw new Error(data?.message || data?.error || ('HTTP ' + res.status));
             const rows = Array.isArray(data?.promoted_pins) ? data.promoted_pins : [];
             this.promotedPins = rows;
-            if (!wasActiveOnly) {
-              this.promotedTotal = Number(data?.total ?? rows.length);
-            }
+            if (!wasActiveOnly) this.promotedTotal = Number(data?.total ?? rows.length);
             this.promotedActiveCount = Number(data?.active_count ?? rows.filter(r => r.is_active_latest).length);
             this.promotedLoadedForKeywordId = kwId;
           } catch (err) {
             if ((err && err.name === 'AbortError') || !req.isCurrent()) return;
             this.promotedError = err.message || 'Failed to load promoted ads.';
           } finally {
-            if (req.isCurrent()) {
-              this.isPromotedLoading = false;
-            }
+            if (req.isCurrent()) this.isPromotedLoading = false;
           }
         },
 
         get effectivePopularPins() {
           const td = this.trendsData;
           if (!td || typeof td !== 'object') return [];
-          const rawPins = (Array.isArray(td.popular_pins) && td.popular_pins.length > 0)
-            ? td.popular_pins
-            : (Array.isArray(td.effective_popular_pins) && td.effective_popular_pins.length > 0 ? td.effective_popular_pins : []);
           const termLabel = this.decodeText(td.term || this.selectedKeyword?.keyword || this.activeKeywordQuery || 'Popular Pin');
-          const fallbackSearchUrl = 'https://www.pinterest.com/search/pins/?q=' + encodeURIComponent(termLabel);
-          if (rawPins.length > 0) {
-            return rawPins.map((p, idx) => {
-              const rawId = String(p?.pin_id ?? p?.id ?? '').trim();
-              const pinId = /^\\d{5,30}$/.test(rawId) ? rawId : '';
-              const imgRaw = p?.image_url || p?.image || p?.images?.['736x']?.url || p?.images?.orig?.url || '';
-              const hdRaw = this.trendHdUrl(imgRaw);
-              const hdUrl = this.safeImg(hdRaw) || this.safeImg(imgRaw);
-              const imgUrl = this.safeImg(imgRaw) || hdUrl;
-              const rawSaves = p?.saves ?? p?.save_count ?? p?.aggregated_pin_data?.aggregated_stats?.saves ?? null;
-              const saves = (rawSaves !== null && rawSaves !== undefined && rawSaves !== '' && Number.isFinite(Number(rawSaves))) ? Number(rawSaves) : null;
-              const linkRaw = p?.pinterest_url || p?.link || (pinId ? ('https://www.pinterest.com/pin/' + pinId + '/') : fallbackSearchUrl);
-              return {
-                key: pinId || ('pop-' + idx + '-' + hdUrl),
-                pin_id: pinId,
-                title: this.decodeText(p?.title || p?.grid_title || (termLabel + ' #' + (idx + 1))),
-                image_url: imgUrl,
-                hd_url: hdUrl,
-                domain: String(p?.clean_domain || p?.domain || '').trim(),
-                creator: this.decodeText(p?.creator || p?.pinner?.full_name || p?.pinner?.username || ''),
-                saves,
-                repin_count: p?.repin_count ?? null,
-                pinterest_url: this.safeUrl(linkRaw)
-              };
-            }).filter(item => item.image_url || item.hd_url || item.pin_id);
-          }
-          const imgs = Array.isArray(td.collage_images) ? td.collage_images.filter(Boolean) : [];
-          return imgs.map((imgRaw, idx) => {
-            const hdRaw = this.trendHdUrl(imgRaw);
-            const hdUrl = this.safeImg(hdRaw) || this.safeImg(imgRaw);
-            return {
-              key: 'col-' + idx + '-' + hdUrl,
-              pin_id: '',
-              title: termLabel + ' #' + (idx + 1),
-              image_url: hdUrl,
-              hd_url: hdUrl,
-              domain: '',
-              creator: '',
-              saves: null,
-              repin_count: null,
-              pinterest_url: fallbackSearchUrl
-            };
-          }).filter(item => item.image_url || item.hd_url);
+          const searchUrl = 'https://www.pinterest.com/search/pins/?q=' + encodeURIComponent(termLabel);
+          const collageImgs = Array.isArray(td.collage_images) ? td.collage_images.filter(Boolean) : [];
+          const rawPop = Array.isArray(td.popular_pins) ? td.popular_pins : [];
+          const urls = [];
+          const seen = new Set();
+          const pushImg = (raw) => {
+            if (!raw || typeof raw !== 'string') return;
+            const hdUrl = this.safeImg(this.trendHdUrl(raw)) || this.safeImg(raw);
+            if (!hdUrl || seen.has(hdUrl)) return;
+            seen.add(hdUrl);
+            urls.push(hdUrl);
+          };
+          for (const img of collageImgs) pushImg(img);
+          for (const p of rawPop) pushImg(p?.image_url || p?.image || p?.images?.['736x']?.url || p?.images?.orig?.url || '');
+          return urls.slice(0, 9).map((hdUrl, idx) => ({
+            key: 'pop-' + idx + '-' + hdUrl,
+            pin_id: '',
+            title: termLabel + ' #' + (idx + 1),
+            image_url: hdUrl,
+            hd_url: hdUrl,
+            pinterest_url: searchUrl
+          }));
         },
 
         inspectPopularPin(p) {
           if (!p) return;
-          if (p.pin_id && /^\\d{5,30}$/.test(String(p.pin_id))) {
-            this.openPinInspector({
-              pin_id: p.pin_id,
-              title: p.title,
-              image_url: p.hd_url || p.image_url,
-              domain: p.domain,
-              save_count: p.saves,
-              repin_count: p.repin_count
-            });
-            return;
-          }
-          const safe = this.safeUrl(p.pinterest_url || p.hd_url || '');
+          const safe = this.safeUrl(p.pinterest_url || '');
           if (typeof window !== 'undefined' && /^https?:\\/\\//i.test(safe) && typeof window.open === 'function') {
             window.open(safe, '_blank', 'noopener,noreferrer');
           }

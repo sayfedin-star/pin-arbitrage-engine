@@ -3,7 +3,7 @@
  */
 export function renderUnresolvedGuestGemsPanel() {
   return `        <!-- UNRESOLVED GUEST GEMS (e1_* SIGNATURES) -->
-        <template x-if="!isDetailsLoading && serpScope === 'guest_gems' && filteredUnresolvedGuestPins.length > 0">
+        <template x-if="!isDetailsLoading && (serpScope === 'guest_only' || serpScope === 'guest_gems') && filteredUnresolvedGuestPins.length > 0">
           <div class="p-4 sm:p-5 border-t border-slate-200 dark:border-slate-800 bg-slate-50/70 dark:bg-slate-950/70 space-y-3">
             <div class="flex flex-wrap items-center justify-between gap-2">
               <div class="flex items-center gap-2">

@@ -1,16 +1,22 @@
 /**
- * Keywords Client App — V6 Memoized SERP Intelligence Bento, Filters & Pin Dossier Drawer (< 400 LOC)
+ * Keywords Client App — V6 Organic SERP Benchmarks, Intent Modifiers & Pin Dossier Drawer (< 430 LOC)
+ * Strictly analyzes organic SERP pins (NEVER skewed by non-SERP Newborn discoveries).
  */
 export function getKeywordsClientIntelMembers() {
   return `        get analyzedPinsList() {
-          return this.intelScope === 'active' ? (this.selectedKeywordDetails?.current_pins || []) : this.allCombinedPins;
+          const active = Array.isArray(this.selectedKeywordDetails?.current_pins) ? this.selectedKeywordDetails.current_pins : [];
+          if (this.intelScope === 'all') return this.organicCombinedPins;
+          if (this.intelScope === 'active') return active;
+          const sorted = [...active].sort((a, b) => this.getEffectiveSortRank(a) - this.getEffectiveSortRank(b));
+          if (this.intelScope === 'top10') return sorted.filter((p, idx) => this.getEffectiveSortRank(p) <= 10 || idx < 10).slice(0, 10);
+          return sorted.filter((p, idx) => this.getEffectiveSortRank(p) <= 25 || idx < 25).slice(0, 25);
         },
 
         get totalAnalyzedPinsCount() { return this.analyzedPinsList.length; },
 
         setIntelScope(scope) {
-          this.intelScope = scope === 'all' ? 'all' : 'active';
-          this.anchorsPage = 1;
+          const valid = ['top10', 'page1', 'active', 'all'];
+          this.intelScope = valid.includes(scope) ? scope : 'page1';
           this._recomputeSerpIntelV6();
         },
 
@@ -73,7 +79,10 @@ export function getKeywordsClientIntelMembers() {
           const ages = []; const savesArr = []; const p1SavesArr = []; const repinsArr = [];
           let stdCount = 0; let vidCount = 0; let prodCount = 0; let ideaCount = 0;
           let directCount = 0; let linklessCount = 0;
-          const domMap = new Map(); const creatorMap = new Map(); const tagMap = new Map(); const pairMap = new Map();
+          const domMap = new Map(); const creatorMap = new Map(); const tagMap = new Map();
+          const modMap = new Map();
+          const stopWords = new Set(['the','and','for','with','your','that','this','from','into','over','easy','best','ideas','idea','pins','pinterest','how','make','tips','guide','more','very','all','are','you','our','top','new']);
+          const seedWords = new Set(String(this.selectedKeyword?.keyword || this.activeKeywordQuery || '').toLowerCase().split(/[^a-z0-9]+/).filter(Boolean));
 
           for (const pin of pins) {
             const ageDays = this._pinLiveAgeDays(pin, nowMs);
@@ -93,10 +102,11 @@ export function getKeywordsClientIntelMembers() {
               savesArr.push(saves);
               if (!pin?.is_displaced && rank <= 25) p1SavesArr.push(saves);
             }
-
             const rawRepins = pin?.repin_count ?? pin?.metadata?.repin_count;
             const repins = (rawRepins !== null && rawRepins !== undefined && rawRepins !== '' && Number.isFinite(Number(rawRepins))) ? Number(rawRepins) : null;
             if (repins !== null) repinsArr.push(repins);
+            const rawVel = pin?.daily_save_velocity;
+            const vel = (rawVel !== null && rawVel !== undefined && rawVel !== '' && Number.isFinite(Number(rawVel))) ? Number(rawVel) : null;
 
             if (this._hasDirectOutbound(pin)) directCount++; else linklessCount++;
 
@@ -127,24 +137,28 @@ export function getKeywordsClientIntelMembers() {
             }
 
             const tags = this.getPinVisualTags(pin).slice(0, 14);
-            const uniqueTags = [];
             const seenPinTag = new Set();
             for (const t of tags) {
               const lk = t.toLowerCase();
               if (seenPinTag.has(lk)) continue;
               seenPinTag.add(lk);
-              uniqueTags.push(lk);
               const existing = tagMap.get(lk) || { tag: t, key: lk, count: 0 };
               existing.count++;
               tagMap.set(lk, existing);
             }
-            for (let i = 0; i < uniqueTags.length; i++) {
-              for (let j = i + 1; j < uniqueTags.length; j++) {
-                const a = uniqueTags[i] < uniqueTags[j] ? uniqueTags[i] : uniqueTags[j];
-                const b = uniqueTags[i] < uniqueTags[j] ? uniqueTags[j] : uniqueTags[i];
-                const pk = a + '||' + b;
-                pairMap.set(pk, (pairMap.get(pk) || 0) + 1);
-              }
+
+            // Title intent modifier extraction
+            const titleTokens = this.decodeText(pin?.title || '').toLowerCase().split(/[^a-z0-9]+/).filter(w => w.length >= 3 && !/^\\d+$/.test(w) && !stopWords.has(w) && !seedWords.has(w));
+            const seenMod = new Set();
+            for (const w of titleTokens) {
+              if (seenMod.has(w)) continue;
+              seenMod.add(w);
+              const rec = modMap.get(w) || { term: w, pin_count: 0, total_saves: 0, saves_n: 0, vel_sum: 0, vel_n: 0, pins: [] };
+              rec.pin_count++;
+              if (saves !== null) { rec.total_saves += saves; rec.saves_n++; }
+              if (vel !== null) { rec.vel_sum += vel; rec.vel_n++; }
+              if (rec.pins.length < 24) rec.pins.push(pin);
+              modMap.set(w, rec);
             }
           }
 
@@ -175,18 +189,19 @@ export function getKeywordsClientIntelMembers() {
           })).sort((a, b) => b.pinCount - a.pinCount || (b.avgSaves || 0) - (a.avgSaves || 0));
 
           const signals = Array.from(tagMap.values()).map(s => ({ ...s, sharePct: pctOf(s.count) })).sort((a, b) => b.count - a.count || a.tag.localeCompare(b.tag));
-
-          const powerPairs = [];
-          if (total >= 2) {
-            for (const [pk, count] of pairMap.entries()) {
-              if (count < 2) continue;
-              const [kA, kB] = pk.split('||');
-              const pA = (tagMap.get(kA)?.count || 1) / total;
-              const pB = (tagMap.get(kB)?.count || 1) / total;
-              powerPairs.push({ key: pk, tagA: tagMap.get(kA)?.tag || kA, tagB: tagMap.get(kB)?.tag || kB, count, supportPct: pctOf(count), lift: Number(((count / total) / Math.max(0.0001, pA * pB)).toFixed(1)) });
-            }
-            powerPairs.sort((a, b) => b.count - a.count || b.lift - a.lift);
-          }
+          const intentModifiers = Array.from(modMap.values())
+            .filter(m => m.pin_count >= 2)
+            .map(m => ({
+              key: 'mod:' + m.term,
+              label: m.term.charAt(0).toUpperCase() + m.term.slice(1),
+              tags: [m.term],
+              pin_count: m.pin_count,
+              avg_saves: m.saves_n > 0 ? Math.round(m.total_saves / m.saves_n) : null,
+              daily_save_velocity: m.vel_n > 0 ? Number(m.vel_sum.toFixed(1)) : null,
+              pins: m.pins
+            }))
+            .sort((a, b) => ((b.daily_save_velocity ?? -Infinity) - (a.daily_save_velocity ?? -Infinity)) || (b.pin_count - a.pin_count))
+            .slice(0, 40);
 
           return {
             total,
@@ -216,10 +231,10 @@ export function getKeywordsClientIntelMembers() {
             },
             formats: {
               items: [
-                { key: 'standard', label: 'Standard Image', count: stdCount, pct: pctOf(stdCount) },
+                { key: 'standard', label: 'Standard', count: stdCount, pct: pctOf(stdCount) },
                 { key: 'video', label: 'Video', count: vidCount, pct: pctOf(vidCount) },
                 { key: 'product', label: 'Product', count: prodCount, pct: pctOf(prodCount) },
-                { key: 'idea', label: 'Idea Pin', count: ideaCount, pct: pctOf(ideaCount) }
+                { key: 'idea', label: 'Idea', count: ideaCount, pct: pctOf(ideaCount) }
               ],
               directOutboundCount: directCount,
               directOutboundPct: pctOf(directCount),
@@ -234,26 +249,13 @@ export function getKeywordsClientIntelMembers() {
               repeatedDomains: allDomains.filter(d => d.pinCount > 1).length,
               uniqueCreators: allCreators.length
             },
-            powerPairs: powerPairs.slice(0, 8),
             signals,
-            coreSignalsCount: signals.filter(s => s.count >= 3).length,
-            signalTierCount: signals.filter(s => s.count >= 2).length,
-            singletonSignalsCount: signals.filter(s => s.count === 1).length
+            intentModifiers
           };
         },
 
         get domainBreakdownList() { return this.serpIntelV6.dominance.allDomains; },
         get coreAnchorsList() { return this.serpIntelV6.signals; },
-
-        filteredAnchorsList() {
-          let list = this.serpIntelV6.signals || [];
-          if (this.anchorsTier === 'core') list = list.filter(a => a.count >= 3);
-          else if (this.anchorsTier === 'signal') list = list.filter(a => a.count >= 2);
-          else if (this.anchorsTier === 'high') list = list.filter(a => a.count >= 10);
-          const q = (this.anchorsSearch || '').trim().toLowerCase();
-          return q ? list.filter(a => a.tag.toLowerCase().includes(q)) : list;
-        },
-
         get tagFrequencyMap() { return this._cachedTagFreqMap || {}; },
         getTagFrequency(tag) { return this.tagFrequencyMap[String(tag || '').toLowerCase()] || 0; },
 
@@ -261,41 +263,37 @@ export function getKeywordsClientIntelMembers() {
           const clean = String(tag || '').trim().toLowerCase();
           this.activeVisualTagPair = null;
           this.activeVisualTagFilter = this.activeVisualTagFilter === clean ? '' : clean;
-          this.activeTab = 'serp';
+          if (this.activeTab !== 'serp' && this.serpScope === 'newborn') this.serpScope = 'all';
+          this.setStudioTab('serp');
           this.pinPage = 1;
         },
 
-        filterByVisualTagPair(tagA, tagB) {
+        filterByVisualTagPair(tagA, tagB, extraTags = []) {
           const a = String(tagA || '').trim();
           const b = String(tagB || '').trim();
           if (!a || !b) return;
           const isSame = this.activeVisualTagPair && this.activeVisualTagPair.tagA.toLowerCase() === a.toLowerCase() && this.activeVisualTagPair.tagB.toLowerCase() === b.toLowerCase();
           this.activeVisualTagFilter = '';
-          this.activeVisualTagPair = isSame ? null : { tagA: a, tagB: b };
-          this.activeTab = 'serp';
+          this.activeVisualTagPair = isSame ? null : { tagA: a, tagB: b, extraTags: Array.isArray(extraTags) ? extraTags : [] };
+          if (this.activeTab !== 'serp' && this.serpScope === 'newborn') this.serpScope = 'all';
+          this.setStudioTab('serp');
           this.pinPage = 1;
         },
 
         filterByDomain(domain) {
           const clean = String(domain || '').trim().toLowerCase().replace(/^www\\./, '');
           this.activeDomainFilter = this.activeDomainFilter === clean ? '' : clean;
-          this.activeTab = 'serp';
+          if (this.activeTab !== 'serp' && this.serpScope === 'newborn') this.serpScope = 'all';
+          this.setStudioTab('serp');
           this.pinPage = 1;
         },
 
         filterByCreator(creator) {
           const clean = this.decodeText(creator || '').replace(/^@+/, '').trim().toLowerCase();
           this.activeCreatorFilter = this.activeCreatorFilter === clean ? '' : clean;
-          this.activeTab = 'serp';
+          if (this.activeTab !== 'serp' && this.serpScope === 'newborn') this.serpScope = 'all';
+          this.setStudioTab('serp');
           this.pinPage = 1;
-        },
-
-        computeSerpPowerPairs() { return this.serpIntelV6.powerPairs || []; },
-
-        copySerpVisualBlueprint(pair) {
-          if (!pair) return;
-          const kw = this.selectedKeyword?.keyword || this.activeKeywordQuery || '';
-          this.copyToClipboard('Visual blueprint for "' + kw + '": ' + pair.tagA + ' + ' + pair.tagB + ' (' + pair.count + ' ranking pins, ' + pair.lift + 'x lift)', 'Copied visual blueprint.');
         },
 
         async openPinInspector(pin) {

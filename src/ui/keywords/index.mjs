@@ -15,9 +15,9 @@ const KEYWORDS_STUDIO_CSS = [
   '.table-sticky-header th{position:sticky;top:0;z-index:20}',
   '.kw-bar-rose{background-color:#e11d48}.kw-wrap{white-space:normal}',
   '.kw-age-row{display:grid;grid-template-columns:3.5rem minmax(0,1fr) 4.75rem;align-items:center;gap:.5rem}',
-  '.kw-bento-8,.kw-bento-4,.kw-bento-12{grid-column:span 1/span 1}',
+  '.kw-bento-8,.kw-bento-6,.kw-bento-4,.kw-bento-12{grid-column:span 1/span 1}',
   '@media(min-width:640px){.kw-collage-lead{grid-row:span 2/span 2;aspect-ratio:auto}.kw-rib-end{grid-column:span 1/span 1}}',
-  '@media(min-width:1024px){.kw-bento-8{grid-column:span 8/span 8}.kw-bento-4{grid-column:span 4/span 4}.kw-bento-12{grid-column:span 12/span 12}}',
+  '@media(min-width:1024px){.kw-bento-8{grid-column:span 8/span 8}.kw-bento-6{grid-column:span 6/span 6}.kw-bento-4{grid-column:span 4/span 4}.kw-bento-12{grid-column:span 12/span 12}}',
   '.kw-s{background:#fff;border:1px solid #e2e8f0}.dark .kw-s{background:#0f172a;border-color:#1e293b}',
   '.kw-w{background:#f8fafc;border:1px solid #e2e8f0}.dark .kw-w{background:#020617;border-color:#1e293b}',
   '.kw-b{border-color:#e2e8f0}.dark .kw-b{border-color:#1e293b}',
@@ -39,7 +39,8 @@ const KEYWORDS_STUDIO_CSS = [
   '.kw-p{background:#f1f5f9;border:1px solid #e2e8f0;color:#475569}.dark .kw-p{background:#1e293b;border-color:#334155;color:#cbd5e1}',
   '.kw-sky{background:#f0f9ff;border:1px solid #bae6fd;color:#0369a1}.dark .kw-sky{background:rgba(8,47,73,.6);border-color:#075985;color:#7dd3fc}',
   '.kw-amb{background:#fffbeb;border:1px solid #fde68a;color:#b45309}.dark .kw-amb{background:rgba(69,26,3,.6);border-color:#92400e;color:#fcd34d}',
-  '.kw-em{background:#ecfdf5;border:1px solid #a7f3d0;color:#047857}.dark .kw-em{background:rgba(2,44,34,.6);border-color:#065f46;color:#34d399}'
+  '.kw-em{background:#ecfdf5;border:1px solid #a7f3d0;color:#047857}.dark .kw-em{background:rgba(2,44,34,.6);border-color:#065f46;color:#34d399}',
+  '.kw-rose{background:#fff1f2;border:1px solid #fecdd3;color:#be123c}.dark .kw-rose{background:rgba(76,5,25,.6);border-color:#9f1239;color:#fb7185}'
 ].join('');
 
 export function getKeywordsPageHtml(initialSlug = '', _initialKeyword = '', folderId = '') {

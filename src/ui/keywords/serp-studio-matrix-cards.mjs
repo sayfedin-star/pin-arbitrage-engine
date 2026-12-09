@@ -25,6 +25,9 @@ export function renderSerpStudioMatrixCards() {
                     </template>
                     <template x-if="!pin.is_displaced">
                       <div class="absolute top-2.5 left-2.5 flex flex-wrap items-center gap-1">
+                        <template x-if="pin.is_newborn">
+                          <span class="px-2 py-0.5 rounded-lg kw-em kw-n font-bold text-[10px]">NEWBORN</span>
+                        </template>
                         <template x-if="pin.rank_position != null">
                           <span class="px-2 py-0.5 rounded-lg bg-slate-950/85 text-white kw-n font-bold text-[10px]" x-text="'Auth #' + pin.rank_position"></span>
                         </template>
@@ -83,8 +86,14 @@ export function renderSerpStudioMatrixCards() {
                   </div>
 
                   <div class="flex items-center justify-between text-[11px] kw-m pt-1" @click.stop>
-                    <span class="truncate max-w-[120px] kw-n text-[10px]" x-text="pin.domain || 'Pinterest'"></span>
+                    <span class="truncate max-w-[110px] kw-n text-[10px]" x-text="pin.clean_domain || pin.domain || 'Pinterest'"></span>
                     <div class="flex items-center gap-1">
+                      <template x-if="pin.is_newborn">
+                        <div class="inline-flex items-center gap-1">
+                          <button type="button" @click="trackNewbornPin(pin)" :disabled="newbornActionBusyId === String(pin.pin_id)" class="px-1.5 h-7 rounded-lg text-[10px] font-semibold cursor-pointer disabled:opacity-50 kw-rf" :class="isNewbornPinTracked(pin) ? 'kw-sky' : 'kw-em'" x-text="isNewbornPinTracked(pin) ? 'Tracked' : 'Track'"></button>
+                          <button type="button" @click="dismissNewbornPin(pin)" :disabled="newbornActionBusyId === String(pin.pin_id)" aria-label="Dismiss newborn pin" title="Dismiss" class="${CARD_ACT} disabled:opacity-50"><i data-lucide="x" class="w-3.5 h-3.5" aria-hidden="true"></i></button>
+                        </div>
+                      </template>
                       <a :href="getPinDossierUrl(pin)" aria-label="Open pin intelligence page" class="${CARD_ACT}" title="Open Pin Intelligence"><i data-lucide="external-link" class="w-3.5 h-3.5" aria-hidden="true"></i></a>
                       <button type="button" @click="openPinInspector(pin)" aria-label="Inspect pin dossier" class="${CARD_ACT}" title="Inspect Dossier"><i data-lucide="eye" class="w-3.5 h-3.5" aria-hidden="true"></i></button>
                       <button type="button" @click="openVisualLens(pin)" aria-label="Visual similarity lens" class="${CARD_ACT}" title="Visual Lens"><i data-lucide="camera" class="w-3.5 h-3.5" aria-hidden="true"></i></button>

@@ -1,5 +1,5 @@
 /**
- * SERP Studio — Header, Clickable Taxonomy Breadcrumb, Omnibar, Guided Capsules & Inline SERP Movement
+ * SERP Studio — Header, Clickable Taxonomy Breadcrumb, Momentum Badges, Omnibar & Inline SERP Movement
  */
 const HDR_ICON = 'inline-flex items-center justify-center w-8 h-8 rounded-xl kw-btn focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-slate-400';
 const HDR_BTN = 'px-3.5 py-2 rounded-xl text-xs font-semibold kw-btn inline-flex items-center gap-1.5 kw-rf';
@@ -27,6 +27,15 @@ export function renderSerpStudioHeader() {
                 <span>Search Vol:</span>
                 <span x-text="formattedLeafSearchVolume"></span>
               </div>
+              <template x-if="hasSignedPct(trendsData?.weekly_change)">
+                <span class="px-2 py-0.5 rounded-full text-[10px] kw-n font-semibold" :class="signedPctBadgeClass(trendsData?.weekly_change)" title="7-day search interest change" x-text="'7d ' + formatSignedPct(trendsData?.weekly_change)"></span>
+              </template>
+              <template x-if="hasSignedPct(trendsData?.monthly_change)">
+                <span class="px-2 py-0.5 rounded-full text-[10px] kw-n font-semibold" :class="signedPctBadgeClass(trendsData?.monthly_change)" title="30-day search interest change" x-text="'30d ' + formatSignedPct(trendsData?.monthly_change)"></span>
+              </template>
+              <template x-if="hasSignedPct(trendsData?.yearly_change)">
+                <span class="px-2 py-0.5 rounded-full text-[10px] kw-n font-semibold" :class="signedPctBadgeClass(trendsData?.yearly_change)" title="1-year search interest change" x-text="'1y ' + formatSignedPct(trendsData?.yearly_change)"></span>
+              </template>
               <template x-if="selectedKeyword?.interest_id || trendsData?.annotation_id">
                 <span class="px-2.5 py-0.5 rounded-full text-[10px] kw-n kw-p" :title="'Pinterest Interest ID: ' + (selectedKeyword?.interest_id || trendsData?.annotation_id)" x-text="'ID: ' + (selectedKeyword?.interest_id || trendsData?.annotation_id)"></span>
               </template>
@@ -165,27 +174,6 @@ export function renderSerpStudioHeader() {
         </div>
       </div>
 
-      <!-- Guided Capsules Ribbon -->
-      <template x-if="selectedKeywordDetails?.guides && selectedKeywordDetails.guides.length > 0">
-        <div class="pt-3 border-t kw-b flex flex-col md:flex-row md:items-center justify-between gap-3">
-          <div class="flex items-center gap-2 text-xs font-medium kw-m shrink-0">
-            <i data-lucide="compass" class="w-4 h-4" aria-hidden="true"></i><span>Guided Keywords:</span>
-          </div>
-          <div class="flex-1 flex items-center gap-1.5 overflow-x-auto pb-1">
-            <template x-for="g in selectedKeywordDetails.guides" :key="g.id || g.term">
-              <button type="button" @click="researchKeywordTag(selectedKeyword.keyword + ' ' + (g.display_label || g.term))"
-                      class="px-2.5 py-1 rounded-full text-xs font-medium kw-p hover:bg-slate-200 dark:hover:bg-slate-700 transition inline-flex items-center gap-1.5 shrink-0 cursor-pointer kw-rf" :title="'Score: ' + Number(g.score || 0).toFixed(1)">
-                <span class="w-2 h-2 rounded-full shrink-0" :style="{ backgroundColor: safeColor(g.dominant_color, '#64748b') }"></span>
-                <span class="capitalize" x-text="decodeText(g.display_label || g.term)"></span>
-              </button>
-            </template>
-          </div>
-          <button type="button" @click="copySEOFormula()" class="px-3 py-1 rounded-xl text-xs font-semibold kw-btn inline-flex items-center gap-1.5 shrink-0 kw-rf">
-            <i data-lucide="copy" class="w-3.5 h-3.5" aria-hidden="true"></i><span>Copy SEO Formula</span>
-          </button>
-        </div>
-      </template>
-
       <!-- Compact Inline SERP Movement & Dual-SERP Telemetry Bar -->
       <div class="pt-3 border-t kw-b flex flex-wrap items-center justify-between gap-2.5 text-xs">
         <div class="flex flex-wrap items-center gap-2">
@@ -193,7 +181,7 @@ export function renderSerpStudioHeader() {
           <span class="px-2 py-0.5 rounded-lg kw-pri kw-n font-bold" x-text="serpMovementRatioLabel">0/25</span>
           <span class="text-[11px] kw-n kw-m">Auth</span>
           <template x-if="dualSerpSummary.guestGemsTotal > 0">
-            <button type="button" @click="activeTab = 'serp'; serpScope = 'guest_gems'; pinPage = 1" class="px-2 py-0.5 rounded-md kw-sky cursor-pointer kw-n text-[11px] font-semibold kw-rf" x-text="'+' + dualSerpSummary.guestGemsTotal + ' Guest Gems'"></button>
+            <button type="button" @click="setStudioTab('serp'); setSerpScope('guest_only')" class="px-2 py-0.5 rounded-md kw-sky cursor-pointer kw-n text-[11px] font-semibold kw-rf" x-text="'+' + dualSerpSummary.guestGemsTotal + ' Guest Gems'"></button>
           </template>
           <span class="h-3.5 w-px bg-slate-200 dark:bg-slate-800 hidden sm:inline-block"></span>
           <span class="inline-flex items-center gap-1 px-2 py-0.5 rounded-md kw-em kw-n text-[11px] font-semibold" title="Climbed"><i data-lucide="arrow-up" class="w-3 h-3" aria-hidden="true"></i><span x-text="selectedKeywordDetails?.stats?.climbed || 0"></span></span>
@@ -205,7 +193,7 @@ export function renderSerpStudioHeader() {
         <div class="flex flex-wrap items-center gap-1.5 kw-n text-[11px]">
           <span class="px-2 py-0.5 rounded-md kw-p" x-text="'Dual: ' + dualSerpSummary.dual"></span>
           <span class="px-2 py-0.5 rounded-md kw-p" x-text="'Auth Only: ' + dualSerpSummary.authOnly"></span>
-          <button type="button" @click="activeTab = 'serp'; serpScope = 'guest_gems'; pinPage = 1" class="px-2 py-0.5 rounded-md kw-sky cursor-pointer font-semibold kw-rf" x-text="'Guest Gems: ' + dualSerpSummary.guestGemsTotal"></button>
+          <button type="button" @click="setStudioTab('serp'); setSerpScope('guest_only')" class="px-2 py-0.5 rounded-md kw-sky cursor-pointer font-semibold kw-rf" x-text="'Guest Gems: ' + dualSerpSummary.guestGemsTotal"></button>
           <button type="button" @click="openPromotedTab()" class="px-2 py-0.5 rounded-md kw-amb cursor-pointer font-semibold kw-rf" x-text="'Promoted: ' + dualSerpSummary.promotedTotal"></button>
         </div>
       </div>
