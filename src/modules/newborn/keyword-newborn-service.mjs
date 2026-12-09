@@ -12,7 +12,7 @@ import { decodeHtmlEntities } from '../../domain/normalizers.mjs';
 import { checkPinterestCircuitBreaker, createHttpError } from '../../http/security-and-response.mjs';
 import { getWorkspaceSettingsBundle, resolveVerifiedFolder } from '../workspaces/context.mjs';
 import { assertKeywordInWorkspace } from '../keywords/displaced-and-tombstones.mjs';
-import { formatInboxItem } from './inbox-sql-helpers.mjs';
+import { buildNewbornRunProvenanceExistsSql, formatInboxItem } from './inbox-sql-helpers.mjs';
 import { sanitizeNewbornRunRow } from './queries.mjs';
 import { validateNewbornPreflightSurfaces } from './preflight-surfaces.mjs';
 import { createFleetBackedNewbornRun, enqueueNewbornRun } from './run-queue.mjs';
@@ -119,7 +119,12 @@ export async function listKeywordNewbornPins(sql, options = {}) {
 
   const { kid, wid, rawKeyword } = await loadOwnedKeyword(sql, options.keywordId ?? options.keyword_id, options.workspaceId ?? options.workspace_id);
   const lowerTrimmedKeyword = rawKeyword.trim().toLowerCase();
-  const kwMatchSql = sql`((wnp.workspace_id = ${wid} AND wnp.source_keyword_id = ${kid} AND wnp.source_keyword_id IS NOT NULL) OR (wnp.workspace_id = ${wid} AND LOWER(BTRIM(wnp.seed_query)) = ${lowerTrimmedKeyword} AND wnp.seed_query IS NOT NULL))`;
+  const runProvenanceSql = buildNewbornRunProvenanceExistsSql(sql, wid, {
+    lowerKeywordSql: sql`${lowerTrimmedKeyword}`,
+    keywordIdSql: sql`${kid}`,
+    useRunAliases: true
+  });
+  const kwMatchSql = sql`(wnp.workspace_id = ${wid} AND ((wnp.workspace_id = ${wid} AND wnp.source_keyword_id = ${kid} AND wnp.source_keyword_id IS NOT NULL) OR (wnp.workspace_id = ${wid} AND LOWER(BTRIM(wnp.seed_query)) = ${lowerTrimmedKeyword} AND wnp.seed_query IS NOT NULL) OR (wnp.metadata ? 'root_seed_query' AND LOWER(BTRIM(COALESCE(wnp.metadata->>'root_seed_query', ''))) = ${lowerTrimmedKeyword}) OR ${runProvenanceSql}))`;
   const stageCondSql = stage === 'all' ? sql`wnp.stage <> 'discarded'` : sql`wnp.stage = ${stage}`;
   const windowCondSql = (win.startIso !== null && win.endIso !== null)
     ? sql`(wnp.first_seen_at >= ${win.startIso}::timestamptz AND wnp.first_seen_at < ${win.endIso}::timestamptz)`
@@ -374,6 +379,7 @@ export async function extractKeywordNewbornPins(sql, options = {}) {
 
   const queued = await enqueueNewbornRun(sql, {
     runType: 'discovery', folderId, workspaceId: wid, seedQueries: [cleanKeyword],
+    sourceKeywordId: kid, rootSeedQuery: cleanKeyword,
     settingsOverrides: preflight.sanitized_overrides, enableRelatedPins: false,
     routerOptions: { env, ...(typeof env?.NEWBORN_FETCH_IMPL === 'function' ? { fetchImpl: env.NEWBORN_FETCH_IMPL } : {}) },
     env, ctx: options.ctx || null, wsSettings, resolvedCookie: bundle?.resolvedCookie || null,

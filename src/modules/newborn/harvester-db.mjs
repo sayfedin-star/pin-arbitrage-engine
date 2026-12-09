@@ -49,7 +49,7 @@ function parseOptionalPositiveInt(val) {
 export async function upsertStagedCandidatesBatch(
   sql,
   candidates = [],
-  { runId = null, folderId = null, sourceKeywordId = null, workspaceId = DEFAULT_WORKSPACE_ID, nowMs = Date.now(), isWatchlistPoll = false } = {}
+  { runId = null, folderId = null, sourceKeywordId = null, rootSeedQuery = null, workspaceId = DEFAULT_WORKSPACE_ID, nowMs = Date.now(), isWatchlistPoll = false } = {}
 ) {
   if (!sql || typeof sql !== 'function' || !Array.isArray(candidates) || candidates.length === 0) {
     return { upserted: 0, rows: [] };
@@ -61,6 +61,9 @@ export async function upsertStagedCandidatesBatch(
   const numericRunId = runId != null && Number(runId) > 0 ? Number(runId) : null;
   const numericFolderId = folderId != null && Number(folderId) > 0 ? Number(folderId) : null;
   const numericSourceKwId = parseOptionalPositiveInt(sourceKeywordId);
+  const normalizedRootSeedQuery = typeof rootSeedQuery === 'string' && rootSeedQuery.trim()
+    ? rootSeedQuery.trim().toLowerCase()
+    : null;
 
   const dedupMap = new Map();
   for (const c of candidates) {
@@ -72,7 +75,13 @@ export async function upsertStagedCandidatesBatch(
 
   const uniqueLowerSeedQueries = Array.from(new Set(
     pinIds
-      .map((pid) => String(dedupMap.get(pid)?.seed_query || '').trim().toLowerCase())
+      .flatMap((pid) => {
+        const cand = dedupMap.get(pid);
+        return [
+          String(cand?.seed_query || '').trim().toLowerCase(),
+          String(cand?.root_seed_query ?? cand?.metadata?.root_seed_query ?? normalizedRootSeedQuery ?? '').trim().toLowerCase()
+        ];
+      })
       .filter(Boolean)
   )).sort((a, b) => a.localeCompare(b));
 
@@ -94,7 +103,13 @@ export async function upsertStagedCandidatesBatch(
           JOIN tracked_keywords tk ON tk.id = wk.keyword_id
           WHERE wk.workspace_id = ${wid}
             AND LOWER(BTRIM(tk.keyword)) = ANY(${uniqueLowerSeedQueries}::text[])
-          ORDER BY wk.keyword_id ASC;
+          UNION
+          SELECT kfi.keyword_id, LOWER(BTRIM(tk.keyword)) AS lower_keyword
+          FROM keyword_folder_items kfi
+          JOIN tracked_keywords tk ON tk.id = kfi.keyword_id
+          WHERE kfi.workspace_id = ${wid}
+            AND LOWER(BTRIM(tk.keyword)) = ANY(${uniqueLowerSeedQueries}::text[])
+          ORDER BY keyword_id ASC;
         `
       : Promise.resolve([])
   ]);
@@ -149,15 +164,25 @@ export async function upsertStagedCandidatesBatch(
 
     const outlierRatio = resolveCandidateOutlierRatio(c);
     const pinnerPinCount = c.pinner_pin_count ?? c.creator_pin_count ?? null;
+    const rawSeedQuery = String(c.seed_query || '').trim();
+    const lowerSeedQuery = rawSeedQuery.toLowerCase();
+    const lowerRootSeedQuery = String(
+      c.root_seed_query ?? c.metadata?.root_seed_query ?? normalizedRootSeedQuery ?? ''
+    ).trim().toLowerCase();
+    const explicitPivotQuery = String(c.pivot_query ?? c.metadata?.pivot_query ?? '').trim();
+    const derivedPivotQuery = explicitPivotQuery || (
+      lowerRootSeedQuery && lowerSeedQuery && lowerSeedQuery !== lowerRootSeedQuery ? rawSeedQuery : ''
+    );
     const matchedQueries = Array.from(new Set([
       ...(Array.isArray(c.matched_queries) ? c.matched_queries : []),
-      ...(c.seed_query ? [c.seed_query] : [])
+      ...(rawSeedQuery ? [rawSeedQuery] : []),
+      ...(lowerRootSeedQuery ? [lowerRootSeedQuery] : [])
     ].map((q) => String(q || '').trim().toLowerCase()).filter(Boolean)));
 
-    const lowerSeedQuery = String(c.seed_query || '').trim().toLowerCase();
     const resolvedSourceKwId =
       parseOptionalPositiveInt(c.source_keyword_id)
       ?? numericSourceKwId
+      ?? (lowerRootSeedQuery ? (kwIdByLowerQuery.get(lowerRootSeedQuery) ?? null) : null)
       ?? (lowerSeedQuery ? (kwIdByLowerQuery.get(lowerSeedQuery) ?? null) : null);
 
     const metadata = sanitizeForJsonb({
@@ -165,6 +190,8 @@ export async function upsertStagedCandidatesBatch(
       qualified: c.qualified !== false,
       root_pin_id: c.root_pin_id || c.canonical_pin_id || pid,
       root_age_verified: Boolean(c.is_hydrated && c.root_age_verified === true),
+      ...(lowerRootSeedQuery ? { root_seed_query: lowerRootSeedQuery } : {}),
+      ...(derivedPivotQuery ? { pivot_query: derivedPivotQuery } : {}),
       ...(c.metadata?.deep_dna_checked_at || c.deep_dna_checked_at ? { deep_dna_checked_at: c.metadata?.deep_dna_checked_at || c.deep_dna_checked_at } : {}),
       ...(c.pinner_followers != null ? { pinner_followers: Math.round(Number(c.pinner_followers)) } : {}),
       ...(pinnerPinCount != null ? { pinner_pin_count: Math.round(Number(pinnerPinCount)), creator_pin_count: Math.round(Number(pinnerPinCount)) } : {}),
@@ -208,7 +235,7 @@ export async function upsertStagedCandidatesBatch(
       last_run_id: numericRunId,
       first_surface: c.first_surface || 'pin_serp_capsules',
       discovered_surfaces: mergedSurfaces,
-      seed_query: c.seed_query || null,
+      seed_query: rawSeedQuery || lowerRootSeedQuery || null,
       snowball_parent_pin_id: c.snowball_parent_pin_id || null,
       snowball_hop: Number(c.snowball_hop ?? 0),
       discovery_board_name: c.discovery_board_name || null,

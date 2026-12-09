@@ -47,12 +47,137 @@ export function normalizeInboxFilters(raw = {}, defaultStage = 'discovered') {
   return { stage, minSaves, minRepins, maxAgeDays, linkFilter, surface, searchPattern };
 }
 
+export function buildNewbornRunProvenanceExistsSql(
+  sql,
+  wid,
+  { lowerKeywordSql, keywordIdSql, useRunAliases = false } = {}
+) {
+  if (useRunAliases) {
+    return sql`EXISTS (
+      SELECT 1
+      FROM newborn_run_candidates nrc
+      JOIN newborn_runs nr ON nr.id = nrc.run_id AND nr.workspace_id = nrc.workspace_id
+      LEFT JOIN newborn_keyword_clusters nkc ON nkc.id = nr.cluster_id AND nkc.workspace_id = nr.workspace_id
+      WHERE nrc.workspace_id = ${wid}
+        AND nrc.pin_id = wnp.pin_id
+        AND (
+          LOWER(BTRIM(COALESCE(nrc.seed_query, ''))) = ${lowerKeywordSql}
+          OR LOWER(BTRIM(COALESCE(nkc.seed_keyword, ''))) = ${lowerKeywordSql}
+          OR EXISTS (
+            SELECT 1 FROM jsonb_array_elements_text(CASE WHEN jsonb_typeof(nrc.matched_queries) = 'array' THEN nrc.matched_queries ELSE '[]'::jsonb END) AS mq(val)
+            WHERE LOWER(BTRIM(mq.val)) = ${lowerKeywordSql}
+          )
+          OR (
+            jsonb_typeof(nr.seed_queries) = 'array' AND jsonb_array_length(nr.seed_queries) = 1
+            AND EXISTS (SELECT 1 FROM jsonb_array_elements_text(nr.seed_queries) AS sq(val) WHERE LOWER(BTRIM(sq.val)) = ${lowerKeywordSql})
+          )
+          OR (
+            jsonb_typeof(nr.selected_keywords) = 'array' AND jsonb_array_length(nr.selected_keywords) = 1
+            AND EXISTS (SELECT 1 FROM jsonb_array_elements_text(nr.selected_keywords) AS sk(val) WHERE LOWER(BTRIM(sk.val)) = ${lowerKeywordSql})
+          )
+          OR (
+            (wnp.source_keyword_id IS NULL OR wnp.source_keyword_id = ${keywordIdSql})
+            AND (
+              COALESCE(BTRIM(nrc.seed_query), '') = ''
+              OR (
+                NOT EXISTS (
+                  SELECT 1 FROM jsonb_array_elements_text(CASE WHEN jsonb_typeof(nr.seed_queries) = 'array' THEN nr.seed_queries ELSE '[]'::jsonb END) AS sq_o(val)
+                  WHERE LOWER(BTRIM(sq_o.val)) = LOWER(BTRIM(nrc.seed_query)) AND LOWER(BTRIM(sq_o.val)) <> ${lowerKeywordSql}
+                )
+                AND NOT EXISTS (
+                  SELECT 1 FROM jsonb_array_elements_text(CASE WHEN jsonb_typeof(nr.selected_keywords) = 'array' THEN nr.selected_keywords ELSE '[]'::jsonb END) AS sk_o(val)
+                  WHERE LOWER(BTRIM(sk_o.val)) = LOWER(BTRIM(nrc.seed_query)) AND LOWER(BTRIM(sk_o.val)) <> ${lowerKeywordSql}
+                )
+              )
+            )
+            AND (
+              EXISTS (SELECT 1 FROM jsonb_array_elements_text(CASE WHEN jsonb_typeof(nr.seed_queries) = 'array' THEN nr.seed_queries ELSE '[]'::jsonb END) AS sq(val) WHERE LOWER(BTRIM(sq.val)) = ${lowerKeywordSql})
+              OR EXISTS (SELECT 1 FROM jsonb_array_elements_text(CASE WHEN jsonb_typeof(nr.selected_keywords) = 'array' THEN nr.selected_keywords ELSE '[]'::jsonb END) AS sk(val) WHERE LOWER(BTRIM(sk.val)) = ${lowerKeywordSql})
+            )
+          )
+        )
+    )`;
+  }
+  return sql`EXISTS (
+    SELECT 1
+    FROM newborn_run_candidates nrc_prov
+    JOIN newborn_runs nr_prov ON nr_prov.id = nrc_prov.run_id AND nr_prov.workspace_id = nrc_prov.workspace_id
+    LEFT JOIN newborn_keyword_clusters nkc_prov ON nkc_prov.id = nr_prov.cluster_id AND nkc_prov.workspace_id = nr_prov.workspace_id
+    WHERE nrc_prov.workspace_id = ${wid}
+      AND nrc_prov.pin_id = wnp.pin_id
+      AND (
+        LOWER(BTRIM(COALESCE(nrc_prov.seed_query, ''))) = ${lowerKeywordSql}
+        OR LOWER(BTRIM(COALESCE(nkc_prov.seed_keyword, ''))) = ${lowerKeywordSql}
+        OR EXISTS (
+          SELECT 1 FROM jsonb_array_elements_text(CASE WHEN jsonb_typeof(nrc_prov.matched_queries) = 'array' THEN nrc_prov.matched_queries ELSE '[]'::jsonb END) AS mq(val)
+          WHERE LOWER(BTRIM(mq.val)) = ${lowerKeywordSql}
+        )
+        OR (
+          jsonb_typeof(nr_prov.seed_queries) = 'array' AND jsonb_array_length(nr_prov.seed_queries) = 1
+          AND EXISTS (SELECT 1 FROM jsonb_array_elements_text(nr_prov.seed_queries) AS sq(val) WHERE LOWER(BTRIM(sq.val)) = ${lowerKeywordSql})
+        )
+        OR (
+          jsonb_typeof(nr_prov.selected_keywords) = 'array' AND jsonb_array_length(nr_prov.selected_keywords) = 1
+          AND EXISTS (SELECT 1 FROM jsonb_array_elements_text(nr_prov.selected_keywords) AS sk(val) WHERE LOWER(BTRIM(sk.val)) = ${lowerKeywordSql})
+        )
+        OR (
+          (wnp.source_keyword_id IS NULL OR wnp.source_keyword_id = ${keywordIdSql})
+          AND (
+            COALESCE(BTRIM(nrc_prov.seed_query), '') = ''
+            OR (
+              NOT EXISTS (
+                SELECT 1 FROM jsonb_array_elements_text(CASE WHEN jsonb_typeof(nr_prov.seed_queries) = 'array' THEN nr_prov.seed_queries ELSE '[]'::jsonb END) AS sq_o(val)
+                WHERE LOWER(BTRIM(sq_o.val)) = LOWER(BTRIM(nrc_prov.seed_query)) AND LOWER(BTRIM(sq_o.val)) <> ${lowerKeywordSql}
+              )
+              AND NOT EXISTS (
+                SELECT 1 FROM jsonb_array_elements_text(CASE WHEN jsonb_typeof(nr_prov.selected_keywords) = 'array' THEN nr_prov.selected_keywords ELSE '[]'::jsonb END) AS sk_o(val)
+                WHERE LOWER(BTRIM(sk_o.val)) = LOWER(BTRIM(nrc_prov.seed_query)) AND LOWER(BTRIM(sk_o.val)) <> ${lowerKeywordSql}
+              )
+            )
+          )
+          AND (
+            EXISTS (SELECT 1 FROM jsonb_array_elements_text(CASE WHEN jsonb_typeof(nr_prov.seed_queries) = 'array' THEN nr_prov.seed_queries ELSE '[]'::jsonb END) AS sq(val) WHERE LOWER(BTRIM(sq.val)) = ${lowerKeywordSql})
+            OR EXISTS (SELECT 1 FROM jsonb_array_elements_text(CASE WHEN jsonb_typeof(nr_prov.selected_keywords) = 'array' THEN nr_prov.selected_keywords ELSE '[]'::jsonb END) AS sk(val) WHERE LOWER(BTRIM(sk.val)) = ${lowerKeywordSql})
+          )
+        )
+      )
+  )`;
+}
+
+export function buildFolderNewbornOwnershipSql(sql, wid, fid) {
+  const lowerKwSql = sql`LOWER(BTRIM(tk.keyword))`;
+  const provSql = buildNewbornRunProvenanceExistsSql(sql, wid, {
+    lowerKeywordSql: lowerKwSql,
+    keywordIdSql: sql`kfi.keyword_id`,
+    useRunAliases: false
+  });
+  return sql`(
+    wnp.folder_id = ${fid}
+    OR (
+      wnp.folder_id IS NULL
+      AND EXISTS (
+        SELECT 1
+        FROM keyword_folder_items kfi
+        JOIN tracked_keywords tk ON tk.id = kfi.keyword_id
+        WHERE kfi.folder_id = ${fid}
+          AND kfi.workspace_id = ${wid}
+          AND (
+            (wnp.source_keyword_id IS NOT NULL AND wnp.source_keyword_id = kfi.keyword_id)
+            OR (wnp.seed_query IS NOT NULL AND LOWER(BTRIM(wnp.seed_query)) = ${lowerKwSql})
+            OR (wnp.metadata ? 'root_seed_query' AND LOWER(BTRIM(COALESCE(wnp.metadata->>'root_seed_query', ''))) = ${lowerKwSql})
+            OR ${provSql}
+          )
+      )
+    )
+  )`;
+}
+
 export function buildInboxWhereSql(sql, wid, fid, filters, { excludeDiscardedWhenAll = false } = {}) {
   const { stage, minSaves, minRepins, maxAgeDays, linkFilter, surface, searchPattern } = filters;
   const stageFilter = stage === 'all' ? null : stage;
   return sql`
     wnp.workspace_id = ${wid}
-    AND wnp.folder_id = ${fid}
+    AND ${buildFolderNewbornOwnershipSql(sql, wid, fid)}
     AND (${stageFilter}::text IS NULL OR wnp.stage = ${stageFilter})
     AND (${excludeDiscardedWhenAll && stage === 'all'}::boolean = FALSE OR wnp.stage <> 'discarded')
     AND (${minSaves}::double precision IS NULL OR ump.save_count >= ${minSaves})
@@ -69,6 +194,7 @@ export function buildInboxWhereSql(sql, wid, fid, filters, { excludeDiscardedWhe
       OR LOWER(COALESCE(ump.title, '')) LIKE ${searchPattern} ESCAPE '\\'
       OR LOWER(COALESCE(ump.board_name, wnp.discovery_board_name, '')) LIKE ${searchPattern} ESCAPE '\\'
       OR LOWER(COALESCE(wnp.seed_query, '')) LIKE ${searchPattern} ESCAPE '\\'
+      OR LOWER(COALESCE(wnp.metadata->>'root_seed_query', '')) LIKE ${searchPattern} ESCAPE '\\'
       OR LOWER(COALESCE(ump.clean_domain, '')) LIKE ${searchPattern} ESCAPE '\\'
       OR LOWER(COALESCE(wnp.metadata->>'effective_creator_username', ump.origin_creator_username, ump.pinner_username, '')) LIKE ${searchPattern} ESCAPE '\\'
       OR wnp.pin_id LIKE ${searchPattern} ESCAPE '\\'

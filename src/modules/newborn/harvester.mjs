@@ -8,6 +8,7 @@
 
 import { hasFreshDeepDnaCheck } from '../../domain/pin-intelligence-meta.mjs';
 import { jsonbParam } from '../../db/client.mjs';
+import { isFatalPgSqlError } from '../../db/retry.mjs';
 import { redactSecrets } from '../../http/security-and-response.mjs';
 import { isNewbornFolderPaused } from '../../lib/sql-guards.mjs';
 import { NewbornCookieRouter } from './cookie-router.mjs';
@@ -57,6 +58,7 @@ export async function executeNewbornHarvestPipeline(sql, options = {}) {
   const {
     seedQueries = [], seedPinIds = [], seedBoards = [], folderId = null,
     clusterId = null, workspaceId = null, existingRunId = null, settingsOverrides = null,
+    sourceKeywordId = null, rootSeedQuery = null,
     rawCookieOverride = null, routerOptions = {}, runType = 'discovery', snowballOnly = false,
     enableRelatedPins = false, nowMs = Date.now(), signal = null, shardMode = false,
     shardIndex = 0, shardTotal = 1, onProgress = null, onAutoPromotePins = null,
@@ -70,6 +72,7 @@ export async function executeNewbornHarvestPipeline(sql, options = {}) {
   const numericShardTotal = Math.max(1, Number(shardTotal) || 1);
   const numericFolderId = folderId != null && Number(folderId) > 0 ? Number(folderId) : null;
   const numericClusterId = clusterId != null && Number(clusterId) > 0 ? Number(clusterId) : null;
+  const numericSourceKeywordId = sourceKeywordId != null && Number.isInteger(Number(sourceKeywordId)) && Number(sourceKeywordId) > 0 ? Number(sourceKeywordId) : null;
 
   const hasCookieOverride = rawCookieOverride !== null && rawCookieOverride !== undefined;
   const needCookieEnc = !hasCookieOverride && !preloadedResolvedCookie;
@@ -170,6 +173,23 @@ export async function executeNewbornHarvestPipeline(sql, options = {}) {
   const cleanSeedPinIds = Array.from(new Set((Array.isArray(seedPinIds) ? seedPinIds : [seedPinIds]).map((id) => String(id || '').trim()).filter(Boolean)));
   const hasExplicitSeeds = cleanSeeds.length > 0 || cleanSeedBoards.length > 0 || cleanSeedPinIds.length > 0;
 
+  let resolvedRootSeedQuery = typeof rootSeedQuery === 'string' && rootSeedQuery.trim()
+    ? rootSeedQuery.trim().toLowerCase()
+    : (cleanSeeds.length === 1 ? cleanSeeds[0] : null);
+  if (!resolvedRootSeedQuery && numericClusterId !== null && sql && typeof sql === 'function') {
+    const clusterSeedRows = await sql`
+      SELECT seed_keyword FROM newborn_keyword_clusters
+      WHERE id = ${numericClusterId} AND workspace_id = ${wid}
+      LIMIT 1;
+    `.catch((err) => {
+      if (isFatalPgSqlError(err)) throw err;
+      console.warn('[newborn/harvester] cluster root seed lookup warning:', redactSecrets(err?.message || String(err)));
+      return [];
+    });
+    const clusterSeed = String(clusterSeedRows?.[0]?.seed_keyword || '').trim().toLowerCase();
+    if (clusterSeed) resolvedRootSeedQuery = clusterSeed;
+  }
+
   let runRowId = existingRunId != null && Number(existingRunId) > 0 ? Number(existingRunId) : null;
   if (sql && typeof sql === 'function' && runRowId === null && !isShardMode) {
     try {
@@ -260,14 +280,25 @@ export async function executeNewbornHarvestPipeline(sql, options = {}) {
   const attemptedHydrationPinIds = new Set();
   const surfaceDiagnostics = {};
 
+  const stampCandidateAttribution = (prev, merged, incoming) => {
+    const root = String(resolvedRootSeedQuery || prev?.root_seed_query || incoming?.root_seed_query || merged?.root_seed_query || '').trim().toLowerCase() || null;
+    const candSeed = String(incoming?.seed_query || merged?.seed_query || '').trim();
+    const pivot = String(prev?.pivot_query || incoming?.pivot_query || merged?.pivot_query || (root && candSeed && candSeed.toLowerCase() !== root ? candSeed : '')).trim() || null;
+    if (root) merged.root_seed_query = root;
+    if (pivot) merged.pivot_query = pivot;
+    return merged;
+  };
+
   const ingestCandidate = (cand) => {
     if (!cand || !cand.pin_id) return null;
     if (resolveRootPin && cand.is_repin && cand.origin_pin_id && cand.origin_pin_id !== cand.pin_id && !cand.is_hydrated) {
       const unwrapped = { ...cand, pin_id: cand.origin_pin_id, root_pin_id: cand.origin_pin_id, unwrapped_from_repin_id: cand.pin_id, is_repin: false };
-      candidateMap.set(unwrapped.pin_id, mergeCandidatePinRecords(candidateMap.get(unwrapped.pin_id), unwrapped));
+      const prev = candidateMap.get(unwrapped.pin_id);
+      candidateMap.set(unwrapped.pin_id, stampCandidateAttribution(prev, mergeCandidatePinRecords(prev, unwrapped), unwrapped));
       return unwrapped.pin_id;
     }
-    candidateMap.set(cand.pin_id, mergeCandidatePinRecords(candidateMap.get(cand.pin_id), cand));
+    const prev = candidateMap.get(cand.pin_id);
+    candidateMap.set(cand.pin_id, stampCandidateAttribution(prev, mergeCandidatePinRecords(prev, cand), cand));
     return cand.pin_id;
   };
 
@@ -358,7 +389,10 @@ export async function executeNewbornHarvestPipeline(sql, options = {}) {
     funnel.verified_winners = verifiedQualified.length;
 
     const peerAnnCounts = buildPeerAnnotationCounts(verifiedQualified);
-    for (const cand of verifiedQualified) cand.crossover_blueprint = synthesizeNewbornCrossoverBlueprint(cand, peerAnnCounts);
+    for (const cand of verifiedQualified) {
+      cand.crossover_blueprint = synthesizeNewbornCrossoverBlueprint(cand, peerAnnCounts);
+      stampCandidateAttribution(null, cand, cand);
+    }
 
     let autoWatchlistedCount = 0;
     if (settings.automation.auto_track_enabled) {
@@ -383,7 +417,7 @@ export async function executeNewbornHarvestPipeline(sql, options = {}) {
 
     return await finalizeHarvestPipeline({
       sql, router, settings, wsSettings, folderPinGraphRules, wid, runRowId,
-      numericFolderId, numericClusterId, runType, snowballOnly, enableRelatedPins, nowMs,
+      numericFolderId, numericClusterId, sourceKeywordId: numericSourceKeywordId, runType, snowballOnly, enableRelatedPins, nowMs,
       signal, isShardMode, numericShardIndex, numericShardTotal, cleanSeeds, resolveRootPin,
       maxAge, minRepinsGate, minSavesGate, funnel, state, surfacesExecuted, surfaceDiagnostics,
       discoveredTrends, freshBoardsDiscovered, verifiedQualified, discardedInMemoryCount,

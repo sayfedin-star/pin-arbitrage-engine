@@ -71,29 +71,12 @@ export async function enqueueNewbornRun(sql, options = {}) {
   }
 
   const {
-    runType = 'discovery',
-    seedQueries = [],
-    seedPinIds = [],
-    seedBoards = [],
-    folderId = null,
-    workspaceId = 1,
-    clusterId = null,
-    settingsOverrides = null,
-    enableRelatedPins = null,
-    workerIndex = 0,
-    workerTotal = 1,
-    autoPromote = null,
-    force = false,
-    forceDiscovery = false,
-    forceWatchlist = false,
-    routerOptions = {},
-    env = null,
-    ctx = null,
-    workerExecutor = null,
-    wsSettings: preloadedWsSettings = null,
-    resolvedCookie = null,
-    preloadedRow = undefined,
-    verifiedFolder = null
+    runType = 'discovery', seedQueries = [], seedPinIds = [], seedBoards = [],
+    folderId = null, workspaceId = 1, clusterId = null, sourceKeywordId = null, rootSeedQuery = null,
+    settingsOverrides = null, enableRelatedPins = null, workerIndex = 0, workerTotal = 1,
+    autoPromote = null, force = false, forceDiscovery = false, forceWatchlist = false,
+    routerOptions = {}, env = null, ctx = null, workerExecutor = null,
+    wsSettings: preloadedWsSettings = null, resolvedCookie = null, preloadedRow = undefined, verifiedFolder = null
   } = options;
 
   const cleanSeeds = Array.from(new Set(
@@ -135,19 +118,9 @@ export async function enqueueNewbornRun(sql, options = {}) {
   const relatedPinsStatus = buildRelatedPinsStatus(wsSettings?.pin_graph_rules);
 
   const dedupeKey = buildNewbornDedupeKey(runType, {
-    seedQueries: cleanSeeds,
-    seedPinIds: cleanPinIds,
-    seedBoards: cleanBoards,
-    folderId: effectiveFolderId,
-    workspaceId: wid,
-    clusterId: numericClusterId,
-    workerIndex,
-    workerTotal,
-    autoPromote,
-    force,
-    forceDiscovery,
-    forceWatchlist,
-    settingsOverrides
+    seedQueries: cleanSeeds, seedPinIds: cleanPinIds, seedBoards: cleanBoards,
+    folderId: effectiveFolderId, workspaceId: wid, clusterId: numericClusterId,
+    workerIndex, workerTotal, autoPromote, force, forceDiscovery, forceWatchlist, settingsOverrides
   });
 
   while (true) {
@@ -258,29 +231,14 @@ export async function enqueueNewbornRun(sql, options = {}) {
     activeRunAbortControllers.set(runRowId, abortController);
 
     setInMemoryRunProgress(runRowId, {
-      id: runRowId,
-      workspace_id: wid,
-      run_type: runType,
-      status: 'running',
-      execution_mode: 'direct',
-      progress_stage: 'queued',
-      progress_detail: 'Queued — starting Newborn hunt...',
-      progress_pct: 0,
-      error_message: null,
-      cookie_mode: insertedRun?.cookie_mode || 'pending',
-      candidates_discovered: 0,
-      candidates_qualified: 0,
-      golden_pins_count: 0,
-      shards_total: 1,
-      shards_completed: 0,
-      shards_failed: 0,
-      github_run_id: null,
-      github_run_url: null,
-      cancel_requested_at: null,
-      seed_queries: displaySeedList,
-      started_at: insertedRun?.started_at || new Date().toISOString(),
-      completed_at: null,
-      telemetry: { funnel: null }
+      id: runRowId, workspace_id: wid, run_type: runType, status: 'running', execution_mode: 'direct',
+      progress_stage: 'queued', progress_detail: 'Queued — starting Newborn hunt...', progress_pct: 0,
+      error_message: null, cookie_mode: insertedRun?.cookie_mode || 'pending',
+      candidates_discovered: 0, candidates_qualified: 0, golden_pins_count: 0,
+      shards_total: 1, shards_completed: 0, shards_failed: 0,
+      github_run_id: null, github_run_url: null, cancel_requested_at: null,
+      seed_queries: displaySeedList, started_at: insertedRun?.started_at || new Date().toISOString(),
+      completed_at: null, telemetry: { funnel: null }
     });
 
     const handleLiveProgress = (ev = {}) => {
@@ -347,12 +305,13 @@ export async function enqueueNewbornRun(sql, options = {}) {
           res = await runNewbornAutoCycle(sql, {
             force, forceDiscovery, forceWatchlist, seedQueries: cleanSeeds,
             folderId: effectiveFolderId, workspaceId: wid, existingRunId: runRowId, settingsOverrides,
+            sourceKeywordId, rootSeedQuery,
             enableRelatedPins, routerOptions, signal, onProgress: handleLiveProgress, env, ctx
           });
         } else {
           res = await runNewbornDiscovery(sql, {
             seedQueries: cleanSeeds, seedPinIds: cleanPinIds, seedBoards: cleanBoards,
-            folderId: effectiveFolderId, clusterId: numericClusterId,
+            folderId: effectiveFolderId, clusterId: numericClusterId, sourceKeywordId, rootSeedQuery,
             workspaceId: wid, existingRunId: runRowId, settingsOverrides, enableRelatedPins,
             routerOptions, signal, onProgress: handleLiveProgress, env, ctx,
             wsSettings, resolvedCookie, preloadedRow, verifiedFolder: resolvedFolderRow

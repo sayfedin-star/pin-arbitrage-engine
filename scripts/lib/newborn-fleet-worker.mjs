@@ -94,6 +94,18 @@ export async function runNewbornFleetWorker({
     const allKeywords = Array.isArray(runRow.selected_keywords) && runRow.selected_keywords.length > 0
       ? runRow.selected_keywords
       : (Array.isArray(runRow.seed_queries) ? runRow.seed_queries : []);
+    let resolvedRootSeedQuery = allKeywords.length === 1
+      ? String(allKeywords[0] || '').trim().toLowerCase() || null
+      : null;
+    if (!resolvedRootSeedQuery && runRow.cluster_id) {
+      const cRows = await sql`
+        SELECT seed_keyword FROM newborn_keyword_clusters
+        WHERE id = ${Number(runRow.cluster_id)} AND workspace_id = ${resolvedWorkspaceId}
+        LIMIT 1;
+      `;
+      const clusterSeed = String(cRows?.[0]?.seed_keyword || '').trim().toLowerCase();
+      if (clusterSeed) resolvedRootSeedQuery = clusterSeed;
+    }
     const snapshot = runRow.config_snapshot && typeof runRow.config_snapshot === 'object'
       ? runRow.config_snapshot
       : {};
@@ -142,6 +154,7 @@ export async function runNewbornFleetWorker({
       workspaceId: resolvedWorkspaceId,
       folderId: runRow.folder_id ?? null,
       clusterId: runRow.cluster_id ?? clusterId ?? null,
+      rootSeedQuery: resolvedRootSeedQuery,
       routerOptions: effectiveRouterOpts,
       signal,
       nowMs,
@@ -196,10 +209,14 @@ export async function runNewbornFleetWorker({
       });
     }
     if (mode === 'discovery') {
+      const singleSeedRoot = Array.isArray(seedQueries) && seedQueries.length === 1
+        ? String(seedQueries[0] || '').trim().toLowerCase() || null
+        : null;
       return await runNewbornDiscovery(sql, {
         seedQueries: effectiveSeedQueries,
         seedPinIds: effectiveSeedPinIds,
         seedBoards: effectiveSeedBoards,
+        rootSeedQuery: singleSeedRoot,
         folderId,
         workspaceId: wid,
         routerOptions: effectiveRouterOpts,

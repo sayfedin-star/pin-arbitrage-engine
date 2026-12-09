@@ -150,7 +150,11 @@ export async function runDiscoverySurfacePaths({
             }
           });
           funnel.pages_scrolled += Math.max(0, Number(serpRes.pages_fetched || 0) - serpPagesReported);
-          for (const p of (serpRes.pins || [])) ingestCandidate(p);
+          const rootQ = String(q || '').trim().toLowerCase();
+          for (const p of (serpRes.pins || [])) {
+            if (p && typeof p === 'object' && rootQ && !p.root_seed_query) p.root_seed_query = rootQ;
+            ingestCandidate(p);
+          }
           const discoveredGuides = serpRes.ranked_guides || serpRes.capsules || [];
           for (const cap of discoveredGuides) {
             if (cap?.term) discoveredCapsules.add(`${q} ${cap.term}`.trim().toLowerCase());
@@ -221,7 +225,11 @@ export async function runDiscoverySurfacePaths({
             });
             funnel.boards_scanned++;
             funnel.pages_scrolled += Number(bfRes.pages_fetched || 0);
-            for (const p of (bfRes.pins || [])) ingestCandidate(p);
+            const bRoot = String(board?.seed_query || '').trim().toLowerCase();
+            for (const p of (bfRes.pins || [])) {
+              if (p && typeof p === 'object' && bRoot && !p.root_seed_query) p.root_seed_query = bRoot;
+              ingestCandidate(p);
+            }
           })));
         }
 
@@ -239,7 +247,11 @@ export async function runDiscoverySurfacePaths({
               });
               if (!surfacesCfg.board_feed?.enabled) funnel.boards_scanned++;
               funnel.pages_scrolled += Number(bmiRes.pages_fetched || 0);
-              for (const p of (bmiRes.pins || [])) ingestCandidate(p);
+              const bRoot = String(board?.seed_query || '').trim().toLowerCase();
+              for (const p of (bmiRes.pins || [])) {
+                if (p && typeof p === 'object' && bRoot && !p.root_seed_query) p.root_seed_query = bRoot;
+                ingestCandidate(p);
+              }
               if (bmiRes.skipped_auth_only) authSkippedMoreIdeas = true;
             })));
           } else if (!surfacesCfg.board_feed?.enabled) {
@@ -252,7 +264,11 @@ export async function runDiscoverySurfacePaths({
               });
               funnel.boards_scanned++;
               funnel.pages_scrolled += Number(bfRes.pages_fetched || 0);
-              for (const p of (bfRes.pins || [])) ingestCandidate(p);
+              const bRoot = String(board?.seed_query || '').trim().toLowerCase();
+              for (const p of (bfRes.pins || [])) {
+                if (p && typeof p === 'object' && bRoot && !p.root_seed_query) p.root_seed_query = bRoot;
+                ingestCandidate(p);
+              }
             })));
           }
         }
@@ -260,6 +276,7 @@ export async function runDiscoverySurfacePaths({
     }
 
     // Path 3: Smart Anti-Duplicate Official Idea Page Feed ("Ideas like this" + Auto-Pivots when Search ON)
+    const e1RootBySeedQuery = new Map();
     if (surfacesCfg.ideas_feeds?.enabled && ideasQueriesToRun.length > 0) {
       surfacesExecuted.push('ideas_feeds');
       const coveredSearchQueries = new Set([
@@ -273,16 +290,30 @@ export async function runDiscoverySurfacePaths({
         const interestTerms = ideasQueriesToRun.slice(0, effectiveCap);
         for (let i = 0; i < interestTerms.length; i++) {
           if (signal?.aborted || discoveryHalted) break;
+          const rootTerm = String(interestTerms[i] || '').trim().toLowerCase();
+          const localIdeaE1 = [];
           const idRes = await harvestIdeasHubSurface(router, interestTerms[i], {
             maxPages: surfacesCfg.ideas_feeds.max_pages,
             targetPins: surfacesCfg.ideas_feeds.target_pins ?? null,
-            preResolvedInterest: (state.runIdeaPage?.found && state.runIdeaPage.term === String(interestTerms[i] || '').trim().toLowerCase()) ? state.runIdeaPage : null,
+            preResolvedInterest: (state.runIdeaPage?.found && state.runIdeaPage.term === rootTerm) ? state.runIdeaPage : null,
             coveredSearchQueries,
-            collectGuestE1: guestE1Queue,
+            collectGuestE1: localIdeaE1,
             signal
           });
+          for (const e1 of localIdeaE1) {
+            const e1Seed = String(e1?.seed_query || '').trim().toLowerCase();
+            if (rootTerm && e1Seed && !e1RootBySeedQuery.has(e1Seed)) e1RootBySeedQuery.set(e1Seed, rootTerm);
+            guestE1Queue.push(e1);
+          }
           funnel.pages_scrolled += Number(idRes.pages_fetched || 0);
-          for (const p of (idRes.pins || [])) ingestCandidate(p);
+          for (const p of (idRes.pins || [])) {
+            if (p && typeof p === 'object' && rootTerm) {
+              const candSeed = String(p.seed_query || '').trim();
+              if (!p.root_seed_query) p.root_seed_query = rootTerm;
+              if (candSeed && candSeed.toLowerCase() !== rootTerm && !p.pivot_query) p.pivot_query = candSeed;
+            }
+            ingestCandidate(p);
+          }
         }
       }));
     }
@@ -307,7 +338,17 @@ export async function runDiscoverySurfacePaths({
       const e1Res = await resolveGuestE1CandidatesZeroCookie(guestE1Queue, {
         sql, router, maxAgeDays: settings.qualification?.max_age_days ?? 30, nowMs, signal
       });
-      for (const resolvedPin of (e1Res.resolvedPins || [])) ingestCandidate(resolvedPin);
+      for (const resolvedPin of (e1Res.resolvedPins || [])) {
+        if (resolvedPin && typeof resolvedPin === 'object') {
+          const resolvedSeed = String(resolvedPin.seed_query || '').trim();
+          const mappedRoot = resolvedSeed ? e1RootBySeedQuery.get(resolvedSeed.toLowerCase()) : null;
+          if (mappedRoot) {
+            if (!resolvedPin.root_seed_query) resolvedPin.root_seed_query = mappedRoot;
+            if (resolvedSeed.toLowerCase() !== mappedRoot && !resolvedPin.pivot_query) resolvedPin.pivot_query = resolvedSeed;
+          }
+        }
+        ingestCandidate(resolvedPin);
+      }
       if (surfaceDiagnostics && typeof surfaceDiagnostics === 'object') {
         surfaceDiagnostics.guest_e1_resolution = e1Res.stats;
       }
