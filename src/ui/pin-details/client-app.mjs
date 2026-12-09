@@ -11,6 +11,7 @@ import { getPinDetailsClientLedgerMembers } from './client-ledger.mjs';
 import { getPinDetailsClientActionsMembers } from './client-actions.mjs';
 import { getPinDetailsClientWatchlistDeleteMembers } from './client-watchlist-delete.mjs';
 import { getPinDetailsClientCampaignsMembers } from './client-campaigns.mjs';
+import { getPinDetailsClientRelatedMembers } from './client-related.mjs';
 
 export function getPinDetailsClientAppScripts() {
   return `    function pinDetailApp(pinId) {
@@ -25,7 +26,9 @@ ${getPinDetailsClientActionsMembers()},
 
 ${getPinDetailsClientWatchlistDeleteMembers()},
 
-${getPinDetailsClientCampaignsMembers()}
+${getPinDetailsClientCampaignsMembers()},
+
+${getPinDetailsClientRelatedMembers()}
       };
     }
 

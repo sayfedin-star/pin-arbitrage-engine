@@ -9,56 +9,57 @@ export function getPinDetailsOverviewHtml() {
       <!-- Executive Status & Creative Card -->
       <div class="p-5 sm:p-6 rounded-2xl border border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-900 space-y-4 shadow-xs">
 
-        <!-- Uniform Slate Provenance Badges -->
+        <!-- Semantic Green/Red Status Chips (Icon + Short Label, Zero-404 Canonical Link) -->
         <div class="flex items-center gap-2 flex-wrap text-xs">
           <template x-if="!dossier?.creative?.is_repin && dossier?.creative?.is_canonical_root !== false">
-            <span class="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-lg bg-slate-100 text-slate-700 border border-slate-200 dark:bg-slate-800 dark:text-slate-300 dark:border-slate-700 font-medium">
-              <svg class="w-3 h-3 text-slate-500 dark:text-slate-400" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M12 22s8-4 8-10V5l-8-3-8 3v7c0 6 8 10 8 10z"/></svg>
-              <span>Original Upload</span>
+            <span class="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-lg bg-emerald-50 text-emerald-700 border border-emerald-200 dark:bg-emerald-950/60 dark:text-emerald-400 dark:border-emerald-900 font-semibold">
+              <svg class="w-3.5 h-3.5 shrink-0" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M12 22s8-4 8-10V5l-8-3-8 3v7c0 6 8 10 8 10z"/><path d="m9 12 2 2 4-4"/></svg>
+              <span>Original</span>
             </span>
           </template>
-          <template x-if="!dossier?.creative?.is_repin && dossier?.creative?.is_canonical_root === false">
-            <span class="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-lg bg-slate-100 text-slate-700 border border-slate-200 dark:bg-slate-800 dark:text-slate-300 dark:border-slate-700 font-medium">
-              <span>Canonical Variant</span>
-            </span>
+          <template x-if="(dossier?.creative?.is_repin || dossier?.creative?.is_canonical_root === false) && !isCanonicalRoot() && canonicalPinId()">
+            <a
+              :href="getCanonicalPinHref()"
+              :target="canonicalHasDossier() ? null : '_blank'"
+              :rel="canonicalHasDossier() ? null : 'noopener noreferrer'"
+              class="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-lg chip-rose chip-rose-link text-rose-600 dark:text-rose-400 border font-semibold transition focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-slate-500"
+              :title="canonicalHasDossier() ? ('Open canonical pin #' + canonicalPinId()) : ('Open canonical pin #' + canonicalPinId() + ' on Pinterest')"
+            >
+              <svg class="w-3.5 h-3.5 shrink-0" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="m17 2 4 4-4 4"/><path d="M3 11v-1a4 4 0 0 1 4-4h14"/><path d="m7 22-4-4 4-4"/><path d="M21 13v1a4 4 0 0 1-4 4H3"/></svg>
+              <span class="font-mono tabular-nums" x-text="'Repin · #' + canonicalPinId()"></span>
+            </a>
           </template>
-          <template x-if="dossier?.creative?.is_repin">
-            <span class="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-lg bg-slate-100 text-slate-700 border border-slate-200 dark:bg-slate-800 dark:text-slate-300 dark:border-slate-700 font-medium">
-              <span>Curated Repin</span>
+          <template x-if="(dossier?.creative?.is_repin || dossier?.creative?.is_canonical_root === false) && (isCanonicalRoot() || !canonicalPinId())">
+            <span class="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-lg chip-rose text-rose-600 dark:text-rose-400 border font-semibold">
+              <svg class="w-3.5 h-3.5 shrink-0" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="m17 2 4 4-4 4"/><path d="M3 11v-1a4 4 0 0 1 4-4h14"/><path d="m7 22-4-4 4-4"/><path d="M21 13v1a4 4 0 0 1-4 4H3"/></svg>
+              <span>Repin</span>
             </span>
           </template>
 
           <template x-if="!dossier?.creative?.is_linkless && dossier?.creative?.destination_url">
-            <span class="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-lg bg-slate-100 text-slate-700 border border-slate-200 dark:bg-slate-800 dark:text-slate-300 dark:border-slate-700 font-medium">
-              <svg class="w-3 h-3 text-slate-500 dark:text-slate-400" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M10 13a5 5 0 0 0 7.54.54l3-3a5 5 0 0 0-7.07-7.07l-1.72 1.71"/><path d="M14 11a5 5 0 0 0-7.54-.54l-3 3a5 5 0 0 0 7.07 7.07l1.71-1.71"/></svg>
-              <span>Direct Destination Link</span>
+            <span class="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-lg bg-emerald-50 text-emerald-700 border border-emerald-200 dark:bg-emerald-950/60 dark:text-emerald-400 dark:border-emerald-900 font-semibold">
+              <svg class="w-3.5 h-3.5 shrink-0" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M10 13a5 5 0 0 0 7.54.54l3-3a5 5 0 0 0-7.07-7.07l-1.72 1.71"/><path d="M14 11a5 5 0 0 0-7.54-.54l-3 3a5 5 0 0 0 7.07 7.07l1.71-1.71"/></svg>
+              <span>Direct Link</span>
             </span>
           </template>
           <template x-if="dossier?.creative?.is_linkless || !dossier?.creative?.destination_url">
-            <span class="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-lg bg-slate-100 text-slate-700 border border-slate-200 dark:bg-slate-800 dark:text-slate-300 dark:border-slate-700 font-medium">
-              <span>Uploaded by user</span>
+            <span class="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-lg chip-rose text-rose-600 dark:text-rose-400 border font-semibold">
+              <svg class="w-3.5 h-3.5 shrink-0" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M18.84 12.25 20.56 10.53a5 5 0 0 0-7.07-7.07l-1.72 1.71"/><path d="M5.17 11.75 3.45 13.47a5 5 0 0 0 7.07 7.07l1.71-1.71"/><line x1="2" y1="2" x2="22" y2="22"/></svg>
+              <span>Linkless</span>
             </span>
           </template>
 
           <template x-if="dossier?.seo?.is_indexed_google">
-            <span class="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-lg bg-slate-100 text-slate-700 border border-slate-200 dark:bg-slate-800 dark:text-slate-300 dark:border-slate-700 font-medium">
-              <svg class="w-3 h-3 text-slate-500 dark:text-slate-400" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><circle cx="12" cy="12" r="10"/><path d="M12 2a14.5 14.5 0 0 0 0 20 14.5 14.5 0 0 0 0-20"/><path d="M2 12h20"/></svg>
-              <span>Indexed in Google</span>
+            <span class="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-lg bg-emerald-50 text-emerald-700 border border-emerald-200 dark:bg-emerald-950/60 dark:text-emerald-400 dark:border-emerald-900 font-semibold">
+              <svg class="w-3.5 h-3.5 shrink-0" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><circle cx="12" cy="12" r="10"/><path d="M12 2a14.5 14.5 0 0 0 0 20 14.5 14.5 0 0 0 0-20"/><path d="M2 12h20"/></svg>
+              <span>Google Indexed</span>
             </span>
           </template>
           <template x-if="dossier?.seo && !dossier.seo.is_indexed_google">
-            <span class="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-lg bg-slate-100 text-slate-700 border border-slate-200 dark:bg-slate-800 dark:text-slate-300 dark:border-slate-700 font-medium">
-              <span x-text="'Noindex: ' + (dossier?.seo?.noindex_reason || 'blocked')"></span>
+            <span class="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-lg chip-rose text-rose-600 dark:text-rose-400 border font-semibold">
+              <svg class="w-3.5 h-3.5 shrink-0" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><circle cx="12" cy="12" r="10"/><line x1="4.93" y1="4.93" x2="19.07" y2="19.07"/></svg>
+              <span x-text="dossier?.seo?.noindex_reason ? ('Noindex · ' + dossier.seo.noindex_reason) : 'Not Indexed'"></span>
             </span>
-          </template>
-
-          <template x-if="!isCanonicalRoot() && canonicalPinId()">
-            <a
-              :href="'/pin/' + encodeURIComponent(canonicalPinId())"
-              class="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-lg bg-slate-100 hover:bg-slate-200 text-slate-700 border border-slate-200 dark:bg-slate-800 dark:hover:bg-slate-700 dark:text-slate-300 dark:border-slate-700 font-mono text-[11px] tabular-nums transition"
-            >
-              <span x-text="'Repin of #' + canonicalPinId()"></span>
-            </a>
           </template>
 
           <template x-if="dossier?.creative?.has_ai_disclosure">
@@ -70,9 +71,6 @@ export function getPinDetailsOverviewHtml() {
             <span class="inline-flex items-center gap-1 px-2.5 py-1 rounded-lg bg-slate-100 text-slate-700 border border-slate-200 dark:bg-slate-800 dark:text-slate-300 dark:border-slate-700 font-mono text-[11px]">
               <span>Carousel</span>
             </span>
-          </template>
-          <template x-if="dossier?.creative?.upload_provenance && dossier.creative.upload_provenance !== 'UNKNOWN'">
-            <span class="inline-flex items-center gap-1 px-2.5 py-1 rounded-lg bg-slate-100 text-slate-700 border border-slate-200 dark:bg-slate-800 dark:text-slate-300 dark:border-slate-700 font-mono text-[11px]" x-text="dossier.creative.upload_provenance"></span>
           </template>
           <template x-if="dossier?.creative?.root_age_verified">
             <span class="inline-flex items-center gap-1 px-2.5 py-1 rounded-lg bg-slate-100 text-slate-700 border border-slate-200 dark:bg-slate-800 dark:text-slate-300 dark:border-slate-700 font-mono text-[11px]">
@@ -104,6 +102,37 @@ export function getPinDetailsOverviewHtml() {
               <i data-lucide="copy" class="w-3 h-3" aria-hidden="true"></i>
               <span>Copy</span>
             </button>
+          </div>
+        </template>
+
+        <!-- Dominant Category Tree Breadcrumbs -->
+        <template x-if="getDominantCategoryTrees().length > 0">
+          <div class="space-y-1.5 pt-1" data-testid="dominant-category-tree">
+            <div class="text-[10px] font-semibold uppercase tracking-wider text-slate-500 dark:text-slate-400">Category Tree</div>
+            <div class="space-y-1.5">
+              <template x-for="(tree, ti) in getDominantCategoryTrees().slice(0, 3)" :key="tree.path_text || ti">
+                <div class="flex items-center justify-between gap-2 flex-wrap px-3 py-1.5 rounded-xl border border-slate-200 dark:border-slate-800 bg-slate-50/80 dark:bg-slate-950/60 text-[11.5px]">
+                  <div class="flex items-center gap-1 flex-wrap min-w-0">
+                    <template x-for="(seg, si) in (tree.path || [])" :key="si">
+                      <span class="inline-flex items-center gap-1">
+                        <template x-if="si > 0">
+                          <span class="text-slate-400 dark:text-slate-600" aria-hidden="true">/</span>
+                        </template>
+                        <span :class="si === (tree.path.length - 1) ? 'font-semibold text-slate-900 dark:text-slate-100' : 'text-slate-600 dark:text-slate-300'" x-text="decodeText(seg)"></span>
+                      </span>
+                    </template>
+                  </div>
+                  <div class="flex items-center gap-1.5 shrink-0 font-mono tabular-nums text-[10px] text-slate-500 dark:text-slate-400">
+                    <template x-if="(tree.matched_annotations || []).length > 0">
+                      <span class="px-1.5 py-0.5 rounded bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-700 text-slate-700 dark:text-slate-300" x-text="tree.hit_count + (tree.hit_count === 1 ? ' tag' : ' tags')"></span>
+                    </template>
+                    <template x-if="Number(tree.max_search_volume || 0) > 0">
+                      <span x-text="formatNumber(tree.max_search_volume) + ' vol'"></span>
+                    </template>
+                  </div>
+                </div>
+              </template>
+            </div>
           </div>
         </template>
 

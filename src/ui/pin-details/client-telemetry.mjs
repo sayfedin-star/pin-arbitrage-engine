@@ -50,6 +50,19 @@ export function getPinDetailsClientTelemetryMembers() {
           return diffDays + 'd';
         },
 
+        formatPublishedUtc(raw) {
+          const src = raw !== undefined ? raw : this.dossier?.creative?.created_at_pinterest;
+          if (!src) return '—';
+          const d = new Date(src);
+          if (isNaN(d.getTime())) return '—';
+          const yyyy = String(d.getUTCFullYear()).padStart(4, '0');
+          const mm = String(d.getUTCMonth() + 1).padStart(2, '0');
+          const dd = String(d.getUTCDate()).padStart(2, '0');
+          const hh = String(d.getUTCHours()).padStart(2, '0');
+          const mi = String(d.getUTCMinutes()).padStart(2, '0');
+          return yyyy + '-' + mm + '-' + dd + ' ' + hh + ':' + mi + ' UTC';
+        },
+
         formatShortDate(raw) {
           if (!raw) return '—';
           const d = new Date(raw);
@@ -107,9 +120,41 @@ export function getPinDetailsClientTelemetryMembers() {
           return String(this.dossier?.domain_summary?.clean_domain || '').trim().toLowerCase();
         },
 
+        hasDomainDossier() {
+          return Boolean(!this.dossier?.domain_summary?.is_linkless && this.dossier?.domain_summary?.has_domain_dossier === true && this.getPinDomain());
+        },
+
+        hasDomainDossierFor(domain) {
+          const clean = String(domain || '').trim().toLowerCase();
+          if (!clean) return false;
+          if (this.dossier?.domain_summary && clean === this.getPinDomain()) {
+            return this.hasDomainDossier();
+          }
+          return false;
+        },
+
+        getExternalDomainUrl(domainOverride = '') {
+          const pinDom = this.getPinDomain();
+          const d = String(domainOverride || pinDom || '').trim().toLowerCase();
+          if (!domainOverride || d === pinDom) {
+            const dest = this.safeUrl(this.dossier?.creative?.destination_url || '');
+            if (dest && dest !== '#') return dest;
+          }
+          return d ? this.safeUrl('https://' + d) : '#';
+        },
+
         getDomainProfileUrl() {
           const domain = this.getPinDomain();
-          return domain ? ('/domains/' + encodeURIComponent(domain)) : '/domains';
+          if (!domain) return '/domains';
+          if (this.hasDomainDossier()) return '/domains/' + encodeURIComponent(domain);
+          return this.getExternalDomainUrl();
+        },
+
+        getDomainHrefFor(domain) {
+          const clean = String(domain || '').trim().toLowerCase();
+          if (!clean) return '/domains';
+          if (this.hasDomainDossierFor(clean)) return '/domains/' + encodeURIComponent(clean);
+          return this.getExternalDomainUrl(clean);
         },
 
         isExternalDomain() {
@@ -142,6 +187,18 @@ export function getPinDetailsClientTelemetryMembers() {
           return facts.age_status || 'unchecked';
         },
 
+        getDominantCategoryTrees() {
+          const trees = this.dossier?.seo?.dominant_category_trees;
+          if (Array.isArray(trees) && trees.length > 0) return trees;
+          const crumbs = Array.isArray(this.dossier?.seo?.category_breadcrumbs)
+            ? this.dossier.seo.category_breadcrumbs.map((c) => this.formatCategoryCrumb(c)).filter(Boolean)
+            : [];
+          if (crumbs.length > 0) {
+            return [{ root: crumbs[0], path: crumbs, path_text: crumbs.join(' > '), matched_annotations: [], hit_count: 1, max_search_volume: 0 }];
+          }
+          return [];
+        },
+
         hasNonEmptySeo() {
           const seo = this.dossier?.seo || {};
           return Boolean(
@@ -149,7 +206,6 @@ export function getPinDetailsClientTelemetryMembers() {
             seo.seo_description ||
             this.dossier?.creative?.tracked_link ||
             seo.canonical_url ||
-            (Array.isArray(seo.category_breadcrumbs) && seo.category_breadcrumbs.length > 0) ||
             (Array.isArray(seo.related_interests) && seo.related_interests.length > 0) ||
             (Array.isArray(seo.visual_objects) && seo.visual_objects.length > 0)
           );
@@ -305,6 +361,17 @@ export function getPinDetailsClientTelemetryMembers() {
 
         canonicalPinId() {
           return this.dossier?.creative?.canonical_pin_id || null;
+        },
+
+        canonicalHasDossier() {
+          return Boolean(this.dossier?.creative?.canonical_has_dossier === true);
+        },
+
+        getCanonicalPinHref() {
+          const cid = this.canonicalPinId();
+          if (!cid) return '#';
+          if (this.canonicalHasDossier()) return '/pin/' + encodeURIComponent(cid);
+          return 'https://www.pinterest.com/pin/' + encodeURIComponent(cid) + '/';
         },
 
         formatOriginPinner() {

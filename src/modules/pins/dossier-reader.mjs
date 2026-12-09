@@ -74,7 +74,7 @@ async function loadRawPinDossierRows(
     loadPinCreatorProfileRow(sql, cleanPinId, cleanWid, effectiveWatchlistWid, captureDbErr),
     loadPinRelatedPinsContext(sql, cleanPinId, {
       workspaceId: effectiveWatchlistWid,
-      limit: 25,
+      limit: 250,
       captureDbErr
     })
   ]);

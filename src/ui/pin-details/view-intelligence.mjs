@@ -7,7 +7,21 @@
  * Zero duplicate metadata, zero Raw Telemetry JSON, zero affiliate_networks.
  */
 
+const REACTION_CELLS = [
+  ['heart', 'love', 'Love'],
+  ['lightbulb', 'idea', 'Idea'],
+  ['smile', 'haha', 'Haha'],
+  ['sparkles', 'wow', 'Wow'],
+  ['check-circle-2', 'good_try', 'Tried']
+];
+
 export function getPinDetailsIntelligenceHtml() {
+  const reactionCellsHtml = REACTION_CELLS.map(([icon, key, label]) => `
+                    <div class="py-2.5 px-1.5">
+                      <i data-lucide="${icon}" class="w-3.5 h-3.5 mx-auto text-slate-500 dark:text-slate-400" aria-hidden="true"></i>
+                      <div class="font-mono tabular-nums font-bold text-slate-900 dark:text-slate-100 text-xs mt-1" x-text="getReactionCount('${key}')"></div>
+                      <div class="text-[9.5px] uppercase tracking-wider text-slate-500 dark:text-slate-400">${label}</div>
+                    </div>`).join('');
   return `
         <!-- TAB 1: INTELLIGENCE ASYMMETRIC BENTO -->
         <div
@@ -54,6 +68,12 @@ export function getPinDetailsIntelligenceHtml() {
                     <div class="flex items-center gap-2 mt-0.5 flex-wrap text-[11px] text-slate-500 dark:text-slate-400">
                       <template x-if="getCreatorUsername()">
                         <span class="font-mono" x-text="'@' + getCreatorUsername()"></span>
+                      </template>
+                      <template x-if="dossier?.creative?.is_repin && getCuratorUsername() && getCuratorUsername() !== getOriginCreatorUsername()">
+                        <span class="font-mono text-slate-500 dark:text-slate-400">
+                          Curated by
+                          <a :href="getCreatorProfileUrlFor(getCuratorUsername())" class="text-slate-700 dark:text-slate-200 hover:underline" x-text="'@' + getCuratorUsername()"></a>
+                        </span>
                       </template>
                       <template x-if="dossier?.creator_summary?.website_url">
                         <a
@@ -195,7 +215,10 @@ export function getPinDetailsIntelligenceHtml() {
                       <div class="text-[10.5px] font-semibold uppercase tracking-wider text-slate-500 dark:text-slate-400">Domain Intelligence</div>
                       <a
                         :href="getDomainProfileUrl()"
+                        :target="hasDomainDossier() ? null : '_blank'"
+                        :rel="hasDomainDossier() ? null : 'noopener noreferrer'"
                         class="text-sm font-bold font-mono text-slate-900 dark:text-slate-100 hover:underline block truncate mt-0.5"
+                        :title="hasDomainDossier() ? ('Open Domain Studio for ' + getPinDomain()) : ('Visit ' + getPinDomain())"
                         x-text="dossier?.domain_summary?.clean_domain || getPinDomain()"
                       ></a>
                     </div>
@@ -208,18 +231,63 @@ export function getPinDetailsIntelligenceHtml() {
                         :class="isDomainWatchlisted
                           ? 'bg-slate-900 text-white border-slate-900 dark:bg-slate-100 dark:text-slate-900 dark:border-slate-100'
                           : 'bg-slate-50 hover:bg-slate-100 text-slate-700 border-slate-200 dark:bg-slate-800 dark:hover:bg-slate-700 dark:text-slate-200 dark:border-slate-700'"
-                        class="px-2 py-1 rounded-lg text-[10.5px] font-semibold border transition cursor-pointer disabled:opacity-50"
+                        class="px-2 py-1 rounded-lg text-[10.5px] font-semibold border transition cursor-pointer disabled:opacity-50 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-slate-500"
                         x-text="isDomainWatchlistBusy ? 'Saving...' : (isDomainWatchlisted ? 'Watchlisted' : '+ Watchlist')"
                       ></button>
-                      <a
-                        :href="getDomainProfileUrl()"
-                        class="inline-flex items-center gap-1 px-2 py-1 rounded-lg border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-900 hover:bg-slate-50 dark:hover:bg-slate-800 text-slate-700 dark:text-slate-200 text-[10.5px] font-semibold transition"
-                      >
-                        <span>Studio</span>
-                        <i data-lucide="arrow-up-right" class="w-3 h-3" aria-hidden="true"></i>
-                      </a>
+                      <template x-if="hasDomainDossier()">
+                        <a
+                          :href="getDomainProfileUrl()"
+                          class="inline-flex items-center gap-1 px-2 py-1 rounded-lg border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-900 hover:bg-slate-50 dark:hover:bg-slate-800 text-slate-700 dark:text-slate-200 text-[10.5px] font-semibold transition focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-slate-500"
+                        >
+                          <span>Studio</span>
+                          <i data-lucide="arrow-up-right" class="w-3 h-3" aria-hidden="true"></i>
+                        </a>
+                      </template>
+                      <template x-if="!hasDomainDossier()">
+                        <a
+                          :href="getExternalDomainUrl()"
+                          target="_blank"
+                          rel="noopener noreferrer"
+                          class="inline-flex items-center gap-1 px-2 py-1 rounded-lg border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-900 hover:bg-slate-50 dark:hover:bg-slate-800 text-slate-700 dark:text-slate-200 text-[10.5px] font-semibold transition focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-slate-500"
+                          title="Visit external destination"
+                        >
+                          <span>Visit</span>
+                          <i data-lucide="arrow-up-right" class="w-3 h-3" aria-hidden="true"></i>
+                        </a>
+                      </template>
                     </div>
                   </div>
+
+                  <template x-if="dossier?.creative?.destination_url || dossier?.creative?.url_global_saves != null">
+                    <div class="space-y-1 text-[11px] bg-slate-50/70 dark:bg-slate-950/60 border border-slate-200 dark:border-slate-800 rounded-xl px-3 py-2">
+                      <template x-if="dossier?.creative?.destination_url">
+                        <div class="flex items-center justify-between gap-2">
+                          <a
+                            :href="safeUrl(dossier.creative.destination_url)"
+                            target="_blank"
+                            rel="noopener noreferrer"
+                            class="font-mono text-slate-700 dark:text-slate-300 hover:text-slate-900 dark:hover:text-white hover:underline truncate"
+                            :title="dossier.creative.destination_url"
+                            x-text="dossier.creative.destination_url.replace(/^https?:\\/\\//i, '')"
+                          ></a>
+                          <button
+                            type="button"
+                            @click="copyUrl(dossier.creative.destination_url)"
+                            class="text-[10.5px] font-semibold text-slate-500 hover:text-slate-900 dark:text-slate-400 dark:hover:text-white shrink-0 cursor-pointer focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-slate-500 rounded px-1"
+                            aria-label="Copy destination URL"
+                          >Copy</button>
+                        </div>
+                      </template>
+                      <template x-if="dossier?.creative?.url_global_saves != null">
+                        <div class="flex items-center justify-between gap-2 font-mono tabular-nums text-[10.5px] text-slate-600 dark:text-slate-300">
+                          <span>Article saves: <strong class="text-slate-900 dark:text-slate-100" x-text="formatNumber(dossier.creative.url_global_saves)"></strong></span>
+                          <template x-if="Number(computeViralityRatio()) >= 5.0">
+                            <span class="px-1.5 py-0.5 rounded bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-700 text-[9.5px] font-semibold" x-text="computeViralityRatio() + 'x URL ratio'"></span>
+                          </template>
+                        </div>
+                      </template>
+                    </div>
+                  </template>
 
                   <div class="rounded-xl border border-slate-200 dark:border-slate-800 bg-slate-50/70 dark:bg-slate-950/60 overflow-hidden">
                     <div class="grid grid-cols-3 divide-x divide-slate-200 dark:divide-slate-800">
@@ -269,17 +337,10 @@ export function getPinDetailsIntelligenceHtml() {
               </template>
             </section>
 
-            <!-- ROW 2 LEFT (5/12): COMPACT NON-EMPTY-ONLY SEO & SIGNALS -->
+            <!-- ROW 2 LEFT (5/12): COMPACT NON-EMPTY-ONLY SEO & SIGNALS (Deduplicated) -->
             <section class="xl:col-span-5 p-5 rounded-2xl border border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-900 shadow-xs space-y-3 text-xs">
               <div class="flex items-center justify-between border-b border-slate-100 dark:border-slate-800 pb-2">
-                <span class="text-[10.5px] font-semibold uppercase tracking-wider text-slate-500 dark:text-slate-400">SEO &amp; Indexing Signals</span>
-                <span
-                  class="px-2 py-0.5 rounded-md text-[10px] font-mono uppercase border"
-                  :class="dossier?.seo?.is_indexed_google
-                    ? 'bg-emerald-50 text-emerald-700 border-emerald-200 dark:bg-emerald-950/60 dark:text-emerald-400 dark:border-emerald-900'
-                    : 'bg-slate-100 text-slate-700 border-slate-200 dark:bg-slate-800 dark:text-slate-300 dark:border-slate-700'"
-                  x-text="dossier?.seo?.is_indexed_google ? 'Indexed' : ('Noindex: ' + (dossier?.seo?.noindex_reason || 'blocked'))"
-                ></span>
+                <span class="text-[10.5px] font-semibold uppercase tracking-wider text-slate-500 dark:text-slate-400">SEO &amp; Signals</span>
               </div>
 
               <div class="space-y-2 text-[11.5px]">
@@ -307,16 +368,6 @@ export function getPinDetailsIntelligenceHtml() {
                     <span class="font-mono text-slate-700 dark:text-slate-300 truncate" x-text="dossier.seo.canonical_url"></span>
                   </div>
                 </template>
-                <template x-if="(dossier?.seo?.category_breadcrumbs || []).length > 0">
-                  <div>
-                    <div class="text-[10px] font-semibold uppercase tracking-wider text-slate-500 dark:text-slate-400 mb-1">Category Breadcrumbs</div>
-                    <div class="flex flex-wrap gap-1">
-                      <template x-for="(crumb, ci) in (dossier?.seo?.category_breadcrumbs || [])" :key="ci">
-                        <span class="px-2 py-0.5 rounded-md bg-slate-100 dark:bg-slate-800 border border-slate-200 dark:border-slate-700 text-[10.5px] text-slate-700 dark:text-slate-300" x-text="formatCategoryCrumb(crumb)"></span>
-                      </template>
-                    </div>
-                  </div>
-                </template>
                 <template x-if="(dossier?.seo?.related_interests || []).length > 0">
                   <div>
                     <div class="text-[10px] font-semibold uppercase tracking-wider text-slate-500 dark:text-slate-400 mb-1">Related Interests</div>
@@ -339,67 +390,33 @@ export function getPinDetailsIntelligenceHtml() {
                 </template>
                 <template x-if="!hasNonEmptySeo()">
                   <div class="text-[11px] text-slate-500 dark:text-slate-400">
-                    No distinct SEO overrides or taxonomy tags recorded beyond the primary creative fields.
+                    No distinct SEO overrides or visual object signals recorded beyond the primary creative fields.
                   </div>
                 </template>
               </div>
             </section>
 
-            <!-- ROW 2 RIGHT (7/12): REACTIONS & VISUAL TELEMETRY -->
+            <!-- ROW 2 RIGHT (7/12): REACTIONS & VISUAL TELEMETRY (Deduplicated) -->
             <section class="xl:col-span-7 p-5 rounded-2xl border border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-900 shadow-xs flex flex-col justify-between gap-4 text-xs">
               <div class="space-y-3">
                 <div class="flex items-center justify-between gap-2 border-b border-slate-100 dark:border-slate-800 pb-2">
                   <span class="text-[10.5px] font-semibold uppercase tracking-wider text-slate-500 dark:text-slate-400">Reactions &amp; Creative Signals</span>
-                  <div class="flex items-center gap-2">
-                    <span class="font-mono tabular-nums text-[11px] font-semibold text-slate-700 dark:text-slate-300" x-text="formatViralityRatio()"></span>
-                    <template x-if="dossier?.creative?.repin_count == null">
-                      <button type="button" @click="triggerPidgetsRepinSync()" :disabled="isSyncingRepins" class="px-2 py-0.5 rounded-md border border-slate-200 dark:border-slate-700 bg-slate-50 hover:bg-slate-100 dark:bg-slate-800 dark:hover:bg-slate-700 text-[10px] font-semibold text-slate-700 dark:text-slate-200 cursor-pointer disabled:opacity-50 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-slate-500" x-text="isSyncingRepins ? 'Syncing...' : 'Sync Repins'"></button>
-                    </template>
-                  </div>
+                  <span class="font-mono tabular-nums text-[11px] font-semibold text-slate-700 dark:text-slate-300" x-text="formatViralityRatio()"></span>
                 </div>
 
                 <div class="rounded-xl border border-slate-200 dark:border-slate-800 bg-slate-50/70 dark:bg-slate-950/60 overflow-hidden">
-                  <div class="grid grid-cols-5 divide-x divide-slate-200 dark:divide-slate-800 text-center">
-                    <div class="py-2.5 px-1.5">
-                      <i data-lucide="heart" class="w-3.5 h-3.5 mx-auto text-slate-500 dark:text-slate-400" aria-hidden="true"></i>
-                      <div class="font-mono tabular-nums font-bold text-slate-900 dark:text-slate-100 text-xs mt-1" x-text="getReactionCount('love')"></div>
-                      <div class="text-[9.5px] uppercase tracking-wider text-slate-500 dark:text-slate-400">Love</div>
-                    </div>
-                    <div class="py-2.5 px-1.5">
-                      <i data-lucide="lightbulb" class="w-3.5 h-3.5 mx-auto text-slate-500 dark:text-slate-400" aria-hidden="true"></i>
-                      <div class="font-mono tabular-nums font-bold text-slate-900 dark:text-slate-100 text-xs mt-1" x-text="getReactionCount('idea')"></div>
-                      <div class="text-[9.5px] uppercase tracking-wider text-slate-500 dark:text-slate-400">Idea</div>
-                    </div>
-                    <div class="py-2.5 px-1.5">
-                      <i data-lucide="smile" class="w-3.5 h-3.5 mx-auto text-slate-500 dark:text-slate-400" aria-hidden="true"></i>
-                      <div class="font-mono tabular-nums font-bold text-slate-900 dark:text-slate-100 text-xs mt-1" x-text="getReactionCount('haha')"></div>
-                      <div class="text-[9.5px] uppercase tracking-wider text-slate-500 dark:text-slate-400">Haha</div>
-                    </div>
-                    <div class="py-2.5 px-1.5">
-                      <i data-lucide="sparkles" class="w-3.5 h-3.5 mx-auto text-slate-500 dark:text-slate-400" aria-hidden="true"></i>
-                      <div class="font-mono tabular-nums font-bold text-slate-900 dark:text-slate-100 text-xs mt-1" x-text="getReactionCount('wow')"></div>
-                      <div class="text-[9.5px] uppercase tracking-wider text-slate-500 dark:text-slate-400">Wow</div>
-                    </div>
-                    <div class="py-2.5 px-1.5">
-                      <i data-lucide="check-circle-2" class="w-3.5 h-3.5 mx-auto text-slate-500 dark:text-slate-400" aria-hidden="true"></i>
-                      <div class="font-mono tabular-nums font-bold text-slate-900 dark:text-slate-100 text-xs mt-1" x-text="getReactionCount('good_try')"></div>
-                      <div class="text-[9.5px] uppercase tracking-wider text-slate-500 dark:text-slate-400">Tried</div>
-                    </div>
+                  <div class="grid grid-cols-5 divide-x divide-slate-200 dark:divide-slate-800 text-center">${reactionCellsHtml}
                   </div>
                 </div>
               </div>
 
-              <div class="grid grid-cols-2 sm:grid-cols-4 gap-3 pt-2 border-t border-slate-100 dark:border-slate-800 text-[11px]">
+              <div class="grid grid-cols-3 gap-3 pt-2 border-t border-slate-100 dark:border-slate-800 text-[11px]">
                 <div>
                   <div class="text-[10px] font-semibold uppercase tracking-wider text-slate-500 dark:text-slate-400">Dominant Color</div>
                   <div class="flex items-center gap-1.5 mt-1 font-mono text-slate-800 dark:text-slate-200">
                     <span class="w-3.5 h-3.5 rounded-sm border border-slate-300 dark:border-slate-600 shrink-0" :style="'background-color: ' + safeColor(dossier?.creative?.dominant_color, '#888888')"></span>
                     <span x-text="safeColor(dossier?.creative?.dominant_color, '#888888')"></span>
                   </div>
-                </div>
-                <div>
-                  <div class="text-[10px] font-semibold uppercase tracking-wider text-slate-500 dark:text-slate-400">Origin Pinner</div>
-                  <div class="font-mono text-slate-800 dark:text-slate-200 truncate mt-1" x-text="formatOriginPinner()"></div>
                 </div>
                 <div>
                   <div class="text-[10px] font-semibold uppercase tracking-wider text-slate-500 dark:text-slate-400">First Seen</div>

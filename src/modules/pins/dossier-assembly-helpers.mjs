@@ -17,6 +17,7 @@ import {
   normalizeVisualAnnotations,
   mergeLinkedAnnotations
 } from './dossier-normalizers.mjs';
+import { buildDominantCategoryTrees } from './dossier-taxonomy.mjs';
 
 function safeCanonicalPinId(v) {
   const s = toSafePrimitiveString(v).trim();
@@ -48,7 +49,9 @@ export function extractCreativeAndSeoFields({
   snapMeta,
   hubSerpRows,
   creativeTitle,
-  creativeDescription
+  creativeDescription,
+  taxonomyCacheRows = null,
+  visualAnnotations = []
 }) {
   const resolveMeta = (m) => (m && typeof m === 'object' && !Array.isArray(m) && isWireDecoded(m) ? m : sanitizeDossierSnapMeta(m));
   const allMetas = [
@@ -105,13 +108,21 @@ export function extractCreativeAndSeoFields({
   const cleanTitle = toSafePrimitiveString(creativeTitle || '').trim();
   const cleanDesc = toSafePrimitiveString(creativeDescription || '').trim();
 
+  const categoryBreadcrumbs = normalizeCategoryBreadcrumbs(snapMeta.category_breadcrumbs);
+  const dominantCategoryTrees = buildDominantCategoryTrees({
+    taxonomyCacheRows,
+    visualAnnotations,
+    fallbackBreadcrumbs: categoryBreadcrumbs
+  });
+
   const seo = {
     is_indexed_google: !noindexReason,
     noindex_reason: noindexReason,
     canonical_url: seoCanonicalUrl || sanitizeWireUrlOrRelativePath(snapMeta.seo_canonical_url, { pinterestBase: true }) || null,
     seo_title: (rawSeoTitle && rawSeoTitle !== cleanTitle) ? rawSeoTitle : null,
     seo_description: (rawSeoDesc && rawSeoDesc !== cleanDesc) ? rawSeoDesc : null,
-    category_breadcrumbs: normalizeCategoryBreadcrumbs(snapMeta.category_breadcrumbs),
+    category_breadcrumbs: categoryBreadcrumbs,
+    dominant_category_trees: dominantCategoryTrees,
     related_interests: seoRelatedInterests.length > 0
       ? seoRelatedInterests
       : (Array.isArray(snapMeta.seo_related_interests) ? snapMeta.seo_related_interests : []),

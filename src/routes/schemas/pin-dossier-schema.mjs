@@ -51,6 +51,7 @@ export const PIN_DOSSIER_200_SCHEMA = {
         is_repin: { type: 'boolean' },
         is_canonical_root: { type: 'boolean' },
         canonical_pin_id: { type: ['string', 'null'] },
+        canonical_has_dossier: { type: 'boolean' },
         root_pin_id: { type: ['string', 'null'] },
         root_age_verified: { type: 'boolean' },
         is_hydrated: { type: 'boolean' },
@@ -94,6 +95,21 @@ export const PIN_DOSSIER_200_SCHEMA = {
         seo_title: { type: ['string', 'null'] },
         seo_description: { type: ['string', 'null'] },
         category_breadcrumbs: { type: 'array', items: { type: ['string', 'object', 'null'], additionalProperties: true } },
+        dominant_category_trees: {
+          type: 'array',
+          items: {
+            type: 'object',
+            additionalProperties: true,
+            properties: {
+              root: { type: 'string' },
+              path: { type: 'array', items: { type: 'string' } },
+              path_text: { type: 'string' },
+              matched_annotations: { type: 'array', items: { type: 'string' } },
+              hit_count: { type: 'integer' },
+              max_search_volume: { type: 'number' }
+            }
+          }
+        },
         related_interests: { type: 'array' },
         visual_objects: { type: 'array' }
       }
@@ -142,6 +158,7 @@ export const PIN_DOSSIER_200_SCHEMA = {
         clean_domain: { type: ['string', 'null'] },
         display_label: { type: ['string', 'null'] },
         is_watchlisted: { type: 'boolean' },
+        has_domain_dossier: { type: 'boolean' },
         total_pins: { type: ['integer', 'null'] },
         active_serp_pins: { type: ['integer', 'null'] },
         catalog_only_pins: { type: ['integer', 'null'] },

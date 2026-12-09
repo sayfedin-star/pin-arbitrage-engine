@@ -85,7 +85,9 @@ function renderAppTopbar({
   const loadingSpinAttr = effectiveLoadingExpr ? ` :class="{'animate-spin': ${effectiveLoadingExpr}}"` : '';
   const disabledRefreshAttr = effectiveLoadingExpr ? ` :disabled="${effectiveLoadingExpr}"` : '';
   const hasCustomHeader = Boolean(customHeaderLeftHtml || customHeaderRightHtml);
-  const iconBtnCls = 'p-2 rounded-xl border border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-900 hover:bg-slate-100 dark:hover:bg-slate-800 text-slate-600 dark:text-slate-300 hover:text-slate-900 dark:hover:text-slate-100 transition active:scale-95 shadow-2xs focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-slate-500 cursor-pointer';
+  const hasRefreshHandler = Boolean(String(refreshHandler || '').trim());
+  const iconBtnBaseCls = 'h-9 w-9 items-center justify-center rounded-xl border border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-900 hover:bg-slate-100 dark:hover:bg-slate-800 text-slate-600 dark:text-slate-300 hover:text-slate-900 dark:hover:text-slate-100 transition active:scale-95 shadow-2xs focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-slate-500 cursor-pointer';
+  const iconBtnCls = `inline-flex ${iconBtnBaseCls}`;
 
   if (hasCustomHeader) {
     return `
@@ -106,7 +108,7 @@ function renderAppTopbar({
       <button
         type="button"
         @click="toggleSidebar()"
-        class="hidden md:inline-flex ${iconBtnCls} shrink-0"
+        class="hidden md:inline-flex ${iconBtnBaseCls} shrink-0"
         :title="isSidebarCollapsed ? 'Expand Sidebar (Ctrl+B)' : 'Collapse Sidebar (Ctrl+B)'"
         aria-label="Toggle Sidebar">
         <span x-show="!isSidebarCollapsed" class="inline-flex items-center justify-center"><i data-lucide="chevrons-left" class="w-4 h-4" aria-hidden="true"></i></span>
@@ -138,14 +140,14 @@ function renderAppTopbar({
         <span x-show="${darkExpr}" class="inline-flex items-center justify-center"><i data-lucide="sun" class="w-4 h-4" aria-hidden="true"></i></span>
       </button>
 
-      <button
+      ${hasRefreshHandler ? `<button
         type="button"
         @click="${refreshHandler}"${disabledRefreshAttr}
         class="${iconBtnCls}"
         title="Refresh View Data"
         aria-label="Refresh View Data">
         <i data-lucide="rotate-cw"${loadingSpinAttr} class="w-4 h-4" aria-hidden="true"></i>
-      </button>
+      </button>` : ''}
     </div>
   </header>`;
   }
@@ -192,14 +194,14 @@ function renderAppTopbar({
         <span x-show="${darkExpr}" class="inline-flex items-center justify-center"><i data-lucide="sun" class="w-4 h-4" aria-hidden="true"></i></span>
       </button>
 
-      <button
+      ${hasRefreshHandler ? `<button
         type="button"
         @click="${refreshHandler}"${disabledRefreshAttr}
         class="${iconBtnCls}"
         title="Refresh View Data"
         aria-label="Refresh View Data">
         <i data-lucide="rotate-cw"${loadingSpinAttr} class="w-4 h-4" aria-hidden="true"></i>
-      </button>
+      </button>` : ''}
     </div>
   </header>`;
 }
@@ -214,6 +216,7 @@ export function renderAppSidebar({
   customHeaderRightHtml = ''
 } = {}) {
   const hasCustomHeader = Boolean(customHeaderLeftHtml || customHeaderRightHtml);
+  const hasRefreshHandler = Boolean(String(refreshHandler || '').trim());
   const norm = String(activeNav || 'radar').trim().toLowerCase();
 
   const resolvedNavKey = (() => {
@@ -276,7 +279,7 @@ export function renderAppSidebar({
           <kbd x-show="isMobileMenuOpen || !isSidebarCollapsed" class="px-1.5 py-0.5 rounded bg-slate-100 dark:bg-slate-950 text-[10px] font-mono text-slate-500 dark:text-slate-400 border border-slate-200 dark:border-slate-700">Cmd+K</kbd>
         </button>`;
 
-  const mobBtnCls = 'p-2 rounded-xl border border-slate-200 dark:border-slate-800 text-slate-600 dark:text-slate-300 hover:bg-slate-100 dark:hover:bg-slate-800 transition focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-slate-500 cursor-pointer';
+  const mobBtnCls = 'inline-flex h-9 w-9 items-center justify-center rounded-xl border border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-900 text-slate-600 dark:text-slate-300 hover:bg-slate-100 dark:hover:bg-slate-800 transition focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-slate-500 cursor-pointer';
 
   const html = `
   <a href="#main-content" class="sr-only focus:not-sr-only focus:fixed focus:top-3 focus:left-3 focus:z-[100] focus:px-4 focus:py-2 focus:rounded-xl focus:bg-slate-900 focus:text-white dark:focus:bg-slate-100 dark:focus:text-slate-900 focus:text-xs focus:font-semibold focus:shadow-lg">Skip to main content</a>
@@ -302,9 +305,9 @@ export function renderAppSidebar({
         <span x-show="!${darkExpr}" class="inline-flex items-center justify-center"><i data-lucide="moon" class="w-4 h-4" aria-hidden="true"></i></span>
         <span x-show="${darkExpr}" class="inline-flex items-center justify-center"><i data-lucide="sun" class="w-4 h-4" aria-hidden="true"></i></span>
       </button>
-      <button type="button" @click="${refreshHandler}"${disabledRefreshAttr} aria-label="Refresh Data" class="${mobBtnCls}" title="Refresh Data">
+      ${hasRefreshHandler ? `<button type="button" @click="${refreshHandler}"${disabledRefreshAttr} aria-label="Refresh Data" class="${mobBtnCls}" title="Refresh Data">
         <i data-lucide="rotate-cw"${loadingSpinAttr} class="w-4 h-4" aria-hidden="true"></i>
-      </button>
+      </button>` : ''}
     </div>
   </header>`}
 
@@ -370,9 +373,9 @@ export function renderAppSidebar({
           <span x-show="${darkExpr}" class="inline-flex items-center justify-center"><i data-lucide="sun" class="w-3.5 h-3.5" aria-hidden="true"></i></span>
           <span x-show="isMobileMenuOpen || !isSidebarCollapsed" x-text="${darkExpr} ? 'Light' : 'Dark'"></span>
         </button>
-        <button type="button" @click="${refreshHandler}"${disabledRefreshAttr} class="flex items-center justify-center rounded-xl border border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-900 hover:bg-slate-100 dark:hover:bg-slate-800 text-slate-600 dark:text-slate-300 hover:text-slate-900 dark:hover:text-slate-100 transition active:scale-95 shadow-xs focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-slate-500 cursor-pointer" :class="(isSidebarCollapsed && !isMobileMenuOpen) ? 'w-10 h-10 p-0' : 'p-2'" title="Refresh Data" aria-label="Refresh Data">
+        ${hasRefreshHandler ? `<button type="button" @click="${refreshHandler}"${disabledRefreshAttr} class="flex items-center justify-center rounded-xl border border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-900 hover:bg-slate-100 dark:hover:bg-slate-800 text-slate-600 dark:text-slate-300 hover:text-slate-900 dark:hover:text-slate-100 transition active:scale-95 shadow-xs focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-slate-500 cursor-pointer" :class="(isSidebarCollapsed && !isMobileMenuOpen) ? 'w-10 h-10 p-0' : 'p-2'" title="Refresh Data" aria-label="Refresh Data">
           <i data-lucide="rotate-cw"${loadingSpinAttr} class="w-4 h-4" aria-hidden="true"></i>
-        </button>
+        </button>` : ''}
       </div>` : ''}
     </div>
   </aside>

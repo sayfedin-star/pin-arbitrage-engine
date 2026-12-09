@@ -140,7 +140,10 @@ export function getPinDetailsClientWatchlistDeleteMembers() {
               const data = await res.json().catch(() => ({}));
               if (res.ok && data?.success !== false) {
                 this.isDomainWatchlisted = true;
-                if (this.dossier?.domain_summary) this.dossier.domain_summary.is_watchlisted = true;
+                if (this.dossier?.domain_summary) {
+                  this.dossier.domain_summary.is_watchlisted = true;
+                  this.dossier.domain_summary.has_domain_dossier = true;
+                }
                 this.showToast(cleanDomain + ' added to Watchlist');
               } else {
                 this.showToast(data?.error || 'Could not add domain to Watchlist', 'error');

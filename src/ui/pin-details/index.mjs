@@ -75,18 +75,38 @@ function getPinDetailsStyles() {
     svg line.grid-line {
       stroke: var(--border-subtle);
     }
+
+    .chip-rose {
+      background-color: #FFF1F2;
+      border-color: #FECDD3;
+    }
+
+    .dark .chip-rose {
+      background-color: rgba(76, 5, 25, 0.55);
+      border-color: rgba(136, 19, 55, 0.75);
+    }
+
+    .chip-rose-link:hover {
+      background-color: #FFE4E6;
+    }
+
+    .dark .chip-rose-link:hover {
+      background-color: rgba(136, 19, 55, 0.45);
+    }
   </style>
   `;
 }
 
 function getPinDetailsBodyHtml(safePinId) {
+  const headerBtnCls = 'inline-flex h-9 items-center gap-1.5 px-3 rounded-xl border border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-900 hover:bg-slate-100 dark:hover:bg-slate-800 text-xs font-semibold text-slate-700 dark:text-slate-200 transition shadow-2xs shrink-0 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-slate-500';
+
   const customHeaderLeftHtml = `
       <a
         :href="getBackUrl()"
-        class="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg border border-slate-200 dark:border-slate-700 bg-slate-50 dark:bg-slate-800 hover:bg-slate-100 dark:hover:bg-slate-700 text-xs font-semibold text-slate-700 dark:text-slate-200 transition shadow-2xs shrink-0 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-slate-500"
+        class="${headerBtnCls}"
         :title="getBackButtonTitle()"
       >
-        <svg class="w-3.5 h-3.5 text-slate-400" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="m12 19-7-7 7-7"/><path d="M19 12H5"/></svg>
+        <svg class="w-3.5 h-3.5 text-slate-400 shrink-0" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="m12 19-7-7 7-7"/><path d="M19 12H5"/></svg>
         <span class="truncate max-w-[120px] sm:max-w-[160px]" x-text="getBackButtonLabel()">Back</span>
       </a>
 
@@ -125,7 +145,13 @@ function getPinDetailsBodyHtml(safePinId) {
             <template x-if="originDomain">
               <span class="flex items-center gap-1.5 truncate">
                 <span class="text-slate-400 dark:text-slate-600">/</span>
-                <a :href="'/domains/' + encodeURIComponent(originDomain)" class="font-mono text-slate-900 dark:text-slate-100 hover:underline truncate" x-text="originDomain"></a>
+                <a
+                  :href="getDomainHrefFor(originDomain)"
+                  :target="hasDomainDossierFor(originDomain) ? null : '_blank'"
+                  :rel="hasDomainDossierFor(originDomain) ? null : 'noopener noreferrer'"
+                  class="font-mono text-slate-900 dark:text-slate-100 hover:underline truncate"
+                  x-text="originDomain"
+                ></a>
               </span>
             </template>
           </div>
@@ -173,13 +199,13 @@ function getPinDetailsBodyHtml(safePinId) {
   const customHeaderRightHtml = `
       <!-- Silent Refresh Pill -->
       <template x-if="isSilentRefreshing">
-        <div class="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-lg text-[11px] text-slate-600 dark:text-slate-300 bg-slate-100 dark:bg-slate-800 border border-slate-200 dark:border-slate-700">
+        <div class="inline-flex h-9 items-center gap-1.5 px-3 rounded-xl text-[11px] text-slate-600 dark:text-slate-300 bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 shadow-2xs">
           <svg class="w-3.5 h-3.5 animate-spin text-slate-500" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M21 12a9 9 0 1 1-6.219-8.56"/></svg>
           <span class="hidden sm:inline">Refreshing...</span>
         </div>
       </template>
 
-      <!-- Neutral Slate Pin Watchlist Toggle -->
+      <!-- Uniform Calm Slate Pin Watchlist Toggle -->
       <button
         type="button"
         @click="savePinToWatchlist()"
@@ -187,62 +213,50 @@ function getPinDetailsBodyHtml(safePinId) {
         :aria-pressed="isWatchlisted ? 'true' : 'false'"
         :data-watchlisted="isWatchlisted ? 'true' : 'false'"
         :class="isWatchlisted
-          ? 'bg-slate-200/80 dark:bg-slate-700 border-slate-300 dark:border-slate-600 text-slate-900 dark:text-slate-100'
-          : 'bg-white dark:bg-slate-900 border-slate-200 dark:border-slate-700 text-slate-700 dark:text-slate-200 hover:bg-slate-50 dark:hover:bg-slate-800'"
-        class="inline-flex items-center gap-1.5 px-2.5 py-1.5 rounded-lg border text-xs font-semibold transition cursor-pointer disabled:opacity-50 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-slate-500"
+          ? 'bg-slate-100 dark:bg-slate-800 border-slate-300 dark:border-slate-700 text-slate-900 dark:text-slate-100'
+          : 'bg-white dark:bg-slate-900 border-slate-200 dark:border-slate-800 text-slate-700 dark:text-slate-200 hover:bg-slate-100 dark:hover:bg-slate-800'"
+        class="inline-flex h-9 items-center gap-1.5 px-3 rounded-xl border text-xs font-semibold transition shadow-2xs cursor-pointer disabled:opacity-50 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-slate-500"
         :title="isWatchlisted ? 'Remove pin from Watchlist' : 'Add pin to Watchlist'"
       >
         <svg class="w-3.5 h-3.5 shrink-0" viewBox="0 0 24 24" :fill="isWatchlisted ? 'currentColor' : 'none'" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="m19 21-7-4-7 4V5a2 2 0 0 1 2-2h10a2 2 0 0 1 2 2v16z"/></svg>
         <span class="hidden md:inline" x-text="v4WatchlistBusy ? (isWatchlisted ? 'Removing...' : 'Saving...') : (isWatchlisted ? 'Watchlisted' : '+ Watchlist')"></span>
       </button>
 
-      <!-- Neutral Slate Campaigns (N) -->
+      <!-- Uniform Calm Slate Campaigns (N) -->
       <button
         type="button"
         @click="openV4CampaignModal()"
         :aria-pressed="isInCampaign ? 'true' : 'false'"
         :data-in-campaign="isInCampaign ? 'true' : 'false'"
-        class="inline-flex items-center gap-1.5 px-2.5 py-1.5 rounded-lg border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-900 hover:bg-slate-50 dark:hover:bg-slate-800 text-slate-700 dark:text-slate-200 text-xs font-semibold transition cursor-pointer focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-slate-500"
+        class="${headerBtnCls} cursor-pointer"
         title="Manage campaign memberships"
       >
         <svg class="w-3.5 h-3.5 shrink-0 text-slate-500 dark:text-slate-400" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M20 20a2 2 0 0 0 2-2V8a2 2 0 0 0-2-2h-7.9a2 2 0 0 1-1.69-.9L9.6 3.9A2 2 0 0 0 7.93 3H4a2 2 0 0 0-2 2v13a2 2 0 0 0 2 2Z"/></svg>
         <span class="hidden md:inline" x-text="campaignButtonLabel">Campaigns</span>
       </button>
 
-      <!-- Single Primary CTA: Sync Pin -->
-      <button
-        type="button"
-        @click="triggerLiveDeepSync()"
-        :disabled="isSyncing"
-        class="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg bg-slate-900 text-white hover:bg-slate-800 dark:bg-slate-100 dark:text-slate-900 dark:hover:bg-white text-xs font-semibold transition shadow-xs disabled:opacity-50 cursor-pointer focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-slate-500"
-        title="Sync live metrics and metadata for this pin"
-      >
-        <svg :class="isSyncing ? 'animate-spin' : ''" class="w-3.5 h-3.5" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M3 12a9 9 0 0 1 9-9 9.75 9.75 0 0 1 6.74 2.74L21 8"/><path d="M21 3v5h-5"/><path d="M21 12a9 9 0 0 1-9 9 9.75 9.75 0 0 1-6.74-2.74L3 16"/><path d="M8 16H3v5"/></svg>
-        <span x-text="isSyncing ? 'Syncing...' : 'Sync Pin'"></span>
-      </button>
-
-      <!-- Open on Pinterest -->
+      <!-- Uniform Calm Slate Open on Pinterest -->
       <a
         :href="'https://www.pinterest.com/pin/' + pinId + '/'"
         target="_blank"
         rel="noopener noreferrer"
-        class="hidden sm:inline-flex items-center gap-1.5 px-2.5 py-1.5 rounded-lg border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-900 hover:bg-slate-50 dark:hover:bg-slate-800 text-slate-700 dark:text-slate-200 text-xs font-medium transition"
+        class="hidden sm:inline-flex h-9 items-center gap-1.5 px-3 rounded-xl border border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-900 hover:bg-slate-100 dark:hover:bg-slate-800 text-slate-700 dark:text-slate-200 text-xs font-semibold transition shadow-2xs focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-slate-500"
         title="Open pin on Pinterest"
       >
         <span>Open on Pinterest</span>
-        <svg class="w-3.5 h-3.5 text-slate-400" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M7 17 17 7"/><path d="M7 7h10v10"/></svg>
+        <svg class="w-3.5 h-3.5 text-slate-400 shrink-0" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M7 17 17 7"/><path d="M7 7h10v10"/></svg>
       </a>
 
-      <!-- Calm Slate Remove Action -->
+      <!-- Uniform Calm Slate Remove Action -->
       <button
         type="button"
         @click="requestPurgePin()"
         :disabled="isDeleting"
-        class="inline-flex items-center gap-1.5 px-2.5 py-1.5 rounded-lg border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-900 hover:bg-slate-100 dark:hover:bg-slate-800 text-slate-600 dark:text-slate-300 hover:text-slate-900 dark:hover:text-white text-xs font-semibold transition cursor-pointer disabled:opacity-50 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-slate-500"
+        class="inline-flex h-9 items-center gap-1.5 px-3 rounded-xl border border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-900 hover:bg-slate-100 dark:hover:bg-slate-800 text-slate-600 dark:text-slate-300 hover:text-slate-900 dark:hover:text-white text-xs font-semibold transition shadow-2xs cursor-pointer disabled:opacity-50 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-slate-500"
         title="Remove pin from this workspace"
         aria-label="Remove pin"
       >
-        <svg class="w-3.5 h-3.5" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M3 6h18"/><path d="M19 6v14c0 1-1 2-2 2H7c-1 0-2-1-2-2V6"/><path d="M8 6V4c0-1 1-2 2-2h4c1 0 2 1 2 2v2"/></svg>
+        <svg class="w-3.5 h-3.5 shrink-0" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M3 6h18"/><path d="M19 6v14c0 1-1 2-2 2H7c-1 0-2-1-2-2V6"/><path d="M8 6V4c0-1 1-2 2-2h4c1 0 2 1 2 2v2"/></svg>
         <span class="hidden sm:inline">Remove</span>
       </button>`;
 
@@ -251,8 +265,7 @@ function getPinDetailsBodyHtml(safePinId) {
 
   ${renderAppSidebar({
     activeNav: 'keywords',
-    refreshHandler: 'loadDossier(true)',
-    refreshLoadingExpr: 'loading',
+    refreshHandler: '',
     customHeaderLeftHtml,
     customHeaderRightHtml
   })}

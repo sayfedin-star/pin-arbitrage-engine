@@ -24,19 +24,12 @@ const WORKSPACES_FIXTURE = [
   { id: 1, name: 'Default', slug: 'default', icon: 'briefcase', is_default: true, campaign_count: 1 },
   { id: 2, name: 'WS Two', slug: 'ws-2', icon: 'flame', is_default: false, campaign_count: 1 }
 ];
-
-const WS_HEADERS = (wid = 2) => ({
-  'x-api-key': TEST_API_KEY,
-  'x-workspace-id': String(wid),
-  'content-type': 'application/json'
-});
-
+const WS_HEADERS = (wid = 2) => ({ 'x-api-key': TEST_API_KEY, 'x-workspace-id': String(wid), 'content-type': 'application/json' });
 const LOCKED_TOP_KEYS = [
   'campaigns', 'creative', 'creator_summary', 'domain_summary', 'dual_serp',
   'focused_keyword_id', 'newborn_context', 'pin_id', 'related_pins',
   'seo', 'success', 'trajectory', 'watchlist'
 ];
-
 const RETIRED_TOP_KEYS = [
   'is_degraded', 'pillar_1_creator_context', 'pillar_2_keywords_context',
   'pillar_3_newborn_context', 'algorithmic_intelligence', 'tracked_campaigns',
@@ -285,7 +278,7 @@ describe('22. Phase E1 — Unified Pin Dossier Backend Contract, Query Collapse 
 
       assert.deepEqual(body.domain_summary, {
         is_linkless: true, clean_domain: null, display_label: 'Uploaded by user',
-        is_watchlisted: false, total_pins: null, active_serp_pins: null, catalog_only_pins: null,
+        is_watchlisted: false, has_domain_dossier: false, total_pins: null, active_serp_pins: null, catalog_only_pins: null,
         daily_saves_velocity: null, avg_velocity: null, refreshed_at: null, facts: null
       });
       assert.equal(body.seo.seo_title, 'Distinct SEO Title');
@@ -306,24 +299,17 @@ describe('22. Phase E1 — Unified Pin Dossier Backend Contract, Query Collapse 
 
       const badKw = await app1.inject({ method: 'GET', url: '/api/pins/900000001234?keyword_id=abc', headers: WS_HEADERS(2) });
       assert.equal(badKw.statusCode, 400);
-      const badRange1 = await app1.inject({ method: 'GET', url: '/api/pins/900000001234?range=bogus', headers: WS_HEADERS(2) });
-      assert.equal(badRange1.statusCode, 400);
-      const badRange2 = await app1.inject({ method: 'GET', url: '/api/pins/900000001234?range=0d', headers: WS_HEADERS(2) });
-      assert.equal(badRange2.statusCode, 400);
-      const foreignKw = await app1.inject({ method: 'GET', url: '/api/pins/900000001234?keyword_id=999', headers: WS_HEADERS(2) });
-      assert.equal(foreignKw.statusCode, 404);
-    } finally {
-      await app1.close();
-    }
+      assert.equal((await app1.inject({ method: 'GET', url: '/api/pins/900000001234?range=bogus', headers: WS_HEADERS(2) })).statusCode, 400);
+      assert.equal((await app1.inject({ method: 'GET', url: '/api/pins/900000001234?range=0d', headers: WS_HEADERS(2) })).statusCode, 400);
+      assert.equal((await app1.inject({ method: 'GET', url: '/api/pins/900000001234?keyword_id=999', headers: WS_HEADERS(2) })).statusCode, 404);
+    } finally { await app1.close(); }
 
     const dedupApp = makeTestApp({ sql: buildDossierMockSql({ trackedLink: 'https://bakingpro.com/sourdough' }) });
     try {
       const r = await dedupApp.inject({ method: 'GET', url: '/api/pins/900000001234', headers: WS_HEADERS(2) });
       assert.equal(r.statusCode, 200);
       assert.equal(r.json().creative.tracked_link, null, 'tracked_link identical to destination_url must be nulled');
-    } finally {
-      await dedupApp.close();
-    }
+    } finally { await dedupApp.close(); }
 
     for (const branch of ['master', 'creator', 'serp', 'trajectory', 'related']) {
       const failApp = makeTestApp({ sql: buildDossierMockSql({ failBranch: branch }) });
@@ -332,9 +318,7 @@ describe('22. Phase E1 — Unified Pin Dossier Backend Contract, Query Collapse 
         assert.equal(failRes.statusCode, 503, `Sub-loader "${branch}" DB error must fail closed with 503`);
         assert.equal(failRes.json().success, false);
         assert.equal(failRes.json().error, 'DB_UNAVAILABLE');
-      } finally {
-        await failApp.close();
-      }
+      } finally { await failApp.close(); }
     }
   });
 });
