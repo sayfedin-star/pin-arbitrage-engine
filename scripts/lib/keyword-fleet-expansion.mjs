@@ -104,7 +104,7 @@ export async function runStage0KeywordExpansions(
         workspaceId: wid,
         folderId: fid,
         seedKeywordId: kw.id,
-        includeCollage: false
+        includeCollage: true
       });
       if (trRes?.success) {
         summary.trends_fetched += 1;

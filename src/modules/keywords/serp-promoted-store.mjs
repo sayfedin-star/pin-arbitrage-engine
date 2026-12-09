@@ -7,6 +7,8 @@
  */
 
 import { jsonbParam } from '../../db/client.mjs';
+import { serpWorkspaceVelocityLateralSql } from '../../lib/sql-guards.mjs';
+import { toNullableNumber } from '../../lib/validators.mjs';
 import { IMAGE_SIG_RE } from '../../domain/pin-intelligence-domain.mjs';
 import { decodeHtmlEntities, toSafePrimitiveString } from '../../domain/normalizers.mjs';
 import { sanitizeDestinationUrl, sanitizeHttpUrl } from '../../domain/wire-sanitizer.mjs';
@@ -185,18 +187,53 @@ export async function persistSerpPromotedPinsTx(tx, {
   return { persisted_count: merged.length };
 }
 
+function buildPromotedHasDossierSql(sql, wid) {
+  return sql`(
+    ump.pin_id IS NOT NULL
+    AND kspp.pin_id IS NOT NULL
+    AND kspp.pin_id ~ '^[0-9]{10,30}$'
+    AND (
+      EXISTS (SELECT 1 FROM campaign_tracked_pins ctp_p WHERE ctp_p.workspace_id = ${wid} AND ctp_p.pin_id = ump.pin_id AND ctp_p.is_active = TRUE)
+      OR EXISTS (SELECT 1 FROM workspace_watchlist ww_p WHERE ww_p.workspace_id = ${wid} AND ww_p.entity_type = 'pin' AND LOWER(ww_p.entity_key) = LOWER(ump.pin_id))
+      OR EXISTS (SELECT 1 FROM workspace_newborn_pins wnp_p WHERE wnp_p.workspace_id = ${wid} AND wnp_p.pin_id = ump.pin_id)
+      OR EXISTS (SELECT 1 FROM workspace_creator_tracked_pins wctp_p WHERE wctp_p.workspace_id = ${wid} AND wctp_p.pin_id = ump.pin_id AND wctp_p.is_active = TRUE)
+      OR EXISTS (
+        SELECT 1 FROM keyword_serp_positions ksp_p
+        WHERE ksp_p.workspace_id = ${wid} AND ksp_p.pin_id = ump.pin_id
+          AND NOT EXISTS (SELECT 1 FROM keyword_ignored_pins kip_p WHERE kip_p.workspace_id = ${wid} AND kip_p.keyword_id = ksp_p.keyword_id AND kip_p.pin_id = ksp_p.pin_id)
+      )
+      OR EXISTS (SELECT 1 FROM keyword_serp_promoted_pins kspp_p WHERE kspp_p.workspace_id = ${wid} AND kspp_p.pin_id = ump.pin_id)
+      OR EXISTS (SELECT 1 FROM campaign_pin_graph_seeds cpgs_p WHERE cpgs_p.workspace_id = ${wid} AND cpgs_p.seed_pin_id = ump.pin_id AND cpgs_p.status = 'crawled')
+      OR EXISTS (SELECT 1 FROM competitor_seed_pins csp_p WHERE csp_p.workspace_id = ${wid} AND csp_p.pin_id = ump.pin_id)
+    )
+  )`;
+}
+
 function sanitizePromotedRow(r) {
+  const { ump_pin_id: umpPinId, ...rest } = (r && typeof r === 'object') ? r : {};
+  const cleanPinId = rest.pin_id && /^\d{10,30}$/.test(String(rest.pin_id).trim()) ? String(rest.pin_id).trim() : null;
+  const hasDossier = Boolean(cleanPinId && (rest.has_dossier === true || (rest.has_dossier === undefined && Boolean(umpPinId))));
+  const safeDest = rest.destination_url ? (sanitizeDestinationUrl(toSafePrimitiveString(rest.destination_url)) || '') : '';
+  const externalHref = cleanPinId ? `https://www.pinterest.com/pin/${cleanPinId}/` : (safeDest || null);
   return {
-    ...r,
-    title: r.title != null ? decodeHtmlEntities(String(r.title)) : null,
-    advertiser_name: r.advertiser_name != null ? decodeHtmlEntities(String(r.advertiser_name)) : null,
-    destination_url: r.destination_url ? (sanitizeDestinationUrl(toSafePrimitiveString(r.destination_url)) || '') : '',
-    image_url: r.image_url ? (sanitizeHttpUrl(toSafePrimitiveString(r.image_url)) || '') : '',
-    ad_seen_count: Number(r.ad_seen_count || 1),
-    last_auth_slot: r.last_auth_slot != null ? Number(r.last_auth_slot) : null,
-    last_guest_slot: r.last_guest_slot != null ? Number(r.last_guest_slot) : null,
-    best_slot: r.best_slot != null ? Number(r.best_slot) : null,
-    is_active_latest: Boolean(r.is_active_latest)
+    ...rest,
+    pin_id: cleanPinId,
+    title: rest.title != null ? decodeHtmlEntities(String(rest.title)) : null,
+    advertiser_name: rest.advertiser_name != null ? decodeHtmlEntities(String(rest.advertiser_name)) : null,
+    destination_url: safeDest,
+    image_url: rest.image_url ? (sanitizeHttpUrl(toSafePrimitiveString(rest.image_url)) || '') : '',
+    ad_seen_count: Number(rest.ad_seen_count || 1),
+    last_auth_slot: rest.last_auth_slot != null ? Number(rest.last_auth_slot) : null,
+    last_guest_slot: rest.last_guest_slot != null ? Number(rest.last_guest_slot) : null,
+    best_slot: rest.best_slot != null ? Number(rest.best_slot) : null,
+    is_active_latest: Boolean(rest.is_active_latest),
+    has_dossier: hasDossier,
+    save_count: hasDossier ? toNullableNumber(rest.save_count) : null,
+    repin_count: hasDossier ? toNullableNumber(rest.repin_count) : null,
+    daily_save_velocity: hasDossier ? toNullableNumber(rest.daily_save_velocity) : null,
+    daily_repin_velocity: hasDossier ? toNullableNumber(rest.daily_repin_velocity) : null,
+    internal_pin_href: hasDossier ? `/pin/${cleanPinId}` : null,
+    external_href: externalHref
   };
 }
 
@@ -208,6 +245,10 @@ export async function listKeywordPromotedPins(sql, keywordId, { workspaceId = nu
   }
   const wid = parsePositiveWorkspaceId(workspaceId) || DEFAULT_WORKSPACE_ID;
   const lim = Math.max(1, Math.min(250, Number(limit) || 100));
+  const { selectColsSql: wsVelSelectSql, joinLateralSql: wsVelLateralSql } = serpWorkspaceVelocityLateralSql(sql, {
+    kspAlias: 'kspp', umpAlias: 'ump', lateralAlias: 'ws_vel'
+  });
+  const hasDossierSql = buildPromotedHasDossierSql(sql, wid);
 
   const rows = await sql`
     SELECT
@@ -216,8 +257,16 @@ export async function listKeywordPromotedPins(sql, keywordId, { workspaceId = nu
       kspp.ad_seen_count, kspp.is_active_latest,
       kspp.advertiser_name, kspp.promoter_username, kspp.ad_match_reason,
       kspp.title, kspp.domain, kspp.clean_domain, kspp.destination_url, kspp.image_url, kspp.dominant_color,
-      kspp.metadata, kspp.first_seen_at, kspp.last_seen_at
+      kspp.metadata, kspp.first_seen_at, kspp.last_seen_at,
+      ump.pin_id AS ump_pin_id,
+      hd.has_dossier,
+      CASE WHEN hd.has_dossier THEN ump.save_count ELSE NULL END AS save_count,
+      CASE WHEN hd.has_dossier THEN ump.repin_count ELSE NULL END AS repin_count,
+      ${wsVelSelectSql}
     FROM keyword_serp_promoted_pins kspp
+    LEFT JOIN universal_master_pins ump ON kspp.pin_id IS NOT NULL AND ump.pin_id = kspp.pin_id
+    CROSS JOIN LATERAL (SELECT ${hasDossierSql} AS has_dossier) hd
+    ${wsVelLateralSql}
     WHERE kspp.workspace_id = ${wid}
       AND kspp.keyword_id = ${kid}
       AND (${Boolean(activeOnly)} = FALSE OR kspp.is_active_latest = TRUE)
@@ -240,6 +289,10 @@ export async function listFolderPromotedPins(sql, folderId, { workspaceId = null
   const wid = parsePositiveWorkspaceId(workspaceId) || DEFAULT_WORKSPACE_ID;
   await resolveVerifiedFolder(sql, fid, wid, verifiedFolder);
   const lim = Math.max(1, Math.min(500, Number(limit) || 200));
+  const { selectColsSql: wsVelSelectSql, joinLateralSql: wsVelLateralSql } = serpWorkspaceVelocityLateralSql(sql, {
+    kspAlias: 'kspp', umpAlias: 'ump', lateralAlias: 'ws_vel'
+  });
+  const hasDossierSql = buildPromotedHasDossierSql(sql, wid);
 
   const rows = await sql`
     SELECT
@@ -249,12 +302,20 @@ export async function listFolderPromotedPins(sql, folderId, { workspaceId = null
       kspp.ad_seen_count, kspp.is_active_latest,
       kspp.advertiser_name, kspp.promoter_username, kspp.ad_match_reason,
       kspp.title, kspp.domain, kspp.clean_domain, kspp.destination_url, kspp.image_url, kspp.dominant_color,
-      kspp.metadata, kspp.first_seen_at, kspp.last_seen_at
+      kspp.metadata, kspp.first_seen_at, kspp.last_seen_at,
+      ump.pin_id AS ump_pin_id,
+      hd.has_dossier,
+      CASE WHEN hd.has_dossier THEN ump.save_count ELSE NULL END AS save_count,
+      CASE WHEN hd.has_dossier THEN ump.repin_count ELSE NULL END AS repin_count,
+      ${wsVelSelectSql}
     FROM keyword_folder_items kfi
     JOIN keyword_serp_promoted_pins kspp
       ON kspp.workspace_id = kfi.workspace_id
      AND kspp.keyword_id = kfi.keyword_id
     JOIN tracked_keywords tk ON tk.id = kfi.keyword_id
+    LEFT JOIN universal_master_pins ump ON kspp.pin_id IS NOT NULL AND ump.pin_id = kspp.pin_id
+    CROSS JOIN LATERAL (SELECT ${hasDossierSql} AS has_dossier) hd
+    ${wsVelLateralSql}
     WHERE kfi.folder_id = ${fid}
       AND kfi.workspace_id = ${wid}
       AND (${Boolean(activeOnly)} = FALSE OR kspp.is_active_latest = TRUE)

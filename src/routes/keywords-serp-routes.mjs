@@ -18,6 +18,8 @@ import {
   getKeywordSERPComparison,
   getKeywordDisplacedPins
 } from '../modules/keywords/service.mjs';
+import { assertKeywordInWorkspace } from '../modules/keywords/displaced-and-tombstones.mjs';
+import { dispatchOrRunTaxonomySync } from '../../scripts/lib/taxonomy-harvester-core.mjs';
 import {
   listKeywordNewbornPins,
   extractKeywordNewbornPins
@@ -33,6 +35,8 @@ import {
   jsonResponse,
   buildCanonicalCacheKey,
   getCachedOrFetch,
+  invalidateWorkspaceEdgeCache,
+  sendPinterestCircuitBreakerResponse,
   isValidPinId,
   redactSecrets
 } from '../http/security-and-response.mjs';
@@ -239,6 +243,32 @@ export async function keywordsSerpRoutesPlugin(app) {
           ...(res.circuitBreaker.host ? { host: res.circuitBreaker.host } : {})
         }, 429, -1);
       }
+      return jsonResponse(res.payload, res.status, -1);
+    } catch (err) {
+      return handleScopedKeywordError(err);
+    }
+  });
+
+  // 6. POST /api/keywords/:keywordId/taxonomy/sync (Zero-Cookie Taxonomy Sync — Fleet 202 / Direct 200)
+  app.post('/api/keywords/:keywordId/taxonomy/sync', async (request, reply) => {
+    const { sql, workspaceId, env } = request.paeApi;
+    const keywordId = parseStrictPositiveInt(request.params?.keywordId);
+    if (!keywordId) {
+      return jsonResponse({ success: false, error: 'BAD_REQUEST', message: 'Valid positive integer keywordId is required.' }, 400, -1);
+    }
+    const body = await request.json().catch(() => ({}));
+    try {
+      await assertKeywordInWorkspace(sql, keywordId, workspaceId);
+      const res = await dispatchOrRunTaxonomySync(sql, {
+        mode: 'keyword_sync',
+        workspaceId,
+        keywordId,
+        body,
+        env,
+        directMaxTermsCap: 60
+      });
+      if (res.circuitBreaker) return sendPinterestCircuitBreakerResponse(res.circuitBreaker, reply);
+      if (res.status === 200) await invalidateWorkspaceEdgeCache(workspaceId, 'keywords:serp-compare', 'folders:');
       return jsonResponse(res.payload, res.status, -1);
     } catch (err) {
       return handleScopedKeywordError(err);

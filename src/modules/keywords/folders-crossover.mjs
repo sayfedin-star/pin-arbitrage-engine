@@ -88,9 +88,11 @@ export async function calculateFolderCrossover(sql, folderId, { refresh = false,
 async function _executeFolderCrossover(sql, fid, wid) {
   // 1. Fetch Folder & Member Keywords (strictly scoped to caller's workspace)
   const [folder] = await sql`
-    SELECT * FROM keyword_folders
-    WHERE id = ${fid}
-      AND workspace_id = ${wid}
+    SELECT kf.*, ws.extraction_targets AS ws_extraction_targets
+    FROM keyword_folders kf
+    LEFT JOIN workspace_settings ws ON ws.workspace_id = kf.workspace_id
+    WHERE kf.id = ${fid}
+      AND kf.workspace_id = ${wid}
     LIMIT 1;
   `;
   if (!folder) {
@@ -166,7 +168,6 @@ async function _executeFolderCrossover(sql, fid, wid) {
       tag_pairs: [],
       tag_triplets: [],
       guided_pivots: [],
-      dominant_colors: [],
       top_creators: [],
       seasonality: {
         status: 'insufficient_data',

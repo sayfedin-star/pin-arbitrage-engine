@@ -19,6 +19,11 @@ import {
   pruneFolderPins,
   toggleFolderCreatorTracking
 } from '../modules/keywords/folders-crud.mjs';
+import {
+  getCampaignTaxonomyIntelligence,
+  getCampaignTaxonomyPins
+} from '../modules/keywords/campaign-taxonomy-service.mjs';
+import { dispatchOrRunTaxonomySync } from '../../scripts/lib/taxonomy-harvester-core.mjs';
 import { normalizePinterestUsername, toSafePrimitiveString } from '../domain/normalizers.mjs';
 import { assertKeywordsInWorkspace } from '../modules/keywords/service.mjs';
 import { assertCompetitorInWorkspace } from '../modules/creators/competitors-crud.mjs';
@@ -27,7 +32,11 @@ import {
   parseStrictPositiveInt,
   parseStrictPositiveIntList
 } from '../modules/workspaces/entity-lifecycle.mjs';
-import { jsonResponse, handleScopedHttpError } from '../http/security-and-response.mjs';
+import {
+  jsonResponse,
+  handleScopedHttpError,
+  sendPinterestCircuitBreakerResponse
+} from '../http/security-and-response.mjs';
 import {
   resolveCreatorTarget,
   resolveExplicitStrictId
@@ -305,5 +314,72 @@ export function registerFolderEntitySubroutes(app, { invalidateFolderCrossCaches
     const unpinned = await unpinDomainFromFolder(sql, own.folderId, domain, { workspaceId, verifiedFolder: own.folderRow });
     await invalidateFolderCrossCaches(workspaceId, own.folderId);
     return jsonResponse({ success: true, unpinned, folder_id: own.folderId });
+  });
+
+  // 9. Campaign 6-Surface Taxonomy & Intelligence Engine: /api/folders/:id/taxonomy*
+  app.get('/api/folders/:id/taxonomy', async (request) => {
+    const { sql, workspaceId, searchParams } = request.paeApi;
+    const own = await requireOwnedFolder(sql, request.params?.id, workspaceId);
+    if (!own.ok) return own.response;
+    const refresh = searchParams.get('refresh') === 'true' || searchParams.get('force') === 'true';
+    try {
+      const payload = await getCampaignTaxonomyIntelligence(sql, own.folderId, {
+        workspaceId,
+        surface: searchParams.get('surface') || 'all',
+        tree: searchParams.get('tree') || '',
+        q: searchParams.get('q') || '',
+        sort: searchParams.get('sort') || 'velocity',
+        page: searchParams.get('page') || 1,
+        limit: searchParams.get('limit') || 25,
+        verifiedFolder: own.folderRow
+      });
+      return jsonResponse(payload, 200, refresh ? 0 : 15);
+    } catch (err) {
+      return handleScopedHttpError(err, [400, 404, 409]);
+    }
+  });
+
+  app.get('/api/folders/:id/taxonomy/pins', async (request) => {
+    const { sql, workspaceId, searchParams } = request.paeApi;
+    const own = await requireOwnedFolder(sql, request.params?.id, workspaceId);
+    if (!own.ok) return own.response;
+    const rawTags = typeof searchParams.getAll === 'function'
+      ? searchParams.getAll('tags').flatMap((v) => String(v || '').split(/[|,]+/))
+      : String(searchParams.get('tags') || '').split(/[|,]+/);
+    try {
+      const payload = await getCampaignTaxonomyPins(sql, own.folderId, {
+        workspaceId,
+        surface: searchParams.get('surface') || 'all',
+        tags: rawTags.map((s) => s.trim()).filter(Boolean),
+        mode: searchParams.get('mode') || 'all',
+        limit: searchParams.get('limit') || 48,
+        verifiedFolder: own.folderRow
+      });
+      return jsonResponse(payload, 200, 15);
+    } catch (err) {
+      return handleScopedHttpError(err, [400, 404, 409]);
+    }
+  });
+
+  app.post('/api/folders/:id/taxonomy/sync', async (request, reply) => {
+    const { sql, workspaceId, env } = request.paeApi;
+    const own = await requireOwnedFolder(sql, request.params?.id, workspaceId);
+    if (!own.ok) return own.response;
+    const body = await request.json().catch(() => ({}));
+    try {
+      const res = await dispatchOrRunTaxonomySync(sql, {
+        mode: 'campaign_sync',
+        workspaceId,
+        folderId: own.folderId,
+        body,
+        env,
+        directMaxTermsCap: 80
+      });
+      if (res.circuitBreaker) return sendPinterestCircuitBreakerResponse(res.circuitBreaker, reply);
+      if (res.status === 200) await invalidateFolderCrossCaches(workspaceId, own.folderId);
+      return jsonResponse(res.payload, res.status, -1);
+    } catch (err) {
+      return handleScopedHttpError(err, [400, 404, 409]);
+    }
   });
 }

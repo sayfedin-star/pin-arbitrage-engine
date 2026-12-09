@@ -7,8 +7,14 @@
 
 import { decodeHtmlEntities } from '../../domain/normalizers.mjs';
 import { sanitizeHttpUrl } from '../../domain/wire-sanitizer.mjs';
+import { parseJsonObject } from '../../utils.mjs';
 import { normalizeFolderMetadata } from './folders-crossover-helpers.mjs';
-import { DEFAULT_WORKSPACE_ID, parsePositiveWorkspaceId } from '../workspaces/context.mjs';
+import {
+  DEFAULT_WORKSPACE_ID,
+  VALID_TAXONOMY_REFRESH_DAYS,
+  normalizeTaxonomyRefreshDays,
+  parsePositiveWorkspaceId
+} from '../workspaces/context.mjs';
 import { parseStrictPositiveInt } from '../workspaces/entity-lifecycle.mjs';
 import { normalizePinGraphRulesObject } from './folders-crud-helpers.mjs';
 import {
@@ -16,32 +22,54 @@ import {
   querySingleFolderWithCounts
 } from './folders-read-sql.mjs';
 
+function resolveFolderTaxonomyFields(r, meta) {
+  const rawFolderTax = meta?.taxonomy_refresh_days;
+  let folderTaxDays = null;
+  if (rawFolderTax !== undefined && rawFolderTax !== null && rawFolderTax !== '' && typeof rawFolderTax !== 'boolean') {
+    const n = Number(rawFolderTax);
+    if (Number.isInteger(n) && VALID_TAXONOMY_REFRESH_DAYS.includes(n)) folderTaxDays = n;
+  }
+  const wsExt = parseJsonObject(r?.ws_extraction_targets ?? r?.extraction_targets, { fallback: {}, unwrapDoubleEncoded: true });
+  const wsDefaultTaxDays = normalizeTaxonomyRefreshDays(wsExt?.taxonomy_refresh_days, 7);
+  const lastSyncedRaw = meta?.taxonomy_last_synced_at;
+  const taxonomyLastSyncedAt = (typeof lastSyncedRaw === 'string' && lastSyncedRaw.trim()) ? lastSyncedRaw.trim() : null;
+  return {
+    taxonomy_refresh_days: folderTaxDays,
+    effective_taxonomy_refresh_days: folderTaxDays !== null ? folderTaxDays : wsDefaultTaxDays,
+    taxonomy_last_synced_at: taxonomyLastSyncedAt
+  };
+}
+
 export function formatFolderRow(r, wid) {
-  const rawTopN = r.serp_top_n !== undefined && r.serp_top_n !== null ? Number(r.serp_top_n) : null;
-  const effectiveTopN = Number(r.effective_serp_top_n ?? rawTopN ?? 25);
-  const rawPreview = Array.isArray(r.keywords_preview)
-    ? r.keywords_preview.map((k) => (k && typeof k === 'object'
+  const { ws_extraction_targets: _wsExt, ...rest } = (r && typeof r === 'object') ? r : {};
+  const rawTopN = rest.serp_top_n !== undefined && rest.serp_top_n !== null ? Number(rest.serp_top_n) : null;
+  const effectiveTopN = Number(rest.effective_serp_top_n ?? rawTopN ?? 25);
+  const rawPreview = Array.isArray(rest.keywords_preview)
+    ? rest.keywords_preview.map((k) => (k && typeof k === 'object'
       ? { ...k, keyword: k.keyword != null ? decodeHtmlEntities(String(k.keyword)) : k.keyword }
       : k))
     : undefined;
+  const meta = normalizeFolderMetadata(rest.metadata);
+  const taxFields = resolveFolderTaxonomyFields(r, meta);
   return {
-    ...r,
-    ...(r.name !== undefined ? { name: r.name != null ? decodeHtmlEntities(String(r.name)) : '' } : {}),
-    ...(r.description !== undefined ? { description: r.description != null ? decodeHtmlEntities(String(r.description)) : '' } : {}),
+    ...rest,
+    ...(rest.name !== undefined ? { name: rest.name != null ? decodeHtmlEntities(String(rest.name)) : '' } : {}),
+    ...(rest.description !== undefined ? { description: rest.description != null ? decodeHtmlEntities(String(rest.description)) : '' } : {}),
     ...(rawPreview !== undefined ? { keywords_preview: rawPreview } : {}),
-    workspace_id: Number(r.workspace_id || wid),
+    workspace_id: Number(rest.workspace_id || wid),
     serp_top_n: rawTopN,
     effective_serp_top_n: effectiveTopN,
-    serp_crawl_enabled: r.serp_crawl_enabled !== false,
-    newborn_crawl_enabled: r.newborn_crawl_enabled !== false,
-    newborn_cadence_days: r.newborn_cadence_days !== undefined && r.newborn_cadence_days !== null ? Number(r.newborn_cadence_days) : null,
-    effective_newborn_cadence_days: Number(r.effective_newborn_cadence_days ?? r.newborn_cadence_days ?? 10),
-    newborn_last_hunted_at: r.newborn_last_hunted_at || null,
-    newborn_next_hunt_at: r.newborn_next_hunt_at || null,
-    auto_track_serp_creators: r.auto_track_serp_creators === null || r.auto_track_serp_creators === undefined ? null : Boolean(r.auto_track_serp_creators),
-    velocity_tracking_enabled: r.velocity_tracking_enabled !== false,
-    pin_graph_rules: normalizePinGraphRulesObject(r.pin_graph_rules),
-    metadata: normalizeFolderMetadata(r.metadata)
+    serp_crawl_enabled: rest.serp_crawl_enabled !== false,
+    newborn_crawl_enabled: rest.newborn_crawl_enabled !== false,
+    newborn_cadence_days: rest.newborn_cadence_days !== undefined && rest.newborn_cadence_days !== null ? Number(rest.newborn_cadence_days) : null,
+    effective_newborn_cadence_days: Number(rest.effective_newborn_cadence_days ?? rest.newborn_cadence_days ?? 10),
+    newborn_last_hunted_at: rest.newborn_last_hunted_at || null,
+    newborn_next_hunt_at: rest.newborn_next_hunt_at || null,
+    auto_track_serp_creators: rest.auto_track_serp_creators === null || rest.auto_track_serp_creators === undefined ? null : Boolean(rest.auto_track_serp_creators),
+    velocity_tracking_enabled: rest.velocity_tracking_enabled !== false,
+    pin_graph_rules: normalizePinGraphRulesObject(rest.pin_graph_rules),
+    ...taxFields,
+    metadata: meta
   };
 }
 
@@ -57,6 +85,7 @@ export async function listFoldersLite(sql, { projectId = 'default', workspaceId 
     SELECT
       f.id, f.name, f.description, f.color, f.icon, f.project_id, f.workspace_id,
       f.serp_top_n,
+      ws.extraction_targets AS ws_extraction_targets,
       COALESCE(f.serp_top_n, ws.default_serp_top_n, 25)::int AS effective_serp_top_n,
       COALESCE(f.serp_crawl_enabled, TRUE) AS serp_crawl_enabled,
       COALESCE(f.newborn_crawl_enabled, TRUE) AS newborn_crawl_enabled,

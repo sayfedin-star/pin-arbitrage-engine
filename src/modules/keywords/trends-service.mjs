@@ -12,8 +12,10 @@ import { Semaphore } from '../../utils.mjs';
 import { TtlSingleflightCache } from '../../lib/ttl-cache.mjs';
 import { redactKeyword, redactText } from '../../lib/ci-redaction.mjs';
 import { redactSecrets } from '../../http/security-and-response.mjs';
+import { jsonbParam } from '../../db/client.mjs';
 import { getTrendsCacheEntry, setTrendsCacheEntry, isPgProgrammingError } from './trends-cache.mjs';
 import { persistInterestExpansions, persistTrendsExpansions } from './expansion-engine.mjs';
+import { buildCanonicalTaxonomyChain } from './taxonomy-service.mjs';
 import {
   PINTEREST_FANOUT_CONCURRENCY, normalizeTrendCountry, clearInterestVolumeCaches,
   slugifyInterestTerm, fetchPinterestInterestVolume, fetchKeywordRelatedInterests, fetchPinterestTrendsCollage
@@ -26,7 +28,7 @@ import {
 export {
   PINTEREST_FANOUT_CONCURRENCY, normalizeTrendCountry, clearInterestVolumeCaches,
   slugifyInterestTerm, fetchPinterestInterestVolume, fetchKeywordRelatedInterests,
-  fetchPinterestTrendsPopularPins, sanitizePopularPinsList
+  fetchPinterestTrendsPopularPins
 };
 
 const TRENDS_CACHE_MAX = 300;
@@ -45,10 +47,13 @@ function resolveSafeTrendCountry(country, fallback = 'US') {
 function sanitizeTrendsPayload(payload) {
   if (!payload || typeof payload !== 'object') return payload;
   const out = sanitizeWireMetadata(payload);
-  if (Array.isArray(payload.popular_pins)) out.popular_pins = sanitizePopularPinsList(payload.popular_pins);
-  const popPins = Array.isArray(out.popular_pins) ? out.popular_pins : [];
-  out.collage_images = backfillCollageImagesFromPopularPins(out.collage_images, popPins, 12);
-  out.effective_popular_pins = buildEffectivePopularPins(popPins, out.collage_images, out.term || '');
+  const rawPop = Array.isArray(payload.popular_pins)
+    ? sanitizePopularPinsList(payload.popular_pins, { term: out.term || '' })
+    : [];
+  out.collage_images = backfillCollageImagesFromPopularPins(out.collage_images, rawPop, 9);
+  const effective = buildEffectivePopularPins(rawPop, out.collage_images, out.term || '');
+  out.popular_pins = effective;
+  out.effective_popular_pins = effective;
   return out;
 }
 
@@ -162,14 +167,43 @@ export async function fetchPinterestTrends(term, country = 'US', force = false, 
   const sql = typeof options?.sql === 'function' ? options.sql : null;
   const includeCollage = options?.includeCollage !== false;
   const skipCacheWrite = options?.skipCacheWrite === true;
+  const readOnly = options?.readOnly === true;
   const shouldPersistExpansions = options?.persistExpansions !== undefined
     ? Boolean(options.persistExpansions)
-    : options?.readOnly !== true;
+    : !readOnly;
 
   if (sql && !force) {
     const dbCache = await getTrendsCacheEntry(sql, { cacheKind: 'term_trends', country: safeCountry, filterKey: cleanTerm });
     if (dbCache.hit && dbCache.payload?.success) {
-      return { ...sanitizeTrendsPayload(dbCache.payload), cached: true, cache_source: 'trends_cache' };
+      let cachedPayload = { ...dbCache.payload };
+      const existingCollage = Array.isArray(cachedPayload.collage_images)
+        ? backfillCollageImagesFromPopularPins(cachedPayload.collage_images, [], 9)
+        : [];
+      if (existingCollage.length === 0 && includeCollage) {
+        const healedRaw = await fetchPinterestTrendsCollage(cleanTerm, safeCountry, {
+          sql,
+          force: false,
+          skipCacheWrite: skipCacheWrite || readOnly,
+          signal: options?.signal || null
+        }).catch(() => []);
+        const healedImages = backfillCollageImagesFromPopularPins(healedRaw, [], 9);
+        if (healedImages.length > 0) {
+          cachedPayload = { ...cachedPayload, collage_images: healedImages };
+          if (!skipCacheWrite && !readOnly) {
+            await setTrendsCacheEntry(sql, {
+              cacheKind: 'term_trends',
+              country: safeCountry,
+              filterKey: cleanTerm,
+              payload: cachedPayload,
+              ttlSeconds: 21600
+            }).catch((err) => {
+              if (isPgProgrammingError(err)) throw err;
+              console.warn('[trends-service] trends_cache collage heal failed:', redactSecrets(err?.message || String(err)));
+            });
+          }
+        }
+      }
+      return { ...sanitizeTrendsPayload(cachedPayload), cached: true, cache_source: 'trends_cache' };
     }
   }
 
@@ -187,10 +221,16 @@ export async function fetchPinterestTrends(term, country = 'US', force = false, 
         const [prefixRes, relatedRes, interestData, demoRes, collageList] = await Promise.allSettled([
           pinterestFetch(prefixUrl, { zone: 'ZERO_COOKIE', headers, signal: AbortSignal.timeout(7000) }),
           pinterestFetch(relatedUrl, { zone: 'ZERO_COOKIE', headers, signal: AbortSignal.timeout(7000) }),
-          fetchPinterestInterestVolume(cleanTerm, { force: Boolean(force), signal: options?.signal || null }),
+          fetchPinterestInterestVolume(cleanTerm, {
+            sql,
+            force: Boolean(force),
+            signal: options?.signal || null,
+            skipCacheWrite: skipCacheWrite || readOnly,
+            persistExpansions: false
+          }),
           pinterestFetch(demoUrl, { zone: 'ZERO_COOKIE', headers, signal: AbortSignal.timeout(7000) }),
           includeCollage
-            ? fetchPinterestTrendsCollage(cleanTerm, safeCountry, { sql, force: Boolean(force), skipCacheWrite })
+            ? fetchPinterestTrendsCollage(cleanTerm, safeCountry, { sql, force: Boolean(force), skipCacheWrite: skipCacheWrite || readOnly })
             : Promise.resolve([])
         ]);
 
@@ -233,19 +273,10 @@ export async function fetchPinterestTrends(term, country = 'US', force = false, 
           }
         }
 
-        let peakIndex = 0;
-        let peakVal = 0;
-        let sum = 0;
-        let avgCount = 0;
-        let latestCount = null;
-        let prevCount = null;
-        let momentumDelta = null;
+        let peakIndex = 0; let peakVal = 0; let sum = 0; let avgCount = 0;
+        let latestCount = null; let prevCount = null; let momentumDelta = null;
         if (primaryCounts.length > 0) {
-          primaryCounts.forEach((val, idx) => {
-            const v = Number(val || 0);
-            sum += v;
-            if (v > peakVal) { peakVal = v; peakIndex = idx; }
-          });
+          primaryCounts.forEach((val, idx) => { const v = Number(val || 0); sum += v; if (v > peakVal) { peakVal = v; peakIndex = idx; } });
           avgCount = Math.round(sum / (primaryCounts.length || 1));
           latestCount = primaryCounts[primaryCounts.length - 1] ?? 0;
           prevCount = primaryCounts.length >= 2 ? primaryCounts[primaryCounts.length - 2] : latestCount;
@@ -265,19 +296,10 @@ export async function fetchPinterestTrends(term, country = 'US', force = false, 
                 const genderDist = termDist.gender_distribution || {};
                 const parsePct = (val) => Math.round(Number(val || 0) * 100);
                 const fmt = (pct) => (pct < 5 && pct > 0 ? '<5%' : `${pct}%`);
-                const femalePct = parsePct(genderDist.female);
-                const malePct = parsePct(genderDist.male);
-                const unspecPct = parsePct(genderDist.unspecified);
+                const [fPct, mPct, uPct] = [parsePct(genderDist.female), parsePct(genderDist.male), parsePct(genderDist.unspecified)];
                 demographics = {
-                  gender: {
-                    female_pct: femalePct, female_display: fmt(femalePct),
-                    male_pct: malePct, male_display: fmt(malePct),
-                    unspecified_pct: unspecPct, unspecified_display: fmt(unspecPct)
-                  },
-                  age: ['18-24', '25-34', '35-44', '45-49', '50-54', '55-64', '65+'].map((group) => {
-                    const pct = parsePct(ageDist[group]);
-                    return { group, pct, display_pct: fmt(pct) };
-                  })
+                  gender: { female_pct: fPct, female_display: fmt(fPct), male_pct: mPct, male_display: fmt(mPct), unspecified_pct: uPct, unspecified_display: fmt(uPct) },
+                  age: ['18-24', '25-34', '35-44', '45-49', '50-54', '55-64', '65+'].map((group) => ({ group, pct: parsePct(ageDist[group]), display_pct: fmt(parsePct(ageDist[group])) }))
                 };
               }
             } catch (_) {}
@@ -296,34 +318,19 @@ export async function fetchPinterestTrends(term, country = 'US', force = false, 
           (demoRes.status === 'rejected' || !demoRes.value?.ok) &&
           (interestData.status === 'rejected' || !interestData.value) &&
           !hasAnyTrendData;
-
         const curveChanges = computeTrendsCurveChanges(primaryCounts);
 
         return {
-          success: true,
-          ...(allUpstreamErrored ? { degraded: true } : {}),
-          term: matchedTerm,
-          country: safeCountry,
-          counts_52_weeks: primaryCounts,
-          current_index: latestCount,
-          peak_index: peakIndex,
-          peak_value: peakVal,
-          average_index: avgCount,
-          momentum_delta: momentumDelta,
-          weekly_change: curveChanges.weekly_change,
-          monthly_change: curveChanges.monthly_change,
-          yearly_change: curveChanges.yearly_change,
-          estimated_volume: exactSearchCount > 0 ? exactSearchCount : null,
-          exact_volume: exactSearchCount || null,
-          annotation_id: interestInfo?.id || null,
-          category_tree: interestInfo?.seo_breadcrumbs || [],
-          category_tree_links: interestInfo?.seo_breadcrumb_links || [],
-          related_interests: interestInfo?.seo_related_interests || [],
-          related_interest_objects: interestInfo?.seo_related_objects || [],
-          ideas_pivots: interestInfo?.ideas_pivots || [],
-          feed_update_time: interestInfo?.feed_update_time || null,
-          related_trends: relatedTrends,
-          demographics,
+          success: true, ...(allUpstreamErrored ? { degraded: true } : {}),
+          term: matchedTerm, country: safeCountry, counts_52_weeks: primaryCounts,
+          current_index: latestCount, peak_index: peakIndex, peak_value: peakVal, average_index: avgCount, momentum_delta: momentumDelta,
+          weekly_change: curveChanges.weekly_change, monthly_change: curveChanges.monthly_change, yearly_change: curveChanges.yearly_change,
+          estimated_volume: exactSearchCount > 0 ? exactSearchCount : null, exact_volume: exactSearchCount || null,
+          interest_found: Boolean(interestInfo?.found), annotation_id: interestInfo?.id || null,
+          category_tree: interestInfo?.seo_breadcrumbs || [], category_tree_links: interestInfo?.seo_breadcrumb_links || [],
+          related_interests: interestInfo?.seo_related_interests || [], related_interest_objects: interestInfo?.seo_related_objects || [],
+          ideas_pivots: interestInfo?.ideas_pivots || [], feed_update_time: interestInfo?.feed_update_time || null,
+          related_trends: relatedTrends, demographics,
           collage_images: (collageList.status === 'fulfilled' && Array.isArray(collageList.value)) ? collageList.value : []
         };
       } catch (err) {
@@ -350,6 +357,36 @@ export async function fetchPinterestTrends(term, country = 'US', force = false, 
         if (isPgProgrammingError(err)) throw err;
         console.warn('[trends-service] trends_cache write failed:', redactSecrets(err?.message || String(err)));
       });
+    }
+
+    const syncedVol = Math.round(Number(value.exact_volume || 0));
+    if (value.interest_found && syncedVol > 0 && !readOnly && !skipCacheWrite) {
+      try {
+        const rawCrumbs = Array.isArray(value.category_tree_links) && value.category_tree_links.length > 0
+          ? value.category_tree_links
+          : (Array.isArray(value.category_tree) ? value.category_tree : []);
+        const chain = buildCanonicalTaxonomyChain(rawCrumbs, {
+          keyword: value.term || cleanTerm,
+          interestId: value.annotation_id || null,
+          searchVolume: syncedVol
+        });
+        await sql`
+          UPDATE tracked_keywords
+          SET
+            search_volume = ${syncedVol},
+            interest_id = COALESCE(${value.annotation_id || null}, interest_id),
+            seo_breadcrumbs = CASE
+              WHEN ${chain.length > 0} THEN ${jsonbParam(sql, chain)}
+              ELSE seo_breadcrumbs
+            END,
+            taxonomy_checked_at = NOW(),
+            updated_at = NOW()
+          WHERE LOWER(BTRIM(keyword)) = ${cleanTerm};
+        `;
+      } catch (syncErr) {
+        if (isPgProgrammingError(syncErr)) throw syncErr;
+        console.warn('[trends-service] tracked_keywords volume sync warning:', redactSecrets(syncErr?.message || String(syncErr)));
+      }
     }
 
     if (shouldPersistExpansions && Array.isArray(value.related_trends) && value.related_trends.length > 0) {
