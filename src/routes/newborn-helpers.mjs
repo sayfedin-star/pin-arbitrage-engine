@@ -102,7 +102,7 @@ export function buildHuntOverridesFromBody(body = {}, { isSnowball = false } = {
   const rawGuestOnly = body?.guest_only_discovery ?? f.guest_only_discovery;
   if (rawGuestOnly !== undefined && rawGuestOnly !== null) {
     if (typeof rawGuestOnly !== 'boolean') {
-      throw createHttpError(400, 'BAD_REQUEST', 'guest_only_discovery must be a boolean.');
+      throw createHttpError(400, 'guest_only_discovery must be a boolean.', { code: 'BAD_REQUEST' });
     }
     patch.discovery = {
       ...(patch.discovery || {}),
@@ -113,7 +113,7 @@ export function buildHuntOverridesFromBody(body = {}, { isSnowball = false } = {
   if (rawEngineMode !== undefined && rawEngineMode !== null && rawEngineMode !== '') {
     const cleanEngine = typeof rawEngineMode === 'string' ? rawEngineMode.trim().toLowerCase() : '';
     if (!VALID_RELATED_PIN_ENGINE_MODES.includes(cleanEngine)) {
-      throw createHttpError(400, 'BAD_REQUEST', `Invalid related_engine_mode. Allowed values: ${VALID_RELATED_PIN_ENGINE_MODES.join(', ')}`);
+      throw createHttpError(400, `Invalid related_engine_mode. Allowed values: ${VALID_RELATED_PIN_ENGINE_MODES.join(', ')}`, { code: 'BAD_REQUEST' });
     }
     patch.discovery = {
       ...(patch.discovery || {}),

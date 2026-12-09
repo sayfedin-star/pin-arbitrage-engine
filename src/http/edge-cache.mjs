@@ -8,6 +8,7 @@
 import { TtlSingleflightCache } from '../lib/ttl-cache.mjs';
 
 const MAX_CACHE_ENTRIES = 512;
+const MAX_CACHE_BYTES = 64 * 1024 * 1024; // 64 MiB hard LRU byte cap
 
 const CASE_INSENSITIVE_CACHE_KEYS = new Set([
   'domain',
@@ -41,6 +42,7 @@ const isEdgePayloadCacheable = (fresh) => Boolean(
 export function createEdgeCachePrimitives({ requestContextStorage, redactSecrets, safeWaitUntil }) {
   const edgeCache = new TtlSingleflightCache({
     maxEntries: MAX_CACHE_ENTRIES,
+    maxBytes: MAX_CACHE_BYTES,
     defaultTtlMs: 15_000,
     defaultStaleMs: 60_000
   });

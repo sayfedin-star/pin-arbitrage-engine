@@ -19,16 +19,20 @@ const parsePositiveInt = (val) => parseStrictPositiveInt(val, { allowLeadingZero
 
 export const CROSSOVER_TTL_MS = 10 * 60 * 1000;
 const CROSSOVER_CACHE_MAX = 50;
+const CROSSOVER_CACHE_MAX_BYTES = 32 * 1024 * 1024;
 const FOLDER_TRENDS_CACHE_MAX = 100;
+const FOLDER_TRENDS_CACHE_MAX_BYTES = 16 * 1024 * 1024;
 const FOLDER_FORCE_REFRESH_COOLDOWN_MS = 15 * 1000;
 
 export const crossoverCache = new TtlSingleflightCache({
   maxEntries: CROSSOVER_CACHE_MAX,
+  maxBytes: CROSSOVER_CACHE_MAX_BYTES,
   defaultTtlMs: CROSSOVER_TTL_MS
 });
 
 export const folderTrendsCache = new TtlSingleflightCache({
   maxEntries: FOLDER_TRENDS_CACHE_MAX,
+  maxBytes: FOLDER_TRENDS_CACHE_MAX_BYTES,
   defaultTtlMs: 60 * 60 * 1000
 });
 
@@ -92,12 +96,14 @@ export function invalidateFolderCache(folderId = null, workspaceId = null) {
 // ============================================================================
 
 const PULSE_MEMORY_CACHE_MAX = 25;
+const PULSE_MEMORY_CACHE_MAX_BYTES = 24 * 1024 * 1024;
 const PULSE_MEMORY_TTL_MS = 120_000;
 const PULSE_FORCE_REFRESH_COOLDOWN_MS = 15_000;
 export const PULSE_MAX_PAYLOAD_BYTES = 900 * 1024; // 900 KB hard wire payload ceiling
 
 export const pulseMemoryCache = new TtlSingleflightCache({
   maxEntries: PULSE_MEMORY_CACHE_MAX,
+  maxBytes: PULSE_MEMORY_CACHE_MAX_BYTES,
   defaultTtlMs: PULSE_MEMORY_TTL_MS
 });
 

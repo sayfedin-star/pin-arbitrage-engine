@@ -7,12 +7,11 @@
 
 import { winsorize } from '../../src/modules/keywords/service.mjs';
 import { sanitizeVisualAnnotations } from '../../src/domain/pin-intelligence.mjs';
-import { purgeExpiredVisualCache } from '../../src/modules/keywords/visual-lens-cache.mjs';
-import { purgeExpiredTrendsCache } from '../../src/modules/keywords/trends-cache.mjs';
 import { appendStepSummary } from './fleet-runner.mjs';
 import { redactFolder, redactKeyword } from '../../src/lib/ci-redaction.mjs';
 import { parseOptionalWorkspaceId } from './keyword-fleet-dispatch-queries.mjs';
 import { refreshRollingWindowGainsBatch } from './keyword-fleet-gains.mjs';
+import { runTelemetryRetentionPruner } from './retention-pruner.mjs';
 import {
   formatFleetStatusBadge,
   buildFolderConsolidateReport,
@@ -399,31 +398,10 @@ export async function runKeywordFleetConsolidate({ sql, env = process.env }) {
   const updatedGainsCount = await refreshRollingWindowGainsBatch(sql);
   console.log(`  ✓ Rolling Window Gains Consolidated: ${updatedGainsCount} pins updated.`);
 
-  try {
-    const purgedVisual = await purgeExpiredVisualCache(sql, 1000);
-    if (purgedVisual > 0) console.log(`  ✓ Purged ${purgedVisual} expired visual search cache entries.`);
-  } catch (visErr) {
-    console.warn('[!] Visual cache purge warning:', visErr.message);
-  }
-
-  try {
-    const purgedTrends = await purgeExpiredTrendsCache(sql);
-    if (purgedTrends > 0) console.log(`  ✓ Purged ${purgedTrends} expired trends cache entries.`);
-  } catch (trErr) {
-    console.warn('[!] Trends cache purge warning:', trErr.message);
-  }
-
-  try {
-    const prunedSnapshots = await sql`
-      DELETE FROM competitor_history_snapshots
-      WHERE recorded_date < ((NOW() AT TIME ZONE 'UTC')::date - INTERVAL '90 days')::date
-      RETURNING id;
-    `;
-    if (Array.isArray(prunedSnapshots) && prunedSnapshots.length > 0) {
-      console.log(`  ✓ Pruned ${prunedSnapshots.length} competitor_history_snapshots older than 90 days.`);
-    }
-  } catch (retErr) {
-    console.warn('[!] competitor_history_snapshots retention warning:', retErr.message);
+  const isWildcard = !targetKeyword || ['all', 'cron', '*'].includes(targetKeyword);
+  const isGlobalSweep = mode === 'keyword_sweep' && !folderIdInput && isWildcard && workspaceId === null;
+  if (isGlobalSweep) {
+    await runTelemetryRetentionPruner(sql);
   }
 
   try {

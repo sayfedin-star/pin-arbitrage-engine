@@ -144,7 +144,7 @@ export function createFastifyApp(customEnv = {}) {
   const app = Fastify({
     logger: false,
     keepAliveTimeout: 60000,
-    bodyLimit: 10 * 1024 * 1024,
+    bodyLimit: 1 * 1024 * 1024,
     trustProxy: trustedProxyCidrs,
     rewriteUrl(req) {
       const raw = String(req.url || '/');
@@ -167,10 +167,17 @@ export function createFastifyApp(customEnv = {}) {
   const isTestMode = envMode.isTest;
   const allowDevIframe = !isProdMode && envMode.isDev;
 
-  app.addHook('onSend', async (_request, reply, payload) => {
+  app.addHook('onSend', async (request, reply, payload) => {
     if (!reply.hasHeader('X-Content-Type-Options')) reply.header('X-Content-Type-Options', 'nosniff');
     if (!allowDevIframe && !reply.hasHeader('X-Frame-Options')) reply.header('X-Frame-Options', 'DENY');
     if (!reply.hasHeader('Referrer-Policy')) reply.header('Referrer-Policy', 'strict-origin-when-cross-origin');
+    if (!reply.hasHeader('Permissions-Policy')) {
+      reply.header('Permissions-Policy', 'camera=(), microphone=(), geolocation=(), payment=()');
+    }
+    const forwardedProto = String(request?.headers?.['x-forwarded-proto'] || '').split(',')[0].trim().toLowerCase();
+    if ((isProdMode || request?.protocol === 'https' || forwardedProto === 'https') && !reply.hasHeader('Strict-Transport-Security')) {
+      reply.header('Strict-Transport-Security', 'max-age=31536000; includeSubDomains');
+    }
     return payload;
   });
 

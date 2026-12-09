@@ -14,10 +14,15 @@ import {
 } from '../../core/pinterest/client.mjs';
 import {
   normalizeHeadersToPlainObject as canonicalNormalizeHeadersToPlainObject,
-  isTimeoutError
+  isTimeoutError,
+  parseRetryAfterSeconds
 } from '../../core/pinterest/client-transport.mjs';
 import { extractRelayCompletedPayloads } from '../../core/pinterest/pin-html-extractor.mjs';
 import { redactSecrets } from '../../http/security-and-response.mjs';
+import {
+  recordWorkspaceAuthCooldown,
+  recordWorkspaceAuthRequest
+} from '../workspaces/auth-session-guard.mjs';
 
 export const normalizeHeadersToPlainObject = (headers) =>
   canonicalNormalizeHeadersToPlainObject(headers, { skipNullValues: true, stringifyPlainValues: true });
@@ -120,7 +125,7 @@ export async function persistVaultCookieValid(sql, workspaceId, cookieSource) {
           cookie_last_error = NULL,
           updated_at = NOW()
       WHERE workspace_id = ${wid}
-        AND cookie_health = 'untested';
+        AND cookie_health IN ('untested', 'expired');
     `;
   } catch (dbErr) {
     console.warn(`[cookie-router] Failed to persist valid cookie_health for workspace ${wid}:`, redactSecrets(dbErr?.message || String(dbErr)));
@@ -131,14 +136,23 @@ export function extractRetryAfterHeader(res) {
   return res?.headers?.get?.('retry-after') ?? null;
 }
 
+function hasAuthCookieHeader(headers) {
+  if (!headers || typeof headers !== 'object') return false;
+  return Object.keys(headers).some(
+    (k) => k.toLowerCase() === 'cookie' && String(headers[k] || '').trim().length > 0
+  );
+}
+
 /**
  * Shared Two-Zone Cookie Router network fetch executor with non-mutating `isOpen()` pre-check,
- * AIMD concurrency gating, RAII `HALF_OPEN` probe settlement, and timeout classification.
+ * AIMD concurrency gating (`www_auth` lane + pacing on authenticated `www` requests),
+ * RAII `HALF_OPEN` probe settlement, PG16 auth cooldown/counter hooks, and timeout classification.
  */
 export async function executeRouterNetworkFetch({
   url, headers, method = 'GET', body = undefined, timeoutMs = 8000, externalSignal = null,
   activeBreaker = null, skipCircuitBreaker = false, aimdController = null,
-  dispatcher = undefined, fetchImpl = undefined
+  dispatcher = undefined, fetchImpl = undefined,
+  sql = null, workspaceId = null, cookieSource = ''
 }) {
   if (externalSignal?.aborted) {
     throw externalSignal.reason || new DOMException('The operation was aborted.', 'AbortError');
@@ -147,9 +161,20 @@ export async function executeRouterNetworkFetch({
     throw new CircuitBreakerOpenError(undefined, { host: activeBreaker.host });
   }
 
+  const isAuthReq = hasAuthCookieHeader(headers);
+  const aimdLane = aimdController?.resolveAimdLane
+    ? aimdController.resolveAimdLane(url, isAuthReq)
+    : url;
+  const canPersistAuthGuard = Boolean(
+    isAuthReq && isVaultCookieSource(cookieSource) && typeof sql === 'function' && parseStrictPositiveInt(workspaceId)
+  );
+
   const execNetwork = async () => {
     if (externalSignal?.aborted) {
       throw externalSignal.reason || new DOMException('The operation was aborted.', 'AbortError');
+    }
+    if (aimdLane === 'www_auth' && aimdController?.paceAuthRequest) {
+      await aimdController.paceAuthRequest(aimdLane, { signal: externalSignal });
     }
     if (!skipCircuitBreaker && activeBreaker && typeof activeBreaker.canExecute === 'function' && !activeBreaker.canExecute()) {
       throw new CircuitBreakerOpenError(undefined, { host: activeBreaker.host });
@@ -175,10 +200,20 @@ export async function executeRouterNetworkFetch({
         activeBreaker?.releaseProbe?.();
       } else if (res.status === 429 || res.status === 403 || res.status >= 500) {
         activeBreaker?.recordFailure?.(res.status, null, retryAfter);
-        aimdController?.recordFailure?.(url, res.status);
+        aimdController?.recordFailure?.(aimdLane, res.status);
+        if (canPersistAuthGuard && (res.status === 429 || res.status === 403)) {
+          await recordWorkspaceAuthCooldown(sql, workspaceId, {
+            status: res.status,
+            retryAfterSec: parseRetryAfterSeconds(retryAfter, 180),
+            reason: 'cookie_router_rate_limit'
+          }).catch(() => {});
+        }
       } else if (res.status >= 200 && res.status < 300) {
         activeBreaker?.recordSuccess?.();
-        aimdController?.recordSuccess?.(url, elapsedMs, res.status);
+        aimdController?.recordSuccess?.(aimdLane, elapsedMs, res.status);
+        if (canPersistAuthGuard) {
+          await recordWorkspaceAuthRequest(sql, workspaceId, { count: 1 }).catch(() => {});
+        }
       } else if (res.status === 404) {
         activeBreaker?.recordSuccess?.();
       } else {
@@ -192,7 +227,7 @@ export async function executeRouterNetworkFetch({
         throw err;
       }
       if (isTimeoutError(err)) {
-        aimdController?.recordFailure?.(url, 'TIMEOUT');
+        aimdController?.recordFailure?.(aimdLane, 'TIMEOUT');
       }
       if (err?.name === 'AbortError') {
         activeBreaker?.releaseProbe?.();
@@ -207,7 +242,7 @@ export async function executeRouterNetworkFetch({
   };
 
   return aimdController
-    ? await aimdController.run(url, execNetwork, externalSignal)
+    ? await aimdController.run(aimdLane, execNetwork, externalSignal)
     : await execNetwork();
 }
 

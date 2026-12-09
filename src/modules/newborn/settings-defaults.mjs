@@ -20,7 +20,8 @@ import {
   CADENCE_TO_MINUTES,
   VALID_AI_POLICIES,
   VALID_LINKLESS_MODES,
-  SURFACE_TARGET_PIN_CAPS
+  SURFACE_TARGET_PIN_CAPS,
+  DEFAULT_NEWBORN_SETTINGS
 } from './settings-catalogs.mjs';
 import { normalizeRelatedPinEngineMode } from '../workspaces/context.mjs';
 import {
@@ -32,88 +33,9 @@ export {
   VALID_UPLOAD_PROVENANCE,
   OFFICIAL_L1_INTERESTS,
   SUPPORTED_TREND_TYPES,
-  SUPPORTED_TREND_COUNTRIES
+  SUPPORTED_TREND_COUNTRIES,
+  DEFAULT_NEWBORN_SETTINGS
 };
-
-export const DEFAULT_NEWBORN_SETTINGS = Object.freeze({
-  schema_version: 2,
-  discovery: {
-    country: 'US',
-    default_l1_interest: 'all',
-    max_board_age_days: 90,
-    max_queries_per_run: 25,
-    guest_only_discovery: false,
-    related_engine_mode: 'seo_pure',
-    surfaces: {
-      growing_trends: { enabled: true, max_pages: 1, limit: 50 },
-      zero_query_popular: { enabled: true, max_pages: 1 },
-      pin_serp_capsules: { enabled: true, max_pages: 20, page_size: 25, target_pins: 500 },
-      fresh_boards: { enabled: true, max_pages: 2, max_boards_to_expand: 10, max_boards: 10, target_pins_per_board: 100 },
-      board_feed: { enabled: false, max_pages: 2, page_size: 100, target_pins_per_board: 100 },
-      board_more_ideas: { enabled: true, max_pages: 4, page_size: 25, target_pins_per_board: 100 },
-      ideas_feeds: { enabled: true, max_pages: 12, page_size: 25, target_pins: 250, max_interests_per_run: 3 },
-      home_feed: { enabled: false, max_pages: 5, page_size: 50, target_pins: 250 },
-      related_pin_snowball: { enabled: false, max_pages: 10, page_size: 25, target_pins: 300 }
-    },
-    snowball: { enabled: false, max_hops: 1, seed_cap: 10, min_seed_golden_score: 50 },
-    hydration: {
-      enable_pidgets_pretriage: true,
-      max_pin_hydrations_per_run: 500,
-      auto_fetch_accounts: false,
-      max_user_hydrations_per_run: 50
-    }
-  },
-  qualification: {
-    age_window_preset: '30d',
-    min_age_days: 0,
-    max_age_days: 30,
-    min_repin_count: 1500,
-    min_save_count: 0,
-    min_repin_per_day: 0,
-    min_save_per_day: 0,
-    min_shares: 0,
-    min_comments: 0,
-    min_reactions: 0,
-    resolve_root_pin: false,
-    max_creator_followers: 25000,
-    enforce_max_followers_filter: false,
-    provenance: {
-      allowed_sources: [...VALID_UPLOAD_PROVENANCE],
-      excluded_sources: [],
-      ai_disclosure_policy: 'include',
-      exclude_products: false,
-      exclude_videos: false
-    },
-    linkless_vacuum: { mode: 'boost', linkless_vacuum_only: false, score_boost: 12 }
-  },
-  automation: {
-    auto_track_enabled: false,
-    schedule: {
-      cadence: 'every_10d',
-      interval_minutes: 14400,
-      watchlist_poll_interval_minutes: 1440,
-      target_window_utc: { start_hour: 0, end_hour: 23 },
-      cooldown_minutes: 60,
-      last_discovery_run_at: null,
-      last_watchlist_poll_at: null
-    },
-    pin_promotion_rules: {
-      watchlist_thresholds: {
-        min_repins: 20, min_saves: 0, min_repin_per_day: 0, min_save_per_day: 0, max_age_days: 30, min_golden_score: 50
-      },
-      promote_thresholds: {
-        min_repins: 50, min_saves: 0, min_repin_per_day: 0, min_save_per_day: 0, max_age_days: 30, min_golden_score: 65, min_consecutive_days: 2
-      },
-      destinations: {
-        stage_to_watchlist: true,
-        promote_to_daily_ssot: true,
-        promote_to_campaign_folder_id: null,
-        promote_top_annotation_as_keyword: false,
-        promote_to_cluster_seeds: false
-      }
-    }
-  }
-});
 
 function clampNum(val, fallback, min = 0, max = Number.MAX_SAFE_INTEGER) {
   if (val === undefined || val === null || val === '') return fallback;
@@ -220,9 +142,10 @@ export function normalizeNewbornSettings(patch = {}, base = DEFAULT_NEWBORN_SETT
     };
     if (defSurf.limit !== undefined) entry.limit = clampInt(pSurf.limit, curSurf.limit ?? defSurf.limit, 5, 200);
     if (defSurf.page_size !== undefined) {
+      const maxPageSize = id === 'board_feed' ? 250 : 100;
       entry.page_size = (id === 'pin_serp_capsules' || id === 'ideas_feeds')
         ? 25
-        : clampInt(pSurf.page_size, curSurf.page_size ?? defSurf.page_size, 10, 100);
+        : clampInt(pSurf.page_size, curSurf.page_size ?? defSurf.page_size, 10, maxPageSize);
     }
     if (defSurf.target_pins !== undefined) {
       const cap = SURFACE_TARGET_PIN_CAPS[id] || { min: 25, max: 2000 };

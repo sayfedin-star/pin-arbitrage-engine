@@ -11,11 +11,32 @@
 
 import { chunkArray } from '../../utils.mjs';
 import { fetchPinsBatchFromPidgets } from '../../core/pinterest/index.mjs';
-import { redactSecrets, tripPinterestCircuitBreaker } from '../../http/security-and-response.mjs';
+import {
+  redactSecrets,
+  checkPinterestCircuitBreaker,
+  tripPinterestCircuitBreaker
+} from '../../http/security-and-response.mjs';
 import { qualifyPin } from '../../domain/normalizers.mjs';
 import { cleanPinTitleCandidate, extractAuthenticPinTitle } from '../../domain/pin-title-engine.mjs';
 
 const PIDGETS_HYDRATE_BATCH_SIZE = 50;
+
+export async function readHostBreakerSafe(env, host = 'www', label = 'boards-pins-sync') {
+  try {
+    return await checkPinterestCircuitBreaker(env, host);
+  } catch (err) {
+    console.warn(`[${label}] Circuit breaker read warning (${host}):`, redactSecrets(err?.message || String(err)));
+    return null;
+  }
+}
+
+export async function tripBreakerSafe(env, reason, ttlSec, host, label = 'boards-pins-sync') {
+  try {
+    await tripPinterestCircuitBreaker(env, reason, ttlSec, host);
+  } catch (err) {
+    console.warn(`[${label}] Circuit breaker trip warning (${host}):`, redactSecrets(err?.message || String(err)));
+  }
+}
 
 export function isRateLimitOrForbidden(status, errorMsg = '') {
   const numericStatus = Number(status || 0);
@@ -185,6 +206,7 @@ export async function syncBoardPidgetsAndSectionsStage(
     boardSlug,
     env = null,
     signal = null,
+    rssState = null,
     runHttp = (fn) => fn(),
     fetchBoardPinsPidgetsFn,
     fetchBoardRssPubDatesFn,
@@ -200,37 +222,53 @@ export async function syncBoardPidgetsAndSectionsStage(
   let rateLimitedHost = null;
   let stoppedReason = null;
   let truncatedByBudget = false;
+  let rssDegraded = Boolean(rssState?.disabled);
   let pubDatesMap = new Map();
+
+  let shouldFetchRss = !rssDegraded;
+  if (shouldFetchRss) {
+    const wwwCb = await readHostBreakerSafe(env, 'www', 'syncBoardPidgetsAndSectionsStage');
+    if (wwwCb?.active) {
+      shouldFetchRss = false;
+      rssDegraded = true;
+      if (rssState) rssState.disabled = true;
+    }
+  }
 
   const [pidgetsRes, rssRes] = await Promise.all([
     runHttp(() => Promise.resolve(fetchBoardPinsPidgetsFn(cleanUsername, boardSlug, { signal }))).catch(() => ({ ok: false, pins: [] })),
-    runHttp(() => Promise.resolve(fetchBoardRssPubDatesFn(cleanUsername, boardSlug, { signal }))).catch(() => ({ ok: false, pubDatesByPinId: new Map() }))
+    shouldFetchRss
+      ? runHttp(() => Promise.resolve(fetchBoardRssPubDatesFn(cleanUsername, boardSlug, { signal }))).catch(() => ({ ok: false, pubDatesByPinId: new Map() }))
+      : Promise.resolve({ ok: false, skipped: true, pubDatesByPinId: new Map() })
   ]);
 
-  const rssRateLimited = isRateLimitOrForbidden(rssRes?.status, rssRes?.error);
+  const rssRateLimited = shouldFetchRss && isRateLimitOrForbidden(rssRes?.status, rssRes?.error);
   const pidgetsRateLimited = isRateLimitOrForbidden(pidgetsRes?.status, pidgetsRes?.error);
-  if (rssRateLimited || pidgetsRateLimited) {
-    const rlRes = rssRateLimited ? rssRes : pidgetsRes;
-    const rlHost = rssRateLimited ? 'www' : 'pidgets';
-    const safeErr = redactSecrets(rlRes?.error || `HTTP ${rlRes?.status || 429} in board Pidgets/RSS`);
-    if (rssRateLimited) {
-      await tripPinterestCircuitBreaker(env, `HTTP ${rssRes?.status || '429/403'} in board RSS (@${cleanUsername}): ${redactSecrets(rssRes?.error || safeErr)}`, 900, 'www').catch(() => {});
-    }
-    if (pidgetsRateLimited) {
-      await tripPinterestCircuitBreaker(env, `HTTP ${pidgetsRes?.status || '429/403'} in board Pidgets (@${cleanUsername}): ${redactSecrets(pidgetsRes?.error || safeErr)}`, 900, 'pidgets').catch(() => {});
-    }
+
+  // Isolate www RSS 429/403: trip ONLY 'www' breaker, disable RSS for remainder of sweep,
+  // keep pubDatesMap empty, and continue hydrating/persisting succeeded widgets Pidgets pins!
+  if (rssRateLimited) {
+    rssDegraded = true;
+    if (rssState) rssState.disabled = true;
+    const safeRssErr = redactSecrets(rssRes?.error || `HTTP ${rssRes?.status || 429} in board RSS`);
+    await tripBreakerSafe(env, `HTTP ${rssRes?.status || '429/403'} in board RSS (@${cleanUsername}): ${safeRssErr}`, 900, 'www', 'syncBoardPidgetsAndSectionsStage');
+  }
+
+  if (pidgetsRateLimited) {
+    const safePidErr = redactSecrets(pidgetsRes?.error || `HTTP ${pidgetsRes?.status || 429} in board Pidgets`);
+    await tripBreakerSafe(env, `HTTP ${pidgetsRes?.status || '429/403'} in board Pidgets (@${cleanUsername}): ${safePidErr}`, 900, 'pidgets', 'syncBoardPidgetsAndSectionsStage');
     return {
       earlyReturn: {
         ok: false, board_id: resolvedBoardId, board_name: boardName,
         pages_crawled: 0, total_fetched: totalFetched, crawled: totalFetched,
         qualified: allQualifiedCount, inserted: allQualifiedCount,
-        error: safeErr, status: rlRes?.status || 429, rate_limited: true,
-        rate_limited_host: rlHost,
+        error: safePidErr, status: pidgetsRes?.status || 429, rate_limited: true,
+        rate_limited_host: 'pidgets',
         stopped_reason: 'rate_limited', truncated_by_budget: true, board_stats: null
       }
     };
   }
-  if (rssRes?.pubDatesByPinId instanceof Map) pubDatesMap = rssRes.pubDatesByPinId;
+  if (!rssRateLimited && rssRes?.pubDatesByPinId instanceof Map) pubDatesMap = rssRes.pubDatesByPinId;
 
   const pidgetsPins = Array.isArray(pidgetsRes?.pins) ? pidgetsRes.pins : [];
   const enrichedPidgetsPins = pidgetsPins.map((p, idx) => {
@@ -258,63 +296,59 @@ export async function syncBoardPidgetsAndSectionsStage(
 
   const sectionCount = Number(board?.section_count ?? board?.metadata?.section_count ?? 0);
   if (sectionCount > 0 && boardId && !boardId.startsWith('cb-') && !signal?.aborted) {
-    try {
-      const secRes = await runHttp(() => fetchBoardSectionsFn(boardId, cleanUsername, boardSlug, { signal }));
-      if (isRateLimitOrForbidden(secRes?.status, secRes?.error)) {
-        const safeErr = redactSecrets(secRes?.error || `HTTP ${secRes?.status || 429} in BoardSectionsResource`);
-        await tripPinterestCircuitBreaker(env, `HTTP ${secRes?.status || '429/403'} in BoardSectionsResource (@${cleanUsername}): ${safeErr}`, 900, 'www').catch(() => {});
-        return {
-          earlyReturn: {
-            ok: totalFetched > 0, board_id: resolvedBoardId, board_name: boardName,
-            pages_crawled: 0, total_fetched: totalFetched, crawled: totalFetched,
-            qualified: allQualifiedCount, inserted: allQualifiedCount,
-            error: safeErr, status: secRes?.status || 429, rate_limited: true,
-            rate_limited_host: 'www',
-            stopped_reason: 'rate_limited', truncated_by_budget: true, board_stats: null
-          }
-        };
-      }
-      const sections = Array.isArray(secRes?.sections) ? secRes.sections : [];
-      await Promise.all(sections.map(async (sec) => {
-        const secId = String(sec?.id || sec?.section_id || '').trim();
-        if (!secId || signal?.aborted || rateLimited) return;
-        const spRes = await runHttp(() => Promise.resolve(
-          fetchSectionPinsPidgetsFn(secId, { signal })
-        )).catch(() => ({ ok: false, pins: [] }));
-        if (isRateLimitOrForbidden(spRes?.status, spRes?.error)) {
-          const alreadyRateLimited = rateLimited;
-          rateLimited = true;
-          rateLimitedHost = 'pidgets';
-          stoppedReason = 'rate_limited';
-          truncatedByBudget = true;
-          if (!alreadyRateLimited) {
-            const safeSpErr = redactSecrets(spRes?.error || `HTTP ${spRes?.status || 429} in Section Pidgets`);
-            await tripPinterestCircuitBreaker(env, `HTTP ${spRes?.status || '429/403'} in Section Pidgets (@${cleanUsername}): ${safeSpErr}`, 900, 'pidgets').catch(() => {});
-          }
-          return;
+    const wwwCbSec = rssDegraded ? { active: true } : await readHostBreakerSafe(env, 'www', 'syncBoardPidgetsAndSectionsStage');
+    if (!wwwCbSec?.active) {
+      try {
+        const secRes = await runHttp(() => fetchBoardSectionsFn(boardId, cleanUsername, boardSlug, { signal }));
+        if (isRateLimitOrForbidden(secRes?.status, secRes?.error)) {
+          rssDegraded = true;
+          if (rssState) rssState.disabled = true;
+          const safeErr = redactSecrets(secRes?.error || `HTTP ${secRes?.status || 429} in BoardSectionsResource`);
+          await tripBreakerSafe(env, `HTTP ${secRes?.status || '429/403'} in BoardSectionsResource (@${cleanUsername}): ${safeErr}`, 900, 'www', 'syncBoardPidgetsAndSectionsStage');
+        } else {
+          const sections = Array.isArray(secRes?.sections) ? secRes.sections : [];
+          await Promise.all(sections.map(async (sec) => {
+            const secId = String(sec?.id || sec?.section_id || '').trim();
+            if (!secId || signal?.aborted || rateLimited) return;
+            const spRes = await runHttp(() => Promise.resolve(
+              fetchSectionPinsPidgetsFn(secId, { signal })
+            )).catch(() => ({ ok: false, pins: [] }));
+            if (isRateLimitOrForbidden(spRes?.status, spRes?.error)) {
+              const alreadyRateLimited = rateLimited;
+              rateLimited = true;
+              rateLimitedHost = 'pidgets';
+              stoppedReason = 'rate_limited';
+              truncatedByBudget = true;
+              if (!alreadyRateLimited) {
+                const safeSpErr = redactSecrets(spRes?.error || `HTTP ${spRes?.status || 429} in Section Pidgets`);
+                await tripBreakerSafe(env, `HTTP ${spRes?.status || '429/403'} in Section Pidgets (@${cleanUsername}): ${safeSpErr}`, 900, 'pidgets', 'syncBoardPidgetsAndSectionsStage');
+              }
+              return;
+            }
+            const secPins = (Array.isArray(spRes?.pins) ? spRes.pins : []).map((p) => {
+              const pid = String(p?.pin_id || p?.id || '').trim();
+              return {
+                ...p,
+                competitor_id: numericId,
+                board_id: p.board_id || resolvedBoardId,
+                board_name: boardName,
+                created_at_pinterest: p.created_at_pinterest || pubDatesMap.get(pid) || null
+              };
+            });
+            if (secPins.length > 0 && numericId) {
+              const hydratedSecPins = await hydrateAndPersistBoardPins(sql, numericId, secPins, {
+                resolvedBoardId, cleanUsername, signal, runHttp, fetchPinsBatchFromPidgetsFn, upsertCompetitorPinsFn
+              });
+              totalFetched += hydratedSecPins.length;
+              for (const p of hydratedSecPins) {
+                const qRes = qualifyPin(p);
+                if (typeof qRes === 'boolean' ? qRes : Boolean(qRes?.qualified)) allQualifiedCount++;
+              }
+            }
+          }));
         }
-        const secPins = (Array.isArray(spRes?.pins) ? spRes.pins : []).map((p) => {
-          const pid = String(p?.pin_id || p?.id || '').trim();
-          return {
-            ...p,
-            competitor_id: numericId,
-            board_id: p.board_id || resolvedBoardId,
-            board_name: boardName,
-            created_at_pinterest: p.created_at_pinterest || pubDatesMap.get(pid) || null
-          };
-        });
-        if (secPins.length > 0 && numericId) {
-          const hydratedSecPins = await hydrateAndPersistBoardPins(sql, numericId, secPins, {
-            resolvedBoardId, cleanUsername, signal, runHttp, fetchPinsBatchFromPidgetsFn, upsertCompetitorPinsFn
-          });
-          totalFetched += hydratedSecPins.length;
-          for (const p of hydratedSecPins) {
-            const qRes = qualifyPin(p);
-            if (typeof qRes === 'boolean' ? qRes : Boolean(qRes?.qualified)) allQualifiedCount++;
-          }
-        }
-      }));
-    } catch (_) {}
+      } catch (_) {}
+    }
   }
 
   return {
@@ -325,6 +359,7 @@ export async function syncBoardPidgetsAndSectionsStage(
     rateLimitedHost,
     stoppedReason,
     truncatedByBudget,
+    rssDegraded,
     pubDatesMap
   };
 }

@@ -12,33 +12,15 @@ import { isCampaignFolderMetadataPaused } from '../../src/lib/sql-guards.mjs';
 import { clampSerpQuota } from '../../src/modules/keywords/service.mjs';
 import { getWorkspaceSettings } from '../../src/modules/workspaces/context.mjs';
 import { validateWorkflowChoiceInputs } from '../../src/http/github-workflow.mjs';
-import {
-  writeGitHubOutput,
-  appendStepSummary,
-  resolveDynamicFleetWorkerCount
-} from './fleet-runner.mjs';
-import {
-  isCiRedactionEnabled,
-  formatOpaqueShardLabel,
-  redactKeyword,
-  redactFolder
-} from '../../src/lib/ci-redaction.mjs';
+import { writeGitHubOutput, appendStepSummary, resolveDynamicFleetWorkerCount } from './fleet-runner.mjs';
+import { isCiRedactionEnabled, formatOpaqueShardLabel, redactKeyword, redactFolder } from '../../src/lib/ci-redaction.mjs';
 import { buildDispatchStepSummary } from './keyword-fleet-reports.mjs';
 import { runStage0KeywordExpansions } from './keyword-fleet-expansion.mjs';
 import {
-  clampSerpTopN,
-  parseOptionalWorkspaceId,
-  ensureKeywordRow,
-  resolveStage0ExpansionConfig,
-  resolveKeywordCampaignSwitches,
-  resolveKeywordEffectiveSerpTopN,
-  fetchActiveSerpKeywords,
-  fetchActiveVelocityKeywords,
-  fetchStandaloneVelocityCounts,
-  fetchFolderRowForDispatch,
-  fetchFolderKeywordsForDispatch,
-  fetchFolderExistingPinCount,
-  fetchKeywordExistingPinCount
+  clampSerpTopN, parseOptionalWorkspaceId, ensureKeywordRow, resolveStage0ExpansionConfig,
+  resolveKeywordCampaignSwitches, resolveKeywordEffectiveSerpTopN, fetchActiveSerpKeywords,
+  fetchActiveVelocityKeywords, fetchStandaloneVelocityCounts, fetchFolderRowForDispatch,
+  fetchFolderKeywordsForDispatch, fetchFolderExistingPinCount, fetchKeywordExistingPinCount
 } from './keyword-fleet-dispatch-queries.mjs';
 
 /**
@@ -51,9 +33,7 @@ export async function runKeywordFleetDispatch({ sql, env = process.env }) {
   const stepSummaryPath = env.GITHUB_STEP_SUMMARY || null;
   const githubOutputPath = env.GITHUB_OUTPUT || null;
 
-  console.log('================================================================');
-  console.log('   🚀 KEYWORD INTELLIGENCE & VELOCITY FLEET DISPATCHER (20-RUNNER)');
-  console.log('================================================================');
+  console.log('=== KEYWORD INTELLIGENCE & VELOCITY FLEET DISPATCHER (20-RUNNER) ===');
 
   const wsSettings = workspaceId !== null ? await getWorkspaceSettings(sql, workspaceId) : null;
   const envHarvest = env.ENABLE_SERP_HARVEST?.trim();
@@ -111,6 +91,11 @@ export async function runKeywordFleetDispatch({ sql, env = process.env }) {
   let matrixTasks = [];
   let summaryDetails = {};
   let expansionSummary = null;
+  const emitEmptyOutputs = async (outMode) => {
+    await writeGitHubOutput('mode', outMode, githubOutputPath);
+    await writeGitHubOutput('task_count', '0', githubOutputPath);
+    await writeGitHubOutput('matrix_tasks', '[]', githubOutputPath);
+  };
 
   if (rawFolderId) {
     mode = 'folder_pin_partition';
@@ -151,9 +136,7 @@ export async function runKeywordFleetDispatch({ sql, env = process.env }) {
 
     if (isCampaignFolderMetadataPaused(folderMeta) || (!effectiveSerpEnabled && !velocityEnabled)) {
       console.log(`\n  [!] GUARD: ${redactFolder(folderRow.name, { id: fid, env })} has crawling paused or disabled.`);
-      await writeGitHubOutput('mode', mode, githubOutputPath);
-      await writeGitHubOutput('task_count', '0', githubOutputPath);
-      await writeGitHubOutput('matrix_tasks', '[]', githubOutputPath);
+      await emitEmptyOutputs(mode);
       appendStepSummary(
         `## 🚀 Stage 0: Dynamic Fleet Orchestrator & Dispatcher\n\n> **Folder**: \`Folder #${fid}\` | **Status**: \`PAUSED\`\n\nCrawlers are paused or disabled for this folder. Emitted 0 tasks.\n`,
         stepSummaryPath
@@ -179,9 +162,7 @@ export async function runKeywordFleetDispatch({ sql, env = process.env }) {
     console.log(`  [+] Target Folder: ${redactFolder(folderRow.name, { id: folderRow.id, env })} | ${folderKeywords.length} SERP-active / ${folderVelocityKeywords.length} velocity-active keyword(s) | Default Top-N=${folderFallbackTopN}`);
 
     if ((!isSweepAll && folderKeywords.length === 0 && folderVelocityKeywords.length === 0) || (!velocityEnabled && folderKeywords.length === 0)) {
-      await writeGitHubOutput('mode', mode, githubOutputPath);
-      await writeGitHubOutput('task_count', '0', githubOutputPath);
-      await writeGitHubOutput('matrix_tasks', '[]', githubOutputPath);
+      await emitEmptyOutputs(mode);
       return { mode, taskCount: 0, matrixTasks: [], expansionSummary };
     }
 
@@ -197,9 +178,12 @@ export async function runKeywordFleetDispatch({ sql, env = process.env }) {
       ? Math.max(1, folderKeywords.length)
       : Math.max(1, folderKeywords.length, velocityWorkUnits);
     const numWorkers = resolveDynamicFleetWorkerCount({ workUnits: folderWorkUnits, env });
+    const authSerpWorkers = Math.min(2, numWorkers);
     const folderTopNLabel = `Top ${explicitEnvSerpPins ?? folderFallbackTopN}`;
     matrixTasks = Array.from({ length: numWorkers }, (_, idx) => {
-      const assignedKeywords = folderKeywords.filter((_, kIdx) => kIdx % numWorkers === idx);
+      const assignedKeywords = idx < authSerpWorkers
+        ? folderKeywords.filter((_, kIdx) => kIdx % authSerpWorkers === idx)
+        : [];
       const assignedCsv = assignedKeywords.map((k) => k.id).join(',');
       const displayLabel = formatOpaqueShardLabel({
         slot: idx + 1,
@@ -296,11 +280,14 @@ export async function runKeywordFleetDispatch({ sql, env = process.env }) {
         Math.ceil(totalStandaloneTracked / 50)
       );
       const WORKER_COUNT = resolveDynamicFleetWorkerCount({ workUnits: sweepWorkUnits, env });
+      const authSerpWorkers = Math.min(2, WORKER_COUNT);
       const velocityKeywordIdsCsv = velocityTargetRows.map((r) => r.id).join(',');
       const allSerpIdsCsv = serpTargetRows.map((r) => r.id).join(',');
       const topNExtra = `Top ${explicitEnvSerpPins ?? globalFallbackSerpPins}`;
       for (let w = 0; w < WORKER_COUNT; w++) {
-        const serpChunk = serpTargetRows.filter((_, idx) => idx % WORKER_COUNT === w);
+        const serpChunk = w < authSerpWorkers
+          ? serpTargetRows.filter((_, idx) => idx % authSerpWorkers === w)
+          : [];
         const serpChunkCsv = serpChunk.map((r) => r.id).join(',');
         const displayLabel = serpChunk.length > 0
           ? formatOpaqueShardLabel({ slot: w + 1, total: WORKER_COUNT, count: serpChunk.length, unit: 'kw', extra: topNExtra })
@@ -375,9 +362,7 @@ export async function runKeywordFleetDispatch({ sql, env = process.env }) {
     }
 
     if (sw.blocked || (!singleSerpEnabled && !sw.velocityAllowed) || !kwRow) {
-      await writeGitHubOutput('mode', mode, githubOutputPath);
-      await writeGitHubOutput('task_count', '0', githubOutputPath);
-      await writeGitHubOutput('matrix_tasks', '[]', githubOutputPath);
+      await emitEmptyOutputs(mode);
       return { mode, taskCount: 0, matrixTasks: [], paused: true, blocked: Boolean(sw.blocked), foreignBlocked: Boolean(sw.foreignBlocked), expansionSummary };
     }
 

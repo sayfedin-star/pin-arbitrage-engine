@@ -143,7 +143,9 @@ describe('34. P1-01 — assertCompetitorsInWorkspace Batch Parity for Watchlist-
           payload: JSON.stringify({ usernames: ['newhandle', 'existing_full'], crawl_mode: 'full_sweep' })
         });
         assert.equal(okBatch.statusCode, 202, `Watchlist-only batch full_sweep failed: ${okBatch.body}`);
-        assert.deepEqual(dispatchedTargets, ['newhandle', 'existing_full']);
+        assert.equal(okBatch.json().dispatched_count, 2);
+        assert.equal(okBatch.json().total, 2);
+        assert.deepEqual(dispatchedTargets, ['newhandle,existing_full']);
 
         dispatchedTargets = [];
         const blockedMetrics = await app.inject({
@@ -159,7 +161,8 @@ describe('34. P1-01 — assertCompetitorsInWorkspace Batch Parity for Watchlist-
           payload: JSON.stringify({ usernames: ['metrics_new', 'newhandle'], crawl_mode: 'metrics_only' })
         });
         assert.equal(okMetricsPulse.statusCode, 202);
-        assert.deepEqual(dispatchedTargets, ['metrics_new', 'newhandle']);
+        assert.equal(okMetricsPulse.json().dispatched_count, 2);
+        assert.deepEqual(dispatchedTargets, ['metrics_new,newhandle']);
 
         dispatchedTargets = [];
         const foreignBatch = await app.inject({

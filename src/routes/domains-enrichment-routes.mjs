@@ -9,7 +9,7 @@
  */
 
 import { jsonbParam } from '../db/client.mjs';
-import { validateSafeExternalUrl, SsrfBlockedError } from '../lib/net-guard.mjs';
+import { validateSafeExternalUrl } from '../lib/net-guard.mjs';
 import { normalizeExternalDomain } from '../domain/pin-intelligence.mjs';
 import { fetchAndCacheDomainAdNetwork, enrichMissingAdNetworksBatch, getDatabaseMonetizationStats, enrichNextUncheckedAdsBatch } from '../modules/domains/ad-network-service.mjs';
 import { fetchAndCacheDomainAge, enrichMissingDomainsBatch, getDatabaseEnrichmentStats, enrichNextUncheckedBatch } from '../modules/domains/whois-age-service.mjs';
@@ -97,8 +97,13 @@ export function registerDomainEnrichmentRoutes(app) {
       }
       const cleanDomain = normalizeExternalDomain(rawDomain);
       if (!cleanDomain) return jsonResponse({ success: false, error: 'INVALID_DOMAIN', message: 'Invalid domain format' }, 400);
-      try { validateSafeExternalUrl(`https://${cleanDomain}/ads.txt`); } catch (ssrfErr) {
-        return jsonResponse({ success: false, error: 'SSRF_BLOCKED', message: ssrfErr instanceof SsrfBlockedError ? ssrfErr.message : 'Domain blocked by SSRF policy' }, 400);
+      const ssrfCheck = validateSafeExternalUrl(`https://${cleanDomain}/ads.txt`);
+      if (!ssrfCheck.safe) {
+        return jsonResponse({
+          success: false,
+          error: 'SSRF_BLOCKED',
+          message: ssrfCheck.reason || 'Blocked unsafe destination URL'
+        }, 400);
       }
       const rawPinId = String(body.pin_id || searchParams.get('pin_id') || '').trim();
       let authorizedViaPinId = false;

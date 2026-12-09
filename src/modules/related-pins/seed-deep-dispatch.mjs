@@ -16,6 +16,7 @@
 import { runInTx } from '../../db/client.mjs';
 import { dispatchGitHubWorkflow, resolveGitHubAuth } from '../../http/github-workflow.mjs';
 import { createHttpError, isValidPinId, redactSecrets } from '../../http/security-and-response.mjs';
+import { activeCampaignFolderFilterSql } from '../../lib/sql-guards.mjs';
 import {
   DEFAULT_WORKSPACE_ID,
   resolveVerifiedFolder,
@@ -131,6 +132,21 @@ export async function launchManualRelatedSeedDeep(sql, {
   });
 
   if (!ghRes.ok) {
+    if (typeof sql === 'function') {
+      await sql`
+        UPDATE campaign_pin_graph_seeds
+        SET status = 'failed'
+        WHERE workspace_id = ${wid}
+          AND (${fid}::int IS NULL OR folder_id = ${fid}::int)
+          AND seed_pin_id = ANY(${cleanPinIds}::text[])
+          AND status = 'queued';
+      `.catch((dbErr) => {
+        console.error(
+          `[related-pins/seed-deep-dispatch] Failed rolling back queued campaign_pin_graph_seeds (ws=${wid}):`,
+          redactSecrets(dbErr?.message || String(dbErr))
+        );
+      });
+    }
     return {
       ok: false,
       status: ghRes.missingToken ? 503 : (ghRes.status || 502),
@@ -261,5 +277,124 @@ export async function launchWatchlistPinsRelatedFleet(sql, {
     seed_count: cleanPinIds.length,
     max_pages: clampedPages,
     force_recrawl: Boolean(forceRecrawl)
+  };
+}
+
+/**
+ * Scans active campaigns for stranded `campaign_pin_graph_seeds` rows left in `status = 'queued'`
+ * past `staleMinutes` (with no active `cluster_seeds` lease) and dispatches `related-pins-crawler.yml`
+ * (`mode: 'seed_deep'`) per workspace so orphaned queued rows self-heal without adding any workflow cron.
+ */
+export async function drainStrandedCampaignGraphSeeds(sql, {
+  workspaceId = null,
+  dryRun = false,
+  staleMinutes = 15,
+  limitPerWorkspace = 25,
+  env = null
+} = {}) {
+  if (!sql || typeof sql !== 'function') {
+    return { scanned_workspaces: 0, dispatched_count: 0, error_count: 0, dispatched: [], errors: [] };
+  }
+  const filterWid = parsePositiveWorkspaceId(workspaceId);
+  const rawStale = Number(staleMinutes);
+  const safeStaleMin = Number.isFinite(rawStale) ? Math.max(0, Math.min(10_080, Math.round(rawStale))) : 15;
+  const safeLimit = Math.max(1, Math.min(50, Math.round(Number(limitPerWorkspace) || 25)));
+
+  const rows = await sql`
+    SELECT
+      cpgs.workspace_id::int AS workspace_id,
+      cpgs.seed_pin_id AS pin_id,
+      ws.pin_graph_rules AS workspace_pin_graph_rules
+    FROM campaign_pin_graph_seeds cpgs
+    JOIN keyword_folders kf
+      ON kf.id = cpgs.folder_id
+     AND kf.workspace_id = cpgs.workspace_id
+    LEFT JOIN cluster_seeds cs ON cs.pin_id = cpgs.seed_pin_id
+    LEFT JOIN workspace_settings ws ON ws.workspace_id = cpgs.workspace_id
+    WHERE cpgs.status = 'queued'
+      AND ${activeCampaignFolderFilterSql(sql, 'kf')}
+      AND (${filterWid}::int IS NULL OR cpgs.workspace_id = ${filterWid}::int)
+      AND cpgs.created_at <= NOW() - MAKE_INTERVAL(mins => ${safeStaleMin})
+      AND (cs.crawl_lease_until IS NULL OR cs.crawl_lease_until < NOW())
+    ORDER BY cpgs.workspace_id ASC, cpgs.created_at ASC, cpgs.seed_pin_id ASC
+    LIMIT 250;
+  `;
+
+  const byWorkspace = new Map();
+  for (const row of (Array.isArray(rows) ? rows : [])) {
+    const wid = parsePositiveWorkspaceId(row?.workspace_id);
+    const pid = String(row?.pin_id || '').trim();
+    if (!wid || !isValidPinId(pid)) continue;
+    let bucket = byWorkspace.get(wid);
+    if (!bucket) {
+      const rules = row?.workspace_pin_graph_rules && typeof row.workspace_pin_graph_rules === 'object'
+        ? row.workspace_pin_graph_rules
+        : {};
+      bucket = {
+        pinIds: [],
+        seen: new Set(),
+        maxPages: Math.max(1, Math.min(200, Math.round(Number(rules.max_pages) || 20)))
+      };
+      byWorkspace.set(wid, bucket);
+    }
+    if (!bucket.seen.has(pid) && bucket.pinIds.length < safeLimit) {
+      bucket.seen.add(pid);
+      bucket.pinIds.push(pid);
+    }
+  }
+
+  const dispatched = [];
+  const errors = [];
+  for (const [wid, bucket] of byWorkspace.entries()) {
+    const cleanPinIds = bucket.pinIds.slice().sort((a, b) => a.localeCompare(b));
+    if (cleanPinIds.length === 0) continue;
+    if (dryRun) {
+      dispatched.push({
+        workspace_id: wid,
+        dry_run: true,
+        mode: 'seed_deep',
+        seed_count: cleanPinIds.length,
+        seed_pin_ids: cleanPinIds
+      });
+      continue;
+    }
+    const ghRes = await dispatchGitHubWorkflow(env, {
+      workflowFile: 'related-pins-crawler.yml',
+      allowPat: true,
+      timeoutMs: 10_000,
+      inputs: {
+        mode: 'seed_deep',
+        seed_pin_id: cleanPinIds.join(','),
+        pin_ids: '',
+        max_pages: String(bucket.maxPages),
+        workspace_id: String(wid),
+        folder_id: '',
+        force_recrawl: 'false'
+      }
+    });
+    if (ghRes.ok) {
+      dispatched.push({
+        workspace_id: wid,
+        mode: 'seed_deep',
+        seed_count: cleanPinIds.length,
+        seed_pin_ids: cleanPinIds,
+        workflow: 'related-pins-crawler.yml'
+      });
+    } else {
+      errors.push({
+        workspace_id: wid,
+        status: ghRes.missingToken ? 503 : (ghRes.status || 502),
+        error: ghRes.missingToken ? 'GITHUB_TOKEN_MISSING' : 'DISPATCH_FAILED',
+        message: redactSecrets(ghRes.error || 'Failed to dispatch stranded campaign_pin_graph_seeds workflow.')
+      });
+    }
+  }
+
+  return {
+    scanned_workspaces: byWorkspace.size,
+    dispatched_count: dispatched.length,
+    error_count: errors.length,
+    dispatched,
+    errors
   };
 }

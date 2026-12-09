@@ -6,6 +6,14 @@
  */
 
 import { parseJsonObject } from '../../utils.mjs';
+import {
+  persistVaultCookieExpired,
+  persistVaultCookieValid
+} from '../newborn/cookie-router-ssr.mjs';
+import {
+  recordWorkspaceAuthCooldown,
+  recordWorkspaceAuthRequest
+} from '../workspaces/auth-session-guard.mjs';
 import { fetchSerpSearchPages } from './serp-crawler-fetch.mjs';
 import {
   buildAuthSignatureDictionary,
@@ -33,6 +41,7 @@ export async function executeDualSerpPasses(sql, {
   keywordText,
   query,
   rawCookie,
+  cookieSource = undefined,
   targetCount,
   maxPages,
   excludePromoted,
@@ -51,6 +60,9 @@ export async function executeDualSerpPasses(sql, {
   const strictMaxPages = targetCount <= 25
     ? 1
     : Math.max(1, Math.min(40, Number(maxPages) || Math.ceil(targetCount / 25)));
+  const effectiveCookieSource = cookieSource !== undefined
+    ? String(cookieSource || '').trim()
+    : (workspaceId ? `workspace:${workspaceId}:pinterest_cookie_enc` : '');
 
   if (rawCookie) {
     authPassAttempted = true;
@@ -59,6 +71,7 @@ export async function executeDualSerpPasses(sql, {
         query,
         rawCookie,
         mode: 'auth',
+        workspaceId,
         targetCount,
         maxPages: strictMaxPages,
         excludePromoted,
@@ -68,10 +81,34 @@ export async function executeDualSerpPasses(sql, {
         skipTopEnrich,
         onHeartbeat
       });
-      if (!authFetchRes.authExpired && authFetchRes.organicPinsCollected > 0) {
+      if (authFetchRes.authExpired) {
+        await persistVaultCookieExpired(
+          sql,
+          workspaceId,
+          effectiveCookieSource,
+          authFetchRes.authExpiredReason || 'Session cookie expired'
+        );
+      } else if (authFetchRes.authRateLimited) {
+        await recordWorkspaceAuthCooldown(sql, workspaceId, {
+          status: authFetchRes.authRateLimitStatus || 429,
+          retryAfterSec: authFetchRes.authRetryAfterSec || 180,
+          reason: 'serp_auth_rate_limit'
+        });
+      } else if (authFetchRes.organicPinsCollected > 0) {
         authPassSucceeded = true;
+        await persistVaultCookieValid(sql, workspaceId, effectiveCookieSource);
+        await recordWorkspaceAuthRequest(sql, workspaceId, {
+          count: Math.max(1, Number(authFetchRes.authPagesSucceeded || 1))
+        });
       }
     } catch (authErr) {
+      if (authErr?.httpStatus === 429 || authErr?.httpStatus === 403) {
+        await recordWorkspaceAuthCooldown(sql, workspaceId, {
+          status: authErr.httpStatus,
+          retryAfterSec: authErr.retryAfterSec || 180,
+          reason: 'serp_auth_rate_limit'
+        });
+      }
       console.warn(`[crawlKeywordSERP] Auth pass warning for keyword ${keywordId} (degrading to Guest pass):`, authErr?.message || authErr);
     }
   }

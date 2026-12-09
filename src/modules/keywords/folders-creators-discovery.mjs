@@ -64,7 +64,7 @@ export async function listFolderCreatorsWithDiscovery(sql, folderId, { vaultScop
       COALESCE(cp.pins_delta_7d, 0)::int AS pins_delta_7d, COALESCE(cp.boards_delta_7d, 0)::int AS boards_delta_7d, (fci.id IS NOT NULL) AS is_linked, (fci.id IS NOT NULL) AS is_tracked, (fci.id IS NULL) AS auto_discovered
     FROM folder_creators_serp fcs
     LEFT JOIN competitor_profiles cp
-      ON LOWER(TRIM(BOTH FROM REPLACE(COALESCE(cp.username, ''), '@', ''))) = fcs.clean_username
+      ON LOWER(cp.username) = fcs.clean_username
      AND ${workspaceOwnsCreatorSql(sql, wid, 'cp')}
     LEFT JOIN folder_competitor_items fci ON fci.folder_id = ${fid} AND fci.workspace_id = ${wid} AND fci.competitor_id = cp.id
     LEFT JOIN workspace_watchlist ww ON ww.workspace_id = ${wid} AND ww.entity_type = 'creator' AND LOWER(ww.entity_key) = fcs.clean_username
@@ -93,7 +93,7 @@ export async function listFolderCreatorsWithDiscovery(sql, folderId, { vaultScop
         COALESCE(MAX(COALESCE(daily_save_velocity, 0)), 0)::numeric AS max_velocity, COALESCE(BOOL_OR(NOT is_displaced), FALSE) AS has_active_pins, COALESCE(BOOL_OR(is_displaced), FALSE) AS has_vault_pins
       FROM all_folder_pins GROUP BY clean_username
     )
-    SELECT cp.id::text AS id, cp.id AS competitor_id, LOWER(TRIM(BOTH FROM REPLACE(COALESCE(cp.username, ''), '@', ''))) AS username,
+    SELECT cp.id::text AS id, cp.id AS competitor_id, LOWER(cp.username) AS username,
       COALESCE(ac.pin_count, 0)::int AS pin_count, COALESCE(ac.active_pin_count, 0)::int AS active_pin_count, COALESCE(ac.vault_pin_count, 0)::int AS vault_pin_count,
       COALESCE(ac.has_active_pins, FALSE) AS has_active_pins, COALESCE(ac.has_vault_pins, FALSE) AS has_vault_pins, COALESCE(ac.top_pin_saves, 0)::bigint AS top_pin_saves,
       COALESCE(ac.max_velocity, 0)::numeric AS max_velocity, cp.display_name, cp.avatar_url, COALESCE(cp.monthly_reach, 0)::bigint AS monthly_reach, COALESCE(cp.profile_views, 0)::bigint AS profile_views,
@@ -104,8 +104,8 @@ export async function listFolderCreatorsWithDiscovery(sql, folderId, { vaultScop
       COALESCE(cp.views_delta_7d, 0)::bigint AS views_delta_7d, COALESCE(cp.delta_pins_24h, 0)::int AS delta_pins_24h, COALESCE(cp.delta_boards_24h, 0)::int AS delta_boards_24h,
       COALESCE(cp.pins_delta_7d, 0)::int AS pins_delta_7d, COALESCE(cp.boards_delta_7d, 0)::int AS boards_delta_7d, TRUE AS is_linked, TRUE AS is_tracked, FALSE AS auto_discovered
     FROM folder_competitor_items fci JOIN competitor_profiles cp ON cp.id = fci.competitor_id
-    LEFT JOIN workspace_watchlist ww ON ww.workspace_id = ${wid} AND ww.entity_type = 'creator' AND LOWER(ww.entity_key) = LOWER(TRIM(BOTH FROM REPLACE(COALESCE(cp.username, ''), '@', '')))
-    LEFT JOIN aggregated_creators ac ON ac.clean_username = LOWER(TRIM(BOTH FROM REPLACE(COALESCE(cp.username, ''), '@', '')))
+    LEFT JOIN workspace_watchlist ww ON ww.workspace_id = ${wid} AND ww.entity_type = 'creator' AND LOWER(ww.entity_key) = LOWER(cp.username)
+    LEFT JOIN aggregated_creators ac ON ac.clean_username = LOWER(cp.username)
     WHERE fci.folder_id = ${fid} AND fci.workspace_id = ${wid}
       AND (
         cp.last_synced_at IS NULL
@@ -198,7 +198,7 @@ export async function autoDiscoverFolderCreatorsForKeyword(sql, keywordId, { wor
         FROM ranked_creators rc
         WHERE NOT EXISTS (
           SELECT 1 FROM competitor_profiles cp_ex
-          WHERE LOWER(TRIM(BOTH FROM REPLACE(COALESCE(cp_ex.username, ''), '@', ''))) = rc.username
+          WHERE LOWER(cp_ex.username) = rc.username
         )
         ORDER BY rc.username ASC
         ON CONFLICT DO NOTHING
@@ -210,7 +210,7 @@ export async function autoDiscoverFolderCreatorsForKeyword(sql, keywordId, { wor
         UNION
         SELECT cp.id, cp.username
         FROM competitor_profiles cp
-        JOIN ranked_creators rc ON LOWER(TRIM(BOTH FROM REPLACE(COALESCE(cp.username, ''), '@', ''))) = rc.username
+        JOIN ranked_creators rc ON LOWER(cp.username) = rc.username
         WHERE cp.last_synced_at IS NULL
           OR (
             (COALESCE(cp.monthly_reach, 0) > 0 OR COALESCE(cp.profile_views, 0) > 0)

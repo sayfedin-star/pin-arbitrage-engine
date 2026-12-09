@@ -129,7 +129,7 @@ describe('24. Stage 1 — P0-1.1a Standalone seed_deep & Scripts WS1 Fallback Sw
     ]);
     const dueSeeds = await fetchDueOwnedClusterSeeds(dueSql, { shardIdx: 0, shardTotal: 20 });
     assert.deepEqual(dueSeeds.map((s) => [s.pin_id, s.workspace_id]), [['900000000101', 2]]);
-    assert.match(dueSql.calls[0].sql, /INTERVAL '14 DAYS'/i);
+    assert.match(dueSql.calls[0].sql, /MAKE_INTERVAL\([\s\S]*seed_dedup_days[\s\S]*,\s*14\)/i);
     assert.match(dueSql.calls[0].sql, /cpgs\.status = 'crawled'[\s\S]*competitor_seed_pins/i);
   });
 });

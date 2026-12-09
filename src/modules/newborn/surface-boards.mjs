@@ -129,15 +129,15 @@ export async function harvestFreshBoardsSurface(
 export async function harvestBoardFeedSurface(
   router,
   board = {},
-  { maxPages = 2, pageSize = 100, targetPins = null, signal = null } = {}
+  { maxPages = 2, pageSize = 250, targetPins = null, signal = null } = {}
 ) {
   const boardId = String(board.board_id || board.id || '').trim();
   const parsedPath = parseBoardPath(board.url || board.clean_path || '', board.owner_username || '');
-  const pSize = Math.max(10, Math.min(100, Number(pageSize) || 100));
+  const pSize = Math.max(10, Math.min(250, Number(pageSize) || 250));
   const pinTarget = targetPins !== null && targetPins !== undefined && Number(targetPins) > 0
     ? Math.max(25, Math.min(400, Math.round(Number(targetPins))))
     : null;
-  const maxP = Math.max(1, Math.min(20, pinTarget ? Math.ceil(pinTarget / Math.max(25, pSize)) + 1 : (Number(maxPages) || 2)));
+  const maxP = Math.max(1, Math.min(20, pinTarget ? Math.ceil(pinTarget / Math.min(100, Math.max(25, pSize))) + 2 : (Number(maxPages) || 2)));
 
   const pinsMap = new Map();
   let pagesFetched = 0;
@@ -146,6 +146,7 @@ export async function harvestBoardFeedSurface(
   if (boardId) {
     let bookmark = null;
     let lastBookmark = null;
+    let consecutiveEmptyPages = 0;
     for (let page = 1; page <= maxP; page++) {
       if (signal?.aborted) break;
       if (pinTarget !== null && pinsMap.size >= pinTarget) break;
@@ -172,6 +173,11 @@ export async function harvestBoardFeedSurface(
 
       const rr = res.data?.resource_response?.data || res.data?.data || [];
       const list = Array.isArray(rr) ? rr : (rr.items || rr.pins || rr.results || []);
+      if (list.length === 0) {
+        consecutiveEmptyPages++;
+      } else {
+        consecutiveEmptyPages = 0;
+      }
       for (const raw of list) {
         if (pinTarget !== null && pinsMap.size >= pinTarget) break;
         const norm = normalizeSurfaceCandidatePin(raw, {
@@ -188,6 +194,7 @@ export async function harvestBoardFeedSurface(
       }
 
       if (pinTarget !== null && pinsMap.size >= pinTarget) break;
+      if (consecutiveEmptyPages >= 2) break;
       bookmark = extractBookmark(res.data);
       if (!bookmark || bookmark === lastBookmark) break;
       lastBookmark = bookmark;

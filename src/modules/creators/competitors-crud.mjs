@@ -255,27 +255,13 @@ export async function listCompetitors(sql, { search = '', limit = 1000, offset =
               ww.id AS watchlist_id,
               ww.sweep_mode AS watchlist_sweep_mode,
               COALESCE(ww.is_paused, FALSE) AS watchlist_is_paused,
-              COALESCE(
-                NOT ww.is_paused,
-                (SELECT BOOL_OR(fci.is_active) FROM folder_competitor_items fci WHERE fci.workspace_id = ${wid} AND fci.competitor_id = cp.id),
-                TRUE
-              ) AS is_active,
-              COALESCE(
-                ww.sweep_mode,
-                (SELECT fci.tracking_mode FROM folder_competitor_items fci WHERE fci.workspace_id = ${wid} AND fci.competitor_id = cp.id ORDER BY fci.added_at DESC LIMIT 1),
-                'metrics_only'
-              ) AS tracking_mode,
+              COALESCE(NOT ww.is_paused, fci_agg.any_active, TRUE) AS is_active,
+              COALESCE(ww.sweep_mode, fci_agg.latest_tracking_mode, 'metrics_only') AS tracking_mode,
               CASE
                 WHEN ww.id IS NOT NULL THEN 'watchlist'
-                ELSE COALESCE(
-                  (SELECT NULLIF(BTRIM(fci.source), '') FROM folder_competitor_items fci WHERE fci.workspace_id = ${wid} AND fci.competitor_id = cp.id ORDER BY CASE WHEN fci.source = 'manual' THEN 0 ELSE 1 END, fci.added_at DESC LIMIT 1),
-                  'manual'
-                )
+                ELSE COALESCE(fci_agg.preferred_source, 'manual')
               END AS discovery_source,
-              COALESCE(
-                (SELECT NULLIF(BTRIM(fci.custom_label), '') FROM folder_competitor_items fci WHERE fci.workspace_id = ${wid} AND fci.competitor_id = cp.id ORDER BY fci.added_at DESC LIMIT 1),
-                ''
-              ) AS custom_label,
+              COALESCE(fci_agg.latest_custom_label, '') AS custom_label,
               cp.monthly_reach, cp.delta_reach_24h, cp.reach_delta_7d,
               cp.profile_views, cp.delta_views_24h, cp.views_delta_7d,
               cp.total_pins, cp.delta_pins_24h, cp.pins_delta_7d,
@@ -293,6 +279,17 @@ export async function listCompetitors(sql, { search = '', limit = 1000, offset =
             FROM competitor_profiles cp
             LEFT JOIN workspace_watchlist ww
               ON ww.workspace_id = ${wid} AND ww.entity_type = 'creator' AND LOWER(ww.entity_key) = LOWER(cp.username)
+            LEFT JOIN (
+              SELECT
+                fci.competitor_id,
+                BOOL_OR(fci.is_active) AS any_active,
+                (ARRAY_AGG(fci.tracking_mode ORDER BY fci.added_at DESC))[1] AS latest_tracking_mode,
+                (ARRAY_AGG(NULLIF(BTRIM(fci.source), '') ORDER BY CASE WHEN fci.source = 'manual' THEN 0 ELSE 1 END, fci.added_at DESC))[1] AS preferred_source,
+                (ARRAY_AGG(NULLIF(BTRIM(fci.custom_label), '') ORDER BY fci.added_at DESC))[1] AS latest_custom_label
+              FROM folder_competitor_items fci
+              WHERE fci.workspace_id = ${wid}
+              GROUP BY fci.competitor_id
+            ) fci_agg ON fci_agg.competitor_id = cp.id
             WHERE (${searchPattern}::text IS NULL OR LOWER(cp.username) LIKE ${searchPattern} ESCAPE '\\' OR LOWER(COALESCE(cp.display_name, '')) LIKE ${searchPattern} ESCAPE '\\')
               AND ${workspaceOwnsCreatorSql(sql, wid, 'cp')}
               AND (

@@ -26,7 +26,8 @@ import {
   activeRunAbortControllers,
   setInMemoryRunProgress,
   getInMemoryRunProgress,
-  assertClusterInWorkspace
+  assertClusterInWorkspace,
+  reapStaleNewbornRuns
 } from './run-queue-state.mjs';
 
 /**
@@ -318,6 +319,8 @@ export async function createFleetBackedNewbornRun(sql, options = {}) {
   const dedupHours = Number.isInteger(Number(dedupActiveFolderWindowHours)) && Number(dedupActiveFolderWindowHours) > 0
     ? Number(dedupActiveFolderWindowHours)
     : null;
+
+  await reapStaleNewbornRuns(sql, { workspaceId: wid, nowMs }).catch(() => ({ reapedCount: 0, reapedIds: [] }));
 
   let createdRow = null;
   if (dedupHours !== null && effectiveFolderId !== null) {

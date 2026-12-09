@@ -2,12 +2,12 @@ name: Creator Sync
 
 on:
   schedule:
-    # Runs daily at 02:30 UTC (clear of 01:00 keyword pipeline) for 24h delta tracking & single nightly rollup
-    - cron: '30 2 * * *'
+    # Runs daily at 03:43 UTC (off-peak, clear of 01:17 keyword pipeline) for 24h delta tracking & single nightly rollup
+    - cron: '43 3 * * *'
   workflow_dispatch:
     inputs:
       target_account:
-        description: 'Target account username to crawl immediately (leave empty to sweep scheduled active queue)'
+        description: 'Target account username or comma-separated list to crawl immediately (leave empty to sweep scheduled active queue)'
         required: false
         type: string
         default: ''
@@ -48,7 +48,7 @@ on:
         default: 'all'
 
 concurrency:
-  group: crawler-pipeline-${{ github.workflow }}-${{ github.ref }}-${{ inputs.target_account != '' && format('targeted-ws-{0}', inputs.workspace_id || 'all') || (github.event_name == 'schedule' && 'cron' || 'dispatch-all') }}
+  group: crawler-pipeline-${{ github.workflow }}-${{ github.ref }}-${{ inputs.target_account != '' && format('targeted-ws-{0}-{1}', inputs.workspace_id || 'all', github.run_id) || (github.event_name == 'schedule' && 'cron' || 'dispatch-all') }}
   cancel-in-progress: false
 
 permissions:
@@ -124,6 +124,16 @@ jobs:
           TARGET_BOARDS="$(jq -r '.inputs.target_boards // ""' "$GITHUB_EVENT_PATH" 2>/dev/null || true)"
           if [ -n "$TARGET_ACCOUNT" ]; then
             printf '::add-mask::%s\n' "$TARGET_ACCOUNT"
+            IFS=',' read -ra _TA_PARTS <<< "$TARGET_ACCOUNT"
+            for _ta in "${_TA_PARTS[@]}"; do
+              _ta_trim="${_ta#"${_ta%%[![:space:]]*}"}"
+              _ta_trim="${_ta_trim%"${_ta_trim##*[![:space:]]}"}"
+              if [ -n "$_ta_trim" ]; then
+                printf '::add-mask::%s\n' "$_ta_trim"
+                _ta_bare="${_ta_trim#@}"
+                [ -n "$_ta_bare" ] && [ "$_ta_bare" != "$_ta_trim" ] && printf '::add-mask::%s\n' "$_ta_bare"
+              fi
+            done
           fi
           if [ -n "$TARGET_BOARDS" ]; then
             printf '::add-mask::%s\n' "$TARGET_BOARDS"
@@ -223,6 +233,16 @@ jobs:
           TARGET_BOARDS="$(jq -r '.inputs.target_boards // ""' "$GITHUB_EVENT_PATH" 2>/dev/null || true)"
           if [ -n "$TARGET_ACCOUNT" ]; then
             printf '::add-mask::%s\n' "$TARGET_ACCOUNT"
+            IFS=',' read -ra _TA_PARTS <<< "$TARGET_ACCOUNT"
+            for _ta in "${_TA_PARTS[@]}"; do
+              _ta_trim="${_ta#"${_ta%%[![:space:]]*}"}"
+              _ta_trim="${_ta_trim%"${_ta_trim##*[![:space:]]}"}"
+              if [ -n "$_ta_trim" ]; then
+                printf '::add-mask::%s\n' "$_ta_trim"
+                _ta_bare="${_ta_trim#@}"
+                [ -n "$_ta_bare" ] && [ "$_ta_bare" != "$_ta_trim" ] && printf '::add-mask::%s\n' "$_ta_bare"
+              fi
+            done
           fi
           if [ -n "$TARGET_BOARDS" ]; then
             printf '::add-mask::%s\n' "$TARGET_BOARDS"
@@ -300,11 +320,22 @@ jobs:
           TARGET_ACCOUNT="$(jq -r '.inputs.target_account // ""' "$GITHUB_EVENT_PATH" 2>/dev/null || true)"
           if [ -n "$TARGET_ACCOUNT" ]; then
             printf '::add-mask::%s\n' "$TARGET_ACCOUNT"
+            IFS=',' read -ra _TA_PARTS <<< "$TARGET_ACCOUNT"
+            for _ta in "${_TA_PARTS[@]}"; do
+              _ta_trim="${_ta#"${_ta%%[![:space:]]*}"}"
+              _ta_trim="${_ta_trim%"${_ta_trim##*[![:space:]]}"}"
+              if [ -n "$_ta_trim" ]; then
+                printf '::add-mask::%s\n' "$_ta_trim"
+                _ta_bare="${_ta_trim#@}"
+                [ -n "$_ta_bare" ] && [ "$_ta_bare" != "$_ta_trim" ] && printf '::add-mask::%s\n' "$_ta_bare"
+              fi
+            done
           fi
           export TARGET_ACCOUNT
           node scripts/creator-fleet.mjs --stage=consolidate
 
       - name: 5. Recompute Domain Intelligence Rollup
+        if: github.event_name == 'schedule' || inputs.target_account == ''
         env:
           DATABASE_URL: ${{ secrets.DATABASE_URL }}
           INSTABOX_API_KEY: ${{ secrets.INSTABOX_API_KEY }}

@@ -244,10 +244,25 @@ export async function apiRoutesPlugin(app, options = {}) {
         return jsonResponse({ success: false, error: 'BAD_REQUEST', message: 'Valid positive integer workspace_id is required.' }, 400, -1);
       }
     }
-    const targetWorkspaceId = bodyWorkspaceId || workspaceId;
+    const rawCookieHeader = Array.isArray(request.headers?.cookie)
+      ? request.headers.cookie.join('; ')
+      : String(request.headers?.cookie || '');
+    const isBrowserSessionCaller = (
+      request.authMode === 'session'
+      || String(request.headers?.['x-pae-edge-auth'] || '').trim().toLowerCase() === 'cookie'
+      || /(?:^|;\s*)(?:pae_shield_auth|pae_session)=/i.test(rawCookieHeader)
+    );
+    if (isBrowserSessionCaller && bodyWorkspaceId !== null && bodyWorkspaceId !== workspaceId) {
+      return jsonResponse({
+        success: false,
+        error: 'CROSS_WORKSPACE_CACHE_FLUSH_FORBIDDEN',
+        message: 'Browser session callers may only invalidate cache for their active workspace.'
+      }, 403, -1);
+    }
+    const targetWorkspaceId = isBrowserSessionCaller ? workspaceId : (bodyWorkspaceId || workspaceId);
     const hasExplicitWorkspace = Boolean(
       request.headers?.['x-workspace-id']
-      || /(?:^|;\s*)pae_workspace_id=\d+/i.test(String(request.headers?.cookie || ''))
+      || /(?:^|;\s*)pae_workspace_id=\d+/i.test(rawCookieHeader)
       || searchParams?.has?.('workspace_id')
       || hasBodyWid
     );
@@ -259,7 +274,7 @@ export async function apiRoutesPlugin(app, options = {}) {
         return jsonResponse({ success: false, error: 'BAD_REQUEST', message: 'Valid positive integer folder_id is required.' }, 400, -1);
       }
     }
-    const isGlobal = (
+    const isGlobal = isBrowserSessionCaller ? false : (
       normalizedScope === 'global'
       || normalizedScope === 'all'
       || normalizedScope === 'all_folders'
@@ -273,12 +288,17 @@ export async function apiRoutesPlugin(app, options = {}) {
       await invalidateWorkspaceEdgeCache(targetWorkspaceId);
     }
     await invalidateGlobalPulseCache(isGlobal ? null : targetWorkspaceId, isGlobal ? null : folderId).catch(() => {});
+    const effectiveScope = isBrowserSessionCaller && (
+      normalizedScope === '' || normalizedScope === 'global' || normalizedScope === 'all' || normalizedScope === 'all_folders'
+    )
+      ? 'workspace'
+      : (body?.scope || 'all');
     return jsonResponse({
       success: true,
       invalidated: true,
       invalidated_all_workspaces: isGlobal,
       epoch: String(Date.now()),
-      scope: body?.scope || 'all',
+      scope: effectiveScope,
       workspace_id: targetWorkspaceId,
       ...(folderId ? { folder_id: folderId } : {}),
       event: body?.event || 'manual'

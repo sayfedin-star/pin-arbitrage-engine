@@ -143,9 +143,19 @@ export async function resolveOrAutoRegisterCompetitor(dbSql, cleanAccount, { env
 
 export async function resolveAndEnsureSeedPins(dbSql, { workspaceId, competitorId, username, targetPinIdsArg = '', env = process.env }) {
   let seedIds = [];
-  if (targetPinIdsArg) {
-    seedIds = [...new Set(targetPinIdsArg.split(/[\s,]+/).map((s) => s.trim().replace(/\D+/g, '')).filter(Boolean))];
+  const trimmedTargetPins = String(targetPinIdsArg || '').trim();
+  if (trimmedTargetPins) {
+    seedIds = [...new Set(
+      trimmedTargetPins
+        .split(/[\s,]+/)
+        .map((s) => s.trim())
+        .filter((s) => /^\d{10,30}$/.test(s))
+    )];
     console.log(`[+] Explicit Pin IDs supplied via args (${seedIds.length} unique seeds):`, seedIds);
+    if (seedIds.length === 0) {
+      console.log(`[-] No valid 10-30 digit numeric pin IDs found in explicit args for ${redactCreator(username, { id: competitorId, env })}.`);
+      return [];
+    }
   } else {
     const dbSeeds = await dbSql`
       SELECT pin_id
@@ -183,8 +193,11 @@ export async function resolveAndEnsureSeedPins(dbSql, { workspaceId, competitorI
     const metaRows = await dbSql`
       SELECT cbp.pin_id, ump.title, ump.image_url, ump.board_name, ump.save_count
       FROM competitor_board_pins cbp
+      JOIN competitor_profiles cp ON cp.id = cbp.competitor_id
       JOIN universal_master_pins ump ON ump.pin_id = cbp.pin_id
-      WHERE cbp.competitor_id = ${competitorId} AND cbp.pin_id = ANY(${cleanSeedIds});
+      WHERE cbp.competitor_id = ${competitorId}
+        AND cbp.pin_id = ANY(${cleanSeedIds})
+        AND ${workspaceHasFullSweepCreatorSql(dbSql, workspaceId, 'cp')};
     `;
     const metaMap = new Map();
     for (const m of metaRows) metaMap.set(m.pin_id, m);

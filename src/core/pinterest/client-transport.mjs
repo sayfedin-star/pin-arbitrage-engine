@@ -21,9 +21,12 @@ export {
 
 const PINTEREST_ORIGIN = 'https://www.pinterest.com';
 
+const PUBLIC_SSR_HTML_URL_RE = /^https?:\/\/(?!api\.|widgets\.)(?:[a-z0-9-]+\.)?pinterest\.[a-z.]+\/+(?!\/|resource(?:\/|$)|api(?:\/|$)|v1(?:\/|$)|v3(?:\/|$)|_)/i;
+
 const STRICT_ZERO_COOKIE_URL_PATTERNS = [
   /\/+resource\/+UserActivityPinsResource\b/i,
   /\/+resource\/+BoardsResource\b/i,
+  /\/+resource\/+BoardResource\/+get\b/i,
   /\/+resource\/+BoardFeedResource\b/i,
   /\/+resource\/+BoardSectionsResource\b/i,
   /\/+resource\/+AdvancedTypeaheadResource\b/i,
@@ -31,9 +34,12 @@ const STRICT_ZERO_COOKIE_URL_PATTERNS = [
   /\/+resource\/+PinResource\b/i,
   /\/+resource\/+UserResource\b/i,
   /widgets\.pinterest\.com\/+v3\/+pidgets\b/i,
+  /api\.pinterest\.com\/+url_shortener\//i,
   /\/+v1\/+urls\/+count\.json\b/i,
+  /\.rss(?:\?|#|$)/i,
   /^https?:\/\/trends\.pinterest\.com(?:\/|\?|#|$)/i,
-  /^https?:\/\/(?:[a-z0-9-]+\.)?pinterest\.[a-z.]+\/+pin\/+[0-9]+(?:\/|\?|#|$)/i
+  /^https?:\/\/(?:[a-z0-9-]+\.)?pinterest\.[a-z.]+\/+pin\/+[0-9]+(?:\/|\?|#|$)/i,
+  PUBLIC_SSR_HTML_URL_RE
 ];
 
 /**

@@ -8,10 +8,13 @@
 const DEFAULT_HOST = 'www.pinterest.com';
 const HEALTHY_WINDOW_SIZE = 20;
 const P95_LATENCY_CEILING_MS = 1500;
+const AUTH_WWW_JITTER_MIN_MS = 150;
+const AUTH_WWW_JITTER_MAX_MS = 350;
 
 const DEFAULT_HOST_PROFILES = Object.freeze({
   'widgets.pinterest.com': Object.freeze({ start: 4, min: 1, max: 8 }),
   'www.pinterest.com': Object.freeze({ start: 4, min: 1, max: 8 }),
+  www_auth: Object.freeze({ start: 2, min: 1, max: 3 }),
   'trends.pinterest.com': Object.freeze({ start: 2, min: 1, max: 4 }),
   'api.pinterest.com': Object.freeze({ start: 2, min: 1, max: 4 })
 });
@@ -22,11 +25,40 @@ const HOST_ALIASES = Object.freeze({
   www: 'www.pinterest.com',
   'www.pinterest.com': 'www.pinterest.com',
   'pinterest.com': 'www.pinterest.com',
+  www_auth: 'www_auth',
   trends: 'trends.pinterest.com',
   'trends.pinterest.com': 'trends.pinterest.com',
   api: 'api.pinterest.com',
   'api.pinterest.com': 'api.pinterest.com'
 });
+
+function sleepAbortable(ms, signal = null) {
+  const delay = Math.max(0, Math.round(Number(ms) || 0));
+  if (delay === 0) return Promise.resolve();
+  if (signal?.aborted) {
+    return Promise.reject(signal.reason || new DOMException('The operation was aborted.', 'AbortError'));
+  }
+  return new Promise((resolve, reject) => {
+    let settled = false;
+    let onAbort = null;
+    const timer = setTimeout(() => {
+      if (settled) return;
+      settled = true;
+      if (signal && onAbort) signal.removeEventListener('abort', onAbort);
+      resolve();
+    }, delay);
+    if (typeof timer.unref === 'function') timer.unref();
+    if (signal) {
+      onAbort = () => {
+        if (settled) return;
+        settled = true;
+        clearTimeout(timer);
+        reject(signal.reason || new DOMException('The operation was aborted.', 'AbortError'));
+      };
+      signal.addEventListener('abort', onAbort, { once: true });
+    }
+  });
+}
 
 function computeP95(samples) {
   if (!Array.isArray(samples) || samples.length === 0) return 0;
@@ -74,6 +106,7 @@ export class AimdConcurrencyController {
     }
 
     this._states = new Map();
+    this._nextAuthSlotMs = 0;
     for (const host of Object.keys(this.profiles)) {
       this._states.set(host, this._createHostState(host));
     }
@@ -254,7 +287,42 @@ export class AimdConcurrencyController {
     return snapshot;
   }
 
+  resolveAimdLane(urlOrHost, isAuthCookie = false) {
+    const host = this.resolveHost(urlOrHost);
+    return (isAuthCookie && host === DEFAULT_HOST) ? 'www_auth' : host;
+  }
+
+  async paceAuthRequest(laneOrUrl, {
+    minMs = AUTH_WWW_JITTER_MIN_MS,
+    maxMs = AUTH_WWW_JITTER_MAX_MS,
+    signal = null,
+    sleepFn = null,
+    randomFn = Math.random
+  } = {}) {
+    if (this.resolveHost(laneOrUrl) !== 'www_auth') return 0;
+    if (signal?.aborted) {
+      throw signal.reason || new DOMException('The operation was aborted.', 'AbortError');
+    }
+    const low = Math.max(0, Math.min(minMs, maxMs));
+    const high = Math.max(low, Math.max(minMs, maxMs));
+    const jitterMs = low + Math.floor(Math.max(0, Math.min(0.999999, Number(randomFn()) || 0)) * (high - low + 1));
+    const now = Date.now();
+    const waitMs = Math.max(0, this._nextAuthSlotMs - now);
+    this._nextAuthSlotMs = Math.max(now, this._nextAuthSlotMs) + jitterMs;
+    if (waitMs > 0) {
+      if (typeof sleepFn === 'function') {
+        await sleepFn(waitMs);
+      } else {
+        await sleepAbortable(waitMs, signal);
+      }
+    }
+    return waitMs;
+  }
+
   reset(urlOrHost = null) {
+    if (!urlOrHost || this.resolveHost(urlOrHost) === 'www_auth') {
+      this._nextAuthSlotMs = 0;
+    }
     const targets = urlOrHost ? [this._getState(urlOrHost)] : Array.from(this._states.values());
     for (const state of targets) {
       state.limit = state.start;

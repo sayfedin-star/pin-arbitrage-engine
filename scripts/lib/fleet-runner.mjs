@@ -345,6 +345,10 @@ export async function runFleetLifecycle(taskName, taskFn, options = {}) {
           applicationName: `pae-${sanitizedTask}`.slice(0, 63),
           ...(sqlOptions && typeof sqlOptions === 'object' ? sqlOptions : {})
         };
+        const boundedMax = mergedSqlOptions.max ?? (process.env.PG_POOL_MAX ? undefined : 2);
+        if (boundedMax !== undefined) {
+          mergedSqlOptions.max = boundedMax;
+        }
         sql = createSqlClientFn(dbUrl, mergedSqlOptions);
       } else if (requireDb) {
         throw new Error(`DATABASE_URL environment variable is required for ${taskName}.`);
@@ -361,6 +365,25 @@ export async function runFleetLifecycle(taskName, taskFn, options = {}) {
       const jitterMs = Math.max(0, Math.min(2500, (worker.workerSlot - 1) * 120) + Math.floor(Math.random() * 300));
       if (jitterMs > 0) {
         await sleepAbortable(jitterMs, abortController.signal);
+      }
+    }
+    if (lease && lease.ready && typeof lease.ready.then === 'function') {
+      const readyTimeoutMs = Math.max(10, Math.min(10_000, Number(options.leaseReadyTimeoutMs ?? 3000) || 3000));
+      const raceCtrl = new AbortController();
+      const onParentAbort = () => raceCtrl.abort(abortController.signal.reason);
+      if (abortController.signal.aborted) {
+        raceCtrl.abort(abortController.signal.reason);
+      } else {
+        abortController.signal.addEventListener('abort', onParentAbort, { once: true });
+      }
+      try {
+        await Promise.race([
+          lease.ready,
+          sleepAbortable(readyTimeoutMs, raceCtrl.signal)
+        ]).catch(() => {});
+      } finally {
+        abortController.signal.removeEventListener('abort', onParentAbort);
+        if (!raceCtrl.signal.aborted) raceCtrl.abort();
       }
     }
     const result = await taskFn({

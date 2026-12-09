@@ -177,7 +177,8 @@ export async function fetchDueOwnedClusterSeeds(
       ORDER BY pri ASC, created_at ASC, workspace_id ASC
       LIMIT 1
     ) owner_ws ON TRUE
-    WHERE (cs.last_crawled_at IS NULL OR cs.last_crawled_at < NOW() - INTERVAL '14 DAYS')
+    LEFT JOIN workspace_settings ws ON ws.workspace_id = owner_ws.workspace_id
+    WHERE (cs.last_crawled_at IS NULL OR cs.last_crawled_at < NOW() - MAKE_INTERVAL(days => CASE WHEN (ws.pin_graph_rules->>'seed_dedup_days') ~ '^[0-9]+$' THEN GREATEST(1, LEAST(365, COALESCE(NULLIF((ws.pin_graph_rules->>'seed_dedup_days')::int, 0), 14))) ELSE 14 END))
       AND (cs.crawl_lease_until IS NULL OR cs.crawl_lease_until < NOW())
       AND (${shardIdx}::int IS NULL OR ${shardModSql(dbSql, 'cs.pin_id', shardIdx ?? 0, effectiveShardTot)})
     ORDER BY cs.last_crawled_at ASC NULLS FIRST, cs.pin_id ASC
@@ -364,12 +365,7 @@ export async function recordCampaignRelatedPins(dbSql, {
 export async function evaluateSeedDedupBeforeCrawl(dbSql, seed, { forceRecrawl = false, nowMs = Date.now() } = {}) {
   const campaignLinks = Array.isArray(seed?.campaign_links) ? seed.campaign_links : [];
   if (forceRecrawl || !dbSql || typeof dbSql !== 'function') {
-    return {
-      skipHttpCrawl: false,
-      linksNeedingCrawl: campaignLinks,
-      reusedLinksCount: 0,
-      linkedCampaignPinsCount: 0
-    };
+    return { skipHttpCrawl: false, linksNeedingCrawl: campaignLinks, reusedLinksCount: 0, linkedCampaignPinsCount: 0 };
   }
 
   if (campaignLinks.length > 0) {

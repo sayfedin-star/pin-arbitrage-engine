@@ -58,7 +58,15 @@ export async function persistGuestSerpAndUnresolvedTx(tx, {
         )
       ORDER BY u.pin_id ASC
       ON CONFLICT (workspace_id, keyword_id, pin_id) DO UPDATE SET
-        prev_guest_rank_position = COALESCE(keyword_serp_positions.guest_rank_position, EXCLUDED.guest_rank_position),
+        prev_guest_rank_position = CASE
+          WHEN keyword_serp_positions.guest_rank_position IS NOT NULL
+            AND (
+              keyword_serp_positions.guest_last_seen_at IS NULL
+              OR (keyword_serp_positions.guest_last_seen_at AT TIME ZONE 'UTC')::date < (NOW() AT TIME ZONE 'UTC')::date
+            )
+          THEN keyword_serp_positions.guest_rank_position
+          ELSE COALESCE(keyword_serp_positions.prev_guest_rank_position, EXCLUDED.prev_guest_rank_position)
+        END,
         guest_rank_position = EXCLUDED.guest_rank_position,
         last_known_guest_rank = EXCLUDED.guest_rank_position,
         guest_seen_count = CASE
@@ -124,7 +132,12 @@ export async function persistGuestSerpAndUnresolvedTx(tx, {
       )
       ORDER BY u.image_signature ASC
       ON CONFLICT (workspace_id, keyword_id, image_signature) DO UPDATE SET
-        prev_guest_rank_position = COALESCE(keyword_serp_guest_unresolved.guest_rank_position, EXCLUDED.guest_rank_position),
+        prev_guest_rank_position = CASE
+          WHEN keyword_serp_guest_unresolved.guest_rank_position IS NOT NULL
+            AND (keyword_serp_guest_unresolved.last_seen_at AT TIME ZONE 'UTC')::date < (NOW() AT TIME ZONE 'UTC')::date
+          THEN keyword_serp_guest_unresolved.guest_rank_position
+          ELSE COALESCE(keyword_serp_guest_unresolved.prev_guest_rank_position, EXCLUDED.prev_guest_rank_position)
+        END,
         guest_rank_position = EXCLUDED.guest_rank_position,
         last_known_guest_rank = EXCLUDED.guest_rank_position,
         guest_seen_count = CASE

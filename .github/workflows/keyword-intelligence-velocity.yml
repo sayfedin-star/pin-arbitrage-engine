@@ -2,8 +2,8 @@ name: Daily Pulse
 
 on:
   schedule:
-    # Run daily at 01:00 UTC to compute exact 24h save velocity
-    - cron: '0 1 * * *'
+    # Run daily at 01:17 UTC (off-peak minute) to compute exact 24h save velocity
+    - cron: '17 1 * * *'
   workflow_dispatch:
     inputs:
       target_keyword:
@@ -260,7 +260,7 @@ jobs:
   consolidate:
     name: Stage 2 - Telemetry & Visual Crossover Consolidation
     needs: [dispatch, crawl-fleet]
-    if: always() && !cancelled() && needs.dispatch.result == 'success' && needs.dispatch.outputs.task_count != '0'
+    if: always() && !cancelled() && needs.dispatch.result == 'success' && (needs.dispatch.outputs.task_count != '0' || github.event_name == 'schedule' || (inputs.folder_id == '' && inputs.target_keyword == ''))
     runs-on: ubuntu-latest
     timeout-minutes: 10
     steps:
@@ -270,12 +270,14 @@ jobs:
           fetch-depth: 1
 
       - name: 2. Setup Node.js 22 runtime
+        if: needs.dispatch.outputs.task_count != '0'
         uses: actions/setup-node@v5
         with:
           node-version: 22
           cache: 'npm'
 
       - name: 2b. Restore cached node_modules
+        if: needs.dispatch.outputs.task_count != '0'
         id: nm-cache
         uses: actions/cache@v5
         with:
@@ -283,6 +285,7 @@ jobs:
           key: ${{ runner.os }}-node22-nm-${{ hashFiles('package-lock.json', 'scripts/patch-postgres.mjs') }}
 
       - name: 3. Install dependencies & verify postgres patch
+        if: needs.dispatch.outputs.task_count != '0'
         run: |
           if [ "${{ steps.nm-cache.outputs.cache-hit }}" != "true" ]; then
             npm ci --prefer-offline --no-audit --no-fund || npm install --no-audit --no-fund
@@ -290,6 +293,7 @@ jobs:
           node scripts/patch-postgres.mjs
 
       - name: 3b. Setup InstaBox DB Tunnel
+        if: needs.dispatch.outputs.task_count != '0'
         uses: ./.github/actions/setup-instabox-db
         with:
           instabox-api-key: ${{ secrets.INSTABOX_API_KEY }}
@@ -299,6 +303,7 @@ jobs:
           skip-wakeup: 'true'
 
       - name: 4. Execute Consolidation & Report Engine
+        if: needs.dispatch.outputs.task_count != '0'
         env:
           DATABASE_URL: ${{ secrets.DATABASE_URL }}
           INSTABOX_API_KEY: ${{ secrets.INSTABOX_API_KEY }}
@@ -318,6 +323,7 @@ jobs:
           node scripts/keyword-fleet.mjs --stage=consolidate
 
       - name: 6. Recompute Domain Intelligence Rollup
+        if: needs.dispatch.outputs.task_count != '0' && (github.event_name == 'schedule' || (inputs.folder_id == '' && inputs.target_keyword == ''))
         env:
           DATABASE_URL: ${{ secrets.DATABASE_URL }}
           INSTABOX_API_KEY: ${{ secrets.INSTABOX_API_KEY }}
@@ -325,7 +331,7 @@ jobs:
         run: node scripts/domain-enrich.mjs --mode=rollup
 
       - name: 7. Notify VPS Server Cache Refresh
-        if: success()
+        if: always() && !cancelled()
         env:
           API_SECRET_KEY: ${{ secrets.API_SECRET_KEY }}
           APP_PUBLIC_URL: ${{ secrets.APP_PUBLIC_URL || 'https://app.hymum.com' }}
@@ -334,18 +340,32 @@ jobs:
             echo "⚠️ API_SECRET_KEY secret is not configured — skipping VPS cache invalidation."
             exit 0
           fi
-          HTTP_CODE=$(curl -s -o /tmp/cache-invalidate.out -w "%{http_code}" --max-time 15 \
-            -X POST "${APP_PUBLIC_URL}/api/cache/invalidate" \
-            -H "x-api-key: $API_SECRET_KEY" \
-            -H "Content-Type: application/json" \
-            -d '{"scope":"all_folders","event":"crawl_complete"}' || echo "000")
-          echo "VPS cache invalidation (${APP_PUBLIC_URL}/api/cache/invalidate) returned HTTP ${HTTP_CODE}."
+          HTTP_CODE="000"
+          for attempt in 1 2 3; do
+            HTTP_CODE=$(curl -s -o /tmp/cache-invalidate.out -w "%{http_code}" --max-time 25 \
+              -X POST "${APP_PUBLIC_URL}/api/cache/invalidate" \
+              -H "x-api-key: $API_SECRET_KEY" \
+              -H "Content-Type: application/json" \
+              -d '{"scope":"all_folders","event":"crawl_complete"}' || echo "000")
+            echo "Attempt ${attempt}/3: VPS cache invalidation (${APP_PUBLIC_URL}/api/cache/invalidate) returned HTTP ${HTTP_CODE}."
+            case "$HTTP_CODE" in
+              000|502|503|504)
+                if [ "$attempt" -lt 3 ]; then
+                  sleep $((attempt * 5))
+                  continue
+                fi
+                ;;
+              *)
+                break
+                ;;
+            esac
+          done
           if [ "$HTTP_CODE" -lt 200 ] || [ "$HTTP_CODE" -ge 300 ]; then
             echo "⚠️ Non-2xx response from cache invalidate (non-fatal): $(head -c 200 /tmp/cache-invalidate.out 2>/dev/null || true)"
           fi
 
       - name: 8. Trigger Server-Authenticated Due Newborn Re-Hunts
-        if: success() && (github.event_name == 'schedule' || (inputs.folder_id == '' && inputs.target_keyword == ''))
+        if: always() && !cancelled() && (github.event_name == 'schedule' || (inputs.folder_id == '' && inputs.target_keyword == ''))
         env:
           API_SECRET_KEY: ${{ secrets.API_SECRET_KEY }}
           APP_PUBLIC_URL: ${{ secrets.APP_PUBLIC_URL || 'https://app.hymum.com' }}
@@ -356,18 +376,32 @@ jobs:
             exit 0
           fi
           PAYLOAD=$(jq -nc --arg ws "$WORKSPACE_ID" --arg src "${GITHUB_EVENT_NAME:-daily_pulse_stage2}" '{source: $src, workspace_id: $ws}')
-          HTTP_CODE=$(curl -s -o /tmp/newborn-rehunt.out -w "%{http_code}" --max-time 25 \
-            -X POST "${APP_PUBLIC_URL}/api/newborn/scheduled-rehunt/trigger" \
-            -H "x-api-key: $API_SECRET_KEY" \
-            -H "Content-Type: application/json" \
-            -d "$PAYLOAD" || echo "000")
-          echo "Server-authenticated Newborn re-hunt trigger (${APP_PUBLIC_URL}/api/newborn/scheduled-rehunt/trigger) returned HTTP ${HTTP_CODE}."
+          HTTP_CODE="000"
+          for attempt in 1 2 3; do
+            HTTP_CODE=$(curl -s -o /tmp/newborn-rehunt.out -w "%{http_code}" --max-time 25 \
+              -X POST "${APP_PUBLIC_URL}/api/newborn/scheduled-rehunt/trigger" \
+              -H "x-api-key: $API_SECRET_KEY" \
+              -H "Content-Type: application/json" \
+              -d "$PAYLOAD" || echo "000")
+            echo "Attempt ${attempt}/3: Server-authenticated Newborn re-hunt trigger (${APP_PUBLIC_URL}/api/newborn/scheduled-rehunt/trigger) returned HTTP ${HTTP_CODE}."
+            case "$HTTP_CODE" in
+              000|502|503|504)
+                if [ "$attempt" -lt 3 ]; then
+                  sleep $((attempt * 5))
+                  continue
+                fi
+                ;;
+              *)
+                break
+                ;;
+            esac
+          done
           if [ "$HTTP_CODE" -lt 200 ] || [ "$HTTP_CODE" -ge 300 ]; then
             echo "⚠️ Non-2xx response from scheduled-rehunt trigger (non-fatal): $(head -c 200 /tmp/newborn-rehunt.out 2>/dev/null || true)"
           fi
 
       - name: 9. Trigger Server-Authenticated Watchlist Pins Related Extraction
-        if: success() && (github.event_name == 'schedule' || (inputs.folder_id == '' && inputs.target_keyword == ''))
+        if: always() && !cancelled() && (github.event_name == 'schedule' || (inputs.folder_id == '' && inputs.target_keyword == ''))
         env:
           API_SECRET_KEY: ${{ secrets.API_SECRET_KEY }}
           APP_PUBLIC_URL: ${{ secrets.APP_PUBLIC_URL || 'https://app.hymum.com' }}
@@ -378,12 +412,26 @@ jobs:
             exit 0
           fi
           PAYLOAD=$(jq -nc --arg ws "$WORKSPACE_ID" --arg src "${GITHUB_EVENT_NAME:-daily_pulse_stage2}" '{source: $src, workspace_id: $ws}')
-          HTTP_CODE=$(curl -s -o /tmp/watchlist-pins-related.out -w "%{http_code}" --max-time 25 \
-            -X POST "${APP_PUBLIC_URL}/api/watchlist/pins/scheduled-related/trigger" \
-            -H "x-api-key: $API_SECRET_KEY" \
-            -H "Content-Type: application/json" \
-            -d "$PAYLOAD" || echo "000")
-          echo "Server-authenticated Watchlist Pins related trigger (${APP_PUBLIC_URL}/api/watchlist/pins/scheduled-related/trigger) returned HTTP ${HTTP_CODE}."
+          HTTP_CODE="000"
+          for attempt in 1 2 3; do
+            HTTP_CODE=$(curl -s -o /tmp/watchlist-pins-related.out -w "%{http_code}" --max-time 25 \
+              -X POST "${APP_PUBLIC_URL}/api/watchlist/pins/scheduled-related/trigger" \
+              -H "x-api-key: $API_SECRET_KEY" \
+              -H "Content-Type: application/json" \
+              -d "$PAYLOAD" || echo "000")
+            echo "Attempt ${attempt}/3: Server-authenticated Watchlist Pins related trigger (${APP_PUBLIC_URL}/api/watchlist/pins/scheduled-related/trigger) returned HTTP ${HTTP_CODE}."
+            case "$HTTP_CODE" in
+              000|502|503|504)
+                if [ "$attempt" -lt 3 ]; then
+                  sleep $((attempt * 5))
+                  continue
+                fi
+                ;;
+              *)
+                break
+                ;;
+            esac
+          done
           if [ "$HTTP_CODE" -lt 200 ] || [ "$HTTP_CODE" -ge 300 ]; then
             echo "⚠️ Non-2xx response from watchlist-pins scheduled-related trigger (non-fatal): $(head -c 200 /tmp/watchlist-pins-related.out 2>/dev/null || true)"
           fi

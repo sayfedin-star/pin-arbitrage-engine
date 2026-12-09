@@ -277,6 +277,80 @@ export function clearNewbornInflightRunsForTest() {
   activeRunAbortControllers.clear();
 }
 
+/**
+ * Reaps stale `newborn_runs` stuck in `queued` (> `maxQueuedMin`) or `running` (> `maxRunningMin`).
+ * Uses `started_at` exclusively (`newborn_runs` has no `created_at` or `updated_at` column).
+ */
+export async function reapStaleNewbornRuns(sql, {
+  maxQueuedMin = 30,
+  maxRunningMin = 90,
+  workspaceId = null,
+  nowMs = Date.now(),
+  excludeRunId = null
+} = {}) {
+  if (!sql || typeof sql !== 'function') return { reapedCount: 0, reapedIds: [] };
+  const safeQueuedMin = Math.max(1, Math.min(1440, Math.round(Number(maxQueuedMin) || 30)));
+  const safeRunningMin = Math.max(5, Math.min(1440, Math.round(Number(maxRunningMin) || 90)));
+  const wid = Number.isInteger(Number(workspaceId)) && Number(workspaceId) > 0 ? Number(workspaceId) : null;
+  const exclId = Number.isInteger(Number(excludeRunId)) && Number(excludeRunId) > 0 ? Number(excludeRunId) : null;
+  const effectiveNowMs = Number.isFinite(Number(nowMs)) ? Number(nowMs) : Date.now();
+  const nowIso = new Date(effectiveNowMs).toISOString();
+  const queuedDetail = `Timed out in queued state after ${safeQueuedMin}m (reaped by watchdog).`;
+  const runningDetail = `Timed out in running state after ${safeRunningMin}m (reaped by watchdog).`;
+  const queuedError = `Stale queued run exceeded ${safeQueuedMin}m timeout`;
+  const runningError = `Stale running run exceeded ${safeRunningMin}m timeout`;
+
+  const rows = await sql`
+    UPDATE newborn_runs
+    SET
+      status = 'failed',
+      progress_stage = 'failed',
+      progress_detail = CASE WHEN status = 'queued' THEN ${queuedDetail} ELSE ${runningDetail} END,
+      error_message = COALESCE(
+        NULLIF(error_message, ''),
+        CASE WHEN status = 'queued' THEN ${queuedError} ELSE ${runningError} END
+      ),
+      completed_at = COALESCE(completed_at, NOW())
+    WHERE (${wid}::int IS NULL OR workspace_id = ${wid}::int)
+      AND (${exclId}::bigint IS NULL OR id <> ${exclId}::bigint)
+      AND (
+        (status = 'queued' AND started_at < (${nowIso}::timestamptz - MAKE_INTERVAL(mins => ${safeQueuedMin})))
+        OR (status = 'running' AND started_at < (${nowIso}::timestamptz - MAKE_INTERVAL(mins => ${safeRunningMin})))
+      )
+    RETURNING id;
+  `;
+
+  const reapedIds = (Array.isArray(rows) ? rows : [])
+    .map((r) => Number(r?.id))
+    .filter((id) => Number.isInteger(id) && id > 0);
+
+  if (reapedIds.length > 0) {
+    const reapedSet = new Set(reapedIds);
+    for (const id of reapedIds) {
+      const controller = activeRunAbortControllers.get(id);
+      if (controller) {
+        activeRunAbortControllers.delete(id);
+        try { controller.abort(new DOMException('Stale run reaped', 'AbortError')); } catch (_) {}
+      }
+      const cached = inMemoryRunProgressCache.get(id);
+      if (cached && ACTIVE_RUN_STATUSES.has(cached.status)) {
+        setInMemoryRunProgress(id, {
+          status: 'failed',
+          progress_stage: 'failed',
+          progress_detail: 'Reaped stale newborn run.',
+          completed_at: nowIso,
+          telemetry: { stop_reason: 'stale_reaped' }
+        });
+      }
+    }
+    for (const [key, entry] of inflightNewbornRuns.entries()) {
+      if (reapedSet.has(Number(entry?.runId))) inflightNewbornRuns.delete(key);
+    }
+  }
+
+  return { reapedCount: reapedIds.length, reapedIds };
+}
+
 function canonicalizeJsonValue(val) {
   if (val === null || val === undefined || typeof val !== 'object') return val;
   if (Array.isArray(val)) return val.map(canonicalizeJsonValue);

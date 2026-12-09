@@ -40,14 +40,27 @@ export {
 };
 
 const SENSITIVE_REDIRECT_HEADERS = ['authorization', 'cookie', 'proxy-authorization', 'x-api-key'];
+const DEFAULT_SAFE_FETCH_TIMEOUT_MS = 15_000;
 
-function stripCrossOriginRedirectHeaders(headersInit, prevOrigin, nextOrigin) {
+export function stripCrossOriginRedirectHeaders(headersInit, prevOrigin, nextOrigin) {
   if (!headersInit || prevOrigin === nextOrigin) return headersInit;
+  if (Array.isArray(headersInit)) {
+    const outTuples = [];
+    for (const pair of headersInit) {
+      if (!Array.isArray(pair) || pair.length < 2) continue;
+      const k = String(pair[0] ?? '');
+      if (!SENSITIVE_REDIRECT_HEADERS.includes(k.toLowerCase())) {
+        outTuples.push([k, pair[1]]);
+      }
+    }
+    return outTuples;
+  }
   const out = {};
   if (typeof headersInit.entries === 'function') {
     for (const [k, v] of headersInit.entries()) {
-      if (!SENSITIVE_REDIRECT_HEADERS.includes(k.toLowerCase())) {
-        out[k] = v;
+      const keyStr = String(k ?? '');
+      if (!SENSITIVE_REDIRECT_HEADERS.includes(keyStr.toLowerCase())) {
+        out[keyStr] = v;
       }
     }
     return out;
@@ -68,7 +81,8 @@ export function createPinnedSafeFetch({
   lookupFn = dns.lookup,
   defaultMaxRedirects = 5,
   connectTimeoutMs = 6000,
-  keepAliveTimeoutMs = 10_000
+  keepAliveTimeoutMs = 10_000,
+  fetchFn = undiciFetch
 } = {}) {
   const pinnedHopContext = new AsyncLocalStorage();
 
@@ -112,11 +126,19 @@ export function createPinnedSafeFetch({
   async function pinnedSafeFetch(rawUrl, options = {}) {
     const {
       maxRedirects = defaultMaxRedirects,
-      timeoutMs = 0,
+      timeoutMs,
+      disableTimeout = false,
       followRedirects = options.redirect !== 'manual',
       lookupFn: perCallLookupFn = null,
       ...fetchInit
     } = options;
+
+    const rawTimeout = (timeoutMs === undefined || timeoutMs === null || timeoutMs === 0)
+      ? DEFAULT_SAFE_FETCH_TIMEOUT_MS
+      : Number(timeoutMs);
+    const effectiveTimeoutMs = disableTimeout === true
+      ? 0
+      : (Number.isFinite(rawTimeout) && rawTimeout > 0 ? rawTimeout : DEFAULT_SAFE_FETCH_TIMEOUT_MS);
 
     const effectiveLookupFn = perCallLookupFn || lookupFn;
     let currentUrl = rawUrl instanceof URL ? rawUrl.toString() : String(rawUrl || '');
@@ -141,13 +163,13 @@ export function createPinnedSafeFetch({
       const verifiedRecords = await resolveAndValidateHost(check.host, { lookupFn: effectiveLookupFn });
 
       let signal = fetchInit.signal;
-      if (!signal && timeoutMs > 0) {
-        signal = AbortSignal.timeout(timeoutMs);
+      if (!signal && effectiveTimeoutMs > 0) {
+        signal = AbortSignal.timeout(effectiveTimeoutMs);
       }
 
       const res = await pinnedHopContext.run(
         { host: check.host, records: verifiedRecords, lookupFn: effectiveLookupFn },
-        () => undiciFetch(check.url, {
+        () => fetchFn(check.url, {
           ...fetchInit,
           method: currentMethod,
           headers: currentHeaders,

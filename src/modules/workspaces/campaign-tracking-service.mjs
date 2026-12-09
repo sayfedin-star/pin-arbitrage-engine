@@ -220,55 +220,102 @@ export async function listCampaignTrackedPins(sql, { folderId, workspaceId, sour
   const off = Math.max(0, Number(offset) || 0);
 
   const rows = await sql`
+    WITH paged_ctp AS (
+      SELECT
+        ctp.folder_id,
+        ctp.workspace_id,
+        ctp.pin_id,
+        ctp.source_type,
+        ctp.source_ref,
+        COALESCE(
+          NULLIF(TRIM(ctp.seed_query), ''),
+          NULLIF(TRIM(wnp.seed_query), '')
+        ) AS seed_query,
+        ctp.is_active,
+        ctp.added_at,
+        (LEAST(ctp.added_at, COALESCE(wnp.first_seen_at, ctp.added_at)) AT TIME ZONE 'UTC')::date AS anchor_date,
+        ump.title,
+        ump.board_name,
+        ump.image_url,
+        COALESCE(ump.clean_domain, ump.domain, '') AS domain,
+        ump.destination_url,
+        ump.creator_username,
+        ump.save_count,
+        ump.repin_count,
+        ump.daily_save_velocity,
+        ump.daily_repin_velocity,
+        ump.delta_saves_24h,
+        ump.delta_repins_24h,
+        ump.gains_5d,
+        ump.gains_7d,
+        ump.gains_10d,
+        ump.gains_15d,
+        ump.created_at_pinterest,
+        ump.last_scraped_at,
+        CASE
+          WHEN ump.daily_save_velocity IS NOT NULL
+            AND ump.daily_save_velocity <> 0
+            AND (LEAST(ctp.added_at, COALESCE(wnp.first_seen_at, ctp.added_at)) AT TIME ZONE 'UTC')::date < (NOW() AT TIME ZONE 'UTC')::date
+            AND EXISTS (
+              SELECT 1
+              FROM pins_daily_metrics pdm_chk
+              WHERE pdm_chk.pin_id = ctp.pin_id
+                AND pdm_chk.recorded_date >= (LEAST(ctp.added_at, COALESCE(wnp.first_seen_at, ctp.added_at)) AT TIME ZONE 'UTC')::date
+              OFFSET 1 LIMIT 1
+            )
+          THEN ump.daily_save_velocity
+          ELSE 0
+        END AS sort_velocity
+      FROM campaign_tracked_pins ctp
+      LEFT JOIN universal_master_pins ump ON ump.pin_id = ctp.pin_id
+      LEFT JOIN workspace_newborn_pins wnp
+        ON wnp.workspace_id = ctp.workspace_id
+       AND wnp.pin_id = ctp.pin_id
+      WHERE ctp.folder_id = ${fid}
+        AND ctp.workspace_id = ${wid}
+        AND ctp.is_active = TRUE
+        AND (${cleanSource}::text IS NULL OR ctp.source_type = ${cleanSource})
+      ORDER BY sort_velocity DESC, ctp.added_at DESC
+      LIMIT ${lim} OFFSET ${off}
+    )
     SELECT
-      ctp.folder_id,
-      ctp.workspace_id,
-      ctp.pin_id,
-      ctp.source_type,
-      ctp.source_ref,
-      COALESCE(
-        NULLIF(TRIM(ctp.seed_query), ''),
-        NULLIF(TRIM(wnp.seed_query), '')
-      ) AS seed_query,
-      ctp.is_active,
-      ctp.added_at,
-      ump.title,
-      ump.board_name,
-      ump.image_url,
-      COALESCE(ump.clean_domain, ump.domain, '') AS domain,
-      ump.destination_url,
-      ump.creator_username,
-      ump.save_count,
-      ump.repin_count,
-      CASE WHEN COALESCE(pa.has_multi_day, FALSE) THEN ump.daily_save_velocity ELSE NULL END AS daily_save_velocity,
-      CASE WHEN COALESCE(pa.has_multi_day, FALSE) THEN ump.daily_repin_velocity ELSE NULL END AS daily_repin_velocity,
-      CASE WHEN COALESCE(pa.has_multi_day, FALSE) THEN ump.delta_saves_24h ELSE NULL END AS delta_saves_24h,
-      CASE WHEN COALESCE(pa.has_multi_day, FALSE) THEN ump.delta_repins_24h ELSE NULL END AS delta_repins_24h,
-      CASE WHEN COALESCE(pa.elapsed_days, 0) >= 5 THEN ump.gains_5d ELSE NULL END AS gains_5d,
-      CASE WHEN COALESCE(pa.elapsed_days, 0) >= 7 THEN ump.gains_7d ELSE NULL END AS gains_7d,
-      CASE WHEN COALESCE(pa.elapsed_days, 0) >= 10 THEN ump.gains_10d ELSE NULL END AS gains_10d,
-      CASE WHEN COALESCE(pa.elapsed_days, 0) >= 15 THEN ump.gains_15d ELSE NULL END AS gains_15d,
-      ump.created_at_pinterest,
-      ump.last_scraped_at
-    FROM campaign_tracked_pins ctp
-    LEFT JOIN universal_master_pins ump ON ump.pin_id = ctp.pin_id
-    LEFT JOIN workspace_newborn_pins wnp
-      ON wnp.workspace_id = ctp.workspace_id
-     AND wnp.pin_id = ctp.pin_id
+      p.folder_id,
+      p.workspace_id,
+      p.pin_id,
+      p.source_type,
+      p.source_ref,
+      p.seed_query,
+      p.is_active,
+      p.added_at,
+      p.title,
+      p.board_name,
+      p.image_url,
+      p.domain,
+      p.destination_url,
+      p.creator_username,
+      p.save_count,
+      p.repin_count,
+      CASE WHEN COALESCE(pa.has_multi_day, FALSE) THEN p.daily_save_velocity ELSE NULL END AS daily_save_velocity,
+      CASE WHEN COALESCE(pa.has_multi_day, FALSE) THEN p.daily_repin_velocity ELSE NULL END AS daily_repin_velocity,
+      CASE WHEN COALESCE(pa.has_multi_day, FALSE) THEN p.delta_saves_24h ELSE NULL END AS delta_saves_24h,
+      CASE WHEN COALESCE(pa.has_multi_day, FALSE) THEN p.delta_repins_24h ELSE NULL END AS delta_repins_24h,
+      CASE WHEN COALESCE(pa.elapsed_days, 0) >= 5 THEN p.gains_5d ELSE NULL END AS gains_5d,
+      CASE WHEN COALESCE(pa.elapsed_days, 0) >= 7 THEN p.gains_7d ELSE NULL END AS gains_7d,
+      CASE WHEN COALESCE(pa.elapsed_days, 0) >= 10 THEN p.gains_10d ELSE NULL END AS gains_10d,
+      CASE WHEN COALESCE(pa.elapsed_days, 0) >= 15 THEN p.gains_15d ELSE NULL END AS gains_15d,
+      p.created_at_pinterest,
+      p.last_scraped_at
+    FROM paged_ctp p
     LEFT JOIN LATERAL (
       SELECT
-        COUNT(DISTINCT pdm.recorded_date) >= 2 AS has_multi_day,
+        (COUNT(*) >= 2 AND MAX(pdm.recorded_date) > MIN(pdm.recorded_date)) AS has_multi_day,
         COALESCE(MAX(pdm.recorded_date) - MIN(pdm.recorded_date), 0)::int AS elapsed_days
       FROM pins_daily_metrics pdm
-      WHERE pdm.pin_id = ctp.pin_id
-        AND pdm.recorded_date >= (LEAST(ctp.added_at, COALESCE(wnp.first_seen_at, ctp.added_at)) AT TIME ZONE 'UTC')::date
+      WHERE p.anchor_date < (NOW() AT TIME ZONE 'UTC')::date
+        AND pdm.pin_id = p.pin_id
+        AND pdm.recorded_date >= p.anchor_date
     ) pa ON TRUE
-    WHERE ctp.folder_id = ${fid}
-      AND ctp.workspace_id = ${wid}
-      AND ctp.is_active = TRUE
-      AND (${cleanSource}::text IS NULL OR ctp.source_type = ${cleanSource})
-    ORDER BY COALESCE(CASE WHEN COALESCE(pa.has_multi_day, FALSE) THEN ump.daily_save_velocity ELSE NULL END, 0) DESC, ctp.added_at DESC
-    LIMIT ${lim} OFFSET ${off};
+    ORDER BY p.sort_velocity DESC, p.added_at DESC;
   `;
 
   return (Array.isArray(rows) ? rows : []).map((r) => ({

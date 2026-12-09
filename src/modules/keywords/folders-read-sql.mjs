@@ -121,17 +121,31 @@ async function queryFoldersSummaryCore(sql, { wid, projectId = null, fid = null 
       JOIN competitor_board_pins cbp ON cbp.competitor_id = fci.competitor_id
       WHERE fci.workspace_id = ${wid}
     ),
-    folder_pins AS (
+    dedup_folder_pins AS (
       SELECT
-        fps.folder_id, fps.pin_id, fps.item_source,
+        fps.folder_id,
+        fps.pin_id,
+        BOOL_OR(fps.item_source = 'active') AS has_active,
+        BOOL_OR(fps.item_source = 'vault') AS has_vault,
+        BOOL_OR(fps.item_source = 'tracked') AS has_tracked
+      FROM folder_pin_sources fps
+      GROUP BY fps.folder_id, fps.pin_id
+    ),
+    folder_pins AS MATERIALIZED (
+      SELECT
+        dfp.folder_id,
+        dfp.pin_id,
+        dfp.has_active,
+        dfp.has_vault,
+        dfp.has_tracked,
         CASE
           WHEN ump.clean_domain IS NOT NULL AND ump.clean_domain <> '' THEN LOWER(TRIM(ump.clean_domain))
           WHEN ump.clean_domain IS NULL AND COALESCE(ump.is_linkless, FALSE) = TRUE AND COALESCE(ump.is_hydrated, FALSE) = TRUE THEN 'uploaded by user'
           ELSE NULL
         END AS resolved_domain,
         LOWER(TRIM(BOTH FROM REPLACE(COALESCE(ump.creator_username, ''), '@', ''))) AS creator_key
-      FROM folder_pin_sources fps
-      JOIN universal_master_pins ump ON ump.pin_id = fps.pin_id
+      FROM dedup_folder_pins dfp
+      JOIN universal_master_pins ump ON ump.pin_id = dfp.pin_id
       WHERE COALESCE(ump.is_repin, FALSE) = FALSE
     ),
     dead_owned_creator_handles AS (
@@ -146,21 +160,15 @@ async function queryFoldersSummaryCore(sql, { wid, projectId = null, fid = null 
         AND cp.last_synced_at IS NOT NULL
         AND ((COALESCE(cp.monthly_reach, 0) = 0 AND COALESCE(cp.profile_views, 0) = 0) OR (COALESCE(cp.monthly_reach, 0) = 1 AND COALESCE(cp.profile_views, 0) = 1))
     ),
-    pin_status AS (
-      SELECT folder_id, pin_id,
-        BOOL_OR(item_source = 'active') AS has_active,
-        BOOL_OR(item_source = 'vault') AS has_vault,
-        BOOL_OR(item_source = 'tracked') AS has_tracked
-      FROM folder_pins WHERE item_source IN ('active', 'vault', 'tracked')
-      GROUP BY folder_id, pin_id
-    ),
     pin_counts AS (
       SELECT folder_id,
         COUNT(*)::int AS unique_pins_count,
         COUNT(*) FILTER (WHERE has_active)::int AS active_pins_count,
         COUNT(*) FILTER (WHERE NOT has_active AND has_vault)::int AS vault_pins_count,
         COUNT(*) FILTER (WHERE NOT has_active AND NOT has_vault AND has_tracked)::int AS tracked_only_pins_count
-      FROM pin_status GROUP BY folder_id
+      FROM folder_pins
+      WHERE has_active OR has_vault OR has_tracked
+      GROUP BY folder_id
     ),
     entity_counts AS (
       SELECT

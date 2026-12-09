@@ -6,26 +6,29 @@
 import { createHash, createHmac, hkdfSync, randomBytes, timingSafeEqual } from 'node:crypto';
 import { hasMalformedRequestTarget, normalizeRawUrlPathForRouter, sanitizeRequestHost } from '../lib/validators.mjs';
 
+export {
+  LOGIN_MAX_FAILURES,
+  LOGIN_LOCKOUT_WINDOW_MS,
+  _resetLoginRateLimiterForTest,
+  isTrustedProxyPeerIp,
+  getTrustedClientIp,
+  checkLoginRateLimit,
+  recordLoginFailure,
+  clearLoginFailures
+} from './client-ip.mjs';
+
 export const SESSION_COOKIE_NAME = 'pae_session';
 export const CSRF_HEADER_NAME = 'x-csrf-token';
 export const CSRF_META_NAME = 'csrf-token';
 export const SESSION_MAX_AGE_SEC = 604800; // 7 days
-export const LOGIN_MAX_FAILURES = 5;
-export const LOGIN_LOCKOUT_WINDOW_MS = 600_000; // 10 minutes
 
-const LOGIN_RATE_STORE_MAX_KEYS = 2000;
 const HKDF_SALT = Buffer.from('pae-browser-session-v1', 'utf8');
 const HKDF_INFO_SESSION = Buffer.from('pae-session-cookie-v1', 'utf8');
 const HKDF_INFO_CSRF = Buffer.from('pae-csrf-token-v1', 'utf8');
 const DEV_ONLY_SESSION_MASTER = 'pae-dev-only-session-master-salt-v1';
 
-const loginFailureStore = new Map();
 const derivedSubkeyCache = new Map();
 const MAX_SUBKEY_CACHE_ENTRIES = 32;
-
-export function _resetLoginRateLimiterForTest() {
-  loginFailureStore.clear();
-}
 
 export function timingSafeEqualStr(a, b) {
   if (typeof a !== 'string' || typeof b !== 'string') return false;
@@ -372,58 +375,6 @@ export function verifyCookieCsrf(request, env = {}) {
   }
 
   return { ok: true, status: 200, error: null, reason: null };
-}
-
-export function getTrustedClientIp(request) {
-  const rawIp = request?.ip || request?.socket?.remoteAddress || request?.raw?.socket?.remoteAddress || 'unknown';
-  return String(rawIp).trim() || 'unknown';
-}
-
-function pruneAndEvictLoginStore(nowMs, maxKeys = LOGIN_RATE_STORE_MAX_KEYS) {
-  if (loginFailureStore.size < maxKeys) return;
-  for (const [key, list] of loginFailureStore.entries()) {
-    const active = list.filter((ts) => nowMs - ts < LOGIN_LOCKOUT_WINDOW_MS);
-    if (active.length === 0) loginFailureStore.delete(key);
-    else loginFailureStore.set(key, active.slice(-LOGIN_MAX_FAILURES));
-  }
-  while (loginFailureStore.size >= maxKeys) {
-    const oldestKey = loginFailureStore.keys().next().value;
-    if (oldestKey === undefined) break;
-    loginFailureStore.delete(oldestKey);
-  }
-}
-
-export function checkLoginRateLimit(clientIp, nowMs = Date.now()) {
-  const key = String(clientIp || 'unknown').trim() || 'unknown';
-  const existing = loginFailureStore.get(key);
-  if (!existing || existing.length === 0) return { limited: false, retryAfterSec: 0, failures: 0 };
-  const recent = existing.filter((ts) => nowMs - ts < LOGIN_LOCKOUT_WINDOW_MS).slice(-LOGIN_MAX_FAILURES);
-  if (recent.length === 0) {
-    loginFailureStore.delete(key);
-    return { limited: false, retryAfterSec: 0, failures: 0 };
-  }
-  if (recent.length >= LOGIN_MAX_FAILURES) {
-    loginFailureStore.delete(key);
-    loginFailureStore.set(key, recent);
-    const retryAfterSec = Math.max(1, Math.ceil((LOGIN_LOCKOUT_WINDOW_MS - (nowMs - recent[0])) / 1000));
-    return { limited: true, retryAfterSec, failures: recent.length };
-  }
-  return { limited: false, retryAfterSec: 0, failures: recent.length };
-}
-
-export function recordLoginFailure(clientIp, nowMs = Date.now()) {
-  const key = String(clientIp || 'unknown').trim() || 'unknown';
-  const existing = loginFailureStore.get(key) || [];
-  const recent = existing.filter((ts) => nowMs - ts < LOGIN_LOCKOUT_WINDOW_MS).slice(-(LOGIN_MAX_FAILURES - 1));
-  recent.push(nowMs);
-  if (loginFailureStore.has(key)) loginFailureStore.delete(key);
-  else pruneAndEvictLoginStore(nowMs);
-  loginFailureStore.set(key, recent);
-  return recent.length;
-}
-
-export function clearLoginFailures(clientIp) {
-  loginFailureStore.delete(String(clientIp || 'unknown').trim() || 'unknown');
 }
 
 export function isPublicUnauthenticatedRoute(method, pathname) {

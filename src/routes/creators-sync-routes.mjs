@@ -310,6 +310,7 @@ export async function creatorsSyncRoutesPlugin(app) {
     const numericWid = Number(workspaceId) || DEFAULT_WORKSPACE_ID;
     const resolvedTargets = await resolveCreatorBatchOrSingleTargets(sql, body, searchParams, numericWid, {
       allowUsernamesArray: true,
+      maxBatchSize: 500,
       missingMessage: 'username, target_account, or competitor_id is required'
     });
     if (!resolvedTargets.ok) return resolvedTargets.response;
@@ -340,6 +341,9 @@ export async function creatorsSyncRoutesPlugin(app) {
       ? resolvedTargets.ownedTargets.map((item) => normalizePinterestUsername(item.owned?.username || item.rawId) || String(item.rawId))
       : [normalizePinterestUsername(resolvedTargets.owned?.username || resolvedTargets.singleResolved.target) || String(resolvedTargets.singleResolved.target)];
     const usernames = [...new Set(rawUsernames.filter(Boolean))];
+    if (usernames.length > 500) {
+      return apiError('BAD_REQUEST', 'Batch creator dispatch is limited to at most 500 unique creators.', 400);
+    }
 
     const { token: ghToken } = resolveGitHubAuth(env, { allowPat: true });
     if (!ghToken) {
@@ -369,24 +373,23 @@ export async function creatorsSyncRoutesPlugin(app) {
     const personalOnly = String(personalBoardsOnlyBool);
     const serializedBoards = isPulseOnly ? '' : targetBoardsInfo.serialized;
 
-    const results = [];
-    for (const targetUser of usernames) {
-      const dRes = await dispatchGitHubWorkflow(env, {
-        workflowFile: 'crawler-pipeline.yml',
-        inputs: {
-          target_account: targetUser,
-          folder_id: folderCheck.folderId !== null ? String(folderCheck.folderId) : '',
-          target_boards: serializedBoards,
-          crawl_mode: dispatchMode,
-          max_pages: maxPages,
-          personal_boards_only: personalOnly,
-          workspace_id: String(numericWid)
-        },
-        allowPat: true
-      });
-      results.push(dRes.ok ? { username: targetUser, ok: true } : { username: targetUser, ok: false, error: dRes.error });
-    }
-    const successCount = results.filter((r) => r.ok).length;
+    const dRes = await dispatchGitHubWorkflow(env, {
+      workflowFile: 'crawler-pipeline.yml',
+      inputs: {
+        target_account: usernames.join(','),
+        folder_id: folderCheck.folderId !== null ? String(folderCheck.folderId) : '',
+        target_boards: serializedBoards,
+        crawl_mode: dispatchMode,
+        max_pages: maxPages,
+        personal_boards_only: personalOnly,
+        workspace_id: String(numericWid)
+      },
+      allowPat: true
+    });
+    const results = usernames.map((targetUser) => (
+      dRes.ok ? { username: targetUser, ok: true } : { username: targetUser, ok: false, error: dRes.error }
+    ));
+    const successCount = dRes.ok ? usernames.length : 0;
     if (successCount === 0) {
       return apiError(
         'GITHUB_DISPATCH_FAILED',

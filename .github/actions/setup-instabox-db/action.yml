@@ -42,7 +42,7 @@ runs:
           echo "Skipping InstaBox wakeup API call (already woken by Stage 0)."
         elif [ -n "${IB_API_KEY}" ]; then
           echo "Inspecting InstaBox machine ${IB_MACHINE_ID} lifecycle state (120m->480m dynamic runtime guard)..."
-          META_JSON=$(curl -s "https://api.instabox.sh/v1/machines/${IB_MACHINE_ID}" \
+          META_JSON=$(curl -s --max-time 15 "https://api.instabox.sh/v1/machines/${IB_MACHINE_ID}" \
             -H "Authorization: Bearer ${IB_API_KEY}" \
             -H "X-API-Key: ${IB_API_KEY}" || echo "{}")
 
@@ -51,7 +51,7 @@ runs:
               const m = JSON.parse(process.argv[1] || "{}");
               const state = String(m.state || "unknown");
               const runStartedAt = m.runStartedAt || "";
-              const maxRunMinutes = Number(m.maxRunMinutes || 120);
+              const maxRunMinutes = Math.max(60, Math.floor(Number(m.maxRunMinutes) || 120));
               const cooldownUntil = m.cooldownUntil || "";
               let elapsedMinutes = 0;
               if (state === "running" && runStartedAt) {
@@ -76,15 +76,16 @@ runs:
           IFS='|' read -r M_STATE ELAPSED_MIN MAX_RUN_MIN COOLDOWN_WAIT_SEC COOLDOWN_UNTIL <<< "${PARSED_META}"
           echo "Machine telemetry -> state=${M_STATE}, elapsedRunMinutes=${ELAPSED_MIN}m, maxRunMinutes=${MAX_RUN_MIN}m, cooldownUntil=${COOLDOWN_UNTIL:-none}"
 
-          if [ "${COOLDOWN_WAIT_SEC}" -gt 0 ] && [ "${COOLDOWN_WAIT_SEC}" -le 120 ]; then
-            echo "Waiting ${COOLDOWN_WAIT_SEC}s for brief InstaBox cooldown to clear..."
+          if [ "${COOLDOWN_WAIT_SEC}" -gt 0 ] && [ "${COOLDOWN_WAIT_SEC}" -le 360 ]; then
+            echo "Waiting ${COOLDOWN_WAIT_SEC}s for InstaBox cooldown to clear..."
             sleep "${COOLDOWN_WAIT_SEC}"
           fi
 
-          # Preemptive external suspend -> poll -> start reset when continuous runtime exceeds 410m (approaching hard 480m 8h ceiling)
+          # Preemptive external suspend -> poll -> start reset using dynamic MAX_RUN_MIN ceiling
           # Fail-safe guard: NEVER suspend while active leases, in-flight operations, or non-server DB/crawler workers are running.
-          if [ "${M_STATE}" = "running" ] && [ "${ELAPSED_MIN}" -ge 410 ]; then
-            echo "⚠️ Continuous runtime is ${ELAPSED_MIN}m (>= 410m guard approaching hard 480m ceiling). Checking active leases & workers before suspend..."
+          PREEMPT_MIN=$(( MAX_RUN_MIN - 65 > 45 ? MAX_RUN_MIN - 65 : 45 ))
+          if [ "${M_STATE}" = "running" ] && [ "${ELAPSED_MIN}" -ge "${PREEMPT_MIN}" ]; then
+            echo "⚠️ Continuous runtime is ${ELAPSED_MIN}m (>= ${PREEMPT_MIN}m guard approaching ${MAX_RUN_MIN}m ceiling). Checking active leases & workers before suspend..."
 
             META_BUSY=$(node -e '
               try {
@@ -98,8 +99,8 @@ runs:
               }
             ' "${META_JSON}")
 
-            LEASE_CHECK_STATUS="idle"
-            LEASE_HTTP_CODE=$(curl -s -o /tmp/ib-leases.json -w "%{http_code}" \
+            LEASE_CHECK_STATUS="unknown"
+            LEASE_HTTP_CODE=$(curl -s --max-time 15 -o /tmp/ib-leases.json -w "%{http_code}" \
               "https://api.instabox.sh/v1/machines/${IB_MACHINE_ID}/activity-leases" \
               -H "Authorization: Bearer ${IB_API_KEY}" \
               -H "X-API-Key: ${IB_API_KEY}" || echo "000")
@@ -115,7 +116,7 @@ runs:
                   console.log("unknown");
                 }
               ')
-            elif [ "${LEASE_HTTP_CODE}" != "404" ]; then
+            else
               LEASE_CHECK_STATUS="unknown"
             fi
             rm -f /tmp/ib-leases.json
@@ -123,11 +124,11 @@ runs:
             GUEST_BUSY="unknown"
             GUEST_EXEC_EXIT="skipped"
             if [ "${META_BUSY}" = "idle" ] && [ "${LEASE_CHECK_STATUS}" = "idle" ]; then
-              EXEC_RESP=$(curl -s -X POST "https://api.instabox.sh/v1/machines/${IB_MACHINE_ID}/exec" \
+              EXEC_RESP=$(curl -s --max-time 15 -X POST "https://api.instabox.sh/v1/machines/${IB_MACHINE_ID}/exec" \
                 -H "Authorization: Bearer ${IB_API_KEY}" \
                 -H "X-API-Key: ${IB_API_KEY}" \
                 -H "Content-Type: application/json" \
-                -d '{"argv":["bash","-lc","docker exec pae-postgres psql -U postgres -d pin_arbitrage -tAc \"SELECT (SELECT COUNT(*) FROM pg_stat_activity WHERE datname = current_database() AND pid <> pg_backend_pid() AND state = '\''active'\'' AND COALESCE(application_name, '\'''\'') NOT IN ('\''pae-server'\'', '\''psql'\'', '\'''\'')) + COALESCE((CASE WHEN to_regclass('\''public.newborn_runs'\'') IS NOT NULL THEN (SELECT COUNT(*) FROM newborn_runs WHERE status = '\''running'\'') ELSE 0 END), 0);\""],"noHistory":true,"timeoutSeconds":15}' || echo "{}")
+                -d '{"argv":["bash","-lc","docker exec pae-postgres psql -U postgres -d pin_arbitrage -tAc \"SELECT (SELECT COUNT(*) FROM pg_stat_activity WHERE datname = current_database() AND pid <> pg_backend_pid() AND state IN ('\''active'\'', '\''idle in transaction'\'') AND COALESCE(application_name, '\'''\'') NOT IN ('\''pae-server'\'', '\''psql'\'', '\'''\'')) + COALESCE((CASE WHEN to_regclass('\''public.newborn_runs'\'') IS NOT NULL THEN (SELECT COUNT(*) FROM newborn_runs WHERE status = '\''running'\'' AND started_at > NOW() - INTERVAL '\''90 minutes'\'') ELSE 0 END), 0);\""],"noHistory":true,"timeoutSeconds":15}' || echo "{}")
               PARSED_GUEST=$(node -e '
                 try {
                   const r = JSON.parse(process.argv[1] || "{}");
@@ -147,11 +148,11 @@ runs:
             fi
 
             if [ "${META_BUSY}" != "idle" ] || [ "${LEASE_CHECK_STATUS}" != "idle" ] || [ "${GUEST_BUSY}" != "idle" ]; then
-              echo "🛡️ Skipping preemptive >=410m suspend (fail-safe guard active: meta=${META_BUSY}, leases=${LEASE_CHECK_STATUS}, lease_http=${LEASE_HTTP_CODE}, guest_workers=${GUEST_BUSY}, guest_exec_exit=${GUEST_EXEC_EXIT})."
+              echo "🛡️ Skipping preemptive >=${PREEMPT_MIN}m suspend (fail-safe guard active: meta=${META_BUSY}, leases=${LEASE_CHECK_STATUS}, lease_http=${LEASE_HTTP_CODE}, guest_workers=${GUEST_BUSY}, guest_exec_exit=${GUEST_EXEC_EXIT})."
             else
               echo "✅ Zero active leases or background workers detected (lease_http=${LEASE_HTTP_CODE}, guest_exec_exit=${GUEST_EXEC_EXIT}). Performing clean external POST /suspend -> poll -> POST /start reset..."
               SUSP_KEY="gha-preempt-suspend-${IB_MACHINE_ID}-${GITHUB_RUN_ID:-0}-$(date +%s)"
-              SUSP_RESP=$(curl -s -X POST "https://api.instabox.sh/v1/machines/${IB_MACHINE_ID}/suspend" \
+              SUSP_RESP=$(curl -s --max-time 15 -X POST "https://api.instabox.sh/v1/machines/${IB_MACHINE_ID}/suspend" \
                 -H "Authorization: Bearer ${IB_API_KEY}" \
                 -H "X-API-Key: ${IB_API_KEY}" \
                 -H "Content-Type: application/json" \
@@ -166,14 +167,14 @@ runs:
               ' "${SUSP_RESP}")
 
               if [ -n "${SUSP_OP_ID}" ]; then
-                curl -s "https://api.instabox.sh/v1/operations/${SUSP_OP_ID}?wait=25s" \
+                curl -s --max-time 35 "https://api.instabox.sh/v1/operations/${SUSP_OP_ID}?wait=25s" \
                   -H "Authorization: Bearer ${IB_API_KEY}" \
                   -H "X-API-Key: ${IB_API_KEY}" > /dev/null 2>&1 || true
               fi
 
               SUSPENDED_OK=false
               for poll in $(seq 1 30); do
-                CHECK_STATE=$(curl -s "https://api.instabox.sh/v1/machines/${IB_MACHINE_ID}" \
+                CHECK_STATE=$(curl -s --max-time 15 "https://api.instabox.sh/v1/machines/${IB_MACHINE_ID}" \
                   -H "Authorization: Bearer ${IB_API_KEY}" \
                   -H "X-API-Key: ${IB_API_KEY}" | node -e '
                     let s = "";
@@ -201,7 +202,7 @@ runs:
           if [ "${M_STATE}" != "running" ]; then
             IDEMP_KEY="gha-wake-${IB_MACHINE_ID}-${GITHUB_RUN_ID:-0}-$(date +%Y%m%d%H%M%S)"
             echo "Starting/Resuming InstaBox machine: ${IB_MACHINE_ID} (Idempotency-Key: ${IDEMP_KEY})..."
-            START_RESP=$(curl -s -X POST "https://api.instabox.sh/v1/machines/${IB_MACHINE_ID}/start" \
+            START_RESP=$(curl -s --max-time 15 -X POST "https://api.instabox.sh/v1/machines/${IB_MACHINE_ID}/start" \
               -H "Authorization: Bearer ${IB_API_KEY}" \
               -H "X-API-Key: ${IB_API_KEY}" \
               -H "Content-Type: application/json" \
@@ -225,7 +226,7 @@ runs:
 
             if [ -n "${OP_ID}" ] && [ "${OP_STATE}" != "succeeded" ]; then
               echo "Long-polling InstaBox operation ${OP_ID} (?wait=25s) until VM is ready..."
-              curl -s "https://api.instabox.sh/v1/operations/${OP_ID}?wait=25s" \
+              curl -s --max-time 35 "https://api.instabox.sh/v1/operations/${OP_ID}?wait=25s" \
                 -H "Authorization: Bearer ${IB_API_KEY}" \
                 -H "X-API-Key: ${IB_API_KEY}" > /dev/null 2>&1 || true
             fi
@@ -233,7 +234,7 @@ runs:
 
           # Lightweight Stage 0 /exec echo readiness ping so InstaBox registers active guest execution
           # (allowing natural 120m -> 240m -> 480m maxRunMinutes growth across consecutive runs)
-          curl -s -X POST "https://api.instabox.sh/v1/machines/${IB_MACHINE_ID}/exec" \
+          curl -s --max-time 15 -X POST "https://api.instabox.sh/v1/machines/${IB_MACHINE_ID}/exec" \
             -H "Authorization: Bearer ${IB_API_KEY}" \
             -H "X-API-Key: ${IB_API_KEY}" \
             -H "Content-Type: application/json" \
@@ -267,7 +268,7 @@ runs:
             sudo install -m 0755 "${CLOUDFLARED_CACHE_BIN}" /usr/local/bin/cloudflared
           else
             echo "Downloading pinned cloudflared ${CLOUDFLARED_VERSION} (.deb) and verifying SHA-256..."
-            curl -fsSL --output /tmp/cloudflared.deb "https://github.com/cloudflare/cloudflared/releases/download/${CLOUDFLARED_VERSION}/cloudflared-linux-amd64.deb"
+            curl -fsSL --max-time 60 --output /tmp/cloudflared.deb "https://github.com/cloudflare/cloudflared/releases/download/${CLOUDFLARED_VERSION}/cloudflared-linux-amd64.deb"
             echo "${CLOUDFLARED_DEB_SHA256}  /tmp/cloudflared.deb" | sha256sum -c -
             sudo dpkg -i /tmp/cloudflared.deb > /dev/null 2>&1
             rm -f /tmp/cloudflared.deb
@@ -316,7 +317,7 @@ runs:
         if [ "${HANDSHAKE_OK}" != "true" ] && [ -n "${IB_API_KEY}" ]; then
           echo "⚠️ Initial 20s probe failed. Attempting emergency InstaBox machine wakeup/resume on ${IB_MACHINE_ID}..."
           RETRY_IDEMP_KEY="gha-retry-wake-${IB_MACHINE_ID}-${GITHUB_RUN_ID:-0}-$(date +%s)"
-          RETRY_START=$(curl -s -X POST "https://api.instabox.sh/v1/machines/${IB_MACHINE_ID}/start" \
+          RETRY_START=$(curl -s --max-time 15 -X POST "https://api.instabox.sh/v1/machines/${IB_MACHINE_ID}/start" \
             -H "Authorization: Bearer ${IB_API_KEY}" \
             -H "X-API-Key: ${IB_API_KEY}" \
             -H "Content-Type: application/json" \
@@ -332,7 +333,7 @@ runs:
 
           if [ -n "${RETRY_OP_ID}" ]; then
             echo "Waiting for InstaBox resume operation ${RETRY_OP_ID} (?wait=25s)..."
-            curl -s "https://api.instabox.sh/v1/operations/${RETRY_OP_ID}?wait=25s" \
+            curl -s --max-time 35 "https://api.instabox.sh/v1/operations/${RETRY_OP_ID}?wait=25s" \
               -H "Authorization: Bearer ${IB_API_KEY}" \
               -H "X-API-Key: ${IB_API_KEY}" > /dev/null 2>&1 || true
           fi

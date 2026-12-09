@@ -10,14 +10,28 @@ import {
   pinterestFetch,
   extractCanonicalNumericPinId
 } from '../../core/pinterest/index.mjs';
+import { parseRetryAfterSeconds } from '../../core/pinterest/client-transport.mjs';
 import { extractImageSignature, toSafePrimitiveString } from '../../domain/normalizers.mjs';
 import { isCommercialOrAdPin, extractPromotedPinRecord } from './ad-filter.mjs';
 import { extractRankedGuidesFromSearchResponse } from './expansion-engine.mjs';
+
+const serpAuth412Counts = new Map();
+
+export function resetSerpAuth412CountsForTest(workspaceId = null) {
+  if (workspaceId === null || workspaceId === undefined) {
+    serpAuth412Counts.clear();
+    return;
+  }
+  const wid = Number(workspaceId);
+  if (Number.isInteger(wid) && wid > 0) serpAuth412Counts.delete(wid);
+}
 
 export async function fetchSerpSearchPages({
   query,
   rawCookie = '',
   mode = null,
+  workspaceId = null,
+  initialConsecutive412 = null,
   targetCount = 25,
   maxPages = null,
   excludePromoted = true,
@@ -51,8 +65,17 @@ export async function fetchSerpSearchPages({
   let organicPinsCollected = 0;
   let e1TokenCount = 0;
   let totalSlotCursor = 0;
+  const widKey = Number.isInteger(Number(workspaceId)) && Number(workspaceId) > 0 ? Number(workspaceId) : null;
+  let consecutive412 = initialConsecutive412 !== null && Number.isFinite(Number(initialConsecutive412))
+    ? Math.max(0, Math.floor(Number(initialConsecutive412)))
+    : (widKey !== null ? (serpAuth412Counts.get(widKey) || 0) : 0);
   let paginationAbortedByHttp = false;
   let authExpired = false;
+  let authExpiredReason = null;
+  let authRateLimited = false;
+  let authRateLimitStatus = null;
+  let authRetryAfterSec = null;
+  let authPagesSucceeded = 0;
   let lastHttpStatus = null;
   let lastHeartbeatTime = Date.now();
 
@@ -83,7 +106,19 @@ export async function fetchSerpSearchPages({
       if (res.status === 401 || res.status === 412) {
         if (res?.body && !res.bodyUsed) await res.body.cancel().catch(() => {});
         if (useAuthZone) {
-          authExpired = true;
+          if (res.status === 401) {
+            authExpired = true;
+            authExpiredReason = 'HTTP 401 session expired';
+            if (widKey !== null) serpAuth412Counts.delete(widKey);
+          } else {
+            consecutive412 += 1;
+            if (widKey !== null) serpAuth412Counts.set(widKey, consecutive412);
+            if (consecutive412 >= 3) {
+              authExpired = true;
+              authExpiredReason = 'HTTP 412 login required (3 consecutive)';
+              if (widKey !== null) serpAuth412Counts.delete(widKey);
+            }
+          }
           paginationAbortedByHttp = true;
           break;
         }
@@ -94,10 +129,17 @@ export async function fetchSerpSearchPages({
 
       if (res.status === 403 || res.status === 429) {
         if (res?.body && !res.bodyUsed) await res.body.cancel().catch(() => {});
+        if (useAuthZone) {
+          authRateLimited = true;
+          authRateLimitStatus = res.status;
+          authRetryAfterSec = parseRetryAfterSeconds(res.headers?.get?.('retry-after'), 180);
+          paginationAbortedByHttp = true;
+          break;
+        }
         await new Promise((r) => setTimeout(r, 2500 + Math.floor(Math.random() * 1500)));
         res = await pinterestFetch(url, {
           zone: activeZone,
-          cookie: useAuthZone ? cleanCookie : '',
+          cookie: '',
           headers,
           signal: AbortSignal.timeout(8000)
         });
@@ -108,6 +150,12 @@ export async function fetchSerpSearchPages({
         if (page === 1) throw new Error(`Pinterest ${effectiveMode === 'auth' ? 'Auth' : 'Guest'} Search API returned HTTP ${res.status}`);
         paginationAbortedByHttp = true;
         break;
+      }
+
+      if (useAuthZone) {
+        consecutive412 = 0;
+        authPagesSucceeded += 1;
+        if (widKey !== null) serpAuth412Counts.delete(widKey);
       }
 
       const data = await res.json();
@@ -193,6 +241,12 @@ export async function fetchSerpSearchPages({
   return {
     modeUsed: effectiveMode,
     authExpired,
+    authExpiredReason,
+    consecutive412,
+    authRateLimited,
+    authRateLimitStatus,
+    authRetryAfterSec,
+    authPagesSucceeded,
     lastHttpStatus,
     rawResults,
     promotedPins,

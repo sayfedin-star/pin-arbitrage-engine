@@ -18,10 +18,11 @@ import {
   globalTrendsCircuitBreaker,
   globalPinterestApiCircuitBreaker
 } from '../../core/pinterest/client.mjs';
-import { isBaseSearchBoardsUrl } from '../../core/pinterest/client-transport.mjs';
+import { isBaseSearchBoardsUrl, parseRetryAfterSeconds } from '../../core/pinterest/client-transport.mjs';
 import { buildTrendsApiHeaders } from '../../core/pinterest/trends-client.mjs';
 import { globalPinterestAimdController } from '../../core/pinterest/aimd-controller.mjs';
 import { redactSecrets } from '../../http/security-and-response.mjs';
+import { getWorkspaceAuthGuardState } from '../workspaces/auth-session-guard.mjs';
 import { normalizePinterestCookie } from '../../utils.mjs';
 import {
   normalizeHeadersToPlainObject,
@@ -78,6 +79,8 @@ export const ENDPOINT_BOUNDARY_RULES = Object.freeze({
 });
 
 const TRENDS_HOST_RE = /^https?:\/\/trends\.pinterest\.com(?:\/|\?|#|$)/i;
+const PUBLIC_SSR_HTML_URL_RE = /^https?:\/\/(?!api\.|widgets\.)(?:[a-z0-9-]+\.)?pinterest\.[a-z.]+\/+(?!\/|resource(?:\/|$)|api(?:\/|$)|v1(?:\/|$)|v3(?:\/|$)|_)/i;
+const AUTH_GUARD_TTL_MS = 15_000;
 
 const STRICT_ZERO_COOKIE_URL_PATTERNS = Object.freeze([
   /PinResource\/+get/i,
@@ -86,11 +89,16 @@ const STRICT_ZERO_COOKIE_URL_PATTERNS = Object.freeze([
   /UserResource\/+get/i,
   /BoardSectionsResource\/+get/i,
   /BoardsResource\/+get/i,
+  /\/+resource\/+BoardResource\/+get\b/i,
   /BoardFeedResource\/+get/i,
   /AdvancedTypeaheadResource\/+get/i,
   /InterestResource\/+get/i,
+  /api\.pinterest\.com\/+url_shortener\//i,
+  /\/+v1\/+urls\/+count\.json\b/i,
+  /\.rss(?:\?|#|$)/i,
   TRENDS_HOST_RE,
-  /^https?:\/\/(?:[a-z0-9-]+\.)?pinterest\.[a-z.]+\/+pin\/+\d+\/*(?:\?|#|$)/i
+  /^https?:\/\/(?:[a-z0-9-]+\.)?pinterest\.[a-z.]+\/+pin\/+\d+\/*(?:\?|#|$)/i,
+  PUBLIC_SSR_HTML_URL_RE
 ]);
 
 export function resolveUrlCookieZone(urlStr, endpointHint = '') {
@@ -102,6 +110,7 @@ export function resolveUrlCookieZone(urlStr, endpointHint = '') {
   if (/UserResource\/+get/i.test(u)) return ENDPOINT_BOUNDARY_RULES.user_resource;
   if (/BoardSectionsResource\/+get/i.test(u)) return ENDPOINT_BOUNDARY_RULES.board_sections;
   if (/BoardsResource\/+get/i.test(u)) return ENDPOINT_BOUNDARY_RULES.boards_resource;
+  if (/\/+resource\/+BoardResource\/+get\b/i.test(u)) return ENDPOINT_BOUNDARY_RULES.board_feed;
   if (/BoardFeedResource\/+get/i.test(u)) return ENDPOINT_BOUNDARY_RULES.board_feed;
   if (/AdvancedTypeaheadResource\/+get/i.test(u)) return ENDPOINT_BOUNDARY_RULES.advanced_typeahead;
   if (/InterestResource\/+get/i.test(u)) return ENDPOINT_BOUNDARY_RULES.interest_resource;
@@ -136,6 +145,8 @@ export class NewbornCookieRouter {
     this.cookieSource = typeof options.cookieSource === 'string' ? options.cookieSource.trim() : '';
     this._cookieExpiredPersisted = false;
     this._cookieValidatedPersisted = false;
+    this._authGuardCheckedAt = 0;
+    this._authCooldownUntilMs = 0;
     this.discoveryBreaker = options.discoveryBreaker !== undefined
       ? options.discoveryBreaker
       : (options.circuitBreaker !== undefined ? options.circuitBreaker : globalPinterestCircuitBreaker);
@@ -190,6 +201,39 @@ export class NewbornCookieRouter {
     };
   }
 
+  async _checkSharedAuthGuard() {
+    if (!this.canUseAuthSession || !this.sql || !this.workspaceId || !this.cookieSource.startsWith('workspace:')) {
+      return { blocked: false, status: 412, reason: null };
+    }
+    const now = Date.now();
+    if (this._authCooldownUntilMs > now) {
+      return { blocked: true, status: 429, reason: 'AUTH_COOLDOWN_ACTIVE' };
+    }
+    if (this._authGuardCheckedAt > 0 && (now - this._authGuardCheckedAt) < AUTH_GUARD_TTL_MS) {
+      return { blocked: false, status: 412, reason: null };
+    }
+    this._authGuardCheckedAt = now;
+    try {
+      const state = await getWorkspaceAuthGuardState(this.sql, this.workspaceId, { nowMs: now });
+      if (!state?.rowFound) return { blocked: false, status: 412, reason: null };
+      if (state.cookieHealth === 'expired' || state.cookieHealth === 'missing' || state.cookieHealth === 'decrypt_failed') {
+        this.authDegraded = true;
+        this.degradedReason = 'VAULT_EXPIRED';
+        return { blocked: true, status: 412, reason: 'AUTH_SESSION_EXPIRED_412' };
+      }
+      if (state.cooldownActive) {
+        const parsedMs = state.cooldownUntil ? Date.parse(state.cooldownUntil) : 0;
+        this._authCooldownUntilMs = Number.isFinite(parsedMs) && parsedMs > now
+          ? parsedMs
+          : now + (Math.max(15, Number(state.cooldownRemainingSec || 180)) * 1000);
+        return { blocked: true, status: 429, reason: 'AUTH_COOLDOWN_ACTIVE' };
+      }
+    } catch (_) {
+      return { blocked: false, status: 412, reason: null };
+    }
+    return { blocked: false, status: 412, reason: null };
+  }
+
   async _executeRawFetch(url, headers, { method = 'GET', body = undefined, timeoutMs, signal: externalSignal, skipCircuitBreaker = false, endpointRule = null } = {}) {
     return executeRouterNetworkFetch({
       url,
@@ -202,7 +246,10 @@ export class NewbornCookieRouter {
       skipCircuitBreaker,
       aimdController: this.aimdController,
       dispatcher: this.dispatcher,
-      fetchImpl: this._explicitFetchImpl
+      fetchImpl: this._explicitFetchImpl,
+      sql: this.sql,
+      workspaceId: this.workspaceId,
+      cookieSource: this.cookieSource
     });
   }
 
@@ -241,13 +288,14 @@ export class NewbornCookieRouter {
       return await okResp(res, COOKIE_ZONES.ZERO_COOKIE, false);
     }
 
-    // ZONE 1: AUTH SESSION (`_auth=1`) WITH GRACEFUL FALLBACK
-    if (!this.canUseAuthSession) {
+    // ZONE 1: AUTH SESSION (`_auth=1`) WITH GRACEFUL FALLBACK & SHARED PG16 GUARD
+    const authGuard = await this._checkSharedAuthGuard();
+    if (!this.canUseAuthSession || authGuard.blocked) {
       if (rule.requiresAuthCookie && !rule.allowGuestRetry) {
         this.telemetry.skippedAuthOnlyEndpoints++;
-        return fail(412, COOKIE_ZONES.AUTH_SESSION, false, {
+        return fail(authGuard.blocked ? authGuard.status : 412, COOKIE_ZONES.AUTH_SESSION, false, {
           skippedAuthOnly: true, authRequiredFallback: true, breakerRecorded: false,
-          error: this.authDegraded ? 'AUTH_SESSION_EXPIRED_412' : 'NO_AUTH_COOKIE_CONFIGURED'
+          error: authGuard.reason || (this.authDegraded ? 'AUTH_SESSION_EXPIRED_412' : 'NO_AUTH_COOKIE_CONFIGURED')
         });
       }
       this.telemetry.zeroCookieZoneRequests++;
@@ -309,6 +357,9 @@ export class NewbornCookieRouter {
 
     if (!res.ok) {
       if (res.body && !res.bodyUsed) await res.body.cancel().catch(() => {});
+      if (res.status === 429 || res.status === 403) {
+        this._authCooldownUntilMs = Date.now() + (parseRetryAfterSeconds(retryAfter, 180) * 1000);
+      }
       return fail(res.status, COOKIE_ZONES.AUTH_SESSION, true, { retryAfter });
     }
 

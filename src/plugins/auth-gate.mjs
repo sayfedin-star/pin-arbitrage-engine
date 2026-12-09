@@ -307,7 +307,7 @@ export async function authGatePlugin(app, options = {}) {
     return reply.code(200).send(getLoginPageHtml({ nextPath: safeNext }));
   });
 
-  app.post('/api/auth/login', async (request, reply) => {
+  app.post('/api/auth/login', { bodyLimit: 16 * 1024 }, async (request, reply) => {
     const authConfig = inspectAuthConfig(env);
     const dynamicCors = getCorsHeaders(request.headers?.origin || null, env);
 
@@ -346,7 +346,7 @@ export async function authGatePlugin(app, options = {}) {
       }, dynamicCors);
     }
 
-    const clientIp = getTrustedClientIp(request);
+    const clientIp = getTrustedClientIp(request, env);
     const rateStatus = checkLoginRateLimit(clientIp);
     if (rateStatus.limited) {
       const retryAfterSec = rateStatus.retryAfterSec || Math.ceil(LOGIN_LOCKOUT_WINDOW_MS / 1000);

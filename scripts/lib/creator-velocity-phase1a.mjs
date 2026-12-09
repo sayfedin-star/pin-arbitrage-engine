@@ -24,6 +24,7 @@ import {
 import { Semaphore } from '../../src/utils.mjs';
 import { redactSecrets } from '../../src/http/security-and-response.mjs';
 import { flushCreatorProfilesChunk } from './creator-velocity-context.mjs';
+import { syncPhase1ABoardsMetadataPass } from './creator-velocity-board-gate.mjs';
 import { redactCreator } from '../../src/lib/ci-redaction.mjs';
 
 /**
@@ -96,8 +97,9 @@ export async function purgeDeadCreatorsImmediate(
 }
 
 /**
- * Phase 1A: Daily lightweight zero-cookie `UserResource/get` pulse + zero-cookie
- * `BoardsResource/get` metadata delta sync for ALL active creators (`ww` OR active `fci`)
+ * Phase 1A: Daily lightweight zero-cookie `UserResource/get` pulse + owner-locked zero-cookie
+ * `BoardsResource/get` metadata delta sync (Watchlist OR active `full_sweep` campaign creators
+ * by default; unrestricted when `ownerLockedBoardsMeta = false` for manual targeted pulses)
  * with immediate single-strike `(0, 0)` / `(1, 1)` / `404` purge in the same pass.
  */
 export async function runPhase1ABatchPulse(
@@ -110,13 +112,15 @@ export async function runPhase1ABatchPulse(
     pruneDeadZeroOneCreatorsFn = pruneDeadZeroOneCreators,
     syncBoardsMetadataFn = syncCompetitorBoardsMetadata,
     syncBoardsMetadata = undefined,
+    ownerLockedBoardsMeta = true,
+    workspaceId = null,
     concurrency = 6,
     batchSize = 100,
     skipJitter = false
   } = {}
 ) {
   if (!Array.isArray(accounts) || accounts.length === 0 || signal?.aborted) {
-    return { accountsProcessed: 0, flushedCount: 0, deadIds: new Set(), prunedCount: 0, boardsSyncedCount: 0 };
+    return { accountsProcessed: 0, flushedCount: 0, deadIds: new Set(), prunedCount: 0, boardsSyncedCount: 0, skippedBoardsCount: 0 };
   }
   const liveBoardTargets = [];
   const shouldSyncBoardsMeta = syncBoardsMetadata !== undefined
@@ -392,42 +396,20 @@ export async function runPhase1ABatchPulse(
   }
 
   let boardsSyncedCount = 0;
+  let skippedBoardsCount = 0;
   if (shouldSyncBoardsMeta && liveBoardTargets.length > 0 && typeof syncBoardsMetadataFn === 'function' && !signal?.aborted) {
-    const baselineMap = new Map();
-    try {
-      const targetIds = liveBoardTargets.map((t) => t.competitorId).filter((id) => Number.isInteger(id) && id > 0);
-      if (targetIds.length > 0) {
-        const bRows = await targetSql`
-          SELECT id, boards_baseline_indexed_at
-          FROM competitor_profiles
-          WHERE id = ANY(${targetIds}::int[]);
-        `;
-        for (const r of (Array.isArray(bRows) ? bRows : [])) {
-          baselineMap.set(Number(r.id), !r.boards_baseline_indexed_at);
-        }
-      }
-    } catch (_) {}
-
-    const boardsSem = new Semaphore(Math.max(1, Math.min(4, Number(concurrency) || 4)));
-    await Promise.allSettled(liveBoardTargets.map((t) => boardsSem.run(async () => {
-      if (signal?.aborted) return;
-      try {
-        const isBaseline = baselineMap.has(t.competitorId) ? baselineMap.get(t.competitorId) : undefined;
-        const bmRes = await syncBoardsMetadataFn(targetSql, {
-          competitorId: t.competitorId,
-          username: t.username,
-          ...(isBaseline !== undefined ? { isBaseline } : {}),
-          ...(signal ? { signal } : {})
-        });
-        if (bmRes?.ok) boardsSyncedCount += 1;
-      } catch (bmErr) {
-        console.warn(`[!] [Phase 1A] Boards metadata sync warning for ${redactCreator(t.username, { id: t.competitorId })}:`, redactSecrets(bmErr?.message || String(bmErr)));
-      } finally {
-        if (!skipJitter) await sleep(randomJitterMs(100, 220));
-      }
-    })));
+    const boardsPass = await syncPhase1ABoardsMetadataPass(targetSql, liveBoardTargets, {
+      ownerLockedBoardsMeta,
+      workspaceId,
+      syncBoardsMetadataFn,
+      concurrency,
+      skipJitter,
+      signal
+    });
+    boardsSyncedCount = boardsPass.boardsSyncedCount;
+    skippedBoardsCount = boardsPass.skippedBoardsCount;
   }
 
-  console.log(`[✓] [Phase 1A] Completed batch pulse for ${accounts.length} creators (flushed=${flushedCount}, boardsMeta=${boardsSyncedCount}, pruned=${prunedCount}).`);
-  return { accountsProcessed, flushedCount, deadIds, prunedCount, boardsSyncedCount };
+  console.log(`[✓] [Phase 1A] Completed batch pulse for ${accounts.length} creators (flushed=${flushedCount}, boardsMeta=${boardsSyncedCount}, boardsSkipped=${skippedBoardsCount}, pruned=${prunedCount}).`);
+  return { accountsProcessed, flushedCount, deadIds, prunedCount, boardsSyncedCount, skippedBoardsCount };
 }

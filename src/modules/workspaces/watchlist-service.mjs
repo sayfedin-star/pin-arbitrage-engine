@@ -132,9 +132,10 @@ export async function listWatchlist(sql, { workspaceId = DEFAULT_WORKSPACE_ID, e
       LEFT JOIN universal_master_pins ump
         ON w.entity_type = 'pin' AND ump.pin_id = w.entity_key
       LEFT JOIN LATERAL (
-        SELECT (COUNT(DISTINCT pdm.recorded_date) >= 2) AS has_multi_day
+        SELECT (COUNT(*) >= 2 AND MAX(pdm.recorded_date) > MIN(pdm.recorded_date)) AS has_multi_day
         FROM pins_daily_metrics pdm
         WHERE w.entity_type = 'pin'
+          AND (w.created_at AT TIME ZONE 'UTC')::date < (NOW() AT TIME ZONE 'UTC')::date
           AND pdm.pin_id = ump.pin_id
           AND pdm.recorded_date >= (w.created_at AT TIME ZONE 'UTC')::date
       ) pin_anchor ON TRUE
@@ -146,9 +147,9 @@ export async function listWatchlist(sql, { workspaceId = DEFAULT_WORKSPACE_ID, e
           AND cgn.seed_pin_id = w.entity_key
       ) pin_rel ON TRUE
       LEFT JOIN domain_intelligence_rollup dir
-        ON w.entity_type = 'domain' AND dir.workspace_id = w.workspace_id AND LOWER(dir.domain) = LOWER(w.entity_key)
+        ON w.entity_type = 'domain' AND dir.workspace_id = w.workspace_id AND dir.domain = LOWER(w.entity_key)
       LEFT JOIN domain_facts df
-        ON w.entity_type = 'domain' AND LOWER(df.domain) = LOWER(w.entity_key)
+        ON w.entity_type = 'domain' AND df.domain = LOWER(w.entity_key)
       WHERE w.workspace_id = ${wid}
         AND (${cleanType}::text IS NULL OR w.entity_type = ${cleanType})
       ORDER BY w.updated_at DESC, w.id DESC

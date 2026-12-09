@@ -152,7 +152,7 @@ export async function loadPinRelatedPinsContext(sql, pinId, {
           (ARRAY_AGG(status ORDER BY status_pri ASC, created_at DESC))[1] AS seed_status
         FROM ws_seeds
       ),
-      outgoing_nodes AS (
+      base_outgoing AS MATERIALIZED (
         SELECT
           cgn.seed_pin_id,
           cgn.candidate_pin_id,
@@ -163,7 +163,7 @@ export async function loadPinRelatedPinsContext(sql, pinId, {
           COALESCE(ump.save_count, cgn.saves) AS save_count,
           COALESCE(ump.repin_count, cgn.repins) AS repin_count,
           cgn.save_rate,
-          CASE WHEN COALESCE(ws_pdm.has_ws_vel, FALSE) THEN ump.daily_save_velocity ELSE NULL END AS daily_save_velocity,
+          ump.daily_save_velocity AS ump_daily_save_velocity,
           COALESCE(ump.clean_domain, cgn.domain) AS domain,
           COALESCE(ump.destination_url, cgn.destination_url) AS destination_url,
           COALESCE(ump.is_linkless, (COALESCE(cgn.destination_url, '') = '')) AS is_linkless,
@@ -178,23 +178,70 @@ export async function loadPinRelatedPinsContext(sql, pinId, {
           cgn.sequence_role,
           cgn.recgpt_transition_score,
           cgn.individual_prod_score,
-          cgn.extracted_at,
-          (wnp.pin_id IS NOT NULL) AS in_newborn_inbox,
-          wnp.stage AS newborn_stage,
-          COUNT(*) OVER()::int AS total_count
+          cgn.extracted_at
         FROM seed_summary ss
         JOIN candidate_graph_nodes cgn
           ON ss.seed_count > 0
          AND ss.has_crawled = TRUE
          AND cgn.seed_pin_id = ${cleanPinId}
         LEFT JOIN universal_master_pins ump ON ump.pin_id = cgn.candidate_pin_id
+      ),
+      outgoing_stats AS (
+        SELECT
+          COUNT(*)::int AS total_count,
+          COUNT(*) FILTER (WHERE pin_created_at >= NOW() - INTERVAL '30 days')::int AS live_fresh_30d_count
+        FROM base_outgoing
+      ),
+      paged_outgoing AS (
+        SELECT *
+        FROM base_outgoing
+        ORDER BY extracted_at DESC NULLS LAST, save_count DESC NULLS LAST, candidate_pin_id ASC
+        LIMIT ${clampedLimit} OFFSET ${clampedOffset}
+      ),
+      outgoing_nodes AS (
+        SELECT
+          cgn.seed_pin_id,
+          cgn.candidate_pin_id,
+          cgn.title,
+          cgn.image_url,
+          cgn.dominant_color,
+          cgn.aspect_ratio,
+          cgn.save_count,
+          cgn.repin_count,
+          cgn.save_rate,
+          CASE WHEN COALESCE(ws_pdm.has_ws_vel, FALSE) THEN cgn.ump_daily_save_velocity ELSE NULL END AS daily_save_velocity,
+          cgn.domain,
+          cgn.destination_url,
+          cgn.is_linkless,
+          cgn.is_product,
+          cgn.is_video,
+          cgn.creator_username,
+          cgn.creator_name,
+          cgn.ocr_text,
+          cgn.pin_created_at,
+          cgn.age_days,
+          cgn.provenance_engine,
+          cgn.sequence_role,
+          cgn.recgpt_transition_score,
+          cgn.individual_prod_score,
+          cgn.extracted_at,
+          (wnp.pin_id IS NOT NULL) AS in_newborn_inbox,
+          wnp.stage AS newborn_stage
+        FROM paged_outgoing cgn
+        CROSS JOIN seed_summary ss
         LEFT JOIN workspace_newborn_pins wnp
           ON wnp.workspace_id = ${wid}
          AND wnp.pin_id = cgn.candidate_pin_id
         LEFT JOIN LATERAL (
-          SELECT (COUNT(DISTINCT pdm.recorded_date) >= 2) AS has_ws_vel
+          SELECT (COUNT(*) >= 2 AND MAX(pdm.recorded_date) > MIN(pdm.recorded_date)) AS has_ws_vel
           FROM pins_daily_metrics pdm
           WHERE pdm.pin_id = cgn.candidate_pin_id
+            AND (
+              GREATEST(
+                COALESCE(ss.ws_anchor_ts, cgn.extracted_at, NOW()),
+                COALESCE(cgn.extracted_at, ss.ws_anchor_ts, NOW())
+              ) AT TIME ZONE 'UTC'
+            )::date < (NOW() AT TIME ZONE 'UTC')::date
             AND pdm.recorded_date >= (
               GREATEST(
                 COALESCE(ss.ws_anchor_ts, cgn.extracted_at, NOW()),
@@ -202,20 +249,6 @@ export async function loadPinRelatedPinsContext(sql, pinId, {
               ) AT TIME ZONE 'UTC'
             )::date
         ) ws_pdm ON TRUE
-        ORDER BY cgn.extracted_at DESC NULLS LAST, COALESCE(ump.save_count, cgn.saves) DESC NULLS LAST, cgn.candidate_pin_id ASC
-        LIMIT ${clampedLimit} OFFSET ${clampedOffset}
-      ),
-      live_fresh_stats AS (
-        SELECT
-          COUNT(*) FILTER (
-            WHERE COALESCE(ump_f.created_at_pinterest, cgn_f.pin_created_at) >= NOW() - INTERVAL '30 days'
-          )::int AS live_fresh_30d_count
-        FROM seed_summary ss
-        JOIN candidate_graph_nodes cgn_f
-          ON ss.seed_count > 0
-         AND ss.has_crawled = TRUE
-         AND cgn_f.seed_pin_id = ${cleanPinId}
-        LEFT JOIN universal_master_pins ump_f ON ump_f.pin_id = cgn_f.candidate_pin_id
       ),
       reverse_nodes AS (
         SELECT DISTINCT ON (cgn_r.seed_pin_id)
@@ -269,18 +302,8 @@ export async function loadPinRelatedPinsContext(sql, pinId, {
         ss.ws_last_crawled_at,
         ss.seed_status,
         (SELECT cluster_last_crawled_at FROM cluster_meta LIMIT 1) AS cluster_last_crawled_at,
-        COALESCE((SELECT live_fresh_30d_count FROM live_fresh_stats LIMIT 1), 0)::int AS live_fresh_30d_count,
-        COALESCE(
-          (SELECT MAX(total_count) FROM outgoing_nodes),
-          CASE
-            WHEN ${clampedOffset} > 0 AND ss.seed_count > 0 AND ss.has_crawled = TRUE THEN (
-              SELECT COUNT(*)::int
-              FROM candidate_graph_nodes cgn_c
-              WHERE cgn_c.seed_pin_id = ${cleanPinId}
-            )
-            ELSE 0
-          END
-        )::int AS total_related_pins,
+        COALESCE((SELECT live_fresh_30d_count FROM outgoing_stats LIMIT 1), 0)::int AS live_fresh_30d_count,
+        COALESCE((SELECT total_count FROM outgoing_stats LIMIT 1), 0)::int AS total_related_pins,
         COALESCE(
           (SELECT jsonb_agg(to_jsonb(on_row) ORDER BY on_row.extracted_at DESC NULLS LAST, on_row.save_count DESC NULLS LAST, on_row.candidate_pin_id ASC) FROM outgoing_nodes on_row),
           '[]'::jsonb

@@ -278,7 +278,7 @@ export async function runTargetHelpersAndDispatchDedupBouncebackTests() {
       assert.equal(mismatchCompId.statusCode, 400);
       assert.equal(dispatched.length, 0);
 
-      // 5a. Fleet batch deduplication preserves first-seen order: ['watch_alpha', 'watch_beta', 'WATCH_ALPHA'] -> ['watch_alpha', 'watch_beta']
+      // 5a. Fleet batch deduplication preserves first-seen order in 1 CSV dispatch: ['watch_alpha', 'watch_beta', 'WATCH_ALPHA'] -> 'watch_alpha,watch_beta'
       dispatched = [];
       const fleetDedup = await app.inject({
         method: 'POST', url: '/api/creators/dispatch-crawl', headers: WS_HEADERS(2), remoteAddress: '127.0.0.116',
@@ -287,7 +287,7 @@ export async function runTargetHelpersAndDispatchDedupBouncebackTests() {
       assert.equal(fleetDedup.statusCode, 202, `Fleet dedup failed: ${fleetDedup.body}`);
       assert.equal(fleetDedup.json().dispatched_count, 2);
       assert.equal(fleetDedup.json().total, 2);
-      assert.deepEqual(dispatched, ['watch_alpha', 'watch_beta']);
+      assert.deepEqual(dispatched, ['watch_alpha,watch_beta']);
 
       // 5b. Direct batch deduplication preserves first-seen order (strictly 2 pulse executions, not 3)
       const directDedup = await app.inject({

@@ -12,15 +12,44 @@
  *    background SWR errors NEVER reject or resolve foreground `forceRefresh` callers to `undefined`.
  */
 
+function estimateApproxBytes(key, value) {
+  let bytes = Buffer.byteLength(String(key || ''), 'utf8') + 64;
+  if (value === null || value === undefined) return bytes;
+  const seen = new WeakSet();
+  const stack = [value];
+  for (let visited = 0; stack.length > 0 && visited < 4096; visited++) {
+    const cur = stack.pop();
+    if (cur === null || cur === undefined) { bytes += 4; continue; }
+    const t = typeof cur;
+    if (t === 'string') { bytes += Buffer.byteLength(cur, 'utf8'); continue; }
+    if (t === 'number' || t === 'boolean' || t === 'bigint') { bytes += 8; continue; }
+    if (t !== 'object') { bytes += 16; continue; }
+    if (ArrayBuffer.isView(cur)) { bytes += cur.byteLength; continue; }
+    if (cur instanceof Date) { bytes += 32; continue; }
+    if (seen.has(cur)) continue;
+    seen.add(cur);
+    if (Array.isArray(cur)) {
+      bytes += 32 + cur.length * 8;
+      for (let i = 0; i < cur.length; i++) stack.push(cur[i]);
+    } else {
+      bytes += 48;
+      for (const [k, v] of Object.entries(cur)) { bytes += k.length + 16; stack.push(v); }
+    }
+  }
+  return bytes + stack.length * 64;
+}
+
 export class TtlSingleflightCache {
   /**
    * @param {object} [options]
    * @param {number} [options.maxEntries=512]
+   * @param {number} [options.maxBytes=0]
    * @param {number} [options.defaultTtlMs=60000]
    * @param {number} [options.defaultStaleMs=0]
    */
   constructor({
     maxEntries = 512,
+    maxBytes = 0,
     defaultTtlMs = 60_000,
     defaultStaleMs = 0,
     defaultSwrMs,
@@ -29,6 +58,7 @@ export class TtlSingleflightCache {
     nowFn = Date.now
   } = {}) {
     this.maxEntries = Math.max(1, Number(maxEntries) || 512);
+    this.maxBytes = Math.max(0, Number(maxBytes) || 0);
     this.defaultTtlMs = Math.max(1, Number(defaultTtlMs) || 60_000);
     this.defaultStaleMs = Math.max(0, Number(defaultSwrMs ?? defaultStaleMs) || 0);
     this.maxPrefixEpochs = Math.max(1, Number(maxPrefixEpochs) || 512);
@@ -36,6 +66,7 @@ export class TtlSingleflightCache {
     this.nowFn = typeof nowFn === 'function' ? nowFn : Date.now;
 
     this.store = new Map();
+    this._currentBytes = 0;
     this.inflight = new Map();
     this.swrInflight = new Map();
 
@@ -46,24 +77,19 @@ export class TtlSingleflightCache {
     this.keyEpochs = new Map();
   }
 
-  _normKey(key) {
-    return String(key);
-  }
+  _normKey(key) { return String(key); }
+  get size() { return this.store.size; }
+  get currentBytes() { return this._currentBytes; }
+  keys() { return this.store.keys(); }
+  entries() { return this.store.entries(); }
+  values() { return this.store.values(); }
 
-  get size() {
-    return this.store.size;
-  }
-
-  keys() {
-    return this.store.keys();
-  }
-
-  entries() {
-    return this.store.entries();
-  }
-
-  values() {
-    return this.store.values();
+  _deleteStoredEntry(k) {
+    const existing = this.store.get(k);
+    if (!existing) return false;
+    this.store.delete(k);
+    this._currentBytes = Math.max(0, this._currentBytes - (existing.approxBytes || 0));
+    return true;
   }
 
   _matchesPrefix(key, pfx) {
@@ -133,9 +159,7 @@ export class TtlSingleflightCache {
     const entry = this.store.get(k);
     if (!entry) return false;
     if (now >= entry.expiresAt) {
-      if (now >= entry.staleUntil) {
-        this.store.delete(k);
-      }
+      if (now >= entry.staleUntil) this._deleteStoredEntry(k);
       return false;
     }
     return true;
@@ -146,9 +170,7 @@ export class TtlSingleflightCache {
     const entry = this.store.get(k);
     if (!entry) return undefined;
     if (now >= entry.expiresAt) {
-      if (now >= entry.staleUntil) {
-        this.store.delete(k);
-      }
+      if (now >= entry.staleUntil) this._deleteStoredEntry(k);
       return undefined;
     }
     // Refresh LRU order on fresh hit
@@ -163,23 +185,27 @@ export class TtlSingleflightCache {
     const effStale = Math.max(0, Number(staleMs ?? swrMs ?? this.defaultStaleMs) || 0);
 
     if (this.store.has(k)) {
-      this.store.delete(k);
+      this._deleteStoredEntry(k);
     } else {
       while (this.store.size >= this.maxEntries) {
         const oldestKey = this.store.keys().next().value;
         if (oldestKey === undefined) break;
-        this.store.delete(oldestKey);
+        this._deleteStoredEntry(oldestKey);
       }
     }
 
-    const entry = {
-      value,
-      data: value,
-      timestamp: now,
-      expiresAt: now + effTtl,
-      staleUntil: now + effTtl + effStale
-    };
+    const approxBytes = estimateApproxBytes(k, value);
+    const entry = { value, data: value, timestamp: now, expiresAt: now + effTtl, staleUntil: now + effTtl + effStale, approxBytes };
     this.store.set(k, entry);
+    this._currentBytes += approxBytes;
+
+    if (this.maxBytes > 0) {
+      while (this._currentBytes > this.maxBytes && this.store.size > 1) {
+        const oldestKey = this.store.keys().next().value;
+        if (oldestKey === undefined || oldestKey === k) break;
+        this._deleteStoredEntry(oldestKey);
+      }
+    }
     return entry;
   }
 
@@ -191,12 +217,10 @@ export class TtlSingleflightCache {
     this._pruneEpochMapsIfNeeded();
     this.inflight.delete(k);
     this.swrInflight.delete(k);
-    return this.store.delete(k);
+    return this._deleteStoredEntry(k);
   }
 
-  clear() {
-    this.invalidate('');
-  }
+  clear() { this.invalidate(''); }
 
   /**
    * Deletes all keys across `store`, `inflight`, and `swrInflight` matching `predicate`,
@@ -205,18 +229,10 @@ export class TtlSingleflightCache {
   deleteKeysMatching(predicate) {
     if (typeof predicate !== 'function') return 0;
     const matched = new Set();
-    for (const k of this.store.keys()) {
-      if (predicate(k)) matched.add(k);
-    }
-    for (const k of this.inflight.keys()) {
-      if (predicate(k)) matched.add(k);
-    }
-    for (const k of this.swrInflight.keys()) {
-      if (predicate(k)) matched.add(k);
-    }
-    for (const k of matched) {
-      this.delete(k);
-    }
+    for (const k of this.store.keys()) { if (predicate(k)) matched.add(k); }
+    for (const k of this.inflight.keys()) { if (predicate(k)) matched.add(k); }
+    for (const k of this.swrInflight.keys()) { if (predicate(k)) matched.add(k); }
+    for (const k of matched) this.delete(k);
     return matched.size;
   }
 
@@ -246,6 +262,7 @@ export class TtlSingleflightCache {
       this.prefixEpochs.clear();
       this.keyEpochs.clear();
       this.store.clear();
+      this._currentBytes = 0;
       this.inflight.clear();
       this.swrInflight.clear();
       return;
@@ -255,21 +272,9 @@ export class TtlSingleflightCache {
     this.prefixEpochs.delete(pfx);
     this.prefixEpochs.set(pfx, nextEpoch);
     this._pruneEpochMapsIfNeeded();
-    for (const k of this.store.keys()) {
-      if (this._matchesPrefix(k, pfx)) {
-        this.store.delete(k);
-      }
-    }
-    for (const k of this.inflight.keys()) {
-      if (this._matchesPrefix(k, pfx)) {
-        this.inflight.delete(k);
-      }
-    }
-    for (const k of this.swrInflight.keys()) {
-      if (this._matchesPrefix(k, pfx)) {
-        this.swrInflight.delete(k);
-      }
-    }
+    for (const k of this.store.keys()) { if (this._matchesPrefix(k, pfx)) this._deleteStoredEntry(k); }
+    for (const k of this.inflight.keys()) { if (this._matchesPrefix(k, pfx)) this.inflight.delete(k); }
+    for (const k of this.swrInflight.keys()) { if (this._matchesPrefix(k, pfx)) this.swrInflight.delete(k); }
   }
 
   async _runWithOptionalTimeout(key, fetcher, timeoutMs) {
@@ -368,7 +373,7 @@ export class TtlSingleflightCache {
         return { value: entry.value, cached: true, stale: true };
       }
 
-      this.store.delete(k);
+      this._deleteStoredEntry(k);
     }
 
     if (!forceRefresh && this.inflight.has(k)) {

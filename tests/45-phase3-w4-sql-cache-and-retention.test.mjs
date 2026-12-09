@@ -1,0 +1,340 @@
+/**
+ * tests/45-phase3-w4-sql-cache-and-retention.test.mjs
+ *
+ * Objective 4.1 Behavioral Suite:
+ * 1. Canonical Migration 005 & CANONICAL_V6_MIGRATIONS (length 5, 0 new tables, trigram GIN indexes)
+ * 2. Hot UI SQL acceleration contracts (Q12a/b/c, Q1a, Q2, Q3b, Q3c, Q4, Q6a, Q7, Q10, Q11a, Q11b)
+ * 3. Advisory-locked domain rollup (single set_config + pg_try_advisory_xact_lock, contention skip)
+ * 4. candidate_graph_nodes HOT preservation & graph-writer-normalize extraction
+ * 5. TtlSingleflightCache maxBytes byte-budget accounting & LRU eviction + registry byte caps
+ * 6. Pure-JS/SQL batched telemetry retention pruner (Day-1 MIN anchor baseline + global-sweep gating)
+ */
+
+import { describe, it } from 'node:test';
+import assert from 'node:assert/strict';
+
+import { CANONICAL_V6_MIGRATIONS, isAppliedMapCanonicalV6 } from '../scripts/lib/migrate-cleanup.mjs';
+import { getMigrationFiles, validateMigrationContent, splitSqlStatements } from '../scripts/migrate.mjs';
+import { PINTEREST_INTERNAL_DOMAIN_SQL_REGEX } from '../src/modules/domains/domain-constants.mjs';
+import {
+  queryAutocompleteKeywords,
+  queryAutocompleteDomains,
+  queryAutocompletePins
+} from '../src/modules/search/autocomplete-queries.mjs';
+import { queryKPIs } from '../src/modules/pulse/pulse-queries-kpis.mjs';
+import { queryFoldersListWithCounts, querySingleFolderWithCounts } from '../src/modules/keywords/folders-read-sql.mjs';
+import { listCampaignTrackedPins } from '../src/modules/workspaces/campaign-tracking-service.mjs';
+import { listFolderCreatorsWithDiscovery, autoDiscoverFolderCreatorsForKeyword } from '../src/modules/keywords/folders-creators-discovery.mjs';
+import { serpWorkspaceVelocityLateralSql } from '../src/lib/sql-guards.mjs';
+import { listKeywordNewbornPins } from '../src/modules/newborn/keyword-newborn-service.mjs';
+import { listCompetitors } from '../src/modules/creators/competitors-crud.mjs';
+import { listWatchlist } from '../src/modules/workspaces/watchlist-service.mjs';
+import { loadPinMasterAndDomainSummary } from '../src/modules/pins/dossier-domain-summary.mjs';
+import { loadPinRelatedPinsContext } from '../src/modules/pins/dossier-related.mjs';
+import { refreshDomainIntelligenceRollup } from '../src/modules/domains/rollup-leaderboard-service.mjs';
+import {
+  upsertCandidateGraphEdges,
+  normalizeCreatorHandle,
+  extractCreatorAndLinkMeta,
+  normalizeCandidateGraphEdge,
+  deduplicateAndSortCandidateEdges
+} from '../src/modules/related-pins/graph-writer.mjs';
+import { TtlSingleflightCache } from '../src/lib/ttl-cache.mjs';
+import { createEdgeCachePrimitives } from '../src/http/edge-cache.mjs';
+import { crossoverCache, folderTrendsCache, pulseMemoryCache } from '../src/lib/cache-registry.mjs';
+import { RETENTION_DEFAULTS, runTelemetryRetentionPruner } from '../scripts/lib/retention-pruner.mjs';
+import { runKeywordFleetConsolidate } from '../scripts/lib/keyword-fleet-consolidate.mjs';
+import { createMockSql, loadMigrationBytes } from './helpers/mock-harness.mjs';
+
+describe('45.1 Migration 005 & CANONICAL_V6_MIGRATIONS Contract', () => {
+  it('registers 005_v6_phase3_scale_and_rate_guard canonically and enforces LF-only 0-new-table DDL', async () => {
+    assert.equal(CANONICAL_V6_MIGRATIONS.length, 5);
+    assert.deepEqual(CANONICAL_V6_MIGRATIONS[4], { version: '005', name: 'v6_phase3_scale_and_rate_guard' });
+
+    const appliedMap = new Map(CANONICAL_V6_MIGRATIONS.map((m) => [m.version, { version: m.version, name: m.name }]));
+    assert.equal(isAppliedMapCanonicalV6(appliedMap), true);
+
+    const files = getMigrationFiles();
+    assert.equal(files.length, 5);
+    const mig005 = files[4];
+    assert.equal(mig005.filename, '005_v6_phase3_scale_and_rate_guard.sql');
+
+    const raw = await loadMigrationBytes('005_v6_phase3_scale_and_rate_guard.sql');
+    assert.equal(raw.filter((b) => b === 13).length, 0, '005 must have 0 CR bytes');
+    assert.equal(raw[0] === 0xef && raw[1] === 0xbb && raw[2] === 0xbf, false, '005 must have 0 UTF-8 BOM');
+    const text = raw.toString('utf8');
+    const validation = validateMigrationContent(mig005, text);
+    assert.equal(validation.valid, true);
+    assert.equal(validation.hasConcurrently, false);
+
+    const stmts = splitSqlStatements(text.replace(/^\s*--.*$/gm, '')).join('\n');
+    for (const required of [
+      'auth_lease_owner', 'auth_lease_until', 'auth_cooldown_until',
+      'auth_daily_date', 'auth_daily_requests', 'auth_last_seen_at',
+      'idx_tk_lower_keyword_trgm', 'idx_ump_search_trgm'
+    ]) {
+      assert.ok(stmts.includes(required), `005 must contain ${required}`);
+    }
+    assert.equal(/\bCREATE\s+(?:TABLE|VIEW|MATERIALIZED\s+VIEW)\b|\bDROP\s+INDEX\b|\bCONCURRENTLY\b/i.test(stmts), false);
+  });
+});
+
+describe('45.2 Hot UI SQL Acceleration Contracts (Q12, Q1a, Q2, Q3b/c, Q4, Q6a, Q7, Q10, Q11a/b)', () => {
+  it('Q12a/b/c Cmd+K uses trigram predicates, rollup_ready InitPlan, and candidate-first pin lookup', async () => {
+    const sql = createMockSql(() => []);
+    const textNorm = { raw: 'chris', matchPattern: '%chris%', prefixPattern: 'chris%' };
+    const numNorm = { raw: '1098245059167667976', matchPattern: '%1098245059167667976%', prefixPattern: '1098245059167667976%' };
+
+    await queryAutocompleteKeywords(sql, { wid: 1, norm: textNorm, lim: 5 });
+    const q12a = sql.calls[0].sql;
+    assert.match(q12a, /WITH matched_kw AS/i);
+    assert.match(q12a, /LOWER\(tk\.keyword::text\)\s+LIKE/i);
+    assert.equal((q12a.match(/BOOL_OR\(kfi_a\.is_active\)/g) || []).length, 1, 'Q12a must compute BOOL_OR once');
+
+    await queryAutocompleteDomains(sql, { wid: 1, norm: textNorm, lim: 5 });
+    const q12b = sql.calls[1];
+    assert.match(q12b.sql, /WITH rollup_ready AS \([\s\S]*domain_intelligence_rollup/i);
+    assert.match(q12b.sql, /NOT \(SELECT ready FROM rollup_ready\)/i);
+    assert.ok(q12b.values.includes(PINTEREST_INTERNAL_DOMAIN_SQL_REGEX));
+
+    await queryAutocompletePins(sql, { wid: 1, norm: textNorm, lim: 5 });
+    const q12cText = sql.calls[2];
+    assert.match(q12cText.sql, /WITH candidate_pins AS/i);
+    assert.match(q12cText.sql, /\(LOWER\(COALESCE\(ump\.title, ''\)\) \|\| ' ' \|\| LOWER\(COALESCE\(ump\.clean_domain, ''\)\)\) LIKE/i);
+    assert.ok(q12cText.values.includes(false), 'Non-numeric query must disable numeric pin_id prefix branch');
+
+    await queryAutocompletePins(sql, { wid: 1, norm: numNorm, lim: 5 });
+    const q12cNum = sql.calls[3];
+    assert.ok(q12cNum.values.includes(true), 'Numeric query must enable numeric pin_id prefix branch');
+    assert.match(q12cNum.sql, /EXISTS \([\s\S]*competitor_board_pins cbp/i);
+  });
+
+  it('Q1a Pulse KPIs & Q2 Folders Summary preserve semantics while pruning duplicate work', async () => {
+    const sql = createMockSql(() => [{ active_domains_24h: 4 }]);
+    await queryKPIs(sql, null, 1, '24h');
+    const q1a = sql.calls[0];
+    assert.match(q1a.sql, /WITH rollup_ready AS/i);
+    assert.match(q1a.sql, /WHEN \(SELECT ready FROM rollup_ready\) THEN/i);
+    assert.match(q1a.sql, /IS NOT NULL[\s\S]*fci\.folder_id =/i, 'Q1a must gate fci cbp scan on safeFid IS NOT NULL');
+    assert.ok(q1a.sql.includes("THEN 'uploaded by user'"));
+    assert.ok(q1a.values.includes(PINTEREST_INTERNAL_DOMAIN_SQL_REGEX));
+
+    const fSql = createMockSql(() => []);
+    await queryFoldersListWithCounts(fSql, { projectId: 'default', wid: 1 });
+    await querySingleFolderWithCounts(fSql, { fid: 2, wid: 1 });
+    for (const call of fSql.calls) {
+      assert.match(call.sql, /dedup_folder_pins AS \([\s\S]*GROUP BY fps\.folder_id, fps\.pin_id/i);
+      assert.match(call.sql, /folder_pins AS MATERIALIZED \(/i);
+      assert.match(call.sql, /'catalog' AS item_source/i, 'Q2 must preserve catalog branch for entity_counts');
+      assert.doesNotMatch(call.sql, /\bpin_status\s+AS\s*\(/i, 'Q2 must eliminate redundant pin_status re-aggregation');
+    }
+  });
+
+  it('Q3b/Q3c/Q4/Q6a/Q7/Q10/Q11a/Q11b use indexable joins, pre-lateral paging, and One-Time Filters', async () => {
+    // Q3b
+    const q3bSql = createMockSql((q) => (/FROM keyword_folders/i.test(q) ? [{ id: 2, workspace_id: 1, name: 'F' }] : []));
+    await listCampaignTrackedPins(q3bSql, { folderId: 2, workspaceId: 1 });
+    const q3b = q3bSql.calls.find((c) => /FROM campaign_tracked_pins ctp/i.test(c.sql)).sql;
+    assert.match(q3b, /WITH paged_ctp AS/i);
+    assert.match(q3b, /OFFSET 1 LIMIT 1/i);
+    assert.match(q3b, /MAX\(pdm\.recorded_date\)\s*-\s*MIN\(pdm\.recorded_date\)/i);
+
+    // Q3c
+    const q3cSql = createMockSql((q) => {
+      if (/FROM keyword_folders/i.test(q) && /WHERE id =/i.test(q)) return [{ id: 2, workspace_id: 1, name: 'F', metadata: {} }];
+      if (/FROM keyword_folder_items kfi/i.test(q) && /JOIN keyword_folders f/i.test(q)) return [{ id: 2, workspace_id: 1, name: 'F', metadata: {}, auto_track_serp_creators: true }];
+      return [];
+    });
+    await listFolderCreatorsWithDiscovery(q3cSql, 2, { workspaceId: 1 });
+    await autoDiscoverFolderCreatorsForKeyword(q3cSql, 9, { workspaceId: 1 });
+    const q3cMain = q3cSql.calls.find((c) => /FROM folder_creators_serp fcs/i.test(c.sql)).sql;
+    assert.match(q3cMain, /ON LOWER\(cp\.username\) = fcs\.clean_username/i);
+
+    // Q4
+    const q4 = serpWorkspaceVelocityLateralSql(null);
+    const q4Text = String(q4.joinLateralSql);
+    assert.match(q4Text, /WHERE \(ump\.first_discovered_at AT TIME ZONE 'UTC'\)::date < \(ksp\.first_seen_at AT TIME ZONE 'UTC'\)::date/i);
+    assert.match(q4Text, /\) ws_vel ON TRUE$/i);
+
+    // Q6a
+    const q6Sql = createMockSql((q) => {
+      if (/WITH kw_workspaces/i.test(q)) return [{ owned: true, other_workspace_count: 0 }];
+      if (/FROM tracked_keywords/i.test(q)) return [{ id: 7, keyword: 'autumn decor' }];
+      return [];
+    });
+    await listKeywordNewbornPins(q6Sql, { keywordId: 7, workspaceId: 1, sort: 'saves' });
+    const q6Saves = q6Sql.calls.find((c) => /is_watchlisted/i.test(c.sql)).sql;
+    assert.match(q6Saves, /WITH paged_wnp AS/i, 'Non-velocity sort must page before pdm_anchor lateral');
+    q6Sql.calls.length = 0;
+    await listKeywordNewbornPins(q6Sql, { keywordId: 7, workspaceId: 1, sort: 'velocity' });
+    const q6Vel = q6Sql.calls.find((c) => /is_watchlisted/i.test(c.sql)).sql;
+    assert.doesNotMatch(q6Vel, /WITH paged_wnp AS/i, 'Velocity sort must compute pdm_anchor before ordering');
+
+    // Q7
+    const q7Sql = createMockSql(() => []);
+    await listCompetitors(q7Sql, { workspaceId: 1 });
+    assert.match(q7Sql.calls[0].sql, /GROUP BY fci\.competitor_id[\s\S]*\) fci_agg ON fci_agg\.competitor_id = cp\.id/i);
+    assert.equal((q7Sql.calls[0].sql.match(/FROM folder_competitor_items fci\b/g) || []).length, 1);
+
+    // Q10 & Q11a
+    const q10Sql = createMockSql(() => []);
+    await listWatchlist(q10Sql, { workspaceId: 1 });
+    assert.match(q10Sql.calls[0].sql, /dir\.domain = LOWER\(w\.entity_key\)/i);
+    assert.match(q10Sql.calls[0].sql, /df\.domain = LOWER\(w\.entity_key\)/i);
+    assert.doesNotMatch(q10Sql.calls[0].sql, /LOWER\(dir\.domain\)|LOWER\(df\.domain\)/i);
+
+    const q11aSql = createMockSql(() => []);
+    await loadPinMasterAndDomainSummary(q11aSql, '1098245059167667005', 1);
+    assert.match(q11aSql.calls[0].sql, /dir\.domain = LOWER\(pr\.clean_domain\)/i);
+    assert.match(q11aSql.calls[0].sql, /df\.domain = LOWER\(pr\.clean_domain\)/i);
+    assert.doesNotMatch(q11aSql.calls[0].sql, /LOWER\(dir\.domain\)|LOWER\(df\.domain\)/i);
+
+    // Q11b
+    const q11bSql = createMockSql(() => []);
+    await loadPinRelatedPinsContext(q11bSql, '1098245059167667005', { workspaceId: 1 });
+    const q11b = q11bSql.calls[0].sql;
+    assert.match(q11b, /base_outgoing AS MATERIALIZED/i);
+    assert.match(q11b, /FROM paged_outgoing cgn\s+CROSS JOIN seed_summary ss/i);
+    assert.doesNotMatch(q11b, /\blive_fresh_stats\b/i, 'Q11b must unify live_fresh_stats into single base_outgoing scan');
+  });
+});
+
+describe('45.3 Advisory-Locked Rollup & candidate_graph_nodes HOT Hygiene', () => {
+  it('combines set_config + pg_try_advisory_xact_lock(706165900, wid) and skips cleanly on lock contention', async () => {
+    let rollupInsertRan = false;
+    const contendedSql = createMockSql((q) => {
+      if (/pg_try_advisory_xact_lock/i.test(q)) return [{ timeout_set: '120000', lock_acquired: false }];
+      if (/INSERT INTO domain_intelligence_rollup/i.test(q)) { rollupInsertRan = true; return [{ domain: 'x.com' }]; }
+      return [];
+    });
+    const skippedRes = await refreshDomainIntelligenceRollup(contendedSql, { workspaceId: 7 });
+    assert.equal(skippedRes.success, true);
+    assert.equal(skippedRes.skipped, true);
+    assert.equal(skippedRes.workspaces_skipped, 1);
+    assert.equal(skippedRes.workspaces_refreshed, 0);
+    assert.equal(rollupInsertRan, false, 'Contended advisory lock must skip rollup write');
+    const lockCall = contendedSql.calls.find((c) => /pg_try_advisory_xact_lock/i.test(c.sql));
+    assert.ok(lockCall && /set_config/i.test(lockCall.sql) && /706165900/.test(lockCall.sql));
+    assert.ok(lockCall.values.includes(7));
+
+    const acquiredSql = createMockSql((q) => {
+      if (/pg_try_advisory_xact_lock/i.test(q)) return [{ timeout_set: '120000', lock_acquired: true }];
+      if (/INSERT INTO domain_intelligence_rollup/i.test(q)) return [{ domain: 'alpha.example' }, { domain: 'beta.example' }];
+      return [];
+    });
+    const okRes = await refreshDomainIntelligenceRollup(acquiredSql, { workspaceId: 8 });
+    assert.equal(okRes.success, true);
+    assert.equal(okRes.count, 2);
+    assert.equal(okRes.workspaces_refreshed, 1);
+    assert.equal(okRes.skipped, undefined);
+  });
+
+  it('omits extracted_at mutation on cgn conflict updates, gates with IS DISTINCT FROM, and preserves normalize exports', async () => {
+    assert.equal(normalizeCreatorHandle('  @TestCreator '), 'testcreator');
+    const meta = extractCreatorAndLinkMeta({ pinner: { username: '@chef', full_name: 'Chef &amp; Co' }, link: 'https://food.example.com/a' });
+    assert.equal(meta.creator_username, 'chef');
+    assert.equal(meta.clean_domain, 'food.example.com');
+    const norm = normalizeCandidateGraphEdge({ seed_pin_id: '100000000001', candidate_pin_id: '200000000002', title: 'Good Pin', saves: 50 });
+    assert.equal(norm.saves, 50);
+    const deduped = deduplicateAndSortCandidateEdges([
+      { seed_pin_id: '100000000001', candidate_pin_id: '200000000002', saves: 10 },
+      { seed_pin_id: '100000000001', candidate_pin_id: '200000000002', saves: 90 }
+    ]);
+    assert.equal(deduped.length, 1);
+    assert.equal(deduped[0].saves, 90);
+
+    for (const mode of ['deep', 'quick']) {
+      const sql = createMockSql(() => []);
+      await upsertCandidateGraphEdges(sql, [{ seed_pin_id: '100000000001', candidate_pin_id: '200000000002', title: 'Test', saves: 42 }], { mode });
+      const stmt = sql.calls[0].sql;
+      const updateSection = stmt.slice(stmt.indexOf('DO UPDATE SET'));
+      assert.equal(/\bextracted_at\s*=\s*NOW\(\)/i.test(updateSection), false, `${mode} conflict update must not overwrite indexed extracted_at`);
+      assert.match(updateSection, /WHERE[\s\S]*IS DISTINCT FROM candidate_graph_nodes\./i, `${mode} conflict update must gate writes with IS DISTINCT FROM`);
+    }
+  });
+});
+
+describe('45.4 TtlSingleflightCache maxBytes Accounting & LRU Byte Eviction', () => {
+  it('enforces maxBytes LRU eviction, updates currentBytes on delete/invalidate/clear, handles cycles, and wires registry caps', () => {
+    const cache = new TtlSingleflightCache({ maxEntries: 100, maxBytes: 1200, defaultTtlMs: 60_000 });
+    cache.set('k1', 'a'.repeat(400));
+    cache.set('k2', 'b'.repeat(400));
+    assert.equal(cache.size, 2);
+    assert.ok(cache.currentBytes > 800 && cache.currentBytes <= 1200);
+
+    // Touch k1 so k2 becomes least-recently-used
+    assert.equal(cache.get('k1').length, 400);
+    cache.set('k3', 'c'.repeat(400));
+    assert.equal(cache.has('k2'), false, 'LRU entry k2 must be evicted under maxBytes pressure');
+    assert.equal(cache.has('k1'), true, 'Recently accessed k1 must survive eviction');
+    assert.equal(cache.has('k3'), true);
+    assert.ok(cache.currentBytes <= 1200);
+
+    // Single entry larger than maxBytes is retained while older entries are evicted
+    cache.set('huge', 'x'.repeat(2000));
+    assert.equal(cache.size, 1);
+    assert.equal(cache.has('huge'), true);
+
+    // Circular value must never throw
+    const cyclic = { label: 'loop' };
+    cyclic.self = cyclic;
+    cache.set('cyc', cyclic);
+    assert.ok(cache.currentBytes > 0);
+
+    cache.delete('cyc');
+    assert.equal(cache.has('cyc'), false);
+    cache.invalidate('nonexistent:');
+    cache.clear();
+    assert.equal(cache.size, 0);
+    assert.equal(cache.currentBytes, 0);
+
+    // Configured production cache caps
+    assert.equal(crossoverCache.maxBytes, 32 * 1024 * 1024);
+    assert.equal(folderTrendsCache.maxBytes, 16 * 1024 * 1024);
+    assert.equal(pulseMemoryCache.maxBytes, 24 * 1024 * 1024);
+    const edge = createEdgeCachePrimitives({ requestContextStorage: null, redactSecrets: (s) => s, safeWaitUntil: () => {} });
+    assert.equal(typeof edge.getCachedOrFetch, 'function');
+  });
+});
+
+describe('45.5 Batched Telemetry Retention Pruner & Global-Sweep Gating', () => {
+  it('prunes in LIMIT batches while strictly preserving Day-1 MIN(recorded_date) baseline and runs ONLY on global sweep', async () => {
+    assert.equal(RETENTION_DEFAULTS.batchSize, 5000);
+    assert.equal(RETENTION_DEFAULTS.pdmRetentionDays, 95);
+    assert.equal(RETENTION_DEFAULTS.visualCacheBatchLimit, 10_000);
+
+    let pdmBatchCalls = 0;
+    const pruneSql = createMockSql((q) => {
+      if (/DELETE FROM pins_daily_metrics/i.test(q)) {
+        pdmBatchCalls += 1;
+        return pdmBatchCalls === 1 ? [{ pin_id: '1' }, { pin_id: '2' }] : [{ pin_id: '3' }];
+      }
+      if (/DELETE FROM keyword_serp_positions/i.test(q)) return [{ pin_id: '9' }];
+      if (/DELETE FROM keyword_serp_promoted_pins/i.test(q)) return [{ ad_identity_key: 'ad1' }];
+      if (/DELETE FROM newborn_runs/i.test(q)) return [{ id: 10 }];
+      return [];
+    });
+    const summary = await runTelemetryRetentionPruner(pruneSql, { batchSize: 2, maxBatchesPerTable: 5 });
+    assert.equal(pdmBatchCalls, 2, 'Batched pruner must loop until deleted < batchSize');
+    assert.equal(summary.pins_daily_metrics, 3);
+    assert.equal(summary.keyword_serp_positions, 1);
+    assert.equal(summary.keyword_serp_promoted_pins, 1);
+    assert.equal(summary.newborn_runs, 1);
+
+    const pdmCall = pruneSql.calls.find((c) => /DELETE FROM pins_daily_metrics/i.test(c.sql));
+    assert.match(pdmCall.sql, /SELECT MIN\(p2\.recorded_date\)\s+FROM pins_daily_metrics p2\s+WHERE p2\.pin_id = pdm\.pin_id/i);
+    const ksppCall = pruneSql.calls.find((c) => /DELETE FROM keyword_serp_promoted_pins/i.test(c.sql));
+    assert.match(ksppCall.sql, /kspp\.is_active_latest = FALSE/i);
+    const nrCall = pruneSql.calls.find((c) => /DELETE FROM newborn_runs/i.test(c.sql));
+    assert.match(nrCall.sql, /nr\.started_at </i);
+
+    // Gating: global all-workspace sweep runs retention pruner; scoped/targeted sweep does NOT
+    const globalSql = createMockSql(() => []);
+    await runKeywordFleetConsolidate({ sql: globalSql, env: { MODE: 'keyword_sweep' } });
+    assert.ok(globalSql.calls.some((c) => /DELETE FROM pins_daily_metrics/i.test(c.sql)), 'Global keyword_sweep must invoke retention pruner');
+
+    const scopedSql = createMockSql(() => []);
+    await runKeywordFleetConsolidate({ sql: scopedSql, env: { MODE: 'keyword_sweep', WORKSPACE_ID: '2' } });
+    assert.equal(scopedSql.calls.some((c) => /DELETE FROM pins_daily_metrics/i.test(c.sql)), false, 'Workspace-scoped sweep must NOT invoke global retention pruner');
+  });
+});

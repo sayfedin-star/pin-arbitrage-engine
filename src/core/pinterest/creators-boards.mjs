@@ -125,8 +125,10 @@ export async function fetchBoardsResource(username, _activeCookie = '', maxPages
   const seenBoardIds = new Set();
   let bookmark = null;
   let lastSeenBookmark = null;
+  let consecutiveEmptyPages = 0;
   let encounteredRateLimit = false;
   const pageLimit = Math.max(1, Math.min(Number(maxPages) || 45, 100));
+  const pageSize = Math.max(1, Math.min(250, Math.floor(Number(options.pageSize) || 250)));
 
   for (let page = 1; page <= pageLimit; page++) {
     const opts = {
@@ -135,7 +137,7 @@ export async function fetchBoardsResource(username, _activeCookie = '', maxPages
       field_set_key: 'profile_grid_item',
       filter_stories: false,
       username: cleanUser,
-      page_size: 50,
+      page_size: pageSize,
       group_by: 'visibility',
       include_archived: true,
       filter_all_pins: false,
@@ -189,6 +191,11 @@ export async function fetchBoardsResource(username, _activeCookie = '', maxPages
 
       const items = json.resource_response?.data || [];
       const rawList = Array.isArray(items) ? items : (items?.items || items?.boards || []);
+      if (rawList.length === 0) {
+        consecutiveEmptyPages++;
+      } else {
+        consecutiveEmptyPages = 0;
+      }
 
       for (const item of rawList) {
         if (item && (item.type === 'board' || item.id || item.node_id)) {
@@ -256,7 +263,7 @@ export async function fetchBoardsResource(username, _activeCookie = '', maxPages
         (Array.isArray(json.resource_response?.bookmarks) ? json.resource_response.bookmarks[0] : null);
       bookmark = (rawBookmark && rawBookmark !== '-end-') ? String(rawBookmark).trim() : null;
 
-      if (!bookmark || bookmark === lastSeenBookmark) break;
+      if (consecutiveEmptyPages >= 2 || !bookmark || bookmark === lastSeenBookmark) break;
       lastSeenBookmark = bookmark;
 
       if (page < pageLimit) {
@@ -307,13 +314,14 @@ export async function fetchBoardFeedResource(boardId, boardUrl, bookmark = null,
   const pathParts = srcUrl.split('/').filter(Boolean);
   const username = pathParts[0] || '';
 
+  const pageSize = Math.max(1, Math.min(250, Math.floor(Number(options.pageSize) || 250)));
   const opts = {
     board_id: cleanId,
     board_url: srcUrl,
     field_set_key: 'grid_item',
     filter_section_pins: true,
     sort: 'default',
-    page_size: 25
+    page_size: pageSize
   };
   if (bookmark) opts.bookmarks = [bookmark];
 

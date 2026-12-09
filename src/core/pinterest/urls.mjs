@@ -8,6 +8,52 @@
 import { sanitizeDestinationUrl, sanitizeHttpUrl } from '../../domain/wire-sanitizer.mjs';
 import { PINTEREST_PAGE_HEADERS, getDefaultDispatcher, pinterestFetch } from './client.mjs';
 
+const MAX_COUNT_JSON_BYTES = 2 * 1024 * 1024;
+
+async function readBoundedResponseText(res, maxBytes = MAX_COUNT_JSON_BYTES) {
+  const rawContentLength = typeof res.headers?.get === 'function' ? res.headers.get('content-length') : null;
+  if (rawContentLength !== null && rawContentLength !== '') {
+    const declaredLen = Number(rawContentLength);
+    if (Number.isFinite(declaredLen) && declaredLen > maxBytes) {
+      if (res.body && typeof res.body.cancel === 'function') {
+        await res.body.cancel().catch(() => {});
+      }
+      return { ok: false, text: '', error: 'response_too_large' };
+    }
+  }
+
+  if (res.body && typeof res.body.getReader === 'function') {
+    const reader = res.body.getReader();
+    const chunks = [];
+    let totalBytes = 0;
+    try {
+      while (true) {
+        const { done, value } = await reader.read();
+        if (done) break;
+        if (!value) continue;
+        const buf = value instanceof Uint8Array
+          ? value
+          : (typeof value === 'string' ? Buffer.from(value, 'utf8') : Buffer.from(value));
+        totalBytes += buf.byteLength;
+        if (totalBytes > maxBytes) {
+          await reader.cancel().catch(() => {});
+          return { ok: false, text: '', error: 'response_too_large' };
+        }
+        chunks.push(buf);
+      }
+    } finally {
+      try { reader.releaseLock(); } catch (_) {}
+    }
+    return { ok: true, text: Buffer.concat(chunks, totalBytes).toString('utf8') };
+  }
+
+  const text = await res.text();
+  if (Buffer.byteLength(text, 'utf8') > maxBytes) {
+    return { ok: false, text: '', error: 'response_too_large' };
+  }
+  return { ok: true, text };
+}
+
 /**
  * Canonicalizes destination article URLs specifically for api.pinterest.com/v1/urls/count.json
  * Guarantees clean string-indexed key matching on Pinterest, defusing the 100% UTM Poisoning Trap.
@@ -74,7 +120,11 @@ export async function fetchUrlGlobalSaves(rawUrl, options = {}) {
       return { ok: false, url: cleanUrl, count: 0, status: res.status, error: `http_${res.status}` };
     }
 
-    const text = await res.text();
+    const bodyRead = await readBoundedResponseText(res, MAX_COUNT_JSON_BYTES);
+    if (!bodyRead.ok) {
+      return { ok: false, url: cleanUrl, count: 0, error: bodyRead.error };
+    }
+    const text = bodyRead.text;
     const match = text.match(/receiveCount\(\s*(\{[\s\S]*\})\s*\)/);
     let count = 0;
     if (match && match[1]) {

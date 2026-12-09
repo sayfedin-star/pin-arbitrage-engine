@@ -37,15 +37,30 @@ export function parseNullableNewbornCadenceDays(raw, fieldName = 'newborn_cadenc
   return { provided: true, value: n };
 }
 
+function computeDeterministicStaggerOffsetDays(staggerKey, effectiveDays) {
+  if (staggerKey === null || staggerKey === undefined || staggerKey === '') return 0;
+  const str = String(staggerKey).trim();
+  if (!str) return 0;
+  const bucketCount = Math.min(3, Math.max(1, effectiveDays));
+  let hash = 2166136261;
+  for (let i = 0; i < str.length; i++) {
+    hash ^= str.charCodeAt(i);
+    hash = Math.imul(hash, 16777619) >>> 0;
+  }
+  return hash % bucketCount;
+}
+
 /**
  * Computes the next scheduled Newborn re-hunt timestamp (`ISO` string or `null` for Once-only).
- * Applies 2-empty-cycle auto-relaxation to `30d` when `emptyCycles >= 2` and cadence is periodic.
- * Null, undefined, empty strings, booleans, and non-numeric inputs fall back strictly to `10d`.
+ * Floors `fromDate` to UTC midnight (`00:00:00.000Z`) so off-peak crons never suffer +24h cadence slip,
+ * applies 2-empty-cycle auto-relaxation to `30d`, and optionally adds a deterministic
+ * `staggerKey` day offset (`0..min(2, effectiveDays - 1)`) to spread multi-campaign bursts.
  */
 export function computeNextNewbornRehuntAt({
   cadenceDays = 10,
   emptyCycles = 0,
-  fromDate = new Date()
+  fromDate = new Date(),
+  staggerKey = null
 } = {}) {
   const parsedDays = parseStrictFiniteNumber(cadenceDays);
   const rawDays = (parsedDays !== null && parsedDays >= 0)
@@ -56,8 +71,15 @@ export function computeNextNewbornRehuntAt({
   const parsedCycles = parseStrictFiniteNumber(emptyCycles) ?? 0;
   const effectiveDays = (parsedCycles >= 2 && baseDays < 30) ? 30 : baseDays;
   const baseDate = fromDate instanceof Date ? fromDate : new Date(fromDate);
-  const startMs = Number.isNaN(baseDate.getTime()) ? Date.now() : baseDate.getTime();
-  return new Date(startMs + (effectiveDays * DAY_MS)).toISOString();
+  const rawMs = Number.isNaN(baseDate.getTime()) ? Date.now() : baseDate.getTime();
+  const utcDate = new Date(rawMs);
+  const utcMidnightMs = Date.UTC(
+    utcDate.getUTCFullYear(),
+    utcDate.getUTCMonth(),
+    utcDate.getUTCDate()
+  );
+  const staggerOffsetDays = computeDeterministicStaggerOffsetDays(staggerKey, effectiveDays);
+  return new Date(utcMidnightMs + ((effectiveDays + staggerOffsetDays) * DAY_MS)).toISOString();
 }
 
 /**

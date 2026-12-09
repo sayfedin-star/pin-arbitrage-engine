@@ -10,6 +10,7 @@ import {
   redactSecrets,
   jsonResponse,
   methodNotAllowedResponse,
+  resolveRuntimeEnvMode,
   invalidateEdgeCache,
   invalidateWorkspaceEdgeCache
 } from '../http/security-and-response.mjs';
@@ -99,6 +100,14 @@ function buildWorkspaceSettingsPayload(rawSettings, numericWid) {
   };
 }
 
+function isSecureWorkspaceCookieRequest(request, env) {
+  return Boolean(
+    request?.protocol === 'https'
+    || String(request?.headers?.['x-forwarded-proto'] || '').toLowerCase() === 'https'
+    || resolveRuntimeEnvMode(env).isProd
+  );
+}
+
 export async function workspacesRoutesPlugin(app) {
   // 1. GET /api/workspaces
   app.get('/api/workspaces', {
@@ -132,7 +141,7 @@ export async function workspacesRoutesPlugin(app) {
 
   // 2. POST /api/workspaces/switch
   app.post('/api/workspaces/switch', async (request, reply) => {
-    const { sql } = request.paeApi;
+    const { sql, env } = request.paeApi;
     const body = await request.json().catch(() => ({}));
     const targetId = parsePositiveWorkspaceId(body.workspace_id ?? body.id);
     if (!targetId) {
@@ -142,8 +151,7 @@ export async function workspacesRoutesPlugin(app) {
     if (!ws) {
       return jsonResponse({ success: false, error: 'NOT_FOUND', message: `Workspace ${targetId} not found.` }, 404);
     }
-    const isHttps = request?.protocol === 'https';
-    reply.header('Set-Cookie', buildWorkspaceCookieHeader(ws.id, { secure: isHttps }));
+    reply.header('Set-Cookie', buildWorkspaceCookieHeader(ws.id, { secure: isSecureWorkspaceCookieRequest(request, env) }));
     return jsonResponse({
       success: true,
       active_workspace_id: ws.id,
@@ -343,11 +351,15 @@ export async function workspacesRoutesPlugin(app) {
     });
 
     const isValid = Boolean(probeRes?.valid);
-    const cookieHealth = isValid ? 'valid' : 'expired';
+    const isInconclusive = !isValid && probeRes?.inconclusive === true;
+    const targetHealth = isValid ? 'valid' : 'expired';
     const cookieLastError = isValid
       ? null
-      : redactSecrets(String(probeRes?.error || 'SESSION_EXPIRED')).slice(0, 128);
-    const probeSaved = await persistCookieProbeHealth(sql, workspaceId, cookieHealth, cookieLastError);
+      : redactSecrets(String(probeRes?.error || (isInconclusive ? 'PROBE_INCONCLUSIVE' : 'SESSION_EXPIRED'))).slice(0, 128);
+    const probeSaved = await persistCookieProbeHealth(sql, workspaceId, targetHealth, cookieLastError, {
+      preserveHealth: isInconclusive
+    });
+    const cookieHealth = isInconclusive ? (probeSaved.cookieHealth || 'untested') : targetHealth;
     await invalidateEdgeCache(`ws:${workspaceId}:`);
 
     return jsonResponse({
@@ -356,6 +368,7 @@ export async function workspacesRoutesPlugin(app) {
       has_cookie: true,
       is_configured: true,
       is_valid: isValid,
+      inconclusive: isInconclusive,
       guest_only_discovery: probeSaved.guestOnlyDiscovery,
       cookie_health: cookieHealth,
       cookie_checked_at: probeSaved.checkedAt,
@@ -404,15 +417,14 @@ export async function workspacesRoutesPlugin(app) {
   });
 
   app.delete('/api/workspaces/:id', async (request, reply) => {
-    const { sql, workspaceId } = request.paeApi;
+    const { sql, workspaceId, env } = request.paeApi;
     const resolved = resolveWorkspacePathId(request.params?.id);
     if (resolved.response) return resolved.response;
     const targetId = resolved.id;
     const deleted = await deleteWorkspace(sql, targetId);
     if (!deleted) return jsonResponse({ success: false, error: 'NOT_FOUND', message: `Workspace ${targetId} not found.` }, 404);
     if (targetId === workspaceId) {
-      const isHttps = request?.protocol === 'https';
-      reply.header('Set-Cookie', buildWorkspaceCookieHeader(DEFAULT_WORKSPACE_ID, { secure: isHttps }));
+      reply.header('Set-Cookie', buildWorkspaceCookieHeader(DEFAULT_WORKSPACE_ID, { secure: isSecureWorkspaceCookieRequest(request, env) }));
     }
     await invalidateWorkspaceEdgeCache(targetId);
     await invalidateEdgeCache('workspaces');

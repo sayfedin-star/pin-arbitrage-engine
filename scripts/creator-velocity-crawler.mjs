@@ -27,7 +27,12 @@ import fs from 'node:fs';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { normalizePinterestUsername } from '../src/domain/normalizers.mjs';
+import { matchesTargetBoard, parseTargetBoardsTokens } from '../src/domain/board-matcher.mjs';
 import { setDefaultDispatcher } from '../src/core/pinterest/index.mjs';
+import { syncCompetitorProfile } from '../src/modules/creators/competitors-crud.mjs';
+import { syncCompetitorBoards, syncCompetitorBoardPins } from '../src/modules/creators/boards-service.mjs';
+import { syncCompetitorPins } from '../src/modules/creators/creator-ingest.mjs';
+import { Semaphore } from '../src/utils.mjs';
 import { redactSecrets } from '../src/http/security-and-response.mjs';
 import {
   activeCreatorFolderFilterSql,
@@ -43,6 +48,7 @@ import {
   PHASE2_PIDGETS_DEDUP_MINUTES,
   isWatchlistFullSweepDue,
   loadWatchlistCreatorContext,
+  resolveCreatorSyncBounds,
   stampWatchlistCreatorSweep,
   updateCreatorPhase1Metadata,
   flushCreatorProfilesChunk
@@ -66,19 +72,10 @@ import {
 } from './lib/creator-velocity-phase2.mjs';
 
 export {
-  parseWorkerRuntimeEnv,
-  isWatchlistFullSweepDue,
-  loadWatchlistCreatorContext,
-  stampWatchlistCreatorSweep,
-  updateCreatorPhase1Metadata,
-  flushCreatorProfilesChunk,
-  prehydrateCreatorCatalogWithPidgets,
-  processCreatorCatalogPin,
-  purgeDeadCreatorsImmediate,
-  runPhase1ABatchPulse,
-  runPhase1BWatchlistFullSweep,
-  fetchTrackedCreatorPinsForWorker,
-  runPhase2TrackedPinsHydration
+  parseWorkerRuntimeEnv, runMultiAccountBatchWorker, isWatchlistFullSweepDue, loadWatchlistCreatorContext,
+  stampWatchlistCreatorSweep, updateCreatorPhase1Metadata, flushCreatorProfilesChunk,
+  prehydrateCreatorCatalogWithPidgets, processCreatorCatalogPin, purgeDeadCreatorsImmediate,
+  runPhase1ABatchPulse, runPhase1BWatchlistFullSweep, fetchTrackedCreatorPinsForWorker, runPhase2TrackedPinsHydration
 };
 
 const isDirectCrawlerRun = Boolean(
@@ -130,25 +127,10 @@ function parseWorkerRuntimeEnv(env = process.env) {
   const phase2FreshHours = Number.isFinite(rawPhase2FreshHours) && rawPhase2FreshHours > 0 ? rawPhase2FreshHours : 18;
 
   return {
-    mode,
-    workerIndex,
-    workerTotal,
-    hasExplicitAccountIdsEnv,
-    hasExplicitAllAccountIdsEnv,
-    targetAccountInput,
-    accountIdInput,
-    accountIdsInput,
-    allAccountIdsInput,
-    workspaceIdInput,
-    folderIdInput,
-    crawlMode,
-    maxPages,
-    personalBoardsOnly,
-    targetBoardsInput,
-    stepSummaryPath,
-    phase2MaxPins,
-    phase2MaxDeepFallback,
-    phase2FreshHours
+    mode, workerIndex, workerTotal, hasExplicitAccountIdsEnv, hasExplicitAllAccountIdsEnv,
+    targetAccountInput, accountIdInput, accountIdsInput, allAccountIdsInput, workspaceIdInput,
+    folderIdInput, crawlMode, maxPages, personalBoardsOnly, targetBoardsInput, stepSummaryPath,
+    phase2MaxPins, phase2MaxDeepFallback, phase2FreshHours
   };
 }
 
@@ -228,6 +210,121 @@ async function resolveAssignedAccountIds(dbSql, cfg) {
   return rows.map((r) => Number(r.id)).filter((id) => Number.isInteger(id) && id > 0);
 }
 
+async function runMultiAccountBatchWorker(
+  dbSql,
+  myAccounts = [],
+  cfg = {},
+  {
+    env = process.env,
+    signal = null,
+    runPhase1ABatchPulseFn = runPhase1ABatchPulse,
+    syncCompetitorProfileFn = syncCompetitorProfile,
+    syncCompetitorBoardsFn = syncCompetitorBoards,
+    syncCompetitorPinsFn = syncCompetitorPins,
+    syncCompetitorBoardPinsFn = syncCompetitorBoardPins,
+    stampWatchlistCreatorSweepFn = stampWatchlistCreatorSweep
+  } = {}
+) {
+  const accounts = Array.isArray(myAccounts) ? myAccounts.filter((a) => a && Number(a.id) > 0) : [];
+  const crawlMode = String(cfg?.crawlMode || 'sharded_boards').trim().toLowerCase();
+  const workspaceIdInput = cfg?.workspaceIdInput ?? null;
+  const personalBoardsOnly = cfg?.personalBoardsOnly !== false;
+  const targetBoardTokens = parseTargetBoardsTokens(cfg?.targetBoardsInput || '').map((s) => s.toLowerCase());
+  const hasTargetBoards = targetBoardTokens.length > 0;
+  const syncBounds = resolveCreatorSyncBounds(env, { defaultMaxPages: cfg?.maxPages ?? 1000 });
+  const targetPages = crawlMode === 'pulse_only' ? 1 : Math.min(2000, crawlMode === 'refresh' ? 3 : syncBounds.maxPages);
+
+  if (accounts.length === 0 || signal?.aborted) {
+    return { mode: 'multi_account_batch', crawlMode, accountsAssigned: 0, accountsProcessed: 0, boardsCrawled: 0, stampedCount: 0, errors: [] };
+  }
+  if (crawlMode === 'pulse_only') {
+    const phase1aRes = await runPhase1ABatchPulseFn(dbSql, accounts, {
+      signal, concurrency: 2, ownerLockedBoardsMeta: false, syncBoardsMetadata: true, workspaceId: workspaceIdInput
+    });
+    return {
+      mode: 'multi_account_batch', crawlMode, accountsAssigned: accounts.length,
+      accountsProcessed: phase1aRes.accountsProcessed, boardsCrawled: 0, stampedCount: 0, phase1aRes, errors: []
+    };
+  }
+
+  let accountsProcessed = 0, boardsCrawled = 0, stampedCount = 0;
+  const errors = [];
+  for (const acc of accounts) {
+    if (signal?.aborted) break;
+    const targetId = Number(acc.id);
+    const targetAccount = normalizePinterestUsername(acc.username) || String(acc.username || '').replace(/^@+/, '').trim().toLowerCase();
+    if (!targetAccount) continue;
+    const creatorLabel = redactCreator(targetAccount, { id: targetId, env });
+    let hadRateLimitOrFatal = false;
+
+    try {
+      const profileRes = await syncCompetitorProfileFn(dbSql, targetAccount, '', {
+        pulseOnly: false, ...(workspaceIdInput ? { workspaceId: workspaceIdInput } : {})
+      });
+      if (profileRes?.pruned) { accountsProcessed++; continue; }
+    } catch (err) {
+      const msg = redactSecrets(redactText(err?.message || String(err), { handles: [targetAccount], env }));
+      console.warn(`[MultiBatch] Profile sync warning (${creatorLabel}):`, msg);
+      errors.push(msg);
+    }
+
+    if (signal?.aborted) break;
+    try {
+      await syncCompetitorBoardsFn(dbSql, targetId, targetAccount, '');
+    } catch (err) {
+      const msg = redactSecrets(redactText(err?.message || String(err), { handles: [targetAccount], env }));
+      console.warn(`[MultiBatch] Boards sync warning (${creatorLabel}):`, msg);
+      errors.push(msg);
+    }
+
+    if (!hasTargetBoards && !signal?.aborted) {
+      try {
+        const pinRes = await syncCompetitorPinsFn(dbSql, targetId, targetAccount, {
+          mode: crawlMode === 'refresh' ? 'refresh' : (crawlMode === 'discovery' ? 'discovery' : 'sharded_boards'),
+          maxPages: targetPages, cookie: '', workspaceId: workspaceIdInput, signal
+        });
+        if (pinRes?.rate_limited || ['rate_limited', 'circuit_breaker_open', 'aborted'].includes(pinRes?.stopped_reason)) hadRateLimitOrFatal = true;
+      } catch (err) {
+        const msg = redactSecrets(redactText(err?.message || String(err), { handles: [targetAccount], env }));
+        console.warn(`[MultiBatch] Created pins warning (${creatorLabel}):`, msg);
+        errors.push(msg);
+      }
+    }
+
+    if (!signal?.aborted && (crawlMode === 'sharded_boards' || hasTargetBoards || crawlMode !== 'refresh')) {
+      try {
+        const boards = await dbSql`SELECT board_id, name, url, metadata FROM competitor_boards WHERE competitor_id = ${targetId} ORDER BY pin_count DESC NULLS LAST, board_id ASC;`;
+        let filtered = Array.isArray(boards) ? boards : [];
+        if (personalBoardsOnly) filtered = filtered.filter((b) => !b.metadata?.is_group_board && !b.metadata?.is_collaborative);
+        if (hasTargetBoards) filtered = filtered.filter((b) => matchesTargetBoard({ ...b, username: b?.username || targetAccount }, targetBoardTokens));
+        const boardSem = new Semaphore(4);
+        await Promise.allSettled(filtered.slice(0, syncBounds.maxBoards).map((b) => boardSem.run(async () => {
+          if (signal?.aborted) return;
+          try {
+            const bRes = await syncCompetitorBoardPinsFn(dbSql, targetId, targetAccount, b, {
+              mode: 'discovery', maxPages: Math.min(20, targetPages), cookie: '', workspaceId: workspaceIdInput, signal, env
+            });
+            if (bRes?.ok !== false) boardsCrawled++;
+            if (bRes?.rate_limited || ['rate_limited', 'circuit_breaker_open', 'aborted'].includes(bRes?.stopped_reason)) hadRateLimitOrFatal = true;
+          } catch (bErr) {
+            errors.push(redactSecrets(redactText(bErr?.message || String(bErr), { handles: [targetAccount], env })));
+          }
+        })));
+      } catch (bQueryErr) {
+        errors.push(redactSecrets(redactText(bQueryErr?.message || String(bQueryErr), { handles: [targetAccount], env })));
+      }
+    }
+
+    await dbSql`UPDATE competitor_profiles SET updated_at = NOW() WHERE id = ${targetId};`.catch(() => {});
+    if (!hasTargetBoards && !hadRateLimitOrFatal && !signal?.aborted) {
+      const stamped = await stampWatchlistCreatorSweepFn(dbSql, { username: targetAccount, workspaceId: workspaceIdInput, forceStamp: true }).catch(() => []);
+      stampedCount += Array.isArray(stamped) ? stamped.length : 0;
+    }
+    accountsProcessed++;
+  }
+  return { mode: 'multi_account_batch', crawlMode, accountsAssigned: accounts.length, accountsProcessed, boardsCrawled, stampedCount, errors };
+}
+
 /**
  * Main Swarm Worker Engine
  */
@@ -245,6 +342,26 @@ async function run({ sql: dbSql, signal = null, env = process.env } = {}) {
 
   if (cfg.mode === 'single_account_swarm') {
     return runSingleAccountSwarm(dbSql, { ...cfg, env }, { signal });
+  }
+  if (cfg.mode === 'multi_account_batch') {
+    const myAccountIds = await resolveAssignedAccountIds(dbSql, cfg);
+    const myAccounts = myAccountIds.length > 0
+      ? await dbSql`
+          SELECT id, username, display_name, avatar_url, bio, website_url, monthly_reach, profile_views,
+                 total_pins, total_boards, follower_count, following_count, metadata
+          FROM competitor_profiles
+          WHERE id = ANY(${myAccountIds}::int[])
+          ORDER BY array_position(${myAccountIds}::int[], id);
+        `
+      : [];
+    const batchRes = await runMultiAccountBatchWorker(dbSql, myAccounts, cfg, { env, signal });
+    console.log(`\n✅ Multi-Account Batch Worker #${cfg.workerIndex + 1}/${cfg.workerTotal} Complete: processed=${batchRes.accountsProcessed}/${batchRes.accountsAssigned}, boards=${batchRes.boardsCrawled}, stamped=${batchRes.stampedCount}.`);
+    if (cfg.stepSummaryPath) {
+      try {
+        fs.appendFileSync(cfg.stepSummaryPath, `### 🐝 Multi-Account Batch Worker #${cfg.workerIndex + 1}/${cfg.workerTotal} Summary\n\n- **Assigned Creators Processed**: **${batchRes.accountsProcessed}/${batchRes.accountsAssigned}** (Mode: \`${cfg.crawlMode}\`)\n- **Boards Crawled**: **${batchRes.boardsCrawled}** | **Watchlist Sweeps Stamped**: **${batchRes.stampedCount}**\n\n`, 'utf8');
+      } catch (_) {}
+    }
+    return batchRes;
   }
 
   // MODE A: Global Phased 20-Worker Creator Swarm

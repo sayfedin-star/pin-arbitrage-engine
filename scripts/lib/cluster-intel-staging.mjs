@@ -62,7 +62,16 @@ export async function fetchDueWatchlistPinSeeds(dbSql, {
         (${wid}::int IS NOT NULL AND w.workspace_id = ${wid}::int)
         OR (${wid}::int IS NULL AND COALESCE(ws.watchlist_pins_auto_related_enabled, FALSE) = TRUE)
       )
-      AND (w.last_swept_at IS NULL OR w.last_swept_at < NOW() - INTERVAL '14 DAYS')
+      AND (
+        w.last_swept_at IS NULL
+        OR w.last_swept_at < NOW() - MAKE_INTERVAL(
+          days => CASE
+            WHEN (ws.pin_graph_rules->>'seed_dedup_days') ~ '^[0-9]+$'
+            THEN GREATEST(1, LEAST(365, COALESCE(NULLIF((ws.pin_graph_rules->>'seed_dedup_days')::int, 0), 14)))
+            ELSE 14
+          END
+        )
+      )
       AND (cs.crawl_lease_until IS NULL OR cs.crawl_lease_until < NOW())
       AND (${shardIdx}::int IS NULL OR ${shardModSql(dbSql, 'w.entity_key', shardIdx ?? 0, effShardTot)})
     ORDER BY w.last_swept_at ASC NULLS FIRST, w.created_at ASC, w.entity_key ASC
@@ -190,8 +199,15 @@ export async function finalizeCrawledSeedStaging(dbSql, {
 
   const standaloneWid = workspaceFilterId
     ?? (Number.isSafeInteger(Number(seed.workspace_id)) && Number(seed.workspace_id) > 0 ? Number(seed.workspace_id) : null);
+  const isCleanCrawl = Boolean(
+    crawlRes &&
+    !crawlRes.aborted &&
+    !crawlRes.authFailed &&
+    !crawlRes.rateLimited &&
+    !crawlRes.failed
+  );
   const stampedWatchlistWids = new Set();
-  if (crawlRes && crawlRes.totalCandidates > 0 && standaloneWid !== null) {
+  if (isCleanCrawl && standaloneWid !== null) {
     stampedWatchlistWids.add(standaloneWid);
     await stampWatchlistPinLastSwept(dbSql, standaloneWid, seed.pin_id);
   }

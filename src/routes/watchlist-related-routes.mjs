@@ -16,7 +16,10 @@ import { parseStrictPositiveInt } from '../modules/workspaces/entity-lifecycle.m
 import { fetchLiveRelatedPinsPreview } from '../modules/keywords/visual-lens-live.mjs';
 import { extractCreatorAndLinkMeta, upsertCandidateGraphEdges } from '../modules/related-pins/graph-writer.mjs';
 import { stageRelatedCandidatesToNewbornInbox } from '../modules/related-pins/inbox-writer.mjs';
-import { launchWatchlistPinsRelatedFleet } from '../modules/related-pins/seed-deep-dispatch.mjs';
+import {
+  launchWatchlistPinsRelatedFleet,
+  drainStrandedCampaignGraphSeeds
+} from '../modules/related-pins/seed-deep-dispatch.mjs';
 
 function buildDirectCandidateEdge(seedPinId, raw) {
   const candidatePinId = extractCanonicalNumericPinId(raw);
@@ -132,14 +135,24 @@ export function registerWatchlistRelatedRoutes(app) {
         const preview = await fetchLiveRelatedPinsPreview(seedPinId, { cookie, engineMode });
         const edges = (preview?.items || []).map((item) => buildDirectCandidateEdge(seedPinId, item)).filter(Boolean);
         let stagedCount = 0;
+        const cleanPreview = Boolean(
+          preview &&
+          !preview.error &&
+          !preview.rateLimited &&
+          preview.sourceMode !== 'related_pin_feed_auth_required'
+        );
         if (edges.length > 0) {
           await upsertCandidateGraphEdges(sql, edges, { mode: 'quick', defaultSeedPinId: seedPinId });
+        }
+        if (edges.length > 0 || cleanPreview) {
           await sql`UPDATE workspace_watchlist SET last_swept_at = NOW(), updated_at = NOW() WHERE workspace_id = ${wid} AND entity_type = 'pin' AND entity_key = ${seedPinId};`;
           await sql`
             INSERT INTO cluster_seeds (pin_id, label, is_competitor, velocity, last_crawled_at)
             VALUES (${seedPinId}, ${'Watchlist Pin ' + seedPinId}, FALSE, 0, NOW())
             ON CONFLICT (pin_id) DO UPDATE SET last_crawled_at = NOW();
           `;
+        }
+        if (edges.length > 0) {
           const stageRes = await stageRelatedCandidatesToNewbornInbox(sql, { workspaceId: wid, folderId: null, seedPinId, candidates: edges, workspaceRules: wsSettings?.pin_graph_rules || {} });
           stagedCount = Number(stageRes?.staged_count || 0);
         }
@@ -206,10 +219,20 @@ export function registerWatchlistRelatedRoutes(app) {
         else errors.push({ workspace_id: wsWid, status: res.status || 502, error: res.error || 'DISPATCH_FAILED', message: res.message });
       }
 
+      const staleMinutes = body?.stale_minutes ?? body?.staleMinutes ?? 15;
+      const strandedDrain = await drainStrandedCampaignGraphSeeds(sql, {
+        workspaceId: filterWid,
+        dryRun,
+        staleMinutes,
+        limitPerWorkspace: 25,
+        env
+      });
+
       return jsonResponse({
         success: true, dry_run: dryRun, scanned_workspaces: (wsRows || []).length,
         dispatched_count: dispatched.length, skipped_count: skipped.length, error_count: errors.length,
-        dispatched, skipped, errors
+        dispatched, skipped, errors,
+        stranded_campaign_seeds: strandedDrain
       }, 200, -1);
     } catch (err) {
       return jsonResponse({ success: false, error: err?.code || 'INTERNAL_ERROR', message: redactSecrets(err?.message || String(err)) }, err?.status || 500, -1);

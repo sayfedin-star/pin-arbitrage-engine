@@ -165,10 +165,21 @@ export async function pinterestFetch(url, options = {}) {
     mergeHeadersCaseInsensitive({}, normalizeHeadersToPlainObject(incomingHeaders)),
     { zone: effectiveZone, cookie }
   );
+  const hasAuthCookieHeader = Boolean(
+    effectiveZone === 'AUTH_COOKIE' &&
+    Object.keys(outgoingHeaders).some((k) => k.toLowerCase() === 'cookie' && String(outgoingHeaders[k] || '').trim().length > 0)
+  );
+  const aimdLane = aimdController?.resolveAimdLane
+    ? aimdController.resolveAimdLane(url, hasAuthCookieHeader)
+    : url;
 
   const execNetwork = async () => {
     if (callerSignal?.aborted) {
       throw callerSignal.reason || new DOMException('The operation was aborted.', 'AbortError');
+    }
+
+    if (aimdLane === 'www_auth' && aimdController?.paceAuthRequest) {
+      await aimdController.paceAuthRequest(aimdLane, { signal: callerSignal });
     }
 
     // Acquire breaker permit AFTER AIMD slot is granted (prevents starving HALF_OPEN probes)
@@ -234,10 +245,10 @@ export async function pinterestFetch(url, options = {}) {
         if (status === 429 || status === 403 || status >= 500) {
           const retryAfterHeader = response.headers?.get?.('retry-after') ?? null;
           activeBreaker?.recordFailure?.(status, null, retryAfterHeader);
-          aimdController?.recordFailure?.(url, status);
+          aimdController?.recordFailure?.(aimdLane, status);
         } else if (status >= 200 && status < 300) {
           activeBreaker?.recordSuccess?.();
-          aimdController?.recordSuccess?.(url, elapsedMs, status);
+          aimdController?.recordSuccess?.(aimdLane, elapsedMs, status);
         } else if (status === 404) {
           activeBreaker?.recordSuccess?.();
         } else {
@@ -279,7 +290,7 @@ export async function pinterestFetch(url, options = {}) {
               activeBreaker?.releaseProbe?.();
             } else {
               if (isTimeoutError(retryErr)) {
-                aimdController?.recordFailure?.(url, 'TIMEOUT');
+                aimdController?.recordFailure?.(aimdLane, 'TIMEOUT');
               }
               probeSettled = true;
               activeBreaker?.recordFailure?.(null, retryErr);
@@ -289,7 +300,7 @@ export async function pinterestFetch(url, options = {}) {
         }
 
         if (isTimeoutError(err)) {
-          aimdController?.recordFailure?.(url, 'TIMEOUT');
+          aimdController?.recordFailure?.(aimdLane, 'TIMEOUT');
         }
         probeSettled = true;
         activeBreaker?.recordFailure?.(null, err);
@@ -309,6 +320,6 @@ export async function pinterestFetch(url, options = {}) {
   };
 
   return aimdController
-    ? await aimdController.run(url, execNetwork, callerSignal)
+    ? await aimdController.run(aimdLane, execNetwork, callerSignal)
     : await execNetwork();
 }

@@ -85,6 +85,7 @@ export async function upsertSerpPositionsBatch(tx, serpRows) {
       is_displaced, displaced_date,
       last_known_rank, last_known_guest_rank,
       vacuum_opportunity_score, prev_rank_position, prev_guest_rank_position,
+      auth_last_seen_at, guest_last_seen_at,
       crawled_at, updated_at
     )
     SELECT
@@ -94,6 +95,8 @@ export async function upsertSerpPositionsBatch(tx, serpRows) {
       CASE WHEN p.ins_is_displaced THEN NOW() ELSE NULL END,
       p.eff_last_known_rank, p.eff_last_known_guest_rank,
       p.vacuum_opportunity_score, NULL, NULL,
+      CASE WHEN p.eff_rank IS NOT NULL THEN p.eff_crawled_at ELSE NULL END,
+      CASE WHEN p.eff_guest_rank IS NOT NULL THEN p.eff_crawled_at ELSE NULL END,
       p.eff_crawled_at, NOW()
     FROM prepared p
     WHERE p.eff_rank >= 1
@@ -102,8 +105,26 @@ export async function upsertSerpPositionsBatch(tx, serpRows) {
        OR p.eff_last_known_guest_rank >= 1
     ORDER BY p.workspace_id ASC, p.keyword_id ASC, p.pin_id ASC
     ON CONFLICT (workspace_id, keyword_id, pin_id) DO UPDATE SET
-      prev_rank_position = CASE WHEN EXCLUDED.rank_position IS NOT NULL AND keyword_serp_positions.rank_position IS NOT NULL THEN keyword_serp_positions.rank_position ELSE keyword_serp_positions.prev_rank_position END,
-      prev_guest_rank_position = CASE WHEN EXCLUDED.guest_rank_position IS NOT NULL AND keyword_serp_positions.guest_rank_position IS NOT NULL THEN keyword_serp_positions.guest_rank_position ELSE keyword_serp_positions.prev_guest_rank_position END,
+      prev_rank_position = CASE
+        WHEN EXCLUDED.rank_position IS NOT NULL
+          AND keyword_serp_positions.rank_position IS NOT NULL
+          AND (
+            keyword_serp_positions.auth_last_seen_at IS NULL
+            OR (keyword_serp_positions.auth_last_seen_at AT TIME ZONE 'UTC')::date < (NOW() AT TIME ZONE 'UTC')::date
+          )
+        THEN keyword_serp_positions.rank_position
+        ELSE keyword_serp_positions.prev_rank_position
+      END,
+      prev_guest_rank_position = CASE
+        WHEN EXCLUDED.guest_rank_position IS NOT NULL
+          AND keyword_serp_positions.guest_rank_position IS NOT NULL
+          AND (
+            keyword_serp_positions.guest_last_seen_at IS NULL
+            OR (keyword_serp_positions.guest_last_seen_at AT TIME ZONE 'UTC')::date < (NOW() AT TIME ZONE 'UTC')::date
+          )
+        THEN keyword_serp_positions.guest_rank_position
+        ELSE keyword_serp_positions.prev_guest_rank_position
+      END,
       rank_position = EXCLUDED.rank_position,
       guest_rank_position = COALESCE(EXCLUDED.guest_rank_position, keyword_serp_positions.guest_rank_position),
       is_displaced = (EXCLUDED.rank_position IS NULL AND COALESCE(EXCLUDED.guest_rank_position, keyword_serp_positions.guest_rank_position) IS NULL),
@@ -114,6 +135,14 @@ export async function upsertSerpPositionsBatch(tx, serpRows) {
       last_known_rank = COALESCE(EXCLUDED.last_known_rank, EXCLUDED.rank_position, keyword_serp_positions.rank_position, keyword_serp_positions.last_known_rank),
       last_known_guest_rank = COALESCE(EXCLUDED.last_known_guest_rank, EXCLUDED.guest_rank_position, keyword_serp_positions.guest_rank_position, keyword_serp_positions.last_known_guest_rank),
       vacuum_opportunity_score = COALESCE(EXCLUDED.vacuum_opportunity_score, keyword_serp_positions.vacuum_opportunity_score),
+      auth_last_seen_at = CASE
+        WHEN EXCLUDED.rank_position IS NOT NULL THEN COALESCE(EXCLUDED.crawled_at, NOW())
+        ELSE keyword_serp_positions.auth_last_seen_at
+      END,
+      guest_last_seen_at = CASE
+        WHEN EXCLUDED.guest_rank_position IS NOT NULL THEN COALESCE(EXCLUDED.crawled_at, NOW())
+        ELSE keyword_serp_positions.guest_last_seen_at
+      END,
       crawled_at = COALESCE(EXCLUDED.crawled_at, keyword_serp_positions.crawled_at),
       updated_at = NOW()
     WHERE EXCLUDED.crawled_at IS DISTINCT FROM keyword_serp_positions.crawled_at

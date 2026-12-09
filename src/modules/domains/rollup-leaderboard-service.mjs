@@ -193,7 +193,11 @@ async function refreshSingleWorkspaceRollup(sql, wid, referenceTime) {
   const runScoped = async (timeoutMs, fn) => {
     if (typeof sql.begin === 'function') {
       return await sql.begin(async (tx) => {
-        await tx`SELECT set_config('statement_timeout', ${String(timeoutMs)}, true);`;
+        const lockRows = await tx`
+          SELECT set_config('statement_timeout', ${String(timeoutMs)}, true) AS timeout_set,
+                 pg_try_advisory_xact_lock(706165900, ${wid}) AS lock_acquired;
+        `;
+        if (lockRows?.[0]?.lock_acquired === false) return { count: 0, skipped: true };
         return await fn(tx);
       });
     }
@@ -205,7 +209,7 @@ async function refreshSingleWorkspaceRollup(sql, wid, referenceTime) {
     const liveDomains = Array.isArray(liveRows)
       ? liveRows.map((r) => String(r.domain || '').trim().toLowerCase()).filter(Boolean)
       : [];
-    return liveDomains.length;
+    return { count: liveDomains.length, skipped: false };
   });
 }
 
@@ -233,17 +237,20 @@ export async function refreshDomainIntelligenceRollup(sql, { workspaceId = null,
       }
 
       let totalCount = 0;
+      let skippedCount = 0;
       const perWorkspace = {};
       for (const targetWid of targetWorkspaceIds) {
-        const count = await refreshSingleWorkspaceRollup(sql, targetWid, referenceTime);
-        perWorkspace[targetWid] = count;
-        totalCount += count;
+        const res = await refreshSingleWorkspaceRollup(sql, targetWid, referenceTime);
+        perWorkspace[targetWid] = res.count;
+        totalCount += res.count;
+        if (res.skipped) skippedCount += 1;
       }
 
       return {
         success: true,
         count: totalCount,
-        workspaces_refreshed: targetWorkspaceIds.length,
+        workspaces_refreshed: targetWorkspaceIds.length - skippedCount,
+        ...(skippedCount > 0 ? { skipped: true, workspaces_skipped: skippedCount } : {}),
         per_workspace: perWorkspace
       };
     };

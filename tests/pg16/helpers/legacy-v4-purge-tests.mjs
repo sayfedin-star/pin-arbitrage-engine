@@ -17,7 +17,20 @@ import assert from 'node:assert/strict';
 
 import { encryptWorkspaceCookies } from '../../../scripts/encrypt-workspace-cookies.mjs';
 import { runMigrations } from '../../../scripts/migrate.mjs';
+import { runTelemetryRetentionPruner } from '../../../scripts/lib/retention-pruner.mjs';
 import { encryptSecret, decryptSecret, buildWorkspaceCookieAad } from '../../../src/lib/secret-crypto.mjs';
+import { queryAutocompleteKeywords, queryAutocompleteDomains, queryAutocompletePins } from '../../../src/modules/search/autocomplete-queries.mjs';
+import { queryKPIs } from '../../../src/modules/pulse/pulse-queries-kpis.mjs';
+import { queryFoldersListWithCounts } from '../../../src/modules/keywords/folders-read-sql.mjs';
+import { listCampaignTrackedPins } from '../../../src/modules/workspaces/campaign-tracking-service.mjs';
+import { listFolderCreatorsWithDiscovery } from '../../../src/modules/keywords/folders-creators-discovery.mjs';
+import { listKeywordNewbornPins } from '../../../src/modules/newborn/keyword-newborn-service.mjs';
+import { listCompetitors } from '../../../src/modules/creators/competitors-crud.mjs';
+import { listWatchlist } from '../../../src/modules/workspaces/watchlist-service.mjs';
+import { loadPinMasterAndDomainSummary } from '../../../src/modules/pins/dossier-domain-summary.mjs';
+import { loadPinRelatedPinsContext } from '../../../src/modules/pins/dossier-related.mjs';
+import { refreshDomainIntelligenceRollup } from '../../../src/modules/domains/rollup-leaderboard-service.mjs';
+import { upsertCandidateGraphEdges } from '../../../src/modules/related-pins/graph-writer.mjs';
 
 const TEST_KEY_HEX = '0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef';
 
@@ -138,21 +151,23 @@ export async function runPg16LegacyV4PurgeTests(sql) {
 
   // 3. Exact ci.yml Job 3 Step B: runMigrations() atomically purges 100% of V4 & rebuilds pure 36-table V6
   const purgePass = await runMigrations({ sqlClient: sql });
-  assert.equal(purgePass.applied, 4, 'Legacy V4 DB must apply 001 + 002 + 003 + 004 canonical migrations');
+  assert.equal(purgePass.applied, 5, 'Legacy V4 DB must apply 001..005 canonical migrations');
   assert.equal(purgePass.skipped, 0);
-  assert.equal(purgePass.total, 4);
+  assert.equal(purgePass.total, 5);
 
   // 4. Assert 0 stale schema_migrations rows, 0 V4 rows, 0 retired objects, and pg_trgm intact
   const migRows = await sql`SELECT version, name, checksum FROM public.schema_migrations ORDER BY version ASC;`;
-  assert.equal(migRows.length, 4, 'schema_migrations must contain strictly 4 canonical V6 rows after V4 purge');
-  assert.equal(migRows[0].version, '001');
-  assert.equal(migRows[0].name, 'clean_schema');
-  assert.equal(migRows[1].version, '002');
-  assert.equal(migRows[1].name, 'workspace_settings_watchlist_and_defaults');
-  assert.equal(migRows[2].version, '003');
-  assert.equal(migRows[2].name, 'related_engine_and_guest_discovery');
-  assert.equal(migRows[3].version, '004');
-  assert.equal(migRows[3].name, 'v6_watchlist_boards_and_studio_hygiene');
+  assert.equal(migRows.length, 5, 'schema_migrations must contain strictly 5 canonical V6 rows after V4 purge');
+  assert.deepEqual(
+    migRows.map((r) => [r.version, r.name]),
+    [
+      ['001', 'clean_schema'],
+      ['002', 'workspace_settings_watchlist_and_defaults'],
+      ['003', 'related_engine_and_guest_discovery'],
+      ['004', 'v6_watchlist_boards_and_studio_hygiene'],
+      ['005', 'v6_phase3_scale_and_rate_guard']
+    ]
+  );
 
   const [counts] = await sql`
     SELECT
@@ -167,7 +182,10 @@ export async function runPg16LegacyV4PurgeTests(sql) {
       to_regclass('public.v_legacy_v4_compat') AS retired_v4_view,
       to_regprocedure('public.pae_decode_html_entities(text)') AS retired_html_fn,
       to_regclass('public.idx_ump_root_pin_id') AS dropped_idx_root_pin_id,
-      to_regclass('public.idx_ww_entity_lookup') AS idx_ww_entity_lookup;
+      to_regclass('public.idx_ww_entity_lookup') AS idx_ww_entity_lookup,
+      to_regclass('public.idx_tk_lower_keyword_trgm') AS idx_tk_lower_keyword_trgm,
+      to_regclass('public.idx_ump_search_trgm') AS idx_ump_search_trgm,
+      to_regclass('public.idx_ump_visual_annotations_tags_gin') AS idx_ump_visual_tags_gin;
   `;
   assert.equal(Number(counts.table_count), 36, `Expected strictly 36 canonical V6 tables, got ${counts.table_count}`);
   assert.equal(Number(counts.matview_count), 0, 'Expected 0 materialized views after V4 purge');
@@ -181,6 +199,9 @@ export async function runPg16LegacyV4PurgeTests(sql) {
   assert.equal(counts.retired_html_fn, null);
   assert.equal(counts.dropped_idx_root_pin_id, null, 'idx_ump_root_pin_id must be absent on clean V6 schema');
   assert.ok(counts.idx_ww_entity_lookup, 'idx_ww_entity_lookup index must exist cleanly on rebuilt V6 schema');
+  assert.ok(counts.idx_tk_lower_keyword_trgm, '005 must create idx_tk_lower_keyword_trgm');
+  assert.ok(counts.idx_ump_search_trgm, '005 must create idx_ump_search_trgm');
+  assert.ok(counts.idx_ump_visual_tags_gin, '005 must retain idx_ump_visual_annotations_tags_gin');
 
   const [rootCol] = await sql`
     SELECT column_name
@@ -206,7 +227,7 @@ export async function runPg16LegacyV4PurgeTests(sql) {
   // 5. Re-running migrate.mjs a second time must be a fast idempotent no-op
   const noopPass = await runMigrations({ sqlClient: sql });
   assert.equal(noopPass.applied, 0, '2nd runMigrations pass after V4 purge must apply 0');
-  assert.equal(noopPass.skipped, 4, '2nd runMigrations pass after V4 purge must skip 001, 002, 003, and 004');
+  assert.equal(noopPass.skipped, 5, '2nd runMigrations pass after V4 purge must skip 001..005');
 
   // 6. Verify --force on healthy V6 DB preserves V6 data & guarded constraint/index DDL passes cleanly
   const [markerFolder] = await sql`
@@ -216,17 +237,17 @@ export async function runPg16LegacyV4PurgeTests(sql) {
   `;
   try {
     const forcePass = await runMigrations({ sqlClient: sql, force: true });
-    assert.equal(forcePass.applied, 4, '--force on V6 must re-apply 001 + 002 + 003 + 004 idempotently');
+    assert.equal(forcePass.applied, 5, '--force on V6 must re-apply 001..005 idempotently');
     const [survived] = await sql`SELECT id, name FROM public.keyword_folders WHERE id = ${markerFolder.id};`;
     assert.equal(survived?.name, 'V6 Force Preservation Marker', '--force on healthy V6 DB must NOT wipe data');
   } finally {
     await sql`DELETE FROM public.keyword_folders WHERE id = ${markerFolder.id};`;
   }
 
-  // 7. Live production simulation: 001..003 DB with active encrypted WS1 cookie -> forward-upgrade to 004
+  // 7. Live production simulation: 001..004 DB with active encrypted WS1 cookie + SERP row -> forward-upgrade to 005
   await dropPublicUserObjects(sql);
-  const upTo003 = await runMigrations({ sqlClient: sql, upToVersion: '003' });
-  assert.equal(upTo003.applied, 3, 'upToVersion=003 must apply 001, 002, and 003');
+  const upTo004 = await runMigrations({ sqlClient: sql, upToVersion: '004' });
+  assert.equal(upTo004.applied, 4, 'upToVersion=004 must apply 001..004');
   const liveCookiePlain = '_pinterest_sess=liveProdVaultPreservationTest; _auth=1';
   const liveCookieEnc = encryptSecret(liveCookiePlain, {
     aad: buildWorkspaceCookieAad(1),
@@ -237,42 +258,107 @@ export async function runPg16LegacyV4PurgeTests(sql) {
     SET pinterest_cookie_enc = ${liveCookieEnc}, cookie_health = 'valid', cookie_checked_at = NOW()
     WHERE workspace_id = 1;
   `;
-  const upgradePass = await runMigrations({ sqlClient: sql, upToVersion: '004' });
-  assert.equal(upgradePass.skipped, 3, 'Live 003->004 upgrade must skip 001, 002, and 003');
-  assert.equal(upgradePass.applied, 1, 'Live 003->004 upgrade must apply ONLY 004');
-  const [upgradedWs1] = await sql`
-    SELECT
-      pinterest_cookie_enc,
-      cookie_health,
-      min_repin_count,
-      guest_only_discovery,
-      pin_graph_rules,
-      watchlist_daily_metrics_enabled,
-      watchlist_full_sweep_enabled,
-      watchlist_pins_auto_related_enabled,
-      watchlist_pins_related_limit
-    FROM public.workspace_settings
-    WHERE workspace_id = 1;
+  const [kwSeed] = await sql`
+    INSERT INTO public.tracked_keywords (keyword, canonical_keyword)
+    VALUES ('christmas wreath ideas', 'christmas-wreath-ideas')
+    RETURNING id;
   `;
-  assert.equal(upgradedWs1?.pinterest_cookie_enc, liveCookieEnc, '004 upgrade must preserve WS1 ciphertext byte-for-byte');
+  await sql`
+    INSERT INTO public.universal_master_pins (pin_id, title, clean_domain, is_repin, save_count)
+    VALUES ('1098245059167667005', 'Christmas Wreath DIY', 'holidaycraft.example.com', FALSE, 450);
+  `;
+  await sql`
+    INSERT INTO public.keyword_serp_positions (workspace_id, keyword_id, pin_id, rank_position, crawled_at)
+    VALUES (1, ${kwSeed.id}, '1098245059167667005', 3, '2026-12-01T10:00:00Z'::timestamptz);
+  `;
+  const upgradePass = await runMigrations({ sqlClient: sql, upToVersion: '005' });
+  assert.equal(upgradePass.skipped, 4, 'Live 004->005 upgrade must skip 001..004');
+  assert.equal(upgradePass.applied, 1, 'Live 004->005 upgrade must apply ONLY 005');
+  const [upgradedWs1] = await sql`
+    SELECT pinterest_cookie_enc, cookie_health, auth_lease_owner, auth_cooldown_until, auth_daily_requests
+    FROM public.workspace_settings WHERE workspace_id = 1;
+  `;
+  assert.equal(upgradedWs1?.pinterest_cookie_enc, liveCookieEnc, '005 upgrade must preserve WS1 ciphertext byte-for-byte');
   assert.equal(
     decryptSecret(upgradedWs1?.pinterest_cookie_enc, {
       aad: buildWorkspaceCookieAad(1),
       env: { COOKIE_ENCRYPTION_KEY: TEST_KEY_HEX }
     }),
     liveCookiePlain,
-    'Preserved WS1 cookie must decrypt cleanly after 004 forward migration'
+    'Preserved WS1 cookie must decrypt cleanly after 005 forward migration'
   );
   assert.equal(upgradedWs1?.cookie_health, 'valid');
-  assert.equal(Number(upgradedWs1?.min_repin_count), 1500);
-  assert.equal(upgradedWs1?.guest_only_discovery, false);
-  assert.equal(Number(upgradedWs1?.pin_graph_rules?.min_repins), 1500);
-  assert.equal(upgradedWs1?.pin_graph_rules?.engine_mode, 'seo_pure');
-  assert.equal(upgradedWs1?.watchlist_daily_metrics_enabled, true);
-  assert.equal(upgradedWs1?.watchlist_full_sweep_enabled, true);
-  assert.equal(upgradedWs1?.watchlist_pins_auto_related_enabled, false);
-  assert.equal(Number(upgradedWs1?.watchlist_pins_related_limit), 30);
-  // Restore clean WS1 state for subsequent PG16 suites
+  assert.equal(upgradedWs1?.auth_lease_owner, null);
+  assert.equal(upgradedWs1?.auth_cooldown_until, null);
+  assert.equal(Number(upgradedWs1?.auth_daily_requests), 0);
+
+  const [backfilledSerp] = await sql`
+    SELECT auth_last_seen_at, crawled_at
+    FROM public.keyword_serp_positions
+    WHERE workspace_id = 1 AND keyword_id = ${kwSeed.id} AND pin_id = '1098245059167667005';
+  `;
+  assert.ok(backfilledSerp?.auth_last_seen_at, '005 must backfill keyword_serp_positions.auth_last_seen_at from crawled_at');
+  assert.equal(new Date(backfilledSerp.auth_last_seen_at).toISOString(), new Date(backfilledSerp.crawled_at).toISOString());
+
+  // 8. PG16 Retention Pruner Day-1 Anchor Baseline Preservation + Expired Row Pruning Proof
+  await sql`
+    INSERT INTO public.pins_daily_metrics (pin_id, recorded_date, save_count, repin_count)
+    VALUES
+      ('1098245059167667005', (CURRENT_DATE - 180), 100, 10),
+      ('1098245059167667005', (CURRENT_DATE - 120), 250, 25),
+      ('1098245059167667005', (CURRENT_DATE - 10), 420, 42);
+  `;
+  const pruneSummary = await runTelemetryRetentionPruner(sql, { batchSize: 100, pdmRetentionDays: 95 });
+  assert.equal(pruneSummary.pins_daily_metrics, 1, 'Retention pruner must delete only non-anchor >95d pins_daily_metrics row');
+  const survivingPdm = await sql`
+    SELECT (CURRENT_DATE - recorded_date)::int AS age_days
+    FROM public.pins_daily_metrics
+    WHERE pin_id = '1098245059167667005'
+    ORDER BY recorded_date ASC;
+  `;
+  assert.deepEqual(survivingPdm.map((r) => Number(r.age_days)), [180, 10], 'Day-1 MIN(recorded_date) baseline row (180d old) and recent row (10d) must both survive');
+
+  // 9. Real-PG16 Execution Smoke Verification for all Objective-4.1 Accelerated Queries, Rollup Lock & cgn HOT Upsert
+  await sql`INSERT INTO public.workspace_keywords (workspace_id, keyword_id, is_active) VALUES (1, ${kwSeed.id}, TRUE) ON CONFLICT DO NOTHING;`;
+  const [smokeFolder] = await sql`INSERT INTO public.keyword_folders (workspace_id, name, project_id) VALUES (1, 'PG16 Phase3 Smoke', 'default') RETURNING id;`;
+  const normSmoke = { raw: 'christmas', matchPattern: '%christmas%', prefixPattern: 'christmas%' };
+  const [kwHits, domHits, pinHits, kpiRes, folderRes, ctpRes, fcRes, nbRes, compRes, wlRes, domSumRes, relRes, rollupRes] = await Promise.all([
+    queryAutocompleteKeywords(sql, { wid: 1, norm: normSmoke, lim: 5 }),
+    queryAutocompleteDomains(sql, { wid: 1, norm: { raw: 'holiday', matchPattern: '%holiday%', prefixPattern: 'holiday%' }, lim: 5 }),
+    queryAutocompletePins(sql, { wid: 1, norm: normSmoke, lim: 5 }),
+    queryKPIs(sql, null, 1, '24h'),
+    queryFoldersListWithCounts(sql, { projectId: 'default', wid: 1 }),
+    listCampaignTrackedPins(sql, { folderId: smokeFolder.id, workspaceId: 1 }),
+    listFolderCreatorsWithDiscovery(sql, smokeFolder.id, { workspaceId: 1 }),
+    listKeywordNewbornPins(sql, { keywordId: kwSeed.id, workspaceId: 1, sort: 'recent' }),
+    listCompetitors(sql, { workspaceId: 1 }),
+    listWatchlist(sql, { workspaceId: 1 }),
+    loadPinMasterAndDomainSummary(sql, '1098245059167667005', 1),
+    loadPinRelatedPinsContext(sql, '1098245059167667005', { workspaceId: 1 }),
+    refreshDomainIntelligenceRollup(sql, { workspaceId: 1, throwOnError: true })
+  ]);
+  assert.equal(kwHits.length, 1);
+  assert.ok(Array.isArray(domHits) && Array.isArray(pinHits) && pinHits.length === 1);
+  assert.ok(kpiRes && Array.isArray(folderRes) && Array.isArray(ctpRes) && Array.isArray(fcRes.all_creators));
+  assert.ok(nbRes.success && Array.isArray(compRes) && Array.isArray(wlRes.items) && domSumRes.pin && relRes && rollupRes.success);
+
+  // Verify candidate_graph_nodes HOT preservation: unchanged re-upsert preserves extracted_at
+  const cgnEdge = [{ seed_pin_id: '1098245059167667005', candidate_pin_id: '1098245059167667099', title: 'Wreath Edge', saves: 100, repins: 20 }];
+  await upsertCandidateGraphEdges(sql, cgnEdge, { mode: 'quick' });
+  const [cgnBefore] = await sql`SELECT extracted_at FROM public.candidate_graph_nodes WHERE seed_pin_id = '1098245059167667005' AND candidate_pin_id = '1098245059167667099';`;
+  await upsertCandidateGraphEdges(sql, cgnEdge, { mode: 'quick' });
+  const [cgnAfter] = await sql`SELECT extracted_at FROM public.candidate_graph_nodes WHERE seed_pin_id = '1098245059167667005' AND candidate_pin_id = '1098245059167667099';`;
+  assert.equal(new Date(cgnAfter.extracted_at).toISOString(), new Date(cgnBefore.extracted_at).toISOString(), 'Unchanged cgn upsert must preserve extracted_at (HOT hygiene)');
+
+  // Cleanup test fixtures and restore clean WS1 state for subsequent PG16 suites
+  await sql`DELETE FROM public.candidate_graph_nodes WHERE seed_pin_id = '1098245059167667005';`;
+  await sql`DELETE FROM public.domain_intelligence_rollup WHERE workspace_id = 1;`;
+  await sql`DELETE FROM public.keyword_folders WHERE id = ${smokeFolder.id};`;
+  await sql`DELETE FROM public.pins_daily_metrics WHERE pin_id = '1098245059167667005';`;
+  await sql`DELETE FROM public.keyword_serp_positions WHERE pin_id = '1098245059167667005';`;
+  await sql`DELETE FROM public.workspace_keywords WHERE workspace_id = 1 AND keyword_id = ${kwSeed.id};`;
+  await sql`DELETE FROM public.universal_master_pins WHERE pin_id = '1098245059167667005';`;
+  await sql`DELETE FROM public.tracked_keywords WHERE id = ${kwSeed.id};`;
   await sql`
     UPDATE public.workspace_settings
     SET pinterest_cookie_enc = NULL, cookie_health = 'missing', cookie_checked_at = NULL, cookie_last_error = NULL

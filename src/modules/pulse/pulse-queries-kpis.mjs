@@ -208,7 +208,13 @@ export async function queryKPIs(sql, folderIdNum = null, wid = 1, windowParam = 
   });
 
   const q = sqlFrag`
-    WITH base_serp_and_tracked AS MATERIALIZED (
+    WITH rollup_ready AS (
+      SELECT (
+        ${safeFid}::int IS NULL
+        AND EXISTS (SELECT 1 FROM domain_intelligence_rollup WHERE workspace_id = ${safeWid} LIMIT 1)
+      ) AS ready
+    ),
+    base_serp_and_tracked AS MATERIALIZED (
       SELECT
         ksp.pin_id,
         ksp.first_seen_at AS entry_ts,
@@ -277,22 +283,26 @@ export async function queryKPIs(sql, folderIdNum = null, wid = 1, windowParam = 
     ),
     domain_pin_universe AS (
       SELECT pin_id FROM base_serp_and_tracked
+      WHERE NOT (SELECT ready FROM rollup_ready)
       UNION
       SELECT wnp.pin_id
       FROM workspace_newborn_pins wnp
-      WHERE wnp.workspace_id = ${safeWid}
+      WHERE NOT (SELECT ready FROM rollup_ready)
+        AND wnp.workspace_id = ${safeWid}
         AND wnp.stage <> 'discarded'
         AND (${safeFid}::int IS NULL OR wnp.folder_id = ${safeFid}::int)
       UNION
       SELECT ww.entity_key AS pin_id
       FROM workspace_watchlist ww
-      WHERE ${safeFid}::int IS NULL
+      WHERE NOT (SELECT ready FROM rollup_ready)
+        AND ${safeFid}::int IS NULL
         AND ww.workspace_id = ${safeWid}
         AND ww.entity_type = 'pin'
       UNION
       SELECT wctp.pin_id
       FROM workspace_creator_tracked_pins wctp
-      WHERE ${safeFid}::int IS NULL
+      WHERE NOT (SELECT ready FROM rollup_ready)
+        AND ${safeFid}::int IS NULL
         AND wctp.workspace_id = ${safeWid}
         AND wctp.is_active = TRUE
       UNION
@@ -306,15 +316,18 @@ export async function queryKPIs(sql, folderIdNum = null, wid = 1, windowParam = 
        AND ww_fs.is_paused = FALSE
        AND LOWER(ww_fs.entity_key) = LOWER(cp.username)
       JOIN competitor_board_pins cbp ON cbp.competitor_id = fci.competitor_id
-      WHERE fci.workspace_id = ${safeWid}
+      WHERE NOT (SELECT ready FROM rollup_ready)
+        AND ${safeFid}::int IS NOT NULL
+        AND fci.workspace_id = ${safeWid}
         AND fci.is_active = TRUE
-        AND (${safeFid}::int IS NULL OR fci.folder_id = ${safeFid}::int)
+        AND fci.folder_id = ${safeFid}::int
       UNION
       SELECT cbp.pin_id
       FROM workspace_watchlist ww_fs
       JOIN competitor_profiles cp ON LOWER(cp.username) = LOWER(ww_fs.entity_key)
       JOIN competitor_board_pins cbp ON cbp.competitor_id = cp.id
-      WHERE ${safeFid}::int IS NULL
+      WHERE NOT (SELECT ready FROM rollup_ready)
+        AND ${safeFid}::int IS NULL
         AND ww_fs.workspace_id = ${safeWid}
         AND ww_fs.entity_type = 'creator'
         AND ww_fs.sweep_mode = 'full_sweep'
@@ -329,18 +342,28 @@ export async function queryKPIs(sql, folderIdNum = null, wid = 1, windowParam = 
         END AS resolved_domain
       FROM domain_pin_universe dpu
       JOIN universal_master_pins ump ON ump.pin_id = dpu.pin_id
-      WHERE COALESCE(ump.is_repin, FALSE) = FALSE
+      WHERE NOT (SELECT ready FROM rollup_ready)
+        AND COALESCE(ump.is_repin, FALSE) = FALSE
     )
     SELECT
       COUNT(DISTINCT ws.pin_id)::bigint AS total_active_serp_pins,
       COUNT(DISTINCT ws.pin_id) FILTER (WHERE ws.in_window)::bigint AS active_pins_24h,
       COUNT(DISTINCT ws.pin_id) FILTER (WHERE ws.is_hydrated = TRUE AND (ws.ws_win_gain > 0 OR ws.ws_delta_repins > 0))::bigint AS pins_gaining_in_window,
-      (
-        SELECT COUNT(*)::bigint
-        FROM canonical_domains cd
-        WHERE cd.resolved_domain IS NOT NULL
-          AND (cd.resolved_domain = 'uploaded by user' OR cd.resolved_domain !~* ${PINTEREST_INTERNAL_DOMAIN_SQL_REGEX})
-      ) AS active_domains_24h,
+      CASE
+        WHEN (SELECT ready FROM rollup_ready) THEN (
+          SELECT COUNT(*)::bigint
+          FROM domain_intelligence_rollup dir
+          WHERE dir.workspace_id = ${safeWid}
+            AND dir.total_pins > 0
+            AND (dir.domain = 'uploaded by user' OR dir.domain !~* ${PINTEREST_INTERNAL_DOMAIN_SQL_REGEX})
+        )
+        ELSE (
+          SELECT COUNT(*)::bigint
+          FROM canonical_domains cd
+          WHERE cd.resolved_domain IS NOT NULL
+            AND (cd.resolved_domain = 'uploaded by user' OR cd.resolved_domain !~* ${PINTEREST_INTERNAL_DOMAIN_SQL_REGEX})
+        )
+      END AS active_domains_24h,
       COUNT(DISTINCT ws.creator_username) FILTER (WHERE ws.in_window)::bigint AS active_creators_24h,
       COALESCE(ROUND(AVG(ws.ws_win_gain) FILTER (WHERE ws.in_window)::numeric, 2), 0)::numeric(12,2) AS avg_velocity_24h,
       COALESCE(MAX(ws.ws_win_gain) FILTER (WHERE ws.in_window), 0)::numeric(12,2) AS max_velocity_24h,

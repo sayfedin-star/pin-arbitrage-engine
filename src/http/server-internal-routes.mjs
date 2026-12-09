@@ -105,7 +105,14 @@ export function registerInternalServerRoutes(app, { env, taskQueue, getServerSql
         status: isHealthy ? 'healthy' : 'degraded',
         ...(!isHealthy ? { error: 'DB_UNAVAILABLE', message: 'Database connection unavailable.' } : {})
       };
-      if (isLoopbackIp(request.ip)) {
+      const rawPeerIp = request.raw?.socket?.remoteAddress || request.socket?.remoteAddress || '';
+      const hdrs = request.headers || {};
+      const hasProxyHeader = Boolean(
+        hdrs['cf-ray'] ||
+        hdrs['cf-connecting-ip'] ||
+        hdrs['x-forwarded-for']
+      );
+      if (isLoopbackIp(rawPeerIp) && isLoopbackIp(request.ip) && !hasProxyHeader) {
         unauthPayload.commit = getGitCommitSha(false, env);
       }
       return reply

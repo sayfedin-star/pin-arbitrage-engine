@@ -6,12 +6,14 @@
 
 import { isCreatorFolderMetadataPaused } from '../lib/sql-guards.mjs';
 import { DEFAULT_WORKSPACE_ID, resolveActivePinterestCookie } from '../modules/workspaces/context.mjs';
+import { assertPinAdmissibleInWorkspace } from '../modules/workspaces/pin-admission-sql.mjs';
 import { normalizeFolderMetadata } from '../modules/keywords/folders-crossover-helpers.mjs';
 import { invalidateFolderCache, invalidateGlobalPulseCache } from '../lib/cache-registry.mjs';
 import {
   clampLimit,
   guardDirectModeCircuitBreaker,
   invalidateWorkspaceEdgeCache,
+  isValidPinId,
   jsonResponse
 } from '../http/security-and-response.mjs';
 import { dispatchGitHubWorkflow } from '../http/github-workflow.mjs';
@@ -36,6 +38,8 @@ export {
   validateOptionalFolderParam,
   verifyRequiredCreatorTarget
 };
+
+const MAX_RELATED_DISPATCH_PIN_IDS = 50;
 
 export const CLIENT_COOKIE_FORBIDDEN_PAYLOAD = {
   success: false,
@@ -143,9 +147,62 @@ export async function handleDispatchRelatedWorkflow(request) {
   if (rawPinInput !== undefined && rawPinInput !== null && typeof rawPinInput !== 'string' && typeof rawPinInput !== 'number' && !Array.isArray(rawPinInput)) {
     return jsonResponse({ success: false, error: 'BAD_REQUEST', message: 'pin_ids must be a string or array of pin IDs.' }, 400);
   }
-  const pinIdsInputStr = Array.isArray(rawPinInput)
-    ? rawPinInput.map((p) => toSafePrimitiveString(p).trim()).filter(Boolean).join(',')
-    : toSafePrimitiveString(rawPinInput).trim();
+  const rawTokens = [];
+  if (Array.isArray(rawPinInput)) {
+    for (const item of rawPinInput) {
+      if (typeof item !== 'string' && typeof item !== 'number') {
+        return jsonResponse({ success: false, error: 'BAD_REQUEST', message: 'Each pin_id must be a valid 10-30 digit numeric Pinterest Pin ID.' }, 400);
+      }
+      const trimmed = String(item).trim();
+      if (!trimmed) {
+        return jsonResponse({ success: false, error: 'BAD_REQUEST', message: 'Each pin_id must be a valid 10-30 digit numeric Pinterest Pin ID.' }, 400);
+      }
+      rawTokens.push(trimmed);
+    }
+  } else if (rawPinInput !== undefined && rawPinInput !== null) {
+    const rawStr = toSafePrimitiveString(rawPinInput).trim();
+    if (rawStr) {
+      for (const part of rawStr.split(/[\s,]+/)) {
+        const trimmed = part.trim();
+        if (trimmed) rawTokens.push(trimmed);
+      }
+    }
+  }
+  if (rawTokens.length > MAX_RELATED_DISPATCH_PIN_IDS) {
+    return jsonResponse({
+      success: false,
+      error: 'BAD_REQUEST',
+      message: `Maximum ${MAX_RELATED_DISPATCH_PIN_IDS} pin_ids allowed per workflow dispatch.`
+    }, 400);
+  }
+  const validPinIds = [];
+  const seenPinIds = new Set();
+  for (const tok of rawTokens) {
+    if (!isValidPinId(tok)) {
+      return jsonResponse({
+        success: false,
+        error: 'BAD_REQUEST',
+        message: 'Each pin_id must be a valid 10-30 digit numeric Pinterest Pin ID.'
+      }, 400);
+    }
+    if (!seenPinIds.has(tok)) {
+      seenPinIds.add(tok);
+      validPinIds.push(tok);
+    }
+  }
+  if (validPinIds.length > 0) {
+    const { rejectedPinIds } = await assertPinAdmissibleInWorkspace(sql, validPinIds, numericWid, {
+      throwOnMissing: false
+    });
+    if (rejectedPinIds.length > 0) {
+      return jsonResponse({
+        success: false,
+        error: 'NOT_FOUND',
+        message: `Pin ${rejectedPinIds[0]} not found in current workspace.`
+      }, 404);
+    }
+  }
+  const pinIdsInputStr = validPinIds.join(',');
   const rawQuickPagesVal = body.max_pages;
   const rawQuickPages = (typeof rawQuickPagesVal === 'number' || typeof rawQuickPagesVal === 'string') ? Number(rawQuickPagesVal) : NaN;
   const maxPages = String(Number.isFinite(rawQuickPages) && rawQuickPages > 0 ? Math.min(Math.floor(rawQuickPages), 20) : 2);

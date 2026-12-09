@@ -175,15 +175,39 @@ export async function crawlSeed(sql, seed, {
     skipDelay,
     env
   });
-  const { candidatesMap, guidedSearchCapsulesMap } = crawlPagesResult;
+  const { candidatesMap, guidedSearchCapsulesMap, totalPagesFetched = 0 } = crawlPagesResult;
   let { authoritativeCandidateCounts } = crawlPagesResult;
 
   const allCandidates = Array.from(candidatesMap.values());
   const totalCandidates = allCandidates.length;
+  const aborted = Boolean(signal?.aborted);
+  const authFailed = Boolean(seedAuthState?.degraded && totalPagesFetched === 0);
+  const failed = !aborted && !authFailed && totalPagesFetched === 0;
+  const cleanZeroCompletion = totalCandidates === 0 && !aborted && !authFailed && !failed && totalPagesFetched > 0;
 
   if (totalCandidates === 0) {
-    console.warn(`[!] Warning: Zero candidates harvested for seed ${pinId}. Preserving existing database metrics and crawl state.`);
-    return { totalCandidates: 0, candidates: [], engineMode, workspacePinGraphRules };
+    if (cleanZeroCompletion) {
+      await runWithRetry(() => sql`
+        UPDATE cluster_seeds
+        SET last_crawled_at = NOW()
+        WHERE pin_id = ${pinId};
+      `);
+      console.log(`[+] Seed ${pinId} completed cleanly with 0 candidates (${totalPagesFetched} page(s) fetched); stamped cluster_seeds.last_crawled_at.`);
+    } else {
+      console.warn(`[!] Warning: Zero candidates harvested for seed ${pinId} (aborted=${aborted}, authFailed=${authFailed}, failed=${failed}). Preserving existing database metrics and crawl state.`);
+    }
+    return {
+      totalCandidates: 0,
+      candidates: [],
+      engineMode,
+      workspacePinGraphRules,
+      totalPagesFetched,
+      aborted,
+      authFailed,
+      rateLimited: false,
+      failed,
+      cleanCompletion: cleanZeroCompletion
+    };
   }
 
   const hasAuthoritativeCounts = Boolean(
@@ -398,5 +422,16 @@ export async function crawlSeed(sql, seed, {
   `);
 
   console.log(`[+] Seed ${pinId} cluster intelligence pipeline completed successfully (engine=${engineMode}).`);
-  return { totalCandidates, candidates: allCandidates, engineMode, workspacePinGraphRules };
+  return {
+    totalCandidates,
+    candidates: allCandidates,
+    engineMode,
+    workspacePinGraphRules,
+    totalPagesFetched,
+    aborted,
+    authFailed: false,
+    rateLimited: false,
+    failed: false,
+    cleanCompletion: !aborted
+  };
 }

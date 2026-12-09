@@ -18,7 +18,9 @@ import {
 } from '../workspaces/context.mjs';
 import { validateNewbornPreflightSurfaces } from './preflight-surfaces.mjs';
 import { createFleetBackedNewbornRun } from './run-queue-fleet.mjs';
+import { reapStaleNewbornRuns } from './run-queue-state.mjs';
 import { enqueueNewbornRun } from './run-queue.mjs';
+import { computeNextNewbornRehuntAt } from './settings-schedule.mjs';
 
 export { validateNewbornPreflightSurfaces };
 
@@ -49,6 +51,9 @@ export async function triggerDueNewbornRehunts(sql, {
     : null;
   const maxFolders = Math.max(1, Math.min(100, Number(limit) || 25));
   const nowIso = new Date(nowMs).toISOString();
+
+  const reapRes = await reapStaleNewbornRuns(sql, { workspaceId: targetWid, nowMs })
+    .catch(() => ({ reapedCount: 0, reapedIds: [] }));
 
   const dueFolderRows = await sql`
     SELECT
@@ -104,6 +109,7 @@ export async function triggerDueNewbornRehunts(sql, {
   const dispatched = [];
   const skipped = [];
   const errors = [];
+  const dispatchedWorkspaces = new Set();
 
   for (const row of (dueFolderRows || [])) {
     const fid = Number(row.folder_id);
@@ -113,15 +119,31 @@ export async function triggerDueNewbornRehunts(sql, {
       continue;
     }
 
+    if (dispatchedWorkspaces.has(wid)) {
+      skipped.push({ workspace_id: wid, folder_id: fid, reason: 'workspace_tick_cap_deferred' });
+      continue;
+    }
+
     const dueKeywords = (Array.isArray(row.due_keywords) ? row.due_keywords : [])
       .map((k) => String(k || '').trim().toLowerCase())
       .filter(Boolean)
-      .slice(0, 50);
+      .slice(0, 100);
 
     if (dueKeywords.length === 0) {
       skipped.push({ workspace_id: wid, folder_id: fid, reason: 'no_due_keywords' });
       continue;
     }
+
+    const folderCadenceDays = row.newborn_cadence_days !== null && row.newborn_cadence_days !== undefined
+      ? Number(row.newborn_cadence_days)
+      : Number(row.ws_default_cadence_days ?? 10);
+    const staggeredNextHuntAt = computeNextNewbornRehuntAt({
+      cadenceDays: folderCadenceDays,
+      emptyCycles: 0,
+      fromDate: new Date(nowMs),
+      staggerKey: fid
+    });
+    const scheduledShards = Math.min(2, dueKeywords.length);
 
     const scheduledOverrides = {
       discovery: {
@@ -151,10 +173,13 @@ export async function triggerDueNewbornRehunts(sql, {
         skipped.push({ workspace_id: wid, folder_id: fid, reason: preflight.error, message: preflight.message });
         continue;
       }
+      dispatchedWorkspaces.add(wid);
       dispatched.push({
         dry_run: true,
         workspace_id: wid,
         folder_id: fid,
+        shards_planned: scheduledShards,
+        next_hunt_at: staggeredNextHuntAt,
         keywords_count: dueKeywords.length,
         stripped_surfaces: preflight.stripped_surfaces,
         warnings: preflight.warnings
@@ -179,7 +204,6 @@ export async function triggerDueNewbornRehunts(sql, {
         skipped.push({ workspace_id: wid, folder_id: fid, reason: preflight.error, message: preflight.message });
         continue;
       }
-      const shards = Math.min(20, Math.max(1, Math.min(dueKeywords.length, 6)));
       const fleetRes = await createFleetBackedNewbornRun(sql, {
         runType: 'scheduled_rehunt',
         workspaceId: wid,
@@ -187,7 +211,7 @@ export async function triggerDueNewbornRehunts(sql, {
         seedQueries: dueKeywords,
         selectedKeywords: dueKeywords,
         settingsOverrides: preflight.sanitized_overrides,
-        shards,
+        shards: scheduledShards,
         dedupActiveFolderWindowHours: 6,
         nowMs,
         env
@@ -206,11 +230,22 @@ export async function triggerDueNewbornRehunts(sql, {
           message: fleetRes.message || 'Failed to dispatch scheduled Newborn re-hunt.'
         });
       } else {
+        dispatchedWorkspaces.add(wid);
+        if (staggeredNextHuntAt) {
+          await sql`
+            UPDATE keyword_folders
+            SET newborn_next_hunt_at = ${staggeredNextHuntAt}::timestamptz,
+                updated_at = NOW()
+            WHERE id = ${fid}
+              AND workspace_id = ${wid};
+          `.catch(() => {});
+        }
         dispatched.push({
           workspace_id: wid,
           folder_id: fid,
           run_id: fleetRes.run_id,
           shards_total: fleetRes.shards_total,
+          next_hunt_at: staggeredNextHuntAt,
           keywords_count: dueKeywords.length,
           stripped_surfaces: preflight.stripped_surfaces,
           warnings: preflight.warnings
@@ -232,6 +267,7 @@ export async function triggerDueNewbornRehunts(sql, {
     ok: errors.length === 0,
     dry_run: Boolean(dryRun),
     checked_at: nowIso,
+    reaped_stale_runs: Number(reapRes?.reapedCount || 0),
     due_folders_found: (dueFolderRows || []).length,
     dispatched_count: dispatched.length,
     skipped_count: skipped.length,
@@ -367,6 +403,7 @@ export async function triggerManualFolderNewbornHunt(sql, {
     selectedKeywords: targetKeywords,
     settingsOverrides: preflight.sanitized_overrides,
     shards: requestedShards,
+    dedupActiveFolderWindowHours: 6,
     env,
     wsSettings,
     verifiedFolder: folderRow

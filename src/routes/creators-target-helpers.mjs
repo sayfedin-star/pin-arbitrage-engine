@@ -264,6 +264,7 @@ export async function verifyRequiredCreatorTarget(sql, body, searchParams, numer
 
 export async function resolveCreatorBatchOrSingleTargets(sql, body, searchParams, numericWid, {
   allowUsernamesArray = false,
+  maxBatchSize = null,
   missingMessage = 'username or competitor_id is required'
 } = {}) {
   const batch = resolveCreatorBatchIds(body);
@@ -291,6 +292,16 @@ export async function resolveCreatorBatchOrSingleTargets(sql, body, searchParams
   }
 
   if (batch.hasBatch || hasUsernames) {
+    if (Number.isInteger(maxBatchSize) && maxBatchSize > 0) {
+      const uniqueIdCount = new Set(batch.ids).size;
+      const uniqueUserCount = new Set(parsedUsernames).size;
+      if (uniqueIdCount > maxBatchSize || uniqueUserCount > maxBatchSize) {
+        return {
+          ok: false,
+          response: jsonResponse(badRequest(`Batch creator request is limited to at most ${maxBatchSize} unique creators.`).payload, 400)
+        };
+      }
+    }
     const effectiveWid = Number(numericWid) || DEFAULT_WORKSPACE_ID;
     const checkBatchOwned = async (targets) => {
       if (!targets.length) return { ok: true, items: [] };

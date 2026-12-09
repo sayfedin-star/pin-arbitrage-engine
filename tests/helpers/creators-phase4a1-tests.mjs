@@ -26,6 +26,7 @@ import {
   listCreatorTrackedPins
 } from '../../src/modules/creators/tracked-pins-repo.mjs';
 import { globalPinterestCircuitBreaker } from '../../src/lib/circuit-breaker.mjs';
+import { resetPinterestCircuitBreaker } from '../../src/http/security-and-response.mjs';
 import { createMockSql } from './mock-harness.mjs';
 
 export async function runPhase4A1GuardsTests() {
@@ -101,21 +102,43 @@ export async function runPhase4A1GuardsTests() {
   assert.ok(asymInsert.sql.includes('monthly_reach') && asymInsert.sql.includes('profile_views') && asymInsert.sql.includes('last_synced_at'));
   assert.ok(asymInsert.values.includes(850), 'Asymmetric profile_views=850 must be bound in INSERT');
 
-  // P1-4: RSS 429 short-circuits immediately without recomputeBoardTotalsAndGains; empty fetch on non-empty board skips recompute; shared httpSem caps total concurrent cross-host HTTP calls <= 8
+  // P1-4 (Phase 3 RSS Isolation): www RSS 429 isolates gracefully (persists Pidgets pins, skips www BoardFeed without rate_limited abort),
+  // while Pidgets 429 and BoardFeed 429 still short-circuit immediately without recomputeBoardTotalsAndGains; empty fetch skips recompute; shared httpSem caps <= 8
   const rlSql = createMockSql(() => []);
   try {
-    const rlBoardRes = await syncCompetitorBoardPins(rlSql, 12, 'chef_rl', { board_id: '9001', name: 'Dinner', url: '/chef_rl/dinner/', pin_count: 50 }, {
+    globalPinterestCircuitBreaker.reset();
+    resetPinterestCircuitBreaker();
+    const rssIsolatedRes = await syncCompetitorBoardPins(rlSql, 12, 'chef_rl', { board_id: '9001', name: 'Dinner', url: '/chef_rl/dinner/', pin_count: 50 }, {
       usePidgets: true,
       useBoardFeed: true,
-      fetchBoardPinsPidgetsFn: async () => ({ ok: true, pins: [] }),
+      fetchBoardPinsPidgetsFn: async () => ({
+        ok: true,
+        pins: [{ pin_id: '710000000001', title: 'Pidgets Pin Survived RSS 429', save_count: 120, repin_count: 40, has_explicit_repins: true, is_hydrated: true }]
+      }),
       fetchBoardRssPubDatesFn: async () => ({ ok: false, status: 429, error: 'rate_limited', pubDatesByPinId: new Map() }),
-      fetchBoardFeedFn: async () => { throw new Error('Must short-circuit before Stage 2 BoardFeed'); }
+      fetchBoardFeedFn: async () => { throw new Error('Must skip www BoardFeed after RSS 429 trips www breaker'); }
     });
-    assert.equal(rlBoardRes.rate_limited, true);
-    assert.equal(rlBoardRes.stopped_reason, 'rate_limited');
-    assert.equal(rlSql.calls.some((c) => /UPDATE competitor_boards/i.test(c.sql)), false, 'Rate-limited board must NOT overwrite totals');
+    assert.equal(rssIsolatedRes.ok, true, 'RSS 429 must isolate and persist succeeded Pidgets pins');
+    assert.equal(rssIsolatedRes.rate_limited, false, 'RSS 429 must NOT mark Pidgets board sync rate_limited');
+    assert.equal(rssIsolatedRes.rss_degraded, true);
+    assert.equal(rssIsolatedRes.total_fetched, 1);
+    assert.equal(rlSql.calls.some((c) => /UPDATE competitor_boards/i.test(c.sql)), false, 'Truncated board must NOT overwrite totals');
+
+    globalPinterestCircuitBreaker.reset();
+    resetPinterestCircuitBreaker();
+    const pidgetsRlRes = await syncCompetitorBoardPins(rlSql, 12, 'chef_rl', { board_id: '9001', name: 'Dinner', url: '/chef_rl/dinner/', pin_count: 50 }, {
+      usePidgets: true,
+      useBoardFeed: true,
+      fetchBoardPinsPidgetsFn: async () => ({ ok: false, status: 429, error: 'pidgets_429', pins: [] }),
+      fetchBoardRssPubDatesFn: async () => ({ ok: true, pubDatesByPinId: new Map() }),
+      fetchBoardFeedFn: async () => { throw new Error('Must short-circuit on Pidgets 429 before Stage 2 BoardFeed'); }
+    });
+    assert.equal(pidgetsRlRes.rate_limited, true);
+    assert.equal(pidgetsRlRes.rate_limited_host, 'pidgets');
+    assert.equal(pidgetsRlRes.stopped_reason, 'rate_limited');
   } finally {
     globalPinterestCircuitBreaker.reset();
+    resetPinterestCircuitBreaker();
   }
 
   const emptySql = createMockSql(() => []);

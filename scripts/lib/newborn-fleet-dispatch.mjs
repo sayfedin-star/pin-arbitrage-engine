@@ -15,6 +15,7 @@ import {
   planNewbornFleetShards,
   extractSettingsOverridesFromSnapshot
 } from '../../src/modules/newborn/fleet-work-units.mjs';
+import { reapStaleNewbornRuns } from '../../src/modules/newborn/run-queue-state.mjs';
 import { parseStrictPositiveInt as parsePositiveInt } from '../../src/lib/validators.mjs';
 import { activeNewbornCampaignFilterSql } from '../../src/lib/sql-guards.mjs';
 import {
@@ -276,6 +277,13 @@ export async function runNewbornFleetDispatch({ sql, parsedArgs, env = process.e
   }
 
   const resolvedDbRunWid = parsePositiveInt(preloadedRunRow?.workspace_id) || requestedWid;
+  if (sql && typeof sql === 'function') {
+    await reapStaleNewbornRuns(sql, {
+      workspaceId: requestedMode === 'db_run' ? resolvedDbRunWid : requestedWid,
+      nowMs,
+      excludeRunId: resolvedRunId
+    }).catch(() => ({ reapedCount: 0, reapedIds: [] }));
+  }
   const targetWorkspaceIds = requestedMode === 'db_run'
     ? (resolvedDbRunWid !== null ? [resolvedDbRunWid] : [])
     : await resolveActiveWorkspaceIds(sql, requestedWid);

@@ -5,47 +5,36 @@ export function getKeywordsClientBulkMembers() {
   return `        async bulkSyncKeywords() {
           if (!this.selectedKeywordIds.length || this.isBulkLoading) return;
           this.isBulkLoading = true;
-          let queuedCount = 0;
-          let skippedCount = 0;
-          let lastErrorMsg = '';
-          let tokenMissing = false;
           try {
-            for (const id of this.selectedKeywordIds) {
-              const kwObj = this.keywords.find(k => k.id === id);
-              const res = await (window.apiFetch || fetch)(this.getApiUrl('/api/keywords/sync'), {
-                method: 'POST',
-                headers: { 'Content-Type': 'application/json' },
-                body: JSON.stringify({
-                  keyword_id: id,
-                  keyword: kwObj?.keyword || '',
-                  force: true,
-                  execution_mode: 'fleet'
-                })
-              });
-              const data = await res.json().catch(() => ({}));
-              if (res.status === 503 && data?.error === 'GITHUB_TOKEN_MISSING') {
-                tokenMissing = true;
-                break;
-              }
-              if (res.status === 202 || res.ok) {
-                queuedCount++;
-              } else {
-                skippedCount++;
-                lastErrorMsg = data?.message || data?.error || ('HTTP ' + res.status);
-              }
-            }
-            if (tokenMissing) {
+            const payload = {
+              keyword_ids: [...this.selectedKeywordIds],
+              ...(this.activeFolderId ? { folder_id: this.activeFolderId } : {}),
+              force: true,
+              execution_mode: 'fleet'
+            };
+            const res = await (window.apiFetch || fetch)(this.getApiUrl('/api/keywords/sync'), {
+              method: 'POST',
+              headers: { 'Content-Type': 'application/json' },
+              body: JSON.stringify(payload)
+            });
+            const data = await res.json().catch(() => ({}));
+            if (res.status === 503 && data?.error === 'GITHUB_TOKEN_MISSING') {
               this.showToast('Background fleet sync is unavailable because GitHub automation credentials are not configured on the server.', 'error');
-            } else if (queuedCount === 0 && skippedCount > 0) {
-              this.showToast('Sync skipped for ' + skippedCount + ' keyword(s): ' + (lastErrorMsg || 'campaign crawl paused or disabled'), 'warning');
-            } else if (skippedCount > 0) {
-              this.showToast('Queued ' + queuedCount + ' keyword(s); ' + skippedCount + ' skipped (' + (lastErrorMsg || 'paused') + ').', 'warning');
+              return;
+            }
+            if (res.status === 202 || res.ok) {
+              const queuedCount = Number(data?.dispatched_count ?? this.selectedKeywordIds.length);
+              const skippedCount = Number(data?.skipped_count || 0);
+              if (skippedCount > 0) {
+                this.showToast('Queued ' + queuedCount + ' keyword(s); ' + skippedCount + ' skipped.', 'warning');
+              } else {
+                this.showToast('Queued ' + queuedCount + ' keyword(s) for background fleet sync.', 'success');
+              }
               this.clearSelectedKeywords();
               await this.fetchKeywords(true);
             } else {
-              this.showToast('Queued ' + queuedCount + ' keyword(s) for background fleet sync.', 'success');
-              this.clearSelectedKeywords();
-              await this.fetchKeywords(true);
+              const errMsg = data?.message || data?.error || ('HTTP ' + res.status);
+              this.showToast('Sync skipped for ' + this.selectedKeywordIds.length + ' keyword(s): ' + errMsg, 'warning');
             }
           } catch (err) {
             this.showToast('Bulk sync failed: ' + err.message, 'error');

@@ -83,11 +83,11 @@ export async function loadPinMasterAndDomainSummary(sql, cleanPinId, effectiveWa
       ON dir.workspace_id = ${effectiveWatchlistWid}
      AND pr.is_linkless = FALSE
      AND pr.clean_domain IS NOT NULL
-     AND LOWER(dir.domain) = LOWER(pr.clean_domain)
+     AND dir.domain = LOWER(pr.clean_domain)
     LEFT JOIN domain_facts df
       ON pr.is_linkless = FALSE
      AND pr.clean_domain IS NOT NULL
-     AND LOWER(df.domain) = LOWER(pr.clean_domain)
+     AND df.domain = LOWER(pr.clean_domain)
     LIMIT 1;
   `.catch((err) => {
     if (typeof captureDbErr === 'function') captureDbErr(err);

@@ -5,6 +5,7 @@
  * and InstaBox Activity Lease acquisition/renewal/teardown for `fleet-runner.mjs`.
  */
 
+import crypto from 'node:crypto';
 import fs from 'node:fs';
 import path from 'node:path';
 
@@ -189,11 +190,28 @@ export function startInstaBoxActivityLease(taskNameOrOptions = 'cli-worker', may
     ? Math.max(60, Math.floor(rawTtl))
     : DEFAULT_LEASE_TTL_SECONDS;
   const pid = opts.pid ?? process.pid;
+  const envObj = opts.env && typeof opts.env === 'object' ? opts.env : process.env;
 
   const sanitizedName = String(rawTaskName || 'cli-worker')
     .replace(/[^a-zA-Z0-9_-]+/g, '-')
     .replace(/^-+|-+$/g, '') || 'cli-worker';
-  const taskId = String(opts.taskId || `pae-${sanitizedName}-${pid}`)
+
+  const runIdRaw = String(opts.githubRunId ?? envObj?.GITHUB_RUN_ID ?? '')
+    .replace(/[^a-zA-Z0-9_-]+/g, '')
+    .slice(0, 20);
+  const shardRaw = String(opts.workerIndex ?? envObj?.WORKER_INDEX ?? envObj?.SHARD_NUMBER ?? '')
+    .replace(/[^a-zA-Z0-9_-]+/g, '')
+    .slice(0, 8);
+  const nonce = crypto.randomBytes(4).toString('hex');
+  const suffix = [
+    runIdRaw ? `r${runIdRaw}` : '',
+    shardRaw ? `w${shardRaw}` : '',
+    `p${pid}`,
+    nonce
+  ].filter(Boolean).join('-');
+  const maxNameLen = Math.max(8, 96 - 5 - suffix.length);
+  const defaultTaskId = `pae-${sanitizedName.slice(0, maxNameLen)}-${suffix}`;
+  const taskId = String(opts.taskId || defaultTaskId)
     .replace(/[^a-zA-Z0-9_-]+/g, '-')
     .slice(0, 96);
 

@@ -13,22 +13,47 @@ import { PINTEREST_INTERNAL_DOMAIN_SQL_REGEX } from '../domains/domain-constants
 
 export async function queryAutocompleteKeywords(sql, { wid, norm, lim }) {
   return await sql`
+    WITH matched_kw AS (
+      SELECT
+        tk.id,
+        tk.keyword,
+        tk.canonical_keyword,
+        tk.category,
+        tk.search_volume,
+        COALESCE(kfi_act.is_active, wk.is_active, TRUE) AS is_active
+      FROM tracked_keywords tk
+      LEFT JOIN workspace_keywords wk
+        ON wk.workspace_id = ${wid} AND wk.keyword_id = tk.id
+      LEFT JOIN LATERAL (
+        SELECT
+          BOOL_OR(kfi_a.is_active) AS is_active,
+          COUNT(*) > 0 AS in_folder
+        FROM keyword_folder_items kfi_a
+        JOIN keyword_folders kf ON kf.id = kfi_a.folder_id
+        WHERE kfi_a.workspace_id = ${wid}
+          AND kf.workspace_id = ${wid}
+          AND kfi_a.keyword_id = tk.id
+      ) kfi_act ON TRUE
+      WHERE LOWER(tk.keyword::text) LIKE ${norm.matchPattern} ESCAPE '\\'
+        AND (wk.keyword_id IS NOT NULL OR kfi_act.in_folder = TRUE)
+      ORDER BY
+        CASE WHEN LOWER(tk.keyword::text) LIKE ${norm.prefixPattern} ESCAPE '\\' THEN 0 ELSE 1 END,
+        COALESCE(kfi_act.is_active, wk.is_active, TRUE) DESC,
+        tk.keyword ASC
+      LIMIT ${lim}
+    )
     SELECT
-      tk.id,
-      tk.keyword,
-      tk.canonical_keyword,
-      tk.category,
-      tk.search_volume,
-      COALESCE(
-        (SELECT BOOL_OR(kfi_a.is_active) FROM keyword_folder_items kfi_a WHERE kfi_a.workspace_id = ${wid} AND kfi_a.keyword_id = tk.id),
-        wk.is_active,
-        TRUE
-      ) AS is_active,
+      mk.id,
+      mk.keyword,
+      mk.canonical_keyword,
+      mk.category,
+      mk.search_volume,
+      mk.is_active,
       (
         SELECT COUNT(*)::int
         FROM keyword_serp_positions ksp
         WHERE ksp.workspace_id = ${wid}
-          AND ksp.keyword_id = tk.id
+          AND ksp.keyword_id = mk.id
           AND ksp.is_displaced = FALSE
           AND (ksp.rank_position >= 1 OR ksp.guest_rank_position >= 1)
           AND NOT EXISTS (
@@ -36,28 +61,11 @@ export async function queryAutocompleteKeywords(sql, { wid, norm, lim }) {
             WHERE kip.workspace_id = ${wid} AND kip.keyword_id = ksp.keyword_id AND kip.pin_id = ksp.pin_id
           )
       ) AS active_pin_count
-    FROM tracked_keywords tk
-    LEFT JOIN workspace_keywords wk
-      ON wk.workspace_id = ${wid} AND wk.keyword_id = tk.id
-    WHERE LOWER(tk.keyword) LIKE ${norm.matchPattern} ESCAPE '\\'
-      AND (
-        wk.keyword_id IS NOT NULL
-        OR EXISTS (
-          SELECT 1
-          FROM keyword_folder_items kfi
-          JOIN keyword_folders kf ON kf.id = kfi.folder_id
-          WHERE kfi.keyword_id = tk.id AND kf.workspace_id = ${wid}
-        )
-      )
+    FROM matched_kw mk
     ORDER BY
-      CASE WHEN LOWER(tk.keyword) LIKE ${norm.prefixPattern} ESCAPE '\\' THEN 0 ELSE 1 END,
-      COALESCE(
-        (SELECT BOOL_OR(kfi_a.is_active) FROM keyword_folder_items kfi_a WHERE kfi_a.workspace_id = ${wid} AND kfi_a.keyword_id = tk.id),
-        wk.is_active,
-        TRUE
-      ) DESC,
-      tk.keyword ASC
-    LIMIT ${lim};
+      CASE WHEN LOWER(mk.keyword::text) LIKE ${norm.prefixPattern} ESCAPE '\\' THEN 0 ELSE 1 END,
+      mk.is_active DESC,
+      mk.keyword ASC;
   `;
 }
 
@@ -151,10 +159,16 @@ export async function queryAutocompleteFolders(sql, { wid, projectId, norm, lim 
  */
 export async function queryAutocompleteDomains(sql, { wid, norm, lim }) {
   return await sql`
-    WITH ws_owned_pins AS (
+    WITH rollup_ready AS (
+      SELECT EXISTS (
+        SELECT 1 FROM domain_intelligence_rollup WHERE workspace_id = ${wid} LIMIT 1
+      ) AS ready
+    ),
+    ws_owned_pins AS (
       SELECT DISTINCT ksp.pin_id, (ksp.is_displaced = FALSE AND (ksp.rank_position >= 1 OR ksp.guest_rank_position >= 1)) AS is_active_serp
       FROM keyword_serp_positions ksp
-      WHERE ksp.workspace_id = ${wid}
+      WHERE NOT (SELECT ready FROM rollup_ready)
+        AND ksp.workspace_id = ${wid}
         AND (
           EXISTS (
             SELECT 1 FROM keyword_folder_items kfi
@@ -173,25 +187,26 @@ export async function queryAutocompleteDomains(sql, { wid, norm, lim }) {
       UNION ALL
       SELECT ctp.pin_id, FALSE AS is_active_serp
       FROM campaign_tracked_pins ctp
-      WHERE ctp.workspace_id = ${wid} AND ctp.is_active = TRUE
+      WHERE NOT (SELECT ready FROM rollup_ready) AND ctp.workspace_id = ${wid} AND ctp.is_active = TRUE
       UNION ALL
       SELECT wnp.pin_id, FALSE AS is_active_serp
       FROM workspace_newborn_pins wnp
-      WHERE wnp.workspace_id = ${wid} AND wnp.stage <> 'discarded'
+      WHERE NOT (SELECT ready FROM rollup_ready) AND wnp.workspace_id = ${wid} AND wnp.stage <> 'discarded'
       UNION ALL
       SELECT ww.entity_key AS pin_id, FALSE AS is_active_serp
       FROM workspace_watchlist ww
-      WHERE ww.workspace_id = ${wid} AND ww.entity_type = 'pin'
+      WHERE NOT (SELECT ready FROM rollup_ready) AND ww.workspace_id = ${wid} AND ww.entity_type = 'pin'
       UNION ALL
       SELECT wctp.pin_id, FALSE AS is_active_serp
       FROM workspace_creator_tracked_pins wctp
-      WHERE wctp.workspace_id = ${wid} AND wctp.is_active = TRUE
+      WHERE NOT (SELECT ready FROM rollup_ready) AND wctp.workspace_id = ${wid} AND wctp.is_active = TRUE
       UNION ALL
       SELECT cbp.pin_id, FALSE AS is_active_serp
       FROM workspace_watchlist ww_fs
       JOIN competitor_profiles cp ON LOWER(cp.username) = LOWER(ww_fs.entity_key)
       JOIN competitor_board_pins cbp ON cbp.competitor_id = cp.id
-      WHERE ww_fs.workspace_id = ${wid}
+      WHERE NOT (SELECT ready FROM rollup_ready)
+        AND ww_fs.workspace_id = ${wid}
         AND ww_fs.entity_type = 'creator'
         AND ww_fs.sweep_mode = 'full_sweep'
         AND ww_fs.is_paused = FALSE
@@ -223,7 +238,8 @@ export async function queryAutocompleteDomains(sql, { wid, norm, lim }) {
         JOIN universal_master_pins ump ON ump.pin_id = dp.pin_id
         WHERE COALESCE(ump.is_repin, FALSE) = FALSE
       ) sub
-      WHERE resolved_domain IS NOT NULL
+      WHERE NOT (SELECT ready FROM rollup_ready)
+        AND resolved_domain IS NOT NULL
         AND (resolved_domain = 'uploaded by user' OR resolved_domain !~* ${PINTEREST_INTERNAL_DOMAIN_SQL_REGEX})
         AND resolved_domain LIKE ${norm.matchPattern} ESCAPE '\\'
       GROUP BY resolved_domain
@@ -283,53 +299,48 @@ export async function queryAutocompleteDomains(sql, { wid, norm, lim }) {
 
 /**
  * Fast workspace-scoped server-side Pin search across `pin_id`, `title`, and `clean_domain`.
+ * Probes `idx_ump_search_trgm` (plus numeric `pin_id` prefix branch) first, then checks
+ * 6-table workspace visibility via indexed `EXISTS` semi-joins.
  */
 export async function queryAutocompletePins(sql, { wid, norm, lim }) {
+  const isNumericQuery = /^\d+$/.test(String(norm.raw || ''));
   return await sql`
-    WITH ws_pins AS (
-      SELECT DISTINCT ksp.pin_id
-      FROM keyword_serp_positions ksp
-      WHERE ksp.workspace_id = ${wid}
+    WITH candidate_pins AS (
+      SELECT
+        ump.pin_id,
+        ump.title,
+        ump.clean_domain,
+        ump.is_linkless,
+        ump.is_hydrated,
+        ump.image_url,
+        ump.creator_username,
+        ump.save_count,
+        ump.daily_save_velocity
+      FROM universal_master_pins ump
+      WHERE COALESCE(ump.is_repin, FALSE) = FALSE
+        AND (LOWER(COALESCE(ump.title, '')) || ' ' || LOWER(COALESCE(ump.clean_domain, ''))) LIKE ${norm.matchPattern} ESCAPE '\\'
         AND (
-          EXISTS (
-            SELECT 1 FROM keyword_folder_items kfi
-            JOIN keyword_folders kf ON kf.id = kfi.folder_id
-            WHERE kfi.workspace_id = ${wid} AND kf.workspace_id = ${wid} AND kfi.keyword_id = ksp.keyword_id
-          )
-          OR EXISTS (
-            SELECT 1 FROM workspace_keywords wk
-            WHERE wk.workspace_id = ${wid} AND wk.keyword_id = ksp.keyword_id AND wk.is_active = TRUE
-          )
-        )
-        AND NOT EXISTS (
-          SELECT 1 FROM keyword_ignored_pins kip
-          WHERE kip.workspace_id = ${wid} AND kip.keyword_id = ksp.keyword_id AND kip.pin_id = ksp.pin_id
+          LOWER(COALESCE(ump.title, '')) LIKE ${norm.matchPattern} ESCAPE '\\'
+          OR LOWER(COALESCE(ump.clean_domain, '')) LIKE ${norm.matchPattern} ESCAPE '\\'
         )
       UNION
-      SELECT ctp.pin_id
-      FROM campaign_tracked_pins ctp
-      WHERE ctp.workspace_id = ${wid} AND ctp.is_active = TRUE
-      UNION
-      SELECT wnp.pin_id
-      FROM workspace_newborn_pins wnp
-      WHERE wnp.workspace_id = ${wid} AND wnp.stage <> 'discarded'
-      UNION
-      SELECT ww.entity_key AS pin_id
-      FROM workspace_watchlist ww
-      WHERE ww.workspace_id = ${wid} AND ww.entity_type = 'pin'
-      UNION
-      SELECT wctp.pin_id
-      FROM workspace_creator_tracked_pins wctp
-      WHERE wctp.workspace_id = ${wid} AND wctp.is_active = TRUE
-      UNION
-      SELECT cbp.pin_id
-      FROM workspace_watchlist ww_fs
-      JOIN competitor_profiles cp ON LOWER(cp.username) = LOWER(ww_fs.entity_key)
-      JOIN competitor_board_pins cbp ON cbp.competitor_id = cp.id
-      WHERE ww_fs.workspace_id = ${wid}
-        AND ww_fs.entity_type = 'creator'
-        AND ww_fs.sweep_mode = 'full_sweep'
-        AND ww_fs.is_paused = FALSE
+      SELECT
+        ump.pin_id,
+        ump.title,
+        ump.clean_domain,
+        ump.is_linkless,
+        ump.is_hydrated,
+        ump.image_url,
+        ump.creator_username,
+        ump.save_count,
+        ump.daily_save_velocity
+      FROM universal_master_pins ump
+      WHERE ${isNumericQuery} = TRUE
+        AND COALESCE(ump.is_repin, FALSE) = FALSE
+        AND (
+          ump.pin_id = ${norm.raw}
+          OR ump.pin_id LIKE ${norm.prefixPattern} ESCAPE '\\'
+        )
     )
     SELECT
       ump.pin_id,
@@ -341,14 +352,58 @@ export async function queryAutocompletePins(sql, { wid, norm, lim }) {
       COALESCE(NULLIF(ump.creator_username, ''), '') AS creator_username,
       COALESCE(ump.save_count, 0) AS save_count,
       COALESCE(ump.daily_save_velocity, 0) AS daily_save_velocity
-    FROM ws_pins wp
-    JOIN universal_master_pins ump ON ump.pin_id = wp.pin_id
-    WHERE COALESCE(ump.is_repin, FALSE) = FALSE
-      AND (
-        ump.pin_id LIKE ${norm.prefixPattern} ESCAPE '\\'
-        OR LOWER(COALESCE(ump.title, '')) LIKE ${norm.matchPattern} ESCAPE '\\'
-        OR LOWER(COALESCE(ump.clean_domain, '')) LIKE ${norm.matchPattern} ESCAPE '\\'
+    FROM candidate_pins ump
+    WHERE (
+      EXISTS (
+        SELECT 1
+        FROM keyword_serp_positions ksp
+        WHERE ksp.workspace_id = ${wid}
+          AND ksp.pin_id = ump.pin_id
+          AND (
+            EXISTS (
+              SELECT 1 FROM keyword_folder_items kfi
+              JOIN keyword_folders kf ON kf.id = kfi.folder_id
+              WHERE kfi.workspace_id = ${wid} AND kf.workspace_id = ${wid} AND kfi.keyword_id = ksp.keyword_id
+            )
+            OR EXISTS (
+              SELECT 1 FROM workspace_keywords wk
+              WHERE wk.workspace_id = ${wid} AND wk.keyword_id = ksp.keyword_id AND wk.is_active = TRUE
+            )
+          )
+          AND NOT EXISTS (
+            SELECT 1 FROM keyword_ignored_pins kip
+            WHERE kip.workspace_id = ${wid} AND kip.keyword_id = ksp.keyword_id AND kip.pin_id = ksp.pin_id
+          )
       )
+      OR EXISTS (
+        SELECT 1 FROM campaign_tracked_pins ctp
+        WHERE ctp.workspace_id = ${wid} AND ctp.is_active = TRUE AND ctp.pin_id = ump.pin_id
+      )
+      OR EXISTS (
+        SELECT 1 FROM workspace_newborn_pins wnp
+        WHERE wnp.workspace_id = ${wid} AND wnp.stage <> 'discarded' AND wnp.pin_id = ump.pin_id
+      )
+      OR EXISTS (
+        SELECT 1 FROM workspace_watchlist ww
+        WHERE ww.workspace_id = ${wid} AND ww.entity_type = 'pin' AND ww.entity_key = ump.pin_id
+      )
+      OR EXISTS (
+        SELECT 1 FROM workspace_creator_tracked_pins wctp
+        WHERE wctp.workspace_id = ${wid} AND wctp.is_active = TRUE AND wctp.pin_id = ump.pin_id
+      )
+      OR EXISTS (
+        SELECT 1
+        FROM competitor_board_pins cbp
+        JOIN competitor_profiles cp ON cp.id = cbp.competitor_id
+        JOIN workspace_watchlist ww_fs
+          ON ww_fs.workspace_id = ${wid}
+         AND ww_fs.entity_type = 'creator'
+         AND ww_fs.sweep_mode = 'full_sweep'
+         AND ww_fs.is_paused = FALSE
+         AND LOWER(ww_fs.entity_key) = LOWER(cp.username)
+        WHERE cbp.pin_id = ump.pin_id
+      )
+    )
     ORDER BY
       CASE
         WHEN ump.pin_id = ${norm.raw} THEN 0

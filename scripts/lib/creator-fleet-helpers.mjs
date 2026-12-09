@@ -6,6 +6,7 @@
  */
 
 import { PINTEREST_CEILING_VALUE } from '../../src/core/pinterest/index.mjs';
+import { normalizePinterestUsername } from '../../src/domain/normalizers.mjs';
 import {
   activeCreatorFolderFilterSql,
   isCreatorFolderMetadataPaused,
@@ -13,6 +14,21 @@ import {
   trackedCreatorPinWatchlistGuardSql
 } from '../../src/lib/sql-guards.mjs';
 import { redactCreator } from '../../src/lib/ci-redaction.mjs';
+
+export function parseTargetAccountsCsv(rawTargetAccount = '') {
+  const tokens = Array.isArray(rawTargetAccount)
+    ? rawTargetAccount
+    : String(rawTargetAccount || '').split(',');
+  const seen = new Set();
+  const handles = [];
+  for (const raw of tokens) {
+    const clean = normalizePinterestUsername(raw);
+    if (!clean || seen.has(clean)) continue;
+    seen.add(clean);
+    handles.push(clean);
+  }
+  return handles;
+}
 
 export async function healCreatorCeilings(sql, { includeSnapshots = false } = {}) {
   try {
@@ -341,6 +357,8 @@ export async function resolveOrRegisterTargetCreator(sql, cleanTargetAccount, { 
 }
 
 export async function queryConsolidateCreatorMatrix(sql, targetAccount = '') {
+  const targetAccounts = parseTargetAccountsCsv(targetAccount);
+  const hasTargets = targetAccounts.length > 0;
   return sql`
     WITH winners_agg AS (
       SELECT LOWER(TRIM(BOTH FROM REPLACE(COALESCE(creator_username, ''), '@', ''))) AS account_username, COUNT(*)::int AS qualified_winners
@@ -375,12 +393,14 @@ export async function queryConsolidateCreatorMatrix(sql, targetAccount = '') {
     FROM competitor_profiles cp
     LEFT JOIN winners_agg wa ON wa.account_username = LOWER(TRIM(BOTH FROM REPLACE(COALESCE(cp.username, ''), '@', '')))
     LEFT JOIN catalog_agg ca ON ca.competitor_id = cp.id
-    WHERE (${targetAccount} = '' OR LOWER(TRIM(BOTH FROM REPLACE(COALESCE(cp.username, ''), '@', ''))) = LOWER(${targetAccount}))
+    WHERE (${!hasTargets} OR LOWER(TRIM(BOTH FROM REPLACE(COALESCE(cp.username, ''), '@', ''))) = ANY(${targetAccounts}::text[]))
     ORDER BY cp.monthly_reach DESC NULLS LAST, cp.id ASC;
   `;
 }
 
 export async function queryConsolidateTopRisingPins(sql, targetAccount = '') {
+  const targetAccounts = parseTargetAccountsCsv(targetAccount);
+  const hasTargets = targetAccounts.length > 0;
   return sql`
     SELECT
       pin_id,
@@ -393,7 +413,7 @@ export async function queryConsolidateTopRisingPins(sql, targetAccount = '') {
       daily_save_velocity AS velocity,
       updated_at AS last_updated_at
     FROM universal_master_pins
-    WHERE (${targetAccount} = '' OR LOWER(TRIM(BOTH FROM REPLACE(COALESCE(creator_username, ''), '@', ''))) = LOWER(${targetAccount}))
+    WHERE (${!hasTargets} OR LOWER(TRIM(BOTH FROM REPLACE(COALESCE(creator_username, ''), '@', ''))) = ANY(${targetAccounts}::text[]))
       AND daily_save_velocity > 0
       AND updated_at >= NOW() - INTERVAL '48 hours'
     ORDER BY daily_save_velocity DESC NULLS LAST

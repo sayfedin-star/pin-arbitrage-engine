@@ -278,8 +278,11 @@ export function serpWorkspaceVelocityLateralSql(
       CASE WHEN COUNT(*) >= 2 AND MAX(pdm.recorded_date) > MIN(pdm.recorded_date) THEN (ARRAY_AGG(pdm.daily_save_velocity ORDER BY pdm.recorded_date DESC))[1] ELSE NULL END AS daily_save_velocity,
       CASE WHEN COUNT(*) >= 2 AND MAX(pdm.recorded_date) > MIN(pdm.recorded_date) THEN (ARRAY_AGG(pdm.daily_repin_velocity ORDER BY pdm.recorded_date DESC))[1] ELSE NULL END AS daily_repin_velocity
     FROM pins_daily_metrics pdm
-    WHERE pdm.pin_id = ${ksp}.pin_id AND pdm.recorded_date >= (${ksp}.first_seen_at AT TIME ZONE 'UTC')::date
-  ) ${lat} ON (${ump}.first_discovered_at AT TIME ZONE 'UTC')::date < (${ksp}.first_seen_at AT TIME ZONE 'UTC')::date`;
+    WHERE (${ump}.first_discovered_at AT TIME ZONE 'UTC')::date < (${ksp}.first_seen_at AT TIME ZONE 'UTC')::date
+      AND (${ksp}.first_seen_at AT TIME ZONE 'UTC')::date < (NOW() AT TIME ZONE 'UTC')::date
+      AND pdm.pin_id = ${ksp}.pin_id
+      AND pdm.recorded_date >= (${ksp}.first_seen_at AT TIME ZONE 'UTC')::date
+  ) ${lat} ON TRUE`;
   return { selectColsSql: makeRawFragment(sql, selectParts.join(',\n        ')), joinLateralSql: makeRawFragment(sql, lateralSql) };
 }
 
