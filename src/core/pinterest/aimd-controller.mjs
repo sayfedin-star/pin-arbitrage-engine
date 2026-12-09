@@ -44,10 +44,10 @@ function sleepAbortable(ms, signal = null) {
     const timer = setTimeout(() => {
       if (settled) return;
       settled = true;
+      clearTimeout(timer);
       if (signal && onAbort) signal.removeEventListener('abort', onAbort);
       resolve();
     }, delay);
-    if (typeof timer.unref === 'function') timer.unref();
     if (signal) {
       onAbort = () => {
         if (settled) return;
