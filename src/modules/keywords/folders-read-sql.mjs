@@ -8,6 +8,7 @@
 
 import { workspaceOwnsCreatorSql } from '../workspaces/ownership-sql.mjs';
 import { PINTEREST_INTERNAL_DOMAIN_SQL_REGEX } from '../domains/domain-constants.mjs';
+import { buildNewbornRunProvenanceExistsSql } from '../newborn/inbox-sql-helpers.mjs';
 
 async function queryFoldersSummaryCore(sql, { wid, projectId = null, fid = null }) {
   const isSingle = fid !== null && fid !== undefined;
@@ -15,21 +16,11 @@ async function queryFoldersSummaryCore(sql, { wid, projectId = null, fid = null 
     ? sql`id = ${fid} AND workspace_id = ${wid}`
     : sql`project_id = ${projectId} AND workspace_id = ${wid}`;
 
-  const extraCtesSql = isSingle
-    ? sql`,
-    inbox_counts AS (
-      SELECT folder_id, COUNT(*)::int AS newborn_inbox_count
-      FROM workspace_newborn_pins WHERE workspace_id = ${wid} AND folder_id = ${fid} AND stage = 'discovered'
-      GROUP BY folder_id
-    ),
-    promoted_counts AS (
-      SELECT kfi.folder_id, COUNT(*)::int AS promoted_ads_count
-      FROM keyword_folder_items kfi
-      JOIN keyword_serp_promoted_pins kspp ON kspp.workspace_id = kfi.workspace_id AND kspp.keyword_id = kfi.keyword_id
-      WHERE kfi.folder_id = ${fid} AND kfi.workspace_id = ${wid}
-      GROUP BY kfi.folder_id
-    )`
-    : sql` `;
+  const inboxProvSql = buildNewbornRunProvenanceExistsSql(sql, wid, {
+    lowerKeywordSql: sql`LOWER(BTRIM(tk.keyword))`,
+    keywordIdSql: sql`kfi.keyword_id`,
+    useRunAliases: false
+  });
 
   const selectHeadSql = isSingle
     ? sql`f.*,
@@ -47,16 +38,13 @@ async function queryFoldersSummaryCore(sql, { wid, projectId = null, fid = null 
   const selectTailSql = isSingle
     ? sql`COALESCE(ic.newborn_inbox_count, 0)::int AS newborn_inbox_count,
       COALESCE(pc_ads.promoted_ads_count, 0)::int AS promoted_ads_count`
-    : sql`COALESCE((
+    : sql`COALESCE(ic.newborn_inbox_count, 0)::int AS newborn_inbox_count,
+      COALESCE(pc_ads.promoted_ads_count, 0)::int AS promoted_ads_count,
+      COALESCE((
         SELECT json_agg(json_build_object('id', tk.id, 'keyword', tk.keyword))
         FROM keyword_folder_items kfi JOIN tracked_keywords tk ON tk.id = kfi.keyword_id
         WHERE kfi.folder_id = f.id AND kfi.workspace_id = ${wid}
       ), '[]'::json) AS keywords_preview`;
-
-  const extraJoinsSql = isSingle
-    ? sql`LEFT JOIN inbox_counts ic ON ic.folder_id = f.id
-    LEFT JOIN promoted_counts pc_ads ON pc_ads.folder_id = f.id`
-    : sql` `;
 
   const outerClauseSql = isSingle
     ? sql`WHERE f.id = ${fid} AND f.workspace_id = ${wid} LIMIT 1`
@@ -109,17 +97,6 @@ async function queryFoldersSummaryCore(sql, { wid, projectId = null, fid = null 
       SELECT wnp.folder_id, wnp.pin_id, 'tracked' AS item_source
       FROM workspace_newborn_pins wnp JOIN scoped_folders sf ON sf.id = wnp.folder_id
       WHERE wnp.workspace_id = ${wid} AND wnp.folder_id IS NOT NULL AND wnp.stage <> 'discarded'
-      UNION ALL
-      SELECT fci.folder_id, cbp.pin_id, 'catalog' AS item_source
-      FROM folder_competitor_items fci
-      JOIN scoped_folders sf ON sf.id = fci.folder_id
-      JOIN competitor_profiles cp ON cp.id = fci.competitor_id
-      JOIN workspace_watchlist ww_fs
-        ON ww_fs.workspace_id = fci.workspace_id AND ww_fs.entity_type = 'creator'
-       AND ww_fs.sweep_mode = 'full_sweep' AND ww_fs.is_paused = FALSE
-       AND LOWER(ww_fs.entity_key) = LOWER(cp.username)
-      JOIN competitor_board_pins cbp ON cbp.competitor_id = fci.competitor_id
-      WHERE fci.workspace_id = ${wid}
     ),
     dedup_folder_pins AS (
       SELECT
@@ -204,7 +181,43 @@ async function queryFoldersSummaryCore(sql, { wid, projectId = null, fid = null 
         COALESCE(ec.domain_count, 0)::int AS domain_count,
         COALESCE(ec.discovered_creator_count, 0)::int AS discovered_creator_count
       FROM pin_counts pc FULL OUTER JOIN entity_counts ec ON ec.folder_id = pc.folder_id
-    )${extraCtesSql}
+    ),
+    inbox_counts AS (
+      SELECT folder_id, COUNT(DISTINCT pin_id)::int AS newborn_inbox_count
+      FROM (
+        SELECT wnp.folder_id, wnp.pin_id
+        FROM workspace_newborn_pins wnp
+        JOIN scoped_folders sf ON sf.id = wnp.folder_id
+        WHERE wnp.workspace_id = ${wid}
+          AND wnp.stage = 'discovered'
+        UNION ALL
+        SELECT kfi.folder_id, wnp.pin_id
+        FROM workspace_newborn_pins wnp
+        JOIN keyword_folder_items kfi ON kfi.workspace_id = wnp.workspace_id
+        JOIN scoped_folders sf ON sf.id = kfi.folder_id
+        JOIN tracked_keywords tk ON tk.id = kfi.keyword_id
+        WHERE wnp.workspace_id = ${wid}
+          AND wnp.folder_id IS NULL
+          AND wnp.stage = 'discovered'
+          AND (
+            (wnp.source_keyword_id IS NOT NULL AND wnp.source_keyword_id = kfi.keyword_id)
+            OR (wnp.seed_query IS NOT NULL AND LOWER(BTRIM(wnp.seed_query)) = LOWER(BTRIM(tk.keyword)))
+            OR (wnp.metadata ? 'root_seed_query' AND LOWER(BTRIM(COALESCE(wnp.metadata->>'root_seed_query', ''))) = LOWER(BTRIM(tk.keyword)))
+            OR ${inboxProvSql}
+          )
+      ) inbox_pins
+      GROUP BY folder_id
+    ),
+    promoted_counts AS (
+      SELECT kfi.folder_id, COUNT(*)::int AS promoted_ads_count
+      FROM keyword_folder_items kfi
+      JOIN scoped_folders sf ON sf.id = kfi.folder_id
+      JOIN keyword_serp_promoted_pins kspp
+        ON kspp.workspace_id = kfi.workspace_id
+       AND kspp.keyword_id = kfi.keyword_id
+      WHERE ${isSingle ? sql`kfi.folder_id = ${fid} AND kfi.workspace_id = ${wid}` : sql`kfi.workspace_id = ${wid}`}
+      GROUP BY kfi.folder_id
+    )
     SELECT
       ${selectHeadSql},
       COALESCE(kw.keyword_count, 0) AS keyword_count,
@@ -225,7 +238,8 @@ async function queryFoldersSummaryCore(sql, { wid, projectId = null, fid = null 
     LEFT JOIN creator_counts cr ON cr.folder_id = f.id
     LEFT JOIN pinned_counts pd ON pd.folder_id = f.id
     LEFT JOIN combined_summary cs ON cs.folder_id = f.id
-    ${extraJoinsSql}
+    LEFT JOIN inbox_counts ic ON ic.folder_id = f.id
+    LEFT JOIN promoted_counts pc_ads ON pc_ads.folder_id = f.id
     ${outerClauseSql};
   `;
 }

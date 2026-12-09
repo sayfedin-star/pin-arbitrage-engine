@@ -192,7 +192,7 @@ export async function promoteNewbornCandidates(sql, options = {}) {
       const normalizedExplicit = normalizeFolderLinkKeyword(explicitKeyword);
       if (normalizedExplicit) unifiedKeywordsToLink.add(normalizedExplicit);
       for (const c of candidateRows) {
-        const sq = normalizeFolderLinkKeyword(String(c.seed_query || c.crossover_blueprint?.primary_keyword || '').trim());
+        const sq = normalizeFolderLinkKeyword(String(c.metadata?.root_seed_query || c.seed_query || c.crossover_blueprint?.primary_keyword || '').trim());
         if (sq) unifiedKeywordsToLink.add(sq);
       }
     }
@@ -235,7 +235,7 @@ export async function promoteNewbornCandidates(sql, options = {}) {
     if (numericFolderId !== null) {
       const seedQueryByPin = new Map();
       for (const c of candidateRows) {
-        const sq = c.seed_query || c.crossover_blueprint?.primary_keyword || null;
+        const sq = c.metadata?.root_seed_query || c.seed_query || c.crossover_blueprint?.primary_keyword || null;
         if (sq) seedQueryByPin.set(String(c.pin_id), sq);
       }
       campaignTrackedCreated = await enrollCampaignTrackedPinsTx(tx, {
@@ -289,7 +289,7 @@ export async function promoteNewbornCandidates(sql, options = {}) {
       UPDATE workspace_newborn_pins
       SET
         stage = 'promoted',
-        folder_id = COALESCE(${numericFolderId}, folder_id),
+        folder_id = COALESCE(folder_id, ${numericFolderId}),
         promoted_at = COALESCE(promoted_at, NOW()),
         promoted_destinations = ${jsonbParam(tx, appliedDestinations)},
         updated_at = NOW()

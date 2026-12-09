@@ -20,6 +20,7 @@ import { autoEnrollCreatorTrackedPinsBatch } from '../creators/tracked-pins-repo
 import {
   parsePositiveIntOrThrow,
   normalizeInboxFilters,
+  buildFolderNewbornOwnershipSql,
   buildInboxWhereSql,
   buildInboxOrderBySql,
   formatInboxItem
@@ -43,6 +44,7 @@ export async function listFolderNewbornInbox(sql, options = {}) {
   const limit = Math.min(500, Math.max(1, Number(options.limit) || 100));
   const offset = Math.max(0, Number(options.offset) || 0);
   const whereCond = buildInboxWhereSql(sql, wid, fid, filters, { excludeDiscardedWhenAll: true });
+  const folderOwnershipSql = buildFolderNewbornOwnershipSql(sql, wid, fid);
   const orderBy = buildInboxOrderBySql(sql, options.sort);
 
   const [rows, countRows, stageCountsRows] = await Promise.all([
@@ -91,9 +93,9 @@ export async function listFolderNewbornInbox(sql, options = {}) {
         COUNT(*) FILTER (WHERE stage = 'promoted')::int AS promoted,
         COUNT(*) FILTER (WHERE stage = 'discarded')::int AS discarded,
         COUNT(*) FILTER (WHERE stage <> 'discarded' AND (first_surface = 'serp_dual_capture' OR discovered_surfaces ? 'serp_dual_capture'))::int AS daily_catch
-      FROM workspace_newborn_pins
-      WHERE workspace_id = ${wid}
-        AND folder_id = ${fid};
+      FROM workspace_newborn_pins wnp
+      WHERE wnp.workspace_id = ${wid}
+        AND ${folderOwnershipSql};
     `
   ]);
 
@@ -152,7 +154,7 @@ async function resolveInboxTargetRows(sql, wid, fid, { mode = 'ids', pinIds = []
     FROM workspace_newborn_pins wnp
     JOIN universal_master_pins ump ON ump.pin_id = wnp.pin_id
     WHERE wnp.workspace_id = ${wid}
-      AND wnp.folder_id = ${fid}
+      AND ${buildFolderNewbornOwnershipSql(sql, wid, fid)}
       AND wnp.pin_id = ANY(${cleanIds}::text[])
       AND (${excludeDiscardedWhenAll}::boolean = FALSE OR wnp.stage <> 'discarded')
     ORDER BY wnp.pin_id ASC;
@@ -206,7 +208,7 @@ export async function promoteFolderNewbornInbox(sql, options = {}) {
 
   const seedQueryByPin = new Map();
   for (const r of targetRows) {
-    const sq = r.seed_query || r.crossover_blueprint?.primary_keyword || null;
+    const sq = r.metadata?.root_seed_query || r.seed_query || r.crossover_blueprint?.primary_keyword || null;
     if (sq) seedQueryByPin.set(String(r.pin_id), sq);
   }
 
@@ -219,6 +221,7 @@ export async function promoteFolderNewbornInbox(sql, options = {}) {
       UPDATE workspace_newborn_pins
       SET
         stage = 'promoted',
+        folder_id = COALESCE(folder_id, ${fid}),
         promoted_at = COALESCE(promoted_at, NOW()),
         promoted_destinations = CASE
           WHEN NOT (COALESCE(promoted_destinations, '[]'::jsonb) ? ${destTag})
@@ -227,7 +230,7 @@ export async function promoteFolderNewbornInbox(sql, options = {}) {
         END,
         updated_at = NOW()
       WHERE workspace_id = ${wid}
-        AND folder_id = ${fid}
+        AND (folder_id = ${fid} OR folder_id IS NULL)
         AND pin_id = ANY(${sortedPinIds}::text[]);
     `;
 
@@ -314,10 +317,11 @@ export async function discardFolderNewbornInbox(sql, options = {}) {
     const updated = await tx`
       UPDATE workspace_newborn_pins
       SET stage = 'discarded',
+          folder_id = COALESCE(folder_id, ${fid}),
           metadata = COALESCE(metadata, '{}'::jsonb) || jsonb_build_object('dismissed_at', ${dismissedIso}::text),
           updated_at = NOW()
       WHERE workspace_id = ${wid}
-        AND folder_id = ${fid}
+        AND (folder_id = ${fid} OR folder_id IS NULL)
         AND pin_id = ANY(${sortedPinIds}::text[])
       RETURNING pin_id;
     `;
