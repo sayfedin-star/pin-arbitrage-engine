@@ -111,8 +111,9 @@ export async function runPg16Phase4S2bTaxonomyTests(sql) {
       INSERT INTO public.pins_daily_metrics (pin_id, recorded_date, is_hydrated, save_count, daily_save_velocity)
       VALUES
         (${pid}, (NOW() AT TIME ZONE 'UTC')::date - 2, TRUE, 500, ${vel}),
-        (${pid}, (NOW() AT TIME ZONE 'UTC')::date - 1, TRUE, 540, ${vel})
-      ON CONFLICT (pin_id, recorded_date) DO UPDATE SET daily_save_velocity = EXCLUDED.daily_save_velocity;
+        (${pid}, (NOW() AT TIME ZONE 'UTC')::date - 1, TRUE, 540, ${vel}),
+        (${pid}, (NOW() AT TIME ZONE 'UTC')::date, TRUE, 580, ${vel})
+      ON CONFLICT (pin_id, recorded_date) DO UPDATE SET save_count = EXCLUDED.save_count, daily_save_velocity = EXCLUDED.daily_save_velocity;
     `;
   }
 
@@ -226,9 +227,9 @@ export async function runPg16Phase4S2bTaxonomyTests(sql) {
   assert.ok(serpComp.visual_intelligence.power_pairs.length >= 1);
 
   // 5. Real PG16 Per-Campaign `taxonomy_refresh_days` + `reset_taxonomy_refresh_days`
-  const u14 = await updateFolder(sql, f2.id, { taxonomy_refresh_days: 30 }, { workspaceId: ws2.id });
+  const u14 = await updateFolder(sql, f2.id, { taxonomy_refresh_days: 30, workspaceId: ws2.id });
   assert.deepEqual([u14.taxonomy_refresh_days, u14.effective_taxonomy_refresh_days], [30, 30]);
-  const uReset = await updateFolder(sql, f2.id, { reset_taxonomy_refresh_days: true }, { workspaceId: ws2.id });
+  const uReset = await updateFolder(sql, f2.id, { reset_taxonomy_refresh_days: true, workspaceId: ws2.id });
   assert.deepEqual([uReset.taxonomy_refresh_days, uReset.effective_taxonomy_refresh_days], [null, 14]);
   const fRead = await getFolder(sql, f2.id, { workspaceId: ws2.id });
   assert.deepEqual([fRead.taxonomy_refresh_days, fRead.effective_taxonomy_refresh_days], [null, 14]);
