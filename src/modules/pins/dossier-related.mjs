@@ -50,7 +50,9 @@ function formatRelatedPinRow(row) {
     individual_prod_score: toNullableNum(row.individual_prod_score) ?? 0,
     extracted_at: toIsoOrNull(row.extracted_at),
     in_newborn_inbox: Boolean(row.in_newborn_inbox),
-    newborn_stage: row.newborn_stage || null
+    newborn_stage: row.newborn_stage || null,
+    has_dossier: Boolean(row.has_dossier),
+    is_watchlisted: Boolean(row.is_watchlisted)
   };
 }
 
@@ -69,7 +71,8 @@ function formatReverseEdgeRow(row) {
     recgpt_transition_score: toNullableNum(row.recgpt_transition_score) ?? 0,
     individual_prod_score: toNullableNum(row.individual_prod_score) ?? 0,
     ocr_text: row.ocr_text ? decodeHtmlEntities(String(row.ocr_text)) : null,
-    extracted_at: toIsoOrNull(row.extracted_at)
+    extracted_at: toIsoOrNull(row.extracted_at),
+    has_dossier: Boolean(row.has_dossier)
   };
 }
 
@@ -97,7 +100,7 @@ export async function loadPinRelatedPinsContext(sql, pinId, {
 } = {}) {
   const cleanPinId = String(pinId || '').trim();
   const wid = parsePositiveWorkspaceId(workspaceId) || DEFAULT_WORKSPACE_ID;
-  const clampedLimit = Math.max(1, Math.min(200, Number(limit) || 60));
+  const clampedLimit = Math.max(1, Math.min(500, Number(limit) || 60));
   const clampedOffset = Math.max(0, Number(offset) || 0);
   const emptyPayload = buildEmptyRelatedPinsContext(cleanPinId);
 
@@ -178,7 +181,8 @@ export async function loadPinRelatedPinsContext(sql, pinId, {
           cgn.sequence_role,
           cgn.recgpt_transition_score,
           cgn.individual_prod_score,
-          cgn.extracted_at
+          cgn.extracted_at,
+          (ump.pin_id IS NOT NULL) AS has_dossier
         FROM seed_summary ss
         JOIN candidate_graph_nodes cgn
           ON ss.seed_count > 0
@@ -226,12 +230,18 @@ export async function loadPinRelatedPinsContext(sql, pinId, {
           cgn.individual_prod_score,
           cgn.extracted_at,
           (wnp.pin_id IS NOT NULL) AS in_newborn_inbox,
-          wnp.stage AS newborn_stage
+          wnp.stage AS newborn_stage,
+          cgn.has_dossier,
+          (ww_cand.id IS NOT NULL) AS is_watchlisted
         FROM paged_outgoing cgn
         CROSS JOIN seed_summary ss
         LEFT JOIN workspace_newborn_pins wnp
           ON wnp.workspace_id = ${wid}
          AND wnp.pin_id = cgn.candidate_pin_id
+        LEFT JOIN workspace_watchlist ww_cand
+          ON ww_cand.workspace_id = ${wid}
+         AND ww_cand.entity_type = 'pin'
+         AND LOWER(ww_cand.entity_key) = LOWER(cgn.candidate_pin_id)
         LEFT JOIN LATERAL (
           SELECT (COUNT(*) >= 2 AND MAX(pdm.recorded_date) > MIN(pdm.recorded_date)) AS has_ws_vel
           FROM pins_daily_metrics pdm
@@ -265,7 +275,8 @@ export async function loadPinRelatedPinsContext(sql, pinId, {
           cgn_r.recgpt_transition_score,
           cgn_r.individual_prod_score,
           cgn_r.ocr_text,
-          cgn_r.extracted_at
+          cgn_r.extracted_at,
+          (ump_s.pin_id IS NOT NULL) AS has_dossier
         FROM candidate_graph_nodes cgn_r
         LEFT JOIN universal_master_pins ump_s ON ump_s.pin_id = cgn_r.seed_pin_id
         WHERE cgn_r.candidate_pin_id = ${cleanPinId}

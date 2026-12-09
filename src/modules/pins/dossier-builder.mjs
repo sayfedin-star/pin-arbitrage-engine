@@ -233,20 +233,13 @@ export function buildUnifiedDossier({
   ) || ((creatorUsername && boardSlug) ? `https://www.pinterest.com/${creatorUsername}/${boardSlug}/` : null);
 
   const {
-    canonicalPinId,
-    isCanonicalRoot,
-    safeCreativeDestUrl,
-    dedupTrackedLink,
-    reactionsBreakdownObj,
-    legacyScalarReactions,
-    imageSignature,
-    imageDimensions,
-    isRepin,
-    isProduct,
-    isVideo,
-    seo
+    canonicalPinId, isCanonicalRoot, safeCreativeDestUrl, dedupTrackedLink,
+    reactionsBreakdownObj, legacyScalarReactions, imageSignature, imageDimensions,
+    isRepin, isProduct, isVideo, seo
   } = extractCreativeAndSeoFields({
-    cleanPinId, masterRecord, snapMeta, hubSerpRows, creativeTitle, creativeDescription
+    cleanPinId, masterRecord, snapMeta, hubSerpRows, creativeTitle, creativeDescription,
+    taxonomyCacheRows: pin?.taxonomy_cache_rows ?? null,
+    visualAnnotations: finalVisualAnnotations
   });
 
   const domainSummary = buildDomainSummaryPayload({ pin, masterRecord, safeCreativeDestUrl });
@@ -358,6 +351,7 @@ export function buildUnifiedDossier({
       is_repin: isRepin,
       is_canonical_root: isCanonicalRoot,
       canonical_pin_id: canonicalPinId,
+      canonical_has_dossier: Boolean(pin?.canonical_has_dossier ?? (isCanonicalRoot && Boolean(canonicalPinId))),
       root_pin_id: pin?.root_pin_id || masterRecord?.root_pin_id || null,
       root_age_verified: Boolean(pin?.root_age_verified ?? masterRecord?.root_age_verified ?? false),
       is_hydrated: Boolean(pin?.is_hydrated ?? masterRecord?.is_hydrated ?? newbornContextRow?.is_hydrated ?? false),

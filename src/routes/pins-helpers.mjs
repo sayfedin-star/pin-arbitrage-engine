@@ -47,23 +47,36 @@ export async function invalidatePinMutationCaches(_targetPinId, effectiveWid, ex
 
 /**
  * Fetches live telemetry for `POST /api/pins/:pin_id/sync`.
- * Supports `{ mode: 'pidgets' }` (zero-cookie Pidgets repin hydration) or default full sync
- * (PinResource/get primary with SSR HTML fallback).
+ * Supports strict canonical modes:
+ * - `'repins'`: zero-cookie Pidgets repin hydration
+ * - `'quick'`: single-shot PinResource/get without SSR HTML fallback
+ * - `'deep'` (default): PinResource/get primary with SSR HTML fallback
+ * Propagates upstream HTTP 429 & circuit-breaker `retry_after` honestly.
  */
-export async function resolveLivePinForSync(pinId, { mode = 'full' } = {}) {
-  const cleanMode = String(mode || 'full').trim().toLowerCase();
-  if (cleanMode === 'pidgets') {
+export async function resolveLivePinForSync(pinId, { mode = 'deep' } = {}) {
+  const cleanMode = String(mode || 'deep').trim().toLowerCase();
+  if (cleanMode === 'repins') {
     if (!/^\d{10,30}$/.test(pinId)) {
-      return { ok: false, status: 400, error: 'Numeric pin ID is required for Pidgets sync.' };
+      return { ok: false, status: 400, error: 'Numeric pin ID is required for repins sync.' };
     }
     try {
       const pidgetsMap = await fetchPinsBatchFromPidgets([pinId]);
       const pPin = pidgetsMap instanceof Map ? pidgetsMap.get(pinId) : null;
+      const isRateLimited = Boolean(pPin?.rate_limited || pidgetsMap?.rateLimited || Number(pPin?.status) === 429);
+      if (isRateLimited) {
+        return {
+          ok: false,
+          status: 429,
+          rate_limited: true,
+          retry_after: Math.max(1, Number(pPin?.retryAfter ?? pPin?.retry_after) || 60),
+          error: 'Pinterest Pidgets API rate limited (HTTP 429).'
+        };
+      }
       if (!pPin || pPin.is_missing || pPin.is_transient_error) {
         return {
           ok: false,
           status: pPin?.is_missing ? 404 : 502,
-          rate_limited: Boolean(pPin?.rate_limited || pPin?.status === 429),
+          rate_limited: false,
           error: pPin?.is_missing
             ? 'Pin not returned by Pinterest Pidgets API.'
             : 'Failed to fetch repin telemetry from Pinterest Pidgets API.'
@@ -71,7 +84,7 @@ export async function resolveLivePinForSync(pinId, { mode = 'full' } = {}) {
       }
       return {
         ok: true,
-        mode: 'pidgets',
+        mode: 'repins',
         pin: {
           ...pPin,
           _repin_source: 'pidgets',
@@ -81,22 +94,60 @@ export async function resolveLivePinForSync(pinId, { mode = 'full' } = {}) {
         }
       };
     } catch (pidgetsErr) {
+      const isRateLimited = Number(pidgetsErr?.status) === 429 || pidgetsErr?.code === 'CIRCUIT_BREAKER_OPEN';
       return {
         ok: false,
-        status: 502,
-        rate_limited: Number(pidgetsErr?.status) === 429 || pidgetsErr?.code === 'CIRCUIT_BREAKER_OPEN',
+        status: isRateLimited ? 429 : 502,
+        rate_limited: isRateLimited,
+        ...(isRateLimited ? { retry_after: Math.max(1, Number(pidgetsErr?.remainingSeconds ?? pidgetsErr?.retryAfter ?? pidgetsErr?.retry_after) || 60) } : {}),
         error: pidgetsErr?.message || 'Pidgets sync error.'
       };
     }
   }
 
+  let resourceEnv = null;
   let resourcePin = null;
-  if (/^\d{10,25}$/.test(pinId)) {
+  if (/^\d{10,30}$/.test(pinId)) {
     try {
-      resourcePin = await fetchPinFromPinResource(pinId);
+      resourceEnv = await fetchPinFromPinResource(pinId, { returnEnvelope: true });
+      if (resourceEnv?.rate_limited || Number(resourceEnv?.status) === 429) {
+        return {
+          ok: false,
+          status: 429,
+          rate_limited: true,
+          retry_after: Math.max(1, Number(resourceEnv?.retryAfter) || 60),
+          error: resourceEnv?.error || 'Pinterest rate limited (HTTP 429).'
+        };
+      }
+      if (resourceEnv?.ok && resourceEnv.pin) {
+        resourcePin = resourceEnv.pin;
+      }
     } catch (resourceErr) {
+      const isRateLimited = Number(resourceErr?.status) === 429 || resourceErr?.code === 'CIRCUIT_BREAKER_OPEN';
+      if (isRateLimited) {
+        return {
+          ok: false,
+          status: 429,
+          rate_limited: true,
+          retry_after: Math.max(1, Number(resourceErr?.remainingSeconds ?? resourceErr?.retryAfter ?? resourceErr?.retry_after) || 60),
+          error: resourceErr?.message || 'Pinterest rate limited (HTTP 429).'
+        };
+      }
       console.warn(`[pins.sync] PinResource primary warning for pin ${pinId}:`, resourceErr?.message || resourceErr);
     }
+  }
+
+  if (cleanMode === 'quick') {
+    if (resourcePin) return { ok: true, mode: 'quick', pin: resourcePin };
+    if (resourceEnv?.confirmed_deleted || resourceEnv?.status === 404 || resourceEnv?.status === 410) {
+      return { ok: false, status: resourceEnv.status === 410 ? 410 : 404, rate_limited: false, error: resourceEnv.error || 'Pin not found on Pinterest.' };
+    }
+    return {
+      ok: false,
+      status: (Number(resourceEnv?.status) >= 400 ? Number(resourceEnv.status) : 502),
+      rate_limited: false,
+      error: resourceEnv?.error || 'Quick PinResource sync failed.'
+    };
   }
 
   const hasExplicitResourceMetrics = Boolean(
@@ -109,7 +160,11 @@ export async function resolveLivePinForSync(pinId, { mode = 'full' } = {}) {
   );
 
   if (hasExplicitResourceMetrics) {
-    return { ok: true, pin: resourcePin };
+    return { ok: true, mode: 'deep', pin: resourcePin };
+  }
+
+  if (resourceEnv?.confirmed_deleted || resourceEnv?.status === 404 || resourceEnv?.status === 410) {
+    return { ok: false, status: resourceEnv.status === 410 ? 410 : 404, rate_limited: false, error: resourceEnv.error || 'Pin not found on Pinterest.' };
   }
 
   const pinResult = await fetchPinFromPinterest(pinId);
@@ -135,15 +190,27 @@ export async function resolveLivePinForSync(pinId, { mode = 'full' } = {}) {
         }
       }
     }
-    return { ok: true, pin: resolvedPin };
+    return { ok: true, mode: 'deep', pin: resolvedPin };
+  }
+
+  if (pinResult?.rate_limited || Number(pinResult?.status) === 429) {
+    return {
+      ok: false,
+      status: 429,
+      rate_limited: true,
+      retry_after: Math.max(1, Number(pinResult?.retryAfter) || 60),
+      error: pinResult?.error || 'Pinterest rate limited (HTTP 429).'
+    };
   }
 
   if (resourcePin) {
-    return { ok: true, pin: resourcePin };
+    return { ok: true, mode: 'deep', pin: resourcePin };
   }
 
   return {
     ok: false,
+    status: (pinResult?.status === 404 || pinResult?.status === 410) ? pinResult.status : 502,
+    rate_limited: false,
     error: pinResult?.error || 'Failed to fetch live telemetry from Pinterest. Pin may be private or rate limited.'
   };
 }

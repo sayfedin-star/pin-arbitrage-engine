@@ -59,6 +59,74 @@ export async function loadPinMasterAndDomainSummary(sql, cleanPinId, effectiveWa
         )
         ELSE FALSE
       END AS domain_is_watchlisted,
+      CASE
+        WHEN pr.is_linkless = FALSE AND pr.clean_domain IS NOT NULL THEN (
+          COALESCE(dir.total_pins, 0) > 0
+          OR EXISTS (
+            SELECT 1 FROM workspace_watchlist ww_hd
+            WHERE ww_hd.workspace_id = ${effectiveWatchlistWid}
+              AND ww_hd.entity_type = 'domain'
+              AND LOWER(ww_hd.entity_key) = LOWER(pr.clean_domain)
+          )
+          OR EXISTS (
+            SELECT 1 FROM folder_pinned_domains fpd
+            WHERE fpd.workspace_id = ${effectiveWatchlistWid}
+              AND LOWER(fpd.domain) = LOWER(pr.clean_domain)
+          )
+          OR EXISTS (
+            SELECT 1 FROM universal_master_pins ump_d
+            WHERE COALESCE(ump_d.is_repin, FALSE) = FALSE
+              AND ump_d.clean_domain IS NOT NULL
+              AND LOWER(ump_d.clean_domain) = LOWER(pr.clean_domain)
+              AND (
+                EXISTS (SELECT 1 FROM workspace_watchlist ww_pd WHERE ww_pd.workspace_id = ${effectiveWatchlistWid} AND ww_pd.entity_type = 'pin' AND LOWER(ww_pd.entity_key) = LOWER(ump_d.pin_id))
+                OR EXISTS (SELECT 1 FROM campaign_tracked_pins ctp_d WHERE ctp_d.workspace_id = ${effectiveWatchlistWid} AND ctp_d.pin_id = ump_d.pin_id AND ctp_d.is_active = TRUE)
+                OR EXISTS (
+                  SELECT 1 FROM keyword_serp_positions ksp_d
+                  WHERE ksp_d.workspace_id = ${effectiveWatchlistWid} AND ksp_d.pin_id = ump_d.pin_id
+                    AND (
+                      EXISTS (SELECT 1 FROM keyword_folder_items kfi_d JOIN keyword_folders kf_d ON kf_d.id = kfi_d.folder_id WHERE kfi_d.keyword_id = ksp_d.keyword_id AND kf_d.workspace_id = ${effectiveWatchlistWid})
+                      OR EXISTS (SELECT 1 FROM workspace_keywords wk_d WHERE wk_d.workspace_id = ${effectiveWatchlistWid} AND wk_d.keyword_id = ksp_d.keyword_id)
+                    )
+                    AND NOT EXISTS (SELECT 1 FROM keyword_ignored_pins kip_d WHERE kip_d.workspace_id = ${effectiveWatchlistWid} AND kip_d.keyword_id = ksp_d.keyword_id AND kip_d.pin_id = ksp_d.pin_id)
+                )
+                OR EXISTS (SELECT 1 FROM workspace_newborn_pins wnp_d WHERE wnp_d.workspace_id = ${effectiveWatchlistWid} AND wnp_d.pin_id = ump_d.pin_id AND wnp_d.stage <> 'discarded')
+                OR EXISTS (SELECT 1 FROM workspace_creator_tracked_pins wctp_d WHERE wctp_d.workspace_id = ${effectiveWatchlistWid} AND wctp_d.pin_id = ump_d.pin_id AND wctp_d.is_active = TRUE)
+              )
+          )
+        )
+        ELSE FALSE
+      END AS has_domain_dossier,
+      CASE
+        WHEN pr.pin_id IS NOT NULL
+         AND NULLIF(BTRIM(COALESCE(pr.canonical_pin_id, pr.metadata->>'canonical_pin_id', '')), '') IS NOT NULL
+         AND NULLIF(BTRIM(COALESCE(pr.canonical_pin_id, pr.metadata->>'canonical_pin_id', '')), '') <> pr.pin_id
+        THEN EXISTS (
+          SELECT 1 FROM universal_master_pins ump_can
+          WHERE ump_can.pin_id = NULLIF(BTRIM(COALESCE(pr.canonical_pin_id, pr.metadata->>'canonical_pin_id', '')), '')
+            AND (
+              EXISTS (SELECT 1 FROM campaign_tracked_pins ctp_c WHERE ctp_c.workspace_id = ${effectiveWatchlistWid} AND ctp_c.pin_id = ump_can.pin_id AND ctp_c.is_active = TRUE)
+              OR EXISTS (SELECT 1 FROM workspace_watchlist ww_c WHERE ww_c.workspace_id = ${effectiveWatchlistWid} AND ww_c.entity_type = 'pin' AND LOWER(ww_c.entity_key) = LOWER(ump_can.pin_id))
+              OR EXISTS (SELECT 1 FROM workspace_newborn_pins wnp_c WHERE wnp_c.workspace_id = ${effectiveWatchlistWid} AND wnp_c.pin_id = ump_can.pin_id)
+              OR EXISTS (SELECT 1 FROM workspace_creator_tracked_pins wctp_c WHERE wctp_c.workspace_id = ${effectiveWatchlistWid} AND wctp_c.pin_id = ump_can.pin_id AND wctp_c.is_active = TRUE)
+              OR EXISTS (SELECT 1 FROM keyword_serp_positions ksp_c WHERE ksp_c.workspace_id = ${effectiveWatchlistWid} AND ksp_c.pin_id = ump_can.pin_id)
+              OR EXISTS (SELECT 1 FROM keyword_serp_promoted_pins kspp_c WHERE kspp_c.workspace_id = ${effectiveWatchlistWid} AND kspp_c.pin_id = ump_can.pin_id)
+              OR EXISTS (SELECT 1 FROM campaign_pin_graph_seeds cpgs_c WHERE cpgs_c.workspace_id = ${effectiveWatchlistWid} AND cpgs_c.seed_pin_id = ump_can.pin_id AND cpgs_c.status = 'crawled')
+              OR EXISTS (SELECT 1 FROM competitor_seed_pins csp_c WHERE csp_c.workspace_id = ${effectiveWatchlistWid} AND csp_c.pin_id = ump_can.pin_id)
+              OR EXISTS (
+                SELECT 1 FROM competitor_board_pins cbp_c
+                JOIN competitor_profiles cp_c ON cp_c.id = cbp_c.competitor_id
+                JOIN workspace_watchlist ww_fs_c
+                  ON ww_fs_c.workspace_id = ${effectiveWatchlistWid} AND ww_fs_c.entity_type = 'creator'
+                 AND ww_fs_c.sweep_mode = 'full_sweep' AND ww_fs_c.is_paused = FALSE
+                 AND LOWER(ww_fs_c.entity_key) = LOWER(cp_c.username)
+                WHERE cbp_c.pin_id = ump_can.pin_id
+              )
+            )
+        )
+        ELSE FALSE
+      END AS canonical_has_dossier,
+      COALESCE(tax_cache.taxonomy_cache_rows, '[]'::jsonb) AS taxonomy_cache_rows,
       dir.total_pins AS dir_total_pins,
       dir.active_serp_pins AS dir_active_serp_pins,
       dir.catalog_only_pins AS dir_catalog_only_pins,
@@ -88,6 +156,55 @@ export async function loadPinMasterAndDomainSummary(sql, cleanPinId, effectiveWa
       ON pr.is_linkless = FALSE
      AND pr.clean_domain IS NOT NULL
      AND df.domain = LOWER(pr.clean_domain)
+    LEFT JOIN LATERAL (
+      SELECT COALESCE(
+        jsonb_agg(
+          jsonb_build_object('filter_key', tc.filter_key, 'payload', tc.payload)
+        ),
+        '[]'::jsonb
+      ) AS taxonomy_cache_rows
+      FROM trends_cache tc
+      WHERE tc.cache_kind = 'interest_taxonomy'
+        AND tc.country = 'US'
+        AND pr.pin_id IS NOT NULL
+        AND jsonb_typeof(pr.visual_annotations) = 'array'
+        AND tc.filter_key = ANY(
+          ARRAY(
+            SELECT DISTINCT slug
+            FROM (
+              SELECT BTRIM(
+                regexp_replace(
+                  LOWER(
+                    regexp_replace(
+                      normalize(
+                        translate(
+                          CASE
+                            WHEN jsonb_typeof(ann.elem) = 'string' THEN ann.elem #>> '{}'
+                            WHEN jsonb_typeof(ann.elem) = 'object' THEN COALESCE(ann.elem->>'name', ann.elem->>'label', ann.elem->>'tag', ann.elem->>'term', '')
+                            ELSE ''
+                          END,
+                          '''\u2019\u2018\u201b\u02bc\`\u00b4',
+                          ''
+                        ),
+                        NFKD
+                      ),
+                      U&'[\\0300-\\036f]+',
+                      '',
+                      'g'
+                    )
+                  ),
+                  '[^a-z0-9]+',
+                  '-',
+                  'g'
+                ),
+                '-'
+              ) AS slug
+              FROM jsonb_array_elements(pr.visual_annotations) AS ann(elem)
+            ) slug_rows
+            WHERE slug <> ''
+          )
+        )
+    ) tax_cache ON TRUE
     LIMIT 1;
   `.catch((err) => {
     if (typeof captureDbErr === 'function') captureDbErr(err);
@@ -124,6 +241,7 @@ export function buildDomainSummaryPayload({ pin = null, masterRecord = null, saf
       clean_domain: null,
       display_label: 'Uploaded by user',
       is_watchlisted: false,
+      has_domain_dossier: false,
       total_pins: null,
       active_serp_pins: null,
       catalog_only_pins: null,
@@ -160,11 +278,16 @@ export function buildDomainSummaryPayload({ pin = null, masterRecord = null, saf
       }
     : null;
 
+  const hasDomainDossier = (pin?.has_domain_dossier !== undefined && pin?.has_domain_dossier !== null)
+    ? Boolean(pin.has_domain_dossier)
+    : Boolean(Number(pin?.dir_total_pins || 0) > 0 || pin?.domain_is_watchlisted);
+
   return {
     is_linkless: false,
     clean_domain: candidateDomain,
     display_label: candidateDomain,
     is_watchlisted: Boolean(pin?.domain_is_watchlisted),
+    has_domain_dossier: hasDomainDossier,
     total_pins: toNullableInt(pin?.dir_total_pins),
     active_serp_pins: toNullableInt(pin?.dir_active_serp_pins),
     catalog_only_pins: toNullableInt(pin?.dir_catalog_only_pins),

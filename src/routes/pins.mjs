@@ -141,7 +141,7 @@ export async function pinsRoutesPlugin(app) {
     return jsonResponse({ success: true, deleted_snapshot: rawSnapshotParam, pin_id: pinId });
   });
 
-  // 2. POST /api/pins/:pin_id/sync (supports `{ mode: 'pidgets' }` zero-cookie repin hydration or full sync)
+  // 2. POST /api/pins/:pin_id/sync (strict modes: 'quick' | 'repins' | 'deep', default 'deep')
   app.post('/api/pins/:pin_id/sync', async (request, reply) => {
     const { sql, workspaceId, env, ctx, searchParams } = request.paeApi;
     const pinId = String(request.params?.pin_id || '');
@@ -153,9 +153,28 @@ export async function pinsRoutesPlugin(app) {
         message: 'Pin ID must be a valid identifier (numeric Snowflake, 10-30 digits)'
       }, 400);
     }
-    const rawBody = (request.body && typeof request.body === 'object') ? request.body : {};
-    const rawMode = String(rawBody.mode || searchParams?.get('mode') || 'full').trim().toLowerCase();
-    const isPidgetsMode = rawMode === 'pidgets';
+    const rawBody = (request.body && typeof request.body === 'object' && !Array.isArray(request.body)) ? request.body : {};
+    const rawModeInput = rawBody.mode !== undefined ? rawBody.mode : searchParams?.get('mode');
+    let syncMode = 'deep';
+    if (rawModeInput !== undefined && rawModeInput !== null && rawModeInput !== '') {
+      if (typeof rawModeInput !== 'string') {
+        return jsonResponse({
+          success: false,
+          error: 'BAD_REQUEST',
+          message: "Invalid sync mode. Expected 'quick', 'repins', or 'deep'."
+        }, 400);
+      }
+      const cleanMode = rawModeInput.trim().toLowerCase();
+      if (!['quick', 'repins', 'deep'].includes(cleanMode)) {
+        return jsonResponse({
+          success: false,
+          error: 'BAD_REQUEST',
+          message: "Invalid sync mode. Expected 'quick', 'repins', or 'deep'."
+        }, 400);
+      }
+      syncMode = cleanMode;
+    }
+    const isRepinsMode = syncMode === 'repins';
     try {
       await assertPinVisibleWithAnchor(sql, pinId, effectiveWid);
     } catch (ownErr) {
@@ -164,7 +183,7 @@ export async function pinsRoutesPlugin(app) {
       }
       throw ownErr;
     }
-    const cbHost = isPidgetsMode ? 'pidgets' : 'www';
+    const cbHost = isRepinsMode ? 'pidgets' : 'www';
     const cb = await checkPinterestCircuitBreaker(env, cbHost);
     if (cb?.active) {
       if (reply && typeof reply.header === 'function') {
@@ -174,17 +193,30 @@ export async function pinsRoutesPlugin(app) {
       return jsonResponse({ success: false, error: 'PINTEREST_RATE_LIMITED', message: `Pinterest rate-limit circuit breaker is active. Operations cooling down for ${cb.remaining_seconds}s.`, retry_after: cb.remaining_seconds, reason: cb.reason, ...(cb.host ? { host: cb.host } : {}) }, 429);
     }
     try {
-      const liveOutcome = await resolveLivePinForSync(pinId, { mode: isPidgetsMode ? 'pidgets' : 'full' });
+      const liveOutcome = await resolveLivePinForSync(pinId, { mode: syncMode });
       if (!liveOutcome.ok || !liveOutcome.pin) {
-        if (liveOutcome.rate_limited) {
-          await tripPinterestCircuitBreaker(env, `Rate limit in POST /api/pins/${pinId}/sync (${cbHost})`, 900, cbHost).catch(() => {});
+        if (liveOutcome.rate_limited || Number(liveOutcome.status) === 429) {
+          const retryAfter = Math.max(1, Number(liveOutcome.retry_after) || 60);
+          await tripPinterestCircuitBreaker(env, `Rate limit in POST /api/pins/${pinId}/sync (${cbHost})`, retryAfter, cbHost).catch(() => {});
+          if (reply && typeof reply.header === 'function') {
+            reply.header('Retry-After', String(retryAfter));
+            reply.header('X-Circuit-Breaker', 'OPEN');
+          }
+          return jsonResponse({
+            success: false,
+            error: 'PINTEREST_RATE_LIMITED',
+            message: redactSecrets(liveOutcome.error || `Pinterest rate-limited sync for pin ${pinId}. Retry after ${retryAfter}s.`),
+            retry_after: retryAfter,
+            host: cbHost,
+            pin_id: pinId
+          }, 429);
         }
         return jsonResponse({
           success: false,
-          error: liveOutcome.rate_limited ? 'PINTEREST_RATE_LIMITED' : 'SCRAPE_FAILED',
-          message: liveOutcome.error,
+          error: 'SCRAPE_FAILED',
+          message: redactSecrets(liveOutcome.error || 'Failed to sync pin telemetry.'),
           pin_id: pinId
-        }, liveOutcome.rate_limited ? 429 : (liveOutcome.status || 502));
+        }, liveOutcome.status || 502);
       }
 
       const syncResult = await syncPinAcrossAllFourPillars({
@@ -206,13 +238,28 @@ export async function pinsRoutesPlugin(app) {
       return jsonResponse({
         success: true,
         synced: true,
-        mode: isPidgetsMode ? 'pidgets' : 'full',
+        mode: syncMode,
         pin_id: pinId,
         pin: liveOutcome.pin,
         velocity: syncResult.syncVelocity,
         dossier: syncResult.dossier
       }, 200, 0);
     } catch (err) {
+      if (err?.code === 'CIRCUIT_BREAKER_OPEN' || Number(err?.status) === 429) {
+        const retryAfter = Math.max(1, Number(err?.remainingSeconds ?? err?.retryAfter ?? err?.retry_after) || 60);
+        if (reply && typeof reply.header === 'function') {
+          reply.header('Retry-After', String(retryAfter));
+          reply.header('X-Circuit-Breaker', 'OPEN');
+        }
+        return jsonResponse({
+          success: false,
+          error: 'PINTEREST_RATE_LIMITED',
+          message: redactSecrets(err.message || `Pinterest rate-limit active. Retry after ${retryAfter}s.`),
+          retry_after: retryAfter,
+          host: cbHost,
+          pin_id: pinId
+        }, 429);
+      }
       return jsonResponse({ success: false, error: 'SYNC_ERROR', message: redactSecrets(err.message), pin_id: pinId }, 500);
     }
   });

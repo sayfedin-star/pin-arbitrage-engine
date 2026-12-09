@@ -7,6 +7,23 @@ export function getPinDetailsClientActionsMembers() {
   return `        isSyncingRepins: false,
         isEnrichingDomain: false,
 
+        _applyDossierData(data) {
+          this.dossier = data;
+          this.errorMessage = '';
+          this.isDbBusy = false;
+          this.isWatchlisted = Boolean(data?.watchlist?.is_watchlisted);
+          this.watchlistItemId = data?.watchlist?.item_id ?? null;
+          this.isCreatorWatchlisted = Boolean(data?.creator_summary?.is_watchlisted);
+          this.isDomainWatchlisted = Boolean(data?.domain_summary?.is_watchlisted);
+          this.trackedCampaigns = Array.isArray(data?.campaigns) ? data.campaigns : [];
+          this.rebuildDateMapCache();
+          if (typeof this.$nextTick === 'function') {
+            this.$nextTick(() => {
+              if (typeof window !== 'undefined' && window.lucide) window.lucide.createIcons();
+            });
+          }
+        },
+
         async loadDossier(forceRefresh = false, silent = false) {
           if (!this._dossierGate) {
             this._dossierGate = (typeof window !== 'undefined' && window.PAE && typeof window.PAE.createRequestGate === 'function')
@@ -56,15 +73,7 @@ export function getPinDetailsClientActionsMembers() {
                 }
                 return;
               }
-              this.dossier = data;
-              this.errorMessage = '';
-              this.isDbBusy = false;
-              this.isWatchlisted = Boolean(data?.watchlist?.is_watchlisted);
-              this.watchlistItemId = data?.watchlist?.item_id ?? null;
-              this.isCreatorWatchlisted = Boolean(data?.creator_summary?.is_watchlisted);
-              this.isDomainWatchlisted = Boolean(data?.domain_summary?.is_watchlisted);
-              this.trackedCampaigns = Array.isArray(data?.campaigns) ? data.campaigns : [];
-              this.rebuildDateMapCache();
+              this._applyDossierData(data);
 
               if (!data?.domain_summary?.is_linkless && data?.creative?.destination_url && data.creative.url_global_saves == null) {
                 this.hydrateUrlGlobalSaves(data.creative.destination_url, requestPinId);
@@ -117,23 +126,36 @@ export function getPinDetailsClientActionsMembers() {
         },
 
         async triggerLiveDeepSync() {
-          if (this.isSyncing || !this.pinId) return;
+          if (this.isSyncing || this.isSyncingRepins || !this.pinId) return;
           this.isSyncing = true;
           this.showToast('Syncing live pin telemetry...');
           try {
             const fetcher = typeof window !== 'undefined' ? (window.safeApiFetch || fetch) : fetch;
-            const res = await fetcher('/api/pins/' + encodeURIComponent(this.pinId) + '/sync', { method: 'POST' });
+            const res = await fetcher('/api/pins/' + encodeURIComponent(this.pinId) + '/sync', {
+              method: 'POST',
+              headers: { 'Content-Type': 'application/json', Accept: 'application/json' },
+              body: JSON.stringify({ mode: 'deep' })
+            });
             const data = await res.json().catch(() => ({}));
             if (res.status === 202) {
               this.showToast(data?.message || ('Pin #' + this.pinId + ' sync queued in background.'));
               await this.loadDossier(true, true);
             } else if (res.ok && data?.success !== false) {
-              this.showToast('Pin #' + this.pinId + ' synced successfully.');
               this.annotationsIntelData = null;
               this.annotationsIntelPinId = null;
               this.annotationsIntelError = '';
-              await this.loadDossier(true);
-              if (this.annotationsIntelOpen) await this.loadAnnotationsIntel(true);
+              const hasFullDossier = Boolean(
+                data?.dossier && data.dossier.success === true && data.dossier.pin_id && data.dossier.creative && !this.originKeywordId
+              );
+              if (hasFullDossier) {
+                this._applyDossierData(data.dossier);
+              } else {
+                await this.loadDossier(true, true);
+              }
+              this.showToast('Pin #' + this.pinId + ' synced successfully.');
+            } else if (res.status === 429) {
+              const waitHint = data?.retry_after ? (' Retry in ' + data.retry_after + 's.') : '';
+              this.showToast(data?.message || ('Pinterest rate limit active.' + waitHint), 'error');
             } else if (res.status === 503) {
               this.showToast(data?.message || 'Sync service is currently unavailable. Please retry shortly.', 'error');
             } else {
@@ -146,37 +168,72 @@ export function getPinDetailsClientActionsMembers() {
           }
         },
 
-        async triggerPidgetsRepinSync() {
-          if (this.isSyncingRepins || !this.pinId) return;
+        async triggerRefreshRepins() {
+          if (this.isSyncingRepins || this.isSyncing || !this.pinId) return;
           this.isSyncingRepins = true;
-          this.showToast('Hydrating repins via Pidgets...');
+          this.showToast('Refreshing repins via Pidgets...');
           try {
             const fetcher = typeof window !== 'undefined' ? (window.safeApiFetch || fetch) : fetch;
             const res = await fetcher('/api/pins/' + encodeURIComponent(this.pinId) + '/sync', {
               method: 'POST',
               headers: { 'Content-Type': 'application/json', Accept: 'application/json' },
-              body: JSON.stringify({ mode: 'pidgets' })
+              body: JSON.stringify({ mode: 'repins' })
             });
             const data = await res.json().catch(() => ({}));
             if (res.ok && data?.success !== false) {
-              if (data?.dossier && typeof data.dossier === 'object') {
-                this.dossier = data.dossier;
-                this.rebuildDateMapCache();
+              const hasFullDossier = Boolean(
+                data?.dossier && data.dossier.success === true && data.dossier.pin_id && data.dossier.creative && !this.originKeywordId
+              );
+              if (hasFullDossier) {
+                this._applyDossierData(data.dossier);
               } else {
                 await this.loadDossier(true, true);
               }
               const repinsVal = this.dossier?.creative?.repin_count ?? data?.pin?.repin_count;
               const repLabel = repinsVal != null ? (this.formatNumber(repinsVal) + ' repins') : 'repins updated';
-              this.showToast('Pin #' + this.pinId + ' hydrated (' + repLabel + ').');
+              this.showToast('Pin #' + this.pinId + ' refreshed (' + repLabel + ').');
             } else if (res.status === 429) {
-              this.showToast(data?.message || 'Pidgets rate limit active. Please retry shortly.', 'error');
+              const waitHint = data?.retry_after ? (' Retry in ' + data.retry_after + 's.') : '';
+              this.showToast(data?.message || ('Pidgets rate limit active.' + waitHint), 'error');
             } else {
-              this.showToast(data?.message || data?.error || ('Repin sync failed (HTTP ' + res.status + ')'), 'error');
+              this.showToast(data?.message || data?.error || ('Repin refresh failed (HTTP ' + res.status + ')'), 'error');
             }
           } catch (err) {
-            this.showToast('Repin sync error: ' + err.message, 'error');
+            this.showToast('Repin refresh error: ' + err.message, 'error');
           } finally {
             this.isSyncingRepins = false;
+          }
+        },
+
+        async triggerPidgetsRepinSync() {
+          return this.triggerRefreshRepins();
+        },
+
+        async trackRelatedPin(node) {
+          const cid = String(node?.pin_id || '').trim();
+          if (!cid || !this.pinId || this.trackingRelatedPinIds[cid]) return;
+          this.trackingRelatedPinIds = { ...this.trackingRelatedPinIds, [cid]: true };
+          try {
+            const fetcher = typeof window !== 'undefined' ? (window.safeApiFetch || fetch) : fetch;
+            const res = await fetcher('/api/pins/' + encodeURIComponent(this.pinId) + '/related-pins/track', {
+              method: 'POST',
+              headers: { 'Content-Type': 'application/json', Accept: 'application/json' },
+              body: JSON.stringify({ candidate_pin_id: cid })
+            });
+            const data = await res.json().catch(() => ({}));
+            if (res.ok && data?.success !== false) {
+              node.has_dossier = true;
+              node.is_watchlisted = true;
+              this.showToast('Pin #' + cid + ' tracked & added to Watchlist.');
+            } else {
+              this.showToast(data?.message || data?.error || ('Could not track pin #' + cid), 'error');
+            }
+          } catch (err) {
+            this.showToast('Track error: ' + err.message, 'error');
+          } finally {
+            const next = { ...this.trackingRelatedPinIds };
+            delete next[cid];
+            this.trackingRelatedPinIds = next;
           }
         },
 

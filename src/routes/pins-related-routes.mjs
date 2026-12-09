@@ -14,7 +14,9 @@ import {
 } from '../modules/workspaces/context.mjs';
 import { fetchVisualSearchLens } from '../modules/keywords/serp-visual-lens.mjs';
 import { loadPinRelatedPinsContext } from '../modules/pins/dossier-related.mjs';
+import { trackRelatedPinCandidate } from '../modules/pins/related-pin-tracker.mjs';
 import { launchManualRelatedSeedDeep } from '../modules/related-pins/seed-deep-dispatch.mjs';
+import { invalidatePinMutationCaches } from './pins-helpers.mjs';
 import {
   jsonResponse,
   clampLimit,
@@ -46,7 +48,7 @@ export function registerPinRelatedRoutes(app) {
     }
     try {
       await assertPinVisibleWithAnchor(sql, pinId, effectiveWid);
-      const limit = clampLimit(searchParams.get('limit'), 60, 200);
+      const limit = clampLimit(searchParams.get('limit'), 60, 500);
       const offset = Math.max(0, parseInt(searchParams.get('offset') || '0', 10) || 0);
       const wantPreview = searchParams.get('preview') === 'true' || searchParams.get('live') === 'true';
       if (wantPreview) {
@@ -149,6 +151,59 @@ export function registerPinRelatedRoutes(app) {
       return jsonResponse({ success: true, ...result }, 202, -1);
     } catch (err) {
       if (err?.status === 400 || err?.status === 404 || err?.status === 409) {
+        return jsonResponse({
+          success: false,
+          error: err.code || (err.status === 404 ? 'NOT_FOUND' : 'BAD_REQUEST'),
+          message: redactSecrets(err.message)
+        }, err.status, -1);
+      }
+      throw err;
+    }
+  });
+
+  // POST /api/pins/:pin_id/related-pins/track (Zero-IDOR 1-Click + Track candidate pin)
+  app.post('/api/pins/:pin_id/related-pins/track', async (request) => {
+    const { sql, workspaceId, env } = request.paeApi;
+    const pinId = String(request.params?.pin_id || '').trim();
+    const effectiveWid = Number.isInteger(Number(workspaceId)) && Number(workspaceId) > 0 ? Number(workspaceId) : 1;
+    if (!/^\d{10,30}$/.test(pinId)) {
+      return jsonResponse({
+        success: false,
+        error: 'INVALID_PIN_ID',
+        message: 'Pin ID must be a valid numeric Snowflake identifier (10-30 digits).'
+      }, 400, -1);
+    }
+    const rawBody = (request.body && typeof request.body === 'object' && !Array.isArray(request.body))
+      ? request.body
+      : (typeof request.json === 'function' ? await request.json().catch(() => ({})) : {});
+    const rawCandidate = rawBody?.candidate_pin_id ?? rawBody?.pin_id;
+    const candidatePinId = (typeof rawCandidate === 'string' || typeof rawCandidate === 'number')
+      ? String(rawCandidate).trim()
+      : '';
+    if (!/^\d{10,30}$/.test(candidatePinId)) {
+      return jsonResponse({
+        success: false,
+        error: 'BAD_REQUEST',
+        message: 'candidate_pin_id must be a valid numeric Snowflake identifier (10-30 digits).'
+      }, 400, -1);
+    }
+    try {
+      const result = await trackRelatedPinCandidate({
+        sql,
+        seedPinId: pinId,
+        candidatePinId,
+        workspaceId: effectiveWid,
+        env
+      });
+      await invalidatePinMutationCaches(candidatePinId, effectiveWid, [
+        'keywords',
+        'domains:leaderboard',
+        'domains:dossier',
+        'creators'
+      ]);
+      return jsonResponse(result, 200, -1);
+    } catch (err) {
+      if (err?.status === 400 || err?.status === 404) {
         return jsonResponse({
           success: false,
           error: err.code || (err.status === 404 ? 'NOT_FOUND' : 'BAD_REQUEST'),

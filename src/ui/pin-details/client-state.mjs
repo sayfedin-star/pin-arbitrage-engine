@@ -54,6 +54,18 @@ export function getPinDetailsClientStateMembers() {
         chartMetric: 'saves',
         isDark: (typeof localStorage !== 'undefined') ? localStorage.getItem('pa_theme') === 'dark' : false,
         hoveredChartPoint: null,
+        techSpecsOpen: false,
+        techSpecsPinned: false,
+        openTechSpecsPopover() { this.techSpecsOpen = true; },
+        closeTechSpecsPopoverIfNotPinned() { if (!this.techSpecsPinned) this.techSpecsOpen = false; },
+        toggleTechSpecsPopover() {
+          this.techSpecsPinned = !this.techSpecsPinned;
+          this.techSpecsOpen = this.techSpecsPinned;
+        },
+        closeTechSpecsPopover() {
+          this.techSpecsPinned = false;
+          this.techSpecsOpen = false;
+        },
         realWidth: 0,
         realHeight: 0,
         isDeleting: false,
@@ -166,6 +178,9 @@ export function getPinDetailsClientStateMembers() {
             return '/campaigns/' + encodeURIComponent(this.originFolderId);
           }
           if (this.originSource === 'domain' && this.originDomain) {
+            if (this.dossier?.domain_summary && this.dossier.domain_summary.has_domain_dossier === false) {
+              return '/domains';
+            }
             return '/domains/' + encodeURIComponent(this.originDomain);
           }
           if (this.originSource === 'creator' && this.originCreator) {
