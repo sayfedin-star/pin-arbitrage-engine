@@ -177,13 +177,13 @@ describe('20. Phase C — Creator Studio API, Isolation & Latest-Pins Previews',
     resetPinterestCircuitBreaker();
     try {
       await app.ready();
-      // Route count check: 176 total / 146 /api/* (retired GET /api/domains/blueprint removed)
+      // Route count check: 177 total / 147 /api/* (-1 retired blueprint, +1 related-pins/track)
       const apiRoutes = [...mountedRoutes].filter((k) => k.includes(' /api/'));
-      assert.ok(mountedRoutes.has('GET /api/creators/:username/boards/:boardId/latest-pins') && mountedRoutes.has('POST /api/domains/enrich'));
+      assert.ok(mountedRoutes.has('GET /api/creators/:username/boards/:boardId/latest-pins') && mountedRoutes.has('POST /api/domains/enrich') && mountedRoutes.has('POST /api/pins/:pin_id/related-pins/track'));
       assert.ok(mountedRoutes.has('GET /api/keywords/:keywordId/newborn') && mountedRoutes.has('POST /api/keywords/:keywordId/newborn/extract') && mountedRoutes.has('GET /pulse'));
       assert.equal(mountedRoutes.has('GET /api/domains/blueprint'), false, 'Retired GET /api/domains/blueprint must be removed');
-      assert.equal(mountedRoutes.size, 176, `Expected exact 176 mounted non-HEAD routes (Phase 4 S2A), got ${mountedRoutes.size}`);
-      assert.equal(apiRoutes.length, 146, `Expected exact 146 mounted /api/* routes (Phase 4 S2A), got ${apiRoutes.length}`);
+      assert.equal(mountedRoutes.size, 177, `Expected exact 177 mounted non-HEAD routes (Phase 4 S2A), got ${mountedRoutes.size}`);
+      assert.equal(apiRoutes.length, 147, `Expected exact 147 mounted /api/* routes (Phase 4 S2A), got ${apiRoutes.length}`);
 
       // A. Board latest-pins happy path (full_sweep + metrics_only + group-board owner URL parsing + pin_id dedup)
       const boardFetchUrls = [];

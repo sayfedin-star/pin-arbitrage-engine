@@ -10,6 +10,7 @@
  */
 
 import { toNullableNumber as toNullableNum, toNullableInt } from '../../lib/validators.mjs';
+import { interestSlugPgExprSql } from '../../domain/interest-slug.mjs';
 import { normalizeCleanDomain } from '../../domain/pin-intelligence.mjs';
 import { repoSafeIsoDate } from './dossier-normalizers.mjs';
 
@@ -20,6 +21,13 @@ import { repoSafeIsoDate } from './dossier-normalizers.mjs';
  * that return bare `universal_master_pins` rows.
  */
 export async function loadPinMasterAndDomainSummary(sql, cleanPinId, effectiveWatchlistWid, captureDbErr) {
+  const annotationTermSql = sql`CASE
+    WHEN jsonb_typeof(ann.elem) = 'string' THEN ann.elem #>> '{}'
+    WHEN jsonb_typeof(ann.elem) = 'object' THEN COALESCE(ann.elem->>'name', ann.elem->>'label', ann.elem->>'tag', ann.elem->>'term', '')
+    ELSE ''
+  END`;
+  const annotationSlugSql = interestSlugPgExprSql(sql, annotationTermSql);
+
   const rows = await sql`
     WITH pin_row AS (
       SELECT
@@ -172,33 +180,7 @@ export async function loadPinMasterAndDomainSummary(sql, cleanPinId, effectiveWa
           ARRAY(
             SELECT DISTINCT slug
             FROM (
-              SELECT BTRIM(
-                regexp_replace(
-                  LOWER(
-                    regexp_replace(
-                      normalize(
-                        translate(
-                          CASE
-                            WHEN jsonb_typeof(ann.elem) = 'string' THEN ann.elem #>> '{}'
-                            WHEN jsonb_typeof(ann.elem) = 'object' THEN COALESCE(ann.elem->>'name', ann.elem->>'label', ann.elem->>'tag', ann.elem->>'term', '')
-                            ELSE ''
-                          END,
-                          '''\u2019\u2018\u201b\u02bc\`\u00b4',
-                          ''
-                        ),
-                        NFKD
-                      ),
-                      U&'[\\0300-\\036f]+',
-                      '',
-                      'g'
-                    )
-                  ),
-                  '[^a-z0-9]+',
-                  '-',
-                  'g'
-                ),
-                '-'
-              ) AS slug
+              SELECT ${annotationSlugSql} AS slug
               FROM jsonb_array_elements(pr.visual_annotations) AS ann(elem)
             ) slug_rows
             WHERE slug <> ''

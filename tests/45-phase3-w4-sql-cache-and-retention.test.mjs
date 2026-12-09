@@ -115,7 +115,7 @@ describe('45.2 Hot UI SQL Acceleration Contracts (Q12, Q1a, Q2, Q3b/c, Q4, Q6a, 
     const q1a = sql.calls[0];
     assert.match(q1a.sql, /WITH rollup_ready AS/i);
     assert.match(q1a.sql, /WHEN \(SELECT ready FROM rollup_ready\) THEN/i);
-    assert.match(q1a.sql, /IS NOT NULL[\s\S]*fci\.folder_id =/i, 'Q1a must gate fci cbp scan on safeFid IS NOT NULL');
+    assert.doesNotMatch(q1a.sql, /competitor_board_pins|fci\.folder_id/i, 'Q1a must stay discovery-only (no competitor_board_pins scan)');
     assert.ok(q1a.sql.includes("THEN 'uploaded by user'"));
     assert.ok(q1a.values.includes(PINTEREST_INTERNAL_DOMAIN_SQL_REGEX));
 
@@ -125,7 +125,7 @@ describe('45.2 Hot UI SQL Acceleration Contracts (Q12, Q1a, Q2, Q3b/c, Q4, Q6a, 
     for (const call of fSql.calls) {
       assert.match(call.sql, /dedup_folder_pins AS \([\s\S]*GROUP BY fps\.folder_id, fps\.pin_id/i);
       assert.match(call.sql, /folder_pins AS MATERIALIZED \(/i);
-      assert.match(call.sql, /'catalog' AS item_source/i, 'Q2 must preserve catalog branch for entity_counts');
+      assert.doesNotMatch(call.sql, /'catalog' AS item_source|competitor_board_pins/i, 'Q2 must stay discovery-only (no legacy catalog/competitor_board_pins branch)');
       assert.doesNotMatch(call.sql, /\bpin_status\s+AS\s*\(/i, 'Q2 must eliminate redundant pin_status re-aggregation');
     }
   });

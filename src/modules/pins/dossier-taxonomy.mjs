@@ -1,28 +1,13 @@
 /**
  * src/modules/pins/dossier-taxonomy.mjs
  *
- * Pure Dominant Category Tree aggregation & cross-layer Alpine-proof interest slug helper
- * (`< 160 LOC`, zero circular imports). Wave 2 may swap `slugifyInterestTaxonomyTerm`
- * to import `src/domain/interest-slug.mjs`.
+ * Pure Dominant Category Tree aggregation (`< 160 LOC`, zero circular imports),
+ * consuming the canonical L0 interest slugifier from `src/domain/interest-slug.mjs`.
  */
 
 import { parseJsonArray } from '../../utils.mjs';
+import { slugifyInterestTerm } from '../../domain/interest-slug.mjs';
 import { decodeHtmlEntities, toSafePrimitiveString } from '../../domain/normalizers.mjs';
-
-/**
- * Alpine/musl/C-locale-proof NFKD slugifier matching the SQL expression in
- * `loadPinMasterAndDomainSummary` (strips `´` + apostrophes pre-NFKD, lowercases post-NFKD):
- * `BTRIM(regexp_replace(LOWER(regexp_replace(normalize(translate(term, '''’‘‛ʼ`´', ''), NFKD), U&'[\0300-\036f]+', '', 'g')), '[^a-z0-9]+', '-', 'g'), '-')`
- */
-export function slugifyInterestTaxonomyTerm(term) {
-  return String(term || '')
-    .replace(/['\u2019\u2018\u201b\u02bc`\u00b4]+/g, '')
-    .normalize('NFKD')
-    .replace(/[\u0300-\u036f]+/g, '')
-    .toLowerCase()
-    .replace(/[^a-z0-9]+/g, '-')
-    .replace(/^-+|-+$/g, '');
-}
 
 function normalizeBreadcrumbArray(raw) {
   if (!Array.isArray(raw)) return [];
@@ -60,7 +45,7 @@ export function buildDominantCategoryTrees({
   for (const rawTerm of (Array.isArray(visualAnnotations) ? visualAnnotations : [])) {
     const clean = decodeHtmlEntities(toSafePrimitiveString(rawTerm)).trim();
     if (!clean) continue;
-    const slug = slugifyInterestTaxonomyTerm(clean);
+    const slug = slugifyInterestTerm(clean);
     if (slug && !slugToAnnotation.has(slug)) {
       slugToAnnotation.set(slug, clean);
     }
@@ -81,7 +66,7 @@ export function buildDominantCategoryTrees({
     if (path.length === 0) continue;
 
     const pathKey = path.map((seg) => seg.toLowerCase()).join(' > ');
-    const filterKey = slugifyInterestTaxonomyTerm(entry.filter_key || payload.url_name || payload.key || payload.annotation || '');
+    const filterKey = slugifyInterestTerm(entry.filter_key || payload.url_name || payload.key || payload.annotation || '');
     const matchedLabel = (filterKey && slugToAnnotation.get(filterKey))
       || decodeHtmlEntities(toSafePrimitiveString(payload.annotation || payload.key || entry.filter_key || '')).trim();
     const searchVol = toNonNegInt(

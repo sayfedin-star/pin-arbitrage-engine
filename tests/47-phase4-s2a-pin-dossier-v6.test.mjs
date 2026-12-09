@@ -12,7 +12,8 @@
 import { describe, it } from 'node:test';
 import assert from 'node:assert/strict';
 
-import { slugifyInterestTaxonomyTerm, buildDominantCategoryTrees } from '../src/modules/pins/dossier-taxonomy.mjs';
+import { slugifyInterestTerm } from '../src/domain/interest-slug.mjs';
+import { buildDominantCategoryTrees } from '../src/modules/pins/dossier-taxonomy.mjs';
 import { trackRelatedPinCandidate } from '../src/modules/pins/related-pin-tracker.mjs';
 import { loadPinRelatedPinsContext } from '../src/modules/pins/dossier-related.mjs';
 import {
@@ -178,9 +179,9 @@ describe('47. Phase 4 S2A — Header Uniformity, Corner Controls, Deduplication,
 
 describe('47. Phase 4 S2A — Dominant Category Tree (Zero Extra Queries), Sync Mode Validation & 429 Propagation', () => {
   it('slugifies accented/apostrophe terms, ranks Dominant Category Trees, preserves exact 6 DB statements & 13 LOCKED_TOP_KEYS, and excludes competitor_board_pins from has_domain_dossier', async () => {
-    assert.equal(slugifyInterestTaxonomyTerm("Crème Brûlée's Recipe!"), 'creme-brulees-recipe');
-    assert.equal(slugifyInterestTaxonomyTerm('Women’s Fall Outfits — 2026'), 'womens-fall-outfits-2026');
-    assert.equal(slugifyInterestTaxonomyTerm('Men´s Éclair'), 'mens-eclair');
+    assert.equal(slugifyInterestTerm("Crème Brûlée's Recipe!"), 'creme-brulees-recipe');
+    assert.equal(slugifyInterestTerm('Women’s Fall Outfits — 2026'), 'womens-fall-outfits-2026');
+    assert.equal(slugifyInterestTerm('Men´s Éclair'), 'mens-eclair');
 
     const grouped = buildDominantCategoryTrees({
       visualAnnotations: ['Sourdough Bread', 'Artisan Loaf', 'Kitchen Decor'],
