@@ -237,10 +237,19 @@ export function renderCreatorsLedgerView({ safeFolderId = '' } = {}) {
 
                       <!-- Domain -->
                       <td class="py-3 px-3">
-                        <template x-if="extractCreatorDomain(c)">
+                        <template x-if="extractCreatorDomain(c) && (c.has_domain_dossier === true || isDomainWatchlisted(extractCreatorDomain(c)))">
                           <a :href="'/domains/' + encodeURIComponent(extractCreatorDomain(c))"
                              class="text-slate-700 dark:text-slate-300 hover:text-slate-950 dark:hover:text-white hover:underline truncate max-w-[160px] block"
                              x-text="extractCreatorDomain(c)"></a>
+                        </template>
+                        <template x-if="extractCreatorDomain(c) && !(c.has_domain_dossier === true || isDomainWatchlisted(extractCreatorDomain(c)))">
+                          <a :href="safeUrl(c.website_url || ('https://' + extractCreatorDomain(c)))"
+                             target="_blank" rel="noopener noreferrer"
+                             class="inline-flex items-center gap-1 text-slate-600 dark:text-slate-400 hover:text-slate-950 dark:hover:text-white hover:underline max-w-[160px]"
+                             :title="'Visit ' + extractCreatorDomain(c) + ' externally'">
+                            <span class="truncate" x-text="extractCreatorDomain(c)"></span>
+                            <i data-lucide="external-link" class="w-2.5 h-2.5 shrink-0" aria-hidden="true"></i>
+                          </a>
                         </template>
                         <template x-if="!extractCreatorDomain(c)">
                           <span class="text-slate-400">—</span>

@@ -347,7 +347,7 @@ ${renderAppSidebar({
                   <tr class="hover:bg-slate-50 dark:hover:bg-slate-800/50 transition">
                     <td class="px-4 py-3 max-w-md">
                       <div class="flex items-center gap-3">
-                        <a :href="'/pin/' + encodeURIComponent(item.entity_key)" class="shrink-0 block hover:opacity-90 transition" :aria-label="'Inspect Pin ' + item.entity_key">
+                        <a :href="item.has_dossier !== false ? ('/pin/' + encodeURIComponent(item.entity_key)) : ('https://www.pinterest.com/pin/' + encodeURIComponent(item.entity_key) + '/')" :target="item.has_dossier !== false ? null : '_blank'" :rel="item.has_dossier !== false ? null : 'noopener noreferrer'" class="shrink-0 block hover:opacity-90 transition" :aria-label="item.has_dossier !== false ? ('Inspect Pin ' + item.entity_key) : ('Open Pin ' + item.entity_key + ' on Pinterest')">
                           <template x-if="safeImg(item.pin_image_url)">
                             <img :src="safeImg(item.pin_image_url)" alt="" loading="lazy" referrerpolicy="no-referrer" class="w-10 h-12 rounded-lg object-cover border border-slate-200 dark:border-slate-700" />
                           </template>
@@ -356,7 +356,7 @@ ${renderAppSidebar({
                           </template>
                         </a>
                         <div class="min-w-0">
-                          <a :href="'/pin/' + encodeURIComponent(item.entity_key)" class="font-semibold text-slate-900 dark:text-slate-100 hover:underline line-clamp-2" x-text="decodeTitle(item.pin_title) || ('Pin #' + item.entity_key)"></a>
+                          <a :href="item.has_dossier !== false ? ('/pin/' + encodeURIComponent(item.entity_key)) : ('https://www.pinterest.com/pin/' + encodeURIComponent(item.entity_key) + '/')" :target="item.has_dossier !== false ? null : '_blank'" :rel="item.has_dossier !== false ? null : 'noopener noreferrer'" class="font-semibold text-slate-900 dark:text-slate-100 hover:underline line-clamp-2" x-text="decodeTitle(item.pin_title) || ('Pin #' + item.entity_key)"></a>
                           <div class="text-[11px] font-mono text-slate-500 dark:text-slate-400" x-text="item.entity_key"></div>
                         </div>
                       </div>
@@ -380,7 +380,7 @@ ${renderAppSidebar({
                     </td>
                     <td class="px-4 py-3 text-right font-mono tabular-nums whitespace-nowrap">
                       <template x-if="(item.related_count || 0) > 0">
-                        <a :href="'/pin/' + encodeURIComponent(item.entity_key) + '?tab=related'" class="inline-flex items-center gap-1 px-2 py-0.5 rounded-md text-[11px] font-semibold bg-slate-100 dark:bg-slate-800 text-slate-900 dark:text-slate-100 border border-slate-200 dark:border-slate-700 hover:bg-slate-200 dark:hover:bg-slate-700 transition focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-slate-500" :aria-label="'Inspect ' + item.related_count + ' related pins for Pin ' + item.entity_key">
+                        <a :href="item.has_dossier !== false ? ('/pin/' + encodeURIComponent(item.entity_key) + '?tab=related') : ('https://www.pinterest.com/pin/' + encodeURIComponent(item.entity_key) + '/')" :target="item.has_dossier !== false ? null : '_blank'" :rel="item.has_dossier !== false ? null : 'noopener noreferrer'" class="inline-flex items-center gap-1 px-2 py-0.5 rounded-md text-[11px] font-semibold bg-slate-100 dark:bg-slate-800 text-slate-900 dark:text-slate-100 border border-slate-200 dark:border-slate-700 hover:bg-slate-200 dark:hover:bg-slate-700 transition focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-slate-500" :aria-label="'Inspect ' + item.related_count + ' related pins for Pin ' + item.entity_key">
                           <span x-text="fmtNum(item.related_count)"></span>
                           <i data-lucide="arrow-up-right" class="w-3 h-3" aria-hidden="true"></i>
                         </a>

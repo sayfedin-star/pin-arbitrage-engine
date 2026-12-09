@@ -278,11 +278,6 @@ ${getDomainsLeaderboardControlsHtml()}
                     <div class="flex items-center gap-1.5 flex-wrap">
                       <span class="font-bold text-slate-900 dark:text-slate-100" x-text="formatNumber(d.total_pins)"></span>
                       <span class="text-slate-500 dark:text-slate-400 text-[10px]">pins</span>
-                      <template x-if="(d.catalog_only_pins || 0) > 0">
-                        <span class="inline-flex items-center text-[10px] font-semibold px-1.5 py-0.2 rounded bg-slate-100 dark:bg-slate-800 text-slate-600 dark:text-slate-300 border border-slate-200 dark:border-slate-700"
-                              :title="formatNumber(d.catalog_only_pins) + ' catalog-only pins (unranked in SERP)'"
-                              x-text="formatNumber(d.catalog_only_pins) + ' catalog'"></span>
-                      </template>
                     </div>
                     <span class="inline-flex items-center gap-1 text-[10px] font-semibold px-1.5 py-0.2 rounded w-fit border"
                           :title="d.pins_per_url == null ? 'Uploaded by user — no organic linked URLs' : (d.pins_per_url + ' pins per unique URL')"
@@ -315,8 +310,8 @@ ${getDomainsLeaderboardControlsHtml()}
                   <template x-if="!d.active_serp_pins && !d.displaced_pins">
                     <div class="flex flex-col gap-0.5 font-mono tabular-nums">
                       <span class="inline-flex items-center gap-1 px-2 py-0.5 rounded text-[10px] font-semibold bg-slate-100 dark:bg-slate-800 text-slate-600 dark:text-slate-300 border border-slate-200 dark:border-slate-700 w-fit">
-                        <i data-lucide="package" class="w-3 h-3 shrink-0" aria-hidden="true"></i>
-                        <span x-text="(d.catalog_only_pins || 0) > 0 ? ('Catalog Only (' + formatNumber(d.catalog_only_pins) + ')') : 'Catalog Only'"></span>
+                        <i data-lucide="compass" class="w-3 h-3 shrink-0" aria-hidden="true"></i>
+                        <span x-text="(d.total_pins || 0) > 0 ? 'Unranked Discovery' : 'Watchlisted'"></span>
                       </span>
                       <span class="text-[9px] text-slate-400">No tracked SERP rank yet</span>
                     </div>
@@ -374,7 +369,8 @@ ${getDomainsLeaderboardControlsHtml()}
                               class="px-2.5 py-1.5 rounded-lg text-xs font-semibold transition inline-flex items-center gap-1 cursor-pointer disabled:opacity-50 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-slate-500"
                               :class="isDomainWatchlisted(d.domain) ? 'bg-slate-900 text-white hover:bg-slate-800 dark:bg-slate-100 dark:text-slate-900 dark:hover:bg-white' : 'bg-white dark:bg-slate-900 hover:bg-slate-100 dark:hover:bg-slate-800 text-slate-700 dark:text-slate-200 border border-slate-200 dark:border-slate-700'"
                               :title="isDomainWatchlisted(d.domain) ? 'Remove domain from Watchlist' : 'Add domain to Watchlist'">
-                        <i :data-lucide="isDomainWatchlisted(d.domain) ? 'check' : 'plus'" class="w-3 h-3 shrink-0" aria-hidden="true"></i>
+                        <span x-show="isDomainWatchlisted(d.domain)" class="inline-flex items-center"><i data-lucide="check" class="w-3 h-3 shrink-0" aria-hidden="true"></i></span>
+                        <span x-show="!isDomainWatchlisted(d.domain)" class="inline-flex items-center"><i data-lucide="plus" class="w-3 h-3 shrink-0" aria-hidden="true"></i></span>
                         <span x-text="isDomainWatchlisted(d.domain) ? 'Watchlisted' : 'Watchlist'"></span>
                       </button>
                     </template>

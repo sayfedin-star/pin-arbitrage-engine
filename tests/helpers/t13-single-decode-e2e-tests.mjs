@@ -212,16 +212,14 @@ export async function runPhase4A9SingleDecodeE2eTests() {
     assert.equal(serp.dropped_out_pins[0].title, SINGLE_DECODED_EXPECTED);
     assert.equal(serp.dropped_out_pins[0].board_name, SINGLE_DECODED_EXPECTED);
 
-    // (e) GET /api/domains/dossier & /api/domains/blueprint — 1x decode (no 2x/3x)
+    // (e) GET /api/domains/dossier (1x decode) & retired GET /api/domains/blueprint -> 404
     const domRes = await app.inject({ method: 'GET', url: '/api/domains/dossier?domain=shop.example.com', headers: WS_HEADERS(1) });
     assert.equal(domRes.statusCode, 200);
     assert.equal(domRes.json().ranked_pins[0].title, SINGLE_DECODED_EXPECTED);
     assert.equal(domRes.json().visual_dna.visual_tags_cloud[0].tag, SINGLE_DECODED_EXPECTED);
 
     const bpRes = await app.inject({ method: 'GET', url: '/api/domains/blueprint?domain=shop.example.com', headers: WS_HEADERS(1) });
-    assert.equal(bpRes.statusCode, 200);
-    assert.equal(bpRes.json().visual_tags_checklist[0].tag, SINGLE_DECODED_EXPECTED);
-    assert.equal(bpRes.json().top_articles[0].target_keywords[0], SINGLE_DECODED_EXPECTED);
+    assert.equal(bpRes.statusCode, 404, 'Retired /api/domains/blueprint route must return 404');
 
     // (f) GET /api/pulse/24h — live end-to-end 1x decode (breakout_pins annotations, keyword_text & lean V6 contract)
     const pulseRes = await app.inject({ method: 'GET', url: '/api/pulse/24h?bypass_cache=1', headers: WS_HEADERS(1) });

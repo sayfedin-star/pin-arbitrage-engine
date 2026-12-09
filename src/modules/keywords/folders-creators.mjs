@@ -8,9 +8,11 @@
 
 import { createHttpError } from '../../http/security-and-response.mjs';
 import { normalizePinterestUsername, decodeHtmlEntities, isValidCreatorHandle } from '../../domain/normalizers.mjs';
-import { sanitizeHttpUrl } from '../../domain/wire-sanitizer.mjs';
+import { normalizeExternalDomain } from '../../domain/pin-intelligence.mjs';
+import { sanitizeHttpUrl, sanitizeDestinationUrl } from '../../domain/wire-sanitizer.mjs';
 import { runInTx } from '../../db/client.mjs';
 import { invalidateFolderCache } from '../../lib/cache-registry.mjs';
+import { queryDomainsWithDossierSet } from '../domains/enrichment-scope-sql.mjs';
 import {
   DEFAULT_WORKSPACE_ID, resolveVerifiedFolder, parsePositiveWorkspaceId
 } from '../workspaces/context.mjs';
@@ -73,7 +75,7 @@ export async function listFolderCreators(sql, folderId, { workspaceId = null, ve
   const rows = await sql`
     SELECT
       fci.id AS folder_item_id, fci.folder_id, fci.competitor_id, fci.added_at,
-      cp.username, cp.display_name, cp.avatar_url, cp.monthly_reach, cp.profile_views,
+      cp.username, cp.display_name, cp.avatar_url, cp.website_url, cp.monthly_reach, cp.profile_views,
       cp.total_pins, cp.total_boards, cp.follower_count, cp.activity_status, cp.last_synced_at
     FROM folder_competitor_items fci
     JOIN competitor_profiles cp ON cp.id = fci.competitor_id
@@ -89,13 +91,26 @@ export async function listFolderCreators(sql, folderId, { workspaceId = null, ve
     ORDER BY fci.added_at DESC;
   `;
 
-  return (rows || [])
-    .filter((r) => isValidCreatorHandle(r?.username) && isAliveFolderCreatorRow({ ...r, is_linked: true }))
-    .map((r) => ({
-    ...r,
-    avatar_url: sanitizeHttpUrl(r.avatar_url) || null,
-    display_name: r.display_name ? decodeHtmlEntities(String(r.display_name)) : r.username
-  }));
+  const filtered = (rows || [])
+    .filter((r) => isValidCreatorHandle(r?.username) && isAliveFolderCreatorRow({ ...r, is_linked: true }));
+  const candidateDomains = Array.from(new Set(
+    filtered.map((r) => normalizeExternalDomain(sanitizeDestinationUrl(r.website_url) || '')).filter(Boolean)
+  ));
+  const dossierDomainSet = candidateDomains.length > 0
+    ? await queryDomainsWithDossierSet(sql, wid, candidateDomains)
+    : new Set();
+
+  return filtered.map((r) => {
+    const safeWebsite = sanitizeDestinationUrl(r.website_url) || null;
+    const normDom = normalizeExternalDomain(safeWebsite || '');
+    return {
+      ...r,
+      website_url: safeWebsite,
+      has_domain_dossier: Boolean(normDom && dossierDomainSet.has(normDom)),
+      avatar_url: sanitizeHttpUrl(r.avatar_url) || null,
+      display_name: r.display_name ? decodeHtmlEntities(String(r.display_name)) : r.username
+    };
+  });
 }
 
 export async function toggleFolderCreatorTracking(sql, folderId, competitorIdOrUsername, { linkOnly = false, tracked = undefined, workspaceId = null, verifiedFolder = null } = {}) {

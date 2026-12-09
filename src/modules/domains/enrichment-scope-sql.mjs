@@ -21,8 +21,9 @@ export { runDomainCandidateBatch };
 const WCTP_WATCHLIST_GUARD_FRAG = sqlFrag([TRACKED_CREATOR_PIN_WATCHLIST_GUARD_SQL({ wctpAlias: 'wctp', cpAlias: 'cp' })]);
 
 /**
- * Shared 6-branch workspace pin-domain ownership predicate over `ump.pin_id`.
- * Deduplicates identical `EXISTS` branches across `queryAllowedDomainsInWorkspace` & `domainFactsEligibleCteSql`.
+ * Shared 5-branch discovery-only workspace pin-domain ownership predicate over `ump.pin_id`.
+ * Purges `competitor_board_pins` (creator full_sweep catalogs) so Domain Intelligence reflects
+ * strictly workspace-discovered / tracked pins.
  */
 function workspacePinDomainExistsSql(sql, wid) {
   return sql`
@@ -40,17 +41,64 @@ function workspacePinDomainExistsSql(sql, wid) {
       )
       OR EXISTS (SELECT 1 FROM workspace_newborn_pins wnp WHERE wnp.workspace_id = ${wid} AND wnp.pin_id = ump.pin_id AND wnp.stage <> 'discarded')
       OR EXISTS (SELECT 1 FROM workspace_creator_tracked_pins wctp WHERE wctp.workspace_id = ${wid} AND wctp.pin_id = ump.pin_id AND wctp.is_active = TRUE)
-      OR EXISTS (
-        SELECT 1 FROM competitor_board_pins cbp
-        JOIN competitor_profiles cp ON cp.id = cbp.competitor_id
-        JOIN workspace_watchlist ww_fs
-          ON ww_fs.workspace_id = ${wid} AND ww_fs.entity_type = 'creator'
-         AND ww_fs.sweep_mode = 'full_sweep' AND ww_fs.is_paused = FALSE
-         AND LOWER(ww_fs.entity_key) = LOWER(cp.username)
-        WHERE cbp.pin_id = ump.pin_id
-      )
     )
   `;
+}
+
+/**
+ * Single batched membership query returning the Set of normalized candidate domains that
+ * currently resolve to a 200 OK Domain Dossier in `workspaceId` (discovery-only pins OR
+ * explicit `workspace_watchlist(entity_type='domain')` OR `folder_pinned_domains`).
+ */
+export async function queryDomainsWithDossierSet(sql, workspaceId, candidateDomains = []) {
+  const wid = parseStrictPositiveInt(workspaceId);
+  if (!wid || !sql || typeof sql !== 'function' || !Array.isArray(candidateDomains) || candidateDomains.length === 0) {
+    return new Set();
+  }
+  const normalized = Array.from(new Set(
+    candidateDomains
+      .map((raw) => normalizeExternalDomain(raw))
+      .filter((d) => d && d.includes('.'))
+  ));
+  if (normalized.length === 0) return new Set();
+
+  const pinPredicate = workspacePinDomainExistsSql(sql, wid);
+  const rows = await sql`
+    WITH candidates AS (
+      SELECT DISTINCT d AS domain
+      FROM unnest(${normalized}::text[]) AS t(d)
+      WHERE d IS NOT NULL AND d <> ''
+        AND NOT (d ~* ${PINTEREST_INTERNAL_DOMAIN_SQL_REGEX})
+    )
+    SELECT c.domain
+    FROM candidates c
+    WHERE EXISTS (
+        SELECT 1 FROM workspace_watchlist ww
+        WHERE ww.workspace_id = ${wid}
+          AND ww.entity_type = 'domain'
+          AND ww.entity_key IS NOT NULL
+          AND LOWER(TRIM(ww.entity_key)) IN (c.domain, 'www.' || c.domain)
+      )
+      OR EXISTS (
+        SELECT 1 FROM folder_pinned_domains fpd
+        JOIN keyword_folders kf ON kf.id = fpd.folder_id
+        WHERE kf.workspace_id = ${wid}
+          AND fpd.domain IS NOT NULL
+          AND LOWER(TRIM(fpd.domain)) IN (c.domain, 'www.' || c.domain)
+      )
+      OR EXISTS (
+        SELECT 1 FROM universal_master_pins ump
+        WHERE COALESCE(ump.is_repin, FALSE) = FALSE
+          AND ump.clean_domain IN (c.domain, 'www.' || c.domain)
+          AND ${pinPredicate}
+      );
+  `;
+  const result = new Set();
+  for (const r of (rows || [])) {
+    const dom = normalizeExternalDomain(r?.domain);
+    if (dom) result.add(dom);
+  }
+  return result;
 }
 
 /**
@@ -84,15 +132,6 @@ export function buildWorkspaceExternalDomainsCteSql(workspaceId = null) {
         LEFT JOIN workspace_settings ws ON ws.workspace_id = ww.workspace_id
         WHERE ww.workspace_id = ${wid} AND ww.entity_type = 'pin' AND ww.is_paused = FALSE
           AND COALESCE(ws.watchlist_daily_metrics_enabled, TRUE) = TRUE
-        UNION ALL
-        SELECT cbp.pin_id, 1::bigint AS vis
-        FROM workspace_watchlist ww_fs
-        LEFT JOIN workspace_settings ws_fs ON ws_fs.workspace_id = ww_fs.workspace_id
-        JOIN competitor_profiles cp ON LOWER(cp.username) = LOWER(ww_fs.entity_key)
-        JOIN competitor_board_pins cbp ON cbp.competitor_id = cp.id
-        WHERE ww_fs.workspace_id = ${wid} AND ww_fs.entity_type = 'creator'
-          AND ww_fs.sweep_mode = 'full_sweep' AND ww_fs.is_paused = FALSE
-          AND COALESCE(ws_fs.watchlist_daily_metrics_enabled, TRUE) = TRUE
       ),
       ws_pin_domains AS (
         SELECT REGEXP_REPLACE(LOWER(TRIM(ump.clean_domain)), '^www\\.', '') AS domain,
@@ -152,15 +191,6 @@ export function buildWorkspaceExternalDomainsCteSql(workspaceId = null) {
             LEFT JOIN workspace_settings ws ON ws.workspace_id = ww.workspace_id
             WHERE ww.entity_type = 'pin' AND ww.entity_key = ump.pin_id AND ww.is_paused = FALSE
               AND COALESCE(ws.watchlist_daily_metrics_enabled, TRUE) = TRUE
-          )
-          OR EXISTS (
-            SELECT 1 FROM workspace_watchlist ww_fs
-            LEFT JOIN workspace_settings ws_fs ON ws_fs.workspace_id = ww_fs.workspace_id
-            JOIN competitor_profiles cp ON LOWER(cp.username) = LOWER(ww_fs.entity_key)
-            JOIN competitor_board_pins cbp ON cbp.competitor_id = cp.id
-            WHERE cbp.pin_id = ump.pin_id AND ww_fs.entity_type = 'creator'
-              AND ww_fs.sweep_mode = 'full_sweep' AND ww_fs.is_paused = FALSE
-              AND COALESCE(ws_fs.watchlist_daily_metrics_enabled, TRUE) = TRUE
           )
         )
       GROUP BY 1

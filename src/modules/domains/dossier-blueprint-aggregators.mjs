@@ -293,98 +293,15 @@ export function consolidateDomainPins({ serpPins = [], umpPins = [], kId = null,
 
   for (const r of serpPins) registerPin(r, 'serp');
 
-  const catalogOnlyMap = new Map();
-  const enrichOrCollectCatalogRow = (row, sourcePillar) => {
-    const pid = String(row.pin_id || '').trim();
-    if (!pid) return;
-    if (pinsMap.has(pid)) {
-      registerPin(row, sourcePillar);
-      return;
-    }
-    if (row.is_active_surface === true) {
-      registerPin(row, 'tracked');
-      return;
-    }
-    if (kId === null && !catalogOnlyMap.has(pid)) {
-      const rawUser = String(row.creator_username || '').replace(/^@+/, '').trim().toLowerCase();
-      if (rawUser) {
-        if (!accountsMap.has(rawUser)) {
-          accountsMap.set(rawUser, {
-            username: rawUser,
-            ...(row.creator_display_name ? { display_name: decodeHtmlEntities(row.creator_display_name) } : {}),
-            pins_count: 0,
-            total_saves: 0,
-            daily_velocity: 0,
-            gains_7d: 0,
-            top10_count: 0
-          });
-        }
-        const acc = accountsMap.get(rawUser);
-        acc.pins_count++;
-        acc.total_saves += Number(row.saves || 0);
-        acc.daily_velocity += Math.max(0, Number(row.velocity || 0));
-        acc.gains_7d += Number(row.gains_7d || 0);
-      }
-      const decodedTitle = row.title ? decodeHtmlEntities(row.title) : '';
-      const decodedDescription = row.description ? decodeHtmlEntities(row.description) : '';
-      const decodedAltText = row.alt_text ? decodeHtmlEntities(row.alt_text) : '';
-      const decodedBoardName = row.board_name ? decodeHtmlEntities(row.board_name) : '';
-      const safeDestUrl = decodeSafeDomainUrl(row.destination_url || '');
-      const cleanSlug = extractCleanSlug({ destinationUrl: safeDestUrl, boardName: decodedBoardName, isOrganicVault, boardNameDecoded: true });
-      const createdIso = row.created_at_pinterest || null;
-      catalogOnlyMap.set(pid, markWireDecoded({
-        pin_id: pid,
-        title: decodedTitle || `Pin #${pid}`,
-        description: decodedDescription,
-        alt_text: decodedAltText,
-        destination_url: safeDestUrl,
-        clean_slug: cleanSlug,
-        image_url: decodeSafeDomainImageUrl(row.image_url || ''),
-        creator_username: rawUser,
-        board_name: decodedBoardName,
-        saves: Number(row.saves || 0),
-        raw_saves: row.saves != null ? Number(row.saves) : null,
-        is_hydrated: Boolean(row.is_hydrated ?? (row.saves != null)),
-        repins: row.repins != null ? Number(row.repins) : null,
-        comments: Number(row.comments || 0),
-        shares: Number(row.shares || 0),
-        reactions: Number(row.reactions || 0),
-        url_global_saves: row.url_global_saves != null && Number(row.url_global_saves) > 0 ? Number(row.url_global_saves) : null,
-        velocity: Number(row.velocity || 0),
-        repin_velocity: Number(row.repin_velocity || 0),
-        delta_saves_24h: Number(row.delta_saves_24h || 0),
-        delta_repins_24h: Number(row.delta_repins_24h || 0),
-        gains_5d: Number(row.gains_5d || 0),
-        gains_7d: Number(row.gains_7d || 0),
-        gains_10d: Number(row.gains_10d || 0),
-        gains_15d: Number(row.gains_15d || 0),
-        dominant_color: row.dominant_color || '#888888',
-        visual_annotations: unpackVisualAnnotations(row.visual_annotations),
-        aspect_ratio: row.aspect_ratio || row.metadata?.aspect_ratio || '2:3',
-        creation_method: row.creation_method || null,
-        is_video: Boolean(row.is_video),
-        has_alt_text: Boolean(decodedAltText.trim()),
-        created_at_pinterest: createdIso,
-        pin_age_days: computePinAgeDays(createdIso),
-        first_discovered_at: row.first_discovered_at || null,
-        best_rank: null,
-        best_vault_rank: null,
-        is_displaced: false,
-        is_catalog_only: true,
-        is_vulnerable: false,
-        vulnerability_score: 0,
-        serp_appearances: [],
-        pillars: [sourcePillar]
-      }));
-    }
-  };
-
   for (const r of (umpPins || [])) {
-    enrichOrCollectCatalogRow(r, r.is_active_surface === true ? 'tracked' : 'catalog');
+    const pid = String(r.pin_id || '').trim();
+    if (!pid) continue;
+    if (pinsMap.has(pid)) {
+      registerPin(r, 'master');
+    } else if (kId === null) {
+      registerPin(r, 'tracked');
+    }
   }
 
-  const catalogOnlyVisualPins = Array.from(catalogOnlyMap.values())
-    .sort((a, b) => b.saves - a.saves);
-
-  return { pinsMap, keywordMatrixMap, accountsMap, catalogOnlyVisualPins };
+  return { pinsMap, keywordMatrixMap, accountsMap };
 }

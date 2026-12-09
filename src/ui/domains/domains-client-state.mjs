@@ -12,7 +12,6 @@ export function getDomainsClientStateMembers() {
         activeFolder: null,
         actionsOpen: false,
         pinnedDomains: new Set(),
-        pinnedOnly: false,
         watchlistDomains: new Set(),
         watchlistCreators: new Set(),
         watchlistBusy: {},
@@ -49,7 +48,6 @@ export function getDomainsClientStateMembers() {
         domainTypeFilter: 'all', // 'all' | 'external' | 'linkless'
         selectedFolderId: scopedFolderId || '',
         selectedPillar: 'all',
-        activePreset: 'all',
         selectedAdNetwork: 'all',
         ageFilter: 'all',
         rankFilter: 'all',
@@ -73,7 +71,7 @@ export function getDomainsClientStateMembers() {
         dossierExpandedArtKws: {},
         dossierSearch: '',
         dossierSort: 'saves',
-        dossierStatusFilter: 'all', // 'all' | 'active' | 'displaced' | 'catalog'
+        dossierStatusFilter: 'all', // 'all' | 'active' | 'displaced'
         dossierPinsPage: 1,
         dossierPinsPerPage: 25,
         dossierArticlesPage: 1,
@@ -81,12 +79,6 @@ export function getDomainsClientStateMembers() {
         _dossierReqSeq: 0,
         _pinnedReqSeq: 0,
         _dossierAbortController: null,
-        _blueprintAbortController: null,
-
-        // Attack Plan Modal State
-        isBlueprintModalOpen: false,
-        blueprintLoading: false,
-        blueprintData: null,
 
         // Age & Ad Enrichment State
         enrichingDomains: {},
@@ -139,7 +131,7 @@ export function getDomainsClientStateMembers() {
           if (typeof window !== 'undefined' && window.location && window.location.search) {
             try {
               const urlParams = new URLSearchParams(window.location.search);
-              const qParam = urlParams.get('q') || urlParams.get('domain') || urlParams.get('search');
+              const qParam = urlParams.get('search') || urlParams.get('q') || urlParams.get('domain');
               if (qParam && qParam.trim()) {
                 this.searchQuery = qParam.trim();
               }
@@ -219,6 +211,23 @@ export function getDomainsClientStateMembers() {
         isOrganicDomain(domain) {
           const s = String(domain || '').trim().toLowerCase();
           return s === 'uploaded by user' || s === 'uploaded-by-user' || s === 'organic';
+        },
+
+        normalizeInputDomain(raw) {
+          const s = String(raw || '').trim();
+          if (!s) return '';
+          if (this.isOrganicDomain(s)) return 'uploaded by user';
+          let host = s.toLowerCase();
+          try {
+            if (/^https?:\\/\\//i.test(host)) {
+              host = new URL(host).hostname.toLowerCase();
+            } else {
+              host = host.split(/[/?#]/)[0].replace(/:\\d+$/, '');
+            }
+          } catch (_) {
+            host = host.replace(/^https?:\\/\\//i, '').split(/[/?#]/)[0].replace(/:\\d+$/, '');
+          }
+          return host.replace(/\\.+$/, '').replace(/^www\\./, '').trim();
         },
 
         capitalize(str) {

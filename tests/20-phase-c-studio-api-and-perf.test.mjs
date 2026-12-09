@@ -177,15 +177,13 @@ describe('20. Phase C — Creator Studio API, Isolation & Latest-Pins Previews',
     resetPinterestCircuitBreaker();
     try {
       await app.ready();
-      // Route count check: 175 V6 Session 2 + 2 Track 5 Keyword Newborn routes = 177 total / 147 /api/*
+      // Route count check: 176 total / 146 /api/* (retired GET /api/domains/blueprint removed)
       const apiRoutes = [...mountedRoutes].filter((k) => k.includes(' /api/'));
-      assert.ok(mountedRoutes.has('GET /api/creators/:username/boards/:boardId/latest-pins'), 'Board latest-pins route must be mounted');
-      assert.ok(mountedRoutes.has('POST /api/domains/enrich'), 'Unified POST /api/domains/enrich route must be mounted');
-      assert.ok(mountedRoutes.has('GET /api/keywords/:keywordId/newborn'), 'Keyword Newborn list route must be mounted');
-      assert.ok(mountedRoutes.has('POST /api/keywords/:keywordId/newborn/extract'), 'Keyword Newborn extract route must be mounted');
-      assert.ok(mountedRoutes.has('GET /pulse'), 'Stage 3 /pulse SSR parity route must be mounted');
-      assert.equal(mountedRoutes.size, 177, `Expected exact 177 mounted non-HEAD routes (V6 Session 3), got ${mountedRoutes.size}`);
-      assert.equal(apiRoutes.length, 147, `Expected exact 147 mounted /api/* routes (V6 Session 3), got ${apiRoutes.length}`);
+      assert.ok(mountedRoutes.has('GET /api/creators/:username/boards/:boardId/latest-pins') && mountedRoutes.has('POST /api/domains/enrich'));
+      assert.ok(mountedRoutes.has('GET /api/keywords/:keywordId/newborn') && mountedRoutes.has('POST /api/keywords/:keywordId/newborn/extract') && mountedRoutes.has('GET /pulse'));
+      assert.equal(mountedRoutes.has('GET /api/domains/blueprint'), false, 'Retired GET /api/domains/blueprint must be removed');
+      assert.equal(mountedRoutes.size, 176, `Expected exact 176 mounted non-HEAD routes (Phase 4 S2A), got ${mountedRoutes.size}`);
+      assert.equal(apiRoutes.length, 146, `Expected exact 146 mounted /api/* routes (Phase 4 S2A), got ${apiRoutes.length}`);
 
       // A. Board latest-pins happy path (full_sweep + metrics_only + group-board owner URL parsing + pin_id dedup)
       const boardFetchUrls = [];

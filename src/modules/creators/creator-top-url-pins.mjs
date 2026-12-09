@@ -239,6 +239,7 @@ export async function getTopDestinationUrlPins(sql, competitorId, {
       is_product: Boolean(r.is_product),
       is_video: Boolean(r.is_video),
       is_tracked: Boolean(r.is_tracked),
+      has_dossier: r.has_dossier !== undefined ? Boolean(r.has_dossier) : true,
       active_keyword: r.active_keyword ? decodeHtmlEntities(r.active_keyword) : null,
       rank_position: r.rank_position !== null && r.rank_position !== undefined ? Number(r.rank_position) : null
     })),

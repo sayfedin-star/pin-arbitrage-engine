@@ -83,7 +83,8 @@ export function getDomainsStudioSecondaryTabsHtml() {
                               :aria-pressed="isCreatorWatchlisted(acc.username)"
                               class="px-3 py-1.5 rounded-xl text-xs font-semibold transition inline-flex items-center gap-1.5 font-mono tabular-nums cursor-pointer disabled:opacity-50 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-slate-500"
                               :class="isCreatorWatchlisted(acc.username) ? 'bg-slate-900 text-white hover:bg-slate-800 dark:bg-slate-100 dark:text-slate-900 dark:hover:bg-white' : 'bg-white dark:bg-slate-950 hover:bg-slate-100 dark:hover:bg-slate-800 text-slate-800 dark:text-slate-200 border border-slate-300 dark:border-slate-700'">
-                        <i :data-lucide="isCreatorWatchlisted(acc.username) ? 'check' : 'plus'" class="w-3.5 h-3.5 shrink-0" aria-hidden="true"></i>
+                        <span x-show="isCreatorWatchlisted(acc.username)" class="inline-flex items-center"><i data-lucide="check" class="w-3.5 h-3.5 shrink-0" aria-hidden="true"></i></span>
+                        <span x-show="!isCreatorWatchlisted(acc.username)" class="inline-flex items-center"><i data-lucide="plus" class="w-3.5 h-3.5 shrink-0" aria-hidden="true"></i></span>
                         <span x-text="isCreatorWatchlisted(acc.username) ? 'Watchlisted' : 'Watchlist'"></span>
                       </button>
                       <a :href="safeUrl('/creators?creator=' + encodeURIComponent(acc.username))"

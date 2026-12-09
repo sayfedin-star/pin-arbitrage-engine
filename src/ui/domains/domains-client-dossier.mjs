@@ -11,7 +11,8 @@ export function getDomainsClientDossierMembers() {
           return '/domains';
         },
 
-        async openDossier(domain, pushState = true, forceRefresh = false) {
+        async openDossier(rawDomain, pushState = true, forceRefresh = false) {
+          const domain = typeof this.normalizeInputDomain === 'function' ? this.normalizeInputDomain(rawDomain) : String(rawDomain || '').trim();
           if (!domain) return;
           if (this._dossierAbortController) {
             try { this._dossierAbortController.abort(); } catch (_) {}
@@ -174,9 +175,6 @@ export function getDomainsClientDossierMembers() {
           this.dossierTab = resolvedTab;
           if (resolvedHubMode) {
             this.dossierHubMode = resolvedHubMode;
-            if (resolvedHubMode !== 'pins' && this.dossierStatusFilter === 'catalog') {
-              this.dossierStatusFilter = 'all';
-            }
           }
           if (sortBy) this.dossierSort = sortBy;
           this.dossierPinsPage = 1;

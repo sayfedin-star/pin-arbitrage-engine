@@ -108,6 +108,7 @@ export async function listWatchlist(sql, { workspaceId = DEFAULT_WORKSPACE_ID, e
         END AS creator_total_boards,
         cp.delta_reach_24h AS creator_delta_reach_24h,
         cp.delta_views_24h AS creator_delta_views_24h,
+        (ump.pin_id IS NOT NULL) AS pin_has_dossier,
         ump.title AS pin_title,
         ump.image_url AS pin_image_url,
         ump.save_count AS pin_save_count,

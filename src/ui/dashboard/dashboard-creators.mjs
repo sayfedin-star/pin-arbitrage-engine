@@ -165,7 +165,7 @@ ${renderCreatorsLedgerView({ safeFolderId })}
             </div>
           </div>
 
-          <!-- 5-Cell Bento Telemetry Ribbon -->
+          <!-- 7-Cell Bento Telemetry Ribbon (Account Reach + Catalog Totals) -->
           <div class="rounded-2xl border border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-900 overflow-hidden">
             <div class="grid grid-cols-2 lg:grid-cols-5 divide-y lg:divide-y-0 lg:divide-x divide-slate-200 dark:divide-slate-800">
               <!-- Cell 1: Total audience (+24h) -->
@@ -234,6 +234,43 @@ ${renderCreatorsLedgerView({ safeFolderId })}
                           class="mt-0.5 text-[11px] font-semibold text-slate-600 dark:text-slate-400 hover:text-slate-900 dark:hover:text-slate-100 hover:underline cursor-pointer">
                     View tracked list →
                   </button>
+                </div>
+              </div>
+            </div>
+            <!-- Row 2: Full-Sweep Catalog Saves & Catalog Repins KPIs -->
+            <div class="grid grid-cols-1 sm:grid-cols-2 divide-y sm:divide-y-0 sm:divide-x divide-slate-200 dark:divide-slate-800 border-t border-slate-200 dark:border-slate-800 bg-slate-50 dark:bg-slate-950/60">
+              <!-- Cell 6: Total Catalog Saves -->
+              <div class="p-4 sm:p-5 flex flex-col justify-between gap-2">
+                <div class="flex items-center justify-between gap-2">
+                  <span class="text-[11px] uppercase tracking-wider text-slate-500 dark:text-slate-400 font-semibold">Total Catalog Saves</span>
+                  <template x-if="Number(activeCreatorDetail?.engagement?.delta_saves_24h || 0) > 0">
+                    <span class="rounded-md px-1.5 py-0.5 text-[10px] font-semibold font-mono tabular-nums bg-emerald-50 text-emerald-700 dark:bg-emerald-950/60 dark:text-emerald-400"
+                          x-text="'+' + formatNumber(activeCreatorDetail.engagement.delta_saves_24h) + ' 24h'"></span>
+                  </template>
+                </div>
+                <div>
+                  <div class="text-xl sm:text-2xl font-bold tracking-tight text-slate-900 dark:text-slate-100 font-mono tabular-nums"
+                       x-text="formatNumber(activeCreatorDetail?.engagement?.total_catalog_saves ?? activeCreatorDetail?.engagement?.total_saves ?? 0)"></div>
+                  <div class="mt-0.5 text-[11px] font-mono tabular-nums text-slate-500 dark:text-slate-400"
+                       x-text="formatNumber(activeCreatorDetail?.engagement?.total_shares || 0) + ' shares across indexed catalog'"></div>
+                </div>
+              </div>
+
+              <!-- Cell 7: Total Catalog Repins -->
+              <div class="p-4 sm:p-5 flex flex-col justify-between gap-2">
+                <div class="flex items-center justify-between gap-2">
+                  <span class="text-[11px] uppercase tracking-wider text-slate-500 dark:text-slate-400 font-semibold">Total Catalog Repins</span>
+                  <template x-if="Number(activeCreatorDetail?.engagement?.delta_repins_24h || 0) > 0">
+                    <span class="rounded-md px-1.5 py-0.5 text-[10px] font-semibold font-mono tabular-nums bg-emerald-50 text-emerald-700 dark:bg-emerald-950/60 dark:text-emerald-400"
+                          x-text="'+' + formatNumber(activeCreatorDetail.engagement.delta_repins_24h) + ' 24h'"></span>
+                  </template>
+                </div>
+                <div>
+                  <div class="text-xl sm:text-2xl font-bold tracking-tight text-slate-900 dark:text-slate-100 font-mono tabular-nums"
+                       x-text="formatNumber(activeCreatorDetail?.engagement?.total_catalog_repins ?? activeCreatorDetail?.engagement?.total_repins ?? 0)"></div>
+                  <div class="mt-0.5 text-[11px] font-mono tabular-nums text-slate-500 dark:text-slate-400">
+                    Summed across full-sweep indexed catalog
+                  </div>
                 </div>
               </div>
             </div>

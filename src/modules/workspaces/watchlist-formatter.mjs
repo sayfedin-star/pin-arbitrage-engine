@@ -292,8 +292,12 @@ export function formatWatchlistListItem(r, wid, { campaignsByPin, campaignsByCre
     const relatedCount = lastSweptAt
       ? Math.max(0, Number(r.pin_related_count ?? r.related_count ?? 0) || 0)
       : 0;
+    const hasDossier = r.pin_has_dossier !== undefined
+      ? Boolean(r.pin_has_dossier)
+      : Boolean(r.has_dossier !== undefined ? r.has_dossier : (r.pin_title != null || r.pin_save_count != null || r.pin_image_url != null));
     return {
       ...base,
+      has_dossier: hasDossier,
       last_swept_at: lastSweptAt,
       related_count: relatedCount,
       pin_related_count: relatedCount,
@@ -313,6 +317,7 @@ export function formatWatchlistListItem(r, wid, { campaignsByPin, campaignsByCre
   if (isDomain) {
     return {
       ...base,
+      has_domain_dossier: true,
       domain_total_pins: parseOptionalNum(r.domain_total_pins),
       domain_total_saves: parseOptionalNum(r.domain_total_saves),
       domain_daily_saves_velocity: parseOptionalNum(r.domain_daily_saves_velocity),

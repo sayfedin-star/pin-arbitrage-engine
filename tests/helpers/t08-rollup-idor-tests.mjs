@@ -16,10 +16,7 @@ import {
   refreshDomainIntelligenceRollup
 } from '../../src/modules/domains/rollup-leaderboard-service.mjs';
 import { execComposedSql } from '../../src/modules/domains/rollup-workspace-scope.mjs';
-import {
-  getDomainDeepDossier,
-  generateDomainArbitrageBlueprint
-} from '../../src/modules/domains/dossier-blueprint-service.mjs';
+import { getDomainDeepDossier } from '../../src/modules/domains/dossier-blueprint-service.mjs';
 import { queryAllowedDomainSet } from '../../src/routes/domains.mjs';
 import { TEST_API_KEY, createMockSql, makeTestApp } from './mock-harness.mjs';
 
@@ -53,7 +50,6 @@ export async function runDomainVisibilityAndRollupTests() {
     pillar: 'all',
     searchPattern: null,
     minPins: 1,
-    preset: 'all',
     adNetwork: 'all',
     referenceTime: '2026-05-01T00:00:00.000Z',
     forRollupRefresh: true
@@ -300,13 +296,7 @@ export async function runFastLeaderboardAndIdorTests() {
   assert.ok(umpCall.sql.includes('FROM workspace_newborn_pins wnp'), 'Must scope via workspace_newborn_pins');
   assert.ok(umpCall.sql.includes('FROM workspace_creator_tracked_pins wctp'), 'Must scope via workspace_creator_tracked_pins');
   assert.equal(/\bnewborn_candidates\b/i.test(umpCall.sql), false, 'Must NEVER reference dropped newborn_candidates');
-
-  const decodedBp = await generateDomainArbitrageBlueprint(footprintSql, 'ws1-serp-blog.com', { workspaceId: 2, keywordId: 55, fastPath: true });
-  assert.equal(decodedBp.top_articles[0].sample_url, 'https://ws1-serp-blog.com/pasta-bowl?utm=1&ref=pin');
-  assert.deepEqual(decodedBp.top_articles[0].target_keywords, ['soup & pasta']);
-  assert.deepEqual(decodedBp.visual_tags_checklist.map((t) => t.tag), ['Mac & Cheese', 'Garlic & Herb']);
-  assert.ok(decodedBp.markdown_blueprint.includes('Mac & Cheese'));
-  assert.equal(decodedBp.markdown_blueprint.includes('&amp;'), false);
+  assert.equal(/\bcompetitor_board_pins\b/i.test(umpCall.sql), false, 'Discovery-only Dossier must NEVER query competitor_board_pins');
 }
 
 export async function runIgnoredPinsScopingTests() {

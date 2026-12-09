@@ -7,10 +7,10 @@ export function getDomainsLeaderboardControlsHtml() {
   return `    <!-- TOP 5 EXECUTIVE KPI CARDS -->
     <div class="grid grid-cols-2 sm:grid-cols-3 lg:grid-cols-5 gap-3.5">
       <!-- 1. Total Ranked Domains -->
-      <div @click="setPreset('all')" role="button" tabindex="0"
-           @keydown.enter.prevent="setPreset('all')" @keydown.space.prevent="setPreset('all')"
+      <div @click="resetFilters()" role="button" tabindex="0"
+           @keydown.enter.prevent="resetFilters()" @keydown.space.prevent="resetFilters()"
            class="bg-white dark:bg-slate-900 border rounded-2xl p-4 flex flex-col gap-1 shadow-xs cursor-pointer transition hover:border-slate-400 dark:hover:border-slate-600 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-slate-500"
-           :class="activePreset === 'all' ? 'border-slate-900 dark:border-slate-100 ring-1 ring-slate-900/15 dark:ring-slate-100/20' : 'border-slate-200 dark:border-slate-800'"
+           :class="!hasActiveFilters() ? 'border-slate-900 dark:border-slate-100 ring-1 ring-slate-900/15 dark:ring-slate-100/20' : 'border-slate-200 dark:border-slate-800'"
            title="Reset filters and view all domains">
         <div class="flex items-center justify-between text-slate-500 dark:text-slate-400">
           <span class="text-[10px] font-mono tabular-nums uppercase tracking-wider font-semibold">Ranked Domains</span>
@@ -32,12 +32,12 @@ export function getDomainsLeaderboardControlsHtml() {
         </div>
       </div>
 
-      <!-- 3. Baby Giants (< 2 Years) -->
-      <div @click="setPreset(activePreset === 'baby_giants' ? 'all' : 'baby_giants')" role="button" tabindex="0"
-           @keydown.enter.prevent="setPreset(activePreset === 'baby_giants' ? 'all' : 'baby_giants')"
-           @keydown.space.prevent="setPreset(activePreset === 'baby_giants' ? 'all' : 'baby_giants')"
+      <!-- 3. Young Domains (< 2 Years) -->
+      <div @click="ageFilter = (ageFilter === 'le_2' ? 'all' : 'le_2'); applyModularFilter()" role="button" tabindex="0"
+           @keydown.enter.prevent="ageFilter = (ageFilter === 'le_2' ? 'all' : 'le_2'); applyModularFilter()"
+           @keydown.space.prevent="ageFilter = (ageFilter === 'le_2' ? 'all' : 'le_2'); applyModularFilter()"
            class="bg-white dark:bg-slate-900 border rounded-2xl p-4 flex flex-col gap-1 shadow-xs cursor-pointer transition hover:border-slate-400 dark:hover:border-slate-600 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-slate-500"
-           :class="activePreset === 'baby_giants' ? 'border-slate-900 dark:border-slate-100 ring-1 ring-slate-900/15 dark:ring-slate-100/20' : 'border-slate-200 dark:border-slate-800'">
+           :class="ageFilter === 'le_2' ? 'border-slate-900 dark:border-slate-100 ring-1 ring-slate-900/15 dark:ring-slate-100/20' : 'border-slate-200 dark:border-slate-800'">
         <div class="flex items-center justify-between text-slate-500 dark:text-slate-400">
           <span class="text-[10px] font-mono tabular-nums uppercase tracking-wider font-semibold">Young Domains (&lt; 2y)</span>
           <i data-lucide="sprout" class="w-3.5 h-3.5 text-slate-500 dark:text-slate-400 shrink-0" aria-hidden="true"></i>
@@ -47,11 +47,11 @@ export function getDomainsLeaderboardControlsHtml() {
       </div>
 
       <!-- 4. Multi-Account Networks -->
-      <div @click="setPreset(activePreset === 'multi_account' ? 'all' : 'multi_account')" role="button" tabindex="0"
-           @keydown.enter.prevent="setPreset(activePreset === 'multi_account' ? 'all' : 'multi_account')"
-           @keydown.space.prevent="setPreset(activePreset === 'multi_account' ? 'all' : 'multi_account')"
+      <div @click="sizeFilter = (sizeFilter === 'multi_acct' ? 'all' : 'multi_acct'); applyModularFilter()" role="button" tabindex="0"
+           @keydown.enter.prevent="sizeFilter = (sizeFilter === 'multi_acct' ? 'all' : 'multi_acct'); applyModularFilter()"
+           @keydown.space.prevent="sizeFilter = (sizeFilter === 'multi_acct' ? 'all' : 'multi_acct'); applyModularFilter()"
            class="bg-white dark:bg-slate-900 border rounded-2xl p-4 flex flex-col gap-1 shadow-xs cursor-pointer transition hover:border-slate-400 dark:hover:border-slate-600 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-slate-500"
-           :class="activePreset === 'multi_account' ? 'border-slate-900 dark:border-slate-100 ring-1 ring-slate-900/15 dark:ring-slate-100/20' : 'border-slate-200 dark:border-slate-800'">
+           :class="sizeFilter === 'multi_acct' ? 'border-slate-900 dark:border-slate-100 ring-1 ring-slate-900/15 dark:ring-slate-100/20' : 'border-slate-200 dark:border-slate-800'">
         <div class="flex items-center justify-between text-slate-500 dark:text-slate-400">
           <span class="text-[10px] font-mono tabular-nums uppercase tracking-wider font-semibold">Multi-Account</span>
           <i data-lucide="git-fork" class="w-3.5 h-3.5 text-slate-500 dark:text-slate-400 shrink-0" aria-hidden="true"></i>
@@ -61,11 +61,11 @@ export function getDomainsLeaderboardControlsHtml() {
       </div>
 
       <!-- 5. Avg Pin-to-URL Multiplier -->
-      <div @click="setPreset(activePreset === 'high_multipliers' ? 'all' : 'high_multipliers')" role="button" tabindex="0"
-           @keydown.enter.prevent="setPreset(activePreset === 'high_multipliers' ? 'all' : 'high_multipliers')"
-           @keydown.space.prevent="setPreset(activePreset === 'high_multipliers' ? 'all' : 'high_multipliers')"
+      <div @click="sizeFilter = (sizeFilter === 'mult_ge_3' ? 'all' : 'mult_ge_3'); applyModularFilter()" role="button" tabindex="0"
+           @keydown.enter.prevent="sizeFilter = (sizeFilter === 'mult_ge_3' ? 'all' : 'mult_ge_3'); applyModularFilter()"
+           @keydown.space.prevent="sizeFilter = (sizeFilter === 'mult_ge_3' ? 'all' : 'mult_ge_3'); applyModularFilter()"
            class="bg-white dark:bg-slate-900 border rounded-2xl p-4 flex flex-col gap-1 shadow-xs cursor-pointer transition hover:border-slate-400 dark:hover:border-slate-600 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-slate-500"
-           :class="activePreset === 'high_multipliers' ? 'border-slate-900 dark:border-slate-100 ring-1 ring-slate-900/15 dark:ring-slate-100/20' : 'border-slate-200 dark:border-slate-800'"
+           :class="sizeFilter === 'mult_ge_3' ? 'border-slate-900 dark:border-slate-100 ring-1 ring-slate-900/15 dark:ring-slate-100/20' : 'border-slate-200 dark:border-slate-800'"
            title="Filter by high multipliers (3.0x+ pins per URL)">
         <div class="flex items-center justify-between text-slate-500 dark:text-slate-400">
           <span class="text-[10px] font-mono tabular-nums uppercase tracking-wider font-semibold">Avg Pins / URL</span>
@@ -78,7 +78,7 @@ export function getDomainsLeaderboardControlsHtml() {
 
     <!-- 2-TIER CALM SLATE CONTROL BAR -->
     <div class="bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-2xl p-3 flex flex-col gap-2.5 shadow-xs">
-      <!-- Tier 1: Search, Domain Type Segmented Toggle, Presets & Batch Actions -->
+      <!-- Tier 1: Search, Domain Type Segmented Toggle & Batch Actions -->
       <div class="flex items-center justify-between flex-wrap gap-2">
         <div class="flex items-center gap-2 flex-wrap">
           <!-- Search Input -->
@@ -125,57 +125,6 @@ export function getDomainsLeaderboardControlsHtml() {
               Linkless
             </button>
           </div>
-        </div>
-
-        <!-- Presets & Target Domains -->
-        <div class="flex items-center gap-1.5 flex-wrap">
-          <button type="button" @click="setPreset('all')"
-                  class="px-2.5 py-1 rounded-xl text-xs font-medium transition cursor-pointer focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-slate-500"
-                  :class="activePreset === 'all' && !pinnedOnly ? 'bg-slate-900 text-white dark:bg-slate-100 dark:text-slate-900 font-semibold shadow-2xs' : 'text-slate-600 dark:text-slate-300 hover:bg-slate-100 dark:hover:bg-slate-800 border border-slate-200 dark:border-slate-800'">
-            All Presets
-          </button>
-          <button type="button" @click="setPreset(activePreset === 'baby_giants' ? 'all' : 'baby_giants')"
-                  class="px-2.5 py-1 rounded-xl text-xs font-medium transition cursor-pointer focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-slate-500"
-                  :class="activePreset === 'baby_giants' ? 'bg-slate-900 text-white dark:bg-slate-100 dark:text-slate-900 font-semibold shadow-2xs' : 'text-slate-600 dark:text-slate-300 hover:bg-slate-100 dark:hover:bg-slate-800 border border-slate-200 dark:border-slate-800'">
-            Young Giants
-          </button>
-          <button type="button" @click="setPreset(activePreset === 'easy_arbitrage' ? 'all' : 'easy_arbitrage')"
-                  class="px-2.5 py-1 rounded-xl text-xs font-medium transition cursor-pointer focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-slate-500"
-                  :class="activePreset === 'easy_arbitrage' ? 'bg-slate-900 text-white dark:bg-slate-100 dark:text-slate-900 font-semibold shadow-2xs' : 'text-slate-600 dark:text-slate-300 hover:bg-slate-100 dark:hover:bg-slate-800 border border-slate-200 dark:border-slate-800'">
-            Low Competition
-          </button>
-          <button type="button" @click="setPreset(activePreset === 'bleeding_giants' ? 'all' : 'bleeding_giants')"
-                  class="px-2.5 py-1 rounded-xl text-xs font-medium transition cursor-pointer focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-slate-500"
-                  :class="activePreset === 'bleeding_giants' ? 'bg-slate-900 text-white dark:bg-slate-100 dark:text-slate-900 font-semibold shadow-2xs' : 'text-slate-600 dark:text-slate-300 hover:bg-slate-100 dark:hover:bg-slate-800 border border-slate-200 dark:border-slate-800'">
-            Decaying
-          </button>
-          <button type="button" @click="setPreset(activePreset === 'high_multipliers' ? 'all' : 'high_multipliers')"
-                  class="px-2.5 py-1 rounded-xl text-xs font-medium transition cursor-pointer focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-slate-500"
-                  :class="activePreset === 'high_multipliers' ? 'bg-slate-900 text-white dark:bg-slate-100 dark:text-slate-900 font-semibold shadow-2xs' : 'text-slate-600 dark:text-slate-300 hover:bg-slate-100 dark:hover:bg-slate-800 border border-slate-200 dark:border-slate-800'">
-            High Mult
-          </button>
-          <button type="button" @click="setPreset(activePreset === 'multi_account' ? 'all' : 'multi_account')"
-                  class="px-2.5 py-1 rounded-xl text-xs font-medium transition cursor-pointer focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-slate-500"
-                  :class="activePreset === 'multi_account' ? 'bg-slate-900 text-white dark:bg-slate-100 dark:text-slate-900 font-semibold shadow-2xs' : 'text-slate-600 dark:text-slate-300 hover:bg-slate-100 dark:hover:bg-slate-800 border border-slate-200 dark:border-slate-800'">
-            Multi-Acct
-          </button>
-          <button type="button" @click="setPreset(activePreset === 'cluster_push_signal' ? 'all' : 'cluster_push_signal')"
-                  class="px-2.5 py-1 rounded-xl text-xs font-medium transition cursor-pointer inline-flex items-center gap-1 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-slate-500"
-                  :class="activePreset === 'cluster_push_signal' ? 'bg-slate-900 text-white dark:bg-slate-100 dark:text-slate-900 font-semibold shadow-2xs' : 'text-slate-600 dark:text-slate-300 hover:bg-slate-100 dark:hover:bg-slate-800 border border-slate-200 dark:border-slate-800'"
-                  title="Filter young domains (age 2y or less) backed by high-audience creators">
-            <i data-lucide="zap" class="w-3 h-3 shrink-0" aria-hidden="true"></i>
-            <span>Cluster Push</span>
-          </button>
-          <button type="button" @click="pinnedOnly = !pinnedOnly; loadDomains(true)"
-                  :aria-pressed="pinnedOnly"
-                  class="px-2.5 py-1 rounded-xl text-xs font-semibold transition inline-flex items-center gap-1 cursor-pointer focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-slate-500"
-                  :class="pinnedOnly ? 'bg-slate-900 text-white dark:bg-slate-100 dark:text-slate-900 shadow-2xs' : 'text-slate-600 dark:text-slate-300 hover:bg-slate-100 dark:hover:bg-slate-800 border border-slate-200 dark:border-slate-800'"
-                  title="Toggle pinned campaign targets">
-            <span>Target Domains</span>
-            <template x-if="pinnedDomains.size > 0">
-              <span class="px-1.5 py-0.2 rounded-full text-[10px] font-mono tabular-nums bg-slate-200 dark:bg-slate-700 text-slate-800 dark:text-slate-200" x-text="pinnedDomains.size"></span>
-            </template>
-          </button>
         </div>
 
         <!-- Consolidated Actions Dropdown -->

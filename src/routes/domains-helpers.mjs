@@ -1,11 +1,10 @@
 /**
  * src/routes/domains-helpers.mjs
  *
- * Workspace domain allowlist resolution (`workspace_watchlist`, `folder_pinned_domains`,
+ * Workspace discovery-only domain allowlist resolution (`workspace_watchlist`, `folder_pinned_domains`,
  * `campaign_tracked_pins`, `keyword_serp_positions`, `workspace_newborn_pins`,
- * `workspace_creator_tracked_pins`, active full_sweep `competitor_board_pins`, and
- * hydrated linkless `uploaded by user`), scope validators, overview KPI recomputation,
- * and cache invalidation helpers for `src/routes/domains.mjs`.
+ * `workspace_creator_tracked_pins`, and hydrated linkless `uploaded by user`), scope validators,
+ * overview KPI recomputation, and cache invalidation helpers for `src/routes/domains.mjs`.
  */
 
 import { isTransientPgConnectionError } from '../db/client.mjs';
@@ -20,10 +19,12 @@ export function isOrganicVaultName(rawValue) {
 
 function normalizeDomainKey(rawValue) {
   const clean = String(rawValue || '').trim().toLowerCase();
+  if (!clean) return '';
   if (clean === 'uploaded by user' || clean === 'uploaded-by-user' || clean === 'organic') {
     return 'uploaded by user';
   }
-  return clean.replace(/^www\./, '');
+  const host = clean.replace(/^https?:\/\//, '').split(/[/?#]/)[0].replace(/:\d+$/, '').replace(/\.+$/, '');
+  return host.replace(/^www\./, '');
 }
 
 export function getErrorStatus(err, fallback = 500) {
@@ -64,9 +65,10 @@ export async function validateKeywordScope(sql, rawKeywordId, numericWid) {
 }
 
 /**
- * Resolves the exact set of normalized domains owned by `numericWid` across all V6 surfaces:
+ * Resolves the exact set of normalized domains owned by `numericWid` across discovery-only V6 surfaces:
  * - Excludes third-party repins (`COALESCE(ump.is_repin, FALSE) = FALSE`)
- * - Gates `competitor_board_pins` strictly by active, unpaused `full_sweep` watchlist enrollment
+ * - Excludes creator `competitor_board_pins` full_sweep catalogs (discovery-only Domain Intelligence)
+ * - Keeps explicit `workspace_watchlist(entity_type='domain')` & `folder_pinned_domains`
  * - Excludes discarded newborn pins (`stage <> 'discarded'`)
  * - Includes `'uploaded by user'` iff the workspace owns >= 1 hydrated linkless non-repin pin
  */
@@ -87,8 +89,7 @@ export async function queryAllowedDomainSet(sql, numericWid) {
     trackedRows,
     serpRows,
     newbornRows,
-    creatorTrackedRows,
-    creatorRows
+    creatorTrackedRows
   ] = await Promise.all([
     runSafe('workspace_watchlist', sql`
       SELECT LOWER(TRIM(entity_key)) AS dom
@@ -182,28 +183,11 @@ export async function queryAllowedDomainSet(sql, numericWid) {
       WHERE wctp.workspace_id = ${numericWid}
         AND wctp.is_active = TRUE
         AND COALESCE(ump.is_repin, FALSE) = FALSE;
-    `),
-    runSafe('competitor_board_pins', sql`
-      SELECT DISTINCT
-        CASE
-          WHEN ump.clean_domain IS NOT NULL AND ump.clean_domain <> '' THEN LOWER(TRIM(ump.clean_domain))
-          WHEN ump.clean_domain IS NULL AND COALESCE(ump.is_linkless, FALSE) = TRUE AND COALESCE(ump.is_hydrated, FALSE) = TRUE THEN 'uploaded by user'
-          ELSE NULL
-        END AS dom
-      FROM workspace_watchlist ww_fs
-      JOIN competitor_profiles cp ON LOWER(cp.username) = LOWER(ww_fs.entity_key)
-      JOIN competitor_board_pins cbp ON cbp.competitor_id = cp.id
-      JOIN universal_master_pins ump ON ump.pin_id = cbp.pin_id
-      WHERE ww_fs.workspace_id = ${numericWid}
-        AND ww_fs.entity_type = 'creator'
-        AND ww_fs.sweep_mode = 'full_sweep'
-        AND ww_fs.is_paused = FALSE
-        AND COALESCE(ump.is_repin, FALSE) = FALSE;
     `)
   ]);
 
   const allowed = new Set();
-  for (const list of [watchRows, watchPinRows, pinnedRows, trackedRows, serpRows, newbornRows, creatorTrackedRows, creatorRows]) {
+  for (const list of [watchRows, watchPinRows, pinnedRows, trackedRows, serpRows, newbornRows, creatorTrackedRows]) {
     for (const r of (list || [])) {
       const d = normalizeDomainKey(r?.dom);
       if (d) allowed.add(d);
@@ -214,7 +198,7 @@ export async function queryAllowedDomainSet(sql, numericWid) {
 
 /**
  * Single-query membership probe verifying whether `cleanDomain` belongs to `numericWid`
- * across all 8 V6 surfaces (replaces 8-slot `queryAllowedDomainSet` on single-domain endpoints).
+ * across all 7 discovery-only V6 surfaces (excludes creator full_sweep `competitor_board_pins`).
  */
 export async function queryIsDomainAllowedInWorkspace(sql, numericWid, cleanDomain) {
   const targetDomain = normalizeDomainKey(cleanDomain);
@@ -289,17 +273,6 @@ export async function queryIsDomainAllowedInWorkspace(sql, numericWid, cleanDoma
               WHERE wctp.workspace_id = ${numericWid}
                 AND wctp.pin_id = ump.pin_id
                 AND wctp.is_active = TRUE
-            )
-            OR EXISTS (
-              SELECT 1 FROM competitor_board_pins cbp
-              JOIN competitor_profiles cp ON cp.id = cbp.competitor_id
-              JOIN workspace_watchlist ww_fs
-                ON ww_fs.workspace_id = ${numericWid}
-               AND ww_fs.entity_type = 'creator'
-               AND ww_fs.sweep_mode = 'full_sweep'
-               AND ww_fs.is_paused = FALSE
-               AND LOWER(ww_fs.entity_key) = LOWER(cp.username)
-              WHERE cbp.pin_id = ump.pin_id
             )
           )
       )

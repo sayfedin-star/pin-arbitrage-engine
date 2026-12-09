@@ -161,7 +161,7 @@ export function getDashboardBoardViewHtml() {
               </div>
             </div>
             <div class="p-3.5 flex-1 flex flex-col justify-between space-y-2">
-              <a :href="'/pin/' + encodeURIComponent(p.pin_id || p.id)" @click.prevent="openPinPage(p)"
+              <a :href="getPinActionHref(p)" :target="hasPinDossier(p) ? null : '_blank'" :rel="hasPinDossier(p) ? null : 'noopener noreferrer'" @click.prevent="openPinPage(p)"
                  class="font-semibold text-xs text-slate-900 dark:text-slate-100 hover:underline line-clamp-2"
                  x-text="decodeText(p.title || 'Untitled Pin')"></a>
               <div class="flex items-center justify-between text-[11px] font-mono tabular-nums text-slate-500 dark:text-slate-400 pt-2 border-t border-slate-100 dark:border-slate-800">
@@ -192,12 +192,12 @@ export function getDashboardBoardViewHtml() {
               <template x-for="p in paginatedBoardPins" :key="p.pin_id || p.id">
                 <tr class="hover:bg-slate-50 dark:hover:bg-slate-800/40 transition">
                   <td class="py-2.5 px-4 w-14">
-                    <a :href="'/pin/' + encodeURIComponent(p.pin_id || p.id)" @click.prevent="openPinPage(p)" class="block w-10 h-14 rounded-lg overflow-hidden border border-slate-200 dark:border-slate-800 bg-slate-100 dark:bg-slate-800">
+                    <a :href="getPinActionHref(p)" :target="hasPinDossier(p) ? null : '_blank'" :rel="hasPinDossier(p) ? null : 'noopener noreferrer'" @click.prevent="openPinPage(p)" class="block w-10 h-14 rounded-lg overflow-hidden border border-slate-200 dark:border-slate-800 bg-slate-100 dark:bg-slate-800">
                       <img :src="safeImg(p.image_url)" alt="" loading="lazy" class="w-full h-full object-cover" onerror="if(window.handlePinImgError){window.handlePinImgError(this)}else{this.onerror=null}" />
                     </a>
                   </td>
                   <td class="py-2.5 px-4 font-sans max-w-md">
-                    <a :href="'/pin/' + encodeURIComponent(p.pin_id || p.id)" @click.prevent="openPinPage(p)"
+                    <a :href="getPinActionHref(p)" :target="hasPinDossier(p) ? null : '_blank'" :rel="hasPinDossier(p) ? null : 'noopener noreferrer'" @click.prevent="openPinPage(p)"
                        class="font-semibold text-slate-900 dark:text-slate-100 hover:underline line-clamp-2"
                        x-text="decodeText(p.title || 'Untitled Pin')"></a>
                     <div class="text-[11px] font-mono text-slate-500 dark:text-slate-400 mt-0.5" x-text="p.link_domain || p.domain || '—'"></div>

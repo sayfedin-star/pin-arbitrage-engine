@@ -53,7 +53,7 @@ export function getDomainsStudioHubArticlesHtml() {
                 <div class="flex items-center gap-2 flex-wrap">
                   <span class="text-[10px] font-mono uppercase tracking-wider text-slate-500 dark:text-slate-400 font-bold px-1">Group by:</span>
                   <div class="inline-flex rounded-xl border border-slate-200 dark:border-slate-800 bg-slate-50 dark:bg-slate-950 p-0.5 text-xs font-mono tabular-nums">
-                    <button type="button" @click="dossierHubMode = 'articles'; dossierArticlesPage = 1; if (dossierStatusFilter === 'catalog') dossierStatusFilter = 'all'"
+                    <button type="button" @click="dossierHubMode = 'articles'; dossierArticlesPage = 1"
                             class="px-3 py-1.5 rounded-lg transition font-semibold inline-flex items-center gap-1.5 cursor-pointer"
                             :class="dossierHubMode === 'articles' ? 'bg-slate-900 text-white dark:bg-slate-100 dark:text-slate-900 shadow-2xs' : 'text-slate-600 dark:text-slate-400 hover:text-slate-900 dark:hover:text-slate-100'">
                       <i data-lucide="link" class="w-3.5 h-3.5 shrink-0" aria-hidden="true"></i>
@@ -65,7 +65,7 @@ export function getDomainsStudioHubArticlesHtml() {
                       <i data-lucide="target" class="w-3.5 h-3.5 shrink-0" aria-hidden="true"></i>
                       <span x-text="'By Pin (' + filteredDossierPins().length + ')'"></span>
                     </button>
-                    <button type="button" @click="dossierHubMode = 'keywords'; if (dossierStatusFilter === 'catalog') dossierStatusFilter = 'all'"
+                    <button type="button" @click="dossierHubMode = 'keywords'"
                             class="px-3 py-1.5 rounded-lg transition font-semibold inline-flex items-center gap-1.5 cursor-pointer"
                             :class="dossierHubMode === 'keywords' ? 'bg-slate-900 text-white dark:bg-slate-100 dark:text-slate-900 shadow-2xs' : 'text-slate-600 dark:text-slate-400 hover:text-slate-900 dark:hover:text-slate-100'">
                       <i data-lucide="git-fork" class="w-3.5 h-3.5 shrink-0" aria-hidden="true"></i>
@@ -91,14 +91,6 @@ export function getDomainsStudioHubArticlesHtml() {
                             :class="dossierStatusFilter === 'displaced' ? 'bg-slate-900 text-white dark:bg-slate-100 dark:text-slate-900 font-bold' : 'text-slate-600 dark:text-slate-400 hover:text-slate-900 dark:hover:text-slate-100'">
                       Displaced
                     </button>
-                    <template x-if="(dossierData?.summary?.catalog_only_pins_count || 0) > 0 || (dossierData?.catalog_pins?.length || 0) > 0">
-                      <button type="button" @click="dossierHubMode = 'pins'; dossierStatusFilter = 'catalog'; dossierPinsPage = 1"
-                              class="px-2.5 py-1 rounded-md transition font-medium cursor-pointer"
-                              :class="dossierStatusFilter === 'catalog' ? 'bg-slate-900 text-white dark:bg-slate-100 dark:text-slate-900 font-bold' : 'text-slate-600 dark:text-slate-400 hover:text-slate-900 dark:hover:text-slate-100'"
-                              title="Unranked catalog pins not yet in SERP or Vault">
-                        <span x-text="'Catalog Only (' + formatNumber(dossierData?.summary?.catalog_only_pins_count ?? dossierData?.catalog_pins?.length ?? 0) + ')'"></span>
-                      </button>
-                    </template>
                   </div>
 
                   <select x-model="dossierSort"

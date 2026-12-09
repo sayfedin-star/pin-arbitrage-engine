@@ -192,7 +192,6 @@ export function getDomainsClientLeaderboardMembers() {
             page: String(this.currentPage),
             limit: String(this.limit),
             sort: this.sortBy,
-            preset: this.activePreset,
             pillar: this.selectedPillar
           });
 
@@ -210,9 +209,6 @@ export function getDomainsClientLeaderboardMembers() {
           }
           if (this.selectedFolderId) {
             params.set('folder_id', this.selectedFolderId);
-          }
-          if (this.pinnedOnly) {
-            params.set('pinned_only', 'true');
           }
           if (this.selectedAdNetwork && this.selectedAdNetwork !== 'all') {
             params.set('ad_network', this.selectedAdNetwork);
@@ -247,13 +243,7 @@ export function getDomainsClientLeaderboardMembers() {
             if (reqSeq !== this._loadReqSeq) return;
             if (data.success === false) throw new Error(data.error || 'Server error');
 
-            let rawDomains = Array.isArray(data.domains) ? data.domains : [];
-            if (this.pinnedOnly && !data.pinned_scoped && this.pinnedDomains.size > 0) {
-              rawDomains = rawDomains.filter(d => this.pinnedDomains.has((d.domain || '').toLowerCase()));
-            }
-            if (this.pinnedOnly && !data.pinned_scoped && (this.scopedFolderId || this.selectedFolderId) && this.pinnedDomains.size === 0 && !data.workspace_scoped) {
-              rawDomains = [];
-            }
+            const rawDomains = Array.isArray(data.domains) ? data.domains : [];
             this.domains = rawDomains;
             this.overview = data.overview || this.overview;
             this.totalDomains = data.total ?? (data.overview ? data.overview.total_domains : 0) ?? 0;
@@ -297,34 +287,18 @@ export function getDomainsClientLeaderboardMembers() {
           }
         },
 
-        setPreset(preset) {
-          this.activePreset = preset;
-          if (preset === 'all') {
-            this.ageFilter = 'all';
-            this.rankFilter = 'all';
-            this.savesFilter = 'all';
-            this.sizeFilter = 'all';
-          }
-          this.loadDomains(true);
-        },
-
         setLogicMode(mode) {
           this.logicMode = mode === 'or' ? 'or' : 'and';
           this.loadDomains(true);
         },
 
         applyModularFilter() {
-          if (this.activePreset !== 'all') {
-            this.activePreset = 'all';
-          }
           this.loadDomains(true);
         },
 
         hasActiveFilters() {
           return (
             this.domainTypeFilter !== 'all' ||
-            this.activePreset !== 'all' ||
-            this.pinnedOnly ||
             this.ageFilter !== 'all' ||
             this.rankFilter !== 'all' ||
             this.savesFilter !== 'all' ||
@@ -358,9 +332,7 @@ export function getDomainsClientLeaderboardMembers() {
           this.searchQuery = '';
           this.domainTypeFilter = 'all';
           this.selectedFolderId = this.scopedFolderId || '';
-          this.pinnedOnly = false;
           this.selectedPillar = 'all';
-          this.activePreset = 'all';
           this.selectedAdNetwork = 'all';
           this.ageFilter = 'all';
           this.rankFilter = 'all';
@@ -424,11 +396,6 @@ export function getDomainsClientLeaderboardMembers() {
               if (isPinned) {
                 this.pinnedDomains.delete(cleanDomain);
                 this.showToast('Unpinned ' + cleanDomain + ' from folder', 'info');
-                if (this.pinnedOnly) {
-                  this.domains = this.domains.filter(d => (d.domain || '').toLowerCase() !== cleanDomain);
-                  this.totalDomains = Math.max(0, this.totalDomains - 1);
-                  this.loadDomains();
-                }
               } else {
                 this.pinnedDomains.add(cleanDomain);
                 this.showToast('Pinned ' + cleanDomain + ' to folder', 'success');
