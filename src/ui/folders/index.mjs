@@ -5,9 +5,9 @@
 import { renderAppSidebar } from '../app-sidebar.mjs';
 import { renderCampaignWorkspaceHeader } from '../campaign-workspace-header.mjs';
 import { getFoldersCrossoverTableHtml } from './folders-crossover-table.mjs';
-import { getFoldersVisualMatrixHtml } from './folders-visual-matrix.mjs';
 import { getFoldersInboxViewHtml } from './folders-inbox-view.mjs';
 import { getFoldersPromotedViewHtml } from './folders-promoted-view.mjs';
+import { getFoldersTaxonomyViewHtml } from './folders-taxonomy-view.mjs';
 import { getFoldersSettingsViewHtml } from './folders-settings-view.mjs';
 import { getFoldersModalsHtml } from './folders-modals.mjs';
 import { renderClientJsScriptTag, renderPageBootstrapScript } from '../client-assets.mjs';
@@ -21,15 +21,19 @@ export function getCampaignFoldersPageHtml(folderId = '', initialRoom = '') {
     ? 'settings'
     : (cleanRoom === 'inbox'
       ? 'inbox'
-      : ((cleanRoom === 'promoted' || cleanRoom === 'promoted-ads') ? 'promoted' : 'crossover'));
+      : (cleanRoom === 'taxonomy'
+        ? 'taxonomy'
+        : ((cleanRoom === 'promoted' || cleanRoom === 'promoted-ads') ? 'promoted' : 'crossover')));
 
   const pageTitle = activeRoom === 'settings'
     ? 'Campaign Settings & Pruning | Pin Arbitrage Engine'
     : (activeRoom === 'inbox'
       ? 'Campaign Newborn Inbox | Pin Arbitrage Engine'
-      : (activeRoom === 'promoted'
-        ? 'Campaign Promoted Ads | Pin Arbitrage Engine'
-        : 'Campaigns & Crossover Studio | Pin Arbitrage Engine'));
+      : (activeRoom === 'taxonomy'
+        ? 'Campaign Taxonomy & Intelligence | Pin Arbitrage Engine'
+        : (activeRoom === 'promoted'
+          ? 'Campaign Promoted Ads | Pin Arbitrage Engine'
+          : 'Campaigns & Crossover Studio | Pin Arbitrage Engine')));
 
   const initRoomArg = activeRoom !== 'crossover' ? `, '${activeRoom}'` : '';
 
@@ -43,7 +47,7 @@ ${renderSharedDocumentHead({
 </head>
 <body x-cloak class="bg-slate-50 dark:bg-slate-950 text-slate-900 dark:text-slate-100 min-h-screen antialiased flex flex-col font-sans transition-colors duration-150" x-data="foldersApp('${safeFolderId}'${initRoomArg})">
 
-  ${renderAppSidebar({ activeNav: 'folders', refreshHandler: "activeFolderId ? (currentRoom === 'inbox' ? loadNewbornInbox(false) : (currentRoom === 'promoted' ? loadPromotedAds(true) : loadActiveFolder(true))) : loadFolders()" })}
+  ${renderAppSidebar({ activeNav: 'folders', refreshHandler: "activeFolderId ? (currentRoom === 'inbox' ? loadNewbornInbox(false) : (currentRoom === 'promoted' ? loadPromotedAds(true) : (currentRoom === 'taxonomy' ? fetchCampaignTaxonomy({ resetPage: false }) : loadActiveFolder(true)))) : loadFolders()" })}
 
   <!-- Main View (Offset for Unified Desktop Sidebar) -->
   <main id="main-content" class="flex-1 min-h-screen p-4 sm:p-6 lg:p-8 space-y-6 max-w-full overflow-x-hidden transition-all duration-300 ease-in-out" :class="isSidebarCollapsed ? 'md:!ml-20' : 'md:ml-64 lg:ml-72'">
@@ -100,19 +104,19 @@ function getFoldersStudioViewHtml({ activeRoom = 'crossover', safeFolderId = '' 
     <div x-show="activeFolderId" class="flex flex-col gap-6" x-cloak>
 
       <!-- Shared Campaign Workspace Header -->
-      ${renderCampaignWorkspaceHeader({ activeRoom, folderId: safeFolderId })}
+      ${renderCampaignWorkspaceHeader({ activeRoom, folderId: safeFolderId, mode: 'spa' })}
 
-      <!-- Room 1 Content (Overview Crossover, Campaign Newborn Inbox & Promoted Ads) -->
+      <!-- Room 1 Content (Overview Crossover, Newborn Inbox, Promoted Ads & Taxonomy Studio) -->
       <div x-show="currentRoom !== 'settings'" class="flex flex-col gap-6">
-        <div x-show="currentRoom !== 'inbox' && currentRoom !== 'promoted'" class="flex flex-col gap-6">
+        <div x-show="currentRoom !== 'inbox' && currentRoom !== 'promoted' && currentRoom !== 'taxonomy'" class="flex flex-col gap-6">
 ${getFoldersCrossoverTableHtml()}
-
-${getFoldersVisualMatrixHtml()}
         </div>
 
 ${getFoldersInboxViewHtml()}
 
 ${getFoldersPromotedViewHtml()}
+
+${getFoldersTaxonomyViewHtml()}
       </div>
 
 ${getFoldersSettingsViewHtml()}

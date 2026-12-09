@@ -7,39 +7,21 @@ export function getFoldersClientSettingsMembers() {
         workspaceSettingsDefaults: {
           default_serp_top_n: 25,
           default_newborn_cadence_days: 10,
+          default_taxonomy_refresh_days: 30,
           auto_track_serp_creators: true,
           pin_graph_rules: {
-            auto_trigger_enabled: false,
-            min_saves: 100,
-            min_repins: 1500,
-            max_pin_age_days: 30,
-            match_mode: 'any',
-            linkless_only: false,
-            max_pages: 20,
-            seed_dedup_days: 14,
-            engine_mode: 'seo_pure'
+            auto_trigger_enabled: false, min_saves: 100, min_repins: 1500, max_pin_age_days: 30,
+            match_mode: 'any', linkless_only: false, max_pages: 20, seed_dedup_days: 14, engine_mode: 'seo_pure'
           }
         },
         folderSettings: {
-          name: '',
-          description: '',
-          color: '#475569',
-          serp_crawl_enabled: true,
-          newborn_crawl_enabled: true,
-          velocity_tracking_enabled: true,
-          serp_top_n: 25,
-          newborn_cadence_mode: '',
+          name: '', description: '', color: '#475569',
+          serp_crawl_enabled: true, newborn_crawl_enabled: true, velocity_tracking_enabled: true,
+          serp_top_n: 25, newborn_cadence_mode: '', taxonomy_refresh_mode: '',
           auto_track_serp_creators_mode: 'inherit',
           pin_graph_rules: {
-            auto_trigger_enabled: false,
-            min_saves: 100,
-            min_repins: 1500,
-            max_pin_age_days: 30,
-            match_mode: 'any',
-            linkless_only: false,
-            max_pages: 20,
-            seed_dedup_days: 14,
-            engine_mode: 'seo_pure'
+            auto_trigger_enabled: false, min_saves: 100, min_repins: 1500, max_pin_age_days: 30,
+            match_mode: 'any', linkless_only: false, max_pages: 20, seed_dedup_days: 14, engine_mode: 'seo_pure'
           }
         },
         serpTopNInherited: true,
@@ -99,6 +81,10 @@ export function getFoldersClientSettingsMembers() {
             const rawCadence = ws.default_newborn_cadence_days;
             const parsedCadence = (rawCadence !== null && rawCadence !== undefined && rawCadence !== '') ? Number(rawCadence) : 10;
             const wsCadenceDays = validCadences.includes(parsedCadence) ? parsedCadence : 10;
+            const validTaxDays = [0, 7, 14, 30];
+            const rawTaxDays = ws.default_taxonomy_refresh_days ?? ws.extraction_targets?.taxonomy?.refresh_days;
+            const parsedTaxDays = (rawTaxDays !== null && rawTaxDays !== undefined && rawTaxDays !== '') ? Number(rawTaxDays) : 30;
+            const wsTaxRefreshDays = validTaxDays.includes(parsedTaxDays) ? parsedTaxDays : 30;
             const wsAutoTrack = (ws.auto_track_serp_creators === undefined || ws.auto_track_serp_creators === null)
               ? true
               : Boolean(ws.auto_track_serp_creators);
@@ -106,6 +92,7 @@ export function getFoldersClientSettingsMembers() {
             this.workspaceSettingsDefaults = {
               default_serp_top_n: wsTopN,
               default_newborn_cadence_days: wsCadenceDays,
+              default_taxonomy_refresh_days: wsTaxRefreshDays,
               auto_track_serp_creators: wsAutoTrack,
               pin_graph_rules: this._normalizePinGraphRules(wsPgr, this.workspaceSettingsDefaults.pin_graph_rules)
             };
@@ -163,6 +150,34 @@ export function getFoldersClientSettingsMembers() {
           this.folderSettings.newborn_cadence_mode = '';
         },
 
+        isTaxonomyRefreshInherited() {
+          const mode = this.folderSettings?.taxonomy_refresh_mode;
+          return mode === '' || mode === null || mode === undefined;
+        },
+
+        getEffectiveTaxonomyRefreshDays() {
+          const valid = [0, 7, 14, 30];
+          if (!this.isTaxonomyRefreshInherited()) {
+            const explicit = Number(this.folderSettings.taxonomy_refresh_mode);
+            if (valid.includes(explicit)) return explicit;
+          }
+          const folderEff = this.activeFolder?.effective_taxonomy_refresh_days;
+          if (folderEff !== null && folderEff !== undefined && valid.includes(Number(folderEff))) return Number(folderEff);
+          const wsDef = this.workspaceSettingsDefaults?.default_taxonomy_refresh_days;
+          if (wsDef !== null && wsDef !== undefined && valid.includes(Number(wsDef))) return Number(wsDef);
+          return 30;
+        },
+
+        formatTaxonomyRefreshLabel(days) {
+          const n = Number(days);
+          if (n === 0) return 'Manual';
+          return 'Every ' + (Number.isFinite(n) && n > 0 ? n : 30) + 'd';
+        },
+
+        resetTaxonomyRefreshToWorkspace() {
+          this.folderSettings.taxonomy_refresh_mode = '';
+        },
+
         formatScheduleTimestamp(iso, emptyLabel = 'Never') {
           if (!iso) return emptyLabel;
           const ms = Date.parse(iso);
@@ -217,6 +232,7 @@ export function getFoldersClientSettingsMembers() {
             serp_top_n: Number(this.folderSettings?.serp_top_n || 25),
             serpTopNInherited: Boolean(this.serpTopNInherited),
             newborn_cadence_mode: String(this.folderSettings?.newborn_cadence_mode ?? ''),
+            taxonomy_refresh_mode: String(this.folderSettings?.taxonomy_refresh_mode ?? ''),
             auto_track_serp_creators_mode: String(this.folderSettings?.auto_track_serp_creators_mode || 'inherit'),
             pinGraphInherited: Boolean(this.pinGraphInherited),
             pin_graph_engine_mode: String(this.folderSettings?.pin_graph_rules?.engine_mode || 'seo_pure')
@@ -238,6 +254,8 @@ export function getFoldersClientSettingsMembers() {
           const effectiveTopN = Math.min(100, Math.max(5, Number(hasExplicitTopN ? this.activeFolder.serp_top_n : (this.activeFolder.effective_serp_top_n ?? wsTopN))));
           const rawCadence = this.activeFolder.newborn_cadence_days;
           const hasExplicitCadence = rawCadence !== null && rawCadence !== undefined && rawCadence !== '' && [0, 7, 10, 14, 30].includes(Number(rawCadence));
+          const rawTaxRefresh = this.activeFolder.taxonomy_refresh_days;
+          const hasExplicitTaxRefresh = rawTaxRefresh !== null && rawTaxRefresh !== undefined && rawTaxRefresh !== '' && [0, 7, 14, 30].includes(Number(rawTaxRefresh));
           const rawAutoTrack = this.activeFolder.auto_track_serp_creators;
           const autoTrackMode = rawAutoTrack === true ? 'on' : (rawAutoTrack === false ? 'off' : 'inherit');
 
@@ -250,12 +268,14 @@ export function getFoldersClientSettingsMembers() {
             velocity_tracking_enabled: this.activeFolder.velocity_tracking_enabled !== false,
             serp_top_n: effectiveTopN,
             newborn_cadence_mode: hasExplicitCadence ? String(Number(rawCadence)) : '',
+            taxonomy_refresh_mode: hasExplicitTaxRefresh ? String(Number(rawTaxRefresh)) : '',
             auto_track_serp_creators_mode: autoTrackMode,
             pin_graph_rules: this._normalizePinGraphRules(pgr, wsPgr)
           };
 
           this.serpTopNInherited = !hasExplicitTopN;
           this.pinGraphInherited = Object.keys(pgr).length === 0;
+          this.campTaxCadenceMode = hasExplicitTaxRefresh ? String(Number(rawTaxRefresh)) : '';
           this._savedSettingsSnapshot = this._computeSettingsSnapshot();
         },
 
@@ -279,6 +299,7 @@ export function getFoldersClientSettingsMembers() {
           try {
             const topNInherited = this.isSerpTopNInherited();
             const cadenceInherited = this.isNewbornCadenceInherited();
+            const taxRefreshInherited = this.isTaxonomyRefreshInherited();
             const pgrInherited = this.isPinGraphInherited();
             const payload = {
               name: (this.folderSettings.name || '').trim() || (this.activeFolder?.name || ''),
@@ -291,6 +312,8 @@ export function getFoldersClientSettingsMembers() {
               reset_serp_top_n: topNInherited,
               newborn_cadence_days: cadenceInherited ? null : Number(this.folderSettings.newborn_cadence_mode),
               reset_newborn_cadence_days: cadenceInherited,
+              taxonomy_refresh_days: taxRefreshInherited ? null : Number(this.folderSettings.taxonomy_refresh_mode),
+              reset_taxonomy_refresh_days: taxRefreshInherited,
               auto_track_serp_creators: this.getAutoTrackSerpCreatorsPayloadValue(),
               ...(pgrInherited ? { reset_pin_graph_rules: true } : { pin_graph_rules: this._buildPinGraphRulesPatch() })
             };

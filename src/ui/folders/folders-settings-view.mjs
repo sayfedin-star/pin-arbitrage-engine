@@ -108,18 +108,18 @@ export function getFoldersSettingsViewHtml() {
                             :aria-checked="folderSettings.auto_track_serp_creators_mode === 'inherit' ? 'true' : 'false'"
                             @click="setAutoTrackSerpCreatorsMode('inherit')"
                             class="px-2.5 py-1.5 rounded-lg text-[11px] transition-colors cursor-pointer focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-slate-400"
-                            :class="folderSettings.auto_track_serp_creators_mode === 'inherit' ? 'bg-white dark:bg-slate-800 text-slate-900 dark:text-slate-100 font-semibold shadow-xs' : 'text-slate-600 dark:text-slate-400 hover:text-slate-900 dark:hover:text-slate-100'"
+                            :class="radioBtnCls(folderSettings.auto_track_serp_creators_mode === 'inherit')"
                             x-text="'Inherit (' + (workspaceSettingsDefaults.auto_track_serp_creators !== false ? 'ON' : 'OFF') + ')'"></button>
                     <button type="button" role="radio"
                             :aria-checked="folderSettings.auto_track_serp_creators_mode === 'on' ? 'true' : 'false'"
                             @click="setAutoTrackSerpCreatorsMode('on')"
                             class="px-2.5 py-1.5 rounded-lg text-[11px] transition-colors cursor-pointer focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-slate-400"
-                            :class="folderSettings.auto_track_serp_creators_mode === 'on' ? 'bg-white dark:bg-slate-800 text-slate-900 dark:text-slate-100 font-semibold shadow-xs' : 'text-slate-600 dark:text-slate-400 hover:text-slate-900 dark:hover:text-slate-100'">Force ON</button>
+                            :class="radioBtnCls(folderSettings.auto_track_serp_creators_mode === 'on')">Force ON</button>
                     <button type="button" role="radio"
                             :aria-checked="folderSettings.auto_track_serp_creators_mode === 'off' ? 'true' : 'false'"
                             @click="setAutoTrackSerpCreatorsMode('off')"
                             class="px-2.5 py-1.5 rounded-lg text-[11px] transition-colors cursor-pointer focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-slate-400"
-                            :class="folderSettings.auto_track_serp_creators_mode === 'off' ? 'bg-white dark:bg-slate-800 text-slate-900 dark:text-slate-100 font-semibold shadow-xs' : 'text-slate-600 dark:text-slate-400 hover:text-slate-900 dark:hover:text-slate-100'">Force OFF</button>
+                            :class="radioBtnCls(folderSettings.auto_track_serp_creators_mode === 'off')">Force OFF</button>
                   </div>
                 </div>
               </div>
@@ -210,6 +210,31 @@ export function getFoldersSettingsViewHtml() {
                     <option value="both">Dual Merge (SEO + Personalized)</option>
                   </select>
                 </div>
+              </div>
+
+              <!-- Taxonomy Refresh Cadence Override -->
+              <div class="p-4 rounded-xl border border-slate-200 dark:border-slate-800 bg-slate-50 dark:bg-slate-950 space-y-2.5">
+                <div class="flex items-center justify-between flex-wrap gap-2">
+                  <div class="flex items-center gap-2 flex-wrap">
+                    <label for="room5-taxonomy-cadence" class="text-xs font-semibold text-slate-900 dark:text-slate-100 flex items-center gap-1.5">
+                      <i data-lucide="network" class="w-3.5 h-3.5 text-slate-500" aria-hidden="true"></i>
+                      <span>Taxonomy Refresh Cadence</span>
+                    </label>
+                    <span class="px-2 py-0.5 rounded text-[10px] font-mono bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 text-slate-600 dark:text-slate-400"
+                          x-text="isTaxonomyRefreshInherited() ? 'Inherited from /settings' : 'Custom Override'"></span>
+                    <button type="button" x-show="!isTaxonomyRefreshInherited()" @click="resetTaxonomyRefreshToWorkspace()" class="text-[10px] font-semibold text-slate-900 dark:text-slate-100 underline cursor-pointer">Reset</button>
+                  </div>
+                  <span class="text-xs font-mono tabular-nums font-bold text-slate-900 dark:text-slate-100" x-text="formatTaxonomyRefreshLabel(getEffectiveTaxonomyRefreshDays())"></span>
+                </div>
+                <select id="room5-taxonomy-cadence" x-model="folderSettings.taxonomy_refresh_mode"
+                        class="w-full px-2.5 py-1.5 rounded-lg border border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-900 text-slate-900 dark:text-slate-100 font-mono text-xs cursor-pointer focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-slate-400">
+                  <option value="" x-text="'Inherit Workspace Default (' + formatTaxonomyRefreshLabel(workspaceSettingsDefaults.default_taxonomy_refresh_days) + ')'"></option>
+                  <option value="0">Manual only (0d)</option>
+                  <option value="7">Every 7 days (7d)</option>
+                  <option value="14">Every 14 days (14d)</option>
+                  <option value="30">Every 30 days (30d)</option>
+                </select>
+                <div class="text-[10px] font-mono tabular-nums text-slate-500 dark:text-slate-400" x-text="'Last taxonomy sync: ' + formatScheduleTimestamp(activeFolder?.taxonomy_last_synced_at, 'Not synced yet')"></div>
               </div>
             </div>
 
