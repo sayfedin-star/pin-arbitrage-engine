@@ -4,9 +4,7 @@
 import { renderSerpStudioHeader } from './serp-studio-header.mjs';
 import { renderSerpStudioMatrixTab } from './serp-studio-matrix-tab.mjs';
 import { renderSerpStudioPromotedTab } from './serp-studio-promoted-tab.mjs';
-import { renderSerpStudioTrendsTab } from './serp-studio-trends-tab.mjs';
 import { renderSerpStudioIntelligenceTab } from './serp-studio-intelligence-tab.mjs';
-import { renderSerpStudioNewbornTab } from './serp-studio-newborn-tab.mjs';
 import { renderSerpStudioOverlays } from './serp-studio-overlays.mjs';
 
 const BULK_BTN = 'px-3 py-1.5 rounded-xl font-medium bg-slate-800 hover:bg-slate-700 text-slate-200 border border-slate-700 transition inline-flex items-center gap-1.5 cursor-pointer disabled:opacity-50 kw-rf';
@@ -22,11 +20,7 @@ ${renderSerpStudioMatrixTab()}
 
 ${renderSerpStudioPromotedTab()}
 
-${renderSerpStudioTrendsTab()}
-
 ${renderSerpStudioIntelligenceTab()}
-
-${renderSerpStudioNewbornTab()}
 
     </section>
 

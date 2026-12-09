@@ -175,18 +175,26 @@ export function getKeywordsClientUiHelpersMembers() {
         },
 
         serpScopeBtnClass(scope, variant = 'default') {
-          if (this.serpScope === scope) {
+          const cur = this.serpScope === 'guest_gems' ? 'guest_only' : this.serpScope;
+          const target = scope === 'guest_gems' ? 'guest_only' : scope;
+          if (cur === target) {
             return 'bg-slate-900 text-white border-slate-900 dark:bg-slate-100 dark:text-slate-900 dark:border-slate-100';
           }
           if (variant === 'sky') {
             return 'bg-white dark:bg-slate-900 border-sky-200 dark:border-sky-800/70 text-sky-700 dark:text-sky-300 hover:bg-sky-50 dark:hover:bg-sky-950/40';
           }
+          if (variant === 'emerald') {
+            return 'bg-white dark:bg-slate-900 border-emerald-200 dark:border-emerald-800 text-emerald-700 dark:text-emerald-400 hover:bg-slate-100 dark:hover:bg-slate-800';
+          }
           return 'bg-white dark:bg-slate-900 border-slate-200 dark:border-slate-800 text-slate-700 dark:text-slate-300 hover:bg-slate-100 dark:hover:bg-slate-800';
         },
 
         serpScopeBadgeClass(scope, variant = 'default') {
-          if (this.serpScope === scope) return 'bg-white/20 text-white dark:bg-slate-900/15 dark:text-slate-900';
+          const cur = this.serpScope === 'guest_gems' ? 'guest_only' : this.serpScope;
+          const target = scope === 'guest_gems' ? 'guest_only' : scope;
+          if (cur === target) return 'bg-white/20 text-white dark:bg-slate-900/15 dark:text-slate-900';
           if (variant === 'sky') return 'bg-sky-50 dark:bg-sky-950/60 text-sky-700 dark:text-sky-300';
+          if (variant === 'emerald') return 'bg-emerald-50 dark:bg-emerald-950/60 text-emerald-700 dark:text-emerald-400';
           return 'bg-slate-100 dark:bg-slate-800 text-slate-600 dark:text-slate-400';
         },
 
@@ -220,7 +228,7 @@ export function getKeywordsClientUiHelpersMembers() {
         },
 
         setPopularPinsView(mode) {
-          this.popularPinsView = mode;
+          this.popularPinsView = mode === 'full' ? 'full' : 'collage';
         },
 
         popularPinsBtnClass(mode) {
@@ -284,5 +292,63 @@ export function getKeywordsClientUiHelpersMembers() {
           const clean = String(tag || '').trim();
           if (!clean) return;
           this.openIntakeModal(clean);
-        }`;
+        },
+
+        get pinTotalPages() {
+          if (this.pinPageSize === 'all' || !Number(this.pinPageSize)) return 1;
+          return Math.max(1, Math.ceil(this.filteredPins.length / Number(this.pinPageSize)));
+        },
+        get effectivePinPage() { return Math.min(Math.max(1, Number(this.pinPage) || 1), this.pinTotalPages); },
+        get pinRangeStart() {
+          const total = this.filteredPins.length;
+          if (total === 0) return 0;
+          return this.pinPageSize === 'all' ? 1 : (((this.effectivePinPage - 1) * (Number(this.pinPageSize) || 25)) + 1);
+        },
+        get pinRangeEnd() {
+          const total = this.filteredPins.length;
+          if (total === 0) return 0;
+          return this.pinPageSize === 'all' ? total : Math.min(this.effectivePinPage * (Number(this.pinPageSize) || 25), total);
+        },
+        get paginatedPins() {
+          const list = this.filteredPins;
+          if (this.pinPageSize === 'all') return list;
+          const size = Math.max(1, Number(this.pinPageSize) || 25);
+          const start = (this.effectivePinPage - 1) * size;
+          return list.slice(start, start + size);
+        },
+        get pinPageNumbers() {
+          const total = this.pinTotalPages;
+          const cur = this.effectivePinPage;
+          if (total <= 7) return Array.from({ length: total }, (_, i) => i + 1);
+          const pages = [1];
+          if (cur > 3) pages.push('...');
+          for (let i = Math.max(2, cur - 1); i <= Math.min(total - 1, cur + 1); i++) pages.push(i);
+          if (cur < total - 2) pages.push('...');
+          pages.push(total);
+          return pages;
+        },
+        setPinPage(p) {
+          const num = Number(p);
+          if (Number.isFinite(num)) this.pinPage = Math.min(Math.max(1, num), this.pinTotalPages);
+        },
+        getPinGlobalIndex(idx) {
+          return this.pinPageSize === 'all' ? idx : (((this.effectivePinPage - 1) * Number(this.pinPageSize || 25)) + idx);
+        },
+        getPaceDelta(pin, metric = 'saves') {
+          if (!pin || this.growthPaceFilter === 'all') return '';
+          const delta = metric === 'repins' ? (pin.repins_24h_delta ?? pin.metadata?.repins_24h_delta ?? 0) : (pin.saves_24h_delta ?? pin.metadata?.saves_24h_delta ?? 0);
+          const n = Number(delta || 0);
+          return (!Number.isFinite(n) || n <= 0) ? '' : ('+' + this.formatNumber(n) + ' 24h');
+        },
+        togglePinSelection(pinId) {
+          this.selectedPinIds = this.selectedPinIds.includes(pinId)
+            ? this.selectedPinIds.filter(id => id !== pinId)
+            : [...this.selectedPinIds, pinId];
+        },
+        toggleSelectAllPins() {
+          const ids = this.paginatedPins.map(p => p.pin_id);
+          const allSelected = ids.length > 0 && ids.every(id => this.selectedPinIds.includes(id));
+          this.selectedPinIds = allSelected ? this.selectedPinIds.filter(id => !ids.includes(id)) : Array.from(new Set([...this.selectedPinIds, ...ids]));
+        },
+        isPinSelected(pinId) { return this.selectedPinIds.includes(pinId); }`;
 }

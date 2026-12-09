@@ -154,8 +154,9 @@ export function getKeywordsClientStateMembers() {
 
         // Pin cache fields
         _cachedCombinedPins: [],
+        _cachedOrganicCombinedPins: [],
+        _cachedNewbornScopedPins: [],
         _cachedTagFreqMap: {},
-        _cachedBreakoutPins: [],
         _cachedSerpIntelV6: null,
         _cachedTrajectoryKey: '',
         _cachedTrajectoryVal: null,
@@ -166,21 +167,18 @@ export function getKeywordsClientStateMembers() {
         isTypeaheadLoading: false,
         typeaheadSuggestions: [],
 
-        // Trends tab
+        // Trends & Taxonomy Intelligence
         trendsData: null,
+        relatedInterestsData: null,
         isTrendsLoading: false,
-        popularPinsView: 'full',
+        popularPinsView: 'collage',
 
-        // Intelligence tab (V6 Asymmetric 12-Col Bento)
-        intelScope: 'active',
+        // Row 5 Freshness & Dominance state
+        intelScope: 'page1',
         intelDominanceView: 'domains',
         domainSearch: '',
         domainPage: 1,
         domainPageSize: 15,
-        anchorsSearch: '',
-        anchorsTier: 'signal',
-        anchorsPage: 1,
-        anchorsPageSize: 20,
 
         // Pin Inspector Drawer
         isPinDrawerOpen: false,
@@ -268,6 +266,27 @@ export function getKeywordsClientStateMembers() {
           this.isLoadingMoreDisplaced = false;
           this.isPromotedLoading = false;
           this.isNewbornLoading = false;
+        },
+
+        get studioTab() { return this.activeTab; },
+        set studioTab(val) { this.setStudioTab(val); },
+
+        setStudioTab(rawTab) {
+          const norm = String(rawTab || '').trim().toLowerCase();
+          if (norm === 'newborn') {
+            this.activeTab = 'serp';
+            if (typeof this.setSerpScope === 'function') this.setSerpScope('newborn');
+            else { this.serpScope = 'newborn'; this.pinPage = 1; }
+          } else if (norm === 'trends' || norm === 'intelligence' || norm === 'taxonomy') {
+            this.activeTab = 'intelligence';
+            if (typeof this.syncSharedMatrixSelection === 'function') this.syncSharedMatrixSelection();
+          } else if (norm === 'promoted') {
+            if (typeof this.openPromotedTab === 'function') this.openPromotedTab();
+            else this.activeTab = 'promoted';
+          } else {
+            this.activeTab = 'serp';
+          }
+          if (typeof this._refreshIcons === 'function') this._refreshIcons();
         },
 
         applyTheme() {
@@ -374,6 +393,8 @@ export function getKeywordsClientStateMembers() {
             }
           } catch (_) {}
 
+          let initialTabParam = '';
+          let initialScopeParam = '';
           try {
             if (typeof window !== 'undefined' && window.location && window.location.search) {
               const qp = new URLSearchParams(window.location.search);
@@ -381,6 +402,8 @@ export function getKeywordsClientStateMembers() {
               if (qSearch) {
                 this.dashboardSearch = qSearch;
               }
+              initialTabParam = (qp.get('tab') || qp.get('studioTab') || '').trim();
+              initialScopeParam = (qp.get('scope') || '').trim();
             }
           } catch (_) {}
 
@@ -393,7 +416,12 @@ export function getKeywordsClientStateMembers() {
           if (initialSlug) {
             this.viewModeLevel = 'serp_studio';
             this.activeKeywordQuery = initialSlug.replace(/-/g, ' ');
-            this.loadKeywordBySlugOrText(initialSlug, false, false);
+            this.loadKeywordBySlugOrText(initialSlug, false, false).then(() => {
+              if (initialTabParam) this.setStudioTab(initialTabParam);
+              if (initialScopeParam && typeof this.setSerpScope === 'function') this.setSerpScope(initialScopeParam);
+            });
+          } else if (initialTabParam) {
+            this.setStudioTab(initialTabParam);
           }
 
           window.addEventListener('popstate', () => {

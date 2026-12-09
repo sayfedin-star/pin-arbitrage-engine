@@ -1,5 +1,5 @@
 /**
- * SERP Studio — Tab 1: SERP Matrix (5-Tab Toolbar, Dual-SERP Badges, Columns Picker, Table, Cards & Pagination)
+ * SERP Studio — Tab 1: SERP & Newborn Matrix (3-Tab Toolbar, 5 Scope Filters, Inline Newborn Controls, Table & Cards)
  */
 import { renderPinRowTemplate } from '../pin-row.mjs';
 import { renderUnresolvedGuestGemsPanel } from './serp-studio-overlays.mjs';
@@ -9,6 +9,7 @@ const ROW_ACT = 'inline-flex items-center justify-center w-7 h-7 rounded-lg kw-a
 const CHIP_X = 'inline-flex items-center justify-center w-5 h-5 rounded kw-ico kw-rf';
 const TAB_BTN = 'px-3 py-2 rounded-xl text-xs font-semibold transition inline-flex items-center gap-2 cursor-pointer kw-rf';
 const SCOPE_BTN = 'px-3 py-1.5 rounded-xl text-xs font-semibold transition cursor-pointer inline-flex items-center gap-1.5 border kw-rf';
+const NB_PILL = 'px-2.5 py-1 rounded-lg text-[11px] font-medium transition cursor-pointer border kw-rf kw-n';
 const SEL_CLS = 'px-2.5 py-1.5 rounded-xl kw-s kw-t text-xs font-medium cursor-pointer kw-rf';
 
 export function renderSerpStudioMatrixTab() {
@@ -16,27 +17,35 @@ export function renderSerpStudioMatrixTab() {
 
       <div x-show="activeTab === 'serp'" class="space-y-0">
 
-        <template x-if="isDetailsLoading">
+        <template x-if="isDetailsLoading || (serpScope === 'newborn' && isNewbornLoading && filteredPins.length === 0)">
           <div class="py-16 text-center space-y-2.5">
             <div class="w-10 h-10 rounded-xl kw-p mx-auto flex items-center justify-center">
               <i data-lucide="loader-2" class="w-5 h-5 animate-spin" aria-hidden="true"></i>
             </div>
-            <p class="text-sm font-semibold kw-i">Loading SERP Report...</p>
+            <p class="text-sm font-semibold kw-i" x-text="serpScope === 'newborn' ? 'Loading Newborn Discoveries...' : 'Loading SERP Report...'"></p>
             <p class="text-xs kw-m kw-n">Calculating rank movement and 24h velocity baselines</p>
           </div>
         </template>
 
-        <template x-if="!isDetailsLoading && (!filteredPins || filteredPins.length === 0) && !(serpScope === 'guest_gems' && filteredUnresolvedGuestPins.length > 0)">
+        <template x-if="!isDetailsLoading && !(serpScope === 'newborn' && isNewbornLoading) && (!filteredPins || filteredPins.length === 0) && !((serpScope === 'guest_only' || serpScope === 'guest_gems') && filteredUnresolvedGuestPins.length > 0)">
           <div class="py-16 text-center space-y-3 max-w-md mx-auto p-4">
             <div class="w-10 h-10 rounded-xl kw-p mx-auto flex items-center justify-center">
               <i data-lucide="search" class="w-5 h-5" aria-hidden="true"></i>
             </div>
-            <h3 class="text-sm font-semibold kw-i capitalize" x-text="'No Snapshots for &quot;' + decodeText(selectedKeyword?.keyword || activeKeywordQuery) + '&quot;'"></h3>
-            <p class="text-xs kw-m">Queue a background fleet sync to index organic SERP pins for this keyword.</p>
-            <button type="button" @click="rescanActiveKeyword(true)" class="px-4 py-2 rounded-xl text-xs font-semibold kw-pri inline-flex items-center gap-2 mx-auto kw-rf">
-              <i data-lucide="refresh-cw" class="w-3.5 h-3.5" aria-hidden="true"></i>
-              <span x-text="'Sync Top ' + effectiveSerpTopN + ' Pins'">Sync Pins</span>
-            </button>
+            <h3 class="text-sm font-semibold kw-i capitalize" x-text="serpScope === 'newborn' ? ('No Newborn Pins for &quot;' + decodeText(selectedKeyword?.keyword || activeKeywordQuery) + '&quot;') : ('No Snapshots for &quot;' + decodeText(selectedKeyword?.keyword || activeKeywordQuery) + '&quot;')"></h3>
+            <p class="text-xs kw-m" x-text="serpScope === 'newborn' ? 'Adjust the window or stage filter, or launch a background extraction to surface fresh breakout pins.' : 'Queue a background fleet sync to index organic SERP pins for this keyword.'"></p>
+            <template x-if="serpScope === 'newborn'">
+              <button type="button" @click="triggerKeywordNewbornExtract()" :disabled="isExtractingNewborn || !selectedKeyword?.id" class="px-4 py-2 rounded-xl text-xs font-semibold kw-pri inline-flex items-center gap-2 mx-auto disabled:opacity-50 kw-rf">
+                <i data-lucide="sprout" class="w-3.5 h-3.5" aria-hidden="true"></i>
+                <span x-text="isExtractingNewborn ? 'Queueing...' : 'Extract Newborn'">Extract Newborn</span>
+              </button>
+            </template>
+            <template x-if="serpScope !== 'newborn'">
+              <button type="button" @click="rescanActiveKeyword(true)" class="px-4 py-2 rounded-xl text-xs font-semibold kw-pri inline-flex items-center gap-2 mx-auto kw-rf">
+                <i data-lucide="refresh-cw" class="w-3.5 h-3.5" aria-hidden="true"></i>
+                <span x-text="'Sync Top ' + effectiveSerpTopN + ' Pins'">Sync Pins</span>
+              </button>
+            </template>
           </div>
         </template>
 
@@ -61,7 +70,7 @@ export function renderSerpStudioMatrixTab() {
                   <th x-show="serpVisibleColumns.shares" class="py-3 px-2 w-20">Shares</th>
                   <th x-show="serpVisibleColumns.velocity" class="py-3 px-3 w-28">Velocity</th>
                   <th x-show="serpVisibleColumns.domain" class="py-3 px-3 w-36">Domain</th>
-                  <th class="py-3 px-3 w-28 text-right">Actions</th>
+                  <th class="py-3 px-3 w-32 text-right">Actions</th>
                 </tr>
               </thead>
               <tbody class="divide-y kw-d text-xs">
@@ -112,6 +121,9 @@ export function renderSerpStudioMatrixTab() {
                         <a :href="getPinDossierUrl(pin)" @click.stop class="font-semibold kw-i hover:underline line-clamp-2 block" x-text="decodeText(pin.title || 'Untitled Pin')"></a>
                         <div class="flex items-center flex-wrap gap-1.5 text-[10px] kw-m kw-n">
                           <a :href="getPinDossierUrl(pin)" @click.stop class="hover:underline truncate" x-text="'ID: ' + pin.pin_id"></a>
+                          <template x-if="pin.is_newborn">
+                            <span class="px-1.5 py-0.2 rounded text-[9px] font-semibold kw-em shrink-0">NEWBORN</span>
+                          </template>
                           <template x-if="pin.metadata?.pinner || pin.creator_username">
                             <span class="inline-flex items-center gap-1 truncate max-w-[130px]">
                               <template x-if="pin.metadata?.pinner?.image_small_url">
@@ -121,10 +133,10 @@ export function renderSerpStudioMatrixTab() {
                             </span>
                           </template>
                           <span class="px-1.5 py-0.2 rounded text-[9px] kw-n font-semibold border shrink-0" :class="getPinMethodBadgeClass(pin)" :title="'Method: ' + formatPinMethodLabel(pin)" x-text="getPinMethod(pin)"></span>
-                          <template x-if="getPinCreatedDate(pin)">
+                          <template x-if="getPinCreatedDate(pin) || pin.age_days != null || pin.pin_age_days != null">
                             <span class="inline-flex items-center gap-0.5 text-[9px] shrink-0" :title="'Created: ' + formatPinCreated(pin)">
                               <i data-lucide="calendar" class="w-2.5 h-2.5 shrink-0" aria-hidden="true"></i>
-                              <span x-text="formatPinAge(pin) || formatPinCreated(pin)"></span>
+                              <span x-text="formatNewbornAge(pin) || formatPinCreated(pin)"></span>
                             </span>
                           </template>
                         </div>
@@ -145,7 +157,16 @@ export function renderSerpStudioMatrixTab() {
                     </td>`,
                     rankHtml: `
                     <td x-show="serpVisibleColumns.dual_rank" class="py-3 px-3 kw-n font-semibold">
-                      <template x-if="!pin.is_displaced">
+                      <template x-if="pin.is_newborn_only">
+                        <div class="flex flex-col gap-1">
+                          <div class="flex flex-wrap items-center gap-1">
+                            <span class="px-1.5 py-0.5 rounded-md text-[10px] kw-em font-semibold">Newborn</span>
+                            <span class="px-1.5 py-0.5 rounded-md text-[10px] kw-p" x-text="formatNewbornSurface(pin)"></span>
+                          </div>
+                          <span class="text-[9px] capitalize px-1.5 py-0.2 rounded border w-fit" :class="newbornStageBadgeClass(pin.newborn_stage || pin.stage)" x-text="isNewbornPinTracked(pin) ? 'tracked' : (pin.newborn_stage || pin.stage || 'discovered')"></span>
+                        </div>
+                      </template>
+                      <template x-if="!pin.is_newborn_only && !pin.is_displaced">
                         <div class="flex flex-col gap-1">
                           <div class="flex flex-wrap items-center gap-1">
                             <template x-if="pin.rank_position != null">
@@ -168,7 +189,7 @@ export function renderSerpStudioMatrixTab() {
                           </div>
                         </div>
                       </template>
-                      <template x-if="pin.is_displaced">
+                      <template x-if="!pin.is_newborn_only && pin.is_displaced">
                         <div class="flex flex-col gap-1">
                           <div class="flex items-center gap-1.5 flex-wrap">
                             <span class="px-2 py-0.5 rounded-lg kw-p text-xs" x-text="'#' + (pin.catalog_rank || (effectiveSerpTopN + (getPinGlobalIndex(idx) + 1)))"></span>
@@ -205,11 +226,17 @@ export function renderSerpStudioMatrixTab() {
                     </td>`,
                     extraCellsBeforeActions: `
                     <td x-show="serpVisibleColumns.domain" class="py-3 px-3">
-                      <span class="text-xs kw-n kw-m truncate max-w-[130px] block" x-text="pin.domain || '—'"></span>
+                      <span class="text-xs kw-n kw-m truncate max-w-[130px] block" x-text="pin.clean_domain || pin.domain || '—'"></span>
                     </td>`,
                     actionsHtml: `
                     <td class="py-3 px-3 text-right">
                       <div class="flex items-center justify-end gap-1" @click.stop>
+                        <template x-if="pin.is_newborn">
+                          <div class="inline-flex items-center gap-1 mr-0.5">
+                            <button type="button" @click="trackNewbornPin(pin)" :disabled="newbornActionBusyId === String(pin.pin_id)" :aria-label="isNewbornPinTracked(pin) ? 'Untrack newborn pin' : 'Track newborn pin'" :title="isNewbornPinTracked(pin) ? 'Tracked (click to reset)' : 'Track Newborn Pin'" class="px-2 h-7 rounded-lg text-[10px] font-semibold transition cursor-pointer disabled:opacity-50 kw-rf" :class="isNewbornPinTracked(pin) ? 'kw-sky' : 'kw-em'" x-text="isNewbornPinTracked(pin) ? 'Tracked' : 'Track'"></button>
+                            <button type="button" @click="dismissNewbornPin(pin)" :disabled="newbornActionBusyId === String(pin.pin_id)" aria-label="Dismiss newborn pin" title="Dismiss Newborn Pin" class="${ROW_ACT} disabled:opacity-50"><i data-lucide="x" class="w-3.5 h-3.5" aria-hidden="true"></i></button>
+                          </div>
+                        </template>
                         <a :href="getPinDossierUrl(pin)" aria-label="Open pin intelligence page" class="${ROW_ACT}" title="Open Pin Intelligence"><i data-lucide="external-link" class="w-3.5 h-3.5" aria-hidden="true"></i></a>
                         <button type="button" @click="openPinInspector(pin)" aria-label="Inspect pin dossier" class="${ROW_ACT}" title="Inspect Dossier"><i data-lucide="eye" class="w-3.5 h-3.5" aria-hidden="true"></i></button>
                         <button type="button" @click="openVisualLens(pin)" aria-label="Visual similarity lens" class="${ROW_ACT}" title="Visual Similarity Lens"><i data-lucide="camera" class="w-3.5 h-3.5" aria-hidden="true"></i></button>
@@ -235,24 +262,17 @@ ${renderSerpStudioMatrixFooter()}
 function renderSerpStudioToolbar() {
   return `      <div class="px-4 sm:px-6 py-3.5 border-b kw-b flex flex-col md:flex-row md:items-center justify-between gap-3">
         <div class="flex flex-wrap items-center gap-1.5" role="tablist" aria-label="SERP Studio sections">
-          <button type="button" role="tab" :aria-selected="activeTab === 'serp'" @click="activeTab = 'serp'" class="${TAB_BTN}" :class="serpTabBtnClass('serp')">
-            <i data-lucide="list-ordered" class="w-4 h-4" aria-hidden="true"></i><span>SERP Rankings Matrix</span>
+          <button type="button" role="tab" :aria-selected="activeTab === 'serp'" @click="setStudioTab('serp')" class="${TAB_BTN}" :class="serpTabBtnClass('serp')">
+            <i data-lucide="list-ordered" class="w-4 h-4" aria-hidden="true"></i><span>SERP &amp; Newborn Matrix</span>
             <span class="px-1.5 py-0.2 rounded-full text-[10px] kw-n font-semibold" :class="serpTabBadgeClass('serp')" x-text="filteredPins.length || 0"></span>
           </button>
-          <button type="button" role="tab" :aria-selected="activeTab === 'promoted'" @click="openPromotedTab()" class="${TAB_BTN}" :class="serpTabBtnClass('promoted')">
+          <button type="button" role="tab" :aria-selected="activeTab === 'promoted'" @click="setStudioTab('promoted')" class="${TAB_BTN}" :class="serpTabBtnClass('promoted')">
             <i data-lucide="megaphone" class="w-4 h-4" aria-hidden="true"></i><span>Promoted Ads</span>
             <span class="px-1.5 py-0.2 rounded-full text-[10px] kw-n font-semibold" :class="serpTabBadgeClass('promoted', 'amber')" x-text="promotedTabCount"></span>
           </button>
-          <button type="button" role="tab" :aria-selected="activeTab === 'trends'" @click="activeTab = 'trends'" class="${TAB_BTN}" :class="serpTabBtnClass('trends')">
-            <i data-lucide="trending-up" class="w-4 h-4" aria-hidden="true"></i><span>Pinterest Trends</span>
-            <span class="px-1.5 py-0.2 rounded-full text-[10px] kw-n font-semibold" :class="serpTabBadgeClass('trends')" x-text="trendsData?.current_index != null ? trendsData.current_index + '/100' : '52w'"></span>
-          </button>
-          <button type="button" role="tab" :aria-selected="activeTab === 'intelligence'" @click="activeTab = 'intelligence'" class="${TAB_BTN}" :class="serpTabBtnClass('intelligence')">
-            <i data-lucide="sparkles" class="w-4 h-4" aria-hidden="true"></i><span>SERP Intelligence</span>
-          </button>
-          <button type="button" role="tab" :aria-selected="activeTab === 'newborn'" @click="openNewbornTab()" class="${TAB_BTN}" :class="serpTabBtnClass('newborn')">
-            <i data-lucide="sprout" class="w-4 h-4" aria-hidden="true"></i><span>Newborn</span>
-            <span class="px-1.5 py-0.2 rounded-full text-[10px] kw-n font-semibold" :class="serpTabBadgeClass('newborn', 'emerald')" x-text="newbornTabCount"></span>
+          <button type="button" role="tab" :aria-selected="activeTab === 'intelligence'" @click="setStudioTab('intelligence')" class="${TAB_BTN}" :class="serpTabBtnClass('intelligence')">
+            <i data-lucide="sparkles" class="w-4 h-4" aria-hidden="true"></i><span>Taxonomy &amp; Trend Intelligence</span>
+            <span class="px-1.5 py-0.2 rounded-full text-[10px] kw-n font-semibold" :class="serpTabBadgeClass('intelligence')" x-text="trendsData?.current_index != null ? trendsData.current_index + '/100' : '52w'"></span>
           </button>
         </div>
 
@@ -298,27 +318,26 @@ function renderSerpStudioToolbar() {
 
       <div x-show="activeTab === 'serp'" class="px-4 sm:px-6 py-3 border-b kw-b kw-w flex flex-col lg:flex-row lg:items-center justify-between gap-3">
         <div class="flex flex-wrap items-center gap-1.5">
-          <button type="button" @click="serpScope = 'all'; pinPage = 1" class="${SCOPE_BTN}" :class="serpScopeBtnClass('all')" :title="'Showing ' + allCombinedPins.length + ' of ' + totalCatalogCount + ' total catalog pins'">
+          <button type="button" @click="setSerpScope('all')" class="${SCOPE_BTN}" :class="serpScopeBtnClass('all')" :title="'Showing ' + allCombinedPins.length + ' of ' + totalCatalogCount + ' total pins'">
             <span>All Pins</span>
             <span class="px-1.5 py-0.2 rounded-full text-[10px] kw-n" :class="serpScopeBadgeClass('all')" x-text="totalCatalogCount > allCombinedPins.length ? (allCombinedPins.length + ' / ' + totalCatalogCount) : totalCatalogCount"></span>
           </button>
-          <button type="button" @click="serpScope = 'active'; pinPage = 1" class="${SCOPE_BTN}" :class="serpScopeBtnClass('active')">
+          <button type="button" @click="setSerpScope('active')" class="${SCOPE_BTN}" :class="serpScopeBtnClass('active')">
             <span>Active SERP</span>
             <span class="px-1.5 py-0.2 rounded-full text-[10px] kw-n" :class="serpScopeBadgeClass('active')" x-text="(selectedKeywordDetails?.current_pins || []).length"></span>
           </button>
-          <button type="button" @click="serpScope = 'guest_gems'; pinPage = 1" class="${SCOPE_BTN}" :class="serpScopeBtnClass('guest_gems', 'sky')" title="Guest-only SERP pins and unresolved Guest image signatures">
+          <button type="button" @click="setSerpScope('guest_only')" class="${SCOPE_BTN}" :class="serpScopeBtnClass('guest_only', 'sky')" title="Guest-only SERP pins and unresolved Guest image signatures">
             <span>Guest Gems</span>
-            <span class="px-1.5 py-0.2 rounded-full text-[10px] kw-n" :class="serpScopeBadgeClass('guest_gems', 'sky')" x-text="guestGemPinsCount"></span>
+            <span class="px-1.5 py-0.2 rounded-full text-[10px] kw-n" :class="serpScopeBadgeClass('guest_only', 'sky')" x-text="guestGemPinsCount"></span>
           </button>
-          <button type="button" @click="serpScope = 'displaced'; pinPage = 1; if(selectedKeyword && displacedVaultPins.length === 0) fetchDisplacedPins()" class="${SCOPE_BTN}" :class="serpScopeBtnClass('displaced')">
+          <button type="button" @click="setSerpScope('newborn')" class="${SCOPE_BTN}" :class="serpScopeBtnClass('newborn', 'emerald')" title="Freshly discovered Newborn breakout pins linked to this keyword">
+            <span>Newborn</span>
+            <span class="px-1.5 py-0.2 rounded-full text-[10px] kw-n" :class="serpScopeBadgeClass('newborn', 'emerald')" x-text="newbornScopedCount"></span>
+          </button>
+          <button type="button" @click="setSerpScope('displaced')" class="${SCOPE_BTN}" :class="serpScopeBtnClass('displaced')">
             <span>Displaced Vault</span>
             <span class="px-1.5 py-0.2 rounded-full text-[10px] kw-n" :class="serpScopeBadgeClass('displaced')" x-text="totalDisplacedCount > displacedVaultPins.length ? (displacedVaultPins.length + ' / ' + totalDisplacedCount) : totalDisplacedCount"></span>
           </button>
-          <button type="button" @click="serpScope = 'breakout'; pinPage = 1" class="${SCOPE_BTN}" :class="serpScopeBtnClass('breakout')">
-            <span>Breakouts</span>
-            <span class="px-1.5 py-0.2 rounded-full text-[10px] kw-n" :class="serpScopeBadgeClass('breakout')" x-text="breakoutPins.length"></span>
-          </button>
-          <button type="button" @click="serpScope = 'velocity'; pinPage = 1" class="${SCOPE_BTN}" :class="serpScopeBtnClass('velocity')"><span>High Velocity</span></button>
 
           <template x-if="activeVisualTagFilter">
             <div class="inline-flex items-center gap-1 px-2.5 py-1 rounded-xl kw-p text-xs">
@@ -328,8 +347,8 @@ function renderSerpStudioToolbar() {
           </template>
           <template x-if="activeVisualTagPair">
             <div class="inline-flex items-center gap-1 px-2.5 py-1 rounded-xl kw-p text-xs">
-              <span class="font-semibold kw-n" x-text="'Pair: #' + decodeText(activeVisualTagPair.tagA) + ' + #' + decodeText(activeVisualTagPair.tagB)"></span>
-              <button type="button" @click="activeVisualTagPair = null; pinPage = 1" aria-label="Clear visual tag pair filter" class="${CHIP_X}"><i data-lucide="x" class="w-3 h-3" aria-hidden="true"></i></button>
+              <span class="font-semibold kw-n" x-text="'Pattern: #' + decodeText(activeVisualTagPair.tagA) + ' + #' + decodeText(activeVisualTagPair.tagB) + (activeVisualTagPair.extraTags?.length ? (' + #' + decodeText(activeVisualTagPair.extraTags[0])) : '')"></span>
+              <button type="button" @click="activeVisualTagPair = null; pinPage = 1" aria-label="Clear visual tag pattern filter" class="${CHIP_X}"><i data-lucide="x" class="w-3 h-3" aria-hidden="true"></i></button>
             </div>
           </template>
           <template x-if="activeDomainFilter">
@@ -371,6 +390,30 @@ function renderSerpStudioToolbar() {
             <option :value="100">100 / page</option>
             <option value="all">All Pins</option>
           </select>
+        </div>
+      </div>
+
+      <!-- Inline Newborn Controls (Visible when serpScope === 'newborn') -->
+      <div x-show="activeTab === 'serp' && serpScope === 'newborn'" x-cloak class="px-4 sm:px-6 py-2.5 border-b kw-b kw-s flex flex-col lg:flex-row lg:items-center justify-between gap-2.5">
+        <div class="flex flex-wrap items-center gap-1.5">
+          <span class="text-[10px] font-semibold uppercase tracking-wider kw-m kw-n mr-1">Window</span>
+          <template x-for="w in [{k:'all',l:'All'},{k:'7d',l:'<=7d'},{k:'14d',l:'<=14d'},{k:'30d',l:'<=30d'},{k:'60d',l:'<=60d'},{k:'90d',l:'<=90d'}]" :key="w.k">
+            <button type="button" @click="setNewbornAgeWindow(w.k)" class="${NB_PILL}" :class="newbornAgeWindow === w.k ? 'kw-pri border-slate-900 dark:border-slate-100 font-semibold' : 'kw-btn'" x-text="w.l"></button>
+          </template>
+          <span class="h-4 w-px bg-slate-200 dark:bg-slate-800 mx-1 hidden sm:inline-block"></span>
+          <span class="text-[10px] font-semibold uppercase tracking-wider kw-m kw-n mr-1">Stage</span>
+          <template x-for="st in [{k:'all',l:'All'},{k:'discovered',l:'Discovered'},{k:'tracked',l:'Tracked'}]" :key="st.k">
+            <button type="button" @click="setNewbornStageFilter(st.k)" class="${NB_PILL}" :class="newbornStageFilter === st.k ? 'kw-pri border-slate-900 dark:border-slate-100 font-semibold' : 'kw-btn'" x-text="st.l"></button>
+          </template>
+        </div>
+        <div class="flex flex-wrap items-center gap-2 shrink-0">
+          <button type="button" @click="fetchKeywordNewborn({ resetOffset: true, force: true })" :disabled="isNewbornLoading || !selectedKeyword?.id" class="px-2.5 py-1.5 rounded-xl text-xs font-semibold kw-btn inline-flex items-center gap-1.5 disabled:opacity-50 kw-rf">
+            <i data-lucide="refresh-cw" class="w-3.5 h-3.5" :class="isNewbornLoading ? 'animate-spin' : ''" aria-hidden="true"></i><span>Refresh</span>
+          </button>
+          <button type="button" @click="triggerKeywordNewbornExtract()" :disabled="isExtractingNewborn || !selectedKeyword?.id" class="px-3.5 py-1.5 rounded-xl text-xs font-semibold kw-pri inline-flex items-center gap-1.5 disabled:opacity-50 shadow-xs kw-rf">
+            <i data-lucide="sprout" class="w-3.5 h-3.5" :class="isExtractingNewborn ? 'animate-spin' : ''" aria-hidden="true"></i>
+            <span x-text="isExtractingNewborn ? 'Queueing...' : 'Extract Newborn'">Extract Newborn</span>
+          </button>
         </div>
       </div>`;
 }

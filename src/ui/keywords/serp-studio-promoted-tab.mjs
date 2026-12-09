@@ -1,8 +1,9 @@
 /**
- * SERP Studio — Tab 4: Promoted Ads (`GET /api/keywords/promoted`) (< 130 LOC)
+ * SERP Studio — Tab 2: Promoted Ads (`GET /api/keywords/promoted`) (< 130 LOC)
+ * Isolated from organic SERP math; shows Saves, Repins, 24h Velocity & /pin/:id Dossier link ONLY when `ad.has_dossier === true`.
  */
 export function renderSerpStudioPromotedTab() {
-  return `      <!-- TAB 4: PROMOTED ADS ARCHIVE -->
+  return `      <!-- TAB 2: PROMOTED ADS ARCHIVE -->
       <div x-show="activeTab === 'promoted'" class="p-4 sm:p-6 space-y-4">
         <div class="flex flex-col sm:flex-row sm:items-center justify-between gap-3 pb-3 border-b kw-b">
           <div>
@@ -53,30 +54,48 @@ export function renderSerpStudioPromotedTab() {
           <div class="grid grid-cols-1 md:grid-cols-2 xl:grid-cols-3 gap-3.5">
             <template x-for="ad in filteredPromotedPins" :key="ad.ad_identity_key || ad.pin_id || ad.image_signature">
               <div class="p-3.5 rounded-xl kw-w flex items-start gap-3">
-                <div class="w-14 h-20 rounded-lg overflow-hidden kw-p shrink-0" @mouseenter="openHoverPreview(ad.image_url, ad.title || ad.advertiser_name || 'Promoted Ad', ad.best_slot != null ? ('Best Slot #' + ad.best_slot) : 'Promoted', $event)" @mouseleave="closeHoverPreview()">
+                <a :href="promotedAdPrimaryHref(ad)" :target="promotedAdHasDossier(ad) ? null : '_blank'" :rel="promotedAdHasDossier(ad) ? null : 'noopener noreferrer'"
+                   :aria-label="decodeText(ad.title || ad.advertiser_name || 'Promoted Ad')"
+                   class="w-14 h-20 rounded-lg overflow-hidden kw-p shrink-0 block kw-rf"
+                   @mouseenter="openHoverPreview(ad.image_url, ad.title || ad.advertiser_name || 'Promoted Ad', ad.best_slot != null ? ('Best Slot #' + ad.best_slot) : 'Promoted', $event)"
+                   @mouseleave="closeHoverPreview()">
                   <template x-if="ad.image_url"><img :src="safeUrl(ad.image_url)" alt="" class="w-full h-full object-cover" onerror="window.handlePinImgError&&window.handlePinImgError(this)"></template>
                   <template x-if="!ad.image_url"><div class="w-full h-full flex items-center justify-center"><i data-lucide="image" class="w-4 h-4" aria-hidden="true"></i></div></template>
-                </div>
+                </a>
                 <div class="min-w-0 flex-1 space-y-1.5">
                   <div class="flex flex-wrap items-center gap-1 kw-n text-[10px]">
                     <span class="px-1.5 py-0.5 rounded font-semibold border" :class="promotedStatusBadgeClass(ad)" x-text="ad.is_active_latest ? 'Active Ad' : 'Archived'"></span>
                     <template x-if="ad.best_slot != null"><span class="px-1.5 py-0.5 rounded kw-pri font-semibold" x-text="'Best #' + ad.best_slot"></span></template>
                     <template x-if="ad.last_auth_slot != null"><span class="px-1.5 py-0.5 rounded kw-p" x-text="'Auth #' + ad.last_auth_slot"></span></template>
                     <template x-if="ad.last_guest_slot != null"><span class="px-1.5 py-0.5 rounded kw-sky" x-text="'Guest #' + ad.last_guest_slot"></span></template>
+                    <template x-if="promotedAdHasDossier(ad)">
+                      <a :href="promotedAdInternalHref(ad)" class="px-1.5 py-0.5 rounded kw-em font-semibold hover:underline kw-rf" title="Open workspace Pin Dossier">Dossier</a>
+                    </template>
                   </div>
-                  <h4 class="text-xs font-semibold kw-i line-clamp-2 leading-snug" x-text="decodeText(ad.title || ad.advertiser_name || 'Sponsored Pin')"></h4>
+                  <a :href="promotedAdPrimaryHref(ad)" :target="promotedAdHasDossier(ad) ? null : '_blank'" :rel="promotedAdHasDossier(ad) ? null : 'noopener noreferrer'"
+                     class="text-xs font-semibold kw-i hover:underline line-clamp-2 leading-snug block" x-text="decodeText(ad.title || ad.advertiser_name || 'Sponsored Pin')"></a>
                   <div class="flex flex-wrap items-center gap-x-2 gap-y-0.5 text-[10px] kw-n kw-m">
                     <span class="truncate max-w-[140px] font-semibold kw-t" x-text="decodeText(ad.advertiser_name || (ad.promoter_username ? '@' + ad.promoter_username : 'Advertiser'))"></span>
                     <span class="truncate max-w-[130px]" x-text="ad.clean_domain || ad.domain || '—'"></span>
                   </div>
+                  <template x-if="promotedAdHasDossier(ad)">
+                    <div class="flex flex-wrap items-center gap-1.5 pt-1 kw-n text-[10px]">
+                      <span class="px-1.5 py-0.5 rounded kw-p" x-text="'Saves: ' + formatNumber(ad.save_count)"></span>
+                      <span class="px-1.5 py-0.5 rounded kw-p" x-text="'Repins: ' + formatNumber(ad.repin_count)"></span>
+                      <span class="px-1.5 py-0.5 rounded font-semibold" :class="pinVelocityBadgeClass(ad)" x-text="formatVelocitySafe(ad.daily_save_velocity)"></span>
+                    </div>
+                  </template>
                   <div class="flex items-center justify-between gap-2 pt-1 border-t kw-b text-[10px] kw-n kw-m">
                     <span x-text="'Seen ' + (ad.ad_seen_count || 1) + 'd · ' + formatDate(ad.last_seen_at)"></span>
                     <div class="flex items-center gap-1.5 shrink-0">
-                      <template x-if="ad.pin_id">
-                        <a :href="'https://www.pinterest.com/pin/' + encodeURIComponent(ad.pin_id) + '/'" target="_blank" rel="noopener noreferrer" class="inline-flex items-center gap-0.5 kw-t hover:underline kw-rf rounded" title="View Pin on Pinterest"><span>Pin</span><i data-lucide="arrow-up-right" class="w-3 h-3" aria-hidden="true"></i></a>
+                      <template x-if="promotedAdHasDossier(ad)">
+                        <a :href="promotedAdInternalHref(ad)" class="inline-flex items-center gap-0.5 kw-i font-semibold hover:underline kw-rf rounded" title="Open Pin Dossier"><span>Dossier</span><i data-lucide="arrow-up-right" class="w-3 h-3" aria-hidden="true"></i></a>
                       </template>
-                      <template x-if="ad.destination_url && safeUrl(ad.destination_url) !== '#'">
-                        <a :href="safeUrl(ad.destination_url)" target="_blank" rel="noopener noreferrer" class="inline-flex items-center gap-0.5 kw-t hover:underline kw-rf rounded" title="Open Landing Page"><span>Site</span><i data-lucide="external-link" class="w-3 h-3" aria-hidden="true"></i></a>
+                      <template x-if="!promotedAdHasDossier(ad) && isValidPinId(ad.pin_id)">
+                        <a :href="'https://www.pinterest.com/pin/' + encodeURIComponent(ad.pin_id) + '/'" target="_blank" rel="noopener noreferrer" class="inline-flex items-center gap-0.5 kw-t hover:underline kw-rf rounded" title="View Pin on Pinterest"><span>Pinterest</span><i data-lucide="arrow-up-right" class="w-3 h-3" aria-hidden="true"></i></a>
+                      </template>
+                      <template x-if="promotedAdExternalHref(ad) !== '#' && !promotedAdExternalHref(ad).includes('pinterest.com/pin/')">
+                        <a :href="promotedAdExternalHref(ad)" target="_blank" rel="noopener noreferrer" class="inline-flex items-center gap-0.5 kw-t hover:underline kw-rf rounded" title="Open Landing Page"><span>Site</span><i data-lucide="external-link" class="w-3 h-3" aria-hidden="true"></i></a>
                       </template>
                     </div>
                   </div>
