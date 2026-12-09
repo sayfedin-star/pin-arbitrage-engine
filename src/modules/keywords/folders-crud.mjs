@@ -31,6 +31,7 @@ import {
   sanitizeFolderMetadataPatch
 } from './folders-crud-helpers.mjs';
 import { formatFolderRow, listFoldersLite, listFolders, getFolder } from './folders-read.mjs';
+import { isPgProgrammingError } from './trends-cache.mjs';
 import {
   computeNextNewbornRehuntAt,
   parseNullableNewbornCadenceDays
@@ -146,7 +147,8 @@ export async function createFolder(sql, {
   `;
   if (!created) return null;
   if (cleanMetadata.taxonomy_refresh_days === undefined) {
-    const wsRows = await sql`SELECT extraction_targets FROM workspace_settings WHERE workspace_id = ${wid} LIMIT 1;`.catch(() => []);
+    const wsRows = await sql`SELECT extraction_targets FROM workspace_settings WHERE workspace_id = ${wid} LIMIT 1;`
+      .catch((err) => { if (isPgProgrammingError(err)) throw err; return []; });
     if (wsRows?.[0]?.extraction_targets !== undefined) created.ws_extraction_targets = wsRows[0].extraction_targets;
   }
   return formatFolderRow(created, wid);

@@ -75,13 +75,17 @@ export async function runPg16Phase4S2bTaxonomyTests(sql) {
     ON CONFLICT (folder_id, keyword_id) DO NOTHING;
   `;
 
-  // Seed 6 distinct pins covering Active SERP (x2), Displaced Vault, Newborn (folder_id IS NULL), Related, and Promoted
+  // Seed pins covering Active SERP (x2), Displaced Vault, Newborn (folder_id IS NULL), Related, Tracked Search-only & WS2
   const pinActive1 = '970000000000000101';
   const pinActive2 = '970000000000000102';
   const pinVault = '970000000000000103';
   const pinNewbornNullFolder = '970000000000000104';
   const pinRelatedCand = '970000000000000105';
   const pinWs2Only = '970000000000000106';
+  const pinTrackedSearchOnly = '970000000000000107';
+  const pinOwnedDossier = '970000000000000108';
+  const pinRepinOnly = '970000000000000109';
+  const pinInternalHost = '970000000000000110';
 
   await ingestPinsBatch(sql, [
     { pin_id: pinActive1, title: 'Garlic Sheet Pan Chicken', clean_domain: 'dinners.example', domain: 'dinners.example', save_count: 1200, repin_count: 200, daily_save_velocity: 40, is_hydrated: true, visual_annotations: ['Sheet Pan Meals', 'Weeknight Dinner', 'Healthy Chicken'] },
@@ -89,8 +93,14 @@ export async function runPg16Phase4S2bTaxonomyTests(sql) {
     { pin_id: pinVault, title: 'Archived Sheet Pan Salmon', clean_domain: 'vault.example', domain: 'vault.example', save_count: 600, repin_count: 90, daily_save_velocity: 15, is_hydrated: true, visual_annotations: ['Sheet Pan Meals', 'Baked Salmon'] },
     { pin_id: pinNewbornNullFolder, title: 'Fresh Newborn Sheet Pan', clean_domain: 'newborn.example', domain: 'newborn.example', save_count: 350, repin_count: 70, daily_save_velocity: 30, is_hydrated: true, visual_annotations: ['Newborn Dinner', 'Sheet Pan Meals'] },
     { pin_id: pinRelatedCand, title: 'Related Graph Skillet', clean_domain: 'related.example', domain: 'related.example', save_count: 950, repin_count: 160, daily_save_velocity: 22, is_hydrated: true, visual_annotations: ['Related Skillet', 'Weeknight Dinner'] },
-    { pin_id: pinWs2Only, title: 'WS2 Private Pin', clean_domain: 'ws2private.example', domain: 'ws2private.example', save_count: 5000, repin_count: 900, daily_save_velocity: 99, is_hydrated: true, visual_annotations: ['WS2 Secret Tag'] }
+    { pin_id: pinWs2Only, title: 'WS2 Private Pin', clean_domain: 'ws2private.example', domain: 'ws2private.example', save_count: 5000, repin_count: 900, daily_save_velocity: 99, is_hydrated: true, visual_annotations: ['WS2 Secret Tag'] },
+    { pin_id: pinTrackedSearchOnly, title: 'Tracked Search Only Pin', clean_domain: 'tracked-s2b.com', domain: 'tracked-s2b.com', save_count: 420, repin_count: 60, daily_save_velocity: 18, is_hydrated: true, visual_annotations: ['Tracked Search Tag'] },
+    { pin_id: pinOwnedDossier, title: 'Owned Dossier Pin', clean_domain: 'owned-s2b-dossier.com', domain: 'owned-s2b-dossier.com', save_count: 500, repin_count: 80, daily_save_velocity: 12, is_hydrated: true, is_repin: false, visual_annotations: [] },
+    { pin_id: pinRepinOnly, title: 'Repin Only Domain Pin', clean_domain: 'repin-only-s2b.com', domain: 'repin-only-s2b.com', save_count: 300, repin_count: 40, daily_save_velocity: 5, is_hydrated: true, is_repin: true, visual_annotations: [] },
+    { pin_id: pinInternalHost, title: 'Pinterest Shortener Pin', clean_domain: 'pin.it', domain: 'pin.it', save_count: 150, repin_count: 20, daily_save_velocity: 2, is_hydrated: true, is_repin: false, visual_annotations: [] }
   ], { pillar: 'keyword' });
+  await sql`UPDATE public.universal_master_pins SET is_repin = TRUE, clean_domain = 'repin-only-s2b.com' WHERE pin_id = ${pinRepinOnly};`;
+  await sql`UPDATE public.universal_master_pins SET clean_domain = 'pin.it' WHERE pin_id = ${pinInternalHost};`;
 
   // Backdate first_discovered_at & insert pins_daily_metrics so workspace-anchored 24h velocity resolves cleanly
   await sql`
@@ -147,10 +157,21 @@ export async function runPg16Phase4S2bTaxonomyTests(sql) {
     ON CONFLICT (seed_pin_id, candidate_pin_id) DO NOTHING;
   `;
 
-  // Keyword expansion for keywords_pivots surface + back-sync test
+  // Manually tracked search pin (NOT on Active SERP): must count in `all` without inflating `active_serp` & badge as 'Tracked'
+  await sql`
+    INSERT INTO public.campaign_tracked_pins (folder_id, workspace_id, pin_id, source_type, is_active, added_at)
+    VALUES (${f1.id}, 1, ${pinTrackedSearchOnly}, 'search', TRUE, NOW() - INTERVAL '4 days')
+    ON CONFLICT (folder_id, pin_id) DO NOTHING;
+  `;
+
+  // Keyword expansions overlapping kw1 ('s2b sheet pan dinner') across two source_types + 1 distinct expansion
   await sql`
     INSERT INTO public.keyword_expansions (workspace_id, folder_id, seed_keyword_id, seed_term, expanded_term, display_label, source_type, expansion_score)
-    VALUES (1, ${f1.id}, ${kw1.id}, 's2b sheet pan dinner', 's2b sheet pan dinner', 'S2B Sheet Pan Dinner', 'ideas_pivot', 95)
+    VALUES
+      (1, ${f1.id}, ${kw1.id}, 's2b sheet pan dinner', 's2b sheet pan dinner', 'S2B Sheet Pan Dinner', 'ideas_pivot', 95),
+      (1, ${f1.id}, ${kw1.id}, 's2b sheet pan dinner', 's2b sheet pan dinner', 'S2B Sheet Pan Dinner', 'seo_related_interest', 90),
+      (1, ${f1.id}, ${kw1.id}, 's2b sheet pan dinner', 's2b crispy veggies', 'S2B Crispy Veggies', 'ideas_pivot', 85),
+      (1, ${f1.id}, ${kw1.id}, 's2b sheet pan dinner', 's2b crispy veggies', 'S2B Crispy Veggies', 'seo_related_interest', 80)
     ON CONFLICT (workspace_id, seed_term, expanded_term, source_type, country) DO NOTHING;
   `;
 
@@ -168,12 +189,12 @@ export async function runPg16Phase4S2bTaxonomyTests(sql) {
   // 1. Real PG16 6-Surface Campaign Taxonomy Intelligence + WS1/WS2 isolation
   const taxAll = await getCampaignTaxonomyIntelligence(sql, f1.id, { workspaceId: 1, surface: 'all' });
   assert.equal(taxAll.success, true);
-  assert.equal(taxAll.surface_counts.all, 5, 'All surface must deduplicate 5 WS1 pins across active_serp/vault/newborn/related');
-  assert.equal(taxAll.surface_counts.active_serp, 2);
+  assert.equal(taxAll.surface_counts.all, 6, 'All surface must include 5 surface pins + 1 tracked-only search pin');
+  assert.equal(taxAll.surface_counts.active_serp, 2, 'Tracked search pin must NOT inflate surface_counts.active_serp');
   assert.equal(taxAll.surface_counts.vault, 1);
   assert.equal(taxAll.surface_counts.newborn, 1, 'Newborn surface must include folder_id IS NULL match via source_keyword_id');
   assert.equal(taxAll.surface_counts.related, 1, 'Related surface must include crawled graph seed candidate');
-  assert.ok(taxAll.surface_counts.keywords_pivots >= 2);
+  assert.equal(taxAll.surface_counts.keywords_pivots, 3, 'kw_pivot_cnt must deduplicate overlapping tracked_keywords + keyword_expansions slugs');
   assert.equal(taxAll.explorer.rows.some((r) => r.slug === 'ws2-secret-tag'), false, 'WS1 taxonomy must never leak WS2 pins');
   const spmRow = taxAll.explorer.rows.find((r) => r.slug === 'sheet-pan-meals');
   assert.ok(spmRow && spmRow.search_volume === 280000 && spmRow.category_tree === 'Food > Dinner > Sheet Pan');
@@ -188,15 +209,30 @@ export async function runPg16Phase4S2bTaxonomyTests(sql) {
   ]) {
     const sRes = await getCampaignTaxonomyIntelligence(sql, f1.id, { workspaceId: 1, surface: surf });
     assert.ok(sRes.explorer.rows.some((r) => r.slug === expectedSlug), `Surface ${surf} must contain ${expectedSlug}`);
+    if (surf === 'active_serp') {
+      assert.equal(sRes.explorer.rows.some((r) => r.slug === 'tracked-search-tag'), false, 'Tracked-only search pin must not appear on active_serp');
+    }
+    if (surf === 'keywords_pivots') {
+      assert.equal(sRes.explorer.total, sRes.surface_counts.keywords_pivots, 'keywords_pivots count must match deduplicated explorer.total 1:1');
+      assert.equal(new Set(sRes.explorer.rows.map((r) => r.slug)).size, sRes.explorer.rows.length, 'keywords_pivots must emit strictly unique slugs');
+      const overlap = sRes.explorer.rows.find((r) => r.slug === 's2b-sheet-pan-dinner');
+      assert.deepEqual([overlap?.key, overlap?.source_type, overlap?.is_tracked_keyword], ['kwp:s2b-sheet-pan-dinner', 'tracked_keyword', true]);
+    }
   }
   await assert.rejects(() => getCampaignTaxonomyIntelligence(sql, f1.id, { workspaceId: ws2.id }), (e) => e.status === 404);
 
-  // 2. Real PG16 Lazy Matching Pins Inspector (`getCampaignTaxonomyPins`)
+  // 2. Real PG16 Lazy Matching Pins Inspector (`getCampaignTaxonomyPins`) + Tracked badge verification
   const matchedPair = await getCampaignTaxonomyPins(sql, f1.id, {
     workspaceId: 1, surface: 'all', tags: ['Sheet Pan Meals', 'Weeknight Dinner'], mode: 'all'
   });
   assert.deepEqual(matchedPair.pins.map((p) => p.pin_id).sort(), [pinActive1, pinActive2]);
   assert.ok(matchedPair.pins.every((p) => p.has_dossier === true && p.daily_save_velocity > 0));
+  const trackedOnlyPinRes = await getCampaignTaxonomyPins(sql, f1.id, {
+    workspaceId: 1, surface: 'all', tags: ['Tracked Search Tag'], mode: 'all'
+  });
+  assert.equal(trackedOnlyPinRes.pins.length, 1);
+  assert.equal(trackedOnlyPinRes.pins[0].pin_id, pinTrackedSearchOnly);
+  assert.equal(trackedOnlyPinRes.pins[0].surface_badge, 'Tracked');
 
   // 3. Real PG16 Promoted Ads `has_dossier` telemetry & WS1/WS2 isolation
   await persistSerpPromotedPinsTx(sql, {
@@ -219,12 +255,25 @@ export async function runPg16Phase4S2bTaxonomyTests(sql) {
     assert.deepEqual([noD?.has_dossier, noD?.save_count, noD?.repin_count, noD?.daily_save_velocity, noD?.internal_pin_href], [false, null, null, null, null]);
   }
 
-  // 4. Real PG16 Keyword Studio eager Newborn + `taxonomy_explorer` (`getKeywordSERPComparison`)
+  // 4. Real PG16 Keyword Studio eager Newborn + `taxonomy_explorer` + Zero-404 `has_domain_dossier` (`getKeywordSERPComparison`)
   const serpComp = await getKeywordSERPComparison(sql, kw1.id, null, { workspaceId: 1 });
   assert.equal(serpComp.newborn_count, 1);
   assert.equal(serpComp.newborn_pins[0].pin_id, pinNewbornNullFolder);
   assert.equal(serpComp.taxonomy_explorer.dictionary_entries['sheet-pan-meals']?.search_volume, 280000);
   assert.ok(serpComp.visual_intelligence.power_pairs.length >= 1);
+
+  await sql`
+    INSERT INTO public.keyword_serp_positions (workspace_id, keyword_id, pin_id, rank_position, last_known_rank, is_displaced, first_seen_at)
+    VALUES
+      (1, ${kw2.id}, ${pinOwnedDossier}, 1, 1, FALSE, NOW() - INTERVAL '3 days'),
+      (1, ${kw2.id}, ${pinRepinOnly}, 2, 2, FALSE, NOW() - INTERVAL '3 days'),
+      (1, ${kw2.id}, ${pinInternalHost}, 3, 3, FALSE, NOW() - INTERVAL '3 days')
+    ON CONFLICT (workspace_id, keyword_id, pin_id) DO NOTHING;
+  `;
+  const kw2Comp = await getKeywordSERPComparison(sql, kw2.id, null, { workspaceId: 1 });
+  assert.equal(kw2Comp.current_pins.find((p) => p.pin_id === pinOwnedDossier)?.has_domain_dossier, true, 'Discovery-owned public domain must stamp has_domain_dossier=true');
+  assert.equal(kw2Comp.current_pins.find((p) => p.pin_id === pinRepinOnly)?.has_domain_dossier, false, 'Repin-only domain must stamp has_domain_dossier=false');
+  assert.equal(kw2Comp.current_pins.find((p) => p.pin_id === pinInternalHost)?.has_domain_dossier, false, 'Internal pin.it host must stamp has_domain_dossier=false');
 
   // 5. Real PG16 Per-Campaign `taxonomy_refresh_days` + `reset_taxonomy_refresh_days`
   const u14 = await updateFolder(sql, f2.id, { taxonomy_refresh_days: 30, workspaceId: ws2.id });
@@ -258,7 +307,7 @@ export async function runPg16Phase4S2bTaxonomyTests(sql) {
 
   const [tcMapped] = await sql`SELECT payload, (expires_at > NOW() + INTERVAL '50 years') AS is_100y FROM public.trends_cache WHERE cache_kind = 'interest_taxonomy' AND country = 'US' AND filter_key = 's2b-sheet-pan-dinner';`;
   const [tcUnmapped] = await sql`SELECT payload FROM public.trends_cache WHERE cache_kind = 'interest_taxonomy' AND country = 'US' AND filter_key = 's2b-unmapped-niche-query';`;
-  const [tcTransient] = await sql`SELECT payload FROM public.trends_cache WHERE cache_kind = 'interest_taxonomy' AND country = 'US' AND filter_key = 'weeknight-dinner';`;
+  const [tcTransient] = await sql`SELECT payload FROM public.trends_cache WHERE cache_kind = 'interest_taxonomy' AND country = 'US' AND filter_key IN ('s2b-crispy-veggies', 'weeknight-dinner');`;
   const [kwSynced] = await sql`SELECT search_volume, interest_id, taxonomy_checked_at FROM public.tracked_keywords WHERE id = ${kw1.id};`;
   const [expSynced] = await sql`SELECT search_volume, interest_id, has_taxonomy FROM public.keyword_expansions WHERE workspace_id = 1 AND folder_id = ${f1.id} AND expanded_term = 's2b sheet pan dinner';`;
   const [folderStamped] = await sql`SELECT metadata->>'taxonomy_last_synced_at' AS synced_at FROM public.keyword_folders WHERE id = ${f1.id};`;
@@ -279,6 +328,6 @@ export async function runPg16Phase4S2bTaxonomyTests(sql) {
   await sql`DELETE FROM public.workspaces WHERE id = ${ws2.id};`;
   await sql`DELETE FROM public.keyword_folders WHERE id = ${f1.id};`;
   await sql`DELETE FROM public.tracked_keywords WHERE id IN (${kw1.id}, ${kw2.id});`;
-  await sql`DELETE FROM public.universal_master_pins WHERE pin_id IN (${pinActive1}, ${pinActive2}, ${pinVault}, ${pinNewbornNullFolder}, ${pinRelatedCand}, ${pinWs2Only});`;
-  await sql`DELETE FROM public.trends_cache WHERE cache_kind = 'interest_taxonomy' AND filter_key IN ('sheet-pan-meals', 's2b-sheet-pan-dinner', 's2b-unmapped-niche-query');`;
+  await sql`DELETE FROM public.universal_master_pins WHERE pin_id IN (${pinActive1}, ${pinActive2}, ${pinVault}, ${pinNewbornNullFolder}, ${pinRelatedCand}, ${pinWs2Only}, ${pinTrackedSearchOnly}, ${pinOwnedDossier}, ${pinRepinOnly}, ${pinInternalHost});`;
+  await sql`DELETE FROM public.trends_cache WHERE cache_kind = 'interest_taxonomy' AND filter_key IN ('sheet-pan-meals', 's2b-sheet-pan-dinner', 's2b-unmapped-niche-query', 's2b-crispy-veggies');`;
 }

@@ -13,6 +13,7 @@ import { getClientJsAsset } from '../src/ui/client-assets.mjs';
 import { getKeywordsPageHtml } from '../src/ui/keywords/index.mjs';
 import { clearInterestVolumeCaches, fetchPinterestTrends, fetchPinterestTrendsPopularPins } from '../src/modules/keywords/trends-service.mjs';
 import { listKeywordPromotedPins, listFolderPromotedPins } from '../src/modules/keywords/serp-promoted-store.mjs';
+import { getKeywordSERPComparison } from '../src/modules/keywords/serp-dossier-service.mjs';
 import { runStage0KeywordExpansions } from '../scripts/lib/keyword-fleet-expansion.mjs';
 import { createMockSql, withMockedGlobalFetch } from './helpers/mock-harness.mjs';
 import { assertAlpineTemplateBindings, instantiateStudioWithShell } from './helpers/ui-shell-alpine-audit.mjs';
@@ -389,12 +390,55 @@ describe('49C. Popular Pins Cache Healing, Fleet includeCollage:true & Promoted 
       );
     }
 
-    // UI Zero-404 link gating in Keyword Studio Promoted Tab
     const kw = createKwRig().appInstance;
     kw.activeFolderId = 9;
-    assert.equal(kw.promotedAdHasDossier(kwAds.promoted_pins[0]), true);
-    assert.equal(kw.promotedAdPrimaryHref(kwAds.promoted_pins[0]), '/pin/900111222333?folder_id=9');
-    assert.equal(kw.promotedAdHasDossier(kwAds.promoted_pins[1]), false);
-    assert.equal(kw.promotedAdPrimaryHref(kwAds.promoted_pins[1]), 'https://extad.example/deal');
+    assert.deepEqual([kw.promotedAdHasDossier(kwAds.promoted_pins[0]), kw.promotedAdPrimaryHref(kwAds.promoted_pins[0])], [true, '/pin/900111222333?folder_id=9']);
+    assert.deepEqual([kw.promotedAdHasDossier(kwAds.promoted_pins[1]), kw.promotedAdPrimaryHref(kwAds.promoted_pins[1])], [false, 'https://extad.example/deal']);
+  });
+
+  it('enforces Row 5 Zero-404 Domain Dominance gating (owned -> <a>, repin-only -> <span>, internal/non-dot excluded)', async () => {
+    const html = getKeywordsPageHtml('easy-lunch-ideas', '', '2');
+    assert.ok(html.includes('<template x-if="dom.hasDomainDossier">') && html.includes('<template x-if="!dom.hasDomainDossier">') && html.includes('<span class="font-semibold kw-i truncate" x-text="dom.domain"></span>'));
+
+    let failDossier = false;
+    const serpSql = createMockSql((q) => {
+      if (/WITH kw_workspaces AS|BOOL_OR\(wid\s*=/i.test(q)) return [{ owned: true, other_workspace_count: 0 }];
+      if (/FROM tracked_keywords\b/i.test(q)) return [{ id: 55, keyword: 'easy lunch ideas', last_crawled_at: '2026-12-09T01:00:00Z' }];
+      if (/FROM keyword_serp_positions ksp/i.test(q) && /is_displaced = FALSE/i.test(q)) {
+        return [
+          { pin_id: '101', rank_position: 1, title: 'Owned', domain: 'owned-blog.com', save_count: 800, destination_url: 'https://owned-blog.com/a' },
+          { pin_id: '102', rank_position: 2, title: 'Repin', domain: 'repin-only.com', save_count: 500, destination_url: 'https://repin-only.com/b' },
+          { pin_id: '103', rank_position: 3, title: 'Short', domain: 'pin.it', save_count: 300, destination_url: 'https://pin.it/abc' },
+          { pin_id: '104', rank_position: 4, title: 'Linkless', domain: 'uploaded by user', save_count: 200, destination_url: '' }
+        ];
+      }
+      if (/FROM keyword_serp_positions ksp/i.test(q) && /is_displaced = TRUE/i.test(q)) return [{ pin_id: '105', last_known_rank: 9, title: 'Displaced', domain: 'repin-only.com', is_displaced: true }];
+      if (/WITH paged_wnp AS/i.test(q)) return [{ pin_id: '109', title: 'Newborn', clean_domain: 'owned-blog.com', domain: 'owned-blog.com', stage: 'discovered' }];
+      if (/WITH candidates AS/i.test(q)) {
+        if (failDossier) throw Object.assign(new Error('missing rel'), { code: '42P01' });
+        return [{ domain: 'owned-blog.com' }];
+      }
+      return [];
+    });
+
+    const comp = await getKeywordSERPComparison(serpSql, 55, null, { workspaceId: 1 });
+    assert.deepEqual(comp.current_pins.map((p) => [p.pin_id, p.has_domain_dossier]), [['101', true], ['102', false], ['103', false], ['104', false]]);
+    assert.deepEqual([comp.dropped_out_pins[0].has_domain_dossier, comp.newborn_pins[0]?.has_domain_dossier], [false, true]);
+
+    failDossier = true;
+    await assert.rejects(() => getKeywordSERPComparison(serpSql, 55, null, { workspaceId: 1 }), { code: '42P01' });
+
+    const kw = createKwRig().appInstance;
+    kw.selectedKeywordDetails = {
+      keyword: { id: 55, keyword: 'easy lunch ideas' }, dropped_out_pins: [],
+      current_pins: [
+        ...comp.current_pins,
+        { pin_id: '106', rank_position: 5, domain: 'www.pinterest.co.uk', save_count: 100, has_domain_dossier: false },
+        { pin_id: '107', rank_position: 6, domain: 'i.pinimg.com', save_count: 100, has_domain_dossier: false },
+        { pin_id: '108', rank_position: 7, domain: 'nodotlabel', save_count: 100, has_domain_dossier: false }
+      ]
+    };
+    kw._recomputePinScopes();
+    assert.deepEqual(Array.from(kw.serpIntelV6.dominance.topDomains, (d) => [d.domain, d.hasDomainDossier]), [['owned-blog.com', true], ['repin-only.com', false]]);
   });
 });

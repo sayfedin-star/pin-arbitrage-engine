@@ -151,7 +151,7 @@ export function getFoldersTaxonomyViewHtml() {
                   </tr>
                 </thead>
                 <tbody class="divide-y divide-slate-100 dark:divide-slate-800/80">
-                  <template x-for="row in campTaxExplorerRows" :key="row.slug || row.label">
+                  <template x-for="row in campTaxExplorerRows" :key="row.key || row.slug">
                     <tr class="hover:bg-slate-50 dark:hover:bg-slate-800/40 transition-colors">
                       <td class="px-3 py-2 text-center align-top">
                         <input type="checkbox" :checked="campTaxIsSelected(row.label)" @change="campTaxToggleRow(row.label)" :aria-label="'Select ' + decodeText(row.label)" class="rounded border-slate-300 dark:border-slate-700 text-slate-900 focus:ring-slate-400 cursor-pointer">

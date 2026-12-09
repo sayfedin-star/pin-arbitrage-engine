@@ -6,8 +6,10 @@
 
 import { serpWorkspaceVelocityLateralSql } from '../../lib/sql-guards.mjs';
 import { slugifyInterestTerm } from '../../domain/interest-slug.mjs';
+import { normalizeExternalDomain } from '../../domain/pin-intelligence.mjs';
 import { decodeHtmlEntities, toSafePrimitiveString } from '../../domain/normalizers.mjs';
 import { decodeWireTextOnce, isWireDecoded, markWireDecoded, sanitizeHttpUrl } from '../../domain/wire-sanitizer.mjs';
+import { queryDomainsWithDossierSet } from '../domains/enrichment-scope-sql.mjs';
 import { listKeywordNewbornPins } from '../newborn/keyword-newborn-service.mjs';
 import { derivePinTitle } from './folders-crossover-helpers.mjs';
 import { calculateKeywordIntelligenceSummary } from './analytics.mjs';
@@ -177,6 +179,22 @@ async function queryKeywordExpansions(sql, { wid, kid }) {
   return (Array.isArray(rows) ? rows : []).map(sanitizeExpansionRow);
 }
 
+async function stampPinDomainDossierFlags(sql, wid, pinGroups) {
+  const allPins = pinGroups.flatMap((g) => (Array.isArray(g) ? g : []));
+  if (allPins.length === 0) return;
+  const candidateDomains = Array.from(new Set(
+    allPins.map((p) => normalizeExternalDomain(p?.clean_domain || p?.domain || '')).filter(Boolean)
+  ));
+  const dossierSet = candidateDomains.length > 0
+    ? await queryDomainsWithDossierSet(sql, wid, candidateDomains)
+        .catch((err) => { if (isPgProgrammingError(err)) throw err; return new Set(); })
+    : new Set();
+  for (const p of allPins) {
+    const normDom = normalizeExternalDomain(p?.clean_domain || p?.domain || '');
+    p.has_domain_dossier = Boolean(normDom && dossierSet.has(normDom));
+  }
+}
+
 function collectKeywordTaxonomySlugs(keywordText, currentPins, expansions) {
   const slugs = new Set();
   const seedSlug = slugifyInterestTerm(keywordText || '');
@@ -280,6 +298,7 @@ export async function getKeywordSERPComparison(sql, keywordId, knownKeyword = nu
   const newbornPins = Array.isArray(newbornResult?.pins) ? newbornResult.pins : [];
   const newbornCount = Number(newbornResult?.total ?? newbornPins.length);
   const newbornStageCounts = newbornResult?.stage_counts || { discovered: 0, watchlist: 0, promoted: 0, discarded: 0 };
+  await stampPinDomainDossierFlags(sql, wid, [currentPins, droppedOutPins, newbornPins]);
   const totalCatalogPinsCount = currentPins.length + totalDisplacedCount;
   const latestDate = currentPins[0]?.crawled_at
     ? new Date(currentPins[0].crawled_at).toISOString().slice(0, 10)

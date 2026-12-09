@@ -12,30 +12,20 @@ import { sanitizeDestinationUrl, sanitizeHttpUrl } from '../../domain/wire-sanit
 import { toNullableNumber } from '../../lib/validators.mjs';
 import { createHttpError } from '../../http/security-and-response.mjs';
 import { DEFAULT_WORKSPACE_ID, parsePositiveWorkspaceId, resolveVerifiedFolder } from '../workspaces/context.mjs';
-import { getInterestTaxonomyCacheEntries, isInterestTaxonomyFresh } from './trends-cache.mjs';
+import { getInterestTaxonomyCacheEntries, isInterestTaxonomyFresh, isPgProgrammingError } from './trends-cache.mjs';
 import { formatFolderRow } from './folders-read.mjs';
 import { sanitizeVisualAnnotationsWire } from './displaced-and-tombstones.mjs';
 import {
-  VALID_CAMPAIGN_TAXONOMY_SURFACES,
-  round1,
-  buildTaxonomyEntrySummary,
-  buildCategoryTreesFromRows,
-  queryCampaignSurfaceCounts,
-  queryCampaignSurfaceAnnotations,
-  queryCampaignMatrixNgrams,
-  queryCampaignKeywordsAndPivots,
-  queryCampaignTaxonomyMatchingPins
+  VALID_CAMPAIGN_TAXONOMY_SURFACES, round1, buildTaxonomyEntrySummary, buildCategoryTreesFromRows,
+  queryCampaignSurfaceCounts, queryCampaignSurfaceAnnotations, queryCampaignMatrixNgrams,
+  queryCampaignKeywordsAndPivots, queryCampaignTaxonomyMatchingPins
 } from './campaign-taxonomy-sql.mjs';
 
 const VALID_EXPLORER_SORTS = new Set(['velocity', 'volume', 'pins', 'pin_count', 'saves', 'keywords', 'keyword_overlap']);
 
 const formatTaxFields = (tax) => ({
-  search_volume: tax.search_volume,
-  category_tree: tax.category_tree,
-  category_tree_links: tax.category_tree_links,
-  taxonomy_status: tax.taxonomy_status,
-  updated_at: tax.taxonomy_updated_at,
-  taxonomy_updated_at: tax.taxonomy_updated_at
+  search_volume: tax.search_volume, category_tree: tax.category_tree, category_tree_links: tax.category_tree_links,
+  taxonomy_status: tax.taxonomy_status, updated_at: tax.taxonomy_updated_at, taxonomy_updated_at: tax.taxonomy_updated_at
 });
 
 function pickBestConstituentTaxonomy(slugs, taxSummaryMap) {
@@ -237,7 +227,8 @@ export async function getCampaignTaxonomyIntelligence(sql, folderId, {
   const pinSurface = cleanSurface === 'keywords_pivots' ? 'all' : cleanSurface;
 
   const [wsRows, surfaceCounts, annotationRows, ngramRaw, kwPivotData] = await Promise.all([
-    sql`SELECT extraction_targets FROM workspace_settings WHERE workspace_id = ${wid} LIMIT 1;`.catch(() => []),
+    sql`SELECT extraction_targets FROM workspace_settings WHERE workspace_id = ${wid} LIMIT 1;`
+      .catch((err) => { if (isPgProgrammingError(err)) throw err; return []; }),
     queryCampaignSurfaceCounts(sql, { fid, wid }),
     queryCampaignSurfaceAnnotations(sql, { fid, wid, surface: pinSurface }),
     queryCampaignMatrixNgrams(sql, { fid, wid, surface: pinSurface }),
@@ -277,34 +268,50 @@ export async function getCampaignTaxonomyIntelligence(sql, folderId, {
   });
 
   const kwPivotRows = [];
-  const seenPivotKey = new Set();
+  const kwPivotBySlug = new Map();
   const pushPivot = (raw, sourceType) => {
     const slug = String(raw.slug || slugifyInterestTerm(raw.term || '')).trim();
-    const key = `${sourceType}:${slug}`;
-    if (!slug || seenPivotKey.has(key)) return;
-    seenPivotKey.add(key);
+    if (!slug) return;
     const tax = buildTaxonomyEntrySummary(slug, raw.taxonomy_payload, raw.taxonomy_updated_at);
-    if (!taxSummaryBySlug.has(slug)) taxSummaryBySlug.set(slug, tax);
+    if (!taxSummaryBySlug.has(slug) || (taxSummaryBySlug.get(slug)?.taxonomy_status !== 'mapped' && tax.taxonomy_status === 'mapped')) {
+      taxSummaryBySlug.set(slug, tax);
+    }
     trackTs(tax.taxonomy_updated_at);
+    const isKw = sourceType === 'tracked_keyword';
+    const candVol = tax.search_volume ?? toNullableNumber(raw.search_volume);
+    const candInterestId = tax.interest_id || raw.interest_id || null;
+    const candUrl = tax.canonical_url || sanitizeHttpUrl(toSafePrimitiveString(raw.idea_url || ''), { pinterestBase: true }) || null;
+    const existing = kwPivotBySlug.get(slug);
+    if (existing) {
+      if (!existing.sources.includes(sourceType)) existing.sources.push(sourceType);
+      if (isKw) {
+        existing.source_kind = 'keyword'; existing.source_type = 'tracked_keyword'; existing.is_tracked_keyword = true;
+        existing.kw_count = Math.max(1, existing.kw_count); existing.keyword_overlap_count = existing.kw_count;
+      }
+      const prevVol = existing.search_volume;
+      if (existing.taxonomy_status !== 'mapped' && tax.taxonomy_status === 'mapped') Object.assign(existing, formatTaxFields(tax));
+      if (existing.search_volume == null) existing.search_volume = prevVol ?? candVol;
+      if (!existing.interest_id && candInterestId) existing.interest_id = candInterestId;
+      if (!existing.canonical_url && candUrl) existing.canonical_url = candUrl;
+      return;
+    }
     const ann = annRowsBySlug.get(slug);
     const label = decodeHtmlEntities(toSafePrimitiveString(raw.display_label || raw.term || slug)).trim() || slug;
-    const isKw = sourceType === 'tracked_keyword';
     const kwCount = isKw ? Math.max(1, ann ? ann.kw_count : 1) : (ann ? ann.kw_count : 0);
     const velSum = ann ? ann.daily_save_velocity : 0;
     const velAvg = ann ? ann.avg_velocity : null;
-    kwPivotRows.push({
-      key, label, tag: label, slug, source_kind: isKw ? 'keyword' : 'pivot', source_type: sourceType,
+    const row = {
+      key: `kwp:${slug}`, label, tag: label, slug, source_kind: isKw ? 'keyword' : 'pivot', source_type: sourceType, sources: [sourceType],
       pin_count: ann ? ann.pin_count : 0, kw_count: kwCount, keyword_overlap_count: kwCount,
       is_tracked_keyword: isKw || trackedKwSlugSet.has(slug),
       avg_saves: ann ? ann.avg_saves : null, total_saves: ann ? ann.total_saves : 0,
       daily_save_velocity: velSum, velocity_sum: velSum, avg_daily_velocity: velAvg, avg_velocity: velAvg, velocity_avg: velAvg,
-      interest_id: tax.interest_id || raw.interest_id || null,
-      canonical_url: tax.canonical_url || sanitizeHttpUrl(toSafePrimitiveString(raw.idea_url || ''), { pinterestBase: true }) || null,
-      ...formatTaxFields(tax),
-      search_volume: tax.search_volume ?? toNullableNumber(raw.search_volume),
+      interest_id: candInterestId, canonical_url: candUrl, ...formatTaxFields(tax), search_volume: candVol,
       routing_status: raw.routing_status || (isKw ? 'tracked_keyword' : null),
       tags: [label], slugs: [slug], needsRemotePins: true
-    });
+    };
+    kwPivotBySlug.set(slug, row);
+    kwPivotRows.push(row);
   };
   for (const kw of kwPivotData.keywords) pushPivot(kw, 'tracked_keyword');
   for (const ex of kwPivotData.expansions) pushPivot(ex, ex.source_type || 'expansion');

@@ -14,7 +14,7 @@ export function getFoldersClientTaxonomyMembers() {
         campTaxTelemetry: {
           last_synced_at: null, latest_cache_updated_at: null, total_unique_slugs: 0,
           mapped_count: 0, unmapped_count: 0, pending_count: 0, fresh_count: 0, stale_count: 0,
-          taxonomy_refresh_days: null, effective_taxonomy_refresh_days: 30
+          taxonomy_refresh_days: null, effective_taxonomy_refresh_days: 7
         },
         campTaxCategoryTrees: [], campTaxExplorerRows: [], campTaxExplorerTotal: 0,
         campTaxPage: 1, campTaxLimit: 100, campTaxSort: 'velocity', campTaxSearch: '', campTaxTreeFilter: '',

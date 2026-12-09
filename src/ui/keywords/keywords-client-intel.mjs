@@ -117,11 +117,15 @@ export function getKeywordsClientIntelMembers() {
             else stdCount++;
 
             const cleanDom = String(pin?.clean_domain || pin?.domain || '').trim().toLowerCase().replace(/^www\\./, '');
-            if (cleanDom && cleanDom !== 'uploaded by user' && cleanDom !== 'uploaded-by-user' && cleanDom !== 'organic') {
-              const cur = domMap.get(cleanDom) || { domain: cleanDom, pinCount: 0, totalSaves: 0, savesN: 0, bestRank: 9999 };
+            const isExcludedDom = !cleanDom || !cleanDom.includes('.') || cleanDom.includes(' ')
+              || cleanDom === 'uploaded by user' || cleanDom === 'uploaded-by-user' || cleanDom === 'organic'
+              || /(?:^|\\.)(?:pinterest\\.[a-z.]+|pinimg\\.[a-z.]+|pin\\.it)$/i.test(cleanDom);
+            if (!isExcludedDom) {
+              const cur = domMap.get(cleanDom) || { domain: cleanDom, pinCount: 0, totalSaves: 0, savesN: 0, bestRank: 9999, hasDomainDossier: false };
               cur.pinCount++;
               if (saves !== null) { cur.totalSaves += saves; cur.savesN++; }
               if (rank < cur.bestRank) cur.bestRank = rank;
+              cur.hasDomainDossier = Boolean(cur.hasDomainDossier || pin?.has_domain_dossier === true);
               domMap.set(cleanDom, cur);
             }
 
@@ -178,7 +182,7 @@ export function getKeywordsClientIntelMembers() {
           const allDomains = Array.from(domMap.values()).map(d => {
             const share = total > 0 ? Number(((d.pinCount / total) * 100).toFixed(1)) : 0;
             const br = d.bestRank < 9999 ? d.bestRank : '—';
-            return { domain: d.domain, pinCount: d.pinCount, pin_count: d.pinCount, totalSaves: d.totalSaves, total_saves: d.totalSaves, avgSaves: d.savesN > 0 ? Math.round(d.totalSaves / d.savesN) : null, bestRank: br, best_rank: br, sharePct: share, share_pct: share };
+            return { domain: d.domain, pinCount: d.pinCount, pin_count: d.pinCount, totalSaves: d.totalSaves, total_saves: d.totalSaves, avgSaves: d.savesN > 0 ? Math.round(d.totalSaves / d.savesN) : null, bestRank: br, best_rank: br, sharePct: share, share_pct: share, hasDomainDossier: Boolean(d.hasDomainDossier), has_domain_dossier: Boolean(d.hasDomainDossier) };
           }).sort((a, b) => b.pinCount - a.pinCount || b.totalSaves - a.totalSaves);
 
           const allCreators = Array.from(creatorMap.values()).map(c => ({

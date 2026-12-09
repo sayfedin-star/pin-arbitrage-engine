@@ -165,7 +165,7 @@ function buildSurfacePinsUnionSql(sql, { fid, wid, surface }) {
 
   if (eff === 'all') {
     parts.push(sql`
-      SELECT ctp.pin_id, 'active_serp'::text AS surface_name, ctp.added_at AS anchor_ts,
+      SELECT ctp.pin_id, 'tracked'::text AS surface_name, ctp.added_at AS anchor_ts,
              NULL::int AS kw_id, NULL::int AS best_rank
       FROM campaign_tracked_pins ctp
       WHERE ctp.folder_id = ${fid} AND ctp.workspace_id = ${wid}
@@ -231,6 +231,8 @@ function buildPinTagsPrefixCteSql(sql, { fid, wid, surface, minTagLen = 2 }) {
 
 export async function queryCampaignSurfaceCounts(sql, { fid, wid }) {
   const allUnionSql = buildSurfacePinsUnionSql(sql, { fid, wid, surface: 'all' });
+  const kwSlugSql = interestSlugPgExprSql(sql, 'tk.keyword');
+  const expSlugSql = interestSlugPgExprSql(sql, 'ke.expanded_term');
   const rows = await sql`
     WITH raw_union AS (${allUnionSql}),
     pin_surfaces AS (
@@ -244,15 +246,17 @@ export async function queryCampaignSurfaceCounts(sql, { fid, wid }) {
       GROUP BY ru.pin_id
     ),
     kw_pivot_cnt AS (
-      SELECT (
-        (SELECT COUNT(*)::int FROM keyword_folder_items kfi WHERE kfi.folder_id = ${fid} AND kfi.workspace_id = ${wid}) +
-        (SELECT COUNT(DISTINCT LOWER(BTRIM(ke.expanded_term)))::int
-         FROM keyword_expansions ke
-         WHERE ke.workspace_id = ${wid} AND ke.routing_status <> 'dismissed'
-           AND (ke.folder_id = ${fid} OR ke.seed_keyword_id IN (
-             SELECT kfi2.keyword_id FROM keyword_folder_items kfi2 WHERE kfi2.folder_id = ${fid} AND kfi2.workspace_id = ${wid}
-           )))
-      )::int AS cnt
+      SELECT COUNT(DISTINCT slug)::int AS cnt FROM (
+        SELECT ${kwSlugSql} AS slug FROM keyword_folder_items kfi
+        JOIN tracked_keywords tk ON tk.id = kfi.keyword_id
+        WHERE kfi.folder_id = ${fid} AND kfi.workspace_id = ${wid}
+        UNION
+        SELECT ${expSlugSql} AS slug FROM keyword_expansions ke
+        WHERE ke.workspace_id = ${wid} AND ke.routing_status <> 'dismissed'
+          AND (ke.folder_id = ${fid} OR ke.seed_keyword_id IN (
+            SELECT kfi2.keyword_id FROM keyword_folder_items kfi2 WHERE kfi2.folder_id = ${fid} AND kfi2.workspace_id = ${wid}
+          ))
+      ) kp WHERE slug <> ''
     )
     SELECT
       COUNT(*)::int AS all_count,
@@ -265,12 +269,9 @@ export async function queryCampaignSurfaceCounts(sql, { fid, wid }) {
   `;
   const r = Array.isArray(rows) ? rows[0] : null;
   return {
-    all: Number(r?.all_count || 0),
-    active_serp: Number(r?.active_serp_count || 0),
-    vault: Number(r?.vault_count || 0),
-    newborn: Number(r?.newborn_count || 0),
-    related: Number(r?.related_count || 0),
-    keywords_pivots: Number(r?.keywords_pivots_count || 0)
+    all: Number(r?.all_count || 0), active_serp: Number(r?.active_serp_count || 0),
+    vault: Number(r?.vault_count || 0), newborn: Number(r?.newborn_count || 0),
+    related: Number(r?.related_count || 0), keywords_pivots: Number(r?.keywords_pivots_count || 0)
   };
 }
 

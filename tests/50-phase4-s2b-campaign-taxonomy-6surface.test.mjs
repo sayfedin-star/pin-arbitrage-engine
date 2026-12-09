@@ -13,6 +13,8 @@ import { PAE_SHELL_TEXT } from '../src/ui/shell-asset.mjs';
 import { getClientJsAsset } from '../src/ui/client-assets.mjs';
 import { getCampaignFoldersPageHtml } from '../src/ui/folders/index.mjs';
 import { buildFolderCrossoverMatrix } from '../src/modules/keywords/folders-crossover-builders.mjs';
+import { getCampaignTaxonomyIntelligence, getCampaignTaxonomyPins } from '../src/modules/keywords/campaign-taxonomy-service.mjs';
+import { createFolder } from '../src/modules/keywords/folders-crud.mjs';
 import { resetPinterestCircuitBreaker, tripPinterestCircuitBreaker } from '../src/http/circuit-breaker-guard.mjs';
 import { TEST_API_KEY, createMockSql, makeTestApp, withMockedGlobalFetch } from './helpers/mock-harness.mjs';
 import { assertAlpineTemplateBindings, instantiateStudioWithShell } from './helpers/ui-shell-alpine-audit.mjs';
@@ -52,6 +54,7 @@ describe('50A. Clean Campaign Overview, dominant_colors Purge & /campaigns/:id/t
     assert.equal(overviewHtml.includes('dominant_colors'), false);
     assert.equal(taxonomyHtml.includes('dominant_colors'), false);
     assert.ok(taxonomyHtml.includes('id="campaign-taxonomy-visual-matrix"'));
+    assert.ok(taxonomyHtml.includes(':key="row.key || row.slug"'));
     assert.ok(taxonomyHtml.includes('Taxonomy &amp; Intelligence'));
     assert.ok(taxonomyHtml.includes("switchRoom('taxonomy')"));
 
@@ -185,6 +188,8 @@ describe('50B. 6-Surface Campaign Taxonomy API, Isolation, Anchored Velocity, Fi
         assert.ok(allSqlText.includes('wnp.folder_id IS NULL'), 'Newborn surface must include folder_id IS NULL provenance matching');
         assert.ok(allSqlText.includes('campaign_pin_graph_seeds') && allSqlText.includes('candidate_graph_nodes'), 'Related surface must query graph seeds + candidates');
         assert.ok(allSqlText.includes('pins_daily_metrics pdm') && allSqlText.includes('sp.anchor_ts'), 'Must compute workspace-anchored 24h velocity');
+        assert.ok(allSqlText.includes("'tracked'::text AS surface_name"), 'Tracked search pins must tag surface_name=tracked (never active_serp)');
+        assert.ok(allSqlText.includes('COUNT(DISTINCT slug)::int AS cnt'), 'kw_pivot_cnt must deduplicate slugs across UNION');
 
         // Category tree filter + volume sort + pagination (limit=1, page=2)
         const rSorted = await app.inject({ method: 'GET', url: '/api/folders/12/taxonomy?surface=all&sort=volume&limit=1&page=1', headers: H(1) });
@@ -338,20 +343,13 @@ describe('50C. Per-Campaign taxonomy_refresh_days Cadence & Fleet/Direct Sync En
         return new Response(null, { status: 204 });
       }, async () => {
         const rf = await appFleet.inject({ method: 'POST', url: '/api/folders/12/taxonomy/sync', headers: H(1), payload: JSON.stringify({ force_refresh: true, max_terms: 120 }) });
-        assert.equal(rf.statusCode, 202);
-        assert.equal(rf.json().workflow, 'taxonomy-harvester.yml');
-        assert.equal(rf.json().mode, 'campaign_sync');
-
+        assert.deepEqual([rf.statusCode, rf.json().workflow, rf.json().mode], [202, 'taxonomy-harvester.yml', 'campaign_sync']);
         const rk = await appFleet.inject({ method: 'POST', url: '/api/keywords/71/taxonomy/sync', headers: H(1), payload: JSON.stringify({ force_refresh: false }) });
-        assert.equal(rk.statusCode, 202);
-        assert.equal(rk.json().workflow, 'taxonomy-harvester.yml');
-        assert.equal(rk.json().mode, 'keyword_sync');
+        assert.deepEqual([rk.statusCode, rk.json().workflow, rk.json().mode], [202, 'taxonomy-harvester.yml', 'keyword_sync']);
       });
       assert.equal(ghDispatches.length, 2);
       assert.ok(ghDispatches.every((d) => d.url.includes('taxonomy-harvester.yml/dispatches')));
-      assert.equal(ghDispatches[0].body.inputs.folder_id, '12');
-      assert.equal(ghDispatches[0].body.inputs.force_refresh, 'true');
-      assert.equal(ghDispatches[1].body.inputs.keyword_id, '71');
+      assert.deepEqual([ghDispatches[0].body.inputs.folder_id, ghDispatches[0].body.inputs.force_refresh, ghDispatches[1].body.inputs.keyword_id], ['12', 'true', '71']);
     } finally {
       await appFleet.close();
     }
@@ -364,25 +362,66 @@ describe('50C. Per-Campaign taxonomy_refresh_days Cadence & Fleet/Direct Sync En
       await tripPinterestCircuitBreaker({}, 'test_rl', 60, 'www');
       const r429f = await appDirect.inject({ method: 'POST', url: '/api/folders/12/taxonomy/sync', headers: H(1), payload: JSON.stringify({ execution_mode: 'direct' }) });
       const r429k = await appDirect.inject({ method: 'POST', url: '/api/keywords/71/taxonomy/sync', headers: H(1), payload: JSON.stringify({ execution_mode: 'direct' }) });
-      assert.equal(r429f.statusCode, 429);
-      assert.equal(r429k.statusCode, 429);
+      assert.deepEqual([r429f.statusCode, r429k.statusCode], [429, 429]);
 
       resetPinterestCircuitBreaker();
       await withMockedGlobalFetch(
         async () => okJson({ resource_response: { data: { id: '9010', name: 'Sheet Pan Dinner', internal_search_count: 180000, seo_breadcrumbs: [{ name: 'Food' }] } } }),
         async () => {
           const r200f = await appDirect.inject({ method: 'POST', url: '/api/folders/12/taxonomy/sync', headers: H(1), payload: JSON.stringify({ execution_mode: 'direct', max_terms: 5 }) });
-          assert.equal(r200f.statusCode, 200, r200f.body);
-          assert.equal(r200f.json().execution_mode, 'direct');
-
+          assert.deepEqual([r200f.statusCode, r200f.json().execution_mode], [200, 'direct']);
           const r200k = await appDirect.inject({ method: 'POST', url: '/api/keywords/71/taxonomy/sync', headers: H(1), payload: JSON.stringify({ execution_mode: 'direct', max_terms: 5 }) });
-          assert.equal(r200k.statusCode, 200, r200k.body);
-          assert.equal(r200k.json().execution_mode, 'direct');
+          assert.deepEqual([r200k.statusCode, r200k.json().execution_mode], [200, 'direct']);
         }
       );
     } finally {
       resetPinterestCircuitBreaker();
       await appDirect.close();
     }
+  });
+
+  it('deduplicates overlapping keywords_pivots slugs, badges tracked pins, rethrows 42P01, and defaults taxonomy refresh to 7d', async () => {
+    const dedupSql = createMockSql((q) => {
+      if (/FROM keyword_folders/i.test(q)) return [{ id: 12, workspace_id: 1, name: 'Dinner Ops', metadata: {} }];
+      if (/FROM workspace_settings/i.test(q)) return [{ extraction_targets: { taxonomy_refresh_days: 7 } }];
+      if (/AS active_serp_count/i.test(q)) return [{ all_count: 3, active_serp_count: 2, vault_count: 0, newborn_count: 0, related_count: 0, keywords_pivots_count: 2 }];
+      if (/FROM keyword_folder_items kfi JOIN tracked_keywords tk/i.test(q)) return [{ keyword_id: 71, term: 'easy sheet pan dinner', slug: 'easy-sheet-pan-dinner', search_volume: null, interest_id: null }];
+      if (/FROM keyword_expansions ke/i.test(q)) {
+        return [
+          { id: 91, term: 'easy sheet pan dinner', display_label: 'Easy Sheet Pan Dinner', source_type: 'ideas_pivot', slug: 'easy-sheet-pan-dinner', search_volume: 180000, interest_id: '9010', idea_url: 'https://www.pinterest.com/ideas/easy-sheet-pan-dinner/9010/' },
+          { id: 92, term: 'healthy sheet pan', display_label: 'Healthy Sheet Pan', source_type: 'ideas_pivot', slug: 'healthy-sheet-pan', search_volume: null, interest_id: null },
+          { id: 93, term: 'healthy sheet pan', display_label: 'Healthy Sheet Pan', source_type: 'seo_related_interest', slug: 'healthy-sheet-pan', search_volume: 95000, interest_id: '9011', idea_url: 'https://www.pinterest.com/ideas/healthy-sheet-pan/9011/' }
+        ];
+      }
+      if (/SELECT sp\.pin_id, sp\.best_rank AS rank_position/i.test(q)) return [{ pin_id: '910000000777', rank_position: null, surfaces: ['tracked'], title: 'Tracked Pin', save_count: 200, daily_save_velocity: 10, visual_annotations: ['Dinner'] }];
+      return [];
+    });
+
+    const kp = await getCampaignTaxonomyIntelligence(dedupSql, 12, { workspaceId: 1, surface: 'keywords_pivots' });
+    assert.deepEqual([kp.explorer.total, kp.surface_counts.keywords_pivots], [2, 2]);
+    const kwRow = kp.explorer.rows.find((r) => r.slug === 'easy-sheet-pan-dinner');
+    const expRow = kp.explorer.rows.find((r) => r.slug === 'healthy-sheet-pan');
+    assert.deepEqual([kwRow.key, kwRow.source_type, kwRow.is_tracked_keyword, kwRow.search_volume, kwRow.interest_id], ['kwp:easy-sheet-pan-dinner', 'tracked_keyword', true, 180000, '9010']);
+    assert.deepEqual([expRow.key, expRow.search_volume, expRow.interest_id], ['kwp:healthy-sheet-pan', 95000, '9011']);
+    assert.equal((await getCampaignTaxonomyPins(dedupSql, 12, { workspaceId: 1, surface: 'all', tags: ['Dinner'] })).pins[0].surface_badge, 'Tracked');
+
+    const pg42Sql = createMockSql((q) => {
+      if (/FROM keyword_folders/i.test(q)) return [{ id: 12, workspace_id: 1, name: 'Dinner Ops', metadata: {} }];
+      if (/INSERT INTO keyword_folders/i.test(q)) return [{ id: 13, workspace_id: 1, name: 'New Camp', metadata: {} }];
+      if (/FROM workspace_settings/i.test(q)) throw Object.assign(new Error('missing workspace_settings'), { code: '42P01' });
+      return [];
+    });
+    await assert.rejects(() => getCampaignTaxonomyIntelligence(pg42Sql, 12, { workspaceId: 1 }), { code: '42P01' });
+    await assert.rejects(() => createFolder(pg42Sql, { name: 'New Camp', workspaceId: 1, newborn_crawl_enabled: false }), { code: '42P01' });
+
+    const rig = instantiateStudioWithShell({
+      shellCode: PAE_SHELL_TEXT, cmdCode: getClientJsAsset('command-palette').code, studioCode: getClientJsAsset('folders').code,
+      factoryExpr: "foldersApp('12', 'taxonomy')", pathname: '/campaigns/12/taxonomy',
+      fetchImpl: async () => okJson({ settings: { extraction_targets: { taxonomy_refresh_days: 14 } } })
+    });
+    const vm = rig.appInstance;
+    assert.deepEqual([vm.workspaceSettingsDefaults.default_taxonomy_refresh_days, vm.campTaxTelemetry.effective_taxonomy_refresh_days, vm.getEffectiveTaxonomyRefreshDays(), vm.formatTaxonomyRefreshLabel(null), vm.formatTaxonomyRefreshLabel(0)], [7, 7, 7, 'Every 7d', 'Manual']);
+    await vm.fetchWorkspaceSettingsDefaults();
+    assert.equal(vm.workspaceSettingsDefaults.default_taxonomy_refresh_days, 14);
   });
 });

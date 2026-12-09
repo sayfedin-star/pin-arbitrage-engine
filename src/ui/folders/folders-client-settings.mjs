@@ -7,7 +7,7 @@ export function getFoldersClientSettingsMembers() {
         workspaceSettingsDefaults: {
           default_serp_top_n: 25,
           default_newborn_cadence_days: 10,
-          default_taxonomy_refresh_days: 30,
+          default_taxonomy_refresh_days: 7,
           auto_track_serp_creators: true,
           pin_graph_rules: {
             auto_trigger_enabled: false, min_saves: 100, min_repins: 1500, max_pin_age_days: 30,
@@ -82,9 +82,9 @@ export function getFoldersClientSettingsMembers() {
             const parsedCadence = (rawCadence !== null && rawCadence !== undefined && rawCadence !== '') ? Number(rawCadence) : 10;
             const wsCadenceDays = validCadences.includes(parsedCadence) ? parsedCadence : 10;
             const validTaxDays = [0, 7, 14, 30];
-            const rawTaxDays = ws.default_taxonomy_refresh_days ?? ws.extraction_targets?.taxonomy?.refresh_days;
-            const parsedTaxDays = (rawTaxDays !== null && rawTaxDays !== undefined && rawTaxDays !== '') ? Number(rawTaxDays) : 30;
-            const wsTaxRefreshDays = validTaxDays.includes(parsedTaxDays) ? parsedTaxDays : 30;
+            const rawTaxDays = ws.default_taxonomy_refresh_days ?? ws.extraction_targets?.taxonomy_refresh_days;
+            const parsedTaxDays = (rawTaxDays !== null && rawTaxDays !== undefined && rawTaxDays !== '') ? Number(rawTaxDays) : 7;
+            const wsTaxRefreshDays = validTaxDays.includes(parsedTaxDays) ? parsedTaxDays : 7;
             const wsAutoTrack = (ws.auto_track_serp_creators === undefined || ws.auto_track_serp_creators === null)
               ? true
               : Boolean(ws.auto_track_serp_creators);
@@ -165,13 +165,14 @@ export function getFoldersClientSettingsMembers() {
           if (folderEff !== null && folderEff !== undefined && valid.includes(Number(folderEff))) return Number(folderEff);
           const wsDef = this.workspaceSettingsDefaults?.default_taxonomy_refresh_days;
           if (wsDef !== null && wsDef !== undefined && valid.includes(Number(wsDef))) return Number(wsDef);
-          return 30;
+          return 7;
         },
 
         formatTaxonomyRefreshLabel(days) {
+          if (days === null || days === undefined || days === '') return 'Every 7d';
           const n = Number(days);
           if (n === 0) return 'Manual';
-          return 'Every ' + (Number.isFinite(n) && n > 0 ? n : 30) + 'd';
+          return 'Every ' + (Number.isFinite(n) && n > 0 ? n : 7) + 'd';
         },
 
         resetTaxonomyRefreshToWorkspace() {
