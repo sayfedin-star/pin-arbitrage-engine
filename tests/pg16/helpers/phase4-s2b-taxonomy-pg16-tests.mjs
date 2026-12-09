@@ -161,7 +161,7 @@ export async function runPg16Phase4S2bTaxonomyTests(sql) {
   await sql`
     INSERT INTO public.campaign_tracked_pins (folder_id, workspace_id, pin_id, source_type, is_active, added_at)
     VALUES (${f1.id}, 1, ${pinTrackedSearchOnly}, 'search', TRUE, NOW() - INTERVAL '4 days')
-    ON CONFLICT (folder_id, pin_id) DO NOTHING;
+    ON CONFLICT DO NOTHING;
   `;
 
   // Keyword expansions overlapping kw1 ('s2b sheet pan dinner') across two source_types + 1 distinct expansion
