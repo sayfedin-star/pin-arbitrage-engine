@@ -17,6 +17,7 @@ export const VALID_WATCHLIST_SWEEP_MODES = Object.freeze(['metrics_only', 'full_
 export const VALID_CREATOR_TRACKING_MODES = VALID_WATCHLIST_SWEEP_MODES;
 export const VALID_WATCHLIST_SWEEP_INTERVALS = Object.freeze([7, 14, 21, 30]);
 export const VALID_NEWBORN_CADENCE_DAYS = Object.freeze([0, 7, 10, 14, 30]);
+export const VALID_TAXONOMY_REFRESH_DAYS = Object.freeze([0, 7, 14, 30]);
 export const VALID_RELATED_PIN_ENGINE_MODES = Object.freeze(['seo_pure', 'personalized', 'both']);
 
 export const EXTRACTION_TARGET_BOUNDS = Object.freeze({
@@ -37,6 +38,7 @@ export const DEFAULT_WORKSPACE_SETTINGS = Object.freeze({
   auto_track_serp_creators: true,
   guest_only_discovery: false,
   default_newborn_cadence_days: 10,
+  default_taxonomy_refresh_days: 7,
   watchlist_daily_metrics_enabled: true,
   watchlist_full_sweep_enabled: true,
   watchlist_sweep_interval_days: 7,
@@ -150,6 +152,39 @@ export function normalizeNewbornCadenceDays(raw, fallback = 10, { allowNull = fa
     }
   }
   return closest;
+}
+
+/**
+ * Validates/normalizes workspace default Interest Taxonomy refresh cadence
+ * against `[0, 7, 14, 30]` days (`0` = Manual, default `7`).
+ * In `strict` mode (PATCH validation), throws a 400 Error on invalid values.
+ */
+export function normalizeTaxonomyRefreshDays(raw, fallback = 7, { strict = false } = {}) {
+  const parsedFallback = parseStrictFiniteNumber(fallback);
+  const safeFallback = (parsedFallback !== null && Number.isInteger(parsedFallback) && VALID_TAXONOMY_REFRESH_DAYS.includes(parsedFallback))
+    ? parsedFallback
+    : 7;
+  if (raw === undefined) return safeFallback;
+  if (raw === null || raw === '' || typeof raw === 'boolean') {
+    if (strict) {
+      throw Object.assign(
+        new Error(`Invalid default_taxonomy_refresh_days. Allowed values: ${VALID_TAXONOMY_REFRESH_DAYS.join(', ')}`),
+        { status: 400, statusCode: 400 }
+      );
+    }
+    return safeFallback;
+  }
+  const parsed = parseStrictFiniteNumber(raw);
+  if (parsed === null || !Number.isInteger(parsed) || !VALID_TAXONOMY_REFRESH_DAYS.includes(parsed)) {
+    if (strict) {
+      throw Object.assign(
+        new Error(`Invalid default_taxonomy_refresh_days '${String(raw)}'. Allowed values: ${VALID_TAXONOMY_REFRESH_DAYS.join(', ')}`),
+        { status: 400, statusCode: 400 }
+      );
+    }
+    return safeFallback;
+  }
+  return parsed;
 }
 
 export function normalizeExtractionTargets(raw = {}, base = DEFAULT_WORKSPACE_SETTINGS.extraction_targets) {

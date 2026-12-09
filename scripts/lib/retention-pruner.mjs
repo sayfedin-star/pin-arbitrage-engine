@@ -9,7 +9,8 @@
  * - Strictly preserves `MIN(recorded_date)` Day-1 anchor baseline row per `pin_id` in
  *   `pins_daily_metrics` forever (required by Pulse, Campaign Tracking, and Pin Dossier).
  * - Batched `LIMIT 5000` deletes with bounded per-table batch budget to avoid long locks or WAL spikes.
- * - Never touches `universal_master_pins`, `workspace_settings`, cookies, or active SERP rows.
+ * - Never touches `universal_master_pins`, `workspace_settings`, cookies, active SERP rows,
+ *   or permanent `'interest_taxonomy'` dictionary rows in `trends_cache` (exempted in `purgeExpiredTrendsCache`).
  */
 
 import { purgeExpiredVisualCache } from '../../src/modules/keywords/visual-lens-cache.mjs';

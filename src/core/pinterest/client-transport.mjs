@@ -5,6 +5,7 @@
  * Strict Zero-Cookie Endpoint Enforcement, and Jitter/Backoff Primitives.
  */
 
+import crypto from 'node:crypto';
 import { normalizePinterestCookie } from '../../utils.mjs';
 import {
   globalPinterestCircuitBreaker,
@@ -20,6 +21,26 @@ export {
 };
 
 const PINTEREST_ORIGIN = 'https://www.pinterest.com';
+const TRENDS_ORIGIN = 'https://trends.pinterest.com';
+
+export function isTrendsTermImagesUrl(url) {
+  try {
+    const parsed = new URL(String(url || ''));
+    const host = parsed.hostname.toLowerCase();
+    return (host === 'trends.pinterest.com' || host.startsWith('trends.')) && /\/+term_images(?:\/|$)/i.test(parsed.pathname);
+  } catch (_) {
+    return /^https?:\/\/trends\.pinterest\.com\/+term_images(?:\/|\?|#|$)/i.test(String(url || ''));
+  }
+}
+
+function isTrendsPostRequest(url, method) {
+  if (String(method || 'GET').trim().toUpperCase() !== 'POST') return false;
+  try {
+    return new URL(String(url || '')).hostname.toLowerCase() === 'trends.pinterest.com';
+  } catch (_) {
+    return /^https?:\/\/trends\.pinterest\.com(?:\/|\?|#|$)/i.test(String(url || ''));
+  }
+}
 
 const PUBLIC_SSR_HTML_URL_RE = /^https?:\/\/(?!api\.|widgets\.)(?:[a-z0-9-]+\.)?pinterest\.[a-z.]+\/+(?!\/|resource(?:\/|$)|api(?:\/|$)|v1(?:\/|$)|v3(?:\/|$)|_)/i;
 
@@ -201,10 +222,14 @@ export function mergeHeadersCaseInsensitive(target, incoming) {
 
 /**
  * Enforces Two-Zone header hygiene:
- * - ZERO_COOKIE: strips ALL `cookie` and `x-csrftoken` headers case-insensitively.
+ * - ZERO_COOKIE: first strips 100% of caller-supplied `cookie` and `x-csrftoken` headers
+ *   case-insensitively so workspace Vault cookies (`_pinterest_sess`) can NEVER leak.
+ *   Strictly for `POST` requests targeting `trends.pinterest.com` (e.g. `/term_images/`),
+ *   synthesizes a fresh random 32-char hex double-submit CSRF token and sets ONLY
+ *   `Cookie: csrftoken=<32hex>`, `X-CSRFToken: <32hex>`, `Origin`, and `Referer`.
  * - AUTH_COOKIE: formats `_auth=1` session cookie cleanly, omitting Cookie when empty.
  */
-export function enforceCookieZoneHeaders(headersObj, { zone = 'ZERO_COOKIE', cookie = '' } = {}) {
+export function enforceCookieZoneHeaders(headersObj, { zone = 'ZERO_COOKIE', cookie = '', url = '', method = '' } = {}) {
   const target = normalizeHeadersToPlainObject(headersObj);
   const effectiveZone = normalizeZone(zone);
   let rawCookie = (typeof cookie === 'string' && cookie.trim()) ? cookie.trim() : '';
@@ -212,7 +237,7 @@ export function enforceCookieZoneHeaders(headersObj, { zone = 'ZERO_COOKIE', coo
   for (const key of Object.keys(target)) {
     const lower = key.toLowerCase();
     if (lower === 'cookie') {
-      if (!rawCookie && typeof target[key] === 'string' && target[key].trim()) {
+      if (effectiveZone === 'AUTH_COOKIE' && !rawCookie && typeof target[key] === 'string' && target[key].trim()) {
         rawCookie = target[key].trim();
       }
       delete target[key];
@@ -226,6 +251,18 @@ export function enforceCookieZoneHeaders(headersObj, { zone = 'ZERO_COOKIE', coo
     if (authCookie) {
       target['Cookie'] = authCookie;
     }
+  } else if (isTrendsPostRequest(url, method)) {
+    for (const key of Object.keys(target)) {
+      const lower = key.toLowerCase();
+      if (lower === 'origin' || lower === 'referer') {
+        delete target[key];
+      }
+    }
+    const csrfToken = crypto.randomBytes(16).toString('hex');
+    target['Cookie'] = `csrftoken=${csrfToken}`;
+    target['X-CSRFToken'] = csrfToken;
+    target['Origin'] = TRENDS_ORIGIN;
+    target['Referer'] = `${TRENDS_ORIGIN}/`;
   }
 
   return target;

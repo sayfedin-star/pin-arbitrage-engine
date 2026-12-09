@@ -35,7 +35,8 @@ import {
   normalizeHeadersToPlainObject,
   isTimeoutError,
   mergeHeadersCaseInsensitive,
-  enforceCookieZoneHeaders
+  enforceCookieZoneHeaders,
+  isTrendsTermImagesUrl
 } from './client-transport.mjs';
 
 const INITIAL_GLOBAL_FETCH = globalThis.fetch;
@@ -163,7 +164,7 @@ export async function pinterestFetch(url, options = {}) {
   // 2. Normalize Headers & strictly enforce ZERO_COOKIE / AUTH_COOKIE zone rules
   const outgoingHeaders = enforceCookieZoneHeaders(
     mergeHeadersCaseInsensitive({}, normalizeHeadersToPlainObject(incomingHeaders)),
-    { zone: effectiveZone, cookie }
+    { zone: effectiveZone, cookie, url, method: restInit.method }
   );
   const hasAuthCookieHeader = Boolean(
     effectiveZone === 'AUTH_COOKIE' &&
@@ -238,6 +239,12 @@ export async function pinterestFetch(url, options = {}) {
 
         // AUTH_COOKIE 401/412 are session-state signals, NEVER IP-ban or AIMD throttle events
         if (effectiveZone === 'AUTH_COOKIE' && (status === 401 || status === 412)) {
+          activeBreaker?.releaseProbe?.();
+          return;
+        }
+
+        // Trends `/term_images/` HTTP 403 is a CSRF challenge, NEVER a globalTrendsCircuitBreaker IP-ban
+        if (status === 403 && isTrendsTermImagesUrl(url)) {
           activeBreaker?.releaseProbe?.();
           return;
         }

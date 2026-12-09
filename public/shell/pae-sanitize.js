@@ -73,6 +73,22 @@
     });
   }
 
+  // Deterministic interest-term slugifier in 1:1 parity with src/domain/interest-slug.mjs (L0).
+  function slugifyInterestTerm(raw) {
+    var decoded = decodeHtmlEntities(raw);
+    if (!decoded) return '';
+    var normalized = decoded.replace(/\u00B4+/g, '').toLowerCase();
+    if (typeof normalized.normalize === 'function') {
+      normalized = normalized.normalize('NFKD');
+    }
+    return normalized
+      .replace(/[\u0300-\u036f]+/g, '')
+      .replace(/['\u2019\u2018\u201B\u02BC`\u00B4]+/g, '')
+      .toLowerCase()
+      .replace(/[^a-z0-9]+/g, '-')
+      .replace(/^-+|-+$/g, '');
+  }
+
   function safeUrl(url) {
     if (!url || typeof url !== 'string') return '#';
     var trimmed = url.replace(/[\u0000-\u001F\u007F]/g, '').trim().replace(/'/g, '%27');
@@ -319,6 +335,7 @@
   var sharedFormatters = {
     escapeHtml: escapeHtml,
     decodeHtmlEntities: decodeHtmlEntities,
+    slugifyInterestTerm: slugifyInterestTerm,
     safeUrl: safeUrl,
     safeImageUrl: safeImageUrl,
     safeColor: safeColor,
@@ -344,6 +361,7 @@
   });
 
   if (!win.paeSafeUrl) win.paeSafeUrl = safeUrl;
+  if (!win.slugifyInterestTerm) win.slugifyInterestTerm = slugifyInterestTerm;
   if (!win.safeUrl) win.safeUrl = safeUrl;
   if (!win.safeImageUrl) win.safeImageUrl = safeImageUrl;
   if (!win.escapeHtml) win.escapeHtml = escapeHtml;

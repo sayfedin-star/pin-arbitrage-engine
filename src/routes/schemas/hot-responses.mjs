@@ -97,6 +97,7 @@ export const WORKSPACE_SETTINGS_200_SCHEMA = {
     success: { type: 'boolean' },
     workspace_id: { type: 'integer' },
     guest_only_discovery: { type: ['boolean', 'null'] },
+    default_taxonomy_refresh_days: { type: ['integer', 'null'] },
     watchlist_daily_metrics_enabled: { type: ['boolean', 'null'] },
     watchlist_full_sweep_enabled: { type: ['boolean', 'null'] },
     watchlist_sweep_interval_days: { type: ['integer', 'null'] },
@@ -108,6 +109,10 @@ export const WORKSPACE_SETTINGS_200_SCHEMA = {
       items: { type: 'integer' }
     },
     valid_newborn_cadence_days: {
+      type: ['array', 'null'],
+      items: { type: 'integer' }
+    },
+    valid_taxonomy_refresh_days: {
       type: ['array', 'null'],
       items: { type: 'integer' }
     },
@@ -127,6 +132,7 @@ export const WORKSPACE_SETTINGS_200_SCHEMA = {
         auto_track_serp_creators: { type: ['boolean', 'null'] },
         guest_only_discovery: { type: ['boolean', 'null'] },
         default_newborn_cadence_days: { type: ['integer', 'null'] },
+        default_taxonomy_refresh_days: { type: ['integer', 'null'] },
         watchlist_daily_metrics_enabled: { type: ['boolean', 'null'] },
         watchlist_full_sweep_enabled: { type: ['boolean', 'null'] },
         watchlist_sweep_interval_days: { type: ['integer', 'null'] },
@@ -195,6 +201,8 @@ export const WATCHLIST_GET_200_SCHEMA = {
           creator_delta_reach_24h: { type: ['number', 'null'] },
           creator_delta_views_24h: { type: ['number', 'null'] },
           pin_title: { type: ['string', 'null'] },
+          has_dossier: { type: ['boolean', 'null'] },
+          has_domain_dossier: { type: ['boolean', 'null'] },
           related_count: { type: ['integer', 'null'] },
           pin_related_count: { type: ['integer', 'null'] },
           display_label: { type: ['string', 'null'] },

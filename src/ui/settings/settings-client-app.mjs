@@ -18,7 +18,41 @@ window.settingsApp = function settingsApp() {
   const VALID_HEALTH_STATES = ['missing', 'untested', 'valid', 'expired', 'decrypt_failed'];
   const VALID_SWEEP_INTERVALS = [7, 14, 21, 30];
   const VALID_NEWBORN_CADENCES = [0, 7, 10, 14, 30];
+  const VALID_TAXONOMY_REFRESH_DAYS = [0, 7, 14, 30];
   const VALID_ENGINE_MODES = ['seo_pure', 'personalized', 'both'];
+
+  const buildDefaultForm = () => ({
+    max_pin_age_days: 30,
+    min_repin_count: 1500,
+    min_save_count: 0,
+    default_serp_top_n: 25,
+    auto_track_serp_creators: true,
+    guest_only_discovery: false,
+    default_newborn_cadence_days: 10,
+    default_taxonomy_refresh_days: 7,
+    watchlist_daily_metrics_enabled: true,
+    watchlist_full_sweep_enabled: true,
+    watchlist_sweep_interval_days: 7,
+    execution_mode: 'fleet',
+    extraction_targets: {
+      search: { enabled: true, target_pins: 500 },
+      boards: { enabled: true, max_boards: 10, target_pins_per_board: 100 },
+      idea_page: { enabled: true, target_pins: 250 },
+      home_feed: { enabled: false, target_pins: 250 },
+      related_pins: { enabled: false, target_pins: 300 }
+    },
+    pin_graph_rules: {
+      auto_trigger_enabled: false,
+      min_saves: 100,
+      min_repins: 1500,
+      max_pin_age_days: 30,
+      match_mode: 'any',
+      linkless_only: false,
+      max_pages: 20,
+      seed_dedup_days: 14,
+      engine_mode: 'seo_pure'
+    }
+  });
 
   return {
     ...window.PAE.createStudioBaseMethods({
@@ -35,37 +69,7 @@ window.settingsApp = function settingsApp() {
     workspaceId: 1,
     defaultCapsuleMode: 'smart_compound',
 
-    form: {
-      max_pin_age_days: 30,
-      min_repin_count: 1500,
-      min_save_count: 0,
-      default_serp_top_n: 25,
-      auto_track_serp_creators: true,
-      guest_only_discovery: false,
-      default_newborn_cadence_days: 10,
-      watchlist_daily_metrics_enabled: true,
-      watchlist_full_sweep_enabled: true,
-      watchlist_sweep_interval_days: 7,
-      execution_mode: 'fleet',
-      extraction_targets: {
-        search: { enabled: true, target_pins: 500 },
-        boards: { enabled: true, max_boards: 10, target_pins_per_board: 100 },
-        idea_page: { enabled: true, target_pins: 250 },
-        home_feed: { enabled: false, target_pins: 250 },
-        related_pins: { enabled: false, target_pins: 300 }
-      },
-      pin_graph_rules: {
-        auto_trigger_enabled: false,
-        min_saves: 100,
-        min_repins: 1500,
-        max_pin_age_days: 30,
-        match_mode: 'any',
-        linkless_only: false,
-        max_pages: 20,
-        seed_dedup_days: 14,
-        engine_mode: 'seo_pure'
-      }
-    },
+    form: buildDefaultForm(),
 
     hasCookie: false,
     cookieHealth: 'missing',
@@ -97,6 +101,23 @@ window.settingsApp = function settingsApp() {
       const n = Number(days);
       if (n === 0) return 'Once only';
       return 'Every ' + (VALID_NEWBORN_CADENCES.includes(n) ? n : 10) + 'd';
+    },
+
+    formatTaxonomyRefresh(days) {
+      const n = Number(days);
+      if (n === 0) return 'Manual';
+      return 'Every ' + (VALID_TAXONOMY_REFRESH_DAYS.includes(n) ? n : 7) + 'd';
+    },
+
+    boardPagesHint() {
+      const perBoard = Number(this.form.extraction_targets?.boards?.target_pins_per_board) || 100;
+      const pages = Math.max(1, Math.ceil(perBoard / 250));
+      return '~' + pages + (pages === 1 ? ' pg' : ' pgs');
+    },
+
+    resetDefaults() {
+      this.form = buildDefaultForm();
+      this.notify('Defaults restored. Click Save Workspace Settings to apply.', 'info');
     },
 
     async init() {
@@ -145,6 +166,11 @@ window.settingsApp = function settingsApp() {
         ? Number(s.default_newborn_cadence_days)
         : Number(this.form.default_newborn_cadence_days ?? 10);
       this.form.default_newborn_cadence_days = VALID_NEWBORN_CADENCES.includes(rawCadence) ? rawCadence : 10;
+      const rawTaxSrc = s.default_taxonomy_refresh_days !== undefined ? s.default_taxonomy_refresh_days : sData?.default_taxonomy_refresh_days;
+      const rawTaxDays = (rawTaxSrc !== undefined && rawTaxSrc !== null && rawTaxSrc !== '')
+        ? Number(rawTaxSrc)
+        : Number(this.form.default_taxonomy_refresh_days ?? 7);
+      this.form.default_taxonomy_refresh_days = VALID_TAXONOMY_REFRESH_DAYS.includes(rawTaxDays) ? rawTaxDays : 7;
       const rawInterval = Number(s.watchlist_sweep_interval_days ?? sData?.watchlist_sweep_interval_days ?? this.form.watchlist_sweep_interval_days ?? 7);
       this.form.watchlist_sweep_interval_days = VALID_SWEEP_INTERVALS.includes(rawInterval) ? rawInterval : 7;
       this.form.execution_mode = ['auto', 'direct', 'fleet'].includes(String(s.execution_mode || '')) ? s.execution_mode : 'fleet';
