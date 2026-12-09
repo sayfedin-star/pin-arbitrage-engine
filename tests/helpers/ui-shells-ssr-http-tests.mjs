@@ -130,7 +130,7 @@ export async function runStaticAndDagGateTests() {
   const staticRes = await runSyntaxAndTemplateChecks(process.cwd());
   assert.ok(staticRes && staticRes.mjsCount >= 160);
   assert.equal(staticRes.clientAssetCount, 10);
-  assert.equal(staticRes.ssrViews, 16, 'Expected strictly 16 SSR views including campaign inbox and login page');
+  assert.equal(staticRes.ssrViews, 17, 'Expected strictly 17 SSR views including campaign taxonomy, inbox, and login page');
 
   const allSsrViews = [
     ['dashboard-ui', getDashboardHtml('test_folder_123')],
@@ -139,6 +139,7 @@ export async function runStaticAndDagGateTests() {
     ['pin-details-ui', getPinDetailPageHtml('1098245059167667976')],
     ['campaign-folders-ui', getCampaignFoldersPageHtml()],
     ['campaign-folders-ui (inbox)', getCampaignFoldersPageHtml('test_folder_123', 'inbox')],
+    ['campaign-folders-ui (taxonomy)', getCampaignFoldersPageHtml('test_folder_123', 'taxonomy')],
     ['campaign-folders-ui (settings)', getCampaignFoldersPageHtml('test_folder_123', 'settings')],
     ['domains-ui', getDomainsPageHtml('example.com')],
     ['newborn-ui', getNewbornPageHtml()],
@@ -150,7 +151,7 @@ export async function runStaticAndDagGateTests() {
     ['settings-ui', getSettingsPageHtml()],
     ['login-ui', getLoginPageHtml()]
   ];
-  assert.equal(allSsrViews.length, 16);
+  assert.equal(allSsrViews.length, 17);
   for (const [label, html] of allSsrViews) {
     assert.equal(typeof html, 'string');
     assert.ok(html.length > 100, `Rendered SSR view ${label} must be non-empty`);

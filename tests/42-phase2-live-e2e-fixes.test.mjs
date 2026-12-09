@@ -315,120 +315,49 @@ test('Fix #2c: Phase 2 guards cross-day repin-only saves (P1-1), missing-repin l
   );
 });
 
-test('Fix #3: Zero-cookie Trends popular-pins resolves e1_* via bounded Pidgets creator feed without conflating repins into saves', async () => {
+test('Fix #3: Clean-Slate Zero-Cookie Trends popular-pins strictly uses term_images /736x/ collage (0 BaseSearch, 0 Pidgets, 0 /pin/:id)', async () => {
   const sig = (n) => `${String(n).padStart(2, '0')}abcdef0123456789abcdef01234567`;
-  const rawResults = [
-    // Reserved & invalid usernames must be skipped
-    {
-      type: 'pin',
-      id: 'e1_reserved',
-      title: 'Reserved Handle Pin',
-      pinner: { username: 'search' },
-      images: { '736x': { url: `https://i.pinimg.com/736x/aa/bb/cc/${sig(90)}.jpg` } }
-    },
-    {
-      type: 'pin',
-      id: 'e1_invalid',
-      title: 'Traversal Handle Pin',
-      pinner: { username: '../admin' },
-      images: { '736x': { url: `https://i.pinimg.com/736x/aa/bb/cc/${sig(91)}.jpg` } }
-    }
+  const rawImages = [
+    'https://evil.example.com/blocked.jpg',
+    'javascript:alert(1)',
+    ...Array.from({ length: 12 }, (_, i) => {
+      const size = i % 3 === 0 ? '236x' : (i % 3 === 1 ? '474x' : '564x');
+      return `https://i.pinimg.com/${size}/11/22/33/${sig(i + 1)}.jpg`;
+    })
   ];
-  // Add 8 distinct valid creators to prove strict cap <= 6
-  for (let i = 1; i <= 8; i++) {
-    rawResults.push({
-      type: 'pin',
-      id: `e1_cand_${i}`,
-      title: `Holiday Appetizer Idea ${i}`,
-      domain: `chef${i}.example.com`,
-      link: `https://chef${i}.example.com/appetizer-${i}`,
-      pinner: { username: `chef_creator_${i}` },
-      images: { '736x': { url: `https://i.pinimg.com/736x/11/22/33/${sig(i)}.jpg` } }
-    });
-  }
 
-  const pidgetsCreatorsQueried = [];
+  const outboundCalls = [];
   const fetchStub = async (url, opts = {}) => {
     const u = String(url);
-    assert.equal(opts.zone, 'ZERO_COOKIE', 'Zero-cookie Trends request must stay strictly in ZERO_COOKIE zone');
-    if (u.includes('BaseSearchResource')) {
-      return makeJsonResponse({ resource_response: { data: { results: rawResults } } });
-    }
-    const m = u.match(/widgets\.pinterest\.com\/v3\/pidgets\/users\/([^/]+)\/pins\//);
-    if (m) {
-      const uname = decodeURIComponent(m[1]);
-      pidgetsCreatorsQueried.push(uname);
-      const idx = Number(uname.replace('chef_creator_', ''));
-      return makeJsonResponse({
-        data: {
-          pins: [
-            {
-              id: `109824505915872550${idx}`,
-              // Explicitly omit aggregated_stats.saves on idx=1 while supplying repin_count=999
-              // to prove repin_count is NEVER copied into saves!
-              repin_count: 999,
-              ...(idx === 2 ? { aggregated_pin_data: { aggregated_stats: { saves: 450 } } } : {}),
-              images: { '564x': { url: `https://i.pinimg.com/564x/11/22/33/${sig(idx)}.jpg` } }
-            }
-          ]
-        }
-      });
-    }
-    // App-shell SSR fallback returns no embedded pins
-    return {
-      ok: true,
-      status: 200,
-      bodyUsed: false,
-      body: { cancel: async () => {} },
-      text: async () => '<html><body><div id="root"></div></body></html>'
-    };
+    outboundCalls.push({ url: u, method: opts.method, zone: opts.zone });
+    assert.equal(opts.zone, 'ZERO_COOKIE', 'Trends popular-pins request must stay strictly in ZERO_COOKIE zone');
+    assert.equal(u.includes('BaseSearchResource'), false, 'Must NEVER call BaseSearchResource');
+    assert.equal(u.includes('widgets.pinterest.com'), false, 'Must NEVER call Pidgets');
+    assert.ok(u.includes('trends.pinterest.com/term_images/'), `Unexpected outbound URL: ${u}`);
+    return makeJsonResponse({ 'holiday appetizers': rawImages });
   };
 
-  const result = await fetchPinterestTrendsPopularPins(makeColdSqlStub(), 'holiday appetizers', 'US', true, {
+  const coldSql = makeColdSqlStub();
+  const result = await fetchPinterestTrendsPopularPins(coldSql, 'holiday appetizers', 'US', true, {
     workspaceId: 3,
-    resolvedCookie: { rawCookie: '' },
-    includeCollage: false,
     skipCacheWrite: true,
-    readOnly: true,
-    pidgetsBreaker: { isOpen: () => false },
     fetchImpl: fetchStub
   });
 
   assert.equal(result.success, true);
-  assert.equal(result.auth_mode, 'guest');
-  assert.equal(pidgetsCreatorsQueried.length, 6, 'Must strictly cap zero-cookie Pidgets creator lookups at 6');
-  assert.equal(pidgetsCreatorsQueried.includes('search'), false, 'Must skip reserved handle');
-  assert.equal(pidgetsCreatorsQueried.some((u) => u.includes('..')), false, 'Must skip traversal handle');
-  assert.equal(result.popular_pins.length, 6, 'All 6 capped creators should resolve to numeric Snowflake pin IDs');
-  assert.equal(result.e1_resolved_count, 6);
+  assert.equal(result.source, 'trends_collage');
+  assert.equal(outboundCalls.length, 1);
+  assert.equal(outboundCalls[0].method, 'POST');
+  assert.equal(result.collage_images.length, 9, 'Must strictly cap collage_images at 9');
+  assert.equal(result.popular_pins.length, 9);
+  assert.equal(result.effective_popular_pins.length, 9);
   for (const pin of result.popular_pins) {
-    assert.match(pin.pin_id, /^\d{10,30}$/, `Resolved pin_id must be numeric Snowflake: ${pin.pin_id}`);
+    assert.equal(pin.pin_id, '', 'Collage entries must emit empty pin_id');
+    assert.equal(pin.source, 'trends_collage');
+    assert.equal(pin.saves, 0);
+    assert.equal(pin.save_count, 0);
+    assert.ok(pin.image_url.startsWith('https://i.pinimg.com/736x/'), `Expected upgraded /736x/ URL, got ${pin.image_url}`);
+    assert.equal(pin.link, 'https://www.pinterest.com/search/pins/?q=holiday%20appetizers');
+    assert.equal(pin.link.includes('/pin/'), false, 'Must emit 0 /pin/:id links');
   }
-  const pin1 = result.popular_pins.find((p) => p.pin_id === '1098245059158725501');
-  const pin2 = result.popular_pins.find((p) => p.pin_id === '1098245059158725502');
-  assert.equal(pin1?.saves, 0, 'Must NEVER copy Pidgets repin_count (999) into saves');
-  assert.equal(pin2?.saves, 450, 'Should use explicit aggregated_stats.saves when present');
-
-  // Verify open pidgetsBreaker skips Pidgets calls completely
-  const breakerQueries = [];
-  const openRes = await fetchPinterestTrendsPopularPins(makeColdSqlStub(), 'holiday appetizers', 'US', true, {
-    workspaceId: 3,
-    resolvedCookie: { rawCookie: '' },
-    includeCollage: false,
-    skipCacheWrite: true,
-    readOnly: true,
-    pidgetsBreaker: { isOpen: () => true },
-    fetchImpl: async (url) => {
-      if (String(url).includes('widgets.pinterest.com')) {
-        breakerQueries.push(String(url));
-        return makeJsonResponse({ data: { pins: [] } });
-      }
-      if (String(url).includes('BaseSearchResource')) {
-        return makeJsonResponse({ resource_response: { data: { results: rawResults } } });
-      }
-      return { ok: true, status: 200, bodyUsed: false, body: { cancel: async () => {} }, text: async () => '<html></html>' };
-    }
-  });
-  assert.equal(openRes.success, true);
-  assert.equal(breakerQueries.length, 0, 'Open pidgetsBreaker must prevent all Pidgets requests');
 });

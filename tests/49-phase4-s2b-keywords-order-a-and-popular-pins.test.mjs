@@ -1,0 +1,400 @@
+/**
+ * tests/49-phase4-s2b-keywords-order-a-and-popular-pins.test.mjs
+ *
+ * PAE V6 Phase 4 Session 2B — Keyword Studio 3-Tab Order A, Eager Newborn,
+ * Clean-Slate Zero-Cookie Popular Pins & Symmetric Promoted Ads Telemetry (< 445 LOC, 0 node:fs).
+ */
+
+import { describe, it } from 'node:test';
+import assert from 'node:assert/strict';
+
+import { PAE_SHELL_TEXT } from '../src/ui/shell-asset.mjs';
+import { getClientJsAsset } from '../src/ui/client-assets.mjs';
+import { getKeywordsPageHtml } from '../src/ui/keywords/index.mjs';
+import { clearInterestVolumeCaches, fetchPinterestTrends, fetchPinterestTrendsPopularPins } from '../src/modules/keywords/trends-service.mjs';
+import { listKeywordPromotedPins, listFolderPromotedPins } from '../src/modules/keywords/serp-promoted-store.mjs';
+import { runStage0KeywordExpansions } from '../scripts/lib/keyword-fleet-expansion.mjs';
+import { createMockSql, withMockedGlobalFetch } from './helpers/mock-harness.mjs';
+import { assertAlpineTemplateBindings, instantiateStudioWithShell } from './helpers/ui-shell-alpine-audit.mjs';
+
+const okJson = (body, status = 200) => new Response(JSON.stringify(body), {
+  status,
+  headers: { 'content-type': 'application/json' }
+});
+
+function createKwRig(overrides = {}) {
+  return instantiateStudioWithShell({
+    shellCode: PAE_SHELL_TEXT,
+    cmdCode: getClientJsAsset('command-palette').code,
+    studioCode: getClientJsAsset('keywords').code,
+    factoryExpr: 'keywordStudio()',
+    pathname: overrides.pathname || '/keywords/easy-lunch-ideas',
+    fetchImpl: overrides.fetchImpl || (async () => okJson({ success: true, folders: [], keywords: [] }))
+  });
+}
+
+describe('49A. Keyword Studio 3-Tab Order A SSR Structure, Legacy Deep-Links & Scope Purity', () => {
+  it('enforces 3-tab structure, locked 5-row Order A DOM sequence, < 250 KiB budget, and removes retired blocks', () => {
+    const rootHtml = getKeywordsPageHtml();
+    const folderHtml = getKeywordsPageHtml('easy-lunch-ideas', '', '2');
+    assert.ok(Buffer.byteLength(rootHtml, 'utf8') < 250 * 1024);
+    assert.ok(Buffer.byteLength(folderHtml, 'utf8') < 250 * 1024);
+
+    for (const html of [rootHtml, folderHtml]) {
+      assert.ok(html.includes('SERP &amp; Newborn Matrix') && html.includes('Promoted Ads') && html.includes('Taxonomy &amp; Trend Intelligence'));
+      assert.equal(html.includes('Guided Keywords:'), false, 'Duplicated Guided Keywords header strip must be deleted');
+      assert.equal(html.includes('Semantic Visual Signals'), false, 'Retired Signals Bento must be deleted');
+      assert.equal(html.includes('Co-Occurring Visual Power Pairs'), false, 'Retired separate Power Pairs wall must be deleted');
+      assert.equal(html.includes("setSerpScope('breakout')") || html.includes("setSerpScope('velocity')"), false, 'Breakouts & High Velocity scopes must be deleted');
+      assert.equal(html.includes('dominant_colors'), false, 'Zero dominant_colors in Keyword Studio');
+
+      // Strictly locked 5-Row Order A vertical sequence inside Tab 3
+      const idxR1 = html.indexOf('52-Week Interest Over Time');
+      const idxR1Aud = html.indexOf('Audience Age &amp; Gender');
+      const idxR2Tree = html.indexOf('Category Tree Frequency');
+      const idxR2Exp = html.indexOf('Annotation &amp; Taxonomy Explorer');
+      const idxR3Mat = html.indexOf('id="keyword-taxonomy-visual-matrix"');
+      const idxR4Pop = html.indexOf('Official 9-Pin Popular Pins');
+      const idxR5Fresh = html.indexOf('Page-1 Freshness &amp; Saves Benchmarks');
+      const idxR5Dom = html.indexOf('Domain &amp; Creator Dominance');
+      assert.ok(idxR1 > 0 && idxR1 < idxR1Aud && idxR1Aud < idxR2Tree && idxR2Tree < idxR2Exp && idxR2Exp < idxR3Mat && idxR3Mat < idxR4Pop && idxR4Pop < idxR5Fresh && idxR5Fresh < idxR5Dom, 'Tab 3 must render in exact Order A (Row 1 -> Row 2 -> Row 3 -> Row 4 -> Row 5)');
+    }
+
+    const rig = createKwRig();
+    const kw = rig.appInstance;
+    kw.setStudioTab('newborn');
+    assert.equal(kw.activeTab, 'serp');
+    assert.equal(kw.serpScope, 'newborn');
+
+    kw.setStudioTab('trends');
+    assert.equal(kw.activeTab, 'intelligence');
+
+    kw.setSerpScope('breakout');
+    assert.equal(kw.serpScope, 'all', 'Retired breakout scope must normalize to all');
+    kw.setSerpScope('velocity');
+    assert.equal(kw.serpScope, 'all', 'Retired velocity scope must normalize to all');
+    kw.setSerpScope('guest_gems');
+    assert.equal(kw.serpScope, 'guest_only');
+
+    assertAlpineTemplateBindings({
+      html: folderHtml,
+      appInstance: kw,
+      win: rig.win,
+      doc: rig.doc,
+      storage: rig.storage,
+      extraScopes: [rig.wsSwitcherApp, rig.cmdPaletteApp],
+      label: 'keywords-order-a-s2b'
+    });
+  });
+
+  it('hydrates eager newborn_pins + deduplicates dual-captured SERP/Newborn without skewing organic serpIntelV6 or 25/25 ratio', async () => {
+    const now = Date.now();
+    const daysAgo = (d) => new Date(now - (d * 86_400_000)).toISOString();
+    const active25 = Array.from({ length: 25 }, (_, i) => ({
+      pin_id: String(100000000001 + i),
+      rank_position: i + 1,
+      guest_rank_position: i < 15 ? i + 1 : null,
+      serp_presence: i < 15 ? 'dual' : 'auth_only',
+      title: `Organic Lunch Pin ${i + 1}`,
+      save_count: 1000 + i * 10,
+      repin_count: 50,
+      daily_save_velocity: 10 + i,
+      created_at_pinterest: daysAgo(120),
+      domain: 'lunchblog.example',
+      destination_url: `https://lunchblog.example/p${i + 1}`,
+      visual_annotations: ['Easy Lunch', 'Bento Box']
+    }));
+    const newborn2 = [
+      // Dual-captured pin already in Active SERP (#1)
+      { pin_id: '100000000001', title: 'Organic Lunch Pin 1', save_count: 1000, pin_age_days: 5, daily_save_velocity: 10, stage: 'discovered', created_at_pinterest: daysAgo(5) },
+      // Non-SERP Newborn winner (very young + ultra-low saves that MUST NOT skew Page-1 Floor or Freshness)
+      { pin_id: '999000000002', title: 'Brand New Newborn Winner', save_count: 12, pin_age_days: 3, daily_save_velocity: 88, stage: 'watchlist', created_at_pinterest: daysAgo(3) }
+    ];
+
+    const calls = [];
+    const rig = createKwRig({
+      fetchImpl: async (url) => {
+        const u = String(url);
+        calls.push(u);
+        if (u.startsWith('/api/keywords/serp-compare')) {
+          return okJson({
+            success: true,
+            keyword: { id: 55, keyword: 'easy lunch ideas', target_pin_count: 25, search_volume: 432400 },
+            current_pins: active25,
+            dropped_out_pins: [],
+            newborn_count: 2,
+            newborn_stage_counts: { discovered: 1, watchlist: 1, promoted: 0, discarded: 0 },
+            newborn_pins: newborn2,
+            expansions: [],
+            taxonomy_explorer: { last_updated_at: '2026-12-09T03:00:00Z', dictionary_entries: {} },
+            visual_intelligence: { top_annotations: [], power_pairs: [], power_triplets: [] }
+          });
+        }
+        if (u.startsWith('/api/keywords/trends')) {
+          return okJson({
+            success: true,
+            term: 'easy lunch ideas',
+            exact_volume: 429912,
+            estimated_volume: 429912,
+            weekly_change: 14,
+            monthly_change: -6,
+            yearly_change: 0,
+            collage_images: ['https://i.pinimg.com/736x/aa/bb/cc/lunch1.jpg']
+          });
+        }
+        return okJson({ success: true, folders: [] });
+      }
+    });
+    const kw = rig.appInstance;
+    await kw.selectKeyword({ id: 55, keyword: 'easy lunch ideas', target_pin_count: 25, search_volume: 432400 }, false);
+    await new Promise((r) => setTimeout(r, 15));
+
+    // Eager Newborn hydration (0 extra /newborn fetch when payload supplies newborn_pins)
+    assert.equal(kw.newbornScopedCount, 2, 'Initial load must show Newborn 2 immediately (0 lag)');
+    assert.equal(calls.some((u) => u.includes('/api/keywords/55/newborn')), false);
+
+    // Header fresh Trends volume wins over stale DB snapshot (429,912 vs 432,400) + signed 7d/30d/1y badges
+    assert.equal(kw.leafSearchVolume, 429912, 'Fresh Trends exact_volume 429,912 must beat stale snapshot 432,400');
+    assert.equal(kw.formatSignedPct(kw.trendsData.weekly_change), '+14%');
+    assert.equal(kw.formatSignedPct(kw.trendsData.monthly_change), '-6%');
+    assert.equal(kw.formatSignedPct(kw.trendsData.yearly_change), '0%');
+
+    // Deduplicated All Pins union = 25 organic + 1 unique non-SERP newborn = 26 (NOT 27!)
+    kw.setSerpScope('all');
+    assert.equal(kw.filteredPins.length, 26, 'Dual-captured SERP+Newborn pin must deduplicate to 26 total rows');
+    const dualRow = kw.filteredPins.find((p) => p.pin_id === '100000000001');
+    assert.equal(Boolean(dualRow?.is_newborn_pin || dualRow?.newborn_stage), true, 'Dual-captured row must retain newborn badge');
+
+    // Organic SERP purity: 25/25 ratio & Page-1 Floor=1000 & 0% <=30d (NOT skewed by 3-day / 12-save Newborn pin!)
+    assert.equal(kw.serpMovementRatioLabel, '25/25');
+    assert.equal(kw.serpIntelV6.total, 25);
+    assert.equal(kw.serpIntelV6.benchmarks.p1Floor, 1000, 'Non-SERP Newborn saves=12 must NOT lower organic Page-1 Floor');
+    assert.equal(kw.serpIntelV6.freshness.fresh30Count, 0, 'Non-SERP Newborn 3d age must NOT skew organic Freshness');
+
+    // Parallel fallback when server omits newborn_pins
+    const fbCalls = [];
+    const fbRig = createKwRig({
+      fetchImpl: async (url) => {
+        const u = String(url);
+        fbCalls.push(u);
+        if (u.startsWith('/api/keywords/serp-compare')) {
+          return okJson({ success: true, keyword: { id: 77, keyword: 'quick salad' }, current_pins: [], dropped_out_pins: [] });
+        }
+        if (u.startsWith('/api/keywords/77/newborn')) {
+          return okJson({ success: true, total: 1, pins: [{ pin_id: '888000000001', title: 'Salad Newborn', stage: 'discovered' }] });
+        }
+        return okJson({ success: true, folders: [] });
+      }
+    });
+    await fbRig.appInstance.selectKeyword({ id: 77, keyword: 'quick salad' }, false);
+    await new Promise((r) => setTimeout(r, 15));
+    assert.ok(fbCalls.some((u) => u.startsWith('/api/keywords/77/newborn')), 'Must eagerly fetch /newborn in parallel when serp-compare omits newborn_pins');
+    assert.equal(fbRig.appInstance.newbornScopedCount, 1);
+  });
+});
+
+describe('49B. Unified 5-Source Taxonomy Explorer, Shared Visual Matrix & Order A Bulk Actions', () => {
+  it('merges all 5 sources with full_name Guided Pivots, bidirectional tree filter, 24h velocity matrix sort (0 Colors) & bulk actions', async () => {
+    const reqs = [];
+    const rig = createKwRig({
+      fetchImpl: async (url, opts = {}) => {
+        const u = String(url);
+        const body = opts.body ? JSON.parse(opts.body) : null;
+        reqs.push({ url: u, method: String(opts.method || 'GET').toUpperCase(), body });
+        if (u === '/api/keywords/55/taxonomy/sync') return okJson({ success: true, queued: true, execution_mode: 'fleet' }, 202);
+        return okJson({ success: true, keywords: [], folders: [{ id: 9, name: 'Lunch Ops' }] });
+      }
+    });
+    const kw = rig.appInstance;
+    kw.activeFolderId = 9;
+    kw.selectedKeyword = { id: 55, keyword: 'easy lunch ideas' };
+    kw.selectedKeywordDetails = {
+      keyword: { id: 55, keyword: 'easy lunch ideas', search_volume: 429912 },
+      current_pins: [
+        { pin_id: '501', rank_position: 1, title: 'High Protein Lunch Bowl', save_count: 900, daily_save_velocity: 40, visual_annotations: ['Bento Box', 'Meal Prep'] },
+        { pin_id: '502', rank_position: 2, title: 'Quick Protein Bento Box', save_count: 600, daily_save_velocity: 25, visual_annotations: ['Bento Box', 'Meal Prep'] },
+        { pin_id: '503', rank_position: 3, title: 'Budget Pasta Lunch', save_count: 400, daily_save_velocity: 5, visual_annotations: ['Pasta Salad', 'Meal Prep'] }
+      ],
+      expansions: [{ expanded_term: 'easy work lunch ideas', search_volume: 88000, category_tree: 'Food > Lunch > Work Lunch' }],
+      taxonomy_explorer: {
+        last_updated_at: '2026-12-09T04:00:00Z',
+        dictionary_entries: {
+          'bento-box': { slug: 'bento-box', search_volume: 310000, taxonomy_status: 'mapped', category_tree: 'Food > Lunch > Bento Box' },
+          'meal-prep': { slug: 'meal-prep', search_volume: 540000, taxonomy_status: 'mapped', category_tree: 'Food > Lunch > Meal Prep' },
+          'pasta-salad': { slug: 'pasta-salad', search_volume: null, taxonomy_status: 'unmapped', category_tree: '' }
+        }
+      },
+      visual_intelligence: { top_annotations: [], power_pairs: [], power_triplets: [] }
+    };
+    kw.trendsData = {
+      term: 'easy lunch ideas',
+      exact_volume: 429912,
+      category_tree: ['Food', 'Lunch'],
+      related_interests: [{ name: 'Healthy School Lunch', search_volume: 92000, category_tree: 'Food > Lunch > School' }],
+      ideas_pivots: [{ short_label: 'Work', label: 'Work', full_name: 'Easy Lunch Ideas For Work', search_volume: 145000, category_tree: 'Food > Lunch > Work Lunch' }],
+      collage_images: Array.from({ length: 11 }, (_, i) => `https://i.pinimg.com/236x/aa/bb/cc/img${i}.jpg`)
+    };
+    kw._recomputePinScopes();
+    kw.syncSharedMatrixSelection();
+
+    // 1. Unified 5-source Explorer preserves full_name Guided Pivots (NEVER truncated 'Work')
+    const labels = kw.kwTaxExplorerRows.map((r) => r.label);
+    assert.ok(labels.includes('easy lunch ideas'), 'Source 1: Seed');
+    assert.ok(labels.includes('Healthy School Lunch'), 'Source 2: Related Interest');
+    assert.ok(labels.includes('Easy Lunch Ideas For Work'), 'Source 3: Full-name Guided Pivot');
+    assert.equal(labels.includes('Work'), false, 'Must NEVER render truncated short_label suffix');
+    assert.ok(labels.includes('easy work lunch ideas'), 'Source 4: Expansion');
+    assert.ok(labels.includes('Bento Box'), 'Source 5: SERP Annotation');
+
+    // 2. Category Tree Frequency Counter & bidirectional tree sync with Shared Visual Matrix
+    assert.ok(kw.kwTaxCategoryTrees.length >= 2);
+    kw.setKeywordTreeFilter('Food > Lunch > Bento Box');
+    assert.equal(kw.sharedMatrixTreeFilter, 'Food > Lunch > Bento Box');
+    assert.equal(kw.kwTaxFilteredRows.every((r) => r.category_tree.includes('Bento Box')), true);
+    kw.setKeywordTreeFilter('Food > Lunch > Bento Box'); // toggle off
+    assert.equal(kw.sharedMatrixTreeFilter, '');
+
+    // 3. Shared Visual Matrix: 24h velocity default sort, 0 Colors tab, 4 tabs, matching pins inspector
+    assert.equal(kw.sharedMatrixSort, 'velocity');
+    const matrixTabs = kw.getSharedMatrixTabs();
+    assert.deepEqual(Array.from(matrixTabs, (t) => t.key), ['pairs', 'triplets', 'bridges', 'modifiers']);
+    assert.equal(matrixTabs.some((t) => /color/i.test(t.key) || /color/i.test(t.label)), false);
+    const pairRows = kw.getSharedMatrixRows();
+    assert.equal(pairRows[0].label, 'Bento Box + Meal Prep');
+    assert.equal(pairRows[0].velocity, 65);
+    assert.equal(kw.sharedMatrixInspectorPins.length, 2);
+
+    // 4. Bulk actions: Track Keywords, Add to Campaign & Sync Taxonomy
+    kw.kwTaxToggleSelect('easy-lunch-ideas-for-work');
+    await kw.kwTaxTrackSelected();
+    assert.ok(reqs.some((r) => r.url === '/api/keywords/intake' && r.body.keywords.includes('Easy Lunch Ideas For Work')));
+    kw.kwTaxToggleSelect('easy-lunch-ideas-for-work');
+    await kw.kwTaxAddSelectedToCampaign();
+    assert.ok(reqs.some((r) => r.url === '/api/folders/9/items' && r.body.keywords.includes('Easy Lunch Ideas For Work')));
+    await kw.triggerKeywordTaxonomySync(false);
+    assert.ok(reqs.some((r) => r.url === '/api/keywords/55/taxonomy/sync' && r.method === 'POST'));
+
+    // 5. Official 9-Pin Popular Pins: default 'collage', 'full' toggle, <=9 /736x/, 0 /pin/:id links
+    assert.equal(kw.popularPinsView, 'collage');
+    assert.equal(kw.effectivePopularPins.length, 9);
+    assert.ok(kw.effectivePopularPins.every((p) => p.pin_id === '' && p.hd_url.includes('/736x/') && !p.pinterest_url.includes('/pin/')));
+    kw.setPopularPinsView('full');
+    assert.equal(kw.popularPinsView, 'full');
+  });
+});
+
+describe('49C. Popular Pins Cache Healing, Fleet includeCollage:true & Promoted Ads has_dossier Symmetry', () => {
+  it('heals empty cached collage_images via Zero-Cookie term_images, back-syncs fresh volume, and enables includeCollage in fleet', async () => {
+    clearInterestVolumeCaches();
+    const writes = [];
+    const sql = createMockSql((q, vals) => {
+      if (/FROM trends_cache/i.test(q) && vals[0] === 'term_trends') {
+        return [{
+          payload: { success: true, term: 'easy lunch ideas', country: 'US', counts_52_weeks: [40, 80], collage_images: [] },
+          updated_at: new Date().toISOString(),
+          expires_at: new Date(Date.now() + 600_000).toISOString()
+        }];
+      }
+      if (/INSERT INTO trends_cache/i.test(q)) {
+        writes.push({ kind: vals[0], key: vals[2], payload: vals[3]?.value ?? vals[3] });
+        return [];
+      }
+      if (/INSERT INTO keyword_expansions/i.test(q)) return [{ id: 1 }];
+      return [];
+    });
+
+    const termImgReqs = [];
+    const healed = await withMockedGlobalFetch(
+      async (url, init = {}) => {
+        const u = String(url);
+        if (u.includes('trends.pinterest.com/term_images/')) {
+          termImgReqs.push({ url: u, method: init.method, cookie: init.headers?.Cookie || '' });
+          return okJson({ 'easy lunch ideas': ['https://i.pinimg.com/236x/aa/bb/cc/healed1.jpg', 'https://i.pinimg.com/474x/aa/bb/cc/healed2.jpg'] });
+        }
+        return okJson({});
+      },
+      () => fetchPinterestTrends('easy lunch ideas', 'US', false, { sql })
+    );
+
+    assert.equal(healed.cached, true);
+    assert.equal(termImgReqs.length, 1);
+    assert.equal(termImgReqs[0].method, 'POST');
+    assert.equal(termImgReqs[0].cookie.includes('_pinterest_sess'), false);
+    assert.deepEqual(healed.collage_images, [
+      'https://i.pinimg.com/736x/aa/bb/cc/healed1.jpg',
+      'https://i.pinimg.com/736x/aa/bb/cc/healed2.jpg'
+    ]);
+    assert.equal(healed.popular_pins.length, 2);
+    assert.ok(healed.popular_pins.every((p) => p.pin_id === '' && p.source === 'trends_collage' && p.link === 'https://www.pinterest.com/search/pins/?q=easy%20lunch%20ideas'));
+    assert.ok(writes.some((w) => w.kind === 'term_trends'), 'Healed collage_images must persist back to trends_cache (term_trends)');
+
+    // Stage 0 fleet expansion must pass includeCollage: true (calling term_images/)
+    const fleetUrls = [];
+    await withMockedGlobalFetch(
+      async (url) => {
+        fleetUrls.push(String(url));
+        if (String(url).includes('term_images')) return okJson({ 'fleet lunch': ['https://i.pinimg.com/236x/11/22/33/f.jpg'] });
+        if (String(url).includes('trends.pinterest.com')) return okJson([{ term: 'fleet lunch', counts: [50, 75] }]);
+        return okJson({ resource_response: { data: {} } });
+      },
+      () => runStage0KeywordExpansions(sql, { keywords: [{ id: 1, keyword: 'fleet lunch' }], workspaceId: 1, force: true })
+    );
+    assert.ok(fleetUrls.some((u) => u.includes('trends.pinterest.com/term_images/')), 'Fleet Stage-0 must fetch term_images (includeCollage: true)');
+
+    // Direct popular-pins Zero-Cookie verification
+    const popDirect = await fetchPinterestTrendsPopularPins(null, 'fleet lunch', 'US', true, {
+      fetchImpl: async () => okJson({ 'fleet lunch': ['https://i.pinimg.com/236x/11/22/33/f.jpg'] })
+    });
+    assert.equal(popDirect.source, 'trends_collage');
+    assert.equal(popDirect.popular_pins[0].pin_id, '');
+  });
+
+  it('enforces symmetric has_dossier telemetry & Zero-404 links across Keyword and Folder Promoted Ads API + UI', async () => {
+    const promotedSql = createMockSql((q) => {
+      if (/WITH kw_workspaces AS|BOOL_OR\(wid\s*=/i.test(q)) return [{ owned: true, other_workspace_count: 0 }];
+      if (/FROM keyword_folders/i.test(q)) return [{ id: 9, workspace_id: 1, name: 'Lunch Ops', metadata: {} }];
+      if (/FROM keyword_serp_promoted_pins kspp|JOIN keyword_serp_promoted_pins kspp/i.test(q)) {
+        assert.ok(q.includes('LEFT JOIN universal_master_pins ump'), 'Must LEFT JOIN universal_master_pins for dossier telemetry');
+        return [
+          {
+            workspace_id: 1, keyword_id: 55, keyword: 'easy lunch ideas', ad_identity_key: '900111222333', pin_id: '900111222333',
+            is_active_latest: true, best_slot: 1, ad_seen_count: 5, advertiser_name: 'Bento Co',
+            title: 'Pro Bento Box', destination_url: 'https://bentoco.example/box', has_dossier: true,
+            save_count: 1420, repin_count: 230, daily_save_velocity: 38
+          },
+          {
+            workspace_id: 1, keyword_id: 55, keyword: 'easy lunch ideas', ad_identity_key: 'sig:11112222333344445555666677778888', pin_id: null,
+            is_active_latest: true, best_slot: 4, ad_seen_count: 2, advertiser_name: 'Unresolved Ad',
+            title: 'External Only Ad', destination_url: 'https://extad.example/deal', has_dossier: false,
+            save_count: 999, repin_count: 888, daily_save_velocity: 77
+          }
+        ];
+      }
+      return [];
+    });
+
+    const kwAds = await listKeywordPromotedPins(promotedSql, 55, { workspaceId: 1 });
+    const folderAds = await listFolderPromotedPins(promotedSql, 9, { workspaceId: 1 });
+
+    for (const res of [kwAds, folderAds]) {
+      assert.equal(res.promoted_pins.length, 2);
+      const [withDossier, noDossier] = res.promoted_pins;
+      assert.deepEqual(
+        [withDossier.has_dossier, withDossier.save_count, withDossier.repin_count, withDossier.daily_save_velocity, withDossier.internal_pin_href],
+        [true, 1420, 230, 38, '/pin/900111222333']
+      );
+      assert.deepEqual(
+        [noDossier.has_dossier, noDossier.save_count, noDossier.repin_count, noDossier.daily_save_velocity, noDossier.internal_pin_href, noDossier.external_href],
+        [false, null, null, null, null, 'https://extad.example/deal']
+      );
+    }
+
+    // UI Zero-404 link gating in Keyword Studio Promoted Tab
+    const kw = createKwRig().appInstance;
+    kw.activeFolderId = 9;
+    assert.equal(kw.promotedAdHasDossier(kwAds.promoted_pins[0]), true);
+    assert.equal(kw.promotedAdPrimaryHref(kwAds.promoted_pins[0]), '/pin/900111222333?folder_id=9');
+    assert.equal(kw.promotedAdHasDossier(kwAds.promoted_pins[1]), false);
+    assert.equal(kw.promotedAdPrimaryHref(kwAds.promoted_pins[1]), 'https://extad.example/deal');
+  });
+});

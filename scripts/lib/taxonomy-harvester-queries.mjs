@@ -244,13 +244,15 @@ export async function collectPriorityTermsForScope(sql, scope, { forceRefresh = 
   const annPromise = sql`
     WITH scoped_pins AS (${scopePinsSql}),
     pin_tags AS (
-      SELECT DISTINCT ON (sp.pin_id, slug_val)
-        sp.pin_id, ump.save_count, ump.daily_save_velocity, t.raw_tag, ${tagSlugSql} AS slug_val
+      SELECT DISTINCT ON (sp.pin_id, sl.slug_val)
+        sp.pin_id, ump.save_count, ump.daily_save_velocity, t.raw_tag, sl.slug_val
       FROM scoped_pins sp
       JOIN universal_master_pins ump ON ump.pin_id = sp.pin_id
       CROSS JOIN LATERAL UNNEST(public.pae_extract_annotation_tags(ump.visual_annotations)) AS t(raw_tag)
+      CROSS JOIN LATERAL (SELECT ${tagSlugSql} AS slug_val) sl
       WHERE LENGTH(BTRIM(t.raw_tag)) >= 2
-      ORDER BY sp.pin_id, slug_val, LENGTH(t.raw_tag) ASC
+        AND sl.slug_val <> ''
+      ORDER BY sp.pin_id, sl.slug_val, LENGTH(t.raw_tag) ASC
     )
     SELECT slug_val AS slug, MIN(raw_tag) AS term, COUNT(DISTINCT pin_id)::int AS pin_count,
            COALESCE(SUM(GREATEST(0, COALESCE(daily_save_velocity, 0))), 0)::double precision AS velocity_sum,

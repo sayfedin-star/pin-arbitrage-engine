@@ -302,12 +302,12 @@ describe('37. C-P2-1: Domain Rollup Refresh 503 Outage Propagation & Safe Single
   });
 });
 
-describe('37. B-1, C-P2-2, B-2 & C-1: Creator Fatal PG Rethrow, Non-CI Secret Redaction & Trends Page Size', () => {
+describe('37. B-1, C-P2-2, B-2 & C-1: Creator Fatal PG Rethrow, Non-CI Secret Redaction & Zero-Cookie Trends Collage', () => {
   it('rethrows SQLSTATE 42703 / 23503 across all 11 src/modules/creators/* auxiliary SQL catch sites', async () => {
     await runCreatorAuxFatalPgRethrowTests();
   });
 
-  it('scrubs secrets outside CI across domain, trends-client, typeahead, trends-service, & scripts, and enforces page_size: 25', async () => {
+  it('scrubs secrets outside CI across domain, trends-client, typeahead, trends-service, & scripts, and enforces Zero-Cookie term_images', async () => {
     await runRedactionAndTrendsClosureTests();
   });
 });

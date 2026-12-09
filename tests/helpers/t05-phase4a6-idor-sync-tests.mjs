@@ -132,6 +132,16 @@ export async function runPhase4A6ImplicitSyncAndExpansionTests() {
     await withMockedGlobalFetch(
       async (url) => {
         const u = String(url);
+        if (u.includes('trends.pinterest.com/term_images')) {
+          return new Response(JSON.stringify({
+            autumn: [
+              'java&#x09;script:alert(1)',
+              '//evil.example.com/x',
+              '&#106;avascript:alert(2)',
+              '//i.pinimg.com/236x/ok/autumn.jpg'
+            ]
+          }), { status: 200, headers: { 'content-type': 'application/json' } });
+        }
         if (u.includes('trends.pinterest.com')) {
           return new Response(JSON.stringify([{ term: 'autumn', counts: [50, 80], hasPrediction: false }]), { status: 200, headers: { 'content-type': 'application/json' } });
         }
@@ -164,17 +174,18 @@ export async function runPhase4A6ImplicitSyncAndExpansionTests() {
         const rExp400 = await app.inject({ method: 'POST', url: '/api/keywords/expansions/route', headers: h1, payload: JSON.stringify({ expansion_ids: [1], tracked_keyword_id: 'bad' }) });
         assert.equal(rExp400.statusCode, 400);
 
-        // GET /api/keywords/trends sanitizes cached kw.popular_pins
+        // GET /api/keywords/trends sanitizes term_images collage into 736x i.pinimg.com popular_pins & never reads wk.popular_pins
         const rTrends = await app.inject({ method: 'GET', url: '/api/keywords/trends?term=autumn', headers: { 'x-api-key': TEST_API_KEY, 'x-workspace-id': '1' } });
         assert.equal(rTrends.statusCode, 200);
-        const pop = rTrends.json().popular_pins?.[0];
+        const trendsBody = rTrends.json();
+        assert.equal(/javascript:|evil\.example\.com/i.test(JSON.stringify(trendsBody)), false);
+        const pop = trendsBody.popular_pins?.[0];
         assert.ok(pop);
-        assert.equal(pop.title, 'Pop & Trend');
-        assert.equal(pop.image_url, '');
-        assert.equal(pop.destination_url, '');
-        assert.equal(pop.board_url, '/chef/ok-board/');
-        assert.equal(pop.url, '');
-        assert.equal(pop.link, '');
+        assert.equal(pop.pin_id, '');
+        assert.equal(pop.source, 'trends_collage');
+        assert.equal(pop.image_url, 'https://i.pinimg.com/736x/ok/autumn.jpg');
+        assert.equal(pop.link, 'https://www.pinterest.com/search/pins/?q=autumn');
+        assert.equal(syncImplicitSql.calls.some((c) => /popular_pins/i.test(c.sql)), false, 'Trends route must not read legacy workspace_keywords.popular_pins');
       }
     );
   } finally {

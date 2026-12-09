@@ -217,7 +217,7 @@ export async function runPhase4A9OutboundJsonbSweepTests() {
   let persistedRuleProfiles = null;
   const sql = createMockSql((q, vals) => {
     if (/FROM workspaces w/i.test(q)) return WORKSPACES_FIXTURE;
-    if (/SELECT \* FROM keyword_folders/i.test(q)) {
+    if (/SELECT\s+(?:kf\.)?\*\s*(?:,[\s\S]*?)?FROM keyword_folders/i.test(q)) {
       return [{
         id: 10, workspace_id: 1, name: DOUBLE_ENCODED_RAW, description: DOUBLE_ENCODED_RAW,
         metadata: { image_url: 'javascript:alert(1)', safe_note: DOUBLE_ENCODED_RAW }

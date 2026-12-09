@@ -311,6 +311,7 @@ describe('21. Phase D — VM Client-Server Parity, Format/Linkless Hygiene & SER
     });
 
     assert.equal(matrix._crossover_schema_v, 8);
+    assert.equal(matrix.dominant_colors, undefined, 'dominant_colors must be purged from crossover payload');
     assert.ok(matrix.tag_pairs.length >= 3 && matrix.tag_triplets.length >= 1);
     assert.equal(matrix.all_pins.find((p) => p.pin_id === '8001').format, 'Standard Image');
     assert.equal(matrix.all_pins.find((p) => p.pin_id === '8002').format, 'Video Pin');
@@ -319,7 +320,8 @@ describe('21. Phase D — VM Client-Server Parity, Format/Linkless Hygiene & SER
 
     const html = getCampaignFoldersPageHtml('42', 'crossover');
     assert.ok(html.includes('role="tablist"') && html.includes('role="tab"') && html.includes(':aria-selected') && html.includes('focus-visible:ring-2'));
-    assert.ok(html.includes('getTableMatchingPinsCount') && html.includes('Uploaded by user') && html.includes("'Standard Image'"));
+    assert.ok(html.includes("switchRoom('taxonomy')") && html.includes('Uploaded by user') && html.includes("'Standard Image'"));
+    assert.equal(html.includes('dominant_colors'), false);
     assert.equal(html.includes("|| 'direct'"), false);
 
     const toasts = [];
@@ -341,25 +343,19 @@ describe('21. Phase D — VM Client-Server Parity, Format/Linkless Hygiene & SER
 
     await app.loadActiveFolder(true);
     assert.ok(toasts.some((t) => /cooldown/i.test(t.msg)), 'loadActiveFolder(true) must detect cdata.crossover.cooldown_cached');
-    assert.equal(app.powerPairs.length, matrix.tag_pairs.length);
-    assert.equal(app.powerTriplets.length, matrix.tag_triplets.length);
 
     for (const rawBridge of ['crockpot potato dinner', 'chocolate chip cookie', 'garlic chive sauce']) {
       const bridge = matrix.tag_bridges.find((b) => b.raw_tag === rawBridge);
       assert.ok(bridge, `Expected server bridge ${rawBridge}`);
-      assert.equal(app.getInspectorMatchingPins(bridge, 'anchors').length, bridge.pin_count);
-      const tableCount = app.getTableMatchingPinsCount(bridge, 'anchors');
-      assert.equal(tableCount, 3);
       app.applyMatrixFilter(bridge, 'anchors');
-      assert.equal(app.filteredPinsList().length, tableCount, `Filter Table (${tableCount}) must equal exact filteredPinsList().length`);
+      assert.equal(app.filteredPinsList().length, 3, `Filter Table must match all 3 rows for ${rawBridge}`);
       app.clearMatrixFilter();
     }
 
     const capsule = matrix.guided_pivots.find((g) => g.term === 'garlic potato');
     assert.ok(capsule);
-    assert.equal(app.getInspectorMatchingPins(capsule, 'guided').length, capsule.pin_count);
     app.applyMatrixFilter(capsule, 'guided');
-    assert.equal(app.filteredPinsList().length, app.getTableMatchingPinsCount(capsule, 'guided'));
+    assert.equal(app.filteredPinsList().length, 3);
     app.clearMatrixFilter();
 
     // Table-row raw chip click compatibility

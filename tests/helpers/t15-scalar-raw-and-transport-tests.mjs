@@ -28,6 +28,7 @@ import { resolveUrlCookieZone } from '../../src/modules/newborn/cookie-router.mj
 import { extractPinAnnotationsDetailed } from '../../src/modules/newborn/surface-normalizers-helpers.mjs';
 import { extractAnnotations } from '../../src/core/pinterest/pin-formatter-annotations.mjs';
 import { formatPin } from '../../src/core/pinterest/pin-formatter.mjs';
+import { sanitizePopularPinsList } from '../../src/modules/keywords/trends-popular-pins.mjs';
 import { syncCompetitorBoards } from '../../src/modules/creators/boards-service.mjs';
 import { upsertCandidateGraphEdges } from '../../src/modules/related-pins/graph-writer.mjs';
 import { invalidateWorkspaceEdgeCache } from '../../src/http/security-and-response.mjs';
@@ -202,11 +203,9 @@ export async function runPhase4A11StoreRawAndDecodeTests() {
       if (u.includes('/pin/970000000099/')) {
         return new Response(`<html><head><meta property="og:title" content="${DBL}"></head><body></body></html>`, { status: 200, headers: { 'content-type': 'text/html' } });
       }
-      if (u.includes('BaseSearchResource')) {
+      if (u.includes('trends.pinterest.com/term_images')) {
         return new Response(JSON.stringify({
-          resource_response: {
-            data: { results: [{ id: '970000000100', type: 'pin', title: DBL, images: { '736x': { url: 'https://i.pinimg.com/736x/c.jpg' } } }] }
-          }
+          'test-kw': ['https://i.pinimg.com/236x/b.jpg', 'https://evil.example.com/bad.jpg', null, { foo: 'bar' }]
         }), { status: 200, headers: { 'content-type': 'application/json' } });
       }
       return new Response(JSON.stringify([{ term: 'test', counts: [10] }]), { status: 200, headers: { 'content-type': 'application/json' } });
@@ -256,11 +255,23 @@ export async function runPhase4A11StoreRawAndDecodeTests() {
       assert.equal(cl.idea_page.related_interests[0].key, ONCE);
 
       // 5. Trends GET popular_pins filters non-pin objects & Keywords tags[] exact 1x
+      const sanPop = sanitizePopularPinsList([
+        { pin_id: '960000000777', title: DBL, image_url: 'https://i.pinimg.com/236x/b.jpg', link: '/pin/foo' },
+        { foo: 'bar' },
+        {}
+      ]);
+      assert.equal(sanPop.length, 1, 'Non-pin garbage objects { foo: "bar" } and {} must be filtered out');
+      assert.equal(sanPop[0].title, ONCE);
+      assert.equal(sanPop[0].pin_id, '');
+      assert.equal(sanPop[0].image_url, 'https://i.pinimg.com/736x/b.jpg');
+      assert.equal(sanPop[0].link, `https://www.pinterest.com/search/pins/?q=${encodeURIComponent(ONCE)}`);
+
       const tRes = await app.inject({ method: 'GET', url: '/api/keywords/trends?term=test-kw', headers: WS_HEADERS(1) });
       assert.equal(tRes.statusCode, 200);
-      assert.equal(tRes.json().popular_pins.length, 1, 'Non-pin garbage objects { foo: "bar" } and {} must be filtered out');
-      assert.equal(tRes.json().popular_pins[0].title, ONCE);
-      assert.equal(tRes.json().popular_pins[0].link, 'https://www.pinterest.com/pin/960000000777/');
+      assert.equal(tRes.json().popular_pins.length, 1, 'Non-image/non-pinimg garbage entries must be filtered out');
+      assert.equal(tRes.json().popular_pins[0].pin_id, '');
+      assert.equal(tRes.json().popular_pins[0].image_url, 'https://i.pinimg.com/736x/b.jpg');
+      assert.equal(tRes.json().popular_pins[0].link, 'https://www.pinterest.com/search/pins/?q=test');
 
       const kwRes = await app.inject({ method: 'GET', url: '/api/keywords', headers: WS_HEADERS(1) });
       assert.equal(kwRes.statusCode, 200);

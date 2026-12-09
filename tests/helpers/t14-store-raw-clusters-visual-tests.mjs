@@ -157,8 +157,7 @@ export async function runPhase4A10ClustersStoreRawTests() {
 export async function runPhase4A10VisualTrendsStoreRawTests() {
   clearInterestVolumeCaches();
   const visualDbCache = new Map();
-  let storedPopularPins = [];
-  let storedTrendsCache = null;
+  const trendsCacheStore = new Map();
 
   const sql = createMockSql((q, vals) => {
     if (/FROM workspaces w/i.test(q)) return WORKSPACES_FIXTURE;
@@ -189,28 +188,17 @@ export async function runPhase4A10VisualTrendsStoreRawTests() {
         metadata: { annotations_with_links: { [DBL]: '/ideas/test/9001/' } }
       }];
     }
-    if (/UPDATE (?:workspace_keywords|tracked_keywords)[\s\S]*SET popular_pins/i.test(q)) {
-      storedPopularPins = structuredClone(unwrapJsonb(vals[0]));
-      return [];
-    }
-    if (/FROM (?:workspace_keywords|tracked_keywords)/i.test(q) && /popular_pins/i.test(q)) {
-      return [{
-        id: 55,
-        popular_pins: [
-          null,
-          123,
-          'https://junk.example.com/str',
-          ['nested-junk'],
-          ...structuredClone(storedPopularPins),
-          { pin_id: '980000000777', title: DBL, image_url: 'https://i.pinimg.com/736x/p.jpg', link: '/relative/bad' }
-        ]
-      }];
-    }
     if (/FROM trends_cache/i.test(q)) {
-      return storedTrendsCache ? [{ payload: structuredClone(storedTrendsCache), expires_at: new Date(Date.now() + 60000).toISOString() }] : [];
+      const kind = /cache_kind\s*=\s*'interest_taxonomy'/i.test(q) ? 'interest_taxonomy'
+        : (/cache_kind\s*=\s*'term_images'/i.test(q) ? 'term_images' : String(vals[0] || 'term_trends'));
+      const hit = trendsCacheStore.get(kind);
+      return hit ? [{ payload: structuredClone(hit), updated_at: new Date().toISOString(), expires_at: new Date(Date.now() + 60000).toISOString() }] : [];
     }
     if (/INSERT INTO trends_cache/i.test(q)) {
-      storedTrendsCache = structuredClone(unwrapJsonb(vals[3]));
+      const isTax = /'interest_taxonomy'/i.test(q);
+      const kind = isTax ? 'interest_taxonomy' : String(vals[0] || 'term_trends');
+      const rawPayload = isTax ? vals[2] : vals[3];
+      trendsCacheStore.set(kind, structuredClone(unwrapJsonb(rawPayload)));
       return [];
     }
     return [];
@@ -233,19 +221,9 @@ export async function runPhase4A10VisualTrendsStoreRawTests() {
           }
         }), { status: 200, headers: { 'content-type': 'application/json' } });
       }
-      if (u.includes('BaseSearchResource')) {
+      if (u.includes('trends.pinterest.com/term_images')) {
         return new Response(JSON.stringify({
-          resource_response: {
-            data: {
-              results: [{
-                type: 'pin',
-                id: '980000000111',
-                title: DBL,
-                images: { '736x': { url: 'https://i.pinimg.com/736x/pop.jpg' } },
-                link: 'https://shop.example.com/pop'
-              }]
-            }
-          }
+          'cozy decor': ['https://i.pinimg.com/236x/aa/bb/cc/pop.jpg']
         }), { status: 200, headers: { 'content-type': 'application/json' } });
       }
       if (u.includes('InterestResource')) {
@@ -289,7 +267,7 @@ export async function runPhase4A10VisualTrendsStoreRawTests() {
       assert.equal(vDb.json().seed_pin.title, ONCE);
       assert.equal(vDb.json().matches[0].title, ONCE);
 
-      // 2. Trends POST /refresh -> GET (including REM-P3-4 non-pin filtering & fallback pin link)
+      // 2. Trends POST /refresh -> GET (Store-Raw in trends_cache + Zero-Cookie term_images 736x collage filtering)
       const tPost = await app.inject({
         method: 'POST',
         url: '/api/keywords/trends/refresh',
@@ -299,18 +277,26 @@ export async function runPhase4A10VisualTrendsStoreRawTests() {
       assert.equal(tPost.statusCode, 200, tPost.body);
       assert.equal(tPost.json().category_tree[0], ONCE);
       assert.equal(tPost.json().ideas_pivots[0].label, ONCE);
-      assert.equal(tPost.json().popular_pins[0].title, ONCE);
-      assert.equal(storedPopularPins[0].title, DBL, 'tracked_keywords.popular_pins must persist RAW title');
+      assert.equal(tPost.json().popular_pins.length, 1);
+      assert.equal(tPost.json().popular_pins[0].image_url, 'https://i.pinimg.com/736x/aa/bb/cc/pop.jpg');
+      assert.equal(tPost.json().popular_pins[0].pin_id, '');
+      assert.equal(tPost.json().popular_pins[0].source, 'trends_collage');
+      assert.equal(tPost.json().popular_pins[0].link, 'https://www.pinterest.com/search/pins/?q=cozy%20decor');
+      assert.equal(trendsCacheStore.get('term_trends')?.category_tree?.[0], DBL, 'trends_cache must persist RAW category_tree');
+
+      // Inject hostile/non-pin items into cached term_trends collage_images before GET read
+      const cachedTerm = trendsCacheStore.get('term_trends');
+      cachedTerm.collage_images = [null, 123, 'https://junk.example.com/str', ['nested-junk'], 'https://i.pinimg.com/236x/aa/bb/cc/pop.jpg'];
 
       const tGet = await app.inject({ method: 'GET', url: '/api/keywords/trends?term=cozy+decor&country=US', headers: WS_HEADERS(1) });
       assert.equal(tGet.statusCode, 200, tGet.body);
       const tGetJson = tGet.json();
       assert.equal(tGetJson.category_tree[0], ONCE);
       assert.equal(tGetJson.ideas_pivots[0].label, ONCE);
-      assert.equal(tGetJson.popular_pins.length, 2, 'REM-P3-4: non-pin items (null, number, string, array) must be filtered out');
-      assert.equal(tGetJson.popular_pins[0].title, ONCE, 'DB-cached popular_pins must decode strictly 1x');
-      assert.equal(tGetJson.popular_pins[1].title, ONCE);
-      assert.equal(tGetJson.popular_pins[1].link, 'https://www.pinterest.com/pin/980000000777/', 'REM-P3-4: stripped relative link must fall back to canonical pin URL');
+      assert.equal(tGetJson.popular_pins.length, 1, 'REM-P3-4: non-image/non-pinimg garbage items must be filtered out');
+      assert.equal(tGetJson.popular_pins[0].image_url, 'https://i.pinimg.com/736x/aa/bb/cc/pop.jpg');
+      assert.equal(tGetJson.popular_pins[0].pin_id, '');
+      assert.equal(tGetJson.popular_pins[0].link, 'https://www.pinterest.com/search/pins/?q=cozy%20decor');
 
       // 3. Related Interests, Annotations Intel & Idea Intelligence (REM-P2-5)
       const relRes = await app.inject({ method: 'GET', url: '/api/keywords/related-interests?q=cozy+decor', headers: WS_HEADERS(1) });

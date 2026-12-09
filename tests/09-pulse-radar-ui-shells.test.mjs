@@ -48,7 +48,7 @@ describe('09. Real Alpine VM Runtime & DOM-Binding Audits Across PAE Shell and A
     await runFastifySsrAndAssetHttpTests();
   });
 
-  it('passes live static/DAG gates, renders 16 SSR views with 0 occurrences of x-html, and fails closed on synthetic non-literal dynamic imports, async fs reads, and public IPv4 URLs', async () => {
+  it('passes live static/DAG gates, renders 17 SSR views with 0 occurrences of x-html, and fails closed on synthetic non-literal dynamic imports, async fs reads, and public IPv4 URLs', async () => {
     await runStaticAndDagGateTests();
   });
 

@@ -173,7 +173,14 @@ export async function runPhase4A3Stage0ExpansionTests() {
     async (url, init = {}) => {
       const u = String(url);
       const hdrs = init?.headers || {};
-      seenAuthHeaders.push({ url: u, hasCookie: Object.keys(hdrs).some((k) => k.toLowerCase() === 'cookie') });
+      const cookieEntry = Object.entries(hdrs).find(([k]) => k.toLowerCase() === 'cookie');
+      const csrfEntry = Object.entries(hdrs).find(([k]) => k.toLowerCase() === 'x-csrftoken');
+      seenAuthHeaders.push({
+        url: u,
+        hasCookie: Boolean(cookieEntry),
+        cookie: cookieEntry ? String(cookieEntry[1]) : '',
+        csrf: csrfEntry ? String(csrfEntry[1]) : ''
+      });
       if (u.includes('AdvancedTypeaheadResource')) {
         return new Response(JSON.stringify({ resource_response: { data: { items: [{ query: 'stage0 matcha latte' }] } } }), { status: 200, headers: { 'content-type': 'application/json' } });
       }
@@ -186,6 +193,11 @@ export async function runPhase4A3Stage0ExpansionTests() {
               ideas_klp_pivots: [{ pivot_display_text: 'Iced', pivot_full_name: 'Iced Stage0 Matcha', pivot_url: '/ideas/iced-stage0-matcha/890/' }]
             }
           }
+        }), { status: 200, headers: { 'content-type': 'application/json' } });
+      }
+      if (u.includes('trends.pinterest.com/term_images')) {
+        return new Response(JSON.stringify({
+          'stage0 matcha': ['https://i.pinimg.com/236x/aa/bb/cc/stage0.jpg']
         }), { status: 200, headers: { 'content-type': 'application/json' } });
       }
       if (u.includes('trends.pinterest.com')) {
@@ -209,7 +221,16 @@ export async function runPhase4A3Stage0ExpansionTests() {
   assert.ok(directExp.interest_upserted >= 1);
   assert.ok(directExp.trends_fetched >= 1 && directExp.trends_upserted >= 1);
   assert.equal(directExp.total_upserted, directExp.typeahead_upserted + directExp.interest_upserted + directExp.trends_upserted);
-  assert.equal(seenAuthHeaders.some((h) => h.hasCookie), false, 'Stage 0 expansion must remain strictly zero-cookie');
+  assert.equal(seenAuthHeaders.some((h) => /_pinterest_sess|_auth/i.test(h.cookie)), false, 'Stage 0 expansion must never send Vault/user cookies');
+  assert.equal(
+    seenAuthHeaders.filter((h) => !h.url.includes('trends.pinterest.com/term_images')).some((h) => h.hasCookie),
+    false,
+    'Non-term_images Stage 0 calls must carry zero Cookie headers'
+  );
+  const termImgCall = seenAuthHeaders.find((h) => h.url.includes('trends.pinterest.com/term_images'));
+  assert.ok(termImgCall, 'Stage 0 fleet expansion must fetch Trends term_images collage (includeCollage: true)');
+  assert.match(termImgCall.csrf, /^[a-f0-9]{32}$/);
+  assert.equal(termImgCall.cookie, `csrftoken=${termImgCall.csrf}`);
   assert.ok(expSql.calls.some((c) => /INSERT INTO keyword_expansions/i.test(c.sql)));
   assert.ok(expSql.calls.some((c) => /INSERT INTO trends_cache/i.test(c.sql)));
 

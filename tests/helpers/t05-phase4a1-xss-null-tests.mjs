@@ -24,6 +24,7 @@ import {
 import {
   buildFolderCrossoverMatrix
 } from '../../src/modules/keywords/folders-crossover-builders.mjs';
+import { sanitizePopularPinsList } from '../../src/modules/keywords/trends-popular-pins.mjs';
 import { fetchPinterestTrendsPopularPins } from '../../src/modules/keywords/trends-service.mjs';
 import { createMockSql, withMockedGlobalFetch } from './mock-harness.mjs';
 
@@ -136,24 +137,16 @@ export async function runPhase4A1XssUrlRejectionTests() {
   assert.ok(gwInsert, 'Expected candidate_graph_nodes upsert');
   assert.equal(/COALESCE\(\s*x\.age_days\s*,\s*180\s*\)/i.test(gwInsert.sql), false, 'P1-6: must NEVER coerce NULL age_days to 180');
 
-  // 4. trends-service popular pins: post-decode XSS fallback & title decode
+  // 4. trends-service popular pins: Zero-Cookie term_images 736x collage + XSS rejection & 1x title decode
   const popularOut = await withMockedGlobalFetch(
     async (url) => {
-      if (String(url).includes('BaseSearchResource')) {
+      if (String(url).includes('trends.pinterest.com/term_images')) {
         return new Response(JSON.stringify({
-          resource_response: {
-            data: {
-              results: [
-                {
-                  id: '920000000009',
-                  type: 'pin',
-                  title: 'Crispy &amp; Creamy&#174;',
-                  link: xssUrl,
-                  images: { '736x': { url: 'https://i.pinimg.com/736x/aa/bb/cc/p1.jpg' } }
-                }
-              ]
-            }
-          }
+          'creamy pasta': [
+            xssUrl,
+            'https://evil.example.com/bad.jpg',
+            'https://i.pinimg.com/236x/aa/bb/cc/p1.jpg'
+          ]
         }), { status: 200, headers: { 'content-type': 'application/json' } });
       }
       return new Response(JSON.stringify({}), { status: 200, headers: { 'content-type': 'application/json' } });
@@ -161,9 +154,20 @@ export async function runPhase4A1XssUrlRejectionTests() {
     () => fetchPinterestTrendsPopularPins(null, 'creamy pasta', 'US', true)
   );
   assert.equal(popularOut.success, true);
+  assert.equal(popularOut.source, 'trends_collage');
   assert.equal(popularOut.popular_pins.length, 1);
-  assert.equal(popularOut.popular_pins[0].title, 'Crispy & Creamy®');
-  assert.equal(popularOut.popular_pins[0].link, 'https://www.pinterest.com/pin/920000000009/', 'XSS link must fall back to canonical Pinterest pin URL');
+  assert.equal(popularOut.popular_pins[0].pin_id, '');
+  assert.equal(popularOut.popular_pins[0].image_url, 'https://i.pinimg.com/736x/aa/bb/cc/p1.jpg');
+  assert.equal(popularOut.popular_pins[0].link, 'https://www.pinterest.com/search/pins/?q=creamy%20pasta');
+  const sanList = sanitizePopularPinsList([
+    { title: 'Crispy &amp; Creamy&#174;', link: xssUrl, image_url: 'https://i.pinimg.com/236x/aa/bb/cc/p1.jpg' },
+    { title: 'Blocked XSS Img', link: 'https://example.com', image_url: xssUrl }
+  ]);
+  assert.equal(sanList.length, 1);
+  assert.equal(sanList[0].title, 'Crispy & Creamy®');
+  assert.equal(sanList[0].pin_id, '');
+  assert.equal(sanList[0].image_url, 'https://i.pinimg.com/736x/aa/bb/cc/p1.jpg');
+  assert.equal(sanList[0].link, 'https://www.pinterest.com/search/pins/?q=Crispy%20%26%20Creamy%C2%AE');
 
   // 5. folders-crossover-pins: post-decode XSS rejection on BOTH initial insert and merge branch
   const matrix = await buildFolderCrossoverMatrix({

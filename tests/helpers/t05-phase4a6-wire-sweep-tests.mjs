@@ -192,6 +192,12 @@ export async function runPhase4A6WireUrlSweepTests() {
   // 9. #82 Regression: trends_cache.payload, ideas_pivots.url/id, related-interests link, collage_images & popular_pins (cached + live)
   clearInterestVolumeCaches();
   const cachedTrendsSql = createMockSql((q) => {
+    if (/FROM trends_cache/i.test(q) && /cache_kind\s*=\s*'term_images'/i.test(q)) {
+      return [{
+        payload: { images: [xssCtrl, evilProto, goodCdn] },
+        expires_at: new Date(Date.now() + 600_000).toISOString()
+      }];
+    }
     if (/FROM trends_cache/i.test(q)) {
       return [{
         payload: {
@@ -203,9 +209,6 @@ export async function runPhase4A6WireUrlSweepTests() {
         expires_at: new Date(Date.now() + 600_000).toISOString()
       }];
     }
-    if (/SELECT id, popular_pins FROM tracked_keywords/i.test(q)) {
-      return [{ id: 91, popular_pins: [{ pin_id: '123456789012', title: 'Cached &amp; Pin', image_url: xssCtrl, link: 'javascript:alert(1)' }] }];
-    }
     return [];
   });
   const trCached = await fetchPinterestTrends('xss trend', 'US', false, { sql: cachedTrendsSql });
@@ -214,35 +217,26 @@ export async function runPhase4A6WireUrlSweepTests() {
   assert.equal(trCached.ideas_pivots[0].id, '');
   assert.deepEqual(trCached.collage_images, ['https://i.pinimg.com/736x/good.jpg']);
 
-  const popCached = await withMockedGlobalFetch(
-    async () => new Response(JSON.stringify({ 'xss trend': [xssCtrl, goodCdn] }), { status: 200, headers: { 'content-type': 'application/json' } }),
-    () => fetchPinterestTrendsPopularPins(cachedTrendsSql, 'xss trend', 'US', false)
-  );
+  const popCached = await fetchPinterestTrendsPopularPins(cachedTrendsSql, 'xss trend', 'US', false);
   assert.equal(/javascript:|evil\.example\.com/i.test(JSON.stringify(popCached)), false);
-  assert.equal(popCached.popular_pins[0].image_url, '');
+  assert.equal(popCached.cached, true);
+  assert.equal(popCached.source, 'trends_collage');
+  assert.equal(popCached.popular_pins.length, 1);
+  assert.equal(popCached.popular_pins[0].pin_id, '');
+  assert.equal(popCached.popular_pins[0].image_url, 'https://i.pinimg.com/736x/good.jpg');
+  assert.equal(popCached.popular_pins[0].link, 'https://www.pinterest.com/search/pins/?q=xss%20trend');
   assert.deepEqual(popCached.collage_images, ['https://i.pinimg.com/736x/good.jpg']);
 
   const popLive = await withMockedGlobalFetch(
-    async (url) => {
-      if (String(url).includes('BaseSearchResource')) {
-        return new Response(JSON.stringify({
-          resource_response: {
-            data: {
-              results: [
-                { type: 'pin', id: '999000111222', title: 'Bad Img', images: { '736x': { url: xssCtrl } }, link: 'https://example.com' },
-                { type: 'pin', id: '999000111223', title: 'Good Img', images: { '736x': { url: goodCdn } }, link: xssCtrl }
-              ]
-            }
-          }
-        }), { status: 200, headers: { 'content-type': 'application/json' } });
-      }
-      return new Response(JSON.stringify({ 'live xss': [evilProto, goodCdn] }), { status: 200, headers: { 'content-type': 'application/json' } });
-    },
+    async () => new Response(JSON.stringify({ 'live xss': [xssCtrl, evilProto, goodCdn] }), { status: 200, headers: { 'content-type': 'application/json' } }),
     () => fetchPinterestTrendsPopularPins(null, 'live xss', 'US', true)
   );
   assert.equal(/javascript:|evil\.example\.com/i.test(JSON.stringify(popLive)), false);
+  assert.equal(popLive.source, 'trends_collage');
   assert.equal(popLive.popular_pins.length, 1);
+  assert.equal(popLive.popular_pins[0].pin_id, '');
   assert.equal(popLive.popular_pins[0].image_url, 'https://i.pinimg.com/736x/good.jpg');
+  assert.equal(popLive.popular_pins[0].link, 'https://www.pinterest.com/search/pins/?q=live%20xss');
 
   clearInterestVolumeCaches();
   const relIntOut = await withMockedGlobalFetch(

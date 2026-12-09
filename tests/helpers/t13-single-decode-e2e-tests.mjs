@@ -23,7 +23,7 @@ import {
 
 export async function runPhase4A9SingleDecodeE2eTests() {
   const hostile = { toString: 1, valueOf: 1 };
-  const sql = createMockSql((q) => {
+  const sql = createMockSql((q, vals = []) => {
     if (/FROM workspaces w/i.test(q)) return WORKSPACES_FIXTURE;
     if (/WITH visible_links/i.test(q)) return [{ owned: true, anchor_ts: '2026-01-01T00:00:00.000Z' }];
     if (/WITH caller_links AS|WITH pin_workspaces AS/i.test(q)) return [{ owned: true, other_workspace_count: 0 }];
@@ -80,9 +80,18 @@ export async function runPhase4A9SingleDecodeE2eTests() {
       return [{ folder_id: 10, folder_name: DOUBLE_ENCODED_RAW, seed_query: DOUBLE_ENCODED_RAW, notes: DOUBLE_ENCODED_RAW, source_type: 'tracked' }];
     }
 
-    // 2. SERP Compare (active + displaced)
-    if (/FROM (?:workspace_keywords|tracked_keywords)/i.test(q) && /popular_pins/i.test(q)) {
-      return [{ id: 50, popular_pins: [{ pin_id: hostile, title: DOUBLE_ENCODED_RAW, image_url: hostile, link: hostile, destination_url: hostile }] }];
+    // 2. SERP Compare (active + displaced) & Trends cache (hostile objects + 1x decode)
+    if (/FROM trends_cache/i.test(q) && (vals[0] === 'term_trends' || /'term_trends'/i.test(q))) {
+      return [{
+        payload: {
+          success: true,
+          term: DOUBLE_ENCODED_RAW,
+          counts_52_weeks: [10],
+          collage_images: [hostile, 'https://i.pinimg.com/236x/ok/a.jpg'],
+          popular_pins: [{ pin_id: hostile, title: DOUBLE_ENCODED_RAW, image_url: hostile, link: hostile, destination_url: hostile }]
+        },
+        expires_at: new Date(Date.now() + 600_000).toISOString()
+      }];
     }
     if (/FROM tracked_keywords/i.test(q) && /WHERE (?:tk\.)?id =/i.test(q)) {
       return [{ id: 50, keyword: DOUBLE_ENCODED_RAW, last_crawled_at: new Date().toISOString(), metadata: {} }];
@@ -179,15 +188,20 @@ export async function runPhase4A9SingleDecodeE2eTests() {
     assert.equal(pinBody.campaigns[0].seed_query, SINGLE_DECODED_EXPECTED);
     assert.equal(pinBody.creative.metadata, undefined);
 
-    // (b) GET /api/keywords/trends — zero 500 on hostile popular_pins objects
+    // (b) GET /api/keywords/trends — zero 500 on hostile popular_pins/collage objects + exact 1x decode
     await withMockedGlobalFetch(async () => new Response(JSON.stringify([{ term: 'autumn', counts: [10] }]), {
       status: 200,
       headers: { 'content-type': 'application/json' }
     }), async () => {
       const trendRes = await app.inject({ method: 'GET', url: '/api/keywords/trends?term=autumn', headers: WS_HEADERS(1) });
       assert.equal(trendRes.statusCode, 200);
-      assert.equal(trendRes.json().popular_pins[0].title, SINGLE_DECODED_EXPECTED);
-      assert.equal(trendRes.json().popular_pins[0].image_url, '');
+      const tBody = trendRes.json();
+      assert.equal(tBody.term, SINGLE_DECODED_EXPECTED);
+      assert.equal(tBody.popular_pins.length, 1);
+      assert.equal(tBody.popular_pins[0].title, `${SINGLE_DECODED_EXPECTED} Trend Pin`);
+      assert.equal(tBody.popular_pins[0].image_url, 'https://i.pinimg.com/736x/ok/a.jpg');
+      assert.equal(tBody.popular_pins[0].pin_id, '');
+      assert.equal(tBody.popular_pins[0].source, 'trends_collage');
     });
 
     // (c) Unified GET /api/pins/:pin_id?keyword_id=50&range=all — 1x decode + retired /api/keywords/pins/dossier returns 404

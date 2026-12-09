@@ -21,6 +21,7 @@ import {
   runPg16JsonbAndCookieErrorTests,
   runPg16TxSavepointAndLockTests
 } from './helpers/jsonb-tx-lock-tests.mjs';
+import { runPg16Phase4S2bTaxonomyTests } from './helpers/phase4-s2b-taxonomy-pg16-tests.mjs';
 
 const DATABASE_URL = String(process.env.DATABASE_URL || '').trim();
 const REQUIRE_PG16 = process.env.PAE_REQUIRE_PG16 === '1';
@@ -70,5 +71,9 @@ describe('PG16 Real-Database Integration (001_clean_schema & Behavioral Invarian
 
   it('supports runInTx/runInSavepoint partial rollback and advisory lock contention across sessions', async () => {
     await runPg16TxSavepointAndLockTests(sql, DATABASE_URL);
+  });
+
+  it('executes Phase 4 S2B 6-surface Campaign Taxonomy, Promoted Ads has_dossier isolation, eager SERP Newborn, cadence overrides & real SQL harvester back-sync', async () => {
+    await runPg16Phase4S2bTaxonomyTests(sql);
   });
 });

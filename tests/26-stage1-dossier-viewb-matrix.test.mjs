@@ -422,10 +422,8 @@ describe('26. Stage 1 — P2-1.3a..e UX & Crossover Matrix Polish', () => {
 
     const fApp = makeStudioRig('folders', "foldersApp('55', 'crossover')", '/campaigns/55').appInstance;
     fApp.crossoverData = matrix;
-    fApp.computePowerPairs();
-    assert.equal(fApp.getInspectorMatchingPins(pair, 'pairs').length, pair.joint_count, 'Inspector deduplicated count must equal pair.joint_count');
-    assert.equal(fApp.getTableMatchingPinsCount(pair, 'pairs'), 3, 'Table count must match all 3 clone-propagated rows');
-    fApp.applyMatrixFilter(pair, 'pairs');
-    assert.equal(fApp.filteredPinsList().length, 3, 'Filter Table must return all 3 matching rows');
+    assert.equal(matrix.dominant_colors, undefined, 'dominant_colors must remain purged from crossover matrix');
+    fApp.applyMatrixFilter({ tags: [pair.raw_tag_a, pair.raw_tag_b], label: `${pair.tag_a} + ${pair.tag_b}` }, 'pairs');
+    assert.equal(fApp.filteredPinsList().length, 3, 'Filter Table must return all 3 clone-propagated matching rows');
   });
 });

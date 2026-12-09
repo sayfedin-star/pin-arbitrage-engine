@@ -185,71 +185,71 @@ describe('P1-04: Zero-Oracle Workspace Ownership Gate on Domain Enrichment Route
   });
 });
 
-describe('P1-07: Cookie Vault DB-Error Rethrow Preservation', () => {
-  it('propagates non-crypto DB errors from resolveActivePinterestCookie and workspace_keywords in trends endpoints', async () => {
+describe('P1-07: Trends PG DB-Error Rethrow & Zero-Cookie Isolation', () => {
+  it('propagates PG errors from trends_cache in trends endpoints while making 0 workspace_settings or workspace_keywords reads', async () => {
     const dbDownErr = makePgError('connect ECONNREFUSED 127.0.0.1:5432', 'ECONNREFUSED');
+    const schemaErr = makePgError('relation "trends_cache" does not exist', '42P01');
 
     const popSql = createMockSql((q) => {
-      if (q.includes('FROM workspace_settings')) throw dbDownErr;
+      if (q.includes('FROM trends_cache')) throw dbDownErr;
       return [];
     });
     await assert.rejects(
-      () => fetchPinterestTrendsPopularPins(popSql, 'boho decor', 'US', true, { workspaceId: 1 }),
+      () => fetchPinterestTrendsPopularPins(popSql, 'boho decor', 'US', false, { workspaceId: 1 }),
       (err) => err.code === 'ECONNREFUSED'
     );
+    assert.equal(popSql.calls.some((c) => /workspace_settings|workspace_keywords/i.test(c.sql)), false);
 
     const refreshSql = createMockSql((q) => {
       if (q.includes('FROM workspaces w')) return TWO_WORKSPACES;
-      if (q.includes('FROM workspace_settings')) throw dbDownErr;
+      if (q.includes('FROM trends_cache') || q.includes('INSERT INTO trends_cache')) throw schemaErr;
       return [];
     });
     const app1 = makeTestApp({ sql: refreshSql });
     try {
-      const res = await app1.inject({
-        method: 'POST', url: '/api/keywords/trends/refresh', headers: WS_HEADERS(1),
-        payload: JSON.stringify({ term: 'cozy decor', country: 'US' })
-      });
-      assert.equal(res.statusCode, 503, 'Transient PG error on cookie resolve must surface as 503 DB_UNAVAILABLE');
-      assert.equal(res.json().error, 'DB_UNAVAILABLE');
+      await withMockedGlobalFetch(
+        async () => new Response(JSON.stringify([]), { status: 200, headers: { 'content-type': 'application/json' } }),
+        async () => {
+          const res = await app1.inject({
+            method: 'POST', url: '/api/keywords/trends/refresh', headers: WS_HEADERS(1),
+            payload: JSON.stringify({ term: 'cozy decor', country: 'US' })
+          });
+          assert.equal(res.statusCode, 500, 'Fatal PG schema error in POST /api/keywords/trends/refresh must not be swallowed');
+          assert.equal(refreshSql.calls.some((c) => /workspace_settings|popular_pins/i.test(c.sql)), false);
+        }
+      );
     } finally {
       await app1.close();
     }
 
-    const getKwErrSql = createMockSql((q) => {
+    const getPopErrSql = createMockSql((q, vals) => {
       if (q.includes('FROM workspaces w')) return TWO_WORKSPACES;
+      if (q.includes('FROM trends_cache') && (q.includes("'term_images'") || vals[0] === 'term_images')) throw dbDownErr;
       if (q.includes('FROM trends_cache')) {
-        return [{ payload: { success: true, term: 'cozy decor', counts_52_weeks: [50, 60] }, updated_at: new Date(), expires_at: new Date(Date.now() + 60000) }];
+        return [{ payload: { success: true, term: 'cozy decor', counts_52_weeks: [50, 60], collage_images: [] }, updated_at: new Date(), expires_at: new Date(Date.now() + 60000) }];
       }
-      if (q.includes('FROM workspace_keywords wk')) throw dbDownErr;
       return [];
     });
-    const app2 = makeTestApp({ sql: getKwErrSql });
+    const app2 = makeTestApp({ sql: getPopErrSql });
     try {
-      const res = await app2.inject({
-        method: 'GET', url: '/api/keywords/trends?term=cozy+decor&country=US', headers: WS_HEADERS(1)
-      });
-      assert.equal(res.statusCode, 503, 'DB error on workspace_keywords popular_pins read must surface as 503');
+      await withMockedGlobalFetch(
+        async () => new Response(JSON.stringify({}), { status: 200, headers: { 'content-type': 'application/json' } }),
+        async () => {
+          const rPop = await app2.inject({
+            method: 'GET', url: '/api/keywords/trends/popular-pins?term=cozy+decor&country=US', headers: WS_HEADERS(1)
+          });
+          assert.equal(rPop.statusCode, 503, 'Transient PG error on term_images cache read must surface as 503 DB_UNAVAILABLE');
+          assert.equal(rPop.json().error, 'DB_UNAVAILABLE');
+
+          const rTrends = await app2.inject({
+            method: 'GET', url: '/api/keywords/trends?term=cozy+decor&country=US', headers: WS_HEADERS(1)
+          });
+          assert.equal(rTrends.statusCode, 503, 'Transient PG error on fallback popular-pins read in GET /api/keywords/trends must surface as 503');
+          assert.equal(getPopErrSql.calls.some((c) => /workspace_settings|workspace_keywords/i.test(c.sql)), false);
+        }
+      );
     } finally {
       await app2.close();
-    }
-
-    const getCookieErrSql = createMockSql((q) => {
-      if (q.includes('FROM workspaces w')) return TWO_WORKSPACES;
-      if (q.includes('FROM trends_cache')) {
-        return [{ payload: { success: true, term: 'cozy decor', counts_52_weeks: [50, 60] }, updated_at: new Date(), expires_at: new Date(Date.now() + 60000) }];
-      }
-      if (q.includes('FROM workspace_keywords wk')) return [];
-      if (q.includes('FROM workspace_settings')) throw dbDownErr;
-      return [];
-    });
-    const app3 = makeTestApp({ sql: getCookieErrSql });
-    try {
-      const res = await app3.inject({
-        method: 'GET', url: '/api/keywords/trends?term=cozy+decor&country=US', headers: WS_HEADERS(1)
-      });
-      assert.equal(res.statusCode, 503, 'DB error on resolveActivePinterestCookie in GET /api/keywords/trends must surface as 503');
-    } finally {
-      await app3.close();
     }
   });
 });

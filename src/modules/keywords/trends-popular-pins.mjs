@@ -38,15 +38,17 @@ function sanitizePinimg736xUrl(rawUrl) {
   }
 }
 
-function buildSearchLinkForTerm(term) {
-  const decoded = decodeHtmlEntities(toSafePrimitiveString(term)).trim();
-  return decoded ? `https://www.pinterest.com/search/pins/?q=${encodeURIComponent(decoded)}` : '';
+function buildSearchLinkForTerm(term, { decodeText = true } = {}) {
+  const raw = toSafePrimitiveString(term);
+  const clean = (decodeText ? decodeHtmlEntities(raw) : raw).trim();
+  return clean ? `https://www.pinterest.com/search/pins/?q=${encodeURIComponent(clean)}` : '';
 }
 
-function buildCollageEntries(collageImages = [], term = '', maxCount = MAX_COLLAGE_IMAGES) {
+function buildCollageEntries(collageImages = [], term = '', maxCount = MAX_COLLAGE_IMAGES, { decodeText = true } = {}) {
   const cap = Math.max(1, Math.min(MAX_COLLAGE_IMAGES, Number(maxCount) || MAX_COLLAGE_IMAGES));
-  const decodedTerm = decodeHtmlEntities(toSafePrimitiveString(term)).trim();
-  const searchLink = buildSearchLinkForTerm(decodedTerm);
+  const rawTerm = toSafePrimitiveString(term);
+  const decodedTerm = (decodeText ? decodeHtmlEntities(rawTerm) : rawTerm).trim();
+  const searchLink = buildSearchLinkForTerm(decodedTerm, { decodeText: false });
   const seen = new Set();
   const entries = [];
   for (const rawImg of (Array.isArray(collageImages) ? collageImages : [])) {
@@ -93,7 +95,8 @@ export function backfillCollageImagesFromPopularPins(collageImages = [], popular
 export function sanitizePopularPinsList(pins, { decodeText = true, term = '' } = {}) {
   if (!Array.isArray(pins)) return [];
   const cleanedRaw = sanitizePopularPinsWire(pins, { keepEmptyUrlStrings: true, decodeText });
-  const decodedTerm = decodeHtmlEntities(toSafePrimitiveString(term)).trim();
+  const rawTerm = toSafePrimitiveString(term);
+  const decodedTerm = (decodeText ? decodeHtmlEntities(rawTerm) : rawTerm).trim();
   const seen = new Set();
   const out = [];
   for (const pin of cleanedRaw) {
@@ -103,13 +106,13 @@ export function sanitizePopularPinsList(pins, { decodeText = true, term = '' } =
     if (!img || seen.has(img)) continue;
     seen.add(img);
     const rawTitle = toSafePrimitiveString(pin.title ?? '').trim();
-    const title = (decodeText ? decodeHtmlEntities(rawTitle) : rawTitle) || (decodedTerm ? `${decodedTerm} Trend Pin` : 'Pinterest Trend Pin');
+    const title = rawTitle || (decodedTerm ? `${decodedTerm} Trend Pin` : 'Pinterest Trend Pin');
     const linkTerm = decodedTerm || title;
     const entry = {
       pin_id: '',
       title,
       image_url: img,
-      link: buildSearchLinkForTerm(linkTerm),
+      link: buildSearchLinkForTerm(linkTerm, { decodeText: false }),
       domain: '',
       saves: 0,
       save_count: 0,
@@ -121,9 +124,9 @@ export function sanitizePopularPinsList(pins, { decodeText = true, term = '' } =
   return decodeText ? markWireDecoded(out) : out;
 }
 
-export function buildEffectivePopularPins(popularPins = [], collageImages = [], term = '') {
+export function buildEffectivePopularPins(popularPins = [], collageImages = [], term = '', { decodeText = true } = {}) {
   const images = backfillCollageImagesFromPopularPins(collageImages, popularPins, MAX_COLLAGE_IMAGES);
-  return buildCollageEntries(images, term, MAX_COLLAGE_IMAGES);
+  return buildCollageEntries(images, term, MAX_COLLAGE_IMAGES, { decodeText });
 }
 
 function finalizePopularPinsPayload({ term, collageImages, extra = {} }) {

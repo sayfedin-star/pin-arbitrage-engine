@@ -41,15 +41,15 @@ export function runKeywordsV6ShrinkageAndOverlayAssertions() {
     assert.ok(html.includes('inline-flex items-center justify-center w-7 h-7'), `[${label}] action icons must use w-7 h-7 inline-flex`);
     assert.ok(html.includes('inline-flex items-center justify-center w-8 h-8'), `[${label}] header icons must use w-8 h-8 inline-flex`);
     assert.ok(html.includes('cachedTrajectorySvg.savesLine'), `[${label}] Pin Dossier drawer must read memoized cachedTrajectorySvg`);
-    assert.ok(html.includes('openNewbornTab()'), `[${label}] must render 5th Newborn tab`);
-    assert.ok(html.includes('extractKeywordNewborn()'), `[${label}] must render Extract Newborn Pins CTA`);
-    assert.ok(html.includes('Page-1 Freshness &amp; Pin Age Penetration'), `[${label}] must render V6 Freshness Bento module`);
-    assert.ok(html.includes('Saves &amp; Repins Benchmarks'), `[${label}] must render V6 Benchmarks Bento module`);
-    assert.ok(html.includes('Format &amp; Linkless Share'), `[${label}] must render V6 Format & Linkless Bento module`);
-    assert.ok(html.includes('Domain &amp; Creator Dominance'), `[${label}] must render V6 Dominance Bento module`);
-    assert.ok(html.includes('Co-Occurring Visual Power Pairs'), `[${label}] must render V6 Full-Text Power Pairs module`);
-    assert.ok(html.includes('Semantic Visual Signals'), `[${label}] must render V6 Signals Bento module`);
-    assert.ok(html.includes('kw-wrap break-words'), `[${label}] power pairs must render untruncated wrapped text`);
+    assert.ok(html.includes("setStudioTab('serp')") && html.includes("setStudioTab('promoted')") && html.includes("setStudioTab('intelligence')"), `[${label}] must render 3 consolidated studio tabs`);
+    assert.ok(html.includes('SERP &amp; Newborn Matrix') && html.includes('Promoted Ads') && html.includes('Taxonomy &amp; Trend Intelligence'), `[${label}] must render 3-tab titles`);
+    assert.equal(html.includes('Semantic Visual Signals'), false, `[${label}] retired Signals Bento must be removed`);
+    assert.equal(html.includes('Co-Occurring Visual Power Pairs'), false, `[${label}] retired standalone Power Pairs wall must be removed`);
+    assert.equal(html.includes('Guided Keywords:'), false, `[${label}] duplicated header Guided Keywords strip must be removed`);
+    assert.ok(html.includes('triggerKeywordNewbornExtract()'), `[${label}] must render Extract Newborn Pins CTA inside Newborn scope`);
+    assert.ok(html.includes('keyword-taxonomy-visual-matrix'), `[${label}] must render Shared Visual Annotations & Intent Matrix`);
+    assert.ok(html.includes('Page-1 Freshness &amp; Saves Benchmarks'), `[${label}] must render Order A Row 5 Freshness & Benchmarks card`);
+    assert.ok(html.includes('Domain &amp; Creator Dominance'), `[${label}] must render Order A Row 5 Dominance card`);
   }
 
   const kwCode = getClientJsAsset('keywords').code;
@@ -109,23 +109,23 @@ export async function runKeywordsV6RatioAndPopularPinsTests(createRig) {
 
   const pop = kw.effectivePopularPins;
   assert.equal(pop.length, 2);
-  assert.equal(pop[0].pin_id, '900111222333');
-  assert.equal(pop[0].title, 'Rattan & Lamp');
+  assert.equal(pop[0].pin_id, '', 'Clean-Slate Popular Pins must emit empty pin_id (0 /pin/:id links)');
   assert.equal(pop[0].hd_url, 'https://i.pinimg.com/736x/11/22/33.jpg');
-  assert.equal(pop[0].saves, 840);
-  assert.equal(pop[1].saves, 510);
-  assert.equal(pop[1].creator, 'Studio Lamp');
+  assert.equal(pop[1].hd_url, 'https://i.pinimg.com/736x/44/55/66.jpg');
+  assert.equal(pop[0].pinterest_url, 'https://www.pinterest.com/search/pins/?q=boho%20lamp');
 
-  for (const mode of ['full', 'collage', 'grid']) {
+  assert.equal(kw.popularPinsView, 'collage', 'Popular Pins default view must be collage');
+  for (const mode of ['full', 'collage']) {
     kw.setPopularPinsView(mode);
     assert.equal(kw.popularPinsView, mode);
     assert.equal(kw.effectivePopularPins.length, 2);
   }
 
+  let openedUrl = '';
+  rig.win.open = (u) => { openedUrl = String(u || ''); };
   kw.inspectPopularPin(pop[0]);
-  await new Promise((r) => setTimeout(r, 10));
-  assert.equal(kw.isPinDrawerOpen, true);
-  assert.equal(kw.activeInspectorPin.pin_id, '900111222333');
+  assert.equal(kw.isPinDrawerOpen, false, 'Popular Pins must NEVER open internal /pin/:id drawer');
+  assert.equal(openedUrl, 'https://www.pinterest.com/search/pins/?q=boho%20lamp');
 
   kw.trendsData = { term: 'boho lamp', popular_pins: [], collage_images: ['https://i.pinimg.com/236x/aa/bb/cc.jpg'] };
   assert.equal(kw.effectivePopularPins.length, 1);
@@ -193,16 +193,17 @@ export async function runKeywordsV6NewbornTabTests(createRig) {
   kw.selectedKeyword = { id: 15, keyword: 'boho lamp' };
 
   await kw.openNewbornTab();
-  assert.equal(kw.activeTab, 'newborn');
-  assert.ok(reqs.some((r) => r.url === '/api/keywords/15/newborn?window=all&stage=all&sort=recent'));
+  assert.equal(kw.activeTab, 'serp', 'Legacy openNewbornTab must map cleanly to SERP & Newborn Matrix tab');
+  assert.equal(kw.serpScope, 'newborn', 'Legacy openNewbornTab must activate integrated newborn scope');
+  assert.ok(reqs.some((r) => r.url === '/api/keywords/15/newborn?window=all&stage=all&sort=recent&limit=150'));
   assert.equal(kw.newbornPins.length, 1);
   assert.equal(kw.newbornSummary.median_repins, null);
-  assert.equal(kw.newbornTabCount, 4);
+  assert.equal(kw.newbornTabCount, 2);
   assert.equal(kw.formatNewbornSurface(kw.newbornPins[0]), 'Idea Page');
 
   for (const w of ['today', 'yesterday', '7d', 'all']) {
     await kw.setNewbornWindow(w);
-    assert.ok(reqs.some((r) => r.url === `/api/keywords/15/newborn?window=${w}&stage=all&sort=recent`));
+    assert.ok(reqs.some((r) => r.url === `/api/keywords/15/newborn?window=${w}&stage=all&sort=recent&limit=150`));
   }
 
   // Standalone Extract CTA (activeFolderId === null) -> 202 + 503 handling
@@ -246,8 +247,7 @@ export async function runKeywordsV6NewbornTabTests(createRig) {
 
 export function runKeywordsV6IntelBentoTests(createRig) {
   const kw = createRig().appInstance;
-  assert.equal(kw.intelScope, 'active');
-  assert.equal(kw.anchorsTier, 'signal');
+  assert.ok(['page1', 'active', 'top10'].includes(kw.intelScope));
 
   const now = Date.now();
   const daysAgo = (d) => new Date(now - (d * 86400000)).toISOString();
@@ -314,26 +314,19 @@ export function runKeywordsV6IntelBentoTests(createRig) {
   assert.deepEqual(Array.from(kw.filteredPins, (p) => p.pin_id), ['1', '2']);
   kw.activeCreatorFilter = '';
 
-  // Module 5: Power pairs + filterByVisualTagPair dual-tag Matrix filter
-  assert.ok(intel1.powerPairs.some((p) => p.tagA === 'Boho Decor' && p.tagB === 'Rattan Lamp' && p.count === 2));
+  // Module 5: Shared Visual Matrix power pairs + filterByVisualTagPair dual-tag Matrix filter
+  kw.syncSharedMatrixSelection();
+  const pairRows = kw.getSharedMatrixRows();
+  assert.ok(pairRows.some((p) => p.tags.includes('Boho Decor') && p.tags.includes('Rattan Lamp') && p.pin_count === 2));
   kw.activeTab = 'intelligence';
   kw.filterByVisualTagPair('Boho Decor', 'Rattan Lamp');
   assert.equal(kw.activeTab, 'serp');
   assert.deepEqual(Array.from(kw.filteredPins, (p) => p.pin_id), ['1', '2']);
   kw.activeVisualTagPair = null;
 
-  // Module 6: Default Signal (>=2) hides 1-pin noise "Beef Brisket Recipes"
-  const defaultSignalTags = kw.filteredAnchorsList().map((s) => s.tag);
-  assert.equal(defaultSignalTags.includes('Beef Brisket Recipes'), false, 'Default Signal (>=2) tier must hide 1-pin noise');
-  assert.ok(defaultSignalTags.includes('Boho Decor'));
-  assert.ok(defaultSignalTags.includes('Rattan Lamp'));
-
-  kw.anchorsTier = 'core';
-  assert.deepEqual(Array.from(kw.filteredAnchorsList(), (s) => s.tag), ['Boho Decor']);
-
-  kw.anchorsTier = 'all';
-  assert.ok(kw.filteredAnchorsList().some((s) => s.tag === 'Beef Brisket Recipes'));
-  assert.equal(intel1.singletonSignalsCount, 2);
+  // Signals & Modifiers feed Shared Matrix tabs (0 Colors tab)
+  assert.equal(kw.getSharedMatrixTabs().some((t) => /color/i.test(t.key) || /color/i.test(t.label)), false);
+  assert.ok(intel1.signals.some((s) => s.tag === 'Boho Decor' && s.count === 3));
 
   // Scope switch to Full Catalog recomputes memoized bento including hydrated displaced repins
   kw.setIntelScope('all');

@@ -212,11 +212,11 @@ describe('27. Stage 2 Keyword SERP Studio (/keywords) — SSR Hygiene, Byte Budg
     kw.pinSort = 'rank';
     assert.deepEqual(Array.from(kw.filteredPins, (p) => p.pin_id), ['101', '103', '102', '104']);
 
-    // Velocity sorting keeps Day-1 null (pin 103) below hydrated 0/d (pin 102), and velocity scope excludes null
+    // Velocity sorting keeps Day-1 null (pin 103) below hydrated 0/d (pin 102); retired velocity/breakout scopes fall back cleanly
     kw.pinSort = 'velocity';
     assert.deepEqual(Array.from(kw.filteredPins.slice(0, 3), (p) => p.pin_id), ['101', '102', '103']);
-    kw.serpScope = 'velocity';
-    assert.deepEqual(Array.from(kw.filteredPins, (p) => p.pin_id), ['101']);
+    kw.serpScope = 'active';
+    assert.deepEqual(Array.from(kw.filteredPins, (p) => p.pin_id), ['101', '102', '103']);
 
     // Guest Gems filter pill & unresolved_guest_pins
     kw.serpScope = 'guest_gems';
@@ -404,7 +404,7 @@ describe('27. Stage 2 Keyword SERP Studio (/keywords) — SSR Hygiene, Byte Budg
     assert.equal(rig.storage.getItem('pa_theme'), 'light');
   });
 
-  it('verifies V6 SSR shrinkage (< 250 KiB), overlay fixes, Auth ratio with guest_only, unified Popular Pins, standalone Newborn tab, and 6-module Intelligence Bento', async () => {
+  it('verifies V6 SSR shrinkage (< 250 KiB), 3-tab Order A consolidation, Auth ratio with guest_only, Clean-Slate Popular Pins, integrated Newborn scope, and Benchmarks/Dominance', async () => {
     runKeywordsV6ShrinkageAndOverlayAssertions();
     await runKeywordsV6RatioAndPopularPinsTests(createKeywordsVmRig);
     await runKeywordsV6NewbornTabTests(createKeywordsVmRig);

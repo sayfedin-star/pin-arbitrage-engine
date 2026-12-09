@@ -217,12 +217,14 @@ function buildPinTagsPrefixCteSql(sql, { fid, wid, surface, minTagLen = 2 }) {
       ${velLatSql}
     ),
     pin_tag_slugs AS (
-      SELECT DISTINCT ON (ep.pin_id, slug_val)
-        ep.pin_id, ep.kw_ids, ep.save_count, ep.ws_vel, t.raw_tag, ${tagSlugSql} AS slug_val
+      SELECT DISTINCT ON (ep.pin_id, sl.slug_val)
+        ep.pin_id, ep.kw_ids, ep.save_count, ep.ws_vel, t.raw_tag, sl.slug_val
       FROM enriched_pins ep
       CROSS JOIN LATERAL UNNEST(public.pae_extract_annotation_tags(ep.visual_annotations)) AS t(raw_tag)
+      CROSS JOIN LATERAL (SELECT ${tagSlugSql} AS slug_val) sl
       WHERE LENGTH(BTRIM(t.raw_tag)) >= ${minTagLen}
-      ORDER BY ep.pin_id, slug_val, LENGTH(t.raw_tag) ASC
+        AND sl.slug_val <> ''
+      ORDER BY ep.pin_id, sl.slug_val, LENGTH(t.raw_tag) ASC
     )
   `;
 }
@@ -291,14 +293,14 @@ export async function queryCampaignSurfaceAnnotations(sql, { fid, wid, surface =
              ROUND((AVG(GREATEST(0, pts.ws_vel)) FILTER (WHERE pts.ws_vel IS NOT NULL))::numeric, 1)::double precision AS velocity_avg
       FROM pin_tag_slugs pts WHERE pts.slug_val <> '' GROUP BY pts.slug_val
     )
-    SELECT at.slug, at.sample_tag, at.pin_count, COALESCE(tkc.kw_count, 0)::int AS kw_count,
-           at.total_saves, at.avg_saves, at.velocity_sum, at.velocity_avg,
+    SELECT ag.slug, ag.sample_tag, ag.pin_count, COALESCE(tkc.kw_count, 0)::int AS kw_count,
+           ag.total_saves, ag.avg_saves, ag.velocity_sum, ag.velocity_avg,
            tc.payload AS taxonomy_payload, tc.updated_at AS taxonomy_updated_at
-    FROM agg_tags at
-    LEFT JOIN tag_kw_counts tkc ON tkc.slug = at.slug
+    FROM agg_tags ag
+    LEFT JOIN tag_kw_counts tkc ON tkc.slug = ag.slug
     LEFT JOIN trends_cache tc
-      ON tc.cache_kind = 'interest_taxonomy' AND tc.country = 'US' AND tc.filter_key = at.slug
-    ORDER BY at.velocity_sum DESC, at.pin_count DESC, at.total_saves DESC
+      ON tc.cache_kind = 'interest_taxonomy' AND tc.country = 'US' AND tc.filter_key = ag.slug
+    ORDER BY ag.velocity_sum DESC, ag.pin_count DESC, ag.total_saves DESC
     LIMIT 1000;
   `;
 }

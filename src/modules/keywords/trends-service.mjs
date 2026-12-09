@@ -48,10 +48,10 @@ function sanitizeTrendsPayload(payload) {
   if (!payload || typeof payload !== 'object') return payload;
   const out = sanitizeWireMetadata(payload);
   const rawPop = Array.isArray(payload.popular_pins)
-    ? sanitizePopularPinsList(payload.popular_pins, { term: out.term || '' })
+    ? sanitizePopularPinsList(payload.popular_pins, { term: payload.term || '' })
     : [];
   out.collage_images = backfillCollageImagesFromPopularPins(out.collage_images, rawPop, 9);
-  const effective = buildEffectivePopularPins(rawPop, out.collage_images, out.term || '');
+  const effective = buildEffectivePopularPins(rawPop, out.collage_images, out.term || '', { decodeText: false });
   out.popular_pins = effective;
   out.effective_popular_pins = effective;
   return out;

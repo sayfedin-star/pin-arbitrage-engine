@@ -14,16 +14,12 @@ import { getCampaignFoldersPageHtml } from '../src/ui/folders/index.mjs';
 import { getNewbornPageHtml } from '../src/ui/newborn/index.mjs';
 import { getKeywordsPageHtml } from '../src/ui/keywords/index.mjs';
 import { getRadarPageHtml } from '../src/ui/radar/index.mjs';
-import {
-  assertAlpineTemplateBindings,
-  instantiateStudioWithShell
-} from './helpers/ui-shell-alpine-audit.mjs';
+import { assertAlpineTemplateBindings, instantiateStudioWithShell } from './helpers/ui-shell-alpine-audit.mjs';
 
 const okJson = (body, status = 200) => new Response(JSON.stringify(body), { status, headers: { 'content-type': 'application/json' } });
 
 function createDeferred() {
-  let resolve;
-  let reject;
+  let resolve; let reject;
   const promise = new Promise((res, rej) => { resolve = res; reject = rej; });
   return { promise, resolve, reject };
 }
@@ -390,29 +386,13 @@ describe('32. Stage A UI Fixes — F-07 Radar Per-Source Errors & domainsGate + 
     await allP;
     assert.equal(app.errors.pulse, '');
     assert.equal(app.errorMessage, app.errors.domains, 'loadPulse success must preserve domains error');
-
-    domainsMode = 'ok';
-    await app.loadDomains();
-    assert.equal(app.errorMessage, '');
-
-    pulseMode = 'fail';
-    await app.loadPulse();
-    assert.equal(app.errorMessage, 'Pulse timed out');
-    pulseMode = 'ok';
-    await app.loadPulse();
-    assert.equal(app.errorMessage, '');
-
-    creatorsMode = 'fail';
-    await app.loadCreators();
-    assert.equal(app.errors.creators, 'Creators unavailable');
-    assert.equal(app.errorMessage, 'Creators unavailable');
-    creatorsMode = 'ok';
-    await app.loadCreators();
-    assert.equal(app.errorMessage, '');
-
+    domainsMode = 'ok'; await app.loadDomains(); assert.equal(app.errorMessage, '');
+    pulseMode = 'fail'; await app.loadPulse(); assert.equal(app.errorMessage, 'Pulse timed out');
+    pulseMode = 'ok'; await app.loadPulse(); assert.equal(app.errorMessage, '');
+    creatorsMode = 'fail'; await app.loadCreators(); assert.equal(app.errors.creators, 'Creators unavailable'); assert.equal(app.errorMessage, 'Creators unavailable');
+    creatorsMode = 'ok'; await app.loadCreators(); assert.equal(app.errorMessage, '');
     domainsMode = 'deferred';
-    const d1 = app.loadDomains();
-    const d2 = app.loadDomains();
+    const [d1, d2] = [app.loadDomains(), app.loadDomains()];
     assert.equal(domainSignals.at(-2)?.aborted, true);
     domainDefs[1].resolve(okJson({ success: true, domains: [{ domain: 'fresh.example', total_pins: 8 }], overview: { total_domains: 1, total_pins: 8 } }));
     await d2;
@@ -421,9 +401,10 @@ describe('32. Stage A UI Fixes — F-07 Radar Per-Source Errors & domainsGate + 
     assert.deepEqual(Array.from(app.domains, (d) => d.domain), ['fresh.example']);
   });
 
-  it('F-09: eliminates all 4 unguarded <img :src="safeUrl(...)"> tags and passes Alpine VM template bindings', () => {
+  it('F-09: eliminates all unguarded <img :src="safeUrl(...)"> tags across inbox, crossover, taxonomy, keywords & radar and passes Alpine VM template bindings', () => {
     const inboxHtml = getCampaignFoldersPageHtml('42', 'inbox');
     const crossoverHtml = getCampaignFoldersPageHtml('42', 'crossover');
+    const taxonomyHtml = getCampaignFoldersPageHtml('42', 'taxonomy');
     const keywordsHtml = getKeywordsPageHtml('boho-lamp', '', '42');
     const radarHtml = getRadarPageHtml('pulse', '42');
 
@@ -431,32 +412,19 @@ describe('32. Stage A UI Fixes — F-07 Radar Per-Source Errors & domainsGate + 
     assert.ok(inboxHtml.includes('<template x-if="safeImg(item.image_url)">'));
     assert.equal(crossoverHtml.includes(':src="safeUrl(sp.image_url'), false);
     assert.ok(crossoverHtml.includes('<template x-if="safeImg(sp.image_url)">'));
-    assert.equal(crossoverHtml.includes(':src="safeUrl(mp.image_url'), false);
-    assert.ok(crossoverHtml.includes('<template x-if="safeImg(mp.image_url)">'));
+    assert.equal(taxonomyHtml.includes(':src="safeUrl('), false);
+    assert.ok(taxonomyHtml.includes('<template x-if="sharedMatrixPinThumbUrl(pin)">'));
     assert.equal(keywordsHtml.includes(':src="safeUrl(hoverPreview.src)'), false);
     assert.ok(keywordsHtml.includes('<template x-if="hoverPreview.open && safeImg(hoverPreview.src)">'));
 
     const fRig = makeRig('folders', "foldersApp('42', 'crossover')", '/campaigns/42');
     const kRig = makeRig('keywords', 'keywordStudio()', '/campaigns/42/keywords');
     const rRig = makeRig('radar', 'window.radarApp()', '/radar', { pageData: { initialTab: 'pulse', folderId: '42' } });
-
     for (const app of [fRig.appInstance, kRig.appInstance]) {
-      assert.equal(app.safeImg(''), '');
-      assert.equal(app.safeImg(null), '');
-      assert.equal(app.safeImg('javascript:alert(1)'), '');
-      assert.equal(app.safeImg('https://i.pinimg.com/736x/a.jpg'), 'https://i.pinimg.com/736x/a.jpg');
+      assert.deepEqual([app.safeImg(''), app.safeImg(null), app.safeImg('javascript:alert(1)'), app.safeImg('https://i.pinimg.com/736x/a.jpg')], ['', '', '', 'https://i.pinimg.com/736x/a.jpg']);
     }
-
-    for (const [label, html, rig] of [
-      ['stage-a folders crossover', crossoverHtml, fRig],
-      ['stage-a folders inbox', inboxHtml, fRig],
-      ['stage-a keywords studio', keywordsHtml, kRig],
-      ['stage-a radar', radarHtml, rRig]
-    ]) {
-      assertAlpineTemplateBindings({
-        html, appInstance: rig.appInstance, win: rig.win, doc: rig.doc, storage: rig.storage,
-        extraScopes: [rig.wsSwitcherApp, rig.cmdPaletteApp], label
-      });
+    for (const [label, html, rig] of [['stage-a folders crossover', crossoverHtml, fRig], ['stage-a folders inbox', inboxHtml, fRig], ['stage-a keywords studio', keywordsHtml, kRig], ['stage-a radar', radarHtml, rRig]]) {
+      assertAlpineTemplateBindings({ html, appInstance: rig.appInstance, win: rig.win, doc: rig.doc, storage: rig.storage, extraScopes: [rig.wsSwitcherApp, rig.cmdPaletteApp], label });
     }
   });
 });

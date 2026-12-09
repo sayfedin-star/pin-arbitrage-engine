@@ -143,7 +143,7 @@ describe('20. Phase C — Creator Studio API, Isolation & Latest-Pins Previews',
     assert.ok(trackedCalls.length >= 2 && trackedCalls.every((c) => c.sql.includes('source_folder_id =') && c.values.includes(12)), 'tracked-pins must filter by source_folder_id');
   });
 
-  it('separates www vs pidgets CBs on latest-pins, unlocks zero-cookie board latest-pins in metrics_only, and mounts exact 177 total / 147 /api/* routes', async () => {
+  it('separates www vs pidgets CBs on latest-pins, unlocks zero-cookie board latest-pins in metrics_only, and mounts exact 181 total / 151 /api/* routes', async () => {
     const sql = createMockSql((q, vals) => {
       if (/FROM workspaces w/i.test(q)) return WORKSPACES_FIXTURE;
       if (/creator_workspaces/i.test(q)) {
@@ -177,13 +177,18 @@ describe('20. Phase C — Creator Studio API, Isolation & Latest-Pins Previews',
     resetPinterestCircuitBreaker();
     try {
       await app.ready();
-      // Route count check: 177 total / 147 /api/* (-1 retired blueprint, +1 related-pins/track)
+      // Route count check: 181 total / 151 /api/* (+4 Phase 4 S2B taxonomy endpoints)
       const apiRoutes = [...mountedRoutes].filter((k) => k.includes(' /api/'));
-      assert.ok(mountedRoutes.has('GET /api/creators/:username/boards/:boardId/latest-pins') && mountedRoutes.has('POST /api/domains/enrich') && mountedRoutes.has('POST /api/pins/:pin_id/related-pins/track'));
-      assert.ok(mountedRoutes.has('GET /api/keywords/:keywordId/newborn') && mountedRoutes.has('POST /api/keywords/:keywordId/newborn/extract') && mountedRoutes.has('GET /pulse'));
+      for (const r of [
+        'GET /api/creators/:username/boards/:boardId/latest-pins', 'POST /api/domains/enrich',
+        'POST /api/pins/:pin_id/related-pins/track', 'GET /api/keywords/:keywordId/newborn',
+        'POST /api/keywords/:keywordId/newborn/extract', 'GET /pulse',
+        'GET /api/folders/:id/taxonomy', 'GET /api/folders/:id/taxonomy/pins',
+        'POST /api/folders/:id/taxonomy/sync', 'POST /api/keywords/:keywordId/taxonomy/sync'
+      ]) assert.ok(mountedRoutes.has(r), `Missing route: ${r}`);
       assert.equal(mountedRoutes.has('GET /api/domains/blueprint'), false, 'Retired GET /api/domains/blueprint must be removed');
-      assert.equal(mountedRoutes.size, 177, `Expected exact 177 mounted non-HEAD routes (Phase 4 S2A), got ${mountedRoutes.size}`);
-      assert.equal(apiRoutes.length, 147, `Expected exact 147 mounted /api/* routes (Phase 4 S2A), got ${apiRoutes.length}`);
+      assert.equal(mountedRoutes.size, 181, `Expected exact 181 mounted non-HEAD routes (Phase 4 S2B), got ${mountedRoutes.size}`);
+      assert.equal(apiRoutes.length, 151, `Expected exact 151 mounted /api/* routes (Phase 4 S2B), got ${apiRoutes.length}`);
 
       // A. Board latest-pins happy path (full_sweep + metrics_only + group-board owner URL parsing + pin_id dedup)
       const boardFetchUrls = [];
@@ -424,20 +429,14 @@ describe('20. Phase C — Pinterest Extraction & Hydration Speedups', () => {
     const aimd = new AimdConcurrencyController();
     for (let i = 0; i < 100; i++) aimd.recordSuccess('widgets', 120, 200);
     assert.equal(aimd.getLimit('widgets'), 8, 'widgets AIMD max must be 8');
-
-    const fastDelays = [];
+    const [fastDelays, slowDelays] = [[], []];
     const ids100 = Array.from({ length: 100 }, (_, i) => String(95000000000001 + i));
-    await withMockedGlobalFetch(async () => new Response(JSON.stringify({ data: [] }), { status: 200, headers: { 'content-type': 'application/json' } }), async () => {
-      await fetchPinsBatchFromPidgets(ids100, { concurrency: 1, aimdController: aimd, sleepFn: async (ms) => { fastDelays.push(ms); } });
-    });
+    const emptyPidgets = async () => new Response(JSON.stringify({ data: [] }), { status: 200, headers: { 'content-type': 'application/json' } });
+    await withMockedGlobalFetch(emptyPidgets, () => fetchPinsBatchFromPidgets(ids100, { concurrency: 1, aimdController: aimd, sleepFn: async (ms) => { fastDelays.push(ms); } }));
     assert.deepEqual(fastDelays, [25], 'Inter-chunk delay must be 25ms when widgets AIMD limit >= 4');
-
     const lowAimd = new AimdConcurrencyController();
     lowAimd.recordFailure('widgets', 429);
-    const slowDelays = [];
-    await withMockedGlobalFetch(async () => new Response(JSON.stringify({ data: [] }), { status: 200, headers: { 'content-type': 'application/json' } }), async () => {
-      await fetchPinsBatchFromPidgets(ids100, { concurrency: 1, aimdController: lowAimd, sleepFn: async (ms) => { slowDelays.push(ms); } });
-    });
+    await withMockedGlobalFetch(emptyPidgets, () => fetchPinsBatchFromPidgets(ids100, { concurrency: 1, aimdController: lowAimd, sleepFn: async (ms) => { slowDelays.push(ms); } }));
     assert.ok(slowDelays.length === 1 && slowDelays[0] >= 50, `Inter-chunk delay must back off >= 50ms when AIMD limit < 4, got ${slowDelays}`);
   });
 });

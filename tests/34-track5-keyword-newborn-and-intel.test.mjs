@@ -353,40 +353,40 @@ describe('34. Track 5 — SERP Intelligence V6 Bento & Trends Popular Pins Colla
     assert.deepEqual(hydratedSummary.v6_bento.repin_benchmarks, { median_repins: 100, p75_repins: 125, repin_to_save_ratio: 0.5, hydrated_count: 2 });
   });
 
-  it('normalizes popular_pins with saves & save_count, backfills 736x collage_images (<=12), and exposes effective_popular_pins', async () => {
+  it('normalizes popular_pins via Zero-Cookie term_images 736x collage (<=9), heals empty cache, and emits 0 /pin/:id links', async () => {
     const norm = sanitizePopularPinsList([
       { pin_id: '100000000001', title: 'Cozy &amp; Warm', image_url: 'https://i.pinimg.com/236x/ab/cd/ef/a.jpg', domain: 'cozy.com', save_count: 321 }
     ]);
     assert.equal(norm.length, 1);
-    assert.deepEqual([norm[0].saves, norm[0].save_count, norm[0].title, norm[0].link], [321, 321, 'Cozy & Warm', 'https://www.pinterest.com/pin/100000000001/']);
+    assert.deepEqual(
+      [norm[0].pin_id, norm[0].saves, norm[0].save_count, norm[0].source, norm[0].title, norm[0].image_url, norm[0].link],
+      ['', 0, 0, 'trends_collage', 'Cozy & Warm', 'https://i.pinimg.com/736x/ab/cd/ef/a.jpg', 'https://www.pinterest.com/search/pins/?q=Cozy%20%26%20Warm']
+    );
 
-    // Live popular pins with empty collage_images -> backfills up to 12 736x URLs & sets effective_popular_pins
-    const mockResults = Array.from({ length: 14 }, (_, i) => ({
-      type: 'pin',
-      id: `91000000000${String(i + 1).padStart(2, '0')}`,
-      title: `Trend Pin ${i + 1}`,
-      domain: `blog${i + 1}.com`,
-      link: `https://blog${i + 1}.com/post`,
-      images: { '236x': { url: `https://i.pinimg.com/236x/11/22/33/${String(i + 1).padStart(32, '0')}.jpg` } },
-      aggregated_pin_data: { aggregated_stats: { saves: (i + 1) * 10 } }
-    }));
-
+    // Live popular pins strictly backed by term_images -> caps at 9, promotes 236x -> 736x, 0 /pin/:id links
+    const mockImages = Array.from({ length: 14 }, (_, i) =>
+      `https://i.pinimg.com/236x/11/22/33/${String(i + 1).padStart(32, '0')}.jpg`
+    );
     const popRes = await fetchPinterestTrendsPopularPins(null, 'cozy soup', 'US', true, {
-      includeCollage: false,
-      fetchImpl: async () => new Response(JSON.stringify({ resource_response: { data: { results: mockResults } } }), {
-        status: 200, headers: { 'content-type': 'application/json' }
-      })
+      fetchImpl: async (url) => {
+        assert.ok(String(url).includes('trends.pinterest.com/term_images/'));
+        return new Response(JSON.stringify({ 'cozy soup': mockImages }), {
+          status: 200, headers: { 'content-type': 'application/json' }
+        });
+      }
     });
     assert.equal(popRes.success, true);
-    assert.equal(popRes.popular_pins[0].saves, 10);
-    assert.equal(popRes.popular_pins[0].save_count, 10);
-    assert.equal(popRes.collage_images.length, 12, 'Backfilled collage_images must cap at 12');
-    assert.ok(popRes.collage_images.every((u) => u.includes('/736x/')), 'Backfilled collage_images must promote 236x -> 736x');
-    assert.equal(popRes.effective_popular_pins.length, 14);
+    assert.equal(popRes.source, 'trends_collage');
+    assert.equal(popRes.collage_images.length, 9, 'term_images collage_images must cap strictly at 9');
+    assert.ok(popRes.collage_images.every((u) => u.includes('/736x/')), 'collage_images must promote 236x -> 736x');
+    assert.equal(popRes.popular_pins.length, 9);
+    assert.equal(popRes.effective_popular_pins.length, 9);
+    assert.ok(popRes.popular_pins.every((p) => p.pin_id === '' && p.source === 'trends_collage' && p.link === 'https://www.pinterest.com/search/pins/?q=cozy%20soup'));
 
-    // Cached trends_service payload with empty collage_images & popular_pins -> backfills collage_images & exposes effective_popular_pins
+    // Cached trends_service payload with empty collage_images heals via term_images & falls back to 474x->736x popular_pins when readOnly
     clearInterestVolumeCaches();
     const cacheSql = createMockSql((q) => {
+      if (/FROM trends_cache/i.test(q) && /cache_kind\s*=\s*'term_images'/i.test(q)) return [];
       if (/FROM trends_cache/i.test(q)) {
         return [{
           payload: {
@@ -398,10 +398,10 @@ describe('34. Track 5 — SERP Intelligence V6 Bento & Trends Popular Pins Colla
       }
       return [];
     });
-    const trRes = await fetchPinterestTrends('cozy soup', 'US', false, { sql: cacheSql, readOnly: true });
+    const trRes = await fetchPinterestTrends('cozy soup', 'US', false, { sql: cacheSql, readOnly: true, includeCollage: false });
     assert.equal(trRes.success, true);
     assert.deepEqual(trRes.collage_images, ['https://i.pinimg.com/736x/aa/bb/cc/soup.jpg']);
     assert.equal(trRes.effective_popular_pins.length, 1);
-    assert.deepEqual([trRes.effective_popular_pins[0].saves, trRes.effective_popular_pins[0].save_count], [77, 77]);
+    assert.deepEqual([trRes.effective_popular_pins[0].pin_id, trRes.effective_popular_pins[0].source, trRes.effective_popular_pins[0].link], ['', 'trends_collage', 'https://www.pinterest.com/search/pins/?q=cozy%20soup']);
   });
 });

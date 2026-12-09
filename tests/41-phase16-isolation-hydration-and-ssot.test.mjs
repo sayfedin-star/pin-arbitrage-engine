@@ -57,7 +57,7 @@ const makeGridPin = (id, title = 'Grid Pin', overrides = {}) => ({
 });
 
 describe('41. Phase 1.6 Closure — Capability Isolation, Unhydrated Metric Truth, Partial-Index Parity & SSOT', () => {
-  it('P0-1 & P0-2: guest_only_discovery=true isolates strictly to Discovery Studio while preserving Vault auth in Related, Lens, SERP & Trends', async () => {
+  it('P0-1 & P0-2: guest_only_discovery=true isolates to Discovery Studio while preserving Vault auth in Related, Lens & SERP and keeping Trends Zero-Cookie', async () => {
     const guestWsRow = {
       workspace_id: 1, guest_only_discovery: true, pinterest_cookie_enc: ENC_WS1_COOKIE, cookie_health: 'valid',
       pin_graph_rules: { engine_mode: 'seo_pure', min_repins: 1500, max_pin_age_days: 365, seed_dedup_days: 14 }
@@ -131,17 +131,18 @@ describe('41. Phase 1.6 Closure — Capability Isolation, Unhydrated Metric Trut
     assert.ok(serpCalls.some((c) => c.url.includes('BaseSearchResource') && c.cookie.includes('_pinterest_sess=')));
 
     const trendCalls = [];
-    await fetchPinterestTrendsPopularPins(routeSql, 'cozy lamp', 'US', true, {
+    const trendPop = await fetchPinterestTrendsPopularPins(routeSql, 'cozy lamp', 'US', true, {
       workspaceId: 1,
       skipCacheWrite: true,
-      includeCollage: false,
       env: { COOKIE_ENCRYPTION_KEY: TEST_ENC_KEY },
       fetchImpl: async (url, opts) => {
-        trendCalls.push({ url: String(url), cookie: opts?.cookie || opts?.headers?.Cookie || opts?.headers?.cookie || '' });
-        return okJson({ resource_response: { data: { results: [makeGridPin('500000000044')] } } });
+        trendCalls.push({ url: String(url), zone: opts?.zone, cookie: opts?.cookie || opts?.headers?.Cookie || opts?.headers?.cookie || '' });
+        return okJson({ 'cozy lamp': ['https://i.pinimg.com/236x/aa/bb/cc/lamp.jpg'] });
       }
     });
-    assert.ok(trendCalls.some((c) => c.url.includes('BaseSearchResource') && c.cookie.includes('_pinterest_sess=')));
+    assert.equal(trendPop.success, true);
+    assert.ok(trendCalls.some((c) => c.url.includes('trends.pinterest.com/term_images/') && c.zone === 'ZERO_COOKIE'));
+    assert.equal(trendCalls.some((c) => c.url.includes('BaseSearchResource') || c.cookie.includes('_pinterest_sess=')), false);
   });
 
   it('P1-1: preserves unhydrated grid repin_count=0 as NULL until hydrated, prevents premature gating/UMP pollution & preserves quick-mode timestamps', async () => {
@@ -240,7 +241,7 @@ describe('41. Phase 1.6 Closure — Capability Isolation, Unhydrated Metric Trut
     assert.equal(fallbackCalled, false);
   });
 
-  it('P1-2: emits matching partial-index predicates (IS NOT NULL AND <> \'\') across all 3 Tier-2 image_signature resolvers', async () => {
+  it('P1-2: emits matching partial-index predicates (IS NOT NULL AND <> \'\') across both Tier-2 image_signature resolvers (0 in Trends)', async () => {
     const sig = 'a1b2c3d4e5f6a1b2c3d4e5f6a1b2c3d4';
     const capturedSql = [];
     const sql = createMockSql((q) => {
@@ -265,14 +266,11 @@ describe('41. Phase 1.6 Closure — Capability Isolation, Unhydrated Metric Trut
     await fetchPinterestTrendsPopularPins(sql, 'cozy lamp', 'US', true, {
       workspaceId: 1,
       skipCacheWrite: true,
-      includeCollage: false,
-      fetchImpl: async () => okJson({
-        resource_response: { data: { results: [{ type: 'pin', id: 'e1_opaque_token_3', title: 'Trends E1 Pin', images: { '736x': { url: `https://i.pinimg.com/736x/a1/b2/c3/${sig}.jpg` } } }] } }
-      })
+      fetchImpl: async () => okJson({ 'cozy lamp': [`https://i.pinimg.com/236x/a1/b2/c3/${sig}.jpg`] })
     });
 
     const sigQueries = capturedSql.filter((q) => q.includes('ump.image_signature = g.image_signature'));
-    assert.equal(sigQueries.length, 3, `Expected 3 Tier-2 image_signature JOIN queries; got ${sigQueries.length}`);
+    assert.equal(sigQueries.length, 2, `Expected 2 Tier-2 image_signature JOIN queries (0 from Trends); got ${sigQueries.length}`);
     for (const q of sigQueries) {
       assert.ok(q.includes('ump.image_signature IS NOT NULL'));
       assert.ok(q.includes("ump.image_signature <> ''"));

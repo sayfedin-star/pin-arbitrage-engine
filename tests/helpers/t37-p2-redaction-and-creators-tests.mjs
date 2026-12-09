@@ -327,20 +327,25 @@ export async function runRedactionAndTrendsClosureTests() {
   assert.ok(popErrRes.error.includes('[REDACTED_DATABASE_URL]'));
   assert.ok(popErrRes.error.includes('[REDACTED_COOKIE]'));
 
-  // C-1: BaseSearchResource/get MUST send page_size: 25 in fetchPinterestTrendsPopularPins
+  // C-1: fetchPinterestTrendsPopularPins strictly uses Zero-Cookie POST trends.pinterest.com/term_images/ (0 BaseSearchResource)
   let capturedPopUrl = '';
+  let capturedPopOpts = null;
   const popOkRes = await fetchPinterestTrendsPopularPins(null, 'autumn pasta', 'US', true, {
-    includeCollage: false,
-    fetchImpl: async (url) => {
+    fetchImpl: async (url, opts) => {
       capturedPopUrl = String(url);
-      return new Response(JSON.stringify({ resource_response: { data: { results: [] } } }), { status: 200 });
+      capturedPopOpts = opts || {};
+      return new Response(JSON.stringify({ 'autumn pasta': ['https://i.pinimg.com/236x/aa/bb/cc/p.jpg'] }), {
+        status: 200,
+        headers: { 'content-type': 'application/json' }
+      });
     }
   });
   assert.equal(popOkRes.success, true);
-  assert.ok(capturedPopUrl.includes('BaseSearchResource/get'));
-  const popOpts = JSON.parse(new URL(capturedPopUrl).searchParams.get('data'))?.options;
-  assert.equal(popOpts?.page_size, 25, 'fetchPinterestTrendsPopularPins BaseSearchResource/get must use page_size: 25');
-  assert.equal(popOpts?.scope, 'pins');
+  assert.ok(capturedPopUrl.includes('trends.pinterest.com/term_images/'));
+  assert.equal(capturedPopOpts.method, 'POST');
+  assert.equal(capturedPopOpts.zone, 'ZERO_COOKIE');
+  assert.equal(popOkRes.source, 'trends_collage');
+  assert.deepEqual(popOkRes.collage_images, ['https://i.pinimg.com/736x/aa/bb/cc/p.jpg']);
 
   // B-2 + Sibling: fetchPinterestTrends inner catch redacts warn & returned error outside CI AND rethrows PG 42703
   const { result: trErrRes, warns: trWarns } = await withCapturedConsoleOutsideCi(async () =>
