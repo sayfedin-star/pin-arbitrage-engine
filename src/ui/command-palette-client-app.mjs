@@ -78,6 +78,7 @@ export function getAppSidebarClientScriptCode() {
             cmdSafeUrl(url) {
               if (!url || typeof url !== 'string') return '#';
               var s = url.trim();
+              if (/^https:[/][/]www[.]pinterest[.]com[/]pin[/][0-9]{10,30}[/]?$/.test(s)) return s;
               return (s.startsWith('/') && !s.startsWith('//') && s.charCodeAt(1) !== 92) ? s : '#';
             },
 
@@ -112,13 +113,13 @@ export function getAppSidebarClientScriptCode() {
               if (/^[0-9]{10,30}$/.test(q)) {
                 var hasExactPin = (res.pins || []).some(function(p) { return String(p.pin_id || '') === q; });
                 if (!hasExactPin) {
-                  directItems.push({ uid: 'direct-pin-' + q, idx: idx++, kind: 'action', title: 'Inspect Pin #' + q, subtitle: 'Open Pin Dossier', metric: 'Pin ID', iconGlyph: '#', iconClass: SLATE_BADGE, url: '/pin/' + encodeURIComponent(q) });
+                  directItems.push({ uid: 'direct-pin-' + q, idx: idx++, kind: 'action', isExternal: true, title: 'Open Pin #' + q + ' on Pinterest', subtitle: 'Not indexed in workspace — opens Pinterest in new tab', metric: 'Pinterest', iconGlyph: '#', iconClass: SLATE_BADGE, url: 'https://www.pinterest.com/pin/' + encodeURIComponent(q) + '/' });
                 }
               } else if (q.indexOf('.') !== -1 && q.indexOf(' ') === -1) {
-                var qLowerDom = q.toLowerCase().replace(/^https?:[/][/]/i, '').replace(/^www[.]/i, '').split('/')[0];
+                var qLowerDom = q.toLowerCase().replace(/^https?:[/][/]/i, '').split(/[/?#]/)[0].replace(/:[0-9]+$/, '').replace(/^www[.]/i, '');
                 var hasExactDom = (res.domains || []).some(function(d) { return String(d.domain || '').toLowerCase() === qLowerDom; });
                 if (!hasExactDom && qLowerDom.indexOf('.') !== -1) {
-                  directItems.push({ uid: 'direct-domain-' + qLowerDom, idx: idx++, kind: 'action', title: 'Open Domain Dossier: ' + qLowerDom, subtitle: 'Direct domain lookup', metric: 'Domain', iconGlyph: 'D', iconClass: SLATE_BADGE, url: '/domains/' + encodeURIComponent(qLowerDom) });
+                  directItems.push({ uid: 'direct-domain-' + qLowerDom, idx: idx++, kind: 'action', title: 'Search Domain Radar: ' + qLowerDom, subtitle: '/domains?search=' + encodeURIComponent(qLowerDom), metric: 'Domain Radar', iconGlyph: 'D', iconClass: SLATE_BADGE, url: '/domains?search=' + encodeURIComponent(qLowerDom) });
                 }
               }
               if (directItems.length > 0) sections.push({ key: 'direct', title: 'Direct Jump', badge: '', items: directItems });
@@ -353,7 +354,13 @@ export function getAppSidebarClientScriptCode() {
               if (safe && safe !== '#') {
                 this.closeCmd();
                 if (typeof window !== 'undefined') {
-                  window.location.href = safe;
+                  if (safe.startsWith('https://')) {
+                    if (typeof window.open === 'function') {
+                      window.open(safe, '_blank', 'noopener,noreferrer');
+                    }
+                  } else {
+                    window.location.href = safe;
+                  }
                 }
               }
             },
@@ -366,10 +373,22 @@ export function getAppSidebarClientScriptCode() {
               }
               var q = this.cmdTrimmed;
               if (!q) return;
+              var res = this.cmdResults || { domains: [], pins: [] };
               if (/^[0-9]{10,30}$/.test(q)) {
-                this.navigateToCmdUrl('/pin/' + encodeURIComponent(q));
+                var exactPin = (res.pins || []).find(function(p) { return String(p.pin_id || '') === q; });
+                if (exactPin) {
+                  this.navigateToCmdUrl(exactPin.url || ('/pin/' + encodeURIComponent(q)));
+                } else {
+                  this.navigateToCmdUrl('https://www.pinterest.com/pin/' + encodeURIComponent(q) + '/');
+                }
               } else if (q.indexOf('.') !== -1 && q.indexOf(' ') === -1) {
-                this.navigateToCmdUrl('/domains/' + encodeURIComponent(q));
+                var qHost = q.toLowerCase().replace(/^https?:[/][/]/i, '').split(/[/?#]/)[0].replace(/:[0-9]+$/, '').replace(/^www[.]/i, '');
+                var exactDom = (res.domains || []).find(function(d) { return String(d.domain || '').toLowerCase() === qHost; });
+                if (exactDom) {
+                  this.navigateToCmdUrl(exactDom.url || ('/domains/' + encodeURIComponent(qHost)));
+                } else {
+                  this.navigateToCmdUrl('/domains?search=' + encodeURIComponent(qHost || q));
+                }
               } else {
                 this.navigateToCmdUrl('/keywords?search=' + encodeURIComponent(q));
               }

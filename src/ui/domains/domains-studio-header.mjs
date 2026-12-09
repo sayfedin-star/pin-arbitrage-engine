@@ -74,7 +74,7 @@ export function getDomainsStudioHeaderHtml() {
             </div>
           </div>
 
-          <!-- Header Actions: 1-Click Watchlist + Attack Plan + Enrichment -->
+          <!-- Header Actions: 1-Click Watchlist + Enrichment -->
           <div class="flex items-center gap-2 flex-wrap">
             <template x-if="!isOrganicDomain(dossierDomain)">
               <button type="button"
@@ -83,16 +83,11 @@ export function getDomainsStudioHeaderHtml() {
                       :aria-pressed="isDomainWatchlisted(dossierDomain)"
                       class="px-3 py-1.5 rounded-lg text-xs font-semibold transition inline-flex items-center gap-1.5 cursor-pointer disabled:opacity-50 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-slate-500"
                       :class="isDomainWatchlisted(dossierDomain) ? 'bg-slate-900 text-white hover:bg-slate-800 dark:bg-slate-100 dark:text-slate-900 dark:hover:bg-white' : 'bg-white dark:bg-slate-950 hover:bg-slate-100 dark:hover:bg-slate-800 text-slate-800 dark:text-slate-200 border border-slate-300 dark:border-slate-700'">
-                <i :data-lucide="isDomainWatchlisted(dossierDomain) ? 'check' : 'plus'" class="w-3.5 h-3.5 shrink-0" aria-hidden="true"></i>
+                <span x-show="isDomainWatchlisted(dossierDomain)" class="inline-flex items-center"><i data-lucide="check" class="w-3.5 h-3.5 shrink-0" aria-hidden="true"></i></span>
+                <span x-show="!isDomainWatchlisted(dossierDomain)" class="inline-flex items-center"><i data-lucide="plus" class="w-3.5 h-3.5 shrink-0" aria-hidden="true"></i></span>
                 <span x-text="isDomainWatchlisted(dossierDomain) ? 'Watchlisted' : 'Watchlist'"></span>
               </button>
             </template>
-            <button type="button" @click="openBlueprintModal(dossierDomain)"
-                    class="px-3 py-1.5 rounded-lg bg-slate-900 hover:bg-slate-800 text-white dark:bg-slate-100 dark:text-slate-900 dark:hover:bg-white text-xs font-semibold transition inline-flex items-center gap-1.5 cursor-pointer focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-slate-500"
-                    title="Generate competitive Attack Plan">
-              <i data-lucide="zap" class="w-3.5 h-3.5 shrink-0" aria-hidden="true"></i>
-              <span>Attack Plan</span>
-            </button>
             <template x-if="!isOrganicDomain(dossierDomain)">
               <div class="flex items-center gap-2">
                 <button type="button" @click="recheckAgeForDossier()"
@@ -242,7 +237,7 @@ export function getDomainsStudioHeaderHtml() {
                x-text="formatNumber(dossierData?.summary?.total_pins || 0)"></div>
           <div class="text-[11px] text-slate-500 dark:text-slate-400 truncate max-w-full"
                :title="'Age range: ' + formatAgeRange(dossierData?.summary?.min_pin_age_days, dossierData?.summary?.max_pin_age_days)"
-               x-text="formatNumber(dossierData?.summary?.active_pins_count || 0) + ' Active · ' + formatNumber(dossierData?.summary?.displaced_total_count || 0) + ' Vault · ' + formatNumber(dossierData?.summary?.catalog_only_pins_count || 0) + ' Catalog'"></div>
+               x-text="formatNumber(dossierData?.summary?.active_pins_count || 0) + ' Active · ' + formatNumber(dossierData?.summary?.displaced_total_count || 0) + ' Vault'"></div>
         </button>
 
         <!-- 5. Keywords -->

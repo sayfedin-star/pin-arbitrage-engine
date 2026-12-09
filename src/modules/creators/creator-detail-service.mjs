@@ -9,6 +9,7 @@
 import { toNullableInt } from '../../lib/validators.mjs';
 import { PINTEREST_CEILING_VALUE } from '../../core/pinterest/index.mjs';
 import { isPinterestInternalDomain } from '../domains/domain-constants.mjs';
+import { queryDomainsWithDossierSet } from '../domains/enrichment-scope-sql.mjs';
 import { decodeHtmlEntities, normalizePinterestUsername, toSafePrimitiveString } from '../../domain/normalizers.mjs';
 import { sanitizeHttpUrl, sanitizeWireMetadata, decodeWireBoardVase } from '../../domain/wire-sanitizer.mjs';
 import { parsePositiveWorkspaceId } from '../workspaces/context.mjs';
@@ -312,12 +313,26 @@ export async function getCompetitorDetail(sql, competitorIdOrUsername, {
   }
 
   const totalCatalogPins = Number(aggStats.total_catalog_pins || 0);
+  const rawList = typeof aggStats.domains_json === 'string'
+    ? (() => { try { return JSON.parse(aggStats.domains_json); } catch (_) { return []; } })()
+    : (Array.isArray(aggStats.domains_json) ? aggStats.domains_json : []);
+  const candidateDossierDomains = [
+    ...(resolvedPrimaryDomain ? [resolvedPrimaryDomain] : []),
+    ...rawList.map((d) => d?.domain).filter(Boolean)
+  ];
+  const dossierDomainSet = (wid && candidateDossierDomains.length > 0)
+    ? await queryDomainsWithDossierSet(sql, wid, candidateDossierDomains)
+    : new Set();
   const { domains, linkless_summary: linklessSummary } = formatCreatorDetailDomains({
-    rawDomains: aggStats.domains_json,
+    rawDomains: rawList,
     totalCatalogPins,
     linklessPinCount: aggStats.linkless_pin_count,
-    primaryDomain: resolvedPrimaryDomain
+    primaryDomain: resolvedPrimaryDomain,
+    dossierDomainSet
   });
+  const hasOfficialDomainDossier = Boolean(
+    resolvedPrimaryDomain && (dossierDomainSet.has(resolvedPrimaryDomain) || domains.some((d) => d.domain === resolvedPrimaryDomain && d.has_domain_dossier))
+  );
 
   const hasEcosystem = Boolean(resolvedPrimaryDomain);
   const domainEcosystem = {
@@ -369,6 +384,7 @@ export async function getCompetitorDetail(sql, competitorIdOrUsername, {
       boards_last_synced_at: profile.boards_last_synced_at || null,
       website_domain: resolvedPrimaryDomain || (decodedWebsiteUrl ? decodedWebsiteUrl.replace(/^https?:\/\//, '').replace(/\/.*$/, '') : ''),
       verified_domain: Boolean(resolvedPrimaryDomain || decodedWebsiteUrl),
+      has_official_domain_dossier: hasOfficialDomainDossier,
       notes: profile.bio ? decodeHtmlEntities(profile.bio) : (safeProfileMeta?.notes || 'No internal notes set for this competitor.'),
       last_pin_date: summary.latestPinDateStr
     },
@@ -380,6 +396,9 @@ export async function getCompetitorDetail(sql, competitorIdOrUsername, {
     strategy_age: { days: summary.strategyAgeDays, oldest_board_date: summary.oldestBoardDateStr },
     engagement: {
       total_saves: Number(aggStats.total_saves || 0),
+      total_repins: Number(aggStats.total_repins || 0),
+      total_catalog_saves: Number(aggStats.total_saves || 0),
+      total_catalog_repins: Number(aggStats.total_repins || 0),
       total_shares: Number(aggStats.total_shares || 0),
       delta_saves_24h: summary.deltaSaves24h,
       delta_repins_24h: summary.deltaRepins24h

@@ -74,8 +74,11 @@ export function renderCreatorsProfileUrls() {
                                       :title="item.sample_url || item.clean_slug"
                                       x-text="item.clean_slug"></button>
                               <div class="flex items-center gap-2 mt-0.5 text-[11px] font-mono tabular-nums text-slate-500 dark:text-slate-400">
-                                <template x-if="item.domain">
+                                <template x-if="item.domain && (item.has_domain_dossier === true || item.is_domain_watchlisted || isDomainWatchlisted(item.domain))">
                                   <a :href="'/domains/' + encodeURIComponent(item.domain)" class="hover:text-slate-900 dark:hover:text-slate-100 hover:underline" x-text="item.domain"></a>
+                                </template>
+                                <template x-if="item.domain && !(item.has_domain_dossier === true || item.is_domain_watchlisted || isDomainWatchlisted(item.domain))">
+                                  <a :href="safeUrl('https://' + item.domain)" target="_blank" rel="noopener noreferrer" class="hover:text-slate-900 dark:hover:text-slate-100 hover:underline" x-text="item.domain"></a>
                                 </template>
                                 <template x-if="item.sample_url">
                                   <a :href="safeUrl(item.sample_url)" target="_blank" rel="noopener noreferrer" aria-label="Open article URL" class="hover:text-slate-900 dark:hover:text-slate-100 inline-flex items-center">
@@ -139,11 +142,21 @@ export function renderCreatorsProfileUrls() {
                                 <span>Watchlist Domain</span>
                               </span>
                             </button>
-                            <a x-show="item.domain" :href="'/domains/' + encodeURIComponent(item.domain || '')"
-                               class="px-2.5 py-1 rounded-lg border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-900 hover:bg-slate-100 dark:hover:bg-slate-800 text-[11px] font-semibold text-slate-700 dark:text-slate-300 transition whitespace-nowrap inline-flex items-center gap-1">
-                              <span>Domain</span>
-                              <i data-lucide="external-link" class="w-3 h-3" aria-hidden="true"></i>
-                            </a>
+                            <template x-if="item.domain && (item.has_domain_dossier === true || item.is_domain_watchlisted || isDomainWatchlisted(item.domain))">
+                              <a :href="'/domains/' + encodeURIComponent(item.domain || '')"
+                                 class="px-2.5 py-1 rounded-lg border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-900 hover:bg-slate-100 dark:hover:bg-slate-800 text-[11px] font-semibold text-slate-700 dark:text-slate-300 transition whitespace-nowrap inline-flex items-center gap-1">
+                                <span>Domain</span>
+                                <i data-lucide="arrow-right" class="w-3 h-3" aria-hidden="true"></i>
+                              </a>
+                            </template>
+                            <template x-if="item.domain && !(item.has_domain_dossier === true || item.is_domain_watchlisted || isDomainWatchlisted(item.domain))">
+                              <a :href="safeUrl('https://' + item.domain)"
+                                 target="_blank" rel="noopener noreferrer"
+                                 class="px-2.5 py-1 rounded-lg border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-900 hover:bg-slate-100 dark:hover:bg-slate-800 text-[11px] font-semibold text-slate-700 dark:text-slate-300 transition whitespace-nowrap inline-flex items-center gap-1">
+                                <span>Visit</span>
+                                <i data-lucide="arrow-up-right" class="w-3 h-3" aria-hidden="true"></i>
+                              </a>
+                            </template>
                           </div>
                         </td>
                       </tr>
@@ -172,7 +185,10 @@ export function renderCreatorsProfileUrls() {
 
                   <div x-show="!isLoadingUrlPins && expandedUrlPins.length > 0" class="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-3">
                     <template x-for="up in expandedUrlPins" :key="up.pin_id">
-                      <a :href="'/pin/' + encodeURIComponent(up.pin_id)" @click.prevent="openPinDossier(up)"
+                      <a :href="getPinActionHref(up)"
+                         :target="hasPinDossier(up) ? null : '_blank'"
+                         :rel="hasPinDossier(up) ? null : 'noopener noreferrer'"
+                         @click.prevent="openPinDossier(up)"
                          class="flex items-center gap-3 p-2.5 rounded-xl border border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-900 hover:border-slate-400 dark:hover:border-slate-600 transition">
                         <template x-if="safeImg(up.image_url)">
                           <img :src="safeImg(up.image_url)" alt="" loading="lazy" class="w-11 h-14 rounded-lg object-cover border border-slate-200 dark:border-slate-800 shrink-0" onerror="if(window.handlePinImgError){window.handlePinImgError(this)}else{this.onerror=null}" />

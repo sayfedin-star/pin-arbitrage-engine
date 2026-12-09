@@ -6,7 +6,9 @@
  */
 
 import { escapeSqlWildcards } from '../../utils.mjs';
+import { normalizeExternalDomain } from '../../domain/pin-intelligence.mjs';
 import { sanitizeStoredCeilingDelta } from '../../core/pinterest/index.mjs';
+import { queryDomainsWithDossierSet } from '../domains/enrichment-scope-sql.mjs';
 import { workspaceOwnsCreatorSql, workspaceHasFullSweepCreatorSql } from '../workspaces/ownership-sql.mjs';
 import { sanitizeCreatorProfileWire } from './competitors-seeds-and-admin.mjs';
 
@@ -333,15 +335,27 @@ export async function listCompetitors(sql, { search = '', limit = 1000, offset =
 
     if (!Array.isArray(query)) return [];
 
-    return query.map((p) => {
+    const cleanedRows = query.map((p) => {
+      const clean = sanitizeCreatorProfileWire(p);
+      const normDom = normalizeExternalDomain(clean.website_url || '');
+      return { p, clean, normDom };
+    });
+    const candidateDomains = wid !== null
+      ? Array.from(new Set(cleanedRows.map((x) => x.normDom).filter(Boolean)))
+      : [];
+    const dossierDomainSet = (wid !== null && candidateDomains.length > 0)
+      ? await queryDomainsWithDossierSet(sql, wid, candidateDomains)
+      : new Set();
+
+    return cleanedRows.map(({ p, clean, normDom }) => {
       const mReach = Number(p.monthly_reach || 0);
       const pViews = Number(p.profile_views || 0);
-      const clean = sanitizeCreatorProfileWire(p);
       const isWatchlisted = Boolean(p.is_watchlisted);
 
       return {
         ...clean,
         handle: `@${p.username}`,
+        has_domain_dossier: Boolean(normDom && dossierDomainSet.has(normDom)),
         is_watchlisted: isWatchlisted,
         watchlist_id: p.watchlist_id != null ? Number(p.watchlist_id) : null,
         watchlist_sweep_mode: p.watchlist_sweep_mode || null,

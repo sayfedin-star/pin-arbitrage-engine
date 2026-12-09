@@ -22,12 +22,28 @@ export function getDashboardClientCrawlMembers() {
           return Boolean(wl && String(wl.sweep_mode || '').toLowerCase() === 'full_sweep' && !wl.is_paused);
         },
 
+        hasDomainInStudio(domOrObj) {
+          const isObj = Boolean(domOrObj && typeof domOrObj === 'object');
+          const raw = isObj ? (domOrObj.domain || domOrObj.website_domain || domOrObj.website_url || '') : domOrObj;
+          const clean = String(raw || '').trim().toLowerCase().replace(/^https?:\\/\\//i, '').split(/[/?#]/)[0].replace(/:\\d+$/, '').replace(/^www\\./, '');
+          if (!clean) return false;
+          if (isObj && (domOrObj.has_domain_dossier === true || domOrObj.is_watchlisted === true || domOrObj.is_domain_watchlisted === true)) {
+            return true;
+          }
+          if (typeof this.isDomainWatchlisted === 'function' && this.isDomainWatchlisted(clean)) {
+            return true;
+          }
+          return (this.activeCreatorDetail?.domains || []).some(
+            d => String(d?.domain || '').trim().toLowerCase().replace(/^www\\./, '') === clean &&
+              (d?.has_domain_dossier === true || d?.is_watchlisted === true)
+          );
+        },
+
         hasOfficialDomainInStudio() {
           const rawDom = String(this.activeCreatorDetail?.profile?.website_domain || '').trim().toLowerCase().replace(/^www\\./, '');
           if (!rawDom) return false;
-          return (this.activeCreatorDetail?.domains || []).some(
-            d => String(d?.domain || '').trim().toLowerCase().replace(/^www\\./, '') === rawDom && Number(d?.pin_count || 0) > 0
-          );
+          if (this.activeCreatorDetail?.profile?.has_official_domain_dossier === true) return true;
+          return this.hasDomainInStudio(rawDom);
         },
 
         isBoardSelected(boardId) {

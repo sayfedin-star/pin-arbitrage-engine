@@ -33,8 +33,7 @@ import {
 } from '../../src/modules/domains/whois-age-service.mjs';
 import {
   detectMarketingAngle,
-  getDomainDeepDossier,
-  generateDomainArbitrageBlueprint
+  getDomainDeepDossier
 } from '../../src/modules/domains/dossier-blueprint-service.mjs';
 import { decodeSafeDomainUrl } from '../../src/modules/domains/dossier-blueprint-analytics.mjs';
 import { consolidateDomainPins } from '../../src/modules/domains/dossier-blueprint-aggregators.mjs';
@@ -224,9 +223,6 @@ export async function runStatsBatchAndAnglesTests() {
   assert.equal(organicDossier.domain, 'uploaded by user');
   assert.equal(organicDossier.age_info.domain, 'uploaded by user');
   assert.equal(organicDossier.ad_info.domain, 'uploaded by user');
-
-  const bp = await generateDomainArbitrageBlueprint(createMockSql(() => []), 'etsy.com', { workspaceId: 1 });
-  assert.ok(bp && bp.domain === 'etsy.com');
 }
 
 export function runDomainWireSanitizerTests() {
@@ -239,7 +235,7 @@ export function runDomainWireSanitizerTests() {
   assert.equal(decodeSafeDomainUrl('//evil.example.com/xss.jpg'), '');
   assert.equal(decodeSafeDomainUrl(validImg), validImg);
 
-  const { pinsMap, catalogOnlyVisualPins } = consolidateDomainPins({
+  const { pinsMap } = consolidateDomainPins({
     serpPins: [
       {
         pin_id: '701000000001',
@@ -271,18 +267,18 @@ export function runDomainWireSanitizerTests() {
         destination_url: 'javascript:alert(4)',
         saves: 500
       },
-      // Catalog-only pin with poisoned image_url should be sanitized (and filtered out of visual pins)
+      // Discovered unranked pin with poisoned image_url should be sanitized cleanly
       {
         pin_id: '701000000003',
-        title: 'Poison Catalog Pin',
+        title: 'Poison Tracked Pin',
         image_url: 'javascript:alert(5)',
         destination_url: '&#106;avascript:alert(6)',
         saves: 300
       },
-      // Catalog-only pin with valid CDN image_url should stay visible
+      // Discovered unranked pin with valid CDN image_url should stay visible in pinsMap
       {
         pin_id: '701000000004',
-        title: 'Safe Catalog Pin',
+        title: 'Safe Tracked Pin',
         image_url: validImg,
         destination_url: validDest,
         saves: 250
@@ -294,12 +290,9 @@ export function runDomainWireSanitizerTests() {
   assert.equal(pinsMap.get('701000000001').destination_url, '');
   assert.equal(pinsMap.get('701000000002').image_url, validImg);
   assert.equal(pinsMap.get('701000000002').destination_url, validDest);
-  const poisonedCatalog = catalogOnlyVisualPins.find((p) => p.pin_id === '701000000003');
-  const safeCatalog = catalogOnlyVisualPins.find((p) => p.pin_id === '701000000004');
-  assert.ok(safeCatalog && safeCatalog.image_url === validImg && safeCatalog.destination_url === validDest);
-  if (poisonedCatalog) {
-    assert.equal(poisonedCatalog.image_url, '');
-    assert.equal(poisonedCatalog.destination_url, '');
-  }
-  assert.equal(/javascript:|&#106;/i.test(JSON.stringify([...pinsMap.values(), ...catalogOnlyVisualPins])), false);
+  const poisonedTracked = pinsMap.get('701000000003');
+  const safeTracked = pinsMap.get('701000000004');
+  assert.ok(safeTracked && safeTracked.image_url === validImg && safeTracked.destination_url === validDest);
+  assert.ok(poisonedTracked && poisonedTracked.image_url === '' && poisonedTracked.destination_url === '');
+  assert.equal(/javascript:|&#106;/i.test(JSON.stringify([...pinsMap.values()])), false);
 }

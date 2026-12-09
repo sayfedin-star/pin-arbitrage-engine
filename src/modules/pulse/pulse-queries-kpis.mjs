@@ -305,33 +305,6 @@ export async function queryKPIs(sql, folderIdNum = null, wid = 1, windowParam = 
         AND ${safeFid}::int IS NULL
         AND wctp.workspace_id = ${safeWid}
         AND wctp.is_active = TRUE
-      UNION
-      SELECT cbp.pin_id
-      FROM folder_competitor_items fci
-      JOIN competitor_profiles cp ON cp.id = fci.competitor_id
-      JOIN workspace_watchlist ww_fs
-        ON ww_fs.workspace_id = fci.workspace_id
-       AND ww_fs.entity_type = 'creator'
-       AND ww_fs.sweep_mode = 'full_sweep'
-       AND ww_fs.is_paused = FALSE
-       AND LOWER(ww_fs.entity_key) = LOWER(cp.username)
-      JOIN competitor_board_pins cbp ON cbp.competitor_id = fci.competitor_id
-      WHERE NOT (SELECT ready FROM rollup_ready)
-        AND ${safeFid}::int IS NOT NULL
-        AND fci.workspace_id = ${safeWid}
-        AND fci.is_active = TRUE
-        AND fci.folder_id = ${safeFid}::int
-      UNION
-      SELECT cbp.pin_id
-      FROM workspace_watchlist ww_fs
-      JOIN competitor_profiles cp ON LOWER(cp.username) = LOWER(ww_fs.entity_key)
-      JOIN competitor_board_pins cbp ON cbp.competitor_id = cp.id
-      WHERE NOT (SELECT ready FROM rollup_ready)
-        AND ${safeFid}::int IS NULL
-        AND ww_fs.workspace_id = ${safeWid}
-        AND ww_fs.entity_type = 'creator'
-        AND ww_fs.sweep_mode = 'full_sweep'
-        AND ww_fs.is_paused = FALSE
     ),
     canonical_domains AS (
       SELECT DISTINCT

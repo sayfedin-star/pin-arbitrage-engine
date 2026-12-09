@@ -10,6 +10,8 @@
 
 import { escapeSqlWildcards } from '../../utils.mjs';
 import { PINTEREST_INTERNAL_DOMAIN_SQL_REGEX } from '../domains/domain-constants.mjs';
+import { queryDomainsWithDossierSet } from '../domains/enrichment-scope-sql.mjs';
+import { normalizeExternalDomain } from '../../domain/pin-intelligence.mjs';
 import { decodeHtmlEntities } from '../../domain/normalizers.mjs';
 import { resolveLocalCompetitorId } from './competitors-crud.mjs';
 import { DEFAULT_WORKSPACE_ID, parsePositiveWorkspaceId } from '../workspaces/context.mjs';
@@ -295,10 +297,18 @@ export async function getTopDestinationUrls(sql, competitorId, {
 
   const total = rows.length > 0 ? Number(rows[0].total_count || 0) : 0;
   const total_pages = Math.ceil(total / pLim);
+  const candidateDomains = Array.from(new Set(
+    (rows || []).map((r) => normalizeExternalDomain(r?.domain)).filter(Boolean)
+  ));
+  const dossierDomainSet = candidateDomains.length > 0
+    ? await queryDomainsWithDossierSet(sql, wid, candidateDomains)
+    : new Set();
 
   return {
     urls: rows.map((r) => {
       const rkList = Array.isArray(r.ranked_keywords) ? r.ranked_keywords : [];
+      const normDom = normalizeExternalDomain(r?.domain);
+      const isDomWatchlisted = Boolean(r.is_domain_watchlisted);
       return {
         clean_slug: r.clean_slug,
         sample_url: safeDestUrl(r.sample_url),
@@ -312,7 +322,8 @@ export async function getTopDestinationUrls(sql, competitorId, {
         total_repins: Number(r.total_repins || 0),
         velocity_24h: (r.velocity_24h !== null && r.velocity_24h !== undefined && Number.isFinite(Number(r.velocity_24h))) ? Number(r.velocity_24h) : null,
         age_span_days: Number(r.age_span_days || 0),
-        is_domain_watchlisted: Boolean(r.is_domain_watchlisted),
+        is_domain_watchlisted: isDomWatchlisted,
+        has_domain_dossier: Boolean(isDomWatchlisted || (normDom && dossierDomainSet.has(normDom))),
         ranked_keywords: rkList.map((kw) => ({
           ...kw,
           keyword: kw?.keyword ? decodeHtmlEntities(kw.keyword) : ''

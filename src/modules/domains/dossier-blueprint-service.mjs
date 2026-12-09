@@ -1,12 +1,12 @@
 /**
  * src/modules/domains/dossier-blueprint-service.mjs
  *
- * Deep Domain Forensic Dossier, Publisher Network Sybil/PBN Detection,
- * Marketing Angle Classifier & One-Click Arbitrage Attack Blueprint Public Facade.
+ * Deep Domain Forensic Dossier, Publisher Network Sybil/PBN Detection
+ * & Marketing Angle Classifier Public Facade.
  */
 
 import { normalizeExternalDomain } from '../../domain/pin-intelligence.mjs';
-import { decodeWireTextOnce, isWireDecoded, markWireDecoded } from '../../domain/wire-sanitizer.mjs';
+import { markWireDecoded } from '../../domain/wire-sanitizer.mjs';
 import { isPinterestInternalDomain } from './domain-constants.mjs';
 import { fetchAndCacheDomainAdNetwork } from './ad-network-service.mjs';
 import { fetchAndCacheDomainAge } from './whois-age-service.mjs';
@@ -95,8 +95,7 @@ export async function getDomainDeepDossier(sql, rawDomain, { folderId = null, ke
   const {
     pinsMap,
     keywordMatrixMap,
-    accountsMap,
-    catalogOnlyVisualPins
+    accountsMap
   } = consolidateDomainPins({ serpPins, umpPins, kId, isOrganicVault });
 
   const { allPins, urlGroupsMap, moneyUrls } = buildMoneyUrlsAndFinalizePins({
@@ -106,7 +105,7 @@ export async function getDomainDeepDossier(sql, rawDomain, { folderId = null, ke
     isOrganicVault
   });
 
-  const combinedDomainPins = [...allPins, ...catalogOnlyVisualPins];
+  const combinedDomainPins = allPins;
   const visualPins = combinedDomainPins.filter((p) => Boolean(p.image_url && p.image_url.trim()));
   const keywordMonopoly = buildKeywordMonopolyMatrix(keywordMatrixMap);
 
@@ -196,8 +195,7 @@ export async function getDomainDeepDossier(sql, rawDomain, { folderId = null, ke
 
   // Exact Rollup-to-Dossier Parity (Zero SERP-Cliff Collapse):
   // `total_pins`, `total_saves`, `avg_saves` (over hydrated pins), `unique_urls`, `pins_per_url`,
-  // and `total_daily_velocity` aggregate cleanly across all eligible workspace domain pins
-  // while keeping `ranked_pins` and `catalog_pins` cleanly separated for UI tabs.
+  // and `total_daily_velocity` aggregate cleanly across all discovered workspace domain pins.
   const allCatalogPinsCount = combinedDomainPins.length;
   const totalPinsCount = allCatalogPinsCount;
   const combinedNonRootSlugs = isOrganicVault
@@ -231,7 +229,7 @@ export async function getDomainDeepDossier(sql, rawDomain, { folderId = null, ke
     summary: {
       total_pins: totalPinsCount,
       all_catalog_pins_count: allCatalogPinsCount,
-      catalog_only_pins_count: catalogOnlyVisualPins.length,
+      catalog_only_pins_count: 0,
       active_surface_pins_count: allPins.length,
       visual_pins_count: visualPins.length,
       active_pins_count: activePins.length,
@@ -290,139 +288,11 @@ export async function getDomainDeepDossier(sql, rawDomain, { folderId = null, ke
     },
     sybil_pbn_metrics: sybilMetrics,
     ranked_pins: unifiedRankedPins,
-    catalog_pins: catalogOnlyVisualPins,
+    catalog_pins: [],
     money_urls: moneyUrls,
     keyword_monopoly: keywordMonopoly,
     accounts: accountsList,
     visual_dna: visualDna,
     ...(degraded ? { degraded: true } : {})
   });
-}
-
-function buildDomainArbitrageBlueprintPayload(dossier) {
-  const cleanDomain = dossier.domain;
-  const dossierDecoded = isWireDecoded(dossier);
-
-  const topArticles = (dossier.money_urls || [])
-    .slice(0, 5)
-    .map((art, idx) => {
-      const primaryKeywords = (art.keywords || []).slice(0, 3).map((kw) => decodeWireTextOnce(kw || '', dossierDecoded));
-      const angles = (art.angles_targeted && art.angles_targeted.length > 0)
-        ? art.angles_targeted
-        : ['High-Intent Solution'];
-
-      return {
-        priority: idx + 1,
-        slug: art.clean_slug,
-        sample_url: art.sample_url,
-        total_saves: art.total_saves,
-        creative_pins_count: art.pins_count,
-        best_rank: art.best_rank,
-        is_vulnerable: Boolean(art.is_vulnerable),
-        target_keywords: primaryKeywords,
-        angles_used_by_competitor: angles,
-        recommended_counter_angles: [
-          'Quick & Time-Saving Angle',
-          'Step-by-Step Beginner Guide Angle',
-          'Budget-Friendly & High-Impact Angle'
-        ]
-      };
-    });
-
-  const rawTopKw = Array.isArray(dossier.visual_dna?.top_title_keywords)
-    ? dossier.visual_dna.top_title_keywords
-        .slice(0, 3)
-        .map((k) => decodeWireTextOnce(k?.word || '', dossierDecoded).trim())
-        .filter(Boolean)
-    : [];
-  const topKw = rawTopKw.length > 0 ? rawTopKw : ['Guide', 'Ideas', 'Tips'];
-  const capWord = (w) => (w ? w.charAt(0).toUpperCase() + w.slice(1) : 'Guide');
-  const primaryTopic = capWord(topKw[0]);
-  const dualTopic = topKw.slice(0, 2).map(capWord).join(' ') || primaryTopic;
-  const titleBlueprints = [
-    `The Best ${primaryTopic} (Step-by-Step Breakdown)`,
-    `Top ${dualTopic} Strategies That Convert`,
-    `5 Proven ${primaryTopic} Ideas For Fast Results`
-  ];
-
-  const visualTagsChecklist = (dossier.visual_dna?.visual_tags_cloud || [])
-    .slice(0, 10)
-    .map((t) => ({ tag: decodeWireTextOnce(t.tag || '', dossierDecoded), count: t.count }));
-
-  const colorPalette = (dossier.visual_dna?.dominant_colors_palette || []).slice(0, 4);
-
-  const isOrganicVault = Boolean(dossier.summary?.is_organic_vault);
-  const multiplierLine = isOrganicVault || dossier.summary?.pins_per_url == null
-    ? '- **Creative Multiplier:** Linkless Direct Uploads (N/A — no outbound URLs)'
-    : `- **Creative Multiplier:** ${dossier.summary.pins_per_url}x pins per article`;
-  const coverageLine = isOrganicVault
-    ? `- **Total Tracked Pins:** ${dossier.summary.total_pins} linkless organic pins across ${dossier.money_urls?.length || 0} upload boards`
-    : `- **Total Tracked Pins:** ${dossier.summary.total_pins} pins across ${dossier.summary.unique_urls} articles`;
-
-  const mdLines = [
-    `# Tactical Arbitrage Attack Blueprint: ${isOrganicVault ? 'Linkless Organic Vault (uploaded by user)' : cleanDomain}`,
-    `Generated on: ${new Date().toISOString().slice(0, 10)} | Domain Age: ${isOrganicVault ? 'Organic Vault' : (dossier.age_info?.age_years != null ? `${dossier.age_info.age_years}y` : 'Unknown')} | Ad Network: ${isOrganicVault ? 'Unmonetized' : (dossier.ad_info?.current_ad_network || 'Direct')}`,
-    '',
-    '## Executive Threat Assessment',
-    coverageLine,
-    multiplierLine,
-    `- **Decaying Monopoly Slots:** ${dossier.summary.decaying_monopoly_count} vulnerable keywords ready for fresh pin takeover`,
-    `- **P2P Creator Network:** ${dossier.summary.accounts_count} creators (${dossier.summary.sybil_accounts_count} satellite/sybil accounts)`,
-    '',
-    '## Top 5 Target Articles to Clone & Outrank',
-    '| # | Article Slug | Saves | Best Rank | Vulnerability | Primary Keywords | Recommended Angles |',
-    '|---|---|---|---|---|---|---|'
-  ];
-
-  for (const a of topArticles) {
-    const vulnBadge = a.is_vulnerable ? 'CRITICAL VULNERABLE' : 'Normal';
-    const kwStr = a.target_keywords.join(', ') || '—';
-    const angleStr = a.angles_used_by_competitor.join(', ') || 'Classic';
-    mdLines.push(`| ${a.priority} | \`${a.slug}\` | ${Number(a.total_saves).toLocaleString()} | #${a.best_rank || '—'} | ${vulnBadge} | ${kwStr} | ${angleStr} |`);
-  }
-
-  mdLines.push('', '## Pinterest Computer Vision Tags to Include (Alt-Text & Image Elements)');
-  mdLines.push('Include these visual concepts in your image pins so Pinterest AI matches your pin with the #1 slot:');
-  for (const t of visualTagsChecklist) {
-    mdLines.push(`- **${t.tag}** (Detected ${t.count}x in competitor top pins)`);
-  }
-
-  mdLines.push('', '## Winning Color Palette');
-  for (const c of colorPalette) {
-    mdLines.push(`- \`${c.color}\` (${c.percentage}% of competitor pins)`);
-  }
-
-  mdLines.push('', '## High-Converting Title Formulas');
-  for (const t of titleBlueprints) {
-    mdLines.push(`1. \`${t}\``);
-  }
-
-  mdLines.push('', '## Recommended Deployment Plan');
-  mdLines.push('1. Write 1 in-depth comprehensive guide covering the top 5 article topics above.');
-  mdLines.push('2. Deploy **3 distinct creative pin variations** per article (Multiplier: 3.0x):');
-  mdLines.push('   - Pin 1: Quick & Time-Saving Angle targeting speed-conscious searchers.');
-  mdLines.push('   - Pin 2: Step-by-Step Guide Angle targeting detail-oriented searchers.');
-  mdLines.push('   - Pin 3: Budget-Friendly & Practical Angle targeting value-focused searchers.');
-  mdLines.push('3. Launch pins using high-contrast images embedding the visual tags above to steal rank within 72 hours.');
-
-  return {
-    success: true,
-    domain: cleanDomain,
-    total_pins: Number(dossier?.summary?.total_pins || 0),
-    generated_at: new Date().toISOString(),
-    top_articles: topArticles,
-    title_blueprints: titleBlueprints,
-    visual_tags_checklist: visualTagsChecklist,
-    color_palette: colorPalette,
-    recommended_multiplier: 3,
-    markdown_blueprint: mdLines.join('\n')
-  };
-}
-
-/**
- * Generates the One-Click Arbitrage Attack Blueprint.
- */
-export async function generateDomainArbitrageBlueprint(sql, rawDomain, options = {}) {
-  const dossier = await getDomainDeepDossier(sql, rawDomain, options);
-  return buildDomainArbitrageBlueprintPayload(dossier);
 }

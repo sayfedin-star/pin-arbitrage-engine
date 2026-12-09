@@ -1,8 +1,8 @@
 /**
  * src/routes/domains.mjs
  *
- * Domain Intelligence & SERP Monopoly Native Fastify Route Plugin (`< 320 LOC`).
- * Handles workspace-isolated domain leaderboard, deep dossiers, arbitrage blueprints,
+ * Domain Intelligence & SERP Monopoly Native Fastify Route Plugin (`< 240 LOC`).
+ * Handles workspace-isolated domain leaderboard, deep dossiers,
  * and registers enrichment/status routes via `./domains-enrichment-routes.mjs`.
  */
 
@@ -12,10 +12,7 @@ import {
   listDomainsIntelligenceFast,
   refreshDomainIntelligenceRollup
 } from '../modules/domains/rollup-leaderboard-service.mjs';
-import {
-  getDomainDeepDossier,
-  generateDomainArbitrageBlueprint
-} from '../modules/domains/dossier-blueprint-service.mjs';
+import { getDomainDeepDossier } from '../modules/domains/dossier-blueprint-service.mjs';
 import {
   apiOk,
   apiError,
@@ -97,7 +94,6 @@ export async function domainsRoutesPlugin(app) {
         folderId: validatedFolderId ? String(validatedFolderId) : '',
         keywordId: validatedKeywordId ? String(validatedKeywordId) : '',
         pillar: searchParams.get('pillar') || 'all',
-        preset: searchParams.get('preset') || 'all',
         adNetwork: searchParams.get('ad_network') || 'all',
         ageFilter: searchParams.get('age_filter') || 'all',
         rankFilter: searchParams.get('rank_filter') || 'all',
@@ -225,59 +221,6 @@ export async function domainsRoutesPlugin(app) {
     }
   });
 
-  // 3. GET /api/domains/blueprint
-  app.get('/api/domains/blueprint', async (request) => {
-    const { sql, workspaceId, searchParams } = request.paeApi;
-    const domain = searchParams.get('domain');
-    if (!domain) return apiError('BAD_REQUEST', 'domain query parameter is required', 400);
-    try {
-      const numericWid = Number(workspaceId) || 1;
-      const rawDomain = domain.trim();
-      const isOrganicVault = isOrganicVaultName(rawDomain);
-      const cleanDomain = isOrganicVault ? 'uploaded by user' : normalizeExternalDomain(rawDomain);
-      if (!cleanDomain || (!isOrganicVault && !cleanDomain.includes('.'))) {
-        return apiError('BAD_REQUEST', 'Valid domain is required', 400);
-      }
-      const [validatedFolderId, validatedKeywordId] = await Promise.all([
-        validateFolderScope(sql, searchParams.get('folder_id'), numericWid),
-        validateKeywordScope(sql, searchParams.get('keyword_id'), numericWid)
-      ]);
-      const folderId = validatedFolderId ? String(validatedFolderId) : null;
-      const keywordId = validatedKeywordId ? String(validatedKeywordId) : null;
-
-      if (!validatedFolderId && !validatedKeywordId) {
-        const isAllowed = await queryIsDomainAllowedInWorkspace(sql, numericWid, cleanDomain);
-        if (!isAllowed) {
-          return jsonResponse({
-            success: false,
-            error: 'NOT_FOUND',
-            message: isOrganicVault
-              ? 'No linkless organic pins found in current workspace'
-              : 'Domain not found in current workspace'
-          }, 404);
-        }
-      }
-
-      const blueprint = await generateDomainArbitrageBlueprint(sql, cleanDomain, {
-        folderId,
-        keywordId,
-        workspaceId: numericWid
-      });
-      if ((isOrganicVault || validatedFolderId || validatedKeywordId) && Number(blueprint?.total_pins || 0) === 0) {
-        return jsonResponse({
-          success: false,
-          error: 'NOT_FOUND',
-          message: isOrganicVault
-            ? 'No linkless organic pins found in current scope'
-            : 'Domain not found in current scope'
-        }, 404);
-      }
-      return apiOk(blueprint, 200, 30);
-    } catch (err) {
-      return apiError('INTERNAL_ERROR', redactSecrets(err.message), getErrorStatus(err, 500));
-    }
-  });
-
-  // 4..10 Enrichment & Status Routes (+1 unified POST /api/domains/enrich)
+  // 3..9 Enrichment & Status Routes (+1 unified POST /api/domains/enrich)
   registerDomainEnrichmentRoutes(app);
 }

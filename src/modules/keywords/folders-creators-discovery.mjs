@@ -6,7 +6,9 @@
  */
 
 import { decodeHtmlEntities, isValidCreatorHandle, SQL_BLOCKED_CREATOR_HANDLES } from '../../domain/normalizers.mjs';
-import { sanitizeHttpUrl } from '../../domain/wire-sanitizer.mjs';
+import { normalizeExternalDomain } from '../../domain/pin-intelligence.mjs';
+import { sanitizeHttpUrl, sanitizeDestinationUrl } from '../../domain/wire-sanitizer.mjs';
+import { queryDomainsWithDossierSet } from '../domains/enrichment-scope-sql.mjs';
 import { sanitizeStoredCeilingDelta } from '../creators/competitors-crud.mjs';
 import { normalizeFolderMetadata } from './folders-crossover-helpers.mjs';
 import { invalidateFolderCache } from '../../lib/cache-registry.mjs';
@@ -54,7 +56,7 @@ export async function listFolderCreatorsWithDiscovery(sql, folderId, { vaultScop
     )
     SELECT COALESCE(cp.id::text, 'serp_' || fcs.clean_username) AS id, cp.id AS competitor_id, fcs.clean_username AS username,
       fcs.pin_count, fcs.active_pin_count, fcs.vault_pin_count, fcs.has_active_pins, fcs.has_vault_pins, fcs.top_pin_saves, fcs.max_velocity,
-      cp.display_name, cp.avatar_url, COALESCE(cp.monthly_reach, 0)::bigint AS monthly_reach, COALESCE(cp.profile_views, 0)::bigint AS profile_views,
+      cp.display_name, cp.avatar_url, cp.website_url, COALESCE(cp.monthly_reach, 0)::bigint AS monthly_reach, COALESCE(cp.profile_views, 0)::bigint AS profile_views,
       COALESCE(cp.total_pins, 0)::int AS total_pins, COALESCE(cp.total_boards, 0)::int AS total_boards, cp.follower_count, cp.activity_status, cp.last_synced_at,
       COALESCE(fci.tracking_mode, 'metrics_only') AS tracking_mode, COALESCE(fci.custom_label, '') AS custom_label,
       COALESCE(fci.source, CASE WHEN ww.id IS NOT NULL THEN 'watchlist' ELSE 'discovered' END) AS discovery_source,
@@ -96,7 +98,7 @@ export async function listFolderCreatorsWithDiscovery(sql, folderId, { vaultScop
     SELECT cp.id::text AS id, cp.id AS competitor_id, LOWER(cp.username) AS username,
       COALESCE(ac.pin_count, 0)::int AS pin_count, COALESCE(ac.active_pin_count, 0)::int AS active_pin_count, COALESCE(ac.vault_pin_count, 0)::int AS vault_pin_count,
       COALESCE(ac.has_active_pins, FALSE) AS has_active_pins, COALESCE(ac.has_vault_pins, FALSE) AS has_vault_pins, COALESCE(ac.top_pin_saves, 0)::bigint AS top_pin_saves,
-      COALESCE(ac.max_velocity, 0)::numeric AS max_velocity, cp.display_name, cp.avatar_url, COALESCE(cp.monthly_reach, 0)::bigint AS monthly_reach, COALESCE(cp.profile_views, 0)::bigint AS profile_views,
+      COALESCE(ac.max_velocity, 0)::numeric AS max_velocity, cp.display_name, cp.avatar_url, cp.website_url, COALESCE(cp.monthly_reach, 0)::bigint AS monthly_reach, COALESCE(cp.profile_views, 0)::bigint AS profile_views,
       COALESCE(cp.total_pins, 0)::int AS total_pins, COALESCE(cp.total_boards, 0)::int AS total_boards, cp.follower_count, cp.activity_status, cp.last_synced_at,
       COALESCE(fci.tracking_mode, 'metrics_only') AS tracking_mode, COALESCE(fci.custom_label, '') AS custom_label, COALESCE(fci.source, 'manual') AS discovery_source,
       (ww.id IS NOT NULL) AS is_watchlisted, ww.id AS watchlist_id, ww.sweep_mode AS watchlist_sweep_mode, COALESCE(ww.is_paused, FALSE) AS watchlist_is_paused,
@@ -117,12 +119,21 @@ export async function listFolderCreatorsWithDiscovery(sql, folderId, { vaultScop
   `;
 
   const existingUsernames = new Set((rows || []).map((r) => (r.username || '').toLowerCase()));
-  const allRows = [...(rows || []), ...(linkedItems || []).filter((r) => !existingUsernames.has((r.username || '').toLowerCase()))]
-    .filter((r) => isValidCreatorHandle(r?.username) && ((r && r.competitor_id == null && r.last_synced_at == null) || isAliveFolderCreatorRow(r)))
-    .map((r) => {
+  const filteredRows = [...(rows || []), ...(linkedItems || []).filter((r) => !existingUsernames.has((r.username || '').toLowerCase()))]
+    .filter((r) => isValidCreatorHandle(r?.username) && ((r && r.competitor_id == null && r.last_synced_at == null) || isAliveFolderCreatorRow(r)));
+  const candidateDomains = Array.from(new Set(
+    filteredRows.map((r) => normalizeExternalDomain(sanitizeDestinationUrl(r.website_url) || '')).filter(Boolean)
+  ));
+  const dossierDomainSet = candidateDomains.length > 0
+    ? await queryDomainsWithDossierSet(sql, wid, candidateDomains)
+    : new Set();
+  const allRows = filteredRows.map((r) => {
     const [monthlyReach, profileViews, pinsDelta7d, deltaPins24h] = [Number(r.monthly_reach || 0), Number(r.profile_views || 0), Number(r.pins_delta_7d || 0), Number(r.delta_pins_24h || 0)];
+    const safeWebsite = sanitizeDestinationUrl(r.website_url) || null;
+    const normDom = normalizeExternalDomain(safeWebsite || '');
     return {
-      ...r, avatar_url: sanitizeHttpUrl(r.avatar_url) || null, display_name: r.display_name ? decodeHtmlEntities(String(r.display_name)) : r.username,
+      ...r, website_url: safeWebsite, has_domain_dossier: Boolean(normDom && dossierDomainSet.has(normDom)),
+      avatar_url: sanitizeHttpUrl(r.avatar_url) || null, display_name: r.display_name ? decodeHtmlEntities(String(r.display_name)) : r.username,
       is_watchlisted: Boolean(r.is_watchlisted),
       watchlist_id: r.watchlist_id != null ? Number(r.watchlist_id) : null,
       watchlist_sweep_mode: r.watchlist_sweep_mode || null,

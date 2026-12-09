@@ -17,7 +17,8 @@ import {
   execComposedSql,
   normalizeDomainType,
   buildDomainAggregationCtes,
-  buildDomainPresetAndAdWhereSql
+  buildDomainAdWhereSql,
+  buildZeroPinExplicitDomainsUnionSql
 } from './rollup-sql-builders.mjs';
 import { parseStrictPositiveInt as parseOptionalWorkspaceId } from '../../lib/validators.mjs';
 import { buildModularFilterAndSortSql, formatDomainsLeaderboardResponse } from './rollup-filter-format.mjs';
@@ -36,7 +37,6 @@ export async function listDomainsIntelligence(sql, {
   workspaceId = null,
   pillar = 'all',
   domainType = 'all',
-  preset = 'all',
   adNetwork = 'all',
   ageFilter = 'all',
   rankFilter = 'all',
@@ -69,7 +69,6 @@ export async function listDomainsIntelligence(sql, {
     domainType,
     searchPattern,
     minPins: minP,
-    preset,
     adNetwork,
     allowedDomains,
     referenceTime,
@@ -172,17 +171,6 @@ async function refreshSingleWorkspaceRollup(sql, wid, referenceTime) {
           OR (
             NOT EXISTS (SELECT 1 FROM upserted u WHERE LOWER(u.domain) = LOWER(dir.domain))
             AND NOT EXISTS (SELECT 1 FROM enriched e WHERE LOWER(e.domain) = LOWER(dir.domain))
-            AND NOT EXISTS (
-              SELECT 1 FROM folder_pinned_domains fpd
-              WHERE fpd.workspace_id = ${wid}
-                AND REGEXP_REPLACE(LOWER(TRIM(fpd.domain)), '^www\\.', '') = REGEXP_REPLACE(LOWER(dir.domain), '^www\\.', '')
-            )
-            AND NOT EXISTS (
-              SELECT 1 FROM workspace_watchlist ww
-              WHERE ww.workspace_id = ${wid}
-                AND ww.entity_type = 'domain'
-                AND REGEXP_REPLACE(LOWER(TRIM(ww.entity_key)), '^www\\.', '') = REGEXP_REPLACE(LOWER(dir.domain), '^www\\.', '')
-            )
           )
         )
       RETURNING dir.domain
@@ -289,7 +277,6 @@ export async function listDomainsIntelligenceFast(sql, options = {}) {
   if (fId === null && kId === null && pillar === 'all' && wid !== null) {
     try {
       const search = options.search || '';
-      const preset = options.preset || 'all';
       const adNetwork = options.adNetwork || 'all';
       const ageFilter = options.ageFilter || 'all';
       const rankFilter = options.rankFilter || 'all';
@@ -321,32 +308,37 @@ export async function listDomainsIntelligenceFast(sql, options = {}) {
           ? sqlFrag`AND LOWER(r.domain) <> 'uploaded by user'`
           : sqlFrag``);
 
+      const zeroPinRollupUnionSql = minPins <= 1
+        ? buildZeroPinExplicitDomainsUnionSql({
+            wid,
+            fId: null,
+            searchPattern,
+            domainType,
+            allowedDomains: options.allowedDomains || null,
+            mode: 'rollup'
+          })
+        : sqlFrag``;
+
       const rollupSrcSql = sqlFrag`
-        WITH rollup_src AS (
+        WITH rollup_union AS (
           SELECT
-            r.workspace_id,
-            r.domain,
-            r.total_pins,
-            r.catalog_only_pins,
-            r.unique_urls,
-            r.pins_per_url,
-            r.active_serp_pins,
-            r.top3_pins,
-            r.top10_pins,
-            r.rank_11_50_pins,
-            r.displaced_pins,
-            r.best_rank,
-            r.avg_rank,
-            r.visibility_score,
-            r.total_saves,
-            r.avg_saves,
-            r.total_repins,
-            r.daily_saves_velocity,
-            r.avg_velocity,
-            r.accounts_count,
-            r.sample_accounts,
-            r.decay_rate_pct,
-            r.arbitrage_score,
+            r.workspace_id, r.domain, r.total_pins, r.catalog_only_pins, r.unique_urls, r.pins_per_url,
+            r.active_serp_pins, r.top3_pins, r.top10_pins, r.rank_11_50_pins, r.displaced_pins,
+            r.best_rank, r.avg_rank, r.visibility_score, r.total_saves, r.avg_saves, r.total_repins,
+            r.daily_saves_velocity, r.avg_velocity, r.accounts_count, r.sample_accounts,
+            r.decay_rate_pct, r.arbitrage_score
+          FROM domain_intelligence_rollup r
+          WHERE r.workspace_id = ${wid}
+            AND r.total_pins >= ${minPins}
+            AND (${searchPattern}::text IS NULL OR LOWER(r.domain) LIKE ${searchPattern} ESCAPE '\\')
+            ${domainTypeFilterSql}
+            ${allowedDomainsFilterSql}
+            AND NOT (REGEXP_REPLACE(LOWER(r.domain), '^www\\.', '') ~* ${PINTEREST_INTERNAL_DOMAIN_SQL_REGEX})
+          ${zeroPinRollupUnionSql}
+        ),
+        rollup_src AS (
+          SELECT
+            r.*,
             df.domain_created_at,
             df.domain_expires_at,
             CASE
@@ -376,21 +368,12 @@ export async function listDomainsIntelligenceFast(sql, options = {}) {
               WHEN LOWER(r.domain) = 'uploaded by user' THEN 'organic_unlinked'
               ELSE COALESCE(df.ads_txt_status, 'pending')
             END AS ads_txt_status
-          FROM domain_intelligence_rollup r
+          FROM rollup_union r
           LEFT JOIN domain_facts df ON df.domain = r.domain
-          WHERE r.workspace_id = ${wid}
-            AND r.total_pins >= ${minPins}
-            AND (${searchPattern}::text IS NULL OR LOWER(r.domain) LIKE ${searchPattern} ESCAPE '\\')
-            ${domainTypeFilterSql}
-            AND ${buildDomainPresetAndAdWhereSql({
-              preset,
-              adNetwork,
-              referenceTime,
-              alias: 'r',
-              isRollup: true
-            })}
-            ${allowedDomainsFilterSql}
-            AND NOT (REGEXP_REPLACE(LOWER(r.domain), '^www\\.', '') ~* ${PINTEREST_INTERNAL_DOMAIN_SQL_REGEX})
+          WHERE ${buildDomainAdWhereSql({
+            adNetwork,
+            alias: 'r'
+          })}
         )
       `;
 

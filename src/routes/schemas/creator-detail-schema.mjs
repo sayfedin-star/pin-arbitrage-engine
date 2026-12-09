@@ -40,6 +40,7 @@ export const CREATOR_DETAIL_200_SCHEMA = {
         website_url: NULLABLE_STR,
         website_domain: NULLABLE_STR,
         verified_domain: NULLABLE_BOOL,
+        has_official_domain_dossier: NULLABLE_BOOL,
         monthly_reach: NULLABLE_NUM,
         profile_views: NULLABLE_NUM,
         follower_count: NULLABLE_INT,
@@ -69,7 +70,8 @@ export const CREATOR_DETAIL_200_SCHEMA = {
           total_saves: { type: 'integer' },
           daily_saves_velocity: { type: 'number' },
           delta_saves_24h: NULLABLE_NUM,
-          is_watchlisted: { type: 'boolean' }
+          is_watchlisted: { type: 'boolean' },
+          has_domain_dossier: NULLABLE_BOOL
         }
       }
     },
@@ -113,6 +115,9 @@ export const CREATOR_DETAIL_200_SCHEMA = {
       additionalProperties: true,
       properties: {
         total_saves: NULLABLE_INT,
+        total_repins: NULLABLE_INT,
+        total_catalog_saves: NULLABLE_INT,
+        total_catalog_repins: NULLABLE_INT,
         total_shares: NULLABLE_INT,
         delta_saves_24h: NULLABLE_NUM,
         delta_repins_24h: NULLABLE_NUM

@@ -32,7 +32,8 @@ export function formatCreatorDetailDomains({
   rawDomains = [],
   totalCatalogPins = 0,
   linklessPinCount = 0,
-  primaryDomain = ''
+  primaryDomain = '',
+  dossierDomainSet = null
 } = {}) {
   let parsed = rawDomains;
   if (typeof parsed === 'string') {
@@ -52,6 +53,7 @@ export function formatCreatorDetailDomains({
     const sharePct = totalPins > 0 ? round1((pinCount / totalPins) * 100) : 0;
     const deltaRaw = item.delta_saves_24h;
     const hasDelta = deltaRaw !== null && deltaRaw !== undefined && deltaRaw !== '' && Number.isFinite(Number(deltaRaw));
+    const isWatchlisted = Boolean(item.is_watchlisted);
     domains.push({
       domain: dom,
       is_primary: Boolean(item.is_primary === true || (cleanPrimary && dom === cleanPrimary)),
@@ -60,7 +62,8 @@ export function formatCreatorDetailDomains({
       total_saves: Math.max(0, Math.trunc(toFiniteNumber(item.total_saves, 0))),
       daily_saves_velocity: round2(item.daily_saves_velocity),
       delta_saves_24h: hasDelta ? Math.round(Number(deltaRaw)) : 0,
-      is_watchlisted: Boolean(item.is_watchlisted)
+      is_watchlisted: isWatchlisted,
+      has_domain_dossier: Boolean(isWatchlisted || item.has_domain_dossier === true || (dossierDomainSet && dossierDomainSet.has(dom)))
     });
   }
 

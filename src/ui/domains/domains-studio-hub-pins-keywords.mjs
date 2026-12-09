@@ -65,9 +65,6 @@ export function getDomainsStudioHubPinsKeywordsHtml() {
                                     <span>Decaying</span>
                                   </span>
                                 </template>
-                                <template x-if="p.is_catalog_only">
-                                  <span class="px-1.5 py-0.5 rounded text-[9px] font-semibold font-mono bg-slate-100 dark:bg-slate-800 text-slate-600 dark:text-slate-300 border border-slate-200 dark:border-slate-700">Catalog</span>
-                                </template>
                                 <template x-if="p.is_video">
                                   <span class="px-1.5 py-0.5 rounded text-[9px] font-semibold font-mono bg-slate-100 dark:bg-slate-800 text-slate-700 dark:text-slate-300 border border-slate-200 dark:border-slate-700">Video</span>
                                 </template>

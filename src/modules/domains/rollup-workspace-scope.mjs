@@ -244,7 +244,6 @@ export function buildWorkspaceScopedRawOccurrencesSql({ wid, fId = null, kId = n
         BOOL_OR(combined.is_displaced) AND MIN(combined.active_rank) IS NULL AS is_displaced,
         BOOL_OR(combined.is_serp_ranked) AS is_serp_ranked,
         BOOL_OR(combined.is_tracked) AS is_tracked,
-        BOOL_OR(combined.is_catalog_pin) AS is_catalog_pin,
         MIN(combined.entry_ts) AS ws_anchor_ts
       FROM (
         SELECT
@@ -256,7 +255,6 @@ export function buildWorkspaceScopedRawOccurrencesSql({ wid, fId = null, kId = n
           COALESCE(ksp.is_displaced, FALSE) AS is_displaced,
           TRUE AS is_serp_ranked,
           FALSE AS is_tracked,
-          FALSE AS is_catalog_pin,
           ksp.first_seen_at AS entry_ts
         FROM keyword_serp_positions ksp
         WHERE (${wid}::int IS NULL OR ksp.workspace_id = ${wid})
@@ -268,33 +266,18 @@ export function buildWorkspaceScopedRawOccurrencesSql({ wid, fId = null, kId = n
               AND kip.pin_id = ksp.pin_id
           )
         UNION ALL
-        SELECT ctp.pin_id, NULL::int, FALSE, FALSE, TRUE, FALSE, ctp.added_at
+        SELECT ctp.pin_id, NULL::int, FALSE, FALSE, TRUE, ctp.added_at
         FROM campaign_tracked_pins ctp
         WHERE ctp.folder_id = ${fId}
           AND (${wid}::int IS NULL OR ctp.workspace_id = ${wid})
           AND ctp.is_active = TRUE
           AND ${pillar} NOT IN ('serp', 'displaced')
         UNION ALL
-        SELECT wnp.pin_id, NULL::int, FALSE, FALSE, TRUE, FALSE, wnp.first_seen_at
+        SELECT wnp.pin_id, NULL::int, FALSE, FALSE, TRUE, wnp.first_seen_at
         FROM workspace_newborn_pins wnp
         WHERE wnp.folder_id = ${fId}
           AND (${wid}::int IS NULL OR wnp.workspace_id = ${wid})
           AND wnp.stage <> 'discarded'
-          AND ${pillar} NOT IN ('serp', 'displaced')
-        UNION ALL
-        SELECT cbp.pin_id, NULL::int, FALSE, FALSE, FALSE, TRUE, ww_fs.created_at
-        FROM folder_competitor_items fci
-        JOIN competitor_profiles cp ON cp.id = fci.competitor_id
-        JOIN workspace_watchlist ww_fs
-          ON ww_fs.workspace_id = fci.workspace_id
-         AND ww_fs.entity_type = 'creator'
-         AND ww_fs.sweep_mode = 'full_sweep'
-         AND ww_fs.is_paused = FALSE
-         AND LOWER(ww_fs.entity_key) = LOWER(cp.username)
-        JOIN competitor_board_pins cbp ON cbp.competitor_id = fci.competitor_id
-        WHERE fci.folder_id = ${fId}
-          AND fci.is_active = TRUE
-          AND (${wid}::int IS NULL OR fci.workspace_id = ${wid})
           AND ${pillar} NOT IN ('serp', 'displaced')
       ) combined
       GROUP BY combined.pin_id
@@ -302,10 +285,9 @@ export function buildWorkspaceScopedRawOccurrencesSql({ wid, fId = null, kId = n
     return buildProjectedPinSelectSql(scopedSubquery, {
       keywordIdExpr: sqlFrag`NULL::int`,
       whereTailSql: sqlFrag`
-        AND (${pillar} IN ('all', 'serp', 'competitors', 'archive', 'displaced'))
+        AND (${pillar} IN ('all', 'serp', 'archive', 'displaced'))
         AND (${pillar} <> 'serp' OR scoped.active_rank IS NOT NULL)
         AND (${pillar} <> 'displaced' OR scoped.is_displaced = TRUE)
-        AND (${pillar} <> 'competitors' OR scoped.is_catalog_pin = TRUE)
       `
     });
   }
@@ -317,7 +299,6 @@ export function buildWorkspaceScopedRawOccurrencesSql({ wid, fId = null, kId = n
       BOOL_OR(combined.is_displaced) AND MIN(combined.active_rank) IS NULL AS is_displaced,
       BOOL_OR(combined.is_serp_ranked) AS is_serp_ranked,
       BOOL_OR(combined.is_tracked) AS is_tracked,
-      BOOL_OR(combined.is_catalog_pin) AS is_catalog_pin,
       MIN(combined.entry_ts) AS ws_anchor_ts
     FROM (
       SELECT
@@ -329,7 +310,6 @@ export function buildWorkspaceScopedRawOccurrencesSql({ wid, fId = null, kId = n
         COALESCE(ksp.is_displaced, FALSE) AS is_displaced,
         TRUE AS is_serp_ranked,
         FALSE AS is_tracked,
-        FALSE AS is_catalog_pin,
         ksp.first_seen_at AS entry_ts
       FROM keyword_serp_positions ksp
       WHERE ksp.workspace_id = ${wid}
@@ -351,30 +331,21 @@ export function buildWorkspaceScopedRawOccurrencesSql({ wid, fId = null, kId = n
             AND kip.pin_id = ksp.pin_id
         )
       UNION ALL
-      SELECT ctp.pin_id, NULL::int, FALSE, FALSE, TRUE, FALSE, ctp.added_at
+      SELECT ctp.pin_id, NULL::int, FALSE, FALSE, TRUE, ctp.added_at
       FROM campaign_tracked_pins ctp
       WHERE ctp.workspace_id = ${wid} AND ctp.is_active = TRUE
       UNION ALL
-      SELECT wnp.pin_id, NULL::int, FALSE, FALSE, TRUE, FALSE, wnp.first_seen_at
+      SELECT wnp.pin_id, NULL::int, FALSE, FALSE, TRUE, wnp.first_seen_at
       FROM workspace_newborn_pins wnp
       WHERE wnp.workspace_id = ${wid} AND wnp.stage <> 'discarded'
       UNION ALL
-      SELECT wctp.pin_id, NULL::int, FALSE, FALSE, TRUE, FALSE, wctp.enrolled_at
+      SELECT wctp.pin_id, NULL::int, FALSE, FALSE, TRUE, wctp.enrolled_at
       FROM workspace_creator_tracked_pins wctp
       WHERE wctp.workspace_id = ${wid} AND wctp.is_active = TRUE
       UNION ALL
-      SELECT ww.entity_key AS pin_id, NULL::int, FALSE, FALSE, TRUE, FALSE, ww.created_at
+      SELECT ww.entity_key AS pin_id, NULL::int, FALSE, FALSE, TRUE, ww.created_at
       FROM workspace_watchlist ww
       WHERE ww.workspace_id = ${wid} AND ww.entity_type = 'pin'
-      UNION ALL
-      SELECT cbp.pin_id, NULL::int, FALSE, FALSE, FALSE, TRUE, ww_fs.created_at
-      FROM workspace_watchlist ww_fs
-      JOIN competitor_profiles cp ON LOWER(cp.username) = LOWER(ww_fs.entity_key)
-      JOIN competitor_board_pins cbp ON cbp.competitor_id = cp.id
-      WHERE ww_fs.workspace_id = ${wid}
-        AND ww_fs.entity_type = 'creator'
-        AND ww_fs.sweep_mode = 'full_sweep'
-        AND ww_fs.is_paused = FALSE
     ) combined
     GROUP BY combined.pin_id
   `;
@@ -382,10 +353,9 @@ export function buildWorkspaceScopedRawOccurrencesSql({ wid, fId = null, kId = n
   return buildProjectedPinSelectSql(scopedSubquery, {
     keywordIdExpr: sqlFrag`NULL::int`,
     whereTailSql: sqlFrag`
-      AND (${pillar} IN ('all', 'serp', 'competitors', 'archive', 'displaced'))
+      AND (${pillar} IN ('all', 'serp', 'archive', 'displaced'))
       AND (${pillar} <> 'serp' OR scoped.active_rank IS NOT NULL)
       AND (${pillar} <> 'displaced' OR scoped.is_displaced = TRUE)
-      AND (${pillar} <> 'competitors' OR scoped.is_catalog_pin = TRUE)
     `
   });
 }

@@ -42,8 +42,11 @@ export function renderCreatorsProfileDomainsCard() {
                           <span>Verified</span>
                         </span>
                       </template>
-                      <template x-if="!hasOfficialDomainInStudio()">
+                      <template x-if="!hasOfficialDomainInStudio() && !hasActiveCreatorFullSweep()">
                         <span class="text-[11px] text-slate-500 dark:text-slate-400">Run Full Sweep to inspect this domain in Domain Studio</span>
+                      </template>
+                      <template x-if="!hasOfficialDomainInStudio() && hasActiveCreatorFullSweep()">
+                        <span class="text-[11px] text-slate-500 dark:text-slate-400">Watchlist domain or discover via Keywords to open Domain Studio</span>
                       </template>
                     </div>
                   </template>
@@ -176,11 +179,21 @@ export function renderCreatorsProfileDomainsCard() {
                                   <span>Watchlist</span>
                                 </span>
                               </button>
-                              <a :href="'/domains/' + encodeURIComponent(d.domain)"
-                                 class="inline-flex items-center gap-1 px-2.5 py-1 rounded-lg border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-900 hover:bg-slate-100 dark:hover:bg-slate-800 text-[11px] font-semibold text-slate-700 dark:text-slate-300 transition whitespace-nowrap">
-                                <span>Inspect</span>
-                                <i data-lucide="arrow-right" class="w-3 h-3" aria-hidden="true"></i>
-                              </a>
+                              <template x-if="d.has_domain_dossier === true || d.is_watchlisted || isDomainWatchlisted(d.domain)">
+                                <a :href="'/domains/' + encodeURIComponent(d.domain)"
+                                   class="inline-flex items-center gap-1 px-2.5 py-1 rounded-lg border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-900 hover:bg-slate-100 dark:hover:bg-slate-800 text-[11px] font-semibold text-slate-700 dark:text-slate-300 transition whitespace-nowrap">
+                                  <span>Inspect</span>
+                                  <i data-lucide="arrow-right" class="w-3 h-3" aria-hidden="true"></i>
+                                </a>
+                              </template>
+                              <template x-if="!(d.has_domain_dossier === true || d.is_watchlisted || isDomainWatchlisted(d.domain))">
+                                <a :href="safeUrl('https://' + d.domain)"
+                                   target="_blank" rel="noopener noreferrer"
+                                   class="inline-flex items-center gap-1 px-2.5 py-1 rounded-lg border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-900 hover:bg-slate-100 dark:hover:bg-slate-800 text-[11px] font-semibold text-slate-700 dark:text-slate-300 transition whitespace-nowrap">
+                                  <span>Visit</span>
+                                  <i data-lucide="arrow-up-right" class="w-3 h-3" aria-hidden="true"></i>
+                                </a>
+                              </template>
                             </div>
                           </td>
                         </tr>

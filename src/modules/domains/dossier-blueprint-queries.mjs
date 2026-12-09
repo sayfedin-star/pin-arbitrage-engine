@@ -303,15 +303,6 @@ export async function queryDomainMasterPins(sql, { cleanDomain, isOrganicVault, 
               SELECT 1 FROM keyword_ignored_pins kip_ws
               WHERE kip_ws.workspace_id = ${wid} AND kip_ws.keyword_id = ksp_ws.keyword_id AND kip_ws.pin_id = ksp_ws.pin_id
             )
-          UNION ALL
-          SELECT cbp_ws.pin_id, FALSE AS is_active_surface, ww_fs.created_at AS entry_ts
-          FROM workspace_watchlist ww_fs
-          JOIN competitor_profiles cp_ws ON LOWER(cp_ws.username) = LOWER(ww_fs.entity_key)
-          JOIN competitor_board_pins cbp_ws ON cbp_ws.competitor_id = cp_ws.id
-          WHERE ww_fs.workspace_id = ${wid}
-            AND ww_fs.entity_type = 'creator'
-            AND ww_fs.sweep_mode = 'full_sweep'
-            AND ww_fs.is_paused = FALSE
         ) combined
         GROUP BY combined.pin_id
       )
@@ -359,20 +350,6 @@ export async function queryDomainMasterPins(sql, { cleanDomain, isOrganicVault, 
           WHERE wnp.folder_id = ${fId}
             AND (${wid}::int IS NULL OR wnp.workspace_id = ${wid})
             AND wnp.stage <> 'discarded'
-          UNION ALL
-          SELECT cbp.pin_id, FALSE AS is_active_surface, ww_fs.created_at AS entry_ts
-          FROM folder_competitor_items fci
-          JOIN competitor_profiles cp ON cp.id = fci.competitor_id
-          JOIN workspace_watchlist ww_fs
-            ON ww_fs.workspace_id = fci.workspace_id
-           AND ww_fs.entity_type = 'creator'
-           AND ww_fs.sweep_mode = 'full_sweep'
-           AND ww_fs.is_paused = FALSE
-           AND LOWER(ww_fs.entity_key) = LOWER(cp.username)
-          JOIN competitor_board_pins cbp ON cbp.competitor_id = fci.competitor_id
-          WHERE fci.folder_id = ${fId}
-            AND fci.is_active = TRUE
-            AND (${wid}::int IS NULL OR fci.workspace_id = ${wid})
         ) combined
         GROUP BY combined.pin_id
       )

@@ -200,16 +200,6 @@ export async function queryAutocompleteDomains(sql, { wid, norm, lim }) {
       SELECT wctp.pin_id, FALSE AS is_active_serp
       FROM workspace_creator_tracked_pins wctp
       WHERE NOT (SELECT ready FROM rollup_ready) AND wctp.workspace_id = ${wid} AND wctp.is_active = TRUE
-      UNION ALL
-      SELECT cbp.pin_id, FALSE AS is_active_serp
-      FROM workspace_watchlist ww_fs
-      JOIN competitor_profiles cp ON LOWER(cp.username) = LOWER(ww_fs.entity_key)
-      JOIN competitor_board_pins cbp ON cbp.competitor_id = cp.id
-      WHERE NOT (SELECT ready FROM rollup_ready)
-        AND ww_fs.workspace_id = ${wid}
-        AND ww_fs.entity_type = 'creator'
-        AND ww_fs.sweep_mode = 'full_sweep'
-        AND ww_fs.is_paused = FALSE
     ),
     dedup_pins AS (
       SELECT pin_id, BOOL_OR(is_active_serp) AS is_active_serp
@@ -336,10 +326,9 @@ export async function queryAutocompletePins(sql, { wid, norm, lim }) {
         ump.daily_save_velocity
       FROM universal_master_pins ump
       WHERE ${isNumericQuery} = TRUE
-        AND COALESCE(ump.is_repin, FALSE) = FALSE
         AND (
           ump.pin_id = ${norm.raw}
-          OR ump.pin_id LIKE ${norm.prefixPattern} ESCAPE '\\'
+          OR (COALESCE(ump.is_repin, FALSE) = FALSE AND ump.pin_id LIKE ${norm.prefixPattern} ESCAPE '\\')
         )
     )
     SELECT
@@ -402,6 +391,13 @@ export async function queryAutocompletePins(sql, { wid, norm, lim }) {
          AND ww_fs.is_paused = FALSE
          AND LOWER(ww_fs.entity_key) = LOWER(cp.username)
         WHERE cbp.pin_id = ump.pin_id
+      )
+      OR (
+        ${isNumericQuery} = TRUE AND ump.pin_id = ${norm.raw} AND (
+          EXISTS (SELECT 1 FROM keyword_serp_promoted_pins kspp WHERE kspp.workspace_id = ${wid} AND kspp.pin_id = ump.pin_id)
+          OR EXISTS (SELECT 1 FROM campaign_pin_graph_seeds cpgs WHERE cpgs.workspace_id = ${wid} AND cpgs.seed_pin_id = ump.pin_id AND cpgs.status = 'crawled')
+          OR EXISTS (SELECT 1 FROM competitor_seed_pins csp WHERE csp.workspace_id = ${wid} AND csp.pin_id = ump.pin_id)
+        )
       )
     )
     ORDER BY

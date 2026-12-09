@@ -365,10 +365,30 @@ export function getDashboardClientRouterMembers() {
           this.$nextTick(() => { if (typeof window !== 'undefined' && window.lucide) window.lucide.createIcons(); });
         },
 
+        hasPinDossier(pin) {
+          if (!pin || typeof pin !== 'object') return true;
+          if (pin.has_dossier === false || pin.in_workspace_db === false) return false;
+          return true;
+        },
+
+        getPinActionHref(pin) {
+          const pinId = typeof pin === 'object' && pin !== null ? String(pin.pin_id || pin.id || '') : String(pin || '');
+          if (!pinId) return '#';
+          return this.hasPinDossier(pin)
+            ? ('/pin/' + encodeURIComponent(pinId))
+            : ('https://www.pinterest.com/pin/' + encodeURIComponent(pinId) + '/');
+        },
+
         async openPinPage(pinOrId) {
           if (!pinOrId) return;
           const pinId = typeof pinOrId === 'object' ? String(pinOrId.pin_id || pinOrId.id || '') : String(pinOrId);
           if (!pinId) return;
+          if (typeof pinOrId === 'object' && !this.hasPinDossier(pinOrId)) {
+            if (typeof window !== 'undefined' && typeof window.open === 'function') {
+              window.open('https://www.pinterest.com/pin/' + encodeURIComponent(pinId) + '/', '_blank', 'noopener,noreferrer');
+            }
+            return;
+          }
           const cleanUser = this.cleanHandle(
             this.activeCreator?.username ||
             (typeof pinOrId === 'object' && (pinOrId.creator_username || pinOrId.username)) ||

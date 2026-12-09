@@ -137,8 +137,8 @@ describe('30. Stage 3 — /settings V6 Defaults & Persistence', () => {
   });
 });
 
-describe('30. Stage 3 — Domains null pins_per_url, Catalog Pins & External Visibility', () => {
-  it('renders em-dash on null pins_per_url across leaderboard, overview, and Dossier, wires catalog_only_pins/catalog_pins[], and preserves 100% external visibility', () => {
+describe('30. Stage 3 — Domains null pins_per_url, Discovery-Only Cleanup & External Visibility', () => {
+  it('renders em-dash on null pins_per_url across leaderboard, overview, and Dossier, omits retired Catalog Only/Presets/Attack Plan controls, and preserves 100% external visibility', () => {
     const html = getDomainsPageHtml();
     const dossierHtml = getDomainsPageHtml('uploaded by user');
     const byteLen = Buffer.byteLength(html, 'utf8');
@@ -148,8 +148,9 @@ describe('30. Stage 3 — Domains null pins_per_url, Catalog Pins & External Vis
     assert.equal(html.includes("d.pins_per_url == null ? 'Linkless'"), false, 'Leaderboard pins_per_url cell must not render Linkless');
     assert.equal(html.includes("(dossierData?.summary?.pins_per_url || 0) + 'x'"), false, 'Dossier KPI #3 must not render 0x on null pins_per_url');
     assert.equal(html.includes("(overview.avg_pins_per_url || 1.0) + 'x'"), false, 'Leaderboard overview must not fallback to 1.0x');
-    assert.ok(html.includes('d.catalog_only_pins'), 'Leaderboard must expose d.catalog_only_pins');
-    assert.ok(html.includes('catalog_only_pins_count'), 'Dossier header & filter must expose catalog_only_pins_count');
+    assert.equal(html.includes('Catalog Only'), false, 'Retired Catalog Only UI controls must be removed');
+    assert.equal(html.includes('All Presets'), false, 'Retired All Presets bar must be removed');
+    assert.equal(html.includes('Attack Plan'), false, 'Retired Attack Plan button/modal must be removed');
 
     const cmdCode = getClientJsAsset('command-palette').code;
     const csvCalls = [];
@@ -198,14 +199,14 @@ describe('30. Stage 3 — Domains null pins_per_url, Catalog Pins & External Vis
       label: 'domains-ui dossier (stage3)'
     });
 
-    // CSV export includes catalog_only_pins and external sites remain 100% visible
+    // CSV export omits retired catalog_only_pins and external sites remain 100% visible
     app.domains = [
-      { domain: 'youtube.com', total_pins: 18, catalog_only_pins: 5, pins_per_url: 2.25 },
-      { domain: 'amazon.com', total_pins: 12, catalog_only_pins: 12, pins_per_url: 1.5 },
-      { domain: 'etsy.com', total_pins: 9, catalog_only_pins: 2, pins_per_url: 3.0 },
-      { domain: 'tiktok.com', total_pins: 7, catalog_only_pins: 1, pins_per_url: 1.4 },
-      { domain: 'amzn.to', total_pins: 4, catalog_only_pins: 0, pins_per_url: 2.0 },
-      { domain: 'uploaded by user', total_pins: 25, catalog_only_pins: 10, pins_per_url: null }
+      { domain: 'youtube.com', total_pins: 18, pins_per_url: 2.25 },
+      { domain: 'amazon.com', total_pins: 12, pins_per_url: 1.5 },
+      { domain: 'etsy.com', total_pins: 9, pins_per_url: 3.0 },
+      { domain: 'tiktok.com', total_pins: 7, pins_per_url: 1.4 },
+      { domain: 'amzn.to', total_pins: 4, pins_per_url: 2.0 },
+      { domain: 'uploaded by user', total_pins: 25, pins_per_url: null }
     ];
     app.domainTypeFilter = 'external';
     assert.deepEqual(
@@ -215,28 +216,23 @@ describe('30. Stage 3 — Domains null pins_per_url, Catalog Pins & External Vis
     app.domainTypeFilter = 'all';
     app.downloadDomainsCsv();
     assert.equal(csvCalls.length, 1);
-    assert.ok(csvCalls[0].opts.headers.includes('catalog_only_pins'), 'CSV export must include catalog_only_pins column');
+    assert.equal(csvCalls[0].opts.headers.includes('catalog_only_pins'), false, 'CSV export must omit retired catalog_only_pins column');
 
-    // Dossier hub filter: 'all' includes ranked + catalog pins without duplicates; 'catalog' isolates catalog_pins
+    // Dossier hub filter: 'all' shows SERP + displaced + discovered unranked pins; 'active' & 'displaced' isolate cleanly
     app.dossierData = {
-      summary: { total_pins: 4, active_pins_count: 1, displaced_total_count: 1, catalog_only_pins_count: 2, pins_per_url: null },
+      summary: { total_pins: 3, active_pins_count: 1, displaced_total_count: 1, pins_per_url: null },
       ranked_pins: [
         { pin_id: '101', title: 'Active Pin', best_rank: 3, is_displaced: false, saves: 500 },
-        { pin_id: '102', title: 'Vault Pin', best_rank: null, is_displaced: true, saves: 300 }
-      ],
-      catalog_pins: [
-        { pin_id: '103', title: 'Catalog Pin A', best_rank: null, is_displaced: false, is_catalog_only: true, saves: 700 },
-        { pin_id: '104', title: 'Catalog Pin B', best_rank: null, is_displaced: false, is_catalog_only: true, saves: 200 }
+        { pin_id: '102', title: 'Vault Pin', best_rank: null, is_displaced: true, saves: 300 },
+        { pin_id: '103', title: 'Tracked Newborn Pin', best_rank: null, is_displaced: false, saves: 700 }
       ]
     };
     app.dossierStatusFilter = 'all';
-    assert.deepEqual(Array.from(app.filteredDossierPins(), (p) => p.pin_id), ['103', '101', '102', '104']);
+    assert.deepEqual(Array.from(app.filteredDossierPins(), (p) => p.pin_id), ['103', '101', '102']);
     app.dossierStatusFilter = 'active';
     assert.deepEqual(Array.from(app.filteredDossierPins(), (p) => p.pin_id), ['101']);
     app.dossierStatusFilter = 'displaced';
     assert.deepEqual(Array.from(app.filteredDossierPins(), (p) => p.pin_id), ['102']);
-    app.dossierStatusFilter = 'catalog';
-    assert.deepEqual(Array.from(app.filteredDossierPins(), (p) => p.pin_id), ['103', '104']);
   });
 });
 
