@@ -207,13 +207,19 @@ export async function domainsRoutesPlugin(app) {
         { forceRefresh: isForceRefresh, timeoutMs: 27000 }
       );
       if ((isOrganicVault || validatedFolderId || validatedKeywordId) && Number(dossier?.summary?.total_pins || 0) === 0) {
-        return jsonResponse({
-          success: false,
-          error: 'NOT_FOUND',
-          message: isOrganicVault
-            ? 'No linkless organic pins found in current scope'
-            : 'Domain not found in current scope'
-        }, 404);
+        const isPinnedInFolder = Boolean(
+          validatedFolderId && !isOrganicVault && !validatedKeywordId &&
+          (await queryPinnedDomainSet(sql, numericWid, validatedFolderId)).has(cleanDomain)
+        );
+        if (!isPinnedInFolder) {
+          return jsonResponse({
+            success: false,
+            error: 'NOT_FOUND',
+            message: isOrganicVault
+              ? 'No linkless organic pins found in current scope'
+              : 'Domain not found in current scope'
+          }, 404);
+        }
       }
       return apiOk(dossier, 200, 30);
     } catch (err) {

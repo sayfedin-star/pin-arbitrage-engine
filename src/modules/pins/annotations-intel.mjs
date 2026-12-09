@@ -9,6 +9,7 @@
 
 import { decodeHtmlEntities } from '../../domain/normalizers.mjs';
 import { fetchPinterestInterestVolume } from '../keywords/trends-service.mjs';
+import { getWorkspaceSettings } from '../workspaces/context.mjs';
 import {
   MAX_ANNOTATIONS_CAP,
   extractIdeaIdFromUrl,
@@ -43,7 +44,9 @@ export async function resolveAnnotationsIntel({
   force = false,
   overallTimeoutMs = DEFAULT_OVERALL_TIMEOUT_MS,
   perRequestTimeoutMs = DEFAULT_PER_REQUEST_TIMEOUT_MS,
-  env = null
+  env = null,
+  sql = null,
+  refreshDays = undefined
 } = {}) {
   const list = Array.isArray(annotations) ? annotations.slice(0, MAX_ANNOTATIONS_CAP) : [];
   if (list.length === 0) {
@@ -74,13 +77,16 @@ export async function resolveAnnotationsIntel({
     while (cursor < list.length && !deadlineController.signal.aborted) {
       const idx = cursor++;
       const item = list[idx];
+      const fetchOpts = {
+        force: Boolean(force),
+        signal: deadlineController.signal,
+        timeoutMs: requestTimeoutMs,
+        env,
+        ...(sql ? { sql, persistExpansions: false } : {}),
+        ...(refreshDays !== undefined ? { refreshDays } : {})
+      };
       const outcome = await runWithDeadlineSignal(
-        () => fetchInterestFn(item.name, {
-          force: Boolean(force),
-          signal: deadlineController.signal,
-          timeoutMs: requestTimeoutMs,
-          env
-        }),
+        () => fetchInterestFn(item.name, fetchOpts),
         deadlineController.signal
       );
 
@@ -181,6 +187,7 @@ export async function fetchPinAnnotationsIntel({
   overallTimeoutMs = DEFAULT_OVERALL_TIMEOUT_MS,
   perRequestTimeoutMs = DEFAULT_PER_REQUEST_TIMEOUT_MS,
   env = null,
+  refreshDays = undefined,
   fetchInterestFn = fetchPinterestInterestVolume
 }) {
   const cleanPinId = String(pinId || '').trim();
@@ -239,6 +246,13 @@ export async function fetchPinAnnotationsIntel({
     totalStoredCount: allMerged.length,
     capped: allMerged.length > safeCap
   };
+  let resolvedRefreshDays = refreshDays;
+  if (resolvedRefreshDays === undefined && sql && typeof sql === 'function' && cleanWid) {
+    const wsSettings = await getWorkspaceSettings(sql, cleanWid).catch(() => null);
+    if (wsSettings && wsSettings.default_taxonomy_refresh_days !== undefined) {
+      resolvedRefreshDays = wsSettings.default_taxonomy_refresh_days;
+    }
+  }
   const resolved = await resolveAnnotationsIntel({
     annotations: extracted.items,
     fetchInterestFn,
@@ -246,7 +260,9 @@ export async function fetchPinAnnotationsIntel({
     force,
     overallTimeoutMs,
     perRequestTimeoutMs,
-    env
+    env,
+    sql,
+    refreshDays: resolvedRefreshDays
   });
 
   return {

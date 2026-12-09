@@ -85,7 +85,37 @@ export function getDashboardClientWatchlistMembers() {
 
         isDomainWatchlisted(domain) {
           const clean = String(domain || '').trim().toLowerCase().replace(/^www\\./, '');
-          return Boolean(clean && this.watchlistedDomains && this.watchlistedDomains[clean]);
+          if (!clean) return false;
+          if (this.watchlistedDomains && Object.prototype.hasOwnProperty.call(this.watchlistedDomains, clean)) {
+            return Boolean(this.watchlistedDomains[clean]);
+          }
+          const profDom = String(this.activeCreatorDetail?.profile?.website_domain || '').trim().toLowerCase().replace(/^www\\./, '');
+          if (profDom && profDom === clean && typeof this.activeCreatorDetail?.profile?.is_official_domain_watchlisted === 'boolean') {
+            return this.activeCreatorDetail.profile.is_official_domain_watchlisted;
+          }
+          const matchDom = Array.isArray(this.activeCreatorDetail?.domains)
+            ? this.activeCreatorDetail.domains.find((d) => String(d?.domain || '').trim().toLowerCase().replace(/^www\\./, '') === clean)
+            : null;
+          return Boolean(matchDom && matchDom.is_watchlisted);
+        },
+
+        _hydrateDomainWatchlistFromDetail(detail) {
+          if (!detail || typeof detail !== 'object') return;
+          const next = { ...(this.watchlistedDomains || {}) };
+          if (Array.isArray(detail.domains)) {
+            for (const d of detail.domains) {
+              const k = String(d?.domain || '').trim().toLowerCase().replace(/^www\\./, '');
+              if (!k) continue;
+              if (d.is_watchlisted === true) next[k] = next[k] || true;
+              else if (d.is_watchlisted === false) delete next[k];
+            }
+          }
+          const profDom = String(detail.profile?.website_domain || '').trim().toLowerCase().replace(/^www\\./, '');
+          if (profDom) {
+            if (detail.profile?.is_official_domain_watchlisted === true) next[profDom] = next[profDom] || true;
+            else if (detail.profile?.is_official_domain_watchlisted === false) delete next[profDom];
+          }
+          this.watchlistedDomains = next;
         },
 
         loadWatchlistStatus() {
@@ -160,6 +190,7 @@ export function getDashboardClientWatchlistMembers() {
                 if (freshDetail.profile) {
                   this.activeCreator = { ...this.activeCreator, ...freshDetail.profile, has_full_sweep: effFullSweep };
                 }
+                this._hydrateDomainWatchlistFromDetail(this.activeCreatorDetail);
                 if (this._clientCache?.creators) {
                   this._clientCache.creators.set(clean, { detail: this.activeCreatorDetail, cachedAt: Date.now() });
                 }
@@ -293,15 +324,36 @@ export function getDashboardClientWatchlistMembers() {
             (typeof item === 'object' && (item?.is_domain_watchlisted || item?.is_watchlisted)) ||
             this.isDomainWatchlisted(dom)
           );
-          const syncDetailDomains = (flag) => {
+          const syncDetailDomains = (flag, dossierFlag) => {
             if (Array.isArray(this.activeCreatorDetail?.domains)) {
               for (const d of this.activeCreatorDetail.domains) {
                 if (String(d?.domain || '').trim().toLowerCase().replace(/^www\\./, '') === dom) {
                   d.is_watchlisted = flag;
+                  if (typeof dossierFlag === 'boolean') d.has_domain_dossier = dossierFlag;
                 }
               }
             }
+            const profDom = String(this.activeCreatorDetail?.profile?.website_domain || '').trim().toLowerCase().replace(/^www\\./, '');
+            if (profDom && profDom === dom && this.activeCreatorDetail?.profile) {
+              this.activeCreatorDetail.profile.is_official_domain_watchlisted = flag;
+              if (typeof dossierFlag === 'boolean') this.activeCreatorDetail.profile.has_official_domain_dossier = dossierFlag;
+            }
+            if (Array.isArray(this.activeCreatorTopUrls)) {
+              for (const u of this.activeCreatorTopUrls) {
+                if (String(u?.domain || '').trim().toLowerCase().replace(/^www\\./, '') === dom) {
+                  u.is_domain_watchlisted = flag;
+                  if (typeof dossierFlag === 'boolean') u.has_domain_dossier = dossierFlag;
+                }
+              }
+            }
+            if (Array.isArray(this.competitors) && typeof this.extractCreatorDomain === 'function') {
+              for (const c of this.competitors) {
+                const cDom = String(this.extractCreatorDomain(c) || '').trim().toLowerCase().replace(/^www\\./, '');
+                if (cDom && cDom === dom && typeof dossierFlag === 'boolean') c.has_domain_dossier = dossierFlag;
+              }
+            }
           };
+          const activeHandle = this.activeCreator ? this.cleanHandle(this.activeCreator.username).toLowerCase() : '';
           try {
             if (already) {
               const res = await (window.safeApiFetch || window.apiFetch || fetch)(
@@ -316,8 +368,26 @@ export function getDashboardClientWatchlistMembers() {
                 if (typeof item === 'object' && item) {
                   item.is_domain_watchlisted = false;
                   item.is_watchlisted = false;
+                  item.has_domain_dossier = false;
                 }
-                syncDetailDomains(false);
+                syncDetailDomains(false, false);
+                if (activeHandle && this._clientCache?.creators) this._clientCache.creators.delete(activeHandle);
+                if (activeHandle) {
+                  try {
+                    const numericId = this.getNumericCreatorId(this.activeCreator);
+                    const dp = new URLSearchParams({ username: activeHandle });
+                    if (numericId) dp.set('id', String(numericId));
+                    const dRes = await (window.apiFetch || fetch)('/api/creators/detail?' + dp.toString());
+                    if (dRes && dRes.ok) {
+                      const fd = await dRes.json().catch(() => null);
+                      if (fd && (fd.profile || Array.isArray(fd.domains))) {
+                        this.activeCreatorDetail = { ...this.activeCreatorDetail, ...fd };
+                        this._hydrateDomainWatchlistFromDetail(this.activeCreatorDetail);
+                        if (this._clientCache?.creators) this._clientCache.creators.set(activeHandle, { detail: this.activeCreatorDetail, cachedAt: Date.now() });
+                      }
+                    }
+                  } catch (_) {}
+                }
                 this.showToast('Removed ' + dom + ' from Watchlist.', 'info');
               } else {
                 this.showToast(data.error || 'Could not remove domain from Watchlist.', 'error');
@@ -334,8 +404,10 @@ export function getDashboardClientWatchlistMembers() {
                 if (typeof item === 'object' && item) {
                   item.is_domain_watchlisted = true;
                   item.is_watchlisted = true;
+                  item.has_domain_dossier = true;
                 }
-                syncDetailDomains(true);
+                syncDetailDomains(true, true);
+                if (activeHandle && this._clientCache?.creators) this._clientCache.creators.delete(activeHandle);
                 this.showToast('Added ' + dom + ' to Watchlist.', 'success');
               } else {
                 this.showToast(data.error || 'Could not watchlist domain.', 'error');

@@ -187,7 +187,6 @@ function buildProjectedPinSelectSql(scopedSubquery, { keywordIdExpr, whereTailSq
       COALESCE(NULLIF(REGEXP_REPLACE(LOWER(REGEXP_REPLACE(REGEXP_REPLACE(TRIM(COALESCE(ump.destination_url, '')), '^(https?://)?(www\\.)?[^/]+', ''), '[?#].*$', '')), '/+$', ''), ''), '/') AS url_slug,
       scoped.is_serp_ranked,
       scoped.is_tracked,
-      scoped.is_catalog_pin,
       COALESCE(NULLIF(TRIM(ump.image_signature), ''), scoped.pin_id) AS creative_signature
     FROM (
       ${scopedSubquery}
@@ -214,7 +213,6 @@ export function buildWorkspaceScopedRawOccurrencesSql({ wid, fId = null, kId = n
         COALESCE(ksp.is_displaced, FALSE) AS is_displaced,
         TRUE AS is_serp_ranked,
         FALSE AS is_tracked,
-        FALSE AS is_catalog_pin,
         ksp.first_seen_at AS ws_anchor_ts
       FROM keyword_serp_positions ksp
       WHERE (${wid}::int IS NULL OR ksp.workspace_id = ${wid})

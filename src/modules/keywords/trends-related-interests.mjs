@@ -64,7 +64,10 @@ export async function fetchKeywordRelatedInterestsWith(fetchInterestVolumeFn, te
     fetchImpl: options?.fetchImpl,
     signal: options?.signal,
     env: options?.env,
-    force: options?.force
+    force: options?.force,
+    ...(options?.sql ? { sql: options.sql, persistExpansions: false } : {}),
+    ...(options?.refreshDays !== undefined ? { refreshDays: options.refreshDays } : {}),
+    ...(options?.skipCacheWrite !== undefined ? { skipCacheWrite: options.skipCacheWrite } : {})
   };
 
   const payload = await relatedInterestsCache.getOrFetch(

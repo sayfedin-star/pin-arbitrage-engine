@@ -71,11 +71,12 @@ export function interestSlugPgExprSql(sql, columnOrExprSql) {
     if (typeof sql !== 'function') {
       throw new TypeError('interestSlugPgExprSql requires a postgres.js sql tag when passing a fragment object');
     }
-    return sql`BTRIM(regexp_replace(LOWER(translate(regexp_replace(normalize(LOWER(translate(COALESCE(${columnOrExprSql}, ''), U&'\\00B4', '')), NFKD), U&'[\\0300-\\036f]+', '', 'g'), U&'\\0027\\2019\\2018\\201B\\02BC\\0060\\00B4', '')), '[^a-z0-9]+', '-', 'g'), '-')`;
+    return sql`BTRIM(regexp_replace(LOWER(translate(regexp_replace(normalize(LOWER(translate(regexp_replace(regexp_replace(regexp_replace(regexp_replace(COALESCE(${columnOrExprSql}, ''), '&(rsquo|lsquo|#0*8217|#0*8216|#x0*2019|#x0*2018|#0*39|#x0*27|apos);', '''', 'gi'), '&(rdquo|ldquo|quot|#0*34|#x0*22);', '"', 'gi'), '&(ndash|#0*8211|#x0*2013|mdash|#0*8212|#x0*2014|nbsp|#0*160|#x0*a0|hellip|copy|reg|trade|lt|#0*60|gt|#0*62);', ' ', 'gi'), '&(amp|#0*38|#x0*26);', '&', 'gi'), U&'\\00B4', '')), NFKD), U&'[\\0300-\\036f]+', '', 'g'), U&'\\0027\\2019\\2018\\201B\\02BC\\0060\\00B4', '')), '[^a-z0-9]+', '-', 'g'), '-')`;
   }
 
   const expr = assertSafeSqlColumnOrExpr(columnOrExprSql);
-  const rawSql = `BTRIM(regexp_replace(LOWER(translate(regexp_replace(normalize(LOWER(translate(COALESCE(${expr}, ''), U&'\\00B4', '')), NFKD), U&'[\\0300-\\036f]+', '', 'g'), U&'\\0027\\2019\\2018\\201B\\02BC\\0060\\00B4', '')), '[^a-z0-9]+', '-', 'g'), '-')`;
+  const decodedSql = `regexp_replace(regexp_replace(regexp_replace(regexp_replace(COALESCE(${expr}, ''), '&(rsquo|lsquo|#0*8217|#0*8216|#x0*2019|#x0*2018|#0*39|#x0*27|apos);', '''', 'gi'), '&(rdquo|ldquo|quot|#0*34|#x0*22);', '"', 'gi'), '&(ndash|#0*8211|#x0*2013|mdash|#0*8212|#x0*2014|nbsp|#0*160|#x0*a0|hellip|copy|reg|trade|lt|#0*60|gt|#0*62);', ' ', 'gi'), '&(amp|#0*38|#x0*26);', '&', 'gi')`;
+  const rawSql = `BTRIM(regexp_replace(LOWER(translate(regexp_replace(normalize(LOWER(translate(${decodedSql}, U&'\\00B4', '')), NFKD), U&'[\\0300-\\036f]+', '', 'g'), U&'\\0027\\2019\\2018\\201B\\02BC\\0060\\00B4', '')), '[^a-z0-9]+', '-', 'g'), '-')`;
 
   if (sql && typeof sql.unsafe === 'function') {
     return sql.unsafe(rawSql);

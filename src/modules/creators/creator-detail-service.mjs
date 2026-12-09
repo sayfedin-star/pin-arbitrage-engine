@@ -330,9 +330,8 @@ export async function getCompetitorDetail(sql, competitorIdOrUsername, {
     primaryDomain: resolvedPrimaryDomain,
     dossierDomainSet
   });
-  const hasOfficialDomainDossier = Boolean(
-    resolvedPrimaryDomain && (dossierDomainSet.has(resolvedPrimaryDomain) || domains.some((d) => d.domain === resolvedPrimaryDomain && d.has_domain_dossier))
-  );
+  const isOfficialDomainWatchlisted = Boolean(resolvedPrimaryDomain && (aggStats.is_official_domain_watchlisted || domains.some((d) => d.domain === resolvedPrimaryDomain && d.is_watchlisted)));
+  const hasOfficialDomainDossier = Boolean(resolvedPrimaryDomain && (isOfficialDomainWatchlisted || dossierDomainSet.has(resolvedPrimaryDomain) || domains.some((d) => d.domain === resolvedPrimaryDomain && d.has_domain_dossier)));
 
   const hasEcosystem = Boolean(resolvedPrimaryDomain);
   const domainEcosystem = {
@@ -384,6 +383,7 @@ export async function getCompetitorDetail(sql, competitorIdOrUsername, {
       boards_last_synced_at: profile.boards_last_synced_at || null,
       website_domain: resolvedPrimaryDomain || (decodedWebsiteUrl ? decodedWebsiteUrl.replace(/^https?:\/\//, '').replace(/\/.*$/, '') : ''),
       verified_domain: Boolean(resolvedPrimaryDomain || decodedWebsiteUrl),
+      is_official_domain_watchlisted: isOfficialDomainWatchlisted,
       has_official_domain_dossier: hasOfficialDomainDossier,
       notes: profile.bio ? decodeHtmlEntities(profile.bio) : (safeProfileMeta?.notes || 'No internal notes set for this competitor.'),
       last_pin_date: summary.latestPinDateStr

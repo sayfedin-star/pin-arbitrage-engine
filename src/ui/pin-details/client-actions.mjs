@@ -8,6 +8,7 @@ export function getPinDetailsClientActionsMembers() {
         isEnrichingDomain: false,
 
         _applyDossierData(data) {
+          this._relatedHydrateSeq = (this._relatedHydrateSeq || 0) + 1;
           this.dossier = data;
           this.errorMessage = '';
           this.isDbBusy = false;
@@ -17,6 +18,11 @@ export function getPinDetailsClientActionsMembers() {
           this.isDomainWatchlisted = Boolean(data?.domain_summary?.is_watchlisted);
           this.trackedCampaigns = Array.isArray(data?.campaigns) ? data.campaigns : [];
           this.rebuildDateMapCache();
+          const relTotal = Number(data?.related_pins?.total_related_pins || 0);
+          const relLoaded = Array.isArray(data?.related_pins?.nodes) ? data.related_pins.nodes.length : 0;
+          if (relTotal > relLoaded && relLoaded > 0) {
+            this.hydrateRemainingRelatedPins(this.pinId);
+          }
           if (typeof this.$nextTick === 'function') {
             this.$nextTick(() => {
               if (typeof window !== 'undefined' && window.lucide) window.lucide.createIcons();
@@ -106,6 +112,47 @@ export function getPinDetailsClientActionsMembers() {
               this.$nextTick(() => {
                 if (typeof window !== 'undefined' && window.lucide) window.lucide.createIcons();
               });
+            }
+          }
+        },
+
+        async hydrateRemainingRelatedPins(expectedPinId = null) {
+          const targetPinId = expectedPinId || this.pinId;
+          const rel = this.dossier?.related_pins;
+          const total = Number(rel?.total_related_pins || 0);
+          const existing = Array.isArray(rel?.nodes) ? rel.nodes : [];
+          if (!targetPinId || existing.length >= total) return;
+          const fetcher = typeof window !== 'undefined' ? (window.safeApiFetch || fetch) : fetch;
+          if (!fetcher) return;
+          this._relatedHydrateSeq = (this._relatedHydrateSeq || 0) + 1;
+          const seq = this._relatedHydrateSeq;
+          const seenIds = new Set(existing.map((n) => String(n?.pin_id || '')).filter(Boolean));
+          let offset = existing.length;
+          for (let page = 0; page < 10 && offset < total; page++) {
+            try {
+              const res = await fetcher('/api/pins/' + encodeURIComponent(targetPinId) + '/related-pins?limit=500&offset=' + offset);
+              if (seq !== this._relatedHydrateSeq || targetPinId !== this.pinId || !this.dossier?.related_pins) return;
+              if (!res || !res.ok) break;
+              const pageData = await res.json().catch(() => null);
+              if (seq !== this._relatedHydrateSeq || targetPinId !== this.pinId || !this.dossier?.related_pins) return;
+              const batch = Array.isArray(pageData?.nodes)
+                ? pageData.nodes
+                : (Array.isArray(pageData?.related_pins) ? pageData.related_pins : []);
+              if (batch.length === 0) break;
+              const added = [];
+              for (const n of batch) {
+                const pid = String(n?.pin_id || '').trim();
+                if (!pid || seenIds.has(pid)) continue;
+                seenIds.add(pid);
+                added.push(n);
+              }
+              if (added.length > 0) {
+                this.dossier.related_pins.nodes = [...(this.dossier.related_pins.nodes || []), ...added];
+              }
+              offset += batch.length;
+              if (batch.length < 500) break;
+            } catch (_) {
+              break;
             }
           }
         },

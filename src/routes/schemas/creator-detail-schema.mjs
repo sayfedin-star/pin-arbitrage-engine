@@ -40,6 +40,7 @@ export const CREATOR_DETAIL_200_SCHEMA = {
         website_url: NULLABLE_STR,
         website_domain: NULLABLE_STR,
         verified_domain: NULLABLE_BOOL,
+        is_official_domain_watchlisted: NULLABLE_BOOL,
         has_official_domain_dossier: NULLABLE_BOOL,
         monthly_reach: NULLABLE_NUM,
         profile_views: NULLABLE_NUM,

@@ -216,6 +216,7 @@ export function getDashboardClientRouterMembers() {
           if (cached?.detail) {
             this.activeCreator = { ...creator, ...(cached.detail.profile || {}) };
             this.activeCreatorDetail = cached.detail;
+            if (typeof this._hydrateDomainWatchlistFromDetail === 'function') this._hydrateDomainWatchlistFromDetail(cached.detail);
             this.activeCreatorSnapshots = cached.detail.snapshots || [];
             this.activeCreatorBoards = cached.detail.boards || [];
             this.creatorTopUrlsTotal = Number(cached.detail.top_urls_count ?? cached.detail.domain_ecosystem?.ecosystem_unique_urls ?? 0);
@@ -271,6 +272,7 @@ export function getDashboardClientRouterMembers() {
             if (!detailReq.isCurrent()) return;
 
             this.activeCreatorDetail = freshDetail;
+            if (typeof this._hydrateDomainWatchlistFromDetail === 'function') this._hydrateDomainWatchlistFromDetail(freshDetail);
             this.activeCreatorSnapshots = freshDetail.snapshots || [];
             this.activeCreatorBoards = freshDetail.boards || [];
             this.creatorTopUrlsTotal = Number(freshDetail.top_urls_count ?? freshDetail.domain_ecosystem?.ecosystem_unique_urls ?? 0);

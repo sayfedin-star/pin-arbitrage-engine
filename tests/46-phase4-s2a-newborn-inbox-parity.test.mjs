@@ -267,6 +267,9 @@ describe('46. Phase 4 S2A — Keyword Newborn Indexed Read Recovery & Pagination
       assert.doesNotMatch(qCall.sql, /\bnkc\.seed_query\b/i, 'Invalid column nkc.seed_query must never appear');
       assert.match(qCall.sql, /jsonb_array_elements_text[\s\S]*nr\.seed_queries/i);
       assert.match(qCall.sql, /jsonb_array_elements_text[\s\S]*nr\.selected_keywords/i);
+      assert.match(qCall.sql, /NOT \(wnp\.metadata \? 'root_seed_query'\)[\s\S]*wnp\.metadata->>'root_seed_query'/i, 'Multi-seed fallback must block mismatched root_seed_query');
+      assert.match(qCall.sql, /NOT EXISTS \([\s\S]*nrc\.matched_queries[\s\S]*AS mq_o\(val\)[\s\S]*sq_m/i, 'Multi-seed fallback must reject candidates matching another run seed');
+      assert.match(qCall.sql, /POSITION\([\s\S]*IN LOWER\(BTRIM\(nrc\.seed_query\)\)\) > 0/i, 'Multi-seed fallback must require keyword substring match on pivot seed_query');
       assert.ok(qCall.values.includes('easy lunch ideas'));
     }
   });
@@ -353,6 +356,9 @@ describe('46. Phase 4 S2A — Campaign Header Counts, Discovery-Only Domains & f
     for (const c of inboxSelects) {
       assert.match(c.sql, /wnp\.folder_id = \$\d+\s+OR \(\s*wnp\.folder_id IS NULL\s+AND EXISTS/i);
       assert.match(c.sql, /wnp\.metadata\s*\?\s*'root_seed_query'/i);
+      assert.match(c.sql, /NOT \(wnp\.metadata \? 'root_seed_query'\)/i);
+      assert.match(c.sql, /nrc_prov\.matched_queries[\s\S]*AS mq_o\(val\)/i);
+      assert.match(c.sql, /POSITION\([\s\S]*IN LOWER\(BTRIM\(nrc_prov\.seed_query\)\)\) > 0/i);
       assert.match(c.sql, /nrc_prov\.workspace_id = \$\d+\s+AND nrc_prov\.pin_id = wnp\.pin_id/i);
       assert.match(c.sql, /nkc_prov\.seed_keyword/i);
     }

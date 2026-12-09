@@ -174,6 +174,13 @@ describe('47. Phase 4 S2A — Header Uniformity, Corner Controls, Deduplication,
     syncStatus = 429;
     await app.triggerLiveDeepSync();
     assert.equal(syncReqs.length, 1);
+
+    // P1-5: un-watchlisting a 0-pin domain on Pin Dossier immediately clears has_domain_dossier
+    app.dossier = { domain_summary: { is_linkless: false, clean_domain: 'zero-pin.example', is_watchlisted: true, has_domain_dossier: true, total_pins: 0 } };
+    app.isDomainWatchlisted = true;
+    await app.toggleDomainWatchlist('zero-pin.example');
+    assert.equal(app.isDomainWatchlisted, false);
+    assert.equal(app.dossier.domain_summary.has_domain_dossier, false);
   });
 });
 
@@ -354,6 +361,22 @@ describe('47. Phase 4 S2A — Related Pins Controls (Sort/Filter/Pagination), Ze
     assert.equal(trackCalls[0].url, '/api/pins/900000001234/related-pins/track');
     assert.equal(targetNode.has_dossier, true);
     assert.equal(targetNode.is_watchlisted, true);
+
+    // P2-1: auto-hydrate remaining related pins when total_related_pins > initial 250 nodes (and 0 extra fetches when complete)
+    const relPageUrls = [];
+    const relRig = makePinRig('900000001234', async (url) => {
+      relPageUrls.push(String(url));
+      return new Response(JSON.stringify({ success: true, nodes: [{ pin_id: '910000000000' }, { pin_id: '910000000250' }, { pin_id: '910000000251' }] }), { status: 200, headers: { 'content-type': 'application/json' } });
+    });
+    const relApp = relRig.appInstance;
+    relApp._applyDossierData({ related_pins: { total_related_pins: 2, nodes: [{ pin_id: '910000000000' }, { pin_id: '910000000001' }] } });
+    assert.equal(relPageUrls.length, 0, 'Complete related_pins payload must trigger 0 extra requests');
+    const first250 = Array.from({ length: 250 }, (_, idx) => ({ pin_id: String(910000000000 + idx) }));
+    relApp._applyDossierData({ related_pins: { total_related_pins: 252, nodes: first250 } });
+    await new Promise((r) => setTimeout(r, 10));
+    assert.equal(relPageUrls.length, 1);
+    assert.ok(relPageUrls[0].includes('/api/pins/900000001234/related-pins?limit=500&offset=250'));
+    assert.equal(relApp.dossier.related_pins.nodes.length, 252, 'Must deduplicate overlapping pin_id and append rows 251..252');
   });
 
   it('enforces Zero-IDOR ownership, 400 validation, safe hydration fallback, and atomic UMP+metrics+watchlist persistence on POST /api/pins/:pin_id/related-pins/track', async () => {

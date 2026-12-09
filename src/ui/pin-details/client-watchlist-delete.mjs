@@ -126,7 +126,12 @@ export function getPinDetailsClientWatchlistDeleteMembers() {
               const data = await res.json().catch(() => ({}));
               if (res.ok && data?.success !== false) {
                 this.isDomainWatchlisted = false;
-                if (this.dossier?.domain_summary) this.dossier.domain_summary.is_watchlisted = false;
+                if (this.dossier?.domain_summary) {
+                  this.dossier.domain_summary.is_watchlisted = false;
+                  if (!(Number(this.dossier.domain_summary.total_pins || 0) > 0)) {
+                    this.dossier.domain_summary.has_domain_dossier = false;
+                  }
+                }
                 this.showToast(cleanDomain + ' removed from Watchlist');
               } else {
                 this.showToast(data?.error || 'Could not remove domain from Watchlist', 'error');

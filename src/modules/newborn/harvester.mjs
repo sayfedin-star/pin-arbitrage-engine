@@ -417,7 +417,7 @@ export async function executeNewbornHarvestPipeline(sql, options = {}) {
 
     return await finalizeHarvestPipeline({
       sql, router, settings, wsSettings, folderPinGraphRules, wid, runRowId,
-      numericFolderId, numericClusterId, sourceKeywordId: numericSourceKeywordId, runType, snowballOnly, enableRelatedPins, nowMs,
+      numericFolderId, numericClusterId, sourceKeywordId: numericSourceKeywordId, rootSeedQuery: resolvedRootSeedQuery, runType, snowballOnly, enableRelatedPins, nowMs,
       signal, isShardMode, numericShardIndex, numericShardTotal, cleanSeeds, resolveRootPin,
       maxAge, minRepinsGate, minSavesGate, funnel, state, surfacesExecuted, surfaceDiagnostics,
       discoveredTrends, freshBoardsDiscovered, verifiedQualified, discardedInMemoryCount,

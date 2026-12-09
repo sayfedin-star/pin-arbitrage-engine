@@ -384,7 +384,7 @@ export async function crawlKeywordSERP(sql, keywordId, optionsOrCookie = {}, may
     leaseCommittedInTx = true;
 
     safeWaitUntil(options?.ctx || null, () => autoDiscoverFolderCreatorsForKeyword(sql, kid, { workspaceId: effectiveWorkspaceId }), `autoDiscoverFolderCreators:${effectiveWorkspaceId}:${kid}`);
-    safeWaitUntil(options?.ctx || null, () => ensureKeywordTaxonomySynced(sql, { keywordId: kid, keyword: keywordRow.keyword, interestId: keywordRow.interest_id, taxonomyCheckedAt: keywordRow.taxonomy_checked_at, env: options.env || null }), `syncKeywordTaxonomy:${kid}`);
+    safeWaitUntil(options?.ctx || null, () => ensureKeywordTaxonomySynced(sql, { keywordId: kid, keyword: keywordRow.keyword, interestId: keywordRow.interest_id, taxonomyCheckedAt: keywordRow.taxonomy_checked_at, refreshDays: effectiveWsSettings?.default_taxonomy_refresh_days ?? 7, env: options.env || null }), `syncKeywordTaxonomy:${kid}`);
     invalidateGlobalPulseCache(effectiveWorkspaceId, explicitFolderId).catch((err) => {
       console.warn(`[serp-crawler] Pulse cache invalidation warning for ws=${effectiveWorkspaceId}:`, redactSecrets(err?.message || String(err)));
     });

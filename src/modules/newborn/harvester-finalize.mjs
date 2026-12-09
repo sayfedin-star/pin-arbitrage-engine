@@ -66,6 +66,7 @@ export async function finalizeHarvestPipeline(ctx) {
       runId: runRowId,
       folderId: numericFolderId,
       sourceKeywordId: ctx.sourceKeywordId ?? ctx.numericSourceKeywordId ?? null,
+      rootSeedQuery: ctx.rootSeedQuery ?? null,
       workspaceId: wid,
       nowMs
     });

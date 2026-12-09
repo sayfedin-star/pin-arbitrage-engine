@@ -307,6 +307,15 @@ export async function queryCreatorDetailMetricsAndDomains(sql, {
     )
     SELECT
       ra.primary_domain AS resolved_primary_domain,
+      CASE
+        WHEN ${hasWid} = TRUE AND ra.primary_domain <> '' THEN EXISTS (
+          SELECT 1 FROM workspace_watchlist ww_op
+          WHERE ww_op.workspace_id = ${watchWid}
+            AND ww_op.entity_type = 'domain'
+            AND LOWER(ww_op.entity_key) = ra.primary_domain
+        )
+        ELSE FALSE
+      END AS is_official_domain_watchlisted,
       a.*,
       e.curator_pins,
       e.curator_saves,

@@ -23,6 +23,8 @@ import {
   clearInterestVolumeCaches, fetchPinterestInterestTaxonomyOutcome,
   fetchPinterestInterestVolume, slugifyInterestTerm as trendsInterestSlugify
 } from '../src/modules/keywords/trends-interest.mjs';
+import { fetchKeywordRelatedInterestsWith, clearRelatedInterestsCache } from '../src/modules/keywords/trends-related-interests.mjs';
+import { fetchPinAnnotationsIntel } from '../src/modules/pins/annotations-intel.mjs';
 import { ensureKeywordTaxonomySynced } from '../src/modules/keywords/taxonomy-service.mjs';
 import { runTelemetryRetentionPruner } from '../scripts/lib/retention-pruner.mjs';
 import { DEFAULT_WORKSPACE_SETTINGS, VALID_TAXONOMY_REFRESH_DAYS, normalizeTaxonomyRefreshDays } from '../src/modules/workspaces/context.mjs';
@@ -54,6 +56,7 @@ describe('45A. Cross-Layer Deterministic Interest-Term Slugifier (Node <-> Shell
       ["Mother's Day", 'mothers-day'], ['Mother\u2019s Day', 'mothers-day'], ['Mother\u2018s Day', 'mothers-day'],
       ['Mother\u201Bs Day', 'mothers-day'], ['Mother\u02BCs Day', 'mothers-day'], ['Mother`s Day', 'mothers-day'],
       ['Mother\u00B4s Day', 'mothers-day'], ['Mother&#39;s &amp; Father&rsquo;s Day', 'mothers-fathers-day'],
+      ['Mother&#x27;s Day', 'mothers-day'], ['Mother&apos;s Day', 'mothers-day'], ['Mother&amp;apos;s Day', 'mother-apos-s-day'],
       ['Caf\u00e9 D\u00e9cor', 'cafe-decor'], ['CAF\u00c9 D\u00c9COR', 'cafe-decor'], ['Cr\u00e8me Br\u00fbl\u00e9e', 'creme-brulee'],
       ['food & drink', 'food-drink'], ['food &amp; drink', 'food-drink'], ['Boho Living Room!', 'boho-living-room'],
       ['  ---Air__Fryer  2026---  ', 'air-fryer-2026'], ['', ''], [null, ''], [undefined, ''], [{ toString: 1 }, ''], ['!!!', ''], ["'''", '']
@@ -68,6 +71,9 @@ describe('45A. Cross-Layer Deterministic Interest-Term Slugifier (Node <-> Shell
       assert.ok(frag.text.includes('normalize(') && frag.text.includes('NFKD'));
       assert.ok(frag.text.includes("U&'[\\0300-\\036f]+'"));
       assert.ok(frag.text.includes('translate(') && frag.text.includes("BTRIM(regexp_replace(") && frag.text.includes("'[^a-z0-9]+'"));
+      assert.ok(frag.text.includes('&(rsquo|lsquo|#0*8217|#0*8216|#x0*2019|#x0*2018|#0*39|#x0*27|apos);'), 'PG16 expr must decode apostrophe entities');
+      assert.ok(frag.text.includes('&(amp|#0*38|#x0*26);'), 'PG16 expr must decode &amp; last');
+      assert.ok(frag.text.indexOf('&(amp|#0*38|#x0*26);') < frag.text.indexOf("U&'\\00B4'"), 'Entity decode chain must run before U&\\00B4 / NFKD');
       assert.equal(frag.text.includes('[[:alnum:]]'), false, 'PG16 expr must never rely on [[:alnum:]]');
       assert.equal(frag.text.includes('\\p{L}'), false, 'PG16 expr must never rely on \\p{L}');
     }
@@ -392,5 +398,35 @@ describe('45D. Default Taxonomy Refresh Cadence (Zero-DDL), Schema Locks & /sett
 
     const auditRig = instantiateStudioWithShell({ shellCode: PAE_SHELL_TEXT, cmdCode, studioCode: settingsCode, factoryExpr: 'window.settingsApp()', pathname: '/settings' });
     assertAlpineTemplateBindings({ html, appInstance: auditRig.appInstance, win: auditRig.win, doc: auditRig.doc, storage: auditRig.storage, extraScopes: [auditRig.wsSwitcherApp, auditRig.cmdPaletteApp], label: 'settings-ui (phase4-s2a)' });
+  });
+
+  it('forwards sql, refreshDays & persistExpansions:false through related-interests fan-out and pin annotations-intel', async () => {
+    clearRelatedInterestsCache();
+    const relOptsSeen = [];
+    const relSql = createMockSql(() => []);
+    await fetchKeywordRelatedInterestsWith(async (term, opts) => {
+      relOptsSeen.push({ term, sql: opts?.sql, refreshDays: opts?.refreshDays, skipCacheWrite: opts?.skipCacheWrite, persistExpansions: opts?.persistExpansions });
+      return { success: true, id: '9101', key: term, url_name: 'keto-lunch', internal_search_count: 50000, seo_breadcrumbs: ['Food'], seo_related_objects: term === 'keto lunch' ? [{ name: 'keto snacks', id: '9102' }] : [], ideas_pivots: [] };
+    }, 'keto lunch', 'related', { sql: relSql, refreshDays: 14, skipCacheWrite: true, force: true });
+    assert.equal(relOptsSeen.length, 2);
+    for (const c of relOptsSeen) {
+      assert.deepEqual([c.sql === relSql, c.refreshDays, c.skipCacheWrite, c.persistExpansions], [true, 14, true, false]);
+    }
+
+    const annOptsSeen = [];
+    const annSql = createMockSql((q) => {
+      if (/FROM universal_master_pins ump/i.test(q)) return [{ pin_id: '900000001234', visual_annotations: ['Keto Dinner'], metadata: {}, newborn_metadata: {} }];
+      if (/FROM workspace_settings/i.test(q)) return [{ workspace_id: 2, extraction_targets: { taxonomy_refresh_days: 30 } }];
+      return [];
+    });
+    await fetchPinAnnotationsIntel({
+      sql: annSql, pinId: '900000001234', workspaceId: 2,
+      fetchInterestFn: async (term, opts) => {
+        annOptsSeen.push({ term, sql: opts?.sql, refreshDays: opts?.refreshDays, persistExpansions: opts?.persistExpansions });
+        return { success: true, id: '9201', url_name: 'keto-dinner', internal_search_count: 80000, seo_breadcrumbs: ['Food'] };
+      }
+    });
+    assert.equal(annOptsSeen.length, 1);
+    assert.deepEqual([annOptsSeen[0].sql === annSql, annOptsSeen[0].refreshDays, annOptsSeen[0].persistExpansions], [true, 30, false]);
   });
 });

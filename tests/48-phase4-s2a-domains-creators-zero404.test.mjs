@@ -66,14 +66,16 @@ describe('48.1 Discovery-Only Domain Intelligence, Stale Rollup Pruning & URL No
     for (const opts of [
       { workspaceId: 2, fId: null, kId: null, referenceTime: '2026-05-01T00:00:00Z', forRollupRefresh: false },
       { workspaceId: 2, fId: 7, kId: null, referenceTime: '2026-05-01T00:00:00Z', forRollupRefresh: false },
+      { workspaceId: 2, fId: null, kId: 12, referenceTime: '2026-05-01T00:00:00Z', forRollupRefresh: false },
       { workspaceId: 2, fId: null, kId: null, referenceTime: '2026-05-01T00:00:00Z', forRollupRefresh: true }
     ]) {
       const { sqlText } = flattenSqlFrag(buildDomainAggregationCtes(opts));
       assert.equal(/\bcompetitor_board_pins\b/i.test(sqlText), false, `CTE (fId=${opts.fId}, refresh=${opts.forRollupRefresh}) must exclude competitor_board_pins`);
-      if (!opts.forRollupRefresh) {
+      assert.equal(/\bis_catalog_pin\b/i.test(sqlText), false, `P0-1: CTE (fId=${opts.fId}, kId=${opts.kId}) must never reference removed is_catalog_pin column`);
+      if (!opts.forRollupRefresh && opts.kId === null) {
         assert.match(sqlText, /UNION ALL[\s\S]*0::int AS total_pins/i, 'Read CTE must UNION 0-pin explicit watchlisted/pinned domains');
       } else {
-        assert.equal(/0::int AS total_pins/i.test(sqlText), false, 'Rollup refresh CTE must NOT write 0-pin rows to rollup table');
+        assert.equal(/0::int AS total_pins/i.test(sqlText), false, 'Rollup refresh & keyword-scoped CTE must NOT UNION 0-pin explicit rows');
       }
     }
 
@@ -140,6 +142,8 @@ describe('48.1 Discovery-Only Domain Intelligence, Stale Rollup Pruning & URL No
       if (/\bAS allowed\b/i.test(q)) {
         return [{ allowed: vals.includes('watchlisted-zero.com') }];
       }
+      if (/FROM keyword_folders/i.test(q)) return [{ id: 7, workspace_id: 2 }];
+      if (/FROM folder_pinned_domains/i.test(q)) return [{ dom: 'pinned-zero.com' }];
       return [];
     });
     const app = makeTestApp({ sql });
@@ -152,6 +156,11 @@ describe('48.1 Discovery-Only Domain Intelligence, Stale Rollup Pruning & URL No
       assert.equal(watchRes.statusCode, 200, 'Watchlisted 0-pin domain via full URL must return 200 OK');
       assert.equal(watchRes.json().domain, 'watchlisted-zero.com');
       assert.equal(watchRes.json().summary.total_pins, 0);
+
+      const pinnedRes = await app.inject({ method: 'GET', url: '/api/domains/dossier?domain=pinned-zero.com&folder_id=7', headers: WS_HEADERS(2) });
+      assert.equal(pinnedRes.statusCode, 200, 'P1-4: 0-pin folder-pinned domain must return 200 OK in folder scope');
+      const unpinnedRes = await app.inject({ method: 'GET', url: '/api/domains/dossier?domain=unpinned-zero.com&folder_id=7', headers: WS_HEADERS(2) });
+      assert.equal(unpinnedRes.statusCode, 404, 'P1-4: Unpinned 0-pin domain must still return 404 in folder scope');
 
       const unwatchRes = await app.inject({
         method: 'GET',
@@ -321,15 +330,23 @@ describe('48.3 Creator Studio Total Catalog Saves & Repins KPIs + Zero-404 APIs'
       label: 'dashboard-ui (phase4-s2a)'
     });
 
-    // Creator Studio client zero-404 gating: un-watchlisted full-sweep domain stays external until watchlisted
+    // Creator Studio client zero-404 gating + P1-5 hydration & post-DELETE 404 prevention
     const dashApp = dashRig.appInstance;
     dashApp.activeCreatorDetail = {
-      profile: { website_domain: 'athleticlift.com', has_official_domain_dossier: false },
+      profile: { website_domain: 'athleticlift.com', is_official_domain_watchlisted: false, has_official_domain_dossier: false },
       domains: [{ domain: 'athleticlift.com', pin_count: 1131, is_watchlisted: false, has_domain_dossier: false }]
     };
     assert.equal(dashApp.hasOfficialDomainInStudio(), false, 'Un-watchlisted full-sweep domain must NOT link to /domains/athleticlift.com');
-    dashApp.watchlistedDomains = { 'athleticlift.com': true };
+    dashApp._hydrateDomainWatchlistFromDetail({ profile: { website_domain: 'athleticlift.com', is_official_domain_watchlisted: true, has_official_domain_dossier: true }, domains: [{ domain: 'athleticlift.com', is_watchlisted: true, has_domain_dossier: true }] });
+    assert.equal(dashApp.isDomainWatchlisted('athleticlift.com'), true, 'P1-5: official domain watchlist status must hydrate from creator detail');
     assert.equal(dashApp.hasOfficialDomainInStudio(), true, 'Watchlisting domain immediately unlocks Domain Studio link');
+    dashApp.activeCreatorDetail.profile.has_official_domain_dossier = true;
+    dashApp.activeCreatorDetail.domains[0].has_domain_dossier = true;
+    dashRig.win.safeApiFetch = async () => new Response(JSON.stringify({ success: true }), { status: 200, headers: { 'content-type': 'application/json' } });
+    await dashApp.toggleDomainWatchlist('athleticlift.com');
+    assert.equal(dashApp.isDomainWatchlisted('athleticlift.com'), false);
+    assert.equal(dashApp.hasOfficialDomainInStudio(), false, 'P1-5: un-watchlisting 0-discovery-pin domain must clear stale /domains/:domain 404 link');
+    assert.equal(dashApp.activeCreatorDetail.domains[0].has_domain_dossier, false);
 
     // Pin zero-404 gating in dashboard-client-router
     const opened = [];
