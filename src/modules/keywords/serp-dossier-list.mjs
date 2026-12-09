@@ -24,7 +24,7 @@ export function sanitizeKeywordSummaryRow(kw) {
     out.metadata = sanitizeWireMetadata(kw.metadata);
   }
   if (Array.isArray(kw.popular_pins)) {
-    out.popular_pins = sanitizePopularPinsList(kw.popular_pins);
+    out.popular_pins = sanitizePopularPinsList(kw.popular_pins, { term: out.keyword || kw.keyword || '' });
   }
   if (Array.isArray(kw.tags)) {
     const tagsDecoded = already || isWireDecoded(kw.tags);

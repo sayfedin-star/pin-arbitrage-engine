@@ -361,6 +361,10 @@ export async function foldersRoutesPlugin(app) {
     if (body.reset_newborn_cadence_days === true || body.newborn_cadence_days === null || body.newborn_cadence_days === '') {
       updatePatch.newborn_cadence_days = null;
     }
+    if (body.reset_taxonomy_refresh_days === true || body.taxonomy_refresh_days === null || body.taxonomy_refresh_days === '') {
+      updatePatch.taxonomy_refresh_days = null;
+      updatePatch.reset_taxonomy_refresh_days = true;
+    }
     if (body.reset_pin_graph_rules === true) updatePatch.pin_graph_rules = {};
 
     const updated = await updateFolder(sql, targetFolderId, updatePatch);

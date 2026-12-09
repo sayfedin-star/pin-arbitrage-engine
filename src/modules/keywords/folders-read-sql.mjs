@@ -24,9 +24,11 @@ async function queryFoldersSummaryCore(sql, { wid, projectId = null, fid = null 
 
   const selectHeadSql = isSingle
     ? sql`f.*,
+      ws.extraction_targets AS ws_extraction_targets,
       COALESCE(f.serp_top_n, ws.default_serp_top_n, 25)::int AS effective_serp_top_n,
       COALESCE(f.newborn_cadence_days, ws.default_newborn_cadence_days, 10)::int AS effective_newborn_cadence_days`
     : sql`f.id, f.name, f.description, f.color, f.icon, f.project_id, f.workspace_id, f.serp_top_n,
+      ws.extraction_targets AS ws_extraction_targets,
       COALESCE(f.serp_top_n, ws.default_serp_top_n, 25)::int AS effective_serp_top_n,
       COALESCE(f.serp_crawl_enabled, TRUE) AS serp_crawl_enabled,
       COALESCE(f.newborn_crawl_enabled, TRUE) AS newborn_crawl_enabled, f.newborn_cadence_days,

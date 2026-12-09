@@ -94,6 +94,7 @@ function hydrateMappedFromTaxonomyCache(payload, cleanTerm, slug) {
   const name = String(payload.name || payload.key || cleanTerm);
   return {
     success: true,
+    found: true,
     id: rawId,
     interest_id: rawId,
     key: name,
@@ -170,6 +171,7 @@ function parseMappedInterestData(data, rawInterestId, cleanTerm, slug) {
   return {
     mapped: {
       success: true,
+      found: true,
       id: rawInterestId,
       interest_id: rawInterestId,
       key,
@@ -263,7 +265,9 @@ async function fetchLiveInterestOutcome(slug, cleanTerm, { timeoutMs, externalSi
 export async function fetchPinterestInterestTaxonomyOutcome(term, options = {}) {
   const cleanTerm = String(term || '').trim().toLowerCase();
   const slug = cleanTerm ? slugifyInterestTerm(cleanTerm) : '';
-  if (!cleanTerm || !slug) return { outcome: 'unmapped', slug: '', reason: 'empty_term', data: null, cached: false };
+  if (!cleanTerm || !slug) {
+    return { outcome: 'unmapped', found: false, transient_error: false, http_status: null, slug: '', reason: 'empty_term', data: null, cached: false };
+  }
 
   const sql = typeof options?.sql === 'function' ? options.sql : null;
   const forceRefresh = Boolean(options?.force || options?.refresh);
@@ -277,9 +281,9 @@ export async function fetchPinterestInterestTaxonomyOutcome(term, options = {}) 
     if (dbEntry.hit && isInterestTaxonomyFresh(dbEntry.updated_at, refreshDays)) {
       if (dbEntry.payload?.mapped === true) {
         const hydrated = hydrateMappedFromTaxonomyCache(dbEntry.payload, cleanTerm, slug);
-        if (hydrated) return { outcome: 'mapped', slug, data: hydrated, cached: true, cache_source: INTEREST_TAXONOMY_CACHE_KIND };
+        if (hydrated) return { outcome: 'mapped', found: true, transient_error: false, http_status: null, slug, data: hydrated, cached: true, cache_source: INTEREST_TAXONOMY_CACHE_KIND };
       } else if (dbEntry.payload?.mapped === false) {
-        return { outcome: 'unmapped', slug, reason: dbEntry.payload?.reason || 'cached_unmapped', data: null, cached: true, cache_source: INTEREST_TAXONOMY_CACHE_KIND };
+        return { outcome: 'unmapped', found: false, transient_error: false, http_status: null, slug, reason: dbEntry.payload?.reason || 'cached_unmapped', data: null, cached: true, cache_source: INTEREST_TAXONOMY_CACHE_KIND };
       }
     }
   }
@@ -288,13 +292,15 @@ export async function fetchPinterestInterestTaxonomyOutcome(term, options = {}) 
     if (forceRefresh) {
       interestNegativeCache.delete(slug);
     } else {
-      if (interestNegativeCache.has(slug)) return { outcome: 'unmapped', slug, reason: 'memory_negative_cache', data: null, cached: true };
+      if (interestNegativeCache.has(slug)) return { outcome: 'unmapped', found: false, transient_error: false, http_status: null, slug, reason: 'memory_negative_cache', data: null, cached: true };
       const memHit = interestCache.get(slug);
-      if (memHit) return { outcome: 'mapped', slug, data: memHit, cached: true };
+      if (memHit) return { outcome: 'mapped', found: true, transient_error: false, http_status: null, slug, data: memHit, cached: true };
     }
   }
 
-  if (externalSignal?.aborted) return { outcome: 'transient_error', slug, status: null, reason: 'aborted', data: null, cached: false };
+  if (externalSignal?.aborted) {
+    return { outcome: 'transient_error', found: false, transient_error: true, http_status: null, slug, status: null, reason: 'aborted', data: null, cached: false };
+  }
 
   const timeoutMs = Math.max(500, Math.min(15000, Number(options?.timeoutMs) || DEFAULT_INTEREST_TIMEOUT_MS));
   const fetchImpl = typeof options?.fetchImpl === 'function' ? options.fetchImpl : pinterestFetch;
@@ -322,16 +328,17 @@ export async function fetchPinterestInterestTaxonomyOutcome(term, options = {}) 
         console.warn('[trends-interest] persistInterestExpansions failed:', redactSecrets(err?.message || String(err)));
       });
     }
-    return { outcome: 'mapped', slug, data: live.data, cached: false };
+    return { outcome: 'mapped', found: true, transient_error: false, http_status: 200, slug, data: live.data, cached: false };
   }
 
   if (live.outcome === 'unmapped') {
     interestNegativeCache.set(slug, true, { ttlMs: INTEREST_NEGATIVE_TTL_MS });
     if (sql && !skipCacheWrite) await setInterestTaxonomyCacheEntry(sql, slug, live.cachePayload, { country: 'US' });
-    return { outcome: 'unmapped', slug, reason: live.reason, data: null, cached: false };
+    return { outcome: 'unmapped', found: false, transient_error: false, http_status: null, slug, reason: live.reason, data: null, cached: false };
   }
 
-  return { outcome: 'transient_error', slug, status: live.status || null, reason: live.reason || 'transient_error', data: null, cached: false };
+  const httpStatus = live.status || null;
+  return { outcome: 'transient_error', found: false, transient_error: true, http_status: httpStatus, slug, status: httpStatus, reason: live.reason || 'transient_error', data: null, cached: false };
 }
 
 /**

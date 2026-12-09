@@ -27,6 +27,7 @@ import {
   sanitizeHexColor,
   sanitizeFolderPinGraphRules,
   parseNullableCampaignSwitch,
+  parseNullableTaxonomyRefreshDays,
   sanitizeFolderMetadataPatch
 } from './folders-crud-helpers.mjs';
 import { formatFolderRow, listFoldersLite, listFolders, getFolder } from './folders-read.mjs';
@@ -74,7 +75,7 @@ export async function createFolder(sql, {
   name, description = '', color = '#ec4899', icon = 'folder', projectId = 'default',
   workspaceId = DEFAULT_WORKSPACE_ID, serp_top_n = null,
   serp_crawl_enabled = true, newborn_crawl_enabled = true, velocity_tracking_enabled = true,
-  newborn_cadence_days = null, auto_track_serp_creators = undefined,
+  newborn_cadence_days = null, taxonomy_refresh_days = undefined, auto_track_serp_creators = undefined,
   pin_graph_rules = {}, status = 'active', metadata = {}
 }) {
   if (typeof name !== 'string' || !name.trim()) throw createHttpError(400, 'Folder name is required.');
@@ -111,7 +112,14 @@ export async function createFolder(sql, {
   const validStatuses = ['active', 'archived', 'paused', 'completed'];
   const statusStr = String(status ?? 'active').trim().toLowerCase();
   const cleanStatus = validStatuses.includes(statusStr) ? statusStr : 'active';
+  const parsedTaxRefresh = parseNullableTaxonomyRefreshDays(taxonomy_refresh_days);
   const cleanMetadata = { ...sanitizeFolderMetadataPatch(metadata), status: cleanStatus };
+  if (parsedTaxRefresh.provided) {
+    if (parsedTaxRefresh.value === null) delete cleanMetadata.taxonomy_refresh_days;
+    else cleanMetadata.taxonomy_refresh_days = parsedTaxRefresh.value;
+  } else if (cleanMetadata.taxonomy_refresh_days === null) {
+    delete cleanMetadata.taxonomy_refresh_days;
+  }
 
   const effectiveDays = cleanNewbornCrawl
     ? await resolveEffectiveFolderCadenceDays(sql, { workspaceId: wid, explicitCadenceDays: cleanCadenceDays })
@@ -136,13 +144,19 @@ export async function createFolder(sql, {
     )
     RETURNING *;
   `;
-  return created ? formatFolderRow(created, wid) : null;
+  if (!created) return null;
+  if (cleanMetadata.taxonomy_refresh_days === undefined) {
+    const wsRows = await sql`SELECT extraction_targets FROM workspace_settings WHERE workspace_id = ${wid} LIMIT 1;`.catch(() => []);
+    if (wsRows?.[0]?.extraction_targets !== undefined) created.ws_extraction_targets = wsRows[0].extraction_targets;
+  }
+  return formatFolderRow(created, wid);
 }
 
 export async function updateFolder(sql, folderId, {
   name, description, color, icon, status, serp_top_n,
   serp_crawl_enabled, newborn_crawl_enabled, velocity_tracking_enabled,
-  newborn_cadence_days, auto_track_serp_creators,
+  newborn_cadence_days, taxonomy_refresh_days, reset_taxonomy_refresh_days = false,
+  auto_track_serp_creators,
   pin_graph_rules, workspaceId = DEFAULT_WORKSPACE_ID, metadata
 }) {
   const fid = Number(folderId);
@@ -184,6 +198,21 @@ export async function updateFolder(sql, folderId, {
   const cleanPinGraphRules = pin_graph_rules !== undefined ? sanitizeFolderPinGraphRules(pin_graph_rules) : null;
 
   let cleanMetadata = metadata !== undefined ? sanitizeFolderMetadataPatch(metadata) : null;
+  let stripTaxonomyRefreshKey = Boolean(reset_taxonomy_refresh_days);
+  if (cleanMetadata && Object.prototype.hasOwnProperty.call(cleanMetadata, 'taxonomy_refresh_days') && cleanMetadata.taxonomy_refresh_days === null) {
+    stripTaxonomyRefreshKey = true;
+    delete cleanMetadata.taxonomy_refresh_days;
+  }
+  const parsedTaxRefresh = parseNullableTaxonomyRefreshDays(taxonomy_refresh_days);
+  if (parsedTaxRefresh.provided) {
+    if (parsedTaxRefresh.value === null) {
+      stripTaxonomyRefreshKey = true;
+      if (cleanMetadata) delete cleanMetadata.taxonomy_refresh_days;
+    } else {
+      stripTaxonomyRefreshKey = false;
+      cleanMetadata = { ...(cleanMetadata || {}), taxonomy_refresh_days: parsedTaxRefresh.value };
+    }
+  }
   if (status !== undefined) {
     const validStatuses = ['active', 'archived', 'paused', 'completed'];
     const normalizedStatus = typeof status === 'string' ? status.trim().toLowerCase() : '';
@@ -192,6 +221,7 @@ export async function updateFolder(sql, folderId, {
     }
     cleanMetadata = { ...(cleanMetadata || {}), status: normalizedStatus };
   }
+  const hasMetadataMutation = cleanMetadata !== null || stripTaxonomyRefreshKey;
 
   const [updated] = await sql`
     UPDATE keyword_folders
@@ -211,8 +241,11 @@ export async function updateFolder(sql, folderId, {
         ELSE pin_graph_rules
       END,
       metadata = CASE
-        WHEN ${cleanMetadata !== null} THEN (
-          CASE WHEN jsonb_typeof(metadata) = 'object' THEN metadata ELSE '{}'::jsonb END
+        WHEN ${hasMetadataMutation} THEN (
+          CASE
+            WHEN ${stripTaxonomyRefreshKey} THEN (CASE WHEN jsonb_typeof(metadata) = 'object' THEN metadata ELSE '{}'::jsonb END) - 'taxonomy_refresh_days'
+            ELSE (CASE WHEN jsonb_typeof(metadata) = 'object' THEN metadata ELSE '{}'::jsonb END)
+          END
         ) || ${jsonbParam(sql, cleanMetadata ?? {})}
         ELSE metadata
       END,

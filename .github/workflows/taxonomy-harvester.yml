@@ -1,0 +1,140 @@
+name: Taxonomy Harvester (Zero-Cookie)
+
+on:
+  schedule:
+    # Run daily at 03:43 UTC to harvest missing & stale Pinterest Interest Taxonomy nodes
+    - cron: '43 3 * * *'
+  workflow_dispatch:
+    inputs:
+      mode:
+        description: 'Harvest mode: scheduled_due, campaign_sync, keyword_sync, or workspace_sync'
+        required: false
+        type: choice
+        options:
+          - scheduled_due
+          - campaign_sync
+          - keyword_sync
+          - workspace_sync
+        default: 'scheduled_due'
+      workspace_id:
+        description: 'Target workspace ID ("all" or positive integer)'
+        required: false
+        type: string
+        default: 'all'
+      folder_id:
+        description: 'Target campaign folder ID (required for campaign_sync)'
+        required: false
+        type: string
+        default: ''
+      keyword_id:
+        description: 'Target tracked keyword ID (required for keyword_sync)'
+        required: false
+        type: string
+        default: ''
+      force_refresh:
+        description: 'Bypass freshness window and re-fetch cached taxonomy entries'
+        required: false
+        type: boolean
+        default: false
+      max_terms:
+        description: 'Maximum number of taxonomy terms to harvest in this run (1..2000)'
+        required: false
+        type: string
+        default: '500'
+
+concurrency:
+  group: taxonomy-harvester-${{ github.ref }}-${{ inputs.folder_id != '' && format('folder-{0}', inputs.folder_id) || (inputs.keyword_id != '' && format('kw-{0}-ws-{1}', inputs.keyword_id, inputs.workspace_id || 'all') || (github.event_name == 'schedule' && 'cron' || format('ws-{0}-{1}', inputs.workspace_id || 'all', inputs.mode || 'scheduled_due'))) }}
+  cancel-in-progress: false
+
+permissions:
+  contents: read
+
+env:
+  PG_POOL_MAX: '2'
+  FORCE_JAVASCRIPT_ACTIONS_TO_NODE24: true
+
+jobs:
+  harvest-taxonomy:
+    name: Zero-Cookie Taxonomy Harvester
+    runs-on: ubuntu-latest
+    timeout-minutes: 40
+    steps:
+      - name: 1. Checkout repository
+        uses: actions/checkout@v5
+        with:
+          fetch-depth: 1
+
+      - name: 2. Setup Node.js 22 runtime
+        uses: actions/setup-node@v5
+        with:
+          node-version: 22
+          cache: 'npm'
+
+      - name: 2b. Restore cached node_modules
+        id: nm-cache
+        uses: actions/cache@v5
+        with:
+          path: node_modules
+          key: ${{ runner.os }}-node22-nm-${{ hashFiles('package-lock.json', 'scripts/patch-postgres.mjs') }}
+
+      - name: 3. Install dependencies & verify postgres patch
+        run: |
+          if [ "${{ steps.nm-cache.outputs.cache-hit }}" != "true" ]; then
+            npm ci --prefer-offline --no-audit --no-fund || npm install --no-audit --no-fund
+          fi
+          node scripts/patch-postgres.mjs
+
+      - name: 3b. Setup InstaBox DB Tunnel
+        uses: ./.github/actions/setup-instabox-db
+        with:
+          instabox-api-key: ${{ secrets.INSTABOX_API_KEY }}
+          machine-id: ${{ vars.INSTABOX_MACHINE_ID || 'm_agq2t32m5xv5joj67rqoze5h4u' }}
+          cf-access-client-id: ${{ secrets.CF_ACCESS_CLIENT_ID }}
+          cf-access-client-secret: ${{ secrets.CF_ACCESS_CLIENT_SECRET }}
+
+      - name: 4. Execute Zero-Cookie Taxonomy Harvester
+        env:
+          DATABASE_URL: ${{ secrets.DATABASE_URL }}
+          INSTABOX_API_KEY: ${{ secrets.INSTABOX_API_KEY }}
+          INSTABOX_MACHINE_ID: ${{ vars.INSTABOX_MACHINE_ID || 'm_agq2t32m5xv5joj67rqoze5h4u' }}
+          HARVEST_MODE: ${{ github.event_name == 'schedule' && 'scheduled_due' || (inputs.mode || 'scheduled_due') }}
+          WORKSPACE_ID: ${{ inputs.workspace_id || 'all' }}
+          FOLDER_ID: ${{ inputs.folder_id }}
+          KEYWORD_ID: ${{ inputs.keyword_id }}
+          FORCE_REFRESH: ${{ inputs.force_refresh && 'true' || 'false' }}
+          MAX_TERMS: ${{ inputs.max_terms || '500' }}
+        run: node scripts/taxonomy-harvester.mjs
+
+      - name: 5. Notify VPS Server Cache Refresh
+        if: always() && !cancelled()
+        env:
+          API_SECRET_KEY: ${{ secrets.API_SECRET_KEY }}
+          APP_PUBLIC_URL: ${{ secrets.APP_PUBLIC_URL || 'https://app.hymum.com' }}
+        run: |
+          if [ -z "$API_SECRET_KEY" ]; then
+            echo "API_SECRET_KEY secret is not configured — skipping VPS cache invalidation."
+            exit 0
+          fi
+          HTTP_CODE="000"
+          for attempt in 1 2 3; do
+            HTTP_CODE=$(curl -s -o /tmp/cache-invalidate.out -w "%{http_code}" --max-time 25 \
+              -X POST "${APP_PUBLIC_URL}/api/cache/invalidate" \
+              -H "x-api-key: $API_SECRET_KEY" \
+              -H "Content-Type: application/json" \
+              -d '{"scope":"all_folders","event":"taxonomy_harvest_complete"}' || echo "000")
+            echo "Attempt ${attempt}/3: VPS cache invalidation (${APP_PUBLIC_URL}/api/cache/invalidate) returned HTTP ${HTTP_CODE}."
+            case "$HTTP_CODE" in
+              000|502|503|504)
+                if [ "$attempt" -lt 3 ]; then
+                  sleep $((attempt * 5))
+                  continue
+                fi
+                ;;
+              *)
+                break
+                ;;
+            esac
+          done
+          if [ "$HTTP_CODE" -lt 200 ] || [ "$HTTP_CODE" -ge 300 ]; then
+            echo "Non-2xx response from cache invalidate (non-fatal): $(head -c 200 /tmp/cache-invalidate.out 2>/dev/null || true)"
+          fi

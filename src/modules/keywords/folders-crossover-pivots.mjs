@@ -2,7 +2,7 @@
  * src/modules/keywords/folders-crossover-pivots.mjs
  *
  * Extracted Dimension B (Tag Bridges), Dimension C (Guided Search Pivots),
- * and Dimension E (52-Week Seasonality Wave + Dominant Colors) (`< 500 LOC`).
+ * and Dimension E (52-Week Seasonality Wave) (`< 360 LOC`).
  */
 
 import { formatTagTitleCase } from '../../domain/pin-intelligence.mjs';
@@ -231,7 +231,7 @@ export function buildGuidedPivots({ folder, folderKeywords, totalKeywords, capsu
     .slice(0, 60);
 }
 
-export function buildSeasonalityAndColors({ folderKeywords, uniqueCreativePins, effectiveTotalTerms }) {
+export function buildSeasonalityWave({ folderKeywords }) {
   const allMonths = ['Jan', 'Feb', 'Mar', 'Apr', 'May', 'Jun', 'Jul', 'Aug', 'Sep', 'Oct', 'Nov', 'Dec'];
   const monthScores = new Array(12).fill(0);
   const monthWeeksCount = new Array(12).fill(0);
@@ -327,40 +327,7 @@ export function buildSeasonalityAndColors({ folderKeywords, uniqueCreativePins, 
     }
   }
 
-  const colorMap = new Map();
-  for (const p of uniqueCreativePins) {
-    const hex = String(p.dominant_color || '').trim().toUpperCase();
-    if (/^#[0-9A-F]{6}$/.test(hex) && hex !== '#888888' && hex !== '#000000' && hex !== '#1E1E24') {
-      let cEntry = colorMap.get(hex);
-      if (!cEntry) {
-        cEntry = { hex, pin_count: 0, total_saves: 0, total_velocity: 0, total_repins_delta: 0, keywords_set: new Set() };
-        colorMap.set(hex, cEntry);
-      }
-      cEntry.pin_count += 1;
-      cEntry.total_saves += Number(p.save_count || 0);
-      cEntry.total_velocity += Math.max(0, Number(p.effective_velocity ?? p.daily_save_velocity ?? 0) || 0);
-      cEntry.total_repins_delta += Math.max(0, Number(p.delta_repins_24h || 0));
-      for (const r of (p.rankings || [])) { if (r.keyword) cEntry.keywords_set.add(r.keyword); }
-      if (p.newborn_seed_query) cEntry.keywords_set.add(p.newborn_seed_query);
-    }
-  }
-
-  const dominantColors = Array.from(colorMap.values())
-    .map((c) => {
-      const kwCount = c.keywords_set.size;
-      return {
-        hex: c.hex, pin_count: c.pin_count, count: c.pin_count,
-        keywords_count: kwCount, keyword_overlap_count: kwCount,
-        overlap_percentage: effectiveTotalTerms > 0 ? Math.round((kwCount / effectiveTotalTerms) * 100) : 0,
-        keywords: Array.from(c.keywords_set), total_saves: c.total_saves,
-        total_velocity: Math.round(c.total_velocity * 10) / 10, total_repins_delta: Math.round(c.total_repins_delta)
-      };
-    })
-    .sort((a, b) => b.pin_count - a.pin_count || b.total_velocity - a.total_velocity)
-    .slice(0, 48);
-
   return {
-    dominantColors,
     seasonality: {
       status: hasTrends ? 'available' : 'insufficient_data',
       composite_wave: normalizedWeeklyWave,

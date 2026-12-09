@@ -6,6 +6,7 @@
  */
 
 import { createHttpError } from '../../http/security-and-response.mjs';
+import { VALID_TAXONOMY_REFRESH_DAYS } from '../workspaces/settings-helpers.mjs';
 import { normalizeFolderMetadata } from './folders-crossover-helpers.mjs';
 
 /**
@@ -157,8 +158,27 @@ export function parseNullableCampaignSwitch(raw, fieldName) {
   throw createHttpError(400, `${fieldName} must be a boolean.`);
 }
 
+export function parseNullableTaxonomyRefreshDays(raw) {
+  if (raw === undefined) return { provided: false, value: null };
+  if (raw === null || raw === '') return { provided: true, value: null };
+  if (typeof raw === 'boolean' || (typeof raw !== 'number' && typeof raw !== 'string')) {
+    throw createHttpError(400, `Invalid taxonomy_refresh_days. Allowed values: null (inherit), ${VALID_TAXONOMY_REFRESH_DAYS.join(', ')}.`);
+  }
+  const trimmed = typeof raw === 'string' ? raw.trim() : raw;
+  if (trimmed === '') return { provided: true, value: null };
+  const n = Number(trimmed);
+  if (!Number.isFinite(n) || !Number.isInteger(n) || !VALID_TAXONOMY_REFRESH_DAYS.includes(n)) {
+    throw createHttpError(400, `Invalid taxonomy_refresh_days '${String(raw)}'. Allowed values: null (inherit), ${VALID_TAXONOMY_REFRESH_DAYS.join(', ')}.`);
+  }
+  return { provided: true, value: n };
+}
+
 export function sanitizeFolderMetadataPatch(rawMeta) {
   const clean = { ...normalizeFolderMetadata(rawMeta) };
+  if (Object.prototype.hasOwnProperty.call(clean, 'taxonomy_refresh_days')) {
+    const parsedTax = parseNullableTaxonomyRefreshDays(clean.taxonomy_refresh_days);
+    clean.taxonomy_refresh_days = parsedTax.value;
+  }
   if (clean.status !== undefined && clean.status !== null && String(clean.status).trim() !== '') {
     const normalizedStatus = String(clean.status).trim().toLowerCase();
     if (!['active', 'archived', 'paused', 'completed'].includes(normalizedStatus)) {

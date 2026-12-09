@@ -6,7 +6,7 @@
 import { parsePositiveWorkspaceId } from '../workspaces/context.mjs';
 import { cleanExternalDomain } from './folders-crossover-helpers.mjs';
 import { buildNormalizedCatalogPins } from './folders-crossover-pins.mjs';
-import { buildTagBridges, buildGuidedPivots, buildSeasonalityAndColors } from './folders-crossover-pivots.mjs';
+import { buildTagBridges, buildGuidedPivots, buildSeasonalityWave } from './folders-crossover-pivots.mjs';
 import { buildTagPairsAndTriplets } from './folders-crossover-ngrams.mjs';
 
 /**
@@ -48,7 +48,7 @@ export async function buildFolderCrossoverMatrix({
     todayUtcDate
   });
 
-  const { tagBridges, tagMap, universalTagsCount, effectiveTotalTerms } = buildTagBridges({
+  const { tagBridges, tagMap, universalTagsCount } = buildTagBridges({
     folderKeywords, totalKeywords, allPins, uniqueCreativePins
   });
 
@@ -182,7 +182,7 @@ export async function buildFolderCrossoverMatrix({
     .sort((a, b) => (b.keywords_count - a.keywords_count) || (b.pin_count - a.pin_count))
     .slice(0, 20);
 
-  const { dominantColors, seasonality } = buildSeasonalityAndColors({ folderKeywords, uniqueCreativePins, effectiveTotalTerms });
+  const { seasonality } = buildSeasonalityWave({ folderKeywords });
 
   const rocketsCount = allPins.filter((p) => p.pin_age_days != null && Number(p.pin_age_days) <= 14 && (Number(p.effective_velocity ?? p.daily_save_velocity ?? 0) > 0 || Number(p.delta_repins_24h || 0) > 0)).length;
   const surging24hCount = allPins.filter((p) => Number(p.effective_velocity ?? p.daily_save_velocity ?? 0) > 0 || Number(p.delta_repins_24h || 0) > 0).length;
@@ -307,7 +307,6 @@ export async function buildFolderCrossoverMatrix({
     tag_pairs: tagPairs,
     tag_triplets: tagTriplets,
     guided_pivots: guidedPivots,
-    dominant_colors: dominantColors,
     top_creators: creatorMonopoly,
     pulse_analytics: pulseAnalyticsPromise ? await pulseAnalyticsPromise : null,
     seasonality,
