@@ -66,6 +66,82 @@ export function getFoldersClientCoreMembers() {
           });
         },
 
+        isValidPinId(pinId) {
+          return /^\\d{10,30}$/.test(String(pinId ?? '').trim());
+        },
+
+        isPromotedDossier(ad) {
+          return Boolean(ad && ad.has_dossier === true && this.isValidPinId(ad.pin_id));
+        },
+
+        getPromotedHref(ad) {
+          if (!ad) return '#';
+          if (this.isPromotedDossier(ad)) {
+            return '/pin/' + encodeURIComponent(ad.pin_id) + '?folder_id=' + encodeURIComponent(this.activeFolderId || '');
+          }
+          const fallbackPin = this.isValidPinId(ad.pin_id) ? ('https://www.pinterest.com/pin/' + encodeURIComponent(ad.pin_id) + '/') : '';
+          return this.safeUrl(ad.external_href || ad.destination_url || fallbackPin);
+        },
+
+        onHeaderTabClick(ev, room) {
+          if (!ev || ev.metaKey || ev.ctrlKey || ev.shiftKey || ev.altKey || (ev.button !== undefined && ev.button !== 0)) return;
+          if (typeof ev.preventDefault === 'function') ev.preventDefault();
+          this.switchRoom(room);
+        },
+
+        headerTabCls(room) {
+          return this.currentRoom === room
+            ? 'border-slate-900 dark:border-slate-100 text-slate-900 dark:text-slate-100 bg-white dark:bg-slate-900 font-semibold'
+            : 'border-transparent text-slate-600 hover:text-slate-900 dark:text-slate-400 dark:hover:text-slate-100 hover:border-slate-300 dark:hover:border-slate-700';
+        },
+
+        headerIconCls(room) {
+          return this.currentRoom === room ? 'text-slate-900 dark:text-slate-100' : 'text-slate-400 dark:text-slate-500';
+        },
+
+        headerBadgeCls(room) {
+          return this.currentRoom === room
+            ? 'font-semibold bg-slate-900 text-white dark:bg-slate-100 dark:text-slate-900'
+            : 'font-medium bg-slate-100 dark:bg-slate-800 text-slate-600 dark:text-slate-400 border border-slate-200 dark:border-slate-700';
+        },
+
+        switchRoom(room, opts = {}) {
+          const raw = String(room || 'crossover').trim().toLowerCase();
+          const target = raw === 'settings'
+            ? 'settings'
+            : (raw === 'inbox'
+              ? 'inbox'
+              : (raw === 'taxonomy'
+                ? 'taxonomy'
+                : ((raw === 'promoted' || raw === 'promoted-ads') ? 'promoted' : 'crossover')));
+          this.currentRoom = target;
+          if (opts.pushState !== false && this.activeFolderId && typeof window !== 'undefined' && window.history && typeof window.history.pushState === 'function') {
+            const suffix = target === 'inbox'
+              ? '/inbox'
+              : (target === 'promoted'
+                ? '/promoted-ads'
+                : (target === 'taxonomy'
+                  ? '/taxonomy'
+                  : (target === 'settings' ? '/settings' : '')));
+            const nextPath = '/campaigns/' + encodeURIComponent(this.activeFolderId) + suffix;
+            if (window.location?.pathname !== nextPath) {
+              try { window.history.pushState({ room: target }, '', nextPath); } catch (_) {}
+            }
+          }
+          if (this.activeFolderId) {
+            if (target === 'taxonomy' && !this.campTaxLoaded && !this.campTaxLoading) {
+              this.fetchCampaignTaxonomy({ resetPage: false }).catch(() => {});
+            } else if (target === 'inbox' && !this.inboxItems.length && !this.inboxLoading) {
+              this.loadNewbornInbox(true).catch(() => {});
+            } else if (target === 'promoted' && !this.promotedAdsLoaded && !this.promotedAdsLoading) {
+              this.loadPromotedAds(true).catch(() => {});
+            } else if (target === 'crossover' && !this.crossoverData && !this.crossoverLoading) {
+              this.loadActiveFolder(false).catch(() => {});
+            }
+          }
+          this._refreshIcons();
+        },
+
         async init() {
           if (typeof window !== 'undefined') {
             window.addEventListener('popstate', () => {
@@ -85,6 +161,11 @@ export function getFoldersClientCoreMembers() {
                     this.currentRoom = 'promoted';
                     if (this.activeFolderId && !this.promotedAdsLoading) {
                       this.loadPromotedAds(false).catch(() => {});
+                    }
+                  } else if (subRoute === 'taxonomy') {
+                    this.currentRoom = 'taxonomy';
+                    if (this.activeFolderId && !this.campTaxLoading) {
+                      this.fetchCampaignTaxonomy({ resetPage: false }).catch(() => {});
                     }
                   } else if (subRoute === 'crossover' || !subRoute) {
                     this.currentRoom = 'crossover';
@@ -124,6 +205,8 @@ export function getFoldersClientCoreMembers() {
               await this.loadNewbornInbox(true);
             } else if (this.currentRoom === 'promoted') {
               await this.loadPromotedAds(true);
+            } else if (this.currentRoom === 'taxonomy') {
+              await this.fetchCampaignTaxonomy({ resetPage: false });
             }
             this.loadFolders().catch(() => {});
           } else {
@@ -141,10 +224,11 @@ export function getFoldersClientCoreMembers() {
               this.loadNewbornInbox(true).catch(() => {});
             } else if (this.currentRoom === 'promoted' && this.activeFolderId && !this.promotedAdsLoaded && !this.promotedAdsLoading) {
               this.loadPromotedAds(true).catch(() => {});
+            } else if (this.currentRoom === 'taxonomy' && this.activeFolderId && !this.campTaxLoaded && !this.campTaxLoading) {
+              this.fetchCampaignTaxonomy({ resetPage: false }).catch(() => {});
             }
             this._refreshIcons();
           });
-          this.$watch('visualHubTab', () => { this._refreshIcons(); });
           this._refreshIcons();
         },
 
@@ -219,12 +303,14 @@ export function getFoldersClientCoreMembers() {
             this.showToast('Network error loading campaign', 'error');
           }
 
-          if (this.currentRoom === 'settings' || this.currentRoom === 'inbox' || this.currentRoom === 'promoted') {
+          if (this.currentRoom === 'settings' || this.currentRoom === 'inbox' || this.currentRoom === 'promoted' || this.currentRoom === 'taxonomy') {
             this.crossoverLoading = false;
             if (forceRefresh === true && this.currentRoom === 'settings') {
               this.showToast('Campaign settings refreshed', 'success');
             } else if (forceRefresh === true && this.currentRoom === 'promoted') {
               await this.loadPromotedAds(true);
+            } else if (forceRefresh === true && this.currentRoom === 'taxonomy') {
+              await this.fetchCampaignTaxonomy({ resetPage: false });
             }
             return;
           }
@@ -245,7 +331,6 @@ export function getFoldersClientCoreMembers() {
               const cdata = await crossoverRes.json().catch(() => ({}));
               if (reqSeq !== this._folderReqSeq || (signal && signal.aborted)) return;
               this.crossoverData = cdata.crossover || cdata;
-              this.computePowerPairs();
               this.currentPage = 1;
               this._pinsCacheKey = '';
               if (forceRefresh === true) {

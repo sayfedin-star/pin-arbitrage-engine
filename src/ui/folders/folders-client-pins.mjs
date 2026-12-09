@@ -38,6 +38,11 @@ export function getFoldersClientPinsMembers() {
           return !d || d === 'uploaded by user' || d === 'uploaded-by-user' || d === 'organic';
         },
 
+        getSortedPinRankings(sp) {
+          const list = Array.isArray(sp?.rankings) ? sp.rankings.slice() : [];
+          return list.sort((a, b) => ((a.is_displaced ? 1 : 0) - (b.is_displaced ? 1 : 0)) || ((Number(a.rank_position) || 999) - (Number(b.rank_position) || 999)));
+        },
+
         _toSignedInt(v) {
           if (v === null || v === undefined || (typeof v === 'string' && v.trim() === '')) return null;
           const n = Number(v);
@@ -129,14 +134,9 @@ export function getFoldersClientPinsMembers() {
         toggleSelectStudioPin(pinId) {
           const pid = String(pinId || '').trim();
           if (!pid) return;
-          this.selectedStudioPinIds = this.selectedStudioPinIds.includes(pid)
-            ? this.selectedStudioPinIds.filter((id) => id !== pid)
-            : [...this.selectedStudioPinIds, pid];
+          this.selectedStudioPinIds = this.selectedStudioPinIds.includes(pid) ? this.selectedStudioPinIds.filter((id) => id !== pid) : [...this.selectedStudioPinIds, pid];
         },
-
-        clearStudioPinSelection() {
-          this.selectedStudioPinIds = [];
-        },
+        clearStudioPinSelection() { this.selectedStudioPinIds = []; },
 
         async loadTrackedPinsSummary(sourceType = null) {
           if (!this.activeFolderId) return;

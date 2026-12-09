@@ -346,9 +346,10 @@ export function runSyntaxAndTemplateChecks(rootDir = process.cwd()) {
   // 1B. Validate syntax of all extracted content-hashed client JS assets via vm.Script + Acorn
   const clientAssetCount = validateExtractedClientJsAssets();
 
-  // 2. Render all 10 SSR UI page renderers (16 variants including folder-scoped, settings & inbox views) with zero DB/network
+  // 2. Render all 10 SSR UI page renderers (17 variants including folder-scoped, taxonomy, settings & inbox views) with zero DB/network
   const foldersSettingsHtml = getCampaignFoldersPageHtml('test_folder_123', 'settings');
   const foldersInboxHtml = getCampaignFoldersPageHtml('test_folder_123', 'inbox');
+  const foldersTaxonomyHtml = getCampaignFoldersPageHtml('test_folder_123', 'taxonomy');
   const ssrPages = [
     ['dashboard-ui', getDashboardHtml('test_folder_123')],
     ['keywords-ui', getKeywordsPageHtml()],
@@ -356,6 +357,7 @@ export function runSyntaxAndTemplateChecks(rootDir = process.cwd()) {
     ['pin-details-ui', getPinDetailPageHtml('1098245059167667976')],
     ['campaign-folders-ui', getCampaignFoldersPageHtml()],
     ['campaign-folders-ui (inbox)', foldersInboxHtml],
+    ['campaign-folders-ui (taxonomy)', foldersTaxonomyHtml],
     ['campaign-folders-ui (settings)', foldersSettingsHtml],
     ['domains-ui', getDomainsPageHtml('example.com')],
     ['newborn-ui', getNewbornPageHtml()],
@@ -380,9 +382,10 @@ export function runSyntaxAndTemplateChecks(rootDir = process.cwd()) {
     totalXIfTemplates += verifyAlpineTemplateXIfSingleRoot(tree, label);
   }
 
-  // 4. Verify Campaign Folders Room 1 / Room 5 / VIEW A / VIEW B sibling & ancestor hierarchy (both settings & inbox views)
+  // 4. Verify Campaign Folders Room 1 / Room 5 / VIEW A / VIEW B sibling & ancestor hierarchy (settings, inbox & taxonomy views)
   verifyCampaignFoldersHierarchy(foldersSettingsHtml, 'campaign-folders-ui (settings)');
   verifyCampaignFoldersHierarchy(foldersInboxHtml, 'campaign-folders-ui (inbox)');
+  verifyCampaignFoldersHierarchy(foldersTaxonomyHtml, 'campaign-folders-ui (taxonomy)');
 
   const durationMs = (performance.now() - startTime).toFixed(1);
   console.log(

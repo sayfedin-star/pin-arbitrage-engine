@@ -297,6 +297,12 @@ export async function pagesRoutesPlugin(app, options = {}) {
         return getCampaignFoldersPageHtml(folderId, 'promoted');
       });
     }
+    if (room === 'taxonomy') {
+      return sendHtmlPage(request, reply, async () => {
+        const { getCampaignFoldersPageHtml } = await import('../ui/folders/index.mjs');
+        return getCampaignFoldersPageHtml(folderId, 'taxonomy');
+      });
+    }
     if (room === 'settings') {
       return sendHtmlPage(request, reply, async () => {
         const { getCampaignFoldersPageHtml } = await import('../ui/folders/index.mjs');

@@ -7,7 +7,8 @@
 import { getFoldersClientCoreMembers } from './folders-client-core.mjs';
 import { getFoldersClientHelperMembers } from './folders-client-helpers.mjs';
 import { getFoldersClientPinsMembers } from './folders-client-pins.mjs';
-import { getFoldersClientMatrixMembers } from './folders-client-matrix.mjs';
+import { getFoldersClientTaxonomyMembers } from './folders-client-taxonomy.mjs';
+import { getVisualAnnotationsMatrixClientMembers } from '../shared/visual-annotations-matrix-client.mjs';
 import { getFoldersClientInboxMembers } from './folders-client-inbox.mjs';
 import { getFoldersClientPromotedMembers } from './folders-client-promoted.mjs';
 import { getFoldersClientSettingsMembers } from './folders-client-settings.mjs';
@@ -19,7 +20,9 @@ export function getFoldersClientAppScript() {
         ? 'settings'
         : (rawRoom === 'inbox'
           ? 'inbox'
-          : ((rawRoom === 'promoted' || rawRoom === 'promoted-ads') ? 'promoted' : 'crossover'));
+          : (rawRoom === 'taxonomy'
+            ? 'taxonomy'
+            : ((rawRoom === 'promoted' || rawRoom === 'promoted-ads') ? 'promoted' : 'crossover')));
       return {
 ${getFoldersClientCoreMembers()},
 
@@ -27,7 +30,9 @@ ${getFoldersClientHelperMembers()},
 
 ${getFoldersClientPinsMembers()},
 
-${getFoldersClientMatrixMembers()},
+${getFoldersClientTaxonomyMembers()},
+
+${getVisualAnnotationsMatrixClientMembers({ defaultTab: 'pairs', defaultSort: 'velocity' })},
 
 ${getFoldersClientInboxMembers()},
 
