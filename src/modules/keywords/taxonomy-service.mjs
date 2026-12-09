@@ -7,12 +7,11 @@
 
 import { jsonbParam } from '../../db/client.mjs';
 import { decodeHtmlEntities, toSafePrimitiveString } from '../../domain/normalizers.mjs';
+import { slugifyInterestTerm } from '../../domain/interest-slug.mjs';
 import { sanitizeHttpUrl } from '../../domain/wire-sanitizer.mjs';
 import { redactSecrets } from '../../http/security-and-response.mjs';
-import { isPgProgrammingError } from './trends-cache.mjs';
-import { fetchPinterestInterestVolume, slugifyInterestTerm } from './trends-interest.mjs';
-
-const TAXONOMY_TTL_MS = 7 * 24 * 60 * 60 * 1000;
+import { isInterestTaxonomyFresh, isPgProgrammingError } from './trends-cache.mjs';
+import { fetchPinterestInterestTaxonomyOutcome } from './trends-interest.mjs';
 
 function canonicalizeIdeaUrl(rawUrl, fallbackName = '', fallbackId = null) {
   const cleaned = sanitizeHttpUrl(toSafePrimitiveString(rawUrl), { pinterestBase: true });
@@ -135,31 +134,46 @@ async function persistKeywordTaxonomy(sql, keywordId, interestInfo = {}, { keywo
 }
 
 /**
- * Checks 7-day `taxonomy_checked_at` TTL and refreshes `tracked_keywords` taxonomy/volume via `InterestResource`.
+ * Checks workspace taxonomy refresh cadence (`0` = Manual, `7|14|30` days) and refreshes
+ * `tracked_keywords` taxonomy/volume via `InterestResource` + permanent `'interest_taxonomy'` cache.
+ * Preserves existing taxonomy state on transient upstream failures (anti-poisoning).
  */
 export async function ensureKeywordTaxonomySynced(sql, {
   keywordId,
   keyword,
   interestId = null,
   taxonomyCheckedAt = null,
+  refreshDays = 7,
   force = false,
   env = null,
-  signal = null
+  signal = null,
+  fetchImpl = undefined
 } = {}) {
   const kid = Number(keywordId);
   const cleanKw = toSafePrimitiveString(keyword).trim();
   if (!Number.isInteger(kid) || kid <= 0 || !cleanKw) return { skipped: true };
 
-  if (!force && taxonomyCheckedAt && interestId) {
-    const checkedMs = new Date(taxonomyCheckedAt).getTime();
-    if (Number.isFinite(checkedMs) && (Date.now() - checkedMs) < TAXONOMY_TTL_MS) {
+  if (!force && taxonomyCheckedAt) {
+    const isManual = Number(refreshDays) === 0;
+    if ((isManual || interestId) && isInterestTaxonomyFresh(taxonomyCheckedAt, refreshDays)) {
       return { skipped: true, cached: true };
     }
   }
 
   try {
-    const info = await fetchPinterestInterestVolume(cleanKw, { force, env, signal });
-    if (!info || (!info.found && !info.interest_id && info.internal_search_count == null)) {
+    const res = await fetchPinterestInterestTaxonomyOutcome(cleanKw, {
+      sql,
+      force,
+      refreshDays,
+      env,
+      signal,
+      fetchImpl,
+      persistExpansions: false
+    });
+    if (res.outcome === 'transient_error') {
+      return { updated: false, transient_error: true, status: res.status || null, reason: res.reason || 'transient_error' };
+    }
+    if (res.outcome !== 'mapped' || !res.data) {
       if (typeof sql === 'function') {
         await sql`
           UPDATE tracked_keywords
@@ -167,9 +181,9 @@ export async function ensureKeywordTaxonomySynced(sql, {
           WHERE id = ${kid};
         `;
       }
-      return { updated: false, found: false };
+      return { updated: false, found: false, mapped: false };
     }
-    return await persistKeywordTaxonomy(sql, kid, info, { keyword: cleanKw });
+    return await persistKeywordTaxonomy(sql, kid, res.data, { keyword: cleanKw });
   } catch (err) {
     if (isPgProgrammingError(err)) throw err;
     const safeMsg = redactSecrets(err?.message || String(err));

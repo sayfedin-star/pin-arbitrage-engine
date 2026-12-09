@@ -13,6 +13,7 @@ import {
   normalizeWatchlistSweepInterval,
   normalizeWatchlistPinsRelatedLimit,
   normalizeNewbornCadenceDays,
+  normalizeTaxonomyRefreshDays,
   normalizeExtractionTargets,
   normalizePinGraphRules,
   buildRelatedPinsStatus
@@ -51,6 +52,19 @@ function parseOptionalBoolean(patch, key, fallback) {
   return typeof val === 'boolean' ? val : Boolean(fallback);
 }
 
+function parseJsonObjectSafe(raw) {
+  if (raw && typeof raw === 'object' && !Array.isArray(raw)) return raw;
+  if (typeof raw === 'string' && raw.trim()) {
+    try {
+      const parsed = JSON.parse(raw);
+      return (parsed && typeof parsed === 'object' && !Array.isArray(parsed)) ? parsed : {};
+    } catch (_) {
+      return {};
+    }
+  }
+  return {};
+}
+
 /**
  * Strictly allowlisted `workspace_settings` wire projector.
  * [INVARIANT: ZERO-SECRET-LEAK] NEVER exposes `pinterest_cookie_enc`, `rawCookie`, or `newborn_settings`.
@@ -61,6 +75,11 @@ function projectWorkspaceSettingsRow(row, wid, fallback = null) {
   const hasCookie = Boolean(
     row.has_cookie ?? (typeof row.pinterest_cookie_enc === 'string' && row.pinterest_cookie_enc.length > 0)
   );
+  const rawExtTargets = parseJsonObjectSafe(row.extraction_targets);
+  const rawTaxDays = (rawExtTargets.taxonomy_refresh_days !== undefined && rawExtTargets.taxonomy_refresh_days !== null)
+    ? rawExtTargets.taxonomy_refresh_days
+    : row.default_taxonomy_refresh_days;
+  const defaultTaxonomyRefreshDays = normalizeTaxonomyRefreshDays(rawTaxDays, fb.default_taxonomy_refresh_days ?? 7);
   const pinGraphRules = normalizePinGraphRules(row.pin_graph_rules, fb.pin_graph_rules);
   const pickBool = (key, def) => (typeof row[key] === 'boolean' ? row[key] : Boolean(fb[key] ?? def));
   return {
@@ -73,13 +92,14 @@ function projectWorkspaceSettingsRow(row, wid, fallback = null) {
     auto_track_serp_creators: pickBool('auto_track_serp_creators', true),
     guest_only_discovery: pickBool('guest_only_discovery', false),
     default_newborn_cadence_days: normalizeNewbornCadenceDays(row.default_newborn_cadence_days, fb.default_newborn_cadence_days ?? 10),
+    default_taxonomy_refresh_days: defaultTaxonomyRefreshDays,
     watchlist_daily_metrics_enabled: pickBool('watchlist_daily_metrics_enabled', true),
     watchlist_full_sweep_enabled: pickBool('watchlist_full_sweep_enabled', true),
     watchlist_sweep_interval_days: normalizeWatchlistSweepInterval(row.watchlist_sweep_interval_days, fb.watchlist_sweep_interval_days ?? 7),
     watchlist_pins_auto_related_enabled: pickBool('watchlist_pins_auto_related_enabled', false),
     watchlist_pins_related_limit: normalizeWatchlistPinsRelatedLimit(row.watchlist_pins_related_limit, fb.watchlist_pins_related_limit ?? 30),
     execution_mode: normalizeExecutionMode(row.execution_mode, fb.execution_mode),
-    extraction_targets: normalizeExtractionTargets(row.extraction_targets, fb.extraction_targets),
+    extraction_targets: normalizeExtractionTargets(rawExtTargets, fb.extraction_targets),
     pin_graph_rules: pinGraphRules,
     related_pins_status: buildRelatedPinsStatus(pinGraphRules),
     has_cookie: hasCookie,
@@ -231,6 +251,18 @@ export async function updateWorkspaceSettings(sql, workspaceId, patch = {}) {
     }
   }
   const extractionTargets = normalizeExtractionTargets(patch.extraction_targets, current.extraction_targets);
+  const incomingTaxonomyRefreshDays = patch.default_taxonomy_refresh_days !== undefined
+    ? patch.default_taxonomy_refresh_days
+    : (patch.extraction_targets && typeof patch.extraction_targets === 'object' ? patch.extraction_targets.taxonomy_refresh_days : undefined);
+  const defaultTaxonomyRefreshDays = normalizeTaxonomyRefreshDays(
+    incomingTaxonomyRefreshDays,
+    current.default_taxonomy_refresh_days ?? 7,
+    { strict: true }
+  );
+  const extractionTargetsForDb = {
+    ...extractionTargets,
+    taxonomy_refresh_days: defaultTaxonomyRefreshDays
+  };
   const pinGraphRules = normalizePinGraphRules(patch.pin_graph_rules, current.pin_graph_rules);
 
   const [saved] = await sql`
@@ -264,7 +296,7 @@ export async function updateWorkspaceSettings(sql, workspaceId, patch = {}) {
       ${watchlistFullSweepEnabled},
       ${watchlistSweepIntervalDays},
       ${executionMode},
-      ${jsonbParam(sql, extractionTargets)},
+      ${jsonbParam(sql, extractionTargetsForDb)},
       ${jsonbParam(sql, pinGraphRules)},
       ${guestOnlyDiscovery},
       ${watchlistPinsAutoRelatedEnabled},
@@ -320,6 +352,7 @@ export async function updateWorkspaceSettings(sql, workspaceId, patch = {}) {
     auto_track_serp_creators: autoTrackSerpCreators,
     guest_only_discovery: guestOnlyDiscovery,
     default_newborn_cadence_days: defaultNewbornCadenceDays,
+    default_taxonomy_refresh_days: defaultTaxonomyRefreshDays,
     watchlist_daily_metrics_enabled: watchlistDailyMetricsEnabled,
     watchlist_full_sweep_enabled: watchlistFullSweepEnabled,
     watchlist_sweep_interval_days: watchlistSweepIntervalDays,

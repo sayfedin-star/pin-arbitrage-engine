@@ -6,6 +6,7 @@
  */
 
 import { decodeHtmlEntities } from '../../domain/normalizers.mjs';
+import { slugifyInterestTerm } from '../../domain/interest-slug.mjs';
 import { sanitizeHttpUrl } from '../../domain/wire-sanitizer.mjs';
 import { Semaphore } from '../../utils.mjs';
 import { TtlSingleflightCache } from '../../lib/ttl-cache.mjs';
@@ -24,18 +25,6 @@ const relatedInterestsCache = new TtlSingleflightCache({
 
 export function clearRelatedInterestsCache() {
   relatedInterestsCache.clear();
-}
-
-export function slugifyInterestTerm(term) {
-  return String(term || '')
-    .normalize('NFKC')
-    .trim()
-    .toLowerCase()
-    .replace(/['’ʼ`]+/g, '')
-    .replace(/[^\p{L}\p{N}\s-]+/gu, ' ')
-    .trim()
-    .replace(/[\s_-]+/g, '-')
-    .replace(/^-+|-+$/g, '');
 }
 
 function formatUpdateDate(dateStr) {

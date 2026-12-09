@@ -9,6 +9,7 @@
  */
 
 import { getStandardPinterestHeaders, pinterestFetch } from './client.mjs';
+import { enforceCookieZoneHeaders } from './client-transport.mjs';
 import { sanitizeHttpUrl } from '../../domain/wire-sanitizer.mjs';
 import { TtlSingleflightCache } from '../../lib/ttl-cache.mjs';
 import { redactSecrets } from '../../http/security-and-response.mjs';
@@ -143,7 +144,11 @@ export async function fetchTrendsTermImages(term, country = 'US', options = {}) 
     cacheKey,
     async () => {
       if (externalSignal?.aborted) return [];
-      const headers = buildTrendsApiHeaders({ 'content-type': 'application/json' });
+      const termImagesUrl = 'https://trends.pinterest.com/term_images/';
+      const baseHeaders = buildTrendsApiHeaders({ 'content-type': 'application/json' });
+      const headers = fetchImpl === pinterestFetch
+        ? baseHeaders
+        : enforceCookieZoneHeaders(baseHeaders, { zone: 'ZERO_COOKIE', url: termImagesUrl, method: 'POST' });
       const timeoutSignal = AbortSignal.timeout(timeoutMs);
       const signal = externalSignal && typeof AbortSignal.any === 'function'
         ? AbortSignal.any([timeoutSignal, externalSignal])
@@ -151,7 +156,7 @@ export async function fetchTrendsTermImages(term, country = 'US', options = {}) 
 
       let res;
       try {
-        res = await fetchImpl('https://trends.pinterest.com/term_images/', {
+        res = await fetchImpl(termImagesUrl, {
           zone: 'ZERO_COOKIE',
           method: 'POST',
           headers,

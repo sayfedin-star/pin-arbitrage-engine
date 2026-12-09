@@ -25,8 +25,10 @@ import {
   DEFAULT_WORKSPACE_ID,
   VALID_WATCHLIST_SWEEP_INTERVALS,
   VALID_NEWBORN_CADENCE_DAYS,
+  VALID_TAXONOMY_REFRESH_DAYS,
   VALID_RELATED_PIN_ENGINE_MODES,
   parsePositiveWorkspaceId,
+  normalizeTaxonomyRefreshDays,
   buildWorkspaceCookieHeader,
   buildRelatedPinsStatus,
   computeWorkspaceZoneRoutingMode,
@@ -52,22 +54,13 @@ import {
 function buildWorkspaceSettingsPayload(rawSettings, numericWid) {
   const relatedPinsStatus = rawSettings?.related_pins_status || buildRelatedPinsStatus(rawSettings?.pin_graph_rules);
   const sweepIntervalDays = Number(rawSettings?.watchlist_sweep_interval_days ?? 7);
-  const watchlistDailyMetricsEnabled = typeof rawSettings?.watchlist_daily_metrics_enabled === 'boolean'
-    ? rawSettings.watchlist_daily_metrics_enabled
-    : true;
-  const watchlistFullSweepEnabled = typeof rawSettings?.watchlist_full_sweep_enabled === 'boolean'
-    ? rawSettings.watchlist_full_sweep_enabled
-    : true;
-  const watchlistPinsAutoRelatedEnabled = typeof rawSettings?.watchlist_pins_auto_related_enabled === 'boolean'
-    ? rawSettings.watchlist_pins_auto_related_enabled
-    : false;
-  const watchlistPinsRelatedLimit = normalizeWatchlistPinsRelatedLimit(
-    rawSettings?.watchlist_pins_related_limit,
-    30
-  );
-  const guestOnlyDiscovery = typeof rawSettings?.guest_only_discovery === 'boolean'
-    ? rawSettings.guest_only_discovery
-    : false;
+  const pickBool = (key, def) => (typeof rawSettings?.[key] === 'boolean' ? rawSettings[key] : def);
+  const watchlistDailyMetricsEnabled = pickBool('watchlist_daily_metrics_enabled', true);
+  const watchlistFullSweepEnabled = pickBool('watchlist_full_sweep_enabled', true);
+  const watchlistPinsAutoRelatedEnabled = pickBool('watchlist_pins_auto_related_enabled', false);
+  const watchlistPinsRelatedLimit = normalizeWatchlistPinsRelatedLimit(rawSettings?.watchlist_pins_related_limit, 30);
+  const guestOnlyDiscovery = pickBool('guest_only_discovery', false);
+  const defaultTaxonomyRefreshDays = normalizeTaxonomyRefreshDays(rawSettings?.default_taxonomy_refresh_days, 7);
   const settings = rawSettings && typeof rawSettings === 'object'
     ? {
       ...rawSettings,
@@ -75,6 +68,7 @@ function buildWorkspaceSettingsPayload(rawSettings, numericWid) {
         ? Number(rawSettings.workspace_id)
         : numericWid,
       guest_only_discovery: guestOnlyDiscovery,
+      default_taxonomy_refresh_days: defaultTaxonomyRefreshDays,
       watchlist_daily_metrics_enabled: watchlistDailyMetricsEnabled,
       watchlist_full_sweep_enabled: watchlistFullSweepEnabled,
       watchlist_sweep_interval_days: sweepIntervalDays,
@@ -87,6 +81,7 @@ function buildWorkspaceSettingsPayload(rawSettings, numericWid) {
     success: true,
     workspace_id: numericWid,
     guest_only_discovery: guestOnlyDiscovery,
+    default_taxonomy_refresh_days: defaultTaxonomyRefreshDays,
     watchlist_daily_metrics_enabled: watchlistDailyMetricsEnabled,
     watchlist_full_sweep_enabled: watchlistFullSweepEnabled,
     watchlist_sweep_interval_days: sweepIntervalDays,
@@ -95,6 +90,7 @@ function buildWorkspaceSettingsPayload(rawSettings, numericWid) {
     related_pins_status: relatedPinsStatus,
     valid_watchlist_sweep_intervals: VALID_WATCHLIST_SWEEP_INTERVALS,
     valid_newborn_cadence_days: VALID_NEWBORN_CADENCE_DAYS,
+    valid_taxonomy_refresh_days: VALID_TAXONOMY_REFRESH_DAYS,
     valid_related_pin_engine_modes: VALID_RELATED_PIN_ENGINE_MODES,
     settings
   };
