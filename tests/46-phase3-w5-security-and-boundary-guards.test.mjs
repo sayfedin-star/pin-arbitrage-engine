@@ -323,7 +323,7 @@ describe('Phase 3 Objective 4.2 — Pure Application-Code Security & Boundary Ha
       assert.equal(mockRes.count, 321);
 
       globalThis.fetch = async () => ({ ok: true, status: 200, headers: new Headers(), text: async () => 'x'.repeat(2 * 1024 * 1024 + 16) });
-      const hugeMock = await fetchUrlGlobalSaves('https://publisher.example.org/article');
+      const hugeMock = await fetchUrlGlobalSaves('https://publisher.example.org/article-oversized');
       assert.equal(hugeMock.ok, false);
       assert.equal(hugeMock.error, 'response_too_large');
     } finally {

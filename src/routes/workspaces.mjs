@@ -69,7 +69,7 @@ function buildWorkspaceSettingsPayload(rawSettings, numericWid) {
     taxonomy_annotation_cooldown_days: normalizeTaxonomyAnnotationCooldownDays(rawSettings?.taxonomy_annotation_cooldown_days, 60),
     taxonomy_unmapped_retry_days: normalizeTaxonomyUnmappedRetryDays(rawSettings?.taxonomy_unmapped_retry_days, 30),
     taxonomy_daily_harvest_limit: normalizeTaxonomyDailyHarvestLimit(rawSettings?.taxonomy_daily_harvest_limit, 1500),
-    taxonomy_interactive_sync_limit: normalizeTaxonomyInteractiveSyncLimit(rawSettings?.taxonomy_interactive_sync_limit, 500),
+    taxonomy_interactive_sync_limit: normalizeTaxonomyInteractiveSyncLimit(rawSettings?.taxonomy_interactive_sync_limit, 5000),
     taxonomy_min_annotation_pins: normalizeTaxonomyMinAnnotationPins(rawSettings?.taxonomy_min_annotation_pins, 1),
     taxonomy_scope_include_related: normalizeTaxonomyScopeIncludeRelated(rawSettings?.taxonomy_scope_include_related, true),
     watchlist_daily_metrics_enabled: pickBool('watchlist_daily_metrics_enabled', true),

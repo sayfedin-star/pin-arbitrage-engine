@@ -56,7 +56,7 @@ export function renderIntelTaxonomyExplorerRow() {
 <button type="button" @click="setKwTaxStatusFilter(st.key)" :aria-pressed="kwTaxStatusFilter === st.key ? 'true' : 'false'" :class="kwTaxStatusPillCls(st.key)" class="${PILL}"><span x-text="st.label"></span><span class="text-[10px] kw-n opacity-80" x-text="kwTaxStatusCounts[st.key]"></span></button>
 </template>
 </div>
-<div x-show="kwTaxLoading" class="pt-2 border-t kw-b flex items-center gap-2 flex-wrap animate-pulse"><div class="h-8 w-32 rounded-xl bg-slate-100 dark:bg-slate-800"></div><div class="h-8 w-36 rounded-xl bg-slate-100 dark:bg-slate-800"></div></div>
+<div x-show="kwTaxLoading" class="pt-2 border-t kw-b flex items-center gap-2 flex-wrap animate-pulse"><div class="h-8 w-32 rounded-xl kw-p"></div><div class="h-8 w-36 rounded-xl kw-p"></div></div>
 <template x-if="!kwTaxLoading && kwTaxSubNicheCapsules.length > 0">
 <div class="pt-2 border-t kw-b space-y-2" aria-label="Horizontal sub-niche capsule rail">
 <div class="flex items-center justify-between gap-2 text-[10px] kw-n uppercase tracking-wider kw-m">
@@ -173,16 +173,12 @@ export function renderIntelTaxonomyExplorerRow() {
 </div>
 </div>
 <div x-show="kwTaxViewMode === 'pins'" class="space-y-3">
-<div x-show="kwTaxPinsLoading" class="grid grid-cols-1 md:grid-cols-2 xl:grid-cols-3 gap-3 animate-pulse">
-<div class="h-28 rounded-xl bg-slate-100 dark:bg-slate-800"></div>
-<div class="h-28 rounded-xl bg-slate-100 dark:bg-slate-800"></div>
-<div class="h-28 rounded-xl bg-slate-100 dark:bg-slate-800"></div>
-</div>
+<div x-show="kwTaxPinsLoading" class="grid grid-cols-1 md:grid-cols-2 xl:grid-cols-3 gap-3 animate-pulse"><template x-for="i in 3" :key="i"><div class="h-28 rounded-xl kw-p"></div></template></div>
 <div x-show="!kwTaxPinsLoading && kwTaxBranchPins.length > 0" class="grid grid-cols-1 md:grid-cols-2 xl:grid-cols-3 gap-3">
 <template x-for="(pin, pIdx) in kwTaxBranchPins" :key="(pin.pin_id || 'kbp') + '-' + pIdx">
 <article class="p-3 rounded-xl kw-s flex flex-col justify-between gap-2.5">
 <div class="flex items-start gap-2.5">
-<button type="button" @click="openPinInspector(pin)" :aria-label="'Inspect ' + decodeText(pin.title || ('Pin ' + (pin.pin_id || '')))" class="w-12 h-16 rounded-lg overflow-hidden border kw-b bg-slate-100 dark:bg-slate-800 shrink-0 block cursor-pointer kw-rf">
+<button type="button" @click="openPinInspector(pin)" :aria-label="'Inspect ' + decodeText(pin.title || ('Pin ' + (pin.pin_id || '')))" class="w-12 h-16 rounded-lg overflow-hidden kw-p shrink-0 block cursor-pointer kw-rf">
 <template x-if="sharedMatrixPinThumbUrl(pin)"><img :src="sharedMatrixPinThumbUrl(pin)" alt="" class="w-full h-full object-cover" loading="lazy" onerror="window.handlePinImgError&&window.handlePinImgError(this)"></template>
 <template x-if="!sharedMatrixPinThumbUrl(pin)"><div class="w-full h-full flex items-center justify-center">${SVG_IMG}</div></template>
 </button>

@@ -84,7 +84,7 @@ describe('47. Phase 4 S2A — Header Uniformity, Corner Controls, Deduplication,
 
     assert.ok(pinHtml.includes('bg-emerald-50 text-emerald-700') && pinHtml.includes('chip-rose'));
     assert.ok(pinHtml.includes('data-testid="dominant-category-tree"'));
-    assert.ok(pinHtml.includes('Extracted Pins') && pinHtml.includes('Pre-Ranking Recall Pool'));
+    assert.ok(pinHtml.includes('Extracted Pins') && pinHtml.includes('Fresh Pins') && !pinHtml.includes('Pre-Ranking Recall Pool') && !pinHtml.includes('Commercial Gap'));
 
     const rig = makePinRig('900000001234');
     assertAlpineTemplateBindings({
@@ -347,10 +347,14 @@ describe('47. Phase 4 S2A — Related Pins Controls (Sort/Filter/Pagination), Ze
     app.relatedLinkFilter = 'linkless';
     assert.equal(app.getFilteredRelatedNodes().every((n) => n.is_linkless), true);
     app.resetRelatedFilters();
-    app.relatedEngineFilter = 'recgpt';
-    assert.equal(app.getFilteredRelatedNodes().every((n) => /recgpt/i.test(n.provenance_engine)), true);
-    app.relatedEngineFilter = 'randomwalk';
-    assert.equal(app.getFilteredRelatedNodes().every((n) => /random_walk/i.test(n.provenance_engine)), true);
+    app.applyRelatedAgePreset('lte30');
+    assert.ok(app.getFilteredRelatedNodes().length > 0 && app.getFilteredRelatedNodes().every((n) => n.age_days <= 30));
+    app.applyRelatedAgePreset('gt30');
+    assert.ok(app.getFilteredRelatedNodes().length > 0 && app.getFilteredRelatedNodes().every((n) => n.age_days > 30));
+    app.resetRelatedFilters();
+    app.relatedMinSaves = '100';
+    app.relatedMinRepins = '80';
+    assert.ok(app.getFilteredRelatedNodes().length > 0 && app.getFilteredRelatedNodes().every((n) => n.save_count >= 100 && n.repin_count >= 80));
     app.resetRelatedFilters();
     app.relatedSearchQuery = 'Direct Recipe 4';
     assert.equal(app.getFilteredRelatedNodes().length, 1);
@@ -421,8 +425,9 @@ describe('47. Phase 4 S2A — Related Pins Controls (Sort/Filter/Pagination), Ze
         const okRes = await app.inject({ method: 'POST', url: '/api/pins/900000001234/related-pins/track', headers: WS_HEADERS(2), payload: JSON.stringify({ candidate_pin_id: '900000009999' }) });
         assert.equal(okRes.statusCode, 200, okRes.body);
         assert.deepEqual(okRes.json(), {
-          success: true, seed_pin_id: '900000001234', pin_id: '900000009999',
-          has_dossier: true, is_watchlisted: true, hydrated: false, dossier_url: '/pin/900000009999'
+          success: true, seed_pin_id: '900000001234',
+          tracked_pin_ids: ['900000009999'], newly_tracked_count: 1, already_tracked_count: 0,
+          pin_id: '900000009999', has_dossier: true, is_watchlisted: true, hydrated: false, dossier_url: '/pin/900000009999'
         });
       });
       assert.ok(sql.calls.some((c) => /INSERT INTO universal_master_pins/i.test(c.sql) && /pins_daily_metrics/i.test(c.sql)));

@@ -133,7 +133,14 @@ export async function enrichCandidatesWithPinMetrics(seedPinId, baseHeaders, can
           AND (
             repins IS NULL
             OR saves IS NULL
-            OR (COALESCE(destination_url, '') = '' AND COALESCE(domain, '') = '')
+            OR (
+              COALESCE(BTRIM(destination_url), '') = ''
+              AND (
+                COALESCE(BTRIM(domain), '') = ''
+                OR LOWER(BTRIM(domain)) IN ('uploaded by user', 'uploaded-by-user', 'organic')
+                OR LOWER(BTRIM(domain)) ~* '(^|\\.)(pinterest\\.[a-z.]+|pinimg\\.[a-z.]+|pin\\.it)$'
+              )
+            )
           )
         ORDER BY
           saves DESC NULLS LAST,
@@ -270,7 +277,13 @@ export async function enrichCandidatesWithPinMetrics(seedPinId, baseHeaders, can
             ELSE COALESCE(cgn.daily_velocity, 0)
           END,
           destination_url = COALESCE(NULLIF(BTRIM(x.destination_url), ''), cgn.destination_url),
-          domain = COALESCE(NULLIF(BTRIM(x.domain), ''), cgn.domain),
+          domain = CASE
+            WHEN NULLIF(BTRIM(x.domain), '') IS NOT NULL THEN BTRIM(x.domain)
+            WHEN LOWER(BTRIM(COALESCE(cgn.domain, ''))) IN ('', 'uploaded by user', 'uploaded-by-user', 'organic')
+              OR LOWER(BTRIM(COALESCE(cgn.domain, ''))) ~* '(^|\\.)(pinterest\\.[a-z.]+|pinimg\\.[a-z.]+|pin\\.it)$'
+            THEN NULL
+            ELSE cgn.domain
+          END,
           title = COALESCE(NULLIF(BTRIM(x.title), ''), cgn.title)
         FROM jsonb_to_recordset(${jsonbParam(dbSql, enrichedBatch)}) AS x(
           seed_pin_id text, candidate_pin_id text, repins bigint, saves bigint, save_rate numeric,

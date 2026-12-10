@@ -13,7 +13,7 @@ export function getVisualAnnotationsMatrixClientMembers(options = {}) {
 
   return `        sharedMatrixTab: '${defaultTab}', sharedMatrixSort: '${defaultSort}', sharedMatrixSearch: '',
         sharedMatrixTreeFilter: '', sharedMatrixTabs: [], sharedMatrixVisibleRows: [],
-        sharedMatrixTotalFiltered: 0, sharedMatrixRenderLimit: 100, sharedMatrixSelectedKey: '',
+        sharedMatrixTotalFiltered: 0, sharedMatrixRenderLimit: 25, sharedMatrixSelectedKey: '',
         sharedMatrixSelectedRow: null, sharedMatrixInspectorPins: [], sharedMatrixInspectorLoading: false,
         sharedMatrixLoading: false, sharedMatrixUpdatedLabel: 'Not synced yet',
         sharedMatrixExpandedPinKey: '', _sharedMatrixReqSeq: 0,
@@ -246,14 +246,20 @@ export function getVisualAnnotationsMatrixClientMembers(options = {}) {
               _velDisplay: this.formatSharedMatrixVelocity(velocity),
               _pinCountDisplay: this.sharedMatrixFormatCount(pinCount),
               _avgSavesDisplay: this.sharedMatrixFormatCount(avgSaves),
-              _searchBlob: (labelDec + ' ' + tagsDec.join(' ') + ' ' + treeTrail + ' ' + treeStr + ' ' + kwStr).toLowerCase()
+              _searchBlob: (labelDec + ' ' + tagsDec.join(' ') + ' ' + treeTrail + ' ' + treeStr + ' ' + kwStr).toLowerCase(),
+              _segs: segs
             };
             rows.push(row);
-            if (isSt) idxPush('__standalone__', row);
+          }
+          const nv = (v) => (v !== null && v !== undefined && Number.isFinite(v) ? v : -1e15);
+          rows.sort((a, b) => (nv(b.velocity) - nv(a.velocity)) || (b.pin_count - a.pin_count) || (nv(b.search_volume) - nv(a.search_volume)) || (nv(b.avg_saves) - nv(a.avg_saves)));
+          for (let i = 0; i < rows.length; i++) {
+            const row = rows[i];
+            if (row._isStandalone) idxPush('__standalone__', row);
             else {
               let pfx = '';
-              for (let j = 0; j < segs.length; j++) {
-                const segLow = String(segs[j].name || '').trim().toLowerCase();
+              for (let j = 0; j < row._segs.length; j++) {
+                const segLow = String(row._segs[j].name || '').trim().toLowerCase();
                 if (!segLow) continue;
                 pfx = j === 0 ? segLow : (pfx + ' > ' + segLow);
                 idxPush(pfx, row);
@@ -300,7 +306,7 @@ export function getVisualAnnotationsMatrixClientMembers(options = {}) {
             context: opts.context || st.context || '',
             fetchInspectorPins: typeof opts.fetchInspectorPins === 'function' ? opts.fetchInspectorPins : st.fetchInspectorPins
           });
-          this.sharedMatrixRenderLimit = 100;
+          this.sharedMatrixRenderLimit = 25;
           this._recomputeSharedMatrixView({ forceSelect: true });
         },
         _ensureSharedMatrixIngested() {
@@ -335,15 +341,16 @@ export function getVisualAnnotationsMatrixClientMembers(options = {}) {
 
           let base = tfKey ? (active.branchIndex.get(tfKey) || []) : active.rows;
           let out = q ? base.filter((r) => r._searchBlob.indexOf(q) !== -1) : base.slice();
-          const nv = (v) => (v !== null && v !== undefined && Number.isFinite(v) ? v : -1e15);
-          out.sort((a, b) => {
-            if (sort === 'frequency') return (b.pin_count - a.pin_count) || (nv(b.velocity) - nv(a.velocity)) || (nv(b.avg_saves) - nv(a.avg_saves));
-            if (sort === 'volume') return (nv(b.search_volume) - nv(a.search_volume)) || (nv(b.velocity) - nv(a.velocity)) || (b.pin_count - a.pin_count);
-            if (sort === 'saves') return (nv(b.avg_saves) - nv(a.avg_saves)) || (nv(b.velocity) - nv(a.velocity)) || (b.pin_count - a.pin_count);
-            return (nv(b.velocity) - nv(a.velocity)) || (b.pin_count - a.pin_count) || (nv(b.search_volume) - nv(a.search_volume)) || (nv(b.avg_saves) - nv(a.avg_saves));
-          });
+          if (sort === 'frequency' || sort === 'volume' || sort === 'saves') {
+            const nv = (v) => (v !== null && v !== undefined && Number.isFinite(v) ? v : -1e15);
+            out.sort((a, b) => {
+              if (sort === 'frequency') return (b.pin_count - a.pin_count) || (nv(b.velocity) - nv(a.velocity)) || (nv(b.avg_saves) - nv(a.avg_saves));
+              if (sort === 'volume') return (nv(b.search_volume) - nv(a.search_volume)) || (nv(b.velocity) - nv(a.velocity)) || (b.pin_count - a.pin_count);
+              return (nv(b.avg_saves) - nv(a.avg_saves)) || (nv(b.velocity) - nv(a.velocity)) || (b.pin_count - a.pin_count);
+            });
+          }
           st.filteredRows = out;
-          const lim = Math.max(25, Number(this.sharedMatrixRenderLimit) || 100);
+          const lim = Math.max(25, Number(this.sharedMatrixRenderLimit) || 25);
           this.sharedMatrixTotalFiltered = out.length;
           this.sharedMatrixVisibleRows = out.slice(0, lim);
 
@@ -359,18 +366,18 @@ export function getVisualAnnotationsMatrixClientMembers(options = {}) {
         },
         sharedMatrixShowMore() {
           const st = this._sharedMatrixGetStore();
-          this.sharedMatrixRenderLimit = (Number(this.sharedMatrixRenderLimit) || 100) + 100;
+          this.sharedMatrixRenderLimit = (Number(this.sharedMatrixRenderLimit) || 25) + 50;
           this.sharedMatrixVisibleRows = st.filteredRows.slice(0, this.sharedMatrixRenderLimit);
         },
         sharedMatrixToggleTagSearch(tag) {
           const clean = this.sharedMatrixDecode(tag || '').trim();
           if (!clean) return;
           this.sharedMatrixSearch = String(this.sharedMatrixSearch || '').trim().toLowerCase() === clean.toLowerCase() ? '' : clean;
-          this.sharedMatrixRenderLimit = 100;
+          this.sharedMatrixRenderLimit = 25;
           this._recomputeSharedMatrixView({ forceSelect: true });
         },
         onSharedMatrixFilterChange() {
-          this.sharedMatrixRenderLimit = 100;
+          this.sharedMatrixRenderLimit = 25;
           this._recomputeSharedMatrixView({ forceSelect: true });
         },
         getSharedMatrixTabs() {
@@ -390,13 +397,13 @@ export function getVisualAnnotationsMatrixClientMembers(options = {}) {
           if (!next || next === 'colors' || next === 'dominant_colors') return;
           this.sharedMatrixTab = next; this.sharedMatrixSelectedKey = ''; this.sharedMatrixSelectedRow = null;
           this.sharedMatrixInspectorPins = []; this.sharedMatrixInspectorLoading = false;
-          this.sharedMatrixRenderLimit = 100; this._sharedMatrixReqSeq += 1;
+          this.sharedMatrixRenderLimit = 25; this._sharedMatrixReqSeq += 1;
           this._ensureSharedMatrixIngested();
           this._recomputeSharedMatrixView({ forceSelect: true });
         },
         setSharedMatrixTreeFilter(tree) {
           this.sharedMatrixTreeFilter = String(tree || '').trim();
-          this.sharedMatrixRenderLimit = 100;
+          this.sharedMatrixRenderLimit = 25;
           this._ensureSharedMatrixIngested();
           this._recomputeSharedMatrixView({ forceSelect: true });
         },
@@ -405,7 +412,7 @@ export function getVisualAnnotationsMatrixClientMembers(options = {}) {
           if (!clean) return;
           this.sharedMatrixTreeFilter = this.sharedMatrixTreeFilter === clean ? '' : clean;
           if (typeof this.onSharedMatrixTreeClick === 'function') this.onSharedMatrixTreeClick(this.sharedMatrixTreeFilter);
-          this.sharedMatrixRenderLimit = 100;
+          this.sharedMatrixRenderLimit = 25;
           this._ensureSharedMatrixIngested();
           this._recomputeSharedMatrixView({ forceSelect: true });
         },

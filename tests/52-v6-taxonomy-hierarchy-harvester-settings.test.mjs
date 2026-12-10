@@ -382,7 +382,7 @@ describe('52C. /settings Overhaul Round-Trip, Strict 400 Validation, Locked 5-Ke
         { taxonomy_annotation_cooldown_days: 7 }, { taxonomy_annotation_cooldown_days: 45 }, { taxonomy_annotation_cooldown_days: true },
         { taxonomy_unmapped_retry_days: 7 }, { taxonomy_unmapped_retry_days: false },
         { taxonomy_daily_harvest_limit: 99 }, { taxonomy_daily_harvest_limit: 5001 }, { taxonomy_daily_harvest_limit: true },
-        { taxonomy_interactive_sync_limit: 49 }, { taxonomy_interactive_sync_limit: 2001 },
+        { taxonomy_interactive_sync_limit: 49 }, { taxonomy_interactive_sync_limit: 5001 },
         { taxonomy_min_annotation_pins: 4 }, { taxonomy_scope_include_related: 'yes' },
         { watchlist_pins_auto_related_enabled: 'true' }, { watchlist_pins_related_limit: true }, { watchlist_pins_related_limit: 0 }
       ];
@@ -405,7 +405,7 @@ describe('52C. /settings Overhaul Round-Trip, Strict 400 Validation, Locked 5-Ke
     const sv = setRig.appInstance;
     Object.assign(sv.form, { default_taxonomy_refresh_days: 30, taxonomy_annotation_cooldown_days: 90, taxonomy_unmapped_retry_days: 90, taxonomy_daily_harvest_limit: 4000, taxonomy_interactive_sync_limit: 1200, taxonomy_min_annotation_pins: 5, taxonomy_scope_include_related: false, watchlist_pins_auto_related_enabled: true, watchlist_pins_related_limit: 45 });
     sv.resetDefaults();
-    assert.deepEqual([sv.form.default_taxonomy_refresh_days, sv.form.taxonomy_annotation_cooldown_days, sv.form.taxonomy_unmapped_retry_days, sv.form.taxonomy_daily_harvest_limit, sv.form.taxonomy_interactive_sync_limit, sv.form.taxonomy_min_annotation_pins, sv.form.taxonomy_scope_include_related, sv.form.watchlist_pins_auto_related_enabled, sv.form.watchlist_pins_related_limit], [7, 60, 30, 1500, 500, 1, true, false, 30]);
+    assert.deepEqual([sv.form.default_taxonomy_refresh_days, sv.form.taxonomy_annotation_cooldown_days, sv.form.taxonomy_unmapped_retry_days, sv.form.taxonomy_daily_harvest_limit, sv.form.taxonomy_interactive_sync_limit, sv.form.taxonomy_min_annotation_pins, sv.form.taxonomy_scope_include_related, sv.form.watchlist_pins_auto_related_enabled, sv.form.watchlist_pins_related_limit], [7, 60, 30, 1500, 5000, 1, true, false, 30]);
     assertAlpineTemplateBindings({ html: getSettingsPageHtml(), appInstance: sv, win: setRig.win, doc: setRig.doc, storage: setRig.storage, extraScopes: [setRig.wsSwitcherApp, setRig.cmdPaletteApp], label: 'settings-v6' });
 
     const fRig = makeRig('folders', "foldersApp('2', 'taxonomy')", '/campaigns/2/taxonomy');

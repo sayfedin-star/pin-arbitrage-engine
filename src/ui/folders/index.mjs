@@ -13,6 +13,23 @@ import { getFoldersModalsHtml } from './folders-modals.mjs';
 import { renderClientJsScriptTag, renderPageBootstrapScript } from '../client-assets.mjs';
 import { renderSharedDocumentHead, compactHtmlFragment } from '../shared-head.mjs';
 
+const FOLDERS_STUDIO_CSS = [
+  '.kw-s{background:#fff;border:1px solid #e2e8f0}.dark .kw-s{background:#0f172a;border-color:#1e293b}',
+  '.kw-w{background:#f8fafc;border:1px solid #e2e8f0}.dark .kw-w{background:#020617;border-color:#1e293b}',
+  '.kw-b{border-color:#e2e8f0}.dark .kw-b{border-color:#1e293b}',
+  '.kw-d>:not([hidden])~:not([hidden]){border-color:#e2e8f0}.dark .kw-d>:not([hidden])~:not([hidden]){border-color:#1e293b}',
+  '.kw-i{color:#0f172a}.dark .kw-i{color:#f1f5f9}',
+  '.kw-t{color:#334155}.dark .kw-t{color:#cbd5e1}',
+  '.kw-m{color:#64748b}.dark .kw-m{color:#94a3b8}',
+  '.kw-n{font-family:"JetBrains Mono",ui-monospace,monospace;font-variant-numeric:tabular-nums}',
+  '.kw-rf:focus-visible{outline:none;box-shadow:0 0 0 2px rgba(148,163,184,.55)}',
+  '.kw-btn{background:#fff;border:1px solid #e2e8f0;color:#334155;cursor:pointer;transition:.15s}.kw-btn:hover{background:#f1f5f9;color:#0f172a}',
+  '.dark .kw-btn{background:#0f172a;border-color:#1e293b;color:#cbd5e1}.dark .kw-btn:hover{background:#1e293b;color:#f1f5f9}',
+  '.kw-pri{background:#0f172a;color:#fff;cursor:pointer;transition:.15s}.kw-pri:hover{background:#1e293b}',
+  '.dark .kw-pri{background:#f1f5f9;color:#0f172a}.dark .kw-pri:hover{background:#fff}',
+  '.kw-p{background:#f1f5f9;border:1px solid #e2e8f0;color:#475569}.dark .kw-p{background:#1e293b;border-color:#334155;color:#cbd5e1}'
+].join('');
+
 export function getCampaignFoldersPageHtml(folderId = '', initialRoom = '') {
   const rawId = String(folderId || '').trim();
   const safeFolderId = rawId.replace(/[^a-zA-Z0-9_-]/g, '');
@@ -42,7 +59,8 @@ export function getCampaignFoldersPageHtml(folderId = '', initialRoom = '') {
 <head>
 ${renderSharedDocumentHead({
   title: pageTitle,
-  referrerPolicy: 'same-origin'
+  referrerPolicy: 'same-origin',
+  extraStyleCss: FOLDERS_STUDIO_CSS
 })}
 </head>
 <body x-cloak class="bg-slate-50 dark:bg-slate-950 text-slate-900 dark:text-slate-100 min-h-screen antialiased flex flex-col font-sans transition-colors duration-150" x-data="foldersApp('${safeFolderId}'${initRoomArg})">

@@ -320,7 +320,7 @@ describe('21. Phase D — VM Client-Server Parity, Format/Linkless Hygiene & SER
 
     const html = getCampaignFoldersPageHtml('42', 'crossover');
     assert.ok(html.includes('role="tablist"') && html.includes('role="tab"') && html.includes(':aria-selected') && html.includes('focus-visible:ring-2'));
-    assert.ok(html.includes("switchRoom('taxonomy')") && html.includes('Uploaded by user'));
+    assert.ok(html.includes("switchRoom('taxonomy')") && html.includes('formatPinCreationMethod('));
     assert.equal(html.includes("sp.format || 'Standard Image'"), false, 'Campaign pin row must omit Standard Image pill clutter');
     assert.equal(html.includes('sp.aspect_ratio'), false, 'Campaign pin row must omit aspect_ratio pill clutter');
     assert.equal(html.includes('dominant_colors'), false);

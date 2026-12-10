@@ -6,10 +6,10 @@
 import { compactHtmlFragment } from '../shared-head.mjs';
 import { renderVisualAnnotationsMatrixHtml } from '../shared/visual-annotations-matrix-view.mjs';
 
-const F = 'focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-slate-400';
-const B = 'border-slate-200 dark:border-slate-800';
-const CARD = `bg-white dark:bg-slate-900 border ${B} rounded-2xl shadow-xs`;
-const INPUT = `rounded-lg bg-white dark:bg-slate-900 border ${B} text-xs text-slate-900 dark:text-slate-100`;
+const F = 'kw-rf';
+const B = 'kw-b';
+const CARD = 'kw-s rounded-2xl shadow-xs';
+const INPUT = 'rounded-lg kw-s kw-i text-xs';
 
 const S0 = 'viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" aria-hidden="true"';
 const SVG_GRID = `<svg class="w-3 h-3 shrink-0" ${S0}><rect width="7" height="7" x="3" y="3" rx="1"/><rect width="7" height="7" x="14" y="3" rx="1"/><rect width="7" height="7" x="14" y="14" rx="1"/><rect width="7" height="7" x="3" y="14" rx="1"/></svg>`;
@@ -164,39 +164,35 @@ export function getFoldersTaxonomyViewHtml() {
             </tr>
           </thead>
           <tbody class="divide-y divide-slate-100 dark:divide-slate-800/80">
-            <template x-for="row in campTaxExplorerRows" :key="row.key || row.slug">
+            <template x-for="(row, rIdx) in campTaxExplorerRows" :key="rIdx">
               <tr class="hover:bg-slate-50 dark:hover:bg-slate-800/40 transition-colors">
                 <td class="px-3 py-2 text-center align-top"><input type="checkbox" :checked="campTaxIsSelected(row.label)" @change="campTaxToggleRow(row.label)" :aria-label="'Select ' + row._labelDecoded" class="rounded border-slate-300 dark:border-slate-700 cursor-pointer"></td>
                 <td class="px-3 py-2 align-top">
                   <div class="flex items-center gap-1.5 flex-wrap">
                     <span class="font-semibold text-slate-900 dark:text-slate-100" x-text="row._labelDecoded"></span>
-                    <template x-if="row.is_tracked_keyword"><span class="px-1.5 py-0.2 rounded text-[9px] font-mono bg-emerald-50 text-emerald-700 dark:bg-emerald-950/60 dark:text-emerald-400 border border-emerald-200 dark:border-emerald-800">Tracked</span></template>
-                    <template x-if="(row.keyword_overlap_count || 0) > 0"><span class="px-1.5 py-0.2 rounded text-[9px] font-mono tabular-nums bg-slate-100 dark:bg-slate-800 text-slate-600 dark:text-slate-400" x-text="row.keyword_overlap_count + ' kw'"></span></template>
+                    <span x-show="row.is_tracked_keyword" class="px-1.5 py-0.2 rounded text-[9px] font-mono bg-emerald-50 text-emerald-700 dark:bg-emerald-950/60 dark:text-emerald-400 border border-emerald-200 dark:border-emerald-800">Tracked</span>
+                    <span x-show="(row.keyword_overlap_count || 0) > 0" class="px-1.5 py-0.2 rounded text-[9px] font-mono tabular-nums bg-slate-100 dark:bg-slate-800 text-slate-600 dark:text-slate-400" x-text="row.keyword_overlap_count + ' kw'"></span>
                   </div>
                 </td>
                 <td class="px-3 py-2 text-right align-top whitespace-nowrap font-mono tabular-nums"><span :class="campTaxVolCls(row)" x-text="row._volDisplay"></span></td>
                 <td class="px-3 py-2 align-top max-w-md">
-                  <template x-if="(row._crumbs || []).length > 0">
-                    <div class="flex items-center flex-wrap gap-1">
-                      <template x-for="(seg, sIdx) in (row._crumbs || [])" :key="(row.key || row.slug) + '-s-' + sIdx">
-                        <span class="inline-flex items-center gap-1">
-                          <template x-if="sIdx > 0"><span class="text-[10px] text-slate-400" aria-hidden="true">&rsaquo;</span></template>
-                          <button type="button" @click="campTaxSelectTree(seg.branch_path)" :title="'Filter by ' + seg.branch_path" :class="campTaxCrumbCls(seg.branch_path)" class="px-1.5 py-0.5 rounded text-[10px] font-medium border cursor-pointer" x-text="seg.name"></button>
-                        </span>
-                      </template>
-                    </div>
-                  </template>
-                  <template x-if="(row._crumbs || []).length === 0 && row._isStandalone">
-                    <div class="inline-flex items-center gap-1">
-                      <button type="button" @click="campTaxSelectTree(STANDALONE_TREE_KEY)" :class="campTaxCrumbCls(STANDALONE_TREE_KEY)" class="px-2 py-0.5 rounded text-[10px] font-medium border cursor-pointer">Standalone</button>
-                      <template x-if="row._standaloneUrl"><a :href="row._standaloneUrl" target="_blank" rel="noopener noreferrer" aria-label="Open Pinterest Ideas page" class="inline-flex items-center justify-center w-5 h-5 rounded text-slate-500 hover:text-slate-900 dark:hover:text-slate-100">${SVG_EXT}</a></template>
-                    </div>
-                  </template>
-                  <template x-if="(row._crumbs || []).length === 0 && !row._isStandalone"><span class="text-[11px] font-mono text-slate-400">&mdash;</span></template>
+                  <div x-show="(row._crumbs || []).length > 0" class="flex items-center flex-wrap gap-1">
+                    <template x-for="(seg, sIdx) in (row._crumbs || [])" :key="sIdx">
+                      <span class="inline-flex items-center gap-1">
+                        <span x-show="sIdx > 0" class="text-[10px] text-slate-400" aria-hidden="true">&rsaquo;</span>
+                        <button type="button" @click="campTaxSelectTree(seg.branch_path)" :title="'Filter by ' + seg.branch_path" :class="campTaxCrumbCls(seg.branch_path)" class="px-1.5 py-0.5 rounded text-[10px] font-medium border cursor-pointer" x-text="seg.name"></button>
+                      </span>
+                    </template>
+                  </div>
+                  <div x-show="(row._crumbs || []).length === 0 && row._isStandalone" class="inline-flex items-center gap-1">
+                    <button type="button" @click="campTaxSelectTree(STANDALONE_TREE_KEY)" :class="campTaxCrumbCls(STANDALONE_TREE_KEY)" class="px-2 py-0.5 rounded text-[10px] font-medium border cursor-pointer">Standalone</button>
+                    <a x-show="row._standaloneUrl" :href="row._standaloneUrl || '#'" target="_blank" rel="noopener noreferrer" aria-label="Open Pinterest Ideas page" class="inline-flex items-center justify-center w-5 h-5 rounded text-slate-500 hover:text-slate-900 dark:hover:text-slate-100">${SVG_EXT}</a>
+                  </div>
+                  <span x-show="(row._crumbs || []).length === 0 && !row._isStandalone" class="text-[11px] font-mono text-slate-400">&mdash;</span>
                 </td>
                 <td class="px-3 py-2 text-right align-top whitespace-nowrap font-mono tabular-nums">
                   <div class="font-semibold text-slate-900 dark:text-slate-100" x-text="formatNumber(row.pin_count || 0)"></div>
-                  <template x-if="row.avg_saves != null"><div class="text-[10px] text-slate-500 dark:text-slate-400" x-text="formatNumber(row.avg_saves) + ' avg'"></div></template>
+                  <div x-show="row.avg_saves != null" class="text-[10px] text-slate-500 dark:text-slate-400" x-text="formatNumber(row.avg_saves) + ' avg'"></div>
                 </td>
                 <td class="px-3 py-2 text-right align-top whitespace-nowrap font-mono tabular-nums"><span class="inline-flex px-2 py-0.5 rounded text-[11px] font-semibold" :class="campTaxVelCls(row.daily_save_velocity ?? row.velocity_sum ?? row.velocity_avg)" x-text="row._velDisplay"></span></td>
               </tr>
@@ -275,6 +271,6 @@ export function getFoldersTaxonomyViewHtml() {
       </div>
     </section>
 
-${renderVisualAnnotationsMatrixHtml({ id: 'campaign-taxonomy-visual-matrix' })}
+${renderVisualAnnotationsMatrixHtml({ id: 'campaign-taxonomy-visual-matrix', useKwClasses: true })}
   </div>`);
 }

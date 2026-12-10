@@ -89,7 +89,7 @@ function projectWorkspaceSettingsRow(row, wid, fallback = null) {
   const taxonomyAnnotationCooldownDays = normalizeTaxonomyAnnotationCooldownDays(pickExt('taxonomy_annotation_cooldown_days'), fb.taxonomy_annotation_cooldown_days ?? 60);
   const taxonomyUnmappedRetryDays = normalizeTaxonomyUnmappedRetryDays(pickExt('taxonomy_unmapped_retry_days'), fb.taxonomy_unmapped_retry_days ?? 30);
   const taxonomyDailyHarvestLimit = normalizeTaxonomyDailyHarvestLimit(pickExt('taxonomy_daily_harvest_limit'), fb.taxonomy_daily_harvest_limit ?? 1500);
-  const taxonomyInteractiveSyncLimit = normalizeTaxonomyInteractiveSyncLimit(pickExt('taxonomy_interactive_sync_limit'), fb.taxonomy_interactive_sync_limit ?? 500);
+  const taxonomyInteractiveSyncLimit = normalizeTaxonomyInteractiveSyncLimit(pickExt('taxonomy_interactive_sync_limit'), fb.taxonomy_interactive_sync_limit ?? 5000);
   const taxonomyMinAnnotationPins = normalizeTaxonomyMinAnnotationPins(pickExt('taxonomy_min_annotation_pins'), fb.taxonomy_min_annotation_pins ?? 1);
   const taxonomyScopeIncludeRelated = normalizeTaxonomyScopeIncludeRelated(
     rawExtTargets.taxonomy_scope_include_related !== undefined ? rawExtTargets.taxonomy_scope_include_related : row.taxonomy_scope_include_related,
@@ -296,7 +296,7 @@ export async function updateWorkspaceSettings(sql, workspaceId, patch = {}) {
   );
   const taxonomyInteractiveSyncLimit = normalizeTaxonomyInteractiveSyncLimit(
     pickIncoming('taxonomy_interactive_sync_limit'),
-    current.taxonomy_interactive_sync_limit ?? 500,
+    current.taxonomy_interactive_sync_limit ?? 5000,
     { strict: true }
   );
   const taxonomyMinAnnotationPins = normalizeTaxonomyMinAnnotationPins(

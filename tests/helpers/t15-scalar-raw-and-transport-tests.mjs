@@ -169,7 +169,7 @@ export async function runPhase4A11StoreRawAndDecodeTests() {
         keywords: [], discovered_accounts: []
       }];
     }
-    if (/FROM (?:workspace_keywords|tracked_keywords)/i.test(q)) {
+    if (/FROM (?:workspace_keywords|tracked_keywords)/i.test(q) && !/FROM candidate_graph_nodes/i.test(q)) {
       return [{
         id: 77, keyword: DBL, slug: 'test-kw', category: DBL, tags: [DBL],
         popular_pins: [

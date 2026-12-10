@@ -5,7 +5,7 @@ import { renderPinRowTemplate } from '../pin-row.mjs';
 import { renderUnresolvedGuestGemsPanel } from './serp-studio-overlays.mjs';
 import { renderSerpStudioMatrixCards, renderSerpStudioMatrixFooter } from './serp-studio-matrix-cards.mjs';
 
-const ROW_ACT = 'inline-flex items-center justify-center w-7 h-7 rounded-lg kw-act focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-slate-400';
+const ROW_ACT = 'inline-flex items-center justify-center w-7 h-7 rounded-lg kw-act kw-rf';
 const CHIP_X = 'inline-flex items-center justify-center w-5 h-5 rounded kw-ico kw-rf';
 const TAB_BTN = 'px-3 py-2 rounded-xl text-xs font-semibold transition inline-flex items-center gap-2 cursor-pointer kw-rf';
 const SCOPE_BTN = 'px-3 py-1.5 rounded-xl text-xs font-semibold transition cursor-pointer inline-flex items-center gap-1.5 border kw-rf';
@@ -275,8 +275,8 @@ function renderSerpStudioToolbar() {
         <div class="flex flex-wrap items-center gap-2 self-start md:self-auto shrink-0" x-show="activeTab === 'serp'">
           <div class="flex items-center p-1 rounded-xl kw-w gap-0.5">
             <span class="text-[10px] kw-n font-semibold kw-m uppercase px-1.5 hidden sm:inline">Pace</span>
-            <button type="button" @click="growthPaceFilter = '24h'" class="px-2 py-1 rounded-lg text-xs font-semibold transition cursor-pointer kw-n kw-rf" :class="growthPaceFilter === '24h' ? 'bg-slate-900 text-white dark:bg-slate-100 dark:text-slate-900' : 'kw-m'" title="24h Velocity Delta">24h</button>
-            <button type="button" @click="growthPaceFilter = 'all'" class="px-2 py-1 rounded-lg text-xs font-semibold transition cursor-pointer kw-n kw-rf" :class="growthPaceFilter === 'all' ? 'bg-slate-900 text-white dark:bg-slate-100 dark:text-slate-900' : 'kw-m'" title="All-Time Total Engagement">All</button>
+            <button type="button" @click="growthPaceFilter = '24h'" class="px-2 py-1 rounded-lg text-xs font-semibold transition cursor-pointer kw-n kw-rf" :class="growthPaceFilter === '24h' ? 'kw-pri' : 'kw-m'" title="24h Velocity Delta">24h</button>
+            <button type="button" @click="growthPaceFilter = 'all'" class="px-2 py-1 rounded-lg text-xs font-semibold transition cursor-pointer kw-n kw-rf" :class="growthPaceFilter === 'all' ? 'kw-pri' : 'kw-m'" title="All-Time Total Engagement">All</button>
           </div>
 
           <div x-show="viewMode === 'table'" class="relative" @click.outside="isSerpColumnsOpen = false" @keydown.escape.window="isSerpColumnsOpen = false">
@@ -302,10 +302,10 @@ function renderSerpStudioToolbar() {
           </div>
 
           <div class="flex items-center p-1 rounded-xl kw-w">
-            <button type="button" @click="viewMode = 'table'" aria-label="Table view" class="px-2.5 py-1 rounded-lg text-xs font-semibold transition inline-flex items-center gap-1 cursor-pointer kw-rf" :class="viewMode === 'table' ? 'bg-slate-900 text-white dark:bg-slate-100 dark:text-slate-900' : 'kw-m'" title="Table View">
+            <button type="button" @click="viewMode = 'table'" aria-label="Table view" class="px-2.5 py-1 rounded-lg text-xs font-semibold transition inline-flex items-center gap-1 cursor-pointer kw-rf" :class="viewMode === 'table' ? 'kw-pri' : 'kw-m'" title="Table View">
               <i data-lucide="table" class="w-3.5 h-3.5" aria-hidden="true"></i><span class="hidden sm:inline">Table</span>
             </button>
-            <button type="button" @click="viewMode = 'cards'" aria-label="Cards view" class="px-2.5 py-1 rounded-lg text-xs font-semibold transition inline-flex items-center gap-1 cursor-pointer kw-rf" :class="viewMode === 'cards' ? 'bg-slate-900 text-white dark:bg-slate-100 dark:text-slate-900' : 'kw-m'" title="Cards Grid View">
+            <button type="button" @click="viewMode = 'cards'" aria-label="Cards view" class="px-2.5 py-1 rounded-lg text-xs font-semibold transition inline-flex items-center gap-1 cursor-pointer kw-rf" :class="viewMode === 'cards' ? 'kw-pri' : 'kw-m'" title="Cards Grid View">
               <i data-lucide="layout-grid" class="w-3.5 h-3.5" aria-hidden="true"></i><span class="hidden sm:inline">Cards</span>
             </button>
           </div>
@@ -395,12 +395,12 @@ function renderSerpStudioToolbar() {
         <div class="flex flex-wrap items-center gap-1.5">
           <span class="text-[10px] font-semibold uppercase tracking-wider kw-m kw-n mr-1">Window</span>
           <template x-for="w in [{k:'all',l:'All'},{k:'7d',l:'<=7d'},{k:'14d',l:'<=14d'},{k:'30d',l:'<=30d'},{k:'60d',l:'<=60d'},{k:'90d',l:'<=90d'}]" :key="w.k">
-            <button type="button" @click="setNewbornAgeWindow(w.k)" class="${NB_PILL}" :class="newbornAgeWindow === w.k ? 'kw-pri border-slate-900 dark:border-slate-100 font-semibold' : 'kw-btn'" x-text="w.l"></button>
+            <button type="button" @click="setNewbornAgeWindow(w.k)" class="${NB_PILL}" :class="newbornAgeWindow === w.k ? 'kw-pri font-semibold' : 'kw-btn'" x-text="w.l"></button>
           </template>
           <span class="h-4 w-px bg-slate-200 dark:bg-slate-800 mx-1 hidden sm:inline-block"></span>
           <span class="text-[10px] font-semibold uppercase tracking-wider kw-m kw-n mr-1">Stage</span>
           <template x-for="st in [{k:'all',l:'All'},{k:'discovered',l:'Discovered'},{k:'tracked',l:'Tracked'}]" :key="st.k">
-            <button type="button" @click="setNewbornStageFilter(st.k)" class="${NB_PILL}" :class="newbornStageFilter === st.k ? 'kw-pri border-slate-900 dark:border-slate-100 font-semibold' : 'kw-btn'" x-text="st.l"></button>
+            <button type="button" @click="setNewbornStageFilter(st.k)" class="${NB_PILL}" :class="newbornStageFilter === st.k ? 'kw-pri font-semibold' : 'kw-btn'" x-text="st.l"></button>
           </template>
         </div>
         <div class="flex flex-wrap items-center gap-2 shrink-0">

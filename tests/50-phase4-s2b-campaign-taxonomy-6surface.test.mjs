@@ -47,7 +47,7 @@ describe('50A. 12-Col Horizontal Capsule Rail, SSR Budget, Micro-Leaf Rollup & L
     const taxBytes = Buffer.byteLength(taxonomyHtml, 'utf8');
     assert.ok(taxBytes < 215 * 1024, `/campaigns/:id/taxonomy HTML (${(taxBytes / 1024).toFixed(2)} KiB) must stay < 215 KiB`);
     assert.equal(overviewHtml.includes('dominant_colors') || taxonomyHtml.includes('dominant_colors'), false);
-    for (const tok of ['id="campaign-taxonomy-visual-matrix"', ':key="row.key || row.slug"', 'Taxonomy &amp; Intelligence', "switchRoom('taxonomy')", 'Category hierarchy breadcrumb', 'Taxonomy status filter', 'campTaxCapsules', 'campTaxSetBranchPinsSort']) {
+    for (const tok of ['id="campaign-taxonomy-visual-matrix"', ':key="rIdx"', 'Taxonomy &amp; Intelligence', "switchRoom('taxonomy')", 'Category hierarchy breadcrumb', 'Taxonomy status filter', 'campTaxCapsules', 'campTaxSetBranchPinsSort']) {
       assert.ok(taxonomyHtml.includes(tok), `Expected SSR HTML to contain ${tok}`);
     }
     assert.equal(taxonomyHtml.includes('campTaxTreeMode') || taxonomyHtml.includes('campTaxFlatTreeNodes'), false, '4-col vertical tree sidebar must be removed');
@@ -224,7 +224,7 @@ describe('50B. Lean SQL, Server TTL Cache, O(1) Paginated Branch Pins & Zero-Rou
     const countTaxHttp = () => uiCalls.filter((u) => /\/api\/folders\/12\/taxonomy(\?|$)/.test(u)).length;
     assert.equal(countTaxHttp(), 1);
     assert.ok(vm.campTaxExplorerRows[0]._crumbs.length > 0);
-    assert.ok(vm.campTaxCapsules.some((c) => c.name === 'Food') && vm.campTaxCapsules.some((c) => c.name === 'Standalone') && vm.campTaxCapsules.some((c) => c.name === 'Pending / Unmapped'));
+    assert.ok(vm.campTaxCapsules.some((c) => c.name === 'Food') && vm.campTaxCapsules.some((c) => c.name === 'Standalone') && vm.campTaxCapsules.some((c) => c.name === 'Pending'));
 
     const foodCap = vm.campTaxCapsules.find((c) => c.name === 'Food');
     const xForScopeProxy = new Proxy(Object.create(vm), {});

@@ -378,7 +378,8 @@ describe('26. Stage 1 — P2-1.3a..e UX & Crossover Matrix Polish', () => {
 
     const pinHtml = getPinDetailPageHtml('910000000099');
     assert.equal(pinHtml.includes("('+' + formatNumber(node.daily_save_velocity) + '/d')"), false);
-    assert.ok(pinHtml.includes("((Number(node.daily_save_velocity) > 0 ? '+' : '') + formatNumber(node.daily_save_velocity) + '/d')"));
+    assert.ok(pinHtml.includes('formatRelatedVelocity(getRelatedNodeVelocity(node))'));
+    assert.deepEqual([pinApp.formatRelatedVelocity(0), pinApp.formatRelatedVelocity(12), pinApp.formatRelatedVelocity(-4)], ['0/d', '+12/d', '-4/d']);
 
     const drawersHtml = getKeywordDrawersAndModalsHtml();
     assert.equal(drawersHtml.includes('decodeHtmlEntities(decodeText('), false, 'Drawer must not double-decode via decodeHtmlEntities(decodeText(...))');

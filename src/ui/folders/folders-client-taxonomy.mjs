@@ -45,15 +45,17 @@ ${getTaxonomyTreeClientMembers()},
           };
         })(),
         _campTaxGetGate() { if (!this._campTaxReqGate) this._campTaxReqGate = this.createRequestGate(); return this._campTaxReqGate; },
-        _campTaxEnrichRow(row) {
-          const isSt = this.taxIsStandaloneRow(row);
-          const crumbs = isSt ? [] : this.taxBreadcrumbSegments(row);
+        _campTaxEnrichRow(rawRow) {
+          const isSt = this.taxIsStandaloneRow(rawRow);
+          const crumbs = isSt ? [] : this.taxBreadcrumbSegments(rawRow);
           const branchPath = crumbs.map((c) => c.name).join(' > ');
-          const hasMap = isSt || crumbs.length > 0 || this.taxRowHasMapping(row);
-          const taxStatus = this.sharedMatrixRowTaxonomyStatus(row?.search_volume, row?.taxonomy_status, hasMap);
-          const labelDec = this._taxDecode(row?.label || row?.tag || row?.slug || '');
-          const blob = [labelDec, row?.slug, row?.category_tree || row?.parent_branch, row?.source_type].map((x) => String(x || '').trim()).join(' ').toLowerCase();
-          return { ...row, _crumbs: crumbs, _branchPath: branchPath, _isStandalone: isSt, _standaloneUrl: isSt ? this.taxStandaloneUrl(row) : '', _hasMapping: hasMap, _taxStatus: taxStatus, _status: isSt ? 'standalone' : taxStatus, _labelDecoded: labelDec, _volMapped: taxStatus === 'mapped', _volDisplay: this.formatSharedMatrixVolume(row?.search_volume, taxStatus, hasMap), _velDisplay: this.formatSharedMatrixVelocity(row?.daily_save_velocity ?? row?.velocity_sum ?? row?.velocity_avg), _searchBlob: blob };
+          const hasMap = isSt || crumbs.length > 0 || this.taxRowHasMapping(rawRow);
+          const taxStatus = this.sharedMatrixRowTaxonomyStatus(rawRow?.search_volume, rawRow?.taxonomy_status, hasMap);
+          const labelDec = this._taxDecode(rawRow?.label || rawRow?.tag || rawRow?.slug || '');
+          const blob = [labelDec, rawRow?.slug, rawRow?.category_tree || rawRow?.parent_branch, rawRow?.source_type].map((x) => String(x || '').trim()).join(' ').toLowerCase();
+          const rawVel = rawRow?.daily_save_velocity ?? rawRow?.velocity_sum ?? rawRow?.velocity_avg;
+          const velNum = (rawVel !== null && rawVel !== undefined && rawVel !== '' && Number.isFinite(Number(rawVel))) ? Number(rawVel) : -1;
+          return { ...rawRow, _crumbs: crumbs, _branchPath: branchPath, _isStandalone: isSt, _standaloneUrl: isSt ? this.taxStandaloneUrl(rawRow) : '', _hasMapping: hasMap, _taxStatus: taxStatus, _status: isSt ? 'standalone' : taxStatus, _labelDecoded: labelDec, _volMapped: taxStatus === 'mapped', _volDisplay: this.formatSharedMatrixVolume(rawRow?.search_volume, taxStatus, hasMap), _velDisplay: this.formatSharedMatrixVelocity(rawVel), _searchBlob: blob, _velNum: velNum, _volNum: rawRow?.search_volume ?? -1, _pinNum: Number(rawRow?.pin_count || 0), _savesNum: rawRow?.avg_saves ?? -1, _kwNum: Number(rawRow?.kw_count || rawRow?.keyword_overlap_count || 0) };
         },
         _campTaxBuildNodeMap(hierarchy) {
           const map = new Map();
@@ -118,17 +120,10 @@ ${getTaxonomyTreeClientMembers()},
             if (q && row._searchBlob.indexOf(q) === -1) continue;
             out.push(row);
           }
-          const velVal = (r) => {
-            const v = r.daily_save_velocity ?? r.velocity_sum ?? r.velocity_avg;
-            return (v !== null && v !== undefined && v !== '' && Number.isFinite(Number(v))) ? Number(v) : -1;
-          };
-          out.sort((a, b) => {
-            if (sort === 'volume') return ((b.search_volume ?? -1) - (a.search_volume ?? -1)) || (velVal(b) - velVal(a));
-            if (sort === 'pins' || sort === 'pin_count') return (Number(b.pin_count || 0) - Number(a.pin_count || 0)) || (velVal(b) - velVal(a));
-            if (sort === 'saves') return ((b.avg_saves ?? -1) - (a.avg_saves ?? -1)) || (velVal(b) - velVal(a));
-            if (sort === 'keywords' || sort === 'keyword_overlap') return (Number(b.kw_count || b.keyword_overlap_count || 0) - Number(a.kw_count || a.keyword_overlap_count || 0)) || (velVal(b) - velVal(a));
-            return (velVal(b) - velVal(a)) || (Number(b.pin_count || 0) - Number(a.pin_count || 0)) || ((b.search_volume ?? -1) - (a.search_volume ?? -1));
-          });
+          if (sort === 'volume') out.sort((a, b) => (b._volNum - a._volNum) || (b._velNum - a._velNum));
+          else if (sort === 'pins' || sort === 'pin_count') out.sort((a, b) => (b._pinNum - a._pinNum) || (b._velNum - a._velNum));
+          else if (sort === 'saves') out.sort((a, b) => (b._savesNum - a._savesNum) || (b._velNum - a._velNum));
+          else if (sort === 'keywords' || sort === 'keyword_overlap') out.sort((a, b) => (b._kwNum - a._kwNum) || (b._velNum - a._velNum));
           st.filteredRows = out;
           if (resetPage) this.campTaxPage = 1;
           this._campTaxSlicePage();
@@ -168,6 +163,7 @@ ${getTaxonomyTreeClientMembers()},
               const exp = (data.explorer && typeof data.explorer === 'object') ? data.explorer : {};
               const rawAll = Array.isArray(exp.all_rows) ? exp.all_rows : (Array.isArray(exp.rows) ? exp.rows : []);
               const enriched = rawAll.map((r) => this._campTaxEnrichRow(r));
+              enriched.sort((a, b) => (b._velNum - a._velNum) || (b._pinNum - a._pinNum) || (b._volNum - a._volNum));
               const normHier = this.taxNormalizeHierarchy(rawHier, enriched, rawTrees, null);
               const st = this._campTaxGetStore();
               st.allRows = enriched; st.hierarchy = normHier;

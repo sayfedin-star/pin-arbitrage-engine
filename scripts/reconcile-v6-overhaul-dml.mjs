@@ -27,6 +27,8 @@ const VALID_FQDN_RE = '^(?:[a-z0-9](?:[a-z0-9-]*[a-z0-9])?\\.)+[a-z]{2,}$';
 const HTTP_URL_RE = '^https?://';
 const URL_HOST_EXTRACT_RE = '^https?://(?:www\\.)?([^/?#:\\s]+)';
 const DIRTY_DOMAIN_PREFIX_RE = '^(?:https?://|www\\.)';
+const PLACEHOLDER_OR_INTERNAL_DOMAIN_RE =
+  '^(?:uploaded[[:space:]_-]+by[[:space:]_-]+user|organic)$|(^|\\.)(pinterest\\.[a-z.]+|pinimg\\.[a-z.]+|pin\\.it)$';
 
 function extractCount(rows) {
   if (!Array.isArray(rows) || rows.length === 0) return 0;
@@ -58,7 +60,14 @@ function buildDestDomainCandidatesCteSql(tx) {
           ELSE NULL
         END,
         NULLIF(CASE WHEN ext.host_from_url ~ ${VALID_FQDN_RE} AND ext.host_from_url !~* ${INTERNAL_OR_BLOCKED_HOST_RE} THEN ext.host_from_url ELSE '' END, '')
-      ) AS next_domain
+      ) AS next_domain,
+      (
+        cgn.domain IS NOT NULL
+        AND (
+          BTRIM(cgn.domain) = ''
+          OR LOWER(BTRIM(cgn.domain)) ~* ${PLACEHOLDER_OR_INTERNAL_DOMAIN_RE}
+        )
+      ) AS is_dirty_domain
     FROM candidate_graph_nodes cgn
     LEFT JOIN universal_master_pins ump ON ump.pin_id = cgn.candidate_pin_id
     CROSS JOIN LATERAL (
@@ -67,6 +76,7 @@ function buildDestDomainCandidatesCteSql(tx) {
     WHERE NULLIF(BTRIM(COALESCE(cgn.destination_url, '')), '') IS NULL
        OR NULLIF(BTRIM(COALESCE(cgn.domain, '')), '') IS NULL
        OR BTRIM(COALESCE(cgn.domain, '')) ~* ${DIRTY_DOMAIN_PREFIX_RE}
+       OR LOWER(BTRIM(COALESCE(cgn.domain, ''))) ~* ${PLACEHOLDER_OR_INTERNAL_DOMAIN_RE}
   `;
 }
 
@@ -80,12 +90,13 @@ async function runReconciliation(sql, { dryRun = false } = {}) {
     const velExpr = buildVelocityExprSql(tx);
 
     if (dryRun) {
-      const [destRows, seedRows, velRows, ocrRows] = await Promise.all([
+      const [destRows, seedRows, velRows, ocrRows, settingsRows] = await Promise.all([
         tx`
           WITH candidates AS (${destCte})
           SELECT COUNT(*)::int AS cnt FROM candidates
           WHERE (next_dest IS NOT NULL AND next_dest IS DISTINCT FROM destination_url)
-             OR (next_domain IS NOT NULL AND next_domain IS DISTINCT FROM domain);
+             OR (next_domain IS NOT NULL AND next_domain IS DISTINCT FROM domain)
+             OR (is_dirty_domain AND next_domain IS NULL AND domain IS NOT NULL);
         `,
         tx`
           SELECT COUNT(DISTINCT cgn.seed_pin_id)::int AS cnt
@@ -107,6 +118,12 @@ async function runReconciliation(sql, { dryRun = false } = {}) {
           FROM candidate_graph_nodes
           WHERE ocr_text IS NOT NULL AND BTRIM(ocr_text) <> ''
             AND title IS NOT NULL AND LOWER(BTRIM(ocr_text)) = LOWER(BTRIM(title));
+        `,
+        tx`
+          SELECT COUNT(*)::int AS cnt
+          FROM workspace_settings
+          WHERE extraction_targets IS NOT NULL
+            AND extraction_targets->>'taxonomy_interactive_sync_limit' = '500';
         `
       ]);
       return {
@@ -115,12 +132,14 @@ async function runReconciliation(sql, { dryRun = false } = {}) {
         cluster_seeds_backfilled: 0,
         daily_velocity_backfilled: 0,
         duplicate_ocr_nulled: 0,
+        settings_sync_limit_upgraded: 0,
         total_mutated: 0,
         candidates: {
           destination_domain: extractCount(destRows),
           cluster_seeds: extractCount(seedRows),
           daily_velocity: extractCount(velRows),
-          duplicate_ocr: extractCount(ocrRows)
+          duplicate_ocr: extractCount(ocrRows),
+          settings_sync_limit: extractCount(settingsRows)
         }
       };
     }
@@ -131,12 +150,17 @@ async function runReconciliation(sql, { dryRun = false } = {}) {
         UPDATE candidate_graph_nodes cgn
         SET
           destination_url = COALESCE(c.next_dest, cgn.destination_url),
-          domain = COALESCE(c.next_domain, cgn.domain)
+          domain = CASE
+            WHEN c.next_domain IS NOT NULL THEN c.next_domain
+            WHEN c.is_dirty_domain THEN NULL
+            ELSE cgn.domain
+          END
         FROM candidates c
         WHERE cgn.id = c.id
           AND (
             (c.next_dest IS NOT NULL AND c.next_dest IS DISTINCT FROM cgn.destination_url)
             OR (c.next_domain IS NOT NULL AND c.next_domain IS DISTINCT FROM cgn.domain)
+            OR (c.is_dirty_domain AND c.next_domain IS NULL AND cgn.domain IS NOT NULL)
           )
         RETURNING 1
       )
@@ -195,17 +219,30 @@ async function runReconciliation(sql, { dryRun = false } = {}) {
       SELECT COUNT(*)::int AS cnt FROM updated;
     `;
 
+    const settingsRes = await tx`
+      WITH updated AS (
+        UPDATE workspace_settings
+        SET extraction_targets = jsonb_set(extraction_targets, '{taxonomy_interactive_sync_limit}', to_jsonb(5000), true)
+        WHERE extraction_targets IS NOT NULL
+          AND extraction_targets->>'taxonomy_interactive_sync_limit' = '500'
+        RETURNING 1
+      )
+      SELECT COUNT(*)::int AS cnt FROM updated;
+    `;
+
     const destinationDomainReconciled = extractCount(destRes);
     const clusterSeedsBackfilled = extractCount(seedRes);
     const dailyVelocityBackfilled = extractCount(velRes);
     const duplicateOcrNulled = extractCount(ocrRes);
+    const settingsSyncLimitUpgraded = extractCount(settingsRes);
     return {
       dry_run: false,
       destination_domain_reconciled: destinationDomainReconciled,
       cluster_seeds_backfilled: clusterSeedsBackfilled,
       daily_velocity_backfilled: dailyVelocityBackfilled,
       duplicate_ocr_nulled: duplicateOcrNulled,
-      total_mutated: destinationDomainReconciled + clusterSeedsBackfilled + dailyVelocityBackfilled + duplicateOcrNulled
+      settings_sync_limit_upgraded: settingsSyncLimitUpgraded,
+      total_mutated: destinationDomainReconciled + clusterSeedsBackfilled + dailyVelocityBackfilled + duplicateOcrNulled + settingsSyncLimitUpgraded
     };
   };
 

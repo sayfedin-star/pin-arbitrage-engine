@@ -97,33 +97,27 @@ export function renderVisualAnnotationsMatrixHtml(options = {}) {
               </tr>
             </thead>
             <tbody class="divide-y ${DIV} text-xs">
-              <template x-for="row in sharedMatrixVisibleRows" :key="row.key">
+              <template x-for="(row, rIdx) in sharedMatrixVisibleRows" :key="rIdx">
                 <tr @click="selectSharedMatrixRow(row)" @keydown.enter.prevent="selectSharedMatrixRow(row)" @keydown.space.prevent="selectSharedMatrixRow(row)" tabindex="0" :aria-selected="sharedMatrixSelectedKey === row.key ? 'true' : 'false'" :class="sharedMatrixSelectedKey === row.key ? 'bg-slate-100 dark:bg-slate-800/80' : 'hover:bg-slate-50 dark:hover:bg-slate-900/60'" class="transition-colors cursor-pointer ${F}">
                   <td class="px-3 py-2.5 align-top">
                     <div class="flex flex-col gap-1 min-w-[165px]">
                       <div class="flex items-center gap-1.5 flex-wrap">
                         <span class="font-semibold ${I} leading-snug" x-text="row._labelDecoded"></span>
-                        <template x-if="row.kw_count > 0"><span class="px-1.5 py-0.2 rounded text-[10px] ${N} ${P}" x-text="row.kw_count + ' kw'"></span></template>
+                        <span x-show="row.kw_count > 0" class="px-1.5 py-0.2 rounded text-[10px] ${N} ${P}" x-text="row.kw_count + ' kw'"></span>
                       </div>
-                      <template x-if="row._tagsDecoded && row._tagsDecoded.length > 0">
-                        <div class="flex items-center gap-1 flex-wrap">
-                          <template x-for="(tg, tgIdx) in row._tagsDecoded" :key="row.key + '-t-' + tgIdx">
-                            <button type="button" @click.stop="sharedMatrixToggleTagSearch(tg)" :title="'Filter by ' + tg" class="px-1.5 py-0.2 rounded text-[10px] ${P} hover:border-slate-400 cursor-pointer" x-text="tg"></button>
-                          </template>
-                        </div>
-                      </template>
+                      <div x-show="row._tagsDecoded && row._tagsDecoded.length > 0" class="flex items-center gap-1 flex-wrap">
+                        <template x-for="(tg, tgIdx) in (row._tagsDecoded || [])" :key="tgIdx">
+                          <button type="button" @click.stop="sharedMatrixToggleTagSearch(tg)" :title="'Filter by ' + tg" class="px-1.5 py-0.2 rounded text-[10px] ${P} hover:border-slate-400 cursor-pointer" x-text="tg"></button>
+                        </template>
+                      </div>
                     </div>
                   </td>
                   <td class="px-3 py-2.5 text-right align-top whitespace-nowrap"><span class="inline-flex px-2 py-0.5 rounded text-[11px] ${N} font-semibold" :class="sharedMatrixVelCls(row.velocity)" x-text="row._velDisplay"></span></td>
                   <td class="px-3 py-2.5 text-right align-top whitespace-nowrap ${N}"><span :class="sharedMatrixVolCls(row)" x-text="row._volDisplay"></span></td>
                   <td class="px-3 py-2.5 align-top max-w-[200px]">
-                    <template x-if="row._treeTrail">
-                      <button type="button" @click.stop="handleSharedMatrixTreeClick(row._treeTarget)" :title="row._treeTrail" :class="sharedMatrixTreeCls(row._treeTarget)" class="inline-flex items-center max-w-full px-2 py-0.5 rounded-md text-[10px] font-medium border truncate cursor-pointer ${F}" x-text="row._treeTrail"></button>
-                    </template>
-                    <template x-if="!row._treeTrail && row._isStandalone">
-                      <button type="button" @click.stop="handleSharedMatrixTreeClick('__standalone__')" title="Standalone Pinterest Interest" :class="sharedMatrixTreeCls('__standalone__')" class="inline-flex items-center px-2 py-0.5 rounded-md text-[10px] font-medium border cursor-pointer ${F}">Standalone</button>
-                    </template>
-                    <template x-if="!row._treeTrail && !row._isStandalone"><span class="text-[11px] ${N} ${M}">&mdash;</span></template>
+                    <button type="button" x-show="row._treeTrail" @click.stop="handleSharedMatrixTreeClick(row._treeTarget)" :title="row._treeTrail" :class="sharedMatrixTreeCls(row._treeTarget)" class="inline-flex items-center max-w-full px-2 py-0.5 rounded-md text-[10px] font-medium border truncate cursor-pointer ${F}" x-text="row._treeTrail"></button>
+                    <button type="button" x-show="!row._treeTrail && row._isStandalone" @click.stop="handleSharedMatrixTreeClick('__standalone__')" title="Standalone Pinterest Interest" :class="sharedMatrixTreeCls('__standalone__')" class="inline-flex items-center px-2 py-0.5 rounded-md text-[10px] font-medium border cursor-pointer ${F}">Standalone</button>
+                    <span x-show="!row._treeTrail && !row._isStandalone" class="text-[11px] ${N} ${M}">&mdash;</span>
                   </td>
                   <td class="px-3 py-2.5 text-right align-top whitespace-nowrap ${N}">
                     <div class="text-xs font-semibold ${I}" x-text="row._pinCountDisplay + ' pins'"></div>

@@ -359,7 +359,7 @@ describe('53.3 — Pin Dossier Anti-Chain Dominance, Standalone Badge & Honest N
     assert.equal(nestedTrees[0].path_text, 'Food and Drink > Dessert');
 
     const pinHtml = getPinDetailPageHtml('1104648614905636505');
-    assert.ok(pinHtml.includes('getDominantCategoryTrees().slice(0, 4)'));
+    assert.ok(pinHtml.includes('pinTaxBubbles') && pinHtml.includes('pinTaxClickBubble(cap)'));
     assert.ok(pinHtml.includes('row.is_standalone') && pinHtml.includes('>Standalone</a>'));
     assert.ok(pinHtml.includes("row.search_volume !== null && row.search_volume !== undefined"));
   });
