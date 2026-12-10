@@ -3,7 +3,7 @@
  *
  * PAE V6 Phase 4 Session 2B — Zero-Cookie GitHub Actions Taxonomy Harvester Suite:
  * 1. `github-workflow.mjs` `'taxonomy-harvester.yml'` 6-input contract & rejection of undeclared/invalid inputs
- * 2. 4-Tier priority queue ordering (Tracked Keywords -> Expansions/Pivots/Related -> Multi-Pin -> 1-Pin)
+ * 2. 4-Tier priority queue ordering (Tracked Keywords -> Expansions -> Multi-Pin -> 1-Pin, zero snowball)
  * 3. `scheduled_due` Manual (`0`) strict skip vs explicit `campaign_sync` missing-slug harvest & `forceRefresh`
  * 4. Zero-Cookie purity (`0` `pinterest_cookie_enc` SQL, `0` user cookies), anti-poisoning on 429/403/5xx,
  *    consecutive rate-limit early stop, 100-year mapped/unmapped `trends_cache` persistence & domain back-sync
@@ -91,7 +91,7 @@ describe('51A. github-workflow.mjs taxonomy-harvester.yml 6-Input Contract', () 
 });
 
 describe('51B. 4-Tier Priority Queue Ordering & Manual (0) Cadence Scope Semantics', () => {
-  it('orders candidates strictly Tier 1 (keywords) -> Tier 2 (expansions/pivots/related) -> Tier 3 (multi-pin) -> Tier 4 (1-pin) with slug dedup', async () => {
+  it('orders candidates strictly Tier 1 (keywords) -> Tier 2 (expansions) -> Tier 3 (multi-pin) -> Tier 4 (1-pin) with slug dedup and zero cached snowball explosion', async () => {
     const sql = createMockSql((q, vals) => {
       if (/FROM keyword_folder_items kfi JOIN tracked_keywords tk/i.test(q)) {
         return [
@@ -143,14 +143,14 @@ describe('51B. 4-Tier Priority Queue Ordering & Manual (0) Cadence Scope Semanti
         [1, 'easy-lunch-ideas'],
         [1, 'bento-box'],
         [2, 'work-lunch-prep'],
-        [2, 'healthy-school-lunch'],
-        [2, 'meal-prep-containers'],
         [3, 'protein-bowl'],
         [3, 'cold-lunch'],
         [4, 'mason-jar-salad']
       ]
     );
-    assert.equal(res.due.some((c) => c.slug === 'school'), false, 'Cached ideas_pivots must ingest full_name, never truncated label');
+    assert.equal(res.due.some((c) => c.slug === 'healthy-school-lunch'), false, 'Choice 3A: cached ideas_pivots must NOT snowball into candidates');
+    assert.equal(res.due.some((c) => c.slug === 'meal-prep-containers'), false, 'Choice 3A: cached related_interests must NOT snowball into candidates');
+    assert.equal(res.due.some((c) => c.slug === 'school'), false, 'Cached ideas_pivots must never leak truncated labels');
   });
 
   it('skips Manual (effective_taxonomy_refresh_days === 0) in scheduled_due, while campaign_sync harvests missing slugs and forceRefresh re-harvests fresh slugs', async () => {
@@ -231,8 +231,21 @@ describe('51C. Zero-Cookie Purity, Anti-Poisoning, Rate-Limit Early Stop & Domai
       }
       if (/INSERT INTO trends_cache/i.test(q)) {
         assert.match(q, /INTERVAL '100 years'/i, 'interest_taxonomy writes must use 100-year retention');
-        const raw = vals[2]?.value ?? vals[2];
-        cacheWrites.push({ slug: vals[1], payload: typeof raw === 'string' ? JSON.parse(raw) : raw });
+        assert.match(q, /ON CONFLICT\s*\(cache_kind,\s*country,\s*filter_key\)\s*DO UPDATE/i, 'interest_taxonomy writes must upsert via ON CONFLICT DO UPDATE');
+        assert.match(q, /trends_cache\.expires_at\s*>\s*NOW\(\)\s*\+\s*INTERVAL\s*'50 years'/i, 'interest_taxonomy upserts must preserve HOT-friendly expires_at');
+        if (/jsonb_to_recordset/i.test(q)) {
+          const rawBatch = vals[1]?.value ?? vals[1];
+          const batchRows = typeof rawBatch === 'string' ? JSON.parse(rawBatch) : rawBatch;
+          for (const row of (Array.isArray(batchRows) ? batchRows : [])) {
+            cacheWrites.push({
+              slug: row.filter_key ?? row.slug,
+              payload: typeof row.payload === 'string' ? JSON.parse(row.payload) : row.payload
+            });
+          }
+        } else {
+          const raw = vals[2]?.value ?? vals[2];
+          cacheWrites.push({ slug: vals[1], payload: typeof raw === 'string' ? JSON.parse(raw) : raw });
+        }
         return [];
       }
       if (/UPDATE tracked_keywords/i.test(q)) {

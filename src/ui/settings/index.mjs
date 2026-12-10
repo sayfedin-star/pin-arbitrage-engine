@@ -9,6 +9,7 @@ import { renderAppSidebar } from '../app-sidebar.mjs';
 import { renderSharedDocumentHead, compactHtmlFragment } from '../shared-head.mjs';
 import { renderPageBootstrapScript, renderClientJsScriptTag } from '../client-assets.mjs';
 import { getSettingsCoreCardsHtml } from './settings-cards.mjs';
+import { getSettingsTaxonomyCardHtml } from './settings-taxonomy-card.mjs';
 import { getSettingsVaultAndProfilesHtml } from './settings-vault-and-profiles.mjs';
 
 export function getSettingsPageHtml() {
@@ -42,7 +43,7 @@ ${renderAppSidebar({
         <div>
           <h1 class="text-2xl font-bold tracking-tight text-slate-900 dark:text-slate-100">Workspace Settings</h1>
           <p class="text-sm text-slate-500 dark:text-slate-400 mt-1">
-            Centralized defaults for Discovery, SERP tracking, Watchlist sweeps, Related Pins graph rules, encrypted session cookie vault, and workspaces.
+            Centralized defaults for Discovery, SERP tracking, Watchlist sweeps, Related Pins graph rules, Interest Taxonomy harvesting, encrypted session cookie vault, and workspaces.
           </p>
         </div>
 
@@ -71,6 +72,7 @@ ${renderAppSidebar({
       </template>
 
 ${compactHtmlFragment(getSettingsCoreCardsHtml())}
+${compactHtmlFragment(getSettingsTaxonomyCardHtml())}
 ${compactHtmlFragment(getSettingsVaultAndProfilesHtml())}
 
     </div>

@@ -1,11 +1,12 @@
 /**
- * SERP Studio — Tab 3: Taxonomy & Trend Intelligence in Locked 5-Row Vertical Layout Order A (< 160 LOC)
+ * SERP Studio — Tab 3: Taxonomy & Trend Intelligence in Locked 5-Row Vertical Layout Order A (< 175 LOC)
  * Row 1: 52-Week Interest Over Time + Related Trends (8 cols) | Merged Audience Age & Gender (4 cols)
- * Row 2: Interactive Category Tree Frequency Counter (4 cols) | Unified Multi-Select Explorer (8 cols)
+ * Row 2: Interactive Category Tree Frequency Counter (4 cols) | Unified Multi-Select Explorer & Branch Pins (8 cols)
  * Row 3: Shared Master-Detail Visual Annotations & Intent Matrix (0 Colors, 24h Velocity default sort)
  * Row 4: Official 9-Pin Popular Pins (/736x/, Collage default + Full 736x toggle, 0 /pin/:id links)
  * Row 5: Page-1 Freshness & Saves Benchmarks (inline Top 10/Page 1/All Active + folded Format/Linkless footer) | Domain & Creator Dominance
  */
+import { compactHtmlFragment } from '../shared-head.mjs';
 import { renderVisualAnnotationsMatrixHtml } from '../shared/visual-annotations-matrix-view.mjs';
 import { renderIntelTrendsAndAudienceRow, renderIntelPopularPinsRow } from './serp-studio-intel-trends-row.mjs';
 import { renderIntelTaxonomyExplorerRow } from './serp-studio-intel-explorer-row.mjs';
@@ -15,22 +16,18 @@ const DOM_ROW = 'p-2.5 rounded-xl kw-s flex items-center justify-between gap-3 t
 const SCOPE_PILL = 'px-2.5 py-1 rounded-lg text-[11px] font-semibold transition cursor-pointer kw-rf';
 
 export function renderSerpStudioIntelligenceTab() {
-  return `      <!-- TAB 3: TAXONOMY & TREND INTELLIGENCE (LOCKED 5-ROW ORDER A) -->
-      <div x-show="activeTab === 'intelligence'" class="p-4 sm:p-6 space-y-5">
+  return compactHtmlFragment(`      <div x-show="activeTab === 'intelligence'" class="p-4 sm:p-6 space-y-5">
 
 ${renderIntelTrendsAndAudienceRow()}
 
 ${renderIntelTaxonomyExplorerRow()}
 
-        <!-- ROW 3: SHARED MASTER-DETAIL VISUAL ANNOTATIONS & INTENT MATRIX -->
-${renderVisualAnnotationsMatrixHtml({ id: 'keyword-taxonomy-visual-matrix' })}
+${renderVisualAnnotationsMatrixHtml({ id: 'keyword-taxonomy-visual-matrix', useKwClasses: true })}
 
 ${renderIntelPopularPinsRow()}
 
-        <!-- ROW 5: PAGE-1 FRESHNESS & SAVES BENCHMARKS (WITH FOLDED FORMAT/LINKLESS FOOTER) | DOMAIN & CREATOR DOMINANCE -->
         <div class="grid grid-cols-1 lg:grid-cols-12 gap-4 items-start">
 
-          <!-- Left 6-Col: Page-1 Freshness & Saves Benchmarks -->
           <section class="kw-bento-6 ${CARD}" aria-label="Page-1 Freshness and Saves Benchmarks">
             <div class="flex flex-wrap items-start justify-between gap-2.5 pb-3 border-b kw-b">
               <div>
@@ -67,7 +64,6 @@ ${renderIntelPopularPinsRow()}
               </template>
             </div>
 
-            <!-- Compact Saves & Repins Benchmarks Strip -->
             <div class="grid grid-cols-2 sm:grid-cols-3 gap-2 pt-2 border-t kw-b text-xs kw-n">
               <div class="p-2.5 rounded-xl kw-s"><span class="text-[10px] kw-m block">Page-1 Floor</span><span class="font-bold kw-i" x-text="serpIntelV6.benchmarks.p1Floor != null ? formatNumber(serpIntelV6.benchmarks.p1Floor) : '—'"></span></div>
               <div class="p-2.5 rounded-xl kw-s"><span class="text-[10px] kw-m block">Median Saves</span><span class="font-bold kw-i" x-text="serpIntelV6.benchmarks.medianSaves != null ? formatNumber(serpIntelV6.benchmarks.medianSaves) : '—'"></span></div>
@@ -77,7 +73,6 @@ ${renderIntelPopularPinsRow()}
               <div class="p-2.5 rounded-xl kw-s"><span class="text-[10px] kw-m block">Avg Saves</span><span class="font-semibold kw-t" x-text="serpIntelV6.benchmarks.avgSaves != null ? formatNumber(serpIntelV6.benchmarks.avgSaves) : '—'"></span></div>
             </div>
 
-            <!-- Folded 1-Line Format & Linkless Share Summary Bar -->
             <div class="pt-3 border-t kw-b space-y-1.5 text-[11px] kw-n">
               <div class="flex flex-wrap items-center justify-between gap-2">
                 <div class="flex flex-wrap items-center gap-x-2 gap-y-0.5 kw-m">
@@ -94,7 +89,6 @@ ${renderIntelPopularPinsRow()}
             </div>
           </section>
 
-          <!-- Right 6-Col: Domain & Creator Dominance -->
           <section class="kw-bento-6 ${CARD}" aria-label="Domain and Creator Dominance">
             <div class="flex flex-wrap items-center justify-between gap-2 pb-3 border-b kw-b">
               <div>
@@ -151,5 +145,5 @@ ${renderIntelPopularPinsRow()}
 
         </div>
 
-      </div>`;
+      </div>`);
 }

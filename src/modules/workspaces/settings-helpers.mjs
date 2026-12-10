@@ -18,6 +18,8 @@ export const VALID_CREATOR_TRACKING_MODES = VALID_WATCHLIST_SWEEP_MODES;
 export const VALID_WATCHLIST_SWEEP_INTERVALS = Object.freeze([7, 14, 21, 30]);
 export const VALID_NEWBORN_CADENCE_DAYS = Object.freeze([0, 7, 10, 14, 30]);
 export const VALID_TAXONOMY_REFRESH_DAYS = Object.freeze([0, 7, 14, 30]);
+export const VALID_TAXONOMY_UNMAPPED_RETRY_DAYS = Object.freeze([14, 30, 60, 90]);
+export const VALID_TAXONOMY_MIN_ANNOTATION_PINS = Object.freeze([1, 2, 3, 5]);
 export const VALID_RELATED_PIN_ENGINE_MODES = Object.freeze(['seo_pure', 'personalized', 'both']);
 
 export const EXTRACTION_TARGET_BOUNDS = Object.freeze({
@@ -39,6 +41,11 @@ export const DEFAULT_WORKSPACE_SETTINGS = Object.freeze({
   guest_only_discovery: false,
   default_newborn_cadence_days: 10,
   default_taxonomy_refresh_days: 7,
+  taxonomy_unmapped_retry_days: 30,
+  taxonomy_daily_harvest_limit: 1500,
+  taxonomy_interactive_sync_limit: 500,
+  taxonomy_min_annotation_pins: 1,
+  taxonomy_scope_include_related: true,
   watchlist_daily_metrics_enabled: true,
   watchlist_full_sweep_enabled: true,
   watchlist_sweep_interval_days: 7,
@@ -154,37 +161,96 @@ export function normalizeNewbornCadenceDays(raw, fallback = 10, { allowNull = fa
   return closest;
 }
 
-/**
- * Validates/normalizes workspace default Interest Taxonomy refresh cadence
- * against `[0, 7, 14, 30]` days (`0` = Manual, default `7`).
- * In `strict` mode (PATCH validation), throws a 400 Error on invalid values.
- */
-export function normalizeTaxonomyRefreshDays(raw, fallback = 7, { strict = false } = {}) {
+function normalizeDiscreteInt(raw, fallback, allowed, fieldName, { strict = false } = {}) {
   const parsedFallback = parseStrictFiniteNumber(fallback);
-  const safeFallback = (parsedFallback !== null && Number.isInteger(parsedFallback) && VALID_TAXONOMY_REFRESH_DAYS.includes(parsedFallback))
+  const safeFallback = (parsedFallback !== null && Number.isInteger(parsedFallback) && allowed.includes(parsedFallback))
     ? parsedFallback
-    : 7;
+    : allowed[0];
   if (raw === undefined) return safeFallback;
   if (raw === null || raw === '' || typeof raw === 'boolean') {
     if (strict) {
       throw Object.assign(
-        new Error(`Invalid default_taxonomy_refresh_days. Allowed values: ${VALID_TAXONOMY_REFRESH_DAYS.join(', ')}`),
+        new Error(`Invalid ${fieldName}. Allowed values: ${allowed.join(', ')}`),
         { status: 400, statusCode: 400 }
       );
     }
     return safeFallback;
   }
   const parsed = parseStrictFiniteNumber(raw);
-  if (parsed === null || !Number.isInteger(parsed) || !VALID_TAXONOMY_REFRESH_DAYS.includes(parsed)) {
+  if (parsed === null || !Number.isInteger(parsed) || !allowed.includes(parsed)) {
     if (strict) {
       throw Object.assign(
-        new Error(`Invalid default_taxonomy_refresh_days '${String(raw)}'. Allowed values: ${VALID_TAXONOMY_REFRESH_DAYS.join(', ')}`),
+        new Error(`Invalid ${fieldName} '${String(raw)}'. Allowed values: ${allowed.join(', ')}`),
         { status: 400, statusCode: 400 }
       );
     }
     return safeFallback;
   }
   return parsed;
+}
+
+function normalizeBoundedStrictInt(raw, fallback, min, max, fieldName, { strict = false } = {}) {
+  const safeFallback = clampInt(fallback, min, min, max);
+  if (raw === undefined) return safeFallback;
+  if (raw === null || raw === '' || typeof raw === 'boolean') {
+    if (strict) {
+      throw Object.assign(
+        new Error(`Invalid ${fieldName}. Expected integer between ${min} and ${max}.`),
+        { status: 400, statusCode: 400 }
+      );
+    }
+    return safeFallback;
+  }
+  const parsed = parseStrictFiniteNumber(raw);
+  if (parsed === null || !Number.isInteger(parsed) || parsed < min || parsed > max) {
+    if (strict) {
+      throw Object.assign(
+        new Error(`Invalid ${fieldName} '${String(raw)}'. Expected integer between ${min} and ${max}.`),
+        { status: 400, statusCode: 400 }
+      );
+    }
+    return parsed !== null ? Math.min(max, Math.max(min, Math.round(parsed))) : safeFallback;
+  }
+  return parsed;
+}
+
+/**
+ * Validates/normalizes workspace default Interest Taxonomy refresh cadence
+ * against `[0, 7, 14, 30]` days (`0` = Manual, default `7`).
+ */
+export function normalizeTaxonomyRefreshDays(raw, fallback = 7, opts = {}) {
+  return normalizeDiscreteInt(raw, fallback, VALID_TAXONOMY_REFRESH_DAYS, 'default_taxonomy_refresh_days', opts);
+}
+
+export function normalizeTaxonomyUnmappedRetryDays(raw, fallback = 30, opts = {}) {
+  return normalizeDiscreteInt(raw, fallback, VALID_TAXONOMY_UNMAPPED_RETRY_DAYS, 'taxonomy_unmapped_retry_days', opts);
+}
+
+export function normalizeTaxonomyDailyHarvestLimit(raw, fallback = 1500, opts = {}) {
+  return normalizeBoundedStrictInt(raw, fallback, 100, 5000, 'taxonomy_daily_harvest_limit', opts);
+}
+
+export function normalizeTaxonomyInteractiveSyncLimit(raw, fallback = 500, opts = {}) {
+  return normalizeBoundedStrictInt(raw, fallback, 50, 2000, 'taxonomy_interactive_sync_limit', opts);
+}
+
+export function normalizeTaxonomyMinAnnotationPins(raw, fallback = 1, opts = {}) {
+  return normalizeDiscreteInt(raw, fallback, VALID_TAXONOMY_MIN_ANNOTATION_PINS, 'taxonomy_min_annotation_pins', opts);
+}
+
+export function normalizeTaxonomyScopeIncludeRelated(raw, fallback = true, { strict = false } = {}) {
+  const safeFallback = typeof fallback === 'boolean' ? fallback : true;
+  if (raw === undefined) return safeFallback;
+  if (typeof raw !== 'boolean') {
+    if (strict) {
+      throw Object.assign(
+        new Error('taxonomy_scope_include_related must be a boolean.'),
+        { status: 400, statusCode: 400 }
+      );
+    }
+    return safeFallback;
+  }
+  return raw;
 }
 
 export function normalizeExtractionTargets(raw = {}, base = DEFAULT_WORKSPACE_SETTINGS.extraction_targets) {

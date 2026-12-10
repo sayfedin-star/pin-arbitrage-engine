@@ -124,12 +124,28 @@ export async function purgeExpiredTrendsCache(sql) {
   return Array.isArray(deleted) ? deleted.length : 0;
 }
 
+function deterministicJitterFactor(seed) {
+  const str = String(seed || '');
+  let h = 2166136261;
+  for (let i = 0; i < str.length; i++) {
+    h ^= str.charCodeAt(i);
+    h = Math.imul(h, 16777619) >>> 0;
+  }
+  return 0.90 + ((h % 2001) / 10000);
+}
+
 /**
  * Evaluates `'interest_taxonomy'` freshness objectively via `updated_at`
  * WITHOUT short-TTL `expires_at > NOW()` filtering.
- * `refreshDays === 0` (Manual) is permanently fresh unless forced.
+ * - `refreshDays === 0` (Manual) is permanently fresh unless forced.
+ * - When `mapped === false` and `unmappedRefreshDays > 0`, extends TTL to at least `unmappedRefreshDays`.
+ * - When `jitterSlug` is set, applies deterministic `±10%` hash jitter `[0.90, 1.10]`.
  */
-export function isInterestTaxonomyFresh(updatedAt, refreshDays = 7, { nowMs = Date.now() } = {}) {
+export function isInterestTaxonomyFresh(
+  updatedAt,
+  refreshDays = 7,
+  { nowMs = Date.now(), mapped = true, unmappedRefreshDays = null, jitterSlug = '' } = {}
+) {
   if (updatedAt === null || updatedAt === undefined || updatedAt === '') return false;
   const updatedMs = updatedAt instanceof Date ? updatedAt.getTime() : new Date(updatedAt).getTime();
   if (!Number.isFinite(updatedMs)) return false;
@@ -138,8 +154,17 @@ export function isInterestTaxonomyFresh(updatedAt, refreshDays = 7, { nowMs = Da
     ? Number(refreshDays)
     : 7;
   if (Number.isFinite(parsedDays) && parsedDays === 0) return true;
-  const effectiveDays = (Number.isFinite(parsedDays) && parsedDays > 0) ? parsedDays : 7;
-  return (nowMs - updatedMs) < (effectiveDays * DAY_MS);
+  let effectiveDays = (Number.isFinite(parsedDays) && parsedDays > 0) ? parsedDays : 7;
+
+  if (mapped === false && unmappedRefreshDays !== null && unmappedRefreshDays !== undefined && unmappedRefreshDays !== '' && typeof unmappedRefreshDays !== 'boolean') {
+    const parsedUnmapped = Number(unmappedRefreshDays);
+    if (Number.isFinite(parsedUnmapped) && parsedUnmapped > 0) {
+      effectiveDays = Math.max(effectiveDays, parsedUnmapped);
+    }
+  }
+
+  const jitterFactor = jitterSlug ? deterministicJitterFactor(jitterSlug) : 1;
+  return (nowMs - updatedMs) < (effectiveDays * DAY_MS * jitterFactor);
 }
 
 /**
@@ -224,7 +249,8 @@ export async function getInterestTaxonomyCacheEntries(sql, slugs = [], { country
 
 /**
  * Upserts a permanent `'interest_taxonomy'` dictionary entry into `trends_cache`
- * with far-future `expires_at = NOW() + INTERVAL '100 years'`.
+ * with far-future `expires_at = NOW() + INTERVAL '100 years'` and PG16 HOT-update
+ * preservation on conflict (keeps indexed `expires_at` byte-identical when > 50y out).
  */
 export async function setInterestTaxonomyCacheEntry(sql, slug, payload = {}, { country = 'US' } = {}) {
   const fk = slugifyInterestTerm(slug).slice(0, 255);
@@ -237,17 +263,10 @@ export async function setInterestTaxonomyCacheEntry(sql, slug, payload = {}, { c
   try {
     await sql`
       INSERT INTO trends_cache (cache_kind, country, filter_key, payload, expires_at, updated_at)
-      VALUES (
-        'interest_taxonomy',
-        ${cc},
-        ${fk},
-        ${jsonbParam(sql, safePayload)},
-        NOW() + INTERVAL '100 years',
-        NOW()
-      )
+      VALUES ('interest_taxonomy', ${cc}, ${fk}, ${jsonbParam(sql, safePayload)}, NOW() + INTERVAL '100 years', NOW())
       ON CONFLICT (cache_kind, country, filter_key) DO UPDATE SET
         payload = EXCLUDED.payload,
-        expires_at = EXCLUDED.expires_at,
+        expires_at = CASE WHEN trends_cache.expires_at > NOW() + INTERVAL '50 years' THEN trends_cache.expires_at ELSE EXCLUDED.expires_at END,
         updated_at = NOW();
     `;
     return true;
@@ -255,5 +274,43 @@ export async function setInterestTaxonomyCacheEntry(sql, slug, payload = {}, { c
     if (isPgProgrammingError(err)) throw err;
     console.warn(`[trends-cache] taxonomy write failed (${cc}):`, redactSecrets(err?.message || String(err)));
     return false;
+  }
+}
+
+/**
+ * Batch-upserts permanent `'interest_taxonomy'` entries via `jsonb_to_recordset`,
+ * deduplicated and sorted by `slug ASC` with PG16 HOT-update preservation on `expires_at`.
+ */
+export async function setInterestTaxonomyCacheBatch(sql, entries = [], { country = 'US' } = {}) {
+  if (typeof sql !== 'function' || !Array.isArray(entries) || entries.length === 0) return 0;
+  const cc = normalizeCountry(country || 'US');
+  const deduped = new Map();
+  for (const entry of entries) {
+    if (!entry || typeof entry !== 'object') continue;
+    const fk = slugifyInterestTerm(entry.slug ?? entry.filter_key ?? entry.term ?? '').slice(0, 255);
+    if (!fk) continue;
+    const rawPayload = entry.payload;
+    deduped.set(fk, (rawPayload && typeof rawPayload === 'object' && !Array.isArray(rawPayload)) ? rawPayload : { mapped: false });
+  }
+  if (deduped.size === 0) return 0;
+  const rows = Array.from(deduped.entries())
+    .sort((a, b) => (a[0] < b[0] ? -1 : a[0] > b[0] ? 1 : 0))
+    .map(([filter_key, payload]) => ({ filter_key, payload }));
+  try {
+    await sql`
+      INSERT INTO trends_cache (cache_kind, country, filter_key, payload, expires_at, updated_at)
+      SELECT 'interest_taxonomy', ${cc}, r.filter_key, r.payload, NOW() + INTERVAL '100 years', NOW()
+      FROM jsonb_to_recordset(${jsonbParam(sql, rows)}) AS r(filter_key text, payload jsonb)
+      WHERE r.filter_key IS NOT NULL AND r.filter_key <> ''
+      ON CONFLICT (cache_kind, country, filter_key) DO UPDATE SET
+        payload = EXCLUDED.payload,
+        expires_at = CASE WHEN trends_cache.expires_at > NOW() + INTERVAL '50 years' THEN trends_cache.expires_at ELSE EXCLUDED.expires_at END,
+        updated_at = NOW();
+    `;
+    return rows.length;
+  } catch (err) {
+    if (isPgProgrammingError(err)) throw err;
+    console.warn(`[trends-cache] taxonomy batch write failed (${cc}):`, redactSecrets(err?.message || String(err)));
+    return 0;
   }
 }

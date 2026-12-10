@@ -8,14 +8,17 @@
 import { jsonbParam } from '../../db/client.mjs';
 import { decodeHtmlEntities, toSafePrimitiveString } from '../../domain/normalizers.mjs';
 import { slugifyInterestTerm } from '../../domain/interest-slug.mjs';
+import { normalizeTaxonomyBreadcrumbLinks } from '../../domain/taxonomy-tree.mjs';
 import { sanitizeHttpUrl } from '../../domain/wire-sanitizer.mjs';
 import { redactSecrets } from '../../http/security-and-response.mjs';
 import { isInterestTaxonomyFresh, isPgProgrammingError } from './trends-cache.mjs';
 import { fetchPinterestInterestTaxonomyOutcome } from './trends-interest.mjs';
 
+const PINTEREST_IDEAS_URL_RE = /^https:\/\/(?:[a-z0-9-]+\.)?pinterest\.(?:com|co\.[a-z]{2}|com\.[a-z]{2}|[a-z]{2,3})\/ideas\//i;
+
 function canonicalizeIdeaUrl(rawUrl, fallbackName = '', fallbackId = null) {
   const cleaned = sanitizeHttpUrl(toSafePrimitiveString(rawUrl), { pinterestBase: true });
-  if (cleaned && /pinterest\.com\/ideas\//i.test(cleaned)) {
+  if (cleaned && PINTEREST_IDEAS_URL_RE.test(cleaned)) {
     return cleaned.endsWith('/') ? cleaned : `${cleaned}/`;
   }
   const slug = slugifyInterestTerm(fallbackName || '');
@@ -23,56 +26,46 @@ function canonicalizeIdeaUrl(rawUrl, fallbackName = '', fallbackId = null) {
   if (slug && /^\d{4,30}$/.test(idStr)) {
     return `https://www.pinterest.com/ideas/${slug}/${idStr}/`;
   }
-  return '';
+  return slug ? `https://www.pinterest.com/ideas/${slug}/` : '';
 }
 
 /**
  * Normalizes stored or live `seo_breadcrumbs` into a full untruncated clickable
  * `/ideas/...` taxonomy chain, preserving the leaf `search_volume`.
+ * Choice 1A: returns `[]` when Pinterest provides no real parent hierarchy
+ * (empty crumbs or 1-element self-only crumb matching `keyword`).
  */
 export function buildCanonicalTaxonomyChain(rawBreadcrumbs = [], {
   keyword = '',
   interestId = null,
   searchVolume = null
 } = {}) {
-  const parsed = typeof rawBreadcrumbs === 'string'
-    ? (() => { try { return JSON.parse(rawBreadcrumbs); } catch (_) { return []; } })()
-    : rawBreadcrumbs;
+  const normalized = normalizeTaxonomyBreadcrumbLinks(rawBreadcrumbs);
+  const cleanKw = decodeHtmlEntities(toSafePrimitiveString(keyword)).trim();
+  const cleanKwSlug = cleanKw ? slugifyInterestTerm(cleanKw) : '';
 
-  const chain = [];
-  const seenKeys = new Set();
-  for (const item of (Array.isArray(parsed) ? parsed : [])) {
-    if (typeof item === 'string') {
-      const name = decodeHtmlEntities(item).trim();
-      if (!name) continue;
-      const key = name.toLowerCase();
-      if (seenKeys.has(key)) continue;
-      seenKeys.add(key);
-      chain.push({ name, url: '', id: null });
-      continue;
-    }
-    if (!item || typeof item !== 'object') continue;
-    const name = decodeHtmlEntities(toSafePrimitiveString(item.name || item.label || item.title || '')).trim();
-    if (!name) continue;
-    const idStr = toSafePrimitiveString(item.id || item.interest_id || '').trim() || null;
-    const url = canonicalizeIdeaUrl(item.url || item.idea_url || item.href || '', name, idStr);
-    const key = name.toLowerCase();
-    if (seenKeys.has(key)) continue;
-    seenKeys.add(key);
-    chain.push({ name, url, id: idStr });
+  if (
+    normalized.length === 0 ||
+    (normalized.length === 1 && cleanKwSlug && slugifyInterestTerm(normalized[0].name) === cleanKwSlug)
+  ) {
+    return [];
   }
 
-  const cleanKw = decodeHtmlEntities(toSafePrimitiveString(keyword)).trim();
+  const chain = normalized.map((c) => ({ name: c.name, url: c.url || '', id: c.id || null }));
   const cleanId = toSafePrimitiveString(interestId || '').trim() || null;
   const volNum = searchVolume !== null && searchVolume !== undefined && Number.isFinite(Number(searchVolume))
     ? Math.max(0, Math.round(Number(searchVolume)))
     : null;
 
   if (cleanKw) {
-    const existingLeaf = chain.find((c) => c.name.toLowerCase() === cleanKw.toLowerCase());
+    const existingLeaf = chain.find(
+      (c) => c.name.toLowerCase() === cleanKw.toLowerCase() || (cleanKwSlug && slugifyInterestTerm(c.name) === cleanKwSlug)
+    );
     if (existingLeaf) {
       if (!existingLeaf.id && cleanId) existingLeaf.id = cleanId;
-      if (!existingLeaf.url) existingLeaf.url = canonicalizeIdeaUrl('', cleanKw, existingLeaf.id || cleanId);
+      if (!existingLeaf.url || (cleanId && !existingLeaf.url.includes(`/${cleanId}/`))) {
+        existingLeaf.url = canonicalizeIdeaUrl(existingLeaf.url, cleanKw, existingLeaf.id || cleanId);
+      }
       if (volNum !== null) existingLeaf.search_volume = volNum;
     } else if (cleanId || volNum !== null) {
       chain.push({

@@ -1,8 +1,8 @@
 /**
  * scripts/lib/taxonomy-harvester-queries.mjs
  *
- * Zero-Cookie SQL Scope Resolution, 4-Tier Priority Term Collection,
- * Domain Table Back-Sync & Folder Metadata Stamping (`< 360 LOC`).
+ * Zero-Cookie SQL Scope Resolution, Choice-3A/5B Sharded Priority Term Collection,
+ * Set-Based Domain Table Back-Sync & Folder Metadata Stamping (`< 445 LOC`).
  * Strictly NEVER reads cookie tables or encryption keys.
  */
 
@@ -11,7 +11,15 @@ import { activeCampaignFolderFilterSql } from '../../src/lib/sql-guards.mjs';
 import { interestSlugPgExprSql, slugifyInterestTerm } from '../../src/domain/interest-slug.mjs';
 import { decodeHtmlEntities, toSafePrimitiveString } from '../../src/domain/normalizers.mjs';
 import { sanitizeHttpUrl } from '../../src/domain/wire-sanitizer.mjs';
-import { normalizeTaxonomyRefreshDays, VALID_TAXONOMY_REFRESH_DAYS } from '../../src/modules/workspaces/context.mjs';
+import {
+  VALID_TAXONOMY_REFRESH_DAYS,
+  normalizeTaxonomyRefreshDays,
+  normalizeTaxonomyUnmappedRetryDays,
+  normalizeTaxonomyDailyHarvestLimit,
+  normalizeTaxonomyInteractiveSyncLimit,
+  normalizeTaxonomyMinAnnotationPins,
+  normalizeTaxonomyScopeIncludeRelated
+} from '../../src/modules/workspaces/context.mjs';
 import { buildFolderNewbornOwnershipSql } from '../../src/modules/newborn/inbox-sql-helpers.mjs';
 import {
   getInterestTaxonomyCacheEntries,
@@ -23,39 +31,47 @@ import { buildCanonicalTaxonomyChain } from '../../src/modules/keywords/taxonomy
 function parseJsonObj(raw) {
   if (raw && typeof raw === 'object' && !Array.isArray(raw)) return raw;
   if (typeof raw === 'string') {
-    try {
-      const p = JSON.parse(raw);
-      return (p && typeof p === 'object' && !Array.isArray(p)) ? p : {};
-    } catch (_) {
-      return {};
-    }
+    try { const p = JSON.parse(raw); return (p && typeof p === 'object' && !Array.isArray(p)) ? p : {}; } catch (_) { return {}; }
   }
   return {};
 }
 
-function resolveEffectiveRefreshDays(folderMetaRaw, wsTargetsRaw) {
+function resolveScopePolicy(folderMetaRaw, wsTargetsRaw) {
   const fMeta = parseJsonObj(folderMetaRaw);
-  const wsTargets = parseJsonObj(wsTargetsRaw);
-  const wsDefault = normalizeTaxonomyRefreshDays(wsTargets.taxonomy_refresh_days, 7);
-  const rawOverride = fMeta.taxonomy_refresh_days;
-  if (rawOverride !== null && rawOverride !== undefined && rawOverride !== '' && typeof rawOverride !== 'boolean') {
-    const n = Number(rawOverride);
-    if (Number.isInteger(n) && VALID_TAXONOMY_REFRESH_DAYS.includes(n)) return n;
+  const ws = parseJsonObj(wsTargetsRaw);
+  let refreshDays = normalizeTaxonomyRefreshDays(ws.taxonomy_refresh_days, 7);
+  const ov = fMeta.taxonomy_refresh_days;
+  if (ov !== null && ov !== undefined && ov !== '' && typeof ov !== 'boolean' && Number.isInteger(Number(ov)) && VALID_TAXONOMY_REFRESH_DAYS.includes(Number(ov))) {
+    refreshDays = Number(ov);
   }
-  return wsDefault;
+  return {
+    refreshDays,
+    unmappedRetryDays: normalizeTaxonomyUnmappedRetryDays(ws.taxonomy_unmapped_retry_days, 30),
+    dailyHarvestLimit: normalizeTaxonomyDailyHarvestLimit(ws.taxonomy_daily_harvest_limit, 1500),
+    interactiveSyncLimit: normalizeTaxonomyInteractiveSyncLimit(ws.taxonomy_interactive_sync_limit, 500),
+    minAnnotationPins: normalizeTaxonomyMinAnnotationPins(ws.taxonomy_min_annotation_pins, 1),
+    includeRelated: normalizeTaxonomyScopeIncludeRelated(ws.taxonomy_scope_include_related, true)
+  };
+}
+
+function fnv1a32(str) {
+  const s = String(str || '');
+  let h = 2166136261;
+  for (let i = 0; i < s.length; i++) h = Math.imul(h ^ s.charCodeAt(i), 16777619) >>> 0;
+  return h;
+}
+
+function pickMinActiveRefreshDays(a, b) {
+  const na = Number(a || 0);
+  const nb = Number(b || 0);
+  return (na > 0 && nb > 0) ? Math.min(na, nb) : (na > 0 ? na : (nb > 0 ? nb : 0));
 }
 
 /**
  * Resolves harvest scopes for `'scheduled_due' | 'campaign_sync' | 'keyword_sync' | 'workspace_sync'`.
- * In `'scheduled_due'` mode, campaigns & workspaces with effective `taxonomy_refresh_days === 0`
- * (Manual) are strictly skipped.
+ * In `'scheduled_due'` mode, campaigns & workspaces with effective `taxonomy_refresh_days === 0` are skipped.
  */
-export async function resolveHarvestScopes(sql, {
-  mode = 'scheduled_due',
-  workspaceId = null,
-  folderId = null,
-  keywordId = null
-} = {}) {
+export async function resolveHarvestScopes(sql, { mode = 'scheduled_due', workspaceId = null, folderId = null, keywordId = null } = {}) {
   const cleanMode = String(mode || 'scheduled_due').trim().toLowerCase() || 'scheduled_due';
   const wid = (Number.isInteger(Number(workspaceId)) && Number(workspaceId) > 0) ? Number(workspaceId) : null;
   const fid = (Number.isInteger(Number(folderId)) && Number(folderId) > 0) ? Number(folderId) : null;
@@ -63,30 +79,18 @@ export async function resolveHarvestScopes(sql, {
 
   if (cleanMode === 'keyword_sync' && kid) {
     const rows = await sql`
-      SELECT tk.id AS keyword_id, tk.keyword,
-             COALESCE(${wid}, wk.workspace_id, 1)::int AS workspace_id,
-             ws.extraction_targets AS ws_targets,
-             (SELECT kf.metadata FROM keyword_folder_items kfi
-              JOIN keyword_folders kf ON kf.id = kfi.folder_id
-              WHERE kfi.keyword_id = tk.id AND (${wid}::int IS NULL OR kf.workspace_id = ${wid})
-              ORDER BY kfi.folder_id ASC LIMIT 1) AS folder_meta
+      SELECT tk.id AS keyword_id, tk.keyword, COALESCE(${wid}, wk.workspace_id, 1)::int AS workspace_id, ws.extraction_targets AS ws_targets,
+             (SELECT kf.metadata FROM keyword_folder_items kfi JOIN keyword_folders kf ON kf.id = kfi.folder_id
+              WHERE kfi.keyword_id = tk.id AND (${wid}::int IS NULL OR kf.workspace_id = ${wid}) ORDER BY kfi.folder_id ASC LIMIT 1) AS folder_meta
       FROM tracked_keywords tk
       LEFT JOIN workspace_keywords wk ON wk.keyword_id = tk.id AND (${wid}::int IS NULL OR wk.workspace_id = ${wid})
       LEFT JOIN workspace_settings ws ON ws.workspace_id = COALESCE(${wid}, wk.workspace_id, 1)
-      WHERE tk.id = ${kid}
-      LIMIT 1;
+      WHERE tk.id = ${kid} LIMIT 1;
     `;
     const row = Array.isArray(rows) ? rows[0] : null;
     if (!row) return { scopes: [], skippedManual: 0 };
     return {
-      scopes: [{
-        kind: 'keyword',
-        workspaceId: Number(row.workspace_id || wid || 1),
-        folderId: null,
-        keywordId: Number(row.keyword_id),
-        label: `keyword:${row.keyword_id}`,
-        refreshDays: resolveEffectiveRefreshDays(row.folder_meta, row.ws_targets)
-      }],
+      scopes: [{ kind: 'keyword', workspaceId: Number(row.workspace_id || wid || 1), folderId: null, keywordId: Number(row.keyword_id), label: `keyword:${row.keyword_id}`, ...resolveScopePolicy(row.folder_meta, row.ws_targets) }],
       skippedManual: 0
     };
   }
@@ -94,91 +98,52 @@ export async function resolveHarvestScopes(sql, {
   if (cleanMode === 'campaign_sync' && fid) {
     const rows = await sql`
       SELECT kf.id AS folder_id, kf.workspace_id, kf.name, kf.metadata, ws.extraction_targets AS ws_targets
-      FROM keyword_folders kf
-      LEFT JOIN workspace_settings ws ON ws.workspace_id = kf.workspace_id
-      WHERE kf.id = ${fid}
-        AND (${wid}::int IS NULL OR kf.workspace_id = ${wid})
-      LIMIT 1;
+      FROM keyword_folders kf LEFT JOIN workspace_settings ws ON ws.workspace_id = kf.workspace_id
+      WHERE kf.id = ${fid} AND (${wid}::int IS NULL OR kf.workspace_id = ${wid}) LIMIT 1;
     `;
     const row = Array.isArray(rows) ? rows[0] : null;
     if (!row) return { scopes: [], skippedManual: 0 };
     return {
-      scopes: [{
-        kind: 'campaign',
-        workspaceId: Number(row.workspace_id),
-        folderId: Number(row.folder_id),
-        keywordId: null,
-        label: `folder:${row.folder_id}`,
-        refreshDays: resolveEffectiveRefreshDays(row.metadata, row.ws_targets)
-      }],
+      scopes: [{ kind: 'campaign', workspaceId: Number(row.workspace_id), folderId: Number(row.folder_id), keywordId: null, label: `folder:${row.folder_id}`, ...resolveScopePolicy(row.metadata, row.ws_targets) }],
       skippedManual: 0
     };
   }
 
   const activeFilterSql = activeCampaignFolderFilterSql(sql, 'kf');
-  const folderRows = await sql`
-    SELECT kf.id AS folder_id, kf.workspace_id, kf.name, kf.metadata, ws.extraction_targets AS ws_targets
-    FROM keyword_folders kf
-    LEFT JOIN workspace_settings ws ON ws.workspace_id = kf.workspace_id
-    WHERE (${wid}::int IS NULL OR kf.workspace_id = ${wid})
-      AND ${activeFilterSql}
-    ORDER BY kf.workspace_id ASC, kf.id ASC;
-  `;
+  const [folderRows, wsRows] = await Promise.all([
+    sql`
+      SELECT kf.id AS folder_id, kf.workspace_id, kf.name, kf.metadata, ws.extraction_targets AS ws_targets
+      FROM keyword_folders kf LEFT JOIN workspace_settings ws ON ws.workspace_id = kf.workspace_id
+      WHERE (${wid}::int IS NULL OR kf.workspace_id = ${wid}) AND ${activeFilterSql}
+      ORDER BY kf.workspace_id ASC, kf.id ASC;
+    `,
+    sql`
+      SELECT w.id AS workspace_id, ws.extraction_targets AS ws_targets
+      FROM workspaces w LEFT JOIN workspace_settings ws ON ws.workspace_id = w.id
+      WHERE (${wid}::int IS NULL OR w.id = ${wid})
+        AND EXISTS (SELECT 1 FROM workspace_keywords wk WHERE wk.workspace_id = w.id AND wk.is_active = TRUE
+          AND NOT EXISTS (SELECT 1 FROM keyword_folder_items kfi WHERE kfi.workspace_id = w.id AND kfi.keyword_id = wk.keyword_id))
+      ORDER BY w.id ASC;
+    `
+  ]);
 
   const scopes = [];
   let skippedManual = 0;
   for (const r of (Array.isArray(folderRows) ? folderRows : [])) {
-    const refreshDays = resolveEffectiveRefreshDays(r.metadata, r.ws_targets);
-    if (cleanMode === 'scheduled_due' && refreshDays === 0) {
-      skippedManual += 1;
-      continue;
-    }
-    scopes.push({
-      kind: 'campaign',
-      workspaceId: Number(r.workspace_id),
-      folderId: Number(r.folder_id),
-      keywordId: null,
-      label: `folder:${r.folder_id}`,
-      refreshDays
-    });
+    const policy = resolveScopePolicy(r.metadata, r.ws_targets);
+    if (cleanMode === 'scheduled_due' && policy.refreshDays === 0) { skippedManual += 1; continue; }
+    scopes.push({ kind: 'campaign', workspaceId: Number(r.workspace_id), folderId: Number(r.folder_id), keywordId: null, label: `folder:${r.folder_id}`, ...policy });
   }
-
-  const wsRows = await sql`
-    SELECT w.id AS workspace_id, ws.extraction_targets AS ws_targets
-    FROM workspaces w
-    LEFT JOIN workspace_settings ws ON ws.workspace_id = w.id
-    WHERE (${wid}::int IS NULL OR w.id = ${wid})
-      AND EXISTS (
-        SELECT 1 FROM workspace_keywords wk
-        WHERE wk.workspace_id = w.id AND wk.is_active = TRUE
-          AND NOT EXISTS (
-            SELECT 1 FROM keyword_folder_items kfi
-            WHERE kfi.workspace_id = w.id AND kfi.keyword_id = wk.keyword_id
-          )
-      )
-    ORDER BY w.id ASC;
-  `;
   for (const w of (Array.isArray(wsRows) ? wsRows : [])) {
-    const wsRefresh = resolveEffectiveRefreshDays(null, w.ws_targets);
-    if (cleanMode === 'scheduled_due' && wsRefresh === 0) {
-      skippedManual += 1;
-      continue;
-    }
-    scopes.push({
-      kind: 'workspace_standalone',
-      workspaceId: Number(w.workspace_id),
-      folderId: null,
-      keywordId: null,
-      label: `ws:${w.workspace_id}:standalone`,
-      refreshDays: wsRefresh
-    });
+    const policy = resolveScopePolicy(null, w.ws_targets);
+    if (cleanMode === 'scheduled_due' && policy.refreshDays === 0) { skippedManual += 1; continue; }
+    scopes.push({ kind: 'workspace_standalone', workspaceId: Number(w.workspace_id), folderId: null, keywordId: null, label: `ws:${w.workspace_id}:standalone`, ...policy });
   }
-
   return { scopes, skippedManual };
 }
 
 function buildScopePinsUnionSql(sql, scope) {
-  const { kind, workspaceId: wid, folderId: fid, keywordId: kid } = scope;
+  const { kind, workspaceId: wid, folderId: fid, keywordId: kid, includeRelated = true } = scope;
   if (kind === 'keyword' && kid) {
     return sql`
       SELECT ksp.pin_id FROM keyword_serp_positions ksp
@@ -191,17 +156,19 @@ function buildScopePinsUnionSql(sql, scope) {
   }
   if (kind === 'campaign' && fid) {
     const nbOwnSql = buildFolderNewbornOwnershipSql(sql, wid, fid);
-    return sql`
+    const baseSql = sql`
       SELECT ksp.pin_id FROM keyword_folder_items kfi
       JOIN keyword_serp_positions ksp ON ksp.workspace_id = ${wid} AND ksp.keyword_id = kfi.keyword_id
       WHERE kfi.folder_id = ${fid} AND kfi.workspace_id = ${wid}
         AND NOT EXISTS (SELECT 1 FROM keyword_ignored_pins kip WHERE kip.workspace_id = ${wid} AND kip.keyword_id = ksp.keyword_id AND kip.pin_id = ksp.pin_id)
       UNION
-      SELECT wnp.pin_id FROM workspace_newborn_pins wnp
-      WHERE wnp.workspace_id = ${wid} AND wnp.stage <> 'discarded' AND ${nbOwnSql}
+      SELECT wnp.pin_id FROM workspace_newborn_pins wnp WHERE wnp.workspace_id = ${wid} AND wnp.stage <> 'discarded' AND ${nbOwnSql}
       UNION
-      SELECT ctp.pin_id FROM campaign_tracked_pins ctp
-      WHERE ctp.folder_id = ${fid} AND ctp.workspace_id = ${wid} AND ctp.is_active = TRUE
+      SELECT ctp.pin_id FROM campaign_tracked_pins ctp WHERE ctp.folder_id = ${fid} AND ctp.workspace_id = ${wid} AND ctp.is_active = TRUE
+    `;
+    if (includeRelated === false) return baseSql;
+    return sql`
+      ${baseSql}
       UNION
       SELECT cgn.candidate_pin_id AS pin_id FROM campaign_pin_graph_seeds cpgs
       JOIN candidate_graph_nodes cgn ON cgn.seed_pin_id = cpgs.seed_pin_id
@@ -213,21 +180,37 @@ function buildScopePinsUnionSql(sql, scope) {
     JOIN keyword_serp_positions ksp ON ksp.workspace_id = ${wid} AND ksp.keyword_id = wk.keyword_id
     WHERE wk.workspace_id = ${wid} AND wk.is_active = TRUE
       AND NOT EXISTS (SELECT 1 FROM keyword_folder_items kfi WHERE kfi.workspace_id = ${wid} AND kfi.keyword_id = wk.keyword_id)
+      AND NOT EXISTS (SELECT 1 FROM keyword_ignored_pins kip WHERE kip.workspace_id = ${wid} AND kip.keyword_id = ksp.keyword_id AND kip.pin_id = ksp.pin_id)
   `;
 }
 
+function buildPreLimitDueFilterSql(sql, { forceRefresh, refreshDays, unmappedRetryDays }) {
+  if (forceRefresh) return sql`TRUE`;
+  const days = Number(refreshDays);
+  if (Number.isFinite(days) && days === 0) return sql`tc.filter_key IS NULL`;
+  const effDays = (Number.isFinite(days) && days > 0) ? days : 7;
+  const effUnmapped = Math.max(effDays, Number(unmappedRetryDays) || 30);
+  return sql`(tc.filter_key IS NULL OR tc.updated_at IS NULL OR tc.updated_at <= NOW() - make_interval(secs => (CASE WHEN LOWER(COALESCE(tc.payload->>'mapped', 'true')) = 'false' THEN ${effUnmapped} ELSE ${effDays} END)::double precision * 77760.0))`;
+}
+
 /**
- * Collects prioritized, deduplicated taxonomy harvest candidates across 4 tiers:
- * (1) Tracked keywords, (2) Expansions + cached `ideas_pivots` / `related_interests`,
- * (3) Multi-pin annotations (`pin_count >= 2` by `pin_count DESC, velocity_sum DESC`),
- * (4) 1-pin annotations (`max_saves DESC`).
- * Filters by `isInterestTaxonomyFresh(updated_at, scope.refreshDays)` unless `forceRefresh`.
+ * Collects prioritized Active Discovery taxonomy candidates (4 tiers, zero snowball injection)
+ * with pre-LIMIT SQL freshness filtering and JS `isInterestTaxonomyFresh` defense-in-depth.
  */
-export async function collectPriorityTermsForScope(sql, scope, { forceRefresh = false, limit = 500 } = {}) {
-  const safeLimit = Math.max(1, Math.min(2000, Number(limit) || 500));
+export async function collectPriorityTermsForScope(sql, scope, { forceRefresh = false, limit = 500, mode = null, minAnnotationPins = null } = {}) {
+  const safeLimit = Math.max(1, Math.min(5000, Number(limit) || 500));
+  const isScheduled = String(mode || '').trim().toLowerCase() === 'scheduled_due';
+  const effectiveMinPins = isScheduled
+    ? Math.max(1, Number(minAnnotationPins ?? scope.minAnnotationPins ?? 1) || 1)
+    : Math.max(1, Number(minAnnotationPins ?? 1) || 1);
+  const unmappedRetryDays = Number(scope.unmappedRetryDays ?? 30) || 30;
   const { kind, workspaceId: wid, folderId: fid, keywordId: kid } = scope;
   const tagSlugSql = interestSlugPgExprSql(sql, 't.raw_tag');
+  const expSlugSql = interestSlugPgExprSql(sql, 'ke.expanded_term');
   const scopePinsSql = buildScopePinsUnionSql(sql, scope);
+  const freshDueSql = buildPreLimitDueFilterSql(sql, { forceRefresh, refreshDays: scope.refreshDays, unmappedRetryDays });
+  const expLimit = Math.max(400, Math.min(5000, safeLimit * 2));
+  const annLimit = Math.max(1500, Math.min(5000, safeLimit * 2));
 
   const kwPromise = kind === 'keyword' && kid
     ? sql`SELECT id, keyword AS term FROM tracked_keywords WHERE id = ${kid};`
@@ -236,152 +219,207 @@ export async function collectPriorityTermsForScope(sql, scope, { forceRefresh = 
       : sql`SELECT tk.id, tk.keyword AS term FROM workspace_keywords wk JOIN tracked_keywords tk ON tk.id = wk.keyword_id WHERE wk.workspace_id = ${wid} AND wk.is_active = TRUE AND NOT EXISTS (SELECT 1 FROM keyword_folder_items kfi WHERE kfi.workspace_id = ${wid} AND kfi.keyword_id = wk.keyword_id) ORDER BY tk.id ASC;`);
 
   const expPromise = kind === 'keyword' && kid
-    ? sql`SELECT expanded_term AS term FROM keyword_expansions WHERE workspace_id = ${wid} AND seed_keyword_id = ${kid} AND routing_status <> 'dismissed' ORDER BY expansion_score DESC LIMIT 250;`
+    ? sql`SELECT ke.expanded_term AS term FROM keyword_expansions ke LEFT JOIN trends_cache tc ON tc.cache_kind = 'interest_taxonomy' AND tc.country = 'US' AND tc.filter_key = ${expSlugSql} WHERE ke.workspace_id = ${wid} AND ke.seed_keyword_id = ${kid} AND ke.routing_status <> 'dismissed' AND ${freshDueSql} ORDER BY ke.expansion_score DESC LIMIT ${expLimit};`
     : (kind === 'campaign' && fid
-      ? sql`SELECT expanded_term AS term FROM keyword_expansions WHERE workspace_id = ${wid} AND routing_status <> 'dismissed' AND (folder_id = ${fid} OR seed_keyword_id IN (SELECT keyword_id FROM keyword_folder_items WHERE folder_id = ${fid} AND workspace_id = ${wid})) ORDER BY expansion_score DESC LIMIT 400;`
-      : sql`SELECT expanded_term AS term FROM keyword_expansions WHERE workspace_id = ${wid} AND folder_id IS NULL AND routing_status <> 'dismissed' ORDER BY expansion_score DESC LIMIT 200;`);
+      ? sql`SELECT ke.expanded_term AS term FROM keyword_expansions ke LEFT JOIN trends_cache tc ON tc.cache_kind = 'interest_taxonomy' AND tc.country = 'US' AND tc.filter_key = ${expSlugSql} WHERE ke.workspace_id = ${wid} AND ke.routing_status <> 'dismissed' AND (ke.folder_id = ${fid} OR ke.seed_keyword_id IN (SELECT keyword_id FROM keyword_folder_items WHERE folder_id = ${fid} AND workspace_id = ${wid})) AND ${freshDueSql} ORDER BY ke.expansion_score DESC LIMIT ${expLimit};`
+      : sql`SELECT ke.expanded_term AS term FROM keyword_expansions ke LEFT JOIN trends_cache tc ON tc.cache_kind = 'interest_taxonomy' AND tc.country = 'US' AND tc.filter_key = ${expSlugSql} WHERE ke.workspace_id = ${wid} AND ke.folder_id IS NULL AND ke.routing_status <> 'dismissed' AND ${freshDueSql} ORDER BY ke.expansion_score DESC LIMIT ${expLimit};`);
 
   const annPromise = sql`
     WITH scoped_pins AS (${scopePinsSql}),
     pin_tags AS (
-      SELECT DISTINCT ON (sp.pin_id, sl.slug_val)
-        sp.pin_id, ump.save_count, ump.daily_save_velocity, t.raw_tag, sl.slug_val
+      SELECT DISTINCT ON (sp.pin_id, sl.slug_val) sp.pin_id, ump.save_count, ump.daily_save_velocity, t.raw_tag, sl.slug_val
       FROM scoped_pins sp
       JOIN universal_master_pins ump ON ump.pin_id = sp.pin_id
       CROSS JOIN LATERAL UNNEST(public.pae_extract_annotation_tags(ump.visual_annotations)) AS t(raw_tag)
       CROSS JOIN LATERAL (SELECT ${tagSlugSql} AS slug_val) sl
-      WHERE LENGTH(BTRIM(t.raw_tag)) >= 2
-        AND sl.slug_val <> ''
+      WHERE COALESCE(ump.is_repin, FALSE) = FALSE AND LENGTH(BTRIM(t.raw_tag)) >= 2 AND sl.slug_val <> ''
       ORDER BY sp.pin_id, sl.slug_val, LENGTH(t.raw_tag) ASC
+    ),
+    grouped_tags AS (
+      SELECT slug_val AS slug, MIN(raw_tag) AS term, COUNT(DISTINCT pin_id)::int AS pin_count,
+             COALESCE(SUM(GREATEST(0, COALESCE(daily_save_velocity, 0))), 0)::double precision AS velocity_sum,
+             COALESCE(MAX(save_count), 0)::bigint AS max_saves
+      FROM pin_tags WHERE slug_val <> '' GROUP BY slug_val
+      HAVING COUNT(DISTINCT pin_id) >= ${effectiveMinPins}
     )
-    SELECT slug_val AS slug, MIN(raw_tag) AS term, COUNT(DISTINCT pin_id)::int AS pin_count,
-           COALESCE(SUM(GREATEST(0, COALESCE(daily_save_velocity, 0))), 0)::double precision AS velocity_sum,
-           COALESCE(MAX(save_count), 0)::bigint AS max_saves
-    FROM pin_tags WHERE slug_val <> '' GROUP BY slug_val
-    ORDER BY (COUNT(DISTINCT pin_id) >= 2) DESC,
-             CASE WHEN COUNT(DISTINCT pin_id) >= 2 THEN COUNT(DISTINCT pin_id) ELSE 0 END DESC,
-             CASE WHEN COUNT(DISTINCT pin_id) >= 2 THEN COALESCE(SUM(GREATEST(0, COALESCE(daily_save_velocity, 0))), 0) ELSE 0 END DESC,
-             COALESCE(MAX(save_count), 0) DESC
-    LIMIT 1500;
+    SELECT gt.slug, gt.term, gt.pin_count, gt.velocity_sum, gt.max_saves
+    FROM grouped_tags gt
+    LEFT JOIN trends_cache tc ON tc.cache_kind = 'interest_taxonomy' AND tc.country = 'US' AND tc.filter_key = gt.slug
+    WHERE ${freshDueSql}
+    ORDER BY (gt.pin_count >= 2) DESC, CASE WHEN gt.pin_count >= 2 THEN gt.pin_count ELSE 0 END DESC,
+             CASE WHEN gt.pin_count >= 2 THEN gt.velocity_sum ELSE 0 END DESC, gt.max_saves DESC
+    LIMIT ${annLimit};
   `;
 
   const [kwRows, expRows, annRows] = await Promise.all([kwPromise, expPromise, annPromise]);
-
   const bySlug = new Map();
   const addCandidate = (rawTerm, tier, meta = {}) => {
     const clean = decodeHtmlEntities(toSafePrimitiveString(rawTerm)).replace(/\s+/g, ' ').trim();
     const slug = slugifyInterestTerm(clean);
     if (!slug || slug.length < 2 || bySlug.has(slug)) return;
-    bySlug.set(slug, { slug, term: clean, tier, ...meta });
+    bySlug.set(slug, { slug, term: clean, tier, workspaceId: wid, folderId: fid ?? null, refreshDays: scope.refreshDays, unmappedRetryDays, pinCount: 0, velocitySum: 0, maxSaves: 0, ...meta });
   };
 
   for (const r of (Array.isArray(kwRows) ? kwRows : [])) addCandidate(r.term, 1, { keywordId: r.id });
   for (const r of (Array.isArray(expRows) ? expRows : [])) addCandidate(r.term, 2);
-
-  // Pull cached `ideas_pivots` (`full_name`) & `related_interests` from Tier 1/2 cached entries into Tier 2
-  const seedSlugs = Array.from(bySlug.keys());
-  const seedCache = seedSlugs.length > 0 ? await getInterestTaxonomyCacheEntries(sql, seedSlugs, { country: 'US' }) : new Map();
-  for (const entry of seedCache.values()) {
-    const p = entry?.payload;
-    if (!p || p.mapped !== true) continue;
-    for (const piv of (Array.isArray(p.ideas_pivots) ? p.ideas_pivots : [])) {
-      addCandidate(typeof piv === 'string' ? piv : (piv?.full_name || piv?.name || piv?.label || ''), 2);
-    }
-    for (const rel of (Array.isArray(p.related_interests) ? p.related_interests : [])) {
-      addCandidate(typeof rel === 'string' ? rel : (rel?.name || rel?.term || ''), 2);
-    }
-  }
-
   for (const r of (Array.isArray(annRows) ? annRows : [])) {
     const pinCount = Number(r.pin_count || 0);
-    addCandidate(r.term || r.slug, pinCount >= 2 ? 3 : 4, {
-      pinCount,
-      velocitySum: Number(r.velocity_sum || 0),
-      maxSaves: Number(r.max_saves || 0)
-    });
+    if (pinCount < effectiveMinPins) continue;
+    addCandidate(r.term || r.slug, pinCount >= 2 ? 3 : 4, { pinCount, velocitySum: Number(r.velocity_sum || 0), maxSaves: Number(r.max_saves || 0) });
   }
 
   const allCandidates = Array.from(bySlug.values());
-  const existingMap = allCandidates.length > 0
-    ? await getInterestTaxonomyCacheEntries(sql, allCandidates.map((c) => c.slug), { country: 'US' })
-    : new Map();
-
+  const existingMap = allCandidates.length > 0 ? await getInterestTaxonomyCacheEntries(sql, allCandidates.map((c) => c.slug), { country: 'US' }) : new Map();
   const due = [];
   let freshSkipped = 0;
   for (const cand of allCandidates) {
     const cached = existingMap.get(cand.slug);
-    if (!forceRefresh && cached?.hit && isInterestTaxonomyFresh(cached.updated_at, scope.refreshDays)) {
-      freshSkipped += 1;
-      continue;
-    }
+    const isFresh = !forceRefresh && cached?.hit && isInterestTaxonomyFresh(cached.updated_at, scope.refreshDays, {
+      mapped: cached.payload?.mapped !== false,
+      unmappedRefreshDays: unmappedRetryDays,
+      jitterSlug: isScheduled ? cand.slug : ''
+    });
+    if (isFresh) { freshSkipped += 1; continue; }
     due.push(cand);
     if (due.length >= safeLimit) break;
   }
-
-  return {
-    due,
-    totalCandidates: allCandidates.length,
-    freshSkipped
-  };
+  return { due, totalCandidates: allCandidates.length, freshSkipped };
 }
 
 /**
- * Syncs mapped Pinterest Interest volume/interest_id/seo_breadcrumbs back to `tracked_keywords`
- * and `keyword_expansions`.
+ * Deduplicates due terms across resolved scopes (Choice 5B min-active `refreshDays`)
+ * and deterministically partitions them across `workerTotal` shards (`Wi ∩ Wj = ∅`).
  */
+export async function collectShardedGlobalDueTerms(sql, { mode = 'scheduled_due', workspaceId = null, folderId = null, keywordId = null, forceRefresh = false, maxTerms = null, workerIndex = 0, workerTotal = 1 } = {}) {
+  const cleanMode = String(mode || 'scheduled_due').trim().toLowerCase() || 'scheduled_due';
+  const safeTotal = Math.max(1, Math.trunc(Number(workerTotal) || 1));
+  const safeIndex = Math.max(0, Math.min(safeTotal - 1, Math.trunc(Number(workerIndex) || 0)));
+  const { scopes, skippedManual } = await resolveHarvestScopes(sql, { mode: cleanMode, workspaceId, folderId, keywordId });
+  if (scopes.length === 0) {
+    return { scopes: [], skippedManual, totalCandidates: 0, freshSkipped: 0, globalDueCount: 0, shardDue: [], workerIndex: safeIndex, workerTotal: safeTotal };
+  }
+
+  const hasExplicitMax = maxTerms !== null && maxTerms !== undefined && maxTerms !== '' && Number.isFinite(Number(maxTerms)) && Number(maxTerms) > 0;
+  const wsDailyLimits = new Map();
+  for (const s of scopes) {
+    if (!wsDailyLimits.has(s.workspaceId)) wsDailyLimits.set(s.workspaceId, s.dailyHarvestLimit || 1500);
+  }
+  const isInteractive = cleanMode === 'keyword_sync' || cleanMode === 'campaign_sync';
+  const defaultBudget = isInteractive
+    ? (scopes[0]?.interactiveSyncLimit || 500)
+    : Math.min(5000, Array.from(wsDailyLimits.values()).reduce((acc, n) => acc + n, 0) || 1500);
+  const globalBudget = hasExplicitMax ? Math.max(1, Math.min(5000, Math.trunc(Number(maxTerms)))) : Math.max(1, Math.min(5000, defaultBudget));
+
+  const mergedBySlug = new Map();
+  let totalCandidates = 0;
+  let freshSkipped = 0;
+  for (const scope of scopes) {
+    const scopeLimit = hasExplicitMax ? globalBudget : Math.min(globalBudget, isInteractive ? (scope.interactiveSyncLimit || 500) : (scope.dailyHarvestLimit || 1500));
+    const collected = await collectPriorityTermsForScope(sql, scope, { forceRefresh, limit: scopeLimit, mode: cleanMode });
+    totalCandidates += collected.totalCandidates;
+    freshSkipped += collected.freshSkipped;
+    for (const item of collected.due) {
+      const prev = mergedBySlug.get(item.slug);
+      if (!prev) { mergedBySlug.set(item.slug, { ...item, folderIds: scope.folderId ? [scope.folderId] : [] }); continue; }
+      prev.tier = Math.min(prev.tier, item.tier);
+      if (prev.workspaceId !== item.workspaceId) prev.workspaceId = null;
+      prev.refreshDays = pickMinActiveRefreshDays(prev.refreshDays, item.refreshDays);
+      prev.unmappedRetryDays = Math.min(prev.unmappedRetryDays || 30, item.unmappedRetryDays || 30);
+      prev.pinCount = Math.max(prev.pinCount || 0, item.pinCount || 0);
+      prev.velocitySum = Math.max(prev.velocitySum || 0, item.velocitySum || 0);
+      prev.maxSaves = Math.max(prev.maxSaves || 0, item.maxSaves || 0);
+      if (scope.folderId && !prev.folderIds.includes(scope.folderId)) prev.folderIds.push(scope.folderId);
+    }
+  }
+
+  const ordered = Array.from(mergedBySlug.values()).sort((a, b) => (
+    (a.tier - b.tier) || ((b.pinCount >= 2 ? 1 : 0) - (a.pinCount >= 2 ? 1 : 0)) ||
+    ((b.pinCount || 0) - (a.pinCount || 0)) || ((b.velocitySum || 0) - (a.velocitySum || 0)) ||
+    ((b.maxSaves || 0) - (a.maxSaves || 0)) || (a.slug < b.slug ? -1 : a.slug > b.slug ? 1 : 0)
+  )).slice(0, globalBudget);
+  const shardDue = safeTotal === 1 ? ordered : ordered.filter((item) => (fnv1a32(item.slug) % safeTotal) === safeIndex);
+  return { scopes, skippedManual, totalCandidates, freshSkipped, globalDueCount: ordered.length, shardDue, workerIndex: safeIndex, workerTotal: safeTotal };
+}
+
+function buildDomainSyncPayload({ slug, term, mappedData, workspaceId = null } = {}) {
+  const interestId = toSafePrimitiveString(mappedData?.interest_id || mappedData?.id || '').trim() || null;
+  const rawVol = mappedData?.internal_search_count ?? mappedData?.search_volume ?? null;
+  const vol = (rawVol !== null && rawVol !== undefined && Number.isFinite(Number(rawVol))) ? Math.max(0, Math.round(Number(rawVol))) : null;
+  const ideaUrl = sanitizeHttpUrl(toSafePrimitiveString(mappedData?.canonical_url || ''), { pinterestBase: true }) || null;
+  const rawCrumbs = Array.isArray(mappedData?.seo_breadcrumb_links) && mappedData.seo_breadcrumb_links.length > 0
+    ? mappedData.seo_breadcrumb_links : (Array.isArray(mappedData?.seo_breadcrumbs) ? mappedData.seo_breadcrumbs : []);
+  const chain = buildCanonicalTaxonomyChain(rawCrumbs, { keyword: mappedData?.name || term || '', interestId, searchVolume: vol });
+  const wid = (Number.isInteger(Number(workspaceId)) && Number(workspaceId) > 0) ? Number(workspaceId) : null;
+  return { slug: String(slug || '').trim(), vol, interestId, ideaUrl, chain, wid };
+}
+
+/** Syncs a single mapped Pinterest Interest back to `tracked_keywords` and `keyword_expansions`. */
 export async function syncMappedTaxonomyToDomainTables(sql, { slug, term, mappedData, workspaceId = null } = {}) {
   if (typeof sql !== 'function' || !slug || !mappedData) return { keywordsUpdated: 0, expansionsUpdated: 0 };
-  const interestId = toSafePrimitiveString(mappedData.interest_id || mappedData.id || '').trim() || null;
-  const rawVol = mappedData.internal_search_count ?? mappedData.search_volume ?? null;
-  const vol = (rawVol !== null && rawVol !== undefined && Number.isFinite(Number(rawVol)))
-    ? Math.max(0, Math.round(Number(rawVol))) : null;
-  const ideaUrl = sanitizeHttpUrl(toSafePrimitiveString(mappedData.canonical_url || ''), { pinterestBase: true }) || null;
-  const rawCrumbs = Array.isArray(mappedData.seo_breadcrumb_links) && mappedData.seo_breadcrumb_links.length > 0
-    ? mappedData.seo_breadcrumb_links
-    : (Array.isArray(mappedData.seo_breadcrumbs) ? mappedData.seo_breadcrumbs : []);
-  const chain = buildCanonicalTaxonomyChain(rawCrumbs, { keyword: mappedData.name || term || '', interestId, searchVolume: vol });
-
+  const p = buildDomainSyncPayload({ slug, term, mappedData, workspaceId });
   const kwSlugSql = interestSlugPgExprSql(sql, 'keyword');
   const expSlugSql = interestSlugPgExprSql(sql, 'expanded_term');
-  const wid = (Number.isInteger(Number(workspaceId)) && Number(workspaceId) > 0) ? Number(workspaceId) : null;
-
   try {
     const [kwRes, expRes] = await Promise.all([
-      sql`
-        UPDATE tracked_keywords
-        SET search_volume = COALESCE(${vol}, search_volume),
-            interest_id = COALESCE(${interestId}, interest_id),
-            seo_breadcrumbs = CASE WHEN ${chain.length > 0} THEN ${jsonbParam(sql, chain)} ELSE seo_breadcrumbs END,
-            taxonomy_checked_at = NOW(),
-            updated_at = NOW()
-        WHERE ${kwSlugSql} = ${slug}
-        RETURNING id;
-      `,
-      sql`
-        UPDATE keyword_expansions
-        SET search_volume = COALESCE(${vol}, search_volume),
-            interest_id = COALESCE(${interestId}, interest_id),
-            idea_url = COALESCE(${ideaUrl}, idea_url),
-            has_taxonomy = TRUE,
-            updated_at = NOW()
-        WHERE ${expSlugSql} = ${slug}
-          AND (${wid}::int IS NULL OR workspace_id = ${wid})
-        RETURNING id;
-      `
+      sql`UPDATE tracked_keywords SET search_volume = COALESCE(${p.vol}, search_volume), interest_id = COALESCE(${p.interestId}, interest_id), seo_breadcrumbs = CASE WHEN ${p.chain.length > 0} THEN ${jsonbParam(sql, p.chain)} ELSE seo_breadcrumbs END, taxonomy_checked_at = NOW(), updated_at = NOW() WHERE ${kwSlugSql} = ${p.slug} RETURNING id;`,
+      sql`UPDATE keyword_expansions SET search_volume = COALESCE(${p.vol}, search_volume), interest_id = COALESCE(${p.interestId}, interest_id), idea_url = COALESCE(${p.ideaUrl}, idea_url), has_taxonomy = TRUE, updated_at = NOW() WHERE ${expSlugSql} = ${p.slug} AND (${p.wid}::int IS NULL OR workspace_id = ${p.wid}) RETURNING id;`
     ]);
-    return {
-      keywordsUpdated: Array.isArray(kwRes) ? kwRes.length : 0,
-      expansionsUpdated: Array.isArray(expRes) ? expRes.length : 0
-    };
+    return { keywordsUpdated: Array.isArray(kwRes) ? kwRes.length : 0, expansionsUpdated: Array.isArray(expRes) ? expRes.length : 0 };
   } catch (err) {
     if (isPgProgrammingError(err)) throw err;
     return { keywordsUpdated: 0, expansionsUpdated: 0 };
   }
 }
 
-/**
- * Stamps `keyword_folders.metadata.taxonomy_last_synced_at` and compact summary via `jsonbParam`.
- */
+/** Set-based batch sync of mapped Pinterest Interests via 2 `jsonb_to_recordset` UPDATEs. */
+export async function syncMappedTaxonomyBatchToDomainTables(sql, mappedItems = [], { workspaceId = null } = {}) {
+  if (typeof sql !== 'function' || !Array.isArray(mappedItems) || mappedItems.length === 0) return { keywordsUpdated: 0, expansionsUpdated: 0 };
+  const bySlug = new Map();
+  for (const item of mappedItems) {
+    if (!item?.slug || !item?.mappedData) continue;
+    const p = buildDomainSyncPayload({ ...item, workspaceId: item.workspaceId ?? workspaceId });
+    if (p.slug) bySlug.set(p.slug, p);
+  }
+  if (bySlug.size === 0) return { keywordsUpdated: 0, expansionsUpdated: 0 };
+
+  const sorted = Array.from(bySlug.values()).sort((a, b) => (a.slug < b.slug ? -1 : a.slug > b.slug ? 1 : 0));
+  const kwRows = sorted.map((p) => ({ slug: p.slug, search_volume: p.vol, interest_id: p.interestId, seo_breadcrumbs: p.chain.length > 0 ? p.chain : null }));
+  const expRows = sorted.map((p) => ({ slug: p.slug, search_volume: p.vol, interest_id: p.interestId, idea_url: p.ideaUrl, workspace_id: p.wid }));
+  const kwSlugSql = interestSlugPgExprSql(sql, 'tk.keyword');
+  const expSlugSql = interestSlugPgExprSql(sql, 'ke.expanded_term');
+
+  try {
+    const [kwRes, expRes] = await Promise.all([
+      sql`
+        WITH incoming AS (
+          SELECT slug, search_volume, interest_id, seo_breadcrumbs
+          FROM jsonb_to_recordset(${jsonbParam(sql, kwRows)}) AS r(slug text, search_volume integer, interest_id text, seo_breadcrumbs jsonb)
+        )
+        UPDATE tracked_keywords tk
+        SET search_volume = COALESCE(inc.search_volume, tk.search_volume), interest_id = COALESCE(inc.interest_id, tk.interest_id),
+            seo_breadcrumbs = CASE WHEN inc.seo_breadcrumbs IS NOT NULL AND jsonb_array_length(inc.seo_breadcrumbs) > 0 THEN inc.seo_breadcrumbs ELSE tk.seo_breadcrumbs END,
+            taxonomy_checked_at = NOW(), updated_at = NOW()
+        FROM incoming inc WHERE ${kwSlugSql} = inc.slug RETURNING tk.id;
+      `,
+      sql`
+        WITH incoming AS (
+          SELECT slug, search_volume, interest_id, idea_url, workspace_id
+          FROM jsonb_to_recordset(${jsonbParam(sql, expRows)}) AS r(slug text, search_volume integer, interest_id text, idea_url text, workspace_id integer)
+        )
+        UPDATE keyword_expansions ke
+        SET search_volume = COALESCE(inc.search_volume, ke.search_volume), interest_id = COALESCE(inc.interest_id, ke.interest_id),
+            idea_url = COALESCE(inc.idea_url, ke.idea_url), has_taxonomy = TRUE, updated_at = NOW()
+        FROM incoming inc WHERE ${expSlugSql} = inc.slug AND (inc.workspace_id IS NULL OR ke.workspace_id = inc.workspace_id) RETURNING ke.id;
+      `
+    ]);
+    return { keywordsUpdated: Array.isArray(kwRes) ? kwRes.length : 0, expansionsUpdated: Array.isArray(expRes) ? expRes.length : 0 };
+  } catch (err) {
+    if (isPgProgrammingError(err)) throw err;
+    return { keywordsUpdated: 0, expansionsUpdated: 0 };
+  }
+}
+
+/** Stamps `keyword_folders.metadata.taxonomy_last_synced_at` and compact summary via `jsonbParam`. */
 export async function stampFolderTaxonomySyncMetadata(sql, { workspaceId, folderId, summary = {} } = {}) {
   const wid = Number(workspaceId);
   const fid = Number(folderId);
@@ -389,18 +427,11 @@ export async function stampFolderTaxonomySyncMetadata(sql, { workspaceId, folder
   const patch = {
     taxonomy_last_synced_at: new Date().toISOString(),
     taxonomy_sync_summary: {
-      processed: Number(summary.processed || 0),
-      mapped: Number(summary.mapped || 0),
-      unmapped: Number(summary.unmapped || 0),
-      transient_errors: Number(summary.transient_errors || 0),
+      processed: Number(summary.processed || 0), mapped: Number(summary.mapped || 0),
+      unmapped: Number(summary.unmapped || 0), transient_errors: Number(summary.transient_errors || 0),
       rate_limited: Boolean(summary.rate_limited)
     }
   };
-  await sql`
-    UPDATE keyword_folders
-    SET metadata = COALESCE(metadata, '{}'::jsonb) || ${jsonbParam(sql, patch)},
-        updated_at = NOW()
-    WHERE id = ${fid} AND workspace_id = ${wid};
-  `;
+  await sql`UPDATE keyword_folders SET metadata = COALESCE(metadata, '{}'::jsonb) || ${jsonbParam(sql, patch)}, updated_at = NOW() WHERE id = ${fid} AND workspace_id = ${wid};`;
   return true;
 }

@@ -1,0 +1,147 @@
+/**
+ * src/ui/settings/settings-taxonomy-card.mjs
+ *
+ * Calm Slate Monochrome SSR fragment for the Interest Taxonomy Harvester settings card.
+ * Controls Zero-Cookie cadence, unmapped cooldown, Active Discovery scope, and batch limits.
+ */
+
+export function getSettingsTaxonomyCardHtml() {
+  return `
+      <!-- Card 4: Interest Taxonomy Harvester (Zero-Cookie) -->
+      <section aria-labelledby="settings-card-taxonomy-title" class="bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-2xl p-5 shadow-2xs space-y-5">
+        <div class="flex flex-col sm:flex-row sm:items-center justify-between gap-3 border-b border-slate-200 dark:border-slate-800 pb-3">
+          <div class="flex items-center gap-2.5">
+            <div class="w-8 h-8 rounded-xl bg-slate-100 dark:bg-slate-800 text-slate-700 dark:text-slate-300 flex items-center justify-center shrink-0">
+              <i data-lucide="tags" class="w-4 h-4" aria-hidden="true"></i>
+            </div>
+            <div>
+              <h2 id="settings-card-taxonomy-title" class="text-sm font-semibold text-slate-900 dark:text-slate-100">Interest Taxonomy Harvester</h2>
+              <p class="text-xs text-slate-500 dark:text-slate-400">Zero-Cookie Pinterest Ideas taxonomy cadence, unmapped cooldown, Active Discovery scope, and worker batch caps.</p>
+            </div>
+          </div>
+          <span class="self-start sm:self-auto px-2.5 py-1 rounded-lg border border-slate-200 dark:border-slate-700 bg-slate-50 dark:bg-slate-950 text-[11px] font-mono font-semibold text-slate-600 dark:text-slate-300">
+            Zero-Cookie · 100y Cache
+          </span>
+        </div>
+
+        <div class="grid grid-cols-1 lg:grid-cols-3 gap-4">
+          <div class="p-3.5 rounded-xl bg-slate-50 dark:bg-slate-950 border border-slate-200 dark:border-slate-800 space-y-2">
+            <div class="flex items-center justify-between gap-2 text-xs">
+              <span class="font-semibold text-slate-900 dark:text-slate-100">Default Taxonomy Refresh Cadence</span>
+              <span class="font-mono tabular-nums font-semibold text-slate-900 dark:text-slate-100" x-text="formatTaxonomyRefresh(form.default_taxonomy_refresh_days)">Every 7d</span>
+            </div>
+            <div class="grid grid-cols-2 sm:grid-cols-4 gap-1.5" role="group" aria-label="Default Taxonomy Refresh Cadence">
+              <template x-for="days in [0, 7, 14, 30]" :key="days">
+                <button
+                  type="button"
+                  @click="form.default_taxonomy_refresh_days = days"
+                  :aria-pressed="Number(form.default_taxonomy_refresh_days) === days ? 'true' : 'false'"
+                  class="px-2 py-1.5 rounded-lg border text-[11px] font-mono tabular-nums font-semibold transition cursor-pointer focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-slate-500"
+                  :class="Number(form.default_taxonomy_refresh_days) === days ? 'bg-slate-900 border-slate-900 text-white dark:bg-slate-100 dark:border-slate-100 dark:text-slate-900' : 'bg-white dark:bg-slate-900 border-slate-200 dark:border-slate-800 text-slate-700 dark:text-slate-300 hover:bg-slate-100 dark:hover:bg-slate-800'"
+                  x-text="days === 0 ? 'Manual' : ('Every ' + days + 'd')"></button>
+              </template>
+            </div>
+            <p class="text-[11px] text-slate-500 dark:text-slate-400">
+              Refresh cadence for the permanent Interest Taxonomy dictionary. Manual retains cached nodes until forced.
+            </p>
+          </div>
+
+          <div class="p-3.5 rounded-xl bg-slate-50 dark:bg-slate-950 border border-slate-200 dark:border-slate-800 space-y-2">
+            <div class="flex items-center justify-between gap-2 text-xs">
+              <span class="font-semibold text-slate-900 dark:text-slate-100">Unmapped Retry Cooldown</span>
+              <span class="font-mono tabular-nums font-semibold text-slate-900 dark:text-slate-100" x-text="formatTaxonomyUnmappedRetry(form.taxonomy_unmapped_retry_days)">Every 30d</span>
+            </div>
+            <div class="grid grid-cols-2 sm:grid-cols-4 gap-1.5" role="group" aria-label="Unmapped Retry Cooldown">
+              <template x-for="days in [14, 30, 60, 90]" :key="days">
+                <button
+                  type="button"
+                  @click="form.taxonomy_unmapped_retry_days = days"
+                  :aria-pressed="Number(form.taxonomy_unmapped_retry_days) === days ? 'true' : 'false'"
+                  class="px-2 py-1.5 rounded-lg border text-[11px] font-mono tabular-nums font-semibold transition cursor-pointer focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-slate-500"
+                  :class="Number(form.taxonomy_unmapped_retry_days) === days ? 'bg-slate-900 border-slate-900 text-white dark:bg-slate-100 dark:border-slate-100 dark:text-slate-900' : 'bg-white dark:bg-slate-900 border-slate-200 dark:border-slate-800 text-slate-700 dark:text-slate-300 hover:bg-slate-100 dark:hover:bg-slate-800'"
+                  x-text="days + 'd'"></button>
+              </template>
+            </div>
+            <p class="text-[11px] text-slate-500 dark:text-slate-400">
+              Minimum wait before re-checking definitively unmapped terms so daily runs stay focused on live ideas.
+            </p>
+          </div>
+
+          <div class="p-3.5 rounded-xl bg-slate-50 dark:bg-slate-950 border border-slate-200 dark:border-slate-800 space-y-2">
+            <div class="flex items-center justify-between gap-2 text-xs">
+              <span class="font-semibold text-slate-900 dark:text-slate-100">Scheduled Min Pin Support</span>
+              <span class="font-mono tabular-nums font-semibold text-slate-900 dark:text-slate-100" x-text="Number(form.taxonomy_min_annotation_pins) === 1 ? '1+ pin' : (form.taxonomy_min_annotation_pins + '+ pins')">1+ pin</span>
+            </div>
+            <div class="grid grid-cols-2 sm:grid-cols-4 gap-1.5" role="group" aria-label="Scheduled Min Pin Support">
+              <template x-for="cnt in [1, 2, 3, 5]" :key="cnt">
+                <button
+                  type="button"
+                  @click="form.taxonomy_min_annotation_pins = cnt"
+                  :aria-pressed="Number(form.taxonomy_min_annotation_pins) === cnt ? 'true' : 'false'"
+                  class="px-2 py-1.5 rounded-lg border text-[11px] font-mono tabular-nums font-semibold transition cursor-pointer focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-slate-500"
+                  :class="Number(form.taxonomy_min_annotation_pins) === cnt ? 'bg-slate-900 border-slate-900 text-white dark:bg-slate-100 dark:border-slate-100 dark:text-slate-900' : 'bg-white dark:bg-slate-900 border-slate-200 dark:border-slate-800 text-slate-700 dark:text-slate-300 hover:bg-slate-100 dark:hover:bg-slate-800'"
+                  x-text="cnt + '+'"></button>
+              </template>
+            </div>
+            <p class="text-[11px] text-slate-500 dark:text-slate-400">
+              Minimum distinct pins for scheduled annotation harvesting. Interactive campaign and keyword syncs always resolve 1-pin tags.
+            </p>
+          </div>
+        </div>
+
+        <div class="grid grid-cols-1 md:grid-cols-3 gap-4 pt-3 border-t border-slate-100 dark:border-slate-800">
+          <div>
+            <label for="set-tax-daily-limit" class="block text-[11px] font-mono uppercase text-slate-500 dark:text-slate-400 mb-1.5">Daily Scheduled Harvest Limit (100–5,000)</label>
+            <input
+              id="set-tax-daily-limit"
+              type="number"
+              min="100"
+              max="5000"
+              aria-describedby="set-tax-daily-limit-hint"
+              x-model.number="form.taxonomy_daily_harvest_limit"
+              class="w-full px-3 py-2 text-xs font-mono tabular-nums rounded-xl bg-slate-50 dark:bg-slate-950 border border-slate-200 dark:border-slate-800 text-slate-900 dark:text-slate-100 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-slate-500" />
+            <p id="set-tax-daily-limit-hint" class="text-[11px] text-slate-500 dark:text-slate-400 mt-1">
+              Max due terms harvested per nightly fleet run (sharded up to 20 parallel workers).
+            </p>
+          </div>
+
+          <div>
+            <label for="set-tax-interactive-limit" class="block text-[11px] font-mono uppercase text-slate-500 dark:text-slate-400 mb-1.5">Interactive Sync Limit (50–2,000)</label>
+            <input
+              id="set-tax-interactive-limit"
+              type="number"
+              min="50"
+              max="2000"
+              aria-describedby="set-tax-interactive-limit-hint"
+              x-model.number="form.taxonomy_interactive_sync_limit"
+              class="w-full px-3 py-2 text-xs font-mono tabular-nums rounded-xl bg-slate-50 dark:bg-slate-950 border border-slate-200 dark:border-slate-800 text-slate-900 dark:text-slate-100 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-slate-500" />
+            <p id="set-tax-interactive-limit-hint" class="text-[11px] text-slate-500 dark:text-slate-400 mt-1">
+              Default term cap for on-demand Campaign and Keyword taxonomy syncs.
+            </p>
+          </div>
+
+          <div class="p-3.5 rounded-xl bg-slate-50 dark:bg-slate-950 border border-slate-200 dark:border-slate-800 flex items-start justify-between gap-3">
+            <div class="space-y-1 min-w-0">
+              <label for="set-tax-scope-related" class="block text-xs font-semibold text-slate-900 dark:text-slate-100 cursor-pointer">
+                Include Related Pins in Scope
+              </label>
+              <p class="text-[11px] text-slate-500 dark:text-slate-400 leading-relaxed">
+                Harvest annotations from crawled Related Pins alongside SERP, Newborn, and Tracked pins. Repins and catalog-only board pins stay excluded.
+              </p>
+            </div>
+            <div class="flex items-center gap-2 shrink-0 pt-0.5">
+              <span
+                class="text-[10px] font-mono uppercase font-semibold px-1.5 py-0.5 rounded border"
+                :class="form.taxonomy_scope_include_related ? 'bg-emerald-50 text-emerald-700 border-emerald-200 dark:bg-emerald-950/60 dark:text-emerald-400 dark:border-emerald-800' : 'bg-slate-100 text-slate-500 border-slate-200 dark:bg-slate-800 dark:text-slate-400 dark:border-slate-700'"
+                x-text="form.taxonomy_scope_include_related ? 'ON' : 'OFF'">ON</span>
+              <input
+                id="set-tax-scope-related"
+                type="checkbox"
+                x-model="form.taxonomy_scope_include_related"
+                class="rounded border-slate-300 dark:border-slate-700 text-slate-900 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-slate-500 cursor-pointer" />
+            </div>
+          </div>
+        </div>
+      </section>
+  `;
+}

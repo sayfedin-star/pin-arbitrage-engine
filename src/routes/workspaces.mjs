@@ -26,9 +26,16 @@ import {
   VALID_WATCHLIST_SWEEP_INTERVALS,
   VALID_NEWBORN_CADENCE_DAYS,
   VALID_TAXONOMY_REFRESH_DAYS,
+  VALID_TAXONOMY_UNMAPPED_RETRY_DAYS,
+  VALID_TAXONOMY_MIN_ANNOTATION_PINS,
   VALID_RELATED_PIN_ENGINE_MODES,
   parsePositiveWorkspaceId,
   normalizeTaxonomyRefreshDays,
+  normalizeTaxonomyUnmappedRetryDays,
+  normalizeTaxonomyDailyHarvestLimit,
+  normalizeTaxonomyInteractiveSyncLimit,
+  normalizeTaxonomyMinAnnotationPins,
+  normalizeTaxonomyScopeIncludeRelated,
   buildWorkspaceCookieHeader,
   buildRelatedPinsStatus,
   computeWorkspaceZoneRoutingMode,
@@ -53,44 +60,40 @@ import {
 
 function buildWorkspaceSettingsPayload(rawSettings, numericWid) {
   const relatedPinsStatus = rawSettings?.related_pins_status || buildRelatedPinsStatus(rawSettings?.pin_graph_rules);
-  const sweepIntervalDays = Number(rawSettings?.watchlist_sweep_interval_days ?? 7);
   const pickBool = (key, def) => (typeof rawSettings?.[key] === 'boolean' ? rawSettings[key] : def);
-  const watchlistDailyMetricsEnabled = pickBool('watchlist_daily_metrics_enabled', true);
-  const watchlistFullSweepEnabled = pickBool('watchlist_full_sweep_enabled', true);
-  const watchlistPinsAutoRelatedEnabled = pickBool('watchlist_pins_auto_related_enabled', false);
-  const watchlistPinsRelatedLimit = normalizeWatchlistPinsRelatedLimit(rawSettings?.watchlist_pins_related_limit, 30);
-  const guestOnlyDiscovery = pickBool('guest_only_discovery', false);
-  const defaultTaxonomyRefreshDays = normalizeTaxonomyRefreshDays(rawSettings?.default_taxonomy_refresh_days, 7);
+  const projected = {
+    guest_only_discovery: pickBool('guest_only_discovery', false),
+    default_taxonomy_refresh_days: normalizeTaxonomyRefreshDays(rawSettings?.default_taxonomy_refresh_days, 7),
+    taxonomy_unmapped_retry_days: normalizeTaxonomyUnmappedRetryDays(rawSettings?.taxonomy_unmapped_retry_days, 30),
+    taxonomy_daily_harvest_limit: normalizeTaxonomyDailyHarvestLimit(rawSettings?.taxonomy_daily_harvest_limit, 1500),
+    taxonomy_interactive_sync_limit: normalizeTaxonomyInteractiveSyncLimit(rawSettings?.taxonomy_interactive_sync_limit, 500),
+    taxonomy_min_annotation_pins: normalizeTaxonomyMinAnnotationPins(rawSettings?.taxonomy_min_annotation_pins, 1),
+    taxonomy_scope_include_related: normalizeTaxonomyScopeIncludeRelated(rawSettings?.taxonomy_scope_include_related, true),
+    watchlist_daily_metrics_enabled: pickBool('watchlist_daily_metrics_enabled', true),
+    watchlist_full_sweep_enabled: pickBool('watchlist_full_sweep_enabled', true),
+    watchlist_sweep_interval_days: Number(rawSettings?.watchlist_sweep_interval_days ?? 7),
+    watchlist_pins_auto_related_enabled: pickBool('watchlist_pins_auto_related_enabled', false),
+    watchlist_pins_related_limit: normalizeWatchlistPinsRelatedLimit(rawSettings?.watchlist_pins_related_limit, 30),
+    related_pins_status: relatedPinsStatus
+  };
   const settings = rawSettings && typeof rawSettings === 'object'
     ? {
       ...rawSettings,
       workspace_id: Number.isInteger(Number(rawSettings.workspace_id)) && Number(rawSettings.workspace_id) > 0
         ? Number(rawSettings.workspace_id)
         : numericWid,
-      guest_only_discovery: guestOnlyDiscovery,
-      default_taxonomy_refresh_days: defaultTaxonomyRefreshDays,
-      watchlist_daily_metrics_enabled: watchlistDailyMetricsEnabled,
-      watchlist_full_sweep_enabled: watchlistFullSweepEnabled,
-      watchlist_sweep_interval_days: sweepIntervalDays,
-      watchlist_pins_auto_related_enabled: watchlistPinsAutoRelatedEnabled,
-      watchlist_pins_related_limit: watchlistPinsRelatedLimit,
-      related_pins_status: relatedPinsStatus
+      ...projected
     }
     : rawSettings;
   return {
     success: true,
     workspace_id: numericWid,
-    guest_only_discovery: guestOnlyDiscovery,
-    default_taxonomy_refresh_days: defaultTaxonomyRefreshDays,
-    watchlist_daily_metrics_enabled: watchlistDailyMetricsEnabled,
-    watchlist_full_sweep_enabled: watchlistFullSweepEnabled,
-    watchlist_sweep_interval_days: sweepIntervalDays,
-    watchlist_pins_auto_related_enabled: watchlistPinsAutoRelatedEnabled,
-    watchlist_pins_related_limit: watchlistPinsRelatedLimit,
-    related_pins_status: relatedPinsStatus,
+    ...projected,
     valid_watchlist_sweep_intervals: VALID_WATCHLIST_SWEEP_INTERVALS,
     valid_newborn_cadence_days: VALID_NEWBORN_CADENCE_DAYS,
     valid_taxonomy_refresh_days: VALID_TAXONOMY_REFRESH_DAYS,
+    valid_taxonomy_unmapped_retry_days: VALID_TAXONOMY_UNMAPPED_RETRY_DAYS,
+    valid_taxonomy_min_annotation_pins: VALID_TAXONOMY_MIN_ANNOTATION_PINS,
     valid_related_pin_engine_modes: VALID_RELATED_PIN_ENGINE_MODES,
     settings
   };

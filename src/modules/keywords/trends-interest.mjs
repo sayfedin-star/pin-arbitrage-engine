@@ -203,6 +203,21 @@ function parseMappedInterestData(data, rawInterestId, cleanTerm, slug) {
   };
 }
 
+const SOFT_BLOCK_PATH_RE = /^\/(login|challenge|auth|captcha|checkpoint|block|error)(\/|$)/i;
+
+function inspectInterestRedirectTarget(rawTarget) {
+  const raw = String(rawTarget || '').trim();
+  if (!raw) return 'other';
+  let parsed;
+  try { parsed = new URL(raw, 'https://www.pinterest.com'); } catch (_) { return 'soft_block'; }
+  const host = String(parsed.hostname || '').toLowerCase();
+  if (host !== 'pinterest.com' && !host.endsWith('.pinterest.com')) return 'soft_block';
+  const pathname = String(parsed.pathname || '');
+  if (/^\/(resource\/InterestResource|ideas)\//i.test(pathname)) return 'idea';
+  if (SOFT_BLOCK_PATH_RE.test(pathname)) return 'soft_block';
+  return /^\/(search|explore)(\/|$)/i.test(pathname) ? 'non_idea' : 'other';
+}
+
 async function fetchLiveInterestOutcome(slug, cleanTerm, { timeoutMs, externalSignal, fetchImpl }) {
   if (externalSignal?.aborted) return makeTransientOutcome(null, 'aborted');
   const encodedSlug = encodeURIComponent(slug);
@@ -219,30 +234,42 @@ async function fetchLiveInterestOutcome(slug, cleanTerm, { timeoutMs, externalSi
     res = await fetchImpl(url, { zone: 'ZERO_COOKIE', headers, signal: buildCombinedAbortSignal(timeoutMs, externalSignal) });
 
     if (res.status >= 300 && res.status < 400) {
-      const loc = String(res.headers?.get?.('location') || '');
-      if (loc && !/\/ideas\//i.test(loc) && /\/search\b/i.test(loc)) return makeUnmappedOutcome(cleanTerm, slug, 'redirect_non_idea');
+      const kind = inspectInterestRedirectTarget(res.headers?.get?.('location') || '');
+      if (kind === 'soft_block') return makeTransientOutcome(403, 'soft_block_redirect');
+      if (kind === 'non_idea') return makeUnmappedOutcome(cleanTerm, slug, 'redirect_non_idea');
       return makeTransientOutcome(res.status, `http_${res.status}`);
     }
-    const finalUrl = String(res.url || '');
-    if (res.redirected && finalUrl && !/\/resource\/InterestResource\//i.test(finalUrl) && !/\/ideas\//i.test(finalUrl)) {
-      return makeUnmappedOutcome(cleanTerm, slug, 'redirect_non_idea');
+    if (res.redirected && res.url) {
+      const kind = inspectInterestRedirectTarget(res.url);
+      if (kind === 'soft_block') return makeTransientOutcome(403, 'soft_block_redirect');
+      if (kind === 'non_idea') return makeUnmappedOutcome(cleanTerm, slug, 'redirect_non_idea');
+      if (kind !== 'idea') return makeTransientOutcome(403, 'soft_block_redirect');
     }
     if (res.status === 404) return makeUnmappedOutcome(cleanTerm, slug, 'http_404');
     if (res.status === 429 || res.status === 401 || res.status === 403 || res.status >= 500 || !res.ok) {
       return makeTransientOutcome(res.status, `http_${res.status}`);
     }
+    const contentType = String(res.headers?.get?.('content-type') || '').toLowerCase();
+    if (contentType.includes('text/html') || contentType.includes('application/xhtml+xml')) {
+      return makeTransientOutcome(res.status, 'html_challenge');
+    }
 
     let json;
     try { json = await res.json(); } catch (_) { return makeTransientOutcome(res.status, 'parse_error'); }
-    if (!json || typeof json !== 'object' || Array.isArray(json) || !Object.prototype.hasOwnProperty.call(json, 'resource_response')) {
-      return makeTransientOutcome(res.status, 'invalid_payload');
-    }
+    if (!json || typeof json !== 'object' || Array.isArray(json) || !Object.prototype.hasOwnProperty.call(json, 'resource_response')) return makeTransientOutcome(res.status, 'invalid_payload');
     const rr = json.resource_response;
-    const rrStatus = Number(rr?.http_status);
+    if (!rr || typeof rr !== 'object' || Array.isArray(rr)) return makeTransientOutcome(res.status, 'invalid_payload');
+    const rrStatus = Number(rr.http_status);
     if (Number.isFinite(rrStatus) && rrStatus === 404) return makeUnmappedOutcome(cleanTerm, slug, 'http_404');
     if (Number.isFinite(rrStatus) && rrStatus >= 400) return makeTransientOutcome(rrStatus, 'resource_error');
+    if (String(rr.status || '').trim().toLowerCase() === 'failure' || (rr.error !== undefined && rr.error !== null)) {
+      const errStatus = Number(rr?.error?.http_status);
+      const errCode = String(rr?.code || rr?.error?.code || '');
+      if ((Number.isFinite(errStatus) && errStatus === 404) || /not_found/i.test(errCode)) return makeUnmappedOutcome(cleanTerm, slug, 'resource_not_found');
+      return makeTransientOutcome((Number.isFinite(errStatus) && errStatus > 0) ? errStatus : 429, 'resource_failure_envelope');
+    }
 
-    const data = rr?.data;
+    const data = rr.data;
     const rawInterestId = String(data?.id || '').trim();
     const isOfficial = Boolean(data && typeof data === 'object' && !Array.isArray(data) && /^\d+$/.test(rawInterestId) && !/^0+$/.test(rawInterestId));
     if (!isOfficial) return makeUnmappedOutcome(cleanTerm, slug, 'missing_interest_id');
@@ -250,6 +277,9 @@ async function fetchLiveInterestOutcome(slug, cleanTerm, { timeoutMs, externalSi
     const { mapped, cachePayload } = parseMappedInterestData(data, rawInterestId, cleanTerm, slug);
     return { outcome: 'mapped', data: mapped, cachePayload };
   } catch (err) {
+    if (err?.code === 'CIRCUIT_BREAKER_OPEN' || err?.name === 'CircuitBreakerOpenError') {
+      return makeTransientOutcome(429, 'circuit_breaker_open');
+    }
     return makeTransientOutcome(err?.status || null, err?.name || 'network_error');
   } finally {
     if (res?.body && !res.bodyUsed) await res.body.cancel().catch(() => {});
@@ -278,7 +308,11 @@ export async function fetchPinterestInterestTaxonomyOutcome(term, options = {}) 
 
   if (sql && !forceRefresh) {
     const dbEntry = await getInterestTaxonomyCacheEntry(sql, slug, { country: 'US' });
-    if (dbEntry.hit && isInterestTaxonomyFresh(dbEntry.updated_at, refreshDays)) {
+    const isFresh = dbEntry.hit && isInterestTaxonomyFresh(dbEntry.updated_at, refreshDays, {
+      mapped: dbEntry.payload?.mapped !== false,
+      unmappedRefreshDays: options?.unmappedRefreshDays ?? null
+    });
+    if (isFresh) {
       if (dbEntry.payload?.mapped === true) {
         const hydrated = hydrateMappedFromTaxonomyCache(dbEntry.payload, cleanTerm, slug);
         if (hydrated) return { outcome: 'mapped', found: true, transient_error: false, http_status: null, slug, data: hydrated, cached: true, cache_source: INTEREST_TAXONOMY_CACHE_KIND };

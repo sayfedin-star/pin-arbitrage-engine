@@ -25,6 +25,8 @@ import {
 } from '../../../src/modules/keywords/serp-promoted-store.mjs';
 import { getKeywordSERPComparison } from '../../../src/modules/keywords/serp-dossier-service.mjs';
 import { updateFolder, getFolder } from '../../../src/modules/keywords/folders-crud.mjs';
+import { setInterestTaxonomyCacheEntry, setInterestTaxonomyCacheBatch } from '../../../src/modules/keywords/trends-cache.mjs';
+import { getWorkspaceSettings, updateWorkspaceSettings } from '../../../src/modules/workspaces/context.mjs';
 import { harvestTaxonomyForScope } from '../../../scripts/lib/taxonomy-harvester-core.mjs';
 
 export async function runPg16Phase4S2bTaxonomyTests(sql) {
@@ -323,11 +325,67 @@ export async function runPg16Phase4S2bTaxonomyTests(sql) {
   assert.equal(expSynced?.has_taxonomy, true);
   assert.ok(folderStamped?.synced_at);
 
+  // 7. V6 Real PG16 Set-Deduplicated Branch Pins, Day-1 Honest Null Velocity, Tree Filter & Standalone Isolation
+  const pinDay1 = '970000000000000111';
+  await ingestPinsBatch(sql, [{
+    pin_id: pinDay1, title: 'Day1 Chicken Wrap', clean_domain: 'day1wraps.example', domain: 'day1wraps.example',
+    save_count: 120, repin_count: 10, daily_save_velocity: null, is_hydrated: true, is_repin: false,
+    visual_annotations: ['Day1 Wrap Recipes', 'Day1 Chicken Wraps', 'Day1 Solo Idea']
+  }], { pillar: 'keyword' });
+  await sql`UPDATE public.universal_master_pins SET first_discovered_at = NOW(), daily_save_velocity = NULL WHERE pin_id = ${pinDay1};`;
+  await sql`
+    INSERT INTO public.keyword_serp_positions (workspace_id, keyword_id, pin_id, rank_position, last_known_rank, is_displaced, first_seen_at)
+    VALUES (${ws2.id}, ${kw1.id}, ${pinDay1}, 2, 2, FALSE, NOW())
+    ON CONFLICT (workspace_id, keyword_id, pin_id) DO NOTHING;
+  `;
+  await setInterestTaxonomyCacheBatch(sql, [
+    { slug: 'day1-wrap-recipes', payload: { mapped: true, interest_id: '993001', name: 'Day1 Wrap Recipes', search_volume: 140000, seo_breadcrumbs: ['Food', 'Meal Planning', 'Lunch', 'Day1 Wrap Recipes'] } },
+    { slug: 'day1-chicken-wraps', payload: { mapped: true, interest_id: '993002', name: 'Day1 Chicken Wraps', search_volume: 90000, seo_breadcrumbs: ['Food', 'Meal Planning', 'Lunch', 'Day1 Chicken Wraps'] } },
+    { slug: 'day1-solo-idea', payload: { mapped: true, interest_id: '993003', name: 'Day1 Solo Idea', search_volume: 55000, seo_breadcrumbs: ['Day1 Solo Idea'] } }
+  ], { country: 'US' });
+
+  const taxF2 = await getCampaignTaxonomyIntelligence(sql, f2.id, { workspaceId: ws2.id, surface: 'all' });
+  const lunchBranch = taxF2.category_trees.find((t) => t.category_tree === 'Food > Meal Planning > Lunch');
+  assert.ok(lunchBranch, 'Self-leaf annotations must unify under Food > Meal Planning > Lunch');
+  assert.equal(lunchBranch.pin_count, 1, 'Shared Day-1 pin across 2 tags must set-deduplicate to 1');
+  assert.equal(lunchBranch.velocity_sum, null, 'Day-1 pin must emit honest null branch velocity (never 0)');
+  assert.deepEqual(
+    [taxF2.taxonomy_hierarchy.standalone.key, taxF2.taxonomy_hierarchy.standalone.annotation_count, taxF2.taxonomy_hierarchy.standalone.pin_count, taxF2.taxonomy_hierarchy.standalone.velocity_sum],
+    ['__standalone__', 1, 1, null]
+  );
+
+  const treePins = await getCampaignTaxonomyPins(sql, f2.id, { workspaceId: ws2.id, surface: 'all', tree: 'Food > Meal Planning' });
+  assert.deepEqual([treePins.mode, treePins.pins.length, treePins.pins[0]?.pin_id, treePins.pins[0]?.daily_save_velocity], ['tree', 1, pinDay1, null]);
+  assert.deepEqual([...treePins.pins[0].matching_tags].sort(), ['Day1 Chicken Wraps', 'Day1 Wrap Recipes']);
+  const stPins = await getCampaignTaxonomyPins(sql, f2.id, { workspaceId: ws2.id, surface: 'all', tree: '__standalone__' });
+  assert.deepEqual([stPins.pins.length, stPins.pins[0]?.pin_id, stPins.pins[0]?.matching_tags], [1, pinDay1, ['Day1 Solo Idea']]);
+  const boundaryMiss = await getCampaignTaxonomyPins(sql, f2.id, { workspaceId: ws2.id, surface: 'all', tree: 'Food > Meal' });
+  assert.equal(boundaryMiss.total, 0, 'Segment-boundary filter Food > Meal must not match Food > Meal Planning');
+
+  // 8. Real PG16 HOT-Update Check on trends_cache ('interest_taxonomy'): updating keeps expires_at byte-identical
+  await setInterestTaxonomyCacheEntry(sql, 's2b-hot-check', { mapped: true, interest_id: '994001', search_volume: 1000 }, { country: 'US' });
+  const [hotBefore] = await sql`SELECT expires_at FROM public.trends_cache WHERE cache_kind = 'interest_taxonomy' AND country = 'US' AND filter_key = 's2b-hot-check';`;
+  await setInterestTaxonomyCacheBatch(sql, [{ slug: 's2b-hot-check', payload: { mapped: true, interest_id: '994001', search_volume: 2500 } }], { country: 'US' });
+  const [hotAfter] = await sql`SELECT payload, expires_at FROM public.trends_cache WHERE cache_kind = 'interest_taxonomy' AND country = 'US' AND filter_key = 's2b-hot-check';`;
+  assert.equal(new Date(hotAfter.expires_at).getTime(), new Date(hotBefore.expires_at).getTime(), 'PG16 HOT update must leave expires_at unchanged');
+  assert.equal(Number(hotAfter.payload?.search_volume), 2500);
+
+  // 9. Real PG16 Workspace Settings Round-Trip for all new Taxonomy & Watchlist Auto-Related keys
+  const wsPatch = {
+    default_taxonomy_refresh_days: 14, taxonomy_unmapped_retry_days: 60, taxonomy_daily_harvest_limit: 2200,
+    taxonomy_interactive_sync_limit: 750, taxonomy_min_annotation_pins: 2, taxonomy_scope_include_related: false,
+    watchlist_pins_auto_related_enabled: true, watchlist_pins_related_limit: 40
+  };
+  await updateWorkspaceSettings(sql, ws2.id, wsPatch);
+  const wsRead = await getWorkspaceSettings(sql, ws2.id);
+  for (const [k, v] of Object.entries(wsPatch)) assert.equal(wsRead[k], v, `PG16 workspace_settings.${k} must round-trip`);
+  assert.deepEqual(Object.keys(wsRead.extraction_targets).sort(), ['boards', 'home_feed', 'idea_page', 'related_pins', 'search']);
+
   // Cleanup test tenant & campaign fixtures
   await sql`DELETE FROM public.candidate_graph_nodes WHERE seed_pin_id = ${pinActive1};`;
   await sql`DELETE FROM public.workspaces WHERE id = ${ws2.id};`;
   await sql`DELETE FROM public.keyword_folders WHERE id = ${f1.id};`;
   await sql`DELETE FROM public.tracked_keywords WHERE id IN (${kw1.id}, ${kw2.id});`;
-  await sql`DELETE FROM public.universal_master_pins WHERE pin_id IN (${pinActive1}, ${pinActive2}, ${pinVault}, ${pinNewbornNullFolder}, ${pinRelatedCand}, ${pinWs2Only}, ${pinTrackedSearchOnly}, ${pinOwnedDossier}, ${pinRepinOnly}, ${pinInternalHost});`;
-  await sql`DELETE FROM public.trends_cache WHERE cache_kind = 'interest_taxonomy' AND filter_key IN ('sheet-pan-meals', 's2b-sheet-pan-dinner', 's2b-unmapped-niche-query', 's2b-crispy-veggies');`;
+  await sql`DELETE FROM public.universal_master_pins WHERE pin_id IN (${pinActive1}, ${pinActive2}, ${pinVault}, ${pinNewbornNullFolder}, ${pinRelatedCand}, ${pinWs2Only}, ${pinTrackedSearchOnly}, ${pinOwnedDossier}, ${pinRepinOnly}, ${pinInternalHost}, ${pinDay1});`;
+  await sql`DELETE FROM public.trends_cache WHERE cache_kind = 'interest_taxonomy' AND filter_key IN ('sheet-pan-meals', 's2b-sheet-pan-dinner', 's2b-unmapped-niche-query', 's2b-crispy-veggies', 'day1-wrap-recipes', 'day1-chicken-wraps', 'day1-solo-idea', 's2b-hot-check');`;
 }

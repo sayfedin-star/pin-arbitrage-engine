@@ -19,6 +19,8 @@ window.settingsApp = function settingsApp() {
   const VALID_SWEEP_INTERVALS = [7, 14, 21, 30];
   const VALID_NEWBORN_CADENCES = [0, 7, 10, 14, 30];
   const VALID_TAXONOMY_REFRESH_DAYS = [0, 7, 14, 30];
+  const VALID_TAXONOMY_UNMAPPED_RETRY_DAYS = [14, 30, 60, 90];
+  const VALID_TAXONOMY_MIN_ANNOTATION_PINS = [1, 2, 3, 5];
   const VALID_ENGINE_MODES = ['seo_pure', 'personalized', 'both'];
 
   const buildDefaultForm = () => ({
@@ -30,9 +32,16 @@ window.settingsApp = function settingsApp() {
     guest_only_discovery: false,
     default_newborn_cadence_days: 10,
     default_taxonomy_refresh_days: 7,
+    taxonomy_unmapped_retry_days: 30,
+    taxonomy_daily_harvest_limit: 1500,
+    taxonomy_interactive_sync_limit: 500,
+    taxonomy_min_annotation_pins: 1,
+    taxonomy_scope_include_related: true,
     watchlist_daily_metrics_enabled: true,
     watchlist_full_sweep_enabled: true,
     watchlist_sweep_interval_days: 7,
+    watchlist_pins_auto_related_enabled: false,
+    watchlist_pins_related_limit: 30,
     execution_mode: 'fleet',
     extraction_targets: {
       search: { enabled: true, target_pins: 500 },
@@ -109,6 +118,11 @@ window.settingsApp = function settingsApp() {
       return 'Every ' + (VALID_TAXONOMY_REFRESH_DAYS.includes(n) ? n : 7) + 'd';
     },
 
+    formatTaxonomyUnmappedRetry(days) {
+      const n = Number(days);
+      return 'Every ' + (VALID_TAXONOMY_UNMAPPED_RETRY_DAYS.includes(n) ? n : 30) + 'd';
+    },
+
     boardPagesHint() {
       const perBoard = Number(this.form.extraction_targets?.boards?.target_pins_per_board) || 100;
       const pages = Math.max(1, Math.ceil(perBoard / 250));
@@ -138,41 +152,35 @@ window.settingsApp = function settingsApp() {
 
     _hydrateSettingsForm(s, sData) {
       if (!s || typeof s !== 'object') return;
+      const pickBool = (k, def) => (typeof s[k] === 'boolean' ? s[k] : (typeof sData?.[k] === 'boolean' ? sData[k] : (typeof this.form[k] === 'boolean' ? this.form[k] : def)));
+      const pickDiscrete = (k, allowed, def) => {
+        const src = s[k] !== undefined ? s[k] : sData?.[k];
+        const v = (src !== undefined && src !== null && src !== '') ? Number(src) : Number(this.form[k] ?? def);
+        return allowed.includes(v) ? v : def;
+      };
+      const pickClamped = (k, min, max, def) => {
+        const src = s[k] !== undefined ? s[k] : sData?.[k];
+        const v = (src !== undefined && src !== null && src !== '') ? Number(src) : Number(this.form[k] ?? def);
+        return Number.isFinite(v) ? Math.min(max, Math.max(min, Math.round(v))) : def;
+      };
       this.form.max_pin_age_days = Number(s.max_pin_age_days ?? this.form.max_pin_age_days ?? 30);
       this.form.min_repin_count = Number(s.min_repin_count ?? this.form.min_repin_count ?? 1500);
       this.form.min_save_count = Number(s.min_save_count ?? this.form.min_save_count ?? 0);
       this.form.default_serp_top_n = Number(s.default_serp_top_n ?? this.form.default_serp_top_n ?? 25);
-      this.form.auto_track_serp_creators = typeof s.auto_track_serp_creators === 'boolean'
-        ? s.auto_track_serp_creators
-        : (typeof this.form.auto_track_serp_creators === 'boolean' ? this.form.auto_track_serp_creators : true);
-      this.form.guest_only_discovery = typeof s.guest_only_discovery === 'boolean'
-        ? s.guest_only_discovery
-        : (typeof sData?.guest_only_discovery === 'boolean'
-          ? sData.guest_only_discovery
-          : Boolean(this.form.guest_only_discovery));
-      const rawDailyMetrics = typeof s.watchlist_daily_metrics_enabled === 'boolean'
-        ? s.watchlist_daily_metrics_enabled
-        : (typeof sData?.watchlist_daily_metrics_enabled === 'boolean'
-          ? sData.watchlist_daily_metrics_enabled
-          : (typeof this.form.watchlist_daily_metrics_enabled === 'boolean' ? this.form.watchlist_daily_metrics_enabled : true));
-      this.form.watchlist_daily_metrics_enabled = rawDailyMetrics;
-      const rawFullSweep = typeof s.watchlist_full_sweep_enabled === 'boolean'
-        ? s.watchlist_full_sweep_enabled
-        : (typeof sData?.watchlist_full_sweep_enabled === 'boolean'
-          ? sData.watchlist_full_sweep_enabled
-          : (typeof this.form.watchlist_full_sweep_enabled === 'boolean' ? this.form.watchlist_full_sweep_enabled : true));
-      this.form.watchlist_full_sweep_enabled = rawFullSweep;
-      const rawCadence = (s.default_newborn_cadence_days !== undefined && s.default_newborn_cadence_days !== null && s.default_newborn_cadence_days !== '')
-        ? Number(s.default_newborn_cadence_days)
-        : Number(this.form.default_newborn_cadence_days ?? 10);
-      this.form.default_newborn_cadence_days = VALID_NEWBORN_CADENCES.includes(rawCadence) ? rawCadence : 10;
-      const rawTaxSrc = s.default_taxonomy_refresh_days !== undefined ? s.default_taxonomy_refresh_days : sData?.default_taxonomy_refresh_days;
-      const rawTaxDays = (rawTaxSrc !== undefined && rawTaxSrc !== null && rawTaxSrc !== '')
-        ? Number(rawTaxSrc)
-        : Number(this.form.default_taxonomy_refresh_days ?? 7);
-      this.form.default_taxonomy_refresh_days = VALID_TAXONOMY_REFRESH_DAYS.includes(rawTaxDays) ? rawTaxDays : 7;
-      const rawInterval = Number(s.watchlist_sweep_interval_days ?? sData?.watchlist_sweep_interval_days ?? this.form.watchlist_sweep_interval_days ?? 7);
-      this.form.watchlist_sweep_interval_days = VALID_SWEEP_INTERVALS.includes(rawInterval) ? rawInterval : 7;
+      this.form.auto_track_serp_creators = pickBool('auto_track_serp_creators', true);
+      this.form.guest_only_discovery = pickBool('guest_only_discovery', false);
+      this.form.watchlist_daily_metrics_enabled = pickBool('watchlist_daily_metrics_enabled', true);
+      this.form.watchlist_full_sweep_enabled = pickBool('watchlist_full_sweep_enabled', true);
+      this.form.watchlist_pins_auto_related_enabled = pickBool('watchlist_pins_auto_related_enabled', false);
+      this.form.watchlist_pins_related_limit = pickClamped('watchlist_pins_related_limit', 10, 50, 30);
+      this.form.default_newborn_cadence_days = pickDiscrete('default_newborn_cadence_days', VALID_NEWBORN_CADENCES, 10);
+      this.form.default_taxonomy_refresh_days = pickDiscrete('default_taxonomy_refresh_days', VALID_TAXONOMY_REFRESH_DAYS, 7);
+      this.form.taxonomy_unmapped_retry_days = pickDiscrete('taxonomy_unmapped_retry_days', VALID_TAXONOMY_UNMAPPED_RETRY_DAYS, 30);
+      this.form.taxonomy_daily_harvest_limit = pickClamped('taxonomy_daily_harvest_limit', 100, 5000, 1500);
+      this.form.taxonomy_interactive_sync_limit = pickClamped('taxonomy_interactive_sync_limit', 50, 2000, 500);
+      this.form.taxonomy_min_annotation_pins = pickDiscrete('taxonomy_min_annotation_pins', VALID_TAXONOMY_MIN_ANNOTATION_PINS, 1);
+      this.form.taxonomy_scope_include_related = pickBool('taxonomy_scope_include_related', true);
+      this.form.watchlist_sweep_interval_days = pickDiscrete('watchlist_sweep_interval_days', VALID_SWEEP_INTERVALS, 7);
       this.form.execution_mode = ['auto', 'direct', 'fleet'].includes(String(s.execution_mode || '')) ? s.execution_mode : 'fleet';
 
       const ext = s.extraction_targets || this.form.extraction_targets || {};

@@ -351,6 +351,7 @@ export function registerFolderEntitySubroutes(app, { invalidateFolderCrossCaches
         workspaceId,
         surface: searchParams.get('surface') || 'all',
         tags: rawTags.map((s) => s.trim()).filter(Boolean),
+        tree: searchParams.get('tree') || '',
         mode: searchParams.get('mode') || 'all',
         limit: searchParams.get('limit') || 48,
         verifiedFolder: own.folderRow

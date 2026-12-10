@@ -17,24 +17,7 @@ import {
 import {
   DEFAULT_WORKSPACE_ID,
   WORKSPACE_COOKIE_NAME,
-  VALID_TRACKING_SOURCES,
-  VALID_WATCHLIST_TYPES,
-  VALID_WATCHLIST_SWEEP_MODES,
-  VALID_CREATOR_TRACKING_MODES,
-  VALID_WATCHLIST_SWEEP_INTERVALS,
-  VALID_NEWBORN_CADENCE_DAYS,
-  VALID_TAXONOMY_REFRESH_DAYS,
-  VALID_RELATED_PIN_ENGINE_MODES,
-  EXTRACTION_TARGET_BOUNDS,
-  DEFAULT_WORKSPACE_SETTINGS,
-  parsePositiveWorkspaceId,
-  normalizeWatchlistSweepMode,
-  normalizeNewbornCadenceDays,
-  normalizeTaxonomyRefreshDays,
-  normalizeRelatedPinEngineMode,
-  normalizePinGraphRules,
-  buildRelatedPinsStatus,
-  computeWorkspaceZoneRoutingMode
+  parsePositiveWorkspaceId
 } from './settings-helpers.mjs';
 
 export {
@@ -47,6 +30,8 @@ export {
   VALID_WATCHLIST_SWEEP_INTERVALS,
   VALID_NEWBORN_CADENCE_DAYS,
   VALID_TAXONOMY_REFRESH_DAYS,
+  VALID_TAXONOMY_UNMAPPED_RETRY_DAYS,
+  VALID_TAXONOMY_MIN_ANNOTATION_PINS,
   VALID_RELATED_PIN_ENGINE_MODES,
   EXTRACTION_TARGET_BOUNDS,
   DEFAULT_WORKSPACE_SETTINGS,
@@ -54,11 +39,16 @@ export {
   normalizeWatchlistSweepMode,
   normalizeNewbornCadenceDays,
   normalizeTaxonomyRefreshDays,
+  normalizeTaxonomyUnmappedRetryDays,
+  normalizeTaxonomyDailyHarvestLimit,
+  normalizeTaxonomyInteractiveSyncLimit,
+  normalizeTaxonomyMinAnnotationPins,
+  normalizeTaxonomyScopeIncludeRelated,
   normalizeRelatedPinEngineMode,
   normalizePinGraphRules,
   buildRelatedPinsStatus,
   computeWorkspaceZoneRoutingMode
-};
+} from './settings-helpers.mjs';
 
 export {
   assertFolderInWorkspace,

@@ -13,12 +13,7 @@ import { queryDomainsWithDossierSet } from '../domains/enrichment-scope-sql.mjs'
 import { listKeywordNewbornPins } from '../newborn/keyword-newborn-service.mjs';
 import { derivePinTitle } from './folders-crossover-helpers.mjs';
 import { calculateKeywordIntelligenceSummary } from './analytics.mjs';
-import {
-  assertKeywordInWorkspace,
-  getKeywordDisplacedPins,
-  slimSerpPinMetadata,
-  sanitizeVisualAnnotationsWire
-} from './displaced-and-tombstones.mjs';
+import { assertKeywordInWorkspace, getKeywordDisplacedPins, slimSerpPinMetadata, sanitizeVisualAnnotationsWire } from './displaced-and-tombstones.mjs';
 import { sanitizeExpansionRow } from './expansion-mappers.mjs';
 import { getInterestTaxonomyCacheEntries, isPgProgrammingError } from './trends-cache.mjs';
 import { buildKeywordVisualIntelligenceAndTaxonomy } from './campaign-taxonomy-service.mjs';
@@ -114,25 +109,17 @@ async function getKeywordGuides(sql, keywordId, options = {}) {
     await assertKeywordInWorkspace(sql, kid, workspaceId);
   }
   const wid = (Number.isInteger(Number(workspaceId)) && Number(workspaceId) > 0) ? Number(workspaceId) : 1;
-  const rows = await sql`
-    SELECT
-      id,
-      seed_keyword_id AS keyword_id,
-      expanded_term AS term,
-      COALESCE(NULLIF(display_label, ''), expanded_term) AS display_label,
-      COALESCE(expansion_score, 0) AS score,
-      COALESCE(NULLIF(dominant_color, ''), '#10b981') AS dominant_color,
-      COALESCE(NULLIF(metadata->>'display_order', '')::int, 10) AS display_order,
-      discovered_at
+  const rawRows = await sql`
+    SELECT id, seed_keyword_id AS keyword_id, expanded_term AS term,
+           COALESCE(NULLIF(display_label, ''), expanded_term) AS display_label,
+           COALESCE(expansion_score, 0) AS score, COALESCE(NULLIF(dominant_color, ''), '#10b981') AS dominant_color,
+           COALESCE(NULLIF(metadata->>'display_order', '')::int, 10) AS display_order, discovered_at
     FROM keyword_expansions
-    WHERE workspace_id = ${wid}
-      AND seed_keyword_id = ${kid}
-      AND source_type IN ('serp_capsule', 'pin_graph_capsule')
+    WHERE workspace_id = ${wid} AND seed_keyword_id = ${kid} AND source_type IN ('serp_capsule', 'pin_graph_capsule')
     ORDER BY COALESCE(NULLIF(metadata->>'display_order', '')::int, 10) ASC, expansion_score DESC;
   `;
-  return (Array.isArray(rows) ? rows : []).map((g) => ({
-    ...g,
-    term: g.term != null ? decodeHtmlEntities(String(g.term)) : '',
+  return (Array.isArray(rawRows) ? rawRows : []).map((g) => ({
+    ...g, term: g.term != null ? decodeHtmlEntities(String(g.term)) : '',
     display_label: g.display_label != null ? decodeHtmlEntities(String(g.display_label)) : ''
   }));
 }
@@ -195,7 +182,19 @@ async function stampPinDomainDossierFlags(sql, wid, pinGroups) {
   }
 }
 
-function collectKeywordTaxonomySlugs(keywordText, currentPins, expansions) {
+function buildKeywordDiscoveryPins(currentPins = [], droppedOutPins = [], newbornPins = []) {
+  const byId = new Map();
+  const add = (p) => { const pid = String(p?.pin_id || '').trim(); if (pid && !byId.has(pid)) byId.set(pid, p); };
+  for (const p of (Array.isArray(currentPins) ? currentPins : [])) add(p);
+  for (const p of (Array.isArray(droppedOutPins) ? droppedOutPins : [])) add(p);
+  for (const p of (Array.isArray(newbornPins) ? newbornPins : [])) {
+    if (String(p?.stage || '').toLowerCase() === 'discarded' || p?.is_repin === true) continue;
+    add(p);
+  }
+  return Array.from(byId.values());
+}
+
+function collectKeywordTaxonomySlugs(keywordText, discoveryPins, expansions) {
   const slugs = new Set();
   const seedSlug = slugifyInterestTerm(keywordText || '');
   if (seedSlug) slugs.add(seedSlug);
@@ -203,23 +202,26 @@ function collectKeywordTaxonomySlugs(keywordText, currentPins, expansions) {
     const s = slugifyInterestTerm(exp?.expanded_term || exp?.display_label || '');
     if (s) slugs.add(s);
   }
-  const freq = new Map();
-  for (const p of (Array.isArray(currentPins) ? currentPins : [])) {
+  const perPinCapped = [];
+  for (const p of (Array.isArray(discoveryPins) ? discoveryPins : [])) {
     const raw = p.visual_annotations || p.annotations || p.metadata?.visual_annotations || [];
     if (!Array.isArray(raw)) continue;
     const pinTags = [];
     for (const t of raw) {
       const str = typeof t === 'string' ? t.trim() : (t?.name || t?.label || t?.term || '').trim();
       const s = str.length >= 2 ? slugifyInterestTerm(str) : '';
-      if (s) { slugs.add(s); pinTags.push({ str, s }); freq.set(s, (freq.get(s) || 0) + 1); }
+      if (s) { slugs.add(s); if (pinTags.length < 8) pinTags.push({ str, s }); }
     }
-    const capped = pinTags.slice(0, 8);
-    for (let i = 0; i < capped.length; i++) {
-      for (let j = i + 1; j < capped.length; j++) {
+    if (pinTags.length >= 2) perPinCapped.push(pinTags);
+  }
+  for (const capped of perPinCapped) {
+    for (let i = 0; i < capped.length && slugs.size < 2500; i++) {
+      for (let j = i + 1; j < capped.length && slugs.size < 2500; j++) {
         const comb = slugifyInterestTerm(`${capped[i].str} ${capped[j].str}`);
-        if (comb && slugs.size < 1200) slugs.add(comb);
+        if (comb) slugs.add(comb);
       }
     }
+    if (slugs.size >= 2500) break;
   }
   return Array.from(slugs);
 }
@@ -315,9 +317,10 @@ export async function getKeywordSERPComparison(sql, keywordId, knownKeyword = nu
   };
 
   if (currentPins.length === 0 && unresolvedGuestPins.length === 0 && droppedOutPins.length === 0 && promotedPins.length === 0 && !keyword.last_crawled_at) {
-    const emptySlugs = collectKeywordTaxonomySlugs(rawKeyword.keyword, [], rawExpansions);
+    const emptyDiscoveryPins = buildKeywordDiscoveryPins([], [], newbornPins);
+    const emptySlugs = collectKeywordTaxonomySlugs(rawKeyword.keyword, emptyDiscoveryPins, rawExpansions);
     const emptyTaxMap = emptySlugs.length > 0 ? await getInterestTaxonomyCacheEntries(sql, emptySlugs, { country: 'US' }) : new Map();
-    const emptyTax = buildKeywordVisualIntelligenceAndTaxonomy({ keyword, currentPins: [], expansions: rawExpansions, taxonomyMap: emptyTaxMap });
+    const emptyTax = buildKeywordVisualIntelligenceAndTaxonomy({ keyword, currentPins: emptyDiscoveryPins, expansions: rawExpansions, taxonomyMap: emptyTaxMap });
     return {
       status: 'never_crawled', keyword, taxonomy_chain: taxonomyChain,
       current_pins: [], unresolved_guest_pins: [], promoted_pins: [], promoted_count: 0,
@@ -406,13 +409,10 @@ export async function getKeywordSERPComparison(sql, keywordId, knownKeyword = nu
     .sort((a, b) => b.count - a.count);
 
   const intelligence = calculateKeywordIntelligenceSummary(currentPins);
-  const allTaxSlugs = collectKeywordTaxonomySlugs(rawKeyword.keyword, currentPins, rawExpansions);
-  const taxonomyMap = allTaxSlugs.length > 0
-    ? await getInterestTaxonomyCacheEntries(sql, allTaxSlugs, { country: 'US' })
-    : new Map();
-  const taxBundle = buildKeywordVisualIntelligenceAndTaxonomy({
-    keyword, currentPins, expansions: rawExpansions, taxonomyMap
-  });
+  const keywordDiscoveryPins = buildKeywordDiscoveryPins(currentPins, droppedOutPins, newbornPins);
+  const allTaxSlugs = collectKeywordTaxonomySlugs(rawKeyword.keyword, keywordDiscoveryPins, rawExpansions);
+  const taxonomyMap = allTaxSlugs.length > 0 ? await getInterestTaxonomyCacheEntries(sql, allTaxSlugs, { country: 'US' }) : new Map();
+  const taxBundle = buildKeywordVisualIntelligenceAndTaxonomy({ keyword, currentPins: keywordDiscoveryPins, expansions: rawExpansions, taxonomyMap });
 
   for (const p of currentPins) {
     p.comment_count = Number(p.comment_count || 0);
