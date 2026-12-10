@@ -125,17 +125,17 @@ export function getSettingsTaxonomyCardHtml() {
           </div>
 
           <div>
-            <label for="set-tax-interactive-limit" class="block text-[11px] font-mono uppercase text-slate-500 dark:text-slate-400 mb-1.5">Interactive Sync Limit (50–2,000)</label>
+            <label for="set-tax-interactive-limit" class="block text-[11px] font-mono uppercase text-slate-500 dark:text-slate-400 mb-1.5">Interactive Sync Limit (50–5,000)</label>
             <input
               id="set-tax-interactive-limit"
               type="number"
               min="50"
-              max="2000"
+              max="5000"
               aria-describedby="set-tax-interactive-limit-hint"
               x-model.number="form.taxonomy_interactive_sync_limit"
               class="w-full px-3 py-2 text-xs font-mono tabular-nums rounded-xl bg-slate-50 dark:bg-slate-950 border border-slate-200 dark:border-slate-800 text-slate-900 dark:text-slate-100 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-slate-500" />
             <p id="set-tax-interactive-limit-hint" class="text-[11px] text-slate-500 dark:text-slate-400 mt-1">
-              Default term cap for on-demand Campaign and Keyword taxonomy syncs.
+              Default term cap for manual Fleet and Auto taxonomy syncs (up to 5,000 across 20 shards). Direct mode is capped at 100 terms per request.
             </p>
           </div>
 
@@ -145,7 +145,7 @@ export function getSettingsTaxonomyCardHtml() {
                 Include Related Pins in Scope
               </label>
               <p class="text-[11px] text-slate-500 dark:text-slate-400 leading-relaxed">
-                Harvest annotations from crawled Related Pins alongside SERP, Newborn, and Tracked pins. Repins and catalog-only board pins stay excluded.
+                Harvest annotations from crawled Related Pins alongside SERP, Vault, Newborn, and Tracked pins. Repins and catalog-only board pins stay excluded.
               </p>
             </div>
             <div class="flex items-center gap-2 shrink-0 pt-0.5">

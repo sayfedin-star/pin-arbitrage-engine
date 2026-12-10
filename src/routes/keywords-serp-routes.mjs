@@ -19,6 +19,11 @@ import {
   getKeywordDisplacedPins
 } from '../modules/keywords/service.mjs';
 import { assertKeywordInWorkspace } from '../modules/keywords/displaced-and-tombstones.mjs';
+import {
+  getKeywordTaxonomyIntelligence,
+  getKeywordTaxonomyPins,
+  invalidateKeywordTaxonomyCache
+} from '../modules/keywords/keyword-taxonomy-service.mjs';
 import { dispatchOrRunTaxonomySync } from '../../scripts/lib/taxonomy-harvester-core.mjs';
 import {
   listKeywordNewbornPins,
@@ -249,7 +254,64 @@ export async function keywordsSerpRoutesPlugin(app) {
     }
   });
 
-  // 6. POST /api/keywords/:keywordId/taxonomy/sync (Zero-Cookie Taxonomy Sync — Fleet 202 / Direct 200)
+  // 6A. GET /api/keywords/:keywordId/taxonomy (Keyword Studio 6-Surface Taxonomy Engine)
+  app.get('/api/keywords/:keywordId/taxonomy', async (request) => {
+    const { sql, workspaceId, searchParams } = request.paeApi;
+    const keywordId = parseStrictPositiveInt(request.params?.keywordId);
+    if (!keywordId) {
+      return jsonResponse({ success: false, error: 'BAD_REQUEST', message: 'Valid positive integer keywordId is required.' }, 400, -1);
+    }
+    const refresh = searchParams.get('refresh') === 'true' || searchParams.get('force') === 'true';
+    try {
+      const payload = await getKeywordTaxonomyIntelligence(sql, keywordId, {
+        workspaceId,
+        surface: searchParams.get('surface') || 'all',
+        refresh
+      });
+      return jsonResponse(payload, 200, refresh ? 0 : 15);
+    } catch (err) {
+      return handleScopedKeywordError(err);
+    }
+  });
+
+  // 6B. GET /api/keywords/:keywordId/taxonomy/pins (Keyword Studio Paginated Matching Branch/Tag Pins)
+  app.get('/api/keywords/:keywordId/taxonomy/pins', async (request) => {
+    const { sql, workspaceId, searchParams } = request.paeApi;
+    const keywordId = parseStrictPositiveInt(request.params?.keywordId);
+    if (!keywordId) {
+      return jsonResponse({ success: false, error: 'BAD_REQUEST', message: 'Valid positive integer keywordId is required.' }, 400, -1);
+    }
+    const refresh = searchParams.get('refresh') === 'true' || searchParams.get('force') === 'true';
+    const rawTags = typeof searchParams.getAll === 'function'
+      ? searchParams.getAll('tags').flatMap((v) => String(v || '').split(/[|,]+/))
+      : String(searchParams.get('tags') || '').split(/[|,]+/);
+    const lim = Math.max(1, Math.min(100, Number.parseInt(searchParams.get('limit'), 10) || 24));
+    const rawOffset = searchParams.get('offset');
+    const rawPage = searchParams.get('page');
+    const offset = rawOffset !== null && rawOffset !== ''
+      ? Math.max(0, Number.parseInt(rawOffset, 10) || 0)
+      : (rawPage !== null && rawPage !== '' ? Math.max(0, (Math.max(1, Number.parseInt(rawPage, 10) || 1) - 1) * lim) : 0);
+    try {
+      const payload = await getKeywordTaxonomyPins(sql, keywordId, {
+        workspaceId,
+        surface: searchParams.get('surface') || 'all',
+        branch: searchParams.get('branch') || searchParams.get('tree') || '',
+        standalone: searchParams.get('standalone') || '',
+        term: searchParams.get('term') || '',
+        tags: rawTags.map((s) => s.trim()).filter(Boolean),
+        mode: searchParams.get('mode') || 'all',
+        sort: searchParams.get('sort') || 'velocity',
+        limit: lim,
+        offset,
+        refresh
+      });
+      return jsonResponse(payload, 200, refresh ? 0 : 15);
+    } catch (err) {
+      return handleScopedKeywordError(err);
+    }
+  });
+
+  // 6C. POST /api/keywords/:keywordId/taxonomy/sync (Zero-Cookie Taxonomy Sync — Fleet 202 / Direct 200)
   app.post('/api/keywords/:keywordId/taxonomy/sync', async (request, reply) => {
     const { sql, workspaceId, env } = request.paeApi;
     const keywordId = parseStrictPositiveInt(request.params?.keywordId);
@@ -265,10 +327,13 @@ export async function keywordsSerpRoutesPlugin(app) {
         keywordId,
         body,
         env,
-        directMaxTermsCap: 60
+        directMaxTermsCap: 100
       });
       if (res.circuitBreaker) return sendPinterestCircuitBreakerResponse(res.circuitBreaker, reply);
-      if (res.status === 200) await invalidateWorkspaceEdgeCache(workspaceId, 'keywords:serp-compare', 'folders:');
+      if (res.status === 200) {
+        invalidateKeywordTaxonomyCache(workspaceId, keywordId);
+        await invalidateWorkspaceEdgeCache(workspaceId, 'keywords:serp-compare', 'folders:');
+      }
       return jsonResponse(res.payload, res.status, -1);
     } catch (err) {
       return handleScopedKeywordError(err);

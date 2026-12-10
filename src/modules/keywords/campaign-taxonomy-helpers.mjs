@@ -8,11 +8,46 @@
 import { formatTagTitleCase } from '../../domain/pin-intelligence.mjs';
 import { slugifyInterestTerm } from '../../domain/interest-slug.mjs';
 import { decodeHtmlEntities, toSafePrimitiveString } from '../../domain/normalizers.mjs';
-import { STANDALONE_TREE_KEY, matchesTaxonomyBranch, resolveRowTaxonomyBranch, buildUnifiedCategoryTrees } from '../../domain/taxonomy-tree.mjs';
+import { STANDALONE_TREE_KEY, matchesTaxonomyBranch, resolveRowTaxonomyBranch, buildUnifiedCategoryTrees, normalizeTaxonomyBreadcrumbLinks } from '../../domain/taxonomy-tree.mjs';
+import { sanitizeHttpUrl } from '../../domain/wire-sanitizer.mjs';
 import { toNullableNumber } from '../../lib/validators.mjs';
 import { round1, buildTaxonomyEntrySummary } from './campaign-taxonomy-sql.mjs';
 
 const VALID_EXPLORER_SORTS = new Set(['velocity', 'volume', 'pins', 'pin_count', 'saves', 'keywords', 'keyword_overlap']);
+const IDEAS_URL_RE = /^https:\/\/(?:[a-z0-9-]+\.)?pinterest\.(?:com|co\.[a-z]{2}|com\.[a-z]{2}|[a-z]{2,3})\/ideas\//i;
+
+export function resolveDomainRowTaxonomySummary(slug, baseTax = null, domainRow = null) {
+  const tax = baseTax || buildTaxonomyEntrySummary(slug, null, null);
+  if (tax.taxonomy_status === 'mapped' || tax.taxonomy_status === 'unmapped' || !domainRow || typeof domainRow !== 'object') {
+    return tax;
+  }
+  const rawId = toSafePrimitiveString(domainRow.interest_id || '').trim();
+  const interestId = rawId && rawId !== '0' ? rawId : null;
+  const rawUrl = sanitizeHttpUrl(toSafePrimitiveString(domainRow.canonical_url || domainRow.idea_url || ''), { pinterestBase: true });
+  const ideaUrl = (rawUrl && IDEAS_URL_RE.test(rawUrl)) ? rawUrl : null;
+  const crumbs = normalizeTaxonomyBreadcrumbLinks(domainRow.seo_breadcrumb_links, domainRow.seo_breadcrumbs || domainRow.taxonomy_chain);
+  const rawVol = toNullableNumber(domainRow.search_volume);
+  const vol = rawVol !== null && rawVol >= 0 ? Math.round(rawVol) : null;
+  const hasMappedEvidence = Boolean(
+    domainRow.has_taxonomy === true || interestId || ideaUrl || crumbs.length > 0 || (vol !== null && vol > 0)
+  );
+  if (!hasMappedEvidence) {
+    if (domainRow.taxonomy_checked_at) {
+      return { ...tax, taxonomy_status: 'unmapped', taxonomy_updated_at: domainRow.taxonomy_checked_at };
+    }
+    return tax;
+  }
+  return buildTaxonomyEntrySummary(slug, {
+    mapped: true,
+    has_taxonomy: true,
+    name: domainRow.display_label || domainRow.expanded_term || domainRow.term || domainRow.keyword || slug,
+    interest_id: interestId,
+    canonical_url: ideaUrl,
+    search_volume: vol,
+    has_explicit_volume: false,
+    seo_breadcrumb_links: crumbs
+  }, domainRow.taxonomy_checked_at || domainRow.updated_at || tax.taxonomy_updated_at);
+}
 
 export const round1OrNull = (val) => { const n = toNullableNumber(val); return n === null ? null : round1(n); };
 export const cmpVel = (a, b) => (b.daily_save_velocity ?? -1) - (a.daily_save_velocity ?? -1);
@@ -224,7 +259,16 @@ export function buildKeywordVisualIntelligenceAndTaxonomy({
 
   const enrichedExpansions = (Array.isArray(expansions) ? expansions : []).map((exp) => {
     const slug = slugifyInterestTerm(exp.expanded_term || exp.display_label || '');
-    const tax = slug ? (taxSummaryMap.get(slug) || buildTaxonomyEntrySummary(slug, null, null)) : null;
+    const rawTax = slug ? (taxSummaryMap.get(slug) || buildTaxonomyEntrySummary(slug, null, null)) : null;
+    const tax = slug ? resolveDomainRowTaxonomySummary(slug, rawTax, exp) : null;
+    if (slug && tax && tax.taxonomy_status === 'mapped' && (!taxSummaryMap.has(slug) || taxSummaryMap.get(slug)?.taxonomy_status !== 'mapped')) {
+      taxSummaryMap.set(slug, tax);
+      dictionaryEntries[slug] = {
+        slug, name: decodeHtmlEntities(toSafePrimitiveString(exp.display_label || exp.expanded_term || slug)).trim() || slug,
+        mapped: true, interest_id: tax.interest_id, canonical_url: tax.canonical_url, ...formatTaxFields(tax),
+        updated_at: tax.taxonomy_updated_at
+      };
+    }
     return {
       ...exp, slug: slug || '',
       search_volume: tax?.search_volume ?? (exp.search_volume != null ? Number(exp.search_volume) : null),
@@ -239,9 +283,20 @@ export function buildKeywordVisualIntelligenceAndTaxonomy({
   const treeRows = topAnnotations.map((row) => ({ ...row, pin_keys: tagStats.get(row.slug)?.pin_key_set || [] }));
   const seenTree = new Set(treeRows.map((r) => r.slug));
   const seedSlug = keyword?.keyword ? slugifyInterestTerm(keyword.keyword) : '';
-  if (seedSlug && !seenTree.has(seedSlug) && taxSummaryMap.has(seedSlug)) {
-    seenTree.add(seedSlug);
-    treeRows.push({ slug: seedSlug, label: toSafePrimitiveString(keyword.keyword).trim() || seedSlug, pin_count: 0, daily_save_velocity: null, pin_keys: [], ...formatTaxFields(taxSummaryMap.get(seedSlug)) });
+  if (seedSlug) {
+    const seedTax = resolveDomainRowTaxonomySummary(seedSlug, taxSummaryMap.get(seedSlug) || null, keyword);
+    if (seedTax.taxonomy_status === 'mapped' && (!taxSummaryMap.has(seedSlug) || taxSummaryMap.get(seedSlug)?.taxonomy_status !== 'mapped')) {
+      taxSummaryMap.set(seedSlug, seedTax);
+      dictionaryEntries[seedSlug] = {
+        slug: seedSlug, name: toSafePrimitiveString(keyword.keyword).trim() || seedSlug,
+        mapped: true, interest_id: seedTax.interest_id, canonical_url: seedTax.canonical_url, ...formatTaxFields(seedTax),
+        updated_at: seedTax.taxonomy_updated_at
+      };
+    }
+    if (!seenTree.has(seedSlug) && taxSummaryMap.has(seedSlug)) {
+      seenTree.add(seedSlug);
+      treeRows.push({ slug: seedSlug, label: toSafePrimitiveString(keyword.keyword).trim() || seedSlug, pin_count: 0, daily_save_velocity: null, pin_keys: [], ...formatTaxFields(taxSummaryMap.get(seedSlug)) });
+    }
   }
   for (const exp of enrichedExpansions) {
     if (!exp.slug || seenTree.has(exp.slug)) continue;
@@ -250,6 +305,12 @@ export function buildKeywordVisualIntelligenceAndTaxonomy({
   }
   const { category_trees, taxonomy_hierarchy } = buildUnifiedCategoryTrees(treeRows, { pinMetricsByKey });
   const allTrackedSlugs = new Set([...tagStats.keys(), ...(seedSlug ? [seedSlug] : []), ...enrichedExpansions.map((e) => e.slug).filter(Boolean)]);
+  mappedCount = 0; unmappedCount = 0;
+  for (const s of allTrackedSlugs) {
+    const st = taxSummaryMap.get(s)?.taxonomy_status;
+    if (st === 'mapped') mappedCount++;
+    else if (st === 'unmapped') unmappedCount++;
+  }
 
   return {
     expansions: enrichedExpansions,
