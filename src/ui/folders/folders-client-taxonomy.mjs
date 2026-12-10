@@ -1,6 +1,7 @@
 /**
- * Campaign Folders Client Mixin — 6-Surface Taxonomy Studio & Shared Matrix Host (< 450 LOC)
- * All Campaign Taxonomy keys are namespaced `campTax*` (`0` collisions across `folders` bundle).
+ * Campaign Folders Client Mixin — 6-Surface Taxonomy Studio & Shared Matrix Host (< 420 LOC)
+ * Single-load non-reactive WeakMap store (`0-15 ms` local branch drill-down, sort, filter, pagination;
+ * `0` `/taxonomy` HTTP calls after initial surface fetch), 12-col horizontal capsule rail & paginated `Branch Pins`.
  */
 import { getTaxonomyTreeClientMembers } from '../shared/taxonomy-tree-client.mjs';
 
@@ -12,6 +13,10 @@ ${getTaxonomyTreeClientMembers()},
           { key: 'vault', label: 'Displaced Vault' }, { key: 'newborn', label: 'Newborn' },
           { key: 'related', label: 'Related Pins' }, { key: 'keywords_pivots', label: 'Keywords & Pivots' }
         ],
+        campTaxStatusOptions: [
+          { key: 'all', label: 'All' }, { key: 'mapped', label: 'Mapped' },
+          { key: 'standalone', label: 'Standalone' }, { key: 'pending', label: 'Pending' }, { key: 'unmapped', label: 'Unmapped' }
+        ],
         campTaxSurface: 'all',
         campTaxSurfaceCounts: { all: 0, active_serp: 0, vault: 0, newborn: 0, related: 0, keywords_pivots: 0 },
         campTaxTelemetry: {
@@ -19,16 +24,107 @@ ${getTaxonomyTreeClientMembers()},
           mapped_count: 0, unmapped_count: 0, pending_count: 0, fresh_count: 0, stale_count: 0,
           standalone_count: 0, taxonomy_refresh_days: null, effective_taxonomy_refresh_days: 7
         },
-        campTaxCategoryTrees: [], campTaxServerHierarchy: null, campTaxExplorerRows: [], campTaxExplorerTotal: 0,
-        campTaxTreeMode: 'hierarchy', campTaxExpandedBranches: {}, campTaxStandaloneOpen: true,
-        campTaxViewMode: 'terms', campTaxBranchPins: [], campTaxBranchPinsTotal: 0, campTaxBranchPinsLoading: false,
-        campTaxPage: 1, campTaxLimit: 100, campTaxSort: 'velocity', campTaxSearch: '', campTaxTreeFilter: '',
+        campTaxExplorerRows: [], campTaxExplorerTotal: 0,
+        campTaxBreadcrumbs: [], campTaxCapsules: [], campTaxActiveBranch: null, campTaxStatusFilter: 'all',
+        campTaxViewMode: 'terms', campTaxBranchPins: [], campTaxBranchPinsTotal: 0, campTaxBranchPinsPage: 1,
+        campTaxBranchPinsLimit: 48, campTaxBranchPinsTotalPages: 1, campTaxBranchPinsSort: 'velocity', campTaxBranchPinsLoading: false,
+        campTaxPage: 1, campTaxLimit: 50, campTaxSort: 'velocity', campTaxSearch: '', campTaxTreeFilter: '',
         campTaxMatrix: { last_updated_at: null, pairs: [], triplets: [], bridges: [], modifiers: [] },
         campTaxLoading: false, campTaxLoaded: false, campTaxSyncing: false, campTaxTracking: false,
         campTaxSavingCadence: false, campTaxCadenceMode: '', campTaxSelectedTerms: [],
-        _campTaxReqGate: null, _campTaxSearchTimer: null, _campTaxPinsCache: null, _campTaxBranchPinsSeq: 0,
+        _campTaxReqGate: null, _campTaxBranchPinsSeq: 0,
 
+        _campTaxGetStore: (() => {
+          const _campTaxStore = new WeakMap();
+          return function _campTaxGetStore() {
+            const host = (typeof Alpine !== 'undefined' && typeof Alpine.raw === 'function') ? Alpine.raw(this) : this;
+            let st = _campTaxStore.get(host);
+            if (!st) { st = { allRows: [], filteredRows: [], hierarchy: { roots: [], top_niches: [], standalone: null }, nodeMap: new Map(), pinsCache: new Map(), surface: '' }; _campTaxStore.set(host, st); }
+            return st;
+          };
+        })(),
         _campTaxGetGate() { if (!this._campTaxReqGate) this._campTaxReqGate = this.createRequestGate(); return this._campTaxReqGate; },
+        _campTaxEnrichRow(row) {
+          const isSt = this.taxIsStandaloneRow(row);
+          const rawSt = String(row?.taxonomy_status || '').trim().toLowerCase();
+          const normSt = isSt ? 'standalone' : (rawSt === 'mapped' || row?.mapped === true ? 'mapped' : (rawSt === 'unmapped' || rawSt === 'not_found' ? 'unmapped' : 'pending'));
+          const blob = [row?.label || row?.tag || row?.slug, row?.slug, row?.category_tree || row?.parent_branch, row?.source_type].map((x) => String(x || '').trim()).join(' ').toLowerCase();
+          return { ...row, _crumbs: isSt ? [] : this.taxBreadcrumbSegments(row), _isStandalone: isSt, _standaloneUrl: isSt ? this.taxStandaloneUrl(row) : '', _status: normSt, _searchBlob: blob };
+        },
+        _campTaxBuildNodeMap(hierarchy) {
+          const map = new Map();
+          const walk = (list) => {
+            if (!Array.isArray(list)) return;
+            for (const n of list) {
+              if (!n || typeof n !== 'object') continue;
+              const k = this.taxSplitSegments(n.path || n.category_tree || n.name || '').map((s) => s.toLowerCase()).join(' > ');
+              if (k) map.set(k, n);
+              if (Array.isArray(n.children) && n.children.length) walk(n.children);
+            }
+          };
+          walk(hierarchy?.roots);
+          if (hierarchy?.standalone && Number(hierarchy.standalone.annotation_count || 0) > 0) map.set(this.STANDALONE_TREE_KEY, hierarchy.standalone);
+          return map;
+        },
+        _campTaxResolveActiveBranch(st, treeFilter) {
+          const clean = String(treeFilter || '').trim();
+          if (!clean) return null;
+          if (clean === this.STANDALONE_TREE_KEY) {
+            const sn = st.nodeMap.get(this.STANDALONE_TREE_KEY) || st.hierarchy?.standalone;
+            return sn ? { path: this.STANDALONE_TREE_KEY, name: 'Standalone Interests', annotation_count: Number(sn.annotation_count || 0), pin_count: Number(sn.pin_count || 0), velocity_sum: sn.velocity_sum ?? null, max_search_volume: Number(sn.max_search_volume || 0), is_standalone: true } : null;
+          }
+          const k = this.taxSplitSegments(clean).map((s) => s.toLowerCase()).join(' > ');
+          const node = st.nodeMap.get(k) || this.taxFindHierarchyNode(st.hierarchy?.roots, clean);
+          return node ? { path: String(node.path || clean), name: this._taxDecode(node.name || clean), annotation_count: Number(node.annotation_count ?? node.term_count ?? 0), pin_count: Number(node.pin_count ?? 0), velocity_sum: node.velocity_sum ?? null, max_search_volume: Number(node.max_search_volume ?? 0), is_standalone: false } : null;
+        },
+        _campTaxSlicePage() {
+          const st = this._campTaxGetStore(); const lim = Math.max(1, Number(this.campTaxLimit || 50)); const total = st.filteredRows.length;
+          const page = Math.max(1, Math.min(Math.max(1, Math.ceil(total / lim)), Number(this.campTaxPage) || 1));
+          this.campTaxPage = page; this.campTaxExplorerTotal = total; this.campTaxExplorerRows = st.filteredRows.slice((page - 1) * lim, page * lim);
+        },
+        _campTaxRecomputeView(resetPage = true) {
+          const st = this._campTaxGetStore();
+          const tf = String(this.campTaxTreeFilter || '').trim();
+          const sf = String(this.campTaxStatusFilter || 'all').trim().toLowerCase();
+          const q = String(this.campTaxSearch || '').trim().toLowerCase();
+          const sort = String(this.campTaxSort || 'velocity').trim().toLowerCase();
+
+          this.campTaxBreadcrumbs = this.taxActiveBreadcrumbTrail(tf);
+          this.campTaxActiveBranch = this._campTaxResolveActiveBranch(st, tf);
+          const caps = this.taxProgressiveChildCapsules(st.hierarchy, tf);
+          if (!tf) {
+            const pendCnt = Number(this.campTaxTelemetry?.pending_count || 0) + Number(this.campTaxTelemetry?.unmapped_count || 0);
+            if (pendCnt > 0) caps.push({ path: '__needs_sync__', name: 'Pending / Unmapped', depth: 0, annotation_count: pendCnt, pin_count: 0, velocity_sum: null, max_search_volume: 0, child_count: 0, is_standalone: false, is_needs_sync: true });
+          }
+          this.campTaxCapsules = caps;
+
+          const out = [];
+          for (let i = 0; i < st.allRows.length; i++) {
+            const row = st.allRows[i];
+            if (tf && !this.taxMatchesBranch(row.category_tree || row.parent_branch, tf, row._isStandalone)) continue;
+            if (sf === 'mapped' && !(row.taxonomy_status === 'mapped' || row.mapped === true)) continue;
+            if (sf === 'standalone' && !row._isStandalone) continue;
+            if (sf === 'pending' && row._status !== 'pending') continue;
+            if (sf === 'unmapped' && row._status !== 'unmapped') continue;
+            if (sf === 'needs_sync' && row._status !== 'pending' && row._status !== 'unmapped') continue;
+            if (q && row._searchBlob.indexOf(q) === -1) continue;
+            out.push(row);
+          }
+          const velVal = (r) => {
+            const v = r.daily_save_velocity ?? r.velocity_sum ?? r.velocity_avg;
+            return (v !== null && v !== undefined && v !== '' && Number.isFinite(Number(v))) ? Number(v) : -1;
+          };
+          out.sort((a, b) => {
+            if (sort === 'volume') return ((b.search_volume ?? -1) - (a.search_volume ?? -1)) || (velVal(b) - velVal(a));
+            if (sort === 'pins' || sort === 'pin_count') return (Number(b.pin_count || 0) - Number(a.pin_count || 0)) || (velVal(b) - velVal(a));
+            if (sort === 'saves') return ((b.avg_saves ?? -1) - (a.avg_saves ?? -1)) || (velVal(b) - velVal(a));
+            if (sort === 'keywords' || sort === 'keyword_overlap') return (Number(b.kw_count || b.keyword_overlap_count || 0) - Number(a.kw_count || a.keyword_overlap_count || 0)) || (velVal(b) - velVal(a));
+            return (velVal(b) - velVal(a)) || (Number(b.pin_count || 0) - Number(a.pin_count || 0)) || ((b.search_volume ?? -1) - (a.search_volume ?? -1));
+          });
+          st.filteredRows = out;
+          if (resetPage) this.campTaxPage = 1;
+          this._campTaxSlicePage();
+        },
 
         async fetchCampaignTaxonomy(options = {}) {
           if (!this.activeFolderId) return;
@@ -36,13 +132,8 @@ ${getTaxonomyTreeClientMembers()},
           const req = this._campTaxGetGate().next();
           this.campTaxLoading = true;
           try {
-            const params = new URLSearchParams({
-              surface: this.campTaxSurface || 'all', sort: this.campTaxSort || 'velocity',
-              page: String(Math.max(1, Number(this.campTaxPage) || 1)), limit: String(this.campTaxLimit || 100)
-            });
-            if (String(this.campTaxTreeFilter || '').trim()) params.set('tree', String(this.campTaxTreeFilter).trim());
-            if (String(this.campTaxSearch || '').trim()) params.set('q', String(this.campTaxSearch).trim());
-
+            const params = new URLSearchParams({ surface: this.campTaxSurface || 'all', sort: 'velocity', page: '1', limit: String(this.campTaxLimit || 50) });
+            if (options.refresh) params.set('refresh', 'true');
             const url = '/api/folders/' + encodeURIComponent(this.activeFolderId) + '/taxonomy?' + params.toString();
             const res = await (window.safeApiFetch || fetch)(url, req.signal ? { signal: req.signal } : {});
             if (!req.isCurrent()) return;
@@ -50,37 +141,36 @@ ${getTaxonomyTreeClientMembers()},
             if (!req.isCurrent()) return;
             if (res.ok && data.success !== false) {
               const sc = (data.surface_counts && typeof data.surface_counts === 'object') ? data.surface_counts : {};
-              this.campTaxSurfaceCounts = {
-                all: Number(sc.all || 0), active_serp: Number(sc.active_serp || 0), vault: Number(sc.vault || 0),
-                newborn: Number(sc.newborn || 0), related: Number(sc.related || 0), keywords_pivots: Number(sc.keywords_pivots || 0)
-              };
+              this.campTaxSurfaceCounts = { all: Number(sc.all || 0), active_serp: Number(sc.active_serp || 0), vault: Number(sc.vault || 0), newborn: Number(sc.newborn || 0), related: Number(sc.related || 0), keywords_pivots: Number(sc.keywords_pivots || 0) };
               const tel = (data.telemetry && typeof data.telemetry === 'object') ? data.telemetry : {};
-              const hier = (data.taxonomy_hierarchy && typeof data.taxonomy_hierarchy === 'object') ? data.taxonomy_hierarchy : null;
-              this.campTaxServerHierarchy = hier;
+              const rawHier = (data.taxonomy_hierarchy && typeof data.taxonomy_hierarchy === 'object') ? data.taxonomy_hierarchy : null;
+              const rawTrees = Array.isArray(data.category_trees) ? data.category_trees : [];
               this.campTaxTelemetry = {
                 last_synced_at: tel.last_synced_at || null, latest_cache_updated_at: tel.latest_cache_updated_at || null,
                 total_unique_slugs: Number(tel.total_unique_slugs || 0), mapped_count: Number(tel.mapped_count || 0),
                 unmapped_count: Number(tel.unmapped_count || 0), pending_count: Number(tel.pending_count || 0),
                 fresh_count: Number(tel.fresh_count || 0), stale_count: Number(tel.stale_count || 0),
-                standalone_count: Number(tel.standalone_count ?? hier?.standalone?.annotation_count ?? hier?.standalone?.count ?? 0),
+                standalone_count: Number(tel.standalone_count ?? rawHier?.standalone?.annotation_count ?? rawHier?.standalone?.count ?? 0),
                 taxonomy_refresh_days: tel.taxonomy_refresh_days ?? null,
                 effective_taxonomy_refresh_days: Number(tel.effective_taxonomy_refresh_days ?? this.getEffectiveTaxonomyRefreshDays())
               };
               const rawCad = tel.taxonomy_refresh_days;
               this.campTaxCadenceMode = (rawCad !== null && rawCad !== undefined && [0, 7, 14, 30].includes(Number(rawCad))) ? String(Number(rawCad)) : '';
-              this.campTaxCategoryTrees = Array.isArray(data.category_trees) ? data.category_trees : [];
               const exp = (data.explorer && typeof data.explorer === 'object') ? data.explorer : {};
-              this.campTaxExplorerRows = Array.isArray(exp.rows) ? exp.rows : [];
-              this.campTaxExplorerTotal = Number(exp.total || 0);
-              this.campTaxPage = Math.max(1, Number(exp.page || this.campTaxPage || 1));
+              const rawAll = Array.isArray(exp.all_rows) ? exp.all_rows : (Array.isArray(exp.rows) ? exp.rows : []);
+              const enriched = rawAll.map((r) => this._campTaxEnrichRow(r));
+              const normHier = this.taxNormalizeHierarchy(rawHier, enriched, rawTrees, null);
+              const st = this._campTaxGetStore();
+              st.allRows = enriched; st.hierarchy = normHier; st.nodeMap = this._campTaxBuildNodeMap(normHier);
+              if (options.refresh || st.surface !== this.campTaxSurface) { st.pinsCache = new Map(); st.surface = this.campTaxSurface; }
               const mat = (data.matrix && typeof data.matrix === 'object') ? data.matrix : {};
               this.campTaxMatrix = {
                 last_updated_at: mat.last_updated_at || tel.last_synced_at || tel.latest_cache_updated_at || null,
                 pairs: Array.isArray(mat.pairs) ? mat.pairs : [], triplets: Array.isArray(mat.triplets) ? mat.triplets : [],
                 bridges: Array.isArray(mat.bridges) ? mat.bridges : [], modifiers: Array.isArray(mat.modifiers) ? mat.modifiers : []
               };
+              this._campTaxRecomputeView(Boolean(options.resetPage));
               this.campTaxLoaded = true;
-              if (!this._campTaxPinsCache) this._campTaxPinsCache = new Map();
               this.sharedMatrixTreeFilter = this.campTaxTreeFilter;
               if (typeof this.syncSharedMatrixSelection === 'function') this.syncSharedMatrixSelection();
             } else { this.showToast(data.message || data.error || 'Failed to load campaign taxonomy', 'error'); }
@@ -90,137 +180,121 @@ ${getTaxonomyTreeClientMembers()},
           } finally { if (req.isCurrent()) { this.campTaxLoading = false; this._refreshIcons(); } }
         },
 
-        campTaxHierarchy() { return this.taxNormalizeHierarchy(this.campTaxServerHierarchy, this.campTaxExplorerRows, this.campTaxCategoryTrees, null); },
-        campTaxFlatTreeNodes() { return this.taxFlattenHierarchy(this.campTaxHierarchy().roots, this.campTaxExpandedBranches); },
-        campTaxTopNiches() { return this.campTaxHierarchy().top_niches; },
-        campTaxStandaloneBucket() {
-          const st = this.campTaxHierarchy().standalone;
-          if (st && st.annotation_count > 0) return st;
-          const cnt = Number(this.campTaxTelemetry?.standalone_count || 0);
-          return cnt > 0 ? { path: this.STANDALONE_TREE_KEY, name: 'Standalone Interests', annotation_count: cnt, pin_count: 0, velocity_sum: null } : null;
+        _campTaxResetBranchPins() {
+          this._campTaxBranchPinsSeq += 1; this.campTaxBranchPins = []; this.campTaxBranchPinsTotal = 0;
+          this.campTaxBranchPinsPage = 1; this.campTaxBranchPinsTotalPages = 1; this.campTaxBranchPinsLoading = false;
         },
-        campTaxBranchCount() { return this.campTaxTopNiches().length || this.campTaxCategoryTrees.length; },
-        campTaxToggleBranch(path) {
-          const p = String(path || '').trim();
-          if (!p) return;
-          const node = this.campTaxFlatTreeNodes().find((n) => n.path === p);
-          const cur = this.taxIsExpanded(p, node ? node.depth : 0, this.campTaxExpandedBranches);
-          this.campTaxExpandedBranches = { ...this.campTaxExpandedBranches, [p]: !cur };
+        campTaxBranchPinsBadgeCount() {
+          return Number(this.campTaxBranchPinsTotal || 0) > 0 ? Number(this.campTaxBranchPinsTotal) : (this.campTaxActiveBranch ? Number(this.campTaxActiveBranch.pin_count || 0) : 0);
+        },
+        campTaxCapsuleMetric(cap) {
+          if (!cap) return '';
+          if (cap.is_needs_sync || this.campTaxSurface === 'keywords_pivots') { const n = Number(cap.annotation_count || 0); return this.formatNumber(n) + (n === 1 ? ' term' : ' terms'); }
+          const pc = Number(cap.pin_count || 0);
+          if (pc > 0) return this.formatNumber(pc) + (pc === 1 ? ' pin' : ' pins');
+          const ac = Number(cap.annotation_count || 0);
+          return this.formatNumber(ac) + (ac === 1 ? ' term' : ' terms');
         },
         campTaxSetViewMode(mode) {
           this.campTaxViewMode = mode === 'pins' ? 'pins' : 'terms';
-          if (this.campTaxViewMode === 'pins' && this.campTaxTreeFilter) this.campTaxFetchBranchPins(this.campTaxTreeFilter);
+          if (this.campTaxViewMode === 'pins' && this.campTaxTreeFilter && this.campTaxBranchPins.length === 0) this.campTaxFetchBranchPins(this.campTaxTreeFilter, { resetPage: true });
           this._refreshIcons();
         },
         campTaxInspectBranchPins(tree) {
-          const clean = String(tree || '').trim();
-          if (!clean) return;
+          const clean = String(tree || '').trim(); if (!clean) return;
           const changed = this.campTaxTreeFilter !== clean;
           this.campTaxTreeFilter = clean; this.sharedMatrixTreeFilter = clean; this.campTaxViewMode = 'pins';
-          if (changed) { this.campTaxSelectedTerms = []; this.fetchCampaignTaxonomy({ resetPage: true }); }
-          this.campTaxFetchBranchPins(clean);
+          if (changed) { this.campTaxSelectedTerms = []; this._campTaxResetBranchPins(); this._campTaxRecomputeView(true); if (typeof this.syncSharedMatrixSelection === 'function') this.syncSharedMatrixSelection(); }
+          this.campTaxFetchBranchPins(clean, { resetPage: true });
         },
-        async campTaxFetchBranchPins(treeOverride = null) {
+        async campTaxFetchBranchPins(treeOverride = null, options = {}) {
           const tree = String(treeOverride ?? this.campTaxTreeFilter ?? '').trim();
-          if (!this.activeFolderId || !tree) { this.campTaxBranchPins = []; this.campTaxBranchPinsTotal = 0; this.campTaxBranchPinsLoading = false; return []; }
+          if (!this.activeFolderId || !tree) { this._campTaxResetBranchPins(); return []; }
           const surf = this.campTaxSurface || 'all';
-          const cacheKey = 'branch|' + surf + '|' + tree.toLowerCase();
-          if (this._campTaxPinsCache && this._campTaxPinsCache.has(cacheKey)) {
-            const hit = this._campTaxPinsCache.get(cacheKey);
-            this.campTaxBranchPins = hit.pins; this.campTaxBranchPinsTotal = hit.total; this.campTaxBranchPinsLoading = false;
-            this._refreshIcons(); return hit.pins;
+          const sort = String(options.sort ?? this.campTaxBranchPinsSort ?? 'velocity').trim().toLowerCase() || 'velocity';
+          const lim = Math.max(1, Math.min(100, Number(this.campTaxBranchPinsLimit || 48)));
+          const page = options.resetPage ? 1 : Math.max(1, Number(options.page ?? this.campTaxBranchPinsPage) || 1);
+          this.campTaxBranchPinsSort = sort; this.campTaxBranchPinsPage = page;
+          const st = this._campTaxGetStore();
+          const cacheKey = 'branch|' + surf + '|' + tree.toLowerCase() + '|s:' + sort + '|p:' + page + '|l:' + lim;
+          if (!options.refresh && st.pinsCache.has(cacheKey)) {
+            const hit = st.pinsCache.get(cacheKey);
+            this.campTaxBranchPins = hit.pins; this.campTaxBranchPinsTotal = hit.total; this.campTaxBranchPinsTotalPages = hit.total_pages;
+            this.campTaxBranchPinsLoading = false; this._refreshIcons(); return hit.pins;
           }
           const seq = ++this._campTaxBranchPinsSeq;
           this.campTaxBranchPinsLoading = true; this.campTaxBranchPins = [];
           try {
-            const qs = new URLSearchParams({ surface: surf, tree, limit: '48' });
+            const qs = new URLSearchParams({ surface: surf, tree, page: String(page), limit: String(lim), sort });
+            if (options.refresh) qs.set('refresh', 'true');
             const res = await (window.safeApiFetch || fetch)('/api/folders/' + encodeURIComponent(this.activeFolderId) + '/taxonomy/pins?' + qs.toString());
             if (seq !== this._campTaxBranchPinsSeq) return [];
             const data = await res.json().catch(() => ({}));
             if (seq !== this._campTaxBranchPinsSeq) return [];
             const pins = (res.ok && Array.isArray(data.pins)) ? data.pins : [];
             const total = Number(data.total ?? pins.length);
-            if (!this._campTaxPinsCache) this._campTaxPinsCache = new Map();
-            this._campTaxPinsCache.set(cacheKey, { pins, total });
-            this.campTaxBranchPins = pins; this.campTaxBranchPinsTotal = total;
+            const totalPages = Math.max(1, Number(data.total_pages ?? Math.ceil(total / lim)) || 1);
+            st.pinsCache.set(cacheKey, { pins, total, total_pages: totalPages });
+            this.campTaxBranchPins = pins; this.campTaxBranchPinsTotal = total; this.campTaxBranchPinsTotalPages = totalPages;
             return pins;
           } catch (_) {
-            if (seq === this._campTaxBranchPinsSeq) { this.campTaxBranchPins = []; this.campTaxBranchPinsTotal = 0; }
+            if (seq === this._campTaxBranchPinsSeq) { this.campTaxBranchPins = []; this.campTaxBranchPinsTotal = 0; this.campTaxBranchPinsTotalPages = 1; }
             return [];
           } finally { if (seq === this._campTaxBranchPinsSeq) { this.campTaxBranchPinsLoading = false; this._refreshIcons(); } }
         },
-        campTaxBranchPinHref(pin) {
-          return (pin?.internal_pin_href && String(pin.internal_pin_href).startsWith('/pin/')) ? String(pin.internal_pin_href) : this.sharedMatrixPinHref(pin);
+        campTaxSetBranchPinsSort(sort) {
+          const clean = ['velocity', 'saves', 'age'].includes(String(sort || '').trim().toLowerCase()) ? String(sort).trim().toLowerCase() : 'velocity';
+          this.campTaxBranchPinsSort = clean; if (this.campTaxTreeFilter) this.campTaxFetchBranchPins(this.campTaxTreeFilter, { sort: clean, resetPage: true });
         },
+        campTaxSetBranchPinsPage(page) {
+          const safe = Math.max(1, Math.min(Number(this.campTaxBranchPinsTotalPages || 1), Number(page) || 1));
+          if (safe !== this.campTaxBranchPinsPage && this.campTaxTreeFilter) this.campTaxFetchBranchPins(this.campTaxTreeFilter, { page: safe });
+        },
+        campTaxBranchPinHref(pin) { return (pin?.internal_pin_href && String(pin.internal_pin_href).startsWith('/pin/')) ? String(pin.internal_pin_href) : this.sharedMatrixPinHref(pin); },
+        campTaxPinDate(raw) { if (!raw) return ''; const ts = Date.parse(raw); return Number.isFinite(ts) ? new Date(ts).toISOString().slice(0, 10) : ''; },
         campTaxSetSurface(surface) {
-          const next = String(surface || 'all').trim();
-          if (!next) return;
-          this.campTaxSurface = next; this.campTaxSelectedTerms = []; this._campTaxPinsCache = new Map();
-          this.campTaxBranchPins = []; this.campTaxBranchPinsTotal = 0;
-          this.fetchCampaignTaxonomy({ resetPage: true });
-          if (this.campTaxViewMode === 'pins' && this.campTaxTreeFilter) this.campTaxFetchBranchPins(this.campTaxTreeFilter);
+          const next = String(surface || 'all').trim(); if (!next) return;
+          this.campTaxSurface = next; this.campTaxSelectedTerms = []; this._campTaxGetStore().pinsCache = new Map(); this._campTaxResetBranchPins();
+          this.fetchCampaignTaxonomy({ resetPage: true }); if (this.campTaxViewMode === 'pins' && this.campTaxTreeFilter) this.campTaxFetchBranchPins(this.campTaxTreeFilter, { resetPage: true });
         },
-        campTaxSelectTree(tree) {
-          const clean = String(tree || '').trim();
-          this.campTaxTreeFilter = this.campTaxTreeFilter === clean ? '' : clean;
-          this.sharedMatrixTreeFilter = this.campTaxTreeFilter; this.campTaxSelectedTerms = [];
-          this._campTaxBranchPinsSeq += 1; this.campTaxBranchPins = []; this.campTaxBranchPinsTotal = 0; this.campTaxBranchPinsLoading = false;
-          this.fetchCampaignTaxonomy({ resetPage: true });
-          if (this.campTaxViewMode === 'pins' && this.campTaxTreeFilter) this.campTaxFetchBranchPins(this.campTaxTreeFilter);
+        campTaxClickCapsule(cap) { if (!cap) return; if (cap.is_needs_sync) this.campTaxSetStatusFilter(this.campTaxStatusFilter === 'needs_sync' ? 'all' : 'needs_sync'); else this.campTaxSelectTree(cap.path); },
+        _campTaxApplyTreeNav(next) {
+          this.campTaxTreeFilter = next;
+          if (next && ['standalone', 'pending', 'unmapped', 'needs_sync'].includes(this.campTaxStatusFilter)) this.campTaxStatusFilter = 'all';
+          this.sharedMatrixTreeFilter = next; this.campTaxSelectedTerms = []; this._campTaxResetBranchPins(); this._campTaxRecomputeView(true);
+          if (typeof this.syncSharedMatrixSelection === 'function') this.syncSharedMatrixSelection();
+          if (this.campTaxViewMode === 'pins' && next) this.campTaxFetchBranchPins(next, { resetPage: true });
+        },
+        campTaxJumpToTree(tree) { const clean = String(tree || '').trim(); if (clean !== this.campTaxTreeFilter) this._campTaxApplyTreeNav(clean); },
+        campTaxSelectTree(tree) { const clean = String(tree || '').trim(); this._campTaxApplyTreeNav(this.campTaxTreeFilter === clean ? '' : clean); },
+        campTaxSetStatusFilter(status) {
+          const clean = ['all', 'mapped', 'standalone', 'pending', 'unmapped', 'needs_sync'].includes(String(status || '').trim().toLowerCase()) ? String(status).trim().toLowerCase() : 'all';
+          this.campTaxStatusFilter = clean;
+          if (((clean === 'pending' || clean === 'unmapped' || clean === 'needs_sync') && this.campTaxTreeFilter) || (clean === 'standalone' && this.campTaxTreeFilter && this.campTaxTreeFilter !== this.STANDALONE_TREE_KEY)) {
+            this.campTaxTreeFilter = ''; this.sharedMatrixTreeFilter = ''; this._campTaxResetBranchPins(); if (typeof this.syncSharedMatrixSelection === 'function') this.syncSharedMatrixSelection();
+          }
+          this.campTaxSelectedTerms = []; this._campTaxRecomputeView(true);
         },
         campTaxClearTreeFilter() {
-          if (!this.campTaxTreeFilter && !this.sharedMatrixTreeFilter) return;
-          this.campTaxTreeFilter = ''; this.sharedMatrixTreeFilter = '';
-          this.campTaxBranchPins = []; this.campTaxBranchPinsTotal = 0;
-          this.fetchCampaignTaxonomy({ resetPage: true });
+          if (!this.campTaxTreeFilter && !this.sharedMatrixTreeFilter && this.campTaxStatusFilter === 'all') return;
+          this.campTaxStatusFilter = 'all'; this._campTaxApplyTreeNav('');
         },
-        campTaxOnSearchInput() {
-          if (this._campTaxSearchTimer) clearTimeout(this._campTaxSearchTimer);
-          this._campTaxSearchTimer = setTimeout(() => { this.campTaxSelectedTerms = []; this.fetchCampaignTaxonomy({ resetPage: true }); }, 220);
+        campTaxOnSearchInput() { this.campTaxSelectedTerms = []; this._campTaxRecomputeView(true); },
+        campTaxOnSortChange() { this._campTaxRecomputeView(true); },
+        campTaxTotalPages() { return Math.max(1, Math.ceil(Number(this.campTaxExplorerTotal || 0) / Math.max(1, Number(this.campTaxLimit || 50)))); },
+        campTaxSetPage(page) { const safe = Math.max(1, Math.min(this.campTaxTotalPages(), Number(page) || 1)); if (safe === this.campTaxPage) return; this.campTaxPage = safe; this.campTaxSelectedTerms = []; this._campTaxSlicePage(); },
+        campTaxVelCls(v) { return (v !== null && v !== undefined && v !== '' && Number(v) > 0) ? 'bg-emerald-50 text-emerald-700 dark:bg-emerald-950/60 dark:text-emerald-400 border border-emerald-200 dark:border-emerald-800' : 'bg-slate-100 dark:bg-slate-800 text-slate-600 dark:text-slate-400'; },
+        campTaxCapsuleCls(cap) {
+          if (cap?.is_needs_sync) return this.campTaxStatusFilter === 'needs_sync' ? 'bg-slate-900 text-white border-slate-900 dark:bg-slate-100 dark:text-slate-900 dark:border-slate-100' : 'bg-amber-50 dark:bg-amber-950/60 text-amber-700 dark:text-amber-400 border-amber-200 dark:border-amber-800 hover:border-slate-400';
+          return this.campTaxTreeFilter === cap?.path ? 'bg-slate-900 text-white border-slate-900 dark:bg-slate-100 dark:text-slate-900 dark:border-slate-100' : 'bg-slate-50 dark:bg-slate-950 text-slate-800 dark:text-slate-200 border-slate-200 dark:border-slate-800 hover:border-slate-400 dark:hover:border-slate-600';
         },
-        campTaxOnSortChange() { this.fetchCampaignTaxonomy({ resetPage: true }); },
-        campTaxTotalPages() { return Math.max(1, Math.ceil(Number(this.campTaxExplorerTotal || 0) / Math.max(1, Number(this.campTaxLimit || 100)))); },
-        campTaxSetPage(page) {
-          const safe = Math.max(1, Math.min(this.campTaxTotalPages(), Number(page) || 1));
-          if (safe === this.campTaxPage) return;
-          this.campTaxPage = safe; this.campTaxSelectedTerms = [];
-          this.fetchCampaignTaxonomy({ resetPage: false });
-        },
-        campTaxVelCls(v) {
-          return (v !== null && v !== undefined && v !== '' && Number(v) > 0)
-            ? 'bg-emerald-50 text-emerald-700 dark:bg-emerald-950/60 dark:text-emerald-400 border border-emerald-200 dark:border-emerald-800'
-            : 'bg-slate-100 dark:bg-slate-800 text-slate-600 dark:text-slate-400';
-        },
-        campTaxTreeVelCls(v, active) {
-          if (active) return 'opacity-85';
-          return (v !== null && v !== undefined && v !== '' && Number(v) > 0) ? 'text-emerald-700 dark:text-emerald-400' : 'text-slate-500 dark:text-slate-400';
-        },
-        campTaxPillCls(active) {
-          return active ? 'bg-slate-900 text-white border-slate-900 dark:bg-slate-100 dark:text-slate-900 dark:border-slate-100 font-semibold' : 'bg-white dark:bg-slate-900 text-slate-700 dark:text-slate-300 border-slate-200 dark:border-slate-800 hover:bg-slate-100 dark:hover:bg-slate-800';
-        },
+        campTaxPillCls(active) { return active ? 'bg-slate-900 text-white border-slate-900 dark:bg-slate-100 dark:text-slate-900 dark:border-slate-100 font-semibold' : 'bg-white dark:bg-slate-900 text-slate-700 dark:text-slate-300 border-slate-200 dark:border-slate-800 hover:bg-slate-100 dark:hover:bg-slate-800'; },
         campTaxSegBtnCls(active) { return active ? 'bg-slate-900 text-white dark:bg-slate-100 dark:text-slate-900 font-semibold' : 'text-slate-600 dark:text-slate-400 hover:text-slate-900 dark:hover:text-slate-100'; },
-        campTaxTreeRowCls(tree) { return this.campTaxTreeFilter === tree ? 'bg-slate-900 text-white dark:bg-slate-100 dark:text-slate-900' : 'hover:bg-slate-50 dark:hover:bg-slate-800/60 text-slate-900 dark:text-slate-100'; },
-        campTaxCrumbCls(path) {
-          return this.campTaxTreeFilter === path
-            ? 'bg-slate-900 text-white dark:bg-slate-100 dark:text-slate-900 border-slate-900 dark:border-slate-100'
-            : 'bg-slate-50 dark:bg-slate-950 text-slate-700 dark:text-slate-300 border-slate-200 dark:border-slate-800 hover:border-slate-400';
-        },
-        campTaxBarTrackCls(path) { return this.campTaxTreeFilter === path ? 'bg-white/20 dark:bg-slate-900/20' : 'bg-slate-200 dark:bg-slate-800'; },
-        campTaxBarFillCls(path) { return this.campTaxTreeFilter === path ? 'bg-white dark:bg-slate-900' : 'bg-slate-700 dark:bg-slate-300'; },
-        campTaxVolCls(row) {
-          return this.sharedMatrixVolumeIsMapped(row?.search_volume, row?.taxonomy_status)
-            ? 'font-semibold text-slate-900 dark:text-slate-100'
-            : 'px-1.5 py-0.2 rounded text-[10px] font-sans bg-slate-100 dark:bg-slate-800 text-slate-500 dark:text-slate-400';
-        },
+        campTaxCrumbCls(path) { return this.campTaxTreeFilter === path ? 'bg-slate-900 text-white dark:bg-slate-100 dark:text-slate-900 border-slate-900 dark:border-slate-100' : 'bg-slate-50 dark:bg-slate-950 text-slate-700 dark:text-slate-300 border-slate-200 dark:border-slate-800 hover:border-slate-400'; },
+        campTaxVolCls(row) { return this.sharedMatrixVolumeIsMapped(row?.search_volume, row?.taxonomy_status) ? 'font-semibold text-slate-900 dark:text-slate-100' : 'px-1.5 py-0.2 rounded text-[10px] font-sans bg-slate-100 dark:bg-slate-800 text-slate-500 dark:text-slate-400'; },
         radioBtnCls(active) { return active ? 'bg-white dark:bg-slate-800 text-slate-900 dark:text-slate-100 font-semibold shadow-xs' : 'text-slate-600 dark:text-slate-400 hover:text-slate-900 dark:hover:text-slate-100'; },
-        windowDeltaCls(val, allowAll = true) {
-          if (val === null || val === undefined) return 'text-slate-500 dark:text-slate-400';
-          return ((!allowAll || this.selectedTimeWindow !== 'all') && Number(val) > 0) ? 'text-emerald-700 dark:text-emerald-400' : 'text-slate-900 dark:text-slate-100';
-        },
-        pinHref(pinId) {
-          const fid = this.activeFolder?.id || this.activeFolderId || '';
-          return '/pin/' + encodeURIComponent(String(pinId || '')) + (fid ? ('?folder_id=' + encodeURIComponent(String(fid))) : '');
-        },
+        windowDeltaCls(val, allowAll = true) { if (val === null || val === undefined) return 'text-slate-500 dark:text-slate-400'; return ((!allowAll || this.selectedTimeWindow !== 'all') && Number(val) > 0) ? 'text-emerald-700 dark:text-emerald-400' : 'text-slate-900 dark:text-slate-100'; },
+        pinHref(pinId) { const fid = this.activeFolder?.id || this.activeFolderId || ''; return '/pin/' + encodeURIComponent(String(pinId || '')) + (fid ? ('?folder_id=' + encodeURIComponent(String(fid))) : ''); },
         vaLabel(va) { return (typeof va === 'object' && va !== null) ? String(va.name || va.tag || va.label || va.term || '') : String(va || ''); },
         scopePinCount(key) {
           const s = this.crossoverData?.summary || {}; const pins = this.crossoverData?.all_pins || [];
@@ -236,8 +310,7 @@ ${getTaxonomyTreeClientMembers()},
         },
         campTaxFormatUpdated() {
           const raw = this.campTaxTelemetry?.last_synced_at || this.campTaxTelemetry?.latest_cache_updated_at || this.activeFolder?.taxonomy_last_synced_at || '';
-          const ts = Date.parse(raw);
-          if (!Number.isFinite(ts)) return 'Not synced yet';
+          const ts = Date.parse(raw); if (!Number.isFinite(ts)) return 'Not synced yet';
           const mins = Math.max(0, Math.floor((Date.now() - ts) / 60000));
           if (mins < 1) return 'Updated just now';
           if (mins < 60) return 'Updated ' + mins + 'm ago';
@@ -247,23 +320,11 @@ ${getTaxonomyTreeClientMembers()},
           return days < 30 ? ('Updated ' + days + 'd ago') : ('Updated ' + new Date(ts).toISOString().slice(0, 10));
         },
         campTaxIsSelected(label) { const c = String(label || '').trim(); return Boolean(c && this.campTaxSelectedTerms.includes(c)); },
-        campTaxToggleRow(label) {
-          const clean = String(label || '').trim(); if (!clean) return;
-          this.campTaxSelectedTerms = this.campTaxSelectedTerms.includes(clean) ? this.campTaxSelectedTerms.filter((t) => t !== clean) : [...this.campTaxSelectedTerms, clean];
-        },
-        campTaxAllVisibleSelected() {
-          const rows = Array.isArray(this.campTaxExplorerRows) ? this.campTaxExplorerRows : [];
-          return rows.length > 0 && rows.every((r) => this.campTaxSelectedTerms.includes(String(r?.label || '').trim()));
-        },
-        campTaxToggleSelectAll() {
-          const rows = Array.isArray(this.campTaxExplorerRows) ? this.campTaxExplorerRows : []; if (!rows.length) return;
-          this.campTaxSelectedTerms = this.campTaxAllVisibleSelected() ? [] : Array.from(new Set(rows.map((r) => String(r?.label || '').trim()).filter(Boolean)));
-        },
+        campTaxToggleRow(label) { const c = String(label || '').trim(); if (!c) return; this.campTaxSelectedTerms = this.campTaxSelectedTerms.includes(c) ? this.campTaxSelectedTerms.filter((t) => t !== c) : [...this.campTaxSelectedTerms, c]; },
+        campTaxAllVisibleSelected() { const rows = Array.isArray(this.campTaxExplorerRows) ? this.campTaxExplorerRows : []; return rows.length > 0 && rows.every((r) => this.campTaxSelectedTerms.includes(String(r?.label || '').trim())); },
+        campTaxToggleSelectAll() { const rows = Array.isArray(this.campTaxExplorerRows) ? this.campTaxExplorerRows : []; if (!rows.length) return; this.campTaxSelectedTerms = this.campTaxAllVisibleSelected() ? [] : Array.from(new Set(rows.map((r) => String(r?.label || '').trim()).filter(Boolean))); },
         campTaxClearSelection() { this.campTaxSelectedTerms = []; },
-        campTaxCopySelected() {
-          const terms = (this.campTaxSelectedTerms || []).map((t) => this.decodeText(t)).filter(Boolean);
-          if (terms.length && typeof window !== 'undefined' && window.PAE?.copyText) window.PAE.copyText(terms.join('\\n'), { toast: true, successMessage: 'Copied ' + terms.length + ' term(s)' });
-        },
+        campTaxCopySelected() { const terms = (this.campTaxSelectedTerms || []).map((t) => this.decodeText(t)).filter(Boolean); if (terms.length && typeof window !== 'undefined' && window.PAE?.copyText) window.PAE.copyText(terms.join('\\n'), { toast: true, successMessage: 'Copied ' + terms.length + ' term(s)' }); },
         async campTaxTrackSelected() {
           if (!this.activeFolderId || this.campTaxTracking) return;
           const terms = Array.from(new Set((this.campTaxSelectedTerms || []).map((t) => this.decodeText(t).trim()).filter(Boolean)));
@@ -274,13 +335,13 @@ ${getTaxonomyTreeClientMembers()},
             const data = await res.json().catch(() => ({}));
             if (res.ok && data.success !== false) {
               const ls = new Set(terms.map((t) => t.toLowerCase()));
-              this.campTaxExplorerRows = (this.campTaxExplorerRows || []).map((r) => ls.has(this.decodeText(r?.label || '').trim().toLowerCase()) ? { ...r, is_tracked_keyword: true } : r);
-              this.campTaxSelectedTerms = [];
+              const st = this._campTaxGetStore();
+              st.allRows = st.allRows.map((r) => ls.has(this.decodeText(r?.label || '').trim().toLowerCase()) ? { ...r, is_tracked_keyword: true } : r);
+              this._campTaxRecomputeView(false); this.campTaxSelectedTerms = [];
               this.showToast('Tracked ' + (Number(data.added_count ?? data.added ?? terms.length) || terms.length) + ' keyword(s) in this campaign', 'success');
               this.loadActiveFolder(false).catch(() => {});
             } else { this.showToast(data.message || data.error || 'Failed to track keywords', 'error'); }
-          } catch (err) { this.showToast('Track keywords failed: ' + err.message, 'error'); }
-          finally { this.campTaxTracking = false; }
+          } catch (err) { this.showToast('Track keywords failed: ' + err.message, 'error'); } finally { this.campTaxTracking = false; }
         },
         async campTaxSaveCadence(rawMode) {
           if (!this.activeFolderId || this.campTaxSavingCadence) return;
@@ -296,8 +357,7 @@ ${getTaxonomyTreeClientMembers()},
               this.campTaxTelemetry = { ...this.campTaxTelemetry, taxonomy_refresh_days: numericVal, effective_taxonomy_refresh_days: this.getEffectiveTaxonomyRefreshDays() };
               this.showToast('Taxonomy refresh cadence updated', 'success');
             } else { this.showToast(data.message || data.error || 'Failed to update cadence', 'error'); }
-          } catch (err) { this.showToast('Cadence update error: ' + err.message, 'error'); }
-          finally { this.campTaxSavingCadence = false; }
+          } catch (err) { this.showToast('Cadence update error: ' + err.message, 'error'); } finally { this.campTaxSavingCadence = false; }
         },
         async campTaxTriggerSync(forceRefresh = false) {
           if (!this.activeFolderId || this.campTaxSyncing) return;
@@ -308,12 +368,11 @@ ${getTaxonomyTreeClientMembers()},
             if (res.ok && data.success !== false) {
               const mode = String(data.execution_mode || (data.queued ? 'fleet' : 'direct'));
               this.showToast(data.message || (mode === 'fleet' ? 'Taxonomy sync dispatched to background fleet' : 'Campaign taxonomy synced'), 'success');
-              if (mode === 'direct' || !data.queued) { this._campTaxPinsCache = new Map(); await this.fetchCampaignTaxonomy({ resetPage: false }); }
+              if (mode === 'direct' || !data.queued) { this._campTaxGetStore().pinsCache = new Map(); await this.fetchCampaignTaxonomy({ resetPage: false, refresh: true }); }
             } else if (res.status === 503 || data.error === 'GITHUB_TOKEN_MISSING') {
               this.showToast('Fleet taxonomy sync unavailable: automation credentials are not configured.', 'error');
             } else { this.showToast(data.message || data.error || 'Failed to sync taxonomy', 'error'); }
-          } catch (err) { this.showToast('Taxonomy sync error: ' + err.message, 'error'); }
-          finally { this.campTaxSyncing = false; this._refreshIcons(); }
+          } catch (err) { this.showToast('Taxonomy sync error: ' + err.message, 'error'); } finally { this.campTaxSyncing = false; this._refreshIcons(); }
         },
         async campTaxFetchMatrixPins(row) {
           if (!this.activeFolderId || !row) return [];
@@ -321,15 +380,15 @@ ${getTaxonomyTreeClientMembers()},
           const tagsList = Array.isArray(row.tags) && row.tags.length ? row.tags : (row.label ? [row.label] : []);
           const tagsParam = tagsList.map((t) => String(t || '').trim()).filter(Boolean).join('|');
           if (!tagsParam) return Array.isArray(row.pins) ? row.pins : [];
-          const cacheKey = (this.campTaxSurface || 'all') + '|' + mode + '|' + tagsParam.toLowerCase();
-          if (this._campTaxPinsCache && this._campTaxPinsCache.has(cacheKey)) return this._campTaxPinsCache.get(cacheKey);
+          const st = this._campTaxGetStore();
+          const cacheKey = 'matrix|' + (this.campTaxSurface || 'all') + '|' + mode + '|' + tagsParam.toLowerCase();
+          if (st.pinsCache.has(cacheKey)) return st.pinsCache.get(cacheKey);
           try {
             const qs = new URLSearchParams({ surface: this.campTaxSurface || 'all', tags: tagsParam, mode, limit: '24' });
             const res = await (window.safeApiFetch || fetch)('/api/folders/' + encodeURIComponent(this.activeFolderId) + '/taxonomy/pins?' + qs.toString());
             const data = await res.json().catch(() => ({}));
             const pins = (res.ok && Array.isArray(data.pins)) ? data.pins : (Array.isArray(row.pins) ? row.pins : []);
-            if (this._campTaxPinsCache) this._campTaxPinsCache.set(cacheKey, pins);
-            return pins;
+            st.pinsCache.set(cacheKey, pins); return pins;
           } catch (_) { return Array.isArray(row.pins) ? row.pins : []; }
         },
         getSharedMatrixDataSource() {
@@ -346,10 +405,11 @@ ${getTaxonomyTreeClientMembers()},
           };
         },
         onSharedMatrixTreeClick(tree) {
-          this.campTaxTreeFilter = String(tree || '').trim(); this.campTaxSelectedTerms = [];
-          this._campTaxBranchPinsSeq += 1; this.campTaxBranchPins = []; this.campTaxBranchPinsTotal = 0; this.campTaxBranchPinsLoading = false;
-          this.fetchCampaignTaxonomy({ resetPage: true });
-          if (this.campTaxViewMode === 'pins' && this.campTaxTreeFilter) this.campTaxFetchBranchPins(this.campTaxTreeFilter);
+          const clean = String(tree || '').trim();
+          this.campTaxTreeFilter = clean;
+          if (clean && ['standalone', 'pending', 'unmapped', 'needs_sync'].includes(this.campTaxStatusFilter)) this.campTaxStatusFilter = 'all';
+          this.campTaxSelectedTerms = []; this._campTaxResetBranchPins(); this._campTaxRecomputeView(true);
+          if (this.campTaxViewMode === 'pins' && clean) this.campTaxFetchBranchPins(clean, { resetPage: true });
         },
         onSharedMatrixFilterPattern(row) {
           if (!row) return;

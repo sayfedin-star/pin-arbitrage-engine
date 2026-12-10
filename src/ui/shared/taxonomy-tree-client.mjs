@@ -92,34 +92,55 @@ export function getTaxonomyTreeClientMembers() {
           if (!clean) return '';
           return clean === this.STANDALONE_TREE_KEY ? 'Standalone Interests' : (this.taxSplitSegments(clean).join(' › ') || this._taxDecode(clean));
         },
-        taxIsExpanded(path, depth, expandedMap) {
-          const key = String(path || '');
-          return (expandedMap && Object.prototype.hasOwnProperty.call(expandedMap, key)) ? Boolean(expandedMap[key]) : Number(depth || 0) <= 1;
-        },
-        taxFlattenHierarchy(roots, expandedMap) {
-          const out = []; const seen = new Set();
-          const walk = (list, depth) => {
-            if (!Array.isArray(list)) return;
-            for (const n of list) {
-              if (!n || typeof n !== 'object') continue;
-              const p = String(n.path || n.category_tree || n.name || '').trim();
-              if (!p || seen.has(p)) continue;
-              seen.add(p);
-              const kids = Array.isArray(n.children) ? n.children : [];
-              const hasChildren = kids.length > 0;
-              const expanded = hasChildren && this.taxIsExpanded(p, depth, expandedMap);
-              out.push({
-                path: p, name: this._taxDecode(n.name || n.leaf_name || p),
-                depth: Number.isFinite(Number(n.depth)) ? Number(n.depth) : depth,
-                annotation_count: Number(n.annotation_count ?? n.term_count ?? 0), pin_count: Number(n.pin_count ?? 0),
-                velocity_sum: n.velocity_sum ?? null, max_search_volume: Number(n.max_search_volume ?? 0),
-                has_children: hasChildren, is_expanded: expanded
-              });
-              if (expanded) walk(kids, depth + 1);
+        taxFindHierarchyNode(roots, treePath) {
+          const target = this.taxSplitSegments(treePath || '').map((s) => s.toLowerCase()).join(' > ');
+          if (!target || !Array.isArray(roots) || !roots.length) return null;
+          const stack = roots.slice();
+          while (stack.length) {
+            const n = stack.shift();
+            if (!n || typeof n !== 'object') continue;
+            const np = this.taxSplitSegments(n.path || n.category_tree || n.name || '').map((s) => s.toLowerCase()).join(' > ');
+            if (np === target) return n;
+            if (Array.isArray(n.children) && n.children.length) {
+              for (let i = 0; i < n.children.length; i++) stack.push(n.children[i]);
             }
-          };
-          walk(roots, 0);
-          return out;
+          }
+          return null;
+        },
+        taxActiveBreadcrumbTrail(treeFilter) {
+          const clean = String(treeFilter || '').trim();
+          if (!clean) return [];
+          if (clean === this.STANDALONE_TREE_KEY) return [{ name: 'Standalone Interests', path: this.STANDALONE_TREE_KEY, isCurrent: true }];
+          const segs = this.taxSplitSegments(clean);
+          return segs.map((name, i) => ({ name, path: segs.slice(0, i + 1).join(' > '), isCurrent: i === segs.length - 1 }));
+        },
+        taxProgressiveChildCapsules(hierarchy, treeFilter) {
+          const h = (hierarchy && typeof hierarchy === 'object') ? hierarchy : { roots: [], standalone: null };
+          const roots = Array.isArray(h.roots) ? h.roots : [];
+          const clean = String(treeFilter || '').trim();
+          const mapCap = (n, isSt = false) => ({
+            path: String(n.path || n.category_tree || n.name || '').trim(),
+            name: this._taxDecode(n.name || n.leaf_name || n.path || ''),
+            depth: Number(n.depth || 0),
+            annotation_count: Number(n.annotation_count ?? n.term_count ?? 0),
+            pin_count: Number(n.pin_count ?? 0),
+            velocity_sum: n.velocity_sum ?? null,
+            max_search_volume: Number(n.max_search_volume ?? 0),
+            child_count: Array.isArray(n.children) ? n.children.length : 0,
+            is_standalone: isSt
+          });
+          if (!clean) {
+            const out = roots.map((r) => mapCap(r, false));
+            const st = h.standalone;
+            if (st && Number(st.annotation_count || 0) > 0) {
+              out.push(mapCap({ ...st, path: this.STANDALONE_TREE_KEY, name: 'Standalone', depth: 0, children: [] }, true));
+            }
+            return out;
+          }
+          if (clean === this.STANDALONE_TREE_KEY) return [];
+          const active = this.taxFindHierarchyNode(roots, clean);
+          const kids = (active && Array.isArray(active.children)) ? active.children : [];
+          return kids.map((c) => mapCap(c, false));
         },
         taxBuildClientHierarchy(rows, pinLookupMap = null) {
           const toNum = (v) => (v !== null && v !== undefined && v !== '' && Number.isFinite(Number(v))) ? Number(v) : null;
@@ -189,15 +210,18 @@ export function getTaxonomyTreeClientMembers() {
               parent = node;
             }
           }
+          const isMicro = (n) => n.depth >= 1 && n.children.length === 0 && n.annotation_count <= 1 && n.pin_count <= 1;
           const allNodes = [];
           const build = (key) => {
             const raw = nodeMap.get(key); if (!raw) return null;
-            const node = { ...fin(raw), children: Array.from(raw.childMap.keys()).map((ck) => build(ck)).filter(Boolean).sort(cmp) };
+            const kids = Array.from(raw.childMap.keys()).map((ck) => build(ck)).filter((c) => c && !isMicro(c)).sort(cmp);
+            const node = { ...fin(raw), children: kids };
             allNodes.push(node); return node;
           };
           const roots = Array.from(rootKeys).map((rk) => build(rk)).filter(Boolean).sort(cmp);
-          const pool = allNodes.filter((n) => n.depth >= 1 || n.children.length === 0);
-          const ranked = (pool.length ? pool : roots).slice().sort(cmp).slice(0, 20);
+          const pool = allNodes.filter((n) => (n.depth >= 1 || n.children.length === 0) && !isMicro(n));
+          const fallbackPool = allNodes.filter((n) => n.depth >= 1 || n.children.length === 0);
+          const ranked = (pool.length ? pool : (fallbackPool.length ? fallbackPool : roots)).slice().sort(cmp).slice(0, 20);
           const maxScore = Math.max(1, ...ranked.map((n) => (n.pin_count > 0 ? n.pin_count : n.annotation_count)));
           const top_niches = ranked.map((n) => ({
             path: n.path, name: n.name, depth: n.depth, annotation_count: n.annotation_count, pin_count: n.pin_count,

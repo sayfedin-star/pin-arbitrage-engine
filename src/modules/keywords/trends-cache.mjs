@@ -248,6 +248,64 @@ export async function getInterestTaxonomyCacheEntries(sql, slugs = [], { country
 }
 
 /**
+ * Lean batch-read of permanent `'interest_taxonomy'` entries projecting ONLY scalar
+ * and breadcrumb JSONB fields (never pulling heavy `related_interests` / `ideas_pivots`).
+ * Same signature and return shape (`Map<slug, entry>`) as `getInterestTaxonomyCacheEntries`.
+ */
+export async function getLeanInterestTaxonomyCacheEntries(sql, slugs = [], { country = 'US' } = {}) {
+  const results = new Map();
+  if (typeof sql !== 'function' || !Array.isArray(slugs) || slugs.length === 0) {
+    return results;
+  }
+  const cleanSlugs = Array.from(new Set(
+    slugs.map((s) => slugifyInterestTerm(s).slice(0, 255)).filter(Boolean)
+  ));
+  if (cleanSlugs.length === 0) return results;
+  const cc = normalizeCountry(country || 'US');
+
+  try {
+    const rows = await sql`
+      SELECT tc.filter_key,
+             CASE WHEN tc.payload IS NULL THEN NULL ELSE jsonb_build_object(
+               'mapped', tc.payload->'mapped',
+               'interest_id', COALESCE(tc.payload->'interest_id', tc.payload->'id'),
+               'id', tc.payload->'id',
+               'name', COALESCE(tc.payload->'name', tc.payload->'key'),
+               'key', tc.payload->'key',
+               'url_name', tc.payload->'url_name',
+               'search_volume', tc.payload->'search_volume',
+               'internal_search_count', tc.payload->'internal_search_count',
+               'has_explicit_volume', tc.payload->'has_explicit_volume',
+               'canonical_url', tc.payload->'canonical_url',
+               'seo_breadcrumbs', tc.payload->'seo_breadcrumbs',
+               'seo_breadcrumb_links', tc.payload->'seo_breadcrumb_links'
+             ) END AS payload,
+             tc.updated_at, tc.expires_at
+      FROM trends_cache tc
+      WHERE tc.cache_kind = 'interest_taxonomy'
+        AND tc.country = ${cc}
+        AND tc.filter_key = ANY(${cleanSlugs}::text[]);
+    `;
+    for (const row of (Array.isArray(rows) ? rows : [])) {
+      const fk = String(row?.filter_key || '').trim();
+      if (!fk || !row?.payload || typeof row.payload !== 'object') continue;
+      results.set(fk, {
+        hit: true,
+        slug: fk,
+        payload: row.payload,
+        updated_at: row.updated_at || null,
+        expires_at: row.expires_at || null
+      });
+    }
+    return results;
+  } catch (err) {
+    if (isPgProgrammingError(err)) throw err;
+    console.warn(`[trends-cache] lean taxonomy batch read failed (${cc}):`, redactSecrets(err?.message || String(err)));
+    return results;
+  }
+}
+
+/**
  * Upserts a permanent `'interest_taxonomy'` dictionary entry into `trends_cache`
  * with far-future `expires_at = NOW() + INTERVAL '100 years'` and PG16 HOT-update
  * preservation on conflict (keeps indexed `expires_at` byte-identical when > 50y out).

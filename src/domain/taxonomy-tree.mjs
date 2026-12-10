@@ -228,12 +228,14 @@ export function buildUnifiedCategoryTrees(rows = [], { pinMetricsByKey = null, m
     total_search_volume: b.total_search_volume, sample_tags: b.sample_tags
   })).sort(byVelPinVol).slice(0, 60);
 
+  const isMicroLeaf = (n) => n.depth >= 1 && n.children.length === 0 && n.annotation_count <= 1 && n.pin_count <= 1;
   const niches = [];
   const finalizeNode = (node) => {
     const children = [];
     for (const child of node.childrenMap.values()) {
       const fin = finalizeNode(child);
-      if (!(fin.children.length === 0 && child.annotation_count === 1 && child.soleTermSlug && slugifyInterestTerm(child.name) === child.soleTermSlug)) {
+      const isSelfLeaf = fin.children.length === 0 && child.annotation_count === 1 && child.soleTermSlug && slugifyInterestTerm(child.name) === child.soleTermSlug;
+      if (!isSelfLeaf && !isMicroLeaf(fin)) {
         children.push(fin);
       }
     }
@@ -256,11 +258,13 @@ export function buildUnifiedCategoryTrees(rows = [], { pinMetricsByKey = null, m
   };
 
   const roots = Array.from(rootNodes.values()).map(finalizeNode).sort(byNodeRank).slice(0, Math.max(1, Number(maxRoots) || 100));
+  const multiNiches = niches.filter((n) => !(n.depth >= 1 && n.annotation_count <= 1 && n.pin_count <= 1));
+  const topNiches = (multiNiches.length > 0 ? multiNiches : niches).sort(byNodeRank).slice(0, 40);
   return {
     category_trees,
     taxonomy_hierarchy: {
       roots,
-      top_niches: niches.sort(byNodeRank).slice(0, 40),
+      top_niches: topNiches,
       standalone: {
         key: STANDALONE_TREE_KEY, label: 'Standalone Interests',
         annotation_count: standaloneBucket.annotation_count, ...resolveBucketMetrics(standaloneBucket, pinMetricsByKey),

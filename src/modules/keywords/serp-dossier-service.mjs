@@ -15,7 +15,7 @@ import { derivePinTitle } from './folders-crossover-helpers.mjs';
 import { calculateKeywordIntelligenceSummary } from './analytics.mjs';
 import { assertKeywordInWorkspace, getKeywordDisplacedPins, slimSerpPinMetadata, sanitizeVisualAnnotationsWire } from './displaced-and-tombstones.mjs';
 import { sanitizeExpansionRow } from './expansion-mappers.mjs';
-import { getInterestTaxonomyCacheEntries, isPgProgrammingError } from './trends-cache.mjs';
+import { getLeanInterestTaxonomyCacheEntries, isPgProgrammingError } from './trends-cache.mjs';
 import { buildKeywordVisualIntelligenceAndTaxonomy } from './campaign-taxonomy-service.mjs';
 import { sanitizeKeywordSummaryRow, listKeywords } from './serp-dossier-list.mjs';
 import { listKeywordPromotedPins } from './serp-promoted-store.mjs';
@@ -319,7 +319,7 @@ export async function getKeywordSERPComparison(sql, keywordId, knownKeyword = nu
   if (currentPins.length === 0 && unresolvedGuestPins.length === 0 && droppedOutPins.length === 0 && promotedPins.length === 0 && !keyword.last_crawled_at) {
     const emptyDiscoveryPins = buildKeywordDiscoveryPins([], [], newbornPins);
     const emptySlugs = collectKeywordTaxonomySlugs(rawKeyword.keyword, emptyDiscoveryPins, rawExpansions);
-    const emptyTaxMap = emptySlugs.length > 0 ? await getInterestTaxonomyCacheEntries(sql, emptySlugs, { country: 'US' }) : new Map();
+    const emptyTaxMap = emptySlugs.length > 0 ? await getLeanInterestTaxonomyCacheEntries(sql, emptySlugs, { country: 'US' }) : new Map();
     const emptyTax = buildKeywordVisualIntelligenceAndTaxonomy({ keyword, currentPins: emptyDiscoveryPins, expansions: rawExpansions, taxonomyMap: emptyTaxMap });
     return {
       status: 'never_crawled', keyword, taxonomy_chain: taxonomyChain,
@@ -411,7 +411,7 @@ export async function getKeywordSERPComparison(sql, keywordId, knownKeyword = nu
   const intelligence = calculateKeywordIntelligenceSummary(currentPins);
   const keywordDiscoveryPins = buildKeywordDiscoveryPins(currentPins, droppedOutPins, newbornPins);
   const allTaxSlugs = collectKeywordTaxonomySlugs(rawKeyword.keyword, keywordDiscoveryPins, rawExpansions);
-  const taxonomyMap = allTaxSlugs.length > 0 ? await getInterestTaxonomyCacheEntries(sql, allTaxSlugs, { country: 'US' }) : new Map();
+  const taxonomyMap = allTaxSlugs.length > 0 ? await getLeanInterestTaxonomyCacheEntries(sql, allTaxSlugs, { country: 'US' }) : new Map();
   const taxBundle = buildKeywordVisualIntelligenceAndTaxonomy({ keyword, currentPins: keywordDiscoveryPins, expansions: rawExpansions, taxonomyMap });
 
   for (const p of currentPins) {

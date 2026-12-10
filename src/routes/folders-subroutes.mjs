@@ -322,6 +322,7 @@ export function registerFolderEntitySubroutes(app, { invalidateFolderCrossCaches
     const own = await requireOwnedFolder(sql, request.params?.id, workspaceId);
     if (!own.ok) return own.response;
     const refresh = searchParams.get('refresh') === 'true' || searchParams.get('force') === 'true';
+    const includeAll = searchParams.get('include_all') !== 'false';
     try {
       const payload = await getCampaignTaxonomyIntelligence(sql, own.folderId, {
         workspaceId,
@@ -331,6 +332,8 @@ export function registerFolderEntitySubroutes(app, { invalidateFolderCrossCaches
         sort: searchParams.get('sort') || 'velocity',
         page: searchParams.get('page') || 1,
         limit: searchParams.get('limit') || 25,
+        refresh,
+        includeAll,
         verifiedFolder: own.folderRow
       });
       return jsonResponse(payload, 200, refresh ? 0 : 15);
@@ -343,6 +346,7 @@ export function registerFolderEntitySubroutes(app, { invalidateFolderCrossCaches
     const { sql, workspaceId, searchParams } = request.paeApi;
     const own = await requireOwnedFolder(sql, request.params?.id, workspaceId);
     if (!own.ok) return own.response;
+    const refresh = searchParams.get('refresh') === 'true' || searchParams.get('force') === 'true';
     const rawTags = typeof searchParams.getAll === 'function'
       ? searchParams.getAll('tags').flatMap((v) => String(v || '').split(/[|,]+/))
       : String(searchParams.get('tags') || '').split(/[|,]+/);
@@ -353,10 +357,13 @@ export function registerFolderEntitySubroutes(app, { invalidateFolderCrossCaches
         tags: rawTags.map((s) => s.trim()).filter(Boolean),
         tree: searchParams.get('tree') || '',
         mode: searchParams.get('mode') || 'all',
+        page: searchParams.get('page') || 1,
         limit: searchParams.get('limit') || 48,
+        sort: searchParams.get('sort') || 'velocity',
+        refresh,
         verifiedFolder: own.folderRow
       });
-      return jsonResponse(payload, 200, 15);
+      return jsonResponse(payload, 200, refresh ? 0 : 15);
     } catch (err) {
       return handleScopedHttpError(err, [400, 404, 409]);
     }

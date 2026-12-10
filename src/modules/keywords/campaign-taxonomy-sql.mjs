@@ -166,19 +166,45 @@ function buildEnrichedPinsCteSql(sql, { fid, wid, surface }) {
   `;
 }
 
+function leanTaxonomyPayloadSql(sql) {
+  return sql`CASE WHEN tc.payload IS NULL THEN NULL ELSE jsonb_build_object(
+    'mapped', tc.payload->'mapped',
+    'interest_id', COALESCE(tc.payload->'interest_id', tc.payload->'id'),
+    'id', tc.payload->'id',
+    'name', COALESCE(tc.payload->'name', tc.payload->'key'),
+    'key', tc.payload->'key',
+    'url_name', tc.payload->'url_name',
+    'search_volume', tc.payload->'search_volume',
+    'internal_search_count', tc.payload->'internal_search_count',
+    'has_explicit_volume', tc.payload->'has_explicit_volume',
+    'canonical_url', tc.payload->'canonical_url',
+    'seo_breadcrumbs', tc.payload->'seo_breadcrumbs',
+    'seo_breadcrumb_links', tc.payload->'seo_breadcrumb_links'
+  ) END`;
+}
+
 function buildPinTagsPrefixCteSql(sql, { fid, wid, surface, minTagLen = 2 }) {
   const enrichedSql = buildEnrichedPinsCteSql(sql, { fid, wid, surface });
-  const tagSlugSql = interestSlugPgExprSql(sql, 't.raw_tag');
+  const tagSlugSql = interestSlugPgExprSql(sql, 'dt.raw_tag');
   return sql`
     ${enrichedSql},
-    pin_tag_slugs AS (
-      SELECT DISTINCT ON (ep.pin_id, sl.slug_val)
-        ep.pin_id, ep.pin_idx, ep.kw_ids, ep.save_count, ep.ws_vel, t.raw_tag, sl.slug_val
+    raw_pin_tags AS (
+      SELECT ep.pin_id, ep.pin_idx, ep.kw_ids, ep.save_count, ep.ws_vel, t.raw_tag
       FROM enriched_pins ep
       CROSS JOIN LATERAL UNNEST(public.pae_extract_annotation_tags(ep.visual_annotations)) AS t(raw_tag)
-      CROSS JOIN LATERAL (SELECT ${tagSlugSql} AS slug_val) sl
-      WHERE LENGTH(BTRIM(t.raw_tag)) >= ${minTagLen} AND sl.slug_val <> ''
-      ORDER BY ep.pin_id, sl.slug_val, LENGTH(t.raw_tag) ASC
+      WHERE LENGTH(BTRIM(t.raw_tag)) >= ${minTagLen}
+    ),
+    distinct_tag_slugs AS MATERIALIZED (
+      SELECT dt.raw_tag, ${tagSlugSql} AS slug_val
+      FROM (SELECT DISTINCT raw_tag FROM raw_pin_tags) dt
+    ),
+    pin_tag_slugs AS (
+      SELECT DISTINCT ON (rpt.pin_id, dts.slug_val)
+        rpt.pin_id, rpt.pin_idx, rpt.kw_ids, rpt.save_count, rpt.ws_vel, rpt.raw_tag, dts.slug_val
+      FROM raw_pin_tags rpt
+      JOIN distinct_tag_slugs dts ON dts.raw_tag = rpt.raw_tag
+      WHERE dts.slug_val <> ''
+      ORDER BY rpt.pin_id, dts.slug_val, LENGTH(rpt.raw_tag) ASC
     )
   `;
 }
@@ -225,6 +251,7 @@ export async function queryCampaignScopedPinMetrics(sql, { fid, wid, surface = '
 
 export async function queryCampaignSurfaceAnnotations(sql, { fid, wid, surface = 'all' }) {
   const prefixSql = buildPinTagsPrefixCteSql(sql, { fid, wid, surface, minTagLen: 2 });
+  const leanPayloadSql = leanTaxonomyPayloadSql(sql);
   return await sql`
     WITH ${prefixSql},
     tag_kw_counts AS (
@@ -243,7 +270,7 @@ export async function queryCampaignSurfaceAnnotations(sql, { fid, wid, surface =
     )
     SELECT ag.slug, ag.sample_tag, ag.pin_count, ag.pin_idxs, COALESCE(tkc.kw_count, 0)::int AS kw_count,
            ag.total_saves, ag.avg_saves, ag.velocity_sum, ag.velocity_avg,
-           tc.payload AS taxonomy_payload, tc.updated_at AS taxonomy_updated_at
+           ${leanPayloadSql} AS taxonomy_payload, tc.updated_at AS taxonomy_updated_at
     FROM agg_tags ag
     LEFT JOIN tag_kw_counts tkc ON tkc.slug = ag.slug
     LEFT JOIN trends_cache tc ON tc.cache_kind = 'interest_taxonomy' AND tc.country = 'US' AND tc.filter_key = ag.slug
@@ -312,10 +339,11 @@ export async function queryCampaignMatrixNgrams(sql, { fid, wid, surface = 'all'
 export async function queryCampaignKeywordsAndPivots(sql, { fid, wid }) {
   const kwSlugSql = interestSlugPgExprSql(sql, 'tk.keyword');
   const expSlugSql = interestSlugPgExprSql(sql, 'ke.expanded_term');
+  const leanPayloadSql = leanTaxonomyPayloadSql(sql);
   const [kwRows, expRows] = await Promise.all([
     sql`
       SELECT tk.id AS keyword_id, tk.keyword AS term, ${kwSlugSql} AS slug, tk.search_volume, tk.interest_id,
-             tk.seo_breadcrumbs, tk.taxonomy_checked_at, tc.payload AS taxonomy_payload, tc.updated_at AS taxonomy_updated_at
+             tk.seo_breadcrumbs, tk.taxonomy_checked_at, ${leanPayloadSql} AS taxonomy_payload, tc.updated_at AS taxonomy_updated_at
       FROM keyword_folder_items kfi JOIN tracked_keywords tk ON tk.id = kfi.keyword_id
       LEFT JOIN trends_cache tc ON tc.cache_kind = 'interest_taxonomy' AND tc.country = 'US' AND tc.filter_key = ${kwSlugSql}
       WHERE kfi.folder_id = ${fid} AND kfi.workspace_id = ${wid}
@@ -325,7 +353,7 @@ export async function queryCampaignKeywordsAndPivots(sql, { fid, wid }) {
       SELECT ke.id, ke.seed_keyword_id, ke.seed_term, ke.expanded_term AS term,
              COALESCE(NULLIF(ke.display_label, ''), ke.expanded_term) AS display_label,
              ke.source_type, ke.search_volume, ke.interest_id, ke.idea_url, ke.expansion_score, ke.routing_status,
-             ${expSlugSql} AS slug, tc.payload AS taxonomy_payload, tc.updated_at AS taxonomy_updated_at
+             ${expSlugSql} AS slug, ${leanPayloadSql} AS taxonomy_payload, tc.updated_at AS taxonomy_updated_at
       FROM keyword_expansions ke
       LEFT JOIN trends_cache tc ON tc.cache_kind = 'interest_taxonomy' AND tc.country = 'US' AND tc.filter_key = ${expSlugSql}
       WHERE ke.workspace_id = ${wid} AND ke.routing_status <> 'dismissed'
