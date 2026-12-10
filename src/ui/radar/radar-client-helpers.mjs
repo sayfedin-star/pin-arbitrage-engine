@@ -105,31 +105,49 @@ export function getRadarWatchlistAndFilterMembers() {
 
           pinKeywordSlug(p) {
             if (!p) return '';
-            var explicit = String(p.keyword_slug || '').trim();
-            if (explicit) return explicit;
-            var kw = this.pinKeywordLabel(p);
-            if (!kw) return '';
-            if (typeof window !== 'undefined' && window.PAE && typeof window.PAE.slugifyInterestTerm === 'function') {
-              return window.PAE.slugifyInterestTerm(kw);
-            }
-            return kw.toLowerCase().replace(/[^a-z0-9]+/g, '-').replace(/^-+|-+$/g, '');
+            var slug = String(p.keyword_slug || '').trim();
+            return (Number(p.keyword_id) > 0 && Boolean(slug)) ? slug : '';
           },
 
-          pinRankNum(p) {
-            if (!p) return null;
-            var raw = p.rank_position !== null && p.rank_position !== undefined && p.rank_position !== ''
-              ? p.rank_position
-              : p.best_rank;
+          _posRank(raw) {
             if (raw === null || raw === undefined || raw === '') return null;
             var n = Number(raw);
             return (isFinite(n) && n > 0) ? Math.round(n) : null;
           },
 
+          pinRankNum(p) {
+            if (!p) return null;
+            var r = this._posRank(p.rank_position);
+            if (r !== null) return r;
+            r = this._posRank(p.guest_rank_position);
+            if (r !== null) return r;
+            r = this._posRank(p.last_known_rank);
+            if (r !== null) return r;
+            return this._posRank(p.best_rank);
+          },
+
           pinRankLabel(p) {
-            var r = this.pinRankNum(p);
-            if (r === null) return '';
-            var isVault = Boolean(p && (p.is_vault_surge || p.is_displaced || this.pulseFeedView === 'vault_surges'));
-            return (isVault ? 'Was #' : '#') + r;
+            if (!p) return '';
+            var authRank = this._posRank(p.rank_position);
+            var guestRank = this._posRank(p.guest_rank_position);
+            var isVault = Boolean(p.is_vault_surge || p.is_displaced || this.pulseFeedView === 'vault_surges');
+            if (isVault && (this.pulseFeedView === 'vault_surges' || (authRank === null && guestRank === null))) {
+              var vaultRank = this._posRank(p.last_known_rank);
+              if (vaultRank === null) vaultRank = this._posRank(p.best_rank);
+              if (vaultRank === null && this.pulseFeedView === 'vault_surges') vaultRank = authRank !== null ? authRank : guestRank;
+              return vaultRank !== null ? ('Was #' + vaultRank) : 'Vault';
+            }
+            if (authRank !== null && guestRank !== null && guestRank !== authRank) {
+              return '#' + authRank + ' · G#' + guestRank;
+            }
+            if (authRank !== null) {
+              return '#' + authRank;
+            }
+            if (guestRank !== null) {
+              return 'Guest #' + guestRank;
+            }
+            var fallbackRank = this._posRank(p.best_rank);
+            return fallbackRank !== null ? ('#' + fallbackRank) : '';
           },
 
           pinRankClimb(p) {

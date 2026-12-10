@@ -10,6 +10,7 @@
 
 import { chunkArray } from '../../utils.mjs';
 import { jsonbParam } from '../../db/client.mjs';
+import { clusterSeedHasAnyOwnerSql } from '../workspaces/seed-ownership-sql.mjs';
 import {
   normalizeCreatorHandle,
   extractCreatorAndLinkMeta,
@@ -25,7 +26,7 @@ export {
 };
 
 const AI_VISION_SQL_RE =
-  '^(?:(?:this is )?(?:an? )?(?:close[- ]?up |overhead |top[- ]?down )?(?:image|photo|picture|photograph|collage|screenshot|graphic|illustration|drawing|painting|poster|flyer|infographic|banner|sign|card|quote|meme|diagram|chart) (?:of|with|showing|featuring|depicting|containing|that says)\\y|(?:may be|might be) (?:an? )?image (?:of|with|containing)\\y|image may contain\\y|(?:someone|a person|a woman|a man|a girl|a boy|a child|a hand|hands|people) (?:is |are )?(?:holding|wearing|standing|sitting|making|pouring|cooking|baking|cutting|eating|drinking|showing|pointing|looking)\\y|someone is\\y|there (?:is|are) (?:a|an|some|two|three|four|five|several|many)\\y|(?:an? )?(?:close[- ]?up|view|shot) of\\y|.*(?:text that says|words that say|text reading)\\y)';
+  '^(?:(?:this is )?(?:an? )?(?:close[- ]?up |overhead |top[- ]?down )?(?:image|photo|picture|photograph|collage|screenshot|graphic|illustration|drawing|painting|poster|flyer|infographic|banner|sign|card|quote|meme|diagram|chart) (?:of|with|showing|featuring|depicting|containing|that says)\\y|(?:may be|might be) (?:an? )?image (?:of|with|containing)\\y|image may contain\\y|(?:someone|a person|a woman|a man|a girl|a boy|a child|a hand|hands|people) (?:is |are )?(?:holding|wearing|standing|sitting|making|pouring|cooking|baking|cutting|eating|drinking|showing|pointing|looking)\\y|someone is\\y|there (?:is|are) (?:a|an|some|two|three|four|five|several|many)\\y|(?:an? )?(?:close[- ]?up|view|shot) of\\y|.*(?:text that says|words that say|text reading)\\y|.*\\m(?:is|are)[[:space:]]+shown[[:space:]]+(?:in|on|with|against|at|inside|next[[:space:]]+to|sitting|resting|standing|surrounded)\\M|(?:a|an|the|two|three|four|five|six|several|some|many|assorted|close[- ]?up|overhead|top[[:space:]]+view)\\M[^.!?]{2,110}\\m(?:is|are)[[:space:]]+(?:shown|pictured|displayed|seen|arranged|placed)\\M)';
 const SYNTHETIC_TITLE_SQL_RE =
   '^(\\[pin without title\\]|\\[video pin without title\\]|untitled( pin)?|pin( #?\\w+)?|pinterest( pin)?|not[\\s_-]?given|null|undefined|n/a|none|image|photo)$';
 const PUNCT_ONLY_SQL_RE = '[[:space:][:punct:]…•·–—]+';
@@ -279,16 +280,7 @@ export async function pruneOrphanCandidateGraphNodes(sql, seedPinIds) {
       AND NOT EXISTS (
         SELECT 1 FROM cluster_seeds cs WHERE cs.pin_id = cgn.seed_pin_id
       )
-      AND NOT EXISTS (
-        SELECT 1 FROM competitor_seed_pins csp WHERE csp.pin_id = cgn.seed_pin_id
-      )
-      AND NOT EXISTS (
-        SELECT 1 FROM campaign_pin_graph_seeds cpgs WHERE cpgs.seed_pin_id = cgn.seed_pin_id
-      )
-      AND NOT EXISTS (
-        SELECT 1 FROM workspace_watchlist ww
-        WHERE ww.entity_type = 'pin' AND ww.entity_key = cgn.seed_pin_id AND ww.last_swept_at IS NOT NULL
-      );
+      AND NOT ${clusterSeedHasAnyOwnerSql(sql, 'cgn', 'seed_pin_id')};
   `;
 
   return { prunedSeedIds: cleanIds };

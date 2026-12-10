@@ -133,9 +133,10 @@ export async function pruneClusterArbitrageMetrics(dbSql, seedPinId, keepLimit =
 }
 
 /**
- * Fetches due `cluster_seeds` (`last_crawled_at IS NULL` or older than 14 days) that still have
- * an active owning workspace via crawled `campaign_pin_graph_seeds` or `competitor_seed_pins`,
- * attaching `workspace_id` so global `WORKSPACE_ID=all` sweeps never lease unowned rows.
+ * Fetches due `cluster_seeds` (`last_crawled_at IS NULL` or older than `seed_dedup_days`) that still
+ * have an active owning workspace across all 6 canonical ownership paths (`campaign_pin_graph_seeds`,
+ * `competitor_seed_pins`, `workspace_watchlist`, `campaign_tracked_pins`, `keyword_serp_positions`,
+ * `workspace_newborn_pins`), attaching `workspace_id` so global sweeps never lease unowned rows.
  */
 export async function fetchDueOwnedClusterSeeds(
   dbSql,
@@ -170,9 +171,30 @@ export async function fetchDueOwnedClusterSeeds(
         SELECT ww.workspace_id, 3 AS pri, ww.created_at
         FROM workspace_watchlist ww
         WHERE ww.entity_type = 'pin'
-          AND ww.entity_key = cs.pin_id
+          AND LOWER(ww.entity_key) = LOWER(cs.pin_id)
           AND ww.last_swept_at IS NOT NULL
           AND ww.is_paused = FALSE
+        UNION ALL
+        SELECT ctp.workspace_id, 4 AS pri, ctp.added_at AS created_at
+        FROM campaign_tracked_pins ctp
+        JOIN keyword_folders kf_ctp ON kf_ctp.id = ctp.folder_id AND kf_ctp.workspace_id = ctp.workspace_id
+        WHERE ctp.pin_id = cs.pin_id
+          AND ctp.is_active = TRUE
+          AND ${activeCampaignFolderFilterSql(dbSql, 'kf_ctp')}
+        UNION ALL
+        SELECT ksp.workspace_id, 5 AS pri, ksp.first_seen_at AS created_at
+        FROM keyword_serp_positions ksp
+        WHERE ksp.pin_id = cs.pin_id
+          AND NOT EXISTS (SELECT 1 FROM keyword_ignored_pins kip WHERE kip.workspace_id = ksp.workspace_id AND kip.keyword_id = ksp.keyword_id AND kip.pin_id = ksp.pin_id)
+          AND (
+            EXISTS (SELECT 1 FROM workspace_keywords wk WHERE wk.workspace_id = ksp.workspace_id AND wk.keyword_id = ksp.keyword_id)
+            OR EXISTS (SELECT 1 FROM keyword_folder_items kfi JOIN keyword_folders kf_s ON kf_s.id = kfi.folder_id WHERE kfi.keyword_id = ksp.keyword_id AND kfi.workspace_id = ksp.workspace_id AND kf_s.workspace_id = ksp.workspace_id)
+          )
+        UNION ALL
+        SELECT wnp.workspace_id, 6 AS pri, wnp.first_seen_at AS created_at
+        FROM workspace_newborn_pins wnp
+        WHERE wnp.pin_id = cs.pin_id
+          AND wnp.stage <> 'discarded'
       ) ws_links
       ORDER BY pri ASC, created_at ASC, workspace_id ASC
       LIMIT 1

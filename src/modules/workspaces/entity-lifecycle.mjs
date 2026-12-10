@@ -280,17 +280,49 @@ export async function deleteWorkspaceWithOrphanReap(sql, workspaceId, { ownerUse
     const seedRows = await tx`
       SELECT DISTINCT cpgs.seed_pin_id AS pin_id
       FROM campaign_pin_graph_seeds cpgs
+      JOIN cluster_seeds cs ON cs.pin_id = cpgs.seed_pin_id
       WHERE cpgs.workspace_id = ${wid}
       UNION
       SELECT DISTINCT csp.pin_id AS pin_id
       FROM competitor_seed_pins csp
+      JOIN cluster_seeds cs ON cs.pin_id = csp.pin_id
       WHERE csp.workspace_id = ${wid}
       UNION
-      SELECT DISTINCT ww.entity_key AS pin_id
+      SELECT DISTINCT cs.pin_id AS pin_id
       FROM workspace_watchlist ww
+      JOIN cluster_seeds cs ON LOWER(cs.pin_id) = LOWER(ww.entity_key)
       WHERE ww.workspace_id = ${wid}
         AND ww.entity_type = 'pin'
-        AND ww.last_swept_at IS NOT NULL;
+        AND (ww.is_paused = FALSE OR ww.last_swept_at IS NOT NULL)
+      UNION
+      SELECT DISTINCT ctp.pin_id AS pin_id
+      FROM campaign_tracked_pins ctp
+      JOIN cluster_seeds cs ON cs.pin_id = ctp.pin_id
+      WHERE ctp.workspace_id = ${wid}
+        AND ctp.is_active = TRUE
+      UNION
+      SELECT DISTINCT wnp.pin_id AS pin_id
+      FROM workspace_newborn_pins wnp
+      JOIN cluster_seeds cs ON cs.pin_id = wnp.pin_id
+      WHERE wnp.workspace_id = ${wid}
+        AND wnp.stage <> 'discarded'
+      UNION
+      SELECT DISTINCT ksp.pin_id AS pin_id
+      FROM keyword_serp_positions ksp
+      JOIN cluster_seeds cs ON cs.pin_id = ksp.pin_id
+      WHERE ksp.workspace_id = ${wid}
+        AND NOT EXISTS (
+          SELECT 1 FROM keyword_ignored_pins kip
+          WHERE kip.workspace_id = ${wid} AND kip.keyword_id = ksp.keyword_id AND kip.pin_id = ksp.pin_id
+        )
+        AND (
+          EXISTS (SELECT 1 FROM workspace_keywords wk WHERE wk.workspace_id = ${wid} AND wk.keyword_id = ksp.keyword_id)
+          OR EXISTS (
+            SELECT 1 FROM keyword_folder_items kfi
+            JOIN keyword_folders kf ON kf.id = kfi.folder_id
+            WHERE kfi.keyword_id = ksp.keyword_id AND kfi.workspace_id = ${wid} AND kf.workspace_id = ${wid}
+          )
+        );
     `;
     const affectedSeedPinIds = Array.from(new Set(
       (seedRows || []).map((r) => String(r?.pin_id || '').trim()).filter(Boolean)

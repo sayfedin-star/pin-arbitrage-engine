@@ -7,7 +7,6 @@
  */
 
 import { toSafePrimitiveString } from '../../domain/normalizers.mjs';
-import { slugifyInterestTerm } from '../../domain/interest-slug.mjs';
 import { isAggregatedClusterPin } from '../../domain/pin-intelligence.mjs';
 import {
   decodeWireTextOnce,
@@ -18,8 +17,15 @@ import {
 import {
   fastParseIsoDateMs,
   getCanonicalCreativeKey,
-  isPlaceholderColor
+  isPlaceholderColor,
+  sortByRankAsc
 } from './pulse-normalizers.mjs';
+
+const posRank = (v) => {
+  if (v == null || v === '') return null;
+  const n = Number(v);
+  return (Number.isFinite(n) && n > 0) ? Math.round(n) : null;
+};
 
 /**
  * Formats compact pin summary preserving 100% of Pulse UI & Blueprint fields (< 900 KB wire budget).
@@ -60,18 +66,28 @@ export function formatPinSummary(p) {
     !sanitizedDest
   );
 
-  const primaryKw = (p.keywords && p.keywords[0]) ? p.keywords[0] : null;
-  const kwText = decodeWireTextOnce(p.keyword_text || primaryKw?.keyword_text || '', already || isWireDecoded(primaryKw));
+  const sortedKws = (Array.isArray(p.keywords) && p.keywords.length > 1)
+    ? [...p.keywords].sort(sortByRankAsc)
+    : (Array.isArray(p.keywords) ? p.keywords : []);
+  const primaryKw = sortedKws[0] || null;
+  const kwText = decodeWireTextOnce(primaryKw?.keyword_text || p.keyword_text || '', already || isWireDecoded(primaryKw));
+  const rawKwId = primaryKw?.keyword_id ?? p.keyword_id ?? null;
+  const kwIdNum = (rawKwId !== null && rawKwId !== undefined && rawKwId !== '') ? Number(rawKwId) : null;
+  const kwId = (kwIdNum !== null && Number.isFinite(kwIdNum) && kwIdNum > 0) ? Math.round(kwIdNum) : null;
   const rawKwSlug = toSafePrimitiveString(primaryKw?.keyword_slug || p.keyword_slug || '').trim();
-  const kwSlug = rawKwSlug || (kwText ? slugifyInterestTerm(kwText) : '');
-  const kwId = primaryKw?.keyword_id ?? (p.keyword_id ?? null);
-  const rankPosition = primaryKw?.rank_position ?? p.best_rank ?? null;
-  const isVaultSurge = Boolean(p.sources && p.sources.includes('vault_surge'));
-  const isDisplaced = Boolean(isVaultSurge || (p.sources && p.sources.includes('displaced')) || p.is_displaced);
+  const kwSlug = (kwId !== null && kwId > 0) ? rawKwSlug : '';
+  const isVaultSurge = Boolean(p.is_vault_surge || (p.sources && p.sources.includes('vault_surge')));
+  const hasActiveSerp = Boolean(p.sources && p.sources.includes('active_serp'));
+  const isDisplaced = Boolean((isVaultSurge && !hasActiveSerp) || (p.sources && p.sources.includes('displaced')) || (p.is_displaced && !hasActiveSerp));
+  const authRank = !isDisplaced ? (posRank(primaryKw?.rank_position) ?? posRank(p.rank_position)) : null;
+  const guestRank = !isDisplaced ? (posRank(primaryKw?.guest_rank_position) ?? posRank(p.guest_rank_position)) : null;
+  const lastKnownRank = posRank(primaryKw?.last_known_rank) ?? posRank(p.last_known_rank) ?? (isDisplaced ? posRank(p.best_rank) : null);
   const dailyVel = p.daily_save_velocity > 0 ? p.daily_save_velocity : effectiveSaves24h;
   const winGain = p.window_saves_gain ?? dailyVel;
-  const overlapCount = p.overlap_count ?? (p.keywords ? p.keywords.length : 0);
-  const rankClimb = p.rank_climb_24h ?? 0;
+  const overlapCount = p.overlap_count ?? sortedKws.length;
+  const rankClimb = (p.rank_delta != null && Number.isFinite(Number(p.rank_delta)))
+    ? Math.round(Number(p.rank_delta))
+    : (p.rank_climb_24h ?? 0);
   const qIdx = sanitizedDest.indexOf('?');
   const cleanDest = isDomainless ? '' : (qIdx > 0 ? sanitizedDest.slice(0, qIdx) : sanitizedDest);
   const rawTitle = decodeWireTextOnce(toSafePrimitiveString(p.title).trim(), already);
@@ -127,15 +143,20 @@ export function formatPinSummary(p) {
     pin_id: String(p.pin_id),
     title: compactTitle,
     ...(annStrings.length > 0 ? { visual_annotations: annStrings, annotations_total: allAnnStrings.length } : {}),
-    ...(p.keywords && p.keywords.length > 1 ? {
-      keywords: p.keywords.slice(0, 2).map(k => {
+    ...(sortedKws.length > 1 ? {
+      keywords: sortedKws.slice(0, 2).map(k => {
         const kText = decodeWireTextOnce(k.keyword_text || '', already || isWireDecoded(k));
-        const kSlug = toSafePrimitiveString(k.keyword_slug || '').trim() || (kText ? slugifyInterestTerm(kText) : '');
+        const kIdNum = (k.keyword_id !== null && k.keyword_id !== undefined && k.keyword_id !== '') ? Number(k.keyword_id) : null;
+        const kId = (kIdNum !== null && Number.isFinite(kIdNum) && kIdNum > 0) ? Math.round(kIdNum) : null;
+        const kSlug = (kId !== null && kId > 0) ? toSafePrimitiveString(k.keyword_slug || '').trim() : '';
+        const kAuth = posRank(k.rank_position);
+        const kGuest = posRank(k.guest_rank_position);
         return {
-          keyword_id: k.keyword_id,
+          keyword_id: kId,
           keyword_text: kText,
           ...(kSlug ? { keyword_slug: kSlug } : {}),
-          rank: k.rank_position
+          rank: kAuth,
+          ...(kGuest !== null ? { guest_rank_position: kGuest } : {})
         };
       })
     } : {}),
@@ -164,16 +185,17 @@ export function formatPinSummary(p) {
     ...(p.is_fresh_14d ? { is_fresh_14d: true } : {}),
     ...(isDomainless ? { is_domainless_viral: true } : {}),
     creation_method: creationMethod,
-    ...(kwId != null ? { keyword_id: kwId } : {}),
+    ...(kwId !== null ? { keyword_id: kwId } : {}),
     ...(kwText ? { keyword_text: kwText } : {}),
     ...(kwSlug ? { keyword_slug: kwSlug } : {}),
-    ...(rankPosition != null ? { rank_position: rankPosition } : {}),
+    rank_position: authRank,
+    ...(guestRank !== null ? { guest_rank_position: guestRank } : {}),
+    ...((isVaultSurge || isDisplaced) && lastKnownRank !== null ? { last_known_rank: lastKnownRank } : {}),
     ...(cleanFolders.length > 0 ? { campaigns: cleanFolders.slice(0, 3), campaigns_count: cleanFolders.length } : {}),
     ...(discoverySurface ? { discovery_surface: discoverySurface } : {}),
     ...(isVaultSurge ? { is_vault_surge: true } : {}),
     ...(isDisplaced ? { is_displaced: true } : {}),
     ...(overlapCount > 1 ? { overlap_count: overlapCount } : {}),
-    ...(p.best_rank != null && p.best_rank !== rankPosition ? { best_rank: p.best_rank } : {}),
     ...(rankClimb !== 0 ? { rank_climb_24h: rankClimb } : {})
   };
   p._summary = summary;

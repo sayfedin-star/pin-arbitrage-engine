@@ -140,6 +140,33 @@ export const safeNullableNum = (v) => {
   return Number.isFinite(n) ? n : null;
 };
 
+const posRank = (v) => { const n = safeNullableNum(v); return (n != null && n > 0) ? n : null; };
+export function sortByRankAsc(a, b) {
+  const aA = posRank(a?.rank_position); const bA = posRank(b?.rank_position);
+  if (aA !== bA) return aA === null ? 1 : (bA === null ? -1 : aA - bA);
+  const aG = posRank(a?.guest_rank_position); const bG = posRank(b?.guest_rank_position);
+  if (aG !== bG) return aG === null ? 1 : (bG === null ? -1 : aG - bG);
+  const aV = posRank(a?.last_known_rank); const bV = posRank(b?.last_known_rank);
+  if (aV !== bV) return aV === null ? 1 : (bV === null ? -1 : aV - bV);
+  return 0;
+}
+function syncPinRankSummary(p) {
+  if (p.keywords.length > 1) p.keywords.sort(sortByRankAsc);
+  const pk = p.keywords[0] || null;
+  if (pk) {
+    p.rank_position = pk.rank_position;
+    p.prev_rank_position = pk.prev_rank_position;
+    p.guest_rank_position = pk.guest_rank_position;
+    p.prev_guest_rank_position = pk.prev_guest_rank_position;
+    if (pk.last_known_rank != null && (p.last_known_rank == null || pk.last_known_rank < p.last_known_rank)) p.last_known_rank = pk.last_known_rank;
+  }
+  p.best_rank = p.rank_position ?? p.guest_rank_position ?? p.last_known_rank ?? null;
+  p.best_prev_rank = p.rank_position != null ? p.prev_rank_position : (p.guest_rank_position != null ? p.prev_guest_rank_position : null);
+  p.rank_delta = (p.rank_position != null && p.prev_rank_position != null)
+    ? (p.prev_rank_position - p.rank_position)
+    : ((p.guest_rank_position != null && p.prev_guest_rank_position != null) ? (p.prev_guest_rank_position - p.guest_rank_position) : null);
+}
+
 /**
  * Inline fast numeric validator (Anti-NaN Shield, Rule 3)
  */
@@ -276,60 +303,36 @@ export function mergePinIntoMap(pinMap, row, sourceTag, keywordFoldersMap = null
   const rowSeedKeyword = (!row.keyword_id && (row.keyword_text || row.seed_query))
     ? decodeWireTextOnce(row.keyword_text || row.seed_query || '', alreadyDecoded).trim()
     : '';
+  const isVaultRow = sourceTag === 'vault_surge' || row.is_displaced === true;
+  const authRank = isVaultRow ? null : posRank(row.rank_position);
+  const prevAuthRank = isVaultRow ? null : posRank(row.prev_rank_position);
+  const guestRank = isVaultRow ? null : posRank(row.guest_rank_position);
+  const prevGuestRank = isVaultRow ? null : posRank(row.prev_guest_rank_position);
+  const vaultRank = posRank(row.last_known_rank) ?? posRank(row.last_known_guest_rank);
 
   let p = pinMap.get(pid);
   if (!p) {
     p = markWireDecoded({
-      pin_id: pid,
-      title: cleanTitle,
-      domain: row.domain || '',
+      pin_id: pid, title: cleanTitle, domain: row.domain || '',
       clean_domain: row.clean_domain != null && String(row.clean_domain).trim() ? String(row.clean_domain).trim().toLowerCase() : null,
       is_linkless: typeof row.is_linkless === 'boolean' ? row.is_linkless : null,
       is_repin: row.is_repin === true,
-      destination_url: cleanDestUrl,
-      image_url: cleanImgUrl,
+      destination_url: cleanDestUrl, image_url: cleanImgUrl,
       creator_username: row.creator_username || row.account_username || '',
-      board_name: cleanBoardName,
-      dominant_color: row.dominant_color || '#888888',
-      save_count: rowSaves,
-      repin_count: rowRepins,
-      daily_save_velocity: rowVel,
-      delta_saves_24h: rowDeltaSaves,
-      delta_repins_24h: rowDeltaRepins,
-      gains_5d: rowGains5d,
-      gains_7d: rowGains7d,
-      gains_10d: rowGains10d,
-      gains_15d: rowGains15d,
-      url_global_saves: rowUrlGlobalSaves,
-      description: cleanDesc,
-      alt_text: cleanAlt,
+      board_name: cleanBoardName, dominant_color: row.dominant_color || '#888888',
+      save_count: rowSaves, repin_count: rowRepins, daily_save_velocity: rowVel,
+      delta_saves_24h: rowDeltaSaves, delta_repins_24h: rowDeltaRepins,
+      gains_5d: rowGains5d, gains_7d: rowGains7d, gains_10d: rowGains10d, gains_15d: rowGains15d,
+      url_global_saves: rowUrlGlobalSaves, description: cleanDesc, alt_text: cleanAlt,
       cleanAnnotations: rowCleanAnns || [],
       created_at_pinterest: row.created_at_pinterest || null,
-      creation_method: rowMethod || 'pinterest_platform',
-      crawled_at: row.crawled_at || null,
-      keywords: [],
-      folderList: [],
-      sources: [sourceTag],
-      tracked_sources: rowTrackedSources,
-      discovery_surface: rowSurface,
-      seed_keyword_text: rowSeedKeyword,
+      creation_method: rowMethod || 'pinterest_platform', crawled_at: row.crawled_at || null,
+      keywords: [], _kwMap: new Map(), folderList: [], sources: [sourceTag],
+      tracked_sources: rowTrackedSources, discovery_surface: rowSurface, seed_keyword_text: rowSeedKeyword,
       db_is_hydrated: rowHydrated,
-      best_rank: (() => {
-        const candidates = [
-          safeNullableNum(row.rank_position),
-          safeNullableNum(row.guest_rank_position),
-          safeNullableNum(row.last_known_rank),
-          safeNullableNum(row.last_known_guest_rank)
-        ].filter((v) => v != null && v > 0);
-        return candidates.length > 0 ? Math.min(...candidates) : null;
-      })(),
-      best_prev_rank: (() => {
-        const candidates = [
-          safeNullableNum(row.prev_rank_position),
-          safeNullableNum(row.prev_guest_rank_position)
-        ].filter((v) => v != null && v > 0);
-        return candidates.length > 0 ? Math.min(...candidates) : null;
-      })()
+      rank_position: authRank, prev_rank_position: prevAuthRank,
+      guest_rank_position: guestRank, prev_guest_rank_position: prevGuestRank,
+      last_known_rank: vaultRank, best_rank: null, best_prev_rank: null, rank_delta: null
     });
     pinMap.set(pid, p);
   } else {
@@ -432,41 +435,47 @@ export function mergePinIntoMap(pinMap, row, sourceTag, keywordFoldersMap = null
     }
   }
 
+  if (vaultRank != null && (p.last_known_rank == null || vaultRank < p.last_known_rank)) p.last_known_rank = vaultRank;
   if (row.keyword_id && row.keyword_text) {
-    let existingKw = null;
-    for (let i = 0; i < p.keywords.length; i++) {
-      if (p.keywords[i].keyword_id === kid) {
-        existingKw = p.keywords[i];
-        break;
-      }
-    }
-    const rp = safeNullableNum(row.rank_position) ?? safeNullableNum(row.guest_rank_position) ?? safeNullableNum(row.last_known_rank) ?? safeNullableNum(row.last_known_guest_rank);
-    const prp = safeNullableNum(row.prev_rank_position) ?? safeNullableNum(row.prev_guest_rank_position);
+    if (!p._kwMap) p._kwMap = new Map(p.keywords.map((k) => [k.keyword_id, k]));
+    const existingKw = p._kwMap.get(kid);
     const rawFolderName = (fList && fList.length > 0) ? (fList[0]?.folder_name || '') : '';
     const folderName = decodeWireTextOnce(rawFolderName, alreadyDecoded || isWireDecoded(fList?.[0]));
     const cleanKwText = decodeWireTextOnce(row.keyword_text || '', alreadyDecoded);
     const kwSlug = toSafePrimitiveString(row.keyword_slug).trim();
     if (!existingKw) {
-      p.keywords.push(markWireDecoded({
-        keyword_id: kid,
-        keyword_text: cleanKwText,
-        keyword_slug: kwSlug,
+      const kwEntry = markWireDecoded({
+        keyword_id: kid, keyword_text: cleanKwText, keyword_slug: kwSlug,
         keyword_category: row.keyword_category || 'General',
-        rank_position: rp,
-        prev_rank_position: prp,
-        folder_name: folderName
-      }));
+        rank_position: authRank, prev_rank_position: prevAuthRank,
+        guest_rank_position: guestRank, prev_guest_rank_position: prevGuestRank,
+        last_known_rank: vaultRank, folder_name: folderName
+      });
+      p._kwMap.set(kid, kwEntry);
+      p.keywords.push(kwEntry);
     } else {
       if (!existingKw.folder_name && folderName) existingKw.folder_name = folderName;
       if (!existingKw.keyword_slug && kwSlug) existingKw.keyword_slug = kwSlug;
+      if (authRank != null && (existingKw.rank_position == null || authRank < existingKw.rank_position)) {
+        existingKw.rank_position = authRank;
+        if (prevAuthRank != null) existingKw.prev_rank_position = prevAuthRank;
+      } else if (existingKw.prev_rank_position == null && prevAuthRank != null) existingKw.prev_rank_position = prevAuthRank;
+      if (guestRank != null && (existingKw.guest_rank_position == null || guestRank < existingKw.guest_rank_position)) {
+        existingKw.guest_rank_position = guestRank;
+        if (prevGuestRank != null) existingKw.prev_guest_rank_position = prevGuestRank;
+      } else if (existingKw.prev_guest_rank_position == null && prevGuestRank != null) existingKw.prev_guest_rank_position = prevGuestRank;
+      if (vaultRank != null && (existingKw.last_known_rank == null || vaultRank < existingKw.last_known_rank)) existingKw.last_known_rank = vaultRank;
     }
-    if (rp != null) {
-      if (p.best_rank === null || rp < p.best_rank) p.best_rank = rp;
-    }
-    if (prp != null) {
-      if (p.best_prev_rank === null || prp < p.best_prev_rank) p.best_prev_rank = prp;
-    }
+  } else if (p.keywords.length === 0) {
+    if (authRank != null && (p.rank_position == null || authRank < p.rank_position)) {
+      p.rank_position = authRank;
+      if (prevAuthRank != null) p.prev_rank_position = prevAuthRank;
+    } else if (p.prev_rank_position == null && prevAuthRank != null) p.prev_rank_position = prevAuthRank;
+    if (guestRank != null && (p.guest_rank_position == null || guestRank < p.guest_rank_position)) {
+      p.guest_rank_position = guestRank;
+      if (prevGuestRank != null) p.prev_guest_rank_position = prevGuestRank;
+    } else if (p.prev_guest_rank_position == null && prevGuestRank != null) p.prev_guest_rank_position = prevGuestRank;
   }
-
+  syncPinRankSummary(p);
   return p;
 }
