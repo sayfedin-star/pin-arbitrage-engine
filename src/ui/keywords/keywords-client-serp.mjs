@@ -161,6 +161,9 @@ export function getKeywordsClientSerpMembers() {
             this.fetchTrends(this.selectedKeyword?.keyword || kw.keyword, false);
             this.fetchCurrentKeywordFolders();
             const targetKwId = this.selectedKeyword?.id || kw.id;
+            if (targetKwId && typeof this.fetchKeywordTaxonomy === 'function') {
+              this.fetchKeywordTaxonomy('all', { silent: true }).catch(() => {});
+            }
             if (needsEagerNewborn && targetKwId) {
               this.fetchKeywordNewborn({ resetOffset: true });
             }

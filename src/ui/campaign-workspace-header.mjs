@@ -25,7 +25,7 @@ const escapeAttrJs = (str) => String(str ?? '')
   .replace(/\n/g, '\\n')
   .replace(/\r/g, '\\r');
 
-const TAB_BASE = 'flex items-center gap-2 px-3.5 py-2.5 text-xs font-medium transition-colors border-b-2 pointer-events-auto relative z-10 cursor-pointer select-none whitespace-nowrap focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-slate-400';
+const TAB_BASE = 'flex items-center gap-1.5 px-2.5 py-2.5 text-xs font-medium transition border-b-2 cursor-pointer whitespace-nowrap focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-slate-400';
 const TAB_INACTIVE = 'border-transparent text-slate-600 hover:text-slate-900 dark:text-slate-400 dark:hover:text-slate-100 hover:border-slate-300 dark:hover:border-slate-700';
 const TAB_ACTIVE = 'border-slate-900 dark:border-slate-100 text-slate-900 dark:text-slate-100 bg-white dark:bg-slate-900 font-semibold';
 const ICON_ACTIVE = 'text-slate-900 dark:text-slate-100';
@@ -41,7 +41,7 @@ const CAMPAIGN_TABS = [
     spaRoom: 'crossover',
     icon: 'layers',
     label: 'Overview &amp; Crossover',
-    badgeExpr: "(typeof crossoverData !== 'undefined' && crossoverData?.summary?.total_unique_pins != null) ? crossoverData.summary.total_unique_pins : ((typeof activeFolder !== 'undefined' && activeFolder && (activeFolder?.unique_pins_count != null || activeFolder?.pin_count != null || activeFolder?.total_unique_pins != null)) ? (activeFolder.unique_pins_count ?? activeFolder.pin_count ?? activeFolder.total_unique_pins) : '0')"
+    badgeExpr: "typeof crossoverData!=='undefined'&&crossoverData?.summary?.total_unique_pins!=null?crossoverData.summary.total_unique_pins:(typeof activeFolder!=='undefined'?(activeFolder?.unique_pins_count??activeFolder?.pin_count??activeFolder?.total_unique_pins??0):0)"
   },
   {
     key: 'inbox',
@@ -49,7 +49,7 @@ const CAMPAIGN_TABS = [
     spaRoom: 'inbox',
     icon: 'inbox',
     label: 'Newborn Inbox',
-    badgeExpr: "(typeof inboxCounts !== 'undefined' && (typeof inboxCountsLoaded === 'undefined' || inboxCountsLoaded) && inboxCounts?.discovered != null) ? inboxCounts.discovered : ((typeof activeFolder !== 'undefined' && activeFolder?.newborn_inbox_count != null) ? activeFolder.newborn_inbox_count : '0')"
+    badgeExpr: "typeof inboxCounts!=='undefined'&&(typeof inboxCountsLoaded==='undefined'||inboxCountsLoaded)&&inboxCounts?.discovered!=null?inboxCounts.discovered:(typeof activeFolder!=='undefined'&&activeFolder?.newborn_inbox_count!=null?activeFolder.newborn_inbox_count:0)"
   },
   {
     key: 'promoted',
@@ -57,7 +57,7 @@ const CAMPAIGN_TABS = [
     spaRoom: 'promoted',
     icon: 'megaphone',
     label: 'Promoted Ads',
-    badgeExpr: "(typeof promotedAdsTotal !== 'undefined' && promotedAdsTotal != null) ? promotedAdsTotal : ((typeof activeFolder !== 'undefined' && activeFolder?.promoted_ads_count != null) ? activeFolder.promoted_ads_count : '0')"
+    badgeExpr: "typeof promotedAdsTotal!=='undefined'&&promotedAdsTotal!=null?promotedAdsTotal:(typeof activeFolder!=='undefined'&&activeFolder?.promoted_ads_count!=null?activeFolder.promoted_ads_count:0)"
   },
   {
     key: 'keywords',
@@ -65,7 +65,7 @@ const CAMPAIGN_TABS = [
     spaRoom: null,
     icon: 'search',
     label: 'Keywords',
-    badgeExpr: "(typeof activeFolder !== 'undefined' && activeFolder?.keyword_count != null) ? activeFolder.keyword_count : '0'"
+    badgeExpr: "typeof activeFolder!=='undefined'&&activeFolder?.keyword_count!=null?activeFolder.keyword_count:0"
   },
   {
     key: 'taxonomy',
@@ -73,8 +73,8 @@ const CAMPAIGN_TABS = [
     spaRoom: 'taxonomy',
     icon: 'network',
     label: 'Taxonomy &amp; Intelligence',
-    spaOnlyBadgeShow: 'campTaxTelemetry && campTaxTelemetry.total_unique_slugs > 0',
-    spaOnlyBadgeExpr: 'campTaxTelemetry?.total_unique_slugs || 0'
+    spaOnlyBadgeShow: 'campTaxTotalUniqueSlugs>0',
+    spaOnlyBadgeExpr: 'campTaxTotalUniqueSlugs||0'
   },
   {
     key: 'creators',
@@ -82,7 +82,7 @@ const CAMPAIGN_TABS = [
     spaRoom: null,
     icon: 'users',
     label: 'Creators',
-    badgeExpr: "(typeof activeFolder !== 'undefined' && activeFolder && (activeFolder.discovered_creator_count != null || activeFolder.creator_count != null)) ? (activeFolder.discovered_creator_count ?? activeFolder.creator_count ?? '0') : '0'"
+    badgeExpr: "typeof activeFolder!=='undefined'?(activeFolder?.discovered_creator_count??activeFolder?.creator_count??0):0"
   },
   {
     key: 'domains',
@@ -90,16 +90,8 @@ const CAMPAIGN_TABS = [
     spaRoom: null,
     icon: 'globe',
     label: 'Domains',
-    badgeExpr: "(typeof activeFolder !== 'undefined' && activeFolder?.domain_count != null) ? (activeFolder.domain_count + (activeFolder.pinned_domain_count ? ' (' + activeFolder.pinned_domain_count + ' pinned)' : '')) : (typeof totalDomains !== 'undefined' && totalDomains ? totalDomains : '0')",
-    extraClick: "if (typeof closeDossier === 'function' && typeof isDossierOpen !== 'undefined' && isDossierOpen) { $event.preventDefault(); closeDossier(); }"
-  },
-  {
-    key: 'settings',
-    subPath: '/settings',
-    spaRoom: 'settings',
-    icon: 'sliders',
-    label: 'Settings',
-    badgeExpr: null
+    badgeExpr: "typeof activeFolder!=='undefined'&&activeFolder?.domain_count!=null?(activeFolder.domain_count+(activeFolder.pinned_domain_count?' ('+activeFolder.pinned_domain_count+' pinned)':'')):(typeof totalDomains!=='undefined'&&totalDomains?totalDomains:0)",
+    extraClick: "if(typeof closeDossier==='function'&&typeof isDossierOpen!=='undefined'&&isDossierOpen){$event.preventDefault();closeDossier();}"
   }
 ];
 
@@ -110,10 +102,11 @@ function normalizeHeaderRoom(activeRoom) {
   return r || 'crossover';
 }
 
-function renderTabHtml(tab, { isSpa, activeKey, folderIdExpr, cleanFolderId }) {
+function renderTabHtml(tab, { isSpa, activeKey, folderIdExpr, cleanFolderId, hasStaticId }) {
   const isActive = activeKey === tab.key;
   const hrefExpr = tab.subPath ? `'/campaigns/' + ${folderIdExpr} + '${tab.subPath}'` : `'/campaigns/' + ${folderIdExpr}`;
   const staticHref = `/campaigns/${cleanFolderId}${tab.subPath}`;
+  const dynHrefAttr = (!isSpa && hasStaticId) ? '' : `:href="${hrefExpr}" `;
 
   if (isSpa && tab.spaRoom) {
     const badgeHtml = tab.badgeExpr
@@ -121,7 +114,7 @@ function renderTabHtml(tab, { isSpa, activeKey, folderIdExpr, cleanFolderId }) {
       : (tab.spaOnlyBadgeExpr
         ? `<span x-show="${tab.spaOnlyBadgeShow}" class="${BADGE_BASE}" :class="headerBadgeCls('${tab.spaRoom}')" x-text="${tab.spaOnlyBadgeExpr}"></span>`
         : '');
-    return `<a :href="${hrefExpr}" href="${staticHref}" @click="onHeaderTabClick($event, '${tab.spaRoom}')" :aria-current="currentRoom === '${tab.spaRoom}' ? 'page' : null" class="${TAB_BASE}" :class="headerTabCls('${tab.spaRoom}')">
+    return `<a ${dynHrefAttr}href="${staticHref}" @click="onHeaderTabClick($event, '${tab.spaRoom}')" :aria-current="currentRoom === '${tab.spaRoom}' ? 'page' : null" class="${TAB_BASE}" :class="headerTabCls('${tab.spaRoom}')">
           <i data-lucide="${tab.icon}" class="w-4 h-4 shrink-0" :class="headerIconCls('${tab.spaRoom}')" aria-hidden="true"></i>
           <span>${tab.label}</span>
           ${badgeHtml}
@@ -133,7 +126,7 @@ function renderTabHtml(tab, { isSpa, activeKey, folderIdExpr, cleanFolderId }) {
   const badgeHtml = tab.badgeExpr
     ? `<span class="${BADGE_BASE} ${isActive ? BADGE_ACTIVE : BADGE_INACTIVE}" x-text="${tab.badgeExpr}"></span>`
     : '';
-  return `<a :href="${hrefExpr}" href="${staticHref}"${clickAttr}${ariaAttr} class="${TAB_BASE} ${isActive ? TAB_ACTIVE : TAB_INACTIVE}">
+  return `<a ${dynHrefAttr}href="${staticHref}"${clickAttr}${ariaAttr} class="${TAB_BASE} ${isActive ? TAB_ACTIVE : TAB_INACTIVE}">
           <i data-lucide="${tab.icon}" class="w-4 h-4 shrink-0 ${isActive ? ICON_ACTIVE : ICON_INACTIVE}" aria-hidden="true"></i>
           <span>${tab.label}</span>
           ${badgeHtml}
@@ -171,7 +164,10 @@ export function renderCampaignWorkspaceHeader({
   const isPulse = activeRoom === 'pulse' || activeRoom === '24h';
   const isSettings = activeKey === 'settings';
 
-  const folderIdExpr = `((typeof activeFolderId !== 'undefined' && activeFolderId) ? activeFolderId : ((typeof scopedFolderId !== 'undefined' && scopedFolderId) ? scopedFolderId : '${jsCleanFolderId}'))`;
+  const hasStaticId = Boolean(cleanFolderIdRaw);
+  const folderIdExpr = isSpa
+    ? `(activeFolderId||'${jsCleanFolderId}')`
+    : (hasStaticId ? `'${jsCleanFolderId}'` : `(typeof activeFolderId!=='undefined'&&activeFolderId||typeof scopedFolderId!=='undefined'&&scopedFolderId||'')`);
 
   const switcherSuffix = isSpa
     ? "(currentRoom === 'inbox' ? '/inbox' : (currentRoom === 'promoted' ? '/promoted-ads' : (currentRoom === 'taxonomy' ? '/taxonomy' : (currentRoom === 'settings' ? '/settings' : ''))))"
@@ -211,7 +207,20 @@ export function renderCampaignWorkspaceHeader({
                     ? "typeof refreshPulse === 'function' ? refreshPulse(true) : window.location.reload()"
                     : "typeof loadActiveFolder === 'function' ? loadActiveFolder(true) : (typeof runCrossoverAnalysis === 'function' ? runCrossoverAnalysis(true) : (typeof loadFolders === 'function' ? loadFolders() : window.location.reload()))");
 
-  const tabsHtml = CAMPAIGN_TABS.map((tab) => renderTabHtml(tab, { isSpa, activeKey, folderIdExpr, cleanFolderId })).join('\n        ');
+  const tabsHtml = CAMPAIGN_TABS.map((tab) => renderTabHtml(tab, { isSpa, activeKey, folderIdExpr, cleanFolderId, hasStaticId })).join('\n        ');
+  const settingsBtnBase = 'px-3 py-1.5 rounded-xl border text-xs font-medium transition flex items-center gap-1.5 cursor-pointer focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-slate-400';
+  const settingsBtnActive = 'bg-slate-900 text-white border-slate-900 dark:bg-slate-100 dark:text-slate-900 dark:border-slate-100 font-semibold';
+  const settingsBtnInactive = 'border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-950 hover:bg-slate-50 dark:hover:bg-slate-800 text-slate-700 dark:text-slate-300';
+  const settingsHrefAttr = (!isSpa && hasStaticId) ? '' : `:href="'/campaigns/' + ${folderIdExpr} + '/settings'" `;
+  const settingsActionHtml = isSpa
+    ? `<button type="button" @click="onHeaderTabClick($event, 'settings')" :aria-current="currentRoom === 'settings' ? 'page' : null" aria-label="Campaign settings" title="Campaign Settings" class="${settingsBtnBase}" :class="currentRoom === 'settings' ? '${settingsBtnActive}' : '${settingsBtnInactive}'">
+          <i data-lucide="sliders" class="w-3.5 h-3.5" :class="currentRoom === 'settings' ? 'text-white dark:text-slate-900' : 'text-slate-500 dark:text-slate-400'" aria-hidden="true"></i>
+          <span>Settings</span>
+        </button>`
+    : `<a ${settingsHrefAttr}href="/campaigns/${cleanFolderId}/settings"${isSettings ? ' aria-current="page"' : ''} aria-label="Campaign settings" title="Campaign Settings" class="${settingsBtnBase} ${isSettings ? settingsBtnActive : settingsBtnInactive}">
+          <i data-lucide="sliders" class="w-3.5 h-3.5 ${isSettings ? 'text-white dark:text-slate-900' : 'text-slate-500 dark:text-slate-400'}" aria-hidden="true"></i>
+          <span>Settings</span>
+        </a>`;
 
   return compactHtmlFragment(`
   <!-- Shared Campaign Workspace Header -->
@@ -254,7 +263,7 @@ export function renderCampaignWorkspaceHeader({
                   <span>Switch Campaign</span>
                   <a href="/campaigns" class="text-slate-900 dark:text-slate-100 hover:underline font-semibold">All Campaigns</a>
                 </div>
-                <template x-for="f in (typeof foldersList !== 'undefined' && foldersList && foldersList.length ? foldersList : ((typeof folders !== 'undefined' && folders && folders.length) ? folders : ((typeof allFolders !== 'undefined' && allFolders) ? allFolders : [])))" :key="f.id">
+                <template x-for="f in (typeof foldersList!=='undefined'&&foldersList?.length?foldersList:(typeof folders!=='undefined'&&folders?.length?folders:(typeof allFolders!=='undefined'&&allFolders||[])))" :key="f.id">
                   <a :href="${isPulse ? "'/radar?folder_id=' + encodeURIComponent(f.id)" : `'/campaigns/' + f.id + (${switcherSuffix})`}"
                      class="px-3 py-1.5 hover:bg-slate-50 dark:hover:bg-slate-800 flex items-center justify-between text-slate-700 dark:text-slate-200 transition-colors cursor-pointer"
                      :class="(f.id == '${jsCleanFolderId}') ? 'bg-slate-100 dark:bg-slate-800 text-slate-900 dark:text-white font-semibold' : ''">
@@ -284,6 +293,8 @@ export function renderCampaignWorkspaceHeader({
           <span>Refresh</span>
         </button>
 
+        ${settingsActionHtml}
+
         <button type="button"
                 @click="typeof confirmDeleteFolder === 'function' ? confirmDeleteFolder((typeof activeFolderId !== 'undefined' && activeFolderId) ? activeFolderId : '${jsCleanFolderId}') : window.PAE.confirmDeleteFolder(${folderIdExpr}, typeof executeDeleteFolder === 'function' ? executeDeleteFolder : null)"
                 aria-label="Delete campaign"
@@ -296,15 +307,10 @@ export function renderCampaignWorkspaceHeader({
     </div>
 
     <!-- Navigation Tabs & Live Telemetry Counters -->
-    <div class="flex items-center justify-between px-3 bg-slate-50 dark:bg-slate-950 rounded-b-2xl overflow-x-auto">
-      <nav class="flex items-center space-x-1 shrink-0" aria-label="Campaign rooms">
+    <div class="flex items-center px-2.5 bg-slate-50 dark:bg-slate-950 rounded-b-2xl overflow-x-auto">
+      <nav class="flex items-center space-x-0.5 shrink-0" aria-label="Campaign rooms">
         ${tabsHtml}
       </nav>
-
-      <div class="hidden lg:flex items-center gap-1.5 text-[11px] text-slate-500 dark:text-slate-400 font-mono tabular-nums pr-2 shrink-0">
-        <span class="w-1.5 h-1.5 rounded-full bg-slate-400 dark:bg-slate-500"></span>
-        <span x-text="'Campaign #' + ((typeof activeFolder !== 'undefined' && activeFolder?.id) ? activeFolder.id : ((typeof activeFolderId !== 'undefined' && activeFolderId) ? activeFolderId : '${jsCleanFolderId}'))">Campaign #${cleanFolderId}</span>
-      </div>
     </div>
   </div>
   `);

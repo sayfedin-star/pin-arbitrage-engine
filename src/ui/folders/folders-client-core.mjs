@@ -208,6 +208,9 @@ export function getFoldersClientCoreMembers() {
             } else if (this.currentRoom === 'taxonomy') {
               await this.fetchCampaignTaxonomy({ resetPage: false });
             }
+            if (this.currentRoom !== 'taxonomy' && !this.campTaxLoaded && !this.campTaxLoading && Number(this.campTaxTotalUniqueSlugs || 0) === 0 && typeof this.loadCampaignTaxonomy === 'function') {
+              this.loadCampaignTaxonomy('all', { silent: true }).catch(() => {});
+            }
             this.loadFolders().catch(() => {});
           } else {
             await this.loadFolders();
@@ -291,6 +294,9 @@ export function getFoldersClientCoreMembers() {
               }
               if (fetched && fetched.promoted_ads_count != null && this.promotedAdsLoaded && !this.promotedAdsFilter?.activeOnly) {
                 this.promotedAdsTotal = Number(fetched.promoted_ads_count);
+              }
+              if (fetched && fetched.campaign_total_unique_slugs != null && Number(fetched.campaign_total_unique_slugs) > 0) {
+                this.campTaxTotalUniqueSlugs = Number(fetched.campaign_total_unique_slugs);
               }
               this.syncFolderSettingsFromActive();
             } else {

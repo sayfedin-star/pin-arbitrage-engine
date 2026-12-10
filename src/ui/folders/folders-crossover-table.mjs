@@ -94,7 +94,7 @@ export function getFoldersCrossoverTableHtml() {
           <div class="flex items-center gap-2 min-w-0">
             <i data-lucide="layers" class="w-4 h-4 text-slate-500 shrink-0"></i>
             <h3 class="text-sm font-semibold text-slate-900 dark:text-slate-100 tracking-tight truncate"
-                x-text="scopeFilter === 'super_only' ? 'Multi-Ranking Super-Pins' : (scopeFilter === 'newborn_only' ? 'Newborn Tracked Pins' : (scopeFilter === 'related_only' ? 'Related Pins Tracked' : (scopeFilter === 'active_only' ? 'Active SERP Pins' : (scopeFilter === 'vault_only' ? 'Displaced Vault Pins' : (scopeFilter === 'tracked_only' ? 'Tracked-Only Campaign Pins' : (scopeFilter === 'all' ? 'All Cluster Pins' : 'Pins: ' + scopeFilter))))))"></h3>
+                x-text="scopeFilter === 'super_only' ? 'Multi-Ranking Super-Pins' : (scopeFilter === 'newborn_only' ? 'Tracked Newborn Pins' : (scopeFilter === 'related_only' ? 'Tracked Related Pins' : (scopeFilter === 'active_only' ? 'Active SERP Pins' : (scopeFilter === 'vault_only' ? 'Displaced Vault Pins' : (scopeFilter === 'tracked_only' ? 'Tracked-Only Campaign Pins' : (scopeFilter === 'all' ? 'All Cluster Pins' : 'Pins: ' + scopeFilter))))))"></h3>
           </div>
           <div class="flex items-center gap-2 flex-wrap shrink-0">
             <button type="button" @click="syncTopNSerpPins()" :disabled="syncingTopN" class="px-2.5 py-1 rounded-lg text-xs font-semibold bg-slate-900 text-white hover:bg-slate-800 dark:bg-slate-100 dark:text-slate-900 dark:hover:bg-white inline-flex items-center gap-1 cursor-pointer disabled:opacity-50" title="Sync Top-N ranking SERP pins into daily velocity tracking">
@@ -145,7 +145,7 @@ export function getFoldersCrossoverTableHtml() {
           <div class="flex items-center justify-between flex-wrap gap-2">
             <div class="flex items-center gap-1.5 flex-wrap">
               <span class="text-[11px] font-medium text-slate-500 dark:text-slate-400 mr-0.5">Scope:</span>
-              <button type="button" @click="scopeFilter = 'all'; currentPage = 1" class="px-2.5 py-1 rounded-lg text-[11px] font-medium transition-colors cursor-pointer border" :class="campTaxPillCls(scopeFilter === 'all')">
+              <button type="button" @click="scopeFilter = 'all'; currentPage = 1" title="Tracked and ranked campaign pins; open Taxonomy &amp; Intelligence for full 4-surface discovery pools" class="px-2.5 py-1 rounded-lg text-[11px] font-medium transition-colors cursor-pointer border" :class="campTaxPillCls(scopeFilter === 'all')">
                 All (<span class="font-mono tabular-nums" x-text="scopePinCount('all')"></span>)
               </button>
               <button type="button" @click="scopeFilter = 'active_only'; currentPage = 1" class="px-2.5 py-1 rounded-lg text-[11px] font-medium transition-colors cursor-pointer border" :class="campTaxPillCls(scopeFilter === 'active_only')">
@@ -160,11 +160,11 @@ export function getFoldersCrossoverTableHtml() {
               <button type="button" @click="scopeFilter = 'super_only'; currentPage = 1" class="px-2.5 py-1 rounded-lg text-[11px] font-medium transition-colors cursor-pointer border" :class="campTaxPillCls(scopeFilter === 'super_only')">
                 Super-Pins (<span class="font-mono tabular-nums" x-text="scopePinCount('super_only')"></span>)
               </button>
-              <button type="button" @click="scopeFilter = 'newborn_only'; currentPage = 1" class="px-2.5 py-1 rounded-lg text-[11px] font-medium transition-colors cursor-pointer border" :class="campTaxPillCls(scopeFilter === 'newborn_only')">
-                Newborn (<span class="font-mono tabular-nums" x-text="scopePinCount('newborn_only')"></span>)
+              <button type="button" @click="scopeFilter = 'newborn_only'; currentPage = 1" title="Promoted Newborn pins tracked in this campaign; view the full Newborn discovery pool in Taxonomy &amp; Intelligence" class="px-2.5 py-1 rounded-lg text-[11px] font-medium transition-colors cursor-pointer border" :class="campTaxPillCls(scopeFilter === 'newborn_only')">
+                Tracked Newborn (<span class="font-mono tabular-nums" x-text="scopePinCount('newborn_only')"></span>)
               </button>
-              <button type="button" @click="scopeFilter = 'related_only'; currentPage = 1" class="px-2.5 py-1 rounded-lg text-[11px] font-medium transition-colors cursor-pointer border" :class="campTaxPillCls(scopeFilter === 'related_only')">
-                Related (<span class="font-mono tabular-nums" x-text="scopePinCount('related_only')"></span>)
+              <button type="button" @click="scopeFilter = 'related_only'; currentPage = 1" title="Promoted Related Pins tracked in this campaign; view the full Related Pins discovery pool in Taxonomy &amp; Intelligence" class="px-2.5 py-1 rounded-lg text-[11px] font-medium transition-colors cursor-pointer border" :class="campTaxPillCls(scopeFilter === 'related_only')">
+                Tracked Related (<span class="font-mono tabular-nums" x-text="scopePinCount('related_only')"></span>)
               </button>
               <template x-if="activeFolder?.items?.length">
                 <select x-model="scopeFilter" @change="currentPage = 1" aria-label="Filter by keyword" class="bg-white dark:bg-slate-900 text-slate-800 dark:text-slate-200 border border-slate-200 dark:border-slate-800 rounded-lg text-[11px] py-1 px-2 font-mono tabular-nums cursor-pointer">

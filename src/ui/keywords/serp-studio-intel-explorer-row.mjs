@@ -11,7 +11,7 @@ const SVG_CAL = '<svg class="w-2.5 h-2.5 shrink-0" viewBox="0 0 24 24" fill="non
 
 export function renderIntelTaxonomyExplorerRow() {
   return `<div class="grid grid-cols-1 lg:grid-cols-12 gap-4 items-start">
-<section class="kw-bento-12 p-5 rounded-2xl kw-w space-y-3.5" aria-label="Annotation, Search Volume and Category Tree Explorer">
+<section id="keyword-taxonomy-explorer" class="kw-bento-12 p-5 rounded-2xl kw-w space-y-3.5" aria-label="Annotation, Search Volume and Category Tree Explorer">
 <div class="flex flex-col sm:flex-row sm:items-center justify-between gap-3 pb-3 border-b kw-b">
 <div class="min-w-0">
 <div class="flex items-center gap-2 flex-wrap">
@@ -79,6 +79,16 @@ export function renderIntelTaxonomyExplorerRow() {
 <p class="pt-2 border-t kw-b text-xs kw-m">No mapped category trees on this surface yet. Click Sync Taxonomy to resolve volumes &amp; trees.</p>
 </template>
 </div>
+<template x-if="kwTaxPatternFilter">
+<div class="px-3.5 py-2 rounded-xl kw-s flex items-center justify-between flex-wrap gap-2 text-xs">
+<div class="flex items-center gap-2 flex-wrap min-w-0">
+<span class="px-2 py-0.5 rounded kw-pri text-[10px] kw-n uppercase font-semibold shrink-0" x-text="kwTaxPatternBadge()"></span>
+<span class="font-semibold kw-i break-words" x-text="kwTaxPatternFilter.label"></span>
+<span class="text-[11px] kw-n kw-m" x-text="'(' + formatNumber(kwTaxBranchPinsTotal) + ' pins)'"></span>
+</div>
+<button type="button" @click="kwTaxClearPatternFilter()" class="px-2.5 py-1 rounded-lg kw-btn text-xs font-medium shrink-0 kw-rf">Clear Filter</button>
+</div>
+</template>
 <div class="flex flex-wrap items-center justify-between gap-2">
 <div x-show="kwTaxViewMode === 'terms'" class="flex flex-wrap items-center gap-2">
 <div class="relative">
@@ -94,7 +104,7 @@ export function renderIntelTaxonomyExplorerRow() {
 </select>
 </div>
 <div x-show="kwTaxViewMode === 'pins'" class="w-full flex flex-wrap items-center justify-between gap-2">
-<p class="text-xs font-semibold kw-i kw-n" x-text="kwTaxBranchPinsTotal + ' unique discovery pin' + (kwTaxBranchPinsTotal === 1 ? '' : 's') + (kwTaxTreeFilter ? (' in ' + kwTaxBranchDisplayLabel(kwTaxTreeFilter)) : '')"></p>
+<p class="text-xs font-semibold kw-i kw-n" x-text="kwTaxBranchPinsTotal + ' unique discovery pin' + (kwTaxBranchPinsTotal === 1 ? '' : 's') + (kwTaxPatternFilter ? (' matching ' + kwTaxPatternFilter.label) : (kwTaxTreeFilter ? (' in ' + kwTaxBranchDisplayLabel(kwTaxTreeFilter)) : ''))"></p>
 <select :value="kwTaxPinsSort" @change="kwTaxSetPinsSort($event.target.value)" aria-label="Sort branch pins" class="${SEL}">
 <option value="velocity">Sort: 24h Velocity</option><option value="saves">Sort: Total Saves</option><option value="age">Sort: Newest First</option>
 </select>
@@ -134,7 +144,7 @@ export function renderIntelTaxonomyExplorerRow() {
 <td class="py-2.5 px-3 text-center"><input type="checkbox" :aria-label="'Select ' + decodeText(row.label)" :checked="kwTaxSelectedSlugs.includes(row.slug)" @change="kwTaxToggleSelect(row.slug)" class="w-3.5 h-3.5 rounded"></td>
 <td class="py-2.5 px-3">
 <div class="flex flex-col gap-1">
-<div class="flex items-center gap-1.5 flex-wrap"><span class="font-semibold kw-i leading-snug" x-text="decodeText(row.label)"></span><template x-if="row.is_tracked"><span class="px-1.5 py-0.2 rounded text-[9px] font-semibold kw-em kw-n">Tracked</span></template></div>
+<div class="flex items-center gap-1.5 flex-wrap"><span class="font-semibold kw-i leading-snug" x-text="decodeText(row.label)"></span><template x-if="row._modifierChip"><span class="px-1.5 py-0.2 rounded text-[9px] font-medium kw-p" x-text="row._modifierChip"></span></template><template x-if="row.is_tracked"><span class="px-1.5 py-0.2 rounded text-[9px] font-semibold kw-em kw-n">Tracked</span></template></div>
 <div class="flex items-center gap-1 flex-wrap text-[9px] kw-n"><template x-for="src in row.sources" :key="row.slug + '-' + src"><span class="px-1.5 py-0.2 rounded kw-p" x-text="kwTaxFormatSourceLabel(src)"></span></template></div>
 </div>
 </td>
@@ -199,10 +209,10 @@ export function renderIntelTaxonomyExplorerRow() {
 </div>
 </div>
 <div class="pt-1.5 border-t kw-b flex items-center justify-between gap-2 text-[10px] kw-n">
-<div class="flex items-center gap-1.5 min-w-0">
-<span class="px-1.5 py-0.2 rounded kw-p shrink-0" x-text="pin.surface_badge || kwTaxPinProvenanceBadge(pin) || 'SERP'"></span>
-<template x-if="kwTaxPinDestUrl(pin) && kwTaxPinDomainLabel(pin)"><a :href="kwTaxPinDestUrl(pin)" target="_blank" rel="noopener noreferrer" class="kw-m hover:underline truncate kw-rf" x-text="kwTaxPinDomainLabel(pin)"></a></template>
-<template x-if="!kwTaxPinDestUrl(pin) && kwTaxPinDomainLabel(pin)"><span class="kw-m truncate" x-text="kwTaxPinDomainLabel(pin)"></span></template>
+<div class="flex items-center gap-1.5 min-w-0 flex-wrap">
+<span class="px-1.5 py-0.2 rounded kw-p whitespace-nowrap shrink-0" x-text="pin.surface_badge || kwTaxPinProvenanceBadge(pin) || 'SERP'"></span>
+<template x-if="kwTaxPinDestUrl(pin) && kwTaxPinDomainLabel(pin)"><a :href="kwTaxPinDestUrl(pin)" target="_blank" rel="noopener noreferrer" class="kw-m hover:underline truncate max-w-[180px] kw-rf" x-text="kwTaxPinDomainLabel(pin)"></a></template>
+<template x-if="!kwTaxPinDestUrl(pin) && kwTaxPinDomainLabel(pin)"><span class="kw-m truncate max-w-[180px]" x-text="kwTaxPinDomainLabel(pin)"></span></template>
 </div>
 <div class="flex items-center gap-2 shrink-0">
 <button type="button" @click="openPinInspector(pin)" class="font-semibold kw-t hover:underline cursor-pointer kw-rf">Inspect</button>

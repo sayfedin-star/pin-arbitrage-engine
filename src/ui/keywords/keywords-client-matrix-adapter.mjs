@@ -9,12 +9,22 @@
 export function getKeywordsClientMatrixAdapterMembers() {
   return `        kwTaxPinProvenanceBadge(pin) {
           if (!pin || typeof pin !== 'object') return '';
-          if (pin.rank_position != null && pin.rank_position !== '') return '#' + pin.rank_position;
-          if (pin.guest_rank_position != null && pin.guest_rank_position !== '') return 'Guest #' + pin.guest_rank_position;
-          if (pin.is_displaced) return 'Vault';
-          if (pin.is_newborn_only || pin.is_newborn) return 'Newborn';
-          if (pin.is_related || pin.surface === 'related' || pin.source === 'related' || (Array.isArray(pin.surfaces) && pin.surfaces.includes('related'))) return 'Related';
-          return String(pin.surface_badge || '').trim();
+          const sb = String(pin.surface_badge || '').trim();
+          if (sb) return sb;
+          const surfs = Array.isArray(pin.surfaces) ? pin.surfaces : [];
+          const surf = String(pin.surface || '').trim().toLowerCase();
+          if (pin.is_displaced || surf === 'vault' || (surfs.includes('vault') && !surfs.includes('serp') && !surfs.includes('active_serp'))) {
+            const dr = pin.displaced_rank ?? pin.last_known_rank ?? pin.last_known_guest_rank ?? pin.rank_position;
+            return (dr != null && dr !== '' && Number(dr) > 0) ? ('Vault · Was #' + dr) : 'Vault';
+          }
+          const auth = (pin.rank_position != null && pin.rank_position !== '' && Number(pin.rank_position) > 0) ? Number(pin.rank_position) : null;
+          const guest = (pin.guest_rank_position != null && pin.guest_rank_position !== '' && Number(pin.guest_rank_position) > 0) ? Number(pin.guest_rank_position) : null;
+          if (auth !== null && guest !== null && auth !== guest) return '#' + auth + ' · G#' + guest;
+          if (auth !== null) return '#' + auth;
+          if (guest !== null) return 'Guest #' + guest;
+          if (pin.is_newborn_only || pin.is_newborn || surf === 'newborn' || surfs.includes('newborn')) return 'Newborn';
+          if (pin.is_related || surf === 'related' || pin.source === 'related' || surfs.includes('related')) return 'Related';
+          return '';
         },
         kwTaxPinDestUrl(pin) {
           const raw = String(pin?.destination_url || pin?.link || pin?.metadata?.destination_url || '').trim();
@@ -43,15 +53,17 @@ export function getKeywordsClientMatrixAdapterMembers() {
           const kwId = this.selectedKeyword?.id;
           const st = typeof this._kwTaxStore === 'function' ? this._kwTaxStore() : null;
           if (!kwId || !row || !st || !st.hasServerPayload) return Array.isArray(row?.pins) ? row.pins : [];
-          const surf = this.kwTaxSurface || 'all';
+          const surf = (this.kwTaxSurface === 'keywords' ? 'all' : this.kwTaxSurface) || 'all';
           const isMod = row.tab === 'modifiers';
           const tagsList = Array.isArray(row.tags) && row.tags.length ? row.tags : (row.label ? [row.label] : []);
-          const paramVal = isMod ? String(row.label || tagsList[0] || '').trim() : tagsList.map((t) => String(t || '').trim()).filter(Boolean).join('|');
+          const paramVal = isMod ? String(row.track_term || row.term || row.label || tagsList[0] || '').trim() : tagsList.map((t) => String(t || '').trim()).filter(Boolean).join('|');
           if (!paramVal) return Array.isArray(row.pins) ? row.pins : [];
-          const cacheKey = ['mp', surf, isMod ? 'term' : 'tags', paramVal.toLowerCase()].join('|');
+          const modeVal = isMod ? 'modifier' : 'all';
+          const cacheKey = ['mp', surf, modeVal, paramVal.toLowerCase()].join('|');
           if (st.pinsCache.has(cacheKey)) return st.pinsCache.get(cacheKey).pins;
           try {
             const qs = new URLSearchParams({ surface: surf, sort: 'velocity', limit: '24', offset: '0' });
+            qs.set('mode', modeVal);
             qs.set(isMod ? 'term' : 'tags', paramVal);
             const res = await (window.apiFetch || fetch)(this.getApiUrl('/api/keywords/' + encodeURIComponent(kwId) + '/taxonomy/pins?' + qs.toString()));
             const data = await res.json().catch(() => ({}));
@@ -69,10 +81,17 @@ export function getKeywordsClientMatrixAdapterMembers() {
           if (typeof this._setSharedMatrixRawSource === 'function') {
             this._setSharedMatrixRawSource(
               { pairs: byKey.pairs || [], triplets: byKey.triplets || [], bridges: byKey.bridges || [], modifiers: byKey.modifiers || [] },
-              { needsRemotePins: Boolean(st && st.hasServerPayload) }
+              {
+                needsRemotePins: Boolean(st && st.hasServerPayload),
+                lastUpdatedAt: src?.lastUpdatedAt ?? null,
+                loading: Boolean(src?.loading),
+                context: 'keyword',
+                fetchInspectorPins: (row) => this.kwTaxFetchMatrixPins(row)
+              }
             );
+          } else if (typeof this.syncSharedMatrixSelection === 'function') {
+            this.syncSharedMatrixSelection();
           }
-          if (typeof this.syncSharedMatrixSelection === 'function') this.syncSharedMatrixSelection();
         },
 
         getSharedMatrixDataSource() {
@@ -160,6 +179,15 @@ export function getKeywordsClientMatrixAdapterMembers() {
 
           const computeComboRows = (arity) => {
             const comboMap = new Map();
+            const isRedundant = (items) => {
+              const slugs = items.map((x) => this.kwTaxSlugify(x.t)).filter(Boolean);
+              for (let a = 0; a < slugs.length; a++) {
+                for (let b = 0; b < slugs.length; b++) {
+                  if (a !== b && ('-' + slugs[b] + '-').includes('-' + slugs[a] + '-')) return true;
+                }
+              }
+              return false;
+            };
             for (const pin of pins) {
               const tags = this.getPinVisualTags(pin).slice(0, 12);
               if (tags.length < arity) continue;
@@ -175,6 +203,7 @@ export function getKeywordsClientMatrixAdapterMembers() {
               const rawVel = pin?.daily_save_velocity;
               const vel = (rawVel !== null && rawVel !== undefined && rawVel !== '' && Number.isFinite(Number(rawVel))) ? Number(rawVel) : null;
               const addCombo = (items) => {
+                if (isRedundant(items)) return;
                 const key = items.map((x) => x.l).join('||');
                 const cur = comboMap.get(key) || { key: (arity === 2 ? 'pair:' : 'trip:') + key, tags: items.map((x) => x.t), pin_count: 0, total_saves: 0, saves_n: 0, vel_sum: 0, vel_n: 0, pins: [] };
                 cur.pin_count++;
@@ -229,8 +258,8 @@ export function getKeywordsClientMatrixAdapterMembers() {
           const pairRows = (Array.isArray(viObj.power_pairs) && viObj.power_pairs.length > 0) ? hydrateServerRows(viObj.power_pairs, 'pair') : computeComboRows(2);
           const tripletRows = (Array.isArray(viObj.power_triplets) && viObj.power_triplets.length > 0) ? hydrateServerRows(viObj.power_triplets, 'trip') : computeComboRows(3);
           const bridgeRows = (Array.isArray(viObj.top_annotations) && viObj.top_annotations.length > 0)
-            ? hydrateServerRows(viObj.top_annotations.map((a) => ({ ...a, label: a.label || a.tag || a.name, tags: [a.label || a.tag || a.name].filter(Boolean) })), 'bridge')
-            : Array.from(serpMap.values()).filter((s) => s.pin_count >= 1).map((s) => {
+            ? hydrateServerRows(viObj.top_annotations.filter((a) => Number(a?.pin_count ?? a?.count ?? 0) >= 2).map((a) => ({ ...a, label: a.label || a.tag || a.name, tags: [a.label || a.tag || a.name].filter(Boolean) })), 'bridge')
+            : Array.from(serpMap.values()).filter((s) => s.pin_count >= 2).map((s) => {
               const d = enrichFromDict([s.label]);
               return {
                 key: 'bridge:' + s.slug, label: s.label, tags: [s.label], pin_count: s.pin_count,
@@ -264,6 +293,7 @@ export function getKeywordsClientMatrixAdapterMembers() {
         },
 
         onSharedMatrixTreeClick(tree) {
+          this.kwTaxPatternFilter = null;
           this.kwTaxTreeFilter = String(tree || '').trim();
           this.kwTaxPage = 1;
           this.kwTaxPinsPage = 1;
@@ -275,17 +305,24 @@ export function getKeywordsClientMatrixAdapterMembers() {
 
         onSharedMatrixFilterPattern(row) {
           if (!row) return;
-          if (this.serpScope === 'newborn' || this.serpScope === 'guest_only') this.serpScope = 'all';
-          if (row.tab === 'modifiers') {
-            this.pinSearch = String(row.label || '').trim();
-            this.activeVisualTagFilter = '';
-            this.activeVisualTagPair = null;
-            this.setStudioTab('serp');
-            this.pinPage = 1;
-            return;
+          const tab = String(row.tab || 'pairs').trim().toLowerCase();
+          const isMod = tab === 'modifiers';
+          const rawTags = isMod
+            ? [String(row.track_term || row.term || row.label || '').trim()].filter(Boolean)
+            : (Array.isArray(row.tags) && row.tags.length ? row.tags : [row.label].filter(Boolean));
+          const tags = rawTags.map((t) => String(t || '').trim()).filter(Boolean);
+          if (!tags.length) return;
+          if (this.kwTaxSurface === 'keywords') this.kwTaxSurface = 'all';
+          this.kwTaxPatternFilter = { tab, label: this.decodeText(row.label || tags.join(' + ')).trim(), tags, mode: isMod ? 'modifier' : 'all' };
+          this.kwTaxViewMode = 'pins';
+          this.kwTaxPinsPage = 1;
+          const st = typeof this._kwTaxStore === 'function' ? this._kwTaxStore() : null;
+          if (st && st.hasServerPayload && typeof this.kwTaxFetchBranchPins === 'function') {
+            this.kwTaxFetchBranchPins({ resetPage: true });
+          } else if (this.selectedKeyword?.id && typeof this.fetchKeywordTaxonomy === 'function') {
+            this.fetchKeywordTaxonomy(this.kwTaxSurface || 'all', { silent: true }).catch(() => {});
           }
-          const tags = Array.isArray(row.tags) ? row.tags.filter(Boolean) : [];
-          if (tags.length >= 2) this.filterByVisualTagPair(tags[0], tags[1], tags.slice(2));
-          else if (tags.length === 1) this.filterByVisualTag(tags[0]);
+          const el = typeof document !== 'undefined' ? document.getElementById('keyword-taxonomy-explorer') : null;
+          if (el && typeof el.scrollIntoView === 'function') el.scrollIntoView({ behavior: 'smooth', block: 'nearest' });
         }`;
 }
