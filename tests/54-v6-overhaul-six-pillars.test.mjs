@@ -382,6 +382,7 @@ describe('54.5 — Pillar 6: Workspace Radar 10-Row Pagination Across All 6 View
       daily_save_velocity: 40 + (i % 50),
       pin_age_days: (i % 25) + 1,
       creation_method: i % 2 === 0 ? 'pinterest_platform' : 'uploaded',
+      keyword_id: 77,
       keyword_text: 'Easy Dinner Ideas',
       keyword_slug: 'easy-dinner-ideas',
       rank_position: (i % 15) + 1,
@@ -394,6 +395,15 @@ describe('54.5 — Pillar 6: Workspace Radar 10-Row Pagination Across All 6 View
     assert.equal(raw500[0].creation_method, 'pinterest_platform');
     assert.equal(raw500[0].keyword_slug, 'easy-dinner-ideas');
     assert.equal(raw500[0].campaigns.length, 2);
+    const unverifiedSeed = formatPinSummary({
+      pin_id: '930000999999',
+      title: 'Unverified Seed Pin',
+      save_count: 500,
+      daily_save_velocity: 12,
+      keyword_text: 'Unowned Seed Query',
+      keyword_slug: 'unowned-seed-query'
+    });
+    assert.equal(unverifiedSeed.keyword_slug, undefined, 'Missing keyword_id must omit keyword_slug to prevent dead links');
     const budgeted = enforcePulsePayloadByteBudget({
       success: true, window: '24h',
       breakout_pins: raw500.slice(0, 200),

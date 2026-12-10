@@ -136,7 +136,10 @@ async function resolveParentSeedPrimaryCampaign(sql, cleanSeedId, wid) {
     WHERE folder_id IS NOT NULL
     ORDER BY pri ASC, ts DESC NULLS LAST, folder_id ASC
     LIMIT 1;
-  `.catch(() => []);
+  `.catch((err) => {
+    if (err?.code && /^(42|22|23|08|53|57)/.test(String(err.code))) throw err;
+    return [];
+  });
   const row = Array.isArray(rows) ? rows[0] : null;
   const fid = Number(row?.folder_id);
   if (!Number.isInteger(fid) || fid <= 0) return null;

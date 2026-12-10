@@ -427,6 +427,7 @@ describe('47. Phase 4 S2A — Related Pins Controls (Sort/Filter/Pagination), Ze
         assert.deepEqual(okRes.json(), {
           success: true, seed_pin_id: '900000001234',
           tracked_pin_ids: ['900000009999'], newly_tracked_count: 1, already_tracked_count: 0,
+          folder_id: null, folder_name: null, enrolled_campaigns: [],
           pin_id: '900000009999', has_dossier: true, is_watchlisted: true, hydrated: false, dossier_url: '/pin/900000009999'
         });
       });
