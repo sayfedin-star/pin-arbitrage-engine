@@ -15,6 +15,8 @@ import { round1, buildTaxonomyEntrySummary } from './campaign-taxonomy-sql.mjs';
 
 const VALID_EXPLORER_SORTS = new Set(['velocity', 'volume', 'pins', 'pin_count', 'saves', 'keywords', 'keyword_overlap']);
 const IDEAS_URL_RE = /^https:\/\/(?:[a-z0-9-]+\.)?pinterest\.(?:com|co\.[a-z]{2}|com\.[a-z]{2}|[a-z]{2,3})\/ideas\//i;
+const PLACEHOLDER_DOMAINS = new Set(['uploaded by user', 'uploaded-by-user', 'uploaded by pinner', 'organic', 'none', 'null', 'undefined', 'unknown', 'n/a', 'localhost']);
+const PINTEREST_HOST_RE = /(?:^|\.)(?:pinterest\.[a-z.]+|pinimg\.[a-z.]+|pin\.it)$/i;
 
 export function resolveDomainRowTaxonomySummary(slug, baseTax = null, domainRow = null) {
   const tax = baseTax || buildTaxonomyEntrySummary(slug, null, null);
@@ -66,17 +68,153 @@ export function formatTaxFields(tax) {
   };
 }
 
-export function pickBestConstituentTaxonomy(slugs, taxSummaryMap) {
+export function sanitizeFallbackDomain(rawDomain) {
+  let d = toSafePrimitiveString(rawDomain || '').trim().toLowerCase().replace(/^https?:\/\//, '').replace(/[/?#:].*$/, '').replace(/\.+$/, '').replace(/^www\./, '');
+  if (!d || PLACEHOLDER_DOMAINS.has(d) || PINTEREST_HOST_RE.test(d)) return '';
+  return d;
+}
+
+export function resolveTaxonomyPinProvenance(r) {
+  const surfaces = Array.isArray(r?.surfaces) ? r.surfaces : [];
+  const isActive = surfaces.includes('active_serp') || surfaces.includes('serp');
+  const isVault = surfaces.includes('vault');
+  const isNewborn = surfaces.includes('newborn');
+  const isRelated = surfaces.includes('related');
+  const rawAuth = toNullableNumber(r?.active_rank_position ?? r?.rank_position);
+  const rawGuest = toNullableNumber(r?.active_guest_rank_position ?? r?.guest_rank_position);
+  const rawDisplaced = toNullableNumber(r?.displaced_rank);
+  const allowActiveRank = isActive || (!isVault && !isNewborn && !isRelated && surfaces.length === 0);
+  const activeAuthRank = allowActiveRank && rawAuth !== null && rawAuth > 0 ? Math.trunc(rawAuth) : null;
+  const activeGuestRank = allowActiveRank && rawGuest !== null && rawGuest > 0 ? Math.trunc(rawGuest) : null;
+  const displacedRank = isVault && rawDisplaced !== null && rawDisplaced > 0 ? Math.trunc(rawDisplaced) : null;
+
+  let surfaceBadge;
+  if (isActive || activeAuthRank !== null || activeGuestRank !== null) {
+    if (activeAuthRank !== null && activeGuestRank !== null && activeAuthRank !== activeGuestRank) {
+      surfaceBadge = `#${activeAuthRank} · G#${activeGuestRank}`;
+    } else if (activeAuthRank !== null) {
+      surfaceBadge = `#${activeAuthRank}`;
+    } else if (activeGuestRank !== null) {
+      surfaceBadge = `Guest #${activeGuestRank}`;
+    } else {
+      surfaceBadge = 'Active SERP';
+    }
+  } else if (isVault) {
+    surfaceBadge = displacedRank !== null ? `Vault · Was #${displacedRank}` : 'Vault';
+  } else if (isNewborn) {
+    surfaceBadge = 'Newborn';
+  } else if (isRelated) {
+    surfaceBadge = 'Related';
+  } else {
+    surfaceBadge = 'Tracked';
+  }
+  return {
+    surfaces,
+    rank_position: activeAuthRank,
+    guest_rank_position: activeGuestRank,
+    displaced_rank: displacedRank,
+    surface_badge: surfaceBadge
+  };
+}
+
+export function resolveFullPhraseAndModifierChip(raw, slug) {
+  const fullTermRaw = decodeHtmlEntities(
+    toSafePrimitiveString(raw?.term || raw?.expanded_term || raw?.display_label || slug)
+  ).trim() || slug;
+  const rawDisp = decodeHtmlEntities(toSafePrimitiveString(raw?.display_label || '')).trim();
+  const dispSlug = rawDisp ? slugifyInterestTerm(rawDisp) : '';
+  const hasDistinctChip = Boolean(rawDisp && dispSlug && dispSlug !== slug);
+  const fullLabel = (rawDisp && dispSlug === slug)
+    ? rawDisp
+    : (/[A-Z]/.test(fullTermRaw) ? fullTermRaw : formatTagTitleCase(fullTermRaw));
+  return { fullTermRaw, fullLabel: fullLabel || slug, modifierChip: hasDistinctChip ? rawDisp : null };
+}
+
+export function computePhrasePinMetrics(phraseSlug, pinProjections) {
+  const s = String(phraseSlug || '').trim();
+  if (!s || !Array.isArray(pinProjections) || pinProjections.length === 0) {
+    return { pin_count: 0, total_saves: 0, avg_saves: null, daily_save_velocity: null, avg_velocity: null, pin_idxs: [] };
+  }
+  const needle = `-${s}-`;
+  let pinCount = 0; let totalSaves = 0; let savesN = 0; let velSum = 0; let velN = 0;
+  const pinIdxs = [];
+  for (let i = 0; i < pinProjections.length; i++) {
+    const p = pinProjections[i];
+    let hit = Boolean(p.title_slug && `-${p.title_slug}-`.includes(needle));
+    if (!hit && Array.isArray(p.tag_slugs)) {
+      for (let j = 0; j < p.tag_slugs.length; j++) {
+        const ts = p.tag_slugs[j];
+        if (ts && `-${ts}-`.includes(needle)) { hit = true; break; }
+      }
+    }
+    if (!hit) continue;
+    pinCount += 1;
+    if (p.pin_idx > 0) pinIdxs.push(p.pin_idx);
+    if (p.saves !== null) { totalSaves += p.saves; savesN += 1; }
+    if (p.vel !== null) { velSum += Math.max(0, p.vel); velN += 1; }
+  }
+  const velSumRounded = velN > 0 ? round1(velSum) : null;
+  const velAvgRounded = velN > 0 ? round1(velSum / velN) : null;
+  return {
+    pin_count: pinCount,
+    total_saves: Math.round(totalSaves),
+    avg_saves: savesN > 0 ? Math.round(totalSaves / savesN) : null,
+    daily_save_velocity: velSumRounded,
+    avg_velocity: velAvgRounded,
+    pin_idxs: pinIdxs
+  };
+}
+
+export function isRedundantSubstringTagCombo(slugs) {
+  const clean = (Array.isArray(slugs) ? slugs : []).map((s) => String(s || '').trim()).filter(Boolean);
+  for (let i = 0; i < clean.length; i++) {
+    const a = clean[i];
+    const needle = `-${a}-`;
+    for (let j = 0; j < clean.length; j++) {
+      if (i === j) continue;
+      const b = clean[j];
+      if (a === b || `-${b}-`.includes(needle)) return true;
+    }
+  }
+  return false;
+}
+
+export function selectCampaignBridges(formattedAnnRows, limit = 60) {
+  const multiPin = (Array.isArray(formattedAnnRows) ? formattedAnnRows : []).filter((r) => Number(r?.pin_count || 0) >= 2);
+  const crossKw = multiPin
+    .filter((r) => Number(r?.kw_count || 0) >= 2)
+    .sort((a, b) => (Number(b.kw_count || 0) - Number(a.kw_count || 0)) || cmpVel(a, b) || (Number(b.pin_count || 0) - Number(a.pin_count || 0)) || (Number(b.total_saves || 0) - Number(a.total_saves || 0)));
+  const anchors = multiPin
+    .filter((r) => Number(r?.kw_count || 0) < 2)
+    .sort((a, b) => cmpVel(a, b) || (Number(b.pin_count || 0) - Number(a.pin_count || 0)) || (Number(b.total_saves || 0) - Number(a.total_saves || 0)));
+  return [...crossKw, ...anchors].slice(0, limit);
+}
+
+export function selectKeywordBridges(formattedAnnRows, limit = 60) {
+  return (Array.isArray(formattedAnnRows) ? formattedAnnRows : [])
+    .filter((r) => Number(r?.pin_count || 0) >= 2)
+    .sort((a, b) => cmpVel(a, b) || (Number(b.pin_count || 0) - Number(a.pin_count || 0)) || (Number(b.total_saves || 0) - Number(a.total_saves || 0)))
+    .slice(0, limit);
+}
+
+export function pickBestConstituentTaxonomy(slugs, taxSummaryMap, labels = []) {
   let best = null;
-  for (const s of slugs) {
+  let bestLabel = null;
+  for (let i = 0; i < slugs.length; i++) {
+    const s = slugs[i];
     const info = taxSummaryMap.get(s);
     if (!info) continue;
     if (!best || (info.taxonomy_status === 'mapped' && best.taxonomy_status !== 'mapped') ||
       (info.taxonomy_status === 'mapped' && best.taxonomy_status === 'mapped' && (info.search_volume ?? -1) > (best.search_volume ?? -1))) {
       best = info;
+      bestLabel = labels[i] ? String(labels[i]).trim() : formatTagTitleCase(String(s || '').replace(/-/g, ' '));
     }
   }
-  return best || buildTaxonomyEntrySummary(slugs[0] || '', null, null);
+  if (best && best.taxonomy_status === 'mapped') {
+    return { ...best, is_peak_tag_taxonomy: true, peak_tag_label: bestLabel || null };
+  }
+  const fallback = best || buildTaxonomyEntrySummary(slugs[0] || '', null, null);
+  return { ...fallback, is_peak_tag_taxonomy: false, peak_tag_label: null };
 }
 
 export function toLeanExplorerRow(r) {
@@ -84,6 +222,9 @@ export function toLeanExplorerRow(r) {
     key: r.key,
     label: r.label,
     slug: r.slug,
+    ...(r.term ? { term: r.term } : {}),
+    ...(r.track_term ? { track_term: r.track_term } : {}),
+    ...(r.modifier_chip ? { modifier_chip: r.modifier_chip } : {}),
     source_kind: r.source_kind,
     source_type: r.source_type,
     pin_count: r.pin_count,
@@ -234,26 +375,31 @@ export function buildKeywordVisualIntelligenceAndTaxonomy({
     };
   }).sort((a, b) => cmpVel(a, b) || (b.pin_count - a.pin_count) || ((b.search_volume ?? -1) - (a.search_volume ?? -1)));
 
-  const powerPairs = Array.from(pairStats.values()).filter((r) => r.pin_count >= 2).map((rec) => {
+  const powerPairs = Array.from(pairStats.values()).filter((r) => r.pin_count >= 2 && !isRedundantSubstringTagCombo(r.slugs)).map((rec) => {
     const [fa, fb] = rec.slugs.map((s) => tagStats.get(s)?.pin_count || 1);
-    const tax = taxSummaryMap.get(slugifyInterestTerm(`${rec.tag_a} ${rec.tag_b}`)) || pickBestConstituentTaxonomy(rec.slugs, taxSummaryMap);
+    const directTax = taxSummaryMap.get(slugifyInterestTerm(`${rec.tag_a} ${rec.tag_b}`));
+    const tax = (directTax && directTax.taxonomy_status === 'mapped')
+      ? { ...directTax, is_peak_tag_taxonomy: false, peak_tag_label: null }
+      : pickBestConstituentTaxonomy(rec.slugs, taxSummaryMap, [rec.tag_a, rec.tag_b]);
     return {
       key: rec.key, label: `${rec.tag_a} + ${rec.tag_b}`, tag_a: rec.tag_a, tag_b: rec.tag_b,
       tags: [rec.tag_a, rec.tag_b], slugs: rec.slugs, pin_count: rec.pin_count,
       support_pct: totalN > 0 ? Math.round((rec.pin_count / totalN) * 100) : 0,
       lift: Math.round((((rec.pin_count + 1) * nPlus4) / ((fa + 2) * (fb + 2))) * 100) / 100,
-      ...formatVelMetrics(rec), ...formatTaxFields(tax), pin_ids: rec.pin_ids
+      ...formatVelMetrics(rec), ...formatTaxFields(tax),
+      is_peak_tag_taxonomy: Boolean(tax.is_peak_tag_taxonomy), peak_tag_label: tax.peak_tag_label || null, pin_ids: rec.pin_ids
     };
   }).sort(byVelPinLift).slice(0, 60);
 
-  const powerTriplets = Array.from(tripletStats.values()).filter((r) => r.pin_count >= 2).map((rec) => {
+  const powerTriplets = Array.from(tripletStats.values()).filter((r) => r.pin_count >= 2 && !isRedundantSubstringTagCombo(r.slugs)).map((rec) => {
     const [fa, fb, fc] = rec.slugs.map((s) => tagStats.get(s)?.pin_count || 1);
-    const tax = pickBestConstituentTaxonomy(rec.slugs, taxSummaryMap);
+    const tax = pickBestConstituentTaxonomy(rec.slugs, taxSummaryMap, rec.tags);
     return {
       key: rec.key, label: rec.tags.join(' + '), tags: rec.tags, slugs: rec.slugs, pin_count: rec.pin_count,
       support_pct: totalN > 0 ? Math.round((rec.pin_count / totalN) * 100) : 0,
       lift: Math.round((((rec.pin_count + 1) * nPlus4 * nPlus4) / ((fa + 2) * (fb + 2) * (fc + 2))) * 100) / 100,
-      ...formatVelMetrics(rec), ...formatTaxFields(tax), pin_ids: rec.pin_ids
+      ...formatVelMetrics(rec), ...formatTaxFields(tax),
+      is_peak_tag_taxonomy: Boolean(tax.is_peak_tag_taxonomy), peak_tag_label: tax.peak_tag_label || null, pin_ids: rec.pin_ids
     };
   }).sort(byVelPinLift).slice(0, 40);
 

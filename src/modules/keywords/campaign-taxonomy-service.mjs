@@ -27,7 +27,9 @@ import {
 import {
   round1OrNull, cmpVel, normalizeTreeParam, formatTaxFields,
   pickBestConstituentTaxonomy, toLeanExplorerRow, sliceCampaignExplorerRows,
-  buildKeywordVisualIntelligenceAndTaxonomy, resolveDomainRowTaxonomySummary
+  buildKeywordVisualIntelligenceAndTaxonomy, resolveDomainRowTaxonomySummary,
+  resolveFullPhraseAndModifierChip, computePhrasePinMetrics,
+  isRedundantSubstringTagCombo, selectCampaignBridges
 } from './campaign-taxonomy-helpers.mjs';
 
 export { buildKeywordVisualIntelligenceAndTaxonomy };
@@ -49,9 +51,23 @@ async function computeCampaignTaxonomyBaseState(sql, { fid, wid, cleanSurface, f
   const rawWsTargets = wsRows?.[0]?.extraction_targets ?? folderRow?.ws_extraction_targets;
   const formattedFolder = formatFolderRow({ ...folderRow, ws_extraction_targets: rawWsTargets }, wid);
   const pinMetricsByKey = new Map();
+  const pinProjections = [];
+  let hasPinProjections = false;
   for (const pm of (Array.isArray(scopedPinMetrics) ? scopedPinMetrics : [])) {
     const idx = Number(pm?.pin_idx);
-    if (Number.isInteger(idx) && idx > 0) pinMetricsByKey.set(idx, { saves: toNullableNumber(pm.save_count), vel: toNullableNumber(pm.ws_vel) });
+    const saves = toNullableNumber(pm?.save_count);
+    const vel = toNullableNumber(pm?.ws_vel);
+    if (Number.isInteger(idx) && idx > 0) pinMetricsByKey.set(idx, { saves, vel });
+    if (pm && (pm.title_slug !== undefined || Array.isArray(pm.tag_slugs))) {
+      hasPinProjections = true;
+      pinProjections.push({
+        pin_idx: Number.isInteger(idx) && idx > 0 ? idx : 0,
+        title_slug: toSafePrimitiveString(pm.title_slug || '').trim(),
+        tag_slugs: Array.isArray(pm.tag_slugs) ? pm.tag_slugs.map((s) => toSafePrimitiveString(s || '').trim()).filter(Boolean) : [],
+        saves,
+        vel
+      });
+    }
   }
 
   const taxSummaryBySlug = new Map();
@@ -86,7 +102,7 @@ async function computeCampaignTaxonomyBaseState(sql, { fid, wid, cleanSurface, f
   const kwPivotRows = [];
   const kwPivotBySlug = new Map();
   const pushPivot = (raw, sourceType) => {
-    const slug = String(raw.slug || slugifyInterestTerm(raw.term || '')).trim();
+    const slug = String(raw.slug || slugifyInterestTerm(raw.term || raw.expanded_term || '')).trim();
     if (!slug) return;
     const rawTax = buildTaxonomyEntrySummary(slug, raw.taxonomy_payload, raw.taxonomy_updated_at);
     const tax = resolveDomainRowTaxonomySummary(slug, rawTax, raw);
@@ -96,10 +112,12 @@ async function computeCampaignTaxonomyBaseState(sql, { fid, wid, cleanSurface, f
     const candVol = tax.search_volume ?? toNullableNumber(raw.search_volume);
     const candInterestId = tax.interest_id || raw.interest_id || null;
     const candUrl = tax.canonical_url || sanitizeHttpUrl(toSafePrimitiveString(raw.idea_url || ''), { pinterestBase: true }) || null;
+    const { fullTermRaw, fullLabel, modifierChip } = resolveFullPhraseAndModifierChip(raw, slug);
     const existing = kwPivotBySlug.get(slug);
     if (existing) {
       if (!existing.sources.includes(sourceType)) existing.sources.push(sourceType);
       if (isKw) { existing.source_kind = 'keyword'; existing.source_type = 'tracked_keyword'; existing.is_tracked_keyword = true; existing.kw_count = Math.max(1, existing.kw_count); existing.keyword_overlap_count = existing.kw_count; }
+      if (!existing.modifier_chip && modifierChip) existing.modifier_chip = modifierChip;
       const prevVol = existing.search_volume;
       if (existing.taxonomy_status !== 'mapped' && tax.taxonomy_status === 'mapped') Object.assign(existing, formatTaxFields(tax));
       if (existing.search_volume == null) existing.search_volume = prevVol ?? candVol;
@@ -108,17 +126,25 @@ async function computeCampaignTaxonomyBaseState(sql, { fid, wid, cleanSurface, f
       return;
     }
     const ann = annRowsBySlug.get(slug);
-    const label = decodeHtmlEntities(toSafePrimitiveString(raw.display_label || raw.term || slug)).trim() || slug;
+    const phraseMetrics = hasPinProjections
+      ? computePhrasePinMetrics(slug, pinProjections)
+      : {
+        pin_count: ann ? ann.pin_count : 0, total_saves: ann ? ann.total_saves : 0,
+        avg_saves: ann ? ann.avg_saves : null, daily_save_velocity: ann ? ann.daily_save_velocity : null,
+        avg_velocity: ann ? ann.avg_velocity : null, pin_idxs: []
+      };
+    if (phraseMetrics.pin_idxs.length > 0 && !pinKeysBySlug.has(slug)) pinKeysBySlug.set(slug, phraseMetrics.pin_idxs);
     const kwCount = isKw ? Math.max(1, ann ? ann.kw_count : 1) : (ann ? ann.kw_count : 0);
-    const velSum = ann ? ann.daily_save_velocity : null;
-    const velAvg = ann ? ann.avg_velocity : null;
+    const velSum = phraseMetrics.daily_save_velocity;
+    const velAvg = phraseMetrics.avg_velocity;
     const row = {
-      key: `kwp:${slug}`, label, tag: label, slug, source_kind: isKw ? 'keyword' : 'pivot', source_type: sourceType, sources: [sourceType],
-      pin_count: ann ? ann.pin_count : 0, kw_count: kwCount, keyword_overlap_count: kwCount, is_tracked_keyword: isKw || trackedKwSlugSet.has(slug),
-      avg_saves: ann ? ann.avg_saves : null, total_saves: ann ? ann.total_saves : 0,
+      key: `kwp:${slug}`, label: fullLabel, tag: fullLabel, slug, term: fullTermRaw, track_term: fullTermRaw, modifier_chip: modifierChip,
+      source_kind: isKw ? 'keyword' : 'pivot', source_type: sourceType, sources: [sourceType],
+      pin_count: phraseMetrics.pin_count, kw_count: kwCount, keyword_overlap_count: kwCount, is_tracked_keyword: isKw || trackedKwSlugSet.has(slug),
+      avg_saves: phraseMetrics.avg_saves, total_saves: phraseMetrics.total_saves,
       daily_save_velocity: velSum, velocity_sum: velSum, avg_daily_velocity: velAvg, avg_velocity: velAvg, velocity_avg: velAvg,
       interest_id: candInterestId, canonical_url: candUrl, ...formatTaxFields(tax), search_volume: candVol,
-      routing_status: raw.routing_status || (isKw ? 'tracked_keyword' : null), tags: [label], slugs: [slug], needsRemotePins: true
+      routing_status: raw.routing_status || (isKw ? 'tracked_keyword' : null), tags: [fullLabel], slugs: [slug], needsRemotePins: true
     };
     kwPivotBySlug.set(slug, row);
     kwPivotRows.push(row);
@@ -126,7 +152,10 @@ async function computeCampaignTaxonomyBaseState(sql, { fid, wid, cleanSurface, f
   for (const kw of kwPivotData.keywords) pushPivot(kw, 'tracked_keyword');
   for (const ex of kwPivotData.expansions) pushPivot(ex, ex.source_type || 'expansion');
 
-  const combPairSlugs = ngramRaw.pairs.map((p) => slugifyInterestTerm(`${p.tag_a} ${p.tag_b}`)).filter(Boolean);
+  const cleanPairRaw = ngramRaw.pairs.filter((p) => !isRedundantSubstringTagCombo([p.slug_a, p.slug_b])).slice(0, 60);
+  const cleanTripletRaw = ngramRaw.triplets.filter((t) => !isRedundantSubstringTagCombo([t.slug_a, t.slug_b, t.slug_c])).slice(0, 40);
+
+  const combPairSlugs = cleanPairRaw.map((p) => slugifyInterestTerm(`${p.tag_a} ${p.tag_b}`)).filter(Boolean);
   if (combPairSlugs.length > 0) {
     const extraTax = await getLeanInterestTaxonomyCacheEntries(sql, combPairSlugs, { country: 'US' });
     for (const [slug, entry] of extraTax.entries()) {
@@ -134,31 +163,40 @@ async function computeCampaignTaxonomyBaseState(sql, { fid, wid, cleanSurface, f
     }
   }
 
-  const pairs = ngramRaw.pairs.map((p) => {
+  const pairs = cleanPairRaw.map((p) => {
     const [tagA, tagB] = [p.tag_a || p.slug_a, p.tag_b || p.slug_b].map((x) => formatTagTitleCase(decodeHtmlEntities(toSafePrimitiveString(x))));
     const combSlug = slugifyInterestTerm(`${tagA} ${tagB}`);
-    const tax = taxSummaryBySlug.get(combSlug) || pickBestConstituentTaxonomy([p.slug_a, p.slug_b], taxSummaryBySlug);
+    const directTax = taxSummaryBySlug.get(combSlug);
+    const tax = (directTax && directTax.taxonomy_status === 'mapped')
+      ? { ...directTax, is_peak_tag_taxonomy: false, peak_tag_label: null }
+      : pickBestConstituentTaxonomy([p.slug_a, p.slug_b], taxSummaryBySlug, [tagA, tagB]);
     const velAvg = toNullableNumber(p.velocity_avg);
+    const kwCount = Number(p.kw_count || 0);
     return {
       key: `pair:${p.slug_a}||${p.slug_b}`, label: `${tagA} + ${tagB}`, slug: combSlug || p.slug_a,
-      tag_a: tagA, tag_b: tagB, tags: [tagA, tagB], slugs: [p.slug_a, p.slug_b], pin_count: Number(p.pin_count || 0), kw_count: 0,
+      tag_a: tagA, tag_b: tagB, tags: [tagA, tagB], slugs: [p.slug_a, p.slug_b], pin_count: Number(p.pin_count || 0),
+      kw_count: kwCount, keyword_overlap_count: kwCount,
       lift: Math.round((((Number(p.pin_count) + 1) * (Number(p.total_n || 1) + 4)) / ((Number(p.fa || 1) + 2) * (Number(p.fb || 1) + 2))) * 100) / 100,
       avg_saves: toNullableNumber(p.avg_saves), total_saves: Number(p.total_saves || 0),
-      daily_save_velocity: round1OrNull(p.velocity_sum), avg_daily_velocity: velAvg, avg_velocity: velAvg, ...formatTaxFields(tax), needsRemotePins: true
+      daily_save_velocity: round1OrNull(p.velocity_sum), avg_daily_velocity: velAvg, avg_velocity: velAvg,
+      ...formatTaxFields(tax), is_peak_tag_taxonomy: Boolean(tax.is_peak_tag_taxonomy), peak_tag_label: tax.peak_tag_label || null, needsRemotePins: true
     };
   });
 
-  const triplets = ngramRaw.triplets.map((t) => {
+  const triplets = cleanTripletRaw.map((t) => {
     const tags = [t.tag_a, t.tag_b, t.tag_c].map((x) => formatTagTitleCase(decodeHtmlEntities(toSafePrimitiveString(x))));
     const slugs = [t.slug_a, t.slug_b, t.slug_c];
-    const tax = pickBestConstituentTaxonomy(slugs, taxSummaryBySlug);
+    const tax = pickBestConstituentTaxonomy(slugs, taxSummaryBySlug, tags);
     const nPlus4 = Number(t.total_n || 1) + 4;
     const velAvg = toNullableNumber(t.velocity_avg);
+    const kwCount = Number(t.kw_count || 0);
     return {
-      key: `triplet:${slugs.join('||')}`, label: tags.join(' + '), slug: slugs[0], tags, slugs, pin_count: Number(t.pin_count || 0), kw_count: 0,
+      key: `triplet:${slugs.join('||')}`, label: tags.join(' + '), slug: slugs[0], tags, slugs, pin_count: Number(t.pin_count || 0),
+      kw_count: kwCount, keyword_overlap_count: kwCount,
       lift: Math.round((((Number(t.pin_count) + 1) * nPlus4 * nPlus4) / ((Number(t.fa || 1) + 2) * (Number(t.fb || 1) + 2) * (Number(t.fc || 1) + 2))) * 100) / 100,
       avg_saves: toNullableNumber(t.avg_saves), total_saves: Number(t.total_saves || 0),
-      daily_save_velocity: round1OrNull(t.velocity_sum), avg_daily_velocity: velAvg, avg_velocity: velAvg, ...formatTaxFields(tax), needsRemotePins: true
+      daily_save_velocity: round1OrNull(t.velocity_sum), avg_daily_velocity: velAvg, avg_velocity: velAvg,
+      ...formatTaxFields(tax), is_peak_tag_taxonomy: Boolean(tax.is_peak_tag_taxonomy), peak_tag_label: tax.peak_tag_label || null, needsRemotePins: true
     };
   });
 
@@ -184,10 +222,16 @@ async function computeCampaignTaxonomyBaseState(sql, { fid, wid, cleanSurface, f
   const validVels = velSrc.filter((v) => v !== null && v !== undefined);
   const totalVel24h = validVels.length > 0 ? round1(validVels.reduce((s, v) => s + Math.max(0, v), 0)) : null;
 
+  const campaignTotalUniqueSlugs = surfaceCounts.total_unique_slugs !== null && surfaceCounts.total_unique_slugs !== undefined
+    ? Number(surfaceCounts.total_unique_slugs)
+    : formattedAnnRows.length;
+  const bridges = selectCampaignBridges(formattedAnnRows, 60);
+
   return {
-    surface_counts: surfaceCounts,
+    surface_counts: { ...surfaceCounts, total_unique_slugs: campaignTotalUniqueSlugs },
     telemetry: {
-      total_pins: surfaceCounts[pinSurface] || 0, total_unique_slugs: baseRows.length, total_annotations: baseRows.length,
+      total_pins: surfaceCounts[pinSurface] || 0, total_unique_slugs: baseRows.length,
+      campaign_total_unique_slugs: campaignTotalUniqueSlugs, total_annotations: baseRows.length,
       mapped_count: mappedTotal, unmapped_count: unmappedTotal, standalone_count: standaloneTotal,
       pending_count: Math.max(0, baseRows.length - mappedTotal - unmappedTotal),
       fresh_count: freshTotal, stale_count: Math.max(0, (mappedTotal + unmappedTotal) - freshTotal),
@@ -199,7 +243,7 @@ async function computeCampaignTaxonomyBaseState(sql, { fid, wid, cleanSurface, f
     },
     category_trees,
     taxonomy_hierarchy,
-    matrix: { pairs, triplets, bridges: formattedAnnRows.slice(0, 60), modifiers, last_updated_at: lastUpdatedIso },
+    matrix: { pairs, triplets, bridges, modifiers, last_updated_at: lastUpdatedIso },
     baseRows,
     leanRows: baseRows.map(toLeanExplorerRow)
   };
@@ -301,7 +345,7 @@ export async function getCampaignTaxonomyPins(sql, folderId, {
       const rows = await queryCampaignTaxonomyMatchingPins(sql, {
         fid, wid, surface: pinSurface, tags: queryTags, mode: queryMode, page: safePage, limit: safeLimit, sort: cleanSort
       });
-      const pins = (Array.isArray(rows) ? rows : []).map((r) => formatCampaignTaxonomyPinRow(r, { fid, matchSlugSet }));
+      const pins = (Array.isArray(rows) ? rows : []).map((r) => formatCampaignTaxonomyPinRow(r, { fid, matchSlugSet, mode: queryMode }));
       const rawTotal = rows.length > 0 ? toNullableNumber(rows[0]?.total_matching) : 0;
       const total = rawTotal !== null ? Math.max(pins.length, Math.trunc(rawTotal)) : pins.length;
       const total_pages = Math.max(1, Math.ceil(total / safeLimit));
