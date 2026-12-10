@@ -98,6 +98,7 @@ export const WORKSPACE_SETTINGS_200_SCHEMA = {
     workspace_id: { type: 'integer' },
     guest_only_discovery: { type: ['boolean', 'null'] },
     default_taxonomy_refresh_days: { type: ['integer', 'null'] },
+    taxonomy_annotation_cooldown_days: { type: ['integer', 'null'] },
     taxonomy_unmapped_retry_days: { type: ['integer', 'null'] },
     taxonomy_daily_harvest_limit: { type: ['integer', 'null'] },
     taxonomy_interactive_sync_limit: { type: ['integer', 'null'] },
@@ -118,6 +119,10 @@ export const WORKSPACE_SETTINGS_200_SCHEMA = {
       items: { type: 'integer' }
     },
     valid_taxonomy_refresh_days: {
+      type: ['array', 'null'],
+      items: { type: 'integer' }
+    },
+    valid_taxonomy_annotation_cooldown_days: {
       type: ['array', 'null'],
       items: { type: 'integer' }
     },
@@ -146,6 +151,7 @@ export const WORKSPACE_SETTINGS_200_SCHEMA = {
         guest_only_discovery: { type: ['boolean', 'null'] },
         default_newborn_cadence_days: { type: ['integer', 'null'] },
         default_taxonomy_refresh_days: { type: ['integer', 'null'] },
+        taxonomy_annotation_cooldown_days: { type: ['integer', 'null'] },
         taxonomy_unmapped_retry_days: { type: ['integer', 'null'] },
         taxonomy_daily_harvest_limit: { type: ['integer', 'null'] },
         taxonomy_interactive_sync_limit: { type: ['integer', 'null'] },

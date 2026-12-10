@@ -24,7 +24,7 @@ export function getSettingsTaxonomyCardHtml() {
           </span>
         </div>
 
-        <div class="grid grid-cols-1 lg:grid-cols-3 gap-4">
+        <div class="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-4 gap-4">
           <div class="p-3.5 rounded-xl bg-slate-50 dark:bg-slate-950 border border-slate-200 dark:border-slate-800 space-y-2">
             <div class="flex items-center justify-between gap-2 text-xs">
               <span class="font-semibold text-slate-900 dark:text-slate-100">Default Taxonomy Refresh Cadence</span>
@@ -42,7 +42,26 @@ export function getSettingsTaxonomyCardHtml() {
               </template>
             </div>
             <p class="text-[11px] text-slate-500 dark:text-slate-400">
-              Refresh cadence for the permanent Interest Taxonomy dictionary. Manual retains cached nodes until forced.
+              Refresh cadence for active tracked keywords and pivots. Manual retains cached nodes until forced.
+            </p>
+          </div>
+
+          <div class="p-3.5 rounded-xl bg-slate-50 dark:bg-slate-950 border border-slate-200 dark:border-slate-800 space-y-2">
+            <label for="set-tax-annotation-cooldown" class="block text-xs font-semibold text-slate-900 dark:text-slate-100">
+              Pin Annotation Cooldown
+            </label>
+            <select
+              id="set-tax-annotation-cooldown"
+              aria-describedby="set-tax-annotation-cooldown-hint"
+              x-model.number="form.taxonomy_annotation_cooldown_days"
+              class="w-full px-3 py-2 text-xs rounded-xl bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 text-slate-900 dark:text-slate-100 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-slate-500">
+              <option value="14">14 Days</option>
+              <option value="30">30 Days</option>
+              <option value="60">60 Days (Recommended)</option>
+              <option value="90">90 Days</option>
+            </select>
+            <p id="set-tax-annotation-cooldown-hint" class="text-[11px] text-slate-500 dark:text-slate-400">
+              Re-check cooldown for already-cached pin visual annotations. Pending annotations always harvest immediately.
             </p>
           </div>
 

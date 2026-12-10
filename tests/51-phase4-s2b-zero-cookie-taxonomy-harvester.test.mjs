@@ -25,6 +25,7 @@ import {
 } from '../scripts/lib/taxonomy-harvester-queries.mjs';
 import { harvestTaxonomyForScope } from '../scripts/lib/taxonomy-harvester-core.mjs';
 import { createMockSql, withMockedGlobalFetch } from './helpers/mock-harness.mjs';
+import { registerPhase4S2bTaxonomyFleetTests } from './helpers/phase4-s2b-taxonomy-pg16-tests.mjs';
 
 const okJson = (body, status = 200) => new Response(JSON.stringify(body), {
   status,
@@ -353,3 +354,5 @@ describe('51C. Zero-Cookie Purity, Anti-Poisoning, Rate-Limit Early Stop & Domai
     assert.equal(rlWrites.length, 0, '429 rate limits must write 0 rows to trends_cache');
   });
 });
+
+registerPhase4S2bTaxonomyFleetTests();

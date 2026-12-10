@@ -19,6 +19,7 @@ window.settingsApp = function settingsApp() {
   const VALID_SWEEP_INTERVALS = [7, 14, 21, 30];
   const VALID_NEWBORN_CADENCES = [0, 7, 10, 14, 30];
   const VALID_TAXONOMY_REFRESH_DAYS = [0, 7, 14, 30];
+  const VALID_TAXONOMY_ANNOTATION_COOLDOWN_DAYS = [14, 30, 60, 90];
   const VALID_TAXONOMY_UNMAPPED_RETRY_DAYS = [14, 30, 60, 90];
   const VALID_TAXONOMY_MIN_ANNOTATION_PINS = [1, 2, 3, 5];
   const VALID_ENGINE_MODES = ['seo_pure', 'personalized', 'both'];
@@ -32,6 +33,7 @@ window.settingsApp = function settingsApp() {
     guest_only_discovery: false,
     default_newborn_cadence_days: 10,
     default_taxonomy_refresh_days: 7,
+    taxonomy_annotation_cooldown_days: 60,
     taxonomy_unmapped_retry_days: 30,
     taxonomy_daily_harvest_limit: 1500,
     taxonomy_interactive_sync_limit: 500,
@@ -175,6 +177,7 @@ window.settingsApp = function settingsApp() {
       this.form.watchlist_pins_related_limit = pickClamped('watchlist_pins_related_limit', 10, 50, 30);
       this.form.default_newborn_cadence_days = pickDiscrete('default_newborn_cadence_days', VALID_NEWBORN_CADENCES, 10);
       this.form.default_taxonomy_refresh_days = pickDiscrete('default_taxonomy_refresh_days', VALID_TAXONOMY_REFRESH_DAYS, 7);
+      this.form.taxonomy_annotation_cooldown_days = pickDiscrete('taxonomy_annotation_cooldown_days', VALID_TAXONOMY_ANNOTATION_COOLDOWN_DAYS, 60);
       this.form.taxonomy_unmapped_retry_days = pickDiscrete('taxonomy_unmapped_retry_days', VALID_TAXONOMY_UNMAPPED_RETRY_DAYS, 30);
       this.form.taxonomy_daily_harvest_limit = pickClamped('taxonomy_daily_harvest_limit', 100, 5000, 1500);
       this.form.taxonomy_interactive_sync_limit = pickClamped('taxonomy_interactive_sync_limit', 50, 2000, 500);

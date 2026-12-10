@@ -18,6 +18,7 @@ export const VALID_CREATOR_TRACKING_MODES = VALID_WATCHLIST_SWEEP_MODES;
 export const VALID_WATCHLIST_SWEEP_INTERVALS = Object.freeze([7, 14, 21, 30]);
 export const VALID_NEWBORN_CADENCE_DAYS = Object.freeze([0, 7, 10, 14, 30]);
 export const VALID_TAXONOMY_REFRESH_DAYS = Object.freeze([0, 7, 14, 30]);
+export const VALID_TAXONOMY_ANNOTATION_COOLDOWN_DAYS = Object.freeze([14, 30, 60, 90]);
 export const VALID_TAXONOMY_UNMAPPED_RETRY_DAYS = Object.freeze([14, 30, 60, 90]);
 export const VALID_TAXONOMY_MIN_ANNOTATION_PINS = Object.freeze([1, 2, 3, 5]);
 export const VALID_RELATED_PIN_ENGINE_MODES = Object.freeze(['seo_pure', 'personalized', 'both']);
@@ -41,6 +42,7 @@ export const DEFAULT_WORKSPACE_SETTINGS = Object.freeze({
   guest_only_discovery: false,
   default_newborn_cadence_days: 10,
   default_taxonomy_refresh_days: 7,
+  taxonomy_annotation_cooldown_days: 60,
   taxonomy_unmapped_retry_days: 30,
   taxonomy_daily_harvest_limit: 1500,
   taxonomy_interactive_sync_limit: 500,
@@ -220,6 +222,10 @@ function normalizeBoundedStrictInt(raw, fallback, min, max, fieldName, { strict 
  */
 export function normalizeTaxonomyRefreshDays(raw, fallback = 7, opts = {}) {
   return normalizeDiscreteInt(raw, fallback, VALID_TAXONOMY_REFRESH_DAYS, 'default_taxonomy_refresh_days', opts);
+}
+
+export function normalizeTaxonomyAnnotationCooldownDays(raw, fallback = 60, opts = {}) {
+  return normalizeDiscreteInt(raw, fallback, VALID_TAXONOMY_ANNOTATION_COOLDOWN_DAYS, 'taxonomy_annotation_cooldown_days', opts);
 }
 
 export function normalizeTaxonomyUnmappedRetryDays(raw, fallback = 30, opts = {}) {

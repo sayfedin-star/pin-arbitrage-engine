@@ -37,7 +37,7 @@ on:
         type: boolean
         default: false
       max_terms:
-        description: 'Maximum number of taxonomy terms to harvest in this run (1..5000; blank uses workspace setting)'
+        description: 'Maximum number of taxonomy terms to harvest in this run (1..5000; blank plans full due set)'
         required: false
         type: string
         default: ''
@@ -51,109 +51,27 @@ permissions:
 
 env:
   PG_POOL_MAX: '2'
+  DB_HOSTNAME: 'db.hymum.com'
   FORCE_JAVASCRIPT_ACTIONS_TO_NODE24: true
 
 jobs:
   # ============================================================================
-  # FAST INTERACTIVE PATH: Single-Stage Sync (keyword_sync / campaign_sync)
-  # Zero Stage-0 boot overhead + inline VPS cache invalidation
-  # ============================================================================
-  harvest-interactive:
-    name: Zero-Cookie Interactive Taxonomy Sync
-    if: github.event_name == 'workflow_dispatch' && (inputs.mode == 'keyword_sync' || inputs.mode == 'campaign_sync')
-    runs-on: ubuntu-latest
-    timeout-minutes: 30
-    steps:
-      - name: 1. Checkout repository
-        uses: actions/checkout@v5
-        with:
-          fetch-depth: 1
-
-      - name: 2. Setup Node.js 22 runtime
-        uses: actions/setup-node@v5
-        with:
-          node-version: 22
-          cache: 'npm'
-
-      - name: 2b. Restore cached node_modules
-        id: nm-cache
-        uses: actions/cache@v5
-        with:
-          path: node_modules
-          key: ${{ runner.os }}-node22-nm-${{ hashFiles('package-lock.json', 'scripts/patch-postgres.mjs') }}
-
-      - name: 3. Install dependencies & verify postgres patch
-        run: |
-          if [ "${{ steps.nm-cache.outputs.cache-hit }}" != "true" ]; then
-            npm ci --prefer-offline --no-audit --no-fund || npm install --no-audit --no-fund
-          fi
-          node scripts/patch-postgres.mjs
-
-      - name: 3b. Setup InstaBox DB Tunnel
-        uses: ./.github/actions/setup-instabox-db
-        with:
-          instabox-api-key: ${{ secrets.INSTABOX_API_KEY }}
-          machine-id: ${{ vars.INSTABOX_MACHINE_ID || 'm_agq2t32m5xv5joj67rqoze5h4u' }}
-          cf-access-client-id: ${{ secrets.CF_ACCESS_CLIENT_ID }}
-          cf-access-client-secret: ${{ secrets.CF_ACCESS_CLIENT_SECRET }}
-
-      - name: 4. Execute Zero-Cookie Interactive Harvester
-        env:
-          DATABASE_URL: ${{ secrets.DATABASE_URL }}
-          INSTABOX_API_KEY: ${{ secrets.INSTABOX_API_KEY }}
-          INSTABOX_MACHINE_ID: ${{ vars.INSTABOX_MACHINE_ID || 'm_agq2t32m5xv5joj67rqoze5h4u' }}
-          HARVEST_MODE: ${{ inputs.mode }}
-          WORKSPACE_ID: ${{ inputs.workspace_id || 'all' }}
-          FOLDER_ID: ${{ inputs.folder_id }}
-          KEYWORD_ID: ${{ inputs.keyword_id }}
-          FORCE_REFRESH: ${{ inputs.force_refresh && 'true' || 'false' }}
-          MAX_TERMS: ${{ inputs.max_terms }}
-          WORKER_INDEX: '0'
-          WORKER_TOTAL: '1'
-          CONCURRENCY: '4'
-        run: node scripts/taxonomy-harvester.mjs
-
-      - name: 5. Notify VPS Server Cache Refresh
-        if: always() && !cancelled()
-        env:
-          API_SECRET_KEY: ${{ secrets.API_SECRET_KEY }}
-          APP_PUBLIC_URL: ${{ secrets.APP_PUBLIC_URL || 'https://app.hymum.com' }}
-        run: |
-          if [ -z "$API_SECRET_KEY" ]; then
-            echo "API_SECRET_KEY secret is not configured — skipping VPS cache invalidation."
-            exit 0
-          fi
-          HTTP_CODE="000"
-          for attempt in 1 2 3; do
-            HTTP_CODE=$(curl -s -o /tmp/cache-invalidate.out -w "%{http_code}" --max-time 25 \
-              -X POST "${APP_PUBLIC_URL}/api/cache/invalidate" \
-              -H "x-api-key: $API_SECRET_KEY" \
-              -H "Content-Type: application/json" \
-              -d '{"scope":"all_folders","event":"taxonomy_harvest_complete"}' || echo "000")
-            echo "Attempt ${attempt}/3: VPS cache invalidation returned HTTP ${HTTP_CODE}."
-            case "$HTTP_CODE" in
-              000|502|503|504) [ "$attempt" -lt 3 ] && sleep $((attempt * 5)) && continue ;;
-              *) break ;;
-            esac
-          done
-          if [ "$HTTP_CODE" -lt 200 ] || [ "$HTTP_CODE" -ge 300 ]; then
-            echo "Non-2xx response from cache invalidate (non-fatal): $(head -c 200 /tmp/cache-invalidate.out 2>/dev/null || true)"
-          fi
-
-  # ============================================================================
-  # STAGE 0: Dynamic Sharded Fleet Planner (schedule / workspace_sync / scheduled_due)
-  # Counts due terms & scales 1..20 disjoint shards with 0 GitHub Artifacts
+  # STAGE 0: Unified Volume-Driven Fleet Planner + Inline Fast Path (ALL Modes)
+  # - due == 0: stamp fresh summary, invalidate VPS cache, 0 shards spawned
+  # - 1..200 due: harvest inline with 0 DB during HTTP, finalize & invalidate
+  # - > 200 due: emit compressed gzip+base64 manifest + 2..20 dynamic shards
   # ============================================================================
   plan-fleet:
-    name: Stage 0 - Plan Taxonomy Shards
-    if: github.event_name == 'schedule' || (inputs.mode != 'keyword_sync' && inputs.mode != 'campaign_sync')
+    name: Stage 0 - Plan & Route Taxonomy Fleet
     runs-on: ubuntu-latest
-    timeout-minutes: 10
+    timeout-minutes: 20
     outputs:
       has_due: ${{ steps.plan.outputs.has_due }}
+      ran_inline: ${{ steps.plan.outputs.ran_inline }}
       due_count: ${{ steps.plan.outputs.due_count }}
       shard_count: ${{ steps.plan.outputs.shard_count }}
       shards: ${{ steps.plan.outputs.shards }}
+      manifest_gz_b64: ${{ steps.plan.outputs.manifest_gz_b64 }}
     steps:
       - name: 1. Checkout repository
         uses: actions/checkout@v5
@@ -180,35 +98,52 @@ jobs:
           fi
           node scripts/patch-postgres.mjs
 
-      - name: 3b. Setup InstaBox DB Tunnel
+      - name: 3b. Wake InstaBox VM & Ensure Pinned cloudflared Binary (Managed Tunnel)
         uses: ./.github/actions/setup-instabox-db
         with:
           instabox-api-key: ${{ secrets.INSTABOX_API_KEY }}
           machine-id: ${{ vars.INSTABOX_MACHINE_ID || 'm_agq2t32m5xv5joj67rqoze5h4u' }}
           cf-access-client-id: ${{ secrets.CF_ACCESS_CLIENT_ID }}
           cf-access-client-secret: ${{ secrets.CF_ACCESS_CLIENT_SECRET }}
+          skip-tunnel: 'true'
 
-      - name: 4. Plan Dynamic Taxonomy Fleet Shards
+      - name: 4. Run Stage 0 Planner / Inline Harvester
         id: plan
         env:
           DATABASE_URL: ${{ secrets.DATABASE_URL }}
+          CF_ACCESS_CLIENT_ID: ${{ secrets.CF_ACCESS_CLIENT_ID }}
+          CF_ACCESS_CLIENT_SECRET: ${{ secrets.CF_ACCESS_CLIENT_SECRET }}
           INSTABOX_API_KEY: ${{ secrets.INSTABOX_API_KEY }}
           INSTABOX_MACHINE_ID: ${{ vars.INSTABOX_MACHINE_ID || 'm_agq2t32m5xv5joj67rqoze5h4u' }}
+          API_SECRET_KEY: ${{ secrets.API_SECRET_KEY }}
+          APP_PUBLIC_URL: ${{ secrets.APP_PUBLIC_URL || 'https://app.hymum.com' }}
           HARVEST_MODE: ${{ github.event_name == 'schedule' && 'scheduled_due' || (inputs.mode || 'scheduled_due') }}
           WORKSPACE_ID: ${{ inputs.workspace_id || 'all' }}
           FOLDER_ID: ${{ inputs.folder_id }}
           KEYWORD_ID: ${{ inputs.keyword_id }}
           FORCE_REFRESH: ${{ inputs.force_refresh && 'true' || 'false' }}
           MAX_TERMS: ${{ inputs.max_terms }}
-        run: node scripts/taxonomy-harvester.mjs --plan-only
+          CONCURRENCY: '4'
+        run: node scripts/taxonomy-harvester.mjs --stage0
+
+      - name: 5. Safety Cleanup (Zero Orphan cloudflared PIDs)
+        if: always()
+        run: |
+          if [ -f /tmp/pae-cloudflared.pid ]; then
+            kill "$(cat /tmp/pae-cloudflared.pid)" 2>/dev/null || true
+            rm -f /tmp/pae-cloudflared.pid
+          fi
+          pkill -f "cloudflared access tcp" 2>/dev/null || true
 
   # ============================================================================
-  # STAGE 1: Parallel 1..20 Zero-Cookie Taxonomy Fleet Shards (0 Artifacts)
+  # STAGE 1: Parallel 2..20 Zero-Discovery Manifest Shards
+  # - 0 discovery SQL, 0 setup-instabox-db before HTTP, 0 DB during HTTP harvest
+  # - Brief Node-managed cloudflared DB write flushing ONLY trends_cache
   # ============================================================================
   harvest-shard:
     name: Taxonomy Shard · ${{ matrix.shard_slot }}/${{ matrix.worker_total }}
     needs: [plan-fleet]
-    if: needs.plan-fleet.outputs.has_due == 'true' && needs.plan-fleet.outputs.shard_count != '0'
+    if: needs.plan-fleet.outputs.has_due == 'true' && needs.plan-fleet.outputs.ran_inline != 'true' && needs.plan-fleet.outputs.shard_count != '0'
     runs-on: ubuntu-latest
     timeout-minutes: 30
     strategy:
@@ -235,77 +170,131 @@ jobs:
           path: node_modules
           key: ${{ runner.os }}-node22-nm-${{ hashFiles('package-lock.json', 'scripts/patch-postgres.mjs') }}
 
-      - name: 3. Install dependencies & verify postgres patch
+      - name: 2c. Restore cached cloudflared-linux-amd64 binary (2026.11.1)
+        uses: actions/cache@v5
+        with:
+          path: ~/.cache/cloudflared
+          key: ${{ runner.os }}-cloudflared-linux-amd64-2026.11.1
+
+      - name: 3. Install dependencies, verify postgres patch & ensure cloudflared binary
         run: |
           if [ "${{ steps.nm-cache.outputs.cache-hit }}" != "true" ]; then
             npm ci --prefer-offline --no-audit --no-fund || npm install --no-audit --no-fund
           fi
           node scripts/patch-postgres.mjs
+          if ! command -v cloudflared >/dev/null 2>&1; then
+            CACHE_BIN="${HOME}/.cache/cloudflared/cloudflared-linux-amd64"
+            if [ -x "${CACHE_BIN}" ]; then
+              sudo install -m 0755 "${CACHE_BIN}" /usr/local/bin/cloudflared
+            else
+              curl -fsSL --max-time 60 --output /tmp/cloudflared.deb "https://github.com/cloudflare/cloudflared/releases/download/2026.11.1/cloudflared-linux-amd64.deb"
+              echo "744ce90be92adb361103d51c85f78646314c47e4a68bbaadfe12ab5acc16c9b6  /tmp/cloudflared.deb" | sha256sum -c -
+              sudo dpkg -i /tmp/cloudflared.deb >/dev/null 2>&1
+              rm -f /tmp/cloudflared.deb
+              mkdir -p "${HOME}/.cache/cloudflared"
+              cp "$(command -v cloudflared)" "${CACHE_BIN}"
+              chmod +x "${CACHE_BIN}"
+            fi
+          fi
 
-      - name: 3b. Setup InstaBox DB Tunnel
-        uses: ./.github/actions/setup-instabox-db
-        with:
-          instabox-api-key: ${{ secrets.INSTABOX_API_KEY }}
-          machine-id: ${{ vars.INSTABOX_MACHINE_ID || 'm_agq2t32m5xv5joj67rqoze5h4u' }}
-          cf-access-client-id: ${{ secrets.CF_ACCESS_CLIENT_ID }}
-          cf-access-client-secret: ${{ secrets.CF_ACCESS_CLIENT_SECRET }}
-          skip-wakeup: 'true'
-
-      - name: 4. Execute Zero-Cookie Taxonomy Shard
+      - name: 4. Execute Zero-Discovery Taxonomy Shard (Manifest-Driven)
         env:
           DATABASE_URL: ${{ secrets.DATABASE_URL }}
+          CF_ACCESS_CLIENT_ID: ${{ secrets.CF_ACCESS_CLIENT_ID }}
+          CF_ACCESS_CLIENT_SECRET: ${{ secrets.CF_ACCESS_CLIENT_SECRET }}
           INSTABOX_API_KEY: ${{ secrets.INSTABOX_API_KEY }}
           INSTABOX_MACHINE_ID: ${{ vars.INSTABOX_MACHINE_ID || 'm_agq2t32m5xv5joj67rqoze5h4u' }}
+          MANIFEST_GZ_B64: ${{ needs.plan-fleet.outputs.manifest_gz_b64 }}
+          WORKER_INDEX: ${{ matrix.worker_index }}
+          WORKER_TOTAL: ${{ matrix.worker_total }}
+          CONCURRENCY: '4'
+        run: node scripts/taxonomy-harvester.mjs --from-manifest
+
+      - name: 5. Safety Cleanup (Zero Orphan cloudflared PIDs)
+        if: always()
+        run: |
+          if [ -f /tmp/pae-cloudflared.pid ]; then
+            kill "$(cat /tmp/pae-cloudflared.pid)" 2>/dev/null || true
+            rm -f /tmp/pae-cloudflared.pid
+          fi
+          pkill -f "cloudflared access tcp" 2>/dev/null || true
+
+  # ============================================================================
+  # STAGE 2: Consolidated Domain Back-Sync, True Folder Summary & Cache Notify
+  # ============================================================================
+  finalize-and-notify:
+    name: Stage 2 - Finalize Domain Sync & Notify VPS
+    needs: [plan-fleet, harvest-shard]
+    if: always() && !cancelled() && needs.plan-fleet.result == 'success' && needs.plan-fleet.outputs.has_due == 'true' && needs.plan-fleet.outputs.ran_inline != 'true' && needs.plan-fleet.outputs.shard_count != '0'
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - name: 1. Checkout repository
+        uses: actions/checkout@v5
+        with:
+          fetch-depth: 1
+
+      - name: 2. Setup Node.js 22 runtime
+        uses: actions/setup-node@v5
+        with:
+          node-version: 22
+          cache: 'npm'
+
+      - name: 2b. Restore cached node_modules
+        id: nm-cache
+        uses: actions/cache@v5
+        with:
+          path: node_modules
+          key: ${{ runner.os }}-node22-nm-${{ hashFiles('package-lock.json', 'scripts/patch-postgres.mjs') }}
+
+      - name: 2c. Restore cached cloudflared-linux-amd64 binary (2026.11.1)
+        uses: actions/cache@v5
+        with:
+          path: ~/.cache/cloudflared
+          key: ${{ runner.os }}-cloudflared-linux-amd64-2026.11.1
+
+      - name: 3. Install dependencies, verify postgres patch & ensure cloudflared binary
+        run: |
+          if [ "${{ steps.nm-cache.outputs.cache-hit }}" != "true" ]; then
+            npm ci --prefer-offline --no-audit --no-fund || npm install --no-audit --no-fund
+          fi
+          node scripts/patch-postgres.mjs
+          if ! command -v cloudflared >/dev/null 2>&1; then
+            CACHE_BIN="${HOME}/.cache/cloudflared/cloudflared-linux-amd64"
+            if [ -x "${CACHE_BIN}" ]; then
+              sudo install -m 0755 "${CACHE_BIN}" /usr/local/bin/cloudflared
+            else
+              curl -fsSL --max-time 60 --output /tmp/cloudflared.deb "https://github.com/cloudflare/cloudflared/releases/download/2026.11.1/cloudflared-linux-amd64.deb"
+              echo "744ce90be92adb361103d51c85f78646314c47e4a68bbaadfe12ab5acc16c9b6  /tmp/cloudflared.deb" | sha256sum -c -
+              sudo dpkg -i /tmp/cloudflared.deb >/dev/null 2>&1
+              rm -f /tmp/cloudflared.deb
+              mkdir -p "${HOME}/.cache/cloudflared"
+              cp "$(command -v cloudflared)" "${CACHE_BIN}"
+              chmod +x "${CACHE_BIN}"
+            fi
+          fi
+
+      - name: 4. Consolidate Domain Sync, Stamp True Folder Totals & Invalidate VPS Cache
+        env:
+          DATABASE_URL: ${{ secrets.DATABASE_URL }}
+          CF_ACCESS_CLIENT_ID: ${{ secrets.CF_ACCESS_CLIENT_ID }}
+          CF_ACCESS_CLIENT_SECRET: ${{ secrets.CF_ACCESS_CLIENT_SECRET }}
+          INSTABOX_API_KEY: ${{ secrets.INSTABOX_API_KEY }}
+          INSTABOX_MACHINE_ID: ${{ vars.INSTABOX_MACHINE_ID || 'm_agq2t32m5xv5joj67rqoze5h4u' }}
+          API_SECRET_KEY: ${{ secrets.API_SECRET_KEY }}
+          APP_PUBLIC_URL: ${{ secrets.APP_PUBLIC_URL || 'https://app.hymum.com' }}
+          MANIFEST_GZ_B64: ${{ needs.plan-fleet.outputs.manifest_gz_b64 }}
           HARVEST_MODE: ${{ github.event_name == 'schedule' && 'scheduled_due' || (inputs.mode || 'scheduled_due') }}
           WORKSPACE_ID: ${{ inputs.workspace_id || 'all' }}
           FOLDER_ID: ${{ inputs.folder_id }}
           KEYWORD_ID: ${{ inputs.keyword_id }}
-          FORCE_REFRESH: ${{ inputs.force_refresh && 'true' || 'false' }}
-          MAX_TERMS: ${{ inputs.max_terms }}
-          WORKER_INDEX: ${{ matrix.worker_index }}
-          WORKER_TOTAL: ${{ matrix.worker_total }}
-          CONCURRENCY: '4'
-        run: node scripts/taxonomy-harvester.mjs
+        run: node scripts/taxonomy-harvester.mjs --finalize
 
-  # ============================================================================
-  # STAGE 2: Notify VPS Server Cache Refresh
-  # ============================================================================
-  notify-cache:
-    name: Stage 2 - Notify VPS Cache Refresh
-    needs: [plan-fleet, harvest-shard]
-    if: always() && !cancelled() && needs.plan-fleet.result == 'success' && needs.plan-fleet.outputs.has_due == 'true'
-    runs-on: ubuntu-latest
-    timeout-minutes: 5
-    steps:
-      - name: 1. Notify VPS Server Cache Refresh
-        env:
-          API_SECRET_KEY: ${{ secrets.API_SECRET_KEY }}
-          APP_PUBLIC_URL: ${{ secrets.APP_PUBLIC_URL || 'https://app.hymum.com' }}
+      - name: 5. Safety Cleanup (Zero Orphan cloudflared PIDs)
+        if: always()
         run: |
-          if [ -z "$API_SECRET_KEY" ]; then
-            echo "API_SECRET_KEY secret is not configured — skipping VPS cache invalidation."
-            exit 0
+          if [ -f /tmp/pae-cloudflared.pid ]; then
+            kill "$(cat /tmp/pae-cloudflared.pid)" 2>/dev/null || true
+            rm -f /tmp/pae-cloudflared.pid
           fi
-          HTTP_CODE="000"
-          for attempt in 1 2 3; do
-            HTTP_CODE=$(curl -s -o /tmp/cache-invalidate.out -w "%{http_code}" --max-time 25 \
-              -X POST "${APP_PUBLIC_URL}/api/cache/invalidate" \
-              -H "x-api-key: $API_SECRET_KEY" \
-              -H "Content-Type: application/json" \
-              -d '{"scope":"all_folders","event":"taxonomy_harvest_complete"}' || echo "000")
-            echo "Attempt ${attempt}/3: VPS cache invalidation (${APP_PUBLIC_URL}/api/cache/invalidate) returned HTTP ${HTTP_CODE}."
-            case "$HTTP_CODE" in
-              000|502|503|504)
-                if [ "$attempt" -lt 3 ]; then
-                  sleep $((attempt * 5))
-                  continue
-                fi
-                ;;
-              *)
-                break
-                ;;
-            esac
-          done
-          if [ "$HTTP_CODE" -lt 200 ] || [ "$HTTP_CODE" -ge 300 ]; then
-            echo "Non-2xx response from cache invalidate (non-fatal): $(head -c 200 /tmp/cache-invalidate.out 2>/dev/null || true)"
-          fi
+          pkill -f "cloudflared access tcp" 2>/dev/null || true

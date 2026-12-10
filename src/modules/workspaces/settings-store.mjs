@@ -14,6 +14,7 @@ import {
   normalizeWatchlistPinsRelatedLimit,
   normalizeNewbornCadenceDays,
   normalizeTaxonomyRefreshDays,
+  normalizeTaxonomyAnnotationCooldownDays,
   normalizeTaxonomyUnmappedRetryDays,
   normalizeTaxonomyDailyHarvestLimit,
   normalizeTaxonomyInteractiveSyncLimit,
@@ -85,6 +86,7 @@ function projectWorkspaceSettingsRow(row, wid, fallback = null) {
     rawExtTargets[extKey] !== undefined && rawExtTargets[extKey] !== null ? rawExtTargets[extKey] : row[rowKey]
   );
   const defaultTaxonomyRefreshDays = normalizeTaxonomyRefreshDays(pickExt('taxonomy_refresh_days', 'default_taxonomy_refresh_days'), fb.default_taxonomy_refresh_days ?? 7);
+  const taxonomyAnnotationCooldownDays = normalizeTaxonomyAnnotationCooldownDays(pickExt('taxonomy_annotation_cooldown_days'), fb.taxonomy_annotation_cooldown_days ?? 60);
   const taxonomyUnmappedRetryDays = normalizeTaxonomyUnmappedRetryDays(pickExt('taxonomy_unmapped_retry_days'), fb.taxonomy_unmapped_retry_days ?? 30);
   const taxonomyDailyHarvestLimit = normalizeTaxonomyDailyHarvestLimit(pickExt('taxonomy_daily_harvest_limit'), fb.taxonomy_daily_harvest_limit ?? 1500);
   const taxonomyInteractiveSyncLimit = normalizeTaxonomyInteractiveSyncLimit(pickExt('taxonomy_interactive_sync_limit'), fb.taxonomy_interactive_sync_limit ?? 500);
@@ -106,6 +108,7 @@ function projectWorkspaceSettingsRow(row, wid, fallback = null) {
     guest_only_discovery: pickBool('guest_only_discovery', false),
     default_newborn_cadence_days: normalizeNewbornCadenceDays(row.default_newborn_cadence_days, fb.default_newborn_cadence_days ?? 10),
     default_taxonomy_refresh_days: defaultTaxonomyRefreshDays,
+    taxonomy_annotation_cooldown_days: taxonomyAnnotationCooldownDays,
     taxonomy_unmapped_retry_days: taxonomyUnmappedRetryDays,
     taxonomy_daily_harvest_limit: taxonomyDailyHarvestLimit,
     taxonomy_interactive_sync_limit: taxonomyInteractiveSyncLimit,
@@ -276,6 +279,11 @@ export async function updateWorkspaceSettings(sql, workspaceId, patch = {}) {
     current.default_taxonomy_refresh_days ?? 7,
     { strict: true }
   );
+  const taxonomyAnnotationCooldownDays = normalizeTaxonomyAnnotationCooldownDays(
+    pickIncoming('taxonomy_annotation_cooldown_days'),
+    current.taxonomy_annotation_cooldown_days ?? 60,
+    { strict: true }
+  );
   const taxonomyUnmappedRetryDays = normalizeTaxonomyUnmappedRetryDays(
     pickIncoming('taxonomy_unmapped_retry_days'),
     current.taxonomy_unmapped_retry_days ?? 30,
@@ -304,6 +312,7 @@ export async function updateWorkspaceSettings(sql, workspaceId, patch = {}) {
   const extractionTargetsForDb = {
     ...extractionTargets,
     taxonomy_refresh_days: defaultTaxonomyRefreshDays,
+    taxonomy_annotation_cooldown_days: taxonomyAnnotationCooldownDays,
     taxonomy_unmapped_retry_days: taxonomyUnmappedRetryDays,
     taxonomy_daily_harvest_limit: taxonomyDailyHarvestLimit,
     taxonomy_interactive_sync_limit: taxonomyInteractiveSyncLimit,
@@ -400,6 +409,7 @@ export async function updateWorkspaceSettings(sql, workspaceId, patch = {}) {
     guest_only_discovery: guestOnlyDiscovery,
     default_newborn_cadence_days: defaultNewbornCadenceDays,
     default_taxonomy_refresh_days: defaultTaxonomyRefreshDays,
+    taxonomy_annotation_cooldown_days: taxonomyAnnotationCooldownDays,
     taxonomy_unmapped_retry_days: taxonomyUnmappedRetryDays,
     taxonomy_daily_harvest_limit: taxonomyDailyHarvestLimit,
     taxonomy_interactive_sync_limit: taxonomyInteractiveSyncLimit,

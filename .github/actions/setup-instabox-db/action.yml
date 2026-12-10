@@ -18,6 +18,10 @@ inputs:
     description: 'Skip InstaBox API wakeup call when Stage 0 already woke the VM'
     required: false
     default: 'false'
+  skip-tunnel:
+    description: 'Install/cache cloudflared without launching a persistent background tunnel (for Node-managed tunnels)'
+    required: false
+    default: 'false'
   cf-access-client-id:
     description: 'Optional Cloudflare Access Service Token Client ID'
     required: false
@@ -253,6 +257,7 @@ runs:
         IB_API_KEY: ${{ inputs.instabox-api-key }}
         IB_MACHINE_ID: ${{ inputs.machine-id }}
         DB_HOSTNAME: ${{ inputs.db-hostname }}
+        SKIP_TUNNEL: ${{ inputs.skip-tunnel }}
         CF_ACCESS_CLIENT_ID: ${{ inputs.cf-access-client-id }}
         CF_ACCESS_CLIENT_SECRET: ${{ inputs.cf-access-client-secret }}
       run: |
@@ -278,6 +283,11 @@ runs:
           fi
         fi
 
+        if [ "${SKIP_TUNNEL}" = "true" ]; then
+          echo "Skipping persistent background cloudflared tunnel (managed per-phase by Node)."
+          exit 0
+        fi
+
         # Pass Cloudflare Access Service Token via environment variables (NEVER CLI argv / ps aux)
         CF_ACCESS_ARGS=(access tcp --hostname "${DB_HOSTNAME}" --url 127.0.0.1:5432)
         if [ -n "${CF_ACCESS_CLIENT_ID}" ] && [ -n "${CF_ACCESS_CLIENT_SECRET}" ]; then
@@ -290,6 +300,8 @@ runs:
 
         echo "Starting Cloudflare TCP proxy to ${DB_HOSTNAME} on 127.0.0.1:5432..."
         cloudflared "${CF_ACCESS_ARGS[@]}" >> "${CLOUDFLARED_LOG}" 2>&1 &
+        CLOUDFLARED_PID=$!
+        (umask 077 && printf '%s\n' "${CLOUDFLARED_PID}" > /tmp/pae-cloudflared.pid)
 
         set +e
         echo "Verifying end-to-end PostgreSQL responsiveness over Cloudflare Tunnel (127.0.0.1:5432 -> ${DB_HOSTNAME})..."
@@ -372,5 +384,9 @@ runs:
           echo "Network listening ports:"
           netstat -tulpn 2>/dev/null | grep 5432 || ss -tulpn 2>/dev/null | grep 5432 || echo "Port 5432 not listening!"
           echo "------------------------------"
+          if [ -n "${CLOUDFLARED_PID:-}" ]; then
+            kill "${CLOUDFLARED_PID}" 2>/dev/null || true
+            rm -f /tmp/pae-cloudflared.pid
+          fi
           exit 1
         fi
