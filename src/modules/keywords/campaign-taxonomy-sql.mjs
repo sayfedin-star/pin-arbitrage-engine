@@ -48,9 +48,9 @@ export function buildTaxonomyEntrySummary(slug, payload = null, updatedAt = null
   const vol = (parsedVol === 0 && payload.has_explicit_volume !== true) ? null : parsedVol;
   const rawId = toSafePrimitiveString(payload.interest_id || payload.id || '').trim();
   const interestId = rawId && rawId !== '0' ? rawId : null;
-  const mapped = Boolean(payload.mapped === true || interestId);
-  const rawCanonical = sanitizeHttpUrl(toSafePrimitiveString(payload.canonical_url || ''), { pinterestBase: true });
+  const rawCanonical = sanitizeHttpUrl(toSafePrimitiveString(payload.canonical_url || payload.idea_url || ''), { pinterestBase: true });
   const canonicalUrl = (rawCanonical && /^https:\/\/(?:[a-z0-9-]+\.)?pinterest\.(?:com|co\.[a-z]{2}|com\.[a-z]{2}|[a-z]{2,3})\/ideas\//i.test(rawCanonical)) ? rawCanonical : null;
+  const mapped = Boolean(payload.mapped === true || payload.has_taxonomy === true || interestId || links.length > 0 || canonicalUrl || vol !== null);
   const h = classifyInterestHierarchy({
     slug: cleanSlug, label: toSafePrimitiveString(payload.name || payload.key || cleanSlug),
     interestId, canonicalUrl, mapped, links
@@ -103,6 +103,7 @@ export function buildSurfacePinsUnionSql(sql, { fid, wid, surface }) {
     `);
   }
   if (eff === 'all' || eff === 'related') {
+    const nbOwnRelSql = buildFolderNewbornOwnershipSql(sql, wid, fid);
     parts.push(sql`
       SELECT cgn.candidate_pin_id AS pin_id, 'related'::text AS surface_name,
              GREATEST(cpgs.created_at, COALESCE(cpgs.last_crawled_at, cpgs.created_at), COALESCE(cgn.extracted_at, cpgs.created_at)) AS anchor_ts,
@@ -110,6 +111,31 @@ export function buildSurfacePinsUnionSql(sql, { fid, wid, surface }) {
       FROM campaign_pin_graph_seeds cpgs
       JOIN candidate_graph_nodes cgn ON cgn.seed_pin_id = cpgs.seed_pin_id
       WHERE cpgs.folder_id = ${fid} AND cpgs.workspace_id = ${wid} AND cpgs.status = 'crawled'
+    `);
+    parts.push(sql`
+      SELECT cgn.candidate_pin_id AS pin_id, 'related'::text AS surface_name,
+             GREATEST(camp_seeds.seed_anchor_ts, COALESCE(cgn.extracted_at, camp_seeds.seed_anchor_ts)) AS anchor_ts,
+             NULL::int AS kw_id, NULL::int AS best_rank
+      FROM (
+        SELECT ksp_r.pin_id AS seed_pin_id, MIN(ksp_r.first_seen_at) AS seed_anchor_ts
+        FROM keyword_folder_items kfi_r
+        JOIN keyword_serp_positions ksp_r ON ksp_r.workspace_id = ${wid} AND ksp_r.keyword_id = kfi_r.keyword_id
+        WHERE kfi_r.folder_id = ${fid} AND kfi_r.workspace_id = ${wid}
+          AND NOT EXISTS (SELECT 1 FROM keyword_ignored_pins kip_r WHERE kip_r.workspace_id = ${wid} AND kip_r.keyword_id = ksp_r.keyword_id AND kip_r.pin_id = ksp_r.pin_id)
+        GROUP BY ksp_r.pin_id
+        UNION
+        SELECT wnp.pin_id AS seed_pin_id, MIN(wnp.first_seen_at) AS seed_anchor_ts
+        FROM workspace_newborn_pins wnp
+        WHERE wnp.workspace_id = ${wid} AND wnp.stage <> 'discarded' AND ${nbOwnRelSql}
+        GROUP BY wnp.pin_id
+        UNION
+        SELECT ctp_r.pin_id AS seed_pin_id, MIN(ctp_r.added_at) AS seed_anchor_ts
+        FROM campaign_tracked_pins ctp_r
+        WHERE ctp_r.folder_id = ${fid} AND ctp_r.workspace_id = ${wid} AND ctp_r.is_active = TRUE
+        GROUP BY ctp_r.pin_id
+      ) camp_seeds
+      JOIN candidate_graph_nodes cgn ON cgn.seed_pin_id = camp_seeds.seed_pin_id
+      WHERE EXISTS (SELECT 1 FROM cluster_seeds cs WHERE cs.pin_id = cgn.seed_pin_id AND cs.last_crawled_at IS NOT NULL)
     `);
     parts.push(sql`
       SELECT ctp.pin_id, 'related'::text AS surface_name, ctp.added_at AS anchor_ts, NULL::int AS kw_id, NULL::int AS best_rank
@@ -169,7 +195,7 @@ function buildEnrichedPinsCteSql(sql, { fid, wid, surface }) {
   `;
 }
 
-function leanTaxonomyPayloadSql(sql) {
+export function leanTaxonomyPayloadSql(sql) {
   return sql`CASE WHEN tc.payload IS NULL THEN NULL ELSE jsonb_build_object(
     'mapped', tc.payload->'mapped',
     'interest_id', COALESCE(tc.payload->'interest_id', tc.payload->'id'),
@@ -355,7 +381,7 @@ export async function queryCampaignKeywordsAndPivots(sql, { fid, wid }) {
     sql`
       SELECT ke.id, ke.seed_keyword_id, ke.seed_term, ke.expanded_term AS term,
              COALESCE(NULLIF(ke.display_label, ''), ke.expanded_term) AS display_label,
-             ke.source_type, ke.search_volume, ke.interest_id, ke.idea_url, ke.expansion_score, ke.routing_status,
+             ke.source_type, ke.search_volume, ke.interest_id, ke.idea_url, ke.has_taxonomy, ke.expansion_score, ke.routing_status,
              ${expSlugSql} AS slug, ${leanPayloadSql} AS taxonomy_payload, tc.updated_at AS taxonomy_updated_at
       FROM keyword_expansions ke
       LEFT JOIN trends_cache tc ON tc.cache_kind = 'interest_taxonomy' AND tc.country = 'US' AND tc.filter_key = ${expSlugSql}

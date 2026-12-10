@@ -1,7 +1,7 @@
 /**
- * Campaign Folders Client Mixin — 6-Surface Taxonomy Studio & Shared Matrix Host (< 420 LOC)
- * Single-load non-reactive WeakMap store (`0-15 ms` local branch drill-down, sort, filter, pagination;
- * `0` `/taxonomy` HTTP calls after initial surface fetch), 12-col horizontal capsule rail & paginated `Branch Pins`.
+ * Campaign Folders Client Mixin — 6-Surface Taxonomy Studio & Shared Matrix Host (< 455 LOC)
+ * Single-load non-reactive WeakMap store (`0-15 ms` O(1) prefix-indexed branch drill-down, sort, filter,
+ * pagination; `0` `/taxonomy` HTTP calls & `0` Lucide DOM scans after initial surface fetch).
  */
 import { getTaxonomyTreeClientMembers } from '../shared/taxonomy-tree-client.mjs';
 
@@ -29,27 +29,31 @@ ${getTaxonomyTreeClientMembers()},
         campTaxViewMode: 'terms', campTaxBranchPins: [], campTaxBranchPinsTotal: 0, campTaxBranchPinsPage: 1,
         campTaxBranchPinsLimit: 48, campTaxBranchPinsTotalPages: 1, campTaxBranchPinsSort: 'velocity', campTaxBranchPinsLoading: false,
         campTaxPage: 1, campTaxLimit: 50, campTaxSort: 'velocity', campTaxSearch: '', campTaxTreeFilter: '',
-        campTaxMatrix: { last_updated_at: null, pairs: [], triplets: [], bridges: [], modifiers: [] },
         campTaxLoading: false, campTaxLoaded: false, campTaxSyncing: false, campTaxTracking: false,
         campTaxSavingCadence: false, campTaxCadenceMode: '', campTaxSelectedTerms: [],
         _campTaxReqGate: null, _campTaxBranchPinsSeq: 0,
 
         _campTaxGetStore: (() => {
-          let st = null;
+          const _campTaxWeak = new WeakMap(); const _slot = {};
           return () => {
-            if (!st) st = { allRows: [], filteredRows: [], hierarchy: { roots: [], top_niches: [], standalone: null }, nodeMap: new Map(), pinsCache: new Map(), surface: '' };
+            let st = _campTaxWeak.get(_slot);
+            if (!st) {
+              st = { allRows: [], filteredRows: [], hierarchy: { roots: [], top_niches: [], standalone: null }, nodeMap: new Map(), branchIndex: new Map(), pinsCache: new Map(), surface: '', matrixRaw: { last_updated_at: null, pairs: [], triplets: [], bridges: [], modifiers: [] } };
+              _campTaxWeak.set(_slot, st);
+            }
             return st;
           };
         })(),
         _campTaxGetGate() { if (!this._campTaxReqGate) this._campTaxReqGate = this.createRequestGate(); return this._campTaxReqGate; },
         _campTaxEnrichRow(row) {
           const isSt = this.taxIsStandaloneRow(row);
-          const rawSt = String(row?.taxonomy_status || '').trim().toLowerCase();
-          const normSt = isSt ? 'standalone' : (rawSt === 'mapped' || row?.mapped === true ? 'mapped' : (rawSt === 'unmapped' || rawSt === 'not_found' ? 'unmapped' : 'pending'));
           const crumbs = isSt ? [] : this.taxBreadcrumbSegments(row);
           const branchPath = crumbs.map((c) => c.name).join(' > ');
-          const blob = [row?.label || row?.tag || row?.slug, row?.slug, row?.category_tree || row?.parent_branch, row?.source_type].map((x) => String(x || '').trim()).join(' ').toLowerCase();
-          return { ...row, _crumbs: crumbs, _branchPath: branchPath, _isStandalone: isSt, _standaloneUrl: isSt ? this.taxStandaloneUrl(row) : '', _status: normSt, _searchBlob: blob };
+          const hasMap = isSt || crumbs.length > 0 || this.taxRowHasMapping(row);
+          const taxStatus = this.sharedMatrixRowTaxonomyStatus(row?.search_volume, row?.taxonomy_status, hasMap);
+          const labelDec = this._taxDecode(row?.label || row?.tag || row?.slug || '');
+          const blob = [labelDec, row?.slug, row?.category_tree || row?.parent_branch, row?.source_type].map((x) => String(x || '').trim()).join(' ').toLowerCase();
+          return { ...row, _crumbs: crumbs, _branchPath: branchPath, _isStandalone: isSt, _standaloneUrl: isSt ? this.taxStandaloneUrl(row) : '', _hasMapping: hasMap, _taxStatus: taxStatus, _status: isSt ? 'standalone' : taxStatus, _labelDecoded: labelDec, _volMapped: taxStatus === 'mapped', _volDisplay: this.formatSharedMatrixVolume(row?.search_volume, taxStatus, hasMap), _velDisplay: this.formatSharedMatrixVelocity(row?.daily_save_velocity ?? row?.velocity_sum ?? row?.velocity_avg), _searchBlob: blob };
         },
         _campTaxBuildNodeMap(hierarchy) {
           const map = new Map();
@@ -93,16 +97,20 @@ ${getTaxonomyTreeClientMembers()},
           this.campTaxActiveBranch = this._campTaxResolveActiveBranch(st, tf);
           const caps = this.taxProgressiveChildCapsules(st.hierarchy, tf);
           if (!tf) {
-            const pendCnt = Number(this.campTaxTelemetry?.pending_count || 0) + Number(this.campTaxTelemetry?.unmapped_count || 0);
-            if (pendCnt > 0) caps.push({ path: '__needs_sync__', name: 'Pending / Unmapped', depth: 0, annotation_count: pendCnt, pin_count: 0, velocity_sum: null, max_search_volume: 0, child_count: 0, is_standalone: false, is_needs_sync: true });
+            const pendCnt = Number(this.campTaxTelemetry?.pending_count || 0);
+            const unmapCnt = Number(this.campTaxTelemetry?.unmapped_count || 0);
+            const needsCnt = pendCnt + unmapCnt;
+            if (needsCnt > 0) caps.push({ path: '__needs_sync__', name: this.formatUnmappedPendingCapsuleLabel(pendCnt, unmapCnt), depth: 0, annotation_count: needsCnt, pin_count: 0, velocity_sum: null, max_search_volume: 0, child_count: 0, is_standalone: false, is_needs_sync: true });
           }
           this.campTaxCapsules = caps;
 
+          const tfKey = tf === this.STANDALONE_TREE_KEY ? this.STANDALONE_TREE_KEY
+            : (tf ? this.taxSplitSegments(tf).map((s) => s.toLowerCase()).join(' > ') : '');
+          const base = tfKey ? (st.branchIndex.get(tfKey) || []) : st.allRows;
           const out = [];
-          for (let i = 0; i < st.allRows.length; i++) {
-            const row = st.allRows[i];
-            if (tf && !this.taxMatchesBranch(row._branchPath, tf, row._isStandalone)) continue;
-            if (sf === 'mapped' && !(row.taxonomy_status === 'mapped' || row.mapped === true)) continue;
+          for (let i = 0; i < base.length; i++) {
+            const row = base[i];
+            if (sf === 'mapped' && !row._volMapped) continue;
             if (sf === 'standalone' && !row._isStandalone) continue;
             if (sf === 'pending' && row._status !== 'pending') continue;
             if (sf === 'unmapped' && row._status !== 'unmapped') continue;
@@ -131,6 +139,7 @@ ${getTaxonomyTreeClientMembers()},
           if (options.resetPage) this.campTaxPage = 1;
           const req = this._campTaxGetGate().next();
           this.campTaxLoading = true;
+          this.sharedMatrixLoading = true;
           try {
             const params = new URLSearchParams({ surface: this.campTaxSurface || 'all', sort: 'velocity', page: '1', limit: String(this.campTaxLimit || 50) });
             if (options.refresh) params.set('refresh', 'true');
@@ -161,23 +170,27 @@ ${getTaxonomyTreeClientMembers()},
               const enriched = rawAll.map((r) => this._campTaxEnrichRow(r));
               const normHier = this.taxNormalizeHierarchy(rawHier, enriched, rawTrees, null);
               const st = this._campTaxGetStore();
-              st.allRows = enriched; st.hierarchy = normHier; st.nodeMap = this._campTaxBuildNodeMap(normHier);
+              st.allRows = enriched; st.hierarchy = normHier;
+              st.nodeMap = this._campTaxBuildNodeMap(normHier);
+              st.branchIndex = this.taxBuildBranchIndex(enriched);
               if (options.refresh || st.surface !== this.campTaxSurface) { st.pinsCache = new Map(); st.surface = this.campTaxSurface; }
               const mat = (data.matrix && typeof data.matrix === 'object') ? data.matrix : {};
-              this.campTaxMatrix = {
-                last_updated_at: mat.last_updated_at || tel.last_synced_at || tel.latest_cache_updated_at || null,
+              const lastUpd = mat.last_updated_at || tel.last_synced_at || tel.latest_cache_updated_at || this.activeFolder?.taxonomy_last_synced_at || null;
+              st.matrixRaw = {
+                last_updated_at: lastUpd,
                 pairs: Array.isArray(mat.pairs) ? mat.pairs : [], triplets: Array.isArray(mat.triplets) ? mat.triplets : [],
                 bridges: Array.isArray(mat.bridges) ? mat.bridges : [], modifiers: Array.isArray(mat.modifiers) ? mat.modifiers : []
               };
               this._campTaxRecomputeView(Boolean(options.resetPage));
               this.campTaxLoaded = true;
               this.sharedMatrixTreeFilter = this.campTaxTreeFilter;
-              if (typeof this.syncSharedMatrixSelection === 'function') this.syncSharedMatrixSelection();
+              if (typeof this._setSharedMatrixRawSource === 'function') this._setSharedMatrixRawSource(st.matrixRaw, { needsRemotePins: true, lastUpdatedAt: lastUpd, loading: false, context: 'campaign-taxonomy', fetchInspectorPins: (row) => this.campTaxFetchMatrixPins(row) });
+              else if (typeof this.syncSharedMatrixSelection === 'function') this.syncSharedMatrixSelection();
             } else { this.showToast(data.message || data.error || 'Failed to load campaign taxonomy', 'error'); }
           } catch (err) {
             if ((err && err.name === 'AbortError') || !req.isCurrent()) return;
             this.showToast('Network error loading campaign taxonomy: ' + err.message, 'error');
-          } finally { if (req.isCurrent()) { this.campTaxLoading = false; this._refreshIcons(); } }
+          } finally { if (req.isCurrent()) { this.campTaxLoading = false; this.sharedMatrixLoading = false; } }
         },
 
         _campTaxResetBranchPins() {
@@ -198,13 +211,12 @@ ${getTaxonomyTreeClientMembers()},
         campTaxSetViewMode(mode) {
           this.campTaxViewMode = mode === 'pins' ? 'pins' : 'terms';
           if (this.campTaxViewMode === 'pins' && this.campTaxTreeFilter && this.campTaxBranchPins.length === 0) this.campTaxFetchBranchPins(this.campTaxTreeFilter, { resetPage: true });
-          this._refreshIcons();
         },
         campTaxInspectBranchPins(tree) {
           const clean = String(tree || '').trim(); if (!clean) return;
           const changed = this.campTaxTreeFilter !== clean;
           this.campTaxTreeFilter = clean; this.sharedMatrixTreeFilter = clean; this.campTaxViewMode = 'pins';
-          if (changed) { this.campTaxSelectedTerms = []; this._campTaxResetBranchPins(); this._campTaxRecomputeView(true); if (typeof this.syncSharedMatrixSelection === 'function') this.syncSharedMatrixSelection(); }
+          if (changed) { this.campTaxSelectedTerms = []; this._campTaxResetBranchPins(); this._campTaxRecomputeView(true); if (typeof this._recomputeSharedMatrixView === 'function') this._recomputeSharedMatrixView({ forceSelect: true }); }
           this.campTaxFetchBranchPins(clean, { resetPage: true });
         },
         async campTaxFetchBranchPins(treeOverride = null, options = {}) {
@@ -220,7 +232,7 @@ ${getTaxonomyTreeClientMembers()},
           if (!options.refresh && st.pinsCache.has(cacheKey)) {
             const hit = st.pinsCache.get(cacheKey);
             this.campTaxBranchPins = hit.pins; this.campTaxBranchPinsTotal = hit.total; this.campTaxBranchPinsTotalPages = hit.total_pages;
-            this.campTaxBranchPinsLoading = false; this._refreshIcons(); return hit.pins;
+            this.campTaxBranchPinsLoading = false; return hit.pins;
           }
           const seq = ++this._campTaxBranchPinsSeq;
           this.campTaxBranchPinsLoading = true; this.campTaxBranchPins = [];
@@ -240,7 +252,7 @@ ${getTaxonomyTreeClientMembers()},
           } catch (_) {
             if (seq === this._campTaxBranchPinsSeq) { this.campTaxBranchPins = []; this.campTaxBranchPinsTotal = 0; this.campTaxBranchPinsTotalPages = 1; }
             return [];
-          } finally { if (seq === this._campTaxBranchPinsSeq) { this.campTaxBranchPinsLoading = false; this._refreshIcons(); } }
+          } finally { if (seq === this._campTaxBranchPinsSeq) this.campTaxBranchPinsLoading = false; }
         },
         campTaxSetBranchPinsSort(sort) {
           const clean = ['velocity', 'saves', 'age'].includes(String(sort || '').trim().toLowerCase()) ? String(sort).trim().toLowerCase() : 'velocity';
@@ -251,7 +263,6 @@ ${getTaxonomyTreeClientMembers()},
           if (safe !== this.campTaxBranchPinsPage && this.campTaxTreeFilter) this.campTaxFetchBranchPins(this.campTaxTreeFilter, { page: safe });
         },
         campTaxBranchPinHref(pin) { return (pin?.internal_pin_href && String(pin.internal_pin_href).startsWith('/pin/')) ? String(pin.internal_pin_href) : this.sharedMatrixPinHref(pin); },
-        campTaxPinDate(raw) { if (!raw) return ''; const ts = Date.parse(raw); return Number.isFinite(ts) ? new Date(ts).toISOString().slice(0, 10) : ''; },
         campTaxSetSurface(surface) {
           const next = String(surface || 'all').trim(); if (!next) return;
           this.campTaxSurface = next; this.campTaxSelectedTerms = []; this._campTaxGetStore().pinsCache = new Map(); this._campTaxResetBranchPins();
@@ -262,7 +273,7 @@ ${getTaxonomyTreeClientMembers()},
           this.campTaxTreeFilter = next;
           if (next && ['standalone', 'pending', 'unmapped', 'needs_sync'].includes(this.campTaxStatusFilter)) this.campTaxStatusFilter = 'all';
           this.sharedMatrixTreeFilter = next; this.campTaxSelectedTerms = []; this._campTaxResetBranchPins(); this._campTaxRecomputeView(true);
-          if (typeof this.syncSharedMatrixSelection === 'function') this.syncSharedMatrixSelection();
+          if (typeof this._recomputeSharedMatrixView === 'function') this._recomputeSharedMatrixView({ forceSelect: true });
           if (this.campTaxViewMode === 'pins' && next) this.campTaxFetchBranchPins(next, { resetPage: true });
         },
         campTaxJumpToTree(tree) { const clean = String(tree || '').trim(); if (clean !== this.campTaxTreeFilter) this._campTaxApplyTreeNav(clean); },
@@ -271,7 +282,7 @@ ${getTaxonomyTreeClientMembers()},
           const clean = ['all', 'mapped', 'standalone', 'pending', 'unmapped', 'needs_sync'].includes(String(status || '').trim().toLowerCase()) ? String(status).trim().toLowerCase() : 'all';
           this.campTaxStatusFilter = clean;
           if (((clean === 'pending' || clean === 'unmapped' || clean === 'needs_sync') && this.campTaxTreeFilter) || (clean === 'standalone' && this.campTaxTreeFilter && this.campTaxTreeFilter !== this.STANDALONE_TREE_KEY)) {
-            this.campTaxTreeFilter = ''; this.sharedMatrixTreeFilter = ''; this._campTaxResetBranchPins(); if (typeof this.syncSharedMatrixSelection === 'function') this.syncSharedMatrixSelection();
+            this.campTaxTreeFilter = ''; this.sharedMatrixTreeFilter = ''; this._campTaxResetBranchPins(); if (typeof this._recomputeSharedMatrixView === 'function') this._recomputeSharedMatrixView({ forceSelect: true });
           }
           this.campTaxSelectedTerms = []; this._campTaxRecomputeView(true);
         },
@@ -291,7 +302,10 @@ ${getTaxonomyTreeClientMembers()},
         campTaxPillCls(active) { return active ? 'bg-slate-900 text-white border-slate-900 dark:bg-slate-100 dark:text-slate-900 dark:border-slate-100 font-semibold' : 'bg-white dark:bg-slate-900 text-slate-700 dark:text-slate-300 border-slate-200 dark:border-slate-800 hover:bg-slate-100 dark:hover:bg-slate-800'; },
         campTaxSegBtnCls(active) { return active ? 'bg-slate-900 text-white dark:bg-slate-100 dark:text-slate-900 font-semibold' : 'text-slate-600 dark:text-slate-400 hover:text-slate-900 dark:hover:text-slate-100'; },
         campTaxCrumbCls(path) { return this.campTaxTreeFilter === path ? 'bg-slate-900 text-white dark:bg-slate-100 dark:text-slate-900 border-slate-900 dark:border-slate-100' : 'bg-slate-50 dark:bg-slate-950 text-slate-700 dark:text-slate-300 border-slate-200 dark:border-slate-800 hover:border-slate-400'; },
-        campTaxVolCls(row) { return this.sharedMatrixVolumeIsMapped(row?.search_volume, row?.taxonomy_status) ? 'font-semibold text-slate-900 dark:text-slate-100' : 'px-1.5 py-0.2 rounded text-[10px] font-sans bg-slate-100 dark:bg-slate-800 text-slate-500 dark:text-slate-400'; },
+        campTaxVolCls(row) {
+          const isMapped = row?._volMapped !== undefined ? row._volMapped : this.sharedMatrixVolumeIsMapped(row?.search_volume, row?.taxonomy_status, Boolean(row?._hasMapping));
+          return isMapped ? 'font-semibold text-slate-900 dark:text-slate-100' : 'px-1.5 py-0.2 rounded text-[10px] font-sans bg-slate-100 dark:bg-slate-800 text-slate-500 dark:text-slate-400';
+        },
         radioBtnCls(active) { return active ? 'bg-white dark:bg-slate-800 text-slate-900 dark:text-slate-100 font-semibold shadow-xs' : 'text-slate-600 dark:text-slate-400 hover:text-slate-900 dark:hover:text-slate-100'; },
         windowDeltaCls(val, allowAll = true) { if (val === null || val === undefined) return 'text-slate-500 dark:text-slate-400'; return ((!allowAll || this.selectedTimeWindow !== 'all') && Number(val) > 0) ? 'text-emerald-700 dark:text-emerald-400' : 'text-slate-900 dark:text-slate-100'; },
         pinHref(pinId) { const fid = this.activeFolder?.id || this.activeFolderId || ''; return '/pin/' + encodeURIComponent(String(pinId || '')) + (fid ? ('?folder_id=' + encodeURIComponent(String(fid))) : ''); },
@@ -337,6 +351,7 @@ ${getTaxonomyTreeClientMembers()},
               const ls = new Set(terms.map((t) => t.toLowerCase()));
               const st = this._campTaxGetStore();
               st.allRows = st.allRows.map((r) => ls.has(this.decodeText(r?.label || '').trim().toLowerCase()) ? { ...r, is_tracked_keyword: true } : r);
+              st.branchIndex = this.taxBuildBranchIndex(st.allRows);
               this._campTaxRecomputeView(false); this.campTaxSelectedTerms = [];
               this.showToast('Tracked ' + (Number(data.added_count ?? data.added ?? terms.length) || terms.length) + ' keyword(s) in this campaign', 'success');
               this.loadActiveFolder(false).catch(() => {});
@@ -372,7 +387,7 @@ ${getTaxonomyTreeClientMembers()},
             } else if (res.status === 503 || data.error === 'GITHUB_TOKEN_MISSING') {
               this.showToast('Fleet taxonomy sync unavailable: automation credentials are not configured.', 'error');
             } else { this.showToast(data.message || data.error || 'Failed to sync taxonomy', 'error'); }
-          } catch (err) { this.showToast('Taxonomy sync error: ' + err.message, 'error'); } finally { this.campTaxSyncing = false; this._refreshIcons(); }
+          } catch (err) { this.showToast('Taxonomy sync error: ' + err.message, 'error'); } finally { this.campTaxSyncing = false; }
         },
         async campTaxFetchMatrixPins(row) {
           if (!this.activeFolderId || !row) return [];
@@ -392,14 +407,13 @@ ${getTaxonomyTreeClientMembers()},
           } catch (_) { return Array.isArray(row.pins) ? row.pins : []; }
         },
         getSharedMatrixDataSource() {
-          const mat = this.campTaxMatrix || {};
-          const tagRemote = (arr) => (Array.isArray(arr) ? arr : []).map((r) => ({ ...r, needsRemotePins: true }));
+          const mat = this._campTaxGetStore().matrixRaw || {};
           return {
             context: 'campaign-taxonomy', loading: Boolean(this.campTaxLoading),
             lastUpdatedAt: mat.last_updated_at || this.campTaxTelemetry?.last_synced_at || this.campTaxTelemetry?.latest_cache_updated_at || this.activeFolder?.taxonomy_last_synced_at || null,
             tabs: [
-              { key: 'pairs', label: 'Pairs', rows: tagRemote(mat.pairs) }, { key: 'triplets', label: 'Triplets', rows: tagRemote(mat.triplets) },
-              { key: 'bridges', label: 'Anchors & Bridges', rows: tagRemote(mat.bridges) }, { key: 'modifiers', label: 'Intent Modifiers', rows: tagRemote(mat.modifiers) }
+              { key: 'pairs', label: 'Pairs', rows: mat.pairs || [] }, { key: 'triplets', label: 'Triplets', rows: mat.triplets || [] },
+              { key: 'bridges', label: 'Anchors & Bridges', rows: mat.bridges || [] }, { key: 'modifiers', label: 'Intent Modifiers', rows: mat.modifiers || [] }
             ],
             fetchInspectorPins: (row) => this.campTaxFetchMatrixPins(row)
           };

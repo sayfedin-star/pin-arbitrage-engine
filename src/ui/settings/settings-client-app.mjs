@@ -36,7 +36,7 @@ window.settingsApp = function settingsApp() {
     taxonomy_annotation_cooldown_days: 60,
     taxonomy_unmapped_retry_days: 30,
     taxonomy_daily_harvest_limit: 1500,
-    taxonomy_interactive_sync_limit: 500,
+    taxonomy_interactive_sync_limit: 5000,
     taxonomy_min_annotation_pins: 1,
     taxonomy_scope_include_related: true,
     watchlist_daily_metrics_enabled: true,
@@ -180,7 +180,7 @@ window.settingsApp = function settingsApp() {
       this.form.taxonomy_annotation_cooldown_days = pickDiscrete('taxonomy_annotation_cooldown_days', VALID_TAXONOMY_ANNOTATION_COOLDOWN_DAYS, 60);
       this.form.taxonomy_unmapped_retry_days = pickDiscrete('taxonomy_unmapped_retry_days', VALID_TAXONOMY_UNMAPPED_RETRY_DAYS, 30);
       this.form.taxonomy_daily_harvest_limit = pickClamped('taxonomy_daily_harvest_limit', 100, 5000, 1500);
-      this.form.taxonomy_interactive_sync_limit = pickClamped('taxonomy_interactive_sync_limit', 50, 2000, 500);
+      this.form.taxonomy_interactive_sync_limit = pickClamped('taxonomy_interactive_sync_limit', 50, 5000, 5000);
       this.form.taxonomy_min_annotation_pins = pickDiscrete('taxonomy_min_annotation_pins', VALID_TAXONOMY_MIN_ANNOTATION_PINS, 1);
       this.form.taxonomy_scope_include_related = pickBool('taxonomy_scope_include_related', true);
       this.form.watchlist_sweep_interval_days = pickDiscrete('watchlist_sweep_interval_days', VALID_SWEEP_INTERVALS, 7);

@@ -57,10 +57,10 @@ export function getSettingsCoreCardsHtml() {
             <label for="set-exec-mode" class="block text-[11px] font-mono uppercase text-slate-500 dark:text-slate-400 mb-1.5">Execution Mode</label>
             <select id="set-exec-mode" x-model="form.execution_mode" class="w-full px-3 py-2 text-xs rounded-xl bg-slate-50 dark:bg-slate-950 border border-slate-200 dark:border-slate-800 text-slate-900 dark:text-slate-100 focus:outline-none focus:ring-2 focus:ring-slate-500">
               <option value="fleet">Fleet (Default Parallel Workers)</option>
-              <option value="auto">Auto (Threshold-Routed)</option>
-              <option value="direct">Direct (Single Request)</option>
+              <option value="auto">Auto (Fleet Taxonomy · Threshold-Routed)</option>
+              <option value="direct">Direct (Single Request · 100-Term Taxonomy Cap)</option>
             </select>
-            <p class="text-[11px] text-slate-500 dark:text-slate-400 mt-1.5">Fleet is recommended for high-volume sweeps.</p>
+            <p class="text-[11px] text-slate-500 dark:text-slate-400 mt-1.5">Fleet &amp; Auto shard taxonomy up to 5,000 terms; Direct caps at 100 terms/request.</p>
           </div>
 
           <div>

@@ -27,7 +27,7 @@ import {
 import {
   round1OrNull, cmpVel, normalizeTreeParam, formatTaxFields,
   pickBestConstituentTaxonomy, toLeanExplorerRow, sliceCampaignExplorerRows,
-  buildKeywordVisualIntelligenceAndTaxonomy
+  buildKeywordVisualIntelligenceAndTaxonomy, resolveDomainRowTaxonomySummary
 } from './campaign-taxonomy-helpers.mjs';
 
 export { buildKeywordVisualIntelligenceAndTaxonomy };
@@ -88,7 +88,8 @@ async function computeCampaignTaxonomyBaseState(sql, { fid, wid, cleanSurface, f
   const pushPivot = (raw, sourceType) => {
     const slug = String(raw.slug || slugifyInterestTerm(raw.term || '')).trim();
     if (!slug) return;
-    const tax = buildTaxonomyEntrySummary(slug, raw.taxonomy_payload, raw.taxonomy_updated_at);
+    const rawTax = buildTaxonomyEntrySummary(slug, raw.taxonomy_payload, raw.taxonomy_updated_at);
+    const tax = resolveDomainRowTaxonomySummary(slug, rawTax, raw);
     if (!taxSummaryBySlug.has(slug) || (taxSummaryBySlug.get(slug)?.taxonomy_status !== 'mapped' && tax.taxonomy_status === 'mapped')) taxSummaryBySlug.set(slug, tax);
     trackTs(tax.taxonomy_updated_at);
     const isKw = sourceType === 'tracked_keyword';

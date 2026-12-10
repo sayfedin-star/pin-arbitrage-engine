@@ -289,8 +289,12 @@ export async function getKeywordSERPComparison(sql, keywordId, knownKeyword = nu
     ...sanitizeKeywordSummaryRow(rawKeyword),
     interest_id: rawKeyword.interest_id || null,
     search_volume: rawKeyword.search_volume != null ? Number(rawKeyword.search_volume) : null,
+    taxonomy_checked_at: rawKeyword.taxonomy_checked_at || null,
     seo_breadcrumbs: taxonomyChain,
-    taxonomy_chain: taxonomyChain
+    taxonomy_chain: taxonomyChain,
+    taxonomy_status: (rawKeyword.interest_id || taxonomyChain.length > 0 || (rawKeyword.search_volume != null && Number.isFinite(Number(rawKeyword.search_volume)) && Number(rawKeyword.search_volume) >= 0))
+      ? 'mapped'
+      : 'pending'
   };
 
   const droppedOutPins = displacedResultRaw?.pins || [];

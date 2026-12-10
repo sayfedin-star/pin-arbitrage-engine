@@ -45,7 +45,7 @@ export const DEFAULT_WORKSPACE_SETTINGS = Object.freeze({
   taxonomy_annotation_cooldown_days: 60,
   taxonomy_unmapped_retry_days: 30,
   taxonomy_daily_harvest_limit: 1500,
-  taxonomy_interactive_sync_limit: 500,
+  taxonomy_interactive_sync_limit: 5000,
   taxonomy_min_annotation_pins: 1,
   taxonomy_scope_include_related: true,
   watchlist_daily_metrics_enabled: true,
@@ -236,8 +236,8 @@ export function normalizeTaxonomyDailyHarvestLimit(raw, fallback = 1500, opts = 
   return normalizeBoundedStrictInt(raw, fallback, 100, 5000, 'taxonomy_daily_harvest_limit', opts);
 }
 
-export function normalizeTaxonomyInteractiveSyncLimit(raw, fallback = 500, opts = {}) {
-  return normalizeBoundedStrictInt(raw, fallback, 50, 2000, 'taxonomy_interactive_sync_limit', opts);
+export function normalizeTaxonomyInteractiveSyncLimit(raw, fallback = 5000, opts = {}) {
+  return normalizeBoundedStrictInt(raw, fallback, 50, 5000, 'taxonomy_interactive_sync_limit', opts);
 }
 
 export function normalizeTaxonomyMinAnnotationPins(raw, fallback = 1, opts = {}) {

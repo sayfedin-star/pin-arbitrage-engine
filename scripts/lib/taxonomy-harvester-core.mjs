@@ -383,7 +383,7 @@ export async function notifyVpsCacheInvalidate({
 
 /** Shared HTTP route orchestration for campaign & keyword taxonomy sync. */
 export async function dispatchOrRunTaxonomySync(sql, {
-  mode = 'campaign_sync', workspaceId = 1, folderId = null, keywordId = null, body = {}, env = null, directMaxTermsCap = 60
+  mode = 'campaign_sync', workspaceId = 1, folderId = null, keywordId = null, body = {}, env = null, directMaxTermsCap = 100
 } = {}) {
   if (body !== null && body !== undefined && (typeof body !== 'object' || Array.isArray(body))) {
     throw createHttpError(400, 'Request body must be a JSON object.', { code: 'BAD_REQUEST' });

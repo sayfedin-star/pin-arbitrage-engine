@@ -1,6 +1,6 @@
 /**
- * Shared Hierarchical Category Tree, Standalone Isolation & Breadcrumb Client Mixin (< 250 LOC)
- * Embedded by both `folders-client-taxonomy.mjs` and `keywords-client-taxonomy.mjs`.
+ * Shared Hierarchical Category Tree, Honest Volume/Status Helpers & Prefix Index Mixin (< 320 LOC)
+ * Embedded by `folders-client-taxonomy.mjs`, `keywords-client-taxonomy.mjs`, and single-pin taxonomy views.
  */
 export function getTaxonomyTreeClientMembers() {
   return `        STANDALONE_TREE_KEY: '__standalone__',
@@ -12,6 +12,23 @@ export function getTaxonomyTreeClientMembers() {
         _taxSlugify(term) {
           if (typeof window !== 'undefined' && window.PAE && typeof window.PAE.slugifyInterestTerm === 'function') return window.PAE.slugifyInterestTerm(term);
           return this._taxDecode(term || '').toLowerCase().replace(/['\\u2019\\u2018\\u201B\\u02BC\`\\u00B4]+/g, '').replace(/[^a-z0-9]+/g, '-').replace(/^-+|-+$/g, '');
+        },
+        formatUnmappedPendingCapsuleLabel(pendingCount, unmappedCount) {
+          const p = Number(pendingCount || 0);
+          const u = Number(unmappedCount || 0);
+          if (p <= 0 && u > 0) return 'Unmapped';
+          if (u <= 0 && p > 0) return 'Pending';
+          return 'Pending / Unmapped';
+        },
+        taxRowHasMapping(row) {
+          if (!row || typeof row !== 'object') return false;
+          if (row.is_standalone === true || row._isStandalone === true || row.mapped === true || row.has_taxonomy === true) return true;
+          if (String(row.taxonomy_status || '').trim().toLowerCase() === 'mapped') return true;
+          const id = String(row.interest_id || '').trim();
+          if (id && id !== '0') return true;
+          if (row.standalone_url || (typeof row.canonical_url === 'string' && /\\/ideas\\//i.test(row.canonical_url)) || (typeof row.idea_url === 'string' && /\\/ideas\\//i.test(row.idea_url))) return true;
+          if ((Array.isArray(row._crumbs) && row._crumbs.length > 0) || (Array.isArray(row.display_links) && row.display_links.length > 0) || (Array.isArray(row.category_tree_links) && row.category_tree_links.length > 0)) return true;
+          return Boolean(String(row.parent_branch || row.category_tree || '').trim());
         },
         _taxSafeIdeasUrl(rawUrl, slug = '', id = '') {
           const clean = String(rawUrl || '').trim();
@@ -44,7 +61,10 @@ export function getTaxonomyTreeClientMembers() {
           if (row.is_standalone === true) return true;
           if (row.is_standalone === false) return false;
           const st = String(row.taxonomy_status || '').trim().toLowerCase();
-          if (!(st === 'mapped' || Boolean(row.interest_id) || (row.search_volume !== null && row.search_volume !== undefined && row.search_volume !== ''))) return false;
+          const hasMapped = st === 'mapped' || row.mapped === true || row.has_taxonomy === true || Boolean(row.interest_id)
+            || Boolean(row.standalone_url) || (typeof row.canonical_url === 'string' && /\\/ideas\\//i.test(row.canonical_url))
+            || (row.search_volume !== null && row.search_volume !== undefined && row.search_volume !== '');
+          if (!hasMapped) return false;
           if ((Array.isArray(row.display_links) && row.display_links.length > 0) || String(row.parent_branch || '').trim()) return false;
           const segs = (Array.isArray(row.category_tree_links) && row.category_tree_links.length)
             ? row.category_tree_links.map((l) => this._taxDecode(typeof l === 'string' ? l : (l?.name || '')).trim()).filter(Boolean)
@@ -86,6 +106,24 @@ export function getTaxonomyTreeClientMembers() {
           if (rs && out.length >= 2 && this._taxSlugify(out[out.length - 1].name) === rs) out.pop();
           else if (rs && out.length === 1 && this._taxSlugify(out[0].name) === rs) return [];
           return out.map((seg, idx) => ({ name: seg.name, url: seg.url, branch_path: seg.branch_path || out.slice(0, idx + 1).map((s) => s.name).join(' > ') }));
+        },
+        taxBuildBranchIndex(rows) {
+          const idx = new Map();
+          const push = (k, r) => { let arr = idx.get(k); if (!arr) { arr = []; idx.set(k, arr); } arr.push(r); };
+          for (let i = 0; i < (Array.isArray(rows) ? rows.length : 0); i++) {
+            const r = rows[i];
+            if (!r || typeof r !== 'object') continue;
+            if (r._isStandalone) { push(this.STANDALONE_TREE_KEY, r); continue; }
+            const segs = Array.isArray(r._crumbs) && r._crumbs.length
+              ? r._crumbs.map((c) => String(c?.name || '').trim().toLowerCase()).filter(Boolean)
+              : this.taxSplitSegments(r._branchPath || r.parent_branch || r.category_tree || '').map((s) => s.toLowerCase());
+            let prefix = '';
+            for (let j = 0; j < segs.length; j++) {
+              prefix = j === 0 ? segs[j] : (prefix + ' > ' + segs[j]);
+              push(prefix, r);
+            }
+          }
+          return idx;
         },
         taxBranchLabel(tree) {
           const clean = String(tree || '').trim();

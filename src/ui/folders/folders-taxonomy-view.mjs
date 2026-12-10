@@ -1,7 +1,7 @@
 /**
- * Campaign 6-Surface Taxonomy & Intelligence Studio View (/campaigns/:folderId/taxonomy) (< 260 LOC)
- * Full-width 12-column Progressive Horizontal Sub-Niche Capsule Rail, Clickable Hierarchy Breadcrumb Bar,
- * Instant Non-Reactive Client Explorer Table, Uncapped Paginated `Branch Pins` Grid & Shared Visual Matrix.
+ * Campaign 6-Surface Taxonomy & Intelligence Studio View (/campaigns/:folderId/taxonomy) (< 285 LOC)
+ * Full-width 12-col Progressive Horizontal Capsule Rail, Clickable Breadcrumb Bar, Non-Reactive Explorer,
+ * Inline SVGs inside x-for (0 Lucide DOM scans), Pillar 4 Minimalist Branch Pins & Shared Visual Matrix.
  */
 import { compactHtmlFragment } from '../shared-head.mjs';
 import { renderVisualAnnotationsMatrixHtml } from '../shared/visual-annotations-matrix-view.mjs';
@@ -10,6 +10,14 @@ const F = 'focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-sl
 const B = 'border-slate-200 dark:border-slate-800';
 const CARD = `bg-white dark:bg-slate-900 border ${B} rounded-2xl shadow-xs`;
 const INPUT = `rounded-lg bg-white dark:bg-slate-900 border ${B} text-xs text-slate-900 dark:text-slate-100`;
+
+const S0 = 'viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" aria-hidden="true"';
+const SVG_GRID = `<svg class="w-3 h-3 shrink-0" ${S0}><rect width="7" height="7" x="3" y="3" rx="1"/><rect width="7" height="7" x="14" y="3" rx="1"/><rect width="7" height="7" x="14" y="14" rx="1"/><rect width="7" height="7" x="3" y="14" rx="1"/></svg>`;
+const SVG_PLUS = `<svg class="w-3.5 h-3.5 shrink-0" ${S0}><path d="M5 12h14M12 5v14"/></svg>`;
+const SVG_COPY = `<svg class="w-3 h-3 shrink-0" ${S0}><rect width="14" height="14" x="8" y="8" rx="2"/><path d="M4 16c-1.1 0-2-.9-2-2V4c0-1.1.9-2 2-2h10c1.1 0 2 .9 2 2"/></svg>`;
+const SVG_EXT = `<svg class="w-3 h-3 shrink-0" ${S0}><path d="M15 3h6v6M10 14 21 3M18 13v6a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2V8a2 2 0 0 1 2-2h6"/></svg>`;
+const SVG_IMG = `<svg class="w-4 h-4 text-slate-400" ${S0}><rect width="18" height="18" x="3" y="3" rx="2"/><circle cx="9" cy="9" r="2"/><path d="m21 15-3.1-3.1a2 2 0 0 0-2.8 0L6 21"/></svg>`;
+const SVG_ARROW = `<svg class="w-3 h-3 shrink-0" ${S0}><path d="M7 7h10v10M7 17 17 7"/></svg>`;
 
 export function getFoldersTaxonomyViewHtml() {
   return compactHtmlFragment(`<div x-show="currentRoom === 'taxonomy'" class="space-y-6" x-cloak>
@@ -88,7 +96,7 @@ export function getFoldersTaxonomyViewHtml() {
           </div>
           <template x-if="campTaxTreeFilter && campTaxViewMode === 'terms' && campTaxBranchPinsBadgeCount() > 0">
             <button type="button" @click="campTaxInspectBranchPins(campTaxTreeFilter)" class="text-[11px] font-semibold text-slate-700 dark:text-slate-300 hover:text-slate-900 dark:hover:text-white inline-flex items-center gap-1 cursor-pointer ${F}">
-              <i data-lucide="layout-grid" class="w-3 h-3" aria-hidden="true"></i>
+              ${SVG_GRID}
               <span x-text="'Inspect ' + formatNumber(campTaxBranchPinsBadgeCount()) + ' Branch Pins'"></span>
             </button>
           </template>
@@ -137,8 +145,8 @@ export function getFoldersTaxonomyViewHtml() {
       <div x-show="campTaxViewMode === 'terms' && campTaxSelectedTerms.length > 0" x-cloak class="px-4 py-2 bg-slate-100 dark:bg-slate-950 border-b ${B} flex items-center justify-between flex-wrap gap-2 text-xs">
         <span class="font-mono tabular-nums font-semibold text-slate-900 dark:text-slate-100" x-text="campTaxSelectedTerms.length + ' selected'"></span>
         <div class="flex items-center gap-2">
-          <button type="button" @click="campTaxTrackSelected()" :disabled="campTaxTracking" class="px-3 py-1 rounded-lg bg-slate-900 text-white dark:bg-slate-100 dark:text-slate-900 disabled:opacity-50 font-semibold inline-flex items-center gap-1 cursor-pointer ${F}"><i data-lucide="plus" class="w-3.5 h-3.5" aria-hidden="true"></i><span x-text="campTaxTracking ? 'Tracking…' : 'Track Keywords'"></span></button>
-          <button type="button" @click="campTaxCopySelected()" class="px-2.5 py-1 ${INPUT} font-medium inline-flex items-center gap-1 cursor-pointer ${F}"><i data-lucide="copy" class="w-3 h-3" aria-hidden="true"></i><span>Copy</span></button>
+          <button type="button" @click="campTaxTrackSelected()" :disabled="campTaxTracking" class="px-3 py-1 rounded-lg bg-slate-900 text-white dark:bg-slate-100 dark:text-slate-900 disabled:opacity-50 font-semibold inline-flex items-center gap-1 cursor-pointer ${F}">${SVG_PLUS}<span x-text="campTaxTracking ? 'Tracking…' : 'Track Keywords'"></span></button>
+          <button type="button" @click="campTaxCopySelected()" class="px-2.5 py-1 ${INPUT} font-medium inline-flex items-center gap-1 cursor-pointer ${F}">${SVG_COPY}<span>Copy</span></button>
           <button type="button" @click="campTaxClearSelection()" class="px-2 py-1 text-slate-600 dark:text-slate-400 cursor-pointer ${F}">Clear</button>
         </div>
       </div>
@@ -158,30 +166,30 @@ export function getFoldersTaxonomyViewHtml() {
           <tbody class="divide-y divide-slate-100 dark:divide-slate-800/80">
             <template x-for="row in campTaxExplorerRows" :key="row.key || row.slug">
               <tr class="hover:bg-slate-50 dark:hover:bg-slate-800/40 transition-colors">
-                <td class="px-3 py-2 text-center align-top"><input type="checkbox" :checked="campTaxIsSelected(row.label)" @change="campTaxToggleRow(row.label)" :aria-label="'Select ' + decodeText(row.label)" class="rounded border-slate-300 dark:border-slate-700 cursor-pointer ${F}"></td>
+                <td class="px-3 py-2 text-center align-top"><input type="checkbox" :checked="campTaxIsSelected(row.label)" @change="campTaxToggleRow(row.label)" :aria-label="'Select ' + row._labelDecoded" class="rounded border-slate-300 dark:border-slate-700 cursor-pointer"></td>
                 <td class="px-3 py-2 align-top">
                   <div class="flex items-center gap-1.5 flex-wrap">
-                    <span class="font-semibold text-slate-900 dark:text-slate-100" x-text="decodeText(row.label)"></span>
+                    <span class="font-semibold text-slate-900 dark:text-slate-100" x-text="row._labelDecoded"></span>
                     <template x-if="row.is_tracked_keyword"><span class="px-1.5 py-0.2 rounded text-[9px] font-mono bg-emerald-50 text-emerald-700 dark:bg-emerald-950/60 dark:text-emerald-400 border border-emerald-200 dark:border-emerald-800">Tracked</span></template>
                     <template x-if="(row.keyword_overlap_count || 0) > 0"><span class="px-1.5 py-0.2 rounded text-[9px] font-mono tabular-nums bg-slate-100 dark:bg-slate-800 text-slate-600 dark:text-slate-400" x-text="row.keyword_overlap_count + ' kw'"></span></template>
                   </div>
                 </td>
-                <td class="px-3 py-2 text-right align-top whitespace-nowrap font-mono tabular-nums"><span :class="campTaxVolCls(row)" x-text="formatSharedMatrixVolume(row.search_volume, row.taxonomy_status)"></span></td>
+                <td class="px-3 py-2 text-right align-top whitespace-nowrap font-mono tabular-nums"><span :class="campTaxVolCls(row)" x-text="row._volDisplay"></span></td>
                 <td class="px-3 py-2 align-top max-w-md">
                   <template x-if="(row._crumbs || []).length > 0">
                     <div class="flex items-center flex-wrap gap-1">
                       <template x-for="(seg, sIdx) in (row._crumbs || [])" :key="(row.key || row.slug) + '-s-' + sIdx">
                         <span class="inline-flex items-center gap-1">
                           <template x-if="sIdx > 0"><span class="text-[10px] text-slate-400" aria-hidden="true">&rsaquo;</span></template>
-                          <button type="button" @click="campTaxSelectTree(seg.branch_path)" :title="'Filter by ' + seg.branch_path" :class="campTaxCrumbCls(seg.branch_path)" class="px-1.5 py-0.5 rounded text-[10px] font-medium border cursor-pointer ${F}" x-text="seg.name"></button>
+                          <button type="button" @click="campTaxSelectTree(seg.branch_path)" :title="'Filter by ' + seg.branch_path" :class="campTaxCrumbCls(seg.branch_path)" class="px-1.5 py-0.5 rounded text-[10px] font-medium border cursor-pointer" x-text="seg.name"></button>
                         </span>
                       </template>
                     </div>
                   </template>
                   <template x-if="(row._crumbs || []).length === 0 && row._isStandalone">
                     <div class="inline-flex items-center gap-1">
-                      <button type="button" @click="campTaxSelectTree(STANDALONE_TREE_KEY)" :class="campTaxCrumbCls(STANDALONE_TREE_KEY)" class="px-2 py-0.5 rounded text-[10px] font-medium border cursor-pointer ${F}">Standalone</button>
-                      <template x-if="row._standaloneUrl"><a :href="row._standaloneUrl" target="_blank" rel="noopener noreferrer" aria-label="Open Pinterest Ideas page" class="inline-flex items-center justify-center w-5 h-5 rounded text-slate-500 hover:text-slate-900 dark:hover:text-slate-100 ${F}"><i data-lucide="external-link" class="w-3 h-3" aria-hidden="true"></i></a></template>
+                      <button type="button" @click="campTaxSelectTree(STANDALONE_TREE_KEY)" :class="campTaxCrumbCls(STANDALONE_TREE_KEY)" class="px-2 py-0.5 rounded text-[10px] font-medium border cursor-pointer">Standalone</button>
+                      <template x-if="row._standaloneUrl"><a :href="row._standaloneUrl" target="_blank" rel="noopener noreferrer" aria-label="Open Pinterest Ideas page" class="inline-flex items-center justify-center w-5 h-5 rounded text-slate-500 hover:text-slate-900 dark:hover:text-slate-100">${SVG_EXT}</a></template>
                     </div>
                   </template>
                   <template x-if="(row._crumbs || []).length === 0 && !row._isStandalone"><span class="text-[11px] font-mono text-slate-400">&mdash;</span></template>
@@ -190,7 +198,7 @@ export function getFoldersTaxonomyViewHtml() {
                   <div class="font-semibold text-slate-900 dark:text-slate-100" x-text="formatNumber(row.pin_count || 0)"></div>
                   <template x-if="row.avg_saves != null"><div class="text-[10px] text-slate-500 dark:text-slate-400" x-text="formatNumber(row.avg_saves) + ' avg'"></div></template>
                 </td>
-                <td class="px-3 py-2 text-right align-top whitespace-nowrap font-mono tabular-nums"><span class="inline-flex px-2 py-0.5 rounded text-[11px] font-semibold" :class="campTaxVelCls(row.daily_save_velocity ?? row.velocity_sum ?? row.velocity_avg)" x-text="formatSharedMatrixVelocity(row.daily_save_velocity ?? row.velocity_sum ?? row.velocity_avg)"></span></td>
+                <td class="px-3 py-2 text-right align-top whitespace-nowrap font-mono tabular-nums"><span class="inline-flex px-2 py-0.5 rounded text-[11px] font-semibold" :class="campTaxVelCls(row.daily_save_velocity ?? row.velocity_sum ?? row.velocity_avg)" x-text="row._velDisplay"></span></td>
               </tr>
             </template>
             <tr x-show="campTaxLoading"><td colspan="6" class="p-8 text-center text-slate-500 dark:text-slate-400">Loading campaign taxonomy…</td></tr>
@@ -208,26 +216,41 @@ export function getFoldersTaxonomyViewHtml() {
               <div class="flex items-start gap-2.5">
                 <a :href="campTaxBranchPinHref(pin)" :target="sharedMatrixPinTarget(pin)" :rel="sharedMatrixPinRel(pin)" :aria-label="decodeText(pin.title || ('Pin ' + (pin.pin_id || '')))" class="w-12 h-16 rounded-lg overflow-hidden border ${B} bg-slate-100 dark:bg-slate-800 shrink-0 block">
                   <template x-if="sharedMatrixPinThumbUrl(pin)"><img :src="sharedMatrixPinThumbUrl(pin)" alt="" class="w-full h-full object-cover" loading="lazy" onerror="window.handlePinImgError&&window.handlePinImgError(this)"></template>
-                  <template x-if="!sharedMatrixPinThumbUrl(pin)"><div class="w-full h-full flex items-center justify-center"><i data-lucide="image" class="w-4 h-4 text-slate-400" aria-hidden="true"></i></div></template>
+                  <template x-if="!sharedMatrixPinThumbUrl(pin)"><div class="w-full h-full flex items-center justify-center">${SVG_IMG}</div></template>
                 </a>
                 <div class="min-w-0 flex-1 space-y-1">
                   <a :href="campTaxBranchPinHref(pin)" :target="sharedMatrixPinTarget(pin)" :rel="sharedMatrixPinRel(pin)" class="text-xs font-semibold text-slate-900 dark:text-slate-100 hover:underline line-clamp-2 leading-snug" x-text="decodeText(pin.title || ('Pin #' + (pin.pin_id || '')))"></a>
                   <div class="flex items-center gap-1.5 flex-wrap font-mono tabular-nums text-[10px]">
                     <span class="px-1.5 py-0.2 rounded font-semibold" :class="campTaxVelCls(pin.daily_save_velocity)" x-text="formatSharedMatrixVelocity(pin.daily_save_velocity)"></span>
                     <span class="text-slate-500 dark:text-slate-400" x-text="formatNumber(pin.save_count) + ' saves'"></span>
-                    <template x-if="campTaxPinDate(pin.created_at_pinterest)"><span class="text-slate-400" x-text="campTaxPinDate(pin.created_at_pinterest)"></span></template>
+                    <template x-if="sharedMatrixPinAge(pin)"><span class="text-slate-500 dark:text-slate-400" x-text="sharedMatrixPinAge(pin)"></span></template>
                   </div>
-                  <template x-if="Array.isArray(pin.matching_tags) && pin.matching_tags.length > 0">
-                    <div class="flex items-center gap-1 flex-wrap"><template x-for="(mt, mtIdx) in pin.matching_tags.slice(0, 3)" :key="(pin.pin_id || pIdx) + '-mt-' + mtIdx"><span class="px-1.5 py-0.2 rounded text-[9px] bg-white dark:bg-slate-900 text-slate-600 dark:text-slate-300 border ${B} truncate max-w-[110px]" x-text="decodeText(mt)"></span></template></div>
+                  <template x-if="sharedMatrixPinCreationMethod(pin)">
+                    <div class="text-[10px] text-slate-500 dark:text-slate-400 truncate" x-text="sharedMatrixPinCreationMethod(pin)"></div>
+                  </template>
+                  <template x-if="sharedMatrixPinFirstTag(pin)">
+                    <div class="flex items-center gap-1 flex-wrap">
+                      <span class="px-1.5 py-0.2 rounded text-[9px] bg-white dark:bg-slate-900 text-slate-600 dark:text-slate-300 border ${B} truncate max-w-[130px]" x-text="sharedMatrixPinFirstTag(pin)"></span>
+                      <template x-if="sharedMatrixPinMoreCount(pin) > 0">
+                        <button type="button" @click.stop="sharedMatrixTogglePinTags('bp-' + (pin.pin_id || pIdx))" :title="sharedMatrixPinMoreTags(pin).join(', ')" class="px-1.5 py-0.2 rounded text-[9px] font-mono tabular-nums bg-white dark:bg-slate-900 text-slate-600 dark:text-slate-300 border ${B} cursor-pointer" x-text="'+' + sharedMatrixPinMoreCount(pin)"></button>
+                      </template>
+                    </div>
+                  </template>
+                  <template x-if="sharedMatrixExpandedPinKey === ('bp-' + (pin.pin_id || pIdx)) && sharedMatrixPinMoreCount(pin) > 0">
+                    <div class="flex items-center gap-1 flex-wrap pt-0.5">
+                      <template x-for="(mt, mtIdx) in sharedMatrixPinMoreTags(pin)" :key="(pin.pin_id || pIdx) + '-mt-' + mtIdx">
+                        <span class="px-1.5 py-0.2 rounded text-[9px] bg-white dark:bg-slate-900 text-slate-600 dark:text-slate-300 border ${B} truncate max-w-[110px]" x-text="mt"></span>
+                      </template>
+                    </div>
                   </template>
                 </div>
               </div>
               <div class="pt-1.5 border-t ${B} flex items-center justify-between gap-2 text-[10px] font-mono tabular-nums">
                 <div class="flex items-center gap-1.5 min-w-0">
                   <span class="px-1.5 py-0.2 rounded bg-white dark:bg-slate-900 text-slate-600 dark:text-slate-300 border ${B} shrink-0" x-text="sharedMatrixPinBadge(pin) || 'Cluster'"></span>
-                  <template x-if="pin.domain && safeUrl(pin.destination_url) !== '#'"><a :href="safeUrl(pin.destination_url)" target="_blank" rel="noopener noreferrer" class="text-slate-500 dark:text-slate-400 hover:text-slate-900 dark:hover:text-slate-100 hover:underline truncate max-w-[140px]" x-text="pin.domain"></a></template>
+                  <template x-if="sharedMatrixPinDomain(pin) && sharedMatrixPinDestUrl(pin)"><a :href="sharedMatrixPinDestUrl(pin)" target="_blank" rel="noopener noreferrer" class="text-slate-500 dark:text-slate-400 hover:text-slate-900 dark:hover:text-slate-100 hover:underline truncate max-w-[140px]" x-text="sharedMatrixPinDomain(pin)"></a></template>
                 </div>
-                <a :href="campTaxBranchPinHref(pin)" :target="sharedMatrixPinTarget(pin)" :rel="sharedMatrixPinRel(pin)" class="inline-flex items-center gap-0.5 text-slate-700 dark:text-slate-300 hover:text-slate-900 dark:hover:text-white font-semibold shrink-0 ${F}"><span x-text="sharedMatrixIsInternalPin(pin) ? 'Dossier' : 'Pinterest'"></span><i data-lucide="arrow-up-right" class="w-3 h-3" aria-hidden="true"></i></a>
+                <a :href="campTaxBranchPinHref(pin)" :target="sharedMatrixPinTarget(pin)" :rel="sharedMatrixPinRel(pin)" class="inline-flex items-center gap-0.5 text-slate-700 dark:text-slate-300 hover:text-slate-900 dark:hover:text-white font-semibold shrink-0 ${F}"><span x-text="sharedMatrixIsInternalPin(pin) ? 'Dossier' : 'Pinterest'"></span>${SVG_ARROW}</a>
               </div>
             </article>
           </template>

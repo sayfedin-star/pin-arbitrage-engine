@@ -76,7 +76,7 @@ export function classifyInterestHierarchy({
   const rawCanonical = canonicalUrl ? sanitizeHttpUrl(toSafePrimitiveString(canonicalUrl), { pinterestBase: true }) : '';
   const cleanCanonical = (rawCanonical && IDEAS_URL_RE.test(rawCanonical)) ? rawCanonical : null;
 
-  if ((mapped || Boolean(cleanId)) && parentLinks.length === 0) {
+  if ((mapped || Boolean(cleanId) || Boolean(cleanCanonical)) && parentLinks.length === 0) {
     const standaloneUrl = cleanCanonical || (termSlug && cleanId && NUMERIC_ID_RE.test(cleanId)
       ? `https://www.pinterest.com/ideas/${termSlug}/${cleanId}/`
       : (termSlug ? `https://www.pinterest.com/ideas/${termSlug}/` : null));
@@ -189,7 +189,9 @@ export function buildUnifiedCategoryTrees(rows = [], { pinMetricsByKey = null, m
   for (const row of (Array.isArray(rows) ? rows : [])) {
     if (!row || typeof row !== 'object') continue;
     const termSlug = slugifyInterestTerm(row.slug || row.label || row.tag || '');
-    const isMappedLike = row.taxonomy_status === 'mapped' || row.mapped === true || Boolean(row.interest_id);
+    const isMappedLike = row.taxonomy_status === 'mapped' || row.mapped === true || row.has_taxonomy === true
+      || Boolean(row.interest_id) || Boolean(row.standalone_url)
+      || (typeof row.canonical_url === 'string' && IDEAS_URL_RE.test(row.canonical_url));
     if (row.is_standalone === true) { accumulateBucket(standaloneBucket, row, termSlug, usePinMetrics); continue; }
     const segs = extractRowBranchSegments(row, termSlug);
     if (segs.length === 0) {

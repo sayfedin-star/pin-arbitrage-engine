@@ -381,7 +381,7 @@ export function registerFolderEntitySubroutes(app, { invalidateFolderCrossCaches
         folderId: own.folderId,
         body,
         env,
-        directMaxTermsCap: 80
+        directMaxTermsCap: 100
       });
       if (res.circuitBreaker) return sendPinterestCircuitBreakerResponse(res.circuitBreaker, reply);
       if (res.status === 200) await invalidateFolderCrossCaches(workspaceId, own.folderId);
