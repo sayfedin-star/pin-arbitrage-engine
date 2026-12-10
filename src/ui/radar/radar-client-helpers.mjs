@@ -94,13 +94,259 @@ export function getRadarWatchlistAndFilterMembers() {
             }
           },
 
+          cleanHandle(username) {
+            return String(username || '').replace(/^@+/, '').trim();
+          },
+
+          pinKeywordLabel(p) {
+            if (!p) return '';
+            return this.decodeTitle(p.keyword_text || p.keyword || '').trim();
+          },
+
+          pinKeywordSlug(p) {
+            if (!p) return '';
+            var explicit = String(p.keyword_slug || '').trim();
+            if (explicit) return explicit;
+            var kw = this.pinKeywordLabel(p);
+            if (!kw) return '';
+            if (typeof window !== 'undefined' && window.PAE && typeof window.PAE.slugifyInterestTerm === 'function') {
+              return window.PAE.slugifyInterestTerm(kw);
+            }
+            return kw.toLowerCase().replace(/[^a-z0-9]+/g, '-').replace(/^-+|-+$/g, '');
+          },
+
+          pinRankNum(p) {
+            if (!p) return null;
+            var raw = p.rank_position !== null && p.rank_position !== undefined && p.rank_position !== ''
+              ? p.rank_position
+              : p.best_rank;
+            if (raw === null || raw === undefined || raw === '') return null;
+            var n = Number(raw);
+            return (isFinite(n) && n > 0) ? Math.round(n) : null;
+          },
+
+          pinRankLabel(p) {
+            var r = this.pinRankNum(p);
+            if (r === null) return '';
+            var isVault = Boolean(p && (p.is_vault_surge || p.is_displaced || this.pulseFeedView === 'vault_surges'));
+            return (isVault ? 'Was #' : '#') + r;
+          },
+
+          pinRankClimb(p) {
+            if (!p || p.rank_climb_24h === null || p.rank_climb_24h === undefined || p.rank_climb_24h === '') return 0;
+            var n = Math.round(Number(p.rank_climb_24h));
+            return isFinite(n) ? n : 0;
+          },
+
+          pinRankClimbLabel(p) {
+            var c = this.pinRankClimb(p);
+            if (c === 0) return '';
+            return (c > 0 ? '+' : '') + c;
+          },
+
+          pinOverlapExtraCount(p) {
+            var n = Number(p && p.overlap_count);
+            return (isFinite(n) && n > 1) ? (Math.round(n) - 1) : 0;
+          },
+
+          pinExternalDomain(p) {
+            if (!p || p.is_domainless_viral === true) return '';
+            var raw = String(p.clean_domain || p.domain || '')
+              .trim()
+              .toLowerCase()
+              .replace(/^https?:\\/\\//i, '')
+              .split(/[/?#:]/)[0]
+              .replace(/\\.+$/, '')
+              .replace(/^www\\./i, '');
+            if (!raw || this.isOrganicDomain(raw)) return '';
+            if (/(^|\\.)(pinterest\\.[a-z.]+|pinimg\\.[a-z.]+|pin\\.it)$/i.test(raw)) return '';
+            return raw;
+          },
+
+          formatPinAgeLabel(p) {
+            if (!p) return '—';
+            if (p.pin_age_days !== null && p.pin_age_days !== undefined && p.pin_age_days !== '') {
+              return this.formatUniversalAge(Number(p.pin_age_days));
+            }
+            if (p.created_at_pinterest) return this.formatUniversalAge(p.created_at_pinterest);
+            return '—';
+          },
+
+          formatCreationMethodLabel(p) {
+            var raw = String((p && p.creation_method) || 'pinterest_platform').trim();
+            var low = raw.toLowerCase();
+            if (!low || low === 'pinterest_platform' || low === 'unhydrated_stub') return 'Pinterest Platform';
+            var known = {
+              uploaded: 'Uploaded',
+              scraped: 'Web Saved',
+              bookmarklet: 'Bookmarklet',
+              extension: 'Browser Extension',
+              ios: 'iOS',
+              ios_share: 'iOS Share',
+              android: 'Android',
+              android_share: 'Android Share',
+              iphone: 'iOS',
+              ipad: 'iPad',
+              api: 'API',
+              api_external: 'External API',
+              third_party_api: 'Third-Party API',
+              scheduled: 'Scheduled',
+              rss: 'RSS Feed',
+              bulk_upload: 'Bulk Upload',
+              catalog: 'Catalog Feed'
+            };
+            if (known[low]) return known[low];
+            return low
+              .replace(/[_-]+/g, ' ')
+              .replace(/(^|\\s)([a-z])/g, function(_, sp, ch) { return sp + ch.toUpperCase(); })
+              .replace(/\\bApi\\b/g, 'API')
+              .replace(/\\bIos\\b/g, 'iOS')
+              .replace(/\\bRss\\b/g, 'RSS')
+              .replace(/\\bUrl\\b/g, 'URL');
+          },
+
+          pinSurfaceLabel(p) {
+            if (!p) return '';
+            var s = String(p.discovery_surface || '').trim().toLowerCase();
+            if (s === 'newborn') return 'Newborn';
+            if (s === 'related') return 'Related';
+            if (s === 'vault') return 'Vault';
+            if (p.is_vault_surge || this.pulseFeedView === 'vault_surges') return 'Vault';
+            return '';
+          },
+
+          pinCampaigns(p) {
+            var raw = (p && Array.isArray(p.campaigns)) ? p.campaigns : [];
+            var out = [];
+            for (var i = 0; i < raw.length; i++) {
+              var c = raw[i];
+              if (c && c.id !== null && c.id !== undefined && String(c.id).trim() !== '') {
+                out.push({ id: c.id, name: this.decodeTitle(c.name || ('Campaign #' + c.id)) });
+              }
+            }
+            return out;
+          },
+
+          pinPrimaryCampaignHref(p) {
+            var list = this.pinCampaigns(p);
+            return list.length > 0 ? ('/campaigns/' + encodeURIComponent(list[0].id)) : '/campaigns';
+          },
+
+          pinPrimaryCampaignName(p) {
+            var list = this.pinCampaigns(p);
+            return list.length > 0 ? list[0].name : '';
+          },
+
+          pinExtraCampaigns(p) {
+            return this.pinCampaigns(p).slice(1);
+          },
+
+          pinExtraCampaignsCount(p) {
+            var list = this.pinCampaigns(p);
+            if (list.length === 0) return 0;
+            var total = Math.max(list.length, Number(p && p.campaigns_count) || 0);
+            return Math.max(0, total - 1);
+          },
+
+          pinExtraCampaignsTooltip(p) {
+            var extra = this.pinExtraCampaigns(p);
+            if (extra.length === 0) return '';
+            return extra.map(function(c) { return c.name; }).join(', ');
+          },
+
+          isCampaignsExpanded(pinId) {
+            return Boolean(this.expandedCampaigns && this.expandedCampaigns[String(pinId || '')]);
+          },
+
+          toggleCampaigns(pinId) {
+            var key = String(pinId || '');
+            if (!key) return;
+            var next = Object.assign({}, this.expandedCampaigns || {});
+            if (next[key]) delete next[key];
+            else next[key] = true;
+            this.expandedCampaigns = next;
+          },
+
+          pinAnnotations(p) {
+            var raw = (p && Array.isArray(p.visual_annotations)) ? p.visual_annotations : [];
+            var out = [];
+            for (var i = 0; i < raw.length; i++) {
+              var item = raw[i];
+              var label = typeof item === 'string'
+                ? item
+                : (item && (item.display || item.name || item.norm) ? String(item.display || item.name || item.norm) : '');
+              var clean = this.decodeTitle(label).trim();
+              if (clean) out.push(clean);
+            }
+            return out;
+          },
+
+          pinPrimaryAnnotation(p) {
+            var list = this.pinAnnotations(p);
+            return list.length > 0 ? list[0] : '';
+          },
+
+          pinExtraAnnotations(p) {
+            return this.pinAnnotations(p).slice(1);
+          },
+
+          pinExtraAnnotationsCount(p) {
+            var list = this.pinAnnotations(p);
+            if (list.length === 0) return 0;
+            var total = Math.max(list.length, Number(p && p.annotations_total) || 0);
+            return Math.max(0, total - 1);
+          },
+
+          pinUnloadedAnnotationsCount(p) {
+            var list = this.pinAnnotations(p);
+            var total = Math.max(list.length, Number(p && p.annotations_total) || 0);
+            return Math.max(0, total - list.length);
+          },
+
+          isAnnotationsExpanded(pinId) {
+            return Boolean(this.expandedAnnotations && this.expandedAnnotations[String(pinId || '')]);
+          },
+
+          toggleAnnotations(pinId) {
+            var key = String(pinId || '');
+            if (!key) return;
+            var next = Object.assign({}, this.expandedAnnotations || {});
+            if (next[key]) delete next[key];
+            else next[key] = true;
+            this.expandedAnnotations = next;
+          },
+
+          _paginateList(list) {
+            var rows = Array.isArray(list) ? list : [];
+            var size = Math.max(1, Number(this.pageSize) || 10);
+            var totalPages = Math.max(1, Math.ceil(rows.length / size));
+            var page = Math.min(Math.max(1, parseInt(this.currentPage, 10) || 1), totalPages);
+            var start = (page - 1) * size;
+            return rows.slice(start, start + size);
+          },
+
           _filterPinList(list) {
             var rows = Array.isArray(list) ? list : [];
             var q = String(this.searchQuery || '').trim().toLowerCase();
             if (!q) return rows;
             var self = this;
             return rows.filter(function(p) {
-              var hay = (self.decodeTitle(p.title || '') + ' ' + String(p.domain || p.clean_domain || '') + ' ' + String(p.keyword_text || p.keyword || '') + ' ' + String(p.pin_id || '')).toLowerCase();
+              var campNames = Array.isArray(p.campaigns)
+                ? p.campaigns.map(function(c) { return (c && c.name) ? self.decodeTitle(c.name) : ''; }).join(' ')
+                : '';
+              var anns = Array.isArray(p.visual_annotations) ? p.visual_annotations.join(' ') : '';
+              var hay = (
+                self.decodeTitle(p.title || '') + ' ' +
+                String(p.domain || p.clean_domain || '') + ' ' +
+                String(p.keyword_text || p.keyword || '') + ' ' +
+                String(p.keyword_slug || '') + ' ' +
+                campNames + ' ' +
+                String(p.creation_method || '') + ' ' +
+                self.formatCreationMethodLabel(p) + ' ' +
+                String(p.discovery_surface || '') + ' ' +
+                anns + ' ' +
+                String(p.pin_id || '')
+              ).toLowerCase();
               return hay.indexOf(q) !== -1;
             });
           },
@@ -109,6 +355,10 @@ export function getRadarWatchlistAndFilterMembers() {
             if (this.pulseFeedView === 'fresh_rockets') return this._filterPinList(this.freshRocketPins);
             if (this.pulseFeedView === 'vault_surges') return this._filterPinList(this.vaultSurgePins);
             return this._filterPinList(this.pulsePins);
+          },
+
+          get paginatedActivePulsePins() {
+            return this._paginateList(this.filteredActivePulsePins);
           },
 
           get filteredCreatorBreakouts() {
@@ -121,6 +371,10 @@ export function getRadarWatchlistAndFilterMembers() {
             });
           },
 
+          get paginatedCreatorBreakouts() {
+            return this._paginateList(this.filteredCreatorBreakouts);
+          },
+
           get filteredCreators() {
             var q = String(this.searchQuery || '').trim().toLowerCase();
             if (!q) return this.creators;
@@ -130,11 +384,19 @@ export function getRadarWatchlistAndFilterMembers() {
             });
           },
 
+          get paginatedCreators() {
+            return this._paginateList(this.filteredCreators);
+          },
+
           get filteredDomains() {
             var q = String(this.searchQuery || '').trim().toLowerCase();
             if (!q) return this.domains;
             return this.domains.filter(function(d) {
               return String(d.domain || d.clean_domain || '').toLowerCase().indexOf(q) !== -1;
             });
+          },
+
+          get paginatedDomains() {
+            return this._paginateList(this.filteredDomains);
           }`;
 }

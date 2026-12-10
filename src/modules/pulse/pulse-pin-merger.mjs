@@ -134,8 +134,8 @@ export function mergeAndScorePulsePins({
     let pinAgeDays = null;
     if (p.created_at_pinterest) {
       const createdMs = fastParseIsoDateMs(p.created_at_pinterest);
-      if (Number.isFinite(createdMs) && createdMs <= nowMs) {
-        pinAgeDays = Math.floor((nowMs - createdMs) / 86400000);
+      if (Number.isFinite(createdMs)) {
+        pinAgeDays = createdMs <= nowMs ? Math.floor((nowMs - createdMs) / 86400000) : 0;
       }
     }
     const isFresh14d = pinAgeDays !== null ? (pinAgeDays <= 14) : false;
@@ -260,11 +260,25 @@ export function mergeAndScorePulsePins({
     }
 
     const cleanAnnotations = p.cleanAnnotations;
+    const trackedSources = Array.isArray(p.tracked_sources) ? p.tracked_sources : [];
+    const explicitSurface = typeof p.discovery_surface === 'string' ? p.discovery_surface.trim().toLowerCase() : '';
+    let discoverySurface = (explicitSurface === 'newborn' || explicitSurface === 'related' || explicitSurface === 'vault')
+      ? explicitSurface
+      : null;
+    if (!discoverySurface) {
+      if (trackedSources.includes('newborn')) discoverySurface = 'newborn';
+      else if (trackedSources.includes('related')) discoverySurface = 'related';
+      else if (p.sources && p.sources.includes('vault_surge')) discoverySurface = 'vault';
+    }
+    const cleanMethod = typeof p.creation_method === 'string' ? p.creation_method.trim() : '';
 
     // Augment p in-place
     p.pin_age_days = pinAgeDays;
     p.is_fresh_14d = isFresh14d;
     p.is_fresh_30d = isFresh30d;
+    p.creation_method = (cleanMethod && cleanMethod.toLowerCase() !== 'unhydrated_stub') ? cleanMethod : 'pinterest_platform';
+    p.tracked_sources = trackedSources;
+    p.discovery_surface = discoverySurface;
     p.effective_24h_momentum = Math.round(effectiveMomentum * 100) / 100;
     p.acceleration_ratio = accelerationRatio;
     p.is_accelerating = isAccelerating;
@@ -277,7 +291,8 @@ export function mergeAndScorePulsePins({
     p.cleanAnnotations = cleanAnnotations;
     p.folders = folders;
     p.url_leverage_ratio = urlLeverageRatio;
-    p.keyword_text = p.keywords[0]?.keyword_text || '';
+    p.keyword_text = p.keywords[0]?.keyword_text || p.seed_keyword_text || '';
+    p.keyword_slug = p.keywords[0]?.keyword_slug || '';
 
     allActivePins.push(p);
   }

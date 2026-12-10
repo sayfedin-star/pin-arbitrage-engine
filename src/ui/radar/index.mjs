@@ -8,7 +8,7 @@
 import { renderAppSidebar } from '../app-sidebar.mjs';
 import { renderSharedDocumentHead, compactHtmlFragment } from '../shared-head.mjs';
 import { renderPageBootstrapScript, renderClientJsScriptTag } from '../client-assets.mjs';
-import { getRadarPulsePanelHtml } from './radar-pulse-panel.mjs';
+import { getRadarPulsePanelHtml, renderRadarPaginationBar } from './radar-pulse-panel.mjs';
 
 export function getRadarPageHtml(initialTab = 'pulse', folderId = '') {
   const safeTab = ['pulse', 'creators', 'domains'].includes(String(initialTab || '').toLowerCase())
@@ -58,8 +58,8 @@ ${renderAppSidebar({
               type="button"
               role="tab"
               :aria-selected="activeTab === 'pulse' ? 'true' : 'false'"
-              @click="activeTab = 'pulse'"
-              class="px-3.5 py-1.5 rounded-lg text-xs font-semibold transition cursor-pointer flex items-center gap-1.5"
+              @click="setActiveTab('pulse')"
+              class="px-3.5 py-1.5 rounded-lg text-xs font-semibold transition cursor-pointer flex items-center gap-1.5 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-slate-500"
               :class="activeTab === 'pulse' ? 'bg-slate-900 text-white dark:bg-slate-100 dark:text-slate-900 shadow-xs' : 'text-slate-600 dark:text-slate-400 hover:text-slate-900 dark:hover:text-slate-100'">
               <i data-lucide="activity" class="w-3.5 h-3.5" aria-hidden="true"></i>
               <span>24h Pulse</span>
@@ -68,8 +68,8 @@ ${renderAppSidebar({
               type="button"
               role="tab"
               :aria-selected="activeTab === 'creators' ? 'true' : 'false'"
-              @click="activeTab = 'creators'"
-              class="px-3.5 py-1.5 rounded-lg text-xs font-semibold transition cursor-pointer flex items-center gap-1.5"
+              @click="setActiveTab('creators')"
+              class="px-3.5 py-1.5 rounded-lg text-xs font-semibold transition cursor-pointer flex items-center gap-1.5 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-slate-500"
               :class="activeTab === 'creators' ? 'bg-slate-900 text-white dark:bg-slate-100 dark:text-slate-900 shadow-xs' : 'text-slate-600 dark:text-slate-400 hover:text-slate-900 dark:hover:text-slate-100'">
               <i data-lucide="users" class="w-3.5 h-3.5" aria-hidden="true"></i>
               <span>Creator Hub</span>
@@ -78,8 +78,8 @@ ${renderAppSidebar({
               type="button"
               role="tab"
               :aria-selected="activeTab === 'domains' ? 'true' : 'false'"
-              @click="activeTab = 'domains'"
-              class="px-3.5 py-1.5 rounded-lg text-xs font-semibold transition cursor-pointer flex items-center gap-1.5"
+              @click="setActiveTab('domains')"
+              class="px-3.5 py-1.5 rounded-lg text-xs font-semibold transition cursor-pointer flex items-center gap-1.5 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-slate-500"
               :class="activeTab === 'domains' ? 'bg-slate-900 text-white dark:bg-slate-100 dark:text-slate-900 shadow-xs' : 'text-slate-600 dark:text-slate-400 hover:text-slate-900 dark:hover:text-slate-100'">
               <i data-lucide="globe" class="w-3.5 h-3.5" aria-hidden="true"></i>
               <span>Domain Radar</span>
@@ -138,7 +138,8 @@ ${renderAppSidebar({
           <input
             type="text"
             x-model="searchQuery"
-            placeholder="Filter pins, @creators, or domains..."
+            @input="currentPage = 1"
+            placeholder="Filter pins, keywords, campaigns, @creators, or domains..."
             aria-label="Filter Radar Results"
             class="w-full pl-9 pr-3 py-2 text-xs rounded-xl bg-slate-50 dark:bg-slate-950 border border-slate-200 dark:border-slate-800 text-slate-900 dark:text-slate-100 focus:outline-none focus:ring-2 focus:ring-slate-500" />
         </div>
@@ -216,7 +217,7 @@ ${compactHtmlFragment(getRadarPulsePanelHtml())}
                 </tr>
               </thead>
               <tbody class="divide-y divide-slate-100 dark:divide-slate-800 text-xs">
-                <template x-for="creator in filteredCreators" :key="creator.id || creator.username">
+                <template x-for="creator in paginatedCreators" :key="creator.id || creator.username">
                   <tr class="hover:bg-slate-50 dark:hover:bg-slate-800/50 transition">
                     <td class="px-4 py-3">
                       <div class="flex items-center gap-3">
@@ -224,7 +225,7 @@ ${compactHtmlFragment(getRadarPulsePanelHtml())}
                           <img :src="safeImg(creator.avatar_url)" alt="" loading="lazy" referrerpolicy="no-referrer" class="w-9 h-9 rounded-full object-cover border border-slate-200 dark:border-slate-700 shrink-0" />
                         </template>
                         <div class="min-w-0">
-                          <a :href="'/creators/@' + encodeURIComponent(creator.username)" class="font-mono font-semibold text-slate-900 dark:text-slate-100 hover:underline" x-text="'@' + creator.username"></a>
+                          <a :href="'/creators/@' + encodeURIComponent(cleanHandle(creator.username))" class="font-mono font-semibold text-slate-900 dark:text-slate-100 hover:underline focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-slate-500 rounded" x-text="'@' + cleanHandle(creator.username)"></a>
                           <div class="text-[11px] text-slate-500 dark:text-slate-400 truncate" x-text="decodeTitle(creator.display_name || creator.full_name || creator.website_url || creator.domain || '')"></div>
                         </div>
                       </div>
@@ -235,16 +236,17 @@ ${compactHtmlFragment(getRadarPulsePanelHtml())}
                     <td class="px-4 py-3 text-right whitespace-nowrap">
                       <button
                         type="button"
-                        @click="toggleWatchlist('creator', creator.username, decodeTitle(creator.display_name || creator.full_name || '') || ('@' + creator.username), 'metrics_only')"
-                        class="px-2.5 py-1 rounded-lg border text-[11px] font-semibold transition cursor-pointer"
-                        :class="isWatched('creator', creator.username) ? 'bg-slate-900 text-white border-slate-900 dark:bg-slate-100 dark:text-slate-900 dark:border-slate-100' : 'border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-900 text-slate-700 dark:text-slate-300 hover:bg-slate-100 dark:hover:bg-slate-800'"
-                        x-text="isWatched('creator', creator.username) ? 'Watchlisted' : '+ Watchlist'"></button>
+                        @click="toggleWatchlist('creator', cleanHandle(creator.username), decodeTitle(creator.display_name || creator.full_name || '') || ('@' + cleanHandle(creator.username)), 'metrics_only')"
+                        class="px-2.5 py-1 rounded-lg border text-[11px] font-semibold transition cursor-pointer focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-slate-500"
+                        :class="isWatched('creator', cleanHandle(creator.username)) ? 'bg-slate-900 text-white border-slate-900 dark:bg-slate-100 dark:text-slate-900 dark:border-slate-100' : 'border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-900 text-slate-700 dark:text-slate-300 hover:bg-slate-100 dark:hover:bg-slate-800'"
+                        x-text="isWatched('creator', cleanHandle(creator.username)) ? 'Watchlisted' : '+ Watchlist'"></button>
                     </td>
                   </tr>
                 </template>
               </tbody>
             </table>
           </div>
+${compactHtmlFragment(renderRadarPaginationBar('filteredCreators.length', 'Creator hub pagination'))}
           <template x-if="!isLoading && filteredCreators.length === 0">
             <div class="p-10 text-center text-sm text-slate-500 dark:text-slate-400">
               No tracked creators found. Add creators directly in <a href="/watchlist" class="text-slate-900 dark:text-slate-100 font-semibold underline">Watchlist</a>.
@@ -268,10 +270,10 @@ ${compactHtmlFragment(getRadarPulsePanelHtml())}
                 </tr>
               </thead>
               <tbody class="divide-y divide-slate-100 dark:divide-slate-800 text-xs">
-                <template x-for="dom in filteredDomains" :key="dom.domain || dom.clean_domain">
+                <template x-for="dom in paginatedDomains" :key="dom.domain || dom.clean_domain">
                   <tr class="hover:bg-slate-50 dark:hover:bg-slate-800/50 transition">
                     <td class="px-4 py-3">
-                      <a :href="'/domains/' + encodeURIComponent(dom.domain || dom.clean_domain || '')" class="font-mono font-semibold text-slate-900 dark:text-slate-100 hover:underline" x-text="dom.domain || dom.clean_domain"></a>
+                      <a :href="'/domains/' + encodeURIComponent(dom.domain || dom.clean_domain || '')" class="font-mono font-semibold text-slate-900 dark:text-slate-100 hover:underline focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-slate-500 rounded" x-text="dom.domain || dom.clean_domain"></a>
                     </td>
                     <td class="px-4 py-3 text-right font-mono tabular-nums text-slate-700 dark:text-slate-300" x-text="fmtNum(dom.pin_count ?? dom.total_pins)"></td>
                     <td class="px-4 py-3 text-right font-mono tabular-nums font-semibold text-slate-900 dark:text-slate-100" x-text="fmtNum(dom.total_saves ?? dom.total_repins)"></td>
@@ -286,7 +288,7 @@ ${compactHtmlFragment(getRadarPulsePanelHtml())}
                         type="button"
                         x-show="!isOrganicDomain(dom.domain || dom.clean_domain)"
                         @click="toggleWatchlist('domain', dom.domain || dom.clean_domain, dom.domain || dom.clean_domain)"
-                        class="px-2.5 py-1 rounded-lg border text-[11px] font-semibold transition cursor-pointer"
+                        class="px-2.5 py-1 rounded-lg border text-[11px] font-semibold transition cursor-pointer focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-slate-500"
                         :class="isWatched('domain', dom.domain || dom.clean_domain) ? 'bg-slate-900 text-white border-slate-900 dark:bg-slate-100 dark:text-slate-900 dark:border-slate-100' : 'border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-900 text-slate-700 dark:text-slate-300 hover:bg-slate-100 dark:hover:bg-slate-800'"
                         x-text="isWatched('domain', dom.domain || dom.clean_domain) ? 'Watchlisted' : '+ Watchlist'"></button>
                     </td>
@@ -295,6 +297,7 @@ ${compactHtmlFragment(getRadarPulsePanelHtml())}
               </tbody>
             </table>
           </div>
+${compactHtmlFragment(renderRadarPaginationBar('filteredDomains.length', 'Domain radar pagination'))}
           <template x-if="!isLoading && filteredDomains.length === 0">
             <div class="p-10 text-center text-sm text-slate-500 dark:text-slate-400">
               No domains captured yet in this workspace.
