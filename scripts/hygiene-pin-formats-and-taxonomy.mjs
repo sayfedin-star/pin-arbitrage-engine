@@ -27,6 +27,46 @@ function extractCount(rows) {
   return rows.length;
 }
 
+const PINTEREST_INTERNAL_HOST_RE = '(^|\\.)(pinterest\\.[a-z.]+|pinimg\\.[a-z.]+|pin\\.it)$';
+const HTTP_URL_RE = '^https?://';
+const URL_HOST_EXTRACT_RE = '^https?://(?:www\\.)?([^/?#:\\s]+)';
+const TRAILING_DOTS_RE = '\\.+$';
+const LEADING_WWW_RE = '^www\\.';
+
+function buildMisclassifiedIdeaWhereSql(tx) {
+  const extractedHost = tx`REGEXP_REPLACE(REGEXP_REPLACE(COALESCE(SUBSTRING(LOWER(BTRIM(destination_url)) FROM ${URL_HOST_EXTRACT_RE}), ''), ${TRAILING_DOTS_RE}, ''), ${LEADING_WWW_RE}, '')`;
+  return tx`
+    (
+      UPPER(COALESCE(metadata->>'format', '')) = 'IDEA PIN'
+      OR LOWER(COALESCE(creation_method, '')) IN ('idea_pin', 'story_pin')
+    )
+    AND (
+      is_linkless = FALSE
+      OR (
+        BTRIM(COALESCE(clean_domain, '')) <> ''
+        AND LOWER(BTRIM(clean_domain)) !~* ${PINTEREST_INTERNAL_HOST_RE}
+      )
+      OR (
+        LOWER(COALESCE(metadata->>'is_go_linkless', 'false')) <> 'true'
+        AND BTRIM(COALESCE(destination_url, '')) ~* ${HTTP_URL_RE}
+        AND NULLIF(${extractedHost}, '') IS NOT NULL
+        AND ${extractedHost} !~* ${PINTEREST_INTERNAL_HOST_RE}
+      )
+    )
+  `;
+}
+
+function buildUnverifiedZeroVolumeWhereSql(tx) {
+  return tx`
+    cache_kind = 'interest_taxonomy'
+    AND (
+      (payload->>'search_volume') = '0'
+      OR (payload->>'internal_search_count') = '0'
+    )
+    AND LOWER(COALESCE(payload->>'has_explicit_volume', 'false')) <> 'true'
+  `;
+}
+
 /**
  * Idempotently repairs misclassified outbound `IDEA PIN` rows in `universal_master_pins`
  * and normalizes unverified legacy zero-volume rows in `trends_cache` (`interest_taxonomy`).
@@ -37,27 +77,19 @@ export async function runPinFormatAndTaxonomyDataHygiene(sql, { dryRun = false }
   }
 
   const execute = async (tx) => {
+    const ideaWhereSql = buildMisclassifiedIdeaWhereSql(tx);
+    const zeroVolWhereSql = buildUnverifiedZeroVolumeWhereSql(tx);
     if (dryRun) {
       const ideaRows = await tx`
         SELECT COUNT(*)::int AS cnt
         FROM universal_master_pins
-        WHERE (
-            UPPER(COALESCE(metadata->>'format', '')) = 'IDEA PIN'
-            OR LOWER(COALESCE(creation_method, '')) IN ('idea_pin', 'story_pin')
-          )
-          AND (
-            is_linkless = FALSE
-            OR BTRIM(COALESCE(clean_domain, '')) <> ''
-            OR BTRIM(COALESCE(destination_url, '')) <> ''
-          );
+        WHERE ${ideaWhereSql};
       `;
 
       const zeroVolRows = await tx`
         SELECT COUNT(*)::int AS cnt
         FROM trends_cache
-        WHERE cache_kind = 'interest_taxonomy'
-          AND (payload->>'search_volume') = '0'
-          AND COALESCE((payload->>'has_explicit_volume')::boolean, FALSE) = FALSE;
+        WHERE ${zeroVolWhereSql};
       `;
 
       return {
@@ -96,15 +128,7 @@ export async function runPinFormatAndTaxonomyDataHygiene(sql, { dryRun = false }
             ELSE creation_method
           END,
           updated_at = NOW()
-        WHERE (
-            UPPER(COALESCE(metadata->>'format', '')) = 'IDEA PIN'
-            OR LOWER(COALESCE(creation_method, '')) IN ('idea_pin', 'story_pin')
-          )
-          AND (
-            is_linkless = FALSE
-            OR BTRIM(COALESCE(clean_domain, '')) <> ''
-            OR BTRIM(COALESCE(destination_url, '')) <> ''
-          )
+        WHERE ${ideaWhereSql}
         RETURNING 1
       )
       SELECT COUNT(*)::int AS cnt FROM updated;
@@ -114,11 +138,13 @@ export async function runPinFormatAndTaxonomyDataHygiene(sql, { dryRun = false }
       WITH updated AS (
         UPDATE trends_cache
         SET
-          payload = jsonb_set(payload, '{search_volume}', to_jsonb(NULL::int), true),
+          payload = payload || CASE
+            WHEN (payload->>'internal_search_count') = '0'
+              THEN jsonb_build_object('search_volume', NULL, 'internal_search_count', NULL)
+            ELSE jsonb_build_object('search_volume', NULL)
+          END,
           updated_at = NOW()
-        WHERE cache_kind = 'interest_taxonomy'
-          AND (payload->>'search_volume') = '0'
-          AND COALESCE((payload->>'has_explicit_volume')::boolean, FALSE) = FALSE
+        WHERE ${zeroVolWhereSql}
         RETURNING 1
       )
       SELECT COUNT(*)::int AS cnt FROM updated;

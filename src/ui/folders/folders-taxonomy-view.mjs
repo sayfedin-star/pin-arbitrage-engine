@@ -34,7 +34,7 @@ export function getFoldersTaxonomyViewHtml() {
           </select>
           <button type="button" @click="campTaxTriggerSync(false)" :disabled="campTaxSyncing" class="px-3.5 py-1.5 rounded-xl bg-slate-900 text-white hover:bg-slate-800 dark:bg-slate-100 dark:text-slate-900 disabled:opacity-50 text-xs font-semibold inline-flex items-center gap-1.5 cursor-pointer ${F}">
             <i data-lucide="refresh-cw" class="w-3.5 h-3.5" :class="campTaxSyncing ? 'animate-spin' : ''" aria-hidden="true"></i>
-            <span x-text="campTaxSyncing ? 'Syncing...' : 'Sync Taxonomy'"></span>
+            <span x-text="campTaxSyncing ? 'Syncing…' : 'Sync Taxonomy'"></span>
           </button>
         </div>
       </div>
@@ -96,7 +96,7 @@ export function getFoldersTaxonomyViewHtml() {
         <div x-show="campTaxLoading" class="flex items-center gap-2 flex-wrap animate-pulse"><template x-for="i in 6" :key="i"><div class="h-8 w-36 rounded-full bg-slate-100 dark:bg-slate-800"></div></template></div>
         <div x-show="!campTaxLoading && campTaxCapsules.length > 0" class="flex items-center gap-2 flex-wrap">
           <template x-for="cap in campTaxCapsules" :key="cap.path">
-            <button type="button" @click="campTaxClickCapsule(cap)" :title="cap.path" :class="campTaxCapsuleCls(cap)" class="px-3 py-1.5 rounded-full text-xs border transition inline-flex items-center gap-1.5 cursor-pointer ${F}">
+            <button type="button" @click="campTaxClickCapsule(cap)" :aria-pressed="cap.is_needs_sync ? (campTaxStatusFilter === 'needs_sync' ? 'true' : 'false') : (campTaxTreeFilter === cap.path ? 'true' : 'false')" :title="cap.path" :class="campTaxCapsuleCls(cap)" class="px-3 py-1.5 rounded-full text-xs border transition inline-flex items-center gap-1.5 cursor-pointer ${F}">
               <span class="font-semibold truncate max-w-[200px]" x-text="cap.name"></span>
               <span class="text-[10px] font-mono tabular-nums opacity-75" x-text="campTaxCapsuleMetric(cap)"></span>
               <template x-if="cap.velocity_sum !== null && cap.velocity_sum !== undefined && Number(cap.velocity_sum) > 0">
@@ -119,7 +119,7 @@ export function getFoldersTaxonomyViewHtml() {
         </div>
         <div x-show="campTaxViewMode === 'terms'" class="flex items-center gap-2 flex-wrap">
           <div class="relative">
-            <input type="search" x-model="campTaxSearch" @input="campTaxOnSearchInput()" aria-label="Filter taxonomy annotations" placeholder="Filter annotations or terms..." class="w-56 pl-8 pr-3 py-1.5 ${INPUT} placeholder-slate-400 focus:outline-none focus:border-slate-400">
+            <input type="search" x-model="campTaxSearch" @input="campTaxOnSearchInput()" aria-label="Filter taxonomy annotations" placeholder="Filter annotations or terms…" class="w-56 pl-8 pr-3 py-1.5 ${INPUT} placeholder-slate-400 ${F}">
             <i data-lucide="search" class="w-3.5 h-3.5 text-slate-400 absolute left-2.5 top-2 pointer-events-none" aria-hidden="true"></i>
           </div>
           <select x-model="campTaxSort" @change="campTaxOnSortChange()" aria-label="Sort taxonomy explorer" class="px-2.5 py-1.5 ${INPUT} cursor-pointer ${F}">
@@ -137,7 +137,7 @@ export function getFoldersTaxonomyViewHtml() {
       <div x-show="campTaxViewMode === 'terms' && campTaxSelectedTerms.length > 0" x-cloak class="px-4 py-2 bg-slate-100 dark:bg-slate-950 border-b ${B} flex items-center justify-between flex-wrap gap-2 text-xs">
         <span class="font-mono tabular-nums font-semibold text-slate-900 dark:text-slate-100" x-text="campTaxSelectedTerms.length + ' selected'"></span>
         <div class="flex items-center gap-2">
-          <button type="button" @click="campTaxTrackSelected()" :disabled="campTaxTracking" class="px-3 py-1 rounded-lg bg-slate-900 text-white dark:bg-slate-100 dark:text-slate-900 disabled:opacity-50 font-semibold inline-flex items-center gap-1 cursor-pointer ${F}"><i data-lucide="plus" class="w-3.5 h-3.5" aria-hidden="true"></i><span x-text="campTaxTracking ? 'Tracking...' : 'Track Keywords'"></span></button>
+          <button type="button" @click="campTaxTrackSelected()" :disabled="campTaxTracking" class="px-3 py-1 rounded-lg bg-slate-900 text-white dark:bg-slate-100 dark:text-slate-900 disabled:opacity-50 font-semibold inline-flex items-center gap-1 cursor-pointer ${F}"><i data-lucide="plus" class="w-3.5 h-3.5" aria-hidden="true"></i><span x-text="campTaxTracking ? 'Tracking…' : 'Track Keywords'"></span></button>
           <button type="button" @click="campTaxCopySelected()" class="px-2.5 py-1 ${INPUT} font-medium inline-flex items-center gap-1 cursor-pointer ${F}"><i data-lucide="copy" class="w-3 h-3" aria-hidden="true"></i><span>Copy</span></button>
           <button type="button" @click="campTaxClearSelection()" class="px-2 py-1 text-slate-600 dark:text-slate-400 cursor-pointer ${F}">Clear</button>
         </div>
@@ -147,7 +147,7 @@ export function getFoldersTaxonomyViewHtml() {
         <table class="w-full text-left border-collapse text-xs">
           <thead class="sticky top-0 z-10 bg-slate-50 dark:bg-slate-950 border-b ${B} text-[10px] font-semibold uppercase tracking-wider text-slate-500 dark:text-slate-400">
             <tr>
-              <th scope="col" class="px-3 py-2.5 w-8 text-center"><input type="checkbox" :checked="campTaxAllVisibleSelected()" @change="campTaxToggleSelectAll()" aria-label="Select all visible terms" class="rounded border-slate-300 dark:border-slate-700 cursor-pointer"></th>
+              <th scope="col" class="px-3 py-2.5 w-8 text-center"><input type="checkbox" :checked="campTaxAllVisibleSelected()" @change="campTaxToggleSelectAll()" aria-label="Select all visible terms" class="rounded border-slate-300 dark:border-slate-700 cursor-pointer ${F}"></th>
               <th scope="col" class="px-3 py-2.5">Annotation / Term</th>
               <th scope="col" class="px-3 py-2.5 text-right whitespace-nowrap">Search Volume</th>
               <th scope="col" class="px-3 py-2.5 whitespace-nowrap">Category Tree</th>
@@ -158,7 +158,7 @@ export function getFoldersTaxonomyViewHtml() {
           <tbody class="divide-y divide-slate-100 dark:divide-slate-800/80">
             <template x-for="row in campTaxExplorerRows" :key="row.key || row.slug">
               <tr class="hover:bg-slate-50 dark:hover:bg-slate-800/40 transition-colors">
-                <td class="px-3 py-2 text-center align-top"><input type="checkbox" :checked="campTaxIsSelected(row.label)" @change="campTaxToggleRow(row.label)" :aria-label="'Select ' + decodeText(row.label)" class="rounded border-slate-300 dark:border-slate-700 cursor-pointer"></td>
+                <td class="px-3 py-2 text-center align-top"><input type="checkbox" :checked="campTaxIsSelected(row.label)" @change="campTaxToggleRow(row.label)" :aria-label="'Select ' + decodeText(row.label)" class="rounded border-slate-300 dark:border-slate-700 cursor-pointer ${F}"></td>
                 <td class="px-3 py-2 align-top">
                   <div class="flex items-center gap-1.5 flex-wrap">
                     <span class="font-semibold text-slate-900 dark:text-slate-100" x-text="decodeText(row.label)"></span>
@@ -193,7 +193,7 @@ export function getFoldersTaxonomyViewHtml() {
                 <td class="px-3 py-2 text-right align-top whitespace-nowrap font-mono tabular-nums"><span class="inline-flex px-2 py-0.5 rounded text-[11px] font-semibold" :class="campTaxVelCls(row.daily_save_velocity ?? row.velocity_sum ?? row.velocity_avg)" x-text="formatSharedMatrixVelocity(row.daily_save_velocity ?? row.velocity_sum ?? row.velocity_avg)"></span></td>
               </tr>
             </template>
-            <tr x-show="campTaxLoading"><td colspan="6" class="p-8 text-center text-slate-500 dark:text-slate-400">Loading campaign taxonomy...</td></tr>
+            <tr x-show="campTaxLoading"><td colspan="6" class="p-8 text-center text-slate-500 dark:text-slate-400">Loading campaign taxonomy…</td></tr>
             <tr x-show="!campTaxLoading && campTaxExplorerRows.length === 0"><td colspan="6" class="p-8 text-center text-slate-500 dark:text-slate-400">No annotations or terms match the active surface and filter.</td></tr>
           </tbody>
         </table>

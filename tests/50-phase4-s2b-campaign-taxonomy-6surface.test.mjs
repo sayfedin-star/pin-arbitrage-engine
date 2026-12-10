@@ -12,7 +12,9 @@ import assert from 'node:assert/strict';
 import { PAE_SHELL_TEXT } from '../src/ui/shell-asset.mjs';
 import { getClientJsAsset } from '../src/ui/client-assets.mjs';
 import { getCampaignFoldersPageHtml } from '../src/ui/folders/index.mjs';
-import { buildUnifiedCategoryTrees } from '../src/domain/taxonomy-tree.mjs';
+import { buildUnifiedCategoryTrees, matchesTaxonomyBranch, resolveRowTaxonomyBranch } from '../src/domain/taxonomy-tree.mjs';
+import { buildTaxonomyEntrySummary } from '../src/modules/keywords/campaign-taxonomy-sql.mjs';
+import { sliceCampaignExplorerRows } from '../src/modules/keywords/campaign-taxonomy-helpers.mjs';
 import { campaignTaxonomyCache, campaignTaxonomyPinsCache, invalidateFolderCache } from '../src/lib/cache-registry.mjs';
 import { getLeanInterestTaxonomyCacheEntries } from '../src/modules/keywords/trends-cache.mjs';
 import { buildFolderCrossoverMatrix } from '../src/modules/keywords/folders-crossover-builders.mjs';
@@ -380,5 +382,32 @@ describe('50C. Per-Campaign taxonomy_refresh_days Cadence & Fleet/Direct Sync En
     assert.deepEqual([vm.workspaceSettingsDefaults.default_taxonomy_refresh_days, vm.campTaxTelemetry.effective_taxonomy_refresh_days, vm.getEffectiveTaxonomyRefreshDays(), vm.formatTaxonomyRefreshLabel(null), vm.formatTaxonomyRefreshLabel(0)], [7, 7, 7, 'Every 7d', 'Manual']);
     await vm.fetchWorkspaceSettingsDefaults();
     assert.equal(vm.workspaceSettingsDefaults.default_taxonomy_refresh_days, 14);
+
+    // P1-2: buildTaxonomyEntrySummary honors has_explicit_volume for 0 vs null
+    assert.equal(buildTaxonomyEntrySummary('unverified-zero', { mapped: true, interest_id: '701', search_volume: 0, internal_search_count: 0 }).search_volume, null);
+    assert.equal(buildTaxonomyEntrySummary('explicit-zero', { mapped: true, interest_id: '702', search_volume: 0, has_explicit_volume: true }).search_volume, 0);
+
+    // P2-1: 1:1 parity across hierarchy capsules, Matching Terms & Branch Pins (self-leaf folding + root-anchored L1)
+    assert.equal(matchesTaxonomyBranch('Vehicles > Home Decor > Car Trim', 'Home Decor'), false);
+    assert.equal(matchesTaxonomyBranch('Home Decor > Lighting', 'Home Decor'), true);
+    assert.equal(vm.taxMatchesBranch('Vehicles > Home Decor > Car Trim', 'Home Decor', false), false);
+    const parityRows = [
+      { slug: 'lighting', label: 'Lighting', category_tree: 'Home Decor > Lighting', parent_branch: 'Home Decor', taxonomy_status: 'mapped', pin_count: 2, pin_keys: ['p1', 'p2'] },
+      { slug: 'pendant-light', label: 'Pendant Light', category_tree: 'Home Decor > Lighting > Pendant Light', parent_branch: 'Home Decor > Lighting', taxonomy_status: 'mapped', pin_count: 2, pin_keys: ['p1', 'p3'] },
+      { slug: 'car-trim', label: 'Car Trim', category_tree: 'Vehicles > Home Decor > Car Trim', parent_branch: 'Vehicles > Home Decor', taxonomy_status: 'mapped', pin_count: 2, pin_keys: ['p4', 'p5'] }
+    ];
+    const parityTree = buildUnifiedCategoryTrees(parityRows);
+    const hdNode = parityTree.taxonomy_hierarchy.roots.find((r) => r.path === 'Home Decor');
+    const hdSliced = sliceCampaignExplorerRows(parityRows, { tree: 'Home Decor' });
+    assert.equal(hdNode.annotation_count, 2);
+    assert.equal(hdSliced.total, hdNode.annotation_count, 'L1 Home Decor capsule & Matching Terms must have exact 1:1 count parity (excluding Vehicles > Home Decor)');
+    assert.equal(resolveRowTaxonomyBranch({ slug: 'lighting', label: 'Lighting', category_tree: 'Home Decor > Lighting' }), 'Home Decor');
+    const lightSliced = sliceCampaignExplorerRows(parityRows, { tree: 'Home Decor > Lighting' });
+    assert.deepEqual(lightSliced.rows.map((r) => r.slug), ['pendant-light'], 'Self-leaf Lighting must belong strictly to Home Decor, matching Home Decor > Lighting capsule');
+
+    // P3-2: A11y & microcopy polish on Campaign Taxonomy view
+    const taxHtml = getCampaignFoldersPageHtml({ activeTab: 'taxonomy', campaignId: 12 });
+    assert.ok(taxHtml.includes(':aria-pressed="cap.is_needs_sync'), 'Capsule buttons must expose :aria-pressed');
+    assert.ok(taxHtml.includes('Filter annotations or terms…') && taxHtml.includes('Loading campaign taxonomy…') && taxHtml.includes("'Syncing…'"));
   });
 });

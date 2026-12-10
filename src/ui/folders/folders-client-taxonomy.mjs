@@ -48,8 +48,10 @@ ${getTaxonomyTreeClientMembers()},
           const isSt = this.taxIsStandaloneRow(row);
           const rawSt = String(row?.taxonomy_status || '').trim().toLowerCase();
           const normSt = isSt ? 'standalone' : (rawSt === 'mapped' || row?.mapped === true ? 'mapped' : (rawSt === 'unmapped' || rawSt === 'not_found' ? 'unmapped' : 'pending'));
+          const crumbs = isSt ? [] : this.taxBreadcrumbSegments(row);
+          const branchPath = crumbs.map((c) => c.name).join(' > ');
           const blob = [row?.label || row?.tag || row?.slug, row?.slug, row?.category_tree || row?.parent_branch, row?.source_type].map((x) => String(x || '').trim()).join(' ').toLowerCase();
-          return { ...row, _crumbs: isSt ? [] : this.taxBreadcrumbSegments(row), _isStandalone: isSt, _standaloneUrl: isSt ? this.taxStandaloneUrl(row) : '', _status: normSt, _searchBlob: blob };
+          return { ...row, _crumbs: crumbs, _branchPath: branchPath, _isStandalone: isSt, _standaloneUrl: isSt ? this.taxStandaloneUrl(row) : '', _status: normSt, _searchBlob: blob };
         },
         _campTaxBuildNodeMap(hierarchy) {
           const map = new Map();
@@ -101,7 +103,7 @@ ${getTaxonomyTreeClientMembers()},
           const out = [];
           for (let i = 0; i < st.allRows.length; i++) {
             const row = st.allRows[i];
-            if (tf && !this.taxMatchesBranch(row.category_tree || row.parent_branch, tf, row._isStandalone)) continue;
+            if (tf && !this.taxMatchesBranch(row._branchPath, tf, row._isStandalone)) continue;
             if (sf === 'mapped' && !(row.taxonomy_status === 'mapped' || row.mapped === true)) continue;
             if (sf === 'standalone' && !row._isStandalone) continue;
             if (sf === 'pending' && row._status !== 'pending') continue;

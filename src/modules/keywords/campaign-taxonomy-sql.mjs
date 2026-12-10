@@ -41,8 +41,11 @@ export function buildTaxonomyEntrySummary(slug, payload = null, updatedAt = null
   if (payload.mapped === false) return { ...empty, taxonomy_status: 'unmapped' };
 
   const links = normalizeTaxonomyBreadcrumbLinks(payload.seo_breadcrumb_links, payload.seo_breadcrumbs);
-  const rawVol = payload.search_volume ?? payload.internal_search_count ?? null;
-  const vol = (rawVol !== null && rawVol !== undefined && Number.isFinite(Number(rawVol))) ? Math.max(0, Math.round(Number(rawVol))) : null;
+  const rawVol = payload.search_volume !== undefined ? payload.search_volume : payload.internal_search_count;
+  const parsedVol = (rawVol !== null && rawVol !== undefined && !(typeof rawVol === 'string' && rawVol.trim() === '') && Number.isFinite(Number(rawVol)) && Number(rawVol) >= 0)
+    ? Math.round(Number(rawVol))
+    : null;
+  const vol = (parsedVol === 0 && payload.has_explicit_volume !== true) ? null : parsedVol;
   const rawId = toSafePrimitiveString(payload.interest_id || payload.id || '').trim();
   const interestId = rawId && rawId !== '0' ? rawId : null;
   const mapped = Boolean(payload.mapped === true || interestId);

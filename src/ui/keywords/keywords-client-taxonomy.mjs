@@ -146,7 +146,8 @@ export function getKeywordsClientTaxonomyMembers() {
         _kwTaxRowMatchesBranch(row, tf) {
           if (!tf) return true;
           if (tf === this.UNMAPPED_TREE_KEY) return !row._isStandalone && (!row._crumbs || row._crumbs.length === 0);
-          return this.taxMatchesBranch(row.category_tree || row.parent_branch, tf, Boolean(row._isStandalone));
+          const branchPath = Array.isArray(row._crumbs) ? row._crumbs.map((c) => c.name).join(' > ') : (row.parent_branch || row.category_tree);
+          return this.taxMatchesBranch(branchPath, tf, Boolean(row._isStandalone));
         },
         _kwTaxRowMatchesStatus(row, sf) {
           if (!sf || sf === 'all') return true;

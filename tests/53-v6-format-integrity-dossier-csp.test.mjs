@@ -450,11 +450,16 @@ describe('53.4 — Cloudflare RUM CSP & Idempotent Zero-DDL PG16 Hygiene Script'
     assert.equal(run1.normalizedZeroVolumeRows, 27);
 
     const umpSql = writeSql.calls.find((c) => /UPDATE universal_master_pins/i.test(c.sql))?.sql || '';
+    const umpVals = writeSql.calls.find((c) => /UPDATE universal_master_pins/i.test(c.sql))?.values || [];
     assert.ok(umpSql.includes("jsonb_set(") && umpSql.includes("to_jsonb(") && umpSql.includes("'VIDEO PIN'::text"));
     assert.ok(umpSql.includes("is_linkless = FALSE") && umpSql.includes("clean_domain") && umpSql.includes("destination_url"));
+    assert.ok(umpSql.includes("is_go_linkless"), 'P1-1: must honor metadata.is_go_linkless authentic Idea Pins');
+    assert.ok(umpSql.includes("!~*") && umpVals.some((v) => String(v).includes('pinterest') && String(v).includes('pin\\.it')), 'P1-1: must exclude Pinterest-internal destination_url/clean_domain hosts');
 
     const tcSql = writeSql.calls.find((c) => /UPDATE trends_cache/i.test(c.sql))?.sql || '';
-    assert.ok(tcSql.includes("cache_kind = 'interest_taxonomy'") && tcSql.includes("to_jsonb(NULL::int)") && tcSql.includes("has_explicit_volume"));
+    assert.ok(tcSql.includes("cache_kind = 'interest_taxonomy'") && tcSql.includes("jsonb_build_object('search_volume', NULL") && tcSql.includes("has_explicit_volume"));
+    assert.equal(tcSql.includes("to_jsonb(NULL"), false, 'Must never pass SQL NULL to STRICT jsonb_set');
+    assert.ok(tcSql.includes("internal_search_count"), 'P1-2: must also null legacy internal_search_count = 0 when has_explicit_volume is false');
 
     pass = 2;
     const run2 = await runPinFormatAndTaxonomyDataHygiene(writeSql, { dryRun: false });

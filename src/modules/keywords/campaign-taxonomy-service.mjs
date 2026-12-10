@@ -8,7 +8,7 @@
 import { formatTagTitleCase } from '../../domain/pin-intelligence.mjs';
 import { slugifyInterestTerm } from '../../domain/interest-slug.mjs';
 import { decodeHtmlEntities, toSafePrimitiveString } from '../../domain/normalizers.mjs';
-import { matchesTaxonomyBranch, buildUnifiedCategoryTrees } from '../../domain/taxonomy-tree.mjs';
+import { matchesTaxonomyBranch, resolveRowTaxonomyBranch, buildUnifiedCategoryTrees } from '../../domain/taxonomy-tree.mjs';
 import { sanitizeHttpUrl } from '../../domain/wire-sanitizer.mjs';
 import { toNullableNumber } from '../../lib/validators.mjs';
 import { campaignTaxonomyCache, campaignTaxonomyPinsCache } from '../../lib/cache-registry.mjs';
@@ -282,7 +282,7 @@ export async function getCampaignTaxonomyPins(sql, folderId, {
         const baseState = await getOrLoadCampaignTaxonomyBaseState(sql, { fid, wid, cleanSurface: pinSurface, folderRow, refresh });
         const branchSlugs = [];
         for (const row of baseState.baseRows) {
-          if (row.slug && matchesTaxonomyBranch(row.category_tree || row.parent_branch, cleanTree, { isStandalone: row.is_standalone })) {
+          if (row.slug && matchesTaxonomyBranch(resolveRowTaxonomyBranch(row), cleanTree, { isStandalone: row.is_standalone })) {
             branchSlugs.push(row.slug);
           }
         }

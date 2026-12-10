@@ -101,9 +101,15 @@ export function registerPhase4S2bTaxonomyFleetTests() {
 
       const timeline = [];
       const sqlQueries = [];
-      const writeSql = createMockSql((q) => {
+      const writtenCacheRows = [];
+      const writeSql = createMockSql((q, vals) => {
         sqlQueries.push(q);
         timeline.push('db_write');
+        for (const v of vals) {
+          const raw = v && typeof v === 'object' && 'value' in v ? v.value : v;
+          const parsed = typeof raw === 'string' && raw.startsWith('[') ? JSON.parse(raw) : raw;
+          if (Array.isArray(parsed) && parsed.length && parsed[0]?.payload) writtenCacheRows.push(...parsed);
+        }
         return [];
       });
 
@@ -124,12 +130,15 @@ export function registerPhase4S2bTaxonomyFleetTests() {
           if (term === 'Sheet Pan Chicken') {
             return {
               outcome: 'mapped', found: true, transient_error: false, http_status: 200,
-              data: { id: '98001', name: 'Sheet Pan Chicken', internal_search_count: 185000, seo_breadcrumbs: ['Food', 'Dinner'] }
+              data: { id: '98001', name: 'Sheet Pan Chicken', url_name: 'sheet-pan-chicken', internal_search_count: 0, has_explicit_volume: true, feed_update_time: '2026-12-09T12:00:00Z', seo_breadcrumbs: ['Food', 'Dinner'] }
             };
           }
           return { outcome: 'unmapped', found: false, transient_error: false, http_status: 404, reason: 'http_404' };
         }
       });
+
+      const mappedWrite = writtenCacheRows.find((r) => r.filter_key === 'sheet-pan-chicken')?.payload;
+      assert.deepEqual([mappedWrite?.search_volume, mappedWrite?.has_explicit_volume, mappedWrite?.url_name, mappedWrite?.feed_update_time], [0, true, 'sheet-pan-chicken', '2026-12-09T12:00:00Z'], 'P1-2: shard must preserve explicit 0, has_explicit_volume, url_name & feed_update_time');
 
       assert.equal(summary.manifest_total, 4);
       assert.equal(summary.shard_due_count, 2);
@@ -218,6 +227,37 @@ export function registerPhase4S2bTaxonomyFleetTests() {
       assert.equal(stampedMeta?.taxonomy_sync_summary?.total, 420);
       assert.equal(queries.filter((q) => /UPDATE tracked_keywords/i.test(q)).length, 1, 'Consolidated single batch UPDATE on tracked_keywords');
       assert.equal(queries.filter((q) => /UPDATE keyword_expansions/i.test(q)).length, 1, 'Consolidated single batch UPDATE on keyword_expansions');
+
+      // P1-2 + P3-1: multi-folder finalize scopes per-folder processed & drops unverified legacy 0 search_volume
+      const multiStamped = [];
+      let syncedKwVol = Symbol('unset');
+      const multiSql = createMockSql((q, vals) => {
+        if (/FROM trends_cache/i.test(q) && /cache_kind = 'interest_taxonomy'/i.test(q)) {
+          return [{ filter_key: 'legacy-zero', updated_at: new Date().toISOString(), payload: { mapped: true, interest_id: '98009', name: 'Legacy Zero', search_volume: 0, internal_search_count: 0 } }];
+        }
+        if (/UPDATE tracked_keywords/i.test(q)) {
+          syncedKwVol = vals[0];
+          return [{ id: 9 }];
+        }
+        if (/FROM keyword_folders kf/i.test(q)) {
+          return [
+            { folder_id: 12, workspace_id: 1, name: 'F12', metadata: {}, ws_targets: { taxonomy_refresh_days: 7 } },
+            { folder_id: 13, workspace_id: 1, name: 'F13', metadata: {}, ws_targets: { taxonomy_refresh_days: 7 } }
+          ];
+        }
+        if (/FROM classified/i.test(q)) {
+          return vals.includes(13) ? [{ total: 15, mapped: 10, standalone: 1, unmapped: 2, pending: 2 }] : [{ total: 50, mapped: 40, standalone: 2, unmapped: 3, pending: 5 }];
+        }
+        if (/UPDATE keyword_folders/i.test(q)) {
+          const raw = vals[0]?.value ?? vals[0];
+          multiStamped.push(typeof raw === 'string' ? JSON.parse(raw) : raw);
+          return [];
+        }
+        return [];
+      });
+      await finalizeTaxonomyHarvest(multiSql, { slugs: ['legacy-zero'], mode: 'scheduled_due', processed: 5000 });
+      assert.equal(syncedKwVol, null, 'P1-2: buildDomainSyncPayload must convert unverified 0 volume to null');
+      assert.deepEqual(multiStamped.map((m) => m.taxonomy_sync_summary.processed), [45, 13], 'P3-1: multi-folder finalize must stamp per-folder processed, never global manifest size');
 
       // VPS cache invalidate retry (503 -> 200) and skip when unconfigured
       let attempts = 0;

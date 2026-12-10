@@ -41,12 +41,21 @@ function randomJitterMs(minMs, maxMs) {
 }
 
 function buildMappedCachePayload(slug, data) {
+  const rawVol = data.internal_search_count !== undefined ? data.internal_search_count : data.search_volume;
+  const parsedVol = (rawVol !== null && rawVol !== undefined && !(typeof rawVol === 'string' && rawVol.trim() === '') && Number.isFinite(Number(rawVol)) && Number(rawVol) >= 0)
+    ? Math.round(Number(rawVol))
+    : null;
+  const hasExplicitVolume = data.has_explicit_volume === true || (parsedVol !== null && parsedVol > 0);
+  const searchVolume = (parsedVol === 0 && !hasExplicitVolume) ? null : parsedVol;
   return {
     mapped: true,
     slug,
     interest_id: data.interest_id || data.id || null,
     name: data.name || data.key || slug,
-    search_volume: data.internal_search_count ?? data.search_volume ?? null,
+    url_name: data.url_name || slug,
+    search_volume: searchVolume,
+    has_explicit_volume: hasExplicitVolume,
+    feed_update_time: data.feed_update_time || null,
     canonical_url: data.canonical_url || null,
     seo_breadcrumbs: Array.isArray(data.seo_breadcrumbs) ? data.seo_breadcrumbs : [],
     seo_breadcrumb_links: Array.isArray(data.seo_breadcrumb_links) ? data.seo_breadcrumb_links : [],
@@ -297,16 +306,21 @@ export async function finalizeTaxonomyHarvest(sql, {
   }
 
   const { scopes } = await resolveHarvestScopes(sql, { mode, workspaceId, folderId, keywordId });
+  const campaignScopes = scopes.filter((sc) => sc.kind === 'campaign' && sc.folderId);
+  const isSingleFolderScope = campaignScopes.length === 1 && Boolean(folderId);
   const folderTotals = [];
   let foldersStamped = 0;
-  for (const s of scopes.filter((sc) => sc.kind === 'campaign' && sc.folderId)) {
+  for (const s of campaignScopes) {
     try {
       const totals = await queryFolderTaxonomyTotals(sql, { workspaceId: s.workspaceId, folderId: s.folderId, includeRelated: s.includeRelated });
+      const folderProcessed = (isSingleFolderScope && processed !== null && processed !== undefined)
+        ? Number(processed)
+        : (totals.mapped + totals.standalone + totals.unmapped);
       await stampFolderTaxonomySyncMetadata(sql, {
         workspaceId: s.workspaceId,
         folderId: s.folderId,
         summary: {
-          total: totals.total, processed: processed !== null && processed !== undefined ? Number(processed) : totals.total,
+          total: totals.total, processed: folderProcessed,
           mapped: totals.mapped, standalone: totals.standalone, unmapped: totals.unmapped, pending: totals.pending,
           transient_errors: Number(transientErrors || 0), rate_limited: Boolean(rateLimited)
         }

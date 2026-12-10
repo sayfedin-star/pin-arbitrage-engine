@@ -33,11 +33,11 @@ export function getTaxonomyTreeClientMembers() {
           const f = String(filterTree || '').trim();
           if (!f) return true;
           if (f === this.STANDALONE_TREE_KEY) return Boolean(isStandalone);
+          if (isStandalone) return false;
           const rSegs = this.taxSplitSegments(rowTree).map((s) => s.toLowerCase());
           const fSegs = this.taxSplitSegments(f).map((s) => s.toLowerCase());
           if (!rSegs.length || !fSegs.length) return false;
-          if (rSegs.length >= fSegs.length && fSegs.every((s, i) => rSegs[i] === s)) return true;
-          return fSegs.length === 1 && rSegs.includes(fSegs[0]);
+          return rSegs.length >= fSegs.length && fSegs.every((s, i) => rSegs[i] === s);
         },
         taxIsStandaloneRow(row) {
           if (!row || typeof row !== 'object') return false;

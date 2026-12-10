@@ -362,8 +362,9 @@ export async function collectShardedGlobalDueTerms(sql, { mode = 'scheduled_due'
 
 function buildDomainSyncPayload({ slug, term, mappedData, workspaceId = null } = {}) {
   const interestId = toSafePrimitiveString(mappedData?.interest_id || mappedData?.id || '').trim() || null;
-  const rawVol = mappedData?.internal_search_count ?? mappedData?.search_volume ?? null;
-  const vol = (rawVol !== null && rawVol !== undefined && Number.isFinite(Number(rawVol))) ? Math.max(0, Math.round(Number(rawVol))) : null;
+  const rawVol = mappedData?.internal_search_count !== undefined ? mappedData.internal_search_count : mappedData?.search_volume;
+  const parsedVol = (rawVol !== null && rawVol !== undefined && !(typeof rawVol === 'string' && rawVol.trim() === '') && Number.isFinite(Number(rawVol)) && Number(rawVol) >= 0) ? Math.round(Number(rawVol)) : null;
+  const vol = (parsedVol === 0 && mappedData?.has_explicit_volume !== true) ? null : parsedVol;
   const ideaUrl = sanitizeHttpUrl(toSafePrimitiveString(mappedData?.canonical_url || ''), { pinterestBase: true }) || null;
   const rawCrumbs = Array.isArray(mappedData?.seo_breadcrumb_links) && mappedData.seo_breadcrumb_links.length > 0
     ? mappedData.seo_breadcrumb_links : (Array.isArray(mappedData?.seo_breadcrumbs) ? mappedData.seo_breadcrumbs : []);

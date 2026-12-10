@@ -201,7 +201,7 @@ async function runFinalize({ manifestGzB64, mode, workspaceId, folderId, keyword
     const items = decodeHarvestManifest(manifestGzB64);
     const slugs = items.map((x) => x.slug);
     const result = await withShortManagedSql('pae-taxonomy-finalize', async (sql) => (
-      finalizeTaxonomyHarvest(sql, { slugs, mode, workspaceId, folderId, keywordId, processed: slugs.length })
+      finalizeTaxonomyHarvest(sql, { slugs, mode, workspaceId, folderId, keywordId, processed: folderId ? slugs.length : null })
     ));
     await notifyVpsCacheInvalidate({ workspaceId, folderId });
     console.log('[taxonomy-harvester:finalize] Completed:', JSON.stringify(result));

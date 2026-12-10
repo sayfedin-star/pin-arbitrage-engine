@@ -8,7 +8,7 @@
 import { formatTagTitleCase } from '../../domain/pin-intelligence.mjs';
 import { slugifyInterestTerm } from '../../domain/interest-slug.mjs';
 import { decodeHtmlEntities, toSafePrimitiveString } from '../../domain/normalizers.mjs';
-import { STANDALONE_TREE_KEY, matchesTaxonomyBranch, buildUnifiedCategoryTrees } from '../../domain/taxonomy-tree.mjs';
+import { STANDALONE_TREE_KEY, matchesTaxonomyBranch, resolveRowTaxonomyBranch, buildUnifiedCategoryTrees } from '../../domain/taxonomy-tree.mjs';
 import { toNullableNumber } from '../../lib/validators.mjs';
 import { round1, buildTaxonomyEntrySummary } from './campaign-taxonomy-sql.mjs';
 
@@ -80,7 +80,7 @@ export function sliceCampaignExplorerRows(baseRows, {
   const cleanQ = decodeHtmlEntities(toSafePrimitiveString(q)).trim().toLowerCase();
 
   const filtered = (Array.isArray(baseRows) ? baseRows : []).filter((row) => {
-    if (cleanTree && !matchesTaxonomyBranch(row.category_tree || row.parent_branch, cleanTree, { isStandalone: row.is_standalone })) return false;
+    if (cleanTree && !matchesTaxonomyBranch(resolveRowTaxonomyBranch(row), cleanTree, { isStandalone: row.is_standalone })) return false;
     return !cleanQ || `${row.label} ${row.slug} ${row.category_tree} ${row.source_type}`.toLowerCase().includes(cleanQ);
   }).sort((a, b) => {
     if (safeSort === 'volume') return ((b.search_volume ?? -1) - (a.search_volume ?? -1)) || cmpVel(a, b);

@@ -99,13 +99,14 @@ export function matchesTaxonomyBranch(rowTree = '', filterTree = '', { isStandal
   const cleanFilter = decodeHtmlEntities(toSafePrimitiveString(filterTree)).trim();
   if (!cleanFilter) return true;
   if (cleanFilter.toLowerCase() === STANDALONE_TREE_KEY) return Boolean(isStandalone);
+  if (isStandalone) return false;
   const fSegs = cleanFilter.split(/\s*>\s*/).map((s) => s.trim().toLowerCase()).filter(Boolean);
   if (fSegs.length === 0) return true;
   const cleanRow = decodeHtmlEntities(toSafePrimitiveString(rowTree)).trim();
   if (!cleanRow) return false;
   const rSegs = cleanRow.split(/\s*>\s*/).map((s) => s.trim().toLowerCase()).filter(Boolean);
   if (rSegs.length === 0) return false;
-  return fSegs.length === 1 ? rSegs.includes(fSegs[0]) : (rSegs.length >= fSegs.length && fSegs.every((seg, idx) => rSegs[idx] === seg));
+  return rSegs.length >= fSegs.length && fSegs.every((seg, idx) => rSegs[idx] === seg);
 }
 
 function createBucket(extra = {}) {
@@ -162,6 +163,13 @@ function extractRowBranchSegments(row, termSlug) {
     if (text) segs = text.split(/\s*>\s*/).map((s) => s.trim()).filter(Boolean).map((name) => ({ name, url: buildIdeaUrl('', name, null), id: null }));
   }
   return (segs.length > 0 && termSlug && slugifyInterestTerm(segs[segs.length - 1].name) === termSlug) ? segs.slice(0, -1) : segs;
+}
+
+export function resolveRowTaxonomyBranch(row = null) {
+  if (!row || typeof row !== 'object' || row.is_standalone === true) return '';
+  const termSlug = slugifyInterestTerm(row.slug || row.label || row.tag || '');
+  const segs = extractRowBranchSegments(row, termSlug);
+  return segs.map((s) => s.name).join(' > ');
 }
 
 const byVelPinVol = (a, b) =>

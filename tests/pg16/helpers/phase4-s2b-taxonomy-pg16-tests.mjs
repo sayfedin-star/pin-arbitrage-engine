@@ -28,6 +28,7 @@ import { updateFolder, getFolder } from '../../../src/modules/keywords/folders-c
 import { setInterestTaxonomyCacheEntry, setInterestTaxonomyCacheBatch } from '../../../src/modules/keywords/trends-cache.mjs';
 import { getWorkspaceSettings, updateWorkspaceSettings } from '../../../src/modules/workspaces/context.mjs';
 import { harvestTaxonomyForScope } from '../../../scripts/lib/taxonomy-harvester-core.mjs';
+import { runPinFormatAndTaxonomyDataHygiene } from '../../../scripts/hygiene-pin-formats-and-taxonomy.mjs';
 
 export async function runPg16Phase4S2bTaxonomyTests(sql) {
   const [ws2] = await sql`
@@ -381,11 +382,44 @@ export async function runPg16Phase4S2bTaxonomyTests(sql) {
   for (const [k, v] of Object.entries(wsPatch)) assert.equal(wsRead[k], v, `PG16 workspace_settings.${k} must round-trip`);
   assert.deepEqual(Object.keys(wsRead.extraction_targets).sort(), ['boards', 'home_feed', 'idea_page', 'related_pins', 'search']);
 
+  // 10. Real PG16 Pin Format & Unverified Zero-Volume Hygiene (P1-1 + P1-2)
+  const pinIdeaInternal = '970000000000000112';
+  const pinIdeaGoLinkless = '970000000000000113';
+  const pinOutboundFalseIdea = '970000000000000114';
+  await sql`
+    INSERT INTO public.universal_master_pins (pin_id, title, is_linkless, is_video, domain, clean_domain, destination_url, creation_method, metadata)
+    VALUES
+      (${pinIdeaInternal}, 'Authentic Internal Idea', TRUE, FALSE, NULL, NULL, 'https://www.pinterest.com/pin/970000000000000112/', 'idea_pin', ${jsonbParam(sql, { format: 'IDEA PIN', is_idea_pin: true })}),
+      (${pinIdeaGoLinkless}, 'Authentic Go-Linkless Idea', TRUE, FALSE, NULL, NULL, 'https://pin.it/abc123', 'idea_pin', ${jsonbParam(sql, { format: 'IDEA PIN', is_idea_pin: true, is_go_linkless: true })}),
+      (${pinOutboundFalseIdea}, 'Outbound False Idea', FALSE, FALSE, 'blog.example', 'blog.example', 'https://blog.example/post', 'idea_pin', ${jsonbParam(sql, { format: 'IDEA PIN', is_idea_pin: true })})
+    ON CONFLICT (pin_id) DO NOTHING;
+  `;
+  await sql`
+    INSERT INTO public.trends_cache (cache_kind, country, filter_key, payload, expires_at, updated_at)
+    VALUES
+      ('interest_taxonomy', 'US', 's2b-hyg-unverified-zero', ${jsonbParam(sql, { mapped: true, interest_id: '995001', search_volume: 0, internal_search_count: 0 })}, NOW() + INTERVAL '100 years', NOW()),
+      ('interest_taxonomy', 'US', 's2b-hyg-explicit-zero', ${jsonbParam(sql, { mapped: true, interest_id: '995002', search_volume: 0, has_explicit_volume: true })}, NOW() + INTERVAL '100 years', NOW())
+    ON CONFLICT (cache_kind, country, filter_key) DO UPDATE SET payload = EXCLUDED.payload, updated_at = NOW();
+  `;
+  const hygDry = await runPinFormatAndTaxonomyDataHygiene(sql, { dryRun: true });
+  assert.deepEqual([hygDry.candidateIdeaPinRows, hygDry.candidateZeroVolumeRows], [1, 1], 'PG16 hygiene dryRun must target strictly the 1 outbound pin and 1 unverified zero row');
+  const hygRun1 = await runPinFormatAndTaxonomyDataHygiene(sql, { dryRun: false });
+  assert.deepEqual([hygRun1.repairedIdeaPinRows, hygRun1.normalizedZeroVolumeRows], [1, 1]);
+  const hygRun2 = await runPinFormatAndTaxonomyDataHygiene(sql, { dryRun: false });
+  assert.deepEqual([hygRun2.repairedIdeaPinRows, hygRun2.normalizedZeroVolumeRows], [0, 0], 'PG16 hygiene must be 100% idempotent');
+  const hygPins = await sql`SELECT pin_id, creation_method, metadata FROM public.universal_master_pins WHERE pin_id IN (${pinIdeaInternal}, ${pinIdeaGoLinkless}, ${pinOutboundFalseIdea}) ORDER BY pin_id;`;
+  assert.equal(hygPins[0].metadata?.format, 'IDEA PIN', 'Authentic linkless Idea Pin with pinterest.com URL must be untouched');
+  assert.equal(hygPins[1].metadata?.format, 'IDEA PIN', 'Authentic is_go_linkless Idea Pin must be untouched');
+  assert.deepEqual([hygPins[2].metadata?.format, hygPins[2].metadata?.is_idea_pin, hygPins[2].creation_method], ['STANDARD IMAGE', undefined, 'pinterest_platform']);
+  const hygTc = await sql`SELECT filter_key, payload FROM public.trends_cache WHERE cache_kind = 'interest_taxonomy' AND filter_key IN ('s2b-hyg-unverified-zero', 's2b-hyg-explicit-zero') ORDER BY filter_key;`;
+  assert.equal(hygTc[0].payload?.search_volume, 0, 'Authentic has_explicit_volume=true 0 must remain 0');
+  assert.deepEqual([hygTc[1].payload?.search_volume, hygTc[1].payload?.internal_search_count], [null, null], 'Unverified 0 search_volume & internal_search_count must become null');
+
   // Cleanup test tenant & campaign fixtures
   await sql`DELETE FROM public.candidate_graph_nodes WHERE seed_pin_id = ${pinActive1};`;
   await sql`DELETE FROM public.workspaces WHERE id = ${ws2.id};`;
   await sql`DELETE FROM public.keyword_folders WHERE id = ${f1.id};`;
   await sql`DELETE FROM public.tracked_keywords WHERE id IN (${kw1.id}, ${kw2.id});`;
-  await sql`DELETE FROM public.universal_master_pins WHERE pin_id IN (${pinActive1}, ${pinActive2}, ${pinVault}, ${pinNewbornNullFolder}, ${pinRelatedCand}, ${pinWs2Only}, ${pinTrackedSearchOnly}, ${pinOwnedDossier}, ${pinRepinOnly}, ${pinInternalHost}, ${pinDay1});`;
-  await sql`DELETE FROM public.trends_cache WHERE cache_kind = 'interest_taxonomy' AND filter_key IN ('sheet-pan-meals', 's2b-sheet-pan-dinner', 's2b-unmapped-niche-query', 's2b-crispy-veggies', 'day1-wrap-recipes', 'day1-chicken-wraps', 'day1-solo-idea', 's2b-hot-check');`;
+  await sql`DELETE FROM public.universal_master_pins WHERE pin_id IN (${pinActive1}, ${pinActive2}, ${pinVault}, ${pinNewbornNullFolder}, ${pinRelatedCand}, ${pinWs2Only}, ${pinTrackedSearchOnly}, ${pinOwnedDossier}, ${pinRepinOnly}, ${pinInternalHost}, ${pinDay1}, ${pinIdeaInternal}, ${pinIdeaGoLinkless}, ${pinOutboundFalseIdea});`;
+  await sql`DELETE FROM public.trends_cache WHERE cache_kind = 'interest_taxonomy' AND filter_key IN ('sheet-pan-meals', 's2b-sheet-pan-dinner', 's2b-unmapped-niche-query', 's2b-crispy-veggies', 'day1-wrap-recipes', 'day1-chicken-wraps', 'day1-solo-idea', 's2b-hot-check', 's2b-hyg-unverified-zero', 's2b-hyg-explicit-zero');`;
 }
