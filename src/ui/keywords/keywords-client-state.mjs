@@ -261,11 +261,15 @@ export function getKeywordsClientStateMembers() {
           this._abortReqGate('promoted');
           this._abortReqGate('newborn');
           this._abortReqGate('kwFolders');
+          this._abortReqGate('kwTaxonomy');
+          this._abortReqGate('kwTaxPins');
           this.isTrendsLoading = false;
           this.isDisplacedLoading = false;
           this.isLoadingMoreDisplaced = false;
           this.isPromotedLoading = false;
           this.isNewbornLoading = false;
+          this.kwTaxLoading = false;
+          this.kwTaxPinsLoading = false;
         },
 
         get studioTab() { return this.activeTab; },
@@ -279,7 +283,11 @@ export function getKeywordsClientStateMembers() {
             else { this.serpScope = 'newborn'; this.pinPage = 1; }
           } else if (norm === 'trends' || norm === 'intelligence' || norm === 'taxonomy') {
             this.activeTab = 'intelligence';
-            if (typeof this.syncSharedMatrixSelection === 'function') this.syncSharedMatrixSelection();
+            if (typeof this._kwTaxPushSharedMatrix === 'function') this._kwTaxPushSharedMatrix();
+            else if (typeof this.syncSharedMatrixSelection === 'function') this.syncSharedMatrixSelection();
+            if (this.selectedKeyword?.id && this.kwTaxLoadedForKeywordId !== this.selectedKeyword.id && typeof this.fetchKeywordTaxonomy === 'function') {
+              this.fetchKeywordTaxonomy(this.kwTaxSurface || 'all', { silent: true });
+            }
           } else if (norm === 'promoted') {
             if (typeof this.openPromotedTab === 'function') this.openPromotedTab();
             else this.activeTab = 'promoted';

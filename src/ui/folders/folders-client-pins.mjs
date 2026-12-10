@@ -30,6 +30,7 @@ export function getFoldersClientPinsMembers() {
         onlyVacuumPins: false,
         onlyFreshRockets: false,
         onlySurging24h: false,
+        pinTagsPopover: { open: false, pinId: null, tags: [], x: 0, y: 0, mode: 'crossover' },
         _pinsCacheKey: '',
         _cachedFilteredPins: null,
 
@@ -37,6 +38,41 @@ export function getFoldersClientPinsMembers() {
           const d = String(domainStr || '').trim().toLowerCase();
           return !d || d === 'uploaded by user' || d === 'uploaded-by-user' || d === 'organic';
         },
+
+        formatPinCreationMethod(pin) {
+          if (!pin || typeof pin !== 'object') return 'Pinterest Platform';
+          const raw = String(pin.creation_method || pin.raw_creation_method || pin.method || pin.metadata?.creation_method || pin.metadata?.method || pin.upload_provenance || pin.metadata?.upload_provenance || '').trim();
+          const low = raw.toLowerCase();
+          if (!low || /^(unknown|unhydrated_stub|pinterest_platform|pinner_web|uploaded|uploaded_by_user|direct_upload|organic_pin|idea_pin|story_pin|video|video_pin|carousel|product|product_pin|standard|standard_image)$/.test(low)) return 'Pinterest Platform';
+          const known = [['tailwind', 'Tailwind'], ['canva', 'Canva'], ['metricool', 'Metricool'], ['later', 'Later'], ['buffer', 'Buffer'], ['publer', 'Publer'], ['hootsuite', 'Hootsuite'], ['shopify', 'Shopify'], ['schedule', 'Scheduled'], ['api', 'API'], ['ios', 'iOS Share'], ['android', 'Android Share']];
+          for (let i = 0; i < known.length; i++) if (low.includes(known[i][0])) return known[i][1];
+          if (/bookmark|scraped|browser|extension/.test(low)) return 'Web Saved';
+          if (/rss|catalog|feed/.test(low)) return 'Feed Import';
+          return raw.replace(/[_-]+/g, ' ').replace(/\\b\\w/g, (c) => c.toUpperCase());
+        },
+        getPinCleanTags(pin) {
+          const raw = Array.isArray(pin?.visual_annotations) ? pin.visual_annotations : (Array.isArray(pin?.annotations) ? pin.annotations : []);
+          const out = []; const seen = new Set();
+          for (let i = 0; i < raw.length; i++) {
+            const clean = String(typeof raw[i] === 'object' && raw[i] !== null ? (raw[i].name || raw[i].tag || raw[i].label || raw[i].term || '') : (raw[i] || '')).trim();
+            if (clean && !seen.has(clean.toLowerCase())) { seen.add(clean.toLowerCase()); out.push(clean); }
+          }
+          return out;
+        },
+        openPinTagsPopover(pin, evt = null, mode = 'crossover') {
+          if (!pin) return;
+          const pid = String(pin.pin_id || '');
+          if (this.pinTagsPopover.open && this.pinTagsPopover.pinId === pid && this.pinTagsPopover.mode === mode) { this.closePinTagsPopover(); return; }
+          const extra = this.getPinCleanTags(pin).slice(1); if (!extra.length) { this.closePinTagsPopover(); return; }
+          const vw = (typeof window !== 'undefined' && window.innerWidth) ? window.innerWidth : 1280;
+          const vh = (typeof window !== 'undefined' && window.innerHeight) ? window.innerHeight : 800;
+          const rect = evt?.currentTarget?.getBoundingClientRect ? evt.currentTarget.getBoundingClientRect() : null;
+          let x = rect ? Math.min(Math.max(12, rect.left), Math.max(12, vw - 280)) : 24;
+          let y = rect ? (rect.bottom + 6) : 24;
+          if (rect && y + 180 > vh - 12) y = Math.max(12, rect.top - 180);
+          this.pinTagsPopover = { open: true, pinId: pid, tags: extra, x: Math.round(x), y: Math.round(y), mode };
+        },
+        closePinTagsPopover() { this.pinTagsPopover = { open: false, pinId: null, tags: [], x: 0, y: 0, mode: 'crossover' }; },
 
         getSortedPinRankings(sp) {
           const list = Array.isArray(sp?.rankings) ? sp.rankings.slice() : [];
