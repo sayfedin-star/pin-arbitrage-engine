@@ -72,6 +72,7 @@ export async function queryActiveSerp(sql, folderIdNum, workspaceId = 1) {
       COUNT(*) OVER()::int AS full_count,
       ksp.keyword_id,
       tk.keyword AS keyword_text,
+      tk.canonical_keyword AS keyword_slug,
       tk.category AS keyword_category,
       COALESCE(kwf.folders, '[]'::jsonb) AS folders,
       ksp.pin_id,
@@ -157,6 +158,7 @@ export async function queryCampaignTrackedPins(sql, folderIdNum, workspaceId = 1
         jsonb_agg(
           DISTINCT jsonb_build_object('folder_id', kf.id, 'folder_name', kf.name, 'folder_color', kf.color)
         ) AS folders,
+        ARRAY_AGG(DISTINCT ctp.source_type) FILTER (WHERE NULLIF(BTRIM(ctp.source_type), '') IS NOT NULL) AS tracked_sources,
         MAX(NULLIF(BTRIM(ctp.seed_query), '')) AS seed_query,
         MIN(ctp.added_at) AS first_added_at,
         MAX(ctp.added_at) AS added_at
@@ -170,8 +172,10 @@ export async function queryCampaignTrackedPins(sql, folderIdNum, workspaceId = 1
     SELECT
       NULL::int AS keyword_id,
       COALESCE(tf.seed_query, '') AS keyword_text,
+      NULL::text AS keyword_slug,
       ''::text AS keyword_category,
       COALESCE(tf.folders, '[]'::jsonb) AS folders,
+      COALESCE(tf.tracked_sources, ARRAY[]::text[]) AS tracked_sources,
       tf.pin_id,
       NULL::int AS rank_position,
       NULL::int AS prev_rank_position,
@@ -257,13 +261,26 @@ export async function queryVaultAndVacuum(sql, folderIdNum, _env, wid = 1) {
       SELECT
         db.keyword_id,
         tk.keyword AS keyword_text,
+        tk.canonical_keyword AS keyword_slug,
         COUNT(*) FILTER (WHERE db.displaced_date >= (NOW() AT TIME ZONE 'UTC')::date - 1)::int AS displaced_24h_count,
         COUNT(*) FILTER (WHERE db.displaced_date >= (NOW() AT TIME ZONE 'UTC')::date - 1 AND db.last_known_rank <= 10)::int AS displaced_top10_24h_count,
         COUNT(*) FILTER (WHERE db.last_known_rank <= 10)::int AS displaced_top10_7d_count
       FROM displaced_base db
       JOIN tracked_keywords tk ON tk.id = db.keyword_id
       WHERE db.displaced_date >= (NOW() AT TIME ZONE 'UTC')::date - 7
-      GROUP BY db.keyword_id, tk.keyword
+      GROUP BY db.keyword_id, tk.keyword, tk.canonical_keyword
+    ),
+    kw_folders AS (
+      SELECT
+        kfi.keyword_id,
+        jsonb_agg(
+          jsonb_build_object('folder_id', kf.id, 'folder_name', kf.name, 'folder_color', kf.color)
+          ORDER BY kf.name ASC
+        ) AS folders
+      FROM keyword_folder_items kfi
+      JOIN keyword_folders kf ON kf.id = kfi.folder_id
+      WHERE kf.workspace_id = ${safeWid}
+      GROUP BY kfi.keyword_id
     ),
     top_vault AS MATERIALIZED (
       SELECT
@@ -285,7 +302,9 @@ export async function queryVaultAndVacuum(sql, folderIdNum, _env, wid = 1) {
       SELECT
         tv.keyword_id,
         tk.keyword AS keyword_text,
+        tk.canonical_keyword AS keyword_slug,
         tk.category AS keyword_category,
+        COALESCE(kwf.folders, '[]'::jsonb) AS folders,
         tv.pin_id,
         tv.last_known_rank,
         tv.vacuum_opportunity_score,
@@ -307,11 +326,13 @@ export async function queryVaultAndVacuum(sql, folderIdNum, _env, wid = 1) {
         COALESCE(NULLIF(ump.board_name, ''), '') AS board_name,
         CASE WHEN ump.dominant_color NOT IN ('', '#888888', '#1e1e24', '#000000', '#18181b') THEN ump.dominant_color ELSE NULL END AS dominant_color,
         COALESCE(NULLIF(ump.visual_annotations, '[]'::jsonb), '[]'::jsonb) AS visual_annotations,
-        ump.created_at_pinterest
+        ump.created_at_pinterest,
+        COALESCE(NULLIF(ump.creation_method, ''), NULLIF(ump.metadata->>'creation_method', ''), 'pinterest_platform') AS creation_method
       FROM top_vault tv
       JOIN tracked_keywords tk ON tk.id = tv.keyword_id
       JOIN universal_master_pins ump ON ump.pin_id = tv.pin_id
       ${anchor.joinLateralSql}
+      LEFT JOIN kw_folders kwf ON kwf.keyword_id = tv.keyword_id
       WHERE (${anchor.velocityExpr} > 0 OR ${anchor.deltaSaves24hExpr} > 0 OR ${anchor.deltaRepins24hExpr} > 0)
       ORDER BY ${anchor.velocityExpr} DESC NULLS LAST, ump.save_count DESC NULLS LAST
       LIMIT 2500

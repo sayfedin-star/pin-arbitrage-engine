@@ -195,6 +195,25 @@ export function makeActivePinSortComparator(windowParam = '24h') {
   };
 }
 
+function normalizeCreationMethodValue(raw) {
+  const s = toSafePrimitiveString(raw).trim();
+  return (!s || s.toLowerCase() === 'unhydrated_stub') ? '' : s;
+}
+function isSpecificCreationMethod(method) {
+  const low = String(method || '').trim().toLowerCase();
+  return Boolean(low && low !== 'pinterest_platform' && low !== 'unhydrated_stub' && low !== 'scraped');
+}
+function collectTrackedSources(row) {
+  const out = [];
+  for (const raw of (Array.isArray(row?.tracked_sources) ? row.tracked_sources : [])) {
+    const s = toSafePrimitiveString(raw).trim().toLowerCase();
+    if (s && !out.includes(s)) out.push(s);
+  }
+  const single = toSafePrimitiveString(row?.source_type).trim().toLowerCase();
+  if (single && !out.includes(single)) out.push(single);
+  return out;
+}
+
 /**
  * Merges and ratchets a pin row into pinMap across Active SERP, Displaced Vault, and Creator Viral feeds.
  * Ensures highest save_count, velocities, longest non-synthetic title, alt_text, description, and unioned annotations.
@@ -250,6 +269,13 @@ export function mergePinIntoMap(pinMap, row, sourceTag, keywordFoldersMap = null
   const cleanBoardName = decodeWireTextOnce(row.board_name || '', alreadyDecoded);
   const cleanDesc = decodeWireTextOnce(row.description || '', alreadyDecoded);
   const cleanAlt = decodeWireTextOnce(row.alt_text || '', alreadyDecoded);
+  const rowMethod = normalizeCreationMethodValue(row.creation_method);
+  const rowTrackedSources = collectTrackedSources(row);
+  const rawSurface = toSafePrimitiveString(row.discovery_surface).trim().toLowerCase();
+  const rowSurface = (rawSurface === 'newborn' || rawSurface === 'related' || rawSurface === 'vault') ? rawSurface : null;
+  const rowSeedKeyword = (!row.keyword_id && (row.keyword_text || row.seed_query))
+    ? decodeWireTextOnce(row.keyword_text || row.seed_query || '', alreadyDecoded).trim()
+    : '';
 
   let p = pinMap.get(pid);
   if (!p) {
@@ -279,11 +305,14 @@ export function mergePinIntoMap(pinMap, row, sourceTag, keywordFoldersMap = null
       alt_text: cleanAlt,
       cleanAnnotations: rowCleanAnns || [],
       created_at_pinterest: row.created_at_pinterest || null,
-      creation_method: row.creation_method || 'pinterest_platform',
+      creation_method: rowMethod || 'pinterest_platform',
       crawled_at: row.crawled_at || null,
       keywords: [],
       folderList: [],
       sources: [sourceTag],
+      tracked_sources: rowTrackedSources,
+      discovery_surface: rowSurface,
+      seed_keyword_text: rowSeedKeyword,
       db_is_hydrated: rowHydrated,
       best_rank: (() => {
         const candidates = [
@@ -354,12 +383,13 @@ export function mergePinIntoMap(pinMap, row, sourceTag, keywordFoldersMap = null
       p.dominant_color = row.dominant_color;
     }
 
-    if (!p.created_at_pinterest && row.created_at_pinterest) {
-      p.created_at_pinterest = row.created_at_pinterest;
-    }
-    if (p.created_at_pinterest instanceof Date) {
-      p.created_at_pinterest = p.created_at_pinterest.toISOString();
-    }
+    if (!p.created_at_pinterest && row.created_at_pinterest) p.created_at_pinterest = row.created_at_pinterest;
+    if (p.created_at_pinterest instanceof Date) p.created_at_pinterest = p.created_at_pinterest.toISOString();
+    if (rowMethod && (!p.creation_method || (!isSpecificCreationMethod(p.creation_method) && isSpecificCreationMethod(rowMethod)))) p.creation_method = rowMethod;
+    if (!Array.isArray(p.tracked_sources)) p.tracked_sources = [];
+    for (const ts of rowTrackedSources) { if (!p.tracked_sources.includes(ts)) p.tracked_sources.push(ts); }
+    if (!p.discovery_surface && rowSurface) p.discovery_surface = rowSurface;
+    if (!p.seed_keyword_text && rowSeedKeyword) p.seed_keyword_text = rowSeedKeyword;
 
     // Union clean annotations (zero Set allocation)
     if (rowCleanAnns && rowCleanAnns.length > 0) {
@@ -377,9 +407,13 @@ export function mergePinIntoMap(pinMap, row, sourceTag, keywordFoldersMap = null
   }
 
   const kid = row.keyword_id ? fastNum(row.keyword_id) : null;
+  const fallbackFolderId = safeNullableNum(row.folder_id);
   const fList = (Array.isArray(row.folders) && row.folders.length > 0)
     ? row.folders
-    : (kid && keywordFoldersMap?.get(kid)) || null;
+    : (kid && keywordFoldersMap?.get(kid))
+      || (fallbackFolderId != null && row.folder_name
+        ? [{ folder_id: fallbackFolderId, folder_name: row.folder_name }]
+        : null);
   if (fList && fList.length > 0) {
     for (let i = 0; i < fList.length; i++) {
       const f = fList[i];
@@ -411,17 +445,20 @@ export function mergePinIntoMap(pinMap, row, sourceTag, keywordFoldersMap = null
     const rawFolderName = (fList && fList.length > 0) ? (fList[0]?.folder_name || '') : '';
     const folderName = decodeWireTextOnce(rawFolderName, alreadyDecoded || isWireDecoded(fList?.[0]));
     const cleanKwText = decodeWireTextOnce(row.keyword_text || '', alreadyDecoded);
+    const kwSlug = toSafePrimitiveString(row.keyword_slug).trim();
     if (!existingKw) {
       p.keywords.push(markWireDecoded({
         keyword_id: kid,
         keyword_text: cleanKwText,
+        keyword_slug: kwSlug,
         keyword_category: row.keyword_category || 'General',
         rank_position: rp,
         prev_rank_position: prp,
         folder_name: folderName
       }));
-    } else if (!existingKw.folder_name && folderName) {
-      existingKw.folder_name = folderName;
+    } else {
+      if (!existingKw.folder_name && folderName) existingKw.folder_name = folderName;
+      if (!existingKw.keyword_slug && kwSlug) existingKw.keyword_slug = kwSlug;
     }
     if (rp != null) {
       if (p.best_rank === null || rp < p.best_rank) p.best_rank = rp;

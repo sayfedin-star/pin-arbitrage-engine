@@ -51,6 +51,10 @@ export function getRadarClientAppScript() {
           scopedFolderId: scopedFolderId,
           timeframe: '24h',
           searchQuery: '',
+          currentPage: 1,
+          pageSize: 10,
+          expandedAnnotations: {},
+          expandedCampaigns: {},
           isLoading: false,
           isPulseDegraded: false,
           errors: { pulse: '', creators: '', domains: '' },
@@ -93,6 +97,18 @@ export function getRadarClientAppScript() {
             }
             if (typeof this.$watch === 'function') {
               this.$watch('activeTab', function() {
+                self.currentPage = 1;
+                self._refreshIcons();
+              });
+              this.$watch('pulseFeedView', function() {
+                self.currentPage = 1;
+                self._refreshIcons();
+              });
+              this.$watch('searchQuery', function() {
+                self.currentPage = 1;
+              });
+              this.$watch('pageSize', function() {
+                self.currentPage = 1;
                 self._refreshIcons();
               });
             }
@@ -105,7 +121,7 @@ export function getRadarClientAppScript() {
 
           isOrganicDomain(dom) {
             var d = String(dom || '').trim().toLowerCase();
-            return !d || d === 'uploaded by user' || d === 'uploaded-by-user' || d === 'organic' || /\\s/.test(d);
+            return !d || d === 'uploaded by user' || d === 'uploaded-by-user' || d === 'uploaded by pinner' || d === 'organic' || /\\s/.test(d);
           },
 
           pinGain(pin) {
@@ -136,18 +152,77 @@ export function getRadarClientAppScript() {
             return firstFiniteNum([dom.daily_saves_velocity, dom.avg_velocity, dom.gain_24h, dom.saves_gain_24h], null);
           },
 
+          setActiveTab(tab) {
+            var valid = ['pulse', 'creators', 'domains'];
+            var next = valid.indexOf(String(tab || '')) !== -1 ? String(tab) : 'pulse';
+            if (this.activeTab === next) return;
+            this.activeTab = next;
+            this.currentPage = 1;
+            this._refreshIcons();
+          },
+
           setPulseFeedView(view) {
             var valid = ['breakouts', 'fresh_rockets', 'vault_surges', 'creator_breakouts'];
             var next = valid.indexOf(String(view || '')) !== -1 ? String(view) : 'breakouts';
             if (this.pulseFeedView === next) return;
             this.pulseFeedView = next;
+            this.currentPage = 1;
+            this.expandedAnnotations = {};
+            this.expandedCampaigns = {};
             this._refreshIcons();
           },
 
           setTimeframe(tf) {
             if (this.timeframe === tf) return;
             this.timeframe = tf;
+            this.currentPage = 1;
             this.loadPulse();
+          },
+
+          setPageSize(size) {
+            var n = Number(size);
+            this.pageSize = (n === 10 || n === 25 || n === 50) ? n : 10;
+            this.currentPage = 1;
+            this._refreshIcons();
+          },
+
+          totalPagesFor(totalCount) {
+            var total = Math.max(0, Number(totalCount) || 0);
+            var size = Math.max(1, Number(this.pageSize) || 10);
+            return Math.max(1, Math.ceil(total / size));
+          },
+
+          clampedPageFor(totalCount) {
+            var tp = this.totalPagesFor(totalCount);
+            var p = parseInt(this.currentPage, 10) || 1;
+            return Math.min(Math.max(1, p), tp);
+          },
+
+          paginationRangeText(totalCount) {
+            var total = Math.max(0, Number(totalCount) || 0);
+            if (total === 0) return 'Showing 0 of 0';
+            var size = Math.max(1, Number(this.pageSize) || 10);
+            var page = this.clampedPageFor(total);
+            var start = (page - 1) * size + 1;
+            var end = Math.min(page * size, total);
+            return 'Showing ' + start + '–' + end + ' of ' + this.formatNumber(total);
+          },
+
+          prevPage() {
+            var p = parseInt(this.currentPage, 10) || 1;
+            if (p > 1) {
+              this.currentPage = p - 1;
+              this._refreshIcons();
+            }
+          },
+
+          nextPage(totalCount) {
+            var tp = this.totalPagesFor(totalCount);
+            var p = parseInt(this.currentPage, 10) || 1;
+            if (p < tp) {
+              this.currentPage = p + 1;
+              this._refreshIcons();
+            }
           },
 
           async loadAll() {
@@ -194,10 +269,12 @@ export function getRadarClientAppScript() {
               var rows = Array.isArray(data.breakout_pins)
                 ? data.breakout_pins
                 : (Array.isArray(data.pins) ? data.pins : (Array.isArray(data.data) ? data.data : []));
-              this.pulsePins = rows.slice(0, 60);
-              this.freshRocketPins = Array.isArray(data.fresh_rocket_pins) ? data.fresh_rocket_pins.slice(0, 60) : [];
-              this.vaultSurgePins = Array.isArray(data.vault_surge_pins) ? data.vault_surge_pins.slice(0, 60) : [];
-              this.creatorBreakouts = Array.isArray(data.creator_breakouts) ? data.creator_breakouts.slice(0, 40) : [];
+              this.pulsePins = rows.slice();
+              this.freshRocketPins = Array.isArray(data.fresh_rocket_pins) ? data.fresh_rocket_pins.slice() : [];
+              this.vaultSurgePins = Array.isArray(data.vault_surge_pins) ? data.vault_surge_pins.slice() : [];
+              this.creatorBreakouts = Array.isArray(data.creator_breakouts) ? data.creator_breakouts.slice() : [];
+              this.expandedAnnotations = {};
+              this.expandedCampaigns = {};
               var gainSum = 0;
               var gainCovered = 0;
               var hotCount = 0;
@@ -236,7 +313,7 @@ export function getRadarClientAppScript() {
             this.errors.creators = '';
             try {
               var reqFn = (typeof window !== 'undefined' && typeof window.apiFetch === 'function') ? window.apiFetch : fetch;
-              var url = '/api/creators?limit=60&workspace_scope=1' + (this.scopedFolderId ? ('&folder_id=' + encodeURIComponent(this.scopedFolderId)) : '');
+              var url = '/api/creators?limit=200&workspace_scope=1' + (this.scopedFolderId ? ('&folder_id=' + encodeURIComponent(this.scopedFolderId)) : '');
               var opts = { credentials: 'same-origin' };
               if (req.signal) opts.signal = req.signal;
               var res = await reqFn(url, opts);
@@ -279,7 +356,7 @@ export function getRadarClientAppScript() {
             this.errors.domains = '';
             try {
               var reqFn = (typeof window !== 'undefined' && typeof window.apiFetch === 'function') ? window.apiFetch : fetch;
-              var domUrl = '/api/domains?limit=60&sort=velocity&workspace_scope=1' + (this.scopedFolderId ? ('&folder_id=' + encodeURIComponent(this.scopedFolderId)) : '');
+              var domUrl = '/api/domains?limit=200&sort=velocity&workspace_scope=1' + (this.scopedFolderId ? ('&folder_id=' + encodeURIComponent(this.scopedFolderId)) : '');
               var opts = { credentials: 'same-origin' };
               if (req.signal) opts.signal = req.signal;
               var res = await reqFn(domUrl, opts);

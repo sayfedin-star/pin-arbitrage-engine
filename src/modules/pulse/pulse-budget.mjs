@@ -25,6 +25,9 @@ export function stripVerbosePinFields(items) {
     if (Array.isArray(item.keywords) && item.keywords.length > 2) {
       item.keywords = item.keywords.slice(0, 2);
     }
+    if (Array.isArray(item.campaigns) && item.campaigns.length > 3) {
+      item.campaigns = item.campaigns.slice(0, 3);
+    }
   }
 }
 

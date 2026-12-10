@@ -7,6 +7,7 @@
  */
 
 import { toSafePrimitiveString } from '../../domain/normalizers.mjs';
+import { slugifyInterestTerm } from '../../domain/interest-slug.mjs';
 import { isAggregatedClusterPin } from '../../domain/pin-intelligence.mjs';
 import {
   decodeWireTextOnce,
@@ -15,6 +16,7 @@ import {
   sanitizeHttpUrl
 } from '../../domain/wire-sanitizer.mjs';
 import {
+  fastParseIsoDateMs,
   getCanonicalCreativeKey,
   isPlaceholderColor
 } from './pulse-normalizers.mjs';
@@ -25,17 +27,28 @@ import {
  */
 export function formatPinSummary(p) {
   if (p._summary) return p._summary;
-  const cleanAnns = p.cleanAnnotations || [];
-  const annStrings = (cleanAnns.length > 4 ? cleanAnns.slice(0, 4) : cleanAnns)
-    .map(a => (typeof a === 'string' ? a : (a.display || a.norm || '')))
-    .filter(Boolean);
+  const already = isWireDecoded(p);
+  const rawAnns = Array.isArray(p.cleanAnnotations)
+    ? p.cleanAnnotations
+    : (Array.isArray(p.visual_annotations) ? p.visual_annotations : []);
+  const allAnnStrings = [];
+  for (let i = 0; i < rawAnns.length; i++) {
+    const a = rawAnns[i];
+    const rawLabel = typeof a === 'string'
+      ? a
+      : toSafePrimitiveString(a?.display || a?.name || a?.norm || '');
+    const cleanLabel = decodeWireTextOnce(rawLabel, already || isWireDecoded(a)).trim();
+    if (cleanLabel.length >= 2 && !allAnnStrings.includes(cleanLabel)) {
+      allAnnStrings.push(cleanLabel);
+    }
+  }
+  const annStrings = allAnnStrings.length > 4 ? allAnnStrings.slice(0, 4) : allAnnStrings;
   const effectiveSaves24h = (p.daily_save_velocity > p.delta_saves_24h) ? p.daily_save_velocity : p.delta_saves_24h;
   const effectiveRepins24h = (p.delta_repins_24h > 0) ? p.delta_repins_24h : 0;
   const effective24hGain = Number.isFinite(p.effective_24h_gain)
     ? p.effective_24h_gain
     : (effectiveSaves24h > effectiveRepins24h ? effectiveSaves24h : effectiveRepins24h);
 
-  const already = isWireDecoded(p);
   const sanitizedDest = already ? toSafePrimitiveString(p.destination_url) : (sanitizeDestinationUrl(toSafePrimitiveString(p.destination_url)) || '');
   const domLower = toSafePrimitiveString(p.domain).trim().toLowerCase();
   const isDomainless = Boolean(
@@ -49,6 +62,8 @@ export function formatPinSummary(p) {
 
   const primaryKw = (p.keywords && p.keywords[0]) ? p.keywords[0] : null;
   const kwText = decodeWireTextOnce(p.keyword_text || primaryKw?.keyword_text || '', already || isWireDecoded(primaryKw));
+  const rawKwSlug = toSafePrimitiveString(primaryKw?.keyword_slug || p.keyword_slug || '').trim();
+  const kwSlug = rawKwSlug || (kwText ? slugifyInterestTerm(kwText) : '');
   const kwId = primaryKw?.keyword_id ?? (p.keyword_id ?? null);
   const rankPosition = primaryKw?.rank_position ?? p.best_rank ?? null;
   const isVaultSurge = Boolean(p.sources && p.sources.includes('vault_surge'));
@@ -64,16 +79,65 @@ export function formatPinSummary(p) {
   const rawBoard = decodeWireTextOnce(toSafePrimitiveString(p.board_name).trim(), already);
   const compactBoard = rawBoard.length > 48 ? `${rawBoard.slice(0, 47)}…` : rawBoard;
 
+  let pinAgeDays = (p.pin_age_days != null && Number.isFinite(Number(p.pin_age_days)))
+    ? Math.max(0, Math.floor(Number(p.pin_age_days)))
+    : null;
+  if (pinAgeDays === null && p.created_at_pinterest) {
+    const createdMs = fastParseIsoDateMs(p.created_at_pinterest);
+    const nowMs = Date.now();
+    if (Number.isFinite(createdMs)) {
+      pinAgeDays = createdMs <= nowMs ? Math.floor((nowMs - createdMs) / 86400000) : 0;
+    }
+  }
+
+  const rawMethod = toSafePrimitiveString(p.creation_method).trim();
+  const creationMethod = (rawMethod && rawMethod.toLowerCase() !== 'unhydrated_stub')
+    ? rawMethod
+    : 'pinterest_platform';
+
+  const rawFolders = Array.isArray(p.folders)
+    ? p.folders
+    : (Array.isArray(p.folderList) ? p.folderList : []);
+  const cleanFolders = [];
+  for (let i = 0; i < rawFolders.length; i++) {
+    const f = rawFolders[i];
+    if (!f || typeof f !== 'object') continue;
+    const fid = Number(f.folder_id ?? f.id);
+    if (!Number.isInteger(fid) || fid <= 0) continue;
+    if (cleanFolders.some((existing) => existing.id === fid)) continue;
+    cleanFolders.push({
+      id: fid,
+      name: decodeWireTextOnce(toSafePrimitiveString(f.folder_name ?? f.name ?? '').trim(), already || isWireDecoded(f))
+    });
+  }
+
+  const trackedSrc = Array.isArray(p.tracked_sources)
+    ? p.tracked_sources
+    : (p.source_type ? [toSafePrimitiveString(p.source_type).trim().toLowerCase()] : []);
+  const rawSurface = toSafePrimitiveString(p.discovery_surface).trim().toLowerCase();
+  const discoverySurface = (rawSurface === 'newborn' || rawSurface === 'related' || rawSurface === 'vault')
+    ? rawSurface
+    : (trackedSrc.includes('newborn')
+      ? 'newborn'
+      : (trackedSrc.includes('related')
+        ? 'related'
+        : (isVaultSurge ? 'vault' : null)));
+
   const summary = {
     pin_id: String(p.pin_id),
     title: compactTitle,
-    ...(annStrings.length > 0 ? { visual_annotations: annStrings } : {}),
+    ...(annStrings.length > 0 ? { visual_annotations: annStrings, annotations_total: allAnnStrings.length } : {}),
     ...(p.keywords && p.keywords.length > 1 ? {
-      keywords: p.keywords.slice(0, 2).map(k => ({
-        keyword_id: k.keyword_id,
-        keyword_text: decodeWireTextOnce(k.keyword_text || '', already || isWireDecoded(k)),
-        rank: k.rank_position
-      }))
+      keywords: p.keywords.slice(0, 2).map(k => {
+        const kText = decodeWireTextOnce(k.keyword_text || '', already || isWireDecoded(k));
+        const kSlug = toSafePrimitiveString(k.keyword_slug || '').trim() || (kText ? slugifyInterestTerm(kText) : '');
+        return {
+          keyword_id: k.keyword_id,
+          keyword_text: kText,
+          ...(kSlug ? { keyword_slug: kSlug } : {}),
+          rank: k.rank_position
+        };
+      })
     } : {}),
     ...(p.domain ? { domain: p.domain } : {}),
     ...(cleanDest ? { destination_url: cleanDest } : {}),
@@ -96,13 +160,16 @@ export function formatPinSummary(p) {
       repin_count: p.repin_count
     }) ? { is_aggregated_cluster: true } : {}),
     ...(effective24hGain !== dailyVel ? { effective_24h_gain: effective24hGain } : {}),
-    ...(p.pin_age_days != null ? { pin_age_days: p.pin_age_days } : {}),
+    ...(pinAgeDays != null ? { pin_age_days: pinAgeDays } : {}),
     ...(p.is_fresh_14d ? { is_fresh_14d: true } : {}),
     ...(isDomainless ? { is_domainless_viral: true } : {}),
-    ...(p.creation_method && p.creation_method !== 'pinterest_platform' ? { creation_method: p.creation_method } : {}),
+    creation_method: creationMethod,
     ...(kwId != null ? { keyword_id: kwId } : {}),
     ...(kwText ? { keyword_text: kwText } : {}),
+    ...(kwSlug ? { keyword_slug: kwSlug } : {}),
     ...(rankPosition != null ? { rank_position: rankPosition } : {}),
+    ...(cleanFolders.length > 0 ? { campaigns: cleanFolders.slice(0, 3), campaigns_count: cleanFolders.length } : {}),
+    ...(discoverySurface ? { discovery_surface: discoverySurface } : {}),
     ...(isVaultSurge ? { is_vault_surge: true } : {}),
     ...(isDisplaced ? { is_displaced: true } : {}),
     ...(overlapCount > 1 ? { overlap_count: overlapCount } : {}),
