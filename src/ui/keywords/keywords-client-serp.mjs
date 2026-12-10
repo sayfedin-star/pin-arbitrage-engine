@@ -192,7 +192,8 @@ export function getKeywordsClientSerpMembers() {
               const data = await res.json();
               if (!req.isCurrent()) return;
               this.trendsData = data?.data || data?.trends || data || null;
-              if (typeof this.syncSharedMatrixSelection === 'function') this.syncSharedMatrixSelection();
+              if (typeof this._kwTaxPushSharedMatrix === 'function') this._kwTaxPushSharedMatrix();
+              else if (typeof this.syncSharedMatrixSelection === 'function') this.syncSharedMatrixSelection();
             } else if (res.status === 429) {
               const errData = await res.json().catch(() => ({}));
               if (!req.isCurrent()) return;
@@ -245,6 +246,18 @@ export function getKeywordsClientSerpMembers() {
           if (this.displacedVaultPins.length >= this.totalDisplacedCount) return;
           if (this.displacedOffset === 0 && this.displacedVaultPins.length > 0) this.displacedOffset = this.displacedVaultPins.length;
           await this.fetchDisplacedPins(this.selectedKeyword?.id, true);
+        },
+
+        formatPinCreationMethod(pin) {
+          if (!pin || typeof pin !== 'object') return 'Pinterest Platform';
+          const raw = String(pin.creation_method || pin.raw_creation_method || pin.method || pin.metadata?.creation_method || pin.metadata?.method || pin.upload_provenance || pin.metadata?.upload_provenance || '').trim();
+          const low = raw.toLowerCase();
+          if (!low || /^(unknown|unhydrated_stub|pinterest_platform|pinner_web|uploaded|uploaded_by_user|direct_upload|organic_pin|idea_pin|story_pin|video|video_pin|carousel|product|product_pin|standard|standard_image)$/.test(low)) return 'Pinterest Platform';
+          const known = [['tailwind', 'Tailwind'], ['canva', 'Canva'], ['metricool', 'Metricool'], ['later', 'Later'], ['buffer', 'Buffer'], ['publer', 'Publer'], ['hootsuite', 'Hootsuite'], ['shopify', 'Shopify'], ['schedule', 'Scheduled'], ['api', 'API'], ['ios', 'iOS Share'], ['android', 'Android Share']];
+          for (let i = 0; i < known.length; i++) if (low.includes(known[i][0])) return known[i][1];
+          if (/bookmark|scraped|browser|extension/.test(low)) return 'Web Saved';
+          if (/rss|catalog|feed/.test(low)) return 'Feed Import';
+          return raw.replace(/[_-]+/g, ' ').replace(/\\b\\w/g, (c) => c.toUpperCase());
         },
 
         getPinVisualTags(pin) {
@@ -335,7 +348,8 @@ export function getKeywordsClientSerpMembers() {
           this._cachedNewbornScopedPins = newbornScoped;
           this._cachedTagFreqMap = freq;
           this._recomputeSerpIntelV6();
-          if (typeof this.syncSharedMatrixSelection === 'function') this.syncSharedMatrixSelection();
+          if (typeof this._kwTaxPushSharedMatrix === 'function') this._kwTaxPushSharedMatrix();
+          else if (typeof this.syncSharedMatrixSelection === 'function') this.syncSharedMatrixSelection();
         },
 
         get allCombinedPins() { return this._cachedCombinedPins || []; },

@@ -7,15 +7,96 @@
  * - `onSharedMatrixFilterPattern(row)` (cross-filters Tab 1 SERP & Newborn Matrix)
  */
 export function getKeywordsClientMatrixAdapterMembers() {
-  return `        getSharedMatrixDataSource() {
+  return `        kwTaxPinProvenanceBadge(pin) {
+          if (!pin || typeof pin !== 'object') return '';
+          if (pin.rank_position != null && pin.rank_position !== '') return '#' + pin.rank_position;
+          if (pin.guest_rank_position != null && pin.guest_rank_position !== '') return 'Guest #' + pin.guest_rank_position;
+          if (pin.is_displaced) return 'Vault';
+          if (pin.is_newborn_only || pin.is_newborn) return 'Newborn';
+          if (pin.is_related || pin.surface === 'related' || pin.source === 'related' || (Array.isArray(pin.surfaces) && pin.surfaces.includes('related'))) return 'Related';
+          return String(pin.surface_badge || '').trim();
+        },
+        kwTaxPinDestUrl(pin) {
+          const raw = String(pin?.destination_url || pin?.link || pin?.metadata?.destination_url || '').trim();
+          const safe = raw && typeof this.safeUrl === 'function' ? this.safeUrl(raw) : '';
+          return /^https?:\\/\\//i.test(safe) ? safe : '';
+        },
+        kwTaxPinDomainLabel(pin) {
+          const dom = String(pin?.clean_domain || pin?.domain || pin?.metadata?.domain || '').trim().toLowerCase().replace(/^www\\./, '');
+          return (!dom || dom === 'uploaded by user' || dom === 'uploaded-by-user' || dom === 'organic') ? '' : dom;
+        },
+        kwTaxPinAllTags(pin) {
+          if (!pin || typeof pin !== 'object') return [];
+          const out = []; const seen = new Set();
+          const push = (t) => { const c = String(typeof t === 'string' ? t : (t?.name || t?.label || t?.tag || '')).trim(); if (c && !seen.has(c.toLowerCase())) { seen.add(c.toLowerCase()); out.push(c); } };
+          if (Array.isArray(pin.matching_tags)) pin.matching_tags.forEach(push);
+          this.getPinVisualTags(pin).forEach(push);
+          return out;
+        },
+        kwTaxOpenPinTagsPopover(pin, evt = null) {
+          if (!pin || typeof this.openAnnotationPopover !== 'function') return;
+          const tags = this.kwTaxPinAllTags(pin);
+          if (tags.length > 1) this.openAnnotationPopover({ ...pin, _cachedVisualTags: tags, visual_annotations: tags }, evt);
+        },
+
+        async kwTaxFetchMatrixPins(row) {
+          const kwId = this.selectedKeyword?.id;
+          const st = typeof this._kwTaxStore === 'function' ? this._kwTaxStore() : null;
+          if (!kwId || !row || !st || !st.hasServerPayload) return Array.isArray(row?.pins) ? row.pins : [];
+          const surf = this.kwTaxSurface || 'all';
+          const isMod = row.tab === 'modifiers';
+          const tagsList = Array.isArray(row.tags) && row.tags.length ? row.tags : (row.label ? [row.label] : []);
+          const paramVal = isMod ? String(row.label || tagsList[0] || '').trim() : tagsList.map((t) => String(t || '').trim()).filter(Boolean).join('|');
+          if (!paramVal) return Array.isArray(row.pins) ? row.pins : [];
+          const cacheKey = ['mp', surf, isMod ? 'term' : 'tags', paramVal.toLowerCase()].join('|');
+          if (st.pinsCache.has(cacheKey)) return st.pinsCache.get(cacheKey).pins;
+          try {
+            const qs = new URLSearchParams({ surface: surf, sort: 'velocity', limit: '24', offset: '0' });
+            qs.set(isMod ? 'term' : 'tags', paramVal);
+            const res = await (window.apiFetch || fetch)(this.getApiUrl('/api/keywords/' + encodeURIComponent(kwId) + '/taxonomy/pins?' + qs.toString()));
+            const data = await res.json().catch(() => ({}));
+            const pins = (res.ok && Array.isArray(data?.pins)) ? data.pins : (Array.isArray(row.pins) ? row.pins : []);
+            st.pinsCache.set(cacheKey, { pins, total: Number(data?.total ?? pins.length) });
+            return pins;
+          } catch (_) { return Array.isArray(row.pins) ? row.pins : []; }
+        },
+
+        _kwTaxPushSharedMatrix() {
+          const src = this.getSharedMatrixDataSource();
+          const byKey = {};
+          for (const t of (Array.isArray(src?.tabs) ? src.tabs : [])) byKey[t.key] = Array.isArray(t.rows) ? t.rows : [];
+          const st = typeof this._kwTaxStore === 'function' ? this._kwTaxStore() : null;
+          if (typeof this._setSharedMatrixRawSource === 'function') {
+            this._setSharedMatrixRawSource(
+              { pairs: byKey.pairs || [], triplets: byKey.triplets || [], bridges: byKey.bridges || [], modifiers: byKey.modifiers || [] },
+              { needsRemotePins: Boolean(st && st.hasServerPayload) }
+            );
+          }
+          if (typeof this.syncSharedMatrixSelection === 'function') this.syncSharedMatrixSelection();
+        },
+
+        getSharedMatrixDataSource() {
+          const st = typeof this._kwTaxStore === 'function' ? this._kwTaxStore() : null;
+          const lastUpdatedAt = this.kwTaxLastUpdatedAt || this.selectedKeywordDetails?.taxonomy_explorer?.last_updated_at || null;
+          const loading = Boolean(this.isDetailsLoading || this.kwTaxLoading);
+          if (st && st.hasServerPayload && st.serverMatrix) {
+            const sm = st.serverMatrix;
+            return {
+              context: 'keyword', loading, lastUpdatedAt: sm.lastUpdatedAt || lastUpdatedAt,
+              tabs: [
+                { key: 'pairs', label: 'Pairs', rows: sm.pairs },
+                { key: 'triplets', label: 'Triplets', rows: sm.triplets },
+                { key: 'bridges', label: 'Anchors & Bridges', rows: sm.bridges },
+                { key: 'modifiers', label: 'Intent Modifiers', rows: sm.modifiers }
+              ],
+              fetchInspectorPins: (row) => this.kwTaxFetchMatrixPins(row)
+            };
+          }
           const baseRef = this.allCombinedPins.length ? this.allCombinedPins : (this.selectedKeywordDetails?.current_pins || []);
           const dictMap = this._kwTaxDictionaryMap();
           const serpMap = this._kwTaxSerpAnnotationStats();
           const vi = this.selectedKeywordDetails?.visual_intelligence || null;
           const intel = this.serpIntelV6;
-          const lastUpdatedAt = this.selectedKeywordDetails?.taxonomy_explorer?.last_updated_at || null;
-          const loading = Boolean(this.isDetailsLoading);
-          const st = typeof this._kwTaxStore === 'function' ? this._kwTaxStore() : null;
           const matKey = String(baseRef.length) + '|' + String(lastUpdatedAt || '') + '|' + (loading ? '1' : '0') + '|' + (this.kwTaxStoreVersion || 0);
           if (st && st.matKey === matKey && st.matRefs && st.matRefs[0] === baseRef && st.matRefs[1] === dictMap
             && st.matRefs[2] === serpMap && st.matRefs[3] === vi && st.matRefs[4] === intel && st.matSrc) {
@@ -42,10 +123,12 @@ export function getKeywordsClientMatrixAdapterMembers() {
             for (const tg of tags) {
               const d = dictMap.get(this.kwTaxSlugify(tg));
               if (!d) continue;
+              const treeStr = this._kwTaxNormalizeTreeStr(d.category_tree, d.category_tree_links || d.seo_breadcrumbs);
+              const hasMap = Boolean(d.has_taxonomy || d.mapped || d.interest_id || d.is_standalone || d.standalone_url || d.canonical_url || treeStr || d.search_volume != null || d.exact_volume != null);
               const entry = {
                 search_volume: d.search_volume ?? d.exact_volume ?? null,
-                taxonomy_status: d.taxonomy_status || (d.search_volume != null ? 'mapped' : 'pending'),
-                category_tree: this._kwTaxNormalizeTreeStr(d.category_tree, d.category_tree_links || d.seo_breadcrumbs),
+                taxonomy_status: d.taxonomy_status || (hasMap ? 'mapped' : 'pending'),
+                category_tree: treeStr,
                 parent_branch: String(d.parent_branch || '').trim(),
                 display_links: Array.isArray(d.display_links) ? d.display_links : [],
                 is_standalone: d.is_standalone === true ? true : (d.is_standalone === false ? false : undefined),
@@ -173,7 +256,8 @@ export function getKeywordsClientMatrixAdapterMembers() {
               { key: 'triplets', label: 'Triplets', rows: tripletRows },
               { key: 'bridges', label: 'Anchors & Bridges', rows: bridgeRows },
               { key: 'modifiers', label: 'Intent Modifiers', rows: modifierRows }
-            ]
+            ],
+            fetchInspectorPins: (row) => this.kwTaxFetchMatrixPins(row)
           };
           if (st) { st.matKey = matKey; st.matRefs = [baseRef, dictMap, serpMap, vi, intel]; st.matSrc = src; }
           return src;
@@ -183,6 +267,10 @@ export function getKeywordsClientMatrixAdapterMembers() {
           this.kwTaxTreeFilter = String(tree || '').trim();
           this.kwTaxPage = 1;
           this.kwTaxPinsPage = 1;
+          const st = typeof this._kwTaxStore === 'function' ? this._kwTaxStore() : null;
+          if (this.kwTaxViewMode === 'pins' && st && st.hasServerPayload && typeof this.kwTaxFetchBranchPins === 'function') {
+            this.kwTaxFetchBranchPins({ tree: this.kwTaxTreeFilter, resetPage: true });
+          }
         },
 
         onSharedMatrixFilterPattern(row) {

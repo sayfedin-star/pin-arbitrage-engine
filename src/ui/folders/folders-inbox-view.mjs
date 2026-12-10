@@ -160,7 +160,7 @@ export function getFoldersInboxViewHtml() {
                   </th>
                   <th class="p-3">Pin &amp; Seed</th>
                   <th class="p-3">Surface</th>
-                  <th class="p-3">Domain &amp; Creator</th>
+                  <th class="p-3">Domain</th>
                   <th class="p-3">Age</th>
                   <th class="p-3 text-right">Saves</th>
                   <th class="p-3 text-right">Repins</th>
@@ -193,11 +193,18 @@ export function getFoldersInboxViewHtml() {
                           <a :href="'/pin/' + item.pin_id + '?folder_id=' + encodeURIComponent(activeFolder?.id || activeFolderId || '')" class="font-semibold text-slate-900 dark:text-slate-100 hover:underline truncate block" x-text="decodeText(item.title || ('Pin #' + item.pin_id))"></a>
                           <div class="flex items-center gap-1.5 flex-wrap font-mono tabular-nums text-[10px] text-slate-500 dark:text-slate-400">
                             <span x-text="'#' + item.pin_id"></span>
+                            <span class="px-1.5 py-0.25 rounded bg-slate-100 dark:bg-slate-800 border border-slate-200 dark:border-slate-700 text-slate-700 dark:text-slate-300" x-text="formatPinCreationMethod(item)"></span>
                             <template x-if="item.seed_query">
                               <span class="px-1.5 py-0.25 rounded bg-slate-100 dark:bg-slate-800 border border-slate-200 dark:border-slate-700 text-slate-700 dark:text-slate-300 truncate max-w-[140px]" x-text="decodeText(item.seed_query)"></span>
                             </template>
                             <template x-if="item.is_linkless">
                               <span class="px-1.5 py-0.25 rounded bg-slate-100 dark:bg-slate-800 border border-slate-200 dark:border-slate-700 text-slate-600 dark:text-slate-400">Linkless</span>
+                            </template>
+                          </div>
+                          <div class="flex items-center gap-1 flex-wrap pt-0.5" x-show="getPinCleanTags(item).length > 0">
+                            <button type="button" @click="inboxFilters.q = getPinCleanTags(item)[0] || ''; loadNewbornInbox(true)" class="text-[9px] font-mono tabular-nums px-1.5 py-0.5 rounded bg-slate-100 hover:bg-slate-200 dark:bg-slate-800 dark:hover:bg-slate-700 text-slate-700 dark:text-slate-300 border border-slate-200 dark:border-slate-700 truncate max-w-[140px] cursor-pointer" x-text="decodeText(getPinCleanTags(item)[0] || '')"></button>
+                            <template x-if="getPinCleanTags(item).length > 1">
+                              <button type="button" @click.stop="openPinTagsPopover(item, $event, 'inbox')" aria-haspopup="dialog" :aria-expanded="pinTagsPopover.open && pinTagsPopover.pinId === String(item.pin_id)" class="text-[9px] font-mono tabular-nums font-semibold px-1.5 py-0.5 rounded bg-slate-100 hover:bg-slate-200 dark:bg-slate-800 dark:hover:bg-slate-700 text-slate-700 dark:text-slate-300 border border-slate-200 dark:border-slate-700 cursor-pointer" :title="'Show ' + (getPinCleanTags(item).length - 1) + ' more annotations'" x-text="'+' + (getPinCleanTags(item).length - 1)"></button>
                             </template>
                           </div>
                         </div>
@@ -206,13 +213,10 @@ export function getFoldersInboxViewHtml() {
                     <td class="p-3">
                       <span class="px-2 py-0.5 rounded bg-slate-100 dark:bg-slate-800 border border-slate-200 dark:border-slate-700 text-[10px] text-slate-700 dark:text-slate-300" x-text="formatInboxSurfaceLabel(item.first_surface)"></span>
                     </td>
-                    <td class="p-3 font-sans">
-                      <div class="flex flex-col gap-0.5 max-w-[150px]">
-                        <span class="font-mono tabular-nums text-[11px] text-slate-900 dark:text-slate-100 truncate" x-text="item.clean_domain || item.domain || 'linkless'"></span>
-                        <span class="text-[11px] text-slate-500 dark:text-slate-400 truncate" x-text="item.effective_creator_username ? ('@' + item.effective_creator_username) : '—'"></span>
-                      </div>
+                    <td class="p-3 font-mono tabular-nums">
+                      <span class="text-[11px] text-slate-900 dark:text-slate-100 truncate max-w-[150px] block" x-text="isLinklessVacuumDomain(item.clean_domain || item.domain) ? 'Linkless' : (item.clean_domain || item.domain)"></span>
                     </td>
-                    <td class="p-3 text-slate-700 dark:text-slate-300" x-text="formatUniversalAge(item.age_days)"></td>
+                    <td class="p-3 text-slate-700 dark:text-slate-300" x-text="formatUniversalAge(item.age_days ?? item.pin_age_days ?? item.created_at_pinterest)"></td>
                     <td class="p-3 text-right font-semibold text-slate-900 dark:text-slate-100" x-text="item.save_count == null ? '—' : formatNumber(item.save_count)"></td>
                     <td class="p-3 text-right text-slate-700 dark:text-slate-300" x-text="item.repin_count == null ? '—' : formatNumber(item.repin_count)"></td>
                     <td class="p-3 text-right">
@@ -265,6 +269,19 @@ export function getFoldersInboxViewHtml() {
               <button type="button" :disabled="inboxCurrentPage() >= inboxTotalPages()" @click="setInboxPage(inboxCurrentPage() + 1)" class="px-2.5 py-1 rounded-lg border border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-900 disabled:opacity-40 cursor-pointer hover:bg-slate-100 dark:hover:bg-slate-800">Next</button>
             </div>
           </div>
+          <template x-if="pinTagsPopover.open && pinTagsPopover.mode === 'inbox' && pinTagsPopover.tags.length > 0">
+            <div @click.outside="closePinTagsPopover()" @keydown.escape.window="closePinTagsPopover()" role="dialog" aria-label="Additional visual annotations" class="fixed z-50 w-64 rounded-xl bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-700 shadow-2xl p-3 space-y-2" :style="{ left: pinTagsPopover.x + 'px', top: pinTagsPopover.y + 'px' }">
+              <div class="flex items-center justify-between gap-2 pb-1.5 border-b border-slate-200 dark:border-slate-800">
+                <span class="text-[10px] font-mono uppercase tracking-wider font-semibold text-slate-600 dark:text-slate-400" x-text="pinTagsPopover.tags.length + ' more annotations'"></span>
+                <button type="button" @click="closePinTagsPopover()" aria-label="Close annotations popover" class="inline-flex items-center justify-center w-6 h-6 rounded-lg text-slate-500 hover:text-slate-900 dark:hover:text-slate-100 hover:bg-slate-100 dark:hover:bg-slate-800 cursor-pointer">&times;</button>
+              </div>
+              <div class="flex flex-wrap gap-1 max-h-36 overflow-y-auto">
+                <template x-for="ptag in pinTagsPopover.tags" :key="ptag">
+                  <button type="button" @click="inboxFilters.q = ptag; loadNewbornInbox(true); closePinTagsPopover()" class="px-2 py-0.5 rounded-md text-[10px] font-mono bg-slate-100 hover:bg-slate-200 dark:bg-slate-800 dark:hover:bg-slate-700 text-slate-700 dark:text-slate-300 border border-slate-200 dark:border-slate-700 cursor-pointer" x-text="decodeText(ptag)"></button>
+                </template>
+              </div>
+            </div>
+          </template>
         </section>
 
       </div>`;

@@ -11,6 +11,7 @@ const TAB_BTN = 'px-3 py-2 rounded-xl text-xs font-semibold transition inline-fl
 const SCOPE_BTN = 'px-3 py-1.5 rounded-xl text-xs font-semibold transition cursor-pointer inline-flex items-center gap-1.5 border kw-rf';
 const NB_PILL = 'px-2.5 py-1 rounded-lg text-[11px] font-medium transition cursor-pointer border kw-rf kw-n';
 const SEL_CLS = 'px-2.5 py-1.5 rounded-xl kw-s kw-t text-xs font-medium cursor-pointer kw-rf';
+const SVG_CAL = '<svg class="w-2.5 h-2.5 shrink-0" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect width="18" height="18" x="3" y="4" rx="2"/><path d="M16 2v4M8 2v4M3 10h18"/></svg>';
 
 export function renderSerpStudioMatrixTab() {
   return `${renderSerpStudioToolbar()}
@@ -124,20 +125,13 @@ export function renderSerpStudioMatrixTab() {
                           <template x-if="pin.is_newborn">
                             <span class="px-1.5 py-0.2 rounded text-[9px] font-semibold kw-em shrink-0">NEWBORN</span>
                           </template>
-                          <template x-if="pin.metadata?.pinner || pin.creator_username">
-                            <span class="inline-flex items-center gap-1 truncate max-w-[130px]">
-                              <template x-if="pin.metadata?.pinner?.image_small_url">
-                                <img :src="safeUrl(pin.metadata.pinner.image_small_url)" alt="" class="w-3 h-3 rounded-full object-cover shrink-0">
-                              </template>
-                              <span class="truncate" x-text="decodeText(pin.metadata?.pinner?.full_name || ('@' + (pin.metadata?.pinner?.username || pin.creator_username)))"></span>
-                            </span>
+                          <template x-if="pin.is_related || pin.surface === 'related' || pin.source === 'related'">
+                            <span class="px-1.5 py-0.2 rounded text-[9px] font-semibold kw-p shrink-0">Related</span>
                           </template>
-                          <template x-if="getNonStandardFormatBadge(pin)">
-                            <span class="px-1.5 py-0.2 rounded text-[9px] kw-n font-semibold border shrink-0" :class="getPinMethodBadgeClass(pin)" x-text="getNonStandardFormatBadge(pin)"></span>
-                          </template>
+                          <span class="px-1.5 py-0.2 rounded text-[9px] kw-n border kw-p shrink-0" x-text="formatPinCreationMethod(pin)"></span>
                           <template x-if="getPinCreatedDate(pin) || pin.age_days != null || pin.pin_age_days != null">
                             <span class="inline-flex items-center gap-0.5 text-[9px] shrink-0" :title="'Created: ' + formatPinCreated(pin)">
-                              <i data-lucide="calendar" class="w-2.5 h-2.5 shrink-0" aria-hidden="true"></i>
+                              ${SVG_CAL}
                               <span x-text="formatNewbornAge(pin) || formatPinCreated(pin)"></span>
                             </span>
                           </template>

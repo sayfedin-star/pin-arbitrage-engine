@@ -3,6 +3,7 @@
  */
 const CARD_ACT = 'inline-flex items-center justify-center w-7 h-7 rounded-lg kw-ico focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-slate-400';
 const PAGE_ICON = 'inline-flex items-center justify-center w-8 h-8 rounded-lg kw-btn disabled:opacity-40 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-slate-400';
+const SVG_CAL = '<svg class="w-2.5 h-2.5 shrink-0" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect width="18" height="18" x="3" y="4" rx="2"/><path d="M16 2v4M8 2v4M3 10h18"/></svg>';
 
 export function renderSerpStudioMatrixCards() {
   return `        <!-- VIEW MODE 2: CARDS VIEW -->
@@ -28,6 +29,9 @@ export function renderSerpStudioMatrixCards() {
                         <template x-if="pin.is_newborn">
                           <span class="px-2 py-0.5 rounded-lg kw-em kw-n font-bold text-[10px]">NEWBORN</span>
                         </template>
+                        <template x-if="pin.is_related || pin.surface === 'related' || pin.source === 'related'">
+                          <span class="px-2 py-0.5 rounded-lg bg-slate-900/90 text-slate-100 kw-n font-bold text-[10px]">RELATED</span>
+                        </template>
                         <template x-if="pin.rank_position != null">
                           <span class="px-2 py-0.5 rounded-lg bg-slate-950/85 text-white kw-n font-bold text-[10px]" x-text="'Auth #' + pin.rank_position"></span>
                         </template>
@@ -42,23 +46,16 @@ export function renderSerpStudioMatrixCards() {
                         <span class="text-slate-300 text-[9px] font-normal" x-text="'(Was #' + (pin.last_known_rank ?? pin.last_known_guest_rank ?? '?') + ')'"></span>
                       </div>
                     </template>
-                    <template x-if="getNonStandardFormatBadge(pin)">
-                      <div class="absolute top-2.5 right-2.5 px-2 py-0.5 rounded-md bg-slate-950/75 text-[10px] kw-n text-slate-200 uppercase"
-                           x-text="getNonStandardFormatBadge(pin)"></div>
-                    </template>
                   </a>
 
                   <div class="space-y-1">
                     <a :href="getPinDossierUrl(pin)" @click.stop class="text-xs font-semibold kw-i hover:underline line-clamp-2 leading-snug block" title="Open Dedicated Pin Intelligence" x-text="decodeText(pin.title || 'Untitled Pin')"></a>
-                    <div class="flex items-center gap-1.5 text-[10px] kw-n">
-                      <a :href="getPinDossierUrl(pin)" @click.stop class="kw-m hover:underline truncate" x-text="decodeText(pin.board_name || pin.metadata?.board_name || ('ID: ' + pin.pin_id))"></a>
-                      <template x-if="getNonStandardFormatBadge(pin)">
-                        <span class="px-1.5 py-0.2 rounded text-[8px] kw-n font-semibold border shrink-0" :class="getPinMethodBadgeClass(pin)" x-text="getNonStandardFormatBadge(pin)"></span>
-                      </template>
-                      <template x-if="formatPinAge(pin)">
+                    <div class="flex items-center flex-wrap gap-1.5 text-[10px] kw-n">
+                      <span class="px-1.5 py-0.2 rounded text-[9px] kw-n border kw-p shrink-0" x-text="formatPinCreationMethod(pin)"></span>
+                      <template x-if="formatNewbornAge(pin) || formatPinAge(pin)">
                         <span class="inline-flex items-center gap-0.5 kw-m text-[9px] shrink-0" :title="'Created: ' + formatPinCreated(pin)">
-                          <i data-lucide="calendar" class="w-2.5 h-2.5 shrink-0" aria-hidden="true"></i>
-                          <span x-text="formatPinAge(pin)"></span>
+                          ${SVG_CAL}
+                          <span x-text="formatNewbornAge(pin) || formatPinAge(pin)"></span>
                         </span>
                       </template>
                     </div>
@@ -90,7 +87,7 @@ export function renderSerpStudioMatrixCards() {
                   </div>
 
                   <div class="flex items-center justify-between text-[11px] kw-m pt-1" @click.stop>
-                    <span class="truncate max-w-[110px] kw-n text-[10px]" x-text="pin.clean_domain || pin.domain || 'Pinterest'"></span>
+                    <span class="truncate max-w-[110px] kw-n text-[10px]" x-text="pin.clean_domain || pin.domain || 'Linkless'"></span>
                     <div class="flex items-center gap-1">
                       <template x-if="pin.is_newborn">
                         <div class="inline-flex items-center gap-1">
