@@ -7,7 +7,11 @@
  */
 
 import { chunkArray } from '../utils.mjs';
-import { sanitizeDestinationUrl, canonicalizeArticleUrlForCount, fetchUrlGlobalSaves } from '../core/pinterest/index.mjs';
+import { sanitizeDestinationUrl } from '../core/pinterest/index.mjs';
+import {
+  normalizeExactPinUrlForCount,
+  canonicalizeArticleUrlForCount
+} from '../core/pinterest/urls.mjs';
 import {
   apiOk,
   apiError,
@@ -22,7 +26,8 @@ import {
   verifySameOriginBrowserOrApiRequest,
   enforceBatchGlobalSavesRateLimit,
   queryDbCachedUrlGlobalSaves,
-  persistUrlGlobalSavesWriteBack
+  persistUrlGlobalSavesWriteBack,
+  reconcileArticleUrlGlobalSaves
 } from './urls-global-saves-guards.mjs';
 
 export {
@@ -44,27 +49,30 @@ export async function urlGlobalSavesRoutesPlugin(app) {
     if (!rawUrl) {
       return apiError('BAD_REQUEST', 'Missing url query parameter', 400, null, null, reply);
     }
+    const { sql = null } = paeApi;
+    const exactUrl = normalizeExactPinUrlForCount(rawUrl);
     const cleanUrl = sanitizeDestinationUrl(rawUrl);
-    if (!cleanUrl) {
+    if (!cleanUrl || !exactUrl) {
       return apiError('BAD_REQUEST', 'Invalid destination url', 400, null, null, reply);
     }
 
     try {
-      const fetchRes = await fetchUrlGlobalSaves(cleanUrl);
+      const fetchRes = await reconcileArticleUrlGlobalSaves(sql, exactUrl, { persist: false });
       const count = Number(fetchRes?.count || 0);
       if (fetchRes && fetchRes.ok) {
         // [INVARIANT: READ-ONLY-GET-SAFE] Never persist DB mutations inside GET /api/urls/global-saves
         return apiOk({
-          url: cleanUrl,
+          url: exactUrl,
           count,
-          global_saves: count
+          global_saves: count,
+          variants: fetchRes.variants || []
         }, 200, 86400, null, reply);
       }
       return apiError(
         'URL_SAVES_FETCH_FAILED',
         fetchRes?.error || 'Failed to fetch URL global saves.',
         502,
-        { url: cleanUrl, count: 0, global_saves: 0 },
+        { url: exactUrl, count: 0, global_saves: 0 },
         null,
         reply
       );
@@ -73,7 +81,7 @@ export async function urlGlobalSavesRoutesPlugin(app) {
         'FETCH_FAILED',
         redactSecrets(err?.message || String(err)),
         500,
-        { url: cleanUrl, count: 0, global_saves: 0 },
+        { url: exactUrl, count: 0, global_saves: 0 },
         null,
         reply
       );
@@ -108,18 +116,25 @@ export async function urlGlobalSavesRoutesPlugin(app) {
 
     const rawList = Array.isArray(body?.urls) ? body.urls : (Array.isArray(body?.destination_urls) ? body.destination_urls : []);
     const canonicalToRawMap = new Map();
+    const canonicalToExactMap = new Map();
     const cleanUrls = [];
     for (const rawItem of rawList) {
       const rawStr = typeof rawItem === 'string' ? rawItem : '';
       const sanitized = sanitizeDestinationUrl(rawStr);
-      const canonical = canonicalizeArticleUrlForCount(rawStr) || sanitized;
+      const exact = normalizeExactPinUrlForCount(rawStr) || sanitized;
+      const canonical = canonicalizeArticleUrlForCount(rawStr) || exact;
       if (!canonical) continue;
       if (!canonicalToRawMap.has(canonical)) {
         if (cleanUrls.length >= 15) continue;
         canonicalToRawMap.set(canonical, new Set([canonical]));
+        canonicalToExactMap.set(canonical, new Set());
         cleanUrls.push(canonical);
       }
       if (sanitized) canonicalToRawMap.get(canonical).add(sanitized);
+      if (exact) {
+        canonicalToRawMap.get(canonical).add(exact);
+        canonicalToExactMap.get(canonical).add(exact);
+      }
     }
 
     if (cleanUrls.length === 0) {
@@ -149,7 +164,14 @@ export async function urlGlobalSavesRoutesPlugin(app) {
       const URL_FETCH_CONCURRENCY = 8;
       const fetchResults = [];
       for (const chunk of chunkArray(uncached, URL_FETCH_CONCURRENCY)) {
-        const chunkRes = await Promise.allSettled(chunk.map(u => fetchUrlGlobalSaves(u)));
+        const chunkRes = await Promise.allSettled(chunk.map((u) => {
+          const exactSet = Array.from(canonicalToExactMap.get(u) || []);
+          const primaryExact = exactSet[0] || u;
+          return reconcileArticleUrlGlobalSaves(sql, primaryExact, {
+            extraExactUrls: exactSet.slice(1),
+            persist: false
+          });
+        }));
         fetchResults.push(...chunkRes);
       }
 
@@ -158,13 +180,20 @@ export async function urlGlobalSavesRoutesPlugin(app) {
         const res = fetchResults[i];
         if (res.status === 'fulfilled' && res.value?.ok) {
           const count = Number(res.value.count || 0);
-          const resolvedUrl = canonicalizeArticleUrlForCount(res.value.url || targetUrl) || targetUrl;
+          const resolvedUrl = canonicalizeArticleUrlForCount(res.value.canonical_url || targetUrl) || targetUrl;
           results[targetUrl] = count;
           results[resolvedUrl] = count;
           for (const rawAlias of (canonicalToRawMap.get(targetUrl) || [])) {
             results[rawAlias] = count;
           }
-          writeBackEntries.push({ url: resolvedUrl, count });
+          for (const queriedUrl of (res.value.queried_urls || [])) {
+            results[queriedUrl] = count;
+          }
+          writeBackEntries.push({
+            url: resolvedUrl,
+            exactUrls: Array.from(new Set([...(canonicalToExactMap.get(targetUrl) || []), ...(res.value.queried_urls || [])])),
+            count
+          });
         } else {
           results[targetUrl] = 0;
           for (const rawAlias of (canonicalToRawMap.get(targetUrl) || [])) {

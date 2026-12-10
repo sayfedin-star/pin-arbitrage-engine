@@ -5,10 +5,18 @@
  * and pin.it Shortlink Redirect Resolver.
  */
 
+import { TtlSingleflightCache } from '../../lib/ttl-cache.mjs';
 import { sanitizeDestinationUrl, sanitizeHttpUrl } from '../../domain/wire-sanitizer.mjs';
 import { PINTEREST_PAGE_HEADERS, getDefaultDispatcher, pinterestFetch } from './client.mjs';
 
 const MAX_COUNT_JSON_BYTES = 2 * 1024 * 1024;
+const URL_SAVES_CACHE_TTL_MS = 6 * 60 * 60 * 1000;
+
+const urlSavesMemoryCache = new TtlSingleflightCache({
+  maxEntries: 2000,
+  maxBytes: 4 * 1024 * 1024,
+  defaultTtlMs: URL_SAVES_CACHE_TTL_MS
+});
 
 async function readBoundedResponseText(res, maxBytes = MAX_COUNT_JSON_BYTES) {
   const rawContentLength = typeof res.headers?.get === 'function' ? res.headers.get('content-length') : null;
@@ -55,8 +63,34 @@ async function readBoundedResponseText(res, maxBytes = MAX_COUNT_JSON_BYTES) {
 }
 
 /**
- * Canonicalizes destination article URLs specifically for api.pinterest.com/v1/urls/count.json
- * Guarantees clean string-indexed key matching on Pinterest, defusing the 100% UTM Poisoning Trap.
+ * Normalizes a pin's exact outbound destination URL for `api.pinterest.com/v1/urls/count.json`
+ * WITHOUT stripping `?query` parameters or `#hash` fragments (e.g. `/#more-3465` preserved verbatim).
+ * Lowercases scheme + hostname, strips default `:80`/`:443`, and preserves exact pathname & trailing slash.
+ */
+export function normalizeExactPinUrlForCount(rawUrl) {
+  if (!rawUrl || typeof rawUrl !== 'string') return '';
+  const sanitized = sanitizeDestinationUrl(rawUrl) || '';
+  if (!sanitized) return '';
+  try {
+    const parsed = new URL(sanitized);
+    if (parsed.protocol !== 'http:' && parsed.protocol !== 'https:') return '';
+    const proto = parsed.protocol.toLowerCase();
+    const hostname = parsed.hostname.toLowerCase();
+    const port = parsed.port && !((proto === 'http:' && parsed.port === '80') || (proto === 'https:' && parsed.port === '443'))
+      ? `:${parsed.port}`
+      : '';
+    const auth = parsed.username
+      ? `${parsed.username}${parsed.password ? `:${parsed.password}` : ''}@`
+      : '';
+    return `${proto}//${auth}${hostname}${port}${parsed.pathname}${parsed.search}${parsed.hash}`;
+  } catch (_) {
+    return sanitized;
+  }
+}
+
+/**
+ * Canonicalizes destination article URLs for article-level grouping lookups.
+ * Strips `#hash` fragments and known tracking/UTM parameters while lowercasing host.
  */
 export function canonicalizeArticleUrlForCount(rawUrl) {
   if (!rawUrl || typeof rawUrl !== 'string') return '';
@@ -86,65 +120,93 @@ export function canonicalizeArticleUrlForCount(rawUrl) {
 }
 
 /**
- * Queries the global Pinterest save counter for any article destination URL via urls/count.json
- * Defuses 100% UTM Poisoning Trap via deep URL canonicalization.
- * Unpacks JSONP callback receiveCount({...}) safely via regex.
+ * Queries the global Pinterest save counter for an exact destination URL via urls/count.json.
+ * Preserves exact pathname, trailing slash, `?query`, and `#hash` verbatim and keys
+ * `urlSavesMemoryCache` strictly by `exactUrl`.
  *
- * @param {string} rawUrl - Target article URL
+ * @param {string} rawUrl - Target exact pin destination URL
  * @param {object} [options]
- * @returns {Promise<{ ok: boolean, url: string, count: number, error?: string }>}
+ * @returns {Promise<{ ok: boolean, url: string, echoed_url?: string|null, count: number, error?: string }>}
  */
 export async function fetchUrlGlobalSaves(rawUrl, options = {}) {
-  const cleanUrl = canonicalizeArticleUrlForCount(rawUrl);
-  if (!cleanUrl) {
+  const exactUrl = normalizeExactPinUrlForCount(rawUrl);
+  if (!exactUrl) {
     return { ok: false, url: '', count: 0, error: 'invalid_url' };
   }
-  const endpoint = `https://api.pinterest.com/v1/urls/count.json?url=${encodeURIComponent(cleanUrl)}`;
-  const dispatcher = options.dispatcher || getDefaultDispatcher(endpoint);
-  const timeoutMs = options.timeoutMs || 8000;
 
-  try {
-    const res = await pinterestFetch(endpoint, {
-      zone: 'ZERO_COOKIE',
-      headers: {
-        ...PINTEREST_PAGE_HEADERS
-      },
-      timeoutMs,
-      signal: options.signal,
-      ...(options.circuitBreaker !== undefined ? { circuitBreaker: options.circuitBreaker } : {}),
-      dispatcher
-    });
-
-    if (!res.ok) {
-      if (res.body) await res.body.cancel().catch(() => {});
-      return { ok: false, url: cleanUrl, count: 0, status: res.status, error: `http_${res.status}` };
-    }
-
-    const bodyRead = await readBoundedResponseText(res, MAX_COUNT_JSON_BYTES);
-    if (!bodyRead.ok) {
-      return { ok: false, url: cleanUrl, count: 0, error: bodyRead.error };
-    }
-    const text = bodyRead.text;
-    const match = text.match(/receiveCount\(\s*(\{[\s\S]*\})\s*\)/);
-    let count = 0;
-    if (match && match[1]) {
-      try {
-        const parsed = JSON.parse(match[1]);
-        count = Number(parsed.count || 0);
-        return { ok: true, url: cleanUrl, count: Number.isFinite(count) ? count : 0 };
-      } catch (_) {}
-    }
+  const bypassCache = Boolean(options.bypassCache || options.force);
+  const executeFetch = async () => {
+    const endpoint = `https://api.pinterest.com/v1/urls/count.json?url=${encodeURIComponent(exactUrl)}`;
+    const dispatcher = options.dispatcher || getDefaultDispatcher(endpoint);
+    const timeoutMs = options.timeoutMs || 8000;
 
     try {
-      const parsed = JSON.parse(text);
-      count = Number(parsed.count || 0);
-      return { ok: true, url: cleanUrl, count: Number.isFinite(count) ? count : 0 };
-    } catch (_) {}
+      const res = await pinterestFetch(endpoint, {
+        zone: 'ZERO_COOKIE',
+        headers: {
+          ...PINTEREST_PAGE_HEADERS
+        },
+        timeoutMs,
+        signal: options.signal,
+        ...(options.circuitBreaker !== undefined ? { circuitBreaker: options.circuitBreaker } : {}),
+        dispatcher
+      });
 
-    return { ok: false, url: cleanUrl, count: 0, error: 'jsonp_parse_failed' };
-  } catch (err) {
-    return { ok: false, url: cleanUrl, count: 0, error: err.message };
+      if (!res.ok) {
+        if (res.body) await res.body.cancel().catch(() => {});
+        return { ok: false, url: exactUrl, count: 0, status: res.status, error: `http_${res.status}` };
+      }
+
+      const bodyRead = await readBoundedResponseText(res, MAX_COUNT_JSON_BYTES);
+      if (!bodyRead.ok) {
+        return { ok: false, url: exactUrl, count: 0, error: bodyRead.error };
+      }
+      const text = bodyRead.text;
+      const parsePayload = (rawJson) => {
+        const parsed = JSON.parse(rawJson);
+        const count = Number(parsed?.count || 0);
+        const echoedRaw = typeof parsed?.url === 'string' && parsed.url.trim() ? parsed.url.trim() : '';
+        const echoedUrl = echoedRaw ? (normalizeExactPinUrlForCount(echoedRaw) || echoedRaw) : null;
+        return {
+          ok: true,
+          url: exactUrl,
+          echoed_url: echoedUrl,
+          count: Number.isFinite(count) && count >= 0 ? count : 0
+        };
+      };
+
+      const match = text.match(/receiveCount\(\s*(\{[\s\S]*\})\s*\)/);
+      if (match && match[1]) {
+        try {
+          return parsePayload(match[1]);
+        } catch (_) {}
+      }
+
+      try {
+        return parsePayload(text);
+      } catch (_) {}
+
+      return { ok: false, url: exactUrl, count: 0, error: 'jsonp_parse_failed' };
+    } catch (err) {
+      return { ok: false, url: exactUrl, count: 0, error: err.message };
+    }
+  };
+
+  if (options.signal || options.circuitBreaker !== undefined) {
+    if (!bypassCache) {
+      const cached = urlSavesMemoryCache.get(exactUrl);
+      if (cached && cached.ok) return { ...cached };
+    }
+    const fresh = await executeFetch();
+    if (fresh.ok) urlSavesMemoryCache.set(exactUrl, fresh);
+    return fresh;
   }
+
+  const resolved = await urlSavesMemoryCache.getOrFetch(exactUrl, executeFetch, {
+    forceRefresh: bypassCache,
+    shouldCache: (val) => Boolean(val && val.ok)
+  });
+  return resolved ? { ...resolved } : { ok: false, url: exactUrl, count: 0, error: 'fetch_failed' };
 }
 
 /**

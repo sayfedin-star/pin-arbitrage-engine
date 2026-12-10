@@ -21,10 +21,11 @@ import {
   sanitizeHttpUrl
 } from '../../domain/wire-sanitizer.mjs';
 import {
-  repoSafeIsoDate, decodeOptionalText,
+  repoSafeIsoDate, decodeOptionalText, sanitizeSeoDescriptionText,
   normalizeMetadata, sanitizeDossierSnapMeta, sanitizeWireUrlOrRelativePath,
   normalizeVisualAnnotations, resolveBestCanonicalMethod, synthesizeCanonicalMasterRecord
 } from './dossier-normalizers.mjs';
+import { buildPinCategoryRows } from './dossier-taxonomy.mjs';
 import { buildDomainSummaryPayload } from './dossier-domain-summary.mjs';
 import { buildDossierSnapshotsAndTrajectory, projectCanonicalDailyRow } from './dossier-trajectory.mjs';
 import { pickFirstPositiveRank, buildCreatorSummaryPayload } from './dossier-creator-context.mjs';
@@ -266,6 +267,16 @@ export function buildUnifiedDossier({
   const detailedAnnotations = buildDetailedAnnotations({
     finalVisualAnnotations, masterTags, newbornContextRow, snapMeta, hubSerpRows, pin
   });
+  const cleanedSeoDesc = seo?.seo_description ? sanitizeSeoDescriptionText(seo.seo_description) : '';
+  const finalSeo = {
+    ...seo,
+    seo_description: (cleanedSeoDesc && cleanedSeoDesc !== creativeDescription.trim()) ? cleanedSeoDesc : null,
+    pin_category_rows: buildPinCategoryRows({
+      taxonomyCacheRows: pin?.taxonomy_cache_rows ?? null,
+      visualAnnotations: finalVisualAnnotations,
+      detailedAnnotations
+    })
+  };
 
   const reactionsSum = Object.entries(reactionsBreakdownObj).reduce((acc, [k, v]) => {
     if (k === 'total') return acc;
@@ -329,14 +340,16 @@ export function buildUnifiedDossier({
     return min === null ? pos : Math.min(min, pos);
   }, null);
 
-  const relatedRaw = relatedPinsContext || buildEmptyRelatedPinsContext(cleanPinId);
+  const emptyRelated = buildEmptyRelatedPinsContext(cleanPinId);
+  const relatedRaw = relatedPinsContext || emptyRelated;
   const relatedPinsPayload = {
     seed_status: relatedRaw.seed_status || 'not_seeded',
     last_crawled_at: relatedRaw.last_crawled_at || null,
     total_related_pins: Number(relatedRaw.total_related_pins || 0),
-    fresh_30d_count: Number(relatedRaw.fresh_30d_count ?? relatedRaw.arbitrage_summary?.fresh_candidate_count ?? 0),
+    fresh_30d_count: Number(relatedRaw.fresh_30d_count ?? relatedRaw.summary?.fresh_30d_count ?? 0),
     launch_url: relatedRaw.launch_url || `/api/pins/${cleanPinId}/related-pins/crawl`,
-    arbitrage_summary: relatedRaw.arbitrage_summary || null,
+    summary: relatedRaw.summary || emptyRelated.summary,
+    arbitrage_summary: null,
     nodes: Array.isArray(relatedRaw.nodes) ? relatedRaw.nodes : [],
     reverse_edges: Array.isArray(relatedRaw.reverse_edges) ? relatedRaw.reverse_edges : []
   };
@@ -405,7 +418,7 @@ export function buildUnifiedDossier({
       is_day1_baseline: isDay1Baseline,
       _trajectoryStale24h: isTrajectoryStale24h
     },
-    seo,
+    seo: finalSeo,
     creator_summary: creatorSummary,
     domain_summary: domainSummary,
     dual_serp: {

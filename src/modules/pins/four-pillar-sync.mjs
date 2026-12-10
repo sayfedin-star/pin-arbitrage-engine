@@ -11,6 +11,9 @@ import { toNullableNonNegNum as parseOptionalNonNegNum } from '../../lib/validat
 import { calculateDailyVelocity, isRepinHydrationJump, detectHydrationJump } from '../../lib/math.mjs';
 import { sanitizeVisualAnnotations } from '../../domain/pin-intelligence.mjs';
 import { normalizeCanonicalCreationMethod } from '../../domain/normalizers.mjs';
+import { normalizeExactPinUrlForCount } from '../../core/pinterest/urls.mjs';
+import { checkPinterestCircuitBreaker } from '../../http/security-and-response.mjs';
+import { reconcileArticleUrlGlobalSaves } from '../../routes/urls-global-saves-guards.mjs';
 import { fetchUniversalPinDossier } from './dossier-reader.mjs';
 import { ingestPinsBatch } from './repository.mjs';
 import { extractCanonicalUmpFields, safeParseIsoTimestamp } from './ingest-normalizer.mjs';
@@ -382,6 +385,23 @@ export async function syncPinAcrossAllFourPillars({
     : (typeof dbSql.transaction === 'function'
       ? await dbSql.transaction(executeFourPillarSync)
       : await executeFourPillarSync(dbSql));
+
+  // 4. Reconcile exact outbound URL & article-level Pinterest URL saves (non-fatal, api CB gated)
+  const rawOutboundUrl = scrapedPin.link || scrapedPin.destination_url || canonicalUmpFields.destination_url || '';
+  const exactOutboundUrl = !canonicalUmpFields.is_linkless ? normalizeExactPinUrlForCount(rawOutboundUrl) : '';
+  if (exactOutboundUrl) {
+    try {
+      const apiCb = await checkPinterestCircuitBreaker(env, 'api');
+      if (!apiCb?.active) {
+        await reconcileArticleUrlGlobalSaves(dbSql, exactOutboundUrl, {
+          persist: true,
+          timeoutMs: 5000
+        });
+      }
+    } catch (_) {
+      // Non-fatal: dossier refresh still succeeds even if api.pinterest.com/v1/urls/count.json is unavailable
+    }
+  }
 
   const refreshedDossier = await fetchUniversalPinDossierFn({ sql: dbSql, pinId: cleanPinId, workspaceId, ctx, env });
 
