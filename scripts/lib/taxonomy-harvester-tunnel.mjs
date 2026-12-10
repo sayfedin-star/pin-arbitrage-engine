@@ -82,10 +82,7 @@ function probeTcpPort(host, port, timeoutMs = 500) {
 }
 
 function waitMs(ms) {
-  return new Promise((resolve) => {
-    const t = setTimeout(resolve, ms);
-    t.unref?.();
-  });
+  return new Promise((resolve) => setTimeout(resolve, ms));
 }
 
 function removePidFileSafe(pidFile) {
@@ -143,9 +140,12 @@ export async function withManagedCloudflaredTunnel(fn, opts = {}) {
     process.off('SIGTERM', syncForceKill);
     process.off('SIGINT', syncForceKill);
     if (!exited) {
+      let graceTimer = null;
       const exitPromise = new Promise((resolve) => child.once('exit', resolve));
+      const gracePromise = new Promise((resolve) => { graceTimer = setTimeout(resolve, killGraceMs); });
       try { child.kill('SIGTERM'); } catch (_) {}
-      if (!exited) await Promise.race([exitPromise, waitMs(killGraceMs)]);
+      if (!exited) await Promise.race([exitPromise, gracePromise]);
+      clearTimeout(graceTimer);
       if (!exited) {
         try { child.kill('SIGKILL'); } catch (_) {}
       }
