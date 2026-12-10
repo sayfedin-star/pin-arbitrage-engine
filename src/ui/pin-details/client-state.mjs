@@ -3,6 +3,8 @@
  * (`src/ui/pin-details/client-state.mjs`)
  */
 
+import { getPinDetailsClientTaxonomyMembers } from './client-taxonomy.mjs';
+
 export function getPinDetailsClientStateMembers() {
   return `        ...window.PAE.createStudioBaseMethods({
           defaultColorFallback: '#94a3b8',
@@ -10,6 +12,8 @@ export function getPinDetailsClientStateMembers() {
           confirmMethodName: '_confirmAction',
           onToggleSidebar() { this._refreshIcons(); }
         }),
+        ...window.PAE.createVisualFeedMixin({ toastMethodName: 'showToast' }),
+${getPinDetailsClientTaxonomyMembers()},
         pinId,
         isSidebarCollapsed: (() => {
           try {
@@ -68,6 +72,8 @@ export function getPinDetailsClientStateMembers() {
         },
         realWidth: 0,
         realHeight: 0,
+        pinIdCopied: false,
+        _pinIdCopyTimer: null,
         isDeleting: false,
         isSyncing: false,
         isLaunchingRelatedFleet: false,
@@ -129,6 +135,18 @@ export function getPinDetailsClientStateMembers() {
             successMessage: label + ' copied to clipboard',
             errorMessage: 'Failed to copy ' + label
           });
+        },
+
+        copyPinId() {
+          if (!this.pinId) return;
+          this.copyText(String(this.pinId), 'Pin ID #' + this.pinId);
+          this.pinIdCopied = true;
+          if (this._pinIdCopyTimer && typeof clearTimeout === 'function') {
+            clearTimeout(this._pinIdCopyTimer);
+          }
+          if (typeof setTimeout === 'function') {
+            this._pinIdCopyTimer = setTimeout(() => { this.pinIdCopied = false; }, 1800);
+          }
         },
 
         copyUrl(url) {

@@ -1,30 +1,40 @@
 /**
- * Pin Details Client App — Related Pins Interactive Sort, Filter & Pagination Helpers
- * (`src/ui/pin-details/client-related.mjs`, <= 160 LOC)
+ * Pin Details Client App — Related Pins V6 Composable Filters, Multi-Select & Bulk Track
+ * (`src/ui/pin-details/client-related.mjs`, < 320 LOC)
  */
 
 export function getPinDetailsClientRelatedMembers() {
   return `        relatedSearchQuery: '',
         relatedLinkFilter: 'all',
-        relatedEngineFilter: 'all',
-        relatedSortBy: 'saves',
+        relatedMinAgeDays: '',
+        relatedMaxAgeDays: '',
+        relatedAgeMinStrict: false,
+        relatedMinSaves: '',
+        relatedMinRepins: '',
+        relatedSortBy: 'velocity',
         relatedPage: 1,
         relatedPageSize: 25,
         trackingRelatedPinIds: {},
+        relatedSelectedIds: [],
+        isBulkTrackingRelated: false,
+
+        getRelatedNodeId(node) {
+          return String(node?.pin_id || node?.candidate_pin_id || '').trim();
+        },
+
+        isRelatedNodeTracked(node) {
+          return Boolean(node && (node.is_tracked === true || node.is_watchlisted === true || node.has_dossier === true));
+        },
 
         isTrackingRelatedPin(pinIdVal) {
           const k = String(pinIdVal || '').trim();
           return Boolean(k && this.trackingRelatedPinIds[k]);
         },
 
-        _matchesRelatedEngine(node, filterKey) {
-          if (!filterKey || filterKey === 'all') return true;
-          const eng = String(node?.provenance_engine || '').trim().toLowerCase();
-          if (filterKey === 'recgpt') return eng.includes('recgpt');
-          if (filterKey === 'navboost') return eng.includes('navboost');
-          if (filterKey === 'two_tower') return eng.includes('two_tower') || eng.includes('two-tower') || eng.includes('twotower');
-          if (filterKey === 'randomwalk') return eng.includes('randomwalk') || eng.includes('random_walk') || eng.includes('random-walk');
-          return true;
+        _parseRelatedNum(val) {
+          if (val === null || val === undefined || (typeof val === 'string' && val.trim() === '')) return null;
+          const n = Number(val);
+          return Number.isFinite(n) ? n : null;
         },
 
         _getRelatedNodeAgeDays(node) {
@@ -33,81 +43,223 @@ export function getPinDetailsClientRelatedMembers() {
             const ms = Date.parse(String(rawDate));
             if (Number.isFinite(ms)) return Math.max(0, (Date.now() - ms) / 86400000);
           }
-          if (node?.age_days !== null && node?.age_days !== undefined && String(node.age_days).trim() !== '') {
-            const n = Number(node.age_days);
-            if (Number.isFinite(n) && n >= 0) return n;
+          const age = this._parseRelatedNum(node?.age_days);
+          return (age !== null && age >= 0) ? age : null;
+        },
+
+        getRelatedNodeDomain(node) {
+          if (!node || node.is_linkless === true) return '';
+          const dom = String(node.clean_domain || node.domain || '').trim();
+          return dom;
+        },
+
+        isRelatedNodeLinkless(node) {
+          if (!node) return true;
+          if (node.is_linkless === true) return true;
+          return !node.destination_url && !this.getRelatedNodeDomain(node);
+        },
+
+        getRelatedNodeVelocity(node) {
+          const v = this._parseRelatedNum(node?.daily_save_velocity);
+          if (v !== null) return v;
+          const saves = this._parseRelatedNum(node?.save_count);
+          const age = this._getRelatedNodeAgeDays(node);
+          if (saves !== null && saves > 0 && age !== null) {
+            return Math.round((saves / Math.max(1, age)) * 10) / 10;
           }
           return null;
         },
 
+        formatRelatedVelocity(val) {
+          const num = this._parseRelatedNum(val);
+          if (num === null) return '—';
+          const abs = Math.abs(num);
+          const isInt = Math.abs(abs - Math.round(abs)) < 0.05;
+          const rounded = isInt ? Math.round(abs) : Number(abs.toFixed(1));
+          if (rounded === 0) return '0/d';
+          const fmt = isInt ? this.formatNumber(rounded) : rounded.toLocaleString('en-US', { minimumFractionDigits: 1, maximumFractionDigits: 1 });
+          return (num > 0 ? '+' : '-') + fmt + '/d';
+        },
+
+        getRelatedNodeDistinctOcr(node) {
+          const ocr = this.decodeText(node?.ocr_text || '').trim();
+          if (!ocr) return '';
+          const title = this.decodeText(node?.title || '').trim();
+          const norm = (s) => s.toLowerCase().replace(/\\s+/g, ' ').trim();
+          if (title && norm(ocr) === norm(title)) return '';
+          return ocr;
+        },
+
+        getAllRelatedNodes() {
+          return Array.isArray(this.dossier?.related_pins?.nodes) ? this.dossier.related_pins.nodes : [];
+        },
+
+        getRelatedSummary() {
+          const nodes = this.getAllRelatedNodes();
+          const srv = (this.dossier?.related_pins?.summary && typeof this.dossier.related_pins.summary === 'object')
+            ? this.dossier.related_pins.summary
+            : null;
+          let fresh = 0; let linked = 0; let linkless = 0; let tracked = 0;
+          let topSaves = 0; let topVel = null;
+          const domains = new Set();
+          for (const n of nodes) {
+            if (!n) continue;
+            const age = this._getRelatedNodeAgeDays(n);
+            if (age !== null && age <= 30) fresh += 1;
+            const dom = this.getRelatedNodeDomain(n);
+            if (this.isRelatedNodeLinkless(n)) linkless += 1;
+            else { linked += 1; if (dom) domains.add(dom.toLowerCase()); }
+            if (this.isRelatedNodeTracked(n)) tracked += 1;
+            const sv = this._parseRelatedNum(n.save_count);
+            if (sv !== null && sv > topSaves) topSaves = sv;
+            const vel = this.getRelatedNodeVelocity(n);
+            if (vel !== null && (topVel === null || vel > topVel)) topVel = vel;
+          }
+          const totalExtracted = Math.max(
+            Number(srv?.total_extracted ?? this.dossier?.related_pins?.total_related_pins ?? 0),
+            nodes.length
+          );
+          return {
+            total_extracted: totalExtracted,
+            fresh_30d_count: Number(srv?.fresh_30d_count ?? this.dossier?.related_pins?.fresh_30d_count ?? fresh),
+            linked_count: Number(srv?.linked_count ?? linked),
+            linkless_count: Number(srv?.linkless_count ?? linkless),
+            unique_domains_count: Number(srv?.unique_domains_count ?? domains.size),
+            tracked_count: Math.max(Number(srv?.tracked_count ?? 0), tracked),
+            top_saves: Math.max(Number(srv?.top_saves ?? 0), topSaves),
+            top_velocity: srv?.top_velocity != null ? Math.max(Number(srv.top_velocity), topVel ?? 0) : topVel
+          };
+        },
+
+        applyRelatedAgePreset(preset) {
+          const map = {
+            all: ['', '', false],
+            lte14: ['', '14', false],
+            lte30: ['', '30', false],
+            lte60: ['', '60', false],
+            gt14: ['14', '', true],
+            gt30: ['30', '', true],
+            gt60: ['60', '', true]
+          };
+          const next = map[preset] || map.all;
+          if (preset !== 'all' && this.isRelatedAgePresetActive(preset)) {
+            this.relatedMinAgeDays = '';
+            this.relatedMaxAgeDays = '';
+            this.relatedAgeMinStrict = false;
+          } else {
+            this.relatedMinAgeDays = next[0];
+            this.relatedMaxAgeDays = next[1];
+            this.relatedAgeMinStrict = next[2];
+          }
+          this.relatedPage = 1;
+        },
+
+        isRelatedAgePresetActive(preset) {
+          const min = String(this.relatedMinAgeDays ?? '').trim();
+          const max = String(this.relatedMaxAgeDays ?? '').trim();
+          const strict = Boolean(this.relatedAgeMinStrict);
+          if (preset === 'all') return !min && !max;
+          if (preset === 'lte14') return !min && max === '14';
+          if (preset === 'lte30') return !min && max === '30';
+          if (preset === 'lte60') return !min && max === '60';
+          if (preset === 'gt14') return min === '14' && !max && strict;
+          if (preset === 'gt30') return min === '30' && !max && strict;
+          if (preset === 'gt60') return min === '60' && !max && strict;
+          return false;
+        },
+
+        setRelatedMinSavesPreset(val) {
+          const next = String(val ?? '');
+          this.relatedMinSaves = (next && String(this.relatedMinSaves) === next) ? '' : next;
+          this.relatedPage = 1;
+        },
+
+        setRelatedMinRepinsPreset(val) {
+          const next = String(val ?? '');
+          this.relatedMinRepins = (next && String(this.relatedMinRepins) === next) ? '' : next;
+          this.relatedPage = 1;
+        },
+
+        hasActiveRelatedFilters() {
+          return Boolean(
+            String(this.relatedSearchQuery || '').trim() ||
+            (this.relatedLinkFilter && this.relatedLinkFilter !== 'all') ||
+            String(this.relatedMinAgeDays ?? '').trim() !== '' ||
+            String(this.relatedMaxAgeDays ?? '').trim() !== '' ||
+            String(this.relatedMinSaves ?? '').trim() !== '' ||
+            String(this.relatedMinRepins ?? '').trim() !== ''
+          );
+        },
+
         getFilteredRelatedNodes() {
-          const rawNodes = Array.isArray(this.dossier?.related_pins?.nodes) ? this.dossier.related_pins.nodes : [];
+          const rawNodes = this.getAllRelatedNodes();
           const q = String(this.relatedSearchQuery || '').trim().toLowerCase();
-          const linkFilter = String(this.relatedLinkFilter || 'all');
-          const engineFilter = String(this.relatedEngineFilter || 'all');
-          const sortBy = String(this.relatedSortBy || 'saves');
+          const linkFilter = String(this.relatedLinkFilter || 'all').toLowerCase();
+          const minAge = this._parseRelatedNum(this.relatedMinAgeDays);
+          const maxAge = this._parseRelatedNum(this.relatedMaxAgeDays);
+          const strictMinAge = Boolean(this.relatedAgeMinStrict);
+          const minSaves = this._parseRelatedNum(this.relatedMinSaves);
+          const minRepins = this._parseRelatedNum(this.relatedMinRepins);
+          const sortBy = String(this.relatedSortBy || 'velocity').toLowerCase();
 
           const filtered = rawNodes.filter((node) => {
             if (!node) return false;
-            const isLinkless = Boolean(node.is_linkless || (!node.destination_url && !node.domain));
-            if (linkFilter === 'direct' && isLinkless) return false;
+            const isLinkless = this.isRelatedNodeLinkless(node);
+            if ((linkFilter === 'linked' || linkFilter === 'direct') && isLinkless) return false;
             if (linkFilter === 'linkless' && !isLinkless) return false;
-            if (!this._matchesRelatedEngine(node, engineFilter)) return false;
+            if (minAge !== null || maxAge !== null) {
+              const age = this._getRelatedNodeAgeDays(node);
+              if (age === null) return false;
+              if (minAge !== null && (strictMinAge ? !(age > minAge) : !(age >= minAge))) return false;
+              if (maxAge !== null && !(age <= maxAge)) return false;
+            }
+            if (minSaves !== null && minSaves > 0) {
+              const sv = this._parseRelatedNum(node.save_count);
+              if (sv === null || sv < minSaves) return false;
+            }
+            if (minRepins !== null && minRepins > 0) {
+              const rp = this._parseRelatedNum(node.repins ?? node.repin_count);
+              if (rp === null || rp < minRepins) return false;
+            }
             if (q) {
-              const hay = [node.title, node.domain, node.ocr_text, node.pin_id, node.creator_username, node.provenance_engine]
-                .filter(Boolean)
-                .join(' ')
-                .toLowerCase();
+              const hay = [node.title, this.getRelatedNodeDomain(node), node.ocr_text, this.getRelatedNodeId(node), node.creator_username]
+                .filter(Boolean).join(' ').toLowerCase();
               if (!hay.includes(q)) return false;
             }
             return true;
           });
 
-          const numOrNull = (val) => {
-            if (val === null || val === undefined || (typeof val === 'string' && val.trim() === '')) return null;
-            const n = Number(val);
-            return Number.isFinite(n) ? n : null;
+          const cmpDesc = (av, bv) => {
+            if (av === null && bv === null) return 0;
+            if (av === null) return 1;
+            if (bv === null) return -1;
+            return bv - av;
+          };
+          const cmpAsc = (av, bv) => {
+            if (av === null && bv === null) return 0;
+            if (av === null) return 1;
+            if (bv === null) return -1;
+            return av - bv;
           };
 
-          const sorted = filtered.slice().sort((a, b) => {
-            if (sortBy === 'repins') {
-              const av = numOrNull(a.repins ?? a.repin_count);
-              const bv = numOrNull(b.repins ?? b.repin_count);
-              if (av === null && bv === null) return 0;
-              if (av === null) return 1;
-              if (bv === null) return -1;
-              if (bv !== av) return bv - av;
-            } else if (sortBy === 'age') {
-              const av = this._getRelatedNodeAgeDays(a);
-              const bv = this._getRelatedNodeAgeDays(b);
-              if (av === null && bv === null) return 0;
-              if (av === null) return 1;
-              if (bv === null) return -1;
-              if (av !== bv) return av - bv;
-            } else if (sortBy === 'velocity') {
-              const av = numOrNull(a.daily_save_velocity);
-              const bv = numOrNull(b.daily_save_velocity);
-              if (av === null && bv === null) return 0;
-              if (av === null) return 1;
-              if (bv === null) return -1;
-              if (bv !== av) return bv - av;
-            } else {
-              const av = numOrNull(a.save_count);
-              const bv = numOrNull(b.save_count);
-              if (av === null && bv === null) return 0;
-              if (av === null) return 1;
-              if (bv === null) return -1;
-              if (bv !== av) return bv - av;
-            }
-            return String(a.pin_id || '').localeCompare(String(b.pin_id || ''));
+          return filtered.slice().sort((a, b) => {
+            let diff = 0;
+            if (sortBy === 'repins') diff = cmpDesc(this._parseRelatedNum(a.repins ?? a.repin_count), this._parseRelatedNum(b.repins ?? b.repin_count));
+            else if (sortBy === 'newest' || sortBy === 'age') diff = cmpAsc(this._getRelatedNodeAgeDays(a), this._getRelatedNodeAgeDays(b));
+            else if (sortBy === 'oldest') diff = cmpDesc(this._getRelatedNodeAgeDays(a), this._getRelatedNodeAgeDays(b));
+            else if (sortBy === 'saves') diff = cmpDesc(this._parseRelatedNum(a.save_count), this._parseRelatedNum(b.save_count));
+            else diff = cmpDesc(this.getRelatedNodeVelocity(a), this.getRelatedNodeVelocity(b))
+              || cmpDesc(this._parseRelatedNum(a.save_count), this._parseRelatedNum(b.save_count));
+            return diff || this.getRelatedNodeId(a).localeCompare(this.getRelatedNodeId(b));
           });
+        },
 
-          return sorted;
+        getTrackableFilteredRelatedNodes() {
+          return this.getFilteredRelatedNodes().filter((n) => this.getRelatedNodeId(n) && !this.isRelatedNodeTracked(n));
         },
 
         getRelatedTotalPages() {
-          const total = this.getFilteredRelatedNodes().length;
-          return Math.max(1, Math.ceil(total / (this.relatedPageSize || 25)));
+          return Math.max(1, Math.ceil(this.getFilteredRelatedNodes().length / (this.relatedPageSize || 25)));
         },
 
         getPaginatedRelatedNodes() {
@@ -115,34 +267,138 @@ export function getPinDetailsClientRelatedMembers() {
           const pageSize = this.relatedPageSize || 25;
           const totalPages = Math.max(1, Math.ceil(all.length / pageSize));
           const safePage = Math.min(Math.max(1, Number(this.relatedPage) || 1), totalPages);
-          const start = (safePage - 1) * pageSize;
-          return all.slice(start, start + pageSize);
+          return all.slice((safePage - 1) * pageSize, safePage * pageSize);
         },
 
         getRelatedPageSummary() {
           const total = this.getFilteredRelatedNodes().length;
           if (total === 0) return 'Showing 0 of 0 extracted pins';
           const pageSize = this.relatedPageSize || 25;
-          const totalPages = Math.max(1, Math.ceil(total / pageSize));
-          const safePage = Math.min(Math.max(1, Number(this.relatedPage) || 1), totalPages);
+          const safePage = Math.min(Math.max(1, Number(this.relatedPage) || 1), Math.max(1, Math.ceil(total / pageSize)));
           const start = (safePage - 1) * pageSize + 1;
           const end = Math.min(total, safePage * pageSize);
           return 'Showing ' + start + '–' + end + ' of ' + this.formatNumber(total) + ' extracted pins';
         },
 
-        prevRelatedPage() {
-          if (this.relatedPage > 1) this.relatedPage -= 1;
+        prevRelatedPage() { if (this.relatedPage > 1) this.relatedPage -= 1; },
+        nextRelatedPage() { if (this.relatedPage < this.getRelatedTotalPages()) this.relatedPage += 1; },
+
+        isRelatedNodeSelected(node) {
+          const id = this.getRelatedNodeId(node);
+          return Boolean(id && Array.isArray(this.relatedSelectedIds) && this.relatedSelectedIds.includes(id));
         },
 
-        nextRelatedPage() {
-          if (this.relatedPage < this.getRelatedTotalPages()) this.relatedPage += 1;
+        toggleRelatedNodeSelection(node) {
+          const id = this.getRelatedNodeId(node);
+          if (!id || this.isRelatedNodeTracked(node)) return;
+          const cur = Array.isArray(this.relatedSelectedIds) ? this.relatedSelectedIds : [];
+          this.relatedSelectedIds = cur.includes(id) ? cur.filter((x) => x !== id) : [...cur, id];
+        },
+
+        areAllVisibleRelatedSelected() {
+          const pageTrackable = this.getPaginatedRelatedNodes().filter((n) => this.getRelatedNodeId(n) && !this.isRelatedNodeTracked(n));
+          if (!pageTrackable.length) return false;
+          const sel = new Set(Array.isArray(this.relatedSelectedIds) ? this.relatedSelectedIds : []);
+          return pageTrackable.every((n) => sel.has(this.getRelatedNodeId(n)));
+        },
+
+        toggleSelectAllVisibleRelated() {
+          const pageIds = this.getPaginatedRelatedNodes().filter((n) => !this.isRelatedNodeTracked(n)).map((n) => this.getRelatedNodeId(n)).filter(Boolean);
+          if (!pageIds.length) return;
+          const sel = new Set(Array.isArray(this.relatedSelectedIds) ? this.relatedSelectedIds : []);
+          if (pageIds.every((id) => sel.has(id))) {
+            for (const id of pageIds) sel.delete(id);
+          } else {
+            for (const id of pageIds) sel.add(id);
+          }
+          this.relatedSelectedIds = Array.from(sel);
+        },
+
+        selectAllFilteredRelated() {
+          const ids = [];
+          const seen = new Set();
+          for (const n of this.getTrackableFilteredRelatedNodes()) {
+            const id = this.getRelatedNodeId(n);
+            if (id && !seen.has(id)) { seen.add(id); ids.push(id); }
+          }
+          this.relatedSelectedIds = ids;
+        },
+
+        clearRelatedSelection() {
+          this.relatedSelectedIds = [];
+        },
+
+        async bulkTrackSelectedRelatedPins() {
+          if (this.isBulkTrackingRelated || !this.pinId) return;
+          const nodes = this.getAllRelatedNodes();
+          const trackedSet = new Set(nodes.filter((n) => this.isRelatedNodeTracked(n)).map((n) => this.getRelatedNodeId(n)));
+          const targets = Array.from(new Set(
+            (Array.isArray(this.relatedSelectedIds) ? this.relatedSelectedIds : [])
+              .map((x) => String(x || '').trim())
+              .filter((id) => id && !trackedSet.has(id))
+          ));
+          if (!targets.length) {
+            this.relatedSelectedIds = [];
+            this.showToast('All selected pins are already tracked.');
+            return;
+          }
+          this.isBulkTrackingRelated = true;
+          const fetcher = typeof window !== 'undefined' ? (window.safeApiFetch || fetch) : fetch;
+          let newlyCount = 0; let alreadyCount = 0; let hadError = false;
+          const enrolledIds = new Set();
+          try {
+            for (let i = 0; i < targets.length; i += 250) {
+              const chunk = targets.slice(i, i + 250);
+              const res = await fetcher('/api/pins/' + encodeURIComponent(this.pinId) + '/related-pins/track', {
+                method: 'POST',
+                headers: { 'Content-Type': 'application/json', Accept: 'application/json' },
+                body: JSON.stringify({ candidate_pin_ids: chunk })
+              });
+              const data = await res.json().catch(() => ({}));
+              if (res.ok && data?.success !== false) {
+                const returnedIds = Array.isArray(data.tracked_pin_ids) ? data.tracked_pin_ids : chunk;
+                for (const id of returnedIds) enrolledIds.add(String(id));
+                newlyCount += Number(data.newly_tracked_count ?? returnedIds.length);
+                alreadyCount += Number(data.already_tracked_count ?? 0);
+              } else {
+                hadError = true;
+                this.showToast(data?.message || data?.error || ('Bulk track failed (HTTP ' + res.status + ')'), 'error');
+                break;
+              }
+            }
+            if (enrolledIds.size > 0) {
+              for (const n of nodes) {
+                if (enrolledIds.has(this.getRelatedNodeId(n))) {
+                  n.is_tracked = true;
+                  n.has_dossier = true;
+                  n.is_watchlisted = true;
+                }
+              }
+              if (this.dossier?.related_pins?.summary && typeof this.dossier.related_pins.summary === 'object') {
+                this.dossier.related_pins.summary.tracked_count = nodes.filter((n) => this.isRelatedNodeTracked(n)).length;
+              }
+              this.relatedSelectedIds = (this.relatedSelectedIds || []).filter((id) => !enrolledIds.has(id));
+              if (!hadError) {
+                const extra = alreadyCount > 0 ? (' (' + alreadyCount + ' already tracked)') : '';
+                this.showToast('Tracked ' + this.formatNumber(newlyCount) + (newlyCount === 1 ? ' pin' : ' pins') + extra + '.');
+              }
+            }
+          } catch (err) {
+            this.showToast('Bulk track error: ' + err.message, 'error');
+          } finally {
+            this.isBulkTrackingRelated = false;
+          }
         },
 
         resetRelatedFilters() {
           this.relatedSearchQuery = '';
           this.relatedLinkFilter = 'all';
-          this.relatedEngineFilter = 'all';
-          this.relatedSortBy = 'saves';
+          this.relatedMinAgeDays = '';
+          this.relatedMaxAgeDays = '';
+          this.relatedAgeMinStrict = false;
+          this.relatedMinSaves = '';
+          this.relatedMinRepins = '';
+          this.relatedSortBy = 'velocity';
           this.relatedPage = 1;
         }`;
 }

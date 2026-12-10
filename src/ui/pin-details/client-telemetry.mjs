@@ -126,6 +126,11 @@ export function getPinDetailsClientTelemetryMembers() {
           return user ? ('/creators/@' + encodeURIComponent(user)) : '/creators';
         },
 
+        getCreatorPinterestProfileUrl() {
+          const user = this.getCreatorUsername();
+          return user ? ('https://www.pinterest.com/' + encodeURIComponent(user) + '/') : 'https://www.pinterest.com/';
+        },
+
         getPinDomain() {
           if (this.dossier?.domain_summary?.is_linkless) return '';
           return String(this.dossier?.domain_summary?.clean_domain || '').trim().toLowerCase();

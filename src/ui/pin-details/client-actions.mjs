@@ -18,6 +18,12 @@ export function getPinDetailsClientActionsMembers() {
           this.isDomainWatchlisted = Boolean(data?.domain_summary?.is_watchlisted);
           this.trackedCampaigns = Array.isArray(data?.campaigns) ? data.campaigns : [];
           this.rebuildDateMapCache();
+          if (typeof this.rebuildPinTaxonomyStore === 'function') {
+            this.rebuildPinTaxonomyStore(data);
+          }
+          if (typeof this.clearRelatedSelection === 'function') {
+            this.clearRelatedSelection();
+          }
           const relTotal = Number(data?.related_pins?.total_related_pins || 0);
           const relLoaded = Array.isArray(data?.related_pins?.nodes) ? data.related_pins.nodes.length : 0;
           if (relTotal > relLoaded && relLoaded > 0) {
@@ -126,7 +132,7 @@ export function getPinDetailsClientActionsMembers() {
           if (!fetcher) return;
           this._relatedHydrateSeq = (this._relatedHydrateSeq || 0) + 1;
           const seq = this._relatedHydrateSeq;
-          const seenIds = new Set(existing.map((n) => String(n?.pin_id || '')).filter(Boolean));
+          const seenIds = new Set(existing.map((n) => String(n?.pin_id || n?.candidate_pin_id || '')).filter(Boolean));
           let offset = existing.length;
           for (let page = 0; page < 10 && offset < total; page++) {
             try {
@@ -135,13 +141,16 @@ export function getPinDetailsClientActionsMembers() {
               if (!res || !res.ok) break;
               const pageData = await res.json().catch(() => null);
               if (seq !== this._relatedHydrateSeq || targetPinId !== this.pinId || !this.dossier?.related_pins) return;
+              if (pageData?.summary && typeof pageData.summary === 'object') {
+                this.dossier.related_pins.summary = pageData.summary;
+              }
               const batch = Array.isArray(pageData?.nodes)
                 ? pageData.nodes
                 : (Array.isArray(pageData?.related_pins) ? pageData.related_pins : []);
               if (batch.length === 0) break;
               const added = [];
               for (const n of batch) {
-                const pid = String(n?.pin_id || '').trim();
+                const pid = String(n?.pin_id || n?.candidate_pin_id || '').trim();
                 if (!pid || seenIds.has(pid)) continue;
                 seenIds.add(pid);
                 added.push(n);
@@ -257,7 +266,7 @@ export function getPinDetailsClientActionsMembers() {
         },
 
         async trackRelatedPin(node) {
-          const cid = String(node?.pin_id || '').trim();
+          const cid = String(node?.pin_id || node?.candidate_pin_id || '').trim();
           if (!cid || !this.pinId || this.trackingRelatedPinIds[cid]) return;
           this.trackingRelatedPinIds = { ...this.trackingRelatedPinIds, [cid]: true };
           try {
@@ -269,8 +278,12 @@ export function getPinDetailsClientActionsMembers() {
             });
             const data = await res.json().catch(() => ({}));
             if (res.ok && data?.success !== false) {
+              node.is_tracked = true;
               node.has_dossier = true;
               node.is_watchlisted = true;
+              if (Array.isArray(this.relatedSelectedIds) && this.relatedSelectedIds.includes(cid)) {
+                this.relatedSelectedIds = this.relatedSelectedIds.filter((id) => id !== cid);
+              }
               this.showToast('Pin #' + cid + ' tracked & added to Watchlist.');
             } else {
               this.showToast(data?.message || data?.error || ('Could not track pin #' + cid), 'error');

@@ -90,7 +90,28 @@ export function getPinDetailsIntelligenceHtml() {
 
                 <div class="flex items-center gap-1.5 shrink-0">
                   <template x-if="getCreatorUsername()">
-                    <div class="flex items-center gap-1.5">
+                    <div class="flex items-center gap-1.5 flex-wrap justify-end">
+                      <button
+                        type="button"
+                        @click="openCreatorVisualFeed(getCreatorUsername(), dossier?.creator_summary?.display_name || '')"
+                        aria-label="Quick Peek 50 latest creator pins"
+                        title="Quick Peek 50 latest creator pins"
+                        class="inline-flex items-center gap-1 px-2.5 py-1 rounded-lg border border-slate-200 dark:border-slate-700 bg-slate-50 dark:bg-slate-800 hover:bg-slate-100 dark:hover:bg-slate-700 text-slate-700 dark:text-slate-200 text-[11px] font-semibold transition cursor-pointer focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-slate-500"
+                      >
+                        <svg class="w-3 h-3 shrink-0" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect width="7" height="7" x="3" y="3" rx="1"/><rect width="7" height="7" x="14" y="3" rx="1"/><rect width="7" height="7" x="14" y="14" rx="1"/><rect width="7" height="7" x="3" y="14" rx="1"/></svg>
+                        <span>Quick Peek 50</span>
+                      </button>
+                      <a
+                        :href="getCreatorPinterestProfileUrl()"
+                        target="_blank"
+                        rel="noopener noreferrer"
+                        aria-label="Open creator profile on Pinterest"
+                        title="Open creator profile on Pinterest"
+                        class="inline-flex items-center gap-1 px-2.5 py-1 rounded-lg border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-900 hover:bg-slate-50 dark:hover:bg-slate-800 text-slate-700 dark:text-slate-200 text-[11px] font-semibold transition focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-slate-500"
+                      >
+                        <span>Pinterest</span>
+                        <svg class="w-3 h-3 shrink-0" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M7 17 17 7"/><path d="M7 7h10v10"/></svg>
+                      </a>
                       <button
                         type="button"
                         @click="toggleCreatorWatchlist(getCreatorUsername())"
@@ -353,7 +374,7 @@ export function getPinDetailsIntelligenceHtml() {
                 <template x-if="dossier?.seo?.seo_description">
                   <div>
                     <div class="text-[10px] font-semibold uppercase tracking-wider text-slate-500 dark:text-slate-400">Distinct SEO Description</div>
-                    <div class="text-slate-700 dark:text-slate-300 mt-0.5 leading-relaxed" x-text="decodeText(dossier.seo.seo_description)"></div>
+                    <p class="text-slate-700 dark:text-slate-300 mt-0.5 leading-relaxed break-words whitespace-pre-line" x-text="decodeText(dossier.seo.seo_description)"></p>
                   </div>
                 </template>
                 <template x-if="dossier?.creative?.tracked_link">
@@ -396,35 +417,16 @@ export function getPinDetailsIntelligenceHtml() {
               </div>
             </section>
 
-            <!-- ROW 2 RIGHT (7/12): REACTIONS & VISUAL TELEMETRY (Deduplicated) -->
+            <!-- ROW 2 RIGHT (7/12): REACTIONS & CREATIVE SIGNALS (Single-Responsibility) -->
             <section class="xl:col-span-7 p-5 rounded-2xl border border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-900 shadow-xs flex flex-col justify-between gap-4 text-xs">
               <div class="space-y-3">
                 <div class="flex items-center justify-between gap-2 border-b border-slate-100 dark:border-slate-800 pb-2">
                   <span class="text-[10.5px] font-semibold uppercase tracking-wider text-slate-500 dark:text-slate-400">Reactions &amp; Creative Signals</span>
-                  <span class="font-mono tabular-nums text-[11px] font-semibold text-slate-700 dark:text-slate-300" x-text="formatViralityRatio()"></span>
                 </div>
 
                 <div class="rounded-xl border border-slate-200 dark:border-slate-800 bg-slate-50/70 dark:bg-slate-950/60 overflow-hidden">
                   <div class="grid grid-cols-5 divide-x divide-slate-200 dark:divide-slate-800 text-center">${reactionCellsHtml}
                   </div>
-                </div>
-              </div>
-
-              <div class="grid grid-cols-3 gap-3 pt-2 border-t border-slate-100 dark:border-slate-800 text-[11px]">
-                <div>
-                  <div class="text-[10px] font-semibold uppercase tracking-wider text-slate-500 dark:text-slate-400">Dominant Color</div>
-                  <div class="flex items-center gap-1.5 mt-1 font-mono text-slate-800 dark:text-slate-200">
-                    <span class="w-3.5 h-3.5 rounded-sm border border-slate-300 dark:border-slate-600 shrink-0" :style="'background-color: ' + safeColor(dossier?.creative?.dominant_color, '#888888')"></span>
-                    <span x-text="safeColor(dossier?.creative?.dominant_color, '#888888')"></span>
-                  </div>
-                </div>
-                <div>
-                  <div class="text-[10px] font-semibold uppercase tracking-wider text-slate-500 dark:text-slate-400">First Seen</div>
-                  <div class="font-mono tabular-nums text-slate-800 dark:text-slate-200 mt-1" x-text="formatShortDate(dossier?.creative?.first_discovered_at)"></div>
-                </div>
-                <div>
-                  <div class="text-[10px] font-semibold uppercase tracking-wider text-slate-500 dark:text-slate-400">Last Synced</div>
-                  <div class="font-mono tabular-nums text-slate-800 dark:text-slate-200 mt-1" x-text="formatShortDate(dossier?.creative?.last_scraped_at)"></div>
                 </div>
               </div>
             </section>
