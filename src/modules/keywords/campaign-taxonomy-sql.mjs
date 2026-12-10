@@ -11,6 +11,8 @@ import { interestSlugPgExprSql, slugifyInterestTerm } from '../../domain/interes
 import { toSafePrimitiveString } from '../../domain/normalizers.mjs';
 import { classifyInterestHierarchy, normalizeTaxonomyBreadcrumbLinks } from '../../domain/taxonomy-tree.mjs';
 import { sanitizeHttpUrl } from '../../domain/wire-sanitizer.mjs';
+import { toNullableNumber } from '../../lib/validators.mjs';
+import { workspaceOwnsCrawledGraphSeedSql } from '../workspaces/seed-ownership-sql.mjs';
 import { buildFolderNewbornOwnershipSql } from '../newborn/inbox-sql-helpers.mjs';
 
 export const VALID_CAMPAIGN_TAXONOMY_SURFACES = Object.freeze([
@@ -64,13 +66,28 @@ export function buildTaxonomyEntrySummary(slug, payload = null, updatedAt = null
   };
 }
 
+export function buildCandidateGraphFallbackLateralSql(sql, wid) {
+  const ownsSeedSql = workspaceOwnsCrawledGraphSeedSql(sql, wid, 'cgn.seed_pin_id');
+  return sql`
+    LEFT JOIN LATERAL (
+      SELECT cgn.title, cgn.saves, cgn.repins, cgn.daily_velocity, cgn.pin_created_at,
+             cgn.domain, cgn.destination_url, cgn.image_url, cgn.creator_username,
+             cgn.is_video, cgn.is_product
+      FROM candidate_graph_nodes cgn
+      WHERE ump.pin_id IS NULL AND cgn.candidate_pin_id = sp.pin_id AND ${ownsSeedSql}
+      ORDER BY cgn.extracted_at DESC NULLS LAST, cgn.id DESC LIMIT 1
+    ) cgn_fb ON TRUE
+  `;
+}
+
 export function buildSurfacePinsUnionSql(sql, { fid, wid, surface }) {
   const eff = surface === 'keywords_pivots' ? 'all' : surface;
+  const kwByQuerySql = (expr) => sql`(SELECT kfi_q.keyword_id FROM keyword_folder_items kfi_q JOIN tracked_keywords tk_q ON tk_q.id = kfi_q.keyword_id WHERE kfi_q.folder_id = ${fid} AND kfi_q.workspace_id = ${wid} AND ${expr} IS NOT NULL AND LOWER(BTRIM(tk_q.keyword)) = LOWER(BTRIM(${expr})) LIMIT 1)`;
   const parts = [];
   if (eff === 'all' || eff === 'active_serp') {
     parts.push(sql`
-      SELECT ksp.pin_id, 'active_serp'::text AS surface_name, ksp.first_seen_at AS anchor_ts,
-             kfi.keyword_id AS kw_id, COALESCE(ksp.rank_position, ksp.guest_rank_position) AS best_rank
+      SELECT ksp.pin_id, 'active_serp'::text AS surface_name, ksp.first_seen_at AS anchor_ts, kfi.keyword_id AS kw_id,
+             NULLIF(ksp.rank_position, 0) AS active_rank_position, NULLIF(ksp.guest_rank_position, 0) AS active_guest_rank_position, NULL::int AS displaced_rank
       FROM keyword_folder_items kfi
       JOIN keyword_serp_positions ksp ON ksp.workspace_id = ${wid} AND ksp.keyword_id = kfi.keyword_id
       WHERE kfi.folder_id = ${fid} AND kfi.workspace_id = ${wid}
@@ -80,8 +97,9 @@ export function buildSurfacePinsUnionSql(sql, { fid, wid, surface }) {
   }
   if (eff === 'all' || eff === 'vault') {
     parts.push(sql`
-      SELECT ksp.pin_id, 'vault'::text AS surface_name, ksp.first_seen_at AS anchor_ts,
-             kfi.keyword_id AS kw_id, COALESCE(ksp.last_known_rank, ksp.last_known_guest_rank) AS best_rank
+      SELECT ksp.pin_id, 'vault'::text AS surface_name, ksp.first_seen_at AS anchor_ts, kfi.keyword_id AS kw_id,
+             NULL::int AS active_rank_position, NULL::int AS active_guest_rank_position,
+             COALESCE(NULLIF(ksp.last_known_rank, 0), NULLIF(ksp.last_known_guest_rank, 0)) AS displaced_rank
       FROM keyword_folder_items kfi
       JOIN keyword_serp_positions ksp ON ksp.workspace_id = ${wid} AND ksp.keyword_id = kfi.keyword_id
       WHERE kfi.folder_id = ${fid} AND kfi.workspace_id = ${wid} AND ksp.is_displaced = TRUE
@@ -92,12 +110,14 @@ export function buildSurfacePinsUnionSql(sql, { fid, wid, surface }) {
     const nbOwnSql = buildFolderNewbornOwnershipSql(sql, wid, fid);
     parts.push(sql`
       SELECT wnp.pin_id, 'newborn'::text AS surface_name, wnp.first_seen_at AS anchor_ts,
-             wnp.source_keyword_id AS kw_id, NULL::int AS best_rank
+             COALESCE(wnp.source_keyword_id, ${kwByQuerySql(sql`wnp.seed_query`)}) AS kw_id,
+             NULL::int AS active_rank_position, NULL::int AS active_guest_rank_position, NULL::int AS displaced_rank
       FROM workspace_newborn_pins wnp
       WHERE wnp.workspace_id = ${wid} AND wnp.stage <> 'discarded' AND ${nbOwnSql}
     `);
     parts.push(sql`
-      SELECT ctp.pin_id, 'newborn'::text AS surface_name, ctp.added_at AS anchor_ts, NULL::int AS kw_id, NULL::int AS best_rank
+      SELECT ctp.pin_id, 'newborn'::text AS surface_name, ctp.added_at AS anchor_ts, ${kwByQuerySql(sql`ctp.seed_query`)} AS kw_id,
+             NULL::int AS active_rank_position, NULL::int AS active_guest_rank_position, NULL::int AS displaced_rank
       FROM campaign_tracked_pins ctp
       WHERE ctp.folder_id = ${fid} AND ctp.workspace_id = ${wid} AND ctp.is_active = TRUE AND ctp.source_type = 'newborn'
     `);
@@ -107,45 +127,58 @@ export function buildSurfacePinsUnionSql(sql, { fid, wid, surface }) {
     parts.push(sql`
       SELECT cgn.candidate_pin_id AS pin_id, 'related'::text AS surface_name,
              GREATEST(cpgs.created_at, COALESCE(cpgs.last_crawled_at, cpgs.created_at), COALESCE(cgn.extracted_at, cpgs.created_at)) AS anchor_ts,
-             NULL::int AS kw_id, NULL::int AS best_rank
+             seed_kw.kw_id, NULL::int AS active_rank_position, NULL::int AS active_guest_rank_position, NULL::int AS displaced_rank
       FROM campaign_pin_graph_seeds cpgs
       JOIN candidate_graph_nodes cgn ON cgn.seed_pin_id = cpgs.seed_pin_id
-      WHERE cpgs.folder_id = ${fid} AND cpgs.workspace_id = ${wid} AND cpgs.status = 'crawled'
+      LEFT JOIN LATERAL (
+        SELECT kfi_sk.keyword_id AS kw_id FROM keyword_folder_items kfi_sk
+        JOIN keyword_serp_positions ksp_sk ON ksp_sk.workspace_id = ${wid} AND ksp_sk.keyword_id = kfi_sk.keyword_id AND ksp_sk.pin_id = cpgs.seed_pin_id
+        WHERE kfi_sk.folder_id = ${fid} AND kfi_sk.workspace_id = ${wid}
+        UNION
+        SELECT wnp_sk.source_keyword_id AS kw_id FROM workspace_newborn_pins wnp_sk
+        WHERE wnp_sk.workspace_id = ${wid} AND wnp_sk.pin_id = cpgs.seed_pin_id AND wnp_sk.stage <> 'discarded' AND wnp_sk.source_keyword_id IS NOT NULL
+          AND EXISTS (SELECT 1 FROM keyword_folder_items kfi_wk WHERE kfi_wk.folder_id = ${fid} AND kfi_wk.workspace_id = ${wid} AND kfi_wk.keyword_id = wnp_sk.source_keyword_id)
+      ) seed_kw ON TRUE
+      WHERE cpgs.folder_id = ${fid} AND cpgs.workspace_id = ${wid}
+        AND (cpgs.status = 'crawled' OR EXISTS (SELECT 1 FROM cluster_seeds cs_c WHERE cs_c.pin_id = cpgs.seed_pin_id AND cs_c.last_crawled_at IS NOT NULL))
     `);
     parts.push(sql`
       SELECT cgn.candidate_pin_id AS pin_id, 'related'::text AS surface_name,
              GREATEST(camp_seeds.seed_anchor_ts, COALESCE(cgn.extracted_at, camp_seeds.seed_anchor_ts)) AS anchor_ts,
-             NULL::int AS kw_id, NULL::int AS best_rank
+             camp_seeds.kw_id, NULL::int AS active_rank_position, NULL::int AS active_guest_rank_position, NULL::int AS displaced_rank
       FROM (
-        SELECT ksp_r.pin_id AS seed_pin_id, MIN(ksp_r.first_seen_at) AS seed_anchor_ts
+        SELECT ksp_r.pin_id AS seed_pin_id, kfi_r.keyword_id AS kw_id, MIN(ksp_r.first_seen_at) AS seed_anchor_ts
         FROM keyword_folder_items kfi_r
         JOIN keyword_serp_positions ksp_r ON ksp_r.workspace_id = ${wid} AND ksp_r.keyword_id = kfi_r.keyword_id
         WHERE kfi_r.folder_id = ${fid} AND kfi_r.workspace_id = ${wid}
           AND NOT EXISTS (SELECT 1 FROM keyword_ignored_pins kip_r WHERE kip_r.workspace_id = ${wid} AND kip_r.keyword_id = ksp_r.keyword_id AND kip_r.pin_id = ksp_r.pin_id)
-        GROUP BY ksp_r.pin_id
+        GROUP BY ksp_r.pin_id, kfi_r.keyword_id
         UNION
-        SELECT wnp.pin_id AS seed_pin_id, MIN(wnp.first_seen_at) AS seed_anchor_ts
+        SELECT wnp.pin_id AS seed_pin_id, COALESCE(wnp.source_keyword_id, ${kwByQuerySql(sql`wnp.seed_query`)}) AS kw_id, MIN(wnp.first_seen_at) AS seed_anchor_ts
         FROM workspace_newborn_pins wnp
         WHERE wnp.workspace_id = ${wid} AND wnp.stage <> 'discarded' AND ${nbOwnRelSql}
-        GROUP BY wnp.pin_id
+        GROUP BY wnp.pin_id, wnp.source_keyword_id, wnp.seed_query
         UNION
-        SELECT ctp_r.pin_id AS seed_pin_id, MIN(ctp_r.added_at) AS seed_anchor_ts
+        SELECT ctp_r.pin_id AS seed_pin_id, ${kwByQuerySql(sql`ctp_r.seed_query`)} AS kw_id, MIN(ctp_r.added_at) AS seed_anchor_ts
         FROM campaign_tracked_pins ctp_r
         WHERE ctp_r.folder_id = ${fid} AND ctp_r.workspace_id = ${wid} AND ctp_r.is_active = TRUE
-        GROUP BY ctp_r.pin_id
+        GROUP BY ctp_r.pin_id, ctp_r.seed_query
       ) camp_seeds
       JOIN candidate_graph_nodes cgn ON cgn.seed_pin_id = camp_seeds.seed_pin_id
       WHERE EXISTS (SELECT 1 FROM cluster_seeds cs WHERE cs.pin_id = cgn.seed_pin_id AND cs.last_crawled_at IS NOT NULL)
     `);
     parts.push(sql`
-      SELECT ctp.pin_id, 'related'::text AS surface_name, ctp.added_at AS anchor_ts, NULL::int AS kw_id, NULL::int AS best_rank
+      SELECT ctp.pin_id, 'related'::text AS surface_name, ctp.added_at AS anchor_ts,
+             COALESCE(${kwByQuerySql(sql`ctp.seed_query`)}, (SELECT kfi_rs.keyword_id FROM keyword_folder_items kfi_rs JOIN keyword_serp_positions ksp_rs ON ksp_rs.workspace_id = ${wid} AND ksp_rs.keyword_id = kfi_rs.keyword_id AND ksp_rs.pin_id = ctp.source_ref WHERE kfi_rs.folder_id = ${fid} AND kfi_rs.workspace_id = ${wid} AND ctp.source_ref <> '' LIMIT 1)) AS kw_id,
+             NULL::int AS active_rank_position, NULL::int AS active_guest_rank_position, NULL::int AS displaced_rank
       FROM campaign_tracked_pins ctp
       WHERE ctp.folder_id = ${fid} AND ctp.workspace_id = ${wid} AND ctp.is_active = TRUE AND ctp.source_type = 'related'
     `);
   }
   if (eff === 'all') {
     parts.push(sql`
-      SELECT ctp.pin_id, 'tracked'::text AS surface_name, ctp.added_at AS anchor_ts, NULL::int AS kw_id, NULL::int AS best_rank
+      SELECT ctp.pin_id, 'tracked'::text AS surface_name, ctp.added_at AS anchor_ts, ${kwByQuerySql(sql`ctp.seed_query`)} AS kw_id,
+             NULL::int AS active_rank_position, NULL::int AS active_guest_rank_position, NULL::int AS displaced_rank
       FROM campaign_tracked_pins ctp
       WHERE ctp.folder_id = ${fid} AND ctp.workspace_id = ${wid} AND ctp.is_active = TRUE AND ctp.source_type = 'search'
     `);
@@ -169,12 +202,14 @@ export function buildAnchoredVelocityLateralSql(sql) {
 export function buildEffectiveVelocityExprSql(sql) {
   return sql`CASE
     WHEN (sp.anchor_ts AT TIME ZONE 'UTC')::date >= (NOW() AT TIME ZONE 'UTC')::date THEN NULL
+    WHEN ump.pin_id IS NULL THEN cgn_fb.daily_velocity::double precision
     WHEN (ump.first_discovered_at AT TIME ZONE 'UTC')::date < (sp.anchor_ts AT TIME ZONE 'UTC')::date THEN ws_vel.daily_save_velocity
     ELSE ump.daily_save_velocity END`;
 }
 
 function buildEnrichedPinsCteSql(sql, { fid, wid, surface }) {
   const unionSql = buildSurfacePinsUnionSql(sql, { fid, wid, surface });
+  const cgnFbSql = buildCandidateGraphFallbackLateralSql(sql, wid);
   const velLatSql = buildAnchoredVelocityLateralSql(sql);
   const velExprSql = buildEffectiveVelocityExprSql(sql);
   return sql`
@@ -185,10 +220,13 @@ function buildEnrichedPinsCteSql(sql, { fid, wid, surface }) {
       FROM raw_union ru GROUP BY ru.pin_id
     ),
     enriched_pins AS (
-      SELECT sp.pin_id, sp.kw_ids, ump.save_count, ump.visual_annotations, ${velExprSql} AS ws_vel,
+      SELECT sp.pin_id, sp.kw_ids, COALESCE(ump.save_count, cgn_fb.saves) AS save_count,
+             COALESCE(ump.title, cgn_fb.title) AS title,
+             COALESCE(ump.visual_annotations, '[]'::jsonb) AS visual_annotations, ${velExprSql} AS ws_vel,
              DENSE_RANK() OVER (ORDER BY sp.pin_id)::int AS pin_idx
       FROM scoped_pins sp
-      JOIN universal_master_pins ump ON ump.pin_id = sp.pin_id
+      LEFT JOIN universal_master_pins ump ON ump.pin_id = sp.pin_id
+      ${cgnFbSql}
       ${velLatSql}
       WHERE COALESCE(ump.is_repin, FALSE) = FALSE
     )
@@ -242,13 +280,24 @@ export async function queryCampaignSurfaceCounts(sql, { fid, wid }) {
   const allUnionSql = buildSurfacePinsUnionSql(sql, { fid, wid, surface: 'all' });
   const kwSlugSql = interestSlugPgExprSql(sql, 'tk.keyword');
   const expSlugSql = interestSlugPgExprSql(sql, 'ke.expanded_term');
+  const tagSlugSql = interestSlugPgExprSql(sql, 'dt.raw_tag');
   const rows = await sql`
     WITH raw_union AS (${allUnionSql}),
     pin_surfaces AS (
       SELECT ru.pin_id,
              BOOL_OR(ru.surface_name = 'active_serp') AS in_active_serp, BOOL_OR(ru.surface_name = 'vault') AS in_vault,
              BOOL_OR(ru.surface_name = 'newborn') AS in_newborn, BOOL_OR(ru.surface_name = 'related') AS in_related
-      FROM raw_union ru JOIN universal_master_pins ump ON ump.pin_id = ru.pin_id GROUP BY ru.pin_id
+      FROM raw_union ru LEFT JOIN universal_master_pins ump ON ump.pin_id = ru.pin_id
+      WHERE COALESCE(ump.is_repin, FALSE) = FALSE GROUP BY ru.pin_id
+    ),
+    distinct_ann_tags AS (
+      SELECT DISTINCT t.raw_tag
+      FROM pin_surfaces ps JOIN universal_master_pins ump ON ump.pin_id = ps.pin_id
+      CROSS JOIN LATERAL UNNEST(public.pae_extract_annotation_tags(ump.visual_annotations)) AS t(raw_tag)
+      WHERE LENGTH(BTRIM(t.raw_tag)) >= 2
+    ),
+    ann_slug_cnt AS (
+      SELECT COUNT(DISTINCT s.slug_val)::int AS cnt FROM (SELECT ${tagSlugSql} AS slug_val FROM distinct_ann_tags dt) s WHERE s.slug_val <> ''
     ),
     kw_pivot_cnt AS (
       SELECT COUNT(DISTINCT slug)::int AS cnt FROM (
@@ -262,20 +311,44 @@ export async function queryCampaignSurfaceCounts(sql, { fid, wid }) {
     )
     SELECT COUNT(*)::int AS all_count, COUNT(*) FILTER (WHERE in_active_serp)::int AS active_serp_count,
            COUNT(*) FILTER (WHERE in_vault)::int AS vault_count, COUNT(*) FILTER (WHERE in_newborn)::int AS newborn_count,
-           COUNT(*) FILTER (WHERE in_related)::int AS related_count, COALESCE((SELECT cnt FROM kw_pivot_cnt), 0)::int AS keywords_pivots_count
+           COUNT(*) FILTER (WHERE in_related)::int AS related_count, COALESCE((SELECT cnt FROM kw_pivot_cnt), 0)::int AS keywords_pivots_count,
+           COALESCE((SELECT cnt FROM ann_slug_cnt), 0)::int AS total_unique_slugs
     FROM pin_surfaces;
   `;
   const r = Array.isArray(rows) ? rows[0] : null;
+  const rawUnique = toNullableNumber(r?.total_unique_slugs);
   return {
     all: Number(r?.all_count || 0), active_serp: Number(r?.active_serp_count || 0),
     vault: Number(r?.vault_count || 0), newborn: Number(r?.newborn_count || 0),
-    related: Number(r?.related_count || 0), keywords_pivots: Number(r?.keywords_pivots_count || 0)
+    related: Number(r?.related_count || 0), keywords_pivots: Number(r?.keywords_pivots_count || 0),
+    total_unique_slugs: rawUnique !== null ? Math.max(0, Math.trunc(rawUnique)) : null
   };
 }
 
 export async function queryCampaignScopedPinMetrics(sql, { fid, wid, surface = 'all' }) {
   const enrichedSql = buildEnrichedPinsCteSql(sql, { fid, wid, surface });
-  return await sql`WITH ${enrichedSql} SELECT ep.pin_idx, ep.save_count, ep.ws_vel FROM enriched_pins ep ORDER BY ep.pin_idx ASC;`;
+  const titleSlugSql = interestSlugPgExprSql(sql, 'ep.title');
+  const tagSlugSql = interestSlugPgExprSql(sql, 'dt.raw_tag');
+  return await sql`
+    WITH ${enrichedSql},
+    raw_pin_tags AS (
+      SELECT ep.pin_id, t.raw_tag FROM enriched_pins ep
+      CROSS JOIN LATERAL UNNEST(public.pae_extract_annotation_tags(ep.visual_annotations)) AS t(raw_tag)
+      WHERE LENGTH(BTRIM(t.raw_tag)) >= 1
+    ),
+    distinct_tag_slugs AS MATERIALIZED (
+      SELECT dt.raw_tag, ${tagSlugSql} AS slug_val FROM (SELECT DISTINCT raw_tag FROM raw_pin_tags) dt
+    ),
+    pin_tags_agg AS (
+      SELECT rpt.pin_id, ARRAY_AGG(DISTINCT dts.slug_val) AS tag_slugs
+      FROM raw_pin_tags rpt JOIN distinct_tag_slugs dts ON dts.raw_tag = rpt.raw_tag
+      WHERE dts.slug_val <> '' GROUP BY rpt.pin_id
+    )
+    SELECT ep.pin_idx, ep.save_count, ep.ws_vel, ep.pin_id, ${titleSlugSql} AS title_slug,
+           COALESCE(pta.tag_slugs, ARRAY[]::text[]) AS tag_slugs
+    FROM enriched_pins ep LEFT JOIN pin_tags_agg pta ON pta.pin_id = ep.pin_id
+    ORDER BY ep.pin_idx ASC;
+  `;
 }
 
 export async function queryCampaignSurfaceAnnotations(sql, { fid, wid, surface = 'all' }) {
@@ -311,7 +384,7 @@ async function queryMatrixNgramLevel(sql, { fid, wid, surface, arity }) {
   const prefixSql = buildPinTagsPrefixCteSql(sql, { fid, wid, surface, minTagLen: 3 });
   const freqLimit = arity === 3 ? 45 : 60;
   const perPinCap = arity === 3 ? 6 : 8;
-  const rowLimit = arity === 3 ? 40 : 60;
+  const rowLimit = arity === 3 ? 80 : 100;
   const headSql = sql`
     WITH ${prefixSql},
     freq_tags AS (
@@ -329,31 +402,42 @@ async function queryMatrixNgramLevel(sql, { fid, wid, surface, arity }) {
     total_n AS (SELECT GREATEST(1, COUNT(DISTINCT pin_id))::int AS n FROM capped_pt)
   `;
   const metricsSql = sql`
-    (SELECT n FROM total_n) AS total_n, COUNT(DISTINCT a.pin_id)::int AS pin_count,
+    (SELECT n FROM total_n) AS total_n, COUNT(DISTINCT a.pin_id)::int AS pin_count, ARRAY_AGG(DISTINCT a.pin_id) AS pin_ids,
     COALESCE(SUM(COALESCE(a.save_count, 0)), 0)::bigint AS total_saves,
     ROUND(AVG(a.save_count) FILTER (WHERE a.save_count IS NOT NULL))::bigint AS avg_saves,
     CASE WHEN COUNT(a.ws_vel) > 0 THEN ROUND(COALESCE(SUM(GREATEST(0, a.ws_vel)), 0)::numeric, 1)::double precision ELSE NULL END AS velocity_sum,
     ROUND((AVG(GREATEST(0, a.ws_vel)) FILTER (WHERE a.ws_vel IS NOT NULL))::numeric, 1)::double precision AS velocity_avg
   `;
+  const kwCountSql = sql`COALESCE((SELECT COUNT(DISTINCT kw_el)::int FROM scoped_pins sp_k CROSS JOIN LATERAL UNNEST(COALESCE(sp_k.kw_ids, ARRAY[]::int[])) AS kw_el WHERE sp_k.pin_id = ANY(rc.pin_ids)), 0)::int AS kw_count`;
   if (arity === 3) {
     return await sql`
-      ${headSql}
-      SELECT a.slug_val AS slug_a, b.slug_val AS slug_b, c.slug_val AS slug_c,
-             MIN(a.sample_tag) AS tag_a, MIN(b.sample_tag) AS tag_b, MIN(c.sample_tag) AS tag_c,
-             MAX(a.g_cnt)::int AS fa, MAX(b.g_cnt)::int AS fb, MAX(c.g_cnt)::int AS fc, ${metricsSql}
-      FROM capped_pt a JOIN capped_pt b ON b.pin_id = a.pin_id AND a.slug_val < b.slug_val
-      JOIN capped_pt c ON c.pin_id = a.pin_id AND b.slug_val < c.slug_val
-      GROUP BY a.slug_val, b.slug_val, c.slug_val HAVING COUNT(DISTINCT a.pin_id) >= 2
-      ORDER BY velocity_sum DESC NULLS LAST, pin_count DESC, total_saves DESC LIMIT ${rowLimit};
+      ${headSql},
+      raw_combos AS (
+        SELECT a.slug_val AS slug_a, b.slug_val AS slug_b, c.slug_val AS slug_c,
+               MIN(a.sample_tag) AS tag_a, MIN(b.sample_tag) AS tag_b, MIN(c.sample_tag) AS tag_c,
+               MAX(a.g_cnt)::int AS fa, MAX(b.g_cnt)::int AS fb, MAX(c.g_cnt)::int AS fc, ${metricsSql}
+        FROM capped_pt a JOIN capped_pt b ON b.pin_id = a.pin_id AND a.slug_val < b.slug_val
+        JOIN capped_pt c ON c.pin_id = a.pin_id AND b.slug_val < c.slug_val
+        GROUP BY a.slug_val, b.slug_val, c.slug_val HAVING COUNT(DISTINCT a.pin_id) >= 2
+        ORDER BY velocity_sum DESC NULLS LAST, pin_count DESC, total_saves DESC LIMIT ${rowLimit}
+      )
+      SELECT rc.slug_a, rc.slug_b, rc.slug_c, rc.tag_a, rc.tag_b, rc.tag_c, rc.fa, rc.fb, rc.fc,
+             rc.total_n, rc.pin_count, rc.total_saves, rc.avg_saves, rc.velocity_sum, rc.velocity_avg, ${kwCountSql}
+      FROM raw_combos rc ORDER BY rc.velocity_sum DESC NULLS LAST, rc.pin_count DESC, rc.total_saves DESC;
     `;
   }
   return await sql`
-    ${headSql}
-    SELECT a.slug_val AS slug_a, b.slug_val AS slug_b, MIN(a.sample_tag) AS tag_a, MIN(b.sample_tag) AS tag_b,
-           MAX(a.g_cnt)::int AS fa, MAX(b.g_cnt)::int AS fb, ${metricsSql}
-    FROM capped_pt a JOIN capped_pt b ON b.pin_id = a.pin_id AND a.slug_val < b.slug_val
-    GROUP BY a.slug_val, b.slug_val HAVING COUNT(DISTINCT a.pin_id) >= 2
-    ORDER BY velocity_sum DESC NULLS LAST, pin_count DESC, total_saves DESC LIMIT ${rowLimit};
+    ${headSql},
+    raw_combos AS (
+      SELECT a.slug_val AS slug_a, b.slug_val AS slug_b, MIN(a.sample_tag) AS tag_a, MIN(b.sample_tag) AS tag_b,
+             MAX(a.g_cnt)::int AS fa, MAX(b.g_cnt)::int AS fb, ${metricsSql}
+      FROM capped_pt a JOIN capped_pt b ON b.pin_id = a.pin_id AND a.slug_val < b.slug_val
+      GROUP BY a.slug_val, b.slug_val HAVING COUNT(DISTINCT a.pin_id) >= 2
+      ORDER BY velocity_sum DESC NULLS LAST, pin_count DESC, total_saves DESC LIMIT ${rowLimit}
+    )
+    SELECT rc.slug_a, rc.slug_b, rc.tag_a, rc.tag_b, rc.fa, rc.fb,
+           rc.total_n, rc.pin_count, rc.total_saves, rc.avg_saves, rc.velocity_sum, rc.velocity_avg, ${kwCountSql}
+    FROM raw_combos rc ORDER BY rc.velocity_sum DESC NULLS LAST, rc.pin_count DESC, rc.total_saves DESC;
   `;
 }
 
@@ -379,8 +463,8 @@ export async function queryCampaignKeywordsAndPivots(sql, { fid, wid }) {
       ORDER BY tk.search_volume DESC NULLS LAST, tk.keyword ASC;
     `,
     sql`
-      SELECT ke.id, ke.seed_keyword_id, ke.seed_term, ke.expanded_term AS term,
-             COALESCE(NULLIF(ke.display_label, ''), ke.expanded_term) AS display_label,
+      SELECT ke.id, ke.seed_keyword_id, ke.seed_term, ke.expanded_term AS term, ke.expanded_term,
+             NULLIF(BTRIM(ke.display_label), '') AS display_label,
              ke.source_type, ke.search_volume, ke.interest_id, ke.idea_url, ke.has_taxonomy, ke.expansion_score, ke.routing_status,
              ${expSlugSql} AS slug, ${leanPayloadSql} AS taxonomy_payload, tc.updated_at AS taxonomy_updated_at
       FROM keyword_expansions ke

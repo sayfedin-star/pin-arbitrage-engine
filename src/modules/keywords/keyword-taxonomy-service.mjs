@@ -21,7 +21,9 @@ import { getLeanInterestTaxonomyCacheEntries } from './trends-cache.mjs';
 import { buildTaxonomyEntrySummary } from './campaign-taxonomy-sql.mjs';
 import {
   round1OrNull, cmpVel, normalizeTreeParam, formatTaxFields,
-  pickBestConstituentTaxonomy, resolveDomainRowTaxonomySummary
+  pickBestConstituentTaxonomy, resolveDomainRowTaxonomySummary,
+  resolveFullPhraseAndModifierChip, computePhrasePinMetrics,
+  isRedundantSubstringTagCombo, selectKeywordBridges
 } from './campaign-taxonomy-helpers.mjs';
 import {
   VALID_KEYWORD_TAXONOMY_SURFACES, queryKeywordSurfaceCounts, queryKeywordScopedPinMetrics,
@@ -67,9 +69,23 @@ async function computeKeywordTaxonomyBaseState(sql, { kid, wid, cleanSurface }) 
   ]);
 
   const pinMetricsByKey = new Map();
+  const pinProjections = [];
+  let hasPinProjections = false;
   for (const pm of (Array.isArray(scopedPinMetrics) ? scopedPinMetrics : [])) {
     const idx = Number(pm?.pin_idx);
-    if (Number.isInteger(idx) && idx > 0) pinMetricsByKey.set(idx, { saves: toNullableNumber(pm.save_count), vel: toNullableNumber(pm.ws_vel) });
+    const saves = toNullableNumber(pm?.save_count);
+    const vel = toNullableNumber(pm?.ws_vel);
+    if (Number.isInteger(idx) && idx > 0) pinMetricsByKey.set(idx, { saves, vel });
+    if (pm && (pm.title_slug !== undefined || Array.isArray(pm.tag_slugs))) {
+      hasPinProjections = true;
+      pinProjections.push({
+        pin_idx: Number.isInteger(idx) && idx > 0 ? idx : 0,
+        title_slug: toSafePrimitiveString(pm.title_slug || '').trim(),
+        tag_slugs: Array.isArray(pm.tag_slugs) ? pm.tag_slugs.map((s) => toSafePrimitiveString(s || '').trim()).filter(Boolean) : [],
+        saves,
+        vel
+      });
+    }
   }
 
   const taxSummaryBySlug = new Map();
@@ -102,7 +118,7 @@ async function computeKeywordTaxonomyBaseState(sql, { kid, wid, cleanSurface }) 
   const kwRows = [];
   const kwBySlug = new Map();
   const pushKwRow = (raw, sourceType) => {
-    const slug = String(raw?.slug || slugifyInterestTerm(raw?.term || '')).trim();
+    const slug = String(raw?.slug || slugifyInterestTerm(raw?.term || raw?.expanded_term || '')).trim();
     if (!slug) return;
     const tax = resolveDomainRowTaxonomySummary(slug, buildTaxonomyEntrySummary(slug, raw.taxonomy_payload, raw.taxonomy_updated_at), raw);
     if (!taxSummaryBySlug.has(slug) || (taxSummaryBySlug.get(slug)?.taxonomy_status !== 'mapped' && tax.taxonomy_status === 'mapped')) taxSummaryBySlug.set(slug, tax);
@@ -111,9 +127,11 @@ async function computeKeywordTaxonomyBaseState(sql, { kid, wid, cleanSurface }) 
     const candVol = tax.search_volume ?? toNullableNumber(raw.search_volume);
     const candId = tax.interest_id || raw.interest_id || null;
     const candUrl = tax.canonical_url || sanitizeHttpUrl(toSafePrimitiveString(raw.idea_url || ''), { pinterestBase: true }) || null;
+    const { fullTermRaw, fullLabel, modifierChip } = resolveFullPhraseAndModifierChip(raw, slug);
     const existing = kwBySlug.get(slug);
     if (existing) {
       if (!existing.sources.includes(sourceType)) existing.sources.push(sourceType);
+      if (!existing.modifier_chip && modifierChip) existing.modifier_chip = modifierChip;
       if (existing.taxonomy_status !== 'mapped' && tax.taxonomy_status === 'mapped') Object.assign(existing, formatTaxFields(tax));
       if (existing.search_volume == null && candVol != null) existing.search_volume = candVol;
       if (!existing.interest_id && candId) existing.interest_id = candId;
@@ -121,16 +139,24 @@ async function computeKeywordTaxonomyBaseState(sql, { kid, wid, cleanSurface }) 
       return;
     }
     const ann = annRowsBySlug.get(slug);
-    const label = decodeHtmlEntities(toSafePrimitiveString(raw.display_label || raw.term || slug)).trim() || slug;
+    const phraseMetrics = hasPinProjections
+      ? computePhrasePinMetrics(slug, pinProjections)
+      : {
+        pin_count: ann ? ann.pin_count : 0, total_saves: ann ? ann.total_saves : 0,
+        avg_saves: ann ? ann.avg_saves : null, daily_save_velocity: ann ? ann.daily_save_velocity : null,
+        avg_velocity: ann ? ann.avg_velocity : null, pin_idxs: []
+      };
+    if (phraseMetrics.pin_idxs.length > 0 && !pinKeysBySlug.has(slug)) pinKeysBySlug.set(slug, phraseMetrics.pin_idxs);
     const row = {
-      key: `kw:${slug}`, label, tag: label, slug, source_kind: isSeed ? 'seed' : 'expansion', source_type: sourceType,
+      key: `kw:${slug}`, label: fullLabel, tag: fullLabel, slug, term: fullTermRaw, track_term: fullTermRaw, modifier_chip: modifierChip,
+      source_kind: isSeed ? 'seed' : 'expansion', source_type: sourceType,
       sources: [sourceType, ...(ann ? ['annotation'] : [])],
-      pin_count: ann ? ann.pin_count : 0, avg_saves: ann ? ann.avg_saves : null, total_saves: ann ? ann.total_saves : 0,
-      daily_save_velocity: ann ? ann.daily_save_velocity : null, velocity_sum: ann ? ann.velocity_sum : null,
-      avg_daily_velocity: ann ? ann.avg_daily_velocity : null, avg_velocity: ann ? ann.avg_velocity : null,
+      pin_count: phraseMetrics.pin_count, avg_saves: phraseMetrics.avg_saves, total_saves: phraseMetrics.total_saves,
+      daily_save_velocity: phraseMetrics.daily_save_velocity, velocity_sum: phraseMetrics.daily_save_velocity,
+      avg_daily_velocity: phraseMetrics.avg_velocity, avg_velocity: phraseMetrics.avg_velocity,
       interest_id: candId, canonical_url: candUrl, ...formatTaxFields(tax), search_volume: candVol,
       is_tracked_keyword: isSeed, routing_status: raw.routing_status || (isSeed ? 'tracked_keyword' : null),
-      tags: [label], slugs: [slug], needsRemotePins: true
+      tags: [fullLabel], slugs: [slug], needsRemotePins: true
     };
     kwBySlug.set(slug, row);
     kwRows.push(row);
@@ -138,7 +164,10 @@ async function computeKeywordTaxonomyBaseState(sql, { kid, wid, cleanSurface }) 
   if (seedRow) pushKwRow(seedRow, 'seed');
   for (const ex of seedAndExp.expansions) pushKwRow(ex, ex.source_type || 'expansion');
 
-  const combPairSlugs = ngramRaw.pairs.map((p) => slugifyInterestTerm(`${p.tag_a} ${p.tag_b}`)).filter(Boolean);
+  const cleanPairRaw = ngramRaw.pairs.filter((p) => !isRedundantSubstringTagCombo([p.slug_a, p.slug_b])).slice(0, 60);
+  const cleanTripletRaw = ngramRaw.triplets.filter((t) => !isRedundantSubstringTagCombo([t.slug_a, t.slug_b, t.slug_c])).slice(0, 40);
+
+  const combPairSlugs = cleanPairRaw.map((p) => slugifyInterestTerm(`${p.tag_a} ${p.tag_b}`)).filter(Boolean);
   if (combPairSlugs.length > 0) {
     const extraTax = await getLeanInterestTaxonomyCacheEntries(sql, combPairSlugs, { country: 'US' });
     for (const [slug, entry] of extraTax.entries()) {
@@ -149,31 +178,36 @@ async function computeKeywordTaxonomyBaseState(sql, { kid, wid, cleanSurface }) 
     }
   }
 
-  const pairs = ngramRaw.pairs.map((p) => {
+  const pairs = cleanPairRaw.map((p) => {
     const [tagA, tagB] = [p.tag_a || p.slug_a, p.tag_b || p.slug_b].map((x) => formatTagTitleCase(decodeHtmlEntities(toSafePrimitiveString(x))));
     const combSlug = slugifyInterestTerm(`${tagA} ${tagB}`);
-    const tax = taxSummaryBySlug.get(combSlug) || pickBestConstituentTaxonomy([p.slug_a, p.slug_b], taxSummaryBySlug);
+    const directTax = taxSummaryBySlug.get(combSlug);
+    const tax = (directTax && directTax.taxonomy_status === 'mapped')
+      ? { ...directTax, is_peak_tag_taxonomy: false, peak_tag_label: null }
+      : pickBestConstituentTaxonomy([p.slug_a, p.slug_b], taxSummaryBySlug, [tagA, tagB]);
     const velAvg = toNullableNumber(p.velocity_avg);
     return {
       key: `pair:${p.slug_a}||${p.slug_b}`, label: `${tagA} + ${tagB}`, slug: combSlug || p.slug_a,
       tag_a: tagA, tag_b: tagB, tags: [tagA, tagB], slugs: [p.slug_a, p.slug_b], pin_count: Number(p.pin_count || 0),
       lift: Math.round((((Number(p.pin_count) + 1) * (Number(p.total_n || 1) + 4)) / ((Number(p.fa || 1) + 2) * (Number(p.fb || 1) + 2))) * 100) / 100,
       avg_saves: toNullableNumber(p.avg_saves), total_saves: Number(p.total_saves || 0),
-      daily_save_velocity: round1OrNull(p.velocity_sum), avg_daily_velocity: velAvg, avg_velocity: velAvg, ...formatTaxFields(tax), needsRemotePins: true
+      daily_save_velocity: round1OrNull(p.velocity_sum), avg_daily_velocity: velAvg, avg_velocity: velAvg,
+      ...formatTaxFields(tax), is_peak_tag_taxonomy: Boolean(tax.is_peak_tag_taxonomy), peak_tag_label: tax.peak_tag_label || null, needsRemotePins: true
     };
   });
 
-  const triplets = ngramRaw.triplets.map((t) => {
+  const triplets = cleanTripletRaw.map((t) => {
     const tags = [t.tag_a, t.tag_b, t.tag_c].map((x) => formatTagTitleCase(decodeHtmlEntities(toSafePrimitiveString(x))));
     const slugs = [t.slug_a, t.slug_b, t.slug_c];
-    const tax = pickBestConstituentTaxonomy(slugs, taxSummaryBySlug);
+    const tax = pickBestConstituentTaxonomy(slugs, taxSummaryBySlug, tags);
     const nPlus4 = Number(t.total_n || 1) + 4;
     const velAvg = toNullableNumber(t.velocity_avg);
     return {
       key: `triplet:${slugs.join('||')}`, label: tags.join(' + '), slug: slugs[0], tags, slugs, pin_count: Number(t.pin_count || 0),
       lift: Math.round((((Number(t.pin_count) + 1) * nPlus4 * nPlus4) / ((Number(t.fa || 1) + 2) * (Number(t.fb || 1) + 2) * (Number(t.fc || 1) + 2))) * 100) / 100,
       avg_saves: toNullableNumber(t.avg_saves), total_saves: Number(t.total_saves || 0),
-      daily_save_velocity: round1OrNull(t.velocity_sum), avg_daily_velocity: velAvg, avg_velocity: velAvg, ...formatTaxFields(tax), needsRemotePins: true
+      daily_save_velocity: round1OrNull(t.velocity_sum), avg_daily_velocity: velAvg, avg_velocity: velAvg,
+      ...formatTaxFields(tax), is_peak_tag_taxonomy: Boolean(tax.is_peak_tag_taxonomy), peak_tag_label: tax.peak_tag_label || null, needsRemotePins: true
     };
   });
 
@@ -191,6 +225,9 @@ async function computeKeywordTaxonomyBaseState(sql, { kid, wid, cleanSurface }) 
       if (prev.search_volume == null && kr.search_volume != null) prev.search_volume = kr.search_volume;
       if (!prev.interest_id && kr.interest_id) prev.interest_id = kr.interest_id;
       if (!prev.canonical_url && kr.canonical_url) prev.canonical_url = kr.canonical_url;
+      if (!prev.term && kr.term) prev.term = kr.term;
+      if (!prev.track_term && kr.track_term) prev.track_term = kr.track_term;
+      if (!prev.modifier_chip && kr.modifier_chip) prev.modifier_chip = kr.modifier_chip;
       if (kr.is_tracked_keyword) prev.is_tracked_keyword = true;
     }
     rows = Array.from(merged.values()).sort((a, b) => cmpVel(a, b) || (b.pin_count - a.pin_count) || ((b.search_volume ?? -1) - (a.search_volume ?? -1)));
@@ -202,10 +239,11 @@ async function computeKeywordTaxonomyBaseState(sql, { kid, wid, cleanSurface }) 
   const { category_trees, taxonomy_hierarchy } = buildUnifiedCategoryTrees(treeInputRows, { pinMetricsByKey });
   const modifiers = kwRows.filter((r) => r.source_type !== 'seed')
     .sort((a, b) => cmpVel(a, b) || ((b.search_volume ?? -1) - (a.search_volume ?? -1)) || (b.pin_count - a.pin_count)).slice(0, 60);
+  const bridges = selectKeywordBridges(formattedAnnRows, 60);
 
   return {
     lowerKeyword, surface_counts: surfaceCounts, summary: summarizeRows(rows), rows,
-    matrix: { pairs, triplets, bridges: formattedAnnRows.slice(0, 60), modifiers },
+    matrix: { pairs, triplets, bridges, modifiers },
     category_trees, taxonomy_hierarchy, last_updated_at: maxUpdatedMs > 0 ? new Date(maxUpdatedMs).toISOString() : null
   };
 }
@@ -286,7 +324,7 @@ export async function getKeywordTaxonomyPins(sql, keywordId, {
       kid, wid, lowerKeyword: base.lowerKeyword, surface: pinSurface,
       tags: queryTags, mode: queryMode, limit: safeLimit, offset: safeOffset, sort: cleanSort
     });
-    const pins = (Array.isArray(rows) ? rows : []).map((r) => formatKeywordTaxonomyPinRow(r, { matchSlugSet }));
+    const pins = (Array.isArray(rows) ? rows : []).map((r) => formatKeywordTaxonomyPinRow(r, { matchSlugSet, mode: queryMode }));
     const rawTotal = rows.length > 0 ? toNullableNumber(rows[0]?.total_matching) : 0;
     const total = rawTotal !== null ? Math.max(pins.length, Math.trunc(rawTotal)) : pins.length;
     return { success: true, keyword_id: kid, surface: cleanSurface, total, limit: safeLimit, offset: safeOffset, pins };
