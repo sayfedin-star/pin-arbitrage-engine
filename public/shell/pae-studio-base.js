@@ -11,139 +11,133 @@
   var win = typeof globalScope !== 'undefined' ? globalScope : (typeof window !== 'undefined' ? window : null);
   if (!win) return;
 
-  var isHydrating = false;
-  var scheduledHydration = false;
-  var observerAttached = false;
+  var isHydrating = false, scheduledHydration = false, observerAttached = false, needsFullIconScan = false;
+  var pendingIconNodes = [];
+  var MAX_SCOPED_ICONS = 128;
+  var SKIP_SUBTREE_TAGS = { svg: 1, path: 1, circle: 1, line: 1, rect: 1, polyline: 1, polygon: 1, g: 1, defs: 1, br: 1, hr: 1, img: 1, input: 1, option: 1, script: 1, style: 1 };
 
-  function getDoc(overrideDoc) {
-    if (overrideDoc) return overrideDoc;
-    if (win && win.document) return win.document;
-    return typeof document !== 'undefined' ? document : null;
+  function getDoc(overrideDoc) { return overrideDoc || (win && win.document) || (typeof document !== 'undefined' ? document : null); }
+
+  function isUnhydratedIconEl(el) {
+    if (!el) return false;
+    if (!(el.nodeType === 1 || (el.nodeType === undefined && typeof el.tagName === 'string'))) return false;
+    if (String(el.tagName || '').toLowerCase() === 'svg') return false;
+    if (typeof el.hasAttribute === 'function') return el.hasAttribute('data-lucide') && (typeof el.getAttribute !== 'function' || Boolean(el.getAttribute('data-lucide')));
+    return typeof el.getAttribute === 'function' ? Boolean(el.getAttribute('data-lucide')) : false;
   }
 
-  function hydratePendingLucideIcons() {
-    scheduledHydration = false;
-    if (isHydrating || !win.lucide || typeof win.lucide.createIcons !== 'function') return 0;
+  function enqueueIconNode(el) {
+    if (needsFullIconScan || !el) return;
+    if (pendingIconNodes.length >= MAX_SCOPED_ICONS) { needsFullIconScan = true; pendingIconNodes.length = 0; return; }
+    pendingIconNodes.push(el);
+  }
 
+  function hydratePendingLucideIcons(forceFullScan) {
+    scheduledHydration = false;
+    var doFull = Boolean(forceFullScan) || needsFullIconScan;
+    var queued = pendingIconNodes.length ? pendingIconNodes.slice() : [];
+    pendingIconNodes.length = 0;
+    needsFullIconScan = false;
+    if (isHydrating || !win.lucide || typeof win.lucide.createIcons !== 'function') return 0;
     var doc = getDoc();
     if (!doc || typeof doc.querySelectorAll !== 'function') {
       isHydrating = true;
       try { win.lucide.createIcons(); } finally { isHydrating = false; }
       return 1;
     }
-
-    var pending = doc.querySelectorAll('[data-lucide]:not(svg)');
+    var pending = doFull ? doc.querySelectorAll('[data-lucide]:not(svg)') : queued;
     if (!pending || pending.length === 0) return 0;
-
-    var marked = [];
+    var marked = [], seen = typeof Set === 'function' ? new Set() : null;
     isHydrating = true;
     try {
       for (var i = 0; i < pending.length; i++) {
         var el = pending[i];
-        if (!el || typeof el.getAttribute !== 'function' || typeof el.setAttribute !== 'function') continue;
-        if (String(el.tagName || '').toLowerCase() === 'svg') continue;
+        if (!el || el.isConnected === false || !isUnhydratedIconEl(el) || typeof el.getAttribute !== 'function' || typeof el.setAttribute !== 'function') continue;
+        if (seen) { if (seen.has(el)) continue; seen.add(el); }
         var iconName = el.getAttribute('data-lucide');
         if (!iconName) continue;
         el.setAttribute('data-pae-lucide', iconName);
         marked.push(el);
       }
       if (marked.length === 0) return 0;
-
-      if (win.lucide.icons) {
-        win.lucide.createIcons({ nameAttr: 'data-pae-lucide', icons: win.lucide.icons });
-      } else {
-        win.lucide.createIcons();
-      }
-
-      var leftovers = doc.querySelectorAll('[data-pae-lucide]');
-      for (var j = 0; leftovers && j < leftovers.length; j++) {
-        if (leftovers[j] && typeof leftovers[j].removeAttribute === 'function') leftovers[j].removeAttribute('data-pae-lucide');
-      }
-      for (var k = 0; k < marked.length; k++) {
-        if (marked[k] && typeof marked[k].removeAttribute === 'function') marked[k].removeAttribute('data-pae-lucide');
+      if (win.lucide.icons) win.lucide.createIcons({ nameAttr: 'data-pae-lucide', icons: win.lucide.icons });
+      else win.lucide.createIcons();
+      for (var k = 0; k < marked.length; k++) if (marked[k] && typeof marked[k].removeAttribute === 'function') marked[k].removeAttribute('data-pae-lucide');
+      if (doFull) {
+        var leftovers = doc.querySelectorAll('[data-pae-lucide]');
+        for (var j = 0; leftovers && j < leftovers.length; j++) if (leftovers[j] && typeof leftovers[j].removeAttribute === 'function') leftovers[j].removeAttribute('data-pae-lucide');
       }
       return marked.length;
-    } finally {
-      isHydrating = false;
-    }
+    } finally { isHydrating = false; }
   }
 
-  function scheduleIconHydration() {
+  function scheduleLucideHydration(fullScan) {
+    if (fullScan) needsFullIconScan = true;
     if (scheduledHydration) return;
     scheduledHydration = true;
-    if (typeof win.requestAnimationFrame === 'function') {
-      win.requestAnimationFrame(hydratePendingLucideIcons);
-    } else if (typeof requestAnimationFrame === 'function') {
-      requestAnimationFrame(hydratePendingLucideIcons);
-    } else if (typeof queueMicrotask === 'function') {
-      queueMicrotask(hydratePendingLucideIcons);
-    } else {
-      Promise.resolve().then(hydratePendingLucideIcons);
-    }
+    var run = function() { hydratePendingLucideIcons(false); };
+    if (typeof win.requestAnimationFrame === 'function') win.requestAnimationFrame(run);
+    else if (typeof requestAnimationFrame === 'function') requestAnimationFrame(run);
+    else if (typeof queueMicrotask === 'function') queueMicrotask(run);
+    else Promise.resolve().then(run);
   }
 
-  function refreshIcons(immediate) {
-    if (immediate === true) return hydratePendingLucideIcons();
-    scheduleIconHydration();
-    return 0;
-  }
-
-  function refreshLucideIcons(immediate) {
-    return refreshIcons(immediate);
-  }
+  function refreshIcons(immediate) { if (immediate === true) return hydratePendingLucideIcons(true); scheduleLucideHydration(true); return 0; }
+  function refreshLucideIcons(immediate) { return refreshIcons(immediate); }
 
   function hasPendingIconMutation(mutations) {
     if (!Array.isArray(mutations) || mutations.length === 0) return false;
+    var found = false;
     for (var i = 0; i < mutations.length; i++) {
       var m = mutations[i];
-      if (!m) continue;
+      if (!m || m.type === 'characterData') continue;
       if (m.type === 'attributes') {
-        if (m.target && String(m.target.tagName || '').toLowerCase() !== 'svg') return true;
+        if ((!m.attributeName || m.attributeName === 'data-lucide') && isUnhydratedIconEl(m.target)) { enqueueIconNode(m.target); found = true; }
         continue;
       }
       var added = m.addedNodes;
       for (var j = 0; added && j < added.length; j++) {
         var node = added[j];
-        if (!node) continue;
-        var isEl = node.nodeType === 1 || (node.nodeType === undefined && typeof node.tagName === 'string');
-        if (!isEl || String(node.tagName || '').toLowerCase() === 'svg') continue;
-        if (typeof node.hasAttribute === 'function' && node.hasAttribute('data-lucide')) return true;
-        if (typeof node.querySelector === 'function' && node.querySelector('[data-lucide]:not(svg)')) return true;
+        if (!node || (node.nodeType !== undefined && node.nodeType !== 1)) continue;
+        var tag = String(node.tagName || '').toLowerCase();
+        if (!tag || SKIP_SUBTREE_TAGS[tag]) continue;
+        if (isUnhydratedIconEl(node)) { enqueueIconNode(node); found = true; continue; }
+        if (typeof node.childElementCount === 'number' && node.childElementCount === 0) continue;
+        if (typeof node.querySelectorAll === 'function') {
+          var hits = node.querySelectorAll('[data-lucide]:not(svg)');
+          for (var h = 0; hits && h < hits.length; h++) { enqueueIconNode(hits[h]); found = true; }
+        } else if (typeof node.querySelector === 'function') {
+          var hit = node.querySelector('[data-lucide]:not(svg)');
+          if (hit) { enqueueIconNode(hit); found = true; }
+        }
       }
     }
-    return false;
+    return found;
   }
 
   function installLucideMutationObserver() {
     if (observerAttached) return;
-    var ObserverCtor = typeof MutationObserver === 'function'
-      ? MutationObserver
-      : (win && typeof win.MutationObserver === 'function' ? win.MutationObserver : null);
+    var ObserverCtor = typeof MutationObserver === 'function' ? MutationObserver : (win && typeof win.MutationObserver === 'function' ? win.MutationObserver : null);
     var doc = getDoc();
     if (!ObserverCtor || !doc || typeof doc.querySelectorAll !== 'function') return;
-
     function attachToBody() {
       if (observerAttached || !doc.body) return;
       observerAttached = true;
-      var observer = new ObserverCtor(function(mutations) {
-        if (!isHydrating && hasPendingIconMutation(mutations)) scheduleIconHydration();
-      });
+      var observer = new ObserverCtor(function(mutations) { if (!isHydrating && hasPendingIconMutation(mutations)) scheduleLucideHydration(false); });
       observer.observe(doc.body, { childList: true, subtree: true, attributes: true, attributeFilter: ['data-lucide'] });
-      scheduleIconHydration();
+      scheduleLucideHydration(true);
     }
-
-    if (doc.body) {
-      attachToBody();
-    } else if (typeof doc.addEventListener === 'function') {
-      doc.addEventListener('DOMContentLoaded', attachToBody, { once: true });
-    }
-    if (typeof doc.addEventListener === 'function') doc.addEventListener('alpine:initialized', scheduleIconHydration, { once: true });
-    if (typeof win.addEventListener === 'function') win.addEventListener('load', scheduleIconHydration, { once: true });
+    if (doc.body) attachToBody();
+    else if (typeof doc.addEventListener === 'function') doc.addEventListener('DOMContentLoaded', attachToBody, { once: true });
+    if (typeof doc.addEventListener === 'function') doc.addEventListener('alpine:initialized', function() { scheduleLucideHydration(true); }, { once: true });
+    if (typeof win.addEventListener === 'function') win.addEventListener('load', function() { scheduleLucideHydration(true); }, { once: true });
   }
 
   function scheduleStudioIconRefresh(ctx) {
-    if (ctx && typeof ctx.$nextTick === 'function') ctx.$nextTick(scheduleIconHydration);
-    else scheduleIconHydration();
+    if (observerAttached && !needsFullIconScan && pendingIconNodes.length === 0) return;
+    var trigger = function() { scheduleLucideHydration(!observerAttached); };
+    if (ctx && typeof ctx.$nextTick === 'function') ctx.$nextTick(trigger);
+    else trigger();
   }
 
   function isHttpUrl(url) {

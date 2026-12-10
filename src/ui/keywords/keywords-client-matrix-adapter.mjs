@@ -1,20 +1,41 @@
 /**
- * Keywords Client App — Shared Visual Annotations & Intent Matrix Host Adapter (< 205 LOC)
+ * Keywords Client App — Memoized Shared Visual Annotations & Intent Matrix Host Adapter (< 205 LOC)
  *
  * Implements the 3 host contract hooks expected by `src/ui/shared/visual-annotations-matrix-client.mjs`:
- * - `getSharedMatrixDataSource()` (4 tabs: `pairs`, `triplets`, `bridges`, `modifiers`; 0 `Colors`, full discovery union)
- * - `onSharedMatrixTreeClick(tree)` (bidirectional sync with Row 2 Category Tree filter)
+ * - `getSharedMatrixDataSource()` (memoized via non-reactive store; 4 tabs, 0 Colors, full discovery union)
+ * - `onSharedMatrixTreeClick(tree)` (bidirectional sync with Row 2 horizontal capsule filter)
  * - `onSharedMatrixFilterPattern(row)` (cross-filters Tab 1 SERP & Newborn Matrix)
  */
 export function getKeywordsClientMatrixAdapterMembers() {
   return `        getSharedMatrixDataSource() {
-          const basePins = typeof this._kwTaxDiscoveryPins === 'function'
-            ? this._kwTaxDiscoveryPins()
-            : (this.allCombinedPins.length ? this.allCombinedPins : (this.selectedKeywordDetails?.current_pins || []));
-          const pins = basePins.map((p) => ({ ...p, surface_badge: typeof this.kwTaxPinProvenanceBadge === 'function' ? this.kwTaxPinProvenanceBadge(p) : (p?.surface_badge || '') }));
+          const baseRef = this.allCombinedPins.length ? this.allCombinedPins : (this.selectedKeywordDetails?.current_pins || []);
           const dictMap = this._kwTaxDictionaryMap();
           const serpMap = this._kwTaxSerpAnnotationStats();
-          const vi = this.selectedKeywordDetails?.visual_intelligence || {};
+          const vi = this.selectedKeywordDetails?.visual_intelligence || null;
+          const intel = this.serpIntelV6;
+          const lastUpdatedAt = this.selectedKeywordDetails?.taxonomy_explorer?.last_updated_at || null;
+          const loading = Boolean(this.isDetailsLoading);
+          const st = typeof this._kwTaxStore === 'function' ? this._kwTaxStore() : null;
+          const matKey = String(baseRef.length) + '|' + String(lastUpdatedAt || '') + '|' + (loading ? '1' : '0') + '|' + (this.kwTaxStoreVersion || 0);
+          if (st && st.matKey === matKey && st.matRefs && st.matRefs[0] === baseRef && st.matRefs[1] === dictMap
+            && st.matRefs[2] === serpMap && st.matRefs[3] === vi && st.matRefs[4] === intel && st.matSrc) {
+            return st.matSrc;
+          }
+
+          const pins = baseRef.filter((p) => !(p?.is_newborn_only && p?.is_repin === true));
+          const stampPin = (p) => (p?.surface_badge ? p : { ...p, surface_badge: typeof this.kwTaxPinProvenanceBadge === 'function' ? this.kwTaxPinProvenanceBadge(p) : '' });
+          const tagToPins = new Map();
+          for (const pin of pins) {
+            const seenTag = new Set();
+            for (const t of this.getPinVisualTags(pin)) {
+              const l = t.toLowerCase();
+              if (!l || seenTag.has(l)) continue;
+              seenTag.add(l);
+              let bucket = tagToPins.get(l);
+              if (!bucket) { bucket = []; tagToPins.set(l, bucket); }
+              bucket.push(pin);
+            }
+          }
 
           const enrichFromDict = (tags) => {
             let fallback = null;
@@ -39,10 +60,19 @@ export function getKeywordsClientMatrixAdapterMembers() {
           const matchPinsForTags = (reqTags) => {
             const lowers = reqTags.map((t) => String(t || '').toLowerCase()).filter(Boolean);
             if (!lowers.length) return [];
-            return pins.filter((p) => {
-              const pt = this.getPinVisualTags(p).map((x) => x.toLowerCase());
-              return lowers.every((l) => pt.includes(l));
-            }).slice(0, 24);
+            const lists = lowers.map((l) => tagToPins.get(l) || []);
+            if (lists.some((arr) => arr.length === 0)) return [];
+            lists.sort((a, b) => a.length - b.length);
+            const [first, ...rest] = lists;
+            const restSets = rest.map((arr) => new Set(arr));
+            const out = [];
+            for (const p of first) {
+              if (restSets.every((s) => s.has(p))) {
+                out.push(stampPin(p));
+                if (out.length >= 24) break;
+              }
+            }
+            return out;
           };
 
           const computeComboRows = (arity) => {
@@ -67,7 +97,7 @@ export function getKeywordsClientMatrixAdapterMembers() {
                 cur.pin_count++;
                 if (saves !== null) { cur.total_saves += saves; cur.saves_n++; }
                 if (vel !== null) { cur.vel_sum += Math.max(0, vel); cur.vel_n++; }
-                if (cur.pins.length < 24) cur.pins.push(pin);
+                if (cur.pins.length < 24) cur.pins.push(stampPin(pin));
                 comboMap.set(key, cur);
               };
               for (let i = 0; i < uniq.length; i++) {
@@ -112,10 +142,11 @@ export function getKeywordsClientMatrixAdapterMembers() {
             };
           });
 
-          const pairRows = (Array.isArray(vi.power_pairs) && vi.power_pairs.length > 0) ? hydrateServerRows(vi.power_pairs, 'pair') : computeComboRows(2);
-          const tripletRows = (Array.isArray(vi.power_triplets) && vi.power_triplets.length > 0) ? hydrateServerRows(vi.power_triplets, 'trip') : computeComboRows(3);
-          const bridgeRows = (Array.isArray(vi.top_annotations) && vi.top_annotations.length > 0)
-            ? hydrateServerRows(vi.top_annotations.map((a) => ({ ...a, label: a.label || a.tag || a.name, tags: [a.label || a.tag || a.name].filter(Boolean) })), 'bridge')
+          const viObj = vi || {};
+          const pairRows = (Array.isArray(viObj.power_pairs) && viObj.power_pairs.length > 0) ? hydrateServerRows(viObj.power_pairs, 'pair') : computeComboRows(2);
+          const tripletRows = (Array.isArray(viObj.power_triplets) && viObj.power_triplets.length > 0) ? hydrateServerRows(viObj.power_triplets, 'trip') : computeComboRows(3);
+          const bridgeRows = (Array.isArray(viObj.top_annotations) && viObj.top_annotations.length > 0)
+            ? hydrateServerRows(viObj.top_annotations.map((a) => ({ ...a, label: a.label || a.tag || a.name, tags: [a.label || a.tag || a.name].filter(Boolean) })), 'bridge')
             : Array.from(serpMap.values()).filter((s) => s.pin_count >= 1).map((s) => {
               const d = enrichFromDict([s.label]);
               return {
@@ -124,10 +155,10 @@ export function getKeywordsClientMatrixAdapterMembers() {
                 daily_save_velocity: s.vel_n > 0 ? Number(s.vel_sum.toFixed(1)) : null,
                 search_volume: d.search_volume, taxonomy_status: d.taxonomy_status, category_tree: d.category_tree,
                 parent_branch: d.parent_branch, display_links: d.display_links, is_standalone: d.is_standalone, standalone_url: d.standalone_url,
-                pins: s.pins.slice(0, 24)
+                pins: s.pins.slice(0, 24).map(stampPin)
               };
             }).slice(0, 60);
-          const modifierRows = (this.serpIntelV6?.intentModifiers || []).map((m) => {
+          const modifierRows = (intel?.intentModifiers || []).map((m) => {
             const d = enrichFromDict(m.tags);
             return {
               ...m, search_volume: d.search_volume, taxonomy_status: d.taxonomy_status, category_tree: d.category_tree,
@@ -135,10 +166,8 @@ export function getKeywordsClientMatrixAdapterMembers() {
             };
           });
 
-          return {
-            context: 'keyword',
-            loading: Boolean(this.isDetailsLoading),
-            lastUpdatedAt: this.selectedKeywordDetails?.taxonomy_explorer?.last_updated_at || null,
+          const src = {
+            context: 'keyword', loading, lastUpdatedAt,
             tabs: [
               { key: 'pairs', label: 'Pairs', rows: pairRows },
               { key: 'triplets', label: 'Triplets', rows: tripletRows },
@@ -146,11 +175,14 @@ export function getKeywordsClientMatrixAdapterMembers() {
               { key: 'modifiers', label: 'Intent Modifiers', rows: modifierRows }
             ]
           };
+          if (st) { st.matKey = matKey; st.matRefs = [baseRef, dictMap, serpMap, vi, intel]; st.matSrc = src; }
+          return src;
         },
 
         onSharedMatrixTreeClick(tree) {
           this.kwTaxTreeFilter = String(tree || '').trim();
           this.kwTaxPage = 1;
+          this.kwTaxPinsPage = 1;
         },
 
         onSharedMatrixFilterPattern(row) {

@@ -3,55 +3,28 @@
  */
 export function getKeywordsClientSerpMembers() {
   return `        _resetSerpStudioSelections() {
-          this.currentKeywordFolders = [];
-          this.displacedPins = [];
-          this.totalDisplacedCountServer = 0;
-          this.displacedOffset = 0;
-          this.selectedPinIds = [];
-          this.activeVisualTagFilter = '';
-          this.activeVisualTagPair = null;
-          this.activeDomainFilter = '';
-          this.activeCreatorFilter = '';
-          this.trendsData = null;
-          this.relatedInterestsData = null;
-          this._resetPromotedState();
-          this._resetNewbornState();
+          this.currentKeywordFolders = []; this.displacedPins = []; this.totalDisplacedCountServer = 0; this.displacedOffset = 0;
+          this.selectedPinIds = []; this.activeVisualTagFilter = ''; this.activeVisualTagPair = null;
+          this.activeDomainFilter = ''; this.activeCreatorFilter = ''; this.trendsData = null; this.relatedInterestsData = null;
+          this._resetPromotedState(); this._resetNewbornState();
           if (typeof this._resetKwTaxState === 'function') this._resetKwTaxState();
-          this.closeHoverPreview();
-          this.closeAnnotationPopover();
+          this.closeHoverPreview(); this.closeAnnotationPopover();
         },
-
         switchToDashboard() {
-          this._abortKeywordScopedGates(true);
-          this.isDetailsLoading = false;
-          this.viewModeLevel = 'dashboard';
-          this.selectedKeyword = null;
-          this.selectedKeywordDetails = null;
-          this._resetSerpStudioSelections();
+          this._abortKeywordScopedGates(true); this.isDetailsLoading = false; this.viewModeLevel = 'dashboard';
+          this.selectedKeyword = null; this.selectedKeywordDetails = null; this._resetSerpStudioSelections();
           try {
-            const baseUrl = this.activeFolderId ? ('/campaigns/' + encodeURIComponent(this.activeFolderId) + '/keywords') : '/keywords';
-            window.history.pushState({}, '', baseUrl);
+            window.history.pushState({}, '', this.activeFolderId ? ('/campaigns/' + encodeURIComponent(this.activeFolderId) + '/keywords') : '/keywords');
           } catch (_) {}
         },
-
-        switchToSerpStudio(kw) {
-          if (!kw) return;
-          this.viewModeLevel = 'serp_studio';
-          this.selectKeyword(kw, true);
-        },
-
+        switchToSerpStudio(kw) { if (!kw) return; this.viewModeLevel = 'serp_studio'; this.selectKeyword(kw, true); },
         setSerpScope(rawScope) {
           const norm = String(rawScope || 'all').trim().toLowerCase();
           const mapped = norm === 'guest_gems' ? 'guest_only' : norm;
-          const allowed = ['all', 'active', 'guest_only', 'newborn', 'displaced'];
-          this.serpScope = allowed.includes(mapped) ? mapped : 'all';
+          this.serpScope = ['all', 'active', 'guest_only', 'newborn', 'displaced'].includes(mapped) ? mapped : 'all';
           this.pinPage = 1;
-          if (this.serpScope === 'displaced' && this.selectedKeyword?.id && this.displacedVaultPins.length === 0) {
-            this.fetchDisplacedPins();
-          }
-          if (this.serpScope === 'newborn' && this.selectedKeyword?.id && this.newbornLoadedForKeywordId !== this.selectedKeyword.id) {
-            this.fetchKeywordNewborn({ resetOffset: true });
-          }
+          if (this.serpScope === 'displaced' && this.selectedKeyword?.id && this.displacedVaultPins.length === 0) this.fetchDisplacedPins();
+          if (this.serpScope === 'newborn' && this.selectedKeyword?.id && this.newbornLoadedForKeywordId !== this.selectedKeyword.id) this.fetchKeywordNewborn({ resetOffset: true });
         },
 
         async loadKeywordBySlugOrText(slugOrText, updateHistory = true, allowCreate = false) {
@@ -68,23 +41,35 @@ export function getKeywordsClientSerpMembers() {
             return kwText === normalized || kwSlug === clean.toLowerCase();
           });
 
+          let preloadedData = null;
+          let existingReq = null;
           if (!found) {
+            existingReq = this._getReqGate('selectKeyword').next();
+            this._abortKeywordScopedGates(false);
             try {
-              const res = await (window.apiFetch || fetch)(this.getApiUrl('/api/keywords/serp-compare?slug=' + encodeURIComponent(clean)));
+              const fetchOpts = existingReq.signal ? { signal: existingReq.signal } : undefined;
+              const res = await (window.apiFetch || fetch)(this.getApiUrl('/api/keywords/serp-compare?slug=' + encodeURIComponent(clean)), fetchOpts);
+              if (!existingReq.isCurrent()) return;
               if (res.ok) {
                 const data = await res.json();
+                if (!existingReq.isCurrent()) return;
                 found = data?.keyword || (data?.id ? data : null);
+                if (found) preloadedData = data;
               }
-            } catch (_) {}
+            } catch (err) {
+              if ((err && err.name === 'AbortError') || !existingReq.isCurrent()) return;
+            }
           }
 
           if (found) {
-            await this.selectKeyword(found, updateHistory);
+            await this.selectKeyword(found, updateHistory, preloadedData ? { preloadedData, existingReq } : {});
           } else if (allowCreate) {
-            this.isDetailsLoading = false;
+            if (!existingReq || existingReq.isCurrent()) this.isDetailsLoading = false;
             this.openIntakeModal(normalized);
           } else {
+            if (existingReq && !existingReq.isCurrent()) return;
             this.selectedKeyword = { id: null, keyword: normalized };
+            if (typeof this._setKwRawTaxonomyExplorer === 'function') this._setKwRawTaxonomyExplorer(null);
             this.selectedKeywordDetails = { current_pins: [], displaced_pins: [], guides: [], stats: {} };
             this._recomputePinScopes();
             this.isDetailsLoading = false;
@@ -92,10 +77,11 @@ export function getKeywordsClientSerpMembers() {
           }
         },
 
-        async selectKeyword(kw, updateHistory = true) {
+        async selectKeyword(kw, updateHistory = true, opts = {}) {
           if (!kw) return;
-          const req = this._getReqGate('selectKeyword').next();
-          this._abortKeywordScopedGates(false);
+          const req = opts?.existingReq || this._getReqGate('selectKeyword').next();
+          if (!req.isCurrent()) return;
+          if (!opts?.existingReq) this._abortKeywordScopedGates(false);
           this.selectedKeyword = kw;
           this.activeKeywordQuery = kw.keyword || '';
           this.viewModeLevel = 'serp_studio';
@@ -117,15 +103,24 @@ export function getKeywordsClientSerpMembers() {
 
           try {
             let needsEagerNewborn = false;
-            if (kw.id) {
-              const opts = req.signal ? { signal: req.signal } : undefined;
-              const res = await (window.apiFetch || fetch)(this.getApiUrl('/api/keywords/serp-compare?keyword_id=' + encodeURIComponent(kw.id)), opts);
-              if (!req.isCurrent()) return;
-              if (!res.ok) throw new Error('HTTP ' + res.status);
-              const data = await res.json();
-              if (!req.isCurrent()) return;
-              this.selectedKeywordDetails = data || {};
+            const hasPreloaded = Boolean(opts && opts.preloadedData && typeof opts.preloadedData === 'object');
+            if (kw.id || hasPreloaded) {
+              let data = hasPreloaded ? opts.preloadedData : null;
+              if (!data) {
+                const fetchOpts = req.signal ? { signal: req.signal } : undefined;
+                const res = await (window.apiFetch || fetch)(this.getApiUrl('/api/keywords/serp-compare?keyword_id=' + encodeURIComponent(kw.id)), fetchOpts);
+                if (!req.isCurrent()) return;
+                if (!res.ok) throw new Error('HTTP ' + res.status);
+                data = await res.json();
+                if (!req.isCurrent()) return;
+              }
+              const rawTaxExplorer = data?.taxonomy_explorer || null;
+              if (typeof this._setKwRawTaxonomyExplorer === 'function') this._setKwRawTaxonomyExplorer(rawTaxExplorer);
+              this.selectedKeywordDetails = data
+                ? { ...data, taxonomy_explorer: { last_updated_at: rawTaxExplorer?.last_updated_at || null } }
+                : {};
               if (data?.keyword) this.selectedKeyword = { ...kw, ...data.keyword };
+              const resolvedKwId = this.selectedKeyword?.id || kw.id;
               const dropped = Array.isArray(data?.dropped_out_pins)
                 ? data.dropped_out_pins
                 : (Array.isArray(data?.displaced_pins) ? data.displaced_pins : []);
@@ -155,7 +150,7 @@ export function getKeywordsClientSerpMembers() {
                   discarded: Number(sc.discarded ?? 0)
                 };
                 this.newbornWindowCounts = { ...this.newbornWindowCounts, all: this.newbornTotal };
-                this.newbornLoadedForKeywordId = kw.id;
+                this.newbornLoadedForKeywordId = resolvedKwId;
               } else {
                 if (data?.newborn_count != null) this.newbornTotal = Number(data.newborn_count);
                 needsEagerNewborn = true;
@@ -165,7 +160,8 @@ export function getKeywordsClientSerpMembers() {
             this._recomputePinScopes();
             this.fetchTrends(this.selectedKeyword?.keyword || kw.keyword, false);
             this.fetchCurrentKeywordFolders();
-            if (needsEagerNewborn && kw.id) {
+            const targetKwId = this.selectedKeyword?.id || kw.id;
+            if (needsEagerNewborn && targetKwId) {
               this.fetchKeywordNewborn({ resetOffset: true });
             }
           } catch (err) {
@@ -400,7 +396,22 @@ export function getKeywordsClientSerpMembers() {
           if (this.formatFilter && this.formatFilter !== 'ALL') {
             const normFmt = (raw) => String(raw || 'STANDARD IMAGE').trim().toUpperCase();
             const targetFmt = normFmt(this.formatFilter);
-            list = list.filter(p => normFmt(p.metadata?.format || p.format) === targetFmt);
+            const resolveFmt = (p) => {
+              const rawFmt = String(p?.metadata?.format || p?.format || '').trim().toUpperCase();
+              if (rawFmt === 'ORGANIC PIN') return 'ORGANIC PIN';
+              if (typeof this.getCanonicalPinFormat === 'function') return normFmt(this.getCanonicalPinFormat(p));
+              const fmt = rawFmt || 'STANDARD IMAGE';
+              if (fmt === 'IDEA PIN') {
+                const dom = String(p?.clean_domain || p?.domain || '').trim().toLowerCase();
+                const hasRealDom = Boolean(dom && dom !== 'uploaded by user' && dom !== 'uploaded-by-user' && dom !== 'organic' && dom !== 'pin.it' && !dom.endsWith('pinterest.com'));
+                const hasUrl = /^https?:\\/\\//i.test(String(p?.destination_url || p?.link || '').trim());
+                if (p?.is_linkless === false || hasRealDom || hasUrl) {
+                  return (p?.is_video || p?.metadata?.is_video || p?.videos || p?.metadata?.videos) ? 'VIDEO PIN' : 'STANDARD IMAGE';
+                }
+              }
+              return fmt;
+            };
+            list = list.filter(p => resolveFmt(p) === targetFmt);
           }
           const q = (this.pinSearch || '').trim().toLowerCase();
           if (q) {

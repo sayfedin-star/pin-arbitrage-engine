@@ -49,16 +49,19 @@ describe('49A. Keyword Studio 3-Tab Order A SSR Structure, Legacy Deep-Links & S
       assert.equal(html.includes("setSerpScope('breakout')") || html.includes("setSerpScope('velocity')"), false, 'Breakouts & High Velocity scopes must be deleted');
       assert.equal(html.includes('dominant_colors'), false, 'Zero dominant_colors in Keyword Studio');
 
+      assert.equal(html.includes('Category Tree Frequency'), false, '4-col Category Tree Frequency sidebar must be deleted');
+      assert.equal(html.includes('Top Niches') || html.includes('kwTaxTreeMode'), false, 'Hierarchy | Top Niches toggle must be deleted');
+      assert.ok(html.includes('kw-bento-12') && html.includes('Category hierarchy breadcrumb') && html.includes('Horizontal sub-niche capsule rail'), 'Row 2 must render full-width 12-col horizontal capsule rail');
+
       // Strictly locked 5-Row Order A vertical sequence inside Tab 3
       const idxR1 = html.indexOf('52-Week Interest Over Time');
       const idxR1Aud = html.indexOf('Audience Age &amp; Gender');
-      const idxR2Tree = html.indexOf('Category Tree Frequency');
       const idxR2Exp = html.indexOf('Annotation &amp; Taxonomy Explorer');
       const idxR3Mat = html.indexOf('id="keyword-taxonomy-visual-matrix"');
       const idxR4Pop = html.indexOf('Official 9-Pin Popular Pins');
       const idxR5Fresh = html.indexOf('Page-1 Freshness &amp; Saves Benchmarks');
       const idxR5Dom = html.indexOf('Domain &amp; Creator Dominance');
-      assert.ok(idxR1 > 0 && idxR1 < idxR1Aud && idxR1Aud < idxR2Tree && idxR2Tree < idxR2Exp && idxR2Exp < idxR3Mat && idxR3Mat < idxR4Pop && idxR4Pop < idxR5Fresh && idxR5Fresh < idxR5Dom, 'Tab 3 must render in exact Order A (Row 1 -> Row 2 -> Row 3 -> Row 4 -> Row 5)');
+      assert.ok(idxR1 > 0 && idxR1 < idxR1Aud && idxR1Aud < idxR2Exp && idxR2Exp < idxR3Mat && idxR3Mat < idxR4Pop && idxR4Pop < idxR5Fresh && idxR5Fresh < idxR5Dom, 'Tab 3 must render in exact Order A (Row 1 -> Row 2 -> Row 3 -> Row 4 -> Row 5)');
     }
 
     const rig = createKwRig();
@@ -92,56 +95,31 @@ describe('49A. Keyword Studio 3-Tab Order A SSR Structure, Legacy Deep-Links & S
     const now = Date.now();
     const daysAgo = (d) => new Date(now - (d * 86_400_000)).toISOString();
     const active25 = Array.from({ length: 25 }, (_, i) => ({
-      pin_id: String(100000000001 + i),
-      rank_position: i + 1,
-      guest_rank_position: i < 15 ? i + 1 : null,
-      serp_presence: i < 15 ? 'dual' : 'auth_only',
-      title: `Organic Lunch Pin ${i + 1}`,
-      save_count: 1000 + i * 10,
-      repin_count: 50,
-      daily_save_velocity: 10 + i,
-      created_at_pinterest: daysAgo(120),
-      domain: 'lunchblog.example',
-      destination_url: `https://lunchblog.example/p${i + 1}`,
-      visual_annotations: ['Easy Lunch', 'Bento Box']
+      pin_id: String(100000000001 + i), rank_position: i + 1, guest_rank_position: i < 15 ? i + 1 : null,
+      serp_presence: i < 15 ? 'dual' : 'auth_only', title: `Organic Lunch Pin ${i + 1}`, save_count: 1000 + i * 10,
+      repin_count: 50, daily_save_velocity: 10 + i, created_at_pinterest: daysAgo(120), domain: 'lunchblog.example',
+      destination_url: `https://lunchblog.example/p${i + 1}`, visual_annotations: ['Easy Lunch', 'Bento Box']
     }));
     const newborn2 = [
-      // Dual-captured pin already in Active SERP (#1)
       { pin_id: '100000000001', title: 'Organic Lunch Pin 1', save_count: 1000, pin_age_days: 5, daily_save_velocity: 10, stage: 'discovered', created_at_pinterest: daysAgo(5) },
-      // Non-SERP Newborn winner (very young + ultra-low saves that MUST NOT skew Page-1 Floor or Freshness)
       { pin_id: '999000000002', title: 'Brand New Newborn Winner', save_count: 12, pin_age_days: 3, daily_save_velocity: 88, stage: 'watchlist', created_at_pinterest: daysAgo(3) }
     ];
 
     const calls = [];
     const rig = createKwRig({
       fetchImpl: async (url) => {
-        const u = String(url);
-        calls.push(u);
+        const u = String(url); calls.push(u);
         if (u.startsWith('/api/keywords/serp-compare')) {
           return okJson({
-            success: true,
-            keyword: { id: 55, keyword: 'easy lunch ideas', target_pin_count: 25, search_volume: 432400 },
-            current_pins: active25,
-            dropped_out_pins: [],
-            newborn_count: 2,
-            newborn_stage_counts: { discovered: 1, watchlist: 1, promoted: 0, discarded: 0 },
-            newborn_pins: newborn2,
-            expansions: [],
-            taxonomy_explorer: { last_updated_at: '2026-12-09T03:00:00Z', dictionary_entries: {} },
+            success: true, keyword: { id: 55, keyword: 'easy lunch ideas', target_pin_count: 25, search_volume: 432400 },
+            current_pins: active25, dropped_out_pins: [], newborn_count: 2,
+            newborn_stage_counts: { discovered: 1, watchlist: 1, promoted: 0, discarded: 0 }, newborn_pins: newborn2,
+            expansions: [], taxonomy_explorer: { last_updated_at: '2026-12-09T03:00:00Z', dictionary_entries: {} },
             visual_intelligence: { top_annotations: [], power_pairs: [], power_triplets: [] }
           });
         }
         if (u.startsWith('/api/keywords/trends')) {
-          return okJson({
-            success: true,
-            term: 'easy lunch ideas',
-            exact_volume: 429912,
-            estimated_volume: 429912,
-            weekly_change: 14,
-            monthly_change: -6,
-            yearly_change: 0,
-            collage_images: ['https://i.pinimg.com/736x/aa/bb/cc/lunch1.jpg']
-          });
+          return okJson({ success: true, term: 'easy lunch ideas', exact_volume: 429912, estimated_volume: 429912, weekly_change: 14, monthly_change: -6, yearly_change: 0, collage_images: ['https://i.pinimg.com/736x/aa/bb/cc/lunch1.jpg'] });
         }
         return okJson({ success: true, folders: [] });
       }
@@ -281,6 +259,66 @@ describe('49B. Unified 5-Source Taxonomy Explorer, Shared Visual Matrix & Order 
     assert.ok(kw.effectivePopularPins.every((p) => p.pin_id === '' && p.hd_url.includes('/736x/') && !p.pinterest_url.includes('/pin/')));
     kw.setPopularPinsView('full');
     assert.equal(kw.popularPinsView, 'full');
+  });
+
+  it('enforces single-fetch /keywords/:slug boot, non-reactive dictionary store, micro-leaf rollup, uncapped Branch Pins (>60) & formatFilter linkless veto', async () => {
+    const serpCalls = [];
+    const pins75 = Array.from({ length: 75 }, (_, i) => ({
+      pin_id: String(200000000001 + i), rank_position: i + 1, title: `Bento Pin ${i + 1}`,
+      save_count: 100 + i * 10, daily_save_velocity: i + 1, created_at_pinterest: new Date(Date.now() - i * 86_400_000).toISOString(),
+      domain: i === 0 ? 'lunchblog.example' : (i === 1 ? '' : 'recipes.example'),
+      destination_url: i === 1 ? '' : `https://recipes.example/p${i}`, is_linkless: i === 1,
+      format: i <= 1 ? 'IDEA PIN' : 'STANDARD IMAGE',
+      visual_annotations: i === 0 ? ['Bento Box', 'Tiny Spice'] : (i === 1 ? ['Bento Box', 'Solo Hack', 'Ghost Tag'] : ['Bento Box'])
+    }));
+    const rig = createKwRig({
+      fetchImpl: async (url) => {
+        const u = String(url);
+        if (u.startsWith('/api/keywords/serp-compare')) {
+          serpCalls.push(u);
+          return okJson({
+            success: true, keyword: { id: 88, keyword: 'bento lunch ideas' }, current_pins: pins75, dropped_out_pins: [], newborn_pins: [], expansions: [],
+            taxonomy_explorer: {
+              last_updated_at: '2026-12-10T01:00:00Z',
+              dictionary_entries: {
+                'bento-box': { slug: 'bento-box', search_volume: 310000, taxonomy_status: 'mapped', category_tree: 'Food > Lunch > Bento Box' },
+                'tiny-spice': { slug: 'tiny-spice', search_volume: 1200, taxonomy_status: 'mapped', category_tree: 'Food > Micro Leaf > Tiny Spice' },
+                'solo-hack': { slug: 'solo-hack', search_volume: 9500, taxonomy_status: 'mapped', is_standalone: true, standalone_url: 'https://www.pinterest.com/ideas/solo-hack/99999/' },
+                'ghost-tag': { slug: 'ghost-tag', search_volume: null, taxonomy_status: 'unmapped', category_tree: '' }
+              }
+            },
+            visual_intelligence: { top_annotations: [], power_pairs: [], power_triplets: [] }
+          });
+        }
+        return okJson({ success: true, folders: [], keywords: [] });
+      }
+    });
+    const kw = rig.appInstance;
+    await kw.loadKeywordBySlugOrText('bento-lunch-ideas', false, false);
+    assert.equal(serpCalls.length, 1, 'Initial slug boot must fetch /api/keywords/serp-compare at most ONCE');
+    assert.ok(serpCalls[0].includes('slug=bento-lunch-ideas'));
+    assert.equal('dictionary_entries' in (kw.selectedKeywordDetails?.taxonomy_explorer || {}), false, 'dictionary_entries must stay out of reactive selectedKeywordDetails');
+    const bentoRow = kw.kwTaxExplorerRows.find((r) => r.slug === 'bento-box');
+    assert.deepEqual(Array.from(bentoRow?._crumbs || [], (c) => c.branch_path), ['Food', 'Food > Lunch']);
+    // Progressive horizontal capsules + 1 term · 1 pin micro-leaf rollup
+    assert.deepEqual(Array.from(kw.kwTaxSubNicheCapsules, (c) => c.name), ['Food', 'Standalone', 'Pending / Unmapped']);
+    kw.setKeywordTreeFilter('Food');
+    assert.deepEqual(Array.from(kw.kwTaxBreadcrumbTrail, (b) => b.path), ['Food']);
+    assert.deepEqual(Array.from(kw.kwTaxSubNicheCapsules, (c) => c.name), ['Lunch']);
+    assert.equal(kw.kwTaxFoldedMicroLeafCount, 1, '1 term · 1 pin Micro Leaf must be folded from capsules');
+    assert.ok(kw.kwTaxFilteredRows.some((r) => r.slug === 'tiny-spice'), 'Folded micro-leaf term must stay searchable in Matching Terms');
+    // Uncapped paginated Branch Pins (>60) & 1:1 count parity with active branch capsule
+    kw.kwTaxInspectBranchPins('Food > Lunch');
+    assert.deepEqual([kw.kwTaxBranchPinsTotal, kw.kwTaxBranchPinsAll.length, kw.kwTaxPinsTotalPages, kw.kwTaxBranchPins.length], [75, 75, 2, 48]);
+    kw.kwTaxPinsPage = 2;
+    assert.equal(kw.kwTaxBranchPins.length, 27);
+    kw.kwTaxPinsSort = 'saves';
+    assert.equal(kw.kwTaxBranchPinsAll[0].pin_id, '200000000075');
+    // formatFilter linkless veto (outbound pin #1 with stale IDEA PIN excluded from IDEA PIN & included in STANDARD IMAGE)
+    kw.formatFilter = 'IDEA PIN';
+    assert.deepEqual(Array.from(kw.filteredPins, (p) => p.pin_id), ['200000000002']);
+    kw.formatFilter = 'STANDARD IMAGE';
+    assert.equal(kw.filteredPins.some((p) => p.pin_id === '200000000001'), true);
   });
 });
 

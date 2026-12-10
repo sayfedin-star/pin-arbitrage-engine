@@ -1,7 +1,7 @@
 /**
  * SERP Studio — Tab 3: Taxonomy & Trend Intelligence in Locked 5-Row Vertical Layout Order A (< 175 LOC)
  * Row 1: 52-Week Interest Over Time + Related Trends (8 cols) | Merged Audience Age & Gender (4 cols)
- * Row 2: Interactive Category Tree Frequency Counter (4 cols) | Unified Multi-Select Explorer & Branch Pins (8 cols)
+ * Row 2: Full-Width 12-Col Horizontal Sub-Niche Capsule Rail, Unified Explorer & Paginated Branch Pins
  * Row 3: Shared Master-Detail Visual Annotations & Intent Matrix (0 Colors, 24h Velocity default sort)
  * Row 4: Official 9-Pin Popular Pins (/736x/, Collage default + Full 736x toggle, 0 /pin/:id links)
  * Row 5: Page-1 Freshness & Saves Benchmarks (inline Top 10/Page 1/All Active + folded Format/Linkless footer) | Domain & Creator Dominance
