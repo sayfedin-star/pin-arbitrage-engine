@@ -20,7 +20,7 @@ ${getKeywordsClientTaxonomyStoreMembers()},
         kwTaxSurface: 'all', kwTaxSurfaceCounts: { all: 0, serp: 0, vault: 0, newborn: 0, related: 0, keywords: 0 },
         kwTaxHasServerCounts: false, kwTaxSummary: null, kwTaxLastUpdatedAt: null, kwTaxLoading: false, kwTaxLoadedForKeywordId: null,
         kwTaxPinsLoading: false, kwTaxRemotePinsActive: false, kwTaxRemotePins: [], kwTaxRemotePinsTotal: 0, kwTaxRemotePinsLimit: 24,
-        kwTaxTreeFilter: '', kwTaxStatusFilter: 'all', kwTaxViewMode: 'terms', kwTaxSearch: '', kwTaxSort: 'velocity', kwTaxSourceFilter: 'all',
+        kwTaxTreeFilter: '', kwTaxPatternFilter: null, kwTaxStatusFilter: 'all', kwTaxViewMode: 'terms', kwTaxSearch: '', kwTaxSort: 'velocity', kwTaxSourceFilter: 'all',
         kwTaxSelectedSlugs: [], kwTaxBulkBusy: false, kwTaxSyncBusy: false, kwTaxCampaignFolderId: '',
         kwTaxPage: 1, kwTaxPageSize: 25, kwTaxPinsSort: 'velocity', kwTaxPinsPage: 1, kwTaxPinsPageSize: 48, kwTaxStoreVersion: 0,
 
@@ -33,7 +33,7 @@ ${getKeywordsClientTaxonomyStoreMembers()},
           this.kwTaxSurface = 'all'; this.kwTaxHasServerCounts = false; this.kwTaxSummary = null;
           this.kwTaxSurfaceCounts = { all: 0, serp: 0, vault: 0, newborn: 0, related: 0, keywords: 0 };
           this.kwTaxLastUpdatedAt = null; this.kwTaxLoading = false; this.kwTaxLoadedForKeywordId = null;
-          this.kwTaxTreeFilter = ''; this.kwTaxStatusFilter = 'all'; this.kwTaxViewMode = 'terms'; this.kwTaxSearch = ''; this.kwTaxSort = 'velocity';
+          this.kwTaxTreeFilter = ''; this.kwTaxPatternFilter = null; this.kwTaxStatusFilter = 'all'; this.kwTaxViewMode = 'terms'; this.kwTaxSearch = ''; this.kwTaxSort = 'velocity';
           this.kwTaxSourceFilter = 'all'; this.kwTaxSelectedSlugs = []; this.kwTaxBulkBusy = false; this.kwTaxSyncBusy = false;
           this.kwTaxPage = 1; this.kwTaxPinsSort = 'velocity'; this.kwTaxPinsPage = 1;
           this.sharedMatrixTreeFilter = ''; this.sharedMatrixSearch = ''; this.sharedMatrixSelectedKey = ''; this.sharedMatrixInspectorPins = [];
@@ -91,7 +91,8 @@ ${getKeywordsClientTaxonomyStoreMembers()},
         },
         async kwTaxSetSurface(surface) {
           const next = ['all', 'serp', 'vault', 'newborn', 'related', 'keywords'].includes(String(surface || '').trim().toLowerCase()) ? String(surface).trim().toLowerCase() : 'all';
-          this.kwTaxSurface = next; this.kwTaxTreeFilter = ''; this.kwTaxStatusFilter = 'all'; this.kwTaxPage = 1; this.kwTaxPinsPage = 1; this.kwTaxSelectedSlugs = [];
+          this.kwTaxSurface = next; this.kwTaxTreeFilter = ''; if (next === 'keywords') this.kwTaxPatternFilter = null;
+          this.kwTaxStatusFilter = 'all'; this.kwTaxPage = 1; this.kwTaxPinsPage = 1; this.kwTaxSelectedSlugs = [];
           this.sharedMatrixTreeFilter = ''; this.sharedMatrixSelectedKey = ''; this.sharedMatrixInspectorPins = []; this._kwTaxResetRemotePins();
           await this.fetchKeywordTaxonomy(next);
         },
@@ -126,25 +127,33 @@ ${getKeywordsClientTaxonomyStoreMembers()},
         async kwTaxFetchBranchPins(options = {}) {
           const kwId = this.selectedKeyword?.id; const st = this._kwTaxStore();
           if (!kwId || !st.hasServerPayload) { this.kwTaxRemotePinsActive = false; return []; }
-          const surf = this.kwTaxSurface || 'all'; const tf = String(options.tree ?? this.kwTaxTreeFilter ?? '').trim();
+          const pf = this.kwTaxPatternFilter;
+          const surf = (this.kwTaxSurface === 'keywords' ? 'all' : this.kwTaxSurface) || 'all';
+          const tf = String(options.tree ?? this.kwTaxTreeFilter ?? '').trim();
           const sort = ['velocity', 'saves', 'age'].includes(String(options.sort ?? this.kwTaxPinsSort ?? 'velocity')) ? String(options.sort ?? this.kwTaxPinsSort ?? 'velocity') : 'velocity';
           const lim = Math.max(1, Math.min(100, Number(this.kwTaxRemotePinsLimit || 24)));
           const page = options.resetPage ? 1 : Math.max(1, Number(options.page ?? this.kwTaxPinsPage) || 1);
           const offset = (page - 1) * lim; const qTerm = String(this.kwTaxSearch || '').trim();
           this.kwTaxPinsSort = sort; this.kwTaxPinsPage = page;
-          const cacheKey = ['bp', surf, tf.toLowerCase(), qTerm.toLowerCase(), sort, lim, offset].join('|');
+          const pfKey = (pf && Array.isArray(pf.tags) && pf.tags.length) ? ('pf:' + (pf.mode || 'all') + ':' + pf.tags.join('|').toLowerCase()) : '';
+          const cacheKey = ['bp', surf, pfKey || tf.toLowerCase(), pfKey ? '' : qTerm.toLowerCase(), sort, lim, offset].join('|');
           if (!options.refresh && st.pinsCache.has(cacheKey)) {
             const hit = st.pinsCache.get(cacheKey); this.kwTaxRemotePins = hit.pins; this.kwTaxRemotePinsTotal = hit.total; this.kwTaxRemotePinsActive = true; this.kwTaxPinsLoading = false; return hit.pins;
           }
           const req = this._getReqGate('kwTaxPins').next(); this.kwTaxPinsLoading = true;
           try {
             const qs = new URLSearchParams({ surface: surf, sort, limit: String(lim), offset: String(offset) });
-            if (tf === this.STANDALONE_TREE_KEY) qs.set('standalone', 'true');
-            else if (tf === this.UNMAPPED_TREE_KEY) {
-              const tags = this._kwTaxBranchScopedRows(this.UNMAPPED_TREE_KEY).slice(0, 30).map((r) => r.label).filter(Boolean);
-              if (tags.length) qs.set('tags', tags.join(','));
-            } else if (tf) qs.set('branch', tf);
-            if (qTerm) qs.set('term', qTerm);
+            if (pf && Array.isArray(pf.tags) && pf.tags.length) {
+              qs.set('tags', pf.tags.join('|'));
+              qs.set('mode', pf.mode || 'all');
+            } else {
+              if (tf === this.STANDALONE_TREE_KEY) qs.set('standalone', 'true');
+              else if (tf === this.UNMAPPED_TREE_KEY) {
+                const tags = this._kwTaxBranchScopedRows(this.UNMAPPED_TREE_KEY).slice(0, 30).map((r) => r.label).filter(Boolean);
+                if (tags.length) qs.set('tags', tags.join(','));
+              } else if (tf) qs.set('branch', tf);
+              if (qTerm) qs.set('term', qTerm);
+            }
             const res = await (window.apiFetch || fetch)(this.getApiUrl('/api/keywords/' + encodeURIComponent(kwId) + '/taxonomy/pins?' + qs.toString()), req.signal ? { signal: req.signal } : undefined);
             if (!req.isCurrent() || String(this.selectedKeyword?.id) !== String(kwId)) return [];
             const data = await res.json().catch(() => ({}));
@@ -249,9 +258,15 @@ ${getKeywordsClientTaxonomyStoreMembers()},
           return { terms: this.kwTaxFilteredRows.length, pins: this.kwTaxRemotePinsActive ? this.kwTaxRemotePinsTotal : (active && this._kwTaxStore().hasServerPayload ? Number(active.pin_count || 0) : this.kwTaxBranchPinsTotal), velocity };
         },
         kwTaxBranchDisplayLabel(tree) { const c = String(tree || '').trim(); return c === this.UNMAPPED_TREE_KEY ? (this.kwTaxUnmappedBucket?.name || 'Unmapped') : this.taxBranchLabel(c); },
-        kwTaxClearTreeFilter() { this.kwTaxSelectBranch(''); },
+        kwTaxClearTreeFilter() { this.kwTaxPatternFilter = null; this.kwTaxSelectBranch(''); },
+        kwTaxClearPatternFilter() {
+          if (!this.kwTaxPatternFilter) return;
+          this.kwTaxPatternFilter = null; this.kwTaxPinsPage = 1;
+          if (this.kwTaxViewMode === 'pins' && this._kwTaxStore().hasServerPayload) this.kwTaxFetchBranchPins({ resetPage: true });
+        },
+        kwTaxPatternBadge() { const pf = this.kwTaxPatternFilter; return !pf ? '' : (pf.mode === 'modifier' ? 'Intent Modifier' : (pf.tab === 'pairs' ? 'Pair Pattern' : (pf.tab === 'triplets' ? 'Triplet Pattern' : 'Pattern'))); },
         kwTaxSelectBranch(tree) {
-          const clean = String(tree || '').trim(); this.kwTaxTreeFilter = clean; this.kwTaxPage = 1; this.kwTaxPinsPage = 1;
+          const clean = String(tree || '').trim(); this.kwTaxPatternFilter = null; this.kwTaxTreeFilter = clean; this.kwTaxPage = 1; this.kwTaxPinsPage = 1;
           this.sharedMatrixTreeFilter = clean === this.UNMAPPED_TREE_KEY ? '' : clean;
           if (typeof this.syncSharedMatrixSelection === 'function') this.syncSharedMatrixSelection();
           if (this.kwTaxViewMode === 'pins' && this._kwTaxStore().hasServerPayload) this.kwTaxFetchBranchPins({ tree: clean, resetPage: true });
@@ -279,20 +294,41 @@ ${getKeywordsClientTaxonomyStoreMembers()},
           st.filtRowsRef = baseRows; st.filtKey = filtKey; st.filtRows = sorted; return sorted;
         },
         get kwTaxBranchPinsAll() {
+          const pf = this.kwTaxPatternFilter;
           const tf = String(this.kwTaxTreeFilter || '').trim(); const serpMap = this._kwTaxSerpAnnotationStats();
           const sourceRows = tf ? this._kwTaxBranchScopedRows(tf) : this.kwTaxFilteredRows;
           const sort = String(this.kwTaxPinsSort || 'velocity'); const st = this._kwTaxStore();
-          const pinsKey = [tf, sort, tf ? '' : this.kwTaxStatusFilter, tf ? '' : this.kwTaxSourceFilter, tf ? '' : this.kwTaxSearch].join('\\u001f');
+          const pfSig = (pf && Array.isArray(pf.tags) && pf.tags.length) ? (pf.mode + ':' + pf.tags.join('|').toLowerCase()) : '';
+          const pinsKey = [pfSig, tf, sort, tf ? '' : this.kwTaxStatusFilter, tf ? '' : this.kwTaxSourceFilter, tf ? '' : this.kwTaxSearch].join('\\u001f');
           const rowsAnchor = tf ? this.kwTaxExplorerRows : sourceRows;
           if (st.pinsKey === pinsKey && st.pinsRowsRef === rowsAnchor && st.pinsSerpRef === serpMap) return st.branchPinsAll;
           const byPin = new Map();
-          for (const r of sourceRows) {
-            const hit = r.slug ? serpMap.get(r.slug) : null; if (!hit || !hit.pins.length) continue;
-            for (const pin of hit.pins) {
-              const pid = String(pin?.pin_id || '').trim(); if (!pid) continue;
-              let entry = byPin.get(pid);
-              if (!entry) { entry = { ...pin, matching_tags: [r.label], surface_badge: this.kwTaxPinProvenanceBadge(pin) }; byPin.set(pid, entry); }
-              else if (!entry.matching_tags.includes(r.label)) entry.matching_tags.push(r.label);
+          if (pfSig) {
+            const reqSlugs = pf.tags.map((t) => this.kwTaxSlugify(t)).filter(Boolean);
+            const pool = this.allCombinedPins.length ? this.allCombinedPins : (this.selectedKeywordDetails?.current_pins || []);
+            for (const pin of pool) {
+              if (pin?.is_newborn_only && pin?.is_repin === true) continue;
+              const pid = String(pin?.pin_id || '').trim(); if (!pid || byPin.has(pid)) continue;
+              const pTagSlugs = this.getPinVisualTags(pin).map((t) => this.kwTaxSlugify(t)).filter(Boolean);
+              let ok = false;
+              if (pf.mode === 'modifier') {
+                const s = reqSlugs[0]; const tSlug = this.kwTaxSlugify(pin?.title || '');
+                ok = Boolean(s && (('-' + tSlug + '-').includes('-' + s + '-') || pTagSlugs.some((ts) => ('-' + ts + '-').includes('-' + s + '-'))));
+              } else {
+                const set = new Set(pTagSlugs);
+                ok = reqSlugs.length > 0 && reqSlugs.every((rs) => set.has(rs));
+              }
+              if (ok) byPin.set(pid, { ...pin, matching_tags: pf.tags.slice(), surface_badge: this.kwTaxPinProvenanceBadge(pin) });
+            }
+          } else {
+            for (const r of sourceRows) {
+              const hit = r.slug ? serpMap.get(r.slug) : null; if (!hit || !hit.pins.length) continue;
+              for (const pin of hit.pins) {
+                const pid = String(pin?.pin_id || '').trim(); if (!pid) continue;
+                let entry = byPin.get(pid);
+                if (!entry) { entry = { ...pin, matching_tags: [r.label], surface_badge: this.kwTaxPinProvenanceBadge(pin) }; byPin.set(pid, entry); }
+                else if (!entry.matching_tags.includes(r.label)) entry.matching_tags.push(r.label);
+              }
             }
           }
           const out = Array.from(byPin.values());
@@ -314,7 +350,7 @@ ${getKeywordsClientTaxonomyStoreMembers()},
           this.kwTaxSelectedSlugs = allSel ? this.kwTaxSelectedSlugs.filter((s) => !pageSlugs.includes(s)) : Array.from(new Set([...this.kwTaxSelectedSlugs, ...pageSlugs]));
         },
         kwTaxClearSelection() { this.kwTaxSelectedSlugs = []; },
-        _kwTaxSelectedTerms() { const sel = new Set(this.kwTaxSelectedSlugs || []); return this.kwTaxExplorerRows.filter((r) => sel.has(r.slug)).map((r) => r.label); },
+        _kwTaxSelectedTerms() { const sel = new Set(this.kwTaxSelectedSlugs || []); return Array.from(new Set(this.kwTaxExplorerRows.filter((r) => sel.has(r.slug)).map((r) => this.decodeText(r.track_term || r.term || r.label || '').trim()).filter(Boolean))); },
         async _kwTaxPostBulk(url, body, okMsg, errPrefix, afterFn) {
           this.kwTaxBulkBusy = true;
           try {

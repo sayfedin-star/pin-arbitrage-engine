@@ -6,8 +6,8 @@
  */
 export function getKeywordsClientTaxonomyStoreMembers() {
   return `        _kwTaxStore: (() => {
-          const _storeMap = new WeakMap();
-          const _slot = {};
+          const _wm = new WeakMap();
+          const _fb = {};
           const makeEmpty = () => ({
             keywordId: '', surface: 'all', hasServerPayload: false,
             rawExplorer: null, dictionaryEntries: null, dictSrcRef: null, dictMap: new Map(),
@@ -20,7 +20,15 @@ export function getKeywordsClientTaxonomyStoreMembers() {
             pinsKey: '', pinsRowsRef: null, pinsSerpRef: null, branchPinsAll: [],
             matKey: '', matRefs: null, matSrc: null
           });
-          return () => { let st = _storeMap.get(_slot); if (!st) { st = makeEmpty(); _storeMap.set(_slot, st); } return st; };
+          return function () {
+            const k = (this && typeof this === 'object') ? ((typeof Alpine !== 'undefined' && typeof Alpine.raw === 'function') ? (Alpine.raw(this) || this) : (this.$el || this)) : _fb;
+            let st = _wm.get(k);
+            if (!st && k && typeof k === 'object') {
+              for (let p = Object.getPrototypeOf(k); p && p !== Object.prototype; p = Object.getPrototypeOf(p)) { st = _wm.get(p); if (st) return st; }
+            }
+            if (!st) { st = makeEmpty(); _wm.set(k, st); }
+            return st;
+          };
         })(),
 
         _kwTaxClearStore() {
@@ -95,7 +103,11 @@ export function getKeywordsClientTaxonomyStoreMembers() {
           r._hasMapping = this.kwTaxHasMapping(r);
           r._status = r._isStandalone ? 'standalone' : this.kwTaxResolveStatus(r);
           r._volDisplay = this.kwTaxFormatVolume(r);
-          r._searchBlob = (String(r.label || '') + ' ' + String(r.category_tree || '') + ' ' + String(r.parent_branch || '')).toLowerCase();
+          const lblDec = this.decodeText(r.label || '').trim();
+          const mc = this.decodeText(r.modifier_chip || '').trim();
+          r._modifierChip = (mc && mc.toLowerCase() !== lblDec.toLowerCase()) ? mc : '';
+          r._trackTerm = this.decodeText(r.track_term || r.term || r.label || '').trim() || lblDec;
+          r._searchBlob = (String(r.label || '') + ' ' + r._modifierChip + ' ' + r._trackTerm + ' ' + String(r.category_tree || '') + ' ' + String(r.parent_branch || '')).toLowerCase();
           return r;
         },
         _kwTaxDictionaryMap() {

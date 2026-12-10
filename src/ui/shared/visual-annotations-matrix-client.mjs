@@ -19,17 +19,16 @@ export function getVisualAnnotationsMatrixClientMembers(options = {}) {
         sharedMatrixExpandedPinKey: '', _sharedMatrixReqSeq: 0,
 
         _sharedMatrixGetStore: (() => {
-          const _matrixStoreMap = new WeakMap();
-          const _slot = {};
-          return () => {
-            let st = _matrixStoreMap.get(_slot);
+          const _wm = new WeakMap(); const _fb = {};
+          return function () {
+            const k = (this && typeof this === 'object') ? ((typeof Alpine !== 'undefined' && typeof Alpine.raw === 'function') ? (Alpine.raw(this) || this) : (this.$el || this)) : _fb;
+            let st = _wm.get(k);
+            if (!st && k && typeof k === 'object') {
+              for (let p = Object.getPrototypeOf(k); p && p !== Object.prototype; p = Object.getPrototypeOf(p)) { st = _wm.get(p); if (st) return st; }
+            }
             if (!st) {
-              st = {
-                hasPushedSource: false, context: '', lastUpdatedAt: null, loading: false,
-                fetchInspectorPins: null, tabs: [], tabByKey: new Map(), filteredRows: [],
-                lastLegacyTabsRef: null, lastLegacySig: ''
-              };
-              _matrixStoreMap.set(_slot, st);
+              st = { hasPushedSource: false, context: '', lastUpdatedAt: null, loading: false, fetchInspectorPins: null, tabs: [], tabByKey: new Map(), filteredRows: [], lastLegacyTabsRef: null, lastLegacySig: '' };
+              _wm.set(k, st);
             }
             return st;
           };
@@ -69,46 +68,56 @@ export function getVisualAnnotationsMatrixClientMembers(options = {}) {
         sharedMatrixApplyFilter(row) { if (row && typeof this.onSharedMatrixFilterPattern === 'function') this.onSharedMatrixFilterPattern(row); },
         sharedMatrixPinBadge(pin) {
           if (!pin || typeof pin !== 'object') return '';
-          if (pin.rank_position !== null && pin.rank_position !== undefined && pin.rank_position !== '') return '#' + pin.rank_position;
-          if (pin.guest_rank_position !== null && pin.guest_rank_position !== undefined && pin.guest_rank_position !== '') return 'Guest #' + pin.guest_rank_position;
-          return String(pin.surface_badge || pin.surface || '').trim();
+          const sb = String(pin.surface_badge || '').trim();
+          if (sb) return sb;
+          const surfs = Array.isArray(pin.surfaces) ? pin.surfaces : [];
+          const surf = String(pin.surface || '').trim().toLowerCase();
+          if (pin.is_displaced || surf === 'vault' || (surfs.includes('vault') && !surfs.includes('active_serp') && !surfs.includes('serp'))) {
+            const dr = pin.displaced_rank ?? pin.last_known_rank ?? pin.last_known_guest_rank ?? pin.rank_position;
+            return (dr != null && dr !== '' && Number(dr) > 0) ? ('Vault · Was #' + dr) : 'Vault';
+          }
+          const auth = (pin.rank_position != null && pin.rank_position !== '' && Number(pin.rank_position) > 0) ? Number(pin.rank_position) : null;
+          const guest = (pin.guest_rank_position != null && pin.guest_rank_position !== '' && Number(pin.guest_rank_position) > 0) ? Number(pin.guest_rank_position) : null;
+          if (auth !== null && guest !== null && auth !== guest) return '#' + auth + ' · G#' + guest;
+          if (auth !== null) return '#' + auth;
+          if (guest !== null) return 'Guest #' + guest;
+          if (pin.is_newborn_only || pin.is_newborn || surf === 'newborn' || surfs.includes('newborn')) return 'Newborn';
+          if (pin.is_related || surf === 'related' || surfs.includes('related')) return 'Related';
+          return String(pin.surface || '').trim();
         },
         sharedMatrixPinAge(pin) {
           if (!pin || typeof pin !== 'object') return '';
           const raw = pin.created_at_pinterest || pin.pin_created_at || (pin.age_days != null ? pin.age_days : null);
           if (raw === null || raw === undefined || raw === '') return '';
-          const fmt = typeof this.formatUniversalAge === 'function'
-            ? this.formatUniversalAge(raw)
-            : ((typeof window !== 'undefined' && window.PAE && typeof window.PAE.formatUniversalAge === 'function') ? window.PAE.formatUniversalAge(raw) : '');
+          const fmt = typeof this.formatUniversalAge === 'function' ? this.formatUniversalAge(raw) : ((typeof window !== 'undefined' && window.PAE?.formatUniversalAge) ? window.PAE.formatUniversalAge(raw) : '');
           return (fmt && fmt !== '—') ? fmt : '';
         },
         sharedMatrixPinCreationMethod(pin) {
           if (!pin || typeof pin !== 'object') return '';
-          const raw = String(pin.creation_method || pin.method || pin.metadata?.creation_method || pin.metadata?.method || '').trim().toLowerCase();
-          if (!raw) return '';
-          if (raw.includes('tailwind')) return 'Tailwind';
-          if (raw.includes('schedule')) return 'Scheduled';
-          if (raw.includes('ios')) return 'iOS Share';
-          if (raw.includes('android')) return 'Android Share';
-          if (raw.includes('extension') || raw.includes('bookmarklet')) return 'Browser Extension';
-          if (raw.includes('api')) return 'API';
-          if (raw.includes('upload') || raw === 'pinterest_platform' || raw === 'web' || raw === 'web_upload' || raw === 'idea' || raw.includes('story') || raw === 'video' || raw === 'carousel') return 'Pinterest Platform';
-          return raw.replace(/_/g, ' ').replace(/\\b\\w/g, (c) => c.toUpperCase());
+          const raw = String(pin.creation_method || pin.raw_creation_method || pin.method || pin.metadata?.creation_method || pin.metadata?.method || pin.upload_provenance || pin.metadata?.upload_provenance || '').trim();
+          const low = raw.toLowerCase();
+          if (!low || low === 'unknown' || low === 'unhydrated_stub') return '';
+          const known = [['tailwind', 'Tailwind'], ['canva', 'Canva'], ['metricool', 'Metricool'], ['later', 'Later'], ['buffer', 'Buffer'], ['publer', 'Publer'], ['hootsuite', 'Hootsuite'], ['shopify', 'Shopify'], ['schedule', 'Scheduled'], ['ios', 'iOS Share'], ['android', 'Android Share'], ['api', 'API']];
+          for (let i = 0; i < known.length; i++) if (low.includes(known[i][0])) return known[i][1];
+          if (/bookmark|scraped|browser|extension/.test(low)) return 'Web Saved';
+          if (/rss|catalog|feed/.test(low)) return 'Feed Import';
+          if (/upload|pinterest_platform|pinner_web|organic_pin|idea|story|video|carousel|product|standard|^web$/.test(low)) return 'Pinterest Platform';
+          return raw.replace(/[_-]+/g, ' ').replace(/\\b\\w/g, (c) => c.toUpperCase());
         },
         sharedMatrixPinTags(pin) {
           if (!pin || typeof pin !== 'object') return [];
-          const src = (Array.isArray(pin.matching_tags) && pin.matching_tags.length) ? pin.matching_tags
-            : (Array.isArray(pin.visual_annotations) && pin.visual_annotations.length ? pin.visual_annotations : (Array.isArray(pin.annotations) ? pin.annotations : []));
           const out = []; const seen = new Set();
-          for (let i = 0; i < src.length; i++) {
-            const item = src[i];
-            const raw = typeof item === 'string' ? item : (item?.name || item?.label || item?.tag || item?.term || '');
-            const clean = this.sharedMatrixDecode(raw).trim();
-            const low = clean.toLowerCase();
-            if (!clean || seen.has(low)) continue;
-            seen.add(low); out.push(clean);
-            if (out.length >= 12) break;
-          }
+          const push = (arr) => {
+            if (!Array.isArray(arr)) return;
+            for (let i = 0; i < arr.length; i++) {
+              const it = arr[i];
+              const clean = this.sharedMatrixDecode(typeof it === 'string' ? it : (it?.name || it?.label || it?.tag || it?.term || '')).trim();
+              const low = clean.toLowerCase();
+              if (!clean || seen.has(low)) continue;
+              seen.add(low); out.push(clean);
+            }
+          };
+          push(pin.matching_tags); push(pin.visual_annotations); push(pin.annotations);
           return out;
         },
         sharedMatrixPinFirstTag(pin) { return this.sharedMatrixPinTags(pin)[0] || ''; },
@@ -169,8 +178,13 @@ export function getVisualAnnotationsMatrixClientMembers(options = {}) {
         sharedMatrixVelCls(v) {
           return (v !== null && v !== undefined && v !== '' && Number(v) > 0) ? 'bg-emerald-50 text-emerald-700 dark:bg-emerald-950/60 dark:text-emerald-400 border border-emerald-200 dark:border-emerald-800' : 'bg-slate-100 dark:bg-slate-800 text-slate-600 dark:text-slate-400';
         },
+        sharedMatrixTagChipCls(tag) {
+          const q = String(this.sharedMatrixSearch || '').trim().toLowerCase(); const t = String(tag || '').trim().toLowerCase();
+          return (q && t && q === t) ? 'bg-slate-900 text-white border-slate-900 dark:bg-slate-100 dark:text-slate-900 dark:border-slate-100' : 'bg-slate-100 dark:bg-slate-800 text-slate-800 dark:text-slate-200 border-slate-200 dark:border-slate-700 hover:border-slate-400';
+        },
         sharedMatrixTreeCls(target) {
-          return this.sharedMatrixTreeFilter === target ? 'bg-slate-900 text-white dark:bg-slate-100 dark:text-slate-900 border-slate-900 dark:border-slate-100' : 'bg-slate-50 dark:bg-slate-900 text-slate-700 dark:text-slate-300 border-slate-200 dark:border-slate-700 hover:border-slate-400';
+          const cur = String(this.sharedMatrixTreeFilter || '').trim().toLowerCase(); const tgt = String(target || '').trim().toLowerCase();
+          return (cur && cur === tgt) ? 'bg-slate-900 text-white dark:bg-slate-100 dark:text-slate-900 border-slate-900 dark:border-slate-100' : 'bg-slate-50 dark:bg-slate-900 text-slate-700 dark:text-slate-300 border-slate-200 dark:border-slate-700 hover:border-slate-400';
         },
         sharedMatrixFormatCount(val) {
           if (val === null || val === undefined || val === '') return '—';
@@ -231,23 +245,24 @@ export function getVisualAnnotationsMatrixClientMembers(options = {}) {
             const hasMap = isSt || segs.length > 0 || Boolean(r.mapped === true || r.has_taxonomy === true || r.interest_id || r.standalone_url || (typeof r.canonical_url === 'string' && /\\/ideas\\//i.test(r.canonical_url)));
             const taxStatus = this.sharedMatrixRowTaxonomyStatus(searchVol, rawStatus, hasMap);
             const kwStr = Array.isArray(r.keywords) ? r.keywords.join(' ') : '';
+            const isMultiTag = (tabKey === 'pairs' || tabKey === 'triplets') || tagsDec.length > 1;
+            const modRaw = this.sharedMatrixDecode(r.modifier_chip || '').trim();
+            const modChip = (modRaw && modRaw.toLowerCase() !== labelDec.toLowerCase()) ? modRaw : '';
+            const isPeakTax = Boolean(r.is_peak_tag_taxonomy && r.peak_tag_label);
+            const peakTagDec = isPeakTax ? this.sharedMatrixDecode(r.peak_tag_label).trim() : '';
             const row = {
-              ...r,
-              key: String(r.key || r._key || (tabKey + ':' + (tags.join('|') || rawLabel || i))),
+              ...r, key: String(r.key || r._key || (tabKey + ':' + (tags.join('|') || rawLabel || i))),
               tab: tabKey, label: rawLabel, tags, category_tree: treeStr, parent_branch: parentBranch,
               display_links: displayLinks, is_standalone: isSt, standalone_url: r.standalone_url || r.canonical_url || null,
-              pin_count: pinCount, avg_saves: avgSaves, kw_count: kwCount, velocity, search_volume: searchVol,
-              taxonomy_status: taxStatus,
+              pin_count: pinCount, avg_saves: avgSaves, kw_count: kwCount, velocity, search_volume: searchVol, taxonomy_status: taxStatus,
               pins: Array.isArray(r.pins) ? r.pins : (Array.isArray(r.matching_pins) ? r.matching_pins : []),
               needsRemotePins: r.needsRemotePins !== undefined ? Boolean(r.needsRemotePins) : Boolean(defaultNeedsRemote),
-              _labelDecoded: labelDec, _tagsDecoded: tagsDec, _isStandalone: isSt, _treeTrail: treeTrail, _treeTarget: treeTarget,
-              _hasMapping: hasMap, _volMapped: taxStatus === 'mapped',
-              _volDisplay: this.formatSharedMatrixVolume(searchVol, taxStatus, hasMap),
-              _velDisplay: this.formatSharedMatrixVelocity(velocity),
-              _pinCountDisplay: this.sharedMatrixFormatCount(pinCount),
-              _avgSavesDisplay: this.sharedMatrixFormatCount(avgSaves),
-              _searchBlob: (labelDec + ' ' + tagsDec.join(' ') + ' ' + treeTrail + ' ' + treeStr + ' ' + kwStr).toLowerCase(),
-              _segs: segs
+              _labelDecoded: labelDec, _tagsDecoded: tagsDec, _isMultiTag: isMultiTag, _modifierChip: modChip,
+              _isPeakTax: isPeakTax, _peakTagLabel: peakTagDec, _isStandalone: isSt, _treeTrail: treeTrail, _treeTarget: treeTarget,
+              _hasMapping: hasMap, _volMapped: taxStatus === 'mapped', _segs: segs,
+              _volDisplay: this.formatSharedMatrixVolume(searchVol, taxStatus, hasMap), _velDisplay: this.formatSharedMatrixVelocity(velocity),
+              _pinCountDisplay: this.sharedMatrixFormatCount(pinCount), _avgSavesDisplay: this.sharedMatrixFormatCount(avgSaves),
+              _searchBlob: (labelDec + ' ' + modChip + ' ' + tagsDec.join(' ') + ' ' + treeTrail + ' ' + treeStr + ' ' + kwStr).toLowerCase()
             };
             rows.push(row);
           }
@@ -380,41 +395,26 @@ export function getVisualAnnotationsMatrixClientMembers(options = {}) {
           this.sharedMatrixRenderLimit = 25;
           this._recomputeSharedMatrixView({ forceSelect: true });
         },
-        getSharedMatrixTabs() {
-          this._ensureSharedMatrixIngested();
-          return this.sharedMatrixTabs;
-        },
+        getSharedMatrixTabs() { this._ensureSharedMatrixIngested(); return this.sharedMatrixTabs; },
         getSharedMatrixRows() {
-          this._ensureSharedMatrixIngested();
-          const st = this._sharedMatrixGetStore();
+          this._ensureSharedMatrixIngested(); const st = this._sharedMatrixGetStore();
           if (!st.filteredRows.length && st.tabs.length) this._recomputeSharedMatrixView({ forceSelect: false });
           return st.filteredRows;
         },
         getSelectedSharedMatrixRow() { return this.sharedMatrixSelectedRow; },
         get sharedMatrixSel() { return this.sharedMatrixSelectedRow; },
         setSharedMatrixTab(key) {
-          const next = String(key || '').trim();
-          if (!next || next === 'colors' || next === 'dominant_colors') return;
+          const next = String(key || '').trim(); if (!next || next === 'colors' || next === 'dominant_colors') return;
           this.sharedMatrixTab = next; this.sharedMatrixSelectedKey = ''; this.sharedMatrixSelectedRow = null;
-          this.sharedMatrixInspectorPins = []; this.sharedMatrixInspectorLoading = false;
-          this.sharedMatrixRenderLimit = 25; this._sharedMatrixReqSeq += 1;
-          this._ensureSharedMatrixIngested();
-          this._recomputeSharedMatrixView({ forceSelect: true });
+          this.sharedMatrixInspectorPins = []; this.sharedMatrixInspectorLoading = false; this.sharedMatrixRenderLimit = 25; this._sharedMatrixReqSeq += 1;
+          this._ensureSharedMatrixIngested(); this._recomputeSharedMatrixView({ forceSelect: true });
         },
-        setSharedMatrixTreeFilter(tree) {
-          this.sharedMatrixTreeFilter = String(tree || '').trim();
-          this.sharedMatrixRenderLimit = 25;
-          this._ensureSharedMatrixIngested();
-          this._recomputeSharedMatrixView({ forceSelect: true });
-        },
+        setSharedMatrixTreeFilter(tree) { this.sharedMatrixTreeFilter = String(tree || '').trim(); this.sharedMatrixRenderLimit = 25; this._ensureSharedMatrixIngested(); this._recomputeSharedMatrixView({ forceSelect: true }); },
         handleSharedMatrixTreeClick(tree) {
-          const clean = String(tree || '').trim();
-          if (!clean) return;
+          const clean = String(tree || '').trim(); if (!clean) return;
           this.sharedMatrixTreeFilter = this.sharedMatrixTreeFilter === clean ? '' : clean;
           if (typeof this.onSharedMatrixTreeClick === 'function') this.onSharedMatrixTreeClick(this.sharedMatrixTreeFilter);
-          this.sharedMatrixRenderLimit = 25;
-          this._ensureSharedMatrixIngested();
-          this._recomputeSharedMatrixView({ forceSelect: true });
+          this.sharedMatrixRenderLimit = 25; this._ensureSharedMatrixIngested(); this._recomputeSharedMatrixView({ forceSelect: true });
         },
         async selectSharedMatrixRow(row) {
           const reqSeq = ++this._sharedMatrixReqSeq;

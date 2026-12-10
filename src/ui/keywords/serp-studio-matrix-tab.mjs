@@ -7,9 +7,9 @@ import { renderSerpStudioMatrixCards, renderSerpStudioMatrixFooter } from './ser
 
 const ROW_ACT = 'inline-flex items-center justify-center w-7 h-7 rounded-lg kw-act kw-rf';
 const CHIP_X = 'inline-flex items-center justify-center w-5 h-5 rounded kw-ico kw-rf';
-const TAB_BTN = 'px-3 py-2 rounded-xl text-xs font-semibold transition inline-flex items-center gap-2 cursor-pointer kw-rf';
-const SCOPE_BTN = 'px-3 py-1.5 rounded-xl text-xs font-semibold transition cursor-pointer inline-flex items-center gap-1.5 border kw-rf';
-const NB_PILL = 'px-2.5 py-1 rounded-lg text-[11px] font-medium transition cursor-pointer border kw-rf kw-n';
+const TAB_BTN = 'px-3 py-2 rounded-xl text-xs font-semibold inline-flex items-center gap-2 cursor-pointer kw-rf';
+const SCOPE_BTN = 'px-3 py-1.5 rounded-xl text-xs font-semibold cursor-pointer inline-flex items-center gap-1.5 border kw-rf';
+const NB_PILL = 'px-2.5 py-1 rounded-lg text-[11px] font-medium border kw-rf kw-n';
 const SEL_CLS = 'px-2.5 py-1.5 rounded-xl kw-s kw-t text-xs font-medium cursor-pointer kw-rf';
 const SVG_CAL = '<svg class="w-2.5 h-2.5 shrink-0" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect width="18" height="18" x="3" y="4" rx="2"/><path d="M16 2v4M8 2v4M3 10h18"/></svg>';
 
@@ -59,7 +59,7 @@ export function renderSerpStudioMatrixTab() {
                   <th class="py-3 px-3 w-10 text-center">
                     <input type="checkbox" aria-label="Select all pins on page" @click="toggleSelectAllPins()"
                            :checked="paginatedPins.length > 0 && paginatedPins.every(p => isPinSelected(p.pin_id))"
-                           class="w-3.5 h-3.5 rounded text-slate-900 border-slate-300 dark:border-slate-700">
+                           class="w-3.5 h-3.5 rounded">
                   </th>
                   <th class="py-3 px-3 w-14">Preview</th>
                   <th class="py-3 px-4 min-w-[260px]">Pin Title &amp; ID</th>
@@ -98,7 +98,7 @@ export function renderSerpStudioMatrixTab() {
                     checkboxHtml: `
                     <td class="py-3 px-3 text-center" @click.stop>
                       <input type="checkbox" aria-label="Select pin" :checked="isPinSelected(pin.pin_id)" @click="togglePinSelection(pin.pin_id)"
-                             class="w-3.5 h-3.5 rounded text-slate-900 border-slate-300 dark:border-slate-700">
+                             class="w-3.5 h-3.5 rounded">
                     </td>`,
                     thumbHtml: `
                     <td class="py-3 px-3">
@@ -144,8 +144,8 @@ export function renderSerpStudioMatrixTab() {
                                 <template x-if="getTagFrequency(vtag) > 1"><span class="text-[8px] opacity-75" x-text="getTagFrequency(vtag) + 'x'"></span></template>
                               </button>
                             </template>
-                            <template x-if="(pin._extraTagsCount !== undefined ? pin._extraTagsCount : Math.max(0, getPinVisualTags(pin).length - 1)) > 0">
-                              <button type="button" @click.stop="openAnnotationPopover(pin, $event)" aria-haspopup="dialog" :aria-expanded="annotationPopover.open && annotationPopover.pinId === String(pin.pin_id)" class="px-1.5 py-0.5 rounded-md text-[9px] kw-n font-semibold kw-p kw-rf cursor-pointer" :title="'Show ' + (pin._extraTagsCount !== undefined ? pin._extraTagsCount : (getPinVisualTags(pin).length - 1)) + ' more annotations'" x-text="'+' + (pin._extraTagsCount !== undefined ? pin._extraTagsCount : (getPinVisualTags(pin).length - 1))"></button>
+                            <template x-if="(pin._extraTagsCount ?? Math.max(0, getPinVisualTags(pin).length - 1)) > 0">
+                              <button type="button" @click.stop="openAnnotationPopover(pin, $event)" aria-haspopup="dialog" :aria-expanded="annotationPopover.open && annotationPopover.pinId === String(pin.pin_id)" class="px-1.5 py-0.5 rounded-md text-[9px] kw-n font-semibold kw-p kw-rf cursor-pointer" :title="'Show ' + (pin._extraTagsCount ?? (getPinVisualTags(pin).length - 1)) + ' more annotations'" x-text="'+' + (pin._extraTagsCount ?? (getPinVisualTags(pin).length - 1))"></button>
                             </template>
                           </div>
                         </template>
@@ -275,8 +275,8 @@ function renderSerpStudioToolbar() {
         <div class="flex flex-wrap items-center gap-2 self-start md:self-auto shrink-0" x-show="activeTab === 'serp'">
           <div class="flex items-center p-1 rounded-xl kw-w gap-0.5">
             <span class="text-[10px] kw-n font-semibold kw-m uppercase px-1.5 hidden sm:inline">Pace</span>
-            <button type="button" @click="growthPaceFilter = '24h'" class="px-2 py-1 rounded-lg text-xs font-semibold transition cursor-pointer kw-n kw-rf" :class="growthPaceFilter === '24h' ? 'kw-pri' : 'kw-m'" title="24h Velocity Delta">24h</button>
-            <button type="button" @click="growthPaceFilter = 'all'" class="px-2 py-1 rounded-lg text-xs font-semibold transition cursor-pointer kw-n kw-rf" :class="growthPaceFilter === 'all' ? 'kw-pri' : 'kw-m'" title="All-Time Total Engagement">All</button>
+            <button type="button" @click="growthPaceFilter = '24h'" class="px-2 py-1 rounded-lg text-xs font-semibold cursor-pointer kw-n kw-rf" :class="growthPaceFilter === '24h' ? 'kw-pri' : 'kw-m'" title="24h Velocity Delta">24h</button>
+            <button type="button" @click="growthPaceFilter = 'all'" class="px-2 py-1 rounded-lg text-xs font-semibold cursor-pointer kw-n kw-rf" :class="growthPaceFilter === 'all' ? 'kw-pri' : 'kw-m'" title="All-Time Total Engagement">All</button>
           </div>
 
           <div x-show="viewMode === 'table'" class="relative" @click.outside="isSerpColumnsOpen = false" @keydown.escape.window="isSerpColumnsOpen = false">
@@ -292,7 +292,7 @@ function renderSerpStudioToolbar() {
               <template x-for="col in serpColumnDefinitions" :key="col.key">
                 <label class="flex items-center justify-between px-2 py-1.5 rounded-lg hover:bg-slate-50 dark:hover:bg-slate-800 cursor-pointer">
                   <span class="flex items-center gap-2">
-                    <input type="checkbox" :checked="Boolean(serpVisibleColumns[col.key])" :disabled="col.required" @change="toggleSerpColumn(col.key)" class="w-3.5 h-3.5 rounded text-slate-900 border-slate-300 dark:border-slate-700">
+                    <input type="checkbox" :checked="Boolean(serpVisibleColumns[col.key])" :disabled="col.required" @change="toggleSerpColumn(col.key)" class="w-3.5 h-3.5 rounded">
                     <span class="text-xs kw-t" x-text="col.label"></span>
                   </span>
                   <span x-show="!serpVisibleColumns[col.key]" class="text-[10px] kw-n kw-m">Hidden</span>
@@ -302,10 +302,10 @@ function renderSerpStudioToolbar() {
           </div>
 
           <div class="flex items-center p-1 rounded-xl kw-w">
-            <button type="button" @click="viewMode = 'table'" aria-label="Table view" class="px-2.5 py-1 rounded-lg text-xs font-semibold transition inline-flex items-center gap-1 cursor-pointer kw-rf" :class="viewMode === 'table' ? 'kw-pri' : 'kw-m'" title="Table View">
+            <button type="button" @click="viewMode = 'table'" aria-label="Table view" class="px-2.5 py-1 rounded-lg text-xs font-semibold inline-flex items-center gap-1 cursor-pointer kw-rf" :class="viewMode === 'table' ? 'kw-pri' : 'kw-m'" title="Table View">
               <i data-lucide="table" class="w-3.5 h-3.5" aria-hidden="true"></i><span class="hidden sm:inline">Table</span>
             </button>
-            <button type="button" @click="viewMode = 'cards'" aria-label="Cards view" class="px-2.5 py-1 rounded-lg text-xs font-semibold transition inline-flex items-center gap-1 cursor-pointer kw-rf" :class="viewMode === 'cards' ? 'kw-pri' : 'kw-m'" title="Cards Grid View">
+            <button type="button" @click="viewMode = 'cards'" aria-label="Cards view" class="px-2.5 py-1 rounded-lg text-xs font-semibold inline-flex items-center gap-1 cursor-pointer kw-rf" :class="viewMode === 'cards' ? 'kw-pri' : 'kw-m'" title="Cards Grid View">
               <i data-lucide="layout-grid" class="w-3.5 h-3.5" aria-hidden="true"></i><span class="hidden sm:inline">Cards</span>
             </button>
           </div>

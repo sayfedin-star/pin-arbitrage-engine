@@ -52,8 +52,8 @@ export function renderVisualAnnotationsMatrixHtml(options = {}) {
         <template x-if="sharedMatrixTreeFilter">
           <span class="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-lg text-xs font-medium ${PRI}">
             ${SVG_BRANCH}
-            <span class="max-w-[220px] truncate" :title="sharedMatrixFilterLabel(sharedMatrixTreeFilter)" x-text="'Tree: ' + sharedMatrixFilterLabel(sharedMatrixTreeFilter)"></span>
-            <button type="button" @click="handleSharedMatrixTreeClick(sharedMatrixTreeFilter)" aria-label="Clear tree filter" class="inline-flex rounded p-0.5 hover:opacity-80 cursor-pointer ${F}">${SVG_X}</button>
+            <span class="break-words leading-snug" :title="sharedMatrixFilterLabel(sharedMatrixTreeFilter)" x-text="'Tree: ' + sharedMatrixFilterLabel(sharedMatrixTreeFilter)"></span>
+            <button type="button" @click="handleSharedMatrixTreeClick(sharedMatrixTreeFilter)" aria-label="Clear tree filter" class="inline-flex rounded p-0.5 hover:opacity-80 cursor-pointer shrink-0 ${F}">${SVG_X}</button>
           </span>
         </template>
       </div>
@@ -100,24 +100,42 @@ export function renderVisualAnnotationsMatrixHtml(options = {}) {
               <template x-for="(row, rIdx) in sharedMatrixVisibleRows" :key="rIdx">
                 <tr @click="selectSharedMatrixRow(row)" @keydown.enter.prevent="selectSharedMatrixRow(row)" @keydown.space.prevent="selectSharedMatrixRow(row)" tabindex="0" :aria-selected="sharedMatrixSelectedKey === row.key ? 'true' : 'false'" :class="sharedMatrixSelectedKey === row.key ? 'bg-slate-100 dark:bg-slate-800/80' : 'hover:bg-slate-50 dark:hover:bg-slate-900/60'" class="transition-colors cursor-pointer ${F}">
                   <td class="px-3 py-2.5 align-top">
-                    <div class="flex flex-col gap-1 min-w-[165px]">
-                      <div class="flex items-center gap-1.5 flex-wrap">
-                        <span class="font-semibold ${I} leading-snug" x-text="row._labelDecoded"></span>
-                        <span x-show="row.kw_count > 0" class="px-1.5 py-0.2 rounded text-[10px] ${N} ${P}" x-text="row.kw_count + ' kw'"></span>
-                      </div>
-                      <div x-show="row._tagsDecoded && row._tagsDecoded.length > 0" class="flex items-center gap-1 flex-wrap">
-                        <template x-for="(tg, tgIdx) in (row._tagsDecoded || [])" :key="tgIdx">
-                          <button type="button" @click.stop="sharedMatrixToggleTagSearch(tg)" :title="'Filter by ' + tg" class="px-1.5 py-0.2 rounded text-[10px] ${P} hover:border-slate-400 cursor-pointer" x-text="tg"></button>
-                        </template>
-                      </div>
+                    <div class="min-w-[165px]">
+                      <template x-if="row._isMultiTag">
+                        <div class="flex items-center gap-1 flex-wrap">
+                          <template x-for="(tg, tgIdx) in (row._tagsDecoded || [])" :key="tgIdx">
+                            <span class="inline-flex items-center gap-1">
+                              <span x-show="tgIdx > 0" class="text-[10px] font-bold ${M}" aria-hidden="true">+</span>
+                              <button type="button" @click.stop="sharedMatrixToggleTagSearch(tg)" :title="'Filter by ' + tg" :class="sharedMatrixTagChipCls(tg)" class="px-1.5 py-0.5 rounded text-[11px] font-semibold border cursor-pointer ${F}" x-text="tg"></button>
+                            </span>
+                          </template>
+                          <span x-show="row.kw_count > 0" class="px-1.5 py-0.2 rounded text-[10px] ${N} ${P}" x-text="row.kw_count + ' kw'"></span>
+                        </div>
+                      </template>
+                      <template x-if="!row._isMultiTag">
+                        <div class="flex items-center gap-1.5 flex-wrap">
+                          <span class="font-semibold ${I} leading-snug" x-text="row._labelDecoded"></span>
+                          <span x-show="row._modifierChip" class="px-1.5 py-0.2 rounded text-[10px] font-medium ${P}" x-text="row._modifierChip"></span>
+                          <span x-show="row.kw_count > 0" class="px-1.5 py-0.2 rounded text-[10px] ${N} ${P}" x-text="row.kw_count + ' kw'"></span>
+                          <button type="button" @click.stop="sharedMatrixHasFilterAction() ? sharedMatrixApplyFilter(row) : sharedMatrixToggleTagSearch(row._labelDecoded)" :aria-label="'Filter ' + row._labelDecoded" :title="'Filter ' + row._labelDecoded" class="inline-flex items-center justify-center w-5 h-5 rounded ${BTN} opacity-80 hover:opacity-100 shrink-0 ${F}">${SVG_FILTER}</button>
+                        </div>
+                      </template>
                     </div>
                   </td>
                   <td class="px-3 py-2.5 text-right align-top whitespace-nowrap"><span class="inline-flex px-2 py-0.5 rounded text-[11px] ${N} font-semibold" :class="sharedMatrixVelCls(row.velocity)" x-text="row._velDisplay"></span></td>
-                  <td class="px-3 py-2.5 text-right align-top whitespace-nowrap ${N}"><span :class="sharedMatrixVolCls(row)" x-text="row._volDisplay"></span></td>
-                  <td class="px-3 py-2.5 align-top max-w-[200px]">
-                    <button type="button" x-show="row._treeTrail" @click.stop="handleSharedMatrixTreeClick(row._treeTarget)" :title="row._treeTrail" :class="sharedMatrixTreeCls(row._treeTarget)" class="inline-flex items-center max-w-full px-2 py-0.5 rounded-md text-[10px] font-medium border truncate cursor-pointer ${F}" x-text="row._treeTrail"></button>
-                    <button type="button" x-show="!row._treeTrail && row._isStandalone" @click.stop="handleSharedMatrixTreeClick('__standalone__')" title="Standalone Pinterest Interest" :class="sharedMatrixTreeCls('__standalone__')" class="inline-flex items-center px-2 py-0.5 rounded-md text-[10px] font-medium border cursor-pointer ${F}">Standalone</button>
-                    <span x-show="!row._treeTrail && !row._isStandalone" class="text-[11px] ${N} ${M}">&mdash;</span>
+                  <td class="px-3 py-2.5 text-right align-top whitespace-nowrap ${N}"><span :class="sharedMatrixVolCls(row)" :title="row._isPeakTax ? ('Peak: ' + row._peakTagLabel) : null" x-text="row._volDisplay"></span></td>
+                  <td class="px-3 py-2.5 align-top min-w-[165px]">
+                    <div x-show="row._segs && row._segs.length > 0" class="flex flex-wrap gap-1 break-words leading-snug">
+                      <template x-for="(seg, sIdx) in (row._segs || [])" :key="sIdx">
+                        <span class="inline-flex items-center gap-1 max-w-full">
+                          <span x-show="sIdx > 0" class="text-[10px] ${M}" aria-hidden="true">&rsaquo;</span>
+                          <button type="button" @click.stop="handleSharedMatrixTreeClick(seg.branch_path)" :title="seg.branch_path" :class="sharedMatrixTreeCls(seg.branch_path)" class="px-1.5 py-0.5 rounded text-[10px] font-medium border break-words text-left cursor-pointer ${F}" x-text="seg.name"></button>
+                        </span>
+                      </template>
+                    </div>
+                    <button type="button" x-show="(!row._segs || row._segs.length === 0) && row._isStandalone" @click.stop="handleSharedMatrixTreeClick('__standalone__')" :class="sharedMatrixTreeCls('__standalone__')" class="inline-flex items-center px-2 py-0.5 rounded-md text-[10px] font-medium border cursor-pointer ${F}">Standalone</button>
+                    <span x-show="(!row._segs || row._segs.length === 0) && !row._isStandalone" class="text-[11px] ${N} ${M}">&mdash;</span>
+                    <div x-show="row._isPeakTax" class="mt-0.5 text-[10px] ${M} leading-tight break-words" :title="'Peak tag: ' + row._peakTagLabel" x-text="'Peak: ' + row._peakTagLabel"></div>
                   </td>
                   <td class="px-3 py-2.5 text-right align-top whitespace-nowrap ${N}">
                     <div class="text-xs font-semibold ${I}" x-text="row._pinCountDisplay + ' pins'"></div>
@@ -140,24 +158,38 @@ export function renderVisualAnnotationsMatrixHtml(options = {}) {
           <div class="flex flex-col">
             <div class="p-4 border-b ${B} ${S} space-y-2.5">
               <div class="flex items-start justify-between gap-2">
-                <h4 class="text-sm font-bold ${I} leading-snug break-words" x-text="sharedMatrixSelectedRow._labelDecoded || sharedMatrixDecode(sharedMatrixSelectedRow.label)"></h4>
+                <div class="flex items-center gap-1.5 flex-wrap min-w-0">
+                  <h4 class="text-sm font-bold ${I} leading-snug break-words" x-text="sharedMatrixSel._labelDecoded || sharedMatrixDecode(sharedMatrixSel.label)"></h4>
+                  <template x-if="sharedMatrixSel._modifierChip"><span class="px-1.5 py-0.2 rounded text-[10px] font-medium ${P}" x-text="sharedMatrixSel._modifierChip"></span></template>
+                  <template x-if="sharedMatrixSel.kw_count > 0"><span class="px-1.5 py-0.2 rounded text-[10px] ${N} ${P}" x-text="sharedMatrixSel.kw_count + ' kw'"></span></template>
+                </div>
                 <div class="flex items-center gap-1.5 shrink-0">
-                  <button type="button" @click="copySharedMatrixPattern(sharedMatrixSelectedRow.label)" aria-label="Copy pattern" class="inline-flex items-center gap-1 px-2.5 py-1 rounded-lg ${BTN} text-[11px] font-medium cursor-pointer ${F}">${SVG_COPY}<span>Copy</span></button>
+                  <button type="button" @click="copySharedMatrixPattern(sharedMatrixSel.label)" aria-label="Copy pattern" class="inline-flex items-center gap-1 px-2.5 py-1 rounded-lg ${BTN} text-[11px] font-medium ${F}">${SVG_COPY}<span>Copy</span></button>
                   <template x-if="sharedMatrixHasFilterAction()">
-                    <button type="button" @click="sharedMatrixApplyFilter(sharedMatrixSelectedRow)" class="inline-flex items-center gap-1 px-2.5 py-1 rounded-lg ${PRI} text-[11px] font-semibold cursor-pointer ${F}">${SVG_FILTER}<span>Filter</span></button>
+                    <button type="button" @click="sharedMatrixApplyFilter(sharedMatrixSel)" class="inline-flex items-center gap-1 px-2.5 py-1 rounded-lg ${PRI} text-[11px] font-semibold ${F}">${SVG_FILTER}<span>Filter</span></button>
                   </template>
                 </div>
               </div>
               <div class="flex items-center gap-1.5 flex-wrap text-[11px] ${N}">
-                <span class="px-2 py-0.5 rounded font-semibold" :class="sharedMatrixVelCls(sharedMatrixSelectedRow.velocity)" x-text="sharedMatrixSelectedRow._velDisplay"></span>
-                <span class="px-2 py-0.5 rounded ${P}" x-text="'Vol: ' + sharedMatrixSelectedRow._volDisplay"></span>
-                <template x-if="sharedMatrixSelectedRow._treeTrail">
-                  <button type="button" @click="handleSharedMatrixTreeClick(sharedMatrixSelectedRow._treeTarget)" :title="sharedMatrixSelectedRow._treeTrail" class="px-2 py-0.5 rounded ${BTN} font-sans text-[10px] truncate max-w-[220px] cursor-pointer ${F}" x-text="sharedMatrixSelectedRow._treeTrail"></button>
-                </template>
-                <template x-if="!sharedMatrixSelectedRow._treeTrail && sharedMatrixSelectedRow._isStandalone">
-                  <button type="button" @click="handleSharedMatrixTreeClick('__standalone__')" class="px-2 py-0.5 rounded ${BTN} font-sans text-[10px] cursor-pointer ${F}">Standalone</button>
+                <span class="px-2 py-0.5 rounded font-semibold" :class="sharedMatrixVelCls(sharedMatrixSel.velocity)" x-text="sharedMatrixSel._velDisplay"></span>
+                <span class="px-2 py-0.5 rounded ${P}" :title="sharedMatrixSel._isPeakTax ? ('Peak: ' + sharedMatrixSel._peakTagLabel) : null" x-text="'Vol: ' + sharedMatrixSel._volDisplay"></span>
+                <template x-if="sharedMatrixSel._isPeakTax">
+                  <span class="px-1.5 py-0.5 rounded text-[10px] font-sans ${P}" :title="'Peak tag: ' + sharedMatrixSel._peakTagLabel" x-text="'Peak: ' + sharedMatrixSel._peakTagLabel"></span>
                 </template>
               </div>
+              <template x-if="sharedMatrixSel._segs && sharedMatrixSel._segs.length > 0">
+                <div class="flex flex-wrap gap-1 break-words leading-snug font-sans">
+                  <template x-for="(seg, sIdx) in (sharedMatrixSel._segs || [])" :key="'ss-' + sIdx">
+                    <span class="inline-flex items-center gap-1 max-w-full">
+                      <span x-show="sIdx > 0" class="text-[10px] ${M}" aria-hidden="true">&rsaquo;</span>
+                      <button type="button" @click="handleSharedMatrixTreeClick(seg.branch_path)" :title="seg.branch_path" :class="sharedMatrixTreeCls(seg.branch_path)" class="px-1.5 py-0.5 rounded text-[10px] font-medium border break-words text-left cursor-pointer ${F}" x-text="seg.name"></button>
+                    </span>
+                  </template>
+                </div>
+              </template>
+              <template x-if="(!sharedMatrixSel._segs || sharedMatrixSel._segs.length === 0) && sharedMatrixSel._isStandalone">
+                <div><button type="button" @click="handleSharedMatrixTreeClick('__standalone__')" :class="sharedMatrixTreeCls('__standalone__')" class="px-2 py-0.5 rounded border font-sans text-[10px] cursor-pointer ${F}">Standalone</button></div>
+              </template>
             </div>
 
             <div x-show="sharedMatrixInspectorLoading" class="p-3.5 grid grid-cols-1 sm:grid-cols-2 gap-3 animate-pulse"><template x-for="i in 4" :key="i"><div class="h-28 rounded-xl bg-slate-200 dark:bg-slate-800"></div></template></div>
@@ -178,7 +210,7 @@ export function renderVisualAnnotationsMatrixHtml(options = {}) {
                       </div>
                       <div class="flex items-center gap-1 flex-wrap text-[10px] ${M}">
                         <template x-if="sharedMatrixPinAge(pin)"><span class="${N}" x-text="sharedMatrixPinAge(pin)"></span></template>
-                        <template x-if="sharedMatrixPinCreationMethod(pin)"><span class="truncate max-w-[120px]" x-text="sharedMatrixPinCreationMethod(pin)"></span></template>
+                        <template x-if="sharedMatrixPinCreationMethod(pin)"><span class="px-1.5 py-0.2 rounded text-[9px] ${N} ${P} shrink-0" x-text="sharedMatrixPinCreationMethod(pin)"></span></template>
                       </div>
                       <template x-if="sharedMatrixPinFirstTag(pin)">
                         <div class="flex items-center gap-1 flex-wrap">
@@ -198,9 +230,10 @@ export function renderVisualAnnotationsMatrixHtml(options = {}) {
                     </div>
                   </div>
                   <div class="pt-1.5 border-t ${B} flex items-center justify-between gap-1.5 text-[10px] ${N}">
-                    <div class="flex items-center gap-1 min-w-0">
-                      <template x-if="sharedMatrixPinBadge(pin)"><span class="px-1.5 py-0.2 rounded ${P} truncate max-w-[90px] shrink-0" x-text="sharedMatrixPinBadge(pin)"></span></template>
-                      <template x-if="sharedMatrixPinDomain(pin) && sharedMatrixPinDestUrl(pin)"><a :href="sharedMatrixPinDestUrl(pin)" target="_blank" rel="noopener noreferrer" class="${M} hover:underline truncate max-w-[100px]" x-text="sharedMatrixPinDomain(pin)"></a></template>
+                    <div class="flex items-center gap-1.5 min-w-0 flex-wrap">
+                      <template x-if="sharedMatrixPinBadge(pin)"><span class="px-1.5 py-0.2 rounded ${P} whitespace-nowrap shrink-0" x-text="sharedMatrixPinBadge(pin)"></span></template>
+                      <template x-if="sharedMatrixPinDomain(pin) && sharedMatrixPinDestUrl(pin)"><a :href="sharedMatrixPinDestUrl(pin)" target="_blank" rel="noopener noreferrer" class="${M} hover:underline truncate max-w-[180px]" x-text="sharedMatrixPinDomain(pin)"></a></template>
+                      <template x-if="sharedMatrixPinDomain(pin) && !sharedMatrixPinDestUrl(pin)"><span class="${M} truncate max-w-[180px]" x-text="sharedMatrixPinDomain(pin)"></span></template>
                     </div>
                     <a :href="sharedMatrixPinHref(pin)" :target="sharedMatrixPinTarget(pin)" :rel="sharedMatrixPinRel(pin)" class="inline-flex items-center gap-0.5 ${T} hover:underline font-semibold shrink-0"><span x-text="sharedMatrixIsInternalPin(pin) ? 'Dossier' : 'Pinterest'"></span>${SVG_ARROW}</a>
                   </div>
