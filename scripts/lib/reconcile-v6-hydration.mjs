@@ -25,6 +25,8 @@ import { sanitizeDestinationUrl, sanitizeHttpUrl } from '../../src/domain/wire-s
 import { redactSecrets } from '../../src/http/security-and-response.mjs';
 
 const SNOWFLAKE_RE = /^\d{10,30}$/;
+const PLACEHOLDER_PIN_TITLE_RE = /^Pin\s+#?\d+$/i;
+const PLACEHOLDER_PIN_TITLE_SQL_RE = '^Pin[[:space:]]+#?[0-9]+$';
 const AI_VISION_SQL_PREFILTER_RE =
   '(\\m(is|are)[[:space:]]+(shown|pictured|displayed|seen|arranged|placed)\\M|^(this[[:space:]]+is[[:space:]]+)?(an?[[:space:]]+)?(close[- ]?up[[:space:]]+|overhead[[:space:]]+|top[- ]?down[[:space:]]+)?(image|photo|picture|photograph|collage|screenshot|graphic|illustration|drawing|painting|poster|flyer|infographic|banner|sign|card|quote|meme|diagram|chart)[[:space:]]+(of|with|showing|featuring|depicting|containing|that[[:space:]]+says)\\M|^(may[[:space:]]+be|might[[:space:]]+be)[[:space:]]+(an?[[:space:]]+)?image\\M|^image[[:space:]]+may[[:space:]]+contain\\M|^(someone|a[[:space:]]+person|a[[:space:]]+woman|a[[:space:]]+man|a[[:space:]]+girl|a[[:space:]]+boy|a[[:space:]]+child|a[[:space:]]+hand|hands|people)[[:space:]]+(is[[:space:]]+|are[[:space:]]+)?(holding|wearing|standing|sitting|making|pouring|cooking|baking|cutting|eating|drinking|showing|pointing|looking)\\M|^someone[[:space:]]+is\\M|^there[[:space:]]+(is|are)[[:space:]]+(a|an|some|two|three|four|five|several|many)\\M|^(an?[[:space:]]+)?(close[- ]?up|view|shot)[[:space:]]+of\\M|text[[:space:]]+that[[:space:]]+says|words[[:space:]]+that[[:space:]]+say|text[[:space:]]+reading|^(an?[[:space:]]+)?(white|black|pink|blue|green|red|yellow|brown|beige|wooden|marble)[[:space:]]+(background|plate|bowl|cup|glass|mug|jar|table|surface|counter|board)[[:space:]]+with\\M)';
 
@@ -121,7 +123,7 @@ export async function upsertMasterCatalogNonDestructiveTx(tx, rawRows = [], { dr
       strictFqdn: true, excludeInternal: true, fallbackUrl: destUrl || ''
     }) || null;
     const rawTitle = toSafePrimitiveString(r.title || '').trim();
-    const safeTitle = rawTitle && !isAiVisionCaptionTitle(rawTitle) ? rawTitle.slice(0, 240) : null;
+    const safeTitle = rawTitle && !isAiVisionCaptionTitle(rawTitle) && !PLACEHOLDER_PIN_TITLE_RE.test(rawTitle) ? rawTitle.slice(0, 240) : null;
     const anns = normalizeAnnotationsList(r.visual_annotations ?? r.annotations ?? r.tags);
     const saves = toNonNegInt(r.save_count ?? r.saves);
     const repins = toNonNegInt(r.repin_count ?? r.repins);
@@ -183,7 +185,7 @@ export async function upsertMasterCatalogNonDestructiveTx(tx, rawRows = [], { dr
           COALESCE(is_repin, FALSE), COALESCE(is_hydrated, FALSE), 'related', NOW(), NOW()
         FROM incoming
         ON CONFLICT (pin_id) DO UPDATE SET
-          title = CASE WHEN NULLIF(BTRIM(EXCLUDED.title), '') IS NOT NULL AND (NULLIF(BTRIM(universal_master_pins.title), '') IS NULL OR universal_master_pins.title ~* ${AI_VISION_SQL_PREFILTER_RE}) THEN EXCLUDED.title ELSE universal_master_pins.title END,
+          title = CASE WHEN NULLIF(BTRIM(EXCLUDED.title), '') IS NOT NULL AND (NULLIF(BTRIM(universal_master_pins.title), '') IS NULL OR universal_master_pins.title ~* ${AI_VISION_SQL_PREFILTER_RE} OR BTRIM(universal_master_pins.title) ~* ${PLACEHOLDER_PIN_TITLE_SQL_RE}) THEN EXCLUDED.title ELSE universal_master_pins.title END,
           description = CASE WHEN NULLIF(BTRIM(universal_master_pins.description), '') IS NULL AND NULLIF(BTRIM(EXCLUDED.description), '') IS NOT NULL THEN EXCLUDED.description ELSE universal_master_pins.description END,
           visual_annotations = CASE WHEN jsonb_array_length(COALESCE(universal_master_pins.visual_annotations, '[]'::jsonb)) = 0 AND jsonb_array_length(COALESCE(EXCLUDED.visual_annotations, '[]'::jsonb)) > 0 THEN EXCLUDED.visual_annotations ELSE universal_master_pins.visual_annotations END,
           save_count = COALESCE(universal_master_pins.save_count, EXCLUDED.save_count),
@@ -212,7 +214,7 @@ export async function upsertMasterCatalogNonDestructiveTx(tx, rawRows = [], { dr
           is_repin = COALESCE(universal_master_pins.is_repin, FALSE) OR COALESCE(EXCLUDED.is_repin, FALSE),
           is_hydrated = COALESCE(universal_master_pins.is_hydrated, FALSE) OR COALESCE(EXCLUDED.is_hydrated, FALSE),
           updated_at = NOW()
-        WHERE (NULLIF(BTRIM(EXCLUDED.title), '') IS NOT NULL AND (NULLIF(BTRIM(universal_master_pins.title), '') IS NULL OR universal_master_pins.title ~* ${AI_VISION_SQL_PREFILTER_RE}))
+        WHERE (NULLIF(BTRIM(EXCLUDED.title), '') IS NOT NULL AND (NULLIF(BTRIM(universal_master_pins.title), '') IS NULL OR universal_master_pins.title ~* ${AI_VISION_SQL_PREFILTER_RE} OR BTRIM(universal_master_pins.title) ~* ${PLACEHOLDER_PIN_TITLE_SQL_RE}))
            OR (NULLIF(BTRIM(universal_master_pins.description), '') IS NULL AND NULLIF(BTRIM(EXCLUDED.description), '') IS NOT NULL)
            OR (jsonb_array_length(COALESCE(universal_master_pins.visual_annotations, '[]'::jsonb)) = 0 AND jsonb_array_length(COALESCE(EXCLUDED.visual_annotations, '[]'::jsonb)) > 0)
            OR (universal_master_pins.save_count IS NULL AND EXCLUDED.save_count IS NOT NULL)
@@ -234,11 +236,11 @@ export async function upsertMasterCatalogNonDestructiveTx(tx, rawRows = [], { dr
 }
 
 export async function hydrateGraphCandidatesZeroCookie(sql, {
-  dryRun = false, skipNetwork = false, maxPins = 500, concurrency = 4,
+  dryRun = false, skipNetwork = false, maxPins = 1000, concurrency = 6,
   fetchBatchPidgets = fetchPinsBatchFromPidgets, fetchPinResource = fetchPinFromPinResource
 } = {}) {
   if (skipNetwork) return { skipped: true, scanned: 0, pidgets_hits: 0, pin_resource_hits: 0, hydrated_records: [] };
-  const lim = Math.max(1, Math.min(2000, Number(maxPins) || 500));
+  const lim = Math.max(1, Math.min(2000, Number(maxPins) || 1000));
   const candidates = await sql`
     SELECT DISTINCT ON (cgn.candidate_pin_id)
       cgn.candidate_pin_id,
@@ -258,6 +260,8 @@ export async function hydrateGraphCandidatesZeroCookie(sql, {
         OR COALESCE(NULLIF(BTRIM(ump.title), ''), NULLIF(BTRIM(cgn.title), '')) IS NULL
         OR COALESCE(ump.title, '') ~* ${AI_VISION_SQL_PREFILTER_RE}
         OR COALESCE(cgn.title, '') ~* ${AI_VISION_SQL_PREFILTER_RE}
+        OR BTRIM(COALESCE(ump.title, '')) ~* ${PLACEHOLDER_PIN_TITLE_SQL_RE}
+        OR BTRIM(COALESCE(cgn.title, '')) ~* ${PLACEHOLDER_PIN_TITLE_SQL_RE}
         OR jsonb_array_length(COALESCE(ump.visual_annotations, '[]'::jsonb)) = 0
         OR COALESCE(BTRIM(ump.creation_method), '') IN ('', 'unhydrated_stub')
         OR COALESCE(ump.created_at_pinterest, cgn.pin_created_at) IS NULL
@@ -280,7 +284,7 @@ export async function hydrateGraphCandidatesZeroCookie(sql, {
 
   const hydratedRecords = [];
   let pidgetsHits = 0; let pinResourceHits = 0;
-  const effConc = Math.max(1, Math.min(8, Number(concurrency) || 4));
+  const effConc = Math.max(1, Math.min(8, Number(concurrency) || 6));
   for (let i = 0; i < list.length; i += effConc) {
     await Promise.all(list.slice(i, i + effConc).map(async (row) => {
       const cid = String(row.candidate_pin_id);
@@ -294,9 +298,11 @@ export async function hydrateGraphCandidatesZeroCookie(sql, {
       } catch (err) {
         console.warn(`[reconcile-v6-hydration] PinResource(${cid}) warning: ${redactSecrets(err?.message || String(err))}`);
       }
+      const existingTitleClean = toSafePrimitiveString(row.existing_title || '').trim();
+      const usableExistingTitle = existingTitleClean && !isAiVisionCaptionTitle(existingTitleClean) && !PLACEHOLDER_PIN_TITLE_RE.test(existingTitleClean) ? existingTitleClean : '';
       const mergedInput = {
         pin_id: cid,
-        title: details?.title || p?.title || (isAiVisionCaptionTitle(row.existing_title) ? '' : row.existing_title) || '',
+        title: details?.title || p?.title || usableExistingTitle || '',
         description: details?.description || p?.description || '',
         destination_url: details?.destination_url || p?.destination_url || p?.link || row.existing_dest || '',
         domain: details?.domain || p?.domain || row.existing_domain || ''
@@ -323,7 +329,7 @@ export async function hydrateGraphCandidatesZeroCookie(sql, {
         });
       }
     }));
-    if (i + effConc < list.length) await sleep(randomJitterMs(180, 360));
+    if (i + effConc < list.length) await sleep(randomJitterMs(100, 220));
   }
   return { skipped: false, scanned: list.length, pidgets_hits: pidgetsHits, pin_resource_hits: pinResourceHits, hydrated_records: hydratedRecords };
 }
@@ -384,11 +390,14 @@ export async function purgeAiVisionCaptionsTx(tx, hydratedById = new Map(), { dr
 export async function cleanRedundantSeoDescriptionsTx(tx, { dryRun = false } = {}) {
   const [umpRows, wnpRows] = await Promise.all([
     tx`SELECT pin_id, COALESCE(description, '') AS description, metadata->>'seo_description' AS seo_description FROM universal_master_pins WHERE metadata IS NOT NULL AND jsonb_typeof(metadata) = 'object' AND metadata ? 'seo_description' ORDER BY pin_id ASC;`,
-    tx`SELECT id, COALESCE(description, '') AS description, metadata->>'seo_description' AS seo_description FROM workspace_newborn_pins WHERE metadata IS NOT NULL AND jsonb_typeof(metadata) = 'object' AND metadata ? 'seo_description' ORDER BY id ASC;`
+    tx`SELECT wnp.workspace_id, wnp.pin_id, COALESCE(NULLIF(BTRIM(ump.description), ''), COALESCE(wnp.metadata->>'description', '')) AS description, wnp.metadata->>'seo_description' AS seo_description FROM workspace_newborn_pins wnp LEFT JOIN universal_master_pins ump ON ump.pin_id = wnp.pin_id WHERE wnp.metadata IS NOT NULL AND jsonb_typeof(wnp.metadata) = 'object' AND wnp.metadata ? 'seo_description' ORDER BY wnp.workspace_id ASC, wnp.pin_id ASC;`
   ]);
   const umpIds = (Array.isArray(umpRows) ? umpRows : []).filter((r) => isRedundantOrTruncatedSeoDescription(r.seo_description, r.description)).map((r) => String(r.pin_id));
-  const wnpIds = (Array.isArray(wnpRows) ? wnpRows : []).filter((r) => isRedundantOrTruncatedSeoDescription(r.seo_description, r.description)).map((r) => Number(r.id)).filter((n) => Number.isInteger(n) && n > 0);
-  if (dryRun) return { ump_seo_cleaned: 0, wnp_seo_cleaned: 0, candidates: { ump_seo_redundant: umpIds.length, wnp_seo_redundant: wnpIds.length } };
+  const wnpPairs = (Array.isArray(wnpRows) ? wnpRows : [])
+    .filter((r) => isRedundantOrTruncatedSeoDescription(r.seo_description, r.description))
+    .map((r) => ({ workspace_id: Number(r.workspace_id), pin_id: String(r.pin_id || '').trim() }))
+    .filter((r) => Number.isInteger(r.workspace_id) && r.workspace_id > 0 && r.pin_id.length > 0);
+  if (dryRun) return { ump_seo_cleaned: 0, wnp_seo_cleaned: 0, candidates: { ump_seo_redundant: umpIds.length, wnp_seo_redundant: wnpPairs.length } };
 
   let umpCleaned = 0;
   for (let i = 0; i < umpIds.length; i += 500) {
@@ -396,8 +405,8 @@ export async function cleanRedundantSeoDescriptionsTx(tx, { dryRun = false } = {
     umpCleaned += Number(res?.[0]?.cnt || 0);
   }
   let wnpCleaned = 0;
-  for (let i = 0; i < wnpIds.length; i += 500) {
-    const res = await tx`WITH updated AS (UPDATE workspace_newborn_pins SET metadata = metadata - 'seo_description', updated_at = NOW() WHERE id = ANY(${wnpIds.slice(i, i + 500)}::bigint[]) AND metadata ? 'seo_description' RETURNING 1) SELECT COUNT(*)::int AS cnt FROM updated;`;
+  for (let i = 0; i < wnpPairs.length; i += 500) {
+    const res = await tx`WITH updated AS (UPDATE workspace_newborn_pins wnp SET metadata = wnp.metadata - 'seo_description', updated_at = NOW() FROM jsonb_to_recordset(${jsonbParam(tx, wnpPairs.slice(i, i + 500))}) AS x(workspace_id integer, pin_id text) WHERE wnp.workspace_id = x.workspace_id AND wnp.pin_id = x.pin_id AND wnp.metadata ? 'seo_description' RETURNING 1) SELECT COUNT(*)::int AS cnt FROM updated;`;
     wnpCleaned += Number(res?.[0]?.cnt || 0);
   }
   return { ump_seo_cleaned: umpCleaned, wnp_seo_cleaned: wnpCleaned };

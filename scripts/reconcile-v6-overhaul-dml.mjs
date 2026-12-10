@@ -194,7 +194,7 @@ async function backfillAllNumericCgnIntoUmpTx(tx, { dryRun = false } = {}) {
 async function runReconciliation(sql, {
   dryRun = false,
   skipNetwork = false,
-  maxHydratePins = 500,
+  maxHydratePins = 1000,
   fetchBatchPidgets = undefined,
   fetchPinResource = undefined
 } = {}) {
