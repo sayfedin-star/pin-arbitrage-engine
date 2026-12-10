@@ -322,8 +322,10 @@ export function getKeywordsClientTaxonomyMembers() {
           return this.kwTaxPruneMicroLeaves(kids).map((n) => toCap(n, Number(n.depth ?? 1)));
         },
         get kwTaxFoldedMicroLeafCount() {
-          const kids = Array.isArray(this._kwTaxActiveNode()?.children) ? this._kwTaxActiveNode().children : [];
-          return Math.max(0, kids.length - this.kwTaxPruneMicroLeaves(kids).length);
+          const active = this._kwTaxActiveNode();
+          if (!active) return 0;
+          const kids = Array.isArray(active.children) ? active.children : [];
+          return Number(active.folded_micro_leaf_count || 0) + Math.max(0, kids.length - this.kwTaxPruneMicroLeaves(kids).length);
         },
         get kwTaxStatusCounts() {
           const tf = String(this.kwTaxTreeFilter || '').trim();

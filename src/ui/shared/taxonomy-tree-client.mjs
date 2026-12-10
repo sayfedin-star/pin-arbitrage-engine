@@ -214,8 +214,10 @@ export function getTaxonomyTreeClientMembers() {
           const allNodes = [];
           const build = (key) => {
             const raw = nodeMap.get(key); if (!raw) return null;
-            const kids = Array.from(raw.childMap.keys()).map((ck) => build(ck)).filter((c) => c && !isMicro(c)).sort(cmp);
-            const node = { ...fin(raw), children: kids };
+            const builtKids = Array.from(raw.childMap.keys()).map((ck) => build(ck)).filter(Boolean);
+            const kids = builtKids.filter((c) => !isMicro(c)).sort(cmp);
+            const folded = builtKids.length - kids.length;
+            const node = { ...fin(raw), children: kids, ...(folded > 0 ? { folded_micro_leaf_count: folded } : {}) };
             allNodes.push(node); return node;
           };
           const roots = Array.from(rootKeys).map((rk) => build(rk)).filter(Boolean).sort(cmp);

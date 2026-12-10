@@ -145,11 +145,16 @@ export async function runPhase4BContractRegressions() {
   await kw.deleteKeyword(7);
   assert.ok(kwCalls.some((c) => c.url === '/api/keywords?id=7' && c.method === 'DELETE'));
 
+  const serpBeforeSlug = kwCalls.filter((c) => c.url.startsWith('/api/keywords/serp-compare')).length;
   await kw.loadKeywordBySlugOrText('boho-lamp', false, false);
+  const serpAfterSlug = kwCalls.filter((c) => c.url.startsWith('/api/keywords/serp-compare')).length;
+  assert.equal(serpAfterSlug - serpBeforeSlug, 1, 'loadKeywordBySlugOrText must make strictly 1 serp-compare call (no double fetch)');
   assert.ok(kwCalls.some((c) => c.url === '/api/keywords/serp-compare?slug=boho-lamp'));
-  assert.ok(kwCalls.some((c) => c.url === '/api/keywords/serp-compare?keyword_id=7'));
   assert.equal(kw.displacedPins.length, 1, 'selectKeyword must hydrate dropped_out_pins');
   assert.ok(kwCalls.some((c) => c.url === '/api/folders/by-keyword?keyword_id=7'));
+
+  await kw.selectKeyword({ id: 7, keyword: 'boho lamp' }, false);
+  assert.ok(kwCalls.some((c) => c.url === '/api/keywords/serp-compare?keyword_id=7'));
 
   await kw.fetchDisplacedPins(7, false);
   assert.ok(kwCalls.some((c) => c.url.startsWith('/api/keywords/displaced?keyword_id=7')));

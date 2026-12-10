@@ -232,11 +232,14 @@ export function buildUnifiedCategoryTrees(rows = [], { pinMetricsByKey = null, m
   const niches = [];
   const finalizeNode = (node) => {
     const children = [];
+    let foldedMicroLeafCount = 0;
     for (const child of node.childrenMap.values()) {
       const fin = finalizeNode(child);
       const isSelfLeaf = fin.children.length === 0 && child.annotation_count === 1 && child.soleTermSlug && slugifyInterestTerm(child.name) === child.soleTermSlug;
       if (!isSelfLeaf && !isMicroLeaf(fin)) {
         children.push(fin);
+      } else if (!isSelfLeaf) {
+        foldedMicroLeafCount += 1;
       }
     }
     children.sort(byNodeRank);
@@ -245,7 +248,8 @@ export function buildUnifiedCategoryTrees(rows = [], { pinMetricsByKey = null, m
       path: node.path, name: node.name, depth: node.depth, url: node.url,
       annotation_count: node.annotation_count, pin_count, velocity_sum,
       max_search_volume: node.max_search_volume, total_search_volume: node.total_search_volume,
-      sample_tags: node.sample_tags, children
+      sample_tags: node.sample_tags, children,
+      ...(foldedMicroLeafCount > 0 ? { folded_micro_leaf_count: foldedMicroLeafCount } : {})
     };
     if (children.length === 0 || (node.depth >= 1 && node.directRowCount > 0)) {
       niches.push({

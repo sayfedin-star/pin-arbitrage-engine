@@ -7,7 +7,6 @@
  * InterestResource lookup with bounded concurrency.
  */
 
-import { decodeHtmlEntities } from '../../domain/normalizers.mjs';
 import { classifyInterestHierarchy, normalizeTaxonomyBreadcrumbLinks } from '../../domain/taxonomy-tree.mjs';
 import { fetchPinterestInterestVolume } from '../keywords/trends-service.mjs';
 import { getWorkspaceSettings } from '../workspaces/context.mjs';
@@ -135,7 +134,7 @@ export async function resolveAnnotationsIntel({
             links: rawCrumbLinks
           })
         : { is_standalone: false, category_tree: '', parent_branch: '', standalone_url: null };
-      const breadcrumbs = hierarchy.is_standalone ? [] : rawCrumbLinks.map((c) => decodeHtmlEntities(c.name).trim()).filter(Boolean);
+      const breadcrumbs = hierarchy.is_standalone ? [] : rawCrumbLinks.map((c) => c.name).filter(Boolean);
       const categoryTreeText = hierarchy.is_standalone ? '' : (hierarchy.category_tree || breadcrumbs.join(' > '));
 
       const rawFeedUpdate = details?.feed_update_time ?? null;
