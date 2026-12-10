@@ -444,6 +444,28 @@ export function registerPhase4S2bTaxonomyFleetTests() {
         /boom_in_db/
       );
       assert.deepEqual(signals2, ['SIGTERM', 'SIGKILL'], 'Stubborn cloudflared child must be force-killed with SIGKILL');
+
+      // DB_HOSTNAME set without CF_ACCESS_CLIENT_ID -> still spawns public cloudflared access tcp cleanly
+      let pubProbe = 0;
+      let pubSpawn = null;
+      const pubSignals = [];
+      const pubChild = Object.assign(new EventEmitter(), {
+        pid: 62626,
+        unref() {},
+        kill(sig) { pubSignals.push(sig); this.emit('exit', 0); }
+      });
+      const resPub = await withManagedCloudflaredTunnel(async (ctx) => ctx, {
+        env: { DB_HOSTNAME: 'db.hymum.com' },
+        pidFile: null,
+        pollIntervalMs: 10,
+        killGraceMs: 40,
+        probePortFn: async () => { pubProbe += 1; return pubProbe >= 2; },
+        spawnFn: (bin, args, spawnOpts) => { pubSpawn = { bin, args, env: spawnOpts.env }; return pubChild; }
+      });
+      assert.deepEqual(resPub, { tunnelSpawned: true, reusedExisting: false, pid: 62626 });
+      assert.equal(pubSpawn.args.includes('db.hymum.com'), true);
+      assert.equal('TUNNEL_SERVICE_TOKEN_ID' in pubSpawn.env, false);
+      assert.deepEqual(pubSignals, ['SIGTERM']);
     });
   });
 }

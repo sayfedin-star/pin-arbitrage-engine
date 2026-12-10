@@ -95,11 +95,12 @@ export async function withManagedCloudflaredTunnel(fn, opts = {}) {
   const env = opts.env && typeof opts.env === 'object' ? opts.env : process.env;
   const cfClientId = String(opts.cfAccessClientId ?? env.CF_ACCESS_CLIENT_ID ?? '').trim();
   const cfClientSecret = String(opts.cfAccessClientSecret ?? env.CF_ACCESS_CLIENT_SECRET ?? '').trim();
-  if (!cfClientId) return await fn({ tunnelSpawned: false, reusedExisting: false, pid: null });
+  const explicitDbHost = String(opts.dbHostname ?? env.DB_HOSTNAME ?? '').trim();
+  if (!cfClientId && !explicitDbHost) return await fn({ tunnelSpawned: false, reusedExisting: false, pid: null });
 
   const host = String(opts.host ?? DEFAULT_HOST).trim() || DEFAULT_HOST;
   const port = Number(opts.port ?? DEFAULT_PORT) || DEFAULT_PORT;
-  const dbHostname = String(opts.dbHostname ?? env.DB_HOSTNAME ?? DEFAULT_DB_HOSTNAME).trim() || DEFAULT_DB_HOSTNAME;
+  const dbHostname = explicitDbHost || DEFAULT_DB_HOSTNAME;
   const probeFn = typeof opts.probePortFn === 'function' ? opts.probePortFn : probeTcpPort;
   const spawnFn = typeof opts.spawnFn === 'function' ? opts.spawnFn : spawn;
   const readyTimeoutMs = Math.max(200, Number(opts.readyTimeoutMs ?? 20_000) || 20_000);
@@ -111,7 +112,8 @@ export async function withManagedCloudflaredTunnel(fn, opts = {}) {
     return await fn({ tunnelSpawned: false, reusedExisting: true, pid: null });
   }
 
-  const childEnv = { ...env, TUNNEL_SERVICE_TOKEN_ID: cfClientId };
+  const childEnv = { ...env };
+  if (cfClientId) childEnv.TUNNEL_SERVICE_TOKEN_ID = cfClientId;
   if (cfClientSecret) childEnv.TUNNEL_SERVICE_TOKEN_SECRET = cfClientSecret;
   const args = ['access', 'tcp', '--hostname', dbHostname, '--url', `${host}:${port}`];
   const child = spawnFn(String(opts.binary || 'cloudflared'), args, { env: childEnv, stdio: 'ignore' });
