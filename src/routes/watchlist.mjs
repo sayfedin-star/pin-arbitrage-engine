@@ -8,10 +8,12 @@
 import {
   redactSecrets,
   jsonResponse,
-  invalidateEdgeCache
+  invalidateEdgeCache,
+  invalidateWorkspaceEdgeCache
 } from '../http/security-and-response.mjs';
 import { dispatchGitHubWorkflow, resolveGitHubAuth } from '../http/github-workflow.mjs';
 import { invalidateFolderCache, invalidateGlobalPulseCache } from '../lib/cache-registry.mjs';
+import { invalidateKeywordTaxonomyCache } from '../modules/keywords/keyword-taxonomy-service.mjs';
 import {
   VALID_WATCHLIST_TYPES,
   VALID_WATCHLIST_SWEEP_MODES,
@@ -32,14 +34,21 @@ import { registerWatchlistRelatedRoutes } from './watchlist-related-routes.mjs';
 async function bustRadarCaches(workspaceId) {
   const effectiveWid = Number.isInteger(Number(workspaceId)) && Number(workspaceId) > 0 ? Number(workspaceId) : 1;
   invalidateFolderCache(null, effectiveWid);
+  invalidateKeywordTaxonomyCache(effectiveWid);
   await Promise.all([
     Promise.resolve(invalidateEdgeCache(`ws:${effectiveWid}:`)).catch(() => {}),
-    Promise.resolve(invalidateEdgeCache(`ws:${effectiveWid}:creators`)).catch(() => {}),
-    Promise.resolve(invalidateEdgeCache(`ws:${effectiveWid}:domains:leaderboard`)).catch(() => {}),
-    Promise.resolve(invalidateEdgeCache(`ws:${effectiveWid}:domains:dossier`)).catch(() => {}),
-    Promise.resolve(invalidateEdgeCache(`ws:${effectiveWid}:keywords`)).catch(() => {}),
-    Promise.resolve(invalidateEdgeCache(`ws:${effectiveWid}:newborn`)).catch(() => {}),
-    Promise.resolve(invalidateEdgeCache(`ws:${effectiveWid}:search:autocomplete`)).catch(() => {})
+    Promise.resolve(invalidateWorkspaceEdgeCache(
+      effectiveWid,
+      'pins',
+      'folders',
+      'keywords',
+      'newborn',
+      'search:autocomplete',
+      'watchlist',
+      'domains:leaderboard',
+      'domains:dossier',
+      'creators'
+    )).catch(() => {})
   ]);
   await invalidateGlobalPulseCache(effectiveWid).catch(() => {});
 }

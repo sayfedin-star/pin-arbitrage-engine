@@ -12,6 +12,7 @@ import {
   fetchPinsBatchFromPidgets
 } from '../core/pinterest/index.mjs';
 import { invalidateFolderCache, invalidateGlobalPulseCache } from '../lib/cache-registry.mjs';
+import { invalidateKeywordTaxonomyCache } from '../modules/keywords/keyword-taxonomy-service.mjs';
 import { assertPinSoleOwnerForDestructiveOp } from '../modules/workspaces/pin-admission-sql.mjs';
 import { reapOrphanedCreatorsAfterUnlink } from '../modules/workspaces/entity-lifecycle.mjs';
 import { invalidateWorkspaceEdgeCache } from '../http/security-and-response.mjs';
@@ -38,11 +39,24 @@ const STRUCTURAL_MERGE_KEYS = [
 ];
 
 export async function invalidatePinMutationCaches(_targetPinId, effectiveWid, extraPrefixes = []) {
-  if (extraPrefixes.length > 0) {
-    await invalidateWorkspaceEdgeCache(effectiveWid, ...extraPrefixes);
-  }
+  const prefixes = Array.from(new Set([
+    'pins',
+    'folders',
+    'keywords',
+    'newborn',
+    'search:autocomplete',
+    'watchlist',
+    'domains:leaderboard',
+    'domains:dossier',
+    'creators',
+    ...(Array.isArray(extraPrefixes) ? extraPrefixes : [])
+  ].filter(Boolean)));
   invalidateFolderCache(null, effectiveWid);
-  await invalidateGlobalPulseCache(effectiveWid).catch(() => {});
+  invalidateKeywordTaxonomyCache(effectiveWid);
+  await Promise.all([
+    Promise.resolve(invalidateWorkspaceEdgeCache(effectiveWid, ...prefixes)).catch(() => {}),
+    invalidateGlobalPulseCache(effectiveWid).catch(() => {})
+  ]);
 }
 
 /**

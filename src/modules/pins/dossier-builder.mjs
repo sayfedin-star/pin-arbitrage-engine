@@ -13,6 +13,7 @@ import { toNullableNonNegNum } from '../../lib/validators.mjs';
 import { sanitizeDossierTrajectory } from '../../lib/math.mjs';
 import { normalizePinterestUsername, toSafePrimitiveString } from '../../domain/normalizers.mjs';
 import { isTrueIdeaPin, hasValidVideoSignal } from '../../domain/pin-format.mjs';
+import { isRedundantOrTruncatedSeoDescription } from '../../domain/pin-title-engine.mjs';
 import {
   decodeWireTextOnce,
   isWireDecoded,
@@ -270,7 +271,7 @@ export function buildUnifiedDossier({
   const cleanedSeoDesc = seo?.seo_description ? sanitizeSeoDescriptionText(seo.seo_description) : '';
   const finalSeo = {
     ...seo,
-    seo_description: (cleanedSeoDesc && cleanedSeoDesc !== creativeDescription.trim()) ? cleanedSeoDesc : null,
+    seo_description: (cleanedSeoDesc && !isRedundantOrTruncatedSeoDescription(cleanedSeoDesc, creativeDescription)) ? cleanedSeoDesc : null,
     pin_category_rows: buildPinCategoryRows({
       taxonomyCacheRows: pin?.taxonomy_cache_rows ?? null,
       visualAnnotations: finalVisualAnnotations,

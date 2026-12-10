@@ -205,22 +205,23 @@ export function registerPinRelatedRoutes(app) {
     }
 
     const folderId = rawBody?.folder_id ?? rawBody?.folderId ?? null;
+    const watchlistOnly = Boolean(
+      rawBody?.watchlist_only === true ||
+      rawBody?.watchlistOnly === true ||
+      (typeof folderId === 'string' && ['none', 'watchlist', 'watchlist_only'].includes(folderId.trim().toLowerCase()))
+    );
     try {
       const result = await trackRelatedPinCandidatesBatch({
         sql,
         seedPinId: pinId,
         candidatePinIds,
         folderId,
+        watchlistOnly,
         workspaceId: effectiveWid,
         singleMode: !hasBatchList,
         env
       });
-      await invalidatePinMutationCaches(result.tracked_pin_ids?.[0] || pinId, effectiveWid, [
-        'keywords',
-        'domains:leaderboard',
-        'domains:dossier',
-        'creators'
-      ]);
+      await invalidatePinMutationCaches(result.tracked_pin_ids?.[0] || pinId, effectiveWid);
       return jsonResponse(result, 200, -1);
     } catch (err) {
       if (err?.status === 400 || err?.status === 404) {

@@ -24,6 +24,9 @@ export function getPinDetailsClientActionsMembers() {
           if (typeof this.clearRelatedSelection === 'function') {
             this.clearRelatedSelection();
           }
+          if (typeof this.syncDefaultRelatedTargetCampaign === 'function') {
+            this.syncDefaultRelatedTargetCampaign();
+          }
           const relTotal = Number(data?.related_pins?.total_related_pins || 0);
           const relLoaded = Array.isArray(data?.related_pins?.nodes) ? data.related_pins.nodes.length : 0;
           if (relTotal > relLoaded && relLoaded > 0) {
@@ -271,20 +274,32 @@ export function getPinDetailsClientActionsMembers() {
           this.trackingRelatedPinIds = { ...this.trackingRelatedPinIds, [cid]: true };
           try {
             const fetcher = typeof window !== 'undefined' ? (window.safeApiFetch || fetch) : fetch;
+            const reqPayload = typeof this._buildRelatedTrackPayload === 'function'
+              ? this._buildRelatedTrackPayload({ candidate_pin_id: cid })
+              : { candidate_pin_id: cid };
             const res = await fetcher('/api/pins/' + encodeURIComponent(this.pinId) + '/related-pins/track', {
               method: 'POST',
               headers: { 'Content-Type': 'application/json', Accept: 'application/json' },
-              body: JSON.stringify({ candidate_pin_id: cid })
+              body: JSON.stringify(reqPayload)
             });
             const data = await res.json().catch(() => ({}));
             if (res.ok && data?.success !== false) {
-              node.is_tracked = true;
-              node.has_dossier = true;
-              node.is_watchlisted = true;
+              if (typeof this._applyRelatedTrackResultToNode === 'function') {
+                this._applyRelatedTrackResultToNode(node, data);
+              } else {
+                node.is_tracked = true;
+                node.has_dossier = true;
+                node.is_watchlisted = true;
+              }
+              if (this.dossier?.related_pins?.summary && typeof this.dossier.related_pins.summary === 'object') {
+                const allNodes = typeof this.getAllRelatedNodes === 'function' ? this.getAllRelatedNodes() : [];
+                this.dossier.related_pins.summary.tracked_count = allNodes.filter((n) => this.isRelatedNodeTracked(n)).length;
+              }
               if (Array.isArray(this.relatedSelectedIds) && this.relatedSelectedIds.includes(cid)) {
                 this.relatedSelectedIds = this.relatedSelectedIds.filter((id) => id !== cid);
               }
-              this.showToast('Pin #' + cid + ' tracked & added to Watchlist.');
+              const destMsg = data?.folder_name ? (' tracked in ' + data.folder_name + '.') : ' tracked & added to Watchlist.';
+              this.showToast('Pin #' + cid + destMsg);
             } else {
               this.showToast(data?.message || data?.error || ('Could not track pin #' + cid), 'error');
             }

@@ -70,8 +70,14 @@ function formatRelatedPinRow(row) {
     velocitySource = 'daily_pace';
   }
 
+  const trackedCampaigns = parseJsonArray(row.tracked_campaigns)
+    .filter((c) => c && Number.isInteger(Number(c.folder_id)) && Number(c.folder_id) > 0)
+    .map((c) => ({
+      folder_id: Number(c.folder_id),
+      name: decodeHtmlEntities(String(c.name || c.folder_name || `Campaign #${c.folder_id}`)).trim()
+    }));
   const isWatchlisted = Boolean(row.is_watchlisted);
-  const isTracked = Boolean(row.is_tracked || isWatchlisted || row.in_campaign_tracked);
+  const isTracked = Boolean(isWatchlisted || trackedCampaigns.length > 0 || row.is_tracked || row.in_campaign_tracked);
 
   return {
     candidate_pin_id: candidatePinId,
@@ -104,7 +110,8 @@ function formatRelatedPinRow(row) {
     newborn_stage: row.newborn_stage || null,
     has_dossier: Boolean(row.has_dossier),
     is_watchlisted: isWatchlisted,
-    is_tracked: isTracked
+    is_tracked: isTracked,
+    tracked_campaigns: trackedCampaigns
   };
 }
 
@@ -345,11 +352,26 @@ export async function loadPinRelatedPinsContext(sql, pinId, {
           cgn.creation_method, cgn.creator_username, cgn.creator_name, cgn.ocr_text,
           cgn.pin_created_at, cgn.age_days, cgn.extracted_at,
           (wnp.pin_id IS NOT NULL) AS in_newborn_inbox, wnp.stage AS newborn_stage,
-          cgn.has_dossier, (ww_cand.id IS NOT NULL) AS is_watchlisted, cgn.is_tracked
+          cgn.has_dossier, (ww_cand.id IS NOT NULL) AS is_watchlisted, cgn.is_tracked,
+          COALESCE(tc_agg.tracked_campaigns, '[]'::jsonb) AS tracked_campaigns
         FROM paged_outgoing cgn
         CROSS JOIN seed_summary ss
         LEFT JOIN workspace_newborn_pins wnp ON wnp.workspace_id = ${wid} AND wnp.pin_id = cgn.candidate_pin_id
         LEFT JOIN workspace_watchlist ww_cand ON ww_cand.workspace_id = ${wid} AND ww_cand.entity_type = 'pin' AND LOWER(ww_cand.entity_key) = LOWER(cgn.candidate_pin_id)
+        LEFT JOIN LATERAL (
+          SELECT COALESCE(
+            jsonb_agg(jsonb_build_object('folder_id', kf_tc.id, 'name', kf_tc.name) ORDER BY kf_tc.id ASC),
+            '[]'::jsonb
+          ) AS tracked_campaigns
+          FROM (
+            SELECT DISTINCT kf.id, kf.name
+            FROM campaign_tracked_pins ctp_tc
+            JOIN keyword_folders kf ON kf.id = ctp_tc.folder_id AND kf.workspace_id = ${wid}
+            WHERE ctp_tc.workspace_id = ${wid}
+              AND ctp_tc.pin_id = cgn.candidate_pin_id
+              AND ctp_tc.is_active = TRUE
+          ) kf_tc
+        ) tc_agg ON TRUE
         LEFT JOIN LATERAL (
           SELECT (COUNT(*) >= 2 AND MAX(pdm.recorded_date) > MIN(pdm.recorded_date)) AS has_ws_vel
           FROM pins_daily_metrics pdm

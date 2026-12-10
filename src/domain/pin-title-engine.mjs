@@ -33,8 +33,12 @@ const AI_VISION_CAPTION_PATTERNS = [
   /^there\s+(?:is|are)\s+(?:a|an|some|two|three|four|five|several|many)\b/,
   /^(?:an?\s+)?(?:close[- ]?up|view|shot)\s+of\b/,
   /(?:^|\b)(?:text\s+that\s+says|words\s+that\s+say|text\s+reading)\b/,
-  /^(?:an?\s+)?(?:white|black|pink|blue|green|red|yellow|brown|beige|wooden|marble)\s+(?:background|plate|bowl|cup|glass|mug|jar|table|surface|counter|board)\s+with\b/
+  /^(?:an?\s+)?(?:white|black|pink|blue|green|red|yellow|brown|beige|wooden|marble)\s+(?:background|plate|bowl|cup|glass|mug|jar|table|surface|counter|board)\s+with\b/,
+  /\b(?:is|are)\s+shown\s+(?:in|on|with|against|at|inside|next\s+to|sitting|resting|standing|surrounded)\b/i,
+  /^(?:a|an|the|two|three|four|five|six|several|some|many|assorted|close[- ]?up|overhead|top\s+view)\b[^.!?]{2,110}\b(?:is|are)\s+(?:shown|pictured|displayed|seen|arranged|placed)\b/i
 ];
+
+const LEADING_SEO_DATE_PREFIX_RE = /^(?:(?:jan(?:uary)?|feb(?:ruary)?|mar(?:ch)?|apr(?:il)?|may|jun(?:e)?|jul(?:y)?|aug(?:ust)?|sep(?:t(?:ember)?)?|oct(?:ober)?|nov(?:ember)?|dec(?:ember)?)\.?\s+\d{1,2}(?:st|nd|rd|th)?,?\s+\d{4}|\d{1,2}\s+(?:jan(?:uary)?|feb(?:ruary)?|mar(?:ch)?|apr(?:il)?|may|jun(?:e)?|jul(?:y)?|aug(?:ust)?|sep(?:t(?:ember)?)?|oct(?:ober)?|nov(?:ember)?|dec(?:ember)?)\.?\s+\d{4}|\d{4}[-/]\d{1,2}[-/]\d{1,2}|\d{1,2}[-/]\d{1,2}[-/]\d{2,4})\s*(?:[—–\-:|•·]+)\s*/i;
 
 export function hasUnicodeAlnum(raw) {
   return UNICODE_ALNUM_RE.test(toSafePrimitiveString(raw).normalize('NFKC'));
@@ -222,4 +226,44 @@ export function extractAuthenticPinTitle(input = {}, options = {}) {
 
 export function resolveAuthenticPinTitle(input = {}, options = {}) {
   return extractAuthenticPinTitle(input, options).title || (options.fallback ?? '');
+}
+
+export function stripLeadingSeoDatePrefix(text) {
+  const cleaned = decodeHtmlEntities(toSafePrimitiveString(text)).replace(/\s+/g, ' ').trim();
+  if (!cleaned) return '';
+  return cleaned.replace(LEADING_SEO_DATE_PREFIX_RE, '').trim();
+}
+
+function normalizeSeoComparableBody(text) {
+  return decodeHtmlEntities(toSafePrimitiveString(text))
+    .normalize('NFKC')
+    .toLowerCase()
+    .replace(/[^\p{L}\p{N}\s]+/gu, ' ')
+    .replace(/\s+/g, ' ')
+    .trim();
+}
+
+export function isRedundantOrTruncatedSeoDescription(seoDesc, mainDesc) {
+  const rawSeo = decodeHtmlEntities(toSafePrimitiveString(seoDesc)).replace(/\s+/g, ' ').trim();
+  if (!rawSeo) return true;
+  const isClipped = /(?:…|\.{2,})\s*$/u.test(rawSeo) || (rawSeo.length >= 290 && rawSeo.length <= 310 && !/[.!?]$/.test(rawSeo));
+  const strippedSeo = stripLeadingSeoDatePrefix(rawSeo).replace(/(?:…|\.{2,})+$/u, '').trim();
+  const seoBody = normalizeSeoComparableBody(strippedSeo);
+  if (!seoBody) return true;
+  const rawMain = decodeHtmlEntities(toSafePrimitiveString(mainDesc)).replace(/\s+/g, ' ').trim();
+  if (!rawMain) return false;
+  const mainBody = normalizeSeoComparableBody(stripLeadingSeoDatePrefix(rawMain));
+  const fullMainBody = normalizeSeoComparableBody(rawMain);
+  const checkAgainst = (target) => {
+    if (!target) return false;
+    if (seoBody === target) return true;
+    if (seoBody.length >= 20 && target.includes(seoBody)) return true;
+    if (isClipped && seoBody.length >= 20) {
+      const leadLen = Math.min(48, seoBody.length);
+      const lead = seoBody.slice(0, leadLen).trim();
+      if (lead.length >= 20 && target.includes(lead)) return true;
+    }
+    return false;
+  };
+  return checkAgainst(mainBody) || (fullMainBody !== mainBody && checkAgainst(fullMainBody));
 }

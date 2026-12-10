@@ -8,6 +8,7 @@
  */
 
 import { normalizeCanonicalCreationMethod, toSafePrimitiveString } from '../../domain/normalizers.mjs';
+import { isRedundantOrTruncatedSeoDescription, stripLeadingSeoDatePrefix } from '../../domain/pin-title-engine.mjs';
 import { isWireDecoded, sanitizeDestinationUrl } from '../../domain/wire-sanitizer.mjs';
 import {
   repoSafeIsoDate,
@@ -120,7 +121,7 @@ export function extractCreativeAndSeoFields({
     noindex_reason: noindexReason,
     canonical_url: seoCanonicalUrl || sanitizeWireUrlOrRelativePath(snapMeta.seo_canonical_url, { pinterestBase: true }) || null,
     seo_title: (rawSeoTitle && rawSeoTitle !== cleanTitle) ? rawSeoTitle : null,
-    seo_description: (rawSeoDesc && rawSeoDesc !== cleanDesc) ? rawSeoDesc : null,
+    seo_description: (rawSeoDesc && !isRedundantOrTruncatedSeoDescription(rawSeoDesc, cleanDesc)) ? stripLeadingSeoDatePrefix(rawSeoDesc) || null : null,
     category_breadcrumbs: categoryBreadcrumbs,
     dominant_category_trees: dominantCategoryTrees,
     related_interests: seoRelatedInterests.length > 0

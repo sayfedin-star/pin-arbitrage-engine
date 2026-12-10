@@ -10,6 +10,7 @@ import { parseStrictFiniteNumber as toFiniteNumOrNull } from '../lib/validators.
 import { toSafePrimitiveString } from './normalizers.mjs';
 import { isTrueIdeaPin, hasValidVideoSignal, resolveCanonicalPinFormat } from './pin-format.mjs';
 import { extractCanonicalAnnotations } from './pin-intelligence-titles.mjs';
+import { isRedundantOrTruncatedSeoDescription } from './pin-title-engine.mjs';
 
 export const DEEP_DNA_RECHECK_WINDOW_MS = 14 * 86_400_000;
 
@@ -375,11 +376,13 @@ export function buildRichPinMetadataPayload(pin = {}, existingMeta = {}) {
   if (typeof merged.alt_text === 'string' && (!merged.alt_text.trim() || merged.alt_text.trim() === topAlt)) {
     delete merged.alt_text;
   }
+  const effectiveDesc = topDesc || (typeof merged.description === 'string' ? merged.description.trim() : '');
   for (const textKey of ['seo_title', 'seo_description']) {
     const incomingText = pin[textKey] ?? incomingMeta[textKey] ?? merged[textKey];
     if (typeof incomingText === 'string') {
       const trimmed = incomingText.trim();
-      const dupesTop = (textKey === 'seo_title' && trimmed === topTitle) || (textKey === 'seo_description' && trimmed === topDesc);
+      const dupesTop = (textKey === 'seo_title' && trimmed === topTitle)
+        || (textKey === 'seo_description' && (trimmed === effectiveDesc || isRedundantOrTruncatedSeoDescription(trimmed, effectiveDesc)));
       if (!trimmed || dupesTop) {
         delete merged[textKey];
       } else {

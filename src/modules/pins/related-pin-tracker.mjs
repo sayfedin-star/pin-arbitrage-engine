@@ -103,11 +103,52 @@ function mergeHydratedCandidatePin(fallbackPin, livePin, cleanCandidateId) {
   };
 }
 
+async function resolveParentSeedPrimaryCampaign(sql, cleanSeedId, wid) {
+  const rows = await sql`
+    SELECT folder_id, folder_name
+    FROM (
+      SELECT ctp.folder_id, kf.name AS folder_name, 1 AS pri, ctp.added_at AS ts
+      FROM campaign_tracked_pins ctp
+      JOIN keyword_folders kf ON kf.id = ctp.folder_id AND kf.workspace_id = ${wid}
+      WHERE ctp.workspace_id = ${wid} AND ctp.pin_id = ${cleanSeedId} AND ctp.is_active = TRUE
+      UNION ALL
+      SELECT cpgs.folder_id, kf.name AS folder_name, 2 AS pri, cpgs.created_at AS ts
+      FROM campaign_pin_graph_seeds cpgs
+      JOIN keyword_folders kf ON kf.id = cpgs.folder_id AND kf.workspace_id = ${wid}
+      WHERE cpgs.workspace_id = ${wid} AND cpgs.seed_pin_id = ${cleanSeedId}
+      UNION ALL
+      SELECT kf.id AS folder_id, kf.name AS folder_name, 3 AS pri, COALESCE(ksp.updated_at, ksp.first_seen_at) AS ts
+      FROM keyword_serp_positions ksp
+      JOIN keyword_folder_items kfi ON kfi.keyword_id = ksp.keyword_id AND kfi.workspace_id = ${wid}
+      JOIN keyword_folders kf ON kf.id = kfi.folder_id AND kf.workspace_id = ${wid}
+      WHERE ksp.workspace_id = ${wid} AND ksp.pin_id = ${cleanSeedId}
+        AND NOT EXISTS (
+          SELECT 1 FROM keyword_ignored_pins kip
+          WHERE kip.workspace_id = ${wid} AND kip.keyword_id = ksp.keyword_id AND kip.pin_id = ksp.pin_id
+        )
+      UNION ALL
+      SELECT kf.id AS folder_id, kf.name AS folder_name, 4 AS pri, COALESCE(wnp.promoted_at, wnp.updated_at, wnp.first_seen_at) AS ts
+      FROM workspace_newborn_pins wnp
+      LEFT JOIN keyword_folder_items kfi ON kfi.keyword_id = wnp.source_keyword_id AND kfi.workspace_id = ${wid}
+      JOIN keyword_folders kf ON kf.workspace_id = ${wid} AND kf.id = COALESCE(wnp.folder_id, kfi.folder_id)
+      WHERE wnp.workspace_id = ${wid} AND wnp.pin_id = ${cleanSeedId} AND wnp.stage <> 'discarded'
+    ) parent_campaigns
+    WHERE folder_id IS NOT NULL
+    ORDER BY pri ASC, ts DESC NULLS LAST, folder_id ASC
+    LIMIT 1;
+  `.catch(() => []);
+  const row = Array.isArray(rows) ? rows[0] : null;
+  const fid = Number(row?.folder_id);
+  if (!Number.isInteger(fid) || fid <= 0) return null;
+  return { folder_id: fid, folder_name: row?.folder_name ? String(row.folder_name).trim() : `Campaign #${fid}` };
+}
+
 export async function trackRelatedPinCandidatesBatch({
   sql,
   seedPinId,
   candidatePinIds = [],
   folderId = null,
+  watchlistOnly = false,
   workspaceId,
   env = null,
   singleMode = false,
@@ -140,17 +181,32 @@ export async function trackRelatedPinCandidatesBatch({
     throw makeHttpError(400, 'BAD_REQUEST', `Provide between 1 and ${MAX_BATCH_TRACK_IDS} unique candidate_pin_ids.`);
   }
 
+  const isWatchlistOnly = Boolean(
+    watchlistOnly === true ||
+    (typeof folderId === 'string' && ['none', 'watchlist', 'watchlist_only'].includes(folderId.trim().toLowerCase()))
+  );
+
   let fid = null;
-  if (folderId !== null && folderId !== undefined && folderId !== '') {
+  let resolvedFolderName = null;
+  if (!isWatchlistOnly && folderId !== null && folderId !== undefined && folderId !== '') {
     fid = Number(folderId);
     if (!Number.isInteger(fid) || fid <= 0) {
       throw makeHttpError(400, 'BAD_REQUEST', 'folder_id must be a positive integer.');
     }
-    await resolveVerifiedFolder(sql, fid, wid);
+    const verifiedFolder = await resolveVerifiedFolder(sql, fid, wid);
+    resolvedFolderName = verifiedFolder?.name ? String(verifiedFolder.name).trim() : `Campaign #${fid}`;
   }
 
   // 1. Fail-closed workspace ownership of seed pin
   await assertPinVisibleWithAnchor(sql, cleanSeedId, wid);
+
+  if (!isWatchlistOnly && fid === null) {
+    const autoCampaign = await resolveParentSeedPrimaryCampaign(sql, cleanSeedId, wid);
+    if (autoCampaign) {
+      fid = autoCampaign.folder_id;
+      resolvedFolderName = autoCampaign.folder_name;
+    }
+  }
 
   // 2. Zero-IDOR verification: every candidate MUST belong to candidate_graph_nodes under caller's crawled seed
   const edgeRows = await sql`
@@ -266,16 +322,17 @@ export async function trackRelatedPinCandidatesBatch({
     await tx`
       INSERT INTO workspace_watchlist (
         workspace_id, entity_type, entity_key,
-        sweep_mode, is_paused, notes, created_at, updated_at
+        sweep_mode, is_paused, notes, added_from_folder_id, created_at, updated_at
       )
       SELECT
         ${wid}, 'pin', t.pin_id,
-        'metrics_only', FALSE, t.notes, NOW(), NOW()
+        'metrics_only', FALSE, t.notes, ${fid}, NOW(), NOW()
       FROM UNNEST(${cleanCandidateIds}::text[], ${watchlistNotes}::text[]) AS t(pin_id, notes)
       ORDER BY t.pin_id ASC
       ON CONFLICT (workspace_id, entity_type, entity_key) DO UPDATE SET
         is_paused = FALSE,
         notes = CASE WHEN workspace_watchlist.notes = '' THEN EXCLUDED.notes ELSE workspace_watchlist.notes END,
+        added_from_folder_id = COALESCE(EXCLUDED.added_from_folder_id, workspace_watchlist.added_from_folder_id),
         updated_at = NOW()
       RETURNING id;
     `;
@@ -286,19 +343,25 @@ export async function trackRelatedPinCandidatesBatch({
         workspaceId: wid,
         pinIds: cleanCandidateIds,
         sourceType: 'related',
-        sourceRef: `seed:${cleanSeedId}`
+        sourceRef: cleanSeedId
       });
     }
   });
 
   const newlyTrackedCount = Math.max(0, cleanCandidateIds.length - alreadyTrackedCount);
   const singleId = singleMode && cleanCandidateIds.length === 1 ? cleanCandidateIds[0] : null;
+  const enrolledCampaigns = fid !== null
+    ? [{ folder_id: fid, name: resolvedFolderName || `Campaign #${fid}` }]
+    : [];
   return {
     success: true,
     seed_pin_id: cleanSeedId,
     tracked_pin_ids: cleanCandidateIds,
     newly_tracked_count: newlyTrackedCount,
     already_tracked_count: alreadyTrackedCount,
+    folder_id: fid,
+    folder_name: fid !== null ? (resolvedFolderName || `Campaign #${fid}`) : null,
+    enrolled_campaigns: enrolledCampaigns,
     ...(singleId ? {
       pin_id: singleId,
       has_dossier: true,
@@ -314,6 +377,7 @@ export async function trackRelatedPinCandidate({
   seedPinId,
   candidatePinId,
   folderId = null,
+  watchlistOnly = false,
   workspaceId,
   env = null,
   hydratePinFn = null
@@ -323,6 +387,7 @@ export async function trackRelatedPinCandidate({
     seedPinId,
     candidatePinIds: [candidatePinId],
     folderId,
+    watchlistOnly,
     workspaceId,
     env,
     singleMode: true,

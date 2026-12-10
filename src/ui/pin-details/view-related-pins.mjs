@@ -155,10 +155,20 @@ export function getPinDetailsRelatedPinsHtml() {
                     <button type="button" @click="clearRelatedSelection()" :disabled="isBulkTrackingRelated" class="px-2 py-1 rounded-lg text-[11px] font-medium text-slate-600 dark:text-slate-300 hover:text-slate-900 dark:hover:text-white cursor-pointer disabled:opacity-40 ${F}">Clear Selection</button>
                   </template>
                 </div>
-                <button type="button" @click="bulkTrackSelectedRelatedPins()" :disabled="relatedSelectedIds.length === 0 || isBulkTrackingRelated" class="inline-flex h-8 items-center gap-1.5 px-3 rounded-xl bg-slate-900 text-white hover:bg-slate-800 dark:bg-slate-100 dark:text-slate-900 dark:hover:bg-white text-[11.5px] font-semibold transition cursor-pointer disabled:opacity-40 ${F}">
-                  <svg class="w-3.5 h-3.5 shrink-0" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M5 12h14"/><path d="M12 5v14"/></svg>
-                  <span x-text="isBulkTrackingRelated ? 'Tracking Selected...' : (relatedSelectedIds.length > 0 ? ('+ Track Selected (' + relatedSelectedIds.length + ')') : '+ Track Selected')"></span>
-                </button>
+                <div class="flex items-center gap-2 flex-wrap">
+                  <label for="related-target-campaign" class="text-[10.5px] font-semibold uppercase tracking-wider text-slate-500 dark:text-slate-400">Target:</label>
+                  <select id="related-target-campaign" x-model="relatedTargetFolderId" @focus="ensureRelatedCampaignFoldersLoaded()" @mousedown="ensureRelatedCampaignFoldersLoaded()" aria-label="Target campaign for tracking related pins" class="h-8 max-w-[200px] px-2.5 rounded-xl border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-800 text-[11.5px] font-medium text-slate-800 dark:text-slate-200 focus:outline-none cursor-pointer ${F}">
+                    <option value="" x-text="uniqueTrackedCampaigns.length > 0 ? ('Auto: ' + decodeText(uniqueTrackedCampaigns[0].folder_name || ('Campaign #' + uniqueTrackedCampaigns[0].folder_id))) : 'Auto (Parent Campaign)'"></option>
+                    <template x-for="f in getRelatedCampaignOptions()" :key="f.id">
+                      <option :value="String(f.id)" x-text="f.name"></option>
+                    </template>
+                    <option value="none">Watchlist Only</option>
+                  </select>
+                  <button type="button" @click="bulkTrackSelectedRelatedPins()" :disabled="relatedSelectedIds.length === 0 || isBulkTrackingRelated" class="inline-flex h-8 items-center gap-1.5 px-3 rounded-xl bg-slate-900 text-white hover:bg-slate-800 dark:bg-slate-100 dark:text-slate-900 dark:hover:bg-white text-[11.5px] font-semibold transition cursor-pointer disabled:opacity-40 ${F}">
+                    <svg class="w-3.5 h-3.5 shrink-0" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M5 12h14"/><path d="M12 5v14"/></svg>
+                    <span x-text="isBulkTrackingRelated ? 'Tracking Selected...' : (relatedSelectedIds.length > 0 ? ('Track Selected (' + relatedSelectedIds.length + ')') : 'Track Selected')"></span>
+                  </button>
+                </div>
               </div>
 
               <!-- Related Pins V6 Data Table -->
@@ -218,7 +228,7 @@ export function getPinDetailsRelatedPinsHtml() {
                           <td class="py-2.5 px-4 text-right whitespace-nowrap">
                             <template x-if="isRelatedNodeTracked(node)">
                               <div class="inline-flex items-center justify-end gap-1.5">
-                                <span class="px-2 py-0.5 rounded-md text-[10px] font-mono font-semibold bg-emerald-50 text-emerald-700 border border-emerald-200 dark:bg-emerald-950/60 dark:text-emerald-400 dark:border-emerald-900">Tracked</span>
+                                <span class="px-2 py-0.5 rounded-md text-[10px] font-mono font-semibold bg-emerald-50 text-emerald-700 border border-emerald-200 dark:bg-emerald-950/60 dark:text-emerald-400 dark:border-emerald-900 max-w-[170px] truncate" :title="getRelatedNodeTrackedBadge(node)" x-text="getRelatedNodeTrackedBadge(node)"></span>
                                 <a :href="'/pin/' + encodeURIComponent(getRelatedNodeId(node))" class="inline-flex items-center gap-1 px-2.5 py-1 rounded-lg border border-slate-200 dark:border-slate-700 bg-slate-50 dark:bg-slate-800 hover:bg-slate-100 dark:hover:bg-slate-700 text-slate-700 dark:text-slate-200 text-[11px] font-semibold transition">Inspect</a>
                               </div>
                             </template>

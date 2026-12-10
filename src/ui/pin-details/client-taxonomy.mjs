@@ -11,12 +11,15 @@ export function getPinDetailsClientTaxonomyMembers() {
         pinTaxVisibleTags: [], pinTaxTotalTagCount: 0, pinTaxHasHierarchy: false, pinTaxFilterVersion: 0,
 
         _pinTaxGetStore: (() => {
-          const wm = new WeakMap(); const tok = {};
-          return () => {
-            let st = wm.get(tok);
+          const wm = new WeakMap(); const fallback = {};
+          return function () {
+            const k = (this && typeof this === 'object')
+              ? ((typeof Alpine !== 'undefined' && typeof Alpine.raw === 'function') ? (Alpine.raw(this) || this) : (this.$el || this))
+              : fallback;
+            let st = wm.get(k);
             if (!st) {
               st = { pinId: '', roots: [], nodeMap: new Map(), standalone: null, unmappedTerms: new Set(), unmappedSlugs: new Set(), pendingTerms: new Set(), pendingSlugs: new Set(), liveTags: [], activeTermKeys: null, activeTermSlugs: null };
-              wm.set(tok, st);
+              wm.set(k, st);
             }
             return st;
           };

@@ -16,6 +16,10 @@ import { normalizeCleanDomain } from '../../src/domain/pin-intelligence.mjs';
 import { extractAuthenticPinTitle, isAiVisionCaptionTitle } from '../../src/domain/pin-title-engine.mjs';
 import { sanitizeDestinationUrl } from '../../src/domain/wire-sanitizer.mjs';
 import { redactSecrets } from '../../src/http/security-and-response.mjs';
+import {
+  normalizePinResourceDetails,
+  upsertMasterCatalogNonDestructiveTx
+} from './reconcile-v6-hydration.mjs';
 
 function resolveEnrichedTitle(candidate, enriched) {
   const existingEval = extractAuthenticPinTitle(
@@ -46,50 +50,20 @@ async function fetchPinDetails(pinId, _baseHeaders, options = {}) {
       ...(options.signal ? { signal: options.signal } : {})
     });
     if (formatted) {
-      const rawRepins = formatted.repin_count ?? formatted.repins ?? null;
-      const repinNum = (rawRepins !== null && rawRepins !== undefined && rawRepins !== '') ? Number(rawRepins) : NaN;
-      const repins = Number.isFinite(repinNum) ? Math.max(0, repinNum) : null;
-
-      const rawSaves = formatted.save_count ?? formatted.saves ?? null;
-      const saveNum = (rawSaves !== null && rawSaves !== undefined && rawSaves !== '') ? Number(rawSaves) : NaN;
-      const saves = Number.isFinite(saveNum) ? Math.max(0, saveNum) : null;
-
-      const reactions = (formatted.reactions && typeof formatted.reactions === 'object' && !Array.isArray(formatted.reactions))
-        ? formatted.reactions
-        : ((formatted.reaction_counts && typeof formatted.reaction_counts === 'object' && !Array.isArray(formatted.reaction_counts))
-          ? formatted.reaction_counts
-          : {});
-      const rawReactionCount = formatted.reaction_count;
-      const reactionCount = (rawReactionCount !== null && rawReactionCount !== undefined && Number.isFinite(Number(rawReactionCount)))
-        ? Math.max(0, Math.round(Number(rawReactionCount)))
-        : Object.values(reactions).reduce((acc, v) => acc + (Number.isFinite(Number(v)) ? Math.max(0, Number(v)) : 0), 0);
-
-      const titleInfo = extractAuthenticPinTitle(formatted, { allowSlugFallback: true, allowTagFallback: false, decodeEntities: true });
-      const destinationUrl = sanitizeDestinationUrl(formatted.destination_url || formatted.link || '') || '';
-      const cleanDomain = normalizeCleanDomain(formatted.clean_domain || formatted.domain || formatted.link_domain || '', {
-        strictFqdn: true,
-        excludeInternal: true,
-        fallbackUrl: destinationUrl
-      }) || '';
-      return {
-        id: String(formatted.pin_id || formatted.id),
-        title: titleInfo.title || null,
-        title_tier: titleInfo.title_tier,
-        auto_alt_text: titleInfo.auto_alt_text || null,
-        description: formatted.description || '',
-        destination_url: destinationUrl,
-        domain: cleanDomain,
-        pin_created_at: formatted.created_at_pinterest || formatted.created_at || null,
-        repins,
-        saves,
-        reactions,
-        reaction_count: reactionCount
-      };
+      return normalizePinResourceDetails(formatted);
     }
   } catch (err) {
     console.warn(`[!] fetchPinDetails(${pinId}) warning: ${redactSecrets(err?.message || String(err))}`);
   }
   return null;
+}
+
+function lacksAuthenticHumanTitle(candidate, pidgetsPin = null) {
+  const titleEval = extractAuthenticPinTitle(
+    { pin_id: candidate?.candidate_pin_id, title: pidgetsPin?.title || candidate?.title || '' },
+    { allowSlugFallback: false, allowTagFallback: false, decodeEntities: true }
+  );
+  return !titleEval.title || titleEval.title_tier < 3;
 }
 
 /**
@@ -121,6 +95,11 @@ export async function enrichCandidatesWithPinMetrics(seedPinId, baseHeaders, can
           candidate_pin_id,
           title,
           ocr_text,
+          image_url,
+          dominant_color,
+          is_product,
+          is_video,
+          creator_username,
           domain,
           destination_url,
           saves,
@@ -158,6 +137,7 @@ export async function enrichCandidatesWithPinMetrics(seedPinId, baseHeaders, can
     console.log(`[*] Auto-enriching ${candidatesNeedingEnrichment.length} candidates (Stage 1: 50x Pidgets batch, Stage 2: selective PinResource)...`);
 
     const enrichedBatch = [];
+    const catalogBatch = [];
     const fallbackCandidates = [];
     let pidgetsHits = 0;
 
@@ -219,6 +199,22 @@ export async function enrichCandidatesWithPinMetrics(seedPinId, baseHeaders, can
         domain: cleanDomain,
         title: healedTitle
       });
+      catalogBatch.push({
+        ...(sourceObj && typeof sourceObj === 'object' ? sourceObj : {}),
+        pin_id: String(candidate.candidate_pin_id),
+        title: healedTitle || (candidate.title && !isAiVisionCaptionTitle(candidate.title) ? candidate.title : null),
+        destination_url: destinationUrl || null,
+        domain: cleanDomain || null,
+        clean_domain: cleanDomain || null,
+        save_count: currentSaves,
+        repin_count: repins,
+        created_at_pinterest: resolvedCreatedAt || null,
+        image_url: sourceObj?.image_url || candidate.image_url || null,
+        dominant_color: sourceObj?.dominant_color || candidate.dominant_color || '#888888',
+        creator_username: sourceObj?.creator_username || candidate.creator_username || null,
+        is_product: Boolean(sourceObj?.is_product ?? candidate.is_product),
+        is_video: Boolean(sourceObj?.is_video ?? candidate.is_video)
+      });
     };
 
     for (const candidate of candidatesNeedingEnrichment) {
@@ -231,11 +227,17 @@ export async function enrichCandidatesWithPinMetrics(seedPinId, baseHeaders, can
           Boolean(p.destination_url || p.link || p.domain)
         )
       );
-      if (hasValidPidgets && options.requireDeepFields !== true) {
+      const needsDeep = Boolean(
+        options.requireDeepFields === true ||
+        options.hydrateMasterCatalog === true ||
+        lacksAuthenticHumanTitle(candidate, p)
+      );
+      const canQueueFallback = maxFallbackCalls > 0 && fallbackCandidates.length < maxFallbackCalls;
+      if (hasValidPidgets && (!needsDeep || !canQueueFallback)) {
         pidgetsHits++;
         pushEnriched(candidate, p.repins ?? candidate.repins, p.saves ?? candidate.saves, p);
-      } else if (maxFallbackCalls > 0 && fallbackCandidates.length < maxFallbackCalls) {
-        fallbackCandidates.push(candidate);
+      } else if (canQueueFallback) {
+        fallbackCandidates.push({ candidate, pidgets: hasValidPidgets ? p : null });
       }
     }
 
@@ -246,16 +248,34 @@ export async function enrichCandidatesWithPinMetrics(seedPinId, baseHeaders, can
       if (signal?.aborted) break;
       const chunk = fallbackCandidates.slice(i, i + concurrency);
 
-      await Promise.all(chunk.map(async (candidate) => {
+      await Promise.all(chunk.map(async ({ candidate, pidgets }) => {
         if (signal?.aborted) return;
         try {
           fallbackCalls++;
           const pinData = await fallbackDetailsFn(candidate.candidate_pin_id, baseHeaders, { signal, dispatcher });
-          if (pinData && ((pinData.repins !== undefined && pinData.repins !== null) || Boolean(pinData.destination_url || pinData.domain))) {
-            pushEnriched(candidate, pinData.repins ?? candidate.repins, pinData.saves ?? candidate.saves, pinData);
+          const hasUsefulPinData = Boolean(
+            pinData && (
+              Boolean(pinData.title) ||
+              Boolean(pinData.description) ||
+              (pinData.saves !== undefined && pinData.saves !== null) ||
+              (pinData.repins !== undefined && pinData.repins !== null) ||
+              Boolean(pinData.destination_url || pinData.domain) ||
+              (Array.isArray(pinData.annotations) && pinData.annotations.length > 0)
+            )
+          );
+          if (hasUsefulPinData) {
+            const mergedSource = pidgets ? { ...pidgets, ...pinData } : pinData;
+            pushEnriched(candidate, mergedSource.repins ?? candidate.repins, mergedSource.saves ?? candidate.saves, mergedSource);
+          } else if (pidgets) {
+            pidgetsHits++;
+            pushEnriched(candidate, pidgets.repins ?? candidate.repins, pidgets.saves ?? candidate.saves, pidgets);
           }
         } catch (pinErr) {
           console.warn(`[!] Stage 2 fallback error for candidate ${candidate.candidate_pin_id}: ${redactSecrets(pinErr?.message || String(pinErr))}`);
+          if (pidgets) {
+            pidgetsHits++;
+            pushEnriched(candidate, pidgets.repins ?? candidate.repins, pidgets.saves ?? candidate.saves, pidgets);
+          }
         }
       }));
 
@@ -264,6 +284,7 @@ export async function enrichCandidatesWithPinMetrics(seedPinId, baseHeaders, can
       }
     }
 
+    let catalogUpserted = 0;
     if (enrichedBatch.length > 0 && dbSql) {
       enrichedBatch.sort((a, b) => String(a.candidate_pin_id).localeCompare(String(b.candidate_pin_id)));
       await dbSql`
@@ -292,10 +313,16 @@ export async function enrichCandidatesWithPinMetrics(seedPinId, baseHeaders, can
         WHERE cgn.seed_pin_id = x.seed_pin_id
           AND cgn.candidate_pin_id = x.candidate_pin_id;
       `;
+      if (catalogBatch.length > 0) {
+        catalogUpserted = await upsertMasterCatalogNonDestructiveTx(dbSql, catalogBatch).catch((catErr) => {
+          console.warn(`[!] Master catalog non-destructive upsert warning: ${redactSecrets(catErr?.message || String(catErr))}`);
+          return 0;
+        });
+      }
     }
 
     console.log(`[+] Successfully enriched ${enrichedBatch.length}/${candidatesNeedingEnrichment.length} candidates with authentic Pinterest repin counts.`);
-    return { total: candidatesNeedingEnrichment.length, pidgetsHits, fallbackCalls, enriched: enrichedBatch.length, enrichedRows: enrichedBatch };
+    return { total: candidatesNeedingEnrichment.length, pidgetsHits, fallbackCalls, enriched: enrichedBatch.length, catalogUpserted, enrichedRows: enrichedBatch };
   } catch (err) {
     console.warn(`[!] Deep enrichment encountered non-fatal error: ${redactSecrets(err?.message || String(err))}`);
     return { total: 0, pidgetsHits: 0, fallbackCalls: 0, enriched: 0, enrichedRows: [], error: err.message };
