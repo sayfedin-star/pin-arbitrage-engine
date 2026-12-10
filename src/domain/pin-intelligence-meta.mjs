@@ -137,6 +137,25 @@ function slimSeoRelatedInterests(list) {
   return out.length > 0 ? out : null;
 }
 
+function capTextAtWordBoundary(text, maxLen = 1200) {
+  const trimmed = String(text || '').trim();
+  if (!trimmed || trimmed.length <= maxLen) return trimmed;
+  const slice = trimmed.slice(0, maxLen);
+  const nextChar = trimmed.charAt(maxLen);
+  if (!nextChar || /\s/.test(nextChar)) {
+    return `${slice.replace(/[\s,;:\-–—]+$/u, '').trimEnd()}…`;
+  }
+  let lastWs = -1;
+  for (let i = slice.length - 1; i >= 0; i--) {
+    if (/\s/.test(slice[i])) {
+      lastWs = i;
+      break;
+    }
+  }
+  const head = lastWs > 0 ? slice.slice(0, lastWs) : slice;
+  return `${head.replace(/[\s,;:\-–—]+$/u, '').trimEnd()}…`;
+}
+
 export function buildRichPinMetadataPayload(pin = {}, existingMeta = {}) {
   const base = {};
   if (isPlainRecord(existingMeta)) {
@@ -364,7 +383,7 @@ export function buildRichPinMetadataPayload(pin = {}, existingMeta = {}) {
       if (!trimmed || dupesTop) {
         delete merged[textKey];
       } else {
-        merged[textKey] = trimmed.slice(0, 300);
+        merged[textKey] = capTextAtWordBoundary(trimmed, 1200);
       }
     }
   }

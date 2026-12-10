@@ -14,7 +14,7 @@ import {
 } from '../modules/workspaces/context.mjs';
 import { fetchVisualSearchLens } from '../modules/keywords/serp-visual-lens.mjs';
 import { loadPinRelatedPinsContext } from '../modules/pins/dossier-related.mjs';
-import { trackRelatedPinCandidate } from '../modules/pins/related-pin-tracker.mjs';
+import { trackRelatedPinCandidatesBatch } from '../modules/pins/related-pin-tracker.mjs';
 import { launchManualRelatedSeedDeep } from '../modules/related-pins/seed-deep-dispatch.mjs';
 import { invalidatePinMutationCaches } from './pins-helpers.mjs';
 import {
@@ -161,8 +161,8 @@ export function registerPinRelatedRoutes(app) {
     }
   });
 
-  // POST /api/pins/:pin_id/related-pins/track (Zero-IDOR 1-Click + Track candidate pin)
-  app.post('/api/pins/:pin_id/related-pins/track', async (request) => {
+  // POST /api/pins/:pin_id/related-pins/track (+ alias /track-batch) — Zero-IDOR 1-Click & Batch Track
+  const handleTrackRelatedCandidates = async (request) => {
     const { sql, workspaceId, env } = request.paeApi;
     const pinId = String(request.params?.pin_id || '').trim();
     const effectiveWid = Number.isInteger(Number(workspaceId)) && Number(workspaceId) > 0 ? Number(workspaceId) : 1;
@@ -176,26 +176,46 @@ export function registerPinRelatedRoutes(app) {
     const rawBody = (request.body && typeof request.body === 'object' && !Array.isArray(request.body))
       ? request.body
       : (typeof request.json === 'function' ? await request.json().catch(() => ({})) : {});
-    const rawCandidate = rawBody?.candidate_pin_id ?? rawBody?.pin_id;
-    const candidatePinId = (typeof rawCandidate === 'string' || typeof rawCandidate === 'number')
-      ? String(rawCandidate).trim()
-      : '';
-    if (!/^\d{10,30}$/.test(candidatePinId)) {
+
+    const hasBatchList = Array.isArray(rawBody?.candidate_pin_ids) || Array.isArray(rawBody?.pin_ids);
+    let candidatePinIds = [];
+    if (hasBatchList) {
+      candidatePinIds = Array.isArray(rawBody?.candidate_pin_ids) ? rawBody.candidate_pin_ids : rawBody.pin_ids;
+    } else {
+      const rawCandidate = rawBody?.candidate_pin_id ?? rawBody?.pin_id;
+      const single = (typeof rawCandidate === 'string' || typeof rawCandidate === 'number')
+        ? String(rawCandidate).trim()
+        : '';
+      if (single) candidatePinIds = [single];
+    }
+
+    if (!Array.isArray(candidatePinIds) || candidatePinIds.length === 0 || candidatePinIds.length > 250) {
+      return jsonResponse({
+        success: false,
+        error: 'BAD_REQUEST',
+        message: 'Provide candidate_pin_id or candidate_pin_ids (1 to 250 numeric Snowflake identifiers).'
+      }, 400, -1);
+    }
+    if (candidatePinIds.some((id) => (typeof id !== 'string' && typeof id !== 'number') || !/^\d{10,30}$/.test(String(id).trim()))) {
       return jsonResponse({
         success: false,
         error: 'BAD_REQUEST',
         message: 'candidate_pin_id must be a valid numeric Snowflake identifier (10-30 digits).'
       }, 400, -1);
     }
+
+    const folderId = rawBody?.folder_id ?? rawBody?.folderId ?? null;
     try {
-      const result = await trackRelatedPinCandidate({
+      const result = await trackRelatedPinCandidatesBatch({
         sql,
         seedPinId: pinId,
-        candidatePinId,
+        candidatePinIds,
+        folderId,
         workspaceId: effectiveWid,
+        singleMode: !hasBatchList,
         env
       });
-      await invalidatePinMutationCaches(candidatePinId, effectiveWid, [
+      await invalidatePinMutationCaches(result.tracked_pin_ids?.[0] || pinId, effectiveWid, [
         'keywords',
         'domains:leaderboard',
         'domains:dossier',
@@ -212,5 +232,8 @@ export function registerPinRelatedRoutes(app) {
       }
       throw err;
     }
-  });
+  };
+
+  app.post('/api/pins/:pin_id/related-pins/track', handleTrackRelatedCandidates);
+  app.post('/api/pins/:pin_id/related-pins/track-batch', handleTrackRelatedCandidates);
 }

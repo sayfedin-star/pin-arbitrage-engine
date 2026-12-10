@@ -23,7 +23,10 @@ import {
   parsePositiveWorkspaceId
 } from '../workspaces/context.mjs';
 import { assertPinVisibleWithAnchor } from '../workspaces/ownership-sql.mjs';
-import { bulkCreateClusterSeedsService } from './seed-writer.mjs';
+import {
+  bulkCreateClusterSeedsService,
+  linkOwningWorkspaceCampaignSeedsTx
+} from './seed-writer.mjs';
 
 /**
  * Registers/re-queues explicit pin seed(s) in `cluster_seeds` (+ `campaign_pin_graph_seeds` when
@@ -112,6 +115,13 @@ export async function launchManualRelatedSeedDeep(sql, {
             AND seed_pin_id = ANY(${cleanPinIds}::text[])
             AND (${Boolean(forceRecrawl)}::boolean = TRUE OR status IN ('failed', 'queued'));
         `;
+      } else {
+        await linkOwningWorkspaceCampaignSeedsTx(tx, {
+          workspaceId: wid,
+          pinIds: cleanPinIds,
+          sourceType,
+          status: 'queued'
+        });
       }
     });
   }
@@ -235,6 +245,12 @@ export async function launchWatchlistPinsRelatedFleet(sql, {
       await bulkCreateClusterSeedsService(tx, seedPayloads, {
         workspaceId: wid,
         folderId: null,
+        sourceType: 'manual',
+        status: 'queued'
+      });
+      await linkOwningWorkspaceCampaignSeedsTx(tx, {
+        workspaceId: wid,
+        pinIds: cleanPinIds,
         sourceType: 'manual',
         status: 'queued'
       });

@@ -78,6 +78,44 @@ export function decodeOptionalText(raw, alreadyDecoded = false) {
   return decodeWireTextOnce(raw, alreadyDecoded);
 }
 
+/**
+ * Ensures `seo_description` never mid-word truncates and cleanly strips a broken trailing
+ * partial token from legacy DB rows stored at exactly 300 chars mid-word.
+ */
+export function sanitizeSeoDescriptionText(raw, maxLen = 1200) {
+  const str = toSafePrimitiveString(raw);
+  const trimmed = str.trim();
+  if (!trimmed) return '';
+  if (trimmed.length === 300 && !/[.!?…]$/.test(trimmed)) {
+    let lastWs = -1;
+    for (let i = trimmed.length - 1; i >= 0; i--) {
+      if (/\s/.test(trimmed[i])) {
+        lastWs = i;
+        break;
+      }
+    }
+    if (lastWs > 0) {
+      const cleaned = trimmed.slice(0, lastWs).replace(/[\s,;:\-–—]+$/u, '').trimEnd();
+      if (cleaned) return `${cleaned}…`;
+    }
+  }
+  if (trimmed.length <= maxLen) return trimmed;
+  const slice = trimmed.slice(0, maxLen);
+  const nextChar = trimmed.charAt(maxLen);
+  if (!nextChar || /\s/.test(nextChar)) {
+    return `${slice.replace(/[\s,;:\-–—]+$/u, '').trimEnd()}…`;
+  }
+  let lastWs = -1;
+  for (let i = slice.length - 1; i >= 0; i--) {
+    if (/\s/.test(slice[i])) {
+      lastWs = i;
+      break;
+    }
+  }
+  const head = lastWs > 0 ? slice.slice(0, lastWs) : slice;
+  return `${head.replace(/[\s,;:\-–—]+$/u, '').trimEnd()}…`;
+}
+
 export function normalizeMetadata(raw) {
   if (!raw) return {};
   if (typeof raw === 'string') {
@@ -214,6 +252,11 @@ export function sanitizeDossierSnapMeta(raw) {
   if (!normalized || typeof normalized !== 'object' || Array.isArray(normalized)) return {};
   const cleaned = sanitizeWireMetadata(normalized, { parseJson: false });
   if (!cleaned || typeof cleaned !== 'object' || Array.isArray(cleaned)) return {};
+  if (typeof cleaned.seo_description === 'string') {
+    const cleanSeoDesc = sanitizeSeoDescriptionText(cleaned.seo_description);
+    if (cleanSeoDesc) cleaned.seo_description = cleanSeoDesc;
+    else delete cleaned.seo_description;
+  }
   if (Array.isArray(cleaned.annotations_with_links)) {
     const cleanAnns = mergeLinkedAnnotations(cleaned.annotations_with_links);
     if (cleanAnns.length > 0) cleaned.annotations_with_links = cleanAnns;
@@ -340,6 +383,11 @@ export function synthesizeCanonicalMasterRecord({ pin = null, newbornContextRow 
   }
   delete rawMergedMeta.annotations_with_links;
   const cleanedMeta = sanitizeWireMetadata(rawMergedMeta, { parseJson: false });
+  if (cleanedMeta && typeof cleanedMeta === 'object' && !Array.isArray(cleanedMeta) && typeof cleanedMeta.seo_description === 'string') {
+    const cleanSeoDesc = sanitizeSeoDescriptionText(cleanedMeta.seo_description);
+    if (cleanSeoDesc) cleanedMeta.seo_description = cleanSeoDesc;
+    else delete cleanedMeta.seo_description;
+  }
   const mergedMeta = markWireDecoded({
     ...(cleanedMeta && typeof cleanedMeta === 'object' && !Array.isArray(cleanedMeta) ? cleanedMeta : {}),
     ...(mergedLinkedAnnotations.length > 0 ? { annotations_with_links: mergedLinkedAnnotations } : {})

@@ -1,18 +1,17 @@
 /**
  * src/modules/pins/dossier-related.mjs
  *
- * Unified Pin Dossier `related_pins` & `GET /api/pins/:pin_id/related-pins` Service (`< 240 LOC`).
- *
- * Single-CTE fail-closed loader reading persisted `candidate_graph_nodes` (via `idx_cgn_seed_extracted`
- * for outgoing `nodes[]` + `COUNT(*) OVER()`, and `idx_cgn_candidate_pin` for caller-owned seed
- * `reverse_edges[]` capped at 20), joined with `universal_master_pins`, `cluster_seeds`,
- * `campaign_pin_graph_seeds`, `competitor_seed_pins`, and latest `cluster_arbitrage_metrics`.
+ * Unified Pin Dossier `related_pins` & `GET /api/pins/:pin_id/related-pins` Service (`< 430 LOC`).
+ * Single-CTE fail-closed loader with unified workspace graph-seed ownership, clean V6 summary,
+ * verified 24h / daily save pace velocity, and title/OCR deduplication.
  */
 
-import { parseJsonArray, parseJsonObject } from '../../utils.mjs';
+import { parseJsonArray } from '../../utils.mjs';
 import { toNullableNumber as toNullableNum } from '../../lib/validators.mjs';
 import { decodeHtmlEntities } from '../../domain/normalizers.mjs';
-import { sanitizeHttpUrl } from '../../domain/wire-sanitizer.mjs';
+import { normalizeCleanDomain } from '../../domain/pin-intelligence.mjs';
+import { isAiVisionCaptionTitle } from '../../domain/pin-title-engine.mjs';
+import { sanitizeDestinationUrl, sanitizeHttpUrl } from '../../domain/wire-sanitizer.mjs';
 import { DEFAULT_WORKSPACE_ID, parsePositiveWorkspaceId } from '../workspaces/context.mjs';
 import { workspaceOwnsCrawledGraphSeedSql } from '../workspaces/seed-ownership-sql.mjs';
 
@@ -22,57 +21,150 @@ function toIsoOrNull(val) {
   return Number.isNaN(d.getTime()) ? null : d.toISOString();
 }
 
+function normalizeComparableText(val) {
+  return String(val || '').normalize('NFKC').replace(/\s+/g, ' ').trim().toLowerCase();
+}
+
+function cleanDistinctOcrText(rawOcr, title) {
+  if (!rawOcr) return null;
+  const decoded = decodeHtmlEntities(String(rawOcr)).trim();
+  if (!decoded || isAiVisionCaptionTitle(decoded)) return null;
+  const normTitle = normalizeComparableText(title);
+  if (normTitle && normalizeComparableText(decoded) === normTitle) return null;
+  return decoded;
+}
+
+function round1(n) {
+  return Math.round(Number(n) * 10) / 10;
+}
+
 function formatRelatedPinRow(row) {
+  const candidatePinId = String(row.candidate_pin_id || row.pin_id || '');
+  const title = row.title ? decodeHtmlEntities(String(row.title)) : '';
+  const destUrl = row.destination_url ? (sanitizeDestinationUrl(String(row.destination_url)) || '') : '';
+  const cleanDomain = normalizeCleanDomain(row.clean_domain || row.domain || '', {
+    strictFqdn: true,
+    excludeInternal: true,
+    fallbackUrl: destUrl
+  }) || null;
+  const isLinkless = row.is_linkless === true || (!destUrl && !cleanDomain);
+  const saveCount = toNullableNum(row.save_count);
+  const pinCreatedAt = toIsoOrNull(row.pin_created_at ?? row.created_at_pinterest);
+  const rawAgeDays = toNullableNum(row.age_days);
+  const ageDays = rawAgeDays !== null
+    ? rawAgeDays
+    : (pinCreatedAt ? Math.max(0, round1((Date.now() - Date.parse(pinCreatedAt)) / 86_400_000)) : null);
+
+  const rawVerifiedVel = toNullableNum(row.daily_save_velocity);
+  let dailySaveVelocity = null;
+  let velocitySource = null;
+  if (row.has_ws_vel === true && rawVerifiedVel !== null) {
+    dailySaveVelocity = round1(rawVerifiedVel);
+    velocitySource = 'verified_24h';
+  } else if (row.has_ws_vel === undefined && rawVerifiedVel !== null) {
+    dailySaveVelocity = round1(rawVerifiedVel);
+    velocitySource = row.velocity_source || 'verified_24h';
+  } else if (saveCount !== null && saveCount > 0 && (pinCreatedAt !== null || rawAgeDays !== null)) {
+    const effAge = ageDays !== null ? Math.max(1, ageDays) : 1;
+    dailySaveVelocity = round1(saveCount / effAge);
+    velocitySource = 'daily_pace';
+  }
+
+  const isWatchlisted = Boolean(row.is_watchlisted);
+  const isTracked = Boolean(row.is_tracked || isWatchlisted || row.in_campaign_tracked);
+
   return {
-    pin_id: String(row.candidate_pin_id || ''),
+    candidate_pin_id: candidatePinId,
+    pin_id: candidatePinId,
     seed_pin_id: String(row.seed_pin_id || ''),
-    title: row.title ? decodeHtmlEntities(String(row.title)) : '',
+    title,
+    ocr_text: cleanDistinctOcrText(row.ocr_text, title),
     image_url: row.image_url ? (sanitizeHttpUrl(String(row.image_url)) || '') : '',
     dominant_color: row.dominant_color || '#888888',
     aspect_ratio: toNullableNum(row.aspect_ratio),
-    save_count: toNullableNum(row.save_count),
+    save_count: saveCount,
     repin_count: toNullableNum(row.repin_count),
     save_rate: toNullableNum(row.save_rate),
-    daily_save_velocity: toNullableNum(row.daily_save_velocity),
-    domain: row.domain || '',
-    destination_url: row.destination_url ? (sanitizeHttpUrl(String(row.destination_url)) || '') : '',
-    is_linkless: Boolean(row.is_linkless),
+    daily_save_velocity: dailySaveVelocity,
+    velocity_source: velocitySource,
+    domain: isLinkless ? '' : (cleanDomain || ''),
+    clean_domain: isLinkless ? null : cleanDomain,
+    destination_url: destUrl,
+    is_linkless: isLinkless,
     is_product: Boolean(row.is_product),
     is_video: Boolean(row.is_video),
+    creation_method: row.creation_method || null,
     creator_username: row.creator_username || null,
     creator_name: row.creator_name ? decodeHtmlEntities(String(row.creator_name)) : null,
-    ocr_text: row.ocr_text ? decodeHtmlEntities(String(row.ocr_text)) : null,
-    created_at_pinterest: toIsoOrNull(row.pin_created_at),
-    age_days: toNullableNum(row.age_days),
-    provenance_engine: row.provenance_engine || 'P2P_TWO_TOWER',
-    sequence_role: row.sequence_role || 'NAVBOOST_CO_VISITOR',
-    recgpt_transition_score: toNullableNum(row.recgpt_transition_score) ?? 0,
-    individual_prod_score: toNullableNum(row.individual_prod_score) ?? 0,
+    pin_created_at: pinCreatedAt,
+    created_at_pinterest: pinCreatedAt,
+    age_days: ageDays,
     extracted_at: toIsoOrNull(row.extracted_at),
     in_newborn_inbox: Boolean(row.in_newborn_inbox),
     newborn_stage: row.newborn_stage || null,
     has_dossier: Boolean(row.has_dossier),
-    is_watchlisted: Boolean(row.is_watchlisted)
+    is_watchlisted: isWatchlisted,
+    is_tracked: isTracked
   };
 }
 
 function formatReverseEdgeRow(row) {
+  const seedTitle = row.seed_title ? decodeHtmlEntities(String(row.seed_title)) : '';
   return {
     seed_pin_id: String(row.seed_pin_id || ''),
     candidate_pin_id: String(row.candidate_pin_id || ''),
-    seed_title: row.seed_title ? decodeHtmlEntities(String(row.seed_title)) : '',
+    seed_title: seedTitle,
     seed_image_url: row.seed_image_url ? (sanitizeHttpUrl(String(row.seed_image_url)) || '') : '',
     seed_dominant_color: row.seed_dominant_color || '#888888',
     seed_save_count: toNullableNum(row.seed_save_count),
     seed_domain: row.seed_is_linkless ? null : (row.seed_domain || null),
     seed_is_linkless: Boolean(row.seed_is_linkless),
-    provenance_engine: row.provenance_engine || 'P2P_TWO_TOWER',
-    sequence_role: row.sequence_role || 'NAVBOOST_CO_VISITOR',
-    recgpt_transition_score: toNullableNum(row.recgpt_transition_score) ?? 0,
-    individual_prod_score: toNullableNum(row.individual_prod_score) ?? 0,
-    ocr_text: row.ocr_text ? decodeHtmlEntities(String(row.ocr_text)) : null,
+    ocr_text: cleanDistinctOcrText(row.ocr_text, seedTitle),
     extracted_at: toIsoOrNull(row.extracted_at),
     has_dossier: Boolean(row.has_dossier)
+  };
+}
+
+function buildEmptyRelatedSummary() {
+  return {
+    total_extracted: 0,
+    fresh_30d_count: 0,
+    linked_count: 0,
+    linkless_count: 0,
+    unique_domains_count: 0,
+    tracked_count: 0,
+    top_saves: 0,
+    top_velocity: 0
+  };
+}
+
+function computeSummaryFromNodes(nodes, total, liveFresh30dCount, dbStats = null) {
+  let linkedCount = 0;
+  let linklessCount = 0;
+  let trackedCount = 0;
+  let topSaves = 0;
+  let topVelocity = 0;
+  const domainSet = new Set();
+
+  for (const n of nodes) {
+    if (n.is_linkless) linklessCount += 1;
+    else linkedCount += 1;
+    if (!n.is_linkless && n.clean_domain) domainSet.add(n.clean_domain.toLowerCase());
+    if (n.is_tracked) trackedCount += 1;
+    if (n.save_count !== null && n.save_count > topSaves) topSaves = n.save_count;
+    if (n.daily_save_velocity !== null && n.daily_save_velocity > topVelocity) topVelocity = n.daily_save_velocity;
+  }
+
+  const hasDbStats = dbStats && dbStats.linked_count !== undefined && dbStats.linked_count !== null;
+  return {
+    total_extracted: total,
+    fresh_30d_count: liveFresh30dCount,
+    linked_count: hasDbStats ? Math.max(0, Number(dbStats.linked_count) || 0) : linkedCount,
+    linkless_count: hasDbStats ? Math.max(0, Number(dbStats.linkless_count) || 0) : linklessCount,
+    unique_domains_count: hasDbStats ? Math.max(0, Number(dbStats.unique_domains_count) || 0) : domainSet.size,
+    tracked_count: hasDbStats ? Math.max(0, Number(dbStats.tracked_count) || 0) : trackedCount,
+    top_saves: hasDbStats ? Math.max(topSaves, Number(dbStats.top_saves) || 0) : topSaves,
+    top_velocity: round1(hasDbStats ? Math.max(topVelocity, Number(dbStats.top_velocity) || 0) : topVelocity)
   };
 }
 
@@ -83,6 +175,7 @@ export function buildEmptyRelatedPinsContext(cleanPinId) {
     total_related_pins: 0,
     fresh_30d_count: 0,
     launch_url: `/api/pins/${cleanPinId}/related-pins/crawl`,
+    summary: buildEmptyRelatedSummary(),
     arbitrage_summary: null,
     nodes: [],
     reverse_edges: []
@@ -139,6 +232,41 @@ export async function loadPinRelatedPinsContext(sql, pinId, {
           AND ww.entity_type = 'pin'
           AND ww.entity_key = ${cleanPinId}
           AND ww.last_swept_at IS NOT NULL
+        UNION ALL
+        SELECT
+          ws_own.created_at,
+          TRUE AS is_crawled,
+          cs_u.last_crawled_at,
+          'crawled'::text AS status,
+          1 AS status_pri
+        FROM cluster_seeds cs_u
+        JOIN LATERAL (
+          SELECT MIN(src_ts) AS created_at
+          FROM (
+            SELECT ksp_g.first_seen_at AS src_ts
+            FROM keyword_serp_positions ksp_g
+            WHERE ksp_g.workspace_id = ${wid} AND ksp_g.pin_id = ${cleanPinId}
+              AND NOT EXISTS (SELECT 1 FROM keyword_ignored_pins kip_g WHERE kip_g.workspace_id = ${wid} AND kip_g.keyword_id = ksp_g.keyword_id AND kip_g.pin_id = ksp_g.pin_id)
+              AND (
+                EXISTS (SELECT 1 FROM workspace_keywords wk_g WHERE wk_g.workspace_id = ${wid} AND wk_g.keyword_id = ksp_g.keyword_id)
+                OR EXISTS (SELECT 1 FROM keyword_folder_items kfi_g JOIN keyword_folders kf_g ON kf_g.id = kfi_g.folder_id WHERE kfi_g.keyword_id = ksp_g.keyword_id AND kfi_g.workspace_id = ${wid} AND kf_g.workspace_id = ${wid})
+              )
+            UNION ALL
+            SELECT wnp_g.first_seen_at AS src_ts FROM workspace_newborn_pins wnp_g
+            WHERE wnp_g.workspace_id = ${wid} AND wnp_g.pin_id = ${cleanPinId} AND wnp_g.stage <> 'discarded'
+            UNION ALL
+            SELECT ctp_g.added_at AS src_ts FROM campaign_tracked_pins ctp_g
+            WHERE ctp_g.workspace_id = ${wid} AND ctp_g.pin_id = ${cleanPinId} AND ctp_g.is_active = TRUE
+            UNION ALL
+            SELECT ww_own.created_at AS src_ts FROM workspace_watchlist ww_own
+            WHERE ww_own.workspace_id = ${wid} AND ww_own.entity_type = 'pin' AND LOWER(ww_own.entity_key) = LOWER(${cleanPinId}) AND ww_own.is_paused = FALSE
+            UNION ALL
+            SELECT csp_own.created_at AS src_ts FROM competitor_seed_pins csp_own
+            WHERE csp_own.workspace_id = ${wid} AND csp_own.pin_id = ${cleanPinId}
+          ) owned_ts
+        ) ws_own ON ws_own.created_at IS NOT NULL
+        WHERE cs_u.pin_id = ${cleanPinId}
+          AND cs_u.last_crawled_at IS NOT NULL
       ),
       seed_summary AS (
         SELECT
@@ -157,130 +285,90 @@ export async function loadPinRelatedPinsContext(sql, pinId, {
       ),
       base_outgoing AS MATERIALIZED (
         SELECT
-          cgn.seed_pin_id,
-          cgn.candidate_pin_id,
+          cgn.seed_pin_id, cgn.candidate_pin_id,
           COALESCE(NULLIF(BTRIM(ump.title), ''), NULLIF(BTRIM(cgn.title), '')) AS title,
           COALESCE(ump.image_url, cgn.image_url) AS image_url,
           COALESCE(ump.dominant_color, cgn.dominant_color) AS dominant_color,
           cgn.aspect_ratio,
           COALESCE(ump.save_count, cgn.saves) AS save_count,
           COALESCE(ump.repin_count, cgn.repins) AS repin_count,
-          cgn.save_rate,
-          ump.daily_save_velocity AS ump_daily_save_velocity,
-          COALESCE(ump.clean_domain, cgn.domain) AS domain,
-          COALESCE(ump.destination_url, cgn.destination_url) AS destination_url,
-          COALESCE(ump.is_linkless, (COALESCE(cgn.destination_url, '') = '')) AS is_linkless,
+          cgn.save_rate, ump.daily_save_velocity AS ump_daily_save_velocity,
+          COALESCE(NULLIF(BTRIM(ump.clean_domain), ''), NULLIF(BTRIM(cgn.domain), '')) AS domain,
+          COALESCE(NULLIF(BTRIM(ump.destination_url), ''), NULLIF(BTRIM(cgn.destination_url), '')) AS destination_url,
+          COALESCE(ump.is_linkless, (COALESCE(NULLIF(BTRIM(cgn.destination_url), ''), NULLIF(BTRIM(cgn.domain), '')) IS NULL)) AS is_linkless,
           COALESCE(ump.is_product, cgn.is_product, FALSE) AS is_product,
           COALESCE(ump.is_video, cgn.is_video, FALSE) AS is_video,
+          ump.creation_method,
           COALESCE(ump.creator_username, cgn.creator_username) AS creator_username,
-          cgn.creator_name,
-          cgn.ocr_text,
+          cgn.creator_name, cgn.ocr_text,
           COALESCE(ump.created_at_pinterest, cgn.pin_created_at) AS pin_created_at,
-          CASE WHEN COALESCE(ump.created_at_pinterest, cgn.pin_created_at) IS NOT NULL THEN cgn.age_days ELSE NULL END AS age_days,
-          cgn.provenance_engine,
-          cgn.sequence_role,
-          cgn.recgpt_transition_score,
-          cgn.individual_prod_score,
+          CASE
+            WHEN COALESCE(ump.created_at_pinterest, cgn.pin_created_at) IS NOT NULL
+              THEN COALESCE(NULLIF(cgn.age_days, 0), GREATEST(0, ROUND(EXTRACT(EPOCH FROM (NOW() - COALESCE(ump.created_at_pinterest, cgn.pin_created_at))) / 86400.0, 1)))
+            ELSE cgn.age_days
+          END AS age_days,
           cgn.extracted_at,
-          (ump.pin_id IS NOT NULL) AS has_dossier
+          (ump.pin_id IS NOT NULL) AS has_dossier,
+          (
+            EXISTS (SELECT 1 FROM workspace_watchlist ww_t WHERE ww_t.workspace_id = ${wid} AND ww_t.entity_type = 'pin' AND LOWER(ww_t.entity_key) = LOWER(cgn.candidate_pin_id))
+            OR EXISTS (SELECT 1 FROM campaign_tracked_pins ctp_t WHERE ctp_t.workspace_id = ${wid} AND ctp_t.pin_id = cgn.candidate_pin_id AND ctp_t.is_active = TRUE)
+          ) AS is_tracked
         FROM seed_summary ss
         JOIN candidate_graph_nodes cgn
-          ON ss.seed_count > 0
-         AND ss.has_crawled = TRUE
-         AND cgn.seed_pin_id = ${cleanPinId}
+          ON ss.seed_count > 0 AND ss.has_crawled = TRUE AND cgn.seed_pin_id = ${cleanPinId}
         LEFT JOIN universal_master_pins ump ON ump.pin_id = cgn.candidate_pin_id
       ),
       outgoing_stats AS (
         SELECT
           COUNT(*)::int AS total_count,
-          COUNT(*) FILTER (WHERE pin_created_at >= NOW() - INTERVAL '30 days')::int AS live_fresh_30d_count
+          COUNT(*) FILTER (WHERE pin_created_at >= NOW() - INTERVAL '30 days' OR (pin_created_at IS NULL AND age_days IS NOT NULL AND age_days <= 30))::int AS live_fresh_30d_count,
+          COUNT(*) FILTER (WHERE NOT is_linkless AND (COALESCE(destination_url, '') <> '' OR COALESCE(domain, '') <> ''))::int AS linked_count,
+          COUNT(*) FILTER (WHERE is_linkless OR (COALESCE(destination_url, '') = '' AND COALESCE(domain, '') = ''))::int AS linkless_count,
+          COUNT(DISTINCT LOWER(NULLIF(BTRIM(domain), ''))) FILTER (WHERE NOT is_linkless)::int AS unique_domains_count,
+          COUNT(*) FILTER (WHERE is_tracked)::int AS tracked_count,
+          COALESCE(MAX(save_count), 0)::bigint AS top_saves,
+          COALESCE(MAX(CASE WHEN save_count > 0 AND (pin_created_at IS NOT NULL OR age_days IS NOT NULL) THEN ROUND(save_count::numeric / GREATEST(1.0, COALESCE(NULLIF(age_days, 0), 1.0)), 1) ELSE NULL END), 0)::numeric AS top_velocity
         FROM base_outgoing
       ),
       paged_outgoing AS (
-        SELECT *
-        FROM base_outgoing
+        SELECT * FROM base_outgoing
         ORDER BY extracted_at DESC NULLS LAST, save_count DESC NULLS LAST, candidate_pin_id ASC
         LIMIT ${clampedLimit} OFFSET ${clampedOffset}
       ),
       outgoing_nodes AS (
         SELECT
-          cgn.seed_pin_id,
-          cgn.candidate_pin_id,
-          cgn.title,
-          cgn.image_url,
-          cgn.dominant_color,
-          cgn.aspect_ratio,
-          cgn.save_count,
-          cgn.repin_count,
-          cgn.save_rate,
+          cgn.seed_pin_id, cgn.candidate_pin_id, cgn.title, cgn.image_url, cgn.dominant_color,
+          cgn.aspect_ratio, cgn.save_count, cgn.repin_count, cgn.save_rate,
+          (COALESCE(ws_pdm.has_ws_vel, FALSE) AND cgn.ump_daily_save_velocity IS NOT NULL) AS has_ws_vel,
           CASE WHEN COALESCE(ws_pdm.has_ws_vel, FALSE) THEN cgn.ump_daily_save_velocity ELSE NULL END AS daily_save_velocity,
-          cgn.domain,
-          cgn.destination_url,
-          cgn.is_linkless,
-          cgn.is_product,
-          cgn.is_video,
-          cgn.creator_username,
-          cgn.creator_name,
-          cgn.ocr_text,
-          cgn.pin_created_at,
-          cgn.age_days,
-          cgn.provenance_engine,
-          cgn.sequence_role,
-          cgn.recgpt_transition_score,
-          cgn.individual_prod_score,
-          cgn.extracted_at,
-          (wnp.pin_id IS NOT NULL) AS in_newborn_inbox,
-          wnp.stage AS newborn_stage,
-          cgn.has_dossier,
-          (ww_cand.id IS NOT NULL) AS is_watchlisted
+          cgn.domain, cgn.destination_url, cgn.is_linkless, cgn.is_product, cgn.is_video,
+          cgn.creation_method, cgn.creator_username, cgn.creator_name, cgn.ocr_text,
+          cgn.pin_created_at, cgn.age_days, cgn.extracted_at,
+          (wnp.pin_id IS NOT NULL) AS in_newborn_inbox, wnp.stage AS newborn_stage,
+          cgn.has_dossier, (ww_cand.id IS NOT NULL) AS is_watchlisted, cgn.is_tracked
         FROM paged_outgoing cgn
         CROSS JOIN seed_summary ss
-        LEFT JOIN workspace_newborn_pins wnp
-          ON wnp.workspace_id = ${wid}
-         AND wnp.pin_id = cgn.candidate_pin_id
-        LEFT JOIN workspace_watchlist ww_cand
-          ON ww_cand.workspace_id = ${wid}
-         AND ww_cand.entity_type = 'pin'
-         AND LOWER(ww_cand.entity_key) = LOWER(cgn.candidate_pin_id)
+        LEFT JOIN workspace_newborn_pins wnp ON wnp.workspace_id = ${wid} AND wnp.pin_id = cgn.candidate_pin_id
+        LEFT JOIN workspace_watchlist ww_cand ON ww_cand.workspace_id = ${wid} AND ww_cand.entity_type = 'pin' AND LOWER(ww_cand.entity_key) = LOWER(cgn.candidate_pin_id)
         LEFT JOIN LATERAL (
           SELECT (COUNT(*) >= 2 AND MAX(pdm.recorded_date) > MIN(pdm.recorded_date)) AS has_ws_vel
           FROM pins_daily_metrics pdm
           WHERE pdm.pin_id = cgn.candidate_pin_id
-            AND (
-              GREATEST(
-                COALESCE(ss.ws_anchor_ts, cgn.extracted_at, NOW()),
-                COALESCE(cgn.extracted_at, ss.ws_anchor_ts, NOW())
-              ) AT TIME ZONE 'UTC'
-            )::date < (NOW() AT TIME ZONE 'UTC')::date
-            AND pdm.recorded_date >= (
-              GREATEST(
-                COALESCE(ss.ws_anchor_ts, cgn.extracted_at, NOW()),
-                COALESCE(cgn.extracted_at, ss.ws_anchor_ts, NOW())
-              ) AT TIME ZONE 'UTC'
-            )::date
+            AND (GREATEST(COALESCE(ss.ws_anchor_ts, cgn.extracted_at, NOW()), COALESCE(cgn.extracted_at, ss.ws_anchor_ts, NOW())) AT TIME ZONE 'UTC')::date < (NOW() AT TIME ZONE 'UTC')::date
+            AND pdm.recorded_date >= (GREATEST(COALESCE(ss.ws_anchor_ts, cgn.extracted_at, NOW()), COALESCE(cgn.extracted_at, ss.ws_anchor_ts, NOW())) AT TIME ZONE 'UTC')::date
         ) ws_pdm ON TRUE
       ),
       reverse_nodes AS (
         SELECT DISTINCT ON (cgn_r.seed_pin_id)
-          cgn_r.seed_pin_id,
-          cgn_r.candidate_pin_id,
+          cgn_r.seed_pin_id, cgn_r.candidate_pin_id,
           COALESCE(NULLIF(BTRIM(ump_s.title), ''), '') AS seed_title,
           COALESCE(ump_s.image_url, '') AS seed_image_url,
-          ump_s.dominant_color AS seed_dominant_color,
-          ump_s.save_count AS seed_save_count,
-          ump_s.clean_domain AS seed_domain,
-          COALESCE(ump_s.is_linkless, FALSE) AS seed_is_linkless,
-          cgn_r.provenance_engine,
-          cgn_r.sequence_role,
-          cgn_r.recgpt_transition_score,
-          cgn_r.individual_prod_score,
-          cgn_r.ocr_text,
-          cgn_r.extracted_at,
-          (ump_s.pin_id IS NOT NULL) AS has_dossier
+          ump_s.dominant_color AS seed_dominant_color, ump_s.save_count AS seed_save_count,
+          ump_s.clean_domain AS seed_domain, COALESCE(ump_s.is_linkless, FALSE) AS seed_is_linkless,
+          cgn_r.ocr_text, cgn_r.extracted_at, (ump_s.pin_id IS NOT NULL) AS has_dossier
         FROM candidate_graph_nodes cgn_r
         LEFT JOIN universal_master_pins ump_s ON ump_s.pin_id = cgn_r.seed_pin_id
-        WHERE cgn_r.candidate_pin_id = ${cleanPinId}
-          AND cgn_r.seed_pin_id <> ${cleanPinId}
+        WHERE cgn_r.candidate_pin_id = ${cleanPinId} AND cgn_r.seed_pin_id <> ${cleanPinId}
           AND ${workspaceOwnsCrawledGraphSeedSql(sql, wid, 'cgn_r.seed_pin_id')}
         ORDER BY cgn_r.seed_pin_id, cgn_r.extracted_at DESC NULLS LAST
         LIMIT 20
@@ -288,42 +376,22 @@ export async function loadPinRelatedPinsContext(sql, pinId, {
       cluster_meta AS (
         SELECT cs.last_crawled_at AS cluster_last_crawled_at
         FROM seed_summary ss
-        JOIN cluster_seeds cs
-          ON ss.seed_count > 0
-         AND ss.has_crawled = TRUE
-         AND cs.pin_id = ${cleanPinId}
-        LIMIT 1
-      ),
-      arb_meta AS (
-        SELECT
-          cam.total_candidates, cam.recgpt_count, cam.navboost_count, cam.randomwalk_count,
-          cam.two_tower_count, cam.fresh_candidate_count, cam.product_count,
-          cam.commercial_gap_ratio, cam.winning_color_centroids, cam.high_save_tokens, cam.analyzed_at
-        FROM seed_summary ss
-        JOIN cluster_arbitrage_metrics cam
-          ON ss.seed_count > 0
-         AND ss.has_crawled = TRUE
-         AND cam.seed_pin_id = ${cleanPinId}
-        ORDER BY cam.analyzed_at DESC
+        JOIN cluster_seeds cs ON ss.seed_count > 0 AND ss.has_crawled = TRUE AND cs.pin_id = ${cleanPinId}
         LIMIT 1
       )
       SELECT
-        ss.seed_count,
-        ss.has_crawled,
-        ss.ws_last_crawled_at,
-        ss.seed_status,
+        ss.seed_count, ss.has_crawled, ss.ws_last_crawled_at, ss.seed_status,
         (SELECT cluster_last_crawled_at FROM cluster_meta LIMIT 1) AS cluster_last_crawled_at,
         COALESCE((SELECT live_fresh_30d_count FROM outgoing_stats LIMIT 1), 0)::int AS live_fresh_30d_count,
         COALESCE((SELECT total_count FROM outgoing_stats LIMIT 1), 0)::int AS total_related_pins,
-        COALESCE(
-          (SELECT jsonb_agg(to_jsonb(on_row) ORDER BY on_row.extracted_at DESC NULLS LAST, on_row.save_count DESC NULLS LAST, on_row.candidate_pin_id ASC) FROM outgoing_nodes on_row),
-          '[]'::jsonb
-        ) AS nodes_json,
-        COALESCE(
-          (SELECT jsonb_agg(to_jsonb(rn_row) ORDER BY rn_row.extracted_at DESC NULLS LAST, rn_row.seed_pin_id ASC) FROM reverse_nodes rn_row),
-          '[]'::jsonb
-        ) AS reverse_edges_json,
-        (SELECT to_jsonb(am) FROM arb_meta am LIMIT 1) AS arbitrage_json
+        (SELECT linked_count FROM outgoing_stats LIMIT 1) AS linked_count,
+        (SELECT linkless_count FROM outgoing_stats LIMIT 1) AS linkless_count,
+        (SELECT unique_domains_count FROM outgoing_stats LIMIT 1) AS unique_domains_count,
+        (SELECT tracked_count FROM outgoing_stats LIMIT 1) AS tracked_count,
+        (SELECT top_saves FROM outgoing_stats LIMIT 1) AS top_saves,
+        (SELECT top_velocity FROM outgoing_stats LIMIT 1) AS top_velocity,
+        COALESCE((SELECT jsonb_agg(to_jsonb(on_row) ORDER BY on_row.extracted_at DESC NULLS LAST, on_row.save_count DESC NULLS LAST, on_row.candidate_pin_id ASC) FROM outgoing_nodes on_row), '[]'::jsonb) AS nodes_json,
+        COALESCE((SELECT jsonb_agg(to_jsonb(rn_row) ORDER BY rn_row.extracted_at DESC NULLS LAST, rn_row.seed_pin_id ASC) FROM reverse_nodes rn_row), '[]'::jsonb) AS reverse_edges_json
       FROM seed_summary ss;
     `;
   } catch (err) {
@@ -350,11 +418,10 @@ export async function loadPinRelatedPinsContext(sql, pinId, {
   const total = Math.max(Number(row.total_related_pins || 0), nodes.length);
   const lastCrawledAt = toIsoOrNull(row.ws_last_crawled_at || row.cluster_last_crawled_at);
   const seedStatus = row.seed_status || (total > 0 || lastCrawledAt ? 'crawled' : 'not_seeded');
-  const metrics = parseJsonObject(row.arbitrage_json);
   const hasLiveFresh = row.live_fresh_30d_count !== undefined && row.live_fresh_30d_count !== null;
   const liveFresh30dCount = hasLiveFresh
     ? Math.max(0, Number(row.live_fresh_30d_count) || 0)
-    : Number(metrics?.fresh_candidate_count || 0);
+    : nodes.filter((n) => n.age_days !== null && n.age_days <= 30).length;
 
   return {
     seed_status: seedStatus,
@@ -362,19 +429,8 @@ export async function loadPinRelatedPinsContext(sql, pinId, {
     total_related_pins: total,
     fresh_30d_count: liveFresh30dCount,
     launch_url: `/api/pins/${cleanPinId}/related-pins/crawl`,
-    arbitrage_summary: metrics ? {
-      total_candidates: Number(metrics.total_candidates || 0),
-      recgpt_count: Number(metrics.recgpt_count || 0),
-      navboost_count: Number(metrics.navboost_count || 0),
-      randomwalk_count: Number(metrics.randomwalk_count || 0),
-      two_tower_count: Number(metrics.two_tower_count || 0),
-      fresh_candidate_count: liveFresh30dCount,
-      product_count: Number(metrics.product_count || 0),
-      commercial_gap_ratio: toNullableNum(metrics.commercial_gap_ratio),
-      winning_color_centroids: Array.isArray(metrics.winning_color_centroids) ? metrics.winning_color_centroids : [],
-      high_save_tokens: Array.isArray(metrics.high_save_tokens) ? metrics.high_save_tokens : [],
-      analyzed_at: toIsoOrNull(metrics.analyzed_at)
-    } : null,
+    summary: computeSummaryFromNodes(nodes, total, liveFresh30dCount, row),
+    arbitrage_summary: null,
     nodes,
     reverse_edges: reverseEdges
   };

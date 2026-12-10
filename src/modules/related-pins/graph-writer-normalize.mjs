@@ -12,6 +12,18 @@ import { toSafePrimitiveString } from '../../domain/normalizers.mjs';
 import { decodeWireTextOnce, isWireDecoded, markWireDecoded } from '../../domain/wire-sanitizer.mjs';
 import { sanitizeDestinationUrl } from '../../core/pinterest/pins.mjs';
 
+function normalizeComparableText(str) {
+  return String(str || '').normalize('NFKC').replace(/\s+/g, ' ').trim().toLowerCase();
+}
+
+function suppressDuplicateOrAiOcr(rawOcr, title) {
+  const cleaned = String(rawOcr || '').trim();
+  if (!cleaned || isAiVisionCaptionTitle(cleaned)) return null;
+  const normTitle = normalizeComparableText(title);
+  if (normTitle && normalizeComparableText(cleaned) === normTitle) return null;
+  return cleaned;
+}
+
 /**
  * Normalize a Pinterest creator handle for case-insensitive, `@`-stripped comparison.
  */
@@ -45,8 +57,8 @@ export function extractCreatorAndLinkMeta(rawPin, { rawText = false } = {}) {
 
   const rawDomainVal = pin.domain || pin.link_domain?.id || pin.link_domain || '';
   const rawDomain = typeof rawDomainVal === 'string' ? rawDomainVal.trim() : '';
-  const cleanDomain = normalizeExternalDomain(rawDomain || destinationUrl) || null;
-  const domain = (cleanDomain || rawDomain || '').slice(0, 255);
+  const cleanDomain = normalizeExternalDomain(rawDomain, { fallbackUrl: destinationUrl }) || null;
+  const domain = (cleanDomain || '').slice(0, 255);
 
   const out = {
     creator_username: creatorUsername,
@@ -82,26 +94,31 @@ export function normalizeCandidateGraphEdge(edge, { defaultSeedPinId = '', rawTe
   const destinationUrl = typeof edge.destination_url === 'string'
     ? (sanitizeDestinationUrl(edge.destination_url.trim()) || '')
     : '';
-  const cleanDomain = edge.clean_domain || normalizeExternalDomain(rawDomain || destinationUrl) || null;
-  const domain = (cleanDomain || rawDomain || '').slice(0, 255);
+  const cleanDomain = normalizeExternalDomain(edge.clean_domain || '', { fallbackUrl: '' })
+    || normalizeExternalDomain(rawDomain, { fallbackUrl: destinationUrl })
+    || null;
+  const domain = (cleanDomain || '').slice(0, 255);
 
   const skipDecode = rawText === true || isWireDecoded(edge);
   const creatorUsername = toSafePrimitiveString(edge.creator_username).trim().replace(/^@+/, '').trim().slice(0, 100);
   const creatorName = decodeWireTextOnce(edge.creator_name || '', skipDecode).trim().slice(0, 255);
 
   const rawOcr = typeof edge.ocr_text === 'string' ? decodeWireTextOnce(edge.ocr_text, skipDecode).trim() : '';
-  const ocrText = rawOcr && !isAiVisionCaptionTitle(rawOcr) ? rawOcr : '';
+  const nonAiOcr = rawOcr && !isAiVisionCaptionTitle(rawOcr) ? rawOcr : '';
 
   const titleInfo = extractAuthenticPinTitle(
     {
       ...edge,
       pin_id: candidatePinId,
       title: typeof edge.title === 'string' ? edge.title : '',
-      ocr_text: ocrText,
+      ocr_text: nonAiOcr,
       destination_url: destinationUrl
     },
     { allowSlugFallback: true, allowTagFallback: false, decodeEntities: !skipDecode }
   );
+
+  const finalTitle = titleInfo.title.slice(0, 500);
+  const ocrText = suppressDuplicateOrAiOcr(nonAiOcr, finalTitle);
 
   const saves = parseNullableInt(edge.saves);
   const repins = parseNullableInt(edge.repins);
@@ -109,7 +126,7 @@ export function normalizeCandidateGraphEdge(edge, { defaultSeedPinId = '', rawTe
   const normalized = {
     seed_pin_id: seedPinId.slice(0, 64),
     candidate_pin_id: candidatePinId.slice(0, 64),
-    title: titleInfo.title.slice(0, 500),
+    title: finalTitle,
     title_tier: titleInfo.title_tier,
     image_url: typeof edge.image_url === 'string' ? edge.image_url.trim() : '',
     dominant_color: dominantColor,
@@ -178,7 +195,7 @@ export function deduplicateAndSortCandidateEdges(edges, options = {}) {
       destination_url: primary.destination_url || secondary.destination_url,
       creator_username: primary.creator_username || secondary.creator_username,
       creator_name: primary.creator_name || secondary.creator_name,
-      ocr_text: primary.ocr_text || secondary.ocr_text,
+      ocr_text: suppressDuplicateOrAiOcr(primary.ocr_text || secondary.ocr_text || '', bestTitle),
       saves: primary.saves !== null ? primary.saves : secondary.saves,
       repins: primary.repins !== null && secondary.repins !== null
         ? Math.max(primary.repins, secondary.repins)

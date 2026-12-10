@@ -7,6 +7,7 @@
  */
 
 import { parseStrictPositiveInt as parseClusterWorkspaceId } from '../../lib/validators.mjs';
+import { activeCampaignFolderFilterSql } from '../../lib/sql-guards.mjs';
 import { jsonbParam, runInTx } from '../../db/client.mjs';
 
 const VALID_SEED_SOURCE_TYPES = new Set(['manual', 'trigger', 'newborn', 'search']);
@@ -109,7 +110,7 @@ export async function bulkCreateClusterSeedsService(
           ORDER BY p.pin_id ASC
         )
         INSERT INTO campaign_pin_graph_seeds (
-          folder_id, workspace_id, seed_pin_id, source_type, status, created_at
+          folder_id, workspace_id, seed_pin_id, source_type, status, last_crawled_at, created_at
         )
         SELECT
           ts.folder_id,
@@ -117,13 +118,19 @@ export async function bulkCreateClusterSeedsService(
           ts.pin_id,
           ${cleanSourceType},
           ${cleanStatus},
+          CASE WHEN ${cleanStatus} = 'crawled' THEN NOW() ELSE NULL END,
           NOW()
         FROM target_seeds ts
         ORDER BY ts.pin_id ASC
         ON CONFLICT (folder_id, seed_pin_id) DO UPDATE SET
           status = CASE
+            WHEN ${cleanStatus} = 'crawled' THEN 'crawled'
             WHEN campaign_pin_graph_seeds.status = 'failed' OR ${cleanStatus} = 'queued' THEN ${cleanStatus}
             ELSE campaign_pin_graph_seeds.status
+          END,
+          last_crawled_at = CASE
+            WHEN ${cleanStatus} = 'crawled' THEN NOW()
+            ELSE campaign_pin_graph_seeds.last_crawled_at
           END;
       `;
     }
@@ -141,4 +148,98 @@ export async function bulkCreateClusterSeedsService(
       : [];
     return (Array.isArray(existingRows) && existingRows.length > 0) ? existingRows : (upserted || []);
   });
+}
+
+/**
+ * Automatically links owning active campaigns in `workspaceId` into `campaign_pin_graph_seeds`
+ * for the given `pinIds` (discovering membership via `campaign_tracked_pins`, campaign SERP
+ * `keyword_folder_items` + `keyword_serp_positions`, and `workspace_newborn_pins`).
+ * When `status === 'crawled'`, stamps `status = 'crawled'` and `last_crawled_at = NOW()`.
+ */
+export async function linkOwningWorkspaceCampaignSeedsTx(tx, {
+  workspaceId,
+  pinIds = [],
+  sourceType = 'manual',
+  status = 'queued'
+} = {}) {
+  const wid = parseClusterWorkspaceId(workspaceId);
+  const cleanIds = Array.from(new Set(
+    (Array.isArray(pinIds) ? pinIds : [pinIds]).map((id) => String(id || '').trim()).filter((id) => /^\d{10,30}$/.test(id))
+  )).sort((a, b) => a.localeCompare(b));
+  if (!wid || cleanIds.length === 0 || typeof tx !== 'function') return 0;
+
+  const cleanSource = VALID_SEED_SOURCE_TYPES.has(String(sourceType || '').trim().toLowerCase())
+    ? String(sourceType).trim().toLowerCase()
+    : 'manual';
+  const cleanStatus = VALID_SEED_STATUSES.has(String(status || '').trim().toLowerCase())
+    ? String(status).trim().toLowerCase()
+    : 'queued';
+
+  await tx`
+    INSERT INTO universal_master_pins (pin_id, first_discovered_pillar, first_discovered_at, last_scraped_at)
+    SELECT p.pin_id, 'related', NOW(), NOW()
+    FROM UNNEST(${cleanIds}::text[]) AS p(pin_id)
+    ORDER BY p.pin_id ASC
+    ON CONFLICT (pin_id) DO NOTHING;
+  `;
+
+  const linkedRows = await tx`
+    WITH owning_pairs AS (
+      SELECT DISTINCT ctp.folder_id, ctp.pin_id
+      FROM campaign_tracked_pins ctp
+      JOIN keyword_folders kf ON kf.id = ctp.folder_id AND kf.workspace_id = ${wid}
+      WHERE ctp.workspace_id = ${wid}
+        AND ctp.pin_id = ANY(${cleanIds}::text[])
+        AND ctp.is_active = TRUE
+        AND ${activeCampaignFolderFilterSql(tx, 'kf')}
+      UNION
+      SELECT DISTINCT kfi.folder_id, ksp.pin_id
+      FROM keyword_serp_positions ksp
+      JOIN keyword_folder_items kfi ON kfi.keyword_id = ksp.keyword_id AND kfi.workspace_id = ${wid}
+      JOIN keyword_folders kf ON kf.id = kfi.folder_id AND kf.workspace_id = ${wid}
+      WHERE ksp.workspace_id = ${wid}
+        AND ksp.pin_id = ANY(${cleanIds}::text[])
+        AND ${activeCampaignFolderFilterSql(tx, 'kf')}
+        AND NOT EXISTS (
+          SELECT 1 FROM keyword_ignored_pins kip
+          WHERE kip.workspace_id = ${wid} AND kip.keyword_id = ksp.keyword_id AND kip.pin_id = ksp.pin_id
+        )
+      UNION
+      SELECT DISTINCT wnp.folder_id, wnp.pin_id
+      FROM workspace_newborn_pins wnp
+      JOIN keyword_folders kf ON kf.id = wnp.folder_id AND kf.workspace_id = ${wid}
+      WHERE wnp.workspace_id = ${wid}
+        AND wnp.folder_id IS NOT NULL
+        AND wnp.pin_id = ANY(${cleanIds}::text[])
+        AND wnp.stage <> 'discarded'
+        AND ${activeCampaignFolderFilterSql(tx, 'kf')}
+    )
+    INSERT INTO campaign_pin_graph_seeds (
+      folder_id, workspace_id, seed_pin_id, source_type, status, last_crawled_at, created_at
+    )
+    SELECT
+      op.folder_id,
+      ${wid},
+      op.pin_id,
+      ${cleanSource},
+      ${cleanStatus},
+      CASE WHEN ${cleanStatus} = 'crawled' THEN NOW() ELSE NULL END,
+      NOW()
+    FROM owning_pairs op
+    ORDER BY op.folder_id ASC, op.pin_id ASC
+    ON CONFLICT (folder_id, seed_pin_id) DO UPDATE SET
+      status = CASE
+        WHEN ${cleanStatus} = 'crawled' THEN 'crawled'
+        WHEN campaign_pin_graph_seeds.status = 'failed' THEN ${cleanStatus}
+        ELSE campaign_pin_graph_seeds.status
+      END,
+      last_crawled_at = CASE
+        WHEN ${cleanStatus} = 'crawled' THEN NOW()
+        ELSE campaign_pin_graph_seeds.last_crawled_at
+      END
+    WHERE campaign_pin_graph_seeds.workspace_id = ${wid}
+    RETURNING folder_id, seed_pin_id;
+  `;
+
+  return Array.isArray(linkedRows) ? linkedRows.length : 0;
 }

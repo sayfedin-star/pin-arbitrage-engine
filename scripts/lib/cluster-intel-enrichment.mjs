@@ -12,7 +12,9 @@ import {
   fetchPinFromPinResource,
   fetchPinsBatchFromPidgets
 } from '../../src/core/pinterest/index.mjs';
+import { normalizeCleanDomain } from '../../src/domain/pin-intelligence.mjs';
 import { extractAuthenticPinTitle, isAiVisionCaptionTitle } from '../../src/domain/pin-title-engine.mjs';
+import { sanitizeDestinationUrl } from '../../src/domain/wire-sanitizer.mjs';
 import { redactSecrets } from '../../src/http/security-and-response.mjs';
 
 function resolveEnrichedTitle(candidate, enriched) {
@@ -63,13 +65,21 @@ async function fetchPinDetails(pinId, _baseHeaders, options = {}) {
         : Object.values(reactions).reduce((acc, v) => acc + (Number.isFinite(Number(v)) ? Math.max(0, Number(v)) : 0), 0);
 
       const titleInfo = extractAuthenticPinTitle(formatted, { allowSlugFallback: true, allowTagFallback: false, decodeEntities: true });
+      const destinationUrl = sanitizeDestinationUrl(formatted.destination_url || formatted.link || '') || '';
+      const cleanDomain = normalizeCleanDomain(formatted.clean_domain || formatted.domain || formatted.link_domain || '', {
+        strictFqdn: true,
+        excludeInternal: true,
+        fallbackUrl: destinationUrl
+      }) || '';
       return {
         id: String(formatted.pin_id || formatted.id),
         title: titleInfo.title || null,
         title_tier: titleInfo.title_tier,
         auto_alt_text: titleInfo.auto_alt_text || null,
         description: formatted.description || '',
-        destination_url: formatted.link || '',
+        destination_url: destinationUrl,
+        domain: cleanDomain,
+        pin_created_at: formatted.created_at_pinterest || formatted.created_at || null,
         repins,
         saves,
         reactions,
@@ -111,14 +121,20 @@ export async function enrichCandidatesWithPinMetrics(seedPinId, baseHeaders, can
           candidate_pin_id,
           title,
           ocr_text,
+          domain,
           destination_url,
           saves,
+          repins,
           daily_velocity,
           pin_created_at,
           CASE WHEN pin_created_at IS NOT NULL THEN age_days ELSE NULL END AS age_days
         FROM candidate_graph_nodes
         WHERE seed_pin_id = ${seedPinId}
-          AND (repins IS NULL OR saves IS NULL)
+          AND (
+            repins IS NULL
+            OR saves IS NULL
+            OR (COALESCE(destination_url, '') = '' AND COALESCE(domain, '') = '')
+          )
         ORDER BY
           saves DESC NULLS LAST,
           pin_created_at DESC NULLS LAST,
@@ -151,21 +167,39 @@ export async function enrichCandidatesWithPinMetrics(seedPinId, baseHeaders, can
     }
 
     const pushEnriched = (candidate, repinsVal, savesVal, sourceObj = null) => {
-      const repins = Number(repinsVal || 0);
+      const hasRepinsVal = repinsVal !== null && repinsVal !== undefined && Number.isFinite(Number(repinsVal));
+      const repins = hasRepinsVal
+        ? Math.max(0, Math.round(Number(repinsVal)))
+        : (candidate.repins !== null && candidate.repins !== undefined && Number.isFinite(Number(candidate.repins))
+          ? Math.max(0, Math.round(Number(candidate.repins)))
+          : null);
       const currentSaves = (savesVal !== null && savesVal !== undefined && Number.isFinite(Number(savesVal)) && Number(savesVal) >= 0)
         ? Number(savesVal)
         : (candidate.saves !== null && candidate.saves !== undefined && Number.isFinite(Number(candidate.saves)) ? Number(candidate.saves) : null);
-      const saveRate = (currentSaves !== null && currentSaves > 0)
+      const saveRate = (currentSaves !== null && currentSaves > 0 && repins !== null)
         ? Number(((repins / currentSaves) * 100).toFixed(2))
         : 0.00;
-      const hasVerifiedAge = !('pin_created_at' in candidate) || Boolean(candidate.pin_created_at);
-      const explicitAgeDays = (hasVerifiedAge && candidate.age_days !== null && candidate.age_days !== undefined && Number.isFinite(Number(candidate.age_days)) && Number(candidate.age_days) > 0)
+      const resolvedCreatedAt = candidate.pin_created_at || sourceObj?.pin_created_at || null;
+      const hasVerifiedAge = !('pin_created_at' in candidate) || Boolean(resolvedCreatedAt);
+      let explicitAgeDays = (hasVerifiedAge && candidate.age_days !== null && candidate.age_days !== undefined && Number.isFinite(Number(candidate.age_days)) && Number(candidate.age_days) > 0)
         ? Math.max(1, Number(candidate.age_days))
         : null;
+      if (explicitAgeDays === null && resolvedCreatedAt) {
+        const createdMs = Date.parse(String(resolvedCreatedAt));
+        if (Number.isFinite(createdMs) && createdMs > 0) {
+          explicitAgeDays = Math.max(1, (Date.now() - createdMs) / 86_400_000);
+        }
+      }
       const updatedVelocity = (currentSaves !== null && currentSaves > 0 && explicitAgeDays !== null)
         ? Math.min(1000.0, Number((currentSaves / explicitAgeDays).toFixed(2)) || Number(candidate.daily_velocity || 0))
         : Number(candidate.daily_velocity || 0);
       const healedTitle = resolveEnrichedTitle(candidate, sourceObj);
+      const destinationUrl = sanitizeDestinationUrl(sourceObj?.destination_url || sourceObj?.link || candidate.destination_url || '') || '';
+      const cleanDomain = normalizeCleanDomain(sourceObj?.clean_domain || sourceObj?.domain || candidate.domain || '', {
+        strictFqdn: true,
+        excludeInternal: true,
+        fallbackUrl: destinationUrl
+      }) || '';
 
       enrichedBatch.push({
         seed_pin_id: String(seedPinId),
@@ -174,6 +208,8 @@ export async function enrichCandidatesWithPinMetrics(seedPinId, baseHeaders, can
         saves: currentSaves,
         save_rate: saveRate,
         daily_velocity: updatedVelocity,
+        destination_url: destinationUrl,
+        domain: cleanDomain,
         title: healedTitle
       });
     };
@@ -182,10 +218,15 @@ export async function enrichCandidatesWithPinMetrics(seedPinId, baseHeaders, can
       const cid = String(candidate.candidate_pin_id);
       const p = pidgetsMap.get(cid);
       if (p?.is_transient_error === true) continue;
-      const hasValidRepins = Boolean(p && !p.is_missing && p.repins !== undefined && p.repins !== null);
-      if (hasValidRepins && options.requireDeepFields !== true) {
+      const hasValidPidgets = Boolean(
+        p && !p.is_missing && (
+          (p.repins !== undefined && p.repins !== null) ||
+          Boolean(p.destination_url || p.link || p.domain)
+        )
+      );
+      if (hasValidPidgets && options.requireDeepFields !== true) {
         pidgetsHits++;
-        pushEnriched(candidate, p.repins, p.saves, p);
+        pushEnriched(candidate, p.repins ?? candidate.repins, p.saves ?? candidate.saves, p);
       } else if (maxFallbackCalls > 0 && fallbackCandidates.length < maxFallbackCalls) {
         fallbackCandidates.push(candidate);
       }
@@ -203,8 +244,8 @@ export async function enrichCandidatesWithPinMetrics(seedPinId, baseHeaders, can
         try {
           fallbackCalls++;
           const pinData = await fallbackDetailsFn(candidate.candidate_pin_id, baseHeaders, { signal, dispatcher });
-          if (pinData && pinData.repins !== undefined && pinData.repins !== null) {
-            pushEnriched(candidate, pinData.repins, pinData.saves, pinData);
+          if (pinData && ((pinData.repins !== undefined && pinData.repins !== null) || Boolean(pinData.destination_url || pinData.domain))) {
+            pushEnriched(candidate, pinData.repins ?? candidate.repins, pinData.saves ?? candidate.saves, pinData);
           }
         } catch (pinErr) {
           console.warn(`[!] Stage 2 fallback error for candidate ${candidate.candidate_pin_id}: ${redactSecrets(pinErr?.message || String(pinErr))}`);
@@ -221,13 +262,19 @@ export async function enrichCandidatesWithPinMetrics(seedPinId, baseHeaders, can
       await dbSql`
         UPDATE candidate_graph_nodes cgn
         SET
-          repins = x.repins,
-          saves = x.saves,
-          save_rate = x.save_rate,
-          daily_velocity = x.daily_velocity,
+          repins = COALESCE(x.repins, cgn.repins),
+          saves = COALESCE(x.saves, cgn.saves),
+          save_rate = COALESCE(x.save_rate, cgn.save_rate),
+          daily_velocity = CASE
+            WHEN x.daily_velocity IS NOT NULL AND x.daily_velocity > 0 THEN x.daily_velocity
+            ELSE COALESCE(cgn.daily_velocity, 0)
+          END,
+          destination_url = COALESCE(NULLIF(BTRIM(x.destination_url), ''), cgn.destination_url),
+          domain = COALESCE(NULLIF(BTRIM(x.domain), ''), cgn.domain),
           title = COALESCE(NULLIF(BTRIM(x.title), ''), cgn.title)
         FROM jsonb_to_recordset(${jsonbParam(dbSql, enrichedBatch)}) AS x(
-          seed_pin_id text, candidate_pin_id text, repins bigint, saves bigint, save_rate numeric, daily_velocity numeric, title text
+          seed_pin_id text, candidate_pin_id text, repins bigint, saves bigint, save_rate numeric,
+          daily_velocity numeric, destination_url text, domain text, title text
         )
         WHERE cgn.seed_pin_id = x.seed_pin_id
           AND cgn.candidate_pin_id = x.candidate_pin_id;

@@ -1,24 +1,29 @@
 /**
  * src/modules/pins/related-pin-tracker.mjs
  *
- * Zero-IDOR 1-Click `+ Track` service for Related Pins Graph candidates (`< 200 LOC`).
- * - Validates numeric Snowflake `seedPinId` & `candidatePinId`.
- * - Verifies caller workspace `wid` owns `seedPinId` AND owns a crawled graph seed edge
- *   `(seed_pin_id, candidate_pin_id)` in `candidate_graph_nodes` (`404 NOT_FOUND` otherwise).
- * - Attempts live Zero-Cookie hydration with safe non-fatal fallback to stored `candidate_graph_nodes`.
- * - Atomically upserts `universal_master_pins` + baseline `pins_daily_metrics` via `ingestPinsBatch`
- *   and enrolls `(wid, 'pin', candidatePinId)` into `workspace_watchlist`.
+ * Zero-IDOR 1-Click & Batch `+ Track` service for Related Pins Graph candidates (`< 280 LOC`).
+ * - Validates numeric Snowflake `seedPinId` & up to 250 `candidatePinIds` (plus optional `folderId`).
+ * - Verifies caller workspace `wid` owns `seedPinId` AND every candidate belongs to
+ *   `candidate_graph_nodes WHERE seed_pin_id = seedPinId` under caller's crawled seed (`404 NOT_FOUND`).
+ * - Batch-hydrates via 50-pin Zero-Cookie `fetchPinsBatchFromPidgets` (safe fallback to stored CGN).
+ * - Atomically persists `destination_url`/`domain` back to `candidate_graph_nodes`, upserts
+ *   `universal_master_pins` + baseline `pins_daily_metrics` via `ingestPinsBatch`, enrolls into
+ *   `workspace_watchlist`, and optionally enrolls into `campaign_tracked_pins` (`folder_id`).
  */
 
-import { runInTx } from '../../db/client.mjs';
-import { fetchPinHybrid } from '../../core/pinterest/index.mjs';
+import { jsonbParam, runInTx } from '../../db/client.mjs';
+import { fetchPinsBatchFromPidgets } from '../../core/pinterest/index.mjs';
+import { normalizeCleanDomain } from '../../domain/pin-intelligence.mjs';
+import { sanitizeDestinationUrl } from '../../domain/wire-sanitizer.mjs';
 import { checkPinterestCircuitBreaker } from '../../http/security-and-response.mjs';
-import { parsePositiveWorkspaceId } from '../workspaces/context.mjs';
+import { parsePositiveWorkspaceId, resolveVerifiedFolder } from '../workspaces/context.mjs';
 import { assertPinVisibleWithAnchor } from '../workspaces/ownership-sql.mjs';
 import { workspaceOwnsCrawledGraphSeedSql } from '../workspaces/seed-ownership-sql.mjs';
+import { enrollCampaignTrackedPinsTx } from '../keywords/campaign-enrollment.mjs';
 import { ingestPinsBatch } from './repository.mjs';
 
 const SNOWFLAKE_RE = /^\d{10,30}$/;
+const MAX_BATCH_TRACK_IDS = 250;
 
 function makeHttpError(status, code, message) {
   const err = new Error(message);
@@ -31,8 +36,12 @@ function makeHttpError(status, code, message) {
 function buildFallbackCandidatePin(row, cleanCandidateId) {
   const savesNum = row.saves != null && Number.isFinite(Number(row.saves)) ? Math.max(0, Number(row.saves)) : null;
   const repinsNum = row.repins != null && Number.isFinite(Number(row.repins)) ? Math.max(0, Number(row.repins)) : null;
-  const destUrl = typeof row.destination_url === 'string' ? row.destination_url.trim() : '';
-  const cleanDom = typeof row.domain === 'string' ? row.domain.trim() : '';
+  const destUrl = sanitizeDestinationUrl(typeof row.destination_url === 'string' ? row.destination_url.trim() : '') || '';
+  const cleanDom = normalizeCleanDomain(typeof row.domain === 'string' ? row.domain.trim() : '', {
+    strictFqdn: true,
+    excludeInternal: true,
+    fallbackUrl: destUrl
+  }) || '';
   const createdAt = row.pin_created_at ? (row.pin_created_at instanceof Date ? row.pin_created_at.toISOString() : String(row.pin_created_at)) : null;
 
   return {
@@ -58,56 +67,92 @@ function buildFallbackCandidatePin(row, cleanCandidateId) {
 }
 
 function mergeHydratedCandidatePin(fallbackPin, livePin, cleanCandidateId) {
-  if (!livePin || typeof livePin !== 'object') return fallbackPin;
+  if (!livePin || typeof livePin !== 'object' || livePin.is_missing || livePin.is_transient_error) {
+    return { payload: fallbackPin, hydrated: false };
+  }
   const liveSaves = livePin.save_count ?? livePin.saves ?? null;
   const liveRepins = livePin.repin_count ?? livePin.repins ?? null;
   const hasLiveSaves = liveSaves !== null && liveSaves !== undefined && Number.isFinite(Number(liveSaves));
   const hasLiveRepins = liveRepins !== null && liveRepins !== undefined && Number.isFinite(Number(liveRepins));
+  const liveDest = sanitizeDestinationUrl(livePin.destination_url || livePin.link || '') || fallbackPin.destination_url || '';
+  const liveDom = normalizeCleanDomain(livePin.clean_domain || livePin.domain || '', {
+    strictFqdn: true,
+    excludeInternal: true,
+    fallbackUrl: liveDest
+  }) || fallbackPin.domain || '';
 
   return {
-    ...fallbackPin,
-    ...livePin,
-    pin_id: cleanCandidateId,
-    title: (livePin.title && String(livePin.title).trim()) ? livePin.title : fallbackPin.title,
-    image_url: (livePin.image_url && String(livePin.image_url).trim()) ? livePin.image_url : fallbackPin.image_url,
-    dominant_color: (livePin.dominant_color && livePin.dominant_color !== '#888888') ? livePin.dominant_color : fallbackPin.dominant_color,
-    destination_url: (livePin.destination_url || livePin.link || fallbackPin.destination_url || ''),
-    domain: (livePin.domain || fallbackPin.domain || ''),
-    save_count: hasLiveSaves ? Math.max(0, Number(liveSaves)) : fallbackPin.save_count,
-    repin_count: hasLiveRepins ? Math.max(0, Number(liveRepins)) : fallbackPin.repin_count,
-    has_explicit_saves: hasLiveSaves || fallbackPin.has_explicit_saves,
-    has_explicit_repins: hasLiveRepins || fallbackPin.has_explicit_repins,
-    is_hydrated: true,
-    was_live_scraped: true
+    hydrated: true,
+    payload: {
+      ...fallbackPin,
+      ...livePin,
+      pin_id: cleanCandidateId,
+      title: (livePin.title && String(livePin.title).trim()) ? livePin.title : fallbackPin.title,
+      image_url: (livePin.image_url && String(livePin.image_url).trim()) ? livePin.image_url : fallbackPin.image_url,
+      dominant_color: (livePin.dominant_color && livePin.dominant_color !== '#888888') ? livePin.dominant_color : fallbackPin.dominant_color,
+      destination_url: liveDest,
+      domain: liveDom,
+      is_linkless: !liveDest && !liveDom,
+      save_count: hasLiveSaves ? Math.max(0, Number(liveSaves)) : fallbackPin.save_count,
+      repin_count: hasLiveRepins ? Math.max(0, Number(liveRepins)) : fallbackPin.repin_count,
+      has_explicit_saves: hasLiveSaves || fallbackPin.has_explicit_saves,
+      has_explicit_repins: hasLiveRepins || fallbackPin.has_explicit_repins,
+      is_hydrated: true,
+      was_live_scraped: true
+    }
   };
 }
 
-export async function trackRelatedPinCandidate({
+export async function trackRelatedPinCandidatesBatch({
   sql,
   seedPinId,
-  candidatePinId,
+  candidatePinIds = [],
+  folderId = null,
   workspaceId,
   env = null,
-  hydratePinFn = null
+  singleMode = false,
+  hydratePinFn = null,
+  batchHydrateFn = null
 } = {}) {
   const cleanSeedId = String(seedPinId || '').trim();
-  const cleanCandidateId = String(candidatePinId || '').trim();
   const wid = parsePositiveWorkspaceId(workspaceId);
-
   if (!SNOWFLAKE_RE.test(cleanSeedId)) {
     throw makeHttpError(400, 'INVALID_PIN_ID', 'Seed pin ID must be a valid numeric Snowflake identifier (10-30 digits).');
-  }
-  if (!SNOWFLAKE_RE.test(cleanCandidateId)) {
-    throw makeHttpError(400, 'BAD_REQUEST', 'candidate_pin_id must be a valid numeric Snowflake identifier (10-30 digits).');
   }
   if (!wid || typeof sql !== 'function') {
     throw makeHttpError(400, 'BAD_REQUEST', 'Valid workspace_id and database client are required.');
   }
 
+  const rawList = Array.isArray(candidatePinIds) ? candidatePinIds : [candidatePinIds];
+  if (rawList.length === 0) {
+    throw makeHttpError(400, 'BAD_REQUEST', 'Provide at least one valid numeric candidate_pin_id (10-30 digits).');
+  }
+  const normalizedIds = [];
+  for (const item of rawList) {
+    const s = (typeof item === 'string' || typeof item === 'number') ? String(item).trim() : '';
+    if (!SNOWFLAKE_RE.test(s)) {
+      throw makeHttpError(400, 'BAD_REQUEST', 'Every candidate_pin_id must be a valid numeric Snowflake identifier (10-30 digits).');
+    }
+    normalizedIds.push(s);
+  }
+  const cleanCandidateIds = Array.from(new Set(normalizedIds)).sort((a, b) => a.localeCompare(b));
+  if (cleanCandidateIds.length === 0 || cleanCandidateIds.length > MAX_BATCH_TRACK_IDS) {
+    throw makeHttpError(400, 'BAD_REQUEST', `Provide between 1 and ${MAX_BATCH_TRACK_IDS} unique candidate_pin_ids.`);
+  }
+
+  let fid = null;
+  if (folderId !== null && folderId !== undefined && folderId !== '') {
+    fid = Number(folderId);
+    if (!Number.isInteger(fid) || fid <= 0) {
+      throw makeHttpError(400, 'BAD_REQUEST', 'folder_id must be a positive integer.');
+    }
+    await resolveVerifiedFolder(sql, fid, wid);
+  }
+
   // 1. Fail-closed workspace ownership of seed pin
   await assertPinVisibleWithAnchor(sql, cleanSeedId, wid);
 
-  // 2. Zero-IDOR verification: caller workspace must own crawled graph seed AND edge (seed, candidate)
+  // 2. Zero-IDOR verification: every candidate MUST belong to candidate_graph_nodes under caller's crawled seed
   const edgeRows = await sql`
     SELECT
       cgn.seed_pin_id,
@@ -124,72 +169,163 @@ export async function trackRelatedPinCandidate({
       cgn.creator_username,
       cgn.creator_name,
       cgn.pin_created_at,
-      cgn.ocr_text,
-      cgn.provenance_engine
+      cgn.ocr_text
     FROM candidate_graph_nodes cgn
     WHERE cgn.seed_pin_id = ${cleanSeedId}
-      AND cgn.candidate_pin_id = ${cleanCandidateId}
-      AND ${workspaceOwnsCrawledGraphSeedSql(sql, wid, 'cgn.seed_pin_id')}
-    LIMIT 1;
+      AND cgn.candidate_pin_id = ANY(${cleanCandidateIds}::text[])
+      AND ${workspaceOwnsCrawledGraphSeedSql(sql, wid, 'cgn.seed_pin_id')};
   `;
-  const edgeRow = Array.isArray(edgeRows) ? (edgeRows[0] || null) : null;
-  if (!edgeRow) {
-    throw makeHttpError(404, 'NOT_FOUND', `Related candidate pin ${cleanCandidateId} not found under seed pin ${cleanSeedId} in this workspace.`);
+  const edgeById = new Map((Array.isArray(edgeRows) ? edgeRows : []).map((r) => [String(r.candidate_pin_id), r]));
+  const missingId = cleanCandidateIds.find((id) => !edgeById.has(id));
+  if (missingId) {
+    throw makeHttpError(404, 'NOT_FOUND', `Related candidate pin ${missingId} not found under seed pin ${cleanSeedId} in this workspace.`);
   }
 
-  // 3. Safe non-fatal Zero-Cookie hydration with fallback to stored candidate_graph_nodes
-  const fallbackPin = buildFallbackCandidatePin(edgeRow, cleanCandidateId);
-  let livePin = null;
-  let hydrated = false;
+  // 3. Safe non-fatal 50-pin Pidgets batch hydration (with legacy single-pin hydrator support)
+  let hydratedMap = new Map();
   try {
-    const cb = await checkPinterestCircuitBreaker(env, 'www');
-    if (!cb?.active) {
-      const hydrator = typeof hydratePinFn === 'function' ? hydratePinFn : fetchPinHybrid;
-      const liveOutcome = await hydrator(cleanCandidateId, { timeoutMs: 6000 });
-      if (liveOutcome?.ok && liveOutcome.pin) {
-        livePin = liveOutcome.pin;
-        hydrated = true;
+    if (typeof hydratePinFn === 'function' && cleanCandidateIds.length === 1) {
+      const outcome = await hydratePinFn(cleanCandidateIds[0], { timeoutMs: 6000 });
+      if (outcome?.ok && outcome.pin) hydratedMap.set(cleanCandidateIds[0], outcome.pin);
+    } else {
+      const cb = await checkPinterestCircuitBreaker(env, 'pidgets');
+      if (!cb?.active) {
+        const batchFn = typeof batchHydrateFn === 'function' ? batchHydrateFn : fetchPinsBatchFromPidgets;
+        const resMap = await batchFn(cleanCandidateIds, { timeoutMs: 8000 });
+        if (resMap instanceof Map) hydratedMap = resMap;
       }
     }
   } catch (_) {
     // Non-fatal: fallback safely to candidate_graph_nodes metadata
   }
 
-  const ingestPayload = mergeHydratedCandidatePin(fallbackPin, livePin, cleanCandidateId);
-  const cleanNotes = String(ingestPayload.title || '').trim().slice(0, 140);
+  const ingestPayloads = [];
+  const cgnBackfillRows = [];
+  const watchlistNotes = [];
+  let hydratedCount = 0;
 
-  // 4. Atomic ingestion into UMP + baseline pins_daily_metrics + workspace_watchlist enrollment
+  for (const cid of cleanCandidateIds) {
+    const edgeRow = edgeById.get(cid);
+    const fallbackPin = buildFallbackCandidatePin(edgeRow, cid);
+    const livePin = hydratedMap.get(cid) || null;
+    const { payload, hydrated } = mergeHydratedCandidatePin(fallbackPin, livePin, cid);
+    if (hydrated) {
+      hydratedCount += 1;
+      if (payload.destination_url || payload.domain || payload.save_count !== null || payload.repin_count !== null) {
+        cgnBackfillRows.push({
+          seed_pin_id: cleanSeedId,
+          candidate_pin_id: cid,
+          destination_url: payload.destination_url || '',
+          domain: payload.domain || '',
+          saves: payload.save_count,
+          repins: payload.repin_count
+        });
+      }
+    }
+    ingestPayloads.push(payload);
+    watchlistNotes.push(String(payload.title || '').trim().slice(0, 140));
+  }
+
+  // 4. Atomic ingestion into CGN backfill + UMP + baseline pins_daily_metrics + workspace_watchlist (+ optional campaign)
+  let alreadyTrackedCount = 0;
   await runInTx(sql, async (tx) => {
-    await ingestPinsBatch(tx, [ingestPayload], {
+    const existingWl = await tx`
+      SELECT entity_key
+      FROM workspace_watchlist
+      WHERE workspace_id = ${wid}
+        AND entity_type = 'pin'
+        AND entity_key = ANY(${cleanCandidateIds}::text[])
+        AND is_paused = FALSE;
+    `;
+    const alreadySet = new Set((Array.isArray(existingWl) ? existingWl : []).map((r) => String(r?.entity_key || '').trim()));
+    alreadyTrackedCount = cleanCandidateIds.filter((id) => alreadySet.has(id)).length;
+
+    if (cgnBackfillRows.length > 0) {
+      await tx`
+        UPDATE candidate_graph_nodes cgn
+        SET
+          destination_url = COALESCE(NULLIF(BTRIM(x.destination_url), ''), cgn.destination_url),
+          domain = COALESCE(NULLIF(BTRIM(x.domain), ''), cgn.domain),
+          saves = COALESCE(x.saves, cgn.saves),
+          repins = COALESCE(x.repins, cgn.repins)
+        FROM jsonb_to_recordset(${jsonbParam(tx, cgnBackfillRows)}) AS x(
+          seed_pin_id text, candidate_pin_id text, destination_url text, domain text, saves bigint, repins bigint
+        )
+        WHERE cgn.seed_pin_id = x.seed_pin_id
+          AND cgn.candidate_pin_id = x.candidate_pin_id;
+      `;
+    }
+
+    await ingestPinsBatch(tx, ingestPayloads, {
       inTransaction: true,
       skipSerpUpsert: true,
       pillar: 'related_pins',
-      isLiveSync: hydrated
+      isLiveSync: hydratedCount > 0
     });
 
     await tx`
       INSERT INTO workspace_watchlist (
         workspace_id, entity_type, entity_key,
         sweep_mode, is_paused, notes, created_at, updated_at
-      ) VALUES (
-        ${wid}, 'pin', ${cleanCandidateId},
-        'metrics_only', FALSE, ${cleanNotes}, NOW(), NOW()
       )
+      SELECT
+        ${wid}, 'pin', t.pin_id,
+        'metrics_only', FALSE, t.notes, NOW(), NOW()
+      FROM UNNEST(${cleanCandidateIds}::text[], ${watchlistNotes}::text[]) AS t(pin_id, notes)
+      ORDER BY t.pin_id ASC
       ON CONFLICT (workspace_id, entity_type, entity_key) DO UPDATE SET
         is_paused = FALSE,
         notes = CASE WHEN workspace_watchlist.notes = '' THEN EXCLUDED.notes ELSE workspace_watchlist.notes END,
         updated_at = NOW()
       RETURNING id;
     `;
+
+    if (fid !== null) {
+      await enrollCampaignTrackedPinsTx(tx, {
+        folderId: fid,
+        workspaceId: wid,
+        pinIds: cleanCandidateIds,
+        sourceType: 'related',
+        sourceRef: `seed:${cleanSeedId}`
+      });
+    }
   });
 
+  const newlyTrackedCount = Math.max(0, cleanCandidateIds.length - alreadyTrackedCount);
+  const singleId = singleMode && cleanCandidateIds.length === 1 ? cleanCandidateIds[0] : null;
   return {
     success: true,
     seed_pin_id: cleanSeedId,
-    pin_id: cleanCandidateId,
-    has_dossier: true,
-    is_watchlisted: true,
-    hydrated,
-    dossier_url: `/pin/${encodeURIComponent(cleanCandidateId)}`
+    tracked_pin_ids: cleanCandidateIds,
+    newly_tracked_count: newlyTrackedCount,
+    already_tracked_count: alreadyTrackedCount,
+    ...(singleId ? {
+      pin_id: singleId,
+      has_dossier: true,
+      is_watchlisted: true,
+      hydrated: hydratedCount > 0,
+      dossier_url: `/pin/${encodeURIComponent(singleId)}`
+    } : {})
   };
+}
+
+export async function trackRelatedPinCandidate({
+  sql,
+  seedPinId,
+  candidatePinId,
+  folderId = null,
+  workspaceId,
+  env = null,
+  hydratePinFn = null
+} = {}) {
+  return trackRelatedPinCandidatesBatch({
+    sql,
+    seedPinId,
+    candidatePinIds: [candidatePinId],
+    folderId,
+    workspaceId,
+    env,
+    singleMode: true,
+    hydratePinFn
+  });
 }

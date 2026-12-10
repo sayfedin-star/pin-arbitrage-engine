@@ -9,11 +9,47 @@
 import { parseJsonArray } from '../../utils.mjs';
 import { slugifyInterestTerm } from '../../domain/interest-slug.mjs';
 import { decodeHtmlEntities, toSafePrimitiveString } from '../../domain/normalizers.mjs';
+import { sanitizeHttpUrl } from '../../domain/wire-sanitizer.mjs';
 import { normalizeTaxonomyBreadcrumbLinks } from '../../domain/taxonomy-tree.mjs';
+
+const IDEAS_URL_RE = /^https:\/\/(?:[a-z0-9-]+\.)?pinterest\.(?:com|co\.[a-z]{2}|com\.[a-z]{2}|[a-z]{2,3})\/ideas\//i;
+const NUMERIC_ID_RE = /^[1-9]\d{0,29}$/;
 
 function toNonNegInt(val) {
   const n = Number(val);
   return Number.isFinite(n) && n > 0 ? Math.round(n) : 0;
+}
+
+function resolveHonestSearchVolume(payload, entry) {
+  const raw = payload.internal_search_count !== undefined
+    ? payload.internal_search_count
+    : (payload.search_volume !== undefined
+      ? payload.search_volume
+      : (entry.internal_search_count !== undefined ? entry.internal_search_count : entry.search_volume));
+  if (raw === null || raw === undefined || (typeof raw === 'string' && raw.trim() === '')) return null;
+  const n = Number(raw);
+  if (!Number.isFinite(n) || n < 0) return null;
+  const rounded = Math.round(n);
+  if (rounded > 0) return rounded;
+  return (payload.has_explicit_volume === true || entry.has_explicit_volume === true) ? 0 : null;
+}
+
+function resolvePinCategoryIdeaUrl(payload, linkedItem, slug, interestId) {
+  for (const cand of [payload?.canonical_url, payload?.idea_url, payload?.url, linkedItem?.url]) {
+    if (typeof cand !== 'string' || !cand.trim()) continue;
+    const safe = sanitizeHttpUrl(cand.trim(), { pinterestBase: true });
+    if (safe && IDEAS_URL_RE.test(safe)) {
+      return (safe.includes('?') || safe.includes('#') || safe.endsWith('/')) ? safe : `${safe}/`;
+    }
+  }
+  const urlSlug = slugifyInterestTerm(payload?.url_name || '') || slug;
+  if (!urlSlug) return null;
+  const cleanId = (interestId && NUMERIC_ID_RE.test(interestId))
+    ? interestId
+    : (linkedItem?.idea_id && NUMERIC_ID_RE.test(String(linkedItem.idea_id)) ? String(linkedItem.idea_id) : null);
+  return cleanId
+    ? `https://www.pinterest.com/ideas/${urlSlug}/${cleanId}/`
+    : `https://www.pinterest.com/ideas/${urlSlug}/`;
 }
 
 function extractEntryRawCrumbs(payload) {
@@ -215,4 +251,108 @@ export function buildDominantCategoryTrees({
   }
 
   return [];
+}
+
+/**
+ * Builds canonical `dossier.seo.pin_category_rows` for single-pin category bubbles:
+ * `{ term, recurrence_count, taxonomy_status ('mapped'|'unmapped'|'pending'), search_volume, breadcrumbs, idea_url }`.
+ * Mapped terms with null search_volume strictly emit `taxonomy_status: 'mapped'` (never `'pending'`).
+ */
+export function buildPinCategoryRows({
+  taxonomyCacheRows = null,
+  visualAnnotations = [],
+  detailedAnnotations = []
+} = {}) {
+  const cacheRows = parseJsonArray(taxonomyCacheRows);
+  const cacheBySlug = new Map();
+  for (const entry of cacheRows) {
+    if (!entry || typeof entry !== 'object') continue;
+    const payload = (entry.payload && typeof entry.payload === 'object' && !Array.isArray(entry.payload))
+      ? entry.payload
+      : entry;
+    const slug = slugifyInterestTerm(entry.filter_key || payload.url_name || payload.key || payload.annotation || '');
+    if (slug && !cacheBySlug.has(slug)) {
+      cacheBySlug.set(slug, { entry, payload });
+    }
+  }
+
+  const linkedByLower = new Map();
+  for (const item of (Array.isArray(detailedAnnotations) ? detailedAnnotations : [])) {
+    if (!item || typeof item !== 'object') continue;
+    const name = decodeHtmlEntities(toSafePrimitiveString(item.name || '')).trim();
+    if (name && !linkedByLower.has(name.toLowerCase())) {
+      linkedByLower.set(name.toLowerCase(), item);
+    }
+  }
+
+  const rows = [];
+  const seenSlugs = new Set();
+  const buildRow = (term, slug, cached) => {
+    const linked = linkedByLower.get(term.toLowerCase()) || null;
+    if (!cached) {
+      return {
+        term,
+        recurrence_count: 1,
+        taxonomy_status: 'pending',
+        search_volume: null,
+        breadcrumbs: [],
+        idea_url: linked?.url ? resolvePinCategoryIdeaUrl(null, linked, slug, null) : null
+      };
+    }
+    const { entry, payload } = cached;
+    const rawStatus = toSafePrimitiveString(payload.taxonomy_status ?? entry.taxonomy_status ?? '').trim().toLowerCase();
+    const isExplicitUnmapped = payload.mapped === false || entry.mapped === false || rawStatus === 'unmapped' || rawStatus === 'not_found';
+    const links = normalizeTaxonomyBreadcrumbLinks(extractEntryRawCrumbs(payload));
+    let breadcrumbs = links.map((l) => l.name);
+    if (breadcrumbs.length > 0 && slug && slugifyInterestTerm(breadcrumbs[breadcrumbs.length - 1]) === slug) {
+      breadcrumbs = breadcrumbs.slice(0, -1);
+    }
+    const rawId = toSafePrimitiveString(payload.id || payload.interest_id || entry.interest_id || '').trim();
+    const interestId = rawId && rawId !== '0' ? rawId : null;
+    const searchVolume = resolveHonestSearchVolume(payload, entry);
+    const hasMappedSignal = Boolean(
+      payload.mapped === true ||
+      entry.mapped === true ||
+      payload.has_taxonomy === true ||
+      rawStatus === 'mapped' ||
+      breadcrumbs.length > 0 ||
+      interestId ||
+      searchVolume !== null ||
+      (typeof payload.canonical_url === 'string' && IDEAS_URL_RE.test(payload.canonical_url)) ||
+      (typeof payload.url_name === 'string' && payload.url_name.trim().length > 0)
+    );
+    const taxonomyStatus = isExplicitUnmapped ? 'unmapped' : (hasMappedSignal ? 'mapped' : 'unmapped');
+    const ideaUrl = taxonomyStatus === 'mapped'
+      ? resolvePinCategoryIdeaUrl(payload, linked, slug, interestId)
+      : null;
+    return {
+      term,
+      recurrence_count: 1,
+      taxonomy_status: taxonomyStatus,
+      search_volume: searchVolume,
+      breadcrumbs,
+      idea_url: ideaUrl
+    };
+  };
+
+  for (const rawTerm of (Array.isArray(visualAnnotations) ? visualAnnotations : [])) {
+    const term = decodeHtmlEntities(toSafePrimitiveString(rawTerm)).trim();
+    if (!term) continue;
+    const slug = slugifyInterestTerm(term) || term.toLowerCase();
+    if (seenSlugs.has(slug)) continue;
+    seenSlugs.add(slug);
+    rows.push(buildRow(term, slug, cacheBySlug.get(slug) || null));
+  }
+
+  for (const [slug, cached] of cacheBySlug.entries()) {
+    if (seenSlugs.has(slug)) continue;
+    const term = decodeHtmlEntities(toSafePrimitiveString(
+      cached.payload.annotation || cached.payload.key || cached.payload.name || cached.entry.filter_key || ''
+    )).trim();
+    if (!term) continue;
+    seenSlugs.add(slug);
+    rows.push(buildRow(term, slug, cached));
+  }
+
+  return rows;
 }
