@@ -125,7 +125,10 @@ export function getRadarPulsePanelHtml() {
                                 <template x-if="pinKeywordSlug(p)">
                                   <a :href="'/keywords/' + encodeURIComponent(pinKeywordSlug(p))" class="font-medium text-slate-700 dark:text-slate-300 hover:text-slate-900 dark:hover:text-slate-100 hover:underline truncate max-w-[220px] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-slate-500 rounded" x-text="pinKeywordLabel(p)"></a>
                                 </template>
-                                <template x-if="!pinKeywordSlug(p)">
+                                <template x-if="!pinKeywordSlug(p) && pinKeywordLabel(p)">
+                                  <span class="inline-flex items-center px-1.5 py-0.5 rounded bg-slate-100 dark:bg-slate-800 border border-slate-200 dark:border-slate-700 text-[10px] font-medium text-slate-600 dark:text-slate-300 truncate max-w-[220px]" title="Historical seed query (not actively tracked in this workspace)" x-text="pinKeywordLabel(p)"></span>
+                                </template>
+                                <template x-if="!pinKeywordSlug(p) && !pinKeywordLabel(p)">
                                   <span class="text-slate-500 dark:text-slate-400" x-text="'Pin #' + p.pin_id"></span>
                                 </template>
                                 <template x-if="pinRankLabel(p)">

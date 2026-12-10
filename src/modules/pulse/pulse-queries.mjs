@@ -76,9 +76,10 @@ export async function queryActiveSerp(sql, folderIdNum, workspaceId = 1) {
       tk.category AS keyword_category,
       COALESCE(kwf.folders, '[]'::jsonb) AS folders,
       ksp.pin_id,
-      LEAST(NULLIF(ksp.rank_position, 0), NULLIF(ksp.guest_rank_position, 0)) AS rank_position,
-      LEAST(NULLIF(ksp.prev_rank_position, 0), NULLIF(ksp.prev_guest_rank_position, 0)) AS prev_rank_position,
-      ksp.guest_rank_position,
+      NULLIF(ksp.rank_position, 0) AS rank_position,
+      NULLIF(ksp.prev_rank_position, 0) AS prev_rank_position,
+      NULLIF(ksp.guest_rank_position, 0) AS guest_rank_position,
+      NULLIF(ksp.prev_guest_rank_position, 0) AS prev_guest_rank_position,
       ksp.serp_presence,
       COALESCE(NULLIF(ump.title, ''), '') AS title,
       COALESCE(NULLIF(ump.domain, ''), '') AS domain,
@@ -136,7 +137,7 @@ export async function queryActiveSerp(sql, folderIdNum, workspaceId = 1) {
             AND kf_scope.workspace_id = ${wid}
         )
       )
-    ORDER BY ${anchor.velocityExpr} DESC NULLS LAST, ump.save_count DESC NULLS LAST
+    ORDER BY COALESCE(NULLIF(ksp.rank_position, 0), 999999) ASC, COALESCE(NULLIF(ksp.guest_rank_position, 0), 999999) ASC, ump.daily_save_velocity DESC NULLS LAST, ksp.pin_id ASC
     LIMIT 2500;
   `;
   const rows = await execComposedSql(sql, q.strings, ...q.values);
@@ -170,15 +171,17 @@ export async function queryCampaignTrackedPins(sql, folderIdNum, workspaceId = 1
       GROUP BY ctp.pin_id
     )
     SELECT
-      NULL::int AS keyword_id,
-      COALESCE(tf.seed_query, '') AS keyword_text,
-      NULL::text AS keyword_slug,
-      ''::text AS keyword_category,
+      tk.id::int AS keyword_id,
+      COALESCE(BTRIM(tf.seed_query), '') AS keyword_text,
+      CASE WHEN tk.id IS NOT NULL THEN tk.canonical_keyword ELSE NULL::text END AS keyword_slug,
+      COALESCE(NULLIF(tk.category, ''), '')::text AS keyword_category,
       COALESCE(tf.folders, '[]'::jsonb) AS folders,
       COALESCE(tf.tracked_sources, ARRAY[]::text[]) AS tracked_sources,
       tf.pin_id,
       NULL::int AS rank_position,
       NULL::int AS prev_rank_position,
+      NULL::int AS guest_rank_position,
+      NULL::int AS prev_guest_rank_position,
       COALESCE(NULLIF(ump.title, ''), '') AS title,
       COALESCE(NULLIF(ump.domain, ''), '') AS domain,
       ump.clean_domain,
@@ -202,6 +205,26 @@ export async function queryCampaignTrackedPins(sql, folderIdNum, workspaceId = 1
       COALESCE(ump.last_scraped_at, ump.updated_at, tf.added_at) AS crawled_at
     FROM tracked_folders tf
     JOIN universal_master_pins ump ON ump.pin_id = tf.pin_id
+    LEFT JOIN LATERAL (
+      SELECT tk_m.id, tk_m.canonical_keyword, tk_m.category
+      FROM tracked_keywords tk_m
+      WHERE tf.seed_query IS NOT NULL
+        AND LOWER(BTRIM(tk_m.keyword)) = LOWER(BTRIM(tf.seed_query))
+        AND (
+          EXISTS (
+            SELECT 1 FROM workspace_keywords wk_m
+            WHERE wk_m.workspace_id = ${wid} AND wk_m.keyword_id = tk_m.id AND wk_m.is_active = TRUE
+          )
+          OR EXISTS (
+            SELECT 1 FROM keyword_folder_items kfi_m
+            JOIN keyword_folders kf_m ON kf_m.id = kfi_m.folder_id
+            WHERE kfi_m.workspace_id = ${wid} AND kf_m.workspace_id = ${wid}
+              AND kfi_m.keyword_id = tk_m.id AND kfi_m.is_active = TRUE
+          )
+        )
+      ORDER BY tk_m.id ASC
+      LIMIT 1
+    ) tk ON TRUE
     ${anchor.joinLateralSql}
     WHERE COALESCE(ump.is_repin, FALSE) = FALSE
     ORDER BY ${anchor.velocityExpr} DESC NULLS LAST, ${anchor.deltaSaves24hExpr} DESC NULLS LAST, ump.save_count DESC NULLS LAST
