@@ -226,6 +226,15 @@ describe('50B. Lean SQL, Server TTL Cache, O(1) Paginated Branch Pins & Zero-Rou
     assert.ok(vm.campTaxExplorerRows[0]._crumbs.length > 0);
     assert.ok(vm.campTaxCapsules.some((c) => c.name === 'Food') && vm.campTaxCapsules.some((c) => c.name === 'Standalone') && vm.campTaxCapsules.some((c) => c.name === 'Pending / Unmapped'));
 
+    const foodCap = vm.campTaxCapsules.find((c) => c.name === 'Food');
+    const xForScopeProxy = new Proxy(Object.create(vm), {});
+    vm.campTaxClickCapsule.call(xForScopeProxy, foodCap);
+    assert.deepEqual(
+      [Array.from(xForScopeProxy.campTaxCapsules, (c) => c.name), xForScopeProxy.campTaxExplorerTotal, xForScopeProxy.campTaxBranchPinsBadgeCount()],
+      [['Baking', 'Dinner'], 60, 191],
+      'Alpine 3 x-for mergeProxies this-rebinding must retain per-instance non-reactive taxonomy store'
+    );
+
     vm.campTaxSelectTree('Food');
     assert.deepEqual([Array.from(vm.campTaxCapsules, (c) => c.name), vm.campTaxBranchPinsBadgeCount()], [['Baking', 'Dinner'], 191]);
     vm.campTaxSelectTree('Food > Baking');

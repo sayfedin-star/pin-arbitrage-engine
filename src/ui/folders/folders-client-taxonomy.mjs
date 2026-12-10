@@ -35,11 +35,9 @@ ${getTaxonomyTreeClientMembers()},
         _campTaxReqGate: null, _campTaxBranchPinsSeq: 0,
 
         _campTaxGetStore: (() => {
-          const _campTaxStore = new WeakMap();
-          return function _campTaxGetStore() {
-            const host = (typeof Alpine !== 'undefined' && typeof Alpine.raw === 'function') ? Alpine.raw(this) : this;
-            let st = _campTaxStore.get(host);
-            if (!st) { st = { allRows: [], filteredRows: [], hierarchy: { roots: [], top_niches: [], standalone: null }, nodeMap: new Map(), pinsCache: new Map(), surface: '' }; _campTaxStore.set(host, st); }
+          let st = null;
+          return () => {
+            if (!st) st = { allRows: [], filteredRows: [], hierarchy: { roots: [], top_niches: [], standalone: null }, nodeMap: new Map(), pinsCache: new Map(), surface: '' };
             return st;
           };
         })(),
