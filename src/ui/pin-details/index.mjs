@@ -8,6 +8,7 @@ import { getPinDetailsOverviewHtml } from './view-overview.mjs';
 import { getPinDetailsLedgerAndRankingsHtml } from './view-ledger-rankings.mjs';
 import { getPinDetailsIntelligenceHtml } from './view-intelligence.mjs';
 import { getPinDetailsRelatedPinsHtml, getPinDetailsCampaignModalHtml } from './view-related-pins.mjs';
+import { renderCreatorVisualFeedModal } from '../shared/creator-visual-feed-modal.mjs';
 import { renderClientJsScriptTag, renderPageBootstrapScript } from '../client-assets.mjs';
 import { escapeHtml, renderSharedDocumentHead, compactHtmlFragment } from '../shared-head.mjs';
 
@@ -203,62 +204,7 @@ function getPinDetailsBodyHtml(safePinId) {
           <svg class="w-3.5 h-3.5 animate-spin text-slate-500" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M21 12a9 9 0 1 1-6.219-8.56"/></svg>
           <span class="hidden sm:inline">Refreshing...</span>
         </div>
-      </template>
-
-      <!-- Uniform Calm Slate Pin Watchlist Toggle -->
-      <button
-        type="button"
-        @click="savePinToWatchlist()"
-        :disabled="v4WatchlistBusy"
-        :aria-pressed="isWatchlisted ? 'true' : 'false'"
-        :data-watchlisted="isWatchlisted ? 'true' : 'false'"
-        :class="isWatchlisted
-          ? 'bg-slate-100 dark:bg-slate-800 border-slate-300 dark:border-slate-700 text-slate-900 dark:text-slate-100'
-          : 'bg-white dark:bg-slate-900 border-slate-200 dark:border-slate-800 text-slate-700 dark:text-slate-200 hover:bg-slate-100 dark:hover:bg-slate-800'"
-        class="inline-flex h-9 items-center gap-1.5 px-3 rounded-xl border text-xs font-semibold transition shadow-2xs cursor-pointer disabled:opacity-50 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-slate-500"
-        :title="isWatchlisted ? 'Remove pin from Watchlist' : 'Add pin to Watchlist'"
-      >
-        <svg class="w-3.5 h-3.5 shrink-0" viewBox="0 0 24 24" :fill="isWatchlisted ? 'currentColor' : 'none'" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="m19 21-7-4-7 4V5a2 2 0 0 1 2-2h10a2 2 0 0 1 2 2v16z"/></svg>
-        <span class="hidden md:inline" x-text="v4WatchlistBusy ? (isWatchlisted ? 'Removing...' : 'Saving...') : (isWatchlisted ? 'Watchlisted' : '+ Watchlist')"></span>
-      </button>
-
-      <!-- Uniform Calm Slate Campaigns (N) -->
-      <button
-        type="button"
-        @click="openV4CampaignModal()"
-        :aria-pressed="isInCampaign ? 'true' : 'false'"
-        :data-in-campaign="isInCampaign ? 'true' : 'false'"
-        class="${headerBtnCls} cursor-pointer"
-        title="Manage campaign memberships"
-      >
-        <svg class="w-3.5 h-3.5 shrink-0 text-slate-500 dark:text-slate-400" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M20 20a2 2 0 0 0 2-2V8a2 2 0 0 0-2-2h-7.9a2 2 0 0 1-1.69-.9L9.6 3.9A2 2 0 0 0 7.93 3H4a2 2 0 0 0-2 2v13a2 2 0 0 0 2 2Z"/></svg>
-        <span class="hidden md:inline" x-text="campaignButtonLabel">Campaigns</span>
-      </button>
-
-      <!-- Uniform Calm Slate Open on Pinterest -->
-      <a
-        :href="'https://www.pinterest.com/pin/' + pinId + '/'"
-        target="_blank"
-        rel="noopener noreferrer"
-        class="hidden sm:inline-flex h-9 items-center gap-1.5 px-3 rounded-xl border border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-900 hover:bg-slate-100 dark:hover:bg-slate-800 text-slate-700 dark:text-slate-200 text-xs font-semibold transition shadow-2xs focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-slate-500"
-        title="Open pin on Pinterest"
-      >
-        <span>Open on Pinterest</span>
-        <svg class="w-3.5 h-3.5 text-slate-400 shrink-0" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M7 17 17 7"/><path d="M7 7h10v10"/></svg>
-      </a>
-
-      <!-- Uniform Calm Slate Remove Action -->
-      <button
-        type="button"
-        @click="requestPurgePin()"
-        :disabled="isDeleting"
-        class="inline-flex h-9 items-center gap-1.5 px-3 rounded-xl border border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-900 hover:bg-slate-100 dark:hover:bg-slate-800 text-slate-600 dark:text-slate-300 hover:text-slate-900 dark:hover:text-white text-xs font-semibold transition shadow-2xs cursor-pointer disabled:opacity-50 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-slate-500"
-        title="Remove pin from this workspace"
-        aria-label="Remove pin"
-      >
-        <svg class="w-3.5 h-3.5 shrink-0" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M3 6h18"/><path d="M19 6v14c0 1-1 2-2 2H7c-1 0-2-1-2-2V6"/><path d="M8 6V4c0-1 1-2 2-2h4c1 0 2 1 2 2v2"/></svg>
-        <span class="hidden sm:inline">Remove</span>
-      </button>`;
+      </template>`;
 
   return `
 <body x-cloak class="bg-slate-50 text-slate-900 dark:bg-slate-950 dark:text-slate-100 min-h-screen antialiased flex flex-col font-sans transition-colors duration-150" x-data="pinDetailApp('${safePinId}')">
@@ -402,5 +348,6 @@ function getPinDetailsBodyHtml(safePinId) {
   </main>
 
   ${getPinDetailsCampaignModalHtml()}
+  ${renderCreatorVisualFeedModal()}
   `;
 }

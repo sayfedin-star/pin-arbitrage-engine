@@ -105,34 +105,71 @@ export function getPinDetailsOverviewHtml() {
           </div>
         </template>
 
-        <!-- Dominant Category Tree Breadcrumbs -->
-        <template x-if="getDominantCategoryTrees().length > 0">
-          <div class="space-y-1.5 pt-1" data-testid="dominant-category-tree">
-            <div class="text-[10px] font-semibold uppercase tracking-wider text-slate-500 dark:text-slate-400">Category Tree</div>
-            <div class="space-y-1.5">
-              <template x-for="(tree, ti) in getDominantCategoryTrees().slice(0, 4)" :key="tree.path_text || ti">
-                <div class="flex items-center justify-between gap-2 flex-wrap px-3 py-1.5 rounded-xl border border-slate-200 dark:border-slate-800 bg-slate-50/80 dark:bg-slate-950/60 text-[11.5px]">
-                  <div class="flex items-center gap-1 flex-wrap min-w-0">
-                    <template x-for="(seg, si) in (tree.path || [])" :key="si">
-                      <span class="inline-flex items-center gap-1">
-                        <template x-if="si > 0">
-                          <span class="text-slate-400 dark:text-slate-600" aria-hidden="true">/</span>
-                        </template>
-                        <span :class="si === (tree.path.length - 1) ? 'font-semibold text-slate-900 dark:text-slate-100' : 'text-slate-600 dark:text-slate-300'" x-text="decodeText(seg)"></span>
-                      </span>
-                    </template>
-                  </div>
-                  <div class="flex items-center gap-1.5 shrink-0 font-mono tabular-nums text-[10px] text-slate-500 dark:text-slate-400">
-                    <template x-if="(tree.matched_annotations || []).length > 0">
-                      <span class="px-1.5 py-0.5 rounded bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-700 text-slate-700 dark:text-slate-300" x-text="tree.hit_count + (tree.hit_count === 1 ? ' tag' : ' tags')"></span>
-                    </template>
-                    <template x-if="Number(tree.max_search_volume || 0) > 0">
-                      <span x-text="formatNumber(tree.max_search_volume) + ' vol'"></span>
-                    </template>
-                  </div>
-                </div>
+        <!-- Interactive Single-Pin Category Bubbles & Progressive Breadcrumbs -->
+        <template x-if="pinTaxHasHierarchy">
+          <div class="space-y-2 pt-1" data-testid="dominant-category-tree">
+            <div class="flex items-center justify-between gap-2 flex-wrap">
+              <nav aria-label="Pin category hierarchy breadcrumb" class="flex items-center gap-1 flex-wrap text-[11px]">
+                <span class="text-[10px] font-semibold uppercase tracking-wider text-slate-500 dark:text-slate-400 mr-1">Categories</span>
+                <button
+                  type="button"
+                  @click="pinTaxResetFilter()"
+                  :aria-current="!pinTaxTreeFilter ? 'page' : null"
+                  :class="!pinTaxTreeFilter
+                    ? 'bg-slate-900 text-white dark:bg-slate-100 dark:text-slate-900 font-semibold'
+                    : 'text-slate-600 dark:text-slate-400 hover:text-slate-900 dark:hover:text-white hover:bg-slate-100 dark:hover:bg-slate-800'"
+                  class="px-2 py-0.5 rounded-md transition cursor-pointer focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-slate-500"
+                >All Categories</button>
+                <template x-for="crumb in pinTaxBreadcrumbs" :key="crumb.path">
+                  <span class="inline-flex items-center gap-1">
+                    <svg class="w-3 h-3 text-slate-400 dark:text-slate-600 shrink-0" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="m9 18 6-6-6-6"/></svg>
+                    <button
+                      type="button"
+                      @click="pinTaxJumpToBreadcrumb(crumb.path)"
+                      :aria-current="crumb.isCurrent ? 'page' : null"
+                      :class="crumb.isCurrent
+                        ? 'bg-slate-900 text-white dark:bg-slate-100 dark:text-slate-900 font-semibold'
+                        : 'text-slate-700 dark:text-slate-300 hover:bg-slate-100 dark:hover:bg-slate-800'"
+                      class="px-2 py-0.5 rounded-md transition max-w-[180px] truncate cursor-pointer focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-slate-500"
+                      x-text="crumb.name"
+                    ></button>
+                  </span>
+                </template>
+              </nav>
+              <button
+                type="button"
+                x-show="pinTaxTreeFilter"
+                x-cloak
+                @click="pinTaxResetFilter()"
+                class="text-[11px] font-semibold text-slate-600 dark:text-slate-300 hover:text-slate-900 dark:hover:text-white underline cursor-pointer focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-slate-500 rounded px-1"
+              >Reset</button>
+            </div>
+
+            <div x-show="pinTaxBubbles.length > 0" class="flex items-center gap-2 flex-wrap" role="group" aria-label="Pin category bubbles">
+              <template x-for="cap in pinTaxBubbles" :key="cap.path">
+                <button
+                  type="button"
+                  @click="pinTaxClickBubble(cap)"
+                  :aria-pressed="pinTaxTreeFilter === cap.path ? 'true' : 'false'"
+                  :title="cap.path"
+                  :class="pinTaxTreeFilter === cap.path
+                    ? 'bg-slate-900 text-white border-slate-900 dark:bg-slate-100 dark:text-slate-900 dark:border-slate-100'
+                    : 'bg-slate-50 dark:bg-slate-950/70 text-slate-800 dark:text-slate-200 border-slate-200 dark:border-slate-700 hover:border-slate-400 dark:hover:border-slate-500 hover:bg-slate-100 dark:hover:bg-slate-800'"
+                  class="px-3 py-1.5 rounded-full text-xs border transition inline-flex items-center gap-1.5 cursor-pointer focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-slate-500"
+                >
+                  <span class="font-semibold truncate max-w-[190px]" x-text="cap.name"></span>
+                  <span class="text-[10.5px] font-mono tabular-nums opacity-75" x-text="formatPinTaxTagCount(cap.tag_count)"></span>
+                  <span class="text-[10.5px] font-mono tabular-nums opacity-75" aria-hidden="true">&middot;</span>
+                  <span class="text-[10.5px] font-mono tabular-nums opacity-85" x-text="formatPinTaxBubbleVol(cap)"></span>
+                  <template x-if="(cap.child_count || 0) > 0">
+                    <svg class="w-3 h-3 opacity-60 shrink-0" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="m9 18 6-6-6-6"/></svg>
+                  </template>
+                </button>
               </template>
             </div>
+            <p x-show="pinTaxTreeFilter && pinTaxBubbles.length === 0" class="text-[11px] text-slate-500 dark:text-slate-400">
+              Leaf category &mdash; filtering Vision Tags and Volume inspection below.
+            </p>
           </div>
         </template>
 
@@ -140,7 +177,12 @@ export function getPinDetailsOverviewHtml() {
         <template x-if="activeLiveTags().length > 0">
           <div class="space-y-2 pt-1">
             <div class="flex items-center justify-between gap-2 flex-wrap">
-              <span class="text-[10px] font-semibold uppercase tracking-wider text-slate-500 dark:text-slate-400">Vision Tags</span>
+              <div class="flex items-center gap-2 flex-wrap">
+                <span class="text-[10px] font-semibold uppercase tracking-wider text-slate-500 dark:text-slate-400">Vision Tags</span>
+                <template x-if="pinTaxTreeFilter">
+                  <span class="inline-flex items-center gap-1 px-2 py-0.5 rounded-md text-[10px] font-mono tabular-nums bg-slate-100 dark:bg-slate-800 border border-slate-200 dark:border-slate-700 text-slate-700 dark:text-slate-300" x-text="visibleLiveTags().length + ' / ' + activeLiveTags().length"></span>
+                </template>
+              </div>
               <button
                 type="button"
                 @click="toggleAnnotationsIntel()"
@@ -152,13 +194,16 @@ export function getPinDetailsOverviewHtml() {
                   : 'bg-slate-50 text-slate-700 border-slate-200 hover:bg-slate-100 dark:bg-slate-800 dark:text-slate-200 dark:border-slate-700 dark:hover:bg-slate-700'"
                 title="Inspect search volume and taxonomy tree"
               >
-                <span x-text="'Inspect Volume & Taxonomy (' + activeLiveTags().length + ')'"></span>
+                <span x-text="'Inspect Volume & Taxonomy (' + visibleLiveTags().length + ')'"></span>
                 <svg class="w-3.5 h-3.5 transition-transform duration-150" :class="annotationsIntelOpen ? 'rotate-180' : ''" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="m6 9 6 6 6-6"/></svg>
               </button>
             </div>
             <div class="flex items-center gap-1.5 flex-wrap">
-              <template x-for="tag in activeLiveTags()" :key="tag.name">
+              <template x-for="tag in visibleLiveTags()" :key="tag.name">
                 <span class="px-2 py-0.5 rounded-md text-[11px] font-medium bg-slate-100 dark:bg-slate-800 border border-slate-200 dark:border-slate-700 text-slate-700 dark:text-slate-300" x-text="decodeText(tag.name)"></span>
+              </template>
+              <template x-if="pinTaxTreeFilter && visibleLiveTags().length === 0">
+                <span class="text-[11px] text-slate-500 dark:text-slate-400">No vision tags matched this category branch.</span>
               </template>
             </div>
 
@@ -183,9 +228,9 @@ export function getPinDetailsOverviewHtml() {
                 <div class="px-3.5 py-2.5 flex items-center justify-between gap-3 flex-wrap border-b border-slate-200 dark:border-slate-800 bg-slate-50 dark:bg-slate-900">
                   <div class="flex items-center gap-2 text-xs flex-wrap">
                     <span class="text-[11px] font-medium text-slate-500 dark:text-slate-400">Total Search Volume</span>
-                    <span class="font-mono tabular-nums font-bold text-sm text-slate-900 dark:text-slate-100" x-text="formatNumber(annotationsIntelData?.total_search_volume || 0)"></span>
+                    <span class="font-mono tabular-nums font-bold text-sm text-slate-900 dark:text-slate-100" x-text="formatNumber(pinTaxFilteredIntelVolume())"></span>
                     <span class="text-slate-400 dark:text-slate-600" aria-hidden="true">·</span>
-                    <span class="font-mono tabular-nums text-[11px] text-slate-500 dark:text-slate-400" x-text="(annotationsIntelData?.checked_count || 0) + ' checked' + (annotationsIntelData?.capped ? ' (top 15)' : '')"></span>
+                    <span class="font-mono tabular-nums text-[11px] text-slate-500 dark:text-slate-400" x-text="pinTaxTreeFilter ? (filteredAnnotationsIntelRows().length + ' in branch') : ((annotationsIntelData?.checked_count || 0) + ' checked' + (annotationsIntelData?.capped ? ' (top 15)' : ''))"></span>
                   </div>
                   <div class="flex items-center gap-1.5 shrink-0">
                     <button type="button" @click="copyAllAnnotations()" class="px-2.5 py-1 rounded-lg border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-800 hover:bg-slate-100 dark:hover:bg-slate-700 text-slate-700 dark:text-slate-200 text-[11px] font-medium cursor-pointer">Copy All</button>
@@ -204,11 +249,11 @@ export function getPinDetailsOverviewHtml() {
                       </tr>
                     </thead>
                     <tbody class="divide-y divide-slate-200/70 dark:divide-slate-800 bg-white dark:bg-slate-900">
-                      <template x-for="row in annotationsIntelRows()" :key="row.annotation + '_' + (row.annotation_id || '')">
+                      <template x-for="row in filteredAnnotationsIntelRows()" :key="row.annotation + '_' + (row.annotation_id || '')">
                         <tr class="hover:bg-slate-50 dark:hover:bg-slate-800/60 transition-colors">
                           <td class="px-3 py-2 font-medium text-slate-900 dark:text-slate-100 whitespace-nowrap max-w-[240px] truncate" x-text="decodeText(row.annotation)"></td>
                           <td class="px-3 py-2 text-right font-mono tabular-nums font-semibold whitespace-nowrap">
-                            <span :class="(row.search_volume !== null && row.search_volume !== undefined) ? 'text-slate-900 dark:text-slate-100' : 'text-slate-500 dark:text-slate-400'" x-text="(row.search_volume !== null && row.search_volume !== undefined) ? formatNumber(row.search_volume) : '—'"></span>
+                            <span :class="(row.search_volume !== null && row.search_volume !== undefined) ? 'text-slate-900 dark:text-slate-100' : 'text-slate-500 dark:text-slate-400'" x-text="(row.search_volume !== null && row.search_volume !== undefined) ? formatNumber(row.search_volume) : formatPinTaxVolume(row.search_volume, row.taxonomy_status, Boolean(row.is_standalone || row.category_tree_text || (Array.isArray(row.category_tree) && row.category_tree.length) || row.mapped))"></span>
                           </td>
                           <td class="px-3 py-2 text-[11px] text-slate-600 dark:text-slate-300 leading-snug break-words">
                             <template x-if="row.category_tree_text || (Array.isArray(row.category_tree) && row.category_tree.length)">
@@ -218,7 +263,7 @@ export function getPinDetailsOverviewHtml() {
                               <a :href="safeUrl(row.standalone_url || row.link)" target="_blank" rel="noopener noreferrer" class="inline-flex items-center gap-1 px-2 py-0.5 rounded-md text-[10px] font-semibold bg-slate-100 dark:bg-slate-800 text-slate-700 dark:text-slate-300 border border-slate-200 dark:border-slate-700 hover:bg-slate-200 dark:hover:bg-slate-700 transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-slate-500" title="Standalone Pinterest Interest">Standalone</a>
                             </template>
                             <template x-if="!(row.category_tree_text || (Array.isArray(row.category_tree) && row.category_tree.length)) && !row.is_standalone">
-                              <span class="text-slate-500 dark:text-slate-400">—</span>
+                              <span class="text-slate-500 dark:text-slate-400">&mdash;</span>
                             </template>
                           </td>
                           <td class="px-3 py-2 text-right whitespace-nowrap">
@@ -228,9 +273,9 @@ export function getPinDetailsOverviewHtml() {
                           </td>
                         </tr>
                       </template>
-                      <template x-if="annotationsIntelRows().length === 0">
+                      <template x-if="filteredAnnotationsIntelRows().length === 0">
                         <tr>
-                          <td colspan="4" class="px-3 py-4 text-center text-xs text-slate-500 dark:text-slate-400">No stored annotations available to inspect for this pin.</td>
+                          <td colspan="4" class="px-3 py-4 text-center text-xs text-slate-500 dark:text-slate-400" x-text="pinTaxTreeFilter ? 'No inspected annotations match the selected category branch.' : 'No stored annotations available to inspect for this pin.'"></td>
                         </tr>
                       </template>
                     </tbody>
