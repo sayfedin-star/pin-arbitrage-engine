@@ -89,18 +89,18 @@ export function renderVisualAnnotationsMatrixHtml(options = {}) {
           <table class="w-full text-left border-collapse">
             <thead class="sticky top-0 z-10 ${W} border-b ${B} text-[10px] font-semibold uppercase tracking-wider ${M}">
               <tr>
-                <th scope="col" class="px-3 py-2.5">Annotation / Pattern</th>
-                <th scope="col" class="px-3 py-2.5 text-right whitespace-nowrap">24h Velocity</th>
-                <th scope="col" class="px-3 py-2.5 text-right whitespace-nowrap">Search Volume</th>
-                <th scope="col" class="px-3 py-2.5 whitespace-nowrap">Category Tree</th>
-                <th scope="col" class="px-3 py-2.5 text-right whitespace-nowrap">Pins / Avg Saves</th>
+                <th scope="col" class="px-2.5 py-2.5">Annotation / Pattern</th>
+                <th scope="col" class="px-2.5 py-2.5 text-right whitespace-nowrap">24h Velocity</th>
+                <th scope="col" class="px-2.5 py-2.5 text-right whitespace-nowrap">Volume</th>
+                <th scope="col" class="px-2.5 py-2.5 whitespace-nowrap">Category Tree</th>
+                <th scope="col" class="px-2.5 py-2.5 text-right whitespace-nowrap">Pins / Saves</th>
               </tr>
             </thead>
             <tbody class="divide-y ${DIV} text-xs">
               <template x-for="(row, rIdx) in sharedMatrixVisibleRows" :key="rIdx">
                 <tr @click="selectSharedMatrixRow(row)" @keydown.enter.prevent="selectSharedMatrixRow(row)" @keydown.space.prevent="selectSharedMatrixRow(row)" tabindex="0" :aria-selected="sharedMatrixSelectedKey === row.key ? 'true' : 'false'" :class="sharedMatrixSelectedKey === row.key ? 'bg-slate-100 dark:bg-slate-800/80' : 'hover:bg-slate-50 dark:hover:bg-slate-900/60'" class="transition-colors cursor-pointer ${F}">
-                  <td class="px-3 py-2.5 align-top">
-                    <div class="min-w-[165px]">
+                  <td class="px-2.5 py-2.5 align-top">
+                    <div class="min-w-[135px]">
                       <template x-if="row._isMultiTag">
                         <div class="flex items-center gap-1 flex-wrap">
                           <template x-for="(tg, tgIdx) in (row._tagsDecoded || [])" :key="tgIdx">
@@ -122,9 +122,9 @@ export function renderVisualAnnotationsMatrixHtml(options = {}) {
                       </template>
                     </div>
                   </td>
-                  <td class="px-3 py-2.5 text-right align-top whitespace-nowrap"><span class="inline-flex px-2 py-0.5 rounded text-[11px] ${N} font-semibold" :class="sharedMatrixVelCls(row.velocity)" x-text="row._velDisplay"></span></td>
-                  <td class="px-3 py-2.5 text-right align-top whitespace-nowrap ${N}"><span :class="sharedMatrixVolCls(row)" :title="row._isPeakTax ? ('Peak: ' + row._peakTagLabel) : null" x-text="row._volDisplay"></span></td>
-                  <td class="px-3 py-2.5 align-top min-w-[165px]">
+                  <td class="px-2.5 py-2.5 text-right align-top whitespace-nowrap"><span class="inline-flex px-2 py-0.5 rounded text-[11px] ${N} font-semibold" :class="sharedMatrixVelCls(row.velocity)" x-text="row._velDisplay"></span></td>
+                  <td class="px-2.5 py-2.5 text-right align-top whitespace-nowrap ${N}"><span :class="sharedMatrixVolCls(row)" :title="row._isPeakTax ? ('Peak: ' + row._peakTagLabel) : null" x-text="row._volDisplay"></span></td>
+                  <td class="px-2.5 py-2.5 align-top min-w-[135px]">
                     <div x-show="row._segs && row._segs.length > 0" class="flex flex-wrap gap-1 break-words leading-snug">
                       <template x-for="(seg, sIdx) in (row._segs || [])" :key="sIdx">
                         <span class="inline-flex items-center gap-1 max-w-full">
@@ -137,7 +137,7 @@ export function renderVisualAnnotationsMatrixHtml(options = {}) {
                     <span x-show="(!row._segs || row._segs.length === 0) && !row._isStandalone" class="text-[11px] ${N} ${M}">&mdash;</span>
                     <div x-show="row._isPeakTax" class="mt-0.5 text-[10px] ${M} leading-tight break-words" :title="'Peak tag: ' + row._peakTagLabel" x-text="'Peak: ' + row._peakTagLabel"></div>
                   </td>
-                  <td class="px-3 py-2.5 text-right align-top whitespace-nowrap ${N}">
+                  <td class="px-2.5 py-2.5 text-right align-top whitespace-nowrap ${N}">
                     <div class="text-xs font-semibold ${I}" x-text="row._pinCountDisplay + ' pins'"></div>
                     <div class="text-[10px] ${M}" x-text="row._avgSavesDisplay + ' avg'"></div>
                   </td>

@@ -32,16 +32,15 @@ ${getTaxonomyTreeClientMembers()},
         campTaxTotalUniqueSlugs: 0, campTaxPatternFilter: null,
         campTaxLoading: false, campTaxLoaded: false, campTaxSyncing: false, campTaxTracking: false,
         campTaxSavingCadence: false, campTaxCadenceMode: '', campTaxSelectedTerms: [],
-        _campTaxReqGate: null, _campTaxBranchPinsSeq: 0,
+        _campTaxReqGate: null, _campTaxBranchPinsSeq: 0, _campTaxInstKey: () => 0,
 
         _campTaxGetStore: (() => {
           const _wm = new WeakMap(); const _fb = {};
           return function () {
-            const k = (this && typeof this === 'object') ? ((typeof Alpine !== 'undefined' && typeof Alpine.raw === 'function') ? (Alpine.raw(this) || this) : (this.$el || this)) : _fb;
+            const k = (this && typeof this._campTaxInstKey === 'function')
+              ? this._campTaxInstKey
+              : ((this && (typeof this === 'object' || typeof this === 'function')) ? this : _fb);
             let st = _wm.get(k);
-            if (!st && k && typeof k === 'object') {
-              for (let p = Object.getPrototypeOf(k); p && p !== Object.prototype; p = Object.getPrototypeOf(p)) { st = _wm.get(p); if (st) return st; }
-            }
             if (!st) {
               st = { allRows: [], filteredRows: [], hierarchy: { roots: [], top_niches: [], standalone: null }, nodeMap: new Map(), branchIndex: new Map(), pinsCache: new Map(), surface: '', matrixRaw: { last_updated_at: null, pairs: [], triplets: [], bridges: [], modifiers: [] } };
               _wm.set(k, st);

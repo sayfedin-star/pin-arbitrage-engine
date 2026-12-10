@@ -436,7 +436,10 @@ describe('55.6 — Pillar 6: SEO Description Dedup & Per-Instance WeakMap Isolat
     });
     assert.equal(dossier.seo.seo_description, null, 'Dossier builder must suppress redundant/truncated seo_description');
 
-    // Per-instance WeakMap isolation across ALL 4 stores + child-scope prototype inheritance
+    // Per-instance WeakMap isolation across ALL 4 stores + Alpine v3 mergeProxies + child-scope prototype inheritance
+    const wrapMergeProxy = (inst) => new Proxy({ objects: [{}, inst] }, {
+      get({ objects }, prop, rec) { return Reflect.get(objects.find((o) => Reflect.has(o, prop)) || {}, prop, rec); }
+    });
     const f1 = makeRig('folders', "foldersApp('1', 'taxonomy')", '/campaigns/1/taxonomy').appInstance;
     const f2 = makeRig('folders', "foldersApp('2', 'taxonomy')", '/campaigns/2/taxonomy').appInstance;
     assert.notStrictEqual(f1._sharedMatrixGetStore(), f2._sharedMatrixGetStore(), '_sharedMatrixGetStore must isolate instances');
@@ -447,6 +450,8 @@ describe('55.6 — Pillar 6: SEO Description Dedup & Per-Instance WeakMap Isolat
     assert.notEqual(f2._campTaxGetStore().surface, 'vault');
     assert.strictEqual(Object.create(f1)._sharedMatrixGetStore(), f1._sharedMatrixGetStore());
     assert.strictEqual(Object.create(f1)._campTaxGetStore(), f1._campTaxGetStore());
+    assert.strictEqual(f1._sharedMatrixGetStore.call(wrapMergeProxy(f1)), f1._sharedMatrixGetStore.call(wrapMergeProxy(f1)));
+    assert.strictEqual(f1._campTaxGetStore.call(wrapMergeProxy(f1)), f1._campTaxGetStore.call(wrapMergeProxy(f1)));
 
     const k1 = makeRig('keywords', 'keywordStudio()', '/keywords/a').appInstance;
     const k2 = makeRig('keywords', 'keywordStudio()', '/keywords/b').appInstance;
@@ -454,6 +459,7 @@ describe('55.6 — Pillar 6: SEO Description Dedup & Per-Instance WeakMap Isolat
     k1._kwTaxStore().keywordId = 'kw-1';
     assert.notEqual(k2._kwTaxStore().keywordId, 'kw-1');
     assert.strictEqual(Object.create(k1)._kwTaxStore(), k1._kwTaxStore());
+    assert.strictEqual(k1._kwTaxStore.call(wrapMergeProxy(k1)), k1._kwTaxStore.call(wrapMergeProxy(k1)));
 
     const p1 = makeRig('pin-details', "window.pinDetailApp('900000001234')", '/pin/900000001234').appInstance;
     const p2 = makeRig('pin-details', "window.pinDetailApp('900000009999')", '/pin/900000009999').appInstance;
@@ -461,6 +467,7 @@ describe('55.6 — Pillar 6: SEO Description Dedup & Per-Instance WeakMap Isolat
     p1._pinTaxGetStore().pinId = '900000001234';
     assert.notEqual(p2._pinTaxGetStore().pinId, '900000001234');
     assert.strictEqual(Object.create(p1)._pinTaxGetStore(), p1._pinTaxGetStore());
+    assert.strictEqual(p1._pinTaxGetStore.call(wrapMergeProxy(p1)), p1._pinTaxGetStore.call(wrapMergeProxy(p1)));
     assert.ok(Buffer.byteLength(getKeywordsPageHtml(), 'utf8') < 420 * 1024);
   });
 });

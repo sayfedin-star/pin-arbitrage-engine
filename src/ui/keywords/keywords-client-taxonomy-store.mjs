@@ -5,7 +5,8 @@
  * and pre-normalized matrix tabs strictly inside a per-instance WeakMap (0 reactive Alpine proxies).
  */
 export function getKeywordsClientTaxonomyStoreMembers() {
-  return `        _kwTaxStore: (() => {
+  return `        _kwTaxInstKey: () => 0,
+        _kwTaxStore: (() => {
           const _wm = new WeakMap();
           const _fb = {};
           const makeEmpty = () => ({
@@ -21,11 +22,10 @@ export function getKeywordsClientTaxonomyStoreMembers() {
             matKey: '', matRefs: null, matSrc: null
           });
           return function () {
-            const k = (this && typeof this === 'object') ? ((typeof Alpine !== 'undefined' && typeof Alpine.raw === 'function') ? (Alpine.raw(this) || this) : (this.$el || this)) : _fb;
+            const k = (this && typeof this._kwTaxInstKey === 'function')
+              ? this._kwTaxInstKey
+              : ((this && (typeof this === 'object' || typeof this === 'function')) ? this : _fb);
             let st = _wm.get(k);
-            if (!st && k && typeof k === 'object') {
-              for (let p = Object.getPrototypeOf(k); p && p !== Object.prototype; p = Object.getPrototypeOf(p)) { st = _wm.get(p); if (st) return st; }
-            }
             if (!st) { st = makeEmpty(); _wm.set(k, st); }
             return st;
           };

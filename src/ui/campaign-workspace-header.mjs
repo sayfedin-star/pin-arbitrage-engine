@@ -25,12 +25,12 @@ const escapeAttrJs = (str) => String(str ?? '')
   .replace(/\n/g, '\\n')
   .replace(/\r/g, '\\r');
 
-const TAB_BASE = 'flex items-center gap-1.5 px-2.5 py-2.5 text-xs font-medium transition border-b-2 cursor-pointer whitespace-nowrap focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-slate-400';
+const TAB_BASE = 'flex items-center gap-1 px-2 py-2.5 text-[11px] font-medium transition border-b-2 cursor-pointer whitespace-nowrap focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-slate-400';
 const TAB_INACTIVE = 'border-transparent text-slate-600 hover:text-slate-900 dark:text-slate-400 dark:hover:text-slate-100 hover:border-slate-300 dark:hover:border-slate-700';
 const TAB_ACTIVE = 'border-slate-900 dark:border-slate-100 text-slate-900 dark:text-slate-100 bg-white dark:bg-slate-900 font-semibold';
 const ICON_ACTIVE = 'text-slate-900 dark:text-slate-100';
 const ICON_INACTIVE = 'text-slate-400 dark:text-slate-500';
-const BADGE_BASE = 'px-1.5 py-0.5 rounded-md font-mono tabular-nums text-[10px]';
+const BADGE_BASE = 'px-1 py-0.5 rounded font-mono tabular-nums text-[10px]';
 const BADGE_ACTIVE = 'font-semibold bg-slate-900 text-white dark:bg-slate-100 dark:text-slate-900';
 const BADGE_INACTIVE = 'font-medium bg-slate-100 dark:bg-slate-800 text-slate-600 dark:text-slate-400 border border-slate-200 dark:border-slate-700';
 
@@ -115,7 +115,7 @@ function renderTabHtml(tab, { isSpa, activeKey, folderIdExpr, cleanFolderId, has
         ? `<span x-show="${tab.spaOnlyBadgeShow}" class="${BADGE_BASE}" :class="headerBadgeCls('${tab.spaRoom}')" x-text="${tab.spaOnlyBadgeExpr}"></span>`
         : '');
     return `<a ${dynHrefAttr}href="${staticHref}" @click="onHeaderTabClick($event, '${tab.spaRoom}')" :aria-current="currentRoom === '${tab.spaRoom}' ? 'page' : null" class="${TAB_BASE}" :class="headerTabCls('${tab.spaRoom}')">
-          <i data-lucide="${tab.icon}" class="w-4 h-4 shrink-0" :class="headerIconCls('${tab.spaRoom}')" aria-hidden="true"></i>
+          <i data-lucide="${tab.icon}" class="w-3.5 h-3.5 shrink-0" :class="headerIconCls('${tab.spaRoom}')" aria-hidden="true"></i>
           <span>${tab.label}</span>
           ${badgeHtml}
         </a>`;
@@ -127,7 +127,7 @@ function renderTabHtml(tab, { isSpa, activeKey, folderIdExpr, cleanFolderId, has
     ? `<span class="${BADGE_BASE} ${isActive ? BADGE_ACTIVE : BADGE_INACTIVE}" x-text="${tab.badgeExpr}"></span>`
     : '';
   return `<a ${dynHrefAttr}href="${staticHref}"${clickAttr}${ariaAttr} class="${TAB_BASE} ${isActive ? TAB_ACTIVE : TAB_INACTIVE}">
-          <i data-lucide="${tab.icon}" class="w-4 h-4 shrink-0 ${isActive ? ICON_ACTIVE : ICON_INACTIVE}" aria-hidden="true"></i>
+          <i data-lucide="${tab.icon}" class="w-3.5 h-3.5 shrink-0 ${isActive ? ICON_ACTIVE : ICON_INACTIVE}" aria-hidden="true"></i>
           <span>${tab.label}</span>
           ${badgeHtml}
         </a>`;
@@ -307,8 +307,8 @@ export function renderCampaignWorkspaceHeader({
     </div>
 
     <!-- Navigation Tabs & Live Telemetry Counters -->
-    <div class="flex items-center px-2.5 bg-slate-50 dark:bg-slate-950 rounded-b-2xl overflow-x-auto">
-      <nav class="flex items-center space-x-0.5 shrink-0" aria-label="Campaign rooms">
+    <div class="flex items-center px-2 bg-slate-50 dark:bg-slate-950 rounded-b-2xl overflow-x-auto">
+      <nav class="flex items-center gap-0.5 shrink-0" aria-label="Campaign rooms">
         ${tabsHtml}
       </nav>
     </div>

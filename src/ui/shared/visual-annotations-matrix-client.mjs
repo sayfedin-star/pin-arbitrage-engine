@@ -16,16 +16,15 @@ export function getVisualAnnotationsMatrixClientMembers(options = {}) {
         sharedMatrixTotalFiltered: 0, sharedMatrixRenderLimit: 25, sharedMatrixSelectedKey: '',
         sharedMatrixSelectedRow: null, sharedMatrixInspectorPins: [], sharedMatrixInspectorLoading: false,
         sharedMatrixLoading: false, sharedMatrixUpdatedLabel: 'Not synced yet',
-        sharedMatrixExpandedPinKey: '', _sharedMatrixReqSeq: 0,
+        sharedMatrixExpandedPinKey: '', _sharedMatrixReqSeq: 0, _sharedMatrixInstKey: () => 0,
 
         _sharedMatrixGetStore: (() => {
           const _wm = new WeakMap(); const _fb = {};
           return function () {
-            const k = (this && typeof this === 'object') ? ((typeof Alpine !== 'undefined' && typeof Alpine.raw === 'function') ? (Alpine.raw(this) || this) : (this.$el || this)) : _fb;
+            const k = (this && typeof this._sharedMatrixInstKey === 'function')
+              ? this._sharedMatrixInstKey
+              : ((this && (typeof this === 'object' || typeof this === 'function')) ? this : _fb);
             let st = _wm.get(k);
-            if (!st && k && typeof k === 'object') {
-              for (let p = Object.getPrototypeOf(k); p && p !== Object.prototype; p = Object.getPrototypeOf(p)) { st = _wm.get(p); if (st) return st; }
-            }
             if (!st) {
               st = { hasPushedSource: false, context: '', lastUpdatedAt: null, loading: false, fetchInspectorPins: null, tabs: [], tabByKey: new Map(), filteredRows: [], lastLegacyTabsRef: null, lastLegacySig: '' };
               _wm.set(k, st);

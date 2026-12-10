@@ -8,18 +8,15 @@ export function getPinDetailsClientTaxonomyMembers() {
   return `        PIN_TAX_STANDALONE_KEY: '__standalone__',
         PIN_TAX_NEEDS_SYNC_KEY: '__needs_sync__',
         pinTaxTreeFilter: '', pinTaxBreadcrumbs: [], pinTaxBubbles: [], pinTaxActiveBranch: null,
-        pinTaxVisibleTags: [], pinTaxTotalTagCount: 0, pinTaxHasHierarchy: false, pinTaxFilterVersion: 0,
+        pinTaxVisibleTags: [], pinTaxTotalTagCount: 0, pinTaxHasHierarchy: false, pinTaxFilterVersion: 0, _pinTaxInstKey: () => 0,
 
         _pinTaxGetStore: (() => {
           const wm = new WeakMap(); const fallback = {};
           return function () {
-            const k = (this && typeof this === 'object')
-              ? ((typeof Alpine !== 'undefined' && typeof Alpine.raw === 'function') ? (Alpine.raw(this) || this) : (this.$el || this))
-              : fallback;
+            const k = (this && typeof this._pinTaxInstKey === 'function')
+              ? this._pinTaxInstKey
+              : ((this && (typeof this === 'object' || typeof this === 'function')) ? this : fallback);
             let st = wm.get(k);
-            if (!st && k && typeof k === 'object') {
-              for (let p = Object.getPrototypeOf(k); p && p !== Object.prototype; p = Object.getPrototypeOf(p)) { st = wm.get(p); if (st) return st; }
-            }
             if (!st) {
               st = { pinId: '', roots: [], nodeMap: new Map(), standalone: null, unmappedTerms: new Set(), unmappedSlugs: new Set(), pendingTerms: new Set(), pendingSlugs: new Set(), liveTags: [], activeTermKeys: null, activeTermSlugs: null };
               wm.set(k, st);
