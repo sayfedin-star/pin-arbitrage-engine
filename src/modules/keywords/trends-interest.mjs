@@ -55,6 +55,15 @@ function buildCombinedAbortSignal(timeoutMs, externalSignal) {
   return controller.signal;
 }
 
+function parseExplicitSearchVolume(raw) {
+  if (raw === undefined || raw === null || (typeof raw === 'string' && raw.trim() === '')) {
+    return { volume: null, hasExplicit: false };
+  }
+  const n = Number(raw);
+  if (!Number.isFinite(n) || n < 0) return { volume: null, hasExplicit: false };
+  return { volume: Math.round(n), hasExplicit: true };
+}
+
 function makeUnmappedOutcome(cleanTerm, slug, reason) {
   return {
     outcome: 'unmapped',
@@ -68,6 +77,7 @@ function makeUnmappedOutcome(cleanTerm, slug, reason) {
       url_name: null,
       canonical_url: null,
       search_volume: null,
+      has_explicit_volume: false,
       seo_breadcrumbs: [],
       seo_breadcrumb_links: [],
       related_interests: [],
@@ -92,6 +102,11 @@ function hydrateMappedFromTaxonomyCache(payload, cleanTerm, slug) {
     : breadcrumbLinks.map((b) => String(b?.name || '').trim()).filter(Boolean);
   const rawRelated = Array.isArray(payload.related_interests) ? payload.related_interests : [];
   const name = String(payload.name || payload.key || cleanTerm);
+  const rawCachedVol = payload.search_volume !== undefined ? payload.search_volume : payload.internal_search_count;
+  const parsedVol = parseExplicitSearchVolume(rawCachedVol);
+  const legacyUnverifiedZero = parsedVol.volume === 0 && payload.has_explicit_volume !== true;
+  const searchVolume = legacyUnverifiedZero ? null : parsedVol.volume;
+  const hasExplicitVolume = legacyUnverifiedZero ? false : parsedVol.hasExplicit;
   return {
     success: true,
     found: true,
@@ -101,7 +116,9 @@ function hydrateMappedFromTaxonomyCache(payload, cleanTerm, slug) {
     name,
     url_name: urlName,
     canonical_url: canonicalUrl,
-    internal_search_count: Number(payload.search_volume ?? payload.internal_search_count ?? 0),
+    internal_search_count: searchVolume,
+    search_volume: searchVolume,
+    has_explicit_volume: hasExplicitVolume,
     feed_update_time: payload.feed_update_time || null,
     seo_breadcrumbs: seoBreadcrumbs,
     seo_breadcrumb_links: breadcrumbLinks,
@@ -164,7 +181,9 @@ function parseMappedInterestData(data, rawInterestId, cleanTerm, slug) {
       id: /^\d+$/.test(rawTail) ? rawTail : ''
     };
   });
-  const searchVolume = Number(data.internal_search_count || 0);
+  const parsedVol = parseExplicitSearchVolume(data.internal_search_count);
+  const searchVolume = parsedVol.volume;
+  const hasExplicitVolume = parsedVol.hasExplicit;
   const key = String(data.key || cleanTerm);
   const name = String(data.name || data.key || cleanTerm);
 
@@ -179,6 +198,8 @@ function parseMappedInterestData(data, rawInterestId, cleanTerm, slug) {
       url_name: urlName,
       canonical_url: canonicalUrl,
       internal_search_count: searchVolume,
+      search_volume: searchVolume,
+      has_explicit_volume: hasExplicitVolume,
       feed_update_time: data.feed_update_time || null,
       seo_breadcrumbs: seoBreadcrumbs,
       seo_breadcrumb_links: breadcrumbLinks,
@@ -194,6 +215,7 @@ function parseMappedInterestData(data, rawInterestId, cleanTerm, slug) {
       url_name: urlName,
       canonical_url: canonicalUrl,
       search_volume: searchVolume,
+      has_explicit_volume: hasExplicitVolume,
       feed_update_time: data.feed_update_time || null,
       seo_breadcrumbs: seoBreadcrumbs,
       seo_breadcrumb_links: breadcrumbLinks,

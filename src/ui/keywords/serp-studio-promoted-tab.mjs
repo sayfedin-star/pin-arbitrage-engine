@@ -59,7 +59,7 @@ export function renderSerpStudioPromotedTab() {
                    class="w-14 h-20 rounded-lg overflow-hidden kw-p shrink-0 block kw-rf"
                    @mouseenter="openHoverPreview(ad.image_url, ad.title || ad.advertiser_name || 'Promoted Ad', ad.best_slot != null ? ('Best Slot #' + ad.best_slot) : 'Promoted', $event)"
                    @mouseleave="closeHoverPreview()">
-                  <template x-if="ad.image_url"><img :src="safeUrl(ad.image_url)" alt="" class="w-full h-full object-cover" onerror="window.handlePinImgError&&window.handlePinImgError(this)"></template>
+                  <template x-if="ad.image_url"><img :src="resolvePinImageUrl(ad.image_url, '236x')" alt="" loading="lazy" class="w-full h-full object-cover" onerror="window.handlePinImgError&&window.handlePinImgError(this)"></template>
                   <template x-if="!ad.image_url"><div class="w-full h-full flex items-center justify-center"><i data-lucide="image" class="w-4 h-4" aria-hidden="true"></i></div></template>
                 </a>
                 <div class="min-w-0 flex-1 space-y-1.5">

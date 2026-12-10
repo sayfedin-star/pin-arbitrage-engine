@@ -110,7 +110,7 @@ export function getPinDetailsOverviewHtml() {
           <div class="space-y-1.5 pt-1" data-testid="dominant-category-tree">
             <div class="text-[10px] font-semibold uppercase tracking-wider text-slate-500 dark:text-slate-400">Category Tree</div>
             <div class="space-y-1.5">
-              <template x-for="(tree, ti) in getDominantCategoryTrees().slice(0, 3)" :key="tree.path_text || ti">
+              <template x-for="(tree, ti) in getDominantCategoryTrees().slice(0, 4)" :key="tree.path_text || ti">
                 <div class="flex items-center justify-between gap-2 flex-wrap px-3 py-1.5 rounded-xl border border-slate-200 dark:border-slate-800 bg-slate-50/80 dark:bg-slate-950/60 text-[11.5px]">
                   <div class="flex items-center gap-1 flex-wrap min-w-0">
                     <template x-for="(seg, si) in (tree.path || [])" :key="si">
@@ -208,9 +208,19 @@ export function getPinDetailsOverviewHtml() {
                         <tr class="hover:bg-slate-50 dark:hover:bg-slate-800/60 transition-colors">
                           <td class="px-3 py-2 font-medium text-slate-900 dark:text-slate-100 whitespace-nowrap max-w-[240px] truncate" x-text="decodeText(row.annotation)"></td>
                           <td class="px-3 py-2 text-right font-mono tabular-nums font-semibold whitespace-nowrap">
-                            <span :class="(row.resolved || (row.search_volume || 0) > 0) ? 'text-slate-900 dark:text-slate-100' : 'text-slate-500 dark:text-slate-400'" x-text="(row.resolved || (row.search_volume || 0) > 0) ? formatNumber(row.search_volume || 0) : '—'"></span>
+                            <span :class="(row.search_volume !== null && row.search_volume !== undefined) ? 'text-slate-900 dark:text-slate-100' : 'text-slate-500 dark:text-slate-400'" x-text="(row.search_volume !== null && row.search_volume !== undefined) ? formatNumber(row.search_volume) : '—'"></span>
                           </td>
-                          <td class="px-3 py-2 text-[11px] text-slate-600 dark:text-slate-300 leading-snug break-words" x-text="row.category_tree_text || (Array.isArray(row.category_tree) && row.category_tree.length ? row.category_tree.join(' > ') : '—')"></td>
+                          <td class="px-3 py-2 text-[11px] text-slate-600 dark:text-slate-300 leading-snug break-words">
+                            <template x-if="row.category_tree_text || (Array.isArray(row.category_tree) && row.category_tree.length)">
+                              <span x-text="row.category_tree_text || row.category_tree.join(' > ')"></span>
+                            </template>
+                            <template x-if="!(row.category_tree_text || (Array.isArray(row.category_tree) && row.category_tree.length)) && row.is_standalone">
+                              <a :href="safeUrl(row.standalone_url || row.link)" target="_blank" rel="noopener noreferrer" class="inline-flex items-center gap-1 px-2 py-0.5 rounded-md text-[10px] font-semibold bg-slate-100 dark:bg-slate-800 text-slate-700 dark:text-slate-300 border border-slate-200 dark:border-slate-700 hover:bg-slate-200 dark:hover:bg-slate-700 transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-slate-500" title="Standalone Pinterest Interest">Standalone</a>
+                            </template>
+                            <template x-if="!(row.category_tree_text || (Array.isArray(row.category_tree) && row.category_tree.length)) && !row.is_standalone">
+                              <span class="text-slate-500 dark:text-slate-400">—</span>
+                            </template>
+                          </td>
                           <td class="px-3 py-2 text-right whitespace-nowrap">
                             <a :href="safeUrl(row.link)" target="_blank" rel="noopener noreferrer" class="inline-flex items-center justify-center w-6 h-6 rounded-md text-slate-600 dark:text-slate-300 hover:bg-slate-100 dark:hover:bg-slate-800 transition-colors" :aria-label="'Open ' + row.annotation + ' on Pinterest Ideas'">
                               <svg class="w-3.5 h-3.5 shrink-0" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M7 17 17 7"/><path d="M7 7h10v10"/></svg>

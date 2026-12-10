@@ -60,7 +60,7 @@ export async function runFastifySsrAndAssetHttpTests() {
       const csp = String(res.headers['content-security-policy'] || '');
       assert.ok(csp.length > 0, `GET ${ssrUrl} must emit Content-Security-Policy header`);
       assert.equal(csp.includes('unpkg.com'), false, `CSP on ${ssrUrl} must omit unpkg.com`);
-      assert.match(csp, /connect-src\s+'self'(?:\s*;|$)/, `CSP on ${ssrUrl} must enforce connect-src 'self'`);
+      assert.match(csp, /connect-src\s+'self'\s+https:\/\/cloudflareinsights\.com\s+https:\/\/static\.cloudflareinsights\.com(?:\s*;|$)/, `CSP on ${ssrUrl} must enforce connect-src 'self' + Cloudflare RUM`);
       if (ssrUrl === '/radar' || ssrUrl === '/pulse') assert.match(res.body, /\/assets\/js\/radar\.js\?v=/);
       if (ssrUrl === '/campaigns/42/inbox') assert.match(res.body, /\/assets\/js\/folders\.js\?v=/);
       if (ssrUrl === '/settings') {

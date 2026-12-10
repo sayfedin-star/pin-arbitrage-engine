@@ -6,6 +6,7 @@
  */
 
 import { decodeHtmlEntities, toSafePrimitiveString } from '../../domain/normalizers.mjs';
+import { isTrueIdeaPin, hasValidVideoSignal, resolveCanonicalPinFormat } from '../../domain/pin-format.mjs';
 import {
   decodeWireTextOnce,
   isWireDecoded,
@@ -47,7 +48,7 @@ export function slimSerpPinMetadata(rawMeta) {
   const scalarKeys = [
     'pin_age_days', 'format', 'aspect_ratio', 'aspect_ratio_tier',
     'is_new', 'rank_delta', 'prev_rank', 'baseline_date',
-    'is_deleted', 'status', 'raw_saves', 'repin_count',
+    'is_deleted', 'status', 'raw_saves', 'repin_count', 'is_idea_pin',
     'board_name', 'creation_method', 'method', 'created_at', 'created_at_pinterest'
   ];
   for (const k of scalarKeys) {
@@ -102,9 +103,23 @@ export function formatDisplacedPinRow(pin, { domainlessTop10Count = 0, medianTop
   if (pin.seo_alt_text != null) pin.seo_alt_text = decodeHtmlEntities(pin.seo_alt_text);
   const rawBoardName = pin.board_name || pin.metadata?.board_name || null;
   pin.board_name = rawBoardName != null ? decodeHtmlEntities(rawBoardName) : null;
-  pin.creation_method = pin.creation_method || pin.metadata?.creation_method || pin.metadata?.method || null;
+  const rawMethod = toSafePrimitiveString(pin.creation_method || pin.metadata?.creation_method || pin.metadata?.method).trim();
+  const trueIdea = isTrueIdeaPin(pin);
+  const validVideo = hasValidVideoSignal(pin);
+  pin.is_video = validVideo;
+  pin.creation_method = (['idea_pin', 'story_pin'].includes(rawMethod.toLowerCase()) && !trueIdea)
+    ? (validVideo ? 'video' : 'pinterest_platform')
+    : (rawMethod || null);
   pin.created_at_pinterest = pin.created_at_pinterest || pin.metadata?.created_at_pinterest || pin.metadata?.created_at || null;
   pin.metadata = slimSerpPinMetadata(pin.metadata);
+  if (trueIdea) {
+    pin.metadata.is_idea_pin = true;
+  } else {
+    delete pin.metadata.is_idea_pin;
+    if (toSafePrimitiveString(pin.metadata.format).trim().toUpperCase() === 'IDEA PIN') {
+      pin.metadata.format = resolveCanonicalPinFormat({ ...pin, is_video: validVideo, is_idea_pin: false });
+    }
+  }
   markWireDecoded(pin);
 
   if (!pin.vacuum_opportunity_score || pin.vacuum_opportunity_score === 0) {

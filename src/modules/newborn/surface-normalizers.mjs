@@ -18,6 +18,7 @@ import {
   decodeHtmlEntities,
   normalizeCanonicalCreationMethod
 } from '../../domain/normalizers.mjs';
+import { isTrueIdeaPin, hasValidVideoSignal } from '../../domain/pin-format.mjs';
 import { extractAuthenticPinTitle, isAiVisionCaptionTitle } from '../../domain/pin-title-engine.mjs';
 import { isCommercialOrAdPin } from '../keywords/ad-filter.mjs';
 import {
@@ -199,7 +200,20 @@ export function normalizeSurfaceCandidatePin(rawPin, context = {}) {
     context.is_hydrated || saveCount !== null || formatted?.has_explicit_saves ||
     rawPin.image_signature || rawPin.imageSignature || rawPin.pin_join || rawPin.pinJoin
   );
-  const rawCreationMethod = normalizeCanonicalCreationMethod(rawCreationMethodCandidate, { isHydrated: hasHydratedProof });
+  const formatProbe = {
+    ...rawPin,
+    destination_url: destinationUrl,
+    domain: cleanDomain || '',
+    clean_domain: cleanDomain || '',
+    is_linkless: isLinkless,
+    is_video: formatted?.is_video === true || rawPin.is_video === true
+  };
+  const isVideo = hasValidVideoSignal(formatProbe);
+  const isIdeaPin = isTrueIdeaPin(formatProbe);
+  const rawMethodNorm = normalizeCanonicalCreationMethod(rawCreationMethodCandidate, { isHydrated: hasHydratedProof });
+  const rawCreationMethod = (['idea_pin', 'story_pin'].includes(String(rawMethodNorm || '').toLowerCase()) && !isIdeaPin)
+    ? (isVideo ? 'video' : 'pinterest_platform')
+    : rawMethodNorm;
 
   const hasAiDisclosure = Boolean(
     rawPin.is_ai_generated || rawPin.isAiGenerated || rawPin.ai_generated ||
@@ -275,10 +289,10 @@ export function normalizeSurfaceCandidatePin(rawPin, context = {}) {
     board_order_modified_at: boardOrderModifiedAt,
     raw_creation_method: rawCreationMethod || null,
     has_ai_disclosure: hasAiDisclosure,
-    is_video: Boolean(formatted?.is_video || rawPin.is_video || rawPin.videos),
+    is_video: isVideo,
     is_carousel: Boolean(formatted?.is_carousel),
     is_product: Boolean(formatted?.is_product),
-    is_idea_pin: Boolean(rawPin.story_pin_data || rawPin.storyPinData || rawPin.is_story_pin || rawPin.is_idea_pin),
+    is_idea_pin: isIdeaPin,
     created_at_pinterest: formatted?.created_at_pinterest || null,
     age_days: formatted?.age_days ?? null,
     save_count: saveCount,

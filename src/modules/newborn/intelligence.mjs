@@ -7,6 +7,7 @@
  */
 
 import { deriveIsLinkless } from '../../domain/normalizers.mjs';
+import { isTrueIdeaPin, hasValidVideoSignal } from '../../domain/pin-format.mjs';
 import { DEFAULT_NEWBORN_SETTINGS, normalizeNewbornSettings } from './settings.mjs';
 import {
   buildPeerAnnotationCounts,
@@ -53,9 +54,9 @@ export function classifyPinProvenance(pin = {}) {
     provenance = 'BOOKMARKLET';
   } else if (existing === 'CAROUSEL' || pin.is_carousel || rawMethod === 'carousel') {
     provenance = 'CAROUSEL';
-  } else if (existing === 'VIDEO' || pin.is_video || rawMethod === 'video') {
+  } else if (existing === 'VIDEO' || hasValidVideoSignal(pin) || rawMethod === 'video') {
     provenance = 'VIDEO';
-  } else if (existing === 'IDEA_PIN' || pin.is_idea_pin || /idea_pin|story_pin/.test(rawMethod)) {
+  } else if ((existing === 'IDEA_PIN' || pin.is_idea_pin || /idea_pin|story_pin/.test(rawMethod)) && isTrueIdeaPin(pin)) {
     provenance = 'IDEA_PIN';
   } else if (existing === 'PINTEREST_PLATFORM' || /scraped|rss|api|pinterest_platform/.test(rawMethod)) {
     provenance = 'PINTEREST_PLATFORM';
@@ -206,7 +207,7 @@ export function evaluateCandidateQualification(candidate = {}, rawSettings = DEF
   }
 
   if (provCfg.exclude_products && candidate.is_product) reasons.push('excluded_product_pin');
-  if (provCfg.exclude_videos && candidate.is_video) reasons.push('excluded_video_pin');
+  if (provCfg.exclude_videos && hasValidVideoSignal(candidate)) reasons.push('excluded_video_pin');
   if (Array.isArray(provCfg.excluded_sources) && provCfg.excluded_sources.includes(prov.upload_provenance)) {
     reasons.push('excluded_provenance');
   }

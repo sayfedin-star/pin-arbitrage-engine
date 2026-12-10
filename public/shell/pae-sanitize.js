@@ -233,20 +233,107 @@
     return (num > 0 ? '+' : '-') + fmt + sfx;
   }
 
-  function formatPinMethod(pinOrMethod) {
-    var m = '';
-    if (typeof pinOrMethod === 'string') {
-      m = pinOrMethod;
-    } else if (pinOrMethod && typeof pinOrMethod === 'object') {
-      m = pinOrMethod.creation_method ||
-        (pinOrMethod.metadata && (pinOrMethod.metadata.creation_method || pinOrMethod.metadata.method)) ||
-        (pinOrMethod.is_video ? 'video' : (pinOrMethod.is_product ? 'product' : 'standard'));
+  var INTERNAL_DOMAIN_RE = /^(?:uploaded by user|uploaded by pinner|uploaded-by-user|organic|none|null|undefined|unknown|n\/a|localhost|(?:[a-z0-9-]+\.)*(?:pinterest\.[a-z.]+|pinimg\.[a-z.]+|pin\.it))$/i;
+  var FQDN_RE = /^(?:[a-z0-9](?:[a-z0-9-]*[a-z0-9])?\.)+[a-z]{2,}$/;
+
+  function hasExternalHost(val, requireHttp) {
+    var s = toSafePrimitiveString(val).trim();
+    if (!s) return false;
+    if (requireHttp && !/^https?:\/\//i.test(s)) return false;
+    var low = s.toLowerCase();
+    if (INTERNAL_DOMAIN_RE.test(low)) return false;
+    var host = low.replace(/^https?:\/\//, '').split(/[/?#:]/)[0].replace(/\.+$/, '').replace(/^www\./, '').trim();
+    if (!host || INTERNAL_DOMAIN_RE.test(host)) return false;
+    return FQDN_RE.test(host);
+  }
+
+  function hasVideoObjSignal(v) {
+    if (!v || typeof v !== 'object' || Array.isArray(v)) return false;
+    if (v.video_list && typeof v.video_list === 'object' && Object.keys(v.video_list).length > 0) return true;
+    if (v.videoList && typeof v.videoList === 'object' && Object.keys(v.videoList).length > 0) return true;
+    return Number(v.duration || 0) > 0 || Boolean(toSafePrimitiveString(v.url || v.v_720p_url || v.v_hls_url).trim());
+  }
+
+  function hasValidVideoSignal(pin) {
+    if (!pin || typeof pin !== 'object' || Array.isArray(pin)) return false;
+    var meta = (pin.metadata && typeof pin.metadata === 'object' && !Array.isArray(pin.metadata)) ? pin.metadata : {};
+    if (pin.is_video === true || pin.isVideo === true || pin.isVideoPin === true || meta.is_video === true || meta.isVideo === true || pin.videos === true || meta.videos === true) return true;
+    if (toSafePrimitiveString(pin.video_url || pin.videoUrl || meta.video_url || meta.videoUrl).trim()) return true;
+    var vs = toSafePrimitiveString(pin.video_status || meta.video_status).trim().toLowerCase();
+    if (vs && vs !== 'none' && vs !== 'false' && vs !== 'null') return true;
+    if (hasVideoObjSignal(pin.videos) || hasVideoObjSignal(meta.videos)) return true;
+    var sp = pin.story_pin_data || pin.storyPinData || meta.story_pin_data || null;
+    if (sp && typeof sp === 'object' && !Array.isArray(sp)) {
+      if (Number(sp.total_video_duration || 0) > 0) return true;
+      if (Array.isArray(sp.pages)) {
+        for (var i = 0; i < sp.pages.length; i++) {
+          var blks = sp.pages[i] && sp.pages[i].blocks;
+          for (var j = 0; Array.isArray(blks) && j < blks.length; j++) {
+            if (hasVideoObjSignal(blks[j] && blks[j].video)) return true;
+          }
+        }
+      }
     }
+    return false;
+  }
+
+  function isTrueIdeaPin(pin) {
+    if (!pin || typeof pin !== 'object' || Array.isArray(pin)) return false;
+    var meta = (pin.metadata && typeof pin.metadata === 'object' && !Array.isArray(pin.metadata)) ? pin.metadata : {};
+    if (pin.is_linkless === false) return false;
+    var doms = [pin.clean_domain, pin.domain, pin.link_domain, meta.clean_domain, meta.domain];
+    for (var i = 0; i < doms.length; i++) { if (hasExternalHost(doms[i], false)) return false; }
+    var isGoLinkless = pin.is_go_linkless === true || pin.isGoLinkless === true || meta.is_go_linkless === true || meta.isGoLinkless === true;
+    if (!isGoLinkless) {
+      var urls = [pin.destination_url, pin.outbound_url, pin.article_url, pin.link, pin.tracked_link, pin.utm_link, meta.destination_url, meta.outbound_url, meta.article_url, meta.link];
+      for (var j = 0; j < urls.length; j++) { if (hasExternalHost(urls[j], true)) return false; }
+    }
+    var sp = pin.story_pin_data || pin.storyPinData || meta.story_pin_data || null;
+    if (sp && typeof sp === 'object' && !Array.isArray(sp)) {
+      if ((Array.isArray(sp.pages) && sp.pages.length > 0) || Number(sp.page_count || 0) > 0 || toSafePrimitiveString(sp.id).trim() || Number(sp.total_video_duration || 0) > 0 || (sp.metadata && typeof sp.metadata === 'object' && Object.keys(sp.metadata).length > 0)) return true;
+    }
+    if (toSafePrimitiveString(pin.story_pin_data_id || pin.storyPinDataId || meta.story_pin_data_id).trim()) return true;
+    if (pin.is_story_pin === true || pin.isStoryPin === true || pin.is_idea_pin === true || pin.isIdeaPin === true || meta.is_story_pin === true || meta.is_idea_pin === true) return true;
+    var mCands = [pin.creation_method, pin.creationMethod, pin.raw_creation_method, pin.method, pin.upload_provenance, meta.creation_method, meta.method, meta.upload_provenance];
+    for (var k = 0; k < mCands.length; k++) {
+      var low = toSafePrimitiveString(mCands[k]).trim().toLowerCase();
+      if (low === 'idea_pin' || low === 'story_pin') return true;
+    }
+    if (pin.is_linkless === true || meta.is_linkless === true) {
+      if (toSafePrimitiveString(meta.format).trim().toUpperCase() === 'IDEA PIN' || toSafePrimitiveString(pin.format).trim().toUpperCase() === 'IDEA PIN') return true;
+    }
+    return false;
+  }
+
+  var FORMAT_TITLES = { 'VIDEO PIN': 'Video Pin', 'IDEA PIN': 'Idea Pin', 'PRODUCT PIN': 'Product Pin', CAROUSEL: 'Carousel', 'STANDARD IMAGE': 'Standard Image' };
+
+  function resolvePinFormat(pin, opts) {
+    var rec = (pin && typeof pin === 'object' && !Array.isArray(pin)) ? pin : {};
+    var meta = (rec.metadata && typeof rec.metadata === 'object' && !Array.isArray(rec.metadata)) ? rec.metadata : {};
+    var rawMethod = toSafePrimitiveString(rec.creation_method || rec.creationMethod || rec.raw_creation_method || rec.method || meta.creation_method || meta.method).trim().toLowerCase();
+    var rawFmt = toSafePrimitiveString(rec.format || meta.format).trim().toLowerCase();
+    var upper = 'STANDARD IMAGE';
+    if (hasValidVideoSignal(rec) || (rec.is_video !== false && (rawFmt.indexOf('video') !== -1 || rawMethod === 'video'))) upper = 'VIDEO PIN';
+    else if (isTrueIdeaPin(rec)) upper = 'IDEA PIN';
+    else if (rec.is_product === true || rec.isProduct === true || meta.is_product === true || rawFmt.indexOf('product') !== -1 || rawMethod.indexOf('product') !== -1) upper = 'PRODUCT PIN';
+    else if (rec.is_carousel === true || rec.isCarousel === true || meta.is_carousel === true || rawMethod.indexOf('carousel') !== -1 || rawFmt.indexOf('carousel') !== -1) upper = 'CAROUSEL';
+    return (opts && opts.style === 'title') ? FORMAT_TITLES[upper] : upper;
+  }
+
+  function formatPinMethod(methodOrPin, maybePin) {
+    var pin = (maybePin && typeof maybePin === 'object') ? maybePin : (methodOrPin && typeof methodOrPin === 'object' ? methodOrPin : null);
+    var m = typeof methodOrPin === 'string'
+      ? methodOrPin
+      : (pin ? (pin.creation_method || (pin.metadata && (pin.metadata.creation_method || pin.metadata.method)) || '') : '');
+    if (pin && hasValidVideoSignal(pin)) return 'Video';
+    if (pin && (pin.is_carousel === true || (pin.metadata && pin.metadata.is_carousel === true))) return 'Carousel';
+    if (pin && (pin.is_product === true || (pin.metadata && pin.metadata.is_product === true))) return 'Product';
     m = String(m || '').toLowerCase().trim();
     if (m.indexOf('carousel') !== -1) return 'Carousel';
     if (m.indexOf('video') !== -1) return 'Video';
-    if (m.indexOf('idea') !== -1 || m.indexOf('story') !== -1) return 'Idea';
+    if (m.indexOf('idea') !== -1 || m.indexOf('story') !== -1) return (pin && !isTrueIdeaPin(pin)) ? 'Standard' : 'Idea Pin';
     if (m.indexOf('product') !== -1 || m.indexOf('shopping') !== -1) return 'Product';
+    if (pin && isTrueIdeaPin(pin)) return 'Idea Pin';
     return 'Standard';
   }
 
@@ -266,7 +353,7 @@
   }
 
   var SVG_PLACEHOLDER = 'data:image/svg+xml;utf8,<svg xmlns=%22http://www.w3.org/2000/svg%22 width=%2260%22 height=%2290%22 viewBox=%220 0 60 90%22><rect width=%2260%22 height=%2290%22 rx=%224%22 fill=%22%231e293b%22/><text x=%2250%25%22 y=%2250%25%22 dominant-baseline=%22middle%22 text-anchor=%22middle%22 fill=%22%2394a3b8%22 font-family=%22monospace%22 font-size=%2210%22>PIN</text></svg>';
-  var PIN_IMG_LADDER_DOWN = ['/1200x/', '/736x/', '/564x/', '/474x/', '/originals/'];
+  var PIN_IMG_LADDER_DOWN = ['/originals/', '/1200x/', '/736x/', '/564x/', '/474x/', '/236x/'];
   var PIN_IMG_LADDER_UP = ['/236x/', '/474x/', '/736x/', '/originals/'];
 
   function resolvePinImageUrl(url, tier) {
@@ -306,9 +393,10 @@
       return;
     }
 
-    var ladder = (currentSrc.indexOf('/236x/') !== -1 || currentSrc.indexOf('/474x/') !== -1)
-      ? PIN_IMG_LADDER_UP
-      : PIN_IMG_LADDER_DOWN;
+    if (!img._paeLadderDir) {
+      img._paeLadderDir = (currentSrc.indexOf('/236x/') !== -1 || currentSrc.indexOf('/474x/') !== -1) ? 'up' : 'down';
+    }
+    var ladder = img._paeLadderDir === 'up' ? PIN_IMG_LADDER_UP : PIN_IMG_LADDER_DOWN;
     var curIdx = -1;
     for (var i = 0; i < ladder.length; i++) {
       if (currentSrc.indexOf(ladder[i]) !== -1) {
@@ -347,6 +435,9 @@
     formatUniversalAge: formatUniversalAge,
     formatAge: formatUniversalAge,
     formatVelocity: formatVelocity,
+    isTrueIdeaPin: isTrueIdeaPin,
+    hasValidVideoSignal: hasValidVideoSignal,
+    resolvePinFormat: resolvePinFormat,
     formatPinMethod: formatPinMethod,
     getPinMethodBadgeClass: getPinMethodBadgeClass,
     formatDate: formatDate
@@ -374,6 +465,8 @@
   if (!win.formatUniversalAge) win.formatUniversalAge = formatUniversalAge;
   if (!win.formatAge) win.formatAge = formatUniversalAge;
   if (!win.formatVelocity) win.formatVelocity = formatVelocity;
+  if (!win.isTrueIdeaPin) win.isTrueIdeaPin = isTrueIdeaPin;
+  if (!win.resolvePinFormat) win.resolvePinFormat = resolvePinFormat;
   if (!win.formatPinMethod) win.formatPinMethod = formatPinMethod;
   if (!win.getPinMethodBadgeClass) win.getPinMethodBadgeClass = getPinMethodBadgeClass;
   if (!win.formatDate) win.formatDate = formatDate;

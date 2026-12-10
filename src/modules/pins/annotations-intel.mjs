@@ -8,6 +8,7 @@
  */
 
 import { decodeHtmlEntities } from '../../domain/normalizers.mjs';
+import { classifyInterestHierarchy, normalizeTaxonomyBreadcrumbLinks } from '../../domain/taxonomy-tree.mjs';
 import { fetchPinterestInterestVolume } from '../keywords/trends-service.mjs';
 import { getWorkspaceSettings } from '../workspaces/context.mjs';
 import {
@@ -96,19 +97,46 @@ export async function resolveAnnotationsIntel({
       }
 
       const details = outcome.value;
-      const rawVolume = Number(details?.internal_search_count);
-      const searchVolume = Number.isFinite(rawVolume) && rawVolume > 0 ? Math.round(rawVolume) : 0;
+      const isResolved = Boolean(details && details.success);
+      const rawVolCandidate = details?.internal_search_count !== undefined
+        ? details.internal_search_count
+        : details?.search_volume;
+      let searchVolume = null;
+      let hasExplicitVolume = false;
+      if (rawVolCandidate !== null && rawVolCandidate !== undefined && !(typeof rawVolCandidate === 'string' && rawVolCandidate.trim() === '')) {
+        const parsedVol = Number(rawVolCandidate);
+        if (Number.isFinite(parsedVol) && parsedVol >= 0) {
+          const rounded = Math.round(parsedVol);
+          if (rounded > 0) {
+            searchVolume = rounded;
+            hasExplicitVolume = true;
+          } else if (rounded === 0 && details?.has_explicit_volume === true) {
+            searchVolume = 0;
+            hasExplicitVolume = true;
+          }
+        }
+      }
 
       const rawInterestId = details?.id && String(details.id).trim() !== '0' ? String(details.id).trim() : null;
       const fallbackId = item.idea_id || extractIdeaIdFromUrl(item.url) || null;
       const annotationId = rawInterestId || fallbackId;
 
-      const breadcrumbs = Array.isArray(details?.seo_breadcrumbs)
-        ? details.seo_breadcrumbs
-            .map((crumb) => decodeHtmlEntities(typeof crumb === 'string' ? crumb : String(crumb?.name || '')).trim())
-            .filter(Boolean)
-        : [];
-      const categoryTreeText = breadcrumbs.join(' > ');
+      const rawCrumbLinks = normalizeTaxonomyBreadcrumbLinks(
+        details?.seo_breadcrumb_links || [],
+        details?.seo_breadcrumbs || []
+      );
+      const hierarchy = isResolved
+        ? classifyInterestHierarchy({
+            slug: details?.url_name || '',
+            label: details?.name || details?.key || item.name,
+            interestId: rawInterestId,
+            canonicalUrl: details?.canonical_url || null,
+            mapped: true,
+            links: rawCrumbLinks
+          })
+        : { is_standalone: false, category_tree: '', parent_branch: '', standalone_url: null };
+      const breadcrumbs = hierarchy.is_standalone ? [] : rawCrumbLinks.map((c) => decodeHtmlEntities(c.name).trim()).filter(Boolean);
+      const categoryTreeText = hierarchy.is_standalone ? '' : (hierarchy.category_tree || breadcrumbs.join(' > '));
 
       const rawFeedUpdate = details?.feed_update_time ?? null;
       const lastUpdated = (rawFeedUpdate && !String(rawFeedUpdate).includes('1970')) ? rawFeedUpdate : null;
@@ -124,13 +152,16 @@ export async function resolveAnnotationsIntel({
       results[idx] = {
         annotation: item.name,
         search_volume: searchVolume,
+        has_explicit_volume: hasExplicitVolume,
         last_updated: lastUpdated,
         last_updated_display: lastUpdatedDisplay,
         annotation_id: annotationId,
         category_tree: breadcrumbs,
         category_tree_text: categoryTreeText,
+        is_standalone: Boolean(hierarchy.is_standalone),
+        standalone_url: hierarchy.standalone_url || null,
         link,
-        resolved: Boolean(details && details.success),
+        resolved: isResolved,
         _order: idx
       };
     }
@@ -146,8 +177,10 @@ export async function resolveAnnotationsIntel({
   const isPartial = Boolean(timedOut || completed.length < list.length);
 
   completed.sort((a, b) => {
-    if (b.search_volume !== a.search_volume) {
-      return b.search_volume - a.search_volume;
+    const volA = a.search_volume === null ? -1 : a.search_volume;
+    const volB = b.search_volume === null ? -1 : b.search_volume;
+    if (volB !== volA) {
+      return volB - volA;
     }
     if (a.resolved !== b.resolved) {
       return a.resolved ? -1 : 1;
@@ -158,7 +191,9 @@ export async function resolveAnnotationsIntel({
   let totalSearchVolume = 0;
   let resolvedCount = 0;
   const cleanRows = completed.map(({ _order, ...row }) => {
-    totalSearchVolume += row.search_volume;
+    if (typeof row.search_volume === 'number' && Number.isFinite(row.search_volume) && row.search_volume > 0) {
+      totalSearchVolume += row.search_volume;
+    }
     if (row.resolved) resolvedCount++;
     return row;
   });

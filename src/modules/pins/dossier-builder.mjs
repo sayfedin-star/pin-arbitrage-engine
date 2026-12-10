@@ -12,6 +12,7 @@
 import { toNullableNonNegNum } from '../../lib/validators.mjs';
 import { sanitizeDossierTrajectory } from '../../lib/math.mjs';
 import { normalizePinterestUsername, toSafePrimitiveString } from '../../domain/normalizers.mjs';
+import { isTrueIdeaPin, hasValidVideoSignal } from '../../domain/pin-format.mjs';
 import {
   decodeWireTextOnce,
   isWireDecoded,
@@ -154,10 +155,18 @@ export function buildUnifiedDossier({
   const sanitizedMasterMeta = isWireDecoded(masterMetaObj)
     ? masterMetaObj
     : sanitizeDossierSnapMeta(masterMetaObj);
-  const resolvedCreationMethod = resolveBestCanonicalMethod([
+  const rawCreationMethod = resolveBestCanonicalMethod([
     masterRecord?.creation_method, sanitizedMasterMeta.creation_method, sanitizedMasterMeta.method,
     newbornContextRow?.raw_creation_method, topSerpMeta.creation_method, topSerpMeta.method, hubSerpRows[0]?.creation_method
   ], { isHydrated: true, isCarousel });
+  const preIdeaCheck = isTrueIdeaPin({
+    ...sanitizedMasterMeta, ...masterRecord,
+    clean_domain: sharedMasterDomain, destination_url: sharedMasterDest,
+    metadata: sanitizedMasterMeta
+  });
+  const resolvedCreationMethod = (['idea_pin', 'story_pin'].includes(String(rawCreationMethod || '').toLowerCase()) && !preIdeaCheck)
+    ? (hasValidVideoSignal({ ...masterRecord, metadata: sanitizedMasterMeta }) ? 'video' : 'pinterest_platform')
+    : rawCreationMethod;
 
   if (masterRecord) {
     if (!masterRecord.board_name) {
@@ -243,6 +252,16 @@ export function buildUnifiedDossier({
   });
 
   const domainSummary = buildDomainSummaryPayload({ pin, masterRecord, safeCreativeDestUrl });
+  const dossierFormatProbe = {
+    ...masterRecord, metadata: snapMeta, clean_domain: domainSummary.clean_domain,
+    destination_url: safeCreativeDestUrl, is_linkless: domainSummary.is_linkless,
+    is_video: isVideo, is_product: isProduct, is_carousel: isCarousel, creation_method: resolvedCreationMethod
+  };
+  const finalIsVideo = isVideo || hasValidVideoSignal(dossierFormatProbe);
+  const finalIsIdeaPin = isTrueIdeaPin(dossierFormatProbe);
+  const finalCreationMethod = (!finalIsIdeaPin && ['idea_pin', 'story_pin'].includes(String(resolvedCreationMethod || '').toLowerCase()))
+    ? (finalIsVideo ? 'video' : 'pinterest_platform')
+    : resolvedCreationMethod;
   const creatorSummary = buildCreatorSummaryPayload({ creatorProfile, creatorUsername, snapMeta });
   const detailedAnnotations = buildDetailedAnnotations({
     finalVisualAnnotations, masterTags, newbornContextRow, snapMeta, hubSerpRows, pin
@@ -345,7 +364,7 @@ export function buildUnifiedDossier({
       first_discovered_at: repoSafeIsoDate(masterRecord?.first_discovered_at),
       first_discovered_pillar: masterRecord?.first_discovered_pillar || 'keyword',
       last_scraped_at: repoSafeIsoDate(masterRecord?.last_scraped_at),
-      creation_method: resolvedCreationMethod,
+      creation_method: finalCreationMethod,
       upload_provenance: pin?.upload_provenance || masterRecord?.upload_provenance || newbornContextRow?.upload_provenance || null,
       image_signature: imageSignature,
       is_repin: isRepin,
@@ -355,7 +374,8 @@ export function buildUnifiedDossier({
       root_pin_id: pin?.root_pin_id || masterRecord?.root_pin_id || null,
       root_age_verified: Boolean(pin?.root_age_verified ?? masterRecord?.root_age_verified ?? false),
       is_hydrated: Boolean(pin?.is_hydrated ?? masterRecord?.is_hydrated ?? newbornContextRow?.is_hydrated ?? false),
-      is_video: isVideo,
+      is_video: finalIsVideo,
+      is_idea_pin: finalIsIdeaPin,
       is_product: isProduct,
       is_carousel: isCarousel,
       has_ai_disclosure: Boolean(pin?.has_ai_disclosure ?? masterRecord?.has_ai_disclosure ?? newbornContextRow?.has_ai_disclosure ?? false),

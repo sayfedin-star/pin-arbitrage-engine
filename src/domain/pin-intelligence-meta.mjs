@@ -8,6 +8,7 @@
 
 import { parseStrictFiniteNumber as toFiniteNumOrNull } from '../lib/validators.mjs';
 import { toSafePrimitiveString } from './normalizers.mjs';
+import { isTrueIdeaPin, hasValidVideoSignal, resolveCanonicalPinFormat } from './pin-format.mjs';
 import { extractCanonicalAnnotations } from './pin-intelligence-titles.mjs';
 
 export const DEEP_DNA_RECHECK_WINDOW_MS = 14 * 86_400_000;
@@ -194,9 +195,10 @@ export function buildRichPinMetadataPayload(pin = {}, existingMeta = {}) {
   merged.is_product = isUnhydratedStub
     ? Boolean(base.is_product || incomingMeta.is_product || pin.is_product)
     : Boolean(pin.is_product ?? incomingMeta.is_product ?? base.is_product ?? false);
+  const pinHasVideo = hasValidVideoSignal(pin);
   merged.is_video = isUnhydratedStub
-    ? Boolean(base.is_video || incomingMeta.is_video || pin.is_video)
-    : Boolean(pin.is_video ?? incomingMeta.is_video ?? base.is_video ?? false);
+    ? Boolean(base.is_video || incomingMeta.is_video || pinHasVideo)
+    : Boolean(pin.is_video ?? incomingMeta.is_video ?? (pinHasVideo || base.is_video) ?? false);
 
   const reactionsObj =
     normalizeReactionBreakdownObject(pin.reactions) ||
@@ -319,6 +321,22 @@ export function buildRichPinMetadataPayload(pin = {}, existingMeta = {}) {
   const rawTitleTier = toFiniteNumOrNull(pin.title_tier ?? incomingMeta.title_tier ?? merged.title_tier);
   if (rawTitleTier !== null && rawTitleTier >= 0 && rawTitleTier <= 5) {
     merged.title_tier = Math.round(rawTitleTier);
+  }
+
+  const formatProbe = { ...merged, ...pin, metadata: { ...merged, ...incomingMeta } };
+  const trueIdeaPin = isTrueIdeaPin(formatProbe);
+  if (trueIdeaPin) {
+    merged.is_idea_pin = true;
+  } else {
+    delete merged.is_idea_pin;
+    if (toSafePrimitiveString(merged.format).trim().toUpperCase() === 'IDEA PIN') {
+      merged.format = resolveCanonicalPinFormat({ ...formatProbe, is_video: merged.is_video, is_product: merged.is_product, is_idea_pin: false });
+    }
+    if (['idea_pin', 'story_pin'].includes(toSafePrimitiveString(merged.creation_method).trim().toLowerCase())) {
+      const scrubbedMethod = merged.is_video ? 'video' : 'pinterest_platform';
+      merged.creation_method = scrubbedMethod;
+      merged.method = scrubbedMethod;
+    }
   }
 
   for (const blobKey of BLOATED_METADATA_BLOB_KEYS) {

@@ -6,7 +6,7 @@
  */
 
 import { extractIdeaIdFromUrl as extractIdeaIdFromAnnotationUrl } from '../../core/pinterest/pin-formatter-annotations.mjs';
-import { isTrueIdeaPin } from '../../core/pinterest/pin-formatter-helpers.mjs';
+import { isTrueIdeaPin, hasValidVideoSignal, resolveCanonicalPinFormat } from '../../domain/pin-format.mjs';
 import { normalizeCanonicalCreationMethod, toSafePrimitiveString } from '../../domain/normalizers.mjs';
 import {
   decodeWireTextOnce,
@@ -258,11 +258,15 @@ export function synthesizeCanonicalMasterRecord({ pin = null, newbornContextRow 
     ...(pinMeta || {}),
     ...(newbornContextRow || {}),
     ...(pin || {}),
+    is_linkless: pin?.is_linkless ?? newbornContextRow?.is_linkless,
     destination_url: pin?.destination_url || newbornContextRow?.destination_url || pinMeta.destination_url || '',
-    domain: pin?.clean_domain || pin?.domain || newbornContextRow?.clean_domain || pinMeta.domain || ''
+    domain: pin?.clean_domain || pin?.domain || newbornContextRow?.clean_domain || pinMeta.domain || '',
+    metadata: { ...wnpMeta, ...pinMeta }
   };
-  const resolvedMethod = (rawResolvedMethod === 'idea_pin' && !isTrueIdeaPin(methodCandidatePin))
-    ? (Boolean(pin?.is_video || newbornContextRow?.is_video) ? 'video' : 'pinterest_platform')
+  const trueIdeaPin = isTrueIdeaPin(methodCandidatePin);
+  const resolvedIsVideo = hasValidVideoSignal(methodCandidatePin);
+  const resolvedMethod = (['idea_pin', 'story_pin'].includes(rawResolvedMethod.toLowerCase()) && !trueIdeaPin)
+    ? (resolvedIsVideo ? 'video' : 'pinterest_platform')
     : rawResolvedMethod;
 
   const mergedLinkedAnnotations = mergeLinkedAnnotations(
@@ -326,6 +330,14 @@ export function synthesizeCanonicalMasterRecord({ pin = null, newbornContextRow 
     creation_method: resolvedMethod,
     method: resolvedMethod
   };
+  if (trueIdeaPin) {
+    rawMergedMeta.is_idea_pin = true;
+  } else {
+    delete rawMergedMeta.is_idea_pin;
+    if (toSafePrimitiveString(rawMergedMeta.format).trim().toUpperCase() === 'IDEA PIN') {
+      rawMergedMeta.format = resolveCanonicalPinFormat({ ...methodCandidatePin, is_video: resolvedIsVideo, is_idea_pin: false });
+    }
+  }
   delete rawMergedMeta.annotations_with_links;
   const cleanedMeta = sanitizeWireMetadata(rawMergedMeta, { parseJson: false });
   const mergedMeta = markWireDecoded({
@@ -356,7 +368,8 @@ export function synthesizeCanonicalMasterRecord({ pin = null, newbornContextRow 
       created_at_pinterest: pin.created_at_pinterest || newbornContextRow?.created_at_pinterest || null,
       is_repin: Boolean(pin.is_repin || newbornContextRow?.is_repin),
       is_product: Boolean(pin.is_product || newbornContextRow?.is_product),
-      is_video: Boolean(pin.is_video || newbornContextRow?.is_video),
+      is_video: resolvedIsVideo,
+      is_idea_pin: trueIdeaPin,
       save_count: maxFiniteMetric(pin.save_count, newbornContextRow?.save_count),
       repin_count: maxFiniteMetric(pin.repin_count, newbornContextRow?.repin_count),
       comment_count: maxFiniteMetric(pin.comment_count, newbornContextRow?.comment_count) ?? 0,
@@ -408,7 +421,8 @@ export function synthesizeCanonicalMasterRecord({ pin = null, newbornContextRow 
     gains_10d: null,
     gains_15d: null,
     is_product: Boolean(wnp.is_product),
-    is_video: Boolean(wnp.is_video),
+    is_video: resolvedIsVideo,
+    is_idea_pin: trueIdeaPin,
     creation_method: resolvedMethod,
     image_signature: wnp.image_signature || null,
     seo_noindex_reason: null,

@@ -22,10 +22,8 @@ import {
 import { sanitizeDestinationUrl, sanitizeHttpUrl } from '../../domain/wire-sanitizer.mjs';
 import { extractAuthenticPinTitle } from '../../domain/pin-title-engine.mjs';
 import { extractCanonicalNumericPinId } from '../../core/pinterest/pin-formatter.mjs';
-import {
-  UNHYDRATED_GRID_REPIN_RESOURCES,
-  isTrueIdeaPin
-} from '../../core/pinterest/pin-formatter-helpers.mjs';
+import { UNHYDRATED_GRID_REPIN_RESOURCES } from '../../core/pinterest/pin-formatter-helpers.mjs';
+import { isTrueIdeaPin, hasValidVideoSignal, resolveCanonicalPinFormat } from '../../domain/pin-format.mjs';
 import {
   mergeDuplicateMasterRow,
   mergeSerpPositionRow,
@@ -343,16 +341,25 @@ export function prepareBatchIngestionPayload(pins = [], accountUsernameOrOptions
         metadata: richMeta
       });
       const resolvedTitle = titleInfo.title || '';
+      const formatProbe = { ...p, destination_url: destUrl, domain: cleanDomain, clean_domain: cleanDomain, is_linkless: canon.is_linkless, is_carousel: canon.is_carousel, metadata: richMeta };
+      const isVideo = hasValidVideoSignal(formatProbe);
+      const isIdea = isTrueIdeaPin(formatProbe);
       const rawCanonMethod = normalizeCanonicalCreationMethod(p.creation_method || richMeta.creation_method, { isHydrated: true }) || 'pinterest_platform';
-      const resolvedCreationMethod = (rawCanonMethod === 'idea_pin' && !isTrueIdeaPin({ ...p, destination_url: destUrl, domain: cleanDomain, is_linkless: canon.is_linkless }))
-        ? (Boolean(p.is_video || richMeta.is_video) ? 'video' : 'pinterest_platform')
+      const resolvedCreationMethod = (['idea_pin', 'story_pin'].includes(rawCanonMethod.toLowerCase()) && !isIdea)
+        ? (isVideo ? 'video' : 'pinterest_platform')
         : rawCanonMethod;
+      const scrubbedMetaFmt = (!isIdea && toSafePrimitiveString(richMeta.format).trim().toUpperCase() === 'IDEA PIN')
+        ? resolveCanonicalPinFormat({ ...formatProbe, is_video: isVideo, is_idea_pin: false })
+        : null;
       const enrichedMeta = {
         ...richMeta,
         ...(titleInfo.title_tier > 0 ? { title_tier: titleInfo.title_tier } : {}),
         ...(titleInfo.auto_alt_text && !richMeta.auto_alt_text ? { auto_alt_text: titleInfo.auto_alt_text } : {}),
-        ...(resolvedCreationMethod !== rawCanonMethod ? { creation_method: resolvedCreationMethod, method: resolvedCreationMethod } : {})
+        ...(resolvedCreationMethod !== rawCanonMethod ? { creation_method: resolvedCreationMethod, method: resolvedCreationMethod } : {}),
+        ...(scrubbedMetaFmt ? { format: scrubbedMetaFmt } : {}),
+        ...(isIdea ? { is_idea_pin: true } : {})
       };
+      if (!isIdea) delete enrichedMeta.is_idea_pin;
 
       masterPinDedupMap.set(pid, {
         pin_id: pid,
@@ -389,7 +396,7 @@ export function prepareBatchIngestionPayload(pins = [], accountUsernameOrOptions
         gains_10d: parseStrictBigIntMetric(p.gains_10d),
         gains_15d: parseStrictBigIntMetric(p.gains_15d),
         is_product: Boolean(p.is_product || richMeta.is_product),
-        is_video: Boolean(p.is_video || richMeta.is_video),
+        is_video: isVideo,
         creation_method: resolvedCreationMethod,
         image_signature: extractImageSignature(p, toSafePrimitiveString(p.image_url || p.imageUrl).trim()) || extractImageSignature(richMeta) || null,
         ...canon,

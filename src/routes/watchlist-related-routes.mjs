@@ -9,6 +9,7 @@
  */
 
 import { redactSecrets, jsonResponse, isValidPinId, checkPinterestCircuitBreaker, invalidateWorkspaceEdgeCache } from '../http/security-and-response.mjs';
+import { isTrueIdeaPin, hasValidVideoSignal } from '../domain/pin-format.mjs';
 import { extractCanonicalNumericPinId } from '../core/pinterest/index.mjs';
 import { DEFAULT_WORKSPACE_ID, getWorkspaceSettingsBundle, normalizeRelatedPinEngineMode } from '../modules/workspaces/context.mjs';
 import { normalizeWatchlistPinsRelatedLimit } from '../modules/workspaces/settings-helpers.mjs';
@@ -34,7 +35,8 @@ function buildDirectCandidateEdge(seedPinId, raw) {
     repins: raw?.repin_count ?? raw?.repins ?? null,
     pin_created_at: raw?.created_at || raw?.pin_created_at || null,
     provenance_engine: raw?._preview_provenance_engine || 'P2P_TWO_TOWER',
-    is_video: Boolean(raw?.videos || raw?.story_pin_data || raw?.is_video),
+    is_video: hasValidVideoSignal(raw),
+    is_idea_pin: isTrueIdeaPin({ ...raw, ...meta }),
     is_product: Boolean(raw?.shopping_flags?.length || raw?.product_pin_data || raw?.is_product),
     ...meta
   };

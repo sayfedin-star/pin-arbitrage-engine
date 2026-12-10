@@ -28,7 +28,7 @@ export function getKeywordDrawersAndModalsHtml() {
               <span class="px-2 py-0.5 rounded-lg kw-pri kw-n font-semibold text-xs" x-text="'#' + activeInspectorPin.rank_position"></span>
             </template>
             <h3 class="text-sm font-semibold kw-i uppercase tracking-wider kw-n">Pin Deep Dossier</h3>
-            <span class="px-2 py-0.5 rounded-lg text-[10px] kw-n font-semibold border" :class="getPinMethodBadgeClass(activeInspectorPin)" :title="'Method: ' + formatPinMethodLabel(activeInspectorPin)" x-text="getPinMethod(activeInspectorPin)"></span>`,
+            <span class="px-2 py-0.5 rounded-lg text-[10px] kw-n font-semibold border" :class="getPinMethodBadgeClass(activeInspectorPin)" x-text="getCanonicalPinFormat(activeInspectorPin, 'title')"></span>`,
     actionsHtml: `<a :href="getPinDossierUrl(activeInspectorPin)" class="px-2.5 py-1 rounded-lg text-[11px] font-semibold kw-pri inline-flex items-center gap-1 kw-rf" title="Open Full Pin Intelligence Page">
               <i data-lucide="external-link" class="w-3 h-3" aria-hidden="true"></i><span>Full Dossier</span>
             </a>
@@ -107,7 +107,7 @@ export function getKeywordDrawersAndModalsHtml() {
           <div class="space-y-3">
             <template x-if="dossierData?.creative?.image_url || activeInspectorPin?.image_url">
               <div class="rounded-xl overflow-hidden kw-w max-h-96 flex items-center justify-center relative">
-                <img :src="resolveHdImageUrl(dossierData?.creative?.image_url || activeInspectorPin?.image_url)" alt="" class="w-full max-h-96 object-contain" @error="window.handlePinImgError && window.handlePinImgError($el)">
+                <img :src="resolvePinImageUrl(dossierData?.creative?.image_url || activeInspectorPin?.image_url, '474x')" alt="" loading="lazy" class="w-full max-h-96 object-contain" onerror="window.handlePinImgError&&window.handlePinImgError(this)">
                 <div class="absolute top-3 right-3">
                   <button type="button" @click="downloadHdAsset(dossierData?.creative?.image_url || activeInspectorPin?.image_url, activeInspectorPin?.pin_id)" class="px-2.5 py-1 rounded-lg bg-slate-900/90 hover:bg-slate-900 text-white text-[10px] kw-n font-semibold inline-flex items-center gap-1 cursor-pointer kw-rf" title="Download HD asset">
                     <i data-lucide="download" class="w-3 h-3" aria-hidden="true"></i><span>Download HD</span>

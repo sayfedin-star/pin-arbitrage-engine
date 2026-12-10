@@ -248,11 +248,11 @@ describe('17. Phase 5 Release Hardening — HTTP 405/415, Vendored UI Assets, CS
     assert.equal(staticCsp.includes('cdn.tailwindcss.com'), false);
     assert.equal(staticCsp.includes('cdn.jsdelivr.net'), false);
     assert.equal(staticCsp.includes('unpkg.com'), false);
-    assert.match(staticCsp, /script-src 'self' 'unsafe-inline' 'unsafe-eval';/);
+    assert.match(staticCsp, /script-src 'self' 'unsafe-inline' 'unsafe-eval' https:\/\/static\.cloudflareinsights\.com;/);
     assert.match(staticCsp, /style-src 'self' 'unsafe-inline' https:\/\/fonts\.googleapis\.com;/);
     assert.match(staticCsp, /font-src 'self' https:\/\/fonts\.gstatic\.com data:;/);
     assert.match(staticCsp, /img-src 'self' data: blob: https:;/);
-    assert.match(staticCsp, /connect-src 'self';/);
+    assert.match(staticCsp, /connect-src 'self' https:\/\/cloudflareinsights\.com https:\/\/static\.cloudflareinsights\.com;/);
 
     const app = makeTestApp();
     try {

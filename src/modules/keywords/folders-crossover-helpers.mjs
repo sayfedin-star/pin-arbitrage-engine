@@ -14,6 +14,7 @@ import {
   normalizeCleanDomain
 } from '../../domain/pin-intelligence.mjs';
 import { sanitizeWireMetadata } from '../../domain/wire-sanitizer.mjs';
+import { resolveCanonicalPinFormat } from '../../domain/pin-format.mjs';
 
 export function normalizeFolderMetadata(raw) {
   return sanitizeWireMetadata(parseJsonObject(raw, { fallback: {}, unwrapDoubleEncoded: true }), { fallback: {} });
@@ -168,19 +169,10 @@ function diffUtcDays(laterDateStr, earlierDateStr) {
 }
 
 export function resolveCanonicalMediaFormat(row, meta) {
-  if (row?.is_product === true || meta?.is_product === true) return 'Product Pin';
-  if (row?.is_video === true || meta?.is_video === true) return 'Video Pin';
-  const rawMethod = String(row?.creation_method || meta?.creation_method || '').trim().toLowerCase();
-  const rawFmt = String(row?.format || meta?.format || '').trim().toLowerCase();
-  if (row?.is_carousel === true || meta?.is_carousel === true || rawMethod.includes('carousel') || rawFmt.includes('carousel')) {
-    return 'Carousel';
-  }
-  if (rawFmt.includes('product')) return 'Product Pin';
-  if (rawFmt.includes('video')) return 'Video Pin';
-  if (rawFmt.includes('idea') || rawFmt.includes('story') || rawMethod.includes('idea') || rawMethod.includes('story')) {
-    return 'Idea Pin';
-  }
-  return 'Standard Image';
+  return resolveCanonicalPinFormat(
+    { ...(row || {}), ...(meta && typeof meta === 'object' ? { metadata: meta } : {}) },
+    { style: 'title' }
+  );
 }
 
 export function applyFailClosedPinAnchoring(p, { rr, repinWindowDegraded, todayStr, safeNum }) {

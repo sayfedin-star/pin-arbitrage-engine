@@ -108,7 +108,7 @@ export function renderSerpStudioMatrixTab() {
                          @blur="closeHoverPreview()"
                          class="relative group/img shrink-0 block kw-rf rounded-lg" title="Open Dedicated Pin Intelligence">
                         <template x-if="pin.image_url">
-                          <img :src="safeUrl(pin.image_url)" alt="" class="w-10 h-14 rounded-lg object-cover border kw-b group-hover/img:scale-105 transition" onerror="window.handlePinImgError&&window.handlePinImgError(this)">
+                          <img :src="resolvePinImageUrl(pin.image_url, '236x')" alt="" loading="lazy" class="w-10 h-14 rounded-lg object-cover border kw-b group-hover/img:scale-105 transition" onerror="window.handlePinImgError&&window.handlePinImgError(this)">
                         </template>
                         <template x-if="!pin.image_url">
                           <div class="w-10 h-14 rounded-lg kw-p flex items-center justify-center"><i data-lucide="image" class="w-3.5 h-3.5" aria-hidden="true"></i></div>
@@ -132,7 +132,9 @@ export function renderSerpStudioMatrixTab() {
                               <span class="truncate" x-text="decodeText(pin.metadata?.pinner?.full_name || ('@' + (pin.metadata?.pinner?.username || pin.creator_username)))"></span>
                             </span>
                           </template>
-                          <span class="px-1.5 py-0.2 rounded text-[9px] kw-n font-semibold border shrink-0" :class="getPinMethodBadgeClass(pin)" :title="'Method: ' + formatPinMethodLabel(pin)" x-text="getPinMethod(pin)"></span>
+                          <template x-if="getNonStandardFormatBadge(pin)">
+                            <span class="px-1.5 py-0.2 rounded text-[9px] kw-n font-semibold border shrink-0" :class="getPinMethodBadgeClass(pin)" x-text="getNonStandardFormatBadge(pin)"></span>
+                          </template>
                           <template x-if="getPinCreatedDate(pin) || pin.age_days != null || pin.pin_age_days != null">
                             <span class="inline-flex items-center gap-0.5 text-[9px] shrink-0" :title="'Created: ' + formatPinCreated(pin)">
                               <i data-lucide="calendar" class="w-2.5 h-2.5 shrink-0" aria-hidden="true"></i>
@@ -376,7 +378,8 @@ function renderSerpStudioToolbar() {
             <option value="STANDARD IMAGE">Standard Image</option>
             <option value="VIDEO PIN">Video Pin</option>
             <option value="IDEA PIN">Idea Pin</option>
-            <option value="PRODUCT CARD">Product Card</option>
+            <option value="PRODUCT PIN">Product Pin</option>
+            <option value="CAROUSEL">Carousel</option>
           </select>
           <select x-model="pinSort" @change="pinPage = 1" aria-label="Sort SERP pins" class="${SEL_CLS}">
             <option value="rank" x-text="'Sort: SERP Rank #1-' + effectiveSerpTopN">Sort: SERP Rank</option>

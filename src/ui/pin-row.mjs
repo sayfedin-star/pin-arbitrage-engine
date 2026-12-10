@@ -168,9 +168,14 @@ export function renderPinRowTemplate({
                class="hover:text-slate-900 dark:hover:text-slate-100 truncate"
                x-text="'ID: ' + ${idExpr}"></a>
 
-            <!-- Creation Method Badge -->
-            <span class="px-1.5 py-0.5 rounded text-[9px] font-mono font-semibold border shrink-0 bg-slate-100 dark:bg-slate-800 text-slate-700 dark:text-slate-300 border-slate-200 dark:border-slate-700"
-                  x-text="typeof formatPinMethod === 'function' ? formatPinMethod(${p}) : (${p}.creation_method || 'Standard')"></span>
+            <!-- Compact Non-Standard Format / Repin Badge (omits Standard clutter) -->
+            <template x-if="['Video Pin', 'Idea Pin', 'Product Pin', 'Carousel'].includes(typeof window !== 'undefined' && window.PAE && typeof window.PAE.resolvePinFormat === 'function' ? window.PAE.resolvePinFormat(${p}, { style: 'title' }) : '')">
+              <span class="px-1.5 py-0.5 rounded text-[9px] font-mono font-semibold border shrink-0 bg-slate-100 dark:bg-slate-800 text-slate-700 dark:text-slate-300 border-slate-200 dark:border-slate-700"
+                    x-text="window.PAE.resolvePinFormat(${p}, { style: 'title' })"></span>
+            </template>
+            <template x-if="${p}.is_repin === true">
+              <span class="px-1.5 py-0.5 rounded text-[9px] font-mono font-semibold border shrink-0 bg-slate-100 dark:bg-slate-800 text-slate-600 dark:text-slate-300 border-slate-200 dark:border-slate-700">Repin</span>
+            </template>
 
             <!-- Age Badge -->
             <template x-if="${p}.pin_age_days !== null && ${p}.pin_age_days !== undefined && ${p}.pin_age_days !== ''">

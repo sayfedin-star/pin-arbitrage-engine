@@ -91,12 +91,35 @@ export function getKeywordsClientInspectorMembers() {
           return Math.floor(hrs / 24) + 'd ago';
         },
 
+        getCanonicalPinFormat(pin, style = 'upper') {
+          if (typeof window !== 'undefined' && window.PAE && typeof window.PAE.resolvePinFormat === 'function') {
+            return window.PAE.resolvePinFormat(pin, { style });
+          }
+          const isTitle = style === 'title';
+          if (pin?.is_video === true) return isTitle ? 'Video Pin' : 'VIDEO PIN';
+          if (pin?.is_product === true) return isTitle ? 'Product Pin' : 'PRODUCT PIN';
+          if (pin?.is_carousel === true) return isTitle ? 'Carousel' : 'CAROUSEL';
+          return isTitle ? 'Standard Image' : 'STANDARD IMAGE';
+        },
+
+        getNonStandardFormatBadge(pin) {
+          const label = this.getCanonicalPinFormat(pin, 'title');
+          return label && label !== 'Standard Image' ? label : '';
+        },
+
         getPinMethod(pin) {
-          return String(pin?.creation_method || pin?.method || pin?.metadata?.creation_method || pin?.metadata?.method || 'uploaded').toLowerCase();
+          const raw = String(pin?.creation_method || pin?.method || pin?.metadata?.creation_method || pin?.metadata?.method || 'uploaded').toLowerCase();
+          if ((raw === 'idea_pin' || raw === 'story_pin') && typeof window !== 'undefined' && window.PAE && typeof window.PAE.isTrueIdeaPin === 'function' && !window.PAE.isTrueIdeaPin(pin)) {
+            return pin?.is_video ? 'video' : 'pinterest_platform';
+          }
+          return raw;
         },
 
         formatPinMethodLabel(pin) {
           const m = this.getPinMethod(pin);
+          if (m.includes('carousel')) return 'Carousel';
+          if (m.includes('video')) return 'Video Pin';
+          if (m === 'idea_pin' || m === 'story_pin') return 'Idea Pin';
           if (m.includes('scraped') || m.includes('bookmark')) return 'Web Saved';
           if (m.includes('api')) return 'Scheduled API';
           return 'Direct Upload';

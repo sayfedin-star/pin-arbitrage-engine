@@ -21,7 +21,7 @@ export function renderSerpStudioMatrixCards() {
                      @mouseleave="closeHoverPreview()"
                      class="block relative rounded-xl overflow-hidden aspect-[2/3] max-h-56 bg-slate-200 dark:bg-slate-800" title="Open Dedicated Pin Intelligence">
                     <template x-if="pin.image_url">
-                      <img :src="safeUrl(pin.image_url)" alt="" class="w-full h-full object-cover group-hover:scale-105 transition duration-300" onerror="window.handlePinImgError&&window.handlePinImgError(this)">
+                      <img :src="resolvePinImageUrl(pin.image_url, '236x')" alt="" loading="lazy" class="w-full h-full object-cover group-hover:scale-105 transition duration-300" onerror="window.handlePinImgError&&window.handlePinImgError(this)">
                     </template>
                     <template x-if="!pin.is_displaced">
                       <div class="absolute top-2.5 left-2.5 flex flex-wrap items-center gap-1">
@@ -42,15 +42,19 @@ export function renderSerpStudioMatrixCards() {
                         <span class="text-slate-300 text-[9px] font-normal" x-text="'(Was #' + (pin.last_known_rank ?? pin.last_known_guest_rank ?? '?') + ')'"></span>
                       </div>
                     </template>
-                    <div class="absolute top-2.5 right-2.5 px-2 py-0.5 rounded-md bg-slate-950/75 text-[10px] kw-n text-slate-200 uppercase"
-                         x-text="String(pin.metadata?.format || pin.format || 'Standard Image').replace(/^ORGANIC(?:[_\\s]+PIN)?$/i, 'Standard Image')"></div>
+                    <template x-if="getNonStandardFormatBadge(pin)">
+                      <div class="absolute top-2.5 right-2.5 px-2 py-0.5 rounded-md bg-slate-950/75 text-[10px] kw-n text-slate-200 uppercase"
+                           x-text="getNonStandardFormatBadge(pin)"></div>
+                    </template>
                   </a>
 
                   <div class="space-y-1">
                     <a :href="getPinDossierUrl(pin)" @click.stop class="text-xs font-semibold kw-i hover:underline line-clamp-2 leading-snug block" title="Open Dedicated Pin Intelligence" x-text="decodeText(pin.title || 'Untitled Pin')"></a>
                     <div class="flex items-center gap-1.5 text-[10px] kw-n">
                       <a :href="getPinDossierUrl(pin)" @click.stop class="kw-m hover:underline truncate" x-text="decodeText(pin.board_name || pin.metadata?.board_name || ('ID: ' + pin.pin_id))"></a>
-                      <span class="px-1.5 py-0.2 rounded text-[8px] kw-n font-semibold border shrink-0" :class="getPinMethodBadgeClass(pin)" :title="'Method: ' + formatPinMethodLabel(pin)" x-text="getPinMethod(pin)"></span>
+                      <template x-if="getNonStandardFormatBadge(pin)">
+                        <span class="px-1.5 py-0.2 rounded text-[8px] kw-n font-semibold border shrink-0" :class="getPinMethodBadgeClass(pin)" x-text="getNonStandardFormatBadge(pin)"></span>
+                      </template>
                       <template x-if="formatPinAge(pin)">
                         <span class="inline-flex items-center gap-0.5 kw-m text-[9px] shrink-0" :title="'Created: ' + formatPinCreated(pin)">
                           <i data-lucide="calendar" class="w-2.5 h-2.5 shrink-0" aria-hidden="true"></i>
