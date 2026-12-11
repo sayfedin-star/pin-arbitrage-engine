@@ -12,7 +12,7 @@
 
 import { escapeSqlWildcards } from '../../utils.mjs';
 import { decodeHtmlEntities } from '../../domain/normalizers.mjs';
-import { isReservedKeywordRouteSegment } from '../../domain/keyword-slug.mjs';
+import { toCanonicalKeywordSlug, buildCanonicalKeywordUrl } from '../../domain/keyword-slug.mjs';
 import { sanitizeHttpUrl } from '../../domain/wire-sanitizer.mjs';
 import { searchAutocompleteCache } from '../../lib/cache-registry.mjs';
 import {
@@ -82,13 +82,7 @@ export function normalizeAutocompleteQuery(rawQuery) {
  * Resolve canonical URL for a tracked keyword row (matching `src/routes/pages.mjs`).
  */
 export function resolveKeywordUrl(row) {
-  const canonical = row?.canonical_keyword ? String(row.canonical_keyword).trim() : '';
-  const slug = canonical || String(row?.keyword || '').trim().toLowerCase().replace(/\s+/g, '-');
-  if (!slug) return '/keywords';
-  if (isReservedKeywordRouteSegment(slug)) {
-    return `/keywords?q=${encodeURIComponent(slug)}`;
-  }
-  return `/keywords/${encodeURIComponent(slug)}`;
+  return buildCanonicalKeywordUrl(row);
 }
 
 /**
@@ -168,7 +162,8 @@ export async function searchMultiEntityAutocomplete(sql, {
       const keywords = (kwRows || []).map((r) => {
         const decodedKeyword = decodeHtmlEntities(r.keyword || '');
         const decodedCanonical = r.canonical_keyword ? decodeHtmlEntities(r.canonical_keyword) : '';
-        const url = resolveKeywordUrl({ ...r, keyword: decodedKeyword, canonical_keyword: decodedCanonical || r.canonical_keyword });
+        const slug = toCanonicalKeywordSlug(decodedCanonical || decodedKeyword);
+        const url = resolveKeywordUrl({ ...r, keyword: decodedKeyword, canonical_keyword: decodedCanonical || slug });
         const activePins = Number(r.active_pin_count || 0);
         const parsedVol = r.search_volume != null && String(r.search_volume).trim() !== '' ? Number(r.search_volume) : null;
         const searchVolume = (parsedVol !== null && Number.isFinite(parsedVol)) ? parsedVol : null;
@@ -177,7 +172,7 @@ export async function searchMultiEntityAutocomplete(sql, {
           id: Number(r.id),
           label: decodedKeyword,
           keyword: decodedKeyword,
-          slug: decodedCanonical || String(decodedKeyword || '').trim().toLowerCase().replace(/\s+/g, '-'),
+          slug,
           category: decodeHtmlEntities(r.category || 'General'),
           is_active: r.is_active !== false,
           active_pin_count: activePins,

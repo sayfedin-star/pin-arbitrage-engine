@@ -6,7 +6,8 @@
  * `/campaigns/:id/inbox` -> `/campaigns/:id?scope=newborn` 302 redirects, and safe URI decoding.
  */
 
-import { getSqlClient } from '../db/client.mjs';
+import { getSqlClient, isTransientPgConnectionError } from '../db/client.mjs';
+import { isFatalPgSqlError } from '../db/retry.mjs';
 import {
   toCanonicalKeywordSlug,
   buildCanonicalKeywordUrl,
@@ -118,7 +119,8 @@ async function lookupKeywordCanonical(sql, workspaceId, { numericId = null, rawT
       LIMIT 1;
     `;
     return Array.isArray(rows) && rows[0] ? rows[0] : null;
-  } catch (_) {
+  } catch (err) {
+    if (isFatalPgSqlError(err) || isTransientPgConnectionError(err)) throw err;
     return null;
   }
 }

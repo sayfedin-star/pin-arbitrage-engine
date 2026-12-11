@@ -144,7 +144,8 @@ export async function runPreSanitizeEntityDecodeTests() {
   });
   const noCanonOut = await searchMultiEntityAutocomplete(sqlNoCanon, { query: 'tom', types: 'keywords', workspaceId: 1 });
   assert.equal(noCanonOut.entities.keywords[0].label, 'Tom & Jerry');
-  assert.equal(noCanonOut.entities.keywords[0].url, '/keywords/tom-%26-jerry');
+  assert.equal(noCanonOut.entities.keywords[0].slug, 'tom-jerry');
+  assert.equal(noCanonOut.entities.keywords[0].url, '/keywords/tom-jerry');
   assert.equal(noCanonOut.entities.keywords[0].url.includes('amp'), false);
 }
 

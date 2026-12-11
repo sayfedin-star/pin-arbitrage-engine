@@ -20,6 +20,7 @@ import { getWatchlistPageHtml } from '../../src/ui/watchlist/index.mjs';
 import { getSettingsPageHtml } from '../../src/ui/settings/index.mjs';
 import { getLoginPageHtml } from '../../src/ui/login/index.mjs';
 import { renderPinRowTemplate } from '../../src/ui/pin-row.mjs';
+import { invalidateEdgeCache } from '../../src/http/security-and-response.mjs';
 import {
   crossoverCache,
   campaignTaxonomyCache,
@@ -211,11 +212,34 @@ export async function runFastifySsrAndAssetHttpTests() {
       assert.equal(c.size, 0, 'Global invalidation must clear all registered caches');
     }
 
-    // DB-backed numeric /keywords?id= and /keywords/:numericId redirect cleanly
+    // Explicit ws:<wid>:<subprefix> via invalidateEdgeCache forwards to process-local registry caches without cross-tenant bleed
+    crossoverCache.set('ws:1:folder:10', { ws: 1 });
+    crossoverCache.set('ws:2:folder:10', { ws: 2 });
+    crossoverCache.set('ws:3:folder:10', { ws: 3 });
+    pinDossierCache.set('ws:1:pin:1234567890', { ws: 1 });
+    pinDossierCache.set('ws:2:pin:1234567890', { ws: 2 });
+    pinDossierCache.set('ws:3:pin:1234567890', { ws: 3 });
+    domainIntelligenceCache.set('ws:1:domain:a.com', { ws: 1 });
+    await invalidateEdgeCache('ws:1:folders', 'ws:1:pins');
+    assert.equal(crossoverCache.get('ws:1:folder:10'), undefined, 'ws:1:folders must evict WS1 crossoverCache');
+    assert.deepEqual(crossoverCache.get('ws:2:folder:10'), { ws: 2 }, 'ws:1:folders must preserve WS2 crossoverCache');
+    assert.deepEqual(crossoverCache.get('ws:3:folder:10'), { ws: 3 }, 'ws:1:folders must preserve WS3 crossoverCache');
+    assert.equal(pinDossierCache.get('ws:1:pin:1234567890'), undefined, 'ws:1:pins must evict WS1 pinDossierCache');
+    assert.deepEqual(pinDossierCache.get('ws:2:pin:1234567890'), { ws: 2 }, 'ws:1:pins must preserve WS2 pinDossierCache');
+    assert.deepEqual(pinDossierCache.get('ws:3:pin:1234567890'), { ws: 3 }, 'ws:1:pins must preserve WS3 pinDossierCache');
+    assert.deepEqual(domainIntelligenceCache.get('ws:1:domain:a.com'), { ws: 1 }, 'ws:1:folders/pins must preserve unrelated WS1 domainIntelligenceCache');
+    invalidateWorkspaceCaches(null);
+
+    // DB-backed numeric /keywords?id= and /keywords/:numericId redirect cleanly & propagate transient PG outages as 503
     const dbApp = makeTestApp({
       sql: createMockSql((q, vals) => {
         if (q.includes('FROM tracked_keywords tk') && vals.includes(77)) {
           return [{ canonical_keyword: 'boho-bedroom-lamp', keyword: 'boho bedroom lamp' }];
+        }
+        if (q.includes('FROM tracked_keywords tk') && vals.includes(503)) {
+          const err = new Error('Connection terminated unexpectedly');
+          err.code = 'ECONNRESET';
+          throw err;
         }
         return [];
       })
@@ -227,6 +251,8 @@ export async function runFastifySsrAndAssetHttpTests() {
       const byPathId = await dbApp.inject({ method: 'GET', url: '/keywords/77?folder_id=9', headers: authHeaders });
       assert.equal(byPathId.statusCode, 302);
       assert.equal(byPathId.headers.location, '/keywords/boho-bedroom-lamp?folder_id=9');
+      const dbOutageRes = await dbApp.inject({ method: 'GET', url: '/keywords?id=503', headers: authHeaders });
+      assert.equal(dbOutageRes.statusCode, 503, 'Transient PG error during keyword ID lookup must return 503 DB_UNAVAILABLE, not false 404');
     } finally {
       await dbApp.close();
     }

@@ -10,7 +10,7 @@ import { registerWorkspaceCache, invalidateWorkspaceCaches } from '../lib/cache-
 
 const MAX_CACHE_ENTRIES = 512;
 const MAX_CACHE_BYTES = 64 * 1024 * 1024; // 64 MiB hard LRU byte cap
-const WS_EXACT_PREFIX_RE = /^ws:([1-9]\d*):$/;
+const WS_PREFIX_RE = /^ws:([1-9]\d*):(.*)$/;
 
 function mapEdgePrefixToRegistryScopes(prefix) {
   const clean = String(prefix || '').replace(/^ws:\d+:/, '').trim().toLowerCase();
@@ -131,7 +131,8 @@ export function createEdgeCachePrimitives({ requestContextStorage, redactSecrets
     let fullWorkspace = false;
     for (const prefix of prefixes) {
       const str = typeof prefix === 'string' ? prefix : '';
-      if (!str || WS_EXACT_PREFIX_RE.test(str)) {
+      const wsMatch = WS_PREFIX_RE.exec(str);
+      if (!str || (wsMatch && !wsMatch[2])) {
         fullWorkspace = true;
         continue;
       }
@@ -164,9 +165,21 @@ export function createEdgeCachePrimitives({ requestContextStorage, redactSecrets
         continue;
       }
       const str = String(prefix);
-      const wsExact = WS_EXACT_PREFIX_RE.exec(str);
-      if (wsExact) {
-        invalidateWorkspaceCaches(Number(wsExact[1]));
+      const wsMatch = WS_PREFIX_RE.exec(str);
+      if (wsMatch) {
+        const parsedWid = Number(wsMatch[1]);
+        const tail = wsMatch[2];
+        if (!tail) {
+          invalidateWorkspaceCaches(parsedWid);
+        } else {
+          edgeCache.invalidateWorkspace(parsedWid, tail);
+          const mapped = mapEdgePrefixToRegistryScopes(tail);
+          if (mapped === null) {
+            invalidateWorkspaceCaches(parsedWid);
+          } else if (Array.isArray(mapped) && mapped.length > 0) {
+            invalidateWorkspaceCaches(parsedWid, { scopes: mapped });
+          }
+        }
         continue;
       }
       if (hasActiveWorkspace && !str.startsWith('ws:')) {
