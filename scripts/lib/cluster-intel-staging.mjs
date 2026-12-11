@@ -39,9 +39,10 @@ export async function stampWatchlistPinLastSwept(dbSql, workspaceId, pinId) {
 
 async function stampCompletedSeedOwnership(dbSql, workspaceId, pinId, label = '') {
   const wid = parsePositiveWorkspaceId(workspaceId);
-  const cleanPinId = String(pinId || '').trim();
+  const cleanPinId = String(pinId || '').trim().replace(/^seed:/i, '').trim();
   if (!wid || !cleanPinId || typeof dbSql !== 'function') return;
   const cleanLabel = String(label || `Pin ${cleanPinId}`).slice(0, 250);
+  const prefixedPinId = `seed:${cleanPinId}`;
   try {
     await dbSql`
       INSERT INTO cluster_seeds (pin_id, label, is_competitor, velocity, last_crawled_at, created_at)
@@ -60,7 +61,7 @@ async function stampCompletedSeedOwnership(dbSql, workspaceId, pinId, label = ''
       SET status = 'crawled',
           last_crawled_at = NOW()
       WHERE workspace_id = ${wid}
-        AND seed_pin_id = ${cleanPinId};
+        AND seed_pin_id IN (${cleanPinId}, ${prefixedPinId});
     `;
     await dbSql`
       UPDATE competitor_seed_pins

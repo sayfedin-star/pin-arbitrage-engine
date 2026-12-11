@@ -86,7 +86,11 @@ export function workspaceCrawledGraphCandidateLinksSql(sql, workspaceId, cleanPi
         FROM (
           SELECT GREATEST(cpgs_ts.created_at, COALESCE(cpgs_ts.last_crawled_at, cpgs_ts.created_at)) AS seed_ts
           FROM campaign_pin_graph_seeds cpgs_ts
-          WHERE cpgs_ts.workspace_id = ${wid} AND cpgs_ts.seed_pin_id = cgn.seed_pin_id
+          WHERE cpgs_ts.workspace_id = ${wid}
+            AND cpgs_ts.seed_pin_id IN (
+              REGEXP_REPLACE(COALESCE(cgn.seed_pin_id, ''), '^seed:', ''),
+              'seed:' || REGEXP_REPLACE(COALESCE(cgn.seed_pin_id, ''), '^seed:', '')
+            )
           UNION ALL
           SELECT GREATEST(csp_ts.created_at, COALESCE(csp_ts.last_crawled_at, csp_ts.created_at)) AS seed_ts
           FROM competitor_seed_pins csp_ts
@@ -135,7 +139,7 @@ export function otherWorkspaceCrawledGraphCandidateLinksSql(sql, excludeWorkspac
   const wid = parsePositiveWorkspaceId(excludeWorkspaceId) || DEFAULT_WORKSPACE_ID;
   return sql`
     SELECT cpgs.workspace_id FROM candidate_graph_nodes cgn
-    JOIN campaign_pin_graph_seeds cpgs ON cpgs.seed_pin_id = cgn.seed_pin_id
+    JOIN campaign_pin_graph_seeds cpgs ON cpgs.seed_pin_id = cgn.seed_pin_id OR cpgs.seed_pin_id IN (REGEXP_REPLACE(COALESCE(cgn.seed_pin_id, ''), '^seed:', ''), 'seed:' || REGEXP_REPLACE(COALESCE(cgn.seed_pin_id, ''), '^seed:', ''))
     WHERE cgn.candidate_pin_id = ${cleanPinId} AND cpgs.workspace_id <> ${wid} AND cpgs.status = 'crawled'
     UNION
     SELECT csp.workspace_id FROM candidate_graph_nodes cgn_c
@@ -147,8 +151,12 @@ export function otherWorkspaceCrawledGraphCandidateLinksSql(sql, excludeWorkspac
     WHERE cgn_w.candidate_pin_id = ${cleanPinId} AND ww_g.workspace_id <> ${wid} AND ww_g.entity_type = 'pin' AND ww_g.last_swept_at IS NOT NULL
     UNION
     SELECT cpgs_cs.workspace_id FROM candidate_graph_nodes cgn_cs1
-    JOIN cluster_seeds cs_1 ON cs_1.pin_id = cgn_cs1.seed_pin_id AND cs_1.last_crawled_at IS NOT NULL
-    JOIN campaign_pin_graph_seeds cpgs_cs ON cpgs_cs.seed_pin_id = cgn_cs1.seed_pin_id
+    JOIN cluster_seeds cs_1 ON cs_1.pin_id = REGEXP_REPLACE(COALESCE(cgn_cs1.seed_pin_id, ''), '^seed:', '') AND cs_1.last_crawled_at IS NOT NULL
+    JOIN campaign_pin_graph_seeds cpgs_cs
+      ON cpgs_cs.seed_pin_id IN (
+        REGEXP_REPLACE(COALESCE(cgn_cs1.seed_pin_id, ''), '^seed:', ''),
+        'seed:' || REGEXP_REPLACE(COALESCE(cgn_cs1.seed_pin_id, ''), '^seed:', '')
+      )
     WHERE cgn_cs1.candidate_pin_id = ${cleanPinId} AND cpgs_cs.workspace_id <> ${wid}
     UNION
     SELECT csp_cs.workspace_id FROM candidate_graph_nodes cgn_cs2

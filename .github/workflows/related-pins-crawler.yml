@@ -164,6 +164,7 @@ jobs:
           SEED_COUNT=$(node --input-type=module -e "
             import { createSqlClient } from './src/db/client.mjs';
             import { activeCampaignFolderFilterSql } from './src/lib/sql-guards.mjs';
+            import { fetchDueOwnedClusterSeeds } from './scripts/lib/cluster-intel-campaign.mjs';
             const sql = createSqlClient(process.env.DATABASE_URL, { max: 1 });
             const rawWs = String(process.env.WORKSPACE_ID || '').trim().toLowerCase();
             const wsId = /^\d+$/.test(rawWs) && Number(rawWs) > 0 ? Number(rawWs) : null;
@@ -188,28 +189,8 @@ jobs:
               } else {
                 let clusterDue = 0;
                 if (wsId === null && folderId === null) {
-                  const rows = await sql\`
-                    SELECT COUNT(*)::int AS cnt
-                    FROM cluster_seeds cs
-                    INNER JOIN LATERAL (
-                      SELECT workspace_id FROM (
-                        SELECT cpgs.workspace_id, 1 AS pri, cpgs.created_at
-                        FROM campaign_pin_graph_seeds cpgs
-                        JOIN keyword_folders kf ON kf.id = cpgs.folder_id AND kf.workspace_id = cpgs.workspace_id
-                        WHERE cpgs.seed_pin_id = cs.pin_id AND cpgs.status = 'crawled' AND \${activeCampaignFolderFilterSql(sql, 'kf')}
-                        UNION ALL
-                        SELECT csp.workspace_id, 2 AS pri, csp.created_at FROM competitor_seed_pins csp WHERE csp.pin_id = cs.pin_id
-                        UNION ALL
-                        SELECT ww.workspace_id, 3 AS pri, ww.created_at FROM workspace_watchlist ww
-                        WHERE ww.entity_type = 'pin' AND ww.entity_key = cs.pin_id AND ww.last_swept_at IS NOT NULL AND ww.is_paused = FALSE
-                      ) ws_links
-                      ORDER BY pri ASC, created_at ASC, workspace_id ASC LIMIT 1
-                    ) owner_ws ON TRUE
-                    LEFT JOIN workspace_settings ws ON ws.workspace_id = owner_ws.workspace_id
-                    WHERE (cs.last_crawled_at IS NULL OR cs.last_crawled_at < NOW() - MAKE_INTERVAL(days => CASE WHEN (ws.pin_graph_rules->>'seed_dedup_days') ~ '^[0-9]+$' THEN GREATEST(1, LEAST(365, COALESCE(NULLIF((ws.pin_graph_rules->>'seed_dedup_days')::int, 0), 14))) ELSE 14 END))
-                      AND (cs.crawl_lease_until IS NULL OR cs.crawl_lease_until < NOW())
-                  \`;
-                  clusterDue = Number(rows[0]?.cnt || 0);
+                  const dueOwned = await fetchDueOwnedClusterSeeds(sql, { limit: 500 });
+                  clusterDue = Array.isArray(dueOwned) ? dueOwned.length : 0;
                 }
                 const cRows = await sql\`
                   SELECT COUNT(*)::int AS cnt
@@ -320,7 +301,6 @@ jobs:
           MAX_PAGES: ${{ inputs.max_pages || '60' }}
           DYNAMIC_SHARD_SIZING: 'true'
           FORCE_RECRAWL: ${{ inputs.force_recrawl && 'true' || 'false' }}
-          MAX_PAGES: ${{ inputs.max_pages || '60' }}
           SHARD_NUMBER: ${{ matrix.shard }}
           SHARD_TOTAL: ${{ needs.check-seeds.outputs.shard_count }}
         run: |

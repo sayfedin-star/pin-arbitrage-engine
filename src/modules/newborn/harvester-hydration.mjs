@@ -99,7 +99,7 @@ export async function runPinHydrationBatch(
       if (hyd.ok && hyd.pin) {
         const existingCand = candidateMap.get(cand.pin_id) || cand;
         const stage1MetaPatch = buildStage1DeepDnaMetaPatch({
-          pinResourceChecked: hyd.pin.pin_resource_checked !== false,
+          pinResourceChecked: hyd.pin.pin_resource_checked === true,
           hadAnnotations: Array.isArray(hyd.pin.visual_annotations) && hyd.pin.visual_annotations.length > 0,
           prevDeepDnaCheckedAt: existingCand?.metadata?.deep_dna_checked_at ?? existingCand?.deep_dna_checked_at ?? null,
           prevEmptyAnnotationRetriedAt: existingCand?.metadata?.empty_annotation_retried_at ?? existingCand?.empty_annotation_retried_at ?? null,
