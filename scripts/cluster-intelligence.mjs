@@ -27,7 +27,10 @@ import {
   markCampaignPinGraphSeedStatus,
   recordCampaignRelatedPins
 } from './lib/cluster-intel-campaign.mjs';
-import { runClusterIntelligenceMain } from './lib/cluster-intel-runner.mjs';
+import {
+  parseClusterJobMode,
+  runClusterIntelligenceMain
+} from './lib/cluster-intel-runner.mjs';
 
 export function buildTargetPinSeeds(rawIds, {
   existingMap = new Map(),
@@ -108,7 +111,7 @@ export async function enrichCandidatesWithPinMetrics(seedPinId, baseHeaders, can
 /**
  * Main Orchestrator
  */
-async function main({ signal = null, dispatcher = null } = {}) {
+async function main({ signal = null, dispatcher = null, jobMode = parseClusterJobMode() } = {}) {
   return runClusterIntelligenceMain({
     getSql,
     sql,
@@ -117,7 +120,8 @@ async function main({ signal = null, dispatcher = null } = {}) {
     signal,
     dispatcher: dispatcher || undiciAgent,
     enrichCandidatesWithPinMetrics,
-    buildTargetPinSeeds
+    buildTargetPinSeeds,
+    jobMode
   });
 }
 

@@ -6,7 +6,9 @@
  */
 
 import { CANONICAL_FINGERPRINT } from '../core/pinterest/client.mjs';
+import { jsonbParam } from '../db/client.mjs';
 import { redactSecrets } from '../http/security-and-response.mjs';
+import { normalizePinGraphRules } from '../modules/workspaces/context.mjs';
 import { normalizePinterestCookie } from '../utils.mjs';
 
 const PINTEREST_COOKIE_PROBE_URL =
@@ -116,12 +118,13 @@ export async function persistCookieProbeHealth(
       `;
   let row = Array.isArray(updated) && updated[0] ? updated[0] : null;
   if (!row) {
+    const defaultPgRules = normalizePinGraphRules();
     const inserted = preserveHealth
       ? await sql`
           INSERT INTO workspace_settings (
-            workspace_id, cookie_health, cookie_checked_at, cookie_last_error, updated_at
+            workspace_id, cookie_health, cookie_checked_at, cookie_last_error, pin_graph_rules, updated_at
           )
-          VALUES (${workspaceId}, 'untested', NOW(), ${safeErr}, NOW())
+          VALUES (${workspaceId}, 'untested', NOW(), ${safeErr}, ${jsonbParam(sql, defaultPgRules)}, NOW())
           ON CONFLICT (workspace_id) DO UPDATE SET
             cookie_health = COALESCE(NULLIF(workspace_settings.cookie_health, ''), 'untested'),
             cookie_checked_at = EXCLUDED.cookie_checked_at,
@@ -131,9 +134,9 @@ export async function persistCookieProbeHealth(
         `
       : await sql`
           INSERT INTO workspace_settings (
-            workspace_id, cookie_health, cookie_checked_at, cookie_last_error, updated_at
+            workspace_id, cookie_health, cookie_checked_at, cookie_last_error, pin_graph_rules, updated_at
           )
-          VALUES (${workspaceId}, ${cookieHealth}, NOW(), ${safeErr}, NOW())
+          VALUES (${workspaceId}, ${cookieHealth}, NOW(), ${safeErr}, ${jsonbParam(sql, defaultPgRules)}, NOW())
           ON CONFLICT (workspace_id) DO UPDATE SET
             cookie_health = EXCLUDED.cookie_health,
             cookie_checked_at = EXCLUDED.cookie_checked_at,

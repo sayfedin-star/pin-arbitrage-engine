@@ -5,7 +5,7 @@
  * Stage 2 Fleet Run Consolidator lives in `./newborn-fleet-consolidate.mjs` and is re-exported here.
  */
 
-import { getWorkspaceSettings } from '../../src/modules/workspaces/context.mjs';
+import { getWorkspaceSettingsBundle } from '../../src/modules/workspaces/context.mjs';
 import { runNewbornDiscovery } from '../../src/modules/newborn/orchestrator.mjs';
 import {
   planNewbornFleetShards,
@@ -106,7 +106,12 @@ export async function runNewbornFleetWorker({
     const allBoards = Array.isArray(snapshot.seed_boards) ? snapshot.seed_boards : (seedBoards || []);
     const allPinIds = Array.isArray(snapshot.seed_pin_ids) ? snapshot.seed_pin_ids : (seedPinIds || []);
     const baseSettingsOverrides = extractSettingsOverridesFromSnapshot(snapshot);
-    const wsSettings = await getWorkspaceSettings(sql, resolvedWorkspaceId);
+    const settingsBundle = await getWorkspaceSettingsBundle(sql, resolvedWorkspaceId, {
+      includeNewborn: true,
+      includeCookieEnc: true,
+      env
+    });
+    const wsSettings = settingsBundle?.wsSettings || null;
     const effectiveTotal = Math.max(1, Number(workerTotal) || Number(runRow.shards_total) || 1);
     const effectiveIndex = Math.max(0, Math.min(effectiveTotal - 1, Number(workerIndex) || 0));
 
@@ -149,6 +154,9 @@ export async function runNewbornFleetWorker({
       clusterId: runRow.cluster_id ?? clusterId ?? null,
       rootSeedQuery: resolvedRootSeedQuery,
       routerOptions: effectiveRouterOpts,
+      wsSettings,
+      resolvedCookie: settingsBundle?.resolvedCookie || null,
+      preloadedRow: settingsBundle?.newbornSettings,
       signal,
       nowMs,
       env
@@ -160,32 +168,73 @@ export async function runNewbornFleetWorker({
   }
 
   const shouldSliceInputs = Boolean(sliceInputs && workerTotal > 1);
-  const effectiveSeedQueries = shouldSliceInputs
-    ? (seedQueries.length > 1
-      ? seedQueries.filter((_, idx) => idx % workerTotal === workerIndex)
-      : (workerIndex === 0 ? seedQueries : []))
-    : seedQueries;
-  const effectiveSeedBoards = shouldSliceInputs
-    ? (seedBoards.length > 1
-      ? seedBoards.filter((_, idx) => idx % workerTotal === workerIndex)
-      : (workerIndex === 0 ? seedBoards : []))
-    : seedBoards;
-  const effectiveSeedPinIds = shouldSliceInputs
-    ? (workerIndex === 0 ? seedPinIds : [])
-    : seedPinIds;
 
   const runForWorkspace = async (wid) => {
+    const settingsBundle = await getWorkspaceSettingsBundle(sql, wid, {
+      includeNewborn: true,
+      includeCookieEnc: true,
+      env
+    });
+    const wsSettings = settingsBundle?.wsSettings || null;
     const singleSeedRoot = Array.isArray(seedQueries) && seedQueries.length === 1
       ? String(seedQueries[0] || '').trim().toLowerCase() || null
       : null;
+
+    if (shouldSliceInputs) {
+      const shardPlan = planNewbornFleetShards({
+        runType: 'discovery',
+        keywords: seedQueries,
+        seedBoards,
+        seedPinIds,
+        workspaceSettings: wsSettings,
+        requestedShards: workerTotal,
+        maxShards: DEFAULT_FLEET_WORKER_TOTAL
+      });
+      const assignment = resolveShardAssignmentForWorker(shardPlan, workerIndex, workerTotal);
+      if (assignment.empty) {
+        return {
+          ok: true,
+          skipped: true,
+          reason: 'empty_shard_slice',
+          workspace_id: wid,
+          shard_index: workerIndex,
+          shard_total: workerTotal
+        };
+      }
+      return await runNewbornDiscovery(sql, {
+        runType: assignment.runType || 'discovery',
+        seedQueries: assignment.myQueries,
+        seedPinIds: assignment.myPinIds,
+        seedBoards: assignment.myBoards,
+        surfaceQueries: assignment.surfaceQueries || null,
+        settingsOverrides: assignment.workerSettingsOverrides,
+        shardMode: true,
+        shardIndex: workerIndex,
+        shardTotal: workerTotal,
+        rootSeedQuery: singleSeedRoot,
+        folderId,
+        workspaceId: wid,
+        routerOptions: effectiveRouterOpts,
+        wsSettings,
+        resolvedCookie: settingsBundle?.resolvedCookie || null,
+        preloadedRow: settingsBundle?.newbornSettings,
+        signal,
+        nowMs,
+        env
+      });
+    }
+
     return await runNewbornDiscovery(sql, {
-      seedQueries: effectiveSeedQueries,
-      seedPinIds: effectiveSeedPinIds,
-      seedBoards: effectiveSeedBoards,
+      seedQueries,
+      seedPinIds,
+      seedBoards,
       rootSeedQuery: singleSeedRoot,
       folderId,
       workspaceId: wid,
       routerOptions: effectiveRouterOpts,
+      wsSettings,
+      resolvedCookie: settingsBundle?.resolvedCookie || null,
+      preloadedRow: settingsBundle?.newbornSettings,
       signal,
       nowMs,
       env

@@ -264,7 +264,8 @@ export async function finalizeCrawledSeedStaging(dbSql, {
   folderFilterId = null,
   markCampaignPinGraphSeedStatus,
   recordCampaignRelatedPins,
-  markSeedLinkFailed
+  markSeedLinkFailed,
+  deferStatusMutation = false
 } = {}) {
   let stagingFailureCount = 0;
 
@@ -278,7 +279,7 @@ export async function finalizeCrawledSeedStaging(dbSql, {
     !crawlRes.failed
   );
   const stampedWatchlistWids = new Set();
-  if (isCleanCrawl && standaloneWid !== null) {
+  if (!deferStatusMutation && isCleanCrawl && standaloneWid !== null) {
     stampedWatchlistWids.add(standaloneWid);
     await stampCompletedSeedOwnership(dbSql, standaloneWid, seed.pin_id, seed.label);
   }
@@ -336,11 +337,11 @@ export async function finalizeCrawledSeedStaging(dbSql, {
         linkStagingFailed = true;
         stagingFailureCount++;
         console.error(`[-] Failed recording campaign related pins (${link.folder_id}/${link.pin_id}): ${redactSecrets(err?.message || String(err))}`);
-        await markSeedLinkFailed(dbSql, link);
+        if (!deferStatusMutation) await markSeedLinkFailed(dbSql, link);
         if (isFatalPgSqlError(err)) throw err;
       }
     }
-    if (!linkStagingFailed) {
+    if (!deferStatusMutation && !linkStagingFailed) {
       await markCampaignPinGraphSeedStatus(dbSql, {
         folderId: link.folder_id,
         workspaceId: link.workspace_id,
@@ -355,4 +356,38 @@ export async function finalizeCrawledSeedStaging(dbSql, {
   }
 
   return stagingFailureCount;
+}
+
+/**
+ * Stage-2 finalizer invoked after all parallel Job-2 enrichment workers complete:
+ * stamps `campaign_pin_graph_seeds.status = 'crawled'` and owning workspace timestamps
+ * without racing peer workers.
+ */
+export async function finalizeRelatedSeedStatuses(dbSql, {
+  seeds = [],
+  workspaceFilterId = null,
+  markCampaignPinGraphSeedStatus
+} = {}) {
+  for (const seed of (Array.isArray(seeds) ? seeds : [])) {
+    const stampedWids = new Set();
+    const standaloneWid = workspaceFilterId
+      ?? (Number.isSafeInteger(Number(seed?.workspace_id)) && Number(seed.workspace_id) > 0 ? Number(seed.workspace_id) : null);
+    if (standaloneWid !== null) {
+      stampedWids.add(standaloneWid);
+      await stampCompletedSeedOwnership(dbSql, standaloneWid, seed.pin_id, seed.label);
+    }
+    for (const link of (Array.isArray(seed?.campaign_links) ? seed.campaign_links : [])) {
+      await markCampaignPinGraphSeedStatus(dbSql, {
+        folderId: link.folder_id,
+        workspaceId: link.workspace_id,
+        seedPinId: link.pin_id,
+        status: 'crawled'
+      });
+      const linkWid = Number(link.workspace_id);
+      if (Number.isInteger(linkWid) && linkWid > 0 && !stampedWids.has(linkWid)) {
+        stampedWids.add(linkWid);
+        await stampCompletedSeedOwnership(dbSql, linkWid, link.pin_id, link.label || seed.label);
+      }
+    }
+  }
 }

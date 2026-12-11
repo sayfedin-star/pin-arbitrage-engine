@@ -62,14 +62,22 @@ export function buildMultiDimensionalWorkerSlice({ plan, myUnits, baseOverrides,
   const boardQuerySet = new Set();
   const boardSlicesByQuery = {};
   const myBoards = [];
+  const seenBoardKeys = new Set();
   const myPinIds = [];
+  const seenPinIds = new Set();
   let hasSearch = false;
   let hasIdeas = false;
   let hasBoardSlice = false;
   let hasFullKeyword = false;
   let hasHomeFeed = false;
+  let hasSnowballSlice = false;
   const boardSliceIndices = [];
   let boardSliceTotal = 1;
+  const searchPageSlices = { indices: [], total: 1 };
+  const ideasFeedSlices = { indices: [], total: 1 };
+  const homeFeedSlices = { indices: [], total: 1 };
+  const seedBoardPageSlices = { indices: [], total: 1 };
+  const snowballSlices = { indices: [], total: 1 };
 
   for (const u of myUnits) {
     if (u.type === 'pin_serp_capsules') {
@@ -78,12 +86,16 @@ export function buildMultiDimensionalWorkerSlice({ plan, myUnits, baseOverrides,
         querySet.add(u.keyword);
         searchQuerySet.add(u.keyword);
       }
+      if (Number.isInteger(u.page_slice_index)) searchPageSlices.indices.push(u.page_slice_index);
+      if (Number(u.page_slice_total) > searchPageSlices.total) searchPageSlices.total = Number(u.page_slice_total);
     } else if (u.type === 'ideas_feeds') {
       hasIdeas = true;
       if (u.keyword) {
         querySet.add(u.keyword);
         ideasQuerySet.add(u.keyword);
       }
+      if (Number.isInteger(u.feed_slice_index)) ideasFeedSlices.indices.push(u.feed_slice_index);
+      if (Number(u.feed_slice_total) > ideasFeedSlices.total) ideasFeedSlices.total = Number(u.feed_slice_total);
     } else if (u.type === 'query_boards_slice') {
       hasBoardSlice = true;
       if (u.keyword) {
@@ -110,11 +122,30 @@ export function buildMultiDimensionalWorkerSlice({ plan, myUnits, baseOverrides,
         if (activity.boardsEnabled) boardQuerySet.add(u.keyword);
       }
     } else if (u.type === 'seed_board' && u.board) {
-      myBoards.push(u.board);
+      const bKey = String(u.board.board_id || u.board.clean_path || u.board.url || '').trim().toLowerCase();
+      if (!bKey || !seenBoardKeys.has(bKey)) {
+        if (bKey) seenBoardKeys.add(bKey);
+        myBoards.push(u.board);
+      }
+      if (Number.isInteger(u.board_page_slice_index)) seedBoardPageSlices.indices.push(u.board_page_slice_index);
+      if (Number(u.board_page_slice_total) > seedBoardPageSlices.total) seedBoardPageSlices.total = Number(u.board_page_slice_total);
     } else if (u.type === 'home_feed') {
       hasHomeFeed = true;
+      if (Number.isInteger(u.home_slice_index)) homeFeedSlices.indices.push(u.home_slice_index);
+      if (Number(u.home_slice_total) > homeFeedSlices.total) homeFeedSlices.total = Number(u.home_slice_total);
     } else if (u.type === 'snowball_pin' && u.pin_id) {
-      myPinIds.push(u.pin_id);
+      hasSnowballSlice = true;
+      if (!seenPinIds.has(u.pin_id)) {
+        seenPinIds.add(u.pin_id);
+        myPinIds.push(u.pin_id);
+      }
+      if (Number.isInteger(u.snowball_slice_index)) snowballSlices.indices.push(u.snowball_slice_index);
+      if (Number(u.snowball_slice_total) > snowballSlices.total) snowballSlices.total = Number(u.snowball_slice_total);
+    } else if (u.type === 'snowball_slice') {
+      hasSnowballSlice = true;
+      if (u.keyword) querySet.add(u.keyword);
+      if (Number.isInteger(u.snowball_slice_index)) snowballSlices.indices.push(u.snowball_slice_index);
+      if (Number(u.snowball_slice_total) > snowballSlices.total) snowballSlices.total = Number(u.snowball_slice_total);
     }
   }
 
@@ -160,7 +191,7 @@ export function buildMultiDimensionalWorkerSlice({ plan, myUnits, baseOverrides,
     for (const k of Object.keys(surf)) {
       if (!CANONICAL_SURFACE_IDS.has(k)) delete surf[k];
     }
-    if (myPinIds.length > 0) {
+    if (myPinIds.length > 0 || hasSnowballSlice) {
       surf.related_pin_snowball = { ...(isPlainObj(surf.related_pin_snowball) ? surf.related_pin_snowball : {}), enabled: true };
       workerOverrides.discovery.snowball = {
         ...(isPlainObj(workerOverrides.discovery.snowball) ? workerOverrides.discovery.snowball : {}),
@@ -188,6 +219,22 @@ export function buildMultiDimensionalWorkerSlice({ plan, myUnits, baseOverrides,
     for (const k of Object.keys(surf)) {
       if (k !== 'home_feed' && normalizeSurfaceKey(k) === 'home_feed') delete surf[k];
     }
+  }
+
+  const surfaceSlices = {};
+  const recordSlice = (key, bag) => {
+    if (bag.total > 1) {
+      const sorted = Array.from(new Set(bag.indices)).sort((a, b) => a - b);
+      surfaceSlices[key] = { index: sorted[0] ?? 0, indices: sorted, total: bag.total };
+    }
+  };
+  recordSlice('pin_serp_capsules', searchPageSlices);
+  recordSlice('ideas_feeds', ideasFeedSlices);
+  recordSlice('home_feed', homeFeedSlices);
+  recordSlice('seed_boards', seedBoardPageSlices);
+  recordSlice('snowball', snowballSlices);
+  if (Object.keys(surfaceSlices).length > 0) {
+    workerOverrides.discovery.surface_slices = surfaceSlices;
   }
 
   if (hasBoardSlice && boardSliceTotal > 1) {

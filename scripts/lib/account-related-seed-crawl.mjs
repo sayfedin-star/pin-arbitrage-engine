@@ -189,20 +189,22 @@ export async function crawlSeedPin(competitorId, seedPinId, targetUsername, opti
           : {})
       });
     }
-    await dbSql`
-      UPDATE competitor_seed_pins
-      SET last_crawled_at = NOW()
-      WHERE workspace_id = ${workspaceId}
-        AND competitor_id = ${competitorId}
-        AND pin_id = ${String(seedPinId)};
-    `;
-    await dbSql`
-      UPDATE workspace_watchlist
-      SET last_swept_at = NOW(), updated_at = NOW()
-      WHERE workspace_id = ${workspaceId}
-        AND entity_type = 'pin'
-        AND entity_key = ${String(seedPinId)};
-    `;
+    if (options.deferTimestampUpdate !== true) {
+      await dbSql`
+        UPDATE competitor_seed_pins
+        SET last_crawled_at = NOW()
+        WHERE workspace_id = ${workspaceId}
+          AND competitor_id = ${competitorId}
+          AND pin_id = ${String(seedPinId)};
+      `;
+      await dbSql`
+        UPDATE workspace_watchlist
+        SET last_swept_at = NOW(), updated_at = NOW()
+        WHERE workspace_id = ${workspaceId}
+          AND entity_type = 'pin'
+          AND entity_key = ${String(seedPinId)};
+      `;
+    }
   }
 
   return totalDiscoveredForSeed;

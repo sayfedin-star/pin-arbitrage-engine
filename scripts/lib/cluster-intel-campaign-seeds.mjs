@@ -89,6 +89,31 @@ export async function fetchDueOwnedClusterSeeds(
 }
 
 /**
+ * Fetches owned `cluster_seeds` crawled since `runStartedAt` that already have `candidate_graph_nodes`
+ * so Job 2 (`--job=enrich`) and Stage 2 (`--job=finalize`) process all seeds crawled in Job 1.
+ */
+export async function fetchRecentlyCrawledOwnedSeeds(dbSql, { runStartedAt, limit = 200 } = {}) {
+  if (!dbSql || typeof dbSql !== 'function' || !runStartedAt) return [];
+  const safeLimit = Math.max(1, Math.min(500, Number(limit) || 200));
+  const rows = await dbSql`
+    SELECT cs.pin_id, cs.label, cs.is_competitor, cs.velocity, cs.last_crawled_at,
+      COALESCE(
+        (SELECT cpgs.workspace_id FROM campaign_pin_graph_seeds cpgs WHERE cpgs.seed_pin_id IN (cs.pin_id, 'seed:' || cs.pin_id) ORDER BY cpgs.created_at ASC LIMIT 1),
+        (SELECT csp.workspace_id FROM competitor_seed_pins csp WHERE csp.pin_id = cs.pin_id ORDER BY csp.created_at ASC LIMIT 1),
+        (SELECT ww.workspace_id FROM workspace_watchlist ww WHERE ww.entity_type = 'pin' AND LOWER(ww.entity_key) = LOWER(cs.pin_id) ORDER BY ww.created_at ASC LIMIT 1)
+      )::int AS workspace_id
+    FROM cluster_seeds cs
+    WHERE cs.last_crawled_at >= ${runStartedAt}::timestamptz
+      AND EXISTS (SELECT 1 FROM candidate_graph_nodes cgn WHERE cgn.seed_pin_id = cs.pin_id)
+    ORDER BY cs.pin_id ASC
+    LIMIT ${safeLimit};
+  `;
+  return (Array.isArray(rows) ? rows : [])
+    .map((r) => ({ ...r, workspace_id: parsePositiveWorkspaceId(r?.workspace_id) }))
+    .filter((r) => r.workspace_id !== null);
+}
+
+/**
  * Fetches queued `campaign_pin_graph_seeds` merged with workspace & campaign `pin_graph_rules`
  * (via `mergeCampaignPinGraphRules`), shard-partitioned across the 20-runner matrix.
  */

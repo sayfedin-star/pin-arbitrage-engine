@@ -114,6 +114,7 @@ export async function crawlSeed(sql, seed, {
   authStateByWorkspace = null,
   fetchImpl = undefined,
   skipDelay = false,
+  skipEnrich = false,
   env = process.env
 } = {}) {
   const runWithRetry = typeof sqlWithRetry === 'function' ? sqlWithRetry : (fn) => fn();
@@ -235,21 +236,25 @@ export async function crawlSeed(sql, seed, {
       queryWrapper: runWithRetry
     });
 
-    const enrichRes = await enrichCandidatesWithPinMetrics(pinId, guestHeaders, null, {
-      sql,
-      signal,
-      dispatcher,
-      emptyAnnotationRetryEnabled: wsBundle?.wsSettings?.empty_annotation_retry_enabled ?? true,
-      emptyAnnotationRetryDays: wsBundle?.wsSettings?.empty_annotation_retry_days ?? 7
-    });
-    applyEnrichedRowsToCandidates(allCandidates, enrichRes?.enrichedRows);
+    if (!skipEnrich) {
+      const enrichRes = await enrichCandidatesWithPinMetrics(pinId, guestHeaders, null, {
+        sql,
+        signal,
+        dispatcher,
+        emptyAnnotationRetryEnabled: wsBundle?.wsSettings?.empty_annotation_retry_enabled ?? true,
+        emptyAnnotationRetryDays: wsBundle?.wsSettings?.empty_annotation_retry_days ?? 7
+      });
+      applyEnrichedRowsToCandidates(allCandidates, enrichRes?.enrichedRows);
+    }
   }
 
-  const activeHighSaveTokens = await reloadPostEnrichmentCandidates(sql, {
-    pinId,
-    allCandidates,
-    fallbackHighSaveTokens: highSaveTokens
-  });
+  const activeHighSaveTokens = skipEnrich
+    ? highSaveTokens
+    : await reloadPostEnrichmentCandidates(sql, {
+        pinId,
+        allCandidates,
+        fallbackHighSaveTokens: highSaveTokens
+      });
 
   // Engine-agnostic live Fresh Pins (<= 30d) computed post-enrichment across all candidates
   const liveFreshCandidateCount = countFreshCandidates30d(allCandidates);
@@ -317,6 +322,7 @@ export async function crawlSeed(sql, seed, {
     authFailed: false,
     rateLimited: false,
     failed: false,
+    skippedEnrich: Boolean(skipEnrich),
     cleanCompletion: !aborted
   };
 }

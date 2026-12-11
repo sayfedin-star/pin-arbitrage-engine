@@ -13,7 +13,7 @@ import { dispatchGitHubWorkflow, resolveGitHubAuth } from '../../http/github-wor
 import {
   resolveVerifiedFolder,
   buildRelatedPinsStatus,
-  getWorkspaceSettings
+  getWorkspaceSettingsBundle
 } from '../workspaces/context.mjs';
 import {
   planNewbornFleetShards,
@@ -104,7 +104,10 @@ export async function createFleetBackedNewbornRun(sql, options = {}) {
     };
   }
 
-  const wsSettings = preloadedWsSettings || await getWorkspaceSettings(sql, wid);
+  const settingsBundle = !preloadedWsSettings
+    ? await getWorkspaceSettingsBundle(sql, wid, { includeNewborn: true, includeCookieEnc: false, env: env || {} })
+    : null;
+  const wsSettings = preloadedWsSettings || settingsBundle?.wsSettings || null;
   const effectiveOverrides = foldWorkspaceTargetsIntoFleetOverrides(settingsOverrides, wsSettings);
   const shardPlan = planNewbornFleetShards({
     runType,

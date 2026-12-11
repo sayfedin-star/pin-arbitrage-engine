@@ -330,6 +330,7 @@ export async function executeNewbornHarvestPipeline(sql, options = {}) {
     const evaluateQualifiedWinners = (list) => list
       .filter((c) => {
         if (!c || c.qualified !== true || !c.created_at_pinterest) return false;
+        if (c.is_deleted === true || c.metadata?.is_deleted === true) return false;
         if (c.root_age_verified === false || c.repin_root_unverified === true) return false;
         const age = c.age_days != null ? Number(c.age_days) : NaN;
         return Number.isFinite(age) && age >= minAge && age <= maxAge;

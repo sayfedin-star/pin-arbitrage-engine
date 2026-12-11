@@ -6,6 +6,7 @@
  */
 
 import { Semaphore, sleepAbortable } from '../../utils.mjs';
+import { jsonbParam } from '../../db/client.mjs';
 import {
   isStage1AnnotationCheckSatisfied,
   buildStage1DeepDnaMetaPatch
@@ -89,6 +90,32 @@ export async function runPinHydrationBatch(
     attemptedHydrationPinIds.add(cand.pin_id);
     try {
       const hyd = await hydratePinZeroCookie(cand.pin_id, router, { rootPinCache, nowMs, resolveRootPin, signal });
+      if (!hyd.ok && (hyd.confirmed_deleted === true || hyd.status === 404 || hyd.status === 410)) {
+        const existingCand = candidateMap.get(cand.pin_id) || cand;
+        const deletedAt = new Date(nowMs).toISOString();
+        const delPatch = { is_deleted: true, deleted_status: 'archived_404', deleted_at: deletedAt };
+        candidateMap.set(cand.pin_id, {
+          ...existingCand,
+          ...delPatch,
+          was_live_scraped: false,
+          qualified: false,
+          metadata: {
+            ...(existingCand?.metadata && typeof existingCand.metadata === 'object' ? existingCand.metadata : {}),
+            ...delPatch
+          }
+        });
+        if (ctx.sql && typeof ctx.sql === 'function') {
+          await ctx.sql`
+            UPDATE universal_master_pins
+            SET metadata = COALESCE(metadata, '{}'::jsonb) || ${jsonbParam(ctx.sql, delPatch)},
+                updated_at = NOW()
+            WHERE pin_id = ${cand.pin_id};
+          `.catch(() => {});
+        }
+        hydratedDone++;
+        funnel.hydrated_pins++;
+        return false;
+      }
       if (!hyd.ok && hyd.status === 429) {
         hydrationRateLimited = true;
         state.hydrationRateLimitedGlobal = true;
@@ -287,6 +314,7 @@ export async function enrichAndScoreCandidates(targetIds, ctx, progressLabelPref
     .map((c) => candidateMap.get(c.pin_id))
     .filter(Boolean)
     .filter((c) => {
+      if (c.is_deleted === true || c.metadata?.is_deleted === true) return false;
       const stage1Satisfied = isStage1AnnotationCheckSatisfied({
         visualAnnotations: c.visual_annotations,
         metadata: c.metadata,

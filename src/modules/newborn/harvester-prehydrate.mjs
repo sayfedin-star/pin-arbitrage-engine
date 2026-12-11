@@ -124,6 +124,10 @@ export async function preHydrateCandidatesFromDb(sql, {
       const cur = candidateMap.get(pid);
       if (!cur) continue;
       const umpMeta = r.metadata && typeof r.metadata === 'object' ? r.metadata : {};
+      if (umpMeta.is_deleted === true) {
+        candidateMap.delete(pid);
+        continue;
+      }
       const wnpMeta = wnpMetaByPin.get(pid) || {};
       const deepDnaCheckedAt = wnpMeta.deep_dna_checked_at || umpMeta.deep_dna_checked_at || null;
       const emptyAnnotationRetriedAt = wnpMeta.empty_annotation_retried_at || umpMeta.empty_annotation_retried_at || null;

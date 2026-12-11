@@ -11,7 +11,7 @@ export function getFoldersClientSettingsMembers() {
           auto_track_serp_creators: true,
           pin_graph_rules: {
             auto_trigger_enabled: false, min_saves: 100, min_repins: 1500, max_pin_age_days: 30,
-            match_mode: 'any', linkless_only: false, max_pages: 20, seed_dedup_days: 14, engine_mode: 'seo_pure'
+            match_mode: 'all', linkless_only: false, max_pages: 20, seed_dedup_days: 14, engine_mode: 'seo_pure'
           }
         },
         folderSettings: {
@@ -21,7 +21,7 @@ export function getFoldersClientSettingsMembers() {
           auto_track_serp_creators_mode: 'inherit',
           pin_graph_rules: {
             auto_trigger_enabled: false, min_saves: 100, min_repins: 1500, max_pin_age_days: 30,
-            match_mode: 'any', linkless_only: false, max_pages: 20, seed_dedup_days: 14, engine_mode: 'seo_pure'
+            match_mode: 'all', linkless_only: false, max_pages: 20, seed_dedup_days: 14, engine_mode: 'seo_pure'
           }
         },
         serpTopNInherited: true,
@@ -47,15 +47,15 @@ export function getFoldersClientSettingsMembers() {
             if (v === '' || v === null || v === undefined || !Number.isFinite(n)) return f;
             return Math.min(max, Math.max(min, Math.round(n)));
           };
-          const mm = String(src.match_mode || fb.match_mode || 'any').toLowerCase();
+          const mm = String(src.match_mode || fb.match_mode || 'all').toLowerCase();
           const rawEngine = String(src.engine_mode || fb.engine_mode || 'seo_pure').trim().toLowerCase();
           const engineMode = ['seo_pure', 'personalized', 'both'].includes(rawEngine) ? rawEngine : 'seo_pure';
           return {
             auto_trigger_enabled: src.auto_trigger_enabled !== undefined ? Boolean(src.auto_trigger_enabled) : Boolean(fb.auto_trigger_enabled),
-            min_saves: numOr(src.min_saves, Number(fb.min_saves ?? 100), 0, 1000000),
-            min_repins: numOr(src.min_repins, Number(fb.min_repins ?? 1500), 0, 1000000),
+            min_saves: numOr(src.min_saves, Number(fb.min_saves ?? 100), 0, 10000000),
+            min_repins: numOr(src.min_repins, Number(fb.min_repins ?? 1500), 0, 10000000),
             max_pin_age_days: numOr(src.max_pin_age_days, Number(fb.max_pin_age_days ?? 30), 1, 3650),
-            match_mode: mm === 'all' ? 'all' : 'any',
+            match_mode: mm === 'any' ? 'any' : 'all',
             linkless_only: src.linkless_only !== undefined ? Boolean(src.linkless_only) : Boolean(fb.linkless_only),
             max_pages: numOr(src.max_pages, Number(fb.max_pages ?? 20), 1, 200),
             seed_dedup_days: numOr(src.seed_dedup_days, Number(fb.seed_dedup_days ?? 14), 1, 365),

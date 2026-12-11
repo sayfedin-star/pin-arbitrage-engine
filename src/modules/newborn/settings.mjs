@@ -13,6 +13,7 @@ import {
   assertFolderInWorkspace,
   computeWorkspaceZoneRoutingMode,
   normalizeExtractionTargets,
+  normalizePinGraphRules,
   normalizeRelatedPinEngineMode,
   resolveActivePinterestCookie
 } from '../workspaces/context.mjs';
@@ -87,7 +88,7 @@ function buildSurfacePatchFromWorkspaceExtractionTargets(rawExtTargets) {
   return {
     pin_serp_capsules: { enabled: ext.search.enabled, target_pins: searchPins, max_pages: Math.max(1, Math.min(50, Math.ceil(searchPins / 25))) },
     fresh_boards: { enabled: ext.boards.enabled, max_boards: maxBoards, max_boards_to_expand: maxBoards, target_pins_per_board: pinsPerBoard },
-    board_feed: { enabled: false, page_size: 100, target_pins_per_board: pinsPerBoard, max_pages: Math.max(1, Math.min(20, Math.ceil(pinsPerBoard / 100))) },
+    board_feed: { target_pins_per_board: pinsPerBoard, max_pages: Math.max(1, Math.min(20, Math.ceil(pinsPerBoard / 100))) },
     board_more_ideas: { enabled: ext.boards.enabled, page_size: 25, target_pins_per_board: pinsPerBoard, max_pages: Math.max(1, Math.min(20, Math.ceil(pinsPerBoard / 25))) },
     ideas_feeds: { enabled: ext.idea_page.enabled, target_pins: ideaPins, max_pages: Math.max(1, Math.min(50, Math.ceil(ideaPins / 25) + 2)) },
     home_feed: { enabled: ext.home_feed.enabled, target_pins: homePins, max_pages: Math.max(1, Math.min(50, Math.ceil(homePins / 50))) },
@@ -95,9 +96,18 @@ function buildSurfacePatchFromWorkspaceExtractionTargets(rawExtTargets) {
   };
 }
 
-function buildWorkspaceExtractionTargetsPatchFromNewborn(normalized) {
+function buildWorkspaceExtractionTargetsPatchFromNewborn(normalized, existingRawExt = null) {
   const s = normalized?.discovery?.surfaces || {};
-  return normalizeExtractionTargets({
+  const preservedExtras = {};
+  if (existingRawExt && typeof existingRawExt === 'object' && !Array.isArray(existingRawExt)) {
+    for (const [k, v] of Object.entries(existingRawExt)) {
+      if (k === '__proto__' || k === 'constructor' || k === 'prototype') continue;
+      if (!['search', 'boards', 'idea_page', 'home_feed', 'related_pins'].includes(k)) {
+        preservedExtras[k] = v;
+      }
+    }
+  }
+  const canonical = normalizeExtractionTargets({
     search: { enabled: s.pin_serp_capsules?.enabled !== false, target_pins: s.pin_serp_capsules?.target_pins ?? 500 },
     boards: {
       enabled: s.fresh_boards?.enabled !== false,
@@ -108,6 +118,17 @@ function buildWorkspaceExtractionTargetsPatchFromNewborn(normalized) {
     home_feed: { enabled: s.home_feed?.enabled === true, target_pins: s.home_feed?.target_pins ?? 250 },
     related_pins: { enabled: s.related_pin_snowball?.enabled === true, target_pins: s.related_pin_snowball?.target_pins ?? 300 }
   });
+  return { ...preservedExtras, ...canonical };
+}
+
+async function selectRawWorkspaceSettingsRow(sql, wid) {
+  const rows = await sql`
+    SELECT newborn_settings, max_pin_age_days, min_repin_count, min_save_count, guest_only_discovery, extraction_targets, pin_graph_rules, updated_at
+    FROM workspace_settings
+    WHERE workspace_id = ${wid}
+    LIMIT 1;
+  `;
+  return Array.isArray(rows) ? (rows[0] || null) : null;
 }
 
 function deriveNewbornSettingsFromRow(row) {
@@ -149,13 +170,7 @@ export async function getNewbornSettings(sql, { workspaceId = 1, preloadedRow = 
     return normalizeNewbornSettings({});
   }
   const wid = cleanNullablePositiveInt(workspaceId, 1) || 1;
-  const rows = await sql`
-    SELECT newborn_settings, max_pin_age_days, min_repin_count, min_save_count, guest_only_discovery, extraction_targets, pin_graph_rules, updated_at
-    FROM workspace_settings
-    WHERE workspace_id = ${wid}
-    LIMIT 1;
-  `;
-  const row = Array.isArray(rows) ? rows[0] : null;
+  const row = await selectRawWorkspaceSettingsRow(sql, wid);
   return deriveNewbornSettingsFromRow(row);
 }
 
@@ -167,7 +182,8 @@ export async function updateNewbornSettings(sql, incomingSettings = {}, { worksp
     throw new Error('Database client (sql) is required to persist Newborn settings.');
   }
   const wid = cleanNullablePositiveInt(workspaceId, 1) || 1;
-  const current = await getNewbornSettings(sql, { workspaceId: wid });
+  const rawRow = await selectRawWorkspaceSettingsRow(sql, wid);
+  const current = deriveNewbornSettingsFromRow(rawRow);
   const preserveRunTimestamps = {
     last_discovery_run_at: incomingSettings?.automation?.schedule?.last_discovery_run_at !== undefined
       ? incomingSettings.automation.schedule.last_discovery_run_at
@@ -196,16 +212,22 @@ export async function updateNewbornSettings(sql, incomingSettings = {}, { worksp
     rawAutomation: incomingSettings?.automation || null
   });
 
-  const syncedExtTargets = buildWorkspaceExtractionTargetsPatchFromNewborn(normalized);
+  const existingRawExt = parseJsonObject(rawRow?.extraction_targets, { fallback: {} });
+  const existingRawPg = parseJsonObject(rawRow?.pin_graph_rules, { fallback: {} });
+  const syncedExtTargets = buildWorkspaceExtractionTargetsPatchFromNewborn(normalized, existingRawExt);
+  const syncedPinGraphRules = normalizePinGraphRules(
+    { engine_mode: normalized.discovery.related_engine_mode },
+    existingRawPg
+  );
   const [saved] = await sql`
     INSERT INTO workspace_settings (
       workspace_id, max_pin_age_days, min_repin_count, min_save_count,
-      guest_only_discovery, extraction_targets, newborn_settings, updated_at
+      guest_only_discovery, extraction_targets, pin_graph_rules, newborn_settings, updated_at
     )
     VALUES (
       ${wid}, ${normalized.qualification.max_age_days}, ${normalized.qualification.min_repin_count},
       ${normalized.qualification.min_save_count}, ${Boolean(normalized.discovery.guest_only_discovery)},
-      ${jsonbParam(sql, syncedExtTargets)}, ${jsonbParam(sql, normalized)}, NOW()
+      ${jsonbParam(sql, syncedExtTargets)}, ${jsonbParam(sql, syncedPinGraphRules)}, ${jsonbParam(sql, normalized)}, NOW()
     )
     ON CONFLICT (workspace_id) DO UPDATE SET
       max_pin_age_days = EXCLUDED.max_pin_age_days,
@@ -213,6 +235,12 @@ export async function updateNewbornSettings(sql, incomingSettings = {}, { worksp
       min_save_count = EXCLUDED.min_save_count,
       guest_only_discovery = EXCLUDED.guest_only_discovery,
       extraction_targets = COALESCE(workspace_settings.extraction_targets, '{}'::jsonb) || EXCLUDED.extraction_targets,
+      pin_graph_rules = jsonb_set(
+        COALESCE(workspace_settings.pin_graph_rules, EXCLUDED.pin_graph_rules),
+        '{engine_mode}',
+        to_jsonb(${normalized.discovery.related_engine_mode}::text),
+        true
+      ),
       newborn_settings = EXCLUDED.newborn_settings,
       updated_at = NOW()
     RETURNING updated_at;
@@ -232,7 +260,8 @@ export async function patchNewbornSettings(sql, patch = {}, { workspaceId = 1 } 
     throw new Error('Database client (sql) is required to patch Newborn settings.');
   }
   const wid = cleanNullablePositiveInt(workspaceId, 1) || 1;
-  const current = await getNewbornSettings(sql, { workspaceId: wid });
+  const rawRow = await selectRawWorkspaceSettingsRow(sql, wid);
+  const current = deriveNewbornSettingsFromRow(rawRow);
   const merged = normalizeNewbornSettings(patch, current);
 
   await assertSettingsDestinationFoldersInWorkspace(sql, {
@@ -241,16 +270,22 @@ export async function patchNewbornSettings(sql, patch = {}, { workspaceId = 1 } 
     rawAutomation: patch?.automation || null
   });
 
-  const syncedExtTargets = buildWorkspaceExtractionTargetsPatchFromNewborn(merged);
+  const existingRawExt = parseJsonObject(rawRow?.extraction_targets, { fallback: {} });
+  const existingRawPg = parseJsonObject(rawRow?.pin_graph_rules, { fallback: {} });
+  const syncedExtTargets = buildWorkspaceExtractionTargetsPatchFromNewborn(merged, existingRawExt);
+  const syncedPinGraphRules = normalizePinGraphRules(
+    { engine_mode: merged.discovery.related_engine_mode },
+    existingRawPg
+  );
   const [saved] = await sql`
     INSERT INTO workspace_settings (
       workspace_id, max_pin_age_days, min_repin_count, min_save_count,
-      guest_only_discovery, extraction_targets, newborn_settings, updated_at
+      guest_only_discovery, extraction_targets, pin_graph_rules, newborn_settings, updated_at
     )
     VALUES (
       ${wid}, ${merged.qualification.max_age_days}, ${merged.qualification.min_repin_count},
       ${merged.qualification.min_save_count}, ${Boolean(merged.discovery.guest_only_discovery)},
-      ${jsonbParam(sql, syncedExtTargets)}, ${jsonbParam(sql, merged)}, NOW()
+      ${jsonbParam(sql, syncedExtTargets)}, ${jsonbParam(sql, syncedPinGraphRules)}, ${jsonbParam(sql, merged)}, NOW()
     )
     ON CONFLICT (workspace_id) DO UPDATE SET
       max_pin_age_days = EXCLUDED.max_pin_age_days,
@@ -258,6 +293,12 @@ export async function patchNewbornSettings(sql, patch = {}, { workspaceId = 1 } 
       min_save_count = EXCLUDED.min_save_count,
       guest_only_discovery = EXCLUDED.guest_only_discovery,
       extraction_targets = COALESCE(workspace_settings.extraction_targets, '{}'::jsonb) || EXCLUDED.extraction_targets,
+      pin_graph_rules = jsonb_set(
+        COALESCE(workspace_settings.pin_graph_rules, EXCLUDED.pin_graph_rules),
+        '{engine_mode}',
+        to_jsonb(${merged.discovery.related_engine_mode}::text),
+        true
+      ),
       newborn_settings = EXCLUDED.newborn_settings,
       updated_at = NOW()
     RETURNING updated_at;
@@ -284,8 +325,8 @@ export async function stampAutomationRunTimestamp(sql, runKind = 'discovery', ti
   const jsonPath = ['automation', 'schedule', field];
 
   const [saved] = await sql`
-    INSERT INTO workspace_settings (workspace_id, newborn_settings, updated_at)
-    VALUES (${wid}, ${jsonbParam(sql, initialDoc)}, NOW())
+    INSERT INTO workspace_settings (workspace_id, pin_graph_rules, newborn_settings, updated_at)
+    VALUES (${wid}, ${jsonbParam(sql, normalizePinGraphRules())}, ${jsonbParam(sql, initialDoc)}, NOW())
     ON CONFLICT (workspace_id) DO UPDATE SET
       newborn_settings = jsonb_set(
         jsonb_set(

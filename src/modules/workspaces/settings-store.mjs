@@ -28,6 +28,11 @@ import {
   buildRelatedPinsStatus
 } from './settings-helpers.mjs';
 import {
+  assertWorkspaceSettingsPatchObjects,
+  extractExtraExtractionTargetKeys,
+  syncNewbornSettingsJsonFromWorkspace
+} from './settings-stage1-helpers.mjs';
+import {
   decryptWorkspaceCookieValue,
   formatResolvedActiveCookie
 } from './cookie-vault.mjs';
@@ -251,7 +256,12 @@ export async function getWorkspaceSettingsBundle(
  */
 export async function updateWorkspaceSettings(sql, workspaceId, patch = {}) {
   const wid = parsePositiveWorkspaceId(workspaceId) || DEFAULT_WORKSPACE_ID;
-  const current = await getWorkspaceSettings(sql, wid);
+  assertWorkspaceSettingsPatchObjects(patch);
+  const rawExistingRow = (sql && typeof sql === 'function')
+    ? await selectWorkspaceSettingsRow(sql, wid, { includeNewborn: true })
+    : null;
+  const current = projectWorkspaceSettingsRow(rawExistingRow, wid);
+  const rawExistingExt = parseJsonObjectSafe(rawExistingRow?.extraction_targets);
 
   const clamp = (val, fallback, min, max) => {
     if (val === undefined || val === null || val === '' || (typeof val !== 'number' && typeof val !== 'string')) return fallback;
@@ -337,7 +347,9 @@ export async function updateWorkspaceSettings(sql, workspaceId, patch = {}) {
     current.default_capsule_mode ?? 'smart_compound',
     { strict: true }
   );
+  const extraExistingExt = extractExtraExtractionTargetKeys(rawExistingExt);
   const extractionTargetsForDb = {
+    ...extraExistingExt,
     ...extractionTargets,
     default_capsule_mode: defaultCapsuleMode,
     taxonomy_refresh_days: defaultTaxonomyRefreshDays,
@@ -359,6 +371,14 @@ export async function updateWorkspaceSettings(sql, workspaceId, patch = {}) {
       }
     : (patch.pin_graph_max_pages !== undefined ? { max_pages: patch.pin_graph_max_pages } : undefined);
   const pinGraphRules = normalizePinGraphRules(incomingPinGraphPatch, current.pin_graph_rules);
+  const syncedNewbornJson = syncNewbornSettingsJsonFromWorkspace(rawExistingRow?.newborn_settings, {
+    maxPinAgeDays,
+    minRepinCount,
+    minSaveCount,
+    guestOnlyDiscovery,
+    extractionTargets,
+    engineMode: pinGraphRules.engine_mode
+  });
 
   const [saved] = await sql`
     INSERT INTO workspace_settings (
@@ -390,6 +410,7 @@ export async function updateWorkspaceSettings(sql, workspaceId, patch = {}) {
       guest_only_discovery = EXCLUDED.guest_only_discovery,
       watchlist_pins_auto_related_enabled = EXCLUDED.watchlist_pins_auto_related_enabled,
       watchlist_pins_related_limit = EXCLUDED.watchlist_pins_related_limit,
+      newborn_settings = CASE WHEN ${syncedNewbornJson !== null} THEN ${jsonbParam(sql, syncedNewbornJson ?? {})} ELSE workspace_settings.newborn_settings END,
       updated_at = NOW()
     RETURNING
       workspace_id, max_pin_age_days, min_repin_count, min_save_count, default_serp_top_n,
@@ -402,13 +423,9 @@ export async function updateWorkspaceSettings(sql, workspaceId, patch = {}) {
   `;
 
   return projectWorkspaceSettingsRow(saved, wid, {
-    max_pin_age_days: maxPinAgeDays,
-    min_repin_count: minRepinCount,
-    min_save_count: minSaveCount,
-    default_serp_top_n: defaultSerpTopN,
-    auto_track_serp_creators: autoTrackSerpCreators,
-    guest_only_discovery: guestOnlyDiscovery,
-    default_newborn_cadence_days: defaultNewbornCadenceDays,
+    max_pin_age_days: maxPinAgeDays, min_repin_count: minRepinCount, min_save_count: minSaveCount,
+    default_serp_top_n: defaultSerpTopN, auto_track_serp_creators: autoTrackSerpCreators,
+    guest_only_discovery: guestOnlyDiscovery, default_newborn_cadence_days: defaultNewbornCadenceDays,
     default_taxonomy_refresh_days: defaultTaxonomyRefreshDays,
     taxonomy_annotation_cooldown_days: taxonomyAnnotationCooldownDays,
     taxonomy_unmapped_retry_days: taxonomyUnmappedRetryDays,
@@ -423,9 +440,7 @@ export async function updateWorkspaceSettings(sql, workspaceId, patch = {}) {
     watchlist_sweep_interval_days: watchlistSweepIntervalDays,
     watchlist_pins_auto_related_enabled: watchlistPinsAutoRelatedEnabled,
     watchlist_pins_related_limit: watchlistPinsRelatedLimit,
-    execution_mode: executionMode,
-    default_capsule_mode: defaultCapsuleMode,
-    extraction_targets: extractionTargets,
-    pin_graph_rules: pinGraphRules
+    execution_mode: executionMode, default_capsule_mode: defaultCapsuleMode,
+    extraction_targets: extractionTargets, pin_graph_rules: pinGraphRules
   });
 }

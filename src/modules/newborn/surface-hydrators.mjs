@@ -20,6 +20,7 @@ import {
 } from '../../core/pinterest/index.mjs';
 import { isValidPinId } from '../../http/security-and-response.mjs';
 import { decodeHtmlEntities } from '../../domain/normalizers.mjs';
+import { MAX_VISUAL_ANNOTATION_TAGS } from '../../domain/pin-intelligence.mjs';
 import { extractPwsInitialProps } from './cookie-router.mjs';
 import {
   extractUsernameFromProfileUrl,
@@ -214,21 +215,33 @@ export async function hydratePinZeroCookie(
   const res = await router.requestJson(url, { endpointKey: 'pin_resource', sourceUrl, handler: 'www/pin/[id].js', signal });
   let rawPin = res.data?.resource_response?.data || res.data?.data || null;
   const pinResourceChecked = Boolean(rawPin && typeof rawPin === 'object');
+  let confirmedDeleted = res.status === 404 || res.status === 410;
 
-  if ((!rawPin || typeof rawPin !== 'object') && res.status !== 429 && !signal?.aborted) {
+  if ((!rawPin || typeof rawPin !== 'object') && res.status !== 429 && res.status !== 404 && res.status !== 410 && !signal?.aborted) {
     const ssrRes = await router.requestJson(`https://www.pinterest.com/pin/${cleanId}/`, {
       endpointKey: 'ssr_page_zero_cookie',
       isDocumentHtml: true,
       referer: 'https://www.pinterest.com/',
       signal
     });
-    if (ssrRes.ok && typeof ssrRes.data === 'string') {
+    if (ssrRes.status === 404 || ssrRes.status === 410) {
+      confirmedDeleted = true;
+    } else if (ssrRes.ok && typeof ssrRes.data === 'string') {
       rawPin = findPinInTree(extractPwsInitialProps(ssrRes.data), cleanId);
     }
   }
 
   if (!rawPin || typeof rawPin !== 'object') {
-    return { ok: false, status: res.status || 404, pin_id: cleanId, pin: null, error: res.error || 'pin_not_found' };
+    return {
+      ok: false,
+      status: res.status || 404,
+      confirmed_deleted: confirmedDeleted,
+      is_deleted: confirmedDeleted,
+      deleted_status: confirmedDeleted ? 'archived_404' : null,
+      pin_id: cleanId,
+      pin: null,
+      error: confirmedDeleted ? 'pin_deleted_404' : (res.error || 'pin_not_found')
+    };
   }
 
   const normalized = normalizeSurfaceCandidatePin({ ...rawPin, id: cleanId }, { surface: null, is_hydration_overlay: true, is_hydrated: true });
@@ -277,7 +290,7 @@ export async function hydratePinZeroCookie(
               const k = name.toLowerCase();
               if (!mergedAnns.has(k)) mergedAnns.set(k, typeof a === 'string' ? { name, url: null, idea_id: null } : { ...a });
             }
-            normalized.visual_annotations = Array.from(mergedAnns.values()).slice(0, 25);
+            normalized.visual_annotations = Array.from(mergedAnns.values()).slice(0, MAX_VISUAL_ANNOTATION_TAGS);
           }
           if (!normalized.title && rootPin.title) normalized.title = rootPin.title;
           if (!normalized.image_url && rootPin.image_url) normalized.image_url = rootPin.image_url;

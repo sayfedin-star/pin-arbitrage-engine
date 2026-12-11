@@ -6,6 +6,7 @@
  */
 
 import { formatPinterestCookie } from '../../utils.mjs';
+import { jsonbParam } from '../../db/client.mjs';
 import {
   assertNoHeaderInjection,
   buildWorkspaceCookieAad,
@@ -14,7 +15,8 @@ import {
 } from '../../lib/secret-crypto.mjs';
 import {
   DEFAULT_WORKSPACE_ID,
-  parsePositiveWorkspaceId
+  parsePositiveWorkspaceId,
+  normalizePinGraphRules
 } from './settings-helpers.mjs';
 
 /**
@@ -97,9 +99,10 @@ export async function saveWorkspaceCookie(sql, workspaceId = DEFAULT_WORKSPACE_I
       cookie_health,
       cookie_checked_at,
       cookie_last_error,
+      pin_graph_rules,
       updated_at
     )
-    VALUES (${wid}, ${storedValue}, 'untested', NULL, NULL, NOW())
+    VALUES (${wid}, ${storedValue}, 'untested', NULL, NULL, ${jsonbParam(sql, normalizePinGraphRules())}, NOW())
     ON CONFLICT (workspace_id) DO UPDATE SET
       pinterest_cookie_enc = EXCLUDED.pinterest_cookie_enc,
       cookie_health = 'untested',

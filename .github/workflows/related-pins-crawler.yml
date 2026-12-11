@@ -5,7 +5,7 @@ on:
   workflow_dispatch:
     inputs:
       mode:
-        description: 'Execution mode: seed_deep (dynamic-shard cluster deep crawl) | account_quick (single-runner competitor overlap) | watchlist_pins (Watchlist Pins related extraction)'
+        description: 'Execution mode: seed_deep (2-job dynamic cluster deep crawl) | account_quick (2-job competitor overlap) | watchlist_pins (Watchlist Pins related extraction)'
         required: true
         type: choice
         default: seed_deep
@@ -61,50 +61,45 @@ env:
   FORCE_JAVASCRIPT_ACTIONS_TO_NODE24: true
 
 jobs:
+  # ============================================================================
+  # STAGE 0: Plan Job 1 Crawl Shards (1..min(20, seeds))
+  # ============================================================================
   check-seeds:
-    name: Stage 0 - Verify Active Cluster Seeds
-    if: github.event_name == 'workflow_dispatch' && (inputs.mode == 'seed_deep' || inputs.mode == 'watchlist_pins')
+    name: Stage 0 - Plan Related Pins Seeds
+    if: github.event_name == 'workflow_dispatch'
     runs-on: ubuntu-latest
     timeout-minutes: 5
     outputs:
       has_seeds: ${{ steps.seed_check.outputs.has_seeds }}
       shards: ${{ steps.seed_check.outputs.shards }}
       shard_count: ${{ steps.seed_check.outputs.shard_count }}
+      run_started_at: ${{ steps.seed_check.outputs.run_started_at }}
     steps:
-      - name: Checkout repository
-        uses: actions/checkout@v5
+      - uses: actions/checkout@v5
         with:
           fetch-depth: 1
-
-      - name: Setup Node.js 22
-        uses: actions/setup-node@v5
+      - uses: actions/setup-node@v5
         with:
           node-version: 22
           cache: 'npm'
-
-      - name: Restore cached node_modules
-        id: nm-cache
+      - id: nm-cache
         uses: actions/cache@v5
         with:
           path: node_modules
           key: ${{ runner.os }}-node22-nm-${{ hashFiles('package-lock.json', 'scripts/patch-postgres.mjs') }}
-
       - name: Install dependencies & verify postgres patch
         run: |
           if [ "${{ steps.nm-cache.outputs.cache-hit }}" != "true" ]; then
             npm ci --prefer-offline --no-audit --no-fund || npm install --no-audit --no-fund
           fi
           node scripts/patch-postgres.mjs
-
-      - name: Setup InstaBox DB Tunnel
-        uses: ./.github/actions/setup-instabox-db
+      - uses: ./.github/actions/setup-instabox-db
         with:
           instabox-api-key: ${{ secrets.INSTABOX_API_KEY }}
           machine-id: ${{ vars.INSTABOX_MACHINE_ID || 'm_agq2t32m5xv5joj67rqoze5h4u' }}
           cf-access-client-id: ${{ secrets.CF_ACCESS_CLIENT_ID }}
           cf-access-client-secret: ${{ secrets.CF_ACCESS_CLIENT_SECRET }}
-
-      - name: Check Cluster Seeds Count
+      - name: Plan Seed Crawl Shards
         id: seed_check
         env:
           DATABASE_URL: ${{ secrets.DATABASE_URL }}
@@ -113,130 +108,27 @@ jobs:
           WORKSPACE_ID: ${{ inputs.workspace_id || 'all' }}
           FOLDER_ID: ${{ inputs.folder_id || '' }}
           CRAWL_MODE: ${{ inputs.mode || 'seed_deep' }}
-          MAX_PAGES: ${{ inputs.max_pages || '60' }}
+          MAX_PAGES: ${{ inputs.max_pages || (inputs.mode == 'account_quick' && '2' || '60') }}
           DYNAMIC_SHARD_SIZING: 'true'
         run: |
           TARGET_PIN_ID="$(jq -r '[.inputs.seed_pin_id // "", .inputs.pin_ids // ""] | map(select(length > 0)) | join(",")' "$GITHUB_EVENT_PATH" 2>/dev/null || true)"
-          if [ -n "$TARGET_PIN_ID" ]; then
-            printf '::add-mask::%s\n' "$TARGET_PIN_ID"
-            IFS=',' read -ra _RP_IDS <<< "$TARGET_PIN_ID"
-            for _pid in "${_RP_IDS[@]}"; do
-              _pid_trim="${_pid#"${_pid%%[![:space:]]*}"}"
-              _pid_trim="${_pid_trim%"${_pid_trim##*[![:space:]]}"}"
-              if [ -n "$_pid_trim" ]; then
-                printf '::add-mask::%s\n' "$_pid_trim"
-              fi
-            done
-          fi
-          export TARGET_PIN_ID
-          if [ -n "$TARGET_PIN_ID" ]; then
-            TARGET_COUNT=$(node -e '
-              const ids = new Set(
-                String(process.env.TARGET_PIN_ID || "")
-                  .split(",")
-                  .map((s) => {
-                    const m = String(s).match(/\d{10,30}/);
-                    return m ? m[0] : s.trim();
-                  })
-                  .filter((id) => /^\d{10,30}$/.test(id))
-              );
-              console.log(Math.max(1, ids.size));
-            ')
-            SHARD_COUNT=$(node --input-type=module -e '
-              import { resolveDynamicFleetWorkerCount } from "./scripts/lib/fleet-runner.mjs";
-              const count = Math.max(1, Number(process.argv[1]) || 1);
-              const maxPages = Math.max(1, Math.min(200, Number(process.env.MAX_PAGES) || 60));
-              const n = resolveDynamicFleetWorkerCount({
-                itemCount: count,
-                effectivePinWorkload: count * maxPages * 25,
-                maxWorkers: Math.min(20, count),
-                env: { ...process.env, DYNAMIC_SHARD_SIZING: "true" }
-              });
-              console.log(n);
-            ' "$TARGET_COUNT")
-            SHARDS_JSON=$(node -e 'const n = Math.min(20, Math.max(1, Number(process.argv[1]) || 1)); console.log(JSON.stringify(Array.from({ length: n }, (_, i) => i + 1)));' "$SHARD_COUNT")
-            echo "Target Seed Pin IDs specified (count=$TARGET_COUNT). Spawning $SHARD_COUNT dynamic shard(s): $SHARDS_JSON"
-            echo "has_seeds=true" >> "$GITHUB_OUTPUT"
-            echo "shard_count=$SHARD_COUNT" >> "$GITHUB_OUTPUT"
-            echo "shards=$SHARDS_JSON" >> "$GITHUB_OUTPUT"
-            exit 0
-          fi
-          SEED_COUNT=$(node --input-type=module -e "
-            import { createSqlClient } from './src/db/client.mjs';
-            import { activeCampaignFolderFilterSql } from './src/lib/sql-guards.mjs';
-            import { fetchDueOwnedClusterSeeds } from './scripts/lib/cluster-intel-campaign.mjs';
-            const sql = createSqlClient(process.env.DATABASE_URL, { max: 1 });
-            const rawWs = String(process.env.WORKSPACE_ID || '').trim().toLowerCase();
-            const wsId = /^\d+$/.test(rawWs) && Number(rawWs) > 0 ? Number(rawWs) : null;
-            const rawFid = String(process.env.FOLDER_ID || '').trim();
-            const folderId = /^\d+$/.test(rawFid) && Number(rawFid) > 0 ? Number(rawFid) : null;
-            const crawlMode = String(process.env.CRAWL_MODE || 'seed_deep').trim().toLowerCase();
-            try {
-              if (crawlMode === 'watchlist_pins') {
-                const wlRows = await sql\`
-                  SELECT COUNT(*)::int AS cnt
-                  FROM workspace_watchlist w
-                  LEFT JOIN workspace_settings ws ON ws.workspace_id = w.workspace_id
-                  WHERE w.entity_type = 'pin'
-                    AND w.is_paused = FALSE
-                    AND (
-                      (\${wsId}::int IS NOT NULL AND w.workspace_id = \${wsId}::int)
-                      OR (\${wsId}::int IS NULL AND COALESCE(ws.watchlist_pins_auto_related_enabled, FALSE) = TRUE)
-                    )
-                    AND (w.last_swept_at IS NULL OR w.last_swept_at < NOW() - MAKE_INTERVAL(days => CASE WHEN (ws.pin_graph_rules->>'seed_dedup_days') ~ '^[0-9]+$' THEN GREATEST(1, LEAST(365, COALESCE(NULLIF((ws.pin_graph_rules->>'seed_dedup_days')::int, 0), 14))) ELSE 14 END))
-                \`;
-                console.log(Number(wlRows[0]?.cnt || 0));
-              } else {
-                let clusterDue = 0;
-                if (wsId === null && folderId === null) {
-                  const dueOwned = await fetchDueOwnedClusterSeeds(sql, { limit: 500 });
-                  clusterDue = Array.isArray(dueOwned) ? dueOwned.length : 0;
-                }
-                const cRows = await sql\`
-                  SELECT COUNT(*)::int AS cnt
-                  FROM campaign_pin_graph_seeds cpgs
-                  JOIN keyword_folders kf ON kf.id = cpgs.folder_id AND kf.workspace_id = cpgs.workspace_id
-                  WHERE cpgs.status = 'queued'
-                    AND \${activeCampaignFolderFilterSql(sql, 'kf')}
-                    AND (\${wsId}::int IS NULL OR cpgs.workspace_id = \${wsId}::int)
-                    AND (\${folderId}::int IS NULL OR cpgs.folder_id = \${folderId}::int)
-                \`;
-                const campaignQueued = Number(cRows[0]?.cnt || 0);
-                console.log(clusterDue + campaignQueued);
-              }
-            } finally {
-              await sql.end({ timeout: 2 }).catch(() => {});
-            }
-            process.exit(0);
-          ")
-          echo "Detected $SEED_COUNT due seed(s) across cluster_seeds (>24h stale) + queued campaign_pin_graph_seeds."
-          if [ "${SEED_COUNT:-0}" -gt 0 ]; then
-            SHARD_COUNT=$(node --input-type=module -e '
-              import { resolveDynamicFleetWorkerCount } from "./scripts/lib/fleet-runner.mjs";
-              const count = Math.max(1, Number(process.argv[1]) || 1);
-              const maxPages = Math.max(1, Math.min(200, Number(process.env.MAX_PAGES) || 60));
-              const n = resolveDynamicFleetWorkerCount({
-                itemCount: count,
-                effectivePinWorkload: count * maxPages * 25,
-                maxWorkers: Math.min(20, count),
-                env: { ...process.env, DYNAMIC_SHARD_SIZING: "true" }
-              });
-              console.log(n);
-            ' "$SEED_COUNT")
-            SHARDS_JSON=$(node -e 'const n = Math.min(20, Math.max(1, Number(process.argv[1]) || 1)); console.log(JSON.stringify(Array.from({ length: n }, (_, i) => i + 1)));' "$SHARD_COUNT")
-            echo "Spawning $SHARD_COUNT dynamic shard(s): $SHARDS_JSON"
-            echo "has_seeds=true" >> "$GITHUB_OUTPUT"
-            echo "shard_count=$SHARD_COUNT" >> "$GITHUB_OUTPUT"
-            echo "shards=$SHARDS_JSON" >> "$GITHUB_OUTPUT"
+          TARGET_ACCOUNT="$(jq -r '.inputs.target_account // ""' "$GITHUB_EVENT_PATH" 2>/dev/null || true)"
+          TARGET_PIN_IDS="$(jq -r '.inputs.pin_ids // ""' "$GITHUB_EVENT_PATH" 2>/dev/null || true)"
+          for _v in "$TARGET_PIN_ID" "$TARGET_ACCOUNT" "$TARGET_PIN_IDS"; do [ -n "$_v" ] && printf '::add-mask::%s\n' "$_v"; done
+          IFS=',' read -ra _RP_IDS <<< "${TARGET_PIN_ID},${TARGET_PIN_IDS}"
+          for _pid in "${_RP_IDS[@]}"; do _p="${_pid//[[:space:]]/}"; [ -n "$_p" ] && printf '::add-mask::%s\n' "$_p"; done
+          export TARGET_PIN_ID TARGET_ACCOUNT TARGET_PIN_IDS
+          if [ "${CRAWL_MODE}" = "account_quick" ]; then
+            node scripts/account-related-crawler.mjs --job=plan-crawl
           else
-            echo "No due seeds queued in cluster_seeds or campaign_pin_graph_seeds. Skipping dynamic shard matrix."
-            echo "has_seeds=false" >> "$GITHUB_OUTPUT"
-            echo "shard_count=0" >> "$GITHUB_OUTPUT"
-            echo "shards=[]" >> "$GITHUB_OUTPUT"
+            node scripts/cluster-intelligence.mjs --job=plan-crawl
           fi
 
-  crawl-seed-deep:
-    name: Deep Crawl Shard ${{ matrix.shard }}/${{ needs.check-seeds.outputs.shard_count }}
+  # ============================================================================
+  # JOB 1: Bookmark Crawl into candidate_graph_nodes (1..min(20, seeds))
+  # ============================================================================
+  crawl-seeds:
+    name: Job 1 · Crawl Shard ${{ matrix.shard }}/${{ needs.check-seeds.outputs.shard_count }}
     needs: [check-seeds]
     if: needs.check-seeds.outputs.has_seeds == 'true'
     runs-on: ubuntu-latest
@@ -247,48 +139,32 @@ jobs:
       matrix:
         shard: ${{ fromJson(needs.check-seeds.outputs.shards) }}
     steps:
-      - name: Checkout repository
-        uses: actions/checkout@v5
+      - uses: actions/checkout@v5
         with:
           fetch-depth: 1
-
-      - name: Setup Node.js 22
-        uses: actions/setup-node@v5
+      - uses: actions/setup-node@v5
         with:
           node-version: 22
           cache: 'npm'
-
-      - name: Restore cached node_modules
-        id: nm-cache
+      - id: nm-cache
         uses: actions/cache@v5
         with:
           path: node_modules
           key: ${{ runner.os }}-node22-nm-${{ hashFiles('package-lock.json', 'scripts/patch-postgres.mjs') }}
-
-      - name: Check Runner Egress IP
-        run: |
-          echo "=== GitHub Actions Runner Egress IP (Shard ${{ matrix.shard }}/${{ needs.check-seeds.outputs.shard_count }}) ==="
-          curl -s --max-time 5 https://api.ipify.org || echo "ip-diagnostics unavailable (non-fatal)"
-          echo ""
-          echo "==========================================================================="
-
       - name: Install dependencies & verify postgres patch
         run: |
           if [ "${{ steps.nm-cache.outputs.cache-hit }}" != "true" ]; then
             npm ci --prefer-offline --no-audit --no-fund || npm install --no-audit --no-fund
           fi
           node scripts/patch-postgres.mjs
-
-      - name: Setup InstaBox DB Tunnel
-        uses: ./.github/actions/setup-instabox-db
+      - uses: ./.github/actions/setup-instabox-db
         with:
           instabox-api-key: ${{ secrets.INSTABOX_API_KEY }}
           machine-id: ${{ vars.INSTABOX_MACHINE_ID || 'm_agq2t32m5xv5joj67rqoze5h4u' }}
           skip-wakeup: 'true'
           cf-access-client-id: ${{ secrets.CF_ACCESS_CLIENT_ID }}
           cf-access-client-secret: ${{ secrets.CF_ACCESS_CLIENT_SECRET }}
-
-      - name: Execute Deep Related Pins Engine (seed_deep)
+      - name: Execute Job 1 Bookmark Crawl (--job=crawl)
         env:
           DATABASE_URL: ${{ secrets.DATABASE_URL }}
           INSTABOX_API_KEY: ${{ secrets.INSTABOX_API_KEY }}
@@ -298,100 +174,130 @@ jobs:
           WORKSPACE_ID: ${{ inputs.workspace_id || 'all' }}
           FOLDER_ID: ${{ inputs.folder_id || '' }}
           CRAWL_MODE: ${{ inputs.mode || 'seed_deep' }}
-          MAX_PAGES: ${{ inputs.max_pages || '60' }}
-          DYNAMIC_SHARD_SIZING: 'true'
+          MAX_PAGES: ${{ inputs.max_pages || (inputs.mode == 'account_quick' && '2' || '60') }}
           FORCE_RECRAWL: ${{ inputs.force_recrawl && 'true' || 'false' }}
           SHARD_NUMBER: ${{ matrix.shard }}
           SHARD_TOTAL: ${{ needs.check-seeds.outputs.shard_count }}
+          RUN_STARTED_AT: ${{ needs.check-seeds.outputs.run_started_at }}
         run: |
           TARGET_PIN_ID="$(jq -r '[.inputs.seed_pin_id // "", .inputs.pin_ids // ""] | map(select(length > 0)) | join(",")' "$GITHUB_EVENT_PATH" 2>/dev/null || true)"
-          if [ -n "$TARGET_PIN_ID" ]; then
-            printf '::add-mask::%s\n' "$TARGET_PIN_ID"
-            IFS=',' read -ra _RP_IDS <<< "$TARGET_PIN_ID"
-            for _pid in "${_RP_IDS[@]}"; do
-              _pid_trim="${_pid#"${_pid%%[![:space:]]*}"}"
-              _pid_trim="${_pid_trim%"${_pid_trim##*[![:space:]]}"}"
-              if [ -n "$_pid_trim" ]; then
-                printf '::add-mask::%s\n' "$_pid_trim"
-              fi
-            done
+          TARGET_ACCOUNT="$(jq -r '.inputs.target_account // ""' "$GITHUB_EVENT_PATH" 2>/dev/null || true)"
+          TARGET_PIN_IDS="$(jq -r '.inputs.pin_ids // ""' "$GITHUB_EVENT_PATH" 2>/dev/null || true)"
+          for _v in "$TARGET_PIN_ID" "$TARGET_ACCOUNT" "$TARGET_PIN_IDS"; do [ -n "$_v" ] && printf '::add-mask::%s\n' "$_v"; done
+          IFS=',' read -ra _RP_IDS <<< "${TARGET_PIN_ID},${TARGET_PIN_IDS}"
+          for _pid in "${_RP_IDS[@]}"; do _p="${_pid//[[:space:]]/}"; [ -n "$_p" ] && printf '::add-mask::%s\n' "$_p"; done
+          export TARGET_PIN_ID TARGET_ACCOUNT TARGET_PIN_IDS
+          if [ "${CRAWL_MODE}" = "account_quick" ]; then
+            node scripts/account-related-crawler.mjs --job=crawl
+          else
+            node scripts/cluster-intelligence.mjs --job=crawl
           fi
-          export TARGET_PIN_ID
-          node scripts/cluster-intelligence.mjs
 
-  consolidate-seed-deep:
-    name: Stage 2 - Notify VPS Cache Refresh (seed_deep)
-    needs: [check-seeds, crawl-seed-deep]
+  # ============================================================================
+  # STAGE 1.5: Plan Job 2 Dynamic Enrichment Shards (1..20 by candidate_pin_id)
+  # ============================================================================
+  plan-enrich:
+    name: Stage 1.5 - Plan Candidate Enrichment Fleet
+    needs: [check-seeds, crawl-seeds]
     if: always() && !cancelled() && needs.check-seeds.result == 'success' && needs.check-seeds.outputs.has_seeds == 'true'
     runs-on: ubuntu-latest
     timeout-minutes: 5
+    outputs:
+      has_candidates: ${{ steps.enrich_plan.outputs.has_candidates }}
+      enrich_shards: ${{ steps.enrich_plan.outputs.enrich_shards }}
+      enrich_shard_count: ${{ steps.enrich_plan.outputs.enrich_shard_count }}
     steps:
-      - name: Notify VPS Server Cache Refresh
-        env:
-          API_SECRET_KEY: ${{ secrets.API_SECRET_KEY }}
-          APP_PUBLIC_URL: ${{ secrets.APP_PUBLIC_URL || 'https://app.hymum.com' }}
-        run: |
-          if [ -z "$API_SECRET_KEY" ]; then
-            echo "⚠️ API_SECRET_KEY secret is not configured — skipping VPS cache invalidation."
-            exit 0
-          fi
-          HTTP_CODE=$(curl -s -o /tmp/cache-invalidate.out -w "%{http_code}" --max-time 15 \
-            -X POST "${APP_PUBLIC_URL}/api/cache/invalidate" \
-            -H "x-api-key: $API_SECRET_KEY" \
-            -H "Content-Type: application/json" \
-            -d '{"scope":"all_folders","event":"related_pins_complete"}' || echo "000")
-          echo "VPS cache invalidation (${APP_PUBLIC_URL}/api/cache/invalidate) returned HTTP ${HTTP_CODE}."
-          if [ "$HTTP_CODE" -lt 200 ] || [ "$HTTP_CODE" -ge 300 ]; then
-            echo "⚠️ Non-2xx response from cache invalidate (non-fatal): $(head -c 200 /tmp/cache-invalidate.out 2>/dev/null || true)"
-          fi
-
-  crawl-account-quick:
-    name: Quick Account Overlap Crawl (${{ inputs.target_account != '' && 'Targeted' || 'All' }})
-    if: github.event_name == 'workflow_dispatch' && inputs.mode == 'account_quick'
-    runs-on: ubuntu-latest
-    timeout-minutes: 20
-    steps:
-      - name: Checkout repository
-        uses: actions/checkout@v5
+      - uses: actions/checkout@v5
         with:
           fetch-depth: 1
-
-      - name: Setup Node.js 22
-        uses: actions/setup-node@v5
+      - uses: actions/setup-node@v5
         with:
           node-version: 22
           cache: 'npm'
-
-      - name: Restore cached node_modules
-        id: nm-cache
+      - id: nm-cache
         uses: actions/cache@v5
         with:
           path: node_modules
           key: ${{ runner.os }}-node22-nm-${{ hashFiles('package-lock.json', 'scripts/patch-postgres.mjs') }}
-
-      - name: Check Runner Egress IP
-        run: |
-          echo "=== GitHub Actions Runner Egress IP (account_quick) ==="
-          curl -s --max-time 5 https://api.ipify.org || echo "ip-diagnostics unavailable (non-fatal)"
-          echo ""
-          echo "======================================================"
-
       - name: Install dependencies & verify postgres patch
         run: |
           if [ "${{ steps.nm-cache.outputs.cache-hit }}" != "true" ]; then
             npm ci --prefer-offline --no-audit --no-fund || npm install --no-audit --no-fund
           fi
           node scripts/patch-postgres.mjs
-
-      - name: Setup InstaBox DB Tunnel
-        uses: ./.github/actions/setup-instabox-db
+      - uses: ./.github/actions/setup-instabox-db
         with:
           instabox-api-key: ${{ secrets.INSTABOX_API_KEY }}
           machine-id: ${{ vars.INSTABOX_MACHINE_ID || 'm_agq2t32m5xv5joj67rqoze5h4u' }}
+          skip-wakeup: 'true'
           cf-access-client-id: ${{ secrets.CF_ACCESS_CLIENT_ID }}
           cf-access-client-secret: ${{ secrets.CF_ACCESS_CLIENT_SECRET }}
+      - name: Compute Dynamic Job-2 Enrichment Worker Count (1..20)
+        id: enrich_plan
+        env:
+          DATABASE_URL: ${{ secrets.DATABASE_URL }}
+          INSTABOX_API_KEY: ${{ secrets.INSTABOX_API_KEY }}
+          INSTABOX_MACHINE_ID: ${{ vars.INSTABOX_MACHINE_ID || 'm_agq2t32m5xv5joj67rqoze5h4u' }}
+          WORKSPACE_ID: ${{ inputs.workspace_id || 'all' }}
+          FOLDER_ID: ${{ inputs.folder_id || '' }}
+          CRAWL_MODE: ${{ inputs.mode || 'seed_deep' }}
+          RUN_STARTED_AT: ${{ needs.check-seeds.outputs.run_started_at }}
+          DYNAMIC_SHARD_SIZING: 'true'
+        run: |
+          TARGET_PIN_ID="$(jq -r '[.inputs.seed_pin_id // "", .inputs.pin_ids // ""] | map(select(length > 0)) | join(",")' "$GITHUB_EVENT_PATH" 2>/dev/null || true)"
+          TARGET_ACCOUNT="$(jq -r '.inputs.target_account // ""' "$GITHUB_EVENT_PATH" 2>/dev/null || true)"
+          TARGET_PIN_IDS="$(jq -r '.inputs.pin_ids // ""' "$GITHUB_EVENT_PATH" 2>/dev/null || true)"
+          for _v in "$TARGET_PIN_ID" "$TARGET_ACCOUNT" "$TARGET_PIN_IDS"; do [ -n "$_v" ] && printf '::add-mask::%s\n' "$_v"; done
+          IFS=',' read -ra _RP_IDS <<< "${TARGET_PIN_ID},${TARGET_PIN_IDS}"
+          for _pid in "${_RP_IDS[@]}"; do _p="${_pid//[[:space:]]/}"; [ -n "$_p" ] && printf '::add-mask::%s\n' "$_p"; done
+          export TARGET_PIN_ID TARGET_ACCOUNT TARGET_PIN_IDS
+          if [ "${CRAWL_MODE}" = "account_quick" ]; then
+            node scripts/account-related-crawler.mjs --job=plan-enrich
+          else
+            node scripts/cluster-intelligence.mjs --job=plan-enrich
+          fi
 
-      - name: Execute Quick Account Related Pins Harvester (account_quick)
+  # ============================================================================
+  # JOB 2: Sharded Stage-1 Enrichment & Rule Evaluation/Staging (1..20 Workers)
+  # ============================================================================
+  enrich-candidates:
+    name: Job 2 · Enrich & Stage ${{ matrix.shard }}/${{ needs.plan-enrich.outputs.enrich_shard_count }}
+    needs: [check-seeds, crawl-seeds, plan-enrich]
+    if: needs.plan-enrich.outputs.has_candidates == 'true'
+    runs-on: ubuntu-latest
+    timeout-minutes: 45
+    strategy:
+      fail-fast: false
+      max-parallel: 20
+      matrix:
+        shard: ${{ fromJson(needs.plan-enrich.outputs.enrich_shards) }}
+    steps:
+      - uses: actions/checkout@v5
+        with:
+          fetch-depth: 1
+      - uses: actions/setup-node@v5
+        with:
+          node-version: 22
+          cache: 'npm'
+      - id: nm-cache
+        uses: actions/cache@v5
+        with:
+          path: node_modules
+          key: ${{ runner.os }}-node22-nm-${{ hashFiles('package-lock.json', 'scripts/patch-postgres.mjs') }}
+      - name: Install dependencies & verify postgres patch
+        run: |
+          if [ "${{ steps.nm-cache.outputs.cache-hit }}" != "true" ]; then
+            npm ci --prefer-offline --no-audit --no-fund || npm install --no-audit --no-fund
+          fi
+          node scripts/patch-postgres.mjs
+      - uses: ./.github/actions/setup-instabox-db
+        with:
+          instabox-api-key: ${{ secrets.INSTABOX_API_KEY }}
+          machine-id: ${{ vars.INSTABOX_MACHINE_ID || 'm_agq2t32m5xv5joj67rqoze5h4u' }}
+          skip-wakeup: 'true'
+          cf-access-client-id: ${{ secrets.CF_ACCESS_CLIENT_ID }}
+          cf-access-client-secret: ${{ secrets.CF_ACCESS_CLIENT_SECRET }}
+      - name: Execute Job 2 Candidate Enrichment & Rule Staging (--job=enrich)
         env:
           DATABASE_URL: ${{ secrets.DATABASE_URL }}
           INSTABOX_API_KEY: ${{ secrets.INSTABOX_API_KEY }}
@@ -399,42 +305,101 @@ jobs:
           COOKIE_ENCRYPTION_KEY: ${{ secrets.COOKIE_ENCRYPTION_KEY }}
           COOKIE_ENCRYPTION_KEY_PREV: ${{ secrets.COOKIE_ENCRYPTION_KEY_PREV }}
           WORKSPACE_ID: ${{ inputs.workspace_id || 'all' }}
-          MAX_PAGES: ${{ inputs.max_pages || '2' }}
+          FOLDER_ID: ${{ inputs.folder_id || '' }}
+          CRAWL_MODE: ${{ inputs.mode || 'seed_deep' }}
+          SHARD_NUMBER: ${{ matrix.shard }}
+          SHARD_TOTAL: ${{ needs.plan-enrich.outputs.enrich_shard_count }}
+          RUN_STARTED_AT: ${{ needs.check-seeds.outputs.run_started_at }}
         run: |
+          TARGET_PIN_ID="$(jq -r '[.inputs.seed_pin_id // "", .inputs.pin_ids // ""] | map(select(length > 0)) | join(",")' "$GITHUB_EVENT_PATH" 2>/dev/null || true)"
           TARGET_ACCOUNT="$(jq -r '.inputs.target_account // ""' "$GITHUB_EVENT_PATH" 2>/dev/null || true)"
           TARGET_PIN_IDS="$(jq -r '.inputs.pin_ids // ""' "$GITHUB_EVENT_PATH" 2>/dev/null || true)"
-          if [ -n "$TARGET_ACCOUNT" ]; then
-            printf '::add-mask::%s\n' "$TARGET_ACCOUNT"
+          for _v in "$TARGET_PIN_ID" "$TARGET_ACCOUNT" "$TARGET_PIN_IDS"; do [ -n "$_v" ] && printf '::add-mask::%s\n' "$_v"; done
+          IFS=',' read -ra _RP_IDS <<< "${TARGET_PIN_ID},${TARGET_PIN_IDS}"
+          for _pid in "${_RP_IDS[@]}"; do _p="${_pid//[[:space:]]/}"; [ -n "$_p" ] && printf '::add-mask::%s\n' "$_p"; done
+          export TARGET_PIN_ID TARGET_ACCOUNT TARGET_PIN_IDS
+          if [ "${CRAWL_MODE}" = "account_quick" ]; then
+            node scripts/account-related-crawler.mjs --job=enrich
+          else
+            node scripts/cluster-intelligence.mjs --job=enrich
           fi
-          if [ -n "$TARGET_PIN_IDS" ]; then
-            printf '::add-mask::%s\n' "$TARGET_PIN_IDS"
-            IFS=',' read -ra _AQ_IDS <<< "$TARGET_PIN_IDS"
-            for _pid in "${_AQ_IDS[@]}"; do
-              _pid_trim="${_pid#"${_pid%%[![:space:]]*}"}"
-              _pid_trim="${_pid_trim%"${_pid_trim##*[![:space:]]}"}"
-              if [ -n "$_pid_trim" ]; then
-                printf '::add-mask::%s\n' "$_pid_trim"
-              fi
-            done
-          fi
-          export TARGET_ACCOUNT TARGET_PIN_IDS
-          node scripts/account-related-crawler.mjs
 
+  # ============================================================================
+  # STAGE 2: Finalize Seed Statuses & Notify VPS Cache Refresh
+  # ============================================================================
+  consolidate:
+    name: Stage 2 - Finalize Seeds & Notify VPS Cache Refresh
+    needs: [check-seeds, crawl-seeds, plan-enrich, enrich-candidates]
+    if: always() && !cancelled() && needs.check-seeds.result == 'success' && needs.check-seeds.outputs.has_seeds == 'true'
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v5
+        with:
+          fetch-depth: 1
+      - uses: actions/setup-node@v5
+        with:
+          node-version: 22
+          cache: 'npm'
+      - id: nm-cache
+        uses: actions/cache@v5
+        with:
+          path: node_modules
+          key: ${{ runner.os }}-node22-nm-${{ hashFiles('package-lock.json', 'scripts/patch-postgres.mjs') }}
+      - name: Install dependencies & verify postgres patch
+        run: |
+          if [ "${{ steps.nm-cache.outputs.cache-hit }}" != "true" ]; then
+            npm ci --prefer-offline --no-audit --no-fund || npm install --no-audit --no-fund
+          fi
+          node scripts/patch-postgres.mjs
+      - uses: ./.github/actions/setup-instabox-db
+        with:
+          instabox-api-key: ${{ secrets.INSTABOX_API_KEY }}
+          machine-id: ${{ vars.INSTABOX_MACHINE_ID || 'm_agq2t32m5xv5joj67rqoze5h4u' }}
+          skip-wakeup: 'true'
+          cf-access-client-id: ${{ secrets.CF_ACCESS_CLIENT_ID }}
+          cf-access-client-secret: ${{ secrets.CF_ACCESS_CLIENT_SECRET }}
+      - name: Finalize Seed Crawl Statuses (--job=finalize)
+        env:
+          DATABASE_URL: ${{ secrets.DATABASE_URL }}
+          INSTABOX_API_KEY: ${{ secrets.INSTABOX_API_KEY }}
+          INSTABOX_MACHINE_ID: ${{ vars.INSTABOX_MACHINE_ID || 'm_agq2t32m5xv5joj67rqoze5h4u' }}
+          WORKSPACE_ID: ${{ inputs.workspace_id || 'all' }}
+          FOLDER_ID: ${{ inputs.folder_id || '' }}
+          CRAWL_MODE: ${{ inputs.mode || 'seed_deep' }}
+          RUN_STARTED_AT: ${{ needs.check-seeds.outputs.run_started_at }}
+        run: |
+          TARGET_PIN_ID="$(jq -r '[.inputs.seed_pin_id // "", .inputs.pin_ids // ""] | map(select(length > 0)) | join(",")' "$GITHUB_EVENT_PATH" 2>/dev/null || true)"
+          TARGET_ACCOUNT="$(jq -r '.inputs.target_account // ""' "$GITHUB_EVENT_PATH" 2>/dev/null || true)"
+          TARGET_PIN_IDS="$(jq -r '.inputs.pin_ids // ""' "$GITHUB_EVENT_PATH" 2>/dev/null || true)"
+          for _v in "$TARGET_PIN_ID" "$TARGET_ACCOUNT" "$TARGET_PIN_IDS"; do [ -n "$_v" ] && printf '::add-mask::%s\n' "$_v"; done
+          IFS=',' read -ra _RP_IDS <<< "${TARGET_PIN_ID},${TARGET_PIN_IDS}"
+          for _pid in "${_RP_IDS[@]}"; do _p="${_pid//[[:space:]]/}"; [ -n "$_p" ] && printf '::add-mask::%s\n' "$_p"; done
+          export TARGET_PIN_ID TARGET_ACCOUNT TARGET_PIN_IDS
+          if [ "${CRAWL_MODE}" = "account_quick" ]; then
+            node scripts/account-related-crawler.mjs --job=finalize
+          else
+            node scripts/cluster-intelligence.mjs --job=finalize
+          fi
       - name: Notify VPS Server Cache Refresh
-        if: success()
         env:
           API_SECRET_KEY: ${{ secrets.API_SECRET_KEY }}
           APP_PUBLIC_URL: ${{ secrets.APP_PUBLIC_URL || 'https://app.hymum.com' }}
+          CRAWL_MODE: ${{ inputs.mode || 'seed_deep' }}
         run: |
           if [ -z "$API_SECRET_KEY" ]; then
             echo "⚠️ API_SECRET_KEY secret is not configured — skipping VPS cache invalidation."
             exit 0
           fi
+          EVENT_NAME="related_pins_complete"
+          if [ "${CRAWL_MODE}" = "account_quick" ]; then
+            EVENT_NAME="account_related_complete"
+          fi
           HTTP_CODE=$(curl -s -o /tmp/cache-invalidate.out -w "%{http_code}" --max-time 15 \
             -X POST "${APP_PUBLIC_URL}/api/cache/invalidate" \
             -H "x-api-key: $API_SECRET_KEY" \
             -H "Content-Type: application/json" \
-            -d '{"scope":"all_folders","event":"account_related_complete"}' || echo "000")
+            -d "{\"scope\":\"all_folders\",\"event\":\"${EVENT_NAME}\"}" || echo "000")
           echo "VPS cache invalidation (${APP_PUBLIC_URL}/api/cache/invalidate) returned HTTP ${HTTP_CODE}."
           if [ "$HTTP_CODE" -lt 200 ] || [ "$HTTP_CODE" -ge 300 ]; then
             echo "⚠️ Non-2xx response from cache invalidate (non-fatal): $(head -c 200 /tmp/cache-invalidate.out 2>/dev/null || true)"

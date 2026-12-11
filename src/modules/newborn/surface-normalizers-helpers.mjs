@@ -7,6 +7,7 @@
 
 import { safeString } from '../../core/pinterest/pins.mjs';
 import { isValidPinId, RESERVED_KEYWORD_SLUGS } from '../../http/security-and-response.mjs';
+import { MAX_VISUAL_ANNOTATION_TAGS } from '../../domain/pin-intelligence.mjs';
 import {
   decodeHtmlEntities,
   normalizePinterestUsername,
@@ -341,5 +342,5 @@ export function extractPinAnnotationsDetailed(rawPin) {
     for (const item of rawPin.annotations) ingestLinkedItem(item);
   }
 
-  return Array.from(map.values()).slice(0, 25);
+  return Array.from(map.values()).slice(0, MAX_VISUAL_ANNOTATION_TAGS);
 }

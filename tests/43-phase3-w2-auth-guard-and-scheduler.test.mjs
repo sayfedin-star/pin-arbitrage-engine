@@ -368,7 +368,7 @@ describe('43. Phase 3 W2 — Newborn Cadence UTC-Midnight Flooring, Staggering &
       assert.deepEqual([res.dispatched[0].folder_id, res.dispatched[0].keywords_count], [10, 75]);
       assert.ok(res.dispatched[0].next_hunt_at.endsWith('T00:00:00.000Z'));
       assert.ok(res.skipped.some((s) => s.folder_id === 11 && s.reason === 'workspace_tick_cap_deferred'));
-      assert.deepEqual(ghDispatches.map((d) => Number(d.body.inputs.shards)), [20, 12]);
+      assert.deepEqual(ghDispatches.map((d) => Number(d.body.inputs.shards)), [20, 20]);
       assert.ok(rehuntSql.calls.some((c) => /UPDATE keyword_folders[\s\S]*newborn_next_hunt_at/i.test(c.sql)));
     });
 

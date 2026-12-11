@@ -8,10 +8,18 @@
 import { parseStrictPositiveInt as parsePositiveInt } from '../../src/lib/validators.mjs';
 import { activeNewbornCampaignFilterSql } from '../../src/lib/sql-guards.mjs';
 import {
+  planNewbornFleetShards,
+  resolveShardAssignmentForWorker
+} from '../../src/modules/newborn/fleet-work-units.mjs';
+import {
   DEFAULT_FLEET_WORKER_TOTAL,
   parseOptionalWorkspaceId
 } from './fleet-runner.mjs';
 import { formatOpaqueShardLabel } from '../../src/lib/ci-redaction.mjs';
+
+const COMPACT_NEWBORN_ITEM_THRESHOLD = 40;
+const COMPACT_NEWBORN_MATRIX_BYTES = 220 * 1024;
+const MAX_NEWBORN_MATRIX_BYTES = 256 * 1024;
 
 export async function resolveActiveWorkspaceIds(sql, requestedWorkspaceId = null) {
   if (requestedWorkspaceId !== null && requestedWorkspaceId !== undefined) {
@@ -75,22 +83,42 @@ function appendDiscoveryTasks({
   queries,
   boards,
   seedPinIds,
+  wsSettings = null,
   shards,
   forceStr,
   defaultLabel,
   ciRedact = false
 }) {
-  const totalItems = Math.max(queries.length, boards.length);
-  const discShards = totalItems > 1
-    ? Math.min(shards || totalItems, totalItems, DEFAULT_FLEET_WORKER_TOTAL)
-    : 1;
+  const shardPlan = planNewbornFleetShards({
+    runType: 'discovery',
+    keywords: queries,
+    seedBoards: boards,
+    seedPinIds,
+    workspaceSettings: wsSettings,
+    requestedShards: shards,
+    maxShards: DEFAULT_FLEET_WORKER_TOTAL
+  });
+  const discShards = Math.max(1, Math.min(DEFAULT_FLEET_WORKER_TOTAL, shardPlan.effectiveShards || 1));
+  const hasInputs = queries.length > 0 || boards.length > 0 || (seedPinIds || []).length > 0;
+  const totalInputItems = queries.length + boards.length + (seedPinIds || []).length;
+  const forceCompact = ciRedact || totalInputItems > COMPACT_NEWBORN_ITEM_THRESHOLD;
+  const requiresStage1SurfacePlan = (
+    shardPlan.strategy === 'multi_dimensional' ||
+    shardPlan.strategy === 'seed_assets' ||
+    shardPlan.strategy === 'snowball_pins'
+  );
+
   for (let w = 0; w < discShards; w++) {
-    const sliceQueries = queries.length > 1
-      ? queries.filter((_, idx) => idx % discShards === w)
-      : (w === 0 ? queries : []);
-    const sliceBoards = boards.length > 1
-      ? boards.filter((_, idx) => idx % discShards === w)
-      : (w === 0 ? boards : []);
+    const assignment = resolveShardAssignmentForWorker(shardPlan, w, discShards);
+    if (assignment.empty && discShards > 1) continue;
+    const sliceQueries = assignment.myQueries || [];
+    const sliceBoards = assignment.myBoards || [];
+    const slicePinIds = assignment.myPinIds || [];
+    const sliceInputsFlag = Boolean(hasInputs && (forceCompact || (discShards > 1 && requiresStage1SurfacePlan)));
+    const inlineQueries = forceCompact ? '' : (sliceInputsFlag ? queries.join(',') : sliceQueries.join(','));
+    const inlineBoardsArr = forceCompact ? [] : (sliceInputsFlag ? boards : sliceBoards);
+    const inlinePinIds = forceCompact ? '' : (sliceInputsFlag ? (seedPinIds || []).join(',') : slicePinIds.join(','));
+
     matrixTasks.push({
       mode: 'discovery',
       label: sliceQueries.length > 0
@@ -98,10 +126,10 @@ function appendDiscoveryTasks({
         : (sliceBoards.length > 0
           ? formatOpaqueShardLabel({ slot: w + 1, total: discShards, count: sliceBoards.length, unit: 'boards', extra: 'Discovery' })
           : formatOpaqueShardLabel({ slot: w + 1, total: discShards, extra: defaultLabel })),
-      query: ciRedact ? '' : sliceQueries.join(','),
-      boards: (ciRedact || sliceBoards.length === 0) ? '' : JSON.stringify(sliceBoards),
-      slice_inputs: Boolean(ciRedact && (queries.length > 0 || boards.length > 0 || (seedPinIds || []).length > 0)),
-      pin_ids: ciRedact ? '' : (w === 0 ? (seedPinIds || []).join(',') : ''),
+      query: inlineQueries,
+      boards: inlineBoardsArr.length === 0 ? '' : JSON.stringify(inlineBoardsArr),
+      slice_inputs: sliceInputsFlag,
+      pin_ids: inlinePinIds,
       worker_index: w,
       worker_slot: w + 1,
       worker_total: discShards,
@@ -110,8 +138,31 @@ function appendDiscoveryTasks({
   }
 }
 
+export function enforceCompactNewbornMatrix(matrixTasks = []) {
+  const tasks = Array.isArray(matrixTasks) ? matrixTasks : [];
+  let matrixJson = JSON.stringify(tasks);
+  if (Buffer.byteLength(matrixJson, 'utf8') >= COMPACT_NEWBORN_MATRIX_BYTES) {
+    const compacted = tasks.map((t) => ({
+      ...t,
+      query: '',
+      boards: '',
+      pin_ids: '',
+      slice_inputs: Boolean(t.slice_inputs || t.query || t.boards || t.pin_ids)
+    }));
+    matrixJson = JSON.stringify(compacted);
+    if (Buffer.byteLength(matrixJson, 'utf8') >= MAX_NEWBORN_MATRIX_BYTES) {
+      throw new RangeError(
+        `Newborn Stage-0 matrix_tasks (${Buffer.byteLength(matrixJson, 'utf8')} B) exceeds GitHub Actions 256 KB limit.`
+      );
+    }
+    return { matrixTasks: compacted, matrixJson, compacted: true };
+  }
+  return { matrixTasks: tasks, matrixJson, compacted: false };
+}
+
 export function buildWorkspaceFleetTasks({
   parsedArgs,
+  wsSettings = null,
   ciRedact
 }) {
   const wsTasks = [];
@@ -120,6 +171,7 @@ export function buildWorkspaceFleetTasks({
     queries: parsedArgs.seedQueries || [],
     boards: parsedArgs.seedBoards || [],
     seedPinIds: parsedArgs.seedPinIds || [],
+    wsSettings,
     shards: parsedArgs.shards,
     forceStr: 'true',
     defaultLabel: 'Multi-Surface Discovery Sweep',

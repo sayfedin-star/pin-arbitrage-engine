@@ -8,7 +8,7 @@
  */
 
 import { invalidateFolderCache, invalidateGlobalPulseCache, invalidateWorkspaceCaches } from '../../lib/cache-registry.mjs';
-import { runInTx } from '../../db/client.mjs';
+import { jsonbParam, runInTx } from '../../db/client.mjs';
 import {
   assertFolderInWorkspace,
   resolveVerifiedFolder,
@@ -17,7 +17,8 @@ import {
 import {
   DEFAULT_WORKSPACE_ID,
   WORKSPACE_COOKIE_NAME,
-  parsePositiveWorkspaceId
+  parsePositiveWorkspaceId,
+  normalizePinGraphRules
 } from './settings-helpers.mjs';
 
 export {
@@ -332,8 +333,8 @@ export async function createWorkspace(sql, { name, icon = 'briefcase', ownerUser
 
     if (row?.id) {
       await tx`
-        INSERT INTO workspace_settings (workspace_id)
-        VALUES (${row.id})
+        INSERT INTO workspace_settings (workspace_id, pin_graph_rules)
+        VALUES (${row.id}, ${jsonbParam(tx, normalizePinGraphRules())})
         ON CONFLICT (workspace_id) DO NOTHING;
       `;
     }

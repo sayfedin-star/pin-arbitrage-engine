@@ -213,8 +213,12 @@ export async function upsertStagedCandidatesBatch(
       board_name: c.pin_board_name || c.board_name || c.discovery_board_name || null,
       board_url: formatPinterestBoardUrl(c.pin_board_url || c.board_url || c.discovery_board_url || '')
     });
-    if (isWatchlistPoll && c.was_live_scraped === true) {
+    const hasLiveSaves = masterRecord.save_count !== null && masterRecord.save_count !== undefined && Number.isFinite(Number(masterRecord.save_count));
+    const isConfirmedDeleted = c.is_deleted === true || c.metadata?.is_deleted === true;
+    if (isWatchlistPoll && c.was_live_scraped === true && hasLiveSaves && !isConfirmedDeleted) {
       masterRecord.was_live_scraped = true;
+    } else {
+      masterRecord.was_live_scraped = false;
     }
     masterRecord.metadata = sanitizeForJsonb({
       ...(masterRecord.metadata || {}),

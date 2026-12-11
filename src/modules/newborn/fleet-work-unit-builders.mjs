@@ -163,78 +163,258 @@ export function resolveDynamicNewbornTargetShards({ itemCount, effectivePinWorkl
   return Math.max(1, Math.min(maxCap, Math.max(2, Math.min(MAX_FLEET_SHARDS - 1, Math.max(fromItems, fromWorkload)))));
 }
 
-export function estimateNewbornPinWorkload({ cleanKeywords, cleanBoards, cleanPinIds, activity, workspaceSettings }) {
+export function estimateNewbornPinWorkload({
+  cleanKeywords,
+  cleanBoards,
+  cleanPinIds,
+  activity,
+  workspaceSettings,
+  settingsOverrides = null
+}) {
   const targets = isPlainObject(workspaceSettings?.extraction_targets) ? workspaceSettings.extraction_targets : {};
-  const posNum = (v, fb) => (Number.isFinite(Number(v)) && Number(v) > 0 ? Number(v) : fb);
-  const searchPins = activity.searchEnabled ? posNum(targets.search?.target_pins, 150) : 0;
-  const ideaPins = activity.ideasEnabled ? posNum(targets.idea_page?.target_pins, 150) : 0;
-  const perBoardPins = posNum(targets.boards?.target_pins_per_board, 50);
+  const surfaces = isPlainObject(settingsOverrides?.discovery?.surfaces) ? settingsOverrides.discovery.surfaces : {};
+  const posNum = (...vals) => {
+    for (const v of vals) {
+      if (v !== undefined && v !== null && v !== '' && Number.isFinite(Number(v)) && Number(v) > 0) {
+        return Number(v);
+      }
+    }
+    return 0;
+  };
+  const ovSearch = mergeSurfaceOverrideProps(surfaces, 'pin_serp_capsules', 'search');
+  const ovIdeas = mergeSurfaceOverrideProps(surfaces, 'ideas_feeds', 'idea_page');
+  const ovBoards = mergeSurfaceOverrideProps(surfaces, 'fresh_boards', 'boards');
+  const ovMoreIdeas = mergeSurfaceOverrideProps(surfaces, 'board_more_ideas', 'boards');
+  const ovHome = mergeSurfaceOverrideProps(surfaces, 'home_feed', null);
+  const ovRel = mergeSurfaceOverrideProps(surfaces, 'related_pin_snowball', 'related_pins');
+
+  const searchPins = activity.searchEnabled ? posNum(ovSearch?.target_pins, targets.search?.target_pins, 150) : 0;
+  const ideaPins = activity.ideasEnabled ? posNum(ovIdeas?.target_pins, targets.idea_page?.target_pins, 150) : 0;
+  const perBoardPins = posNum(ovBoards?.target_pins_per_board, ovMoreIdeas?.target_pins_per_board, targets.boards?.target_pins_per_board, 50);
   const boardsPins = activity.boardsEnabled ? (activity.maxBoards * perBoardPins) : 0;
-  const homePins = activity.homeFeedEnabled ? posNum(targets.home_feed?.target_pins, 150) : 0;
-  const perKeywordPins = searchPins + ideaPins + boardsPins;
-  return (cleanKeywords.length * perKeywordPins) + (cleanBoards.length * perBoardPins) + homePins + (cleanPinIds.length * 100);
+  const homePins = activity.homeFeedEnabled ? posNum(ovHome?.target_pins, targets.home_feed?.target_pins, 150) : 0;
+  const relPerSeed = posNum(ovRel?.target_pins, targets.related_pins?.target_pins, 150);
+  const perKeywordPins = searchPins + ideaPins + boardsPins + (activity.snowballEnabled && cleanPinIds.length === 0 ? relPerSeed : 0);
+  return (cleanKeywords.length * perKeywordPins) + (cleanBoards.length * perBoardPins) + homePins + (cleanPinIds.length * relPerSeed);
 }
 
 export function buildMultiDimensionalSurfaceUnits({ cleanKeywords, cleanBoards, cleanPinIds, activity, clampedRequested }) {
   const units = [];
-  const fixedPerKeyword = (activity.searchEnabled ? 1 : 0) + (activity.ideasEnabled ? 1 : 0);
-  const nonBoardUnitsCount =
-    (cleanKeywords.length * fixedPerKeyword) +
-    (activity.homeFeedEnabled ? 1 : 0) +
-    cleanBoards.length +
-    cleanPinIds.length;
+  const hasKeywordSurface = activity.searchEnabled || activity.ideasEnabled || activity.boardsEnabled;
+  const kwCount = cleanKeywords.length;
+  const searchCounts = new Array(kwCount).fill(activity.searchEnabled ? 1 : 0);
+  const ideasCounts = new Array(kwCount).fill(activity.ideasEnabled ? 1 : 0);
+  const boardCounts = new Array(kwCount).fill(activity.boardsEnabled ? 1 : 0);
+  const snowballKwCounts = new Array(kwCount).fill(
+    hasKeywordSurface && activity.snowballEnabled && cleanPinIds.length === 0 ? 1 : 0
+  );
+  let homeFeedSlices = activity.homeFeedEnabled ? 1 : 0;
+  const seedBoardSlices = cleanBoards.map(() => 1);
+  const snowballPinSlices = cleanPinIds.map(() => 1);
 
-  const remainingForBoards = Math.max(cleanKeywords.length, clampedRequested - nonBoardUnitsCount);
-  const boardSlicesPerKeyword = activity.boardsEnabled
-    ? Math.max(1, Math.min(activity.maxBoards, Math.floor(remainingForBoards / cleanKeywords.length) || 1))
-    : 0;
+  const countAllocated = () => {
+    let total = homeFeedSlices;
+    for (let i = 0; i < kwCount; i++) {
+      const kwSum = searchCounts[i] + ideasCounts[i] + boardCounts[i] + snowballKwCounts[i];
+      total += kwSum > 0 ? kwSum : 1;
+    }
+    for (const c of seedBoardSlices) total += c;
+    for (const c of snowballPinSlices) total += c;
+    return total;
+  };
 
-  for (const keyword of cleanKeywords) {
-    if (activity.searchEnabled) {
-      units.push({ type: 'pin_serp_capsules', keyword });
+  // Phase 1: Expand per-keyword board slices up to maxBoards while slots remain
+  if (activity.boardsEnabled && kwCount > 0) {
+    let remaining = Math.max(0, clampedRequested - countAllocated());
+    while (remaining > 0) {
+      let progressed = false;
+      for (let i = 0; i < kwCount && remaining > 0; i++) {
+        if (boardCounts[i] < activity.maxBoards) {
+          boardCounts[i] += 1;
+          remaining -= 1;
+          progressed = true;
+        }
+      }
+      if (!progressed) break;
     }
-    if (activity.ideasEnabled) {
-      units.push({ type: 'ideas_feeds', keyword });
+  }
+
+  // Phase 2: Deterministically sub-slice enabled surfaces across remaining slots up to clampedRequested (e.g. 20)
+  // Never sub-slice home_feed in keyword_full fallback (when no keyword surface is enabled)
+  if (hasKeywordSurface) {
+    const expandableBuckets = [];
+    if (activity.searchEnabled) expandableBuckets.push('search');
+    if (activity.ideasEnabled) expandableBuckets.push('ideas');
+    if (activity.boardsEnabled) expandableBuckets.push('boards');
+    if (activity.homeFeedEnabled) expandableBuckets.push('home_feed');
+    if (cleanBoards.length > 0) expandableBuckets.push('seed_boards');
+    if (cleanPinIds.length > 0) expandableBuckets.push('snowball_pins');
+    else if (activity.snowballEnabled) expandableBuckets.push('snowball_kw');
+
+    let remaining = Math.max(0, clampedRequested - countAllocated());
+    const cursors = { search: 0, ideas: 0, boards: 0, seed_boards: 0, snowball_pins: 0, snowball_kw: 0 };
+    while (remaining > 0 && expandableBuckets.length > 0) {
+      let progressed = false;
+      for (const bucket of expandableBuckets) {
+        if (remaining <= 0) break;
+        if (bucket === 'search' && kwCount > 0) {
+          searchCounts[cursors.search % kwCount] += 1;
+          cursors.search += 1;
+          remaining -= 1;
+          progressed = true;
+        } else if (bucket === 'ideas' && kwCount > 0) {
+          ideasCounts[cursors.ideas % kwCount] += 1;
+          cursors.ideas += 1;
+          remaining -= 1;
+          progressed = true;
+        } else if (bucket === 'boards' && kwCount > 0) {
+          boardCounts[cursors.boards % kwCount] += 1;
+          cursors.boards += 1;
+          remaining -= 1;
+          progressed = true;
+        } else if (bucket === 'home_feed') {
+          homeFeedSlices += 1;
+          remaining -= 1;
+          progressed = true;
+        } else if (bucket === 'seed_boards' && seedBoardSlices.length > 0) {
+          seedBoardSlices[cursors.seed_boards % seedBoardSlices.length] += 1;
+          cursors.seed_boards += 1;
+          remaining -= 1;
+          progressed = true;
+        } else if (bucket === 'snowball_pins' && snowballPinSlices.length > 0) {
+          snowballPinSlices[cursors.snowball_pins % snowballPinSlices.length] += 1;
+          cursors.snowball_pins += 1;
+          remaining -= 1;
+          progressed = true;
+        } else if (bucket === 'snowball_kw' && kwCount > 0) {
+          snowballKwCounts[cursors.snowball_kw % kwCount] += 1;
+          cursors.snowball_kw += 1;
+          remaining -= 1;
+          progressed = true;
+        }
+      }
+      if (!progressed) break;
     }
-    if (activity.boardsEnabled && boardSlicesPerKeyword > 0) {
-      for (let sliceIdx = 0; sliceIdx < boardSlicesPerKeyword; sliceIdx++) {
+  }
+
+  for (let i = 0; i < kwCount; i++) {
+    const keyword = cleanKeywords[i];
+    if (activity.searchEnabled && searchCounts[i] > 0) {
+      for (let s = 0; s < searchCounts[i]; s++) {
+        units.push(searchCounts[i] > 1
+          ? { type: 'pin_serp_capsules', keyword, page_slice_index: s, page_slice_total: searchCounts[i] }
+          : { type: 'pin_serp_capsules', keyword });
+      }
+    }
+    if (activity.ideasEnabled && ideasCounts[i] > 0) {
+      for (let s = 0; s < ideasCounts[i]; s++) {
+        units.push(ideasCounts[i] > 1
+          ? { type: 'ideas_feeds', keyword, feed_slice_index: s, feed_slice_total: ideasCounts[i] }
+          : { type: 'ideas_feeds', keyword });
+      }
+    }
+    if (activity.boardsEnabled && boardCounts[i] > 0) {
+      for (let sliceIdx = 0; sliceIdx < boardCounts[i]; sliceIdx++) {
         units.push({
           type: 'query_boards_slice',
           keyword,
           board_slice_index: sliceIdx,
-          board_slice_total: boardSlicesPerKeyword
+          board_slice_total: boardCounts[i]
         });
       }
     }
-    // Fallback if operator disabled all 3 keyword surfaces: still keep 1 unit so keyword isn't dropped
-    if (!activity.searchEnabled && !activity.ideasEnabled && !activity.boardsEnabled) {
+    if (snowballKwCounts[i] > 0) {
+      for (let s = 0; s < snowballKwCounts[i]; s++) {
+        units.push(snowballKwCounts[i] > 1
+          ? { type: 'snowball_slice', keyword, snowball_slice_index: s, snowball_slice_total: snowballKwCounts[i] }
+          : { type: 'snowball_slice', keyword });
+      }
+    }
+    if (!hasKeywordSurface) {
       units.push({ type: 'keyword_full', keyword });
     }
   }
 
-  if (activity.homeFeedEnabled) {
-    units.push({ type: 'home_feed' });
+  for (let s = 0; s < homeFeedSlices; s++) {
+    units.push(homeFeedSlices > 1
+      ? { type: 'home_feed', home_slice_index: s, home_slice_total: homeFeedSlices }
+      : { type: 'home_feed' });
   }
-  for (const board of cleanBoards) {
-    units.push({ type: 'seed_board', board });
+  for (let i = 0; i < cleanBoards.length; i++) {
+    const board = cleanBoards[i];
+    const totalSlices = seedBoardSlices[i];
+    for (let s = 0; s < totalSlices; s++) {
+      units.push(totalSlices > 1
+        ? { type: 'seed_board', board, board_page_slice_index: s, board_page_slice_total: totalSlices }
+        : { type: 'seed_board', board });
+    }
   }
-  for (const pinId of cleanPinIds) {
-    units.push({ type: 'snowball_pin', pin_id: pinId });
+  for (let i = 0; i < cleanPinIds.length; i++) {
+    const pinId = cleanPinIds[i];
+    const totalSlices = snowballPinSlices[i];
+    for (let s = 0; s < totalSlices; s++) {
+      units.push(totalSlices > 1
+        ? { type: 'snowball_pin', pin_id: pinId, snowball_slice_index: s, snowball_slice_total: totalSlices }
+        : { type: 'snowball_pin', pin_id: pinId });
+    }
   }
 
   return units;
 }
 
-export function buildSeedAssetUnits({ cleanBoards, cleanPinIds, activity }) {
+export function buildSeedAssetUnits({ cleanBoards, cleanPinIds, activity, clampedRequested = 1 }) {
+  const boardSlices = cleanBoards.map(() => 1);
+  let homeSlices = activity.homeFeedEnabled ? 1 : 0;
+  const pinSlices = cleanPinIds.map(() => 1);
+  const target = Math.max(1, Number(clampedRequested) || 1);
+  const totalAllocated = () => boardSlices.reduce((a, b) => a + b, 0) + homeSlices + pinSlices.reduce((a, b) => a + b, 0);
+
+  let remaining = Math.max(0, target - totalAllocated());
+  let bCur = 0;
+  let pCur = 0;
+  while (remaining > 0) {
+    let progressed = false;
+    if (boardSlices.length > 0 && remaining > 0) {
+      boardSlices[bCur % boardSlices.length] += 1;
+      bCur += 1;
+      remaining -= 1;
+      progressed = true;
+    }
+    if (activity.homeFeedEnabled && remaining > 0) {
+      homeSlices += 1;
+      remaining -= 1;
+      progressed = true;
+    }
+    if (pinSlices.length > 0 && remaining > 0) {
+      pinSlices[pCur % pinSlices.length] += 1;
+      pCur += 1;
+      remaining -= 1;
+      progressed = true;
+    }
+    if (!progressed) break;
+  }
+
   const units = [];
-  for (const board of cleanBoards) {
-    units.push({ type: 'seed_board', board });
+  for (let i = 0; i < cleanBoards.length; i++) {
+    const total = boardSlices[i];
+    for (let s = 0; s < total; s++) {
+      units.push(total > 1
+        ? { type: 'seed_board', board: cleanBoards[i], board_page_slice_index: s, board_page_slice_total: total }
+        : { type: 'seed_board', board: cleanBoards[i] });
+    }
   }
-  if (activity.homeFeedEnabled) {
-    units.push({ type: 'home_feed' });
+  for (let s = 0; s < homeSlices; s++) {
+    units.push(homeSlices > 1
+      ? { type: 'home_feed', home_slice_index: s, home_slice_total: homeSlices }
+      : { type: 'home_feed' });
   }
-  for (const pinId of cleanPinIds) {
-    units.push({ type: 'snowball_pin', pin_id: pinId });
+  for (let i = 0; i < cleanPinIds.length; i++) {
+    const total = pinSlices[i];
+    for (let s = 0; s < total; s++) {
+      units.push(total > 1
+        ? { type: 'snowball_pin', pin_id: cleanPinIds[i], snowball_slice_index: s, snowball_slice_total: total }
+        : { type: 'snowball_pin', pin_id: cleanPinIds[i] });
+    }
   }
   return units;
 }

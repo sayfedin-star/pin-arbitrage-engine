@@ -28,6 +28,7 @@ import {
 
 export {
   fetchDueOwnedClusterSeeds,
+  fetchRecentlyCrawledOwnedSeeds,
   fetchQueuedCampaignPinGraphSeeds,
   markCampaignPinGraphSeedStatus
 } from './cluster-intel-campaign-seeds.mjs';

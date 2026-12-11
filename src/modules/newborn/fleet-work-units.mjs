@@ -71,16 +71,41 @@ export function planNewbornFleetShards({
   const activity = resolveSurfaceActivity(effectiveOverrides);
   const hasExplicitRequested = requestedShards !== null && requestedShards !== undefined && requestedShards !== '' && Number.isFinite(Number(requestedShards)) && Number(requestedShards) > 0;
   const itemCount = Math.max(cleanKeywords.length, cleanBoards.length, cleanPinIds.length, activity.homeFeedEnabled ? 1 : 0);
-  const estimatedPinWorkload = estimateNewbornPinWorkload({ cleanKeywords, cleanBoards, cleanPinIds, activity, workspaceSettings });
+  const estimatedPinWorkload = estimateNewbornPinWorkload({
+    cleanKeywords,
+    cleanBoards,
+    cleanPinIds,
+    activity,
+    workspaceSettings,
+    settingsOverrides: effectiveOverrides
+  });
   const clampedRequested = hasExplicitRequested
     ? Math.max(1, Math.min(maxCap, Math.round(Number(requestedShards))))
     : resolveDynamicNewbornTargetShards({ itemCount, effectivePinWorkload: estimatedPinWorkload, maxCap });
 
   // Mode 1: Explicit Snowball run (or pin-only run with no keywords/boards/home_feed)
   if (cleanRunType === 'snowball' || (cleanKeywords.length === 0 && cleanBoards.length === 0 && !activity.homeFeedEnabled && cleanPinIds.length > 0)) {
-    const units = cleanPinIds.map((pinId) => ({ type: 'snowball_pin', pin_id: pinId }));
-    const effectiveShards = cleanPinIds.length > 0
-      ? Math.max(1, Math.min(clampedRequested, cleanPinIds.length))
+    const units = [];
+    if (cleanPinIds.length > 0) {
+      const pinSlices = cleanPinIds.map(() => 1);
+      let rem = Math.max(0, clampedRequested - cleanPinIds.length);
+      let cur = 0;
+      while (rem > 0) {
+        pinSlices[cur % cleanPinIds.length] += 1;
+        cur += 1;
+        rem -= 1;
+      }
+      for (let i = 0; i < cleanPinIds.length; i++) {
+        const total = pinSlices[i];
+        for (let s = 0; s < total; s++) {
+          units.push(total > 1
+            ? { type: 'snowball_pin', pin_id: cleanPinIds[i], snowball_slice_index: s, snowball_slice_total: total }
+            : { type: 'snowball_pin', pin_id: cleanPinIds[i] });
+        }
+      }
+    }
+    const effectiveShards = units.length > 0
+      ? Math.max(1, Math.min(clampedRequested, units.length))
       : 1;
     return {
       strategy: 'snowball_pins',
@@ -140,7 +165,7 @@ export function planNewbornFleetShards({
 
   // Mode 4: Board-only / Home-feed-only / Unseeded autonomous sweep
   if (cleanBoards.length > 0 || activity.homeFeedEnabled) {
-    const units = buildSeedAssetUnits({ cleanBoards, cleanPinIds, activity });
+    const units = buildSeedAssetUnits({ cleanBoards, cleanPinIds, activity, clampedRequested });
     const effectiveShards = Math.max(1, Math.min(clampedRequested, Math.max(1, units.length)));
     return {
       strategy: 'seed_assets',
@@ -182,9 +207,25 @@ export function resolveShardAssignmentForWorker(plan, workerIndex = 0, workerTot
 
   // 1. Snowball strategy
   if (plan?.strategy === 'snowball_pins') {
-    const allPinIds = Array.isArray(plan.seedPinIds) ? plan.seedPinIds : [];
-    const myPinIds = allPinIds.filter((_, idx) => idx % effectiveTotal === effectiveIndex);
-    const empty = allPinIds.length > 0 && myPinIds.length === 0;
+    const allUnits = Array.isArray(plan.units) && plan.units.length > 0
+      ? plan.units
+      : (Array.isArray(plan.seedPinIds) ? plan.seedPinIds.map((pin_id) => ({ type: 'snowball_pin', pin_id })) : []);
+    const myUnits = allUnits.filter((_, idx) => idx % effectiveTotal === effectiveIndex);
+    const myPinIds = Array.from(new Set(myUnits.map((u) => u?.pin_id).filter(Boolean)));
+    const empty = allUnits.length > 0 && myUnits.length === 0;
+    const workerOverrides = deepClonePlain(baseOverrides);
+    const snowIndices = myUnits.map((u) => u?.snowball_slice_index).filter(Number.isInteger);
+    const snowTotal = myUnits.reduce((m, u) => Math.max(m, Number(u?.snowball_slice_total) || 1), 1);
+    if (snowTotal > 1) {
+      workerOverrides.discovery = isPlainObject(workerOverrides.discovery) ? workerOverrides.discovery : {};
+      workerOverrides.discovery.snowball = {
+        ...(isPlainObject(workerOverrides.discovery.snowball) ? workerOverrides.discovery.snowball : {}),
+        enabled: true,
+        slice_index: snowIndices[0] ?? 0,
+        slice_indices: Array.from(new Set(snowIndices)).sort((a, b) => a - b),
+        slice_total: snowTotal
+      };
+    }
     return {
       strategy: 'snowball_pins',
       runType: 'snowball',
@@ -192,8 +233,8 @@ export function resolveShardAssignmentForWorker(plan, workerIndex = 0, workerTot
       myQueries: [],
       myBoards: [],
       myPinIds,
-      workerSettingsOverrides: Object.keys(baseOverrides).length > 0 ? baseOverrides : null,
-      units: myPinIds.map((pin_id) => ({ type: 'snowball_pin', pin_id })),
+      workerSettingsOverrides: Object.keys(workerOverrides).length > 0 ? workerOverrides : null,
+      units: myUnits,
       empty
     };
   }

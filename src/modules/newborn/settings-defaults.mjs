@@ -148,11 +148,11 @@ export function normalizeNewbornSettings(patch = {}, base = DEFAULT_NEWBORN_SETT
         : clampInt(pSurf.page_size, curSurf.page_size ?? defSurf.page_size, 10, maxPageSize);
     }
     if (defSurf.target_pins !== undefined) {
-      const cap = SURFACE_TARGET_PIN_CAPS[id] || { min: 25, max: 2000 };
+      const cap = SURFACE_TARGET_PIN_CAPS[id] || { min: 10, max: 2000 };
       entry.target_pins = clampInt(pSurf.target_pins ?? pSurf.scroll_target ?? pSurf.max_pins, curSurf.target_pins ?? defSurf.target_pins, cap.min, cap.max);
     }
     if (defSurf.target_pins_per_board !== undefined) {
-      entry.target_pins_per_board = clampInt(pSurf.target_pins_per_board ?? pSurf.pins_per_board ?? pSurf.target_pins, curSurf.target_pins_per_board ?? defSurf.target_pins_per_board, 25, 400);
+      entry.target_pins_per_board = clampInt(pSurf.target_pins_per_board ?? pSurf.pins_per_board ?? pSurf.target_pins, curSurf.target_pins_per_board ?? defSurf.target_pins_per_board, 10, 400);
     }
     if (defSurf.max_boards_to_expand !== undefined) {
       const clampedBoards = clampInt(pSurf.max_boards_to_expand ?? pSurf.max_boards, curSurf.max_boards_to_expand ?? curSurf.max_boards ?? defSurf.max_boards_to_expand, 1, 50);
@@ -215,15 +215,15 @@ export function normalizeNewbornSettings(patch = {}, base = DEFAULT_NEWBORN_SETT
   if (patchQual.age_window_preset !== undefined && AGE_PRESET_TO_DAYS[agePreset] && rawPatchMaxAge === undefined) {
     maxAgeDays = AGE_PRESET_TO_DAYS[agePreset];
   } else if (rawPatchMaxAge !== undefined) {
-    maxAgeDays = clampNum(rawPatchMaxAge, baseQual.max_age_days ?? 30, 0.5, 3650);
+    maxAgeDays = clampInt(rawPatchMaxAge, baseQual.max_age_days ?? 30, 1, 3650);
     if (patchQual.age_window_preset === undefined) {
       const matchedPreset = Object.entries(AGE_PRESET_TO_DAYS).find(([, days]) => days === maxAgeDays);
       agePreset = matchedPreset ? matchedPreset[0] : 'custom';
     }
   } else {
-    maxAgeDays = AGE_PRESET_TO_DAYS[agePreset] ?? clampNum(baseQual.max_age_days, 30, 0.5, 3650);
+    maxAgeDays = AGE_PRESET_TO_DAYS[agePreset] ?? clampInt(baseQual.max_age_days, 30, 1, 3650);
   }
-  const minAgeDays = Math.min(maxAgeDays, clampNum(patchQual.min_age_days, baseQual.min_age_days ?? 0, 0, 3650));
+  const minAgeDays = Math.min(maxAgeDays, clampInt(patchQual.min_age_days, baseQual.min_age_days ?? 0, 0, 3650));
 
   const baseProv = baseQual.provenance || DEFAULT_NEWBORN_SETTINGS.qualification.provenance;
   const patchProv = patchQual.provenance && typeof patchQual.provenance === 'object' ? patchQual.provenance : {};
@@ -306,13 +306,13 @@ export function normalizeNewbornSettings(patch = {}, base = DEFAULT_NEWBORN_SETT
       age_window_preset: agePreset,
       min_age_days: minAgeDays,
       max_age_days: maxAgeDays,
-      min_repin_count: clampInt(patchQual.min_repin_count, baseQual.min_repin_count ?? 1500, 0, 10000000),
-      min_save_count: clampInt(patchQual.min_save_count, baseQual.min_save_count ?? 0, 0, 10000000),
-      min_repin_per_day: clampNum(patchQual.min_repin_per_day, baseQual.min_repin_per_day ?? 0, 0, 100000),
-      min_save_per_day: clampNum(patchQual.min_save_per_day, baseQual.min_save_per_day ?? 0, 0, 100000),
-      min_shares: clampInt(patchQual.min_shares, baseQual.min_shares ?? 0, 0, 1000000),
-      min_comments: clampInt(patchQual.min_comments, baseQual.min_comments ?? 0, 0, 1000000),
-      min_reactions: clampInt(patchQual.min_reactions, baseQual.min_reactions ?? 0, 0, 1000000),
+      min_repin_count: clampInt(patchQual.min_repin_count ?? patchQual.min_repins, baseQual.min_repin_count ?? 1500, 0, 10000000),
+      min_save_count: clampInt(patchQual.min_save_count ?? patchQual.min_saves, baseQual.min_save_count ?? 0, 0, 10000000),
+      min_repin_per_day: clampNum(patchQual.min_repin_per_day, baseQual.min_repin_per_day ?? 0, 0, 10000000),
+      min_save_per_day: clampNum(patchQual.min_save_per_day, baseQual.min_save_per_day ?? 0, 0, 10000000),
+      min_shares: clampInt(patchQual.min_shares, baseQual.min_shares ?? 0, 0, 10000000),
+      min_comments: clampInt(patchQual.min_comments, baseQual.min_comments ?? 0, 0, 10000000),
+      min_reactions: clampInt(patchQual.min_reactions, baseQual.min_reactions ?? 0, 0, 10000000),
       resolve_root_pin: cleanBool(patchQual.resolve_root_pin ?? patchQual.strict_root_age, cleanBool(baseQual.resolve_root_pin ?? baseQual.strict_root_age, false)),
       max_creator_followers: clampInt(patchQual.max_creator_followers, baseQual.max_creator_followers ?? 25000, 0, 10000000),
       enforce_max_followers_filter: cleanBool(patchQual.enforce_max_followers_filter, cleanBool(baseQual.enforce_max_followers_filter, false)),
@@ -347,17 +347,17 @@ export function normalizeNewbornSettings(patch = {}, base = DEFAULT_NEWBORN_SETT
         watchlist_thresholds: {
           min_repins: clampInt(patchWatchThresh.min_repins, baseWatchThresh.min_repins ?? 20, 0, 10000000),
           min_saves: clampInt(patchWatchThresh.min_saves, baseWatchThresh.min_saves ?? 0, 0, 10000000),
-          min_repin_per_day: clampNum(patchWatchThresh.min_repin_per_day, baseWatchThresh.min_repin_per_day ?? 0, 0, 100000),
-          min_save_per_day: clampNum(patchWatchThresh.min_save_per_day, baseWatchThresh.min_save_per_day ?? 0, 0, 100000),
-          max_age_days: clampNum(patchWatchThresh.max_age_days, baseWatchThresh.max_age_days ?? 30, 0.5, 3650),
+          min_repin_per_day: clampNum(patchWatchThresh.min_repin_per_day, baseWatchThresh.min_repin_per_day ?? 0, 0, 10000000),
+          min_save_per_day: clampNum(patchWatchThresh.min_save_per_day, baseWatchThresh.min_save_per_day ?? 0, 0, 10000000),
+          max_age_days: clampInt(patchWatchThresh.max_age_days, baseWatchThresh.max_age_days ?? 30, 1, 3650),
           min_golden_score: clampNum(patchWatchThresh.min_golden_score, baseWatchThresh.min_golden_score ?? 50, 0, 100)
         },
         promote_thresholds: {
           min_repins: clampInt(patchPromoThresh.min_repins, basePromoThresh.min_repins ?? 50, 0, 10000000),
           min_saves: clampInt(patchPromoThresh.min_saves, basePromoThresh.min_saves ?? 0, 0, 10000000),
-          min_repin_per_day: clampNum(patchPromoThresh.min_repin_per_day, basePromoThresh.min_repin_per_day ?? 0, 0, 100000),
-          min_save_per_day: clampNum(patchPromoThresh.min_save_per_day, basePromoThresh.min_save_per_day ?? 0, 0, 100000),
-          max_age_days: clampNum(patchPromoThresh.max_age_days, basePromoThresh.max_age_days ?? 30, 0.5, 3650),
+          min_repin_per_day: clampNum(patchPromoThresh.min_repin_per_day, basePromoThresh.min_repin_per_day ?? 0, 0, 10000000),
+          min_save_per_day: clampNum(patchPromoThresh.min_save_per_day, basePromoThresh.min_save_per_day ?? 0, 0, 10000000),
+          max_age_days: clampInt(patchPromoThresh.max_age_days, basePromoThresh.max_age_days ?? 30, 1, 3650),
           min_golden_score: clampNum(patchPromoThresh.min_golden_score, basePromoThresh.min_golden_score ?? 65, 0, 100),
           min_consecutive_days: clampInt(patchPromoThresh.min_consecutive_days, basePromoThresh.min_consecutive_days ?? 2, 1, 30)
         },

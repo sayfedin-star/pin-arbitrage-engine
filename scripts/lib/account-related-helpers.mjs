@@ -26,6 +26,24 @@ export function parseAccountCrawlerRuntimeConfig(env = process.env, argv = proce
   const rawPages = parseInt(env.MAX_PAGES || getCliArg('--pages', argv) || '2', 10);
   const maxPages = Number.isFinite(rawPages) && rawPages > 0 ? Math.min(Math.max(1, rawPages), 10) : 2;
   const cleanAccount = String(targetAccountArg || '').replace(/^@+/, '').trim().toLowerCase();
+  const rawJob = String(getCliArg('--job', argv) || env.RELATED_JOB || 'all').trim().toLowerCase();
+  const jobMode = ['plan-crawl', 'crawl', 'plan-enrich', 'enrich', 'finalize', 'all'].includes(rawJob) ? rawJob : 'all';
+  const rawShardNum = env.SHARD_NUMBER ?? '';
+  const rawShardIdx = env.SHARD_INDEX ?? env.WORKER_INDEX ?? '';
+  const rawShardTot = env.SHARD_TOTAL ?? env.WORKER_TOTAL ?? '';
+  let shardIdx = null;
+  let shardTot = null;
+  if (String(rawShardNum).trim() !== '') {
+    const n = parseInt(rawShardNum, 10);
+    if (Number.isInteger(n) && n > 0) shardIdx = n - 1;
+  } else if (String(rawShardIdx).trim() !== '') {
+    const n = parseInt(rawShardIdx, 10);
+    if (Number.isInteger(n) && n >= 0) shardIdx = n;
+  }
+  if (String(rawShardTot).trim() !== '') {
+    const t = parseInt(rawShardTot, 10);
+    if (Number.isInteger(t) && t > 0) shardTot = t;
+  }
   const rawWs = String(env.WORKSPACE_ID || getCliArg('--workspace', argv) || getCliArg('--workspace-id', argv) || '').trim();
   let workspaceId = null;
   if (rawWs && rawWs.toLowerCase() !== 'all') {
@@ -38,7 +56,7 @@ export function parseAccountCrawlerRuntimeConfig(env = process.env, argv = proce
     }
     workspaceId = parsedWs;
   }
-  return { targetAccountArg, targetPinIdsArg, maxPages, cleanAccount, workspaceId };
+  return { targetAccountArg, targetPinIdsArg, maxPages, cleanAccount, workspaceId, jobMode, shardIdx, shardTot };
 }
 
 export function extractRelatedPinEdges(items = [], seedPinId = '', { provenanceEngine = 'P2P_TWO_TOWER', nowMs = Date.now() } = {}) {

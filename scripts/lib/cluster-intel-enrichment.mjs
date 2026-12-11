@@ -7,6 +7,7 @@
 
 import { jsonbParam } from '../../src/db/client.mjs';
 import { isFatalPgSqlError } from '../../src/db/retry.mjs';
+import { shardModSql } from '../../src/lib/sql-guards.mjs';
 import {
   sleep,
   randomJitterMs,
@@ -90,6 +91,12 @@ export async function enrichCandidatesWithPinMetrics(seedPinId, baseHeaders, can
   const emptyAnnotationRetryEnabled = options.emptyAnnotationRetryEnabled ?? true;
   const emptyAnnotationRetryDays = options.emptyAnnotationRetryDays ?? 7;
   const maxPidgetsCandidates = Math.max(50, Math.min(1000, Math.round(Number(options.maxPidgetsCandidates) || 500)));
+  const rawWIdx = options.workerIndex ?? options.shardIdx ?? null;
+  const rawWTot = options.workerTotal ?? options.shardTotal ?? null;
+  const hasCandidateShard = rawWIdx !== null && rawWIdx !== undefined && Number.isInteger(Number(rawWIdx)) && Number(rawWIdx) >= 0 && Number.isInteger(Number(rawWTot)) && Number(rawWTot) > 1;
+  const candShardSql = hasCandidateShard
+    ? shardModSql(dbSql, 'cgn.candidate_pin_id', Number(rawWIdx), Number(rawWTot))
+    : null;
   const batchPidgetsFn = typeof options.fetchPinsBatchFromPidgets === 'function'
     ? options.fetchPinsBatchFromPidgets
     : fetchPinsBatchFromPidgets;
@@ -123,12 +130,22 @@ export async function enrichCandidatesWithPinMetrics(seedPinId, baseHeaders, can
         FROM candidate_graph_nodes cgn
         LEFT JOIN universal_master_pins ump ON ump.pin_id = cgn.candidate_pin_id
         WHERE cgn.seed_pin_id = ${seedPinId}
+          ${candShardSql ? dbSql`AND ${candShardSql}` : dbSql``}
           AND (
             cgn.repins IS NULL
             OR cgn.saves IS NULL
             OR COALESCE(ump.created_at_pinterest, cgn.pin_created_at) IS NULL
             OR COALESCE(BTRIM(ump.creation_method), '') IN ('', 'unhydrated_stub')
-            OR (jsonb_array_length(COALESCE(ump.visual_annotations, '[]'::jsonb)) = 0 AND ump.metadata->>'deep_dna_checked_at' IS NULL)
+            OR (
+              jsonb_array_length(COALESCE(ump.visual_annotations, '[]'::jsonb)) = 0
+              AND (
+                ump.metadata->>'deep_dna_checked_at' IS NULL
+                OR (
+                  ump.metadata->>'empty_annotation_retried_at' IS NULL
+                  AND (ump.metadata->>'deep_dna_checked_at')::timestamptz < NOW() - INTERVAL '7 days'
+                )
+              )
+            )
             OR (
               COALESCE(BTRIM(cgn.destination_url), '') = ''
               AND (
@@ -184,19 +201,26 @@ export async function enrichCandidatesWithPinMetrics(seedPinId, baseHeaders, can
       const saveRate = (currentSaves !== null && currentSaves > 0 && repins !== null)
         ? Number(((repins / currentSaves) * 100).toFixed(2))
         : 0.00;
-      const resolvedCreatedAt = candidate.pin_created_at || sourceObj?.pin_created_at || null;
-      const hasVerifiedAge = !('pin_created_at' in candidate) || Boolean(resolvedCreatedAt);
-      let explicitAgeDays = (hasVerifiedAge && candidate.age_days !== null && candidate.age_days !== undefined && Number.isFinite(Number(candidate.age_days)) && Number(candidate.age_days) > 0)
-        ? Math.max(1, Number(candidate.age_days))
-        : null;
-      if (explicitAgeDays === null && resolvedCreatedAt) {
-        const createdMs = Date.parse(String(resolvedCreatedAt));
-        if (Number.isFinite(createdMs) && createdMs > 0) {
-          explicitAgeDays = Math.max(1, (Date.now() - createdMs) / 86_400_000);
+      const rawCreatedAt = candidate.pin_created_at || sourceObj?.pin_created_at || sourceObj?.created_at_pinterest || sourceObj?.created_at || null;
+      let resolvedCreatedAt = null;
+      let createdMs = NaN;
+      if (rawCreatedAt) {
+        const parsedMs = rawCreatedAt instanceof Date ? rawCreatedAt.getTime() : Date.parse(String(rawCreatedAt));
+        if (Number.isFinite(parsedMs) && parsedMs > 0) {
+          createdMs = parsedMs;
+          resolvedCreatedAt = new Date(parsedMs).toISOString();
         }
       }
-      const updatedVelocity = (currentSaves !== null && currentSaves > 0 && explicitAgeDays !== null)
-        ? Math.min(1000.0, Number((currentSaves / explicitAgeDays).toFixed(2)) || Number(candidate.daily_velocity || 0))
+      const hasVerifiedAge = !('pin_created_at' in candidate) || Boolean(resolvedCreatedAt);
+      let explicitAgeDays = (hasVerifiedAge && candidate.age_days !== null && candidate.age_days !== undefined && Number.isFinite(Number(candidate.age_days)) && Number(candidate.age_days) > 0)
+        ? Number(Number(candidate.age_days).toFixed(2))
+        : null;
+      if (explicitAgeDays === null && Number.isFinite(createdMs)) {
+        explicitAgeDays = Math.max(0.05, Number(((Date.now() - createdMs) / 86_400_000).toFixed(2)));
+      }
+      const velocityAgeDays = explicitAgeDays !== null ? Math.max(1, explicitAgeDays) : null;
+      const updatedVelocity = (currentSaves !== null && currentSaves > 0 && velocityAgeDays !== null)
+        ? Math.min(1000.0, Number((currentSaves / velocityAgeDays).toFixed(2)) || Number(candidate.daily_velocity || 0))
         : Number(candidate.daily_velocity || 0);
       const healedTitle = resolveEnrichedTitle(candidate, sourceObj);
       const destinationUrl = sanitizeDestinationUrl(sourceObj?.destination_url || sourceObj?.link || candidate.destination_url || '') || '';
@@ -205,6 +229,12 @@ export async function enrichCandidatesWithPinMetrics(seedPinId, baseHeaders, can
         excludeInternal: true,
         fallbackUrl: destinationUrl
       }) || '';
+      const isLinkless = Boolean(
+        !cleanDomain && (
+          !destinationUrl ||
+          /^https?:\/\/(?:[a-z0-9-]+\.)*(?:pinterest\.[a-z.]+|pinimg\.[a-z.]+|pin\.it)(?:\/|$)/i.test(destinationUrl)
+        )
+      );
       const isStage1Verified = Boolean(pinResourceChecked || sourceObj?.pin_resource_checked === true);
       const anns = Array.isArray(sourceObj?.visual_annotations)
         ? sourceObj.visual_annotations
@@ -217,8 +247,12 @@ export async function enrichCandidatesWithPinMetrics(seedPinId, baseHeaders, can
         saves: currentSaves,
         save_rate: saveRate,
         daily_velocity: updatedVelocity,
+        pin_created_at: resolvedCreatedAt,
+        age_days: explicitAgeDays,
         destination_url: destinationUrl,
         domain: cleanDomain,
+        clean_domain: cleanDomain || null,
+        is_linkless: isLinkless,
         title: healedTitle,
         pin_resource_checked: isStage1Verified
       });
@@ -229,6 +263,7 @@ export async function enrichCandidatesWithPinMetrics(seedPinId, baseHeaders, can
         destination_url: destinationUrl || null,
         domain: cleanDomain || null,
         clean_domain: cleanDomain || null,
+        is_linkless: isLinkless,
         save_count: currentSaves,
         repin_count: repins,
         created_at_pinterest: resolvedCreatedAt || null,
@@ -347,6 +382,8 @@ export async function enrichCandidatesWithPinMetrics(seedPinId, baseHeaders, can
             WHEN x.daily_velocity IS NOT NULL AND x.daily_velocity > 0 THEN x.daily_velocity
             ELSE COALESCE(cgn.daily_velocity, 0)
           END,
+          pin_created_at = COALESCE(x.pin_created_at, cgn.pin_created_at),
+          age_days = COALESCE(x.age_days, cgn.age_days),
           destination_url = COALESCE(NULLIF(BTRIM(x.destination_url), ''), cgn.destination_url),
           domain = CASE
             WHEN NULLIF(BTRIM(x.domain), '') IS NOT NULL THEN BTRIM(x.domain)
@@ -358,7 +395,8 @@ export async function enrichCandidatesWithPinMetrics(seedPinId, baseHeaders, can
           title = COALESCE(NULLIF(BTRIM(x.title), ''), cgn.title)
         FROM jsonb_to_recordset(${jsonbParam(dbSql, enrichedBatch)}) AS x(
           seed_pin_id text, candidate_pin_id text, repins bigint, saves bigint, save_rate numeric,
-          daily_velocity numeric, destination_url text, domain text, title text
+          daily_velocity numeric, pin_created_at timestamptz, age_days numeric,
+          destination_url text, domain text, title text
         )
         WHERE cgn.seed_pin_id = x.seed_pin_id
           AND cgn.candidate_pin_id = x.candidate_pin_id;

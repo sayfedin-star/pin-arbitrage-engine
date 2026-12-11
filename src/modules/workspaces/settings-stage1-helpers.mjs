@@ -197,3 +197,90 @@ export function buildRelatedPinsStatus(rules, { enabledOverride } = {}) {
     engine_mode: r.engine_mode
   };
 }
+
+function assertPlainSettingsObject(val, fieldName) {
+  if (val === undefined) return;
+  if (!val || typeof val !== 'object' || Array.isArray(val)) {
+    throw Object.assign(new Error(`${fieldName} must be a plain JSON object.`), { status: 400, statusCode: 400 });
+  }
+}
+
+const KNOWN_EXT_SURFACE_KEYS = new Set(['search', 'boards', 'idea_page', 'home_feed', 'related_pins']);
+
+export function assertWorkspaceSettingsPatchObjects(patch = {}) {
+  assertPlainSettingsObject(patch.extraction_targets, 'extraction_targets');
+  assertPlainSettingsObject(patch.pin_graph_rules, 'pin_graph_rules');
+  if (patch.extraction_targets) {
+    for (const k of KNOWN_EXT_SURFACE_KEYS) {
+      if (patch.extraction_targets[k] !== undefined) {
+        assertPlainSettingsObject(patch.extraction_targets[k], `extraction_targets.${k}`);
+      }
+    }
+  }
+}
+
+export function extractExtraExtractionTargetKeys(rawExistingExt = {}) {
+  const extra = {};
+  for (const [k, v] of Object.entries(rawExistingExt || {})) {
+    if (k === '__proto__' || k === 'constructor' || k === 'prototype') continue;
+    if (!KNOWN_EXT_SURFACE_KEYS.has(k)) extra[k] = v;
+  }
+  return extra;
+}
+
+export function syncNewbornSettingsJsonFromWorkspace(rawNewborn, {
+  maxPinAgeDays,
+  minRepinCount,
+  minSaveCount,
+  guestOnlyDiscovery,
+  extractionTargets,
+  engineMode
+}) {
+  let base = rawNewborn;
+  if (typeof base === 'string' && base.trim()) {
+    try { base = JSON.parse(base); } catch (_) { base = null; }
+  }
+  if (!base || typeof base !== 'object' || Array.isArray(base) || Object.keys(base).length === 0) {
+    return null;
+  }
+  const prevDisc = (base.discovery && typeof base.discovery === 'object' && !Array.isArray(base.discovery)) ? base.discovery : {};
+  const prevSurf = (prevDisc.surfaces && typeof prevDisc.surfaces === 'object' && !Array.isArray(prevDisc.surfaces)) ? prevDisc.surfaces : {};
+  const prevSnow = (prevDisc.snowball && typeof prevDisc.snowball === 'object' && !Array.isArray(prevDisc.snowball)) ? prevDisc.snowball : {};
+  const prevQual = (base.qualification && typeof base.qualification === 'object' && !Array.isArray(base.qualification)) ? base.qualification : {};
+  const ext = extractionTargets || {};
+  const pinsPerBoard = ext.boards?.target_pins_per_board ?? 100;
+  const maxBoards = ext.boards?.max_boards ?? 10;
+  const searchPins = ext.search?.target_pins ?? 500;
+  const ideaPins = ext.idea_page?.target_pins ?? 250;
+  const homePins = ext.home_feed?.target_pins ?? 250;
+  const relPins = ext.related_pins?.target_pins ?? 300;
+  const mergeSub = (k, patch) => ({
+    ...(prevSurf[k] && typeof prevSurf[k] === 'object' && !Array.isArray(prevSurf[k]) ? prevSurf[k] : {}),
+    ...patch
+  });
+  return {
+    ...base,
+    qualification: {
+      ...prevQual,
+      max_age_days: maxPinAgeDays,
+      min_repin_count: minRepinCount,
+      min_save_count: minSaveCount
+    },
+    discovery: {
+      ...prevDisc,
+      guest_only_discovery: Boolean(guestOnlyDiscovery),
+      related_engine_mode: normalizeRelatedPinEngineMode(engineMode, prevDisc.related_engine_mode ?? 'seo_pure'),
+      snowball: { ...prevSnow, enabled: Boolean(ext.related_pins?.enabled) },
+      surfaces: {
+        ...prevSurf,
+        pin_serp_capsules: mergeSub('pin_serp_capsules', { enabled: ext.search?.enabled !== false, target_pins: searchPins, max_pages: Math.max(1, Math.min(50, Math.ceil(searchPins / 25))) }),
+        fresh_boards: mergeSub('fresh_boards', { enabled: ext.boards?.enabled !== false, max_boards: maxBoards, max_boards_to_expand: maxBoards, target_pins_per_board: pinsPerBoard }),
+        board_feed: mergeSub('board_feed', { target_pins_per_board: pinsPerBoard, max_pages: Math.max(1, Math.min(20, Math.ceil(pinsPerBoard / 100))) }),
+        board_more_ideas: mergeSub('board_more_ideas', { enabled: ext.boards?.enabled !== false, target_pins_per_board: pinsPerBoard, max_pages: Math.max(1, Math.min(20, Math.ceil(pinsPerBoard / 25))) }),
+        ideas_feeds: mergeSub('ideas_feeds', { enabled: ext.idea_page?.enabled !== false, target_pins: ideaPins, max_pages: Math.max(1, Math.min(50, Math.ceil(ideaPins / 25) + 2)) }),
+        home_feed: mergeSub('home_feed', { enabled: Boolean(ext.home_feed?.enabled), target_pins: homePins, max_pages: Math.max(1, Math.min(50, Math.ceil(homePins / 50))) }),
+        related_pin_snowball: mergeSub('related_pin_snowball', { enabled: Boolean(ext.related_pins?.enabled), target_pins: relPins, max_pages: Math.max(1, Math.min(80, Math.ceil(relPins / 25))) })
+      }
+    }
+  };
+}

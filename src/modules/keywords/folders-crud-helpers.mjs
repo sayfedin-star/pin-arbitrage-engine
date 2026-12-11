@@ -93,7 +93,7 @@ export function sanitizeFolderPinGraphRules(raw) {
     out.max_pin_age_days = Math.min(3650, Math.max(1, Math.round(n)));
   }
   if (raw.match_mode !== undefined && raw.match_mode !== null && raw.match_mode !== '') {
-    const m = String(raw.match_mode).trim().toLowerCase();
+    const m = typeof raw.match_mode === 'string' ? raw.match_mode.trim().toLowerCase() : '';
     if (m !== 'any' && m !== 'all') {
       throw createHttpError(400, "pin_graph_rules.match_mode must be 'any' or 'all'.");
     }

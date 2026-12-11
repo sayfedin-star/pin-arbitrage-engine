@@ -111,6 +111,18 @@ export async function triggerDueNewbornRehunts(sql, {
   const skipped = [];
   const errors = [];
   const dispatchedWorkspaces = new Set();
+  const bundleByWid = new Map();
+
+  const loadWsBundle = async (targetWorkspaceId) => {
+    if (bundleByWid.has(targetWorkspaceId)) return bundleByWid.get(targetWorkspaceId);
+    const loaded = await getWorkspaceSettingsBundle(sql, targetWorkspaceId, {
+      includeNewborn: true,
+      includeCookieEnc: true,
+      env: env || {}
+    });
+    bundleByWid.set(targetWorkspaceId, loaded);
+    return loaded;
+  };
 
   for (const row of (dueFolderRows || [])) {
     const fid = Number(row.folder_id);
@@ -160,10 +172,16 @@ export async function triggerDueNewbornRehunts(sql, {
         snowball: { enabled: false, max_hops: 0 }
       }
     };
+    const wsBundle = await loadWsBundle(wid);
+    const wsSettings = wsBundle?.wsSettings || null;
+    const resolvedCookie = wsBundle?.resolvedCookie || null;
+    const preloadedRow = wsBundle?.newbornSettings;
+
     const scheduledShards = planNewbornFleetShards({
       runType: 'scheduled_rehunt',
       keywords: dueKeywords,
       settingsOverrides: scheduledOverrides,
+      workspaceSettings: wsSettings,
       requestedShards: null,
       maxShards: 20
     }).effectiveShards;
@@ -173,7 +191,10 @@ export async function triggerDueNewbornRehunts(sql, {
         workspaceId: wid,
         env,
         settingsOverrides: scheduledOverrides,
-        isSnowball: false
+        isSnowball: false,
+        wsSettings,
+        resolvedCookie,
+        preloadedRow
       });
       if (!preflight.ok) {
         skipped.push({ workspace_id: wid, folder_id: fid, reason: preflight.error, message: preflight.message });
@@ -204,7 +225,10 @@ export async function triggerDueNewbornRehunts(sql, {
         workspaceId: wid,
         env,
         settingsOverrides: scheduledOverrides,
-        isSnowball: false
+        isSnowball: false,
+        wsSettings,
+        resolvedCookie,
+        preloadedRow
       });
       if (!preflight.ok) {
         skipped.push({ workspace_id: wid, folder_id: fid, reason: preflight.error, message: preflight.message });
@@ -220,7 +244,8 @@ export async function triggerDueNewbornRehunts(sql, {
         shards: scheduledShards,
         dedupActiveFolderWindowHours: 6,
         nowMs,
-        env
+        env,
+        wsSettings
       });
       if (fleetRes?.skipped) {
         skipped.push({
