@@ -16,6 +16,7 @@ import { PINTEREST_INTERNAL_DOMAIN_SQL_REGEX } from './domain-constants.mjs';
 import { sqlFrag, execComposedSql } from './rollup-workspace-scope.mjs';
 import {
   buildWorkspaceExternalDomainsCteSql,
+  buildWhoisDueWhereFrag,
   runDomainCandidateBatch,
   runNextUncheckedDomainBatch
 } from './enrichment-scope-sql.mjs';
@@ -158,28 +159,19 @@ export async function getDatabaseEnrichmentStats(sql, { workspaceId = null, thro
  */
 export async function enrichNextUncheckedBatch(sql, {
   workspaceId = null,
+  folderId = null,
   batchSize = 20,
   concurrency = 3,
   forceRefresh = false,
+  workerIndex = 0,
+  workerTotal = 1,
   excludeDomains = [],
   fetchAgeFn = fetchAndCacheDomainAge
 } = {}) {
-  const stalenessWhereFrag = sqlFrag`
-    (${forceRefresh} = TRUE AND (df.whois_checked_at IS NULL OR df.whois_checked_at < NOW() - INTERVAL '5 minutes'))
-    OR df.domain IS NULL
-    OR (
-      COALESCE(df.lookup_status, 'pending') NOT IN ('resolved', 'failed')
-      AND COALESCE(df.age_status, 'unchecked') NOT IN ('resolved', 'failed')
-      AND df.age_days IS NULL
-    )
-    OR (
-      (df.lookup_status = 'failed' OR df.age_status = 'failed')
-      AND df.age_days IS NULL
-      AND COALESCE(df.whois_checked_at, df.updated_at) < NOW() - INTERVAL '30 days'
-    )
-  `;
+  const stalenessWhereFrag = buildWhoisDueWhereFrag({ forceRefresh, workerIndex, workerTotal });
   return runNextUncheckedDomainBatch(sql, {
     workspaceId,
+    folderId,
     batchSize,
     defaultBatchSize: 20,
     concurrency,
@@ -209,6 +201,10 @@ export async function enrichNextUncheckedBatch(sql, {
  */
 export async function runWhoisEnrichBatchLoop(sql, {
   workspaceId = null,
+  folderId = null,
+  forceRefresh = false,
+  workerIndex = 0,
+  workerTotal = 1,
   batchSize = 25,
   concurrency = 4,
   maxTotal = Infinity,
@@ -225,7 +221,7 @@ export async function runWhoisEnrichBatchLoop(sql, {
   }
   if (typeof onStartStats === 'function') onStartStats(startStats);
 
-  if (Number(startStats?.unchecked_domains || 0) === 0) {
+  if (!forceRefresh && Number(startStats?.unchecked_domains || 0) === 0 && !folderId) {
     return { processed: 0, resolved: 0, failed: 0, startStats, finalStats: startStats };
   }
 
@@ -233,19 +229,28 @@ export async function runWhoisEnrichBatchLoop(sql, {
   let totalResolved = 0;
   let totalFailed = 0;
   let lastStats = startStats;
+  const seenDomains = new Set();
 
   while (!signal?.aborted && totalProcessed < maxTotal) {
     const remaining = Number.isFinite(maxTotal) ? Math.max(1, maxTotal - totalProcessed) : batchSize;
     const effectiveBatchSize = Math.min(batchSize, remaining);
     const batchRes = await enrichBatchFn(sql, {
       workspaceId,
+      folderId,
+      forceRefresh,
+      workerIndex,
+      workerTotal,
       batchSize: effectiveBatchSize,
-      concurrency
+      concurrency,
+      excludeDomains: Array.from(seenDomains)
     });
     if (!batchRes || Number(batchRes.batch_size || 0) === 0) {
       break;
     }
 
+    for (const r of (Array.isArray(batchRes.results) ? batchRes.results : [])) {
+      if (r?.domain) seenDomains.add(String(r.domain).toLowerCase());
+    }
     totalProcessed += Number(batchRes.enriched || 0);
     totalResolved += Number(batchRes.resolved || 0);
     totalFailed += Number(batchRes.failed || 0);
@@ -265,7 +270,12 @@ export async function runWhoisEnrichBatchLoop(sql, {
       });
     }
 
-    if (batchRes.is_complete || Number(currentStats?.unchecked_domains || 0) === 0 || signal?.aborted) {
+    if (
+      batchRes.is_complete
+      || Number(batchRes.batch_size || 0) < effectiveBatchSize
+      || (!forceRefresh && Number(currentStats?.unchecked_domains || 0) === 0)
+      || signal?.aborted
+    ) {
       break;
     }
 

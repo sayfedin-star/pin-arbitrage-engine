@@ -14,7 +14,10 @@ import { checkPinterestCircuitBreaker, createHttpError, redactSecrets } from '..
 import { dispatchGitHubWorkflow } from '../../src/http/github-workflow.mjs';
 import { getWorkspaceSettings } from '../../src/modules/workspaces/context.mjs';
 import { fetchPinterestInterestTaxonomyOutcome } from '../../src/modules/keywords/trends-interest.mjs';
-import { isPgProgrammingError } from '../../src/modules/keywords/trends-cache.mjs';
+import {
+  invalidateTaxonomyCache,
+  isPgProgrammingError
+} from '../../src/modules/keywords/trends-cache.mjs';
 import {
   collectShardedGlobalDueTerms,
   stampFolderTaxonomySyncMetadata
@@ -155,7 +158,7 @@ export async function harvestTaxonomyForScope(sql, {
   forceRefresh = false, maxTerms = null, workerIndex = 0, workerTotal = 1,
   concurrency = DEFAULT_CONCURRENCY, jitterMinMs = DEFAULT_JITTER_MIN_MS, jitterMaxMs = DEFAULT_JITTER_MAX_MS,
   maxConsecutiveRateLimits = MAX_CONSECUTIVE_RATE_LIMITS, batchSize = DEFAULT_BATCH_FLUSH_SIZE,
-  skipDomainSync = false, skipFolderSummary = false,
+  skipDomainSync = false, skipFolderSummary = false, notifyCache = false,
   reconnectSqlFn = null, signal = null, fetchImpl = undefined, fetchOutcomeFn = null, logger = console
 } = {}) {
   const startedAt = Date.now();
@@ -219,6 +222,10 @@ export async function harvestTaxonomyForScope(sql, {
     } finally {
       if (reopened && writeSql && typeof writeSql.end === 'function') await writeSql.end({ timeout: 3 }).catch(() => {});
     }
+    invalidateTaxonomyCache(workspaceId, { folderId, keywordId });
+  }
+  if (notifyCache && !summary.aborted) {
+    await notifyVpsCacheInvalidate({ workspaceId, folderId, scope: 'taxonomy', event: 'taxonomy_harvester', logger });
   }
   summary.duration_ms = Date.now() - startedAt;
   return summary;
@@ -317,6 +324,7 @@ export async function dispatchOrRunTaxonomySync(sql, {
   if (cb?.active) return { status: 429, circuitBreaker: cb };
   const boundedMax = Math.min(directMaxTermsCap, parsedMax || directMaxTermsCap);
   const summary = await harvestTaxonomyForScope(sql, { mode, workspaceId, folderId, keywordId, forceRefresh, maxTerms: boundedMax });
+  invalidateTaxonomyCache(workspaceId, { folderId, keywordId });
   return {
     status: 200,
     payload: {

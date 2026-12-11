@@ -41,6 +41,20 @@ on:
         required: false
         type: string
         default: ''
+      skip_wakeup:
+        description: 'Skip InstaBox VM wakeup API call when parent workflow already woke the VM'
+        required: false
+        type: string
+        default: 'false'
+      trigger_source:
+        description: 'Dispatch origin: manual, fanout (<=6 shards), or cron (1..20 shards)'
+        required: false
+        type: choice
+        options:
+          - manual
+          - fanout
+          - cron
+        default: 'manual'
 
 concurrency:
   group: taxonomy-harvester-${{ github.ref }}-${{ inputs.folder_id != '' && format('folder-{0}', inputs.folder_id) || (inputs.keyword_id != '' && format('kw-{0}-ws-{1}', inputs.keyword_id, inputs.workspace_id || 'all') || (github.event_name == 'schedule' && 'cron' || format('ws-{0}-{1}', inputs.workspace_id || 'all', inputs.mode || 'scheduled_due'))) }}
@@ -50,7 +64,7 @@ permissions:
   contents: read
 
 env:
-  PG_POOL_MAX: '2'
+  PG_POOL_MAX: '1'
   DB_HOSTNAME: 'db.hymum.com'
   FORCE_JAVASCRIPT_ACTIONS_TO_NODE24: true
 
@@ -105,6 +119,7 @@ jobs:
           machine-id: ${{ vars.INSTABOX_MACHINE_ID || 'm_agq2t32m5xv5joj67rqoze5h4u' }}
           cf-access-client-id: ${{ secrets.CF_ACCESS_CLIENT_ID }}
           cf-access-client-secret: ${{ secrets.CF_ACCESS_CLIENT_SECRET }}
+          skip-wakeup: ${{ inputs.skip_wakeup || 'false' }}
           skip-tunnel: 'true'
 
       - name: 4. Run Stage 0 Planner / Inline Harvester
@@ -123,8 +138,9 @@ jobs:
           KEYWORD_ID: ${{ inputs.keyword_id }}
           FORCE_REFRESH: ${{ inputs.force_refresh && 'true' || 'false' }}
           MAX_TERMS: ${{ inputs.max_terms }}
+          TRIGGER_SOURCE: ${{ github.event_name == 'schedule' && 'cron' || (inputs.trigger_source || 'manual') }}
           CONCURRENCY: '4'
-        run: node scripts/taxonomy-harvester.mjs --stage0
+        run: node scripts/taxonomy-harvester.mjs --stage0 --trigger-source="${TRIGGER_SOURCE}"
 
       - name: 5. Safety Cleanup (Zero Orphan cloudflared PIDs)
         if: always()
@@ -288,6 +304,7 @@ jobs:
           WORKSPACE_ID: ${{ inputs.workspace_id || 'all' }}
           FOLDER_ID: ${{ inputs.folder_id }}
           KEYWORD_ID: ${{ inputs.keyword_id }}
+          TRIGGER_SOURCE: ${{ github.event_name == 'schedule' && 'cron' || (inputs.trigger_source || 'manual') }}
         run: node scripts/taxonomy-harvester.mjs --finalize
 
       - name: 5. Safety Cleanup (Zero Orphan cloudflared PIDs)

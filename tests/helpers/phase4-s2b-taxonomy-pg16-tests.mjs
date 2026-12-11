@@ -278,7 +278,7 @@ export function registerPhase4S2bTaxonomyFleetTests() {
       assert.equal(attempts, 2);
       assert.equal(seenAuth[0].url, 'https://app.hymum.com/api/cache/invalidate');
       assert.equal(seenAuth[0].key, 'test-secret-123');
-      assert.equal(seenAuth[0].body.scope, 'all_folders');
+      assert.equal(seenAuth[0].body.scope, 'taxonomy');
 
       const skipRes = await notifyVpsCacheInvalidate({ apiSecretKey: '', logger: { log() {}, warn() {} } });
       assert.deepEqual(skipRes, { ok: true, skipped: true, status: 0 });
@@ -322,13 +322,10 @@ export function registerPhase4S2bTaxonomyFleetTests() {
       const scope = { kind: 'campaign', workspaceId: 1, folderId: 12, refreshDays: 7, annotationCooldownDays: 60, unmappedRetryDays: 30 };
       const res = await collectPriorityTermsForScope(sql, scope, { forceRefresh: false, limit: 100 });
       assert.deepEqual(res.due.map((c) => c.slug), [
-        'active-keyword-15d',
-        'pivot-expansion-15d',
-        'ann-pending-new',
-        'ann-mapped-65d',
-        'ann-unmapped-70d'
-      ], 'Active 7d terms & pending/65d+/70d+ annotations must be due; 15d mapped & 45d unmapped annotations must stay cached');
-      assert.equal(res.freshSkipped, 2);
+        'active-keyword-15d', 'pivot-expansion-15d', 'ann-pending-new',
+        'ann-mapped-65d', 'ann-unmapped-45d', 'ann-unmapped-70d'
+      ], 'Active 7d terms, pending, 65d+ mapped & 45d+/70d+ unmapped (>30d) annotations must be due; 15d mapped stays cached');
+      assert.equal(res.freshSkipped, 1);
 
       // forceRefresh bypasses 60d cooldown on all cached annotations
       const forced = await collectPriorityTermsForScope(sql, scope, { forceRefresh: true, limit: 100 });

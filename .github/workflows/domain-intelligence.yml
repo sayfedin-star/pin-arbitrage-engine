@@ -1,0 +1,295 @@
+name: Domain Intelligence (Zero-Cookie)
+
+on:
+  schedule:
+    # Run daily at 08:41 UTC (de-collided from SERP 01:17, Creators 03:43, Taxonomy 05:17, Creator Metrics 07:23)
+    - cron: '41 8 * * *'
+  workflow_dispatch:
+    inputs:
+      mode:
+        description: 'Execution mode: full (WHOIS + ads.txt + rollup), whois, ads_txt, or rollup'
+        required: false
+        type: choice
+        options:
+          - full
+          - whois
+          - ads_txt
+          - rollup
+        default: 'full'
+      workspace_id:
+        description: 'Target workspace ID ("all" or positive integer)'
+        required: false
+        type: string
+        default: 'all'
+      folder_id:
+        description: 'Optional campaign folder ID scope'
+        required: false
+        type: string
+        default: ''
+      max_limit:
+        description: 'Optional maximum domains to enrich per shard (blank for default)'
+        required: false
+        type: string
+        default: ''
+      force_refresh:
+        description: 'Force refresh ignoring 60-minute cooldown and existing cache'
+        required: false
+        type: boolean
+        default: false
+      skip_wakeup:
+        description: 'Skip InstaBox VM wakeup API call when parent workflow already woke the VM'
+        required: false
+        type: string
+        default: 'false'
+      trigger_source:
+        description: 'Dispatch origin: manual, fanout, or cron'
+        required: false
+        type: choice
+        options:
+          - manual
+          - fanout
+          - cron
+        default: 'manual'
+
+concurrency:
+  group: domain-intelligence-${{ github.ref }}-${{ inputs.folder_id != '' && format('folder-{0}', inputs.folder_id) || (github.event_name == 'schedule' && 'cron' || format('ws-{0}-{1}', inputs.workspace_id || 'all', inputs.mode || 'full')) }}
+  cancel-in-progress: false
+
+permissions:
+  contents: read
+
+env:
+  PG_POOL_MAX: '1'
+  DB_HOSTNAME: 'db.hymum.com'
+  FORCE_JAVASCRIPT_ACTIONS_TO_NODE24: true
+
+jobs:
+  # ============================================================================
+  # STAGE 0: Zero-Cookie Domain Intelligence Planner (1..4 Dynamic Shards)
+  # ============================================================================
+  plan-domains:
+    name: Stage 0 - Plan Domain Intelligence Shards
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    outputs:
+      has_work: ${{ steps.plan.outputs.has_work }}
+      due_count: ${{ steps.plan.outputs.due_count }}
+      shard_count: ${{ steps.plan.outputs.shard_count }}
+      shards: ${{ steps.plan.outputs.shards }}
+      needs_rollup: ${{ steps.plan.outputs.needs_rollup }}
+    steps:
+      - name: 1. Checkout repository
+        uses: actions/checkout@v5
+        with:
+          fetch-depth: 1
+
+      - name: 2. Setup Node.js 22 runtime
+        uses: actions/setup-node@v5
+        with:
+          node-version: 22
+          cache: 'npm'
+
+      - name: 2b. Restore cached node_modules
+        id: nm-cache
+        uses: actions/cache@v5
+        with:
+          path: node_modules
+          key: ${{ runner.os }}-node22-nm-${{ hashFiles('package-lock.json', 'scripts/patch-postgres.mjs') }}
+
+      - name: 3. Install dependencies & verify postgres patch
+        run: |
+          if [ "${{ steps.nm-cache.outputs.cache-hit }}" != "true" ]; then
+            npm ci --prefer-offline --no-audit --no-fund || npm install --no-audit --no-fund
+          fi
+          node scripts/patch-postgres.mjs
+
+      - name: 3b. Setup InstaBox DB Tunnel
+        uses: ./.github/actions/setup-instabox-db
+        with:
+          instabox-api-key: ${{ secrets.INSTABOX_API_KEY }}
+          machine-id: ${{ vars.INSTABOX_MACHINE_ID || 'm_agq2t32m5xv5joj67rqoze5h4u' }}
+          cf-access-client-id: ${{ secrets.CF_ACCESS_CLIENT_ID }}
+          cf-access-client-secret: ${{ secrets.CF_ACCESS_CLIENT_SECRET }}
+          skip-wakeup: ${{ inputs.skip_wakeup || 'false' }}
+
+      - name: 4. Plan Due WHOIS & ads.txt Workload
+        id: plan
+        env:
+          DATABASE_URL: ${{ secrets.DATABASE_URL }}
+          INSTABOX_API_KEY: ${{ secrets.INSTABOX_API_KEY }}
+          INSTABOX_MACHINE_ID: ${{ vars.INSTABOX_MACHINE_ID || 'm_agq2t32m5xv5joj67rqoze5h4u' }}
+          ENRICH_MODE: ${{ github.event_name == 'schedule' && 'full' || (inputs.mode || 'full') }}
+          WORKSPACE_ID: ${{ inputs.workspace_id || 'all' }}
+          FOLDER_ID: ${{ inputs.folder_id || '' }}
+          MAX_LIMIT: ${{ inputs.max_limit || '' }}
+          FORCE_REFRESH: ${{ inputs.force_refresh && 'true' || 'false' }}
+          TRIGGER_SOURCE: ${{ github.event_name == 'schedule' && 'cron' || (inputs.trigger_source || 'manual') }}
+        run: node scripts/domain-enrich.mjs --plan
+
+      - name: 5. Safety Cleanup (Zero Orphan cloudflared PIDs)
+        if: always()
+        run: |
+          if [ -f /tmp/pae-cloudflared.pid ]; then
+            kill "$(cat /tmp/pae-cloudflared.pid)" 2>/dev/null || true
+            rm -f /tmp/pae-cloudflared.pid
+          fi
+          pkill -f "cloudflared access tcp" 2>/dev/null || true
+
+  # ============================================================================
+  # STAGE 1: Parallel 1..4 Zero-Cookie WHOIS & ads.txt Enrichment Shards
+  # ============================================================================
+  enrich-domains:
+    name: Domain Shard · ${{ matrix.shard_slot }}/${{ matrix.worker_total }}
+    needs: [plan-domains]
+    if: needs.plan-domains.outputs.has_work == 'true' && needs.plan-domains.outputs.shard_count != '0'
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    strategy:
+      fail-fast: false
+      max-parallel: 4
+      matrix:
+        include: ${{ fromJson(needs.plan-domains.outputs.shards) }}
+    steps:
+      - name: 1. Checkout repository
+        uses: actions/checkout@v5
+        with:
+          fetch-depth: 1
+
+      - name: 2. Setup Node.js 22 runtime
+        uses: actions/setup-node@v5
+        with:
+          node-version: 22
+          cache: 'npm'
+
+      - name: 2b. Restore cached node_modules
+        id: nm-cache
+        uses: actions/cache@v5
+        with:
+          path: node_modules
+          key: ${{ runner.os }}-node22-nm-${{ hashFiles('package-lock.json', 'scripts/patch-postgres.mjs') }}
+
+      - name: 3. Install dependencies & verify postgres patch
+        run: |
+          if [ "${{ steps.nm-cache.outputs.cache-hit }}" != "true" ]; then
+            npm ci --prefer-offline --no-audit --no-fund || npm install --no-audit --no-fund
+          fi
+          node scripts/patch-postgres.mjs
+
+      - name: 3b. Connect InstaBox DB Tunnel (VM Already Awake)
+        uses: ./.github/actions/setup-instabox-db
+        with:
+          instabox-api-key: ${{ secrets.INSTABOX_API_KEY }}
+          machine-id: ${{ vars.INSTABOX_MACHINE_ID || 'm_agq2t32m5xv5joj67rqoze5h4u' }}
+          cf-access-client-id: ${{ secrets.CF_ACCESS_CLIENT_ID }}
+          cf-access-client-secret: ${{ secrets.CF_ACCESS_CLIENT_SECRET }}
+          skip-wakeup: 'true'
+
+      - name: 4. Run Domain Intelligence Shard (WHOIS / ads.txt)
+        env:
+          DATABASE_URL: ${{ secrets.DATABASE_URL }}
+          INSTABOX_API_KEY: ${{ secrets.INSTABOX_API_KEY }}
+          INSTABOX_MACHINE_ID: ${{ vars.INSTABOX_MACHINE_ID || 'm_agq2t32m5xv5joj67rqoze5h4u' }}
+          ENRICH_MODE: ${{ github.event_name == 'schedule' && 'full' || (inputs.mode || 'full') }}
+          WORKSPACE_ID: ${{ inputs.workspace_id || 'all' }}
+          FOLDER_ID: ${{ inputs.folder_id || '' }}
+          MAX_LIMIT: ${{ inputs.max_limit || '' }}
+          FORCE_REFRESH: ${{ inputs.force_refresh && 'true' || 'false' }}
+          TRIGGER_SOURCE: ${{ github.event_name == 'schedule' && 'cron' || (inputs.trigger_source || 'manual') }}
+        run: node scripts/domain-enrich.mjs --skip-rollup --worker-index=${{ matrix.worker_index }} --worker-total=${{ matrix.worker_total }}
+
+      - name: 5. Safety Cleanup (Zero Orphan cloudflared PIDs)
+        if: always()
+        run: |
+          if [ -f /tmp/pae-cloudflared.pid ]; then
+            kill "$(cat /tmp/pae-cloudflared.pid)" 2>/dev/null || true
+            rm -f /tmp/pae-cloudflared.pid
+          fi
+          pkill -f "cloudflared access tcp" 2>/dev/null || true
+
+  # ============================================================================
+  # STAGE 2: Consolidated Domain Intelligence Rollup + VPS Cache Invalidation
+  # ============================================================================
+  rollup-and-notify:
+    name: Stage 2 - Domain Rollup & Notify VPS Cache
+    needs: [plan-domains, enrich-domains]
+    if: always() && !cancelled() && needs.plan-domains.result == 'success' && (needs.plan-domains.outputs.has_work == 'true' || needs.plan-domains.outputs.needs_rollup == 'true')
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - name: 1. Checkout repository
+        uses: actions/checkout@v5
+        with:
+          fetch-depth: 1
+
+      - name: 2. Setup Node.js 22 runtime
+        uses: actions/setup-node@v5
+        with:
+          node-version: 22
+          cache: 'npm'
+
+      - name: 2b. Restore cached node_modules
+        id: nm-cache
+        uses: actions/cache@v5
+        with:
+          path: node_modules
+          key: ${{ runner.os }}-node22-nm-${{ hashFiles('package-lock.json', 'scripts/patch-postgres.mjs') }}
+
+      - name: 3. Install dependencies & verify postgres patch
+        run: |
+          if [ "${{ steps.nm-cache.outputs.cache-hit }}" != "true" ]; then
+            npm ci --prefer-offline --no-audit --no-fund || npm install --no-audit --no-fund
+          fi
+          node scripts/patch-postgres.mjs
+
+      - name: 3b. Connect InstaBox DB Tunnel (VM Already Awake)
+        uses: ./.github/actions/setup-instabox-db
+        with:
+          instabox-api-key: ${{ secrets.INSTABOX_API_KEY }}
+          machine-id: ${{ vars.INSTABOX_MACHINE_ID || 'm_agq2t32m5xv5joj67rqoze5h4u' }}
+          cf-access-client-id: ${{ secrets.CF_ACCESS_CLIENT_ID }}
+          cf-access-client-secret: ${{ secrets.CF_ACCESS_CLIENT_SECRET }}
+          skip-wakeup: 'true'
+
+      - name: 4. Recompute Domain Intelligence Rollup
+        env:
+          DATABASE_URL: ${{ secrets.DATABASE_URL }}
+          INSTABOX_API_KEY: ${{ secrets.INSTABOX_API_KEY }}
+          INSTABOX_MACHINE_ID: ${{ vars.INSTABOX_MACHINE_ID || 'm_agq2t32m5xv5joj67rqoze5h4u' }}
+          WORKSPACE_ID: ${{ inputs.workspace_id || 'all' }}
+        run: node scripts/domain-enrich.mjs --mode=rollup
+
+      - name: 5. Invalidate VPS Domains Cache
+        if: success()
+        env:
+          API_SECRET_KEY: ${{ secrets.API_SECRET_KEY }}
+          APP_PUBLIC_URL: ${{ secrets.APP_PUBLIC_URL || 'https://app.hymum.com' }}
+          WORKSPACE_ID: ${{ inputs.workspace_id || 'all' }}
+        run: |
+          if [ -z "$API_SECRET_KEY" ]; then
+            echo "API_SECRET_KEY secret is not configured — skipping VPS cache invalidation."
+            exit 0
+          fi
+          PAYLOAD=$(node -e '
+            const rawWid = String(process.env.WORKSPACE_ID || "").trim();
+            const body = { scope: "domains", event: "domain_intelligence" };
+            if (/^\d+$/.test(rawWid) && Number(rawWid) > 0) body.workspace_id = Number(rawWid);
+            process.stdout.write(JSON.stringify(body));
+          ')
+          HTTP_CODE=$(curl -s -o /tmp/cache-invalidate.out -w "%{http_code}" --max-time 15 \
+            -X POST "${APP_PUBLIC_URL}/api/cache/invalidate" \
+            -H "x-api-key: $API_SECRET_KEY" \
+            -H "Content-Type: application/json" \
+            -d "$PAYLOAD" || echo "000")
+          echo "VPS cache invalidation (${APP_PUBLIC_URL}/api/cache/invalidate) returned HTTP ${HTTP_CODE}."
+          if [ "$HTTP_CODE" -lt 200 ] || [ "$HTTP_CODE" -ge 300 ]; then
+            echo "Non-2xx response from cache invalidate (non-fatal): $(head -c 200 /tmp/cache-invalidate.out 2>/dev/null || true)"
+          fi
+
+      - name: 6. Safety Cleanup (Zero Orphan cloudflared PIDs)
+        if: always()
+        run: |
+          if [ -f /tmp/pae-cloudflared.pid ]; then
+            kill "$(cat /tmp/pae-cloudflared.pid)" 2>/dev/null || true
+            rm -f /tmp/pae-cloudflared.pid
+          fi
+          pkill -f "cloudflared access tcp" 2>/dev/null || true

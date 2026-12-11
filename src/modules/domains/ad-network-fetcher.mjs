@@ -11,7 +11,10 @@ import { redactSecrets } from '../../http/security-and-response.mjs';
 import { redactDomain, redactText } from '../../lib/ci-redaction.mjs';
 import { jsonbParam } from '../../db/client.mjs';
 import { normalizeExternalDomain } from '../../domain/pin-intelligence.mjs';
-import { domainFactsEligibleCteSql } from './enrichment-scope-sql.mjs';
+import {
+  DOMAIN_RETRY_COOLDOWN_MS,
+  domainFactsEligibleCteSql
+} from './enrichment-scope-sql.mjs';
 import {
   KNOWN_AD_NETWORKS,
   parseAdsTxtContent,
@@ -121,7 +124,8 @@ export async function fetchAndCacheDomainAdNetwork(sql, rawDomain, { forceRefres
         ads_txt_status,
         raw_header_snippet,
         ads_checked_at AS checked_at,
-        ads_checked_at
+        ads_checked_at,
+        updated_at
       FROM domain_facts
       WHERE domain = ${cleanDomain};
     `;
@@ -134,19 +138,22 @@ export async function fetchAndCacheDomainAdNetwork(sql, rawDomain, { forceRefres
     }
   }
 
-  // Return cached result if fresh and not forced (60m cooldown on transient 'failed', 14d on resolved/valid states)
-  const adCacheTtlMs = existing?.current_ad_network === 'failed' ? 3600000 : 14 * 86400000;
-  if (
-    !forceRefresh &&
-    existing &&
-    existing.current_ad_network !== 'unchecked' &&
-    existing.checked_at &&
-    (Date.now() - new Date(existing.checked_at).getTime()) < adCacheTtlMs
-  ) {
-    return {
-      ...normalizeMonetizationRecord(existing),
-      cached: true
-    };
+  // Return cached result if fresh and not forced (exact 60m cooldown on recent/failed/unchecked attempts, 14d on resolved/protected)
+  if (!forceRefresh && existing) {
+    const net = existing.current_ad_network || 'unchecked';
+    const checkedTs = existing.ads_checked_at || existing.checked_at || (
+      (net === 'failed' || net === 'protected') ? existing.updated_at : null
+    );
+    const checkedMs = checkedTs ? new Date(checkedTs).getTime() : NaN;
+    const elapsedMs = Number.isFinite(checkedMs) ? (Date.now() - checkedMs) : Infinity;
+    const inRecentCooldown = elapsedMs < DOMAIN_RETRY_COOLDOWN_MS;
+    const isResolvedFresh = net !== 'unchecked' && net !== 'failed' && elapsedMs < (14 * 86400000);
+    if (inRecentCooldown || isResolvedFresh) {
+      return {
+        ...normalizeMonetizationRecord(existing),
+        cached: true
+      };
+    }
   }
 
   // [INVARIANT: FAST-PATH-NON-BLOCKING] Uncached domains return immediately with pending status
@@ -166,8 +173,17 @@ export async function fetchAndCacheDomainAdNetwork(sql, rawDomain, { forceRefres
     };
   }
 
-  // 2. Fetch ads.txt
-  const fetchRes = await fetchAdsTxtFn(cleanDomain);
+  // 2. Fetch ads.txt (always fall through to stamp ads_checked_at even on unexpected errors)
+  let fetchRes;
+  try {
+    fetchRes = (await fetchAdsTxtFn(cleanDomain)) || { ok: false, status: 'failed', content: '' };
+  } catch (fetchErr) {
+    console.warn(
+      `[ad-network-service] ads.txt fetch threw for ${redactDomain(cleanDomain)}:`,
+      redactSecrets(redactText(fetchErr?.message || String(fetchErr), { domains: [cleanDomain] }))
+    );
+    fetchRes = { ok: false, status: 'failed', content: '' };
+  }
 
   let detectedNetwork = KNOWN_AD_NETWORKS.FAILED;
   let managerDomain = null;

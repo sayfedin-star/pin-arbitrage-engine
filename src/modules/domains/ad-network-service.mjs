@@ -14,6 +14,7 @@ import { PINTEREST_INTERNAL_DOMAIN_SQL_REGEX } from './domain-constants.mjs';
 import { sqlFrag, execComposedSql } from './rollup-workspace-scope.mjs';
 import {
   buildWorkspaceExternalDomainsCteSql,
+  buildAdsDueWhereFrag,
   runDomainCandidateBatch,
   runNextUncheckedDomainBatch
 } from './enrichment-scope-sql.mjs';
@@ -201,21 +202,19 @@ export async function getDatabaseMonetizationStats(sql, { workspaceId = null, th
  */
 export async function enrichNextUncheckedAdsBatch(sql, {
   workspaceId = null,
+  folderId = null,
   batchSize = 15,
   concurrency = 2,
   forceRefresh = false,
+  workerIndex = 0,
+  workerTotal = 1,
   excludeDomains = [],
   fetchAdFn = fetchAndCacheDomainAdNetwork
 } = {}) {
-  const stalenessWhereFrag = sqlFrag`
-    (${forceRefresh} = TRUE AND (df.ads_checked_at IS NULL OR df.ads_checked_at < NOW() - INTERVAL '5 minutes'))
-    OR df.domain IS NULL
-    OR df.ad_network IS NULL
-    OR df.ad_network = 'unchecked'
-    OR (df.ad_network = 'failed' AND COALESCE(df.ads_checked_at, df.updated_at) < NOW() - INTERVAL '7 days')
-  `;
+  const stalenessWhereFrag = buildAdsDueWhereFrag({ forceRefresh, retryFailedDays: 7, workerIndex, workerTotal });
   return runNextUncheckedDomainBatch(sql, {
     workspaceId,
+    folderId,
     batchSize,
     defaultBatchSize: 15,
     concurrency,

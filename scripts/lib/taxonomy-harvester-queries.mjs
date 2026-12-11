@@ -97,8 +97,12 @@ export async function resolveHarvestScopes(sql, { mode = 'scheduled_due', worksp
         FROM keyword_folders kf LEFT JOIN workspace_settings ws ON ws.workspace_id = kf.workspace_id
         WHERE (${wid}::int IS NULL OR kf.workspace_id = ${wid}) AND ${activeFilterSql} ORDER BY kf.workspace_id ASC, kf.id ASC;`,
     sql`SELECT w.id AS workspace_id, ws.extraction_targets AS ws_targets FROM workspaces w LEFT JOIN workspace_settings ws ON ws.workspace_id = w.id
-        WHERE (${wid}::int IS NULL OR w.id = ${wid}) AND EXISTS (SELECT 1 FROM workspace_keywords wk WHERE wk.workspace_id = w.id AND wk.is_active = TRUE
-          AND NOT EXISTS (SELECT 1 FROM keyword_folder_items kfi WHERE kfi.workspace_id = w.id AND kfi.keyword_id = wk.keyword_id)) ORDER BY w.id ASC;`
+        WHERE (${wid}::int IS NULL OR w.id = ${wid}) AND (
+          EXISTS (SELECT 1 FROM workspace_keywords wk WHERE wk.workspace_id = w.id AND wk.is_active = TRUE
+            AND NOT EXISTS (SELECT 1 FROM keyword_folder_items kfi WHERE kfi.workspace_id = w.id AND kfi.keyword_id = wk.keyword_id))
+          OR EXISTS (SELECT 1 FROM workspace_newborn_pins wnp WHERE wnp.workspace_id = w.id AND wnp.folder_id IS NULL AND COALESCE(wnp.stage, '') <> 'discarded')
+          OR EXISTS (SELECT 1 FROM workspace_watchlist ww WHERE ww.workspace_id = w.id AND ww.entity_type IN ('pin', 'creator'))
+        ) ORDER BY w.id ASC;`
   ]);
 
   const scopes = []; let skippedManual = 0;
@@ -126,34 +130,44 @@ function buildScopePinsUnionSql(sql, scope) {
       SELECT ksp.pin_id FROM keyword_serp_positions ksp
       WHERE ksp.workspace_id = ${wid} AND ksp.keyword_id = ${kid}
         AND NOT EXISTS (SELECT 1 FROM keyword_ignored_pins kip WHERE kip.workspace_id = ${wid} AND kip.keyword_id = ${kid} AND kip.pin_id = ksp.pin_id)
-      UNION
-      SELECT wnp.pin_id FROM workspace_newborn_pins wnp WHERE wnp.workspace_id = ${wid} AND wnp.stage <> 'discarded' AND ${nbMatchSql}
-    `;
+      UNION SELECT wnp.pin_id FROM workspace_newborn_pins wnp WHERE wnp.workspace_id = ${wid} AND COALESCE(wnp.stage, '') <> 'discarded' AND ${nbMatchSql}
+      UNION SELECT kspp.pin_id FROM keyword_serp_promoted_pins kspp WHERE kspp.workspace_id = ${wid} AND kspp.keyword_id = ${kid} AND kspp.pin_id IS NOT NULL`;
     if (includeRelated === false) return baseKwSql;
     const ownsCrawledSql = workspaceOwnsCrawledGraphSeedSql(sql, wid, 'cgn.seed_pin_id');
     return sql`${baseKwSql} UNION SELECT cgn.candidate_pin_id AS pin_id FROM (${baseKwSql}) kw_seeds JOIN candidate_graph_nodes cgn ON cgn.seed_pin_id = kw_seeds.pin_id WHERE ${ownsCrawledSql}`;
   }
   if (kind === 'campaign' && fid) {
     const nbOwnSql = buildFolderNewbornOwnershipSql(sql, wid, fid);
-    const baseSql = sql`
+    const seedCoreSql = sql`
       SELECT ksp.pin_id FROM keyword_folder_items kfi JOIN keyword_serp_positions ksp ON ksp.workspace_id = ${wid} AND ksp.keyword_id = kfi.keyword_id
       WHERE kfi.folder_id = ${fid} AND kfi.workspace_id = ${wid}
         AND NOT EXISTS (SELECT 1 FROM keyword_ignored_pins kip WHERE kip.workspace_id = ${wid} AND kip.keyword_id = ksp.keyword_id AND kip.pin_id = ksp.pin_id)
-      UNION
-      SELECT wnp.pin_id FROM workspace_newborn_pins wnp WHERE wnp.workspace_id = ${wid} AND wnp.stage <> 'discarded' AND ${nbOwnSql}
-      UNION
-      SELECT ctp.pin_id FROM campaign_tracked_pins ctp WHERE ctp.folder_id = ${fid} AND ctp.workspace_id = ${wid} AND ctp.is_active = TRUE
-    `;
-    if (includeRelated === false) return baseSql;
-    return sql`${baseSql}
+      UNION SELECT wnp.pin_id FROM workspace_newborn_pins wnp WHERE wnp.workspace_id = ${wid} AND COALESCE(wnp.stage, '') <> 'discarded' AND ${nbOwnSql}
+      UNION SELECT ctp.pin_id FROM campaign_tracked_pins ctp WHERE ctp.folder_id = ${fid} AND ctp.workspace_id = ${wid} AND ctp.is_active = TRUE`;
+    const surfacesSql = sql`${seedCoreSql}
+      UNION SELECT cbp.pin_id FROM folder_competitor_items fci JOIN competitor_board_pins cbp ON cbp.competitor_id = fci.competitor_id WHERE fci.folder_id = ${fid} AND fci.workspace_id = ${wid} AND fci.is_active = TRUE
+      UNION SELECT wctp.pin_id FROM workspace_creator_tracked_pins wctp WHERE wctp.workspace_id = ${wid} AND wctp.is_active = TRUE AND (wctp.source_folder_id = ${fid} OR wctp.competitor_id IN (SELECT fci2.competitor_id FROM folder_competitor_items fci2 WHERE fci2.folder_id = ${fid} AND fci2.workspace_id = ${wid} AND fci2.is_active = TRUE))
+      UNION SELECT ww.entity_key AS pin_id FROM workspace_watchlist ww WHERE ww.workspace_id = ${wid} AND ww.entity_type = 'pin' AND ww.added_from_folder_id = ${fid}
+      UNION SELECT kspp.pin_id FROM keyword_folder_items kfi JOIN keyword_serp_promoted_pins kspp ON kspp.workspace_id = ${wid} AND kspp.keyword_id = kfi.keyword_id WHERE kfi.folder_id = ${fid} AND kfi.workspace_id = ${wid} AND kspp.pin_id IS NOT NULL`;
+    if (includeRelated === false) return surfacesSql;
+    return sql`${surfacesSql}
       UNION SELECT cgn.candidate_pin_id AS pin_id FROM campaign_pin_graph_seeds cpgs JOIN candidate_graph_nodes cgn ON cgn.seed_pin_id = cpgs.seed_pin_id WHERE cpgs.folder_id = ${fid} AND cpgs.workspace_id = ${wid} AND cpgs.status = 'crawled'
-      UNION SELECT cgn.candidate_pin_id AS pin_id FROM (${baseSql}) camp_seeds JOIN candidate_graph_nodes cgn ON cgn.seed_pin_id = camp_seeds.pin_id WHERE EXISTS (SELECT 1 FROM cluster_seeds cs WHERE cs.pin_id = cgn.seed_pin_id AND cs.last_crawled_at IS NOT NULL)`;
+      UNION SELECT cgn.candidate_pin_id AS pin_id FROM (${seedCoreSql}) camp_seeds JOIN candidate_graph_nodes cgn ON cgn.seed_pin_id = camp_seeds.pin_id WHERE EXISTS (SELECT 1 FROM cluster_seeds cs WHERE cs.pin_id = cgn.seed_pin_id AND cs.last_crawled_at IS NOT NULL)`;
   }
-  return sql`
+  const wsCoreSql = sql`
     SELECT ksp.pin_id FROM workspace_keywords wk JOIN keyword_serp_positions ksp ON ksp.workspace_id = ${wid} AND ksp.keyword_id = wk.keyword_id
     WHERE wk.workspace_id = ${wid} AND wk.is_active = TRUE
       AND NOT EXISTS (SELECT 1 FROM keyword_folder_items kfi WHERE kfi.workspace_id = ${wid} AND kfi.keyword_id = wk.keyword_id)
-      AND NOT EXISTS (SELECT 1 FROM keyword_ignored_pins kip WHERE kip.workspace_id = ${wid} AND kip.keyword_id = ksp.keyword_id AND kip.pin_id = ksp.pin_id)`;
+      AND NOT EXISTS (SELECT 1 FROM keyword_ignored_pins kip WHERE kip.workspace_id = ${wid} AND kip.keyword_id = ksp.keyword_id AND kip.pin_id = ksp.pin_id)
+    UNION SELECT wnp.pin_id FROM workspace_newborn_pins wnp WHERE wnp.workspace_id = ${wid} AND wnp.folder_id IS NULL AND COALESCE(wnp.stage, '') <> 'discarded'
+    UNION SELECT ctp.pin_id FROM campaign_tracked_pins ctp WHERE ctp.workspace_id = ${wid} AND ctp.folder_id IS NULL AND ctp.is_active = TRUE
+    UNION SELECT wctp.pin_id FROM workspace_creator_tracked_pins wctp WHERE wctp.workspace_id = ${wid} AND wctp.is_active = TRUE
+    UNION SELECT ww.entity_key AS pin_id FROM workspace_watchlist ww WHERE ww.workspace_id = ${wid} AND ww.entity_type = 'pin'
+    UNION SELECT cbp.pin_id FROM workspace_watchlist ww JOIN competitor_profiles cp ON LOWER(cp.username) = LOWER(ww.entity_key) JOIN competitor_board_pins cbp ON cbp.competitor_id = cp.id WHERE ww.workspace_id = ${wid} AND ww.entity_type = 'creator'
+    UNION SELECT kspp.pin_id FROM workspace_keywords wk JOIN keyword_serp_promoted_pins kspp ON kspp.workspace_id = ${wid} AND kspp.keyword_id = wk.keyword_id WHERE wk.workspace_id = ${wid} AND wk.is_active = TRUE AND kspp.pin_id IS NOT NULL AND NOT EXISTS (SELECT 1 FROM keyword_folder_items kfi WHERE kfi.workspace_id = ${wid} AND kfi.keyword_id = wk.keyword_id)`;
+  if (includeRelated === false) return wsCoreSql;
+  const ownsWsSeedSql = workspaceOwnsCrawledGraphSeedSql(sql, wid, 'cgn.seed_pin_id');
+  return sql`${wsCoreSql} UNION SELECT cgn.candidate_pin_id AS pin_id FROM (${wsCoreSql}) ws_seeds JOIN candidate_graph_nodes cgn ON cgn.seed_pin_id = ws_seeds.pin_id WHERE ${ownsWsSeedSql}`;
 }
 
 function buildPreLimitDueFilterSql(sql, { forceRefresh, refreshDays, unmappedRetryDays }) {
@@ -161,7 +175,8 @@ function buildPreLimitDueFilterSql(sql, { forceRefresh, refreshDays, unmappedRet
   const days = Number(refreshDays);
   if (Number.isFinite(days) && days === 0) return sql`tc.filter_key IS NULL`;
   const effDays = (Number.isFinite(days) && days > 0) ? days : 7;
-  const effUnmapped = Math.max(effDays, Number(unmappedRetryDays) || 30);
+  const parsedUnmapped = Number(unmappedRetryDays);
+  const effUnmapped = (Number.isFinite(parsedUnmapped) && parsedUnmapped > 0) ? parsedUnmapped : 30;
   return sql`(tc.filter_key IS NULL OR tc.updated_at IS NULL OR tc.updated_at <= NOW() - make_interval(secs => (CASE WHEN LOWER(COALESCE(tc.payload->>'mapped', 'true')) = 'false' THEN ${effUnmapped} ELSE ${effDays} END)::double precision * 77760.0))`;
 }
 
@@ -173,7 +188,7 @@ export async function collectPriorityTermsForScope(sql, scope, { forceRefresh = 
   const annotationCooldownDays = normalizeTaxonomyAnnotationCooldownDays(scope.annotationCooldownDays, 60);
   const unmappedRetryDays = Number(scope.unmappedRetryDays ?? 30) || 30;
   const annMappedDays = refreshDays === 0 ? 0 : Math.max(refreshDays > 0 ? refreshDays : 7, annotationCooldownDays);
-  const annUnmappedDays = Math.max(annotationCooldownDays, unmappedRetryDays);
+  const annUnmappedDays = unmappedRetryDays;
 
   const { kind, workspaceId: wid, folderId: fid, keywordId: kid } = scope;
   const tagSlugSql = interestSlugPgExprSql(sql, 't.raw_tag');
@@ -191,10 +206,10 @@ export async function collectPriorityTermsForScope(sql, scope, { forceRefresh = 
       : sql`SELECT tk.id, tk.keyword AS term FROM workspace_keywords wk JOIN tracked_keywords tk ON tk.id = wk.keyword_id WHERE wk.workspace_id = ${wid} AND wk.is_active = TRUE AND NOT EXISTS (SELECT 1 FROM keyword_folder_items kfi WHERE kfi.workspace_id = ${wid} AND kfi.keyword_id = wk.keyword_id) ORDER BY tk.id ASC;`);
 
   const expPromise = kind === 'keyword' && kid
-    ? sql`SELECT ke.expanded_term AS term FROM keyword_expansions ke LEFT JOIN trends_cache tc ON tc.cache_kind = 'interest_taxonomy' AND tc.country = 'US' AND tc.filter_key = ${expSlugSql} WHERE ke.workspace_id = ${wid} AND ke.seed_keyword_id = ${kid} AND ke.routing_status <> 'dismissed' AND ${activeDueSql} ORDER BY ke.expansion_score DESC LIMIT ${expLimit};`
+    ? sql`SELECT ke.expanded_term AS term FROM keyword_expansions ke LEFT JOIN trends_cache tc ON tc.cache_kind = 'interest_taxonomy' AND tc.country = 'US' AND tc.filter_key = LOWER(TRIM(${expSlugSql})) WHERE ke.workspace_id = ${wid} AND ke.seed_keyword_id = ${kid} AND ke.routing_status <> 'dismissed' AND ${activeDueSql} ORDER BY ke.expansion_score DESC LIMIT ${expLimit};`
     : (kind === 'campaign' && fid
-      ? sql`SELECT ke.expanded_term AS term FROM keyword_expansions ke LEFT JOIN trends_cache tc ON tc.cache_kind = 'interest_taxonomy' AND tc.country = 'US' AND tc.filter_key = ${expSlugSql} WHERE ke.workspace_id = ${wid} AND ke.routing_status <> 'dismissed' AND (ke.folder_id = ${fid} OR ke.seed_keyword_id IN (SELECT keyword_id FROM keyword_folder_items WHERE folder_id = ${fid} AND workspace_id = ${wid})) AND ${activeDueSql} ORDER BY ke.expansion_score DESC LIMIT ${expLimit};`
-      : sql`SELECT ke.expanded_term AS term FROM keyword_expansions ke LEFT JOIN trends_cache tc ON tc.cache_kind = 'interest_taxonomy' AND tc.country = 'US' AND tc.filter_key = ${expSlugSql} WHERE ke.workspace_id = ${wid} AND ke.folder_id IS NULL AND ke.routing_status <> 'dismissed' AND ${activeDueSql} ORDER BY ke.expansion_score DESC LIMIT ${expLimit};`);
+      ? sql`SELECT ke.expanded_term AS term FROM keyword_expansions ke LEFT JOIN trends_cache tc ON tc.cache_kind = 'interest_taxonomy' AND tc.country = 'US' AND tc.filter_key = LOWER(TRIM(${expSlugSql})) WHERE ke.workspace_id = ${wid} AND ke.routing_status <> 'dismissed' AND (ke.folder_id = ${fid} OR ke.seed_keyword_id IN (SELECT keyword_id FROM keyword_folder_items WHERE folder_id = ${fid} AND workspace_id = ${wid})) AND ${activeDueSql} ORDER BY ke.expansion_score DESC LIMIT ${expLimit};`
+      : sql`SELECT ke.expanded_term AS term FROM keyword_expansions ke LEFT JOIN trends_cache tc ON tc.cache_kind = 'interest_taxonomy' AND tc.country = 'US' AND tc.filter_key = LOWER(TRIM(${expSlugSql})) WHERE ke.workspace_id = ${wid} AND ke.folder_id IS NULL AND ke.routing_status <> 'dismissed' AND ${activeDueSql} ORDER BY ke.expansion_score DESC LIMIT ${expLimit};`);
 
   const annPromise = sql`
     WITH scoped_pins AS (${scopePinsSql}),
@@ -212,7 +227,7 @@ export async function collectPriorityTermsForScope(sql, scope, { forceRefresh = 
       FROM pin_tags WHERE slug_val <> '' GROUP BY slug_val HAVING COUNT(DISTINCT pin_id) >= ${effectiveMinPins}
     )
     SELECT gt.slug, gt.term, gt.pin_count, gt.velocity_sum, gt.max_saves
-    FROM grouped_tags gt LEFT JOIN trends_cache tc ON tc.cache_kind = 'interest_taxonomy' AND tc.country = 'US' AND tc.filter_key = gt.slug
+    FROM grouped_tags gt LEFT JOIN trends_cache tc ON tc.cache_kind = 'interest_taxonomy' AND tc.country = 'US' AND tc.filter_key = LOWER(TRIM(gt.slug))
     WHERE ${annDueSql}
     ORDER BY (gt.pin_count >= 2) DESC, CASE WHEN gt.pin_count >= 2 THEN gt.pin_count ELSE 0 END DESC,
              CASE WHEN gt.pin_count >= 2 THEN gt.velocity_sum ELSE 0 END DESC, gt.max_saves DESC LIMIT ${annLimit};`;
@@ -378,7 +393,7 @@ export async function queryFolderTaxonomyTotals(sql, { workspaceId, folderId, in
                   WHEN COALESCE(CASE WHEN jsonb_typeof(tc.payload->'seo_breadcrumb_links') = 'array' AND jsonb_array_length(tc.payload->'seo_breadcrumb_links') > 0 THEN jsonb_array_length(tc.payload->'seo_breadcrumb_links')
                                      WHEN jsonb_typeof(tc.payload->'seo_breadcrumbs') = 'array' THEN jsonb_array_length(tc.payload->'seo_breadcrumbs') ELSE 0 END, 0) = 1 THEN (${firstCrumbSlugSql} = vs.slug)
                   ELSE FALSE END AS is_standalone
-      FROM valid_slugs vs LEFT JOIN trends_cache tc ON tc.cache_kind = 'interest_taxonomy' AND tc.country = 'US' AND tc.filter_key = vs.slug
+      FROM valid_slugs vs LEFT JOIN trends_cache tc ON tc.cache_kind = 'interest_taxonomy' AND tc.country = 'US' AND tc.filter_key = LOWER(TRIM(vs.slug))
     )
     SELECT COUNT(*)::int AS total, COUNT(*) FILTER (WHERE is_mapped)::int AS mapped, COUNT(*) FILTER (WHERE is_standalone)::int AS standalone,
            COUNT(*) FILTER (WHERE is_unmapped)::int AS unmapped, COUNT(*) FILTER (WHERE is_pending)::int AS pending FROM classified;`;

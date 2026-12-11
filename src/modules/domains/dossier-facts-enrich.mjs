@@ -5,6 +5,7 @@
  * extracted from `dossier-blueprint-queries.mjs` (re-exported by `dossier-blueprint-queries.mjs`).
  */
 
+import { DOMAIN_RETRY_COOLDOWN_MS } from './enrichment-scope-sql.mjs';
 import { normalizeMonetizationRecord } from './ad-network-service.mjs';
 
 /**
@@ -92,11 +93,12 @@ export async function fetchDomainRollupFastPath(sql, cleanDomain) {
       return { ageInfo: buildPendingAge(), adInfo: buildPendingAd(null) };
     }
 
-    const whoisCheckedAt = row.whois_checked_at || row.updated_at;
-    const isFailedFresh = (row.lookup_status === 'failed' || row.age_status === 'failed') &&
-      whoisCheckedAt &&
-      (Date.now() - new Date(whoisCheckedAt).getTime()) < 3600000;
-    const hasResolvedAge = row.lookup_status === 'resolved' || row.age_status === 'resolved' || isFailedFresh;
+    const whoisCheckedTs = row.whois_checked_at || (
+      (row.lookup_status === 'failed' || row.age_status === 'failed') ? row.updated_at : null
+    );
+    const whoisCheckedMs = whoisCheckedTs ? new Date(whoisCheckedTs).getTime() : NaN;
+    const isWhoisInCooldown = Number.isFinite(whoisCheckedMs) && (Date.now() - whoisCheckedMs) < DOMAIN_RETRY_COOLDOWN_MS;
+    const hasResolvedAge = row.lookup_status === 'resolved' || row.age_status === 'resolved' || isWhoisInCooldown;
 
     const ageInfo = hasResolvedAge
       ? {
@@ -115,13 +117,17 @@ export async function fetchDomainRollupFastPath(sql, cleanDomain) {
         }
       : buildPendingAge();
 
-    const adsCheckedAt = row.ads_checked_at || row.checked_at || null;
     const currentAdNet = row.current_ad_network || row.ad_network || 'unchecked';
-    const adFastPathTtlMs = currentAdNet === 'failed' ? 3600000 : 14 * 86400000;
-    const isAdFresh =
+    const adsCheckedAt = row.ads_checked_at || row.checked_at || (
+      (currentAdNet === 'failed' || currentAdNet === 'protected') ? row.updated_at : null
+    );
+    const adsCheckedMs = adsCheckedAt ? new Date(adsCheckedAt).getTime() : NaN;
+    const adsElapsedMs = Number.isFinite(adsCheckedMs) ? (Date.now() - adsCheckedMs) : Infinity;
+    const isAdFresh = adsElapsedMs < DOMAIN_RETRY_COOLDOWN_MS || (
       currentAdNet !== 'unchecked' &&
-      adsCheckedAt &&
-      (Date.now() - new Date(adsCheckedAt).getTime()) < adFastPathTtlMs;
+      currentAdNet !== 'failed' &&
+      adsElapsedMs < (14 * 86400000)
+    );
 
     const adInfo = isAdFresh
       ? normalizeMonetizationRecord({

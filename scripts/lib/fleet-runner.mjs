@@ -13,6 +13,7 @@
 
 import { sleepAbortable } from '../../src/utils.mjs';
 import { createSqlClient } from '../../src/db/client.mjs';
+import { closeSafeExternalFetch } from '../../src/lib/net-guard.mjs';
 import {
   loadDotEnvIfPresent,
   bootstrapUndiciKeepAliveDispatcher,
@@ -109,8 +110,11 @@ export async function runFleetLifecycle(taskName, taskFn, options = {}) {
         } catch (_) {}
         try {
           if (sql && typeof sql.end === 'function') {
-            await sql.end({ timeout: 3 });
+            await sql.end({ timeout: 5 });
           }
+        } catch (_) {}
+        try {
+          await closeSafeExternalFetch();
         } catch (_) {}
         try {
           if (dispatcher && typeof dispatcher.close === 'function') {

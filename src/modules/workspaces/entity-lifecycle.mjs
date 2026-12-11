@@ -12,11 +12,66 @@
  */
 
 import { parseStrictPositiveInt } from '../../lib/validators.mjs';
+import { assertSafeTableAlias } from '../../lib/sql-guards.mjs';
 import { runInTx } from '../../db/client.mjs';
 import { DEFAULT_WORKSPACE_ID, parsePositiveWorkspaceId } from './settings-helpers.mjs';
 import { clusterSeedHasAnyOwnerSql } from './seed-ownership-sql.mjs';
 
 export { parseStrictPositiveInt };
+
+/**
+ * Canonical 1-to-1 active discovery-surface creator retention predicate shared by
+ * Prong 1 (`creator-profile-metrics.mjs`), `reapOrphanedCreatorsAfterUnlink`, and
+ * `reconcile-v6-wave4-dml.mjs`. Preserves creators referenced by Active SERP & Displaced
+ * Vault (`keyword_serp_positions` for owned keywords minus ignored pins), active
+ * `campaign_tracked_pins`, non-discarded `workspace_newborn_pins`, and watchlisted pins,
+ * while STRICTLY EXCLUDING raw unpromoted `candidate_graph_nodes`.
+ */
+export function creatorReferencedByActiveDiscoverySurfaceSql(tx, cpAlias = 'cp') {
+  const a = assertSafeTableAlias(cpAlias);
+  const cleanUmpUserExpr = `LOWER(TRIM(REPLACE(COALESCE(ump_act.creator_username, ''), '@', '')))`;
+  if (typeof tx === 'function' && typeof tx.unsafe === 'function') {
+    const userCol = tx.unsafe(`${a}.username`);
+    const umpExpr = tx.unsafe(cleanUmpUserExpr);
+    return tx`(
+      EXISTS (
+        SELECT 1 FROM universal_master_pins ump_act
+        JOIN keyword_serp_positions ksp_act ON ksp_act.pin_id = ump_act.pin_id
+        WHERE ${umpExpr} = LOWER(${userCol})
+          AND NOT EXISTS (
+            SELECT 1 FROM keyword_ignored_pins kip_act
+            WHERE kip_act.workspace_id = ksp_act.workspace_id
+              AND kip_act.keyword_id = ksp_act.keyword_id AND kip_act.pin_id = ksp_act.pin_id
+          )
+          AND (
+            EXISTS (SELECT 1 FROM workspace_keywords wk_act WHERE wk_act.workspace_id = ksp_act.workspace_id AND wk_act.keyword_id = ksp_act.keyword_id)
+            OR EXISTS (
+              SELECT 1 FROM keyword_folder_items kfi_act
+              JOIN keyword_folders kf_act ON kf_act.id = kfi_act.folder_id
+              WHERE kfi_act.workspace_id = ksp_act.workspace_id AND kfi_act.keyword_id = ksp_act.keyword_id AND kf_act.workspace_id = ksp_act.workspace_id
+            )
+          )
+      )
+      OR EXISTS (
+        SELECT 1 FROM universal_master_pins ump_act
+        JOIN campaign_tracked_pins ctp_act ON ctp_act.pin_id = ump_act.pin_id
+        WHERE ${umpExpr} = LOWER(${userCol}) AND ctp_act.is_active = TRUE
+      )
+      OR EXISTS (
+        SELECT 1 FROM universal_master_pins ump_act
+        JOIN workspace_newborn_pins wnp_act ON wnp_act.pin_id = ump_act.pin_id
+        WHERE ${umpExpr} = LOWER(${userCol}) AND COALESCE(wnp_act.stage, '') <> 'discarded'
+      )
+      OR EXISTS (
+        SELECT 1 FROM universal_master_pins ump_act
+        JOIN workspace_watchlist ww_pin_act ON ww_pin_act.entity_type = 'pin' AND LOWER(ww_pin_act.entity_key) = LOWER(ump_act.pin_id)
+        WHERE ${umpExpr} = LOWER(${userCol})
+      )
+    )`;
+  }
+  const raw = `(EXISTS (SELECT 1 FROM universal_master_pins ump_act JOIN keyword_serp_positions ksp_act ON ksp_act.pin_id = ump_act.pin_id WHERE ${cleanUmpUserExpr} = LOWER(${a}.username) AND NOT EXISTS (SELECT 1 FROM keyword_ignored_pins kip_act WHERE kip_act.workspace_id = ksp_act.workspace_id AND kip_act.keyword_id = ksp_act.keyword_id AND kip_act.pin_id = ksp_act.pin_id) AND (EXISTS (SELECT 1 FROM workspace_keywords wk_act WHERE wk_act.workspace_id = ksp_act.workspace_id AND wk_act.keyword_id = ksp_act.keyword_id) OR EXISTS (SELECT 1 FROM keyword_folder_items kfi_act JOIN keyword_folders kf_act ON kf_act.id = kfi_act.folder_id WHERE kfi_act.workspace_id = ksp_act.workspace_id AND kfi_act.keyword_id = ksp_act.keyword_id AND kf_act.workspace_id = ksp_act.workspace_id))) OR EXISTS (SELECT 1 FROM universal_master_pins ump_act JOIN campaign_tracked_pins ctp_act ON ctp_act.pin_id = ump_act.pin_id WHERE ${cleanUmpUserExpr} = LOWER(${a}.username) AND ctp_act.is_active = TRUE) OR EXISTS (SELECT 1 FROM universal_master_pins ump_act JOIN workspace_newborn_pins wnp_act ON wnp_act.pin_id = ump_act.pin_id WHERE ${cleanUmpUserExpr} = LOWER(${a}.username) AND COALESCE(wnp_act.stage, '') <> 'discarded') OR EXISTS (SELECT 1 FROM universal_master_pins ump_act JOIN workspace_watchlist ww_pin_act ON ww_pin_act.entity_type = 'pin' AND LOWER(ww_pin_act.entity_key) = LOWER(ump_act.pin_id) WHERE ${cleanUmpUserExpr} = LOWER(${a}.username)))`;
+  return { __sqlFrag: true, strings: [raw], raw: [raw], args: [], toString: () => raw };
+}
 
 /**
  * Fail-closed ownership guard verifying that `folderId` belongs to `workspaceId`.
@@ -224,6 +279,7 @@ export async function reapOrphanedCreatorsAfterUnlink(tx, actuallyUnlinkedCompet
         SELECT 1 FROM workspace_creator_tracked_pins wctp
         WHERE wctp.competitor_id = cp.id
       )
+      AND NOT ${creatorReferencedByActiveDiscoverySurfaceSql(tx, 'cp')}
     ORDER BY cp.id ASC;
   `;
   const orphanIds = normalizePositiveIdArray((orphanRows || []).map((r) => r?.id));

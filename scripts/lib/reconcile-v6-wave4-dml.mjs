@@ -23,6 +23,7 @@
  */
 
 import crypto from 'node:crypto';
+import { creatorReferencedByActiveDiscoverySurfaceSql } from '../../src/modules/workspaces/entity-lifecycle.mjs';
 import { reconcileCampaignGraphSeedsAndPrefixesTx } from './reconcile-v6-graph-seeds.mjs';
 
 const ORGANIC_CLONE_SOURCE_REF_RE = '^(kw:[0-9]+|serp_top_[0-9]+|auto_serp)$';
@@ -63,6 +64,15 @@ function buildDeadSyncedCreatorPredSql(tx) {
       OR (COALESCE(cp.monthly_reach, 0) = 1 AND COALESCE(cp.profile_views, 0) = 1)
     )
   `;
+}
+
+function buildOrphanCreatorPredSql(tx) {
+  return tx`(
+    NOT EXISTS (SELECT 1 FROM folder_competitor_items fci WHERE fci.competitor_id = cp.id)
+    AND NOT EXISTS (SELECT 1 FROM workspace_watchlist ww WHERE ww.entity_type = 'creator' AND LOWER(ww.entity_key) = LOWER(cp.username))
+    AND NOT EXISTS (SELECT 1 FROM workspace_creator_tracked_pins wctp WHERE wctp.competitor_id = cp.id)
+    AND NOT ${creatorReferencedByActiveDiscoverySurfaceSql(tx, 'cp')}
+  )`;
 }
 
 /**
@@ -235,7 +245,9 @@ async function healStaleDomainWhoisFlagsTx(tx, { dryRun = false } = {}) {
 /**
  * Cleanup 5: Prune dead `(0,0)` and `(1,1)` synced creator tracking entries per workspace
  * (`folder_competitor_items`, `workspace_watchlist` `entity_type='creator'`,
- * `workspace_creator_tracked_pins`) plus unowned orphan `competitor_profiles` with 0 workspace links.
+ * `workspace_creator_tracked_pins`) plus genuinely unowned orphan `competitor_profiles`
+ * with 0 direct links AND 0 accepted/active discovery-surface references (1-to-1 parity
+ * with Prong 1; excludes raw unpromoted `candidate_graph_nodes`).
  */
 async function pruneDeadZeroOneAndOrphanCreatorsTx(tx, { dryRun = false } = {}) {
   const countState = async () => {
@@ -263,11 +275,7 @@ async function pruneDeadZeroOneAndOrphanCreatorsTx(tx, { dryRun = false } = {}) 
         FROM competitor_profiles cp
         WHERE (
           ${buildDeadSyncedCreatorPredSql(tx)}
-          OR (
-            NOT EXISTS (SELECT 1 FROM folder_competitor_items fci WHERE fci.competitor_id = cp.id)
-            AND NOT EXISTS (SELECT 1 FROM workspace_watchlist ww WHERE ww.entity_type = 'creator' AND LOWER(ww.entity_key) = LOWER(cp.username))
-            AND NOT EXISTS (SELECT 1 FROM workspace_creator_tracked_pins wctp WHERE wctp.competitor_id = cp.id)
-          )
+          OR ${buildOrphanCreatorPredSql(tx)}
         );
       `
     ]);
@@ -296,11 +304,7 @@ async function pruneDeadZeroOneAndOrphanCreatorsTx(tx, { dryRun = false } = {}) 
     SELECT cp.id
     FROM competitor_profiles cp
     WHERE ${buildDeadSyncedCreatorPredSql(tx)}
-       OR (
-         NOT EXISTS (SELECT 1 FROM folder_competitor_items fci WHERE fci.competitor_id = cp.id)
-         AND NOT EXISTS (SELECT 1 FROM workspace_watchlist ww WHERE ww.entity_type = 'creator' AND LOWER(ww.entity_key) = LOWER(cp.username))
-         AND NOT EXISTS (SELECT 1 FROM workspace_creator_tracked_pins wctp WHERE wctp.competitor_id = cp.id)
-       )
+       OR ${buildOrphanCreatorPredSql(tx)}
     ORDER BY cp.id ASC
     FOR UPDATE;
   `;
@@ -332,9 +336,13 @@ async function pruneDeadZeroOneAndOrphanCreatorsTx(tx, { dryRun = false } = {}) 
   const cpDel = await tx`
     WITH deleted AS (
       DELETE FROM competitor_profiles cp
-      WHERE NOT EXISTS (SELECT 1 FROM folder_competitor_items fci WHERE fci.competitor_id = cp.id)
-        AND NOT EXISTS (SELECT 1 FROM workspace_watchlist ww WHERE ww.entity_type = 'creator' AND LOWER(ww.entity_key) = LOWER(cp.username))
-        AND NOT EXISTS (SELECT 1 FROM workspace_creator_tracked_pins wctp WHERE wctp.competitor_id = cp.id)
+      WHERE ${buildOrphanCreatorPredSql(tx)}
+         OR (
+           ${buildDeadSyncedCreatorPredSql(tx)}
+           AND NOT EXISTS (SELECT 1 FROM folder_competitor_items fci WHERE fci.competitor_id = cp.id)
+           AND NOT EXISTS (SELECT 1 FROM workspace_watchlist ww WHERE ww.entity_type = 'creator' AND LOWER(ww.entity_key) = LOWER(cp.username))
+           AND NOT EXISTS (SELECT 1 FROM workspace_creator_tracked_pins wctp WHERE wctp.competitor_id = cp.id)
+         )
       RETURNING 1
     ) SELECT COUNT(*)::int AS cnt FROM deleted;
   `;

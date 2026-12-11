@@ -10,6 +10,7 @@ import { redactSecrets } from '../../src/http/security-and-response.mjs';
 import {
   getInterestTaxonomyCacheEntries,
   setInterestTaxonomyCacheBatch,
+  invalidateTaxonomyCache,
   isPgProgrammingError
 } from '../../src/modules/keywords/trends-cache.mjs';
 import {
@@ -102,14 +103,15 @@ export async function finalizeTaxonomyHarvest(sql, {
       logger?.warn?.(`[taxonomy-harvester] finalize folder stamp failed (${s.folderId}):`, redactSecrets(err?.message || String(err)));
     }
   }
+  invalidateTaxonomyCache(workspaceId, { folderId, keywordId });
   return { slugs_checked: uniqueSlugs.length, keywords_synced: keywordsSynced, expansions_synced: expansionsSynced, folders_stamped: foldersStamped, folder_totals: folderTotals };
 }
 
-/** Non-fatal retried VPS `POST /api/cache/invalidate` webhook. */
+/** Non-fatal retried VPS `POST /api/cache/invalidate` webhook (workspace-scoped `'taxonomy'` scope). */
 export async function notifyVpsCacheInvalidate({
   appPublicUrl = process.env.APP_PUBLIC_URL || DEFAULT_APP_PUBLIC_URL,
   apiSecretKey = process.env.API_SECRET_KEY || process.env.PAE_INTERNAL_SECRET || '',
-  workspaceId = null, folderId = null, event = 'taxonomy_harvest_complete',
+  workspaceId = null, folderId = null, scope = 'taxonomy', event = 'taxonomy_harvester',
   fetchImpl = globalThis.fetch, retryBaseMs = 3000, logger = console
 } = {}) {
   const key = String(apiSecretKey || '').trim();
@@ -118,10 +120,13 @@ export async function notifyVpsCacheInvalidate({
     return { ok: true, skipped: true, status: 0 };
   }
   const baseUrl = String(appPublicUrl || DEFAULT_APP_PUBLIC_URL).trim().replace(/\/+$/, '');
+  const parsedWid = Number.isInteger(Number(workspaceId)) && Number(workspaceId) > 0 ? Number(workspaceId) : null;
+  const parsedFid = Number.isInteger(Number(folderId)) && Number(folderId) > 0 ? Number(folderId) : null;
   const payload = {
-    scope: 'all_folders', event,
-    ...(workspaceId ? { workspace_id: Number(workspaceId) } : {}),
-    ...(folderId ? { folder_id: Number(folderId) } : {})
+    scope: String(scope || 'taxonomy').trim() || 'taxonomy',
+    event,
+    ...(parsedWid !== null ? { workspace_id: parsedWid } : {}),
+    ...(parsedFid !== null ? { folder_id: parsedFid } : {})
   };
   let lastStatus = 0;
   for (let attempt = 1; attempt <= 3; attempt++) {

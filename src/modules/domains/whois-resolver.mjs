@@ -9,7 +9,10 @@
 import { redactSecrets } from '../../http/security-and-response.mjs';
 import { redactDomain, redactText } from '../../lib/ci-redaction.mjs';
 import { normalizeExternalDomain } from '../../domain/pin-intelligence.mjs';
-import { domainFactsEligibleCteSql } from './enrichment-scope-sql.mjs';
+import {
+  DOMAIN_RETRY_COOLDOWN_MINUTES,
+  domainFactsEligibleCteSql
+} from './enrichment-scope-sql.mjs';
 import { resolveDomainRegistrationDates } from './whois-transport.mjs';
 
 function tagDatabaseError(err) {
@@ -55,7 +58,8 @@ export async function fetchAndCacheDomainAge(sql, rawDomain, { forceRefresh = fa
           AND (
             lookup_status = 'resolved'
             OR age_status = 'resolved'
-            OR ((lookup_status = 'failed' OR age_status = 'failed') AND COALESCE(whois_checked_at, updated_at) > ${referenceTime}::timestamptz - INTERVAL '60 minutes')
+            OR (whois_checked_at IS NOT NULL AND whois_checked_at > NOW() - make_interval(mins => ${DOMAIN_RETRY_COOLDOWN_MINUTES}))
+            OR ((lookup_status = 'failed' OR age_status = 'failed') AND COALESCE(whois_checked_at, updated_at) > NOW() - make_interval(mins => ${DOMAIN_RETRY_COOLDOWN_MINUTES}))
           )
         LIMIT 1;
       `;
@@ -99,9 +103,18 @@ export async function fetchAndCacheDomainAge(sql, rawDomain, { forceRefresh = fa
     };
   }
 
-  const resolvedDates = await resolveDatesFn(cleanDomain);
-  const { created, updated, expires, source } = resolvedDates;
-  let { ageDays, ageYears } = resolvedDates;
+  let resolvedDates;
+  try {
+    resolvedDates = (await resolveDatesFn(cleanDomain)) || {};
+  } catch (resolveErr) {
+    console.warn(
+      `[whois-age-service] External resolution failed for ${redactDomain(cleanDomain)}:`,
+      redactSecrets(redactText(resolveErr?.message || String(resolveErr), { domains: [cleanDomain] }))
+    );
+    resolvedDates = { created: null, updated: null, expires: null, source: null, ageDays: null, ageYears: null };
+  }
+  const { created = null, updated = null, expires = null, source = null } = resolvedDates;
+  let { ageDays = null, ageYears = null } = resolvedDates;
 
   const nowMs = Date.now();
   const parsedCreated = created ? new Date(created) : null;

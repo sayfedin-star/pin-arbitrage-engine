@@ -9,7 +9,10 @@ import { jsonbParam } from '../../db/client.mjs';
 import { isFatalPgSqlError } from '../../db/retry.mjs';
 import { slugifyInterestTerm } from '../../domain/interest-slug.mjs';
 import { TtlSingleflightCache } from '../../lib/ttl-cache.mjs';
-import { registerWorkspaceCache } from '../../lib/cache-registry.mjs';
+import {
+  registerWorkspaceCache,
+  invalidateWorkspaceCaches
+} from '../../lib/cache-registry.mjs';
 import { redactSecrets } from '../../http/security-and-response.mjs';
 import { normalizeCountryCode as normalizeCountry } from './expansion-mappers.mjs';
 
@@ -166,10 +169,22 @@ function deterministicJitterFactor(seed) {
 }
 
 /**
+ * Evicts workspace-scoped process-local taxonomy/trends caches after a taxonomy harvest
+ * or direct VPS sync completes (zero cross-workspace collateral eviction when `workspaceId` is set).
+ */
+export function invalidateTaxonomyCache(workspaceId = null, { folderId = null, keywordId = null } = {}) {
+  return invalidateWorkspaceCaches(workspaceId, {
+    folderId,
+    keywordId,
+    scopes: ['taxonomy', 'folders', 'keywords', 'trends']
+  });
+}
+
+/**
  * Evaluates `'interest_taxonomy'` freshness objectively via `updated_at`
  * WITHOUT short-TTL `expires_at > NOW()` filtering.
  * - `refreshDays === 0` (Manual) is permanently fresh unless forced.
- * - When `mapped === false` and `unmappedRefreshDays > 0`, extends TTL to at least `unmappedRefreshDays`.
+ * - When `mapped === false` and `unmappedRefreshDays > 0`, applies `unmappedRefreshDays` (e.g. 30d vs 60d mapped).
  * - When `jitterSlug` is set, applies deterministic `±10%` hash jitter `[0.90, 1.10]`.
  */
 export function isInterestTaxonomyFresh(
@@ -190,7 +205,7 @@ export function isInterestTaxonomyFresh(
   if (mapped === false && unmappedRefreshDays !== null && unmappedRefreshDays !== undefined && unmappedRefreshDays !== '' && typeof unmappedRefreshDays !== 'boolean') {
     const parsedUnmapped = Number(unmappedRefreshDays);
     if (Number.isFinite(parsedUnmapped) && parsedUnmapped > 0) {
-      effectiveDays = Math.max(effectiveDays, parsedUnmapped);
+      effectiveDays = parsedUnmapped;
     }
   }
 
