@@ -12,6 +12,7 @@ import { PINTEREST_INTERNAL_DOMAIN_SQL_REGEX } from './domain-constants.mjs';
 import {
   sqlFrag,
   execComposedSql,
+  buildDomainWorkspaceVelocityAnchorsFrag,
   buildDomainWorkspaceVelocityLateralFrag,
   buildWorkspaceDeltaMetricExprSql
 } from './rollup-workspace-scope.mjs';
@@ -68,64 +69,99 @@ function buildDomainMatchWhereSql(cleanDomain, isOrganicVault) {
 }
 
 export async function queryDomainSerpPins(sql, { cleanDomain, isOrganicVault, fId, kId, wid, guardQueryTimeout }) {
-  const umpCols = buildDossierUmpColumnsSql(sqlFrag`ksp.first_seen_at`, sqlFrag`TRUE`);
+  const useAnchoredSsot = wid !== null && Number.isInteger(Number(wid)) && Number(wid) > 0;
+  const umpCols = buildDossierUmpColumnsSql(useAnchoredSsot ? sqlFrag`pa.anchor_ts` : sqlFrag`sb.first_seen_at`, sqlFrag`TRUE`);
   const domainMatch = buildDomainMatchWhereSql(cleanDomain, isOrganicVault);
   const velocityLateral = buildDomainWorkspaceVelocityLateralFrag({
     pinIdExpr: 'ump.pin_id',
     umpAlias: 'ump',
-    anchorDateCol: 'serp_anchor.anchor_date',
+    anchorDateCol: useAnchoredSsot ? 'pa.anchor_date' : 'serp_anchor.anchor_date',
     lateralAlias: 'ws_vel'
   });
+  const anchorsCte = useAnchoredSsot
+    ? buildDomainWorkspaceVelocityAnchorsFrag({
+        wid: Number(wid),
+        pinIdsCteName: 'serp_pin_ids',
+        pinIdColumn: 'pin_id',
+        anchorCteName: 'ws_dom_anchors'
+      })
+    : sqlFrag`ws_dom_anchors AS (SELECT DISTINCT pin_id, NULL::timestamptz AS anchor_ts, NULL::date AS anchor_date FROM serp_pin_ids)`;
   const queryFrag = sqlFrag`
+    WITH serp_base AS MATERIALIZED (
+      SELECT
+        ksp.pin_id,
+        ksp.keyword_id,
+        tk.keyword AS keyword_name,
+        tk.canonical_keyword AS keyword_slug,
+        ksp.rank_position,
+        ksp.prev_rank_position,
+        ksp.guest_rank_position,
+        ksp.prev_guest_rank_position,
+        ksp.last_known_rank,
+        ksp.last_known_guest_rank,
+        ksp.serp_presence,
+        ksp.is_displaced,
+        ksp.displaced_date,
+        ksp.first_seen_at,
+        ksp.vacuum_opportunity_score
+      FROM keyword_serp_positions ksp
+      JOIN universal_master_pins ump ON ump.pin_id = ksp.pin_id
+      LEFT JOIN tracked_keywords tk ON tk.id = ksp.keyword_id
+      WHERE ${domainMatch}
+        AND (${wid}::int IS NULL OR ksp.workspace_id = ${wid})
+        AND NOT EXISTS (
+          SELECT 1 FROM keyword_ignored_pins kip
+          WHERE kip.workspace_id = ksp.workspace_id AND kip.keyword_id = ksp.keyword_id AND kip.pin_id = ksp.pin_id
+        )
+        AND (${fId}::int IS NULL OR ksp.keyword_id IN (
+          SELECT keyword_id FROM keyword_folder_items
+          WHERE folder_id = ${fId}
+            AND (${wid}::int IS NULL OR workspace_id = ${wid})
+        ))
+        AND (${kId}::int IS NULL OR ksp.keyword_id = ${kId})
+        AND (${wid}::int IS NULL OR ${fId}::int IS NOT NULL OR ${kId}::int IS NOT NULL OR (
+          EXISTS (
+            SELECT 1 FROM workspace_keywords wk_ws
+            WHERE wk_ws.workspace_id = ${wid} AND wk_ws.keyword_id = ksp.keyword_id
+          )
+          OR EXISTS (
+            SELECT 1
+            FROM keyword_folder_items kfi_ws
+            JOIN keyword_folders kf_ws ON kf_ws.id = kfi_ws.folder_id
+            WHERE kfi_ws.keyword_id = ksp.keyword_id
+              AND kf_ws.workspace_id = ${wid}
+          )
+        ))
+      ORDER BY ksp.is_displaced ASC, LEAST(NULLIF(ksp.rank_position, 0), NULLIF(ksp.guest_rank_position, 0)) ASC NULLS LAST, ump.save_count DESC NULLS LAST
+      LIMIT 5000
+    ),
+    serp_pin_ids AS (
+      SELECT DISTINCT pin_id FROM serp_base
+    ),
+    ${anchorsCte}
     SELECT
-      ksp.pin_id,
-      ksp.keyword_id,
-      tk.keyword AS keyword_name,
-      tk.canonical_keyword AS keyword_slug,
-      ksp.rank_position,
-      ksp.prev_rank_position,
-      ksp.guest_rank_position,
-      ksp.prev_guest_rank_position,
-      ksp.last_known_rank,
-      ksp.last_known_guest_rank,
-      ksp.serp_presence,
-      ksp.is_displaced,
-      ksp.displaced_date,
-      ksp.first_seen_at,
-      ksp.vacuum_opportunity_score,
+      sb.pin_id,
+      sb.keyword_id,
+      sb.keyword_name,
+      sb.keyword_slug,
+      sb.rank_position,
+      sb.prev_rank_position,
+      sb.guest_rank_position,
+      sb.prev_guest_rank_position,
+      sb.last_known_rank,
+      sb.last_known_guest_rank,
+      sb.serp_presence,
+      sb.is_displaced,
+      sb.displaced_date,
+      sb.first_seen_at,
+      sb.vacuum_opportunity_score,
       ${umpCols}
-    FROM keyword_serp_positions ksp
-    JOIN universal_master_pins ump ON ump.pin_id = ksp.pin_id
-    LEFT JOIN tracked_keywords tk ON tk.id = ksp.keyword_id
-    CROSS JOIN LATERAL (SELECT (ksp.first_seen_at AT TIME ZONE 'UTC')::date AS anchor_date) serp_anchor
+    FROM serp_base sb
+    JOIN universal_master_pins ump ON ump.pin_id = sb.pin_id
+    LEFT JOIN ws_dom_anchors pa ON pa.pin_id = sb.pin_id
+    CROSS JOIN LATERAL (SELECT (sb.first_seen_at AT TIME ZONE 'UTC')::date AS anchor_date) serp_anchor
     ${velocityLateral}
-    WHERE ${domainMatch}
-      AND (${wid}::int IS NULL OR ksp.workspace_id = ${wid})
-      AND NOT EXISTS (
-        SELECT 1 FROM keyword_ignored_pins kip
-        WHERE kip.workspace_id = ksp.workspace_id AND kip.keyword_id = ksp.keyword_id AND kip.pin_id = ksp.pin_id
-      )
-      AND (${fId}::int IS NULL OR ksp.keyword_id IN (
-        SELECT keyword_id FROM keyword_folder_items
-        WHERE folder_id = ${fId}
-          AND (${wid}::int IS NULL OR workspace_id = ${wid})
-      ))
-      AND (${kId}::int IS NULL OR ksp.keyword_id = ${kId})
-      AND (${wid}::int IS NULL OR ${fId}::int IS NOT NULL OR ${kId}::int IS NOT NULL OR (
-        EXISTS (
-          SELECT 1 FROM workspace_keywords wk_ws
-          WHERE wk_ws.workspace_id = ${wid} AND wk_ws.keyword_id = ksp.keyword_id
-        )
-        OR EXISTS (
-          SELECT 1
-          FROM keyword_folder_items kfi_ws
-          JOIN keyword_folders kf_ws ON kf_ws.id = kfi_ws.folder_id
-          WHERE kfi_ws.keyword_id = ksp.keyword_id
-            AND kf_ws.workspace_id = ${wid}
-        )
-      ))
-    ORDER BY ksp.is_displaced ASC, LEAST(NULLIF(ksp.rank_position, 0), NULLIF(ksp.guest_rank_position, 0)) ASC NULLS LAST, ump.save_count DESC NULLS LAST
-    LIMIT 5000;
+    ORDER BY sb.is_displaced ASC, LEAST(NULLIF(sb.rank_position, 0), NULLIF(sb.guest_rank_position, 0)) ASC NULLS LAST, ump.save_count DESC NULLS LAST;
   `;
   return await execComposedSql(sql, ['', ''], queryFrag)
     .catch((err) => guardQueryTimeout(err, 'keyword_serp_positions'));
@@ -135,15 +171,21 @@ export async function queryDomainMasterPins(sql, { cleanDomain, isOrganicVault, 
   const domainMatch = buildDomainMatchWhereSql(cleanDomain, isOrganicVault);
 
   if (fId === null && kId === null && wid !== null) {
-    const umpCols = buildDossierUmpColumnsSql(sqlFrag`wps.ws_anchor_ts`, sqlFrag`wps.is_active_surface`);
+    const umpCols = buildDossierUmpColumnsSql(sqlFrag`pa.anchor_ts`, sqlFrag`wps.is_active_surface`);
+    const anchorsCte = buildDomainWorkspaceVelocityAnchorsFrag({
+      wid,
+      pinIdsCteName: 'ws_pin_scope',
+      pinIdColumn: 'pin_id',
+      anchorCteName: 'ws_dom_anchors'
+    });
     const velocityLateral = buildDomainWorkspaceVelocityLateralFrag({
       pinIdExpr: 'ump.pin_id',
       umpAlias: 'ump',
-      anchorDateCol: 'wps.anchor_date',
+      anchorDateCol: 'pa.anchor_date',
       lateralAlias: 'ws_vel'
     });
     const queryFrag = sqlFrag`
-      WITH ws_pin_scope AS (
+      WITH ws_pin_scope AS MATERIALIZED (
         SELECT
           combined.pin_id,
           BOOL_OR(combined.is_active_surface) AS is_active_surface,
@@ -183,10 +225,12 @@ export async function queryDomainMasterPins(sql, { cleanDomain, isOrganicVault, 
             )
         ) combined
         GROUP BY combined.pin_id
-      )
+      ),
+      ${anchorsCte}
       SELECT ump.pin_id, ${umpCols}
       FROM ws_pin_scope wps
       JOIN universal_master_pins ump ON ump.pin_id = wps.pin_id
+      LEFT JOIN ws_dom_anchors pa ON pa.pin_id = wps.pin_id
       ${velocityLateral}
       WHERE ${domainMatch}
       ORDER BY ump.save_count DESC NULLS LAST
@@ -207,7 +251,7 @@ export async function queryDomainMasterPins(sql, { cleanDomain, isOrganicVault, 
     const queryFrag = sqlFrag`
       SELECT ump.pin_id, ${umpCols}
       FROM universal_master_pins ump
-      CROSS JOIN LATERAL (SELECT (ump.first_discovered_at AT TIME ZONE 'UTC')::date AS anchor_date) global_anchor
+      CROSS JOIN LATERAL (SELECT NULL::date AS anchor_date) global_anchor
       ${velocityLateral}
       WHERE ${domainMatch}
       ORDER BY ump.save_count DESC NULLS LAST
@@ -218,15 +262,24 @@ export async function queryDomainMasterPins(sql, { cleanDomain, isOrganicVault, 
   }
 
   if (fId !== null && kId === null) {
-    const umpCols = buildDossierUmpColumnsSql(sqlFrag`fps.ws_anchor_ts`, sqlFrag`fps.is_active_surface`);
+    const useAnchoredSsot = wid !== null && Number.isInteger(Number(wid)) && Number(wid) > 0;
+    const umpCols = buildDossierUmpColumnsSql(useAnchoredSsot ? sqlFrag`pa.anchor_ts` : sqlFrag`fps.ws_anchor_ts`, sqlFrag`fps.is_active_surface`);
+    const anchorsCte = useAnchoredSsot
+      ? buildDomainWorkspaceVelocityAnchorsFrag({
+          wid: Number(wid),
+          pinIdsCteName: 'folder_pin_scope',
+          pinIdColumn: 'pin_id',
+          anchorCteName: 'ws_dom_anchors'
+        })
+      : sqlFrag`ws_dom_anchors AS (SELECT pin_id, ws_anchor_ts AS anchor_ts, anchor_date FROM folder_pin_scope)`;
     const velocityLateral = buildDomainWorkspaceVelocityLateralFrag({
       pinIdExpr: 'ump.pin_id',
       umpAlias: 'ump',
-      anchorDateCol: 'fps.anchor_date',
+      anchorDateCol: 'pa.anchor_date',
       lateralAlias: 'ws_vel'
     });
     const queryFrag = sqlFrag`
-      WITH folder_pin_scope AS (
+      WITH folder_pin_scope AS MATERIALIZED (
         SELECT
           combined.pin_id,
           BOOL_OR(combined.is_active_surface) AS is_active_surface,
@@ -258,10 +311,12 @@ export async function queryDomainMasterPins(sql, { cleanDomain, isOrganicVault, 
             AND wnp.stage <> 'discarded'
         ) combined
         GROUP BY combined.pin_id
-      )
+      ),
+      ${anchorsCte}
       SELECT ump.pin_id, ${umpCols}
       FROM folder_pin_scope fps
       JOIN universal_master_pins ump ON ump.pin_id = fps.pin_id
+      LEFT JOIN ws_dom_anchors pa ON pa.pin_id = fps.pin_id
       ${velocityLateral}
       WHERE ${domainMatch}
       ORDER BY ump.save_count DESC NULLS LAST

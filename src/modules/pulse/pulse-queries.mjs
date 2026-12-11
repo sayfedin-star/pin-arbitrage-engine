@@ -354,6 +354,7 @@ export async function queryVaultAndVacuum(sql, folderIdNum, _env, wid = 1, windo
       FROM displaced_base db
       JOIN universal_master_pins ump ON ump.pin_id = db.pin_id
       WHERE COALESCE(ump.is_repin, FALSE) = FALSE
+        AND COALESCE(ump.save_count, 0) < 10000001
         AND (
           ump.daily_save_velocity > 0
           OR COALESCE(ump.delta_saves_24h, 0) > 0

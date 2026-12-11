@@ -4,6 +4,8 @@
 
 import { isMultiStageHydrationJump, isRepinHydrationJump } from './math-hydration.mjs';
 
+const PINTEREST_CEILING_VALUE = 10000001;
+
 /**
  * Computes authentic rolling save gains (5d, 7d, 10d, 15d) and daily velocity from snapshot history.
  * Enforces strict time-span gates so short-lived pins NEVER clone 1-2 day deltas into 7d/10d/15d windows:
@@ -145,7 +147,7 @@ export function calculateRollingGainsFromSnapshots(snapshots, refDate = null) {
         pinCreatedAt,
         currentDate: latest.snapshot_date
       };
-      const isSaveCeiling = currentSaves === 10000001 || (prevSaves === 10000001 && currentSaves > 10000001);
+      const isSaveCeiling = currentSaves >= PINTEREST_CEILING_VALUE || (prevSaves !== null && prevSaves >= PINTEREST_CEILING_VALUE);
       const isJump = isSaveCeiling || isMultiStageHydrationJump(priorSaveSnap, latest, saveStepOpts);
       const isPriorUnhydrated = (
         prevSaves === null ||
@@ -177,7 +179,7 @@ export function calculateRollingGainsFromSnapshots(snapshots, refDate = null) {
         pinCreatedAt,
         currentDate: latest.snapshot_date
       };
-      const isRepinCeiling = currentRepins === 10000001 || (prevRepins === 10000001 && currentRepins > 10000001);
+      const isRepinCeiling = currentRepins >= PINTEREST_CEILING_VALUE || prevRepins >= PINTEREST_CEILING_VALUE;
       const isRepinJump = isRepinCeiling || isRepinHydrationJump(priorRepinSnap, latest, repinStepOpts);
       const prevRepinsAllowed = prevRepins > 0 || (prevRepins === 0 && priorRepinSnap.is_hydrated === true);
       if (isRepinJump) {
@@ -228,9 +230,22 @@ export function calculateRollingGainsFromSnapshots(snapshots, refDate = null) {
       return null;
     }
 
+    // Suppress Pinterest 10,000,001 (10M+) ceiling sentinel transitions on BOTH endpoints or any step in the window
+    if (currentSaves >= PINTEREST_CEILING_VALUE || baseSaves >= PINTEREST_CEILING_VALUE) {
+      return 0;
+    }
+
     // Check every consecutive transition across the window so genuine multi-day newborn growth
-    // from hydrated 0 yields true gains while any single-step hydration spike returns 0.
+    // from hydrated 0 yields true gains while any single-step hydration or ceiling spike returns 0.
     for (let k = bestIdx; k > 0; k--) {
+      const stepPrevSaves = sorted[k]?.save_count != null ? Number(sorted[k].save_count) : null;
+      const stepCurrSaves = sorted[k - 1]?.save_count != null ? Number(sorted[k - 1].save_count) : null;
+      if (
+        (stepPrevSaves !== null && stepPrevSaves >= PINTEREST_CEILING_VALUE) ||
+        (stepCurrSaves !== null && stepCurrSaves >= PINTEREST_CEILING_VALUE)
+      ) {
+        return 0;
+      }
       if (isMultiStageHydrationJump(sorted[k], sorted[k - 1], {
         prevIsHydrated: sorted[k].is_hydrated,
         pinCreatedAt,

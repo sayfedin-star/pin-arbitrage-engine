@@ -124,8 +124,16 @@ export async function getTopDestinationUrls(sql, competitorId, {
     direct_creator_pins AS (
       SELECT
         r.pin_id, r.destination_url, r.clean_domain, r.domain, r.save_count, r.repin_count,
-        CASE WHEN pvg.pin_id IS NOT NULL THEN r.daily_save_velocity ELSE NULL END AS daily_save_velocity,
-        CASE WHEN pvg.pin_id IS NOT NULL THEN r.delta_saves_24h ELSE NULL END AS delta_saves_24h,
+        CASE
+          WHEN pvg.pin_id IS NULL THEN NULL
+          WHEN COALESCE(pvg.has_save_ceiling, FALSE) OR COALESCE(r.save_count, 0) >= 10000001 THEN 0::double precision
+          ELSE r.daily_save_velocity
+        END AS daily_save_velocity,
+        CASE
+          WHEN pvg.pin_id IS NULL THEN NULL
+          WHEN COALESCE(pvg.has_save_ceiling, FALSE) OR COALESCE(r.save_count, 0) >= 10000001 THEN 0::bigint
+          ELSE r.delta_saves_24h
+        END AS delta_saves_24h,
         r.created_at_pinterest, r.is_product
       FROM direct_creator_pins_raw r
       LEFT JOIN pin_velocity_gate pvg ON pvg.pin_id = r.pin_id
@@ -133,8 +141,16 @@ export async function getTopDestinationUrls(sql, competitorId, {
     curator_creator_pins AS (
       SELECT
         c.pin_id, c.destination_url, c.clean_domain, c.domain, c.save_count, c.repin_count,
-        CASE WHEN pvg.pin_id IS NOT NULL THEN c.daily_save_velocity ELSE NULL END AS daily_save_velocity,
-        CASE WHEN pvg.pin_id IS NOT NULL THEN c.delta_saves_24h ELSE NULL END AS delta_saves_24h,
+        CASE
+          WHEN pvg.pin_id IS NULL THEN NULL
+          WHEN COALESCE(pvg.has_save_ceiling, FALSE) OR COALESCE(c.save_count, 0) >= 10000001 THEN 0::double precision
+          ELSE c.daily_save_velocity
+        END AS daily_save_velocity,
+        CASE
+          WHEN pvg.pin_id IS NULL THEN NULL
+          WHEN COALESCE(pvg.has_save_ceiling, FALSE) OR COALESCE(c.save_count, 0) >= 10000001 THEN 0::bigint
+          ELSE c.delta_saves_24h
+        END AS delta_saves_24h,
         c.created_at_pinterest, c.is_product
       FROM curator_candidate_pins c
       LEFT JOIN pin_velocity_gate pvg ON pvg.pin_id = c.pin_id

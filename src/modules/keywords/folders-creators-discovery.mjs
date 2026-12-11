@@ -14,6 +14,10 @@ import { normalizeFolderMetadata } from './folders-crossover-helpers.mjs';
 import { invalidateFolderCache } from '../../lib/cache-registry.mjs';
 import { DEFAULT_WORKSPACE_ID, resolveVerifiedFolder, getWorkspaceSettings, parsePositiveWorkspaceId } from '../workspaces/context.mjs';
 import { resolveEffectiveAutoTrackSerpCreators, workspaceOwnsCreatorSql } from '../workspaces/ownership-sql.mjs';
+import {
+  buildWorkspacePinAdmissionAnchorsCteSql,
+  buildWorkspaceDailyVelocityLateralSql
+} from '../workspaces/workspace-velocity-sql.mjs';
 import { isAliveFolderCreatorRow } from './folders-crud-helpers.mjs';
 
 const EMPTY_TOTALS = { total_linked: 0, total_discovered: 0, total_creators: 0, combined_audience: 0, combined_impressions: 0, combined_pins: 0, avg_pinning_cadence: 0 };
@@ -25,10 +29,23 @@ export async function listFolderCreatorsWithDiscovery(sql, folderId, { vaultScop
   const wid = parsePositiveWorkspaceId(workspaceId) || DEFAULT_WORKSPACE_ID;
   const verifiedFolder = await resolveVerifiedFolder(sql, fid, wid, preVerifiedFolder);
 
+  const discAnchorsCteSql = buildWorkspacePinAdmissionAnchorsCteSql(sql, {
+    wid,
+    pinIdsCteName: 'folder_pin_ids',
+    pinIdColumn: 'pin_id',
+    anchorCteName: 'ws_pin_anchors'
+  });
+  const discVelLatSql = buildWorkspaceDailyVelocityLateralSql(sql, {
+    pinIdExpr: 'ump_v.pin_id',
+    umpAlias: 'ump_v',
+    anchorDateCol: 'pa.anchor_date',
+    lateralAlias: 'ws_vel'
+  });
+
   const rows = await sql`
-    WITH all_folder_pins AS (
+    WITH all_folder_pins AS MATERIALIZED (
       SELECT kfi.folder_id, ksp.keyword_id, ksp.pin_id, LOWER(TRIM(BOTH FROM REPLACE(COALESCE(ump.creator_username, ''), '@', ''))) AS clean_username,
-        ump.save_count, ump.daily_save_velocity, COALESCE(ksp.rank_position, ksp.guest_rank_position, ksp.last_known_rank, ksp.last_known_guest_rank) AS current_rank, ksp.is_displaced
+        ump.save_count, COALESCE(ksp.rank_position, ksp.guest_rank_position, ksp.last_known_rank, ksp.last_known_guest_rank) AS current_rank, ksp.is_displaced
       FROM keyword_folder_items kfi JOIN keyword_serp_positions ksp ON ksp.workspace_id = ${wid} AND ksp.keyword_id = kfi.keyword_id JOIN universal_master_pins ump ON ump.pin_id = ksp.pin_id
       WHERE kfi.folder_id = ${fid} AND kfi.workspace_id = ${wid} AND NOT EXISTS (SELECT 1 FROM keyword_ignored_pins kip WHERE kip.workspace_id = ${wid} AND kip.keyword_id = ksp.keyword_id AND kip.pin_id = ksp.pin_id)
         AND ump.creator_username IS NOT NULL AND BTRIM(ump.creator_username) <> ''
@@ -37,19 +54,32 @@ export async function listFolderCreatorsWithDiscovery(sql, folderId, { vaultScop
         AND NOT (LOWER(TRIM(BOTH FROM REPLACE(COALESCE(ump.creator_username, ''), '@', ''))) = ANY(${BLOCKED_CREATOR_HANDLES}::text[]))
       UNION ALL
       SELECT ctp.folder_id, NULL::int AS keyword_id, ctp.pin_id, LOWER(TRIM(BOTH FROM REPLACE(COALESCE(ump.creator_username, ''), '@', ''))) AS clean_username,
-        ump.save_count, ump.daily_save_velocity, NULL::int AS current_rank, FALSE AS is_displaced
+        ump.save_count, NULL::int AS current_rank, FALSE AS is_displaced
       FROM campaign_tracked_pins ctp JOIN universal_master_pins ump ON ump.pin_id = ctp.pin_id
       WHERE ctp.folder_id = ${fid} AND ctp.workspace_id = ${wid} AND ctp.is_active = TRUE AND ump.creator_username IS NOT NULL AND BTRIM(ump.creator_username) <> ''
         AND LOWER(TRIM(BOTH FROM REPLACE(COALESCE(ump.creator_username, ''), '@', ''))) !~ '^(preview_|__system_)'
         AND LOWER(TRIM(BOTH FROM REPLACE(COALESCE(ump.creator_username, ''), '@', ''))) ~ '^[a-z0-9][a-z0-9._-]{1,49}$'
         AND NOT (LOWER(TRIM(BOTH FROM REPLACE(COALESCE(ump.creator_username, ''), '@', ''))) = ANY(${BLOCKED_CREATOR_HANDLES}::text[]))
     ),
+    folder_pin_ids AS (
+      SELECT DISTINCT pin_id FROM all_folder_pins
+    ),
+    ${discAnchorsCteSql},
+    folder_pin_velocities AS (
+      SELECT fpi.pin_id, ws_vel.daily_save_velocity
+      FROM folder_pin_ids fpi
+      JOIN universal_master_pins ump_v ON ump_v.pin_id = fpi.pin_id
+      LEFT JOIN ws_pin_anchors pa ON pa.pin_id = fpi.pin_id
+      ${discVelLatSql}
+    ),
     aggregated_creators AS (
       SELECT afp.clean_username, COUNT(DISTINCT afp.pin_id)::int AS pin_count, COUNT(DISTINCT afp.pin_id) FILTER (WHERE NOT afp.is_displaced)::int AS active_pin_count,
         COUNT(DISTINCT afp.pin_id) FILTER (WHERE afp.is_displaced)::int AS vault_pin_count, MAX(afp.save_count)::bigint AS top_pin_saves,
-        MAX(COALESCE(afp.daily_save_velocity, 0))::numeric AS max_velocity, MIN(afp.current_rank)::int AS min_rank,
+        MAX(COALESCE(fpv.daily_save_velocity, 0))::numeric AS max_velocity, MIN(afp.current_rank)::int AS min_rank,
         BOOL_OR(NOT afp.is_displaced) AS has_active_pins, BOOL_OR(afp.is_displaced) AS has_vault_pins
-      FROM all_folder_pins afp GROUP BY afp.clean_username
+      FROM all_folder_pins afp
+      LEFT JOIN folder_pin_velocities fpv ON fpv.pin_id = afp.pin_id
+      GROUP BY afp.clean_username
     ),
     folder_creators_serp AS (
       SELECT * FROM aggregated_creators WHERE ${vaultScope === 'all'} = TRUE OR has_active_pins = TRUE OR pin_count >= 2 OR top_pin_saves >= 5 OR min_rank <= 50
@@ -80,20 +110,33 @@ export async function listFolderCreatorsWithDiscovery(sql, folderId, { vaultScop
   `;
 
   const linkedItems = await sql`
-    WITH all_folder_pins AS (
-      SELECT ksp.pin_id, LOWER(TRIM(BOTH FROM REPLACE(COALESCE(ump.creator_username, ''), '@', ''))) AS clean_username, ump.save_count, ump.daily_save_velocity, ksp.is_displaced
+    WITH all_folder_pins AS MATERIALIZED (
+      SELECT ksp.pin_id, LOWER(TRIM(BOTH FROM REPLACE(COALESCE(ump.creator_username, ''), '@', ''))) AS clean_username, ump.save_count, ksp.is_displaced
       FROM keyword_folder_items kfi JOIN keyword_serp_positions ksp ON ksp.workspace_id = ${wid} AND ksp.keyword_id = kfi.keyword_id JOIN universal_master_pins ump ON ump.pin_id = ksp.pin_id
       WHERE kfi.folder_id = ${fid} AND kfi.workspace_id = ${wid} AND NOT EXISTS (SELECT 1 FROM keyword_ignored_pins kip WHERE kip.workspace_id = ${wid} AND kip.keyword_id = ksp.keyword_id AND kip.pin_id = ksp.pin_id) AND ump.creator_username IS NOT NULL AND BTRIM(ump.creator_username) <> ''
       UNION ALL
-      SELECT ctp.pin_id, LOWER(TRIM(BOTH FROM REPLACE(COALESCE(ump.creator_username, ''), '@', ''))) AS clean_username, ump.save_count, ump.daily_save_velocity, FALSE AS is_displaced
+      SELECT ctp.pin_id, LOWER(TRIM(BOTH FROM REPLACE(COALESCE(ump.creator_username, ''), '@', ''))) AS clean_username, ump.save_count, FALSE AS is_displaced
       FROM campaign_tracked_pins ctp JOIN universal_master_pins ump ON ump.pin_id = ctp.pin_id
       WHERE ctp.folder_id = ${fid} AND ctp.workspace_id = ${wid} AND ctp.is_active = TRUE AND ump.creator_username IS NOT NULL AND BTRIM(ump.creator_username) <> ''
     ),
+    folder_pin_ids AS (
+      SELECT DISTINCT pin_id FROM all_folder_pins
+    ),
+    ${discAnchorsCteSql},
+    folder_pin_velocities AS (
+      SELECT fpi.pin_id, ws_vel.daily_save_velocity
+      FROM folder_pin_ids fpi
+      JOIN universal_master_pins ump_v ON ump_v.pin_id = fpi.pin_id
+      LEFT JOIN ws_pin_anchors pa ON pa.pin_id = fpi.pin_id
+      ${discVelLatSql}
+    ),
     aggregated_creators AS (
-      SELECT clean_username, COUNT(DISTINCT pin_id)::int AS pin_count, COUNT(DISTINCT pin_id) FILTER (WHERE NOT is_displaced)::int AS active_pin_count,
-        COUNT(DISTINCT pin_id) FILTER (WHERE is_displaced)::int AS vault_pin_count, COALESCE(MAX(save_count), 0)::bigint AS top_pin_saves,
-        COALESCE(MAX(COALESCE(daily_save_velocity, 0)), 0)::numeric AS max_velocity, COALESCE(BOOL_OR(NOT is_displaced), FALSE) AS has_active_pins, COALESCE(BOOL_OR(is_displaced), FALSE) AS has_vault_pins
-      FROM all_folder_pins GROUP BY clean_username
+      SELECT afp.clean_username, COUNT(DISTINCT afp.pin_id)::int AS pin_count, COUNT(DISTINCT afp.pin_id) FILTER (WHERE NOT afp.is_displaced)::int AS active_pin_count,
+        COUNT(DISTINCT afp.pin_id) FILTER (WHERE afp.is_displaced)::int AS vault_pin_count, COALESCE(MAX(afp.save_count), 0)::bigint AS top_pin_saves,
+        COALESCE(MAX(COALESCE(fpv.daily_save_velocity, 0)), 0)::numeric AS max_velocity, COALESCE(BOOL_OR(NOT afp.is_displaced), FALSE) AS has_active_pins, COALESCE(BOOL_OR(afp.is_displaced), FALSE) AS has_vault_pins
+      FROM all_folder_pins afp
+      LEFT JOIN folder_pin_velocities fpv ON fpv.pin_id = afp.pin_id
+      GROUP BY afp.clean_username
     )
     SELECT cp.id::text AS id, cp.id AS competitor_id, LOWER(cp.username) AS username,
       COALESCE(ac.pin_count, 0)::int AS pin_count, COALESCE(ac.active_pin_count, 0)::int AS active_pin_count, COALESCE(ac.vault_pin_count, 0)::int AS vault_pin_count,

@@ -199,9 +199,21 @@ export async function queryCreatorDetailMetricsAndDomains(sql, {
         dp.save_count,
         dp.repin_count,
         dp.share_count,
-        CASE WHEN pvg.pin_id IS NOT NULL THEN dp.daily_save_velocity ELSE NULL END AS daily_save_velocity,
-        CASE WHEN pvg.pin_id IS NOT NULL THEN dp.delta_saves_24h ELSE NULL END AS delta_saves_24h,
-        CASE WHEN pvg.pin_id IS NOT NULL THEN dp.delta_repins_24h ELSE NULL END AS delta_repins_24h,
+        CASE
+          WHEN pvg.pin_id IS NULL THEN NULL
+          WHEN COALESCE(pvg.has_save_ceiling, FALSE) OR COALESCE(dp.save_count, 0) >= 10000001 THEN 0::double precision
+          ELSE dp.daily_save_velocity
+        END AS daily_save_velocity,
+        CASE
+          WHEN pvg.pin_id IS NULL THEN NULL
+          WHEN COALESCE(pvg.has_save_ceiling, FALSE) OR COALESCE(dp.save_count, 0) >= 10000001 THEN 0::bigint
+          ELSE dp.delta_saves_24h
+        END AS delta_saves_24h,
+        CASE
+          WHEN pvg.pin_id IS NULL THEN NULL
+          WHEN COALESCE(pvg.has_repin_ceiling, FALSE) OR COALESCE(dp.repin_count, 0) >= 10000001 THEN 0::bigint
+          ELSE dp.delta_repins_24h
+        END AS delta_repins_24h,
         dp.destination_url,
         dp.created_at_pinterest,
         dp.first_discovered_at,

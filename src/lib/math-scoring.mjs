@@ -4,6 +4,8 @@
 
 import { parseNullableFiniteNumber, detectHydrationJump } from './math-hydration.mjs';
 
+const PINTEREST_CEILING_VALUE = 10000001;
+
 /**
  * Calculates time-normalized daily save velocity between two snapshot dates:
  * MAX(0, (curr_saves - prev_saves) / days_diff)
@@ -85,13 +87,13 @@ export function calculateDailyVelocity(params) {
   const rawUtcElapsedDays = Math.round(msDiff / 86400000);
   const daysElapsed = Math.max(1, rawUtcElapsedDays);
 
-  const rawDelta = Math.max(0, curSavesNum - baseSavesNum);
-  if (rawDelta === 0) {
+  // Suppress Pinterest 10,000,001 (10M+) unauthenticated ceiling sentinel transitions on BOTH endpoints
+  if (curSavesNum >= PINTEREST_CEILING_VALUE || baseSavesNum >= PINTEREST_CEILING_VALUE) {
     return 0;
   }
 
-  // Suppress Pinterest 10,000,001 (10M+) unauthenticated ceiling sentinel transitions to 0
-  if (curSavesNum === 10000001 || (baseSavesNum === 10000001 && curSavesNum > 10000001)) {
+  const rawDelta = Math.max(0, curSavesNum - baseSavesNum);
+  if (rawDelta === 0) {
     return 0;
   }
 

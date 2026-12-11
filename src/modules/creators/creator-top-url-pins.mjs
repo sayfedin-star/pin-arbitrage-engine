@@ -173,8 +173,16 @@ export async function getTopDestinationUrlPins(sql, competitorId, {
     gated_paged AS (
       SELECT
         p.*,
-        CASE WHEN pvg.pin_id IS NOT NULL THEN p.daily_save_velocity ELSE NULL END AS gated_daily_save_velocity,
-        CASE WHEN pvg.pin_id IS NOT NULL THEN p.delta_saves_24h ELSE NULL END AS gated_delta_saves_24h
+        CASE
+          WHEN pvg.pin_id IS NULL THEN NULL
+          WHEN COALESCE(pvg.has_save_ceiling, FALSE) OR COALESCE(p.save_count, 0) >= 10000001 THEN 0::double precision
+          ELSE p.daily_save_velocity
+        END AS gated_daily_save_velocity,
+        CASE
+          WHEN pvg.pin_id IS NULL THEN NULL
+          WHEN COALESCE(pvg.has_save_ceiling, FALSE) OR COALESCE(p.save_count, 0) >= 10000001 THEN 0::bigint
+          ELSE p.delta_saves_24h
+        END AS gated_delta_saves_24h
       FROM paged p
       LEFT JOIN pin_velocity_gate pvg ON pvg.pin_id = p.pin_id
     )

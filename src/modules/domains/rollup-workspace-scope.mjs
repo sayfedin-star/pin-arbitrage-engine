@@ -11,7 +11,10 @@
  * - Workspace-anchored daily save velocity (zero Day-1 cross-workspace velocity bleed)
  */
 
-import { buildWorkspaceDailyVelocityLateralSql } from '../workspaces/workspace-velocity-sql.mjs';
+import {
+  buildWorkspacePinAdmissionAnchorsCteSql,
+  buildWorkspaceDailyVelocityLateralSql
+} from '../workspaces/workspace-velocity-sql.mjs';
 
 /**
  * Unforgeable module-private Symbol tag for `sqlFrag` containers.
@@ -73,6 +76,9 @@ export function buildWorkspaceDeltaMetricExprSql(anchorExpr, rawColFrag, minDays
     CASE
       WHEN ${anchorExpr} IS NOT NULL
         AND ((NOW() AT TIME ZONE 'UTC')::date - ((${anchorExpr}) AT TIME ZONE 'UTC')::date) < ${safeMinDays}::int THEN 0::bigint
+      WHEN COALESCE(ump.save_count, 0) >= 10000001
+        OR (ump.save_count IS NOT NULL AND (ump.save_count - COALESCE(${rawColFrag}, 0)) >= 10000001)
+        THEN 0::bigint
       WHEN ${anchorExpr} IS NOT NULL
         AND ump.first_discovered_at IS NOT NULL
         AND ((${anchorExpr}) AT TIME ZONE 'UTC')::date > (ump.first_discovered_at AT TIME ZONE 'UTC')::date
@@ -81,10 +87,35 @@ export function buildWorkspaceDeltaMetricExprSql(anchorExpr, rawColFrag, minDays
           FROM pins_daily_metrics pdm_w
           WHERE pdm_w.pin_id = ump.pin_id
             AND pdm_w.recorded_date >= ((${anchorExpr}) AT TIME ZONE 'UTC')::date
+            AND pdm_w.save_count IS NOT NULL
         ) < 2 THEN 0::bigint
       ELSE COALESCE(${rawColFrag}, 0)::bigint
     END
   `;
+}
+
+const fragSqlAdapter = Object.assign(
+  (strings, ...values) => sqlFrag(strings, ...values),
+  { unsafe: (text) => sqlFrag([String(text)]) }
+);
+
+/**
+ * Emits a `sqlFrag`-tagged 6-surface workspace velocity admission anchors CTE
+ * (strictly excluding campaign `full_sweep` creator boards from unscoped Domains).
+ */
+export function buildDomainWorkspaceVelocityAnchorsFrag({
+  wid,
+  pinIdsCteName = 'scoped_pins',
+  pinIdColumn = 'pin_id',
+  anchorCteName = 'ws_dom_anchors'
+} = {}) {
+  return buildWorkspacePinAdmissionAnchorsCteSql(fragSqlAdapter, {
+    wid,
+    pinIdsCteName,
+    pinIdColumn,
+    anchorCteName,
+    includeWatchlistFullSweepCreators: false
+  });
 }
 
 /**
@@ -106,13 +137,53 @@ export function buildDomainWorkspaceVelocityLateralFrag({
   return sqlFrag([rawFrag.strings[0]]);
 }
 
-function buildProjectedPinSelectSql(scopedSubquery, { keywordIdExpr, whereTailSql }) {
+function buildProjectedPinSelectSql(scopedSubquery, { wid = null, keywordIdExpr, whereTailSql }) {
+  const useAnchoredSsot = wid !== null && Number.isInteger(Number(wid)) && Number(wid) > 0;
   const velocityLateral = buildDomainWorkspaceVelocityLateralFrag({
     pinIdExpr: 'ump.pin_id',
     umpAlias: 'ump',
-    anchorDateCol: 'scoped.anchor_date',
+    anchorDateCol: useAnchoredSsot ? 'pa.anchor_date' : 'scoped.anchor_date',
     lateralAlias: 'ws_vel'
   });
+  if (useAnchoredSsot) {
+    const anchorsCte = buildDomainWorkspaceVelocityAnchorsFrag({
+      wid: Number(wid),
+      pinIdsCteName: 'scoped_pins',
+      pinIdColumn: 'pin_id',
+      anchorCteName: 'ws_dom_anchors'
+    });
+    return sqlFrag`
+      WITH scoped_pins AS MATERIALIZED (
+        ${scopedSubquery}
+      ),
+      ${anchorsCte}
+      SELECT
+        CASE
+          WHEN ump.clean_domain IS NOT NULL AND ump.clean_domain <> '' THEN LOWER(TRIM(ump.clean_domain))
+          WHEN ump.clean_domain IS NULL AND COALESCE(ump.is_linkless, FALSE) = TRUE AND COALESCE(ump.is_hydrated, FALSE) = TRUE THEN 'uploaded by user'
+          ELSE NULL
+        END AS clean_domain,
+        scoped.pin_id,
+        ${keywordIdExpr} AS keyword_id,
+        scoped.active_rank,
+        scoped.is_displaced,
+        ump.save_count::bigint AS saves,
+        ump.repin_count::bigint AS repins,
+        COALESCE(ump.is_hydrated, FALSE) AS is_hydrated,
+        CASE WHEN ws_vel.daily_save_velocity IS NOT NULL THEN ws_vel.daily_save_velocity::numeric ELSE NULL::numeric END AS velocity,
+        LOWER(TRIM(REPLACE(COALESCE(ump.creator_username, ''), '@', ''))) AS username,
+        COALESCE(NULLIF(REGEXP_REPLACE(LOWER(REGEXP_REPLACE(REGEXP_REPLACE(TRIM(COALESCE(ump.destination_url, '')), '^(https?://)?(www\\.)?[^/]+', ''), '[?#].*$', '')), '/+$', ''), ''), '/') AS url_slug,
+        scoped.is_serp_ranked,
+        scoped.is_tracked,
+        COALESCE(NULLIF(TRIM(ump.image_signature), ''), scoped.pin_id) AS creative_signature
+      FROM scoped_pins scoped
+      JOIN universal_master_pins ump ON ump.pin_id = scoped.pin_id
+      LEFT JOIN ws_dom_anchors pa ON pa.pin_id = scoped.pin_id
+      ${velocityLateral}
+      WHERE COALESCE(ump.is_repin, FALSE) = FALSE
+        ${whereTailSql}
+    `;
+  }
   return sqlFrag`
     SELECT
       CASE
@@ -179,6 +250,7 @@ export function buildWorkspaceScopedRawOccurrencesSql({ wid, fId = null, kId = n
       GROUP BY ksp.pin_id, ksp.keyword_id
     `;
     return buildProjectedPinSelectSql(scopedSubquery, {
+      wid,
       keywordIdExpr: sqlFrag`scoped.keyword_id`,
       whereTailSql: sqlFrag`
         AND (${pillar} IN ('all', 'serp', 'competitors', 'displaced'))
@@ -252,6 +324,7 @@ export function buildWorkspaceScopedRawOccurrencesSql({ wid, fId = null, kId = n
       GROUP BY combined.pin_id
     `;
     return buildProjectedPinSelectSql(scopedSubquery, {
+      wid,
       keywordIdExpr: sqlFrag`NULL::int`,
       whereTailSql: sqlFrag`
         AND (${pillar} IN ('all', 'serp', 'archive', 'displaced'))
@@ -321,6 +394,7 @@ export function buildWorkspaceScopedRawOccurrencesSql({ wid, fId = null, kId = n
   `;
 
   return buildProjectedPinSelectSql(scopedSubquery, {
+    wid,
     keywordIdExpr: sqlFrag`NULL::int`,
     whereTailSql: sqlFrag`
       AND (${pillar} IN ('all', 'serp', 'archive', 'displaced'))

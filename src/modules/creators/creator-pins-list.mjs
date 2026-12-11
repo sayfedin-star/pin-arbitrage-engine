@@ -230,9 +230,21 @@ export async function listCompetitorAccountPins(sql, competitorIdOrUsername, opt
         re.competitor_id, re.board_id, re.pin_id, re.attribution_source, re.curator_username,
         re.title, re.description, re.link_domain, re.destination_url, re.board_name, re.board_slug, re.image_url,
         re.save_count, re.repin_count, re.comment_count, re.share_count,
-        CASE WHEN pvg.pin_id IS NOT NULL THEN re.raw_velocity ELSE NULL END::numeric AS velocity,
-        CASE WHEN pvg.pin_id IS NOT NULL THEN re.raw_delta_saves_24h ELSE NULL END::numeric AS delta_saves_24h,
-        CASE WHEN pvg.pin_id IS NOT NULL THEN re.raw_delta_repins_24h ELSE NULL END::numeric AS delta_repins_24h,
+        CASE
+          WHEN pvg.pin_id IS NULL THEN NULL
+          WHEN COALESCE(pvg.has_save_ceiling, FALSE) OR COALESCE(re.save_count, 0) >= 10000001 THEN 0
+          ELSE re.raw_velocity
+        END::numeric AS velocity,
+        CASE
+          WHEN pvg.pin_id IS NULL THEN NULL
+          WHEN COALESCE(pvg.has_save_ceiling, FALSE) OR COALESCE(re.save_count, 0) >= 10000001 THEN 0
+          ELSE re.raw_delta_saves_24h
+        END::numeric AS delta_saves_24h,
+        CASE
+          WHEN pvg.pin_id IS NULL THEN NULL
+          WHEN COALESCE(pvg.has_repin_ceiling, FALSE) OR COALESCE(re.repin_count, 0) >= 10000001 THEN 0
+          ELSE re.raw_delta_repins_24h
+        END::numeric AS delta_repins_24h,
         re.is_linkless, re.dominant_color, re.annotations, re.reactions, re.alt_text,
         re.created_at_pinterest, re.first_seen_at, re.last_seen_at, re.is_product,
         (COALESCE(re.save_count, 0) >= 100 OR (pvg.pin_id IS NOT NULL AND COALESCE(re.raw_velocity, 0) >= 3.5)) AS is_qualified

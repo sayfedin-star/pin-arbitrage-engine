@@ -6,7 +6,7 @@
  * pagination, and Wave-1 workspace-anchored verified 24h save velocity.
  */
 
-import { parseJsonArray } from '../../utils.mjs';
+import { parseJsonArray, parseJsonObject } from '../../utils.mjs';
 import { DEFAULT_WORKSPACE_ID, parsePositiveWorkspaceId } from '../workspaces/context.mjs';
 import { workspaceOwnsVisiblePinSql } from '../workspaces/pin-admission-sql.mjs';
 import { workspaceOwnsCrawledGraphSeedSql } from '../workspaces/seed-ownership-sql.mjs';
@@ -54,6 +54,7 @@ export async function loadPinRelatedPinsContext(sql, pinId, {
   fresh30d = false,
   trackedOnly = false,
   search = '',
+  includeCandidateFallback = false,
   captureDbErr = null
 } = {}) {
   const cleanPinId = String(pinId || '').trim();
@@ -162,7 +163,8 @@ export async function loadPinRelatedPinsContext(sql, pinId, {
         pinIdsCteName: 'base_pin_ids',
         pinIdColumn: 'pin_id',
         anchorCteName: 'ws_rel_anchors',
-        includeCrawledGraphSeeds: true
+        includeCrawledGraphSeeds: true,
+        includeCampaignFullSweepCreators: true
       })},
       base_outgoing AS MATERIALIZED (
         SELECT
@@ -264,6 +266,21 @@ export async function loadPinRelatedPinsContext(sql, pinId, {
         FROM seed_summary ss
         JOIN cluster_seeds cs ON ss.seed_count > 0 AND ss.has_crawled = TRUE AND cs.pin_id = ${cleanPinId}
         LIMIT 1
+      ),
+      candidate_fallback AS (
+        SELECT
+          cgn_fb.candidate_pin_id, cgn_fb.seed_pin_id, cgn_fb.title, cgn_fb.image_url,
+          cgn_fb.dominant_color, cgn_fb.saves, cgn_fb.repins, cgn_fb.daily_velocity,
+          cgn_fb.domain, cgn_fb.destination_url, cgn_fb.is_product, cgn_fb.is_video,
+          cgn_fb.creator_username, cgn_fb.creator_name, cgn_fb.pin_created_at,
+          cgn_fb.ocr_text, cgn_fb.extracted_at
+        FROM candidate_graph_nodes cgn_fb
+        WHERE ${Boolean(includeCandidateFallback)}::boolean = TRUE
+          AND NOT EXISTS (SELECT 1 FROM public.universal_master_pins ump_chk WHERE ump_chk.pin_id = ${cleanPinId})
+          AND cgn_fb.candidate_pin_id = ${cleanPinId}
+          AND ${workspaceOwnsCrawledGraphSeedSql(sql, wid, 'cgn_fb.seed_pin_id')}
+        ORDER BY cgn_fb.saves DESC NULLS LAST, cgn_fb.extracted_at DESC NULLS LAST
+        LIMIT 1
       )
       SELECT
         ss.seed_count, ss.has_crawled, ss.ws_last_crawled_at, ss.seed_status,
@@ -278,7 +295,8 @@ export async function loadPinRelatedPinsContext(sql, pinId, {
         (SELECT top_saves FROM outgoing_stats LIMIT 1) AS top_saves,
         (SELECT top_velocity FROM outgoing_stats LIMIT 1) AS top_velocity,
         COALESCE((SELECT jsonb_agg(to_jsonb(on_row) ORDER BY on_row.sort_ord ASC) FROM outgoing_nodes on_row), '[]'::jsonb) AS nodes_json,
-        COALESCE((SELECT jsonb_agg(to_jsonb(rn_row) ORDER BY rn_row.extracted_at DESC NULLS LAST, rn_row.seed_pin_id ASC) FROM reverse_nodes rn_row), '[]'::jsonb) AS reverse_edges_json
+        COALESCE((SELECT jsonb_agg(to_jsonb(rn_row) ORDER BY rn_row.extracted_at DESC NULLS LAST, rn_row.seed_pin_id ASC) FROM reverse_nodes rn_row), '[]'::jsonb) AS reverse_edges_json,
+        (SELECT to_jsonb(cf) FROM candidate_fallback cf LIMIT 1) AS candidate_fallback_json
       FROM seed_summary ss;
     `;
   } catch (err) {
@@ -294,8 +312,11 @@ export async function loadPinRelatedPinsContext(sql, pinId, {
 
   const seedCount = Number(row.seed_count || 0);
   const reverseEdges = parseJsonArray(row.reverse_edges_json).map(formatReverseEdgeRow);
+  const candidateFallbackRow = includeCandidateFallback ? parseJsonObject(row.candidate_fallback_json) : null;
   if (seedCount <= 0) {
-    return { ...emptyPayload, reverse_edges: reverseEdges };
+    return includeCandidateFallback
+      ? { ...emptyPayload, reverse_edges: reverseEdges, candidateFallbackRow }
+      : { ...emptyPayload, reverse_edges: reverseEdges };
   }
 
   const nodes = parseJsonArray(row.nodes_json).map(formatRelatedPinRow);
@@ -310,7 +331,7 @@ export async function loadPinRelatedPinsContext(sql, pinId, {
     ? Math.max(0, Number(row.live_fresh_30d_count) || 0)
     : nodes.filter((n) => n.age_days !== null && n.age_days <= 30).length;
 
-  return {
+  const payload = {
     seed_status: seedStatus,
     last_crawled_at: lastCrawledAt,
     total_related_pins: total,
@@ -324,4 +345,6 @@ export async function loadPinRelatedPinsContext(sql, pinId, {
     nodes,
     reverse_edges: reverseEdges
   };
+  if (includeCandidateFallback) payload.candidateFallbackRow = candidateFallbackRow;
+  return payload;
 }

@@ -176,7 +176,20 @@ export async function bulkEnrollTrackedPins(
       LIMIT 1
     ),
     candidate_pins AS MATERIALIZED (
-      SELECT DISTINCT ump.pin_id, ump.delta_saves_24h, ump.daily_save_velocity
+      SELECT DISTINCT
+        ump.pin_id,
+        CASE
+          WHEN ump.save_count >= 10000001
+            OR (ump.save_count IS NOT NULL AND (ump.save_count - COALESCE(ump.delta_saves_24h, ROUND(ump.daily_save_velocity::numeric)::bigint, 0)) >= 10000001)
+            THEN 0::bigint
+          ELSE ump.delta_saves_24h
+        END AS delta_saves_24h,
+        CASE
+          WHEN ump.save_count >= 10000001
+            OR (ump.save_count IS NOT NULL AND (ump.save_count - COALESCE(ump.delta_saves_24h, ROUND(ump.daily_save_velocity::numeric)::bigint, 0)) >= 10000001)
+            THEN 0::double precision
+          ELSE ump.daily_save_velocity
+        END AS daily_save_velocity
       FROM target_creator tc
       JOIN public.universal_master_pins ump ON ump.pin_id ~ '^[0-9]{10,30}$'
       LEFT JOIN public.competitor_board_pins cbp

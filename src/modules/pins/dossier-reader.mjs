@@ -11,7 +11,6 @@ import { normalizeCleanDomain } from '../../domain/pin-intelligence.mjs';
 import { sanitizeDestinationUrl, sanitizeHttpUrl } from '../../domain/wire-sanitizer.mjs';
 import { pinDossierCache } from '../../lib/cache-registry.mjs';
 import { resolvePinWorkspaceAnchorDate } from '../workspaces/ownership-sql.mjs';
-import { workspaceOwnsCrawledGraphSeedSql } from '../workspaces/seed-ownership-sql.mjs';
 import { synthesizeCanonicalMasterRecord } from './dossier-normalizers.mjs';
 import { loadPinMasterAndDomainSummary } from './dossier-domain-summary.mjs';
 import { loadPinRelatedPinsContext } from './dossier-related.mjs';
@@ -108,38 +107,6 @@ function synthesizeGraphCandidatePinRow(cgnRow, cleanPinId) {
   };
 }
 
-async function loadCandidateGraphMasterFallback(sql, cleanPinId, wid, captureDbErr) {
-  const rows = await sql`
-    SELECT
-      cgn.candidate_pin_id,
-      cgn.seed_pin_id,
-      cgn.title,
-      cgn.image_url,
-      cgn.dominant_color,
-      cgn.saves,
-      cgn.repins,
-      cgn.daily_velocity,
-      cgn.domain,
-      cgn.destination_url,
-      cgn.is_product,
-      cgn.is_video,
-      cgn.creator_username,
-      cgn.creator_name,
-      cgn.pin_created_at,
-      cgn.ocr_text,
-      cgn.extracted_at
-    FROM candidate_graph_nodes cgn
-    WHERE cgn.candidate_pin_id = ${cleanPinId}
-      AND ${workspaceOwnsCrawledGraphSeedSql(sql, wid, 'cgn.seed_pin_id')}
-    ORDER BY cgn.saves DESC NULLS LAST, cgn.extracted_at DESC NULLS LAST
-    LIMIT 1;
-  `.catch((err) => {
-    if (typeof captureDbErr === 'function') captureDbErr(err);
-    return [];
-  });
-  return synthesizeGraphCandidatePinRow(Array.isArray(rows) ? rows[0] : null, cleanPinId);
-}
-
 async function loadRawPinDossierRows(
   sql,
   cleanPinId,
@@ -179,8 +146,16 @@ async function loadRawPinDossierRows(
       SELECT
         pin_id, recorded_date::text AS snapshot_date, is_hydrated,
         save_count, repin_count, comment_count, share_count, reaction_count,
-        CASE WHEN ${wsAnchorDate}::date IS NOT NULL AND recorded_date <= ${wsAnchorDate}::date THEN NULL ELSE daily_save_velocity END AS daily_save_velocity,
-        CASE WHEN ${wsAnchorDate}::date IS NOT NULL AND recorded_date <= ${wsAnchorDate}::date THEN NULL ELSE daily_repin_velocity END AS daily_repin_velocity,
+        CASE
+          WHEN ${wsAnchorDate}::date IS NOT NULL AND recorded_date <= ${wsAnchorDate}::date THEN NULL
+          WHEN COALESCE(save_count, 0) >= 10000001 THEN 0
+          ELSE daily_save_velocity
+        END AS daily_save_velocity,
+        CASE
+          WHEN ${wsAnchorDate}::date IS NOT NULL AND recorded_date <= ${wsAnchorDate}::date THEN NULL
+          WHEN COALESCE(repin_count, 0) >= 10000001 THEN 0
+          ELSE daily_repin_velocity
+        END AS daily_repin_velocity,
         updated_at
       FROM pins_daily_metrics
       WHERE pin_id = ${cleanPinId}
@@ -196,13 +171,19 @@ async function loadRawPinDossierRows(
     loadPinRelatedPinsContext(sql, cleanPinId, {
       workspaceId: effectiveWatchlistWid,
       limit: 250,
+      includeCandidateFallback: true,
       captureDbErr
     })
   ]);
 
+  const candidateFallbackRow = relatedPinsContext?.candidateFallbackRow || null;
+  if (relatedPinsContext && Object.prototype.hasOwnProperty.call(relatedPinsContext, 'candidateFallbackRow')) {
+    delete relatedPinsContext.candidateFallbackRow;
+  }
+
   let resolvedPin = masterAndDomain?.pin || null;
-  if (!resolvedPin && !serpCampaignsNewborn?.newbornContextRow && !dbError) {
-    resolvedPin = await loadCandidateGraphMasterFallback(sql, cleanPinId, effectiveWatchlistWid, captureDbErr);
+  if (!resolvedPin && !serpCampaignsNewborn?.newbornContextRow && !dbError && candidateFallbackRow) {
+    resolvedPin = synthesizeGraphCandidatePinRow(candidateFallbackRow, cleanPinId);
   }
 
   return {

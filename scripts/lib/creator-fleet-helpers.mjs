@@ -36,34 +36,36 @@ export async function healCreatorCeilings(sql, { includeSnapshots = false } = {}
       UPDATE competitor_profiles
       SET
         delta_reach_24h = CASE
-          WHEN (monthly_reach > ${PINTEREST_CEILING_VALUE} AND (monthly_reach - delta_reach_24h) = ${PINTEREST_CEILING_VALUE})
-            OR (monthly_reach = ${PINTEREST_CEILING_VALUE} AND delta_reach_24h < 0)
+          WHEN (monthly_reach = ${PINTEREST_CEILING_VALUE} AND delta_reach_24h <> 0)
+            OR (monthly_reach - delta_reach_24h) = ${PINTEREST_CEILING_VALUE}
           THEN 0
           ELSE delta_reach_24h
         END,
         reach_delta_7d = CASE
-          WHEN (monthly_reach > ${PINTEREST_CEILING_VALUE} AND (monthly_reach - reach_delta_7d) = ${PINTEREST_CEILING_VALUE})
-            OR (monthly_reach = ${PINTEREST_CEILING_VALUE} AND reach_delta_7d < 0)
+          WHEN (monthly_reach = ${PINTEREST_CEILING_VALUE} AND reach_delta_7d <> 0)
+            OR (monthly_reach - reach_delta_7d) = ${PINTEREST_CEILING_VALUE}
           THEN 0
           ELSE reach_delta_7d
         END,
         delta_views_24h = CASE
-          WHEN (profile_views > ${PINTEREST_CEILING_VALUE} AND (profile_views - delta_views_24h) = ${PINTEREST_CEILING_VALUE})
-            OR (profile_views = ${PINTEREST_CEILING_VALUE} AND delta_views_24h < 0)
+          WHEN (profile_views = ${PINTEREST_CEILING_VALUE} AND delta_views_24h <> 0)
+            OR (profile_views - delta_views_24h) = ${PINTEREST_CEILING_VALUE}
           THEN 0
           ELSE delta_views_24h
         END,
         views_delta_7d = CASE
-          WHEN (profile_views > ${PINTEREST_CEILING_VALUE} AND (profile_views - views_delta_7d) = ${PINTEREST_CEILING_VALUE})
-            OR (profile_views = ${PINTEREST_CEILING_VALUE} AND views_delta_7d < 0)
+          WHEN (profile_views = ${PINTEREST_CEILING_VALUE} AND views_delta_7d <> 0)
+            OR (profile_views - views_delta_7d) = ${PINTEREST_CEILING_VALUE}
           THEN 0
           ELSE views_delta_7d
         END
       WHERE
-        (monthly_reach > ${PINTEREST_CEILING_VALUE} AND ((monthly_reach - delta_reach_24h) = ${PINTEREST_CEILING_VALUE} OR (monthly_reach - reach_delta_7d) = ${PINTEREST_CEILING_VALUE}))
-        OR (monthly_reach = ${PINTEREST_CEILING_VALUE} AND (delta_reach_24h < 0 OR reach_delta_7d < 0))
-        OR (profile_views > ${PINTEREST_CEILING_VALUE} AND ((profile_views - delta_views_24h) = ${PINTEREST_CEILING_VALUE} OR (profile_views - views_delta_7d) = ${PINTEREST_CEILING_VALUE}))
-        OR (profile_views = ${PINTEREST_CEILING_VALUE} AND (delta_views_24h < 0 OR views_delta_7d < 0));
+        (monthly_reach = ${PINTEREST_CEILING_VALUE} AND (delta_reach_24h <> 0 OR reach_delta_7d <> 0))
+        OR (monthly_reach - delta_reach_24h) = ${PINTEREST_CEILING_VALUE}
+        OR (monthly_reach - reach_delta_7d) = ${PINTEREST_CEILING_VALUE}
+        OR (profile_views = ${PINTEREST_CEILING_VALUE} AND (delta_views_24h <> 0 OR views_delta_7d <> 0))
+        OR (profile_views - delta_views_24h) = ${PINTEREST_CEILING_VALUE}
+        OR (profile_views - views_delta_7d) = ${PINTEREST_CEILING_VALUE};
     `;
 
     if (includeSnapshots) {
@@ -132,27 +134,48 @@ export async function healCreatorCeilings(sql, { includeSnapshots = false } = {}
   }
 }
 
+function campaignFullSweepDueCondSql(sql, wsAlias = 'ws') {
+  const intervalCol = wsAlias === 'ws_fs' ? sql`COALESCE(ws_fs.watchlist_sweep_interval_days, 7)` : sql`COALESCE(ws.watchlist_sweep_interval_days, 7)`;
+  return sql`(CASE WHEN COALESCE(cp.metadata->>'campaign_full_sweep_last_swept_at', '') ~ '^\\d{4}-\\d{2}-\\d{2}T' THEN (cp.metadata->>'campaign_full_sweep_last_swept_at')::timestamptz <= NOW() - make_interval(days => ${intervalCol}) ELSE TRUE END)`;
+}
+
+function buildFullSweepDuePredicateSql(sql, { workspaceId = null, folderId = null } = {}) {
+  return sql`EXISTS (
+    SELECT 1 FROM (
+      SELECT 1 FROM workspace_watchlist ww
+      LEFT JOIN workspace_settings ws ON ws.workspace_id = ww.workspace_id
+      WHERE ww.entity_type = 'creator'
+        AND (${workspaceId}::int IS NULL OR ww.workspace_id = ${workspaceId})
+        AND LOWER(ww.entity_key) = LOWER(cp.username)
+        AND ww.sweep_mode = 'full_sweep'
+        AND ww.is_paused = FALSE
+        AND COALESCE(ws.watchlist_full_sweep_enabled, TRUE) = TRUE
+        AND (ww.last_swept_at IS NULL OR NOW() >= ww.next_sweep_at)
+      UNION ALL
+      SELECT 1
+      FROM folder_competitor_items fci_fs
+      JOIN keyword_folders kf_fs ON kf_fs.id = fci_fs.folder_id AND kf_fs.workspace_id = fci_fs.workspace_id
+      LEFT JOIN workspace_settings ws_fs ON ws_fs.workspace_id = kf_fs.workspace_id
+      WHERE fci_fs.competitor_id = cp.id
+        AND fci_fs.is_active = TRUE
+        AND LOWER(COALESCE(fci_fs.tracking_mode, '')) = 'full_sweep'
+        AND (${folderId}::int IS NULL OR fci_fs.folder_id = ${folderId})
+        AND (${workspaceId}::int IS NULL OR kf_fs.workspace_id = ${workspaceId})
+        AND ${activeCreatorFolderFilterSql(sql, 'kf_fs')}
+        AND ${campaignFullSweepDueCondSql(sql, 'ws_fs')}
+    ) fs_due
+  )`;
+}
+
 export async function queryActiveCreatorsForDispatch(sql, { workspaceId = null, folderId = null } = {}) {
   const cleanFid = Number.isInteger(Number(folderId)) && Number(folderId) > 0 ? Number(folderId) : null;
+  const fullSweepDueSql = buildFullSweepDuePredicateSql(sql, { workspaceId, folderId: cleanFid });
   if (cleanFid !== null) {
     return sql`
       SELECT
         cp.id,
         cp.username,
-        CASE
-          WHEN EXISTS (
-            SELECT 1 FROM workspace_watchlist ww
-            LEFT JOIN workspace_settings ws ON ws.workspace_id = ww.workspace_id
-            WHERE ww.entity_type = 'creator'
-              AND (${workspaceId}::int IS NULL OR ww.workspace_id = ${workspaceId})
-              AND LOWER(ww.entity_key) = LOWER(cp.username)
-              AND ww.sweep_mode = 'full_sweep'
-              AND ww.is_paused = FALSE
-              AND COALESCE(ws.watchlist_full_sweep_enabled, TRUE) = TRUE
-              AND (ww.last_swept_at IS NULL OR NOW() >= ww.next_sweep_at)
-          ) THEN 'full_sweep'
-          ELSE 'metrics_only'
-        END AS sweep_mode,
+        CASE WHEN ${fullSweepDueSql} THEN 'full_sweep' ELSE 'metrics_only' END AS sweep_mode,
         cp.last_synced_at
       FROM competitor_profiles cp
       WHERE EXISTS (
@@ -166,18 +189,7 @@ export async function queryActiveCreatorsForDispatch(sql, { workspaceId = null, 
             AND ${activeCreatorFolderFilterSql(sql, 'kf')}
         )
       ORDER BY
-        (CASE
-          WHEN EXISTS (
-            SELECT 1 FROM workspace_watchlist ww
-            LEFT JOIN workspace_settings ws ON ws.workspace_id = ww.workspace_id
-            WHERE ww.entity_type = 'creator'
-              AND (${workspaceId}::int IS NULL OR ww.workspace_id = ${workspaceId})
-              AND LOWER(ww.entity_key) = LOWER(cp.username)
-              AND ww.sweep_mode = 'full_sweep'
-              AND ww.is_paused = FALSE
-              AND COALESCE(ws.watchlist_full_sweep_enabled, TRUE) = TRUE
-              AND (ww.last_swept_at IS NULL OR NOW() >= ww.next_sweep_at)
-          ) THEN 0 ELSE 1 END) ASC,
+        (CASE WHEN ${fullSweepDueSql} THEN 0 ELSE 1 END) ASC,
         cp.last_synced_at ASC NULLS FIRST,
         cp.id ASC;
     `;
@@ -187,20 +199,7 @@ export async function queryActiveCreatorsForDispatch(sql, { workspaceId = null, 
     SELECT
       cp.id,
       cp.username,
-      CASE
-        WHEN EXISTS (
-          SELECT 1 FROM workspace_watchlist ww
-          LEFT JOIN workspace_settings ws ON ws.workspace_id = ww.workspace_id
-          WHERE ww.entity_type = 'creator'
-            AND (${workspaceId}::int IS NULL OR ww.workspace_id = ${workspaceId})
-            AND LOWER(ww.entity_key) = LOWER(cp.username)
-            AND ww.sweep_mode = 'full_sweep'
-            AND ww.is_paused = FALSE
-            AND COALESCE(ws.watchlist_full_sweep_enabled, TRUE) = TRUE
-            AND (ww.last_swept_at IS NULL OR NOW() >= ww.next_sweep_at)
-        ) THEN 'full_sweep'
-        ELSE 'metrics_only'
-      END AS sweep_mode,
+      CASE WHEN ${fullSweepDueSql} THEN 'full_sweep' ELSE 'metrics_only' END AS sweep_mode,
       cp.last_synced_at
     FROM competitor_profiles cp
     WHERE (
@@ -231,18 +230,7 @@ export async function queryActiveCreatorsForDispatch(sql, { workspaceId = null, 
         )
       )
     ORDER BY
-      (CASE
-        WHEN EXISTS (
-          SELECT 1 FROM workspace_watchlist ww
-          LEFT JOIN workspace_settings ws ON ws.workspace_id = ww.workspace_id
-          WHERE ww.entity_type = 'creator'
-            AND (${workspaceId}::int IS NULL OR ww.workspace_id = ${workspaceId})
-            AND LOWER(ww.entity_key) = LOWER(cp.username)
-            AND ww.sweep_mode = 'full_sweep'
-            AND ww.is_paused = FALSE
-            AND COALESCE(ws.watchlist_full_sweep_enabled, TRUE) = TRUE
-            AND (ww.last_swept_at IS NULL OR NOW() >= ww.next_sweep_at)
-        ) THEN 0 ELSE 1 END) ASC,
+      (CASE WHEN ${fullSweepDueSql} THEN 0 ELSE 1 END) ASC,
       cp.last_synced_at ASC NULLS FIRST,
       cp.id ASC;
   `;
@@ -300,11 +288,36 @@ export async function queryDispatchTelemetryCounts(sql, { workspaceId = null, fo
       );
   `;
 
+  const [campFsRow] = await sql`
+    SELECT COUNT(DISTINCT cp.id)::int AS campaign_full_sweep_due
+    FROM public.folder_competitor_items fci
+    JOIN public.competitor_profiles cp ON cp.id = fci.competitor_id
+    JOIN public.keyword_folders kf ON kf.id = fci.folder_id AND kf.workspace_id = fci.workspace_id
+    LEFT JOIN public.workspace_settings ws ON ws.workspace_id = kf.workspace_id
+    WHERE fci.is_active = TRUE
+      AND LOWER(COALESCE(fci.tracking_mode, '')) = 'full_sweep'
+      AND (${workspaceId}::int IS NULL OR kf.workspace_id = ${workspaceId})
+      AND (${cleanFid}::int IS NULL OR fci.folder_id = ${cleanFid})
+      AND ${activeCreatorFolderFilterSql(sql, 'kf')}
+      AND ${campaignFullSweepDueCondSql(sql, 'ws')}
+      AND NOT EXISTS (
+        SELECT 1 FROM public.workspace_watchlist ww_d
+        LEFT JOIN public.workspace_settings ws_d ON ws_d.workspace_id = ww_d.workspace_id
+        WHERE ww_d.entity_type = 'creator'
+          AND LOWER(ww_d.entity_key) = LOWER(cp.username)
+          AND ww_d.sweep_mode = 'full_sweep'
+          AND ww_d.is_paused = FALSE
+          AND (${workspaceId}::int IS NULL OR ww_d.workspace_id = ${workspaceId})
+          AND COALESCE(ws_d.watchlist_full_sweep_enabled, TRUE) = TRUE
+          AND (ww_d.last_swept_at IS NULL OR NOW() >= ww_d.next_sweep_at)
+      );
+  `;
+
   return {
     activeTrackedPinsCount: Number(trackedRow?.active_tracked_pins || 0),
     activeWatchlistCreators: Number(wlRow?.active_watchlist_creators || 0),
     pausedWatchlistCreators: Number(wlRow?.paused_watchlist_creators || 0),
-    fullSweepDueCreators: Number(wlRow?.full_sweep_due_creators || 0)
+    fullSweepDueCreators: Number(wlRow?.full_sweep_due_creators || 0) + Number(campFsRow?.campaign_full_sweep_due || 0)
   };
 }
 
@@ -374,12 +387,18 @@ export async function queryConsolidateCreatorMatrix(sql, targetAccount = '') {
     )
     SELECT
       cp.id, cp.username, cp.display_name,
-      COALESCE(
-        (SELECT CASE WHEN BOOL_OR(ww.sweep_mode = 'full_sweep' AND ww.is_paused = FALSE) THEN 'full_sweep' ELSE 'metrics_only' END
-         FROM workspace_watchlist ww
-         WHERE ww.entity_type = 'creator' AND LOWER(ww.entity_key) = LOWER(cp.username)),
-        'metrics_only'
-      ) AS tracking_mode,
+      CASE
+        WHEN EXISTS (
+          SELECT 1 FROM workspace_watchlist ww
+          WHERE ww.entity_type = 'creator' AND LOWER(ww.entity_key) = LOWER(cp.username)
+            AND ww.sweep_mode = 'full_sweep' AND ww.is_paused = FALSE
+        ) OR EXISTS (
+          SELECT 1 FROM folder_competitor_items fci
+          WHERE fci.competitor_id = cp.id AND fci.is_active = TRUE
+            AND LOWER(COALESCE(fci.tracking_mode, '')) = 'full_sweep'
+        ) THEN 'full_sweep'
+        ELSE 'metrics_only'
+      END AS tracking_mode,
       COALESCE(cp.profile_views, 0)::bigint AS impressions,
       COALESCE(cp.views_delta_7d, 0)::bigint AS views_delta_7d,
       COALESCE(cp.monthly_reach, 0)::bigint AS total_audience,
@@ -415,6 +434,7 @@ export async function queryConsolidateTopRisingPins(sql, targetAccount = '') {
     FROM universal_master_pins
     WHERE (${!hasTargets} OR LOWER(TRIM(BOTH FROM REPLACE(COALESCE(creator_username, ''), '@', ''))) = ANY(${targetAccounts}::text[]))
       AND daily_save_velocity > 0
+      AND COALESCE(save_count, 0) < ${PINTEREST_CEILING_VALUE}
       AND updated_at >= NOW() - INTERVAL '48 hours'
     ORDER BY daily_save_velocity DESC NULLS LAST
     LIMIT 10;

@@ -127,7 +127,7 @@ export function buildPinIngestVelocityCtesSql(tx, rows) {
           CASE
             WHEN eb.is_confirmed_deleted = TRUE OR eb.was_live_scraped = FALSE OR COALESCE(eb.is_cached_carryover, FALSE) = TRUE THEN NULL::double precision
             WHEN eb.save_count IS NULL THEN NULL
-            WHEN eb.save_count = 10000001 OR (eb.prev_save_count = 10000001 AND eb.save_count > 10000001) THEN 0::double precision
+            WHEN eb.save_count >= 10000001 OR eb.prev_save_count >= 10000001 THEN 0::double precision
             WHEN eb.is_unhydrated_baseline OR eb.is_save_jump THEN 0::double precision
             WHEN eb.prev_save_count IS NOT NULL AND (eb.prev_save_count > 0 OR (eb.prev_save_count = 0 AND COALESCE(eb.prev_is_hydrated, FALSE) = TRUE))
              AND (eb.recorded_date - eb.prev_recorded_date) >= 1 THEN
@@ -139,7 +139,7 @@ export function buildPinIngestVelocityCtesSql(tx, rows) {
           CASE
             WHEN eb.is_confirmed_deleted = TRUE OR eb.was_live_scraped = FALSE OR COALESCE(eb.is_cached_carryover, FALSE) = TRUE THEN NULL::double precision
             WHEN eb.safe_repin_count IS NULL THEN NULL
-            WHEN eb.safe_repin_count = 10000001 OR (eb.prev_repin_count = 10000001 AND eb.safe_repin_count > 10000001) THEN 0::double precision
+            WHEN eb.safe_repin_count >= 10000001 OR eb.prev_repin_count >= 10000001 THEN 0::double precision
             WHEN eb.is_repin_unhydrated_baseline OR eb.is_repin_jump THEN 0::double precision
             WHEN eb.prev_repin_count IS NOT NULL AND (eb.prev_repin_count > 0 OR (eb.prev_repin_count = 0 AND COALESCE(eb.prev_repin_is_hydrated, FALSE) = TRUE))
              AND (eb.recorded_date - eb.prev_repin_recorded_date) >= 1 THEN
@@ -151,7 +151,7 @@ export function buildPinIngestVelocityCtesSql(tx, rows) {
           CASE
             WHEN eb.is_confirmed_deleted = TRUE OR eb.was_live_scraped = FALSE OR COALESCE(eb.is_cached_carryover, FALSE) = TRUE THEN NULL::bigint
             WHEN eb.save_count IS NULL OR eb.is_unhydrated_baseline THEN NULL::bigint
-            WHEN eb.save_count = 10000001 OR (eb.prev_save_count = 10000001 AND eb.save_count > 10000001) THEN 0::bigint
+            WHEN eb.save_count >= 10000001 OR eb.prev_save_count >= 10000001 THEN 0::bigint
             WHEN eb.is_save_jump THEN 0::bigint
             WHEN eb.prev_save_count IS NOT NULL AND (eb.prev_save_count > 0 OR (eb.prev_save_count = 0 AND COALESCE(eb.prev_is_hydrated, FALSE) = TRUE))
              AND (eb.recorded_date - eb.prev_recorded_date) >= 1 THEN
@@ -164,7 +164,7 @@ export function buildPinIngestVelocityCtesSql(tx, rows) {
           CASE
             WHEN eb.is_confirmed_deleted = TRUE OR eb.was_live_scraped = FALSE OR COALESCE(eb.is_cached_carryover, FALSE) = TRUE THEN NULL::bigint
             WHEN eb.safe_repin_count IS NULL OR eb.is_repin_unhydrated_baseline THEN NULL::bigint
-            WHEN eb.safe_repin_count = 10000001 OR (eb.prev_repin_count = 10000001 AND eb.safe_repin_count > 10000001) THEN 0::bigint
+            WHEN eb.safe_repin_count >= 10000001 OR eb.prev_repin_count >= 10000001 THEN 0::bigint
             WHEN eb.is_repin_jump THEN 0::bigint
             WHEN eb.prev_repin_count IS NOT NULL AND (eb.prev_repin_count > 0 OR (eb.prev_repin_count = 0 AND COALESCE(eb.prev_repin_is_hydrated, FALSE) = TRUE))
              AND (eb.recorded_date - eb.prev_repin_recorded_date) >= 1 THEN

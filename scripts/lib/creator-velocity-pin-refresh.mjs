@@ -7,6 +7,7 @@
  */
 
 import { isRepinHydrationJump } from '../../src/lib/math.mjs';
+import { PINTEREST_CEILING_VALUE } from '../../src/core/pinterest/index.mjs';
 import { MAX_VISUAL_ANNOTATION_TAGS, shouldSkipFreshPinEnrichment, sanitizeVisualAnnotations } from '../../src/domain/pin-intelligence.mjs';
 import {
   isStage1AnnotationCheckSatisfied,
@@ -340,17 +341,18 @@ export async function processCreatorCatalogPin(p, options, collectors) {
         p, freshSaves, prevSaves, prevVelocity ?? 0, hasFreshRepins ? freshRepins : 0, prevRepins,
         { prevIsHydrated, pinCreatedAt, nowMs }
       );
-      velocity = saveVel.velocity;
-      deltaSaves = saveVel.deltaSaves;
       isSameDay = saveVel.isSameDay;
       elapsedDays = saveVel.elapsedDays;
+      const isSaveCeiling = freshSaves >= PINTEREST_CEILING_VALUE || (prevSaves !== null && prevSaves >= PINTEREST_CEILING_VALUE);
+      velocity = (isSaveCeiling && !isSameDay && saveVel.velocity !== null) ? 0 : saveVel.velocity;
+      deltaSaves = (isSaveCeiling && !isSameDay && saveVel.deltaSaves !== null) ? 0 : saveVel.deltaSaves;
     }
 
     let deltaRepins = null;
     let dailyRepinVelocity = null;
     if (hasFreshRepins && prevRepins !== null && !isSameDay) {
       const safePrevRepins = prevRepins;
-      const isCeilingSentinel = freshRepins === 10000001 || safePrevRepins === 10000001;
+      const isCeilingSentinel = freshRepins >= PINTEREST_CEILING_VALUE || safePrevRepins >= PINTEREST_CEILING_VALUE;
       const isRepinJump = isCeilingSentinel || isRepinHydrationJump(
         { save_count: prevSaves, repin_count: prevRepins, is_hydrated: prevIsHydrated },
         { save_count: freshSaves, repin_count: freshRepins },

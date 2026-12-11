@@ -4,6 +4,8 @@
 
 import { parseNullableFiniteNumber, isMultiStageHydrationJump, isRepinHydrationJump } from './math-hydration.mjs';
 
+const PINTEREST_CEILING_VALUE = 10000001;
+
 /**
  * In-memory trajectory sanitizer for Pin Dossier payloads.
  * Preserves authentic historical save/repin counts and computes clean daily save & repin velocity:
@@ -138,11 +140,15 @@ export function sanitizeDossierTrajectory(dossier) {
       });
     }
 
-    const isSaveCeiling = currSaves === 10000001 || (prevSaves === 10000001 && currSaves !== null && currSaves > 10000001);
-    const stepJump = (isSameDayStep && priorCalSnap && prevSaves === 0 && !priorCalJump)
+    const priorCalSaves = priorCalSnap ? parseNullableFiniteNumber(priorCalSnap.save_count) : null;
+    const isSaveCeiling = (currSaves !== null && currSaves >= PINTEREST_CEILING_VALUE)
+      || (prevSaves !== null && prevSaves >= PINTEREST_CEILING_VALUE);
+    const isPriorCalSaveCeiling = (currSaves !== null && currSaves >= PINTEREST_CEILING_VALUE)
+      || (priorCalSaves !== null && priorCalSaves >= PINTEREST_CEILING_VALUE);
+    const stepJump = (isSameDayStep && priorCalSnap && prevSaves === 0 && !priorCalJump && !isSaveCeiling)
       ? false
       : (isSaveCeiling || isMultiStageHydrationJump(prev, curr, stepOpts));
-    const isJump = stepJump || priorCalJump;
+    const isJump = stepJump || priorCalJump || isPriorCalSaveCeiling;
 
     const priorCalRepins = priorCalSnap ? parseNullableFiniteNumber(priorCalSnap.repin_count) : null;
     const existingRepinVel = parseNullableFiniteNumber(curr.daily_repin_velocity);
@@ -172,14 +178,13 @@ export function sanitizeDossierTrajectory(dossier) {
         curr.daily_save_velocity = 0;
       }
 
-      const priorCalSaves = priorCalSnap ? parseNullableFiniteNumber(priorCalSnap.save_count) : null;
       const priorCalAllowsVelocity = Boolean(
         priorCalSnap &&
         priorCalSaves !== null &&
         (priorCalSaves > 0 || (priorCalSaves === 0 && priorCalSnap.is_hydrated === true))
       );
       if (priorCalAllowsVelocity && currSaves !== null) {
-        const calDiff = (currSaves === 10000001 || (priorCalSaves === 10000001 && currSaves > 10000001))
+        const calDiff = isPriorCalSaveCeiling
           ? 0
           : Math.max(0, currSaves - priorCalSaves);
         curr.window_24h_delta = calDiff;
@@ -192,7 +197,9 @@ export function sanitizeDossierTrajectory(dossier) {
         curr.window_24h_velocity = curr.daily_save_velocity;
       }
 
-      const isRepinCeiling = currRepins === 10000001 || (prevRepins === 10000001 && currRepins !== null && currRepins > 10000001) || (priorCalRepins === 10000001 && currRepins !== null && currRepins > 10000001);
+      const isRepinCeiling = (currRepins !== null && currRepins >= PINTEREST_CEILING_VALUE)
+        || (prevRepins !== null && prevRepins >= PINTEREST_CEILING_VALUE)
+        || (priorCalRepins !== null && priorCalRepins >= PINTEREST_CEILING_VALUE);
       const isPriorCalRepinJump = priorCalSnap ? isRepinHydrationJump(priorCalSnap, curr, stepOpts) : false;
       const isPrevRepinJump = isRepinHydrationJump(prev, curr, stepOpts);
       if (currRepins === null) {
@@ -289,6 +296,11 @@ export function sanitizeDossierTrajectory(dossier) {
       nextCreative.delta_repins_24h = null;
     } else if (nextCreative._trajectoryStale24h) {
       nextCreative.daily_save_velocity = nextCreative.save_count === null && rawTrajVel === null && rawCreativeVel === null ? null : 0;
+    } else if (nextCreative.save_count !== null && nextCreative.save_count >= PINTEREST_CEILING_VALUE) {
+      nextCreative.daily_save_velocity = 0;
+      if (nextCreative.delta_saves_24h !== null && nextCreative.delta_saves_24h !== undefined) {
+        nextCreative.delta_saves_24h = 0;
+      }
     } else if (rawTrajVel === null && rawCreativeVel === null) {
       nextCreative.daily_save_velocity = null;
     } else {

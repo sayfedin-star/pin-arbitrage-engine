@@ -64,7 +64,7 @@ export async function runPhase1BWatchlistFullSweep(
     return { eligibleCount: 0, sweptCount: 0, stampedCount: 0, skippedCount: Math.max(0, (accounts?.length || 0)), errors: [] };
   }
 
-  console.log(`\n[*] [Phase 1B] Executing Zero-Cookie Full Sweep for ${dueAccounts.length} due watchlisted creator(s) (incremental=${incrementalDays}d)...`);
+  console.log(`\n[*] [Phase 1B] Executing Zero-Cookie Full Sweep for ${dueAccounts.length} due full_sweep creator(s) (incremental=${incrementalDays}d)...`);
   let sweptCount = 0;
   let stampedCount = 0;
   const errors = [];
@@ -113,9 +113,11 @@ export async function runPhase1BWatchlistFullSweep(
       const blockedStop = ['aborted', 'rate_limited', 'circuit_breaker_open'].includes(catalogRes?.stopped_reason);
       if (catalogRes?.ok !== false && !blockedStop) {
         sweptCount++;
+        const hasCampaignFullSweep = dueEntries.some((e) => e?.source === 'campaign_full_sweep');
         const stamped = await stampWatchlistCreatorSweepFn(targetSql, {
           username: cleanUser,
-          workspaceId
+          workspaceId,
+          ...(hasCampaignFullSweep ? { includeCampaignStamp: true } : {})
         });
         stampedCount += Array.isArray(stamped) ? stamped.length : 0;
       }

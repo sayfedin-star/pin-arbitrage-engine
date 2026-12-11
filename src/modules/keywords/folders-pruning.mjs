@@ -17,6 +17,10 @@ import {
   parsePositiveWorkspaceId
 } from '../workspaces/context.mjs';
 import {
+  buildWorkspacePinAdmissionAnchorsCteSql,
+  buildWorkspaceDailyVelocityLateralSql
+} from '../workspaces/workspace-velocity-sql.mjs';
+import {
   parseOptionalNonNegativeInt,
   parseOptionalBoolean
 } from './folders-crud-helpers.mjs';
@@ -129,33 +133,60 @@ export async function getPruningCandidates(sql, folderId, options = {}) {
   const resolvedMaxRepins = parseOptionalNonNegativeInt(maxRepins, 'max_repins');
   const resolvedSkipRising = parseOptionalBoolean(skip_rising_velocity !== undefined ? skip_rising_velocity : skipRisingVelocity, true);
 
+  const anchorsCteSql = buildWorkspacePinAdmissionAnchorsCteSql(sql, {
+    wid,
+    pinIdsCteName: 'candidate_pin_ids',
+    pinIdColumn: 'pin_id',
+    anchorCteName: 'ws_pin_anchors'
+  });
+  const velocityLateralSql = buildWorkspaceDailyVelocityLateralSql(sql, {
+    pinIdExpr: 'ump_v.pin_id',
+    umpAlias: 'ump_v',
+    anchorDateCol: 'pa.anchor_date',
+    lateralAlias: 'ws_vel'
+  });
+
   return await sql`
+    WITH candidate_rows AS MATERIALIZED (
+      SELECT
+        ksp.keyword_id, ksp.pin_id, ump.title, ump.image_url, ump.clean_domain AS domain,
+        ump.save_count, ump.repin_count, ksp.is_displaced,
+        ump.created_at_pinterest, tk.keyword, COALESCE(ksp.first_seen_at, i.added_at) AS folder_added_at
+      FROM keyword_folder_items i
+      JOIN tracked_keywords tk ON tk.id = i.keyword_id
+      JOIN keyword_serp_positions ksp
+        ON ksp.workspace_id = i.workspace_id AND ksp.keyword_id = i.keyword_id
+      JOIN universal_master_pins ump ON ump.pin_id = ksp.pin_id
+      WHERE i.folder_id = ${fid}
+        AND i.workspace_id = ${wid}
+        AND (${validKids.length === 0} OR i.keyword_id = ANY(${validKids}::int[]))
+        AND NOT EXISTS (
+          SELECT 1 FROM keyword_ignored_pins kip
+          WHERE kip.workspace_id = ${wid} AND kip.keyword_id = ksp.keyword_id AND kip.pin_id = ksp.pin_id
+        )
+        AND (
+          (${targetScope} = 'all') OR
+          (${targetScope} = 'displaced' AND ksp.is_displaced = TRUE) OR
+          (${targetScope} = 'active' AND ksp.is_displaced = FALSE)
+        )
+        AND (${resolvedMaxSaves === null} OR (ump.save_count IS NOT NULL AND ump.save_count <= ${resolvedMaxSaves}))
+        AND (${resolvedMaxRepins === null} OR (ump.repin_count IS NOT NULL AND ump.repin_count <= ${resolvedMaxRepins}))
+        AND (${resolvedMinPinAge === null} OR ${resolvedMinPinAge <= 0} OR (ump.created_at_pinterest IS NOT NULL AND ump.created_at_pinterest <= NOW() - (${resolvedMinPinAge} || ' days')::interval))
+        AND (${resolvedMinFolderAge === null} OR ${resolvedMinFolderAge <= 0} OR (COALESCE(ksp.first_seen_at, i.added_at) <= NOW() - (${resolvedMinFolderAge} || ' days')::interval))
+    ),
+    candidate_pin_ids AS (
+      SELECT DISTINCT pin_id FROM candidate_rows
+    ),
+    ${anchorsCteSql}
     SELECT
-      ksp.keyword_id, ksp.pin_id, ump.title, ump.image_url, ump.clean_domain AS domain,
-      ump.save_count, ump.repin_count, ump.daily_save_velocity, ksp.is_displaced,
-      ump.created_at_pinterest, tk.keyword, COALESCE(ksp.first_seen_at, i.added_at) AS folder_added_at
-    FROM keyword_folder_items i
-    JOIN tracked_keywords tk ON tk.id = i.keyword_id
-    JOIN keyword_serp_positions ksp
-      ON ksp.workspace_id = i.workspace_id AND ksp.keyword_id = i.keyword_id
-    JOIN universal_master_pins ump ON ump.pin_id = ksp.pin_id
-    WHERE i.folder_id = ${fid}
-      AND i.workspace_id = ${wid}
-      AND (${validKids.length === 0} OR i.keyword_id = ANY(${validKids}::int[]))
-      AND NOT EXISTS (
-        SELECT 1 FROM keyword_ignored_pins kip
-        WHERE kip.workspace_id = ${wid} AND kip.keyword_id = ksp.keyword_id AND kip.pin_id = ksp.pin_id
-      )
-      AND (
-        (${targetScope} = 'all') OR
-        (${targetScope} = 'displaced' AND ksp.is_displaced = TRUE) OR
-        (${targetScope} = 'active' AND ksp.is_displaced = FALSE)
-      )
-      AND (${resolvedMaxSaves === null} OR (ump.save_count IS NOT NULL AND ump.save_count <= ${resolvedMaxSaves}))
-      AND (${resolvedMaxRepins === null} OR (ump.repin_count IS NOT NULL AND ump.repin_count <= ${resolvedMaxRepins}))
-      AND (${resolvedMinPinAge === null} OR ${resolvedMinPinAge <= 0} OR (ump.created_at_pinterest IS NOT NULL AND ump.created_at_pinterest <= NOW() - (${resolvedMinPinAge} || ' days')::interval))
-      AND (${resolvedMinFolderAge === null} OR ${resolvedMinFolderAge <= 0} OR (COALESCE(ksp.first_seen_at, i.added_at) <= NOW() - (${resolvedMinFolderAge} || ' days')::interval))
-      AND (${!resolvedSkipRising} OR COALESCE(ump.daily_save_velocity, 0) <= 0);
+      cr.keyword_id, cr.pin_id, cr.title, cr.image_url, cr.domain,
+      cr.save_count, cr.repin_count, ws_vel.daily_save_velocity, cr.is_displaced,
+      cr.created_at_pinterest, cr.keyword, cr.folder_added_at
+    FROM candidate_rows cr
+    JOIN universal_master_pins ump_v ON ump_v.pin_id = cr.pin_id
+    LEFT JOIN ws_pin_anchors pa ON pa.pin_id = cr.pin_id
+    ${velocityLateralSql}
+    WHERE (${!resolvedSkipRising} OR COALESCE(ws_vel.daily_save_velocity, 0) <= 0);
   `;
 }
 

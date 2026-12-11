@@ -233,7 +233,11 @@ export async function getCompetitorBoards(sql, competitorId, {
               0::int AS follower_count,
               COALESCE(SUM(COALESCE(bps.save_count, 0)), 0)::bigint AS total_saves,
               COALESCE(SUM(COALESCE(bps.repin_count, 0)), 0)::bigint AS total_repins,
-              COALESCE(SUM(CASE WHEN pvg.pin_id IS NOT NULL THEN COALESCE(bps.delta_saves_24h, bps.daily_save_velocity, 0) ELSE 0 END), 0)::double precision AS gain_24h,
+              COALESCE(SUM(CASE
+                WHEN pvg.pin_id IS NOT NULL AND NOT COALESCE(pvg.has_save_ceiling, FALSE) AND COALESCE(bps.save_count, 0) < 10000001
+                  THEN COALESCE(bps.delta_saves_24h, bps.daily_save_velocity, 0)
+                ELSE 0
+              END), 0)::double precision AS gain_24h,
               MAX(bps.created_at_pinterest) AS last_pinned_at,
               MIN(bps.created_at_pinterest) AS board_created_at
             FROM board_pin_scope bps
@@ -248,7 +252,7 @@ export async function getCompetitorBoards(sql, competitorId, {
     effectiveFullSweep
       ? sql`
           WITH board_pin_scope AS MATERIALIZED (
-            SELECT cbp.board_id, cbp.pin_id, ump.delta_saves_24h, ump.daily_save_velocity
+            SELECT cbp.board_id, cbp.pin_id, ump.save_count, ump.delta_saves_24h, ump.daily_save_velocity
             FROM competitor_board_pins cbp
             JOIN universal_master_pins ump ON ump.pin_id = cbp.pin_id
             WHERE cbp.competitor_id = ${numericId}
@@ -257,7 +261,11 @@ export async function getCompetitorBoards(sql, competitorId, {
           board_24h_gains AS (
             SELECT
               cbp.board_id,
-              COALESCE(SUM(CASE WHEN pvg.pin_id IS NOT NULL THEN COALESCE(cbp.delta_saves_24h, cbp.daily_save_velocity, 0) ELSE 0 END), 0)::double precision AS gain_24h
+              COALESCE(SUM(CASE
+                WHEN pvg.pin_id IS NOT NULL AND NOT COALESCE(pvg.has_save_ceiling, FALSE) AND COALESCE(cbp.save_count, 0) < 10000001
+                  THEN COALESCE(cbp.delta_saves_24h, cbp.daily_save_velocity, 0)
+                ELSE 0
+              END), 0)::double precision AS gain_24h
             FROM board_pin_scope cbp
             LEFT JOIN pin_velocity_gate pvg ON pvg.pin_id = cbp.pin_id
             GROUP BY cbp.board_id

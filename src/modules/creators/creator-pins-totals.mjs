@@ -136,12 +136,16 @@ export async function fetchCreatorPinsFacetsAndTotals(sql, {
     WITH direct_pins AS MATERIALIZED (
       SELECT DISTINCT ON (pin_id) pin_id, board_name, clean_domain, save_count, ump_vel
       FROM (
-        SELECT cbp.pin_id, ump.board_name, ump.clean_domain, ump.save_count, ump.daily_save_velocity AS ump_vel, 0 AS src_priority
+        SELECT cbp.pin_id, ump.board_name, ump.clean_domain, ump.save_count,
+          CASE WHEN ump.save_count >= 10000001 OR (ump.save_count IS NOT NULL AND (ump.save_count - COALESCE(ump.delta_saves_24h, ROUND(ump.daily_save_velocity::numeric)::bigint, 0)) >= 10000001) THEN 0::double precision ELSE ump.daily_save_velocity END AS ump_vel,
+          0 AS src_priority
         FROM competitor_board_pins cbp
         JOIN universal_master_pins ump ON ump.pin_id = cbp.pin_id
         WHERE ${effectiveFullSweep} = TRUE AND cbp.competitor_id = ${numericId} AND ump.pin_id ~ '^[0-9]{10,30}$'
         UNION ALL
-        SELECT ump.pin_id, ump.board_name, ump.clean_domain, ump.save_count, ump.daily_save_velocity AS ump_vel, 1 AS src_priority
+        SELECT ump.pin_id, ump.board_name, ump.clean_domain, ump.save_count,
+          CASE WHEN ump.save_count >= 10000001 OR (ump.save_count IS NOT NULL AND (ump.save_count - COALESCE(ump.delta_saves_24h, ROUND(ump.daily_save_velocity::numeric)::bigint, 0)) >= 10000001) THEN 0::double precision ELSE ump.daily_save_velocity END AS ump_vel,
+          1 AS src_priority
         FROM universal_master_pins ump
         WHERE ump.pin_id ~ '^[0-9]{10,30}$'
           AND ${visibleUmpSql}
@@ -163,7 +167,8 @@ export async function fetchCreatorPinsFacetsAndTotals(sql, {
       ORDER BY pin_id, src_priority ASC
     ),
     curator_pins AS MATERIALIZED (
-      SELECT ump.pin_id, ump.save_count, ump.daily_save_velocity AS ump_vel
+      SELECT ump.pin_id, ump.save_count,
+        CASE WHEN ump.save_count >= 10000001 OR (ump.save_count IS NOT NULL AND (ump.save_count - COALESCE(ump.delta_saves_24h, ROUND(ump.daily_save_velocity::numeric)::bigint, 0)) >= 10000001) THEN 0::double precision ELSE ump.daily_save_velocity END AS ump_vel
       FROM universal_master_pins ump
       WHERE ${primaryDomain} <> ''
         AND ump.pin_id ~ '^[0-9]{10,30}$'

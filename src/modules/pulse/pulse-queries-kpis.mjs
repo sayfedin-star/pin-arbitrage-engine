@@ -86,12 +86,16 @@ export function buildPulseWorkspaceVelocitySql(
             CASE
               WHEN COUNT(*) < 2
                 OR MAX(t3.recorded_date) <= MIN(t3.recorded_date)
-                OR (ARRAY_AGG(t3.save_count ORDER BY t3.recorded_date DESC))[1] = 10000001
-                OR ((ARRAY_AGG(t3.save_count ORDER BY t3.recorded_date ASC))[1] = 0
+                THEN NULL::bigint
+              WHEN (ARRAY_AGG(t3.save_count ORDER BY t3.recorded_date DESC))[1] >= 10000001
+                OR (ARRAY_AGG(t3.save_count ORDER BY t3.recorded_date ASC))[1] >= 10000001
+                OR BOOL_OR(t3.save_count >= 10000001)
+                THEN 0::bigint
+              WHEN ((ARRAY_AGG(t3.save_count ORDER BY t3.recorded_date ASC))[1] = 0
                     AND (ARRAY_AGG(t3.save_count ORDER BY t3.recorded_date DESC))[1] >= 100)
                 OR ((ARRAY_AGG(t3.save_count ORDER BY t3.recorded_date ASC))[1] = 0
                     AND COALESCE((ARRAY_AGG(t3.is_hydrated ORDER BY t3.recorded_date ASC))[1], FALSE) = FALSE)
-                THEN NULL::bigint
+                THEN 0::bigint
               ELSE LEAST(
                 75000::bigint,
                 GREATEST(
