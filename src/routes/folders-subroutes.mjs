@@ -27,7 +27,7 @@ import { dispatchOrRunTaxonomySync } from '../../scripts/lib/taxonomy-harvester-
 import { normalizePinterestUsername, toSafePrimitiveString } from '../domain/normalizers.mjs';
 import { assertKeywordsInWorkspace } from '../modules/keywords/service.mjs';
 import { assertCompetitorInWorkspace } from '../modules/creators/competitors-crud.mjs';
-import { assertFolderInWorkspace } from '../modules/workspaces/context.mjs';
+import { assertFolderInWorkspace, getWorkspaceSettings, normalizeTaxonomyInteractiveSyncLimit } from '../modules/workspaces/context.mjs';
 import {
   parseStrictPositiveInt,
   parseStrictPositiveIntList
@@ -317,16 +317,26 @@ export function registerFolderEntitySubroutes(app, { invalidateFolderCrossCaches
   });
 
   // 9. Campaign 6-Surface Taxonomy & Intelligence Engine: /api/folders/:id/taxonomy*
+  const parseOptionalBool = (v) => {
+    if (v === null || v === undefined || v === '') return null;
+    const s = String(v).trim().toLowerCase();
+    if (s === 'true' || s === '1') return true;
+    if (s === 'false' || s === '0') return false;
+    return null;
+  };
+
   app.get('/api/folders/:id/taxonomy', async (request) => {
     const { sql, workspaceId, searchParams } = request.paeApi;
     const own = await requireOwnedFolder(sql, request.params?.id, workspaceId);
     if (!own.ok) return own.response;
     const refresh = searchParams.get('refresh') === 'true' || searchParams.get('force') === 'true';
-    const includeAll = searchParams.get('include_all') !== 'false';
+    const includeAll = searchParams.get('include_all') === 'true';
+    const includeRelated = parseOptionalBool(searchParams.get('include_related'));
     try {
       const payload = await getCampaignTaxonomyIntelligence(sql, own.folderId, {
         workspaceId,
         surface: searchParams.get('surface') || 'all',
+        includeRelated,
         tree: searchParams.get('tree') || '',
         q: searchParams.get('q') || '',
         sort: searchParams.get('sort') || 'velocity',
@@ -347,6 +357,7 @@ export function registerFolderEntitySubroutes(app, { invalidateFolderCrossCaches
     const own = await requireOwnedFolder(sql, request.params?.id, workspaceId);
     if (!own.ok) return own.response;
     const refresh = searchParams.get('refresh') === 'true' || searchParams.get('force') === 'true';
+    const includeRelated = parseOptionalBool(searchParams.get('include_related'));
     const rawTags = typeof searchParams.getAll === 'function'
       ? searchParams.getAll('tags').flatMap((v) => String(v || '').split(/[|,]+/))
       : String(searchParams.get('tags') || '').split(/[|,]+/);
@@ -354,6 +365,7 @@ export function registerFolderEntitySubroutes(app, { invalidateFolderCrossCaches
       const payload = await getCampaignTaxonomyPins(sql, own.folderId, {
         workspaceId,
         surface: searchParams.get('surface') || 'all',
+        includeRelated,
         tags: rawTags.map((s) => s.trim()).filter(Boolean),
         tree: searchParams.get('tree') || '',
         mode: searchParams.get('mode') || 'all',
@@ -375,13 +387,18 @@ export function registerFolderEntitySubroutes(app, { invalidateFolderCrossCaches
     if (!own.ok) return own.response;
     const body = await request.json().catch(() => ({}));
     try {
+      const wsSettings = await getWorkspaceSettings(sql, workspaceId);
+      const interactiveCap = normalizeTaxonomyInteractiveSyncLimit(wsSettings?.taxonomy_interactive_sync_limit, 5000);
+      const effectiveBody = (body && typeof body === 'object' && !Array.isArray(body) && body.max_terms === undefined && body.maxTerms === undefined)
+        ? { ...body, max_terms: interactiveCap }
+        : body;
       const res = await dispatchOrRunTaxonomySync(sql, {
         mode: 'campaign_sync',
         workspaceId,
         folderId: own.folderId,
-        body,
+        body: effectiveBody,
         env,
-        directMaxTermsCap: 100
+        directMaxTermsCap: interactiveCap
       });
       if (res.circuitBreaker) return sendPinterestCircuitBreakerResponse(res.circuitBreaker, reply);
       if (res.status === 200) await invalidateFolderCrossCaches(workspaceId, own.folderId);

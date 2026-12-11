@@ -1,11 +1,10 @@
 /**
- * Dedicated Campaign Folders, Newborn Inbox & Crossover Studio UI (src/ui/folders/index.mjs)
+ * Dedicated Campaign Folders & Crossover Studio UI (src/ui/folders/index.mjs)
  */
 
 import { renderAppSidebar } from '../app-sidebar.mjs';
 import { renderCampaignWorkspaceHeader } from '../campaign-workspace-header.mjs';
 import { getFoldersCrossoverTableHtml } from './folders-crossover-table.mjs';
-import { getFoldersInboxViewHtml } from './folders-inbox-view.mjs';
 import { getFoldersPromotedViewHtml } from './folders-promoted-view.mjs';
 import { getFoldersTaxonomyViewHtml } from './folders-taxonomy-view.mjs';
 import { getFoldersSettingsViewHtml } from './folders-settings-view.mjs';
@@ -36,23 +35,22 @@ export function getCampaignFoldersPageHtml(folderId = '', initialRoom = '') {
   const cleanRoom = String(initialRoom || '').trim().toLowerCase();
   const activeRoom = cleanRoom === 'settings'
     ? 'settings'
-    : (cleanRoom === 'inbox'
-      ? 'inbox'
-      : (cleanRoom === 'taxonomy'
-        ? 'taxonomy'
-        : ((cleanRoom === 'promoted' || cleanRoom === 'promoted-ads') ? 'promoted' : 'crossover')));
+    : (cleanRoom === 'taxonomy'
+      ? 'taxonomy'
+      : ((cleanRoom === 'promoted' || cleanRoom === 'promoted-ads') ? 'promoted' : 'crossover'));
+  const initialScope = cleanRoom === 'inbox' ? 'newborn_only' : '';
 
   const pageTitle = activeRoom === 'settings'
     ? 'Campaign Settings & Pruning | Pin Arbitrage Engine'
-    : (activeRoom === 'inbox'
-      ? 'Campaign Newborn Inbox | Pin Arbitrage Engine'
-      : (activeRoom === 'taxonomy'
-        ? 'Campaign Taxonomy & Intelligence | Pin Arbitrage Engine'
-        : (activeRoom === 'promoted'
-          ? 'Campaign Promoted Ads | Pin Arbitrage Engine'
-          : 'Campaigns & Crossover Studio | Pin Arbitrage Engine')));
+    : (activeRoom === 'taxonomy'
+      ? 'Campaign Taxonomy & Intelligence | Pin Arbitrage Engine'
+      : (activeRoom === 'promoted'
+        ? 'Campaign Promoted Ads | Pin Arbitrage Engine'
+        : 'Campaigns & Crossover Studio | Pin Arbitrage Engine'));
 
-  const initRoomArg = activeRoom !== 'crossover' ? `, '${activeRoom}'` : '';
+  const initRoomArg = cleanRoom === 'inbox'
+    ? `, 'inbox'`
+    : (activeRoom !== 'crossover' ? `, '${activeRoom}'` : '');
 
   return `<!DOCTYPE html>
 <html lang="en">
@@ -65,7 +63,7 @@ ${renderSharedDocumentHead({
 </head>
 <body x-cloak class="bg-slate-50 dark:bg-slate-950 text-slate-900 dark:text-slate-100 min-h-screen antialiased flex flex-col font-sans transition-colors duration-150" x-data="foldersApp('${safeFolderId}'${initRoomArg})">
 
-  ${renderAppSidebar({ activeNav: 'folders', refreshHandler: "activeFolderId ? (currentRoom === 'inbox' ? loadNewbornInbox(false) : (currentRoom === 'promoted' ? loadPromotedAds(true) : (currentRoom === 'taxonomy' ? fetchCampaignTaxonomy({ resetPage: false }) : loadActiveFolder(true)))) : loadFolders()" })}
+  ${renderAppSidebar({ activeNav: 'folders', refreshHandler: "activeFolderId ? (currentRoom === 'promoted' ? loadPromotedAds(true) : (currentRoom === 'taxonomy' ? fetchCampaignTaxonomy({ resetPage: false }) : loadActiveFolder(true))) : loadFolders()" })}
 
   <!-- Main View (Offset for Unified Desktop Sidebar) -->
   <main id="main-content" class="flex-1 min-h-screen p-4 sm:p-6 lg:p-8 space-y-6 max-w-full overflow-x-hidden transition-all duration-300 ease-in-out" :class="isSidebarCollapsed ? 'md:!ml-20' : 'md:ml-64 lg:ml-72'">
@@ -78,7 +76,7 @@ ${renderSharedDocumentHead({
           </div>
           <div>
             <h2 class="text-lg sm:text-xl font-bold tracking-tight text-slate-900 dark:text-slate-100">Campaigns</h2>
-            <p class="text-xs text-slate-500 dark:text-slate-400 mt-0.5">Multi-keyword topic clusters, crossover intelligence, and discovery inboxes</p>
+            <p class="text-xs text-slate-500 dark:text-slate-400 mt-0.5">Multi-keyword topic clusters, crossover intelligence, and newborn breakouts</p>
           </div>
         </div>
 
@@ -111,7 +109,7 @@ ${renderSharedDocumentHead({
 
   ${compactHtmlFragment(getFoldersModalsHtml())}
 
-${renderPageBootstrapScript({ folderId: safeFolderId, initialRoom: activeRoom })}
+${renderPageBootstrapScript({ folderId: safeFolderId, initialRoom: activeRoom, ...(initialScope ? { initialScope } : {}) })}
 ${renderClientJsScriptTag('folders')}
 </body>
 </html>`;
@@ -124,13 +122,11 @@ function getFoldersStudioViewHtml({ activeRoom = 'crossover', safeFolderId = '' 
       <!-- Shared Campaign Workspace Header -->
       ${renderCampaignWorkspaceHeader({ activeRoom, folderId: safeFolderId, mode: 'spa' })}
 
-      <!-- Room 1 Content (Overview Crossover, Newborn Inbox, Promoted Ads & Taxonomy Studio) -->
+      <!-- Room 1 Content (Overview Crossover, Promoted Ads & Taxonomy Studio) -->
       <div x-show="currentRoom !== 'settings'" class="flex flex-col gap-6">
-        <div x-show="currentRoom !== 'inbox' && currentRoom !== 'promoted' && currentRoom !== 'taxonomy'" class="flex flex-col gap-6">
+        <div x-show="currentRoom !== 'promoted' && currentRoom !== 'taxonomy'" class="flex flex-col gap-6">
 ${getFoldersCrossoverTableHtml()}
         </div>
-
-${getFoldersInboxViewHtml()}
 
 ${getFoldersPromotedViewHtml()}
 
@@ -239,9 +235,6 @@ function getFoldersHubViewHtml() {
                 <i data-lucide="arrow-right" class="w-3 h-3" aria-hidden="true"></i>
               </a>
               <div class="flex items-center gap-1">
-                <a :href="'/campaigns/' + f.id + '/inbox'" aria-label="Open Newborn Inbox" class="inline-flex items-center justify-center w-7 h-7 rounded-lg text-slate-600 hover:text-slate-900 hover:bg-slate-100 dark:text-slate-300 dark:hover:text-slate-100 dark:hover:bg-slate-800 transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-slate-500" title="Newborn Inbox">
-                  <i data-lucide="inbox" class="w-3.5 h-3.5" aria-hidden="true"></i>
-                </a>
                 <a :href="'/campaigns/' + f.id + '/keywords'" aria-label="Open Campaign Keywords" class="inline-flex items-center justify-center w-7 h-7 rounded-lg text-slate-600 hover:text-slate-900 hover:bg-slate-100 dark:text-slate-300 dark:hover:text-slate-100 dark:hover:bg-slate-800 transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-slate-500" title="Keywords">
                   <i data-lucide="search" class="w-3.5 h-3.5" aria-hidden="true"></i>
                 </a>

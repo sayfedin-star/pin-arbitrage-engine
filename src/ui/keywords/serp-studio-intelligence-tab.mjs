@@ -7,9 +7,8 @@
  * Row 5: Page-1 Freshness & Saves Benchmarks (inline Top 10/Page 1/All Active + folded Format/Linkless footer) | Domain & Creator Dominance
  */
 import { compactHtmlFragment } from '../shared-head.mjs';
-import { renderVisualAnnotationsMatrixHtml } from '../shared/visual-annotations-matrix-view.mjs';
+import { renderTaxonomyStudioHtml } from '../shared/taxonomy-studio-view.mjs';
 import { renderIntelTrendsAndAudienceRow, renderIntelPopularPinsRow } from './serp-studio-intel-trends-row.mjs';
-import { renderIntelTaxonomyExplorerRow } from './serp-studio-intel-explorer-row.mjs';
 
 const CARD = 'p-5 rounded-2xl kw-w space-y-4';
 const DOM_ROW = 'p-2.5 rounded-xl kw-s flex items-center justify-between gap-3 text-xs';
@@ -20,9 +19,7 @@ export function renderSerpStudioIntelligenceTab() {
 
 ${renderIntelTrendsAndAudienceRow()}
 
-${renderIntelTaxonomyExplorerRow()}
-
-${renderVisualAnnotationsMatrixHtml({ id: 'keyword-taxonomy-visual-matrix', useKwClasses: true })}
+${renderTaxonomyStudioHtml({ context: 'keyword' })}
 
 ${renderIntelPopularPinsRow()}
 

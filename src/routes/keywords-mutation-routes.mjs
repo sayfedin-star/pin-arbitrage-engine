@@ -16,6 +16,7 @@ import {
   parseStrictPositiveIntList,
   reapOrphanedKeywordsAfterUnlink
 } from '../modules/workspaces/entity-lifecycle.mjs';
+import { launchManualRelatedSeedDeep } from '../modules/related-pins/seed-deep-dispatch.mjs';
 import { jsonResponse, isValidPinId, invalidateWorkspaceEdgeCache, redactSecrets } from '../http/security-and-response.mjs';
 
 export function registerKeywordMutationSubroutes(app, { invalidateKeywordMutationCaches, handleKeywordScopedErr }) {
@@ -274,5 +275,51 @@ export function registerKeywordMutationSubroutes(app, { invalidateKeywordMutatio
       success: true, deleted: deletedCount > 0, keyword_id: keywordId, pin_id: pinId,
       message: `Pin ${pinId} manually removed and tombstoned for keyword #${keywordId}.`
     }, 200);
+  });
+
+  // 8. POST /api/keywords/:keywordId/related-pins/crawl (Keyword Studio Bulk Toolbar -> Wave-1 SSOT)
+  app.post('/api/keywords/:keywordId/related-pins/crawl', async (request) => {
+    const { sql, workspaceId, env } = request.paeApi;
+    const keywordId = parseStrictPositiveInt(request.params?.keywordId);
+    if (!keywordId) {
+      return jsonResponse({ success: false, error: 'BAD_REQUEST', message: 'Valid positive integer keywordId is required.' }, 400, -1);
+    }
+    const body = await request.json().catch(() => ({}));
+    const rawList = Array.isArray(body?.pin_ids) ? body.pin_ids : (body?.pin_id ? [body.pin_id] : []);
+    if (rawList.length === 0 || rawList.length > 250 || rawList.some((id) => (typeof id !== 'string' && typeof id !== 'number') || !isValidPinId(String(id).trim()))) {
+      return jsonResponse({
+        success: false,
+        error: 'BAD_REQUEST',
+        message: 'Provide pin_ids (1 to 250 valid numeric Snowflake identifiers).'
+      }, 400, -1);
+    }
+    const cleanPinIds = Array.from(new Set(rawList.map((id) => String(id).trim()))).sort((a, b) => a.localeCompare(b));
+    const rawFolderId = body?.folder_id ?? body?.folderId ?? null;
+    const folderId = rawFolderId !== null && rawFolderId !== undefined && rawFolderId !== '' ? parseStrictPositiveInt(rawFolderId) : null;
+    if (rawFolderId !== null && rawFolderId !== undefined && rawFolderId !== '' && !folderId) {
+      return jsonResponse({ success: false, error: 'BAD_REQUEST', message: 'Valid positive integer folder_id is required.' }, 400, -1);
+    }
+    try {
+      await assertKeywordInWorkspace(sql, keywordId, workspaceId);
+      const result = await launchManualRelatedSeedDeep(sql, {
+        workspaceId,
+        folderId,
+        pinIds: cleanPinIds,
+        maxPages: body?.max_pages ?? body?.maxPages ?? 20,
+        forceRecrawl: Boolean(body?.force_recrawl ?? body?.forceRecrawl ?? body?.force),
+        sourceType: 'manual',
+        env
+      });
+      if (!result?.ok) {
+        return jsonResponse({
+          success: false,
+          error: result?.error || 'DISPATCH_FAILED',
+          message: redactSecrets(result?.message || 'Failed to dispatch Related Pins Fleet.')
+        }, result?.status || 502, -1);
+      }
+      return jsonResponse({ success: true, keyword_id: keywordId, ...result }, 202, -1);
+    } catch (err) {
+      return handleKeywordScopedErr(err);
+    }
   });
 }

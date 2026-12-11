@@ -5,11 +5,46 @@ const HDR_ICON = 'inline-flex items-center justify-center w-8 h-8 rounded-xl kw-
 const HDR_BTN = 'px-3.5 py-2 rounded-xl text-xs font-semibold kw-btn inline-flex items-center gap-1.5 kw-rf';
 
 export function renderSerpStudioHeader() {
-  return `      <div class="flex items-center justify-between">
-        <button type="button" @click="switchToDashboard()" class="px-3.5 py-2 rounded-xl text-xs font-semibold kw-btn inline-flex items-center gap-2 shadow-xs kw-rf">
-          <i data-lucide="arrow-left" class="w-4 h-4 kw-m" aria-hidden="true"></i>
-          <span x-text="activeFolderId ? ('Back to ' + decodeText(activeFolder?.name || ('Campaign #' + activeFolderId)) + ' Keywords') : 'Back to Keywords'">Back to Keywords</span>
-        </button>
+  return `      <div class="flex items-center justify-between flex-wrap gap-2">
+        <div class="flex items-center gap-2 flex-wrap">
+          <button type="button" @click="switchToDashboard()" class="px-3.5 py-2 rounded-xl text-xs font-semibold kw-btn inline-flex items-center gap-2 shadow-xs kw-rf">
+            <i data-lucide="arrow-left" class="w-4 h-4 kw-m" aria-hidden="true"></i>
+            <span x-text="activeFolderId ? ('Back to ' + decodeText(activeFolder?.name || ('Campaign #' + activeFolderId)) + ' Keywords') : 'Back to Keywords'">Back to Keywords</span>
+          </button>
+
+          <!-- Compact Searchable Switch Keyword Selector (all workspace/campaign keywords -> canonical /keywords/:slug) -->
+          <div class="relative" @click.outside="isKeywordSwitcherOpen = false" @keydown.escape.window="isKeywordSwitcherOpen = false">
+            <button type="button" @click="isKeywordSwitcherOpen = !isKeywordSwitcherOpen; if(isKeywordSwitcherOpen){ $nextTick(() => $refs.kwSwitchInput?.focus()); }"
+                    aria-haspopup="listbox" :aria-expanded="isKeywordSwitcherOpen" aria-label="Switch keyword"
+                    class="px-3 py-2 rounded-xl text-xs font-semibold kw-btn inline-flex items-center gap-2 shadow-xs kw-rf">
+              <i data-lucide="arrow-left-right" class="w-3.5 h-3.5 kw-m" aria-hidden="true"></i>
+              <span>Switch Keyword</span>
+              <span class="px-1.5 py-0.2 rounded-full text-[10px] kw-p kw-n" x-text="(keywords || []).length">0</span>
+              <i data-lucide="chevron-down" class="w-3.5 h-3.5 kw-m transition-transform" :class="isKeywordSwitcherOpen ? 'rotate-180' : ''" aria-hidden="true"></i>
+            </button>
+            <div x-show="isKeywordSwitcherOpen" x-cloak class="absolute left-0 mt-2 w-72 max-w-full kw-s rounded-2xl shadow-xl z-50 p-2 space-y-2">
+              <div class="relative">
+                <i data-lucide="search" class="w-3.5 h-3.5 kw-m absolute left-2.5 top-1/2 -translate-y-1/2 pointer-events-none" aria-hidden="true"></i>
+                <input x-ref="kwSwitchInput" type="search" x-model="keywordSwitcherQuery" aria-label="Filter keywords to switch" placeholder="Filter all keywords..."
+                       class="w-full pl-8 pr-2.5 py-1.5 rounded-xl kw-inp text-xs kw-rf">
+              </div>
+              <div class="max-h-72 overflow-y-auto space-y-0.5" role="listbox" aria-label="Tracked keywords">
+                <template x-for="kw in switchKeywordMatches" :key="kw.id">
+                  <a :href="getCanonicalKeywordHref(kw)" @click="onKeywordLinkClick($event, kw)"
+                     role="option" :aria-selected="String(selectedKeyword?.id) === String(kw.id)"
+                     class="px-2.5 py-2 rounded-xl text-xs font-medium hover:bg-slate-100 dark:hover:bg-slate-800 flex items-center justify-between gap-2 transition kw-rf"
+                     :class="String(selectedKeyword?.id) === String(kw.id) ? 'kw-pri font-semibold' : 'kw-i'">
+                    <span class="truncate capitalize" x-text="decodeText(kw.keyword)"></span>
+                    <span class="text-[10px] kw-n opacity-75 shrink-0" x-text="getKeywordTotalPins(kw) + ' pins'"></span>
+                  </a>
+                </template>
+                <template x-if="switchKeywordMatches.length === 0">
+                  <div class="px-3 py-4 text-center text-xs kw-m">No matching keywords found.</div>
+                </template>
+              </div>
+            </div>
+          </div>
+        </div>
         <span class="text-xs kw-n kw-m">SERP Studio</span>
       </div>
 
@@ -149,13 +184,13 @@ export function renderSerpStudioHeader() {
              class="absolute left-0 right-0 top-full mt-2 z-50 kw-s rounded-2xl shadow-xl p-2.5 space-y-2 max-h-96 overflow-y-auto">
           <template x-if="omnibarTrackedMatches.length > 0">
             <div class="space-y-1">
-              <div class="px-2.5 py-1 text-[10px] font-semibold uppercase tracking-wider kw-m kw-n flex items-center justify-between"><span>Tracked Keywords</span><span>Open</span></div>
+              <div class="px-2.5 py-1 text-[10px] font-semibold uppercase tracking-wider kw-m kw-n flex items-center justify-between"><span>Tracked Keywords</span><span x-text="omnibarTrackedMatches.length + ' total'"></span></div>
               <template x-for="kw in omnibarTrackedMatches" :key="kw.id">
-                <div @click="selectKeyword(kw); isOmnibarDropdownOpen = false; omnibarQuery = '';" tabindex="0" role="button" @keydown.enter.prevent="selectKeyword(kw); isOmnibarDropdownOpen = false; omnibarQuery = '';" @keydown.space.prevent="selectKeyword(kw); isOmnibarDropdownOpen = false; omnibarQuery = '';"
-                     class="px-2.5 py-2 rounded-xl text-xs font-medium kw-i hover:bg-slate-100 dark:hover:bg-slate-800 cursor-pointer flex items-center justify-between transition kw-rf">
-                  <div class="flex items-center gap-2"><i data-lucide="check-circle" class="w-3.5 h-3.5 kw-m" aria-hidden="true"></i><span class="capitalize" x-text="decodeText(kw.keyword)"></span></div>
-                  <span class="text-[10px] kw-m kw-n" x-text="getKeywordTotalPins(kw) + ' pins'"></span>
-                </div>
+                <a :href="getCanonicalKeywordHref(kw)" @click="onKeywordLinkClick($event, kw, true)"
+                   class="px-2.5 py-2 rounded-xl text-xs font-medium kw-i hover:bg-slate-100 dark:hover:bg-slate-800 cursor-pointer flex items-center justify-between transition kw-rf">
+                  <div class="flex items-center gap-2 min-w-0"><i data-lucide="check-circle" class="w-3.5 h-3.5 kw-m shrink-0" aria-hidden="true"></i><span class="capitalize truncate" x-text="decodeText(kw.keyword)"></span></div>
+                  <span class="text-[10px] kw-m kw-n shrink-0" x-text="getKeywordTotalPins(kw) + ' pins'"></span>
+                </a>
               </template>
             </div>
           </template>

@@ -129,7 +129,7 @@ export function getFoldersSettingsViewHtml() {
                 <div class="flex items-center justify-between gap-3">
                   <div>
                     <label for="room5-switch-newborn" class="text-xs font-semibold text-slate-900 dark:text-slate-100 cursor-pointer">2. Newborn Discovery Crawl</label>
-                    <p class="text-[11px] text-slate-500 dark:text-slate-400">Discover newly uploaded pins across surfaces and stage them into Newborn Inbox.</p>
+                    <p class="text-[11px] text-slate-500 dark:text-slate-400">Discover newly uploaded pins across surfaces and surface them directly in Campaign Overview and Keyword Studio.</p>
                   </div>
                   <label class="relative inline-flex items-center cursor-pointer shrink-0">
                     <input id="room5-switch-newborn" type="checkbox" aria-label="Enable Newborn Discovery Crawl" x-model="folderSettings.newborn_crawl_enabled" class="sr-only peer">

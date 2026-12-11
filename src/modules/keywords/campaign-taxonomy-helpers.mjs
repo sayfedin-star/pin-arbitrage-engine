@@ -76,37 +76,43 @@ export function sanitizeFallbackDomain(rawDomain) {
 
 export function resolveTaxonomyPinProvenance(r) {
   const surfaces = Array.isArray(r?.surfaces) ? r.surfaces : [];
-  const isActive = surfaces.includes('active_serp') || surfaces.includes('serp');
+  const isOrganic = surfaces.includes('organic_serp') || surfaces.includes('active_serp') || surfaces.includes('serp');
   const isVault = surfaces.includes('vault');
   const isNewborn = surfaces.includes('newborn');
   const isRelated = surfaces.includes('related');
+  const isCreator = surfaces.includes('creators');
+  const isPromoted = surfaces.includes('promoted_ads');
   const rawAuth = toNullableNumber(r?.active_rank_position ?? r?.rank_position);
   const rawGuest = toNullableNumber(r?.active_guest_rank_position ?? r?.guest_rank_position);
   const rawDisplaced = toNullableNumber(r?.displaced_rank);
-  const allowActiveRank = isActive || (!isVault && !isNewborn && !isRelated && surfaces.length === 0);
+  const allowActiveRank = isOrganic || (!isVault && !isNewborn && !isRelated && !isCreator && !isPromoted && surfaces.length === 0);
   const activeAuthRank = allowActiveRank && rawAuth !== null && rawAuth > 0 ? Math.trunc(rawAuth) : null;
   const activeGuestRank = allowActiveRank && rawGuest !== null && rawGuest > 0 ? Math.trunc(rawGuest) : null;
-  const displacedRank = isVault && rawDisplaced !== null && rawDisplaced > 0 ? Math.trunc(rawDisplaced) : null;
+  const displacedRank = (isVault || isOrganic) && activeAuthRank === null && activeGuestRank === null && rawDisplaced !== null && rawDisplaced > 0 ? Math.trunc(rawDisplaced) : null;
 
   let surfaceBadge;
-  if (isActive || activeAuthRank !== null || activeGuestRank !== null) {
-    if (activeAuthRank !== null && activeGuestRank !== null && activeAuthRank !== activeGuestRank) {
-      surfaceBadge = `#${activeAuthRank} · G#${activeGuestRank}`;
-    } else if (activeAuthRank !== null) {
-      surfaceBadge = `#${activeAuthRank}`;
-    } else if (activeGuestRank !== null) {
-      surfaceBadge = `Guest #${activeGuestRank}`;
-    } else {
-      surfaceBadge = 'Active SERP';
-    }
+  if (activeAuthRank !== null && activeGuestRank !== null && activeAuthRank !== activeGuestRank) {
+    surfaceBadge = `#${activeAuthRank} · G#${activeGuestRank}`;
+  } else if (activeAuthRank !== null) {
+    surfaceBadge = `#${activeAuthRank}`;
+  } else if (activeGuestRank !== null) {
+    surfaceBadge = `Guest #${activeGuestRank}`;
+  } else if (displacedRank !== null) {
+    surfaceBadge = `Vault · Was #${displacedRank}`;
+  } else if (isOrganic) {
+    surfaceBadge = 'Organic SERP';
   } else if (isVault) {
-    surfaceBadge = displacedRank !== null ? `Vault · Was #${displacedRank}` : 'Vault';
+    surfaceBadge = 'Vault';
   } else if (isNewborn) {
     surfaceBadge = 'Newborn';
   } else if (isRelated) {
     surfaceBadge = 'Related';
+  } else if (isCreator) {
+    surfaceBadge = 'Creator';
+  } else if (isPromoted) {
+    surfaceBadge = 'Promoted Ad';
   } else {
-    surfaceBadge = 'Tracked';
+    surfaceBadge = 'Organic SERP';
   }
   return {
     surfaces,

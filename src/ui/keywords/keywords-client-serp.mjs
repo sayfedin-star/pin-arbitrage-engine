@@ -18,6 +18,20 @@ export function getKeywordsClientSerpMembers() {
           } catch (_) {}
         },
         switchToSerpStudio(kw) { if (!kw) return; this.viewModeLevel = 'serp_studio'; this.selectKeyword(kw, true); },
+        navigateToKeyword(kw) {
+          if (!kw) return;
+          this.isKeywordSwitcherOpen = false;
+          this.keywordSwitcherQuery = '';
+          this.viewModeLevel = 'serp_studio';
+          this.selectKeyword(kw, true);
+        },
+        onKeywordLinkClick(ev, kw, closeOmnibar = false) {
+          if (!kw) return;
+          if (ev && (ev.metaKey || ev.ctrlKey || ev.shiftKey || ev.altKey || (ev.button !== undefined && ev.button !== 0))) return;
+          if (ev && typeof ev.preventDefault === 'function') ev.preventDefault();
+          if (closeOmnibar) { this.isOmnibarDropdownOpen = false; this.omnibarQuery = ''; }
+          this.navigateToKeyword(kw);
+        },
         setSerpScope(rawScope) {
           const norm = String(rawScope || 'all').trim().toLowerCase();
           const mapped = norm === 'guest_gems' ? 'guest_only' : norm;
@@ -93,10 +107,9 @@ export function getKeywordsClientSerpMembers() {
 
           if (updateHistory) {
             try {
-              const slug = String(kw.keyword || '').trim().toLowerCase().replace(/[^a-z0-9]+/g, '-').replace(/^-|-$/g, '');
-              const url = this.activeFolderId
-                ? ('/campaigns/' + encodeURIComponent(this.activeFolderId) + '/keywords?q=' + encodeURIComponent(slug))
-                : ('/keywords/' + encodeURIComponent(slug));
+              const url = typeof this.getCanonicalKeywordHref === 'function'
+                ? this.getCanonicalKeywordHref(kw)
+                : ('/keywords/' + encodeURIComponent(String(kw.keyword || '').trim().toLowerCase().replace(/[^a-z0-9]+/g, '-').replace(/^-|-$/g, '')));
               window.history.pushState({ keywordId: kw.id }, '', url);
             } catch (_) {}
           }

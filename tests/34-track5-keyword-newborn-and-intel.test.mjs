@@ -15,7 +15,7 @@
 import { describe, it } from 'node:test';
 import assert from 'node:assert/strict';
 
-import { resolveKeywordNewbornUtcWindow } from '../src/modules/newborn/keyword-newborn-service.mjs';
+import { resolveKeywordNewbornUtcWindow, listKeywordNewbornPins } from '../src/modules/newborn/keyword-newborn-service.mjs';
 import { upsertStagedCandidatesBatch } from '../src/modules/newborn/harvester-db.mjs';
 import { finalizeHarvestPipeline } from '../src/modules/newborn/harvester-finalize.mjs';
 import { clearNewbornInflightRunsForTest } from '../src/modules/newborn/run-queue.mjs';
@@ -403,5 +403,20 @@ describe('34. Track 5 — SERP Intelligence V6 Bento & Trends Popular Pins Colla
     assert.deepEqual(trRes.collage_images, ['https://i.pinimg.com/736x/aa/bb/cc/soup.jpg']);
     assert.equal(trRes.effective_popular_pins.length, 1);
     assert.deepEqual([trRes.effective_popular_pins[0].pin_id, trRes.effective_popular_pins[0].source, trRes.effective_popular_pins[0].link], ['', 'trends_collage', 'https://www.pinterest.com/search/pins/?q=cozy%20soup']);
+  });
+
+  it('queries nr.config_snapshot (never nonexistent nr.settings_snapshot) when resolving linked Newborn seeds', async () => {
+    const seenSql = [];
+    const sql = createMockSql((q) => {
+      seenSql.push(q);
+      if (/WITH kw_workspaces AS|BOOL_OR\(wid\s*=/i.test(q)) return [{ owned: true, other_workspace_count: 0 }];
+      if (/FROM newborn_runs nr/i.test(q)) return [{ term: 'easy dinner' }, { term: 'quick weeknight dinner' }];
+      if (/FROM tracked_keywords\b/i.test(q)) return [{ id: 77, keyword: 'easy dinner' }];
+      return [];
+    });
+    const res = await listKeywordNewbornPins(sql, { keywordId: 77, workspaceId: 2, window: 'all' });
+    assert.equal(res.keyword_id, 77);
+    assert.equal(seenSql.some((q) => /settings_snapshot/i.test(q)), false, 'PG16 newborn_runs has no settings_snapshot column');
+    assert.ok(seenSql.some((q) => /nr\.config_snapshot->>'source_keyword_id'/i.test(q)), 'Must query valid nr.config_snapshot->>source_keyword_id');
   });
 });

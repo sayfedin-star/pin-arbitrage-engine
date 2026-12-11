@@ -164,13 +164,17 @@ describe('52A. Choice 1A Standalone Isolation & Choice 2A Self-Leaf Folding / Se
       visual_intelligence: { top_annotations: [], power_pairs: [], power_triplets: [] }
     };
     kw._recomputePinScopes();
-    assert.deepEqual([kw.serpIntelV6.total, kw.serpIntelV6.benchmarks.p1Floor, kw.formatSharedMatrixVelocity(null)], [1, 1000, '—']);
-    assert.deepEqual(Array.from(kw.taxBreadcrumbSegments({ slug: 'wrap-recipes', category_tree: 'Food > Lunch > Wrap Recipes' }), (s) => s.branch_path), ['Food', 'Food > Lunch']);
-    assert.equal(kw.taxMatchesBranch('Food > Meatless', 'Food > Meat', false), false);
-    assert.equal(kw.taxStandaloneUrl({ slug: 'solo', standalone_url: 'https://evil.com/login' }), 'https://www.pinterest.com/ideas/solo/');
-    assert.equal(kw.taxStandaloneUrl({ slug: 'solo', standalone_url: 'https://evil.com/pinterest.com/ideas/phish/' }), 'https://www.pinterest.com/ideas/solo/');
-    kw.kwTaxInspectBranchPins('Food > Lunch');
-    assert.deepEqual(Array.from(kw.kwTaxBranchPins, (p) => p.pin_id), ['703', '701', '702']);
+    assert.deepEqual([kw.serpIntelV6.total, kw.serpIntelV6.benchmarks.p1Floor, kw.taxStudioFormatVel(null), kw.taxStudioFormatPinVel({ is_day1_blocked: true })], [1, 1000, '—', 'Day 1']);
+    kw.taxStudioApplyPayload({
+      surface: 'all', include_related: true,
+      surface_counts: { all: 3, organic_serp: 2, newborn: 1, related: 0, creators: 0, promoted_ads: 0 },
+      telemetry: { total_pins: 3, total_unique_slugs: 2, mapped_count: 2, due_count: 0, coverage_pct: 100 },
+      category_capsules: [{ path: 'Food', name: 'Food', kind: 'branch', term_count: 2, mapped_count: 2, coverage_pct: 100, pin_count: 3, share_pct: 100, velocity_sum: 30 }],
+      tabs: { hierarchy_tree: { roots: [{ path: 'Food', name: 'Food', depth: 0, term_count: 2, mapped_count: 2, coverage_pct: 100, pin_count: 3, share_pct: 100, children: [{ path: 'Food > Lunch', name: 'Lunch', depth: 1, term_count: 2, mapped_count: 2, coverage_pct: 100, pin_count: 3, share_pct: 100 }] }], standalone: null }, top_interests: [], arbitrage_gaps: [], cross_surface_matrix: { rows: [], pairs: [] }, unmapped_emerging: { zero_annotation_pins_count: 0, unmapped_count: 0, pending_count: 0, terms: [] } }
+    });
+    assert.equal(kw.taxStudioCapsules[0].name, 'Food');
+    kw.taxStudioInspectBranch({ path: 'Food > Lunch', name: 'Lunch' });
+    assert.deepEqual([kw.taxStudioInspector.active, kw.taxStudioInspector.tree], [true, 'Food > Lunch']);
 
     // Pin Dossier hierarchical branch dominance + exact 6 DB queries & 13 locked keys
     const domTrees = buildDominantCategoryTrees({
@@ -410,12 +414,10 @@ describe('52C. /settings Overhaul Round-Trip, Strict 400 Validation, Locked 5-Ke
 
     const fRig = makeRig('folders', "foldersApp('2', 'taxonomy')", '/campaigns/2/taxonomy');
     const fv = fRig.appInstance;
-    fv.campTaxViewMode = 'terms'; fv.campTaxTreeFilter = 'Food > Lunch'; fv.campTaxBranchPins = [{ pin_id: '1' }]; fv.campTaxBranchPinsTotal = 7;
-    fv.campTaxSelectTree('Food > Dinner');
-    assert.deepEqual([fv.campTaxBranchPins.length, fv.campTaxBranchPinsTotal], [0, 0]);
-    fv.campTaxBranchPins = [{ pin_id: '2' }]; fv.campTaxBranchPinsTotal = 4;
-    fv.onSharedMatrixTreeClick('Food > Breakfast');
-    assert.deepEqual([fv.campTaxBranchPins.length, fv.campTaxBranchPinsTotal], [0, 0]);
+    fv.taxStudioInspector = { active: true, key: 'branch:Food > Lunch', title: 'Lunch', breadcrumbs: ['Taxonomy', 'Food', 'Lunch'], trackTerm: 'Lunch', mode: 'tree', tags: [], tree: 'Food > Lunch' };
+    fv.taxStudioPins = [{ pin_id: '1' }]; fv.taxStudioPinsTotal = 7;
+    fv.taxStudioClearInspector();
+    assert.deepEqual([fv.taxStudioPins.length, fv.taxStudioPinsTotal, fv.taxStudioInspector.active], [0, 0, false]);
     assertAlpineTemplateBindings({ html: getCampaignFoldersPageHtml('2', 'taxonomy'), appInstance: fv, win: fRig.win, doc: fRig.doc, storage: fRig.storage, extraScopes: [fRig.wsSwitcherApp, fRig.cmdPaletteApp], label: 'campaign-taxonomy-v6' });
 
     const kRig = makeRig('keywords', 'keywordStudio()', '/keywords/easy-lunch-ideas');

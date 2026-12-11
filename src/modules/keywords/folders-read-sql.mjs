@@ -99,6 +99,21 @@ async function queryFoldersSummaryCore(sql, { wid, projectId = null, fid = null 
       SELECT wnp.folder_id, wnp.pin_id, 'tracked' AS item_source
       FROM workspace_newborn_pins wnp JOIN scoped_folders sf ON sf.id = wnp.folder_id
       WHERE wnp.workspace_id = ${wid} AND wnp.folder_id IS NOT NULL AND wnp.stage <> 'discarded'
+      UNION ALL
+      SELECT kfi.folder_id, wnp.pin_id, 'tracked' AS item_source
+      FROM workspace_newborn_pins wnp
+      JOIN keyword_folder_items kfi ON kfi.workspace_id = wnp.workspace_id
+      JOIN scoped_folders sf ON sf.id = kfi.folder_id
+      JOIN tracked_keywords tk ON tk.id = kfi.keyword_id
+      WHERE wnp.workspace_id = ${wid}
+        AND wnp.folder_id IS NULL
+        AND wnp.stage <> 'discarded'
+        AND (
+          (wnp.source_keyword_id IS NOT NULL AND wnp.source_keyword_id = kfi.keyword_id)
+          OR (wnp.seed_query IS NOT NULL AND LOWER(BTRIM(wnp.seed_query)) = LOWER(BTRIM(tk.keyword)))
+          OR (wnp.metadata ? 'root_seed_query' AND LOWER(BTRIM(COALESCE(wnp.metadata->>'root_seed_query', ''))) = LOWER(BTRIM(tk.keyword)))
+          OR ${inboxProvSql}
+        )
     ),
     dedup_folder_pins AS (
       SELECT

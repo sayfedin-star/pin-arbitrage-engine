@@ -30,8 +30,10 @@ import {
   extractKeywordNewbornPins
 } from '../modules/newborn/keyword-newborn-service.mjs';
 import {
+  getWorkspaceSettings,
   getWorkspaceSettingsBundle,
   normalizeRelatedPinEngineMode,
+  normalizeTaxonomyInteractiveSyncLimit,
   VALID_RELATED_PIN_ENGINE_MODES
 } from '../modules/workspaces/context.mjs';
 import { assertPinVisibleWithAnchor } from '../modules/workspaces/ownership-sql.mjs';
@@ -255,6 +257,14 @@ export async function keywordsSerpRoutesPlugin(app) {
   });
 
   // 6A. GET /api/keywords/:keywordId/taxonomy (Keyword Studio 6-Surface Taxonomy Engine)
+  const parseOptionalBool = (v) => {
+    if (v === null || v === undefined || v === '') return null;
+    const s = String(v).trim().toLowerCase();
+    if (s === 'true' || s === '1') return true;
+    if (s === 'false' || s === '0') return false;
+    return null;
+  };
+
   app.get('/api/keywords/:keywordId/taxonomy', async (request) => {
     const { sql, workspaceId, searchParams } = request.paeApi;
     const keywordId = parseStrictPositiveInt(request.params?.keywordId);
@@ -262,10 +272,17 @@ export async function keywordsSerpRoutesPlugin(app) {
       return jsonResponse({ success: false, error: 'BAD_REQUEST', message: 'Valid positive integer keywordId is required.' }, 400, -1);
     }
     const refresh = searchParams.get('refresh') === 'true' || searchParams.get('force') === 'true';
+    const includeRelated = parseOptionalBool(searchParams.get('include_related'));
     try {
       const payload = await getKeywordTaxonomyIntelligence(sql, keywordId, {
         workspaceId,
         surface: searchParams.get('surface') || 'all',
+        includeRelated,
+        tree: searchParams.get('tree') || '',
+        q: searchParams.get('q') || '',
+        sort: searchParams.get('sort') || 'velocity',
+        page: searchParams.get('page') || 1,
+        limit: searchParams.get('limit') || 25,
         refresh
       });
       return jsonResponse(payload, 200, refresh ? 0 : 15);
@@ -282,6 +299,7 @@ export async function keywordsSerpRoutesPlugin(app) {
       return jsonResponse({ success: false, error: 'BAD_REQUEST', message: 'Valid positive integer keywordId is required.' }, 400, -1);
     }
     const refresh = searchParams.get('refresh') === 'true' || searchParams.get('force') === 'true';
+    const includeRelated = parseOptionalBool(searchParams.get('include_related'));
     const rawTags = typeof searchParams.getAll === 'function'
       ? searchParams.getAll('tags').flatMap((v) => String(v || '').split(/[|,]+/))
       : String(searchParams.get('tags') || '').split(/[|,]+/);
@@ -295,6 +313,7 @@ export async function keywordsSerpRoutesPlugin(app) {
       const payload = await getKeywordTaxonomyPins(sql, keywordId, {
         workspaceId,
         surface: searchParams.get('surface') || 'all',
+        includeRelated,
         branch: searchParams.get('branch') || searchParams.get('tree') || '',
         standalone: searchParams.get('standalone') || '',
         term: searchParams.get('term') || '',
@@ -321,13 +340,18 @@ export async function keywordsSerpRoutesPlugin(app) {
     const body = await request.json().catch(() => ({}));
     try {
       await assertKeywordInWorkspace(sql, keywordId, workspaceId);
+      const wsSettings = await getWorkspaceSettings(sql, workspaceId);
+      const interactiveCap = normalizeTaxonomyInteractiveSyncLimit(wsSettings?.taxonomy_interactive_sync_limit, 5000);
+      const effectiveBody = (body && typeof body === 'object' && !Array.isArray(body) && body.max_terms === undefined && body.maxTerms === undefined)
+        ? { ...body, max_terms: interactiveCap }
+        : body;
       const res = await dispatchOrRunTaxonomySync(sql, {
         mode: 'keyword_sync',
         workspaceId,
         keywordId,
-        body,
+        body: effectiveBody,
         env,
-        directMaxTermsCap: 100
+        directMaxTermsCap: interactiveCap
       });
       if (res.circuitBreaker) return sendPinterestCircuitBreakerResponse(res.circuitBreaker, reply);
       if (res.status === 200) {

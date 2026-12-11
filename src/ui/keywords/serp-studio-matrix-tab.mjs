@@ -5,7 +5,6 @@ import { renderPinRowTemplate } from '../pin-row.mjs';
 import { renderUnresolvedGuestGemsPanel } from './serp-studio-overlays.mjs';
 import { renderSerpStudioMatrixCards, renderSerpStudioMatrixFooter } from './serp-studio-matrix-cards.mjs';
 
-const ROW_ACT = 'inline-flex items-center justify-center w-7 h-7 rounded-lg kw-act kw-rf';
 const CHIP_X = 'inline-flex items-center justify-center w-5 h-5 rounded kw-ico kw-rf';
 const TAB_BTN = 'px-3 py-2 rounded-xl text-xs font-semibold inline-flex items-center gap-2 cursor-pointer kw-rf';
 const SCOPE_BTN = 'px-3 py-1.5 rounded-xl text-xs font-semibold cursor-pointer inline-flex items-center gap-1.5 border kw-rf';
@@ -17,6 +16,19 @@ export function renderSerpStudioMatrixTab() {
   return `${renderSerpStudioToolbar()}
 
       <div x-show="activeTab === 'serp'" class="space-y-0">
+
+        <!-- Top Bulk Selection Toolbar (Extract Related Pins + Clear) -->
+        <div x-show="selectedPinIds.length > 0" x-cloak class="px-4 sm:px-6 py-2.5 bg-slate-100 dark:bg-slate-950 border-b kw-b flex items-center justify-between flex-wrap gap-2 text-xs">
+          <span class="kw-n font-semibold kw-i" x-text="selectedPinIds.length + ' pin(s) selected'"></span>
+          <div class="flex items-center gap-2">
+            <button type="button" @click="extractSelectedPinsRelated()" :disabled="isExtractingRelatedBulk"
+                    class="px-3 py-1.5 rounded-xl text-xs font-semibold kw-pri inline-flex items-center gap-1.5 disabled:opacity-50 kw-rf">
+              <i data-lucide="git-branch" class="w-3.5 h-3.5" :class="isExtractingRelatedBulk ? 'animate-spin' : ''" aria-hidden="true"></i>
+              <span x-text="isExtractingRelatedBulk ? 'Extracting...' : 'Extract Related Pins'">Extract Related Pins</span>
+            </button>
+            <button type="button" @click="clearSelectedPins()" class="px-3 py-1.5 rounded-xl text-xs font-medium kw-btn kw-rf">Clear</button>
+          </div>
+        </div>
 
         <template x-if="isDetailsLoading || (serpScope === 'newborn' && isNewbornLoading && filteredPins.length === 0)">
           <div class="py-16 text-center space-y-2.5">
@@ -71,7 +83,6 @@ export function renderSerpStudioMatrixTab() {
                   <th x-show="serpVisibleColumns.shares" class="py-3 px-2 w-20">Shares</th>
                   <th x-show="serpVisibleColumns.velocity" class="py-3 px-3 w-28">Velocity</th>
                   <th x-show="serpVisibleColumns.domain" class="py-3 px-3 w-36">Domain</th>
-                  <th class="py-3 px-3 w-32 text-right">Actions</th>
                 </tr>
               </thead>
               <tbody class="divide-y kw-d text-xs">
@@ -92,7 +103,7 @@ export function renderSerpStudioMatrixTab() {
                     showSaves: true,
                     showRepins: true,
                     showAge: false,
-                    showActions: true,
+                    showActions: false,
                     onRowClick: 'openPinInspector(pin)',
                     rowClass: 'hover:bg-slate-50 dark:hover:bg-slate-800/40 transition group cursor-pointer',
                     checkboxHtml: `
@@ -133,6 +144,13 @@ export function renderSerpStudioMatrixTab() {
                             <span class="inline-flex items-center gap-0.5 text-[9px] shrink-0" :title="'Created: ' + formatPinCreated(pin)">
                               ${SVG_CAL}
                               <span x-text="formatNewbornAge(pin) || formatPinCreated(pin)"></span>
+                            </span>
+                          </template>
+                          <button type="button" @click.stop="openVisualLens(pin)" aria-label="Visual similarity lens" title="Visual Similarity Lens" class="inline-flex items-center gap-0.5 px-1.5 py-0.2 rounded text-[9px] kw-btn kw-rf"><i data-lucide="camera" class="w-2.5 h-2.5" aria-hidden="true"></i><span>Lens</span></button>
+                          <template x-if="pin.is_newborn">
+                            <span class="inline-flex items-center gap-1" @click.stop>
+                              <button type="button" @click="trackNewbornPin(pin)" :disabled="newbornActionBusyId === String(pin.pin_id)" :aria-label="isNewbornPinTracked(pin) ? 'Untrack newborn pin' : 'Track newborn pin'" class="px-1.5 py-0.2 rounded text-[9px] font-semibold cursor-pointer disabled:opacity-50 kw-rf" :class="isNewbornPinTracked(pin) ? 'kw-sky' : 'kw-em'" x-text="isNewbornPinTracked(pin) ? 'Tracked' : 'Track'"></button>
+                              <button type="button" @click="dismissNewbornPin(pin)" :disabled="newbornActionBusyId === String(pin.pin_id)" aria-label="Dismiss newborn pin" title="Dismiss Newborn Pin" class="inline-flex items-center justify-center w-4 h-4 rounded kw-ico disabled:opacity-50 kw-rf"><i data-lucide="x" class="w-2.5 h-2.5" aria-hidden="true"></i></button>
                             </span>
                           </template>
                         </div>
@@ -218,26 +236,11 @@ export function renderSerpStudioMatrixTab() {
                     <td x-show="serpVisibleColumns.shares" class="py-3 px-2 kw-n kw-m" x-text="pin.share_count ?? '—'"></td>`,
                     velocityHtml: `
                     <td x-show="serpVisibleColumns.velocity" class="py-3 px-3 kw-n">
-                      <span class="px-2 py-0.5 rounded-lg text-xs font-semibold block w-fit" :class="pinVelocityBadgeClass(pin)" x-text="formatVelocitySafe(pin.daily_save_velocity)"></span>
+                      <span class="px-2 py-0.5 rounded-lg text-xs font-semibold block w-fit" :class="pinVelocityBadgeClass(pin)" x-text="formatVelocitySafe(pin.daily_save_velocity, pin)"></span>
                     </td>`,
                     extraCellsBeforeActions: `
                     <td x-show="serpVisibleColumns.domain" class="py-3 px-3">
                       <span class="text-xs kw-n kw-m truncate max-w-[130px] block" x-text="pin.clean_domain || pin.domain || '—'"></span>
-                    </td>`,
-                    actionsHtml: `
-                    <td class="py-3 px-3 text-right">
-                      <div class="flex items-center justify-end gap-1" @click.stop>
-                        <template x-if="pin.is_newborn">
-                          <div class="inline-flex items-center gap-1 mr-0.5">
-                            <button type="button" @click="trackNewbornPin(pin)" :disabled="newbornActionBusyId === String(pin.pin_id)" :aria-label="isNewbornPinTracked(pin) ? 'Untrack newborn pin' : 'Track newborn pin'" :title="isNewbornPinTracked(pin) ? 'Tracked (click to reset)' : 'Track Newborn Pin'" class="px-2 h-7 rounded-lg text-[10px] font-semibold transition cursor-pointer disabled:opacity-50 kw-rf" :class="isNewbornPinTracked(pin) ? 'kw-sky' : 'kw-em'" x-text="isNewbornPinTracked(pin) ? 'Tracked' : 'Track'"></button>
-                            <button type="button" @click="dismissNewbornPin(pin)" :disabled="newbornActionBusyId === String(pin.pin_id)" aria-label="Dismiss newborn pin" title="Dismiss Newborn Pin" class="${ROW_ACT} disabled:opacity-50"><i data-lucide="x" class="w-3.5 h-3.5" aria-hidden="true"></i></button>
-                          </div>
-                        </template>
-                        <a :href="getPinDossierUrl(pin)" aria-label="Open pin intelligence page" class="${ROW_ACT}" title="Open Pin Intelligence"><i data-lucide="external-link" class="w-3.5 h-3.5" aria-hidden="true"></i></a>
-                        <button type="button" @click="openPinInspector(pin)" aria-label="Inspect pin dossier" class="${ROW_ACT}" title="Inspect Dossier"><i data-lucide="eye" class="w-3.5 h-3.5" aria-hidden="true"></i></button>
-                        <button type="button" @click="openVisualLens(pin)" aria-label="Visual similarity lens" class="${ROW_ACT}" title="Visual Similarity Lens"><i data-lucide="camera" class="w-3.5 h-3.5" aria-hidden="true"></i></button>
-                        <a :href="'https://www.pinterest.com/pin/' + pin.pin_id + '/'" target="_blank" rel="noopener noreferrer" aria-label="Open pin on Pinterest" class="${ROW_ACT}" title="Open on Pinterest"><i data-lucide="arrow-up-right" class="w-3.5 h-3.5" aria-hidden="true"></i></a>
-                      </div>
                     </td>`
                   })}
                 </template>
@@ -273,12 +276,6 @@ function renderSerpStudioToolbar() {
         </div>
 
         <div class="flex flex-wrap items-center gap-2 self-start md:self-auto shrink-0" x-show="activeTab === 'serp'">
-          <div class="flex items-center p-1 rounded-xl kw-w gap-0.5">
-            <span class="text-[10px] kw-n font-semibold kw-m uppercase px-1.5 hidden sm:inline">Pace</span>
-            <button type="button" @click="growthPaceFilter = '24h'" class="px-2 py-1 rounded-lg text-xs font-semibold cursor-pointer kw-n kw-rf" :class="growthPaceFilter === '24h' ? 'kw-pri' : 'kw-m'" title="24h Velocity Delta">24h</button>
-            <button type="button" @click="growthPaceFilter = 'all'" class="px-2 py-1 rounded-lg text-xs font-semibold cursor-pointer kw-n kw-rf" :class="growthPaceFilter === 'all' ? 'kw-pri' : 'kw-m'" title="All-Time Total Engagement">All</button>
-          </div>
-
           <div x-show="viewMode === 'table'" class="relative" @click.outside="isSerpColumnsOpen = false" @keydown.escape.window="isSerpColumnsOpen = false">
             <button type="button" @click="isSerpColumnsOpen = !isSerpColumnsOpen" aria-haspopup="menu" :aria-expanded="isSerpColumnsOpen" aria-label="Toggle SERP table columns" class="px-2.5 py-1.5 rounded-xl kw-btn text-xs font-semibold inline-flex items-center gap-1.5 kw-rf">
               <i data-lucide="columns-3" class="w-3.5 h-3.5 kw-m" aria-hidden="true"></i><span>Columns</span>

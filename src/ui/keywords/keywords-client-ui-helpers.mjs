@@ -142,7 +142,14 @@ export function getKeywordsClientUiHelpersMembers() {
             const data = await res.json().catch(() => ({}));
             if (res.status === 200 || res.status === 202) {
               this.relatedGraphLaunchStatus = 'queued';
-              this.showToast('Related Pins Graph crawl queued for Pin ' + targetPin.pin_id + '.', 'success');
+              const skipped = Number(data?.skipped_fresh_count || 0);
+              const queuedCount = Number(data?.dispatched_count ?? data?.seed_count ?? 1);
+              this.showToast(
+                skipped > 0 && queuedCount === 0
+                  ? (data?.message || ('Pin ' + targetPin.pin_id + ' was already crawled within 14 days.'))
+                  : ('Related Pins Graph crawl queued for Pin ' + targetPin.pin_id + '.'),
+                skipped > 0 && queuedCount === 0 ? 'info' : 'success'
+              );
               return;
             }
             if (res.status === 409) {
@@ -335,10 +342,69 @@ export function getKeywordsClientUiHelpersMembers() {
           return this.pinPageSize === 'all' ? idx : (((this.effectivePinPage - 1) * Number(this.pinPageSize || 25)) + idx);
         },
         getPaceDelta(pin, metric = 'saves') {
-          if (!pin || this.growthPaceFilter === 'all') return '';
-          const delta = metric === 'repins' ? (pin.repins_24h_delta ?? pin.metadata?.repins_24h_delta ?? 0) : (pin.saves_24h_delta ?? pin.metadata?.saves_24h_delta ?? 0);
+          if (!pin) return '';
+          const delta = metric === 'repins' ? (pin.delta_repins_24h ?? pin.repins_24h_delta ?? pin.metadata?.repins_24h_delta ?? 0) : (pin.delta_saves_24h ?? pin.saves_24h_delta ?? pin.metadata?.saves_24h_delta ?? 0);
           const n = Number(delta || 0);
           return (!Number.isFinite(n) || n <= 0) ? '' : ('+' + this.formatNumber(n) + ' 24h');
+        },
+        clearSelectedPins() {
+          this.selectedPinIds = [];
+        },
+        async extractSelectedPinsRelated() {
+          if (this.isExtractingRelatedBulk) return;
+          const pinIds = Array.from(new Set((this.selectedPinIds || []).map(id => String(id || '').trim()).filter(id => /^\\d{10,30}$/.test(id))));
+          if (!pinIds.length) {
+            this.showToast('Select at least one pin first.', 'warning');
+            return;
+          }
+          this.isExtractingRelatedBulk = true;
+          try {
+            let res;
+            if (this.activeFolderId) {
+              res = await (window.apiFetch || fetch)(this.getApiUrl('/api/folders/' + encodeURIComponent(this.activeFolderId) + '/pin-graph-seeds'), {
+                method: 'POST',
+                headers: { 'Content-Type': 'application/json' },
+                body: JSON.stringify({ pin_ids: pinIds, depth: 1, dispatch_now: true, max_pages: Number(this.appSettings?.pin_graph_rules?.max_pages || 20) })
+              });
+            } else if (this.selectedKeyword?.id) {
+              res = await (window.apiFetch || fetch)(this.getApiUrl('/api/keywords/' + encodeURIComponent(this.selectedKeyword.id) + '/related-pins/crawl'), {
+                method: 'POST',
+                headers: { 'Content-Type': 'application/json' },
+                body: JSON.stringify({ pin_ids: pinIds, max_pages: Number(this.appSettings?.pin_graph_rules?.max_pages || 20), force_recrawl: false })
+              });
+            } else {
+              res = await (window.apiFetch || fetch)(this.getApiUrl('/api/pins/' + encodeURIComponent(pinIds[0]) + '/related-pins/crawl'), {
+                method: 'POST',
+                headers: { 'Content-Type': 'application/json' },
+                body: JSON.stringify({ max_pages: Number(this.appSettings?.pin_graph_rules?.max_pages || 20), force_recrawl: false })
+              });
+            }
+            const data = await res.json().catch(() => ({}));
+            if (res.status === 200 || res.status === 202) {
+              const disp = data?.dispatch || data;
+              const skipped = Number(disp?.skipped_fresh_count || 0);
+              const queued = Number(disp?.dispatched_count ?? disp?.seed_count ?? data?.added ?? pinIds.length);
+              const msg = skipped > 0 && queued === 0
+                ? (disp?.message || ('All ' + skipped + ' pin(s) were already crawled within 14 days.'))
+                : ('Related Pins extraction queued for ' + queued + ' pin(s)' + (skipped > 0 ? (' (' + skipped + ' fresh skipped)') : '') + '.');
+              this.showToast(msg, skipped > 0 && queued === 0 ? 'info' : 'success');
+              this.selectedPinIds = [];
+              return;
+            }
+            if (res.status === 409) {
+              this.showToast(data?.message || 'Related Pins crawl is already queued for the selected pin(s).', 'warning');
+              return;
+            }
+            if (res.status === 503) {
+              this.showToast(data?.message || 'Related Pins dispatch is unavailable because automation credentials are not configured.', 'error');
+              return;
+            }
+            throw new Error(data?.message || data?.error || ('HTTP ' + res.status));
+          } catch (err) {
+            this.showToast('Failed to extract Related Pins: ' + err.message, 'error');
+          } finally {
+            this.isExtractingRelatedBulk = false;
+          }
         },
         togglePinSelection(pinId) {
           this.selectedPinIds = this.selectedPinIds.includes(pinId)

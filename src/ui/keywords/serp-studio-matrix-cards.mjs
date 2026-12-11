@@ -83,7 +83,7 @@ export function renderSerpStudioMatrixCards() {
                         <span class="text-emerald-700 dark:text-emerald-400 text-[10px] font-semibold ml-1" x-text="getPaceDelta(pin, 'saves')"></span>
                       </template>
                     </div>
-                    <span class="px-2 py-0.5 rounded text-[10px] font-semibold kw-n" :class="pinVelocityBadgeClass(pin)" x-text="formatVelocitySafe(pin.daily_save_velocity)"></span>
+                    <span class="px-2 py-0.5 rounded text-[10px] font-semibold kw-n" :class="pinVelocityBadgeClass(pin)" x-text="formatVelocitySafe(pin.daily_save_velocity, pin)"></span>
                   </div>
 
                   <div class="flex items-center justify-between text-[11px] kw-m pt-1" @click.stop>
@@ -95,10 +95,7 @@ export function renderSerpStudioMatrixCards() {
                           <button type="button" @click="dismissNewbornPin(pin)" :disabled="newbornActionBusyId === String(pin.pin_id)" aria-label="Dismiss newborn pin" title="Dismiss" class="${CARD_ACT} disabled:opacity-50"><i data-lucide="x" class="w-3.5 h-3.5" aria-hidden="true"></i></button>
                         </div>
                       </template>
-                      <a :href="getPinDossierUrl(pin)" aria-label="Open pin intelligence page" class="${CARD_ACT}" title="Open Pin Intelligence"><i data-lucide="external-link" class="w-3.5 h-3.5" aria-hidden="true"></i></a>
-                      <button type="button" @click="openPinInspector(pin)" aria-label="Inspect pin dossier" class="${CARD_ACT}" title="Inspect Dossier"><i data-lucide="eye" class="w-3.5 h-3.5" aria-hidden="true"></i></button>
                       <button type="button" @click="openVisualLens(pin)" aria-label="Visual similarity lens" class="${CARD_ACT}" title="Visual Lens"><i data-lucide="camera" class="w-3.5 h-3.5" aria-hidden="true"></i></button>
-                      <a :href="'https://www.pinterest.com/pin/' + pin.pin_id + '/'" target="_blank" rel="noopener noreferrer" aria-label="Open on Pinterest" class="${CARD_ACT}" title="Open on Pinterest"><i data-lucide="arrow-up-right" class="w-3.5 h-3.5" aria-hidden="true"></i></a>
                     </div>
                   </div>
                 </div>

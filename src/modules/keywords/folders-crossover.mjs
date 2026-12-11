@@ -130,10 +130,13 @@ async function _executeFolderCrossover(sql, fid, wid) {
   if (totalKeywords === 0) {
     const [cntRow] = await sql`
       SELECT COUNT(*)::int AS cnt
-      FROM campaign_tracked_pins
-      WHERE folder_id = ${fid}
-        AND workspace_id = ${wid}
-        AND is_active = TRUE;
+      FROM (
+        SELECT pin_id FROM campaign_tracked_pins
+        WHERE folder_id = ${fid} AND workspace_id = ${wid} AND is_active = TRUE
+        UNION
+        SELECT pin_id FROM workspace_newborn_pins
+        WHERE folder_id = ${fid} AND workspace_id = ${wid} AND stage <> 'discarded'
+      ) active_campaign_pins;
     `;
     activeTrackedPinsCount = Number(cntRow?.cnt || 0);
   }

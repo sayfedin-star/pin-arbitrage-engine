@@ -33,10 +33,15 @@ function resolveFolderTaxonomyFields(r, meta) {
   const wsDefaultTaxDays = normalizeTaxonomyRefreshDays(wsExt?.taxonomy_refresh_days, 7);
   const lastSyncedRaw = meta?.taxonomy_last_synced_at;
   const taxonomyLastSyncedAt = (typeof lastSyncedRaw === 'string' && lastSyncedRaw.trim()) ? lastSyncedRaw.trim() : null;
+  const rawTaxTotal = meta?.taxonomy_sync_summary?.total;
+  const taxonomyTermsCount = (rawTaxTotal !== undefined && rawTaxTotal !== null && rawTaxTotal !== '' && Number.isFinite(Number(rawTaxTotal)))
+    ? Math.max(0, Math.round(Number(rawTaxTotal)))
+    : null;
   return {
     taxonomy_refresh_days: folderTaxDays,
     effective_taxonomy_refresh_days: folderTaxDays !== null ? folderTaxDays : wsDefaultTaxDays,
-    taxonomy_last_synced_at: taxonomyLastSyncedAt
+    taxonomy_last_synced_at: taxonomyLastSyncedAt,
+    taxonomy_terms_count: taxonomyTermsCount
   };
 }
 

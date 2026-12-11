@@ -11,7 +11,12 @@ import { isNewbornFolderPaused } from '../../lib/sql-guards.mjs';
 import { decodeHtmlEntities } from '../../domain/normalizers.mjs';
 import { checkPinterestCircuitBreaker, createHttpError } from '../../http/security-and-response.mjs';
 import { getWorkspaceSettingsBundle, resolveVerifiedFolder } from '../workspaces/context.mjs';
+import {
+  buildWorkspacePinAdmissionAnchorsCteSql,
+  buildWorkspaceDailyVelocityLateralSql
+} from '../workspaces/workspace-velocity-sql.mjs';
 import { assertKeywordInWorkspace } from '../keywords/displaced-and-tombstones.mjs';
+import { isPgProgrammingError } from '../keywords/trends-cache.mjs';
 import { buildNewbornRunProvenanceExistsSql, formatInboxItem } from './inbox-sql-helpers.mjs';
 import { sanitizeNewbornRunRow } from './queries.mjs';
 import { validateNewbornPreflightSurfaces } from './preflight-surfaces.mjs';
@@ -47,11 +52,11 @@ export function resolveKeywordNewbornUtcWindow(windowParam = 'all', nowMs = Date
   return { window: norm, ...bounds, startOfTodayIso, startOfYesterdayIso, startOf7dIso };
 }
 
-function buildKeywordNewbornOrderBySql(sql, sort, { aliasWnp = 'wnp', aliasUmp = 'ump' } = {}) {
+function buildKeywordNewbornOrderBySql(sql, sort, { aliasWnp = 'wnp', aliasUmp = 'ump', velocityExprSql = null } = {}) {
   const isOuter = aliasWnp === 'wnp' && aliasUmp === 'wnp';
   if (sort === 'saves') return isOuter ? sql`ORDER BY wnp.save_count DESC NULLS LAST, wnp.first_seen_at DESC NULLS LAST, wnp.pin_id ASC` : sql`ORDER BY ump.save_count DESC NULLS LAST, wnp.first_seen_at DESC NULLS LAST, wnp.pin_id ASC`;
   if (sort === 'repins') return isOuter ? sql`ORDER BY wnp.repin_count DESC NULLS LAST, wnp.first_seen_at DESC NULLS LAST, wnp.pin_id ASC` : sql`ORDER BY ump.repin_count DESC NULLS LAST, wnp.first_seen_at DESC NULLS LAST, wnp.pin_id ASC`;
-  if (sort === 'velocity') return sql`ORDER BY (CASE WHEN COALESCE(pdm_anchor.has_multi, FALSE) THEN ump.daily_save_velocity ELSE NULL END) DESC NULLS LAST, wnp.first_seen_at DESC NULLS LAST, wnp.pin_id ASC`;
+  if (sort === 'velocity') return velocityExprSql ? sql`ORDER BY ${velocityExprSql} DESC NULLS LAST, wnp.first_seen_at DESC NULLS LAST, wnp.pin_id ASC` : sql`ORDER BY ws_vel.daily_save_velocity DESC NULLS LAST, wnp.first_seen_at DESC NULLS LAST, wnp.pin_id ASC`;
   if (sort === 'fresh') return isOuter ? sql`ORDER BY wnp.created_at_pinterest DESC NULLS LAST, wnp.first_seen_at DESC NULLS LAST, wnp.pin_id ASC` : sql`ORDER BY ump.created_at_pinterest DESC NULLS LAST, wnp.first_seen_at DESC NULLS LAST, wnp.pin_id ASC`;
   if (sort === 'golden_score') return sql`ORDER BY wnp.golden_score DESC NULLS LAST, wnp.first_seen_at DESC NULLS LAST, wnp.pin_id ASC`;
   return sql`ORDER BY wnp.first_seen_at DESC NULLS LAST, wnp.golden_score DESC NULLS LAST, wnp.pin_id ASC`;
@@ -80,6 +85,57 @@ async function loadOwnedKeyword(sql, rawKeywordId, rawWorkspaceId) {
   const tk = Array.isArray(tkRows) ? tkRows[0] : null;
   if (!tk) throw createHttpError(404, `Keyword ${kid} not found in workspace ${wid}.`, { code: 'NOT_FOUND' });
   return { kid, wid, rawKeyword: String(tk.keyword || '') };
+}
+
+async function loadLinkedKeywordSeedQueries(sql, { wid, kid, rawKeyword }) {
+  const set = new Set();
+  const push = (val) => {
+    if (typeof val !== 'string') return;
+    const raw = val.trim().toLowerCase();
+    if (raw) set.add(raw);
+    const decoded = decodeHtmlEntities(val).trim().toLowerCase().replace(/\s+/g, ' ');
+    if (decoded) set.add(decoded);
+  };
+  push(rawKeyword);
+  try {
+    const rows = await sql`
+      SELECT LOWER(BTRIM(term)) AS term
+      FROM (
+        SELECT tk.canonical_keyword AS term
+        FROM tracked_keywords tk
+        WHERE tk.id = ${kid} AND tk.canonical_keyword IS NOT NULL AND BTRIM(tk.canonical_keyword) <> ''
+        UNION
+        SELECT ke.expanded_term AS term
+        FROM keyword_expansions ke
+        WHERE ke.workspace_id = ${wid}
+          AND ke.seed_keyword_id = ${kid}
+          AND ke.routing_status <> 'dismissed'
+          AND ke.expanded_term IS NOT NULL
+          AND BTRIM(ke.expanded_term) <> ''
+        UNION
+        SELECT ke.seed_term AS term
+        FROM keyword_expansions ke
+        WHERE ke.workspace_id = ${wid}
+          AND ke.seed_keyword_id = ${kid}
+          AND ke.seed_term IS NOT NULL
+          AND BTRIM(ke.seed_term) <> ''
+        UNION
+        SELECT nr_s.q AS term
+        FROM newborn_runs nr
+        CROSS JOIN LATERAL jsonb_array_elements_text(
+          CASE WHEN jsonb_typeof(nr.seed_queries) = 'array' THEN nr.seed_queries ELSE '[]'::jsonb END
+        ) AS nr_s(q)
+        WHERE nr.workspace_id = ${wid}
+          AND nr.config_snapshot->>'source_keyword_id' = ${String(kid)}
+          AND BTRIM(nr_s.q) <> ''
+      ) linked_terms
+      LIMIT 250;
+    `;
+    for (const r of (Array.isArray(rows) ? rows : [])) push(r?.term);
+  } catch (err) {
+    if (isPgProgrammingError(err)) throw err;
+  }
+  return Array.from(set).slice(0, 250);
 }
 
 function formatKeywordNewbornPin(row, nowMs) {
@@ -119,31 +175,56 @@ export async function listKeywordNewbornPins(sql, options = {}) {
 
   const { kid, wid, rawKeyword } = await loadOwnedKeyword(sql, options.keywordId ?? options.keyword_id, options.workspaceId ?? options.workspace_id);
   const lowerTrimmedKeyword = rawKeyword.trim().toLowerCase();
+  const linkedQueries = await loadLinkedKeywordSeedQueries(sql, { wid, kid, rawKeyword });
   const runProvenanceSql = buildNewbornRunProvenanceExistsSql(sql, wid, {
     lowerKeywordSql: sql`${lowerTrimmedKeyword}`,
     keywordIdSql: sql`${kid}`,
     useRunAliases: true
   });
-  const kwMatchSql = sql`(wnp.workspace_id = ${wid} AND ((wnp.workspace_id = ${wid} AND wnp.source_keyword_id = ${kid} AND wnp.source_keyword_id IS NOT NULL) OR (wnp.workspace_id = ${wid} AND LOWER(BTRIM(wnp.seed_query)) = ${lowerTrimmedKeyword} AND wnp.seed_query IS NOT NULL) OR (wnp.metadata ? 'root_seed_query' AND LOWER(BTRIM(COALESCE(wnp.metadata->>'root_seed_query', ''))) = ${lowerTrimmedKeyword}) OR ${runProvenanceSql}))`;
+  const kwMatchSql = sql`(wnp.workspace_id = ${wid} AND ((wnp.workspace_id = ${wid} AND wnp.source_keyword_id = ${kid} AND wnp.source_keyword_id IS NOT NULL) OR (wnp.workspace_id = ${wid} AND LOWER(BTRIM(wnp.seed_query)) = ${lowerTrimmedKeyword} AND wnp.seed_query IS NOT NULL) OR (wnp.workspace_id = ${wid} AND LOWER(BTRIM(wnp.seed_query)) = ANY(${linkedQueries}::text[]) AND wnp.seed_query IS NOT NULL) OR (wnp.metadata ? 'root_seed_query' AND LOWER(BTRIM(COALESCE(wnp.metadata->>'root_seed_query', ''))) = ANY(${linkedQueries}::text[])) OR (wnp.crossover_blueprint ? 'primary_keyword' AND LOWER(BTRIM(COALESCE(wnp.crossover_blueprint->>'primary_keyword', ''))) = ANY(${linkedQueries}::text[])) OR ${runProvenanceSql}))`;
   const stageCondSql = stage === 'all' ? sql`wnp.stage <> 'discarded'` : sql`wnp.stage = ${stage}`;
   const windowCondSql = (win.startIso !== null && win.endIso !== null)
     ? sql`(wnp.first_seen_at >= ${win.startIso}::timestamptz AND wnp.first_seen_at < ${win.endIso}::timestamptz)`
     : (win.startIso !== null ? sql`wnp.first_seen_at >= ${win.startIso}::timestamptz` : sql`TRUE`);
-  const pdmAnchorLateralSql = sql`
-    LEFT JOIN LATERAL (
-      SELECT (COUNT(*) >= 2) AS has_multi FROM (
-        SELECT pdm.recorded_date FROM pins_daily_metrics pdm
-        WHERE (wnp.first_seen_at AT TIME ZONE 'UTC')::date < (NOW() AT TIME ZONE 'UTC')::date
-          AND pdm.pin_id = wnp.pin_id
-          AND pdm.recorded_date >= (wnp.first_seen_at AT TIME ZONE 'UTC')::date
-        LIMIT 2
-      ) d
-    ) pdm_anchor ON TRUE
-  `;
+  const listAnchorsCteSql = buildWorkspacePinAdmissionAnchorsCteSql(sql, {
+    wid,
+    pinIdsCteName: sort === 'velocity' ? 'matched_wnp' : 'paged_wnp',
+    pinIdColumn: 'pin_id',
+    anchorCteName: 'ws_pin_anchors'
+  });
+  const listVelLateralSql = buildWorkspaceDailyVelocityLateralSql(sql, {
+    pinIdExpr: 'wnp.pin_id',
+    umpAlias: 'ump',
+    anchorDateCol: 'resolved_anchor.anchor_date',
+    lateralAlias: 'ws_vel'
+  });
+  const aggAnchorsCteSql = buildWorkspacePinAdmissionAnchorsCteSql(sql, {
+    wid,
+    pinIdsCteName: 'agg_wnp',
+    pinIdColumn: 'pin_id',
+    anchorCteName: 'ws_pin_anchors'
+  });
+  const aggVelLateralSql = buildWorkspaceDailyVelocityLateralSql(sql, {
+    pinIdExpr: 'wnp.pin_id',
+    umpAlias: 'ump',
+    anchorDateCol: 'resolved_anchor.anchor_date',
+    lateralAlias: 'ws_vel'
+  });
   const orderBySql = buildKeywordNewbornOrderBySql(sql, sort);
   const outerOrderBySql = buildKeywordNewbornOrderBySql(sql, sort, { aliasWnp: 'wnp', aliasUmp: 'wnp' });
   const listQueryPromise = sort === 'velocity'
     ? sql`
+        WITH matched_wnp AS (
+          SELECT
+            wnp.workspace_id, wnp.pin_id, wnp.stage, wnp.qualified, wnp.folder_id, wnp.source_keyword_id,
+            wnp.first_surface, wnp.discovered_surfaces, wnp.seed_query, wnp.discovery_board_name, wnp.discovery_board_url,
+            wnp.golden_score, wnp.is_golden_pin, wnp.is_rookie_outlier, wnp.outlier_ratio,
+            wnp.consecutive_qualifying_days, wnp.promoted_destinations, wnp.watchlist_added_at, wnp.promoted_at,
+            wnp.first_seen_at, wnp.last_seen_at, wnp.metadata
+          FROM workspace_newborn_pins wnp
+          WHERE ${kwMatchSql} AND ${stageCondSql} AND ${windowCondSql}
+        ),
+        ${listAnchorsCteSql}
         SELECT
           wnp.workspace_id, wnp.pin_id, wnp.stage, wnp.qualified, wnp.folder_id, wnp.source_keyword_id,
           wnp.first_surface, wnp.discovered_surfaces, wnp.seed_query, wnp.discovery_board_name, wnp.discovery_board_url,
@@ -154,10 +235,8 @@ export async function listKeywordNewbornPins(sql, options = {}) {
           ump.clean_domain, ump.is_linkless, ump.is_video, ump.is_product, ump.is_repin, ump.upload_provenance,
           ump.creation_method AS raw_creation_method, ump.created_at_pinterest,
           ump.save_count, ump.repin_count, ump.comment_count, ump.share_count,
-          CASE WHEN COALESCE(pdm_anchor.has_multi, FALSE) THEN ump.daily_save_velocity ELSE NULL END AS daily_save_velocity,
-          CASE WHEN COALESCE(pdm_anchor.has_multi, FALSE) THEN ump.daily_repin_velocity ELSE NULL END AS daily_repin_velocity,
-          CASE WHEN COALESCE(pdm_anchor.has_multi, FALSE) THEN ump.delta_saves_24h ELSE NULL END AS delta_saves_24h,
-          CASE WHEN COALESCE(pdm_anchor.has_multi, FALSE) THEN ump.delta_repins_24h ELSE NULL END AS delta_repins_24h,
+          ws_vel.daily_save_velocity, ws_vel.daily_repin_velocity,
+          ws_vel.delta_saves_24h, ws_vel.delta_repins_24h, ws_vel.is_day1_blocked,
           ump.visual_annotations, ump.creator_username, ump.pinner_username, ump.origin_creator_username,
           COALESCE(NULLIF(wnp.metadata->>'effective_creator_username', ''), ump.origin_creator_username, ump.pinner_username, ump.creator_username) AS effective_creator_username,
           ump.board_id, COALESCE(wnp.discovery_board_name, ump.board_name) AS board_name, COALESCE(wnp.discovery_board_url, ump.board_url) AS board_url,
@@ -165,11 +244,12 @@ export async function listKeywordNewbornPins(sql, options = {}) {
             THEN GREATEST(0.05, ROUND((EXTRACT(EPOCH FROM (NOW() - ump.created_at_pinterest)) / 86400.0)::numeric, 1))::double precision
             ELSE NULL END AS age_days,
           (ww.entity_key IS NOT NULL) AS is_watchlisted
-        FROM workspace_newborn_pins wnp
+        FROM matched_wnp wnp
         JOIN universal_master_pins ump ON ump.pin_id = wnp.pin_id
         LEFT JOIN workspace_watchlist ww ON ww.workspace_id = ${wid} AND ww.entity_type = 'pin' AND ww.entity_key = wnp.pin_id
-        ${pdmAnchorLateralSql}
-        WHERE ${kwMatchSql} AND ${stageCondSql} AND ${windowCondSql}
+        LEFT JOIN ws_pin_anchors pa ON pa.pin_id = wnp.pin_id
+        LEFT JOIN LATERAL (SELECT COALESCE(pa.anchor_date, (wnp.first_seen_at AT TIME ZONE 'UTC')::date) AS anchor_date) resolved_anchor ON TRUE
+        ${listVelLateralSql}
         ${orderBySql}
         LIMIT ${limit} OFFSET ${offset};
       `
@@ -185,8 +265,6 @@ export async function listKeywordNewbornPins(sql, options = {}) {
             ump.clean_domain, ump.is_linkless, ump.is_video, ump.is_product, ump.is_repin, ump.upload_provenance,
             ump.creation_method AS raw_creation_method, ump.created_at_pinterest,
             ump.save_count, ump.repin_count, ump.comment_count, ump.share_count,
-            ump.daily_save_velocity AS ump_daily_save_velocity, ump.daily_repin_velocity AS ump_daily_repin_velocity,
-            ump.delta_saves_24h AS ump_delta_saves_24h, ump.delta_repins_24h AS ump_delta_repins_24h,
             ump.visual_annotations, ump.creator_username, ump.pinner_username, ump.origin_creator_username,
             COALESCE(NULLIF(wnp.metadata->>'effective_creator_username', ''), ump.origin_creator_username, ump.pinner_username, ump.creator_username) AS effective_creator_username,
             ump.board_id, COALESCE(wnp.discovery_board_name, ump.board_name) AS board_name, COALESCE(wnp.discovery_board_url, ump.board_url) AS board_url,
@@ -198,7 +276,8 @@ export async function listKeywordNewbornPins(sql, options = {}) {
           WHERE ${kwMatchSql} AND ${stageCondSql} AND ${windowCondSql}
           ${orderBySql}
           LIMIT ${limit} OFFSET ${offset}
-        )
+        ),
+        ${listAnchorsCteSql}
         SELECT
           wnp.workspace_id, wnp.pin_id, wnp.stage, wnp.qualified, wnp.folder_id, wnp.source_keyword_id,
           wnp.first_surface, wnp.discovered_surfaces, wnp.seed_query, wnp.discovery_board_name, wnp.discovery_board_url,
@@ -209,22 +288,29 @@ export async function listKeywordNewbornPins(sql, options = {}) {
           wnp.clean_domain, wnp.is_linkless, wnp.is_video, wnp.is_product, wnp.is_repin, wnp.upload_provenance,
           wnp.raw_creation_method, wnp.created_at_pinterest,
           wnp.save_count, wnp.repin_count, wnp.comment_count, wnp.share_count,
-          CASE WHEN COALESCE(pdm_anchor.has_multi, FALSE) THEN wnp.ump_daily_save_velocity ELSE NULL END AS daily_save_velocity,
-          CASE WHEN COALESCE(pdm_anchor.has_multi, FALSE) THEN wnp.ump_daily_repin_velocity ELSE NULL END AS daily_repin_velocity,
-          CASE WHEN COALESCE(pdm_anchor.has_multi, FALSE) THEN wnp.ump_delta_saves_24h ELSE NULL END AS delta_saves_24h,
-          CASE WHEN COALESCE(pdm_anchor.has_multi, FALSE) THEN wnp.ump_delta_repins_24h ELSE NULL END AS delta_repins_24h,
+          ws_vel.daily_save_velocity, ws_vel.daily_repin_velocity,
+          ws_vel.delta_saves_24h, ws_vel.delta_repins_24h, ws_vel.is_day1_blocked,
           wnp.visual_annotations, wnp.creator_username, wnp.pinner_username, wnp.origin_creator_username,
           wnp.effective_creator_username, wnp.board_id, wnp.board_name, wnp.board_url, wnp.age_days,
           (ww.entity_key IS NOT NULL) AS is_watchlisted
         FROM paged_wnp wnp
+        JOIN universal_master_pins ump ON ump.pin_id = wnp.pin_id
         LEFT JOIN workspace_watchlist ww ON ww.workspace_id = ${wid} AND ww.entity_type = 'pin' AND ww.entity_key = wnp.pin_id
-        ${pdmAnchorLateralSql}
+        LEFT JOIN ws_pin_anchors pa ON pa.pin_id = wnp.pin_id
+        LEFT JOIN LATERAL (SELECT COALESCE(pa.anchor_date, (wnp.first_seen_at AT TIME ZONE 'UTC')::date) AS anchor_date) resolved_anchor ON TRUE
+        ${listVelLateralSql}
         ${outerOrderBySql};
       `;
 
   const [rows, aggRows] = await Promise.all([
     listQueryPromise,
     sql`
+      WITH agg_wnp AS (
+        SELECT wnp.pin_id, wnp.stage, wnp.first_seen_at
+        FROM workspace_newborn_pins wnp
+        WHERE ${kwMatchSql}
+      ),
+      ${aggAnchorsCteSql}
       SELECT
         COUNT(*) FILTER (WHERE ${stageCondSql} AND ${windowCondSql})::int AS total,
         COUNT(*) FILTER (WHERE ${stageCondSql} AND wnp.first_seen_at >= ${win.startOfTodayIso}::timestamptz)::int AS win_today,
@@ -238,14 +324,15 @@ export async function listKeywordNewbornPins(sql, options = {}) {
         PERCENTILE_CONT(0.5) WITHIN GROUP (ORDER BY ump.save_count) FILTER (WHERE ${stageCondSql} AND ${windowCondSql} AND ump.save_count IS NOT NULL) AS median_saves,
         PERCENTILE_CONT(0.5) WITHIN GROUP (ORDER BY ump.repin_count) FILTER (WHERE ${stageCondSql} AND ${windowCondSql} AND ump.repin_count IS NOT NULL) AS median_repins,
         PERCENTILE_CONT(0.5) WITHIN GROUP (ORDER BY GREATEST(0.05, EXTRACT(EPOCH FROM (NOW() - ump.created_at_pinterest)) / 86400.0)) FILTER (WHERE ${stageCondSql} AND ${windowCondSql} AND ump.created_at_pinterest IS NOT NULL) AS median_age_days,
-        AVG(CASE WHEN COALESCE(pdm_anchor.has_multi, FALSE) THEN ump.daily_save_velocity ELSE NULL END) FILTER (WHERE ${stageCondSql} AND ${windowCondSql}) AS avg_daily_save_velocity,
+        AVG(ws_vel.daily_save_velocity) FILTER (WHERE ${stageCondSql} AND ${windowCondSql}) AS avg_daily_save_velocity,
         COUNT(*) FILTER (WHERE ${stageCondSql} AND ${windowCondSql} AND ww.entity_key IS NOT NULL)::int AS watchlisted_count,
         COUNT(*) FILTER (WHERE ${stageCondSql} AND ${windowCondSql} AND wnp.stage = 'promoted')::int AS promoted_count
-      FROM workspace_newborn_pins wnp
+      FROM agg_wnp wnp
       JOIN universal_master_pins ump ON ump.pin_id = wnp.pin_id
       LEFT JOIN workspace_watchlist ww ON ww.workspace_id = ${wid} AND ww.entity_type = 'pin' AND ww.entity_key = wnp.pin_id
-      ${pdmAnchorLateralSql}
-      WHERE ${kwMatchSql};
+      LEFT JOIN ws_pin_anchors pa ON pa.pin_id = wnp.pin_id
+      LEFT JOIN LATERAL (SELECT COALESCE(pa.anchor_date, (wnp.first_seen_at AT TIME ZONE 'UTC')::date) AS anchor_date) resolved_anchor ON TRUE
+      ${aggVelLateralSql};
     `
   ]);
 

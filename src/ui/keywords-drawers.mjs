@@ -217,7 +217,7 @@ export function getKeywordDrawersAndModalsHtml() {
 
           <div class="pt-1">
             <button type="button" @click="openVisualLens(activeInspectorPin)" class="w-full py-2.5 rounded-xl kw-pri text-xs font-semibold inline-flex items-center justify-center gap-2 kw-rf">
-              <i data-lucide="camera" class="w-4 h-4" aria-hidden="true"></i><span>Open Visual Similarity Lens</span>
+              <i data-lucide="camera" class="w-4 h-4" aria-hidden="true"></i><span>Visual Similarity Lens</span>
             </button>
           </div>
     `
