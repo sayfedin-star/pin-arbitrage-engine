@@ -1,12 +1,14 @@
 /**
  * tests/pg16/real-db-integration.mjs
  *
- * Ephemeral PostgreSQL 16 Real-Database Integration Suite entrypoint (< 100 LOC).
+ * Ephemeral PostgreSQL 16 Real-Database Integration Suite entrypoint (< 150 LOC).
  * Orchestrates modular PG16 suites under `tests/pg16/helpers/`:
  * - Clean empty-DB migration replay (`001_clean_schema.sql`), idempotency & `--force`
  * - Dropped legacy objects, canonical tables/WS1 seeds, CHECK constraints & key rotation
  * - Composite FKs, ON DELETE SET NULL, WS-scoped tombstones, ingestPinsBatch & cascade delete
  * - Typed OID 3802 JSONB via `jsonbParam`, PG16 cookie error rethrows, savepoints & advisory locks
+ * - Phase 1 (1A-1E) sacred schema lock, <10ms fan-out due-probes, anti-loop & reaper parity
+ * - Phase 1 (1A-1E) <5ms 6-surface velocity SLA, Stage-1 persistence, 404/null-save & watchlist isolation
  */
 
 import { describe, it, before, after } from 'node:test';
@@ -23,6 +25,8 @@ import {
 } from './helpers/jsonb-tx-lock-tests.mjs';
 import { runPg16Phase4S2bTaxonomyTests } from './helpers/phase4-s2b-taxonomy-pg16-tests.mjs';
 import { runPg16VelocityPlannerAndWave4ReconcileTests } from './helpers/wave4-reconcile-and-velocity-pg16-tests.mjs';
+import { runPg16Phase1FanoutAndAntiloopTests } from './helpers/phase1-fanout-and-antiloop-pg16-tests.mjs';
+import { runPg16Phase1VelocityStage1WatchlistTests } from './helpers/phase1-velocity-stage1-watchlist-pg16-tests.mjs';
 
 const DATABASE_URL = String(process.env.DATABASE_URL || '').trim();
 const REQUIRE_PG16 = process.env.PAE_REQUIRE_PG16 === '1';
@@ -80,5 +84,13 @@ describe('PG16 Real-Database Integration (001_clean_schema & Behavioral Invarian
 
   it('proves <5ms workspace-velocity-sql One-Time Filter planner execution, 0% cross-WS bleed, and idempotent Wave 4 transactional DML reconciliation with cookie MD5 parity', async () => {
     await runPg16VelocityPlannerAndWave4ReconcileTests(sql);
+  });
+
+  it('locks Phase 1 sacred schema counts, <10ms EXPLAIN SLAs on all 3 fan-out due-probes, Prong 1/2/3 anti-loop & reaper 1-to-1 parity', async () => {
+    await runPg16Phase1FanoutAndAntiloopTests(sql);
+  });
+
+  it('locks Phase 1 <5ms 6-surface velocity SLA, 10M+ ceiling & full_sweep isolation, Stage-1 CGN persistence, 404/null-save guards, and watchlist/dismissal isolation', async () => {
+    await runPg16Phase1VelocityStage1WatchlistTests(sql);
   });
 });
