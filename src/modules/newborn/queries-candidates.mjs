@@ -258,10 +258,6 @@ export async function updateNewbornCandidateStage(sql, pinIds, nextStage, { work
         UPDATE campaign_tracked_pins SET is_active = FALSE
         WHERE pin_id = ANY(${updatedIds}::text[]) AND source_type = 'newborn' AND workspace_id = ${wid} AND is_active = TRUE;
       `;
-      await tx`
-        DELETE FROM workspace_watchlist
-        WHERE workspace_id = ${wid} AND entity_type = 'pin' AND entity_key = ANY(${updatedIds}::text[]);
-      `;
     }
     return rows || [];
   });

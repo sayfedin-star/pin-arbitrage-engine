@@ -34,6 +34,7 @@ import {
   runNewbornPhase4A5WireSanitizerTests
 } from './helpers/t06-paused-and-phase4a5-tests.mjs';
 import { runNewbornPhase4A6SanitizerAndPromoteTests } from './helpers/t06-phase4a6-wire-tests.mjs';
+import { runWave2BDiscoverTrendsAndClusterTests } from './helpers/t06-wave2b-discover-trends-tests.mjs';
 
 describe('06. Newborn Settings, Surface Deadlock Fix, Qualification & Outlier Ratio', () => {
   it('enforces deadlock-free default surfaces, workspace_settings persistence, schedule evaluation, outlier_ratio formula, and rookie removal', async () => {
@@ -98,5 +99,9 @@ describe('06. Phase 4A.3 Closure (Newborn Folder 409 Before Token/Payload Checks
 
   it('Phase 4A.6: enforces canonical // protocol-relative allowlist, sanitizes Newborn clusters/launchpad/intraday_checkpoints, and returns 400 on folder-less WS2 promote', async () => {
     await runNewbornPhase4A6SanitizerAndPromoteTests();
+  });
+
+  it('Wave 2B: enforces uncapped Pinterest Trends, deterministic live-over-cache merge, zero row[0] sparkline stealing, top Basket bar, retired Modes/routes, and 500-keyword cap', async () => {
+    await runWave2BDiscoverTrendsAndClusterTests();
   });
 });

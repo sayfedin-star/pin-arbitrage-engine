@@ -12,7 +12,7 @@ import {
   parseWorkspaceIdFromRequest,
   resolveActiveWorkspaceId
 } from '../modules/workspaces/context.mjs';
-import { invalidateFolderCache, invalidateGlobalPulseCache } from '../lib/cache-registry.mjs';
+import { invalidateWorkspaceCaches } from '../lib/cache-registry.mjs';
 import { normalizeRawUrlPathForRouter } from '../lib/validators.mjs';
 import { sanitizeParsedJsonBody } from '../http/json-body-sanitizer.mjs';
 import { parseStrictPositiveInt } from '../modules/workspaces/entity-lifecycle.mjs';
@@ -49,9 +49,7 @@ const FLEET_ROUTABLE_NEWBORN_PATHS = new Set([
   '/api/newborn/cluster/hunt',
   '/api/newborn/cluster/build',
   '/api/newborn/cluster/enrich',
-  '/api/newborn/discover',
-  '/api/newborn/snowball',
-  '/api/newborn/auto-run'
+  '/api/newborn/discover'
 ]);
 
 function isPinterestOutboundProxyGet(method, pathname) {
@@ -85,7 +83,8 @@ function resolveOutboundCircuitBreakerHost(pathname) {
   }
   if (
     /^\/api\/creators\/[^/]+\/latest-pins$/.test(pathname) ||
-    /^\/api\/creators\/[^/]+\/boards\/[^/]+\/latest-pins$/.test(pathname)
+    /^\/api\/creators\/[^/]+\/boards\/[^/]+\/latest-pins$/.test(pathname) ||
+    /^\/api\/pins\/[^/]+\/related-pins\/hydrate$/.test(pathname)
   ) {
     return 'pidgets';
   }
@@ -165,6 +164,7 @@ export async function apiRoutesPlugin(app, options = {}) {
     const isCrawlerEndpoint =
       (NEWBORN_CRAWLER_PATHS.has(pathname) && !FLEET_ROUTABLE_NEWBORN_PATHS.has(pathname)) ||
       /^\/api\/newborn\/candidates\/[^/]+\/fetch-account$/.test(pathname) ||
+      /^\/api\/pins\/[^/]+\/related-pins\/hydrate$/.test(pathname) ||
       isProxyGet;
 
     if (isCrawlerEndpoint && (isMutatingMethod || isProxyGet)) {
@@ -281,13 +281,12 @@ export async function apiRoutesPlugin(app, options = {}) {
       || (normalizedScope === 'newborn' && !hasExplicitWorkspace && !folderId)
       || (!hasExplicitWorkspace && !folderId && normalizedScope !== 'workspace')
     );
-    invalidateFolderCache(isGlobal ? null : folderId, isGlobal ? null : targetWorkspaceId);
+    invalidateWorkspaceCaches(isGlobal ? null : targetWorkspaceId, isGlobal ? {} : { folderId });
     if (isGlobal) {
       await invalidateEdgeCache();
     } else {
       await invalidateWorkspaceEdgeCache(targetWorkspaceId);
     }
-    await invalidateGlobalPulseCache(isGlobal ? null : targetWorkspaceId, isGlobal ? null : folderId).catch(() => {});
     const effectiveScope = isBrowserSessionCaller && (
       normalizedScope === '' || normalizedScope === 'global' || normalizedScope === 'all' || normalizedScope === 'all_folders'
     )

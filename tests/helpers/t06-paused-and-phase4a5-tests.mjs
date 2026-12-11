@@ -154,14 +154,16 @@ export async function runNewbornMetadataPausedFolderTests() {
         const headers = { 'x-api-key': TEST_API_KEY, 'x-workspace-id': '2', 'content-type': 'application/json' };
         const cases = [
           ['/api/newborn/discover', { folder_id: 61, seed_queries: ['boho lamp'] }],
-          ['/api/newborn/snowball', { folder_id: 61, seed_pin_ids: ['123456789012'] }],
-          ['/api/newborn/auto-run', { folder_id: 61 }],
           ['/api/newborn/cluster/hunt', { cluster_id: 88 }],
           ['/api/newborn/fleet-dispatch', { folder_id: 61, mode: 'discovery' }]
         ];
         for (const [url, body] of cases) {
           const res = await app.inject({ method: 'POST', url, headers, payload: JSON.stringify(body) });
           assert.equal(res.statusCode, 409, `${url} must return 409 when folder metadata has pause_newborn: true`);
+        }
+        for (const retiredUrl of ['/api/newborn/snowball', '/api/newborn/auto-run']) {
+          const retiredRes = await app.inject({ method: 'POST', url: retiredUrl, headers, payload: JSON.stringify({ folder_id: 61 }) });
+          assert.equal(retiredRes.statusCode, 404, `Retired ${retiredUrl} must return 404`);
         }
       }
     );

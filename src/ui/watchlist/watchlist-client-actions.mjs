@@ -211,12 +211,16 @@ export function getWatchlistClientActionsJs() {
       this.syncingCreatorKeys[username] = true;
       const isFull = this.isFullSweep(item);
       try {
-        const res = await this._reqFetch('/api/creators/dispatch-crawl', {
+        const endpoint = (isFull && item?.is_paused && item?.id)
+          ? ('/api/watchlist/' + encodeURIComponent(item.id) + '/sync')
+          : '/api/creators/dispatch-crawl';
+        const res = await this._reqFetch(endpoint, {
           method: 'POST',
           headers: { 'Content-Type': 'application/json', Accept: 'application/json' },
           body: JSON.stringify({
             username,
-            crawl_mode: isFull ? 'full_sweep' : 'metrics_only'
+            crawl_mode: isFull ? 'full_sweep' : 'metrics_only',
+            manual_sync: true
           })
         });
         const data = await res.json().catch(() => ({}));

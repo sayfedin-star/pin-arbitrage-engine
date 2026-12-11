@@ -299,7 +299,7 @@ export class NewbornCookieRouter {
         });
       }
       this.telemetry.zeroCookieZoneRequests++;
-      const guestRes = await this._executeRawFetch(url, stripAllCookiesFromHeaders(baseHeaders), { timeoutMs, signal, endpointRule: rule });
+      const guestRes = await this._executeRawFetch(url, stripAllCookiesFromHeaders(baseHeaders), { method, body, timeoutMs, signal, endpointRule: rule });
       const guestRetryAfter = extractRetryAfterHeader(guestRes);
       if (guestRes.status === 412 || guestRes.status === 401) {
         if (guestRes.body && !guestRes.bodyUsed) await guestRes.body.cancel().catch(() => {});
@@ -315,7 +315,7 @@ export class NewbornCookieRouter {
 
     const authHeaders = { ...stripAllCookiesFromHeaders(baseHeaders), Cookie: this.authCookieHeader };
     this.telemetry.authZoneRequests++;
-    const res = await this._executeRawFetch(url, authHeaders, { timeoutMs, signal, endpointRule: rule });
+    const res = await this._executeRawFetch(url, authHeaders, { method, body, timeoutMs, signal, endpointRule: rule });
     const retryAfter = extractRetryAfterHeader(res);
 
     if (res.status === 412 || res.status === 401) {
@@ -342,7 +342,7 @@ export class NewbornCookieRouter {
       }
       if (rule.allowGuestRetry) {
         this.telemetry.zeroCookieZoneRequests++;
-        const retryRes = await this._executeRawFetch(url, stripAllCookiesFromHeaders(baseHeaders), { timeoutMs, signal, endpointRule: rule });
+        const retryRes = await this._executeRawFetch(url, stripAllCookiesFromHeaders(baseHeaders), { method, body, timeoutMs, signal, endpointRule: rule });
         if (retryRes.ok) {
           this.telemetry.guestRetriesSucceeded++;
           return await okResp(retryRes, COOKIE_ZONES.ZERO_COOKIE, false, { fallbackFromAuth: true });

@@ -374,6 +374,8 @@ export function buildUnifiedDossier({
       image_dimensions: imageDimensions,
       visual_annotations: finalVisualAnnotations,
       visual_annotations_detailed: detailedAnnotations,
+      deep_dna_checked_at: repoSafeIsoDate(snapMeta.deep_dna_checked_at || pin?.metadata?.deep_dna_checked_at || newbornContextRow?.metadata?.deep_dna_checked_at),
+      empty_annotation_retried_at: repoSafeIsoDate(snapMeta.empty_annotation_retried_at || pin?.metadata?.empty_annotation_retried_at || newbornContextRow?.metadata?.empty_annotation_retried_at),
       created_at_pinterest: repoSafeIsoDate(masterRecord?.created_at_pinterest || snapMeta.created_at_pinterest || snapMeta.created_at),
       first_discovered_at: repoSafeIsoDate(masterRecord?.first_discovered_at),
       first_discovered_pillar: masterRecord?.first_discovered_pillar || 'keyword',

@@ -104,6 +104,9 @@ export const WORKSPACE_SETTINGS_200_SCHEMA = {
     taxonomy_interactive_sync_limit: { type: ['integer', 'null'] },
     taxonomy_min_annotation_pins: { type: ['integer', 'null'] },
     taxonomy_scope_include_related: { type: ['boolean', 'null'] },
+    empty_annotation_retry_enabled: { type: ['boolean', 'null'] },
+    empty_annotation_retry_days: { type: ['integer', 'null'] },
+    default_capsule_mode: { type: ['string', 'null'] },
     watchlist_daily_metrics_enabled: { type: ['boolean', 'null'] },
     watchlist_full_sweep_enabled: { type: ['boolean', 'null'] },
     watchlist_sweep_interval_days: { type: ['integer', 'null'] },
@@ -138,6 +141,14 @@ export const WORKSPACE_SETTINGS_200_SCHEMA = {
       type: ['array', 'null'],
       items: { type: 'string' }
     },
+    valid_default_capsule_modes: {
+      type: ['array', 'null'],
+      items: { type: 'string' }
+    },
+    valid_empty_annotation_retry_days: {
+      type: ['array', 'null'],
+      items: { type: 'integer' }
+    },
     settings: {
       type: ['object', 'null'],
       additionalProperties: true,
@@ -157,12 +168,15 @@ export const WORKSPACE_SETTINGS_200_SCHEMA = {
         taxonomy_interactive_sync_limit: { type: ['integer', 'null'] },
         taxonomy_min_annotation_pins: { type: ['integer', 'null'] },
         taxonomy_scope_include_related: { type: ['boolean', 'null'] },
+        empty_annotation_retry_enabled: { type: ['boolean', 'null'] },
+        empty_annotation_retry_days: { type: ['integer', 'null'] },
         watchlist_daily_metrics_enabled: { type: ['boolean', 'null'] },
         watchlist_full_sweep_enabled: { type: ['boolean', 'null'] },
         watchlist_sweep_interval_days: { type: ['integer', 'null'] },
         watchlist_pins_auto_related_enabled: { type: ['boolean', 'null'] },
         watchlist_pins_related_limit: { type: ['integer', 'null'] },
         execution_mode: { type: ['string', 'null'] },
+        default_capsule_mode: { type: ['string', 'null'] },
         extraction_targets: { type: ['object', 'null'], additionalProperties: true },
         pin_graph_rules: { type: ['object', 'null'], additionalProperties: true },
         related_pins_status: { type: ['object', 'null'], additionalProperties: true },

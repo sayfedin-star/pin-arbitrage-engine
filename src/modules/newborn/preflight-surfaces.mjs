@@ -97,7 +97,7 @@ export async function validateNewbornPreflightSurfaces(sql, {
     workspaceId: wid,
     preloadedRow: effectivePreloadedRow
   });
-  if (wsSettings?.updated_at) {
+  if (wsSettings && typeof wsSettings === 'object') {
     applyWorkspaceExtractionTargetsToSettings(settings, wsSettings, settingsOverrides, { hasCustomProfile: false });
   }
 

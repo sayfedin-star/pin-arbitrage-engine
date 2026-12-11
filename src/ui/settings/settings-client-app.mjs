@@ -22,6 +22,8 @@ window.settingsApp = function settingsApp() {
   const VALID_TAXONOMY_ANNOTATION_COOLDOWN_DAYS = [14, 30, 60, 90];
   const VALID_TAXONOMY_UNMAPPED_RETRY_DAYS = [14, 30, 60, 90];
   const VALID_TAXONOMY_MIN_ANNOTATION_PINS = [1, 2, 3, 5];
+  const VALID_EMPTY_ANNOTATION_RETRY_DAYS = [3, 7, 10, 14];
+  const VALID_CAPSULE_MODES = ['smart_compound', 'raw_capsule'];
   const VALID_ENGINE_MODES = ['seo_pure', 'personalized', 'both'];
 
   const buildDefaultForm = () => ({
@@ -39,12 +41,15 @@ window.settingsApp = function settingsApp() {
     taxonomy_interactive_sync_limit: 5000,
     taxonomy_min_annotation_pins: 1,
     taxonomy_scope_include_related: true,
+    empty_annotation_retry_enabled: true,
+    empty_annotation_retry_days: 7,
     watchlist_daily_metrics_enabled: true,
     watchlist_full_sweep_enabled: true,
     watchlist_sweep_interval_days: 7,
     watchlist_pins_auto_related_enabled: false,
     watchlist_pins_related_limit: 30,
     execution_mode: 'fleet',
+    default_capsule_mode: 'smart_compound',
     extraction_targets: {
       search: { enabled: true, target_pins: 500 },
       boards: { enabled: true, max_boards: 10, target_pins_per_board: 100 },
@@ -57,7 +62,7 @@ window.settingsApp = function settingsApp() {
       min_saves: 100,
       min_repins: 1500,
       max_pin_age_days: 30,
-      match_mode: 'any',
+      match_mode: 'all',
       linkless_only: false,
       max_pages: 20,
       seed_dedup_days: 14,
@@ -101,6 +106,7 @@ window.settingsApp = function settingsApp() {
     setDefaultCapsuleMode(mode) {
       const clean = mode === 'raw_capsule' ? 'raw_capsule' : 'smart_compound';
       this.defaultCapsuleMode = clean;
+      if (this.form) this.form.default_capsule_mode = clean;
       try {
         if (typeof localStorage !== 'undefined') {
           localStorage.setItem('pae_default_capsule_mode', clean);
@@ -133,6 +139,7 @@ window.settingsApp = function settingsApp() {
 
     resetDefaults() {
       this.form = buildDefaultForm();
+      this.setDefaultCapsuleMode('smart_compound');
       this.notify('Defaults restored. Click Save Workspace Settings to apply.', 'info');
     },
 
@@ -183,8 +190,18 @@ window.settingsApp = function settingsApp() {
       this.form.taxonomy_interactive_sync_limit = pickClamped('taxonomy_interactive_sync_limit', 50, 5000, 5000);
       this.form.taxonomy_min_annotation_pins = pickDiscrete('taxonomy_min_annotation_pins', VALID_TAXONOMY_MIN_ANNOTATION_PINS, 1);
       this.form.taxonomy_scope_include_related = pickBool('taxonomy_scope_include_related', true);
+      this.form.empty_annotation_retry_enabled = pickBool('empty_annotation_retry_enabled', true);
+      this.form.empty_annotation_retry_days = pickDiscrete('empty_annotation_retry_days', VALID_EMPTY_ANNOTATION_RETRY_DAYS, 7);
       this.form.watchlist_sweep_interval_days = pickDiscrete('watchlist_sweep_interval_days', VALID_SWEEP_INTERVALS, 7);
       this.form.execution_mode = ['auto', 'direct', 'fleet'].includes(String(s.execution_mode || '')) ? s.execution_mode : 'fleet';
+      const dbCapsule = String(s.default_capsule_mode ?? sData?.default_capsule_mode ?? '').trim().toLowerCase();
+      if (VALID_CAPSULE_MODES.includes(dbCapsule)) {
+        this.form.default_capsule_mode = dbCapsule;
+        this.defaultCapsuleMode = dbCapsule;
+        try { if (typeof localStorage !== 'undefined') localStorage.setItem('pae_default_capsule_mode', dbCapsule); } catch (_) {}
+      } else {
+        this.form.default_capsule_mode = this.defaultCapsuleMode === 'raw_capsule' ? 'raw_capsule' : 'smart_compound';
+      }
 
       const ext = s.extraction_targets || this.form.extraction_targets || {};
       this.form.extraction_targets = {
@@ -213,14 +230,15 @@ window.settingsApp = function settingsApp() {
 
       const pg = s.pin_graph_rules || this.form.pin_graph_rules || {};
       const rawEngineMode = String(pg.engine_mode || this.form.pin_graph_rules?.engine_mode || 'seo_pure').trim().toLowerCase();
+      const rawMaxPages = Number(pg.max_pages ?? this.form.pin_graph_rules?.max_pages ?? 20);
       this.form.pin_graph_rules = {
         auto_trigger_enabled: Boolean(pg.auto_trigger_enabled),
         min_saves: Number(pg.min_saves ?? 100),
         min_repins: Number(pg.min_repins ?? 1500),
         max_pin_age_days: Number(pg.max_pin_age_days ?? 30),
-        match_mode: String(pg.match_mode || 'any').toLowerCase() === 'all' ? 'all' : 'any',
+        match_mode: String(pg.match_mode || 'all').toLowerCase() === 'any' ? 'any' : 'all',
         linkless_only: Boolean(pg.linkless_only),
-        max_pages: Number(pg.max_pages ?? 20),
+        max_pages: Number.isFinite(rawMaxPages) ? Math.min(200, Math.max(1, Math.round(rawMaxPages))) : 20,
         seed_dedup_days: Number(pg.seed_dedup_days ?? 14),
         engine_mode: VALID_ENGINE_MODES.includes(rawEngineMode) ? rawEngineMode : 'seo_pure'
       };
@@ -297,6 +315,7 @@ window.settingsApp = function settingsApp() {
       this.isSaving = true;
       this.errorMessage = '';
       try {
+        this.form.default_capsule_mode = this.defaultCapsuleMode === 'raw_capsule' ? 'raw_capsule' : 'smart_compound';
         const res = await reqFetch('/api/workspaces/settings', {
           method: 'PATCH',
           headers: { 'Content-Type': 'application/json', Accept: 'application/json' },

@@ -25,6 +25,7 @@ import {
   validateNewbornQueryOwnership
 } from './newborn-helpers.mjs';
 
+const MAX_CLUSTER_HUNT_KEYWORDS = 500;
 const buildRouterOpts = (env) => ({ env, ...(typeof env?.NEWBORN_FETCH_IMPL === 'function' ? { fetchImpl: env.NEWBORN_FETCH_IMPL } : {}) });
 
 export function registerNewbornClusterRoutes(app, { dispatchHuntExecution }) {
@@ -130,6 +131,13 @@ export function registerNewbornClusterRoutes(app, { dispatchHuntExecution }) {
       ));
       if (selectedKeywords.length === 0) {
         return jsonResponse({ success: false, error: 'BAD_REQUEST', message: 'Select at least 1 keyword to launch a Cluster Newborn Hunt.' }, 400, -1);
+      }
+      if (selectedKeywords.length > MAX_CLUSTER_HUNT_KEYWORDS) {
+        return jsonResponse({
+          success: false,
+          error: 'BAD_REQUEST',
+          message: `Maximum ${MAX_CLUSTER_HUNT_KEYWORDS} keywords allowed per Cluster Newborn Hunt (received ${selectedKeywords.length}).`
+        }, 400, -1);
       }
       const effectiveBody = effectiveFolderId !== null ? { ...body, folder_id: effectiveFolderId } : { ...body, folder_id: null };
       const baseOverrides = buildHuntOverridesFromBody(effectiveBody, { isSnowball: false }) || {};

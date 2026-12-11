@@ -101,12 +101,11 @@ export async function runDiscoverUxUpgradeTests() {
     assert.ok(ssrRes.body.includes('10 / page'), 'SSR HTML must include 10 / page pagination selector');
     assert.ok(ssrRes.body.includes('52w Trend'), 'SSR HTML must include 52w Trend sparkline column');
     assert.ok(ssrRes.body.includes('Search Volume'), 'SSR HTML must include Search Volume column');
-    assert.ok(ssrRes.body.includes('Auto-Cycle (Watchlist + Hunt)'), 'Dock Modes popover must include Auto-Cycle');
-    assert.ok(ssrRes.body.includes('Background Workflow Dispatch'), 'Dock Modes popover must include Background Workflow Dispatch');
-    assert.ok(
-      ssrRes.body.includes('x-show="clusterBasket.length > 0 || selectedPinIds.length > 0"'),
-      '#discover-launch-dock must auto-hide when basket and selected pins are empty'
-    );
+    assert.equal(ssrRes.body.includes('Auto-Cycle (Watchlist + Hunt)'), false, 'Retired Auto-Cycle Modes tab must be absent');
+    assert.equal(ssrRes.body.includes('Background Workflow Dispatch'), false, 'Retired Background Workflow Dispatch must be absent');
+    assert.equal(ssrRes.body.includes('id="discover-launch-dock"'), false, 'Duplicate bottom floating dock must be retired');
+    assert.ok(ssrRes.body.includes('id="discover-cluster-basket-bar"'), 'Unified sticky top Basket & Intake bar must appear above Cluster Builder table');
+    assert.ok(ssrRes.body.indexOf('id="discover-cluster-basket-bar"') < ssrRes.body.indexOf('getPaginatedClusterKeywords()'), 'Top Basket bar must sit directly above Cluster Builder results table');
 
     const feedIdx = ssrRes.body.indexOf('Rising Trends Feed');
     const curveIdx = ssrRes.body.indexOf('52-Week Trend Curve Inspector');
@@ -114,7 +113,7 @@ export async function runDiscoverUxUpgradeTests() {
 
     const clearIdx = ssrRes.body.indexOf('Clear Basket');
     const basketStripIdx = ssrRes.body.indexOf('getVisibleBasketKeywords()');
-    assert.ok(clearIdx > 0 && basketStripIdx > clearIdx, 'Clear Basket must be pinned in dock actions before the basket pills tray');
+    assert.ok(clearIdx > 0 && basketStripIdx > clearIdx, 'Clear Basket must be pinned in top basket bar actions before the basket pills tray');
 
     const getRes = await app.inject({
       method: 'GET',

@@ -206,12 +206,20 @@ export async function runDiscoverClusterAndDockTests() {
   assert.equal(vmApp.selectedClusterKeywords.length, 0);
   assert.equal(vmApp.clusterBasket.length, 0);
 
-  // 5. Auto-hiding slim Basket dock behavior + Modes -> Auto-Cycle (force: true)
-  assert.equal(vmApp.clusterBasket.length > 0 || vmApp.selectedPinIds.length > 0, false, 'Dock must auto-hide when basket and pins are empty');
+  // 5. Unified Sticky Top Basket Bar, Decoupled Per-Row + Campaign Modal & 500-kw Batch Cap
+  assert.equal(vmApp.clusterBasket.length > 0 || vmApp.selectedPinIds.length > 0, false, 'Top basket bar starts empty');
 
   vmApp.addKeywordsToBasket(['chicken soup', 'beef stew']);
-  assert.equal(vmApp.clusterBasket.length > 0, true, 'Dock becomes visible when basket > 0');
-  assert.equal(vmApp.clusterBasket.length <= 3, true, 'Up to 3 keywords render inline');
+  assert.equal(vmApp.clusterBasket.length, 2, 'Top basket bar holds selected keywords');
+
+  // Decoupled per-row + Campaign quick-add must NOT mutate clusterBasket and defaults New Campaign Name to Cluster Seed + Extract Newborn ON
+  vmApp.openSingleKeywordCampaignModal('garlic bread');
+  assert.deepEqual(Array.from(vmApp.clusterBasket), ['chicken soup', 'beef stew'], 'Per-row + Campaign must leave multi-select Basket untouched');
+  assert.deepEqual(Array.from(vmApp.campaignModalKeywords), ['garlic bread']);
+  assert.equal(vmApp.campaignModalFromBasket, false);
+  assert.equal(vmApp.basketCampaignForm.newName, 'soup', 'New Campaign Name must default to active Cluster Seed');
+  assert.equal(vmApp.basketCampaignForm.extractNewbornPins, true, 'Extract Newborn Pins must default to ON');
+  vmApp.basketCampaignModalOpen = false;
 
   const bulk287 = Array.from({ length: 287 }, (_, i) => `soup keyword ${i + 1}`);
   vmApp.clearBasket();
@@ -219,27 +227,18 @@ export async function runDiscoverClusterAndDockTests() {
   assert.equal(vmApp.clusterBasket.length, 287);
   assert.equal(vmApp.basketTrayOpen, false);
   assert.equal(vmApp.basketExpanded, false);
-  assert.equal(vmApp.getVisibleBasketKeywords().length, 10, 'Dock tray must render at most 10 chips by default');
+  assert.equal(vmApp.getVisibleBasketKeywords().length, 10, 'Basket tray must render at most 10 chips by default');
   assert.equal(vmApp.clusterBasket.length - 10, 277);
   vmApp.basketTrayOpen = true;
   vmApp.basketExpanded = true;
   assert.equal(vmApp.getVisibleBasketKeywords().length, 287);
-
-  vmApp.dockModesOpen = true;
-  vmApp.handleEscapeKey();
-  assert.equal(vmApp.dockModesOpen, false, 'Escape must close Modes popover');
-
-  await vmApp.runAutoCycleNow();
-  vmApp.stopPollingRun();
-  const autoRunReq = requests.find((r) => r.url === '/api/newborn/auto-run' && r.method === 'POST');
-  assert.ok(autoRunReq, 'Modes -> Auto-Cycle must POST /api/newborn/auto-run');
-  assert.equal(autoRunReq.body.force, true, 'Manual Auto-Cycle must pass force: true');
+  assert.equal(vmApp.runAutoCycleNow, undefined, 'Retired runAutoCycleNow must be absent');
+  assert.equal(vmApp.dispatchFleetWorkflow, undefined, 'Retired dispatchFleetWorkflow must be absent');
 
   vmApp.clearBasket();
   assert.equal(vmApp.clusterBasket.length, 0);
   assert.equal(vmApp.selectedClusterKeywords.length, 0);
   assert.equal(vmApp.basketExpanded, false);
   assert.equal(vmApp.basketTrayOpen, false);
-  assert.equal(vmApp.dockModesOpen, false);
-  assert.equal(vmApp.clusterBasket.length > 0 || vmApp.selectedPinIds.length > 0, false, 'Clear Basket must immediately auto-hide dock');
+  assert.equal(vmApp.clusterBasket.length > 0 || vmApp.selectedPinIds.length > 0, false, 'Clear Basket must empty selection cleanly');
 }

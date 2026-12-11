@@ -61,11 +61,14 @@ export function getNewbornClientTrendsJs() {
             this.trendsResult = data && data.success ? data : null;
             if (this.trendsResult) {
               const key = term.toLowerCase();
-              const counts = Array.isArray(this.trendsResult.counts_52_weeks) && this.trendsResult.counts_52_weeks.length >= 2
+              const returnedTerm = String(this.trendsResult.term || '').trim().toLowerCase();
+              const isExactCurveMatch = !returnedTerm || returnedTerm === key;
+              const rawCounts = Array.isArray(this.trendsResult.counts_52_weeks) && this.trendsResult.counts_52_weeks.length >= 2
                 ? this.trendsResult.counts_52_weeks
                 : (Array.isArray(this.trendsResult.counts) && this.trendsResult.counts.length >= 2 ? this.trendsResult.counts : null);
+              const counts = isExactCurveMatch ? rawCounts : null;
               const exactVol = Number(this.trendsResult.exact_volume ?? this.trendsResult.estimated_volume ?? 0);
-              const volIdx = this.trendsResult.current_index != null && Number.isFinite(Number(this.trendsResult.current_index))
+              const volIdx = isExactCurveMatch && this.trendsResult.current_index != null && Number.isFinite(Number(this.trendsResult.current_index))
                 ? Math.max(0, Math.min(100, Math.round(Number(this.trendsResult.current_index))))
                 : null;
               const prev = this.trendsRowHydration[key] || {};
@@ -197,7 +200,8 @@ export function getNewbornClientTrendsJs() {
           const n = Number(val);
           if (!Number.isFinite(n)) return '—';
           const rounded = Math.round(n);
-          return (rounded > 0 ? '+' : '') + rounded + '%';
+          if (rounded >= 10000) return '+10,000%+';
+          return (rounded > 0 ? '+' : '') + rounded.toLocaleString('en-US') + '%';
         },
 
         async loadTrendsFeed() {

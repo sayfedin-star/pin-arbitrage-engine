@@ -2,8 +2,8 @@
  * src/ui/newborn/index.mjs
  *
  * Calm Slate Monochrome Discovery Studio SSR Entrypoint (`/discover` & `/campaigns/:id/discover`).
- * Unifies Trends Explorer, 4-Source Cluster Builder, Golden Pins Results, Past Hunts,
- * and the sticky Bottom Unified Launch & Surface Selection Dock.
+ * Unifies Trends Explorer, 4-Source Cluster Builder (with top sticky Keyword Basket bar),
+ * Golden Pins Results, and Past Hunts.
  */
 
 import { renderAppSidebar } from '../app-sidebar.mjs';

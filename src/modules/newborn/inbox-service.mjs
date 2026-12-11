@@ -336,12 +336,6 @@ export async function discardFolderNewbornInbox(sql, options = {}) {
           AND pin_id = ANY(${ids}::text[])
           AND is_active = TRUE;
       `;
-      await tx`
-        DELETE FROM workspace_watchlist
-        WHERE workspace_id = ${wid}
-          AND entity_type = 'pin'
-          AND entity_key = ANY(${ids}::text[]);
-      `;
     }
     return ids;
   });

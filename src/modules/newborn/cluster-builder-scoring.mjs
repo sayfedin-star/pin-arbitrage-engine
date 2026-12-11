@@ -152,24 +152,42 @@ export function mergeClusterKeywordEntries(entries = [], { excludeTerms = [], de
       entry.is_search_bubble = true;
     }
 
-    const mergeMaxRounded = (field) => {
-      if (raw[field] !== null && raw[field] !== undefined && Number.isFinite(Number(raw[field]))) {
-        entry[field] = entry[field] !== null
-          ? Math.max(entry[field], Math.round(Number(raw[field])))
-          : Math.round(Number(raw[field]));
+    const incomingIsLive = raw.from_cache !== true;
+    const mergeGrowthPriority = (field) => {
+      if (raw[field] === null || raw[field] === undefined || !Number.isFinite(Number(raw[field]))) return;
+      const val = Math.round(Number(raw[field]));
+      const prev = entry[field];
+      const prevLive = Boolean(entry._liveGrowth?.[field]);
+      if (prev === null || prev === undefined) {
+        entry[field] = val;
+        entry._liveGrowth = { ...(entry._liveGrowth || {}), [field]: incomingIsLive };
+      } else if (incomingIsLive && !prevLive) {
+        entry[field] = Math.max(prev, val);
+        entry._liveGrowth = { ...(entry._liveGrowth || {}), [field]: true };
+      } else if (!incomingIsLive && prevLive) {
+        // Never allow stale cached rows to overwrite live breakout metrics
+      } else {
+        entry[field] = Math.max(prev, val);
       }
     };
-    mergeMaxRounded('weekly_change');
-    mergeMaxRounded('monthly_change');
-    mergeMaxRounded('yearly_change');
+    mergeGrowthPriority('weekly_change');
+    mergeGrowthPriority('monthly_change');
+    mergeGrowthPriority('yearly_change');
 
     if (raw.has_prediction === true) entry.has_prediction = true;
-    if (raw.predicted_peak_date && !entry.predicted_peak_date) {
+    if (raw.predicted_peak_date && (!entry.predicted_peak_date || (incomingIsLive && !entry._livePredPeak))) {
       entry.predicted_peak_date = String(raw.predicted_peak_date).trim();
+      entry._livePredPeak = incomingIsLive;
       entry.has_prediction = true;
     }
     if (raw.predicted_90d_growth !== null && raw.predicted_90d_growth !== undefined && Number.isFinite(Number(raw.predicted_90d_growth))) {
-      entry.predicted_90d_growth = Number(raw.predicted_90d_growth);
+      const nextPred = Number(raw.predicted_90d_growth);
+      if (entry.predicted_90d_growth === null || (incomingIsLive && !entry._livePredGrowth)) {
+        entry.predicted_90d_growth = nextPred;
+        entry._livePredGrowth = incomingIsLive;
+      } else if (incomingIsLive === Boolean(entry._livePredGrowth)) {
+        entry.predicted_90d_growth = Math.max(entry.predicted_90d_growth, nextPred);
+      }
       entry.has_prediction = true;
     }
     if (raw.is_predicted_peak_rising === true) {
@@ -208,6 +226,9 @@ export function mergeClusterKeywordEntries(entries = [], { excludeTerms = [], de
     const rankBonus = row._ta_rank > 0 ? Math.max(0, 6 - row._ta_rank * 0.5) : 0;
     row.cluster_score = Math.round(Math.max(0, Math.min(100, volScore + momBonus + wowBonus + sourceBonus + taxonomyBonus + relatedBonus + bubbleBonus + peakBonus + rankBonus)) * 10) / 10;
     delete row._ta_rank;
+    delete row._liveGrowth;
+    delete row._livePredPeak;
+    delete row._livePredGrowth;
     return row;
   });
 

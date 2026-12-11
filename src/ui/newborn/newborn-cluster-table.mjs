@@ -9,6 +9,79 @@
 
 export function getNewbornClusterTableHtml() {
   return `
+            <!-- Unified Sticky Keyword Basket & Intake Launch Bar (Directly Above Cluster Table) -->
+            <div id="discover-cluster-basket-bar"
+                 x-cloak
+                 x-show="clusterBasket.length > 0"
+                 role="region"
+                 aria-label="Keyword Basket and Intake Launch Bar"
+                 class="sticky top-3 z-30 rounded-2xl border border-slate-200 dark:border-slate-800 bg-white/95 dark:bg-slate-900/95 backdrop-blur-md shadow-lg px-3.5 py-2.5 space-y-2">
+              <div class="flex flex-col lg:flex-row lg:items-center justify-between gap-2.5">
+                <div class="flex items-center gap-2 flex-wrap min-w-0">
+                  <span class="px-2.5 py-1 rounded-lg bg-slate-900 text-white dark:bg-slate-100 dark:text-slate-900 text-xs font-mono tabular-nums font-semibold shrink-0"
+                        x-text="clusterBasket.length + ' in Basket'"></span>
+                  <template x-if="clusterBasket.length > 500">
+                    <span class="px-2 py-0.5 rounded-md bg-amber-50 dark:bg-amber-950/60 border border-amber-200 dark:border-slate-700 text-[11px] font-mono font-semibold text-amber-700 dark:text-amber-400">Max 500 per batch</span>
+                  </template>
+                  <template x-if="clusterBasket.length > 0 && clusterBasket.length <= 3">
+                    <div class="flex items-center gap-1.5 flex-wrap min-w-0">
+                      <template x-for="kw in clusterBasket" :key="'inline-b-' + kw">
+                        <span class="inline-flex items-center gap-1 px-2 py-0.5 rounded-md bg-slate-100 dark:bg-slate-800 border border-slate-200 dark:border-slate-700 text-[11px] text-slate-700 dark:text-slate-300">
+                          <span class="truncate max-w-[160px]" x-text="decodeText(kw)"></span>
+                          <button type="button" @click="removeFromBasket(kw)" :aria-label="'Remove ' + decodeText(kw)" class="inline-flex items-center justify-center w-5 h-5 rounded text-slate-600 hover:text-slate-900 hover:bg-slate-200 dark:text-slate-300 dark:hover:text-slate-100 dark:hover:bg-slate-700 transition-colors cursor-pointer shrink-0 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-slate-500">
+                            <i data-lucide="x" class="w-3 h-3" aria-hidden="true"></i>
+                          </button>
+                        </span>
+                      </template>
+                    </div>
+                  </template>
+                  <template x-if="clusterBasket.length > 3">
+                    <button type="button"
+                            @click="basketTrayOpen = !basketTrayOpen"
+                            :aria-expanded="basketTrayOpen ? 'true' : 'false'"
+                            class="inline-flex items-center gap-1 px-2.5 py-1 rounded-lg border border-slate-200 dark:border-slate-700 bg-slate-50 dark:bg-slate-800 hover:bg-slate-100 dark:hover:bg-slate-700 text-[11px] font-semibold text-slate-700 dark:text-slate-200 cursor-pointer">
+                      <span x-text="basketTrayOpen ? 'Hide chips' : ('Preview chips (' + clusterBasket.length + ')')"></span>
+                      <i data-lucide="chevron-down" class="w-3 h-3 transition-transform" :class="basketTrayOpen ? 'rotate-180' : ''" aria-hidden="true"></i>
+                    </button>
+                  </template>
+                </div>
+
+                <div class="flex items-center gap-1.5 flex-wrap lg:flex-nowrap shrink-0">
+                  <button type="button" @click="clearBasket()"
+                          class="px-2.5 py-1.5 rounded-xl border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-900 hover:bg-slate-100 dark:hover:bg-slate-800 text-xs font-semibold text-slate-700 dark:text-slate-200 cursor-pointer whitespace-nowrap">
+                    Clear Basket
+                  </button>
+                  <button type="button" @click="openBasketCampaignModal()" :disabled="clusterBasket.length > 500"
+                          class="px-2.5 py-1.5 rounded-xl border border-slate-200 dark:border-slate-700 bg-slate-50 dark:bg-slate-800 hover:bg-slate-100 dark:hover:bg-slate-700 disabled:opacity-50 text-xs font-semibold text-slate-700 dark:text-slate-200 cursor-pointer whitespace-nowrap"
+                          x-text="'+ Campaign (' + clusterBasket.length + ')'"></button>
+                  <button type="button" @click="launchUnifiedDockHunt()" :disabled="isSubmittingHunt || isLaunchingClusterHunt || clusterBasket.length > 500"
+                          class="inline-flex items-center gap-1.5 px-3.5 py-1.5 rounded-xl bg-slate-900 text-white hover:bg-slate-800 dark:bg-slate-100 dark:text-slate-900 dark:hover:bg-white disabled:opacity-50 text-xs font-semibold cursor-pointer whitespace-nowrap">
+                    <i data-lucide="play" class="w-3.5 h-3.5" aria-hidden="true"></i>
+                    <span x-text="isLaunchingClusterHunt ? 'Launching...' : ('Hunt Basket (' + clusterBasket.length + ')')">Hunt Basket</span>
+                  </button>
+                </div>
+              </div>
+
+              <template x-if="clusterBasket.length > 3 && basketTrayOpen">
+                <div class="flex items-center gap-1.5 flex-wrap pt-2 border-t border-slate-100 dark:border-slate-800"
+                     :class="basketExpanded ? 'max-h-24 overflow-y-auto' : ''">
+                  <template x-for="kw in getVisibleBasketKeywords()" :key="'tray-b-' + kw">
+                    <span class="inline-flex items-center gap-1 px-2 py-0.5 rounded-md bg-slate-100 dark:bg-slate-800 border border-slate-200 dark:border-slate-700 text-[11px] text-slate-700 dark:text-slate-300">
+                      <span x-text="decodeText(kw)"></span>
+                      <button type="button" @click="removeFromBasket(kw)" :aria-label="'Remove ' + decodeText(kw)" class="inline-flex items-center justify-center w-5 h-5 rounded text-slate-600 hover:text-slate-900 hover:bg-slate-200 dark:text-slate-300 dark:hover:text-slate-100 dark:hover:bg-slate-700 transition-colors cursor-pointer shrink-0 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-slate-500">
+                        <i data-lucide="x" class="w-3 h-3" aria-hidden="true"></i>
+                      </button>
+                    </span>
+                  </template>
+                  <template x-if="clusterBasket.length > 10">
+                    <button type="button" @click="basketExpanded = !basketExpanded"
+                            class="px-2 py-0.5 rounded-md border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-900 hover:bg-slate-100 dark:hover:bg-slate-800 text-[11px] font-mono font-semibold text-slate-700 dark:text-slate-200 cursor-pointer"
+                            x-text="basketExpanded ? 'Collapse' : ('+' + (clusterBasket.length - 10) + ' more')"></button>
+                  </template>
+                </div>
+              </template>
+            </div>
+
             <!-- Cluster Table -->
             <div class="bg-white dark:bg-slate-900 rounded-2xl border border-slate-200 dark:border-slate-800 shadow-2xs overflow-x-auto">
               <table class="w-full text-left border-collapse">
@@ -78,6 +151,11 @@ export function getNewbornClusterTableHtml() {
                                   @click="inspectIdeaPillTerm(kw.keyword)"
                                   class="font-semibold text-slate-900 dark:text-slate-100 hover:underline text-left truncate max-w-[240px] cursor-pointer"
                                   x-text="formatCapsuleTerm(kw.keyword)"></button>
+                          <a :href="buildKeywordHref(kw.keyword)"
+                             :aria-label="'Keyword dossier for ' + decodeText(kw.keyword)"
+                             class="px-1.5 py-0.5 rounded text-[10px] font-mono text-slate-500 hover:text-slate-900 dark:hover:text-slate-100 hover:bg-slate-100 dark:hover:bg-slate-800 shrink-0">
+                            SERP
+                          </a>
                           <a :href="safeUrl(kw.idea_url || ('https://www.pinterest.com/search/pins/?q=' + encodeURIComponent(kw.keyword)))"
                              target="_blank"
                              rel="noopener noreferrer"

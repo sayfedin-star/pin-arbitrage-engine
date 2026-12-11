@@ -61,7 +61,7 @@ export function getSettingsTaxonomyCardHtml() {
               <option value="90">90 Days</option>
             </select>
             <p id="set-tax-annotation-cooldown-hint" class="text-[11px] text-slate-500 dark:text-slate-400">
-              Re-check cooldown for already-cached pin visual annotations. Pending annotations always harvest immediately.
+              Cached term volume cooldown (60d default) before re-querying InterestResource for already-cached tags. Distinct from the 7-Day Empty-Annotation Retry for 0-tag pins below.
             </p>
           </div>
 
@@ -158,6 +158,44 @@ export function getSettingsTaxonomyCardHtml() {
                 type="checkbox"
                 x-model="form.taxonomy_scope_include_related"
                 class="rounded border-slate-300 dark:border-slate-700 text-slate-900 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-slate-500 cursor-pointer" />
+            </div>
+          </div>
+        </div>
+        <div class="pt-3 border-t border-slate-100 dark:border-slate-800">
+          <div class="p-3.5 rounded-xl bg-slate-50 dark:bg-slate-950 border border-slate-200 dark:border-slate-800 flex flex-col lg:flex-row lg:items-center justify-between gap-4">
+            <div class="flex items-start gap-3 min-w-0">
+              <div class="flex items-center gap-2 shrink-0 pt-0.5">
+                <input
+                  id="set-empty-ann-retry-enabled"
+                  type="checkbox"
+                  x-model="form.empty_annotation_retry_enabled"
+                  aria-describedby="set-empty-ann-retry-hint"
+                  class="rounded border-slate-300 dark:border-slate-700 text-slate-900 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-slate-500 cursor-pointer" />
+                <span
+                  class="text-[10px] font-mono uppercase font-semibold px-1.5 py-0.5 rounded border"
+                  :class="form.empty_annotation_retry_enabled ? 'bg-emerald-50 text-emerald-700 border-emerald-200 dark:bg-emerald-950/60 dark:text-emerald-400 dark:border-emerald-800' : 'bg-slate-100 text-slate-500 border-slate-200 dark:bg-slate-800 dark:text-slate-400 dark:border-slate-700'"
+                  x-text="form.empty_annotation_retry_enabled ? 'ON' : 'OFF'">ON</span>
+              </div>
+              <div class="space-y-0.5 min-w-0">
+                <label for="set-empty-ann-retry-enabled" class="block text-xs font-semibold text-slate-900 dark:text-slate-100 cursor-pointer">
+                  7-Day Empty-Annotation Retry (Stage-1 Zero-Cookie PinResource)
+                </label>
+                <p id="set-empty-ann-retry-hint" class="text-[11px] text-slate-500 dark:text-slate-400 leading-relaxed">
+                  Pins with 0 visual annotations retry Stage-1 PinResource ONCE after this window (default 7d) to catch newly indexed Pinterest Vision Tags — separate from the 60-Day cached term volume cooldown above.
+                </p>
+              </div>
+            </div>
+            <div class="flex items-center gap-1.5 shrink-0 transition-opacity" :class="form.empty_annotation_retry_enabled ? '' : 'opacity-50'" role="group" aria-label="Empty-Annotation Retry Interval">
+              <template x-for="days in [3, 7, 10, 14]" :key="'ear-' + days">
+                <button
+                  type="button"
+                  :disabled="!form.empty_annotation_retry_enabled"
+                  @click="if (form.empty_annotation_retry_enabled) form.empty_annotation_retry_days = days"
+                  :aria-pressed="Number(form.empty_annotation_retry_days) === days ? 'true' : 'false'"
+                  class="px-2.5 py-1.5 rounded-lg border text-[11px] font-mono tabular-nums font-semibold transition cursor-pointer disabled:cursor-not-allowed focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-slate-500"
+                  :class="Number(form.empty_annotation_retry_days) === days ? 'bg-slate-900 border-slate-900 text-white dark:bg-slate-100 dark:border-slate-100 dark:text-slate-900' : 'bg-white dark:bg-slate-900 border-slate-200 dark:border-slate-800 text-slate-700 dark:text-slate-300 hover:bg-slate-100 dark:hover:bg-slate-800'"
+                  x-text="days + 'd'"></button>
+              </template>
             </div>
           </div>
         </div>

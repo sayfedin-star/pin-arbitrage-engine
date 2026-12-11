@@ -6,6 +6,7 @@
  * Named Rule Profiles (`/api/newborn/rules*`) are permanently retired in V6.
  */
 
+import { invalidateWorkspaceCaches } from '../lib/cache-registry.mjs';
 import { normalizeTrendCountry } from '../modules/keywords/trends-service.mjs';
 import {
   buildRelatedPinsStatus,
@@ -88,6 +89,7 @@ export async function newbornSettingsRoutesPlugin(app) {
 
     const settings = await patchNewbornSettings(sql, rawPayload, { workspaceId });
     const schedule = evaluateAutomationSchedule(settings);
+    invalidateWorkspaceCaches(workspaceId);
     await invalidateWorkspaceEdgeCache(workspaceId, 'newborn');
 
     return jsonResponse({

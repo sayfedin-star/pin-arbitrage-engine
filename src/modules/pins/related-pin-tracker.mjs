@@ -12,6 +12,7 @@
  */
 
 import { jsonbParam, runInTx } from '../../db/client.mjs';
+import { invalidateWorkspaceCaches } from '../../lib/cache-registry.mjs';
 import { fetchPinsBatchFromPidgets } from '../../core/pinterest/index.mjs';
 import { normalizeCleanDomain } from '../../domain/pin-intelligence.mjs';
 import { sanitizeDestinationUrl } from '../../domain/wire-sanitizer.mjs';
@@ -285,19 +286,34 @@ export async function trackRelatedPinCandidatesBatch({
     watchlistNotes.push(String(payload.title || '').trim().slice(0, 140));
   }
 
-  // 4. Atomic ingestion into CGN backfill + UMP + baseline pins_daily_metrics + workspace_watchlist (+ optional campaign)
+  // 4. Atomic ingestion into CGN backfill + UMP + baseline pins_daily_metrics + Campaign OR Personal Watchlist (mutually exclusive)
+  const enrollIntoCampaign = Boolean(!isWatchlistOnly && fid !== null);
+  const enrollIntoWatchlist = !enrollIntoCampaign;
   let alreadyTrackedCount = 0;
   await runInTx(sql, async (tx) => {
-    const existingWl = await tx`
-      SELECT entity_key
-      FROM workspace_watchlist
-      WHERE workspace_id = ${wid}
-        AND entity_type = 'pin'
-        AND entity_key = ANY(${cleanCandidateIds}::text[])
-        AND is_paused = FALSE;
-    `;
-    const alreadySet = new Set((Array.isArray(existingWl) ? existingWl : []).map((r) => String(r?.entity_key || '').trim()));
-    alreadyTrackedCount = cleanCandidateIds.filter((id) => alreadySet.has(id)).length;
+    if (enrollIntoCampaign) {
+      const existingCamp = await tx`
+        SELECT pin_id
+        FROM campaign_tracked_pins
+        WHERE workspace_id = ${wid}
+          AND folder_id = ${fid}
+          AND pin_id = ANY(${cleanCandidateIds}::text[])
+          AND is_active = TRUE;
+      `;
+      const alreadySet = new Set((Array.isArray(existingCamp) ? existingCamp : []).map((r) => String(r?.pin_id || '').trim()));
+      alreadyTrackedCount = cleanCandidateIds.filter((id) => alreadySet.has(id)).length;
+    } else {
+      const existingWl = await tx`
+        SELECT entity_key
+        FROM workspace_watchlist
+        WHERE workspace_id = ${wid}
+          AND entity_type = 'pin'
+          AND entity_key = ANY(${cleanCandidateIds}::text[])
+          AND is_paused = FALSE;
+      `;
+      const alreadySet = new Set((Array.isArray(existingWl) ? existingWl : []).map((r) => String(r?.entity_key || '').trim()));
+      alreadyTrackedCount = cleanCandidateIds.filter((id) => alreadySet.has(id)).length;
+    }
 
     if (cgnBackfillRows.length > 0) {
       await tx`
@@ -322,25 +338,7 @@ export async function trackRelatedPinCandidatesBatch({
       isLiveSync: hydratedCount > 0
     });
 
-    await tx`
-      INSERT INTO workspace_watchlist (
-        workspace_id, entity_type, entity_key,
-        sweep_mode, is_paused, notes, added_from_folder_id, created_at, updated_at
-      )
-      SELECT
-        ${wid}, 'pin', t.pin_id,
-        'metrics_only', FALSE, t.notes, ${fid}, NOW(), NOW()
-      FROM UNNEST(${cleanCandidateIds}::text[], ${watchlistNotes}::text[]) AS t(pin_id, notes)
-      ORDER BY t.pin_id ASC
-      ON CONFLICT (workspace_id, entity_type, entity_key) DO UPDATE SET
-        is_paused = FALSE,
-        notes = CASE WHEN workspace_watchlist.notes = '' THEN EXCLUDED.notes ELSE workspace_watchlist.notes END,
-        added_from_folder_id = COALESCE(EXCLUDED.added_from_folder_id, workspace_watchlist.added_from_folder_id),
-        updated_at = NOW()
-      RETURNING id;
-    `;
-
-    if (fid !== null) {
+    if (enrollIntoCampaign) {
       await enrollCampaignTrackedPinsTx(tx, {
         folderId: fid,
         workspaceId: wid,
@@ -348,27 +346,53 @@ export async function trackRelatedPinCandidatesBatch({
         sourceType: 'related',
         sourceRef: cleanSeedId
       });
+    } else {
+      await tx`
+        INSERT INTO workspace_watchlist (
+          workspace_id, entity_type, entity_key,
+          sweep_mode, is_paused, notes, added_from_folder_id, created_at, updated_at
+        )
+        SELECT
+          ${wid}, 'pin', t.pin_id,
+          'metrics_only', FALSE, t.notes, NULL, NOW(), NOW()
+        FROM UNNEST(${cleanCandidateIds}::text[], ${watchlistNotes}::text[]) AS t(pin_id, notes)
+        ORDER BY t.pin_id ASC
+        ON CONFLICT (workspace_id, entity_type, entity_key) DO UPDATE SET
+          is_paused = FALSE,
+          notes = CASE WHEN workspace_watchlist.notes = '' THEN EXCLUDED.notes ELSE workspace_watchlist.notes END,
+          updated_at = NOW()
+        RETURNING id;
+      `;
     }
   });
 
+  invalidateWorkspaceCaches(wid, {
+    pinId: cleanSeedId,
+    ...(enrollIntoCampaign ? { folderId: fid } : {})
+  });
+  for (const cid of cleanCandidateIds) {
+    invalidateWorkspaceCaches(wid, { pinId: cid });
+  }
+
   const newlyTrackedCount = Math.max(0, cleanCandidateIds.length - alreadyTrackedCount);
   const singleId = singleMode && cleanCandidateIds.length === 1 ? cleanCandidateIds[0] : null;
-  const enrolledCampaigns = fid !== null
+  const enrolledCampaigns = enrollIntoCampaign
     ? [{ folder_id: fid, name: resolvedFolderName || `Campaign #${fid}` }]
     : [];
   return {
     success: true,
     seed_pin_id: cleanSeedId,
+    destination: enrollIntoCampaign ? 'campaign' : 'watchlist',
     tracked_pin_ids: cleanCandidateIds,
     newly_tracked_count: newlyTrackedCount,
     already_tracked_count: alreadyTrackedCount,
-    folder_id: fid,
-    folder_name: fid !== null ? (resolvedFolderName || `Campaign #${fid}`) : null,
+    folder_id: enrollIntoCampaign ? fid : null,
+    folder_name: enrollIntoCampaign ? (resolvedFolderName || `Campaign #${fid}`) : null,
     enrolled_campaigns: enrolledCampaigns,
+    is_watchlisted: enrollIntoWatchlist,
     ...(singleId ? {
       pin_id: singleId,
       has_dossier: true,
-      is_watchlisted: true,
       hydrated: hydratedCount > 0,
       dossier_url: `/pin/${encodeURIComponent(singleId)}`
     } : {})

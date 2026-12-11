@@ -9,6 +9,7 @@
  */
 
 import { redactSecrets, jsonResponse, isValidPinId, checkPinterestCircuitBreaker, invalidateWorkspaceEdgeCache } from '../http/security-and-response.mjs';
+import { invalidateWorkspaceCaches } from '../lib/cache-registry.mjs';
 import { isTrueIdeaPin, hasValidVideoSignal } from '../domain/pin-format.mjs';
 import { extractCanonicalNumericPinId } from '../core/pinterest/index.mjs';
 import { DEFAULT_WORKSPACE_ID, getWorkspaceSettingsBundle, normalizeRelatedPinEngineMode } from '../modules/workspaces/context.mjs';
@@ -16,7 +17,6 @@ import { normalizeWatchlistPinsRelatedLimit } from '../modules/workspaces/settin
 import { parseStrictPositiveInt } from '../modules/workspaces/entity-lifecycle.mjs';
 import { fetchLiveRelatedPinsPreview } from '../modules/keywords/visual-lens-live.mjs';
 import { extractCreatorAndLinkMeta, upsertCandidateGraphEdges } from '../modules/related-pins/graph-writer.mjs';
-import { stageRelatedCandidatesToNewbornInbox } from '../modules/related-pins/inbox-writer.mjs';
 import {
   launchWatchlistPinsRelatedFleet,
   drainStrandedCampaignGraphSeeds
@@ -130,13 +130,11 @@ export function registerWatchlistRelatedRoutes(app) {
       const cookie = fullBundle?.resolvedCookie?.rawCookie || '';
       const directPins = targetPinIds.slice(0, 10);
       let totalDiscovered = 0;
-      let totalStaged = 0;
       const results = [];
 
       for (const seedPinId of directPins) {
         const preview = await fetchLiveRelatedPinsPreview(seedPinId, { cookie, engineMode });
         const edges = (preview?.items || []).map((item) => buildDirectCandidateEdge(seedPinId, item)).filter(Boolean);
-        let stagedCount = 0;
         const cleanPreview = Boolean(
           preview &&
           !preview.error &&
@@ -154,20 +152,16 @@ export function registerWatchlistRelatedRoutes(app) {
             ON CONFLICT (pin_id) DO UPDATE SET last_crawled_at = NOW();
           `;
         }
-        if (edges.length > 0) {
-          const stageRes = await stageRelatedCandidatesToNewbornInbox(sql, { workspaceId: wid, folderId: null, seedPinId, candidates: edges, workspaceRules: wsSettings?.pin_graph_rules || {} });
-          stagedCount = Number(stageRes?.staged_count || 0);
-        }
         totalDiscovered += edges.length;
-        totalStaged += stagedCount;
-        results.push({ seed_pin_id: seedPinId, discovered: edges.length, staged: stagedCount, source_mode: preview?.sourceMode || engineMode });
+        results.push({ seed_pin_id: seedPinId, discovered: edges.length, staged: 0, source_mode: preview?.sourceMode || engineMode });
       }
 
+      invalidateWorkspaceCaches(wid);
       await invalidateWorkspaceEdgeCache(wid).catch(() => {});
       return jsonResponse({
         success: true, dispatched: false, execution_mode: 'direct', mode: 'watchlist_pins',
         workspace_id: wid, seed_pin_ids: directPins, seed_count: directPins.length,
-        total_discovered: totalDiscovered, total_staged: totalStaged, results
+        total_discovered: totalDiscovered, total_staged: 0, results
       }, 200, -1);
     } catch (err) {
       return jsonResponse({ success: false, error: err?.code || 'INTERNAL_ERROR', message: redactSecrets(err?.message || String(err)) }, err?.status || 500, -1);

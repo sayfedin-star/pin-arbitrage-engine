@@ -216,6 +216,16 @@ export function getNewbornClientFormattersJs() {
             .filter(Boolean);
         },
 
+        buildKeywordHref(rawTerm) {
+          const clean = this.decodeText(rawTerm || '').trim();
+          if (!clean) return '/keywords';
+          if (typeof window !== 'undefined' && window.PAE && typeof window.PAE.keywordHref === 'function') {
+            return window.PAE.keywordHref(clean);
+          }
+          const slug = clean.toLowerCase().replace(/[^a-z0-9]+/g, '-').replace(/^-+|-+$/g, '');
+          return slug ? ('/keywords/' + encodeURIComponent(slug)) : '/keywords';
+        },
+
         buildPinDetailsHref(pinId) {
           const returnUrl = this.scopedFolderId
             ? ('/campaigns/' + encodeURIComponent(this.scopedFolderId) + '/discover')

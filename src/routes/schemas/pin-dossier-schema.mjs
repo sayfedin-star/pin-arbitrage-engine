@@ -41,6 +41,8 @@ export const PIN_DOSSIER_200_SCHEMA = {
           type: 'array',
           items: { type: 'object', additionalProperties: true }
         },
+        deep_dna_checked_at: { type: ['string', 'null'] },
+        empty_annotation_retried_at: { type: ['string', 'null'] },
         created_at_pinterest: { type: ['string', 'null'] },
         first_discovered_at: { type: ['string', 'null'] },
         first_discovered_pillar: { type: ['string', 'null'] },

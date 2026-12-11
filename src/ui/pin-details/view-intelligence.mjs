@@ -96,9 +96,9 @@ export function getPinDetailsIntelligenceHtml() {
                         @click="openCreatorVisualFeed(getCreatorUsername(), dossier?.creator_summary?.display_name || '')"
                         aria-label="Quick Peek 50 latest creator pins"
                         title="Quick Peek 50 latest creator pins"
-                        class="inline-flex items-center gap-1 px-2.5 py-1 rounded-lg border border-slate-200 dark:border-slate-700 bg-slate-50 dark:bg-slate-800 hover:bg-slate-100 dark:hover:bg-slate-700 text-slate-700 dark:text-slate-200 text-[11px] font-semibold transition cursor-pointer focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-slate-500"
+                        class="inline-flex items-center gap-1 px-2.5 py-1 rounded-lg border border-slate-200 dark:border-slate-700 bg-slate-50 dark:bg-slate-800 hover:bg-slate-100 dark:hover:bg-slate-700 text-slate-700 dark:text-slate-200 text-[11px] font-semibold transition cursor-pointer pd-f"
                       >
-                        <svg class="w-3 h-3 shrink-0" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect width="7" height="7" x="3" y="3" rx="1"/><rect width="7" height="7" x="14" y="3" rx="1"/><rect width="7" height="7" x="14" y="14" rx="1"/><rect width="7" height="7" x="3" y="14" rx="1"/></svg>
+                        <svg class="w-3 h-3 shrink-0 pd-ic" aria-hidden="true"><use href="#pd-grid"/></svg>
                         <span>Quick Peek 50</span>
                       </button>
                       <a
@@ -107,10 +107,10 @@ export function getPinDetailsIntelligenceHtml() {
                         rel="noopener noreferrer"
                         aria-label="Open creator profile on Pinterest"
                         title="Open creator profile on Pinterest"
-                        class="inline-flex items-center gap-1 px-2.5 py-1 rounded-lg border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-900 hover:bg-slate-50 dark:hover:bg-slate-800 text-slate-700 dark:text-slate-200 text-[11px] font-semibold transition focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-slate-500"
+                        class="inline-flex items-center gap-1 px-2.5 py-1 rounded-lg border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-900 hover:bg-slate-50 dark:hover:bg-slate-800 text-slate-700 dark:text-slate-200 text-[11px] font-semibold transition pd-f"
                       >
                         <span>Pinterest</span>
-                        <svg class="w-3 h-3 shrink-0" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M7 17 17 7"/><path d="M7 7h10v10"/></svg>
+                        <svg class="w-3 h-3 shrink-0 pd-ic" aria-hidden="true"><use href="#pd-ext"/></svg>
                       </a>
                       <button
                         type="button"

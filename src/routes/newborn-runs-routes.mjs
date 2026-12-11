@@ -2,9 +2,9 @@
  * src/routes/newborn-runs-routes.mjs
  *
  * Native Fastify Route Plugin for Newborn Runs, Scheduled Re-Hunt Dispatch, Discover,
- * Snowball & Fleet Dispatch (`< 395 LOC`).
- * Hunt execution dispatch lives in `./newborn-dispatch-helper.mjs`;
- * Idea Intelligence & Cluster routes are mounted from `./newborn-cluster-routes.mjs`.
+ * & Fleet Dispatch (`< 270 LOC`).
+ * Retired endpoints (`/api/newborn/snowball`, `/api/newborn/auto-run`, `watchlist_poll` dispatch)
+ * are strictly removed in favor of unified Discovery & Related Pins routes.
  */
 
 import { dispatchGitHubWorkflow, validateWorkflowChoiceInputs } from '../http/github-workflow.mjs';
@@ -14,9 +14,7 @@ import { parseSmartHuntInput } from '../modules/newborn/surface-normalizers.mjs'
 import { sanitizeNewbornRunRow, listNewbornRuns, deleteNewbornRun, deleteNewbornRunsBulk, clearFailedAndEmptyNewbornRuns } from '../modules/newborn/queries.mjs';
 import { getNewbornRunById, cancelNewbornRun } from '../modules/newborn/run-queue.mjs';
 import { triggerDueNewbornRehunts } from '../modules/newborn/rehunt-scheduler.mjs';
-import { launchManualRelatedSeedDeep } from '../modules/related-pins/seed-deep-dispatch.mjs';
-import { assertPinVisibleWithAnchor } from '../modules/workspaces/ownership-sql.mjs';
-import { jsonResponse, clampLimit, isValidPinId, redactSecrets } from '../http/security-and-response.mjs';
+import { jsonResponse, clampLimit, redactSecrets } from '../http/security-and-response.mjs';
 import {
   deepMergePlain, buildHuntOverridesFromBody, computeEstimatedPinBudget,
   resolveOptionalFolderInWorkspace, resolveNewbornFolderInput, resolveNewbornRunInput, resolveNewbornClusterInput,
@@ -27,6 +25,9 @@ import { dispatchHuntExecution, normalizeDiscoverKeywordsField } from './newborn
 import { registerNewbornClusterRoutes } from './newborn-cluster-routes.mjs';
 
 const invalidRunIdResp = (rawRunId) => jsonResponse({ success: false, error: 'BAD_REQUEST', message: `Invalid run ID "${rawRunId}". Expected a positive integer.` }, 400, -1);
+const MAX_DISCOVER_BATCH_KEYWORDS = 500;
+const ALLOWED_FLEET_DISPATCH_MODES = new Set(['discovery', 'db_run']);
+const RETIRED_FLEET_DISPATCH_MODES = new Set(['auto_cycle', 'snowball', 'watchlist_poll']);
 
 export async function newbornRunsRoutesPlugin(app) {
   // 1. GET & DELETE /api/newborn/runs
@@ -154,6 +155,13 @@ export async function newbornRunsRoutesPlugin(app) {
         } else if (parsed.query) parsedQueries.push(parsed.query);
       }
       const dedupedQueries = Array.from(new Set(parsedQueries));
+      if (dedupedQueries.length > MAX_DISCOVER_BATCH_KEYWORDS) {
+        return jsonResponse({
+          success: false,
+          error: 'BAD_REQUEST',
+          message: `Maximum ${MAX_DISCOVER_BATCH_KEYWORDS} keywords allowed per discovery batch (received ${dedupedQueries.length}).`
+        }, 400, -1);
+      }
       const mergedOverrides = buildHuntOverridesFromBody(effectiveBody, { isSnowball: false });
       const effectiveOverrides = dedupedQueries.length > 25
         ? deepMergePlain(mergedOverrides || {}, { discovery: { max_queries_per_run: dedupedQueries.length } })
@@ -173,113 +181,7 @@ export async function newbornRunsRoutesPlugin(app) {
     }
   });
 
-  // 4B. POST /api/newborn/snowball (Unified Manual Related Pins `seed_deep` launcher)
-  app.post('/api/newborn/snowball', async (request, reply) => {
-    const { sql, workspaceId, env, ctx } = request.paeApi;
-    const body = await request.json().catch(() => ({}));
-    try {
-      assertOptionalSettingsPlainObject(body);
-      const folderRow = await resolveNewbornFolderInput(sql, body, null, workspaceId, { requireEnabled: true });
-      const effectiveBody = folderRow ? { ...body, folder_id: folderRow.id } : body;
-      const rawPinIds = body?.seed_pin_ids ?? body?.pin_ids ?? (body?.pin_id !== undefined ? [body.pin_id] : []);
-      const pinArr = Array.isArray(rawPinIds) ? rawPinIds : [rawPinIds];
-      if (pinArr.some((id) => (typeof id !== 'string' && typeof id !== 'number') || !isValidPinId(String(id).trim()))) {
-        return jsonResponse({
-          success: false,
-          error: 'BAD_REQUEST',
-          message: 'Provide valid numeric pin_id values (10-30 digits) for manual Related Pins expansion.'
-        }, 400, -1);
-      }
-      const cleanPinIds = Array.from(new Set(pinArr.map((id) => String(id).trim())));
-      if (cleanPinIds.length === 0) {
-        return jsonResponse({
-          success: false,
-          error: 'BAD_REQUEST',
-          message: 'Provide at least one explicit numeric pin_id for manual Related Pins expansion.'
-        }, 400, -1);
-      }
-      const requestedMode = String(body?.execution_mode ?? '').trim().toLowerCase();
-      if (requestedMode !== 'direct') {
-        const rawTargetPerSeed = body?.target_pins ?? body?.paths?.related?.target_pins ?? body?.paths?.related_pins?.target_pins ?? 200;
-        const derivedPages = body?.max_pages ?? body?.maxPages ?? Math.max(5, Math.min(80, Math.ceil((Number(rawTargetPerSeed) || 200) / 24)));
-        const seedDeepRes = await launchManualRelatedSeedDeep(sql, {
-          workspaceId,
-          folderId: folderRow ? folderRow.id : null,
-          verifiedFolder: folderRow,
-          pinIds: cleanPinIds,
-          maxPages: derivedPages,
-          forceRecrawl: Boolean(body?.force_recrawl ?? body?.forceRecrawl ?? body?.force),
-          sourceType: 'manual',
-          env
-        });
-        if (!seedDeepRes.ok) {
-          return jsonResponse({
-            success: false,
-            error: seedDeepRes.error || 'DISPATCH_FAILED',
-            message: seedDeepRes.message || 'Failed to dispatch Related Pins seed_deep workflow.'
-          }, seedDeepRes.status || 502, -1);
-        }
-        return jsonResponse({ success: true, ...seedDeepRes }, 202, -1);
-      }
-
-      for (const pid of cleanPinIds) {
-        await assertPinVisibleWithAnchor(sql, pid, workspaceId);
-      }
-
-      const mergedOverrides = buildHuntOverridesFromBody(effectiveBody, { isSnowball: true });
-      const rawTargetPerSeed = body?.target_pins ?? body?.paths?.related?.target_pins ?? body?.paths?.related_pins?.target_pins ?? 200;
-      const targetPerSeed = Math.max(10, Math.min(2000, ((typeof rawTargetPerSeed === 'number' || typeof rawTargetPerSeed === 'string') && Number(rawTargetPerSeed)) || 200));
-      return await dispatchHuntExecution({
-        sql, workspaceId, env, ctx, reply, body: effectiveBody,
-        runType: 'snowball',
-        keywordsCount: cleanPinIds.length,
-        estimatedPins: Math.max(1, cleanPinIds.length || 1) * targetPerSeed,
-        defaultShards: Math.max(1, cleanPinIds.length || 1),
-        fleetOpts: { seedPinIds: cleanPinIds, settingsOverrides: mergedOverrides, verifiedFolder: folderRow },
-        directOpts: { seedPinIds: cleanPinIds, settingsOverrides: mergedOverrides, verifiedFolder: folderRow },
-        fleetErrorMsg: 'Failed to dispatch Fleet Related Pins Snowball.'
-      });
-    } catch (err) {
-      return await handleNewbornRouteError(err, env);
-    }
-  });
-
-  // 4C. POST /api/newborn/auto-run
-  app.post('/api/newborn/auto-run', async (request, reply) => {
-    const { sql, workspaceId, env, ctx } = request.paeApi;
-    const body = await request.json().catch(() => ({}));
-    try {
-      assertOptionalSettingsPlainObject(body);
-      const folderRow = await resolveNewbornFolderInput(sql, body, null, workspaceId, { requireEnabled: true });
-      const effectiveBody = folderRow ? { ...body, folder_id: folderRow.id } : body;
-      const seedQueries = Array.isArray(body?.seed_queries) ? body.seed_queries : [];
-      if (seedQueries.some((q) => q !== null && q !== undefined && typeof q !== 'string' && typeof q !== 'number')) {
-        return jsonResponse({ success: false, error: 'BAD_REQUEST', message: 'Invalid seed_queries input.' }, 400, -1);
-      }
-      const mergedOverrides = buildHuntOverridesFromBody(effectiveBody, { isSnowball: false });
-      return await dispatchHuntExecution({
-        sql, workspaceId, env, ctx, reply, body: effectiveBody,
-        runType: 'auto_cycle',
-        keywordsCount: seedQueries.length,
-        estimatedPins: (wsSettings) => computeEstimatedPinBudget(effectiveBody, Math.max(1, seedQueries.length), wsSettings),
-        defaultShards: Math.max(1, seedQueries.length || 1),
-        fleetOpts: { seedQueries, settingsOverrides: mergedOverrides, verifiedFolder: folderRow },
-        directOpts: {
-          force: Boolean(body?.force),
-          forceDiscovery: Boolean(body?.force_discovery),
-          forceWatchlist: Boolean(body?.force_watchlist),
-          seedQueries,
-          settingsOverrides: mergedOverrides,
-          verifiedFolder: folderRow
-        },
-        fleetErrorMsg: 'Failed to dispatch Fleet Autonomous Newborn Cycle.'
-      });
-    } catch (err) {
-      return await handleNewbornRouteError(err, env);
-    }
-  });
-
-  // 4D. POST /api/newborn/scheduled-rehunt/trigger
+  // 4B. POST /api/newborn/scheduled-rehunt/trigger
   app.post('/api/newborn/scheduled-rehunt/trigger', async (request) => {
     const { sql, env } = request.paeApi;
     const body = await request.json().catch(() => ({}));
@@ -311,7 +213,21 @@ export async function newbornRunsRoutesPlugin(app) {
     if (body?.mode !== undefined && body?.mode !== null && (typeof body.mode !== 'string' || !body.mode.trim())) {
       return jsonResponse({ success: false, error: 'BAD_REQUEST', message: 'Invalid fleet dispatch mode.' }, 400, -1);
     }
-    const modeInput = body?.mode ? body.mode.trim() : 'auto_cycle';
+    const modeInput = body?.mode ? body.mode.trim().toLowerCase() : 'discovery';
+    if (RETIRED_FLEET_DISPATCH_MODES.has(modeInput)) {
+      return jsonResponse({
+        success: false,
+        error: 'RETIRED_DISPATCH_MODE',
+        message: `Dispatch mode "${modeInput}" has been retired. Use "discovery" or "db_run", or dedicated Related Pins routes.`
+      }, 400, -1);
+    }
+    if (!ALLOWED_FLEET_DISPATCH_MODES.has(modeInput)) {
+      return jsonResponse({
+        success: false,
+        error: 'BAD_REQUEST',
+        message: `Invalid fleet dispatch mode "${modeInput}". Allowed modes: discovery, db_run.`
+      }, 400, -1);
+    }
     const modeCheck = validateWorkflowChoiceInputs('newborn-hunter.yml', { mode: modeInput });
     if (!modeCheck.ok) {
       return jsonResponse({ success: false, error: 'BAD_REQUEST', message: modeCheck.message }, 400, -1);

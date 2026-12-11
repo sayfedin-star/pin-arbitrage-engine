@@ -7,7 +7,7 @@
  * - Re-exports pure settings helpers & encrypted cookie vault operations
  */
 
-import { invalidateFolderCache, invalidateGlobalPulseCache } from '../../lib/cache-registry.mjs';
+import { invalidateFolderCache, invalidateGlobalPulseCache, invalidateWorkspaceCaches } from '../../lib/cache-registry.mjs';
 import { runInTx } from '../../db/client.mjs';
 import {
   assertFolderInWorkspace,
@@ -34,6 +34,8 @@ export {
   VALID_TAXONOMY_UNMAPPED_RETRY_DAYS,
   VALID_TAXONOMY_MIN_ANNOTATION_PINS,
   VALID_RELATED_PIN_ENGINE_MODES,
+  VALID_DEFAULT_CAPSULE_MODES,
+  VALID_EMPTY_ANNOTATION_RETRY_DAYS,
   EXTRACTION_TARGET_BOUNDS,
   DEFAULT_WORKSPACE_SETTINGS,
   parsePositiveWorkspaceId,
@@ -46,6 +48,10 @@ export {
   normalizeTaxonomyInteractiveSyncLimit,
   normalizeTaxonomyMinAnnotationPins,
   normalizeTaxonomyScopeIncludeRelated,
+  normalizeEmptyAnnotationRetryEnabled,
+  normalizeEmptyAnnotationRetryDays,
+  normalizeDefaultCapsuleMode,
+  normalizeExtractionTargets,
   normalizeRelatedPinEngineMode,
   normalizePinGraphRules,
   buildRelatedPinsStatus,
@@ -423,6 +429,7 @@ export async function deleteWorkspace(sql, workspaceId, { ownerUserId = null } =
   const deleted = await deleteWorkspaceWithOrphanReap(sql, wid, { ownerUserId });
   if (deleted) {
     invalidateWorkspaceCache(sql);
+    invalidateWorkspaceCaches(wid);
     invalidateFolderCache(null, wid);
     await invalidateGlobalPulseCache(wid).catch(() => {});
     return { ...deleted, id: Number(deleted.id) };

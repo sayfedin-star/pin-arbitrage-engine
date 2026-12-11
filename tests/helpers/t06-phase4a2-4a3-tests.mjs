@@ -92,14 +92,13 @@ export async function runNewbornPhase4A2FleetDefaultTests() {
         assert.equal(disc503.statusCode, 503);
         assert.equal(disc503.json().error, 'GITHUB_TOKEN_MISSING');
 
-        const auto503 = await appNoToken.inject({
+        const auto404 = await appNoToken.inject({
           method: 'POST',
           url: '/api/newborn/auto-run',
           headers: { 'x-api-key': TEST_API_KEY, 'x-workspace-id': '2', 'content-type': 'application/json' },
           payload: JSON.stringify({ seed_queries: ['boho lamp'] })
         });
-        assert.equal(auto503.statusCode, 503);
-        assert.equal(auto503.json().error, 'GITHUB_TOKEN_MISSING');
+        assert.equal(auto404.statusCode, 404, 'Retired POST /api/newborn/auto-run must return 404');
       }
     );
     assert.equal(outboundWithoutToken, 0, 'Must perform 0 outbound HTTP calls when GITHUB_TOKEN is missing');
@@ -107,7 +106,7 @@ export async function runNewbornPhase4A2FleetDefaultTests() {
     await appNoToken.close();
   }
 
-  // 4. With GITHUB_TOKEN: POST /api/newborn/auto-run dispatches newborn-hunter.yml (202, fleet, 0 Pinterest calls),
+  // 4. With GITHUB_TOKEN: POST /api/newborn/discover dispatches newborn-hunter.yml (202, fleet, 0 Pinterest calls),
   //    AND POST /api/newborn/cluster/hunt with cluster_id=77 (omitting folder_id) inherits cluster.folder_id=55 and returns 409!
   const appWithToken = makeTestApp({
     sql: routeSql,
@@ -121,16 +120,16 @@ export async function runNewbornPhase4A2FleetDefaultTests() {
         return new Response(null, { status: 204 });
       },
       async () => {
-        const auto202 = await appWithToken.inject({
+        const disc202 = await appWithToken.inject({
           method: 'POST',
-          url: '/api/newborn/auto-run',
+          url: '/api/newborn/discover',
           headers: { 'x-api-key': TEST_API_KEY, 'x-workspace-id': '2', 'content-type': 'application/json' },
           payload: JSON.stringify({ seed_queries: ['boho lamp'] })
         });
-        assert.equal(auto202.statusCode, 202);
-        const autoJson = auto202.json();
-        assert.equal(autoJson.execution_mode, 'fleet');
-        assert.equal(autoJson.workflow, 'newborn-hunter.yml');
+        assert.equal(disc202.statusCode, 202);
+        const discJson = disc202.json();
+        assert.equal(discJson.execution_mode, 'fleet');
+        assert.equal(discJson.workflow, 'newborn-hunter.yml');
         assert.equal(dispatchedUrls.length, 1);
         assert.ok(dispatchedUrls[0].includes('newborn-hunter.yml'));
 
@@ -205,19 +204,19 @@ export async function runNewbornPhase4A3FolderGateTests() {
         });
         assert.equal(disc409.statusCode, 409);
 
-        const snow409 = await noTokApp.inject({
+        const snow404 = await noTokApp.inject({
           method: 'POST', url: '/api/newborn/snowball',
           headers: { 'x-api-key': TEST_API_KEY, 'x-workspace-id': '2', 'content-type': 'application/json' },
           payload: JSON.stringify({ folder_id: 55, seed_pin_ids: ['123456789012'] })
         });
-        assert.equal(snow409.statusCode, 409);
+        assert.equal(snow404.statusCode, 404, 'Retired POST /api/newborn/snowball must return 404');
 
-        const auto409 = await noTokApp.inject({
+        const auto404 = await noTokApp.inject({
           method: 'POST', url: '/api/newborn/auto-run',
           headers: { 'x-api-key': TEST_API_KEY, 'x-workspace-id': '2', 'content-type': 'application/json' },
           payload: JSON.stringify({ folder_id: 55 })
         });
-        assert.equal(auto409.statusCode, 409);
+        assert.equal(auto404.statusCode, 404, 'Retired POST /api/newborn/auto-run must return 404');
 
         const fdFolder409 = await noTokApp.inject({
           method: 'POST', url: '/api/newborn/fleet-dispatch',

@@ -37,7 +37,7 @@ export function getNewbornClientStateJs() {
         ideaPageCompact: true,
         ideaPageShowAllRelated: false,
         pinTargetsPopoverOpen: false,
-        dockModesOpen: false,
+        isSavingPinTargets: false,
         basketTrayOpen: false,
         isLookingUpIdeaPage: false,
         _ideaLookupSeq: 0,
@@ -121,6 +121,9 @@ export function getNewbornClientStateJs() {
         isLaunchingClusterHunt: false,
         clusterBasket: [],
         basketExpanded: false,
+        campaignModalKeywords: [],
+        campaignModalFromBasket: true,
+        campaignModalFromCluster: false,
         basketCampaignModalOpen: false,
         isSubmittingBasketCampaign: false,
         basketCampaignForm: {
@@ -289,7 +292,6 @@ export function getNewbornClientStateJs() {
 
         handleEscapeKey() {
           if (this.pinTargetsPopoverOpen) { this.pinTargetsPopoverOpen = false; return; }
-          if (this.dockModesOpen) { this.dockModesOpen = false; return; }
           if (this.trendsFilterPopover) { this.trendsFilterPopover = ''; return; }
           if (this.clusterFilterPopover) { this.clusterFilterPopover = ''; return; }
           if (this.quickCampaignModalOpen) { this.closeQuickCampaignModal(); return; }
@@ -336,6 +338,9 @@ export function getNewbornClientStateJs() {
               }
               this.relatedAutoTriggerEnabled = Boolean(ws.pin_graph_rules?.auto_trigger_enabled);
               this.basketCampaignForm.serpTopN = Number(ws.default_serp_top_n ?? 25);
+              if (ws.default_capsule_mode === 'raw_capsule' || ws.default_capsule_mode === 'smart_compound') {
+                this.capsuleMode = ws.default_capsule_mode;
+              }
               const et = ws.extraction_targets || {};
               this.huntPaths = {
                 search: { enabled: et.search?.enabled !== false, target_pins: Number(et.search?.target_pins ?? 500) },
@@ -382,6 +387,36 @@ export function getNewbornClientStateJs() {
           const topN = ws.default_serp_top_n ?? 25;
           const guestSuffix = ws.guest_only_discovery === true ? ' · GUEST' : '';
           return 'Age <= ' + age + 'd · Min Re-pins ' + repins + ' · Min Saves ' + saves + ' · Top ' + topN + ' · ' + mode + guestSuffix;
+        },
+
+        async savePinTargetsToWorkspaceSettings() {
+          if (this.isSavingPinTargets) return;
+          this.isSavingPinTargets = true;
+          try {
+            const p = this.huntPaths || {};
+            const extraction_targets = {
+              search: { enabled: Boolean(p.search?.enabled), target_pins: Math.max(25, Math.min(1000, Number(p.search?.target_pins) || 500)) },
+              idea_page: { enabled: Boolean(p.idea_page?.enabled), target_pins: Math.max(10, Math.min(1000, Number(p.idea_page?.target_pins) || 250)) },
+              boards: {
+                enabled: Boolean(p.boards?.enabled),
+                max_boards: Math.max(1, Math.min(50, Number(p.boards?.max_boards) || 10)),
+                target_pins_per_board: Math.max(25, Math.min(400, Number(p.boards?.target_pins_per_board) || 100))
+              },
+              related_pins: { enabled: Boolean(p.related?.enabled), target_pins: Math.max(25, Math.min(2000, Number(p.related?.target_pins) || 300)) },
+              home_feed: { enabled: Boolean(p.home_feed?.enabled), target_pins: Math.max(25, Math.min(2000, Number(p.home_feed?.target_pins) || 250)) }
+            };
+            const { data } = await this.apiJson('/api/workspaces/settings', {
+              method: 'PATCH',
+              body: JSON.stringify({ extraction_targets })
+            });
+            if (data?.settings) this.workspaceSettings = data.settings;
+            this.pinTargetsPopoverOpen = false;
+            this.toast('Saved surface pin targets to Workspace Settings', 'success');
+          } catch (err) {
+            this.toast('Failed to save pin targets: ' + err.message, 'error');
+          } finally {
+            this.isSavingPinTargets = false;
+          }
         },
 
         async toggleRelatedAutoTrigger(checked) {

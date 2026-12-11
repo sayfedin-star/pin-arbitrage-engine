@@ -80,6 +80,7 @@ export function getPinDetailsClientWatchlistDeleteMembers() {
                   this.dossier.creator_summary.watchlist_status = 'not_watched';
                 }
                 this.showToast('@' + cleanUser + ' removed from Watchlist');
+                await this.loadDossier(true, true);
               } else {
                 this.showToast(data?.error || 'Could not remove creator from Watchlist', 'error');
               }
@@ -96,11 +97,14 @@ export function getPinDetailsClientWatchlistDeleteMembers() {
               const data = await res.json().catch(() => ({}));
               if (res.ok && data?.success !== false) {
                 this.isCreatorWatchlisted = true;
+                const savedMode = data?.item?.sweep_mode || (this.dossier?.creator_summary?.watchlist_status === 'full_sweep' ? 'full_sweep' : 'metrics_only');
                 if (this.dossier?.creator_summary) {
+                  this.dossier.creator_summary.is_owned = true;
                   this.dossier.creator_summary.is_watchlisted = true;
-                  this.dossier.creator_summary.watchlist_status = 'metrics_only';
+                  this.dossier.creator_summary.watchlist_status = savedMode;
                 }
                 this.showToast('@' + cleanUser + ' added to Watchlist');
+                await this.loadDossier(true, true);
               } else {
                 this.showToast(data?.error || 'Could not add creator to Watchlist', 'error');
               }

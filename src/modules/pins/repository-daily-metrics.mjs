@@ -177,9 +177,12 @@ export function buildUpsertDailyMetricsCteSql(tx) {
           cb.save_count, cb.safe_repin_count, cb.comment_count, cb.share_count, cb.reaction_count,
           cb.effective_save_velocity, cb.effective_repin_velocity, NOW()
         FROM computed_batch cb
-        WHERE (cb.was_live_scraped = TRUE AND COALESCE(cb.is_cached_carryover, FALSE) = FALSE)
-           OR (cb.save_count IS NOT NULL AND cb.prev_recorded_date IS NULL
-               AND NOT EXISTS (SELECT 1 FROM pins_daily_metrics pdm_ex WHERE pdm_ex.pin_id = cb.pin_id))
+        WHERE (cb.save_count IS NOT NULL OR cb.safe_repin_count IS NOT NULL)
+          AND (
+            (cb.was_live_scraped = TRUE AND COALESCE(cb.is_cached_carryover, FALSE) = FALSE)
+            OR (cb.save_count IS NOT NULL AND cb.prev_recorded_date IS NULL
+                AND NOT EXISTS (SELECT 1 FROM pins_daily_metrics pdm_ex WHERE pdm_ex.pin_id = cb.pin_id))
+          )
         ORDER BY cb.pin_id ASC
         ON CONFLICT (pin_id, recorded_date) DO UPDATE SET
           is_hydrated = (pins_daily_metrics.is_hydrated OR EXCLUDED.is_hydrated),

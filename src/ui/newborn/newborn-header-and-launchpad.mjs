@@ -136,7 +136,7 @@ export function getNewbornHeaderAndLaunchpadHtml({ folderId = '' } = {}) {
                   :aria-pressed="huntPaths.boards.enabled ? 'true' : 'false'"
                   class="inline-flex items-center gap-1 px-2.5 py-1 rounded-lg border text-[11px] font-mono tabular-nums transition-colors cursor-pointer"
                   :class="huntPaths.boards.enabled ? 'bg-slate-900 border-slate-900 text-white dark:bg-slate-100 dark:border-slate-100 dark:text-slate-900 font-semibold' : 'bg-white dark:bg-slate-900 border-slate-200 dark:border-slate-700 text-slate-600 dark:text-slate-400 hover:bg-slate-100 dark:hover:bg-slate-800'"
-                  x-text="'Boards ' + (huntPaths.boards.max_boards || 10) + 'b'"></button>
+                  x-text="'Boards ' + (huntPaths.boards.max_boards || 10) + '×' + (huntPaths.boards.target_pins_per_board || 100)"></button>
           <button type="button"
                   @click="huntPaths.related.enabled = !huntPaths.related.enabled"
                   :aria-pressed="huntPaths.related.enabled ? 'true' : 'false'"
@@ -185,6 +185,11 @@ export function getNewbornHeaderAndLaunchpadHtml({ folderId = '' } = {}) {
                            class="w-24 px-2 py-1 rounded-lg border border-slate-200 dark:border-slate-700 bg-slate-50 dark:bg-slate-950 font-mono tabular-nums text-right text-slate-900 dark:text-slate-100" />
                   </label>
                   <label class="flex items-center justify-between gap-2">
+                    <span class="text-slate-600 dark:text-slate-300">Pins / Board</span>
+                    <input type="number" min="25" max="400" step="25" x-model.number="huntPaths.boards.target_pins_per_board" aria-label="Pins per board target"
+                           class="w-24 px-2 py-1 rounded-lg border border-slate-200 dark:border-slate-700 bg-slate-50 dark:bg-slate-950 font-mono tabular-nums text-right text-slate-900 dark:text-slate-100" />
+                  </label>
+                  <label class="flex items-center justify-between gap-2">
                     <span class="text-slate-600 dark:text-slate-300">Related Pins</span>
                     <input type="number" min="25" max="2000" step="25" x-model.number="huntPaths.related.target_pins" aria-label="Related Pins target pins"
                            class="w-24 px-2 py-1 rounded-lg border border-slate-200 dark:border-slate-700 bg-slate-50 dark:bg-slate-950 font-mono tabular-nums text-right text-slate-900 dark:text-slate-100" />
@@ -194,6 +199,13 @@ export function getNewbornHeaderAndLaunchpadHtml({ folderId = '' } = {}) {
                     <input type="number" min="25" max="2000" step="25" x-model.number="huntPaths.home_feed.target_pins" aria-label="Home Feed target pins"
                            class="w-24 px-2 py-1 rounded-lg border border-slate-200 dark:border-slate-700 bg-slate-50 dark:bg-slate-950 font-mono tabular-nums text-right text-slate-900 dark:text-slate-100" />
                   </label>
+                </div>
+                <div class="pt-2 border-t border-slate-100 dark:border-slate-800 flex items-center justify-end">
+                  <button type="button"
+                          @click="savePinTargetsToWorkspaceSettings()"
+                          :disabled="isSavingPinTargets"
+                          class="px-2.5 py-1 rounded-lg bg-slate-900 text-white hover:bg-slate-800 dark:bg-slate-100 dark:text-slate-900 dark:hover:bg-white disabled:opacity-50 text-[11px] font-semibold cursor-pointer"
+                          x-text="isSavingPinTargets ? 'Saving...' : 'Save Defaults'"></button>
                 </div>
               </div>
             </template>
@@ -339,7 +351,10 @@ ${getNewbornIdeaPageStripHtml()}
 
       <div class="flex items-center gap-3 flex-wrap text-xs font-mono tabular-nums text-slate-500 dark:text-slate-400">
         <span>Active Surfaces: <strong class="text-slate-900 dark:text-slate-100" x-text="getActiveSurfacesCount() + ' / 5'"></strong></span>
-        <span>Basket: <strong class="text-slate-900 dark:text-slate-100" x-text="clusterBasket.length"></strong></span>
+        <button type="button" @click="clusterBasket.length > 0 && openBasketCampaignModal()" :disabled="clusterBasket.length === 0"
+                class="disabled:opacity-50 cursor-pointer hover:text-slate-900 dark:hover:text-slate-100">
+          Basket: <strong class="text-slate-900 dark:text-slate-100" x-text="clusterBasket.length"></strong>
+        </button>
         <span>Golden Pins: <strong class="text-slate-900 dark:text-slate-100" x-text="formatNullableCount(overview?.counts?.golden_pins_count ?? candidatesTotal)"></strong></span>
         <span>No Link: <strong class="text-slate-900 dark:text-slate-100" x-text="formatNullableCount(overview?.counts?.linkless_vacuum_count ?? 0)"></strong></span>
       </div>

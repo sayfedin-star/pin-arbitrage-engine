@@ -149,19 +149,9 @@ ${getPinDetailsClientTaxonomyMembers()},
           }
         },
 
-        copyUrl(url) {
-          this.copyText(url, 'Destination URL');
-        },
-
-        copyAltText() {
-          const text = this.decodeText(this.dossier?.creative?.alt_text || '');
-          if (!text) return;
-          this.copyText(text, 'Alt-Text');
-        },
-
-        isCreatorContext() {
-          return this.originSource === 'creator' && Boolean(this.originCreator);
-        },
+        copyUrl(url) { this.copyText(url, 'Destination URL'); },
+        copyAltText() { const text = this.decodeText(this.dossier?.creative?.alt_text || ''); if (text) this.copyText(text, 'Alt-Text'); },
+        isCreatorContext() { return this.originSource === 'creator' && Boolean(this.originCreator); },
 
         sanitizeReturnUrl(raw) {
           if (!raw || typeof raw !== 'string') return '';
@@ -183,31 +173,29 @@ ${getPinDetailsClientTaxonomyMembers()},
           return '';
         },
 
+        buildKeywordHref(term) {
+          const clean = String(term || '').trim();
+          if (!clean) return '/keywords';
+          if (typeof window !== 'undefined' && window.PAE && typeof window.PAE.keywordHref === 'function') {
+            return window.PAE.keywordHref(clean);
+          }
+          const slug = clean.toLowerCase().replace(/[^a-z0-9]+/g, '-').replace(/^-+|-+$/g, '');
+          return slug ? ('/keywords/' + encodeURIComponent(slug)) : '/keywords';
+        },
+
         getBackUrl() {
           const safeReturn = this.sanitizeReturnUrl(this.originReturnUrl);
           if (safeReturn) return safeReturn;
-          if (this.originSource === 'newborn') {
-            return this.originFolderId ? ('/campaigns/' + encodeURIComponent(this.originFolderId) + '/discover') : '/discover';
-          }
-          if (this.originSource === 'pulse') {
-            return this.originFolderId ? ('/radar?folder_id=' + encodeURIComponent(this.originFolderId)) : '/radar';
-          }
-          if (this.originSource === 'folder' && this.originFolderId) {
-            return '/campaigns/' + encodeURIComponent(this.originFolderId);
-          }
+          if (this.originSource === 'newborn') return this.originFolderId ? ('/campaigns/' + encodeURIComponent(this.originFolderId) + '/discover') : '/discover';
+          if (this.originSource === 'pulse') return this.originFolderId ? ('/radar?folder_id=' + encodeURIComponent(this.originFolderId)) : '/radar';
+          if (this.originSource === 'folder' && this.originFolderId) return '/campaigns/' + encodeURIComponent(this.originFolderId);
           if (this.originSource === 'domain' && this.originDomain) {
-            if (this.dossier?.domain_summary && this.dossier.domain_summary.has_domain_dossier === false) {
-              return '/domains';
-            }
-            return '/domains/' + encodeURIComponent(this.originDomain);
+            return this.dossier?.domain_summary?.has_domain_dossier === false ? '/domains' : ('/domains/' + encodeURIComponent(this.originDomain));
           }
           if (this.originSource === 'creator' && this.originCreator) {
-            const cleanUser = String(this.originCreator).replace(/^@+/, '').trim();
-            return '/creators/@' + encodeURIComponent(cleanUser);
+            return '/creators/@' + encodeURIComponent(String(this.originCreator).replace(/^@+/, '').trim());
           }
-          if (this.originKeyword) {
-            return '/keywords?q=' + encodeURIComponent(this.originKeyword);
-          }
+          if (this.originKeyword) return this.buildKeywordHref(this.originKeyword);
           return '/keywords';
         },
 

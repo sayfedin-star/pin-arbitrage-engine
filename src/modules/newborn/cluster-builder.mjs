@@ -195,6 +195,7 @@ export async function buildNewbornKeywordCluster(sql, options = {}) {
   const trendsCountsByTab = {};
   for (const tabRes of trendsTabResults) {
     const tabName = tabRes?.trend_type || 'growing';
+    const tabFromCache = tabRes?.from_cache === true;
     const list = Array.isArray(tabRes?.trends) ? tabRes.trends : [];
     trendsCountsByTab[tabName] = list.length;
     for (const tr of list) {
@@ -202,6 +203,7 @@ export async function buildNewbornKeywordCluster(sql, options = {}) {
         keyword: tr.term,
         source: 'trends',
         trend_type: tabName,
+        from_cache: tabFromCache || tr.from_cache === true,
         l1_interest: tr.l1_interest || (l1Interest !== 'all' ? l1Interest : null),
         weekly_change: tr.weekly_change,
         monthly_change: tr.monthly_change,
@@ -274,6 +276,7 @@ export async function buildNewbornKeywordCluster(sql, options = {}) {
       expanded_term: expTerm,
       source: 'search_bubble',
       sources: ['search_bubble', exp?.source_type || 'serp_capsule'],
+      from_cache: true,
       is_search_bubble: true,
       volume: exp?.search_volume ?? null,
       interest_id: exp?.interest_id || null,
