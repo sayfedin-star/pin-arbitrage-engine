@@ -116,7 +116,6 @@ export async function getAppSettings(
     default_newborn_cadence_days: defaultNewbornCadenceDays,
     max_serp_pins: defaultSerpTopN,
     max_catalog_inspect: 0,
-    default_crawl_scope: 'all_pins',
     exclude_promoted: true,
     exclude_boards_and_suggestions: true,
     exclude_ignored_pins: true,
@@ -225,4 +224,4 @@ export async function updateKeywordSettings(sql, keywordId, settings = {}, optio
   });
 }
 
-export { addKeyword, resolveKeywordBySlug } from './keyword-registration.mjs';
+export { addKeyword, batchRegisterKeywords, resolveKeywordBySlug } from './keyword-registration.mjs';

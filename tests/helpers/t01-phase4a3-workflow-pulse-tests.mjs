@@ -24,24 +24,23 @@ import {
 
 export async function runWorkflowChoiceEnumGuardTests() {
   assert.deepEqual(VALID_WORKFLOW_CHOICES['crawler-pipeline.yml'].crawl_mode, ['sharded_boards', 'discovery', 'refresh', 'pulse_only']);
-  assert.deepEqual(VALID_WORKFLOW_CHOICES['keyword-intelligence-velocity.yml'].crawl_scope, ['all_pins', 'active_serp']);
+  assert.equal(VALID_WORKFLOW_CHOICES['keyword-intelligence-velocity.yml']?.crawl_scope, undefined, 'crawl_scope is permanently retired on keyword-intelligence-velocity.yml');
   assert.deepEqual(VALID_WORKFLOW_CHOICES['newborn-hunter.yml'].mode, ['auto_cycle', 'discovery', 'watchlist_poll', 'snowball', 'db_run']);
   assert.deepEqual(VALID_WORKFLOW_CHOICES['related-pins-crawler.yml'].mode, ['seed_deep', 'account_quick', 'watchlist_pins']);
 
   // Valid choices & unknown workflows pass
   assert.deepEqual(validateWorkflowChoiceInputs('crawler-pipeline.yml', { crawl_mode: 'sharded_boards' }), { ok: true });
-  assert.deepEqual(validateWorkflowChoiceInputs('.github/workflows/keyword-intelligence-velocity.yml', { crawl_scope: 'active_serp' }), { ok: true });
+  assert.deepEqual(validateWorkflowChoiceInputs('.github/workflows/keyword-intelligence-velocity.yml', { intake_batch_id: 'intake_ws_2_abc123' }), { ok: true });
   assert.deepEqual(validateWorkflowChoiceInputs('newborn-hunter.yml', { mode: 'db_run' }), { ok: true });
   assert.deepEqual(validateWorkflowChoiceInputs('related-pins-crawler.yml', { mode: 'account_quick' }), { ok: true });
   assert.deepEqual(validateWorkflowChoiceInputs('related-pins-crawler.yml', { mode: 'watchlist_pins' }), { ok: true });
   assert.deepEqual(validateWorkflowChoiceInputs('custom-unknown.yml', { mode: 'anything' }), { ok: true });
   assert.deepEqual(validateWorkflowChoiceInputs('crawler-pipeline.yml', {}), { ok: true });
 
-  // Invalid choices across all 4 workflows fail with 400 BAD_REQUEST and 0 HTTP calls even without GITHUB_TOKEN
+  // Invalid choices across choice-guarded workflows fail with 400 BAD_REQUEST and 0 HTTP calls even without GITHUB_TOKEN
   let fetchCalls = 0;
   const invalidCases = [
     ['crawler-pipeline.yml', { crawl_mode: 'bogus_mode' }, 'crawl_mode'],
-    ['keyword-intelligence-velocity.yml', { crawl_scope: 'displaced_only' }, 'crawl_scope'],
     ['newborn-hunter.yml', { mode: 'instant_scrape' }, 'mode'],
     ['related-pins-crawler.yml', { mode: 'full_graph' }, 'mode']
   ];

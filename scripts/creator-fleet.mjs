@@ -196,8 +196,14 @@ export async function runCreatorFleetDispatch({
       };
     } else {
       const maxPages = isPulseOnlyDispatch ? 1 : (validatedMaxPages ?? 3);
-      const sweepWorkUnits = Math.max(1, activeProfiles.length, Math.ceil(counts.activeTrackedPinsCount / 50));
-      const WORKER_COUNT = isPulseOnlyDispatch ? 1 : resolveDynamicFleetWorkerCount({ workUnits: sweepWorkUnits, env });
+      const estimatedCreatorPinBudget = activeProfiles.length * (maxPages * 25);
+      const effectivePinWorkload = counts.activeTrackedPinsCount + estimatedCreatorPinBudget;
+      const WORKER_COUNT = resolveDynamicFleetWorkerCount({
+        itemCount: activeProfiles.length,
+        effectivePinWorkload,
+        forceSingleWorker: isPulseOnlyDispatch,
+        env
+      });
 
       matrixTasks = Array.from({ length: WORKER_COUNT }, (_, w) => {
         const chunk = activeProfiles.filter((_, idx) => idx % WORKER_COUNT === w);
@@ -238,9 +244,17 @@ export async function runCreatorFleetDispatch({
     const crawlMode = rawCrawlMode || 'sharded_boards';
     const isPulseOnlyDispatch = crawlMode === 'pulse_only';
     const maxPages = isPulseOnlyDispatch ? 1 : (validatedMaxPages ?? 1000);
-    const WORKER_COUNT = isPulseOnlyDispatch
-      ? Math.min(4, activeTargets.length)
-      : resolveDynamicFleetWorkerCount({ workUnits: activeTargets.length, maxWorkers: Math.min(20, activeTargets.length), env });
+    const batchPinWorkload = activeTargets.reduce(
+      (sum, acc) => sum + Math.max(Number(acc?.total_pins || 0), maxPages * 25),
+      0
+    );
+    const WORKER_COUNT = resolveDynamicFleetWorkerCount({
+      itemCount: activeTargets.length,
+      effectivePinWorkload: batchPinWorkload,
+      maxWorkers: Math.min(20, activeTargets.length),
+      forceSingleWorker: isPulseOnlyDispatch,
+      env
+    });
 
     matrixTasks = Array.from({ length: WORKER_COUNT }, (_, w) => {
       const chunk = activeTargets.filter((_, idx) => idx % WORKER_COUNT === w);
@@ -271,8 +285,15 @@ export async function runCreatorFleetDispatch({
     const crawlMode = rawCrawlMode || 'sharded_boards';
     const isPulseOnlyDispatch = crawlMode === 'pulse_only';
     const maxPages = isPulseOnlyDispatch ? 1 : (validatedMaxPages ?? 1000);
-    const estimatedPinUnits = Number(accRow.total_pins) > 0 ? Math.ceil(Number(accRow.total_pins) / 100) : (crawlMode === 'refresh' ? 2 : 4);
-    const WORKER_COUNT = isPulseOnlyDispatch ? 1 : resolveDynamicFleetWorkerCount({ workUnits: Math.max(1, estimatedPinUnits), env });
+    const existingAccountPins = Math.max(0, Number(accRow.total_pins) || 0);
+    const estimatedCreatorPins = maxPages * 25;
+    const effectivePinWorkload = Math.max(existingAccountPins, estimatedCreatorPins);
+    const WORKER_COUNT = resolveDynamicFleetWorkerCount({
+      itemCount: 1,
+      effectivePinWorkload,
+      forceSingleWorker: isPulseOnlyDispatch,
+      env
+    });
 
     matrixTasks = Array.from({ length: WORKER_COUNT }, (_, idx) => {
       const displayLabel = formatOpaqueShardLabel({ slot: idx + 1, total: WORKER_COUNT, entityLabel: 'Creator', entityId: accRow.id, extra: crawlMode });

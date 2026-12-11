@@ -84,7 +84,7 @@ export async function persistSerpTransaction(sql, {
       const pid = String(p.pin_id || '');
       if (!pid) continue;
       const isExistingPin = immediateMap.has(pid) || globalSavesMap.has(pid);
-      if (skipTopEnrich && isExistingPin) continue;
+      if (skipTopEnrich && isExistingPin && !p.was_live_scraped && !p.metadata?.is_deep_hydrated) continue;
       pinsToIngestById.set(pid, { ...p, keyword_id: kid, is_displaced: false });
     }
   } else if (guestPassRan && resolvedGuestIdSet.size > 0 && preparedPins.length > 0) {

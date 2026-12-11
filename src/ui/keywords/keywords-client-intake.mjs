@@ -215,6 +215,10 @@ export function getKeywordsClientIntakeMembers() {
         async submitKeywordIntake() {
           const keywords = this.getParsedIntakeKeywords();
           if (!keywords.length || this.intakeSubmitting) return;
+          if (keywords.length > 500) {
+            this.showToast('Keyword intake supports up to 500 unique keywords per request (' + keywords.length + ' provided).', 'error');
+            return;
+          }
           this.intakeSubmitting = true;
           try {
             const serpTopN = Math.min(100, Math.max(5, Number(this.intakeForm.serp_top_n) || 25));
@@ -338,7 +342,6 @@ export function getKeywordsClientIntakeMembers() {
           }
           this.fleetDispatchTargetKeyword = kwObj?.keyword || '';
           this.fleetDispatchHarvestSerp = true;
-          this.fleetDispatchScope = 'all_pins';
           this.fleetDispatchMaxPins = Number(kwObj?.target_pin_count || this.appSettings?.default_serp_top_n || 25);
           this.isFleetDispatchModalOpen = true;
         },
@@ -368,7 +371,6 @@ export function getKeywordsClientIntakeMembers() {
                 target_keyword: targetKw,
                 keyword: targetKw,
                 ...(scopedFolderId ? { folder_id: scopedFolderId } : {}),
-                crawl_scope: this.fleetDispatchScope || 'all_pins',
                 max_pins: targetPins,
                 max_serp_pins: targetPins,
                 enable_serp_harvest: this.fleetDispatchHarvestSerp ? 'true' : 'false'

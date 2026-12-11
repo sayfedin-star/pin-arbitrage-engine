@@ -10,9 +10,6 @@ export const VALID_WORKFLOW_CHOICES = Object.freeze({
   'crawler-pipeline.yml': Object.freeze({
     crawl_mode: Object.freeze(['sharded_boards', 'discovery', 'refresh', 'pulse_only'])
   }),
-  'keyword-intelligence-velocity.yml': Object.freeze({
-    crawl_scope: Object.freeze(['all_pins', 'active_serp'])
-  }),
   'newborn-hunter.yml': Object.freeze({
     mode: Object.freeze(['auto_cycle', 'discovery', 'watchlist_poll', 'snowball', 'db_run'])
   }),
@@ -35,7 +32,7 @@ const DECLARED_WORKFLOW_INPUTS = Object.freeze({
     'target_boards', 'folder_id', 'workspace_id'
   ]),
   'keyword-intelligence-velocity.yml': new Set([
-    'target_keyword', 'crawl_scope', 'max_pins', 'max_serp_pins',
+    'target_keyword', 'intake_batch_id', 'max_pins', 'max_serp_pins',
     'max_catalog_inspect', 'enable_serp_harvest', 'folder_id',
     'force_refresh', 'force_deep_refresh', 'workspace_id'
   ]),

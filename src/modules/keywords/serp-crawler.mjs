@@ -327,7 +327,12 @@ export async function crawlKeywordSERP(sql, keywordId, optionsOrCookie = {}, may
 
     await enrichSerpPinsWithPidgetsAndHybrid({
       preparedPins: [...preparedPins, ...guestIngestPins],
-      baselineMap, baselineSnapshotDate, masterCacheMap, skipTopEnrich: Boolean(options.skip_top_enrich)
+      baselineMap,
+      baselineSnapshotDate,
+      masterCacheMap,
+      skipTopEnrich: Boolean(options.skip_top_enrich),
+      emptyAnnotationRetryEnabled: effectiveWsSettings?.empty_annotation_retry_enabled ?? true,
+      emptyAnnotationRetryDays: effectiveWsSettings?.empty_annotation_retry_days ?? 7
     });
 
     const priorActiveCount = immediateSnapshots.length;

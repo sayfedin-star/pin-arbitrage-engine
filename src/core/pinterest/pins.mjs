@@ -121,6 +121,11 @@ export async function fetchPinFromPinResource(pinId, dispatcherOrOptions = null,
       if (pinData) {
         const taggedPinData = (pinData && typeof pinData === 'object') ? { ...pinData, _source: pinData._source || 'PinResource' } : pinData;
         formattedPin = attachPinExplicitFlagsAndStructure(formatPin(taggedPinData), pinData);
+        if (formattedPin && typeof formattedPin === 'object') {
+          formattedPin._source = formattedPin._source || 'PinResource';
+          formattedPin.pin_resource_checked = true;
+          formattedPin._pin_resource_checked = true;
+        }
       } else {
         const apiHttpStatus = Number(body?.resource_response?.http_status || 0);
         if (apiHttpStatus === 404 || apiHttpStatus === 410) {
@@ -296,14 +301,19 @@ export async function fetchPinHybrid(
   });
 
   if (ssrRes?.ok && ssrRes.pin) {
+    const hadPinResource = Boolean(stage1Pin);
     const merged = mergeStage1StructuralWithSsrMetrics(stage1Pin, ssrRes.pin);
+    if (merged && typeof merged === 'object') {
+      merged.pin_resource_checked = hadPinResource;
+      merged._pin_resource_checked = hadPinResource;
+    }
     return {
       ok: true,
       status: 200,
       pin: merged,
       data: merged,
       fastPath: false,
-      pinResourceChecked: isNumericSnowflake,
+      pinResourceChecked: hadPinResource,
       rate_limited: false,
       is_transient_error: false,
       confirmed_deleted: false

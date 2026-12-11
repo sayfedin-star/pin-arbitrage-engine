@@ -113,6 +113,8 @@ jobs:
           WORKSPACE_ID: ${{ inputs.workspace_id || 'all' }}
           FOLDER_ID: ${{ inputs.folder_id || '' }}
           CRAWL_MODE: ${{ inputs.mode || 'seed_deep' }}
+          MAX_PAGES: ${{ inputs.max_pages || '60' }}
+          DYNAMIC_SHARD_SIZING: 'true'
         run: |
           TARGET_PIN_ID="$(jq -r '[.inputs.seed_pin_id // "", .inputs.pin_ids // ""] | map(select(length > 0)) | join(",")' "$GITHUB_EVENT_PATH" 2>/dev/null || true)"
           if [ -n "$TARGET_PIN_ID" ]; then
@@ -140,8 +142,19 @@ jobs:
               );
               console.log(Math.max(1, ids.size));
             ')
-            SHARD_COUNT=$(( TARGET_COUNT > 3 ? 3 : TARGET_COUNT ))
-            SHARDS_JSON=$(node -e 'const n = Math.min(3, Math.max(1, Number(process.argv[1]) || 1)); console.log(JSON.stringify(Array.from({ length: n }, (_, i) => i + 1)));' "$SHARD_COUNT")
+            SHARD_COUNT=$(node --input-type=module -e '
+              import { resolveDynamicFleetWorkerCount } from "./scripts/lib/fleet-runner.mjs";
+              const count = Math.max(1, Number(process.argv[1]) || 1);
+              const maxPages = Math.max(1, Math.min(200, Number(process.env.MAX_PAGES) || 60));
+              const n = resolveDynamicFleetWorkerCount({
+                itemCount: count,
+                effectivePinWorkload: count * maxPages * 25,
+                maxWorkers: Math.min(20, count),
+                env: { ...process.env, DYNAMIC_SHARD_SIZING: "true" }
+              });
+              console.log(n);
+            ' "$TARGET_COUNT")
+            SHARDS_JSON=$(node -e 'const n = Math.min(20, Math.max(1, Number(process.argv[1]) || 1)); console.log(JSON.stringify(Array.from({ length: n }, (_, i) => i + 1)));' "$SHARD_COUNT")
             echo "Target Seed Pin IDs specified (count=$TARGET_COUNT). Spawning $SHARD_COUNT dynamic shard(s): $SHARDS_JSON"
             echo "has_seeds=true" >> "$GITHUB_OUTPUT"
             echo "shard_count=$SHARD_COUNT" >> "$GITHUB_OUTPUT"
@@ -217,8 +230,19 @@ jobs:
           ")
           echo "Detected $SEED_COUNT due seed(s) across cluster_seeds (>24h stale) + queued campaign_pin_graph_seeds."
           if [ "${SEED_COUNT:-0}" -gt 0 ]; then
-            SHARD_COUNT=$(( SEED_COUNT > 3 ? 3 : SEED_COUNT ))
-            SHARDS_JSON=$(node -e 'const n = Math.min(3, Math.max(1, Number(process.argv[1]) || 1)); console.log(JSON.stringify(Array.from({ length: n }, (_, i) => i + 1)));' "$SHARD_COUNT")
+            SHARD_COUNT=$(node --input-type=module -e '
+              import { resolveDynamicFleetWorkerCount } from "./scripts/lib/fleet-runner.mjs";
+              const count = Math.max(1, Number(process.argv[1]) || 1);
+              const maxPages = Math.max(1, Math.min(200, Number(process.env.MAX_PAGES) || 60));
+              const n = resolveDynamicFleetWorkerCount({
+                itemCount: count,
+                effectivePinWorkload: count * maxPages * 25,
+                maxWorkers: Math.min(20, count),
+                env: { ...process.env, DYNAMIC_SHARD_SIZING: "true" }
+              });
+              console.log(n);
+            ' "$SEED_COUNT")
+            SHARDS_JSON=$(node -e 'const n = Math.min(20, Math.max(1, Number(process.argv[1]) || 1)); console.log(JSON.stringify(Array.from({ length: n }, (_, i) => i + 1)));' "$SHARD_COUNT")
             echo "Spawning $SHARD_COUNT dynamic shard(s): $SHARDS_JSON"
             echo "has_seeds=true" >> "$GITHUB_OUTPUT"
             echo "shard_count=$SHARD_COUNT" >> "$GITHUB_OUTPUT"
@@ -238,7 +262,7 @@ jobs:
     timeout-minutes: 60
     strategy:
       fail-fast: false
-      max-parallel: 3
+      max-parallel: 20
       matrix:
         shard: ${{ fromJson(needs.check-seeds.outputs.shards) }}
     steps:
@@ -293,6 +317,8 @@ jobs:
           WORKSPACE_ID: ${{ inputs.workspace_id || 'all' }}
           FOLDER_ID: ${{ inputs.folder_id || '' }}
           CRAWL_MODE: ${{ inputs.mode || 'seed_deep' }}
+          MAX_PAGES: ${{ inputs.max_pages || '60' }}
+          DYNAMIC_SHARD_SIZING: 'true'
           FORCE_RECRAWL: ${{ inputs.force_recrawl && 'true' || 'false' }}
           MAX_PAGES: ${{ inputs.max_pages || '60' }}
           SHARD_NUMBER: ${{ matrix.shard }}

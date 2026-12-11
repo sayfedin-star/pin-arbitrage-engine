@@ -278,45 +278,25 @@ export async function finalizeCrawledSeedStaging(dbSql, {
     let linkStagingFailed = false;
     if (nextStatus === 'crawled') {
       try {
-        const inboxRes = await stageRelatedCandidatesToNewbornInbox(dbSql, {
-          workspaceId: link.workspace_id,
+        // Enroll qualifying campaign related pins directly into `campaign_tracked_pins (source_type='related', is_active=TRUE)`
+        // without duplicating them into Newborn Inbox staging.
+        const trackRes = await recordCampaignRelatedPins(dbSql, {
           folderId: link.folder_id,
+          workspaceId: link.workspace_id,
           seedPinId: link.pin_id,
-          seedQuery: link.label || seed.label || null,
           candidates: crawlRes.candidates || [],
           rules: link.folder_pin_graph_rules || link.pin_graph_rules || {},
-          workspaceRules: link.workspace_pin_graph_rules || {}
+          workspaceRules: link.workspace_pin_graph_rules
         });
-        if (inboxRes.staged_count > 0) {
-          console.log(`[+] Staged ${inboxRes.staged_count} qualifying related pin(s) into Campaign #${link.folder_id} Newborn Inbox.`);
+        if (trackRes.tracked > 0) {
+          console.log(`[+] Enrolled ${trackRes.tracked} related pin(s) into Campaign #${link.folder_id} (source_type=related).`);
         }
       } catch (err) {
         linkStagingFailed = true;
         stagingFailureCount++;
-        console.error(`[-] Failed staging related pins to Newborn Inbox (${link.folder_id}/${link.pin_id}): ${redactSecrets(err?.message || String(err))}`);
+        console.error(`[-] Failed recording campaign related pins (${link.folder_id}/${link.pin_id}): ${redactSecrets(err?.message || String(err))}`);
         await markSeedLinkFailed(dbSql, link);
         if (isFatalPgSqlError(err)) throw err;
-      }
-      if (!linkStagingFailed) {
-        try {
-          const trackRes = await recordCampaignRelatedPins(dbSql, {
-            folderId: link.folder_id,
-            workspaceId: link.workspace_id,
-            seedPinId: link.pin_id,
-            candidates: crawlRes.candidates || [],
-            rules: link.pin_graph_rules || {},
-            workspaceRules: link.workspace_pin_graph_rules
-          });
-          if (trackRes.tracked > 0) {
-            console.log(`[+] Enrolled ${trackRes.tracked} related pin(s) into Campaign #${link.folder_id} (source_type=related).`);
-          }
-        } catch (err) {
-          linkStagingFailed = true;
-          stagingFailureCount++;
-          console.error(`[-] Failed recording campaign related pins (${link.folder_id}/${link.pin_id}): ${redactSecrets(err?.message || String(err))}`);
-          await markSeedLinkFailed(dbSql, link);
-          if (isFatalPgSqlError(err)) throw err;
-        }
       }
     }
     if (!linkStagingFailed) {

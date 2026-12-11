@@ -20,6 +20,8 @@ import {
   normalizeTaxonomyInteractiveSyncLimit,
   normalizeTaxonomyMinAnnotationPins,
   normalizeTaxonomyScopeIncludeRelated,
+  normalizeEmptyAnnotationRetryEnabled,
+  normalizeEmptyAnnotationRetryDays,
   normalizeExtractionTargets,
   normalizePinGraphRules,
   buildRelatedPinsStatus
@@ -95,6 +97,14 @@ function projectWorkspaceSettingsRow(row, wid, fallback = null) {
     rawExtTargets.taxonomy_scope_include_related !== undefined ? rawExtTargets.taxonomy_scope_include_related : row.taxonomy_scope_include_related,
     fb.taxonomy_scope_include_related ?? true
   );
+  const emptyAnnotationRetryEnabled = normalizeEmptyAnnotationRetryEnabled(
+    rawExtTargets.empty_annotation_retry_enabled !== undefined ? rawExtTargets.empty_annotation_retry_enabled : row.empty_annotation_retry_enabled,
+    fb.empty_annotation_retry_enabled ?? true
+  );
+  const emptyAnnotationRetryDays = normalizeEmptyAnnotationRetryDays(
+    pickExt('empty_annotation_retry_days'),
+    fb.empty_annotation_retry_days ?? 7
+  );
   const pinGraphRules = normalizePinGraphRules(row.pin_graph_rules, fb.pin_graph_rules);
   const pickBool = (key, def) => (typeof row[key] === 'boolean' ? row[key] : Boolean(fb[key] ?? def));
   return {
@@ -114,6 +124,8 @@ function projectWorkspaceSettingsRow(row, wid, fallback = null) {
     taxonomy_interactive_sync_limit: taxonomyInteractiveSyncLimit,
     taxonomy_min_annotation_pins: taxonomyMinAnnotationPins,
     taxonomy_scope_include_related: taxonomyScopeIncludeRelated,
+    empty_annotation_retry_enabled: emptyAnnotationRetryEnabled,
+    empty_annotation_retry_days: emptyAnnotationRetryDays,
     watchlist_daily_metrics_enabled: pickBool('watchlist_daily_metrics_enabled', true),
     watchlist_full_sweep_enabled: pickBool('watchlist_full_sweep_enabled', true),
     watchlist_sweep_interval_days: normalizeWatchlistSweepInterval(row.watchlist_sweep_interval_days, fb.watchlist_sweep_interval_days ?? 7),
@@ -309,6 +321,16 @@ export async function updateWorkspaceSettings(sql, workspaceId, patch = {}) {
     current.taxonomy_scope_include_related ?? true,
     { strict: true }
   );
+  const emptyAnnotationRetryEnabled = normalizeEmptyAnnotationRetryEnabled(
+    pickIncoming('empty_annotation_retry_enabled'),
+    current.empty_annotation_retry_enabled ?? true,
+    { strict: true }
+  );
+  const emptyAnnotationRetryDays = normalizeEmptyAnnotationRetryDays(
+    pickIncoming('empty_annotation_retry_days'),
+    current.empty_annotation_retry_days ?? 7,
+    { strict: true }
+  );
   const extractionTargetsForDb = {
     ...extractionTargets,
     taxonomy_refresh_days: defaultTaxonomyRefreshDays,
@@ -317,7 +339,9 @@ export async function updateWorkspaceSettings(sql, workspaceId, patch = {}) {
     taxonomy_daily_harvest_limit: taxonomyDailyHarvestLimit,
     taxonomy_interactive_sync_limit: taxonomyInteractiveSyncLimit,
     taxonomy_min_annotation_pins: taxonomyMinAnnotationPins,
-    taxonomy_scope_include_related: taxonomyScopeIncludeRelated
+    taxonomy_scope_include_related: taxonomyScopeIncludeRelated,
+    empty_annotation_retry_enabled: emptyAnnotationRetryEnabled,
+    empty_annotation_retry_days: emptyAnnotationRetryDays
   };
   const pinGraphRules = normalizePinGraphRules(patch.pin_graph_rules, current.pin_graph_rules);
 
@@ -415,6 +439,8 @@ export async function updateWorkspaceSettings(sql, workspaceId, patch = {}) {
     taxonomy_interactive_sync_limit: taxonomyInteractiveSyncLimit,
     taxonomy_min_annotation_pins: taxonomyMinAnnotationPins,
     taxonomy_scope_include_related: taxonomyScopeIncludeRelated,
+    empty_annotation_retry_enabled: emptyAnnotationRetryEnabled,
+    empty_annotation_retry_days: emptyAnnotationRetryDays,
     watchlist_daily_metrics_enabled: watchlistDailyMetricsEnabled,
     watchlist_full_sweep_enabled: watchlistFullSweepEnabled,
     watchlist_sweep_interval_days: watchlistSweepIntervalDays,

@@ -112,7 +112,7 @@ describe('42-W1.1 — Single-Dispatch Creator Batch & min(20,N) Multi-Account Fl
       sql: fleetSql, env: { TARGET_ACCOUNT: handles10.join(','), CRAWL_MODE: 'pulse_only', DYNAMIC_SHARD_SIZING: 'true' },
       pruneDeadZeroOneCreatorsFn: async () => ({ deleted_count: 0 })
     });
-    assert.equal(dPulse.taskCount, 4);
+    assert.equal(dPulse.taskCount, 1);
 
     const consSql = createMockSql(() => []);
     await runCreatorFleetConsolidate({
@@ -200,7 +200,8 @@ describe('42-W1.2 — Bulk Keyword Sync Single-Dispatch (API + UI Client)', () =
         });
         assert.equal(okRes.statusCode, 202, `Batch keyword sync failed: ${okRes.body}`);
         assert.equal(dispatches.length, 1);
-        assert.equal(dispatches[0].inputs.target_keyword, 'boho lamp,rattan chair,linen sofa');
+        assert.equal(dispatches[0].inputs.target_keyword, '');
+        assert.match(String(dispatches[0].inputs.intake_batch_id || ''), /^intake_ws_2_/);
         assert.equal(dispatches[0].inputs.folder_id, '42');
         assert.equal(okRes.json().dispatched_count, 3);
         assert.equal(okRes.json().skipped_count, 0);

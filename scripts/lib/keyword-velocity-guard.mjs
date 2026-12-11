@@ -6,7 +6,7 @@
  */
 
 import { sanitizeVisualAnnotations } from '../../src/domain/pin-intelligence.mjs';
-import { hasFreshDeepDnaCheck } from '../../src/domain/pin-intelligence-meta.mjs';
+import { isStage1AnnotationCheckSatisfied } from '../../src/modules/workspaces/settings-helpers.mjs';
 
 const PIDGETS_DEDUP_WINDOW_MS = 10 * 60 * 1000; // 10-minute dedup window for Pidgets fast telemetry
 
@@ -42,7 +42,7 @@ function resolveForceDeepFlag(options = {}) {
   );
 }
 
-export function hasCompleteStructuralDna(pin, currentUtcTimestamp = Date.now()) {
+export function hasCompleteStructuralDna(pin, currentUtcTimestamp = Date.now(), options = {}) {
   const meta = (pin?.metadata && typeof pin.metadata === 'object') ? pin.metadata : {};
   const currentMethod = String(pin?.creation_method || pin?.method || meta.creation_method || meta.method || '').trim();
   if (currentMethod === 'unhydrated_stub' || pin?.is_hydrated === false) {
@@ -50,33 +50,27 @@ export function hasCompleteStructuralDna(pin, currentUtcTimestamp = Date.now()) 
   }
   const cleanAnns = sanitizeVisualAnnotations(pin?.visual_annotations ?? meta.visual_annotations, { maxItems: 15 });
   const hasAnnotations = pin?.has_visual_annotations === true || cleanAnns.length > 0;
-  const hasFreshDeepDna = hasFreshDeepDnaCheck(pin?.deep_dna_checked_at ?? meta?.deep_dna_checked_at ?? null, {
+  const annotationCheckSatisfied = isStage1AnnotationCheckSatisfied(pin, {
+    hasAnnotations,
+    enabled: options.emptyAnnotationRetryEnabled ?? true,
+    retryDays: options.emptyAnnotationRetryDays ?? 7,
     nowMs: currentUtcTimestamp
   });
   return Boolean(
     pin?.created_at_pinterest &&
-    (hasAnnotations || hasFreshDeepDna)
+    annotationCheckSatisfied
   );
-}
-
-function isNewbornFastLanePin(pin) {
-  if (!pin || pin.is_newborn_inbox_pin !== true) return false;
-  const hasActiveSerpSlot = (
-    pin.is_displaced !== true && (
-      (pin.rank_position != null && Number(pin.rank_position) >= 1) ||
-      (pin.guest_rank_position != null && Number(pin.guest_rank_position) >= 1)
-    )
-  );
-  return !hasActiveSerpSlot;
 }
 
 /**
- * Two-Lane Hydration Guard:
+ * Universal 2-Stage Pin Lifecycle Hydration Guard across ALL 4 Active Surfaces
+ * (Active SERP, Displaced Vault, Newborn Pins, Campaign Related/Tracked Pins):
  * - Timestamp SSOT is strictly `last_scraped_at` (NEVER `keyword_serp_positions.crawled_at`).
- * - Lane 1 (`pidgets`): Structurally complete pins AND non-SERP `workspace_newborn_pins` (100% Daily
- *   Newborn Velocity Fast Lane: zero-cookie 50x Pidgets without heavy `fetchPinHybrid` scrapes!)
- *   refresh live saves/repins whenever older than the 10-minute dedup window (or on `--force`).
- * - Lane 2 (`deep`): Active SERP pins missing structural DNA, unhydrated stubs, or `--force-deep`.
+ * - Stage 1 (`deep`): Zero-Cookie `PinResource` runs once upon discovery whenever structural DNA
+ *   (`created_at_pinterest`, canonical `creation_method`, `visual_annotations`) or `save_count` is missing,
+ *   or once after the configured 7-day empty-annotation retry window (`empty_annotation_retry_enabled`).
+ * - Stage 2 (`pidgets`): 50x Zero-Cookie Pidgets refreshes daily `save_count` & `repin_count` for all
+ *   Stage-1-complete pins across all 4 surfaces whenever older than the 10-minute dedup window (or `--force`).
  */
 export function evaluateHydrationGuard(pin, currentUtcTimestamp = Date.now(), options = {}) {
   const lastScrapedTs = pin?.last_scraped_at || pin?.metadata?.last_scraped_at || null;
@@ -87,40 +81,9 @@ export function evaluateHydrationGuard(pin, currentUtcTimestamp = Date.now(), op
   const dedupWindowMs = Number.isFinite(Number(options.dedupWindowMs))
     ? Math.max(0, Number(options.dedupWindowMs))
     : PIDGETS_DEDUP_WINDOW_MS;
-  const newbornFastLane = isNewbornFastLanePin(pin);
 
   if (isForceDeep) {
     return { shouldFetch: true, lane: 'deep', shouldFetchDeep: true, reason: 'force_deep_refresh', reuseTelemetry: null };
-  }
-
-  // Dedicated 50-pin zero-cookie Pidgets fast lane for all non-SERP Newborn pins (skips heavy hybrid scrapes)
-  if (newbornFastLane) {
-    const lastScrapedMs = lastScrapedTs ? new Date(lastScrapedTs).getTime() : NaN;
-    const elapsedMs = Number.isFinite(lastScrapedMs) ? (currentUtcTimestamp - lastScrapedMs) : Infinity;
-    if (!isForce && Number.isFinite(lastScrapedMs) && elapsedMs >= 0 && elapsedMs < dedupWindowMs) {
-      return {
-        shouldFetch: false,
-        lane: 'cache',
-        shouldFetchDeep: false,
-        pidgetsOnlyFastLane: true,
-        reason: 'newborn_pidgets_dedup_window_10m',
-        reuseTelemetry: {
-          save_count: pin.save_count != null ? Number(pin.save_count) : null,
-          repin_count: pin.repin_count != null ? Number(pin.repin_count) : null,
-          comment_count: pin.comment_count != null ? Number(pin.comment_count) : null,
-          share_count: pin.share_count != null ? Number(pin.share_count) : null,
-          daily_save_velocity: null
-        }
-      };
-    }
-    return {
-      shouldFetch: true,
-      lane: 'pidgets',
-      shouldFetchDeep: false,
-      pidgetsOnlyFastLane: true,
-      reason: isForce ? 'force_newborn_pidgets_fast_lane' : 'newborn_pidgets_fast_lane',
-      reuseTelemetry: null
-    };
   }
 
   if (currentMethod === 'unhydrated_stub' || pin?.is_hydrated === false) {
@@ -132,7 +95,7 @@ export function evaluateHydrationGuard(pin, currentUtcTimestamp = Date.now(), op
   if (pin?.save_count == null) {
     return { shouldFetch: true, lane: 'deep', shouldFetchDeep: true, reason: 'missing_save_count', reuseTelemetry: null };
   }
-  if (!hasCompleteStructuralDna(pin, currentUtcTimestamp)) {
+  if (!hasCompleteStructuralDna(pin, currentUtcTimestamp, options)) {
     return { shouldFetch: true, lane: 'deep', shouldFetchDeep: true, reason: 'missing_structural_dna', reuseTelemetry: null };
   }
 
@@ -165,10 +128,10 @@ export function evaluateHydrationGuard(pin, currentUtcTimestamp = Date.now(), op
 }
 
 /**
- * Strict Stage-1 acceptance contract for zero-cookie Pidgets 50x fast telemetry.
- * Non-SERP Newborn pins accept valid Pidgets counters without requiring deep `visual_annotations`.
+ * Strict Stage-2 acceptance contract for zero-cookie Pidgets 50x fast telemetry.
+ * Uniformly requires Stage-1 structural DNA completion across all 4 active surfaces.
  */
-export function canSatisfyPinFromPidgets(pin, pidgetsPin, currentUtcTimestamp = Date.now()) {
+export function canSatisfyPinFromPidgets(pin, pidgetsPin, currentUtcTimestamp = Date.now(), options = {}) {
   const pid = String(pin?.pin_id || '').trim();
   if (!/^\d{10,30}$/.test(pid)) return false;
   if (!pidgetsPin || typeof pidgetsPin !== 'object') return false;
@@ -183,8 +146,7 @@ export function canSatisfyPinFromPidgets(pin, pidgetsPin, currentUtcTimestamp = 
   if (pidgetsSaves === 0 && (prevSaves ?? 0) > 0) return false;
   if (prevSaves != null && prevSaves > 0 && pidgetsSaves < prevSaves * 0.8) return false;
 
-  if (isNewbornFastLanePin(pin)) return true;
-  return hasCompleteStructuralDna(pin, currentUtcTimestamp);
+  return hasCompleteStructuralDna(pin, currentUtcTimestamp, options);
 }
 
 export function resolvePinKeywordId(pin, kw = null) {

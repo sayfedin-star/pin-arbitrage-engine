@@ -178,16 +178,29 @@ function resolveSurfaceActivity(settingsOverrides = null, workspaceSettings = nu
     : 10;
 
   return {
-    searchEnabled,
-    ideasEnabled,
-    freshBoardsEnabled,
-    boardMoreIdeasEnabled,
-    boardFeedEnabled,
-    boardsEnabled,
-    homeFeedEnabled,
-    snowballEnabled,
-    maxBoards
+    searchEnabled, ideasEnabled, freshBoardsEnabled, boardMoreIdeasEnabled,
+    boardFeedEnabled, boardsEnabled, homeFeedEnabled, snowballEnabled, maxBoards
   };
+}
+
+function resolveDynamicNewbornTargetShards({ itemCount, effectivePinWorkload, maxCap }) {
+  if (itemCount <= 1 && effectivePinWorkload <= 10) return 1;
+  if (itemCount >= MAX_FLEET_SHARDS || effectivePinWorkload > 100) return maxCap;
+  const fromItems = itemCount > 1 ? Math.ceil(itemCount) : 1;
+  const fromWorkload = effectivePinWorkload > 10 ? (Math.ceil((effectivePinWorkload - 10) / 5) + 1) : 1;
+  return Math.max(1, Math.min(maxCap, Math.max(2, Math.min(MAX_FLEET_SHARDS - 1, Math.max(fromItems, fromWorkload)))));
+}
+
+function estimateNewbornPinWorkload({ cleanKeywords, cleanBoards, cleanPinIds, activity, workspaceSettings }) {
+  const targets = isPlainObject(workspaceSettings?.extraction_targets) ? workspaceSettings.extraction_targets : {};
+  const posNum = (v, fb) => (Number.isFinite(Number(v)) && Number(v) > 0 ? Number(v) : fb);
+  const searchPins = activity.searchEnabled ? posNum(targets.search?.target_pins, 150) : 0;
+  const ideaPins = activity.ideasEnabled ? posNum(targets.idea_page?.target_pins, 150) : 0;
+  const perBoardPins = posNum(targets.boards?.target_pins_per_board, 50);
+  const boardsPins = activity.boardsEnabled ? (activity.maxBoards * perBoardPins) : 0;
+  const homePins = activity.homeFeedEnabled ? posNum(targets.home_feed?.target_pins, 150) : 0;
+  const perKeywordPins = searchPins + ideaPins + boardsPins;
+  return (cleanKeywords.length * perKeywordPins) + (cleanBoards.length * perBoardPins) + homePins + (cleanPinIds.length * 100);
 }
 
 /**
@@ -201,28 +214,23 @@ export function planNewbornFleetShards({
   seedPinIds = [],
   settingsOverrides = null,
   workspaceSettings = null,
-  requestedShards = 4,
+  requestedShards = null,
   maxShards = MAX_FLEET_SHARDS
 } = {}) {
   const cleanRunType = String(runType || 'discovery').trim().toLowerCase() || 'discovery';
-  const cleanKeywords = Array.from(new Set(
-    (Array.isArray(keywords) ? keywords : [keywords])
-      .map((q) => String(q || '').trim().toLowerCase())
-      .filter(Boolean)
-  ));
-  const cleanBoards = Array.isArray(seedBoards)
-    ? seedBoards.filter((b) => b && (b.board_id || b.clean_path || b.url))
-    : [];
-  const cleanPinIds = Array.from(new Set(
-    (Array.isArray(seedPinIds) ? seedPinIds : [seedPinIds])
-      .map((id) => String(id || '').trim())
-      .filter(Boolean)
-  ));
+  const cleanKeywords = Array.from(new Set((Array.isArray(keywords) ? keywords : [keywords]).map((q) => String(q || '').trim().toLowerCase()).filter(Boolean)));
+  const cleanBoards = Array.isArray(seedBoards) ? seedBoards.filter((b) => b && (b.board_id || b.clean_path || b.url)) : [];
+  const cleanPinIds = Array.from(new Set((Array.isArray(seedPinIds) ? seedPinIds : [seedPinIds]).map((id) => String(id || '').trim()).filter(Boolean)));
 
   const maxCap = Math.max(1, Math.min(MAX_FLEET_SHARDS, Math.round(Number(maxShards) || MAX_FLEET_SHARDS)));
-  const clampedRequested = Math.max(1, Math.min(maxCap, Math.round(Number(requestedShards) || 1)));
   const effectiveOverrides = foldWorkspaceTargetsIntoFleetOverrides(settingsOverrides, workspaceSettings);
   const activity = resolveSurfaceActivity(effectiveOverrides);
+  const hasExplicitRequested = requestedShards !== null && requestedShards !== undefined && requestedShards !== '' && Number.isFinite(Number(requestedShards)) && Number(requestedShards) > 0;
+  const itemCount = Math.max(cleanKeywords.length, cleanBoards.length, cleanPinIds.length, activity.homeFeedEnabled ? 1 : 0);
+  const estimatedPinWorkload = estimateNewbornPinWorkload({ cleanKeywords, cleanBoards, cleanPinIds, activity, workspaceSettings });
+  const clampedRequested = hasExplicitRequested
+    ? Math.max(1, Math.min(maxCap, Math.round(Number(requestedShards))))
+    : resolveDynamicNewbornTargetShards({ itemCount, effectivePinWorkload: estimatedPinWorkload, maxCap });
 
   // Mode 1: Explicit Snowball run (or pin-only run with no keywords/boards/home_feed)
   if (cleanRunType === 'snowball' || (cleanKeywords.length === 0 && cleanBoards.length === 0 && !activity.homeFeedEnabled && cleanPinIds.length > 0)) {

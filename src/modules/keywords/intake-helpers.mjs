@@ -2,11 +2,71 @@
  * src/modules/keywords/intake-helpers.mjs
  *
  * Pure validation and payload normalization helpers for `intake-orchestrator.mjs`.
+ * Supports up to 500 unique keywords per intake request (`501+ -> HTTP 400`) and
+ * workspace-isolated `intake_ws_<wid>_...` batch identifiers.
  */
 
+import crypto from 'node:crypto';
 import { createHttpError } from '../../http/security-and-response.mjs';
 
-const MAX_INTAKE_KEYWORDS = 50;
+export const MAX_INTAKE_KEYWORDS = 500;
+const INTAKE_BATCH_ID_RE = /^intake_ws_([1-9]\d*)_[a-zA-Z0-9_-]{4,64}$/;
+
+export function generateIntakeBatchId(workspaceId) {
+  const wid = Number(workspaceId);
+  if (!Number.isSafeInteger(wid) || wid <= 0) {
+    throw createHttpError(400, 'Valid positive integer workspace_id is required to create an intake batch.', { code: 'BAD_REQUEST' });
+  }
+  const ts = Date.now().toString(36);
+  const rand = crypto.randomBytes(4).toString('hex');
+  return `intake_ws_${wid}_${ts}_${rand}`;
+}
+
+export function validateIntakeBatchId(rawBatchId, expectedWorkspaceId = null) {
+  if (rawBatchId === undefined || rawBatchId === null || rawBatchId === '') {
+    return { ok: true, batchId: '', batchWorkspaceId: null };
+  }
+  if (typeof rawBatchId !== 'string') {
+    return {
+      ok: false,
+      status: 400,
+      code: 'BAD_REQUEST',
+      message: 'intake_batch_id must be a string.'
+    };
+  }
+  const clean = rawBatchId.trim();
+  if (!clean) return { ok: true, batchId: '', batchWorkspaceId: null };
+  const match = INTAKE_BATCH_ID_RE.exec(clean);
+  if (!match) {
+    return {
+      ok: false,
+      status: 400,
+      code: 'BAD_REQUEST',
+      message: 'Invalid intake_batch_id format. Expected intake_ws_<workspace_id>_<token>.'
+    };
+  }
+  const batchWorkspaceId = Number(match[1]);
+  if (!Number.isSafeInteger(batchWorkspaceId) || batchWorkspaceId <= 0) {
+    return {
+      ok: false,
+      status: 400,
+      code: 'BAD_REQUEST',
+      message: 'Invalid workspace identifier embedded in intake_batch_id.'
+    };
+  }
+  if (expectedWorkspaceId !== null && expectedWorkspaceId !== undefined && expectedWorkspaceId !== '') {
+    const expWid = Number(expectedWorkspaceId);
+    if (Number.isSafeInteger(expWid) && expWid > 0 && batchWorkspaceId !== expWid) {
+      return {
+        ok: false,
+        status: 400,
+        code: 'INTAKE_BATCH_WORKSPACE_MISMATCH',
+        message: `intake_batch_id workspace (${batchWorkspaceId}) does not match active workspace (${expWid}).`
+      };
+    }
+  }
+  return { ok: true, batchId: clean, batchWorkspaceId };
+}
 
 export function normalizeIntakeKeywordList(options = {}) {
   const rawList = [];
@@ -48,7 +108,15 @@ export function normalizeIntakeKeywordList(options = {}) {
   pushVal(options.term);
   pushVal(options.query);
 
-  return Array.from(new Set(rawList)).slice(0, MAX_INTAKE_KEYWORDS);
+  const unique = Array.from(new Set(rawList));
+  if (unique.length > MAX_INTAKE_KEYWORDS) {
+    throw createHttpError(
+      400,
+      `Keyword intake is limited to at most ${MAX_INTAKE_KEYWORDS} unique keywords per request (received ${unique.length}).`,
+      { code: 'BAD_REQUEST' }
+    );
+  }
+  return unique;
 }
 
 export function resolveEnabledOverride(raw) {

@@ -9,7 +9,6 @@
  */
 
 import { Semaphore } from '../../utils.mjs';
-import { jsonbParam } from '../../db/client.mjs';
 import { isCampaignFolderMetadataPaused, isNewbornFolderPaused } from '../../lib/sql-guards.mjs';
 import {
   DEFAULT_WORKSPACE_ID,
@@ -20,8 +19,7 @@ import {
 } from '../workspaces/context.mjs';
 import { parseStrictPositiveInt } from '../workspaces/entity-lifecycle.mjs';
 import { mergeCampaignPinGraphRules } from '../related-pins/rule-evaluator.mjs';
-import { addKeyword, clampSerpTopN } from './settings.mjs';
-import { batchAddKeywordsToFolder } from './folders-crud.mjs';
+import { batchRegisterKeywords, clampSerpTopN } from './settings.mjs';
 import { fetchKeywordTypeahead } from './typeahead.mjs';
 import {
   normalizeTrendCountry,
@@ -36,10 +34,11 @@ import { crawlKeywordSERP } from './serp-crawler.mjs';
 import { runNewbornDiscovery } from '../newborn/orchestrator.mjs';
 import { createFleetBackedNewbornRun } from '../newborn/run-queue-fleet.mjs';
 import { validateNewbornPreflightSurfaces } from '../newborn/rehunt-scheduler.mjs';
-import { dispatchGitHubWorkflow, resolveGitHubAuth, validateWorkflowChoiceInputs } from '../../http/github-workflow.mjs';
+import { dispatchGitHubWorkflow, resolveGitHubAuth } from '../../http/github-workflow.mjs';
 import { checkPinterestCircuitBreaker, createHttpError } from '../../http/security-and-response.mjs';
 import {
   normalizeIntakeKeywordList,
+  generateIntakeBatchId,
   resolveEnabledOverride,
   buildIntakeSurfaceOverrides
 } from './intake-helpers.mjs';
@@ -60,14 +59,6 @@ export async function runModularKeywordIntake(sql, options = {}) {
   const safeCountry = normalizeTrendCountry(rawCountry, { defaultCountry: 'US' });
   if (!safeCountry) {
     throw createHttpError(400, 'Invalid country code. Must be a 2-letter ISO-3166 alpha-2 code (e.g. US).', { code: 'BAD_REQUEST' });
-  }
-  if (options.crawl_scope !== undefined && options.crawl_scope !== null && typeof options.crawl_scope !== 'string') {
-    throw createHttpError(400, 'crawl_scope must be a string.', { code: 'BAD_REQUEST' });
-  }
-  const crawlScope = String(options.crawl_scope || 'all_pins').trim() || 'all_pins';
-  const scopeCheck = validateWorkflowChoiceInputs('keyword-intelligence-velocity.yml', { crawl_scope: crawlScope });
-  if (!scopeCheck.ok) {
-    throw createHttpError(400, scopeCheck.message, { code: 'BAD_REQUEST' });
   }
 
   const rawFolderId = options.folderId ?? options.folder_id ?? null;
@@ -150,34 +141,26 @@ export async function runModularKeywordIntake(sql, options = {}) {
     throw createHttpError(400, 'category must be a string.', { code: 'BAD_REQUEST' });
   }
   const category = String(options.category || 'General').trim() || 'General';
-  const registeredKeywords = [];
-  for (const term of cleanKeywords) {
-    const row = await addKeyword(sql, {
-      keyword: term,
-      category,
-      target_pin_count: effectiveSerpTopN,
-      workspaceId: wid
-    }, { workspaceId: wid, folderId });
-    if (row?.id) {
-      registeredKeywords.push({
-        id: Number(row.id),
-        keyword: row.keyword || term,
-        category: row.category || category,
-        target_pin_count: Number(row.target_pin_count || effectiveSerpTopN)
-      });
-    }
-  }
+  const shouldPrepareFleetBatch = Boolean(useFleetDispatch && (runExpansion || runSerp));
+  const intakeBatchId = shouldPrepareFleetBatch ? generateIntakeBatchId(wid) : null;
+  const intakePatch = shouldPrepareFleetBatch
+    ? { [`intake_ws_${wid}`]: { country: safeCountry, run_expansion: Boolean(runExpansion) } }
+    : null;
+  const registeredKeywords = await batchRegisterKeywords(sql, {
+    keywords: cleanKeywords,
+    category,
+    target_pin_count: effectiveSerpTopN,
+    workspaceId: wid,
+    folderId,
+    intakeBatchId,
+    intakeBatchMeta: shouldPrepareFleetBatch
+      ? { country: safeCountry, run_expansion: Boolean(runExpansion), folder_id: folderId, serp_top_n: effectiveSerpTopN }
+      : null,
+    trackedIntakePatch: intakePatch,
+    verifiedFolder: folderRow
+  });
 
-  let linkedToFolderCount = 0;
-  if (folderId && registeredKeywords.length > 0) {
-    const linkRes = await batchAddKeywordsToFolder(
-      sql,
-      folderId,
-      registeredKeywords.map((k) => k.id),
-      { workspaceId: wid, verifiedFolder: folderRow }
-    );
-    linkedToFolderCount = Math.max(Number(linkRes?.added || 0), registeredKeywords.length);
-  }
+  const linkedToFolderCount = folderId ? registeredKeywords.length : 0;
 
   const expansionSummary = {
     enabled: runExpansion,
@@ -282,22 +265,15 @@ export async function runModularKeywordIntake(sql, options = {}) {
       }
       const shouldDispatchWorkflow = (runExpansion && !expansionPaused) || (runSerp && !serpDisabled);
       if (shouldDispatchWorkflow) {
-        const intakePatch = { [`intake_ws_${wid}`]: { country: safeCountry, run_expansion: Boolean(runExpansion) } };
-        await sql`
-          UPDATE tracked_keywords
-          SET metadata = (CASE WHEN jsonb_typeof(metadata) = 'object' THEN metadata ELSE '{}'::jsonb END) || ${jsonbParam(sql, intakePatch)},
-              updated_at = NOW()
-          WHERE id = ANY(${registeredKeywords.map((k) => k.id)});
-        `;
         const dispatchRes = await dispatchGitHubWorkflow(options.env, {
           workflowFile: 'keyword-intelligence-velocity.yml',
           allowPat: true,
           timeoutMs: 8000,
           inputs: {
-            target_keyword: registeredKeywords.map((k) => k.keyword).join(','),
+            target_keyword: '',
+            intake_batch_id: intakeBatchId,
             folder_id: folderId ? String(folderId) : '',
             workspace_id: String(wid),
-            crawl_scope: crawlScope,
             max_pins: String(effectiveSerpTopN),
             max_serp_pins: String(effectiveSerpTopN),
             enable_serp_harvest: (runSerp && !serpDisabled) ? 'true' : 'false'
@@ -306,6 +282,7 @@ export async function runModularKeywordIntake(sql, options = {}) {
         if (runExpansion && !expansionPaused) {
           expansionSummary.dispatched = Boolean(dispatchRes?.ok);
           expansionSummary.workflow = 'keyword-intelligence-velocity.yml';
+          expansionSummary.intake_batch_id = intakeBatchId;
           if (!dispatchRes?.ok) expansionSummary.errors.push(dispatchRes?.error || 'WORKFLOW_DISPATCH_FAILED');
         }
         if (runSerp && !serpDisabled) {
@@ -313,6 +290,7 @@ export async function runModularKeywordIntake(sql, options = {}) {
             dispatched: Boolean(dispatchRes?.ok),
             execution_mode: 'fleet',
             workflow: 'keyword-intelligence-velocity.yml',
+            intake_batch_id: intakeBatchId,
             keywords: registeredKeywords.map((k) => k.keyword),
             ...(dispatchRes?.ok ? {} : { error: dispatchRes?.error || 'WORKFLOW_DISPATCH_FAILED' })
           });
@@ -340,7 +318,7 @@ export async function runModularKeywordIntake(sql, options = {}) {
             pin_graph_rules: options.pin_graph_rules || {},
             enable_related_pins: Boolean(relatedPinsStatus.enabled),
             capsule_mode: capsuleMode,
-            skip_top_enrich: options.skip_top_enrich !== undefined ? Boolean(options.skip_top_enrich) : true,
+            skip_top_enrich: options.skip_top_enrich === true,
             force: Boolean(options.force),
             env: options.env || null,
             ctx: options.ctx || null
@@ -438,6 +416,7 @@ export async function runModularKeywordIntake(sql, options = {}) {
     success: true,
     workspace_id: wid,
     folder_id: folderId,
+    intake_batch_id: intakeBatchId,
     execution_mode: useFleetDispatch ? 'fleet' : 'direct',
     effective_serp_top_n: effectiveSerpTopN,
     country: safeCountry,

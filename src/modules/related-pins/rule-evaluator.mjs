@@ -48,7 +48,7 @@ export function buildMasterRecordFromRelatedCandidate(c) {
     has_explicit_saves: hasSaves,
     repin_count: effectiveRepins,
     has_explicit_repins: hasRepins,
-    is_hydrated: Boolean(c?.is_hydrated || hasRepins),
+    is_hydrated: Boolean(c?.is_hydrated === true && (hasSaves || c?.pin_created_at || c?.created_at_pinterest || c?.pin_resource_checked === true)),
     is_product: Boolean(c?.is_product),
     is_video: Boolean(c?.is_video),
     was_live_scraped: false,
@@ -129,7 +129,7 @@ export function mergeCampaignPinGraphRules(workspaceRules = {}, folderRules = {}
  * Pure rule evaluator for Related Pins seeds & candidates.
  * Supports:
  * - `max_pin_age_days` (strictly enforced when explicitly positive; requires verifiable pin age)
- * - `min_saves` & `min_repins` combined via `match_mode` (`'any'` default vs `'all'`)
+ * - `min_saves` & `min_repins` combined via `match_mode` (`'all'` default vs `'any'`)
  * - `linkless_only` (true -> rejects pins with external domain or external `destination_url`)
  */
 export function evaluatePinGraphCandidateRules(candidate, rules = {}, { nowMs = Date.now() } = {}) {
@@ -147,10 +147,10 @@ export function evaluatePinGraphCandidateRules(candidate, rules = {}, { nowMs = 
     }
   }
 
-  // 2. Engagement threshold gate (`min_saves` & `min_repins` with `match_mode: 'any' | 'all'`)
+  // 2. Engagement threshold gate (`min_saves` & `min_repins` with `match_mode: 'all' | 'any'`)
   const minSaves = Math.max(0, Number(r.min_saves ?? 0) || 0);
   const minRepins = Math.max(0, Number(r.min_repins ?? 0) || 0);
-  const matchMode = String(r.match_mode || 'any').trim().toLowerCase() === 'all' ? 'all' : 'any';
+  const matchMode = String(r.match_mode || 'all').trim().toLowerCase() === 'any' ? 'any' : 'all';
 
   const rawSaves = candidate.saves ?? candidate.save_count;
   const saves = rawSaves !== null && rawSaves !== undefined && Number.isFinite(Number(rawSaves))
@@ -215,9 +215,10 @@ export async function planSeedDedupAndReuse(sql, {
 
   const normalizedSeeds = new Map();
   for (const item of (Array.isArray(seedPins) ? seedPins : [])) {
-    const pid = typeof item === 'string'
+    const rawPid = typeof item === 'string'
       ? item.trim()
       : String(item?.pin_id || item?.seed_pin_id || '').trim();
+    const pid = rawPid.replace(/^seed:/i, '').trim();
     if (!isValidPinId(pid)) continue;
     if (!normalizedSeeds.has(pid)) {
       normalizedSeeds.set(pid, typeof item === 'string'
@@ -256,18 +257,18 @@ export async function planSeedDedupAndReuse(sql, {
   const freshRows = typeof sql === 'function'
     ? await sql`
         WITH seed_history AS (
-          SELECT cpgs.seed_pin_id AS pin_id, MAX(cpgs.last_crawled_at) AS last_crawled_at
+          SELECT REGEXP_REPLACE(cpgs.seed_pin_id, '^seed:', '') AS pin_id, MAX(cpgs.last_crawled_at) AS last_crawled_at
           FROM campaign_pin_graph_seeds cpgs
           WHERE cpgs.workspace_id = ${wid}
             AND cpgs.status = 'crawled'
-            AND cpgs.seed_pin_id = ANY(${allSeedIds}::text[])
+            AND REGEXP_REPLACE(cpgs.seed_pin_id, '^seed:', '') = ANY(${allSeedIds}::text[])
             AND cpgs.last_crawled_at IS NOT NULL
             AND cpgs.last_crawled_at >= NOW() - make_interval(days => ${dedupDays}::int)
             AND EXISTS (
               SELECT 1 FROM candidate_graph_nodes cgn_chk
-              WHERE cgn_chk.seed_pin_id = cpgs.seed_pin_id
+              WHERE cgn_chk.seed_pin_id = REGEXP_REPLACE(cpgs.seed_pin_id, '^seed:', '')
             )
-          GROUP BY cpgs.seed_pin_id
+          GROUP BY REGEXP_REPLACE(cpgs.seed_pin_id, '^seed:', '')
           UNION ALL
           SELECT csp.pin_id, MAX(csp.last_crawled_at) AS last_crawled_at
           FROM competitor_seed_pins csp
@@ -366,7 +367,7 @@ export async function planSeedDedupAndReuse(sql, {
       linkedCampaignCount = await runInTx(sql, async (tx) => {
         await tx`
           INSERT INTO universal_master_pins (pin_id, first_discovered_pillar, first_discovered_at, last_scraped_at)
-          SELECT p.pin_id, 'related', NOW(), NOW()
+          SELECT p.pin_id, 'related', NOW(), NULL
           FROM UNNEST(${freshIds}::text[]) AS p(pin_id)
           ORDER BY p.pin_id ASC
           ON CONFLICT (pin_id) DO NOTHING;
@@ -398,7 +399,14 @@ export async function planSeedDedupAndReuse(sql, {
           FROM workspace_newborn_pins
           WHERE workspace_id = ${wid}
             AND pin_id = ANY(${qualifiedReusedPinIds}::text[])
-            AND stage = 'discarded';
+            AND stage = 'discarded'
+          UNION
+          SELECT pin_id
+          FROM campaign_tracked_pins
+          WHERE workspace_id = ${wid}
+            AND folder_id = ${fid}
+            AND pin_id = ANY(${qualifiedReusedPinIds}::text[])
+            AND is_active = FALSE;
         `;
         const discardedSet = new Set((Array.isArray(discardedRows) ? discardedRows : []).map((r) => String(r?.pin_id || '').trim()));
         const activePinIds = qualifiedReusedPinIds.filter((pid) => !discardedSet.has(pid));

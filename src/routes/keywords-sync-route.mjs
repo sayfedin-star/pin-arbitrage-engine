@@ -6,12 +6,14 @@
  * - Batch `keyword_ids[]` (`1..500`) single-dispatch CSV fleet sync to `keyword-intelligence-velocity.yml`
  */
 
+import { jsonbParam } from '../db/client.mjs';
 import {
   assertKeywordInWorkspace,
   assertKeywordsInWorkspace,
   resolveKeywordBySlug,
   crawlKeywordSERP
 } from '../modules/keywords/service.mjs';
+import { generateIntakeBatchId, MAX_INTAKE_KEYWORDS } from '../modules/keywords/intake-helpers.mjs';
 import { isCampaignFolderMetadataPaused } from '../lib/sql-guards.mjs';
 import {
   DEFAULT_WORKSPACE_ID,
@@ -19,14 +21,14 @@ import {
   getWorkspaceSettingsBundle
 } from '../modules/workspaces/context.mjs';
 import { parseStrictPositiveInt } from '../modules/workspaces/entity-lifecycle.mjs';
-import { dispatchGitHubWorkflow, resolveGitHubAuth, validateWorkflowChoiceInputs } from '../http/github-workflow.mjs';
+import { dispatchGitHubWorkflow, resolveGitHubAuth } from '../http/github-workflow.mjs';
 import {
   jsonResponse,
   checkPinterestCircuitBreaker,
   safeWaitUntil
 } from '../http/security-and-response.mjs';
 
-const MAX_BATCH_KEYWORD_SYNC = 500;
+const MAX_BATCH_KEYWORD_SYNC = MAX_INTAKE_KEYWORDS;
 const primStr = (v) => (typeof v === 'string' || typeof v === 'number' ? String(v) : '');
 
 const tokenMissingRes = () => jsonResponse({
@@ -66,7 +68,7 @@ async function queryKeywordsForFleetDispatch(sql, ids, numericWid) {
 }
 
 async function handleBatchKeywordIdsSync({
-  sql, workspaceId, numericWid, env, body, folderRow, crawlScope, execMode,
+  sql, workspaceId, numericWid, env, body, folderRow, execMode,
   invalidateKeywordMutationCaches, handleKeywordScopedErr
 }) {
   if (!Array.isArray(body.keyword_ids) || body.keyword_ids.length === 0) {
@@ -155,15 +157,34 @@ async function handleBatchKeywordIdsSync({
   }
 
   const rawDispatchMax = body.max_serp_pins ?? body.max_pins ?? folderRow?.serp_top_n ?? maxTargetPinCount ?? '';
+  const intakeBatchId = generateIntakeBatchId(numericWid);
+  const sortedDispatchIds = dispatchedIds.slice().sort((a, b) => a - b);
+  const batchEntry = { created_at: new Date().toISOString(), source: 'keywords_sync_batch', run_expansion: false };
+  await sql`
+    UPDATE workspace_keywords
+    SET metadata = jsonb_set(
+          (CASE WHEN jsonb_typeof(metadata) = 'object' THEN metadata ELSE '{}'::jsonb END)
+            || ${jsonbParam(sql, { intake_batch_id: intakeBatchId })},
+          '{intake_batches}',
+          COALESCE(
+            CASE WHEN jsonb_typeof(metadata->'intake_batches') = 'object' THEN metadata->'intake_batches' ELSE NULL END,
+            '{}'::jsonb
+          ) || ${jsonbParam(sql, { [intakeBatchId]: batchEntry })},
+          true
+        ),
+        updated_at = NOW()
+    WHERE workspace_id = ${numericWid}
+      AND keyword_id = ANY(${sortedDispatchIds}::int[]);
+  `;
   const dRes = await dispatchGitHubWorkflow(env, {
     workflowFile: 'keyword-intelligence-velocity.yml',
     allowPat: true,
     timeoutMs: 10000,
     inputs: {
-      target_keyword: kws.join(','),
+      target_keyword: '',
+      intake_batch_id: intakeBatchId,
       ...(folderRow ? { folder_id: String(folderRow.id) } : {}),
       workspace_id: String(numericWid),
-      crawl_scope: crawlScope,
       max_pins: primStr(rawDispatchMax).trim(),
       enable_serp_harvest: 'true'
     }
@@ -174,6 +195,7 @@ async function handleBatchKeywordIdsSync({
   await invalidateKeywordMutationCaches(workspaceId);
   return jsonResponse({
     success: true, accepted: true, queued: true, dispatched: true, execution_mode: 'fleet',
+    intake_batch_id: intakeBatchId,
     dispatched_count: kws.length, skipped_count: skippedCount, keyword_ids: dispatchedIds, keywords: kws
   }, 202);
 }
@@ -185,13 +207,6 @@ export function registerKeywordSyncRoute(app, { invalidateKeywordMutationCaches,
     if (body && typeof body === 'object' && !Array.isArray(body) && Object.prototype.hasOwnProperty.call(body, 'cookie')) {
       return jsonResponse({ success: false, error: 'CLIENT_COOKIE_FORBIDDEN', message: 'Raw cookies cannot be passed in request payloads. Configure cookies in Workspace Settings.' }, 400);
     }
-
-    if (body.crawl_scope !== undefined && body.crawl_scope !== null && (typeof body.crawl_scope !== 'string' || !body.crawl_scope.trim())) {
-      return jsonResponse({ success: false, error: 'BAD_REQUEST', message: 'Invalid crawl_scope.' }, 400);
-    }
-    const crawlScope = (body.crawl_scope ? body.crawl_scope.trim() : '') || 'all_pins';
-    const scopeCheck = validateWorkflowChoiceInputs('keyword-intelligence-velocity.yml', { crawl_scope: crawlScope });
-    if (!scopeCheck.ok) return jsonResponse({ success: false, error: 'BAD_REQUEST', message: scopeCheck.message }, 400);
 
     const numericWid = Number(workspaceId) || DEFAULT_WORKSPACE_ID;
     const rawFolderId = body.folder_id !== undefined ? body.folder_id : body.folderId;
@@ -218,7 +233,7 @@ export function registerKeywordSyncRoute(app, { invalidateKeywordMutationCaches,
 
     if (Object.prototype.hasOwnProperty.call(body, 'keyword_ids') && body.keyword_ids !== undefined) {
       return handleBatchKeywordIdsSync({
-        sql, workspaceId, numericWid, env, body, folderRow, crawlScope, execMode,
+        sql, workspaceId, numericWid, env, body, folderRow, execMode,
         invalidateKeywordMutationCaches, handleKeywordScopedErr
       });
     }
@@ -294,9 +309,9 @@ export function registerKeywordSyncRoute(app, { invalidateKeywordMutationCaches,
         timeoutMs: 10000,
         inputs: {
           target_keyword: targetKw,
+          intake_batch_id: '',
           ...(folderRow ? { folder_id: String(folderRow.id) } : {}),
           workspace_id: String(numericWid),
-          crawl_scope: crawlScope,
           max_pins: primStr(rawDispatchMax).trim(),
           enable_serp_harvest: 'true'
         }
@@ -344,7 +359,7 @@ export function registerKeywordSyncRoute(app, { invalidateKeywordMutationCaches,
       force: Boolean(body.force),
       ...(crawlPages !== undefined ? { crawl_pages: crawlPages } : {}),
       ...(maxPins !== undefined && maxPins !== null && maxPins !== '' ? { max_pins: maxPins } : {}),
-      skip_top_enrich: true,
+      skip_top_enrich: body.skip_top_enrich === true,
       env,
       ctx
     });
@@ -361,8 +376,8 @@ export function registerKeywordSyncRoute(app, { invalidateKeywordMutationCaches,
         timeoutMs: 10000,
         inputs: {
           target_keyword: targetKw,
+          intake_batch_id: '',
           workspace_id: String(numericWid),
-          crawl_scope: crawlScope,
           max_pins: primStr(rawDispatchMax).trim(),
           enable_serp_harvest: body.enable_serp_harvest !== undefined ? (primStr(body.enable_serp_harvest) || String(Boolean(body.enable_serp_harvest))) : 'false'
         }

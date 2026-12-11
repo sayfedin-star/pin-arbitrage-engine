@@ -259,7 +259,7 @@ export async function runWatchlistContextAndPinGraphTests() {
     folderId: 10,
     workspaceId: 2,
     seedPinId: '123456789012345',
-    candidates: [{ candidate_pin_id: '223456789012345', repin_count: 500 }],
+    candidates: [{ candidate_pin_id: '223456789012345', saves: 250, repin_count: 500, age_days: 5 }],
     rules: { auto_trigger_enabled: false, min_repins: 100 }
   });
   assert.equal(trackedManualAutoOff.tracked, 1);

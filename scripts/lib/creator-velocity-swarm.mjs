@@ -20,7 +20,13 @@ import {
 import { Semaphore } from '../../src/utils.mjs';
 import { redactSecrets } from '../../src/http/security-and-response.mjs';
 import { withDbRetry } from '../../src/db/client.mjs';
+import { isFatalPgSqlError } from '../../src/db/retry.mjs';
 import { shardModSql } from '../../src/lib/sql-guards.mjs';
+import { getWorkspaceSettings } from '../../src/modules/workspaces/context.mjs';
+import {
+  normalizeEmptyAnnotationRetryEnabled,
+  normalizeEmptyAnnotationRetryDays
+} from '../../src/modules/workspaces/settings-helpers.mjs';
 import {
   loadWatchlistCreatorContext,
   resolveCreatorSyncBounds,
@@ -323,17 +329,35 @@ export async function runSingleAccountSwarm(
   const masterPinsToSync = [];
 
   if (myCatalogSlice.length > 0 && !signal?.aborted) {
+    const wsSettings = resolvedWid
+      ? await getWorkspaceSettings(targetSql, resolvedWid).catch((err) => {
+          if (isFatalPgSqlError(err)) throw err;
+          console.warn(`[Phase 2] Workspace ${resolvedWid} settings lookup warning:`, redactSecrets(err?.message || String(err)));
+          return null;
+        })
+      : null;
+    const emptyAnnotationRetryEnabled = normalizeEmptyAnnotationRetryEnabled(wsSettings?.empty_annotation_retry_enabled, true);
+    const emptyAnnotationRetryDays = normalizeEmptyAnnotationRetryDays(wsSettings?.empty_annotation_retry_days, 7);
     const pidgetsMap = await prehydrateCreatorCatalogWithPidgets(myCatalogSlice, {
       useFreshnessGate: true,
       useUmpFields: true,
-      signal
+      signal,
+      emptyAnnotationRetryEnabled,
+      emptyAnnotationRetryDays
     });
     const sem = new Semaphore(8);
     await Promise.allSettled(myCatalogSlice.map((p) => sem.run(async () => {
       if (signal?.aborted) return;
       const res = await processCreatorCatalogPin(
         p,
-        { fallbackUsername: targetAccount, competitorId: targetId, useFreshnessGate: true, useUmpFields: true },
+        {
+          fallbackUsername: targetAccount,
+          competitorId: targetId,
+          useFreshnessGate: true,
+          useUmpFields: true,
+          emptyAnnotationRetryEnabled,
+          emptyAnnotationRetryDays
+        },
         { refreshedPins, masterPinsToSync, pidgetsMap }
       );
       if (res?.refreshed) refreshedCount++;

@@ -20,7 +20,6 @@ import {
   planSeedDedupAndReuse,
   buildMasterRecordFromRelatedCandidate
 } from '../../src/modules/related-pins/rule-evaluator.mjs';
-import { stageRelatedCandidatesToNewbornInbox } from '../../src/modules/related-pins/inbox-writer.mjs';
 import { normalizeRelatedPinEngineMode } from '../../src/modules/workspaces/settings-helpers.mjs';
 import { redactSecrets } from '../../src/http/security-and-response.mjs';
 import {
@@ -316,10 +315,10 @@ export async function markCampaignPinGraphSeedStatus(dbSql, {
 }
 
 /**
- * Unconditionally enrolls qualifying Related Pins for a crawled Campaign seed into
- * `campaign_tracked_pins` (`source_type = 'related'`) inside `runInTx` via UMP-first
- * `ingestPinsBatch` + `enrollCampaignTrackedPinsTx`, permanently respecting
- * `workspace_newborn_pins.stage = 'discarded'` (decoupled from `auto_trigger_enabled`).
+ * Unconditionally enrolls qualifying Related Pins for a crawled Campaign seed directly into
+ * `campaign_tracked_pins` (`source_type = 'related'`, `is_active = TRUE`) inside `runInTx` via
+ * UMP-first `ingestPinsBatch` + `enrollCampaignTrackedPinsTx`, permanently respecting BOTH
+ * `workspace_newborn_pins.stage = 'discarded'` AND deactivated `campaign_tracked_pins (is_active = FALSE)`.
  */
 export async function recordCampaignRelatedPins(dbSql, {
   folderId,
@@ -331,13 +330,11 @@ export async function recordCampaignRelatedPins(dbSql, {
 } = {}) {
   const fid = Number(folderId);
   const wid = parsePositiveWorkspaceId(workspaceId);
-  const seedId = String(seedPinId || '').trim();
+  const seedId = String(seedPinId || '').trim().replace(/^seed:/i, '').trim();
   if (!dbSql || typeof dbSql !== 'function' || !fid || wid === null || !seedId) {
     return { tracked: 0, skippedReason: 'invalid_args' };
   }
-  const merged = mergeCampaignPinGraphRules(workspaceRules || {}, rules);
-  const hasAgeRule = workspaceRules !== undefined || (rules && rules.max_pin_age_days !== undefined);
-  const evalRules = hasAgeRule ? merged : { ...merged, max_pin_age_days: 0 };
+  const evalRules = mergeCampaignPinGraphRules(workspaceRules || {}, rules);
 
   const matchedByPin = new Map();
   for (const cand of (Array.isArray(candidates) ? candidates : [])) {
@@ -352,14 +349,21 @@ export async function recordCampaignRelatedPins(dbSql, {
     return { tracked: 0, skippedReason: 'no_matching_candidates' };
   }
 
-  const sourceRef = `seed:${seedId}`;
+  const sourceRef = seedId;
   const tracked = await runInTx(dbSql, async (tx) => {
     const discardedRows = await tx`
       SELECT pin_id
       FROM workspace_newborn_pins
       WHERE workspace_id = ${wid}
         AND pin_id = ANY(${matchingIds}::text[])
-        AND stage = 'discarded';
+        AND stage = 'discarded'
+      UNION
+      SELECT pin_id
+      FROM campaign_tracked_pins
+      WHERE workspace_id = ${wid}
+        AND folder_id = ${fid}
+        AND pin_id = ANY(${matchingIds}::text[])
+        AND is_active = FALSE;
     `;
     const discardedSet = new Set((Array.isArray(discardedRows) ? discardedRows : []).map((r) => String(r?.pin_id || '').trim()));
     const activeIds = matchingIds.filter((pid) => !discardedSet.has(pid));
@@ -424,18 +428,6 @@ export async function evaluateSeedDedupBeforeCrawl(dbSql, seed, { forceRecrawl =
         continue;
       }
       if (plan.fresh_seeds_to_reuse.length > 0) {
-        if (Array.isArray(plan.reused_edges) && plan.reused_edges.length > 0) {
-          await stageRelatedCandidatesToNewbornInbox(dbSql, {
-            workspaceId: linkWid,
-            folderId: link.folder_id,
-            seedPinId: String(link.pin_id || seed.pin_id),
-            seedQuery: link.label || seed.label || null,
-            candidates: plan.reused_edges,
-            rules: link.folder_pin_graph_rules || link.pin_graph_rules || {},
-            workspaceRules: link.workspace_pin_graph_rules || {},
-            nowMs
-          });
-        }
         if (!stampedWatchlistWids.has(linkWid)) {
           stampedWatchlistWids.add(linkWid);
           await stampWatchlistPinLastSwept(dbSql, linkWid, link.pin_id || seed.pin_id);

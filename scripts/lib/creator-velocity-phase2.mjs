@@ -14,10 +14,16 @@ import {
 } from '../../src/core/pinterest/index.mjs';
 import { Semaphore } from '../../src/utils.mjs';
 import { redactSecrets } from '../../src/http/security-and-response.mjs';
+import { isFatalPgSqlError } from '../../src/db/retry.mjs';
 import {
   shardModSql,
   trackedCreatorPinWatchlistGuardSql
 } from '../../src/lib/sql-guards.mjs';
+import { getWorkspaceSettings } from '../../src/modules/workspaces/context.mjs';
+import {
+  normalizeEmptyAnnotationRetryEnabled,
+  normalizeEmptyAnnotationRetryDays
+} from '../../src/modules/workspaces/settings-helpers.mjs';
 import {
   PHASE2_PIDGETS_DEDUP_MINUTES,
   syncPinsToMasterCatalog
@@ -48,7 +54,9 @@ export async function fetchTrackedCreatorPinsForWorker(
     limit = 1000,
     forceRefresh = false,
     pidgetsDedupMinutes = PHASE2_PIDGETS_DEDUP_MINUTES,
-    deepFreshnessHours = 18
+    deepFreshnessHours = 18,
+    emptyAnnotationRetryEnabled = true,
+    emptyAnnotationRetryDays = 7
   } = {}
 ) {
   const cleanWid = Number.isInteger(Number(workspaceId)) && Number(workspaceId) > 0 ? Number(workspaceId) : null;
@@ -57,7 +65,9 @@ export async function fetchTrackedCreatorPinsForWorker(
   const phase2FreshnessClause = buildCreatorPhase2FreshnessClause(targetSql, {
     forceRefresh,
     pidgetsDedupMinutes,
-    deepFreshnessHours
+    deepFreshnessHours,
+    emptyAnnotationRetryEnabled,
+    emptyAnnotationRetryDays
   });
 
   return targetSql`
@@ -138,8 +148,20 @@ export async function runPhase2TrackedPinsHydration(
     ? Math.min(2000, Math.floor(parsedDeepCap))
     : 100;
 
+  const cleanWsId = Number.isInteger(Number(workspaceId)) && Number(workspaceId) > 0 ? Number(workspaceId) : null;
+  const wsSettings = cleanWsId
+    ? await getWorkspaceSettings(targetSql, cleanWsId).catch((err) => {
+        if (isFatalPgSqlError(err)) throw err;
+        console.warn(`[Phase 2] Workspace ${cleanWsId} settings lookup warning:`, redactSecrets(err?.message || String(err)));
+        return null;
+      })
+    : null;
+  const emptyAnnotationRetryEnabled = normalizeEmptyAnnotationRetryEnabled(wsSettings?.empty_annotation_retry_enabled, true);
+  const emptyAnnotationRetryDays = normalizeEmptyAnnotationRetryDays(wsSettings?.empty_annotation_retry_days, 7);
+
   const myTrackedSlice = await fetchTrackedCreatorPinsForWorker(targetSql, {
-    workerIndex, workerTotal, workspaceId, folderId, limit, forceRefresh: resolvedForceRefresh, pidgetsDedupMinutes, deepFreshnessHours
+    workerIndex, workerTotal, workspaceId, folderId, limit, forceRefresh: resolvedForceRefresh, pidgetsDedupMinutes, deepFreshnessHours,
+    emptyAnnotationRetryEnabled, emptyAnnotationRetryDays
   });
 
   console.log(
@@ -166,7 +188,8 @@ export async function runPhase2TrackedPinsHydration(
   if (myTrackedSlice.length > 0 && !signal?.aborted) {
     const pidgetsMap = await prehydrateCreatorCatalogWithPidgets(myTrackedSlice, {
       useFreshnessGate: true, useUmpFields: false, includeAllValidPins: true,
-      forceRefresh: resolvedForceRefresh, batchPidgetsFn, signal, nowMs
+      forceRefresh: resolvedForceRefresh, batchPidgetsFn, signal, nowMs,
+      emptyAnnotationRetryEnabled, emptyAnnotationRetryDays
     });
     const sem = new Semaphore(8);
     await Promise.allSettled(myTrackedSlice.map((p) => sem.run(async () => {
@@ -182,7 +205,9 @@ export async function runPhase2TrackedPinsHydration(
             tryConsumeDeepFallbackFn,
             fetchPinFromPinResourceFn,
             fetchPinFromPinterestFn,
-            nowMs
+            nowMs,
+            emptyAnnotationRetryEnabled,
+            emptyAnnotationRetryDays
           },
           { refreshedPins, masterPinsToSync, pidgetsMap }
         );

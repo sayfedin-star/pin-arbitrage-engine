@@ -138,9 +138,10 @@ export function sanitizeDossierTrajectory(dossier) {
       });
     }
 
+    const isSaveCeiling = currSaves === 10000001 || (prevSaves === 10000001 && currSaves !== null && currSaves > 10000001);
     const stepJump = (isSameDayStep && priorCalSnap && prevSaves === 0 && !priorCalJump)
       ? false
-      : isMultiStageHydrationJump(prev, curr, stepOpts);
+      : (isSaveCeiling || isMultiStageHydrationJump(prev, curr, stepOpts));
     const isJump = stepJump || priorCalJump;
 
     const priorCalRepins = priorCalSnap ? parseNullableFiniteNumber(priorCalSnap.repin_count) : null;
@@ -151,7 +152,7 @@ export function sanitizeDossierTrajectory(dossier) {
       curr.velocity_mode = 'hydration_jump';
       curr.step_save_delta = 0;
       curr.daily_save_velocity = 0;
-      curr.daily_repin_velocity = 0;
+      curr.daily_repin_velocity = currRepins === null ? null : 0;
       curr.window_24h_velocity = 0;
       curr.window_24h_delta = 0;
     } else if (currSaves === null) {
@@ -178,7 +179,9 @@ export function sanitizeDossierTrajectory(dossier) {
         (priorCalSaves > 0 || (priorCalSaves === 0 && priorCalSnap.is_hydrated === true))
       );
       if (priorCalAllowsVelocity && currSaves !== null) {
-        const calDiff = Math.max(0, currSaves - priorCalSaves);
+        const calDiff = (currSaves === 10000001 || (priorCalSaves === 10000001 && currSaves > 10000001))
+          ? 0
+          : Math.max(0, currSaves - priorCalSaves);
         curr.window_24h_delta = calDiff;
         curr.window_24h_velocity = clampVel(calDiff / priorCalElapsed);
         if (isSameDayStep) {
@@ -189,10 +192,13 @@ export function sanitizeDossierTrajectory(dossier) {
         curr.window_24h_velocity = curr.daily_save_velocity;
       }
 
+      const isRepinCeiling = currRepins === 10000001 || (prevRepins === 10000001 && currRepins !== null && currRepins > 10000001) || (priorCalRepins === 10000001 && currRepins !== null && currRepins > 10000001);
       const isPriorCalRepinJump = priorCalSnap ? isRepinHydrationJump(priorCalSnap, curr, stepOpts) : false;
       const isPrevRepinJump = isRepinHydrationJump(prev, curr, stepOpts);
       if (currRepins === null) {
         curr.daily_repin_velocity = existingRepinVel;
+      } else if (isRepinCeiling) {
+        curr.daily_repin_velocity = 0;
       } else if (priorCalSnap && priorCalRepins !== null) {
         if (isPriorCalRepinJump) {
           curr.daily_repin_velocity = 0;
@@ -213,7 +219,7 @@ export function sanitizeDossierTrajectory(dossier) {
         curr.daily_repin_velocity = 0;
         curr.is_repin_hydration_jump = true;
       } else {
-        curr.daily_repin_velocity = existingRepinVel !== null ? clampVel(existingRepinVel) : 0;
+        curr.daily_repin_velocity = existingRepinVel !== null ? clampVel(existingRepinVel) : null;
       }
     }
   }

@@ -9,6 +9,7 @@
 import fs from 'node:fs';
 import crypto from 'node:crypto';
 import { withDbRetry } from '../../src/db/client.mjs';
+import { isFatalPgSqlError } from '../../src/db/retry.mjs';
 import { sleep } from '../../src/core/pinterest/index.mjs';
 import { shardModSql } from '../../src/lib/sql-guards.mjs';
 import { buildUnifiedSyncList } from './keyword-velocity-guard.mjs';
@@ -20,6 +21,7 @@ import {
 } from './keyword-velocity-db.mjs';
 import { flushToUnifiedPostgres } from './keyword-velocity-flush.mjs';
 import { resolveKeywordCampaignSwitches } from './keyword-fleet-dispatch-queries.mjs';
+import { getWorkspaceSettings } from '../../src/modules/workspaces/context.mjs';
 import { redactSecrets } from '../../src/http/security-and-response.mjs';
 import { redactKeyword, redactText } from '../../src/lib/ci-redaction.mjs';
 
@@ -28,7 +30,7 @@ export async function runSingleKeywordPartitionMode({ sql, signal = null, cfg })
     workerIndex, workerTotal, targetKeyword, keywordIdInput, workspaceIdInput,
     hasExplicitKeywordIdsEnv = false, keywordIdsInput = [], serpKeywordIdsInput = keywordIdsInput,
     hasExplicitAllKeywordIdsEnv = false, allKeywordIdsInput = [], velocityKeywordIdsInput = allKeywordIdsInput,
-    crawlScope, cookie, stepSummaryPath, explicitMaxSerpPins, maxCatalogInspect, enableSerpHarvest
+    cookie, stepSummaryPath, explicitMaxSerpPins, maxCatalogInspect, enableSerpHarvest
   } = cfg;
 
   let kwRow = null;
@@ -149,7 +151,6 @@ export async function runSingleKeywordPartitionMode({ sql, signal = null, cfg })
   if (workerTotal > 1 && workerIndex > 0) await sleep(Math.min(1200, workerIndex * 60));
 
   const phase1bSqlB = sql?.noRetry || sql;
-  const isOnlyActive = crawlScope === 'active_serp';
   let allPins = await withDbRetry(() => phase1bSqlB`
     SELECT DISTINCT ON (ksp.pin_id)
       ksp.pin_id, ksp.keyword_id, ksp.rank_position, ksp.last_known_rank, ksp.guest_rank_position, ksp.last_known_guest_rank,
@@ -167,7 +168,6 @@ export async function runSingleKeywordPartitionMode({ sql, signal = null, cfg })
     WHERE ksp.keyword_id = ${kwRow.id}
       AND (${workspaceIdInput}::int IS NULL OR ksp.workspace_id = ${workspaceIdInput})
       AND ksp.pin_id IS NOT NULL AND ksp.pin_id <> ''
-      AND (${isOnlyActive}::boolean = FALSE OR ksp.is_displaced = FALSE)
       AND ${shardModSql(phase1bSqlB, 'ksp.pin_id', workerIndex, workerTotal)}
       AND NOT EXISTS (
         SELECT 1 FROM keyword_ignored_pins kip
@@ -197,7 +197,18 @@ export async function runSingleKeywordPartitionMode({ sql, signal = null, cfg })
     return;
   }
 
-  const enrichedList = await inspectPinsConcurrently(allPins, kwRow, `Keyword Slice ${workerIndex + 1}/${workerTotal}`, { signal });
+  const wsSettingsB = workspaceIdInput
+    ? await getWorkspaceSettings(sql, workspaceIdInput).catch((err) => {
+        if (isFatalPgSqlError(err)) throw err;
+        console.warn(`[Mode B] Workspace ${workspaceIdInput} settings lookup warning:`, redactSecrets(err?.message || String(err)));
+        return null;
+      })
+    : null;
+  const enrichedList = await inspectPinsConcurrently(allPins, kwRow, `Keyword Slice ${workerIndex + 1}/${workerTotal}`, {
+    signal,
+    emptyAnnotationRetryEnabled: wsSettingsB?.empty_annotation_retry_enabled ?? true,
+    emptyAnnotationRetryDays: wsSettingsB?.empty_annotation_retry_days ?? 7
+  });
   const unifiedDbSynced = await flushToUnifiedPostgres(buildUnifiedSyncList(allPins, enrichedList, kwRow.id), kwRow, signal, { sql, workspaceId: workspaceIdInput });
   console.log(`\n✅ Slice ${workerIndex + 1}/${workerTotal} Complete: Inspected ${enrichedList.length} pins | Flushed ${unifiedDbSynced} chunk(s) to Unified PostgreSQL.`);
 

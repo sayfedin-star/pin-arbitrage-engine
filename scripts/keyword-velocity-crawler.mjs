@@ -13,6 +13,7 @@
 
 import { setDefaultDispatcher } from '../src/core/pinterest/index.mjs';
 import { DEEP_DNA_RECHECK_WINDOW_MS } from '../src/domain/pin-intelligence-meta.mjs';
+import { validateIntakeBatchId } from '../src/modules/keywords/intake-helpers.mjs';
 import { redactSecrets } from '../src/http/security-and-response.mjs';
 import {
   runFleetLifecycle,
@@ -71,10 +72,15 @@ function readWorkerRuntimeConfig() {
   const velocityKeywordIdsInput = process.env.VELOCITY_KEYWORD_IDS !== undefined ? parseCsvIds(process.env.VELOCITY_KEYWORD_IDS) : allKeywordIdsInput;
   const folderIdInput = parseIntEnv(process.env.FOLDER_ID, null, 1);
   const rawWorkspaceEnv = String(process.env.WORKSPACE_ID || '').trim();
-  const workspaceIdInput = (rawWorkspaceEnv && rawWorkspaceEnv.toLowerCase() !== 'all')
+  const parsedWorkspaceId = (rawWorkspaceEnv && rawWorkspaceEnv.toLowerCase() !== 'all')
     ? parseIntEnv(rawWorkspaceEnv, null, 1)
     : null;
-  const crawlScope = (process.env.CRAWL_SCOPE || 'all_pins').toLowerCase().trim();
+  const batchCheck = validateIntakeBatchId(process.env.INTAKE_BATCH_ID || '', parsedWorkspaceId);
+  if (!batchCheck.ok) {
+    throw new RangeError(batchCheck.message);
+  }
+  const intakeBatchId = batchCheck.batchId;
+  const workspaceIdInput = parsedWorkspaceId ?? batchCheck.batchWorkspaceId;
   const cookie = null;
   const stepSummaryPath = process.env.GITHUB_STEP_SUMMARY || null;
   const envSerpPins = process.env.MAX_SERP_PINS?.trim() || process.env.MAX_PINS?.trim();
@@ -104,7 +110,7 @@ function readWorkerRuntimeConfig() {
     velocityKeywordIdsInput,
     folderIdInput,
     workspaceIdInput,
-    crawlScope,
+    intakeBatchId,
     cookie,
     stepSummaryPath,
     explicitMaxSerpPins,
@@ -123,7 +129,35 @@ async function run({ sql: dbSql, signal = null } = {}) {
   console.log(`[Config] Worker Slot:     ${cfg.workerIndex + 1} / ${cfg.workerTotal}`);
   console.log(`[Config] Target Keyword:  "${cfg.targetKeyword ? redactKeyword(cfg.targetKeyword, { id: cfg.keywordIdInput }) : '<AUTO-RESOLVE>'}"`);
   console.log(`[Config] Workspace Scope: ${cfg.workspaceIdInput ?? 'all'}`);
-  console.log(`[Config] Crawl Scope:     ${cfg.crawlScope}`);
+  if (cfg.intakeBatchId) console.log(`[Config] Intake Batch ID: ${cfg.intakeBatchId}`);
+
+  if (cfg.intakeBatchId && cfg.workspaceIdInput && typeof dbSql === 'function' && (cfg.allKeywordIdsInput.length === 0 || cfg.allSerpKeywordIdsInput.length === 0)) {
+    const batchRows = await dbSql`
+      SELECT wk.keyword_id
+      FROM workspace_keywords wk
+      WHERE wk.workspace_id = ${cfg.workspaceIdInput}
+        AND (
+          wk.metadata->>'intake_batch_id' = ${cfg.intakeBatchId}
+          OR (jsonb_typeof(wk.metadata->'intake_batches') = 'object' AND wk.metadata->'intake_batches' ? ${cfg.intakeBatchId})
+        )
+      ORDER BY wk.keyword_id ASC;
+    `;
+    const batchIds = (Array.isArray(batchRows) ? batchRows : [])
+      .map((r) => Number(r?.keyword_id))
+      .filter((n) => Number.isInteger(n) && n > 0);
+    if (batchIds.length > 0) {
+      if (cfg.velocityKeywordIdsInput.length === 0) {
+        cfg.velocityKeywordIdsInput = batchIds;
+        cfg.allKeywordIdsInput = batchIds;
+        cfg.hasExplicitAllKeywordIdsEnv = true;
+      }
+      if (cfg.allSerpKeywordIdsInput.length === 0 && cfg.enableSerpHarvest) {
+        cfg.allSerpKeywordIdsInput = batchIds;
+        cfg.hasExplicitAllSerpKeywordIdsEnv = true;
+      }
+      cfg.scopedKeywordsEnv = true;
+    }
+  }
 
   try {
     if (cfg.mode === 'folder_pin_partition') {

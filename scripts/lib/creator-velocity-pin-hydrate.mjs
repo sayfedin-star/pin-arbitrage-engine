@@ -11,7 +11,7 @@ import {
   fetchPinFromPinterest
 } from '../../src/core/pinterest/index.mjs';
 import { sanitizeVisualAnnotations } from '../../src/domain/pin-intelligence.mjs';
-import { hasFreshDeepDnaCheck } from '../../src/domain/pin-intelligence-meta.mjs';
+import { isStage1AnnotationCheckSatisfied } from '../../src/modules/workspaces/settings-helpers.mjs';
 import { extractAuthenticPinTitle } from '../../src/domain/pin-title-engine.mjs';
 import { CREATOR_PIDGETS_DEDUP_WINDOW_MS } from './creator-velocity-context.mjs';
 import { resolveCreatorForceRefresh, isWithinCreatorPidgetsDedupWindow } from './creator-velocity-velocity.mjs';
@@ -53,7 +53,8 @@ export async function prehydrateCreatorCatalogWithPidgets(slicePins, options = {
   const {
     useFreshnessGate = true, useUmpFields = false, includeAllValidPins = false,
     batchPidgetsFn = fetchPinsBatchFromPidgets, concurrency = 4, signal = null,
-    nowMs = Date.now(), dedupWindowMs = CREATOR_PIDGETS_DEDUP_WINDOW_MS
+    nowMs = Date.now(), dedupWindowMs = CREATOR_PIDGETS_DEDUP_WINDOW_MS,
+    emptyAnnotationRetryEnabled = true, emptyAnnotationRetryDays = 7
   } = options;
   const forceRefresh = resolveCreatorForceRefresh(options);
   const effectiveConcurrency = Math.max(1, Math.min(8, Number(concurrency) || 4));
@@ -76,7 +77,14 @@ export async function prehydrateCreatorCatalogWithPidgets(slicePins, options = {
       seenIds.add(pid); pidgetsIds.push(pid); continue;
     }
     const cleanAnnotations = sanitizeVisualAnnotations(p.visual_annotations ?? meta.visual_annotations, { maxItems: 15 });
-    if ((cleanAnnotations.length > 0 || hasFreshDeepDnaCheck(meta, { nowMs })) && p.created_at_pinterest) {
+    const stage1Satisfied = isStage1AnnotationCheckSatisfied({
+      visualAnnotations: cleanAnnotations,
+      metadata: meta,
+      retryEnabled: emptyAnnotationRetryEnabled,
+      retryDays: emptyAnnotationRetryDays,
+      nowMs
+    });
+    if (stage1Satisfied && p.created_at_pinterest) {
       seenIds.add(pid); pidgetsIds.push(pid);
     }
   }
@@ -100,9 +108,17 @@ export async function hydrateCreatorCatalogPinSource(p, ctx) {
   } = ctx;
 
   let actuallyUsedPidgets = initialUsedPidgets;
-  let fresh = actuallyUsedPidgets
-    ? { ...pidgetsPin, visual_annotations: cleanExistingAnnotations }
-    : await (typeof fetchPinFromPinResourceFn === 'function' ? fetchPinFromPinResourceFn(p.pin_id) : fetchPinFromPinResource(p.pin_id)).catch(() => null);
+  let pinResourceChecked = false;
+  let fresh = null;
+  if (actuallyUsedPidgets) {
+    fresh = { ...pidgetsPin, visual_annotations: cleanExistingAnnotations };
+  } else {
+    const pinResourcePin = await (typeof fetchPinFromPinResourceFn === 'function' ? fetchPinFromPinResourceFn(p.pin_id) : fetchPinFromPinResource(p.pin_id)).catch(() => null);
+    if (pinResourcePin && typeof pinResourcePin === 'object') {
+      pinResourceChecked = true;
+      fresh = pinResourcePin;
+    }
+  }
   const rawSaves = fresh ? Math.max(0, Number(fresh.saves || fresh.save_count || 0)) : 0;
   const skipHtmlFallback = Boolean(actuallyUsedPidgets && pidgetsHasExplicitRepins && pidgetsSaves === null);
 
@@ -137,5 +153,5 @@ export async function hydrateCreatorCatalogPinSource(p, ctx) {
     actuallyUsedPidgets = true;
     fresh = { ...pidgetsPin, visual_annotations: cleanExistingAnnotations };
   }
-  return { fresh, actuallyUsedPidgets };
+  return { fresh, actuallyUsedPidgets, pinResourceChecked };
 }

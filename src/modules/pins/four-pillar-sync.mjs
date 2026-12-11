@@ -86,7 +86,20 @@ function buildSyncMetadataPayload(scrapedPin, canonicalSyncMethod, isCarousel, s
 
   if (syncAnnotations.length > 0) metaToStore.visual_annotations = syncAnnotations;
   if (cleanLinkedAnnotations.length > 0) metaToStore.annotations_with_links = cleanLinkedAnnotations;
-  metaToStore.deep_dna_checked_at = new Date().toISOString();
+  const isVerifiedPinResource = Boolean(
+    scrapedPin.pin_resource_checked === true ||
+    scrapedPin._pin_resource_checked === true ||
+    scrapedPin.pinResourceChecked === true ||
+    scrapedPin._source === 'PinResource'
+  );
+  if (isVerifiedPinResource) {
+    metaToStore.deep_dna_checked_at = new Date().toISOString();
+  } else if (scrapedPin.deep_dna_checked_at || scrapedPin.metadata?.deep_dna_checked_at) {
+    metaToStore.deep_dna_checked_at = scrapedPin.deep_dna_checked_at || scrapedPin.metadata.deep_dna_checked_at;
+  }
+  if (scrapedPin.empty_annotation_retried_at || scrapedPin.metadata?.empty_annotation_retried_at) {
+    metaToStore.empty_annotation_retried_at = scrapedPin.empty_annotation_retried_at || scrapedPin.metadata.empty_annotation_retried_at;
+  }
 
   return { rawMetaToStore, metaToStore };
 }
@@ -310,7 +323,8 @@ export async function syncPinAcrossAllFourPillars({
           baselineDate
         });
 
-    const repinJumpDetected = jumpDetected || isRepinHydrationJump(
+    const isRepinCeiling = newRepins === 10000001 || (baselineRepins === 10000001 && newRepins !== null && newRepins > 10000001);
+    const repinJumpDetected = isRepinCeiling || isRepinHydrationJump(
       { save_count: baselineSaves, repin_count: baselineRepins, is_hydrated: baselineIsHydrated },
       { save_count: newSaves, repin_count: newRepins },
       { prevIsHydrated: baselineIsHydrated, elapsedDays: hasPriorDayBaseline ? daysElapsed : 0, pinAgeDays, pinCreatedAt: resolvedCreatedAtIso }
@@ -329,10 +343,10 @@ export async function syncPinAcrossAllFourPillars({
     const syncSavesDelta = (syncVelocityVal === null || isUnhydratedBaseline)
       ? null
       : Math.round(syncVelocityVal);
-    const syncRepinVelocity = (newRepins === null || !hasPriorDayBaseline)
+    const syncRepinVelocity = (newRepins === null || baselineRepins === null || !hasPriorDayBaseline)
       ? null
       : (repinJumpDetected ? 0 : dailyRepinVelocityFromBaseline);
-    const syncRepinsDelta = (newRepins === null || !hasPriorDayBaseline || isUnhydratedBaseline)
+    const syncRepinsDelta = (newRepins === null || baselineRepins === null || !hasPriorDayBaseline || isUnhydratedBaseline)
       ? null
       : (repinJumpDetected ? 0 : dailyRepinDeltaFromBaseline);
 

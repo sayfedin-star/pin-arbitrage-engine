@@ -6,6 +6,7 @@
  */
 
 import { jsonbParam } from '../../src/db/client.mjs';
+import { isFatalPgSqlError } from '../../src/db/retry.mjs';
 import {
   sleep,
   randomJitterMs,
@@ -16,6 +17,10 @@ import { normalizeCleanDomain } from '../../src/domain/pin-intelligence.mjs';
 import { extractAuthenticPinTitle, isAiVisionCaptionTitle } from '../../src/domain/pin-title-engine.mjs';
 import { sanitizeDestinationUrl } from '../../src/domain/wire-sanitizer.mjs';
 import { redactSecrets } from '../../src/http/security-and-response.mjs';
+import {
+  isStage1AnnotationCheckSatisfied,
+  buildStage1DeepDnaMetaPatch
+} from '../../src/modules/workspaces/settings-helpers.mjs';
 import {
   normalizePinResourceDetails,
   upsertMasterCatalogNonDestructiveTx
@@ -50,7 +55,10 @@ async function fetchPinDetails(pinId, _baseHeaders, options = {}) {
       ...(options.signal ? { signal: options.signal } : {})
     });
     if (formatted) {
-      return normalizePinResourceDetails(formatted);
+      const normalized = normalizePinResourceDetails(formatted);
+      if (normalized) {
+        return { ...normalized, pin_resource_checked: true };
+      }
     }
   } catch (err) {
     console.warn(`[!] fetchPinDetails(${pinId}) warning: ${redactSecrets(err?.message || String(err))}`);
@@ -78,7 +86,9 @@ export async function enrichCandidatesWithPinMetrics(seedPinId, baseHeaders, can
   const rawMaxFallback = options.maxFallbackCalls;
   const maxFallbackCalls = (rawMaxFallback !== undefined && rawMaxFallback !== null && Number.isFinite(Number(rawMaxFallback)))
     ? Math.max(0, Math.round(Number(rawMaxFallback)))
-    : 40;
+    : 200;
+  const emptyAnnotationRetryEnabled = options.emptyAnnotationRetryEnabled ?? true;
+  const emptyAnnotationRetryDays = options.emptyAnnotationRetryDays ?? 7;
   const maxPidgetsCandidates = Math.max(50, Math.min(1000, Math.round(Number(options.maxPidgetsCandidates) || 500)));
   const batchPidgetsFn = typeof options.fetchPinsBatchFromPidgets === 'function'
     ? options.fetchPinsBatchFromPidgets
@@ -92,39 +102,46 @@ export async function enrichCandidatesWithPinMetrics(seedPinId, baseHeaders, can
     if (!candidatesNeedingEnrichment) {
       candidatesNeedingEnrichment = await dbSql`
         SELECT
-          candidate_pin_id,
-          title,
-          ocr_text,
-          image_url,
-          dominant_color,
-          is_product,
-          is_video,
-          creator_username,
-          domain,
-          destination_url,
-          saves,
-          repins,
-          daily_velocity,
-          pin_created_at,
-          CASE WHEN pin_created_at IS NOT NULL THEN age_days ELSE NULL END AS age_days
-        FROM candidate_graph_nodes
-        WHERE seed_pin_id = ${seedPinId}
+          cgn.candidate_pin_id,
+          cgn.title,
+          cgn.ocr_text,
+          cgn.image_url,
+          cgn.dominant_color,
+          cgn.is_product,
+          cgn.is_video,
+          cgn.creator_username,
+          cgn.domain,
+          cgn.destination_url,
+          cgn.saves,
+          cgn.repins,
+          cgn.daily_velocity,
+          COALESCE(ump.created_at_pinterest, cgn.pin_created_at) AS pin_created_at,
+          CASE WHEN COALESCE(ump.created_at_pinterest, cgn.pin_created_at) IS NOT NULL THEN cgn.age_days ELSE NULL END AS age_days,
+          ump.visual_annotations AS ump_visual_annotations,
+          ump.creation_method AS ump_creation_method,
+          ump.metadata AS ump_metadata
+        FROM candidate_graph_nodes cgn
+        LEFT JOIN universal_master_pins ump ON ump.pin_id = cgn.candidate_pin_id
+        WHERE cgn.seed_pin_id = ${seedPinId}
           AND (
-            repins IS NULL
-            OR saves IS NULL
+            cgn.repins IS NULL
+            OR cgn.saves IS NULL
+            OR COALESCE(ump.created_at_pinterest, cgn.pin_created_at) IS NULL
+            OR COALESCE(BTRIM(ump.creation_method), '') IN ('', 'unhydrated_stub')
+            OR (jsonb_array_length(COALESCE(ump.visual_annotations, '[]'::jsonb)) = 0 AND ump.metadata->>'deep_dna_checked_at' IS NULL)
             OR (
-              COALESCE(BTRIM(destination_url), '') = ''
+              COALESCE(BTRIM(cgn.destination_url), '') = ''
               AND (
-                COALESCE(BTRIM(domain), '') = ''
-                OR LOWER(BTRIM(domain)) IN ('uploaded by user', 'uploaded-by-user', 'organic')
-                OR LOWER(BTRIM(domain)) ~* '(^|\\.)(pinterest\\.[a-z.]+|pinimg\\.[a-z.]+|pin\\.it)$'
+                COALESCE(BTRIM(cgn.domain), '') = ''
+                OR LOWER(BTRIM(cgn.domain)) IN ('uploaded by user', 'uploaded-by-user', 'organic')
+                OR LOWER(BTRIM(cgn.domain)) ~* '(^|\\.)(pinterest\\.[a-z.]+|pinimg\\.[a-z.]+|pin\\.it)$'
               )
             )
           )
         ORDER BY
-          saves DESC NULLS LAST,
-          pin_created_at DESC NULLS LAST,
-          extracted_at DESC NULLS LAST
+          cgn.saves DESC NULLS LAST,
+          COALESCE(ump.created_at_pinterest, cgn.pin_created_at) DESC NULLS LAST,
+          cgn.extracted_at DESC NULLS LAST
         LIMIT ${maxPidgetsCandidates};
       `;
     }
@@ -138,6 +155,7 @@ export async function enrichCandidatesWithPinMetrics(seedPinId, baseHeaders, can
 
     const enrichedBatch = [];
     const catalogBatch = [];
+    const stage1CheckPatches = [];
     const fallbackCandidates = [];
     let pidgetsHits = 0;
 
@@ -153,7 +171,7 @@ export async function enrichCandidatesWithPinMetrics(seedPinId, baseHeaders, can
       console.warn(`[!] Stage 1 Pidgets pre-pass warning for seed ${seedPinId}: ${redactSecrets(pidgetsErr?.message || String(pidgetsErr))}`);
     }
 
-    const pushEnriched = (candidate, repinsVal, savesVal, sourceObj = null) => {
+    const pushEnriched = (candidate, repinsVal, savesVal, sourceObj = null, { pinResourceChecked = false } = {}) => {
       const hasRepinsVal = repinsVal !== null && repinsVal !== undefined && Number.isFinite(Number(repinsVal));
       const repins = hasRepinsVal
         ? Math.max(0, Math.round(Number(repinsVal)))
@@ -187,6 +205,10 @@ export async function enrichCandidatesWithPinMetrics(seedPinId, baseHeaders, can
         excludeInternal: true,
         fallbackUrl: destinationUrl
       }) || '';
+      const isStage1Verified = Boolean(pinResourceChecked || sourceObj?.pin_resource_checked === true);
+      const anns = Array.isArray(sourceObj?.visual_annotations)
+        ? sourceObj.visual_annotations
+        : (Array.isArray(sourceObj?.annotations) ? sourceObj.annotations : []);
 
       enrichedBatch.push({
         seed_pin_id: String(seedPinId),
@@ -197,7 +219,8 @@ export async function enrichCandidatesWithPinMetrics(seedPinId, baseHeaders, can
         daily_velocity: updatedVelocity,
         destination_url: destinationUrl,
         domain: cleanDomain,
-        title: healedTitle
+        title: healedTitle,
+        pin_resource_checked: isStage1Verified
       });
       catalogBatch.push({
         ...(sourceObj && typeof sourceObj === 'object' ? sourceObj : {}),
@@ -213,8 +236,21 @@ export async function enrichCandidatesWithPinMetrics(seedPinId, baseHeaders, can
         dominant_color: sourceObj?.dominant_color || candidate.dominant_color || '#888888',
         creator_username: sourceObj?.creator_username || candidate.creator_username || null,
         is_product: Boolean(sourceObj?.is_product ?? candidate.is_product),
-        is_video: Boolean(sourceObj?.is_video ?? candidate.is_video)
+        is_video: Boolean(sourceObj?.is_video ?? candidate.is_video),
+        is_hydrated: Boolean(isStage1Verified)
       });
+      if (isStage1Verified) {
+        const umpMeta = candidate.ump_metadata && typeof candidate.ump_metadata === 'object' ? candidate.ump_metadata : {};
+        const patch = buildStage1DeepDnaMetaPatch({
+          pinResourceChecked: true,
+          hadAnnotations: anns.length > 0,
+          prevDeepDnaCheckedAt: umpMeta.deep_dna_checked_at ?? null,
+          prevEmptyAnnotationRetriedAt: umpMeta.empty_annotation_retried_at ?? null
+        });
+        if (Object.keys(patch).length > 0) {
+          stage1CheckPatches.push({ pin_id: String(candidate.candidate_pin_id), meta_patch: patch });
+        }
+      }
     };
 
     for (const candidate of candidatesNeedingEnrichment) {
@@ -227,15 +263,27 @@ export async function enrichCandidatesWithPinMetrics(seedPinId, baseHeaders, can
           Boolean(p.destination_url || p.link || p.domain)
         )
       );
+      const stage1Satisfied = Boolean(
+        candidate.pin_created_at &&
+        candidate.ump_creation_method &&
+        candidate.ump_creation_method !== 'unhydrated_stub' &&
+        isStage1AnnotationCheckSatisfied({
+          visualAnnotations: candidate.ump_visual_annotations,
+          metadata: candidate.ump_metadata,
+          retryEnabled: emptyAnnotationRetryEnabled,
+          retryDays: emptyAnnotationRetryDays
+        })
+      );
       const needsDeep = Boolean(
         options.requireDeepFields === true ||
         options.hydrateMasterCatalog === true ||
+        !stage1Satisfied ||
         lacksAuthenticHumanTitle(candidate, p)
       );
       const canQueueFallback = maxFallbackCalls > 0 && fallbackCandidates.length < maxFallbackCalls;
       if (hasValidPidgets && (!needsDeep || !canQueueFallback)) {
         pidgetsHits++;
-        pushEnriched(candidate, p.repins ?? candidate.repins, p.saves ?? candidate.saves, p);
+        pushEnriched(candidate, p.repins ?? candidate.repins, p.saves ?? candidate.saves, p, { pinResourceChecked: false });
       } else if (canQueueFallback) {
         fallbackCandidates.push({ candidate, pidgets: hasValidPidgets ? p : null });
       }
@@ -265,10 +313,12 @@ export async function enrichCandidatesWithPinMetrics(seedPinId, baseHeaders, can
           );
           if (hasUsefulPinData) {
             const mergedSource = pidgets ? { ...pidgets, ...pinData } : pinData;
-            pushEnriched(candidate, mergedSource.repins ?? candidate.repins, mergedSource.saves ?? candidate.saves, mergedSource);
+            pushEnriched(candidate, mergedSource.repins ?? candidate.repins, mergedSource.saves ?? candidate.saves, mergedSource, {
+              pinResourceChecked: pinData?.pin_resource_checked !== false
+            });
           } else if (pidgets) {
             pidgetsHits++;
-            pushEnriched(candidate, pidgets.repins ?? candidate.repins, pidgets.saves ?? candidate.saves, pidgets);
+            pushEnriched(candidate, pidgets.repins ?? candidate.repins, pidgets.saves ?? candidate.saves, pidgets, { pinResourceChecked: false });
           }
         } catch (pinErr) {
           console.warn(`[!] Stage 2 fallback error for candidate ${candidate.candidate_pin_id}: ${redactSecrets(pinErr?.message || String(pinErr))}`);
@@ -317,6 +367,23 @@ export async function enrichCandidatesWithPinMetrics(seedPinId, baseHeaders, can
         catalogUpserted = await upsertMasterCatalogNonDestructiveTx(dbSql, catalogBatch).catch((catErr) => {
           console.warn(`[!] Master catalog non-destructive upsert warning: ${redactSecrets(catErr?.message || String(catErr))}`);
           return 0;
+        });
+      }
+      if (stage1CheckPatches.length > 0) {
+        const sortedPatches = stage1CheckPatches.slice().sort((a, b) => a.pin_id.localeCompare(b.pin_id));
+        await dbSql`
+          UPDATE universal_master_pins ump
+          SET metadata = COALESCE(ump.metadata, '{}'::jsonb) || x.meta_patch,
+              updated_at = NOW()
+          FROM jsonb_to_recordset(${jsonbParam(dbSql, sortedPatches)}) AS x(pin_id text, meta_patch jsonb)
+          WHERE ump.pin_id = x.pin_id
+            AND (
+              (x.meta_patch ? 'deep_dna_checked_at' AND ump.metadata->>'deep_dna_checked_at' IS DISTINCT FROM x.meta_patch->>'deep_dna_checked_at')
+              OR (x.meta_patch ? 'empty_annotation_retried_at' AND ump.metadata->>'empty_annotation_retried_at' IS DISTINCT FROM x.meta_patch->>'empty_annotation_retried_at')
+            );
+        `.catch((patchErr) => {
+          if (isFatalPgSqlError(patchErr)) throw patchErr;
+          console.warn(`[!] Stage-1 metadata check-timestamp update warning: ${redactSecrets(patchErr?.message || String(patchErr))}`);
         });
       }
     }

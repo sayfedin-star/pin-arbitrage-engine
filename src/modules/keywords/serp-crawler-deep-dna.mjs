@@ -9,8 +9,11 @@ import { Semaphore } from '../../utils.mjs';
 import { fetchPinHybrid } from '../../core/pinterest/index.mjs';
 import { isSyntheticPinTitle } from './folders-crossover-helpers.mjs';
 import { sanitizeVisualAnnotations } from '../../domain/pin-intelligence.mjs';
+import {
+  isStage1AnnotationCheckSatisfied,
+  buildStage1DeepDnaMetaPatch
+} from '../workspaces/settings-helpers.mjs';
 
-const DEEP_DNA_COOLDOWN_MS = 14 * 86_400_000;
 const DEEP_DNA_METADATA_KEYS = [
   'seo_title', 'seo_description', 'canonical_pin_id', 'canonical_pin_url', 'seo_canonical_url',
   'aggregated_pin_data_id', 'board_order_modified_at', 'board_url', 'board_cover_url', 'board_thumbnail_url',
@@ -22,23 +25,30 @@ export async function enrichSerpPinsDeepDna({
   baselineMap,
   baselineSnapshotDate,
   masterCacheMap,
-  recomputeVelocityAfterEnrich
+  recomputeVelocityAfterEnrich,
+  emptyAnnotationRetryEnabled = true,
+  emptyAnnotationRetryDays = 7
 }) {
   const nowEnrichMs = Date.now();
   const hasFreshCachedDeepDna = (pinId) => {
     const cached = masterCacheMap.get(String(pinId));
     if (!cached || !cached.created_at_pinterest || !cached.is_hydrated) return false;
-    if (sanitizeVisualAnnotations(cached.visual_annotations, { maxItems: 15 }).length > 0) return true;
-    const checkedMs = cached.metadata?.deep_dna_checked_at ? Date.parse(String(cached.metadata.deep_dna_checked_at)) : NaN;
-    return Number.isFinite(checkedMs) && checkedMs > 0 && (nowEnrichMs - checkedMs) >= 0 && (nowEnrichMs - checkedMs) < DEEP_DNA_COOLDOWN_MS;
+    const hasAnns = sanitizeVisualAnnotations(cached.visual_annotations, { maxItems: 15 }).length > 0;
+    return isStage1AnnotationCheckSatisfied(cached, {
+      hasAnnotations: hasAnns,
+      enabled: emptyAnnotationRetryEnabled,
+      retryDays: emptyAnnotationRetryDays,
+      nowMs: nowEnrichMs
+    });
   };
 
-  const topSlice = preparedPins.slice(0, 10);
-  const topSliceSet = new Set(topSlice);
-  const breakoutSlice = preparedPins.filter((p) => p.metadata?.is_breakout_candidate && !topSliceSet.has(p)).slice(0, 10);
-  const topToEnrich = [...topSlice, ...breakoutSlice].filter((p) => {
-    if (!hasFreshCachedDeepDna(p.pin_id)) return true;
-    const cached = masterCacheMap.get(String(p.pin_id));
+  // Stage-1 Zero-Cookie PinResource across ALL discovered numeric pins missing structural DNA
+  // (no artificial top-10 cap; already-satisfied pins reuse cached master DNA at 0 HTTP cost).
+  const pinsToEnrich = (Array.isArray(preparedPins) ? preparedPins : []).filter((p) => {
+    const pid = String(p?.pin_id || '').trim();
+    if (!/^[0-9]{10,30}$/.test(pid)) return false;
+    if (!hasFreshCachedDeepDna(pid)) return true;
+    const cached = masterCacheMap.get(pid);
     if (cached) {
       if (!p.created_at_pinterest && cached.created_at_pinterest) p.created_at_pinterest = cached.created_at_pinterest;
       if ((!Array.isArray(p.visual_annotations) || p.visual_annotations.length === 0) && cached.visual_annotations.length > 0) {
@@ -53,6 +63,7 @@ export async function enrichSerpPinsDeepDna({
       if (p.metadata) {
         p.metadata.is_deep_hydrated = true;
         if (cached.metadata?.deep_dna_checked_at) p.metadata.deep_dna_checked_at = cached.metadata.deep_dna_checked_at;
+        if (cached.metadata?.empty_annotation_retried_at) p.metadata.empty_annotation_retried_at = cached.metadata.empty_annotation_retried_at;
         if (typeof cached.is_repin === 'boolean') p.metadata.is_repin = cached.is_repin;
         if (cached.root_pin_id) p.metadata.root_pin_id = cached.root_pin_id;
         if (typeof cached.root_age_verified === 'boolean') p.metadata.root_age_verified = cached.root_age_verified;
@@ -61,19 +72,40 @@ export async function enrichSerpPinsDeepDna({
     return false;
   });
 
-  if (topToEnrich.length === 0) return;
+  if (pinsToEnrich.length === 0) return;
 
   const enrichSem = new Semaphore(5);
-  await Promise.allSettled(topToEnrich.map((p) => enrichSem.run(async () => {
+  await Promise.allSettled(pinsToEnrich.map((p) => enrichSem.run(async () => {
     try {
       const detail = await fetchPinHybrid(p.pin_id);
       if (detail?.ok === false) return;
       const scraped = detail?.pin || detail?.data || detail;
       if (!scraped || !(scraped.pin_id || scraped.id || scraped.title || scraped.saves !== undefined || scraped.save_count !== undefined)) return;
 
-      p.crawled_at = new Date().toISOString();
+      const nowIso = new Date().toISOString();
+      p.crawled_at = nowIso;
       p.was_live_scraped = true;
-      if (p.metadata) p.metadata.deep_dna_checked_at = p.crawled_at;
+      const cachedPrev = masterCacheMap.get(String(p.pin_id));
+      const pinResourceChecked = Boolean(
+        detail?.pinResourceChecked === true ||
+        scraped.pin_resource_checked === true ||
+        scraped._pin_resource_checked === true ||
+        scraped._source === 'PinResource'
+      );
+      const scrapedAnns = Array.isArray(scraped.visual_annotations) && scraped.visual_annotations.length > 0
+        ? scraped.visual_annotations
+        : [];
+      const dnaPatch = buildStage1DeepDnaMetaPatch({
+        pinResourceChecked,
+        hadAnnotations: scrapedAnns.length > 0,
+        prevDeepDnaCheckedAt: cachedPrev?.metadata?.deep_dna_checked_at ?? p.metadata?.deep_dna_checked_at ?? null,
+        prevEmptyAnnotationRetriedAt: cachedPrev?.metadata?.empty_annotation_retried_at ?? p.metadata?.empty_annotation_retried_at ?? null,
+        nowIso
+      });
+      if (p.metadata) {
+        if (dnaPatch.deep_dna_checked_at) p.metadata.deep_dna_checked_at = dnaPatch.deep_dna_checked_at;
+        if (dnaPatch.empty_annotation_retried_at) p.metadata.empty_annotation_retried_at = dnaPatch.empty_annotation_retried_at;
+      }
 
       const enrichedSavesNum = (scraped.saves ?? scraped.save_count) != null ? Number(scraped.saves ?? scraped.save_count) : null;
       const enrichedSaves = (enrichedSavesNum !== null && Number.isFinite(enrichedSavesNum) && enrichedSavesNum >= 0) ? enrichedSavesNum : null;

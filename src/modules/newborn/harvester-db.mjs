@@ -193,6 +193,7 @@ export async function upsertStagedCandidatesBatch(
       ...(lowerRootSeedQuery ? { root_seed_query: lowerRootSeedQuery } : {}),
       ...(derivedPivotQuery ? { pivot_query: derivedPivotQuery } : {}),
       ...(c.metadata?.deep_dna_checked_at || c.deep_dna_checked_at ? { deep_dna_checked_at: c.metadata?.deep_dna_checked_at || c.deep_dna_checked_at } : {}),
+      ...(c.metadata?.empty_annotation_retried_at || c.empty_annotation_retried_at ? { empty_annotation_retried_at: c.metadata?.empty_annotation_retried_at || c.empty_annotation_retried_at } : {}),
       ...(c.pinner_followers != null ? { pinner_followers: Math.round(Number(c.pinner_followers)) } : {}),
       ...(pinnerPinCount != null ? { pinner_pin_count: Math.round(Number(pinnerPinCount)), creator_pin_count: Math.round(Number(pinnerPinCount)) } : {}),
       ...(c.origin_creator_followers != null ? { origin_creator_followers: Math.round(Number(c.origin_creator_followers)) } : {}),
@@ -219,6 +220,8 @@ export async function upsertStagedCandidatesBatch(
       ...(masterRecord.metadata || {}),
       newborn_promoted: nextStage === 'promoted',
       newborn_staged: true,
+      ...(c.metadata?.deep_dna_checked_at || c.deep_dna_checked_at ? { deep_dna_checked_at: c.metadata?.deep_dna_checked_at || c.deep_dna_checked_at } : {}),
+      ...(c.metadata?.empty_annotation_retried_at || c.empty_annotation_retried_at ? { empty_annotation_retried_at: c.metadata?.empty_annotation_retried_at || c.empty_annotation_retried_at } : {}),
       ...(c.pinner_followers != null ? { pinner_followers: Math.round(Number(c.pinner_followers)) } : {}),
       ...(pinnerPinCount != null ? { pinner_pin_count: Math.round(Number(pinnerPinCount)) } : {})
     });

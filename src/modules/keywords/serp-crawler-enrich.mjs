@@ -19,6 +19,7 @@ import { sanitizeVisualAnnotations } from '../../domain/pin-intelligence.mjs';
 import { extractPinTitle } from './analytics.mjs';
 import { isCommercialOrAdPin } from './ad-filter.mjs';
 import { enrichSerpPinsDeepDna } from './serp-crawler-deep-dna.mjs';
+import { isStage1AnnotationCheckSatisfied } from '../workspaces/settings-helpers.mjs';
 
 function classifyAspectRatio(origW, origH) {
   if (!(origW > 0 && origH > 0)) return { aspectRatio: '2:3', aspectRatioTier: '2:3 Standard' };
@@ -330,14 +331,37 @@ export async function enrichSerpPinsWithPidgetsAndHybrid({
   baselineMap,
   baselineSnapshotDate,
   masterCacheMap,
-  skipTopEnrich = false
+  skipTopEnrich = false,
+  emptyAnnotationRetryEnabled = true,
+  emptyAnnotationRetryDays = 7
 }) {
-  if (skipTopEnrich || preparedPins.length === 0) return;
+  if (!Array.isArray(preparedPins) || preparedPins.length === 0) return;
 
-  const preparedPinById = new Map(preparedPins.filter((p) => p?.pin_id).map((p) => [String(p.pin_id), p]));
+  const nowMs = Date.now();
+  const isStage1CompleteInCache = (pid) => {
+    const cached = masterCacheMap?.get?.(String(pid));
+    if (!cached || !cached.created_at_pinterest || !cached.is_hydrated) return false;
+    const hasAnns = sanitizeVisualAnnotations(cached.visual_annotations, { maxItems: 15 }).length > 0;
+    return isStage1AnnotationCheckSatisfied(cached, {
+      hasAnnotations: hasAnns,
+      enabled: emptyAnnotationRetryEnabled,
+      retryDays: emptyAnnotationRetryDays,
+      nowMs
+    });
+  };
+
+  // Eliminate `skip_top_enrich` blind spots on newly discovered / Stage-1-incomplete pins:
+  // when `skipTopEnrich` is true, skip only pins that ALREADY have complete Stage-1 DNA in cache
+  // (Phase 1B 50x Pidgets refreshes their daily counts), while ALWAYS enriching net-new / unhydrated pins.
+  const targetPins = skipTopEnrich
+    ? preparedPins.filter((p) => p?.pin_id && !isStage1CompleteInCache(p.pin_id))
+    : preparedPins;
+  if (targetPins.length === 0) return;
+
+  const preparedPinById = new Map(targetPins.filter((p) => p?.pin_id).map((p) => [String(p.pin_id), p]));
 
   if (typeof fetchPinsBatchFromPidgets === 'function') {
-    const allPinIds = preparedPins.map((p) => p.pin_id).filter(Boolean);
+    const allPinIds = targetPins.map((p) => p.pin_id).filter(Boolean);
     try {
       const pidgetsMap = await fetchPinsBatchFromPidgets(allPinIds);
       if (pidgetsMap) {
@@ -382,10 +406,12 @@ export async function enrichSerpPinsWithPidgetsAndHybrid({
   }
 
   await enrichSerpPinsDeepDna({
-    preparedPins,
+    preparedPins: targetPins,
     baselineMap,
     baselineSnapshotDate,
     masterCacheMap,
-    recomputeVelocityAfterEnrich
+    recomputeVelocityAfterEnrich,
+    emptyAnnotationRetryEnabled,
+    emptyAnnotationRetryDays
   });
 }

@@ -226,7 +226,7 @@ export async function createFleetBackedNewbornRun(sql, options = {}) {
   const {
     runType = 'discovery', seedQueries = [], seedBoards = [], seedPinIds = [], selectedKeywords = [],
     folderId = null, workspaceId = 1, clusterId = null,
-    settingsOverrides = null, shards = 4, env = null,
+    settingsOverrides = null, shards = null, env = null,
     dedupActiveFolderWindowHours = null, nowMs = Date.now(),
     wsSettings: preloadedWsSettings = null,
     verifiedFolder = null
@@ -242,7 +242,8 @@ export async function createFleetBackedNewbornRun(sql, options = {}) {
     ? Array.from(new Set(seedPinIds.map((p) => String(p || '').trim()).filter(Boolean))).slice(0, 50)
     : [];
 
-  const rawShards = Math.max(1, Math.min(20, Math.round(Number(shards) || 4)));
+  const hasExplicitShards = shards !== null && shards !== undefined && shards !== '' && Number.isFinite(Number(shards)) && Number(shards) > 0;
+  const rawShards = hasExplicitShards ? Math.max(1, Math.min(20, Math.round(Number(shards)))) : null;
 
   const numericFolderId = folderId !== null && folderId !== undefined && Number(folderId) > 0 ? Number(folderId) : null;
   const numericClusterId = clusterId !== null && clusterId !== undefined && Number(clusterId) > 0 ? Number(clusterId) : null;

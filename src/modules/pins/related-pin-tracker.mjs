@@ -97,7 +97,7 @@ function mergeHydratedCandidatePin(fallbackPin, livePin, cleanCandidateId) {
       repin_count: hasLiveRepins ? Math.max(0, Number(liveRepins)) : fallbackPin.repin_count,
       has_explicit_saves: hasLiveSaves || fallbackPin.has_explicit_saves,
       has_explicit_repins: hasLiveRepins || fallbackPin.has_explicit_repins,
-      is_hydrated: true,
+      is_hydrated: Boolean(livePin.pin_resource_checked === true || (hasLiveSaves && Boolean(livePin.created_at_pinterest || fallbackPin.created_at_pinterest)) || fallbackPin.is_hydrated),
       was_live_scraped: true
     }
   };
@@ -115,7 +115,7 @@ async function resolveParentSeedPrimaryCampaign(sql, cleanSeedId, wid) {
       SELECT cpgs.folder_id, kf.name AS folder_name, 2 AS pri, cpgs.created_at AS ts
       FROM campaign_pin_graph_seeds cpgs
       JOIN keyword_folders kf ON kf.id = cpgs.folder_id AND kf.workspace_id = ${wid}
-      WHERE cpgs.workspace_id = ${wid} AND cpgs.seed_pin_id = ${cleanSeedId}
+      WHERE cpgs.workspace_id = ${wid} AND cpgs.seed_pin_id IN (${cleanSeedId}, ${`seed:${cleanSeedId}`})
       UNION ALL
       SELECT kf.id AS folder_id, kf.name AS folder_name, 3 AS pri, COALESCE(ksp.updated_at, ksp.first_seen_at) AS ts
       FROM keyword_serp_positions ksp

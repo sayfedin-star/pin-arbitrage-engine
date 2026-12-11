@@ -6,7 +6,10 @@
  */
 
 import { Semaphore, sleepAbortable } from '../../utils.mjs';
-import { hasFreshDeepDnaCheck } from '../../domain/pin-intelligence-meta.mjs';
+import {
+  isStage1AnnotationCheckSatisfied,
+  buildStage1DeepDnaMetaPatch
+} from '../workspaces/settings-helpers.mjs';
 import { mergeCandidatePinRecords } from './surface-normalizers.mjs';
 import {
   pretriageCandidatesWithPidgets,
@@ -94,13 +97,23 @@ export async function runPinHydrationBatch(
         return false;
       }
       if (hyd.ok && hyd.pin) {
-        const deepCheckedIso = new Date(nowMs).toISOString();
+        const existingCand = candidateMap.get(cand.pin_id) || cand;
+        const stage1MetaPatch = buildStage1DeepDnaMetaPatch({
+          pinResourceChecked: hyd.pin.pin_resource_checked !== false,
+          hadAnnotations: Array.isArray(hyd.pin.visual_annotations) && hyd.pin.visual_annotations.length > 0,
+          prevDeepDnaCheckedAt: existingCand?.metadata?.deep_dna_checked_at ?? existingCand?.deep_dna_checked_at ?? null,
+          prevEmptyAnnotationRetriedAt: existingCand?.metadata?.empty_annotation_retried_at ?? existingCand?.empty_annotation_retried_at ?? null,
+          nowIso: new Date(nowMs).toISOString()
+        });
         const hydratedPinWithDna = {
           ...hyd.pin,
-          deep_dna_checked_at: deepCheckedIso,
-          metadata: { ...(hyd.pin.metadata && typeof hyd.pin.metadata === 'object' ? hyd.pin.metadata : {}), deep_dna_checked_at: deepCheckedIso }
+          ...(stage1MetaPatch.deep_dna_checked_at ? { deep_dna_checked_at: stage1MetaPatch.deep_dna_checked_at } : {}),
+          ...(stage1MetaPatch.empty_annotation_retried_at ? { empty_annotation_retried_at: stage1MetaPatch.empty_annotation_retried_at } : {}),
+          metadata: {
+            ...(hyd.pin.metadata && typeof hyd.pin.metadata === 'object' ? hyd.pin.metadata : {}),
+            ...stage1MetaPatch
+          }
         };
-        const existingCand = candidateMap.get(cand.pin_id) || cand;
         if (resolveRootPin && hydratedPinWithDna.is_repin && hydratedPinWithDna.root_pin_id && hydratedPinWithDna.root_pin_id !== cand.pin_id && hydratedPinWithDna.root_age_verified === true) {
           const rootId = hydratedPinWithDna.root_pin_id;
           const mergedRoot = mergeCandidatePinRecords(
@@ -110,7 +123,8 @@ export async function runPinHydrationBatch(
           mergedRoot.pin_id = rootId;
           mergedRoot.root_pin_id = rootId;
           mergedRoot.root_age_verified = true;
-          mergedRoot.deep_dna_checked_at = deepCheckedIso;
+          if (stage1MetaPatch.deep_dna_checked_at) mergedRoot.deep_dna_checked_at = stage1MetaPatch.deep_dna_checked_at;
+          if (stage1MetaPatch.empty_annotation_retried_at) mergedRoot.empty_annotation_retried_at = stage1MetaPatch.empty_annotation_retried_at;
           candidateMap.set(rootId, mergedRoot);
           candidateMap.delete(cand.pin_id);
           attemptedHydrationPinIds.add(rootId);
@@ -171,7 +185,11 @@ export async function runPinHydrationBatch(
  * Runs 50x Pidgets pre-triage -> min repin/save gate -> UMP DB pre-hydration -> uncapped PinResource hydration -> scoring.
  */
 export async function enrichAndScoreCandidates(targetIds, ctx, progressLabelPrefix = '2. Verifying root ages & annotations') {
-  const { sql, wid, settings, router, nowMs, resolveRootPin, isShardMode, skipAlreadyKnown = false, signal, candidateMap, matchedRepinPinIds, funnel, ingestCandidate, reportProgress, state } = ctx;
+  const {
+    sql, wid, settings, router, nowMs, resolveRootPin, isShardMode,
+    emptyAnnotationRetryEnabled = true, emptyAnnotationRetryDays = 7,
+    skipAlreadyKnown = false, signal, candidateMap, matchedRepinPinIds, funnel, ingestCandidate, reportProgress, state
+  } = ctx;
   if (targetIds.length === 0 || state.cancelledTriggered || signal?.aborted) return;
 
   const filterRes = await filterKnownAndDiscardedCandidates(sql, {
@@ -258,6 +276,8 @@ export async function enrichAndScoreCandidates(targetIds, ctx, progressLabelPref
     candidateMap,
     ingestCandidate,
     resolveRootPin,
+    emptyAnnotationRetryEnabled,
+    emptyAnnotationRetryDays,
     nowMs
   });
   state.dbPreHydratedCount += reusedCount;
@@ -267,12 +287,19 @@ export async function enrichAndScoreCandidates(targetIds, ctx, progressLabelPref
     .map((c) => candidateMap.get(c.pin_id))
     .filter(Boolean)
     .filter((c) => {
-      const hasAnnotations = Array.isArray(c.visual_annotations) && c.visual_annotations.length > 0;
-      const hasFreshDeepDna = hasFreshDeepDnaCheck(c.metadata?.deep_dna_checked_at ?? c.deep_dna_checked_at, { nowMs });
+      const stage1Satisfied = isStage1AnnotationCheckSatisfied({
+        visualAnnotations: c.visual_annotations,
+        metadata: c.metadata,
+        deepDnaCheckedAt: c.deep_dna_checked_at,
+        emptyAnnotationRetriedAt: c.empty_annotation_retried_at,
+        retryEnabled: emptyAnnotationRetryEnabled,
+        retryDays: emptyAnnotationRetryDays,
+        nowMs
+      });
       const rootSatisfied = resolveRootPin ? (c.root_age_verified === true) : (c.root_age_verified !== null);
       const rawRepins = c.repin_count != null ? Number(c.repin_count) : null;
       const needsRepinHydration = minRepinsGate > 0 && (rawRepins === null || (rawRepins === 0 && !c.is_hydrated && !c.has_pidgets_repins));
-      const needsHydration = !c.is_hydrated || !c.created_at_pinterest || !rootSatisfied || (!hasAnnotations && !hasFreshDeepDna) || needsRepinHydration;
+      const needsHydration = !c.is_hydrated || !c.created_at_pinterest || !rootSatisfied || !stage1Satisfied || needsRepinHydration;
       if (!needsHydration) return false;
       const knownAge = computeKnownAgeDays(c, nowMs);
       if (knownAge !== null) {

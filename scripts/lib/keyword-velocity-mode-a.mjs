@@ -9,6 +9,7 @@
 import fs from 'node:fs';
 import crypto from 'node:crypto';
 import { withDbRetry } from '../../src/db/client.mjs';
+import { isFatalPgSqlError } from '../../src/db/retry.mjs';
 import { sleep } from '../../src/core/pinterest/index.mjs';
 import {
   activeSerpCampaignFilterSql,
@@ -31,6 +32,11 @@ import {
   queryModeAGlobalSerpPins
 } from './keyword-velocity-mode-a-queries.mjs';
 import { flushToUnifiedPostgres } from './keyword-velocity-flush.mjs';
+import { getWorkspaceSettings } from '../../src/modules/workspaces/context.mjs';
+import {
+  normalizeEmptyAnnotationRetryEnabled,
+  normalizeEmptyAnnotationRetryDays
+} from '../../src/modules/workspaces/settings-helpers.mjs';
 import { redactSecrets } from '../../src/http/security-and-response.mjs';
 import { redactText } from '../../src/lib/ci-redaction.mjs';
 
@@ -51,7 +57,7 @@ export async function runGlobalKeywordSweepMode({ sql, signal = null, cfg }) {
     allSerpKeywordIdsInput = [],
     velocityKeywordIdsInput = allKeywordIdsInput,
     workspaceIdInput,
-    crawlScope,
+    intakeBatchId = '',
     cookie,
     stepSummaryPath,
     explicitMaxSerpPins,
@@ -60,7 +66,7 @@ export async function runGlobalKeywordSweepMode({ sql, signal = null, cfg }) {
   } = cfg;
 
   const cleanRawTarget = String(rawTargetKeyword || '').trim().toLowerCase();
-  const isTargetedCommaRun = Boolean(scopedKeywordsEnv || (cleanRawTarget && !['all', 'cron', '*'].includes(cleanRawTarget)));
+  const isTargetedCommaRun = Boolean(intakeBatchId || scopedKeywordsEnv || (cleanRawTarget && !['all', 'cron', '*'].includes(cleanRawTarget)));
   const commaTargets = (cleanRawTarget && !['all', 'cron', '*'].includes(cleanRawTarget))
     ? Array.from(new Set(cleanRawTarget.split(',').map((s) => s.trim().toLowerCase()).filter(Boolean)))
     : [];
@@ -232,7 +238,6 @@ export async function runGlobalKeywordSweepMode({ sql, signal = null, cfg }) {
   let myPins = await queryModeAGlobalSerpPins(phase1bSqlA, {
     velocityKeywordIds,
     workspaceIdInput,
-    crawlScope,
     workerIndex,
     workerTotal
   });
@@ -288,6 +293,16 @@ export async function runGlobalKeywordSweepMode({ sql, signal = null, cfg }) {
     return;
   }
 
+  const wsSettings = workspaceIdInput
+    ? await getWorkspaceSettings(sql, workspaceIdInput).catch((err) => {
+        if (isFatalPgSqlError(err)) throw err;
+        console.warn(`[Mode A] Workspace ${workspaceIdInput} settings lookup warning:`, redactSecrets(err?.message || String(err)));
+        return null;
+      })
+    : null;
+  const emptyAnnotationRetryEnabled = normalizeEmptyAnnotationRetryEnabled(wsSettings?.empty_annotation_retry_enabled, true);
+  const emptyAnnotationRetryDays = normalizeEmptyAnnotationRetryDays(wsSettings?.empty_annotation_retry_days, 7);
+
   const fleetContext = {
     is_global_fleet: true,
     is_synthetic_context: true,
@@ -295,7 +310,11 @@ export async function runGlobalKeywordSweepMode({ sql, signal = null, cfg }) {
     workspace_id: workspaceIdInput,
     id: null
   };
-  const enrichedList = await inspectPinsConcurrently(myPins, fleetContext, `Global Swarm Slice ${workerIndex + 1}/${workerTotal}`, { signal });
+  const enrichedList = await inspectPinsConcurrently(myPins, fleetContext, `Global Swarm Slice ${workerIndex + 1}/${workerTotal}`, {
+    signal,
+    emptyAnnotationRetryEnabled,
+    emptyAnnotationRetryDays
+  });
   const unifiedDbSynced = await flushToUnifiedPostgres(buildUnifiedSyncList(myPins, enrichedList), fleetContext, signal, { sql, workspaceId: workspaceIdInput });
   console.log(`\n✅ Global Swarm Slice ${workerIndex + 1}/${workerTotal} Complete: Enriched ${enrichedList.length}/${myPins.length} unique pins | Synced ${unifiedDbSynced} chunk(s) to Unified PostgreSQL.`);
 

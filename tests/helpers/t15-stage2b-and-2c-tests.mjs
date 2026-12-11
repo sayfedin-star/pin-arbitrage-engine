@@ -241,7 +241,7 @@ export async function runPhase4A11Stage2CRouteHostileTests() {
         { method: 'POST', url: '/api/newborn/cluster/build', payload: { seed_keyword: badObj }, expect: 400 },
         { method: 'POST', url: '/api/newborn/snowball', payload: { pin_id: badObj }, expect: 400 },
         { method: 'POST', url: '/api/newborn/cluster/hunt', payload: { keywords: [{ keyword: badObj }] }, expect: 400 },
-        { method: 'POST', url: '/api/keywords/dispatch-workflow', payload: { crawl_scope: badObj }, expect: 400 },
+        { method: 'POST', url: '/api/keywords/dispatch-workflow', payload: { intake_batch_id: badObj }, expect: 400 },
         { method: 'POST', url: '/api/workspaces/cookie', payload: { cookie: badObj }, expect: 400 }
       ];
       for (const c of cases) {

@@ -26,6 +26,111 @@ export {
   fetchKeywordExistingPinCount
 } from './keyword-fleet-dispatch-folder-queries.mjs';
 
+/**
+ * Resolves all active workspace-isolated keywords stamped with `intake_batch_id`
+ * (`intake_ws_<wid>_...`) in `workspace_keywords.metadata`, honoring campaign SERP
+ * and Velocity switches (`1..500` keywords in a single query).
+ */
+export async function fetchIntakeBatchKeywordsForDispatch(sql, {
+  workspaceId,
+  intakeBatchId,
+  folderId = null,
+  globalFallbackSerpPins = 25
+} = {}) {
+  const wid = Number(workspaceId);
+  const cleanBatchId = String(intakeBatchId || '').trim();
+  const fid = Number.isInteger(Number(folderId)) && Number(folderId) > 0 ? Number(folderId) : null;
+  if (!Number.isSafeInteger(wid) || wid <= 0 || !cleanBatchId) {
+    return { batchRows: [], serpTargetRows: [], velocityTargetRows: [] };
+  }
+  const rows = await sql`
+    SELECT
+      tk.id,
+      tk.keyword,
+      tk.category,
+      tk.metadata,
+      wk.is_active AS wk_is_active,
+      wk.metadata AS wk_metadata,
+      COALESCE(
+        (
+          SELECT MAX(COALESCE(kfi2.serp_top_n, kf2.serp_top_n, ws2.default_serp_top_n, 25))::int
+          FROM keyword_folder_items kfi2
+          JOIN keyword_folders kf2 ON kf2.id = kfi2.folder_id
+          LEFT JOIN workspace_settings ws2 ON ws2.workspace_id = kf2.workspace_id
+          WHERE kfi2.keyword_id = tk.id
+            AND kfi2.is_active = TRUE
+            AND kf2.workspace_id = ${wid}
+            AND (${fid}::int IS NULL OR kfi2.folder_id = ${fid}::int)
+            AND ${activeSerpCampaignFilterSql(sql, 'kf2')}
+        ),
+        ws_cur.default_serp_top_n,
+        ${globalFallbackSerpPins}
+      )::int AS effective_serp_top_n,
+      (
+        SELECT COUNT(*)::int
+        FROM keyword_folder_items kfi_c
+        JOIN keyword_folders kf_c ON kf_c.id = kfi_c.folder_id
+        WHERE kfi_c.keyword_id = tk.id
+          AND kf_c.workspace_id = ${wid}
+          AND (${fid}::int IS NULL OR kfi_c.folder_id = ${fid}::int)
+      ) AS linked_folder_count,
+      COALESCE((
+        SELECT BOOL_OR(${activeSerpCampaignFilterSql(sql, 'kf_s')} AND kfi_s.is_active = TRUE)
+        FROM keyword_folder_items kfi_s
+        JOIN keyword_folders kf_s ON kf_s.id = kfi_s.folder_id
+        WHERE kfi_s.keyword_id = tk.id
+          AND kf_s.workspace_id = ${wid}
+          AND (${fid}::int IS NULL OR kfi_s.folder_id = ${fid}::int)
+      ), FALSE) AS has_active_serp_folder,
+      COALESCE((
+        SELECT BOOL_OR(${activeVelocityCampaignFilterSql(sql, 'kf_v')} AND kfi_v.is_active = TRUE)
+        FROM keyword_folder_items kfi_v
+        JOIN keyword_folders kf_v ON kf_v.id = kfi_v.folder_id
+        WHERE kfi_v.keyword_id = tk.id
+          AND kf_v.workspace_id = ${wid}
+          AND (${fid}::int IS NULL OR kfi_v.folder_id = ${fid}::int)
+      ), FALSE) AS has_active_velocity_folder
+    FROM workspace_keywords wk
+    JOIN tracked_keywords tk ON tk.id = wk.keyword_id
+    LEFT JOIN workspace_settings ws_cur ON ws_cur.workspace_id = wk.workspace_id
+    WHERE wk.workspace_id = ${wid}
+      AND (
+        wk.metadata->>'intake_batch_id' = ${cleanBatchId}
+        OR (jsonb_typeof(wk.metadata->'intake_batches') = 'object' AND wk.metadata->'intake_batches' ? ${cleanBatchId})
+      )
+      AND (
+        ${fid}::int IS NULL
+        OR EXISTS (
+          SELECT 1 FROM keyword_folder_items kfi_f
+          WHERE kfi_f.folder_id = ${fid}::int
+            AND kfi_f.workspace_id = ${wid}
+            AND kfi_f.keyword_id = tk.id
+            AND kfi_f.is_active = TRUE
+        )
+      )
+    ORDER BY tk.id ASC;
+  `;
+  const batchRows = [];
+  const serpTargetRows = [];
+  const velocityTargetRows = [];
+  for (const r of (Array.isArray(rows) ? rows : [])) {
+    const effTopN = clampSerpTopN(r.effective_serp_top_n, globalFallbackSerpPins);
+    const normalized = {
+      ...r,
+      id: Number(r.id),
+      target_pin_count: effTopN,
+      effective_serp_top_n: effTopN
+    };
+    batchRows.push(normalized);
+    const linked = Number(r.linked_folder_count || 0) > 0;
+    const serpAllowed = linked ? r.has_active_serp_folder === true : r.wk_is_active !== false;
+    const velocityAllowed = linked ? r.has_active_velocity_folder === true : r.wk_is_active !== false;
+    if (serpAllowed) serpTargetRows.push(normalized);
+    if (velocityAllowed) velocityTargetRows.push(normalized);
+  }
+  return { batchRows, serpTargetRows, velocityTargetRows };
+}
+
 export async function ensureKeywordRow(sql, kwStr, defaultTargetPins, workspaceId = null) {
   let [row] = await sql`
     SELECT id, keyword, category, metadata
