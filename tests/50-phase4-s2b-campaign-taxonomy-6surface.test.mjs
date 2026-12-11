@@ -423,4 +423,44 @@ describe('50C. Per-Campaign taxonomy_refresh_days Cadence & Fleet/Direct Sync En
     assert.ok(taxHtml.includes('role="switch"') && taxHtml.includes(':aria-pressed="taxStudioBranchFilter === cap.path'), 'Switch & capsule buttons must expose ARIA state');
     assert.ok(taxHtml.includes('Filter terms or branches…') && taxHtml.includes("'Syncing…'"));
   });
+
+  it('strips ^seed: prefixes in Campaign & Keyword Taxonomy SQL and propagates linkedQueries + primary_keyword in Keyword Taxonomy', async () => {
+    invalidateWorkspaceCaches(1);
+    const campSqlLog = [];
+    const campSql = createMockSql((q) => {
+      campSqlLog.push(q);
+      if (/FROM keyword_folders/i.test(q)) return [{ id: 12, workspace_id: 1, name: 'Dinner Ops', metadata: {} }];
+      if (/FROM workspace_settings/i.test(q)) return [{ execution_mode: 'fleet', extraction_targets: { taxonomy_refresh_days: 7 } }];
+      if (/AS organic_serp_count/i.test(q)) return [{ all_count: 1, organic_serp_count: 0, newborn_count: 0, related_count: 1, creators_count: 0, promoted_ads_count: 0, zero_annotation_pins_count: 0, total_unique_slugs: 0 }];
+      return [];
+    });
+    await getCampaignTaxonomyIntelligence(campSql, 12, { workspaceId: 1, surface: 'related', includeRelated: true });
+    const campRelQ = campSqlLog.find((q) => /FROM campaign_pin_graph_seeds cpgs/i.test(q)) || '';
+    assert.ok(campRelQ.includes("REGEXP_REPLACE(COALESCE(cpgs.seed_pin_id, ''), '^seed:', '')"));
+    assert.ok(campRelQ.includes("REGEXP_REPLACE(COALESCE(cgn.seed_pin_id, ''), '^seed:', '')"));
+    assert.ok(campRelQ.includes("REGEXP_REPLACE(COALESCE(ctp.source_ref, ''), '^seed:', '')"));
+
+    const kwSqlLog = [];
+    const kwParamsLog = [];
+    const kwSql = createMockSql((q, params) => {
+      kwSqlLog.push(q);
+      kwParamsLog.push(params);
+      if (/WITH kw_workspaces AS|BOOL_OR\(wid\s*=/i.test(q)) return [{ owned: true, other_workspace_count: 0 }];
+      if (/FROM tracked_keywords tk/i.test(q)) return [{ keyword_id: 71, term: 'easy sheet pan dinner', canonical_keyword: 'sheet pan dinner', slug: 'easy-sheet-pan-dinner' }];
+      if (/FROM keyword_expansions ke/i.test(q)) return [{ id: 91, seed_keyword_id: 71, seed_term: 'easy sheet pan dinner', term: 'quick sheet pan meals', expanded_term: 'quick sheet pan meals', slug: 'quick-sheet-pan-meals' }];
+      if (/FROM workspace_settings/i.test(q)) return [{ execution_mode: 'fleet', extraction_targets: { taxonomy_refresh_days: 7 } }];
+      if (/AS organic_serp_count/i.test(q)) return [{ all_count: 2, organic_serp_count: 0, newborn_count: 1, related_count: 1, creators_count: 0, promoted_ads_count: 0, zero_annotation_pins_count: 0, total_unique_slugs: 0 }];
+      return [];
+    });
+    await getKeywordTaxonomyIntelligence(kwSql, 71, { workspaceId: 1, surface: 'all', includeRelated: true });
+    const kwRelIdx = kwSqlLog.findIndex((q) => /FROM campaign_pin_graph_seeds cpgs/i.test(q));
+    assert.ok(kwRelIdx >= 0, 'Expected Keyword Taxonomy SQL to include campaign_pin_graph_seeds');
+    const kwRelQ = kwSqlLog[kwRelIdx];
+    assert.ok(kwRelQ.includes("REGEXP_REPLACE(COALESCE(cpgs.seed_pin_id, ''), '^seed:', '')"));
+    assert.ok(kwRelQ.includes("REGEXP_REPLACE(COALESCE(cgn.seed_pin_id, ''), '^seed:', '')"));
+    assert.ok(kwRelQ.includes("REGEXP_REPLACE(COALESCE(ctp.source_ref, ''), '^seed:', '')"));
+    assert.ok(kwRelQ.includes("wnp.crossover_blueprint->>'primary_keyword'"), 'Keyword Taxonomy Newborn SQL must match crossover_blueprint primary_keyword');
+    const flatArrParams = kwParamsLog[kwRelIdx].filter((p) => Array.isArray(p)).flat();
+    assert.ok(flatArrParams.includes('easy sheet pan dinner') && flatArrParams.includes('sheet pan dinner') && flatArrParams.includes('quick sheet pan meals'), 'Keyword Taxonomy SQL must bind seed, canonical_keyword, and linked expansions');
+  });
 });

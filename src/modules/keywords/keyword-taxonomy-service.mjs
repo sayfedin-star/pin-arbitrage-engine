@@ -86,12 +86,21 @@ async function computeKeywordTaxonomyBaseState(sql, { kid, wid, cleanSurface, in
   const seedAndExp = await queryKeywordSeedAndExpansions(sql, { kid, wid });
   const seedRow = seedAndExp.seed;
   const lowerKeyword = toSafePrimitiveString(seedRow?.term || '').trim().toLowerCase();
+  const linkedQuerySet = new Set();
+  const addLinkedQ = (v) => { const c = toSafePrimitiveString(v || '').trim().toLowerCase(); if (c) linkedQuerySet.add(c); };
+  addLinkedQ(lowerKeyword);
+  addLinkedQ(seedRow?.canonical_keyword);
+  for (const ex of (Array.isArray(seedAndExp.expansions) ? seedAndExp.expansions : [])) {
+    addLinkedQ(ex?.expanded_term || ex?.term);
+    addLinkedQ(ex?.seed_term);
+  }
+  const linkedQueries = Array.from(linkedQuerySet).slice(0, 250);
 
   const [surfaceCounts, scopedPinMetrics, annotationRows, pairRowsRaw] = await Promise.all([
-    queryKeywordSurfaceCounts(sql, { kid, wid, lowerKeyword, includeRelated }),
-    queryKeywordScopedPinMetrics(sql, { kid, wid, lowerKeyword, surface: cleanSurface, includeRelated }),
-    queryKeywordSurfaceAnnotations(sql, { kid, wid, lowerKeyword, surface: cleanSurface, includeRelated }),
-    queryKeywordMatrixPairs(sql, { kid, wid, lowerKeyword, surface: cleanSurface, includeRelated })
+    queryKeywordSurfaceCounts(sql, { kid, wid, lowerKeyword, linkedQueries, includeRelated }),
+    queryKeywordScopedPinMetrics(sql, { kid, wid, lowerKeyword, linkedQueries, surface: cleanSurface, includeRelated }),
+    queryKeywordSurfaceAnnotations(sql, { kid, wid, lowerKeyword, linkedQueries, surface: cleanSurface, includeRelated }),
+    queryKeywordMatrixPairs(sql, { kid, wid, lowerKeyword, linkedQueries, surface: cleanSurface, includeRelated })
   ]);
 
   const pinMetricsByKey = new Map();
@@ -283,6 +292,7 @@ async function computeKeywordTaxonomyBaseState(sql, { kid, wid, cleanSurface, in
 
   return {
     lowerKeyword,
+    linkedQueries,
     include_related: includeRelated,
     surface_counts: surfaceCounts,
     summary,
@@ -422,7 +432,7 @@ export async function getKeywordTaxonomyPins(sql, keywordId, {
       queryTags = branchSlugs; queryMode = 'any'; matchSlugSet = new Set(branchSlugs);
     }
     const rows = await queryKeywordTaxonomyMatchingPins(sql, {
-      kid, wid, lowerKeyword: base.lowerKeyword, surface: cleanSurface, includeRelated: effIncludeRelated,
+      kid, wid, lowerKeyword: base.lowerKeyword, linkedQueries: base.linkedQueries, surface: cleanSurface, includeRelated: effIncludeRelated,
       tags: queryTags, mode: queryMode, limit: safeLimit, offset: safeOffset, sort: cleanSort
     });
     const pins = (Array.isArray(rows) ? rows : []).map((r) => formatKeywordTaxonomyPinRow(r, { matchSlugSet, mode: queryMode }));

@@ -19,7 +19,8 @@ import { PAE_SHELL_TEXT } from '../src/ui/shell-asset.mjs';
 import { getClientJsAsset } from '../src/ui/client-assets.mjs';
 import { getCampaignFoldersPageHtml } from '../src/ui/folders/index.mjs';
 import { BYTE_BUDGETS, byteLengthUtf8 } from '../scripts/lib/verify-live-evaluators.mjs';
-import { TEST_API_KEY, makeTestApp } from './helpers/mock-harness.mjs';
+import { TEST_API_KEY, createMockSql, makeTestApp } from './helpers/mock-harness.mjs';
+import { removeCampaignTrackedPin } from '../src/modules/workspaces/campaign-tracking-service.mjs';
 import {
   assertAlpineTemplateBindings,
   assertPhase4BV5HtmlHygiene,
@@ -388,5 +389,66 @@ describe('28. Stage 2 Campaign Studio — Manual Hunt Newborn Now Trigger', () =
     const err503 = toasts.find((t) => t.type === 'error');
     assert.ok(err503 && /automation credentials/i.test(err503.msg));
     assert.equal(/GITHUB_TOKEN/.test(err503.msg), false, 'User-facing toast must not leak raw env var names');
+  });
+});
+
+describe('28. Stage 2 Campaign Studio — Atomic Tracked/Newborn Dismiss & Vault Summary Parity', () => {
+  it('blocks unowned cross-tenant dismiss writes, persists stage=discarded for related pins, and updates client vault/summary counts', async () => {
+    const runDismiss = async ({ deactivatedRows = [], ownedNbRows = [], sourceType = null, pinId = '9001' }) => {
+      const queries = [];
+      const sql = createMockSql((q) => {
+        queries.push(q);
+        if (/FROM keyword_folders/i.test(q)) return [{ id: 42, workspace_id: 1, name: 'Test' }];
+        if (/UPDATE campaign_tracked_pins/i.test(q)) return deactivatedRows;
+        if (/INSERT INTO workspace_newborn_pins/i.test(q)) return [{ pin_id: pinId }];
+        if (/UPDATE workspace_newborn_pins wnp/i.test(q)) return ownedNbRows;
+        return [];
+      });
+      const res = await removeCampaignTrackedPin(sql, { folderId: 42, workspaceId: 1, pinId, sourceType });
+      return { res, queries };
+    };
+
+    const unowned = await runDismiss({ deactivatedRows: [], ownedNbRows: [], pinId: '999000111' });
+    assert.deepEqual([unowned.res.removed, unowned.res.discarded_newborn], [0, false]);
+    assert.equal(unowned.queries.some((q) => /INSERT INTO workspace_newborn_pins/i.test(q)), false, 'Must NEVER insert unowned UMP pin into workspace_newborn_pins');
+    assert.equal(unowned.queries.some((q) => /workspace_watchlist/i.test(q)), false);
+    assert.ok(unowned.queries.some((q) => /UPDATE workspace_newborn_pins wnp/i.test(q) && /wnp\.folder_id\s*=/i.test(q)));
+
+    const rel = await runDismiss({ deactivatedRows: [{ pin_id: '9002', source_type: 'related' }], sourceType: 'related', pinId: '9002' });
+    assert.deepEqual([rel.res.removed, rel.res.discarded_newborn], [1, true]);
+    assert.ok(rel.queries.some((q) => /INSERT INTO workspace_newborn_pins/i.test(q) && /'discarded'/i.test(q)), 'Related dismiss must persist stage=discarded');
+    assert.equal(rel.queries.some((q) => /workspace_watchlist/i.test(q)), false);
+
+    const ownedNb = await runDismiss({ deactivatedRows: [], ownedNbRows: [{ pin_id: '9003' }], pinId: '9003' });
+    assert.deepEqual([ownedNb.res.removed, ownedNb.res.discarded_newborn], [1, true]);
+    assert.equal(ownedNb.queries.some((q) => /INSERT INTO workspace_newborn_pins/i.test(q)), false);
+
+    const rig = createCampaignRig({
+      room: 'crossover',
+      pathname: '/campaigns/42',
+      fetchImpl: async (url, opts = {}) => {
+        if (String(opts.method || 'GET').toUpperCase() === 'DELETE') return makeJsonRes({ success: true, removed: 1, discarded_newborn: true });
+        return makeJsonRes({ success: true, items: [], total: 0, source_counts: { all: 0, search: 0, newborn: 0, related: 0 } });
+      }
+    });
+    const app = rig.appInstance;
+    app.showToast = () => {};
+    app.crossoverData = {
+      all_pins: [
+        { pin_id: '101', has_active_rank: false, has_vault_rank: true, is_tracked_pin: true, is_newborn_tracked: true, tracked_sources: ['newborn'], provenance_sources: ['vault', 'newborn'], can_remove_tracked: true, overlap_count: 1 },
+        { pin_id: '102', has_active_rank: false, has_vault_rank: false, is_tracked_pin: true, is_newborn_tracked: false, tracked_sources: ['related'], provenance_sources: ['related'], can_remove_tracked: true, overlap_count: 0 }
+      ],
+      super_pins: [],
+      summary: { total_unique_pins: 2, active_pins_count: 0, vault_pins_count: 1, tracked_only_pins_count: 1, newborn_pins_count: 1, related_pins_count: 1, super_pins_count: 0 }
+    };
+    await app.removeTrackedPin('101');
+    assert.equal(app.crossoverData.all_pins.length, 2, 'Displaced vault pin must stay visible after clearing tracked flags');
+    const kept = app.crossoverData.all_pins.find((p) => p.pin_id === '101');
+    assert.deepEqual([kept.is_tracked_pin, kept.is_newborn_tracked, kept.can_remove_tracked, Array.from(kept.tracked_sources), Array.from(kept.provenance_sources)], [false, false, false, [], ['vault']]);
+    assert.deepEqual([app.crossoverData.summary.vault_pins_count, app.crossoverData.summary.newborn_pins_count, app.crossoverData.summary.related_pins_count], [1, 0, 1]);
+
+    await app.removeTrackedPin('102');
+    assert.equal(app.crossoverData.all_pins.length, 1);
+    assert.deepEqual([app.crossoverData.summary.total_unique_pins, app.crossoverData.summary.tracked_only_pins_count, app.crossoverData.summary.related_pins_count], [1, 0, 0]);
   });
 });

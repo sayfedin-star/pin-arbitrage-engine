@@ -25,28 +25,36 @@ import {
 } from './campaign-taxonomy-sql.mjs';
 import { resolveTaxonomyPinProvenance, sanitizeFallbackDomain } from './campaign-taxonomy-helpers.mjs';
 
-function buildKeywordNewbornWhereSql(sql, { wid, kid, lowerKeyword }) {
+function buildKeywordNewbornWhereSql(sql, { wid, kid, lowerKeyword, linkedQueries = [] }) {
   const cleanKw = String(lowerKeyword || '').trim().toLowerCase();
-  if (!cleanKw) return sql`wnp.workspace_id = ${wid} AND wnp.stage <> 'discarded' AND wnp.source_keyword_id = ${kid}`;
-  const runProvSql = buildNewbornRunProvenanceExistsSql(sql, wid, { lowerKeywordSql: sql`${cleanKw}`, keywordIdSql: sql`${kid}`, useRunAliases: true });
-  return sql`wnp.workspace_id = ${wid} AND wnp.stage <> 'discarded' AND ((wnp.source_keyword_id IS NOT NULL AND wnp.source_keyword_id = ${kid}) OR (wnp.seed_query IS NOT NULL AND LOWER(BTRIM(wnp.seed_query)) = ${cleanKw}) OR (wnp.metadata ? 'root_seed_query' AND LOWER(BTRIM(COALESCE(wnp.metadata->>'root_seed_query', ''))) = ${cleanKw}) OR ${runProvSql})`;
+  const cleanQueries = Array.from(new Set([
+    ...(cleanKw ? [cleanKw] : []),
+    ...(Array.isArray(linkedQueries) ? linkedQueries : []).map((q) => String(q || '').trim().toLowerCase()).filter(Boolean)
+  ])).slice(0, 250);
+  if (cleanQueries.length === 0) return sql`wnp.workspace_id = ${wid} AND wnp.stage <> 'discarded' AND wnp.source_keyword_id = ${kid}`;
+  const runProvSql = buildNewbornRunProvenanceExistsSql(sql, wid, { lowerKeywordSql: sql`${cleanKw || cleanQueries[0]}`, keywordIdSql: sql`${kid}`, useRunAliases: true });
+  return sql`wnp.workspace_id = ${wid} AND wnp.stage <> 'discarded' AND ((wnp.source_keyword_id IS NOT NULL AND wnp.source_keyword_id = ${kid}) OR (wnp.seed_query IS NOT NULL AND LOWER(BTRIM(wnp.seed_query)) = ANY(${cleanQueries}::text[])) OR (wnp.metadata ? 'root_seed_query' AND LOWER(BTRIM(COALESCE(wnp.metadata->>'root_seed_query', ''))) = ANY(${cleanQueries}::text[])) OR (wnp.crossover_blueprint ? 'primary_keyword' AND LOWER(BTRIM(COALESCE(wnp.crossover_blueprint->>'primary_keyword', ''))) = ANY(${cleanQueries}::text[])) OR ${runProvSql})`;
 }
 
-function buildCtpKeywordMatchSql(sql, { wid, kid, cleanKw }) {
+function buildCtpKeywordMatchSql(sql, { wid, kid, cleanKw, linkedQueries = [] }) {
   const singleKwFolderSql = sql`(
     EXISTS (SELECT 1 FROM keyword_folder_items kfi_sk WHERE kfi_sk.folder_id = ctp.folder_id AND kfi_sk.workspace_id = ${wid} AND kfi_sk.keyword_id = ${kid})
     AND NOT EXISTS (SELECT 1 FROM keyword_folder_items kfi_oth WHERE kfi_oth.folder_id = ctp.folder_id AND kfi_oth.workspace_id = ${wid} AND kfi_oth.keyword_id <> ${kid})
   )`;
-  if (!cleanKw) return singleKwFolderSql;
-  return sql`(LOWER(BTRIM(COALESCE(ctp.seed_query, ''))) = ${cleanKw} OR ${singleKwFolderSql})`;
+  const cleanQueries = Array.from(new Set([
+    ...(cleanKw ? [cleanKw] : []),
+    ...(Array.isArray(linkedQueries) ? linkedQueries : []).map((q) => String(q || '').trim().toLowerCase()).filter(Boolean)
+  ])).slice(0, 250);
+  if (cleanQueries.length === 0) return singleKwFolderSql;
+  return sql`(LOWER(BTRIM(COALESCE(ctp.seed_query, ''))) = ANY(${cleanQueries}::text[]) OR ${singleKwFolderSql})`;
 }
 
-function buildKeywordSurfacePinsUnionSql(sql, { kid, wid, lowerKeyword, surface = 'all', includeRelated = true }) {
+function buildKeywordSurfacePinsUnionSql(sql, { kid, wid, lowerKeyword, linkedQueries = [], surface = 'all', includeRelated = true }) {
   const norm = normalizeTaxonomySurfaceParam(surface);
   const eff = norm.valid ? norm.surface : 'all';
   const allowRelated = includeRelated !== false;
   const cleanKw = String(lowerKeyword || '').trim().toLowerCase();
-  const ctpMatchSql = buildCtpKeywordMatchSql(sql, { wid, kid, cleanKw });
+  const ctpMatchSql = buildCtpKeywordMatchSql(sql, { wid, kid, cleanKw, linkedQueries });
   const parts = [];
 
   if (eff === 'all' || eff === 'organic_serp') {
@@ -63,7 +71,7 @@ function buildKeywordSurfacePinsUnionSql(sql, { kid, wid, lowerKeyword, surface 
   }
 
   if (eff === 'all' || eff === 'newborn') {
-    const nbWhereSql = buildKeywordNewbornWhereSql(sql, { wid, kid, lowerKeyword });
+    const nbWhereSql = buildKeywordNewbornWhereSql(sql, { wid, kid, lowerKeyword, linkedQueries });
     parts.push(sql`
       SELECT wnp.pin_id, 'newborn'::text AS surface_name, wnp.first_seen_at AS anchor_ts,
              NULL::int AS active_rank_position, NULL::int AS active_guest_rank_position, NULL::int AS displaced_rank
@@ -78,7 +86,7 @@ function buildKeywordSurfacePinsUnionSql(sql, { kid, wid, lowerKeyword, surface 
   }
 
   if (allowRelated && (eff === 'all' || eff === 'related')) {
-    const nbSeedWhereSql = buildKeywordNewbornWhereSql(sql, { wid, kid, lowerKeyword });
+    const nbSeedWhereSql = buildKeywordNewbornWhereSql(sql, { wid, kid, lowerKeyword, linkedQueries });
     const ownsCrawledSeedSql = workspaceOwnsCrawledGraphSeedSql(sql, wid, 'cgn.seed_pin_id');
     const seedBranches = [
       sql`
@@ -104,19 +112,20 @@ function buildKeywordSurfacePinsUnionSql(sql, { kid, wid, lowerKeyword, surface 
         GROUP BY ctp.pin_id
       `,
       sql`
-        SELECT cpgs.seed_pin_id, MIN(GREATEST(cpgs.created_at, COALESCE(cpgs.last_crawled_at, cpgs.created_at))) AS seed_anchor_ts
+        SELECT REGEXP_REPLACE(COALESCE(cpgs.seed_pin_id, ''), '^seed:', '') AS seed_pin_id,
+               MIN(GREATEST(cpgs.created_at, COALESCE(cpgs.last_crawled_at, cpgs.created_at))) AS seed_anchor_ts
         FROM campaign_pin_graph_seeds cpgs
         WHERE cpgs.workspace_id = ${wid}
-          AND (cpgs.status = 'crawled' OR EXISTS (SELECT 1 FROM cluster_seeds cs_g WHERE cs_g.pin_id = cpgs.seed_pin_id AND cs_g.last_crawled_at IS NOT NULL))
+          AND (cpgs.status = 'crawled' OR EXISTS (SELECT 1 FROM cluster_seeds cs_g WHERE cs_g.pin_id = REGEXP_REPLACE(COALESCE(cpgs.seed_pin_id, ''), '^seed:', '') AND cs_g.last_crawled_at IS NOT NULL))
           AND (
-            EXISTS (SELECT 1 FROM keyword_serp_positions ksp_g WHERE ksp_g.workspace_id = ${wid} AND ksp_g.keyword_id = ${kid} AND ksp_g.pin_id = cpgs.seed_pin_id
+            EXISTS (SELECT 1 FROM keyword_serp_positions ksp_g WHERE ksp_g.workspace_id = ${wid} AND ksp_g.keyword_id = ${kid} AND ksp_g.pin_id = REGEXP_REPLACE(COALESCE(cpgs.seed_pin_id, ''), '^seed:', '')
               AND NOT EXISTS (SELECT 1 FROM keyword_ignored_pins kip_g WHERE kip_g.workspace_id = ${wid} AND kip_g.keyword_id = ${kid} AND kip_g.pin_id = ksp_g.pin_id))
-            OR EXISTS (SELECT 1 FROM workspace_newborn_pins wnp WHERE wnp.pin_id = cpgs.seed_pin_id AND ${nbSeedWhereSql})
-            OR EXISTS (SELECT 1 FROM campaign_tracked_pins ctp WHERE ctp.workspace_id = ${wid} AND ctp.is_active = TRUE AND ctp.pin_id = cpgs.seed_pin_id AND ${ctpMatchSql})
+            OR EXISTS (SELECT 1 FROM workspace_newborn_pins wnp WHERE wnp.pin_id = REGEXP_REPLACE(COALESCE(cpgs.seed_pin_id, ''), '^seed:', '') AND ${nbSeedWhereSql})
+            OR EXISTS (SELECT 1 FROM campaign_tracked_pins ctp WHERE ctp.workspace_id = ${wid} AND ctp.is_active = TRUE AND ctp.pin_id = REGEXP_REPLACE(COALESCE(cpgs.seed_pin_id, ''), '^seed:', '') AND ${ctpMatchSql})
             OR (EXISTS (SELECT 1 FROM keyword_folder_items kfi_g WHERE kfi_g.folder_id = cpgs.folder_id AND kfi_g.workspace_id = ${wid} AND kfi_g.keyword_id = ${kid})
               AND NOT EXISTS (SELECT 1 FROM keyword_folder_items kfi_go WHERE kfi_go.folder_id = cpgs.folder_id AND kfi_go.workspace_id = ${wid} AND kfi_go.keyword_id <> ${kid}))
           )
-        GROUP BY cpgs.seed_pin_id
+        GROUP BY REGEXP_REPLACE(COALESCE(cpgs.seed_pin_id, ''), '^seed:', '')
       `
     ];
     const seedUnionSql = seedBranches.reduce((acc, part) => (acc ? sql`${acc} UNION ALL ${part}` : part), null);
@@ -129,14 +138,14 @@ function buildKeywordSurfacePinsUnionSql(sql, { kid, wid, lowerKeyword, surface 
                GREATEST(kw_seeds.seed_anchor_ts, COALESCE(cgn.extracted_at, kw_seeds.seed_anchor_ts)) AS anchor_ts,
                NULL::int AS active_rank_position, NULL::int AS active_guest_rank_position, NULL::int AS displaced_rank
         FROM kw_seeds
-        JOIN candidate_graph_nodes cgn ON cgn.seed_pin_id = kw_seeds.seed_pin_id
+        JOIN candidate_graph_nodes cgn ON REGEXP_REPLACE(COALESCE(cgn.seed_pin_id, ''), '^seed:', '') = kw_seeds.seed_pin_id
         WHERE ${ownsCrawledSeedSql}
         UNION ALL
         SELECT ctp.pin_id, 'related'::text AS surface_name, ctp.added_at AS anchor_ts,
                NULL::int AS active_rank_position, NULL::int AS active_guest_rank_position, NULL::int AS displaced_rank
         FROM campaign_tracked_pins ctp
         WHERE ctp.workspace_id = ${wid} AND ctp.is_active = TRUE AND ctp.source_type = 'related'
-          AND (${ctpMatchSql} OR (ctp.source_ref <> '' AND ctp.source_ref IN (SELECT seed_pin_id FROM kw_seeds)))
+          AND (${ctpMatchSql} OR (ctp.source_ref <> '' AND REGEXP_REPLACE(COALESCE(ctp.source_ref, ''), '^seed:', '') IN (SELECT seed_pin_id FROM kw_seeds)))
       ) rel_union
     `);
   }
@@ -177,8 +186,8 @@ function buildKeywordSurfacePinsUnionSql(sql, { kid, wid, lowerKeyword, surface 
   return parts.reduce((acc, part) => (acc ? sql`${acc} UNION ALL ${part}` : part), null);
 }
 
-function buildKeywordEnrichedPinsCteSql(sql, { kid, wid, lowerKeyword, surface, includeRelated = true }) {
-  const unionSql = buildKeywordSurfacePinsUnionSql(sql, { kid, wid, lowerKeyword, surface, includeRelated });
+function buildKeywordEnrichedPinsCteSql(sql, { kid, wid, lowerKeyword, linkedQueries = [], surface, includeRelated = true }) {
+  const unionSql = buildKeywordSurfacePinsUnionSql(sql, { kid, wid, lowerKeyword, linkedQueries, surface, includeRelated });
   const cgnFbSql = buildCandidateGraphFallbackLateralSql(sql, wid);
   const velCteSql = buildTaxonomyVelocityCteSql(sql, wid);
   const velJoinSql = buildTaxonomyVelocityJoinSql(sql);
@@ -205,8 +214,8 @@ function buildKeywordEnrichedPinsCteSql(sql, { kid, wid, lowerKeyword, surface, 
   `;
 }
 
-function buildKeywordPinTagsCteSql(sql, { kid, wid, lowerKeyword, surface, includeRelated = true, minTagLen = 2 }) {
-  const enrichedSql = buildKeywordEnrichedPinsCteSql(sql, { kid, wid, lowerKeyword, surface, includeRelated });
+function buildKeywordPinTagsCteSql(sql, { kid, wid, lowerKeyword, linkedQueries = [], surface, includeRelated = true, minTagLen = 2 }) {
+  const enrichedSql = buildKeywordEnrichedPinsCteSql(sql, { kid, wid, lowerKeyword, linkedQueries, surface, includeRelated });
   const tagSlugSql = interestSlugPgExprSql(sql, 'dt.raw_tag');
   return sql`
     ${enrichedSql},
@@ -230,8 +239,8 @@ function buildKeywordPinTagsCteSql(sql, { kid, wid, lowerKeyword, surface, inclu
   `;
 }
 
-export async function queryKeywordSurfaceCounts(sql, { kid, wid, lowerKeyword, includeRelated = true }) {
-  const allUnionSql = buildKeywordSurfacePinsUnionSql(sql, { kid, wid, lowerKeyword, surface: 'all', includeRelated });
+export async function queryKeywordSurfaceCounts(sql, { kid, wid, lowerKeyword, linkedQueries = [], includeRelated = true }) {
+  const allUnionSql = buildKeywordSurfacePinsUnionSql(sql, { kid, wid, lowerKeyword, linkedQueries, surface: 'all', includeRelated });
   const rows = await sql`
     WITH raw_union AS (${allUnionSql}),
     pin_surfaces AS (
@@ -266,8 +275,8 @@ export async function queryKeywordSurfaceCounts(sql, { kid, wid, lowerKeyword, i
   };
 }
 
-export async function queryKeywordScopedPinMetrics(sql, { kid, wid, lowerKeyword, surface = 'all', includeRelated = true }) {
-  const enrichedSql = buildKeywordEnrichedPinsCteSql(sql, { kid, wid, lowerKeyword, surface, includeRelated });
+export async function queryKeywordScopedPinMetrics(sql, { kid, wid, lowerKeyword, linkedQueries = [], surface = 'all', includeRelated = true }) {
+  const enrichedSql = buildKeywordEnrichedPinsCteSql(sql, { kid, wid, lowerKeyword, linkedQueries, surface, includeRelated });
   const titleSlugSql = interestSlugPgExprSql(sql, 'ep.title');
   const tagSlugSql = interestSlugPgExprSql(sql, 'dt.raw_tag');
   return await sql`
@@ -292,8 +301,8 @@ export async function queryKeywordScopedPinMetrics(sql, { kid, wid, lowerKeyword
   `;
 }
 
-export async function queryKeywordSurfaceAnnotations(sql, { kid, wid, lowerKeyword, surface = 'all', includeRelated = true }) {
-  const prefixSql = buildKeywordPinTagsCteSql(sql, { kid, wid, lowerKeyword, surface, includeRelated, minTagLen: 2 });
+export async function queryKeywordSurfaceAnnotations(sql, { kid, wid, lowerKeyword, linkedQueries = [], surface = 'all', includeRelated = true }) {
+  const prefixSql = buildKeywordPinTagsCteSql(sql, { kid, wid, lowerKeyword, linkedQueries, surface, includeRelated, minTagLen: 2 });
   const leanPayloadSql = leanTaxonomyPayloadSql(sql);
   return await sql`
     WITH ${prefixSql},
@@ -321,8 +330,8 @@ export async function queryKeywordSurfaceAnnotations(sql, { kid, wid, lowerKeywo
   `;
 }
 
-export async function queryKeywordMatrixPairs(sql, { kid, wid, lowerKeyword, surface = 'all', includeRelated = true }) {
-  const prefixSql = buildKeywordPinTagsCteSql(sql, { kid, wid, lowerKeyword, surface, includeRelated, minTagLen: 3 });
+export async function queryKeywordMatrixPairs(sql, { kid, wid, lowerKeyword, linkedQueries = [], surface = 'all', includeRelated = true }) {
+  const prefixSql = buildKeywordPinTagsCteSql(sql, { kid, wid, lowerKeyword, linkedQueries, surface, includeRelated, minTagLen: 3 });
   const rows = await sql`
     WITH ${prefixSql},
     freq_tags AS (
@@ -357,7 +366,7 @@ export async function queryKeywordSeedAndExpansions(sql, { kid, wid }) {
   const expSlugSql = interestSlugPgExprSql(sql, 'ke.expanded_term');
   const leanPayloadSql = leanTaxonomyPayloadSql(sql);
   const [seedRows, expRows] = await Promise.all([
-    sql`SELECT tk.id AS keyword_id, tk.keyword AS term, ${kwSlugSql} AS slug, tk.search_volume, tk.interest_id, tk.seo_breadcrumbs, tk.taxonomy_checked_at, ${leanPayloadSql} AS taxonomy_payload, tc.updated_at AS taxonomy_updated_at
+    sql`SELECT tk.id AS keyword_id, tk.keyword AS term, tk.canonical_keyword, ${kwSlugSql} AS slug, tk.search_volume, tk.interest_id, tk.seo_breadcrumbs, tk.taxonomy_checked_at, ${leanPayloadSql} AS taxonomy_payload, tc.updated_at AS taxonomy_updated_at
         FROM tracked_keywords tk LEFT JOIN trends_cache tc ON tc.cache_kind = 'interest_taxonomy' AND tc.country = 'US' AND tc.filter_key = ${kwSlugSql}
         WHERE tk.id = ${kid} LIMIT 1;`,
     sql`SELECT ke.id, ke.seed_keyword_id, ke.seed_term, ke.expanded_term AS term, ke.expanded_term, NULLIF(BTRIM(ke.display_label), '') AS display_label, ke.source_type, ke.search_volume, ke.interest_id, ke.idea_url, ke.has_taxonomy, ke.expansion_score, ke.routing_status, ${expSlugSql} AS slug, ${leanPayloadSql} AS taxonomy_payload, tc.updated_at AS taxonomy_updated_at
@@ -369,7 +378,7 @@ export async function queryKeywordSeedAndExpansions(sql, { kid, wid }) {
 }
 
 export async function queryKeywordTaxonomyMatchingPins(sql, {
-  kid, wid, lowerKeyword, surface = 'all', includeRelated = true, tags = [], mode = 'all', limit = 24, offset = 0, sort = 'velocity'
+  kid, wid, lowerKeyword, linkedQueries = [], surface = 'all', includeRelated = true, tags = [], mode = 'all', limit = 24, offset = 0, sort = 'velocity'
 }) {
   const safeLimit = Math.max(1, Math.min(100, Number.parseInt(limit, 10) || 24));
   const safeOffset = Math.max(0, Number.parseInt(offset, 10) || 0);
@@ -377,7 +386,7 @@ export async function queryKeywordTaxonomyMatchingPins(sql, {
   const rawList = Array.isArray(tags) ? tags : [];
   const cleanSlugs = Array.from(new Set(rawList.map((t) => slugifyInterestTerm(t)).filter(Boolean)));
   const normMode = String(mode || 'all').trim().toLowerCase();
-  const unionSql = buildKeywordSurfacePinsUnionSql(sql, { kid, wid, lowerKeyword, surface, includeRelated });
+  const unionSql = buildKeywordSurfacePinsUnionSql(sql, { kid, wid, lowerKeyword, linkedQueries, surface, includeRelated });
   const cgnFbSql = buildCandidateGraphFallbackLateralSql(sql, wid);
   const velCteSql = buildTaxonomyVelocityCteSql(sql, wid);
   const velJoinSql = buildTaxonomyVelocityJoinSql(sql);

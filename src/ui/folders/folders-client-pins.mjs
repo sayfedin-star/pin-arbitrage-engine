@@ -213,9 +213,38 @@ export function getFoldersClientPinsMembers() {
             const res = await (window.safeApiFetch || fetch)('/api/folders/' + this.activeFolderId + '/tracked-pins/' + encodeURIComponent(targetId) + qs, { method: 'DELETE' });
             if (res.ok) {
               if (this.crossoverData && Array.isArray(this.crossoverData.all_pins)) {
-                this.crossoverData.all_pins = this.crossoverData.all_pins.filter((p) => String(p.pin_id) !== targetId || Boolean(p.has_active_rank));
+                const nextPins = [];
+                for (const p of this.crossoverData.all_pins) {
+                  if (String(p.pin_id) !== targetId) { nextPins.push(p); continue; }
+                  if (p.has_active_rank || p.has_vault_rank) {
+                    const keepProv = Array.isArray(p.provenance_sources)
+                      ? p.provenance_sources.filter((s) => s === 'active_serp' || s === 'vault')
+                      : [];
+                    nextPins.push({
+                      ...p,
+                      is_tracked_pin: false,
+                      is_newborn_tracked: false,
+                      tracked_sources: [],
+                      can_remove_tracked: false,
+                      provenance_sources: keepProv
+                    });
+                  }
+                }
+                this.crossoverData.all_pins = nextPins;
                 if (Array.isArray(this.crossoverData.super_pins)) {
-                  this.crossoverData.super_pins = this.crossoverData.super_pins.filter((p) => String(p.pin_id) !== targetId || Boolean(p.has_active_rank));
+                  this.crossoverData.super_pins = this.crossoverData.super_pins.filter((p) => String(p.pin_id) !== targetId || Boolean(p.has_active_rank || p.has_vault_rank));
+                }
+                if (this.crossoverData.summary && typeof this.crossoverData.summary === 'object') {
+                  this.crossoverData.summary = {
+                    ...this.crossoverData.summary,
+                    total_unique_pins: nextPins.length,
+                    active_pins_count: nextPins.filter((p) => p.has_active_rank).length,
+                    vault_pins_count: nextPins.filter((p) => !p.has_active_rank && p.has_vault_rank).length,
+                    tracked_only_pins_count: nextPins.filter((p) => !p.has_active_rank && !p.has_vault_rank && p.is_tracked_pin).length,
+                    newborn_pins_count: nextPins.filter((p) => p.is_newborn_tracked).length,
+                    related_pins_count: nextPins.filter((p) => (p.tracked_sources || []).includes('related')).length,
+                    super_pins_count: nextPins.filter((p) => p.is_super_pin || (p.overlap_count || 0) >= 2).length
+                  };
                 }
                 this._pinsCacheKey = '';
               }

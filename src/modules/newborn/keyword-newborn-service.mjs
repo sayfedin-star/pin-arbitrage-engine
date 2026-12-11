@@ -126,7 +126,7 @@ async function loadLinkedKeywordSeedQueries(sql, { wid, kid, rawKeyword }) {
           CASE WHEN jsonb_typeof(nr.seed_queries) = 'array' THEN nr.seed_queries ELSE '[]'::jsonb END
         ) AS nr_s(q)
         WHERE nr.workspace_id = ${wid}
-          AND nr.settings_snapshot->>'source_keyword_id' = ${String(kid)}
+          AND nr.config_snapshot->>'source_keyword_id' = ${String(kid)}
           AND BTRIM(nr_s.q) <> ''
       ) linked_terms
       LIMIT 250;

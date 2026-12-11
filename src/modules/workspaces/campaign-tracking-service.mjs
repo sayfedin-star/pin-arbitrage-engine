@@ -24,6 +24,7 @@ import {
   buildWorkspacePinAdmissionAnchorsCteSql,
   buildWorkspaceDailyVelocityLateralSql
 } from './workspace-velocity-sql.mjs';
+import { buildFolderNewbornOwnershipSql } from '../newborn/inbox-sql-helpers.mjs';
 import {
   resolveEffectiveCampaignSerpTopN,
   syncCampaignTopNSerpPins
@@ -397,8 +398,8 @@ export async function removeCampaignTrackedPin(sql, { folderId, workspaceId, pin
       RETURNING pin_id, source_type;
     `;
 
-    if (cleanSource === null || cleanSource === 'newborn') {
-      const dismissMeta = { dismissed_at: dismissedIso, dismissed_from_folder_id: fid };
+    const dismissMeta = { dismissed_at: dismissedIso, dismissed_from_folder_id: fid };
+    if (Array.isArray(deactivated) && deactivated.length > 0) {
       const nbDiscarded = await tx`
         INSERT INTO workspace_newborn_pins (
           workspace_id, pin_id, folder_id, stage, first_seen_at, last_seen_at, metadata, updated_at
@@ -414,6 +415,21 @@ export async function removeCampaignTrackedPin(sql, { folderId, workspaceId, pin
         RETURNING pin_id;
       `;
       discardedNewborn += Array.isArray(nbDiscarded) ? nbDiscarded.length : 0;
+    } else {
+      const nbOwnSql = buildFolderNewbornOwnershipSql(tx, wid, fid);
+      const nbUpdated = await tx`
+        UPDATE workspace_newborn_pins wnp
+        SET stage = 'discarded',
+            folder_id = COALESCE(wnp.folder_id, ${fid}),
+            metadata = COALESCE(wnp.metadata, '{}'::jsonb) || ${jsonbParam(tx, dismissMeta)},
+            updated_at = NOW()
+        WHERE wnp.workspace_id = ${wid}
+          AND wnp.pin_id = ${cleanPinId}
+          AND wnp.stage <> 'discarded'
+          AND (${nbOwnSql})
+        RETURNING wnp.pin_id;
+      `;
+      discardedNewborn += Array.isArray(nbUpdated) ? nbUpdated.length : 0;
     }
   });
 

@@ -254,6 +254,11 @@ export async function queryFolderCapsules(sql, fid, wid, keywordIds = []) {
 }
 
 export async function queryAnchoredPinWindowMetrics(sql, fid, wid) {
+  const nbProvSql = buildNewbornRunProvenanceExistsSql(sql, wid, {
+    lowerKeywordSql: sql`LOWER(BTRIM(tk_q.keyword))`,
+    keywordIdSql: sql`kfi_q.keyword_id`,
+    useRunAliases: false
+  });
   return await sql`
     WITH folder_pins AS (
       SELECT pin_id, (MIN(anchor_ts) AT TIME ZONE 'UTC')::date AS ws_anchor_date
@@ -284,25 +289,27 @@ export async function queryAnchoredPinWindowMetrics(sql, fid, wid) {
           AND ctp.workspace_id = ${wid}
           AND ctp.is_active = TRUE
         UNION ALL
-        SELECT wnp2.pin_id, wnp2.first_seen_at AS anchor_ts
-        FROM workspace_newborn_pins wnp2
-        WHERE wnp2.workspace_id = ${wid}
-          AND wnp2.stage <> 'discarded'
+        SELECT wnp.pin_id, wnp.first_seen_at AS anchor_ts
+        FROM workspace_newborn_pins wnp
+        WHERE wnp.workspace_id = ${wid}
+          AND wnp.stage <> 'discarded'
           AND (
-            wnp2.folder_id = ${fid}
+            wnp.folder_id = ${fid}
             OR (
-              wnp2.folder_id IS NULL
-              AND (
-                (wnp2.source_keyword_id IS NOT NULL AND EXISTS (
-                  SELECT 1 FROM keyword_folder_items kfi_n
-                  WHERE kfi_n.folder_id = ${fid} AND kfi_n.workspace_id = ${wid} AND kfi_n.keyword_id = wnp2.source_keyword_id
-                ))
-                OR (wnp2.seed_query IS NOT NULL AND EXISTS (
-                  SELECT 1 FROM keyword_folder_items kfi_q
-                  JOIN tracked_keywords tk_q ON tk_q.id = kfi_q.keyword_id
-                  WHERE kfi_q.folder_id = ${fid} AND kfi_q.workspace_id = ${wid}
-                    AND LOWER(BTRIM(tk_q.keyword)) = LOWER(BTRIM(wnp2.seed_query))
-                ))
+              wnp.folder_id IS NULL
+              AND EXISTS (
+                SELECT 1
+                FROM keyword_folder_items kfi_q
+                JOIN tracked_keywords tk_q ON tk_q.id = kfi_q.keyword_id
+                WHERE kfi_q.folder_id = ${fid}
+                  AND kfi_q.workspace_id = ${wid}
+                  AND (
+                    (wnp.source_keyword_id IS NOT NULL AND wnp.source_keyword_id = kfi_q.keyword_id)
+                    OR (wnp.seed_query IS NOT NULL AND LOWER(BTRIM(wnp.seed_query)) = LOWER(BTRIM(tk_q.keyword)))
+                    OR (wnp.metadata ? 'root_seed_query' AND LOWER(BTRIM(COALESCE(wnp.metadata->>'root_seed_query', ''))) = LOWER(BTRIM(tk_q.keyword)))
+                    OR (wnp.crossover_blueprint ? 'primary_keyword' AND LOWER(BTRIM(COALESCE(wnp.crossover_blueprint->>'primary_keyword', ''))) = LOWER(BTRIM(tk_q.keyword)))
+                    OR ${nbProvSql}
+                  )
               )
             )
           )

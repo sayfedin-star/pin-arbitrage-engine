@@ -25,6 +25,13 @@ export function getKeywordsClientSerpMembers() {
           this.viewModeLevel = 'serp_studio';
           this.selectKeyword(kw, true);
         },
+        onKeywordLinkClick(ev, kw, closeOmnibar = false) {
+          if (!kw) return;
+          if (ev && (ev.metaKey || ev.ctrlKey || ev.shiftKey || ev.altKey || (ev.button !== undefined && ev.button !== 0))) return;
+          if (ev && typeof ev.preventDefault === 'function') ev.preventDefault();
+          if (closeOmnibar) { this.isOmnibarDropdownOpen = false; this.omnibarQuery = ''; }
+          this.navigateToKeyword(kw);
+        },
         setSerpScope(rawScope) {
           const norm = String(rawScope || 'all').trim().toLowerCase();
           const mapped = norm === 'guest_gems' ? 'guest_only' : norm;

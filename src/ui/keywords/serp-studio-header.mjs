@@ -30,7 +30,7 @@ export function renderSerpStudioHeader() {
               </div>
               <div class="max-h-72 overflow-y-auto space-y-0.5" role="listbox" aria-label="Tracked keywords">
                 <template x-for="kw in switchKeywordMatches" :key="kw.id">
-                  <a :href="getCanonicalKeywordHref(kw)" @click.prevent="navigateToKeyword(kw)"
+                  <a :href="getCanonicalKeywordHref(kw)" @click="onKeywordLinkClick($event, kw)"
                      role="option" :aria-selected="String(selectedKeyword?.id) === String(kw.id)"
                      class="px-2.5 py-2 rounded-xl text-xs font-medium hover:bg-slate-100 dark:hover:bg-slate-800 flex items-center justify-between gap-2 transition kw-rf"
                      :class="String(selectedKeyword?.id) === String(kw.id) ? 'kw-pri font-semibold' : 'kw-i'">
@@ -186,7 +186,7 @@ export function renderSerpStudioHeader() {
             <div class="space-y-1">
               <div class="px-2.5 py-1 text-[10px] font-semibold uppercase tracking-wider kw-m kw-n flex items-center justify-between"><span>Tracked Keywords</span><span x-text="omnibarTrackedMatches.length + ' total'"></span></div>
               <template x-for="kw in omnibarTrackedMatches" :key="kw.id">
-                <a :href="getCanonicalKeywordHref(kw)" @click.prevent="navigateToKeyword(kw); isOmnibarDropdownOpen = false; omnibarQuery = '';"
+                <a :href="getCanonicalKeywordHref(kw)" @click="onKeywordLinkClick($event, kw, true)"
                    class="px-2.5 py-2 rounded-xl text-xs font-medium kw-i hover:bg-slate-100 dark:hover:bg-slate-800 cursor-pointer flex items-center justify-between transition kw-rf">
                   <div class="flex items-center gap-2 min-w-0"><i data-lucide="check-circle" class="w-3.5 h-3.5 kw-m shrink-0" aria-hidden="true"></i><span class="capitalize truncate" x-text="decodeText(kw.keyword)"></span></div>
                   <span class="text-[10px] kw-m kw-n shrink-0" x-text="getKeywordTotalPins(kw) + ' pins'"></span>

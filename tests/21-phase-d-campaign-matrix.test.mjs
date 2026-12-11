@@ -18,6 +18,7 @@ import assert from 'node:assert/strict';
 import { buildTagPairsAndTriplets } from '../src/modules/keywords/folders-crossover-ngrams.mjs';
 import { buildFolderCrossoverMatrix } from '../src/modules/keywords/folders-crossover-builders.mjs';
 import { calculateFolderCrossover } from '../src/modules/keywords/folders-crossover.mjs';
+import { queryAnchoredPinWindowMetrics } from '../src/modules/keywords/folders-crossover-sql.mjs';
 import { buildPreparedSerpPins } from '../src/modules/keywords/serp-crawler-enrich.mjs';
 import { calculateKeywordIntelligenceSummary } from '../src/modules/keywords/analytics.mjs';
 import {
@@ -438,5 +439,15 @@ describe('21. Phase D — VM Client-Server Parity, Format/Linkless Hygiene & SER
     kwApp.rebuildPinCaches();
     kwApp.formatFilter = 'STANDARD IMAGE';
     assert.deepEqual(Array.from(kwApp.filteredPins, (p) => p.pin_id), ['1', '2'], 'STANDARD IMAGE filter must match canonical STANDARD IMAGE and unset default without legacy ORGANIC PIN alias');
+  });
+
+  it('aligns queryAnchoredPinWindowMetrics unfoldered Newborn provenance with buildCampaignNewbornMatchCteSql', async () => {
+    let captured = '';
+    const sql = createMockSql((q) => { captured = q; return []; });
+    await queryAnchoredPinWindowMetrics(sql, 12, 1);
+    assert.ok(/^\s*WITH folder_pins AS\s*\(/i.test(captured), 'Must start with WITH folder_pins AS');
+    assert.ok(captured.includes("wnp.metadata ? 'root_seed_query'"), 'Must match metadata root_seed_query');
+    assert.ok(captured.includes("wnp.crossover_blueprint ? 'primary_keyword'"), 'Must match crossover_blueprint primary_keyword');
+    assert.ok(captured.includes('FROM newborn_run_candidates nrc_prov'), 'Must include newborn_run_candidates provenance');
   });
 });
