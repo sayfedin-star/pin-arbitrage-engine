@@ -13,6 +13,7 @@ import {
   fetchPinsBatchFromPidgets
 } from '../../src/core/pinterest/index.mjs';
 import { sanitizeVisualAnnotations } from '../../src/domain/pin-intelligence.mjs';
+import { buildStage1DeepDnaMetaPatch } from '../../src/modules/workspaces/settings-helpers.mjs';
 import { Semaphore } from '../../src/utils.mjs';
 import {
   parseIntEnv,
@@ -98,9 +99,15 @@ function buildInspectedPinRecord(pin, detail, { fetchRes, fetchError, isDead, pi
     detail?.is_partial_fallback !== true &&
     (hasExplicitDetailSaves || Boolean(createdAtPinterest) || Boolean(detail?.image_signature) || cleanNewAnnotations.length > 0)
   );
-  const deepDnaCheckedAt = (isVerifiedLiveDeepFetch && (cleanLinkedAnnotations.length > 0 || pinResourceChecked))
-    ? new Date().toISOString()
-    : (meta.deep_dna_checked_at || null);
+  const dnaPatch = buildStage1DeepDnaMetaPatch({
+    pinResourceChecked: Boolean(isVerifiedLiveDeepFetch && pinResourceChecked),
+    hadAnnotations: finalAnnotations.length > 0 || cleanLinkedAnnotations.length > 0,
+    prevDeepDnaCheckedAt: meta.deep_dna_checked_at || null,
+    prevEmptyAnnotationRetriedAt: meta.empty_annotation_retried_at || null,
+    nowIso: new Date().toISOString()
+  });
+  const deepDnaCheckedAt = dnaPatch.deep_dna_checked_at || null;
+  const emptyAnnotationRetriedAt = dnaPatch.empty_annotation_retried_at || null;
 
   const rawBoardCount = detail?.board_pin_count != null ? Number(detail.board_pin_count) : (meta.board_pin_count != null ? Number(meta.board_pin_count) : null);
   const validBoardCount = (rawBoardCount != null && !isNaN(rawBoardCount) && rawBoardCount > 0) ? rawBoardCount : null;
@@ -145,6 +152,7 @@ function buildInspectedPinRecord(pin, detail, { fetchRes, fetchError, isDead, pi
     visual_objects: Array.isArray(detail?.visual_objects) && detail.visual_objects.length > 0 ? detail.visual_objects : (meta.visual_objects || []),
     annotations_with_links: cleanLinkedAnnotations.length > 0 ? cleanLinkedAnnotations : (meta.annotations_with_links || []),
     deep_dna_checked_at: deepDnaCheckedAt,
+    ...(emptyAnnotationRetriedAt ? { empty_annotation_retried_at: emptyAnnotationRetriedAt } : {}),
     golden_set_interest: detail?.golden_set_interest || meta.golden_set_interest || null,
     ...(typeof resolvedIsRepin === 'boolean' ? { is_repin: resolvedIsRepin } : {}),
     ...(typeof resolvedHasExplicitRepinFlag === 'boolean' ? { has_explicit_repin_flag: resolvedHasExplicitRepinFlag } : {}),
@@ -252,6 +260,8 @@ async function inspectPin(pin, kw, options = {}) {
       fetchRes.fastPath === true ||
       fetchRes.pinResourceChecked === true ||
       detail.pin_resource_checked === true ||
+      detail._pin_resource_checked === true ||
+      detail._source === 'PinResource' ||
       detail.source === 'pin_resource_fast_path'
     );
     const hasLinkedInDetail = Boolean(
@@ -375,12 +385,12 @@ export async function inspectPinsConcurrently(pins, kw, label = 'Worker', option
 
       if (guard.lane === 'pidgets') {
         const pidgetsPin = pidgetsMap.get(String(p.pin_id));
-        if (canSatisfyPinFromPidgets(p, pidgetsPin, nowMs)) {
+        if (canSatisfyPinFromPidgets(p, pidgetsPin, nowMs, options)) {
           pidgetsHitCount++;
           enrichedPins.push(buildPidgetsEnrichedPin(p, pidgetsPin, kw));
           return;
         }
-        if (guard.pidgetsOnlyFastLane === true || pidgetsPin?.is_transient_error === true) {
+        if (pidgetsPin?.is_transient_error === true) {
           pidgetsTransientSkipCount++;
           return;
         }

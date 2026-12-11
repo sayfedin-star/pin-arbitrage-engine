@@ -7,7 +7,11 @@
 
 import { parseStrictPositiveInt as parsePositiveInt } from '../../src/lib/validators.mjs';
 import { activeNewbornCampaignFilterSql } from '../../src/lib/sql-guards.mjs';
-import { DEFAULT_FLEET_WORKER_TOTAL, parseOptionalWorkspaceId } from './fleet-runner.mjs';
+import {
+  DEFAULT_FLEET_WORKER_TOTAL,
+  parseOptionalWorkspaceId,
+  resolveDynamicFleetWorkerCount
+} from './fleet-runner.mjs';
 import { formatOpaqueShardLabel } from '../../src/lib/ci-redaction.mjs';
 
 export async function resolveActiveWorkspaceIds(sql, requestedWorkspaceId = null) {
@@ -113,10 +117,18 @@ export function buildWorkspaceFleetTasks({
   schedule,
   wsWatchlistCount,
   parsedArgs,
-  ciRedact
+  ciRedact,
+  env = process.env
 }) {
   const wsTasks = [];
   let skipReason = '';
+  const resolvePollShards = () => (parsedArgs.shards
+    ? Math.max(1, Math.min(parsedArgs.shards, DEFAULT_FLEET_WORKER_TOTAL))
+    : resolveDynamicFleetWorkerCount({
+        itemCount: wsWatchlistCount,
+        effectivePinWorkload: wsWatchlistCount,
+        env: { ...env, DYNAMIC_SHARD_SIZING: 'true' }
+      }));
 
   if (requestedMode === 'auto_cycle') {
     if (!effectiveForce && !schedule.auto_track_enabled) {
@@ -130,9 +142,7 @@ export function buildWorkspaceFleetTasks({
           : (!schedule.in_target_window ? 'outside_target_utc_window' : 'interval_not_elapsed');
       } else {
         if (runPoll && wsWatchlistCount > 0) {
-          const pollShards = parsedArgs.shards
-            ? Math.min(parsedArgs.shards, DEFAULT_FLEET_WORKER_TOTAL)
-            : (wsWatchlistCount >= 20 ? DEFAULT_FLEET_WORKER_TOTAL : Math.min(4, Math.max(1, wsWatchlistCount)));
+          const pollShards = resolvePollShards();
           for (let w = 0; w < pollShards; w++) {
             wsTasks.push({
               mode: 'watchlist_poll',
@@ -161,7 +171,7 @@ export function buildWorkspaceFleetTasks({
       }
     }
   } else if (requestedMode === 'watchlist_poll') {
-    const pollShards = parsedArgs.shards || (wsWatchlistCount >= 20 ? DEFAULT_FLEET_WORKER_TOTAL : 1);
+    const pollShards = resolvePollShards();
     for (let w = 0; w < pollShards; w++) {
       wsTasks.push({
         mode: 'watchlist_poll',

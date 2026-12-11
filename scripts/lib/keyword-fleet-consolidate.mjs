@@ -6,6 +6,7 @@
  */
 
 import { winsorize } from '../../src/modules/keywords/service.mjs';
+import { validateIntakeBatchId } from '../../src/modules/keywords/intake-helpers.mjs';
 import { sanitizeVisualAnnotations } from '../../src/domain/pin-intelligence.mjs';
 import { appendStepSummary } from './fleet-runner.mjs';
 import { redactFolder, redactKeyword } from '../../src/lib/ci-redaction.mjs';
@@ -312,11 +313,12 @@ async function consolidateSingleKeyword(sql, targetKeyword, env, workspaceId = n
   };
 }
 
-async function consolidateGlobalBroadcast(sql, env, workspaceId = null, targetKeyword = '') {
-  console.log('[*] Consolidating multi-keyword broadcast run...');
-  const isWildcard = !targetKeyword || ['all', 'cron', '*'].includes(targetKeyword);
+async function consolidateGlobalBroadcast(sql, env, workspaceId = null, targetKeyword = '', intakeBatchId = '') {
+  console.log(intakeBatchId ? `[*] Consolidating intake batch run (${intakeBatchId})...` : '[*] Consolidating multi-keyword broadcast run...');
+  const isWildcard = !intakeBatchId && (!targetKeyword || ['all', 'cron', '*'].includes(targetKeyword));
   const commaTargets = isWildcard ? [] : Array.from(new Set(targetKeyword.split(',').map((s) => s.trim().toLowerCase()).filter(Boolean)));
   const hasTargets = commaTargets.length > 0;
+  const hasBatch = Boolean(intakeBatchId);
 
   const keywords = await sql`
     SELECT
@@ -339,7 +341,17 @@ async function consolidateGlobalBroadcast(sql, env, workspaceId = null, targetKe
       ON ksp.keyword_id = tk.id
      AND (${workspaceId}::int IS NULL OR ksp.workspace_id = ${workspaceId})
      AND NOT EXISTS (SELECT 1 FROM keyword_ignored_pins kip WHERE kip.workspace_id = ksp.workspace_id AND kip.keyword_id = ksp.keyword_id AND kip.pin_id = ksp.pin_id)
-    WHERE (${hasTargets}::boolean = FALSE OR LOWER(tk.keyword) = ANY(${commaTargets}::text[]))
+    WHERE (
+        ${hasBatch}::boolean = FALSE
+        OR (
+          wk.workspace_id = ${workspaceId}
+          AND (
+            wk.metadata->>'intake_batch_id' = ${intakeBatchId}
+            OR (jsonb_typeof(wk.metadata->'intake_batches') = 'object' AND wk.metadata->'intake_batches' ? ${intakeBatchId})
+          )
+        )
+      )
+      AND (${hasTargets}::boolean = FALSE OR LOWER(tk.keyword) = ANY(${commaTargets}::text[]))
       AND (
         (${workspaceId}::int IS NULL AND (
           EXISTS (SELECT 1 FROM keyword_folder_items kfi_a WHERE kfi_a.keyword_id = tk.id AND kfi_a.is_active = TRUE)
@@ -380,7 +392,10 @@ export async function runKeywordFleetConsolidate({ sql, env = process.env }) {
   const mode = String(env.MODE || 'keyword_sweep').toLowerCase().trim();
   const targetKeyword = String(env.TARGET_KEYWORD || '').trim().toLowerCase();
   const folderIdInput = env.FOLDER_ID ? parseInt(env.FOLDER_ID, 10) : null;
-  const workspaceId = parseOptionalWorkspaceId(env.WORKSPACE_ID);
+  const parsedWid = parseOptionalWorkspaceId(env.WORKSPACE_ID);
+  const batchCheck = validateIntakeBatchId(env.INTAKE_BATCH_ID || '', parsedWid);
+  const intakeBatchId = batchCheck.ok ? batchCheck.batchId : '';
+  const workspaceId = parsedWid ?? (batchCheck.ok ? batchCheck.batchWorkspaceId : null);
   const stepSummaryPath = env.GITHUB_STEP_SUMMARY || null;
 
   let outcome;
@@ -389,7 +404,7 @@ export async function runKeywordFleetConsolidate({ sql, env = process.env }) {
   } else if (mode === 'pin_partition' && targetKeyword) {
     outcome = await consolidateSingleKeyword(sql, targetKeyword, env, workspaceId);
   } else {
-    outcome = await consolidateGlobalBroadcast(sql, env, workspaceId, targetKeyword);
+    outcome = await consolidateGlobalBroadcast(sql, env, workspaceId, targetKeyword, intakeBatchId);
   }
 
   if (outcome.skipped) return { mode, skipped: true };
@@ -398,8 +413,8 @@ export async function runKeywordFleetConsolidate({ sql, env = process.env }) {
   const updatedGainsCount = await refreshRollingWindowGainsBatch(sql);
   console.log(`  ✓ Rolling Window Gains Consolidated: ${updatedGainsCount} pins updated.`);
 
-  const isWildcard = !targetKeyword || ['all', 'cron', '*'].includes(targetKeyword);
-  const isGlobalSweep = mode === 'keyword_sweep' && !folderIdInput && isWildcard && workspaceId === null;
+  const isWildcard = !intakeBatchId && (!targetKeyword || ['all', 'cron', '*'].includes(targetKeyword));
+  const isGlobalSweep = mode === 'keyword_sweep' && !folderIdInput && !intakeBatchId && isWildcard && workspaceId === null;
   if (isGlobalSweep) {
     await runTelemetryRetentionPruner(sql);
   }

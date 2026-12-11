@@ -428,8 +428,8 @@ describe('36. P2-07 Auxiliary SQL Error Hygiene (harvester-finalize, enrichment,
     ]);
 
     try {
-      // Covers :367 (staging failure), :387 (tracking failure), and :405 (crawl failure) markSeedLinkFailed paths
-      for (const [failTarget, autoTrigger, expectReject] of [['staging', false, true], ['tracking', true, true], ['crawl', false, false]]) {
+      // Covers campaign tracking failure (autoTrigger off & on) and crawl failure markSeedLinkFailed paths
+      for (const [failTarget, autoTrigger, expectReject] of [['tracking', false, true], ['tracking', true, true], ['crawl', false, false]]) {
         const sql = makeClusterSql(makePgErr('57014', `mark status timeout ${SECRET_DSN}`), { failTarget, autoTrigger });
         const { warns } = await withCapturedConsole(() => expectReject
           ? assert.rejects(() => runClusterIntelligenceLifecycle(undefined, { sqlClient: sql, lease: { stop: async () => {} } }), /DB\/staging failure/i)
@@ -439,7 +439,7 @@ describe('36. P2-07 Auxiliary SQL Error Hygiene (harvester-finalize, enrichment,
       }
 
       await assert.rejects(
-        () => runClusterIntelligenceLifecycle(undefined, { sqlClient: makeClusterSql(makePgErr('42703', 'column "status" does not exist')), lease: { stop: async () => {} } }),
+        () => runClusterIntelligenceLifecycle(undefined, { sqlClient: makeClusterSql(makePgErr('42703', 'column "status" does not exist'), { failTarget: 'tracking' }), lease: { stop: async () => {} } }),
         /column "status" does not exist/i
       );
     } finally {

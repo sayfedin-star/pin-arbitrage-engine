@@ -76,6 +76,7 @@ export async function fetchCampaignTrackedPinsForWorker(targetSql, { workerIndex
       JOIN keyword_folders kf ON kf.id = ctp.folder_id AND kf.workspace_id = ctp.workspace_id
       LEFT JOIN universal_master_pins ump ON ump.pin_id = ctp.pin_id
       WHERE ctp.is_active = TRUE
+        AND ctp.pin_id ~ '^[0-9]{10,30}$'
         AND ${activeVelocityCampaignFilterSql(targetSql, 'kf')}
         AND ${shardModSql(targetSql, 'ctp.pin_id', wIdx, wTotal)}
         AND (${cleanFolderId}::int IS NULL OR ctp.folder_id = ${cleanFolderId})
@@ -235,7 +236,8 @@ export async function fetchNewbornInboxPinsForWorker(targetSql, workerIndexOrOpt
       FROM workspace_newborn_pins wnp
       JOIN universal_master_pins ump ON ump.pin_id = wnp.pin_id
       LEFT JOIN keyword_folders kf ON kf.id = wnp.folder_id AND kf.workspace_id = wnp.workspace_id
-      WHERE wnp.stage IN ('discovered', 'watchlist', 'promoted')
+      WHERE wnp.stage <> 'discarded'
+        AND wnp.pin_id ~ '^[0-9]{10,30}$'
         AND (wnp.folder_id IS NULL OR ${activeVelocityCampaignFilterSql(targetSql, 'kf')})
         AND ${shardModSql(targetSql, 'wnp.pin_id', wIdx, wTotal)}
         AND (${cleanFolderId}::int IS NULL OR wnp.folder_id = ${cleanFolderId})

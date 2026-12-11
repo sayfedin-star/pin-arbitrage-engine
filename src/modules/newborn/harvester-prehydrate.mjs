@@ -5,9 +5,9 @@
  * Re-exported by `src/modules/newborn/harvester-db.mjs`.
  */
 
-import { hasFreshDeepDnaCheck } from '../../domain/pin-intelligence-meta.mjs';
 import { redactSecrets } from '../../http/security-and-response.mjs';
 import { DEFAULT_WORKSPACE_ID } from '../workspaces/context.mjs';
+import { isStage1AnnotationCheckSatisfied } from '../workspaces/settings-helpers.mjs';
 
 /**
  * Drops permanently dismissed (`stage = 'discarded'`) pins — and optionally already-known
@@ -78,7 +78,8 @@ export async function filterKnownAndDiscardedCandidates(sql, {
  * before hitting Pinterest `PinResource/get`, while permanently dropping any `stage = 'discarded'` pin.
  */
 export async function preHydrateCandidatesFromDb(sql, {
-  pinIds = [], workspaceId = DEFAULT_WORKSPACE_ID, candidateMap, ingestCandidate, resolveRootPin = false, nowMs = Date.now()
+  pinIds = [], workspaceId = DEFAULT_WORKSPACE_ID, candidateMap, ingestCandidate, resolveRootPin = false,
+  emptyAnnotationRetryEnabled = true, emptyAnnotationRetryDays = 7, nowMs = Date.now()
 } = {}) {
   if (!sql || typeof sql !== 'function' || !Array.isArray(pinIds) || pinIds.length === 0) return 0;
   const cleanIds = Array.from(new Set(pinIds.filter((id) => candidateMap.has(id))));
@@ -125,11 +126,19 @@ export async function preHydrateCandidatesFromDb(sql, {
       const umpMeta = r.metadata && typeof r.metadata === 'object' ? r.metadata : {};
       const wnpMeta = wnpMetaByPin.get(pid) || {};
       const deepDnaCheckedAt = wnpMeta.deep_dna_checked_at || umpMeta.deep_dna_checked_at || null;
+      const emptyAnnotationRetriedAt = wnpMeta.empty_annotation_retried_at || umpMeta.empty_annotation_retried_at || null;
       const rootVerified = Boolean(r.root_age_verified === true || wnpMeta.root_age_verified === true);
       if (resolveRootPin && !rootVerified) continue;
 
       const anns = Array.isArray(r.visual_annotations) ? r.visual_annotations : [];
-      const dnaSatisfied = anns.length > 0 || hasFreshDeepDnaCheck(deepDnaCheckedAt, { nowMs });
+      const dnaSatisfied = isStage1AnnotationCheckSatisfied({
+        visualAnnotations: anns,
+        deepDnaCheckedAt,
+        emptyAnnotationRetriedAt,
+        retryEnabled: emptyAnnotationRetryEnabled,
+        retryDays: emptyAnnotationRetryDays,
+        nowMs
+      });
       const dbRepins = r.repin_count != null && Number.isFinite(Number(r.repin_count)) ? Math.max(0, Math.round(Number(r.repin_count))) : null;
       const dbSaves = r.save_count != null && Number.isFinite(Number(r.save_count)) ? Math.max(0, Math.round(Number(r.save_count))) : null;
       const hasConfirmedRepins = dbRepins !== null || Boolean(cur.has_pidgets_repins) || (cur.repin_count != null && Number(cur.repin_count) > 0);
@@ -161,7 +170,12 @@ export async function preHydrateCandidatesFromDb(sql, {
         pinner_username: r.pinner_username || undefined,
         origin_creator_username: r.origin_creator_username || undefined,
         deep_dna_checked_at: deepDnaCheckedAt || undefined,
-        metadata: { ...(cur.metadata && typeof cur.metadata === 'object' ? cur.metadata : {}), ...(deepDnaCheckedAt ? { deep_dna_checked_at: deepDnaCheckedAt } : {}) },
+        empty_annotation_retried_at: emptyAnnotationRetriedAt || undefined,
+        metadata: {
+          ...(cur.metadata && typeof cur.metadata === 'object' ? cur.metadata : {}),
+          ...(deepDnaCheckedAt ? { deep_dna_checked_at: deepDnaCheckedAt } : {}),
+          ...(emptyAnnotationRetriedAt ? { empty_annotation_retried_at: emptyAnnotationRetriedAt } : {})
+        },
         is_hydrated: fullyPreHydrated
       });
       if (fullyPreHydrated) reused++;

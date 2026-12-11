@@ -115,6 +115,7 @@ jobs:
           INSTABOX_MACHINE_ID: ${{ vars.INSTABOX_MACHINE_ID || 'm_agq2t32m5xv5joj67rqoze5h4u' }}
           COOKIE_ENCRYPTION_KEY: ${{ secrets.COOKIE_ENCRYPTION_KEY }}
           COOKIE_ENCRYPTION_KEY_PREV: ${{ secrets.COOKIE_ENCRYPTION_KEY_PREV }}
+          DYNAMIC_SHARD_SIZING: 'true'
           WORKSPACE_ID: ${{ inputs.workspace_id || 'all' }}
           TARGET_MODE: ${{ inputs.mode || 'auto_cycle' }}
           NEWBORN_SHARDS: ${{ inputs.shards || '' }}

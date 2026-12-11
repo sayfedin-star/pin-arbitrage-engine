@@ -205,7 +205,7 @@ export async function runPhase4A3ModesABGatingTests() {
   assert.ok(barrierCall && Array.isArray(barrierCall.values[0]) && barrierCall.values[0].length === 1 && barrierCall.values[0][0] === 701);
   assert.equal(commaModeASql.calls.some((c) => /FROM campaign_tracked_pins|FROM workspace_watchlist|FROM workspace_newborn_pins/i.test(c.sql)), false, 'Targeted comma Mode A must skip standalone pools');
 
-  // 4. P1-3 & P2-3: Invalid crawl_scope returns 400 BAD_REQUEST across intake, sync, dispatch-workflow, dispatch-audit & Stage 0; valid dispatches include workspace_id
+  // 4. Intake 500-keyword cap, intake_batch_id workspace guard & workflow dispatch parity (crawl_scope permanently retired)
   const scopeSql = createMockSql((q) => {
     if (/FROM workspaces w/i.test(q)) {
       return [
@@ -220,12 +220,16 @@ export async function runPhase4A3ModesABGatingTests() {
     return [];
   });
   await assert.rejects(
-    () => runModularKeywordIntake(scopeSql, { workspaceId: 2, keywords: ['matcha latte'], crawl_scope: 'bogus_scope', run_expansion: false }),
+    () => runModularKeywordIntake(scopeSql, {
+      workspaceId: 2,
+      keywords: Array.from({ length: 501 }, (_, i) => `matcha term ${i}`),
+      run_expansion: false
+    }),
     (err) => err?.status === 400 && err?.code === 'BAD_REQUEST'
   );
   await assert.rejects(
-    () => runKeywordFleetDispatch({ sql: scopeSql, env: { WORKSPACE_ID: '2', CRAWL_SCOPE: 'bogus_scope' } }),
-    /Invalid crawl_scope/i
+    () => runKeywordFleetDispatch({ sql: scopeSql, env: { WORKSPACE_ID: '2', INTAKE_BATCH_ID: 'intake_ws_1_wrongws' } }),
+    /intake_batch_id|workspace/i
   );
 
   const scopeApp = makeTestApp({ sql: scopeSql, env: { GITHUB_PAT: 'pat_tok', GITHUB_REPOSITORY: 'owner/repo' } });
@@ -234,23 +238,16 @@ export async function runPhase4A3ModesABGatingTests() {
     const badSync = await scopeApp.inject({
       method: 'POST', url: '/api/keywords/sync',
       headers: { 'x-api-key': TEST_API_KEY, 'x-workspace-id': '2', 'content-type': 'application/json' },
-      payload: JSON.stringify({ keyword_id: 801, crawl_scope: 'bogus_scope' })
+      payload: JSON.stringify({ keyword_ids: Array.from({ length: 501 }, (_, i) => i + 1) })
     });
     assert.equal(badSync.statusCode, 400);
 
     const badDw = await scopeApp.inject({
       method: 'POST', url: '/api/keywords/dispatch-workflow',
       headers: { 'x-api-key': TEST_API_KEY, 'x-workspace-id': '2', 'content-type': 'application/json' },
-      payload: JSON.stringify({ folder_id: 13, crawl_scope: 'bogus_scope' })
+      payload: JSON.stringify({ folder_id: 13, intake_batch_id: 'intake_ws_1_foreign' })
     });
     assert.equal(badDw.statusCode, 400);
-
-    const badAudit = await scopeApp.inject({
-      method: 'POST', url: '/api/folders/13/dispatch-audit',
-      headers: { 'x-api-key': TEST_API_KEY, 'x-workspace-id': '2', 'content-type': 'application/json' },
-      payload: JSON.stringify({ crawl_scope: 'bogus_scope' })
-    });
-    assert.equal(badAudit.statusCode, 400);
 
     await withMockedGlobalFetch(
       async (_url, init) => {
@@ -261,27 +258,32 @@ export async function runPhase4A3ModesABGatingTests() {
         const okSync = await scopeApp.inject({
           method: 'POST', url: '/api/keywords/sync',
           headers: { 'x-api-key': TEST_API_KEY, 'x-workspace-id': '2', 'content-type': 'application/json' },
-          payload: JSON.stringify({ keyword_id: 801, crawl_scope: 'active_serp' })
+          payload: JSON.stringify({ keyword_id: 801 })
         });
         assert.equal(okSync.statusCode, 202);
 
         const okDw = await scopeApp.inject({
           method: 'POST', url: '/api/keywords/dispatch-workflow',
           headers: { 'x-api-key': TEST_API_KEY, 'x-workspace-id': '2', 'content-type': 'application/json' },
-          payload: JSON.stringify({ folder_id: 13, crawl_scope: 'active_serp' })
+          payload: JSON.stringify({ folder_id: 13, intake_batch_id: 'intake_ws_2_valid01' })
         });
         assert.equal(okDw.statusCode, 200);
 
         const okAudit = await scopeApp.inject({
           method: 'POST', url: '/api/folders/13/dispatch-audit',
           headers: { 'x-api-key': TEST_API_KEY, 'x-workspace-id': '2', 'content-type': 'application/json' },
-          payload: JSON.stringify({ crawl_scope: 'active_serp' })
+          payload: JSON.stringify({})
         });
         assert.equal(okAudit.statusCode, 200);
       }
     );
     assert.equal(capturedInputs.length, 3);
-    assert.equal(capturedInputs.every((inp) => inp.workspace_id === '2' && inp.crawl_scope === 'active_serp'), true, 'All 3 routes must forward workspace_id="2" and crawl_scope="active_serp"');
+    assert.equal(
+      capturedInputs.every((inp) => inp.workspace_id === '2' && !('crawl_scope' in inp) && typeof inp.intake_batch_id === 'string'),
+      true,
+      'All 3 routes must forward workspace_id="2" and intake_batch_id with zero retired crawl_scope'
+    );
+    assert.equal(capturedInputs[1].intake_batch_id, 'intake_ws_2_valid01');
   } finally {
     await scopeApp.close();
   }

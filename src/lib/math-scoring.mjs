@@ -90,6 +90,11 @@ export function calculateDailyVelocity(params) {
     return 0;
   }
 
+  // Suppress Pinterest 10,000,001 (10M+) unauthenticated ceiling sentinel transitions to 0
+  if (curSavesNum === 10000001 || (baseSavesNum === 10000001 && curSavesNum > 10000001)) {
+    return 0;
+  }
+
   const resolvedPrevHydrated = prevIsHydrated ?? baselineIsHydrated;
 
   // [INVARIANT: ANTI-HYDRATION-SPIKE]

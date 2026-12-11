@@ -213,6 +213,7 @@ export async function hydratePinZeroCookie(
 
   const res = await router.requestJson(url, { endpointKey: 'pin_resource', sourceUrl, handler: 'www/pin/[id].js', signal });
   let rawPin = res.data?.resource_response?.data || res.data?.data || null;
+  const pinResourceChecked = Boolean(rawPin && typeof rawPin === 'object');
 
   if ((!rawPin || typeof rawPin !== 'object') && res.status !== 429 && !signal?.aborted) {
     const ssrRes = await router.requestJson(`https://www.pinterest.com/pin/${cleanId}/`, {
@@ -320,6 +321,7 @@ export async function hydratePinZeroCookie(
   }
 
   normalized.is_hydrated = true;
+  normalized.pin_resource_checked = pinResourceChecked;
   return { ok: true, status: 200, pin_id: cleanId, pin: normalized };
 }
 

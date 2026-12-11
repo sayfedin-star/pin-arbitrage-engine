@@ -41,7 +41,7 @@ async function persistPinGraphCapsulesToExpansions(sql, sqlWithRetry, { seed, pi
   if (/^\d{10,30}$/.test(pinId)) {
     await sqlWithRetry(() => sql`
       INSERT INTO universal_master_pins (pin_id, first_discovered_pillar, first_discovered_at, last_scraped_at)
-      VALUES (${pinId}, 'related', NOW(), NOW())
+      VALUES (${pinId}, 'related', NOW(), NULL)
       ON CONFLICT (pin_id) DO NOTHING;
     `);
   }
@@ -306,7 +306,9 @@ export async function crawlSeed(sql, seed, {
     const enrichRes = await enrichCandidatesWithPinMetrics(pinId, guestHeaders, null, {
       sql,
       signal,
-      dispatcher
+      dispatcher,
+      emptyAnnotationRetryEnabled: wsBundle?.wsSettings?.empty_annotation_retry_enabled ?? true,
+      emptyAnnotationRetryDays: wsBundle?.wsSettings?.empty_annotation_retry_days ?? 7
     });
     if (Array.isArray(enrichRes?.enrichedRows) && enrichRes.enrichedRows.length > 0) {
       const enrichedById = new Map(enrichRes.enrichedRows.map((row) => [String(row.candidate_pin_id), row]));
@@ -315,12 +317,15 @@ export async function crawlSeed(sql, seed, {
         if (hit) {
           candidate.repins = hit.repins;
           candidate.repin_count = hit.repins;
-          candidate.has_explicit_repins = true;
-          candidate.is_hydrated = true;
+          candidate.has_explicit_repins = hit.repins !== null && hit.repins !== undefined;
           if (hit.saves !== null && hit.saves !== undefined) {
             candidate.saves = hit.saves;
             candidate.save_count = hit.saves;
             candidate.has_explicit_saves = true;
+          }
+          if (hit.pin_resource_checked === true) {
+            candidate.is_hydrated = true;
+            candidate.pin_resource_checked = true;
           }
           candidate.save_rate = hit.save_rate;
           candidate.daily_velocity = hit.daily_velocity;

@@ -41,7 +41,7 @@ export async function bulkCreateClusterSeedsService(
 
   const dedupedByPin = new Map();
   for (const seed of (Array.isArray(uniqueSeeds) ? uniqueSeeds : [])) {
-    const pinId = String(seed?.pin_id || '').trim();
+    const pinId = String(seed?.pin_id || '').trim().replace(/^seed:/i, '').trim();
     if (!pinId) continue;
     dedupedByPin.set(pinId, {
       pin_id: pinId,
@@ -95,7 +95,7 @@ export async function bulkCreateClusterSeedsService(
     if (wid !== null && fid !== null && allPinIds.length > 0) {
       await tx`
         INSERT INTO universal_master_pins (pin_id, first_discovered_pillar, first_discovered_at, last_scraped_at)
-        SELECT p.pin_id, 'related', NOW(), NOW()
+        SELECT p.pin_id, 'related', NOW(), NULL
         FROM UNNEST(${allPinIds}::text[]) AS p(pin_id)
         ORDER BY p.pin_id ASC
         ON CONFLICT (pin_id) DO NOTHING;
@@ -164,7 +164,9 @@ export async function linkOwningWorkspaceCampaignSeedsTx(tx, {
 } = {}) {
   const wid = parseClusterWorkspaceId(workspaceId);
   const cleanIds = Array.from(new Set(
-    (Array.isArray(pinIds) ? pinIds : [pinIds]).map((id) => String(id || '').trim()).filter((id) => /^\d{10,30}$/.test(id))
+    (Array.isArray(pinIds) ? pinIds : [pinIds])
+      .map((id) => String(id || '').trim().replace(/^seed:/i, '').trim())
+      .filter((id) => /^\d{10,30}$/.test(id))
   )).sort((a, b) => a.localeCompare(b));
   if (!wid || cleanIds.length === 0 || typeof tx !== 'function') return 0;
 
@@ -177,7 +179,7 @@ export async function linkOwningWorkspaceCampaignSeedsTx(tx, {
 
   await tx`
     INSERT INTO universal_master_pins (pin_id, first_discovered_pillar, first_discovered_at, last_scraped_at)
-    SELECT p.pin_id, 'related', NOW(), NOW()
+    SELECT p.pin_id, 'related', NOW(), NULL
     FROM UNNEST(${cleanIds}::text[]) AS p(pin_id)
     ORDER BY p.pin_id ASC
     ON CONFLICT (pin_id) DO NOTHING;

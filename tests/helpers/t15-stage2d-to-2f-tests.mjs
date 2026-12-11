@@ -196,7 +196,7 @@ export async function runPhase4A11Stage2EZeroCoercionTests() {
           ['POST', '/api/newborn/cluster/build', { seed_keyword: 'pasta', include_terms: obj }],
           ['POST', '/api/newborn/cluster/build', { seed_keyword: 'pasta', include_terms: [obj] }],
           ['POST', '/api/keywords/intake', { folder_id: 20, keyword: 'pasta', category: obj }],
-          ['POST', '/api/keywords/intake', { folder_id: 20, keyword: 'pasta', crawl_scope: obj }],
+          ['POST', '/api/keywords/intake', { folder_id: 20, keyword: 'pasta', capsule_mode: obj }],
           ['POST', '/api/newborn/promote', { pin_ids: ['900000000001'], folder_id: 20, source: obj }]
         );
       }

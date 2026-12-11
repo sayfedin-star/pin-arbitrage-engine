@@ -6,11 +6,15 @@
  * Auto-Creator Tracking Enrollment, and Related Pins Graph Auto-Trigger (`< 500 LOC`).
  */
 
-import { hasFreshDeepDnaCheck } from '../../domain/pin-intelligence-meta.mjs';
 import { jsonbParam } from '../../db/client.mjs';
 import { isFatalPgSqlError } from '../../db/retry.mjs';
 import { redactSecrets } from '../../http/security-and-response.mjs';
 import { isNewbornFolderPaused } from '../../lib/sql-guards.mjs';
+import {
+  isStage1AnnotationCheckSatisfied,
+  normalizeEmptyAnnotationRetryEnabled,
+  normalizeEmptyAnnotationRetryDays
+} from '../workspaces/settings-helpers.mjs';
 import { NewbornCookieRouter } from './cookie-router.mjs';
 import {
   resolveEffectiveNewbornSettings,
@@ -302,8 +306,11 @@ export async function executeNewbornHarvestPipeline(sql, options = {}) {
     return cand.pin_id;
   };
 
+  const emptyAnnotationRetryEnabled = normalizeEmptyAnnotationRetryEnabled(wsSettings?.empty_annotation_retry_enabled, true);
+  const emptyAnnotationRetryDays = normalizeEmptyAnnotationRetryDays(wsSettings?.empty_annotation_retry_days, 7);
   const hydCtx = {
     sql, wid, settings, router, rootPinCache, nowMs, resolveRootPin, isShardMode,
+    emptyAnnotationRetryEnabled, emptyAnnotationRetryDays,
     skipAlreadyKnown: runType === 'scheduled_rehunt',
     signal, candidateMap, matchedRepinPinIds, attemptedHydrationPinIds, funnel, ingestCandidate, reportProgress, state
   };
@@ -365,9 +372,16 @@ export async function executeNewbornHarvestPipeline(sql, options = {}) {
 
     const unhydratedWinners = verifiedQualified.filter((c) => {
       if (attemptedHydrationPinIds.has(c.pin_id)) return false;
-      const hasAnns = Array.isArray(c.visual_annotations) && c.visual_annotations.length > 0;
-      const hasFreshDna = hasFreshDeepDnaCheck(c.metadata?.deep_dna_checked_at ?? c.deep_dna_checked_at, { nowMs });
-      return !c.is_hydrated || (!hasAnns && !hasFreshDna);
+      const stage1Satisfied = isStage1AnnotationCheckSatisfied({
+        visualAnnotations: c.visual_annotations,
+        metadata: c.metadata,
+        deepDnaCheckedAt: c.deep_dna_checked_at,
+        emptyAnnotationRetriedAt: c.empty_annotation_retried_at,
+        retryEnabled: emptyAnnotationRetryEnabled,
+        retryDays: emptyAnnotationRetryDays,
+        nowMs
+      });
+      return !c.is_hydrated || !stage1Satisfied;
     });
     if (unhydratedWinners.length > 0 && !state.cancelledTriggered && !signal?.aborted && !state.salvageTriggered && !state.hydrationRateLimitedGlobal) {
       const winnerPassRes = await runPinHydrationBatch(unhydratedWinners, hydCtx, {

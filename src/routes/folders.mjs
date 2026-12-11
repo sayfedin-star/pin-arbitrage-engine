@@ -25,7 +25,7 @@ import { decodeHtmlEntities } from '../domain/normalizers.mjs';
 import { calculateFolderCrossover } from '../modules/keywords/folders-crossover.mjs';
 import { normalizeFolderMetadata } from '../modules/keywords/folders-crossover-helpers.mjs';
 import { invalidateFolderCache, invalidateGlobalPulseCache } from '../lib/cache-registry.mjs';
-import { dispatchGitHubWorkflow, validateWorkflowChoiceInputs } from '../http/github-workflow.mjs';
+import { dispatchGitHubWorkflow } from '../http/github-workflow.mjs';
 import { assertFolderInWorkspace } from '../modules/workspaces/context.mjs';
 import {
   parseStrictPositiveInt,
@@ -83,14 +83,6 @@ export async function foldersRoutesPlugin(app) {
     const body = await request.json().catch(() => ({}));
     const folderMeta = normalizeFolderMetadata(folderRow?.metadata);
     const primStr = (v) => (typeof v === 'string' || typeof v === 'number' ? String(v) : '');
-    if (body.crawl_scope !== undefined && body.crawl_scope !== null && (typeof body.crawl_scope !== 'string' || !body.crawl_scope.trim())) {
-      return jsonResponse({ success: false, error: 'BAD_REQUEST', message: 'Invalid crawl_scope.' }, 400);
-    }
-    const crawlScopeInput = primStr(body.crawl_scope || folderMeta.crawl_scope || 'all_pins').trim() || 'all_pins';
-    const scopeCheck = validateWorkflowChoiceInputs('keyword-intelligence-velocity.yml', { crawl_scope: crawlScopeInput });
-    if (!scopeCheck.ok) {
-      return jsonResponse({ success: false, error: 'BAD_REQUEST', message: scopeCheck.message }, 400);
-    }
     const rawRequestedHarvest = body.enable_serp_harvest ?? folderMeta.enable_serp_harvest;
     const requestedSerpHarvest = (rawRequestedHarvest === undefined || rawRequestedHarvest === null || rawRequestedHarvest === '')
       ? true
@@ -123,9 +115,9 @@ export async function foldersRoutesPlugin(app) {
       timeoutMs: 8000,
       inputs: {
         target_keyword: '',
+        intake_batch_id: '',
         folder_id: String(folderId),
         workspace_id: String(Number(workspaceId) || 1),
-        crawl_scope: crawlScopeInput,
         max_pins: maxPinsInput,
         max_serp_pins: maxSerpPinsInput,
         max_catalog_inspect: maxCatalogInspectInput,

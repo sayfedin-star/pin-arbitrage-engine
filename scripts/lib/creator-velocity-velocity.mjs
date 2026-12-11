@@ -7,6 +7,10 @@
 
 import { calculateDailyVelocity } from '../../src/lib/math.mjs';
 import {
+  normalizeEmptyAnnotationRetryEnabled,
+  normalizeEmptyAnnotationRetryDays
+} from '../../src/modules/workspaces/settings-helpers.mjs';
+import {
   CREATOR_PIDGETS_DEDUP_WINDOW_MS,
   PHASE2_PIDGETS_DEDUP_MINUTES
 } from './creator-velocity-context.mjs';
@@ -34,6 +38,17 @@ export function buildCreatorPhase2FreshnessClause(sqlTag, options = {}) {
   }
   const pidgetsDedupMinutes = Math.max(1, Number(options.pidgetsDedupMinutes || PHASE2_PIDGETS_DEDUP_MINUTES));
   const deepFreshnessHours = Math.max(1, Number(options.deepFreshnessHours || 18));
+  const retryEnabled = normalizeEmptyAnnotationRetryEnabled(options.emptyAnnotationRetryEnabled, true);
+  const retryDays = normalizeEmptyAnnotationRetryDays(options.emptyAnnotationRetryDays, 7);
+  const emptyAnnSatisfiedClause = retryEnabled
+    ? sqlTag`(
+        COALESCE(p.metadata->>'empty_annotation_retried_at', '') ~ '^\\d{4}-\\d{2}-\\d{2}T'
+        OR (
+          COALESCE(p.metadata->>'deep_dna_checked_at', '') ~ '^\\d{4}-\\d{2}-\\d{2}T'
+          AND (p.metadata->>'deep_dna_checked_at')::timestamptz > NOW() - MAKE_INTERVAL(days => ${retryDays})
+        )
+      )`
+    : sqlTag`(COALESCE(p.metadata->>'deep_dna_checked_at', '') ~ '^\\d{4}-\\d{2}-\\d{2}T')`;
   return sqlTag`(
     p.last_scraped_at IS NULL
     OR p.last_scraped_at < NOW() - MAKE_INTERVAL(hours => ${deepFreshnessHours})
@@ -41,10 +56,7 @@ export function buildCreatorPhase2FreshnessClause(sqlTag, options = {}) {
       p.created_at_pinterest IS NOT NULL
       AND (
         (jsonb_typeof(p.visual_annotations) = 'array' AND jsonb_array_length(p.visual_annotations) > 0)
-        OR (
-          COALESCE(p.metadata->>'deep_dna_checked_at', '') ~ '^\\d{4}-\\d{2}-\\d{2}T'
-          AND (p.metadata->>'deep_dna_checked_at')::timestamptz > NOW() - INTERVAL '14 days'
-        )
+        OR ${emptyAnnSatisfiedClause}
       )
       AND p.last_scraped_at < NOW() - MAKE_INTERVAL(mins => ${pidgetsDedupMinutes})
     )

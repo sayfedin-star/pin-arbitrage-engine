@@ -353,6 +353,8 @@ export function prepareBatchIngestionPayload(pins = [], accountUsernameOrOptions
         : null;
       const enrichedMeta = {
         ...richMeta,
+        ...(p.deep_dna_checked_at && !richMeta.deep_dna_checked_at ? { deep_dna_checked_at: p.deep_dna_checked_at } : {}),
+        ...(p.empty_annotation_retried_at && !richMeta.empty_annotation_retried_at ? { empty_annotation_retried_at: p.empty_annotation_retried_at } : {}),
         ...(titleInfo.title_tier > 0 ? { title_tier: titleInfo.title_tier } : {}),
         ...(titleInfo.auto_alt_text && !richMeta.auto_alt_text ? { auto_alt_text: titleInfo.auto_alt_text } : {}),
         ...(resolvedCreationMethod !== rawCanonMethod ? { creation_method: resolvedCreationMethod, method: resolvedCreationMethod } : {}),

@@ -40,7 +40,7 @@ export async function stageRelatedCandidatesToNewbornInbox(sql, {
   }
   const wid = parsePositiveWorkspaceId(workspaceId) || DEFAULT_WORKSPACE_ID;
   const fid = Number.isInteger(Number(folderId)) && Number(folderId) > 0 ? Number(folderId) : null;
-  const cleanSeedId = String(seedPinId || '').trim();
+  const cleanSeedId = String(seedPinId || '').trim().replace(/^seed:/i, '').trim();
   if (!isValidPinId(cleanSeedId)) return { staged_count: 0, qualified_count: 0 };
 
   const mergedRules = mergeCampaignPinGraphRules(workspaceRules || {}, rules || {});
@@ -64,7 +64,7 @@ export async function stageRelatedCandidatesToNewbornInbox(sql, {
         workspace_id: wid,
         pin_id: pid,
         folder_id: fid,
-        seed_query: seedQuery ? String(seedQuery).slice(0, 240) : `seed:${cleanSeedId}`,
+        seed_query: seedQuery ? String(seedQuery).slice(0, 240) : cleanSeedId,
         snowball_parent_pin_id: cleanSeedId,
         golden_score: goldenScore,
         is_golden_pin: goldenScore >= 10 || repins >= 20,
@@ -129,6 +129,13 @@ export async function stageRelatedCandidatesToNewbornInbox(sql, {
           WHERE d.workspace_id = r.workspace_id
             AND d.pin_id = r.pin_id
             AND d.stage = 'discarded'
+        )
+        AND NOT EXISTS (
+          SELECT 1 FROM campaign_tracked_pins ctp_d
+          WHERE ctp_d.workspace_id = r.workspace_id
+            AND ctp_d.pin_id = r.pin_id
+            AND ctp_d.is_active = FALSE
+            AND (r.folder_id IS NULL OR ctp_d.folder_id = r.folder_id)
         )
       ORDER BY r.pin_id ASC
       ON CONFLICT (workspace_id, pin_id) DO UPDATE SET

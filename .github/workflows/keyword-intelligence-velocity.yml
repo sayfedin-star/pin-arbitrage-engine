@@ -11,14 +11,11 @@ on:
         required: false
         type: string
         default: ''
-      crawl_scope:
-        description: 'Crawl Scope: all_pins (Active + Displaced Vault 200+ pins) or active_serp (Top 100)'
+      intake_batch_id:
+        description: 'Workspace-isolated intake batch ID (intake_ws_<wid>_...) resolved from PostgreSQL for up to 500 keywords'
         required: false
-        type: choice
-        options:
-          - all_pins
-          - active_serp
-        default: 'all_pins'
+        type: string
+        default: ''
       max_pins:
         description: 'Target pins count override per keyword (leave empty to use DB settings / per-keyword quota, 10..2000)'
         required: false
@@ -61,7 +58,7 @@ on:
         default: 'all'
 
 concurrency:
-  group: keyword-intelligence-${{ github.workflow }}-${{ github.ref }}-${{ inputs.folder_id != '' && format('folder-{0}', inputs.folder_id) || (inputs.target_keyword != '' && format('targeted-ws-{0}', inputs.workspace_id || 'all') || (github.event_name == 'schedule' && 'cron' || 'dispatch-all')) }}
+  group: keyword-intelligence-${{ github.workflow }}-${{ github.ref }}-${{ inputs.folder_id != '' && format('folder-{0}', inputs.folder_id) || (inputs.intake_batch_id != '' && format('batch-{0}', inputs.intake_batch_id) || (inputs.target_keyword != '' && format('targeted-ws-{0}', inputs.workspace_id || 'all') || (github.event_name == 'schedule' && 'cron' || 'dispatch-all'))) }}
   cancel-in-progress: false
 
 permissions:
@@ -129,7 +126,7 @@ jobs:
           DYNAMIC_SHARD_SIZING: 'true'
           WORKSPACE_ID: ${{ inputs.workspace_id || 'all' }}
           FOLDER_ID: ${{ inputs.folder_id }}
-          CRAWL_SCOPE: ${{ inputs.crawl_scope || 'all_pins' }}
+          INTAKE_BATCH_ID: ${{ inputs.intake_batch_id || '' }}
           MAX_PINS: ${{ inputs.max_pins }}
           MAX_SERP_PINS: ${{ inputs.max_serp_pins || inputs.max_pins || '' }}
           MAX_CATALOG_INSPECT: ${{ inputs.max_catalog_inspect }}
@@ -224,7 +221,7 @@ jobs:
           FOLDER_ID: ${{ matrix.folder_id }}
           WORKER_INDEX: ${{ matrix.worker_index }}
           WORKER_TOTAL: ${{ matrix.worker_total }}
-          CRAWL_SCOPE: ${{ matrix.crawl_scope || 'all_pins' }}
+          INTAKE_BATCH_ID: ${{ matrix.intake_batch_id || inputs.intake_batch_id || '' }}
           MAX_PINS: ${{ matrix.max_pins }}
           MAX_SERP_PINS: ${{ matrix.max_serp_pins }}
           MAX_CATALOG_INSPECT: ${{ matrix.max_catalog_inspect }}
@@ -260,7 +257,7 @@ jobs:
   consolidate:
     name: Stage 2 - Telemetry & Visual Crossover Consolidation
     needs: [dispatch, crawl-fleet]
-    if: always() && !cancelled() && needs.dispatch.result == 'success' && (needs.dispatch.outputs.task_count != '0' || github.event_name == 'schedule' || (inputs.folder_id == '' && inputs.target_keyword == ''))
+    if: always() && !cancelled() && needs.dispatch.result == 'success' && (needs.dispatch.outputs.task_count != '0' || github.event_name == 'schedule' || (inputs.folder_id == '' && inputs.target_keyword == '' && inputs.intake_batch_id == ''))
     runs-on: ubuntu-latest
     timeout-minutes: 10
     steps:
@@ -313,6 +310,7 @@ jobs:
           WORKSPACE_ID: ${{ inputs.workspace_id || 'all' }}
           MODE: ${{ needs.dispatch.outputs.mode }}
           FOLDER_ID: ${{ inputs.folder_id }}
+          INTAKE_BATCH_ID: ${{ inputs.intake_batch_id || '' }}
           STAGE1_RESULT: ${{ needs.crawl-fleet.result }}
         run: |
           TARGET_KEYWORD="$(jq -r '.inputs.target_keyword // ""' "$GITHUB_EVENT_PATH" 2>/dev/null || true)"
@@ -323,7 +321,7 @@ jobs:
           node scripts/keyword-fleet.mjs --stage=consolidate
 
       - name: 6. Recompute Domain Intelligence Rollup
-        if: needs.dispatch.outputs.task_count != '0' && (github.event_name == 'schedule' || (inputs.folder_id == '' && inputs.target_keyword == ''))
+        if: needs.dispatch.outputs.task_count != '0' && (github.event_name == 'schedule' || (inputs.folder_id == '' && inputs.target_keyword == '' && inputs.intake_batch_id == ''))
         env:
           DATABASE_URL: ${{ secrets.DATABASE_URL }}
           INSTABOX_API_KEY: ${{ secrets.INSTABOX_API_KEY }}
@@ -365,7 +363,7 @@ jobs:
           fi
 
       - name: 8. Trigger Server-Authenticated Due Newborn Re-Hunts
-        if: always() && !cancelled() && (github.event_name == 'schedule' || (inputs.folder_id == '' && inputs.target_keyword == ''))
+        if: always() && !cancelled() && (github.event_name == 'schedule' || (inputs.folder_id == '' && inputs.target_keyword == '' && inputs.intake_batch_id == ''))
         env:
           API_SECRET_KEY: ${{ secrets.API_SECRET_KEY }}
           APP_PUBLIC_URL: ${{ secrets.APP_PUBLIC_URL || 'https://app.hymum.com' }}
@@ -401,7 +399,7 @@ jobs:
           fi
 
       - name: 9. Trigger Server-Authenticated Watchlist Pins Related Extraction
-        if: always() && !cancelled() && (github.event_name == 'schedule' || (inputs.folder_id == '' && inputs.target_keyword == ''))
+        if: always() && !cancelled() && (github.event_name == 'schedule' || (inputs.folder_id == '' && inputs.target_keyword == '' && inputs.intake_batch_id == ''))
         env:
           API_SECRET_KEY: ${{ secrets.API_SECRET_KEY }}
           APP_PUBLIC_URL: ${{ secrets.APP_PUBLIC_URL || 'https://app.hymum.com' }}

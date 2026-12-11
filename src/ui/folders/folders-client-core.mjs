@@ -372,7 +372,6 @@ export function getFoldersClientCoreMembers() {
               method: 'POST',
               headers: { 'Content-Type': 'application/json' },
               body: JSON.stringify({
-                crawl_scope: 'all_pins',
                 max_pins: topN,
                 max_serp_pins: topN,
                 enable_serp_harvest: this.folderSettings?.serp_crawl_enabled !== false ? 'true' : 'false'

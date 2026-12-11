@@ -89,25 +89,52 @@ export function resolveWorkerPartition(options = {}) {
 }
 
 /**
- * Scales Stage-0 fleet matrix worker count (`1..maxWorkers`) to actual work items
- * when dynamic shard sizing is enabled (`DYNAMIC_SHARD_SIZING=true` or `GITHUB_ACTIONS=true`),
- * preventing small runs from booting 20 idle VMs while preserving default 20-worker compatibility
- * for legacy/offline callers that omit those flags.
+ * Scales Stage-0 fleet matrix worker count (`1..maxWorkers`) to actual items & Day-1
+ * pin workload when dynamic shard sizing is enabled (`DYNAMIC_SHARD_SIZING=true` or
+ * `GITHUB_ACTIONS=true`):
+ * - Returns `1` ONLY when `forceSingleWorker === true` OR (`itemCount <= 1 && effectivePinWorkload <= 10`).
+ * - Guarantees `20` (capped by `maxWorkers`) whenever `itemCount >= 20 || effectivePinWorkload > 100`.
+ * - Scales proportionally `2..19` between those bounds.
+ * - Preserves `workUnits` compatibility for legacy callers and `safeMax` when dynamic sizing is off.
  */
 export function resolveDynamicFleetWorkerCount({
-  workUnits = DEFAULT_FLEET_WORKER_TOTAL,
+  itemCount = null,
+  effectivePinWorkload = null,
+  workUnits = null,
   minWorkers = 1,
   maxWorkers = DEFAULT_FLEET_WORKER_TOTAL,
+  forceSingleWorker = false,
   env = process.env
 } = {}) {
   const safeMax = Math.max(1, Math.min(DEFAULT_FLEET_WORKER_TOTAL, Math.floor(Number(maxWorkers) || DEFAULT_FLEET_WORKER_TOTAL)));
   const safeMin = Math.max(1, Math.min(safeMax, Math.floor(Number(minWorkers) || 1)));
+  if (forceSingleWorker) return 1;
+
   const flagRaw = String(env?.DYNAMIC_SHARD_SIZING ?? '').trim().toLowerCase();
   const isGha = ['true', '1'].includes(String(env?.GITHUB_ACTIONS ?? '').trim().toLowerCase());
   const enabled = flagRaw === 'true' || flagRaw === '1' || (flagRaw !== 'false' && flagRaw !== '0' && isGha);
   if (!enabled) return safeMax;
 
-  const units = Number.isFinite(Number(workUnits)) ? Math.ceil(Number(workUnits)) : safeMax;
+  const hasExplicitDimensions =
+    (itemCount !== null && itemCount !== undefined) ||
+    (effectivePinWorkload !== null && effectivePinWorkload !== undefined);
+  if (hasExplicitDimensions) {
+    const items = Number.isFinite(Number(itemCount)) ? Math.max(0, Number(itemCount)) : 0;
+    const workload = Number.isFinite(Number(effectivePinWorkload)) ? Math.max(0, Number(effectivePinWorkload)) : 0;
+    if (items <= 1 && workload <= 10) {
+      return Math.max(safeMin, Math.min(safeMax, 1));
+    }
+    if (items >= DEFAULT_FLEET_WORKER_TOTAL || workload > 100) {
+      return safeMax;
+    }
+    const fromItems = items > 1 ? Math.ceil(items) : 1;
+    const fromWorkload = workload > 10 ? (Math.ceil((workload - 10) / 5) + 1) : 1;
+    const scaled = Math.max(2, Math.min(DEFAULT_FLEET_WORKER_TOTAL - 1, Math.max(fromItems, fromWorkload)));
+    return Math.max(safeMin, Math.min(safeMax, scaled));
+  }
+
+  const resolvedUnits = workUnits === null || workUnits === undefined ? DEFAULT_FLEET_WORKER_TOTAL : workUnits;
+  const units = Number.isFinite(Number(resolvedUnits)) ? Math.ceil(Number(resolvedUnits)) : safeMax;
   return Math.max(safeMin, Math.min(safeMax, units));
 }
 

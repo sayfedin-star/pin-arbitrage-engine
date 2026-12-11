@@ -7,10 +7,11 @@
  */
 
 import { normalizeFolderMetadata } from '../modules/keywords/folders-crossover-helpers.mjs';
+import { validateIntakeBatchId } from '../modules/keywords/intake-helpers.mjs';
 import { isCampaignFolderMetadataPaused } from '../lib/sql-guards.mjs';
 import { DEFAULT_WORKSPACE_ID, assertFolderInWorkspace } from '../modules/workspaces/context.mjs';
 import { parseStrictPositiveInt } from '../modules/workspaces/entity-lifecycle.mjs';
-import { dispatchGitHubWorkflow, validateWorkflowChoiceInputs } from '../http/github-workflow.mjs';
+import { dispatchGitHubWorkflow } from '../http/github-workflow.mjs';
 import { jsonResponse, handleScopedHttpError } from '../http/security-and-response.mjs';
 
 export function registerKeywordsDispatchWorkflowRoute(app) {
@@ -27,14 +28,12 @@ export function registerKeywordsDispatchWorkflowRoute(app) {
       return jsonResponse({ success: false, error: 'BAD_REQUEST', message: 'Valid positive integer folder_id is required' }, 400);
     }
     const folderIdInput = primStr(body.folder_id).trim();
-    if (body.crawl_scope !== undefined && body.crawl_scope !== null && (typeof body.crawl_scope !== 'string' || !body.crawl_scope.trim())) {
-      return jsonResponse({ success: false, error: 'BAD_REQUEST', message: 'Invalid crawl_scope.' }, 400);
+    const numericWid = Number(workspaceId) || DEFAULT_WORKSPACE_ID;
+    const batchCheck = validateIntakeBatchId(body.intake_batch_id, numericWid);
+    if (!batchCheck.ok) {
+      return jsonResponse({ success: false, error: batchCheck.code || 'BAD_REQUEST', message: batchCheck.message }, 400);
     }
-    const crawlScopeInput = (body.crawl_scope ? body.crawl_scope.trim() : '') || 'all_pins';
-    const scopeCheck = validateWorkflowChoiceInputs('keyword-intelligence-velocity.yml', { crawl_scope: crawlScopeInput });
-    if (!scopeCheck.ok) {
-      return jsonResponse({ success: false, error: 'BAD_REQUEST', message: scopeCheck.message }, 400);
-    }
+    const intakeBatchIdInput = batchCheck.batchId;
 
     const parseRequestedSerpHarvest = (raw, fallback = true) => {
       if (raw === undefined || raw === null || raw === '') return Boolean(fallback);
@@ -43,7 +42,6 @@ export function registerKeywordsDispatchWorkflowRoute(app) {
       return s !== 'false' && s !== '0';
     };
 
-    const numericWid = Number(workspaceId) || DEFAULT_WORKSPACE_ID;
     let resolvedSerpEnabled = parseRequestedSerpHarvest(body.enable_serp_harvest, true);
     if (folderIdInput) {
       const parsedFolder = parseStrictPositiveInt(folderIdInput);
@@ -161,9 +159,9 @@ export function registerKeywordsDispatchWorkflowRoute(app) {
 
     const inputs = {
       target_keyword: targetKw,
+      intake_batch_id: intakeBatchIdInput,
       folder_id: folderIdInput,
       workspace_id: String(numericWid),
-      crawl_scope: crawlScopeInput,
       max_pins: maxPinsInput,
       max_serp_pins: maxSerpPinsInput,
       max_catalog_inspect: maxCatalogInspectInput,

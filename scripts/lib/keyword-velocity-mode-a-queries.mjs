@@ -34,7 +34,6 @@ export async function queryModeATargetedKeywordIds(sql, { workspaceIdInput = nul
 export async function queryModeAGlobalSerpPins(phase1bSqlA, {
   velocityKeywordIds = [],
   workspaceIdInput = null,
-  crawlScope = 'all_pins',
   workerIndex = 0,
   workerTotal = 1,
   retryOpts = { maxRetries: 2, baseDelayMs: 1500, maxDelayMs: 6000, retryOnStatementTimeout: true }
@@ -61,15 +60,7 @@ export async function queryModeAGlobalSerpPins(phase1bSqlA, {
       WHERE ksp.keyword_id = ANY(${velocityKeywordIds})
         AND (${workspaceIdInput}::int IS NULL OR ksp.workspace_id = ${workspaceIdInput})
         AND ksp.pin_id IS NOT NULL AND ksp.pin_id <> ''
-        AND (${crawlScope === 'active_serp'}::boolean = FALSE OR ksp.is_displaced = FALSE)
         AND ${shardModSql(phase1bSqlA, 'ksp.pin_id', workerIndex, workerTotal)}
-        AND (
-          ksp.is_displaced = FALSE
-          OR LEAST(COALESCE(ksp.last_known_rank, 999), COALESCE(ksp.last_known_guest_rank, 999)) <= 50
-          OR COALESCE(ump.daily_save_velocity, 0) >= 5
-          OR ksp.updated_at >= NOW() - INTERVAL '3 days'
-          OR MOD(EXTRACT(DOY FROM (NOW() AT TIME ZONE 'UTC')::date)::int + ksp.keyword_id, 5) = 0
-        )
         AND NOT EXISTS (
           SELECT 1 FROM keyword_ignored_pins kip
           WHERE kip.workspace_id = ksp.workspace_id

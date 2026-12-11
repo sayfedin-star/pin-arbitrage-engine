@@ -78,7 +78,7 @@ export function calculateRollingGainsFromSnapshots(snapshots, refDate = null) {
       daily_save_velocity: null,
       delta_saves_24h: null,
       daily_repin_velocity: null,
-      delta_repins_24h: 0,
+      delta_repins_24h: null,
       gains_5d: null,
       gains_7d: null,
       gains_10d: null,
@@ -87,12 +87,12 @@ export function calculateRollingGainsFromSnapshots(snapshots, refDate = null) {
   }
 
   const latest = sorted[0];
-  if (latest.save_count === null) {
+  if (latest.save_count === null && latest.repin_count === null) {
     return {
       daily_save_velocity: null,
       delta_saves_24h: null,
       daily_repin_velocity: null,
-      delta_repins_24h: 0,
+      delta_repins_24h: null,
       gains_5d: null,
       gains_7d: null,
       gains_10d: null,
@@ -101,7 +101,7 @@ export function calculateRollingGainsFromSnapshots(snapshots, refDate = null) {
   }
 
   const oldest = sorted[sorted.length - 1];
-  const currentSaves = Number(latest.save_count || 0);
+  const currentSaves = latest.save_count != null ? Number(latest.save_count) : null;
   const currentRepins = latest.repin_count != null ? Number(latest.repin_count) : null;
 
   const pinCreatedAt =
@@ -127,56 +127,74 @@ export function calculateRollingGainsFromSnapshots(snapshots, refDate = null) {
   }
 
   const isFresh = refDate == null || stalenessDays <= 2;
-  let daily_save_velocity = 0;
-  let delta_saves_24h = 0;
-  let daily_repin_velocity = 0;
-  let delta_repins_24h = 0;
+  let daily_save_velocity = currentSaves !== null ? 0 : null;
+  let delta_saves_24h = currentSaves !== null ? 0 : null;
+  let daily_repin_velocity = null;
+  let delta_repins_24h = null;
 
   if (isFresh) {
-    const prior = sorted[1];
-    const prevSaves = prior.save_count != null ? Number(prior.save_count) : null;
-    const prevRepins = prior.repin_count != null ? Number(prior.repin_count) : null;
-    const priorDayMs = Date.parse(`${prior.snapshot_date}T00:00:00Z`);
-    const daysDiff = Math.max(1, Math.round((latestDayMs - priorDayMs) / 86400000));
-    const stepOpts = {
-      prevIsHydrated: prior.is_hydrated,
-      elapsedDays: daysDiff,
-      pinAgeDays: latest.pin_age_days ?? latest.pinAgeDays ?? sharedPinAgeDays,
-      pinCreatedAt,
-      currentDate: latest.snapshot_date
-    };
-    const isJump = isMultiStageHydrationJump(prior, latest, stepOpts);
-    const isRepinJump = isJump || isRepinHydrationJump(prior, latest, stepOpts);
-
-    const isPriorUnhydrated = (
-      prevSaves === null ||
-      prior.is_hydrated === false ||
-      (prevSaves === 0 && prior.is_hydrated !== true)
-    );
-    const prevSavesAllowed = prevSaves !== null && (prevSaves > 0 || (prevSaves === 0 && prior.is_hydrated === true));
-    if (isPriorUnhydrated) {
-      daily_save_velocity = 0;
-      delta_saves_24h = null;
-    } else if (prevSaves > 0 && isJump) {
-      daily_save_velocity = 0;
-      delta_saves_24h = 0;
-    } else if (prevSavesAllowed && currentSaves >= prevSaves && !isJump) {
-      delta_saves_24h = Math.min(25000, Math.round((currentSaves - prevSaves) / daysDiff));
-      daily_save_velocity = Math.min(25000, Math.round(((currentSaves - prevSaves) / daysDiff) * 100) / 100);
+    const priorSaveSnap = sorted.slice(1).find((s) => s.save_count !== null) || sorted[1];
+    if (currentSaves !== null && priorSaveSnap) {
+      const prevSaves = priorSaveSnap.save_count != null ? Number(priorSaveSnap.save_count) : null;
+      const priorSaveMs = Date.parse(`${priorSaveSnap.snapshot_date}T00:00:00Z`);
+      const saveDaysDiff = Math.max(1, Math.round((latestDayMs - priorSaveMs) / 86400000));
+      const saveStepOpts = {
+        prevIsHydrated: priorSaveSnap.is_hydrated,
+        elapsedDays: saveDaysDiff,
+        pinAgeDays: latest.pin_age_days ?? latest.pinAgeDays ?? sharedPinAgeDays,
+        pinCreatedAt,
+        currentDate: latest.snapshot_date
+      };
+      const isSaveCeiling = currentSaves === 10000001 || (prevSaves === 10000001 && currentSaves > 10000001);
+      const isJump = isSaveCeiling || isMultiStageHydrationJump(priorSaveSnap, latest, saveStepOpts);
+      const isPriorUnhydrated = (
+        prevSaves === null ||
+        priorSaveSnap.is_hydrated === false ||
+        (prevSaves === 0 && priorSaveSnap.is_hydrated !== true)
+      );
+      const prevSavesAllowed = prevSaves !== null && (prevSaves > 0 || (prevSaves === 0 && priorSaveSnap.is_hydrated === true));
+      if (isPriorUnhydrated) {
+        daily_save_velocity = 0;
+        delta_saves_24h = null;
+      } else if (isJump) {
+        daily_save_velocity = 0;
+        delta_saves_24h = 0;
+      } else if (prevSavesAllowed && currentSaves >= prevSaves) {
+        delta_saves_24h = Math.min(25000, Math.round((currentSaves - prevSaves) / saveDaysDiff));
+        daily_save_velocity = Math.min(25000, Math.round(((currentSaves - prevSaves) / saveDaysDiff) * 100) / 100);
+      }
     }
 
-    const prevRepinsAllowed = prevRepins !== null && (prevRepins > 0 || (prevRepins === 0 && prior.is_hydrated === true));
-    if (isRepinJump) {
-      delta_repins_24h = 0;
-      daily_repin_velocity = 0;
-    } else if (prevRepinsAllowed && currentRepins !== null && currentRepins >= prevRepins) {
-      delta_repins_24h = Math.min(25000, Math.round((currentRepins - prevRepins) / daysDiff));
-      daily_repin_velocity = Math.min(25000, Math.round(((currentRepins - prevRepins) / daysDiff) * 100) / 100);
+    const priorRepinSnap = sorted.slice(1).find((s) => s.repin_count !== null) || null;
+    if (currentRepins !== null && priorRepinSnap) {
+      const prevRepins = Number(priorRepinSnap.repin_count);
+      const priorRepinMs = Date.parse(`${priorRepinSnap.snapshot_date}T00:00:00Z`);
+      const repinDaysDiff = Math.max(1, Math.round((latestDayMs - priorRepinMs) / 86400000));
+      const repinStepOpts = {
+        prevIsHydrated: priorRepinSnap.is_hydrated,
+        elapsedDays: repinDaysDiff,
+        pinAgeDays: latest.pin_age_days ?? latest.pinAgeDays ?? sharedPinAgeDays,
+        pinCreatedAt,
+        currentDate: latest.snapshot_date
+      };
+      const isRepinCeiling = currentRepins === 10000001 || (prevRepins === 10000001 && currentRepins > 10000001);
+      const isRepinJump = isRepinCeiling || isRepinHydrationJump(priorRepinSnap, latest, repinStepOpts);
+      const prevRepinsAllowed = prevRepins > 0 || (prevRepins === 0 && priorRepinSnap.is_hydrated === true);
+      if (isRepinJump) {
+        delta_repins_24h = 0;
+        daily_repin_velocity = 0;
+      } else if (prevRepinsAllowed && currentRepins >= prevRepins) {
+        delta_repins_24h = Math.min(25000, Math.round((currentRepins - prevRepins) / repinDaysDiff));
+        daily_repin_velocity = Math.min(25000, Math.round(((currentRepins - prevRepins) / repinDaysDiff) * 100) / 100);
+      } else {
+        delta_repins_24h = 0;
+        daily_repin_velocity = 0;
+      }
     }
   }
 
   function getGainsForWindow(windowDays) {
-    if (sorted.length < 2 || currentSaves <= 0) return null;
+    if (sorted.length < 2 || currentSaves === null || currentSaves <= 0) return null;
     const minSpanDays = Math.ceil(windowDays * 0.6);
     const maxToleranceDays = Math.ceil(windowDays * 0.4);
     if (actualSpanDays < minSpanDays) return null;

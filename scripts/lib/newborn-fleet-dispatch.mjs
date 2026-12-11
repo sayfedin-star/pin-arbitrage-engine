@@ -163,7 +163,7 @@ async function dispatchDbRunMode({ sql, wid, resolvedRunId, resolvedClusterId, p
     seedPinIds: Array.isArray(snapshot.seed_pin_ids) ? snapshot.seed_pin_ids : [],
     settingsOverrides: extractSettingsOverridesFromSnapshot(snapshot),
     workspaceSettings: wsSettings,
-    requestedShards: parsedArgs.shards || Number(runRow.shards_total) || 1,
+    requestedShards: parsedArgs.shards || Number(runRow.shards_total) || null,
     maxShards: DEFAULT_FLEET_WORKER_TOTAL
   });
   const effectiveShards = shardPlan.effectiveShards;
@@ -225,7 +225,8 @@ async function dispatchScheduledWorkspaces({ sql, targetWorkspaceIds, requestedM
       schedule,
       wsWatchlistCount,
       parsedArgs,
-      ciRedact
+      ciRedact,
+      env: process.env
     });
     if (wsSkip) lastWsSkip = wsSkip;
 

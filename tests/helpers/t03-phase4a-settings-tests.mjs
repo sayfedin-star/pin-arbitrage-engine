@@ -40,12 +40,14 @@ export async function runPhase4AConstantsAndNormalizationTests() {
   assert.equal(DEFAULT_WORKSPACE_SETTINGS.min_save_count, 0);
   assert.equal(DEFAULT_WORKSPACE_SETTINGS.extraction_targets.related_pins.enabled, false);
   assert.equal(DEFAULT_WORKSPACE_SETTINGS.extraction_targets.home_feed.enabled, false);
+  assert.equal(DEFAULT_WORKSPACE_SETTINGS.empty_annotation_retry_enabled, true);
+  assert.equal(DEFAULT_WORKSPACE_SETTINGS.empty_annotation_retry_days, 7);
   assert.deepEqual(DEFAULT_WORKSPACE_SETTINGS.pin_graph_rules, {
     auto_trigger_enabled: false,
     min_saves: 100,
     min_repins: 1500,
     max_pin_age_days: 30,
-    match_mode: 'any',
+    match_mode: 'all',
     linkless_only: false,
     max_pages: 20,
     seed_dedup_days: 14,

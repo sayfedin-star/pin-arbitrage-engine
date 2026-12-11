@@ -14,6 +14,10 @@ import {
 } from './context.mjs';
 import { assertPinAdmissibleInWorkspace } from './pin-admission-sql.mjs';
 import { clusterSeedHasAnyOwnerSql } from './seed-ownership-sql.mjs';
+import {
+  buildWorkspacePinAdmissionAnchorsCteSql,
+  buildWorkspaceDailyVelocityLateralSql
+} from './workspace-velocity-sql.mjs';
 
 const VALID_PIN_GRAPH_SEED_STATUSES = Object.freeze(['queued', 'crawled', 'failed']);
 const VALID_PIN_GRAPH_SEED_SOURCES = Object.freeze(['manual', 'trigger', 'newborn', 'search']);
@@ -30,7 +34,36 @@ export async function listCampaignPinGraphSeeds(sql, { folderId, workspaceId, st
     ? mappedStatus
     : null;
 
+  const anchorCteSql = buildWorkspacePinAdmissionAnchorsCteSql(sql, {
+    wid,
+    pinIdsCteName: 'seed_rows',
+    pinIdColumn: 'seed_pin_id',
+    anchorCteName: 'seed_pin_anchors',
+    includeCrawledGraphSeeds: true
+  });
+  const velocityLateralSql = buildWorkspaceDailyVelocityLateralSql(sql, {
+    pinIdExpr: 's.seed_pin_id',
+    umpAlias: 'ump',
+    anchorDateCol: 'sa.anchor_date',
+    lateralAlias: 'ws_vel'
+  });
+
   const rows = await sql`
+    WITH seed_rows AS (
+      SELECT
+        s.folder_id,
+        s.workspace_id,
+        REGEXP_REPLACE(COALESCE(s.seed_pin_id, ''), '^seed:', '') AS seed_pin_id,
+        s.source_type,
+        s.status,
+        s.last_crawled_at,
+        s.created_at
+      FROM campaign_pin_graph_seeds s
+      WHERE s.folder_id = ${fid}
+        AND s.workspace_id = ${wid}
+        AND (${cleanStatus}::text IS NULL OR s.status = ${cleanStatus})
+    ),
+    ${anchorCteSql}
     SELECT
       s.folder_id,
       s.workspace_id,
@@ -44,25 +77,15 @@ export async function listCampaignPinGraphSeeds(sql, { folderId, workspaceId, st
       CASE WHEN s.status = 'crawled' THEN COALESCE(ump.clean_domain, ump.domain, '') ELSE '' END AS domain,
       CASE WHEN s.status = 'crawled' THEN ump.save_count ELSE NULL END AS save_count,
       CASE WHEN s.status = 'crawled' THEN ump.repin_count ELSE NULL END AS repin_count,
-      CASE WHEN s.status = 'crawled' AND COALESCE(sa.has_multi_day, FALSE) THEN ump.daily_save_velocity ELSE NULL END AS daily_save_velocity
-    FROM campaign_pin_graph_seeds s
+      CASE WHEN s.status = 'crawled' THEN ws_vel.daily_save_velocity ELSE NULL END AS daily_save_velocity
+    FROM seed_rows s
     LEFT JOIN universal_master_pins ump
       ON ump.pin_id = s.seed_pin_id
      AND s.status = 'crawled'
-    LEFT JOIN LATERAL (
-      SELECT COUNT(*) >= 2 AS has_multi_day
-      FROM (
-        SELECT 1
-        FROM pins_daily_metrics pdm
-        WHERE s.status = 'crawled'
-          AND pdm.pin_id = s.seed_pin_id
-          AND pdm.recorded_date >= (GREATEST(s.created_at, COALESCE(s.last_crawled_at, s.created_at)) AT TIME ZONE 'UTC')::date
-        LIMIT 2
-      ) d
-    ) sa ON TRUE
-    WHERE s.folder_id = ${fid}
-      AND s.workspace_id = ${wid}
-      AND (${cleanStatus}::text IS NULL OR s.status = ${cleanStatus})
+    LEFT JOIN seed_pin_anchors sa
+      ON sa.pin_id = s.seed_pin_id
+     AND s.status = 'crawled'
+    ${velocityLateralSql}
     ORDER BY s.created_at DESC;
   `;
 
@@ -105,7 +128,7 @@ export async function addCampaignPinGraphSeeds(sql, { folderId, workspaceId, pin
   const cleanPinIds = Array.from(
     new Set(
       (Array.isArray(pinIds) ? pinIds : [pinIds])
-        .map((id) => String(id || '').trim())
+        .map((id) => String(id || '').trim().replace(/^seed:/i, '').trim())
         .filter((id) => /^[0-9]{10,30}$/.test(id))
     )
   ).sort((a, b) => a.localeCompare(b));
@@ -119,7 +142,7 @@ export async function addCampaignPinGraphSeeds(sql, { folderId, workspaceId, pin
   const rows = await runInTx(sql, async (tx) => {
     await tx`
       INSERT INTO universal_master_pins (pin_id, first_discovered_pillar, first_discovered_at, last_scraped_at)
-      SELECT p_id, 'related', NOW(), NOW()
+      SELECT p_id, 'related', NOW(), NULL
       FROM UNNEST(${cleanPinIds}::text[]) AS p_id
       ORDER BY p_id ASC
       ON CONFLICT (pin_id) DO NOTHING;
@@ -159,7 +182,7 @@ export async function removeCampaignPinGraphSeed(sql, { folderId, workspaceId, p
   await resolveVerifiedFolder(sql, folderId, workspaceId, verifiedFolder);
   const fid = Number(folderId);
   const wid = parsePositiveWorkspaceId(workspaceId) || DEFAULT_WORKSPACE_ID;
-  const cleanPinId = String(pinId || '').trim();
+  const cleanPinId = String(pinId || '').trim().replace(/^seed:/i, '').trim();
 
   return await runInTx(sql, async (tx) => {
     await tx`SELECT pin_id FROM cluster_seeds WHERE pin_id = ${cleanPinId} FOR UPDATE;`;
@@ -168,7 +191,7 @@ export async function removeCampaignPinGraphSeed(sql, { folderId, workspaceId, p
       DELETE FROM campaign_pin_graph_seeds
       WHERE folder_id = ${fid}
         AND workspace_id = ${wid}
-        AND seed_pin_id = ${cleanPinId}
+        AND seed_pin_id IN (${cleanPinId}, ${`seed:${cleanPinId}`})
       RETURNING seed_pin_id;
     `;
     const removed = Array.isArray(deleted) ? deleted.length : 0;

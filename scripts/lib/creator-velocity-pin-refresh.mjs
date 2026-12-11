@@ -8,7 +8,10 @@
 
 import { isRepinHydrationJump } from '../../src/lib/math.mjs';
 import { shouldSkipFreshPinEnrichment, sanitizeVisualAnnotations } from '../../src/domain/pin-intelligence.mjs';
-import { hasFreshDeepDnaCheck } from '../../src/domain/pin-intelligence-meta.mjs';
+import {
+  isStage1AnnotationCheckSatisfied,
+  buildStage1DeepDnaMetaPatch
+} from '../../src/modules/workspaces/settings-helpers.mjs';
 import { CREATOR_PIDGETS_DEDUP_WINDOW_MS } from './creator-velocity-context.mjs';
 import {
   resolveCreatorForceRefresh,
@@ -39,7 +42,9 @@ export async function processCreatorCatalogPin(p, options, collectors) {
     fetchPinFromPinResourceFn = null,
     fetchPinFromPinterestFn = null,
     nowMs = Date.now(),
-    dedupWindowMs = CREATOR_PIDGETS_DEDUP_WINDOW_MS
+    dedupWindowMs = CREATOR_PIDGETS_DEDUP_WINDOW_MS,
+    emptyAnnotationRetryEnabled = true,
+    emptyAnnotationRetryDays = 7
   } = options;
   const forceRefresh = resolveCreatorForceRefresh(options);
   const { refreshedPins, metricSnapshots, masterPinsToSync } = collectors;
@@ -59,8 +64,14 @@ export async function processCreatorCatalogPin(p, options, collectors) {
     ? p.ump_metadata
     : (p.metadata && typeof p.metadata === 'object' ? p.metadata : {});
   const cleanExistingAnnotations = sanitizeVisualAnnotations(p.visual_annotations ?? meta.visual_annotations, { maxItems: 15 });
-  const hasFreshDeepDna = hasFreshDeepDnaCheck(meta, { nowMs });
-  const hasAnnotationsOrFreshDeepDna = cleanExistingAnnotations.length > 0 || hasFreshDeepDna;
+  const hasAnnotationsOrFreshDeepDna = isStage1AnnotationCheckSatisfied({
+    visualAnnotations: cleanExistingAnnotations,
+    metadata: meta,
+    retryEnabled: emptyAnnotationRetryEnabled,
+    retryDays: emptyAnnotationRetryDays,
+    nowMs
+  });
+  const hasFreshDeepDna = cleanExistingAnnotations.length === 0 && hasAnnotationsOrFreshDeepDna;
 
   const masterSnapshot = {
     last_scraped_at: p.last_scraped_at,
@@ -187,7 +198,7 @@ export async function processCreatorCatalogPin(p, options, collectors) {
     }
   }
 
-  const { fresh, actuallyUsedPidgets } = await hydrateCreatorCatalogPinSource(p, {
+  const { fresh, actuallyUsedPidgets, pinResourceChecked } = await hydrateCreatorCatalogPinSource(p, {
     pidgetsPin,
     pidgetsSaves,
     pidgetsHasExplicitRepins,
@@ -220,6 +231,17 @@ export async function processCreatorCatalogPin(p, options, collectors) {
   const resolvedBoardId = String(p.board_id || fresh.board_id || fresh.board?.entityId || fresh.board?.id || '').trim() || null;
   const titleInfo = resolveRefreshedPinTitle(fresh, p, meta);
   const rawDomColor = String(fresh.dominant_color || (useUmpFields ? '' : (p.dominant_color || ''))).trim();
+  const mergedVisualAnnotations = sanitizeVisualAnnotations(
+    fresh.visual_annotations || fresh.annotations || (useUmpFields ? cleanExistingAnnotations : (p.annotations || cleanExistingAnnotations)),
+    { maxItems: 15 }
+  );
+  const stage1MetaPatch = buildStage1DeepDnaMetaPatch({
+    pinResourceChecked: Boolean(pinResourceChecked && !actuallyUsedPidgets),
+    hadAnnotations: mergedVisualAnnotations.length > 0,
+    prevDeepDnaCheckedAt: meta?.deep_dna_checked_at ?? null,
+    prevEmptyAnnotationRetriedAt: meta?.empty_annotation_retried_at ?? null,
+    nowIso: new Date(nowMs).toISOString()
+  });
 
   const baseMasterRecord = {
     pin_id: String(p.pin_id),
@@ -235,10 +257,7 @@ export async function processCreatorCatalogPin(p, options, collectors) {
     description: fresh.description || (useUmpFields ? (p.description || '') : ''),
     alt_text: fresh.alt_text || (useUmpFields ? '' : (p.alt_text || '')),
     dominant_color: (!rawDomColor || rawDomColor.toLowerCase() === '#888888') ? null : rawDomColor,
-    visual_annotations: sanitizeVisualAnnotations(
-      fresh.visual_annotations || fresh.annotations || (useUmpFields ? cleanExistingAnnotations : (p.annotations || cleanExistingAnnotations)),
-      { maxItems: 15 }
-    ),
+    visual_annotations: mergedVisualAnnotations,
     image_signature: fresh.image_signature || p.image_signature || null,
     creation_method: fresh.creation_method || fresh.method || p.creation_method || null,
     created_at_pinterest: p.created_at_pinterest || fresh.created_at_pinterest || fresh.created_at || null,
@@ -260,7 +279,7 @@ export async function processCreatorCatalogPin(p, options, collectors) {
       ...(fresh.metadata && typeof fresh.metadata === 'object' ? fresh.metadata : {}),
       title_tier: titleInfo.title_tier,
       ...(titleInfo.auto_alt_text ? { auto_alt_text: titleInfo.auto_alt_text } : {}),
-      ...(!actuallyUsedPidgets ? { deep_dna_checked_at: new Date(nowMs).toISOString() } : {}),
+      ...stage1MetaPatch,
       ...(prevRepins === null && freshRepins === null ? { repin_backfill_checked_at: new Date(nowMs).toISOString() } : {})
     }
   };
@@ -297,9 +316,10 @@ export async function processCreatorCatalogPin(p, options, collectors) {
 
     let deltaRepins = null;
     let dailyRepinVelocity = null;
-    if (hasFreshRepins && hasLiveFreshSaves && !isSameDay) {
-      const safePrevRepins = prevRepins ?? 0;
-      const isRepinJump = isRepinHydrationJump(
+    if (hasFreshRepins && prevRepins !== null && !isSameDay) {
+      const safePrevRepins = prevRepins;
+      const isCeilingSentinel = freshRepins === 10000001 || safePrevRepins === 10000001;
+      const isRepinJump = isCeilingSentinel || isRepinHydrationJump(
         { save_count: prevSaves, repin_count: prevRepins, is_hydrated: prevIsHydrated },
         { save_count: freshSaves, repin_count: freshRepins },
         { prevIsHydrated, elapsedDays: Math.max(1, elapsedDays), pinCreatedAt }

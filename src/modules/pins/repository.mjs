@@ -300,6 +300,20 @@ export async function ingestPinsBatch(sql, pins = [], accountUsernameOrOptions =
           OR (EXCLUDED.gains_10d IS NOT NULL AND EXCLUDED.gains_10d IS DISTINCT FROM universal_master_pins.gains_10d)
           OR (EXCLUDED.gains_15d IS NOT NULL AND EXCLUDED.gains_15d IS DISTINCT FROM universal_master_pins.gains_15d)
           OR (EXCLUDED.is_hydrated = TRUE AND universal_master_pins.is_hydrated = FALSE)
+          OR (jsonb_typeof(EXCLUDED.visual_annotations) = 'array' AND jsonb_array_length(EXCLUDED.visual_annotations) > 0
+              AND EXCLUDED.visual_annotations IS DISTINCT FROM universal_master_pins.visual_annotations)
+          OR (EXCLUDED.created_at_pinterest IS NOT NULL
+              AND EXCLUDED.created_at_pinterest IS DISTINCT FROM universal_master_pins.created_at_pinterest)
+          OR (NULLIF(TRIM(EXCLUDED.creation_method), '') IS NOT NULL
+              AND LOWER(TRIM(EXCLUDED.creation_method)) NOT IN ('pinterest_platform', 'unhydrated_stub')
+              AND EXCLUDED.creation_method IS DISTINCT FROM universal_master_pins.creation_method)
+          OR (NULLIF(EXCLUDED.metadata->>'deep_dna_checked_at', '') IS NOT NULL
+              AND EXCLUDED.metadata->>'deep_dna_checked_at' IS DISTINCT FROM universal_master_pins.metadata->>'deep_dna_checked_at')
+          OR (NULLIF(EXCLUDED.metadata->>'empty_annotation_retried_at', '') IS NOT NULL
+              AND EXCLUDED.metadata->>'empty_annotation_retried_at' IS DISTINCT FROM universal_master_pins.metadata->>'empty_annotation_retried_at')
+          OR (jsonb_typeof(EXCLUDED.metadata->'annotations_with_links') = 'array'
+              AND jsonb_array_length(EXCLUDED.metadata->'annotations_with_links') > 0
+              AND EXCLUDED.metadata->'annotations_with_links' IS DISTINCT FROM universal_master_pins.metadata->'annotations_with_links')
           OR (NULLIF(EXCLUDED.metadata->>'repin_backfill_checked_at', '') IS NOT NULL
               AND EXCLUDED.metadata->>'repin_backfill_checked_at' IS DISTINCT FROM universal_master_pins.metadata->>'repin_backfill_checked_at')
         RETURNING pin_id, (xmax = 0) AS is_insert

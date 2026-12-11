@@ -20,7 +20,6 @@ import {
   planSeedDedupAndReuse,
   buildMasterRecordFromRelatedCandidate
 } from '../../src/modules/related-pins/rule-evaluator.mjs';
-import { stageRelatedCandidatesToNewbornInbox } from '../../src/modules/related-pins/inbox-writer.mjs';
 import { normalizeRelatedPinEngineMode } from '../../src/modules/workspaces/settings-helpers.mjs';
 import { redactSecrets } from '../../src/http/security-and-response.mjs';
 import {
@@ -160,7 +159,7 @@ export async function fetchDueOwnedClusterSeeds(
         SELECT cpgs.workspace_id, 1 AS pri, cpgs.created_at
         FROM campaign_pin_graph_seeds cpgs
         JOIN keyword_folders kf ON kf.id = cpgs.folder_id AND kf.workspace_id = cpgs.workspace_id
-        WHERE cpgs.seed_pin_id = cs.pin_id
+        WHERE cpgs.seed_pin_id IN (cs.pin_id, 'seed:' || cs.pin_id)
           AND cpgs.status = 'crawled'
           AND ${activeCampaignFolderFilterSql(dbSql, 'kf')}
         UNION ALL
@@ -223,7 +222,10 @@ export async function fetchQueuedCampaignPinGraphSeeds(
   const effectiveShardTot = Math.max(1, Number(shardTotal) || 20);
   const safeLimit = Math.max(1, Math.min(500, Number(limit) || 100));
   const cleanPinIds = Array.isArray(pinIds) && pinIds.length > 0
-    ? pinIds.map((id) => String(id || '').trim()).filter(Boolean)
+    ? Array.from(new Set(pinIds.map((id) => String(id || '').trim().replace(/^seed:/i, '').trim()).filter(Boolean)))
+    : null;
+  const pinIdVariants = cleanPinIds && cleanPinIds.length > 0
+    ? Array.from(new Set(cleanPinIds.flatMap((id) => [id, `seed:${id}`])))
     : null;
   const cleanWorkspaceId = (workspaceId !== null && workspaceId !== undefined && Number.isInteger(Number(workspaceId)) && Number(workspaceId) > 0)
     ? Number(workspaceId)
@@ -232,32 +234,39 @@ export async function fetchQueuedCampaignPinGraphSeeds(
     ? Number(folderId)
     : null;
   const rows = await dbSql`
+    WITH normalized_seeds AS (
+      SELECT
+        cpgs.folder_id,
+        cpgs.workspace_id::int AS workspace_id,
+        REGEXP_REPLACE(COALESCE(cpgs.seed_pin_id, ''), '^seed:', '') AS pin_id,
+        cpgs.source_type,
+        cpgs.status,
+        cpgs.last_crawled_at,
+        cpgs.created_at,
+        kf.name AS folder_name,
+        kf.pin_graph_rules AS folder_pin_graph_rules,
+        ws.pin_graph_rules AS workspace_pin_graph_rules
+      FROM campaign_pin_graph_seeds cpgs
+      JOIN keyword_folders kf ON kf.id = cpgs.folder_id AND kf.workspace_id = cpgs.workspace_id
+      LEFT JOIN workspace_settings ws ON ws.workspace_id = cpgs.workspace_id
+      WHERE (${Boolean(includeAllStatuses)}::boolean = TRUE OR cpgs.status = 'queued')
+        AND ${activeCampaignFolderFilterSql(dbSql, 'kf')}
+        AND (${cleanWorkspaceId}::int IS NULL OR cpgs.workspace_id = ${cleanWorkspaceId}::int)
+        AND (${cleanFolderId}::int IS NULL OR cpgs.folder_id = ${cleanFolderId}::int)
+        AND (${pinIdVariants}::text[] IS NULL OR cpgs.seed_pin_id = ANY(${pinIdVariants}::text[]))
+    )
     SELECT
-      cpgs.folder_id,
-      cpgs.workspace_id::int AS workspace_id,
-      cpgs.seed_pin_id AS pin_id,
-      cpgs.source_type,
-      cpgs.status,
-      cpgs.last_crawled_at,
-      kf.name AS folder_name,
-      kf.pin_graph_rules AS folder_pin_graph_rules,
-      ws.pin_graph_rules AS workspace_pin_graph_rules
-    FROM campaign_pin_graph_seeds cpgs
-    JOIN keyword_folders kf ON kf.id = cpgs.folder_id AND kf.workspace_id = cpgs.workspace_id
-    LEFT JOIN workspace_settings ws ON ws.workspace_id = cpgs.workspace_id
-    WHERE (${Boolean(includeAllStatuses)}::boolean = TRUE OR cpgs.status = 'queued')
-      AND ${activeCampaignFolderFilterSql(dbSql, 'kf')}
-      AND (${cleanWorkspaceId}::int IS NULL OR cpgs.workspace_id = ${cleanWorkspaceId}::int)
-      AND (${cleanFolderId}::int IS NULL OR cpgs.folder_id = ${cleanFolderId}::int)
-      AND (${cleanPinIds}::text[] IS NULL OR cpgs.seed_pin_id = ANY(${cleanPinIds}::text[]))
-      AND (${shardIdx}::int IS NULL OR ${shardModSql(dbSql, 'cpgs.seed_pin_id', shardIdx ?? 0, effectiveShardTot)})
-    ORDER BY cpgs.created_at ASC, cpgs.seed_pin_id ASC
+      ns.folder_id, ns.workspace_id, ns.pin_id, ns.source_type, ns.status,
+      ns.last_crawled_at, ns.folder_name, ns.folder_pin_graph_rules, ns.workspace_pin_graph_rules
+    FROM normalized_seeds ns
+    WHERE (${shardIdx}::int IS NULL OR ${shardModSql(dbSql, 'ns.pin_id', shardIdx ?? 0, effectiveShardTot)})
+    ORDER BY ns.created_at ASC, ns.pin_id ASC
     LIMIT ${safeLimit};
   `;
   return (rows || []).map((r) => ({
     folder_id: Number(r.folder_id),
     workspace_id: parsePositiveWorkspaceId(r.workspace_id),
-    pin_id: String(r.pin_id),
+    pin_id: String(r.pin_id || '').trim().replace(/^seed:/i, '').trim(),
     label: r.folder_name ? `Campaign: ${r.folder_name}` : 'Campaign Pin Graph Seed',
     source_type: String(r.source_type || 'manual'),
     status: String(r.status || 'queued'),
@@ -286,9 +295,10 @@ export async function markCampaignPinGraphSeedStatus(dbSql, {
   const wid = (workspaceId !== null && workspaceId !== undefined && Number.isInteger(Number(workspaceId)) && Number(workspaceId) > 0)
     ? Number(workspaceId)
     : null;
-  const pid = String(seedPinId || '').trim();
+  const pid = String(seedPinId || '').trim().replace(/^seed:/i, '').trim();
   const safeStatus = ['queued', 'crawled', 'failed'].includes(String(status)) ? String(status) : 'failed';
   if (!dbSql || typeof dbSql !== 'function' || !fid || !pid) return false;
+  const prefixedPid = `seed:${pid}`;
   const crawledAt = lastCrawledAt ? new Date(lastCrawledAt).toISOString() : null;
   if (preserveExistingTimestamp || crawledAt) {
     await dbSql`
@@ -299,7 +309,7 @@ export async function markCampaignPinGraphSeedStatus(dbSql, {
             ELSE cpgs.last_crawled_at
           END
       WHERE cpgs.folder_id = ${fid}
-        AND cpgs.seed_pin_id = ${pid}
+        AND cpgs.seed_pin_id IN (${pid}, ${prefixedPid})
         AND (${wid}::int IS NULL OR cpgs.workspace_id = ${wid}::int);
     `;
     return true;
@@ -309,17 +319,17 @@ export async function markCampaignPinGraphSeedStatus(dbSql, {
     SET status = ${safeStatus},
         last_crawled_at = CASE WHEN ${safeStatus} = 'crawled' THEN NOW() ELSE cpgs.last_crawled_at END
     WHERE cpgs.folder_id = ${fid}
-      AND cpgs.seed_pin_id = ${pid}
+      AND cpgs.seed_pin_id IN (${pid}, ${prefixedPid})
       AND (${wid}::int IS NULL OR cpgs.workspace_id = ${wid}::int);
   `;
   return true;
 }
 
 /**
- * Unconditionally enrolls qualifying Related Pins for a crawled Campaign seed into
- * `campaign_tracked_pins` (`source_type = 'related'`) inside `runInTx` via UMP-first
- * `ingestPinsBatch` + `enrollCampaignTrackedPinsTx`, permanently respecting
- * `workspace_newborn_pins.stage = 'discarded'` (decoupled from `auto_trigger_enabled`).
+ * Unconditionally enrolls qualifying Related Pins for a crawled Campaign seed directly into
+ * `campaign_tracked_pins` (`source_type = 'related'`, `is_active = TRUE`) inside `runInTx` via
+ * UMP-first `ingestPinsBatch` + `enrollCampaignTrackedPinsTx`, permanently respecting BOTH
+ * `workspace_newborn_pins.stage = 'discarded'` AND deactivated `campaign_tracked_pins (is_active = FALSE)`.
  */
 export async function recordCampaignRelatedPins(dbSql, {
   folderId,
@@ -331,13 +341,11 @@ export async function recordCampaignRelatedPins(dbSql, {
 } = {}) {
   const fid = Number(folderId);
   const wid = parsePositiveWorkspaceId(workspaceId);
-  const seedId = String(seedPinId || '').trim();
+  const seedId = String(seedPinId || '').trim().replace(/^seed:/i, '').trim();
   if (!dbSql || typeof dbSql !== 'function' || !fid || wid === null || !seedId) {
     return { tracked: 0, skippedReason: 'invalid_args' };
   }
-  const merged = mergeCampaignPinGraphRules(workspaceRules || {}, rules);
-  const hasAgeRule = workspaceRules !== undefined || (rules && rules.max_pin_age_days !== undefined);
-  const evalRules = hasAgeRule ? merged : { ...merged, max_pin_age_days: 0 };
+  const evalRules = mergeCampaignPinGraphRules(workspaceRules || {}, rules);
 
   const matchedByPin = new Map();
   for (const cand of (Array.isArray(candidates) ? candidates : [])) {
@@ -352,14 +360,21 @@ export async function recordCampaignRelatedPins(dbSql, {
     return { tracked: 0, skippedReason: 'no_matching_candidates' };
   }
 
-  const sourceRef = `seed:${seedId}`;
+  const sourceRef = seedId;
   const tracked = await runInTx(dbSql, async (tx) => {
     const discardedRows = await tx`
       SELECT pin_id
       FROM workspace_newborn_pins
       WHERE workspace_id = ${wid}
         AND pin_id = ANY(${matchingIds}::text[])
-        AND stage = 'discarded';
+        AND stage = 'discarded'
+      UNION
+      SELECT pin_id
+      FROM campaign_tracked_pins
+      WHERE workspace_id = ${wid}
+        AND folder_id = ${fid}
+        AND pin_id = ANY(${matchingIds}::text[])
+        AND is_active = FALSE;
     `;
     const discardedSet = new Set((Array.isArray(discardedRows) ? discardedRows : []).map((r) => String(r?.pin_id || '').trim()));
     const activeIds = matchingIds.filter((pid) => !discardedSet.has(pid));
@@ -424,18 +439,6 @@ export async function evaluateSeedDedupBeforeCrawl(dbSql, seed, { forceRecrawl =
         continue;
       }
       if (plan.fresh_seeds_to_reuse.length > 0) {
-        if (Array.isArray(plan.reused_edges) && plan.reused_edges.length > 0) {
-          await stageRelatedCandidatesToNewbornInbox(dbSql, {
-            workspaceId: linkWid,
-            folderId: link.folder_id,
-            seedPinId: String(link.pin_id || seed.pin_id),
-            seedQuery: link.label || seed.label || null,
-            candidates: plan.reused_edges,
-            rules: link.folder_pin_graph_rules || link.pin_graph_rules || {},
-            workspaceRules: link.workspace_pin_graph_rules || {},
-            nowMs
-          });
-        }
         if (!stampedWatchlistWids.has(linkWid)) {
           stampedWatchlistWids.add(linkWid);
           await stampWatchlistPinLastSwept(dbSql, linkWid, link.pin_id || seed.pin_id);

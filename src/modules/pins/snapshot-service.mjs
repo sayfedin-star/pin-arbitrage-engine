@@ -103,30 +103,41 @@ export async function reconcilePinMetricsAfterSnapshotDelete({ sql, pinId }) {
     let newSaveVel = null;
     let newRepinVel = null;
     if (i > 0) {
-      let prev = null;
+      let prevSave = null;
       for (let j = i - 1; j >= 0; j--) {
         if (chrono[j].save_count !== null) {
-          prev = chrono[j];
+          prevSave = chrono[j];
           break;
         }
       }
-      if (prev) {
-        const prevDateStr = toDateKey(prev.recorded_date);
+      let prevRepin = null;
+      for (let j = i - 1; j >= 0; j--) {
+        if (chrono[j].repin_count !== null) {
+          prevRepin = chrono[j];
+          break;
+        }
+      }
+      if (prevSave && curr.save_count !== null) {
+        const prevDateStr = toDateKey(prevSave.recorded_date);
         const daysDiff = Math.max(1, Math.round((new Date(currDateStr) - new Date(prevDateStr)) / 86400000));
+        const curSavesNum = Number(curr.save_count);
+        const prevSavesNum = Number(prevSave.save_count);
         const jumpOpts = {
-          prevIsHydrated: Boolean(prev.is_hydrated),
+          prevIsHydrated: Boolean(prevSave.is_hydrated),
           elapsedDays: daysDiff,
-          pinCreatedAt: curr.created_at_pinterest || prev.created_at_pinterest || sharedCreatedAt
+          pinCreatedAt: curr.created_at_pinterest || prevSave.created_at_pinterest || sharedCreatedAt
         };
-        const isSaveJump = curr.save_count !== null && detectHydrationJump(prev, curr, jumpOpts);
-        if (curr.save_count !== null) {
+        if (curSavesNum === 10000001 || (prevSavesNum === 10000001 && curSavesNum > 10000001)) {
+          newSaveVel = 0;
+        } else {
+          const isSaveJump = detectHydrationJump(prevSave, curr, jumpOpts);
           newSaveVel = isSaveJump
             ? 0
             : calculateDailyVelocity({
-                currentSaves: Number(curr.save_count),
-                baselineSaves: Number(prev.save_count),
+                currentSaves: curSavesNum,
+                baselineSaves: prevSavesNum,
                 currentRepins: Number(curr.repin_count ?? 0),
-                baselineRepins: Number(prev.repin_count ?? 0),
+                baselineRepins: Number(prevSave.repin_count ?? 0),
                 prevIsHydrated: jumpOpts.prevIsHydrated,
                 pinCreatedAt: jumpOpts.pinCreatedAt,
                 currentDate: currDateStr,
@@ -134,13 +145,26 @@ export async function reconcilePinMetricsAfterSnapshotDelete({ sql, pinId }) {
                 maxCap: 25000
               });
         }
-        if (curr.repin_count !== null && prev.repin_count !== null) {
-          if (isSaveJump || isRepinHydrationJump(prev, curr, jumpOpts)) {
-            newRepinVel = 0;
-          } else {
-            const repinsDiff = Math.max(0, Number(curr.repin_count) - Number(prev.repin_count));
-            newRepinVel = Math.min(25000, Math.round((repinsDiff / daysDiff) * 100) / 100);
-          }
+      }
+      if (prevRepin && curr.repin_count !== null) {
+        const prevRepinDateStr = toDateKey(prevRepin.recorded_date);
+        const repinDaysDiff = Math.max(1, Math.round((new Date(currDateStr) - new Date(prevRepinDateStr)) / 86400000));
+        const curRepinsNum = Number(curr.repin_count);
+        const prevRepinsNum = Number(prevRepin.repin_count);
+        const repinJumpOpts = {
+          prevIsHydrated: Boolean(prevRepin.is_hydrated),
+          elapsedDays: repinDaysDiff,
+          pinCreatedAt: curr.created_at_pinterest || prevRepin.created_at_pinterest || sharedCreatedAt
+        };
+        if (
+          curRepinsNum === 10000001 ||
+          (prevRepinsNum === 10000001 && curRepinsNum > 10000001) ||
+          isRepinHydrationJump(prevRepin, curr, repinJumpOpts)
+        ) {
+          newRepinVel = 0;
+        } else {
+          const repinsDiff = Math.max(0, curRepinsNum - prevRepinsNum);
+          newRepinVel = Math.min(25000, Math.round((repinsDiff / repinDaysDiff) * 100) / 100);
         }
       }
     }

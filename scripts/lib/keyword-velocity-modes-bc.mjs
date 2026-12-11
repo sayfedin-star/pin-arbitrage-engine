@@ -8,6 +8,7 @@
 import fs from 'node:fs';
 import crypto from 'node:crypto';
 import { withDbRetry } from '../../src/db/client.mjs';
+import { isFatalPgSqlError } from '../../src/db/retry.mjs';
 import { sleep } from '../../src/core/pinterest/index.mjs';
 import { shardModSql } from '../../src/lib/sql-guards.mjs';
 import { Semaphore } from '../../src/utils.mjs';
@@ -21,6 +22,7 @@ import {
   runPhase1ASerpHarvestForKeyword
 } from './keyword-velocity-db.mjs';
 import { flushToUnifiedPostgres } from './keyword-velocity-flush.mjs';
+import { getWorkspaceSettings } from '../../src/modules/workspaces/context.mjs';
 import { redactSecrets } from '../../src/http/security-and-response.mjs';
 import { redactFolder, redactText } from '../../src/lib/ci-redaction.mjs';
 
@@ -53,7 +55,7 @@ export async function runFolderPinPartitionMode({ sql, signal = null, cfg }) {
     workerIndex, workerTotal, folderIdInput: fid, workspaceIdInput,
     rawTargetKeyword = '', keywordIdsInput = [], allKeywordIdsInput = [], allSerpKeywordIdsInput = [],
     scopedKeywordsEnv = false,
-    crawlScope, cookie, stepSummaryPath, explicitMaxSerpPins, maxCatalogInspect, enableSerpHarvest
+    cookie, stepSummaryPath, explicitMaxSerpPins, maxCatalogInspect, enableSerpHarvest
   } = cfg;
 
   if (!fid) {
@@ -236,7 +238,6 @@ export async function runFolderPinPartitionMode({ sql, signal = null, cfg }) {
 
   const phase1bSql = sql?.noRetry || sql;
   const phase1bRetryOpts = { maxRetries: 2, baseDelayMs: 1500, maxDelayMs: 6000, retryOnStatementTimeout: true };
-  const isOnlyActive = crawlScope === 'active_serp';
 
   let allPins = await withDbRetry(() => phase1bSql`
     WITH folder_ksp AS (
@@ -255,7 +256,6 @@ export async function runFolderPinPartitionMode({ sql, signal = null, cfg }) {
         AND ksp.pin_id IS NOT NULL AND ksp.pin_id <> ''
         AND (${targetKeywordsList.length === 0}::boolean OR LOWER(tk.keyword) = ANY(${targetKeywordsList}))
         AND (${targetKeywordsList.length > 0 || scopedKeywordIds.length === 0}::boolean OR ksp.keyword_id = ANY(${scopedKeywordIds}))
-        AND (${isOnlyActive}::boolean = FALSE OR ksp.is_displaced = FALSE)
         AND ${shardModSql(phase1bSql, 'ksp.pin_id', workerIndex, workerTotal)}
         AND NOT EXISTS (SELECT 1 FROM keyword_ignored_pins kip WHERE kip.workspace_id = kfi.workspace_id AND kip.keyword_id = ksp.keyword_id AND kip.pin_id = ksp.pin_id)
     ),
@@ -322,7 +322,18 @@ export async function runFolderPinPartitionMode({ sql, signal = null, cfg }) {
   }
   const folderContext = { is_synthetic_context: true, folder_id: fid, workspace_id: effectiveFolderWid, keyword: folderRow.name, all_keyword_ids: Array.from(folderKeywordIdSet), id: null };
 
-  const enrichedList = await inspectPinsConcurrently(myPins, folderContext, `Folder Slice ${workerIndex + 1}/${workerTotal}`, { signal });
+  const wsSettingsC = effectiveFolderWid
+    ? await getWorkspaceSettings(sql, effectiveFolderWid).catch((err) => {
+        if (isFatalPgSqlError(err)) throw err;
+        console.warn(`[Mode C] Workspace ${effectiveFolderWid} settings lookup warning:`, redactSecrets(err?.message || String(err)));
+        return null;
+      })
+    : null;
+  const enrichedList = await inspectPinsConcurrently(myPins, folderContext, `Folder Slice ${workerIndex + 1}/${workerTotal}`, {
+    signal,
+    emptyAnnotationRetryEnabled: wsSettingsC?.empty_annotation_retry_enabled ?? true,
+    emptyAnnotationRetryDays: wsSettingsC?.empty_annotation_retry_days ?? 7
+  });
   const unifiedDbSynced = await flushToUnifiedPostgres(buildUnifiedSyncList(myPins, enrichedList), folderContext, signal, { sql, workspaceId: effectiveFolderWid });
   console.log(`\n✅ Slice ${workerIndex + 1}/${workerTotal} Complete: Inspected ${enrichedList.length} pins | Flushed ${unifiedDbSynced} chunk(s) to Unified PostgreSQL.`);
 

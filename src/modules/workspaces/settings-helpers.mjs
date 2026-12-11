@@ -22,6 +22,7 @@ export const VALID_TAXONOMY_ANNOTATION_COOLDOWN_DAYS = Object.freeze([14, 30, 60
 export const VALID_TAXONOMY_UNMAPPED_RETRY_DAYS = Object.freeze([14, 30, 60, 90]);
 export const VALID_TAXONOMY_MIN_ANNOTATION_PINS = Object.freeze([1, 2, 3, 5]);
 export const VALID_RELATED_PIN_ENGINE_MODES = Object.freeze(['seo_pure', 'personalized', 'both']);
+const VALID_EMPTY_ANNOTATION_RETRY_DAYS = Object.freeze([3, 7, 10, 14]);
 
 export const EXTRACTION_TARGET_BOUNDS = Object.freeze({
   search: Object.freeze({ min: 10, max: 1000 }),
@@ -48,6 +49,8 @@ export const DEFAULT_WORKSPACE_SETTINGS = Object.freeze({
   taxonomy_interactive_sync_limit: 5000,
   taxonomy_min_annotation_pins: 1,
   taxonomy_scope_include_related: true,
+  empty_annotation_retry_enabled: true,
+  empty_annotation_retry_days: 7,
   watchlist_daily_metrics_enabled: true,
   watchlist_full_sweep_enabled: true,
   watchlist_sweep_interval_days: 7,
@@ -66,7 +69,7 @@ export const DEFAULT_WORKSPACE_SETTINGS = Object.freeze({
     min_saves: 100,
     min_repins: 1500,
     max_pin_age_days: 30,
-    match_mode: 'any',
+    match_mode: 'all',
     linkless_only: false,
     max_pages: 20,
     seed_dedup_days: 14,
@@ -259,6 +262,117 @@ export function normalizeTaxonomyScopeIncludeRelated(raw, fallback = true, { str
   return raw;
 }
 
+export function normalizeEmptyAnnotationRetryEnabled(raw, fallback = true, { strict = false } = {}) {
+  const safeFallback = typeof fallback === 'boolean' ? fallback : true;
+  if (raw === undefined) return safeFallback;
+  if (typeof raw !== 'boolean') {
+    if (strict) {
+      throw Object.assign(
+        new Error('empty_annotation_retry_enabled must be a boolean.'),
+        { status: 400, statusCode: 400 }
+      );
+    }
+    return safeFallback;
+  }
+  return raw;
+}
+
+export function normalizeEmptyAnnotationRetryDays(raw, fallback = 7, opts = {}) {
+  return normalizeDiscreteInt(raw, fallback, VALID_EMPTY_ANNOTATION_RETRY_DAYS, 'empty_annotation_retry_days', opts);
+}
+
+/**
+ * Evaluates whether a numeric pin's Stage-1 zero-cookie `PinResource` annotation check is
+ * satisfied under the workspace's 7-Day Empty-Annotation Retry policy (Zero-DDL JSONB settings).
+ * - Pins with >= 1 annotation are always satisfied (never re-fetched).
+ * - Never-checked pins (`deep_dna_checked_at` missing) are NOT satisfied -> run Stage 1 once.
+ * - 0-annotation pins retry ONCE after `retryDays` when `enabled === true` and
+ *   `empty_annotation_retried_at` is absent, and NEVER daily.
+ */
+export function isStage1AnnotationCheckSatisfied(metaOrPin, opts) {
+  const isUnifiedBag = opts === undefined &&
+    metaOrPin &&
+    typeof metaOrPin === 'object' &&
+    !(metaOrPin instanceof Date) &&
+    (
+      'visualAnnotations' in metaOrPin ||
+      'hasAnnotations' in metaOrPin ||
+      'retryEnabled' in metaOrPin ||
+      'retryDays' in metaOrPin ||
+      'deepDnaCheckedAt' in metaOrPin ||
+      'emptyAnnotationRetriedAt' in metaOrPin ||
+      'nowMs' in metaOrPin
+    );
+
+  const cfg = isUnifiedBag ? metaOrPin : (opts && typeof opts === 'object' ? opts : {});
+  const srcObj = isUnifiedBag
+    ? (metaOrPin.metadata && typeof metaOrPin.metadata === 'object' ? metaOrPin.metadata : metaOrPin)
+    : metaOrPin;
+  const meta = (srcObj && typeof srcObj === 'object' && !(srcObj instanceof Date))
+    ? (srcObj.metadata && typeof srcObj.metadata === 'object' ? srcObj.metadata : srcObj)
+    : null;
+
+  const rawAnnotations = cfg.visualAnnotations ?? (metaOrPin && typeof metaOrPin === 'object' ? metaOrPin.visual_annotations : null);
+  const hasAnnotations = cfg.hasAnnotations !== undefined
+    ? Boolean(cfg.hasAnnotations)
+    : (Array.isArray(rawAnnotations) && rawAnnotations.length > 0);
+  if (hasAnnotations) return true;
+
+  const rawChecked = cfg.deepDnaCheckedAt
+    ?? (metaOrPin && typeof metaOrPin === 'object' ? metaOrPin.deep_dna_checked_at : null)
+    ?? (meta ? meta.deep_dna_checked_at : null)
+    ?? (typeof metaOrPin === 'string' || typeof metaOrPin === 'number' || metaOrPin instanceof Date ? metaOrPin : null);
+  if (!rawChecked) return false;
+  const checkedMs = rawChecked instanceof Date
+    ? rawChecked.getTime()
+    : (typeof rawChecked === 'number' ? rawChecked : Date.parse(String(rawChecked)));
+  if (!Number.isFinite(checkedMs) || checkedMs <= 0) return false;
+
+  const retryEnabled = normalizeEmptyAnnotationRetryEnabled(cfg.retryEnabled ?? cfg.enabled, true);
+  if (!retryEnabled) return true;
+
+  const rawRetried = cfg.emptyAnnotationRetriedAt
+    ?? (metaOrPin && typeof metaOrPin === 'object' ? metaOrPin.empty_annotation_retried_at : null)
+    ?? (meta ? meta.empty_annotation_retried_at : null)
+    ?? null;
+  if (rawRetried) {
+    const retriedMs = rawRetried instanceof Date ? rawRetried.getTime() : Date.parse(String(rawRetried));
+    if (Number.isFinite(retriedMs) && retriedMs > 0) return true;
+  }
+
+  const nowMs = Number.isFinite(Number(cfg.nowMs)) ? Number(cfg.nowMs) : Date.now();
+  const windowMs = normalizeEmptyAnnotationRetryDays(cfg.retryDays, 7) * 86_400_000;
+  const elapsed = nowMs - checkedMs;
+  return elapsed >= 0 && elapsed < windowMs;
+}
+
+/**
+ * Builds the canonical Stage-1 `deep_dna_checked_at` / `empty_annotation_retried_at` metadata
+ * patch ONLY when zero-cookie `PinResource` actually executed and returned a valid pin response.
+ */
+export function buildStage1DeepDnaMetaPatch({
+  pinResourceChecked = false,
+  hadAnnotations = false,
+  prevDeepDnaCheckedAt = null,
+  prevEmptyAnnotationRetriedAt = null,
+  nowIso = new Date().toISOString()
+} = {}) {
+  if (!pinResourceChecked) {
+    return {
+      ...(prevDeepDnaCheckedAt ? { deep_dna_checked_at: prevDeepDnaCheckedAt } : {}),
+      ...(prevEmptyAnnotationRetriedAt ? { empty_annotation_retried_at: prevEmptyAnnotationRetriedAt } : {})
+    };
+  }
+  const isOneTimeEmptyRetry = Boolean(!hadAnnotations && prevDeepDnaCheckedAt);
+  const retriedAt = isOneTimeEmptyRetry
+    ? (prevEmptyAnnotationRetriedAt || nowIso)
+    : (prevEmptyAnnotationRetriedAt || null);
+  return {
+    deep_dna_checked_at: nowIso,
+    ...(retriedAt ? { empty_annotation_retried_at: retriedAt } : {})
+  };
+}
+
 export function normalizeExtractionTargets(raw = {}, base = DEFAULT_WORKSPACE_SETTINGS.extraction_targets) {
   const src = (raw && typeof raw === 'object' && !Array.isArray(raw)) ? raw : {};
   const fallback = (base && typeof base === 'object') ? base : DEFAULT_WORKSPACE_SETTINGS.extraction_targets;
@@ -309,8 +423,8 @@ export function normalizePinGraphRules(raw = {}, base = DEFAULT_WORKSPACE_SETTIN
   const linklessOnly = typeof src.linkless_only === 'boolean'
     ? src.linkless_only
     : (typeof fallback.linkless_only === 'boolean' ? fallback.linkless_only : false);
-  const rawMatchMode = String(src.match_mode ?? fallback.match_mode ?? 'any').trim().toLowerCase();
-  const matchMode = rawMatchMode === 'all' ? 'all' : 'any';
+  const rawMatchMode = String(src.match_mode ?? fallback.match_mode ?? 'all').trim().toLowerCase();
+  const matchMode = rawMatchMode === 'any' ? 'any' : 'all';
   const engineMode = normalizeRelatedPinEngineMode(src.engine_mode, fallback.engine_mode ?? 'seo_pure');
 
   return {

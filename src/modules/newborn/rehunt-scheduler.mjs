@@ -17,6 +17,7 @@ import {
   parsePositiveWorkspaceId
 } from '../workspaces/context.mjs';
 import { validateNewbornPreflightSurfaces } from './preflight-surfaces.mjs';
+import { planNewbornFleetShards } from './fleet-work-units.mjs';
 import { createFleetBackedNewbornRun } from './run-queue-fleet.mjs';
 import { reapStaleNewbornRuns } from './run-queue-state.mjs';
 import { enqueueNewbornRun } from './run-queue.mjs';
@@ -143,8 +144,6 @@ export async function triggerDueNewbornRehunts(sql, {
       fromDate: new Date(nowMs),
       staggerKey: fid
     });
-    const scheduledShards = Math.min(2, dueKeywords.length);
-
     const scheduledOverrides = {
       discovery: {
         max_queries_per_run: Math.max(25, dueKeywords.length),
@@ -161,6 +160,13 @@ export async function triggerDueNewbornRehunts(sql, {
         snowball: { enabled: false, max_hops: 0 }
       }
     };
+    const scheduledShards = planNewbornFleetShards({
+      runType: 'scheduled_rehunt',
+      keywords: dueKeywords,
+      settingsOverrides: scheduledOverrides,
+      requestedShards: null,
+      maxShards: 20
+    }).effectiveShards;
 
     if (dryRun) {
       const preflight = await validateNewbornPreflightSurfaces(sql, {
@@ -391,9 +397,9 @@ export async function triggerManualFolderNewbornHunt(sql, {
     };
   }
 
-  const requestedShards = Number.isFinite(Number(shards)) && Number(shards) > 0
+  const requestedShards = (shards !== null && shards !== undefined && shards !== '' && Number.isFinite(Number(shards)) && Number(shards) > 0)
     ? Math.min(20, Math.max(1, Math.round(Number(shards))))
-    : Math.min(20, Math.max(1, Math.min(targetKeywords.length, 6)));
+    : null;
 
   const fleetRes = await createFleetBackedNewbornRun(sql, {
     runType: 'discovery',
