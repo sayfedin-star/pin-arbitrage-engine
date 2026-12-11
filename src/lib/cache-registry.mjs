@@ -214,6 +214,7 @@ export function invalidateWorkspaceCaches(
   const kid = parsePositiveInt(keywordId);
   const pid = pinId !== null && pinId !== undefined && String(pinId).trim() ? String(pinId).trim() : null;
   const scopeSet = normalizeScopeSet(scopes);
+  const epochScopes = scopeSet ? new Set(scopeSet) : null;
   const evicted = [];
 
   for (const entry of workspaceCacheRegistry.values()) {
@@ -221,9 +222,10 @@ export function invalidateWorkspaceCaches(
     if (wid === null) evictEntireCache(entry.cache);
     else evictWorkspaceEntry(entry, { wid, fid, kid, pid });
     evicted.push(entry.name);
+    if (epochScopes && entry.scope) epochScopes.add(entry.scope);
   }
 
-  bumpWorkspaceScopeEpoch(wid, scopeSet);
+  bumpWorkspaceScopeEpoch(wid, epochScopes);
 
   return { workspace_id: wid, global: wid === null, evicted_caches: evicted };
 }

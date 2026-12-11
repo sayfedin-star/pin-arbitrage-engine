@@ -18,10 +18,11 @@ const parsePositiveInt = (val) => parseStrictPositiveInt(val, { allowLeadingZero
 
 let globalAllEpoch = 0;
 let globalAnyEpoch = 0;
-const globalScopeEpochs = new Map();
-const workspaceAllEpochs = new Map();
-const workspaceAnyEpochs = new Map();
-const workspaceScopeEpochs = new Map();
+let workspaceScopeEvictedFloor = 0;
+const globalScopeBucket = { counts: new Map(), evictedFloor: 0 };
+const workspaceAllBucket = { counts: new Map(), evictedFloor: 0 };
+const workspaceAnyBucket = { counts: new Map(), evictedFloor: 0 };
+const workspaceScopeBuckets = new Map();
 
 function normalizeSingleScope(raw) {
   const clean = String(raw || '').trim().toLowerCase().slice(0, 64);
@@ -46,23 +47,44 @@ function parseScopeList(scopes) {
   return norm.size > 0 ? norm : null;
 }
 
-function incrementCounter(map, key, maxEntries) {
-  if (!map.has(key) && map.size >= maxEntries) map.delete(map.keys().next().value);
-  const next = (map.get(key) || 0) + 1;
-  map.set(key, next);
+function readCounter(bucket, key, externalFloor = 0) {
+  const baseFloor = bucket ? Math.max(bucket.evictedFloor, externalFloor) : externalFloor;
+  if (!bucket) return baseFloor;
+  return Math.max(bucket.counts.get(key) || 0, baseFloor);
+}
+
+function incrementCounter(bucket, key, maxEntries, externalFloor = 0) {
+  if (!bucket.counts.has(key) && bucket.counts.size >= maxEntries) {
+    const oldestKey = bucket.counts.keys().next().value;
+    const oldestVal = bucket.counts.get(oldestKey) || 0;
+    if (oldestVal > bucket.evictedFloor) bucket.evictedFloor = oldestVal;
+    bucket.counts.delete(oldestKey);
+  }
+  const baseFloor = Math.max(bucket.evictedFloor, externalFloor);
+  const next = Math.max(bucket.counts.get(key) || 0, baseFloor) + 1;
+  bucket.counts.set(key, next);
   return next;
 }
 
-function getOrCreateWorkspaceScopeMap(wid) {
-  let map = workspaceScopeEpochs.get(wid);
-  if (!map) {
-    if (workspaceScopeEpochs.size >= MAX_TRACKED_WORKSPACES) {
-      workspaceScopeEpochs.delete(workspaceScopeEpochs.keys().next().value);
+function getOrCreateWorkspaceScopeBucket(wid) {
+  let bucket = workspaceScopeBuckets.get(wid);
+  if (!bucket) {
+    if (workspaceScopeBuckets.size >= MAX_TRACKED_WORKSPACES) {
+      const oldestWid = workspaceScopeBuckets.keys().next().value;
+      const oldestBucket = workspaceScopeBuckets.get(oldestWid);
+      let maxVal = oldestBucket?.evictedFloor || 0;
+      if (oldestBucket) {
+        for (const val of oldestBucket.counts.values()) {
+          if (val > maxVal) maxVal = val;
+        }
+      }
+      if (maxVal > workspaceScopeEvictedFloor) workspaceScopeEvictedFloor = maxVal;
+      workspaceScopeBuckets.delete(oldestWid);
     }
-    map = new Map();
-    workspaceScopeEpochs.set(wid, map);
+    bucket = { counts: new Map(), evictedFloor: workspaceScopeEvictedFloor };
+    workspaceScopeBuckets.set(wid, bucket);
   }
-  return map;
+  return bucket;
 }
 
 export function bumpWorkspaceScopeEpoch(workspaceId = null, scopes = null) {
@@ -72,13 +94,15 @@ export function bumpWorkspaceScopeEpoch(workspaceId = null, scopes = null) {
   if (wid === null) {
     globalAnyEpoch += 1;
     if (scopeSet === null) globalAllEpoch += 1;
-    else for (const scope of scopeSet) incrementCounter(globalScopeEpochs, scope, MAX_SCOPES_PER_BUCKET);
+    else for (const scope of scopeSet) incrementCounter(globalScopeBucket, scope, MAX_SCOPES_PER_BUCKET);
   } else {
-    incrementCounter(workspaceAnyEpochs, wid, MAX_TRACKED_WORKSPACES);
-    if (scopeSet === null) incrementCounter(workspaceAllEpochs, wid, MAX_TRACKED_WORKSPACES);
+    incrementCounter(workspaceAnyBucket, wid, MAX_TRACKED_WORKSPACES);
+    if (scopeSet === null) incrementCounter(workspaceAllBucket, wid, MAX_TRACKED_WORKSPACES);
     else {
-      const scopeMap = getOrCreateWorkspaceScopeMap(wid);
-      for (const scope of scopeSet) incrementCounter(scopeMap, scope, MAX_SCOPES_PER_BUCKET);
+      const scopeBucket = getOrCreateWorkspaceScopeBucket(wid);
+      for (const scope of scopeSet) {
+        incrementCounter(scopeBucket, scope, MAX_SCOPES_PER_BUCKET, workspaceScopeEvictedFloor);
+      }
     }
   }
 
@@ -89,20 +113,21 @@ export function getWorkspaceScopeEpoch(workspaceId = null, scope = 'all') {
   const wid = parsePositiveInt(workspaceId);
   const cleanScope = normalizeSingleScope(scope);
   if (cleanScope === null) {
-    return (wid !== null ? (workspaceAnyEpochs.get(wid) || 0) : 0) + globalAnyEpoch;
+    return (wid !== null ? readCounter(workspaceAnyBucket, wid) : 0) + globalAnyEpoch;
   }
   const wsPart = wid !== null
-    ? (workspaceScopeEpochs.get(wid)?.get(cleanScope) || 0) + (workspaceAllEpochs.get(wid) || 0)
+    ? readCounter(workspaceScopeBuckets.get(wid), cleanScope, workspaceScopeEvictedFloor)
+      + readCounter(workspaceAllBucket, wid)
     : 0;
-  return wsPart + (globalScopeEpochs.get(cleanScope) || 0) + globalAllEpoch;
+  return wsPart + readCounter(globalScopeBucket, cleanScope) + globalAllEpoch;
 }
 
 export function getCacheEpochSnapshot(workspaceId = null) {
   const wid = parsePositiveInt(workspaceId);
   const scopeNames = new Set(CANONICAL_CACHE_SCOPES);
-  for (const s of globalScopeEpochs.keys()) scopeNames.add(s);
-  const wsMap = wid !== null ? workspaceScopeEpochs.get(wid) : null;
-  if (wsMap) for (const s of wsMap.keys()) scopeNames.add(s);
+  for (const s of globalScopeBucket.counts.keys()) scopeNames.add(s);
+  const wsBucket = wid !== null ? workspaceScopeBuckets.get(wid) : null;
+  if (wsBucket) for (const s of wsBucket.counts.keys()) scopeNames.add(s);
   const scopes = {};
   for (const s of scopeNames) scopes[s] = getWorkspaceScopeEpoch(wid, s);
   return {
@@ -116,8 +141,12 @@ export function getCacheEpochSnapshot(workspaceId = null) {
 export function _resetCacheEpochsForTest() {
   globalAllEpoch = 0;
   globalAnyEpoch = 0;
-  globalScopeEpochs.clear();
-  workspaceAllEpochs.clear();
-  workspaceAnyEpochs.clear();
-  workspaceScopeEpochs.clear();
+  workspaceScopeEvictedFloor = 0;
+  globalScopeBucket.counts.clear();
+  globalScopeBucket.evictedFloor = 0;
+  workspaceAllBucket.counts.clear();
+  workspaceAllBucket.evictedFloor = 0;
+  workspaceAnyBucket.counts.clear();
+  workspaceAnyBucket.evictedFloor = 0;
+  workspaceScopeBuckets.clear();
 }

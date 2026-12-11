@@ -1,7 +1,7 @@
 /**
  * Post-Crawl Fan-Out Notification Interface (`src/modules/fanout/post-crawl-fanout.mjs`)
  *
- * Layer L4a Leaf (`< 160 LOC`, 0 SCCs) importing ONLY `validators.mjs`, `cache-registry.mjs`,
+ * Layer L4a Leaf (`< 250 LOC`, 0 SCCs) importing ONLY `validators.mjs`, `cache-registry.mjs`,
  * and `security-and-response.mjs`. Wave 1.2 extends `executePostCrawlFanout` with 20s coalescing.
  */
 
@@ -41,23 +41,30 @@ function flushAffectedCachesSync({ workspaceId, folderId, keywordId, scopes }) {
   return getCacheEpochSnapshot(workspaceId);
 }
 
-async function resolveFanoutWorkspaceId({ sql, workspaceId, folderId, keywordId }) {
+async function resolveFanoutWorkspaceIds({ sql, workspaceId, folderId, keywordId }) {
   const explicit = parsePosInt(workspaceId);
-  if (explicit !== null) return explicit;
-  if (typeof sql !== 'function') return null;
-  try {
-    if (folderId !== null) {
-      const [row] = await sql`SELECT workspace_id FROM keyword_folders WHERE id = ${folderId} LIMIT 1;`;
-      const resolved = parsePosInt(row?.workspace_id);
-      if (resolved !== null) return resolved;
+  if (explicit !== null) return [explicit];
+  if (typeof sql !== 'function') return [];
+  const resolved = new Set();
+  if (folderId !== null) {
+    const rows = await sql`SELECT workspace_id FROM keyword_folders WHERE id = ${folderId} LIMIT 1;`;
+    if (rows && typeof rows[Symbol.iterator] === 'function') {
+      for (const row of rows) {
+        const wid = parsePosInt(row?.workspace_id);
+        if (wid !== null) resolved.add(wid);
+      }
     }
-    if (keywordId !== null) {
-      const [row] = await sql`SELECT workspace_id FROM workspace_keywords WHERE keyword_id = ${keywordId} LIMIT 1;`;
-      const resolved = parsePosInt(row?.workspace_id);
-      if (resolved !== null) return resolved;
+  }
+  if (keywordId !== null) {
+    const rows = await sql`SELECT DISTINCT workspace_id FROM workspace_keywords WHERE keyword_id = ${keywordId} ORDER BY workspace_id ASC;`;
+    if (rows && typeof rows[Symbol.iterator] === 'function') {
+      for (const row of rows) {
+        const wid = parsePosInt(row?.workspace_id);
+        if (wid !== null) resolved.add(wid);
+      }
     }
-  } catch (_) {}
-  return null;
+  }
+  return Array.from(resolved).sort((a, b) => a - b);
 }
 
 export async function notifyPostCrawlFanoutHttp({
@@ -114,20 +121,74 @@ export async function executePostCrawlFanout({
   sql = null, env: _env = null, workspaceId = null, folderId = null,
   keywordId = null, source = 'crawler', scopes = null
 } = {}) {
+  const explicitWid = parsePosInt(workspaceId);
   const fid = parsePosInt(folderId);
   const kid = parsePosInt(keywordId);
   const normScopes = normalizeFanoutScopes(scopes);
-  const wid = await resolveFanoutWorkspaceId({ sql, workspaceId, folderId: fid, keywordId: kid });
-  const epochs = flushAffectedCachesSync({ workspaceId: wid, folderId: fid, keywordId: kid, scopes: normScopes });
-  fanoutBurstWindow.set(`${wid ?? 'global'}:${fid ?? 'all'}`, Date.now());
+  const cleanSource = String(source || 'crawler').trim() || 'crawler';
+
+  if (explicitWid === null && fid === null && kid === null) {
+    const epochs = flushAffectedCachesSync({ workspaceId: null, folderId: null, keywordId: null, scopes: normScopes });
+    fanoutBurstWindow.set('global:all', Date.now());
+    return {
+      success: true,
+      flushed: true,
+      workspace_id: null,
+      workspace_ids: [],
+      folder_id: null,
+      keyword_id: null,
+      source: cleanSource,
+      epochs,
+      dispatched: {}
+    };
+  }
+
+  const wids = await resolveFanoutWorkspaceIds({ sql, workspaceId: explicitWid, folderId: fid, keywordId: kid });
+  if (wids.length === 0) {
+    return {
+      success: true,
+      flushed: false,
+      workspace_id: null,
+      workspace_ids: [],
+      folder_id: fid,
+      keyword_id: kid,
+      source: cleanSource,
+      epochs: null,
+      dispatched: {}
+    };
+  }
+
+  if (wids.length === 1) {
+    const wid = wids[0];
+    const epochs = flushAffectedCachesSync({ workspaceId: wid, folderId: fid, keywordId: kid, scopes: normScopes });
+    fanoutBurstWindow.set(`${wid}:${fid ?? 'all'}`, Date.now());
+    return {
+      success: true,
+      flushed: true,
+      workspace_id: wid,
+      workspace_ids: [wid],
+      folder_id: fid,
+      keyword_id: kid,
+      source: cleanSource,
+      epochs,
+      dispatched: {}
+    };
+  }
+
+  const epochsByWorkspace = {};
+  for (const wid of wids) {
+    epochsByWorkspace[wid] = flushAffectedCachesSync({ workspaceId: wid, folderId: fid, keywordId: kid, scopes: normScopes });
+    fanoutBurstWindow.set(`${wid}:${fid ?? 'all'}`, Date.now());
+  }
   return {
     success: true,
     flushed: true,
-    workspace_id: wid,
+    workspace_id: null,
+    workspace_ids: wids,
     folder_id: fid,
     keyword_id: kid,
-    source: String(source || 'crawler').trim() || 'crawler',
-    epochs,
+    source: cleanSource,
+    epochs: epochsByWorkspace,
     dispatched: {}
   };
 }
@@ -140,13 +201,23 @@ export function schedulePostCrawlFanout({
   const fid = parsePosInt(folderId);
   const kid = parsePosInt(keywordId);
   const normScopes = normalizeFanoutScopes(scopes);
-  const epochs = flushAffectedCachesSync({ workspaceId: wid, folderId: fid, keywordId: kid, scopes: normScopes });
+  const shouldPreFlush = wid !== null || (fid === null && kid === null);
+  const epochs = shouldPreFlush
+    ? flushAffectedCachesSync({ workspaceId: wid, folderId: fid, keywordId: kid, scopes: normScopes })
+    : null;
   safeWaitUntil(
     ctx,
     () => executePostCrawlFanout({ sql, env, workspaceId: wid, folderId: fid, keywordId: kid, source, scopes: normScopes }),
     'post_crawl_fanout'
   );
-  return { scheduled: true, flushed: true, workspace_id: wid, folder_id: fid, epochs };
+  return {
+    scheduled: true,
+    flushed: shouldPreFlush,
+    workspace_id: wid,
+    folder_id: fid,
+    keyword_id: kid,
+    epochs
+  };
 }
 
 export function _resetFanoutBurstWindowForTest() {
