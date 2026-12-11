@@ -12,6 +12,7 @@ import { normalizeTrendCountry, clearTrendsTermImagesCache, fetchTrendsTermImage
 import { slugifyInterestTerm } from '../../domain/interest-slug.mjs';
 import { sanitizeHttpUrl } from '../../domain/wire-sanitizer.mjs';
 import { TtlSingleflightCache } from '../../lib/ttl-cache.mjs';
+import { registerWorkspaceCache } from '../../lib/cache-registry.mjs';
 import { redactSecrets } from '../../http/security-and-response.mjs';
 import {
   INTEREST_TAXONOMY_CACHE_KIND,
@@ -31,9 +32,17 @@ import {
 
 export { normalizeTrendCountry, PINTEREST_FANOUT_CONCURRENCY, slugifyInterestTerm };
 
-const interestCache = new TtlSingleflightCache({ maxEntries: 500, defaultTtlMs: 2 * 60 * 60 * 1000 });
+const interestCache = registerWorkspaceCache(
+  'interestTaxonomyMemoryCache',
+  new TtlSingleflightCache({ maxEntries: 500, defaultTtlMs: 2 * 60 * 60 * 1000 }),
+  { scope: 'trends', workspaceScoped: false }
+);
 const INTEREST_NEGATIVE_TTL_MS = 20 * 60 * 1000;
-const interestNegativeCache = new TtlSingleflightCache({ maxEntries: 800, defaultTtlMs: INTEREST_NEGATIVE_TTL_MS });
+const interestNegativeCache = registerWorkspaceCache(
+  'interestNegativeCache',
+  new TtlSingleflightCache({ maxEntries: 800, defaultTtlMs: INTEREST_NEGATIVE_TTL_MS }),
+  { scope: 'trends', workspaceScoped: false }
+);
 const DEFAULT_INTEREST_TIMEOUT_MS = 3500;
 
 export function clearInterestVolumeCaches() {

@@ -1,11 +1,12 @@
 /**
  * Pure Leaf Validators & Safe Input Parsers (src/lib/validators.mjs)
  *
- * Layer-0 module (zero local imports; `node:net` only).
+ * Layer-0 module (`node:net` + pure L0 `../domain/keyword-slug.mjs` only).
  * Shared across auth-gate, HTTP security utilities, SSR pages, and Fastify bootstrap.
  */
 
 import net from 'node:net';
+import { safeDecodeUriParam } from '../domain/keyword-slug.mjs';
 
 const DEFAULT_TRUSTED_PROXY_CIDRS = Object.freeze(['127.0.0.1/32', '::1/128']);
 const URI_SCHEME_PREFIX_RE = /^[a-z][a-z0-9+.-]*:/i;
@@ -26,18 +27,22 @@ function hasControlChars(str) {
 
 /**
  * Rejects malformed HTTP request targets containing fragments (`#`), control chars,
- * non-origin-form paths, raw backslashes, or percent-encoded slash/backslash/NUL
- * (`%2F`, `%5C`, `%00`) in the path segment before `?` (preserving `%2F` in query params).
+ * non-origin-form paths, raw backslashes, invalid percent-encoding (`%ZZ`, `%E0%A4%A`),
+ * or percent-encoded slash/backslash/NUL (`%2F`, `%5C`, `%00`) in the path segment
+ * before `?` (preserving valid `%2F` in query params).
  */
 export function hasMalformedRequestTarget(rawUrlValue) {
   const s = String(rawUrlValue || '');
   if (!s || s.includes('#') || hasControlChars(s)) return true;
   const qIdx = s.indexOf('?');
   const pathPart = qIdx === -1 ? s : s.slice(0, qIdx);
+  const queryPart = qIdx === -1 ? '' : s.slice(qIdx + 1);
   return (
     !pathPart.startsWith('/') ||
     pathPart.includes('\\') ||
-    /%(?:2f|5c|00)/i.test(pathPart)
+    /%(?:2f|5c|00)/i.test(pathPart) ||
+    !safeDecodeUriParam(pathPart).ok ||
+    (queryPart.includes('%') && !safeDecodeUriParam(queryPart).ok)
   );
 }
 
@@ -106,9 +111,10 @@ export function clampLimit(val, fallback = 50, max = 1000) {
 export function normalizePath(rawPathname) {
   if (!rawPathname) return '/';
   let decoded = String(rawPathname).replace(/\\/g, '/');
-  try {
-    decoded = decodeURIComponent(decoded);
-  } catch (_) {
+  const dec = safeDecodeUriParam(decoded);
+  if (dec.ok) {
+    decoded = dec.value;
+  } else {
     try {
       decoded = decodeURI(decoded);
     } catch (_) {}
@@ -140,6 +146,7 @@ export function normalizeRawUrlPathForRouter(rawPath) {
     str.includes('#') ||
     str.includes('\\') ||
     /%(?:2f|5c|00)/i.test(str) ||
+    !safeDecodeUriParam(str).ok ||
     hasControlChars(str)
   ) {
     return str;
@@ -175,6 +182,9 @@ export function sanitizeNextRedirectPath(rawNext, fallback = '/') {
   if (URI_SCHEME_PREFIX_RE.test(trimmed)) return fallback;
   if (!trimmed.startsWith('/')) return fallback;
   if (trimmed.startsWith('//') || trimmed.startsWith('/\\') || trimmed.includes('\\')) {
+    return fallback;
+  }
+  if (trimmed.includes('%') && !safeDecodeUriParam(trimmed).ok) {
     return fallback;
   }
 

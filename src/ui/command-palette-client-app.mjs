@@ -129,7 +129,10 @@ export function getAppSidebarClientScriptCode() {
                   var hasVol = k.search_volume != null && k.search_volume !== '' && isFinite(Number(k.search_volume));
                   var volText = hasVol ? (formatCompactNum(Number(k.search_volume)) + ' vol') : '— vol';
                   var pins = Number(k.active_pin_count || 0);
-                  return { uid: 'kw-' + k.id, idx: idx++, kind: 'keyword', isActive: k.is_active !== false, title: decodeText(k.keyword), subtitle: decodeText(k.category || 'General') + ' · ' + volText, metric: pins + ' pins', iconGlyph: 'K', iconClass: SLATE_BADGE, url: k.url };
+                  var kwHref = (typeof window !== 'undefined' && window.PAE && typeof window.PAE.keywordHref === 'function')
+                    ? window.PAE.keywordHref(k.slug || k.canonical_keyword || k.keyword || '')
+                    : (k.url || '/keywords');
+                  return { uid: 'kw-' + k.id, idx: idx++, kind: 'keyword', isActive: k.is_active !== false, title: decodeText(k.keyword), subtitle: decodeText(k.category || 'General') + ' · ' + volText, metric: pins + ' pins', iconGlyph: 'K', iconClass: SLATE_BADGE, url: kwHref };
                 });
                 sections.push({ key: 'keywords', title: 'Keywords', badge: kwItems.length + ' match' + (kwItems.length === 1 ? '' : 'es'), items: kwItems });
               }
@@ -305,7 +308,10 @@ export function getAppSidebarClientScriptCode() {
                 if (activeWsId !== this.getCmdWorkspaceId()) return;
                 var entities = (data && data.entities) ? data.entities : {
                   keywords: Array.isArray(data?.results) ? data.results.map(function(r) {
-                    return { id: r.id || r.keyword, keyword: r.keyword, url: r.url || ('/keywords/' + encodeURIComponent(String(r.keyword || '').toLowerCase().trim().split(' ').filter(Boolean).join('-'))), active_pin_count: r.active_pin_count ?? r.pin_count ?? 0, search_volume: r.search_volume ?? null, is_active: r.is_active !== false };
+                    var kwUrl = (typeof window !== 'undefined' && window.PAE && typeof window.PAE.keywordHref === 'function')
+                      ? window.PAE.keywordHref(r.slug || r.canonical_keyword || r.keyword || '')
+                      : (r.url || ('/keywords/' + encodeURIComponent(String(r.keyword || '').toLowerCase().trim().split(' ').filter(Boolean).join('-'))));
+                    return { id: r.id || r.keyword, keyword: r.keyword, slug: r.slug || r.canonical_keyword || '', url: kwUrl, active_pin_count: r.active_pin_count ?? r.pin_count ?? 0, search_volume: r.search_volume ?? null, is_active: r.is_active !== false };
                   }) : [],
                   creators: [],
                   folders: [],

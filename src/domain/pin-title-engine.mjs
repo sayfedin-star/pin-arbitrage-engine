@@ -7,6 +7,7 @@
  */
 
 import { decodeHtmlEntities, toSafePrimitiveString } from './normalizers.mjs';
+import { safeDecodeUriParam } from './keyword-slug.mjs';
 
 export const PIN_TITLE_TIERS = Object.freeze({
   EXPLICIT_TITLE: 5,
@@ -111,7 +112,8 @@ function extractSlugTitle(rawUrl, pinId, maxLen) {
       .filter((s) => s && !SLUG_NOISE_SEGMENT_RE.test(s));
     const lastSeg = segs[segs.length - 1];
     if (!lastSeg) return '';
-    const slugText = decodeURIComponent(lastSeg)
+    const decSeg = safeDecodeUriParam(lastSeg);
+    const slugText = (decSeg.ok ? decSeg.value : lastSeg)
       .replace(/\.[a-z0-9]{2,5}$/i, '').replace(/[-_]+/g, ' ')
       .replace(/\b\d{4,}\b/g, '').replace(/\s+/g, ' ').trim();
     if (slugText.length < 5 || slugText.split(' ').length < 2) return '';

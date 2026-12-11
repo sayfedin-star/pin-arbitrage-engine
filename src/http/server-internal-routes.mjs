@@ -5,6 +5,7 @@
 import fs from 'node:fs';
 import path from 'node:path';
 import { getPoolStats } from '../db/client.mjs';
+import { getWorkspaceCacheRegistryStats } from '../lib/cache-registry.mjs';
 import { isLoopbackIp } from '../lib/validators.mjs';
 import { HEALTH_RESPONSE_200_SCHEMA, API_ERROR_RESPONSES } from '../routes/schemas/hot-responses.mjs';
 import { redactSecrets } from './security-and-response.mjs';
@@ -138,6 +139,7 @@ export function registerInternalServerRoutes(app, { env, taskQueue, getServerSql
         active: taskQueue.active,
         max_pending: taskQueue.maxPending
       },
+      cache_registry: getWorkspaceCacheRegistryStats(),
       timestamp: new Date().toISOString()
     };
 

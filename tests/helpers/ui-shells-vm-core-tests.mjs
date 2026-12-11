@@ -129,6 +129,11 @@ export async function runCoreShellAndPaletteVmTests() {
   assert.equal(typeof shellWin.PAE.createStudioBaseMethods, 'function');
   assert.equal(typeof shellWin.PAE.downloadHdAsset, 'function');
   assert.equal(typeof shellWin.PAE.refreshLucideIcons, 'function');
+  assert.equal(shellWin.PAE.safeDecodeUri('high%20protein'), 'high protein');
+  assert.equal(shellWin.PAE.safeDecodeUri('%ZZ'), '%ZZ');
+  assert.equal(shellWin.PAE.safeDecodeUri('%E0%A4%A', ''), '');
+  assert.equal(shellWin.PAE.keywordHref('High Protein Dinner', { tab: 'matrix' }), '/keywords/high-protein-dinner?tab=matrix');
+  assert.equal(shellWin.PAE.keywordHref('taxonomy'), '/keywords?q=taxonomy');
   assert.equal(escapeHtml(`<a href="x&'y'">`), '&lt;a href=&quot;x&amp;&#39;y&#39;&quot;&gt;');
 
   assert.equal(shellWin.PAE.createModalStack, undefined, 'Dead createModalStack must be deleted');

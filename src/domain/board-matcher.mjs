@@ -11,6 +11,7 @@
  */
 
 import { RESERVED_PINTEREST_PATHS, toSafePrimitiveString } from './normalizers.mjs';
+import { safeDecodeUriParam } from './keyword-slug.mjs';
 
 const PINTEREST_HOST_RE = /^(?:[a-z0-9-]+\.)*pinterest\.(?:com|net|org|(?:co|com)\.[a-z]{2}|[a-z]{2})$/i;
 const PINTEREST_SCHEMELESS_RE = /^(?:[a-z0-9-]+\.)*pinterest\.(?:com|net|org|(?:co|com)\.[a-z]{2}|[a-z]{2})(?:[/?#]|$)/i;
@@ -90,7 +91,8 @@ function parseBoardUrlLike(raw) {
     .split('/')
     .filter(Boolean)
     .map((seg) => {
-      try { return decodeURIComponent(seg); } catch (_) { return seg; }
+      const dec = safeDecodeUriParam(seg);
+      return dec.ok ? dec.value : seg;
     });
   if (segments.some((seg) => ENCODED_SLASH_RE.test(seg) || /[\\/]/.test(seg) || RAW_DOT_SEG_RE.test(seg) || seg === '.' || seg === '..')) {
     return INVALID_URL_RESULT;

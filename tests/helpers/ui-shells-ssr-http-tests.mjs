@@ -19,9 +19,30 @@ import { getNewbornPageHtml } from '../../src/ui/newborn/index.mjs';
 import { getWatchlistPageHtml } from '../../src/ui/watchlist/index.mjs';
 import { getSettingsPageHtml } from '../../src/ui/settings/index.mjs';
 import { getLoginPageHtml } from '../../src/ui/login/index.mjs';
+import { renderPinRowTemplate } from '../../src/ui/pin-row.mjs';
+import {
+  crossoverCache,
+  campaignTaxonomyCache,
+  campaignTaxonomyPinsCache,
+  keywordTaxonomyCache,
+  keywordTaxonomyPinsCache,
+  folderTrendsCache,
+  trendsCache,
+  relatedInterestsCache,
+  typeaheadCache,
+  visualLensCache,
+  pulseMemoryCache,
+  pinDossierCache,
+  domainIntelligenceCache,
+  creatorIntelligenceCache,
+  searchAutocompleteCache,
+  registerWorkspaceCache,
+  invalidateWorkspaceCaches
+} from '../../src/lib/cache-registry.mjs';
+import { TtlSingleflightCache } from '../../src/lib/ttl-cache.mjs';
 import { runSyntaxAndTemplateChecks } from '../../scripts/check-syntax-and-templates.mjs';
 import { verifyAcyclicModuleDag } from '../../scripts/check-module-dag.mjs';
-import { TEST_API_KEY, makeTestApp, withTempSyntheticRepo } from './mock-harness.mjs';
+import { TEST_API_KEY, createMockSql, makeTestApp, withTempSyntheticRepo } from './mock-harness.mjs';
 
 export async function runFastifySsrAndAssetHttpTests() {
   const app = makeTestApp();
@@ -37,6 +58,13 @@ export async function runFastifySsrAndAssetHttpTests() {
       ['GET', '/api/creators/pinarchive-overview'],
       ['GET', '/assets/js/pulse.js'],
       ['GET', '/keywords/discovery'],
+      ['GET', '/keywords/new'],
+      ['GET', '/keywords/edit'],
+      ['GET', '/keywords/taxonomy'],
+      ['GET', '/keywords/search'],
+      ['GET', '/keywords/import'],
+      ['GET', '/keywords/api'],
+      ['GET', '/keywords/assets'],
       ['GET', '/folders/42/pulse'],
       ['GET', '/campaigns/42/pulse'],
       ['GET', '/accounts'],
@@ -49,9 +77,8 @@ export async function runFastifySsrAndAssetHttpTests() {
 
     const phase4bAndCoreSsr = [
       '/domains/example.com', '/radar', '/pulse', '/creators',
-      '/keywords', '/campaigns', '/campaigns/42',
-      '/campaigns/42/inbox', '/campaigns/42/settings',
-      '/discover', '/discover/trends', '/settings'
+      '/keywords', '/keywords/high-protein-dinner', '/campaigns', '/campaigns/42',
+      '/campaigns/42/settings', '/discover', '/discover/trends', '/settings'
     ];
     for (const ssrUrl of phase4bAndCoreSsr) {
       const res = await app.inject({ method: 'GET', url: ssrUrl, headers: authHeaders });
@@ -61,11 +88,36 @@ export async function runFastifySsrAndAssetHttpTests() {
       assert.ok(csp.length > 0, `GET ${ssrUrl} must emit Content-Security-Policy header`);
       assert.equal(csp.includes('unpkg.com'), false, `CSP on ${ssrUrl} must omit unpkg.com`);
       assert.match(csp, /connect-src\s+'self'\s+https:\/\/cloudflareinsights\.com\s+https:\/\/static\.cloudflareinsights\.com(?:\s*;|$)/, `CSP on ${ssrUrl} must enforce connect-src 'self' + Cloudflare RUM`);
+      assert.equal((res.body.match(/aria-label="Toggle Sidebar"/g) || []).length, 1, `SSR ${ssrUrl} must render strictly ONE desktop sidebar toggle`);
       if (ssrUrl === '/radar' || ssrUrl === '/pulse') assert.match(res.body, /\/assets\/js\/radar\.js\?v=/);
-      if (ssrUrl === '/campaigns/42/inbox') assert.match(res.body, /\/assets\/js\/folders\.js\?v=/);
+      if (ssrUrl === '/keywords/high-protein-dinner') assert.ok(res.body.includes('window.__INITIAL_KEYWORD_SLUG__ = "high-protein-dinner";'));
       if (ssrUrl === '/settings') {
         assert.equal(/<body[^>]*x-data="settingsApp\(\)"[^>]*x-init="init\(\)"/.test(res.body), false, '/settings <body> must not double-invoke init()');
       }
+    }
+
+    // Legacy /campaigns/:id/inbox -> 302 /campaigns/:id?scope=newborn (preserving query params)
+    const inboxRedir = await app.inject({ method: 'GET', url: '/campaigns/42/inbox?sort=vel', headers: authHeaders });
+    assert.equal(inboxRedir.statusCode, 302);
+    assert.equal(inboxRedir.headers.location, '/campaigns/42?sort=vel&scope=newborn');
+
+    // Legacy /keywords query & non-canonical slug redirects preserve unrelated query params
+    const legacyQ = await app.inject({ method: 'GET', url: '/keywords?q=High+Protein+Dinner&tab=matrix&folder_id=42', headers: authHeaders });
+    assert.equal(legacyQ.statusCode, 302);
+    assert.equal(legacyQ.headers.location, '/keywords/high-protein-dinner?tab=matrix&folder_id=42');
+
+    const legacyKw = await app.inject({ method: 'GET', url: '/keywords?keyword=Boho%20Lamp&tab=trends', headers: authHeaders });
+    assert.equal(legacyKw.statusCode, 302);
+    assert.equal(legacyKw.headers.location, '/keywords/boho-lamp?tab=trends');
+
+    const nonCanon = await app.inject({ method: 'GET', url: '/keywords/High%20Protein%20Dinner?tab=matrix', headers: authHeaders });
+    assert.equal(nonCanon.statusCode, 302);
+    assert.equal(nonCanon.headers.location, '/keywords/high-protein-dinner?tab=matrix');
+
+    // Malformed percent-encoding returns clean 400 (0 URIError 500 crashes)
+    for (const badUrl of ['/keywords/%ZZ', '/keywords/%E0%A4%A', '/campaigns/%ZZ/inbox', '/keywords?q=%ZZ', '/keywords?q=%E0%A4%A']) {
+      const badRes = await app.inject({ method: 'GET', url: badUrl, headers: authHeaders });
+      assert.equal(badRes.statusCode, 400, `Malformed URL ${badUrl} must return 400`);
     }
 
     const slashXss = encodeURIComponent('</script><script>alert(1)</script><img src=x onerror=alert(1)>');
@@ -74,9 +126,9 @@ export async function runFastifySsrAndAssetHttpTests() {
 
     const safePathXss = encodeURIComponent('<script>alert(1)<img src=x onerror=alert(1)>');
     const xssKwRes = await app.inject({ method: 'GET', url: `/keywords/${safePathXss}`, headers: authHeaders });
-    assert.equal(xssKwRes.statusCode, 200);
-    assert.equal(xssKwRes.body.includes('<script>alert(1)'), false);
-    assert.equal(xssKwRes.body.includes('<img src=x onerror=alert(1)>'), false);
+    assert.equal(xssKwRes.statusCode, 302);
+    assert.equal(String(xssKwRes.headers.location || '').includes('<script>'), false);
+    assert.equal(String(xssKwRes.headers.location || '').includes('<img'), false);
 
     const xssDirectHtml = getKeywordsPageHtml({
       initialActiveSlug: '</script><script>alert(1)</script><img src=x onerror=alert(1)>'
@@ -97,12 +149,19 @@ export async function runFastifySsrAndAssetHttpTests() {
     assert.equal(postRadar.headers.allow, 'GET, HEAD, OPTIONS');
 
     const pctEncodedKw = await app.inject({ method: 'GET', url: '/keywords/50%25%20off', headers: authHeaders });
-    assert.equal(pctEncodedKw.statusCode, 200);
-    assert.ok(pctEncodedKw.body.includes('window.__INITIAL_KEYWORD_SLUG__ = "50% off";'));
+    assert.equal(pctEncodedKw.statusCode, 302);
+    assert.equal(pctEncodedKw.headers.location, '/keywords/50-off');
 
     const qMarkEncodedKw = await app.inject({ method: 'GET', url: '/keywords/a%3Fb', headers: authHeaders });
-    assert.equal(qMarkEncodedKw.statusCode, 200);
-    assert.ok(qMarkEncodedKw.body.includes('window.__INITIAL_KEYWORD_SLUG__ = "a?b";'));
+    assert.equal(qMarkEncodedKw.statusCode, 302);
+    assert.equal(qMarkEncodedKw.headers.location, '/keywords/a-b');
+
+    // Default renderPinRowTemplate omits Blueprint & Open arrow buttons and renders Day 1 / — on NULL velocity
+    const defaultPinRow = renderPinRowTemplate();
+    assert.equal(defaultPinRow.includes('openBlueprintModal'), false, 'Default pin-row must not render openBlueprintModal');
+    assert.equal(defaultPinRow.includes('Blueprint'), false, 'Default pin-row must not render Blueprint button');
+    assert.equal(defaultPinRow.includes('&#8599;'), false, 'Default pin-row must not render Open arrow button');
+    assert.ok(defaultPinRow.includes('Day 1'), 'Default pin-row must support honest Day 1 velocity display');
 
     const shellRes = await app.inject({ method: 'GET', url: '/pae-shell.js' });
     assert.equal(shellRes.statusCode, 200);
@@ -121,6 +180,56 @@ export async function runFastifySsrAndAssetHttpTests() {
       headers: { 'if-none-match': jsAsset.etag }
     });
     assert.equal(notModified.statusCode, 304);
+
+    // Unified Central Workspace-Scoped Cache Registry: 0 cross-workspace collateral eviction across WS1/WS2/WS3
+    const customRegCache = registerWorkspaceCache('w1bTestCache', new TtlSingleflightCache({ maxEntries: 20 }), { scope: 'custom', workspaceScoped: true });
+    const allTenantCaches = [
+      crossoverCache, campaignTaxonomyCache, campaignTaxonomyPinsCache,
+      keywordTaxonomyCache, keywordTaxonomyPinsCache, visualLensCache,
+      pulseMemoryCache, pinDossierCache, domainIntelligenceCache,
+      creatorIntelligenceCache, searchAutocompleteCache, customRegCache
+    ];
+    for (const c of allTenantCaches) {
+      c.set('ws:1:probe', { ws: 1 });
+      c.set('ws:2:probe', { ws: 2 });
+      c.set('ws:3:probe', { ws: 3 });
+    }
+    for (const shared of [folderTrendsCache, trendsCache, relatedInterestsCache, typeaheadCache]) {
+      shared.set('shared_term', { shared: true });
+    }
+    invalidateWorkspaceCaches(1);
+    for (const c of allTenantCaches) {
+      assert.equal(c.get('ws:1:probe'), undefined, 'WS1 key must be evicted');
+      assert.deepEqual(c.get('ws:2:probe'), { ws: 2 }, 'WS2 key must survive WS1 eviction');
+      assert.deepEqual(c.get('ws:3:probe'), { ws: 3 }, 'WS3 key must survive WS1 eviction');
+    }
+    for (const shared of [folderTrendsCache, trendsCache, relatedInterestsCache, typeaheadCache]) {
+      assert.deepEqual(shared.get('shared_term'), { shared: true }, 'Shared non-tenant cache must survive WS1 eviction');
+    }
+    invalidateWorkspaceCaches(null);
+    for (const c of [...allTenantCaches, folderTrendsCache, trendsCache, relatedInterestsCache, typeaheadCache]) {
+      assert.equal(c.size, 0, 'Global invalidation must clear all registered caches');
+    }
+
+    // DB-backed numeric /keywords?id= and /keywords/:numericId redirect cleanly
+    const dbApp = makeTestApp({
+      sql: createMockSql((q, vals) => {
+        if (q.includes('FROM tracked_keywords tk') && vals.includes(77)) {
+          return [{ canonical_keyword: 'boho-bedroom-lamp', keyword: 'boho bedroom lamp' }];
+        }
+        return [];
+      })
+    });
+    try {
+      const byQueryId = await dbApp.inject({ method: 'GET', url: '/keywords?id=77&tab=serp', headers: authHeaders });
+      assert.equal(byQueryId.statusCode, 302);
+      assert.equal(byQueryId.headers.location, '/keywords/boho-bedroom-lamp?tab=serp');
+      const byPathId = await dbApp.inject({ method: 'GET', url: '/keywords/77?folder_id=9', headers: authHeaders });
+      assert.equal(byPathId.statusCode, 302);
+      assert.equal(byPathId.headers.location, '/keywords/boho-bedroom-lamp?folder_id=9');
+    } finally {
+      await dbApp.close();
+    }
   } finally {
     await app.close();
   }

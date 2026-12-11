@@ -6,9 +6,25 @@
  */
 
 import { TtlSingleflightCache } from '../lib/ttl-cache.mjs';
+import { registerWorkspaceCache, invalidateWorkspaceCaches } from '../lib/cache-registry.mjs';
 
 const MAX_CACHE_ENTRIES = 512;
 const MAX_CACHE_BYTES = 64 * 1024 * 1024; // 64 MiB hard LRU byte cap
+const WS_EXACT_PREFIX_RE = /^ws:([1-9]\d*):$/;
+
+function mapEdgePrefixToRegistryScopes(prefix) {
+  const clean = String(prefix || '').replace(/^ws:\d+:/, '').trim().toLowerCase();
+  if (!clean) return null;
+  if (clean.startsWith('domains')) return ['domains'];
+  if (clean.startsWith('creators') || clean.startsWith('pinarchive')) return ['creators'];
+  if (clean.startsWith('search:autocomplete') || clean.startsWith('search')) return ['search'];
+  if (clean.startsWith('pins') || clean.startsWith('pin:')) return ['pins', 'visual_lens'];
+  if (clean.startsWith('visual')) return ['visual_lens'];
+  if (clean.startsWith('keywords')) return ['keywords'];
+  if (clean.startsWith('folders')) return ['folders'];
+  if (clean.startsWith('pulse')) return ['pulse'];
+  return [];
+}
 
 const CASE_INSENSITIVE_CACHE_KEYS = new Set([
   'domain',
@@ -40,12 +56,16 @@ const isEdgePayloadCacheable = (fresh) => Boolean(
 );
 
 export function createEdgeCachePrimitives({ requestContextStorage, redactSecrets, safeWaitUntil }) {
-  const edgeCache = new TtlSingleflightCache({
-    maxEntries: MAX_CACHE_ENTRIES,
-    maxBytes: MAX_CACHE_BYTES,
-    defaultTtlMs: 15_000,
-    defaultStaleMs: 60_000
-  });
+  const edgeCache = registerWorkspaceCache(
+    'edgeCache',
+    new TtlSingleflightCache({
+      maxEntries: MAX_CACHE_ENTRIES,
+      maxBytes: MAX_CACHE_BYTES,
+      defaultTtlMs: 15_000,
+      defaultStaleMs: 60_000
+    }),
+    { scope: 'edge', workspaceScoped: true }
+  );
 
   function buildCanonicalCacheKey(prefix, params = {}) {
     const normalizedParams = (params instanceof URLSearchParams || (params && typeof params.entries === 'function' && typeof params.get === 'function'))
@@ -104,30 +124,57 @@ export function createEdgeCachePrimitives({ requestContextStorage, redactSecrets
       return invalidateEdgeCache(...prefixes);
     }
     if (!prefixes || prefixes.length === 0) {
-      edgeCache.invalidateWorkspace(wid, '');
+      invalidateWorkspaceCaches(wid);
       return Promise.resolve();
     }
+    const scopes = new Set();
+    let fullWorkspace = false;
     for (const prefix of prefixes) {
-      edgeCache.invalidateWorkspace(wid, typeof prefix === 'string' ? prefix : '');
+      const str = typeof prefix === 'string' ? prefix : '';
+      if (!str || WS_EXACT_PREFIX_RE.test(str)) {
+        fullWorkspace = true;
+        continue;
+      }
+      edgeCache.invalidateWorkspace(wid, str);
+      const mapped = mapEdgePrefixToRegistryScopes(str);
+      if (mapped === null) {
+        fullWorkspace = true;
+      } else {
+        for (const s of mapped) scopes.add(s);
+      }
+    }
+    if (fullWorkspace) {
+      invalidateWorkspaceCaches(wid);
+    } else if (scopes.size > 0) {
+      invalidateWorkspaceCaches(wid, { scopes });
     }
     return Promise.resolve();
   }
 
   async function invalidateEdgeCache(...prefixes) {
     if (!prefixes || prefixes.length === 0) {
-      edgeCache.invalidate('');
+      invalidateWorkspaceCaches(null);
       return Promise.resolve();
     }
     const storeWsId = Number(requestContextStorage?.getStore?.()?.workspaceId);
     const hasActiveWorkspace = Number.isInteger(storeWsId) && storeWsId > 0;
     for (const prefix of prefixes) {
       if (prefix === undefined || prefix === null || prefix === '') {
-        edgeCache.invalidate('');
+        invalidateWorkspaceCaches(null);
         continue;
       }
       const str = String(prefix);
+      const wsExact = WS_EXACT_PREFIX_RE.exec(str);
+      if (wsExact) {
+        invalidateWorkspaceCaches(Number(wsExact[1]));
+        continue;
+      }
       if (hasActiveWorkspace && !str.startsWith('ws:')) {
         edgeCache.invalidateWorkspace(storeWsId, str);
+        const mapped = mapEdgePrefixToRegistryScopes(str);
+        if (Array.isArray(mapped) && mapped.length > 0) {
+          invalidateWorkspaceCaches(storeWsId, { scopes: mapped });
+        }
       } else {
         edgeCache.invalidate(str);
       }

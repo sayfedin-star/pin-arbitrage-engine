@@ -3,6 +3,7 @@
  */
 
 import { isTransientPgConnectionError } from '../db/client.mjs';
+import { isReservedKeywordRouteSegment, safeDecodeUriParam } from '../domain/keyword-slug.mjs';
 import {
   RESERVED_KEYWORD_SLUGS,
   redactSecrets,
@@ -12,7 +13,8 @@ import {
 } from './security-and-response.mjs';
 
 const HTTP_METHOD_ORDER = ['GET', 'HEAD', 'POST', 'PUT', 'PATCH', 'DELETE', 'OPTIONS'];
-const ALLOWED_CAMPAIGN_ROOMS = new Set(['keywords', 'creators', 'domains', 'settings', 'discover', 'newborn', 'inbox', 'promoted-ads', 'promoted']);
+const ALLOWED_CAMPAIGN_ROOMS = new Set(['keywords', 'creators', 'domains', 'settings', 'discover', 'newborn', 'inbox', 'taxonomy', 'promoted-ads', 'promoted']);
+const BAD_URL_HTML = '<!DOCTYPE html><html lang="en"><head><meta charset="UTF-8"><title>400 Bad Request</title></head><body><h1>400 Bad Request</h1><p>Malformed percent-encoding in request URL.</p></body></html>';
 const RETIRED_FOLDER_ID_SLUGS = new Set(['items']);
 const RETIRED_NEWBORN_RUN_ID_SLUGS = new Set(['clear-empty', 'bulk-delete']);
 const RETIRED_PIN_GRAPH_SEED_SLUGS = new Set(['dispatch']);
@@ -46,7 +48,7 @@ function matchesParamRoutePattern(entry, pathname, reqSegs) {
       return false;
     }
   } else if (entry.rawUrl === '/keywords/:slug') {
-    if (RESERVED_KEYWORD_SLUGS.has(reqSegs[1].toLowerCase())) return false;
+    if (isReservedKeywordRouteSegment(reqSegs[1])) return false;
   } else if (entry.rawUrl === '/campaigns/:folderId/:room') {
     if (!ALLOWED_CAMPAIGN_ROOMS.has(reqSegs[2].toLowerCase())) return false;
   } else if (entry.rawUrl === '/api/folders/:id') {
@@ -77,8 +79,34 @@ export function registerServerErrorHandler(app) {
     }
   });
 
-  app.setErrorHandler((err, _request, reply) => {
+  app.setErrorHandler((err, request, reply) => {
+    const isBadUrl = err instanceof URIError || err?.name === 'URIError' || err?.code === 'FST_ERR_BAD_URL';
     const isSyntax = err instanceof SyntaxError || err?.name === 'SyntaxError' || err?.code === 'FST_ERR_CTP_INVALID_JSON_BODY';
+    if (isBadUrl) {
+      const rawUrl = String(request?.url || '/');
+      const qIdx = rawUrl.indexOf('?');
+      const rawPath = (qIdx === -1 ? rawUrl : rawUrl.slice(0, qIdx)).toLowerCase();
+      const isApiPath = rawPath === '/api' || rawPath.startsWith('/api/');
+      const accept = String(request?.headers?.accept || '').toLowerCase();
+      if (!isApiPath && accept.includes('text/html') && !accept.includes('application/json')) {
+        return reply
+          .code(400)
+          .header('Content-Type', 'text/html; charset=utf-8')
+          .header('Cache-Control', 'no-cache, no-store, must-revalidate')
+          .header('X-Content-Type-Options', 'nosniff')
+          .send(BAD_URL_HTML);
+      }
+      return reply
+        .code(400)
+        .header('Content-Type', 'application/json; charset=utf-8')
+        .header('Cache-Control', 'no-cache, no-store, must-revalidate')
+        .send({
+          success: false,
+          error: 'BAD_REQUEST',
+          code: 'INVALID_URL_ENCODING',
+          message: redactSecrets(err?.message || 'Malformed percent-encoding in request URL.')
+        });
+    }
     if (!isSyntax && !(err?.statusCode || err?.status) && isTransientPgConnectionError(err)) {
       return reply
         .code(503)
@@ -157,7 +185,16 @@ export function registerRouteMethodTracker(app) {
         const method = (request.method || 'GET').toUpperCase();
         const rawReqUrl = String(request.url || '/');
         const qIdx = rawReqUrl.indexOf('?');
-        const pathname = normalizePath(qIdx === -1 ? rawReqUrl : rawReqUrl.slice(0, qIdx));
+        const rawPathPart = qIdx === -1 ? rawReqUrl : rawReqUrl.slice(0, qIdx);
+        if (rawPathPart.includes('%') && !safeDecodeUriParam(rawPathPart).ok) {
+          return jsonResponse({
+            success: false,
+            error: 'BAD_REQUEST',
+            code: 'INVALID_URL_ENCODING',
+            message: 'Malformed percent-encoding in request URL.'
+          }, 400, 0, null, reply);
+        }
+        const pathname = normalizePath(rawPathPart);
 
         const exactMethods = staticRouteMethods.get(pathname);
         if (exactMethods && exactMethods.size > 0 && !exactMethods.has(method)) {

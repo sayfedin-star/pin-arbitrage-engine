@@ -8,17 +8,21 @@
  */
 
 import { isTransientPgConnectionError } from '../db/client.mjs';
+import { safeDecodeUriParam } from '../domain/keyword-slug.mjs';
+import { invalidateWorkspaceCaches } from '../lib/cache-registry.mjs';
 import { assertFolderInWorkspace } from '../modules/workspaces/context.mjs';
 import { assertKeywordInWorkspace } from '../modules/keywords/displaced-and-tombstones.mjs';
 import { invalidateWorkspaceEdgeCache, redactSecrets } from '../http/security-and-response.mjs';
 
 export function isOrganicVaultName(rawValue) {
-  const s = String(rawValue || '').trim().toLowerCase();
+  const dec = safeDecodeUriParam(rawValue);
+  const s = (dec.ok ? dec.value : String(rawValue || '')).trim().toLowerCase();
   return s === 'uploaded by user' || s === 'uploaded-by-user' || s === 'organic';
 }
 
 function normalizeDomainKey(rawValue) {
-  const clean = String(rawValue || '').trim().toLowerCase();
+  const dec = safeDecodeUriParam(rawValue);
+  const clean = (dec.ok ? dec.value : String(rawValue || '')).trim().toLowerCase();
   if (!clean) return '';
   if (clean === 'uploaded by user' || clean === 'uploaded-by-user' || clean === 'organic') {
     return 'uploaded by user';
@@ -328,5 +332,6 @@ export function buildEmptyDomainsResponse({ page, limit, workspaceId, workspaceS
 }
 
 export async function bustDomainCaches(workspaceId = null) {
+  invalidateWorkspaceCaches(workspaceId, { scopes: ['domains'] });
   await invalidateWorkspaceEdgeCache(workspaceId, 'domains:leaderboard', 'domains:dossier');
 }

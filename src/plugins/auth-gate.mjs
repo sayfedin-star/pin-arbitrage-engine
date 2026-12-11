@@ -9,6 +9,7 @@ import {
   normalizeRawUrlPathForRouter,
   sanitizeNextRedirectPath
 } from '../lib/validators.mjs';
+import { safeDecodeUriParam } from '../domain/keyword-slug.mjs';
 import {
   SESSION_COOKIE_NAME,
   CSRF_HEADER_NAME,
@@ -169,13 +170,23 @@ export async function authGatePlugin(app, options = {}) {
         .send({ success: false, error: 'INVALID_HOST', message: 'Malformed Host header.' });
     }
 
-    // Step 0B (P0-2): Reject fragments (#), non-origin-form, backslash, %2F, %5C, %00, or control chars
+    // Step 0B (P0-2): Reject fragments (#), non-origin-form, backslash, invalid %, %2F, %5C, %00, or control chars
     const rawReqUrl = request.raw?.url;
     const reqUrl = String(request.url || '/');
     if (
       (rawReqUrl !== undefined && rawReqUrl !== null && hasMalformedRequestTarget(rawReqUrl)) ||
       hasMalformedRequestTarget(reqUrl)
     ) {
+      const lowerUrl = String(rawReqUrl || reqUrl).toLowerCase();
+      const isApiPath = lowerUrl === '/api' || lowerUrl.startsWith('/api/') || lowerUrl.startsWith('/api?');
+      const accept = String(request.headers?.accept || '').toLowerCase();
+      if (!isApiPath && accept.includes('text/html') && !accept.includes('application/json')) {
+        return reply
+          .code(400)
+          .type('text/html; charset=utf-8')
+          .header('Cache-Control', 'no-cache, no-store, must-revalidate')
+          .send('<!DOCTYPE html><html lang="en"><head><meta charset="UTF-8"><title>400 Bad Request</title></head><body><h1>400 Bad Request</h1><p>Invalid characters or percent-encoding in request URL.</p></body></html>');
+      }
       return reply
         .code(400)
         .type('application/json; charset=utf-8')
@@ -261,12 +272,8 @@ export async function authGatePlugin(app, options = {}) {
       return;
     }
 
-    let decodedPathLower = pathLower;
-    try {
-      decodedPathLower = decodeURIComponent(pathname).toLowerCase();
-    } catch (_) {
-      decodedPathLower = pathLower;
-    }
+    const decodedPathRes = safeDecodeUriParam(pathname);
+    const decodedPathLower = (decodedPathRes.ok ? decodedPathRes.value : pathname).toLowerCase();
     const isApiRequestPath = (
       pathLower === '/api' ||
       pathLower.startsWith('/api/') ||

@@ -8,6 +8,7 @@
 
 import crypto from 'node:crypto';
 import { escapeSqlWildcards } from '../utils.mjs';
+import { safeDecodeUriParam } from '../domain/keyword-slug.mjs';
 import { sanitizeRequestHost } from '../lib/validators.mjs';
 import {
   normalizeExactPinUrlForCount,
@@ -147,6 +148,7 @@ export function enforceBatchGlobalSavesRateLimit(request, nowMs = Date.now(), ma
 }
 
 function buildArticleBaseParts(rawUrl) {
+  if (typeof rawUrl === 'string' && rawUrl.includes('%') && !safeDecodeUriParam(rawUrl).ok) return null;
   const canonical = canonicalizeArticleUrlForCount(rawUrl);
   if (!canonical) return null;
   try {
@@ -163,6 +165,10 @@ function buildArticleBaseParts(rawUrl) {
 }
 
 function makeSlashFoldedExactKey(exactUrl) {
+  const raw = String(exactUrl || '');
+  if (raw.includes('%') && !safeDecodeUriParam(raw).ok) {
+    return raw.replace(/\/+$/, '') || raw;
+  }
   try {
     const parsed = new URL(exactUrl);
     const foldedPath = parsed.pathname.length > 1 ? parsed.pathname.replace(/\/+$/, '') : '/';

@@ -12,8 +12,9 @@
 
 import { escapeSqlWildcards } from '../../utils.mjs';
 import { decodeHtmlEntities } from '../../domain/normalizers.mjs';
+import { isReservedKeywordRouteSegment } from '../../domain/keyword-slug.mjs';
 import { sanitizeHttpUrl } from '../../domain/wire-sanitizer.mjs';
-import { RESERVED_KEYWORD_SLUGS } from '../../http/security-and-response.mjs';
+import { searchAutocompleteCache } from '../../lib/cache-registry.mjs';
 import {
   queryAutocompleteKeywords,
   queryAutocompleteCreators,
@@ -21,6 +22,19 @@ import {
   queryAutocompleteDomains,
   queryAutocompletePins
 } from './autocomplete-queries.mjs';
+
+const sqlClientIds = new WeakMap();
+let nextSqlClientId = 0;
+
+function getSqlClientTag(sql) {
+  if (!sql || (typeof sql !== 'function' && typeof sql !== 'object')) return '0';
+  let id = sqlClientIds.get(sql);
+  if (!id) {
+    id = ++nextSqlClientId;
+    sqlClientIds.set(sql, id);
+  }
+  return String(id);
+}
 
 export const AUTOCOMPLETE_MIN_CHARS = 2;
 export const AUTOCOMPLETE_MAX_QUERY_LEN = 80;
@@ -71,7 +85,7 @@ export function resolveKeywordUrl(row) {
   const canonical = row?.canonical_keyword ? String(row.canonical_keyword).trim() : '';
   const slug = canonical || String(row?.keyword || '').trim().toLowerCase().replace(/\s+/g, '-');
   if (!slug) return '/keywords';
-  if (RESERVED_KEYWORD_SLUGS.has(slug.toLowerCase())) {
+  if (isReservedKeywordRouteSegment(slug)) {
     return `/keywords?q=${encodeURIComponent(slug)}`;
   }
   return `/keywords/${encodeURIComponent(slug)}`;
@@ -110,7 +124,8 @@ export async function searchMultiEntityAutocomplete(sql, {
   limit = AUTOCOMPLETE_DEFAULT_LIMIT,
   types = null,
   projectId = 'default',
-  workspaceId = 1
+  workspaceId = 1,
+  forceRefresh = false
 } = {}) {
   const startMs = Date.now();
   const parsedLimit = Number(limit);
@@ -131,116 +146,124 @@ export async function searchMultiEntityAutocomplete(sql, {
     };
   }
 
-  const runKeywords = activeTypes.has('keywords') && !norm.raw.startsWith('@');
-  const runCreators = activeTypes.has('creators') && norm.creatorLower.length >= AUTOCOMPLETE_MIN_CHARS;
-  const runFolders = activeTypes.has('folders') && !norm.raw.startsWith('@');
-  const runDomains = activeTypes.has('domains') && !norm.raw.startsWith('@');
-  const runPins = activeTypes.has('pins') && !norm.raw.startsWith('@');
+  const typesKey = Array.from(activeTypes).sort().join(',');
+  const cacheKey = `ws:${wid}:autocomplete:${getSqlClientTag(sql)}:${lim}:${typesKey}:${projectId}:${norm.lower}`;
+  return await searchAutocompleteCache.getOrFetch(
+    cacheKey,
+    async () => {
+      const runKeywords = activeTypes.has('keywords') && !norm.raw.startsWith('@');
+      const runCreators = activeTypes.has('creators') && norm.creatorLower.length >= AUTOCOMPLETE_MIN_CHARS;
+      const runFolders = activeTypes.has('folders') && !norm.raw.startsWith('@');
+      const runDomains = activeTypes.has('domains') && !norm.raw.startsWith('@');
+      const runPins = activeTypes.has('pins') && !norm.raw.startsWith('@');
 
-  const [kwRows, cpRows, kfRows, domRows, pinRows] = await Promise.all([
-    runKeywords ? queryAutocompleteKeywords(sql, { wid, norm, lim }) : Promise.resolve([]),
-    runCreators ? queryAutocompleteCreators(sql, { wid, norm, lim }) : Promise.resolve([]),
-    runFolders ? queryAutocompleteFolders(sql, { wid, projectId, norm, lim }) : Promise.resolve([]),
-    runDomains ? queryAutocompleteDomains(sql, { wid, norm, lim }) : Promise.resolve([]),
-    runPins ? queryAutocompletePins(sql, { wid, norm, lim }) : Promise.resolve([])
-  ]);
+      const [kwRows, cpRows, kfRows, domRows, pinRows] = await Promise.all([
+        runKeywords ? queryAutocompleteKeywords(sql, { wid, norm, lim }) : Promise.resolve([]),
+        runCreators ? queryAutocompleteCreators(sql, { wid, norm, lim }) : Promise.resolve([]),
+        runFolders ? queryAutocompleteFolders(sql, { wid, projectId, norm, lim }) : Promise.resolve([]),
+        runDomains ? queryAutocompleteDomains(sql, { wid, norm, lim }) : Promise.resolve([]),
+        runPins ? queryAutocompletePins(sql, { wid, norm, lim }) : Promise.resolve([])
+      ]);
 
-  const keywords = (kwRows || []).map((r) => {
-    const decodedKeyword = decodeHtmlEntities(r.keyword || '');
-    const decodedCanonical = r.canonical_keyword ? decodeHtmlEntities(r.canonical_keyword) : '';
-    const url = resolveKeywordUrl({ ...r, keyword: decodedKeyword, canonical_keyword: decodedCanonical || r.canonical_keyword });
-    const activePins = Number(r.active_pin_count || 0);
-    const parsedVol = r.search_volume != null && String(r.search_volume).trim() !== '' ? Number(r.search_volume) : null;
-    const searchVolume = (parsedVol !== null && Number.isFinite(parsedVol)) ? parsedVol : null;
-    return {
-      type: 'keyword',
-      id: Number(r.id),
-      label: decodedKeyword,
-      keyword: decodedKeyword,
-      slug: decodedCanonical || String(decodedKeyword || '').trim().toLowerCase().replace(/\s+/g, '-'),
-      category: decodeHtmlEntities(r.category || 'General'),
-      is_active: r.is_active !== false,
-      active_pin_count: activePins,
-      search_volume: searchVolume,
-      url
-    };
-  });
+      const keywords = (kwRows || []).map((r) => {
+        const decodedKeyword = decodeHtmlEntities(r.keyword || '');
+        const decodedCanonical = r.canonical_keyword ? decodeHtmlEntities(r.canonical_keyword) : '';
+        const url = resolveKeywordUrl({ ...r, keyword: decodedKeyword, canonical_keyword: decodedCanonical || r.canonical_keyword });
+        const activePins = Number(r.active_pin_count || 0);
+        const parsedVol = r.search_volume != null && String(r.search_volume).trim() !== '' ? Number(r.search_volume) : null;
+        const searchVolume = (parsedVol !== null && Number.isFinite(parsedVol)) ? parsedVol : null;
+        return {
+          type: 'keyword',
+          id: Number(r.id),
+          label: decodedKeyword,
+          keyword: decodedKeyword,
+          slug: decodedCanonical || String(decodedKeyword || '').trim().toLowerCase().replace(/\s+/g, '-'),
+          category: decodeHtmlEntities(r.category || 'General'),
+          is_active: r.is_active !== false,
+          active_pin_count: activePins,
+          search_volume: searchVolume,
+          url
+        };
+      });
 
-  const creators = (cpRows || []).map((r) => ({
-    type: 'creator',
-    id: Number(r.id),
-    username: r.username,
-    display_name: decodeHtmlEntities(r.display_name || r.username || ''),
-    avatar_url: sanitizeHttpUrl(String(r.avatar_url || ''), { allowRelative: false }) || '',
-    monthly_reach: Number(r.monthly_reach || 0),
-    follower_count: Number(r.follower_count || 0),
-    total_pins: Number(r.total_pins || 0),
-    url: resolveCreatorUrl(r.username)
-  }));
+      const creators = (cpRows || []).map((r) => ({
+        type: 'creator',
+        id: Number(r.id),
+        username: r.username,
+        display_name: decodeHtmlEntities(r.display_name || r.username || ''),
+        avatar_url: sanitizeHttpUrl(String(r.avatar_url || ''), { allowRelative: false }) || '',
+        monthly_reach: Number(r.monthly_reach || 0),
+        follower_count: Number(r.follower_count || 0),
+        total_pins: Number(r.total_pins || 0),
+        url: resolveCreatorUrl(r.username)
+      }));
 
-  const folders = (kfRows || []).map((r) => ({
-    type: 'folder',
-    id: Number(r.id),
-    name: decodeHtmlEntities(r.name || ''),
-    description: decodeHtmlEntities(r.description || ''),
-    color: r.color || '#64748b',
-    icon: r.icon || 'folder',
-    keyword_count: Number(r.keyword_count || 0),
-    url: `/campaigns/${encodeURIComponent(String(r.id))}`
-  }));
+      const folders = (kfRows || []).map((r) => ({
+        type: 'folder',
+        id: Number(r.id),
+        name: decodeHtmlEntities(r.name || ''),
+        description: decodeHtmlEntities(r.description || ''),
+        color: r.color || '#64748b',
+        icon: r.icon || 'folder',
+        keyword_count: Number(r.keyword_count || 0),
+        url: `/campaigns/${encodeURIComponent(String(r.id))}`
+      }));
 
-  const domains = (domRows || []).map((r) => ({
-    type: 'domain',
-    domain: r.domain,
-    total_pins: Number(r.total_pins || 0),
-    active_serp_pins: Number(r.active_serp_pins || 0),
-    total_saves: Number(r.total_saves || 0),
-    avg_velocity: (r.avg_velocity !== null && r.avg_velocity !== undefined && String(r.avg_velocity).trim() !== '' && Number.isFinite(Number(r.avg_velocity))) ? Number(r.avg_velocity) : null,
-    ad_network: r.ad_network || 'unchecked',
-    age_years: r.age_years != null ? Number(r.age_years) : null,
-    url: `/domains/${encodeURIComponent(String(r.domain))}`
-  }));
+      const domains = (domRows || []).map((r) => ({
+        type: 'domain',
+        domain: r.domain,
+        total_pins: Number(r.total_pins || 0),
+        active_serp_pins: Number(r.active_serp_pins || 0),
+        total_saves: Number(r.total_saves || 0),
+        avg_velocity: (r.avg_velocity !== null && r.avg_velocity !== undefined && String(r.avg_velocity).trim() !== '' && Number.isFinite(Number(r.avg_velocity))) ? Number(r.avg_velocity) : null,
+        ad_network: r.ad_network || 'unchecked',
+        age_years: r.age_years != null ? Number(r.age_years) : null,
+        url: `/domains/${encodeURIComponent(String(r.domain))}`
+      }));
 
-  const pins = (pinRows || []).map((r) => {
-    const pinId = String(r.pin_id);
-    const decodedTitle = decodeHtmlEntities(r.title || '').trim();
-    const cleanDom = r.clean_domain != null && String(r.clean_domain).trim()
-      ? String(r.clean_domain).trim().toLowerCase()
-      : (r.is_linkless === true && r.is_hydrated === true ? 'uploaded by user' : '');
-    return {
-      type: 'pin',
-      pin_id: pinId,
-      title: decodedTitle || `Pin #${pinId}`,
-      domain: cleanDom,
-      image_url: sanitizeHttpUrl(String(r.image_url || ''), { allowRelative: false }) || '',
-      creator_username: r.creator_username || '',
-      save_count: Number(r.save_count || 0),
-      daily_save_velocity: Number(r.daily_save_velocity || 0),
-      url: `/pin/${encodeURIComponent(pinId)}`
-    };
-  });
+      const pins = (pinRows || []).map((r) => {
+        const pinId = String(r.pin_id);
+        const decodedTitle = decodeHtmlEntities(r.title || '').trim();
+        const cleanDom = r.clean_domain != null && String(r.clean_domain).trim()
+          ? String(r.clean_domain).trim().toLowerCase()
+          : (r.is_linkless === true && r.is_hydrated === true ? 'uploaded by user' : '');
+        return {
+          type: 'pin',
+          pin_id: pinId,
+          title: decodedTitle || `Pin #${pinId}`,
+          domain: cleanDom,
+          image_url: sanitizeHttpUrl(String(r.image_url || ''), { allowRelative: false }) || '',
+          creator_username: r.creator_username || '',
+          save_count: Number(r.save_count || 0),
+          daily_save_velocity: Number(r.daily_save_velocity || 0),
+          url: `/pin/${encodeURIComponent(pinId)}`
+        };
+      });
 
-  const total = keywords.length + creators.length + folders.length + domains.length + pins.length;
+      const total = keywords.length + creators.length + folders.length + domains.length + pins.length;
 
-  return {
-    success: true,
-    source: 'unified_postgres',
-    query: norm.raw,
-    took_ms: Math.max(0, Date.now() - startMs),
-    counts: {
-      keywords: keywords.length,
-      creators: creators.length,
-      folders: folders.length,
-      domains: domains.length,
-      pins: pins.length,
-      total
+      return {
+        success: true,
+        source: 'unified_postgres',
+        query: norm.raw,
+        took_ms: Math.max(0, Date.now() - startMs),
+        counts: {
+          keywords: keywords.length,
+          creators: creators.length,
+          folders: folders.length,
+          domains: domains.length,
+          pins: pins.length,
+          total
+        },
+        entities: {
+          keywords,
+          creators,
+          folders,
+          domains,
+          pins
+        }
+      };
     },
-    entities: {
-      keywords,
-      creators,
-      folders,
-      domains,
-      pins
-    }
-  };
+    { forceRefresh: Boolean(forceRefresh), shouldCache: (val) => Boolean(val?.success) }
+  );
 }

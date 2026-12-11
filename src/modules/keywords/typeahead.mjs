@@ -11,16 +11,9 @@
 import { getStandardPinterestHeaders, pinterestFetch } from '../../core/pinterest/index.mjs';
 import { decodeHtmlEntities, toSafePrimitiveString } from '../../domain/normalizers.mjs';
 import { markWireDecoded, sanitizeHttpUrl } from '../../domain/wire-sanitizer.mjs';
-import { TtlSingleflightCache } from '../../lib/ttl-cache.mjs';
+import { typeaheadCache } from '../../lib/cache-registry.mjs';
 import { redactSecrets } from '../../http/security-and-response.mjs';
 import { redactKeyword, redactText } from '../../lib/ci-redaction.mjs';
-
-const TYPEAHEAD_CACHE_MAX = 500;
-const TYPEAHEAD_TTL_MS = 15 * 60 * 1000;
-const typeaheadCache = new TtlSingleflightCache({
-  maxEntries: TYPEAHEAD_CACHE_MAX,
-  defaultTtlMs: TYPEAHEAD_TTL_MS
-});
 
 /**
  * Fetch predictive autocomplete suggestions from Pinterest (`AdvancedTypeaheadResource/get`).

@@ -105,16 +105,6 @@ function renderAppTopbar({
         <i data-lucide="menu" class="w-4 h-4" aria-hidden="true"></i>
       </button>
 
-      <button
-        type="button"
-        @click="toggleSidebar()"
-        class="hidden md:inline-flex ${iconBtnBaseCls} shrink-0"
-        :title="isSidebarCollapsed ? 'Expand Sidebar (Ctrl+B)' : 'Collapse Sidebar (Ctrl+B)'"
-        aria-label="Toggle Sidebar">
-        <span x-show="!isSidebarCollapsed" class="inline-flex items-center justify-center"><i data-lucide="chevrons-left" class="w-4 h-4" aria-hidden="true"></i></span>
-        <span x-show="isSidebarCollapsed" x-cloak class="inline-flex items-center justify-center"><i data-lucide="chevrons-right" class="w-4 h-4" aria-hidden="true"></i></span>
-      </button>
-
       ${customHeaderLeftHtml}
     </div>
 
@@ -158,16 +148,6 @@ function renderAppTopbar({
     :class="isSidebarCollapsed ? '!ml-20' : 'md:ml-64 lg:ml-72'">
 
     <div class="flex items-center gap-3 min-w-0">
-      <button
-        type="button"
-        @click="toggleSidebar()"
-        class="${iconBtnCls} shrink-0"
-        :title="isSidebarCollapsed ? 'Expand Sidebar (Ctrl+B)' : 'Collapse Sidebar (Ctrl+B)'"
-        aria-label="Toggle Sidebar">
-        <span x-show="!isSidebarCollapsed" class="inline-flex items-center justify-center"><i data-lucide="chevrons-left" class="w-4 h-4" aria-hidden="true"></i></span>
-        <span x-show="isSidebarCollapsed" x-cloak class="inline-flex items-center justify-center"><i data-lucide="chevrons-right" class="w-4 h-4" aria-hidden="true"></i></span>
-      </button>
-
       <button
         type="button"
         @click="window.dispatchEvent(new CustomEvent('pae:open-command-palette'))"
@@ -351,6 +331,7 @@ export function renderAppSidebar({
           class="hidden md:inline-flex p-1.5 rounded-lg text-slate-400 hover:text-slate-900 dark:hover:text-slate-100 hover:bg-slate-100 dark:hover:bg-slate-800 transition active:scale-95 shrink-0 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-slate-500 cursor-pointer"
           :class="isSidebarCollapsed ? 'w-8 h-8 items-center justify-center' : ''"
           :title="isSidebarCollapsed ? 'Expand Sidebar (Ctrl+B)' : 'Collapse Sidebar (Ctrl+B)'"
+          :aria-expanded="(!isSidebarCollapsed).toString()"
           aria-label="Toggle Sidebar">
           <span x-show="!isSidebarCollapsed" class="inline-flex items-center justify-center"><i data-lucide="chevrons-left" class="w-4 h-4" aria-hidden="true"></i></span>
           <span x-show="isSidebarCollapsed" x-cloak class="inline-flex items-center justify-center"><i data-lucide="chevrons-right" class="w-4 h-4" aria-hidden="true"></i></span>
