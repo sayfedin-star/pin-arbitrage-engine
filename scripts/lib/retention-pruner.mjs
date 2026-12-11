@@ -15,6 +15,10 @@
 
 import { purgeExpiredVisualCache } from '../../src/modules/keywords/visual-lens-cache.mjs';
 import { purgeExpiredTrendsCache } from '../../src/modules/keywords/trends-cache.mjs';
+import {
+  INTAKE_BATCH_RETENTION_DAYS,
+  MAX_INTAKE_BATCHES_PER_ROW
+} from '../../src/modules/keywords/intake-helpers.mjs';
 
 export const RETENTION_DEFAULTS = Object.freeze({
   batchSize: 5000,
@@ -25,7 +29,9 @@ export const RETENTION_DEFAULTS = Object.freeze({
   guestUnresolvedDisplacedDays: 45,
   promotedInactiveDays: 45,
   newbornTerminalRunsDays: 60,
-  competitorSnapshotsDays: 90
+  competitorSnapshotsDays: 90,
+  intakeBatchRetentionDays: INTAKE_BATCH_RETENTION_DAYS,
+  maxIntakeBatchesPerRow: MAX_INTAKE_BATCHES_PER_ROW
 });
 
 async function runBatchedDelete(runOneBatch, { batchSize, maxBatchesPerTable, label }) {
@@ -58,6 +64,8 @@ export async function runTelemetryRetentionPruner(sql, options = {}) {
   const promotedDays = Math.max(14, Number(options.promotedInactiveDays) || RETENTION_DEFAULTS.promotedInactiveDays);
   const newbornRunsDays = Math.max(14, Number(options.newbornTerminalRunsDays) || RETENTION_DEFAULTS.newbornTerminalRunsDays);
   const compSnapsDays = Math.max(30, Number(options.competitorSnapshotsDays) || RETENTION_DEFAULTS.competitorSnapshotsDays);
+  const intakeBatchDays = Math.max(1, Number(options.intakeBatchRetentionDays) || RETENTION_DEFAULTS.intakeBatchRetentionDays);
+  const maxIntakeBatches = Math.max(1, Math.min(64, Number(options.maxIntakeBatchesPerRow) || RETENTION_DEFAULTS.maxIntakeBatchesPerRow));
 
   let visualCachePurged = 0;
   try {
@@ -193,6 +201,145 @@ export async function runTelemetryRetentionPruner(sql, options = {}) {
     { batchSize, maxBatchesPerTable, label: 'competitor_history_snapshots' }
   );
 
+  // 7. Prune stale/excess workspace_keywords.metadata.intake_batches (> 7d or > 16 entries)
+  const wkBatchesRes = await runBatchedDelete(
+    (lim) => sql`
+      WITH candidates AS (
+        SELECT wk.workspace_id, wk.keyword_id, wk.metadata
+        FROM workspace_keywords wk
+        WHERE jsonb_typeof(wk.metadata) = 'object'
+          AND (
+            (
+              jsonb_typeof(wk.metadata->'intake_batches') = 'object'
+              AND (
+                (SELECT COUNT(*) FROM jsonb_object_keys(wk.metadata->'intake_batches')) > ${maxIntakeBatches}::int
+                OR EXISTS (
+                  SELECT 1
+                  FROM jsonb_each(wk.metadata->'intake_batches') AS e(k, v)
+                  WHERE jsonb_typeof(e.v) <> 'object'
+                     OR CASE
+                       WHEN (e.v->>'created_at') ~ '^[0-9]{4}-(0[1-9]|1[0-2])-(0[1-9]|[12][0-9]|3[01])T([01][0-9]|2[0-3]):[0-5][0-9]:[0-5][0-9]'
+                       THEN (e.v->>'created_at')::timestamptz < NOW() - (${intakeBatchDays}::int * INTERVAL '1 day')
+                       ELSE TRUE
+                     END
+                )
+              )
+            )
+            OR (
+              wk.metadata ? 'intake_batch_id'
+              AND (
+                jsonb_typeof(wk.metadata->'intake_batches') <> 'object'
+                OR NOT ((wk.metadata->'intake_batches') ? (wk.metadata->>'intake_batch_id'))
+              )
+              AND wk.updated_at < NOW() - (${intakeBatchDays}::int * INTERVAL '1 day')
+            )
+          )
+        LIMIT ${lim}
+      ),
+      recomputed AS (
+        SELECT
+          c.workspace_id,
+          c.keyword_id,
+          c.metadata,
+          COALESCE(
+            (
+              SELECT jsonb_object_agg(p.k, p.v)
+              FROM (
+                SELECT e.key AS k, e.value AS v
+                FROM jsonb_each(
+                  CASE WHEN jsonb_typeof(c.metadata->'intake_batches') = 'object' THEN c.metadata->'intake_batches' ELSE '{}'::jsonb END
+                ) AS e(key, value)
+                WHERE jsonb_typeof(e.value) = 'object'
+                  AND CASE
+                    WHEN (e.value->>'created_at') ~ '^[0-9]{4}-(0[1-9]|1[0-2])-(0[1-9]|[12][0-9]|3[01])T([01][0-9]|2[0-3]):[0-5][0-9]:[0-5][0-9]'
+                    THEN (e.value->>'created_at')::timestamptz >= NOW() - (${intakeBatchDays}::int * INTERVAL '1 day')
+                    ELSE FALSE
+                  END
+                ORDER BY (
+                  CASE
+                    WHEN (e.value->>'created_at') ~ '^[0-9]{4}-(0[1-9]|1[0-2])-(0[1-9]|[12][0-9]|3[01])T([01][0-9]|2[0-3]):[0-5][0-9]:[0-5][0-9]'
+                    THEN (e.value->>'created_at')::timestamptz
+                    ELSE NULL
+                  END
+                ) DESC NULLS LAST, e.key DESC
+                LIMIT ${maxIntakeBatches}
+              ) AS p
+            ),
+            '{}'::jsonb
+          ) AS kept_batches
+        FROM candidates c
+      )
+      UPDATE workspace_keywords target
+      SET metadata = CASE
+            WHEN r.kept_batches = '{}'::jsonb THEN
+              (r.metadata - 'intake_batches') - 'intake_batch_id'
+            WHEN (r.metadata ? 'intake_batch_id') AND NOT (r.kept_batches ? (r.metadata->>'intake_batch_id')) THEN
+              jsonb_set(r.metadata - 'intake_batch_id', '{intake_batches}', r.kept_batches, true)
+            ELSE
+              jsonb_set(r.metadata, '{intake_batches}', r.kept_batches, true)
+          END,
+          updated_at = NOW()
+      FROM recomputed r
+      WHERE target.workspace_id = r.workspace_id
+        AND target.keyword_id = r.keyword_id
+      RETURNING target.keyword_id;
+    `,
+    { batchSize, maxBatchesPerTable, label: 'workspace_keywords_intake_batches' }
+  );
+
+  // 8. Prune stale intake_ws_<wid> keys on tracked_keywords.metadata (> 7d)
+  const tkMetaRes = await runBatchedDelete(
+    (lim) => sql`
+      WITH candidates AS (
+        SELECT tk.id, tk.metadata, tk.updated_at
+        FROM tracked_keywords tk
+        WHERE jsonb_typeof(tk.metadata) = 'object'
+          AND EXISTS (
+            SELECT 1
+            FROM jsonb_each(tk.metadata) AS e(k, v)
+            WHERE e.k ~ '^intake_ws_[1-9][0-9]*$'
+              AND (
+                CASE
+                  WHEN jsonb_typeof(e.v) = 'object'
+                    AND (e.v->>'created_at') ~ '^[0-9]{4}-(0[1-9]|1[0-2])-(0[1-9]|[12][0-9]|3[01])T([01][0-9]|2[0-3]):[0-5][0-9]:[0-5][0-9]'
+                  THEN (e.v->>'created_at')::timestamptz < NOW() - (${intakeBatchDays}::int * INTERVAL '1 day')
+                  ELSE tk.updated_at < NOW() - (${intakeBatchDays}::int * INTERVAL '1 day')
+                END
+              )
+          )
+        LIMIT ${lim}
+      ),
+      cleaned AS (
+        SELECT
+          c.id,
+          COALESCE(
+            (
+              SELECT jsonb_object_agg(e.key, e.value)
+              FROM jsonb_each(c.metadata) AS e(key, value)
+              WHERE NOT (
+                e.key ~ '^intake_ws_[1-9][0-9]*$'
+                AND CASE
+                  WHEN jsonb_typeof(e.value) = 'object'
+                    AND (e.value->>'created_at') ~ '^[0-9]{4}-(0[1-9]|1[0-2])-(0[1-9]|[12][0-9]|3[01])T([01][0-9]|2[0-3]):[0-5][0-9]:[0-5][0-9]'
+                  THEN (e.value->>'created_at')::timestamptz < NOW() - (${intakeBatchDays}::int * INTERVAL '1 day')
+                  ELSE c.updated_at < NOW() - (${intakeBatchDays}::int * INTERVAL '1 day')
+                END
+              )
+            ),
+            '{}'::jsonb
+          ) AS next_meta
+        FROM candidates c
+      )
+      UPDATE tracked_keywords target
+      SET metadata = cl.next_meta,
+          updated_at = NOW()
+      FROM cleaned cl
+      WHERE target.id = cl.id
+      RETURNING target.id;
+    `,
+    { batchSize, maxBatchesPerTable, label: 'tracked_keywords_intake_meta' }
+  );
+
   const summary = {
     visual_cache: visualCachePurged,
     trends_cache: trendsCachePurged,
@@ -201,7 +348,9 @@ export async function runTelemetryRetentionPruner(sql, options = {}) {
     keyword_serp_guest_unresolved: ksguRes.deleted,
     keyword_serp_promoted_pins: ksppRes.deleted,
     newborn_runs: nrunsRes.deleted,
-    competitor_history_snapshots: chsRes.deleted
+    competitor_history_snapshots: chsRes.deleted,
+    workspace_keywords_intake_batches: wkBatchesRes.deleted,
+    tracked_keywords_intake_meta: tkMetaRes.deleted
   };
   const totalPruned = Object.values(summary).reduce((acc, n) => acc + n, 0);
   if (totalPruned > 0) {

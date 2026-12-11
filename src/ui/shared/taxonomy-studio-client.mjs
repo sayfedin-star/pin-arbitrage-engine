@@ -228,7 +228,10 @@ ${getTaxonomyStudioInspectorClientMembers()},
           try {
             const res = await this._taxStudioFetch('/api/keywords/intake', {
               method: 'POST', headers: { 'Content-Type': 'application/json' },
-              body: JSON.stringify({ keywords: [term], folder_id: this.activeFolderId || null, run_expansion: false, run_serp: false, extract_newborn_pins: false, run_newborn: false })
+              body: JSON.stringify({
+                keywords: [term],
+                folder_id: this.activeFolderId ? Number(this.activeFolderId) : null
+              })
             });
             const data = await res.json().catch(() => ({}));
             if (!res.ok || data.success === false) throw new Error(data.message || data.error || ('HTTP ' + res.status));
@@ -245,8 +248,9 @@ ${getTaxonomyStudioInspectorClientMembers()},
           if (!folderId) { this.showToast('Select or create a campaign first.', 'warning'); return; }
           this.taxStudioActionBusy = true;
           try {
-            const res = await this._taxStudioFetch('/api/folders/' + encodeURIComponent(folderId) + '/items', {
-              method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ keywords: [term] })
+            const res = await this._taxStudioFetch('/api/keywords/intake', {
+              method: 'POST', headers: { 'Content-Type': 'application/json' },
+              body: JSON.stringify({ keywords: [term], folder_id: folderId })
             });
             const data = await res.json().catch(() => ({}));
             if (!res.ok || data.success === false) throw new Error(data.message || data.error || ('HTTP ' + res.status));

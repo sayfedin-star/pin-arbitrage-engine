@@ -24,7 +24,7 @@ import {
   syncCampaignTopNSerpPins,
   removeCampaignTrackedPin
 } from '../../src/modules/workspaces/tracking.mjs';
-import { TEST_API_KEY, createMockSql, makeTestApp } from './mock-harness.mjs';
+import { TEST_API_KEY, createMockSql, makeTestApp, withMockedGlobalFetch } from './mock-harness.mjs';
 
 export async function runPhase4AConstantsAndNormalizationTests() {
   assert.deepEqual(VALID_TRACKING_SOURCES, ['search', 'newborn', 'related']);
@@ -220,6 +220,12 @@ export async function runWorkspaceSettingsPersistenceTests() {
     if (q.includes('UPDATE workspace_newborn_pins')) {
       return [{ pin_id: '123456789012' }];
     }
+    if (q.includes('INSERT INTO tracked_keywords')) {
+      return [{ id: 88, keyword: 'easy pasta', category: 'Newborn Breakout' }];
+    }
+    if (q.includes('INSERT INTO newborn_runs')) {
+      return [{ id: 89 }];
+    }
     return [];
   });
 
@@ -261,7 +267,16 @@ export async function runWorkspaceSettingsPersistenceTests() {
     (err) => err.status === 400
   );
 
-  const addRes = await addCampaignTrackedPins(sql, { folderId: 5, workspaceId: 1, pinIds: ['123456789012'], sourceType: 'newborn' });
+  const addRes = await withMockedGlobalFetch(
+    async () => new Response(null, { status: 204 }),
+    () => addCampaignTrackedPins(sql, {
+      folderId: 5,
+      workspaceId: 1,
+      pinIds: ['123456789012'],
+      sourceType: 'newborn',
+      env: { GITHUB_TOKEN: 'ghp_tok', GITHUB_REPOSITORY: 'owner/repo' }
+    })
+  );
   assert.equal(addRes.promoted_from_newborn, 1);
 
   const listed = await listCampaignTrackedPins(sql, { folderId: 5, workspaceId: 1 });

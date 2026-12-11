@@ -10,6 +10,8 @@ import crypto from 'node:crypto';
 import { createHttpError } from '../../http/security-and-response.mjs';
 
 export const MAX_INTAKE_KEYWORDS = 500;
+export const INTAKE_BATCH_RETENTION_DAYS = 7;
+export const MAX_INTAKE_BATCHES_PER_ROW = 16;
 const INTAKE_BATCH_ID_RE = /^intake_ws_([1-9]\d*)_[a-zA-Z0-9_-]{4,64}$/;
 
 export function generateIntakeBatchId(workspaceId) {
@@ -69,19 +71,35 @@ export function validateIntakeBatchId(rawBatchId, expectedWorkspaceId = null) {
 }
 
 export function normalizeIntakeKeywordList(options = {}) {
+  for (const listKey of ['keywords', 'seed_keywords']) {
+    if (Array.isArray(options[listKey]) && options[listKey].length > MAX_INTAKE_KEYWORDS) {
+      throw createHttpError(
+        400,
+        `Keyword intake is limited to at most ${MAX_INTAKE_KEYWORDS} keywords per request (received ${options[listKey].length}).`,
+        { code: 'BAD_REQUEST' }
+      );
+    }
+  }
   const rawList = [];
   const pushVal = (v) => {
     if (v === undefined || v === null) return;
     if (Array.isArray(v)) {
+      if (v.length > MAX_INTAKE_KEYWORDS) {
+        throw createHttpError(
+          400,
+          `Keyword intake is limited to at most ${MAX_INTAKE_KEYWORDS} keywords per request (received ${v.length}).`,
+          { code: 'BAD_REQUEST' }
+        );
+      }
       for (const item of v) pushVal(item);
       return;
     }
     if (typeof v === 'object') {
-      const inner = v.keyword ?? v.term ?? v.seed_keyword;
-      if (inner !== undefined && inner !== null && typeof inner !== 'string' && typeof inner !== 'number') {
+      const inner = v.keyword ?? v.term ?? v.seed_keyword ?? v.expanded_term;
+      if (inner === undefined || inner === null || (typeof inner !== 'string' && typeof inner !== 'number')) {
         throw createHttpError(400, 'Keyword entries must be strings.', { code: 'BAD_REQUEST' });
       }
-      if (inner !== undefined && inner !== null) pushVal(inner);
+      pushVal(inner);
       return;
     }
     if (typeof v !== 'string' && typeof v !== 'number') {
@@ -91,7 +109,16 @@ export function normalizeIntakeKeywordList(options = {}) {
     if (!str) return;
     for (const part of str.split(/[\n,;]+/)) {
       const clean = part.replace(/\s+/g, ' ').trim().toLowerCase();
-      if (clean.length >= 2) rawList.push(clean);
+      if (clean.length >= 2) {
+        rawList.push(clean);
+        if (rawList.length > MAX_INTAKE_KEYWORDS) {
+          throw createHttpError(
+            400,
+            `Keyword intake is limited to at most ${MAX_INTAKE_KEYWORDS} keywords per request (received more than ${MAX_INTAKE_KEYWORDS}).`,
+            { code: 'BAD_REQUEST' }
+          );
+        }
+      }
     }
   };
 
@@ -139,7 +166,7 @@ export function buildIntakeSurfaceOverrides(raw) {
     ideas_feeds: { enabled: isOn(raw.idea_page, true) },
     fresh_boards: { enabled: boardsOn },
     board_more_ideas: { enabled: boardsOn },
-    related_pin_snowball: { enabled: isOptIn(relRaw) },
-    home_feed: { enabled: isOptIn(homeRaw) }
+    ...(relRaw !== undefined ? { related_pin_snowball: { enabled: isOptIn(relRaw) } } : {}),
+    ...(homeRaw !== undefined ? { home_feed: { enabled: isOptIn(homeRaw) } } : {})
   };
 }

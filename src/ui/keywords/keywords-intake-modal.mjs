@@ -32,7 +32,7 @@ export function getKeywordsIntakeModalHtml() {
                     <button type="button" @click="openCreateFolderModal()" class="text-[10px] font-semibold kw-t hover:underline cursor-pointer kw-rf">+ New</button>
                   </div>
                   <select id="intake-folder-select" x-model="intakeForm.folder_id" class="w-full px-3 py-2 rounded-xl kw-inp text-xs cursor-pointer kw-rf">
-                    <option value="">Workspace Default Campaign</option>
+                    <option value="">Ungrouped (Workspace-Level)</option>
                     <template x-for="f in folders" :key="f.id"><option :value="String(f.id)" x-text="decodeText(f.name) + ' (#' + f.id + ')'"></option></template>
                   </select>
                 </div>

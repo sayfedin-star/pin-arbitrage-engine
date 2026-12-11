@@ -179,7 +179,7 @@ export function getNewbornSettingsAndModalsHtml() {
               <span class="font-semibold text-slate-700 dark:text-slate-200">Campaign Folder (Optional)</span>
               <select x-model="promoteForm.folderId" @change="handleCampaignDropdownChange('promote', $event.target.value)"
                       class="w-full px-3 py-2 rounded-xl border border-slate-200 dark:border-slate-800 bg-slate-50 dark:bg-slate-950 text-xs text-slate-900 dark:text-slate-100">
-                <option value="">No specific folder</option>
+                <option value="">Ungrouped (Workspace-Level)</option>
                 <template x-for="f in foldersList" :key="f.id">
                   <option :value="String(f.id)" x-text="decodeText(f.name)"></option>
                 </template>
@@ -225,6 +225,8 @@ export function getNewbornSettingsAndModalsHtml() {
                       :class="basketCampaignForm.mode === 'new' ? 'bg-slate-900 text-white dark:bg-slate-100 dark:text-slate-900' : 'text-slate-600 dark:text-slate-400'">Create New</button>
               <button type="button" @click="basketCampaignForm.mode = 'existing'" class="flex-1 py-1.5 rounded-lg font-semibold transition cursor-pointer"
                       :class="basketCampaignForm.mode === 'existing' ? 'bg-slate-900 text-white dark:bg-slate-100 dark:text-slate-900' : 'text-slate-600 dark:text-slate-400'">Existing Campaign</button>
+              <button type="button" @click="basketCampaignForm.mode = 'ungrouped'; basketCampaignForm.existingFolderId = ''" class="flex-1 py-1.5 rounded-lg font-semibold transition cursor-pointer"
+                      :class="basketCampaignForm.mode === 'ungrouped' ? 'bg-slate-900 text-white dark:bg-slate-100 dark:text-slate-900' : 'text-slate-600 dark:text-slate-400'">Ungrouped</button>
             </div>
             <template x-if="basketCampaignForm.mode === 'new'">
               <label class="block space-y-1">
@@ -236,14 +238,19 @@ export function getNewbornSettingsAndModalsHtml() {
             <template x-if="basketCampaignForm.mode === 'existing'">
               <label class="block space-y-1">
                 <span class="font-semibold text-slate-700 dark:text-slate-200">Select Campaign</span>
-                <select required x-model="basketCampaignForm.existingFolderId"
+                <select x-model="basketCampaignForm.existingFolderId"
                         class="w-full px-3 py-2 rounded-xl border border-slate-200 dark:border-slate-800 bg-slate-50 dark:bg-slate-950 text-slate-900 dark:text-slate-100">
-                  <option value="">Choose a workspace campaign...</option>
+                  <option value="">Ungrouped (Workspace-Level)</option>
                   <template x-for="f in foldersList" :key="f.id">
-                    <option :value="f.id" x-text="decodeText(f.name)"></option>
+                    <option :value="String(f.id)" x-text="decodeText(f.name)"></option>
                   </template>
                 </select>
               </label>
+            </template>
+            <template x-if="basketCampaignForm.mode === 'ungrouped'">
+              <p class="p-2.5 rounded-xl border border-slate-200 dark:border-slate-800 bg-slate-50 dark:bg-slate-950 text-[11px] text-slate-600 dark:text-slate-400">
+                Ungrouped (Workspace-Level): launches intake directly in this workspace without linking to a campaign folder.
+              </p>
             </template>
             <label class="flex items-center justify-between gap-2 p-2.5 rounded-xl border border-slate-200 dark:border-slate-800 bg-slate-50 dark:bg-slate-950 cursor-pointer">
               <div class="flex items-center gap-2">

@@ -19,7 +19,7 @@ import {
   removeKeywordFromFolder,
   getFoldersForKeyword
 } from '../modules/keywords/folders-crud.mjs';
-import { addKeyword } from '../modules/keywords/settings.mjs';
+import { runModularKeywordIntake } from '../modules/keywords/intake-orchestrator.mjs';
 import { assertKeywordInWorkspace, assertKeywordsInWorkspace } from '../modules/keywords/service.mjs';
 import { decodeHtmlEntities } from '../domain/normalizers.mjs';
 import { calculateFolderCrossover } from '../modules/keywords/folders-crossover.mjs';
@@ -31,7 +31,13 @@ import {
   parseStrictPositiveInt,
   parseStrictPositiveIntList
 } from '../modules/workspaces/entity-lifecycle.mjs';
-import { jsonResponse, methodNotAllowedResponse, invalidateWorkspaceEdgeCache, handleScopedHttpError } from '../http/security-and-response.mjs';
+import {
+  jsonResponse,
+  methodNotAllowedResponse,
+  sendPinterestCircuitBreakerResponse,
+  invalidateWorkspaceEdgeCache,
+  handleScopedHttpError
+} from '../http/security-and-response.mjs';
 import { registerFolderEntitySubroutes } from './folders-subroutes.mjs';
 
 async function invalidateFolderCrossCaches(workspaceId, fid = null, { includeCreators = false } = {}) {
@@ -171,8 +177,8 @@ export async function foldersRoutesPlugin(app) {
     return jsonResponse({ success: true, folders });
   });
 
-  app.post('/api/folders/:id/items', async (request) => {
-    const { sql, workspaceId, searchParams } = request.paeApi;
+  app.post('/api/folders/:id/items', async (request, reply) => {
+    const { sql, workspaceId, searchParams, env, ctx } = request.paeApi;
     const folderId = parseNumericFolderId(request.params?.id);
     if (!folderId) return jsonResponse({ success: false, error: 'Valid folder ID is required' }, 400);
     let verifiedFolder;
@@ -182,24 +188,44 @@ export async function foldersRoutesPlugin(app) {
       return handleFolderScopedErr(err);
     }
     const body = await request.json().catch(() => ({}));
-    if (Array.isArray(body.keywords) && body.keywords.length > 0) {
-      const cleanTerms = Array.from(new Set(
-        body.keywords.map((k) => (typeof k === 'string' ? k : (typeof k?.keyword === 'string' ? k.keyword : (typeof k?.expanded_term === 'string' ? k.expanded_term : ''))).trim()).filter(Boolean)
-      ));
-      if (cleanTerms.length === 0) {
-        return jsonResponse({ success: false, error: 'keywords must contain at least one non-empty keyword' }, 400);
+    if (Array.isArray(body.keywords)) {
+      if (Object.prototype.hasOwnProperty.call(body, 'cookie')) {
+        return jsonResponse({
+          success: false, error: 'CLIENT_COOKIE_FORBIDDEN',
+          message: 'Raw cookies cannot be passed in request payloads. Configure cookies in Workspace Settings.'
+        }, 400);
       }
-      const createdIds = [];
-      for (const term of cleanTerms) {
-        const row = await addKeyword(sql, { keyword: term, workspaceId }, { workspaceId, folderId: null, autoLinkDefaultFolder: false });
-        if (row?.id) createdIds.push(Number(row.id));
+      try {
+        const intakeResult = await runModularKeywordIntake(sql, {
+          ...body,
+          keywords: body.keywords,
+          workspaceId,
+          folderId,
+          folder_id: folderId,
+          env,
+          ctx
+        });
+        const createdIds = (Array.isArray(intakeResult?.keywords) ? intakeResult.keywords : [])
+          .map((k) => Number(k?.id))
+          .filter((id) => Number.isInteger(id) && id > 0);
+        const count = createdIds.length;
+        await invalidateFolderCrossCaches(workspaceId, folderId);
+        return jsonResponse({
+          ...intakeResult,
+          success: true,
+          keyword_ids: createdIds,
+          added: count,
+          added_count: count
+        });
+      } catch (err) {
+        if ((err?.status ?? err?.statusCode) === 429 && err?.code === 'PINTEREST_RATE_LIMITED') {
+          return sendPinterestCircuitBreakerResponse({
+            remaining_seconds: err.retryAfter,
+            reason: err.reason
+          }, reply);
+        }
+        return handleScopedHttpError(err, [400, 404, 409, 502, 503]);
       }
-      const result = createdIds.length > 0
-        ? await batchAddKeywordsToFolder(sql, folderId, createdIds, { workspaceId, verifiedFolder })
-        : { added: 0 };
-      const count = Number(result?.added_count ?? result?.added ?? 0);
-      await invalidateFolderCrossCaches(workspaceId, folderId);
-      return jsonResponse({ success: true, keyword_ids: createdIds, ...result, added: count, added_count: count });
     }
     if (body.keyword_ids !== undefined) {
       const check = await assertKeywordsOwnedInWorkspace(sql, body.keyword_ids, workspaceId);

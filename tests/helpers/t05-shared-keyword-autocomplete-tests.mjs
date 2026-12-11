@@ -30,7 +30,7 @@ import {
 import { TEST_API_KEY, createMockSql, makeTestApp } from './mock-harness.mjs';
 
 export async function runSharedKeyword409AndPruneTests() {
-  // B1: resolveKeywordBySlug(autoCreate=true) scopes SELECT by workspace & links folder atomically
+  // B1: resolveKeywordBySlug(autoCreate=true) scopes SELECT by workspace & links strictly workspace_keywords (0 oldest-folder auto-link)
   const b1Sql = createMockSql((q, vals) => {
     if (q.includes('FROM tracked_keywords tk') && q.includes('kf.workspace_id =')) {
       const wid = vals[vals.length - 1];
@@ -50,7 +50,12 @@ export async function runSharedKeyword409AndPruneTests() {
     b1Sql.calls.some((c) => c.sql.includes('FROM tracked_keywords tk') && c.sql.includes('kf.workspace_id =') && c.values.includes(2))
   );
   assert.ok(
-    b1Sql.calls.some((c) => c.sql.includes('INSERT INTO keyword_folder_items') && c.values.includes(202) && c.values.includes(101))
+    b1Sql.calls.some((c) => c.sql.includes('INSERT INTO workspace_keywords') && c.values.includes(2) && c.values.includes(101))
+  );
+  assert.equal(
+    b1Sql.calls.some((c) => c.sql.includes('INSERT INTO keyword_folder_items')),
+    false,
+    'resolveKeywordBySlug without explicit folderId must NOT auto-link oldest workspace folder'
   );
 
   // POST /api/keywords/sync with WS2 in fleet mode without GITHUB_TOKEN -> 503 GITHUB_TOKEN_MISSING (V6 symmetric workspace_keywords allows folder-less WS2)

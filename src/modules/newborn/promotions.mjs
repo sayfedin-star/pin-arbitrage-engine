@@ -11,11 +11,12 @@
 import { invalidateWorkspaceEdgeCache, isValidPinId } from '../../http/security-and-response.mjs';
 import { jsonbParam, runInTx } from '../../db/client.mjs';
 import { ingestPinsBatch } from '../pins/repository.mjs';
-import { addKeyword } from '../keywords/settings.mjs';
+import { batchRegisterKeywords } from '../keywords/keyword-batch-registration.mjs';
 import {
   normalizeCandidateForMasterIngest,
   enrollCampaignTrackedPinsTx,
   ensureFolderKeywordsLinkedTx,
+  findUntrackedCandidateKeywords,
   normalizeFolderLinkKeyword
 } from '../keywords/campaign-enrollment.mjs';
 import { autoEnrollCreatorTrackedPinsBatch } from '../creators/tracked-pins-repo.mjs';
@@ -43,7 +44,11 @@ export async function promoteNewbornCandidates(sql, options = {}) {
     destinations = {},
     source = 'manual',
     workspaceId = null,
-    verifiedFolder = null
+    verifiedFolder = null,
+    env = null,
+    ctx = null,
+    runKeywordIntakeFn = null,
+    executionMode = null
   } = options;
 
   const cleanPinIds = Array.from(new Set(
@@ -121,7 +126,84 @@ export async function promoteNewbornCandidates(sql, options = {}) {
   let creatorTrackedCount = 0;
   const createdKeywords = [];
   let clusterSeedsCreated = 0;
+  let intakeResult = null;
   const promotedIds = candidateRows.map((c) => String(c.pin_id)).sort((a, b) => a.localeCompare(b));
+
+  // Identify candidate keywords before DB commit so untracked terms route through unified Intake SSOT
+  // (pre-flight GitHub auth check + rollback + truthful 502/503; 0 GITHUB_TOKEN needed when 0 untracked terms)
+  const linkedKeywordIds = new Set();
+  const unifiedKeywordsToLink = new Set();
+
+  if (promoteKeyword) {
+    for (const c of candidateRows) {
+      const derivedKw = explicitKeyword ||
+        c.crossover_blueprint?.primary_keyword ||
+        (Array.isArray(c.visual_annotations) && c.visual_annotations[0]
+          ? String(typeof c.visual_annotations[0] === 'string' ? c.visual_annotations[0] : (c.visual_annotations[0]?.name || '')).trim().toLowerCase()
+          : '') ||
+        String(c.seed_query || '').trim().toLowerCase();
+      const normalized = normalizeFolderLinkKeyword(derivedKw);
+      if (normalized) unifiedKeywordsToLink.add(normalized);
+    }
+  } else if (numericFolderId !== null) {
+    const normalizedExplicit = normalizeFolderLinkKeyword(explicitKeyword);
+    if (normalizedExplicit) unifiedKeywordsToLink.add(normalizedExplicit);
+    for (const c of candidateRows) {
+      const sq = normalizeFolderLinkKeyword(String(c.metadata?.root_seed_query || c.seed_query || c.crossover_blueprint?.primary_keyword || '').trim());
+      if (sq) unifiedKeywordsToLink.add(sq);
+    }
+  }
+
+  let untrackedTerms = [];
+  if (unifiedKeywordsToLink.size > 0) {
+    const kwPartition = await findUntrackedCandidateKeywords(sql, {
+      workspaceId: resolvedWorkspaceId,
+      folderId: numericFolderId,
+      keywords: Array.from(unifiedKeywordsToLink)
+    });
+    for (const kw of kwPartition.alreadyTracked) {
+      if (!linkedKeywordIds.has(kw.id)) {
+        linkedKeywordIds.add(kw.id);
+        createdKeywords.push(kw);
+      }
+    }
+    untrackedTerms = kwPartition.untrackedTerms;
+
+    if (untrackedTerms.length > 0 && typeof runKeywordIntakeFn === 'function') {
+      intakeResult = await runKeywordIntakeFn(sql, {
+        keywords: untrackedTerms,
+        workspaceId: resolvedWorkspaceId,
+        folderId: numericFolderId,
+        folder_id: numericFolderId,
+        category: 'Newborn Breakout',
+        ...(executionMode ? { execution_mode: executionMode } : {}),
+        env,
+        ctx
+      });
+      for (const kw of (Array.isArray(intakeResult?.keywords) ? intakeResult.keywords : [])) {
+        const kid = Number(kw?.id);
+        if (Number.isInteger(kid) && kid > 0 && !linkedKeywordIds.has(kid)) {
+          linkedKeywordIds.add(kid);
+          createdKeywords.push({ id: kid, keyword: kw.keyword });
+        }
+      }
+      untrackedTerms = [];
+    } else if (untrackedTerms.length > 0 && numericFolderId === null) {
+      const registered = await batchRegisterKeywords(sql, {
+        keywords: untrackedTerms,
+        category: 'Newborn Breakout',
+        workspaceId: resolvedWorkspaceId,
+        folderId: null
+      });
+      for (const kw of registered) {
+        if (kw?.id && !linkedKeywordIds.has(Number(kw.id))) {
+          linkedKeywordIds.add(Number(kw.id));
+          createdKeywords.push({ id: Number(kw.id), keyword: kw.keyword });
+        }
+      }
+      untrackedTerms = [];
+    }
+  }
 
   await runInTx(sql, async (tx) => {
     // 1. Ingest into universal_master_pins + pins_daily_metrics
@@ -131,59 +213,19 @@ export async function promoteNewbornCandidates(sql, options = {}) {
       appliedDestinations.push('daily_ssot');
     }
 
-    // 2A. Auto-link source keywords whenever promoting into a Campaign Folder OR explicitly requested.
-    const linkedKeywordIds = new Set();
-    const unifiedKeywordsToLink = new Set();
-
-    if (promoteKeyword) {
-      for (const c of candidateRows) {
-        const derivedKw = explicitKeyword ||
-          c.crossover_blueprint?.primary_keyword ||
-          (Array.isArray(c.visual_annotations) && c.visual_annotations[0]
-            ? String(typeof c.visual_annotations[0] === 'string' ? c.visual_annotations[0] : (c.visual_annotations[0]?.name || '')).trim().toLowerCase()
-            : '') ||
-          String(c.seed_query || '').trim().toLowerCase();
-        const normalized = normalizeFolderLinkKeyword(derivedKw);
-        if (normalized) unifiedKeywordsToLink.add(normalized);
-      }
-    } else if (numericFolderId !== null) {
-      const normalizedExplicit = normalizeFolderLinkKeyword(explicitKeyword);
-      if (normalizedExplicit) unifiedKeywordsToLink.add(normalizedExplicit);
-      for (const c of candidateRows) {
-        const sq = normalizeFolderLinkKeyword(String(c.metadata?.root_seed_query || c.seed_query || c.crossover_blueprint?.primary_keyword || '').trim());
-        if (sq) unifiedKeywordsToLink.add(sq);
-      }
-    }
-
-    if (unifiedKeywordsToLink.size > 0) {
-      if (numericFolderId !== null) {
-        const linkedRows = await ensureFolderKeywordsLinkedTx(tx, {
-          folderId: numericFolderId,
-          workspaceId: resolvedWorkspaceId,
-          keywords: Array.from(unifiedKeywordsToLink),
-          category: 'Newborn Breakout',
-          notes: 'Promoted from Newborn Studio'
-        });
-        for (const kw of linkedRows) {
-          if (!linkedKeywordIds.has(kw.id)) {
-            linkedKeywordIds.add(kw.id);
-            createdKeywords.push(kw);
-          }
-        }
-      } else {
-        for (const kwTerm of unifiedKeywordsToLink) {
-          const kwRow = await addKeyword(
-            tx,
-            { keyword: kwTerm, category: 'Newborn Breakout', workspaceId: resolvedWorkspaceId },
-            {
-              workspaceId: resolvedWorkspaceId,
-              autoLinkDefaultFolder: true
-            }
-          );
-          if (kwRow && kwRow.id && !linkedKeywordIds.has(Number(kwRow.id))) {
-            linkedKeywordIds.add(Number(kwRow.id));
-            createdKeywords.push({ id: Number(kwRow.id), keyword: kwRow.keyword || kwTerm });
-          }
+    // 2A. Link remaining folder keywords when invoked directly without an external intake runner
+    if (untrackedTerms.length > 0 && numericFolderId !== null) {
+      const linkedRows = await ensureFolderKeywordsLinkedTx(tx, {
+        folderId: numericFolderId,
+        workspaceId: resolvedWorkspaceId,
+        keywords: untrackedTerms,
+        category: 'Newborn Breakout',
+        notes: 'Promoted from Newborn Studio'
+      });
+      for (const kw of linkedRows) {
+        if (!linkedKeywordIds.has(kw.id)) {
+          linkedKeywordIds.add(kw.id);
+          createdKeywords.push(kw);
         }
       }
     }
@@ -270,6 +312,7 @@ export async function promoteNewbornCandidates(sql, options = {}) {
     watchlist_tracked_count: watchlistTrackedCreated,
     creator_tracked_count: creatorTrackedCount,
     keywords_created: createdKeywords,
-    cluster_seeds_created: clusterSeedsCreated
+    cluster_seeds_created: clusterSeedsCreated,
+    ...(intakeResult ? { intake: intakeResult } : {})
   };
 }

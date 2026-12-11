@@ -8,14 +8,13 @@
 
 import { runInSavepoint } from '../../db/client.mjs';
 import { toSafePrimitiveString } from '../../domain/normalizers.mjs';
+import { MAX_VISUAL_ANNOTATION_TAGS, sanitizeVisualAnnotations } from '../../domain/pin-intelligence.mjs';
 import { DEFAULT_WORKSPACE_ID, parsePositiveWorkspaceId } from '../workspaces/context.mjs';
 import { initializeFolderKeywordNewbornScheduleTx } from '../newborn/cadence-store.mjs';
 import { addKeyword } from './settings.mjs';
 
 export function normalizeCandidateForMasterIngest(cand) {
-  const annotations = Array.isArray(cand.visual_annotations)
-    ? cand.visual_annotations.map((a) => (typeof a === 'string' ? a : (a?.name || ''))).filter(Boolean)
-    : [];
+  const annotations = sanitizeVisualAnnotations(cand.visual_annotations, { maxItems: MAX_VISUAL_ANNOTATION_TAGS });
   const hasSaves = cand.save_count !== null && cand.save_count !== undefined;
   const candMeta = (cand.metadata && typeof cand.metadata === 'object' && !Array.isArray(cand.metadata))
     ? cand.metadata
@@ -45,6 +44,7 @@ export function normalizeCandidateForMasterIngest(cand) {
   const isCarousel = Boolean(cand.is_carousel ?? candMeta.is_carousel ?? false);
   const hasAiDisclosure = Boolean(cand.has_ai_disclosure ?? candMeta.has_ai_disclosure ?? false);
   const deepDnaCheckedAt = cand.deep_dna_checked_at || candMeta.deep_dna_checked_at || null;
+  const emptyAnnotationRetriedAt = cand.empty_annotation_retried_at || candMeta.empty_annotation_retried_at || null;
 
   return {
     pin_id: pinIdStr,
@@ -105,7 +105,8 @@ export function normalizeCandidateForMasterIngest(cand) {
       pinner_username: pinnerUsername,
       root_age_verified: rootAgeVerified,
       root_pin_id: rootPinId,
-      ...(deepDnaCheckedAt ? { deep_dna_checked_at: deepDnaCheckedAt } : {})
+      ...(deepDnaCheckedAt ? { deep_dna_checked_at: deepDnaCheckedAt } : {}),
+      ...(emptyAnnotationRetriedAt ? { empty_annotation_retried_at: emptyAnnotationRetriedAt } : {})
     }
   };
 }
@@ -186,6 +187,79 @@ export function normalizeFolderLinkKeyword(raw) {
   if (/^serp_top_\d+$/i.test(cleaned)) return '';
   if (/^\d{6,30}$/.test(cleaned)) return '';
   return cleaned;
+}
+
+/**
+ * Partitions normalized candidate keyword terms into already-tracked rows vs untracked terms
+ * for `(workspaceId, folderId)` so promotion/tracking endpoints route ONLY untracked keywords
+ * through unified keyword intake without requiring `GITHUB_TOKEN` on pure pin-only actions.
+ */
+export async function findUntrackedCandidateKeywords(sql, {
+  workspaceId = DEFAULT_WORKSPACE_ID,
+  folderId = null,
+  keywords = []
+} = {}) {
+  const wid = parsePositiveWorkspaceId(workspaceId) || DEFAULT_WORKSPACE_ID;
+  const fid = folderId !== null && folderId !== undefined && Number(folderId) > 0 ? Number(folderId) : null;
+  const normalizedTerms = Array.from(new Set(
+    (Array.isArray(keywords) ? keywords : [keywords])
+      .map((k) => normalizeFolderLinkKeyword(k))
+      .filter(Boolean)
+  )).sort((a, b) => a.localeCompare(b));
+
+  if (normalizedTerms.length === 0) {
+    return { allTerms: [], alreadyTracked: [], untrackedTerms: [] };
+  }
+
+  const termEntries = normalizedTerms.map((term) => ({
+    term,
+    slug: term.replace(/[^a-z0-9]+/g, '-').replace(/^-+|-+$/g, '')
+  }));
+  const slugs = Array.from(new Set(termEntries.map((e) => e.slug).filter(Boolean)));
+
+  const existingRows = fid !== null
+    ? await sql`
+        SELECT tk.id, tk.keyword, LOWER(tk.keyword) AS lower_keyword, LOWER(COALESCE(tk.canonical_keyword, '')) AS canonical_keyword
+        FROM tracked_keywords tk
+        JOIN keyword_folder_items kfi
+          ON kfi.keyword_id = tk.id
+         AND kfi.workspace_id = ${wid}
+         AND kfi.folder_id = ${fid}
+         AND kfi.is_active = TRUE
+        WHERE LOWER(tk.keyword) = ANY(${normalizedTerms}::text[])
+           OR (${slugs.length > 0}::boolean = TRUE AND tk.canonical_keyword = ANY(${slugs}::text[]));
+      `
+    : await sql`
+        SELECT tk.id, tk.keyword, LOWER(tk.keyword) AS lower_keyword, LOWER(COALESCE(tk.canonical_keyword, '')) AS canonical_keyword
+        FROM tracked_keywords tk
+        JOIN workspace_keywords wk
+          ON wk.keyword_id = tk.id
+         AND wk.workspace_id = ${wid}
+         AND wk.is_active = TRUE
+        WHERE LOWER(tk.keyword) = ANY(${normalizedTerms}::text[])
+           OR (${slugs.length > 0}::boolean = TRUE AND tk.canonical_keyword = ANY(${slugs}::text[]));
+      `;
+
+  const byLower = new Map();
+  const bySlug = new Map();
+  for (const row of (Array.isArray(existingRows) ? existingRows : [])) {
+    const lk = String(row?.lower_keyword || row?.keyword || '').trim().toLowerCase();
+    const cs = String(row?.canonical_keyword || '').trim().toLowerCase();
+    if (lk && !byLower.has(lk)) byLower.set(lk, row);
+    if (cs && !bySlug.has(cs)) bySlug.set(cs, row);
+  }
+
+  const alreadyTracked = [];
+  const untrackedTerms = [];
+  for (const entry of termEntries) {
+    const hit = byLower.get(entry.term) || (entry.slug ? bySlug.get(entry.slug) : null);
+    if (hit?.id) {
+      alreadyTracked.push({ id: Number(hit.id), keyword: hit.keyword || entry.term });
+    } else {
+      untrackedTerms.push(entry.term);
+    }
+  }
+  return { allTerms: normalizedTerms, alreadyTracked, untrackedTerms };
 }
 
 /**

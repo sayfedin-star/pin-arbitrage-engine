@@ -29,7 +29,8 @@ import {
   persistTypeaheadExpansions,
   persistInterestExpansions
 } from './expansion-engine.mjs';
-import { resolveGitHubAuth } from '../../http/github-workflow.mjs';
+import { assertGitHubDispatchPreflight } from '../../http/github-workflow-preflight.mjs';
+import { isCampaignFolderMetadataPaused, isNewbornFolderPaused } from '../../lib/sql-guards.mjs';
 import { checkPinterestCircuitBreaker, createHttpError } from '../../http/security-and-response.mjs';
 import {
   normalizeIntakeKeywordList,
@@ -71,8 +72,13 @@ export async function runModularKeywordIntake(sql, options = {}) {
     folderId = Number(folderRow.id);
   }
 
-  const runExpansion = options.run_expansion !== false;
-  const runSerp = Boolean(options.run_serp === true || options.crawl_serp === true);
+  const runExpansion = !(options.run_expansion === false || options.run_expansion === 'false' || options.run_expansion === 0);
+  const rawSerpToggle = options.run_serp !== undefined
+    ? options.run_serp
+    : options.crawl_serp;
+  const runSerp = (rawSerpToggle === undefined || rawSerpToggle === null)
+    ? (folderRow ? folderRow.serp_crawl_enabled !== false : true)
+    : !(rawSerpToggle === false || rawSerpToggle === 'false' || rawSerpToggle === 0);
   const rawNewbornToggle = options.extract_newborn_pins !== undefined
     ? options.extract_newborn_pins
     : options.run_newborn;
@@ -113,14 +119,17 @@ export async function runModularKeywordIntake(sql, options = {}) {
     throw createHttpError(400, 'execution_mode must be a string.', { code: 'BAD_REQUEST' });
   }
   const effectiveExecMode = String(rawExec ?? workspaceSettings?.execution_mode ?? 'fleet').trim().toLowerCase();
-  const hasGitHubToken = Boolean(resolveGitHubAuth(options.env || {}, { allowPat: true })?.token);
   const useFleetDispatch = effectiveExecMode !== 'direct';
 
-  if (useFleetDispatch && !hasGitHubToken && (runExpansion || runSerp || runNewborn)) {
-    const err = new Error('Fleet execution mode requires GITHUB_TOKEN or GITHUB_PAT to be configured on the server.');
-    err.status = 503;
-    err.code = 'GITHUB_TOKEN_MISSING';
-    throw err;
+  const folderMetaPaused = folderRow ? isCampaignFolderMetadataPaused(folderRow.metadata) : false;
+  const serpBlockedByFolder = Boolean(runSerp && folderRow && (folderRow.serp_crawl_enabled === false || folderMetaPaused) && !options.force);
+  const expansionBlockedByFolder = Boolean(runExpansion && folderMetaPaused && !options.force);
+  const newbornBlockedByFolder = Boolean(runNewborn && folderRow && isNewbornFolderPaused(folderRow) && !options.force);
+  const willDispatchKeywordWorkflow = Boolean(useFleetDispatch && ((runExpansion && !expansionBlockedByFolder) || (runSerp && !serpBlockedByFolder)));
+  const willDispatchNewbornWorkflow = Boolean(useFleetDispatch && runNewborn && !newbornBlockedByFolder);
+
+  if (willDispatchKeywordWorkflow || willDispatchNewbornWorkflow) {
+    assertGitHubDispatchPreflight(options.env || {}, { allowPat: true });
   }
 
   if (!useFleetDispatch && (runExpansion || runSerp || runNewborn)) {
@@ -139,7 +148,7 @@ export async function runModularKeywordIntake(sql, options = {}) {
     throw createHttpError(400, 'category must be a string.', { code: 'BAD_REQUEST' });
   }
   const category = String(options.category || 'General').trim() || 'General';
-  const shouldPrepareFleetBatch = Boolean(useFleetDispatch && (runExpansion || runSerp));
+  const shouldPrepareFleetBatch = Boolean(willDispatchKeywordWorkflow);
   const intakeBatchId = shouldPrepareFleetBatch ? generateIntakeBatchId(wid) : null;
   const intakePatch = shouldPrepareFleetBatch
     ? { [`intake_ws_${wid}`]: { country: safeCountry, run_expansion: Boolean(runExpansion) } }
@@ -269,6 +278,8 @@ export async function runModularKeywordIntake(sql, options = {}) {
     wid,
     cleanKeywords,
     mergedPinGraphRules,
+    relatedPinsStatus,
+    intakeBatchId,
     useFleetDispatch,
     workspaceSettings,
     settingsBundle,

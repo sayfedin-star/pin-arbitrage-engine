@@ -5,7 +5,7 @@
  */
 
 import assert from 'node:assert/strict';
-import { addKeyword } from '../../src/modules/keywords/settings.mjs';
+import { addKeyword } from '../../src/modules/keywords/service.mjs';
 import {
   slimSerpPinMetadata,
   getKeywordDisplacedPins
@@ -38,18 +38,22 @@ export async function runPhase4A4WorkspaceLifecycleTests() {
     }
     if (/FROM workspace_settings/i.test(q)) return [{ workspace_id: 2, default_serp_top_n: 20 }];
     if (/INSERT INTO tracked_keywords/i.test(q)) return [{ id: 910, keyword: 'ws2 brand new', category: 'General', target_pin_count: 20, is_active: true }];
+    if (/INSERT INTO newborn_runs/i.test(q)) return [{ id: 911 }];
     return [];
   });
-  const ws2App = makeTestApp({ sql: ws2NewSql });
+  const ws2App = makeTestApp({ sql: ws2NewSql, env: { GITHUB_TOKEN: 'ghp_tok', GITHUB_REPOSITORY: 'owner/repo' } });
   try {
-    const okCreate = await ws2App.inject({
-      method: 'POST', url: '/api/keywords',
-      headers: { 'x-api-key': TEST_API_KEY, 'x-workspace-id': '2', 'content-type': 'application/json' },
-      payload: JSON.stringify({ keyword: 'ws2 brand new', folder_id: 202 })
-    });
+    const okCreate = await withMockedGlobalFetch(
+      async () => new Response(null, { status: 204 }),
+      () => ws2App.inject({
+        method: 'POST', url: '/api/keywords',
+        headers: { 'x-api-key': TEST_API_KEY, 'x-workspace-id': '2', 'content-type': 'application/json' },
+        payload: JSON.stringify({ keyword: 'ws2 brand new', folder_id: 202 })
+      })
+    );
     assert.equal(okCreate.statusCode, 200);
     assert.equal(okCreate.json().keyword.id, 910);
-    assert.ok(ws2NewSql.calls.some((c) => /INSERT INTO keyword_folder_items/i.test(c.sql) && c.values.includes(202) && c.values.includes(910)));
+    assert.ok(ws2NewSql.calls.some((c) => /INSERT INTO keyword_folder_items/i.test(c.sql) && c.values.includes(202) && c.values.some((v) => Array.isArray(v) ? v.includes(910) : v === 910)));
 
     const preForeignCount = ws2NewSql.calls.filter((c) => /INSERT INTO tracked_keywords|UPDATE tracked_keywords/i.test(c.sql)).length;
     const foreign404 = await ws2App.inject({
@@ -74,16 +78,21 @@ export async function runPhase4A4WorkspaceLifecycleTests() {
   const ws2NoFolderSql = createMockSql((q) => {
     if (/FROM workspaces w/i.test(q)) return wsRows;
     if (/INSERT INTO tracked_keywords/i.test(q)) return [{ id: 502, keyword: 'orphan ws2 kw', canonical_keyword: 'orphan-ws2-kw', category: 'General' }];
+    if (/INSERT INTO newborn_runs/i.test(q)) return [{ id: 503 }];
     return [];
   });
-  const ws2NoFolderApp = makeTestApp({ sql: ws2NoFolderSql });
+  const ws2NoFolderApp = makeTestApp({ sql: ws2NoFolderSql, env: { GITHUB_TOKEN: 'ghp_tok', GITHUB_REPOSITORY: 'owner/repo' } });
   try {
-    const noFolder200 = await ws2NoFolderApp.inject({
-      method: 'POST', url: '/api/keywords',
-      headers: { 'x-api-key': TEST_API_KEY, 'x-workspace-id': '2', 'content-type': 'application/json' },
-      payload: JSON.stringify({ keyword: 'orphan ws2 kw' })
-    });
+    const noFolder200 = await withMockedGlobalFetch(
+      async () => new Response(null, { status: 204 }),
+      () => ws2NoFolderApp.inject({
+        method: 'POST', url: '/api/keywords',
+        headers: { 'x-api-key': TEST_API_KEY, 'x-workspace-id': '2', 'content-type': 'application/json' },
+        payload: JSON.stringify({ keyword: 'orphan ws2 kw' })
+      })
+    );
     assert.equal(noFolder200.statusCode, 200);
+    assert.equal(noFolder200.json().folder_id, null, 'POST /api/keywords without folder_id must stay ungrouped (0 oldest-folder auto-link)');
     assert.ok(ws2NoFolderSql.calls.some((c) => /INSERT INTO workspace_keywords/i.test(c.sql) && c.values.includes(2)));
   } finally {
     await ws2NoFolderApp.close();

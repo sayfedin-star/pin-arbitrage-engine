@@ -19,7 +19,8 @@ import { sanitizeNewbornWireMetadata } from '../../src/modules/newborn/surface-n
 import {
   TEST_API_KEY,
   createMockSql,
-  makeTestApp
+  makeTestApp,
+  withMockedGlobalFetch
 } from './mock-harness.mjs';
 
 export async function runNewbornPhase4A6SanitizerAndPromoteTests() {
@@ -134,20 +135,25 @@ export async function runNewbornPhase4A6SanitizerAndPromoteTests() {
       }];
     }
     if (/FROM keyword_folders/i.test(q)) return [];
+    if (/INSERT INTO tracked_keywords/i.test(q)) return [{ id: 951, keyword: 'ws2 orphan keyword', category: 'Newborn Breakout' }];
+    if (/INSERT INTO newborn_runs/i.test(q)) return [{ id: 952 }];
     return [];
   });
-  const promoteApp = makeTestApp({ sql: ws2NoFolderSql });
+  const promoteApp = makeTestApp({ sql: ws2NoFolderSql, env: { GITHUB_TOKEN: 'ghp_tok', GITHUB_REPOSITORY: 'owner/repo' } });
   try {
-    const res = await promoteApp.inject({
-      method: 'POST',
-      url: '/api/newborn/promote',
-      headers: { 'x-api-key': TEST_API_KEY, 'x-workspace-id': '2', 'content-type': 'application/json' },
-      payload: JSON.stringify({
-        pin_ids: ['900000000010'],
-        promote_top_annotation_as_keyword: true,
-        keyword: 'ws2 orphan keyword'
+    const res = await withMockedGlobalFetch(
+      async () => new Response(null, { status: 204 }),
+      () => promoteApp.inject({
+        method: 'POST',
+        url: '/api/newborn/promote',
+        headers: { 'x-api-key': TEST_API_KEY, 'x-workspace-id': '2', 'content-type': 'application/json' },
+        payload: JSON.stringify({
+          pin_ids: ['900000000010'],
+          promote_top_annotation_as_keyword: true,
+          keyword: 'ws2 orphan keyword'
+        })
       })
-    });
+    );
     assert.equal(res.statusCode, 200, 'Folder-less WS2 promote with keyword must succeed via standalone workspace_keywords');
     assert.equal(res.json().success, true);
   } finally {

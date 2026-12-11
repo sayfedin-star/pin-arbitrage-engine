@@ -71,9 +71,11 @@ async function resolveFolderForKeyword(sql, wid, rawFolderId, { autoLinkDefaultF
 
 async function linkKeywordToWorkspaceAndFolder(db, { folderId, wid, keywordId, explicitTopN = null, notes = null }) {
   await db`
-    INSERT INTO workspace_keywords (workspace_id, keyword_id, last_crawl_status, first_tracked_at, created_at, updated_at)
-    VALUES (${wid}, ${keywordId}, 'pending', NOW(), NOW(), NOW())
-    ON CONFLICT (workspace_id, keyword_id) DO NOTHING;
+    INSERT INTO workspace_keywords (workspace_id, keyword_id, is_active, last_crawl_status, first_tracked_at, created_at, updated_at)
+    VALUES (${wid}, ${keywordId}, TRUE, 'pending', NOW(), NOW(), NOW())
+    ON CONFLICT (workspace_id, keyword_id) DO UPDATE SET
+      is_active = TRUE,
+      updated_at = NOW();
   `;
   if (folderId === null) return;
   if (explicitTopN !== null) {
@@ -238,9 +240,6 @@ export async function resolveKeywordBySlug(sql, slug, autoCreate = false, option
         const [folderRow] = await tx`SELECT id FROM keyword_folders WHERE id = ${explicitFid} AND workspace_id = ${wid} LIMIT 1;`;
         if (!folderRow?.id) throw createHttpError(404, `Folder ${explicitFid} not found in workspace ${wid}.`, { code: 'NOT_FOUND' });
         targetFolderId = Number(folderRow.id);
-      } else {
-        const [df] = await tx`SELECT id FROM keyword_folders WHERE workspace_id = ${wid} ORDER BY id ASC LIMIT 1;`;
-        targetFolderId = df?.id ? Number(df.id) : null;
       }
       return await upsertOrLinkKeyword(tx, {
         cleanKeyword: normalized, category: 'Organic Search', wid, targetFolderId, notes: 'Auto-linked on keyword resolve'

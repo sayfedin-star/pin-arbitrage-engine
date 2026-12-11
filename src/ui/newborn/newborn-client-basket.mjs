@@ -69,6 +69,7 @@ export function getNewbornClientBasketJs() {
           const ws = this.workspaceSettings || {};
           const et = ws.extraction_targets || {};
           this.basketCampaignForm.serpTopN = Number(ws.default_serp_top_n ?? 25);
+          this.basketCampaignForm.trackTopNDaily = true;
           this.basketCampaignForm.extractNewbornPins = true;
           this.basketCampaignForm.surfaces = {
             search: et.search?.enabled !== false,
@@ -99,7 +100,10 @@ export function getNewbornClientBasketJs() {
           this.campaignModalFromCluster = this._areKeywordsFromActiveCluster(clean);
           const defaultSeedName = this.decodeText(this.activeCluster?.seed_keyword || this.huntInput || clean[0] || 'New Campaign').trim();
           this.basketCampaignForm.newName = defaultSeedName.slice(0, 60);
-          if (!this.basketCampaignForm.existingFolderId && this.foldersList.length > 0) {
+          if (this.scopedFolderId) {
+            this.basketCampaignForm.mode = 'existing';
+            this.basketCampaignForm.existingFolderId = String(this.scopedFolderId);
+          } else if (!this.basketCampaignForm.existingFolderId && this.foldersList.length > 0) {
             this.basketCampaignForm.existingFolderId = String(this.foldersList[0].id);
           }
           this.basketCampaignModalOpen = true;
@@ -129,7 +133,7 @@ export function getNewbornClientBasketJs() {
           this.isSubmittingBasketCampaign = true;
           try {
             const topN = Math.min(100, Math.max(5, Number(this.basketCampaignForm.serpTopN || this.workspaceSettings?.default_serp_top_n || 25)));
-            let folderId = this.basketCampaignForm.existingFolderId;
+            let folderId = null;
             if (this.basketCampaignForm.mode === 'new') {
               const name = String(this.basketCampaignForm.newName || '').trim();
               if (!name) throw new Error('Campaign name is required.');
@@ -137,10 +141,14 @@ export function getNewbornClientBasketJs() {
                 method: 'POST',
                 body: JSON.stringify({ name })
               });
-              folderId = data?.folder?.id || data?.id;
+              const createdId = Number(data?.folder?.id || data?.id || 0);
+              if (!createdId) throw new Error('Failed to create target campaign.');
+              folderId = createdId;
               await this.loadFoldersList();
+            } else if (this.basketCampaignForm.mode === 'existing') {
+              const rawExisting = String(this.basketCampaignForm.existingFolderId || '').trim();
+              folderId = rawExisting ? Number(rawExisting) : null;
             }
-            if (!folderId) throw new Error('Select a target campaign.');
             const extractNewborn = Boolean(this.basketCampaignForm.extractNewbornPins !== false);
             const alreadyExpandedInCluster = this._areKeywordsFromActiveCluster(keywords);
             const rawSurfaces = this.basketCampaignForm.surfaces || {};
@@ -155,7 +163,7 @@ export function getNewbornClientBasketJs() {
               method: 'POST',
               body: JSON.stringify({
                 keywords,
-                folder_id: Number(folderId),
+                folder_id: folderId,
                 country: this.selectedCountry || 'US',
                 serp_top_n: topN,
                 capsule_mode: this.capsuleMode || 'smart_compound',
@@ -173,7 +181,7 @@ export function getNewbornClientBasketJs() {
             const shouldClearBasket = this.campaignModalFromBasket === true;
             this.campaignModalKeywords = [];
             if (shouldClearBasket) this.clearBasket();
-            this.toast('Queued intake for ' + keywords.length + ' keyword(s) in Campaign', 'success');
+            this.toast('Queued intake for ' + keywords.length + ' keyword(s)' + (folderId ? ' in Campaign' : ' (Ungrouped)'), 'success');
           } catch (err) {
             this.toast('Campaign save failed: ' + err.message, 'error');
           } finally {

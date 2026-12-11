@@ -17,6 +17,8 @@ import {
   listKeywordExpansions,
   routeKeywordExpansions
 } from '../modules/keywords/expansion-engine.mjs';
+import { runModularKeywordIntake } from '../modules/keywords/intake-orchestrator.mjs';
+import { MAX_INTAKE_KEYWORDS } from '../modules/keywords/intake-helpers.mjs';
 import {
   normalizeTrendCountry,
   fetchPinterestTrends,
@@ -37,6 +39,7 @@ import {
   jsonResponse,
   clampLimit,
   checkPinterestCircuitBreaker,
+  sendPinterestCircuitBreakerResponse,
   buildCanonicalCacheKey,
   getCachedOrFetch,
   invalidateWorkspaceEdgeCache,
@@ -105,13 +108,25 @@ export async function keywordsExpansionRoutesPlugin(app) {
     return jsonResponse({ success: true, expansions: list, items: list, count: list.length });
   });
 
-  app.post('/api/keywords/expansions/route', async (request) => {
-    const { sql, workspaceId } = request.paeApi;
+  app.post('/api/keywords/expansions/route', async (request, reply) => {
+    const { sql, workspaceId, env, ctx } = request.paeApi;
     const body = await request.json().catch(() => ({}));
+    if (body && typeof body === 'object' && !Array.isArray(body) && Object.prototype.hasOwnProperty.call(body, 'cookie')) {
+      return jsonResponse({
+        success: false, error: 'CLIENT_COOKIE_FORBIDDEN',
+        message: 'Raw cookies cannot be passed in request payloads. Configure cookies in Workspace Settings.'
+      }, 400);
+    }
     const fRes = await resolveOptionalScopedId(body.folder_id ?? null, 'folder_id', assertFolderInWorkspace, sql, workspaceId);
     if (!fRes.ok) return fRes.response;
     const folderId = fRes.id;
     const rawExpIds = body.expansion_ids !== undefined ? body.expansion_ids : body.ids;
+    if (Array.isArray(rawExpIds) && rawExpIds.length > MAX_INTAKE_KEYWORDS) {
+      return jsonResponse({
+        success: false, error: 'BAD_REQUEST',
+        message: `Routing expansions is limited to at most ${MAX_INTAKE_KEYWORDS} items per request.`
+      }, 400);
+    }
     const parsedExp = parseStrictPositiveIntList(rawExpIds);
     if (!parsedExp.ok) {
       return jsonResponse({ success: false, error: 'BAD_REQUEST', message: 'Valid non-empty array of positive integer expansion_ids is required' }, 400);
@@ -129,16 +144,46 @@ export async function keywordsExpansionRoutesPlugin(app) {
     const kwRes = await resolveOptionalScopedId(body.tracked_keyword_id, 'tracked_keyword_id', assertKeywordInWorkspace, sql, workspaceId);
     if (!kwRes.ok) return kwRes.response;
     const trackedKeywordId = kwRes.id;
+    const intakeOptions = routingStatus === 'tracked_keyword'
+      ? {
+          ...(body.country !== undefined ? { country: body.country } : {}),
+          ...(body.execution_mode !== undefined ? { execution_mode: body.execution_mode } : {}),
+          ...(body.run_expansion !== undefined ? { run_expansion: body.run_expansion } : {}),
+          ...(body.run_serp !== undefined ? { run_serp: body.run_serp } : {}),
+          ...(body.run_newborn !== undefined ? { run_newborn: body.run_newborn } : {}),
+          ...(body.extract_newborn_pins !== undefined ? { extract_newborn_pins: body.extract_newborn_pins } : {}),
+          ...(body.serp_top_n !== undefined ? { serp_top_n: body.serp_top_n } : {}),
+          ...(body.enable_related_pins !== undefined ? { enable_related_pins: body.enable_related_pins } : {}),
+          ...(body.surfaces !== undefined ? { surfaces: body.surfaces } : {}),
+          ...(body.capsule_mode !== undefined ? { capsule_mode: body.capsule_mode } : {}),
+          ...(body.force !== undefined ? { force: body.force } : {})
+        }
+      : null;
     try {
       const result = await routeKeywordExpansions(sql, {
-        workspaceId, folderId, expansionIds, routingStatus, trackedKeywordId
+        workspaceId,
+        folderId,
+        expansionIds,
+        routingStatus,
+        trackedKeywordId,
+        env,
+        ctx,
+        runKeywordIntakeFn: routingStatus === 'tracked_keyword' ? runModularKeywordIntake : null,
+        intakeOptions
       });
+      const effectiveFolderId = result?.folder_id ?? folderId;
       await invalidateWorkspaceEdgeCache(workspaceId, 'keywords', 'folders');
-      invalidateFolderCache(folderId, workspaceId);
-      invalidateGlobalPulseCache(workspaceId, folderId).catch(() => {});
+      invalidateFolderCache(effectiveFolderId, workspaceId);
+      invalidateGlobalPulseCache(workspaceId, effectiveFolderId).catch(() => {});
       return jsonResponse({ success: true, routing_status: routingStatus, ...result });
     } catch (err) {
-      return handleScopedHttpError(err);
+      if ((err?.status ?? err?.statusCode) === 429 && err?.code === 'PINTEREST_RATE_LIMITED') {
+        return sendPinterestCircuitBreakerResponse({
+          remaining_seconds: err.retryAfter,
+          reason: err.reason
+        }, reply);
+      }
+      return handleScopedHttpError(err, [400, 404, 409, 502, 503]);
     }
   });
 

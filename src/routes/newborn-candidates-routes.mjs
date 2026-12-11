@@ -19,6 +19,7 @@ import {
   getNewbornKeywordClusterById
 } from '../modules/newborn/cluster-builder.mjs';
 import { promoteNewbornCandidates } from '../modules/newborn/promotions.mjs';
+import { runModularKeywordIntake } from '../modules/keywords/intake-orchestrator.mjs';
 import {
   jsonResponse,
   methodNotAllowedResponse,
@@ -263,12 +264,25 @@ export async function newbornCandidatesRoutesPlugin(app) {
         notes: body?.notes || '',
         env,
         ctx,
-        verifiedFolder
+        verifiedFolder,
+        runKeywordIntakeFn: runModularKeywordIntake
       });
     } catch (err) {
-      if (err?.status === 400 || err?.status === 404 || err?.status === 409) {
-        const code = err.code || (err.status === 400 ? 'BAD_REQUEST' : (err.status === 404 ? 'NOT_FOUND' : 'CONFLICT'));
-        return jsonResponse({ success: false, error: code, message: redactSecrets(err.message) }, err.status, -1);
+      const status = err?.status ?? err?.statusCode;
+      if (status === 429 && err?.code === 'PINTEREST_RATE_LIMITED') {
+        return jsonResponse({
+          success: false,
+          error: 'PINTEREST_RATE_LIMITED',
+          message: redactSecrets(err.message),
+          retry_after: err.retryAfter
+        }, 429, -1);
+      }
+      if (status === 400 || status === 404 || status === 409 || status === 502 || status === 503) {
+        const defaultCode = status === 400 ? 'BAD_REQUEST'
+          : (status === 404 ? 'NOT_FOUND'
+          : (status === 409 ? 'CONFLICT'
+          : (status === 503 ? 'GITHUB_TOKEN_MISSING' : 'GITHUB_DISPATCH_FAILED')));
+        return jsonResponse({ success: false, error: err.code || defaultCode, message: redactSecrets(err.message) }, status, -1);
       }
       throw err;
     }

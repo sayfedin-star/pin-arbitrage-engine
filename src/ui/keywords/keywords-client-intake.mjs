@@ -6,15 +6,21 @@ export function getKeywordsClientIntakeMembers() {
           if (prefill) {
             this.intakeForm.keywordsText = String(prefill).trim();
           }
-          if (this.activeFolderId && !this.intakeForm.folder_id) {
-            this.intakeForm.folder_id = String(this.activeFolderId);
-          }
-          if (!this.intakeForm.serp_top_n) {
-            this.intakeForm.serp_top_n = Number(this.appSettings?.default_serp_top_n || 25);
-          }
-          if (this.intakeForm.extract_newborn_pins === undefined) {
-            this.intakeForm.extract_newborn_pins = true;
-          }
+          this.intakeForm.folder_id = this.activeFolderId ? String(this.activeFolderId) : '';
+          const defaultTopN = Number(this.appSettings?.default_serp_top_n || 25);
+          this.intakeForm.serp_top_n = Math.min(100, Math.max(5, defaultTopN || 25));
+          this.intakeForm.trackingMode = 'newborn_and_serp';
+          this.intakeForm.run_expansion = true;
+          this.intakeForm.extract_newborn_pins = true;
+          this.intakeForm.enable_related_pins = Boolean(this.appSettings?.pin_graph_rules?.auto_trigger_enabled === true);
+          const et = this.appSettings?.extraction_targets || {};
+          this.intakeForm.surfaces = {
+            search: et.search?.enabled !== false,
+            idea_page: et.idea_page?.enabled !== false,
+            boards: et.boards?.enabled !== false,
+            related_pins: Boolean(et.related_pins?.enabled ?? et.related?.enabled),
+            home_feed: Boolean(et.home_feed?.enabled)
+          };
           this.isIntakeModalOpen = true;
         },
 
@@ -226,7 +232,7 @@ export function getKeywordsClientIntakeMembers() {
             const extractNewborn = Boolean(this.intakeForm.extract_newborn_pins !== false);
             const payload = {
               keywords,
-              folder_id: this.intakeForm.folder_id ? Number(this.intakeForm.folder_id) : (this.activeFolderId || null),
+              folder_id: this.intakeForm.folder_id ? Number(this.intakeForm.folder_id) : null,
               country: this.intakeForm.country || 'US',
               serp_top_n: serpTopN,
               capsule_mode: this.intakeForm.capsule_mode || 'smart_compound',
@@ -284,6 +290,7 @@ export function getKeywordsClientIntakeMembers() {
           const clean = String(term || '').trim();
           if (!clean) return;
           this.intakeForm.keywordsText = clean;
+          this.intakeForm.folder_id = this.activeFolderId ? String(this.activeFolderId) : '';
           await this.submitKeywordIntake();
         },
 

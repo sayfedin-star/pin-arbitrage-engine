@@ -235,7 +235,7 @@ describe('49B. Unified Master-Detail Keyword Taxonomy Studio, Bulk Related Extra
     await kw.taxStudioTrackTerm('Easy Lunch Ideas For Work');
     assert.ok(reqs.some((r) => r.url === '/api/keywords/intake' && r.body.keywords.includes('Easy Lunch Ideas For Work')));
     await kw.taxStudioAddToCampaign('Easy Lunch Ideas For Work');
-    assert.ok(reqs.some((r) => r.url === '/api/folders/9/items' && r.body.keywords.includes('Easy Lunch Ideas For Work')));
+    assert.ok(reqs.filter((r) => r.url === '/api/keywords/intake' && r.body.folder_id === 9 && r.body.keywords.includes('Easy Lunch Ideas For Work') && r.body.run_serp !== false).length >= 2);
     await kw.triggerKeywordTaxonomySync(false);
     assert.ok(reqs.some((r) => r.url === '/api/keywords/55/taxonomy/sync' && r.method === 'POST'));
 

@@ -8,8 +8,7 @@
  */
 
 import {
-  listKeywords,
-  addKeyword
+  listKeywords
 } from '../modules/keywords/service.mjs';
 import { runModularKeywordIntake } from '../modules/keywords/intake-orchestrator.mjs';
 import { invalidateFolderCache, invalidateGlobalPulseCache } from '../lib/cache-registry.mjs';
@@ -42,25 +41,26 @@ async function invalidateKeywordMutationCaches(workspaceId, extraKeys = []) {
 }
 
 function handleKeywordScopedErr(err, reply = null) {
-  if (err?.status === 429 && err?.code === 'PINTEREST_RATE_LIMITED') {
+  const status = err?.status ?? err?.statusCode;
+  if (status === 429 && err?.code === 'PINTEREST_RATE_LIMITED') {
     return sendPinterestCircuitBreakerResponse({
       remaining_seconds: err.retryAfter,
       reason: err.reason
     }, reply);
   }
-  if (err?.status === 503) {
+  if (status === 502 || status === 503) {
     return jsonResponse({
       success: false,
-      error: err.code || 'GITHUB_TOKEN_MISSING',
+      error: err.code || (status === 503 ? 'GITHUB_TOKEN_MISSING' : 'GITHUB_DISPATCH_FAILED'),
       message: redactSecrets(err.message)
-    }, 503);
+    }, status);
   }
-  if (err?.status === 404 || err?.status === 400 || err?.status === 409) {
+  if (status === 404 || status === 400 || status === 409) {
     return jsonResponse({
       success: false,
-      error: err.code || (err.status === 409 ? 'KEYWORD_SHARED' : (err.status === 404 ? 'NOT_FOUND' : 'BAD_REQUEST')),
+      error: err.code || (status === 409 ? 'KEYWORD_SHARED' : (status === 404 ? 'NOT_FOUND' : 'BAD_REQUEST')),
       message: redactSecrets(err.message)
-    }, err.status);
+    }, status);
   }
   throw err;
 }
@@ -116,23 +116,32 @@ export async function keywordsCrudRoutesPlugin(app) {
     }
   });
 
-  // 2. POST /api/keywords
-  app.post('/api/keywords', async (request) => {
-    const { sql, workspaceId } = request.paeApi;
+  // 2. POST /api/keywords (Legacy alias consolidated onto Modular Keyword Intake SSOT; 0 oldest-folder auto-link)
+  app.post('/api/keywords', async (request, reply) => {
+    const { sql, workspaceId, env, ctx } = request.paeApi;
     const body = await request.json().catch(() => ({}));
+    if (body && typeof body === 'object' && !Array.isArray(body) && Object.prototype.hasOwnProperty.call(body, 'cookie')) {
+      return jsonResponse({
+        success: false, error: 'CLIENT_COOKIE_FORBIDDEN',
+        message: 'Raw cookies cannot be passed in request payloads. Configure cookies in Workspace Settings.'
+      }, 400);
+    }
     const numericWid = Number(workspaceId) || DEFAULT_WORKSPACE_ID;
-    let row;
+    let result;
     try {
-      row = await addKeyword(sql, body, {
+      result = await runModularKeywordIntake(sql, {
+        ...body,
         workspaceId: numericWid,
-        folderId: body?.folder_id ?? null,
-        autoLinkDefaultFolder: true
+        folder_id: body?.folder_id ?? body?.folderId ?? null,
+        env,
+        ctx
       });
     } catch (err) {
-      return handleKeywordScopedErr(err);
+      return handleKeywordScopedErr(err, reply);
     }
+    const primaryKeyword = Array.isArray(result?.keywords) ? (result.keywords[0] || null) : null;
     await invalidateKeywordMutationCaches(numericWid);
-    return jsonResponse({ success: true, keyword: row });
+    return jsonResponse({ ...result, success: true, keyword: primaryKeyword });
   });
 
   // 2B. POST /api/keywords/intake (Modular Keyword Intake + 4-Source Expansion + Optional SERP/Newborn/Related Pins)

@@ -31,9 +31,10 @@ import {
 import {
   normalizeCandidateForMasterIngest,
   enrollCampaignTrackedPinsTx,
-  ensureFolderKeywordsLinkedTx,
+  findUntrackedCandidateKeywords,
   normalizeFolderLinkKeyword
 } from '../keywords/campaign-enrollment.mjs';
+import { runModularKeywordIntake } from '../keywords/intake-orchestrator.mjs';
 import { ingestPinsBatch } from '../pins/repository.mjs';
 
 export { syncCampaignTopNSerpPins };
@@ -43,7 +44,16 @@ export { removeCampaignTrackedPin } from './campaign-tracking-dismiss.mjs';
  * Adds one or more pins to a Campaign's unified 3-source daily tracking table (`campaign_tracked_pins`).
  * Supports source_type: 'search' | 'newborn' | 'related'.
  */
-export async function addCampaignTrackedPins(sql, { folderId, workspaceId, pinIds = [], sourceType = 'newborn', sourceRef = '', verifiedFolder = null } = {}) {
+export async function addCampaignTrackedPins(sql, {
+  folderId,
+  workspaceId,
+  pinIds = [],
+  sourceType = 'newborn',
+  sourceRef = '',
+  verifiedFolder = null,
+  env = null,
+  ctx = null
+} = {}) {
   await resolveVerifiedFolder(sql, folderId, workspaceId, verifiedFolder);
 
   const cleanSource = String(sourceType || '').trim().toLowerCase();
@@ -74,36 +84,67 @@ export async function addCampaignTrackedPins(sql, { folderId, workspaceId, pinId
 
   let addedCount = 0;
   let promotedFromNewbornCount = 0;
+  let intakeResult = null;
   const seedQueryByPin = new Map();
 
+  const matchingNewbornRows = await sql`
+    SELECT
+      wnp.workspace_id, wnp.pin_id, wnp.stage, wnp.folder_id, wnp.seed_query,
+      wnp.crossover_blueprint, wnp.golden_score, wnp.discovery_board_name, wnp.discovery_board_url,
+      ump.title, ump.board_id, ump.board_name, ump.board_url, ump.board_order_modified_at,
+      ump.creator_username, ump.pinner_username, ump.origin_creator_username,
+      ump.clean_domain, ump.destination_url, ump.image_url, ump.description, ump.alt_text,
+      ump.dominant_color, ump.visual_annotations, ump.created_at_pinterest,
+      ump.save_count, ump.repin_count, ump.comment_count, ump.share_count, ump.reaction_count,
+      ump.is_product, ump.is_video, ump.is_repin, ump.is_linkless, ump.is_carousel,
+      ump.has_ai_disclosure, ump.seo_noindex_reason, ump.canonical_pin_id, ump.root_pin_id,
+      ump.root_age_verified, ump.upload_provenance, ump.creation_method, ump.image_signature, ump.metadata,
+      (ump.pin_id IS NULL) AS missing_in_master
+    FROM workspace_newborn_pins wnp
+    LEFT JOIN universal_master_pins ump ON ump.pin_id = wnp.pin_id
+    WHERE wnp.workspace_id = ${wid}
+      AND wnp.pin_id = ANY(${sortedPinIds}::text[])
+      AND (ump.pin_id IS NULL OR ${cleanSource} = 'newborn')
+    ORDER BY wnp.pin_id ASC;
+  `;
+
+  if (Array.isArray(matchingNewbornRows) && matchingNewbornRows.length > 0) {
+    for (const c of matchingNewbornRows) {
+      const derivedSeed = String(c.seed_query || c.crossover_blueprint?.primary_keyword || '').trim();
+      if (derivedSeed) seedQueryByPin.set(String(c.pin_id), derivedSeed);
+    }
+  }
+
+  const seedTermsToLink = [];
+  for (const sq of seedQueryByPin.values()) {
+    const normalized = normalizeFolderLinkKeyword(sq);
+    if (normalized) seedTermsToLink.push(normalized);
+  }
+  if (cleanSource === 'newborn' && cleanRef) {
+    const normalizedRef = normalizeFolderLinkKeyword(cleanRef);
+    if (normalizedRef) seedTermsToLink.push(normalizedRef);
+  }
+  if (seedTermsToLink.length > 0) {
+    const { untrackedTerms } = await findUntrackedCandidateKeywords(sql, {
+      workspaceId: wid,
+      folderId: fid,
+      keywords: seedTermsToLink
+    });
+    if (untrackedTerms.length > 0) {
+      intakeResult = await runModularKeywordIntake(sql, {
+        keywords: untrackedTerms,
+        workspaceId: wid,
+        folderId: fid,
+        folder_id: fid,
+        category: 'Newborn Breakout',
+        env,
+        ctx
+      });
+    }
+  }
+
   await runInTx(sql, async (tx) => {
-    const matchingNewbornRows = await tx`
-      SELECT
-        wnp.workspace_id, wnp.pin_id, wnp.stage, wnp.folder_id, wnp.seed_query,
-        wnp.crossover_blueprint, wnp.golden_score, wnp.discovery_board_name, wnp.discovery_board_url,
-        ump.title, ump.board_id, ump.board_name, ump.board_url, ump.board_order_modified_at,
-        ump.creator_username, ump.pinner_username, ump.origin_creator_username,
-        ump.clean_domain, ump.destination_url, ump.image_url, ump.description, ump.alt_text,
-        ump.dominant_color, ump.visual_annotations, ump.created_at_pinterest,
-        ump.save_count, ump.repin_count, ump.comment_count, ump.share_count, ump.reaction_count,
-        ump.is_product, ump.is_video, ump.is_repin, ump.is_linkless, ump.is_carousel,
-        ump.has_ai_disclosure, ump.seo_noindex_reason, ump.canonical_pin_id, ump.root_pin_id,
-        ump.root_age_verified, ump.upload_provenance, ump.creation_method, ump.image_signature, ump.metadata,
-        (ump.pin_id IS NULL) AS missing_in_master
-      FROM workspace_newborn_pins wnp
-      LEFT JOIN universal_master_pins ump ON ump.pin_id = wnp.pin_id
-      WHERE wnp.workspace_id = ${wid}
-        AND wnp.pin_id = ANY(${sortedPinIds}::text[])
-        AND (ump.pin_id IS NULL OR ${cleanSource} = 'newborn')
-      ORDER BY wnp.pin_id ASC;
-    `;
-
     if (Array.isArray(matchingNewbornRows) && matchingNewbornRows.length > 0) {
-      for (const c of matchingNewbornRows) {
-        const derivedSeed = String(c.seed_query || c.crossover_blueprint?.primary_keyword || '').trim();
-        if (derivedSeed) seedQueryByPin.set(String(c.pin_id), derivedSeed);
-      }
-
       const toHydrateMaster = matchingNewbornRows.filter((c) => c.missing_in_master === true);
       if (toHydrateMaster.length > 0) {
         const masterBatch = toHydrateMaster.map(normalizeCandidateForMasterIngest);
@@ -143,25 +184,6 @@ export async function addCampaignTrackedPins(sql, { folderId, workspaceId, pinId
       seedQueryByPin,
       defaultSeedQuery: cleanSource === 'newborn' && cleanRef ? cleanRef : null
     });
-
-    const seedTermsToLink = [];
-    for (const sq of seedQueryByPin.values()) {
-      const normalized = normalizeFolderLinkKeyword(sq);
-      if (normalized) seedTermsToLink.push(normalized);
-    }
-    if (cleanSource === 'newborn' && cleanRef) {
-      const normalizedRef = normalizeFolderLinkKeyword(cleanRef);
-      if (normalizedRef) seedTermsToLink.push(normalizedRef);
-    }
-    if (seedTermsToLink.length > 0) {
-      await ensureFolderKeywordsLinkedTx(tx, {
-        folderId: fid,
-        workspaceId: wid,
-        keywords: seedTermsToLink,
-        category: 'Newborn Breakout',
-        notes: 'Auto-linked from Campaign promotion'
-      });
-    }
   });
 
   invalidateFolderCache(fid, wid);
@@ -173,7 +195,8 @@ export async function addCampaignTrackedPins(sql, { folderId, workspaceId, pinId
     promoted_from_newborn: promotedFromNewbornCount,
     folder_id: fid,
     workspace_id: wid,
-    source_type: cleanSource
+    source_type: cleanSource,
+    ...(intakeResult ? { intake: intakeResult, keywords_created: intakeResult.keywords || [] } : {})
   };
 }
 

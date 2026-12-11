@@ -8,6 +8,7 @@
 import { toNullableNumber, toNullableInt } from '../../lib/validators.mjs';
 import { jsonbParam } from '../../db/client.mjs';
 import { DEFAULT_WORKSPACE_ID, parsePositiveWorkspaceId } from '../workspaces/context.mjs';
+import { MAX_INTAKE_KEYWORDS } from './intake-helpers.mjs';
 import {
   VALID_EXPANSION_SOURCE_TYPES,
   SOURCE_TYPE_SET,
@@ -260,12 +261,20 @@ export async function listKeywordExpansions(sql, {
 
 export async function routeKeywordExpansions(sql, {
   workspaceId = DEFAULT_WORKSPACE_ID, expansionIds = [], routingStatus = 'tracked_keyword',
-  folderId = null, trackedKeywordId = null
+  folderId = null, trackedKeywordId = null, env = null, ctx = null,
+  runKeywordIntakeFn = null, intakeOptions = null
 } = {}) {
   const wid = parsePositiveWorkspaceId(workspaceId) || DEFAULT_WORKSPACE_ID;
   const status = ROUTING_STATUS_SET.has(String(routingStatus || '').trim()) ? String(routingStatus).trim() : 'tracked_keyword';
+  const rawList = Array.isArray(expansionIds) ? expansionIds : [expansionIds];
+  if (rawList.length > MAX_INTAKE_KEYWORDS) {
+    const err = new Error(`Routing expansions is limited to at most ${MAX_INTAKE_KEYWORDS} items per request (received ${rawList.length}).`);
+    err.status = 400;
+    err.code = 'BAD_REQUEST';
+    throw err;
+  }
   const ids = Array.from(new Set(
-    (Array.isArray(expansionIds) ? expansionIds : [expansionIds]).map((n) => Number(n)).filter((n) => Number.isInteger(n) && n > 0)
+    rawList.map((n) => Number(n)).filter((n) => Number.isInteger(n) && n > 0)
   )).sort((a, b) => a - b);
   if (ids.length === 0) return { updated_count: 0 };
 
@@ -273,13 +282,91 @@ export async function routeKeywordExpansions(sql, {
   const kwId = Number.isInteger(Number(trackedKeywordId)) && Number(trackedKeywordId) > 0 ? Number(trackedKeywordId) : null;
 
   const ownedRows = await sql`
-    SELECT id FROM keyword_expansions WHERE workspace_id = ${wid} AND id = ANY(${ids}::bigint[]);
+    SELECT id, expanded_term, folder_id, country
+    FROM keyword_expansions
+    WHERE workspace_id = ${wid} AND id = ANY(${ids}::bigint[])
+    ORDER BY id ASC;
   `;
   if (!Array.isArray(ownedRows) || ownedRows.length !== ids.length) {
     const err = new Error('One or more keyword expansions were not found in this workspace.');
     err.status = 404;
     err.code = 'NOT_FOUND';
     throw err;
+  }
+
+  if (status === 'tracked_keyword' && typeof runKeywordIntakeFn === 'function') {
+    const termEntries = ownedRows.map((row) => ({
+      id: Number(row.id),
+      term: cleanTermText(row.expanded_term || '', 240).toLowerCase(),
+      folderId: Number.isInteger(Number(row.folder_id)) && Number(row.folder_id) > 0 ? Number(row.folder_id) : null,
+      country: row.country ? normalizeCountryCode(row.country) : null
+    }));
+    const uniqueTerms = Array.from(new Set(termEntries.map((e) => e.term).filter((t) => t.length >= 2)));
+    if (uniqueTerms.length === 0) {
+      const err = new Error('Selected keyword expansions contain no valid keyword terms (min 2 chars).');
+      err.status = 400;
+      err.code = 'BAD_REQUEST';
+      throw err;
+    }
+    const distinctFids = new Set(termEntries.map((e) => e.folderId));
+    const sharedExpansionFolderId = (distinctFids.size === 1 && !distinctFids.has(null))
+      ? Array.from(distinctFids)[0]
+      : null;
+    const targetFolderId = fid ?? sharedExpansionFolderId ?? null;
+    const distinctCountries = new Set(termEntries.map((e) => e.country).filter(Boolean));
+    const sharedCountry = distinctCountries.size === 1 ? Array.from(distinctCountries)[0] : 'US';
+    const targetCountry = intakeOptions?.country || sharedCountry || 'US';
+
+    // Runs pre-flight GitHub auth verification & intake dispatch strictly BEFORE mutating keyword_expansions
+    const intakeResult = await runKeywordIntakeFn(sql, {
+      ...(intakeOptions && typeof intakeOptions === 'object' ? intakeOptions : {}),
+      keywords: uniqueTerms,
+      workspaceId: wid,
+      folderId: targetFolderId,
+      folder_id: targetFolderId,
+      country: targetCountry,
+      env,
+      ctx
+    });
+
+    const kwByLower = new Map();
+    const kwBySlug = new Map();
+    for (const kw of (Array.isArray(intakeResult?.keywords) ? intakeResult.keywords : [])) {
+      const kid = Number(kw?.id);
+      if (!Number.isInteger(kid) || kid <= 0) continue;
+      const lk = String(kw.keyword || '').trim().toLowerCase();
+      const sl = String(kw.canonical_keyword || lk.replace(/[^a-z0-9]+/g, '-').replace(/^-+|-+$/g, '')).trim().toLowerCase();
+      if (lk && !kwByLower.has(lk)) kwByLower.set(lk, kid);
+      if (sl && !kwBySlug.has(sl)) kwBySlug.set(sl, kid);
+    }
+
+    const rowUpdates = termEntries.map((e) => {
+      const slug = e.term.replace(/[^a-z0-9]+/g, '-').replace(/^-+|-+$/g, '');
+      const resolvedKwId = kwByLower.get(e.term) ?? (slug ? kwBySlug.get(slug) : null) ?? kwId ?? null;
+      return { id: e.id, tracked_keyword_id: resolvedKwId };
+    });
+
+    const updated = await sql`
+      UPDATE keyword_expansions ke
+      SET
+        routing_status = ${status},
+        folder_id = COALESCE(${targetFolderId}::int, ke.folder_id),
+        tracked_keyword_id = COALESCE(u.tracked_keyword_id, ${kwId}::int, ke.tracked_keyword_id),
+        updated_at = NOW()
+      FROM jsonb_to_recordset(${jsonbParam(sql, rowUpdates)}) AS u(id bigint, tracked_keyword_id int)
+      WHERE ke.workspace_id = ${wid}
+        AND ke.id = u.id
+      RETURNING ke.id, ke.tracked_keyword_id;
+    `;
+    const trackedKeywordIds = Array.from(new Set(
+      rowUpdates.map((r) => r.tracked_keyword_id).filter((id) => Number.isInteger(Number(id)) && Number(id) > 0)
+    ));
+    return {
+      updated_count: Array.isArray(updated) && updated.length > 0 ? updated.length : rowUpdates.length,
+      folder_id: targetFolderId,
+      tracked_keyword_ids: trackedKeywordIds,
+      intake: intakeResult
+    };
   }
 
   const updated = await sql`

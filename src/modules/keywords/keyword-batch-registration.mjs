@@ -15,6 +15,11 @@ import {
 } from '../workspaces/context.mjs';
 import { parseStrictPositiveInt } from '../workspaces/entity-lifecycle.mjs';
 import { initializeFolderKeywordNewbornScheduleTx } from '../newborn/cadence-store.mjs';
+import {
+  MAX_INTAKE_KEYWORDS,
+  INTAKE_BATCH_RETENTION_DAYS,
+  MAX_INTAKE_BATCHES_PER_ROW
+} from './intake-helpers.mjs';
 
 export const DEFAULT_SERP_QUOTA = 25;
 
@@ -46,12 +51,27 @@ export async function batchRegisterKeywords(sql, {
 } = {}) {
   const wid = parsePositiveWorkspaceId(workspaceId) || DEFAULT_WORKSPACE_ID;
   const cleanCategory = (typeof category === 'string' && category.trim()) ? category.trim() : 'General';
+  const rawInputList = Array.isArray(keywords) ? keywords : [keywords];
+  if (rawInputList.length > MAX_INTAKE_KEYWORDS) {
+    throw createHttpError(
+      400,
+      `Keyword registration is limited to at most ${MAX_INTAKE_KEYWORDS} keywords per request (received ${rawInputList.length}).`,
+      { code: 'BAD_REQUEST' }
+    );
+  }
   const cleanTerms = Array.from(new Set(
-    (Array.isArray(keywords) ? keywords : [keywords])
+    rawInputList
       .map((k) => String(k || '').replace(/\s+/g, ' ').trim().toLowerCase())
       .filter((k) => k.length >= 2)
   )).sort((a, b) => a.localeCompare(b));
   if (cleanTerms.length === 0) return [];
+  if (cleanTerms.length > MAX_INTAKE_KEYWORDS) {
+    throw createHttpError(
+      400,
+      `Keyword registration is limited to at most ${MAX_INTAKE_KEYWORDS} unique keywords per request (received ${cleanTerms.length}).`,
+      { code: 'BAD_REQUEST' }
+    );
+  }
 
   let targetFolderId = null;
   if (folderId !== null && folderId !== undefined && folderId !== '') {
@@ -149,30 +169,60 @@ export async function batchRegisterKeywords(sql, {
       };
       const wkSingleBatchEntry = { [cleanBatchId]: batchEntry };
       await tx`
-        INSERT INTO workspace_keywords (workspace_id, keyword_id, last_crawl_status, first_tracked_at, metadata, created_at, updated_at)
-        SELECT ${wid}, k_id, 'pending', NOW(), ${jsonbParam(tx, wkBatchPatch)}, NOW(), NOW()
+        INSERT INTO workspace_keywords (workspace_id, keyword_id, is_active, last_crawl_status, first_tracked_at, metadata, created_at, updated_at)
+        SELECT ${wid}, k_id, TRUE, 'pending', NOW(), ${jsonbParam(tx, wkBatchPatch)}, NOW(), NOW()
         FROM UNNEST(${keywordIds}::int[]) AS k_id
         ORDER BY k_id ASC
         ON CONFLICT (workspace_id, keyword_id) DO UPDATE SET
+          is_active = TRUE,
           metadata = jsonb_set(
             (CASE WHEN jsonb_typeof(workspace_keywords.metadata) = 'object' THEN workspace_keywords.metadata ELSE '{}'::jsonb END)
               || ${jsonbParam(tx, { intake_batch_id: cleanBatchId })},
             '{intake_batches}',
             COALESCE(
-              CASE WHEN jsonb_typeof(workspace_keywords.metadata->'intake_batches') = 'object' THEN workspace_keywords.metadata->'intake_batches' ELSE NULL END,
+              (
+                SELECT jsonb_object_agg(pruned.k, pruned.v)
+                FROM (
+                  SELECT e.key AS k, e.value AS v
+                  FROM jsonb_each(
+                    COALESCE(
+                      CASE WHEN jsonb_typeof(workspace_keywords.metadata->'intake_batches') = 'object'
+                        THEN workspace_keywords.metadata->'intake_batches'
+                        ELSE NULL END,
+                      '{}'::jsonb
+                    ) || ${jsonbParam(tx, wkSingleBatchEntry)}
+                  ) AS e(key, value)
+                  WHERE jsonb_typeof(e.value) = 'object'
+                    AND CASE
+                      WHEN (e.value->>'created_at') ~ '^[0-9]{4}-(0[1-9]|1[0-2])-(0[1-9]|[12][0-9]|3[01])T([01][0-9]|2[0-3]):[0-5][0-9]:[0-5][0-9]'
+                      THEN (e.value->>'created_at')::timestamptz >= NOW() - (${INTAKE_BATCH_RETENTION_DAYS}::int * INTERVAL '1 day')
+                      ELSE FALSE
+                    END
+                  ORDER BY (
+                    CASE
+                      WHEN (e.value->>'created_at') ~ '^[0-9]{4}-(0[1-9]|1[0-2])-(0[1-9]|[12][0-9]|3[01])T([01][0-9]|2[0-3]):[0-5][0-9]:[0-5][0-9]'
+                      THEN (e.value->>'created_at')::timestamptz
+                      ELSE NULL
+                    END
+                  ) DESC NULLS LAST, e.key DESC
+                  LIMIT ${MAX_INTAKE_BATCHES_PER_ROW}
+                ) AS pruned
+              ),
               '{}'::jsonb
-            ) || ${jsonbParam(tx, wkSingleBatchEntry)},
+            ),
             true
           ),
           updated_at = NOW();
       `;
     } else {
       await tx`
-        INSERT INTO workspace_keywords (workspace_id, keyword_id, last_crawl_status, first_tracked_at, created_at, updated_at)
-        SELECT ${wid}, k_id, 'pending', NOW(), NOW(), NOW()
+        INSERT INTO workspace_keywords (workspace_id, keyword_id, is_active, last_crawl_status, first_tracked_at, created_at, updated_at)
+        SELECT ${wid}, k_id, TRUE, 'pending', NOW(), NOW(), NOW()
         FROM UNNEST(${keywordIds}::int[]) AS k_id
         ORDER BY k_id ASC
-        ON CONFLICT (workspace_id, keyword_id) DO NOTHING;
+        ON CONFLICT (workspace_id, keyword_id) DO UPDATE SET
+          is_active = TRUE,
+          updated_at = NOW();
       `;
     }
 

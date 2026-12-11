@@ -118,6 +118,7 @@ export async function runPhase4A5ExplicitFolderLinkTests() {
       return [{ id: 20 }];
     }
     if (/INSERT INTO tracked_keywords/i.test(q)) return [{ id: 921, keyword: 'folder21 keyword', category: 'General', target_pin_count: 20 }];
+    if (/INSERT INTO newborn_runs/i.test(q)) return [{ id: 923 }];
     if (/INSERT INTO keyword_folder_items/i.test(q)) {
       linkedFids.push(Number(vals[0]));
       return [{ keyword_id: 921 }];
@@ -125,14 +126,17 @@ export async function runPhase4A5ExplicitFolderLinkTests() {
     return [];
   });
 
-  const app = makeTestApp({ sql: folderItemsSql });
+  const app = makeTestApp({ sql: folderItemsSql, env: { GITHUB_TOKEN: 'ghp_tok', GITHUB_REPOSITORY: 'owner/repo' } });
   try {
-    const res = await app.inject({
-      method: 'POST',
-      url: '/api/folders/21/items',
-      headers: { 'x-api-key': TEST_API_KEY, 'x-workspace-id': '2', 'content-type': 'application/json' },
-      payload: JSON.stringify({ keywords: ['folder21 keyword'] })
-    });
+    const res = await withMockedGlobalFetch(
+      async () => new Response(null, { status: 204 }),
+      () => app.inject({
+        method: 'POST',
+        url: '/api/folders/21/items',
+        headers: { 'x-api-key': TEST_API_KEY, 'x-workspace-id': '2', 'content-type': 'application/json' },
+        payload: JSON.stringify({ keywords: ['folder21 keyword'] })
+      })
+    );
     assert.equal(res.statusCode, 200);
     assert.equal(linkedFids.includes(20), false, 'Must NEVER link to WS2 oldest folder #20');
     assert.equal(linkedFids.every((fid) => fid === 21), true, 'Must link strictly to target folder #21');

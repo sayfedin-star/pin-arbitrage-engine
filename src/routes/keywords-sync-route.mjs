@@ -6,14 +6,22 @@
  * - Batch `keyword_ids[]` (`1..500`) single-dispatch CSV fleet sync to `keyword-intelligence-velocity.yml`
  */
 
-import { jsonbParam } from '../db/client.mjs';
 import {
   assertKeywordInWorkspace,
   assertKeywordsInWorkspace,
   resolveKeywordBySlug,
   crawlKeywordSERP
 } from '../modules/keywords/service.mjs';
-import { generateIntakeBatchId, MAX_INTAKE_KEYWORDS } from '../modules/keywords/intake-helpers.mjs';
+import {
+  generateIntakeBatchId,
+  MAX_INTAKE_KEYWORDS
+} from '../modules/keywords/intake-helpers.mjs';
+import { runModularKeywordIntake } from '../modules/keywords/intake-orchestrator.mjs';
+import {
+  buildUnknownSlugSyncPayload,
+  rollbackIntakeBatchMetadata,
+  stampWorkspaceKeywordsIntakeBatch
+} from '../modules/keywords/intake-rollback.mjs';
 import { isCampaignFolderMetadataPaused } from '../lib/sql-guards.mjs';
 import {
   DEFAULT_WORKSPACE_ID,
@@ -21,7 +29,8 @@ import {
   getWorkspaceSettingsBundle
 } from '../modules/workspaces/context.mjs';
 import { parseStrictPositiveInt } from '../modules/workspaces/entity-lifecycle.mjs';
-import { dispatchGitHubWorkflow, resolveGitHubAuth } from '../http/github-workflow.mjs';
+import { dispatchGitHubWorkflow } from '../http/github-workflow.mjs';
+import { verifyGitHubDispatchPreflight } from '../http/github-workflow-preflight.mjs';
 import {
   jsonResponse,
   checkPinterestCircuitBreaker,
@@ -31,11 +40,21 @@ import {
 const MAX_BATCH_KEYWORD_SYNC = MAX_INTAKE_KEYWORDS;
 const primStr = (v) => (typeof v === 'string' || typeof v === 'number' ? String(v) : '');
 
-const tokenMissingRes = () => jsonResponse({
+const preflightErrorRes = (pf) => jsonResponse({
   success: false,
-  error: 'GITHUB_TOKEN_MISSING',
-  message: 'Fleet execution mode requires GITHUB_TOKEN or GITHUB_PAT to be configured on the server.'
-}, 503);
+  error: pf?.code || 'GITHUB_TOKEN_MISSING',
+  message: pf?.message || 'Fleet execution mode requires GITHUB_TOKEN or GITHUB_PAT to be configured on the server.'
+}, pf?.status || 503);
+
+const dispatchFailureRes = (dRes) => {
+  const status = dRes?.missingToken ? 503 : (dRes?.status === 503 ? 503 : 502);
+  const code = dRes?.missingToken ? 'GITHUB_TOKEN_MISSING' : 'GITHUB_DISPATCH_FAILED';
+  return jsonResponse({
+    success: false,
+    error: code,
+    message: dRes?.error || 'Failed to dispatch keyword-intelligence-velocity.yml'
+  }, status);
+};
 
 function folderPauseErrorRes(folder, force) {
   if (!folder || force) return null;
@@ -74,6 +93,9 @@ async function handleBatchKeywordIdsSync({
   if (!Array.isArray(body.keyword_ids) || body.keyword_ids.length === 0) {
     return jsonResponse({ success: false, error: 'BAD_REQUEST', message: 'Valid non-empty array of positive integer keyword_ids is required.' }, 400);
   }
+  if (body.keyword_ids.length > MAX_BATCH_KEYWORD_SYNC) {
+    return jsonResponse({ success: false, error: 'BAD_REQUEST', message: `Batch keyword sync is limited to at most ${MAX_BATCH_KEYWORD_SYNC} keywords per request.` }, 400);
+  }
   const parsedIds = [];
   for (const raw of body.keyword_ids) {
     const pid = parseStrictPositiveInt(raw);
@@ -94,7 +116,8 @@ async function handleBatchKeywordIdsSync({
     return handleKeywordScopedErr(err);
   }
 
-  if (!resolveGitHubAuth(env, { allowPat: true }).token) return tokenMissingRes();
+  const pfBatch = verifyGitHubDispatchPreflight(env, { allowPat: true });
+  if (!pfBatch.ok) return preflightErrorRes(pfBatch);
 
   let runnableIds = uniqueIds;
   let skippedCount = 0;
@@ -160,22 +183,12 @@ async function handleBatchKeywordIdsSync({
   const intakeBatchId = generateIntakeBatchId(numericWid);
   const sortedDispatchIds = dispatchedIds.slice().sort((a, b) => a - b);
   const batchEntry = { created_at: new Date().toISOString(), source: 'keywords_sync_batch', run_expansion: false };
-  await sql`
-    UPDATE workspace_keywords
-    SET metadata = jsonb_set(
-          (CASE WHEN jsonb_typeof(metadata) = 'object' THEN metadata ELSE '{}'::jsonb END)
-            || ${jsonbParam(sql, { intake_batch_id: intakeBatchId })},
-          '{intake_batches}',
-          COALESCE(
-            CASE WHEN jsonb_typeof(metadata->'intake_batches') = 'object' THEN metadata->'intake_batches' ELSE NULL END,
-            '{}'::jsonb
-          ) || ${jsonbParam(sql, { [intakeBatchId]: batchEntry })},
-          true
-        ),
-        updated_at = NOW()
-    WHERE workspace_id = ${numericWid}
-      AND keyword_id = ANY(${sortedDispatchIds}::int[]);
-  `;
+  await stampWorkspaceKeywordsIntakeBatch(sql, {
+    workspaceId: numericWid,
+    keywordIds: sortedDispatchIds,
+    intakeBatchId,
+    batchEntry
+  });
   const dRes = await dispatchGitHubWorkflow(env, {
     workflowFile: 'keyword-intelligence-velocity.yml',
     allowPat: true,
@@ -190,7 +203,13 @@ async function handleBatchKeywordIdsSync({
     }
   });
   if (!dRes?.ok) {
-    return jsonResponse({ success: false, error: dRes?.error || 'DISPATCH_FAILED', message: dRes?.error || 'Failed to dispatch keyword-intelligence-velocity.yml' }, dRes?.status || 502);
+    await rollbackIntakeBatchMetadata(sql, {
+      workspaceId: numericWid,
+      keywordIds: sortedDispatchIds,
+      intakeBatchId,
+      clearTrackedIntakeKey: false
+    });
+    return dispatchFailureRes(dRes);
   }
   await invalidateKeywordMutationCaches(workspaceId);
   return jsonResponse({
@@ -253,22 +272,36 @@ export function registerKeywordSyncRoute(app, { invalidateKeywordMutationCaches,
       } else if (slug) {
         resolvedKw = await resolveKeywordBySlug(sql, slug, false, { workspaceId: numericWid, folderId: explicitFolderId });
         if (!resolvedKw) {
-          if (!folderRow) {
-            const [defaultFolder] = await sql`SELECT id, serp_crawl_enabled, metadata FROM keyword_folders WHERE workspace_id = ${numericWid} ORDER BY id ASC LIMIT 1;`;
-            const defaultBlocked = folderPauseErrorRes(defaultFolder, body.force);
-            if (defaultBlocked) return defaultBlocked;
+          let decodedSlug = String(slug);
+          try { decodedSlug = decodeURIComponent(decodedSlug); } catch (_) {}
+          const normalizedTerm = decodedSlug.replace(/[-_]+/g, ' ').replace(/\s+/g, ' ').trim().toLowerCase();
+          if (normalizedTerm.length < 2) {
+            return jsonResponse({ error: 'keyword_id or slug is required' }, 400);
           }
-          if (execMode !== 'direct' && !resolveGitHubAuth(env, { allowPat: true }).token) return tokenMissingRes();
-          resolvedKw = await resolveKeywordBySlug(sql, slug, true, { workspaceId: numericWid, folderId: explicitFolderId });
+          const intakeResult = await runModularKeywordIntake(sql, {
+            ...body,
+            keywords: [normalizedTerm],
+            workspaceId: numericWid,
+            folderId: explicitFolderId,
+            folder_id: explicitFolderId,
+            execution_mode: execMode,
+            run_serp: true,
+            ...(body.max_serp_pins ?? body.max_pins ? { serp_top_n: body.max_serp_pins ?? body.max_pins } : {}),
+            env,
+            ctx
+          });
+          await invalidateKeywordMutationCaches(workspaceId);
+          const out = buildUnknownSlugSyncPayload(intakeResult, normalizedTerm, execMode);
+          return jsonResponse(out.body, out.status);
         }
-        if (resolvedKw) keywordId = Number(resolvedKw.id);
+        keywordId = Number(resolvedKw.id);
         if (!keywordId) return jsonResponse({ error: 'keyword_id or slug is required' }, 400);
         await assertKeywordInWorkspace(sql, keywordId, numericWid);
       } else {
         return jsonResponse({ error: 'keyword_id or slug is required' }, 400);
       }
     } catch (err) {
-      return handleKeywordScopedErr(err);
+      return handleKeywordScopedErr(err, reply);
     }
 
     if (!folderRow && !body.force) {
@@ -296,7 +329,8 @@ export function registerKeywordSyncRoute(app, { invalidateKeywordMutationCaches,
     }
 
     if (execMode !== 'direct') {
-      if (!resolveGitHubAuth(env, { allowPat: true }).token) return tokenMissingRes();
+      const pfSingle = verifyGitHubDispatchPreflight(env, { allowPat: true });
+      if (!pfSingle.ok) return preflightErrorRes(pfSingle);
       if (!resolvedKw) {
         const kwRows = await queryKeywordsForFleetDispatch(sql, [keywordId], numericWid);
         resolvedKw = kwRows?.[0] || null;
@@ -317,7 +351,7 @@ export function registerKeywordSyncRoute(app, { invalidateKeywordMutationCaches,
         }
       });
       if (!dRes?.ok) {
-        return jsonResponse({ success: false, error: dRes?.error || 'DISPATCH_FAILED', message: dRes?.error || 'Failed to dispatch keyword-intelligence-velocity.yml' }, dRes?.status || 502);
+        return dispatchFailureRes(dRes);
       }
       await invalidateKeywordMutationCaches(workspaceId);
       return jsonResponse({
@@ -366,8 +400,7 @@ export function registerKeywordSyncRoute(app, { invalidateKeywordMutationCaches,
 
     if (res?.success) await invalidateKeywordMutationCaches(workspaceId);
 
-    const { token } = resolveGitHubAuth(env, { allowPat: true });
-    if (body.dispatch_workflow === true && token && res?.success) {
+    if (body.dispatch_workflow === true && verifyGitHubDispatchPreflight(env, { allowPat: true }).ok && res?.success) {
       const targetKw = res.keyword || body.target_keyword || body.keyword || resolvedKw?.keyword || '';
       const rawDispatchMax = body.max_serp_pins || body.max_pins || resolvedKw?.target_pin_count || '';
       safeWaitUntil(ctx, () => dispatchGitHubWorkflow(env, {

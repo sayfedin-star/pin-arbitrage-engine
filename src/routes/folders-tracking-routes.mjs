@@ -100,7 +100,7 @@ export function registerFolderTrackingSubroutes(app, {
   });
 
   app.post('/api/folders/:id/tracked-pins', async (request) => {
-    const { sql, workspaceId } = request.paeApi;
+    const { sql, workspaceId, env, ctx } = request.paeApi;
     const own = await requireOwnedFolder(sql, request.params?.id, workspaceId);
     if (!own.ok) return own.response;
     const body = await request.json().catch(() => ({}));
@@ -110,14 +110,21 @@ export function registerFolderTrackingSubroutes(app, {
     const pinIds = Array.isArray(body.pin_ids) ? body.pin_ids : (body.pin_id ? [body.pin_id] : []);
     const rawSourceType = toSafePrimitiveString(body.source_type || body.source || 'newborn').trim().toLowerCase() || 'newborn';
     const effectiveSourceType = rawSourceType === 'creator' ? 'search' : rawSourceType;
-    const result = await addCampaignTrackedPins(sql, {
-      folderId: own.folderId,
-      workspaceId,
-      pinIds,
-      sourceType: effectiveSourceType,
-      sourceRef: toSafePrimitiveString(body.source_ref),
-      verifiedFolder: own.folderRow
-    });
+    let result;
+    try {
+      result = await addCampaignTrackedPins(sql, {
+        folderId: own.folderId,
+        workspaceId,
+        pinIds,
+        sourceType: effectiveSourceType,
+        sourceRef: toSafePrimitiveString(body.source_ref),
+        verifiedFolder: own.folderRow,
+        env,
+        ctx
+      });
+    } catch (err) {
+      return handleScopedHttpError(err, [400, 404, 409, 429, 502, 503]);
+    }
     await bustFolderTrackingCaches(workspaceId, own.folderId);
     return jsonResponse({ success: true, ...result });
   });
