@@ -304,18 +304,20 @@ describe('18. Phase A W6 Destructive Lock & Zero-Oracle Admission', () => {
       return [];
     });
 
-    // Direct helper fail-closed checks (zero other-workspace oracle)
+    // Direct helper fail-closed checks (pins zero-oracle 404; domains admit valid external FQDNs & reject internal/private hosts with 400)
     await assert.rejects(() => assertPinVisibleWithAnchor(sql, '999999999901', 2), (e) => e?.status === 404);
     await assert.rejects(() => assertPinAdmissibleInWorkspace(sql, ['999999999901'], 2, { throwOnMissing: true }), (e) => e?.status === 404);
-    await assert.rejects(() => assertDomainAdmissibleInWorkspace(sql, 'foreign-secret.example.com', 2), (e) => e?.status === 404);
+    await assert.rejects(() => assertDomainAdmissibleInWorkspace(sql, 'pinterest.com', 2), (e) => e?.status === 400);
+    const extAdm = await assertDomainAdmissibleInWorkspace(sql, 'foreign-secret.example.com', 2);
+    assert.deepEqual(extAdm, { admissible: true, domain: 'foreign-secret.example.com' });
 
     const app = makeTestApp({ sql });
     try {
       const rWlPin = await app.inject({ method: 'POST', url: '/api/watchlist', headers: WS_HEADERS(2), payload: JSON.stringify({ entity_type: 'pin', entity_key: '999999999901' }) });
       assert.equal(rWlPin.statusCode, 404);
 
-      const rWlDom = await app.inject({ method: 'POST', url: '/api/watchlist', headers: WS_HEADERS(2), payload: JSON.stringify({ entity_type: 'domain', entity_key: 'foreign-secret.example.com' }) });
-      assert.equal(rWlDom.statusCode, 404);
+      const rWlDom = await app.inject({ method: 'POST', url: '/api/watchlist', headers: WS_HEADERS(2), payload: JSON.stringify({ entity_type: 'domain', entity_key: 'pinterest.com' }) });
+      assert.equal(rWlDom.statusCode, 400);
 
       const rTracked = await app.inject({ method: 'POST', url: '/api/folders/20/tracked-pins', headers: WS_HEADERS(2), payload: JSON.stringify({ pin_ids: ['999999999901'] }) });
       assert.equal(rTracked.statusCode, 404);
@@ -367,7 +369,8 @@ describe('18. Phase A All 5 Shared-Pin (P_shared) Leak Closures', () => {
     assert.match(relCteCall, /ON\s+ss\.seed_count\s*>\s*0/i, 'Outgoing candidate_graph_nodes branch must enforce workspace seed_count > 0');
     assert.match(relCteCall, /ss\.has_crawled\s*=\s*TRUE/i, 'Outgoing candidate_graph_nodes branch must enforce strict post-crawl gate');
     assert.equal(/min_csp_created_at|cgn\.extracted_at\s*>=\s*ss\./i.test(relCteCall), false, 'Outgoing candidate_graph_nodes must NOT retain leaky extracted_at >= created_at fallback');
-    assert.match(relCteCall, /ws_pdm\.has_ws_vel/i, 'Outgoing candidate_graph_nodes branch must compute workspace-anchored velocity');
+    assert.match(relCteCall, /ws_vel\.daily_save_velocity/i, 'Outgoing candidate_graph_nodes branch must compute Wave-1 workspace-anchored velocity');
+    assert.match(relCteCall, /ws_gate\.needs_ws_escalation/i, 'Outgoing candidate_graph_nodes branch must use One-Time Filter velocity lateral');
 
     const seededSql = createMockSql((q) => (/WITH ws_seeds AS/i.test(q) ? [{
       seed_count: 1, has_crawled: true, ws_last_crawled_at: '2026-12-05T01:00:00.000Z',

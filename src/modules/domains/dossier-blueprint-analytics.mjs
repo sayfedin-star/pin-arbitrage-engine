@@ -2,8 +2,7 @@
  * src/modules/domains/dossier-blueprint-analytics.mjs
  *
  * Pure analytics, L0 HTML entity decoding, post-decode destination URL sanitization,
- * Sybil/PBN network metrics, marketing angle classification, and visual DNA extraction
- * for Domain Intelligence Deep Dossiers.
+ * marketing angle classification, and visual DNA extraction for Domain Intelligence Deep Dossiers.
  */
 
 import { toSafePrimitiveString } from '../../domain/normalizers.mjs';
@@ -72,79 +71,6 @@ export function computePinAgeDays(dateVal) {
   const t = new Date(dateVal).getTime();
   if (!Number.isFinite(t)) return null;
   return Math.max(0, Math.floor((Date.now() - t) / 86400000));
-}
-
-/**
- * Computes Publisher Network Sybil Index & PBN detection metrics.
- * Combines HHI, Effective Creator Count, Bipartite Slug Overlap,
- * Creative Multiplication Ratio, Sybil Risk Score, and Classification Tier.
- */
-export function computeSybilPbnMetrics({ allPins = [], accountsMap = new Map(), urlGroupsMap = new Map(), crossMap = new Map() } = {}) {
-  const accounts = accountsMap instanceof Map ? Array.from(accountsMap.values()) : (Array.isArray(accountsMap) ? accountsMap : []);
-  const urlGroups = urlGroupsMap instanceof Map ? Array.from(urlGroupsMap.values()) : (Array.isArray(urlGroupsMap) ? urlGroupsMap : []);
-  const totalDomainPins = Math.max(1, allPins.length);
-  const totalMoneySlugs = Math.max(1, urlGroups.length);
-
-  let sumSquaredShare = 0;
-  for (const acc of accounts) {
-    const share = (acc.pins_count || 0) / totalDomainPins;
-    sumSquaredShare += (share * share);
-  }
-  const hhi_creator_concentration = accounts.length > 0 ? Number(Math.min(1, Math.max(0, sumSquaredShare)).toFixed(4)) : 1;
-  const effective_creator_count = hhi_creator_concentration > 0 ? Number((1 / hhi_creator_concentration).toFixed(2)) : 1.0;
-
-  let multiCreatorSlugsCount = 0;
-  for (const u of urlGroups) {
-    const pins = u.pins || [];
-    const creatorsOnSlug = new Set(pins.map((p) => p.creator_username).filter(Boolean));
-    if (creatorsOnSlug.size > 1) multiCreatorSlugsCount++;
-  }
-  const bipartite_slug_overlap = Number((multiCreatorSlugsCount / totalMoneySlugs).toFixed(4));
-
-  const uniqueCreatives = new Set(allPins.map((p) => p.image_signature || p.image_url || p.pin_id).filter(Boolean)).size;
-  const creative_multiplication_ratio = Number((uniqueCreatives / totalMoneySlugs).toFixed(2));
-
-  let sisterDomainsCount = 0;
-  if (crossMap instanceof Map) {
-    const allSister = new Set();
-    for (const list of crossMap.values()) {
-      if (Array.isArray(list)) {
-        for (const item of list) {
-          if (item?.domain) allSister.add(item.domain);
-        }
-      }
-    }
-    sisterDomainsCount = allSister.size;
-  }
-
-  let sybil_risk_score = 0;
-  if (accounts.length > 1) {
-    const decentralizationScore = 1 - hhi_creator_concentration;
-    const hhiComponent = decentralizationScore * 35;
-    const overlapComponent = bipartite_slug_overlap * 35;
-    const sisterComponent = Math.min(20, sisterDomainsCount * 5);
-    const creativeComponent = Math.min(10, Math.max(0, (creative_multiplication_ratio - 1) * 2));
-    sybil_risk_score = Math.min(100, Math.max(0, Math.round(hhiComponent + overlapComponent + sisterComponent + creativeComponent)));
-  }
-
-  let sybil_tier = 'ORGANIC_BRAND';
-  if (sybil_risk_score >= 65) {
-    sybil_tier = 'COORDINATED_SYBIL_RING';
-  } else if (sybil_risk_score >= 30) {
-    sybil_tier = 'AMPLIFIED_CURATION';
-  }
-
-  return {
-    hhi_creator_concentration,
-    effective_creator_count,
-    bipartite_slug_overlap,
-    creative_multiplication_ratio,
-    sybil_risk_score,
-    sybil_tier,
-    multi_creator_slugs_count: multiCreatorSlugsCount,
-    total_money_slugs: totalMoneySlugs,
-    sister_domains_count: sisterDomainsCount
-  };
 }
 
 /**

@@ -14,24 +14,6 @@ import { isRedundantOrTruncatedSeoDescription } from './pin-title-engine.mjs';
 
 export const DEEP_DNA_RECHECK_WINDOW_MS = 14 * 86_400_000;
 
-/**
- * Checks whether a pin's `deep_dna_checked_at` timestamp (or metadata object containing it)
- * falls strictly within the configured freshness cooldown window (default 14 days).
- */
-export function hasFreshDeepDnaCheck(
-  metaOrTs,
-  { nowMs = Date.now(), cooldownMs = DEEP_DNA_RECHECK_WINDOW_MS } = {}
-) {
-  const rawTs = (metaOrTs && typeof metaOrTs === 'object' && !(metaOrTs instanceof Date))
-    ? (metaOrTs.deep_dna_checked_at ?? metaOrTs.metadata?.deep_dna_checked_at)
-    : metaOrTs;
-  if (!rawTs) return false;
-  const ts = rawTs instanceof Date
-    ? rawTs.getTime()
-    : (typeof rawTs === 'number' ? rawTs : Date.parse(String(rawTs)));
-  return Number.isFinite(ts) && ts > 0 && (nowMs - ts) >= 0 && (nowMs - ts) < cooldownMs;
-}
-
 const BLOATED_METADATA_BLOB_KEYS = [
   'rich_metadata',
   'story_pin_data',

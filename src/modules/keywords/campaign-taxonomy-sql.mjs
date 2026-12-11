@@ -18,7 +18,7 @@ import {
   buildWorkspacePinAdmissionAnchorsCteSql,
   buildWorkspaceDailyVelocityLateralSql
 } from '../workspaces/workspace-velocity-sql.mjs';
-import { buildFolderNewbornOwnershipSql } from '../newborn/inbox-sql-helpers.mjs';
+import { buildFolderNewbornOwnershipSql } from '../newborn/provenance-sql-helpers.mjs';
 
 export const CANONICAL_TAXONOMY_SURFACES = Object.freeze([
   'all', 'organic_serp', 'newborn', 'related', 'creators', 'promoted_ads'

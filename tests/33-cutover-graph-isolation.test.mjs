@@ -12,8 +12,7 @@
 import { describe, it } from 'node:test';
 import assert from 'node:assert/strict';
 
-import { TEST_API_KEY, TEST_ENCRYPTION_KEY_HEX, createMockSql, makeTestApp, withMockedGlobalFetch } from './helpers/mock-harness.mjs';
-import { encryptSecret, buildWorkspaceCookieAad } from '../src/lib/secret-crypto.mjs';
+import { TEST_API_KEY, createMockSql, makeTestApp, withMockedGlobalFetch } from './helpers/mock-harness.mjs';
 import { assertPinSoleOwnerForDestructiveOp } from '../src/modules/workspaces/pin-admission-sql.mjs';
 import { addCampaignPinGraphSeeds } from '../src/modules/workspaces/pin-graph-seeds-service.mjs';
 import { planSeedDedupAndReuse } from '../src/modules/related-pins/rule-evaluator.mjs';
@@ -315,8 +314,9 @@ describe('33. Cutover P1-05 & P2-04 — Related-Graph Trajectory Anchor & Visual
     assert.equal(rel.nodes[0].daily_save_velocity, null, 'Day-1 delayed/reused crawl candidate must return null velocity');
 
     const cteSql = queries.find((q) => /WITH ws_seeds AS/i.test(q)) || '';
-    assert.match(cteSql, /GREATEST\(created_at,\s*COALESCE\(last_crawled_at,\s*created_at\)\)[\s\S]*AS ws_anchor_ts/i);
-    assert.match(cteSql, /GREATEST\(\s*COALESCE\(ss\.ws_anchor_ts,\s*cgn\.extracted_at,\s*NOW\(\)\),\s*COALESCE\(cgn\.extracted_at,\s*ss\.ws_anchor_ts,\s*NOW\(\)\)\s*\)/i);
+    assert.match(cteSql, /ws_rel_anchors AS/i, 'dossier-related must anchor via Wave-1 buildWorkspacePinAdmissionAnchorsCteSql');
+    assert.match(cteSql, /GREATEST\(cpgs_va\.created_at,\s*COALESCE\(cpgs_va\.last_crawled_at,\s*cpgs_va\.created_at\)\)/i);
+    assert.match(cteSql, /ws_vel\.daily_save_velocity/i);
     assert.doesNotMatch(cteSql, /ss\.min_created_at/i);
 
     const app = makeTestApp({ sql });
@@ -360,29 +360,15 @@ describe('33. Cutover P1-05 & P2-04 — Related-Graph Trajectory Anchor & Visual
   });
 });
 
-describe('33. Cutover P2-06 — Snowball Direct-Mode Ownership Parity', () => {
-  it('enforces assertPinVisibleWithAnchor on POST /api/newborn/snowball execution_mode: direct (404 unowned, 400 malformed, 202 owned)', async () => {
-    const ownedInWs2 = new Set(['900000000951']);
+describe('33. Cutover P2-06 — Retired POST /api/newborn/snowball Endpoint Closure', () => {
+  it('returns 404 NOT_FOUND on retired POST /api/newborn/snowball with 0 DB inserts and 0 outbound HTTP calls', async () => {
     const runInserts = [];
     let outboundCalls = 0;
-    const testCookieEnv = { COOKIE_ENCRYPTION_KEY: TEST_ENCRYPTION_KEY_HEX };
-    const ws2CookieEnc = encryptSecret('_pinterest_sess=ws2_direct_test; _auth=1', {
-      aad: buildWorkspaceCookieAad(2),
-      env: testCookieEnv
-    });
-
     const sql = createMockSql((q, vals) => {
       if (/FROM workspaces w/i.test(q)) return WORKSPACES_FIXTURE;
-      if (/FROM workspace_settings/i.test(q)) {
-        return [{ workspace_id: 2, execution_mode: 'direct', pinterest_cookie_enc: ws2CookieEnc, cookie_health: 'valid', newborn_settings: {}, pin_graph_rules: {} }];
-      }
-      if (/WITH visible_links/i.test(q)) {
-        const pid = String(vals.find((v) => /^\d{10,30}$/.test(String(v || ''))) || '');
-        return [{ owned: ownedInWs2.has(pid), anchor_ts: ownedInWs2.has(pid) ? '2026-12-01T00:00:00.000Z' : null }];
-      }
       if (/INSERT INTO newborn_runs/i.test(q)) {
         runInserts.push(vals);
-        return [{ id: 777, workspace_id: 2, run_type: 'snowball', status: 'queued', execution_mode: 'direct' }];
+        return [{ id: 777 }];
       }
       return [];
     });
@@ -390,27 +376,24 @@ describe('33. Cutover P2-06 — Snowball Direct-Mode Ownership Parity', () => {
     const app = makeTestApp({
       sql,
       env: {
-        ...testCookieEnv,
         NEWBORN_FETCH_IMPL: async () => {
           outboundCalls++;
-          return new Response(JSON.stringify({ resource_response: { data: [] } }), { status: 200, headers: { 'content-type': 'application/json' } });
+          return new Response('{}', { status: 200 });
         }
       }
     });
     try {
-      // 1-3: Unowned, mixed, and malformed direct snowball batches fail closed with 0 inserts & 0 outbound calls
-      const rUnowned = await app.inject({ method: 'POST', url: '/api/newborn/snowball', headers: WS_HEADERS(2), payload: JSON.stringify({ execution_mode: 'direct', seed_pin_ids: ['999999999901'] }) });
-      assert.deepEqual([rUnowned.statusCode, rUnowned.json().error], [404, 'NOT_FOUND']);
-      const rMixed = await app.inject({ method: 'POST', url: '/api/newborn/snowball', headers: WS_HEADERS(2), payload: JSON.stringify({ execution_mode: 'direct', seed_pin_ids: ['900000000951', '999999999901'] }) });
-      assert.deepEqual([rMixed.statusCode, rMixed.json().error], [404, 'NOT_FOUND']);
-      const rBad = await app.inject({ method: 'POST', url: '/api/newborn/snowball', headers: WS_HEADERS(2), payload: JSON.stringify({ execution_mode: 'direct', seed_pin_ids: ['bad-pin-id'] }) });
-      assert.deepEqual([rBad.statusCode, rBad.json().error], [400, 'BAD_REQUEST']);
-      assert.equal(runInserts.length, 0, 'Rejected direct snowball requests must NEVER enqueue newborn_runs');
-      assert.equal(outboundCalls, 0, 'Rejected direct snowball requests must make ZERO outbound HTTP calls');
-
-      // 4. Owned pin in direct mode -> passes assertPinVisibleWithAnchor and returns 202
-      const rOwned = await app.inject({ method: 'POST', url: '/api/newborn/snowball', headers: WS_HEADERS(2), payload: JSON.stringify({ execution_mode: 'direct', seed_pin_ids: ['900000000951'] }) });
-      assert.deepEqual([rOwned.statusCode, rOwned.json().success, runInserts.length], [202, true, 1]);
+      for (const payload of [
+        { execution_mode: 'direct', seed_pin_ids: ['999999999901'] },
+        { execution_mode: 'direct', seed_pin_ids: ['900000000951', '999999999901'] },
+        { execution_mode: 'direct', seed_pin_ids: ['bad-pin-id'] },
+        { execution_mode: 'direct', seed_pin_ids: ['900000000951'] }
+      ]) {
+        const res = await app.inject({ method: 'POST', url: '/api/newborn/snowball', headers: WS_HEADERS(2), payload: JSON.stringify(payload) });
+        assert.deepEqual([res.statusCode, res.json().error], [404, 'NOT_FOUND']);
+      }
+      assert.equal(runInserts.length, 0, 'Retired /api/newborn/snowball must NEVER enqueue newborn_runs');
+      assert.equal(outboundCalls, 0, 'Retired /api/newborn/snowball must make ZERO outbound HTTP calls');
     } finally {
       await app.close();
     }

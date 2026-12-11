@@ -18,7 +18,6 @@ import {
   resolveUrlCookieZone,
   NewbornCookieRouter
 } from '../src/modules/newborn/cookie-router.mjs';
-import { harvestRelatedPinSnowballSurface } from '../src/modules/newborn/surface-social-snowball.mjs';
 import {
   harvestIdeasHubSurface,
   harvestIdeasLikeThisQuery
@@ -106,47 +105,7 @@ describe('39. Phase 1.5 Part 1 — Selectable RelatedPinFeed Engine & Smart Anti
     assert.equal(res412.status, 412);
     assert.equal(breaker.failures, 0, 'HTTP 412 must never trip host circuit breaker');
 
-    // Path 1: Newborn Snowball (`seo_pure` / `personalized` / `both`)
-    const authRouter = new NewbornCookieRouter({
-      rawCookie: '_pinterest_sess=validSess; _auth=1',
-      discoveryBreaker: makeSilentBreaker(),
-      aimdController: null,
-      fetchImpl: async (url) => {
-        const u = String(url);
-        assert.equal(u.includes('gated'), false, 'Related requests must strictly omit gated');
-        if (u.includes('RelatedPinFeedResource')) {
-          return okJson({
-            resource_response: {
-              data: [makePin('200000000001', 'SEO First'), makePin('200000000002', 'Shared Overlap')],
-              bookmark: '-end-'
-            }
-          });
-        }
-        return okJson({
-          resource_response: {
-            data: [{ type: 'module', pins: [makePin('200000000002', 'Shared Overlap'), makePin('200000000003', 'Personalized Only')] }],
-            bookmark: '-end-'
-          }
-        });
-      }
-    });
-
-    const sbSeo = await harvestRelatedPinSnowballSurface(authRouter, '100000000001', { maxPages: 2, engineMode: 'seo_pure' });
-    assert.equal(sbSeo.engine_mode, 'seo_pure');
-    assert.deepEqual(sbSeo.engines_used, ['related_pin_feed']);
-    assert.deepEqual(sbSeo.pins.map((p) => p.pin_id), ['200000000001', '200000000002']);
-
-    const sbPers = await harvestRelatedPinSnowballSurface(authRouter, '100000000001', { maxPages: 2, engineMode: 'personalized' });
-    assert.equal(sbPers.engine_mode, 'personalized');
-    assert.deepEqual(sbPers.engines_used, ['related_modules']);
-    assert.deepEqual(sbPers.pins.map((p) => p.pin_id), ['200000000002', '200000000003']);
-
-    const sbBoth = await harvestRelatedPinSnowballSurface(authRouter, '100000000001', { maxPages: 4, engineMode: 'both' });
-    assert.equal(sbBoth.engine_mode, 'both');
-    assert.deepEqual(sbBoth.engines_used, ['related_pin_feed', 'related_modules']);
-    assert.deepEqual(sbBoth.pins.map((p) => p.pin_id), ['200000000001', '200000000002', '200000000003']);
-
-    // Path 2: Visual Search Lens live preview (`seo_pure`, `personalized`, `both`)
+    // Path 1: Visual Search Lens live preview (`seo_pure`, `personalized`, `both`)
     const lensFetch = async (url) => {
       const u = String(url);
       assert.equal(u.includes('gated'), false);

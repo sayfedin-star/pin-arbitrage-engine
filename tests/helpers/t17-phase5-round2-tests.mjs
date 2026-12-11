@@ -21,7 +21,7 @@ import { refreshDomainIntelligenceRollup } from '../../src/modules/domains/rollu
 import { getTopDestinationUrls } from '../../src/modules/creators/creator-top-urls.mjs';
 import { buildUnifiedDossier } from '../../src/modules/pins/dossier-builder.mjs';
 import { resolveLocalCompetitorId } from '../../src/modules/creators/competitors-seeds-repo.mjs';
-import { runNewbornAutoCycle } from '../../src/modules/newborn/orchestrator-autocycle.mjs';
+import * as newbornOrchestrator from '../../src/modules/newborn/orchestrator.mjs';
 import { getClientJsAsset } from '../../src/ui/client-assets.mjs';
 import { PAE_SHELL_TEXT } from '../../src/ui/shell-asset.mjs';
 import { createMockSql } from './mock-harness.mjs';
@@ -174,25 +174,9 @@ export async function runStage2Round2RegressionTests() {
   assert.equal(warnText.includes('topsecretpin'), false, 'competitors-seeds-repo warn must redact @handle in CI');
   assert.equal(warnText.includes('myhiddenblog.nl'), false, 'competitors-seeds-repo warn must redact domain in CI');
 
-  // P2-5: runNewbornAutoCycle forwards seedBoards & seedPinIds to runDiscovery
-  let capturedDiscoveryOpts = null;
-  const autoSql = createMockSql(() => []);
-  await runNewbornAutoCycle(
-    autoSql,
-    {
-      force: true,
-      seedQueries: ['fall decor'],
-      seedBoards: [{ clean_path: 'demo/fall-board', url: 'https://www.pinterest.com/demo/fall-board/' }],
-      seedPinIds: ['1098245059167667976'],
-      workspaceId: 1
-    },
-    {
-      pollWatchlist: async () => ({ ok: true }),
-      runDiscovery: async (_sql, opts) => { capturedDiscoveryOpts = opts; return { ok: true }; }
-    }
-  );
-  assert.ok(capturedDiscoveryOpts, 'runDiscovery must be called in auto_cycle');
-  assert.deepEqual(capturedDiscoveryOpts.seedPinIds, ['1098245059167667976']);
-  assert.equal(capturedDiscoveryOpts.seedBoards.length, 1);
-  assert.equal(capturedDiscoveryOpts.seedBoards[0].clean_path, 'demo/fall-board');
+  // P2-5: Retired runNewbornAutoCycle / snowball / watchlist_poll removed from orchestrator (discovery only)
+  assert.equal(typeof newbornOrchestrator.runNewbornDiscovery, 'function');
+  assert.equal('runNewbornAutoCycle' in newbornOrchestrator, false);
+  assert.equal('pollNewbornWatchlist' in newbornOrchestrator, false);
+  assert.equal('runNewbornSnowball' in newbornOrchestrator, false);
 }

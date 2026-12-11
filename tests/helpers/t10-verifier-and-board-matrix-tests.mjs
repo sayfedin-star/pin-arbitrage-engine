@@ -15,6 +15,8 @@ import { runSingleAccountSwarm } from '../../scripts/lib/creator-velocity-phase2
 import {
   evaluateCreatorsPayload,
   evaluateDomainsPayload,
+  evaluatePulsePayload,
+  evaluateTaxonomyPayload,
   evaluateWorkspaceSettingsPayload,
   evaluateCookieWriteOnlyPayload,
   evaluatePgReadOnlyPayload,
@@ -73,6 +75,27 @@ export function runLiveReadOnlyEvaluatorsTests() {
     forbiddenSymbols: ['settingsDrawerOpen'],
     requiredSubstrings: ['Workspace Defaults']
   }).pass, true);
+
+  assert.equal(evaluatePulsePayload({
+    success: true,
+    window: '24h',
+    kpis: { active_pins_24h: 12 },
+    breakout_pins: [{ pin_id: '100000000001', save_count: 500, daily_save_velocity: 14 }]
+  }, 4096, '24h').pass, true);
+  assert.equal(evaluatePulsePayload({
+    success: true,
+    window: '3d',
+    kpis: { active_pins_24h: 12 },
+    breakout_pins: [{ pin_id: '100000000001', save_count: 500, window_saves_gain: null }]
+  }, 4096, '3d').pass, true);
+  assert.equal(evaluatePulsePayload({ success: true, window: '24h' }, 1000 * 1024, '24h').pass, false);
+  assert.equal(evaluateTaxonomyPayload({
+    success: true,
+    surface: 'all',
+    surface_counts: { all: 5 },
+    telemetry: { total_unique_slugs: 5 }
+  }, 8192).pass, true);
+  assert.equal(evaluateTaxonomyPayload({ success: true, surface: 'all' }, 160 * 1024).pass, false);
 }
 
 export async function runBoardMatcherAndCreatorFleetMatrixTests() {

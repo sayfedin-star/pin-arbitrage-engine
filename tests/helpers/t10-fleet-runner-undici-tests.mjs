@@ -150,7 +150,8 @@ export async function runFleetRunnerAndCliParsersTests() {
   assert.equal(parseCreatorFleetArgs(['--stage=consolidate']).stage, 'consolidate');
 
   assert.ok(VALID_NEWBORN_FLEET_MODES.includes('dispatch'));
-  assert.equal(parseNewbornFleetArgs(['--mode=auto_cycle']).mode, 'auto_cycle');
+  assert.equal(parseNewbornFleetArgs(['--mode=discovery']).mode, 'discovery');
+  assert.equal(parseNewbornFleetArgs(['--mode=auto_cycle']).mode, 'discovery');
 }
 
 export async function runUndiciKeepAliveDispatcherTests() {

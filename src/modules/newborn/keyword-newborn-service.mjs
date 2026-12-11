@@ -17,7 +17,7 @@ import {
 } from '../workspaces/workspace-velocity-sql.mjs';
 import { assertKeywordInWorkspace } from '../keywords/displaced-and-tombstones.mjs';
 import { isPgProgrammingError } from '../keywords/trends-cache.mjs';
-import { buildNewbornRunProvenanceExistsSql, formatInboxItem } from './inbox-sql-helpers.mjs';
+import { buildNewbornRunProvenanceExistsSql, formatNewbornWireItem } from './provenance-sql-helpers.mjs';
 import { sanitizeNewbornRunRow } from './queries.mjs';
 import { validateNewbornPreflightSurfaces } from './preflight-surfaces.mjs';
 import { createFleetBackedNewbornRun, enqueueNewbornRun } from './run-queue.mjs';
@@ -139,7 +139,7 @@ async function loadLinkedKeywordSeedQueries(sql, { wid, kid, rawKeyword }) {
 }
 
 function formatKeywordNewbornPin(row, nowMs) {
-  const base = formatInboxItem(row);
+  const base = formatNewbornWireItem(row);
   const saveVel = toNullableNumber(row.daily_save_velocity ?? row.save_per_day);
   const repinVel = toNullableNumber(row.daily_repin_velocity ?? row.repin_per_day);
   let ageDays = toNullableNumber(row.age_days);

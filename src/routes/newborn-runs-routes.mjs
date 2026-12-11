@@ -162,7 +162,7 @@ export async function newbornRunsRoutesPlugin(app) {
           message: `Maximum ${MAX_DISCOVER_BATCH_KEYWORDS} keywords allowed per discovery batch (received ${dedupedQueries.length}).`
         }, 400, -1);
       }
-      const mergedOverrides = buildHuntOverridesFromBody(effectiveBody, { isSnowball: false });
+      const mergedOverrides = buildHuntOverridesFromBody(effectiveBody);
       const effectiveOverrides = dedupedQueries.length > 25
         ? deepMergePlain(mergedOverrides || {}, { discovery: { max_queries_per_run: dedupedQueries.length } })
         : mergedOverrides;

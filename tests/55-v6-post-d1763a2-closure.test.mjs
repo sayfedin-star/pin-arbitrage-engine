@@ -20,7 +20,7 @@ import { getCampaignFoldersPageHtml } from '../src/ui/folders/index.mjs';
 import { getKeywordsPageHtml } from '../src/ui/keywords/index.mjs';
 import { getPinDetailPageHtml } from '../src/ui/pin-details/index.mjs';
 import { getRadarPageHtml } from '../src/ui/radar/index.mjs';
-import { renderVisualAnnotationsMatrixHtml } from '../src/ui/shared/visual-annotations-matrix-view.mjs';
+import { renderTaxonomyStudioHtml } from '../src/ui/shared/taxonomy-studio-view.mjs';
 import {
   workspaceOwnsCrawledGraphSeedSql,
   workspaceCrawledGraphCandidateLinksSql,
@@ -58,6 +58,11 @@ import {
   purgeAiVisionCaptionsTx,
   cleanRedundantSeoDescriptionsTx
 } from '../scripts/lib/reconcile-v6-hydration.mjs';
+import { runReconciliation } from '../scripts/reconcile-v6-overhaul-dml.mjs';
+import {
+  assertCookieVaultMd5Parity,
+  assertPreservedPinCounts
+} from '../scripts/lib/reconcile-v6-wave4-dml.mjs';
 import { getCachedOrFetch } from '../src/http/security-and-response.mjs';
 import { TEST_API_KEY, createMockSql, makeTestApp } from './helpers/mock-harness.mjs';
 import { instantiateStudioWithShell } from './helpers/ui-shell-alpine-audit.mjs';
@@ -150,44 +155,41 @@ describe('55.2 — Pillar 2: Campaign Header Declutter, Stable campTaxTotalUniqu
     }
 
     const folderHtml = getCampaignFoldersPageHtml('12', 'crossover', { id: 12, name: 'Dinner Q4' });
-    assert.ok(folderHtml.includes('Tracked Newborn') && folderHtml.includes('Tracked Related'));
-    assert.ok(Buffer.byteLength(folderHtml, 'utf8') < 420 * 1024);
+    assert.ok(folderHtml.includes("scopeFilter = 'newborn_only'") && folderHtml.includes("scopeFilter = 'related_only'"));
+    assert.ok(Buffer.byteLength(folderHtml, 'utf8') < 215 * 1024);
 
     // Repin exclusion in campaign surface count SQL
-    const sql = createMockSql(() => [{ all_pins: 100, active_serp_pins: 50, vault_pins: 10, newborn_pins: 20, related_pins: 20, kw_pivots_count: 15, total_unique_slugs: 2514 }]);
+    const sql = createMockSql(() => [{ all_count: 100, organic_serp_count: 50, newborn_count: 20, related_count: 20, creators_count: 5, promoted_ads_count: 5, zero_annotation_pins_count: 0 }]);
     const counts = await queryCampaignSurfaceCounts(sql, { fid: 12, wid: 1 });
-    assert.equal(counts.total_unique_slugs, 2514);
+    assert.equal(counts.all, 100);
     assert.ok(sql.calls.some((c) => /COALESCE\(ump\.is_repin,\s*FALSE\)\s*=\s*FALSE/i.test(c.sql)));
 
     // Client stability of campTaxTotalUniqueSlugs across surface switches
     const rig = makeRig('folders', "foldersApp('12', 'taxonomy')", '/campaigns/12/taxonomy', async (url) => {
       const u = String(url);
-      const isVault = u.includes('surface=vault');
+      const isNewborn = u.includes('surface=newborn');
       return okJson({
-        success: true, folder_id: 12, surface: isVault ? 'vault' : 'all',
-        surface_counts: { all: 100, active_serp: 50, vault: 10, newborn: 20, related: 20, keywords_pivots: 15, total_unique_slugs: 2514 },
-        telemetry: { total_unique_slugs: isVault ? 42 : 2514, campaign_total_unique_slugs: 2514, mapped_count: isVault ? 40 : 2000, unmapped_count: 2, pending_count: 0 },
-        taxonomy_hierarchy: { roots: [], top_niches: [], standalone: null },
-        explorer: { total: 1, page: 1, limit: 50, rows: [], all_rows: [] },
-        matrix: { pairs: [], triplets: [], bridges: [], modifiers: [] }
+        success: true, folder_id: 12, surface: isNewborn ? 'newborn' : 'all', include_related: true,
+        surface_counts: { all: 100, organic_serp: 50, newborn: 20, related: 20, creators: 5, promoted_ads: 5 },
+        telemetry: { total_unique_slugs: isNewborn ? 42 : 2514, campaign_total_unique_slugs: 2514, mapped_count: isNewborn ? 40 : 2000, unmapped_count: 2, pending_count: 0 },
+        category_capsules: [],
+        tabs: { hierarchy_tree: { roots: [], standalone: null }, top_interests: [], arbitrage_gaps: [], cross_surface_matrix: { rows: [], pairs: [] }, unmapped_emerging: { terms: [], zero_annotation_pins_count: 0 } }
       });
     });
     const vm = rig.appInstance;
-    await vm.fetchCampaignTaxonomy({ surface: 'all' });
+    await vm.taxStudioLoad('all');
     assert.equal(vm.campTaxTotalUniqueSlugs, 2514);
-    await vm.campTaxSetSurface('vault');
-    await new Promise((r) => setTimeout(r, 15));
-    assert.equal(vm.campTaxTelemetry.total_unique_slugs, 42);
+    await vm.taxStudioSetSurface('newborn');
+    assert.equal(vm.taxStudioTelemetry.total_unique_slugs, 42);
     assert.equal(vm.campTaxTotalUniqueSlugs, 2514, 'Header badge must remain stable at 2,514 across surface switches');
   });
 });
 
-describe('55.3 — Pillar 3: Zero-Dup Matrix, Full-Phrase Modifiers, 0-Orphan Bridges, Peak Tax, Provenance, +N Overflow & 1:1 Filter', () => {
-  it('verifies matrix backend helpers, full-phrase Track Keywords, uncapped +N tags, and 1:1 4-surface Filter in Campaign & Keyword Studio', async () => {
-    const matrixHtml = renderVisualAnnotationsMatrixHtml({ id: 'test-matrix', useKwClasses: true });
-    assert.ok(matrixHtml.includes('row._isMultiTag') && matrixHtml.includes('!row._isMultiTag'));
-    assert.ok(matrixHtml.includes('flex-wrap gap-1 break-words leading-snug'));
-    assert.ok(matrixHtml.includes('row._isPeakTax') && matrixHtml.includes('row.kw_count'));
+describe('55.3 — Pillar 3: Unified Taxonomy Studio, Full-Phrase Modifiers, 0-Orphan Bridges, Peak Tax, Provenance & Sticky Pin Inspector', () => {
+  it('verifies Unified Taxonomy Studio view, matrix backend helpers, Track Term, and Sticky Pin Inspector in Campaign & Keyword Studio', async () => {
+    const studioHtml = renderTaxonomyStudioHtml({ context: 'keyword' });
+    assert.ok(studioHtml.includes('taxStudioSurfaces') && studioHtml.includes('taxStudioTabs'));
+    assert.ok(studioHtml.includes('taxStudioIncludeRelated') && studioHtml.includes('taxStudioPinThumb(pin)'));
 
     // Full-phrase Intent Modifiers + secondary modifier_chip + word-boundary matching
     const modInfo = resolveFullPhraseAndModifierChip({ term: 'sheet pan chicken dinner', display_label: 'chicken' }, 'sheet-pan-chicken-dinner');
@@ -226,72 +228,69 @@ describe('55.3 — Pillar 3: Zero-Dup Matrix, Full-Phrase Modifiers, 0-Orphan Br
     assert.equal(resolveTaxonomyPinProvenance({ surfaces: ['active_serp'], active_rank_position: 4, active_guest_rank_position: 1 }).surface_badge, '#4 · G#1');
     assert.equal(resolveTaxonomyPinProvenance({ surfaces: ['active_serp'], active_guest_rank_position: 1 }).surface_badge, 'Guest #1');
 
-    // Campaign Studio: Track Keywords full phrase, uncapped +8 overflow (9 tags), and 1:1 Filter
+    // Campaign Studio: Track Term full phrase & Sticky Pin Inspector lazy fetch
     const campPosts = [];
     const campUrls = [];
+    const samplePin = { pin_id: '900000005555', title: 'Matched', image_url: 'https://i.pinimg.com/736x/a/b/c.jpg', creation_method: 'tailwind', surface_badge: 'Vault · Was #9', visual_annotations: ['T1', 'T2', 'T3'] };
     const campRig = makeRig('folders', "foldersApp('12', 'taxonomy')", '/campaigns/12/taxonomy', async (url, opts = {}) => {
       campUrls.push(String(url));
       if (opts.method === 'POST') { campPosts.push(JSON.parse(opts.body)); return okJson({ success: true, added_count: 1 }); }
-      if (String(url).includes('/taxonomy/pins')) return okJson({ success: true, total: 1, total_pages: 1, pins: [{ pin_id: '900000005555', title: 'Matched', creation_method: 'tailwind', surface_badge: 'Vault · Was #9', visual_annotations: ['T1', 'T2', 'T3', 'T4', 'T5', 'T6', 'T7', 'T8', 'T9'] }] });
+      if (String(url).includes('/taxonomy/pins')) return okJson({ success: true, total: 1, pins: [samplePin] });
       return okJson({
-        success: true, folder_id: 12, surface: 'all',
-        surface_counts: { all: 5, active_serp: 2, vault: 1, newborn: 1, related: 1, keywords_pivots: 1, total_unique_slugs: 5 },
+        success: true, folder_id: 12, surface: 'all', include_related: true,
+        surface_counts: { all: 5, organic_serp: 2, newborn: 1, related: 1, creators: 1, promoted_ads: 0 },
         telemetry: { total_unique_slugs: 5, campaign_total_unique_slugs: 5, mapped_count: 5, unmapped_count: 0, pending_count: 0 },
-        taxonomy_hierarchy: { roots: [], top_niches: [], standalone: null },
-        explorer: { total: 1, page: 1, limit: 50, rows: [], all_rows: [{ slug: 'sheet-pan-chicken-dinner', label: 'Sheet Pan Chicken Dinner', term: 'sheet pan chicken dinner', track_term: 'sheet pan chicken dinner', modifier_chip: 'chicken', pin_count: 4, daily_save_velocity: 18 }] },
-        matrix: {
-          pairs: [{ key: 'pair:a||b', label: 'Dinner + Crockpot', tags: ['Dinner', 'Crockpot'], pin_count: 4, kw_count: 3, is_peak_tag_taxonomy: true, peak_tag_label: 'Crockpot', search_volume: 45000, taxonomy_status: 'mapped', daily_save_velocity: 22 }],
-          triplets: [], bridges: [],
-          modifiers: [{ key: 'mod:1', label: 'Sheet Pan Chicken Dinner', term: 'sheet pan chicken dinner', track_term: 'sheet pan chicken dinner', modifier_chip: 'chicken', pin_count: 4, daily_save_velocity: 18 }]
+        category_capsules: [],
+        tabs: {
+          hierarchy_tree: { roots: [], standalone: null },
+          top_interests: [{ slug: 'sheet-pan-chicken-dinner', label: 'Sheet Pan Chicken Dinner', track_term: 'sheet pan chicken dinner', branch: 'Food > Dinner', pin_count: 4, daily_save_velocity: 18 }],
+          arbitrage_gaps: [],
+          cross_surface_matrix: { rows: [], pairs: [{ key: 'pair:a||b', label: 'Dinner + Crockpot', slugs: ['dinner', 'crockpot'], pin_count: 4 }] },
+          unmapped_emerging: { terms: [], zero_annotation_pins_count: 0 }
         }
       });
     });
     const cvm = campRig.appInstance;
-    await cvm.fetchCampaignTaxonomy({ surface: 'all' });
-    cvm.campTaxToggleRow(cvm.campTaxRowTrackTerm(cvm.campTaxExplorerRows[0]));
-    await cvm.campTaxTrackSelected();
+    await cvm.taxStudioLoad('all');
+    await cvm.taxStudioTrackTerm(cvm.taxStudioTopInterests[0].track_term);
     assert.deepEqual(campPosts[0].keywords, ['sheet pan chicken dinner']);
-
-    const nineTagPin = { pin_id: '900000005555', creation_method: 'tailwind', surface_badge: 'Vault · Was #9', visual_annotations: ['T1', 'T2', 'T3', 'T4', 'T5', 'T6', 'T7', 'T8', 'T9'] };
-    assert.equal(cvm.sharedMatrixPinCreationMethod(nineTagPin), 'Tailwind');
-    assert.equal(cvm.sharedMatrixPinBadge(nineTagPin), 'Vault · Was #9');
-    assert.equal(cvm.sharedMatrixPinFirstTag(nineTagPin), 'T1');
-    assert.equal(cvm.sharedMatrixPinMoreCount(nineTagPin), 8, '9 tags must show +8 uncapped');
-    assert.equal(cvm.sharedMatrixPinMoreTags(nineTagPin).length, 8);
-
-    cvm.sharedMatrixApplyFilter({ tab: 'modifiers', label: 'Sheet Pan Chicken Dinner', track_term: 'sheet pan chicken dinner' });
+    cvm.taxStudioInspectPair(cvm.taxStudioMatrixPairs[0]);
     await new Promise((r) => setTimeout(r, 15));
-    assert.equal(cvm.campTaxViewMode, 'pins');
-    assert.equal(cvm.campTaxPatternFilter.mode, 'modifier');
-    assert.ok(campUrls.some((u) => u.includes('/taxonomy/pins?') && u.includes('mode=modifier') && u.includes('sheet+pan+chicken+dinner')));
+    assert.equal(cvm.taxStudioInspector.active, true);
+    assert.equal(cvm.taxStudioPins.length, 1);
+    assert.ok(cvm.taxStudioPinThumb(samplePin).includes('i.pinimg.com'));
+    assert.ok(campUrls.some((u) => u.includes('/taxonomy/pins?') && u.includes('tags=dinner%7Ccrockpot')));
 
-    // Keyword Studio: Track Keywords full phrase + 1:1 Filter
+    // Keyword Studio: Track Term full phrase & Sticky Pin Inspector
     const kwPosts = [];
     const kwUrls = [];
     const kwRig = makeRig('keywords', 'keywordStudio()', '/keywords/sheet-pan', async (url, opts = {}) => {
       kwUrls.push(String(url));
       if (opts.method === 'POST') { kwPosts.push(JSON.parse(opts.body)); return okJson({ success: true }); }
-      if (String(url).includes('/taxonomy/pins')) return okJson({ success: true, total: 1, pins: [nineTagPin] });
+      if (String(url).includes('/taxonomy/pins')) return okJson({ success: true, total: 1, pins: [samplePin] });
       return okJson({
-        success: true, keyword_id: 55, surface: 'all',
-        surface_counts: { all: 4, serp: 2, vault: 1, newborn: 1, related: 0, keywords: 1 },
-        summary: { total_terms: 1, mapped_terms: 1, unmapped_terms: 0, pending_terms: 0, max_volume: 9000, total_volume: 9000 },
-        rows: [{ slug: 'sheet-pan-chicken-dinner', label: 'Sheet Pan Chicken Dinner', term: 'sheet pan chicken dinner', track_term: 'sheet pan chicken dinner', modifier_chip: 'chicken', pin_count: 3, daily_save_velocity: 14, sources: ['expansion'] }],
-        matrix: { pairs: [], triplets: [], bridges: [], modifiers: [{ key: 'mod:k1', label: 'Sheet Pan Chicken Dinner', track_term: 'sheet pan chicken dinner', modifier_chip: 'chicken', pin_count: 3, daily_save_velocity: 14 }] }
+        success: true, keyword_id: 55, surface: 'all', include_related: true,
+        surface_counts: { all: 4, organic_serp: 2, newborn: 1, related: 1, creators: 0, promoted_ads: 0 },
+        telemetry: { total_unique_slugs: 1, mapped_count: 1, unmapped_count: 0, pending_count: 0 },
+        category_capsules: [],
+        tabs: {
+          hierarchy_tree: { roots: [], standalone: null },
+          top_interests: [{ slug: 'sheet-pan-chicken-dinner', label: 'Sheet Pan Chicken Dinner', track_term: 'sheet pan chicken dinner', pin_count: 3, daily_save_velocity: 14 }],
+          arbitrage_gaps: [],
+          cross_surface_matrix: { rows: [], pairs: [] },
+          unmapped_emerging: { terms: [], zero_annotation_pins_count: 0 }
+        }
       });
     });
     const kvm = kwRig.appInstance;
     kvm.selectedKeyword = { id: 55, keyword: 'sheet pan', slug: 'sheet-pan' };
     await kvm.fetchKeywordTaxonomy('all');
-    kvm.kwTaxToggleSelect('sheet-pan-chicken-dinner');
-    await kvm.kwTaxTrackSelected();
+    await kvm.taxStudioTrackTerm(kvm.taxStudioTopInterests[0].track_term);
     assert.deepEqual(kwPosts[0].keywords, ['sheet pan chicken dinner']);
-    kvm.sharedMatrixApplyFilter({ tab: 'modifiers', label: 'Sheet Pan Chicken Dinner', track_term: 'sheet pan chicken dinner' });
+    kvm.taxStudioInspectTerm(kvm.taxStudioTopInterests[0]);
     await new Promise((r) => setTimeout(r, 15));
-    assert.equal(kvm.kwTaxViewMode, 'pins');
-    assert.equal(kvm.kwTaxPatternFilter.mode, 'modifier');
-    assert.ok(kwUrls.some((u) => u.includes('/api/keywords/55/taxonomy/pins?') && u.includes('mode=modifier')));
-    assert.equal(kvm.kwTaxPinAllTags(nineTagPin).length, 9);
+    assert.equal(kvm.taxStudioInspector.active, true);
+    assert.ok(kwUrls.some((u) => u.includes('/api/keywords/55/taxonomy/pins?') && u.includes('tags=sheet-pan-chicken-dinner')));
   });
 });
 
@@ -319,13 +318,13 @@ describe('55.4 — Pillar 4: Dual-SERP Radar Rank Formatting, 0 Rank Collisions 
     assert.ok(sortByRankAsc({ rank_position: 2 }, { rank_position: null, guest_rank_position: 1 }) < 0);
 
     const rvm = makeRig('radar', 'window.radarApp()', '/radar').appInstance;
-    assert.equal(rvm.pinRankLabel(p1), '#1');
-    assert.equal(rvm.pinRankLabel(p2), '#4 · G#1');
+    assert.equal(rvm.pinRankLabel(p1), 'Auth #1');
+    assert.equal(rvm.pinRankLabel(p2), 'Auth #4 · Guest #1');
     assert.equal(rvm.pinRankLabel(p3), 'Guest #1');
     assert.equal(rvm.pinRankLabel(p4), 'Was #13');
     assert.equal(rvm.pinKeywordSlug(p1), 'auth-only');
     assert.equal(rvm.pinKeywordSlug(p5), '');
-    assert.ok(Buffer.byteLength(getRadarPageHtml(), 'utf8') < 300 * 1024);
+    assert.ok(Buffer.byteLength(getRadarPageHtml(), 'utf8') < 195 * 1024);
   });
 });
 
@@ -416,6 +415,25 @@ describe('55.5 — Pillar 5: Single-Plus Track, Campaign-Aware Tracking, Cache I
     const seoDry = await cleanRedundantSeoDescriptionsTx(recSql, { dryRun: true });
     assert.equal(seoDry.ump_seo_cleaned, 0);
     assert.equal(seoDry.candidates.ump_seo_redundant, 1);
+
+    // Transactional Wave 4 Zero-DDL DML reconciliation dry-run + fail-closed safety guards
+    const w4Sql = createMockSql((q) => {
+      if (/FROM workspace_settings/i.test(q)) return [{ workspace_id: 1, cookie_md5: 'abc123' }];
+      if (/SELECT COUNT\(\*\)::int AS cnt/i.test(q)) return [{ cnt: 2 }];
+      return [];
+    });
+    const w4Summary = await runReconciliation(w4Sql, { dryRun: true, skipNetwork: true });
+    assert.equal(w4Summary.cookie_vault_md5_parity.verified, true);
+    assert.equal(w4Summary.pin_preservation.verified, true);
+    assert.equal(w4Summary.wave4_dml.total_mutated, 0);
+    assert.throws(
+      () => assertCookieVaultMd5Parity({ digest: 'aaa', entries: [{ workspace_id: 1, cookie_md5: '1' }] }, { digest: 'bbb', entries: [{ workspace_id: 1, cookie_md5: '2' }] }),
+      /COOKIE_VAULT_MD5_PARITY_VIOLATION/
+    );
+    assert.throws(
+      () => assertPreservedPinCounts({ universal_master_pins: 10, keyword_serp_positions: 5, workspace_newborn_pins: 3 }, { universal_master_pins: 9, keyword_serp_positions: 5, workspace_newborn_pins: 3 }),
+      /PIN_PRESERVATION_VIOLATION/
+    );
   });
 });
 
@@ -436,30 +454,25 @@ describe('55.6 — Pillar 6: SEO Description Dedup & Per-Instance WeakMap Isolat
     });
     assert.equal(dossier.seo.seo_description, null, 'Dossier builder must suppress redundant/truncated seo_description');
 
-    // Per-instance WeakMap isolation across ALL 4 stores + Alpine v3 mergeProxies + child-scope prototype inheritance
+    // Per-instance WeakMap isolation across active studio stores + Alpine v3 mergeProxies + child-scope prototype inheritance
     const wrapMergeProxy = (inst) => new Proxy({ objects: [{}, inst] }, {
       get({ objects }, prop, rec) { return Reflect.get(objects.find((o) => Reflect.has(o, prop)) || {}, prop, rec); }
     });
     const f1 = makeRig('folders', "foldersApp('1', 'taxonomy')", '/campaigns/1/taxonomy').appInstance;
     const f2 = makeRig('folders', "foldersApp('2', 'taxonomy')", '/campaigns/2/taxonomy').appInstance;
-    assert.notStrictEqual(f1._sharedMatrixGetStore(), f2._sharedMatrixGetStore(), '_sharedMatrixGetStore must isolate instances');
-    assert.notStrictEqual(f1._campTaxGetStore(), f2._campTaxGetStore(), '_campTaxGetStore must isolate instances');
-    f1._sharedMatrixGetStore().context = 'camp-1';
-    f1._campTaxGetStore().surface = 'vault';
-    assert.notEqual(f2._sharedMatrixGetStore().context, 'camp-1');
-    assert.notEqual(f2._campTaxGetStore().surface, 'vault');
-    assert.strictEqual(Object.create(f1)._sharedMatrixGetStore(), f1._sharedMatrixGetStore());
-    assert.strictEqual(Object.create(f1)._campTaxGetStore(), f1._campTaxGetStore());
-    assert.strictEqual(f1._sharedMatrixGetStore.call(wrapMergeProxy(f1)), f1._sharedMatrixGetStore.call(wrapMergeProxy(f1)));
-    assert.strictEqual(f1._campTaxGetStore.call(wrapMergeProxy(f1)), f1._campTaxGetStore.call(wrapMergeProxy(f1)));
+    assert.notStrictEqual(f1._taxStudioCache(), f2._taxStudioCache(), 'Campaign _taxStudioCache must isolate instances');
+    f1._taxStudioCache().payloads.set('camp-1', { ok: true });
+    assert.equal(f2._taxStudioCache().payloads.has('camp-1'), false);
+    assert.strictEqual(Object.create(f1)._taxStudioCache(), f1._taxStudioCache());
+    assert.strictEqual(f1._taxStudioCache.call(wrapMergeProxy(f1)), f1._taxStudioCache.call(wrapMergeProxy(f1)));
 
     const k1 = makeRig('keywords', 'keywordStudio()', '/keywords/a').appInstance;
     const k2 = makeRig('keywords', 'keywordStudio()', '/keywords/b').appInstance;
-    assert.notStrictEqual(k1._kwTaxStore(), k2._kwTaxStore(), '_kwTaxStore must isolate instances');
-    k1._kwTaxStore().keywordId = 'kw-1';
-    assert.notEqual(k2._kwTaxStore().keywordId, 'kw-1');
-    assert.strictEqual(Object.create(k1)._kwTaxStore(), k1._kwTaxStore());
-    assert.strictEqual(k1._kwTaxStore.call(wrapMergeProxy(k1)), k1._kwTaxStore.call(wrapMergeProxy(k1)));
+    assert.notStrictEqual(k1._taxStudioCache(), k2._taxStudioCache(), 'Keyword _taxStudioCache must isolate instances');
+    k1._taxStudioCache().payloads.set('kw-1', { ok: true });
+    assert.equal(k2._taxStudioCache().payloads.has('kw-1'), false);
+    assert.strictEqual(Object.create(k1)._taxStudioCache(), k1._taxStudioCache());
+    assert.strictEqual(k1._taxStudioCache.call(wrapMergeProxy(k1)), k1._taxStudioCache.call(wrapMergeProxy(k1)));
 
     const p1 = makeRig('pin-details', "window.pinDetailApp('900000001234')", '/pin/900000001234').appInstance;
     const p2 = makeRig('pin-details', "window.pinDetailApp('900000009999')", '/pin/900000009999').appInstance;
@@ -468,6 +481,6 @@ describe('55.6 — Pillar 6: SEO Description Dedup & Per-Instance WeakMap Isolat
     assert.notEqual(p2._pinTaxGetStore().pinId, '900000001234');
     assert.strictEqual(Object.create(p1)._pinTaxGetStore(), p1._pinTaxGetStore());
     assert.strictEqual(p1._pinTaxGetStore.call(wrapMergeProxy(p1)), p1._pinTaxGetStore.call(wrapMergeProxy(p1)));
-    assert.ok(Buffer.byteLength(getKeywordsPageHtml(), 'utf8') < 420 * 1024);
+    assert.ok(Buffer.byteLength(getKeywordsPageHtml(), 'utf8') < 245 * 1024);
   });
 });

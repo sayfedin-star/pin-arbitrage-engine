@@ -284,9 +284,7 @@ export async function runPhase4A9OutboundJsonbSweepTests() {
     assert.equal(singleCand.json().success, false);
 
     const inbox = await app.inject({ method: 'GET', url: '/api/folders/10/newborn-inbox', headers: WS_HEADERS(1) });
-    assert.equal(inbox.statusCode, 200);
-    assert.ok(Array.isArray(inbox.json().items[0].promoted_destinations), 'Inbox promoted_destinations must remain an Array (not {})');
-    assert.equal(inbox.json().items[0].promoted_destinations[0], 'campaign_folder:10');
+    assert.equal(inbox.statusCode, 404, 'Retired GET /api/folders/:id/newborn-inbox must return 404 in V6');
 
     // 3. PATCH & GET /api/workspaces/settings roundtrip + retired /api/newborn/rules -> 404
     const patchWs = await app.inject({

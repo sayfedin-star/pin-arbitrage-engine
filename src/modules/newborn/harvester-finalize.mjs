@@ -38,7 +38,7 @@ function countRookieOutlierCreators(candidates = []) {
 export async function finalizeHarvestPipeline(ctx) {
   const {
     sql, router, settings, wsSettings, folderPinGraphRules, wid, runRowId,
-    numericFolderId, numericClusterId, runType, snowballOnly, nowMs,
+    numericFolderId, numericClusterId, runType, nowMs,
     signal, isShardMode, numericShardIndex, numericShardTotal, cleanSeeds, resolveRootPin,
     maxAge, minRepinsGate, minSavesGate, funnel, state, surfacesExecuted, surfaceDiagnostics,
     discoveredTrends, freshBoardsDiscovered, verifiedQualified, discardedInMemoryCount,
@@ -113,10 +113,6 @@ export async function finalizeHarvestPipeline(ctx) {
     finalProgressDetail = `Cancelled by operator — saved ${qualifiedCount} verified Golden Pin${qualifiedCount === 1 ? '' : 's'} from ${funnel.scrolled_pins} scrolled.`;
   } else if (finalStatus === 'partial_rate_limited') {
     finalProgressDetail = `Rate-limited during discovery — salvaged ${funnel.scrolled_pins} scrolled -> ${funnel.matched_repins} matched Re-pins -> ${qualifiedCount} verified Golden Pin${qualifiedCount === 1 ? '' : 's'}.`;
-  } else if (snowballOnly && funnel.scrolled_pins === 0 && surfaceDiagnostics.related_pin_snowball) {
-    const sd = surfaceDiagnostics.related_pin_snowball;
-    const reasonText = sd.skipped_auth_only ? 'Auth cookie required (HTTP 412)' : (sd.error || (sd.last_http_status ? `HTTP ${sd.last_http_status}` : 'no related pins returned'));
-    finalProgressDetail = `Related Pins returned 0 pins (${reasonText}).`;
   }
 
   const finalTelemetry = sanitizeForJsonb({

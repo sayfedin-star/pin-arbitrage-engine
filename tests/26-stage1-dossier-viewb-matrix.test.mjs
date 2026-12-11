@@ -242,46 +242,39 @@ describe('26. Stage 1 — Quick Peek 50, View B Sync Boards Upgrade & Watchlist 
     }
   });
 
-  it('routes Boards Sync Boards button through metrics_only -> full_sweep upgrade confirmation without hitting 403', async () => {
+  it('routes Boards Sync Boards button directly through zero-cookie POST /api/creators/boards/sync-metadata without hitting 403', async () => {
     const requests = [];
-    let app;
+    let failSync = true;
     const rig = makeStudioRig('dashboard', 'dashboardApp()', '/@pulse_creator', async (url, opts = {}) => {
       const u = String(url);
       const method = String(opts.method || 'GET').toUpperCase();
       const body = opts.body ? JSON.parse(opts.body) : null;
       requests.push({ url: u, method, body });
-      if (u === '/api/creators/dispatch-crawl' && method === 'POST') {
-        if (body?.crawl_mode === 'full_sweep' && body?.upgrade_to_full_sweep !== true && !app?.activeCreatorDetail?.has_full_sweep) {
-          return makeJsonRes({ success: false, error: 'FULL_SWEEP_REQUIRED' }, 403);
-        }
-        return makeJsonRes({ success: true, accepted: true, queued: true, dispatched: true }, 202);
+      if (u === '/api/creators/boards/sync-metadata' && method === 'POST') {
+        if (failSync) return makeJsonRes({ success: false, error: 'SYNC_FAILED', message: 'Temporary failure' }, 502);
+        return makeJsonRes({ success: true, synced_count: 1, boards: [{ board_id: 'b_1', name: 'Board One' }] }, 200);
       }
       if (u.startsWith('/api/creators/boards')) return makeJsonRes({ success: true, boards: [{ board_id: 'b_1', name: 'Board One' }] });
       return makeJsonRes({ success: true });
     });
-    app = rig.appInstance;
-    app.activeCreator = { id: 51, username: 'pulse_creator' };
+    const app = rig.appInstance;
+    app.activeCreator = { id: 51, username: 'pulse_creator', total_boards: 0 };
     app.activeCreatorDetail = { has_full_sweep: false, watchlist_mode: 'metrics_only', domains: [] };
-    app._clientCache.creators.set('pulse_creator', { detail: app.activeCreatorDetail, cachedAt: Date.now() });
     app._clientCache.boards.set('51:pulse_creator:pins_desc', []);
 
-    let confirmCount = 0;
-    let allowUpgrade = false;
-    app.confirmAction = async () => { confirmCount++; return allowUpgrade; };
-
     assert.equal(await app.syncCompetitorBoardsAction(app.activeCreator), false);
-    assert.equal(confirmCount, 1);
-    assert.equal(requests.length, 0);
+    assert.equal(requests.length, 1);
+    assert.equal(requests[0].url, '/api/creators/boards/sync-metadata');
 
-    allowUpgrade = true;
+    failSync = false;
     assert.equal(await app.syncCompetitorBoardsAction(app.activeCreator), true);
-    assert.equal(confirmCount, 2);
-    const dispatchReq = requests.find((r) => r.url === '/api/creators/dispatch-crawl');
-    assert.equal(dispatchReq?.body?.crawl_mode, 'full_sweep');
-    assert.equal(dispatchReq?.body?.upgrade_to_full_sweep, true);
-    assert.equal(app.activeCreatorDetail.has_full_sweep, true);
-    assert.equal(app._clientCache.creators.has('pulse_creator'), false, 'Stale metrics_only creator cache must be evicted on upgrade');
+    const syncReq = requests[1];
+    assert.equal(syncReq.url, '/api/creators/boards/sync-metadata');
+    assert.equal(syncReq.body.competitor_id, 51);
+    assert.equal(syncReq.body.username, 'pulse_creator');
+    assert.equal(app._clientCache.boards.size, 0, 'Board cache must be cleared after sync-metadata');
     assert.equal(app.activeCreatorBoards.length, 1);
+    assert.equal(app.activeCreator.total_boards, 1);
   });
 
   it('invalidates _clientCache and re-fetches View B detail/pins/boards/top-urls on watchlist mode switch and removal', async () => {

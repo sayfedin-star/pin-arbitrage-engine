@@ -28,7 +28,7 @@ import {
   buildNewbornDedupeKey,
   clearNewbornInflightRunsForTest
 } from '../src/modules/newborn/run-queue.mjs';
-import { runNewbornAutoCycle } from '../src/modules/newborn/orchestrator-autocycle.mjs';
+import { runNewbornDiscovery } from '../src/modules/newborn/orchestrator.mjs';
 import { crawlSeed } from '../scripts/lib/cluster-intel-crawl.mjs';
 import { runClusterIntelligenceLifecycle } from '../scripts/cluster-intelligence.mjs';
 import { createMockSql, createMockFetchRouter } from './helpers/mock-harness.mjs';
@@ -236,34 +236,15 @@ describe('36. P2-07 Primary DB Propagation (cluster-builder, cluster-intel-crawl
     }
   });
 
-  it('propagates skipped newborn_runs UPDATE DB errors with redacted logging in runNewbornAutoCycle', async () => {
-    const makeAutoSql = (autoTrackEnabled) => createMockSql((q) => {
-      if (/FROM workspace_settings/i.test(q)) {
-        return [{
-          workspace_id: 2, pin_graph_rules: {},
-          newborn_settings: {
-            automation: {
-              auto_track_enabled: autoTrackEnabled,
-              schedule: {
-                cadence: 'every_10d', interval_minutes: 14400, cooldown_minutes: 60,
-                target_window_utc: { start_hour: 0, end_hour: 23 },
-                last_discovery_run_at: '2026-05-01T11:55:00Z', last_watchlist_poll_at: '2026-05-01T11:55:00Z'
-              }
-            }
-          }
-        }];
-      }
-      if (/UPDATE newborn_runs/i.test(q)) throw makePgErr('57P01', `autocycle update failed ${SECRET_DSN}`);
+  it('propagates primary DB errors cleanly in runNewbornDiscovery without silent swallowing', async () => {
+    const failSql = createMockSql((q) => {
+      if (/FROM keyword_folders/i.test(q)) throw makePgErr('57P01', `discovery folder lookup failed ${SECRET_DSN}`);
       return [];
     });
-
-    for (const [enabled, runId] of [[false, 301], [true, 302]]) {
-      const { errors } = await withCapturedConsole(() => assert.rejects(
-        () => runNewbornAutoCycle(makeAutoSql(enabled), { workspaceId: 2, existingRunId: runId, nowMs: Date.parse('2026-05-01T12:00:00Z') }),
-        /autocycle update failed/i
-      ));
-      assert.ok(errors.some((e) => e.includes('[REDACTED_DATABASE_URL]') && !e.includes('TopSecretPass99')));
-    }
+    await assert.rejects(
+      () => runNewbornDiscovery(failSql, { workspaceId: 2, folderId: 99, seedQueries: ['cozy soup'] }),
+      /discovery folder lookup failed/i
+    );
   });
 });
 

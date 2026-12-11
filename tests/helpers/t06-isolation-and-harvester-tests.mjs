@@ -28,11 +28,6 @@ import {
 import { fetchUniversalPinDossier } from '../../src/modules/pins/dossier-reader.mjs';
 import { promoteNewbornCandidates } from '../../src/modules/newborn/promotions.mjs';
 import {
-  listFolderNewbornInbox,
-  promoteFolderNewbornInbox,
-  discardFolderNewbornInbox
-} from '../../src/modules/newborn/inbox-service.mjs';
-import {
   listFolders,
   getFolder,
   listFolderCreatorsWithDiscovery
@@ -167,25 +162,10 @@ export async function runNewbornWorkspaceIsolationAndInboxTests() {
   assert.equal(standalonePromo.watchlist_tracked_count, 0);
   assert.equal(sql.calls.some((c) => c.sql.includes('INSERT INTO workspace_watchlist')), false, 'Newborn promotion must NEVER auto-insert into Personal Watchlist');
 
-  // 3. Campaign-Scoped Inbox Service: list, promote (ids + filter), discard
-  const inboxList = await listFolderNewbornInbox(sql, { workspaceId: 2, folderId: 13, stage: 'discovered', minSaves: 50 });
-  assert.equal(inboxList.ok, true);
-  assert.equal(inboxList.items.length, 1);
-  assert.equal(inboxList.items[0].title, 'WS2 Breakout Pin & Guide');
-
-  const inboxPromIds = await promoteFolderNewbornInbox(sql, { workspaceId: 2, folderId: 13, mode: 'ids', pinIds: ['91000000000001'] });
-  assert.equal(inboxPromIds.ok, true);
-  assert.equal(inboxPromIds.promoted_count, 1);
-  assert.equal(inboxPromIds.creator_tracked_count, 1);
-
-  const inboxPromFilter = await promoteFolderNewbornInbox(sql, { workspaceId: 2, folderId: 13, mode: 'filter', filters: { stage: 'discovered', minSaves: 100 } });
-  assert.equal(inboxPromFilter.ok, true);
-  assert.equal(inboxPromFilter.promoted_count, 1);
-
-  const inboxDiscard = await discardFolderNewbornInbox(sql, { workspaceId: 2, folderId: 13, mode: 'ids', pinIds: ['91000000000001'] });
-  assert.equal(inboxDiscard.ok, true);
-  assert.equal(inboxDiscard.discarded_count, 1);
-  assert.ok(sql.calls.some((c) => c.sql.includes('UPDATE campaign_tracked_pins') && c.sql.includes('is_active = FALSE')));
+  // 3. Campaign-Scoped Newborn Candidates list & stage transitions (retired Campaign Inbox routes -> 404)
+  const candFolderList = await listNewbornCandidates(sql, { workspace_id: 2, folder_id: 13, stage: 'discovered' });
+  assert.equal(candFolderList.candidates.length, 1);
+  assert.equal(candFolderList.candidates[0].title, 'WS2 Breakout Pin & Guide');
 
   // 4. Overview, Unified Dossier, Stage transition, Folders CRUD
   const overview = await getNewbornOverview(sql, {}, { workspaceId: 2, folderId: 13 });
@@ -226,6 +206,13 @@ export async function runNewbornWorkspaceIsolationAndInboxTests() {
     });
     assert.equal(rookiePromoteRes.statusCode, 400, 'Rookie-only promote payload must be rejected with 400');
 
+    const retiredInboxGet = await app.inject({
+      method: 'GET',
+      url: '/api/folders/13/newborn-inbox',
+      headers: { 'x-api-key': TEST_API_KEY, 'x-workspace-id': '2' }
+    });
+    assert.equal(retiredInboxGet.statusCode, 404, 'Retired GET /api/folders/:id/newborn-inbox must return 404');
+
     const delRes = await app.inject({
       method: 'DELETE',
       url: '/api/pins/91000000000001',
@@ -242,7 +229,7 @@ export async function runNewbornWorkspaceIsolationAndInboxTests() {
 
   // 7. Every query touching workspace_newborn_pins MUST bind workspaceId=2
   const wnpCalls = sql.calls.filter((c) => /\bworkspace_newborn_pins\b/i.test(c.sql));
-  assert.ok(wnpCalls.length >= 10, `Expected >= 10 workspace_newborn_pins queries, got ${wnpCalls.length}`);
+  assert.ok(wnpCalls.length >= 6, `Expected >= 6 workspace_newborn_pins queries, got ${wnpCalls.length}`);
   assert.equal(
     wnpCalls.every((c) => (
       c.sql.includes('WITH pin_workspaces AS')

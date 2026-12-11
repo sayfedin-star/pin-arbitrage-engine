@@ -7,13 +7,22 @@
 
 export const BYTE_BUDGETS = Object.freeze({
   pulse24hMaxBytes: 900 * 1024, // 900 KiB (921,600 B)
+  pinHtmlMaxBytes: 195 * 1024, // 195 KiB (199,680 B)
   foldersHtmlMaxBytes: 215 * 1024, // 215 KiB (220,160 B)
-  discoverHtmlMaxBytes: 225 * 1024 // 225 KiB (230,400 B)
+  keywordsHtmlMaxBytes: 245 * 1024, // 245 KiB (250,880 B)
+  discoverHtmlMaxBytes: 225 * 1024, // 225 KiB (230,400 B)
+  radarHtmlMaxBytes: 150 * 1024, // 150 KiB (153,600 B)
+  taxonomyPayloadMaxBytes: 150 * 1024 // 150 KiB (153,600 B)
 });
 
+export const RETIRED_PULSE_WINDOWS = Object.freeze(['5d', '7d', '10d', '15d', '30d']);
+
 export const DEAD_SYMBOLS = Object.freeze({
-  folders: ['isSettingsModalOpen'],
-  discover: ['settingsDrawerOpen', 'startRunPolling']
+  folders: ['isSettingsModalOpen', 'newborn-inbox', 'Tracked Newborn', 'Tracked Related'],
+  discover: ['settingsDrawerOpen', 'startRunPolling', '/api/newborn/snowball', '/api/newborn/auto-run'],
+  radar: ['Creator Hub', 'Domain Radar', 'loadDomains'],
+  keywords: ['fleetDispatchScope', 'formatSharedMatrixVolume'],
+  pin: ['x-html']
 });
 
 export function byteLengthUtf8(str) {
@@ -22,6 +31,45 @@ export function byteLengthUtf8(str) {
 
 export function formatKiB(bytes) {
   return `${(Number(bytes || 0) / 1024).toFixed(2)} KiB`;
+}
+
+export async function fetchReadOnly(
+  baseUrl,
+  pathname,
+  { apiKey, workspaceId = null, redirect = 'follow', timeoutMs = 20000, fetchImpl = globalThis.fetch } = {}
+) {
+  const url = `${baseUrl.replace(/\/+$/, '')}${pathname}`;
+  const headers = {
+    Accept: 'application/json, text/html;q=0.9, text/css;q=0.8, application/javascript;q=0.8',
+    'User-Agent': 'PAE-ReadOnly-Verifier/2.0'
+  };
+  if (apiKey) headers['x-api-key'] = apiKey;
+  if (workspaceId != null) {
+    headers['x-workspace-id'] = String(workspaceId);
+    headers.Cookie = `pae_workspace_id=${workspaceId}`;
+  }
+  const res = await fetchImpl(url, {
+    method: 'GET',
+    headers,
+    redirect,
+    signal: AbortSignal.timeout(timeoutMs)
+  });
+  const text = await res.text();
+  const bytes = byteLengthUtf8(text);
+  let json = null;
+  try {
+    json = JSON.parse(text);
+  } catch {
+    json = null;
+  }
+  return {
+    status: res.status,
+    location: res.headers.get('location') || '',
+    contentType: res.headers.get('content-type') || '',
+    bytes,
+    text,
+    json
+  };
 }
 
 export function shaMatches(actual, expected) {
@@ -74,10 +122,13 @@ function extractPulsePinSamples(payload) {
 export function evaluatePulsePayload(payload, rawBytes, windowKey = '24h') {
   const pins = extractPulsePinSamples(payload);
   const withFiniteSaves = pins.filter((p) => Number.isFinite(Number(p.save_count)));
-  const withFiniteVelocity = pins.filter(
-    (p) => Number.isFinite(Number(p.window_saves_gain ?? p.daily_save_velocity ?? p.delta_saves_24h))
-  );
-  const withinBudget = windowKey === '24h' ? rawBytes < BYTE_BUDGETS.pulse24hMaxBytes : true;
+  const withFiniteVelocity = pins.filter((p) => {
+    const rawVel = p.window_saves_gain ?? p.daily_save_velocity ?? p.delta_saves_24h;
+    return rawVel === null || rawVel === undefined || Number.isFinite(Number(rawVel));
+  });
+  const withinBudget = (windowKey === '24h' || windowKey === '3d')
+    ? rawBytes < BYTE_BUDGETS.pulse24hMaxBytes
+    : true;
   const pass = Boolean(payload?.success !== false) && withinBudget && (pins.length === 0 || (withFiniteSaves.length > 0 && withFiniteVelocity.length > 0));
   return {
     window: windowKey,
@@ -88,6 +139,19 @@ export function evaluatePulsePayload(payload, rawBytes, windowKey = '24h') {
     finiteSavesCount: withFiniteSaves.length,
     finiteVelocityCount: withFiniteVelocity.length,
     pass
+  };
+}
+
+export function evaluateTaxonomyPayload(payload, rawBytes) {
+  const bytes = Number(rawBytes || 0);
+  const withinBudget = bytes < BYTE_BUDGETS.taxonomyPayloadMaxBytes;
+  const okSuccess = Boolean(payload && payload.success !== false);
+  return {
+    bytes,
+    kib: formatKiB(bytes),
+    maxBytes: BYTE_BUDGETS.taxonomyPayloadMaxBytes,
+    withinBudget,
+    pass: okSuccess && withinBudget
   };
 }
 

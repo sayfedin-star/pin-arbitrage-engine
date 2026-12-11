@@ -7,6 +7,7 @@
  */
 
 import { Semaphore } from '../../utils.mjs';
+import { CircuitBreakerOpenError } from '../../core/pinterest/client.mjs';
 import { isFatalPgSqlError } from '../../db/retry.mjs';
 import { redactSecrets } from '../../http/security-and-response.mjs';
 import {
@@ -24,17 +25,22 @@ import {
   harvestFreshBoardsSurface,
   harvestBoardFeedSurface,
   harvestBoardMoreIdeasSurface,
-  harvestIdeasHubSurface
+  harvestIdeasHubSurface,
+  harvestHomeFeedSurface
 } from './surface-search-boards.mjs';
-import { harvestHomeFeedSurface } from './surface-social-snowball.mjs';
 import { resolveGuestE1CandidatesZeroCookie } from './guest-e1-resolver.mjs';
-import {
-  isAbortError,
-  isRateLimitError,
-  runRelatedPinSnowballPhase
-} from './harvester-snowball.mjs';
 
-export { isAbortError, isRateLimitError, runRelatedPinSnowballPhase };
+export function isAbortError(err, signal = null) {
+  return Boolean(signal?.aborted || err?.name === 'AbortError' || err?.code === 'ABORT_ERR');
+}
+
+export function isRateLimitError(err) {
+  return Boolean(
+    err instanceof CircuitBreakerOpenError ||
+    err?.name === 'CircuitBreakerOpenError' ||
+    err?.code === 'CIRCUIT_BREAKER_OPEN'
+  );
+}
 
 function handleExpansionPersistError(label) {
   return (err) => {

@@ -23,7 +23,6 @@ import {
 } from '../../src/modules/newborn/surface-trends.mjs';
 import { buildNewbornKeywordCluster } from '../../src/modules/newborn/cluster-builder.mjs';
 import { listNewbornCandidates } from '../../src/modules/newborn/queries-candidates.mjs';
-import { listFolderNewbornInbox } from '../../src/modules/newborn/inbox-service.mjs';
 import { getNewbornPageHtml } from '../../src/ui/newborn/index.mjs';
 import { getNewbornClientStateJs } from '../../src/ui/newborn/newborn-client-state.mjs';
 import { getNewbornClientBasketJs } from '../../src/ui/newborn/newborn-client-basket.mjs';
@@ -162,7 +161,7 @@ export async function runWave2BDiscoverTrendsAndClusterTests() {
     'cluster builder must honor DB default_capsule_mode=raw_capsule (emitting raw guide "cozy" instead of "autumn decor cozy")'
   );
 
-  // 4C. Newborn candidates & folder inbox use canonical Wave-1 workspace-anchored velocity CTEs (0 legacy COUNT(DISTINCT) subqueries)
+  // 4C. Newborn candidates use canonical Wave-1 workspace-anchored velocity CTEs (0 legacy COUNT(DISTINCT) subqueries)
   const nbVelSql = createMockSql((q) => {
     if (q.includes('FROM keyword_folders')) return [{ id: 9, workspace_id: 2, name: 'Test Folder', metadata: {} }];
     if (q.includes('COUNT(*)::int AS total')) return [{ total: 0 }];
@@ -172,11 +171,6 @@ export async function runWave2BDiscoverTrendsAndClusterTests() {
   const candSqlText = nbVelSql.calls.find((c) => c.sql.includes('paged_candidates'))?.sql || '';
   assert.ok(candSqlText.includes('ws_nb_anchors') && candSqlText.includes('ws_vel.daily_save_velocity'), 'listNewbornCandidates must use Wave-1 workspace-velocity-sql');
   assert.equal(candSqlText.includes('COUNT(DISTINCT pdm.recorded_date)'), false);
-
-  await listFolderNewbornInbox(nbVelSql, { workspaceId: 2, folderId: 9, limit: 20 });
-  const inboxSqlText = nbVelSql.calls.find((c) => c.sql.includes('paged_inbox'))?.sql || '';
-  assert.ok(inboxSqlText.includes('ws_inbox_anchors') && inboxSqlText.includes('ws_vel.daily_save_velocity'), 'listFolderNewbornInbox must use Wave-1 workspace-velocity-sql');
-  assert.equal(inboxSqlText.includes('COUNT(DISTINCT pdm.recorded_date)'), false);
 
   // 5. HTTP routes: retired /api/newborn/snowball & /api/newborn/auto-run -> 404; retired fleet modes -> 400; 501 keywords -> 400
   const sql = createMockSql(() => []);

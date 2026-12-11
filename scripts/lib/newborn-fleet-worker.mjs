@@ -6,12 +6,7 @@
  */
 
 import { getWorkspaceSettings } from '../../src/modules/workspaces/context.mjs';
-import {
-  runNewbornDiscovery,
-  runNewbornSnowball,
-  pollNewbornWatchlist,
-  runNewbornAutoCycle
-} from '../../src/modules/newborn/orchestrator.mjs';
+import { runNewbornDiscovery } from '../../src/modules/newborn/orchestrator.mjs';
 import {
   planNewbornFleetShards,
   resolveShardAssignmentForWorker,
@@ -29,7 +24,7 @@ export { runNewbornFleetConsolidate };
 
 /**
  * Stage 1: Executes a single sharded or coordinator Newborn fleet worker
- * (`db_run`, `discovery`, `watchlist_poll`, `snowball`, or `auto_cycle`).
+ * (`db_run` or `discovery`).
  */
 export async function runNewbornFleetWorker({
   sql,
@@ -47,7 +42,6 @@ export async function runNewbornFleetWorker({
     seedQueries,
     seedPinIds,
     seedBoards,
-    force,
     sliceInputs = false,
     workerIndex,
     workerTotal
@@ -141,7 +135,6 @@ export async function runNewbornFleetWorker({
 
     return await runNewbornDiscovery(sql, {
       runType: assignment.runType || runRow.run_type || 'discovery',
-      snowballOnly: Boolean(assignment.snowballOnly || runRow.run_type === 'snowball'),
       seedQueries: assignment.myQueries,
       seedBoards: assignment.myBoards,
       seedPinIds: assignment.myPinIds,
@@ -182,54 +175,14 @@ export async function runNewbornFleetWorker({
     : seedPinIds;
 
   const runForWorkspace = async (wid) => {
-    if (mode === 'watchlist_poll') {
-      return await pollNewbornWatchlist(sql, {
-        folderId,
-        workspaceId: wid,
-        workerIndex,
-        workerTotal,
-        routerOptions: effectiveRouterOpts,
-        signal,
-        nowMs,
-        env
-      });
-    }
-    if (mode === 'snowball') {
-      const effectiveSnowballPins = shouldSliceInputs
-        ? seedPinIds.filter((_, idx) => idx % workerTotal === workerIndex)
-        : seedPinIds;
-      return await runNewbornSnowball(sql, {
-        seedPinIds: effectiveSnowballPins,
-        folderId,
-        workspaceId: wid,
-        routerOptions: effectiveRouterOpts,
-        signal,
-        nowMs,
-        env
-      });
-    }
-    if (mode === 'discovery') {
-      const singleSeedRoot = Array.isArray(seedQueries) && seedQueries.length === 1
-        ? String(seedQueries[0] || '').trim().toLowerCase() || null
-        : null;
-      return await runNewbornDiscovery(sql, {
-        seedQueries: effectiveSeedQueries,
-        seedPinIds: effectiveSeedPinIds,
-        seedBoards: effectiveSeedBoards,
-        rootSeedQuery: singleSeedRoot,
-        folderId,
-        workspaceId: wid,
-        routerOptions: effectiveRouterOpts,
-        signal,
-        nowMs,
-        env
-      });
-    }
-    return await runNewbornAutoCycle(sql, {
-      force,
+    const singleSeedRoot = Array.isArray(seedQueries) && seedQueries.length === 1
+      ? String(seedQueries[0] || '').trim().toLowerCase() || null
+      : null;
+    return await runNewbornDiscovery(sql, {
       seedQueries: effectiveSeedQueries,
-      seedBoards: effectiveSeedBoards,
       seedPinIds: effectiveSeedPinIds,
+      seedBoards: effectiveSeedBoards,
+      rootSeedQuery: singleSeedRoot,
       folderId,
       workspaceId: wid,
       routerOptions: effectiveRouterOpts,

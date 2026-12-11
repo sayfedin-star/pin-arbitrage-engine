@@ -115,7 +115,9 @@ describe('45.2 Hot UI SQL Acceleration Contracts (Q12, Q1a, Q2, Q3b/c, Q4, Q6a, 
     const q1a = sql.calls[0];
     assert.match(q1a.sql, /WITH rollup_ready AS/i);
     assert.match(q1a.sql, /WHEN \(SELECT ready FROM rollup_ready\) THEN/i);
-    assert.doesNotMatch(q1a.sql, /competitor_board_pins|fci\.folder_id/i, 'Q1a must stay discovery-only (no competitor_board_pins scan)');
+    assert.match(q1a.sql, /ws_vel\.daily_save_velocity/i);
+    const domainUniverseBlock = q1a.sql.match(/domain_pin_universe AS \([\s\S]*?canonical_domains AS/i)?.[0] || '';
+    assert.doesNotMatch(domainUniverseBlock, /competitor_board_pins|fci\.folder_id/i, 'Q1a domain_pin_universe must stay discovery-only (no competitor_board_pins scan)');
     assert.ok(q1a.sql.includes("THEN 'uploaded by user'"));
     assert.ok(q1a.values.includes(PINTEREST_INTERNAL_DOMAIN_SQL_REGEX));
 
@@ -136,7 +138,9 @@ describe('45.2 Hot UI SQL Acceleration Contracts (Q12, Q1a, Q2, Q3b/c, Q4, Q6a, 
     await listCampaignTrackedPins(q3bSql, { folderId: 2, workspaceId: 1 });
     const q3b = q3bSql.calls.find((c) => /FROM campaign_tracked_pins ctp/i.test(c.sql)).sql;
     assert.match(q3b, /WITH paged_ctp AS/i);
-    assert.match(q3b, /OFFSET 1 LIMIT 1/i);
+    assert.match(q3b, /ws_pin_anchors/i);
+    assert.match(q3b, /ws_gate\.needs_ws_escalation/i);
+    assert.match(q3b, /ORDER BY pdm\.recorded_date DESC[\s\S]*LIMIT 2/i);
     assert.match(q3b, /MAX\(pdm\.recorded_date\)\s*-\s*MIN\(pdm\.recorded_date\)/i);
 
     // Q3c
@@ -194,7 +198,8 @@ describe('45.2 Hot UI SQL Acceleration Contracts (Q12, Q1a, Q2, Q3b/c, Q4, Q6a, 
     await loadPinRelatedPinsContext(q11bSql, '1098245059167667005', { workspaceId: 1 });
     const q11b = q11bSql.calls[0].sql;
     assert.match(q11b, /base_outgoing AS MATERIALIZED/i);
-    assert.match(q11b, /FROM paged_outgoing cgn\s+CROSS JOIN seed_summary ss/i);
+    assert.match(q11b, /ws_rel_anchors/i);
+    assert.match(q11b, /FROM paged_outgoing cgn/i);
     assert.doesNotMatch(q11b, /\blive_fresh_stats\b/i, 'Q11b must unify live_fresh_stats into single base_outgoing scan');
   });
 });

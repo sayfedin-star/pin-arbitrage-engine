@@ -222,28 +222,10 @@ export async function runPhase4BBehavioralAndAlpineAudits() {
     });
   }
 
-  fldRig.appInstance.inboxFilters.min_saves = 50;
-  fldRig.appInstance.inboxFilters.linkMode = 'linkless';
-  await fldRig.appInstance.loadNewbornInbox(true);
-  assert.equal(fldRig.appInstance.inboxTotal, 12);
-  assert.equal(fldRig.appInstance.inboxCounts.discovered, 12);
-  assert.ok(fldRequests.some((r) => r.url.includes('/api/folders/42/newborn-inbox') && r.url.includes('min_saves=50') && r.url.includes('linkless_only=true')));
-
-  fldRig.appInstance.enableSelectAllFilteredInbox();
-  assert.equal(fldRig.appInstance.inboxSelectAllFiltered, true);
-  await fldRig.appInstance.promoteInboxSelection();
-  const inboxPromReq = fldRequests.find((r) => r.url.includes('/api/folders/42/newborn-inbox/promote'));
-  assert.ok(inboxPromReq);
-  assert.equal(inboxPromReq.body.mode, 'filter');
-  assert.equal(inboxPromReq.body.filters.min_saves, 50);
-  assert.equal(inboxPromReq.body.filters.linkless_only, true);
-
-  fldRig.appInstance.enableSelectAllFilteredInbox();
-  await fldRig.appInstance.discardInboxSelection();
-  const inboxDiscReq = fldRequests.find((r) => r.url.includes('/api/folders/42/newborn-inbox/discard'));
-  assert.ok(inboxDiscReq);
-  assert.equal(inboxDiscReq.body.mode, 'filter');
-  assert.equal(inboxDiscReq.body.filters.stage, 'discovered');
+  // V6 unified Campaign Pins Studio: retired standalone Newborn Inbox handlers must be absent
+  assert.equal(typeof fldRig.appInstance.loadNewbornInbox, 'undefined', 'Retired loadNewbornInbox must be removed in V6');
+  assert.equal(typeof fldRig.appInstance.promoteInboxSelection, 'undefined', 'Retired promoteInboxSelection must be removed in V6');
+  assert.equal(typeof fldRig.appInstance.discardInboxSelection, 'undefined', 'Retired discardInboxSelection must be removed in V6');
 
   // 3-Switch Room 5 settings save
   fldRig.appInstance.activeFolder = {

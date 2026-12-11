@@ -18,12 +18,9 @@ import assert from 'node:assert/strict';
 import { executeNewbornHarvestPipeline } from '../src/modules/newborn/harvester.mjs';
 import { upsertStagedCandidatesBatch } from '../src/modules/newborn/harvester-db.mjs';
 import { listKeywordNewbornPins } from '../src/modules/newborn/keyword-newborn-service.mjs';
-import {
-  listFolderNewbornInbox,
-  promoteFolderNewbornInbox,
-  discardFolderNewbornInbox
-} from '../src/modules/newborn/inbox-service.mjs';
+import { buildFolderNewbornOwnershipSql } from '../src/modules/newborn/provenance-sql-helpers.mjs';
 import { promoteNewbornCandidates } from '../src/modules/newborn/promotions.mjs';
+import { removeCampaignTrackedPin } from '../src/modules/workspaces/campaign-tracking-service.mjs';
 import {
   queryFoldersListWithCounts,
   querySingleFolderWithCounts
@@ -318,7 +315,8 @@ describe('46. Phase 4 S2A — Campaign Header Counts, Discovery-Only Domains & f
 
       for (const room of ['keywords', 'creators', 'domains']) {
         const headerHtml = renderCampaignWorkspaceHeader({ activeRoom: room, folderId: '13', folder: listedFolder });
-        assert.equal(evalHeaderBadge(headerHtml, '/inbox', { activeFolder: listedFolder }), '7', `[${room}] header must show list-loaded inbox count`);
+        assert.equal(headerHtml.includes('/campaigns/13/inbox'), false, `[${room}] V6 header must retire standalone /inbox tab`);
+        assert.equal(evalHeaderBadge(headerHtml, '', { activeFolder: listedFolder }), '12', `[${room}] header must show list-loaded overview unique pin count`);
         assert.equal(evalHeaderBadge(headerHtml, '/promoted-ads', { activeFolder: listedFolder }), '4', `[${room}] header must show list-loaded promoted ads count`);
       }
     } finally {
@@ -326,7 +324,7 @@ describe('46. Phase 4 S2A — Campaign Header Counts, Discovery-Only Domains & f
     }
   });
 
-  it('enforces folder_id IS NULL campaign-keyword parity across list, promote, discard, and promotions.mjs', async () => {
+  it('enforces folder_id IS NULL campaign-keyword parity across provenance SQL, Campaign dismiss memory, and promotions.mjs', async () => {
     const nullFolderPin = {
       workspace_id: 2, pin_id: '93000000030001', stage: 'discovered', qualified: true, folder_id: null,
       source_keyword_id: 42, first_surface: 'ideas_feeds', discovered_surfaces: ['ideas_feeds'],
@@ -339,45 +337,32 @@ describe('46. Phase 4 S2A — Campaign Header Counts, Discovery-Only Domains & f
 
     const sql = createMockSql((q) => {
       if (/FROM keyword_folders/i.test(q)) return [{ id: 13, workspace_id: 2, name: 'Lunch Cluster', metadata: {} }];
-      if (/SELECT COUNT\(\*\)::int AS total/i.test(q)) return [{ total: 1 }];
-      if (/COUNT\(\*\) FILTER \(WHERE stage = 'discovered'\)/i.test(q)) return [{ discovered: 1, watchlist: 0, promoted: 0, discarded: 0, daily_catch: 0 }];
       if (/FROM workspace_newborn_pins wnp/i.test(q)) return [nullFolderPin];
-      if (/UPDATE workspace_newborn_pins/i.test(q) && /RETURNING pin_id/i.test(q)) return [{ pin_id: nullFolderPin.pin_id }];
+      if (/UPDATE campaign_tracked_pins/i.test(q)) return [];
+      if (/UPDATE workspace_newborn_pins/i.test(q) && /RETURNING/i.test(q)) return [{ pin_id: nullFolderPin.pin_id }];
       if (/FROM public\.competitor_profiles/i.test(q)) return [];
       if (/INSERT INTO tracked_keywords/i.test(q)) return [{ id: 42, keyword: 'easy lunch ideas' }];
       return [];
     });
 
-    const listed = await listFolderNewbornInbox(sql, { workspaceId: 2, folderId: 13, stage: 'discovered', q: 'easy lunch ideas' });
-    assert.deepEqual([listed.total, listed.counts.discovered, listed.items[0].pin_id, listed.items[0].folder_id], [1, 1, nullFolderPin.pin_id, null]);
-
-    const inboxSelects = sql.calls.filter((c) => /FROM workspace_newborn_pins wnp/i.test(c.sql));
-    assert.equal(inboxSelects.length, 3);
-    for (const c of inboxSelects) {
-      assert.match(c.sql, /wnp\.folder_id = \$\d+\s+OR \(\s*wnp\.folder_id IS NULL\s+AND EXISTS/i);
-      assert.match(c.sql, /wnp\.metadata\s*\?\s*'root_seed_query'/i);
-      assert.match(c.sql, /NOT \(wnp\.metadata \? 'root_seed_query'\)/i);
-      assert.match(c.sql, /nrc_prov\.matched_queries[\s\S]*AS mq_o\(val\)/i);
-      assert.match(c.sql, /POSITION\([\s\S]*IN LOWER\(BTRIM\(nrc_prov\.seed_query\)\)\) > 0/i);
-      assert.match(c.sql, /nrc_prov\.workspace_id = \$\d+\s+AND nrc_prov\.pin_id = wnp\.pin_id/i);
-      assert.match(c.sql, /nkc_prov\.seed_keyword/i);
-    }
+    const ownProbeSql = createMockSql(() => []);
+    await ownProbeSql`SELECT 1 FROM workspace_newborn_pins wnp WHERE ${buildFolderNewbornOwnershipSql(ownProbeSql, 2, 13)}`;
+    const ownSql = ownProbeSql.calls[0].sql;
+    assert.match(ownSql, /wnp\.folder_id = \$\d+\s+OR \(\s*wnp\.folder_id IS NULL\s+AND EXISTS/i);
+    assert.match(ownSql, /wnp\.metadata\s*\?\s*'root_seed_query'/i);
+    assert.match(ownSql, /NOT \(wnp\.metadata \? 'root_seed_query'\)/i);
+    assert.match(ownSql, /nrc_prov\.matched_queries[\s\S]*AS mq_o\(val\)/i);
+    assert.match(ownSql, /POSITION\([\s\S]*IN LOWER\(BTRIM\(nrc_prov\.seed_query\)\)\) > 0/i);
+    assert.match(ownSql, /nrc_prov\.workspace_id = \$\d+\s+AND nrc_prov\.pin_id = wnp\.pin_id/i);
+    assert.match(ownSql, /nkc_prov\.seed_keyword/i);
 
     sql.calls.length = 0;
-    const promoted = await promoteFolderNewbornInbox(sql, { workspaceId: 2, folderId: 13, mode: 'ids', pinIds: [nullFolderPin.pin_id] });
-    assert.deepEqual([promoted.ok, promoted.promoted_count], [true, 1]);
-    const promoUpdate = sql.calls.find((c) => /UPDATE workspace_newborn_pins/i.test(c.sql));
-    assert.match(promoUpdate.sql, /folder_id = COALESCE\(folder_id, \$\d+\)/i);
-    assert.match(promoUpdate.sql, /AND \(folder_id = \$\d+ OR folder_id IS NULL\)/i);
-    const ctpInsert = sql.calls.find((c) => /INSERT INTO campaign_tracked_pins/i.test(c.sql));
-    assert.ok(ctpInsert && JSON.stringify(ctpInsert.values).includes('easy lunch ideas'));
-
-    sql.calls.length = 0;
-    const discarded = await discardFolderNewbornInbox(sql, { workspaceId: 2, folderId: 13, mode: 'ids', pinIds: [nullFolderPin.pin_id] });
-    assert.deepEqual([discarded.ok, discarded.discarded_count], [true, 1]);
-    const discardUpdate = sql.calls.find((c) => /UPDATE workspace_newborn_pins/i.test(c.sql));
-    assert.match(discardUpdate.sql, /stage = 'discarded'[\s\S]*folder_id = COALESCE\(folder_id, \$\d+\)/i);
-    assert.match(discardUpdate.sql, /AND \(folder_id = \$\d+ OR folder_id IS NULL\)/i);
+    const dismissed = await removeCampaignTrackedPin(sql, { workspaceId: 2, folderId: 13, pinId: nullFolderPin.pin_id });
+    assert.deepEqual([dismissed.removed, dismissed.discarded_newborn, dismissed.preserved_folder_id], [1, true, 13]);
+    const discardUpdate = sql.calls.find((c) => /UPDATE workspace_newborn_pins wnp/i.test(c.sql));
+    assert.ok(discardUpdate, 'Campaign dismiss must persist permanent stage=discarded on folder_id IS NULL newborn pin');
+    assert.match(discardUpdate.sql, /stage = 'discarded'[\s\S]*folder_id = COALESCE\(wnp\.folder_id, \$\d+\)/i);
+    assert.equal(sql.calls.some((c) => /workspace_watchlist/i.test(c.sql)), false, 'Dismissing must never touch workspace_watchlist');
 
     sql.calls.length = 0;
     const directPromo = await promoteNewbornCandidates(sql, {

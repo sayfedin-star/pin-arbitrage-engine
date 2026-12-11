@@ -61,18 +61,6 @@ export function getKeywordsModalsHtml() {
         </div>
 
         <div>
-          <label class="block text-xs font-medium kw-t mb-1.5">Crawl Scope</label>
-          <div class="grid grid-cols-2 gap-2">
-            <button type="button" @click="fleetDispatchScope = 'all_pins'" class="p-3 rounded-xl text-left transition cursor-pointer kw-rf" :class="fleetDispatchScope === 'all_pins' ? 'kw-pri' : 'kw-w kw-t'">
-              <div class="text-xs font-semibold">All Pins</div><div class="text-[10px] opacity-75 mt-0.5">Active SERP + Displaced Vault</div>
-            </button>
-            <button type="button" @click="fleetDispatchScope = 'active_serp'" class="p-3 rounded-xl text-left transition cursor-pointer kw-rf" :class="fleetDispatchScope === 'active_serp' ? 'kw-pri' : 'kw-w kw-t'">
-              <div class="text-xs font-semibold">Active SERP Only</div><div class="text-[10px] opacity-75 mt-0.5">Top ranked organic SERP pins</div>
-            </button>
-          </div>
-        </div>
-
-        <div>
           <div class="flex items-center justify-between mb-1"><label class="text-xs font-medium kw-t">SERP Depth (Top N)</label><span class="text-[11px] kw-n kw-t font-semibold" x-text="'Top ' + fleetDispatchMaxPins + ' pins'"></span></div>
           <select x-model.number="fleetDispatchMaxPins" aria-label="SERP depth top N" class="w-full px-3 py-2 rounded-xl text-xs kw-inp kw-n kw-rf">
             <option :value="fleetDispatchMaxPins" x-show="![10, 25, 30, 50, 100].includes(fleetDispatchMaxPins)" x-text="'Top ' + fleetDispatchMaxPins + ' Pins (Custom)'"></option>

@@ -131,7 +131,7 @@ export async function runPhase4A11Stage2BRuleProfileAndAstTests() {
   });
   const app = makeTestApp({ sql, env: { GITHUB_TOKEN: 'ghp_valid_token_123456', GITHUB_REPOSITORY: 'owner/repo' } });
   try {
-    for (const ep of ['/api/newborn/auto-run', '/api/newborn/discover', '/api/newborn/snowball', '/api/newborn/cluster/hunt', '/api/newborn/fleet-dispatch']) {
+    for (const ep of ['/api/newborn/discover', '/api/newborn/cluster/hunt', '/api/newborn/fleet-dispatch']) {
       const extra = ep === '/api/newborn/cluster/hunt' ? { keywords: ['pasta'] } : {};
       const rConflict = await app.inject({ method: 'POST', url: ep, headers: WS_HEADERS(2), payload: JSON.stringify({ ...extra, folder_id: 10, folderId: 20 }) });
       assert.equal(rConflict.statusCode, 400, `${ep} folder alias conflict must return 400 before 404`);
@@ -239,7 +239,7 @@ export async function runPhase4A11Stage2CRouteHostileTests() {
         { method: 'DELETE', url: '/api/newborn/runs', payload: { run_id: badObj }, expect: 400 },
         { method: 'POST', url: '/api/newborn/fleet-dispatch', payload: { mode: badObj }, expect: 400 },
         { method: 'POST', url: '/api/newborn/cluster/build', payload: { seed_keyword: badObj }, expect: 400 },
-        { method: 'POST', url: '/api/newborn/snowball', payload: { pin_id: badObj }, expect: 400 },
+        { method: 'POST', url: '/api/newborn/snowball', payload: { pin_id: badObj }, expect: 404 },
         { method: 'POST', url: '/api/newborn/cluster/hunt', payload: { keywords: [{ keyword: badObj }] }, expect: 400 },
         { method: 'POST', url: '/api/keywords/dispatch-workflow', payload: { intake_batch_id: badObj }, expect: 400 },
         { method: 'POST', url: '/api/workspaces/cookie', payload: { cookie: badObj }, expect: 400 }

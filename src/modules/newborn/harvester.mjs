@@ -22,7 +22,6 @@ import {
 } from './settings.mjs';
 import {
   getWorkspaceSettingsBundle,
-  normalizeRelatedPinEngineMode,
   resolveVerifiedFolder
 } from '../workspaces/context.mjs';
 import { mergeCandidatePinRecords } from './surface-normalizers.mjs';
@@ -32,14 +31,8 @@ import {
   buildPeerAnnotationCounts,
   synthesizeNewbornCrossoverBlueprint
 } from './intelligence.mjs';
-import {
-  applyWorkspaceExtractionTargetsToSettings,
-  upsertStagedCandidatesBatch
-} from './harvester-db.mjs';
-import {
-  runDiscoverySurfacePaths,
-  runRelatedPinSnowballPhase
-} from './harvester-surfaces.mjs';
+import { applyWorkspaceExtractionTargetsToSettings } from './harvester-db.mjs';
+import { runDiscoverySurfacePaths } from './harvester-surfaces.mjs';
 import {
   runPinHydrationBatch,
   enrichAndScoreCandidates,
@@ -50,10 +43,7 @@ import {
   recordHarvestPipelineFailure
 } from './harvester-finalize.mjs';
 
-export {
-  applyWorkspaceExtractionTargetsToSettings,
-  upsertStagedCandidatesBatch
-};
+export { applyWorkspaceExtractionTargetsToSettings };
 
 /**
  * Executes the complete Multi-Surface Newborn Discovery + Hydration + Snowball + Staging Pipeline.
@@ -63,7 +53,7 @@ export async function executeNewbornHarvestPipeline(sql, options = {}) {
     seedQueries = [], seedPinIds = [], seedBoards = [], folderId = null,
     clusterId = null, workspaceId = null, existingRunId = null, settingsOverrides = null,
     sourceKeywordId = null, rootSeedQuery = null,
-    rawCookieOverride = null, routerOptions = {}, runType = 'discovery', snowballOnly = false,
+    rawCookieOverride = null, routerOptions = {}, runType = 'discovery',
     enableRelatedPins = false, nowMs = Date.now(), signal = null, shardMode = false,
     shardIndex = 0, shardTotal = 1, onProgress = null, onAutoPromotePins = null,
     wsSettings: preloadedWsSettings = null, resolvedCookie: preloadedResolvedCookie = null,
@@ -147,14 +137,6 @@ export async function executeNewbornHarvestPipeline(sql, options = {}) {
     : (typeof wsSettings?.guest_only_discovery === 'boolean'
         ? wsSettings.guest_only_discovery
         : Boolean(settings.discovery?.guest_only_discovery === true));
-  const effectiveRelatedEngineMode = normalizeRelatedPinEngineMode(
-    settingsOverrides?.discovery?.related_engine_mode
-      ?? settingsOverrides?.discovery?.engine_mode
-      ?? folderPinGraphRules?.engine_mode
-      ?? wsSettings?.pin_graph_rules?.engine_mode
-      ?? settings.discovery?.related_engine_mode,
-    'seo_pure'
-  );
   const resolvedCookie = effectiveGuestOnly
     ? { rawCookie: '', source: 'guest_only_mode' }
     : (hasCookieOverride
@@ -320,7 +302,7 @@ export async function executeNewbornHarvestPipeline(sql, options = {}) {
   try {
     await reportProgress('harvesting', '1. Scrolling enabled Pinterest extraction paths…', 8);
 
-    if (!snowballOnly && !state.cancelledTriggered) {
+    if (!state.cancelledTriggered) {
       await runDiscoverySurfacePaths({
         sql, router, settings, settingsOverrides, options, wid, numericFolderId, numericClusterId,
         cleanSeeds, cleanSeedBoards, hasExplicitIntent, isShardMode, numericShardIndex, nowMs, signal,
@@ -335,19 +317,6 @@ export async function executeNewbornHarvestPipeline(sql, options = {}) {
     }
     funnel.scrolled_pins = candidateMap.size;
     await enrichAndScoreIds(Array.from(candidateMap.keys()));
-
-    // [F-48] Related Pins is strictly manual-only: NEVER snowball automatically during general Newborn runs.
-    const relatedPathEnabled = Boolean(
-      !state.cancelledTriggered && !signal?.aborted && !state.salvageTriggered &&
-      snowballOnly && cleanSeedPinIds.length > 0
-    );
-    if (relatedPathEnabled) {
-      await runRelatedPinSnowballPhase({
-        router, settings, cleanSeeds, cleanSeedPinIds, resolveRootPin, engineMode: effectiveRelatedEngineMode,
-        signal, funnel, candidateMap, surfacesExecuted, surfaceDiagnostics, ingestCandidate, enrichAndScoreIds,
-        reportProgress, state
-      });
-    }
 
     const preScoredCandidates = Array.from(candidateMap.values()).map((c) => scoreNewbornCandidate(c, settings, { nowMs }));
     for (const c of preScoredCandidates) candidateMap.set(c.pin_id, c);
@@ -431,7 +400,7 @@ export async function executeNewbornHarvestPipeline(sql, options = {}) {
 
     return await finalizeHarvestPipeline({
       sql, router, settings, wsSettings, folderPinGraphRules, wid, runRowId,
-      numericFolderId, numericClusterId, sourceKeywordId: numericSourceKeywordId, rootSeedQuery: resolvedRootSeedQuery, runType, snowballOnly, enableRelatedPins, nowMs,
+      numericFolderId, numericClusterId, sourceKeywordId: numericSourceKeywordId, rootSeedQuery: resolvedRootSeedQuery, runType, enableRelatedPins, nowMs,
       signal, isShardMode, numericShardIndex, numericShardTotal, cleanSeeds, resolveRootPin,
       maxAge, minRepinsGate, minSavesGate, funnel, state, surfacesExecuted, surfaceDiagnostics,
       discoveredTrends, freshBoardsDiscovered, verifiedQualified, discardedInMemoryCount,

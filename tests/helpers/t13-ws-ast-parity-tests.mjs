@@ -18,7 +18,7 @@ import {
 import { isBaseSearchBoardsUrl, resolveEffectiveZoneForUrl } from '../../src/core/pinterest/client-transport.mjs';
 import { COOKIE_ZONES, resolveUrlCookieZone } from '../../src/modules/newborn/cookie-router.mjs';
 import { autoEnrollCreatorTrackedPinsBatch } from '../../src/modules/creators/tracked-pins-repo.mjs';
-import { pollNewbornWatchlist } from '../../src/modules/newborn/orchestrator.mjs';
+import { shardModSql } from '../../src/lib/sql-guards.mjs';
 import { activeRunAbortControllers, newbornBackgroundQueue } from '../../src/modules/newborn/run-queue-state.mjs';
 import { verifyAcyclicModuleDag } from '../../scripts/check-module-dag.mjs';
 import { inspectRuntimeRawJsonbHygiene, inspectTestFileAstHygiene } from '../../scripts/lib/dag-ast-hygiene.mjs';
@@ -185,11 +185,19 @@ export async function runPhase4A9StrictIdsAndFailClosedTests() {
       forwardedInputs = JSON.parse(init.body).inputs;
       return new Response(null, { status: 204 });
     }, async () => {
-      const okDispatch = await app.inject({
+      const retiredMode = await app.inject({
         method: 'POST',
         url: '/api/newborn/fleet-dispatch',
         headers: WS_HEADERS(2),
         payload: JSON.stringify({ mode: 'auto_cycle', folder_id: 20 })
+      });
+      assert.equal(retiredMode.statusCode, 400);
+
+      const okDispatch = await app.inject({
+        method: 'POST',
+        url: '/api/newborn/fleet-dispatch',
+        headers: WS_HEADERS(2),
+        payload: JSON.stringify({ mode: 'discovery', folder_id: 20 })
       });
       assert.equal(okDispatch.statusCode, 200);
       assert.equal(forwardedInputs?.workspace_id, '2');
@@ -295,16 +303,9 @@ export function runPhase4A9BoardMatcherAndTransportTests() {
 }
 
 export async function runPhase4A9ShardAndDrainTests() {
-  const wlSql = createMockSql(() => []);
-  await pollNewbornWatchlist(wlSql, {
-    workspaceId: 1,
-    workerIndex: 3,
-    workerTotal: 20,
-    runId: null,
-    settingsOverride: { discovery: {}, qualification: {}, automation: {} }
-  }).catch(() => {});
-  const wlQuery = wlSql.calls.find((c) => /FROM workspace_newborn_pins wnp/i.test(c.sql));
-  assert.ok(wlQuery && /%\s*20\)\s*=/.test(wlQuery.sql), 'Watchlist cycle must use shardModSql literal % 20 for expression index hits');
+  const shardSql = createMockSql(() => []);
+  await shardSql`SELECT 1 FROM workspace_newborn_pins wnp WHERE ${shardModSql(shardSql, 'wnp.pin_id', 3, 20)};`;
+  assert.ok(shardSql.calls.some((c) => /%\s*20\)\s*=/.test(c.sql)), 'shardModSql must emit literal % 20 for expression index hits');
 
   // NEW-P3-9: drain({ abortOnShutdown: true, sql }) updates cancelled runs with ::bigint[]
   const drainSql = createMockSql(() => []);

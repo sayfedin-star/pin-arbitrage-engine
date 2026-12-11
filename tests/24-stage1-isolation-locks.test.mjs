@@ -225,7 +225,9 @@ describe('24. Stage 1 — P1-1.1b/c/d Discovery, Pre-Anchor Metrics & Orphan Rea
 
     const dispSql = createMockSql((q) => (/WITH kw_workspaces/i.test(q) ? [{ owned: true, other_workspace_count: 0 }] : []));
     await getKeywordDisplacedPins(dispSql, 55, { workspaceId: 2 });
-    assert.match(dispSql.calls.find((c) => /ksp\.is_displaced = TRUE/i.test(c.sql)).sql, /LEFT JOIN LATERAL[\s\S]*COUNT\(\*\)\s*>=\s*2[\s\S]*pins_daily_metrics pdm/i);
+    const dispQuery = dispSql.calls.find((c) => /ksp\.is_displaced = TRUE/i.test(c.sql))?.sql || '';
+    assert.match(dispQuery, /LEFT JOIN LATERAL[\s\S]*ws_gate\.needs_ws_escalation[\s\S]*pins_daily_metrics pdm/i);
+    assert.match(dispQuery, /ws_vel\.daily_save_velocity/i);
 
     const reapSql = createMockSql((q) => {
       if (/SELECT DISTINCT cpgs\.seed_pin_id/i.test(q)) return [{ pin_id: '900000000111' }];

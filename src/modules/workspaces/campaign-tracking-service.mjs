@@ -24,7 +24,7 @@ import {
   buildWorkspacePinAdmissionAnchorsCteSql,
   buildWorkspaceDailyVelocityLateralSql
 } from './workspace-velocity-sql.mjs';
-import { buildFolderNewbornOwnershipSql } from '../newborn/inbox-sql-helpers.mjs';
+import { buildFolderNewbornOwnershipSql } from '../newborn/provenance-sql-helpers.mjs';
 import {
   resolveEffectiveCampaignSerpTopN,
   syncCampaignTopNSerpPins

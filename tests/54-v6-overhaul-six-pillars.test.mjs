@@ -49,40 +49,51 @@ const makeRig = (studio, factoryExpr, pathname, fetchImpl = null) => instantiate
   ...(fetchImpl ? { fetchImpl } : {})
 });
 
-describe('54.1 — Pillar 1: 0-15ms Non-Reactive Taxonomy/Matrix Engine, Honest Volume States & 5,000-Term Sync', () => {
-  it('handles 2,500-row drill-down in <15ms across mergeProxies, enforces honest volume states, and unifies 5,000-term sync', async () => {
-    const bigRows = Array.from({ length: 2500 }, (_, i) => ({
-      key: `term-${i}`, slug: `term-${i}`, label: `Term ${i}`,
-      category_tree: i % 3 === 0 ? 'Food > Baking' : (i % 3 === 1 ? 'Food > Dinner' : 'Home > Decor'),
-      taxonomy_status: i === 2499 ? 'unmapped' : 'mapped',
+describe('54.1 — Pillar 1: Non-Reactive Unified Taxonomy Studio Engine, Honest Velocity States & 5,000-Term Sync', () => {
+  it('handles 2,500-row capsule drill-down smoothly across mergeProxies, enforces honest Day-1/velocity states, and unifies 5,000-term sync', async () => {
+    const bigTop = Array.from({ length: 2500 }, (_, i) => ({
+      slug: `term-${i}`, label: `Term ${i}`,
+      branch: i % 3 === 0 ? 'Food > Baking' : (i % 3 === 1 ? 'Food > Dinner' : 'Home > Decor'),
+      freshness: i === 2499 ? 'pending' : 'fresh',
       search_volume: i === 0 ? null : (i === 2499 ? null : (3000 - i) * 10),
-      pin_count: (i % 12) + 1, daily_save_velocity: (i % 40) + 1
+      pin_count: (i % 12) + 1, share_pct: 5, daily_save_velocity: (i % 40) + 1
     }));
-    const bigPairs = Array.from({ length: 1200 }, (_, i) => ({
-      key: `pair:${i}`, label: `TagA ${i} + TagB ${i}`, tags: [`TagA ${i}`, `TagB ${i}`],
-      pin_count: (i % 9) + 1, daily_save_velocity: i % 50,
-      search_volume: i === 0 ? null : 500 + i, taxonomy_status: 'mapped', category_tree: 'Food > Baking', needsRemotePins: true
+    const bigMatrix = Array.from({ length: 1200 }, (_, i) => ({
+      slug: `mx-${i}`, label: `Interest ${i}`,
+      branch: i % 2 === 0 ? 'Food > Baking' : 'Home > Decor',
+      surface_count: 2, pin_count: (i % 9) + 1, daily_save_velocity: i % 50,
+      surfaces: { organic_serp: 2, newborn: 1, related: 0, creators: 0, promoted_ads: 0 }
     }));
 
     const httpUrls = [];
     const rig = makeRig('folders', "foldersApp('2', 'taxonomy')", '/campaigns/2/taxonomy', async (url) => {
       httpUrls.push(String(url));
+      if (String(url).includes('/taxonomy/pins')) return okJson({ success: true, total: 1, pins: [{ pin_id: '900000001001', title: 'Baking Hit' }] });
       return okJson({
-        success: true, folder_id: 2, surface: 'all',
-        surface_counts: { all: 2500, active_serp: 1500, vault: 100, newborn: 200, related: 400, keywords_pivots: 300 },
-        telemetry: { total_unique_slugs: 2500, mapped_count: 2499, unmapped_count: 1, pending_count: 0, standalone_count: 0 },
-        taxonomy_hierarchy: {
-          roots: [
-            { path: 'Food', name: 'Food', depth: 0, annotation_count: 1667, pin_count: 900, velocity_sum: 240, children: [
-              { path: 'Food > Baking', name: 'Baking', depth: 1, annotation_count: 834, pin_count: 500, velocity_sum: 140, children: [] },
-              { path: 'Food > Dinner', name: 'Dinner', depth: 1, annotation_count: 833, pin_count: 400, velocity_sum: 100, children: [] }
-            ] },
-            { path: 'Home', name: 'Home', depth: 0, annotation_count: 833, pin_count: 300, velocity_sum: 80, children: [] }
-          ],
-          standalone: null
-        },
-        explorer: { total: 2500, page: 1, limit: 50, rows: bigRows.slice(0, 50), all_rows: bigRows },
-        matrix: { last_updated_at: '2026-12-10T00:00:00Z', pairs: bigPairs, triplets: [], bridges: [], modifiers: [] }
+        success: true, folder_id: 2, surface: 'all', include_related: true,
+        surface_counts: { all: 2500, organic_serp: 1500, newborn: 200, related: 400, creators: 250, promoted_ads: 150 },
+        telemetry: { total_pins: 2500, total_unique_slugs: 2500, campaign_total_unique_slugs: 2500, mapped_count: 2499, unmapped_count: 1, pending_count: 0, due_count: 0, coverage_pct: 99 },
+        category_capsules: [
+          { path: 'Food', name: 'Food', pin_count: 900, share_pct: 36, velocity_sum: 240, kind: 'branch' },
+          { path: 'Home', name: 'Home', pin_count: 300, share_pct: 12, velocity_sum: 80, kind: 'branch' },
+          { path: '__unmapped_emerging__', name: 'Unmapped', pin_count: 1, share_pct: 0, velocity_sum: null, kind: 'unmapped' }
+        ],
+        tabs: {
+          hierarchy_tree: {
+            roots: [
+              { path: 'Food', name: 'Food', depth: 0, term_count: 1667, pin_count: 900, share_pct: 36, velocity_sum: 240, children: [
+                { path: 'Food > Baking', name: 'Baking', depth: 1, term_count: 834, pin_count: 500, share_pct: 20, velocity_sum: 140, children: [] },
+                { path: 'Food > Dinner', name: 'Dinner', depth: 1, term_count: 833, pin_count: 400, share_pct: 16, velocity_sum: 100, children: [] }
+              ] },
+              { path: 'Home', name: 'Home', depth: 0, term_count: 833, pin_count: 300, share_pct: 12, velocity_sum: 80, children: [] }
+            ],
+            standalone: null
+          },
+          top_interests: bigTop,
+          arbitrage_gaps: [],
+          cross_surface_matrix: { rows: bigMatrix, pairs: [] },
+          unmapped_emerging: { terms: [{ slug: 'term-2499', label: 'Term 2499', pin_count: 1 }], zero_annotation_pins_count: 0 }
+        }
       });
     });
 
@@ -92,29 +103,31 @@ describe('54.1 — Pillar 1: 0-15ms Non-Reactive Taxonomy/Matrix Engine, Honest 
     const taxHttpCount = () => httpUrls.filter((u) => /\/taxonomy(\?|$)/.test(u)).length;
     assert.equal(taxHttpCount(), 1);
 
-    // Honest volume states & dynamic Unmapped/Pending capsule labels
-    assert.equal(vm.formatSharedMatrixVolume(null, 'mapped', true), '—');
-    assert.equal(vm.formatSharedMatrixVolume(null, 'unmapped', false), 'Unmapped');
-    assert.equal(vm.formatSharedMatrixVolume(null, 'pending', false), 'Pending');
-    assert.equal(vm.formatUnmappedPendingCapsuleLabel(0, 4), 'Unmapped');
-    assert.equal(vm.formatUnmappedPendingCapsuleLabel(3, 0), 'Pending');
-    assert.equal(vm.formatUnmappedPendingCapsuleLabel(2, 5), 'Pending / Unmapped');
-    assert.ok(vm.campTaxCapsules.some((c) => c.name === 'Unmapped'));
-    assert.equal(vm.sharedMatrixVisibleRows.length, 25, 'Matrix reactive slice must cap at 25 rows');
-    assert.equal(vm.sharedMatrixTotalFiltered, 1200);
+    // Honest velocity & Day-1 baseline formatting + capsule filtering
+    assert.equal(vm.taxStudioFormatVel(null), '—');
+    assert.equal(vm.taxStudioFormatVel(0), '0/d');
+    assert.equal(vm.taxStudioFormatVel(42.4), '+42.4/d');
+    assert.equal(vm.taxStudioFormatPinVel({ is_day1_blocked: true, daily_save_velocity: null }), 'Day 1');
+    assert.ok(vm.taxStudioCapsules.some((c) => c.name === 'Unmapped'));
+    assert.equal(vm.taxStudioFilteredTop.length, 2500);
+    assert.equal(vm.taxStudioFilteredMatrix.length, 1200);
 
-    // Non-reactive click speed across Alpine x-for mergeProxies rebinding (< 15ms/click avg after 1 JIT warmup, 0 HTTP calls)
+    // Fast branch drill-down across Alpine x-for mergeProxies rebinding (0 extra /taxonomy HTTP calls)
     const xForProxy = new Proxy(Object.create(vm), {});
-    const foodCap = vm.campTaxCapsules.find((c) => c.name === 'Food');
-    vm.campTaxClickCapsule.call(xForProxy, foodCap);
-    vm.campTaxJumpToTree('');
+    const foodCap = vm.taxStudioCapsules.find((c) => c.name === 'Food');
+    vm.taxStudioSelectCapsule.call(xForProxy, foodCap);
+    assert.equal(xForProxy.taxStudioFilteredMatrix.length, 600);
+    vm.taxStudioSelectCapsule(foodCap);
+    assert.equal(vm.taxStudioFilteredMatrix.length, 600);
+    vm.taxStudioClearBranchFilter();
     const t0 = performance.now();
     for (let i = 0; i < 6; i++) {
-      vm.campTaxClickCapsule.call(xForProxy, foodCap);
-      vm.campTaxJumpToTree('');
+      vm.taxStudioBranchFilter = 'Food';
+      assert.equal(vm.taxStudioFilteredTop.length, 1667);
+      vm.taxStudioClearBranchFilter();
     }
     const avgMs = (performance.now() - t0) / 12;
-    assert.ok(avgMs < 15, `Expected < 15ms per taxonomy click on 2,500 rows, got ${avgMs.toFixed(2)}ms`);
+    assert.ok(avgMs < 50, `Expected < 50ms per taxonomy filter cycle on 2,500 rows, got ${avgMs.toFixed(2)}ms`);
     assert.equal(taxHttpCount(), 1, 'Zero extra /taxonomy HTTP requests on drill-down');
 
     // Unified 5,000-term sync defaults, /settings clamp (50..5000), and keyword_sync >500-term capacity
@@ -302,7 +315,7 @@ describe('54.4 — Pillar 4 & Pillar 5: Minimalist Metadata, Keyword 6-Surface S
     assert.equal(campHtml.includes("sp.format || 'Standard Image'"), false);
     assert.equal(kwHtml.includes("pin.format || 'Standard Image'"), false);
     assert.ok(kwHtml.includes('formatPinCreationMethod(') && campHtml.includes('formatPinCreationMethod('));
-    assert.ok(kwHtml.includes('aria-label="Keyword taxonomy surfaces"'));
+    assert.ok(kwHtml.includes('aria-label="Taxonomy surface scope"'));
 
     // Unified fail-closed workspace graph-seed ownership SQL includes all 5 workspace-owned surfaces gated by cluster_seeds.last_crawled_at
     const ownFrag = workspaceOwnsCrawledGraphSeedSql(null, 2, 'cgn.seed_pin_id').toString();
@@ -320,8 +333,8 @@ describe('54.4 — Pillar 4 & Pillar 5: Minimalist Metadata, Keyword 6-Surface S
       if (/FROM tracked_keywords/i.test(q)) {
         return [{ id: 55, keyword: 'easy lunch ideas', canonical_keyword: 'easy-lunch-ideas', slug: 'easy-lunch-ideas' }];
       }
-      if (/SELECT[\s\S]*surface_counts/i.test(q) || /COUNT\(DISTINCT/i.test(q)) {
-        return [{ all_pins: 10, serp_pins: 4, vault_pins: 1, newborn_pins: 2, related_pins: 3, keywords_terms: 5 }];
+      if (/SELECT[\s\S]*all_count/i.test(q) || /COUNT\(\*\)::int AS all_count/i.test(q)) {
+        return [{ all_count: 10, organic_serp_count: 4, newborn_count: 2, related_count: 3, creators_count: 1, promoted_ads_count: 0, zero_annotation_pins_count: 0 }];
       }
       return [];
     });
@@ -336,7 +349,9 @@ describe('54.4 — Pillar 4 & Pillar 5: Minimalist Metadata, Keyword 6-Surface S
       const body = ws1Ok.json();
       assert.equal(body.success, true);
       assert.equal(body.surface, 'related');
-      assert.deepEqual(Object.keys(body.surface_counts).sort(), ['all', 'keywords', 'newborn', 'related', 'serp', 'vault']);
+      for (const k of ['all', 'creators', 'newborn', 'organic_serp', 'promoted_ads', 'related']) {
+        assert.ok(Object.prototype.hasOwnProperty.call(body.surface_counts, k), `Missing canonical surface_counts key "${k}"`);
+      }
     } finally {
       await app.close();
     }
@@ -345,32 +360,36 @@ describe('54.4 — Pillar 4 & Pillar 5: Minimalist Metadata, Keyword 6-Surface S
     const kwRig = makeRig('keywords', 'keywordStudio()', '/keywords/easy-lunch-ideas', async (url) => {
       const s = new URL(`http://localhost${url}`).searchParams.get('surface') || 'all';
       return okJson({
-        success: true, keyword_id: 55, surface: s,
-        surface_counts: { all: 12, serp: 4, vault: 2, newborn: 2, related: 3, keywords: 1 },
-        summary: { total_terms: 2, mapped_terms: 1, unmapped_terms: 1, pending_terms: 0, max_volume: 4200, total_volume: 4200 },
-        rows: [
-          { slug: 'bento-lunch', label: 'Bento Lunch', taxonomy_status: 'mapped', search_volume: null, category_tree: 'Food > Lunch', pin_count: 3, daily_save_velocity: 22, sources: ['annotation'] },
-          { slug: 'unmapped-tag', label: 'Unmapped Tag', taxonomy_status: 'unmapped', search_volume: null, category_tree: '', pin_count: 1, daily_save_velocity: 4, sources: ['annotation'] }
-        ],
-        matrix: { pairs: [], triplets: [], bridges: [], modifiers: [] },
+        success: true, keyword_id: 55, surface: s, include_related: true,
+        surface_counts: { all: 12, organic_serp: 4, newborn: 2, related: 3, creators: 2, promoted_ads: 1 },
+        telemetry: { total_pins: 12, total_unique_slugs: 2, mapped_count: 1, unmapped_count: 1, pending_count: 0 },
+        category_capsules: [],
+        tabs: {
+          hierarchy_tree: { roots: [], standalone: null },
+          top_interests: [{ slug: 'bento-lunch', label: 'Bento Lunch', branch: 'Food > Lunch', pin_count: 3, daily_save_velocity: 22 }],
+          arbitrage_gaps: [],
+          cross_surface_matrix: { rows: [], pairs: [] },
+          unmapped_emerging: { terms: [{ slug: 'unmapped-tag', label: 'Unmapped Tag', pin_count: 1 }], zero_annotation_pins_count: 0 }
+        },
         last_updated_at: '2026-12-10T00:00:00Z'
       });
     });
     const kvm = kwRig.appInstance;
     kvm.selectedKeyword = { id: 55, keyword: 'easy lunch ideas', slug: 'easy-lunch-ideas' };
-    await kvm.kwTaxSetSurface('related');
+    await kvm.taxStudioSetSurface('related');
+    assert.equal(kvm.taxStudioSurface, 'related');
     assert.equal(kvm.kwTaxSurface, 'related');
-    assert.equal(kvm.kwTaxFormatVolume({ search_volume: null, taxonomy_status: 'mapped', category_tree: 'Food > Lunch' }), '—');
+    assert.equal(kvm.taxStudioFormatVel(null), '—');
     assert.equal(kvm.formatPinCreationMethod({ creation_method: 'uploaded' }), 'Pinterest Platform');
     assert.equal(kvm.formatPinCreationMethod({ creation_method: 'api_external' }), 'API');
   });
 });
 
-describe('54.5 — Pillar 6: Workspace Radar 10-Row Pagination Across All 6 Views, Rich Navigable Pin Rows & < 900 KiB Budget', () => {
-  it('enforces 10-row pagination + resets across all 6 Radar views, rich pin intelligence links, and < 900 KiB Pulse budget', () => {
+describe('54.5 — Pillar 6: Workspace Radar Rising Pins Studio 10-Row Pagination Across All 4 Views, Rich Links & < 900 KiB Budget', () => {
+  it('enforces 10-row pagination + resets across all 4 Rising Pins views, rich pin intelligence links, and < 900 KiB Pulse budget', () => {
     const radarHtml = getRadarPageHtml();
-    assert.ok(Buffer.byteLength(radarHtml, 'utf8') < 300 * 1024);
-    assert.ok(radarHtml.includes('/keywords/') && radarHtml.includes('/campaigns/') && radarHtml.includes('/domains/') && radarHtml.includes('/creators/@'));
+    assert.ok(Buffer.byteLength(radarHtml, 'utf8') < 195 * 1024);
+    assert.ok(radarHtml.includes('pinKeywordHref(p)') && radarHtml.includes('/campaigns/') && radarHtml.includes('/domains/') && radarHtml.includes('/creators/@'));
 
     // Pulse payload formatter always emits creation_method (including pinterest_platform) & stays < 900 KiB for 500 pins
     const raw500 = Array.from({ length: 500 }, (_, i) => formatPinSummary({
@@ -413,7 +432,7 @@ describe('54.5 — Pillar 6: Workspace Radar 10-Row Pagination Across All 6 View
     const pulseBytes = Buffer.byteLength(JSON.stringify(budgeted), 'utf8');
     assert.ok(pulseBytes < 900 * 1024, `500-pin Pulse payload (${(pulseBytes / 1024).toFixed(1)} KiB) must stay < 900 KiB`);
 
-    // Radar VM 10-row pagination across ALL 6 views + page resets
+    // Radar VM 10-row pagination across ALL 4 Rising Pins views + page resets
     const rig = makeRig('radar', 'window.radarApp()', '/radar');
     const rvm = rig.appInstance;
     assert.equal(rvm.pageSize, 10);
@@ -421,24 +440,21 @@ describe('54.5 — Pillar 6: Workspace Radar 10-Row Pagination Across All 6 View
     rvm.freshRocketPins = raw500.slice(25, 48);
     rvm.vaultSurgePins = raw500.slice(48, 63);
     rvm.creatorBreakouts = Array.from({ length: 16 }, (_, i) => ({ username: `chef${i}`, display_name: `Chef ${i}`, monthly_views: 100000 + i }));
-    rvm.creators = Array.from({ length: 24 }, (_, i) => ({ username: `hub${i}`, display_name: `Hub ${i}`, monthly_views: 50000 + i }));
-    rvm.domains = Array.from({ length: 19 }, (_, i) => ({ domain: `dom${i}.example`, pin_count: 10 + i }));
 
-    // 1. Breakout Pins, 2. Fresh Rockets, 3. Vault Surges
+    // 1. Breakout Pins, 2. Fresh Rockets, 3. Vault Surges, 4. Creator Breakouts
     assert.equal(rvm.paginatedActivePulsePins.length, 10);
     rvm.currentPage = 2;
     assert.equal(rvm.paginatedActivePulsePins[0].pin_id, raw500[10].pin_id);
-    rvm.pulseFeedView = 'fresh_rockets';
-    rvm.currentPage = 1;
+    rvm.setPulseFeedView('fresh_rockets');
+    assert.equal(rvm.currentPage, 1);
     assert.equal(rvm.paginatedActivePulsePins.length, 10);
-    rvm.pulseFeedView = 'vault_surges';
+    rvm.setPulseFeedView('vault_surges');
     assert.equal(rvm.paginatedActivePulsePins.length, 10);
-    // 4. Creator Breakouts, 5. Creator Hub, 6. Domain Radar
+    rvm.setPulseFeedView('creator_breakouts');
     assert.equal(rvm.paginatedCreatorBreakouts.length, 10);
-    assert.equal(rvm.paginatedCreators.length, 10);
-    assert.equal(rvm.paginatedDomains.length, 10);
     // Rich pin row formatters
     assert.equal(rvm.pinKeywordSlug(raw500[0]), 'easy-dinner-ideas');
+    assert.equal(rvm.pinKeywordHref(raw500[0]), '/keywords/easy-dinner-ideas');
     assert.equal(rvm.pinPrimaryAnnotation(raw500[0]), 'Dinner');
     assert.ok(rvm.pinExtraAnnotationsCount(raw500[0]) >= 3);
     assertAlpineTemplateBindings({

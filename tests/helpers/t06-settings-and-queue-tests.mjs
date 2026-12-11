@@ -27,7 +27,6 @@ import {
   parseSmartHuntInput,
   mergeCandidatePinRecords
 } from '../../src/modules/newborn/surface-normalizers.mjs';
-import { extractPinsFromRelatedModulesPayload } from '../../src/modules/newborn/surface-social-snowball.mjs';
 import {
   resolveTrendsL1InterestId,
   resolveIdeaPageIntelligence
@@ -209,11 +208,6 @@ export async function runNewbornIdeaPageAndLaunchpadTests() {
     }
   });
   assert.equal(anns.length, 2);
-
-  const snowballPins = extractPinsFromRelatedModulesPayload({
-    data: [{ type: 'pin', id: '998877665544332211', title: 'Snowball Pin', repin_count: 65, aggregated_pin_data: { aggregated_stats: { saves: 120 } } }]
-  });
-  assert.equal(snowballPins.length, 1);
   assert.equal(resolveTrendsL1InterestId('home-decor'), resolveTrendsL1InterestId('home_decor'));
 
   // Uncapped related_interests (16 items > 12) & ideas_pivots (14 items > 8) + keyword_expansions persistence
