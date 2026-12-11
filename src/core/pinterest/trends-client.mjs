@@ -62,16 +62,18 @@ export function buildTrendsApiHeaders(extraHeaders = {}) {
 }
 
 /**
- * Sentinel returned ONLY for zero-baseline infinite jumps (`0 -> positive`, rendered as `+10,000%+`).
+ * Non-colliding sentinel returned ONLY for zero-baseline infinite jumps (`0 -> positive` / `Infinity`,
+ * rendered as `+10,000%+`). Finite percentages (including `>= 10,000%`, e.g. `+28,400%`) never collide.
  */
-export const ZERO_BASELINE_GROWTH_SENTINEL = 10000;
+export const ZERO_BASELINE_GROWTH_SENTINEL = 1000000000;
 
 /**
  * Parses a Pinterest Trends growth ratio object (`{ value, type }`) or direct percentage value.
  * Strictly returns `null` when absent or non-finite (NEVER fabricates `0%`) and NEVER clamps
- * positive breakouts at `+999%`.
+ * positive breakouts at `+999%` or `+10,000%`.
  */
 export function parseTrendsGrowthPct(ratioObj, directVal = null) {
+  const MAX_FINITE_GROWTH = ZERO_BASELINE_GROWTH_SENTINEL - 1;
   if (ratioObj && typeof ratioObj === 'object' && ratioObj.value !== undefined && ratioObj.value !== null && ratioObj.value !== '') {
     const rawVal = ratioObj.value;
     const n = Number(rawVal);
@@ -81,11 +83,11 @@ export function parseTrendsGrowthPct(ratioObj, directVal = null) {
     if (Number.isFinite(n)) {
       const pct = Math.round(n * 100);
       const isDecrease = String(ratioObj.type || '').trim().toUpperCase() === 'DECREASE';
-      return Math.max(-100, isDecrease && pct > 0 ? -pct : pct);
+      return Math.min(MAX_FINITE_GROWTH, Math.max(-100, isDecrease && pct > 0 ? -pct : pct));
     }
   } else if (typeof ratioObj === 'number') {
     if (ratioObj === Infinity) return ZERO_BASELINE_GROWTH_SENTINEL;
-    if (Number.isFinite(ratioObj)) return Math.max(-100, Math.round(ratioObj));
+    if (Number.isFinite(ratioObj)) return Math.min(MAX_FINITE_GROWTH, Math.max(-100, Math.round(ratioObj)));
   }
 
   if (directVal !== undefined && directVal !== null && directVal !== '') {
@@ -94,7 +96,7 @@ export function parseTrendsGrowthPct(ratioObj, directVal = null) {
       return ZERO_BASELINE_GROWTH_SENTINEL;
     }
     if (Number.isFinite(d)) {
-      return Math.max(-100, Math.round(d));
+      return Math.min(MAX_FINITE_GROWTH, Math.max(-100, Math.round(d)));
     }
   }
   return null;
@@ -103,7 +105,7 @@ export function parseTrendsGrowthPct(ratioObj, directVal = null) {
 /**
  * Computes percentage change from `past` to `curr` on a time series.
  * Returns `null` when either endpoint is missing/non-finite; NEVER clamps positive finite growth;
- * uses `ZERO_BASELINE_GROWTH_SENTINEL` (`10000` -> `+10,000%+`) ONLY for zero-baseline jumps (`0 -> >0`).
+ * uses `ZERO_BASELINE_GROWTH_SENTINEL` (`1000000000` -> `+10,000%+`) ONLY for zero-baseline jumps (`0 -> >0`).
  */
 function computeSeriesGrowthPct(curr, past) {
   if (
@@ -115,7 +117,7 @@ function computeSeriesGrowthPct(curr, past) {
   const c = Number(curr);
   const p = Number(past);
   if (!Number.isFinite(c) || !Number.isFinite(p)) return null;
-  if (p > 0) return Math.max(-100, Math.round(((c - p) / p) * 100));
+  if (p > 0) return Math.min(ZERO_BASELINE_GROWTH_SENTINEL - 1, Math.max(-100, Math.round(((c - p) / p) * 100)));
   if (p === 0) return c > 0 ? ZERO_BASELINE_GROWTH_SENTINEL : 0;
   return null;
 }

@@ -99,13 +99,9 @@ export function formatRelatedPinRow(row) {
   if (row.has_ws_vel === true && rawVerifiedVel !== null) {
     dailySaveVelocity = round1(rawVerifiedVel);
     velocitySource = 'verified_24h';
-  } else if (row.has_ws_vel === undefined && rawVerifiedVel !== null) {
+  } else if (row.has_ws_vel === undefined && rawVerifiedVel !== null && !isDay1Blocked) {
     dailySaveVelocity = round1(rawVerifiedVel);
     velocitySource = row.velocity_source || 'verified_24h';
-  } else if (!isDay1Blocked && saveCount !== null && saveCount > 0 && (pinCreatedAt !== null || rawAgeDays !== null)) {
-    const effAge = ageDays !== null ? Math.max(1, ageDays) : 1;
-    dailySaveVelocity = round1(saveCount / effAge);
-    velocitySource = 'daily_pace';
   }
 
   const trackedCampaigns = parseJsonArray(row.tracked_campaigns)
@@ -131,7 +127,7 @@ export function formatRelatedPinRow(row) {
     save_rate: toNullableNum(row.save_rate),
     daily_save_velocity: dailySaveVelocity,
     velocity_source: velocitySource,
-    is_day1_baseline: Boolean(isDay1Blocked && row.has_dossier),
+    is_day1_baseline: Boolean(isDay1Blocked && (row.has_dossier || isTracked)),
     domain: isLinkless ? '' : (cleanDomain || ''),
     clean_domain: isLinkless ? null : cleanDomain,
     destination_url: destUrl,
@@ -210,6 +206,8 @@ export function computeSummaryFromNodes(nodes, total, liveFresh30dCount, dbStats
     unique_domains_count: hasDbStats ? Math.max(0, Number(dbStats.unique_domains_count) || 0) : domainSet.size,
     tracked_count: hasDbStats ? Math.max(0, Number(dbStats.tracked_count) || 0) : trackedCount,
     top_saves: hasDbStats ? Math.max(topSaves, Number(dbStats.top_saves) || 0) : topSaves,
-    top_velocity: round1(hasDbStats ? Math.max(topVelocity, Number(dbStats.top_velocity) || 0) : topVelocity)
+    top_velocity: hasDbStats
+      ? (dbStats.top_velocity !== null && dbStats.top_velocity !== undefined ? round1(Math.max(topVelocity, Number(dbStats.top_velocity) || 0)) : (topVelocity > 0 ? round1(topVelocity) : null))
+      : (topVelocity > 0 ? round1(topVelocity) : null)
   };
 }

@@ -223,10 +223,6 @@ export function getNewbornClientStateJs() {
           try {
             if (typeof localStorage !== 'undefined') {
               this.isSidebarCollapsed = localStorage.getItem('pae_sidebar_collapsed') === 'true';
-              const savedCapsule = localStorage.getItem('pae_default_capsule_mode');
-              if (savedCapsule === 'raw_capsule' || savedCapsule === 'smart_compound') {
-                this.capsuleMode = savedCapsule;
-              }
             }
           } catch (_) {}
 

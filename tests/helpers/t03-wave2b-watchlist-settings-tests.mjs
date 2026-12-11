@@ -31,6 +31,10 @@ import {
 import { resolveEffectiveNewbornSettings } from '../../src/modules/newborn/settings.mjs';
 import { NewbornCookieRouter } from '../../src/modules/newborn/cookie-router.mjs';
 import { getSettingsPageHtml } from '../../src/ui/settings/index.mjs';
+import {
+  tripPinterestCircuitBreaker,
+  resetPinterestCircuitBreaker
+} from '../../src/http/security-and-response.mjs';
 import { TEST_API_KEY, createMockSql, makeTestApp, withMockedGlobalFetch } from './mock-harness.mjs';
 
 export async function runWave2BWatchlistAndSettingsTests() {
@@ -105,16 +109,21 @@ export async function runWave2BWatchlistAndSettingsTests() {
   assert.ok(wlSql.calls.some((c) => c.sql.includes('WITH wl_pin_ids') && c.sql.includes('ws_vel')), 'listWatchlist must query Wave-1 workspace-anchored velocity');
 
   // 3. Manual Sync Now on PAUSED Full Sweep Watchlist creator succeeds (0 false 403s, preserves is_paused=true)
+  let syncExecMode = 'fleet';
   const syncSql = createMockSql((q) => {
     if (q.includes('SELECT id, workspace_id, entity_type, entity_key, sweep_mode, is_paused')) {
       return [{ id: 42, workspace_id: 1, entity_type: 'creator', entity_key: 'paused_chef', sweep_mode: 'full_sweep', is_paused: true }];
     }
     if (q.includes('FROM workspace_settings')) {
-      return [{ workspace_id: 1, execution_mode: 'fleet', updated_at: null }];
+      return [{ workspace_id: 1, execution_mode: syncExecMode, updated_at: null }];
+    }
+    if (q.includes('INSERT INTO competitor_profiles')) {
+      return [{ id: 88, username: 'paused_chef' }];
     }
     return [];
   });
-  const syncApp = makeTestApp({ sql: syncSql, env: { GITHUB_PAT: 'ghp_test_token', GITHUB_REPOSITORY: 'owner/repo' } });
+  const syncEnv = { GITHUB_PAT: 'ghp_test_token', GITHUB_REPOSITORY: 'owner/repo' };
+  const syncApp = makeTestApp({ sql: syncSql, env: syncEnv });
   try {
     await withMockedGlobalFetch(async () => new Response(null, { status: 204 }), async () => {
       const syncRes = await syncApp.inject({
@@ -126,10 +135,44 @@ export async function runWave2BWatchlistAndSettingsTests() {
       assert.equal(syncRes.statusCode, 202, 'manual Sync Now on paused Full Sweep Watchlist creator must succeed (202, never 403)');
       const body = syncRes.json();
       assert.equal(body.dispatched, true);
+      assert.equal(body.execution_mode, 'fleet');
       assert.equal(body.crawl_mode, 'full_sweep');
       assert.equal(body.is_paused, true, 'manual Sync Now must NOT unpause scheduled sweep state');
     });
+
+    // Direct execution_mode from workspace_settings (wsSettings.execution_mode = 'direct') + open 'www' CB -> 429 + X-Circuit-Breaker: OPEN
+    syncExecMode = 'direct';
+    await tripPinterestCircuitBreaker(syncEnv, 'test www 429', 90, 'www');
+    const cbRes = await syncApp.inject({
+      method: 'POST',
+      url: '/api/watchlist/42/sync',
+      headers: { 'x-api-key': TEST_API_KEY, 'content-type': 'application/json' },
+      payload: { crawl_mode: 'full_sweep', manual_sync: true }
+    });
+    assert.equal(cbRes.statusCode, 429, 'direct-mode watchlist sync with open www circuit breaker must return 429 (not 503)');
+    assert.equal(cbRes.headers['x-circuit-breaker'], 'OPEN');
+    assert.ok(Number(cbRes.headers['retry-after']) >= 1, '429 response must include Retry-After from remaining_seconds');
+    await resetPinterestCircuitBreaker(syncEnv, 'www');
+
+    // Direct execution_mode with closed CB queues direct full sweep for paused creator without requiring GITHUB_PAT
+    const directOnlyApp = makeTestApp({ sql: syncSql, env: {} });
+    try {
+      const directRes = await directOnlyApp.inject({
+        method: 'POST',
+        url: '/api/watchlist/42/sync',
+        headers: { 'x-api-key': TEST_API_KEY, 'content-type': 'application/json' },
+        payload: { crawl_mode: 'full_sweep', manual_sync: true }
+      });
+      assert.equal(directRes.statusCode, 202, 'direct-mode paused creator Sync Now must succeed without GITHUB_PAT');
+      const directBody = directRes.json();
+      assert.equal(directBody.execution_mode, 'direct');
+      assert.equal(directBody.crawl_mode, 'full_sweep');
+      assert.equal(directBody.is_paused, true);
+    } finally {
+      await directOnlyApp.close();
+    }
   } finally {
+    await resetPinterestCircuitBreaker(syncEnv, 'www');
     await syncApp.close();
   }
 

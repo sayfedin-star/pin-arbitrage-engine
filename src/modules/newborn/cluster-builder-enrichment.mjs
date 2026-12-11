@@ -284,7 +284,8 @@ export async function persistClusterExpansions(sql, {
   typeaheadResults = [],
   ideaPageRes = null,
   discoveredRelatedFromTop = [],
-  searchGuides = []
+  searchGuides = [],
+  capsuleMode = 'smart_compound'
 } = {}) {
   if (!sql || typeof sql !== 'function' || !seedKeyword) return;
   const tasks = [];
@@ -352,7 +353,7 @@ export async function persistClusterExpansions(sql, {
       clusterId,
       seedTerm: seedKeyword,
       guides: searchGuides,
-      mode: 'smart_compound',
+      mode: capsuleMode === 'raw_capsule' ? 'raw_capsule' : 'smart_compound',
       sourceType: 'serp_capsule',
       country
     }).catch(handleExpansionPersistError('serp_capsule')));

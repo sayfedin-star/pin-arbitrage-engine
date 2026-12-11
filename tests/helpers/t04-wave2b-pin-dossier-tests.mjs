@@ -9,16 +9,23 @@
  */
 
 import assert from 'node:assert/strict';
+import vm from 'node:vm';
 
 import { recheckPinAnnotationsZeroCookie } from '../../src/modules/pins/annotations-recheck.mjs';
 import { hydrateRelatedPinCandidatesPidgets } from '../../src/modules/pins/related-pin-hydrator.mjs';
+import { loadPinRelatedPinsContext } from '../../src/modules/pins/dossier-related.mjs';
 import {
   normalizeRelatedSort,
   formatRelatedPinRow
 } from '../../src/modules/pins/dossier-related-helpers.mjs';
+import {
+  loadPinCreatorProfileRow,
+  loadPinSerpCampaignsAndNewborn
+} from '../../src/modules/pins/dossier-provenance-queries.mjs';
 import { buildUpsertDailyMetricsCteSql } from '../../src/modules/pins/repository-daily-metrics.mjs';
 import { getPinDetailPageHtml } from '../../src/ui/pin-details/index.mjs';
 import { getPinDetailsClientStateMembers } from '../../src/ui/pin-details/client-state.mjs';
+import { getPinDetailsClientRelatedMembers } from '../../src/ui/pin-details/client-related.mjs';
 import { pinDossierCache } from '../../src/lib/cache-registry.mjs';
 import {
   tripPinterestCircuitBreaker,
@@ -115,6 +122,78 @@ export async function runWave2BPinDossierAndRelatedTests() {
   });
   assert.equal(day1Row.daily_save_velocity, null, 'Day-1 workspace-anchored pin must emit null velocity');
   assert.equal(day1Row.is_day1_baseline, true);
+
+  // Zero lifetime-average (saves / age_days) fabrication for untracked candidates on server & client
+  const untrackedRow = formatRelatedPinRow({
+    candidate_pin_id: '880011223345',
+    seed_pin_id: '990011223344',
+    save_count: 5000,
+    age_days: 5,
+    pin_created_at: '2026-12-01T00:00:00.000Z',
+    has_ws_vel: false,
+    is_day1_blocked: false,
+    has_dossier: false
+  });
+  assert.equal(untrackedRow.daily_save_velocity, null, 'untracked candidate must NEVER fabricate saves/age_days as daily velocity');
+  assert.equal(untrackedRow.velocity_source, null);
+
+  // Server loadPinRelatedPinsContext SQL uses Wave-1 ws_rel_anchors + ws_vel for sort_velocity (0 saves/age division)
+  const relVelSql = createMockSql(() => []);
+  await loadPinRelatedPinsContext(relVelSql, '990011223344', { workspaceId: 2, sort: 'velocity', limit: 25 });
+  const relSqlText = relVelSql.calls[0]?.sql || '';
+  assert.ok(relSqlText.includes('ws_rel_anchors') && relSqlText.includes('ws_vel.daily_save_velocity'), 'dossier-related must compute sort_velocity from Wave-1 ws_vel');
+  assert.equal(relSqlText.includes('/ GREATEST(1.0'), false, 'dossier-related SQL must NEVER divide saves by age_days');
+
+  // Client Related Pins: zero lifetime-average fabrication AND full >500-node server pagination + search q forwarding
+  const fetchedUrls = [];
+  const mockFetch = async (url) => {
+    const u = String(url);
+    fetchedUrls.push(u);
+    const parsed = new URL(u, 'http://localhost');
+    const off = Number(parsed.searchParams.get('offset') || 0);
+    const count = off === 0 ? 500 : 120;
+    const batch = Array.from({ length: count }, (_, idx) => ({ pin_id: String(700000000000 + off + idx), save_count: 100 }));
+    return new Response(JSON.stringify({ success: true, total_related_pins: 620, filtered_total: 620, nodes: batch }), { status: 200 });
+  };
+  const relatedCtrl = vm.runInNewContext(`({ ${getPinDetailsClientRelatedMembers()} })`, {
+    URLSearchParams,
+    fetch: mockFetch,
+    window: { safeApiFetch: mockFetch }
+  });
+  relatedCtrl.pinId = '990011223344';
+  relatedCtrl.dossier = { related_pins: { nodes: [], total_related_pins: 0 } };
+  assert.equal(
+    relatedCtrl.getRelatedNodeVelocity({ save_count: 5000, age_days: 5, daily_save_velocity: null, is_day1_baseline: false }),
+    null,
+    'client getRelatedNodeVelocity must NEVER fabricate saves/age_days'
+  );
+  assert.equal(
+    relatedCtrl.getRelatedNodeVelocity({ save_count: 5000, age_days: 5, daily_save_velocity: 42.5, is_day1_baseline: false }),
+    42.5
+  );
+  relatedCtrl.relatedSearchQuery = 'chicken';
+  relatedCtrl.relatedSortBy = 'saves';
+  await relatedCtrl.loadRelatedPinsServerPage(1);
+  assert.equal(fetchedUrls.length, 2, '>500-node graph must fetch both offset=0 and offset=500 pages without truncating');
+  assert.ok(fetchedUrls[0].includes('q=chicken') && fetchedUrls[0].includes('offset=0'));
+  assert.ok(fetchedUrls[1].includes('q=chicken') && fetchedUrls[1].includes('offset=500'));
+  assert.equal(relatedCtrl.dossier.related_pins.nodes.length, 620, 'all 620 nodes must be retained across pages');
+
+  // Pin Dossier Creator card uses Wave-1 ws_creator_anchors + ws_vel; Campaign Provenance allows discovered Newborn removal, keyword-matched unfoldered Newborn, & ^seed: stripping
+  const provSql = createMockSql(() => []);
+  await loadPinCreatorProfileRow(provSql, '990011223344', 2, 2);
+  const creatorSqlText = provSql.calls[0]?.sql || '';
+  assert.ok(
+    creatorSqlText.includes('ws_creator_anchors') && creatorSqlText.includes('ws_vel.daily_save_velocity'),
+    'loadPinCreatorProfileRow must compute creator card pin velocity via Wave-1 workspace-velocity-sql'
+  );
+  assert.equal(creatorSqlText.includes('ump_c.daily_save_velocity'), false, 'creator card must NOT sum raw global ump_c.daily_save_velocity');
+
+  await loadPinSerpCampaignsAndNewborn(provSql, '990011223344', 2);
+  const provSqlText = provSql.calls[1]?.sql || '';
+  assert.ok(provSqlText.includes('TRUE AS can_remove'), 'stage=discovered Newborn pins must be removable from Pin Dossier');
+  assert.ok(provSqlText.includes('JOIN tracked_keywords tk_nb') && provSqlText.includes('JOIN keyword_folder_items kfi_tk'), 'unfoldered Newborn pins must attribute campaigns via tracked keyword / root_seed_query');
+  assert.ok(provSqlText.includes("REGEXP_REPLACE(COALESCE(cpgs.seed_pin_id, ''), '^seed:', '') ="), 'related_seed_campaigns must strip ^seed: prefix on cpgs.seed_pin_id');
 
   // 4. Related Pins Pidgets hydration: batched update, cache invalidation, 0 pins_daily_metrics writes, 'pidgets' CB guard
   const hydSql = createMockSql((q) => {

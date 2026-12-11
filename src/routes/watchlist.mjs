@@ -285,7 +285,7 @@ export async function watchlistRoutesPlugin(app) {
       const crawlMode = isFull ? 'full_sweep' : 'metrics_only';
 
       const bundle = await getWorkspaceSettingsBundle(sql, workspaceId);
-      const wsMode = String(bundle?.settings?.execution_mode || 'fleet').toLowerCase() === 'direct' ? 'direct' : 'fleet';
+      const wsMode = String(bundle?.wsSettings?.execution_mode || 'fleet').toLowerCase() === 'direct' ? 'direct' : 'fleet';
       const reqExec = String(body?.execution_mode || '').toLowerCase();
       const execMode = (reqExec === 'direct' || reqExec === 'fleet') ? reqExec : wsMode;
 
@@ -339,14 +339,15 @@ export async function watchlistRoutesPlugin(app) {
 
       const cb = await checkPinterestCircuitBreaker(env, 'www');
       if (cb?.active) {
-        const retrySec = Math.max(1, Number(cb.remainingSeconds) || 60);
+        const retrySec = Math.max(1, Number(cb.remaining_seconds ?? cb.remainingSeconds) || 60);
         reply.header('Retry-After', String(retrySec));
+        reply.header('X-Circuit-Breaker', 'OPEN');
         return jsonResponse({
           success: false,
           error: 'CIRCUIT_BREAKER_OPEN',
           message: `Pinterest www host circuit breaker active (${retrySec}s remaining).`,
           retry_after: retrySec
-        }, 503, -1);
+        }, 429, -1);
       }
 
       const profRows = await sql`

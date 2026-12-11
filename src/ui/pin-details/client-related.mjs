@@ -20,6 +20,8 @@ export function getPinDetailsClientRelatedMembers() {
         isBulkTrackingRelated: false,
         relatedHydratingPidgets: false,
         isLoadingRelatedPage: false,
+        _relatedLoadSeq: 0,
+        _relatedServerFiltered: false,
         relatedTargetFolderId: '',
         relatedCampaignOptionsLoaded: false,
         relatedAgePresets: [['all', 'All'], ['lte14', '<= 14d'], ['lte30', '<= 30d'], ['lte60', '<= 60d'], ['gt14', '> 14d'], ['gt30', '> 30d'], ['gt60', '> 60d']],
@@ -109,24 +111,53 @@ export function getPinDetailsClientRelatedMembers() {
           if (!this.pinId || !this.dossier?.related_pins) return;
           const fetcher = typeof window !== 'undefined' ? (window.safeApiFetch || fetch) : fetch;
           if (!fetcher) return;
+          const seq = ++this._relatedLoadSeq;
+          const pageSize = 500;
+          const maxPages = 10;
+          const cleanQuery = String(this.relatedSearchQuery || '').trim();
           this.isLoadingRelatedPage = true;
           try {
-            const params = new URLSearchParams();
-            params.set('limit', '500');
-            params.set('offset', '0');
-            params.set('sort', String(this.relatedSortBy || 'velocity'));
-            if (this.relatedLinkFilter && this.relatedLinkFilter !== 'all') params.set('link_filter', String(this.relatedLinkFilter));
-            const res = await fetcher('/api/pins/' + encodeURIComponent(this.pinId) + '/related-pins?' + params.toString(), { headers: { Accept: 'application/json' } });
-            if (!res || !res.ok) return;
-            const data = await res.json().catch(() => null);
-            if (!data || data.success === false) return;
-            if (Array.isArray(data.nodes)) this.dossier.related_pins.nodes = data.nodes;
-            if (data.summary && typeof data.summary === 'object') this.dossier.related_pins.summary = data.summary;
-            if (data.total_related_pins !== undefined) this.dossier.related_pins.total_related_pins = Number(data.total_related_pins || 0);
+            const collected = [];
+            const seen = new Set();
+            let offset = 0;
+            let expectedTotal = null;
+            let lastData = null;
+            for (let iter = 0; iter < maxPages; iter += 1) {
+              const params = new URLSearchParams();
+              params.set('limit', String(pageSize));
+              params.set('offset', String(offset));
+              params.set('sort', String(this.relatedSortBy || 'velocity'));
+              if (this.relatedLinkFilter && this.relatedLinkFilter !== 'all') params.set('link_filter', String(this.relatedLinkFilter));
+              if (cleanQuery) params.set('q', cleanQuery);
+              const res = await fetcher('/api/pins/' + encodeURIComponent(this.pinId) + '/related-pins?' + params.toString(), { headers: { Accept: 'application/json' } });
+              if (!res || !res.ok || seq !== this._relatedLoadSeq) return;
+              const data = await res.json().catch(() => null);
+              if (!data || data.success === false || seq !== this._relatedLoadSeq) return;
+              lastData = data;
+              const batch = Array.isArray(data.nodes) ? data.nodes : [];
+              for (const n of batch) {
+                const nid = this.getRelatedNodeId(n);
+                if (!nid || seen.has(nid)) continue;
+                seen.add(nid);
+                collected.push(n);
+              }
+              if (expectedTotal === null) {
+                const rawTotal = data.filtered_total ?? data.total_related_pins ?? batch.length;
+                expectedTotal = Math.max(collected.length, Number(rawTotal) || 0);
+              }
+              if (batch.length < pageSize || collected.length >= expectedTotal) break;
+              offset += batch.length;
+            }
+            if (seq !== this._relatedLoadSeq || !lastData) return;
+            this._relatedServerFiltered = Boolean(cleanQuery || (this.relatedLinkFilter && this.relatedLinkFilter !== 'all'));
+            this.dossier.related_pins.nodes = collected;
+            if (lastData.summary && typeof lastData.summary === 'object') this.dossier.related_pins.summary = lastData.summary;
+            if (lastData.total_related_pins !== undefined) this.dossier.related_pins.total_related_pins = Number(lastData.total_related_pins || 0);
+            if (lastData.filtered_total !== undefined) this.dossier.related_pins.filtered_total = Number(lastData.filtered_total || 0);
             this.relatedPage = Math.max(1, Number(page) || 1);
           } catch (_) {
           } finally {
-            this.isLoadingRelatedPage = false;
+            if (seq === this._relatedLoadSeq) this.isLoadingRelatedPage = false;
           }
         },
 
@@ -178,13 +209,8 @@ export function getPinDetailsClientRelatedMembers() {
         isRelatedNodeLinkless(node) { return !node || node.is_linkless === true || (!node.destination_url && !this.getRelatedNodeDomain(node)); },
 
         getRelatedNodeVelocity(node) {
-          if (node?.is_day1_baseline) return null;
-          const v = this._parseRelatedNum(node?.daily_save_velocity);
-          if (v !== null) return v;
-          const saves = this._parseRelatedNum(node?.save_count);
-          const age = this._getRelatedNodeAgeDays(node);
-          if (saves !== null && saves > 0 && age !== null) return Math.round((saves / Math.max(1, age)) * 10) / 10;
-          return null;
+          if (!node || node.is_day1_baseline) return null;
+          return this._parseRelatedNum(node.daily_save_velocity);
         },
 
         formatRelatedVelocity(val) {
@@ -414,7 +440,10 @@ export function getPinDetailsClientRelatedMembers() {
         },
 
         resetRelatedFilters() {
+          const hadServerFilter = Boolean(this._relatedServerFiltered);
+          this._relatedServerFiltered = false;
           this.relatedSearchQuery = ''; this.relatedLinkFilter = 'all'; this.relatedMinAgeDays = ''; this.relatedMaxAgeDays = '';
           this.relatedAgeMinStrict = false; this.relatedMinSaves = ''; this.relatedMinRepins = ''; this.relatedSortBy = 'velocity'; this.relatedPage = 1;
+          if (hadServerFilter) this.loadRelatedPinsServerPage(1);
         }`;
 }

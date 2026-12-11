@@ -15,6 +15,10 @@ import {
   resolveVerifiedFolder,
   parsePositiveWorkspaceId
 } from '../workspaces/context.mjs';
+import {
+  buildWorkspacePinAdmissionAnchorsCteSql,
+  buildWorkspaceDailyVelocityLateralSql
+} from '../workspaces/workspace-velocity-sql.mjs';
 import { enrollCampaignTrackedPinsTx } from '../keywords/campaign-enrollment.mjs';
 import { autoEnrollCreatorTrackedPinsBatch } from '../creators/tracked-pins-repo.mjs';
 import {
@@ -49,36 +53,61 @@ export async function listFolderNewbornInbox(sql, options = {}) {
 
   const [rows, countRows, stageCountsRows] = await Promise.all([
     sql`
+      WITH paged_inbox AS (
+        SELECT
+          wnp.workspace_id, wnp.pin_id, wnp.stage, wnp.qualified, wnp.folder_id, wnp.source_keyword_id,
+          wnp.first_surface, wnp.discovered_surfaces, wnp.seed_query,
+          wnp.discovery_board_name, wnp.discovery_board_url,
+          wnp.golden_score, wnp.is_golden_pin, wnp.is_rookie_outlier, wnp.outlier_ratio,
+          wnp.consecutive_qualifying_days, wnp.crossover_blueprint, wnp.promoted_destinations,
+          wnp.watchlist_added_at, wnp.promoted_at, wnp.last_polled_at, wnp.first_seen_at, wnp.last_seen_at, wnp.metadata,
+          ump.title, ump.description, ump.image_url, ump.dominant_color,
+          ump.destination_url, ump.domain, ump.clean_domain, ump.is_linkless,
+          ump.is_video, ump.is_product, ump.is_repin, ump.upload_provenance,
+          ump.creation_method AS raw_creation_method, ump.created_at_pinterest,
+          ump.save_count, ump.repin_count, ump.comment_count, ump.share_count,
+          ump.visual_annotations, ump.creator_username, ump.pinner_username, ump.origin_creator_username,
+          COALESCE(NULLIF(wnp.metadata->>'effective_creator_username', ''), ump.origin_creator_username, ump.pinner_username, ump.creator_username) AS effective_creator_username,
+          ump.board_id, COALESCE(wnp.discovery_board_name, ump.board_name) AS board_name,
+          COALESCE(wnp.discovery_board_url, ump.board_url) AS board_url,
+          CASE WHEN ump.created_at_pinterest IS NOT NULL
+            THEN GREATEST(0.05, ROUND((EXTRACT(EPOCH FROM (NOW() - ump.created_at_pinterest)) / 86400.0)::numeric, 1))::double precision
+            ELSE NULL END AS age_days,
+          ROW_NUMBER() OVER (${orderBy})::int AS _sort_ord
+        FROM workspace_newborn_pins wnp
+        JOIN universal_master_pins ump ON ump.pin_id = wnp.pin_id
+        WHERE ${whereCond}
+        ${orderBy}
+        LIMIT ${limit} OFFSET ${offset}
+      ),
+      paged_pin_ids AS (
+        SELECT pin_id FROM paged_inbox
+      ),
+      ${buildWorkspacePinAdmissionAnchorsCteSql(sql, {
+        wid,
+        pinIdsCteName: 'paged_pin_ids',
+        pinIdColumn: 'pin_id',
+        anchorCteName: 'ws_inbox_anchors',
+        includeCrawledGraphSeeds: true
+      })}
       SELECT
-        wnp.workspace_id, wnp.pin_id, wnp.stage, wnp.qualified, wnp.folder_id, wnp.source_keyword_id,
-        wnp.first_surface, wnp.discovered_surfaces, wnp.seed_query,
-        wnp.discovery_board_name, wnp.discovery_board_url,
-        wnp.golden_score, wnp.is_golden_pin, wnp.is_rookie_outlier, wnp.outlier_ratio,
-        wnp.consecutive_qualifying_days, wnp.crossover_blueprint, wnp.promoted_destinations,
-        wnp.watchlist_added_at, wnp.promoted_at, wnp.last_polled_at, wnp.first_seen_at, wnp.last_seen_at, wnp.metadata,
-        ump.title, ump.description, ump.image_url, ump.dominant_color,
-        ump.destination_url, ump.domain, ump.clean_domain, ump.is_linkless,
-        ump.is_video, ump.is_product, ump.is_repin, ump.upload_provenance,
-        ump.creation_method AS raw_creation_method, ump.created_at_pinterest,
-        ump.save_count, ump.repin_count, ump.comment_count, ump.share_count,
-        CASE WHEN (SELECT COUNT(DISTINCT pdm.recorded_date) FROM pins_daily_metrics pdm WHERE pdm.pin_id = wnp.pin_id AND pdm.recorded_date >= (wnp.first_seen_at AT TIME ZONE 'UTC')::date) >= 2 THEN ump.daily_save_velocity ELSE NULL END AS daily_save_velocity,
-        CASE WHEN (SELECT COUNT(DISTINCT pdm.recorded_date) FROM pins_daily_metrics pdm WHERE pdm.pin_id = wnp.pin_id AND pdm.recorded_date >= (wnp.first_seen_at AT TIME ZONE 'UTC')::date) >= 2 THEN ump.daily_repin_velocity ELSE NULL END AS daily_repin_velocity,
-        CASE WHEN (SELECT COUNT(DISTINCT pdm.recorded_date) FROM pins_daily_metrics pdm WHERE pdm.pin_id = wnp.pin_id AND pdm.recorded_date >= (wnp.first_seen_at AT TIME ZONE 'UTC')::date) >= 2 THEN ump.daily_save_velocity ELSE NULL END AS save_per_day,
-        CASE WHEN (SELECT COUNT(DISTINCT pdm.recorded_date) FROM pins_daily_metrics pdm WHERE pdm.pin_id = wnp.pin_id AND pdm.recorded_date >= (wnp.first_seen_at AT TIME ZONE 'UTC')::date) >= 2 THEN ump.daily_repin_velocity ELSE NULL END AS repin_per_day,
-        CASE WHEN (SELECT COUNT(DISTINCT pdm.recorded_date) FROM pins_daily_metrics pdm WHERE pdm.pin_id = wnp.pin_id AND pdm.recorded_date >= (wnp.first_seen_at AT TIME ZONE 'UTC')::date) >= 2 THEN ump.delta_saves_24h ELSE NULL END AS delta_saves_24h,
-        CASE WHEN (SELECT COUNT(DISTINCT pdm.recorded_date) FROM pins_daily_metrics pdm WHERE pdm.pin_id = wnp.pin_id AND pdm.recorded_date >= (wnp.first_seen_at AT TIME ZONE 'UTC')::date) >= 2 THEN ump.delta_repins_24h ELSE NULL END AS delta_repins_24h,
-        ump.visual_annotations, ump.creator_username, ump.pinner_username, ump.origin_creator_username,
-        COALESCE(NULLIF(wnp.metadata->>'effective_creator_username', ''), ump.origin_creator_username, ump.pinner_username, ump.creator_username) AS effective_creator_username,
-        ump.board_id, COALESCE(wnp.discovery_board_name, ump.board_name) AS board_name,
-        COALESCE(wnp.discovery_board_url, ump.board_url) AS board_url,
-        CASE WHEN ump.created_at_pinterest IS NOT NULL
-          THEN GREATEST(0.05, ROUND((EXTRACT(EPOCH FROM (NOW() - ump.created_at_pinterest)) / 86400.0)::numeric, 1))::double precision
-          ELSE NULL END AS age_days
-      FROM workspace_newborn_pins wnp
-      JOIN universal_master_pins ump ON ump.pin_id = wnp.pin_id
-      WHERE ${whereCond}
-      ${orderBy}
-      LIMIT ${limit} OFFSET ${offset};
+        pi.*,
+        ws_vel.daily_save_velocity,
+        ws_vel.daily_repin_velocity,
+        ws_vel.daily_save_velocity AS save_per_day,
+        ws_vel.daily_repin_velocity AS repin_per_day,
+        ws_vel.delta_saves_24h,
+        ws_vel.delta_repins_24h
+      FROM paged_inbox pi
+      JOIN universal_master_pins ump_v ON ump_v.pin_id = pi.pin_id
+      LEFT JOIN ws_inbox_anchors pa ON pa.pin_id = pi.pin_id
+      ${buildWorkspaceDailyVelocityLateralSql(sql, {
+        pinIdExpr: 'pi.pin_id',
+        umpAlias: 'ump_v',
+        anchorDateCol: 'pa.anchor_date',
+        lateralAlias: 'ws_vel'
+      })}
+      ORDER BY pi._sort_ord ASC;
     `,
     sql`
       SELECT COUNT(*)::int AS total
@@ -115,7 +144,7 @@ export async function listFolderNewbornInbox(sql, options = {}) {
     },
     limit,
     offset,
-    items: (rows || []).map(formatInboxItem)
+    items: (rows || []).map(({ _sort_ord: _dropOrd, ...row }) => formatInboxItem(row))
   };
 }
 

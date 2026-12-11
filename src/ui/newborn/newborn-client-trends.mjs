@@ -197,10 +197,11 @@ export function getNewbornClientTrendsJs() {
 
         formatTrendDeltaPct(val) {
           if (val === null || val === undefined || val === '') return '—';
+          if (val === Infinity || (typeof val === 'string' && val.trim().toLowerCase() === 'infinity')) return '+10,000%+';
           const n = Number(val);
           if (!Number.isFinite(n)) return '—';
           const rounded = Math.round(n);
-          if (rounded >= 10000) return '+10,000%+';
+          if (rounded === 1000000000) return '+10,000%+';
           return (rounded > 0 ? '+' : '') + rounded.toLocaleString('en-US') + '%';
         },
 

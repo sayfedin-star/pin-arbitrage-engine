@@ -5,7 +5,6 @@
  */
 
 import { safeString } from '../../core/pinterest/pins.mjs';
-import { ZERO_BASELINE_GROWTH_SENTINEL } from '../../core/pinterest/trends-client.mjs';
 
 let cachedTrendsLatestDate = { value: null, expiresAt: 0 };
 
@@ -65,7 +64,7 @@ export function mergeOverlappingTrendRows(rows = []) {
       exact_volume: Math.max(Number(existing.exact_volume || 0), Number(raw.exact_volume || 0)) || existing.exact_volume || raw.exact_volume || null,
       counts,
       has_prediction: Boolean(existing.has_prediction || raw.has_prediction || predGrowth !== null),
-      predicted_90d_growth: predGrowth !== null ? Math.min(ZERO_BASELINE_GROWTH_SENTINEL * 10, predGrowth) : null,
+      predicted_90d_growth: predGrowth !== null ? predGrowth : null,
       predicted_peak_date: preferInc ? (raw.predicted_peak_date || existing.predicted_peak_date || null) : (existing.predicted_peak_date || raw.predicted_peak_date || null),
       is_predicted_peak_rising: Boolean(existing.is_predicted_peak_rising || raw.is_predicted_peak_rising || (predGrowth !== null && predGrowth > 5)),
       from_cache: !(curLive || incLive),

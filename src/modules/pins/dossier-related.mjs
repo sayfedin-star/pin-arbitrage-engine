@@ -119,7 +119,7 @@ export async function loadPinRelatedPinsContext(sql, pinId, {
           (ARRAY_AGG(status ORDER BY status_pri ASC, created_at DESC))[1] AS seed_status
         FROM ws_seeds
       ),
-      base_outgoing AS MATERIALIZED (
+      base_candidates AS MATERIALIZED (
         SELECT
           cgn.seed_pin_id, cgn.candidate_pin_id,
           COALESCE(NULLIF(BTRIM(ump.title), ''), NULLIF(BTRIM(cgn.title), '')) AS title,
@@ -143,13 +143,6 @@ export async function loadPinRelatedPinsContext(sql, pinId, {
               THEN COALESCE(NULLIF(cgn.age_days, 0), GREATEST(0, ROUND(EXTRACT(EPOCH FROM (NOW() - COALESCE(ump.created_at_pinterest, cgn.pin_created_at))) / 86400.0, 1)))
             ELSE cgn.age_days
           END AS age_days,
-          CASE
-            WHEN COALESCE(ump.save_count, cgn.saves) > 0 AND COALESCE(ump.created_at_pinterest, cgn.pin_created_at) IS NOT NULL
-              THEN ROUND(COALESCE(ump.save_count, cgn.saves)::numeric / GREATEST(1.0, COALESCE(NULLIF(cgn.age_days, 0), GREATEST(1.0, EXTRACT(EPOCH FROM (NOW() - COALESCE(ump.created_at_pinterest, cgn.pin_created_at))) / 86400.0))), 1)
-            WHEN COALESCE(ump.save_count, cgn.saves) > 0 AND cgn.age_days IS NOT NULL
-              THEN ROUND(COALESCE(ump.save_count, cgn.saves)::numeric / GREATEST(1.0, cgn.age_days), 1)
-            ELSE NULL
-          END AS sort_velocity,
           cgn.extracted_at,
           (ump.pin_id IS NOT NULL AND (${workspaceOwnsVisiblePinSql(sql, wid, 'ump')})) AS has_dossier,
           (
@@ -161,6 +154,37 @@ export async function loadPinRelatedPinsContext(sql, pinId, {
           ON ss.seed_count > 0 AND ss.has_crawled = TRUE AND cgn.seed_pin_id = ${cleanPinId}
         LEFT JOIN universal_master_pins ump ON ump.pin_id = cgn.candidate_pin_id
       ),
+      base_pin_ids AS (
+        SELECT candidate_pin_id AS pin_id FROM base_candidates
+      ),
+      ${buildWorkspacePinAdmissionAnchorsCteSql(sql, {
+        wid,
+        pinIdsCteName: 'base_pin_ids',
+        pinIdColumn: 'pin_id',
+        anchorCteName: 'ws_rel_anchors',
+        includeCrawledGraphSeeds: true
+      })},
+      base_outgoing AS MATERIALIZED (
+        SELECT
+          bc.*,
+          (COALESCE(ws_vel.has_multi_day_saves, FALSE) AND ws_vel.daily_save_velocity IS NOT NULL) AS has_ws_vel,
+          ws_vel.daily_save_velocity,
+          COALESCE(ws_vel.is_day1_blocked, FALSE) AS is_day1_blocked,
+          CASE
+            WHEN COALESCE(ws_vel.has_multi_day_saves, FALSE) AND ws_vel.daily_save_velocity IS NOT NULL
+              THEN ws_vel.daily_save_velocity
+            ELSE NULL
+          END AS sort_velocity
+        FROM base_candidates bc
+        LEFT JOIN universal_master_pins ump_v ON ump_v.pin_id = bc.candidate_pin_id
+        LEFT JOIN ws_rel_anchors pa ON pa.pin_id = bc.candidate_pin_id
+        ${buildWorkspaceDailyVelocityLateralSql(sql, {
+          pinIdExpr: 'bc.candidate_pin_id',
+          umpAlias: 'ump_v',
+          anchorDateCol: 'pa.anchor_date',
+          lateralAlias: 'ws_vel'
+        })}
+      ),
       outgoing_stats AS (
         SELECT
           COUNT(*)::int AS total_count,
@@ -170,7 +194,7 @@ export async function loadPinRelatedPinsContext(sql, pinId, {
           COUNT(DISTINCT LOWER(NULLIF(BTRIM(domain), ''))) FILTER (WHERE NOT is_linkless)::int AS unique_domains_count,
           COUNT(*) FILTER (WHERE is_tracked)::int AS tracked_count,
           COALESCE(MAX(save_count), 0)::bigint AS top_saves,
-          COALESCE(MAX(sort_velocity), 0)::numeric AS top_velocity
+          MAX(sort_velocity)::numeric AS top_velocity
         FROM base_outgoing
       ),
       filtered_outgoing AS (
@@ -192,23 +216,11 @@ export async function loadPinRelatedPinsContext(sql, pinId, {
         ORDER BY ${orderBySql}
         LIMIT ${clampedLimit} OFFSET ${clampedOffset}
       ),
-      paged_pin_ids AS (
-        SELECT candidate_pin_id AS pin_id FROM paged_outgoing
-      ),
-      ${buildWorkspacePinAdmissionAnchorsCteSql(sql, {
-        wid,
-        pinIdsCteName: 'paged_pin_ids',
-        pinIdColumn: 'pin_id',
-        anchorCteName: 'ws_rel_anchors',
-        includeCrawledGraphSeeds: true
-      })},
       outgoing_nodes AS (
         SELECT
           cgn.sort_ord, cgn.seed_pin_id, cgn.candidate_pin_id, cgn.title, cgn.image_url, cgn.dominant_color,
           cgn.aspect_ratio, cgn.save_count, cgn.repin_count, cgn.save_rate,
-          (COALESCE(ws_vel.has_multi_day_saves, FALSE) AND ws_vel.daily_save_velocity IS NOT NULL) AS has_ws_vel,
-          ws_vel.daily_save_velocity,
-          COALESCE(ws_vel.is_day1_blocked, FALSE) AS is_day1_blocked,
+          cgn.has_ws_vel, cgn.daily_save_velocity, cgn.is_day1_blocked,
           cgn.domain, cgn.destination_url, cgn.is_linkless, cgn.is_product, cgn.is_video,
           cgn.creation_method, cgn.creator_username, cgn.creator_name, cgn.ocr_text,
           cgn.pin_created_at, cgn.age_days, cgn.extracted_at,
@@ -216,14 +228,6 @@ export async function loadPinRelatedPinsContext(sql, pinId, {
           cgn.has_dossier, (ww_cand.id IS NOT NULL) AS is_watchlisted, cgn.is_tracked,
           COALESCE(tc_agg.tracked_campaigns, '[]'::jsonb) AS tracked_campaigns
         FROM paged_outgoing cgn
-        LEFT JOIN universal_master_pins ump_v ON ump_v.pin_id = cgn.candidate_pin_id
-        LEFT JOIN ws_rel_anchors pa ON pa.pin_id = cgn.candidate_pin_id
-        ${buildWorkspaceDailyVelocityLateralSql(sql, {
-          pinIdExpr: 'cgn.candidate_pin_id',
-          umpAlias: 'ump_v',
-          anchorDateCol: 'pa.anchor_date',
-          lateralAlias: 'ws_vel'
-        })}
         LEFT JOIN workspace_newborn_pins wnp ON wnp.workspace_id = ${wid} AND wnp.pin_id = cgn.candidate_pin_id
         LEFT JOIN workspace_watchlist ww_cand ON ww_cand.workspace_id = ${wid} AND ww_cand.entity_type = 'pin' AND LOWER(ww_cand.entity_key) = LOWER(cgn.candidate_pin_id)
         LEFT JOIN LATERAL (
