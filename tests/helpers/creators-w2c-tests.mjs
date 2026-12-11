@@ -221,6 +221,7 @@ export async function runWave2CCreatorsBehavioralTests() {
   assert.match(tpSelectCall.sql, /ws_pin_anchors AS \(/i, 'listCreatorTrackedPins must anchor via Wave-1 buildWorkspacePinAdmissionAnchorsCteSql');
   assert.match(tpSelectCall.sql, /ws_vel\.daily_save_velocity AS daily_save_velocity/i, 'listCreatorTrackedPins must compute velocity via Wave-1 buildWorkspaceDailyVelocityLateralSql');
   assert.match(tpSelectCall.sql, /pdm\.save_count IS NOT NULL/i, 'listCreatorTrackedPins must filter NULL saves in escalation lateral');
+  assert.match(tpSelectCall.sql, /paged_tracked AS \([\s\S]*MAX\(pdm\.recorded_date\)\s*-\s*MIN\(pdm\.recorded_date\)/i, 'listCreatorTrackedPins must gate gains_7d on post-anchor MAX-MIN span over paged rows');
   assert.equal(/t\.enrolled_at AT TIME ZONE 'UTC'/i.test(tpSelectCall.sql), false, 'listCreatorTrackedPins must NOT anchor solely to t.enrolled_at');
 
   invalidateWorkspaceCaches(2);
