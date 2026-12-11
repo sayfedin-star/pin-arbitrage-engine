@@ -18,8 +18,7 @@ import {
   hydrateUserZeroCookie
 } from '../../src/modules/newborn/surface-hydrators.mjs';
 import {
-  runNewbornDiscovery,
-  pollNewbornWatchlist
+  runNewbornDiscovery
 } from '../../src/modules/newborn/orchestrator.mjs';
 import {
   isNewbornCampaignBlocked,
@@ -43,7 +42,7 @@ import {
   createFleetBackedNewbornRun
 } from '../../src/modules/newborn/run-queue.mjs';
 import { listNewbornCandidates } from '../../src/modules/newborn/queries.mjs';
-import { listFolderNewbornInbox } from '../../src/modules/newborn/inbox-service.mjs';
+import { formatNewbornWireItem } from '../../src/modules/newborn/provenance-sql-helpers.mjs';
 import { createMockSql } from './mock-harness.mjs';
 
 export async function runNewbornCookieRouterAndAimdTests() {
@@ -299,9 +298,10 @@ export async function runNewbornPhase4A1XssTests() {
     return [];
   });
 
-  const inboxOut = await listFolderNewbornInbox(readSql, { workspaceId: 2, folderId: 13 });
-  assert.equal(inboxOut.items.length, 1);
-  assert.equal(inboxOut.items[0].destination_url, null, 'Inbox read mapper must reject post-decode XSS destination_url');
+  const wireOut = formatNewbornWireItem({
+    workspace_id: 2, pin_id: '940000000003', folder_id: 13, stage: 'discovered', destination_url: xssUrl, title: 'Safe Pin', metadata: {}
+  });
+  assert.equal(wireOut.destination_url, null, 'formatNewbornWireItem must reject post-decode XSS destination_url');
 
   const listOut = await listNewbornCandidates(readSql, { workspaceId: 2, stage: 'all' });
   assert.equal(listOut.candidates.length, 1);
@@ -350,7 +350,7 @@ export async function runNewbornPhase4A1SwitchGateTests() {
     (err) => err?.status === 409 && err?.code === 'CAMPAIGN_NEWBORN_CRAWL_DISABLED'
   );
 
-  // 3. runNewbornDiscovery & pollNewbornWatchlist throw 409 for explicit disabled folderId with 0 Pinterest HTTP fetches
+  // 3. runNewbornDiscovery throws 409 for explicit disabled folderId with 0 Pinterest HTTP fetches
   let unexpectedFetches = 0;
   await assert.rejects(
     () => runNewbornDiscovery(disabledFolderSql, {
@@ -369,29 +369,7 @@ export async function runNewbornPhase4A1SwitchGateTests() {
   );
   assert.equal(unexpectedFetches, 0, 'runNewbornDiscovery must throw 409 before issuing any Pinterest HTTP calls');
 
-  await assert.rejects(
-    () => pollNewbornWatchlist(disabledFolderSql, {
-      workspaceId: 2,
-      folderId: 55,
-      rawCookieOverride: ''
-    }),
-    (err) => err?.status === 409 && err?.code === 'CAMPAIGN_NEWBORN_CRAWL_DISABLED'
-  );
-
-  // 4. pollNewbornWatchlist without folderId gates SQL with activeNewbornCampaignFilterSql (newborn_crawl_enabled)
-  const activeWatchSql = createMockSql((q) => {
-    if (/FROM workspace_settings/i.test(q)) return [{ workspace_id: 2, newborn_settings: {}, pin_graph_rules: {} }];
-    if (/INSERT INTO newborn_runs/i.test(q)) return [{ id: 601 }];
-    return [];
-  });
-  await pollNewbornWatchlist(activeWatchSql, { workspaceId: 2, rawCookieOverride: '' });
-  const wlQuery = activeWatchSql.calls.find((c) => /FROM workspace_newborn_pins wnp/i.test(c.sql) && /wnp\.stage\s*=\s*'watchlist'/i.test(c.sql));
-  assert.ok(wlQuery, 'Expected watchlist poll SELECT query');
-  assert.ok(/LEFT JOIN keyword_folders kf/i.test(wlQuery.sql), 'Watchlist poll must LEFT JOIN keyword_folders kf');
-  assert.ok(/wnp\.folder_id IS NULL OR/i.test(wlQuery.sql), 'Watchlist poll must preserve unfoldered pins while gating foldered ones');
-  assert.ok(activeWatchSql.calls.some((c) => /newborn_crawl_enabled/i.test(c.sql)), 'Watchlist poll must filter active campaigns via activeNewbornCampaignFilterSql');
-
-  // 5. P2-7: isNewbornCampaignBlocked and runNewbornFleetDispatch fail closed on DB error (no silent .catch swallowing)
+  // 4. P2-7: isNewbornCampaignBlocked and runNewbornFleetDispatch fail closed on DB error (no silent .catch swallowing)
   const failingDbSql = createMockSql((q) => {
     if (/FROM keyword_folders/i.test(q)) throw new Error('simulated DB connection lost');
     return [];
@@ -401,17 +379,16 @@ export async function runNewbornPhase4A1SwitchGateTests() {
     /simulated DB connection lost/
   );
 
-  const watchlistCountFailSql = createMockSql((q) => {
-    if (/FROM workspace_settings/i.test(q)) return [{ workspace_id: 2, newborn_settings: {}, pin_graph_rules: {} }];
-    if (/FROM workspace_newborn_pins wnp/i.test(q)) throw new Error('watchlist count query failed');
+  const dispatchFailSql = createMockSql((q) => {
+    if (/FROM keyword_folders/i.test(q)) throw new Error('campaign query failed');
     return [];
   });
   await assert.rejects(
     () => runNewbornFleetDispatch({
-      sql: watchlistCountFailSql,
-      parsedArgs: { targetMode: 'watchlist_poll', force: true, workspaceId: 2 },
+      sql: dispatchFailSql,
+      parsedArgs: { targetMode: 'discovery', force: true, workspaceId: 2, folderId: 55 },
       env: {}
     }),
-    /watchlist count query failed/
+    /campaign query failed/
   );
 }

@@ -1,8 +1,7 @@
 /**
  * src/modules/domains/dossier-blueprint-service.mjs
  *
- * Deep Domain Forensic Dossier, Publisher Network Sybil/PBN Detection
- * & Marketing Angle Classifier Public Facade.
+ * Deep Domain Forensic Dossier & Marketing Angle Classifier Public Facade.
  */
 
 import { normalizeExternalDomain } from '../../domain/pin-intelligence.mjs';
@@ -11,7 +10,6 @@ import { isPinterestInternalDomain } from './domain-constants.mjs';
 import { fetchAndCacheDomainAdNetwork } from './ad-network-service.mjs';
 import { fetchAndCacheDomainAge } from './whois-age-service.mjs';
 import {
-  computeSybilPbnMetrics,
   detectMarketingAngle,
   buildVisualDnaProfile
 } from './dossier-blueprint-analytics.mjs';
@@ -98,7 +96,7 @@ export async function getDomainDeepDossier(sql, rawDomain, { folderId = null, ke
     accountsMap
   } = consolidateDomainPins({ serpPins, umpPins, kId, isOrganicVault });
 
-  const { allPins, urlGroupsMap, moneyUrls } = buildMoneyUrlsAndFinalizePins({
+  const { allPins, moneyUrls } = buildMoneyUrlsAndFinalizePins({
     pinsMap,
     accountsMap,
     cleanDomain,
@@ -110,25 +108,6 @@ export async function getDomainDeepDossier(sql, rawDomain, { folderId = null, ke
   const keywordMonopoly = buildKeywordMonopolyMatrix(keywordMatrixMap);
 
   const brandRoot = cleanDomain.split('.')[0].replace(/[^a-z0-9]/g, '');
-  const totalDomainPins = Math.max(1, combinedDomainPins.length);
-  let sumSquaredShare = 0;
-  for (const acc of accountsMap.values()) {
-    const share = (acc.pins_count || 0) / totalDomainPins;
-    sumSquaredShare += (share * share);
-  }
-  const hhiCreator = accountsMap.size > 0 ? Math.min(1, Math.max(0, sumSquaredShare)) : 1;
-  const decentralizationScore = 1 - hhiCreator;
-
-  let multiCreatorSlugsCount = 0;
-  for (const u of urlGroupsMap.values()) {
-    const creatorsOnSlug = new Set(u.pins.map((p) => p.creator_username).filter(Boolean));
-    if (creatorsOnSlug.size > 1) multiCreatorSlugsCount++;
-  }
-  const totalMoneySlugs = Math.max(1, urlGroupsMap.size);
-  const slugOverlapRatio = multiCreatorSlugsCount / totalMoneySlugs;
-  const cSybil = accountsMap.size <= 1
-    ? 0
-    : Number((decentralizationScore * (0.3 + 0.7 * slugOverlapRatio)).toFixed(3));
 
   const sortedAccounts = Array.from(accountsMap.values())
     .sort((a, b) => b.pins_count - a.pins_count || b.total_saves - a.total_saves);
@@ -151,14 +130,6 @@ export async function getDomainDeepDossier(sql, rawDomain, { folderId = null, ke
     crossMap.get(u).push({ domain: r.cross_domain, pins_count: r.pins_count });
   }
 
-  const sybilMetrics = computeSybilPbnMetrics({
-    allPins,
-    accountsMap,
-    urlGroupsMap,
-    crossMap,
-    cleanDomain
-  });
-
   const accountsList = Array.from(accountsMap.values()).map((acc) => {
     const isBrand = acc.username === brandRoot ||
       acc.username.includes(brandRoot) ||
@@ -169,12 +140,8 @@ export async function getDomainDeepDossier(sql, rawDomain, { folderId = null, ke
       ...acc,
       daily_velocity: Number((acc.daily_velocity || 0).toFixed(1)),
       role: isBrand ? 'PRIMARY_BRAND' : 'SATELLITE_CREATOR',
-      role_label: isBrand ? 'Primary Brand Account' : 'Satellite / Ghost Creator',
-      sister_domains: sisterDomains,
-      is_sybil_ring: sisterDomains.length > 0,
-      c_sybil: cSybil,
-      sybil_risk_score: sybilMetrics.sybil_risk_score,
-      sybil_tier: sybilMetrics.sybil_tier
+      role_label: isBrand ? 'Primary Brand Account' : 'Contributing Creator',
+      sister_domains: sisterDomains
     };
   }).sort((a, b) => (b.role === 'PRIMARY_BRAND' ? 1 : 0) - (a.role === 'PRIMARY_BRAND' ? 1 : 0) || b.total_saves - a.total_saves);
 
@@ -271,22 +238,9 @@ export async function getDomainDeepDossier(sql, rawDomain, { folderId = null, ke
       accounts_count: accountsMap.size,
       vulnerable_pins_count: allPins.filter((p) => p.is_vulnerable).length,
       decaying_monopoly_count: keywordMonopoly.filter((k) => k.is_decaying_monopoly).length,
-      sybil_accounts_count: accountsList.filter((a) => a.role === 'SATELLITE_CREATOR').length,
-      sybil_index: cSybil,
-      c_sybil: cSybil,
-      sybil_risk_score: sybilMetrics.sybil_risk_score,
-      sybil_tier: sybilMetrics.sybil_tier,
-      effective_creator_count: sybilMetrics.effective_creator_count,
-      creative_multiplication_ratio: sybilMetrics.creative_multiplication_ratio,
-      bipartite_slug_overlap: sybilMetrics.bipartite_slug_overlap,
-      creator_hhi: Number(hhiCreator.toFixed(3)),
-      creator_decentralization: Number(decentralizationScore.toFixed(3)),
-      slug_overlap_ratio: Number(slugOverlapRatio.toFixed(3)),
-      multi_creator_slugs_count: multiCreatorSlugsCount,
       sister_domains_count: new Set(crossFootprintRows.filter((r) => !isPinterestInternalDomain(r.cross_domain)).map((r) => r.cross_domain)).size,
       is_organic_vault: isOrganicVault
     },
-    sybil_pbn_metrics: sybilMetrics,
     ranked_pins: unifiedRankedPins,
     catalog_pins: [],
     money_urls: moneyUrls,

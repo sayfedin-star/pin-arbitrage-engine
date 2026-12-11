@@ -6,11 +6,9 @@
  * Autonomous Newborn Breakout Hunter Fleet Orchestrator & Sharded Worker CLI.
  *
  * Modes (`--mode=<mode>` or `NEWBORN_MODE`):
- *   - `dispatch`       -> Stage 0 Orchestrator & Schedule Evaluator (emits `matrix_tasks` for 1..20 workers)
- *   - `auto_cycle`     -> Schedule-driven or forced Watchlist Poll + 8-Surface Discovery
+ *   - `dispatch`       -> Stage 0 Orchestrator & Dynamic Shard Dispatcher (emits `matrix_tasks` for 1..20 workers)
  *   - `discovery`      -> Multi-Surface Discovery (supports query/board/pin sharding across workers)
- *   - `watchlist_poll` -> Deterministic modulo-partitioned (`worker_index` / `worker_total`) Watchlist Poll
- *   - `snowball`       -> Multi-hop `RelatedModulesResource` Golden Pin Snowball expansion
+ *   - `db_run`         -> Sharded execution for an existing `newborn_runs.id`
  *   - `consolidate`    -> Stage 2 Executive Telemetry & Crossover Step Summary Consolidator
  */
 
@@ -38,27 +36,18 @@ import {
 
 const MODE_ALIASES = Object.freeze({
   dispatch: 'dispatch',
-  auto: 'auto_cycle',
-  auto_cycle: 'auto_cycle',
-  'auto-cycle': 'auto_cycle',
   discover: 'discovery',
   discovery: 'discovery',
-  watchlist: 'watchlist_poll',
-  watchlist_poll: 'watchlist_poll',
-  'watchlist-poll': 'watchlist_poll',
-  poll: 'watchlist_poll',
-  snowball: 'snowball',
   db_run: 'db_run',
   'db-run': 'db_run',
   consolidate: 'consolidate'
 });
 
+const LEGACY_DISCOVERY_FALLBACK_MODES = new Set(['auto', 'auto_cycle', 'auto-cycle']);
+
 export const VALID_NEWBORN_FLEET_MODES = Object.freeze([
   'dispatch',
-  'auto_cycle',
   'discovery',
-  'watchlist_poll',
-  'snowball',
   'db_run',
   'consolidate'
 ]);
@@ -86,22 +75,22 @@ function splitCsvInputs(raw) {
  */
 export function parseNewbornFleetArgs(argv = process.argv.slice(2), env = process.env) {
   const { flags } = parseCliFlags(argv);
-  const rawMode = String(flags.mode ?? flags.stage ?? env?.NEWBORN_MODE ?? env?.MODE ?? 'auto_cycle')
+  const rawMode = String(flags.mode ?? flags.stage ?? env?.NEWBORN_MODE ?? env?.MODE ?? 'discovery')
     .trim()
     .toLowerCase();
-  const mode = MODE_ALIASES[rawMode] || null;
+  const mode = MODE_ALIASES[rawMode] || (LEGACY_DISCOVERY_FALLBACK_MODES.has(rawMode) ? 'discovery' : null);
   if (!mode) {
     throw new Error(
       `Invalid --mode="${rawMode}" for newborn-fleet.mjs. Expected one of: ${VALID_NEWBORN_FLEET_MODES.join(', ')}.`
     );
   }
 
-  const rawTargetMode = String(flags['target-mode'] ?? flags.target_mode ?? env?.TARGET_MODE ?? 'auto_cycle')
+  const rawTargetMode = String(flags['target-mode'] ?? flags.target_mode ?? env?.TARGET_MODE ?? 'discovery')
     .trim()
     .toLowerCase();
   const targetMode = MODE_ALIASES[rawTargetMode] && MODE_ALIASES[rawTargetMode] !== 'dispatch' && MODE_ALIASES[rawTargetMode] !== 'consolidate'
     ? MODE_ALIASES[rawTargetMode]
-    : 'auto_cycle';
+    : 'discovery';
 
   const rawQuery = String(flags.query ?? flags.queries ?? env?.NEWBORN_QUERY ?? '').trim();
   const rawPins = String(flags.pins ?? flags['pin-ids'] ?? env?.NEWBORN_PIN_IDS ?? '').trim();

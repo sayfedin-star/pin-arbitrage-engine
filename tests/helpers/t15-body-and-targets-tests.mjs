@@ -60,14 +60,16 @@ export async function runPhase4A11BodyGuardTests() {
       const hostileBodies = ['[201]', '[]', 'null', '""', '"{}"', '"ws1_secret"', '123', 'true', 'false'];
       const routes = [
         { method: 'DELETE', url: '/api/newborn/runs' },
-        { method: 'POST', url: '/api/newborn/auto-run' },
         { method: 'POST', url: '/api/newborn/discover' },
-        { method: 'POST', url: '/api/newborn/snowball' },
         { method: 'PATCH', url: '/api/newborn/settings' },
         { method: 'POST', url: '/api/newborn/fleet-dispatch' },
         { method: 'DELETE', url: '/api/creators?competitor_id=201' },
         { method: 'DELETE', url: '/api/folders/20/creators/201' }
       ];
+      for (const retiredUrl of ['/api/newborn/auto-run', '/api/newborn/snowball']) {
+        const retiredRes = await app.inject({ method: 'POST', url: retiredUrl, headers: WS_HEADERS(2), payload: '{}' });
+        assert.equal(retiredRes.statusCode, 404, `Retired ${retiredUrl} must return 404`);
+      }
       for (const rt of routes) {
         for (const rawPayload of hostileBodies) {
           const rJson = await app.inject({ ...rt, headers: WS_HEADERS(2), payload: rawPayload });
@@ -281,7 +283,6 @@ export async function runPhase4A11NewbornAliasAndRulesTests() {
         assert.equal(r.statusCode, 400, `Expected 400 on conflicting DELETE /api/newborn/runs ${JSON.stringify(payload)}, got ${r.statusCode}`);
       }
       // Empty/conflicting folder & cluster aliases + non-object settings across sibling newborn routes
-      assert.equal((await app.inject({ method: 'POST', url: '/api/newborn/auto-run', headers: WS_HEADERS(2), payload: JSON.stringify({ folder_id: '', folderId: 10 }) })).statusCode, 400);
       assert.equal((await app.inject({ method: 'POST', url: '/api/newborn/discover', headers: WS_HEADERS(2), payload: JSON.stringify({ query: 'pasta', folder_id: '', folderId: 10 }) })).statusCode, 400);
       assert.equal((await app.inject({ method: 'POST', url: '/api/newborn/cluster/hunt', headers: WS_HEADERS(2), payload: JSON.stringify({ keywords: ['pasta'], cluster_id: '', clusterId: 105 }) })).statusCode, 400);
       assert.equal((await app.inject({ method: 'POST', url: '/api/newborn/cluster/enrich', headers: WS_HEADERS(2), payload: JSON.stringify({ cluster_id: 301, id: 302 }) })).statusCode, 400);
@@ -290,13 +291,11 @@ export async function runPhase4A11NewbornAliasAndRulesTests() {
       assert.equal((await app.inject({ method: 'PATCH', url: '/api/newborn/settings', headers: WS_HEADERS(2), payload: JSON.stringify({ settings: null }) })).statusCode, 400);
       assert.equal((await app.inject({ method: 'GET', url: '/api/newborn/runs?folder_id=', headers: WS_HEADERS(2) })).statusCode, 400);
 
-      // REM-P3-1: Conflicting folder aliases and non-plain-object settings rejected upfront across all 5 execution routes
+      // REM-P3-1: Conflicting folder aliases and non-plain-object settings rejected upfront across active execution routes
       const execRoutes = [
-        { url: '/api/newborn/auto-run', base: {} },
         { url: '/api/newborn/discover', base: { query: 'pasta' } },
-        { url: '/api/newborn/snowball', base: { seed_pin_ids: ['900000000001'] } },
         { url: '/api/newborn/cluster/hunt', base: { keywords: ['pasta'] } },
-        { url: '/api/newborn/fleet-dispatch', base: { mode: 'auto_cycle' } }
+        { url: '/api/newborn/fleet-dispatch', base: { mode: 'discovery' } }
       ];
       for (const rt of execRoutes) {
         assert.equal((await app.inject({ method: 'POST', url: rt.url, headers: WS_HEADERS(2), payload: JSON.stringify({ ...rt.base, folder_id: '', folderId: 20 }) })).statusCode, 400);

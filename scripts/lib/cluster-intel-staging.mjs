@@ -8,15 +8,17 @@
  */
 
 import { isFatalPgSqlError } from '../../src/db/retry.mjs';
-import { redactSecrets } from '../../src/http/security-and-response.mjs';
+import { isValidPinId, redactSecrets } from '../../src/http/security-and-response.mjs';
 import { shardModSql } from '../../src/lib/sql-guards.mjs';
 import { getWorkspaceSettings, parsePositiveWorkspaceId } from '../../src/modules/workspaces/context.mjs';
+import { ingestPinsBatch } from '../../src/modules/pins/repository.mjs';
 import {
   mergeCampaignPinGraphRules,
-  planSeedDedupAndReuse
+  evaluatePinGraphCandidateRules,
+  planSeedDedupAndReuse,
+  buildMasterRecordFromRelatedCandidate
 } from '../../src/modules/related-pins/rule-evaluator.mjs';
 import { linkOwningWorkspaceCampaignSeedsTx } from '../../src/modules/related-pins/seed-writer.mjs';
-import { stageRelatedCandidatesToNewbornInbox } from '../../src/modules/related-pins/inbox-writer.mjs';
 
 export async function stampWatchlistPinLastSwept(dbSql, workspaceId, pinId) {
   const wid = parsePositiveWorkspaceId(workspaceId);
@@ -158,9 +160,41 @@ async function resolveWorkspacePinGraphRules(dbSql, workspaceId, preloadedRules 
 }
 
 /**
+ * Qualifies standalone (`folder_id = null`) Related Pins candidates against
+ * `workspace_settings.pin_graph_rules` and non-destructively upserts them into
+ * `universal_master_pins` (`pillar: 'related'`, zero retired Newborn Inbox writes).
+ */
+async function persistQualifiedStandaloneRelatedCatalog(dbSql, {
+  seedPinId,
+  candidates = [],
+  rules = {},
+  workspaceRules = {},
+  nowMs = Date.now()
+} = {}) {
+  if (!dbSql || typeof dbSql !== 'function' || !Array.isArray(candidates) || candidates.length === 0) {
+    return 0;
+  }
+  const cleanSeedId = String(seedPinId || '').trim().replace(/^seed:/i, '').trim();
+  if (!isValidPinId(cleanSeedId)) return 0;
+  const mergedRules = mergeCampaignPinGraphRules(workspaceRules || {}, rules || {});
+  const qualByPin = new Map();
+  for (const cand of candidates) {
+    const pid = String(cand?.candidate_pin_id || cand?.pin_id || '').trim();
+    if (!isValidPinId(pid) || pid === cleanSeedId || qualByPin.has(pid)) continue;
+    if (!evaluatePinGraphCandidateRules({ ...cand, candidate_pin_id: pid }, mergedRules, { nowMs })) continue;
+    qualByPin.set(pid, cand);
+  }
+  const sortedEntries = Array.from(qualByPin.entries()).sort((a, b) => a[0].localeCompare(b[0]));
+  if (sortedEntries.length === 0) return 0;
+  const masterBatch = sortedEntries.map(([, cand]) => buildMasterRecordFromRelatedCandidate(cand));
+  await ingestPinsBatch(dbSql, masterBatch, { pillar: 'related' });
+  return masterBatch.length;
+}
+
+/**
  * Evaluates 14-day (or workspace-configured `seed_dedup_days`) seed deduplication for a standalone
- * seed (`activeLinks.length === 0`) honoring `workspace_settings.pin_graph_rules`, and stages any
- * qualifying cached `candidate_graph_nodes` into standalone `workspace_newborn_pins`.
+ * seed (`activeLinks.length === 0`) honoring `workspace_settings.pin_graph_rules`, and enriches
+ * `universal_master_pins` with qualifying cached `candidate_graph_nodes` (zero Inbox staging).
  */
 export async function evaluateStandaloneSeedDedup(dbSql, seed, { nowMs = Date.now() } = {}) {
   const standaloneWid = parsePositiveWorkspaceId(seed?.workspace_id);
@@ -186,11 +220,8 @@ export async function evaluateStandaloneSeedDedup(dbSql, seed, { nowMs = Date.no
     });
     if (plan.fresh_seeds_to_reuse.length > 0) {
       if (Array.isArray(plan.reused_edges) && plan.reused_edges.length > 0) {
-        await stageRelatedCandidatesToNewbornInbox(dbSql, {
-          workspaceId: standaloneWid,
-          folderId: seed.folder_id ?? null,
+        await persistQualifiedStandaloneRelatedCatalog(dbSql, {
           seedPinId: String(seed.pin_id),
-          seedQuery: seed.label || null,
           candidates: plan.reused_edges,
           rules: seed.pin_graph_rules || {},
           workspaceRules: wsRules,
@@ -258,18 +289,27 @@ export async function finalizeCrawledSeedStaging(dbSql, {
         standaloneWid,
         crawlRes.workspacePinGraphRules || seed.workspace_pin_graph_rules
       );
-      await stageRelatedCandidatesToNewbornInbox(dbSql, {
-        workspaceId: standaloneWid,
-        folderId: folderFilterId ?? seed.folder_id ?? null,
-        seedPinId: seed.pin_id,
-        seedQuery: seed.label || null,
-        candidates: crawlRes.candidates || [],
-        rules: seed.pin_graph_rules || {},
-        workspaceRules: wsRules
-      });
+      const targetFolderId = parsePositiveWorkspaceId(folderFilterId ?? seed.folder_id);
+      if (targetFolderId !== null && typeof recordCampaignRelatedPins === 'function') {
+        await recordCampaignRelatedPins(dbSql, {
+          folderId: targetFolderId,
+          workspaceId: standaloneWid,
+          seedPinId: seed.pin_id,
+          candidates: crawlRes.candidates || [],
+          rules: seed.pin_graph_rules || {},
+          workspaceRules: wsRules
+        });
+      } else {
+        await persistQualifiedStandaloneRelatedCatalog(dbSql, {
+          seedPinId: seed.pin_id,
+          candidates: crawlRes.candidates || [],
+          rules: seed.pin_graph_rules || {},
+          workspaceRules: wsRules
+        });
+      }
     } catch (nbErr) {
       stagingFailureCount++;
-      console.error(`[-] Failed staging standalone seed ${seed.pin_id} to Newborn Inbox: ${redactSecrets(nbErr?.message || String(nbErr))}`);
+      console.error(`[-] Failed finalizing standalone seed ${seed.pin_id} related catalog: ${redactSecrets(nbErr?.message || String(nbErr))}`);
       if (isFatalPgSqlError(nbErr)) throw nbErr;
     }
   }

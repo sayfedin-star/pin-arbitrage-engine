@@ -23,7 +23,7 @@ import {
   enqueueNewbornRun,
   createFleetBackedNewbornRun
 } from '../../src/modules/newborn/run-queue.mjs';
-import { listFolderNewbornInbox } from '../../src/modules/newborn/inbox-service.mjs';
+import { formatNewbornWireItem } from '../../src/modules/newborn/provenance-sql-helpers.mjs';
 import { assertNewbornFolderEnabled } from '../../src/routes/newborn-helpers.mjs';
 import {
   TEST_API_KEY,
@@ -327,12 +327,13 @@ export async function runNewbornPhase4A5WireSanitizerTests() {
     await app.close();
   }
 
-  const inboxRes = await listFolderNewbornInbox(candSql, { workspaceId: 1, folderId: 12 });
-  assert.equal(/javascript:|&#106;|vbscript:|data:text\/html/i.test(JSON.stringify(inboxRes)), false, 'listFolderNewbornInbox must contain 0 dangerous URL schemes');
-  assert.equal(inboxRes.items[0].image_url, null);
-  assert.equal(inboxRes.items[0].metadata.board_cover_url, undefined);
-  assert.equal(inboxRes.items[1].image_url, validImg);
-  assert.equal(inboxRes.items[1].metadata.board_url, '/chef/dinner-recipes/');
+  const wirePoison = formatNewbornWireItem(poisonedRow);
+  const wireSafe = formatNewbornWireItem(safeRow);
+  assert.equal(/javascript:|&#106;|vbscript:|data:text\/html/i.test(JSON.stringify([wirePoison, wireSafe])), false, 'formatNewbornWireItem must contain 0 dangerous URL schemes');
+  assert.equal(wirePoison.image_url, null);
+  assert.equal(wirePoison.metadata.board_cover_url, undefined);
+  assert.equal(wireSafe.image_url, validImg);
+  assert.equal(wireSafe.metadata.board_url, '/chef/dinner-recipes/');
 
   // fetchNewbornCandidateAccounts sanitizes visual_annotations, avatar_url, and website_url
   const acctSql = createMockSql((q) => {

@@ -8,7 +8,7 @@
 
 import { workspaceOwnsCreatorSql } from '../workspaces/ownership-sql.mjs';
 import { PINTEREST_INTERNAL_DOMAIN_SQL_REGEX } from '../domains/domain-constants.mjs';
-import { buildNewbornRunProvenanceExistsSql } from '../newborn/inbox-sql-helpers.mjs';
+import { buildNewbornRunProvenanceExistsSql } from '../newborn/provenance-sql-helpers.mjs';
 
 async function queryFoldersSummaryCore(sql, { wid, projectId = null, fid = null }) {
   const isSingle = fid !== null && fid !== undefined;

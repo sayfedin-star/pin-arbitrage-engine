@@ -215,10 +215,10 @@ describe('37. B-P2-1: Strict Snowball & Seed-Deep Pin Validation (Fleet + Direct
                 headers: WS_HEADERS(2),
                 payload: JSON.stringify(payload)
               });
-              assert.equal(res.statusCode, 400, `mode=${String(executionMode)} pins=${JSON.stringify(badPins)} must reject with 400`);
-              assert.equal(res.json().error, 'BAD_REQUEST');
+              assert.equal(res.statusCode, 404, `Retired /api/newborn/snowball mode=${String(executionMode)} must return 404`);
+              assert.equal(res.json().error, 'NOT_FOUND');
               const nonWsCalls = sql.calls.filter((c) => !/FROM workspaces w/i.test(c.sql));
-              assert.equal(nonWsCalls.length, 0, `mode=${String(executionMode)} must execute 0 domain SQL queries on 400`);
+              assert.equal(nonWsCalls.length, 0, `Retired snowball must execute 0 domain SQL queries`);
             }
             const folderRes = await app.inject({
               method: 'POST', url: '/api/folders/10/pin-graph-seeds',

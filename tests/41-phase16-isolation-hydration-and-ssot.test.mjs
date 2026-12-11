@@ -25,7 +25,6 @@ import { computeWorkspaceZoneRoutingMode, normalizePinGraphRules } from '../src/
 import { sanitizeFolderPinGraphRules } from '../src/modules/keywords/folders-crud-helpers.mjs';
 import { mergeCampaignPinGraphRules } from '../src/modules/related-pins/rule-evaluator.mjs';
 import { upsertCandidateGraphEdges, deduplicateAndSortCandidateEdges } from '../src/modules/related-pins/graph-writer.mjs';
-import { stageRelatedCandidatesToNewbornInbox } from '../src/modules/related-pins/inbox-writer.mjs';
 import { parsePinCandidate } from '../scripts/lib/cluster-intel-parser.mjs';
 import { enrichCandidatesWithPinMetrics } from '../scripts/lib/cluster-intel-enrichment.mjs';
 import { evaluateStandaloneSeedDedup, finalizeCrawledSeedStaging } from '../scripts/lib/cluster-intel-staging.mjs';
@@ -209,18 +208,20 @@ describe('41. Phase 1.6 Closure — Capability Isolation, Unhydrated Metric Trut
     await upsertCandidateGraphEdges(createMockSql((q) => { graphQueries.push(q); return []; }), edges, { mode: 'quick' });
     assert.ok(graphQueries.some((q) => q.includes('pin_created_at') && q.includes('age_days') && q.includes('provenance_engine')));
 
-    const inboxPayloads = [];
-    await stageRelatedCandidatesToNewbornInbox(createMockSql((q, vals) => {
-      if (q.includes('INSERT INTO universal_master_pins')) inboxPayloads.push(vals);
+    const catalogPayloads = [];
+    await finalizeCrawledSeedStaging(createMockSql((q, vals) => {
+      if (q.includes('INSERT INTO universal_master_pins') && q.includes('jsonb_to_recordset')) catalogPayloads.push(vals);
       return [];
     }), {
-      workspaceId: 1,
-      folderId: 5,
-      seedPinId: '100000000001',
-      candidates: [{ candidate_pin_id: '700000000099', title: 'Unhydrated Grid Card', saves: 5000, repins: 0, has_explicit_repins: false, is_hydrated: false, pin_created_at: '2026-12-01T00:00:00.000Z' }],
-      rules: { min_repins: 0, min_saves: 100, max_pin_age_days: 365 }
+      seed: { pin_id: '100000000001', workspace_id: 1, label: 'Unhydrated Grid Seed' },
+      crawlRes: {
+        totalCandidates: 1,
+        workspacePinGraphRules: { min_repins: 0, min_saves: 100, max_pin_age_days: 365 },
+        candidates: [{ candidate_pin_id: '700000000099', title: 'Unhydrated Grid Card', saves: 5000, repins: 0, has_explicit_repins: false, is_hydrated: false, pin_created_at: '2026-12-01T00:00:00.000Z' }]
+      },
+      activeLinks: []
     });
-    const umpRows = inboxPayloads[0].map(unwrapJsonbVal).find((v) => Array.isArray(v));
+    const umpRows = catalogPayloads[0].map(unwrapJsonbVal).find((v) => Array.isArray(v));
     assert.equal(umpRows[0].repin_count, null);
     assert.equal(umpRows[0].save_count, 5000);
 
@@ -326,7 +327,7 @@ describe('41. Phase 1.6 Closure — Capability Isolation, Unhydrated Metric Trut
           { seed_pin_id: '100000000001', candidate_pin_id: '710000000002', repins: 6200, saves: 9000, pin_created_at: '2026-12-01T00:00:00.000Z', extracted_at: '2026-11-20T00:00:00.000Z' }
         ];
       }
-      if (q.includes('INSERT INTO workspace_newborn_pins')) { for (const r of (vals.map(unwrapJsonbVal).find((v) => Array.isArray(v)) || [])) stagedPinIds.push(r.pin_id); }
+      if (q.includes('INSERT INTO universal_master_pins') && q.includes('jsonb_to_recordset')) { for (const r of (vals.map(unwrapJsonbVal).find((v) => Array.isArray(v)) || [])) stagedPinIds.push(r.pin_id); }
       return [];
     });
     const dedup = await evaluateStandaloneSeedDedup(sql, { pin_id: '100000000001', workspace_id: 1, label: 'Standalone Seed' }, { nowMs: Date.parse('2026-12-08T00:00:00Z') });

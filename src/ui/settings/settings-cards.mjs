@@ -361,7 +361,7 @@ export function getSettingsCoreCardsHtml() {
               <option value="personalized">Personalized Graph (RelatedModules)</option>
               <option value="both">Dual Merge (SEO + Personalized)</option>
             </select>
-            <p id="pg-engine-mode-hint" class="text-[11px] text-slate-500 dark:text-slate-400 mt-1">SEO Pure Match prioritizes higher external-link density and cleaner topical overlap across Snowball, Visual Lens, and Deep Graph crawls.</p>
+            <p id="pg-engine-mode-hint" class="text-[11px] text-slate-500 dark:text-slate-400 mt-1">SEO Pure Match prioritizes higher external-link density and cleaner topical overlap across Related Pins, Visual Lens, and Deep Graph crawls.</p>
           </div>
 
           <div class="grid grid-cols-2 sm:grid-cols-3 gap-3">

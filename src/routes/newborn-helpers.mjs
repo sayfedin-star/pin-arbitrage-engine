@@ -61,7 +61,7 @@ export function deepMergePlain(base, extra) {
  * normalized `settings_overrides` merged with any explicit `settings_overrides` / `overrides`.
  * Preserves default-disabled `related_pin_snowball` / `snowball` unless explicitly enabled.
  */
-export function buildHuntOverridesFromBody(body = {}, { isSnowball = false } = {}) {
+export function buildHuntOverridesFromBody(body = {}) {
   const explicit = body?.settings_overrides ?? body?.overrides ?? null;
   const patch = {};
 
@@ -179,7 +179,7 @@ export function buildHuntOverridesFromBody(body = {}, { isSnowball = false } = {
       : (p.related_pins !== undefined ? p.related_pins : p.related_pin_snowball);
     if (relRaw !== undefined) {
       const rObj = typeof relRaw === 'boolean' ? { enabled: relRaw } : (relRaw || {});
-      const relatedEnabled = isSnowball ? true : (rObj.enabled === true);
+      const relatedEnabled = rObj.enabled === true;
       const targetPins = Math.max(25, Math.min(EXTRACTION_TARGET_BOUNDS.related_pins.max, Math.round(safeNum(rObj.target_pins ?? rObj.limit, 200) || 200)));
       surfaces.related_pin_snowball = {
         enabled: relatedEnabled,
@@ -207,25 +207,6 @@ export function buildHuntOverridesFromBody(body = {}, { isSnowball = false } = {
     if (Object.keys(surfaces).length > 0) {
       patch.discovery = deepMergePlain(patch.discovery || {}, { surfaces });
     }
-  }
-
-  if (isSnowball) {
-    const hasSnowballLimits = body?.target_pins !== undefined || body?.max_hops !== undefined;
-    const targetPins = hasSnowballLimits
-      ? Math.max(25, Math.min(2000, Math.round(safeNum(body?.target_pins, 200) || 200)))
-      : null;
-    patch.discovery = deepMergePlain(patch.discovery || {}, {
-      surfaces: {
-        related_pin_snowball: {
-          enabled: true,
-          ...(targetPins !== null ? { target_pins: targetPins, max_pages: Math.max(1, Math.min(80, Math.ceil(targetPins / 25))) } : {})
-        }
-      },
-      snowball: {
-        enabled: true,
-        ...(body?.max_hops !== undefined ? { max_hops: Math.max(1, Math.min(3, safeNum(body.max_hops, 1) || 1)) } : {})
-      }
-    });
   }
 
   const hasPatch = Object.keys(patch).length > 0;

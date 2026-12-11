@@ -66,7 +66,6 @@ export function getKeywordsClientStateMembers() {
         isFleetDispatchModalOpen: false,
         fleetDispatchTargetKeyword: '',
         fleetDispatchHarvestSerp: true,
-        fleetDispatchScope: 'all_pins',
         fleetDispatchMaxPins: 25,
 
         // Workspace Settings snapshot

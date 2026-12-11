@@ -15,6 +15,41 @@ const TEST_KEY_HEX = '0123456789abcdef0123456789abcdef0123456789abcdef0123456789
 const TEST_PREV_KEY_HEX = 'fedcba9876543210fedcba9876543210fedcba9876543210fedcba9876543210';
 
 export async function runPg16SchemaAndCryptoTests(sql) {
+  const [inventory] = await sql`
+    SELECT
+      (SELECT COUNT(*)::int FROM pg_tables WHERE schemaname = 'public') AS table_count,
+      (SELECT COUNT(*)::int FROM pg_matviews WHERE schemaname = 'public') AS matview_count,
+      (
+        SELECT ARRAY_AGG(p.proname ORDER BY p.proname)
+        FROM pg_proc p
+        JOIN pg_namespace n ON n.oid = p.pronamespace
+        WHERE n.nspname = 'public'
+          AND NOT EXISTS (
+            SELECT 1 FROM pg_depend d
+            WHERE d.objid = p.oid AND d.classid = 'pg_proc'::regclass AND d.deptype = 'e'
+          )
+      ) AS fn_names,
+      (
+        SELECT ARRAY_AGG(t.tgname ORDER BY t.tgname)
+        FROM pg_trigger t
+        JOIN pg_class c ON c.oid = t.tgrelid
+        JOIN pg_namespace n ON n.oid = c.relnamespace
+        WHERE n.nspname = 'public' AND NOT t.tgisinternal
+      ) AS trg_names;
+  `;
+  assert.equal(Number(inventory.table_count), 36, `Expected strictly 36 public base tables, got ${inventory.table_count}`);
+  assert.equal(Number(inventory.matview_count), 0, `Expected 0 materialized views, got ${inventory.matview_count}`);
+  assert.deepEqual(
+    inventory.fn_names || [],
+    ['pae_extract_annotation_tags', 'pae_sync_canonical_keyword', 'pae_sync_clean_domain', 'trg_normalize_pinned_domain'],
+    'Expected strictly the 4 canonical public functions'
+  );
+  assert.deepEqual(
+    inventory.trg_names || [],
+    ['trg_fpd_normalize_domain', 'trg_tk_sync_canonical_keyword', 'trg_ump_sync_clean_domain'],
+    'Expected strictly the 3 canonical public triggers'
+  );
+
   const [dropped] = await sql`
     SELECT
       to_regclass('public.mv_pulse_24h_summary') AS mv_pulse,

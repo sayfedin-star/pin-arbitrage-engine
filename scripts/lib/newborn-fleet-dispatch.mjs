@@ -17,7 +17,6 @@ import {
 } from '../../src/modules/newborn/fleet-work-units.mjs';
 import { reapStaleNewbornRuns } from '../../src/modules/newborn/run-queue-state.mjs';
 import { parseStrictPositiveInt as parsePositiveInt } from '../../src/lib/validators.mjs';
-import { activeNewbornCampaignFilterSql } from '../../src/lib/sql-guards.mjs';
 import {
   writeGitHubOutput,
   appendStepSummary,
@@ -47,36 +46,6 @@ const TERMINAL_RUN_STATUSES = new Set([
   'cancelled',
   'failed'
 ]);
-
-async function countWorkspaceWatchlistPins(sql, workspaceIds = []) {
-  const counts = new Map();
-  if (!sql || typeof sql !== 'function' || !Array.isArray(workspaceIds) || workspaceIds.length === 0) {
-    return counts;
-  }
-  const rows = await sql`
-    SELECT wnp.workspace_id, COUNT(*)::int AS total
-    FROM workspace_newborn_pins wnp
-    JOIN universal_master_pins ump ON ump.pin_id = wnp.pin_id
-    LEFT JOIN keyword_folders kf
-      ON kf.id = wnp.folder_id
-     AND kf.workspace_id = wnp.workspace_id
-    WHERE wnp.workspace_id = ANY(${workspaceIds}::int[])
-      AND wnp.stage = 'watchlist'
-      AND (wnp.folder_id IS NULL OR ${activeNewbornCampaignFilterSql(sql, 'kf')})
-    GROUP BY wnp.workspace_id;
-  `;
-  const list = Array.isArray(rows) ? rows : [];
-  if (list.length === 1 && list[0]?.workspace_id == null && list[0]?.total != null) {
-    const sharedTotal = Number(list[0].total || 0);
-    for (const wid of workspaceIds) counts.set(Number(wid), sharedTotal);
-    return counts;
-  }
-  for (const row of list) {
-    const wid = Number(row?.workspace_id);
-    if (Number.isInteger(wid) && wid > 0) counts.set(wid, Number(row?.total || 0));
-  }
-  return counts;
-}
 
 async function loadWorkspaceNewbornSettingsMap(sql, workspaceIds = []) {
   const rowsByWid = new Map();
@@ -110,12 +79,8 @@ async function dispatchDbRunMode({ sql, wid, resolvedRunId, resolvedClusterId, p
   let clusterId = resolvedClusterId;
 
   if (wid !== null) {
-    const [settingsMap, countsMap] = await Promise.all([
-      loadWorkspaceNewbornSettingsMap(sql, [wid]),
-      countWorkspaceWatchlistPins(sql, [wid])
-    ]);
+    const settingsMap = await loadWorkspaceNewbornSettingsMap(sql, [wid]);
     primarySchedule = evaluateAutomationSchedule(settingsMap.get(Number(wid)), new Date(nowMs));
-    totalWatchlistCount = countsMap.get(Number(wid)) || 0;
   }
 
   if (!resolvedRunId) return { matrixTasks: [], skipReason: 'missing_run_id', primarySchedule, totalWatchlistCount, resolvedClusterId: clusterId };
@@ -200,33 +165,21 @@ async function dispatchDbRunMode({ sql, wid, resolvedRunId, resolvedClusterId, p
   return { matrixTasks, skipReason: '', primarySchedule, totalWatchlistCount, resolvedClusterId: clusterId };
 }
 
-async function dispatchScheduledWorkspaces({ sql, targetWorkspaceIds, requestedMode, effectiveForce, parsedArgs, ciRedact, nowMs }) {
-  const [settingsMap, countsMap] = await Promise.all([
-    loadWorkspaceNewbornSettingsMap(sql, targetWorkspaceIds),
-    countWorkspaceWatchlistPins(sql, targetWorkspaceIds)
-  ]);
+async function dispatchScheduledWorkspaces({ sql, targetWorkspaceIds, parsedArgs, ciRedact, nowMs }) {
+  const settingsMap = await loadWorkspaceNewbornSettingsMap(sql, targetWorkspaceIds);
 
   const isMultiWs = targetWorkspaceIds.length > 1;
   const matrixTasks = [];
   let primarySchedule = null;
-  let totalWatchlistCount = 0;
   let lastWsSkip = '';
 
   for (const wid of targetWorkspaceIds) {
     const schedule = evaluateAutomationSchedule(settingsMap.get(Number(wid)), new Date(nowMs));
     if (!primarySchedule) primarySchedule = schedule;
 
-    const wsWatchlistCount = countsMap.get(Number(wid)) || 0;
-    totalWatchlistCount += wsWatchlistCount;
-
     const { wsTasks, skipReason: wsSkip } = buildWorkspaceFleetTasks({
-      requestedMode,
-      effectiveForce,
-      schedule,
-      wsWatchlistCount,
       parsedArgs,
-      ciRedact,
-      env: process.env
+      ciRedact
     });
     if (wsSkip) lastWsSkip = wsSkip;
 
@@ -241,7 +194,7 @@ async function dispatchScheduledWorkspaces({ sql, targetWorkspaceIds, requestedM
     matrixTasks,
     skipReason: matrixTasks.length === 0 ? lastWsSkip : '',
     primarySchedule,
-    totalWatchlistCount
+    totalWatchlistCount: 0
   };
 }
 
@@ -257,9 +210,7 @@ export async function runNewbornFleetDispatch({ sql, parsedArgs, env = process.e
     ? parsedArgs.workspaceId
     : [env?.NEWBORN_WORKSPACE_ID, env?.WORKSPACE_ID].find((v) => v !== undefined && v !== null && String(v).trim() !== '');
   const requestedWid = parseOptionalWorkspaceId(rawWidInput);
-  const isScheduledEvent = String(env?.GITHUB_EVENT_NAME || '').toLowerCase() === 'schedule';
-  const effectiveForce = parsedArgs.force || (!isScheduledEvent && parsedArgs.targetMode !== 'auto_cycle');
-  const requestedMode = (parsedArgs.targetMode === 'db_run' || parsedArgs.runId) ? 'db_run' : (parsedArgs.targetMode || 'auto_cycle');
+  const requestedMode = (parsedArgs.targetMode === 'db_run' || parsedArgs.runId) ? 'db_run' : 'discovery';
 
   const resolvedRunId = parsedArgs.runId || null;
   let resolvedClusterId = parsedArgs.clusterId || null;
@@ -317,8 +268,6 @@ export async function runNewbornFleetDispatch({ sql, parsedArgs, env = process.e
     dispatchRes = await dispatchScheduledWorkspaces({
       sql,
       targetWorkspaceIds,
-      requestedMode,
-      effectiveForce,
       parsedArgs,
       ciRedact,
       nowMs

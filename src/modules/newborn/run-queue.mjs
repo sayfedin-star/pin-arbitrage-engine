@@ -12,12 +12,7 @@ import {
   isValidPinId,
   redactSecrets
 } from '../../http/security-and-response.mjs';
-import {
-  runNewbornDiscovery,
-  runNewbornSnowball,
-  pollNewbornWatchlist,
-  runNewbornAutoCycle
-} from './orchestrator.mjs';
+import { runNewbornDiscovery } from './orchestrator.mjs';
 import {
   resolveVerifiedFolder,
   buildRelatedPinsStatus,
@@ -287,27 +282,6 @@ export async function enqueueNewbornRun(sql, options = {}) {
         let res = null;
         if (typeof workerExecutor === 'function') {
           res = await workerExecutor({ runId: runRowId, sql, options, signal, onProgress: handleLiveProgress });
-        } else if (runType === 'snowball') {
-          res = await runNewbornSnowball(sql, {
-            seedPinIds: cleanPinIds, folderId: effectiveFolderId,
-            workspaceId: wid, existingRunId: runRowId, settingsOverrides, enableRelatedPins,
-            routerOptions, signal, onProgress: handleLiveProgress, env, ctx,
-            wsSettings, resolvedCookie, preloadedRow, verifiedFolder: resolvedFolderRow
-          });
-        } else if (runType === 'watchlist_poll') {
-          res = await pollNewbornWatchlist(sql, {
-            folderId: effectiveFolderId, workspaceId: wid, existingRunId: runRowId,
-            settingsOverrides, workerIndex, workerTotal, autoPromote, routerOptions, signal,
-            onProgress: handleLiveProgress, env, ctx,
-            resolvedCookie, preloadedRow, verifiedFolder: resolvedFolderRow
-          });
-        } else if (runType === 'auto_cycle') {
-          res = await runNewbornAutoCycle(sql, {
-            force, forceDiscovery, forceWatchlist, seedQueries: cleanSeeds,
-            folderId: effectiveFolderId, workspaceId: wid, existingRunId: runRowId, settingsOverrides,
-            sourceKeywordId, rootSeedQuery,
-            enableRelatedPins, routerOptions, signal, onProgress: handleLiveProgress, env, ctx
-          });
         } else {
           res = await runNewbornDiscovery(sql, {
             seedQueries: cleanSeeds, seedPinIds: cleanPinIds, seedBoards: cleanBoards,

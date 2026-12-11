@@ -17,7 +17,7 @@ import {
   normalizeTaxonomyMinAnnotationPins, normalizeTaxonomyScopeIncludeRelated
 } from '../../src/modules/workspaces/context.mjs';
 import { workspaceOwnsCrawledGraphSeedSql } from '../../src/modules/workspaces/seed-ownership-sql.mjs';
-import { buildFolderNewbornOwnershipSql } from '../../src/modules/newborn/inbox-sql-helpers.mjs';
+import { buildFolderNewbornOwnershipSql } from '../../src/modules/newborn/provenance-sql-helpers.mjs';
 import { getInterestTaxonomyCacheEntries, isInterestTaxonomyFresh, isPgProgrammingError } from '../../src/modules/keywords/trends-cache.mjs';
 import { buildCanonicalTaxonomyChain } from '../../src/modules/keywords/taxonomy-service.mjs';
 

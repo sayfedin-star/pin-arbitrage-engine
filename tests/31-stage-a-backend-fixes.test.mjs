@@ -28,11 +28,6 @@ import {
   expandNewbornSurfaceFilter,
   buildNewbornSurfaceWhereSql
 } from '../src/modules/newborn/queries-candidates-helpers.mjs';
-import {
-  listFolderNewbornInbox,
-  promoteFolderNewbornInbox,
-  discardFolderNewbornInbox
-} from '../src/modules/newborn/inbox-service.mjs';
 import { listNewbornCandidates } from '../src/modules/newborn/queries-candidates.mjs';
 import { createMockSql } from './helpers/mock-harness.mjs';
 
@@ -289,7 +284,7 @@ describe('31. Stage A Backend — F-02: Shared Newborn Surface Group Expander', 
     }
   });
 
-  it('matches both board_feed and board_more_ideas pins across inbox-service and listNewbornCandidates', async () => {
+  it('matches both board_feed and board_more_ideas pins across listNewbornCandidates (with and without run_id)', async () => {
     const FIXTURE_PINS = [
       { pin_id: '9100000000001', stage: 'discovered', first_surface: 'board_feed', discovered_surfaces: ['board_feed'], run_surface: 'board_feed', run_surfaces: ['board_feed'], title: 'Board Feed Pin', visual_annotations: [] },
       { pin_id: '9100000000002', stage: 'discovered', first_surface: 'board_more_ideas', discovered_surfaces: ['board_more_ideas'], run_surface: 'board_more_ideas', run_surfaces: ['board_more_ideas'], title: 'Board More Ideas Pin', visual_annotations: [] },
@@ -311,37 +306,13 @@ describe('31. Stage A Backend — F-02: Shared Newborn Surface Group Expander', 
       if (/SELECT\s+COUNT\(\*\)::int\s+AS\s+total/i.test(q)) {
         return [{ total: filterRowsByBoundSurfaceArray(q, vals).length }];
       }
-      if (/COUNT\(\*\)\s+FILTER\s+\(WHERE\s+stage\s*=\s*'discovered'\)/i.test(q)) {
-        return [{ discovered: 3, watchlist: 0, promoted: 0, discarded: 0, daily_catch: 0 }];
-      }
       if (/FROM\s+workspace_newborn_pins\s+wnp/i.test(q)) {
         return filterRowsByBoundSurfaceArray(q, vals);
-      }
-      if (/UPDATE\s+workspace_newborn_pins/i.test(q) && /RETURNING\s+pin_id/i.test(q)) {
-        return [{ pin_id: '9100000000001' }, { pin_id: '9100000000002' }];
       }
       return [];
     });
 
-    // 1. listFolderNewbornInbox + filter-mode promote & discard across all 3 board aliases
-    for (const alias of ['boards', 'fresh_boards', 'board_more_ideas']) {
-      const inboxSql = makeNewbornSql();
-      const res = await listFolderNewbornInbox(inboxSql, { workspaceId: 2, folderId: 13, surface: alias });
-      assert.deepEqual(res.items.map((p) => p.pin_id), ['9100000000001', '9100000000002'], `listFolderNewbornInbox(surface=${alias}) must return both board_feed and board_more_ideas`);
-      assert.equal(res.total, 2);
-      const listCall = inboxSql.calls.find((c) => /FROM\s+workspace_newborn_pins\s+wnp/i.test(c.sql));
-      assert.doesNotMatch(listCall.sql, /\bnrc\./i);
-    }
-
-    const promoSql = makeNewbornSql();
-    const promoRes = await promoteFolderNewbornInbox(promoSql, { workspaceId: 2, folderId: 13, mode: 'filter', filters: { surface: 'boards' } });
-    assert.deepEqual(promoRes.pin_ids, ['9100000000001', '9100000000002']);
-
-    const discSql = makeNewbornSql();
-    const discRes = await discardFolderNewbornInbox(discSql, { workspaceId: 2, folderId: 13, mode: 'filter', filters: { surface: 'fresh_boards' } });
-    assert.deepEqual(discRes.pin_ids, ['9100000000001', '9100000000002']);
-
-    // 2. listNewbornCandidates (without run_id AND with run_id)
+    // listNewbornCandidates (without run_id AND with run_id) across all 3 board aliases
     for (const alias of ['boards', 'fresh_boards', 'board_more_ideas']) {
       const candSql = makeNewbornSql();
       const noRun = await listNewbornCandidates(candSql, { workspace_id: 2, surface: alias });

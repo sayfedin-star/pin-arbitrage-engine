@@ -13,7 +13,7 @@ import { decodeHtmlEntities, toSafePrimitiveString } from '../../domain/normaliz
 import { sanitizeDestinationUrl, sanitizeHttpUrl } from '../../domain/wire-sanitizer.mjs';
 import { toNullableNumber } from '../../lib/validators.mjs';
 import { workspaceOwnsCrawledGraphSeedSql } from '../workspaces/seed-ownership-sql.mjs';
-import { buildNewbornRunProvenanceExistsSql } from '../newborn/inbox-sql-helpers.mjs';
+import { buildNewbornRunProvenanceExistsSql } from '../newborn/provenance-sql-helpers.mjs';
 import { sanitizeVisualAnnotationsWire } from './displaced-and-tombstones.mjs';
 import {
   normalizeTaxonomySurfaceParam,

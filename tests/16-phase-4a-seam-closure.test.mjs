@@ -243,15 +243,18 @@ describe('16. Phase 4A Cross-Phase Seam Closure (P0-1, P1-1..P1-4 & P2)', () => 
     assert.throws(() => parseNewbornFleetArgs(['--mode=dispatch'], { WORKSPACE_ID: '0' }), RangeError);
 
     // 2. runNewbornFleetDispatch with workspaceId=null dispatches tasks for BOTH WS 1 and WS 2
-    const dispatchSql = createMockSql((q) => {
+    const dispatchSql = createMockSql((q, vals) => {
       if (/SELECT id FROM workspaces/i.test(q)) return [{ id: 1 }, { id: 2 }];
       if (/FROM workspace_settings/i.test(q)) return [];
-      if (/FROM workspace_newborn_pins/i.test(q)) return [{ total: 2 }];
+      if (/FROM keyword_folder_items kfi/i.test(q)) {
+        const wid = Number(vals[0] || 1);
+        return [{ kfi_id: wid * 10, folder_id: wid * 100, keyword_id: wid * 1000, keyword: `ws${wid} dinner` }];
+      }
       return [];
     });
     const dispatchRes = await runNewbornFleetDispatch({
       sql: dispatchSql,
-      parsedArgs: parseNewbornFleetArgs(['--mode=dispatch', '--target-mode=watchlist_poll'], { WORKSPACE_ID: 'all' }),
+      parsedArgs: parseNewbornFleetArgs(['--mode=dispatch', '--target-mode=discovery', '--force'], { WORKSPACE_ID: 'all' }),
       env: { WORKSPACE_ID: 'all' }
     });
     assert.deepEqual(dispatchRes.workspaceIds, [1, 2]);

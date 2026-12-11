@@ -10,7 +10,7 @@ import {
   buildWorkspacePinAdmissionAnchorsCteSql,
   buildWorkspaceDailyVelocityLateralSql
 } from '../workspaces/workspace-velocity-sql.mjs';
-import { buildNewbornRunProvenanceExistsSql } from '../newborn/inbox-sql-helpers.mjs';
+import { buildNewbornRunProvenanceExistsSql } from '../newborn/provenance-sql-helpers.mjs';
 
 function buildCampaignNewbornMatchCteSql(sql, fid, wid) {
   const provSql = buildNewbornRunProvenanceExistsSql(sql, wid, {

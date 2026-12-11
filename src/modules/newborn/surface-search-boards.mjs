@@ -189,3 +189,94 @@ export async function harvestPinSerpWithCapsulesSurface(
     pages_fetched: pagesFetched
   };
 }
+
+/**
+ * Authenticated Home Feed Deep Scroll (`UserHomefeedResource/get`, Zone 1 `_auth=1`).
+ * Gracefully skips on missing cookie / HTTP 412 without tripping host circuit breakers.
+ */
+export async function harvestHomeFeedSurface(
+  router,
+  { maxPages = 5, pageSize = 50, targetPins = 250, seedQuery = null, onPageProgress = null, signal = null } = {}
+) {
+  const pSize = Math.max(10, Math.min(50, Number(pageSize) || 50));
+  const pinTarget = targetPins !== null && targetPins !== undefined && Number(targetPins) > 0
+    ? Math.max(25, Math.min(2000, Math.round(Number(targetPins))))
+    : null;
+  const maxP = Math.max(1, Math.min(120, pinTarget ? Math.ceil(pinTarget / Math.max(20, pSize)) + 2 : (Number(maxPages) || 5)));
+
+  const pinsMap = new Map();
+  let bookmark = null;
+  let lastBookmark = null;
+  let pagesFetched = 0;
+  let skippedAuthOnly = false;
+  let consecutiveEmptyPages = 0;
+
+  for (let page = 1; page <= maxP; page++) {
+    if (signal?.aborted) break;
+    if (pinTarget !== null && pinsMap.size >= pinTarget) break;
+
+    const opts = {
+      field_set_key: 'hf_grid_partner',
+      in_nux: false,
+      prependPartner: false,
+      prependUserNews: false,
+      static_feed: false,
+      page_size: pSize,
+      ...(bookmark ? { bookmarks: [bookmark] } : {})
+    };
+    const url = `https://www.pinterest.com/resource/UserHomefeedResource/get/?source_url=%2F&data=${encodeURIComponent(JSON.stringify({ options: opts, context: {} }))}`;
+
+    const res = await router.requestJson(url, {
+      endpointKey: 'home_feed',
+      sourceUrl: '/',
+      handler: 'www/index.js',
+      signal
+    });
+
+    if (res.skippedAuthOnly || res.authRequiredFallback) {
+      skippedAuthOnly = true;
+      break;
+    }
+    if (!res.ok || !res.data) break;
+    pagesFetched++;
+
+    const rr = res.data?.resource_response?.data ?? res.data?.data ?? [];
+    const list = Array.isArray(rr) ? rr : (rr.results || rr.items || rr.pins || []);
+    const sizeBefore = pinsMap.size;
+
+    for (const raw of list) {
+      if (pinTarget !== null && pinsMap.size >= pinTarget) break;
+      const norm = normalizeSurfaceCandidatePin(raw, {
+        surface: 'home_feed',
+        seed_query: seedQuery || 'home feed'
+      });
+      if (norm) {
+        pinsMap.set(norm.pin_id, mergeCandidatePinRecords(pinsMap.get(norm.pin_id), norm));
+      }
+    }
+
+    if (pinsMap.size === sizeBefore) {
+      consecutiveEmptyPages++;
+      if (consecutiveEmptyPages >= 2) break;
+    } else {
+      consecutiveEmptyPages = 0;
+    }
+
+    if (typeof onPageProgress === 'function' && (page === 1 || page % 3 === 0 || (pinTarget !== null && pinsMap.size >= pinTarget))) {
+      await onPageProgress({ page, pagesFetched, collected: pinsMap.size, target: pinTarget });
+    }
+
+    if (pinTarget !== null && pinsMap.size >= pinTarget) break;
+    bookmark = extractBookmark(res.data);
+    if (!bookmark || bookmark === lastBookmark) break;
+    lastBookmark = bookmark;
+  }
+
+  return {
+    ok: pinsMap.size > 0,
+    surface: 'home_feed',
+    pins: Array.from(pinsMap.values()),
+    skipped_auth_only: skippedAuthOnly,
+    pages_fetched: pagesFetched
+  };
+}

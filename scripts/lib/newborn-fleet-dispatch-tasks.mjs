@@ -9,8 +9,7 @@ import { parseStrictPositiveInt as parsePositiveInt } from '../../src/lib/valida
 import { activeNewbornCampaignFilterSql } from '../../src/lib/sql-guards.mjs';
 import {
   DEFAULT_FLEET_WORKER_TOTAL,
-  parseOptionalWorkspaceId,
-  resolveDynamicFleetWorkerCount
+  parseOptionalWorkspaceId
 } from './fleet-runner.mjs';
 import { formatOpaqueShardLabel } from '../../src/lib/ci-redaction.mjs';
 
@@ -112,113 +111,20 @@ function appendDiscoveryTasks({
 }
 
 export function buildWorkspaceFleetTasks({
-  requestedMode,
-  effectiveForce,
-  schedule,
-  wsWatchlistCount,
   parsedArgs,
-  ciRedact,
-  env = process.env
+  ciRedact
 }) {
   const wsTasks = [];
-  let skipReason = '';
-  const resolvePollShards = () => (parsedArgs.shards
-    ? Math.max(1, Math.min(parsedArgs.shards, DEFAULT_FLEET_WORKER_TOTAL))
-    : resolveDynamicFleetWorkerCount({
-        itemCount: wsWatchlistCount,
-        effectivePinWorkload: wsWatchlistCount,
-        env: { ...env, DYNAMIC_SHARD_SIZING: 'true' }
-      }));
+  appendDiscoveryTasks({
+    matrixTasks: wsTasks,
+    queries: parsedArgs.seedQueries || [],
+    boards: parsedArgs.seedBoards || [],
+    seedPinIds: parsedArgs.seedPinIds || [],
+    shards: parsedArgs.shards,
+    forceStr: 'true',
+    defaultLabel: 'Multi-Surface Discovery Sweep',
+    ciRedact
+  });
 
-  if (requestedMode === 'auto_cycle') {
-    if (!effectiveForce && !schedule.auto_track_enabled) {
-      skipReason = 'auto_track_disabled';
-    } else {
-      const runPoll = Boolean(effectiveForce || schedule.watchlist_poll_due);
-      const runDisc = Boolean(effectiveForce || schedule.discovery_due);
-      if (!runPoll && !runDisc) {
-        skipReason = schedule.cooldown_active
-          ? 'cooldown_active'
-          : (!schedule.in_target_window ? 'outside_target_utc_window' : 'interval_not_elapsed');
-      } else {
-        if (runPoll && wsWatchlistCount > 0) {
-          const pollShards = resolvePollShards();
-          for (let w = 0; w < pollShards; w++) {
-            wsTasks.push({
-              mode: 'watchlist_poll',
-              label: `Watchlist Poll #${w + 1}/${pollShards}`,
-              query: '',
-              pin_ids: '',
-              worker_index: w,
-              worker_slot: w + 1,
-              worker_total: pollShards,
-              force: effectiveForce ? 'true' : 'false'
-            });
-          }
-        }
-        if (runDisc) {
-          appendDiscoveryTasks({
-            matrixTasks: wsTasks,
-            queries: parsedArgs.seedQueries || [],
-            boards: parsedArgs.seedBoards || [],
-            seedPinIds: parsedArgs.seedPinIds || [],
-            shards: parsedArgs.shards,
-            forceStr: effectiveForce ? 'true' : 'false',
-            defaultLabel: '8-Surface Autonomous Discovery',
-            ciRedact
-          });
-        }
-      }
-    }
-  } else if (requestedMode === 'watchlist_poll') {
-    const pollShards = resolvePollShards();
-    for (let w = 0; w < pollShards; w++) {
-      wsTasks.push({
-        mode: 'watchlist_poll',
-        label: `Watchlist Poll #${w + 1}/${pollShards}`,
-        query: '',
-        boards: '',
-        pin_ids: '',
-        worker_index: w,
-        worker_slot: w + 1,
-        worker_total: pollShards,
-        force: 'true'
-      });
-    }
-  } else if (requestedMode === 'snowball') {
-    const pinSeeds = Array.isArray(parsedArgs.seedPinIds) ? parsedArgs.seedPinIds.filter(Boolean) : [];
-    const snowballShards = pinSeeds.length > 1
-      ? Math.max(1, Math.min(parsedArgs.shards || pinSeeds.length, pinSeeds.length, DEFAULT_FLEET_WORKER_TOTAL))
-      : 1;
-    for (let w = 0; w < snowballShards; w++) {
-      const slicePins = pinSeeds.length > 1
-        ? pinSeeds.filter((_, idx) => idx % snowballShards === w)
-        : pinSeeds;
-      wsTasks.push({
-        mode: 'snowball',
-        label: snowballShards > 1 ? `Golden Pin Snowball #${w + 1}/${snowballShards}` : 'Multi-Hop Golden Pin Snowball',
-        query: '',
-        boards: '',
-        slice_inputs: Boolean(ciRedact && pinSeeds.length > 0),
-        pin_ids: ciRedact ? '' : slicePins.join(','),
-        worker_index: w,
-        worker_slot: w + 1,
-        worker_total: snowballShards,
-        force: 'true'
-      });
-    }
-  } else {
-    appendDiscoveryTasks({
-      matrixTasks: wsTasks,
-      queries: parsedArgs.seedQueries || [],
-      boards: parsedArgs.seedBoards || [],
-      seedPinIds: parsedArgs.seedPinIds || [],
-      shards: parsedArgs.shards,
-      forceStr: 'true',
-      defaultLabel: '8-Surface Discovery Sweep',
-      ciRedact
-    });
-  }
-
-  return { wsTasks, skipReason };
+  return { wsTasks, skipReason: '' };
 }

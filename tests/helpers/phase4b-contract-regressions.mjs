@@ -199,20 +199,20 @@ export async function runPhase4BContractRegressions() {
   assert.ok(pruneCall);
   assert.equal('keyword_ids' in pruneCall.body, false, 'prune-pins must omit keyword_ids when no specific keywords selected');
 
-  fld.inboxItems = [
-    { pin_id: '1', first_surface: 'pin_serp_capsules', discovered_surfaces: ['pin_serp_capsules'] },
-    { pin_id: '2', first_surface: 'ideas_feeds', discovered_surfaces: ['ideas_feeds'] },
-    { pin_id: '3', first_surface: 'fresh_boards', discovered_surfaces: ['board_more_ideas'] },
-    { pin_id: '4', first_surface: 'related_pin_snowball', discovered_surfaces: ['related_pin_snowball'] }
-  ];
-  fld.inboxFilters.surface = 'search';
-  assert.deepEqual(fld.getVisibleInboxItems().map((x) => x.pin_id), ['1']);
-  fld.inboxFilters.surface = 'idea_page';
-  assert.deepEqual(fld.getVisibleInboxItems().map((x) => x.pin_id), ['2']);
-  fld.inboxFilters.surface = 'boards';
-  assert.deepEqual(fld.getVisibleInboxItems().map((x) => x.pin_id), ['3']);
-  fld.inboxFilters.surface = 'related_pins';
-  assert.deepEqual(fld.getVisibleInboxItems().map((x) => x.pin_id), ['4']);
+  assert.equal(fld.inboxFilters, undefined, 'V6 Campaign Pins Studio retires standalone inboxFilters');
+  assert.equal(typeof fld.getVisibleInboxItems, 'undefined', 'V6 Campaign Pins Studio retires standalone getVisibleInboxItems');
+  fld.crossoverData = {
+    all_pins: [
+      { pin_id: '1', is_newborn_tracked: true, tracked_sources: ['newborn'], is_tracked_pin: true },
+      { pin_id: '2', is_newborn_tracked: false, tracked_sources: ['related'], is_tracked_pin: true },
+      { pin_id: '3', has_active_rank: true, tracked_sources: [] }
+    ]
+  };
+  fld.scopeFilter = 'newborn_only';
+  assert.deepEqual(fld.filteredPinsList().map((x) => x.pin_id), ['1']);
+  fld.scopeFilter = 'related_only';
+  assert.deepEqual(fld.filteredPinsList().map((x) => x.pin_id), ['2']);
+  fld.scopeFilter = 'all';
 
   fld.activeFolder = {
     id: 42,

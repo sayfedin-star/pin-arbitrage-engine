@@ -2,18 +2,22 @@
 /**
  * scripts/reconcile-v6-overhaul-dml.mjs
  *
- * Idempotent Zero-DDL, Zero-Cookie Transactional DML & Catalog Hydration Reconciliation (`< 380 LOC`):
+ * Idempotent Zero-DDL, Zero-Cookie Transactional DML & Catalog Hydration Reconciliation (`< 450 LOC`):
  *  Step A (Zero-Cookie Network Hydration unless `--skip-network`):
  *    Hydrates numeric `candidate_graph_nodes` pins missing from `universal_master_pins` or missing
  *    authentic human titles / annotations / creation_method / created_at_pinterest via 50-pin Pidgets +
  *    bounded concurrent PinResource (0 cookies used!).
- *  Step B (Idempotent Zero-DDL Transactional DML):
- *    (1) Purges passive "... is/are shown in/on ..." & AI vision captions from `candidate_graph_nodes` & `universal_master_pins`.
- *    (2) Backfills hydrated fields & reconciles clean external domains/destination URLs on `candidate_graph_nodes`.
- *    (3) Non-destructively upserts ALL numeric `candidate_graph_nodes` candidates into `universal_master_pins`
- *        (`first_discovered_pillar = 'related'`; 0 `campaign_tracked_pins` or `workspace_watchlist` inserts).
- *    (4) Cleans redundant/truncated `metadata->>'seo_description'` across `universal_master_pins` & `workspace_newborn_pins`.
- *    (5) Preserves idempotent `cluster_seeds`, `daily_velocity`, duplicate `ocr_text`, and `settings_sync_limit` reconciliations.
+ *  Step B (Explicit `runInTx` Transactional Zero-DDL DML + Cookie Vault MD5 Parity Guard):
+ *    - Preserves all safe catalog reconciliations (AI captions, dest/domain, UMP backfill, SEO dedup,
+ *      `cluster_seeds`, `daily_velocity`, duplicate `ocr_text`, `settings_sync_limit`).
+ *    - Executes & logs pre/post row counts for all 5 authorized Wave 4 Zero-DDL DML cleanups:
+ *      (1) Purge redundant `source_type = 'search'` organic-search clones from `campaign_tracked_pins`;
+ *      (2) Purge blank `NULL`-metric rows from `pins_daily_metrics`;
+ *      (3) Strip legacy `'seed:'` prefixes + backfill missing active `campaign_pin_graph_seeds`;
+ *      (4) Heal `domain_facts` rows marked resolved while missing `domain_created_at`;
+ *      (5) Prune dead `(0,0)` / `(1,1)` synced creator tracking entries & unowned orphan profiles
+ *          while preserving 100% of pins in `universal_master_pins`, `keyword_serp_positions`,
+ *          and `workspace_newborn_pins` and asserting `workspace_settings.pinterest_cookie_enc` MD5 parity.
  *
  * Usage:
  *   node scripts/reconcile-v6-overhaul-dml.mjs [--dry-run] [--skip-network]
@@ -21,7 +25,7 @@
 
 import path from 'node:path';
 import { pathToFileURL } from 'node:url';
-import { createSqlClient, jsonbParam } from '../src/db/client.mjs';
+import { createSqlClient, runInTx } from '../src/db/client.mjs';
 import { loadDotEnvIfPresent } from './lib/fleet-runner.mjs';
 import {
   hydrateGraphCandidatesZeroCookie,
@@ -29,6 +33,17 @@ import {
   purgeAiVisionCaptionsTx,
   cleanRedundantSeoDescriptionsTx
 } from './lib/reconcile-v6-hydration.mjs';
+import {
+  backfillHydratedRecordsToCgnTx,
+  backfillAllNumericCgnIntoUmpTx
+} from './lib/reconcile-v6-cgn-backfill.mjs';
+import {
+  captureCookieVaultMd5SnapshotTx,
+  assertCookieVaultMd5Parity,
+  capturePreservedPinCountsTx,
+  assertPreservedPinCounts,
+  runWave4CleanupsTx
+} from './lib/reconcile-v6-wave4-dml.mjs';
 
 const INTERNAL_OR_BLOCKED_HOST_RE =
   '(^|\\.)(pinterest\\.[a-z.]+|pinimg\\.[a-z.]+|pin\\.it|local|internal|lan|home|corp|test|example|invalid|arpa|onion|localhost)$';
@@ -93,105 +108,7 @@ function buildVelocityExprSql(tx) {
   return tx`ROUND(cgn.saves::numeric / GREATEST(1.0, COALESCE(NULLIF(cgn.age_days, 0), CASE WHEN cgn.pin_created_at IS NOT NULL THEN EXTRACT(EPOCH FROM (NOW() - cgn.pin_created_at)) / 86400.0 ELSE 1.0 END)), 2)`;
 }
 
-async function backfillHydratedRecordsToCgnTx(tx, hydratedRecords = []) {
-  if (!Array.isArray(hydratedRecords) || hydratedRecords.length === 0) return 0;
-  const rows = hydratedRecords.map((r) => {
-    const createdMs = r.pin_created_at ? Date.parse(String(r.pin_created_at)) : NaN;
-    const ageDays = Number.isFinite(createdMs) && createdMs > 0
-      ? Math.max(1, Math.round(((Date.now() - createdMs) / 86_400_000) * 10) / 10)
-      : null;
-    const dailyVel = (r.saves !== null && r.saves > 0 && ageDays !== null)
-      ? Math.min(1000.0, Math.round((r.saves / Math.max(1, ageDays)) * 100) / 100)
-      : null;
-    return {
-      candidate_pin_id: String(r.pin_id),
-      title: r.title || null,
-      destination_url: r.is_linkless ? null : (r.destination_url || null),
-      domain: r.is_linkless ? null : (r.clean_domain || r.domain || null),
-      is_linkless: Boolean(r.is_linkless),
-      saves: r.saves,
-      repins: r.repins,
-      pin_created_at: r.pin_created_at || null,
-      age_days: ageDays,
-      daily_velocity: dailyVel,
-      image_url: r.image_url || null,
-      creator_username: r.creator_username || null
-    };
-  }).sort((a, b) => a.candidate_pin_id.localeCompare(b.candidate_pin_id));
-
-  let totalUpdated = 0;
-  for (let i = 0; i < rows.length; i += 250) {
-    const chunk = rows.slice(i, i + 250);
-    const res = await tx`
-      WITH updated AS (
-        UPDATE candidate_graph_nodes cgn
-        SET
-          title = COALESCE(NULLIF(BTRIM(x.title), ''), cgn.title),
-          destination_url = CASE WHEN x.is_linkless THEN NULL ELSE COALESCE(NULLIF(BTRIM(x.destination_url), ''), cgn.destination_url) END,
-          domain = CASE WHEN x.is_linkless THEN NULL ELSE COALESCE(NULLIF(BTRIM(x.domain), ''), cgn.domain) END,
-          saves = COALESCE(x.saves, cgn.saves),
-          repins = COALESCE(x.repins, cgn.repins),
-          pin_created_at = COALESCE(NULLIF(BTRIM(x.pin_created_at), '')::timestamptz, cgn.pin_created_at),
-          age_days = COALESCE(cgn.age_days, x.age_days),
-          daily_velocity = CASE WHEN COALESCE(cgn.daily_velocity, 0) = 0 AND x.daily_velocity IS NOT NULL AND x.daily_velocity > 0 THEN x.daily_velocity ELSE cgn.daily_velocity END,
-          image_url = COALESCE(NULLIF(BTRIM(cgn.image_url), ''), x.image_url),
-          creator_username = COALESCE(NULLIF(BTRIM(cgn.creator_username), ''), x.creator_username)
-        FROM jsonb_to_recordset(${jsonbParam(tx, chunk)}) AS x(
-          candidate_pin_id text, title text, destination_url text, domain text, is_linkless boolean,
-          saves bigint, repins bigint, pin_created_at text, age_days numeric, daily_velocity numeric,
-          image_url text, creator_username text
-        )
-        WHERE cgn.candidate_pin_id = x.candidate_pin_id
-          AND (
-            (NULLIF(BTRIM(x.title), '') IS NOT NULL AND cgn.title IS DISTINCT FROM x.title)
-            OR (x.is_linkless AND (cgn.destination_url IS NOT NULL OR cgn.domain IS NOT NULL))
-            OR (NOT x.is_linkless AND NULLIF(BTRIM(x.destination_url), '') IS NOT NULL AND cgn.destination_url IS DISTINCT FROM x.destination_url)
-            OR (NOT x.is_linkless AND NULLIF(BTRIM(x.domain), '') IS NOT NULL AND cgn.domain IS DISTINCT FROM x.domain)
-            OR (x.saves IS NOT NULL AND cgn.saves IS DISTINCT FROM x.saves)
-            OR (x.repins IS NOT NULL AND cgn.repins IS DISTINCT FROM x.repins)
-            OR (NULLIF(BTRIM(x.pin_created_at), '') IS NOT NULL AND cgn.pin_created_at IS NULL)
-            OR (cgn.age_days IS NULL AND x.age_days IS NOT NULL)
-            OR (COALESCE(cgn.daily_velocity, 0) = 0 AND x.daily_velocity IS NOT NULL AND x.daily_velocity > 0)
-            OR (NULLIF(BTRIM(cgn.image_url), '') IS NULL AND NULLIF(BTRIM(x.image_url), '') IS NOT NULL)
-            OR (NULLIF(BTRIM(cgn.creator_username), '') IS NULL AND NULLIF(BTRIM(x.creator_username), '') IS NOT NULL)
-          )
-        RETURNING 1
-      )
-      SELECT COUNT(*)::int AS cnt FROM updated;
-    `;
-    totalUpdated += extractCount(res);
-  }
-  return totalUpdated;
-}
-
-async function backfillAllNumericCgnIntoUmpTx(tx, { dryRun = false } = {}) {
-  const missingRows = await tx`
-    SELECT DISTINCT ON (cgn.candidate_pin_id)
-      cgn.candidate_pin_id AS pin_id,
-      cgn.title,
-      cgn.saves AS save_count,
-      cgn.repins AS repin_count,
-      cgn.pin_created_at AS created_at_pinterest,
-      cgn.domain AS clean_domain,
-      cgn.destination_url,
-      cgn.image_url,
-      cgn.dominant_color,
-      cgn.creator_username,
-      cgn.is_video,
-      cgn.is_product
-    FROM candidate_graph_nodes cgn
-    LEFT JOIN universal_master_pins ump ON ump.pin_id = cgn.candidate_pin_id
-    WHERE cgn.candidate_pin_id ~ '^[0-9]{10,30}$'
-      AND ump.pin_id IS NULL
-    ORDER BY cgn.candidate_pin_id ASC, cgn.saves DESC NULLS LAST, cgn.extracted_at DESC NULLS LAST;
-  `;
-  const list = Array.isArray(missingRows) ? missingRows : [];
-  if (dryRun) return { upserted: 0, missing_candidates: list.length };
-  const upserted = list.length > 0 ? await upsertMasterCatalogNonDestructiveTx(tx, list, { dryRun: false }) : 0;
-  return { upserted, missing_candidates: list.length };
-}
-
-async function runReconciliation(sql, {
+export async function runReconciliation(sql, {
   dryRun = false,
   skipNetwork = false,
   maxHydratePins = 1000,
@@ -207,7 +124,9 @@ async function runReconciliation(sql, {
   });
   const hydratedById = new Map((hydration.hydrated_records || []).map((r) => [String(r.pin_id), r]));
 
-  const execute = async (tx) => {
+  return await runInTx(sql, async (tx) => {
+    const cookieBefore = await captureCookieVaultMd5SnapshotTx(tx);
+    const pinsBefore = await capturePreservedPinCountsTx(tx);
     const destCte = buildDestDomainCandidatesCteSql(tx);
     const velExpr = buildVelocityExprSql(tx);
 
@@ -251,6 +170,9 @@ async function runReconciliation(sql, {
         backfillAllNumericCgnIntoUmpTx(tx, { dryRun: true }),
         cleanRedundantSeoDescriptionsTx(tx, { dryRun: true })
       ]);
+      const wave4Dml = await runWave4CleanupsTx(tx, { dryRun: true });
+      const cookieAfter = await captureCookieVaultMd5SnapshotTx(tx);
+      const pinsAfter = await capturePreservedPinCountsTx(tx);
       return {
         dry_run: true,
         skip_network: skipNetwork,
@@ -266,6 +188,9 @@ async function runReconciliation(sql, {
         ump_catalog_upserted: 0,
         ump_seo_cleaned: 0,
         wnp_seo_cleaned: 0,
+        wave4_dml: wave4Dml,
+        cookie_vault_md5_parity: assertCookieVaultMd5Parity(cookieBefore, cookieAfter),
+        pin_preservation: assertPreservedPinCounts(pinsBefore, pinsAfter),
         total_mutated: 0,
         candidates: {
           destination_domain: extractCount(destRows),
@@ -277,7 +202,13 @@ async function runReconciliation(sql, {
           ump_ai_vision: aiRes.candidates?.ump_ai_vision || 0,
           ump_missing_from_cgn: umpMissing.missing_candidates || 0,
           ump_seo_redundant: seoRes.candidates?.ump_seo_redundant || 0,
-          wnp_seo_redundant: seoRes.candidates?.wnp_seo_redundant || 0
+          wnp_seo_redundant: seoRes.candidates?.wnp_seo_redundant || 0,
+          wave4_organic_search_clones: wave4Dml.organic_search_clones.pre_count,
+          wave4_null_daily_metrics: wave4Dml.null_daily_metrics.pre_count,
+          wave4_legacy_seed_prefixes: wave4Dml.graph_seeds_and_prefixes.pre_legacy_prefix_count,
+          wave4_missing_graph_seeds: wave4Dml.graph_seeds_and_prefixes.pre_missing_seeds_count,
+          wave4_stale_domain_whois: wave4Dml.stale_domain_whois.pre_count,
+          wave4_dead_creator_links: wave4Dml.dead_and_orphan_creators.pre_counts
         }
       };
     }
@@ -287,6 +218,7 @@ async function runReconciliation(sql, {
     const umpHydratedUpserted = await upsertMasterCatalogNonDestructiveTx(tx, hydration.hydrated_records, { dryRun: false });
     const umpMissingRes = await backfillAllNumericCgnIntoUmpTx(tx, { dryRun: false });
     const seoRes = await cleanRedundantSeoDescriptionsTx(tx, { dryRun: false });
+    const wave4Dml = await runWave4CleanupsTx(tx, { dryRun: false });
 
     const destRes = await tx`
       WITH candidates AS (${destCte}),
@@ -374,6 +306,11 @@ async function runReconciliation(sql, {
       SELECT COUNT(*)::int AS cnt FROM updated;
     `;
 
+    const cookieAfter = await captureCookieVaultMd5SnapshotTx(tx);
+    const cookieParity = assertCookieVaultMd5Parity(cookieBefore, cookieAfter);
+    const pinsAfter = await capturePreservedPinCountsTx(tx);
+    const pinPreservation = assertPreservedPinCounts(pinsBefore, pinsAfter);
+
     const destinationDomainReconciled = extractCount(destRes);
     const clusterSeedsBackfilled = extractCount(seedRes);
     const dailyVelocityBackfilled = extractCount(velRes);
@@ -400,6 +337,9 @@ async function runReconciliation(sql, {
       ump_catalog_upserted: umpCatalogUpserted,
       ump_seo_cleaned: seoRes.ump_seo_cleaned || 0,
       wnp_seo_cleaned: seoRes.wnp_seo_cleaned || 0,
+      wave4_dml: wave4Dml,
+      cookie_vault_md5_parity: cookieParity,
+      pin_preservation: pinPreservation,
       total_mutated:
         destinationDomainReconciled +
         clusterSeedsBackfilled +
@@ -411,11 +351,10 @@ async function runReconciliation(sql, {
         cgnHydratedBackfilled +
         umpCatalogUpserted +
         (seoRes.ump_seo_cleaned || 0) +
-        (seoRes.wnp_seo_cleaned || 0)
+        (seoRes.wnp_seo_cleaned || 0) +
+        wave4Dml.total_mutated
     };
-  };
-
-  return typeof sql.begin === 'function' ? await sql.begin(execute) : await execute(sql);
+  });
 }
 
 const isDirectExecution = process.argv[1] && import.meta.url === pathToFileURL(path.resolve(process.argv[1])).href;

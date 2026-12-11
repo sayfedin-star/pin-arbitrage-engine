@@ -40,13 +40,11 @@ export async function dispatchHuntExecution({
   const wsSettings = bundle?.wsSettings || null;
   const relatedPinsStatus = buildRelatedPinsStatus(wsSettings?.pin_graph_rules);
 
-  const isSnowball = runType === 'snowball';
   const baseOverrides = fleetOpts?.settingsOverrides ?? directOpts?.settingsOverrides ?? null;
   const preflight = await validateNewbornPreflightSurfaces(sql, {
     workspaceId,
     env,
     settingsOverrides: baseOverrides,
-    isSnowball,
     wsSettings,
     resolvedCookie: bundle?.resolvedCookie || null,
     preloadedRow: bundle ? bundle.newbornSettings : undefined

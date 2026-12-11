@@ -15,11 +15,13 @@ import { pathToFileURL } from 'node:url';
 import {
   BYTE_BUDGETS,
   DEAD_SYMBOLS,
-  byteLengthUtf8,
+  RETIRED_PULSE_WINDOWS,
+  fetchReadOnly,
   formatKiB,
   shaMatches,
   evaluateHtmlBudgetsAndSymbols,
   evaluatePulsePayload,
+  evaluateTaxonomyPayload,
   evaluateCreatorsPayload,
   evaluateDomainsPayload,
   evaluateWorkspaceSettingsPayload,
@@ -33,6 +35,8 @@ import { runInstaboxReadOnlyChecks } from './lib/verify-live-vm.mjs';
 export {
   shaMatches,
   evaluateHtmlBudgetsAndSymbols,
+  evaluatePulsePayload,
+  evaluateTaxonomyPayload,
   evaluateCreatorsPayload,
   evaluateDomainsPayload,
   evaluateWorkspaceSettingsPayload,
@@ -40,45 +44,6 @@ export {
   evaluateCookieWriteOnlyPayload,
   evaluatePgReadOnlyPayload
 };
-
-async function fetchReadOnly(
-  baseUrl,
-  pathname,
-  { apiKey, workspaceId = null, redirect = 'follow', timeoutMs = 20000, fetchImpl = globalThis.fetch } = {}
-) {
-  const url = `${baseUrl.replace(/\/+$/, '')}${pathname}`;
-  const headers = {
-    Accept: 'application/json, text/html;q=0.9, text/css;q=0.8, application/javascript;q=0.8',
-    'User-Agent': 'PAE-ReadOnly-Verifier/2.0'
-  };
-  if (apiKey) headers['x-api-key'] = apiKey;
-  if (workspaceId != null) {
-    headers['x-workspace-id'] = String(workspaceId);
-    headers.Cookie = `pae_workspace_id=${workspaceId}`;
-  }
-  const res = await fetchImpl(url, {
-    method: 'GET',
-    headers,
-    redirect,
-    signal: AbortSignal.timeout(timeoutMs)
-  });
-  const text = await res.text();
-  const bytes = byteLengthUtf8(text);
-  let json = null;
-  try {
-    json = JSON.parse(text);
-  } catch {
-    json = null;
-  }
-  return {
-    status: res.status,
-    location: res.headers.get('location') || '',
-    contentType: res.headers.get('content-type') || '',
-    bytes,
-    text,
-    json
-  };
-}
 
 export async function runLiveReadOnlyVerification(env = process.env, { fetchImpl = globalThis.fetch } = {}) {
   const baseUrl = String(env.APP_PUBLIC_URL || 'https://app.hymum.com').trim();
@@ -133,37 +98,45 @@ export async function runLiveReadOnlyVerification(env = process.env, { fetchImpl
   }
   addCheck('GET /vendor/* self-hosted UI assets (200 OK)', allVendorsOk, vendorDetails.join(', '));
 
-  // 2. /radar + /api/pulse/24h (+ 5d/7d/10d/15d) + /api/creators + /api/domains
+  // 2. /radar + /api/pulse/24h & /api/pulse/3d (200) + retired windows (400) + /api/creators + /api/domains
   const radarPage = await get('/radar');
   const radarHtmlCheck = evaluateHtmlBudgetsAndSymbols({
     path: '/radar',
     html: radarPage.text,
-    maxBytes: 300 * 1024,
-    requiredSubstrings: ['fmtSigned', '24h Pulse', 'Creator Hub', 'Domain Radar']
+    maxBytes: BYTE_BUDGETS.radarHtmlMaxBytes,
+    forbiddenSymbols: DEAD_SYMBOLS.radar,
+    requiredSubstrings: ['Rising Pins Studio', '24h', '3d']
   });
   addCheck(
-    'GET /radar HTML',
+    'GET /radar HTML (< 150 KiB & zero dead tabs)',
     radarPage.status === 200 && radarHtmlCheck.pass,
-    `HTTP ${radarPage.status}, ${radarHtmlCheck.kib}, missing=${radarHtmlCheck.missingRequired.join(',') || 'none'}`
+    `HTTP ${radarPage.status}, ${radarHtmlCheck.kib}, forbidden=${radarHtmlCheck.foundForbidden.join(',') || 'none'}, missing=${radarHtmlCheck.missingRequired.join(',') || 'none'}`
   );
 
   const pulse24h = await get('/api/pulse/24h');
   const pulse24hEval = evaluatePulsePayload(pulse24h.json, pulse24h.bytes, '24h');
   addCheck(
-    'GET /api/pulse/24h (Budget < 900 KiB)',
+    'GET /api/pulse/24h (200 OK & Budget < 900 KiB)',
     pulse24h.status === 200 && pulse24hEval.pass,
     `HTTP ${pulse24h.status}, ${pulse24hEval.kib}, samples=${pulse24hEval.sampleCount}, finiteSaves=${pulse24hEval.finiteSavesCount}, finiteVel=${pulse24hEval.finiteVelocityCount}`
   );
 
-  const windowDetails = [];
-  let allWindowsOk = true;
-  for (const win of ['5d', '7d', '10d', '15d']) {
-    const res = await get(`/api/pulse/24h?window=${win}`);
-    const ev = evaluatePulsePayload(res.json, res.bytes, win);
-    if (res.status !== 200 || !ev.pass) allWindowsOk = false;
-    windowDetails.push(`${win}:HTTP${res.status}(n=${ev.sampleCount})`);
+  const pulse3d = await get('/api/pulse/3d');
+  const pulse3dEval = evaluatePulsePayload(pulse3d.json, pulse3d.bytes, '3d');
+  addCheck(
+    'GET /api/pulse/3d (200 OK & Budget < 900 KiB)',
+    pulse3d.status === 200 && pulse3dEval.pass,
+    `HTTP ${pulse3d.status}, ${pulse3dEval.kib}, samples=${pulse3dEval.sampleCount}, finiteSaves=${pulse3dEval.finiteSavesCount}, finiteVel=${pulse3dEval.finiteVelocityCount}`
+  );
+
+  const retiredWindowDetails = [];
+  let retiredWindowsRejected = true;
+  for (const win of RETIRED_PULSE_WINDOWS) {
+    const res = await get(`/api/pulse/${win}`);
+    if (res.status !== 400) retiredWindowsRejected = false;
+    retiredWindowDetails.push(`${win}:HTTP${res.status}`);
   }
-  addCheck('GET /api/pulse/24h windows (5d/7d/10d/15d)', allWindowsOk, windowDetails.join(', '));
+  addCheck('GET /api/pulse/{5d,7d,10d,15d,30d} (Retired -> 400)', retiredWindowsRejected, retiredWindowDetails.join(', '));
 
   const creatorsRes = await get('/api/creators');
   const creatorsEval = evaluateCreatorsPayload(creatorsRes.json);
@@ -244,6 +217,15 @@ export async function runLiveReadOnlyVerification(env = process.env, { fetchImpl
     `HTTP ${campaignsIndex.status}, ${campaignsIndexCheck.kib}, forbidden=${campaignsIndexCheck.foundForbidden.join(',') || 'none'}, missing=${campaignsIndexCheck.missingRequired.join(',') || 'none'}`
   );
 
+  const inboxTargetId = targetFolderId ?? 1;
+  const inboxRedirect = await get(`/campaigns/${inboxTargetId}/inbox`, { redirect: 'manual' });
+  const expectedInboxLoc = `/campaigns/${inboxTargetId}?scope=newborn`;
+  addCheck(
+    `GET /campaigns/${inboxTargetId}/inbox (302 -> ?scope=newborn)`,
+    inboxRedirect.status === 302 && inboxRedirect.location === expectedInboxLoc,
+    `HTTP ${inboxRedirect.status}, Location=${inboxRedirect.location || 'none'} (expected ${expectedInboxLoc})`
+  );
+
   if (targetFolderId !== null) {
     const campaignDetail = await get(`/campaigns/${targetFolderId}`);
     const campaignDetailCheck = evaluateHtmlBudgetsAndSymbols({
@@ -257,6 +239,14 @@ export async function runLiveReadOnlyVerification(env = process.env, { fetchImpl
       `GET /campaigns/${targetFolderId} HTML (< 215 KiB & V6 /settings inheritance)`,
       campaignDetail.status === 200 && campaignDetailCheck.pass,
       `HTTP ${campaignDetail.status}, ${campaignDetailCheck.kib}, forbidden=${campaignDetailCheck.foundForbidden.join(',') || 'none'}, missing=${campaignDetailCheck.missingRequired.join(',') || 'none'}`
+    );
+
+    const taxRes = await get(`/api/folders/${targetFolderId}/taxonomy?surface=all`, { workspaceId: 1 });
+    const taxEval = evaluateTaxonomyPayload(taxRes.json, taxRes.bytes);
+    addCheck(
+      `GET /api/folders/${targetFolderId}/taxonomy (Budget < 150 KiB)`,
+      taxRes.status === 200 && taxEval.pass,
+      `HTTP ${taxRes.status}, ${taxEval.kib}`
     );
 
     const campaignDiscover = await get(`/campaigns/${targetFolderId}/discover`);
@@ -339,7 +329,33 @@ export async function runLiveReadOnlyVerification(env = process.env, { fetchImpl
     );
   }
 
-  // 5. V6 /creators Creator Hub HTML (200 OK), /watchlist, /settings (Zone A write-only)
+  // 5. V6 SSR Budgets (/pin/:id < 195 KiB, /keywords/:slug < 245 KiB), /creators, /watchlist, /settings
+  const pinPage = await get('/pin/123456789012');
+  const pinHtmlCheck = evaluateHtmlBudgetsAndSymbols({
+    path: '/pin/123456789012',
+    html: pinPage.text,
+    maxBytes: BYTE_BUDGETS.pinHtmlMaxBytes,
+    forbiddenSymbols: DEAD_SYMBOLS.pin
+  });
+  addCheck(
+    'GET /pin/:id HTML (< 195 KiB & zero x-html)',
+    pinPage.status === 200 && pinHtmlCheck.pass,
+    `HTTP ${pinPage.status}, ${pinHtmlCheck.kib}, forbidden=${pinHtmlCheck.foundForbidden.join(',') || 'none'}`
+  );
+
+  const kwPage = await get('/keywords/fall-decor');
+  const kwHtmlCheck = evaluateHtmlBudgetsAndSymbols({
+    path: '/keywords/fall-decor',
+    html: kwPage.text,
+    maxBytes: BYTE_BUDGETS.keywordsHtmlMaxBytes,
+    forbiddenSymbols: DEAD_SYMBOLS.keywords
+  });
+  addCheck(
+    'GET /keywords/:slug HTML (< 245 KiB & zero dead symbols)',
+    kwPage.status === 200 && kwHtmlCheck.pass,
+    `HTTP ${kwPage.status}, ${kwHtmlCheck.kib}, forbidden=${kwHtmlCheck.foundForbidden.join(',') || 'none'}`
+  );
+
   const creatorsPage = await get('/creators', { redirect: 'manual' });
   const creatorsHtmlCheck = evaluateHtmlBudgetsAndSymbols({
     path: '/creators',

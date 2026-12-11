@@ -1,8 +1,8 @@
 /**
  * src/routes/folders-tracking-routes.mjs
  *
- * Extracted Campaign Folder Tracked Pins, Pin Graph Seeds, Promoted Ads & Newborn Inbox
- * sub-routes (`< 280 LOC`). Mounted by `src/routes/folders-subroutes.mjs`.
+ * Extracted Campaign Folder Tracked Pins, Pin Graph Seeds, Promoted Ads & Manual Hunt
+ * sub-routes (`< 330 LOC`). Mounted by `src/routes/folders-subroutes.mjs`.
  */
 
 import { toSafePrimitiveString } from '../domain/normalizers.mjs';
@@ -18,11 +18,6 @@ import {
   removeCampaignPinGraphSeed
 } from '../modules/workspaces/tracking.mjs';
 import { listFolderPromotedPins } from '../modules/keywords/serp-promoted-store.mjs';
-import {
-  listFolderNewbornInbox,
-  promoteFolderNewbornInbox,
-  discardFolderNewbornInbox
-} from '../modules/newborn/inbox-service.mjs';
 import { triggerManualFolderNewbornHunt } from '../modules/newborn/rehunt-scheduler.mjs';
 import { launchManualRelatedSeedDeep } from '../modules/related-pins/seed-deep-dispatch.mjs';
 import { buildHuntOverridesFromBody } from './newborn-helpers.mjs';
@@ -38,14 +33,6 @@ const isBadPrimScalar = (v) => v !== undefined && v !== null && typeof v !== 'st
 const hasBadPrimList = (v) => v !== undefined && v !== null && (Array.isArray(v)
   ? v.some((x) => typeof x !== 'string' && typeof x !== 'number')
   : (typeof v !== 'string' && typeof v !== 'number'));
-
-function parseOptionalFiniteNum(raw) {
-  if (raw === null || raw === undefined) return null;
-  const trimmed = String(raw).trim();
-  if (trimmed === '') return null;
-  const n = Number(trimmed);
-  return Number.isFinite(n) ? n : null;
-}
 
 export function registerFolderTrackingSubroutes(app, {
   invalidateFolderCrossCaches,
@@ -284,65 +271,7 @@ export function registerFolderTrackingSubroutes(app, {
     return jsonResponse({ success: true, ...result });
   });
 
-  // 5B. Campaign Newborn Inbox: GET /api/folders/:id/newborn-inbox, POST .../promote & .../discard
-  app.get('/api/folders/:id/newborn-inbox', async (request) => {
-    const { sql, workspaceId, searchParams } = request.paeApi;
-    const own = await requireOwnedFolder(sql, request.params?.id, workspaceId);
-    if (!own.ok) return own.response;
-    const result = await listFolderNewbornInbox(sql, {
-      workspaceId,
-      folderId: own.folderId,
-      stage: searchParams.get('stage') || 'discovered',
-      minSaves: parseOptionalFiniteNum(searchParams.get('min_saves')),
-      minRepins: parseOptionalFiniteNum(searchParams.get('min_repins')),
-      maxAgeDays: parseOptionalFiniteNum(searchParams.get('max_age_days') ?? searchParams.get('max_pin_age_days')),
-      linklessOnly: searchParams.get('linkless_only') === 'true',
-      linkFilter: searchParams.get('link_filter') || 'all',
-      surface: searchParams.get('surface') || '',
-      q: searchParams.get('q') || searchParams.get('search') || '',
-      sort: searchParams.get('sort') || 'golden_score',
-      limit: Number(searchParams.get('limit') || 50),
-      offset: Number(searchParams.get('offset') || 0),
-      verifiedFolder: own.folderRow
-    });
-    return jsonResponse({ success: true, folder_id: own.folderId, workspace_id: workspaceId, ...result });
-  });
-
-  app.post('/api/folders/:id/newborn-inbox/promote', async (request) => {
-    const { sql, workspaceId } = request.paeApi;
-    const own = await requireOwnedFolder(sql, request.params?.id, workspaceId);
-    if (!own.ok) return own.response;
-    const body = await request.json().catch(() => ({}));
-    if (hasBadPrimList(body.pin_ids) || isBadPrimScalar(body.pin_id) || isBadPrimScalar(body.mode) || isBadPrimScalar(body.source)) {
-      return jsonResponse({ success: false, error: 'BAD_REQUEST', message: 'Invalid promote payload.' }, 400);
-    }
-    const pinIds = Array.isArray(body.pin_ids) ? body.pin_ids : (body.pin_id ? [body.pin_id] : []);
-    const mode = body.mode || (body.filters ? 'filter' : 'ids');
-    const result = await promoteFolderNewbornInbox(sql, {
-      workspaceId, folderId: own.folderId, mode, pinIds, filters: body.filters || {}, ...(body.source !== undefined ? { source: body.source } : {}), verifiedFolder: own.folderRow
-    });
-    await bustFolderTrackingCaches(workspaceId, own.folderId);
-    return jsonResponse({ success: true, folder_id: own.folderId, workspace_id: workspaceId, ...result });
-  });
-
-  app.post('/api/folders/:id/newborn-inbox/discard', async (request) => {
-    const { sql, workspaceId } = request.paeApi;
-    const own = await requireOwnedFolder(sql, request.params?.id, workspaceId);
-    if (!own.ok) return own.response;
-    const body = await request.json().catch(() => ({}));
-    if (hasBadPrimList(body.pin_ids) || isBadPrimScalar(body.pin_id) || isBadPrimScalar(body.mode)) {
-      return jsonResponse({ success: false, error: 'BAD_REQUEST', message: 'Invalid discard payload.' }, 400);
-    }
-    const pinIds = Array.isArray(body.pin_ids) ? body.pin_ids : (body.pin_id ? [body.pin_id] : []);
-    const mode = body.mode || (body.filters ? 'filter' : 'ids');
-    const result = await discardFolderNewbornInbox(sql, {
-      workspaceId, folderId: own.folderId, mode, pinIds, filters: body.filters || {}, verifiedFolder: own.folderRow
-    });
-    await bustFolderTrackingCaches(workspaceId, own.folderId);
-    return jsonResponse({ success: true, folder_id: own.folderId, workspace_id: workspaceId, ...result });
-  });
-
-  // 5C. Manual Campaign "Hunt Newborn Now": POST /api/folders/:id/newborn-hunt
+  // 5B. Manual Campaign "Hunt Newborn Now": POST /api/folders/:id/newborn-hunt
   app.post('/api/folders/:id/newborn-hunt', async (request) => {
     const { sql, workspaceId, env, ctx } = request.paeApi;
     const own = await requireOwnedFolder(sql, request.params?.id, workspaceId);
@@ -353,7 +282,7 @@ export function registerFolderTrackingSubroutes(app, {
       : (typeof body?.keywords === 'string'
         ? body.keywords.split(/[\n,;]+/).map((s) => s.trim()).filter(Boolean)
         : null);
-    const settingsOverrides = buildHuntOverridesFromBody(body, { isSnowball: false });
+    const settingsOverrides = buildHuntOverridesFromBody(body);
     try {
       const result = await triggerManualFolderNewbornHunt(sql, {
         env,

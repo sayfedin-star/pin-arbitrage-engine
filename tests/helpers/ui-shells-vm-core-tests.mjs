@@ -267,12 +267,12 @@ export async function runCoreShellAndPaletteVmTests() {
   assert.equal(autocompleteCalls, 2);
   assert.equal(palette._cmdCache.has('2:cranberry'), true);
 
-  // 3. radar
+  // 3. radar (V6 Rising Pins Studio: strictly 24h & 3d windows, pulseGate race cancellation)
   const radarHtml = getRadarPageHtml('pulse', '42');
-  assert.ok(radarHtml.includes('scopedFolderId') && radarHtml.includes("'30d'"));
+  assert.ok(radarHtml.includes('scopedFolderId') && radarHtml.includes("'3d'") && !radarHtml.includes("'30d'"));
   const radarUrls = [];
-  let resolveSlowCreators = null;
-  let creatorsCalls = 0;
+  let resolveSlowPulse = null;
+  let pulseCalls = 0;
   const radarWin = {
     __PAE_PAGE_DATA__: { initialTab: 'pulse', folderId: '42' },
     PAE: shellWin.PAE,
@@ -280,16 +280,19 @@ export async function runCoreShellAndPaletteVmTests() {
     apiFetch: async (url) => {
       const u = String(url);
       radarUrls.push(u);
-      if (u.startsWith('/api/creators')) {
-        creatorsCalls += 1;
-        if (creatorsCalls === 1) {
-          return await new Promise((resolve) => {
-            resolveSlowCreators = () => resolve(new Response(JSON.stringify({ creators: [{ id: 1, username: 'stale_creator' }], overview: { total_scoped_creators: 1 } }), { status: 200, headers: { 'content-type': 'application/json' } }));
-          });
-        }
-        return new Response(JSON.stringify({ creators: [{ id: 2, username: 'fresh_creator' }], overview: { total_scoped_creators: 1 } }), { status: 200, headers: { 'content-type': 'application/json' } });
+      pulseCalls += 1;
+      if (pulseCalls === 2) {
+        return await new Promise((resolve) => {
+          resolveSlowPulse = () => resolve(new Response(JSON.stringify({
+            breakout_pins: [{ pin_id: '900000000001', title: 'Stale Pin', save_count: 10 }],
+            kpis: {}
+          }), { status: 200, headers: { 'content-type': 'application/json' } }));
+        });
       }
-      return new Response(JSON.stringify({ breakout_pins: [], kpis: {} }), { status: 200, headers: { 'content-type': 'application/json' } });
+      return new Response(JSON.stringify({
+        breakout_pins: [{ pin_id: '900000000002', title: 'Fresh Pin', save_count: 99 }],
+        kpis: {}
+      }), { status: 200, headers: { 'content-type': 'application/json' } });
     }
   };
   const radarCtx = { window: radarWin, globalThis: radarWin, document: { documentElement: { classList: { contains: () => false } } }, localStorage: { getItem: () => null }, setTimeout, clearTimeout };
@@ -297,15 +300,14 @@ export async function runCoreShellAndPaletteVmTests() {
   vm.runInContext(getClientJsAsset('radar').code, radarCtx);
   const radarApp = radarWin.radarApp();
   radarApp.$nextTick = () => {};
-  radarApp.timeframe = '30d';
+  radarApp.timeframe = '3d';
   await radarApp.loadPulse();
-  assert.ok(radarUrls.some((u) => u.includes('window=30d') && u.includes('folder_id=42')));
-  const firstCreators = radarApp.loadCreators();
-  await radarApp.loadCreators();
-  resolveSlowCreators();
-  await firstCreators;
-  assert.equal(radarApp.creators[0]?.username, 'fresh_creator');
-  assert.ok(radarUrls.some((u) => u.includes('/api/creators') && u.includes('folder_id=42')));
+  assert.ok(radarUrls.some((u) => u.includes('/api/pulse/3d') && u.includes('folder_id=42')));
+  const slowPulse = radarApp.loadPulse();
+  await radarApp.loadPulse();
+  resolveSlowPulse();
+  await slowPulse;
+  assert.equal(radarApp.pulsePins[0]?.pin_id, '900000000002');
 
   // 4. dashboard
   const dashHtml = getDashboardHtml();

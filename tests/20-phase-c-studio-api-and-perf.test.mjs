@@ -382,12 +382,13 @@ describe('20. Phase C — Hot-Endpoint SQL Collapses & Fastify v5 Schemas', () =
     const folderQuery = folderSql.calls.find((c) => /dead_owned_creator_handles/i.test(c.sql));
     assert.ok(folderQuery && /LOWER\(TRIM\(BOTH FROM REPLACE\(COALESCE\(cp\.username, ''\), '@', ''\)\)\) IN \(SELECT creator_key FROM folder_pins/i.test(folderQuery.sql), 'dead_owned_creator_handles must scope strictly to normalized folder_pins handles');
 
-    // listNewbornCandidates bounded LATERAL anchor replacing 4N correlated subqueries
+    // listNewbornCandidates bounded Wave-1 workspace-velocity-sql One-Time Filter LATERAL
     const nbSql = createMockSql(() => []);
     await listNewbornCandidates(nbSql, { workspace_id: 2 });
-    const nbCall = nbSql.calls.find((c) => /FROM workspace_newborn_pins wnp/i.test(c.sql) && /pdm_anchor/i.test(c.sql));
-    assert.ok(nbCall && /LEFT JOIN LATERAL/i.test(nbCall.sql) && /LIMIT 2/i.test(nbCall.sql), 'listNewbornCandidates must use single bounded LEFT JOIN LATERAL (... LIMIT 2)');
-    assert.equal((nbCall.sql.match(/FROM pins_daily_metrics/gi) || []).length, 1, 'listNewbornCandidates must scan pins_daily_metrics ONCE per pin via LATERAL, not 4x');
+    const nbCall = nbSql.calls.find((c) => /FROM workspace_newborn_pins wnp/i.test(c.sql) && /ws_nb_anchors/i.test(c.sql));
+    assert.ok(nbCall && /LEFT JOIN LATERAL/i.test(nbCall.sql) && /LIMIT 2/i.test(nbCall.sql), 'listNewbornCandidates must use bounded LEFT JOIN LATERAL (... LIMIT 2)');
+    assert.match(nbCall.sql, /ws_gate\.needs_ws_escalation/i, 'listNewbornCandidates must gate pins_daily_metrics with One-Time Filter');
+    assert.match(nbCall.sql, /ws_vel\.daily_save_velocity/i, 'listNewbornCandidates must project Wave-1 workspace-anchored velocity');
   });
 });
 

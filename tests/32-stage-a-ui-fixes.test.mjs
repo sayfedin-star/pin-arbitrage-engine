@@ -34,32 +34,11 @@ const cmdCode = getClientJsAsset('command-palette').code;
 const bundles = { folders: getClientJsAsset('folders').code, newborn: getClientJsAsset('newborn').code, keywords: getClientJsAsset('keywords').code, radar: getClientJsAsset('radar').code };
 const makeRig = (key, factoryExpr, pathname, extra = {}) => instantiateStudioWithShell({ shellCode: PAE_SHELL_TEXT, cmdCode, studioCode: bundles[key], factoryExpr, pathname, ...extra });
 
-describe('32. Stage A UI Fixes — F-02 Boards Surface & F-03 Inbox Debounce + Request Gate', () => {
-  it('F-02 UI: sends surface=boards from Campaign Inbox and /discover Results and keeps board_feed + board_more_ideas pins', async () => {
-    const inboxUrls = [];
-    const fApp = makeRig('folders', "foldersApp('42', 'inbox')", '/campaigns/42/inbox', {
-      fetchImpl: async (url) => {
-        inboxUrls.push(String(url));
-        return okJson({
-          success: true,
-          total: 2,
-          counts: { discovered: 2, watchlist: 0, promoted: 0, discarded: 0 },
-          items: [
-            { pin_id: '101', first_surface: 'board_feed', discovered_surfaces: ['board_feed'], title: 'Board Feed' },
-            { pin_id: '102', first_surface: 'board_more_ideas', discovered_surfaces: ['board_more_ideas'], title: 'Board Ideas' }
-          ]
-        });
-      }
-    }).appInstance;
-
-    assert.equal(fApp.resolveInboxServerSurfaceParam('boards'), 'boards');
-    fApp.inboxFilters.surface = 'boards';
-    assert.equal(fApp.buildInboxFilterPayload().surface, 'boards');
-
-    await fApp.loadNewbornInbox(true);
-    assert.ok(inboxUrls.some((u) => u.includes('surface=boards')));
-    assert.equal(inboxUrls.some((u) => u.includes('surface=fresh_boards')), false);
-    assert.deepEqual(Array.from(fApp.getVisibleInboxItems(), (i) => i.pin_id), ['101', '102']);
+describe('32. Stage A UI Fixes — F-02 Boards Surface & F-03 Unified Campaign Crossover Hygiene', () => {
+  it('F-02 UI: sends surface=boards from /discover Results and keeps retired standalone inbox handlers removed from foldersApp', async () => {
+    const fApp = makeRig('folders', "foldersApp('42', 'crossover')", '/campaigns/42').appInstance;
+    assert.equal(typeof fApp.loadNewbornInbox, 'undefined', 'Retired loadNewbornInbox must stay removed in V6');
+    assert.equal(typeof fApp.resolveInboxServerSurfaceParam, 'undefined', 'Retired inbox surface helper must stay removed in V6');
 
     const discoverHtml = getNewbornPageHtml('', 'results');
     assert.ok(discoverHtml.includes('<option value="boards">Boards</option>'));
@@ -78,39 +57,11 @@ describe('32. Stage A UI Fixes — F-02 Boards Surface & F-03 Inbox Debounce + R
     assert.equal(nbApp.formatSurfaceLabel('boards'), 'Boards');
   });
 
-  it('F-03: fixes Inbox search debounce binding, drops redundant crossover @input, and discards stale loadNewbornInbox responses', async () => {
-    const inboxHtml = getCampaignFoldersPageHtml('42', 'inbox');
-    assert.ok(inboxHtml.includes('id="inbox-filter-search" type="search" x-model="inboxFilters.q" @input.debounce.250ms="loadNewbornInbox(true)"'));
-    assert.equal(inboxHtml.includes('x-model.debounce.250ms="inboxFilters.q"'), false);
-    assert.equal(getCampaignFoldersPageHtml('42', 'crossover').includes('x-model.debounce.150ms="searchQuery" @input="currentPage = 1"'), false);
-
-    const [d1, d2] = [createDeferred(), createDeferred()];
-    const signals = [];
-    let n = 0;
-    const app = makeRig('folders', "foldersApp('42', 'inbox')", '/campaigns/42/inbox', {
-      fetchImpl: async (_url, opts = {}) => { signals.push(opts.signal); n += 1; return n === 1 ? d1.promise : d2.promise; }
-    }).appInstance;
-
-    app.inboxFilters.q = 'pasta';
-    const p1 = app.loadNewbornInbox(true);
-    app.inboxFilters.q = 'salad';
-    const p2 = app.loadNewbornInbox(true);
-
-    assert.equal(signals[0]?.aborted, true, 'Superseded inbox fetch signal must abort');
-    assert.equal(signals[1]?.aborted, false);
-
-    // Stale req 1 resolves while req 2 is pending -> must NOT clear inboxLoading or write stale rows
-    d1.resolve(okJson({ success: true, total: 99, counts: { discovered: 99, watchlist: 0, promoted: 0, discarded: 0 }, items: [{ pin_id: 'stale-1' }] }));
-    await p1;
-    assert.equal(app.inboxLoading, true);
-    assert.deepEqual(Array.from(app.inboxItems), []);
-
-    d2.resolve(okJson({ success: true, total: 1, counts: { discovered: 1, watchlist: 0, promoted: 0, discarded: 0 }, items: [{ pin_id: 'fresh-2' }] }));
-    await p2;
-    assert.equal(app.inboxLoading, false);
-    assert.equal(app.inboxTotal, 1);
-    assert.equal(app.inboxCounts.discovered, 1);
-    assert.deepEqual(Array.from(app.inboxItems, (i) => i.pin_id), ['fresh-2']);
+  it('F-03: drops redundant crossover @input and keeps retired inbox markup absent from Campaign Pins Studio', async () => {
+    const crossoverHtml = getCampaignFoldersPageHtml('42', 'crossover');
+    assert.equal(crossoverHtml.includes('id="inbox-filter-search"'), false, 'Retired standalone inbox filter must not render');
+    assert.equal(crossoverHtml.includes('x-model.debounce.150ms="searchQuery" @input="currentPage = 1"'), false);
+    assert.equal(crossoverHtml.includes('newborn-inbox'), false, 'Retired newborn-inbox endpoint must not appear in Campaign SSR');
   });
 });
 
@@ -348,72 +299,54 @@ describe('32. Stage A UI Fixes — F-06 All 7 Gated Async Flows & F-08 Promoted 
   });
 });
 
-describe('32. Stage A UI Fixes — F-07 Radar Per-Source Errors & domainsGate + F-09 Guarded Thumbnails', () => {
-  it('F-07: preserves domains error across concurrent loadPulse success, clears pulse error on retry, handles creators success:false, and gates loadDomains', async () => {
-    const pulseDef = createDeferred();
-    let pulseMode = 'deferred';
-    let domainsMode = 'fail500';
-    let creatorsMode = 'ok';
-    const domainDefs = [];
-    const domainSignals = [];
+describe('32. Stage A UI Fixes — F-07 Radar Pulse Error Recovery & pulseGate + F-09 Guarded Thumbnails', () => {
+  it('F-07: fires strictly 1 /api/pulse/24h call on loadAll, clears pulse errors on retry, and gates concurrent loadPulse requests', async () => {
+    let pulseMode = 'fail500';
+    const pulseDefs = [];
+    const pulseSignals = [];
+    const requestedUrls = [];
 
     const app = makeRig('radar', 'window.radarApp()', '/radar', {
       pageData: { initialTab: 'pulse', folderId: '' },
       fetchImpl: async (url, opts = {}) => {
         const u = String(url);
-        if (u.startsWith('/api/pulse/24h')) {
-          if (pulseMode === 'deferred') return pulseDef.promise;
-          if (pulseMode === 'fail') return okJson({ success: false, message: 'Pulse timed out' });
-          return okJson({ success: true, breakout_pins: [{ pin_id: '901' }], kpis: {} });
-        }
-        if (u.startsWith('/api/creators')) {
-          return creatorsMode === 'fail' ? okJson({ success: false, message: 'Creators unavailable' }) : okJson({ success: true, creators: [], overview: {} });
-        }
-        if (u.startsWith('/api/domains')) {
-          domainSignals.push(opts.signal);
-          if (domainsMode === 'fail500') return okJson({ success: false, error: 'DB_ERR' }, 500);
-          if (domainsMode === 'deferred') { const d = createDeferred(); domainDefs.push(d); return d.promise; }
-          return okJson({ success: true, domains: [{ domain: 'clean.example', total_pins: 5 }], overview: { total_domains: 1, total_pins: 5 } });
-        }
-        return okJson({ success: true, items: [] });
+        requestedUrls.push(u);
+        pulseSignals.push(opts.signal);
+        if (pulseMode === 'fail500') return okJson({ success: false, error: 'DB_ERR', message: 'Pulse HTTP 500' }, 500);
+        if (pulseMode === 'fail') return okJson({ success: false, message: 'Pulse timed out' });
+        if (pulseMode === 'deferred') { const d = createDeferred(); pulseDefs.push(d); return d.promise; }
+        return okJson({ success: true, breakout_pins: [{ pin_id: '901', title: 'Fresh Pin' }], kpis: {} });
       }
     }).appInstance;
 
-    const allP = app.loadAll();
-    await new Promise((r) => setTimeout(r, 15));
-    assert.match(app.errors.domains, /HTTP 500/);
-    pulseDef.resolve(okJson({ success: true, breakout_pins: [], kpis: {} }));
-    await allP;
-    assert.equal(app.errors.pulse, '');
-    assert.equal(app.errorMessage, app.errors.domains, 'loadPulse success must preserve domains error');
-    domainsMode = 'ok'; await app.loadDomains(); assert.equal(app.errorMessage, '');
+    await app.loadAll();
+    assert.deepEqual(requestedUrls, ['/api/pulse/24h'], 'V6 Rising Pins Studio loadAll must fire strictly 1 /api/pulse/24h call');
+    assert.match(app.errors.pulse, /500|Pulse/i);
+    assert.equal(app.errorMessage, app.errors.pulse);
     pulseMode = 'fail'; await app.loadPulse(); assert.equal(app.errorMessage, 'Pulse timed out');
     pulseMode = 'ok'; await app.loadPulse(); assert.equal(app.errorMessage, '');
-    creatorsMode = 'fail'; await app.loadCreators(); assert.equal(app.errors.creators, 'Creators unavailable'); assert.equal(app.errorMessage, 'Creators unavailable');
-    creatorsMode = 'ok'; await app.loadCreators(); assert.equal(app.errorMessage, '');
-    domainsMode = 'deferred';
-    const [d1, d2] = [app.loadDomains(), app.loadDomains()];
-    assert.equal(domainSignals.at(-2)?.aborted, true);
-    domainDefs[1].resolve(okJson({ success: true, domains: [{ domain: 'fresh.example', total_pins: 8 }], overview: { total_domains: 1, total_pins: 8 } }));
-    await d2;
-    domainDefs[0].resolve(okJson({ success: true, domains: [{ domain: 'stale.example', total_pins: 99 }], overview: { total_domains: 9, total_pins: 99 } }));
-    await d1;
-    assert.deepEqual(Array.from(app.domains, (d) => d.domain), ['fresh.example']);
+    assert.equal(app.pulsePins.length, 1);
+
+    pulseMode = 'deferred';
+    const [p1, p2] = [app.loadPulse(), app.loadPulse()];
+    assert.equal(pulseSignals.at(-2)?.aborted, true, 'Superseded loadPulse signal must abort');
+    pulseDefs[1].resolve(okJson({ success: true, breakout_pins: [{ pin_id: '902', title: 'Latest' }], kpis: {} }));
+    await p2;
+    pulseDefs[0].resolve(okJson({ success: true, breakout_pins: [{ pin_id: '999', title: 'Stale' }], kpis: {} }));
+    await p1;
+    assert.deepEqual(Array.from(app.pulsePins, (p) => p.pin_id), ['902']);
   });
 
-  it('F-09: eliminates all unguarded <img :src="safeUrl(...)"> tags across inbox, crossover, taxonomy, keywords & radar and passes Alpine VM template bindings', () => {
-    const inboxHtml = getCampaignFoldersPageHtml('42', 'inbox');
+  it('F-09: eliminates all unguarded <img :src="safeUrl(...)"> tags across crossover, taxonomy, keywords & radar and passes Alpine VM template bindings', () => {
     const crossoverHtml = getCampaignFoldersPageHtml('42', 'crossover');
     const taxonomyHtml = getCampaignFoldersPageHtml('42', 'taxonomy');
     const keywordsHtml = getKeywordsPageHtml('boho-lamp', '', '42');
     const radarHtml = getRadarPageHtml('pulse', '42');
 
-    assert.equal(inboxHtml.includes(':src="safeUrl(item.image_url'), false);
-    assert.ok(inboxHtml.includes('<template x-if="safeImg(item.image_url)">'));
     assert.equal(crossoverHtml.includes(':src="safeUrl(sp.image_url'), false);
     assert.ok(crossoverHtml.includes('<template x-if="safeImg(sp.image_url)">'));
     assert.equal(taxonomyHtml.includes(':src="safeUrl('), false);
-    assert.ok(taxonomyHtml.includes('<template x-if="sharedMatrixPinThumbUrl(pin)">'));
+    assert.ok(taxonomyHtml.includes('<template x-if="taxStudioPinThumb(pin)">'));
     assert.equal(keywordsHtml.includes(':src="safeUrl(hoverPreview.src)'), false);
     assert.ok(keywordsHtml.includes('<template x-if="hoverPreview.open && safeImg(hoverPreview.src)">'));
 
@@ -423,7 +356,7 @@ describe('32. Stage A UI Fixes — F-07 Radar Per-Source Errors & domainsGate + 
     for (const app of [fRig.appInstance, kRig.appInstance]) {
       assert.deepEqual([app.safeImg(''), app.safeImg(null), app.safeImg('javascript:alert(1)'), app.safeImg('https://i.pinimg.com/736x/a.jpg')], ['', '', '', 'https://i.pinimg.com/736x/a.jpg']);
     }
-    for (const [label, html, rig] of [['stage-a folders crossover', crossoverHtml, fRig], ['stage-a folders inbox', inboxHtml, fRig], ['stage-a keywords studio', keywordsHtml, kRig], ['stage-a radar', radarHtml, rRig]]) {
+    for (const [label, html, rig] of [['stage-a folders crossover', crossoverHtml, fRig], ['stage-a keywords studio', keywordsHtml, kRig], ['stage-a radar', radarHtml, rRig]]) {
       assertAlpineTemplateBindings({ html, appInstance: rig.appInstance, win: rig.win, doc: rig.doc, storage: rig.storage, extraScopes: [rig.wsSwitcherApp, rig.cmdPaletteApp], label });
     }
   });
