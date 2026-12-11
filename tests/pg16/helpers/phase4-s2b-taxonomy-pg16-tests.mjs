@@ -160,7 +160,7 @@ export async function runPg16Phase4S2bTaxonomyTests(sql) {
     ON CONFLICT (seed_pin_id, candidate_pin_id) DO NOTHING;
   `;
 
-  // Manually tracked search pin (NOT on Active SERP): must count in `all` without inflating `active_serp` & badge as 'Tracked'
+  // Legacy search-source tracked-only pin (NOT on SERP): must NOT create a phantom 'tracked' bucket in V6 Taxonomy Studio
   await sql`
     INSERT INTO public.campaign_tracked_pins (folder_id, workspace_id, pin_id, source_type, is_active, added_at)
     VALUES (${f1.id}, 1, ${pinTrackedSearchOnly}, 'search', TRUE, NOW() - INTERVAL '4 days')
@@ -189,42 +189,42 @@ export async function runPg16Phase4S2bTaxonomyTests(sql) {
     ON CONFLICT (cache_kind, country, filter_key) DO UPDATE SET payload = EXCLUDED.payload, updated_at = NOW();
   `;
 
-  // 1. Real PG16 6-Surface Campaign Taxonomy Intelligence + WS1/WS2 isolation
+  // 1. Real PG16 V6 6-Surface Campaign Taxonomy Intelligence + WS1/WS2 isolation (0 phantom 'tracked' bucket)
   const taxAll = await getCampaignTaxonomyIntelligence(sql, f1.id, { workspaceId: 1, surface: 'all' });
   assert.equal(taxAll.success, true);
-  assert.equal(taxAll.surface_counts.all, 6, 'All surface must include 5 surface pins + 1 tracked-only search pin');
-  assert.equal(taxAll.surface_counts.active_serp, 2, 'Tracked search pin must NOT inflate surface_counts.active_serp');
-  assert.equal(taxAll.surface_counts.vault, 1);
+  assert.equal(taxAll.surface_counts.all, 5, 'V6 All surface must strictly equal deduplicated union of 5 canonical surfaces (0 phantom tracked bucket)');
+  assert.equal(taxAll.surface_counts.organic_serp, 3, 'Organic SERP must include 2 active + 1 displaced vault without tracked-only search inflation');
   assert.equal(taxAll.surface_counts.newborn, 1, 'Newborn surface must include folder_id IS NULL match via source_keyword_id');
   assert.equal(taxAll.surface_counts.related, 1, 'Related surface must include crawled graph seed candidate');
-  assert.equal(taxAll.surface_counts.keywords_pivots, 3, 'kw_pivot_cnt must deduplicate overlapping tracked_keywords + keyword_expansions slugs');
+  assert.equal(taxAll.surface_counts.creators, 0);
+  assert.equal(taxAll.surface_counts.promoted_ads, 0);
   assert.equal(taxAll.explorer.rows.some((r) => r.slug === 'ws2-secret-tag'), false, 'WS1 taxonomy must never leak WS2 pins');
+  assert.equal(taxAll.explorer.rows.some((r) => r.slug === 'tracked-search-tag'), false, 'Phantom tracked search bucket must be excluded from V6 Taxonomy Studio');
+  assert.equal(new Set(taxAll.explorer.rows.map((r) => r.slug)).size, taxAll.explorer.rows.length, 'explorer.rows must emit strictly unique slugs');
   const spmRow = taxAll.explorer.rows.find((r) => r.slug === 'sheet-pan-meals');
   assert.ok(spmRow && spmRow.search_volume === 280000 && spmRow.category_tree === 'Food > Dinner > Sheet Pan');
-  assert.ok(taxAll.matrix.pairs.some((p) => p.slugs.includes('sheet-pan-meals') && p.slugs.includes('weeknight-dinner')));
+  assert.ok(taxAll.tabs.cross_surface_matrix.pairs.some((p) => p.slugs.includes('sheet-pan-meals') && p.slugs.includes('weeknight-dinner')));
 
-  for (const [surf, expectedSlug] of [
-    ['active_serp', 'healthy-chicken'],
-    ['vault', 'baked-salmon'],
-    ['newborn', 'newborn-dinner'],
-    ['related', 'related-skillet'],
-    ['keywords_pivots', 's2b-sheet-pan-dinner']
+  const taxNoRel = await getCampaignTaxonomyIntelligence(sql, f1.id, { workspaceId: 1, surface: 'all', includeRelated: false });
+  assert.deepEqual([taxNoRel.include_related, taxNoRel.surface_counts.all, taxNoRel.surface_counts.related], [false, 4, 0]);
+  assert.equal(taxNoRel.explorer.rows.some((r) => r.slug === 'related-skillet'), false, 'includeRelated=false must exclude Related surface annotations');
+
+  for (const [surf, expectedSlugs] of [
+    ['organic_serp', ['healthy-chicken', 'baked-salmon']],
+    ['newborn', ['newborn-dinner']],
+    ['related', ['related-skillet']]
   ]) {
     const sRes = await getCampaignTaxonomyIntelligence(sql, f1.id, { workspaceId: 1, surface: surf });
-    assert.ok(sRes.explorer.rows.some((r) => r.slug === expectedSlug), `Surface ${surf} must contain ${expectedSlug}`);
-    if (surf === 'active_serp') {
-      assert.equal(sRes.explorer.rows.some((r) => r.slug === 'tracked-search-tag'), false, 'Tracked-only search pin must not appear on active_serp');
+    for (const expectedSlug of expectedSlugs) {
+      assert.ok(sRes.explorer.rows.some((r) => r.slug === expectedSlug), `Surface ${surf} must contain ${expectedSlug}`);
     }
-    if (surf === 'keywords_pivots') {
-      assert.equal(sRes.explorer.total, sRes.surface_counts.keywords_pivots, 'keywords_pivots count must match deduplicated explorer.total 1:1');
-      assert.equal(new Set(sRes.explorer.rows.map((r) => r.slug)).size, sRes.explorer.rows.length, 'keywords_pivots must emit strictly unique slugs');
-      const overlap = sRes.explorer.rows.find((r) => r.slug === 's2b-sheet-pan-dinner');
-      assert.deepEqual([overlap?.key, overlap?.source_type, overlap?.is_tracked_keyword], ['kwp:s2b-sheet-pan-dinner', 'tracked_keyword', true]);
+    if (surf === 'organic_serp') {
+      assert.equal(sRes.explorer.rows.some((r) => r.slug === 'tracked-search-tag'), false, 'Tracked-only search pin must not appear on organic_serp');
     }
   }
   await assert.rejects(() => getCampaignTaxonomyIntelligence(sql, f1.id, { workspaceId: ws2.id }), (e) => e.status === 404);
 
-  // 2. Real PG16 Lazy Matching Pins Inspector (`getCampaignTaxonomyPins`) + Tracked badge verification
+  // 2. Real PG16 Lazy Matching Pins Inspector (`getCampaignTaxonomyPins`) + phantom-tracked exclusion & surface badges
   const matchedPair = await getCampaignTaxonomyPins(sql, f1.id, {
     workspaceId: 1, surface: 'all', tags: ['Sheet Pan Meals', 'Weeknight Dinner'], mode: 'all'
   });
@@ -233,9 +233,11 @@ export async function runPg16Phase4S2bTaxonomyTests(sql) {
   const trackedOnlyPinRes = await getCampaignTaxonomyPins(sql, f1.id, {
     workspaceId: 1, surface: 'all', tags: ['Tracked Search Tag'], mode: 'all'
   });
-  assert.equal(trackedOnlyPinRes.pins.length, 1);
-  assert.equal(trackedOnlyPinRes.pins[0].pin_id, pinTrackedSearchOnly);
-  assert.equal(trackedOnlyPinRes.pins[0].surface_badge, 'Tracked');
+  assert.equal(trackedOnlyPinRes.pins.length, 0, 'Phantom tracked search pin must not leak into V6 Taxonomy pins inspector');
+  const relPinRes = await getCampaignTaxonomyPins(sql, f1.id, {
+    workspaceId: 1, surface: 'related', tags: ['Related Skillet'], mode: 'all'
+  });
+  assert.deepEqual([relPinRes.pins.length, relPinRes.pins[0]?.pin_id, relPinRes.pins[0]?.surface_badge], [1, pinRelatedCand, 'Related']);
 
   // 3. Real PG16 Promoted Ads `has_dossier` telemetry & WS1/WS2 isolation
   await persistSerpPromotedPinsTx(sql, {
@@ -351,8 +353,8 @@ export async function runPg16Phase4S2bTaxonomyTests(sql) {
   assert.equal(lunchBranch.pin_count, 1, 'Shared Day-1 pin across 2 tags must set-deduplicate to 1');
   assert.equal(lunchBranch.velocity_sum, null, 'Day-1 pin must emit honest null branch velocity (never 0)');
   assert.deepEqual(
-    [taxF2.taxonomy_hierarchy.standalone.key, taxF2.taxonomy_hierarchy.standalone.annotation_count, taxF2.taxonomy_hierarchy.standalone.pin_count, taxF2.taxonomy_hierarchy.standalone.velocity_sum],
-    ['__standalone__', 1, 1, null]
+    [taxF2.tabs.hierarchy_tree.standalone.key, taxF2.tabs.hierarchy_tree.standalone.term_count, taxF2.tabs.hierarchy_tree.standalone.pin_count, taxF2.tabs.hierarchy_tree.standalone.velocity_sum],
+    ['__standalone__', 1, 1, undefined]
   );
 
   const treePins = await getCampaignTaxonomyPins(sql, f2.id, { workspaceId: ws2.id, surface: 'all', tree: 'Food > Meal Planning' });
