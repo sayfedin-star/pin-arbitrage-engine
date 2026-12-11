@@ -8,7 +8,7 @@
 
 import { clampSerpTopN } from '../../lib/validators.mjs';
 import { createHttpError } from '../../http/security-and-response.mjs';
-import { runInTx, runInSavepoint, jsonbParam } from '../../db/client.mjs';
+import { runInTx, runInSavepoint } from '../../db/client.mjs';
 import { decodeHtmlEntities } from '../../domain/normalizers.mjs';
 import { sanitizeHttpUrl, sanitizePopularPinsWire, sanitizeWireMetadata } from '../../domain/wire-sanitizer.mjs';
 import {
@@ -19,8 +19,13 @@ import {
 } from '../workspaces/context.mjs';
 import { parseStrictPositiveInt } from '../workspaces/entity-lifecycle.mjs';
 import { initializeFolderKeywordNewbornScheduleTx } from '../newborn/cadence-store.mjs';
+import {
+  DEFAULT_SERP_QUOTA,
+  projectSafeSharedKeyword,
+  batchRegisterKeywords
+} from './keyword-batch-registration.mjs';
 
-const DEFAULT_SERP_QUOTA = 25;
+export { batchRegisterKeywords };
 
 export function sanitizeKeywordRowWire(row) {
   if (!row || typeof row !== 'object') return row;
@@ -46,15 +51,6 @@ export function sanitizeKeywordRowWire(row) {
     out.seo_breadcrumbs = sanitizeWireMetadata({ seo_breadcrumbs: out.seo_breadcrumbs }, { parseJson: false }).seo_breadcrumbs;
   }
   return out;
-}
-
-function projectSafeSharedKeyword(row) {
-  return {
-    id: row.id,
-    keyword: row.keyword,
-    canonical_keyword: row.canonical_keyword || null,
-    category: row.category || 'General'
-  };
 }
 
 async function resolveFolderForKeyword(sql, wid, rawFolderId, { autoLinkDefaultFolder = false } = {}) {
@@ -195,201 +191,6 @@ export async function addKeyword(sql, {
   return await runInTx(sql, (tx) => upsertOrLinkKeyword(tx, {
     cleanKeyword, category: cleanCategory, kfiSerpTopN, wid, targetFolderId
   }));
-}
-
-/**
- * Batched workspace-scoped keyword registration (`1..500` keywords in ~4 PG statements inside
- * a single `runInTx` transaction), stamping workspace-isolated `intake_batch_id` metadata
- * Zero-DDL inside `workspace_keywords.metadata` and optional `tracked_keywords.metadata`.
- */
-export async function batchRegisterKeywords(sql, {
-  keywords = [],
-  category = 'General',
-  target_pin_count = null,
-  serp_top_n = null,
-  workspaceId = null,
-  folderId = null,
-  intakeBatchId = null,
-  intakeBatchMeta = null,
-  trackedIntakePatch = null,
-  verifiedFolder = null
-} = {}) {
-  const wid = parsePositiveWorkspaceId(workspaceId) || DEFAULT_WORKSPACE_ID;
-  const cleanCategory = (typeof category === 'string' && category.trim()) ? category.trim() : 'General';
-  const cleanTerms = Array.from(new Set(
-    (Array.isArray(keywords) ? keywords : [keywords])
-      .map((k) => String(k || '').replace(/\s+/g, ' ').trim().toLowerCase())
-      .filter((k) => k.length >= 2)
-  )).sort((a, b) => a.localeCompare(b));
-  if (cleanTerms.length === 0) return [];
-
-  let targetFolderId = null;
-  if (folderId !== null && folderId !== undefined && folderId !== '') {
-    const parsedFid = parseStrictPositiveInt(folderId);
-    if (!parsedFid) throw createHttpError(400, 'Valid positive integer folder_id is required.', { code: 'BAD_REQUEST' });
-    if (verifiedFolder && Number(verifiedFolder.id) === parsedFid && Number(verifiedFolder.workspace_id) === wid) {
-      targetFolderId = parsedFid;
-    } else {
-      const folderRow = await assertFolderInWorkspace(sql, parsedFid, wid);
-      targetFolderId = Number(folderRow.id);
-    }
-  }
-
-  const rawPins = serp_top_n ?? target_pin_count;
-  const kfiSerpTopN = (rawPins !== undefined && rawPins !== null && rawPins !== '')
-    ? clampSerpTopN(rawPins, null)
-    : null;
-  const cleanBatchId = typeof intakeBatchId === 'string' && intakeBatchId.trim() ? intakeBatchId.trim() : null;
-
-  const termEntries = cleanTerms.map((term) => ({
-    keyword: term,
-    slug: term.replace(/[^a-z0-9]+/g, '-').replace(/^-+|-+$/g, '')
-  }));
-  const slugList = Array.from(new Set(termEntries.map((e) => e.slug).filter(Boolean)));
-
-  return await runInTx(sql, async (tx) => {
-    const existingRows = await tx`
-      SELECT id, keyword, canonical_keyword, category
-      FROM tracked_keywords
-      WHERE LOWER(keyword) = ANY(${cleanTerms}::text[])
-         OR (${slugList.length > 0}::boolean = TRUE AND canonical_keyword = ANY(${slugList}::text[]))
-      ORDER BY id ASC;
-    `;
-
-    const byLower = new Map();
-    const bySlug = new Map();
-    for (const row of (Array.isArray(existingRows) ? existingRows : [])) {
-      const lk = String(row?.keyword || '').trim().toLowerCase();
-      const cs = String(row?.canonical_keyword || '').trim().toLowerCase();
-      if (lk && !byLower.has(lk)) byLower.set(lk, row);
-      if (cs && !bySlug.has(cs)) bySlug.set(cs, row);
-    }
-
-    const resolvedMap = new Map();
-    const missingToInsert = [];
-    for (const entry of termEntries) {
-      const hit = byLower.get(entry.keyword) || (entry.slug ? bySlug.get(entry.slug) : null);
-      if (hit?.id) {
-        resolvedMap.set(entry.keyword, projectSafeSharedKeyword(hit));
-      } else {
-        missingToInsert.push({ keyword: entry.keyword, category: cleanCategory });
-      }
-    }
-
-    if (missingToInsert.length > 0) {
-      missingToInsert.sort((a, b) => a.keyword.localeCompare(b.keyword));
-      const insertedRows = await tx`
-        INSERT INTO tracked_keywords (keyword, canonical_keyword, category, created_at, updated_at)
-        SELECT x.keyword, NULL, x.category, NOW(), NOW()
-        FROM jsonb_to_recordset(${jsonbParam(tx, missingToInsert)}) AS x(keyword text, category text)
-        ORDER BY x.keyword ASC
-        ON CONFLICT (keyword) DO UPDATE SET
-          canonical_keyword = COALESCE(NULLIF(tracked_keywords.canonical_keyword, ''), NULL),
-          updated_at = NOW()
-        RETURNING id, keyword, canonical_keyword, category;
-      `;
-      for (const row of (Array.isArray(insertedRows) ? insertedRows : [])) {
-        const lk = String(row?.keyword || '').trim().toLowerCase();
-        if (lk && row?.id) resolvedMap.set(lk, projectSafeSharedKeyword(row));
-      }
-    }
-
-    const registered = cleanTerms
-      .map((term) => resolvedMap.get(term))
-      .filter((r) => r && Number.isInteger(Number(r.id)) && Number(r.id) > 0)
-      .map((r) => ({
-        id: Number(r.id),
-        keyword: r.keyword,
-        canonical_keyword: r.canonical_keyword || null,
-        category: r.category || cleanCategory,
-        target_pin_count: kfiSerpTopN ?? DEFAULT_SERP_QUOTA
-      }));
-
-    const keywordIds = Array.from(new Set(registered.map((r) => r.id))).sort((a, b) => a - b);
-    if (keywordIds.length === 0) return [];
-
-    if (cleanBatchId) {
-      const batchEntry = {
-        created_at: new Date().toISOString(),
-        ...(intakeBatchMeta && typeof intakeBatchMeta === 'object' ? intakeBatchMeta : {})
-      };
-      const wkBatchPatch = {
-        intake_batch_id: cleanBatchId,
-        intake_batches: { [cleanBatchId]: batchEntry }
-      };
-      const wkSingleBatchEntry = { [cleanBatchId]: batchEntry };
-      await tx`
-        INSERT INTO workspace_keywords (workspace_id, keyword_id, last_crawl_status, first_tracked_at, metadata, created_at, updated_at)
-        SELECT ${wid}, k_id, 'pending', NOW(), ${jsonbParam(tx, wkBatchPatch)}, NOW(), NOW()
-        FROM UNNEST(${keywordIds}::int[]) AS k_id
-        ORDER BY k_id ASC
-        ON CONFLICT (workspace_id, keyword_id) DO UPDATE SET
-          metadata = jsonb_set(
-            (CASE WHEN jsonb_typeof(workspace_keywords.metadata) = 'object' THEN workspace_keywords.metadata ELSE '{}'::jsonb END)
-              || ${jsonbParam(tx, { intake_batch_id: cleanBatchId })},
-            '{intake_batches}',
-            COALESCE(
-              CASE WHEN jsonb_typeof(workspace_keywords.metadata->'intake_batches') = 'object' THEN workspace_keywords.metadata->'intake_batches' ELSE NULL END,
-              '{}'::jsonb
-            ) || ${jsonbParam(tx, wkSingleBatchEntry)},
-            true
-          ),
-          updated_at = NOW();
-      `;
-    } else {
-      await tx`
-        INSERT INTO workspace_keywords (workspace_id, keyword_id, last_crawl_status, first_tracked_at, created_at, updated_at)
-        SELECT ${wid}, k_id, 'pending', NOW(), NOW(), NOW()
-        FROM UNNEST(${keywordIds}::int[]) AS k_id
-        ORDER BY k_id ASC
-        ON CONFLICT (workspace_id, keyword_id) DO NOTHING;
-      `;
-    }
-
-    if (trackedIntakePatch && typeof trackedIntakePatch === 'object' && Object.keys(trackedIntakePatch).length > 0) {
-      await tx`
-        UPDATE tracked_keywords
-        SET metadata = (CASE WHEN jsonb_typeof(metadata) = 'object' THEN metadata ELSE '{}'::jsonb END) || ${jsonbParam(tx, trackedIntakePatch)},
-            updated_at = NOW()
-        WHERE id = ANY(${keywordIds}::int[]);
-      `;
-    }
-
-    if (targetFolderId !== null) {
-      if (kfiSerpTopN !== null) {
-        await tx`
-          INSERT INTO keyword_folder_items (folder_id, workspace_id, keyword_id, serp_top_n, added_at)
-          SELECT ${targetFolderId}, ${wid}, k_id, ${kfiSerpTopN}, NOW()
-          FROM UNNEST(${keywordIds}::int[]) AS k_id
-          ORDER BY k_id ASC
-          ON CONFLICT (folder_id, keyword_id) DO UPDATE SET
-            serp_top_n = EXCLUDED.serp_top_n,
-            is_active = TRUE;
-        `;
-      } else {
-        await tx`
-          INSERT INTO keyword_folder_items (folder_id, workspace_id, keyword_id, added_at)
-          SELECT ${targetFolderId}, ${wid}, k_id, NOW()
-          FROM UNNEST(${keywordIds}::int[]) AS k_id
-          ORDER BY k_id ASC
-          ON CONFLICT (folder_id, keyword_id) DO UPDATE SET is_active = TRUE;
-        `;
-      }
-      try {
-        await runInSavepoint(tx, 'sp_init_batch_kw_newborn_sched', (sp) =>
-          initializeFolderKeywordNewbornScheduleTx(sp, {
-            workspaceId: wid,
-            folderId: targetFolderId,
-            keywordIds
-          })
-        );
-      } catch (schedErr) {
-        console.warn('[keyword-registration] Batch Newborn schedule init warning:', schedErr?.message || String(schedErr));
-      }
-    }
-
-    return registered;
-  });
 }
 
 export async function resolveKeywordBySlug(sql, slug, autoCreate = false, options = {}) {
