@@ -221,10 +221,17 @@ jobs:
           INSTABOX_API_KEY: ${{ secrets.INSTABOX_API_KEY }}
           INSTABOX_MACHINE_ID: ${{ vars.INSTABOX_MACHINE_ID || 'm_agq2t32m5xv5joj67rqoze5h4u' }}
           MANIFEST_GZ_B64: ${{ needs.plan-fleet.outputs.manifest_gz_b64 }}
+          HARVEST_MODE: ${{ github.event_name == 'schedule' && 'scheduled_due' || (inputs.mode || 'scheduled_due') }}
+          WORKSPACE_ID: ${{ inputs.workspace_id || 'all' }}
+          FOLDER_ID: ${{ inputs.folder_id }}
+          KEYWORD_ID: ${{ inputs.keyword_id }}
+          FORCE_REFRESH: ${{ inputs.force_refresh && 'true' || 'false' }}
+          MAX_TERMS: ${{ inputs.max_terms }}
+          TRIGGER_SOURCE: ${{ github.event_name == 'schedule' && 'cron' || (inputs.trigger_source || 'manual') }}
           WORKER_INDEX: ${{ matrix.worker_index }}
           WORKER_TOTAL: ${{ matrix.worker_total }}
           CONCURRENCY: '4'
-        run: node scripts/taxonomy-harvester.mjs --from-manifest
+        run: node scripts/taxonomy-harvester.mjs --from-manifest --trigger-source="${TRIGGER_SOURCE}"
 
       - name: 5. Safety Cleanup (Zero Orphan cloudflared PIDs)
         if: always()

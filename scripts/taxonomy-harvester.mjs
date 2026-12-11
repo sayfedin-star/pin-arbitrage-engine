@@ -90,7 +90,7 @@ async function runStage0({ mode, workspaceId, folderId, keywordId, forceRefresh,
   await runFleetLifecycle('taxonomy-harvester-stage0', async () => {
     const collected = await withShortManagedSql('pae-taxonomy-stage0', async (sql) => {
       const plan = await collectShardedGlobalDueTerms(sql, {
-        mode, workspaceId, folderId, keywordId, forceRefresh, maxTerms, workerIndex: 0, workerTotal: 1
+        mode, workspaceId, folderId, keywordId, forceRefresh, maxTerms, triggerSource, workerIndex: 0, workerTotal: 1
       });
       if (plan.globalDueCount === 0 && (folderId || mode === 'campaign_sync')) {
         await finalizeTaxonomyHarvest(sql, { slugs: [], mode, workspaceId, folderId, keywordId, processed: 0 });
@@ -133,7 +133,7 @@ async function runStage0({ mode, workspaceId, folderId, keywordId, forceRefresh,
   }, { requireDb: false, dbUrl: null, setDefaultDispatcher, worker: { defaultTotal: 1 }, skipStartupJitter: true });
 }
 
-async function runFromManifest({ manifestGzB64, concurrency, partition, mode, workspaceId, folderId, keywordId, forceRefresh, maxTerms }) {
+async function runFromManifest({ manifestGzB64, concurrency, partition, mode, workspaceId, folderId, keywordId, forceRefresh, maxTerms, triggerSource = '' }) {
   await runFleetLifecycle('taxonomy-harvester-shard', async ({ signal, workerIndex, workerTotal, workerSlot }) => {
     let manifestSource = manifestGzB64;
     let sliceIndex = workerIndex;
@@ -141,7 +141,7 @@ async function runFromManifest({ manifestGzB64, concurrency, partition, mode, wo
     if (!manifestSource) {
       const collected = await withShortManagedSql(`pae-taxonomy-plan-s${workerSlot}of${workerTotal}`, (sql) => (
         collectShardedGlobalDueTerms(sql, {
-          mode, workspaceId, folderId, keywordId, forceRefresh, maxTerms, workerIndex, workerTotal
+          mode, workspaceId, folderId, keywordId, forceRefresh, maxTerms, triggerSource, workerIndex, workerTotal
         })
       ));
       manifestSource = collected.shardDue;
@@ -228,7 +228,7 @@ async function main() {
   });
 
   if (parseBoolFlag(flags['from-manifest'] ?? process.env.FROM_MANIFEST, false)) {
-    await runFromManifest({ manifestGzB64, concurrency, partition, mode, workspaceId, folderId, keywordId, forceRefresh, maxTerms });
+    await runFromManifest({ manifestGzB64, concurrency, partition, mode, workspaceId, folderId, keywordId, forceRefresh, maxTerms, triggerSource });
     return;
   }
   if (parseBoolFlag(flags.finalize ?? process.env.FINALIZE, false)) {

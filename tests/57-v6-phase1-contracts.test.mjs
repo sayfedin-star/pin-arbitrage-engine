@@ -25,6 +25,7 @@ import {
 } from '../src/modules/fanout/post-crawl-fanout.mjs';
 import { probeCreatorsDue, probeDomainsDue, probeTaxonomyDue } from '../src/modules/fanout/fanout-due-probes.mjs';
 import { isTaxonomyCandidateDue } from '../src/modules/fanout/taxonomy-due-policy.mjs';
+import { collectShardedGlobalDueTerms } from '../scripts/lib/taxonomy-harvester-queries.mjs';
 import { TEST_API_KEY, TEST_SHIELD_PIN, createMockSql, makeTestApp, loginTestSession, withMockedGlobalFetch } from './helpers/mock-harness.mjs';
 
 describe('57. V6 Phase 1 Wave 1.0 & Wave 1.2 Shared Contracts', () => {
@@ -334,18 +335,9 @@ describe('57. V6 Phase 1 Wave 1.0 & Wave 1.2 Shared Contracts', () => {
 
     const envGh = { GITHUB_TOKEN: 'ghp_test_w12_token', GITHUB_REPOSITORY: 'owner/repo' };
     await withMockedGlobalFetch(async () => new Response(null, { status: 204 }), async () => {
-      assert.equal((await dispatchGitHubWorkflow(envGh, {
-        workflowFile: 'creator-profile-metrics.yml',
-        inputs: { mode: 'due_only', workspace_id: '1', folder_id: '5', force_refresh: 'false', skip_wakeup: 'true', trigger_source: 'fanout' }
-      })).ok, true);
-      assert.equal((await dispatchGitHubWorkflow(envGh, {
-        workflowFile: 'domain-intelligence.yml',
-        inputs: { mode: 'full', workspace_id: '1', folder_id: '5', max_limit: '100', force_refresh: 'false', skip_wakeup: 'true', trigger_source: 'fanout' }
-      })).ok, true);
-      assert.equal((await dispatchGitHubWorkflow(envGh, {
-        workflowFile: 'taxonomy-harvester.yml',
-        inputs: { mode: 'campaign_sync', workspace_id: '1', folder_id: '5', keyword_id: '', force_refresh: 'false', max_terms: '500', skip_wakeup: 'true', trigger_source: 'fanout' }
-      })).ok, true);
+      assert.equal((await dispatchGitHubWorkflow(envGh, { workflowFile: 'creator-profile-metrics.yml', inputs: { mode: 'due_only', workspace_id: '1', folder_id: '5', force_refresh: 'false', skip_wakeup: 'true', trigger_source: 'fanout' } })).ok, true);
+      assert.equal((await dispatchGitHubWorkflow(envGh, { workflowFile: 'domain-intelligence.yml', inputs: { mode: 'full', workspace_id: '1', folder_id: '5', max_limit: '100', force_refresh: 'false', skip_wakeup: 'true', trigger_source: 'fanout' } })).ok, true);
+      assert.equal((await dispatchGitHubWorkflow(envGh, { workflowFile: 'taxonomy-harvester.yml', inputs: { mode: 'campaign_sync', workspace_id: '1', folder_id: '5', keyword_id: '', force_refresh: 'false', max_terms: '500', skip_wakeup: 'true', trigger_source: 'fanout' } })).ok, true);
       assert.equal((await dispatchGitHubWorkflow(envGh, { workflowFile: 'creator-profile-metrics.yml', inputs: { mode: 'due_only', bad_input: '1' } })).ok, false);
     });
 
@@ -360,28 +352,23 @@ describe('57. V6 Phase 1 Wave 1.0 & Wave 1.2 Shared Contracts', () => {
     assert.equal(probeSql.calls[1].sql.includes("INTERVAL '7 days'"), false, 'Prong 2 probe must use 14d retryFailedDays parity');
     assert.equal(probeSql.calls[1].values.includes(14), true, 'Prong 2 probe must bind retryFailedDays=14');
     const taxSqlCalls = probeSql.calls.slice(2).map((c) => c.sql).join('\n');
-    assert.match(taxSqlCalls, /77760\.0[\s\S]*HAVING COUNT\(DISTINCT pin_id\)/i);
+    assert.match(taxSqlCalls, /ELSE s\.eff_days END\)::double precision \* 77760\.0[\s\S]*HAVING COUNT\(DISTINCT pin_id\)/i);
 
-    const manualTaxSql = createMockSql((q) => (
-      /FROM workspace_settings/i.test(q) ? [{ ws_targets: { taxonomy_refresh_days: 0 } }] : []
-    ));
+    const manualTaxSql = createMockSql((q) => (/FROM workspace_settings/i.test(q) ? [{ ws_targets: { taxonomy_refresh_days: 0 } }] : []));
     const manualRes = await probeTaxonomyDue(manualTaxSql, { workspaceId: 1 });
     assert.deepEqual([manualRes.has_due, manualRes.reason], [false, 'manual_policy']);
 
     let hiJitterSlug = '';
+    const age62d = new Date(Date.now() - (62 * 86_400_000)).toISOString();
     for (let i = 0; i < 200; i += 1) {
       const s = `jitter-probe-${i}`;
-      const age62d = new Date(Date.now() - (62 * 86_400_000)).toISOString();
-      if (!isTaxonomyCandidateDue({ updatedAt: age62d, mapped: true, slug: s, refreshDays: 60, unmappedRetryDays: 30, applyJitter: true })) {
-        hiJitterSlug = s;
-        break;
-      }
+      if (!isTaxonomyCandidateDue({ updatedAt: age62d, mapped: true, slug: s, refreshDays: 60, unmappedRetryDays: 30, applyJitter: true })) { hiJitterSlug = s; break; }
     }
     assert.ok(hiJitterSlug, 'Must find a slug with deterministic jitterFactor > 1.033');
     const jitterTaxSql = createMockSql((q) => {
       if (/FROM workspace_settings/i.test(q)) return [{ ws_targets: { taxonomy_refresh_days: 7, taxonomy_annotation_cooldown_days: 60 } }];
       if (/FROM keyword_folders/i.test(q)) return [];
-      if (/pae_extract_annotation_tags/i.test(q)) return [{ scope_key: 0, slug: hiJitterSlug, updated_at: new Date(Date.now() - (62 * 86_400_000)).toISOString(), is_mapped: true }];
+      if (/pae_extract_annotation_tags/i.test(q)) return [{ scope_key: 0, slug: hiJitterSlug, updated_at: age62d, is_mapped: true }];
       return [];
     });
     assert.deepEqual(await probeTaxonomyDue(jitterTaxSql, { workspaceId: 1 }), { due: 0, has_due: false, reason: 'fresh' });
@@ -389,10 +376,7 @@ describe('57. V6 Phase 1 Wave 1.0 & Wave 1.2 Shared Contracts', () => {
     let fakeNow = 1_700_000_000_000;
     const dispatched = [];
     const dispatchStub = async (_e, opts) => { dispatched.push(opts); return { ok: true, status: 204 }; };
-    const r1 = await executePostCrawlFanout({
-      sql: async () => [{ has_due: true }], env: envGh, workspaceId: 3, folderId: 9, source: 'keyword_fleet',
-      dispatchWorkflowFn: dispatchStub, nowFn: () => fakeNow, coalesceWindowMs: FANOUT_COALESCE_WINDOW_MS
-    });
+    const r1 = await executePostCrawlFanout({ sql: async () => [{ has_due: true }], env: envGh, workspaceId: 3, folderId: 9, source: 'keyword_fleet', dispatchWorkflowFn: dispatchStub, nowFn: () => fakeNow, coalesceWindowMs: FANOUT_COALESCE_WINDOW_MS });
     assert.deepEqual([r1.flushed, r1.due_probes_skipped, dispatched.length], [true, null, 3]);
     assert.deepEqual(dispatched.map((d) => [d.workflowFile, d.inputs.mode, d.inputs.skip_wakeup, d.inputs.trigger_source]), [
       ['creator-profile-metrics.yml', 'due_only', 'true', 'fanout'],
@@ -400,29 +384,21 @@ describe('57. V6 Phase 1 Wave 1.0 & Wave 1.2 Shared Contracts', () => {
       ['taxonomy-harvester.yml', 'campaign_sync', 'true', 'fanout']
     ]);
     fakeNow += 5_000;
-    const r2 = await executePostCrawlFanout({
-      sql: async () => [{ has_due: true }], env: envGh, workspaceId: 3, folderId: 9, source: 'keyword_fleet',
-      dispatchWorkflowFn: dispatchStub, nowFn: () => fakeNow, coalesceWindowMs: FANOUT_COALESCE_WINDOW_MS
-    });
+    const r2 = await executePostCrawlFanout({ sql: async () => [{ has_due: true }], env: envGh, workspaceId: 3, folderId: 9, source: 'keyword_fleet', dispatchWorkflowFn: dispatchStub, nowFn: () => fakeNow, coalesceWindowMs: FANOUT_COALESCE_WINDOW_MS });
     assert.deepEqual([r2.dispatched.creators.coalesced, r2.dispatched.domains.coalesced, r2.dispatched.taxonomy.coalesced, dispatched.length], [true, true, true, 3]);
 
     let clockMs = 1_700_000_000_000;
     const app = makeTestApp({ sql: null, env: { ACTIVITY_NOW_FN: () => clockMs } });
     try {
       const sess = await loginTestSession(app, { pin: TEST_SHIELD_PIN, remoteAddress: '198.51.100.57' });
-      const sessRes = await app.inject({
-        method: 'POST', url: POST_CRAWL_FANOUT_PATH,
-        headers: { host: 'app.hymum.com', origin: 'https://app.hymum.com', 'sec-fetch-site': 'same-origin', cookie: sess.cookie, 'x-pae-csrf': sess.csrfToken, 'content-type': 'application/json' },
-        payload: { workspace_id: 1 }
-      });
+      const sessRes = await app.inject({ method: 'POST', url: POST_CRAWL_FANOUT_PATH, headers: { host: 'app.hymum.com', origin: 'https://app.hymum.com', 'sec-fetch-site': 'same-origin', cookie: sess.cookie, 'x-pae-csrf': sess.csrfToken, 'content-type': 'application/json' }, payload: { workspace_id: 1 } });
       assert.equal(sessRes.statusCode, 403);
       assert.equal((await app.inject({ method: 'POST', url: POST_CRAWL_FANOUT_PATH, headers: { 'x-api-key': TEST_API_KEY, 'content-type': 'application/json' }, payload: { workspace_id: -5 } })).statusCode, 400);
       const offRes = await app.inject({ method: 'POST', url: POST_CRAWL_FANOUT_PATH, headers: { 'x-api-key': TEST_API_KEY, 'content-type': 'application/json' }, payload: { workspace_id: 1, source: 'offline_test' } });
       assert.deepEqual([offRes.statusCode, offRes.json().due_probes_skipped], [200, 'db_unavailable']);
       clockMs += 130_000;
       const h1 = (await app.inject({ method: 'GET', url: '/api/health', headers: { 'x-api-key': TEST_API_KEY } })).json();
-      assert.equal(h1.active_http_requests, 0);
-      assert.ok(h1.seconds_since_last_request >= 130);
+      assert.ok(h1.active_http_requests === 0 && h1.seconds_since_last_request >= 130);
       clockMs += 10_000;
       const h2 = (await app.inject({ method: 'GET', url: '/api/health', headers: { 'x-api-key': TEST_API_KEY } })).json();
       assert.ok(h2.seconds_since_last_request >= 140, '/api/health polling must never reset seconds_since_last_request');
@@ -431,5 +407,38 @@ describe('57. V6 Phase 1 Wave 1.0 & Wave 1.2 Shared Contracts', () => {
       _resetFanoutBurstWindowForTest();
       _resetCacheEpochsForTest();
     }
+  });
+
+  it('12. [W1.2] enforces 1-to-1 Prong 3 fanout jitter, minAnnotationPins, and refreshDays=0 parity vs manual sync across all 3 modes', async () => {
+    const age161h = new Date(Date.now() - (161 * 3_600_000)).toISOString();
+    const makeParitySql = (wsTargets) => createMockSql((q) => {
+      if (/FROM workspace_settings/i.test(q) && !/FROM keyword_folders/i.test(q) && !/FROM tracked_keywords/i.test(q) && !/FROM workspaces/i.test(q)) return [{ ws_targets: wsTargets }];
+      if (/FROM tracked_keywords tk LEFT JOIN workspace_keywords/i.test(q)) return [{ keyword_id: 42, keyword: 'autumn porch probe 1', workspace_id: 1, ws_targets: wsTargets, folder_meta: {} }];
+      if (/FROM keyword_folders kf/i.test(q)) return [{ folder_id: 11, workspace_id: 1, name: 'Fall', metadata: {}, folder_meta: {}, ws_targets: wsTargets }];
+      if (/FROM workspaces w/i.test(q)) return [{ workspace_id: 1, ws_targets: wsTargets, folder_meta: {} }];
+      if (/FROM slugged s/i.test(q)) return [{ slug: 'autumn-porch-probe-1', eff_days: 7, updated_at: age161h, is_mapped: true }];
+      if (/FROM keyword_folder_items kfi JOIN tracked_keywords/i.test(q) || /FROM tracked_keywords WHERE id/i.test(q)) return [{ id: 42, term: 'autumn porch probe 1' }];
+      if (/FROM grouped_tags gt/i.test(q)) return [{ slug: 'one-pin-tag', term: 'one pin tag', pin_count: 1, velocity_sum: 5, max_saves: 100 }];
+      if (/FROM trends_cache/i.test(q) && /cache_kind\s*=\s*'interest_taxonomy'/i.test(q)) return [{ filter_key: 'autumn-porch-probe-1', updated_at: age161h, payload: { mapped: true } }];
+      return [];
+    });
+
+    const activeSql = makeParitySql({ taxonomy_refresh_days: 7, taxonomy_min_annotation_pins: 2 });
+    const probeWs = await probeTaxonomyDue(activeSql, { workspaceId: 1 });
+    const wsFanout = await collectShardedGlobalDueTerms(activeSql, { mode: 'workspace_sync', workspaceId: 1, triggerSource: 'fanout' });
+    const campFanout = await collectShardedGlobalDueTerms(activeSql, { mode: 'campaign_sync', workspaceId: 1, folderId: 11, triggerSource: 'fanout' });
+    const kwFanout = await collectShardedGlobalDueTerms(activeSql, { mode: 'keyword_sync', workspaceId: 1, keywordId: 42, triggerSource: 'fanout' });
+    const wsManual = await collectShardedGlobalDueTerms(activeSql, { mode: 'workspace_sync', workspaceId: 1, triggerSource: 'manual' });
+    assert.deepEqual([probeWs.has_due, wsFanout.globalDueCount, campFanout.globalDueCount, kwFanout.globalDueCount], [true, 1, 1, 1]);
+    assert.deepEqual(wsFanout.shardDue.map((x) => x.slug), ['autumn-porch-probe-1'], 'fanout must apply jitter and enforce minAnnotationPins=2');
+    assert.deepEqual([wsManual.globalDueCount, wsManual.freshSkipped, wsManual.shardDue.map((x) => x.slug)], [1, 1, ['one-pin-tag']], 'manual sync keeps applyJitter=false and minAnnotationPins=1');
+
+    const manualPolicySql = makeParitySql({ taxonomy_refresh_days: 0 });
+    const mWs = await collectShardedGlobalDueTerms(manualPolicySql, { mode: 'workspace_sync', workspaceId: 1, triggerSource: 'fanout' });
+    const mCamp = await collectShardedGlobalDueTerms(manualPolicySql, { mode: 'campaign_sync', workspaceId: 1, folderId: 11, triggerSource: 'fanout' });
+    const mKw = await collectShardedGlobalDueTerms(manualPolicySql, { mode: 'keyword_sync', workspaceId: 1, keywordId: 42, triggerSource: 'fanout' });
+    const mCampUi = await collectShardedGlobalDueTerms(manualPolicySql, { mode: 'campaign_sync', workspaceId: 1, folderId: 11, triggerSource: 'manual' });
+    assert.deepEqual([mWs.globalDueCount, mCamp.globalDueCount, mCamp.skippedManual, mKw.globalDueCount, mKw.skippedManual], [0, 0, 1, 0, 1]);
+    assert.equal(mCampUi.scopes.length, 1, 'manual UI campaign_sync must keep refreshDays=0 scope active');
   });
 });

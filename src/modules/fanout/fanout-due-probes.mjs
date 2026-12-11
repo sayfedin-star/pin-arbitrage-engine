@@ -151,23 +151,23 @@ function buildTaxonomyTermsCteSql(sql, { wid, fid, kid, plan }) {
   if (kid !== null) {
     return sql`raw_terms AS (
       (SELECT tk.keyword AS term, ${plan.minKwRefreshDays}::int AS eff_days FROM tracked_keywords tk WHERE tk.id = ${kid})
-      UNION ALL (SELECT ke.expanded_term AS term, ${plan.minKwRefreshDays}::int AS eff_days FROM keyword_expansions ke WHERE ke.workspace_id = ${wid} AND ke.seed_keyword_id = ${kid} AND ke.routing_status <> 'dismissed' LIMIT ${PROBE_SURFACE_PIN_CAP})
+      UNION ALL (SELECT ke.expanded_term AS term, ${plan.minKwRefreshDays}::int AS eff_days FROM keyword_expansions ke WHERE ke.workspace_id = ${wid} AND ke.seed_keyword_id = ${kid} AND ke.routing_status <> 'dismissed')
     )`;
   }
   if (fid !== null) {
     return sql`raw_terms AS (
-      (SELECT tk.keyword AS term, ${plan.minKwRefreshDays}::int AS eff_days FROM keyword_folder_items kfi JOIN tracked_keywords tk ON tk.id = kfi.keyword_id WHERE kfi.workspace_id = ${wid} AND kfi.folder_id = ${fid} LIMIT ${PROBE_SURFACE_PIN_CAP})
-      UNION ALL (SELECT ke.expanded_term AS term, ${plan.minKwRefreshDays}::int AS eff_days FROM keyword_expansions ke WHERE ke.workspace_id = ${wid} AND ke.routing_status <> 'dismissed' AND (ke.folder_id = ${fid} OR ke.seed_keyword_id IN (SELECT keyword_id FROM keyword_folder_items WHERE folder_id = ${fid} AND workspace_id = ${wid})) LIMIT ${PROBE_SURFACE_PIN_CAP})
+      (SELECT tk.keyword AS term, ${plan.minKwRefreshDays}::int AS eff_days FROM keyword_folder_items kfi JOIN tracked_keywords tk ON tk.id = kfi.keyword_id WHERE kfi.workspace_id = ${wid} AND kfi.folder_id = ${fid})
+      UNION ALL (SELECT ke.expanded_term AS term, ${plan.minKwRefreshDays}::int AS eff_days FROM keyword_expansions ke WHERE ke.workspace_id = ${wid} AND ke.routing_status <> 'dismissed' AND (ke.folder_id = ${fid} OR ke.seed_keyword_id IN (SELECT keyword_id FROM keyword_folder_items WHERE folder_id = ${fid} AND workspace_id = ${wid})))
     )`;
   }
   const wsDays = plan.wsPolicy.refreshDays > 0 ? plan.wsPolicy.refreshDays : plan.minKwRefreshDays;
   return sql`
     active_folders AS (SELECT f.fid, f.refresh_days FROM unnest(${plan.activeFolderIds}::int[], ${plan.activeFolderRefreshDays}::int[]) AS f(fid, refresh_days)),
     raw_terms AS (
-      (SELECT tk.keyword AS term, af.refresh_days AS eff_days FROM active_folders af JOIN keyword_folder_items kfi ON kfi.workspace_id = ${wid} AND kfi.folder_id = af.fid JOIN tracked_keywords tk ON tk.id = kfi.keyword_id LIMIT ${PROBE_SURFACE_PIN_CAP})
-      UNION ALL (SELECT ke.expanded_term AS term, af.refresh_days AS eff_days FROM active_folders af JOIN keyword_expansions ke ON ke.workspace_id = ${wid} AND ke.routing_status <> 'dismissed' AND (ke.folder_id = af.fid OR ke.seed_keyword_id IN (SELECT kfi2.keyword_id FROM keyword_folder_items kfi2 WHERE kfi2.folder_id = af.fid AND kfi2.workspace_id = ${wid})) LIMIT ${PROBE_SURFACE_PIN_CAP})
-      UNION ALL (SELECT tk.keyword AS term, ${wsDays}::int AS eff_days FROM workspace_keywords wk JOIN tracked_keywords tk ON tk.id = wk.keyword_id WHERE ${plan.includeStandalone}::boolean = TRUE AND wk.workspace_id = ${wid} AND wk.is_active = TRUE AND NOT EXISTS (SELECT 1 FROM keyword_folder_items kfi WHERE kfi.workspace_id = ${wid} AND kfi.keyword_id = wk.keyword_id) LIMIT ${PROBE_SURFACE_PIN_CAP})
-      UNION ALL (SELECT ke.expanded_term AS term, ${wsDays}::int AS eff_days FROM keyword_expansions ke WHERE ${plan.includeStandalone}::boolean = TRUE AND ke.workspace_id = ${wid} AND ke.folder_id IS NULL AND ke.routing_status <> 'dismissed' LIMIT ${PROBE_SURFACE_PIN_CAP})
+      (SELECT tk.keyword AS term, af.refresh_days AS eff_days FROM active_folders af JOIN keyword_folder_items kfi ON kfi.workspace_id = ${wid} AND kfi.folder_id = af.fid JOIN tracked_keywords tk ON tk.id = kfi.keyword_id)
+      UNION ALL (SELECT ke.expanded_term AS term, af.refresh_days AS eff_days FROM active_folders af JOIN keyword_expansions ke ON ke.workspace_id = ${wid} AND ke.routing_status <> 'dismissed' AND (ke.folder_id = af.fid OR ke.seed_keyword_id IN (SELECT kfi2.keyword_id FROM keyword_folder_items kfi2 WHERE kfi2.folder_id = af.fid AND kfi2.workspace_id = ${wid})))
+      UNION ALL (SELECT tk.keyword AS term, ${wsDays}::int AS eff_days FROM workspace_keywords wk JOIN tracked_keywords tk ON tk.id = wk.keyword_id WHERE ${plan.includeStandalone}::boolean = TRUE AND wk.workspace_id = ${wid} AND wk.is_active = TRUE AND NOT EXISTS (SELECT 1 FROM keyword_folder_items kfi WHERE kfi.workspace_id = ${wid} AND kfi.keyword_id = wk.keyword_id))
+      UNION ALL (SELECT ke.expanded_term AS term, ${wsDays}::int AS eff_days FROM keyword_expansions ke WHERE ${plan.includeStandalone}::boolean = TRUE AND ke.workspace_id = ${wid} AND ke.folder_id IS NULL AND ke.routing_status <> 'dismissed')
     )`;
 }
 
@@ -187,7 +187,11 @@ export async function probeTaxonomyDue(sql, { workspaceId, folderId = null, keyw
   const nowMs = Date.now();
   const termSlugSql = interestSlugPgExprSql(sql, 'rt.term');
   const termsCteSql = buildTaxonomyTermsCteSql(sql, { wid, fid, kid, plan });
-  const kwPreDueSql = buildTaxonomyPreLimitDueFilterSql(sql, { refreshDays: plan.minKwRefreshDays, unmappedRetryDays: plan.unmappedRetryDays });
+  const kwPreDueSql = buildTaxonomyPreLimitDueFilterSql(sql, {
+    refreshDays: plan.minKwRefreshDays,
+    refreshDaysSql: sql`s.eff_days`,
+    unmappedRetryDays: plan.unmappedRetryDays
+  });
   const kwRows = await sql`
     WITH ${termsCteSql},
     slugged AS (
@@ -211,9 +215,16 @@ export async function probeTaxonomyDue(sql, { workspaceId, folderId = null, keyw
 
   const tagSlugSql = interestSlugPgExprSql(sql, 't.raw_tag');
   const scopePinsSql = buildTaxonomyProbePinsSql(sql, { wid, fid, kid, plan });
-  const annPreDueSql = buildTaxonomyPreLimitDueFilterSql(sql, { refreshDays: plan.minAnnMappedDays, unmappedRetryDays: plan.unmappedRetryDays });
+  const annScopeKeys = Array.from(plan.scopeAnnDaysMap.keys());
+  const annScopeDays = Array.from(plan.scopeAnnDaysMap.values());
+  const annPreDueSql = buildTaxonomyPreLimitDueFilterSql(sql, {
+    refreshDays: plan.minAnnMappedDays,
+    refreshDaysSql: sql`COALESCE(sd.ann_days, ${plan.minAnnMappedDays}::int)`,
+    unmappedRetryDays: plan.unmappedRetryDays
+  });
   const annRows = await sql`
     WITH scoped_pins AS (${scopePinsSql}),
+    scope_days AS (SELECT s.scope_key, s.ann_days FROM unnest(${annScopeKeys}::int[], ${annScopeDays}::int[]) AS s(scope_key, ann_days)),
     distinct_pins AS (SELECT DISTINCT scope_key, pin_id FROM scoped_pins),
     pin_tags AS (
       SELECT DISTINCT dp.scope_key, dp.pin_id, sl.slug_val AS slug
@@ -226,7 +237,9 @@ export async function probeTaxonomyDue(sql, { workspaceId, folderId = null, keyw
       SELECT scope_key, slug FROM pin_tags GROUP BY scope_key, slug HAVING COUNT(DISTINCT pin_id) >= ${plan.minAnnotationPins}
     )
     SELECT gt.scope_key, gt.slug, tc.updated_at, (LOWER(COALESCE(tc.payload->>'mapped', 'true')) <> 'false') AS is_mapped
-    FROM grouped_tags gt LEFT JOIN trends_cache tc ON tc.cache_kind = 'interest_taxonomy' AND tc.country = 'US' AND tc.filter_key = gt.slug
+    FROM grouped_tags gt
+    LEFT JOIN scope_days sd ON sd.scope_key = gt.scope_key
+    LEFT JOIN trends_cache tc ON tc.cache_kind = 'interest_taxonomy' AND tc.country = 'US' AND tc.filter_key = gt.slug
     WHERE ${annPreDueSql} LIMIT ${PROBE_SURFACE_PIN_CAP};`;
 
   for (const r of (Array.isArray(annRows) ? annRows : [])) {

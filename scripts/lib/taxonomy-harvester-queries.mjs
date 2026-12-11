@@ -29,23 +29,32 @@ function fnv1a32(str) {
   return h;
 }
 
-export async function resolveHarvestScopes(sql, { mode = 'scheduled_due', workspaceId = null, folderId = null, keywordId = null } = {}) {
+function isAutomatedDueMode(cleanMode, triggerSource) {
+  return cleanMode === 'scheduled_due' || String(triggerSource || '').trim().toLowerCase() === 'fanout';
+}
+
+export async function resolveHarvestScopes(sql, { mode = 'scheduled_due', workspaceId = null, folderId = null, keywordId = null, triggerSource = '' } = {}) {
   const cleanMode = String(mode || 'scheduled_due').trim().toLowerCase() || 'scheduled_due';
+  const isAutomatedDue = isAutomatedDueMode(cleanMode, triggerSource);
   const wid = (Number.isInteger(Number(workspaceId)) && Number(workspaceId) > 0) ? Number(workspaceId) : null;
   const fid = (Number.isInteger(Number(folderId)) && Number(folderId) > 0) ? Number(folderId) : null;
   const kid = (Number.isInteger(Number(keywordId)) && Number(keywordId) > 0) ? Number(keywordId) : null;
+  const activeFilterSql = activeCampaignFolderFilterSql(sql, 'kf');
+  const folderActiveGateSql = isAutomatedDue ? activeFilterSql : sql`TRUE`;
 
   if (cleanMode === 'keyword_sync' && kid) {
     const rows = await sql`
       SELECT tk.id AS keyword_id, tk.keyword, COALESCE(${wid}, wk.workspace_id, 1)::int AS workspace_id, ws.extraction_targets AS ws_targets,
              (SELECT kf.metadata FROM keyword_folder_items kfi JOIN keyword_folders kf ON kf.id = kfi.folder_id
-              WHERE kfi.keyword_id = tk.id AND (${wid}::int IS NULL OR kf.workspace_id = ${wid}) ORDER BY kfi.folder_id ASC LIMIT 1) AS folder_meta
+              WHERE kfi.keyword_id = tk.id AND (${wid}::int IS NULL OR kf.workspace_id = ${wid}) AND ${folderActiveGateSql} ORDER BY kfi.folder_id ASC LIMIT 1) AS folder_meta
       FROM tracked_keywords tk LEFT JOIN workspace_keywords wk ON wk.keyword_id = tk.id AND (${wid}::int IS NULL OR wk.workspace_id = ${wid})
       LEFT JOIN workspace_settings ws ON ws.workspace_id = COALESCE(${wid}, wk.workspace_id, 1) WHERE tk.id = ${kid} LIMIT 1;`;
     const row = Array.isArray(rows) ? rows[0] : null;
     if (!row) return { scopes: [], skippedManual: 0 };
+    const policy = resolveTaxonomyScopePolicy(row.folder_meta, row.ws_targets);
+    if (isAutomatedDue && policy.refreshDays === 0) return { scopes: [], skippedManual: 1 };
     return {
-      scopes: [{ kind: 'keyword', workspaceId: Number(row.workspace_id || wid || 1), folderId: null, keywordId: Number(row.keyword_id), keywordText: String(row.keyword || '').trim(), label: `keyword:${row.keyword_id}`, ...resolveTaxonomyScopePolicy(row.folder_meta, row.ws_targets) }],
+      scopes: [{ kind: 'keyword', workspaceId: Number(row.workspace_id || wid || 1), folderId: null, keywordId: Number(row.keyword_id), keywordText: String(row.keyword || '').trim(), label: `keyword:${row.keyword_id}`, ...policy }],
       skippedManual: 0
     };
   }
@@ -54,16 +63,17 @@ export async function resolveHarvestScopes(sql, { mode = 'scheduled_due', worksp
     const rows = await sql`
       SELECT kf.id AS folder_id, kf.workspace_id, kf.name, kf.metadata, ws.extraction_targets AS ws_targets
       FROM keyword_folders kf LEFT JOIN workspace_settings ws ON ws.workspace_id = kf.workspace_id
-      WHERE kf.id = ${fid} AND (${wid}::int IS NULL OR kf.workspace_id = ${wid}) LIMIT 1;`;
+      WHERE kf.id = ${fid} AND (${wid}::int IS NULL OR kf.workspace_id = ${wid}) AND ${folderActiveGateSql} LIMIT 1;`;
     const row = Array.isArray(rows) ? rows[0] : null;
     if (!row) return { scopes: [], skippedManual: 0 };
+    const policy = resolveTaxonomyScopePolicy(row.metadata, row.ws_targets);
+    if (isAutomatedDue && policy.refreshDays === 0) return { scopes: [], skippedManual: 1 };
     return {
-      scopes: [{ kind: 'campaign', workspaceId: Number(row.workspace_id), folderId: Number(row.folder_id), keywordId: null, label: `folder:${row.folder_id}`, ...resolveTaxonomyScopePolicy(row.metadata, row.ws_targets) }],
+      scopes: [{ kind: 'campaign', workspaceId: Number(row.workspace_id), folderId: Number(row.folder_id), keywordId: null, label: `folder:${row.folder_id}`, ...policy }],
       skippedManual: 0
     };
   }
 
-  const activeFilterSql = activeCampaignFolderFilterSql(sql, 'kf');
   const [folderRows, wsRows] = await Promise.all([
     sql`SELECT kf.id AS folder_id, kf.workspace_id, kf.name, kf.metadata, ws.extraction_targets AS ws_targets
         FROM keyword_folders kf LEFT JOIN workspace_settings ws ON ws.workspace_id = kf.workspace_id
@@ -80,12 +90,12 @@ export async function resolveHarvestScopes(sql, { mode = 'scheduled_due', worksp
   const scopes = []; let skippedManual = 0;
   for (const r of (Array.isArray(folderRows) ? folderRows : [])) {
     const policy = resolveTaxonomyScopePolicy(r.metadata, r.ws_targets);
-    if (cleanMode === 'scheduled_due' && policy.refreshDays === 0) { skippedManual += 1; continue; }
+    if (isAutomatedDue && policy.refreshDays === 0) { skippedManual += 1; continue; }
     scopes.push({ kind: 'campaign', workspaceId: Number(r.workspace_id), folderId: Number(r.folder_id), keywordId: null, label: `folder:${r.folder_id}`, ...policy });
   }
   for (const w of (Array.isArray(wsRows) ? wsRows : [])) {
     const policy = resolveTaxonomyScopePolicy(null, w.ws_targets);
-    if (cleanMode === 'scheduled_due' && policy.refreshDays === 0) { skippedManual += 1; continue; }
+    if (isAutomatedDue && policy.refreshDays === 0) { skippedManual += 1; continue; }
     scopes.push({ kind: 'workspace_standalone', workspaceId: Number(w.workspace_id), folderId: null, keywordId: null, label: `ws:${w.workspace_id}:standalone`, ...policy });
   }
   return { scopes, skippedManual };
@@ -142,10 +152,11 @@ function buildScopePinsUnionSql(sql, scope) {
   return sql`${wsCoreSql} UNION SELECT cgn.candidate_pin_id AS pin_id FROM (${wsCoreSql}) ws_seeds JOIN candidate_graph_nodes cgn ON cgn.seed_pin_id = ws_seeds.pin_id WHERE ${ownsWsSeedSql}`;
 }
 
-export async function collectPriorityTermsForScope(sql, scope, { forceRefresh = false, limit = 5000, mode = null, minAnnotationPins = null } = {}) {
+export async function collectPriorityTermsForScope(sql, scope, { forceRefresh = false, limit = 5000, mode = null, triggerSource = '', minAnnotationPins = null } = {}) {
   const safeLimit = Math.max(1, Math.min(5000, Number(limit) || 5000));
-  const isScheduled = String(mode || '').trim().toLowerCase() === 'scheduled_due';
-  const effectiveMinPins = isScheduled ? Math.max(1, Number(minAnnotationPins ?? scope.minAnnotationPins ?? 1) || 1) : Math.max(1, Number(minAnnotationPins ?? 1) || 1);
+  const cleanMode = String(mode || '').trim().toLowerCase();
+  const isAutomatedDue = isAutomatedDueMode(cleanMode, triggerSource);
+  const effectiveMinPins = isAutomatedDue ? Math.max(1, Number(minAnnotationPins ?? scope.minAnnotationPins ?? 1) || 1) : Math.max(1, Number(minAnnotationPins ?? 1) || 1);
   const refreshDays = Number.isFinite(Number(scope.refreshDays)) ? Number(scope.refreshDays) : 7;
   const annotationCooldownDays = normalizeTaxonomyAnnotationCooldownDays(scope.annotationCooldownDays, 60);
   const unmappedRetryDays = Number(scope.unmappedRetryDays ?? 30) || 30;
@@ -223,7 +234,7 @@ export async function collectPriorityTermsForScope(sql, scope, { forceRefresh = 
       refreshDays: isAnn ? annMappedDays : refreshDays,
       unmappedRetryDays: isAnn ? annUnmappedDays : unmappedRetryDays,
       forceRefresh,
-      applyJitter: isScheduled
+      applyJitter: isAutomatedDue
     });
     if (!isDue) { freshSkipped += 1; continue; }
     due.push(cand);
@@ -232,11 +243,11 @@ export async function collectPriorityTermsForScope(sql, scope, { forceRefresh = 
   return { due, totalCandidates: allCandidates.length, freshSkipped };
 }
 
-export async function collectShardedGlobalDueTerms(sql, { mode = 'scheduled_due', workspaceId = null, folderId = null, keywordId = null, forceRefresh = false, maxTerms = null, workerIndex = 0, workerTotal = 1 } = {}) {
+export async function collectShardedGlobalDueTerms(sql, { mode = 'scheduled_due', workspaceId = null, folderId = null, keywordId = null, forceRefresh = false, maxTerms = null, triggerSource = '', workerIndex = 0, workerTotal = 1 } = {}) {
   const cleanMode = String(mode || 'scheduled_due').trim().toLowerCase() || 'scheduled_due';
   const safeTotal = Math.max(1, Math.trunc(Number(workerTotal) || 1));
   const safeIndex = Math.max(0, Math.min(safeTotal - 1, Math.trunc(Number(workerIndex) || 0)));
-  const { scopes, skippedManual } = await resolveHarvestScopes(sql, { mode: cleanMode, workspaceId, folderId, keywordId });
+  const { scopes, skippedManual } = await resolveHarvestScopes(sql, { mode: cleanMode, workspaceId, folderId, keywordId, triggerSource });
   if (scopes.length === 0) return { scopes: [], skippedManual, totalCandidates: 0, freshSkipped: 0, globalDueCount: 0, shardDue: [], workerIndex: safeIndex, workerTotal: safeTotal };
 
   const hasExplicitMax = maxTerms !== null && maxTerms !== undefined && maxTerms !== '' && Number.isFinite(Number(maxTerms)) && Number(maxTerms) > 0;
@@ -250,7 +261,7 @@ export async function collectShardedGlobalDueTerms(sql, { mode = 'scheduled_due'
   const mergedBySlug = new Map(); let totalCandidates = 0; let freshSkipped = 0;
   for (const scope of scopes) {
     const scopeLimit = hasExplicitMax ? globalBudget : Math.min(globalBudget, isCampaignSync ? 5000 : (isKeywordSync ? (scope.interactiveSyncLimit || 5000) : (scope.dailyHarvestLimit || 1500)));
-    const collected = await collectPriorityTermsForScope(sql, scope, { forceRefresh, limit: scopeLimit, mode: cleanMode });
+    const collected = await collectPriorityTermsForScope(sql, scope, { forceRefresh, limit: scopeLimit, mode: cleanMode, triggerSource });
     totalCandidates += collected.totalCandidates; freshSkipped += collected.freshSkipped;
     for (const item of collected.due) {
       const prev = mergedBySlug.get(item.slug);

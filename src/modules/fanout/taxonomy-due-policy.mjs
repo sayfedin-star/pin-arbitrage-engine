@@ -63,13 +63,16 @@ export function pickMinActiveRefreshDays(a, b) {
   return (na > 0 && nb > 0) ? Math.min(na, nb) : (na > 0 ? na : (nb > 0 ? nb : 0));
 }
 
-export function buildTaxonomyPreLimitDueFilterSql(sql, { forceRefresh = false, refreshDays = 7, unmappedRetryDays = 30 } = {}) {
+export function buildTaxonomyPreLimitDueFilterSql(sql, { forceRefresh = false, refreshDays = 7, refreshDaysSql = null, unmappedRetryDays = 30 } = {}) {
   if (forceRefresh) return sql`TRUE`;
+  const parsedUnmapped = Number(unmappedRetryDays);
+  const effUnmapped = (Number.isFinite(parsedUnmapped) && parsedUnmapped > 0) ? parsedUnmapped : 30;
+  if (refreshDaysSql) {
+    return sql`(tc.filter_key IS NULL OR tc.updated_at IS NULL OR tc.updated_at <= NOW() - make_interval(secs => (CASE WHEN LOWER(COALESCE(tc.payload->>'mapped', 'true')) = 'false' THEN ${effUnmapped} ELSE ${refreshDaysSql} END)::double precision * 77760.0))`;
+  }
   const days = Number(refreshDays);
   if (Number.isFinite(days) && days === 0) return sql`tc.filter_key IS NULL`;
   const effDays = (Number.isFinite(days) && days > 0) ? days : 7;
-  const parsedUnmapped = Number(unmappedRetryDays);
-  const effUnmapped = (Number.isFinite(parsedUnmapped) && parsedUnmapped > 0) ? parsedUnmapped : 30;
   return sql`(tc.filter_key IS NULL OR tc.updated_at IS NULL OR tc.updated_at <= NOW() - make_interval(secs => (CASE WHEN LOWER(COALESCE(tc.payload->>'mapped', 'true')) = 'false' THEN ${effUnmapped} ELSE ${effDays} END)::double precision * 77760.0))`;
 }
 
