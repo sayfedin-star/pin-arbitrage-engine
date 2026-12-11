@@ -10,6 +10,7 @@ import { buildTrendsApiHeaders, computeTrendsCurveChanges } from '../../core/pin
 import { sanitizeWireMetadata } from '../../domain/wire-sanitizer.mjs';
 import { Semaphore } from '../../utils.mjs';
 import { TtlSingleflightCache } from '../../lib/ttl-cache.mjs';
+import { trendsCache, registerWorkspaceCache } from '../../lib/cache-registry.mjs';
 import { redactKeyword, redactText } from '../../lib/ci-redaction.mjs';
 import { redactSecrets } from '../../http/security-and-response.mjs';
 import { jsonbParam } from '../../db/client.mjs';
@@ -31,14 +32,14 @@ export {
   fetchPinterestTrendsPopularPins
 };
 
-const TRENDS_CACHE_MAX = 300;
-const TRENDS_TTL_MS = 60 * 60 * 1000;
-const trendsCache = new TtlSingleflightCache({ maxEntries: TRENDS_CACHE_MAX, defaultTtlMs: TRENDS_TTL_MS });
-
 const VELOCITY_CACHE_MAX = 500;
 const VELOCITY_TTL_MS = 60 * 60 * 1000;
 const MAX_BATCH_VELOCITY_TERMS = 25;
-const velocityCache = new TtlSingleflightCache({ maxEntries: VELOCITY_CACHE_MAX, defaultTtlMs: VELOCITY_TTL_MS });
+const velocityCache = registerWorkspaceCache(
+  'trendsVelocityCache',
+  new TtlSingleflightCache({ maxEntries: VELOCITY_CACHE_MAX, defaultTtlMs: VELOCITY_TTL_MS }),
+  { scope: 'trends', workspaceScoped: false }
+);
 
 function resolveSafeTrendCountry(country, fallback = 'US') {
   return normalizeTrendCountry(country, { defaultCountry: fallback }) || fallback;

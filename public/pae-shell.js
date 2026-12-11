@@ -348,10 +348,75 @@
     return wrapper;
   }
 
+  var RESERVED_KW_SEGMENTS = {
+    discovery: 1, 'discovery-hub': 1, folders: 1, folder: 1, 'campaign-folders': 1, export: 1, sync: 1,
+    batch: 1, api: 1, add: 1, manage: 1, import: 1, domains: 1, domain: 1, keywords: 1, keyword: 1,
+    accounts: 1, creators: 1, creator: 1, pinarchive: 1, fleet: 1, pin: 1, pins: 1, board: 1, boards: 1,
+    feed: 1, search: 1, topics: 1, 'all-pins': 1, 'winning-pins': 1, links: 1, overview: 1,
+    dashboard: 1, 'related-pins': 1, related_pins: 1, seeds: 1, intersections: 1, archive: 1, explorer: 1,
+    settings: 1, admin: 1, health: 1, 'favicon.ico': 1, 'robots.txt': 1, assets: 1, static: 1, vendor: 1,
+    pulse: 1, '24h': 1, newborn: 1, radar: 1, discover: 1, campaigns: 1, watchlist: 1, login: 1, logout: 1,
+    new: 1, edit: 1, create: 1, update: 1, delete: 1, taxonomy: 1, intake: 1, trends: 1, typeahead: 1,
+    'visual-search': 1, expansions: 1, 'related-interests': 1, compare: 1, serp: 1
+  };
+
+  function safeDecodeUri(raw, fallback) {
+    if (raw === null || raw === undefined) return fallback !== undefined ? String(fallback) : '';
+    var str = typeof raw === 'string' ? raw : (typeof raw === 'number' || typeof raw === 'boolean' ? String(raw) : '');
+    if (!str) return fallback !== undefined ? String(fallback) : '';
+    if (str.indexOf('%') === -1) return str;
+    try { return decodeURIComponent(str); } catch (_) { return fallback !== undefined ? String(fallback) : str; }
+  }
+
+  function toCanonicalKeywordSlug(raw) {
+    var cand = (raw && typeof raw === 'object') ? String(raw.canonical_keyword || raw.slug || raw.keyword || '') : (typeof raw === 'string' || typeof raw === 'number' || typeof raw === 'boolean' ? String(raw) : '');
+    if (!cand) return '';
+    var dec = safeDecodeUri(cand, cand);
+    if (win.PAE && typeof win.PAE.decodeHtmlEntities === 'function') dec = win.PAE.decodeHtmlEntities(dec);
+    dec = dec.trim();
+    if (!dec) return '';
+    if (typeof dec.normalize === 'function') dec = dec.normalize('NFKD');
+    return dec.replace(/[\u0300-\u036f]+/g, '').toLowerCase().replace(/[^a-z0-9]+/g, '-').replace(/^-+|-+$/g, '').slice(0, 255).replace(/^-+|-+$/g, '');
+  }
+
+  function isReservedKeywordRouteSegment(segment) {
+    var norm = safeDecodeUri(segment, '').trim().toLowerCase();
+    return !norm || Object.prototype.hasOwnProperty.call(RESERVED_KW_SEGMENTS, norm);
+  }
+
+  function keywordHref(slugOrTerm, queryParams) {
+    var slug = toCanonicalKeywordSlug(slugOrTerm);
+    var pairs = [];
+    var pushPair = function(k, v) {
+      var key = String(k || '').trim();
+      var val = String(v == null ? '' : v).trim();
+      if (key && val) pairs.push(encodeURIComponent(key) + '=' + encodeURIComponent(val));
+    };
+    if (queryParams && typeof queryParams === 'object') {
+      if (typeof queryParams.forEach === 'function') {
+        queryParams.forEach(function(v, k) { pushPair(k, v); });
+      } else {
+        var keys = Object.keys(queryParams);
+        for (var i = 0; i < keys.length; i++) pushPair(keys[i], queryParams[keys[i]]);
+      }
+    }
+    if (!slug) return pairs.length ? ('/keywords?' + pairs.join('&')) : '/keywords';
+    if (isReservedKeywordRouteSegment(slug)) {
+      var resPairs = pairs.filter(function(p) { return p.indexOf('q=') !== 0; });
+      resPairs.unshift('q=' + encodeURIComponent(slug));
+      return '/keywords?' + resPairs.join('&');
+    }
+    return '/keywords/' + encodeURIComponent(slug) + (pairs.length ? ('?' + pairs.join('&')) : '');
+  }
+
   win.PAE = Object.assign({}, win.PAE || {}, {
     apiFetch: safeApiFetch,
     safeApiFetch: safeApiFetch,
-    createRequestGate: createRequestGate
+    createRequestGate: createRequestGate,
+    safeDecodeUri: safeDecodeUri,
+    toCanonicalKeywordSlug: toCanonicalKeywordSlug,
+    isReservedKeywordRouteSegment: isReservedKeywordRouteSegment,
+    keywordHref: keywordHref
   });
 
   if (!win.safeApiFetch) win.safeApiFetch = safeApiFetch;

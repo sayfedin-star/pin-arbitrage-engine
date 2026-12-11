@@ -264,6 +264,8 @@
       },
       safeUrl: paeCall('safeUrl', '#'),
       safeImg: paeCall('safeImageUrl', ''),
+      safeDecodeUri: paeCall('safeDecodeUri', ''),
+      keywordHref: paeCall('keywordHref', '/keywords'),
       sanitizeCsvCell: paeCall('sanitizeCsvCell', '""'),
       formatNumber: paeCall('formatNumber', '—'),
       fmtNum: function(val, fmtOpts) {

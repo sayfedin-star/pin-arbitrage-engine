@@ -23,7 +23,7 @@ import {
   pinterestFetch,
   extractCanonicalNumericPinId
 } from '../../core/pinterest/index.mjs';
-import { TtlSingleflightCache } from '../../lib/ttl-cache.mjs';
+import { visualLensCache } from '../../lib/cache-registry.mjs';
 import { decodeHtmlEntities } from '../../domain/normalizers.mjs';
 import {
   isWireDecoded,
@@ -115,13 +115,6 @@ function classifyMatchSimilarity(domain, titleText, seedRow, seedWords) {
     similarity_badge: isSameDomain ? 'Competitor Clone' : (isTemplateMatch ? 'Template Match' : 'Related Pin')
   };
 }
-
-const VISUAL_CACHE_MAX = 500;
-const VISUAL_TTL_MS = 15 * 60 * 1000;
-const visualSearchCache = new TtlSingleflightCache({
-  maxEntries: VISUAL_CACHE_MAX,
-  defaultTtlMs: VISUAL_TTL_MS
-});
 
 async function lookupSeedPinRow(sql, cleanPin) {
   if (!sql) return null;
@@ -228,13 +221,13 @@ export async function fetchVisualSearchLens(
 
   if (refresh) {
     for (const m of VALID_RELATED_PIN_ENGINE_MODES) {
-      visualSearchCache.delete?.(`ws:${wid}:${m}:${cleanPin}`);
+      visualLensCache.delete?.(`ws:${wid}:${m}:${cleanPin}`);
     }
     await invalidateCachedVisualSearchMatches(sql, cleanPin, wsOpts);
   }
 
   if (!refresh) {
-    const l1Hit = visualSearchCache.get(cacheKey);
+    const l1Hit = visualLensCache.get(cacheKey);
     if (l1Hit) {
       return hybridEnvelope({
         success: true,
@@ -253,7 +246,7 @@ export async function fetchVisualSearchLens(
       const rawSeedPin = sanitizeSeedPin(seedPin, { decodeText: false });
       const rawMatches = sanitizeVisualMatches(dbCached.matches, { decodeText: false });
       const graphMeta = await loadExistingRelatedGraphPreview(sql, cleanPin, seedPin, wid, 1);
-      visualSearchCache.set(cacheKey, {
+      visualLensCache.set(cacheKey, {
         matches: rawMatches,
         seed_pin: rawSeedPin,
         source_mode: 'visual_cache',
@@ -271,7 +264,7 @@ export async function fetchVisualSearchLens(
     }
   }
 
-  const { value, cached } = await visualSearchCache.getOrFetchWithMeta(
+  const { value, cached } = await visualLensCache.getOrFetchWithMeta(
     cacheKey,
     async () => {
       let pinRow = await lookupSeedPinRow(sql, cleanPin);

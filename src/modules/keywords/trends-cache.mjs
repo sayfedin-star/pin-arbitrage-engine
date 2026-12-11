@@ -8,11 +8,29 @@
 import { jsonbParam } from '../../db/client.mjs';
 import { isFatalPgSqlError } from '../../db/retry.mjs';
 import { slugifyInterestTerm } from '../../domain/interest-slug.mjs';
+import { TtlSingleflightCache } from '../../lib/ttl-cache.mjs';
+import { registerWorkspaceCache } from '../../lib/cache-registry.mjs';
 import { redactSecrets } from '../../http/security-and-response.mjs';
 import { normalizeCountryCode as normalizeCountry } from './expansion-mappers.mjs';
 
 export const INTEREST_TAXONOMY_CACHE_KIND = 'interest_taxonomy';
 const DAY_MS = 86_400_000;
+const trendsDbMemoryCache = registerWorkspaceCache(
+  'trendsDbMemoryCache',
+  new TtlSingleflightCache({ maxEntries: 400, defaultTtlMs: 5 * 60 * 1000 }),
+  { scope: 'trends', workspaceScoped: false }
+);
+const sqlClientIds = new WeakMap();
+let nextSqlId = 0;
+
+function getTrendsSqlKey(sql, kind, cc, fk) {
+  let id = sqlClientIds.get(sql);
+  if (!id) {
+    id = ++nextSqlId;
+    sqlClientIds.set(sql, id);
+  }
+  return `${id}:${kind}:${cc}:${fk}`;
+}
 
 /**
  * Returns true for PostgreSQL data-exception (22xxx), integrity-constraint (23xxx),
@@ -38,6 +56,15 @@ export async function getTrendsCacheEntry(sql, { cacheKind, country = 'US', filt
   const kind = normalizeKind(cacheKind);
   const cc = normalizeCountry(country);
   const fk = normalizeFilterKey(filterKey);
+  const memKey = getTrendsSqlKey(sql, kind, cc, fk);
+  const memHit = trendsDbMemoryCache.get(memKey);
+  if (memHit) {
+    const expMs = memHit.expires_at ? Date.parse(memHit.expires_at) : NaN;
+    if (!Number.isFinite(expMs) || expMs > Date.now()) {
+      return memHit;
+    }
+    trendsDbMemoryCache.delete(memKey);
+  }
 
   try {
     const rows = await sql`
@@ -53,12 +80,14 @@ export async function getTrendsCacheEntry(sql, { cacheKind, country = 'US', filt
     if (!row || !row.payload || typeof row.payload !== 'object') {
       return { hit: false, payload: null, updated_at: null, expires_at: null };
     }
-    return {
+    const entry = {
       hit: true,
       payload: row.payload,
       updated_at: row.updated_at || null,
       expires_at: row.expires_at || null
     };
+    trendsDbMemoryCache.set(memKey, entry);
+    return entry;
   } catch (err) {
     if (isPgProgrammingError(err)) throw err;
     console.warn(`[trends-cache] read failed (${kind}/${cc}):`, redactSecrets(err?.message || String(err)));
@@ -101,6 +130,7 @@ export async function setTrendsCacheEntry(sql, {
         expires_at = EXCLUDED.expires_at,
         updated_at = NOW();
     `;
+    trendsDbMemoryCache.delete(getTrendsSqlKey(sql, kind, cc, fk));
     return true;
   } catch (err) {
     if (isPgProgrammingError(err)) throw err;
@@ -121,6 +151,7 @@ export async function purgeExpiredTrendsCache(sql) {
       AND cache_kind <> 'interest_taxonomy'
     RETURNING cache_kind;
   `;
+  trendsDbMemoryCache.clear();
   return Array.isArray(deleted) ? deleted.length : 0;
 }
 

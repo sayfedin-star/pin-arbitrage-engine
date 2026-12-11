@@ -9,19 +9,12 @@ import { decodeHtmlEntities } from '../../domain/normalizers.mjs';
 import { slugifyInterestTerm } from '../../domain/interest-slug.mjs';
 import { sanitizeHttpUrl } from '../../domain/wire-sanitizer.mjs';
 import { Semaphore } from '../../utils.mjs';
-import { TtlSingleflightCache } from '../../lib/ttl-cache.mjs';
+import { relatedInterestsCache } from '../../lib/cache-registry.mjs';
 import { redactSecrets } from '../../http/security-and-response.mjs';
 import { isPgProgrammingError } from './trends-cache.mjs';
 import { persistInterestExpansions } from './expansion-engine.mjs';
 
 export const PINTEREST_FANOUT_CONCURRENCY = 4;
-
-const RELATED_INTERESTS_CACHE_MAX = 200;
-const RELATED_INTERESTS_TTL_MS = 2 * 60 * 60 * 1000;
-const relatedInterestsCache = new TtlSingleflightCache({
-  maxEntries: RELATED_INTERESTS_CACHE_MAX,
-  defaultTtlMs: RELATED_INTERESTS_TTL_MS
-});
 
 export function clearRelatedInterestsCache() {
   relatedInterestsCache.clear();

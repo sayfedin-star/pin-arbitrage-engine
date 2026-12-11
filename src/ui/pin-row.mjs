@@ -28,7 +28,6 @@ export function renderPinRowTemplate({
   agePosition = 'beforeActions',
   showActions = true,
   onRowClick = '',
-  onBlueprintClick = 'openBlueprintModal(pin)',
   onTagClick = 'setTagFilter(tag)',
   dossierUrlExpr = '"/pin/" + pin.pin_id',
   rowClass = 'hover:bg-slate-50 dark:hover:bg-slate-800/50 transition border-b border-slate-100 dark:border-slate-800/70 group cursor-pointer',
@@ -88,9 +87,9 @@ export function renderPinRowTemplate({
       <td class="py-2.5 px-3 text-right">
         <div class="font-mono tabular-nums font-semibold text-xs"
              :class="(${rawVelValExpr} !== null && ${rawVelValExpr} !== undefined && ${rawVelValExpr} !== '' && Number(${rawVelValExpr}) > 0) ? 'text-emerald-700 dark:text-emerald-400' : 'text-slate-500 dark:text-slate-400'"
-             x-text="(() => { const hasWin = ${p}.window_saves_gain !== undefined && ${p}.window_saves_gain !== null; const rawVal = hasWin ? ${p}.window_saves_gain : (${p}.effective_velocity ?? ${p}.daily_save_velocity ?? ${p}.delta_saves_24h); if (rawVal === null || rawVal === undefined || (typeof rawVal === 'string' && rawVal.trim() === '')) return '—'; const n = Number(rawVal); if (!Number.isFinite(n)) return '—'; const absRounded = Math.round(Math.abs(n)); if (absRounded === 0) return hasWin ? '0' : '0/d'; const sign = n > 0 ? '+' : '-'; const fmt = typeof formatNumber === 'function' ? formatNumber(absRounded) : absRounded; return sign + fmt + (hasWin ? '' : '/d'); })()">
+             x-text="(() => { const hasWin = ${p}.window_saves_gain !== undefined && ${p}.window_saves_gain !== null; const rawVal = hasWin ? ${p}.window_saves_gain : (${p}.effective_velocity ?? ${p}.daily_save_velocity ?? ${p}.delta_saves_24h); if (rawVal === null || rawVal === undefined || (typeof rawVal === 'string' && rawVal.trim() === '')) return (!hasWin && (${p}.is_day_one === true || (${p}.save_count !== null && ${p}.save_count !== undefined && ${p}.save_count !== ''))) ? 'Day 1' : '—'; const n = Number(rawVal); if (!Number.isFinite(n)) return '—'; const absRounded = Math.round(Math.abs(n)); if (absRounded === 0) return hasWin ? '0' : '0/d'; const sign = n > 0 ? '+' : '-'; const fmt = typeof formatNumber === 'function' ? formatNumber(absRounded) : absRounded; return sign + fmt + (hasWin ? '' : '/d'); })()">
         </div>
-        <div class="text-[9px] font-mono text-slate-400 uppercase" x-text="${p}.window_saves_gain !== undefined && ${p}.window_saves_gain !== null ? 'Gain' : 'Velocity'">Velocity</div>
+        <div class="text-[9px] font-mono text-slate-400 uppercase" x-text="(() => { const hasWin = ${p}.window_saves_gain !== undefined && ${p}.window_saves_gain !== null; if (hasWin) return 'Gain'; const rawVal = ${p}.effective_velocity ?? ${p}.daily_save_velocity ?? ${p}.delta_saves_24h; return (rawVal === null || rawVal === undefined || (typeof rawVal === 'string' && rawVal.trim() === '')) ? 'Day 1' : 'Velocity'; })()">Velocity</div>
       </td>`) : '';
 
   const ageCell = showAge ? (ageHtml ? ageHtml : `
@@ -245,22 +244,7 @@ export function renderPinRowTemplate({
 
       ${showActions ? (actionsHtml ? actionsHtml : `
       <!-- Actions -->
-      <td ${actionsTdAttrs} class="py-2.5 px-3 text-right" @click.stop>
-        <div class="flex items-center justify-end gap-1.5">
-          <button type="button"
-                  @click="${onBlueprintClick}"
-                  class="px-2 py-1 rounded-lg border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-900 hover:bg-slate-100 dark:hover:bg-slate-800 text-slate-700 dark:text-slate-200 text-[11px] font-semibold transition cursor-pointer shadow-2xs focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-slate-500"
-                  title="Inspect pin dossier and generate production blueprint">
-            <span class="inline-flex items-center gap-1"><i data-lucide="zap" class="w-3 h-3 shrink-0" aria-hidden="true"></i><span>Blueprint</span></span>
-          </button>
-          <a :href="${dossierUrlExpr}"
-             aria-label="Open Full Pin Dossier"
-             class="px-2 py-1 rounded-lg bg-slate-100 dark:bg-slate-800 hover:bg-slate-900 hover:text-white dark:hover:bg-slate-100 dark:hover:text-slate-900 text-slate-700 dark:text-slate-300 text-xs font-semibold border border-slate-200 dark:border-slate-700 transition cursor-pointer"
-             title="Open Full Pin Dossier">
-            <span aria-hidden="true">&#8599;</span>
-          </a>
-        </div>
-      </td>`) : ''}
+      <td ${actionsTdAttrs} class="py-2.5 px-3 text-right" @click.stop></td>`) : ''}
     </tr>
   `;
 }

@@ -8,7 +8,8 @@ import { isCreatorFolderMetadataPaused } from '../lib/sql-guards.mjs';
 import { DEFAULT_WORKSPACE_ID, resolveActivePinterestCookie } from '../modules/workspaces/context.mjs';
 import { assertPinAdmissibleInWorkspace } from '../modules/workspaces/pin-admission-sql.mjs';
 import { normalizeFolderMetadata } from '../modules/keywords/folders-crossover-helpers.mjs';
-import { invalidateFolderCache, invalidateGlobalPulseCache } from '../lib/cache-registry.mjs';
+import { invalidateFolderCache, invalidateGlobalPulseCache, invalidateWorkspaceCaches } from '../lib/cache-registry.mjs';
+import { safeDecodeUriParam } from '../domain/keyword-slug.mjs';
 import {
   clampLimit,
   guardDirectModeCircuitBreaker,
@@ -61,12 +62,19 @@ export async function resolveWorkspaceCookieForCreators(sql, workspaceId, env) {
 export async function invalidateCreatorsCache(workspaceId) {
   const numericWid = Number(workspaceId) || DEFAULT_WORKSPACE_ID;
   invalidateFolderCache(null, numericWid);
+  invalidateWorkspaceCaches(numericWid, { scopes: ['creators', 'domains', 'search'] });
   await invalidateWorkspaceEdgeCache(
     numericWid,
     'creators', 'folders', 'pinarchive', 'settings',
     'domains:leaderboard', 'domains:dossier', 'search:autocomplete'
   );
   await Promise.resolve(invalidateGlobalPulseCache(numericWid)).catch(() => {});
+}
+
+function safeDecodeQueryStr(raw) {
+  if (typeof raw !== 'string') return raw;
+  const dec = safeDecodeUriParam(raw);
+  return dec.ok ? dec.value : raw;
 }
 
 export function isFolderPausedForCreators(meta = {}) {
@@ -76,13 +84,13 @@ export function isFolderPausedForCreators(meta = {}) {
 export function parseCreatorAllPinsQueryParams(searchParams, { workspaceId, idOrUser, username, folderId = null }) {
   return {
     workspace_id: workspaceId,
-    idOrUser,
-    username,
+    idOrUser: safeDecodeQueryStr(idOrUser),
+    username: safeDecodeQueryStr(username),
     folder_id: folderId ?? null,
     folderId: folderId ?? null,
-    search: searchParams.get('search') || searchParams.get('q') || '',
-    board: searchParams.get('board') || searchParams.get('board_name') || searchParams.get('slug') || '',
-    board_id: searchParams.get('board_id') || '',
+    search: safeDecodeQueryStr(searchParams.get('search') || searchParams.get('q') || ''),
+    board: safeDecodeQueryStr(searchParams.get('board') || searchParams.get('board_name') || searchParams.get('slug') || ''),
+    board_id: safeDecodeQueryStr(searchParams.get('board_id') || ''),
     min_saves: searchParams.get('min_saves') ?? '',
     max_saves: searchParams.get('max_saves') ?? '',
     min_repins: searchParams.get('min_repins') ?? '',

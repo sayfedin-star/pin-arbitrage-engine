@@ -6,6 +6,7 @@
  */
 
 import { AsyncLocalStorage } from 'node:async_hooks';
+import { RESERVED_KEYWORD_ROUTE_SEGMENTS } from '../domain/keyword-slug.mjs';
 import { createEdgeCachePrimitives } from './edge-cache.mjs';
 import { appendVaryHeader } from './compression.mjs';
 import {
@@ -40,16 +41,8 @@ globalThis.__requestContextStorage = requestContextStorage;
 const CORS_ALLOW_HEADERS = `Content-Type, Authorization, x-api-key, ${CSRF_HEADER_NAME}, x-workspace-id`;
 
 // [INVARIANT: RESERVED-SYSTEM-SLUGS-SSOT]
-// Expanded reserved slugs registry synchronized across router and UI to prevent route swallowing
-export const RESERVED_KEYWORD_SLUGS = new Set([
-  'discovery', 'discovery-hub', 'folders', 'folder', 'campaign-folders', 'export', 'sync',
-  'batch', 'api', 'add', 'manage', 'import', 'domains', 'domain', 'keywords', 'keyword',
-  'accounts', 'creators', 'creator', 'pinarchive', 'fleet', 'pin', 'pins', 'board', 'boards',
-  'feed', 'search', 'topics', 'all-pins', 'winning-pins', 'links', 'overview',
-  'dashboard', 'related-pins', 'related_pins', 'seeds', 'intersections', 'archive', 'explorer',
-  'settings', 'admin', 'health', 'favicon.ico', 'robots.txt', 'assets', 'static', 'vendor', 'pulse', '24h',
-  'newborn', 'radar', 'discover', 'campaigns', 'watchlist', 'login', 'logout'
-]);
+// Single SSOT synchronized with `src/domain/keyword-slug.mjs` to prevent route swallowing.
+export const RESERVED_KEYWORD_SLUGS = RESERVED_KEYWORD_ROUTE_SEGMENTS;
 
 // Zero-Trust Security & Credential Redaction Sanitizer
 export function redactSecrets(str) {

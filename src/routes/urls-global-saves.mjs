@@ -7,6 +7,7 @@
  */
 
 import { chunkArray } from '../utils.mjs';
+import { safeDecodeUriParam } from '../domain/keyword-slug.mjs';
 import { sanitizeDestinationUrl } from '../core/pinterest/index.mjs';
 import {
   normalizeExactPinUrlForCount,
@@ -48,6 +49,9 @@ export async function urlGlobalSavesRoutesPlugin(app) {
     const rawUrl = searchParams.get('url') || searchParams.get('destination_url') || '';
     if (!rawUrl) {
       return apiError('BAD_REQUEST', 'Missing url query parameter', 400, null, null, reply);
+    }
+    if (rawUrl.includes('%') && !safeDecodeUriParam(rawUrl).ok) {
+      return apiError('BAD_REQUEST', 'Invalid percent-encoding in destination url', 400, null, null, reply);
     }
     const { sql = null } = paeApi;
     const exactUrl = normalizeExactPinUrlForCount(rawUrl);
@@ -120,6 +124,7 @@ export async function urlGlobalSavesRoutesPlugin(app) {
     const cleanUrls = [];
     for (const rawItem of rawList) {
       const rawStr = typeof rawItem === 'string' ? rawItem : '';
+      if (!rawStr || (rawStr.includes('%') && !safeDecodeUriParam(rawStr).ok)) continue;
       const sanitized = sanitizeDestinationUrl(rawStr);
       const exact = normalizeExactPinUrlForCount(rawStr) || sanitized;
       const canonical = canonicalizeArticleUrlForCount(rawStr) || exact;
