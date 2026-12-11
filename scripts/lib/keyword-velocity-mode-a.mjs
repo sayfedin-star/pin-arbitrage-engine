@@ -18,6 +18,7 @@ import {
 import { Semaphore } from '../../src/utils.mjs';
 import { buildUnifiedSyncList } from './keyword-velocity-guard.mjs';
 import { inspectPinsConcurrently } from './keyword-velocity-inspect.mjs';
+import { runStage1ExpansionSlice } from './keyword-fleet-expansion.mjs';
 import {
   classifyFatalSerpSqlError,
   stampPhase1ABarrierToken,
@@ -29,7 +30,10 @@ import {
 import {
   queryModeACampaignScopedKeywordIds,
   queryModeATargetedKeywordIds,
-  queryModeAGlobalSerpPins
+  queryModeACompactSerpSlice,
+  queryModeAGlobalSerpPins,
+  fetchCreatorTrackedPinsForWorker,
+  fetchFullSweepWatchlistBoardPinsForWorker
 } from './keyword-velocity-mode-a-queries.mjs';
 import { flushToUnifiedPostgres } from './keyword-velocity-flush.mjs';
 import { getWorkspaceSettings } from '../../src/modules/workspaces/context.mjs';
@@ -44,9 +48,13 @@ export async function runGlobalKeywordSweepMode({ sql, signal = null, cfg }) {
   const {
     workerIndex,
     workerTotal,
+    compactMatrix = false,
     hasExplicitKeywordIdsEnv = false,
     hasExplicitAllKeywordIdsEnv = false,
     hasExplicitAllSerpKeywordIdsEnv = false,
+    runExpansion = false,
+    expansionKeywordIdsInput = [],
+    expansionCountry = 'US',
     scopedKeywordsEnv = false,
     rawTargetKeyword = '',
     targetKeyword,
@@ -101,29 +109,55 @@ export async function runGlobalKeywordSweepMode({ sql, signal = null, cfg }) {
     }
   }
 
+  const useCompactDbSerpSlice = Boolean(
+    compactMatrix && enableSerpHarvest && !hasExplicitKeywordIdsEnv && (!scopedKeywordsEnv || commaTargets.length > 0)
+  );
   const mySerpKeywordIds = hasExplicitKeywordIdsEnv
     ? serpKeywordIdsInput
-    : (keywordIdInput && workerTotal === 1
-      ? allSerpFleetKeywordIds.filter((id) => id === keywordIdInput)
-      : allSerpFleetKeywordIds.filter((_, idx) => idx % workerTotal === workerIndex));
+    : (useCompactDbSerpSlice
+      ? await queryModeACompactSerpSlice(sql, {
+          workspaceIdInput,
+          filterSqlFn: activeSerpCampaignFilterSql,
+          terms: isTargetedCommaRun ? commaTargets : [],
+          workerIndex,
+          workerTotal
+        })
+      : (keywordIdInput && workerTotal === 1
+        ? allSerpFleetKeywordIds.filter((id) => id === keywordIdInput)
+        : allSerpFleetKeywordIds.filter((_, idx) => idx % workerTotal === workerIndex)));
+
+  const hasExpansionWork = Boolean(
+    runExpansion && workspaceIdInput && (expansionKeywordIdsInput.length > 0 || compactMatrix)
+  );
 
   const baseSql = sql?.noRetry || sql;
-  const [preCheckCampaignTracked, preCheckWatchlistPins, preCheckNewbornInboxPins] = (!isTargetedCommaRun && velocityKeywordIds.length === 0)
+  const [
+    preCheckCampaignTracked,
+    preCheckWatchlistPins,
+    preCheckNewbornInboxPins,
+    preCheckCreatorTrackedPins,
+    preCheckFullSweepBoardPins
+  ] = (!isTargetedCommaRun && velocityKeywordIds.length === 0)
     ? await Promise.all([
         fetchCampaignTrackedPinsForWorker(baseSql, { workerIndex, workerTotal, workspaceId: workspaceIdInput }),
         fetchWatchlistPinsForWorker(baseSql, { workerIndex, workerTotal, workspaceId: workspaceIdInput }),
-        fetchNewbornInboxPinsForWorker(baseSql, workerIndex, workerTotal, { workspaceId: workspaceIdInput })
+        fetchNewbornInboxPinsForWorker(baseSql, workerIndex, workerTotal, { workspaceId: workspaceIdInput }),
+        fetchCreatorTrackedPinsForWorker(baseSql, { workerIndex, workerTotal, workspaceId: workspaceIdInput }),
+        fetchFullSweepWatchlistBoardPinsForWorker(baseSql, { workerIndex, workerTotal, workspaceId: workspaceIdInput })
       ])
-    : [[], [], []];
+    : [[], [], [], [], []];
 
   if (
     velocityKeywordIds.length === 0 &&
     mySerpKeywordIds.length === 0 &&
+    !hasExpansionWork &&
     preCheckCampaignTracked.length === 0 &&
     preCheckWatchlistPins.length === 0 &&
-    preCheckNewbornInboxPins.length === 0
+    preCheckNewbornInboxPins.length === 0 &&
+    preCheckCreatorTrackedPins.length === 0 &&
+    preCheckFullSweepBoardPins.length === 0
   ) {
-    console.log('[!] No active keywords, Campaign tracked pins, Watchlist pins, or Newborn inbox pins in this worker slice. Exiting cleanly.');
+    console.log('[!] No active keywords, expansions, tracked pins, Watchlist pins, Creator pins, or Newborn inbox pins in this worker slice. Exiting cleanly.');
     return;
   }
 
@@ -231,6 +265,29 @@ export async function runGlobalKeywordSweepMode({ sql, signal = null, cfg }) {
     console.log('[Phase 1A] Barrier Sync fast-bypassed (all SERP keywords completed locally).');
   }
 
+  if (hasExpansionWork && !signal?.aborted) {
+    try {
+      const expRes = await runStage1ExpansionSlice(sql, {
+        expansionKeywordIds: expansionKeywordIdsInput,
+        workspaceId: workspaceIdInput,
+        folderId: null,
+        country: expansionCountry,
+        compactMode: compactMatrix,
+        intakeBatchId,
+        scopedTerms: commaTargets,
+        workerIndex,
+        workerTotal,
+        signal
+      });
+      if (expRes) {
+        console.log(`[Phase 1A-Exp] Worker ${workerIndex + 1}/${workerTotal}: upserted=${expRes.total_upserted} (typeahead=${expRes.typeahead_upserted}, interest=${expRes.interest_upserted}, trends=${expRes.trends_upserted})`);
+      }
+    } catch (expErr) {
+      if (isFatalPgSqlError(expErr)) throw expErr;
+      console.warn(`[Phase 1A-Exp] Worker ${workerIndex + 1}/${workerTotal} expansion warning: ${redactSecrets(redactText(expErr?.message || String(expErr), { keywords: commaTargets }))}`);
+    }
+  }
+
   if (signal?.aborted) return;
   if (workerTotal > 1 && workerIndex > 0) await sleep(Math.min(1200, workerIndex * 60));
 
@@ -242,17 +299,37 @@ export async function runGlobalKeywordSweepMode({ sql, signal = null, cfg }) {
     workerTotal
   });
 
-  const [campaignTrackedPins, watchlistPins, newbornInboxPins] = isTargetedCommaRun
-    ? [[], [], []]
+  const [
+    campaignTrackedPins,
+    watchlistPins,
+    newbornInboxPins,
+    creatorTrackedPins,
+    fullSweepBoardPins
+  ] = isTargetedCommaRun
+    ? [[], [], [], [], []]
     : (velocityKeywordIds.length === 0
-      ? [preCheckCampaignTracked, preCheckWatchlistPins, preCheckNewbornInboxPins]
+      ? [
+          preCheckCampaignTracked,
+          preCheckWatchlistPins,
+          preCheckNewbornInboxPins,
+          preCheckCreatorTrackedPins,
+          preCheckFullSweepBoardPins
+        ]
       : await Promise.all([
           fetchCampaignTrackedPinsForWorker(phase1bSqlA, { workerIndex, workerTotal, workspaceId: workspaceIdInput }),
           fetchWatchlistPinsForWorker(phase1bSqlA, { workerIndex, workerTotal, workspaceId: workspaceIdInput }),
-          fetchNewbornInboxPinsForWorker(phase1bSqlA, workerIndex, workerTotal, { workspaceId: workspaceIdInput })
+          fetchNewbornInboxPinsForWorker(phase1bSqlA, workerIndex, workerTotal, { workspaceId: workspaceIdInput }),
+          fetchCreatorTrackedPinsForWorker(phase1bSqlA, { workerIndex, workerTotal, workspaceId: workspaceIdInput }),
+          fetchFullSweepWatchlistBoardPinsForWorker(phase1bSqlA, { workerIndex, workerTotal, workspaceId: workspaceIdInput })
         ]));
 
-  const extraTrackedPins = [...campaignTrackedPins, ...watchlistPins, ...newbornInboxPins];
+  const extraTrackedPins = [
+    ...campaignTrackedPins,
+    ...watchlistPins,
+    ...newbornInboxPins,
+    ...creatorTrackedPins,
+    ...fullSweepBoardPins
+  ];
   if (extraTrackedPins.length > 0) {
     const existingPinMap = new Map(myPins.map((p) => [String(p.pin_id), p]));
     for (const extraPin of extraTrackedPins) {
@@ -263,6 +340,8 @@ export async function runGlobalKeywordSweepMode({ sql, signal = null, cfg }) {
         if (extraPin.is_campaign_tracked) existing.is_campaign_tracked = true;
         if (extraPin.is_watchlist_pin) existing.is_watchlist_pin = true;
         if (extraPin.is_newborn_inbox_pin) existing.is_newborn_inbox_pin = true;
+        if (extraPin.is_creator_tracked_pin) existing.is_creator_tracked_pin = true;
+        if (extraPin.is_full_sweep_board_pin) existing.is_full_sweep_board_pin = true;
       } else {
         existingPinMap.set(pid, extraPin);
         myPins.push(extraPin);
@@ -270,9 +349,12 @@ export async function runGlobalKeywordSweepMode({ sql, signal = null, cfg }) {
     }
   }
 
+  const isPriorityPin = (p) => Boolean(
+    p.is_campaign_tracked || p.is_watchlist_pin || p.is_newborn_inbox_pin || p.is_creator_tracked_pin || p.is_full_sweep_board_pin
+  );
   myPins.sort((a, b) => {
-    const prioA = Boolean(a.is_campaign_tracked || a.is_watchlist_pin || a.is_newborn_inbox_pin);
-    const prioB = Boolean(b.is_campaign_tracked || b.is_watchlist_pin || b.is_newborn_inbox_pin);
+    const prioA = isPriorityPin(a);
+    const prioB = isPriorityPin(b);
     if (prioA !== prioB) return prioA ? -1 : 1;
     if (a.is_displaced !== b.is_displaced) return a.is_displaced ? 1 : -1;
     const rA = Number(a.rank_position) || Number(a.guest_rank_position) || Number(a.last_known_rank) || Number(a.last_known_guest_rank) || 9999;
@@ -282,12 +364,12 @@ export async function runGlobalKeywordSweepMode({ sql, signal = null, cfg }) {
   });
 
   if (maxCatalogInspect > 0) {
-    const priorityCount = myPins.filter((p) => p.is_campaign_tracked || p.is_watchlist_pin || p.is_newborn_inbox_pin).length;
+    const priorityCount = myPins.filter(isPriorityPin).length;
     const perWorkerCap = Math.max(priorityCount, Math.max(1, Math.ceil(maxCatalogInspect / workerTotal)));
     if (myPins.length > perWorkerCap) myPins = myPins.slice(0, perWorkerCap);
   }
 
-  console.log(`[*] Worker #${workerIndex + 1}/${workerTotal} Assigned Unique Slice: ${myPins.length} pins (${myPins.filter((p) => !p.is_displaced).length} active + ${myPins.filter((p) => p.is_displaced).length} vault | newborn_inbox=${newbornInboxPins.length})`);
+  console.log(`[*] Worker #${workerIndex + 1}/${workerTotal} Assigned Unique Slice: ${myPins.length} pins (${myPins.filter((p) => !p.is_displaced).length} active + ${myPins.filter((p) => p.is_displaced).length} vault | newborn=${newbornInboxPins.length} | creator=${creatorTrackedPins.length + fullSweepBoardPins.length})`);
   if (myPins.length === 0) {
     if (phase1aTotalFailureA && !signal?.aborted) process.exitCode = 1;
     return;

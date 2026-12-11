@@ -12,11 +12,12 @@ import {
   fetchPinHybrid,
   fetchPinsBatchFromPidgets
 } from '../../src/core/pinterest/index.mjs';
-import { sanitizeVisualAnnotations } from '../../src/domain/pin-intelligence.mjs';
+import { MAX_VISUAL_ANNOTATION_TAGS, sanitizeVisualAnnotations } from '../../src/domain/pin-intelligence.mjs';
 import { buildStage1DeepDnaMetaPatch } from '../../src/modules/workspaces/settings-helpers.mjs';
 import { Semaphore } from '../../src/utils.mjs';
 import {
   parseIntEnv,
+  isPinConfirmedDeleted,
   evaluateHydrationGuard,
   canSatisfyPinFromPidgets,
   resolvePinKeywordId,
@@ -71,12 +72,12 @@ function buildInspectedPinRecord(pin, detail, { fetchRes, fetchError, isDead, pi
 
   const cleanNewAnnotations = sanitizeVisualAnnotations(
     detail?.annotations || detail?.visual_annotations || detail?.tags || detail?.pinJoin?.visualAnnotation,
-    { maxItems: 15 }
+    { maxItems: MAX_VISUAL_ANNOTATION_TAGS }
   );
-  const cleanExistingAnnotations = sanitizeVisualAnnotations(pin.visual_annotations, { maxItems: 15 });
+  const cleanExistingAnnotations = sanitizeVisualAnnotations(pin.visual_annotations, { maxItems: MAX_VISUAL_ANNOTATION_TAGS });
   const finalAnnotations = (detail?.has_linked_annotations && cleanNewAnnotations.length > 0)
     ? cleanNewAnnotations
-    : sanitizeVisualAnnotations([...cleanNewAnnotations, ...cleanExistingAnnotations], { maxItems: 15 });
+    : sanitizeVisualAnnotations([...cleanNewAnnotations, ...cleanExistingAnnotations], { maxItems: MAX_VISUAL_ANNOTATION_TAGS });
 
   const rawLinkedAnnotations = Array.isArray(detail?.annotations_with_links) && detail.annotations_with_links.length > 0
     ? detail.annotations_with_links
@@ -88,7 +89,7 @@ function buildInspectedPinRecord(pin, detail, { fetchRes, fetchError, isDead, pi
       url: typeof a?.url === 'string' && a.url.trim() ? a.url.trim() : null
     }))
     .filter((a) => a.name.length >= 2 && !/^\[object\s+object\]$/i.test(a.name))
-    .slice(0, 15);
+    .slice(0, MAX_VISUAL_ANNOTATION_TAGS);
 
   const isVerifiedLiveDeepFetch = Boolean(
     fetchRes?.ok === true &&
@@ -159,6 +160,11 @@ function buildInspectedPinRecord(pin, detail, { fetchRes, fetchError, isDead, pi
     ...(resolvedRootPinId ? { root_pin_id: resolvedRootPinId } : {}),
     ...(typeof resolvedRootAgeVerified === 'boolean' ? { root_age_verified: resolvedRootAgeVerified } : {}),
     origin_pinner: detail?.origin_pinner || meta.origin_pinner || null,
+    ...(isDead ? {
+      is_deleted: true,
+      deleted_status: 'archived_404',
+      deleted_at: meta.deleted_at || new Date().toISOString()
+    } : {}),
     pinner: detail?.creator_username ? {
       username: detail.creator_username,
       full_name: detail.creator_name || meta.pinner?.full_name || '',
@@ -185,19 +191,22 @@ function buildInspectedPinRecord(pin, detail, { fetchRes, fetchError, isDead, pi
     creation_method: method,
     created_at_pinterest: createdAtPinterest,
     created_at: createdAtPinterest,
-    save_count: authenticSaves,
-    has_explicit_saves: hasExplicitDetailSaves,
-    repin_count: authenticRepins,
-    comment_count: authenticComments,
-    share_count: authenticShares,
+    save_count: isDead ? null : authenticSaves,
+    has_explicit_saves: isDead ? false : hasExplicitDetailSaves,
+    repin_count: isDead ? null : authenticRepins,
+    comment_count: isDead ? null : authenticComments,
+    share_count: isDead ? null : authenticShares,
     daily_save_velocity: null,
+    daily_repin_velocity: null,
+    delta_saves_24h: null,
+    delta_repins_24h: null,
     rank_position: pin.rank_position,
     keyword_id: resolvePinKeywordId(pin, kw),
     is_deleted: isDead,
     from_hydration_cache: false,
-    was_live_scraped: true,
-    is_hydrated: Boolean(detail && (hasExplicitDetailSaves || (detailRepins !== null && detailRepins > 0)) && authenticSaves !== null),
-    enrichment_lane: 'deep',
+    was_live_scraped: !isDead,
+    is_hydrated: isDead ? false : Boolean(detail && (hasExplicitDetailSaves || (detailRepins !== null && detailRepins > 0)) && authenticSaves !== null),
+    enrichment_lane: isDead ? 'deleted' : 'deep',
     ...(typeof resolvedIsRepin === 'boolean' ? { is_repin: resolvedIsRepin } : {}),
     ...(typeof resolvedHasExplicitRepinFlag === 'boolean' ? { has_explicit_repin_flag: resolvedHasExplicitRepinFlag } : {}),
     ...(resolvedRootPinId ? { root_pin_id: resolvedRootPinId } : {}),
@@ -212,9 +221,11 @@ function buildInspectedPinRecord(pin, detail, { fetchRes, fetchError, isDead, pi
 async function inspectPin(pin, kw, options = {}) {
   const signal = options.signal || null;
   if (signal?.aborted) return null;
+  if (isPinConfirmedDeleted(pin)) return null;
 
   if (!options.skipGuard) {
     const guard = evaluateHydrationGuard(pin, options.nowMs ?? Date.now(), options);
+    if (guard.lane === 'deleted') return null;
     if (!guard.shouldFetch && guard.reuseTelemetry) {
       return buildCachedCarryoverRecord(pin, kw, guard.reuseTelemetry);
     }
@@ -377,6 +388,7 @@ export async function inspectPinsConcurrently(pins, kw, label = 'Worker', option
   const pool = pinDecisions.map(({ pin: p, guard }) => sem.run(async () => {
     if (options.signal?.aborted) return;
     try {
+      if (guard.lane === 'deleted') return;
       if (!guard.shouldFetch && guard.reuseTelemetry) {
         cacheHitCount++;
         enrichedPins.push(buildCachedCarryoverRecord(p, kw, guard.reuseTelemetry));

@@ -9,7 +9,8 @@
 import { parseJsonObject } from '../../src/utils.mjs';
 import {
   activeSerpCampaignFilterSql,
-  activeVelocityCampaignFilterSql
+  activeVelocityCampaignFilterSql,
+  trackedCreatorPinWatchlistGuardSql
 } from '../../src/lib/sql-guards.mjs';
 
 export function resolveStage0ExpansionConfig(env = {}, keywordRows = [], effectiveWid = null) {
@@ -40,21 +41,33 @@ export function resolveStage0ExpansionConfig(env = {}, keywordRows = [], effecti
 }
 
 export async function fetchStandaloneVelocityCounts(sql, workspaceId = null) {
-  const [trackedCntRows, watchlistCntRows, newbornCntRows] = await Promise.all([
+  const [
+    trackedCntRows,
+    watchlistCntRows,
+    newbornCntRows,
+    creatorTrackedCntRows,
+    fullSweepBoardCntRows
+  ] = await Promise.all([
     workspaceId !== null
       ? sql`
           SELECT COUNT(DISTINCT ctp.pin_id)::int AS total
           FROM campaign_tracked_pins ctp
           JOIN keyword_folders kf ON kf.id = ctp.folder_id AND kf.workspace_id = ctp.workspace_id
+          LEFT JOIN universal_master_pins ump ON ump.pin_id = ctp.pin_id
           WHERE ctp.is_active = TRUE
             AND kf.workspace_id = ${workspaceId}
+            AND COALESCE(ump.metadata->>'is_deleted', 'false') <> 'true'
+            AND COALESCE(ump.metadata->>'deleted_status', '') <> 'archived_404'
             AND ${activeVelocityCampaignFilterSql(sql, 'kf')};
         `
       : sql`
           SELECT COUNT(DISTINCT ctp.pin_id)::int AS total
           FROM campaign_tracked_pins ctp
           JOIN keyword_folders kf ON kf.id = ctp.folder_id AND kf.workspace_id = ctp.workspace_id
+          LEFT JOIN universal_master_pins ump ON ump.pin_id = ctp.pin_id
           WHERE ctp.is_active = TRUE
+            AND COALESCE(ump.metadata->>'is_deleted', 'false') <> 'true'
+            AND COALESCE(ump.metadata->>'deleted_status', '') <> 'archived_404'
             AND ${activeVelocityCampaignFilterSql(sql, 'kf')};
         `,
     workspaceId !== null
@@ -62,42 +75,139 @@ export async function fetchStandaloneVelocityCounts(sql, workspaceId = null) {
           SELECT COUNT(DISTINCT ww.entity_key)::int AS total
           FROM workspace_watchlist ww
           LEFT JOIN workspace_settings ws ON ws.workspace_id = ww.workspace_id
+          LEFT JOIN universal_master_pins ump ON ump.pin_id = ww.entity_key
           WHERE ww.entity_type = 'pin'
             AND ww.is_paused = FALSE
             AND COALESCE(ws.watchlist_daily_metrics_enabled, TRUE) = TRUE
+            AND COALESCE(ump.metadata->>'is_deleted', 'false') <> 'true'
+            AND COALESCE(ump.metadata->>'deleted_status', '') <> 'archived_404'
             AND ww.workspace_id = ${workspaceId};
         `
       : sql`
           SELECT COUNT(DISTINCT ww.entity_key)::int AS total
           FROM workspace_watchlist ww
           LEFT JOIN workspace_settings ws ON ws.workspace_id = ww.workspace_id
+          LEFT JOIN universal_master_pins ump ON ump.pin_id = ww.entity_key
           WHERE ww.entity_type = 'pin'
             AND ww.is_paused = FALSE
-            AND COALESCE(ws.watchlist_daily_metrics_enabled, TRUE) = TRUE;
+            AND COALESCE(ws.watchlist_daily_metrics_enabled, TRUE) = TRUE
+            AND COALESCE(ump.metadata->>'is_deleted', 'false') <> 'true'
+            AND COALESCE(ump.metadata->>'deleted_status', '') <> 'archived_404';
         `,
     workspaceId !== null
       ? sql`
           SELECT COUNT(DISTINCT wnp.pin_id)::int AS total
           FROM workspace_newborn_pins wnp
           LEFT JOIN keyword_folders kf ON kf.id = wnp.folder_id AND kf.workspace_id = wnp.workspace_id
-          WHERE wnp.stage IN ('discovered', 'watchlist', 'promoted')
+          LEFT JOIN universal_master_pins ump ON ump.pin_id = wnp.pin_id
+          WHERE wnp.stage <> 'discarded'
             AND wnp.workspace_id = ${workspaceId}
+            AND COALESCE(ump.metadata->>'is_deleted', 'false') <> 'true'
+            AND COALESCE(ump.metadata->>'deleted_status', '') <> 'archived_404'
             AND (wnp.folder_id IS NULL OR ${activeVelocityCampaignFilterSql(sql, 'kf')});
         `
       : sql`
           SELECT COUNT(DISTINCT wnp.pin_id)::int AS total
           FROM workspace_newborn_pins wnp
           LEFT JOIN keyword_folders kf ON kf.id = wnp.folder_id AND kf.workspace_id = wnp.workspace_id
-          WHERE wnp.stage IN ('discovered', 'watchlist', 'promoted')
+          LEFT JOIN universal_master_pins ump ON ump.pin_id = wnp.pin_id
+          WHERE wnp.stage <> 'discarded'
+            AND COALESCE(ump.metadata->>'is_deleted', 'false') <> 'true'
+            AND COALESCE(ump.metadata->>'deleted_status', '') <> 'archived_404'
             AND (wnp.folder_id IS NULL OR ${activeVelocityCampaignFilterSql(sql, 'kf')});
+        `,
+    workspaceId !== null
+      ? sql`
+          SELECT COUNT(DISTINCT wctp.pin_id)::int AS total
+          FROM public.workspace_creator_tracked_pins wctp
+          INNER JOIN public.competitor_profiles cp ON cp.id = wctp.competitor_id
+          LEFT JOIN universal_master_pins ump ON ump.pin_id = wctp.pin_id
+          WHERE wctp.is_active = TRUE
+            AND wctp.workspace_id = ${workspaceId}
+            AND COALESCE(ump.metadata->>'is_deleted', 'false') <> 'true'
+            AND COALESCE(ump.metadata->>'deleted_status', '') <> 'archived_404'
+            AND ${trackedCreatorPinWatchlistGuardSql(sql, { wctpAlias: 'wctp', cpAlias: 'cp' })};
+        `
+      : sql`
+          SELECT COUNT(DISTINCT wctp.pin_id)::int AS total
+          FROM public.workspace_creator_tracked_pins wctp
+          INNER JOIN public.competitor_profiles cp ON cp.id = wctp.competitor_id
+          LEFT JOIN universal_master_pins ump ON ump.pin_id = wctp.pin_id
+          WHERE wctp.is_active = TRUE
+            AND COALESCE(ump.metadata->>'is_deleted', 'false') <> 'true'
+            AND COALESCE(ump.metadata->>'deleted_status', '') <> 'archived_404'
+            AND ${trackedCreatorPinWatchlistGuardSql(sql, { wctpAlias: 'wctp', cpAlias: 'cp' })};
+        `,
+    workspaceId !== null
+      ? sql`
+          SELECT COUNT(DISTINCT cbp.pin_id)::int AS total
+          FROM competitor_board_pins cbp
+          JOIN competitor_profiles cp ON cp.id = cbp.competitor_id
+          JOIN workspace_watchlist ww
+            ON ww.entity_type = 'creator'
+           AND LOWER(ww.entity_key) = LOWER(cp.username)
+          LEFT JOIN workspace_settings ws ON ws.workspace_id = ww.workspace_id
+          LEFT JOIN universal_master_pins ump ON ump.pin_id = cbp.pin_id
+          WHERE ww.is_paused = FALSE
+            AND ww.sweep_mode = 'full_sweep'
+            AND COALESCE(ws.watchlist_daily_metrics_enabled, TRUE) = TRUE
+            AND COALESCE(ump.metadata->>'is_deleted', 'false') <> 'true'
+            AND COALESCE(ump.metadata->>'deleted_status', '') <> 'archived_404'
+            AND ww.workspace_id = ${workspaceId};
+        `
+      : sql`
+          SELECT COUNT(DISTINCT cbp.pin_id)::int AS total
+          FROM competitor_board_pins cbp
+          JOIN competitor_profiles cp ON cp.id = cbp.competitor_id
+          JOIN workspace_watchlist ww
+            ON ww.entity_type = 'creator'
+           AND LOWER(ww.entity_key) = LOWER(cp.username)
+          LEFT JOIN workspace_settings ws ON ws.workspace_id = ww.workspace_id
+          LEFT JOIN universal_master_pins ump ON ump.pin_id = cbp.pin_id
+          WHERE ww.is_paused = FALSE
+            AND ww.sweep_mode = 'full_sweep'
+            AND COALESCE(ws.watchlist_daily_metrics_enabled, TRUE) = TRUE
+            AND COALESCE(ump.metadata->>'is_deleted', 'false') <> 'true'
+            AND COALESCE(ump.metadata->>'deleted_status', '') <> 'archived_404';
         `
   ]);
 
   return {
     campaignTrackedPinsCount: Number(trackedCntRows?.[0]?.total || 0),
     watchlistPinsCount: Number(watchlistCntRows?.[0]?.total || 0),
-    newbornInboxPinsCount: Number(newbornCntRows?.[0]?.total || 0)
+    newbornInboxPinsCount: Number(newbornCntRows?.[0]?.total || 0),
+    creatorTrackedPinsCount: Number(creatorTrackedCntRows?.[0]?.total || 0),
+    fullSweepWatchlistBoardPinsCount: Number(fullSweepBoardCntRows?.[0]?.total || 0)
   };
+}
+
+/**
+ * Counts distinct active SERP + Displaced Vault pins across a set of velocity-active keywords
+ * (excluding tombstoned and confirmed-deleted 404 pins) for exact Stage-0 `effectivePinWorkload`.
+ */
+export async function fetchVelocityKeywordsExistingPinCount(sql, { velocityKeywordIds = [], workspaceId = null } = {}) {
+  if (typeof sql !== 'function' || !Array.isArray(velocityKeywordIds) || velocityKeywordIds.length === 0) return 0;
+  const cleanIds = Array.from(new Set(
+    velocityKeywordIds.map((id) => Number(id)).filter((n) => Number.isInteger(n) && n > 0)
+  ));
+  if (cleanIds.length === 0) return 0;
+  const wid = Number.isInteger(Number(workspaceId)) && Number(workspaceId) > 0 ? Number(workspaceId) : null;
+  const rows = await sql`
+    SELECT COUNT(DISTINCT ksp.pin_id)::int AS total
+    FROM keyword_serp_positions ksp
+    LEFT JOIN universal_master_pins ump ON ump.pin_id = ksp.pin_id
+    WHERE ksp.keyword_id = ANY(${cleanIds}::int[])
+      AND (${wid}::int IS NULL OR ksp.workspace_id = ${wid}::int)
+      AND COALESCE(ump.metadata->>'is_deleted', 'false') <> 'true'
+      AND COALESCE(ump.metadata->>'deleted_status', '') <> 'archived_404'
+      AND NOT EXISTS (
+        SELECT 1 FROM keyword_ignored_pins kip
+        WHERE kip.workspace_id = ksp.workspace_id
+          AND kip.keyword_id = ksp.keyword_id
+          AND kip.pin_id = ksp.pin_id
+      );
+  `;
+  return Number(rows?.[0]?.total || 0);
 }
 
 export async function fetchFolderRowForDispatch(sql, { folderId, workspaceId = null }) {
@@ -205,7 +315,7 @@ export async function fetchFolderExistingPinCount(sql, { folderId, workspaceId =
   if (typeof sql !== 'function' || !folderId) return 0;
   const wid = Number.isInteger(Number(workspaceId)) && Number(workspaceId) > 0 ? Number(workspaceId) : null;
   const rows = await sql`
-    SELECT COUNT(DISTINCT pin_id)::int AS total
+    SELECT COUNT(DISTINCT fp.pin_id)::int AS total
     FROM (
       SELECT ksp.pin_id
       FROM keyword_serp_positions ksp
@@ -227,7 +337,10 @@ export async function fetchFolderExistingPinCount(sql, { folderId, workspaceId =
       WHERE wnp.folder_id = ${folderId}
         AND wnp.stage <> 'discarded'
         AND (${wid}::int IS NULL OR wnp.workspace_id = ${wid}::int)
-    ) folder_pins;
+    ) fp
+    LEFT JOIN universal_master_pins ump ON ump.pin_id = fp.pin_id
+    WHERE COALESCE(ump.metadata->>'is_deleted', 'false') <> 'true'
+      AND COALESCE(ump.metadata->>'deleted_status', '') <> 'archived_404';
   `;
   return Number(rows?.[0]?.total || 0);
 }
@@ -239,10 +352,13 @@ export async function fetchKeywordExistingPinCount(sql, { keywordId, workspaceId
   if (typeof sql !== 'function' || !keywordId) return 0;
   const wid = Number.isInteger(Number(workspaceId)) && Number(workspaceId) > 0 ? Number(workspaceId) : null;
   const rows = await sql`
-    SELECT COUNT(DISTINCT pin_id)::int AS total
-    FROM keyword_serp_positions
-    WHERE keyword_id = ${keywordId}
-      AND (${wid}::int IS NULL OR workspace_id = ${wid}::int);
+    SELECT COUNT(DISTINCT ksp.pin_id)::int AS total
+    FROM keyword_serp_positions ksp
+    LEFT JOIN universal_master_pins ump ON ump.pin_id = ksp.pin_id
+    WHERE ksp.keyword_id = ${keywordId}
+      AND (${wid}::int IS NULL OR ksp.workspace_id = ${wid}::int)
+      AND COALESCE(ump.metadata->>'is_deleted', 'false') <> 'true'
+      AND COALESCE(ump.metadata->>'deleted_status', '') <> 'archived_404';
   `;
   return Number(rows?.[0]?.total || 0);
 }

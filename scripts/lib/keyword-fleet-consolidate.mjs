@@ -5,6 +5,7 @@
  * Retention Pruning & Executive Report Consolidator.
  */
 
+import { isFatalPgSqlError } from '../../src/db/retry.mjs';
 import { winsorize } from '../../src/modules/keywords/service.mjs';
 import { validateIntakeBatchId } from '../../src/modules/keywords/intake-helpers.mjs';
 import { appendStepSummary } from './fleet-runner.mjs';
@@ -18,7 +19,8 @@ import {
 } from './keyword-fleet-reports.mjs';
 import {
   consolidateSingleKeyword,
-  consolidateGlobalBroadcast
+  consolidateGlobalBroadcast,
+  pruneConsumedAndExpiredIntakeMetadata
 } from './keyword-fleet-consolidate-helpers.mjs';
 
 export { refreshRollingWindowGainsBatch };
@@ -222,6 +224,21 @@ export async function runKeywordFleetConsolidate({ sql, env = process.env }) {
   const isGlobalSweep = mode === 'keyword_sweep' && !folderIdInput && !intakeBatchId && isWildcard && workspaceId === null;
   if (isGlobalSweep) {
     await runTelemetryRetentionPruner(sql);
+  }
+  if (intakeBatchId || isGlobalSweep) {
+    try {
+      const pruned = await pruneConsumedAndExpiredIntakeMetadata(sql, {
+        intakeBatchId,
+        workspaceId,
+        isGlobalSweep
+      });
+      if (pruned.wk_pruned > 0 || pruned.tk_pruned > 0) {
+        console.log(`  ✓ Pruned intake metadata: workspace_keywords=${pruned.wk_pruned}, tracked_keywords=${pruned.tk_pruned}`);
+      }
+    } catch (pruneErr) {
+      if (isFatalPgSqlError(pruneErr)) throw pruneErr;
+      console.warn('[!] Intake metadata prune non-fatal warning:', pruneErr?.message || String(pruneErr));
+    }
   }
 
   try {

@@ -9,6 +9,10 @@ import { spawn } from 'node:child_process';
 import fs from 'node:fs';
 import net from 'node:net';
 import zlib from 'node:zlib';
+import {
+  COMPACT_MATRIX_BYTE_THRESHOLD,
+  resolveDynamicFleetWorkerCount
+} from './fleet-matrix.mjs';
 
 const DEFAULT_HOST = '127.0.0.1';
 const DEFAULT_PORT = 5432;
@@ -29,6 +33,15 @@ export function encodeHarvestManifest(dueTerms = []) {
   }
   if (pairs.length === 0) return '';
   return zlib.gzipSync(Buffer.from(JSON.stringify(pairs), 'utf8'), { level: 9 }).toString('base64');
+}
+
+export function encodeHarvestManifestBounded(dueTerms = [], { maxBytes = COMPACT_MATRIX_BYTE_THRESHOLD } = {}) {
+  const manifestGzB64 = encodeHarvestManifest(dueTerms);
+  const bytes = Buffer.byteLength(manifestGzB64, 'utf8');
+  if (bytes >= maxBytes) {
+    return { manifestGzB64: '', bytes, dbFallback: true };
+  }
+  return { manifestGzB64, bytes, dbFallback: false };
 }
 
 export function decodeHarvestManifest(b64 = '') {
@@ -54,14 +67,22 @@ export function sliceManifestForShard(items = [], workerIndex = 0, workerTotal =
   return items.filter((_, idx) => (idx % safeTotal) === safeIndex);
 }
 
-export function computeDynamicShardPlan(dueCount, { inlineMax = 200, targetPerShard = 100, maxShards = 20 } = {}) {
+export function computeDynamicShardPlan(dueCount, { triggerSource = '', maxShards = null, env = process.env } = {}) {
   const count = Math.max(0, Math.trunc(Number(dueCount) || 0));
-  const safeInline = Math.max(0, Math.trunc(Number(inlineMax) || 0));
-  const safeTarget = Math.max(1, Math.trunc(Number(targetPerShard) || 100));
-  const safeMax = Math.max(2, Math.trunc(Number(maxShards) || 20));
   if (count === 0) return { strategy: 'noop', shardCount: 0, shards: [] };
-  if (count <= safeInline) return { strategy: 'inline', shardCount: 0, shards: [] };
-  const shardCount = Math.min(safeMax, Math.max(2, Math.ceil(count / safeTarget)));
+  const normalizedTrigger = String(triggerSource || env?.TRIGGER_SOURCE || '').trim().toLowerCase();
+  const isFanout = normalizedTrigger === 'fanout';
+  const defaultCap = isFanout ? 6 : 20;
+  const effectiveMax = maxShards !== null && maxShards !== undefined
+    ? Math.max(1, Math.min(defaultCap, Math.trunc(Number(maxShards) || defaultCap)))
+    : defaultCap;
+  const shardCount = resolveDynamicFleetWorkerCount({
+    itemCount: count,
+    effectivePinWorkload: count,
+    minWorkers: 1,
+    maxWorkers: effectiveMax,
+    env: { ...(env && typeof env === 'object' ? env : {}), DYNAMIC_SHARD_SIZING: 'true' }
+  });
   const shards = Array.from({ length: shardCount }, (_, idx) => ({
     worker_index: idx,
     worker_total: shardCount,

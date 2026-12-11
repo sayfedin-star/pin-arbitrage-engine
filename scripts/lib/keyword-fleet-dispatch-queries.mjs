@@ -20,6 +20,7 @@ export { parseOptionalWorkspaceId } from './fleet-runner.mjs';
 export {
   resolveStage0ExpansionConfig,
   fetchStandaloneVelocityCounts,
+  fetchVelocityKeywordsExistingPinCount,
   fetchFolderRowForDispatch,
   fetchFolderKeywordsForDispatch,
   fetchFolderExistingPinCount,

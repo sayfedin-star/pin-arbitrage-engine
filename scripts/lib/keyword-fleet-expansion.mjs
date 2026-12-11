@@ -7,7 +7,7 @@
  * (`trends_cache` + `keyword_expansions`) on GitHub Actions runners (zero VPS egress).
  */
 
-import { Semaphore } from '../../src/utils.mjs';
+import { Semaphore, parseJsonObject } from '../../src/utils.mjs';
 import { fetchKeywordTypeahead } from '../../src/modules/keywords/typeahead.mjs';
 import {
   normalizeTrendCountry,
@@ -117,4 +117,141 @@ export async function runStage0KeywordExpansions(
 
   summary.total_upserted = summary.typeahead_upserted + summary.interest_upserted + summary.trends_upserted;
   return summary;
+}
+
+/**
+ * Resolves and executes a Stage-1 worker's independently partitioned expansion-keyword slice
+ * (either explicit `expansionKeywordIds` or compact PG16 `ROW_NUMBER()` modulo slice).
+ */
+export async function runStage1ExpansionSlice(sql, {
+  expansionKeywordIds = [],
+  expansionKeywords = null,
+  workspaceId = null,
+  folderId = null,
+  country = '',
+  compactMode = false,
+  intakeBatchId = '',
+  scopedTerms = [],
+  workerIndex = 0,
+  workerTotal = 1,
+  force = false,
+  signal = null
+} = {}) {
+  if (signal?.aborted || !sql || typeof sql !== 'function') return null;
+  const wid = Number.isSafeInteger(Number(workspaceId)) && Number(workspaceId) > 0 ? Number(workspaceId) : null;
+  if (wid === null) return null;
+  const fid = folderId !== null && folderId !== undefined && Number(folderId) > 0 ? Number(folderId) : null;
+  const safeTotal = Math.max(1, Math.trunc(Number(workerTotal) || 1));
+  const safeIndex = Math.max(0, Math.min(safeTotal - 1, Math.trunc(Number(workerIndex) || 0)));
+  const cleanBatchId = String(intakeBatchId || '').trim();
+  const cleanScopedTerms = Array.isArray(scopedTerms)
+    ? Array.from(new Set(scopedTerms.map((t) => String(t || '').trim().toLowerCase()).filter(Boolean)))
+    : [];
+
+  let targetRows = [];
+  if (Array.isArray(expansionKeywords) && expansionKeywords.length > 0) {
+    targetRows = expansionKeywords;
+  } else if (Array.isArray(expansionKeywordIds) && expansionKeywordIds.length > 0) {
+    const cleanIds = Array.from(new Set(
+      expansionKeywordIds.map((id) => Number(id)).filter((n) => Number.isInteger(n) && n > 0)
+    ));
+    if (cleanIds.length > 0) {
+      targetRows = await sql`
+        SELECT id, keyword, metadata
+        FROM tracked_keywords
+        WHERE id = ANY(${cleanIds}::int[])
+        ORDER BY id ASC;
+      `;
+    }
+  } else if (compactMode) {
+    if (cleanBatchId) {
+      targetRows = await sql`
+        WITH ordered_exp AS (
+          SELECT
+            tk.id, tk.keyword, tk.metadata,
+            (ROW_NUMBER() OVER (ORDER BY tk.id ASC) - 1) AS row_idx
+          FROM workspace_keywords wk
+          JOIN tracked_keywords tk ON tk.id = wk.keyword_id
+          WHERE wk.workspace_id = ${wid}
+            AND (
+              wk.metadata->>'intake_batch_id' = ${cleanBatchId}
+              OR (jsonb_typeof(wk.metadata->'intake_batches') = 'object' AND wk.metadata->'intake_batches' ? ${cleanBatchId})
+            )
+            AND (
+              ${fid}::int IS NULL
+              OR EXISTS (
+                SELECT 1 FROM keyword_folder_items kfi_f
+                WHERE kfi_f.folder_id = ${fid}::int
+                  AND kfi_f.workspace_id = ${wid}
+                  AND kfi_f.keyword_id = tk.id
+                  AND kfi_f.is_active = TRUE
+              )
+            )
+        )
+        SELECT id, keyword, metadata
+        FROM ordered_exp
+        WHERE (row_idx % ${safeTotal}) = ${safeIndex}
+        ORDER BY id ASC;
+      `;
+    } else if (cleanScopedTerms.length > 0) {
+      targetRows = await sql`
+        WITH ordered_exp AS (
+          SELECT
+            tk.id, tk.keyword, tk.metadata,
+            (ROW_NUMBER() OVER (ORDER BY tk.id ASC) - 1) AS row_idx
+          FROM tracked_keywords tk
+          WHERE LOWER(tk.keyword) = ANY(${cleanScopedTerms})
+            AND (
+              ${fid}::int IS NULL
+              OR EXISTS (
+                SELECT 1 FROM keyword_folder_items kfi_f
+                WHERE kfi_f.folder_id = ${fid}::int
+                  AND kfi_f.workspace_id = ${wid}
+                  AND kfi_f.keyword_id = tk.id
+                  AND kfi_f.is_active = TRUE
+              )
+            )
+        )
+        SELECT id, keyword, metadata
+        FROM ordered_exp
+        WHERE (row_idx % ${safeTotal}) = ${safeIndex}
+        ORDER BY id ASC;
+      `;
+    } else if (fid !== null) {
+      targetRows = await sql`
+        WITH ordered_exp AS (
+          SELECT
+            tk.id, tk.keyword, tk.metadata,
+            (ROW_NUMBER() OVER (ORDER BY tk.id ASC) - 1) AS row_idx
+          FROM keyword_folder_items kfi
+          JOIN tracked_keywords tk ON tk.id = kfi.keyword_id
+          WHERE kfi.folder_id = ${fid}
+            AND kfi.workspace_id = ${wid}
+            AND kfi.is_active = TRUE
+        )
+        SELECT id, keyword, metadata
+        FROM ordered_exp
+        WHERE (row_idx % ${safeTotal}) = ${safeIndex}
+        ORDER BY id ASC;
+      `;
+    }
+  }
+
+  if (!Array.isArray(targetRows) || targetRows.length === 0) return null;
+
+  const explicitCountry = String(country || '').trim().toUpperCase();
+  const widKey = `intake_ws_${wid}`;
+  const metaCountry = targetRows
+    .map((row) => parseJsonObject(row?.metadata, { fallback: {}, unwrapDoubleEncoded: true })?.[widKey])
+    .map((m) => String(m?.country ?? '').trim().toUpperCase())
+    .find((c) => /^[A-Z]{2}$/.test(c));
+  const resolvedCountry = (/^[A-Z]{2}$/.test(explicitCountry) ? explicitCountry : '') || metaCountry || 'US';
+
+  return await runStage0KeywordExpansions(sql, {
+    keywords: targetRows,
+    workspaceId: wid,
+    folderId: fid,
+    country: resolvedCountry,
+    force
+  });
 }

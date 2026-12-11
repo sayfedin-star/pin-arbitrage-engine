@@ -2,10 +2,10 @@
 /**
  * scripts/taxonomy-harvester.mjs
  *
- * Volume-Driven Dynamic 1..20 Runner Zero-Cookie Taxonomy Fleet CLI (`< 280 LOC`):
- * - `--stage0`: Plans due terms (ALL modes), runs inline when `1..200`, or emits gzip+base64
- *   manifest + `2..20` shard matrix when `> 200`, with deterministic `cloudflared` teardown.
- * - `--from-manifest`: Stage-1 shard worker (`0` discovery SQL, `0` DB during HTTP, cache-only write).
+ * Volume-Driven Dynamic 1..20 Runner Zero-Cookie Taxonomy Fleet CLI (`< 260 LOC`):
+ * - `--stage0`: Plans due terms (ALL modes, `0` Pinterest HTTP scraping in Stage 0) and emits
+ *   a bounded `< 220 KB` gzip+base64 manifest (or DB fallback) + `1..20` standalone (`<= 6` fan-out) shards.
+ * - `--from-manifest`: Stage-1 shard worker (`0` discovery SQL when manifest present, `0` DB during HTTP, cache-only write).
  * - `--finalize`: Stage-2 consolidated domain back-sync, true folder summary & VPS cache invalidation.
  */
 
@@ -16,6 +16,7 @@ import {
   parseCliFlags,
   parseOptionalWorkspaceId,
   resolveWorkerPartition,
+  serializeFleetMatrixJson,
   writeGitHubOutput,
   appendStepSummary
 } from './lib/fleet-runner.mjs';
@@ -27,7 +28,7 @@ import {
   notifyVpsCacheInvalidate
 } from './lib/taxonomy-harvester-core.mjs';
 import {
-  encodeHarvestManifest,
+  encodeHarvestManifestBounded,
   decodeHarvestManifest,
   computeDynamicShardPlan,
   withManagedCloudflaredTunnel
@@ -76,16 +77,17 @@ async function withShortManagedSql(applicationName, taskFn) {
 }
 
 async function emitStage0Outputs({ dueCount, hasDue, ranInline, shardCount, shards, manifestGzB64 }) {
+  const { matrixJson: shardsJson } = serializeFleetMatrixJson(shards, { label: 'shards' });
   await writeGitHubOutput('due_count', String(dueCount));
   await writeGitHubOutput('has_due', hasDue ? 'true' : 'false');
   await writeGitHubOutput('ran_inline', ranInline ? 'true' : 'false');
   await writeGitHubOutput('shard_count', String(shardCount));
-  await writeGitHubOutput('shards', JSON.stringify(shards));
+  await writeGitHubOutput('shards', shardsJson);
   await writeGitHubOutput('manifest_gz_b64', manifestGzB64 || '');
 }
 
-async function runStage0({ mode, workspaceId, folderId, keywordId, forceRefresh, maxTerms, concurrency, planOnly = false }) {
-  await runFleetLifecycle('taxonomy-harvester-stage0', async ({ signal }) => {
+async function runStage0({ mode, workspaceId, folderId, keywordId, forceRefresh, maxTerms, triggerSource = '' }) {
+  await runFleetLifecycle('taxonomy-harvester-stage0', async () => {
     const collected = await withShortManagedSql('pae-taxonomy-stage0', async (sql) => {
       const plan = await collectShardedGlobalDueTerms(sql, {
         mode, workspaceId, folderId, keywordId, forceRefresh, maxTerms, workerIndex: 0, workerTotal: 1
@@ -97,7 +99,7 @@ async function runStage0({ mode, workspaceId, folderId, keywordId, forceRefresh,
     });
 
     const dueCount = Number(collected.globalDueCount || 0);
-    const shardPlan = computeDynamicShardPlan(dueCount, { inlineMax: planOnly ? 0 : 200, targetPerShard: 100, maxShards: 20 });
+    const shardPlan = computeDynamicShardPlan(dueCount, { triggerSource, env: process.env });
 
     if (shardPlan.strategy === 'noop') {
       await notifyVpsCacheInvalidate({ workspaceId, folderId });
@@ -107,48 +109,8 @@ async function runStage0({ mode, workspaceId, folderId, keywordId, forceRefresh,
       return;
     }
 
-    if (shardPlan.strategy === 'inline') {
-      console.log(`[taxonomy-harvester:stage0] mode=${mode} due=${dueCount} strategy=inline (0 DB connections during HTTP harvest)`);
-      const harvestSummary = await harvestTermsFromManifest(collected.shardDue, {
-        workerIndex: 0,
-        workerTotal: 1,
-        concurrency,
-        signal,
-        withWriteSqlFn: async (writeCb, stats) => withShortManagedSql('pae-taxonomy-inline-write', async (sql) => {
-          const written = await writeCb(sql);
-          await finalizeTaxonomyHarvest(sql, {
-            slugs: collected.shardDue.map((x) => x.slug),
-            mode, workspaceId, folderId, keywordId,
-            processed: stats?.processed ?? collected.shardDue.length,
-            transientErrors: stats?.transient_errors ?? 0,
-            rateLimited: Boolean(stats?.rate_limited)
-          });
-          return written;
-        })
-      });
-      if (harvestSummary.cache_written === 0) {
-        await withShortManagedSql('pae-taxonomy-inline-finalize', async (sql) => {
-          await finalizeTaxonomyHarvest(sql, {
-            slugs: [], mode, workspaceId, folderId, keywordId,
-            processed: harvestSummary.processed,
-            transientErrors: harvestSummary.transient_errors,
-            rateLimited: harvestSummary.rate_limited
-          });
-        });
-      }
-      await notifyVpsCacheInvalidate({ workspaceId, folderId });
-      await emitStage0Outputs({ dueCount, hasDue: true, ranInline: true, shardCount: 0, shards: [], manifestGzB64: '' });
-      console.log(`[taxonomy-harvester:stage0] Inline completed:`, JSON.stringify(harvestSummary));
-      appendStepSummary(
-        `### Zero-Cookie Taxonomy Stage 0 (Inline)\n\n| Metric | Value |\n| --- | --- |\n` +
-        `| Mode | \`${mode}\` |\n| Due Terms | ${dueCount} (fresh skipped: ${collected.freshSkipped}) |\n` +
-        `| Harvested | ${harvestSummary.processed} (mapped: ${harvestSummary.mapped}, unmapped: ${harvestSummary.unmapped}, transient: ${harvestSummary.transient_errors}) |\n` +
-        `| Shards Spawned | 0 (inline) |\n| Duration | ${(harvestSummary.duration_ms / 1000).toFixed(1)}s |\n\n`
-      );
-      return;
-    }
-
-    const manifestGzB64 = encodeHarvestManifest(collected.shardDue);
+    const { manifestGzB64, bytes: manifestBytes, dbFallback } = encodeHarvestManifestBounded(collected.shardDue);
+    const capMax = String(triggerSource || process.env.TRIGGER_SOURCE || '').trim().toLowerCase() === 'fanout' ? 6 : 20;
     await emitStage0Outputs({
       dueCount,
       hasDue: true,
@@ -158,23 +120,37 @@ async function runStage0({ mode, workspaceId, folderId, keywordId, forceRefresh,
       manifestGzB64
     });
     console.log(
-      `[taxonomy-harvester:stage0] mode=${mode} due=${dueCount} strategy=sharded shards=${shardPlan.shardCount} ` +
-      `manifestBytes=${manifestGzB64.length} scopes=${collected.scopes.length} skippedManual=${collected.skippedManual}`
+      `[taxonomy-harvester:stage0] mode=${mode} due=${dueCount} strategy=sharded shards=${shardPlan.shardCount}/${capMax} ` +
+      `trigger=${triggerSource || 'standalone'} manifestMode=${dbFallback ? 'db_fallback' : 'gzip_b64'} ` +
+      `manifestBytes=${manifestBytes} scopes=${collected.scopes.length} skippedManual=${collected.skippedManual}`
     );
     appendStepSummary(
       `### Zero-Cookie Taxonomy Stage 0 (Sharded Fleet Plan)\n\n| Metric | Value |\n| --- | --- |\n` +
       `| Mode | \`${mode}\` |\n| Active Scopes | ${collected.scopes.length} (skipped manual: ${collected.skippedManual}) |\n` +
       `| Due Terms | ${dueCount} (fresh skipped: ${collected.freshSkipped}) |\n` +
-      `| Dynamic Shards | ${shardPlan.shardCount} / 20 |\n| Compressed Manifest | ${(manifestGzB64.length / 1024).toFixed(1)} KiB |\n\n`
+      `| Dynamic Shards | ${shardPlan.shardCount} / ${capMax} |\n| Compressed Manifest | ${dbFallback ? 'DB fallback (>= 220 KiB)' : `${(manifestGzB64.length / 1024).toFixed(1)} KiB`} |\n\n`
     );
   }, { requireDb: false, dbUrl: null, setDefaultDispatcher, worker: { defaultTotal: 1 }, skipStartupJitter: true });
 }
 
-async function runFromManifest({ manifestGzB64, concurrency, partition }) {
+async function runFromManifest({ manifestGzB64, concurrency, partition, mode, workspaceId, folderId, keywordId, forceRefresh, maxTerms }) {
   await runFleetLifecycle('taxonomy-harvester-shard', async ({ signal, workerIndex, workerTotal, workerSlot }) => {
-    const summary = await harvestTermsFromManifest(manifestGzB64, {
-      workerIndex,
-      workerTotal,
+    let manifestSource = manifestGzB64;
+    let sliceIndex = workerIndex;
+    let sliceTotal = workerTotal;
+    if (!manifestSource) {
+      const collected = await withShortManagedSql(`pae-taxonomy-plan-s${workerSlot}of${workerTotal}`, (sql) => (
+        collectShardedGlobalDueTerms(sql, {
+          mode, workspaceId, folderId, keywordId, forceRefresh, maxTerms, workerIndex, workerTotal
+        })
+      ));
+      manifestSource = collected.shardDue;
+      sliceIndex = 0;
+      sliceTotal = 1;
+    }
+    const summary = await harvestTermsFromManifest(manifestSource, {
+      workerIndex: sliceIndex,
+      workerTotal: sliceTotal,
       concurrency,
       signal,
       withWriteSqlFn: async (writeCb) => withShortManagedSql(`pae-taxonomy-s${workerSlot}of${workerTotal}`, writeCb)
@@ -182,7 +158,7 @@ async function runFromManifest({ manifestGzB64, concurrency, partition }) {
     console.log(`[taxonomy-harvester:shard ${workerSlot}/${workerTotal}] Completed:`, JSON.stringify(summary));
     appendStepSummary(
       `### Zero-Cookie Taxonomy Shard ${workerSlot}/${workerTotal}\n\n| Metric | Value |\n| --- | --- |\n` +
-      `| Shard Share | ${summary.shard_due_count} / ${summary.manifest_total} (0 discovery SQL) |\n` +
+      `| Shard Share | ${summary.shard_due_count} / ${summary.manifest_total} (${manifestGzB64 ? '0 discovery SQL' : 'DB fallback slice'}) |\n` +
       `| Harvested | ${summary.processed} (mapped: ${summary.mapped}, unmapped: ${summary.unmapped}, transient: ${summary.transient_errors}) |\n` +
       `| Cache Upserted | ${summary.cache_written} (0 domain UPDATEs) |\n` +
       `| Rate Limited | ${summary.rate_limited ? 'Yes (stopped early safely)' : 'No'} |\n` +
@@ -199,10 +175,21 @@ async function runFromManifest({ manifestGzB64, concurrency, partition }) {
 async function runFinalize({ manifestGzB64, mode, workspaceId, folderId, keywordId }) {
   await runFleetLifecycle('taxonomy-harvester-finalize', async () => {
     const items = decodeHarvestManifest(manifestGzB64);
-    const slugs = items.map((x) => x.slug);
-    const result = await withShortManagedSql('pae-taxonomy-finalize', async (sql) => (
-      finalizeTaxonomyHarvest(sql, { slugs, mode, workspaceId, folderId, keywordId, processed: folderId ? slugs.length : null })
-    ));
+    const result = await withShortManagedSql('pae-taxonomy-finalize', async (sql) => {
+      let slugs = items.map((x) => x.slug);
+      if (slugs.length === 0) {
+        const recentRows = await sql`
+          SELECT filter_key AS slug
+          FROM trends_cache
+          WHERE cache_kind = 'interest_taxonomy'
+            AND updated_at >= NOW() - INTERVAL '2 hours'
+          ORDER BY updated_at DESC
+          LIMIT 10000;
+        `;
+        slugs = (recentRows || []).map((r) => String(r.slug || '').trim()).filter(Boolean);
+      }
+      return finalizeTaxonomyHarvest(sql, { slugs, mode, workspaceId, folderId, keywordId, processed: folderId ? slugs.length : null });
+    });
     await notifyVpsCacheInvalidate({ workspaceId, folderId });
     console.log('[taxonomy-harvester:finalize] Completed:', JSON.stringify(result));
     appendStepSummary(
@@ -226,14 +213,11 @@ async function main() {
   const forceRefresh = parseBoolFlag(flags['force-refresh'] ?? flags.force ?? process.env.FORCE_REFRESH, false);
   const maxTerms = parseOptionalPosInt(flags['max-terms'] ?? flags.max_terms ?? process.env.MAX_TERMS);
   const concurrency = parseOptionalPosInt(flags.concurrency ?? process.env.CONCURRENCY) || 4;
+  const triggerSource = String(flags['trigger-source'] ?? flags.trigger_source ?? process.env.TRIGGER_SOURCE ?? '').trim().toLowerCase();
   const manifestGzB64 = String(flags['manifest-gz-b64'] ?? flags.manifest_gz_b64 ?? process.env.MANIFEST_GZ_B64 ?? '').trim();
 
-  if (parseBoolFlag(flags.stage0 ?? process.env.STAGE0, false)) {
-    await runStage0({ mode, workspaceId, folderId, keywordId, forceRefresh, maxTerms, concurrency });
-    return;
-  }
-  if (parseBoolFlag(flags['plan-only'] ?? process.env.PLAN_ONLY, false)) {
-    await runStage0({ mode, workspaceId, folderId, keywordId, forceRefresh, maxTerms, concurrency, planOnly: true });
+  if (parseBoolFlag(flags.stage0 ?? process.env.STAGE0, false) || parseBoolFlag(flags['plan-only'] ?? process.env.PLAN_ONLY, false)) {
+    await runStage0({ mode, workspaceId, folderId, keywordId, forceRefresh, maxTerms, triggerSource });
     return;
   }
 
@@ -244,7 +228,7 @@ async function main() {
   });
 
   if (parseBoolFlag(flags['from-manifest'] ?? process.env.FROM_MANIFEST, false)) {
-    await runFromManifest({ manifestGzB64, concurrency, partition });
+    await runFromManifest({ manifestGzB64, concurrency, partition, mode, workspaceId, folderId, keywordId, forceRefresh, maxTerms });
     return;
   }
   if (parseBoolFlag(flags.finalize ?? process.env.FINALIZE, false)) {

@@ -15,7 +15,7 @@ import { isTrueIdeaPin } from '../../core/pinterest/pin-formatter-helpers.mjs';
 import { decodeHtmlEntities, extractImageSignature, toSafePrimitiveString } from '../../domain/normalizers.mjs';
 import { isSyntheticPinTitle, derivePinTitle } from './folders-crossover-helpers.mjs';
 import { calculateDailyVelocity, isRepinHydrationJump } from '../../lib/math.mjs';
-import { sanitizeVisualAnnotations } from '../../domain/pin-intelligence.mjs';
+import { MAX_VISUAL_ANNOTATION_TAGS, sanitizeVisualAnnotations } from '../../domain/pin-intelligence.mjs';
 import { extractPinTitle } from './analytics.mjs';
 import { isCommercialOrAdPin } from './ad-filter.mjs';
 import { enrichSerpPinsDeepDna } from './serp-crawler-deep-dna.mjs';
@@ -218,7 +218,7 @@ export function buildPreparedSerpPins({
       if (!Number.isNaN(createdMs)) pinAgeDays = Math.max(0, Math.floor((Date.now() - createdMs) / 86_400_000));
     }
 
-    const visualAnnotations = sanitizeVisualAnnotations(item.pin_join?.visual_annotation, { maxItems: 15 });
+    const visualAnnotations = sanitizeVisualAnnotations(item.pin_join?.visual_annotation, { maxItems: MAX_VISUAL_ANNOTATION_TAGS });
     const description = (toSafePrimitiveString(item.grid_description) || toSafePrimitiveString(item.closeup_unified_description) || toSafePrimitiveString(item.description)).slice(0, 500);
     const altText = (toSafePrimitiveString(item.closeup_unified_description) || toSafePrimitiveString(item.description)).slice(0, 500);
     const boardName = toSafePrimitiveString(item.board?.name) || null;
@@ -338,10 +338,15 @@ export async function enrichSerpPinsWithPidgetsAndHybrid({
   if (!Array.isArray(preparedPins) || preparedPins.length === 0) return;
 
   const nowMs = Date.now();
+  const isCachedPinDeleted = (cached) => Boolean(
+    cached?.is_deleted === true ||
+    cached?.metadata?.is_deleted === true ||
+    cached?.metadata?.deleted_status === 'archived_404'
+  );
   const isStage1CompleteInCache = (pid) => {
     const cached = masterCacheMap?.get?.(String(pid));
     if (!cached || !cached.created_at_pinterest || !cached.is_hydrated) return false;
-    const hasAnns = sanitizeVisualAnnotations(cached.visual_annotations, { maxItems: 15 }).length > 0;
+    const hasAnns = sanitizeVisualAnnotations(cached.visual_annotations, { maxItems: MAX_VISUAL_ANNOTATION_TAGS }).length > 0;
     return isStage1AnnotationCheckSatisfied(cached, {
       hasAnnotations: hasAnns,
       enabled: emptyAnnotationRetryEnabled,
@@ -350,12 +355,36 @@ export async function enrichSerpPinsWithPidgetsAndHybrid({
     });
   };
 
+  for (const p of preparedPins) {
+    if (!p?.pin_id) continue;
+    const cached = masterCacheMap?.get?.(String(p.pin_id));
+    if (!isCachedPinDeleted(cached)) continue;
+    p.is_deleted = true;
+    p.was_live_scraped = false;
+    p.is_hydrated = false;
+    p.save_count = null;
+    p.repin_count = null;
+    p.has_explicit_saves = false;
+    p.daily_save_velocity = null;
+    p.daily_repin_velocity = null;
+    p.delta_repins_24h = null;
+    p.metadata = {
+      ...(p.metadata && typeof p.metadata === 'object' ? p.metadata : {}),
+      is_deleted: true,
+      deleted_status: 'archived_404',
+      deleted_at: cached?.metadata?.deleted_at || p.metadata?.deleted_at || new Date().toISOString()
+    };
+  }
+
   // Eliminate `skip_top_enrich` blind spots on newly discovered / Stage-1-incomplete pins:
   // when `skipTopEnrich` is true, skip only pins that ALREADY have complete Stage-1 DNA in cache
   // (Phase 1B 50x Pidgets refreshes their daily counts), while ALWAYS enriching net-new / unhydrated pins.
-  const targetPins = skipTopEnrich
-    ? preparedPins.filter((p) => p?.pin_id && !isStage1CompleteInCache(p.pin_id))
-    : preparedPins;
+  // Always skip already-confirmed `archived_404` / `is_deleted` pins.
+  const targetPins = preparedPins.filter((p) => {
+    if (!p?.pin_id || p.is_deleted === true) return false;
+    if (isCachedPinDeleted(masterCacheMap?.get?.(String(p.pin_id)))) return false;
+    return skipTopEnrich ? !isStage1CompleteInCache(p.pin_id) : true;
+  });
   if (targetPins.length === 0) return;
 
   const preparedPinById = new Map(targetPins.filter((p) => p?.pin_id).map((p) => [String(p.pin_id), p]));

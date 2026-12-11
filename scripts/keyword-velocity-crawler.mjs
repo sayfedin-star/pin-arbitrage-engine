@@ -39,6 +39,7 @@ import {
   runSingleKeywordPartitionMode
 } from './lib/keyword-velocity-modes-bc.mjs';
 import { runGlobalKeywordSweepMode } from './lib/keyword-velocity-mode-a.mjs';
+import { fetchIntakeBatchKeywordsForDispatch } from './lib/keyword-fleet-dispatch-queries.mjs';
 
 export {
   DEEP_DNA_RECHECK_WINDOW_MS,
@@ -58,18 +59,33 @@ const isMainModule = Boolean(process.argv[1] && (
 function readWorkerRuntimeConfig() {
   const mode = (process.env.MODE || 'keyword_sweep').toLowerCase().trim();
   const { workerIndex, workerTotal } = resolveWorkerPartition();
-  const hasExplicitKeywordIdsEnv = process.env.SERP_KEYWORD_IDS !== undefined || process.env.KEYWORD_IDS !== undefined;
-  const hasExplicitAllKeywordIdsEnv = process.env.VELOCITY_KEYWORD_IDS !== undefined || process.env.ALL_KEYWORD_IDS !== undefined;
-  const hasExplicitAllSerpKeywordIdsEnv = process.env.ALL_SERP_KEYWORD_IDS !== undefined;
-  const rawTargetKeyword = (process.env.TARGET_KEYWORD || '').trim().toLowerCase();
-  const targetKeyword = (hasExplicitKeywordIdsEnv || hasExplicitAllKeywordIdsEnv) ? '' : rawTargetKeyword;
-  const keywordIdInput = parseIntEnv(process.env.KEYWORD_ID, null, 1);
+  const compactMatrix = ['true', '1'].includes(String(process.env.COMPACT_MATRIX || '').trim().toLowerCase());
   const parseCsvIds = (raw) => (raw || '').split(',').map((s) => Number.parseInt(s.trim(), 10)).filter((n) => Number.isInteger(n) && n > 0);
   const keywordIdsInput = parseCsvIds(process.env.KEYWORD_IDS);
   const serpKeywordIdsInput = process.env.SERP_KEYWORD_IDS !== undefined ? parseCsvIds(process.env.SERP_KEYWORD_IDS) : keywordIdsInput;
   const allKeywordIdsInput = parseCsvIds(process.env.ALL_KEYWORD_IDS);
   const allSerpKeywordIdsInput = parseCsvIds(process.env.ALL_SERP_KEYWORD_IDS);
   const velocityKeywordIdsInput = process.env.VELOCITY_KEYWORD_IDS !== undefined ? parseCsvIds(process.env.VELOCITY_KEYWORD_IDS) : allKeywordIdsInput;
+  const expansionKeywordIdsInput = parseCsvIds(process.env.EXPANSION_KEYWORD_IDS);
+  const runExpansion = ['true', '1'].includes(String(process.env.RUN_KEYWORD_EXPANSION || '').trim().toLowerCase());
+  const expansionCountry = String(process.env.EXPANSION_COUNTRY || process.env.TREND_COUNTRY || 'US').trim().toUpperCase() || 'US';
+
+  const hasExplicitKeywordIdsEnv = compactMatrix
+    ? serpKeywordIdsInput.length > 0
+    : (process.env.SERP_KEYWORD_IDS !== undefined || process.env.KEYWORD_IDS !== undefined);
+  const hasExplicitAllKeywordIdsEnv = compactMatrix
+    ? velocityKeywordIdsInput.length > 0
+    : (process.env.VELOCITY_KEYWORD_IDS !== undefined || process.env.ALL_KEYWORD_IDS !== undefined);
+  const hasExplicitAllSerpKeywordIdsEnv = compactMatrix
+    ? allSerpKeywordIdsInput.length > 0
+    : (process.env.ALL_SERP_KEYWORD_IDS !== undefined);
+  const hasExplicitExpansionIdsEnv = compactMatrix
+    ? expansionKeywordIdsInput.length > 0
+    : (process.env.EXPANSION_KEYWORD_IDS !== undefined);
+
+  const rawTargetKeyword = (process.env.TARGET_KEYWORD || '').trim().toLowerCase();
+  const targetKeyword = (hasExplicitKeywordIdsEnv || hasExplicitAllKeywordIdsEnv) ? '' : rawTargetKeyword;
+  const keywordIdInput = parseIntEnv(process.env.KEYWORD_ID, null, 1);
   const folderIdInput = parseIntEnv(process.env.FOLDER_ID, null, 1);
   const rawWorkspaceEnv = String(process.env.WORKSPACE_ID || '').trim();
   const parsedWorkspaceId = (rawWorkspaceEnv && rawWorkspaceEnv.toLowerCase() !== 'all')
@@ -94,11 +110,16 @@ function readWorkerRuntimeConfig() {
 
   return {
     mode,
+    compactMatrix,
     workerIndex,
     workerTotal,
     hasExplicitKeywordIdsEnv,
     hasExplicitAllKeywordIdsEnv,
     hasExplicitAllSerpKeywordIdsEnv,
+    hasExplicitExpansionIdsEnv,
+    runExpansion,
+    expansionKeywordIdsInput,
+    expansionCountry,
     scopedKeywordsEnv,
     rawTargetKeyword,
     targetKeyword,
@@ -125,36 +146,41 @@ async function run({ sql: dbSql, signal = null } = {}) {
   console.log('===============================================================');
   console.log('🚀 KEYWORD INTELLIGENCE & VELOCITY AUTONOMOUS WORKER');
   console.log('===============================================================');
-  console.log(`[Config] Execution Mode:  ${cfg.mode.toUpperCase()}`);
+  console.log(`[Config] Execution Mode:  ${cfg.mode.toUpperCase()}${cfg.compactMatrix ? ' (COMPACT)' : ''}`);
   console.log(`[Config] Worker Slot:     ${cfg.workerIndex + 1} / ${cfg.workerTotal}`);
   console.log(`[Config] Target Keyword:  "${cfg.targetKeyword ? redactKeyword(cfg.targetKeyword, { id: cfg.keywordIdInput }) : '<AUTO-RESOLVE>'}"`);
   console.log(`[Config] Workspace Scope: ${cfg.workspaceIdInput ?? 'all'}`);
   if (cfg.intakeBatchId) console.log(`[Config] Intake Batch ID: ${cfg.intakeBatchId}`);
 
-  if (cfg.intakeBatchId && cfg.workspaceIdInput && typeof dbSql === 'function' && (cfg.allKeywordIdsInput.length === 0 || cfg.allSerpKeywordIdsInput.length === 0)) {
-    const batchRows = await dbSql`
-      SELECT wk.keyword_id
-      FROM workspace_keywords wk
-      WHERE wk.workspace_id = ${cfg.workspaceIdInput}
-        AND (
-          wk.metadata->>'intake_batch_id' = ${cfg.intakeBatchId}
-          OR (jsonb_typeof(wk.metadata->'intake_batches') = 'object' AND wk.metadata->'intake_batches' ? ${cfg.intakeBatchId})
-        )
-      ORDER BY wk.keyword_id ASC;
-    `;
-    const batchIds = (Array.isArray(batchRows) ? batchRows : [])
-      .map((r) => Number(r?.keyword_id))
-      .filter((n) => Number.isInteger(n) && n > 0);
-    if (batchIds.length > 0) {
-      if (cfg.velocityKeywordIdsInput.length === 0) {
-        cfg.velocityKeywordIdsInput = batchIds;
-        cfg.allKeywordIdsInput = batchIds;
-        cfg.hasExplicitAllKeywordIdsEnv = true;
-      }
-      if (cfg.allSerpKeywordIdsInput.length === 0 && cfg.enableSerpHarvest) {
-        cfg.allSerpKeywordIdsInput = batchIds;
-        cfg.hasExplicitAllSerpKeywordIdsEnv = true;
-      }
+  if (
+    cfg.intakeBatchId &&
+    cfg.workspaceIdInput &&
+    typeof dbSql === 'function' &&
+    (cfg.compactMatrix || cfg.allKeywordIdsInput.length === 0 || cfg.allSerpKeywordIdsInput.length === 0)
+  ) {
+    const batchRes = await fetchIntakeBatchKeywordsForDispatch(dbSql, {
+      workspaceId: cfg.workspaceIdInput,
+      intakeBatchId: cfg.intakeBatchId,
+      folderId: cfg.folderIdInput
+    });
+    const velIds = batchRes.velocityTargetRows.map((r) => r.id);
+    const serpIds = cfg.enableSerpHarvest ? batchRes.serpTargetRows.map((r) => r.id) : [];
+    const mySerpSlice = serpIds.filter((_, idx) => idx % cfg.workerTotal === cfg.workerIndex);
+    if (cfg.velocityKeywordIdsInput.length === 0 && velIds.length > 0) {
+      cfg.velocityKeywordIdsInput = velIds;
+      cfg.allKeywordIdsInput = velIds;
+      cfg.hasExplicitAllKeywordIdsEnv = true;
+    }
+    if (cfg.allSerpKeywordIdsInput.length === 0 && serpIds.length > 0) {
+      cfg.allSerpKeywordIdsInput = serpIds;
+      cfg.hasExplicitAllSerpKeywordIdsEnv = true;
+    }
+    if (cfg.serpKeywordIdsInput.length === 0 && mySerpSlice.length > 0) {
+      cfg.serpKeywordIdsInput = mySerpSlice;
+      cfg.keywordIdsInput = mySerpSlice;
+      cfg.hasExplicitKeywordIdsEnv = true;
+    }
+    if (batchRes.batchRows.length > 0) {
       cfg.scopedKeywordsEnv = true;
     }
   }

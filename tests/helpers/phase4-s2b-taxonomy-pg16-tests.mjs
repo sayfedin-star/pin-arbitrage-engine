@@ -36,24 +36,23 @@ import { createMockSql, withMockedGlobalFetch } from './mock-harness.mjs';
 
 export function registerPhase4S2bTaxonomyFleetTests() {
   describe('51D. Stage-0 Dynamic Volume Routing & Compressed gzip+base64 Manifest Codec', () => {
-    it('routes 0->noop, 1..200->inline, and >200->2..20 sharded accurately', () => {
+    it('routes 0->noop, 1..20 standalone sharded (0 inline), and <=6 fan-out shards accurately', () => {
       assert.deepEqual(computeDynamicShardPlan(0), { strategy: 'noop', shardCount: 0, shards: [] });
-      assert.deepEqual(computeDynamicShardPlan(1), { strategy: 'inline', shardCount: 0, shards: [] });
-      assert.deepEqual(computeDynamicShardPlan(200), { strategy: 'inline', shardCount: 0, shards: [] });
-
-      const p201 = computeDynamicShardPlan(201);
-      assert.equal(p201.strategy, 'sharded');
-      assert.equal(p201.shardCount, 3);
-      assert.deepEqual(p201.shards, [
+      assert.deepEqual(computeDynamicShardPlan(1), {
+        strategy: 'sharded', shardCount: 1, shards: [{ worker_index: 0, worker_total: 1, shard_slot: 1 }]
+      });
+      const p3 = computeDynamicShardPlan(3);
+      assert.equal(p3.strategy, 'sharded');
+      assert.deepEqual(p3.shards, [
         { worker_index: 0, worker_total: 3, shard_slot: 1 },
         { worker_index: 1, worker_total: 3, shard_slot: 2 },
         { worker_index: 2, worker_total: 3, shard_slot: 3 }
       ]);
-
-      assert.equal(computeDynamicShardPlan(1500).shardCount, 15);
-      assert.equal(computeDynamicShardPlan(2000).shardCount, 20);
-      assert.equal(computeDynamicShardPlan(5000).shardCount, 20);
-      assert.equal(computeDynamicShardPlan(60, { inlineMax: 50, targetPerShard: 100 }).shardCount, 2);
+      assert.deepEqual([20, 200, 5000].map((n) => computeDynamicShardPlan(n).shardCount), [20, 20, 20]);
+      assert.deepEqual(
+        [1, 4, 20, 500].map((n) => computeDynamicShardPlan(n, { triggerSource: 'fanout' }).shardCount),
+        [1, 4, 6, 6]
+      );
     });
 
     it('round-trips gzip+base64 manifests with compression, dedup, and disjoint balanced shard slicing', () => {

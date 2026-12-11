@@ -14,6 +14,8 @@ import { shardModSql } from '../../src/lib/sql-guards.mjs';
 import { Semaphore } from '../../src/utils.mjs';
 import { buildUnifiedSyncList } from './keyword-velocity-guard.mjs';
 import { inspectPinsConcurrently } from './keyword-velocity-inspect.mjs';
+import { runStage1ExpansionSlice } from './keyword-fleet-expansion.mjs';
+import { queryModeCCompactFolderSerpSlice } from './keyword-velocity-mode-a-queries.mjs';
 import {
   classifyFatalSerpSqlError,
   stampPhase1ABarrierToken,
@@ -53,7 +55,9 @@ function mergePriorityPins(allPins, extraPins, flagKey) {
 export async function runFolderPinPartitionMode({ sql, signal = null, cfg }) {
   const {
     workerIndex, workerTotal, folderIdInput: fid, workspaceIdInput,
+    compactMatrix = false, intakeBatchId = '',
     rawTargetKeyword = '', keywordIdsInput = [], allKeywordIdsInput = [], allSerpKeywordIdsInput = [],
+    runExpansion = false, expansionKeywordIdsInput = [], expansionCountry = 'US',
     scopedKeywordsEnv = false,
     cookie, stepSummaryPath, explicitMaxSerpPins, maxCatalogInspect, enableSerpHarvest
   } = cfg;
@@ -85,6 +89,7 @@ export async function runFolderPinPartitionMode({ sql, signal = null, cfg }) {
     return;
   }
 
+  const effectiveFolderWid = workspaceIdInput ?? folderRow.workspace_id;
   const cleanRawTarget = String(rawTargetKeyword || '').trim().toLowerCase();
   const targetKeywordsList = (cleanRawTarget && !['all', 'cron', '*'].includes(cleanRawTarget))
     ? Array.from(new Set(cleanRawTarget.split(',').map((s) => s.trim().toLowerCase()).filter(Boolean)))
@@ -92,11 +97,20 @@ export async function runFolderPinPartitionMode({ sql, signal = null, cfg }) {
   const scopedKeywordIds = scopedKeywordsEnv
     ? Array.from(new Set([...allSerpKeywordIdsInput, ...allKeywordIdsInput, ...keywordIdsInput]))
     : [];
-  const isScopedFolderTarget = targetKeywordsList.length > 0 || scopedKeywordIds.length > 0;
+  const isScopedFolderTarget = targetKeywordsList.length > 0 || scopedKeywordIds.length > 0 || Boolean(intakeBatchId);
 
   console.log(`[*] Target Folder Identified: ${redactFolder(folderRow.name, { id: folderRow.id })}`);
 
   const effectiveSerpHarvest = enableSerpHarvest && folderRow.serp_crawl_enabled !== false;
+  const mySerpKeywordIds = (compactMatrix && effectiveSerpHarvest && keywordIdsInput.length === 0 && !intakeBatchId)
+    ? await queryModeCCompactFolderSerpSlice(sql, {
+        folderId: fid,
+        workspaceId: effectiveFolderWid,
+        terms: targetKeywordsList,
+        workerIndex,
+        workerTotal
+      })
+    : keywordIdsInput;
   const folderRunToken = String(
     process.env.CRAWL_RUN_ID ||
     (process.env.GITHUB_RUN_ID ? `${process.env.GITHUB_RUN_ID}_${process.env.GITHUB_RUN_ATTEMPT || '1'}` : null) ||
@@ -104,14 +118,14 @@ export async function runFolderPinPartitionMode({ sql, signal = null, cfg }) {
   );
 
   let phase1aTotalFailureC = false;
-  if (effectiveSerpHarvest && keywordIdsInput.length > 0 && !signal?.aborted) {
-    console.log(`[Phase 1A] Runner ${workerIndex + 1}/${workerTotal}: Ingesting assigned ${keywordIdsInput.length} keywords in parallel (token: ${folderRunToken})...`);
+  if (effectiveSerpHarvest && mySerpKeywordIds.length > 0 && !signal?.aborted) {
+    console.log(`[Phase 1A] Runner ${workerIndex + 1}/${workerTotal}: Ingesting assigned ${mySerpKeywordIds.length} keywords in parallel (token: ${folderRunToken})...`);
     let fatalSerpDbErr = null;
     let serpSuccessCount = 0;
     let serpErrorCount = 0;
-    const kwSem = new Semaphore(Math.min(4, Math.max(1, keywordIdsInput.length)));
+    const kwSem = new Semaphore(Math.min(4, Math.max(1, mySerpKeywordIds.length)));
     const modeCCookieCache = new Map();
-    await Promise.allSettled(keywordIdsInput.map((kid) => kwSem.run(async () => {
+    await Promise.allSettled(mySerpKeywordIds.map((kid) => kwSem.run(async () => {
       if (signal?.aborted) return;
       const effectiveToken = crypto.randomUUID();
       try {
@@ -160,7 +174,7 @@ export async function runFolderPinPartitionMode({ sql, signal = null, cfg }) {
     console.log('[Phase 1A] No keywords assigned to this runner. Waiting for peers at barrier sync...');
   }
 
-  const mySerpIdSetC = new Set(keywordIdsInput);
+  const mySerpIdSetC = new Set(mySerpKeywordIds);
   const allSerpCompleteLocallyC = allSerpKeywordIdsInput.length > 0 && allSerpKeywordIdsInput.every((id) => mySerpIdSetC.has(id));
   if (effectiveSerpHarvest && workerTotal > 1 && !allSerpCompleteLocallyC && !signal?.aborted) {
     console.log(`[Phase 1A] Barrier Sync: Waiting for peer runners (token: ${folderRunToken})...`);
@@ -227,10 +241,40 @@ export async function runFolderPinPartitionMode({ sql, signal = null, cfg }) {
     console.log('[Phase 1A] Barrier Sync fast-bypassed (all folder SERP keywords completed locally).');
   }
 
+  const hasExpansionWork = Boolean(
+    runExpansion && effectiveFolderWid && (expansionKeywordIdsInput.length > 0 || compactMatrix)
+  );
+  if (hasExpansionWork && !signal?.aborted) {
+    try {
+      const expRes = await runStage1ExpansionSlice(sql, {
+        expansionKeywordIds: expansionKeywordIdsInput,
+        workspaceId: effectiveFolderWid,
+        folderId: fid,
+        country: expansionCountry,
+        compactMode: compactMatrix,
+        intakeBatchId,
+        scopedTerms: targetKeywordsList,
+        workerIndex,
+        workerTotal,
+        signal
+      });
+      if (expRes) {
+        console.log(`[Phase 1A-Exp] Runner ${workerIndex + 1}/${workerTotal}: upserted=${expRes.total_upserted} (typeahead=${expRes.typeahead_upserted}, interest=${expRes.interest_upserted}, trends=${expRes.trends_upserted})`);
+      }
+    } catch (expErr) {
+      if (isFatalPgSqlError(expErr)) throw expErr;
+      console.warn(`[Phase 1A-Exp] Runner ${workerIndex + 1}/${workerTotal} expansion warning: ${redactSecrets(redactText(expErr?.message || String(expErr), { folders: folderRow?.name ? [folderRow.name] : [] }))}`);
+    }
+  }
+
   if (signal?.aborted) return;
 
   if (folderRow.velocity_tracking_enabled === false) {
     console.log(`[Phase 1B] Velocity tracking disabled on folder #${fid} (velocity_tracking_enabled=false). Exiting cleanly.`);
+    return;
+  }
+  if (Boolean(intakeBatchId) && targetKeywordsList.length === 0 && scopedKeywordIds.length === 0) {
+    console.log(`[Phase 1B] Scoped intake batch on folder #${fid} has 0 velocity targets. Exiting cleanly.`);
     return;
   }
 
@@ -254,6 +298,8 @@ export async function runFolderPinPartitionMode({ sql, signal = null, cfg }) {
         AND kfi.workspace_id = ${folderRow.workspace_id}
         AND kfi.is_active = TRUE
         AND ksp.pin_id IS NOT NULL AND ksp.pin_id <> ''
+        AND COALESCE(ump.metadata->>'is_deleted', 'false') <> 'true'
+        AND COALESCE(ump.metadata->>'deleted_status', '') <> 'archived_404'
         AND (${targetKeywordsList.length === 0}::boolean OR LOWER(tk.keyword) = ANY(${targetKeywordsList}))
         AND (${targetKeywordsList.length > 0 || scopedKeywordIds.length === 0}::boolean OR ksp.keyword_id = ANY(${scopedKeywordIds}))
         AND ${shardModSql(phase1bSql, 'ksp.pin_id', workerIndex, workerTotal)}
@@ -268,7 +314,6 @@ export async function runFolderPinPartitionMode({ sql, signal = null, cfg }) {
     ORDER BY f.pin_id, f.is_displaced ASC, LEAST(COALESCE(f.rank_position, 9999), COALESCE(f.guest_rank_position, 9999)) ASC;
   `, phase1bRetryOpts);
 
-  const effectiveFolderWid = workspaceIdInput ?? folderRow.workspace_id;
   const [folderTrackedPins, folderNewbornInboxPins] = isScopedFolderTarget
     ? [[], []]
     : await Promise.all([
@@ -311,7 +356,7 @@ export async function runFolderPinPartitionMode({ sql, signal = null, cfg }) {
     return;
   }
 
-  const folderKeywordIdSet = new Set([...allKeywordIdsInput, ...keywordIdsInput]);
+  const folderKeywordIdSet = new Set([...allKeywordIdsInput, ...mySerpKeywordIds]);
   for (const p of myPins) {
     if (Number.isInteger(Number(p.keyword_id)) && Number(p.keyword_id) > 0) folderKeywordIdSet.add(Number(p.keyword_id));
     if (Array.isArray(p.folder_positions)) {

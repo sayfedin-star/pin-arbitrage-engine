@@ -9,6 +9,44 @@ import crypto from 'node:crypto';
 import fs from 'node:fs';
 
 export const DEFAULT_FLEET_WORKER_TOTAL = 20;
+const COMPACT_MATRIX_ITEM_THRESHOLD = 40;
+export const COMPACT_MATRIX_BYTE_THRESHOLD = 220 * 1024;
+const GITHUB_OUTPUT_MATRIX_MAX_BYTES = 256 * 1024;
+
+/**
+ * Determines whether a Stage-0 fleet dispatch should emit a compact matrix payload
+ * backed by deterministic PG16 `ROW_NUMBER()` slicing in Stage-1 workers (`> 40` items
+ * or `>= 220 KB` serialized JSON, regardless of whether an `intake_batch_id` is set).
+ */
+export function shouldUseCompactMatrix({
+  itemCount = 0,
+  matrixTasks = null,
+  maxItems = COMPACT_MATRIX_ITEM_THRESHOLD,
+  maxBytes = COMPACT_MATRIX_BYTE_THRESHOLD
+} = {}) {
+  if (Number(itemCount) > Number(maxItems)) return true;
+  if (matrixTasks !== null && matrixTasks !== undefined) {
+    const raw = typeof matrixTasks === 'string' ? matrixTasks : JSON.stringify(matrixTasks);
+    if (Buffer.byteLength(raw, 'utf8') >= Number(maxBytes)) return true;
+  }
+  return false;
+}
+
+/**
+ * Serializes a GitHub Actions matrix payload and enforces the strict `< 256 KB`
+ * `$GITHUB_OUTPUT` byte ceiling before writing output files.
+ */
+export function serializeFleetMatrixJson(
+  matrixTasks,
+  { maxBytes = GITHUB_OUTPUT_MATRIX_MAX_BYTES, label = 'matrix_tasks' } = {}
+) {
+  const matrixJson = JSON.stringify(Array.isArray(matrixTasks) ? matrixTasks : []);
+  const bytes = Buffer.byteLength(matrixJson, 'utf8');
+  if (bytes >= maxBytes) {
+    throw new RangeError(`${label} payload (${bytes} bytes) exceeds GitHub Actions output limit (${maxBytes} bytes).`);
+  }
+  return { matrixJson, bytes };
+}
 
 /**
  * Validates and resolves 20-worker modulo slice coordinates (`workerIndex`, `workerTotal`, `workerSlot`).

@@ -24,6 +24,10 @@ import {
   collectPriorityTermsForScope
 } from '../scripts/lib/taxonomy-harvester-queries.mjs';
 import { harvestTaxonomyForScope } from '../scripts/lib/taxonomy-harvester-core.mjs';
+import {
+  computeDynamicShardPlan,
+  encodeHarvestManifestBounded
+} from '../scripts/lib/taxonomy-harvester-tunnel.mjs';
 import { createMockSql, withMockedGlobalFetch } from './helpers/mock-harness.mjs';
 import { registerPhase4S2bTaxonomyFleetTests } from './helpers/phase4-s2b-taxonomy-pg16-tests.mjs';
 
@@ -352,6 +356,24 @@ describe('51C. Zero-Cookie Purity, Anti-Poisoning, Rate-Limit Early Stop & Domai
     assert.equal(rlSummary.processed, 2, 'Harvester must stop early immediately after maxConsecutiveRateLimits');
     assert.equal(rlSummary.transient_errors, 2);
     assert.equal(rlWrites.length, 0, '429 rate limits must write 0 rows to trends_cache');
+  });
+
+  it('bounds Stage-0 manifest output below 220 KB with DB fallback and honors TRIGGER_SOURCE=fanout <=6 cap', () => {
+    const small = encodeHarvestManifestBounded([{ slug: 'pasta-bake', term: 'Pasta Bake' }], { maxBytes: 4096 });
+    assert.equal(small.dbFallback, false);
+    assert.ok(small.manifestGzB64.length > 0 && small.bytes < 4096);
+
+    const overflow = encodeHarvestManifestBounded(
+      Array.from({ length: 60 }, (_, i) => ({ slug: `term-slug-${i}-${'x'.repeat(24)}`, term: `Term ${i}` })),
+      { maxBytes: 64 }
+    );
+    assert.equal(overflow.dbFallback, true);
+    assert.equal(overflow.manifestGzB64, '');
+    assert.ok(overflow.bytes >= 64);
+
+    assert.equal(computeDynamicShardPlan(150, { env: { TRIGGER_SOURCE: 'fanout' } }).shardCount, 6);
+    assert.equal(computeDynamicShardPlan(1, { env: { TRIGGER_SOURCE: 'fanout' } }).shardCount, 1);
+    assert.equal(computeDynamicShardPlan(150, { env: {} }).shardCount, 20);
   });
 });
 

@@ -111,6 +111,7 @@ export async function runPhase4A4FleetIntakeFidelityTests() {
   const stage0SkipOut = await runKeywordFleetDispatch({ sql: stage0SkipSql, env: { TARGET_KEYWORD: 'uk tea set', WORKSPACE_ID: '2' } });
   assert.equal(stage0SkipOut.expansionSummary, null, 'Stage 0 must skip expansion when intake_ws_2.run_expansion === false');
 
+  const seenStage0HttpUrls = [];
   const seenTrendsUrls = [];
   const stage0GbSql = createMockSql((q) => {
     if (/FROM workspace_settings/i.test(q)) return [{ workspace_id: 2, default_serp_top_n: 20 }];
@@ -123,6 +124,21 @@ export async function runPhase4A4FleetIntakeFidelityTests() {
   clearInterestVolumeCaches();
   const stage0GbOut = await withMockedGlobalFetch(
     async (url) => {
+      seenStage0HttpUrls.push(String(url));
+      return new Response(JSON.stringify({ resource_response: { data: { items: [] } } }), { status: 200, headers: { 'content-type': 'application/json' } });
+    },
+    () => runKeywordFleetDispatch({ sql: stage0GbSql, env: { TARGET_KEYWORD: 'uk tea set', WORKSPACE_ID: '2' } })
+  );
+  assert.equal(seenStage0HttpUrls.length, 0, `Stage 0 must perform 0 Pinterest HTTP calls, got: ${seenStage0HttpUrls.join(', ')}`);
+  assert.equal(stage0GbOut.expansionSummary?.enabled, true);
+  assert.equal(stage0GbOut.expansionSummary?.deferred_to_stage1, true);
+  assert.equal(stage0GbOut.matrixTasks[0]?.run_expansion, true);
+  assert.equal(stage0GbOut.matrixTasks[0]?.expansion_country, 'GB');
+  assert.equal(stage0GbOut.matrixTasks[0]?.expansion_keyword_ids, '851');
+
+  const { runStage1ExpansionSlice } = await import('../../scripts/lib/keyword-fleet-expansion.mjs');
+  await withMockedGlobalFetch(
+    async (url) => {
       const u = String(url);
       if (u.includes('trends.pinterest.com')) {
         seenTrendsUrls.push(u);
@@ -130,10 +146,13 @@ export async function runPhase4A4FleetIntakeFidelityTests() {
       }
       return new Response(JSON.stringify({ resource_response: { data: { items: [] } } }), { status: 200, headers: { 'content-type': 'application/json' } });
     },
-    () => runKeywordFleetDispatch({ sql: stage0GbSql, env: { TARGET_KEYWORD: 'uk tea set', WORKSPACE_ID: '2' } })
+    () => runStage1ExpansionSlice(stage0GbSql, {
+      expansionKeywords: [{ id: 851, keyword: 'uk tea set', metadata: { intake_ws_2: { country: 'GB', run_expansion: true } } }],
+      workspaceId: 2,
+      country: stage0GbOut.matrixTasks[0].expansion_country
+    })
   );
-  assert.equal(stage0GbOut.expansionSummary?.enabled, true);
-  assert.ok(seenTrendsUrls.some((u) => /country=GB/i.test(u)), `Stage 0 Trends must forward GB country from intake_ws_2, got: ${seenTrendsUrls.join(', ')}`);
+  assert.ok(seenTrendsUrls.some((u) => /country=GB/i.test(u)), `Stage 1 Trends must forward GB country from intake_ws_2, got: ${seenTrendsUrls.join(', ')}`);
 
   // 3. Metadata-paused folder skips fleet dispatch cleanly across expansion, SERP & Newborn (0 GHA calls)
   let pausedDispatches = 0;

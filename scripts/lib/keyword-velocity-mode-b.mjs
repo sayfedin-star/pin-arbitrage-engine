@@ -14,6 +14,7 @@ import { sleep } from '../../src/core/pinterest/index.mjs';
 import { shardModSql } from '../../src/lib/sql-guards.mjs';
 import { buildUnifiedSyncList } from './keyword-velocity-guard.mjs';
 import { inspectPinsConcurrently } from './keyword-velocity-inspect.mjs';
+import { runStage1ExpansionSlice } from './keyword-fleet-expansion.mjs';
 import {
   classifyFatalSerpSqlError,
   stampPhase1ABarrierToken,
@@ -30,6 +31,7 @@ export async function runSingleKeywordPartitionMode({ sql, signal = null, cfg })
     workerIndex, workerTotal, targetKeyword, keywordIdInput, workspaceIdInput,
     hasExplicitKeywordIdsEnv = false, keywordIdsInput = [], serpKeywordIdsInput = keywordIdsInput,
     hasExplicitAllKeywordIdsEnv = false, allKeywordIdsInput = [], velocityKeywordIdsInput = allKeywordIdsInput,
+    runExpansion = false, hasExplicitExpansionIdsEnv = false, expansionKeywordIdsInput = [], expansionCountry = 'US',
     cookie, stepSummaryPath, explicitMaxSerpPins, maxCatalogInspect, enableSerpHarvest
   } = cfg;
 
@@ -71,8 +73,14 @@ export async function runSingleKeywordPartitionMode({ sql, signal = null, cfg })
     ? velocityKeywordIdsInput.includes(Number(kwRow.id))
     : Boolean(sw?.velocityAllowed);
 
-  if (!effectiveSerpHarvest && !velocityAllowed) {
-    console.log(`[Mode B] Both SERP harvest and velocity tracking are disabled for ${redactKeyword(kwRow.keyword, { id: kwRow.id })}. Exiting cleanly.`);
+  const hasExpansionWork = Boolean(
+    runExpansion &&
+    workspaceIdInput &&
+    (expansionKeywordIdsInput.includes(Number(kwRow.id)) || (!hasExplicitExpansionIdsEnv && workerIndex === 0))
+  );
+
+  if (!effectiveSerpHarvest && !velocityAllowed && !hasExpansionWork) {
+    console.log(`[Mode B] SERP harvest, velocity tracking, and expansion are disabled for ${redactKeyword(kwRow.keyword, { id: kwRow.id })}. Exiting cleanly.`);
     return;
   }
 
@@ -143,6 +151,24 @@ export async function runSingleKeywordPartitionMode({ sql, signal = null, cfg })
     }
   }
 
+  if (hasExpansionWork && !signal?.aborted) {
+    try {
+      const expRes = await runStage1ExpansionSlice(sql, {
+        expansionKeywords: [kwRow],
+        workspaceId: workspaceIdInput,
+        folderId: null,
+        country: expansionCountry,
+        signal
+      });
+      if (expRes) {
+        console.log(`[Phase 1A-Exp] Worker ${workerIndex + 1}/${workerTotal}: upserted=${expRes.total_upserted} (typeahead=${expRes.typeahead_upserted}, interest=${expRes.interest_upserted}, trends=${expRes.trends_upserted})`);
+      }
+    } catch (expErr) {
+      if (isFatalPgSqlError(expErr)) throw expErr;
+      console.warn(`[Phase 1A-Exp] Worker ${workerIndex + 1}/${workerTotal} expansion warning: ${redactSecrets(redactText(expErr?.message || String(expErr), { keywords: kwRow?.keyword ? [kwRow.keyword] : [] }))}`);
+    }
+  }
+
   if (signal?.aborted) return;
   if (!velocityAllowed) {
     console.log(`[Phase 1B] Velocity tracking disabled for ${redactKeyword(kwRow.keyword, { id: kwRow.id })}. Skipping Phase 1B.`);
@@ -168,6 +194,8 @@ export async function runSingleKeywordPartitionMode({ sql, signal = null, cfg })
     WHERE ksp.keyword_id = ${kwRow.id}
       AND (${workspaceIdInput}::int IS NULL OR ksp.workspace_id = ${workspaceIdInput})
       AND ksp.pin_id IS NOT NULL AND ksp.pin_id <> ''
+      AND COALESCE(ump.metadata->>'is_deleted', 'false') <> 'true'
+      AND COALESCE(ump.metadata->>'deleted_status', '') <> 'archived_404'
       AND ${shardModSql(phase1bSqlB, 'ksp.pin_id', workerIndex, workerTotal)}
       AND NOT EXISTS (
         SELECT 1 FROM keyword_ignored_pins kip

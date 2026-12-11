@@ -18,9 +18,11 @@ import {
 import { ingestPinsBatch } from '../../src/modules/pins/repository.mjs';
 import { calculateRollingGainsFromSnapshots } from '../../src/lib/math.mjs';
 import {
+  MAX_VISUAL_ANNOTATION_TAGS,
   buildRichPinMetadataPayload,
   sanitizeVisualAnnotations
 } from '../../src/domain/pin-intelligence.mjs';
+import { isPinConfirmedDeleted } from './keyword-velocity-guard.mjs';
 
 let defaultSqlHandle = null;
 
@@ -131,6 +133,39 @@ async function stampNewbornPolledAtTx(tx, batchSlice, workspaceId = null) {
   return Array.isArray(updated) ? updated.length : 0;
 }
 
+async function stampDeletedPinsTx(tx, deletedSlice) {
+  if (!Array.isArray(deletedSlice) || deletedSlice.length === 0) return 0;
+  const byId = new Map();
+  for (const sp of deletedSlice) {
+    const pid = String(sp?.pin_id || '').trim();
+    if (!pid || byId.has(pid)) continue;
+    const meta = (sp.extra_meta && typeof sp.extra_meta === 'object') ? sp.extra_meta : (sp.metadata || {});
+    byId.set(pid, {
+      pin_id: pid,
+      deleted_at: String(meta.deleted_at || new Date().toISOString())
+    });
+  }
+  const deletedRows = Array.from(byId.values()).sort((a, b) => a.pin_id.localeCompare(b.pin_id));
+  if (deletedRows.length === 0) return 0;
+  await tx`
+    UPDATE universal_master_pins ump
+    SET
+      metadata = (CASE WHEN jsonb_typeof(ump.metadata) = 'object' THEN ump.metadata ELSE '{}'::jsonb END)
+        || jsonb_build_object(
+          'is_deleted', true,
+          'deleted_status', 'archived_404',
+          'deleted_at', u.deleted_at
+        ),
+      updated_at = NOW()
+    FROM jsonb_to_recordset(${jsonbParam(tx, deletedRows)}) AS u(
+      pin_id text,
+      deleted_at text
+    )
+    WHERE ump.pin_id = u.pin_id;
+  `;
+  return deletedRows.length;
+}
+
 async function flushSingleChunk(activeSql, batchSlice, { kw, signal, todayUtcIso, workspaceId }) {
   let timedOut = false;
   let timerId;
@@ -140,92 +175,45 @@ async function flushSingleChunk(activeSql, batchSlice, { kw, signal, todayUtcIso
       throw new Error(`Chunk flush aborted (${signal?.aborted ? 'signal aborted' : `${CHUNK_TIMEOUT_MS}ms timeout`})`);
     }
 
-    const pinIds = Array.from(new Set(batchSlice.map((sp) => String(sp.pin_id)))).sort((a, b) => a.localeCompare(b));
-    let snapshots = [];
-    let snapQueryFailed = false;
-    try {
-      const chunkSnaps = await activeSql`
-        SELECT pin_id, recorded_date AS snapshot_date, save_count, repin_count, daily_save_velocity, daily_repin_velocity, is_hydrated
-        FROM pins_daily_metrics
-        WHERE pin_id = ANY(${pinIds}::text[])
-          AND recorded_date >= ((NOW() AT TIME ZONE 'UTC')::date - INTERVAL '16 days')::date
-        ORDER BY recorded_date DESC;
-      `;
-      if (Array.isArray(chunkSnaps)) snapshots = chunkSnaps;
-    } catch (snapErr) {
-      if (isTransientPgConnectionError(snapErr) || isStatementTimeoutError(snapErr) || timedOut || signal?.aborted) {
-        throw snapErr;
-      }
-      snapQueryFailed = true;
-      console.warn(`    [Unified DB] Snapshots query warning: ${snapErr.message}`);
-    }
-
-    const pinSnapshotsMap = new Map();
-    for (const snap of snapshots) {
-      if (!snap?.pin_id) continue;
-      if (!pinSnapshotsMap.has(snap.pin_id)) pinSnapshotsMap.set(snap.pin_id, []);
-      pinSnapshotsMap.get(snap.pin_id).push(snap);
-    }
-
+    const deletedSlice = [];
+    const activeSlice = [];
     for (const sp of batchSlice) {
-      sp.visual_annotations = sanitizeVisualAnnotations(sp.visual_annotations, { maxItems: 15 });
+      if (isPinConfirmedDeleted(sp)) deletedSlice.push(sp);
+      else activeSlice.push(sp);
+    }
 
-      if (sp.was_live_scraped === false || sp.from_hydration_cache === true) {
-        sp.daily_save_velocity = null;
-        sp.daily_repin_velocity = null;
-        sp.delta_saves_24h = null;
-        sp.delta_repins_24h = null;
-        sp.gains_5d = null;
-        sp.gains_7d = null;
-        sp.gains_10d = null;
-        sp.gains_15d = null;
-      } else {
-        const allSnaps = pinSnapshotsMap.get(String(sp.pin_id)) || [];
-        const priorDaySnaps = [];
-        let todayPrevSnap = null;
-        for (const snap of allSnaps) {
-          const snapIso = snap?.snapshot_date
-            ? (snap.snapshot_date instanceof Date ? snap.snapshot_date.toISOString().slice(0, 10) : String(snap.snapshot_date).slice(0, 10))
-            : null;
-          if (snapIso === todayUtcIso) {
-            if (!todayPrevSnap) todayPrevSnap = snap;
-          } else if (snapIso && snapIso < todayUtcIso) {
-            priorDaySnaps.push(snap);
-          }
+    if (activeSlice.length > 0) {
+      const pinIds = Array.from(new Set(activeSlice.map((sp) => String(sp.pin_id)))).sort((a, b) => a.localeCompare(b));
+      let snapshots = [];
+      let snapQueryFailed = false;
+      try {
+        const chunkSnaps = await activeSql`
+          SELECT pin_id, recorded_date AS snapshot_date, save_count, repin_count, daily_save_velocity, daily_repin_velocity, is_hydrated
+          FROM pins_daily_metrics
+          WHERE pin_id = ANY(${pinIds}::text[])
+            AND recorded_date >= ((NOW() AT TIME ZONE 'UTC')::date - INTERVAL '16 days')::date
+          ORDER BY recorded_date DESC;
+        `;
+        if (Array.isArray(chunkSnaps)) snapshots = chunkSnaps;
+      } catch (snapErr) {
+        if (isTransientPgConnectionError(snapErr) || isStatementTimeoutError(snapErr) || timedOut || signal?.aborted) {
+          throw snapErr;
         }
+        snapQueryFailed = true;
+        console.warn(`    [Unified DB] Snapshots query warning: ${snapErr.message}`);
+      }
 
-        if (sp.save_count != null) {
-          const currentSnap = {
-            snapshot_date: todayUtcIso,
-            save_count: Number(sp.save_count),
-            repin_count: sp.repin_count != null ? Number(sp.repin_count) : null,
-            is_hydrated: true,
-            created_at_pinterest: sp.created_at_pinterest || null
-          };
-          const gains = calculateRollingGainsFromSnapshots([currentSnap, ...priorDaySnaps]);
-          if (priorDaySnaps.length > 0 && gains.daily_save_velocity != null) {
-            sp.daily_save_velocity = Number(gains.daily_save_velocity);
-            sp.delta_saves_24h = gains.delta_saves_24h != null ? Math.round(Number(gains.delta_saves_24h)) : null;
-            sp.delta_repins_24h = gains.delta_repins_24h != null ? Math.round(Number(gains.delta_repins_24h)) : null;
-            sp.daily_repin_velocity = gains.daily_repin_velocity ?? gains.delta_repins_24h ?? null;
-          } else if (todayPrevSnap) {
-            sp.daily_save_velocity = null;
-            sp.delta_saves_24h = null;
-            sp.delta_repins_24h = null;
-            sp.daily_repin_velocity = null;
-          } else if (priorDaySnaps.length === 0 && !snapQueryFailed) {
-            sp.daily_save_velocity = gains.daily_save_velocity ?? null;
-            sp.delta_saves_24h = gains.delta_saves_24h != null ? Math.round(Number(gains.delta_saves_24h)) : null;
-            sp.delta_repins_24h = null;
-            sp.daily_repin_velocity = null;
-          }
-          sp.gains_5d = gains.gains_5d;
-          sp.gains_7d = gains.gains_7d;
-          sp.gains_10d = gains.gains_10d;
-          sp.gains_15d = gains.gains_15d;
-        } else {
-          sp.save_count = null;
-          sp.repin_count = sp.repin_count != null ? Number(sp.repin_count) : null;
+      const pinSnapshotsMap = new Map();
+      for (const snap of snapshots) {
+        if (!snap?.pin_id) continue;
+        if (!pinSnapshotsMap.has(snap.pin_id)) pinSnapshotsMap.set(snap.pin_id, []);
+        pinSnapshotsMap.get(snap.pin_id).push(snap);
+      }
+
+      for (const sp of activeSlice) {
+        sp.visual_annotations = sanitizeVisualAnnotations(sp.visual_annotations, { maxItems: MAX_VISUAL_ANNOTATION_TAGS });
+
+        if (sp.was_live_scraped === false || sp.from_hydration_cache === true) {
           sp.daily_save_velocity = null;
           sp.daily_repin_velocity = null;
           sp.delta_saves_24h = null;
@@ -234,12 +222,68 @@ async function flushSingleChunk(activeSql, batchSlice, { kw, signal, todayUtcIso
           sp.gains_7d = null;
           sp.gains_10d = null;
           sp.gains_15d = null;
-          sp.is_hydrated = false;
-        }
-      }
+        } else {
+          const allSnaps = pinSnapshotsMap.get(String(sp.pin_id)) || [];
+          const priorDaySnaps = [];
+          let todayPrevSnap = null;
+          for (const snap of allSnaps) {
+            const snapIso = snap?.snapshot_date
+              ? (snap.snapshot_date instanceof Date ? snap.snapshot_date.toISOString().slice(0, 10) : String(snap.snapshot_date).slice(0, 10))
+              : null;
+            if (snapIso === todayUtcIso) {
+              if (!todayPrevSnap) todayPrevSnap = snap;
+            } else if (snapIso && snapIso < todayUtcIso) {
+              priorDaySnaps.push(snap);
+            }
+          }
 
-      const rawMeta = (sp.extra_meta && typeof sp.extra_meta === 'object') ? sp.extra_meta : (sp.metadata || {});
-      sp.metadata = sanitizePinMeta(buildRichPinMetadataPayload(sp, rawMeta));
+          if (sp.save_count != null) {
+            const currentSnap = {
+              snapshot_date: todayUtcIso,
+              save_count: Number(sp.save_count),
+              repin_count: sp.repin_count != null ? Number(sp.repin_count) : null,
+              is_hydrated: true,
+              created_at_pinterest: sp.created_at_pinterest || null
+            };
+            const gains = calculateRollingGainsFromSnapshots([currentSnap, ...priorDaySnaps]);
+            if (priorDaySnaps.length > 0 && gains.daily_save_velocity != null) {
+              sp.daily_save_velocity = Number(gains.daily_save_velocity);
+              sp.delta_saves_24h = gains.delta_saves_24h != null ? Math.round(Number(gains.delta_saves_24h)) : null;
+              sp.delta_repins_24h = gains.delta_repins_24h != null ? Math.round(Number(gains.delta_repins_24h)) : null;
+              sp.daily_repin_velocity = gains.daily_repin_velocity ?? gains.delta_repins_24h ?? null;
+            } else if (todayPrevSnap) {
+              sp.daily_save_velocity = null;
+              sp.delta_saves_24h = null;
+              sp.delta_repins_24h = null;
+              sp.daily_repin_velocity = null;
+            } else if (priorDaySnaps.length === 0 && !snapQueryFailed) {
+              sp.daily_save_velocity = gains.daily_save_velocity ?? null;
+              sp.delta_saves_24h = gains.delta_saves_24h != null ? Math.round(Number(gains.delta_saves_24h)) : null;
+              sp.delta_repins_24h = null;
+              sp.daily_repin_velocity = null;
+            }
+            sp.gains_5d = gains.gains_5d;
+            sp.gains_7d = gains.gains_7d;
+            sp.gains_10d = gains.gains_10d;
+            sp.gains_15d = gains.gains_15d;
+          } else {
+            sp.save_count = null;
+            sp.repin_count = sp.repin_count != null ? Number(sp.repin_count) : null;
+            sp.daily_save_velocity = null;
+            sp.daily_repin_velocity = null;
+            sp.delta_saves_24h = null;
+            sp.delta_repins_24h = null;
+            sp.gains_5d = null;
+            sp.gains_7d = null;
+            sp.gains_10d = null;
+            sp.gains_15d = null;
+            sp.is_hydrated = false;
+          }
+        }
+
+        const rawMeta = (sp.extra_meta && typeof sp.extra_meta === 'object') ? sp.extra_meta : (sp.metadata || {});
+        sp.metadata = sanitizePinMeta(buildRichPinMetadataPayload(sp, rawMeta));
+      }
     }
 
     if (timedOut || signal?.aborted) {
@@ -250,17 +294,22 @@ async function flushSingleChunk(activeSql, batchSlice, { kw, signal, todayUtcIso
       if (typeof activeSql.begin === 'function') {
         await tx`SET LOCAL statement_timeout = '30000';`;
       }
-      await ingestPinsBatch(tx, batchSlice, { pillar: 'keyword', inTransaction: true });
-      if (kw) {
-        const uniqueHubPinsMap = new Map();
-        for (const sp of batchSlice) {
-          if (sp && sp.pin_id && !uniqueHubPinsMap.has(String(sp.pin_id))) {
-            uniqueHubPinsMap.set(String(sp.pin_id), sp);
+      if (activeSlice.length > 0) {
+        await ingestPinsBatch(tx, activeSlice, { pillar: 'keyword', inTransaction: true });
+        if (kw) {
+          const uniqueHubPinsMap = new Map();
+          for (const sp of activeSlice) {
+            if (sp && sp.pin_id && !uniqueHubPinsMap.has(String(sp.pin_id))) {
+              uniqueHubPinsMap.set(String(sp.pin_id), sp);
+            }
           }
+          await flushChunkToHub(Array.from(uniqueHubPinsMap.values()), kw, tx, workspaceId);
         }
-        await flushChunkToHub(Array.from(uniqueHubPinsMap.values()), kw, tx, workspaceId);
+        await stampNewbornPolledAtTx(tx, activeSlice, workspaceId);
       }
-      await stampNewbornPolledAtTx(tx, batchSlice, workspaceId);
+      if (deletedSlice.length > 0) {
+        await stampDeletedPinsTx(tx, deletedSlice);
+      }
     });
   }, { maxRetries: 2, baseDelayMs: 800, maxDelayMs: 3500 });
 

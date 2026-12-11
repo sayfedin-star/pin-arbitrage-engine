@@ -5,7 +5,7 @@
  * HTTP outcome classification, and carryover/sync record builders.
  */
 
-import { sanitizeVisualAnnotations } from '../../src/domain/pin-intelligence.mjs';
+import { MAX_VISUAL_ANNOTATION_TAGS, sanitizeVisualAnnotations } from '../../src/domain/pin-intelligence.mjs';
 import { isStage1AnnotationCheckSatisfied } from '../../src/modules/workspaces/settings-helpers.mjs';
 
 const PIDGETS_DEDUP_WINDOW_MS = 10 * 60 * 1000; // 10-minute dedup window for Pidgets fast telemetry
@@ -42,13 +42,26 @@ function resolveForceDeepFlag(options = {}) {
   );
 }
 
+export function isPinConfirmedDeleted(pin) {
+  if (!pin || typeof pin !== 'object') return false;
+  if (pin.is_deleted === true) return true;
+  const meta = (pin.metadata && typeof pin.metadata === 'object') ? pin.metadata : {};
+  const extra = (pin.extra_meta && typeof pin.extra_meta === 'object') ? pin.extra_meta : {};
+  return Boolean(
+    meta.is_deleted === true ||
+    meta.deleted_status === 'archived_404' ||
+    extra.is_deleted === true ||
+    extra.deleted_status === 'archived_404'
+  );
+}
+
 export function hasCompleteStructuralDna(pin, currentUtcTimestamp = Date.now(), options = {}) {
   const meta = (pin?.metadata && typeof pin.metadata === 'object') ? pin.metadata : {};
   const currentMethod = String(pin?.creation_method || pin?.method || meta.creation_method || meta.method || '').trim();
   if (currentMethod === 'unhydrated_stub' || pin?.is_hydrated === false) {
     return false;
   }
-  const cleanAnns = sanitizeVisualAnnotations(pin?.visual_annotations ?? meta.visual_annotations, { maxItems: 15 });
+  const cleanAnns = sanitizeVisualAnnotations(pin?.visual_annotations ?? meta.visual_annotations, { maxItems: MAX_VISUAL_ANNOTATION_TAGS });
   const hasAnnotations = pin?.has_visual_annotations === true || cleanAnns.length > 0;
   const annotationCheckSatisfied = isStage1AnnotationCheckSatisfied(pin, {
     hasAnnotations,
@@ -73,6 +86,15 @@ export function hasCompleteStructuralDna(pin, currentUtcTimestamp = Date.now(), 
  *   Stage-1-complete pins across all 4 surfaces whenever older than the 10-minute dedup window (or `--force`).
  */
 export function evaluateHydrationGuard(pin, currentUtcTimestamp = Date.now(), options = {}) {
+  if (isPinConfirmedDeleted(pin)) {
+    return {
+      shouldFetch: false,
+      lane: 'deleted',
+      shouldFetchDeep: false,
+      reason: 'confirmed_deleted_archived_404',
+      reuseTelemetry: null
+    };
+  }
   const lastScrapedTs = pin?.last_scraped_at || pin?.metadata?.last_scraped_at || null;
   const meta = (pin?.metadata && typeof pin.metadata === 'object') ? pin.metadata : {};
   const currentMethod = String(pin?.creation_method || pin?.method || meta.creation_method || meta.method || '').trim();
@@ -132,6 +154,7 @@ export function evaluateHydrationGuard(pin, currentUtcTimestamp = Date.now(), op
  * Uniformly requires Stage-1 structural DNA completion across all 4 active surfaces.
  */
 export function canSatisfyPinFromPidgets(pin, pidgetsPin, currentUtcTimestamp = Date.now(), options = {}) {
+  if (isPinConfirmedDeleted(pin)) return false;
   const pid = String(pin?.pin_id || '').trim();
   if (!/^\d{10,30}$/.test(pid)) return false;
   if (!pidgetsPin || typeof pidgetsPin !== 'object') return false;
@@ -172,16 +195,20 @@ export function classifyInspectPinOutcome(res, err = null) {
     (Number(res?.status) >= 500 && Number(res?.status) <= 599) ||
     isTimeout
   );
+  const resStatus = Number(res?.status);
+  const errStatus = Number(err?.status);
   const isConfirmed404 = !isRateLimited && !isTransient && Boolean(
     res?.confirmed_deleted === true ||
-    res?.status === 404 ||
-    err?.status === 404
+    resStatus === 404 ||
+    resStatus === 410 ||
+    errStatus === 404 ||
+    errStatus === 410
   );
   return { isRateLimited, isTransient, isConfirmed404 };
 }
 
 export function buildCachedCarryoverRecord(pin, kw, reuseTelemetry) {
-  const cleanAnnotations = sanitizeVisualAnnotations(pin.visual_annotations ?? pin.metadata?.visual_annotations, { maxItems: 15 });
+  const cleanAnnotations = sanitizeVisualAnnotations(pin.visual_annotations ?? pin.metadata?.visual_annotations, { maxItems: MAX_VISUAL_ANNOTATION_TAGS });
   const boardName = pin.board_name || pin.metadata?.board_name || '';
   return {
     pin_id: pin.pin_id,
@@ -246,7 +273,7 @@ export function buildPidgetsEnrichedPin(pin, pidgetsPin, kw = null) {
     : (pin.comment_count != null ? Number(pin.comment_count) : null);
   const authenticShares = pin.share_count != null ? Number(pin.share_count) : null;
 
-  const cleanAnnotations = sanitizeVisualAnnotations(pin.visual_annotations ?? meta.visual_annotations, { maxItems: 15 });
+  const cleanAnnotations = sanitizeVisualAnnotations(pin.visual_annotations ?? meta.visual_annotations, { maxItems: MAX_VISUAL_ANNOTATION_TAGS });
   const creator = pidgetsPin.creator_username || pidgetsPin.pinner?.username || pin.creator_username || meta.pinner?.username || '';
   const board = pin.board_name || pidgetsPin.board_name || pidgetsPin.board?.name || meta.board_name || '';
   const method = pin.creation_method || pin.method || meta.creation_method || meta.method || 'pinterest_platform';
@@ -308,6 +335,37 @@ export function buildUnifiedSyncList(candidatePins, enrichedPins, defaultKeyword
     if (!cp || !cp.pin_id) continue;
     const pid = String(cp.pin_id);
     const enriched = enrichedMap.get(pid);
+    if (!enriched && isPinConfirmedDeleted(cp)) continue;
+    if (enriched && isPinConfirmedDeleted(enriched)) {
+      const deletedMeta = (enriched.extra_meta && typeof enriched.extra_meta === 'object')
+        ? enriched.extra_meta
+        : ((enriched.metadata && typeof enriched.metadata === 'object') ? enriched.metadata : {});
+      const deletedAt = deletedMeta.deleted_at || new Date().toISOString();
+      merged.push({
+        ...enriched,
+        pin_id: pid,
+        is_deleted: true,
+        from_hydration_cache: false,
+        was_live_scraped: false,
+        is_hydrated: false,
+        save_count: null,
+        repin_count: null,
+        comment_count: null,
+        share_count: null,
+        has_explicit_saves: false,
+        daily_save_velocity: null,
+        daily_repin_velocity: null,
+        delta_saves_24h: null,
+        delta_repins_24h: null,
+        extra_meta: {
+          ...deletedMeta,
+          is_deleted: true,
+          deleted_status: 'archived_404',
+          deleted_at: deletedAt
+        }
+      });
+      continue;
+    }
     const hasFolderPositions = Array.isArray(cp.folder_positions) && cp.folder_positions.length > 0;
     const hasSerpSignal = Boolean(
       cp.rank_position != null ||
@@ -341,7 +399,7 @@ export function buildUnifiedSyncList(candidatePins, enrichedPins, defaultKeyword
       description: cp.description || '',
       alt_text: cp.alt_text || cp.metadata?.alt_text || '',
       dominant_color: (cp.dominant_color && String(cp.dominant_color).toLowerCase() !== '#888888') ? cp.dominant_color : null,
-      visual_annotations: sanitizeVisualAnnotations(cp.visual_annotations, { maxItems: 15 }),
+      visual_annotations: sanitizeVisualAnnotations(cp.visual_annotations, { maxItems: MAX_VISUAL_ANNOTATION_TAGS }),
       created_at_pinterest: cp.created_at_pinterest || null,
       method: baseMethod,
       creation_method: baseMethod,

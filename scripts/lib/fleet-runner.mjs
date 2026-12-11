@@ -20,6 +20,9 @@ import {
 } from './fleet-lease-and-http.mjs';
 import {
   DEFAULT_FLEET_WORKER_TOTAL,
+  COMPACT_MATRIX_BYTE_THRESHOLD,
+  shouldUseCompactMatrix,
+  serializeFleetMatrixJson,
   resolveWorkerPartition,
   resolveDynamicFleetWorkerCount,
   writeGitHubOutput,
@@ -34,6 +37,9 @@ export {
   bootstrapUndiciKeepAliveDispatcher,
   startInstaBoxActivityLease,
   DEFAULT_FLEET_WORKER_TOTAL,
+  COMPACT_MATRIX_BYTE_THRESHOLD,
+  shouldUseCompactMatrix,
+  serializeFleetMatrixJson,
   resolveWorkerPartition,
   resolveDynamicFleetWorkerCount,
   writeGitHubOutput,

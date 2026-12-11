@@ -213,11 +213,17 @@ jobs:
           COOKIE_ENCRYPTION_KEY_PREV: ${{ secrets.COOKIE_ENCRYPTION_KEY_PREV }}
           WORKSPACE_ID: ${{ matrix.workspace_id || inputs.workspace_id || 'all' }}
           MODE: ${{ matrix.mode }}
+          COMPACT_MATRIX: ${{ matrix.compact_matrix && 'true' || 'false' }}
           SCOPED_KEYWORDS: ${{ matrix.scoped_keywords && 'true' || 'false' }}
           KEYWORD_ID: ${{ matrix.keyword_id }}
           KEYWORD_IDS: ${{ matrix.keyword_ids || '' }}
+          SERP_KEYWORD_IDS: ${{ matrix.serp_keyword_ids || '' }}
           ALL_KEYWORD_IDS: ${{ matrix.all_keyword_ids || '' }}
+          VELOCITY_KEYWORD_IDS: ${{ matrix.velocity_keyword_ids || '' }}
           ALL_SERP_KEYWORD_IDS: ${{ matrix.all_serp_keyword_ids || '' }}
+          RUN_KEYWORD_EXPANSION: ${{ matrix.run_expansion && 'true' || 'false' }}
+          EXPANSION_KEYWORD_IDS: ${{ matrix.expansion_keyword_ids || '' }}
+          EXPANSION_COUNTRY: ${{ matrix.expansion_country || 'US' }}
           FOLDER_ID: ${{ matrix.folder_id }}
           WORKER_INDEX: ${{ matrix.worker_index }}
           WORKER_TOTAL: ${{ matrix.worker_total }}

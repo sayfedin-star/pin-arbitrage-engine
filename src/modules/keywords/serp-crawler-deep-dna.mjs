@@ -8,7 +8,7 @@
 import { Semaphore } from '../../utils.mjs';
 import { fetchPinHybrid } from '../../core/pinterest/index.mjs';
 import { isSyntheticPinTitle } from './folders-crossover-helpers.mjs';
-import { sanitizeVisualAnnotations } from '../../domain/pin-intelligence.mjs';
+import { MAX_VISUAL_ANNOTATION_TAGS, sanitizeVisualAnnotations } from '../../domain/pin-intelligence.mjs';
 import {
   isStage1AnnotationCheckSatisfied,
   buildStage1DeepDnaMetaPatch
@@ -30,10 +30,15 @@ export async function enrichSerpPinsDeepDna({
   emptyAnnotationRetryDays = 7
 }) {
   const nowEnrichMs = Date.now();
+  const isCachedDeleted = (cached) => Boolean(
+    cached?.is_deleted === true ||
+    cached?.metadata?.is_deleted === true ||
+    cached?.metadata?.deleted_status === 'archived_404'
+  );
   const hasFreshCachedDeepDna = (pinId) => {
     const cached = masterCacheMap.get(String(pinId));
     if (!cached || !cached.created_at_pinterest || !cached.is_hydrated) return false;
-    const hasAnns = sanitizeVisualAnnotations(cached.visual_annotations, { maxItems: 15 }).length > 0;
+    const hasAnns = sanitizeVisualAnnotations(cached.visual_annotations, { maxItems: MAX_VISUAL_ANNOTATION_TAGS }).length > 0;
     return isStage1AnnotationCheckSatisfied(cached, {
       hasAnnotations: hasAnns,
       enabled: emptyAnnotationRetryEnabled,
@@ -43,16 +48,18 @@ export async function enrichSerpPinsDeepDna({
   };
 
   // Stage-1 Zero-Cookie PinResource across ALL discovered numeric pins missing structural DNA
-  // (no artificial top-10 cap; already-satisfied pins reuse cached master DNA at 0 HTTP cost).
+  // (no artificial top-10 cap; already-satisfied or archived_404 pins reuse/skip at 0 HTTP cost).
   const pinsToEnrich = (Array.isArray(preparedPins) ? preparedPins : []).filter((p) => {
     const pid = String(p?.pin_id || '').trim();
     if (!/^[0-9]{10,30}$/.test(pid)) return false;
-    if (!hasFreshCachedDeepDna(pid)) return true;
+    if (p.is_deleted === true || p.metadata?.is_deleted === true || p.metadata?.deleted_status === 'archived_404') return false;
     const cached = masterCacheMap.get(pid);
+    if (isCachedDeleted(cached)) return false;
+    if (!hasFreshCachedDeepDna(pid)) return true;
     if (cached) {
       if (!p.created_at_pinterest && cached.created_at_pinterest) p.created_at_pinterest = cached.created_at_pinterest;
       if ((!Array.isArray(p.visual_annotations) || p.visual_annotations.length === 0) && cached.visual_annotations.length > 0) {
-        p.visual_annotations = sanitizeVisualAnnotations(cached.visual_annotations, { maxItems: 15 });
+        p.visual_annotations = sanitizeVisualAnnotations(cached.visual_annotations, { maxItems: MAX_VISUAL_ANNOTATION_TAGS });
       }
       if (typeof cached.is_repin === 'boolean') {
         p.is_repin = cached.is_repin;
@@ -78,6 +85,35 @@ export async function enrichSerpPinsDeepDna({
   await Promise.allSettled(pinsToEnrich.map((p) => enrichSem.run(async () => {
     try {
       const detail = await fetchPinHybrid(p.pin_id);
+      const statusNum = Number(detail?.status);
+      const isConfirmed404 = Boolean(
+        detail?.ok === false &&
+        !detail?.rate_limited &&
+        !detail?.is_transient_error &&
+        (detail?.confirmed_deleted === true || statusNum === 404 || statusNum === 410)
+      );
+      if (isConfirmed404) {
+        const deletedAt = p.metadata?.deleted_at || new Date().toISOString();
+        p.is_deleted = true;
+        p.was_live_scraped = false;
+        p.is_hydrated = false;
+        p.save_count = null;
+        p.repin_count = null;
+        p.comment_count = null;
+        p.share_count = null;
+        p.daily_save_velocity = null;
+        p.daily_repin_velocity = null;
+        p.delta_saves_24h = null;
+        p.delta_repins_24h = null;
+        p.has_explicit_saves = false;
+        p.metadata = {
+          ...(p.metadata && typeof p.metadata === 'object' ? p.metadata : {}),
+          is_deleted: true,
+          deleted_status: 'archived_404',
+          deleted_at: deletedAt
+        };
+        return;
+      }
       if (detail?.ok === false) return;
       const scraped = detail?.pin || detail?.data || detail;
       if (!scraped || !(scraped.pin_id || scraped.id || scraped.title || scraped.saves !== undefined || scraped.save_count !== undefined)) return;
@@ -128,7 +164,9 @@ export async function enrichSerpPinsDeepDna({
         if (p.metadata) p.metadata.creation_method = p.creation_method;
       }
       if (scraped.dominant_color) p.dominant_color = scraped.dominant_color;
-      if (Array.isArray(scraped.visual_annotations) && scraped.visual_annotations.length > 0) p.visual_annotations = scraped.visual_annotations;
+      if (Array.isArray(scraped.visual_annotations) && scraped.visual_annotations.length > 0) {
+        p.visual_annotations = sanitizeVisualAnnotations(scraped.visual_annotations, { maxItems: MAX_VISUAL_ANNOTATION_TAGS });
+      }
       if (typeof scraped.is_repin === 'boolean') {
         p.is_repin = scraped.is_repin;
         p.has_explicit_repin_flag = scraped.has_explicit_repin_flag ?? true;
