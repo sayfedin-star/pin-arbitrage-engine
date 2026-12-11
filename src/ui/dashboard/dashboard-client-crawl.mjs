@@ -18,6 +18,7 @@ export function getDashboardClientCrawlMembers() {
             return this.activeCreatorDetail.has_full_sweep;
           }
           if (t && typeof t.has_full_sweep === 'boolean') return t.has_full_sweep;
+          if (t && String(t.tracking_mode || '').toLowerCase() === 'full_sweep') return true;
           const wl = tHandle && typeof this.getCreatorWatchlistItem === 'function' ? this.getCreatorWatchlistItem(tHandle) : null;
           return Boolean(wl && String(wl.sweep_mode || '').toLowerCase() === 'full_sweep');
         },
@@ -118,7 +119,8 @@ export function getDashboardClientCrawlMembers() {
           this.crawlMenuOpen = false;
           const rawMode = String(scope || 'metrics_only').trim().toLowerCase();
           const mode = rawMode === 'pulse_only' ? 'metrics_only' : rawMode;
-          const folderNum = this.scopedFolderId ? Number(this.scopedFolderId) : null;
+          const rawFolder = this.scopedFolderId || this.folderFilter;
+          const folderNum = rawFolder ? Number(rawFolder) : null;
           const payload = {
             ...(numericId ? { competitor_id: numericId } : {}),
             ...(cleanUser ? { username: cleanUser } : {}),
@@ -176,10 +178,31 @@ export function getDashboardClientCrawlMembers() {
             const ok = this._handleFleetResponse(res, data, label);
             if (ok) {
               if (payload.upgrade_to_full_sweep) {
-                if (this.activeCreatorDetail) this.activeCreatorDetail = { ...this.activeCreatorDetail, has_full_sweep: true, watchlist_mode: 'full_sweep' };
                 const key = cleanUser.toLowerCase();
+                const isAlreadyWatchlisted = Boolean(key && typeof this.isCreatorWatchlisted === 'function' && this.isCreatorWatchlisted(key));
+                const upgradedWatchlist = Boolean(!folderNum && isAlreadyWatchlisted);
+                if (this.activeCreatorDetail) {
+                  this.activeCreatorDetail = {
+                    ...this.activeCreatorDetail,
+                    has_full_sweep: true,
+                    ...(folderNum || !isAlreadyWatchlisted ? { campaign_full_sweep: true } : {}),
+                    ...(upgradedWatchlist ? { watchlist_mode: 'full_sweep' } : {})
+                  };
+                }
+                if (this.activeCreator) {
+                  this.activeCreator = { ...this.activeCreator, has_full_sweep: true, tracking_mode: 'full_sweep' };
+                }
                 if (key) {
-                  this.watchlistedCreators = { ...this.watchlistedCreators, [key]: { ...(this.watchlistedCreators?.[key] || {}), sweep_mode: 'full_sweep', is_paused: false } };
+                  if (upgradedWatchlist) {
+                    this.watchlistedCreators = { ...this.watchlistedCreators, [key]: { ...(this.watchlistedCreators?.[key] || {}), sweep_mode: 'full_sweep', is_paused: false } };
+                  }
+                  if (typeof this._patchCompetitorWatchlistRow === 'function') {
+                    this._patchCompetitorWatchlistRow(key, {
+                      has_full_sweep: true,
+                      tracking_mode: 'full_sweep',
+                      ...(upgradedWatchlist ? { watchlist_sweep_mode: 'full_sweep', watchlist_is_paused: false } : {})
+                    });
+                  }
                   this._clientCache?.creators?.delete(key);
                 }
                 this._clientCache?.boards?.clear();

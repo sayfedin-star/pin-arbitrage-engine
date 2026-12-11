@@ -192,6 +192,8 @@ export async function runPhase4A5GuardsTests() {
     assert.equal(watchlist.some((w) => w.workspace_id === 1 && w.entity_key === 'shared_wl_creator'), false);
 
     await trackCompetitor(coSql, { username: 'shared_track_creator', workspaceId: 2 });
+    assert.equal(watchlist.some((w) => w.workspace_id === 2 && w.entity_key === 'shared_track_creator'), false, 'Lock 2: trackCompetitor must default addToWatchlist=false');
+    await trackCompetitor(coSql, { username: 'shared_track_creator', workspaceId: 2, addToWatchlist: true });
     assert.ok(watchlist.some((w) => w.workspace_id === 2 && w.entity_key === 'shared_track_creator'));
   } finally {
     await coApp.close();

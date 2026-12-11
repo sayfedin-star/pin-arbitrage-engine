@@ -5,6 +5,8 @@
  * Pure helper leaf imported by campaign/keyword taxonomy, crossover, tracking & keyword newborn reads.
  */
 
+import { jsonbParam } from '../../db/client.mjs';
+import { assertSafeTableAlias } from '../../lib/sql-guards.mjs';
 import { decodeHtmlEntities } from '../../domain/normalizers.mjs';
 import { sanitizeWireAnnotations } from '../../domain/wire-sanitizer.mjs';
 import {
@@ -151,14 +153,32 @@ export function buildNewbornRunProvenanceExistsSql(
   )`;
 }
 
-export function buildFolderNewbornOwnershipSql(sql, wid, fid) {
+export function buildNotDismissedInFolderSql(sql, fid, wnpAlias = 'wnp') {
+  const safeFid = Number(fid);
+  const a = assertSafeTableAlias(wnpAlias);
+  if (!Number.isInteger(safeFid) || safeFid <= 0) return sql`TRUE`;
+  const metaCol = typeof sql?.unsafe === 'function' ? sql.unsafe(`${a}.metadata`) : `${a}.metadata`;
+  const fidArrNum = jsonbParam(sql, [safeFid]);
+  const fidArrStr = jsonbParam(sql, [String(safeFid)]);
+  return sql`(
+    ${metaCol} IS NULL
+    OR jsonb_typeof(${metaCol}) <> 'object'
+    OR jsonb_typeof(${metaCol}->'dismissed_folder_ids') <> 'array'
+    OR NOT (
+      (${metaCol}->'dismissed_folder_ids') @> ${fidArrNum}
+      OR (${metaCol}->'dismissed_folder_ids') @> ${fidArrStr}
+    )
+  )`;
+}
+
+export function buildFolderNewbornOwnershipSql(sql, wid, fid, { includeDismissed = false } = {}) {
   const lowerKwSql = sql`LOWER(BTRIM(tk.keyword))`;
   const provSql = buildNewbornRunProvenanceExistsSql(sql, wid, {
     lowerKeywordSql: lowerKwSql,
     keywordIdSql: sql`kfi.keyword_id`,
     useRunAliases: false
   });
-  return sql`(
+  const baseOwnershipSql = sql`(
     wnp.folder_id = ${fid}
     OR (
       wnp.folder_id IS NULL
@@ -177,6 +197,8 @@ export function buildFolderNewbornOwnershipSql(sql, wid, fid) {
       )
     )
   )`;
+  if (includeDismissed) return baseOwnershipSql;
+  return sql`(${baseOwnershipSql} AND ${buildNotDismissedInFolderSql(sql, fid, 'wnp')})`;
 }
 
 export function formatNewbornWireItem(row) {

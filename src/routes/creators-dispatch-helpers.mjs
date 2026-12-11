@@ -8,6 +8,7 @@
 
 import { runInTx } from '../db/client.mjs';
 import { normalizePinterestUsername, toSafePrimitiveString } from '../domain/normalizers.mjs';
+import { parseStrictPositiveInt } from '../lib/validators.mjs';
 import { jsonResponse } from '../http/security-and-response.mjs';
 
 export const FULL_SWEEP_REQUIRED_PAYLOAD = Object.freeze({
@@ -160,8 +161,13 @@ export function parseTargetBoardsInput(body = {}, searchParams = null) {
  * Enforces `W5` on catalog-mutating creator sync / board-detail / crawl-dispatch routes:
  * - Always allows `crawlMode === 'pulse_only'`.
  * - For catalog/board operations, requires EVERY target creator to have `hasFullSweep === true`
- *   in the caller's workspace, UNLESS `body.upgrade_to_full_sweep === true`, which atomically
- *   upserts `workspace_watchlist (sweep_mode = 'full_sweep', is_paused = FALSE)`.
+ *   in the caller's workspace, UNLESS `body.upgrade_to_full_sweep === true`.
+ * - Lock 1 (Personal Watchlist Isolation):
+ *   - Inside a campaign (`folder_id` present) OR for non-watchlisted creators (`watchlistMode === 'not_watched'`),
+ *     mutates `folder_competitor_items.tracking_mode = 'full_sweep'` ONLY (`0` inserts into `workspace_watchlist`
+ *     unless `body.add_to_watchlist === true`).
+ *   - Outside a campaign for already-watchlisted creators (or when `body.add_to_watchlist === true`),
+ *     updates/upserts `workspace_watchlist (sweep_mode = 'full_sweep', is_paused = FALSE)`.
  */
 export async function assertFullSweepOrUpgrade(sql, {
   owned = null,
@@ -199,31 +205,103 @@ export async function assertFullSweepOrUpgrade(sql, {
   }
 
   const wid = Number(workspaceId);
-  const usernames = Array.from(new Set(
-    needsUpgrade
-      .map((t) => normalizePinterestUsername(t?.username || ''))
-      .filter(Boolean)
-  )).sort((a, b) => a.localeCompare(b));
+  const fid = parseStrictPositiveInt(body?.folder_id ?? body?.folderId);
+  const explicitAddToWatchlist = body?.add_to_watchlist === true;
 
-  if (typeof sql === 'function' && Number.isInteger(wid) && wid > 0 && usernames.length > 0) {
-    await runInTx(sql, async (tx) => {
-      await tx`
-        INSERT INTO workspace_watchlist (
-          workspace_id, entity_type, entity_key, sweep_mode, is_paused, created_at, updated_at
-        )
-        SELECT ${wid}, 'creator', u.username, 'full_sweep', FALSE, NOW(), NOW()
-        FROM UNNEST(${usernames}::text[]) AS u(username)
-        ORDER BY u.username ASC
-        ON CONFLICT (workspace_id, entity_type, entity_key) DO UPDATE SET
-          sweep_mode = 'full_sweep',
-          is_paused = FALSE,
-          updated_at = NOW();
-      `;
-    });
+  const campaignTargetIds = [];
+  const campaignTargetUsersWithoutId = [];
+  const watchlistUpgradeUsers = [];
+
+  for (const t of needsUpgrade) {
+    const cid = parseStrictPositiveInt(t?.id);
+    const uname = normalizePinterestUsername(t?.username || '');
+    const isWatchlisted = typeof t?.isWatchlisted === 'boolean' ? t.isWatchlisted : true;
+    if (fid !== null) {
+      if (cid !== null) campaignTargetIds.push(cid);
+      else if (uname) campaignTargetUsersWithoutId.push(uname);
+      if (explicitAddToWatchlist && uname) watchlistUpgradeUsers.push(uname);
+    } else if (isWatchlisted || explicitAddToWatchlist) {
+      if (uname) watchlistUpgradeUsers.push(uname);
+    } else {
+      if (cid !== null) campaignTargetIds.push(cid);
+      else if (uname) campaignTargetUsersWithoutId.push(uname);
+    }
+  }
+
+  const sortedCampIds = Array.from(new Set(campaignTargetIds)).sort((a, b) => a - b);
+  const sortedCampUsers = Array.from(new Set(campaignTargetUsersWithoutId)).sort((a, b) => a.localeCompare(b));
+  const sortedWatchlistUsers = Array.from(new Set(watchlistUpgradeUsers)).sort((a, b) => a.localeCompare(b));
+
+  if (typeof sql === 'function' && Number.isInteger(wid) && wid > 0) {
+    const hasCampaignOps = sortedCampIds.length > 0 || sortedCampUsers.length > 0;
+    const hasWatchlistOps = sortedWatchlistUsers.length > 0;
+    if (hasCampaignOps || hasWatchlistOps) {
+      await runInTx(sql, async (tx) => {
+        if (fid !== null && sortedCampIds.length > 0) {
+          await tx`
+            INSERT INTO folder_competitor_items (
+              folder_id, workspace_id, competitor_id, tracking_mode, is_active, source, added_at
+            )
+            SELECT kf.id, ${wid}, c.cid, 'full_sweep', TRUE, 'manual', NOW()
+            FROM keyword_folders kf
+            CROSS JOIN UNNEST(${sortedCampIds}::int[]) AS c(cid)
+            WHERE kf.id = ${fid}
+              AND kf.workspace_id = ${wid}
+            ORDER BY c.cid ASC
+            ON CONFLICT (folder_id, competitor_id) DO UPDATE SET
+              tracking_mode = 'full_sweep',
+              is_active = TRUE
+            WHERE folder_competitor_items.workspace_id = ${wid};
+          `;
+        } else if (fid === null && sortedCampIds.length > 0) {
+          await tx`
+            UPDATE folder_competitor_items
+            SET tracking_mode = 'full_sweep',
+                is_active = TRUE
+            WHERE workspace_id = ${wid}
+              AND competitor_id = ANY(${sortedCampIds}::int[]);
+          `;
+        }
+
+        if (sortedCampUsers.length > 0) {
+          await tx`
+            UPDATE folder_competitor_items fci
+            SET tracking_mode = 'full_sweep',
+                is_active = TRUE
+            FROM competitor_profiles cp
+            WHERE fci.competitor_id = cp.id
+              AND fci.workspace_id = ${wid}
+              AND (${fid}::int IS NULL OR fci.folder_id = ${fid})
+              AND LOWER(cp.username) = ANY(${sortedCampUsers}::text[]);
+          `;
+        }
+
+        if (hasWatchlistOps) {
+          await tx`
+            INSERT INTO workspace_watchlist (
+              workspace_id, entity_type, entity_key, sweep_mode, is_paused, created_at, updated_at
+            )
+            SELECT ${wid}, 'creator', u.username, 'full_sweep', FALSE, NOW(), NOW()
+            FROM UNNEST(${sortedWatchlistUsers}::text[]) AS u(username)
+            ORDER BY u.username ASC
+            ON CONFLICT (workspace_id, entity_type, entity_key) DO UPDATE SET
+              sweep_mode = 'full_sweep',
+              is_paused = FALSE,
+              updated_at = NOW();
+          `;
+        }
+      });
+    }
   }
 
   for (const t of needsUpgrade) {
     if (t && typeof t === 'object') t.hasFullSweep = true;
   }
-  return { ok: true, upgraded: true, needsUpgrade: false };
+  return {
+    ok: true,
+    upgraded: true,
+    upgradedCampaign: sortedCampIds.length > 0 || sortedCampUsers.length > 0,
+    upgradedWatchlist: sortedWatchlistUsers.length > 0,
+    needsUpgrade: false
+  };
 }

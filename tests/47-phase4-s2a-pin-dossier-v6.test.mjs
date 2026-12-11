@@ -361,10 +361,9 @@ describe('47. Phase 4 S2A — Related Pins Controls (Sort/Filter/Pagination), Ze
 
     const targetNode = nodes[1];
     assert.equal(targetNode.has_dossier, false);
+    app.relatedTargetFolderId = 'none';
     await app.trackRelatedPin(targetNode);
-    assert.equal(trackCalls[0].url, '/api/pins/900000001234/related-pins/track');
-    assert.equal(targetNode.has_dossier, true);
-    assert.equal(targetNode.is_watchlisted, true);
+    assert.deepEqual([trackCalls[0].url, trackCalls[0].body.watchlist_only, targetNode.has_dossier, targetNode.is_watchlisted], ['/api/pins/900000001234/related-pins/track', true, true, true]);
 
     // P2-1: auto-hydrate remaining related pins when total_related_pins > initial 250 nodes (and 0 extra fetches when complete)
     const relPageUrls = [];
@@ -405,24 +404,25 @@ describe('47. Phase 4 S2A — Related Pins Controls (Sort/Filter/Pagination), Ze
 
     const app = makeTestApp({ sql });
     try {
-      assert.equal((await app.inject({ method: 'POST', url: '/api/pins/not-a-pin/related-pins/track', headers: WS_HEADERS(2), payload: JSON.stringify({ candidate_pin_id: '900000009999' }) })).statusCode, 400);
-      assert.equal((await app.inject({ method: 'POST', url: '/api/pins/900000001234/related-pins/track', headers: WS_HEADERS(2), payload: JSON.stringify({ candidate_pin_id: 'bad' }) })).statusCode, 400);
+      assert.equal((await app.inject({ method: 'POST', url: '/api/pins/not-a-pin/related-pins/track', headers: WS_HEADERS(2), payload: JSON.stringify({ candidate_pin_id: '900000009999', watchlist_only: true }) })).statusCode, 400);
+      assert.equal((await app.inject({ method: 'POST', url: '/api/pins/900000001234/related-pins/track', headers: WS_HEADERS(2), payload: JSON.stringify({ candidate_pin_id: 'bad', watchlist_only: true }) })).statusCode, 400);
+      assert.equal((await app.inject({ method: 'POST', url: '/api/pins/900000001234/related-pins/track', headers: WS_HEADERS(2), payload: JSON.stringify({ candidate_pin_id: '900000009999' }) })).statusCode, 400);
 
       seedOwned = false;
-      const foreignSeedRes = await app.inject({ method: 'POST', url: '/api/pins/900000001234/related-pins/track', headers: WS_HEADERS(2), payload: JSON.stringify({ candidate_pin_id: '900000009999' }) });
+      const foreignSeedRes = await app.inject({ method: 'POST', url: '/api/pins/900000001234/related-pins/track', headers: WS_HEADERS(2), payload: JSON.stringify({ candidate_pin_id: '900000009999', watchlist_only: true }) });
       assert.equal(foreignSeedRes.statusCode, 404);
       assert.equal(foreignSeedRes.json().error, 'NOT_FOUND');
 
       seedOwned = true;
       edgeExists = false;
-      const missingEdgeRes = await app.inject({ method: 'POST', url: '/api/pins/900000001234/related-pins/track', headers: WS_HEADERS(2), payload: JSON.stringify({ candidate_pin_id: '900000009999' }) });
+      const missingEdgeRes = await app.inject({ method: 'POST', url: '/api/pins/900000001234/related-pins/track', headers: WS_HEADERS(2), payload: JSON.stringify({ candidate_pin_id: '900000009999', watchlist_only: true }) });
       assert.equal(missingEdgeRes.statusCode, 404);
       assert.equal(missingEdgeRes.json().error, 'NOT_FOUND');
 
       edgeExists = true;
       sql.calls.length = 0;
       await withMockedGlobalFetch(async () => new Response('upstream unavailable', { status: 503 }), async () => {
-        const okRes = await app.inject({ method: 'POST', url: '/api/pins/900000001234/related-pins/track', headers: WS_HEADERS(2), payload: JSON.stringify({ candidate_pin_id: '900000009999' }) });
+        const okRes = await app.inject({ method: 'POST', url: '/api/pins/900000001234/related-pins/track', headers: WS_HEADERS(2), payload: JSON.stringify({ candidate_pin_id: '900000009999', watchlist_only: true }) });
         assert.equal(okRes.statusCode, 200, okRes.body);
         assert.deepEqual(okRes.json(), {
           success: true, seed_pin_id: '900000001234', destination: 'watchlist',
@@ -435,12 +435,10 @@ describe('47. Phase 4 S2A — Related Pins Controls (Sort/Filter/Pagination), Ze
       assert.ok(sql.calls.some((c) => /INSERT INTO workspace_watchlist/i.test(c.sql)));
 
       const liveTrack = await trackRelatedPinCandidate({
-        sql, seedPinId: '900000001234', candidatePinId: '900000009999', workspaceId: 2,
+        sql, seedPinId: '900000001234', candidatePinId: '900000009999', workspaceId: 2, watchlistOnly: true,
         hydratePinFn: async () => ({ ok: true, pin: { pin_id: '900000009999', title: 'Live Hydrated Rye', save_count: 410, repin_count: 62 } })
       });
-      assert.equal(liveTrack.hydrated, true);
-      assert.equal(liveTrack.has_dossier, true);
-      assert.equal(liveTrack.is_watchlisted, true);
+      assert.equal(liveTrack.hydrated && liveTrack.has_dossier && liveTrack.is_watchlisted, true);
     } finally {
       resetAllBreakers();
       await app.close();

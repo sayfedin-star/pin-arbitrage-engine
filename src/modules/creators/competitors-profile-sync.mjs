@@ -41,7 +41,7 @@ export async function trackCompetitor(
     username, display_name, is_active = undefined, auto_archive_winning = undefined,
     tracking_mode = null, sweep_mode = null, monthly_reach = null, profile_views = null,
     is_synced = false, fetchLive = false, workspaceId = null, folderId = null,
-    addToWatchlist = undefined, add_to_watchlist = undefined
+    addToWatchlist = false, add_to_watchlist = false
   } = {}
 ) {
   const cleanUsername = normalizePinterestUsername(username);
@@ -109,11 +109,10 @@ export async function trackCompetitor(
     RETURNING *;
   `;
 
+  let enrollRes = null;
   if (Number.isInteger(Number(workspaceId)) && Number(workspaceId) > 0 && row?.id) {
-    const resolvedAddToWatchlist = addToWatchlist !== undefined
-      ? Boolean(addToWatchlist)
-      : (add_to_watchlist !== undefined ? Boolean(add_to_watchlist) : true);
-    await enrollCreatorWorkspaceLink(sql, {
+    const resolvedAddToWatchlist = addToWatchlist === true || add_to_watchlist === true;
+    enrollRes = await enrollCreatorWorkspaceLink(sql, {
       workspaceId: Number(workspaceId),
       folderId,
       username: cleanUsername,
@@ -122,7 +121,11 @@ export async function trackCompetitor(
       addToWatchlist: resolvedAddToWatchlist
     });
   }
-  return row ? { ...sanitizeCreatorProfileWire(row, { skipDisplayNameDecode: Boolean(explicitDisplayName) }), is_active: is_active !== false } : row;
+  return row ? {
+    ...sanitizeCreatorProfileWire(row, { skipDisplayNameDecode: Boolean(explicitDisplayName) }),
+    is_active: is_active !== false,
+    ...(enrollRes ? { is_watchlisted: Boolean(enrollRes.linkedWatchlist), tracking_mode: enrollRes.sweepMode } : {})
+  } : row;
 }
 
 /**

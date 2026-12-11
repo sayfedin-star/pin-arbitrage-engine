@@ -123,12 +123,12 @@ export async function creatorsCrudRoutesPlugin(app) {
     if (!cleanUser || !isValidCreatorHandle(cleanUser)) {
       return jsonResponse({ success: false, error: 'BAD_REQUEST', message: 'Valid Pinterest creator username is required.' }, 400);
     }
-    let addToWatchlist;
+    let addToWatchlist = false;
     if (body && Object.prototype.hasOwnProperty.call(body, 'add_to_watchlist') && body.add_to_watchlist !== undefined) {
       if (typeof body.add_to_watchlist !== 'boolean') {
         return jsonResponse({ success: false, error: 'BAD_REQUEST', message: 'add_to_watchlist must be a boolean.' }, 400);
       }
-      addToWatchlist = body.add_to_watchlist;
+      addToWatchlist = body.add_to_watchlist === true;
     }
     if (validatedFolderId === null && addToWatchlist !== true) {
       return jsonResponse({
@@ -193,12 +193,32 @@ export async function creatorsCrudRoutesPlugin(app) {
   });
 
   // 6. DELETE /api/creators (supports optional campaign-scoped folder_id unlink)
+  //    Preserves Personal Watchlist by default unless explicit `remove_from_watchlist === true` is passed.
   app.delete('/api/creators', async (request) => {
     const { sql, workspaceId, searchParams } = request.paeApi;
     const body = await request.json().catch(() => ({}));
     const resolved = resolveCreatorTarget(body, searchParams);
     if (!resolved.ok) return jsonResponse(resolved.payload, resolved.status);
     if (resolved.target === '') return jsonResponse({ error: 'id or username is required to delete competitor' }, 400);
+
+    let removeFromWatchlist = false;
+    const hasBodyFlag = Boolean(body && Object.prototype.hasOwnProperty.call(body, 'remove_from_watchlist') && body.remove_from_watchlist !== undefined);
+    if (hasBodyFlag) {
+      if (typeof body.remove_from_watchlist !== 'boolean') {
+        return jsonResponse({ success: false, error: 'BAD_REQUEST', message: 'remove_from_watchlist must be a boolean.' }, 400);
+      }
+      removeFromWatchlist = body.remove_from_watchlist === true;
+    } else {
+      const qFlag = searchParams?.get('remove_from_watchlist');
+      if (qFlag !== null && qFlag !== undefined && String(qFlag).trim() !== '') {
+        const norm = String(qFlag).trim().toLowerCase();
+        if (norm !== 'true' && norm !== 'false' && norm !== '1' && norm !== '0') {
+          return jsonResponse({ success: false, error: 'BAD_REQUEST', message: 'remove_from_watchlist must be true or false.' }, 400);
+        }
+        removeFromWatchlist = norm === 'true' || norm === '1';
+      }
+    }
+
     const numericWid = Number(workspaceId) || DEFAULT_WORKSPACE_ID;
     const folderCheck = await validateOptionalFolderParam(sql, body, searchParams, ['folder_id', 'folderId'], numericWid);
     if (!folderCheck.ok) return jsonResponse(folderCheck.payload, folderCheck.status);
@@ -210,6 +230,7 @@ export async function creatorsCrudRoutesPlugin(app) {
       const deleteArg = canonicalId !== null ? canonicalId : canonicalUser;
       const res = await deleteCompetitor(sql, deleteArg, {
         workspaceId: numericWid,
+        removeFromWatchlist,
         ...(folderCheck.folderId !== null ? { folderId: folderCheck.folderId } : {})
       });
       await invalidateCreatorsCache(numericWid);
@@ -219,7 +240,8 @@ export async function creatorsCrudRoutesPlugin(app) {
         ...(canonicalUser && (canonicalId === null || resolved.username) ? { deleted_username: canonicalUser } : {}),
         ...(folderCheck.folderId !== null ? { unlinked_folder_id: folderCheck.folderId } : {}),
         purged: Boolean(res?.purged),
-        unlinked_only: Boolean(res?.unlinked_only)
+        unlinked_only: Boolean(res?.unlinked_only),
+        removed_from_watchlist: Boolean(res?.removed_from_watchlist)
       });
     } catch (err) {
       if (err?.status === 404 || err?.status === 400) {

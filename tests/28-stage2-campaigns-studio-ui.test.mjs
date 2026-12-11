@@ -393,14 +393,13 @@ describe('28. Stage 2 Campaign Studio — Manual Hunt Newborn Now Trigger', () =
 });
 
 describe('28. Stage 2 Campaign Studio — Atomic Tracked/Newborn Dismiss & Vault Summary Parity', () => {
-  it('blocks unowned cross-tenant dismiss writes, persists stage=discarded for related pins, and updates client vault/summary counts', async () => {
+  it('blocks unowned cross-tenant dismiss writes, persists folder-scoped dismissed_folder_ids without global discard, and updates client vault/summary counts', async () => {
     const runDismiss = async ({ deactivatedRows = [], ownedNbRows = [], sourceType = null, pinId = '9001' }) => {
       const queries = [];
       const sql = createMockSql((q) => {
         queries.push(q);
         if (/FROM keyword_folders/i.test(q)) return [{ id: 42, workspace_id: 1, name: 'Test' }];
         if (/UPDATE campaign_tracked_pins/i.test(q)) return deactivatedRows;
-        if (/INSERT INTO workspace_newborn_pins/i.test(q)) return [{ pin_id: pinId }];
         if (/UPDATE workspace_newborn_pins wnp/i.test(q)) return ownedNbRows;
         return [];
       });
@@ -409,19 +408,17 @@ describe('28. Stage 2 Campaign Studio — Atomic Tracked/Newborn Dismiss & Vault
     };
 
     const unowned = await runDismiss({ deactivatedRows: [], ownedNbRows: [], pinId: '999000111' });
-    assert.deepEqual([unowned.res.removed, unowned.res.discarded_newborn], [0, false]);
-    assert.equal(unowned.queries.some((q) => /INSERT INTO workspace_newborn_pins/i.test(q)), false, 'Must NEVER insert unowned UMP pin into workspace_newborn_pins');
-    assert.equal(unowned.queries.some((q) => /workspace_watchlist/i.test(q)), false);
-    assert.ok(unowned.queries.some((q) => /UPDATE workspace_newborn_pins wnp/i.test(q) && /wnp\.folder_id\s*=/i.test(q)));
+    assert.deepEqual([unowned.res.removed, unowned.res.discarded_newborn, unowned.res.folder_scoped_dismiss], [0, false, false]);
+    assert.equal(unowned.queries.some((q) => /INSERT INTO workspace_newborn_pins|workspace_watchlist|stage\s*=\s*'discarded'/i.test(q)), false);
+    assert.ok(unowned.queries.some((q) => /UPDATE workspace_newborn_pins wnp/i.test(q) && /dismissed_folder_ids/i.test(q)));
 
-    const rel = await runDismiss({ deactivatedRows: [{ pin_id: '9002', source_type: 'related' }], sourceType: 'related', pinId: '9002' });
-    assert.deepEqual([rel.res.removed, rel.res.discarded_newborn], [1, true]);
-    assert.ok(rel.queries.some((q) => /INSERT INTO workspace_newborn_pins/i.test(q) && /'discarded'/i.test(q)), 'Related dismiss must persist stage=discarded');
-    assert.equal(rel.queries.some((q) => /workspace_watchlist/i.test(q)), false);
+    const rel = await runDismiss({ deactivatedRows: [{ pin_id: '9002', source_type: 'related' }], ownedNbRows: [{ pin_id: '9002' }], sourceType: 'related', pinId: '9002' });
+    assert.deepEqual([rel.res.removed, rel.res.folder_scoped_dismiss, rel.res.discarded_newborn], [1, true, false]);
+    assert.equal(rel.queries.some((q) => /INSERT INTO workspace_newborn_pins|workspace_watchlist|stage\s*=\s*'discarded'/i.test(q)), false);
 
     const ownedNb = await runDismiss({ deactivatedRows: [], ownedNbRows: [{ pin_id: '9003' }], pinId: '9003' });
-    assert.deepEqual([ownedNb.res.removed, ownedNb.res.discarded_newborn], [1, true]);
-    assert.equal(ownedNb.queries.some((q) => /INSERT INTO workspace_newborn_pins/i.test(q)), false);
+    assert.deepEqual([ownedNb.res.removed, ownedNb.res.folder_scoped_dismiss, ownedNb.res.discarded_newborn], [1, true, false]);
+    assert.equal(ownedNb.queries.some((q) => /INSERT INTO workspace_newborn_pins|stage\s*=\s*'discarded'/i.test(q)), false);
 
     const rig = createCampaignRig({
       room: 'crossover',

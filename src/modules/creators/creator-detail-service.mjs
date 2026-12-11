@@ -47,7 +47,24 @@ async function fetchProfileRowForDetail(sql, { numericId, cleanUsername, wid, ge
           )
           SELECT
             cp.*,
-            COALESCE(wsw.sweep_mode = 'full_sweep', FALSE) AS _ws_has_full_sweep,
+            EXISTS (
+              SELECT 1 FROM folder_competitor_items fci_fs
+              WHERE fci_fs.workspace_id = ${wid}
+                AND fci_fs.competitor_id = cp.id
+                AND fci_fs.tracking_mode = 'full_sweep'
+                AND fci_fs.is_active = TRUE
+            ) AS _ws_campaign_full_sweep,
+            (
+              COALESCE(wsw.sweep_mode = 'full_sweep', FALSE)
+              OR EXISTS (
+                SELECT 1 FROM folder_competitor_items fci_fs
+                WHERE fci_fs.workspace_id = ${wid}
+                  AND fci_fs.competitor_id = cp.id
+                  AND fci_fs.tracking_mode = 'full_sweep'
+                  AND fci_fs.is_active = TRUE
+              )
+            ) AS _ws_has_full_sweep,
+            (wsw.sweep_mode IS NOT NULL) AS _ws_is_watchlisted,
             COALESCE(wsw.is_paused, FALSE) AS _ws_is_paused,
             CASE
               WHEN wsw.sweep_mode = 'full_sweep' THEN 'full_sweep'
@@ -79,7 +96,24 @@ async function fetchProfileRowForDetail(sql, { numericId, cleanUsername, wid, ge
           )
           SELECT
             cp.*,
-            COALESCE(wsw.sweep_mode = 'full_sweep', FALSE) AS _ws_has_full_sweep,
+            EXISTS (
+              SELECT 1 FROM folder_competitor_items fci_fs
+              WHERE fci_fs.workspace_id = ${wid}
+                AND fci_fs.competitor_id = cp.id
+                AND fci_fs.tracking_mode = 'full_sweep'
+                AND fci_fs.is_active = TRUE
+            ) AS _ws_campaign_full_sweep,
+            (
+              COALESCE(wsw.sweep_mode = 'full_sweep', FALSE)
+              OR EXISTS (
+                SELECT 1 FROM folder_competitor_items fci_fs
+                WHERE fci_fs.workspace_id = ${wid}
+                  AND fci_fs.competitor_id = cp.id
+                  AND fci_fs.tracking_mode = 'full_sweep'
+                  AND fci_fs.is_active = TRUE
+              )
+            ) AS _ws_has_full_sweep,
+            (wsw.sweep_mode IS NOT NULL) AS _ws_is_watchlisted,
             COALESCE(wsw.is_paused, FALSE) AS _ws_is_paused,
             CASE
               WHEN wsw.sweep_mode = 'full_sweep' THEN 'full_sweep'
@@ -154,6 +188,8 @@ export async function getCompetitorDetail(sql, competitorIdOrUsername, {
   workspaceId = null,
   workspace_id = null,
   hasFullSweep = undefined,
+  campaignFullSweep = undefined,
+  isWatchlisted = undefined,
   isPaused = undefined,
   watchlistMode = undefined,
   prefetchedProfile = null
@@ -182,17 +218,34 @@ export async function getCompetitorDetail(sql, competitorIdOrUsername, {
     throw Object.assign(new Error('Competitor profile not found.'), { status: 404, statusCode: 404, code: 'NOT_FOUND' });
   }
 
+  const effectiveCampaignFullSweep = typeof campaignFullSweep === 'boolean'
+    ? campaignFullSweep
+    : Boolean(profile._ws_campaign_full_sweep);
   const effectiveFullSweep = typeof hasFullSweep === 'boolean'
     ? hasFullSweep
-    : (wid !== null ? Boolean(profile._ws_has_full_sweep) : true);
+    : (wid !== null ? Boolean(profile._ws_has_full_sweep || effectiveCampaignFullSweep) : true);
   const effectiveIsPaused = typeof isPaused === 'boolean'
     ? isPaused
     : Boolean(profile._ws_is_paused);
+  const rawIsWatchlisted = typeof isWatchlisted === 'boolean'
+    ? isWatchlisted
+    : (typeof profile._ws_is_watchlisted === 'boolean' ? profile._ws_is_watchlisted : undefined);
   const effectiveWatchlistMode = normalizeWatchlistMode(
     watchlistMode !== undefined ? watchlistMode : profile._ws_watchlist_mode,
-    effectiveFullSweep
+    effectiveFullSweep,
+    rawIsWatchlisted
   );
-  const { _ws_has_full_sweep: _dropFullSweep, _ws_is_paused: _dropPaused, _ws_watchlist_mode: _dropMode, ...cleanProfileRow } = profile;
+  const effectiveIsWatchlisted = typeof rawIsWatchlisted === 'boolean'
+    ? rawIsWatchlisted
+    : (effectiveWatchlistMode !== 'not_watched');
+  const {
+    _ws_has_full_sweep: _dropFullSweep,
+    _ws_campaign_full_sweep: _dropCampFullSweep,
+    _ws_is_watchlisted: _dropIsWatchlisted,
+    _ws_is_paused: _dropPaused,
+    _ws_watchlist_mode: _dropMode,
+    ...cleanProfileRow
+  } = profile;
   profile = cleanProfileRow;
 
   const compId = profile.id;
@@ -282,6 +335,8 @@ export async function getCompetitorDetail(sql, competitorIdOrUsername, {
   return buildCreatorDetailResponse({
     profile,
     effectiveFullSweep,
+    effectiveCampaignFullSweep,
+    effectiveIsWatchlisted,
     effectiveIsPaused,
     effectiveWatchlistMode,
     resolvedPrimaryDomain,

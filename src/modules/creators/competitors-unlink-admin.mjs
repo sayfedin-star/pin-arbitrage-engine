@@ -6,6 +6,7 @@
  */
 
 import { runInTx } from '../../db/client.mjs';
+import { escapeSqlWildcards } from '../../utils.mjs';
 import { normalizePinterestUsername } from '../../domain/normalizers.mjs';
 import { pruneOrphanCandidateGraphNodes } from '../related-pins/graph-writer.mjs';
 import {
@@ -13,7 +14,8 @@ import {
   reapOrphanedCreatorsAfterUnlink
 } from '../workspaces/entity-lifecycle.mjs';
 
-async function unlinkCompetitorLinksTx(tx, { targetId, targetUsername, wid }) {
+async function unlinkCompetitorLinksTx(tx, { targetId, targetUsername, wid, removeFromWatchlist = false }) {
+  let removedWatchlist = false;
   if (targetId) {
     if (wid !== null) {
       await tx`
@@ -22,10 +24,13 @@ async function unlinkCompetitorLinksTx(tx, { targetId, targetUsername, wid }) {
         WHERE fci.folder_id = kf.id AND kf.workspace_id = ${wid} AND fci.competitor_id = ${targetId};
       `;
       await tx`DELETE FROM workspace_creator_tracked_pins WHERE workspace_id = ${wid} AND competitor_id = ${targetId};`;
-    } else {
+    } else if (removeFromWatchlist) {
       await tx`DELETE FROM competitor_board_pins WHERE competitor_id = ${targetId};`;
       await tx`DELETE FROM competitor_boards WHERE competitor_id = ${targetId};`;
       await tx`DELETE FROM competitor_history_snapshots WHERE competitor_id = ${targetId};`;
+      await tx`DELETE FROM workspace_creator_tracked_pins WHERE competitor_id = ${targetId};`;
+      await tx`DELETE FROM folder_competitor_items WHERE competitor_id = ${targetId};`;
+    } else {
       await tx`DELETE FROM workspace_creator_tracked_pins WHERE competitor_id = ${targetId};`;
       await tx`DELETE FROM folder_competitor_items WHERE competitor_id = ${targetId};`;
     }
@@ -36,13 +41,37 @@ async function unlinkCompetitorLinksTx(tx, { targetId, targetUsername, wid }) {
       await pruneOrphanCandidateGraphNodes(tx, deletedSeeds.map((r) => r.pin_id));
     }
   }
-  if (targetUsername) {
-    if (wid !== null) {
-      await tx`DELETE FROM workspace_watchlist WHERE workspace_id = ${wid} AND entity_type = 'creator' AND LOWER(entity_key) = ${targetUsername};`;
-    } else {
-      await tx`DELETE FROM workspace_watchlist WHERE entity_type = 'creator' AND LOWER(entity_key) = ${targetUsername};`;
-    }
+  if (removeFromWatchlist && targetUsername) {
+    const boardPrefixPattern = `${escapeSqlWildcards(targetUsername)}/%`;
+    const wlDeleted = wid !== null
+      ? await tx`
+          DELETE FROM workspace_watchlist
+          WHERE workspace_id = ${wid}
+            AND (
+              (entity_type = 'creator' AND LOWER(entity_key) = ${targetUsername})
+              OR (entity_type = 'board' AND (
+                LOWER(entity_key) LIKE ${boardPrefixPattern} ESCAPE '\\'
+                OR (${targetId}::int IS NOT NULL AND entity_key IN (
+                  SELECT cb.board_id FROM competitor_boards cb WHERE cb.competitor_id = ${targetId}
+                ))
+              ))
+            )
+          RETURNING id;
+        `
+      : await tx`
+          DELETE FROM workspace_watchlist
+          WHERE (entity_type = 'creator' AND LOWER(entity_key) = ${targetUsername})
+             OR (entity_type = 'board' AND (
+               LOWER(entity_key) LIKE ${boardPrefixPattern} ESCAPE '\\'
+               OR (${targetId}::int IS NOT NULL AND entity_key IN (
+                 SELECT cb.board_id FROM competitor_boards cb WHERE cb.competitor_id = ${targetId}
+               ))
+             ))
+          RETURNING id;
+        `;
+    removedWatchlist = Array.isArray(wlDeleted) ? wlDeleted.length > 0 : true;
   }
+  return { removedWatchlist };
 }
 
 /**
@@ -59,6 +88,7 @@ export async function deleteCompetitorWithGuard(sql, idOrUsername, options = {},
   const wid = Number.isInteger(Number(rawWid)) && Number(rawWid) > 0 ? Number(rawWid) : null;
   const rawFid = options?.folderId ?? options?.folder_id ?? null;
   const fid = parseStrictPositiveInt(rawFid);
+  const removeFromWatchlist = options?.removeFromWatchlist === true || options?.remove_from_watchlist === true;
 
   let ownership = null;
   if (wid !== null) {
@@ -70,6 +100,7 @@ export async function deleteCompetitorWithGuard(sql, idOrUsername, options = {},
   let targetUsername = ownership?.username || cleanUser;
   let targetId = ownership?.id || ((!isNaN(numId) && numId > 0) ? numId : null);
   let purged = false;
+  let removedFromWatchlist = false;
 
   await runInTx(sql, async (tx) => {
     let targetProfile = null;
@@ -97,18 +128,47 @@ export async function deleteCompetitorWithGuard(sql, idOrUsername, options = {},
       return;
     }
 
-    await unlinkCompetitorLinksTx(tx, { targetId, targetUsername, wid });
+    const unlinkRes = await unlinkCompetitorLinksTx(tx, { targetId, targetUsername, wid, removeFromWatchlist });
+    removedFromWatchlist = Boolean(removeFromWatchlist && unlinkRes?.removedWatchlist);
 
     if (wid !== null) {
       if (targetId) {
         const reaped = await reapOrphanedCreatorsAfterUnlink(tx, [targetId], wid);
         purged = reaped.includes(targetId);
       }
-    } else {
+    } else if (removeFromWatchlist) {
       purged = true;
       if (targetUsername) await tx`DELETE FROM competitor_profiles WHERE LOWER(username) = ${targetUsername};`;
       if (targetId) await tx`DELETE FROM competitor_profiles WHERE id = ${targetId};`;
       await tx`DELETE FROM competitor_profiles WHERE username IS NULL OR TRIM(username) = '';`;
+    } else {
+      const notWatchlistedSql = tx`NOT EXISTS (
+        SELECT 1 FROM workspace_watchlist ww
+        WHERE (ww.entity_type = 'creator' AND LOWER(ww.entity_key) = LOWER(cp.username))
+           OR (ww.entity_type = 'board' AND (
+             LOWER(ww.entity_key) LIKE LOWER(cp.username) || '/%'
+             OR EXISTS (
+               SELECT 1 FROM competitor_boards cb_ww
+               WHERE cb_ww.competitor_id = cp.id AND LOWER(ww.entity_key) = LOWER(cb_ww.board_id)
+             )
+           ))
+      )`;
+      const deletedProfiles = targetId
+        ? await tx`
+            DELETE FROM competitor_profiles cp
+            WHERE cp.id = ${targetId}
+              AND ${notWatchlistedSql}
+            RETURNING cp.id;
+          `
+        : (targetUsername
+          ? await tx`
+              DELETE FROM competitor_profiles cp
+              WHERE LOWER(cp.username) = ${targetUsername}
+                AND ${notWatchlistedSql}
+              RETURNING cp.id;
+            `
+          : []);
+      purged = Array.isArray(deletedProfiles) && deletedProfiles.length > 0;
     }
   });
 
@@ -117,6 +177,7 @@ export async function deleteCompetitorWithGuard(sql, idOrUsername, options = {},
     deleted: targetUsername || targetId,
     purged,
     unlinked_only: !purged,
+    removed_from_watchlist: removedFromWatchlist,
     ...(fid !== null ? { unlinked_folder_id: fid } : {})
   };
 }

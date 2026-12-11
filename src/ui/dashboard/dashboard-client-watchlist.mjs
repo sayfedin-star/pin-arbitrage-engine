@@ -54,8 +54,9 @@ export function getDashboardClientWatchlistMembers() {
           const found = (this.competitors || []).find((c) => this.cleanHandle(c?.username).toLowerCase() === clean);
           if (found && typeof found.is_watchlisted === 'boolean') return found.is_watchlisted;
           const activeUser = this.activeCreator ? this.cleanHandle(this.activeCreator.username).toLowerCase() : '';
-          if (activeUser && activeUser === clean && this.activeCreatorDetail?.watchlist_mode) {
-            return this.activeCreatorDetail.watchlist_mode !== 'not_watched';
+          if (activeUser && activeUser === clean) {
+            if (typeof this.activeCreatorDetail?.is_watchlisted === 'boolean') return this.activeCreatorDetail.is_watchlisted;
+            if (this.activeCreatorDetail?.watchlist_mode) return this.activeCreatorDetail.watchlist_mode !== 'not_watched';
           }
           return false;
         },
@@ -227,8 +228,12 @@ export function getDashboardClientWatchlistMembers() {
                 this.watchlistedCreators = next;
                 if (creator && typeof creator === 'object') creator.is_watchlisted = false;
                 this._patchCompetitorWatchlistRow(clean, { is_watchlisted: false, watchlist_id: null, watchlist_sweep_mode: null, watchlist_is_paused: false });
-                await this._syncActiveCreatorAfterWatchlistChange(clean, { hasFullSweep: false, watchlistMode: null });
-                this.showToast('Removed @' + clean + ' from Watchlist.', 'info');
+                const keepCampaignFullSweep = Boolean(this.activeCreatorDetail?.campaign_full_sweep === true);
+                await this._syncActiveCreatorAfterWatchlistChange(clean, {
+                  hasFullSweep: keepCampaignFullSweep,
+                  watchlistMode: 'not_watched'
+                });
+                this.showToast('Removed @' + clean + ' from Personal Watchlist.', 'info');
               } else {
                 this.showToast(data.error || 'Could not remove from Watchlist.', 'error');
               }

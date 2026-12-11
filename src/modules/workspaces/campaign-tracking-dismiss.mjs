@@ -15,10 +15,13 @@ import {
 import { buildFolderNewbornOwnershipSql } from '../newborn/provenance-sql-helpers.mjs';
 
 /**
- * Atomically removes / dismisses a non-SERP tracked pin from a Campaign:
- * - Deactivates matching `campaign_tracked_pins` rows (`is_active = FALSE`) across matching campaign sources
- * - Persists permanent workspace-wide Dismiss Memory (`workspace_newborn_pins.stage = 'discarded'`)
- *   while strictly preserving `folder_id` and NEVER inserting into `workspace_watchlist`.
+ * Atomically removes / dismisses a tracked pin from a single Campaign (`folderId`) WITHOUT
+ * globally discarding `workspace_newborn_pins.stage`:
+ * - Deactivates matching `campaign_tracked_pins` rows (`is_active = FALSE`) for `(workspace_id, folder_id, pin_id)`.
+ * - Appends `folderId` into `workspace_newborn_pins.metadata.dismissed_folder_ids` JSONB array via
+ *   `jsonbParam(tx, ...)` (OID-3802 binding, `0` raw `::jsonb` casts) while leaving `stage` untouched so
+ *   the pin remains visible at the unscoped workspace level and in other campaigns.
+ * - Never writes to `workspace_watchlist`.
  */
 export async function removeCampaignTrackedPin(sql, { folderId, workspaceId, pinId, sourceType = null, verifiedFolder = null } = {}) {
   await resolveVerifiedFolder(sql, folderId, workspaceId, verifiedFolder);
@@ -31,7 +34,7 @@ export async function removeCampaignTrackedPin(sql, { folderId, workspaceId, pin
   const dismissedIso = new Date().toISOString();
 
   let deactivated = [];
-  let discardedNewborn = 0;
+  let folderDismissedCount = 0;
 
   await runInTx(sql, async (tx) => {
     deactivated = await tx`
@@ -45,50 +48,48 @@ export async function removeCampaignTrackedPin(sql, { folderId, workspaceId, pin
       RETURNING pin_id, source_type;
     `;
 
-    const dismissMeta = { dismissed_at: dismissedIso, dismissed_from_folder_id: fid };
-    if (Array.isArray(deactivated) && deactivated.length > 0) {
-      const nbDiscarded = await tx`
-        INSERT INTO workspace_newborn_pins (
-          workspace_id, pin_id, folder_id, stage, first_seen_at, last_seen_at, metadata, updated_at
-        )
-        SELECT ${wid}, ump.pin_id, ${fid}, 'discarded', NOW(), NOW(), ${jsonbParam(tx, dismissMeta)}, NOW()
-        FROM universal_master_pins ump
-        WHERE ump.pin_id = ${cleanPinId}
-        ON CONFLICT (workspace_id, pin_id) DO UPDATE
-          SET stage = 'discarded',
-              folder_id = COALESCE(workspace_newborn_pins.folder_id, EXCLUDED.folder_id),
-              metadata = COALESCE(workspace_newborn_pins.metadata, '{}'::jsonb) || EXCLUDED.metadata,
-              updated_at = NOW()
-        RETURNING pin_id;
-      `;
-      discardedNewborn += Array.isArray(nbDiscarded) ? nbDiscarded.length : 0;
-    } else {
-      const nbOwnSql = buildFolderNewbornOwnershipSql(tx, wid, fid);
-      const nbUpdated = await tx`
-        UPDATE workspace_newborn_pins wnp
-        SET stage = 'discarded',
-            folder_id = COALESCE(wnp.folder_id, ${fid}),
-            metadata = COALESCE(wnp.metadata, '{}'::jsonb) || ${jsonbParam(tx, dismissMeta)},
-            updated_at = NOW()
-        WHERE wnp.workspace_id = ${wid}
-          AND wnp.pin_id = ${cleanPinId}
-          AND wnp.stage <> 'discarded'
-          AND (${nbOwnSql})
-        RETURNING wnp.pin_id;
-      `;
-      discardedNewborn += Array.isArray(nbUpdated) ? nbUpdated.length : 0;
-    }
+    const hasDeactivated = Array.isArray(deactivated) && deactivated.length > 0;
+    const dismissMetaPatch = { dismissed_at: dismissedIso, dismissed_from_folder_id: fid };
+    const fidArrParam = jsonbParam(tx, [fid]);
+    const nbOwnSql = buildFolderNewbornOwnershipSql(tx, wid, fid, { includeDismissed: true });
+
+    const nbUpdated = await tx`
+      UPDATE workspace_newborn_pins wnp
+      SET metadata = (
+            CASE WHEN jsonb_typeof(wnp.metadata) = 'object' THEN wnp.metadata ELSE '{}'::jsonb END
+          )
+          || ${jsonbParam(tx, dismissMetaPatch)}
+          || jsonb_build_object(
+            'dismissed_folder_ids',
+            CASE
+              WHEN jsonb_typeof(wnp.metadata->'dismissed_folder_ids') = 'array'
+                AND (wnp.metadata->'dismissed_folder_ids') @> ${fidArrParam}
+              THEN wnp.metadata->'dismissed_folder_ids'
+              WHEN jsonb_typeof(wnp.metadata->'dismissed_folder_ids') = 'array'
+              THEN (wnp.metadata->'dismissed_folder_ids') || ${fidArrParam}
+              ELSE ${fidArrParam}
+            END
+          ),
+          updated_at = NOW()
+      WHERE wnp.workspace_id = ${wid}
+        AND wnp.pin_id = ${cleanPinId}
+        AND (${hasDeactivated}::boolean = TRUE OR (${nbOwnSql}))
+      RETURNING wnp.pin_id;
+    `;
+    folderDismissedCount += Array.isArray(nbUpdated) ? nbUpdated.length : 0;
   });
 
   invalidateFolderCache(fid, wid);
   invalidateWorkspaceCaches(wid);
   await invalidateGlobalPulseCache(wid, fid).catch(() => {});
   const deactivatedRows = Array.isArray(deactivated) ? deactivated : [];
-  const removedCount = deactivatedRows.length > 0 ? deactivatedRows.length : (discardedNewborn > 0 ? 1 : 0);
+  const removedCount = deactivatedRows.length > 0 ? deactivatedRows.length : (folderDismissedCount > 0 ? 1 : 0);
   return {
     removed: removedCount,
     deactivated_sources: deactivatedRows.map((r) => r.source_type).filter(Boolean),
-    discarded_newborn: discardedNewborn > 0,
+    dismissed_folder_id: fid,
+    folder_scoped_dismiss: folderDismissedCount > 0,
+    discarded_newborn: false,
     pin_id: cleanPinId,
     preserved_folder_id: fid
   };

@@ -39,9 +39,11 @@ export function getPinDetailsClientRelatedTrackMembers() {
 
         _buildRelatedTrackPayload(basePayload) {
           const sel = String(this.relatedTargetFolderId || '').trim();
-          if (sel === 'none') return { ...basePayload, folder_id: 'none', watchlist_only: true };
+          if (sel === 'none' || sel === 'watchlist') return { ...basePayload, folder_id: 'none', watchlist_only: true };
           if (/^\\d+$/.test(sel) && Number(sel) > 0) return { ...basePayload, folder_id: Number(sel) };
-          return basePayload;
+          const defId = this.originFolderId || this.uniqueTrackedCampaigns?.[0]?.folder_id || null;
+          if (defId && Number.isInteger(Number(defId)) && Number(defId) > 0) return { ...basePayload, folder_id: Number(defId) };
+          return null;
         },
 
         _applyRelatedTrackResultToNode(node, data) {
@@ -53,7 +55,7 @@ export function getPinDetailsClientRelatedTrackMembers() {
             : (data?.folder_id ? [{ folder_id: Number(data.folder_id), name: String(data.folder_name || ('Campaign #' + data.folder_id)) }] : []);
           node.is_watchlisted = typeof data?.is_watchlisted === 'boolean'
             ? data.is_watchlisted
-            : (data?.destination ? data.destination === 'watchlist' : enrolled.length === 0);
+            : Boolean(data?.destination === 'watchlist');
           if (enrolled.length > 0) {
             const map = new Map((Array.isArray(node.tracked_campaigns) ? node.tracked_campaigns : []).map((c) => [Number(c.folder_id), c]));
             for (const ec of enrolled) {
@@ -122,12 +124,17 @@ export function getPinDetailsClientRelatedTrackMembers() {
         async trackRelatedPin(node) {
           const cid = String(node?.pin_id || node?.candidate_pin_id || '').trim();
           if (!cid || !this.pinId || this.trackingRelatedPinIds[cid]) return;
+          const reqPayload = typeof this._buildRelatedTrackPayload === 'function'
+            ? this._buildRelatedTrackPayload({ candidate_pin_id: cid })
+            : null;
+          if (!reqPayload) {
+            if (typeof this.ensureRelatedCampaignFoldersLoaded === 'function') this.ensureRelatedCampaignFoldersLoaded();
+            this.showToast('Select a destination campaign or Personal Watchlist before tracking.', 'warning');
+            return;
+          }
           this.trackingRelatedPinIds = { ...this.trackingRelatedPinIds, [cid]: true };
           try {
             const fetcher = typeof window !== 'undefined' ? (window.safeApiFetch || fetch) : fetch;
-            const reqPayload = typeof this._buildRelatedTrackPayload === 'function'
-              ? this._buildRelatedTrackPayload({ candidate_pin_id: cid })
-              : { candidate_pin_id: cid };
             const res = await fetcher('/api/pins/' + encodeURIComponent(this.pinId) + '/related-pins/track', {
               method: 'POST',
               headers: { 'Content-Type': 'application/json', Accept: 'application/json' },
@@ -140,7 +147,7 @@ export function getPinDetailsClientRelatedTrackMembers() {
               } else {
                 node.is_tracked = true;
                 node.has_dossier = true;
-                node.is_watchlisted = true;
+                node.is_watchlisted = Boolean(data?.is_watchlisted || data?.destination === 'watchlist');
               }
               if (this.dossier?.related_pins?.summary && typeof this.dossier.related_pins.summary === 'object') {
                 const allNodes = typeof this.getAllRelatedNodes === 'function' ? this.getAllRelatedNodes() : [];
@@ -149,7 +156,9 @@ export function getPinDetailsClientRelatedTrackMembers() {
               if (Array.isArray(this.relatedSelectedIds) && this.relatedSelectedIds.includes(cid)) {
                 this.relatedSelectedIds = this.relatedSelectedIds.filter((id) => id !== cid);
               }
-              const destMsg = data?.folder_name ? (' tracked in ' + data.folder_name + '.') : ' tracked & added to Watchlist.';
+              const destMsg = data?.folder_name
+                ? (' tracked in ' + data.folder_name + '.')
+                : (data?.is_watchlisted || data?.destination === 'watchlist' ? ' added to Personal Watchlist.' : ' tracked.');
               this.showToast('Pin #' + cid + destMsg);
             } else {
               this.showToast(data?.message || data?.error || ('Could not track pin #' + cid), 'error');
@@ -233,6 +242,10 @@ export function getPinDetailsClientRelatedTrackMembers() {
           const trackedSet = new Set(nodes.filter((n) => this.isRelatedNodeTracked(n)).map((n) => this.getRelatedNodeId(n)));
           const targets = Array.from(new Set((Array.isArray(this.relatedSelectedIds) ? this.relatedSelectedIds : []).map((x) => String(x || '').trim()).filter((id) => id && !trackedSet.has(id))));
           if (!targets.length) { this.relatedSelectedIds = []; return this.showToast('All selected pins are already tracked.'); }
+          if (!this._buildRelatedTrackPayload({ candidate_pin_ids: targets.slice(0, 1) })) {
+            if (typeof this.ensureRelatedCampaignFoldersLoaded === 'function') this.ensureRelatedCampaignFoldersLoaded();
+            return this.showToast('Select a destination campaign or Personal Watchlist before tracking.', 'warning');
+          }
           this.isBulkTrackingRelated = true;
           const fetcher = typeof window !== 'undefined' ? (window.safeApiFetch || fetch) : fetch;
           let newlyCount = 0; let alreadyCount = 0; let hadError = false; let lastData = null;

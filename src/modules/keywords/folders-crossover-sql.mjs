@@ -10,7 +10,10 @@ import {
   buildWorkspacePinAdmissionAnchorsCteSql,
   buildWorkspaceDailyVelocityLateralSql
 } from '../workspaces/workspace-velocity-sql.mjs';
-import { buildNewbornRunProvenanceExistsSql } from '../newborn/provenance-sql-helpers.mjs';
+import {
+  buildNewbornRunProvenanceExistsSql,
+  buildNotDismissedInFolderSql
+} from '../newborn/provenance-sql-helpers.mjs';
 
 function buildCampaignNewbornMatchCteSql(sql, fid, wid) {
   const provSql = buildNewbornRunProvenanceExistsSql(sql, wid, {
@@ -18,6 +21,7 @@ function buildCampaignNewbornMatchCteSql(sql, fid, wid) {
     keywordIdSql: sql`kfi.keyword_id`,
     useRunAliases: false
   });
+  const notDismissedSql = buildNotDismissedInFolderSql(sql, fid, 'wnp');
   return sql`
     campaign_newborn_pins AS (
       SELECT DISTINCT ON (wnp.pin_id)
@@ -31,6 +35,7 @@ function buildCampaignNewbornMatchCteSql(sql, fid, wid) {
       FROM workspace_newborn_pins wnp
       WHERE wnp.workspace_id = ${wid}
         AND wnp.stage <> 'discarded'
+        AND ${notDismissedSql}
         AND (
           wnp.folder_id = ${fid}
           OR (
@@ -57,6 +62,7 @@ function buildCampaignNewbornMatchCteSql(sql, fid, wid) {
 
 export async function queryAggregatedFolderPins(sql, fid, wid) {
   const newbornCteSql = buildCampaignNewbornMatchCteSql(sql, fid, wid);
+  const notDismissedTrackedSql = buildNotDismissedInFolderSql(sql, fid, 'wnp');
   const anchorsCteSql = buildWorkspacePinAdmissionAnchorsCteSql(sql, {
     wid,
     pinIdsCteName: 'combined_pins',
@@ -142,6 +148,7 @@ export async function queryAggregatedFolderPins(sql, fid, wid) {
       WHERE ctp.folder_id = ${fid}
         AND ctp.workspace_id = ${wid}
         AND ctp.is_active = TRUE
+        AND (wnp.pin_id IS NULL OR ${notDismissedTrackedSql})
       UNION ALL
       SELECT
         cnp.pin_id,
@@ -259,6 +266,7 @@ export async function queryAnchoredPinWindowMetrics(sql, fid, wid) {
     keywordIdSql: sql`kfi_q.keyword_id`,
     useRunAliases: false
   });
+  const notDismissedSql = buildNotDismissedInFolderSql(sql, fid, 'wnp');
   return await sql`
     WITH folder_pins AS (
       SELECT pin_id, (MIN(anchor_ts) AT TIME ZONE 'UTC')::date AS ws_anchor_date
@@ -288,11 +296,13 @@ export async function queryAnchoredPinWindowMetrics(sql, fid, wid) {
         WHERE ctp.folder_id = ${fid}
           AND ctp.workspace_id = ${wid}
           AND ctp.is_active = TRUE
+          AND (wnp.pin_id IS NULL OR ${notDismissedSql})
         UNION ALL
         SELECT wnp.pin_id, wnp.first_seen_at AS anchor_ts
         FROM workspace_newborn_pins wnp
         WHERE wnp.workspace_id = ${wid}
           AND wnp.stage <> 'discarded'
+          AND ${notDismissedSql}
           AND (
             wnp.folder_id = ${fid}
             OR (

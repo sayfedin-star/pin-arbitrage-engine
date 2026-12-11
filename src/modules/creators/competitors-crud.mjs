@@ -217,13 +217,17 @@ export async function listCompetitors(sql, { search = '', limit = 1000, offset =
               ELSE COALESCE(NULLIF(BTRIM(fci.source), ''), 'manual')
             END AS discovery_source,
             COALESCE(NOT ww.is_paused, fci.is_active, TRUE) AS is_active,
-            COALESCE(ww.sweep_mode, fci.tracking_mode, 'metrics_only') AS tracking_mode,
+            CASE
+              WHEN fci.tracking_mode = 'full_sweep' OR ww.sweep_mode = 'full_sweep' THEN 'full_sweep'
+              ELSE COALESCE(fci.tracking_mode, ww.sweep_mode, 'metrics_only')
+            END AS tracking_mode,
+            (fci.tracking_mode = 'full_sweep' OR ww.sweep_mode = 'full_sweep') AS has_full_sweep,
             COALESCE(NULLIF(BTRIM(fci.custom_label), ''), '') AS custom_label,
             cp.monthly_reach, cp.delta_reach_24h, cp.reach_delta_7d,
             cp.profile_views, cp.delta_views_24h, cp.views_delta_7d,
             cp.total_pins, cp.delta_pins_24h, cp.pins_delta_7d,
             CASE
-              WHEN ww.sweep_mode = 'full_sweep' THEN
+              WHEN ww.sweep_mode = 'full_sweep' OR fci.tracking_mode = 'full_sweep' THEN
                 COALESCE(
                   NULLIF((SELECT COUNT(DISTINCT LOWER(TRIM(cb.name)))::int FROM competitor_boards cb WHERE cb.competitor_id = cp.id), 0),
                   cp.total_boards,
@@ -271,7 +275,11 @@ export async function listCompetitors(sql, { search = '', limit = 1000, offset =
               ww.sweep_mode AS watchlist_sweep_mode,
               COALESCE(ww.is_paused, FALSE) AS watchlist_is_paused,
               COALESCE(NOT ww.is_paused, fci_agg.any_active, TRUE) AS is_active,
-              COALESCE(ww.sweep_mode, fci_agg.latest_tracking_mode, 'metrics_only') AS tracking_mode,
+              CASE
+                WHEN ww.sweep_mode = 'full_sweep' OR COALESCE(fci_agg.any_campaign_full_sweep, FALSE) THEN 'full_sweep'
+                ELSE COALESCE(ww.sweep_mode, fci_agg.latest_tracking_mode, 'metrics_only')
+              END AS tracking_mode,
+              (ww.sweep_mode = 'full_sweep' OR COALESCE(fci_agg.any_campaign_full_sweep, FALSE)) AS has_full_sweep,
               CASE
                 WHEN ww.id IS NOT NULL THEN 'watchlist'
                 ELSE COALESCE(fci_agg.preferred_source, 'manual')
@@ -281,7 +289,7 @@ export async function listCompetitors(sql, { search = '', limit = 1000, offset =
               cp.profile_views, cp.delta_views_24h, cp.views_delta_7d,
               cp.total_pins, cp.delta_pins_24h, cp.pins_delta_7d,
               CASE
-                WHEN ww.sweep_mode = 'full_sweep' THEN
+                WHEN ww.sweep_mode = 'full_sweep' OR COALESCE(fci_agg.any_campaign_full_sweep, FALSE) THEN
                   COALESCE(
                     NULLIF((SELECT COUNT(DISTINCT LOWER(TRIM(cb.name)))::int FROM competitor_boards cb WHERE cb.competitor_id = cp.id), 0),
                     cp.total_boards,
@@ -298,6 +306,7 @@ export async function listCompetitors(sql, { search = '', limit = 1000, offset =
               SELECT
                 fci.competitor_id,
                 BOOL_OR(fci.is_active) AS any_active,
+                BOOL_OR(fci.tracking_mode = 'full_sweep' AND fci.is_active = TRUE) AS any_campaign_full_sweep,
                 (ARRAY_AGG(fci.tracking_mode ORDER BY fci.added_at DESC))[1] AS latest_tracking_mode,
                 (ARRAY_AGG(NULLIF(BTRIM(fci.source), '') ORDER BY CASE WHEN fci.source = 'manual' THEN 0 ELSE 1 END, fci.added_at DESC))[1] AS preferred_source,
                 (ARRAY_AGG(NULLIF(BTRIM(fci.custom_label), '') ORDER BY fci.added_at DESC))[1] AS latest_custom_label
@@ -395,6 +404,7 @@ export async function listCompetitors(sql, { search = '', limit = 1000, offset =
         ...clean,
         handle: `@${p.username}`,
         has_domain_dossier: Boolean(normDom && dossierDomainSet.has(normDom)),
+        has_full_sweep: Boolean(p.has_full_sweep ?? (p.tracking_mode === 'full_sweep')),
         is_watchlisted: isWatchlisted,
         watchlist_id: p.watchlist_id != null ? Number(p.watchlist_id) : null,
         watchlist_sweep_mode: p.watchlist_sweep_mode || null,

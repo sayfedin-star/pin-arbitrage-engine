@@ -11,7 +11,7 @@ import { decodeHtmlEntities } from '../../domain/normalizers.mjs';
 import { sanitizeHttpUrl } from '../../domain/wire-sanitizer.mjs';
 
 const sanitizeCampaignWireUrl = (raw) => (raw ? (sanitizeHttpUrl(String(raw), { allowRelative: false }) || null) : null);
-import { runInTx } from '../../db/client.mjs';
+import { runInTx, jsonbParam } from '../../db/client.mjs';
 import { invalidateFolderCache, invalidateGlobalPulseCache } from '../../lib/cache-registry.mjs';
 import {
   DEFAULT_WORKSPACE_ID,
@@ -35,6 +35,7 @@ import {
   normalizeFolderLinkKeyword
 } from '../keywords/campaign-enrollment.mjs';
 import { runModularKeywordIntake } from '../keywords/intake-orchestrator.mjs';
+import { buildNotDismissedInFolderSql } from '../newborn/provenance-sql-helpers.mjs';
 import { ingestPinsBatch } from '../pins/repository.mjs';
 
 export { syncCampaignTopNSerpPins };
@@ -175,6 +176,32 @@ export async function addCampaignTrackedPins(sql, {
       ON CONFLICT (pin_id) DO NOTHING;
     `;
 
+    await tx`
+      UPDATE workspace_newborn_pins wnp
+      SET metadata = jsonb_set(
+            CASE WHEN jsonb_typeof(wnp.metadata) = 'object' THEN wnp.metadata ELSE '{}'::jsonb END,
+            '{dismissed_folder_ids}',
+            COALESCE(
+              (
+                SELECT jsonb_agg(elem)
+                FROM jsonb_array_elements(wnp.metadata->'dismissed_folder_ids') AS elem
+                WHERE elem <> ${jsonbParam(tx, fid)} AND elem <> ${jsonbParam(tx, String(fid))}
+              ),
+              '[]'::jsonb
+            ),
+            TRUE
+          ),
+          updated_at = NOW()
+      WHERE wnp.workspace_id = ${wid}
+        AND wnp.pin_id = ANY(${sortedPinIds}::text[])
+        AND jsonb_typeof(wnp.metadata) = 'object'
+        AND jsonb_typeof(wnp.metadata->'dismissed_folder_ids') = 'array'
+        AND (
+          (wnp.metadata->'dismissed_folder_ids') @> ${jsonbParam(tx, [fid])}
+          OR (wnp.metadata->'dismissed_folder_ids') @> ${jsonbParam(tx, [String(fid)])}
+        );
+    `;
+
     addedCount = await enrollCampaignTrackedPinsTx(tx, {
       folderId: fid,
       workspaceId: wid,
@@ -226,6 +253,7 @@ export async function listCampaignTrackedPins(sql, { folderId, workspaceId, sour
     lateralAlias: 'ws_vel'
   });
 
+  const notDismissedSql = buildNotDismissedInFolderSql(sql, fid, 'wnp');
   const rows = await sql`
     WITH paged_ctp AS (
       SELECT
@@ -248,6 +276,7 @@ export async function listCampaignTrackedPins(sql, { folderId, workspaceId, sour
       WHERE ctp.folder_id = ${fid}
         AND ctp.workspace_id = ${wid}
         AND ctp.is_active = TRUE
+        AND (wnp.pin_id IS NULL OR ${notDismissedSql})
         AND (${cleanSource}::text IS NULL OR ctp.source_type = ${cleanSource})
       ORDER BY ctp.added_at DESC
       LIMIT ${lim} OFFSET ${off}
@@ -312,14 +341,19 @@ export async function getCampaignTrackedPinsSummary(sql, { folderId, workspaceId
   const fid = Number(folderId);
   const wid = parsePositiveWorkspaceId(workspaceId) || DEFAULT_WORKSPACE_ID;
 
+  const notDismissedSummarySql = buildNotDismissedInFolderSql(sql, fid, 'wnp');
   const [items, countRows, effectiveSerpTopN] = await Promise.all([
     listCampaignTrackedPins(sql, { folderId: fid, workspaceId: wid, sourceType, limit, offset, verifiedFolder: folder }),
     sql`
-      SELECT source_type, COUNT(*)::int AS cnt
-      FROM campaign_tracked_pins
-      WHERE folder_id = ${fid}
-        AND workspace_id = ${wid}
-        AND is_active = TRUE
+      SELECT ctp.source_type AS source_type, COUNT(*)::int AS cnt
+      FROM campaign_tracked_pins ctp
+      LEFT JOIN workspace_newborn_pins wnp
+        ON wnp.workspace_id = ctp.workspace_id
+       AND wnp.pin_id = ctp.pin_id
+      WHERE ctp.folder_id = ${fid}
+        AND ctp.workspace_id = ${wid}
+        AND ctp.is_active = TRUE
+        AND (wnp.pin_id IS NULL OR ${notDismissedSummarySql})
       GROUP BY source_type;
     `,
     resolveEffectiveCampaignSerpTopN(sql, folder, wid)

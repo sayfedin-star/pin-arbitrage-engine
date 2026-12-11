@@ -344,23 +344,22 @@ describe('55.5 — Pillar 5: Single-Plus Track, Campaign-Aware Tracking, Cache I
     pvm.relatedTargetFolderId = 'none';
     assert.deepEqual({ ...pvm._buildRelatedTrackPayload({ candidate_pin_id: '900000009999' }) }, { candidate_pin_id: '900000009999', folder_id: 'none', watchlist_only: true });
 
-    // Auto-linked parent campaign in trackRelatedPinCandidatesBatch
+    // Lock 3: explicit folder_id or watchlist_only:true required in trackRelatedPinCandidatesBatch (0 silent watchlist fallback)
     const sql = createMockSql((q) => {
+      if (/FROM keyword_folders/i.test(q)) return [{ id: 19, workspace_id: 1, name: 'Dinner Q4' }];
       if (/WITH visible_links/i.test(q)) return [{ owned: true, anchor_ts: '2026-12-01T00:00:00Z' }];
-      if (/FROM \(\s*SELECT ctp\.folder_id/i.test(q)) return [{ folder_id: 19, folder_name: 'Dinner Q4' }];
       if (/FROM candidate_graph_nodes cgn/i.test(q)) return [{ seed_pin_id: '900000001234', candidate_pin_id: '900000009999', title: 'Garlic Bread', saves: 200, repins: 30 }];
       if (/INSERT INTO universal_master_pins/i.test(q)) return [{ pin_id: '900000009999', is_insert: true }];
-      if (/INSERT INTO workspace_watchlist/i.test(q)) return [{ id: 1 }];
       return [];
     });
+    await assert.rejects(() => trackRelatedPinCandidatesBatch({ sql, seedPinId: '900000001234', candidatePinIds: ['900000009999'], workspaceId: 1 }), (e) => e?.status === 400);
     const tracked = await trackRelatedPinCandidatesBatch({
-      sql, seedPinId: '900000001234', candidatePinIds: ['900000009999'], workspaceId: 1, singleMode: true,
+      sql, seedPinId: '900000001234', candidatePinIds: ['900000009999'], folderId: 19, workspaceId: 1, singleMode: true,
       hydratePinFn: async () => ({ ok: false })
     });
-    assert.equal(tracked.folder_id, 19);
-    assert.equal(tracked.folder_name, 'Dinner Q4');
+    assert.deepEqual([tracked.folder_id, tracked.folder_name, tracked.is_watchlisted], [19, 'Dinner Q4', false]);
     assert.deepEqual(tracked.enrolled_campaigns, [{ folder_id: 19, name: 'Dinner Q4' }]);
-    assert.ok(sql.calls.some((c) => /INSERT INTO campaign_tracked_pins/i.test(c.sql)));
+    assert.ok(sql.calls.some((c) => /INSERT INTO campaign_tracked_pins/i.test(c.sql)) && !sql.calls.some((c) => /INSERT INTO workspace_watchlist/i.test(c.sql)));
 
     // Unified cache invalidation (invalidateKeywordTaxonomyCache + workspace edge prefixes)
     let kwTaxCalls = 0;

@@ -274,7 +274,7 @@ describe('54.3 — Pillar 3: Related Pins Legacy Purge, Composable Filters, Batc
       const body = opts.body ? JSON.parse(opts.body) : null;
       postedBodies.push(body);
       return okJson({
-        success: true, seed_pin_id: '900000001234',
+        success: true, seed_pin_id: '900000001234', destination: 'watchlist', is_watchlisted: true,
         tracked_pin_ids: body.candidate_pin_ids,
         newly_tracked_count: body.candidate_pin_ids.length, already_tracked_count: 0
       });
@@ -300,10 +300,10 @@ describe('54.3 — Pillar 3: Related Pins Legacy Purge, Composable Filters, Batc
     assert.deepEqual(vm.getFilteredRelatedNodes().map((n) => n.pin_id), ['920000000001', '920000000002']);
     vm.selectAllFilteredRelated();
     assert.deepEqual(Array.from(vm.relatedSelectedIds), ['920000000001', '920000000002']);
+    vm.relatedTargetFolderId = 'none';
     await vm.bulkTrackSelectedRelatedPins();
-    assert.deepEqual(postedBodies[0], { candidate_pin_ids: ['920000000001', '920000000002'] });
-    assert.equal(vm.dossier.related_pins.nodes[0].is_watchlisted, true);
-    assert.equal(vm.dossier.related_pins.nodes[1].is_watchlisted, true);
+    assert.deepEqual(postedBodies[0], { candidate_pin_ids: ['920000000001', '920000000002'], folder_id: 'none', watchlist_only: true });
+    assert.equal(vm.dossier.related_pins.nodes[0].is_watchlisted && vm.dossier.related_pins.nodes[1].is_watchlisted, true);
   });
 });
 

@@ -66,9 +66,14 @@ export function getDashboardClientStateMembers() {
         // Modals State
         isAddCompetitorModalOpen: false,
         newCompetitorHandle: '',
-        newCompetitorAddToWatchlist: true,
+        newCompetitorAddToWatchlist: false,
         newCompetitorSyncNow: true,
         isSubmittingCreator: false,
+
+        isRemoveCreatorModalOpen: false,
+        removeCreatorTarget: null,
+        removeCreatorAlsoFromWatchlist: false,
+        isRemovingCreator: false,
 
         isAssignExistingCreatorModalOpen: false,
         assignCreatorSearch: '',

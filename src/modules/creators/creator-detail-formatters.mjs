@@ -31,9 +31,10 @@ function sanitizeCreatorMetaObj(raw) {
   return sanitized && typeof sanitized === 'object' && !Array.isArray(sanitized) ? sanitized : {};
 }
 
-export function normalizeWatchlistMode(rawMode, effectiveFullSweep) {
+export function normalizeWatchlistMode(rawMode, effectiveFullSweep, isWatchlisted = undefined) {
   const clean = typeof rawMode === 'string' ? rawMode.trim().toLowerCase() : '';
   if (clean === 'full_sweep' || clean === 'metrics_only' || clean === 'not_watched') return clean;
+  if (isWatchlisted === false) return 'not_watched';
   return effectiveFullSweep ? 'full_sweep' : 'not_watched';
 }
 
@@ -91,6 +92,8 @@ function formatDetailBoards(rawBoards, effectiveFullSweep = true) {
 export function buildCreatorDetailResponse({
   profile,
   effectiveFullSweep,
+  effectiveCampaignFullSweep = false,
+  effectiveIsWatchlisted = undefined,
   effectiveIsPaused,
   effectiveWatchlistMode,
   resolvedPrimaryDomain,
@@ -115,13 +118,21 @@ export function buildCreatorDetailResponse({
   const summary = computeCreatorDetailSummary({ profile, profileMeta: safeProfileMeta, boards, snapshots, aggStats });
   const decodedWebsiteUrl = sanitizeCreatorWebsiteUrl(profile.website_url);
 
+  const resolvedIsWatchlisted = typeof effectiveIsWatchlisted === 'boolean'
+    ? effectiveIsWatchlisted
+    : (effectiveWatchlistMode !== 'not_watched');
+
   return {
     has_full_sweep: effectiveFullSweep,
+    campaign_full_sweep: Boolean(effectiveCampaignFullSweep || (effectiveFullSweep && !resolvedIsWatchlisted)),
+    is_watchlisted: resolvedIsWatchlisted,
     is_paused: effectiveIsPaused,
     watchlist_mode: effectiveWatchlistMode,
     profile: {
       ...profile,
       id: toNullableInt(profile.id),
+      is_watchlisted: resolvedIsWatchlisted,
+      has_full_sweep: effectiveFullSweep,
       metadata: safeProfileMeta,
       display_name: profile.display_name ? decodeHtmlEntities(profile.display_name) : profile.username,
       ...(profile.custom_label !== undefined ? { custom_label: profile.custom_label != null ? decodeHtmlEntities(profile.custom_label) : profile.custom_label } : {}),

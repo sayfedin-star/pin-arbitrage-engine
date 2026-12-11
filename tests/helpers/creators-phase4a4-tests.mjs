@@ -147,7 +147,9 @@ export async function runPhase4A4GuardsTests() {
     assert.equal(ws1Create.statusCode, 200);
     assert.ok(stateWatchlist.some((w) => w.workspace_id === 2 && w.entity_key === 'brand_new_ws2'));
     assert.ok(stateFci.some((f) => f.workspace_id === 2 && f.folder_id === 22));
-    assert.ok(stateWatchlist.some((w) => w.workspace_id === 1 && w.entity_key === 'brand_new_ws1'));
+    assert.equal(stateWatchlist.some((w) => w.workspace_id === 2 && w.entity_key === 'brand_new_ws2_folder'), false, 'Lock 2: folder_id without add_to_watchlist:true must NOT insert into workspace_watchlist');
+    assert.ok(stateFci.some((f) => f.workspace_id === 1 && f.folder_id === 11));
+    assert.equal(stateWatchlist.some((w) => w.workspace_id === 1 && w.entity_key === 'brand_new_ws1'), false, 'Lock 2: WS1 folder_id without add_to_watchlist:true must NOT insert into workspace_watchlist');
 
     // Immediate read/detail/sync/dispatch visibility in WS2 + strict exclusion of WS2 creators from WS1!
     const ws2List = await enrollApp.inject({ method: 'GET', url: '/api/creators?refresh=true', headers: ws2Headers, remoteAddress: '127.0.0.11' });

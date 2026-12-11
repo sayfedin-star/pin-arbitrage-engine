@@ -224,20 +224,65 @@ export function getDashboardClientCreatorsMembers() {
             this.showToast('Cannot remove untracked discovery entry.', 'warning');
             return;
           }
-          const confirmed = await this.confirmAction('Remove @' + (cleanUsername || numericId) + ' from your Creators workspace?', {
-            title: 'Remove Creator',
-            confirmLabel: 'Remove',
-            danger: true
+          this.openRemoveCreatorModal({
+            key,
+            numericId,
+            username: cleanUsername,
+            displayName: compObj?.display_name || cleanUsername
           });
-          if (!confirmed) return;
+        },
+
+        openRemoveCreatorModal(targetInfo) {
+          this.removeCreatorTarget = targetInfo || null;
+          this.removeCreatorAlsoFromWatchlist = false;
+          this.isRemoveCreatorModalOpen = true;
+          if (typeof this._refreshIcons === 'function') this._refreshIcons();
+        },
+
+        closeRemoveCreatorModal() {
+          if (this.isRemovingCreator) return;
+          this.isRemoveCreatorModalOpen = false;
+          this.removeCreatorAlsoFromWatchlist = false;
+          this.removeCreatorTarget = null;
+        },
+
+        async confirmRemoveCreator() {
+          const targetInfo = this.removeCreatorTarget;
+          if (!targetInfo || !targetInfo.numericId || this.isRemovingCreator) return;
+          const numericId = targetInfo.numericId;
+          const cleanUsername = String(targetInfo.username || '').trim().toLowerCase();
+          const key = targetInfo.key;
+          const removeFromWatchlist = this.removeCreatorAlsoFromWatchlist === true;
+          this.isRemovingCreator = true;
           const prev = [...(this.competitors || [])];
           this.competitors = this.competitors.filter(c => this.getCreatorSelectionKey(c) !== key);
           try {
-            const res = await (window.apiFetch || fetch)('/api/creators?id=' + numericId, { method: 'DELETE' });
+            const res = await (window.apiFetch || fetch)('/api/creators?id=' + encodeURIComponent(numericId), {
+              method: 'DELETE',
+              headers: { 'Content-Type': 'application/json' },
+              body: JSON.stringify({
+                id: numericId,
+                ...(cleanUsername ? { username: cleanUsername } : {}),
+                remove_from_watchlist: Boolean(this.removeCreatorAlsoFromWatchlist)
+              })
+            });
             if (res.ok) {
+              if (removeFromWatchlist && cleanUsername && this.watchlistedCreators) {
+                const nextWl = { ...this.watchlistedCreators };
+                delete nextWl[cleanUsername];
+                this.watchlistedCreators = nextWl;
+              }
               if (this.activeCreator && Number(this.activeCreator.id) === numericId) this.closeCreatorProfile();
+              this.isRemoveCreatorModalOpen = false;
+              this.removeCreatorAlsoFromWatchlist = false;
+              this.removeCreatorTarget = null;
               await this.fetchCompetitors(true);
-              this.showToast('Creator removed.', 'success');
+              this.showToast(
+                removeFromWatchlist
+                  ? 'Creator removed from workspace and Personal Watchlist.'
+                  : 'Creator removed from workspace (Personal Watchlist preserved).',
+                'success'
+              );
             } else {
               this.competitors = prev;
               const err = await res.json().catch(() => ({}));
@@ -246,6 +291,8 @@ export function getDashboardClientCreatorsMembers() {
           } catch (e) {
             this.competitors = prev;
             this.showToast('Network error: ' + e.message, 'error');
+          } finally {
+            this.isRemovingCreator = false;
           }
         },
 
@@ -272,7 +319,7 @@ export function getDashboardClientCreatorsMembers() {
 
         openAddCompetitorModal() {
           this.newCompetitorHandle = '';
-          this.newCompetitorAddToWatchlist = true;
+          this.newCompetitorAddToWatchlist = false;
           this.newCompetitorSyncNow = true;
           this.isAddCompetitorModalOpen = true;
           if (typeof this._refreshIcons === 'function') this._refreshIcons();
@@ -294,10 +341,10 @@ export function getDashboardClientCreatorsMembers() {
             this.showToast('Enter a valid Pinterest creator handle or profile URL.', 'warning');
             return;
           }
-          const addToWatchlist = Boolean(this.newCompetitorAddToWatchlist);
+          const addToWatchlist = this.newCompetitorAddToWatchlist === true;
           const targetFolderId = this.scopedFolderId || this.folderFilter;
           if (!targetFolderId && !addToWatchlist) {
-            this.showToast('Select a campaign or keep Watchlist enabled to track a creator.', 'warning');
+            this.showToast('Select a campaign or check "Add to Personal Watchlist" to track a creator.', 'warning');
             return;
           }
           this.isSubmittingCreator = true;
@@ -325,21 +372,26 @@ export function getDashboardClientCreatorsMembers() {
             }
             if (this.newCompetitorSyncNow) {
               const wl = typeof this.getCreatorWatchlistItem === 'function' ? this.getCreatorWatchlistItem(handle) : null;
-              const isFullSweep = Boolean(wl && String(wl.sweep_mode || '').toLowerCase() === 'full_sweep');
+              const isFullSweep = Boolean(
+                (wl && String(wl.sweep_mode || '').toLowerCase() === 'full_sweep') ||
+                String(data?.competitor?.tracking_mode || '').toLowerCase() === 'full_sweep'
+              );
               const syncRes = await (window.apiFetch || fetch)('/api/creators/dispatch-crawl', {
                 method: 'POST',
                 headers: { 'Content-Type': 'application/json' },
                 body: JSON.stringify({
                   username: handle,
-                  crawl_mode: isFullSweep ? 'full_sweep' : 'metrics_only'
+                  crawl_mode: isFullSweep ? 'full_sweep' : 'metrics_only',
+                  ...(targetFolderId ? { folder_id: Number(targetFolderId) } : {})
                 })
               });
               const syncData = await syncRes.json().catch(() => ({}));
               this._handleFleetResponse(syncRes, syncData, 'Initial sync for @' + handle);
             } else {
-              this.showToast('Added @' + handle + (addToWatchlist ? ' to Watchlist.' : ' to Creators.'), 'success');
+              this.showToast('Added @' + handle + (addToWatchlist ? ' to Personal Watchlist.' : ' to campaign creators.'), 'success');
             }
             this.newCompetitorHandle = '';
+            this.newCompetitorAddToWatchlist = false;
             this.isAddCompetitorModalOpen = false;
             await this.refreshAll();
           } catch (e) {

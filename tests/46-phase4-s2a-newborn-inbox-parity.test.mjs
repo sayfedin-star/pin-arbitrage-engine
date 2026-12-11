@@ -358,10 +358,11 @@ describe('46. Phase 4 S2A — Campaign Header Counts, Discovery-Only Domains & f
 
     sql.calls.length = 0;
     const dismissed = await removeCampaignTrackedPin(sql, { workspaceId: 2, folderId: 13, pinId: nullFolderPin.pin_id });
-    assert.deepEqual([dismissed.removed, dismissed.discarded_newborn, dismissed.preserved_folder_id], [1, true, 13]);
+    assert.deepEqual([dismissed.removed, dismissed.folder_scoped_dismiss, dismissed.discarded_newborn, dismissed.preserved_folder_id], [1, true, false, 13]);
     const discardUpdate = sql.calls.find((c) => /UPDATE workspace_newborn_pins wnp/i.test(c.sql));
-    assert.ok(discardUpdate, 'Campaign dismiss must persist permanent stage=discarded on folder_id IS NULL newborn pin');
-    assert.match(discardUpdate.sql, /stage = 'discarded'[\s\S]*folder_id = COALESCE\(wnp\.folder_id, \$\d+\)/i);
+    assert.ok(discardUpdate, 'Campaign dismiss must persist folder-scoped dismissed_folder_ids JSONB on folder_id IS NULL newborn pin');
+    assert.match(discardUpdate.sql, /dismissed_folder_ids/i);
+    assert.equal(/stage\s*=\s*'discarded'/i.test(discardUpdate.sql), false, 'Lock 5: Campaign dismiss must NOT set global stage=discarded');
     assert.equal(sql.calls.some((c) => /workspace_watchlist/i.test(c.sql)), false, 'Dismissing must never touch workspace_watchlist');
 
     sql.calls.length = 0;

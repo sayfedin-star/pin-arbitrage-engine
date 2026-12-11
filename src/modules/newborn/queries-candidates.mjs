@@ -17,6 +17,7 @@ import {
   buildWorkspaceDailyVelocityLateralSql
 } from '../workspaces/workspace-velocity-sql.mjs';
 import { assertRunInWorkspace } from './queries-runs.mjs';
+import { buildNotDismissedInFolderSql } from './provenance-sql-helpers.mjs';
 import {
   parseFiniteOrNull,
   normalizeLinkFilter,
@@ -75,10 +76,14 @@ export async function listNewbornCandidates(sql, filters = {}) {
             WHERE (CASE WHEN jsonb_typeof(elem) = 'object' THEN LOWER(COALESCE(elem->>'name', '')) ELSE LOWER(elem #>> '{}') END) = ${cleanAnnotation}
           )`;
 
+    const notDismissedInFolderSql = folderId !== null
+      ? buildNotDismissedInFolderSql(sql, folderId, 'wnp')
+      : sql`TRUE`;
     const whereCond = sql`
       wnp.workspace_id = ${wid}
-      AND (${stage}::text IS NULL OR wnp.stage = ${stage})
-      AND (${stage !== null}::boolean = TRUE OR wnp.stage <> 'discarded')
+      AND (${stage}::text IS NULL OR wnp.stage = ${stage} OR (${stage} = 'discarded' AND ${folderId}::int IS NOT NULL AND NOT ${notDismissedInFolderSql}))
+      AND (${stage !== null}::boolean = TRUE OR (wnp.stage <> 'discarded' AND ${notDismissedInFolderSql}))
+      AND (${stage === null || stage === 'discarded'}::boolean = TRUE OR ${notDismissedInFolderSql})
       AND (${folderId}::int IS NULL OR wnp.folder_id = ${folderId})
       AND (${qualifiedOnly}::boolean = FALSE OR wnp.qualified = TRUE)
       AND ${surfaceCond}

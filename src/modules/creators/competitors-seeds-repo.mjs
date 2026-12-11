@@ -51,16 +51,28 @@ export async function pruneDeadZeroOneCreators(sql, {
 
   await runInTx(sql, async (tx) => {
     const wsOwnerPredSql = scopedWid !== null ? workspaceOwnsCreatorSql(tx, scopedWid, 'cp') : tx`TRUE`;
+    const anyWsWatchlistedPredSql = tx`EXISTS (
+      SELECT 1 FROM workspace_watchlist ww
+      WHERE (
+        ww.entity_type = 'creator'
+        AND LOWER(ww.entity_key) = LOWER(cp.username)
+      ) OR (
+        ww.entity_type = 'board'
+        AND (
+          LOWER(ww.entity_key) LIKE LOWER(cp.username) || '/%'
+          OR EXISTS (
+            SELECT 1 FROM competitor_boards cb_ww
+            WHERE cb_ww.competitor_id = cp.id
+              AND LOWER(ww.entity_key) = LOWER(cb_ww.board_id)
+          )
+        )
+      )
+    )`;
     const doomedRows = scopedIds
       ? await tx`
           SELECT
             cp.id, cp.username,
-            EXISTS (
-              SELECT 1 FROM workspace_watchlist ww
-              WHERE ww.entity_type = 'creator'
-                AND LOWER(ww.entity_key) = LOWER(cp.username)
-                AND (${scopedWid}::int IS NULL OR ww.workspace_id = ${scopedWid})
-            ) AS is_watchlisted
+            ${anyWsWatchlistedPredSql} AS is_watchlisted
           FROM competitor_profiles cp
           WHERE cp.id = ANY(${scopedIds}::int[])
             AND ${wsOwnerPredSql}
@@ -76,12 +88,7 @@ export async function pruneDeadZeroOneCreators(sql, {
       : await tx`
           SELECT
             cp.id, cp.username,
-            EXISTS (
-              SELECT 1 FROM workspace_watchlist ww
-              WHERE ww.entity_type = 'creator'
-                AND LOWER(ww.entity_key) = LOWER(cp.username)
-                AND (${scopedWid}::int IS NULL OR ww.workspace_id = ${scopedWid})
-            ) AS is_watchlisted
+            ${anyWsWatchlistedPredSql} AS is_watchlisted
           FROM competitor_profiles cp
           WHERE ${wsOwnerPredSql}
             AND (${includeUnsynced}::boolean = TRUE OR cp.last_synced_at IS NOT NULL)
@@ -153,28 +160,66 @@ export async function pruneDeadZeroOneCreators(sql, {
         unlinkedIds = idsToDelete.filter((id) => !reapedSet.has(id));
       } else {
         const deletedSeeds = await tx`
-          DELETE FROM competitor_seed_pins
-          WHERE competitor_id = ANY(${idsToDelete}::int[])
-          RETURNING pin_id;
+          DELETE FROM competitor_seed_pins csp
+          USING competitor_profiles cp
+          WHERE csp.competitor_id = cp.id
+            AND csp.competitor_id = ANY(${idsToDelete}::int[])
+            AND NOT EXISTS (
+              SELECT 1 FROM workspace_watchlist ww
+              WHERE (ww.entity_type = 'creator' AND LOWER(ww.entity_key) = LOWER(cp.username))
+                 OR (ww.entity_type = 'pin' AND LOWER(ww.entity_key) = LOWER(csp.pin_id))
+            )
+          RETURNING csp.pin_id;
         `;
         if (Array.isArray(deletedSeeds) && deletedSeeds.length > 0) {
           await pruneOrphanCandidateGraphNodes(tx, deletedSeeds.map((r) => r.pin_id));
         }
 
         await tx`
-          DELETE FROM workspace_creator_tracked_pins
-          WHERE competitor_id = ANY(${idsToDelete}::int[]);
+          DELETE FROM workspace_creator_tracked_pins wctp
+          USING competitor_profiles cp
+          WHERE wctp.competitor_id = cp.id
+            AND wctp.competitor_id = ANY(${idsToDelete}::int[])
+            AND NOT EXISTS (
+              SELECT 1 FROM workspace_watchlist ww
+              WHERE (ww.entity_type = 'creator' AND LOWER(ww.entity_key) = LOWER(cp.username))
+                 OR (ww.entity_type = 'pin' AND LOWER(ww.entity_key) = LOWER(wctp.pin_id))
+            );
         `;
 
         await tx`
-          DELETE FROM folder_competitor_items
-          WHERE competitor_id = ANY(${idsToDelete}::int[]);
+          DELETE FROM folder_competitor_items fci
+          USING competitor_profiles cp
+          WHERE fci.competitor_id = cp.id
+            AND fci.competitor_id = ANY(${idsToDelete}::int[])
+            AND NOT EXISTS (
+              SELECT 1 FROM workspace_watchlist ww
+              WHERE ww.entity_type = 'creator'
+                AND LOWER(ww.entity_key) = LOWER(cp.username)
+            );
         `;
 
         deletedRows = await tx`
-          DELETE FROM competitor_profiles
-          WHERE id = ANY(${idsToDelete}::int[])
-          RETURNING id, username;
+          DELETE FROM competitor_profiles cp
+          WHERE cp.id = ANY(${idsToDelete}::int[])
+            AND NOT EXISTS (
+              SELECT 1 FROM workspace_watchlist ww
+              WHERE (
+                ww.entity_type = 'creator'
+                AND LOWER(ww.entity_key) = LOWER(cp.username)
+              ) OR (
+                ww.entity_type = 'board'
+                AND (
+                  LOWER(ww.entity_key) LIKE LOWER(cp.username) || '/%'
+                  OR EXISTS (
+                    SELECT 1 FROM competitor_boards cb_ww
+                    WHERE cb_ww.competitor_id = cp.id
+                      AND LOWER(ww.entity_key) = LOWER(cb_ww.board_id)
+                  )
+                )
+              )
+            )
+          RETURNING cp.id, cp.username;
         `;
       }
     }

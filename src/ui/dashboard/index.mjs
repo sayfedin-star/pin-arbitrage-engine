@@ -85,14 +85,14 @@ function renderDashboardCreatorModals() {
         </div>
 
         <div class="p-3.5 rounded-xl bg-slate-50 dark:bg-slate-950 border border-slate-200 dark:border-slate-800 space-y-3">
-          <label class="flex items-start gap-2.5 cursor-pointer">
-            <input type="checkbox" x-model="newCompetitorAddToWatchlist"
-                   :disabled="!scopedFolderId && !folderFilter"
-                   class="mt-0.5 rounded border-slate-300 dark:border-slate-700 text-slate-900 dark:text-slate-100 focus:ring-slate-500 disabled:opacity-60" />
+          <label for="pae-new-creator-watchlist" class="flex items-start gap-2.5 cursor-pointer">
+            <input id="pae-new-creator-watchlist" type="checkbox" x-model="newCompetitorAddToWatchlist"
+                   aria-describedby="pae-new-creator-watchlist-hint"
+                   class="mt-0.5 rounded border-slate-300 dark:border-slate-700 text-slate-900 dark:text-slate-100 focus:ring-2 focus:ring-slate-500 cursor-pointer" />
             <div>
-              <span class="font-semibold text-slate-900 dark:text-slate-100 block">Add to Workspace Watchlist</span>
-              <span class="text-[11px] text-slate-500 dark:text-slate-400 block mt-0.5"
-                    x-text="(!scopedFolderId && !folderFilter) ? 'Required when tracking outside a specific campaign.' : 'Enroll this creator for recurring background telemetry updates.'"></span>
+              <span class="font-semibold text-slate-900 dark:text-slate-100 block">Add to Personal Watchlist</span>
+              <span id="pae-new-creator-watchlist-hint" class="text-[11px] text-slate-500 dark:text-slate-400 block mt-0.5"
+                    x-text="(!scopedFolderId && !folderFilter) ? 'Opt in to add this creator to your Personal Watchlist (required outside a campaign).' : 'Optional: also add this creator to your Personal Watchlist.'"></span>
             </div>
           </label>
 

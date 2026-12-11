@@ -19,6 +19,7 @@ import { loadPinRelatedPinsContext } from '../modules/pins/dossier-related.mjs';
 import { hydrateRelatedPinCandidatesPidgets } from '../modules/pins/related-pin-hydrator.mjs';
 import { trackRelatedPinCandidatesBatch } from '../modules/pins/related-pin-tracker.mjs';
 import { launchManualRelatedSeedDeep } from '../modules/related-pins/seed-deep-dispatch.mjs';
+import { schedulePostCrawlFanout } from '../modules/fanout/post-crawl-fanout.mjs';
 import { invalidatePinMutationCaches } from './pins-helpers.mjs';
 import {
   jsonResponse,
@@ -29,26 +30,40 @@ import {
   redactSecrets
 } from '../http/security-and-response.mjs';
 
+const invalidPinIdRes = () => jsonResponse({
+  success: false,
+  error: 'INVALID_PIN_ID',
+  message: 'Pin ID must be a valid numeric Snowflake identifier (10-30 digits).'
+}, 400, -1);
+
+const badReqRes = (message) => jsonResponse({ success: false, error: 'BAD_REQUEST', message }, 400, -1);
+
+const rateLimitedRes = (reply, cb, message, extra = {}) => {
+  if (reply && typeof reply.header === 'function') {
+    reply.header('Retry-After', String(cb.remaining_seconds));
+    reply.header('X-Circuit-Breaker', 'OPEN');
+  }
+  return jsonResponse({
+    success: false,
+    error: 'PINTEREST_RATE_LIMITED',
+    message,
+    retry_after: cb.remaining_seconds,
+    ...(cb.reason ? { reason: cb.reason } : {}),
+    ...(cb.host ? { host: cb.host } : {}),
+    ...extra
+  }, 429, -1);
+};
+
 export function registerPinRelatedRoutes(app) {
   // GET /api/pins/:pin_id/related-pins
   app.get('/api/pins/:pin_id/related-pins', async (request, reply) => {
     const { sql, workspaceId, env, searchParams } = request.paeApi;
     const pinId = String(request.params?.pin_id || '').trim();
     const effectiveWid = Number.isInteger(Number(workspaceId)) && Number(workspaceId) > 0 ? Number(workspaceId) : 1;
-    if (!pinId || !isValidPinId(pinId)) {
-      return jsonResponse({
-        success: false,
-        error: 'INVALID_PIN_ID',
-        message: 'Pin ID must be a valid numeric Snowflake identifier (10-30 digits).'
-      }, 400, -1);
-    }
+    if (!pinId || !isValidPinId(pinId)) return invalidPinIdRes();
     const rawEngineParam = String(searchParams.get('engine_mode') || '').trim().toLowerCase();
     if (rawEngineParam && !VALID_RELATED_PIN_ENGINE_MODES.includes(rawEngineParam)) {
-      return jsonResponse({
-        success: false,
-        error: 'BAD_REQUEST',
-        message: `Invalid engine_mode. Allowed values: ${VALID_RELATED_PIN_ENGINE_MODES.join(', ')}`
-      }, 400, -1);
+      return badReqRes(`Invalid engine_mode. Allowed values: ${VALID_RELATED_PIN_ENGINE_MODES.join(', ')}`);
     }
     try {
       await assertPinVisibleWithAnchor(sql, pinId, effectiveWid);
@@ -64,18 +79,7 @@ export function registerPinRelatedRoutes(app) {
       if (wantPreview) {
         const cb = await checkPinterestCircuitBreaker(env, 'www');
         if (cb?.active) {
-          if (reply && typeof reply.header === 'function') {
-            reply.header('Retry-After', String(cb.remaining_seconds));
-            reply.header('X-Circuit-Breaker', 'OPEN');
-          }
-          return jsonResponse({
-            success: false,
-            error: 'PINTEREST_RATE_LIMITED',
-            message: `Pinterest rate-limit circuit breaker is active. Operations cooling down for ${cb.remaining_seconds}s.`,
-            retry_after: cb.remaining_seconds,
-            reason: cb.reason,
-            ...(cb.host ? { host: cb.host } : {})
-          }, 429, -1);
+          return rateLimitedRes(reply, cb, `Pinterest rate-limit circuit breaker is active. Operations cooling down for ${cb.remaining_seconds}s.`);
         }
       }
       const [payload, bundle] = await Promise.all([
@@ -136,16 +140,10 @@ export function registerPinRelatedRoutes(app) {
 
   // POST /api/pins/:pin_id/related-pins/hydrate (zero-cookie Pidgets strictly through 'pidgets' CB)
   app.post('/api/pins/:pin_id/related-pins/hydrate', async (request, reply) => {
-    const { sql, workspaceId, env } = request.paeApi;
+    const { sql, workspaceId, env, ctx } = request.paeApi;
     const pinId = String(request.params?.pin_id || '').trim();
     const effectiveWid = Number.isInteger(Number(workspaceId)) && Number(workspaceId) > 0 ? Number(workspaceId) : 1;
-    if (!pinId || !isValidPinId(pinId)) {
-      return jsonResponse({
-        success: false,
-        error: 'INVALID_PIN_ID',
-        message: 'Pin ID must be a valid numeric Snowflake identifier (10-30 digits).'
-      }, 400, -1);
-    }
+    if (!pinId || !isValidPinId(pinId)) return invalidPinIdRes();
     try {
       await assertPinVisibleWithAnchor(sql, pinId, effectiveWid);
     } catch (ownErr) {
@@ -161,19 +159,12 @@ export function registerPinRelatedRoutes(app) {
 
     const cb = await checkPinterestCircuitBreaker(env, 'pidgets');
     if (cb?.active) {
-      if (reply && typeof reply.header === 'function') {
-        reply.header('Retry-After', String(cb.remaining_seconds));
-        reply.header('X-Circuit-Breaker', 'OPEN');
-      }
-      return jsonResponse({
-        success: false,
-        error: 'PINTEREST_RATE_LIMITED',
-        message: `Pinterest Pidgets circuit breaker is active. Cooling down for ${cb.remaining_seconds}s.`,
-        retry_after: cb.remaining_seconds,
-        reason: cb.reason,
-        host: cb.host || 'pidgets',
-        seed_pin_id: pinId
-      }, 429, -1);
+      return rateLimitedRes(
+        reply,
+        { ...cb, host: cb.host || 'pidgets' },
+        `Pinterest Pidgets circuit breaker is active. Cooling down for ${cb.remaining_seconds}s.`,
+        { seed_pin_id: pinId }
+      );
     }
 
     const body = (request.body && typeof request.body === 'object' && !Array.isArray(request.body))
@@ -218,21 +209,23 @@ export function registerPinRelatedRoutes(app) {
     }
 
     await invalidatePinMutationCaches(pinId, effectiveWid);
+    schedulePostCrawlFanout({
+      sql,
+      env,
+      ctx,
+      workspaceId: effectiveWid,
+      source: 'related_pins_hydrate',
+      scopes: ['pins', 'domains']
+    });
     return jsonResponse({ success: true, seed_pin_id: pinId, ...outcome }, 200, -1);
   });
 
   // POST /api/pins/:pin_id/related-pins/crawl ("Launch Related Fleet" unified seed_deep / direct mode)
   app.post('/api/pins/:pin_id/related-pins/crawl', async (request, reply) => {
-    const { sql, workspaceId, env } = request.paeApi;
+    const { sql, workspaceId, env, ctx } = request.paeApi;
     const pinId = String(request.params?.pin_id || '').trim();
     const effectiveWid = Number.isInteger(Number(workspaceId)) && Number(workspaceId) > 0 ? Number(workspaceId) : 1;
-    if (!pinId || !isValidPinId(pinId)) {
-      return jsonResponse({
-        success: false,
-        error: 'INVALID_PIN_ID',
-        message: 'Pin ID must be a valid numeric Snowflake identifier (10-30 digits).'
-      }, 400, -1);
-    }
+    if (!pinId || !isValidPinId(pinId)) return invalidPinIdRes();
     const body = (request.body && typeof request.body === 'object' && !Array.isArray(request.body))
       ? request.body
       : (typeof request.json === 'function' ? await request.json().catch(() => ({})) : {});
@@ -246,17 +239,11 @@ export function registerPinRelatedRoutes(app) {
         await assertPinVisibleWithAnchor(sql, pinId, effectiveWid);
         const cb = await checkPinterestCircuitBreaker(env, 'www');
         if (cb?.active) {
-          if (reply && typeof reply.header === 'function') {
-            reply.header('Retry-After', String(cb.remaining_seconds));
-            reply.header('X-Circuit-Breaker', 'OPEN');
-          }
-          return jsonResponse({
-            success: false,
-            error: 'PINTEREST_RATE_LIMITED',
-            message: `Pinterest rate-limit circuit breaker is active. Cooling down for ${cb.remaining_seconds}s.`,
-            retry_after: cb.remaining_seconds,
-            host: cb.host || 'www'
-          }, 429, -1);
+          return rateLimitedRes(
+            reply,
+            { ...cb, host: cb.host || 'www' },
+            `Pinterest rate-limit circuit breaker is active. Cooling down for ${cb.remaining_seconds}s.`
+          );
         }
         const authBundle = await getWorkspaceSettingsBundle(sql, effectiveWid, { includeCookieEnc: true, env }).catch(() => bundle);
         const engineMode = normalizeRelatedPinEngineMode(
@@ -269,6 +256,15 @@ export function registerPinRelatedRoutes(app) {
           engineMode
         });
         await invalidatePinMutationCaches(pinId, effectiveWid);
+        schedulePostCrawlFanout({
+          sql,
+          env,
+          ctx,
+          workspaceId: effectiveWid,
+          folderId: body?.folder_id ?? body?.folderId ?? null,
+          source: 'related_pins_crawl',
+          scopes: ['pins', 'folders', 'domains']
+        });
         return jsonResponse({
           success: true,
           dispatched: false,
@@ -312,16 +308,10 @@ export function registerPinRelatedRoutes(app) {
 
   // POST /api/pins/:pin_id/related-pins/track (+ alias /track-batch) — Zero-IDOR 1-Click & Batch Track
   const handleTrackRelatedCandidates = async (request) => {
-    const { sql, workspaceId, env } = request.paeApi;
+    const { sql, workspaceId, env, ctx } = request.paeApi;
     const pinId = String(request.params?.pin_id || '').trim();
     const effectiveWid = Number.isInteger(Number(workspaceId)) && Number(workspaceId) > 0 ? Number(workspaceId) : 1;
-    if (!/^\d{10,30}$/.test(pinId)) {
-      return jsonResponse({
-        success: false,
-        error: 'INVALID_PIN_ID',
-        message: 'Pin ID must be a valid numeric Snowflake identifier (10-30 digits).'
-      }, 400, -1);
-    }
+    if (!/^\d{10,30}$/.test(pinId)) return invalidPinIdRes();
     const rawBody = (request.body && typeof request.body === 'object' && !Array.isArray(request.body))
       ? request.body
       : (typeof request.json === 'function' ? await request.json().catch(() => ({})) : {});
@@ -339,36 +329,38 @@ export function registerPinRelatedRoutes(app) {
     }
 
     if (!Array.isArray(candidatePinIds) || candidatePinIds.length === 0 || candidatePinIds.length > 250) {
-      return jsonResponse({
-        success: false,
-        error: 'BAD_REQUEST',
-        message: 'Provide candidate_pin_id or candidate_pin_ids (1 to 250 numeric Snowflake identifiers).'
-      }, 400, -1);
+      return badReqRes('Provide candidate_pin_id or candidate_pin_ids (1 to 250 numeric Snowflake identifiers).');
     }
     if (candidatePinIds.some((id) => (typeof id !== 'string' && typeof id !== 'number') || !/^\d{10,30}$/.test(String(id).trim()))) {
-      return jsonResponse({
-        success: false,
-        error: 'BAD_REQUEST',
-        message: 'candidate_pin_id must be a valid numeric Snowflake identifier (10-30 digits).'
-      }, 400, -1);
+      return badReqRes('candidate_pin_id must be a valid numeric Snowflake identifier (10-30 digits).');
     }
 
     const rawDest = typeof rawBody?.destination === 'string' ? rawBody.destination.trim().toLowerCase() : '';
     if (rawDest && !['campaign', 'watchlist'].includes(rawDest)) {
-      return jsonResponse({
-        success: false,
-        error: 'BAD_REQUEST',
-        message: "destination must be 'campaign' or 'watchlist'."
-      }, 400, -1);
+      return badReqRes("destination must be 'campaign' or 'watchlist'.");
     }
 
     const folderId = rawBody?.folder_id ?? rawBody?.folderId ?? null;
+    if (rawBody?.watchlist_only !== undefined && rawBody?.watchlist_only !== null && typeof rawBody.watchlist_only !== 'boolean') {
+      return badReqRes('watchlist_only must be a boolean.');
+    }
+    if (rawBody?.add_to_watchlist !== undefined && rawBody?.add_to_watchlist !== null && typeof rawBody.add_to_watchlist !== 'boolean') {
+      return badReqRes('add_to_watchlist must be a boolean.');
+    }
+    const explicitAddToWatchlist = Boolean(
+      rawBody?.add_to_watchlist === true || rawBody?.addToWatchlist === true
+    );
     const watchlistOnly = Boolean(
       rawDest === 'watchlist' ||
       rawBody?.watchlist_only === true ||
       rawBody?.watchlistOnly === true ||
+      explicitAddToWatchlist ||
       (typeof folderId === 'string' && ['none', 'watchlist', 'watchlist_only'].includes(folderId.trim().toLowerCase()))
     );
+    const hasExplicitFolder = folderId !== null && folderId !== undefined && String(folderId).trim() !== '';
+    if (!watchlistOnly && !hasExplicitFolder) {
+      return badReqRes('Tracking related pins requires a valid target campaign (folder_id) or explicit Personal Watchlist opt-in (watchlist_only: true).');
+    }
     try {
       const result = await trackRelatedPinCandidatesBatch({
         sql,
@@ -376,11 +368,21 @@ export function registerPinRelatedRoutes(app) {
         candidatePinIds,
         folderId,
         watchlistOnly,
+        addToWatchlist: explicitAddToWatchlist,
         workspaceId: effectiveWid,
         singleMode: !hasBatchList,
         env
       });
       await invalidatePinMutationCaches(pinId, effectiveWid);
+      schedulePostCrawlFanout({
+        sql,
+        env,
+        ctx,
+        workspaceId: effectiveWid,
+        folderId: result?.folder_id ?? null,
+        source: 'related_pins_track',
+        scopes: result?.is_watchlisted ? ['pins', 'watchlist', 'domains'] : ['pins', 'folders', 'domains']
+      });
       return jsonResponse(result, 200, -1);
     } catch (err) {
       if (err?.status === 400 || err?.status === 404) {

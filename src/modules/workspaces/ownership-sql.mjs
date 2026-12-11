@@ -13,13 +13,6 @@ import {
   workspaceCrawledGraphCandidatePinIdsSql
 } from './seed-ownership-sql.mjs';
 
-function makeSqlFragment(sql, prefix, arg, suffix) {
-  if (typeof sql === 'function' && typeof sql.unsafe === 'function') {
-    return sql`${sql.unsafe(prefix)}${arg}${sql.unsafe(suffix)}`;
-  }
-  return { __sqlFrag: true, strings: [prefix, suffix], raw: [prefix, suffix], args: [arg], toString: () => `${prefix}${arg}${suffix}` };
-}
-
 function formatUtcAnchorDate(rawTs) {
   if (!rawTs) return null;
   const d = rawTs instanceof Date ? rawTs : new Date(rawTs);
@@ -51,17 +44,24 @@ export function workspaceOwnsCreatorSql(sql, workspaceId, cpAlias = 'cp') {
 
 /**
  * Parameterized SQL boolean fragment evaluating TRUE iff `workspaceId` has an active, non-paused
- * `full_sweep` watchlist enrollment for `cpAlias`. Exact AST parity with `idx_ww_entity_lookup`.
+ * `full_sweep` watchlist enrollment OR an active campaign `folder_competitor_items` `full_sweep`
+ * enrollment for `cpAlias`.
  */
 export function workspaceHasFullSweepCreatorSql(sql, workspaceId, cpAlias = 'cp') {
   const wid = parsePositiveWorkspaceId(workspaceId) || DEFAULT_WORKSPACE_ID;
   const a = assertSafeTableAlias(cpAlias);
-  return makeSqlFragment(
-    sql,
-    `EXISTS (SELECT 1 FROM workspace_watchlist ww_fs WHERE ww_fs.workspace_id = `,
-    wid,
-    ` AND ww_fs.entity_type = 'creator' AND ww_fs.sweep_mode = 'full_sweep' AND ww_fs.is_paused = FALSE AND LOWER(ww_fs.entity_key) = LOWER(${a}.username))`
-  );
+  if (typeof sql === 'function' && typeof sql.unsafe === 'function') {
+    const idCol = sql.unsafe(`${a}.id`);
+    const userCol = sql.unsafe(`${a}.username`);
+    return sql`(
+      EXISTS (SELECT 1 FROM workspace_watchlist ww_fs WHERE ww_fs.workspace_id = ${wid} AND ww_fs.entity_type = 'creator' AND ww_fs.sweep_mode = 'full_sweep' AND ww_fs.is_paused = FALSE AND LOWER(ww_fs.entity_key) = LOWER(${userCol}))
+      OR EXISTS (SELECT 1 FROM folder_competitor_items fci_fs WHERE fci_fs.workspace_id = ${wid} AND fci_fs.competitor_id = ${idCol} AND fci_fs.tracking_mode = 'full_sweep' AND fci_fs.is_active = TRUE)
+    )`;
+  }
+  const s0 = `(EXISTS (SELECT 1 FROM workspace_watchlist ww_fs WHERE ww_fs.workspace_id = `;
+  const s1 = ` AND ww_fs.entity_type = 'creator' AND ww_fs.sweep_mode = 'full_sweep' AND ww_fs.is_paused = FALSE AND LOWER(ww_fs.entity_key) = LOWER(${a}.username)) OR EXISTS (SELECT 1 FROM folder_competitor_items fci_fs WHERE fci_fs.workspace_id = `;
+  const s2 = ` AND fci_fs.competitor_id = ${a}.id AND fci_fs.tracking_mode = 'full_sweep' AND fci_fs.is_active = TRUE))`;
+  return { __sqlFrag: true, strings: [s0, s1, s2], raw: [s0, s1, s2], args: [wid, wid], toString: () => `${s0}${wid}${s1}${wid}${s2}` };
 }
 
 /**
@@ -112,6 +112,15 @@ export function pinVisibleLinksSql(sql, wid, cleanPinId, { includeAnchorTs = fal
       ON ww_c.workspace_id = ${wid} AND ww_c.entity_type = 'creator' AND ww_c.sweep_mode = 'full_sweep'
      AND ww_c.is_paused = FALSE AND LOWER(ww_c.entity_key) = LOWER(cp_w.username)
     WHERE cbp_w.pin_id = ${cleanPinId}
+    UNION ALL
+    SELECT ${s('GREATEST(fci_c.added_at, COALESCE(cbp_fc.discovered_at, fci_c.added_at))')}
+    FROM competitor_board_pins cbp_fc
+    JOIN folder_competitor_items fci_c
+      ON fci_c.competitor_id = cbp_fc.competitor_id
+     AND fci_c.workspace_id = ${wid}
+     AND fci_c.tracking_mode = 'full_sweep'
+     AND fci_c.is_active = TRUE
+    WHERE cbp_fc.pin_id = ${cleanPinId}
     UNION ALL
     SELECT ${s('GREATEST(cpgs.created_at, COALESCE(cpgs.last_crawled_at, cpgs.created_at))')} FROM campaign_pin_graph_seeds cpgs
     WHERE cpgs.workspace_id = ${wid} AND cpgs.seed_pin_id = ${cleanPinId} AND cpgs.status = 'crawled'
@@ -216,6 +225,14 @@ export async function queryWorkspaceOwnedPinIds(sql, pinIds, workspaceId) {
         ON ww_c.workspace_id = ${wid} AND ww_c.entity_type = 'creator' AND ww_c.sweep_mode = 'full_sweep'
        AND ww_c.is_paused = FALSE AND LOWER(ww_c.entity_key) = LOWER(cp_w.username)
       WHERE cbp_w.pin_id = ANY(${cleanIds}::text[])
+      UNION
+      SELECT cbp_fc.pin_id FROM competitor_board_pins cbp_fc
+      JOIN folder_competitor_items fci_c
+        ON fci_c.competitor_id = cbp_fc.competitor_id
+       AND fci_c.workspace_id = ${wid}
+       AND fci_c.tracking_mode = 'full_sweep'
+       AND fci_c.is_active = TRUE
+      WHERE cbp_fc.pin_id = ANY(${cleanIds}::text[])
       UNION
       SELECT cpgs.seed_pin_id FROM campaign_pin_graph_seeds cpgs
       WHERE cpgs.workspace_id = ${wid} AND cpgs.seed_pin_id = ANY(${cleanIds}::text[]) AND cpgs.status = 'crawled'

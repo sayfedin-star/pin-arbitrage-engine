@@ -20,6 +20,7 @@ import {
   getWorkspaceSettingsBundle
 } from '../workspaces/context.mjs';
 import { parseStrictPositiveInt } from '../workspaces/entity-lifecycle.mjs';
+import { buildNotDismissedInFolderSql } from './provenance-sql-helpers.mjs';
 import {
   sanitizeNewbornRunRow,
   assertRunInWorkspace,
@@ -68,6 +69,9 @@ export async function getNewbornOverview(sql, env = {}, { workspaceId = 1, folde
     LIMIT 12;
   `;
 
+  const notDismissedFolderSql = fid !== null ? buildNotDismissedInFolderSql(sql, fid, 'wnp') : sql`TRUE`;
+  const notDismissedAnchorSql = fid !== null ? buildNotDismissedInFolderSql(sql, fid, 'wnp_a') : sql`TRUE`;
+
   const statsPromise = fid !== null
     ? sql`
         SELECT
@@ -84,7 +88,7 @@ export async function getNewbornOverview(sql, env = {}, { workspaceId = 1, folde
           (
             SELECT COUNT(*)::int FROM (
               SELECT wnp_a.pin_id FROM workspace_newborn_pins wnp_a
-              WHERE wnp_a.workspace_id = ${wid} AND wnp_a.folder_id = ${fid} AND wnp_a.stage <> 'discarded'
+              WHERE wnp_a.workspace_id = ${wid} AND wnp_a.folder_id = ${fid} AND wnp_a.stage <> 'discarded' AND ${notDismissedAnchorSql}
               UNION
               SELECT ctp.pin_id FROM campaign_tracked_pins ctp
               WHERE ctp.workspace_id = ${wid} AND ctp.folder_id = ${fid} AND ctp.source_type = 'newborn' AND ctp.is_active = TRUE
@@ -93,7 +97,8 @@ export async function getNewbornOverview(sql, env = {}, { workspaceId = 1, folde
         FROM workspace_newborn_pins wnp
         JOIN universal_master_pins ump ON ump.pin_id = wnp.pin_id
         WHERE wnp.workspace_id = ${wid}
-          AND wnp.folder_id = ${fid};
+          AND wnp.folder_id = ${fid}
+          AND ${notDismissedFolderSql};
       `
     : sql`
         SELECT
@@ -142,6 +147,7 @@ export async function getNewbornOverview(sql, env = {}, { workspaceId = 1, folde
         JOIN universal_master_pins ump ON ump.pin_id = wnp.pin_id
         WHERE wnp.workspace_id = ${wid}
           AND (${fid}::int IS NULL OR wnp.folder_id = ${fid})
+          AND ${notDismissedFolderSql}
           AND wnp.stage IN ('discovered', 'watchlist', 'promoted')
         ORDER BY ump.repin_count DESC NULLS LAST, wnp.golden_score DESC, wnp.first_seen_at DESC
         LIMIT 100;

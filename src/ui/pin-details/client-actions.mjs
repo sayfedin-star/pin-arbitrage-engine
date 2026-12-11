@@ -25,6 +25,10 @@ export function getPinDetailsClientActionsMembers() {
           if (typeof this.clearRelatedSelection === 'function') {
             this.clearRelatedSelection();
           }
+          if (this._lastRelatedTargetPinId !== this.pinId) {
+            this._lastRelatedTargetPinId = this.pinId;
+            this.relatedTargetFolderId = '';
+          }
           if (typeof this.syncDefaultRelatedTargetCampaign === 'function') {
             this.syncDefaultRelatedTargetCampaign();
           }
