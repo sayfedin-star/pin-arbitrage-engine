@@ -84,13 +84,13 @@ export async function runWave2BPinDossierAndRelatedTests() {
     'failed/429 PinResource must NOT stamp deep_dna_checked_at'
   );
 
-  // Daily metrics SQL guard must require non-null saves or repins so blank NULL rows are never inserted
+  // Daily metrics SQL guard must require non-null saves and exclude confirmed-deleted pins on all branches
   const dmSql = createMockSql(() => []);
   const dmFrag = buildUpsertDailyMetricsCteSql(dmSql);
   const dmText = String(dmFrag?.text || dmSql.calls.map((c) => c.sql).join('\n') || '');
   assert.ok(
-    dmText.includes('cb.save_count IS NOT NULL OR cb.safe_repin_count IS NOT NULL'),
-    'upsert_daily CTE must block NULL-metric rows'
+    dmText.includes('WHERE cb.save_count IS NOT NULL') && dmText.includes("is_deleted"),
+    'upsert_daily CTE must require non-null save_count and block confirmed-deleted pins'
   );
 
   // 2. SSR /pin/:id byte budget (< 180 KiB target, hard gate < 195 KiB), sprite, Vision Tags empty state, no Blueprint

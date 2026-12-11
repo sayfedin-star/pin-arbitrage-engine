@@ -20,7 +20,7 @@ import {
   capTextAtWordBoundary
 } from './pin-intelligence-slim.mjs';
 
-export const DEEP_DNA_RECHECK_WINDOW_MS = 14 * 86_400_000;
+export const DEEP_DNA_RECHECK_WINDOW_MS = 7 * 86_400_000;
 
 const BLOATED_METADATA_BLOB_KEYS = [
   'rich_metadata', 'story_pin_data', 'carousel_data', 'embed_data', 'native_pin_stats',
@@ -34,7 +34,8 @@ const TREASURE_META_KEYS = [
   'board_collaborated_by', 'board_order_modified_at', 'image_signature', 'image_dimensions', 'aspect_ratio',
   'seo_canonical_domain', 'seo_breadcrumbs', 'seo_noindex_reason', 'visibility', 'is_go_linkless',
   'is_whitelisted_for_tried_it', 'is_promoted', 'is_eligible_for_pdp', 'category_breadcrumbs', 'top_interest_id',
-  'canonical_pin_id', 'tracked_link', 'utm_link', 'shopping_flags', 'deep_dna_checked_at'
+  'canonical_pin_id', 'tracked_link', 'utm_link', 'shopping_flags',
+  'deep_dna_checked_at', 'empty_annotation_retried_at', 'is_deleted', 'deleted_status', 'deleted_at'
 ];
 
 const isForbiddenKey = (k) => k === '__proto__' || k === 'constructor' || k === 'prototype';
@@ -141,11 +142,17 @@ export function buildRichPinMetadataPayload(pin = {}, existingMeta = {}) {
 
   for (const key of TREASURE_META_KEYS) {
     const val = pin[key] !== undefined ? pin[key] : incomingMeta[key];
+    if (key === 'is_deleted') continue;
     if (val !== undefined && val !== null && val !== '') {
       if (Array.isArray(val) && val.length === 0) continue;
       if (isPlainRecord(val) && Object.keys(val).length === 0) continue;
       merged[key] = val;
     }
+  }
+  if (base.is_deleted === true || incomingMeta.is_deleted === true || pin.is_deleted === true) {
+    merged.is_deleted = true;
+  } else {
+    delete merged.is_deleted;
   }
 
   const slimVisual = slimVisualObjects(pin.visual_objects ?? incomingMeta.visual_objects ?? merged.visual_objects);

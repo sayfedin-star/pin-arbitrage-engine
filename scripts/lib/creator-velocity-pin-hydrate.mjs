@@ -10,11 +10,11 @@ import {
   fetchPinsBatchFromPidgets,
   fetchPinFromPinterest
 } from '../../src/core/pinterest/index.mjs';
-import { sanitizeVisualAnnotations } from '../../src/domain/pin-intelligence.mjs';
+import { MAX_VISUAL_ANNOTATION_TAGS, sanitizeVisualAnnotations } from '../../src/domain/pin-intelligence.mjs';
 import { isStage1AnnotationCheckSatisfied } from '../../src/modules/workspaces/settings-helpers.mjs';
 import { extractAuthenticPinTitle } from '../../src/domain/pin-title-engine.mjs';
 import { CREATOR_PIDGETS_DEDUP_WINDOW_MS } from './creator-velocity-context.mjs';
-import { resolveCreatorForceRefresh, isWithinCreatorPidgetsDedupWindow } from './creator-velocity-velocity.mjs';
+import { resolveCreatorForceRefresh, isWithinCreatorPidgetsDedupWindow, isSameUtcCalendarDay } from './creator-velocity-velocity.mjs';
 
 const REPIN_BACKFILL_COOLDOWN_MS = 24 * 3600 * 1000;
 
@@ -67,16 +67,17 @@ export async function prehydrateCreatorCatalogWithPidgets(slicePins, options = {
     const rawPrevSaves = useUmpFields ? (p.ump_saves ?? p.save_count) : (p.saves ?? p.save_count);
     const prevSaves = rawPrevSaves != null ? Math.max(0, Number(rawPrevSaves)) : null;
     const meta = (p.ump_metadata && typeof p.ump_metadata === 'object') ? p.ump_metadata : (p.metadata && typeof p.metadata === 'object' ? p.metadata : {});
+    if (meta.is_deleted === true || meta.deleted_status === 'archived_404') continue;
     const rawPrevRepins = useUmpFields ? (p.ump_repins ?? p.repin_count) : (p.repins ?? p.repin_count);
     const prevRepins = rawPrevRepins != null ? Math.max(0, Number(rawPrevRepins)) : null;
     const needsRepinHydration = prevRepins === null && !hasFreshRepinBackfillCheck(meta, nowMs);
     if (useFreshnessGate && !forceRefresh && prevSaves != null && !needsRepinHydration) {
-      if (isWithinCreatorPidgetsDedupWindow(p.last_scraped_at, nowMs, dedupWindowMs)) continue;
+      if (isSameUtcCalendarDay(p.last_scraped_at, nowMs) && isWithinCreatorPidgetsDedupWindow(p.last_scraped_at, nowMs, dedupWindowMs)) continue;
     }
     if (includeAllValidPins || needsRepinHydration) {
       seenIds.add(pid); pidgetsIds.push(pid); continue;
     }
-    const cleanAnnotations = sanitizeVisualAnnotations(p.visual_annotations ?? meta.visual_annotations, { maxItems: 15 });
+    const cleanAnnotations = sanitizeVisualAnnotations(p.visual_annotations ?? meta.visual_annotations, { maxItems: MAX_VISUAL_ANNOTATION_TAGS });
     const stage1Satisfied = isStage1AnnotationCheckSatisfied({
       visualAnnotations: cleanAnnotations,
       metadata: meta,
@@ -109,15 +110,41 @@ export async function hydrateCreatorCatalogPinSource(p, ctx) {
 
   let actuallyUsedPidgets = initialUsedPidgets;
   let pinResourceChecked = false;
+  let isConfirmedDeleted = false;
+  let isRateLimited = false;
   let fresh = null;
   if (actuallyUsedPidgets) {
     fresh = { ...pidgetsPin, visual_annotations: cleanExistingAnnotations };
   } else {
-    const pinResourcePin = await (typeof fetchPinFromPinResourceFn === 'function' ? fetchPinFromPinResourceFn(p.pin_id) : fetchPinFromPinResource(p.pin_id)).catch(() => null);
-    if (pinResourcePin && typeof pinResourcePin === 'object') {
-      pinResourceChecked = true;
-      fresh = pinResourcePin;
+    const rawResourceRes = await (
+      typeof fetchPinFromPinResourceFn === 'function'
+        ? fetchPinFromPinResourceFn(p.pin_id, { returnEnvelope: true })
+        : fetchPinFromPinResource(p.pin_id, { returnEnvelope: true })
+    ).catch(() => null);
+    if (rawResourceRes && typeof rawResourceRes === 'object') {
+      if ('ok' in rawResourceRes) {
+        const resStatus = Number(rawResourceRes.status || 0);
+        if (rawResourceRes.rate_limited === true || resStatus === 429) {
+          isRateLimited = true;
+        } else if (rawResourceRes.ok === false && (rawResourceRes.confirmed_deleted === true || resStatus === 404 || resStatus === 410)) {
+          isConfirmedDeleted = true;
+        } else if (rawResourceRes.ok === true && rawResourceRes.pin && typeof rawResourceRes.pin === 'object') {
+          pinResourceChecked = true;
+          fresh = rawResourceRes.pin;
+        }
+      } else {
+        const rawStatus = Number(rawResourceRes.status || 0);
+        if (rawResourceRes.is_deleted === true || rawResourceRes.confirmed_deleted === true || rawStatus === 404 || rawStatus === 410) {
+          isConfirmedDeleted = true;
+        } else {
+          pinResourceChecked = true;
+          fresh = rawResourceRes;
+        }
+      }
     }
+  }
+  if (isConfirmedDeleted || isRateLimited) {
+    return { fresh: null, actuallyUsedPidgets: false, pinResourceChecked: false, isConfirmedDeleted, isRateLimited };
   }
   const rawSaves = fresh ? Math.max(0, Number(fresh.saves || fresh.save_count || 0)) : 0;
   const skipHtmlFallback = Boolean(actuallyUsedPidgets && pidgetsHasExplicitRepins && pidgetsSaves === null);
@@ -125,6 +152,10 @@ export async function hydrateCreatorCatalogPinSource(p, ctx) {
   if (!fresh || (!skipHtmlFallback && ((rawSaves === 0 && (prevSaves ?? 0) > 0) || (prevSaves != null && prevSaves > 0 && rawSaves < prevSaves * 0.8)))) {
     actuallyUsedPidgets = false;
     const fetchRes = await (typeof fetchPinFromPinterestFn === 'function' ? fetchPinFromPinterestFn(p.pin_id, '') : fetchPinFromPinterest(p.pin_id, '')).catch(() => null);
+    const htmlStatus = Number(fetchRes?.status || 0);
+    if (fetchRes && fetchRes.ok === false && !fetchRes.rate_limited && htmlStatus !== 429 && (fetchRes.confirmed_deleted === true || htmlStatus === 404 || htmlStatus === 410)) {
+      return { fresh: null, actuallyUsedPidgets: false, pinResourceChecked, isConfirmedDeleted: true, isRateLimited: false };
+    }
     if (fetchRes?.ok && fetchRes?.pin) {
       if (fresh) {
         const mergedIsRepin = Boolean(fresh.is_repin === true || fetchRes.pin.is_repin === true);
@@ -153,5 +184,5 @@ export async function hydrateCreatorCatalogPinSource(p, ctx) {
     actuallyUsedPidgets = true;
     fresh = { ...pidgetsPin, visual_annotations: cleanExistingAnnotations };
   }
-  return { fresh, actuallyUsedPidgets, pinResourceChecked };
+  return { fresh, actuallyUsedPidgets, pinResourceChecked, isConfirmedDeleted: false, isRateLimited: false };
 }

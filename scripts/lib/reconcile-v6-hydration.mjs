@@ -15,7 +15,8 @@ import {
   fetchPinsBatchFromPidgets
 } from '../../src/core/pinterest/index.mjs';
 import { normalizeCanonicalCreationMethod, toSafePrimitiveString } from '../../src/domain/normalizers.mjs';
-import { normalizeCleanDomain } from '../../src/domain/pin-intelligence.mjs';
+import { MAX_VISUAL_ANNOTATION_TAGS, normalizeCleanDomain } from '../../src/domain/pin-intelligence.mjs';
+import { buildStage1DeepDnaMetaPatch } from '../../src/modules/workspaces/settings-helpers.mjs';
 import {
   extractAuthenticPinTitle,
   isAiVisionCaptionTitle,
@@ -45,7 +46,7 @@ function normalizeAnnotationsList(raw) {
     if (seen.has(k)) continue;
     seen.add(k);
     out.push(label.slice(0, 100));
-    if (out.length >= 15) break;
+    if (out.length >= MAX_VISUAL_ANNOTATION_TAGS) break;
   }
   return out;
 }
@@ -145,7 +146,8 @@ export async function upsertMasterCatalogNonDestructiveTx(tx, rawRows = [], { dr
       image_signature: cleanStr(r.image_signature),
       is_video: Boolean(r.is_video), is_carousel: Boolean(r.is_carousel),
       is_product: Boolean(r.is_product), is_repin: Boolean(r.is_repin),
-      is_hydrated: Boolean(r.is_hydrated || saves !== null || repins !== null || anns.length > 0 || createdIso)
+      is_hydrated: Boolean(r.is_hydrated || saves !== null || repins !== null || anns.length > 0 || createdIso),
+      metadata_patch: (r.metadata_patch && typeof r.metadata_patch === 'object' && !Array.isArray(r.metadata_patch)) ? r.metadata_patch : {}
     });
   }
   const rows = Array.from(dedup.values()).sort((a, b) => a.pin_id.localeCompare(b.pin_id));
@@ -162,7 +164,8 @@ export async function upsertMasterCatalogNonDestructiveTx(tx, rawRows = [], { dr
           created_at_pinterest text, creation_method text, clean_domain text, destination_url text, is_linkless boolean,
           image_url text, dominant_color text, creator_username text, pinner_username text, origin_creator_username text,
           board_id text, board_name text, board_url text, image_signature text,
-          is_video boolean, is_carousel boolean, is_product boolean, is_repin boolean, is_hydrated boolean
+          is_video boolean, is_carousel boolean, is_product boolean, is_repin boolean, is_hydrated boolean,
+          metadata_patch jsonb
         ) ORDER BY pin_id ASC
       ),
       upserted AS (
@@ -172,7 +175,7 @@ export async function upsertMasterCatalogNonDestructiveTx(tx, rawRows = [], { dr
           image_url, dominant_color, creator_username, pinner_username, origin_creator_username,
           board_id, board_name, board_url, image_signature,
           is_video, is_carousel, is_product, is_repin, is_hydrated,
-          first_discovered_pillar, first_discovered_at, updated_at
+          first_discovered_pillar, first_discovered_at, updated_at, metadata
         )
         SELECT
           pin_id, COALESCE(title, ''), COALESCE(description, ''), COALESCE(visual_annotations, '[]'::jsonb),
@@ -182,7 +185,8 @@ export async function upsertMasterCatalogNonDestructiveTx(tx, rawRows = [], { dr
           COALESCE(image_url, ''), COALESCE(dominant_color, '#888888'),
           creator_username, pinner_username, origin_creator_username, board_id, board_name, board_url, image_signature,
           COALESCE(is_video, FALSE), COALESCE(is_carousel, FALSE), COALESCE(is_product, FALSE),
-          COALESCE(is_repin, FALSE), COALESCE(is_hydrated, FALSE), 'related', NOW(), NOW()
+          COALESCE(is_repin, FALSE), COALESCE(is_hydrated, FALSE), 'related', NOW(), NOW(),
+          COALESCE(metadata_patch, '{}'::jsonb)
         FROM incoming
         ON CONFLICT (pin_id) DO UPDATE SET
           title = CASE WHEN NULLIF(BTRIM(EXCLUDED.title), '') IS NOT NULL AND (NULLIF(BTRIM(universal_master_pins.title), '') IS NULL OR universal_master_pins.title ~* ${AI_VISION_SQL_PREFILTER_RE} OR BTRIM(universal_master_pins.title) ~* ${PLACEHOLDER_PIN_TITLE_SQL_RE}) THEN EXCLUDED.title ELSE universal_master_pins.title END,
@@ -213,6 +217,8 @@ export async function upsertMasterCatalogNonDestructiveTx(tx, rawRows = [], { dr
           is_product = COALESCE(universal_master_pins.is_product, FALSE) OR COALESCE(EXCLUDED.is_product, FALSE),
           is_repin = COALESCE(universal_master_pins.is_repin, FALSE) OR COALESCE(EXCLUDED.is_repin, FALSE),
           is_hydrated = COALESCE(universal_master_pins.is_hydrated, FALSE) OR COALESCE(EXCLUDED.is_hydrated, FALSE),
+          metadata = (CASE WHEN jsonb_typeof(universal_master_pins.metadata) = 'object' THEN universal_master_pins.metadata ELSE '{}'::jsonb END)
+            || (CASE WHEN jsonb_typeof(EXCLUDED.metadata) = 'object' THEN EXCLUDED.metadata ELSE '{}'::jsonb END),
           updated_at = NOW()
         WHERE (NULLIF(BTRIM(EXCLUDED.title), '') IS NOT NULL AND (NULLIF(BTRIM(universal_master_pins.title), '') IS NULL OR universal_master_pins.title ~* ${AI_VISION_SQL_PREFILTER_RE} OR BTRIM(universal_master_pins.title) ~* ${PLACEHOLDER_PIN_TITLE_SQL_RE}))
            OR (NULLIF(BTRIM(universal_master_pins.description), '') IS NULL AND NULLIF(BTRIM(EXCLUDED.description), '') IS NOT NULL)
@@ -226,6 +232,9 @@ export async function upsertMasterCatalogNonDestructiveTx(tx, rawRows = [], { dr
            OR (NULLIF(BTRIM(universal_master_pins.creator_username), '') IS NULL AND EXCLUDED.creator_username IS NOT NULL)
            OR (COALESCE(NULLIF(BTRIM(universal_master_pins.creation_method), ''), 'unhydrated_stub') IN ('unhydrated_stub', 'pinterest_platform') AND NULLIF(BTRIM(EXCLUDED.creation_method), '') IS NOT NULL AND EXCLUDED.creation_method NOT IN ('unhydrated_stub', 'pinterest_platform'))
            OR (COALESCE(universal_master_pins.is_hydrated, FALSE) = FALSE AND COALESCE(EXCLUDED.is_hydrated, FALSE) = TRUE)
+           OR (NULLIF(EXCLUDED.metadata->>'deep_dna_checked_at', '') IS NOT NULL AND EXCLUDED.metadata->>'deep_dna_checked_at' IS DISTINCT FROM universal_master_pins.metadata->>'deep_dna_checked_at')
+           OR (NULLIF(EXCLUDED.metadata->>'empty_annotation_retried_at', '') IS NOT NULL AND EXCLUDED.metadata->>'empty_annotation_retried_at' IS DISTINCT FROM universal_master_pins.metadata->>'empty_annotation_retried_at')
+           OR (COALESCE(EXCLUDED.metadata->>'is_deleted', 'false') = 'true' AND COALESCE(universal_master_pins.metadata->>'is_deleted', 'false') <> 'true')
         RETURNING 1
       )
       SELECT COUNT(*)::int AS cnt FROM upserted;
@@ -251,10 +260,14 @@ export async function hydrateGraphCandidatesZeroCookie(sql, {
       COALESCE(ump.created_at_pinterest, cgn.pin_created_at) AS existing_created_at,
       COALESCE(ump.image_url, cgn.image_url) AS existing_image_url,
       COALESCE(ump.dominant_color, cgn.dominant_color) AS existing_color,
-      COALESCE(ump.creator_username, cgn.creator_username) AS existing_creator
+      COALESCE(ump.creator_username, cgn.creator_username) AS existing_creator,
+      COALESCE(ump.metadata, '{}'::jsonb) AS existing_metadata,
+      (jsonb_typeof(ump.visual_annotations) = 'array' AND jsonb_array_length(ump.visual_annotations) > 0) AS existing_has_anns
     FROM candidate_graph_nodes cgn
     LEFT JOIN universal_master_pins ump ON ump.pin_id = cgn.candidate_pin_id
     WHERE cgn.candidate_pin_id ~ '^[0-9]{10,30}$'
+      AND COALESCE(ump.metadata->>'is_deleted', 'false') <> 'true'
+      AND COALESCE(ump.metadata->>'deleted_status', '') <> 'archived_404'
       AND (
         ump.pin_id IS NULL
         OR COALESCE(NULLIF(BTRIM(ump.title), ''), NULLIF(BTRIM(cgn.title), '')) IS NULL
@@ -262,7 +275,11 @@ export async function hydrateGraphCandidatesZeroCookie(sql, {
         OR COALESCE(cgn.title, '') ~* ${AI_VISION_SQL_PREFILTER_RE}
         OR BTRIM(COALESCE(ump.title, '')) ~* ${PLACEHOLDER_PIN_TITLE_SQL_RE}
         OR BTRIM(COALESCE(cgn.title, '')) ~* ${PLACEHOLDER_PIN_TITLE_SQL_RE}
-        OR jsonb_array_length(COALESCE(ump.visual_annotations, '[]'::jsonb)) = 0
+        OR (jsonb_array_length(COALESCE(ump.visual_annotations, '[]'::jsonb)) = 0 AND (
+          NULLIF(COALESCE(ump.metadata->>'deep_dna_checked_at', ''), '') IS NULL
+          OR (NULLIF(COALESCE(ump.metadata->>'empty_annotation_retried_at', ''), '') IS NULL
+            AND COALESCE(ump.metadata->>'deep_dna_checked_at', '') ~ '^[0-9]{4}-[0-9]{2}-[0-9]{2}T'
+            AND (ump.metadata->>'deep_dna_checked_at')::timestamptz < NOW() - INTERVAL '7 days')))
         OR COALESCE(BTRIM(ump.creation_method), '') IN ('', 'unhydrated_stub')
         OR COALESCE(ump.created_at_pinterest, cgn.pin_created_at) IS NULL
         OR COALESCE(ump.save_count, cgn.saves) IS NULL
@@ -291,13 +308,23 @@ export async function hydrateGraphCandidatesZeroCookie(sql, {
       const p = pidgetsMap.get(cid);
       const hasPidgets = Boolean(p && !p.is_missing && !p.is_transient_error);
       if (hasPidgets) pidgetsHits += 1;
-      let details = null;
+      let details = null; let pinResourceChecked = false; let isConfirmedDeleted = false;
       try {
-        details = normalizePinResourceDetails(await fetchPinResource(cid));
-        if (details) pinResourceHits += 1;
+        const rawRes = await fetchPinResource(cid, { returnEnvelope: true });
+        if (rawRes && typeof rawRes === 'object' && 'ok' in rawRes) {
+          const st = Number(rawRes.status || 0);
+          if (rawRes.ok === false && !rawRes.rate_limited && st !== 429 && (rawRes.confirmed_deleted === true || st === 404 || st === 410)) isConfirmedDeleted = true;
+          else if (rawRes.ok === true && rawRes.pin) details = normalizePinResourceDetails(rawRes.pin);
+        } else { details = normalizePinResourceDetails(rawRes); }
+        if (details) { pinResourceChecked = true; pinResourceHits += 1; }
       } catch (err) {
         console.warn(`[reconcile-v6-hydration] PinResource(${cid}) warning: ${redactSecrets(err?.message || String(err))}`);
       }
+      const existingMeta = (row.existing_metadata && typeof row.existing_metadata === 'object' && !Array.isArray(row.existing_metadata)) ? row.existing_metadata : {};
+      const nowIso = new Date().toISOString();
+      const stage1Patch = isConfirmedDeleted
+        ? { is_deleted: true, deleted_status: 'archived_404', deleted_at: nowIso }
+        : buildStage1DeepDnaMetaPatch({ pinResourceChecked, hadAnnotations: row.existing_has_anns === true || (Array.isArray(details?.visual_annotations) && details.visual_annotations.length > 0), prevDeepDnaCheckedAt: existingMeta.deep_dna_checked_at || null, prevEmptyAnnotationRetriedAt: existingMeta.empty_annotation_retried_at || null, nowIso });
       const existingTitleClean = toSafePrimitiveString(row.existing_title || '').trim();
       const usableExistingTitle = existingTitleClean && !isAiVisionCaptionTitle(existingTitleClean) && !PLACEHOLDER_PIN_TITLE_RE.test(existingTitleClean) ? existingTitleClean : '';
       const mergedInput = {
@@ -310,10 +337,10 @@ export async function hydrateGraphCandidatesZeroCookie(sql, {
       const titleEval = extractAuthenticPinTitle(mergedInput, { allowSlugFallback: true, allowTagFallback: false, decodeEntities: true });
       const destUrl = sanitizeDestinationUrl(mergedInput.destination_url) || '';
       const cleanDomain = normalizeCleanDomain(mergedInput.domain, { strictFqdn: true, excludeInternal: true, fallbackUrl: destUrl }) || '';
-      const saves = details?.saves ?? toNonNegInt(p?.saves ?? p?.save_count) ?? toNonNegInt(row.existing_saves);
-      const repins = details?.repins ?? toNonNegInt(p?.repins ?? p?.repin_count) ?? toNonNegInt(row.existing_repins);
+      const saves = isConfirmedDeleted ? null : (details?.saves ?? toNonNegInt(p?.saves ?? p?.save_count) ?? toNonNegInt(row.existing_saves));
+      const repins = isConfirmedDeleted ? null : (details?.repins ?? toNonNegInt(p?.repins ?? p?.repin_count) ?? toNonNegInt(row.existing_repins));
       const createdAt = details?.pin_created_at || toIsoOrNull(p?.created_at_pinterest || p?.created_at) || toIsoOrNull(row.existing_created_at);
-      if (details || hasPidgets || titleEval.title) {
+      if (details || hasPidgets || titleEval.title || isConfirmedDeleted) {
         hydratedRecords.push({
           ...(details || {}), pin_id: cid, title: titleEval.title || null,
           description: details?.description || toSafePrimitiveString(p?.description || '').trim() || '',
@@ -325,7 +352,8 @@ export async function hydrateGraphCandidatesZeroCookie(sql, {
           creator_username: details?.creator_username || cleanStr(p?.creator_username || row.existing_creator),
           visual_annotations: details?.visual_annotations || [],
           creation_method: details?.creation_method || 'pinterest_platform',
-          is_hydrated: Boolean(details?.is_hydrated || saves !== null || repins !== null || createdAt)
+          is_hydrated: Boolean(details?.is_hydrated || saves !== null || repins !== null || createdAt),
+          metadata_patch: stage1Patch
         });
       }
     }));

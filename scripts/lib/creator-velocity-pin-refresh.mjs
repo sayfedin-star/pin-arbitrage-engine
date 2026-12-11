@@ -7,7 +7,7 @@
  */
 
 import { isRepinHydrationJump } from '../../src/lib/math.mjs';
-import { shouldSkipFreshPinEnrichment, sanitizeVisualAnnotations } from '../../src/domain/pin-intelligence.mjs';
+import { MAX_VISUAL_ANNOTATION_TAGS, shouldSkipFreshPinEnrichment, sanitizeVisualAnnotations } from '../../src/domain/pin-intelligence.mjs';
 import {
   isStage1AnnotationCheckSatisfied,
   buildStage1DeepDnaMetaPatch
@@ -16,6 +16,7 @@ import { CREATOR_PIDGETS_DEDUP_WINDOW_MS } from './creator-velocity-context.mjs'
 import {
   resolveCreatorForceRefresh,
   isWithinCreatorPidgetsDedupWindow,
+  isSameUtcCalendarDay,
   computeNormalized24hVelocity
 } from './creator-velocity-velocity.mjs';
 import {
@@ -63,7 +64,10 @@ export async function processCreatorCatalogPin(p, options, collectors) {
   const meta = (p.ump_metadata && typeof p.ump_metadata === 'object')
     ? p.ump_metadata
     : (p.metadata && typeof p.metadata === 'object' ? p.metadata : {});
-  const cleanExistingAnnotations = sanitizeVisualAnnotations(p.visual_annotations ?? meta.visual_annotations, { maxItems: 15 });
+  if (!forceRefresh && (meta.is_deleted === true || meta.deleted_status === 'archived_404')) {
+    return { refreshed: false, usedPidgets: false, fromCache: false, isDeleted: true };
+  }
+  const cleanExistingAnnotations = sanitizeVisualAnnotations(p.visual_annotations ?? meta.visual_annotations, { maxItems: MAX_VISUAL_ANNOTATION_TAGS });
   const hasAnnotationsOrFreshDeepDna = isStage1AnnotationCheckSatisfied({
     visualAnnotations: cleanExistingAnnotations,
     metadata: meta,
@@ -85,11 +89,14 @@ export async function processCreatorCatalogPin(p, options, collectors) {
   };
 
   const needsRepinHydration = prevRepins === null && !hasFreshRepinBackfillCheck(meta, nowMs);
-  const isWithinDedupWindow = isWithinCreatorPidgetsDedupWindow(p.last_scraped_at, nowMs, dedupWindowMs);
-  const isFreshWithin18h = shouldSkipFreshPinEnrichment(masterSnapshot, 18, nowMs) || (
-    hasFreshDeepDna &&
-    Boolean(p.created_at_pinterest) &&
-    isWithinCreatorPidgetsDedupWindow(p.last_scraped_at, nowMs, 18 * 3600 * 1000)
+  const isSameUtcDayScraped = isSameUtcCalendarDay(p.last_scraped_at, nowMs);
+  const isWithinDedupWindow = isSameUtcDayScraped && isWithinCreatorPidgetsDedupWindow(p.last_scraped_at, nowMs, dedupWindowMs);
+  const isFreshWithin18h = isSameUtcDayScraped && (
+    shouldSkipFreshPinEnrichment(masterSnapshot, 18, nowMs) || (
+      hasFreshDeepDna &&
+      Boolean(p.created_at_pinterest) &&
+      isWithinCreatorPidgetsDedupWindow(p.last_scraped_at, nowMs, 18 * 3600 * 1000)
+    )
   );
 
   const pushCacheHit = (stampRepinBackfillCheck = false) => {
@@ -198,7 +205,7 @@ export async function processCreatorCatalogPin(p, options, collectors) {
     }
   }
 
-  const { fresh, actuallyUsedPidgets, pinResourceChecked } = await hydrateCreatorCatalogPinSource(p, {
+  const { fresh, actuallyUsedPidgets, pinResourceChecked, isConfirmedDeleted } = await hydrateCreatorCatalogPinSource(p, {
     pidgetsPin,
     pidgetsSaves,
     pidgetsHasExplicitRepins,
@@ -208,6 +215,30 @@ export async function processCreatorCatalogPin(p, options, collectors) {
     fetchPinFromPinResourceFn,
     fetchPinFromPinterestFn
   });
+  if (isConfirmedDeleted) {
+    const deletedAtIso = new Date(nowMs).toISOString();
+    refreshedPins.push({
+      pin_id: String(p.pin_id), saves: null, repins: null, comments: prevComments,
+      share_count: Number(p.ump_shares ?? p.share_count ?? 0), velocity: null,
+      delta_saves: null, delta_repins: null, is_deleted: true, was_live_scraped: false
+    });
+    masterPinsToSync.push({
+      pin_id: String(p.pin_id),
+      competitor_id: p.competitor_id != null ? Number(p.competitor_id) : (options.competitorId != null ? Number(options.competitorId) : null),
+      board_id: String(p.board_id || '').trim() || null,
+      creator_username: useUmpFields ? fallbackUsername : (p.account_username || fallbackUsername || ''),
+      board_name: p.board_name || '',
+      title: p.title || '',
+      visual_annotations: cleanExistingAnnotations,
+      created_at_pinterest: p.created_at_pinterest || null,
+      saves: null, repins: null, comments: prevComments, share_count: Number(p.ump_shares ?? p.share_count ?? 0),
+      velocity: null, daily_save_velocity: null, delta_saves_24h: null, daily_repin_velocity: null, delta_repins_24h: null,
+      is_hydrated: Boolean(p.is_hydrated), is_deleted: true, deleted_status: 'archived_404',
+      from_hydration_cache: false, was_live_scraped: false,
+      metadata: { ...meta, is_deleted: true, deleted_status: 'archived_404', deleted_at: deletedAtIso }
+    });
+    return { refreshed: false, usedPidgets: false, fromCache: false, isDeleted: true };
+  }
   if (!fresh) return { refreshed: false, usedPidgets: false, fromCache: false };
 
   const hasExplicitFreshSaves = fresh.has_explicit_saves === true || (fresh.saves != null && Number.isFinite(Number(fresh.saves))) || (fresh.save_count != null && Number.isFinite(Number(fresh.save_count)));
@@ -233,7 +264,7 @@ export async function processCreatorCatalogPin(p, options, collectors) {
   const rawDomColor = String(fresh.dominant_color || (useUmpFields ? '' : (p.dominant_color || ''))).trim();
   const mergedVisualAnnotations = sanitizeVisualAnnotations(
     fresh.visual_annotations || fresh.annotations || (useUmpFields ? cleanExistingAnnotations : (p.annotations || cleanExistingAnnotations)),
-    { maxItems: 15 }
+    { maxItems: MAX_VISUAL_ANNOTATION_TAGS }
   );
   const stage1MetaPatch = buildStage1DeepDnaMetaPatch({
     pinResourceChecked: Boolean(pinResourceChecked && !actuallyUsedPidgets),
@@ -287,11 +318,12 @@ export async function processCreatorCatalogPin(p, options, collectors) {
   if (freshSaves === null) {
     refreshedPins.push({
       pin_id: String(p.pin_id), saves: null, repins: freshRepins, comments: freshComments,
-      share_count: freshShares, velocity: null, delta_saves: null, delta_repins: null
+      share_count: freshShares, velocity: null, delta_saves: null, delta_repins: null,
+      was_live_scraped: false
     });
     masterPinsToSync.push({
       ...baseMasterRecord, saves: null, velocity: null, daily_repin_velocity: null,
-      delta_repins_24h: null, is_hydrated: false
+      delta_repins_24h: null, is_hydrated: false, was_live_scraped: false
     });
   } else {
     const prevIsHydrated = Boolean(p.is_hydrated);

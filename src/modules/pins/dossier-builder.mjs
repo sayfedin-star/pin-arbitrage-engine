@@ -226,7 +226,7 @@ export function buildUnifiedDossier({
       is_product: isProduct,
       is_carousel: isCarousel,
       has_ai_disclosure: Boolean(pin?.has_ai_disclosure ?? masterRecord?.has_ai_disclosure ?? newbornContextRow?.has_ai_disclosure ?? false),
-      is_deleted: Boolean(masterRecord?.metadata?.is_deleted || (masterRecord?.metadata?.status === 'archived_404')),
+      is_deleted: Boolean(masterRecord?.metadata?.is_deleted || masterRecord?.metadata?.deleted_status === 'archived_404' || masterRecord?.metadata?.status === 'archived_404'),
       pinner_username: pinnerUsername || (isRepin ? (normalizePinterestUsername(masterRecord?.creator_username) || null) : null),
       origin_creator_username: originCreatorUsername || null,
       board_id: pin?.board_id || masterRecord?.board_id || newbornContextRow?.board_id || null,

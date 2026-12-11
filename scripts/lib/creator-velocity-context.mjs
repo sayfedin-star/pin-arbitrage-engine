@@ -8,7 +8,7 @@
 import { withDbRetry, jsonbParam } from '../../src/db/client.mjs';
 import { PINTEREST_CEILING_VALUE } from '../../src/core/pinterest/index.mjs';
 import { ingestPinsBatch } from '../../src/modules/pins/repository.mjs';
-import { sanitizeVisualAnnotations } from '../../src/domain/pin-intelligence.mjs';
+import { MAX_VISUAL_ANNOTATION_TAGS, sanitizeVisualAnnotations } from '../../src/domain/pin-intelligence.mjs';
 import { normalizePinterestUsername } from '../../src/domain/normalizers.mjs';
 import { activeCreatorFolderFilterSql } from '../../src/lib/sql-guards.mjs';
 
@@ -367,17 +367,32 @@ export async function syncPinsToMasterCatalog(hubSql, enrichedPins, extraOptions
       reactionCount = Math.max(0, Number(p.reactions));
     }
 
-    const hasSaves = p.saves != null || p.save_count != null;
+    const isDeletedPin = Boolean(
+      p.is_deleted === true ||
+      p.confirmed_deleted === true ||
+      p.deleted_status === 'archived_404' ||
+      p.metadata?.is_deleted === true ||
+      p.metadata?.deleted_status === 'archived_404'
+    );
+    const hasSaves = !isDeletedPin && (p.saves != null || p.save_count != null);
     const saveCount = hasSaves ? Math.max(0, Number(p.saves ?? p.save_count)) : null;
-    const repinCount = (p.repins != null || p.repin_count != null) ? Math.max(0, Number(p.repins ?? p.repin_count)) : null;
-    const vel = (p.velocity != null || p.daily_save_velocity != null) ? Number(p.velocity ?? p.daily_save_velocity) : null;
-    const repinVel = (p.repin_velocity != null || p.daily_repin_velocity != null || p.delta_repins_24h != null || p.delta_repins != null)
+    const repinCount = !isDeletedPin && (p.repins != null || p.repin_count != null) ? Math.max(0, Number(p.repins ?? p.repin_count)) : null;
+    const vel = !isDeletedPin && (p.velocity != null || p.daily_save_velocity != null) ? Number(p.velocity ?? p.daily_save_velocity) : null;
+    const repinVel = !isDeletedPin && (p.repin_velocity != null || p.daily_repin_velocity != null || p.delta_repins_24h != null || p.delta_repins != null)
       ? Number(p.repin_velocity ?? p.daily_repin_velocity ?? p.delta_repins_24h ?? p.delta_repins)
       : null;
     const resolvedCompId = p.competitor_id != null
       ? Number(p.competitor_id)
       : (extraOptions.competitor_id != null ? Number(extraOptions.competitor_id) : null);
     const resolvedBoardId = String(p.board_id || extraOptions.board_id || '').trim() || null;
+    const deletedMeta = isDeletedPin
+      ? {
+          ...(p.metadata && typeof p.metadata === 'object' ? p.metadata : {}),
+          is_deleted: true,
+          deleted_status: 'archived_404',
+          deleted_at: p.metadata?.deleted_at || p.deleted_at || new Date().toISOString()
+        }
+      : p.metadata;
 
     normalizedMap.set(pid, {
       ...p,
@@ -392,11 +407,15 @@ export async function syncPinsToMasterCatalog(hubSql, enrichedPins, extraOptions
       comment_count: (p.comments != null || p.comment_count != null) ? Math.max(0, Number(p.comments ?? p.comment_count)) : null,
       share_count: (p.shares != null || p.share_count != null) ? Math.max(0, Number(p.shares ?? p.share_count)) : null,
       reaction_count: reactionCount,
-      visual_annotations: sanitizeVisualAnnotations(p.visual_annotations, { maxItems: 15 }),
+      visual_annotations: sanitizeVisualAnnotations(p.visual_annotations, { maxItems: MAX_VISUAL_ANNOTATION_TAGS }),
       is_hydrated: Boolean(p.is_hydrated || (hasSaves && saveCount !== null)),
-      was_live_scraped: p.was_live_scraped !== undefined
-        ? Boolean(p.was_live_scraped)
-        : Boolean(!p.from_hydration_cache && (p.is_hydrated || (hasSaves && saveCount !== null))),
+      ...(isDeletedPin ? { is_deleted: true, deleted_status: 'archived_404' } : {}),
+      ...(deletedMeta !== undefined ? { metadata: deletedMeta } : {}),
+      was_live_scraped: isDeletedPin
+        ? false
+        : (p.was_live_scraped !== undefined
+          ? Boolean(p.was_live_scraped) && saveCount !== null
+          : Boolean(!p.from_hydration_cache && saveCount !== null)),
       daily_save_velocity: vel,
       daily_repin_velocity: repinVel,
       delta_repins_24h: (() => {

@@ -15,6 +15,7 @@ import { ingestPinsBatch } from './repository.mjs';
 import {
   toIsoDateStr,
   prepareFourPillarSyncInput,
+  applyExistingStage1MetaPatch,
   resolveBaselineContext,
   computeFourPillarSyncVelocities
 } from './four-pillar-sync-helpers.mjs';
@@ -42,6 +43,11 @@ export async function syncPinAcrossAllFourPillars({
   const fetchUniversalPinDossierFn = injectedFetchUniversalPinDossier || fetchUniversalPinDossier;
 
   const {
+    isConfirmedDeleted,
+    isVerifiedPinResource,
+    inputPrevDeepDnaCheckedAt,
+    inputPrevEmptyAnnotationRetriedAt,
+    hasAnnotations,
     newSaves,
     hasExplicitScrapedSaves,
     newRepins,
@@ -64,7 +70,8 @@ export async function syncPinAcrossAllFourPillars({
         ksp.crawled_at, ksp.updated_at, COALESCE(ksp.last_known_rank, ksp.last_known_guest_rank) AS last_known_rank, ksp.vacuum_opportunity_score,
         ump.save_count, ump.repin_count, ump.is_hydrated, ump.created_at_pinterest,
         ump.daily_save_velocity, ump.delta_repins_24h, ump.daily_repin_velocity,
-        ump.last_scraped_at
+        ump.last_scraped_at, ump.metadata AS ump_metadata,
+        (jsonb_typeof(ump.visual_annotations) = 'array' AND jsonb_array_length(ump.visual_annotations) > 0) AS ump_has_anns
       FROM keyword_serp_positions ksp
       LEFT JOIN universal_master_pins ump ON ump.pin_id = ksp.pin_id
       WHERE ksp.pin_id = ${cleanPinId}
@@ -78,13 +85,35 @@ export async function syncPinAcrossAllFourPillars({
         ksp.keyword_id, COALESCE(ksp.last_known_rank, ksp.last_known_guest_rank) AS last_known_rank, ksp.displaced_date, ksp.vacuum_opportunity_score, ksp.updated_at,
         ump.save_count, ump.repin_count, ump.is_hydrated, ump.created_at_pinterest,
         ump.daily_save_velocity, ump.delta_repins_24h, ump.daily_repin_velocity,
-        ump.last_scraped_at
+        ump.last_scraped_at, ump.metadata AS ump_metadata,
+        (jsonb_typeof(ump.visual_annotations) = 'array' AND jsonb_array_length(ump.visual_annotations) > 0) AS ump_has_anns
       FROM keyword_serp_positions ksp
       LEFT JOIN universal_master_pins ump ON ump.pin_id = ksp.pin_id
       WHERE ksp.pin_id = ${cleanPinId}
         AND (${cleanWid}::int IS NULL OR ksp.workspace_id = ${cleanWid})
         AND ksp.is_displaced = TRUE;
     `;
+
+    let existingUmpMeta = targetRows[0]?.ump_metadata || displacedRows[0]?.ump_metadata || null;
+    let hadExistingAnns = Boolean(targetRows[0]?.ump_has_anns || displacedRows[0]?.ump_has_anns);
+    if (!existingUmpMeta && isVerifiedPinResource) {
+      const [existingUmpRow] = await tx`
+        SELECT metadata, (jsonb_typeof(visual_annotations) = 'array' AND jsonb_array_length(visual_annotations) > 0) AS has_existing_anns
+        FROM universal_master_pins
+        WHERE pin_id = ${cleanPinId}
+        LIMIT 1;
+      `;
+      existingUmpMeta = existingUmpRow?.metadata || null;
+      hadExistingAnns = hadExistingAnns || existingUmpRow?.has_existing_anns === true;
+    }
+    const finalMetaToStore = applyExistingStage1MetaPatch(metaToStore, {
+      existingMeta: existingUmpMeta,
+      inputPrevDeepDnaCheckedAt,
+      inputPrevEmptyAnnotationRetriedAt,
+      isVerifiedPinResource,
+      isConfirmedDeleted,
+      hasAnnotations: hasAnnotations || hadExistingAnns
+    });
 
     const priorShardMetrics = await tx`
       SELECT recorded_date::text AS snapshot_date, is_hydrated, save_count, repin_count, comment_count, share_count, reaction_count, daily_save_velocity, daily_repin_velocity, updated_at
@@ -154,8 +183,9 @@ export async function syncPinAcrossAllFourPillars({
       image_signature: rawMetaToStore.image_signature || null,
       ...canonicalUmpFields,
       ...(typeof scrapedPin.has_explicit_repin_flag === 'boolean' ? { has_explicit_repin_flag: scrapedPin.has_explicit_repin_flag } : {}),
-      was_live_scraped: true,
-      metadata: metaToStore
+      ...(isConfirmedDeleted ? { is_deleted: true, deleted_status: 'archived_404' } : {}),
+      was_live_scraped: !isConfirmedDeleted && newSaves !== null,
+      metadata: finalMetaToStore
     }], {
       inTransaction: true,
       skipSerpUpsert: true,

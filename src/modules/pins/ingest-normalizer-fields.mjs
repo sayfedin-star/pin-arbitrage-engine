@@ -6,6 +6,7 @@
  */
 
 import {
+  MAX_VISUAL_ANNOTATION_TAGS,
   normalizeCleanDomain,
   sanitizeVisualAnnotations
 } from '../../domain/pin-intelligence.mjs';
@@ -212,11 +213,30 @@ export function resolveReactionCount(p, richMeta) {
   );
 }
 
+export function isConfirmedDeletedPin(p = {}, richMeta = {}) {
+  const meta = (p?.metadata && typeof p.metadata === 'object' && !Array.isArray(p.metadata)) ? p.metadata : {};
+  const rm = (richMeta && typeof richMeta === 'object' && !Array.isArray(richMeta)) ? richMeta : {};
+  const rawStatus = Number(p?.status ?? p?.http_status ?? meta?.http_status ?? 0);
+  return Boolean(
+    p?.is_deleted === true ||
+    p?.confirmed_deleted === true ||
+    rawStatus === 404 ||
+    rawStatus === 410 ||
+    p?.deleted_status === 'archived_404' ||
+    meta?.is_deleted === true ||
+    meta?.deleted_status === 'archived_404' ||
+    meta?.status === 'archived_404' ||
+    rm?.is_deleted === true ||
+    rm?.deleted_status === 'archived_404' ||
+    rm?.status === 'archived_404'
+  );
+}
+
 export function extractVisualAnnotations(p) {
   const rawAnns = Array.isArray(p.visual_annotations)
     ? p.visual_annotations
     : (Array.isArray(p.annotations) ? p.annotations : []);
-  const sanitized = sanitizeVisualAnnotations(rawAnns, { maxItems: 15 });
+  const sanitized = sanitizeVisualAnnotations(rawAnns, { maxItems: MAX_VISUAL_ANNOTATION_TAGS });
   if (sanitized.length > 0) return sanitized;
-  return sanitizeVisualAnnotations(p.visual_style_tags, { maxItems: 15 });
+  return sanitizeVisualAnnotations(p.visual_style_tags, { maxItems: MAX_VISUAL_ANNOTATION_TAGS });
 }

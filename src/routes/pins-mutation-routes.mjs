@@ -8,6 +8,7 @@
  * - DELETE /api/pins/:pin_id
  */
 
+import { jsonbParam } from '../db/client.mjs';
 import { syncPinAcrossAllFourPillars } from '../modules/pins/four-pillar-sync.mjs';
 import { assertPinVisibleWithAnchor } from '../modules/workspaces/ownership-sql.mjs';
 import { deletePinSnapshotByTarget } from '../modules/pins/snapshot-service.mjs';
@@ -174,6 +175,21 @@ export function registerPinMutationRoutes(app) {
             host: cbHost,
             pin_id: pinId
           }, 429);
+        }
+        if (!isRepinsMode && (Number(liveOutcome.status) === 404 || Number(liveOutcome.status) === 410)) {
+          const deletedPatch = {
+            is_deleted: true,
+            deleted_status: 'archived_404',
+            deleted_at: new Date().toISOString()
+          };
+          await sql`
+            UPDATE universal_master_pins
+            SET
+              metadata = (CASE WHEN jsonb_typeof(metadata) = 'object' THEN metadata ELSE '{}'::jsonb END) || ${jsonbParam(sql, deletedPatch)},
+              updated_at = NOW()
+            WHERE pin_id = ${pinId};
+          `.catch(() => {});
+          await invalidatePinMutationCaches(pinId, effectiveWid, ['keywords', 'domains:leaderboard', 'domains:dossier', 'creators']);
         }
         return jsonResponse({
           success: false,

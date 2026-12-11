@@ -12,6 +12,13 @@ import {
 } from '../../core/pinterest/index.mjs';
 import { ingestPinsBatch as repoIngestPinsBatch } from '../pins/repository.mjs';
 import { normalizePinterestUsername } from '../../domain/normalizers.mjs';
+import { MAX_VISUAL_ANNOTATION_TAGS, sanitizeVisualAnnotations } from '../../domain/pin-intelligence.mjs';
+import {
+  isStage1AnnotationCheckSatisfied,
+  buildStage1DeepDnaMetaPatch,
+  normalizeEmptyAnnotationRetryEnabled,
+  normalizeEmptyAnnotationRetryDays
+} from '../workspaces/settings-helpers.mjs';
 import { resolveLocalCompetitorId } from './competitors-crud.mjs';
 
 /**
@@ -45,6 +52,8 @@ export async function fastRefreshCompetitorArchivedPins(sql, competitorIdOrUsern
       (visual_annotations IS NOT NULL AND jsonb_array_length(COALESCE(visual_annotations, '[]'::jsonb)) > 0) AS has_annotations
     FROM universal_master_pins
     WHERE LOWER(TRIM(BOTH FROM REPLACE(COALESCE(creator_username, ''), '@', ''))) = ${normUser}
+      AND COALESCE(metadata->>'is_deleted', 'false') <> 'true'
+      AND COALESCE(metadata->>'deleted_status', '') <> 'archived_404'
     ORDER BY save_count DESC NULLS LAST;
   `;
 
@@ -52,9 +61,10 @@ export async function fastRefreshCompetitorArchivedPins(sql, competitorIdOrUsern
     return { ok: true, refreshed_count: 0, total_archived: 0, message: 'No archived pins found for this account.' };
   }
 
-  const DEEP_DNA_COOLDOWN_MS = 14 * 86_400_000;
   const nowMs = Date.now();
   const nowIso = new Date(nowMs).toISOString();
+  const emptyAnnotationRetryEnabled = normalizeEmptyAnnotationRetryEnabled(options.emptyAnnotationRetryEnabled, true);
+  const emptyAnnotationRetryDays = normalizeEmptyAnnotationRetryDays(options.emptyAnnotationRetryDays, 7);
 
   let refreshedCount = 0;
   let pidgetsHits = 0;
@@ -93,17 +103,24 @@ export async function fastRefreshCompetitorArchivedPins(sql, competitorIdOrUsern
       Number(pidgetsSaves) >= 0
     );
     const meta = pin.metadata && typeof pin.metadata === 'object' ? pin.metadata : {};
-    const checkedMs = meta.deep_dna_checked_at ? Date.parse(String(meta.deep_dna_checked_at)) : NaN;
-    const hasFreshDeepDna = Number.isFinite(checkedMs) && checkedMs > 0 && (nowMs - checkedMs) >= 0 && (nowMs - checkedMs) < DEEP_DNA_COOLDOWN_MS;
+    const stage1Satisfied = isStage1AnnotationCheckSatisfied({
+      hasAnnotations: pin.has_annotations === true,
+      metadata: meta,
+      retryEnabled: emptyAnnotationRetryEnabled,
+      retryDays: emptyAnnotationRetryDays,
+      nowMs
+    });
     const needsDeepFields = Boolean(
       options.requireDeepFields === true ||
       !pin.created_at_pinterest ||
-      (pin.has_annotations === false && !hasFreshDeepDna)
+      !stage1Satisfied
     );
 
     let live = null;
     let usedFallback = false;
     let stampedDeepCheck = false;
+    let liveResourceAnns = [];
+    let confirmedDeleted = false;
     try {
       if (hasPidgetsMetrics && !needsDeepFields) {
         live = pidgetsPin;
@@ -111,8 +128,52 @@ export async function fastRefreshCompetitorArchivedPins(sql, competitorIdOrUsern
       } else {
         usedFallback = true;
         pinResourceFallbacks++;
-        live = await pinResourceFn(pid);
-        if (live && typeof live === 'object') stampedDeepCheck = true;
+        const rawResource = await pinResourceFn(pid, { returnEnvelope: true });
+        if (rawResource && typeof rawResource === 'object') {
+          if ('ok' in rawResource) {
+            const st = Number(rawResource.status || 0);
+            if (rawResource.rate_limited === true || st === 429) {
+              const rateErr = new Error(rawResource.error || 'Pinterest rate limit reached (HTTP 429).');
+              rateErr.status = 429;
+              throw rateErr;
+            }
+            if (rawResource.ok === false && (rawResource.confirmed_deleted === true || st === 404 || st === 410)) {
+              confirmedDeleted = true;
+            } else if (rawResource.ok === true && rawResource.pin && typeof rawResource.pin === 'object') {
+              live = rawResource.pin;
+              stampedDeepCheck = true;
+            }
+          } else {
+            const st = Number(rawResource.status || 0);
+            if (rawResource.is_deleted === true || rawResource.confirmed_deleted === true || st === 404 || st === 410) {
+              confirmedDeleted = true;
+            } else {
+              live = rawResource;
+              stampedDeepCheck = true;
+            }
+          }
+        }
+        if (confirmedDeleted) {
+          pinsToPersist.push({
+            pin_id: pid,
+            competitor_id: numericId || null,
+            creator_username: normUser,
+            save_count: null,
+            repin_count: null,
+            is_hydrated: Boolean(pin.is_hydrated),
+            is_deleted: true,
+            deleted_status: 'archived_404',
+            was_live_scraped: false,
+            metadata: { ...meta, is_deleted: true, deleted_status: 'archived_404', deleted_at: nowIso }
+          });
+          continue;
+        }
+        if (live) {
+          liveResourceAnns = sanitizeVisualAnnotations(
+            live.visual_annotations ?? live.annotations ?? live.tags,
+            { maxItems: MAX_VISUAL_ANNOTATION_TAGS }
+          );
+        }
         const liveSaves = live?.saves ?? live?.save_count;
         const liveHasValidSaves = Boolean(live && liveSaves != null && Number.isFinite(Number(liveSaves)) && Number(liveSaves) >= 0);
         if (!liveHasValidSaves && hasPidgetsMetrics) {
@@ -131,16 +192,27 @@ export async function fastRefreshCompetitorArchivedPins(sql, competitorIdOrUsern
         ? Number(rawFinalRepins)
         : null;
       if (live && finalSaves != null && Number.isFinite(Number(finalSaves)) && Number(finalSaves) >= 0) {
+        const finalAnns = liveResourceAnns.length > 0
+          ? liveResourceAnns
+          : sanitizeVisualAnnotations(live.visual_annotations ?? live.annotations ?? live.tags, { maxItems: MAX_VISUAL_ANNOTATION_TAGS });
+        const stage1Patch = buildStage1DeepDnaMetaPatch({
+          pinResourceChecked: stampedDeepCheck,
+          hadAnnotations: pin.has_annotations === true || finalAnns.length > 0,
+          prevDeepDnaCheckedAt: meta.deep_dna_checked_at || null,
+          prevEmptyAnnotationRetriedAt: meta.empty_annotation_retried_at || null,
+          nowIso
+        });
         const mergedMeta = {
           ...meta,
           ...(live.metadata && typeof live.metadata === 'object' ? live.metadata : {}),
-          ...(stampedDeepCheck ? { deep_dna_checked_at: nowIso } : {})
+          ...stage1Patch
         };
         pinsToPersist.push({
           ...live,
           pin_id: pid,
           competitor_id: numericId || null,
           creator_username: live.creator_username || normUser,
+          ...(finalAnns.length > 0 ? { visual_annotations: finalAnns } : {}),
           created_at_pinterest: live.created_at_pinterest || live.created_at || pin.created_at_pinterest || null,
           save_count: Number(finalSaves),
           has_explicit_saves: true,

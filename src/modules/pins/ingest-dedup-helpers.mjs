@@ -5,7 +5,7 @@
  * `keyword_serp_positions`, and `competitor_board_pins` (`< 130 LOC`).
  */
 
-import { buildRichPinMetadataPayload, isSyntheticGarbageTitle, sanitizeVisualAnnotations } from '../../domain/pin-intelligence.mjs';
+import { MAX_VISUAL_ANNOTATION_TAGS, buildRichPinMetadataPayload, isSyntheticGarbageTitle, sanitizeVisualAnnotations } from '../../domain/pin-intelligence.mjs';
 import { extractAuthenticPinTitle } from '../../domain/pin-title-engine.mjs';
 import { decodeHtmlEntities, toSafePrimitiveString, extractImageSignature, deriveIsLinkless, isOrganicLinklessDomain } from '../../domain/normalizers.mjs';
 import { UNHYDRATED_GRID_REPIN_RESOURCES, isTrueIdeaPin } from '../../core/pinterest/pin-formatter-helpers.mjs';
@@ -28,16 +28,21 @@ export function mergeDuplicateMasterRow(existing, p, ctx, h) {
   const isUnhydratedRepinSrc = Boolean(p._repin_unhydrated === true || UNHYDRATED_GRID_REPIN_RESOURCES.has(srcTag));
   let effRepins = p.has_explicit_repins !== undefined ? p.has_explicit_repins : (p.is_hydrated === false ? false : undefined);
   if (!isPidgetsRepin && isUnhydratedRepinSrc) effRepins = false;
-  const incomingSaves = h.parseStrictNonNegMetric(p.save_count ?? p.saves, effSaves);
-  const incomingRepins = h.parseStrictNonNegMetric(p.repin_count ?? p.repins, effRepins);
+  const incomingDeleted = typeof h.isConfirmedDeletedPin === 'function' ? h.isConfirmedDeletedPin(p, richMeta) : Boolean(p.is_deleted === true);
+  const existingDeleted = typeof h.isConfirmedDeletedPin === 'function' ? h.isConfirmedDeletedPin(existing, existing.metadata || {}) : Boolean(existing.metadata?.is_deleted === true);
+  const mergedDeleted = Boolean(incomingDeleted || existingDeleted);
+  const incomingSaves = incomingDeleted ? null : h.parseStrictNonNegMetric(p.save_count ?? p.saves, effSaves);
+  const incomingRepins = incomingDeleted ? null : h.parseStrictNonNegMetric(p.repin_count ?? p.repins, effRepins);
   const incomingExplicitRepins = Boolean(
     incomingRepins !== null && (incomingRepins > 0 || isPidgetsRepin || (!isUnhydratedRepinSrc && effRepins !== false))
   );
   const incomingCached = Boolean(p.from_hydration_cache === true || p.scrape_failed === true || p.fromCache === true);
-  const incomingWasLive = p.was_live_scraped !== undefined ? Boolean(p.was_live_scraped) : Boolean(!incomingCached && incomingSaves !== null);
+  const incomingWasLive = incomingDeleted
+    ? false
+    : (p.was_live_scraped !== undefined ? Boolean(p.was_live_scraped) && incomingSaves !== null : Boolean(!incomingCached && incomingSaves !== null));
 
-  if (incomingSaves !== null) existing.save_count = maxMetric(existing.save_count, incomingSaves);
-  if (incomingRepins !== null && (incomingRepins > 0 || incomingExplicitRepins)) {
+  if (!mergedDeleted && incomingSaves !== null) existing.save_count = maxMetric(existing.save_count, incomingSaves);
+  if (!mergedDeleted && incomingRepins !== null && (incomingRepins > 0 || incomingExplicitRepins)) {
     existing.repin_count = maxMetric(existing.repin_count, incomingRepins);
     existing.has_explicit_repins = Boolean(existing.has_explicit_repins || incomingExplicitRepins);
   }
@@ -59,9 +64,20 @@ export function mergeDuplicateMasterRow(existing, p, ctx, h) {
     if (parsedDk !== null) existing[dk] = maxMetric(existing[dk], parsedDk);
   }
 
-  existing.is_hydrated = Boolean(existing.is_hydrated || incomingSaves !== null || p.is_hydrated === true);
-  existing.was_live_scraped = Boolean(existing.was_live_scraped || incomingWasLive);
-  existing.is_cached_carryover = Boolean(existing.is_cached_carryover && incomingCached && !existing.was_live_scraped);
+  if (mergedDeleted) {
+    existing.save_count = null;
+    existing.repin_count = null;
+    existing.daily_save_velocity = null;
+    existing.daily_repin_velocity = null;
+    existing.delta_saves_24h = null;
+    existing.delta_repins_24h = null;
+    existing.was_live_scraped = false;
+    existing.is_cached_carryover = false;
+  } else {
+    existing.is_hydrated = Boolean(existing.is_hydrated || incomingSaves !== null || p.is_hydrated === true);
+    existing.was_live_scraped = Boolean(existing.was_live_scraped || incomingWasLive) && existing.save_count !== null;
+    existing.is_cached_carryover = Boolean(existing.is_cached_carryover && incomingCached && !existing.was_live_scraped);
+  }
 
   const incTitleInfo = extractAuthenticPinTitle({ ...p, pin_id: pid, destination_url: destUrl || existing.destination_url, metadata: richMeta });
   const existingTier = Number(existing.title_tier || 0);
@@ -93,7 +109,7 @@ export function mergeDuplicateMasterRow(existing, p, ctx, h) {
   const incColor = toSafePrimitiveString(p.dominant_color || p.dominantColor).trim();
   if ((!existing.dominant_color || existing.dominant_color === '#888888') && incColor) existing.dominant_color = incColor;
   const incAnns = h.extractVisualAnnotations(p);
-  if (incAnns.length > 0) existing.visual_annotations = sanitizeVisualAnnotations([...(Array.isArray(existing.visual_annotations) ? existing.visual_annotations : []), ...incAnns], { maxItems: 15 });
+  if (incAnns.length > 0) existing.visual_annotations = sanitizeVisualAnnotations([...(Array.isArray(existing.visual_annotations) ? existing.visual_annotations : []), ...incAnns], { maxItems: MAX_VISUAL_ANNOTATION_TAGS });
   if (!existing.created_at_pinterest && (p.created_at_pinterest || p.created_at)) existing.created_at_pinterest = h.safeParseIsoTimestamp(p.created_at_pinterest || p.created_at);
   const incSig = extractImageSignature(p, incImage) || extractImageSignature(richMeta);
   if (!existing.image_signature && incSig) existing.image_signature = incSig;
@@ -122,6 +138,11 @@ export function mergeDuplicateMasterRow(existing, p, ctx, h) {
   existing.is_video = Boolean(existing.is_video || p.is_video || richMeta.is_video);
   existing.metadata = {
     ...richMeta,
+    ...(mergedDeleted ? {
+      is_deleted: true,
+      deleted_status: 'archived_404',
+      deleted_at: h.safeParseIsoTimestamp(p.deleted_at || p.metadata?.deleted_at || richMeta.deleted_at || existing.metadata?.deleted_at) || new Date().toISOString()
+    } : {}),
     ...(Number(existing.title_tier || 0) > 0 ? { title_tier: Number(existing.title_tier) } : {})
   };
 }

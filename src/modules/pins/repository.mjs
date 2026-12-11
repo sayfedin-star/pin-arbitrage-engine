@@ -80,7 +80,7 @@ export async function ingestPinsBatch(sql, pins = [], accountUsernameOrOptions =
           cb.image_signature, NULLIF(TRIM(cb.seo_noindex_reason), ''),
           NULLIF(TRIM(cb.canonical_pin_id), ''), NULLIF(TRIM(cb.root_pin_id), ''), COALESCE(cb.root_age_verified, FALSE),
           cb.first_discovered_pillar, NOW(),
-          CASE WHEN cb.was_live_scraped = TRUE THEN NOW() ELSE NULL END,
+          CASE WHEN cb.was_live_scraped = TRUE AND COALESCE(cb.is_confirmed_deleted, FALSE) = FALSE THEN NOW() ELSE NULL END,
           NOW(), cb.metadata
         FROM computed_batch cb
         ORDER BY cb.pin_id ASC
@@ -316,6 +316,10 @@ export async function ingestPinsBatch(sql, pins = [], accountUsernameOrOptions =
               AND EXCLUDED.metadata->'annotations_with_links' IS DISTINCT FROM universal_master_pins.metadata->'annotations_with_links')
           OR (NULLIF(EXCLUDED.metadata->>'repin_backfill_checked_at', '') IS NOT NULL
               AND EXCLUDED.metadata->>'repin_backfill_checked_at' IS DISTINCT FROM universal_master_pins.metadata->>'repin_backfill_checked_at')
+          OR (COALESCE(EXCLUDED.metadata->>'is_deleted', 'false') = 'true'
+              AND COALESCE(universal_master_pins.metadata->>'is_deleted', 'false') <> 'true')
+          OR (NULLIF(EXCLUDED.metadata->>'deleted_status', '') IS NOT NULL
+              AND EXCLUDED.metadata->>'deleted_status' IS DISTINCT FROM universal_master_pins.metadata->>'deleted_status')
         RETURNING pin_id, (xmax = 0) AS is_insert
       ),
       ${buildUpsertDailyMetricsCteSql(tx)}

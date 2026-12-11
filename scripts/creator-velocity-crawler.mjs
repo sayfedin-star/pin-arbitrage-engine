@@ -59,8 +59,10 @@ import {
   runPhase2TrackedPinsHydration,
   runSingleAccountSwarm
 } from './lib/creator-velocity-phase2.mjs';
+import { parseTargetAccountsCsv } from './lib/creator-fleet-helpers.mjs';
 import {
   resolveAssignedAccountIds,
+  resolveAllBatchAccountIds,
   runMultiAccountBatchWorker
 } from './lib/creator-velocity-worker-slices.mjs';
 
@@ -84,6 +86,7 @@ function parseWorkerRuntimeEnv(env = process.env) {
   const hasExplicitAccountIdsEnv = env.ACCOUNT_IDS !== undefined;
   const hasExplicitAllAccountIdsEnv = env.ALL_ACCOUNT_IDS !== undefined;
   const targetAccountInput = normalizePinterestUsername(env.TARGET_ACCOUNT || '');
+  const targetAccountsInput = parseTargetAccountsCsv(env.TARGET_ACCOUNT || '');
   const accountIdInput = env.ACCOUNT_ID ? parseInt(env.ACCOUNT_ID, 10) : null;
   const accountIdsInput = String(env.ACCOUNT_IDS || '')
     .split(',')
@@ -121,7 +124,7 @@ function parseWorkerRuntimeEnv(env = process.env) {
 
   return {
     mode, workerIndex, workerTotal, hasExplicitAccountIdsEnv, hasExplicitAllAccountIdsEnv,
-    targetAccountInput, accountIdInput, accountIdsInput, allAccountIdsInput, workspaceIdInput,
+    targetAccountInput, targetAccountsInput, accountIdInput, accountIdsInput, allAccountIdsInput, workspaceIdInput,
     folderIdInput, crawlMode, maxPages, personalBoardsOnly, targetBoardsInput, stepSummaryPath,
     phase2MaxPins, phase2MaxDeepFallback, phase2FreshHours
   };
@@ -147,20 +150,24 @@ async function run({ sql: dbSql, signal = null, env = process.env } = {}) {
   }
   if (cfg.mode === 'multi_account_batch') {
     const myAccountIds = await resolveAssignedAccountIds(dbSql, cfg);
-    const myAccounts = myAccountIds.length > 0
+    const allBatchAccountIds = await resolveAllBatchAccountIds(dbSql, cfg, myAccountIds);
+    const idsToLoad = allBatchAccountIds.length > 0 ? allBatchAccountIds : myAccountIds;
+    const allBatchAccounts = idsToLoad.length > 0
       ? await dbSql`
           SELECT id, username, display_name, avatar_url, bio, website_url, monthly_reach, profile_views,
                  total_pins, total_boards, follower_count, following_count, metadata
           FROM competitor_profiles
-          WHERE id = ANY(${myAccountIds}::int[])
-          ORDER BY array_position(${myAccountIds}::int[], id);
+          WHERE id = ANY(${idsToLoad}::int[])
+          ORDER BY array_position(${idsToLoad}::int[], id);
         `
       : [];
-    const batchRes = await runMultiAccountBatchWorker(dbSql, myAccounts, cfg, { env, signal });
-    console.log(`\n✅ Multi-Account Batch Worker #${cfg.workerIndex + 1}/${cfg.workerTotal} Complete: processed=${batchRes.accountsProcessed}/${batchRes.accountsAssigned}, boards=${batchRes.boardsCrawled}, stamped=${batchRes.stampedCount}.`);
+    const myIdSet = new Set(myAccountIds);
+    const myAccounts = allBatchAccounts.filter((acc) => myIdSet.has(Number(acc.id)));
+    const batchRes = await runMultiAccountBatchWorker(dbSql, myAccounts, { ...cfg, allBatchAccounts }, { env, signal });
+    console.log(`\n✅ Multi-Account Batch Worker #${cfg.workerIndex + 1}/${cfg.workerTotal} Complete: processed=${batchRes.accountsProcessed}/${batchRes.accountsAssigned}, boards=${batchRes.boardsCrawled}, phase2=${batchRes.phase2RefreshedCount || 0}, stamped=${batchRes.stampedCount}.`);
     if (cfg.stepSummaryPath) {
       try {
-        fs.appendFileSync(cfg.stepSummaryPath, `### 🐝 Multi-Account Batch Worker #${cfg.workerIndex + 1}/${cfg.workerTotal} Summary\n\n- **Assigned Creators Processed**: **${batchRes.accountsProcessed}/${batchRes.accountsAssigned}** (Mode: \`${cfg.crawlMode}\`)\n- **Boards Crawled**: **${batchRes.boardsCrawled}** | **Watchlist Sweeps Stamped**: **${batchRes.stampedCount}**\n\n`, 'utf8');
+        fs.appendFileSync(cfg.stepSummaryPath, `### 🐝 Multi-Account Batch Worker #${cfg.workerIndex + 1}/${cfg.workerTotal} Summary\n\n- **Assigned Creators Processed**: **${batchRes.accountsProcessed}/${batchRes.accountsAssigned}** (Mode: \`${cfg.crawlMode}\`)\n- **Boards Crawled**: **${batchRes.boardsCrawled}** | **Phase-2 Pins Refreshed**: **${batchRes.phase2RefreshedCount || 0}** | **Watchlist Sweeps Stamped**: **${batchRes.stampedCount}**\n\n`, 'utf8');
       } catch (_) {}
     }
     return batchRes;

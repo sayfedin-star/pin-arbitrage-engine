@@ -7,6 +7,7 @@
 
 import { parseStrictFiniteNumber as toFiniteNumOrNull } from '../lib/validators.mjs';
 import { toSafePrimitiveString } from './normalizers.mjs';
+import { MAX_VISUAL_ANNOTATION_TAGS } from './pin-intelligence-titles.mjs';
 
 const isForbiddenKey = (k) => k === '__proto__' || k === 'constructor' || k === 'prototype';
 
@@ -51,7 +52,7 @@ export function slimVisualObjects(list) {
     if (seen.has(key)) continue;
     seen.add(key);
     out.push({ label: label.slice(0, 80) });
-    if (out.length >= 15) break;
+    if (out.length >= MAX_VISUAL_ANNOTATION_TAGS) break;
   }
   return out.length > 0 ? out : null;
 }
@@ -69,7 +70,7 @@ export function slimAnnotationsWithLinks(list) {
     const url = toSafePrimitiveString(item.url).trim();
     if (url) entry.url = url.slice(0, 240);
     out.push(entry);
-    if (out.length >= 15) break;
+    if (out.length >= MAX_VISUAL_ANNOTATION_TAGS) break;
   }
   return out.length > 0 ? out : null;
 }
@@ -89,7 +90,7 @@ export function slimSeoRelatedInterests(list) {
       if (url) entry.url = url.slice(0, 240);
       out.push(entry);
     }
-    if (out.length >= 15) break;
+    if (out.length >= MAX_VISUAL_ANNOTATION_TAGS) break;
   }
   return out.length > 0 ? out : null;
 }

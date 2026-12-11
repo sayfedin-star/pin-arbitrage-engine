@@ -1,8 +1,8 @@
 /**
  * scripts/lib/creator-velocity-velocity.mjs
  *
- * Freshness predicates, 10-minute Pidgets dedup guards, 14-day deep DNA
- * cooldowns, and normalized 24h velocity calculation for Creator Fleet.
+ * Freshness predicates, 10-minute Pidgets dedup guards, UTC calendar-day gates,
+ * 7-day empty-annotation cooldowns, and normalized 24h velocity calculation for Creator Fleet.
  */
 
 import { calculateDailyVelocity } from '../../src/lib/math.mjs';
@@ -50,17 +50,35 @@ export function buildCreatorPhase2FreshnessClause(sqlTag, options = {}) {
       )`
     : sqlTag`(COALESCE(p.metadata->>'deep_dna_checked_at', '') ~ '^\\d{4}-\\d{2}-\\d{2}T')`;
   return sqlTag`(
-    p.last_scraped_at IS NULL
-    OR p.last_scraped_at < NOW() - MAKE_INTERVAL(hours => ${deepFreshnessHours})
-    OR (
-      p.created_at_pinterest IS NOT NULL
-      AND (
-        (jsonb_typeof(p.visual_annotations) = 'array' AND jsonb_array_length(p.visual_annotations) > 0)
-        OR ${emptyAnnSatisfiedClause}
+    COALESCE(p.metadata->>'is_deleted', 'false') <> 'true'
+    AND COALESCE(p.metadata->>'deleted_status', '') <> 'archived_404'
+    AND (
+      p.last_scraped_at IS NULL
+      OR (p.last_scraped_at AT TIME ZONE 'UTC')::date < (NOW() AT TIME ZONE 'UTC')::date
+      OR p.last_scraped_at < NOW() - MAKE_INTERVAL(hours => ${deepFreshnessHours})
+      OR (
+        p.created_at_pinterest IS NOT NULL
+        AND (
+          (jsonb_typeof(p.visual_annotations) = 'array' AND jsonb_array_length(p.visual_annotations) > 0)
+          OR ${emptyAnnSatisfiedClause}
+        )
+        AND p.last_scraped_at < NOW() - MAKE_INTERVAL(mins => ${pidgetsDedupMinutes})
       )
-      AND p.last_scraped_at < NOW() - MAKE_INTERVAL(mins => ${pidgetsDedupMinutes})
     )
   )`;
+}
+
+export function isSameUtcCalendarDay(tsRaw, nowMs = Date.now()) {
+  if (!tsRaw) return false;
+  const tsMs = tsRaw instanceof Date ? tsRaw.getTime() : Date.parse(String(tsRaw));
+  if (!Number.isFinite(tsMs) || tsMs <= 0) return false;
+  const d1 = new Date(tsMs);
+  const d2 = new Date(nowMs);
+  return (
+    d1.getUTCFullYear() === d2.getUTCFullYear() &&
+    d1.getUTCMonth() === d2.getUTCMonth() &&
+    d1.getUTCDate() === d2.getUTCDate()
+  );
 }
 
 export function isWithinCreatorPidgetsDedupWindow(lastScrapedAt, nowMs = Date.now(), windowMs = CREATOR_PIDGETS_DEDUP_WINDOW_MS) {

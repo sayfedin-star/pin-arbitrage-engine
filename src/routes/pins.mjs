@@ -12,6 +12,7 @@
 import { fetchUniversalPinDossier } from '../modules/pins/dossier-reader.mjs';
 import { resolvePinterestShortlink } from '../core/pinterest/index.mjs';
 import { sanitizeHttpUrl } from '../domain/wire-sanitizer.mjs';
+import { MAX_VISUAL_ANNOTATION_TAGS } from '../domain/pin-intelligence.mjs';
 import { fetchPinAnnotationsIntel } from '../modules/pins/annotations-intel.mjs';
 import { assertPinVisibleWithAnchor } from '../modules/workspaces/ownership-sql.mjs';
 import { parseStrictPositiveInt } from '../modules/workspaces/entity-lifecycle.mjs';
@@ -87,7 +88,7 @@ export async function pinsRoutesPlugin(app) {
         workspaceId: effectiveWid,
         force,
         concurrency: 4,
-        maxItems: 15,
+        maxItems: MAX_VISUAL_ANNOTATION_TAGS,
         overallTimeoutMs: 10500,
         perRequestTimeoutMs: 3500,
         env,

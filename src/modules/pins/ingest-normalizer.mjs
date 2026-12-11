@@ -33,6 +33,7 @@ import {
   resolveExternalCleanDomain,
   extractCanonicalUmpFields,
   resolveReactionCount,
+  isConfirmedDeletedPin,
   extractVisualAnnotations
 } from './ingest-normalizer-fields.mjs';
 
@@ -46,6 +47,7 @@ const DEDUP_HELPERS = {
   parseStrictBigIntMetric,
   resolveReactionCount,
   cleanHandle,
+  isConfirmedDeletedPin,
   extractVisualAnnotations
 };
 
@@ -119,13 +121,16 @@ export function prepareBatchIngestionPayload(pins = [], accountUsernameOrOptions
       const isUnhydratedRepinSrc = Boolean(p._repin_unhydrated === true || UNHYDRATED_GRID_REPIN_RESOURCES.has(srcTag));
       let effExplicitRepins = p.has_explicit_repins !== undefined ? p.has_explicit_repins : (p.is_hydrated === false ? false : undefined);
       if (!isPidgetsRepin && isUnhydratedRepinSrc) effExplicitRepins = false;
-      const saveCount = parseStrictNonNegMetric(p.save_count ?? p.saves, effExplicitSaves);
+      const isDeleted = isConfirmedDeletedPin(p, richMeta);
+      const rawSaveCount = parseStrictNonNegMetric(p.save_count ?? p.saves, effExplicitSaves);
+      const saveCount = isDeleted ? null : rawSaveCount;
       const isUnhydratedSaves = saveCount === null;
-      const repinCount = parseStrictNonNegMetric(p.repin_count ?? p.repins, effExplicitRepins);
+      const rawRepinCount = parseStrictNonNegMetric(p.repin_count ?? p.repins, effExplicitRepins);
+      const repinCount = isDeleted ? null : rawRepinCount;
       const hasExplicitRepins = Boolean(
         repinCount !== null && (repinCount > 0 || isPidgetsRepin || (!isUnhydratedRepinSrc && effExplicitRepins !== false))
       );
-      const isHydrated = Boolean(p.is_hydrated === true || (saveCount !== null && Number.isFinite(saveCount)));
+      const isHydrated = isDeleted ? Boolean(p.is_hydrated === true) : Boolean(p.is_hydrated === true || (saveCount !== null && Number.isFinite(saveCount)));
       const velNum = parseStrictFiniteMetric(p.velocity);
       const rawCreatorHandle = cleanHandle(p.creator_username || p.account_username || cleanAccount);
       const creatorUsername = canon.is_repin
@@ -133,9 +138,11 @@ export function prepareBatchIngestionPayload(pins = [], accountUsernameOrOptions
         : rawCreatorHandle;
       const resolvedPinnerUsername = canon.pinner_username || (canon.is_repin ? rawCreatorHandle : null);
       const isCachedCarryover = Boolean(p.from_hydration_cache === true || p.scrape_failed === true || p.fromCache === true);
-      const wasLiveScraped = p.was_live_scraped !== undefined
-        ? Boolean(p.was_live_scraped)
-        : Boolean(!isCachedCarryover && !isUnhydratedSaves);
+      const wasLiveScraped = isDeleted
+        ? false
+        : (p.was_live_scraped !== undefined
+          ? Boolean(p.was_live_scraped) && !isUnhydratedSaves
+          : Boolean(!isCachedCarryover && !isUnhydratedSaves));
       const rawColor = toSafePrimitiveString(p.dominant_color || p.dominantColor).trim();
       const titleInfo = extractAuthenticPinTitle({
         ...p,
@@ -158,6 +165,11 @@ export function prepareBatchIngestionPayload(pins = [], accountUsernameOrOptions
         ...richMeta,
         ...(p.deep_dna_checked_at && !richMeta.deep_dna_checked_at ? { deep_dna_checked_at: p.deep_dna_checked_at } : {}),
         ...(p.empty_annotation_retried_at && !richMeta.empty_annotation_retried_at ? { empty_annotation_retried_at: p.empty_annotation_retried_at } : {}),
+        ...(isDeleted ? {
+          is_deleted: true,
+          deleted_status: 'archived_404',
+          deleted_at: safeParseIsoTimestamp(p.deleted_at || p.metadata?.deleted_at || richMeta.deleted_at) || new Date().toISOString()
+        } : {}),
         ...(titleInfo.title_tier > 0 ? { title_tier: titleInfo.title_tier } : {}),
         ...(titleInfo.auto_alt_text && !richMeta.auto_alt_text ? { auto_alt_text: titleInfo.auto_alt_text } : {}),
         ...(resolvedCreationMethod !== rawCanonMethod ? { creation_method: resolvedCreationMethod, method: resolvedCreationMethod } : {}),
@@ -190,12 +202,14 @@ export function prepareBatchIngestionPayload(pins = [], accountUsernameOrOptions
         share_count: parseStrictNonNegMetric(p.share_count ?? p.shares),
         reaction_count: resolveReactionCount(p, richMeta),
         is_hydrated: isHydrated,
-        daily_save_velocity: (saveCount !== null && parseStrictFiniteMetric(p.daily_save_velocity) !== null)
-          ? parseStrictFiniteMetric(p.daily_save_velocity)
-          : ((saveCount !== null && velNum !== null && velNum > 0) ? velNum : null),
-        daily_repin_velocity: repinCount !== null ? parseStrictFiniteMetric(p.daily_repin_velocity) : null,
-        delta_saves_24h: parseStrictBigIntMetric(p.delta_saves_24h, { nonNegative: true }),
-        delta_repins_24h: parseStrictBigIntMetric(p.delta_repins_24h, { nonNegative: true }),
+        daily_save_velocity: isDeleted
+          ? null
+          : ((saveCount !== null && parseStrictFiniteMetric(p.daily_save_velocity) !== null)
+            ? parseStrictFiniteMetric(p.daily_save_velocity)
+            : ((saveCount !== null && velNum !== null && velNum > 0) ? velNum : null)),
+        daily_repin_velocity: isDeleted ? null : (repinCount !== null ? parseStrictFiniteMetric(p.daily_repin_velocity) : null),
+        delta_saves_24h: isDeleted ? null : parseStrictBigIntMetric(p.delta_saves_24h, { nonNegative: true }),
+        delta_repins_24h: isDeleted ? null : parseStrictBigIntMetric(p.delta_repins_24h, { nonNegative: true }),
         gains_5d: parseStrictBigIntMetric(p.gains_5d),
         gains_7d: parseStrictBigIntMetric(p.gains_7d),
         gains_10d: parseStrictBigIntMetric(p.gains_10d),

@@ -148,10 +148,11 @@ export async function deletePinSnapshotByTarget({
         const intraArr = Array.isArray(umpRow?.metadata?.intraday_snapshots)
           ? umpRow.metadata.intraday_snapshots.filter((x) => x && String(x.snapshot_date || '').slice(0, 10) === dateCandidate)
           : [];
+        const validSaveIntra = intraArr.filter((x) => toNullableNonNegNum(x.save_count) !== null);
 
-        if (intraArr.length > 0) {
-          intraArr.sort((a, b) => String(b.recorded_at || '').localeCompare(String(a.recorded_at || '')));
-          const promoted = intraArr[0];
+        if (validSaveIntra.length > 0) {
+          validSaveIntra.sort((a, b) => String(b.recorded_at || '').localeCompare(String(a.recorded_at || '')));
+          const promoted = validSaveIntra[0];
           const promotedId = String(promoted.id || '').trim();
           const promoSaves = toNullableNonNegNum(promoted.save_count);
           const promoRepins = toNullableNonNegNum(promoted.repin_count);
@@ -162,7 +163,7 @@ export async function deletePinSnapshotByTarget({
           await tx`
             UPDATE pins_daily_metrics
             SET
-              save_count = ${promoSaves},
+              save_count = COALESCE(${promoSaves}, save_count),
               repin_count = ${promoRepins},
               comment_count = ${promoComments},
               share_count = ${promoShares},
@@ -189,6 +190,24 @@ export async function deletePinSnapshotByTarget({
           }
           await reconcilePinMetricsAfterSnapshotDelete({ sql: tx, pinId });
         } else {
+          if (intraArr.length > 0) {
+            await tx`
+              UPDATE universal_master_pins
+              SET metadata = jsonb_set(
+                COALESCE(metadata, '{}'::jsonb),
+                '{intraday_snapshots}',
+                COALESCE((
+                  SELECT jsonb_agg(elem)
+                  FROM jsonb_array_elements(
+                    CASE WHEN jsonb_typeof(metadata->'intraday_snapshots') = 'array' THEN metadata->'intraday_snapshots' ELSE '[]'::jsonb END
+                  ) AS elem
+                  WHERE LEFT(COALESCE(elem->>'snapshot_date', ''), 10) <> ${dateCandidate}
+                ), '[]'::jsonb)
+              ),
+              updated_at = NOW()
+              WHERE pin_id = ${pinId};
+            `;
+          }
           if (typeof deleteDailyMetricsRow === 'function') {
             await deleteDailyMetricsRow(tx);
           } else {

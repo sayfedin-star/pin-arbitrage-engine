@@ -8,6 +8,7 @@
 import { parseJsonObject } from '../../utils.mjs';
 import { slugifyInterestTerm } from '../keywords/trends-service.mjs';
 import { decodeHtmlEntities } from '../../domain/normalizers.mjs';
+import { MAX_VISUAL_ANNOTATION_TAGS } from '../../domain/pin-intelligence.mjs';
 import { sanitizeDestinationUrl } from '../../core/pinterest/pin-metrics.mjs';
 import { isCleanAnnotationName, extractIdeaIdFromUrl } from '../../core/pinterest/pin-formatter-annotations.mjs';
 
@@ -22,7 +23,7 @@ function stripAsciiControlChars(str) {
   return out;
 }
 
-export const MAX_ANNOTATIONS_CAP = 15;
+export const MAX_ANNOTATIONS_CAP = MAX_VISUAL_ANNOTATION_TAGS;
 
 function safeDecodeUriSegment(raw) {
   const str = String(raw || '').trim();

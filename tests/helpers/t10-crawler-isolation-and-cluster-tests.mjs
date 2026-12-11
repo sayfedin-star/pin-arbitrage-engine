@@ -2,7 +2,7 @@
  * tests/helpers/t10-crawler-isolation-and-cluster-tests.mjs
  *
  * Extracted behavioral tests for Suite 10 Part 2:
- * Keyword crawler WS2+ cookie isolation & 429 non-tombstoning, structural DNA 14-day cooldown,
+ * Keyword crawler WS2+ cookie isolation & 429 non-tombstoning, structural DNA 7-day cooldown,
  * creator watchlist context, cluster-intelligence rules/403/fallback caps, and HALF_OPEN recovery.
  */
 
@@ -114,7 +114,7 @@ export async function runKeywordCrawlerIsolationAnd429Tests() {
 }
 
 export function runStructuralDnaCooldownTests() {
-  assert.equal(DEEP_DNA_RECHECK_WINDOW_MS, 14 * 24 * 60 * 60 * 1000);
+  assert.equal(DEEP_DNA_RECHECK_WINDOW_MS, 7 * 24 * 60 * 60 * 1000);
   const nowMs = Date.parse('2026-11-20T12:00:00Z');
 
   // Pin with created_at_pinterest + visual_annotations and NO image_signature must pass
@@ -130,7 +130,7 @@ export function runStructuralDnaCooldownTests() {
     'hasCompleteStructuralDna must NOT require image_signature when annotations + created_at exist'
   );
 
-  // Legitimately annotationless pin with fresh (<14d) metadata.deep_dna_checked_at and NO image_signature must pass
+  // Legitimately annotationless pin with fresh (<7d) metadata.deep_dna_checked_at and NO image_signature must pass
   assert.equal(
     hasCompleteStructuralDna({
       pin_id: '77700011122234',
@@ -142,10 +142,10 @@ export function runStructuralDnaCooldownTests() {
       }
     }, nowMs),
     true,
-    'Annotationless pin within 14-day metadata.deep_dna_checked_at cooldown must pass'
+    'Annotationless pin within 7-day metadata.deep_dna_checked_at cooldown must pass'
   );
 
-  // Annotationless pin with stale (>=14d) metadata.deep_dna_checked_at must re-check
+  // Annotationless pin with stale (>=7d) metadata.deep_dna_checked_at must re-check
   assert.equal(
     hasCompleteStructuralDna({
       pin_id: '77700011122235',
@@ -157,7 +157,7 @@ export function runStructuralDnaCooldownTests() {
       }
     }, nowMs),
     false,
-    'Annotationless pin past 14-day cooldown must return false'
+    'Annotationless pin past 7-day cooldown must return false'
   );
 
   // Annotationless pin with no deep_dna_checked_at, unhydrated stub, or missing created_at must return false

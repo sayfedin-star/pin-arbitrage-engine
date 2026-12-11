@@ -10,7 +10,7 @@
 
 import { jsonbParam } from '../../db/client.mjs';
 import { fetchPinFromPinResource } from '../../core/pinterest/index.mjs';
-import { sanitizeVisualAnnotations } from '../../domain/pin-intelligence.mjs';
+import { MAX_VISUAL_ANNOTATION_TAGS, sanitizeVisualAnnotations } from '../../domain/pin-intelligence.mjs';
 import { buildStage1DeepDnaMetaPatch } from '../workspaces/settings-helpers.mjs';
 import { invalidateWorkspaceCaches } from '../../lib/cache-registry.mjs';
 
@@ -25,7 +25,7 @@ function extractCleanLinkedAnnotations(pin) {
       url: typeof a?.url === 'string' && a.url.trim() ? a.url.trim() : null
     }))
     .filter((a) => a.name.length >= 2 && !/^\[object\s+object\]$/i.test(a.name))
-    .slice(0, 15);
+    .slice(0, MAX_VISUAL_ANNOTATION_TAGS);
 }
 
 function extractCleanVisualAnnotations(pin) {
@@ -34,10 +34,10 @@ function extractCleanVisualAnnotations(pin) {
     : (Array.isArray(pin?.visual_annotations) && pin.visual_annotations.length > 0
       ? pin.visual_annotations
       : pin?.annotations);
-  const mapped = sanitizeVisualAnnotations(primary, { maxItems: 15 });
+  const mapped = sanitizeVisualAnnotations(primary, { maxItems: MAX_VISUAL_ANNOTATION_TAGS });
   return mapped.length > 0
     ? mapped
-    : sanitizeVisualAnnotations(pin?.visual_style_tags, { maxItems: 15 });
+    : sanitizeVisualAnnotations(pin?.visual_style_tags, { maxItems: MAX_VISUAL_ANNOTATION_TAGS });
 }
 
 /**

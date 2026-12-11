@@ -31,6 +31,18 @@ export function buildPinIngestVelocityCtesSql(tx, rows) {
       evaluated_batch AS (
         SELECT
           rb.*,
+          (
+            COALESCE(rb.metadata->>'is_deleted', 'false') = 'true'
+            OR COALESCE(rb.metadata->>'deleted_status', '') = 'archived_404'
+            OR COALESCE(rb.metadata->>'status', '') = 'archived_404'
+            OR (
+              rb.was_live_scraped = FALSE
+              AND (
+                COALESCE(ump_prev.metadata->>'is_deleted', 'false') = 'true'
+                OR COALESCE(ump_prev.metadata->>'deleted_status', '') = 'archived_404'
+              )
+            )
+          ) AS is_confirmed_deleted,
           COALESCE(prev.save_count, prev_s.save_count) AS prev_save_count,
           COALESCE(prev.repin_count, prev_s.repin_count) AS prev_save_row_repin_count,
           prev.is_hydrated AS prev_is_hydrated,
@@ -113,7 +125,7 @@ export function buildPinIngestVelocityCtesSql(tx, rows) {
       computed_batch AS (
         SELECT eb.*,
           CASE
-            WHEN eb.was_live_scraped = FALSE OR COALESCE(eb.is_cached_carryover, FALSE) = TRUE THEN NULL::double precision
+            WHEN eb.is_confirmed_deleted = TRUE OR eb.was_live_scraped = FALSE OR COALESCE(eb.is_cached_carryover, FALSE) = TRUE THEN NULL::double precision
             WHEN eb.save_count IS NULL THEN NULL
             WHEN eb.save_count = 10000001 OR (eb.prev_save_count = 10000001 AND eb.save_count > 10000001) THEN 0::double precision
             WHEN eb.is_unhydrated_baseline OR eb.is_save_jump THEN 0::double precision
@@ -125,7 +137,7 @@ export function buildPinIngestVelocityCtesSql(tx, rows) {
             ELSE NULL::double precision
           END AS effective_save_velocity,
           CASE
-            WHEN eb.was_live_scraped = FALSE OR COALESCE(eb.is_cached_carryover, FALSE) = TRUE THEN NULL::double precision
+            WHEN eb.is_confirmed_deleted = TRUE OR eb.was_live_scraped = FALSE OR COALESCE(eb.is_cached_carryover, FALSE) = TRUE THEN NULL::double precision
             WHEN eb.safe_repin_count IS NULL THEN NULL
             WHEN eb.safe_repin_count = 10000001 OR (eb.prev_repin_count = 10000001 AND eb.safe_repin_count > 10000001) THEN 0::double precision
             WHEN eb.is_repin_unhydrated_baseline OR eb.is_repin_jump THEN 0::double precision
@@ -137,7 +149,7 @@ export function buildPinIngestVelocityCtesSql(tx, rows) {
             ELSE NULL::double precision
           END AS effective_repin_velocity,
           CASE
-            WHEN eb.was_live_scraped = FALSE OR COALESCE(eb.is_cached_carryover, FALSE) = TRUE THEN NULL::bigint
+            WHEN eb.is_confirmed_deleted = TRUE OR eb.was_live_scraped = FALSE OR COALESCE(eb.is_cached_carryover, FALSE) = TRUE THEN NULL::bigint
             WHEN eb.save_count IS NULL OR eb.is_unhydrated_baseline THEN NULL::bigint
             WHEN eb.save_count = 10000001 OR (eb.prev_save_count = 10000001 AND eb.save_count > 10000001) THEN 0::bigint
             WHEN eb.is_save_jump THEN 0::bigint
@@ -150,7 +162,7 @@ export function buildPinIngestVelocityCtesSql(tx, rows) {
             ELSE NULL::bigint
           END AS true_delta_saves_24h,
           CASE
-            WHEN eb.was_live_scraped = FALSE OR COALESCE(eb.is_cached_carryover, FALSE) = TRUE THEN NULL::bigint
+            WHEN eb.is_confirmed_deleted = TRUE OR eb.was_live_scraped = FALSE OR COALESCE(eb.is_cached_carryover, FALSE) = TRUE THEN NULL::bigint
             WHEN eb.safe_repin_count IS NULL OR eb.is_repin_unhydrated_baseline THEN NULL::bigint
             WHEN eb.safe_repin_count = 10000001 OR (eb.prev_repin_count = 10000001 AND eb.safe_repin_count > 10000001) THEN 0::bigint
             WHEN eb.is_repin_jump THEN 0::bigint
@@ -177,10 +189,14 @@ export function buildUpsertDailyMetricsCteSql(tx) {
           cb.save_count, cb.safe_repin_count, cb.comment_count, cb.share_count, cb.reaction_count,
           cb.effective_save_velocity, cb.effective_repin_velocity, NOW()
         FROM computed_batch cb
-        WHERE (cb.save_count IS NOT NULL OR cb.safe_repin_count IS NOT NULL)
+        WHERE cb.save_count IS NOT NULL
+          AND COALESCE(cb.is_confirmed_deleted, FALSE) = FALSE
+          AND COALESCE(cb.metadata->>'is_deleted', 'false') <> 'true'
+          AND COALESCE(cb.metadata->>'deleted_status', '') <> 'archived_404'
+          AND COALESCE(cb.metadata->>'status', '') <> 'archived_404'
           AND (
             (cb.was_live_scraped = TRUE AND COALESCE(cb.is_cached_carryover, FALSE) = FALSE)
-            OR (cb.save_count IS NOT NULL AND cb.prev_recorded_date IS NULL
+            OR (cb.prev_recorded_date IS NULL
                 AND NOT EXISTS (SELECT 1 FROM pins_daily_metrics pdm_ex WHERE pdm_ex.pin_id = cb.pin_id))
           )
         ORDER BY cb.pin_id ASC

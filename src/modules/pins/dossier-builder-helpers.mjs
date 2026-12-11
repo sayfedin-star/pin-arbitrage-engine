@@ -6,6 +6,7 @@
  */
 
 import { normalizePinterestUsername, toSafePrimitiveString } from '../../domain/normalizers.mjs';
+import { MAX_VISUAL_ANNOTATION_TAGS } from '../../domain/pin-intelligence.mjs';
 import { isTrueIdeaPin, hasValidVideoSignal } from '../../domain/pin-format.mjs';
 import {
   decodeWireTextOnce,
@@ -160,7 +161,7 @@ export function resolveDossierMasterAndSerp({ pin, serpRows, newbornContextRow, 
   const finalVisualAnnotations = Array.from(unionSet)
     .map((t) => toSafePrimitiveString(t).trim())
     .filter((t) => t.length >= 2 && !/^not[\s-_]?given$/i.test(t))
-    .slice(0, 15);
+    .slice(0, MAX_VISUAL_ANNOTATION_TAGS);
 
   return {
     masterRecord,

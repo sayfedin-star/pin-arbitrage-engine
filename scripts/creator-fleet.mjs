@@ -13,6 +13,7 @@
 
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
+import { parseTargetBoardsTokens } from '../src/domain/board-matcher.mjs';
 import { isCreatorFolderMetadataPaused } from '../src/lib/sql-guards.mjs';
 import { redactSecrets } from '../src/http/security-and-response.mjs';
 import { pruneDeadZeroOneCreators } from '../src/modules/creators/competitors-crud.mjs';
@@ -33,6 +34,27 @@ import { isSweepAllCreatorTarget, runCreatorFleetConsolidate } from './lib/creat
 export { runCreatorFleetConsolidate };
 
 export const VALID_CREATOR_FLEET_STAGES = Object.freeze(['dispatch', 'consolidate']);
+const COMPACT_MATRIX_ITEM_THRESHOLD = 40;
+const COMPACT_MATRIX_BYTE_THRESHOLD = 220 * 1024;
+const GHA_MATRIX_HARD_LIMIT_BYTES = 256 * 1024;
+
+async function queryBatchWorkloadCount(sql, competitorIds, { workspaceId = null } = {}) {
+  if (!Array.isArray(competitorIds) || competitorIds.length === 0) return 0;
+  const [row] = await sql`
+    SELECT (
+      (SELECT COUNT(DISTINCT wctp.pin_id)::int
+       FROM public.workspace_creator_tracked_pins wctp
+       WHERE wctp.is_active = TRUE
+         AND wctp.competitor_id = ANY(${competitorIds}::int[])
+         AND (${workspaceId}::int IS NULL OR wctp.workspace_id = ${workspaceId}))
+      +
+      (SELECT COALESCE(SUM(GREATEST(COALESCE(cb.pin_count, 0), 1)), 0)::int
+       FROM public.competitor_boards cb
+       WHERE cb.competitor_id = ANY(${competitorIds}::int[]))
+    )::int AS workload_count;
+  `;
+  return Math.max(0, Number(row?.workload_count || 0));
+}
 
 /**
  * Parses and validates `--stage=dispatch|consolidate` CLI arguments.
@@ -144,9 +166,11 @@ export async function runCreatorFleetDispatch({
   }
 
   let telemetryCounts = { activeTrackedPinsCount: 0, activeWatchlistCreators: 0, pausedWatchlistCreators: 0, fullSweepDueCreators: 0 };
+  const targetBoardTokens = parseTargetBoardsTokens(targetBoards);
+  const exceedsBoardCompactThreshold = targetBoardTokens.length > COMPACT_MATRIX_ITEM_THRESHOLD;
   const baseTask = {
     personal_boards_only: personalBoardsOnly,
-    target_boards: ciRedact ? '' : targetBoards,
+    target_boards: (ciRedact || exceedsBoardCompactThreshold) ? '' : targetBoards,
     folder_id: folderId !== null ? String(folderId) : '',
     workspace_id: workspaceId !== null ? String(workspaceId) : 'all'
   };
@@ -180,14 +204,14 @@ export async function runCreatorFleetDispatch({
       };
     } else {
       const maxPages = isPulseOnlyDispatch ? 1 : (validatedMaxPages ?? 3);
-      const estimatedCreatorPinBudget = activeProfiles.length * (maxPages * 25);
-      const effectivePinWorkload = counts.activeTrackedPinsCount + estimatedCreatorPinBudget;
+      const estimatedCreatorPinBudget = isPulseOnlyDispatch ? 0 : (activeProfiles.length * (maxPages * 25));
+      const effectivePinWorkload = isPulseOnlyDispatch ? 0 : (counts.activeTrackedPinsCount + estimatedCreatorPinBudget);
       const WORKER_COUNT = resolveDynamicFleetWorkerCount({
         itemCount: activeProfiles.length,
         effectivePinWorkload,
-        forceSingleWorker: isPulseOnlyDispatch,
         env
       });
+      const compactMatrix = activeProfiles.length > COMPACT_MATRIX_ITEM_THRESHOLD || exceedsBoardCompactThreshold;
 
       matrixTasks = Array.from({ length: WORKER_COUNT }, (_, w) => {
         const chunk = activeProfiles.filter((_, idx) => idx % WORKER_COUNT === w);
@@ -196,8 +220,10 @@ export async function runCreatorFleetDispatch({
           : formatOpaqueShardLabel({ slot: w + 1, total: WORKER_COUNT, extra: 'Tracked Pins' });
         return {
           mode: 'creator_sweep', target_account: '', display_label: displayLabel, account_name: displayLabel,
-          account_id: chunk[0]?.id ?? activeProfiles[0]?.id ?? null, account_ids: chunk.map((p) => p.id).join(','),
+          account_id: compactMatrix ? null : (chunk[0]?.id ?? activeProfiles[0]?.id ?? null),
+          account_ids: compactMatrix ? '' : chunk.map((p) => p.id).join(','),
           all_account_ids: '', accounts_count: chunk.length,
+          compact_matrix: compactMatrix,
           tracked_pins_total: isPulseOnlyDispatch ? 0 : counts.activeTrackedPinsCount,
           full_sweep_due_creators: isPulseOnlyDispatch ? 0 : counts.fullSweepDueCreators,
           worker_index: w, worker_slot: w + 1, worker_total: WORKER_COUNT, max_pages: maxPages, crawl_mode: crawlMode, ...baseTask
@@ -205,7 +231,9 @@ export async function runCreatorFleetDispatch({
       });
 
       summaryDetails = {
-        mode: isPulseOnlyDispatch ? 'Global Pulse-Only Creator Sweep (1 Worker)' : `Global Phased Creator Swarm (${WORKER_COUNT} Worker${WORKER_COUNT === 1 ? '' : 's'})`,
+        mode: isPulseOnlyDispatch
+          ? `Global Pulse-Only Creator Sweep (${WORKER_COUNT} Worker${WORKER_COUNT === 1 ? '' : 's'})`
+          : `Global Phased Creator Swarm (${WORKER_COUNT} Worker${WORKER_COUNT === 1 ? '' : 's'})`,
         accountsCount: activeProfiles.length, accountIds: activeProfiles.map((p) => p.id),
         activeTrackedPinsCount: isPulseOnlyDispatch ? 0 : counts.activeTrackedPinsCount,
         activeWatchlistCreators: counts.activeWatchlistCreators,
@@ -228,26 +256,39 @@ export async function runCreatorFleetDispatch({
     const crawlMode = rawCrawlMode || 'sharded_boards';
     const isPulseOnlyDispatch = crawlMode === 'pulse_only';
     const maxPages = isPulseOnlyDispatch ? 1 : (validatedMaxPages ?? 1000);
-    const batchPinWorkload = activeTargets.reduce(
-      (sum, acc) => sum + Math.max(Number(acc?.total_pins || 0), maxPages * 25),
-      0
-    );
+    const dbBatchWorkload = isPulseOnlyDispatch
+      ? 0
+      : await queryBatchWorkloadCount(sql, activeTargets.map((p) => p.id), { workspaceId });
+    const batchPinWorkload = isPulseOnlyDispatch
+      ? 0
+      : Math.max(
+          dbBatchWorkload,
+          activeTargets.reduce(
+            (sum, acc) => sum + Math.max(Number(acc?.total_pins || 0), maxPages * 25),
+            0
+          )
+        );
     const WORKER_COUNT = resolveDynamicFleetWorkerCount({
       itemCount: activeTargets.length,
       effectivePinWorkload: batchPinWorkload,
-      maxWorkers: Math.min(20, activeTargets.length),
-      forceSingleWorker: isPulseOnlyDispatch,
       env
     });
+    const compactMatrix = activeTargets.length > COMPACT_MATRIX_ITEM_THRESHOLD || exceedsBoardCompactThreshold;
+    const allBatchIdsCsv = compactMatrix ? '' : activeTargets.map((p) => p.id).join(',');
 
     matrixTasks = Array.from({ length: WORKER_COUNT }, (_, w) => {
       const chunk = activeTargets.filter((_, idx) => idx % WORKER_COUNT === w);
-      const displayLabel = formatOpaqueShardLabel({ slot: w + 1, total: WORKER_COUNT, count: chunk.length, unit: 'creators', extra: crawlMode });
+      const displayLabel = chunk.length > 0
+        ? formatOpaqueShardLabel({ slot: w + 1, total: WORKER_COUNT, count: chunk.length, unit: 'creators', extra: crawlMode })
+        : formatOpaqueShardLabel({ slot: w + 1, total: WORKER_COUNT, extra: `${crawlMode} shard` });
       return {
-        mode: 'multi_account_batch', target_account: ciRedact ? '' : chunk.map((p) => p.username).join(','),
+        mode: 'multi_account_batch',
+        target_account: (ciRedact || compactMatrix) ? '' : chunk.map((p) => p.username).join(','),
         display_label: displayLabel, account_name: displayLabel,
-        account_id: chunk[0]?.id ?? null, account_ids: chunk.map((p) => p.id).join(','),
-        all_account_ids: '', accounts_count: chunk.length,
+        account_id: compactMatrix ? null : (chunk[0]?.id ?? null),
+        account_ids: compactMatrix ? '' : chunk.map((p) => p.id).join(','),
+        all_account_ids: allBatchIdsCsv, accounts_count: chunk.length,
+        compact_matrix: compactMatrix,
         worker_index: w, worker_slot: w + 1, worker_total: WORKER_COUNT, max_pages: maxPages, crawl_mode: crawlMode, ...baseTask
       };
     });
@@ -270,12 +311,11 @@ export async function runCreatorFleetDispatch({
     const isPulseOnlyDispatch = crawlMode === 'pulse_only';
     const maxPages = isPulseOnlyDispatch ? 1 : (validatedMaxPages ?? 1000);
     const existingAccountPins = Math.max(0, Number(accRow.total_pins) || 0);
-    const estimatedCreatorPins = maxPages * 25;
-    const effectivePinWorkload = Math.max(existingAccountPins, estimatedCreatorPins);
+    const estimatedCreatorPins = isPulseOnlyDispatch ? 0 : (maxPages * 25);
+    const effectivePinWorkload = isPulseOnlyDispatch ? 0 : Math.max(existingAccountPins, estimatedCreatorPins);
     const WORKER_COUNT = resolveDynamicFleetWorkerCount({
       itemCount: 1,
       effectivePinWorkload,
-      forceSingleWorker: isPulseOnlyDispatch,
       env
     });
 
@@ -285,6 +325,7 @@ export async function runCreatorFleetDispatch({
         mode: 'single_account_swarm', target_account: ciRedact ? '' : accRow.username,
         display_label: displayLabel, account_name: `Creator #${accRow.id}`,
         account_id: accRow.id, account_ids: String(accRow.id), all_account_ids: String(accRow.id), accounts_count: 1,
+        compact_matrix: exceedsBoardCompactThreshold,
         worker_index: idx, worker_slot: idx + 1, worker_total: WORKER_COUNT, max_pages: maxPages, crawl_mode: crawlMode, ...baseTask
       };
     });
@@ -294,7 +335,23 @@ export async function runCreatorFleetDispatch({
     };
   }
 
-  const matrixJson = JSON.stringify(matrixTasks);
+  let matrixJson = JSON.stringify(matrixTasks);
+  if (Buffer.byteLength(matrixJson, 'utf8') >= COMPACT_MATRIX_BYTE_THRESHOLD) {
+    matrixTasks = matrixTasks.map((t) => ({
+      ...t,
+      target_account: '',
+      target_boards: '',
+      account_id: t.mode === 'single_account_swarm' ? t.account_id : null,
+      account_ids: t.mode === 'single_account_swarm' ? t.account_ids : '',
+      all_account_ids: t.mode === 'single_account_swarm' ? t.all_account_ids : '',
+      compact_matrix: true
+    }));
+    matrixJson = JSON.stringify(matrixTasks);
+  }
+  const matrixBytes = Buffer.byteLength(matrixJson, 'utf8');
+  if (matrixBytes >= GHA_MATRIX_HARD_LIMIT_BYTES) {
+    throw new RangeError(`Creator fleet matrix_tasks (${matrixBytes} bytes) exceeds 256 KB GitHub Actions limit.`);
+  }
   await writeGitHubOutput('mode', mode, githubOutputPath);
   await writeGitHubOutput('task_count', String(matrixTasks.length), githubOutputPath);
   await writeGitHubOutput('matrix_tasks', matrixJson, githubOutputPath);

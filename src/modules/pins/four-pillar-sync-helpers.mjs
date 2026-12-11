@@ -7,9 +7,11 @@
 
 import { toNullableNonNegNum as parseOptionalNonNegNum } from '../../lib/validators.mjs';
 import { calculateDailyVelocity, isRepinHydrationJump, detectHydrationJump } from '../../lib/math.mjs';
-import { sanitizeVisualAnnotations } from '../../domain/pin-intelligence.mjs';
+import { MAX_VISUAL_ANNOTATION_TAGS, sanitizeVisualAnnotations } from '../../domain/pin-intelligence.mjs';
 import { normalizeCanonicalCreationMethod } from '../../domain/normalizers.mjs';
+import { buildStage1DeepDnaMetaPatch } from '../workspaces/settings-helpers.mjs';
 import { extractCanonicalUmpFields, safeParseIsoTimestamp } from './ingest-normalizer.mjs';
+import { isConfirmedDeletedPin } from './ingest-normalizer-fields.mjs';
 
 export function toIsoDateStr(val) {
   if (!val) return null;
@@ -18,7 +20,14 @@ export function toIsoDateStr(val) {
   return isNaN(d.getTime()) ? null : d.toISOString().slice(0, 10);
 }
 
-function buildSyncMetadataPayload(scrapedPin, canonicalSyncMethod, isCarousel, syncAnnotations, cleanLinkedAnnotations) {
+function buildSyncMetadataPayload(
+  scrapedPin,
+  canonicalSyncMethod,
+  isCarousel,
+  syncAnnotations,
+  cleanLinkedAnnotations,
+  { isConfirmedDeleted = false, existingMeta = null, nowIso = new Date().toISOString() } = {}
+) {
   const rawMetaToStore = {
     alt_text: scrapedPin.alt_text || scrapedPin.seo_title || '',
     description: scrapedPin.description || '',
@@ -82,31 +91,65 @@ function buildSyncMetadataPayload(scrapedPin, canonicalSyncMethod, isCarousel, s
     scrapedPin.pinResourceChecked === true ||
     scrapedPin._source === 'PinResource'
   );
-  if (isVerifiedPinResource) {
-    metaToStore.deep_dna_checked_at = new Date().toISOString();
-  } else if (scrapedPin.deep_dna_checked_at || scrapedPin.metadata?.deep_dna_checked_at) {
-    metaToStore.deep_dna_checked_at = scrapedPin.deep_dna_checked_at || scrapedPin.metadata.deep_dna_checked_at;
-  }
-  if (scrapedPin.empty_annotation_retried_at || scrapedPin.metadata?.empty_annotation_retried_at) {
-    metaToStore.empty_annotation_retried_at = scrapedPin.empty_annotation_retried_at || scrapedPin.metadata.empty_annotation_retried_at;
+  const prevMeta = (existingMeta && typeof existingMeta === 'object' && !Array.isArray(existingMeta)) ? existingMeta : {};
+  const inputPrevDeepDnaCheckedAt = scrapedPin.deep_dna_checked_at ?? scrapedPin.metadata?.deep_dna_checked_at ?? null;
+  const inputPrevEmptyAnnotationRetriedAt = scrapedPin.empty_annotation_retried_at ?? scrapedPin.metadata?.empty_annotation_retried_at ?? null;
+  const stage1Patch = buildStage1DeepDnaMetaPatch({
+    pinResourceChecked: isVerifiedPinResource && !isConfirmedDeleted,
+    hadAnnotations: syncAnnotations.length > 0 || cleanLinkedAnnotations.length > 0,
+    prevDeepDnaCheckedAt: prevMeta.deep_dna_checked_at ?? inputPrevDeepDnaCheckedAt ?? null,
+    prevEmptyAnnotationRetriedAt: prevMeta.empty_annotation_retried_at ?? inputPrevEmptyAnnotationRetriedAt ?? null,
+    nowIso
+  });
+  Object.assign(metaToStore, stage1Patch);
+  if (isConfirmedDeleted) {
+    metaToStore.is_deleted = true;
+    metaToStore.deleted_status = 'archived_404';
+    metaToStore.deleted_at = safeParseIsoTimestamp(scrapedPin.deleted_at || scrapedPin.metadata?.deleted_at) || nowIso;
   }
 
-  return { rawMetaToStore, metaToStore };
+  return { rawMetaToStore, metaToStore, isVerifiedPinResource, inputPrevDeepDnaCheckedAt, inputPrevEmptyAnnotationRetriedAt };
+}
+
+export function applyExistingStage1MetaPatch(metaToStore, {
+  existingMeta = null,
+  inputPrevDeepDnaCheckedAt = null,
+  inputPrevEmptyAnnotationRetriedAt = null,
+  isVerifiedPinResource = false,
+  isConfirmedDeleted = false,
+  hasAnnotations = false,
+  nowIso = new Date().toISOString()
+} = {}) {
+  const baseMeta = { ...(metaToStore && typeof metaToStore === 'object' ? metaToStore : {}) };
+  delete baseMeta.deep_dna_checked_at;
+  delete baseMeta.empty_annotation_retried_at;
+  const prevMeta = (existingMeta && typeof existingMeta === 'object' && !Array.isArray(existingMeta)) ? existingMeta : {};
+  const patch = buildStage1DeepDnaMetaPatch({
+    pinResourceChecked: Boolean(isVerifiedPinResource && !isConfirmedDeleted),
+    hadAnnotations: Boolean(hasAnnotations),
+    prevDeepDnaCheckedAt: prevMeta.deep_dna_checked_at ?? inputPrevDeepDnaCheckedAt ?? null,
+    prevEmptyAnnotationRetriedAt: prevMeta.empty_annotation_retried_at ?? inputPrevEmptyAnnotationRetriedAt ?? null,
+    nowIso
+  });
+  return { ...baseMeta, ...patch };
 }
 
 export function prepareFourPillarSyncInput(scrapedPin, cleanPinId) {
+  const isConfirmedDeleted = isConfirmedDeletedPin(scrapedPin);
   const rawSaves = (scrapedPin.saves !== undefined && scrapedPin.saves !== null)
     ? scrapedPin.saves
     : ((scrapedPin.save_count !== undefined && scrapedPin.save_count !== null) ? scrapedPin.save_count : null);
-  const isUnhydratedSaves = (rawSaves === null || rawSaves === undefined || rawSaves === '')
+  const isUnhydratedSaves = isConfirmedDeleted
+    || (rawSaves === null || rawSaves === undefined || rawSaves === '')
     || (scrapedPin.has_explicit_saves === false && Number(rawSaves || 0) === 0);
   const newSaves = (!isUnhydratedSaves && Number.isFinite(Number(rawSaves))) ? Math.max(0, Number(rawSaves)) : null;
-  const hasExplicitScrapedSaves = Boolean(scrapedPin.has_explicit_saves) || (newSaves !== null && newSaves > 0);
+  const hasExplicitScrapedSaves = !isConfirmedDeleted && (Boolean(scrapedPin.has_explicit_saves) || (newSaves !== null && newSaves > 0));
 
   const rawRepins = (scrapedPin.repins !== undefined && scrapedPin.repins !== null)
     ? scrapedPin.repins
     : ((scrapedPin.repin_count !== undefined && scrapedPin.repin_count !== null) ? scrapedPin.repin_count : null);
-  const isUnhydratedRepins = (rawRepins === null || rawRepins === undefined || rawRepins === '')
+  const isUnhydratedRepins = isConfirmedDeleted
+    || (rawRepins === null || rawRepins === undefined || rawRepins === '')
     || (scrapedPin.has_explicit_repins === false && Number(rawRepins || 0) === 0)
     || (scrapedPin.has_explicit_saves === false && Number(rawRepins || 0) === 0);
   const newRepins = (!isUnhydratedRepins && Number.isFinite(Number(rawRepins))) ? Math.max(0, Number(rawRepins)) : null;
@@ -141,7 +184,7 @@ export function prepareFourPillarSyncInput(scrapedPin, cleanPinId) {
       url: typeof a?.url === 'string' && a.url.trim() ? a.url.trim() : null
     }))
     .filter((a) => a.name.length >= 2 && !/^\[object\s+object\]$/i.test(a.name))
-    .slice(0, 15);
+    .slice(0, MAX_VISUAL_ANNOTATION_TAGS);
 
   const mappedAnnotations = sanitizeVisualAnnotations(
     (scrapedPin.has_linked_annotations && Array.isArray(scrapedPin.annotations) && scrapedPin.annotations.length > 0)
@@ -149,14 +192,20 @@ export function prepareFourPillarSyncInput(scrapedPin, cleanPinId) {
       : (Array.isArray(scrapedPin.visual_annotations) && scrapedPin.visual_annotations.length > 0
         ? scrapedPin.visual_annotations
         : scrapedPin.annotations),
-    { maxItems: 15 }
+    { maxItems: MAX_VISUAL_ANNOTATION_TAGS }
   );
   const syncAnnotations = mappedAnnotations.length > 0
     ? mappedAnnotations
-    : sanitizeVisualAnnotations(scrapedPin.visual_style_tags, { maxItems: 15 });
+    : sanitizeVisualAnnotations(scrapedPin.visual_style_tags, { maxItems: MAX_VISUAL_ANNOTATION_TAGS });
 
-  const { rawMetaToStore, metaToStore } = buildSyncMetadataPayload(
-    scrapedPin, canonicalSyncMethod, isCarousel, syncAnnotations, cleanLinkedAnnotations
+  const {
+    rawMetaToStore,
+    metaToStore,
+    isVerifiedPinResource,
+    inputPrevDeepDnaCheckedAt,
+    inputPrevEmptyAnnotationRetriedAt
+  } = buildSyncMetadataPayload(
+    scrapedPin, canonicalSyncMethod, isCarousel, syncAnnotations, cleanLinkedAnnotations, { isConfirmedDeleted }
   );
   const canonicalUmpFields = extractCanonicalUmpFields(scrapedPin, metaToStore, {
     pinId: cleanPinId,
@@ -164,6 +213,11 @@ export function prepareFourPillarSyncInput(scrapedPin, cleanPinId) {
   });
 
   return {
+    isConfirmedDeleted,
+    isVerifiedPinResource,
+    inputPrevDeepDnaCheckedAt,
+    inputPrevEmptyAnnotationRetriedAt,
+    hasAnnotations: syncAnnotations.length > 0 || cleanLinkedAnnotations.length > 0,
     newSaves,
     hasExplicitScrapedSaves,
     newRepins,
