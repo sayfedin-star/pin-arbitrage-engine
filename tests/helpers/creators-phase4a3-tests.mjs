@@ -79,7 +79,7 @@ export async function runPhase4A3GuardsTests() {
       const count = wid === 2 ? 2 : 2;
       return [{ total_profiles: count, active_count: count, paused_count: 0, total_audience: 170000, total_impressions: 315000, combined_reach: 170000, total_pins_tracked: 95 }];
     }
-    if (q.includes('FROM competitor_profiles') && q.includes('ORDER BY cp.monthly_reach DESC')) {
+    if (q.includes('FROM competitor_profiles') && /ORDER BY[\s\S]*cp\.monthly_reach DESC/i.test(q)) {
       const wid = Number(vals[0]);
       if (wid === 2) return profiles.filter((p) => p.id === 88 || p.id === 99);
       return profiles.filter((p) => p.id === 77 || p.id === 99);

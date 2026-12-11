@@ -223,32 +223,27 @@ export function pickBestConstituentTaxonomy(slugs, taxSummaryMap, labels = []) {
   return { ...fallback, is_peak_tag_taxonomy: false, peak_tag_label: null };
 }
 
+export function toLeanWireCategoryTree(t) {
+  return {
+    category_tree: t.category_tree,
+    pin_count: Number(t.pin_count || 0),
+    annotation_count: Number(t.annotation_count || 0),
+    velocity_sum: t.velocity_sum ?? null,
+    max_search_volume: Number(t.max_search_volume || 0)
+  };
+}
+
 export function toLeanExplorerRow(r) {
   return {
     key: r.key,
-    label: r.label,
     slug: r.slug,
-    ...(r.term ? { term: r.term } : {}),
-    ...(r.track_term ? { track_term: r.track_term } : {}),
-    ...(r.modifier_chip ? { modifier_chip: r.modifier_chip } : {}),
-    source_kind: r.source_kind,
+    label: r.label,
     source_type: r.source_type,
-    pin_count: r.pin_count,
-    kw_count: r.kw_count,
-    keyword_overlap_count: r.keyword_overlap_count,
-    is_tracked_keyword: r.is_tracked_keyword,
-    avg_saves: r.avg_saves,
-    total_saves: r.total_saves,
-    daily_save_velocity: r.daily_save_velocity,
-    search_volume: r.search_volume,
-    interest_id: r.interest_id,
-    canonical_url: r.canonical_url,
-    category_tree: r.category_tree,
-    parent_branch: r.parent_branch,
-    display_links: r.display_links,
-    is_standalone: r.is_standalone,
-    standalone_url: r.standalone_url,
-    taxonomy_status: r.taxonomy_status
+    is_tracked_keyword: Boolean(r.is_tracked_keyword),
+    search_volume: r.search_volume ?? null,
+    category_tree: r.category_tree || '',
+    pin_count: Number(r.pin_count || 0),
+    daily_save_velocity: r.daily_save_velocity ?? null
   };
 }
 
@@ -276,7 +271,7 @@ export function sliceCampaignExplorerRows(baseRows, {
     total: filtered.length,
     page: safePage,
     limit: safeLimit,
-    rows: filtered.slice((safePage - 1) * safeLimit, safePage * safeLimit)
+    rows: filtered.slice((safePage - 1) * safeLimit, safePage * safeLimit).map(toLeanExplorerRow)
   };
   if (includeAll !== false) {
     explorer.all_rows = Array.isArray(leanRows) ? leanRows : baseRows.map(toLeanExplorerRow);

@@ -228,6 +228,24 @@ export function selectSecondaryWorkspaceId(payload) {
   return alt ? Number(alt.id) : null;
 }
 
+export function selectRepresentativeKeywordId(payload) {
+  const list = Array.isArray(payload?.keywords)
+    ? payload.keywords
+    : (Array.isArray(payload) ? payload : []);
+  let bestId = null;
+  let bestScore = -1;
+  for (const item of list) {
+    const id = Number(item?.id ?? item?.keyword_id);
+    if (!Number.isInteger(id) || id <= 0) continue;
+    const score = Number(item?.active_pin_count ?? item?.pin_count ?? item?.total_pins ?? 0);
+    if (bestId === null || score > bestScore) {
+      bestId = id;
+      bestScore = Number.isFinite(score) ? score : 0;
+    }
+  }
+  return bestId;
+}
+
 export function evaluateCookieWriteOnlyPayload(payload) {
   const rawPreview = String(payload?.preview || '');
   const leakedRaw = rawPreview !== '' && rawPreview !== '[CONFIGURED]';

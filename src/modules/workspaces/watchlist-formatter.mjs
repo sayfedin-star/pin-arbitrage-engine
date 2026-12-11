@@ -11,6 +11,7 @@
  */
 
 import { toNullableNumber as parseOptionalNum } from '../../lib/validators.mjs';
+import { sanitizeStoredCeilingDelta } from '../../core/pinterest/pin-metrics.mjs';
 import { decodeHtmlEntities } from '../../domain/normalizers.mjs';
 import { sanitizeHttpUrl, sanitizeWireMetadata } from '../../domain/wire-sanitizer.mjs';
 import { normalizeWatchlistSweepMode } from './context.mjs';
@@ -266,6 +267,10 @@ export function formatWatchlistListItem(r, wid, { campaignsByPin, campaignsByCre
     const cleanCreatorAvatar = r.creator_avatar_url
       ? (sanitizeHttpUrl(String(r.creator_avatar_url), { allowRelative: false }) || null)
       : null;
+    const creatorMonthlyReach = parseOptionalNum(r.creator_monthly_reach);
+    const creatorProfileViews = parseOptionalNum(r.creator_profile_views);
+    const rawDeltaReach = parseOptionalNum(r.creator_delta_reach_24h);
+    const rawDeltaViews = parseOptionalNum(r.creator_delta_views_24h);
     return {
       ...base,
       last_swept_at: r.last_swept_at || null,
@@ -273,12 +278,12 @@ export function formatWatchlistListItem(r, wid, { campaignsByPin, campaignsByCre
       competitor_id: r.competitor_id != null ? Number(r.competitor_id) : null,
       creator_display_name: decodedCreatorName,
       creator_avatar_url: cleanCreatorAvatar,
-      creator_monthly_reach: parseOptionalNum(r.creator_monthly_reach),
-      creator_profile_views: parseOptionalNum(r.creator_profile_views),
+      creator_monthly_reach: creatorMonthlyReach,
+      creator_profile_views: creatorProfileViews,
       creator_total_pins: parseOptionalNum(r.creator_total_pins),
       creator_total_boards: parseOptionalNum(r.creator_total_boards),
-      creator_delta_reach_24h: parseOptionalNum(r.creator_delta_reach_24h),
-      creator_delta_views_24h: parseOptionalNum(r.creator_delta_views_24h),
+      creator_delta_reach_24h: rawDeltaReach !== null ? sanitizeStoredCeilingDelta(creatorMonthlyReach, rawDeltaReach) : null,
+      creator_delta_views_24h: rawDeltaViews !== null ? sanitizeStoredCeilingDelta(creatorProfileViews, rawDeltaViews) : null,
       display_label: decodedCreatorName || entityKey
     };
   }

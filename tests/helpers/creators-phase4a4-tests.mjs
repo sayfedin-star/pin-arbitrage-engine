@@ -105,7 +105,7 @@ export async function runPhase4A4GuardsTests() {
     if (q.includes('FROM competitor_profiles') && q.includes('total_profiles')) {
       return [{ total_profiles: stateProfiles.length, active_count: stateProfiles.length, paused_count: 0, total_audience: 12000 * stateProfiles.length, total_impressions: 30000 * stateProfiles.length, combined_reach: 12000 * stateProfiles.length, total_pins_tracked: 5 * stateProfiles.length }];
     }
-    if (q.includes('FROM competitor_profiles') && q.includes('ORDER BY cp.monthly_reach DESC')) {
+    if (q.includes('FROM competitor_profiles') && /ORDER BY[\s\S]*cp\.monthly_reach DESC/i.test(q)) {
       const wid = Number(vals[0]);
       return stateProfiles.filter((p) => (
         stateWatchlist.some((w) => w.workspace_id === wid && w.entity_key === p.username) ||

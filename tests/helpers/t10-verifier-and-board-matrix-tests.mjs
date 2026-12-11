@@ -22,6 +22,7 @@ import {
   evaluatePgReadOnlyPayload,
   evaluateHtmlBudgetsAndSymbols,
   selectSecondaryWorkspaceId,
+  selectRepresentativeKeywordId,
   shaMatches
 } from '../../scripts/verify-live-readonly.mjs';
 import { createMockSql } from './mock-harness.mjs';
@@ -67,6 +68,8 @@ export function runLiveReadOnlyEvaluatorsTests() {
   assert.equal(evaluatePgReadOnlyPayload(JSON.stringify({ unencrypted_cookies: 0, anchors_dropped: true })).pass, true);
 
   assert.equal(selectSecondaryWorkspaceId({ workspaces: [{ id: 1 }, { id: 3 }] }), 3);
+  assert.equal(selectRepresentativeKeywordId({ keywords: [{ id: 10, active_pin_count: 12 }, { id: 23, active_pin_count: 85 }] }), 23);
+  assert.equal(selectRepresentativeKeywordId({ keywords: [] }), null);
   assert.equal(shaMatches('abcdef123456', 'abcdef1'), true);
   assert.equal(evaluateHtmlBudgetsAndSymbols({
     path: '/discover',

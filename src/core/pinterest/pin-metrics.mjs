@@ -84,14 +84,14 @@ export function sanitizeCeilingDelta(currentValue, baselineValue, rawValue = cur
   const base = safeNum(baselineValue || 0);
   const raw = safeNum(rawValue ?? curr);
   if (!Number.isFinite(curr) || !Number.isFinite(base) || curr <= 0 || base <= 0) return 0;
-  if (raw === PINTEREST_CEILING_VALUE || (base === PINTEREST_CEILING_VALUE && curr > PINTEREST_CEILING_VALUE)) {
+  if (raw === PINTEREST_CEILING_VALUE || curr === PINTEREST_CEILING_VALUE || base === PINTEREST_CEILING_VALUE) {
     return 0;
   }
   return curr - base;
 }
 
 /**
- * Suppresses a persisted delta that originated from jumping off the 10,000,001 ceiling sentinel.
+ * Suppresses a persisted delta that sits at or originated from the 10,000,001 ceiling sentinel.
  *
  * @param {number|string|null|undefined} metricValue
  * @param {number|string|null|undefined} deltaValue
@@ -101,7 +101,7 @@ export function sanitizeStoredCeilingDelta(metricValue, deltaValue) {
   const metric = safeNum(metricValue || 0);
   const delta = safeNum(deltaValue || 0);
   if (!Number.isFinite(metric) || !Number.isFinite(delta)) return 0;
-  if (metric > PINTEREST_CEILING_VALUE && (metric - delta) === PINTEREST_CEILING_VALUE) {
+  if (metric === PINTEREST_CEILING_VALUE || (metric - delta) === PINTEREST_CEILING_VALUE) {
     return 0;
   }
   return delta;

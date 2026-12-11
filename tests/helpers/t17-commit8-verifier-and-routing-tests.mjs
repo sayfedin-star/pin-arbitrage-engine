@@ -153,6 +153,15 @@ function makePopulatedV5DbSql() {
     if (q.includes('FROM keyword_folders')) {
       return [{ id: 7, workspace_id: 1, name: 'Q4 Protein Meals', description: '', color: '#334155', metadata: {}, keyword_count: 2 }];
     }
+    if (/WITH kw_workspaces AS|BOOL_OR\(wid\s*=/i.test(q)) {
+      return [{ owned: true, other_workspace_count: 0 }];
+    }
+    if (q.includes('WITH paged_keywords AS')) {
+      return [{ id: 23, keyword: 'christmas cookies', category: 'Food', active_pin_count: 42, is_active: true }];
+    }
+    if (q.includes('FROM tracked_keywords tk') && q.includes('WHERE tk.id =')) {
+      return [{ keyword_id: 23, term: 'christmas cookies', canonical_keyword: 'christmas cookies', slug: 'christmas-cookies' }];
+    }
     if (q.includes('FROM workspace_newborn_pins')) {
       const wid = Number(vals.find((v) => v === 1 || v === 2) || 1);
       if (wid === 2) return [];
@@ -270,6 +279,7 @@ export async function runLiveVerifierEmptyAndPopulatedTests() {
     assert.equal(popReport.allPassed, true, `Populated V5 DB verifier failed checks: ${JSON.stringify(failedPop)}`);
     assert.ok(popReport.checks.some((c) => c.name.includes('GET /campaigns/7 HTML') && c.pass));
     assert.ok(popReport.checks.some((c) => c.name.includes('GET /campaigns/7/discover HTML') && c.pass));
+    assert.ok(popReport.checks.some((c) => c.name.includes('GET /api/keywords/23/taxonomy') && c.pass));
     assert.ok(popReport.checks.some((c) => c.name.includes('Cross-WS -> 404') && c.pass));
   } finally {
     await popApp.close();

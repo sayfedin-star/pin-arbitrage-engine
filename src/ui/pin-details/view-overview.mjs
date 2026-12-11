@@ -260,43 +260,43 @@ export function getPinDetailsOverviewHtml() {
       <!-- 5-Cell Integrated Telemetry Ribbon -->
       <div class="rounded-2xl border border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-900 shadow-xs overflow-hidden">
         <div class="grid grid-cols-2 lg:grid-cols-5 divide-y lg:divide-y-0 lg:divide-x divide-slate-200 dark:divide-slate-800">
-          <div class="p-4 flex flex-col justify-between">
+          <div class="p-4 flex flex-col justify-between min-w-0 overflow-hidden">
             <div class="text-[10.5px] font-semibold uppercase tracking-wider text-slate-500 dark:text-slate-400">Total Saves</div>
-            <div class="mt-2">
-              <div class="text-2xl font-bold font-mono tabular-nums text-slate-900 dark:text-slate-100" x-text="formatNumber(dossier?.creative?.save_count)"></div>
+            <div class="mt-2 min-w-0">
+              <div class="text-2xl font-bold font-mono tabular-nums text-slate-900 dark:text-slate-100 truncate" x-text="formatNumber(dossier?.creative?.save_count)"></div>
               <div class="mt-1">
                 <span class="inline-flex items-center px-1.5 py-0.5 rounded text-[10.5px] font-mono tabular-nums font-semibold" :class="isPositive24hGain() ? 'bg-emerald-50 text-emerald-700 dark:bg-emerald-950/60 dark:text-emerald-400' : 'text-slate-500 dark:text-slate-400 px-0'" x-text="format24hSaveDelta()"></span>
               </div>
             </div>
           </div>
-          <div class="p-4 flex flex-col justify-between">
+          <div class="p-4 flex flex-col justify-between min-w-0 overflow-hidden">
             <div class="text-[10.5px] font-semibold uppercase tracking-wider text-slate-500 dark:text-slate-400">Daily Velocity</div>
-            <div class="mt-2">
-              <div class="flex items-baseline gap-1.5">
-                <span class="text-2xl font-bold font-mono tabular-nums" :class="(getLive24hVelocityNum() !== null && getLive24hVelocityNum() > 0) ? 'px-1.5 py-0.5 rounded-md bg-emerald-50 text-emerald-700 dark:bg-emerald-950/60 dark:text-emerald-400 text-xl' : 'text-slate-900 dark:text-slate-100'" x-text="formatLive24hVelocity()"></span>
-                <span class="text-[10px] text-slate-500 dark:text-slate-400 font-mono" x-text="isSingleDayBaseline() ? 'Day 1' : '24h'"></span>
+            <div class="mt-2 min-w-0">
+              <div class="flex flex-wrap items-baseline gap-1.5 min-w-0">
+                <span class="font-bold font-mono tabular-nums leading-tight max-w-full truncate" :class="(getLive24hVelocityNum() !== null && getLive24hVelocityNum() > 0) ? 'px-1.5 py-0.5 rounded-md bg-emerald-50 text-emerald-700 dark:bg-emerald-950/60 dark:text-emerald-400 text-lg xl:text-xl' : 'text-2xl text-slate-900 dark:text-slate-100'" x-text="formatLive24hVelocity()"></span>
+                <span class="text-[10px] text-slate-500 dark:text-slate-400 font-mono shrink-0" x-text="isSingleDayBaseline() ? 'Day 1' : '24h'"></span>
               </div>
               <div class="text-[10.5px] text-slate-500 dark:text-slate-400 font-mono tabular-nums mt-1 truncate" x-text="formatLifetimeVelocityCaption()"></div>
             </div>
           </div>
-          <div class="p-4 flex flex-col justify-between">
+          <div class="p-4 flex flex-col justify-between min-w-0 overflow-hidden">
             <div class="text-[10.5px] font-semibold uppercase tracking-wider text-slate-500 dark:text-slate-400">Total Repins</div>
-            <div class="mt-2">
-              <div class="text-2xl font-bold font-mono tabular-nums text-slate-900 dark:text-slate-100" x-text="formatNumber(dossier?.creative?.repin_count)"></div>
-              <div class="text-[10.5px] text-slate-500 dark:text-slate-400 font-mono tabular-nums mt-1" x-text="formatViralityRatio()"></div>
+            <div class="mt-2 min-w-0">
+              <div class="text-2xl font-bold font-mono tabular-nums text-slate-900 dark:text-slate-100 truncate" x-text="formatNumber(dossier?.creative?.repin_count)"></div>
+              <div class="text-[10.5px] text-slate-500 dark:text-slate-400 font-mono tabular-nums mt-1 truncate" x-text="formatViralityRatio()"></div>
             </div>
           </div>
-          <div class="p-4 flex flex-col justify-between">
+          <div class="p-4 flex flex-col justify-between min-w-0 overflow-hidden">
             <div class="text-[10.5px] font-semibold uppercase tracking-wider text-slate-500 dark:text-slate-400">Best SERP Rank</div>
-            <div class="mt-2">
-              <div class="text-2xl font-bold font-mono tabular-nums text-slate-900 dark:text-slate-100" x-text="getBestRankDisplay()"></div>
+            <div class="mt-2 min-w-0">
+              <div class="text-2xl font-bold font-mono tabular-nums text-slate-900 dark:text-slate-100 truncate" x-text="getBestRankDisplay()"></div>
               <div class="text-[10.5px] text-slate-500 dark:text-slate-400 font-mono tabular-nums mt-1 truncate" x-text="getSerpFootprintSummary()"></div>
             </div>
           </div>
-          <div class="col-span-2 lg:col-span-1 p-4 flex flex-col justify-between">
+          <div class="col-span-2 lg:col-span-1 p-4 flex flex-col justify-between min-w-0 overflow-hidden">
             <div class="text-[10.5px] font-semibold uppercase tracking-wider text-slate-500 dark:text-slate-400">Total Engagement</div>
-            <div class="mt-2">
-              <div class="text-2xl font-bold font-mono tabular-nums text-slate-900 dark:text-slate-100" x-text="formatNumber(totalEngagementScore())"></div>
+            <div class="mt-2 min-w-0">
+              <div class="text-2xl font-bold font-mono tabular-nums text-slate-900 dark:text-slate-100 truncate" x-text="formatNumber(totalEngagementScore())"></div>
               <div class="text-[10.5px] text-slate-500 dark:text-slate-400 font-mono tabular-nums mt-1 leading-snug">
                 <span x-text="formatNumber(totalReactions())"></span> reactions ·
                 <span x-text="formatNumber(totalComments())"></span> comments ·

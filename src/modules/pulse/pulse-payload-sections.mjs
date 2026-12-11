@@ -7,6 +7,7 @@
  */
 
 import { toSafePrimitiveString } from '../../domain/normalizers.mjs';
+import { sanitizeStoredCeilingDelta } from '../../core/pinterest/pin-metrics.mjs';
 import { toCanonicalKeywordSlug } from '../../domain/keyword-slug.mjs';
 import { isAggregatedClusterPin } from '../../domain/pin-intelligence.mjs';
 import { PINTEREST_INTERNAL_HOST_RE } from '../domains/domain-constants.mjs';
@@ -350,8 +351,8 @@ export function buildCreatorBreakouts({ creatorBreakoutRows, minAudience }) {
       const views = Number(cp.profile_views || 0);
       if (!Number.isFinite(reach) || !Number.isFinite(views) || reach < 0 || views < 0) return false;
       if (minAudience > 0 && reach < minAudience) return false;
-      const deltaReach = Number(cp.effective_delta_reach_24h || cp.delta_reach_24h || 0);
-      const deltaViews = Number(cp.effective_delta_views_24h || cp.delta_views_24h || 0);
+      const deltaReach = sanitizeStoredCeilingDelta(reach, cp.effective_delta_reach_24h || cp.delta_reach_24h || 0);
+      const deltaViews = sanitizeStoredCeilingDelta(views, cp.effective_delta_views_24h || cp.delta_views_24h || 0);
       const driverPins = Array.isArray(cp.driver_pins) ? cp.driver_pins : [];
       const maxPinVel = driverPins.reduce(
         (max, dp) => Math.max(max, safePositive(dp?.daily_save_velocity), safePositive(dp?.delta_saves_24h)),
@@ -368,10 +369,10 @@ export function buildCreatorBreakouts({ creatorBreakoutRows, minAudience }) {
     .map(cp => {
       const reach = Number(cp.monthly_reach || 0);
       const views = Number(cp.profile_views || 0);
-      const deltaReach = Number(cp.effective_delta_reach_24h || cp.delta_reach_24h || 0);
-      const deltaViews = Number(cp.effective_delta_views_24h || cp.delta_views_24h || 0);
-      const reach7d = Number(cp.effective_reach_delta_7d || cp.reach_delta_7d || 0);
-      const views7d = Number(cp.effective_views_delta_7d || cp.views_delta_7d || 0);
+      const deltaReach = sanitizeStoredCeilingDelta(reach, cp.effective_delta_reach_24h || cp.delta_reach_24h || 0);
+      const deltaViews = sanitizeStoredCeilingDelta(views, cp.effective_delta_views_24h || cp.delta_views_24h || 0);
+      const reach7d = sanitizeStoredCeilingDelta(reach, cp.effective_reach_delta_7d || cp.reach_delta_7d || 0);
+      const views7d = sanitizeStoredCeilingDelta(views, cp.effective_views_delta_7d || cp.views_delta_7d || 0);
       const totalPins = Number(cp.total_pins || 0);
       const followers = Number(cp.follower_count || 0);
 

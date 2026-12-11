@@ -301,14 +301,14 @@ export async function runRoutesIdorAndRetirementsTests({ rulesShimRetired = fals
       ];
     }
     if (/FROM keyword_folders/i.test(q)) return [{ id: 42, name: 'Folder 42', workspace_id: 1, metadata: {} }];
-    if (/FROM folder_competitor_items fci/i.test(q) && /ORDER BY cp\.monthly_reach DESC NULLS LAST/i.test(q)) {
+    if (/FROM folder_competitor_items fci/i.test(q) && /ORDER BY[\s\S]*cp\.monthly_reach DESC NULLS LAST/i.test(q)) {
       return [{ id: 31, username: 'folder42_creator', display_name: 'Folder &amp; 42', monthly_reach: 5000, profile_views: 9000, total_pins: 40, is_watchlisted: false, discovery_source: 'serp_auto' }];
     }
     if (/FROM folder_competitor_items fci/i.test(q)) return [{ competitor_id: 31, handle: 'folder42_creator' }];
     if (/WITH ws_profiles AS/i.test(q)) {
       return [{ total_scoped_creators: 1, active_count: 1, paused_count: 0, total_audience: 5000, total_impressions: 9000, pins_tracked: 40 }];
     }
-    if (/FROM competitor_profiles/i.test(q) && /ORDER BY monthly_reach DESC NULLS LAST/i.test(q)) {
+    if (/FROM competitor_profiles/i.test(q) && /ORDER BY[\s\S]*monthly_reach DESC NULLS LAST/i.test(q)) {
       return [{ id: 31, username: 'folder42_creator', display_name: 'Folder &amp; 42', monthly_reach: 5000, profile_views: 9000, total_pins: 40, is_watchlisted: false, discovery_source: 'serp_auto' }];
     }
     return [];

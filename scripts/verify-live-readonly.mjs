@@ -26,6 +26,7 @@ import {
   evaluateDomainsPayload,
   evaluateWorkspaceSettingsPayload,
   selectSecondaryWorkspaceId,
+  selectRepresentativeKeywordId,
   evaluateCookieWriteOnlyPayload,
   evaluatePgReadOnlyPayload,
   formatMarkdownSummary
@@ -41,6 +42,7 @@ export {
   evaluateDomainsPayload,
   evaluateWorkspaceSettingsPayload,
   selectSecondaryWorkspaceId,
+  selectRepresentativeKeywordId,
   evaluateCookieWriteOnlyPayload,
   evaluatePgReadOnlyPayload
 };
@@ -355,6 +357,24 @@ export async function runLiveReadOnlyVerification(env = process.env, { fetchImpl
     kwPage.status === 200 && kwHtmlCheck.pass,
     `HTTP ${kwPage.status}, ${kwHtmlCheck.kib}, forbidden=${kwHtmlCheck.foundForbidden.join(',') || 'none'}`
   );
+
+  const ws1KeywordsRes = await get('/api/keywords?limit=25', { workspaceId: 1 });
+  const targetKeywordId = ws1KeywordsRes.status === 200 ? selectRepresentativeKeywordId(ws1KeywordsRes.json) : null;
+  if (targetKeywordId !== null) {
+    const kwTaxRes = await get(`/api/keywords/${targetKeywordId}/taxonomy?surface=all`, { workspaceId: 1 });
+    const kwTaxEval = evaluateTaxonomyPayload(kwTaxRes.json, kwTaxRes.bytes);
+    addCheck(
+      `GET /api/keywords/${targetKeywordId}/taxonomy (Budget < 150 KiB)`,
+      kwTaxRes.status === 200 && kwTaxEval.pass,
+      `HTTP ${kwTaxRes.status}, ${kwTaxEval.kib}`
+    );
+  } else {
+    addCheck(
+      'GET /api/keywords/:id/taxonomy (Empty Fresh DB WS1)',
+      ws1KeywordsRes.status === 200 && ws1KeywordsRes.json?.success !== false,
+      `HTTP ${ws1KeywordsRes.status} (0 tracked keywords in WS1; :id taxonomy probe skipped cleanly)`
+    );
+  }
 
   const creatorsPage = await get('/creators', { redirect: 'manual' });
   const creatorsHtmlCheck = evaluateHtmlBudgetsAndSymbols({

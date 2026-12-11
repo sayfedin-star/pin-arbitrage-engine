@@ -7,7 +7,7 @@
  */
 
 import { toNullableInt } from '../../lib/validators.mjs';
-import { PINTEREST_CEILING_VALUE } from '../../core/pinterest/index.mjs';
+import { PINTEREST_CEILING_VALUE, sanitizeStoredCeilingDelta } from '../../core/pinterest/index.mjs';
 import { isPinterestInternalDomain } from '../domains/domain-constants.mjs';
 import { queryDomainsWithDossierSet } from '../domains/enrichment-scope-sql.mjs';
 import { decodeHtmlEntities, normalizePinterestUsername, toSafePrimitiveString } from '../../domain/normalizers.mjs';
@@ -383,7 +383,11 @@ export async function getCompetitorDetail(sql, competitorIdOrUsername, {
       website_url: decodedWebsiteUrl || null,
       handle: `@${profile.username}`,
       monthly_reach: summary.resolvedMonthlyReach,
+      delta_reach_24h: sanitizeStoredCeilingDelta(summary.resolvedMonthlyReach, profile.delta_reach_24h),
+      reach_delta_7d: sanitizeStoredCeilingDelta(summary.resolvedMonthlyReach, profile.reach_delta_7d),
       profile_views: summary.resolvedProfileViews,
+      delta_views_24h: sanitizeStoredCeilingDelta(summary.resolvedProfileViews, profile.delta_views_24h),
+      views_delta_7d: sanitizeStoredCeilingDelta(summary.resolvedProfileViews, profile.views_delta_7d),
       follower_count: Number(profile.follower_count || 0),
       following_count: Number(profile.following_count || 0),
       total_pins: Number(profile.total_pins || (effectiveFullSweep ? summary.totalCatalog : 0) || 0),
