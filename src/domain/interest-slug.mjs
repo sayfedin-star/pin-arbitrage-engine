@@ -54,10 +54,43 @@ function assertSafeSqlColumnOrExpr(columnOrExprSql) {
   return expr;
 }
 
+const APOS_ENTITY_RE = '&(rsquo|lsquo|#0*8217|#0*8216|#x0*2019|#x0*2018|#0*39|#x0*27|apos);';
+const QUOT_ENTITY_RE = '&(rdquo|ldquo|quot|#0*34|#x0*22);';
+const SPACE_ENTITY_RE = '&(ndash|#0*8211|#x0*2013|mdash|#0*8212|#x0*2014|nbsp|#0*160|#x0*a0|hellip|copy|reg|trade|lt|#0*60|gt|#0*62);';
+const AMP_ENTITY_RE = '&(amp|#0*38|#x0*26);';
+const NUM_ENTITY_MATCH_RE = '(&#(?:[0-9]+|[xX][0-9a-fA-F]+);)|([^&]+|&)';
+
+function buildNumericEntityDecodeRawSql(innerSql) {
+  return `COALESCE((SELECT string_agg(CASE WHEN rm.m[1] IS NULL THEN rm.m[2] WHEN cp.val = 38 THEN '&#38;' WHEN cp.val BETWEEN 1 AND 1114111 AND NOT (cp.val BETWEEN 55296 AND 57343) THEN chr(cp.val) ELSE rm.m[1] END, '' ORDER BY rm.ord) FROM regexp_matches(${innerSql}, '${NUM_ENTITY_MATCH_RE}', 'g') WITH ORDINALITY AS rm(m, ord) CROSS JOIN LATERAL (SELECT CASE WHEN rm.m[1] IS NULL THEN NULL WHEN SUBSTRING(rm.m[1] FROM 3 FOR 1) IN ('x', 'X') THEN CASE WHEN LENGTH(LTRIM(SUBSTRING(rm.m[1] FROM 4 FOR LENGTH(rm.m[1]) - 4), '0')) <= 6 THEN ('x' || LPAD(COALESCE(NULLIF(LTRIM(SUBSTRING(rm.m[1] FROM 4 FOR LENGTH(rm.m[1]) - 4), '0'), ''), '0'), 8, '0'))::bit(32)::int ELSE -1 END ELSE CASE WHEN LENGTH(LTRIM(SUBSTRING(rm.m[1] FROM 3 FOR LENGTH(rm.m[1]) - 3), '0')) <= 7 THEN COALESCE(NULLIF(LTRIM(SUBSTRING(rm.m[1] FROM 3 FOR LENGTH(rm.m[1]) - 3), '0'), ''), '0')::int ELSE -1 END END AS val) cp), '')`;
+}
+
+function buildFinishSlugRawSql(innerSql) {
+  const ampDecoded = `regexp_replace(${innerSql}, '${AMP_ENTITY_RE}', '&', 'gi')`;
+  return `BTRIM(regexp_replace(LOWER(translate(regexp_replace(normalize(LOWER(translate(${ampDecoded}, U&'\\00B4', '')), NFKD), U&'[\\0300-\\036f]+', '', 'g'), U&'\\0027\\2019\\2018\\201B\\02BC\\0060\\00B4', '')), '[^a-z0-9]+', '-', 'g'), '-')`;
+}
+
+function buildInterestSlugCaseRawSql(expr) {
+  const s3 = `regexp_replace(regexp_replace(regexp_replace(COALESCE(${expr}, ''), '${APOS_ENTITY_RE}', '''', 'gi'), '${QUOT_ENTITY_RE}', '"', 'gi'), '${SPACE_ENTITY_RE}', ' ', 'gi')`;
+  const slowNoNum = buildFinishSlugRawSql(s3);
+  const slowWithNum = buildFinishSlugRawSql(buildNumericEntityDecodeRawSql(s3));
+  return `(CASE WHEN BTRIM(COALESCE(${expr}, '')) <> '' AND TRANSLATE(COALESCE(${expr}, ''), 'abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789 ', '') = '' AND POSITION('  ' IN BTRIM(COALESCE(${expr}, ''))) = 0 THEN REPLACE(LOWER(BTRIM(COALESCE(${expr}, ''))), ' ', '-') WHEN TRANSLATE(COALESCE(${expr}, ''), 'abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789 -''', '') = '' THEN BTRIM(regexp_replace(TRANSLATE(LOWER(COALESCE(${expr}, '')), '''', ''), '[ -]+', '-', 'g'), '-') WHEN POSITION('&#' IN COALESCE(${expr}, '')) = 0 THEN ${slowNoNum} ELSE ${slowWithNum} END)`;
+}
+
+function buildInterestSlugCaseFragSql(sql, colFrag) {
+  const s3 = sql`regexp_replace(regexp_replace(regexp_replace(COALESCE(${colFrag}, ''), '&(rsquo|lsquo|#0*8217|#0*8216|#x0*2019|#x0*2018|#0*39|#x0*27|apos);', '''', 'gi'), '&(rdquo|ldquo|quot|#0*34|#x0*22);', '"', 'gi'), '&(ndash|#0*8211|#x0*2013|mdash|#0*8212|#x0*2014|nbsp|#0*160|#x0*a0|hellip|copy|reg|trade|lt|#0*60|gt|#0*62);', ' ', 'gi')`;
+  const finish = (innerFrag) => sql`BTRIM(regexp_replace(LOWER(translate(regexp_replace(normalize(LOWER(translate(regexp_replace(${innerFrag}, '&(amp|#0*38|#x0*26);', '&', 'gi'), U&'\\00B4', '')), NFKD), U&'[\\0300-\\036f]+', '', 'g'), U&'\\0027\\2019\\2018\\201B\\02BC\\0060\\00B4', '')), '[^a-z0-9]+', '-', 'g'), '-')`;
+  const numDecoded = sql`COALESCE((SELECT string_agg(CASE WHEN rm.m[1] IS NULL THEN rm.m[2] WHEN cp.val = 38 THEN '&#38;' WHEN cp.val BETWEEN 1 AND 1114111 AND NOT (cp.val BETWEEN 55296 AND 57343) THEN chr(cp.val) ELSE rm.m[1] END, '' ORDER BY rm.ord) FROM regexp_matches(${s3}, '(&#(?:[0-9]+|[xX][0-9a-fA-F]+);)|([^&]+|&)', 'g') WITH ORDINALITY AS rm(m, ord) CROSS JOIN LATERAL (SELECT CASE WHEN rm.m[1] IS NULL THEN NULL WHEN SUBSTRING(rm.m[1] FROM 3 FOR 1) IN ('x', 'X') THEN CASE WHEN LENGTH(LTRIM(SUBSTRING(rm.m[1] FROM 4 FOR LENGTH(rm.m[1]) - 4), '0')) <= 6 THEN ('x' || LPAD(COALESCE(NULLIF(LTRIM(SUBSTRING(rm.m[1] FROM 4 FOR LENGTH(rm.m[1]) - 4), '0'), ''), '0'), 8, '0'))::bit(32)::int ELSE -1 END ELSE CASE WHEN LENGTH(LTRIM(SUBSTRING(rm.m[1] FROM 3 FOR LENGTH(rm.m[1]) - 3), '0')) <= 7 THEN COALESCE(NULLIF(LTRIM(SUBSTRING(rm.m[1] FROM 3 FOR LENGTH(rm.m[1]) - 3), '0'), ''), '0')::int ELSE -1 END END AS val) cp), '')`;
+  const slowNoNum = finish(s3);
+  const slowWithNum = finish(numDecoded);
+  return sql`(CASE WHEN BTRIM(COALESCE(${colFrag}, '')) <> '' AND TRANSLATE(COALESCE(${colFrag}, ''), 'abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789 ', '') = '' AND POSITION('  ' IN BTRIM(COALESCE(${colFrag}, ''))) = 0 THEN REPLACE(LOWER(BTRIM(COALESCE(${colFrag}, ''))), ' ', '-') WHEN TRANSLATE(COALESCE(${colFrag}, ''), 'abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789 -''', '') = '' THEN BTRIM(regexp_replace(TRANSLATE(LOWER(COALESCE(${colFrag}, '')), '''', ''), '[ -]+', '-', 'g'), '-') WHEN POSITION('&#' IN COALESCE(${colFrag}, '')) = 0 THEN ${slowNoNum} ELSE ${slowWithNum} END)`;
+}
+
 /**
  * Returns a PostgreSQL 16 SQL expression fragment producing output byte-for-byte identical
  * to `slugifyInterestTerm(...)` regardless of Alpine/Docker/musl/`C` locale.
  *
+ * Uses a regex-free ASCII fast-path for clean ASCII terms and decodes decimal/hex numeric
+ * HTML entities single-pass (never double-decoding `&amp;#233;` or `&#38;#233;`).
  * Never uses `[[:alnum:]]` or `\p{L}`; relies strictly on `normalize(..., NFKD)`,
  * `U&'[\0300-\036f]+'`, `translate(...)` for apostrophes, ASCII `LOWER(...)`, and
  * `BTRIM(regexp_replace(..., '[^a-z0-9]+', '-', 'g'), '-')`.
@@ -71,12 +104,11 @@ export function interestSlugPgExprSql(sql, columnOrExprSql) {
     if (typeof sql !== 'function') {
       throw new TypeError('interestSlugPgExprSql requires a postgres.js sql tag when passing a fragment object');
     }
-    return sql`BTRIM(regexp_replace(LOWER(translate(regexp_replace(normalize(LOWER(translate(regexp_replace(regexp_replace(regexp_replace(regexp_replace(COALESCE(${columnOrExprSql}, ''), '&(rsquo|lsquo|#0*8217|#0*8216|#x0*2019|#x0*2018|#0*39|#x0*27|apos);', '''', 'gi'), '&(rdquo|ldquo|quot|#0*34|#x0*22);', '"', 'gi'), '&(ndash|#0*8211|#x0*2013|mdash|#0*8212|#x0*2014|nbsp|#0*160|#x0*a0|hellip|copy|reg|trade|lt|#0*60|gt|#0*62);', ' ', 'gi'), '&(amp|#0*38|#x0*26);', '&', 'gi'), U&'\\00B4', '')), NFKD), U&'[\\0300-\\036f]+', '', 'g'), U&'\\0027\\2019\\2018\\201B\\02BC\\0060\\00B4', '')), '[^a-z0-9]+', '-', 'g'), '-')`;
+    return buildInterestSlugCaseFragSql(sql, columnOrExprSql);
   }
 
   const expr = assertSafeSqlColumnOrExpr(columnOrExprSql);
-  const decodedSql = `regexp_replace(regexp_replace(regexp_replace(regexp_replace(COALESCE(${expr}, ''), '&(rsquo|lsquo|#0*8217|#0*8216|#x0*2019|#x0*2018|#0*39|#x0*27|apos);', '''', 'gi'), '&(rdquo|ldquo|quot|#0*34|#x0*22);', '"', 'gi'), '&(ndash|#0*8211|#x0*2013|mdash|#0*8212|#x0*2014|nbsp|#0*160|#x0*a0|hellip|copy|reg|trade|lt|#0*60|gt|#0*62);', ' ', 'gi'), '&(amp|#0*38|#x0*26);', '&', 'gi')`;
-  const rawSql = `BTRIM(regexp_replace(LOWER(translate(regexp_replace(normalize(LOWER(translate(${decodedSql}, U&'\\00B4', '')), NFKD), U&'[\\0300-\\036f]+', '', 'g'), U&'\\0027\\2019\\2018\\201B\\02BC\\0060\\00B4', '')), '[^a-z0-9]+', '-', 'g'), '-')`;
+  const rawSql = buildInterestSlugCaseRawSql(expr);
 
   if (sql && typeof sql.unsafe === 'function') {
     return sql.unsafe(rawSql);

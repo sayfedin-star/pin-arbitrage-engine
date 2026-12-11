@@ -17,6 +17,7 @@ import fs from 'node:fs';
 import { createSqlClient } from '../src/db/client.mjs';
 import { closeSafeExternalFetch } from '../src/lib/net-guard.mjs';
 import { loadDotEnvIfPresent } from './lib/fleet-runner.mjs';
+import { startInstaBoxActivityLease } from './lib/fleet-lease-and-http.mjs';
 import {
   fetchUserResource,
   PINTEREST_CEILING_VALUE,
@@ -397,15 +398,36 @@ async function main() {
     applicationName: 'pae-creator-profile-metrics',
     max: poolMax
   });
+  const lease = startInstaBoxActivityLease('creator-profile-metrics');
+  let leaseTimer = null;
   try {
+    await Promise.race([
+      lease.ready,
+      new Promise((resolve) => {
+        leaseTimer = setTimeout(resolve, 4000);
+        leaseTimer.unref?.();
+      })
+    ]);
+    if (leaseTimer) {
+      clearTimeout(leaseTimer);
+      leaseTimer = null;
+    }
     if (cfg.plan) {
       await runPlan(sql, cfg);
     } else {
       await runWorker(sql, cfg);
     }
   } finally {
-    await closeSafeExternalFetch();
-    await sql.end({ timeout: 5 });
+    if (leaseTimer) clearTimeout(leaseTimer);
+    try {
+      await lease.stop();
+    } catch (_) {}
+    try {
+      await closeSafeExternalFetch();
+    } catch (_) {}
+    try {
+      await sql.end({ timeout: 5 });
+    } catch (_) {}
   }
 }
 

@@ -12,7 +12,8 @@
 
 import { jsonbParam } from '../../db/client.mjs';
 import {
-  SQL_BLOCKED_CREATOR_HANDLES,
+  RESERVED_PINTEREST_HANDLES,
+  INVALID_CREATOR_HANDLE_PREFIXES,
   normalizePinterestUsername
 } from '../../domain/normalizers.mjs';
 
@@ -20,8 +21,9 @@ const CREATOR_METRICS_DUE_HOURS = 20;
 const CREATOR_PROFILE_NEG_CACHE_KIND = 'creator_profile_neg';
 const CREATOR_PROFILE_NEG_COUNTRY = 'GL';
 const CREATOR_HANDLE_PG_RE = '^[a-z0-9][a-z0-9._-]{1,49}$';
-const BLOCKED_CREATOR_PREFIX_RE = '^(preview_|__system_)';
-const BLOCKED_HANDLE_ARRAY = [...SQL_BLOCKED_CREATOR_HANDLES];
+const escapeRegexLiteral = (s) => String(s).replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+const BLOCKED_CREATOR_PREFIX_RE = `^(${INVALID_CREATOR_HANDLE_PREFIXES.map(escapeRegexLiteral).join('|')})`;
+const BLOCKED_HANDLE_ARRAY = Object.freeze([...RESERVED_PINTEREST_HANDLES].sort());
 const ISO_TS_PREFIX_RE = '^[0-9]{4}-[0-9]{2}-[0-9]{2}T';
 
 export const CREATOR_PROFILE_NEG_DEAD_TTL_SECONDS = 24 * 3600;

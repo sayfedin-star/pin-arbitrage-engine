@@ -13,15 +13,36 @@ import {
   trackedCreatorPinWatchlistGuardSql
 } from '../../src/lib/sql-guards.mjs';
 
-export function resolveStage0ExpansionConfig(env = {}, keywordRows = [], effectiveWid = null) {
+export function resolveStage0ExpansionConfig(env = {}, keywordRows = [], effectiveWid = null, intakeBatchId = null) {
   const explicitEnv = String(env?.RUN_KEYWORD_EXPANSION ?? '').trim().toLowerCase();
   const validWid = Number.isSafeInteger(Number(effectiveWid)) && Number(effectiveWid) > 0 ? Number(effectiveWid) : null;
   const widKey = validWid !== null ? `intake_ws_${validWid}` : null;
-  const intakeEntries = widKey
-    ? (Array.isArray(keywordRows) ? keywordRows : [])
-        .map((row) => parseJsonObject(row?.metadata, { fallback: {}, unwrapDoubleEncoded: true })?.[widKey])
-        .filter((m) => m && typeof m === 'object' && !Array.isArray(m))
-    : [];
+  const cleanBatchId = typeof intakeBatchId === 'string' && intakeBatchId.trim() ? intakeBatchId.trim() : null;
+  const rows = Array.isArray(keywordRows) ? keywordRows : [];
+  const intakeEntries = [];
+  for (const row of rows) {
+    let entry = null;
+    if (cleanBatchId) {
+      const wkMeta = parseJsonObject(row?.wk_metadata, { fallback: {}, unwrapDoubleEncoded: true });
+      const wkBatch = wkMeta?.intake_batches && typeof wkMeta.intake_batches === 'object' && !Array.isArray(wkMeta.intake_batches)
+        ? wkMeta.intake_batches[cleanBatchId]
+        : null;
+      if (wkBatch && typeof wkBatch === 'object' && !Array.isArray(wkBatch)) {
+        entry = wkBatch;
+      } else if (widKey) {
+        const tkMeta = parseJsonObject(row?.metadata, { fallback: {}, unwrapDoubleEncoded: true });
+        const tkBatches = tkMeta?.[widKey]?.batches;
+        const tkBatch = tkBatches && typeof tkBatches === 'object' && !Array.isArray(tkBatches) ? tkBatches[cleanBatchId] : null;
+        if (tkBatch && typeof tkBatch === 'object' && !Array.isArray(tkBatch)) entry = tkBatch;
+      }
+    }
+    if (!entry && widKey) {
+      const tkMeta = parseJsonObject(row?.metadata, { fallback: {}, unwrapDoubleEncoded: true });
+      const legacy = tkMeta?.[widKey];
+      if (legacy && typeof legacy === 'object' && !Array.isArray(legacy)) entry = legacy;
+    }
+    if (entry) intakeEntries.push(entry);
+  }
 
   let shouldRun = true;
   if (explicitEnv === 'true' || explicitEnv === 'false' || explicitEnv === '1' || explicitEnv === '0') {

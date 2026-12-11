@@ -82,8 +82,12 @@ export async function resolveHarvestScopes(sql, { mode = 'scheduled_due', worksp
         WHERE (${wid}::int IS NULL OR w.id = ${wid}) AND (
           EXISTS (SELECT 1 FROM workspace_keywords wk WHERE wk.workspace_id = w.id AND wk.is_active = TRUE
             AND NOT EXISTS (SELECT 1 FROM keyword_folder_items kfi WHERE kfi.workspace_id = w.id AND kfi.keyword_id = wk.keyword_id))
+          OR EXISTS (SELECT 1 FROM keyword_expansions ke WHERE ke.workspace_id = w.id AND ke.folder_id IS NULL AND ke.routing_status <> 'dismissed')
           OR EXISTS (SELECT 1 FROM workspace_newborn_pins wnp WHERE wnp.workspace_id = w.id AND wnp.folder_id IS NULL AND COALESCE(wnp.stage, '') <> 'discarded')
-          OR EXISTS (SELECT 1 FROM workspace_watchlist ww WHERE ww.workspace_id = w.id AND ww.entity_type IN ('pin', 'creator'))
+          OR EXISTS (SELECT 1 FROM campaign_tracked_pins ctp WHERE ctp.workspace_id = w.id AND ctp.folder_id IS NULL AND ctp.is_active = TRUE)
+          OR EXISTS (SELECT 1 FROM workspace_watchlist ww WHERE ww.workspace_id = w.id AND ww.entity_type = 'pin')
+          OR EXISTS (SELECT 1 FROM keyword_serp_promoted_pins kspp WHERE kspp.workspace_id = w.id AND kspp.pin_id IS NOT NULL
+            AND NOT EXISTS (SELECT 1 FROM keyword_folder_items kfi WHERE kfi.workspace_id = w.id AND kfi.keyword_id = kspp.keyword_id))
         ) ORDER BY w.id ASC;`
   ]);
 
@@ -127,8 +131,6 @@ function buildScopePinsUnionSql(sql, scope) {
       UNION SELECT wnp.pin_id FROM workspace_newborn_pins wnp WHERE wnp.workspace_id = ${wid} AND COALESCE(wnp.stage, '') <> 'discarded' AND ${nbOwnSql}
       UNION SELECT ctp.pin_id FROM campaign_tracked_pins ctp WHERE ctp.folder_id = ${fid} AND ctp.workspace_id = ${wid} AND ctp.is_active = TRUE`;
     const surfacesSql = sql`${seedCoreSql}
-      UNION SELECT cbp.pin_id FROM folder_competitor_items fci JOIN competitor_board_pins cbp ON cbp.competitor_id = fci.competitor_id WHERE fci.folder_id = ${fid} AND fci.workspace_id = ${wid} AND fci.is_active = TRUE
-      UNION SELECT wctp.pin_id FROM workspace_creator_tracked_pins wctp WHERE wctp.workspace_id = ${wid} AND wctp.is_active = TRUE AND (wctp.source_folder_id = ${fid} OR wctp.competitor_id IN (SELECT fci2.competitor_id FROM folder_competitor_items fci2 WHERE fci2.folder_id = ${fid} AND fci2.workspace_id = ${wid} AND fci2.is_active = TRUE))
       UNION SELECT ww.entity_key AS pin_id FROM workspace_watchlist ww WHERE ww.workspace_id = ${wid} AND ww.entity_type = 'pin' AND ww.added_from_folder_id = ${fid}
       UNION SELECT kspp.pin_id FROM keyword_folder_items kfi JOIN keyword_serp_promoted_pins kspp ON kspp.workspace_id = ${wid} AND kspp.keyword_id = kfi.keyword_id WHERE kfi.folder_id = ${fid} AND kfi.workspace_id = ${wid} AND kspp.pin_id IS NOT NULL`;
     if (includeRelated === false) return surfacesSql;
@@ -143,9 +145,7 @@ function buildScopePinsUnionSql(sql, scope) {
       AND NOT EXISTS (SELECT 1 FROM keyword_ignored_pins kip WHERE kip.workspace_id = ${wid} AND kip.keyword_id = ksp.keyword_id AND kip.pin_id = ksp.pin_id)
     UNION SELECT wnp.pin_id FROM workspace_newborn_pins wnp WHERE wnp.workspace_id = ${wid} AND wnp.folder_id IS NULL AND COALESCE(wnp.stage, '') <> 'discarded'
     UNION SELECT ctp.pin_id FROM campaign_tracked_pins ctp WHERE ctp.workspace_id = ${wid} AND ctp.folder_id IS NULL AND ctp.is_active = TRUE
-    UNION SELECT wctp.pin_id FROM workspace_creator_tracked_pins wctp WHERE wctp.workspace_id = ${wid} AND wctp.is_active = TRUE
     UNION SELECT ww.entity_key AS pin_id FROM workspace_watchlist ww WHERE ww.workspace_id = ${wid} AND ww.entity_type = 'pin'
-    UNION SELECT cbp.pin_id FROM workspace_watchlist ww JOIN competitor_profiles cp ON LOWER(cp.username) = LOWER(ww.entity_key) JOIN competitor_board_pins cbp ON cbp.competitor_id = cp.id WHERE ww.workspace_id = ${wid} AND ww.entity_type = 'creator'
     UNION SELECT kspp.pin_id FROM workspace_keywords wk JOIN keyword_serp_promoted_pins kspp ON kspp.workspace_id = ${wid} AND kspp.keyword_id = wk.keyword_id WHERE wk.workspace_id = ${wid} AND wk.is_active = TRUE AND kspp.pin_id IS NOT NULL AND NOT EXISTS (SELECT 1 FROM keyword_folder_items kfi WHERE kfi.workspace_id = ${wid} AND kfi.keyword_id = wk.keyword_id)`;
   if (includeRelated === false) return wsCoreSql;
   const ownsWsSeedSql = workspaceOwnsCrawledGraphSeedSql(sql, wid, 'cgn.seed_pin_id');

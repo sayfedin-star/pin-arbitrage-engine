@@ -3,7 +3,6 @@
  * Calm Slate Monochrome header, telemetry strip, filters, table & modular intake modal.
  */
 import { getKeywordsDashboardTableHtml } from './keywords-dashboard-table.mjs';
-import { getKeywordsIntakeModalHtml } from './keywords-intake-modal.mjs';
 
 const SEC_BTN = 'px-3 py-1.5 rounded-lg text-xs font-medium kw-btn inline-flex items-center gap-1.5 kw-rf';
 const FILTER_SEL = 'px-2.5 py-1.5 rounded-lg kw-inp kw-t text-xs cursor-pointer kw-rf';
@@ -116,8 +115,6 @@ export function getKeywordsDashboardViewHtml() {
       </section>
 
 ${getKeywordsDashboardTableHtml()}
-
-${getKeywordsIntakeModalHtml()}
 
     </div>`;
 }

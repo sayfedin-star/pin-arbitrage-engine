@@ -289,8 +289,20 @@ export function getKeywordsClientIntakeMembers() {
         async trackNewKeyword(term) {
           const clean = String(term || '').trim();
           if (!clean) return;
+          const defaultTopN = Number(this.defaultSerpTopN || this.appSettings?.default_serp_top_n || 25);
           this.intakeForm.keywordsText = clean;
           this.intakeForm.folder_id = this.activeFolderId ? String(this.activeFolderId) : '';
+          this.intakeForm.trackingMode = 'newborn_and_serp';
+          this.intakeForm.run_expansion = true;
+          this.intakeForm.extract_newborn_pins = true;
+          this.intakeForm.serp_top_n = Math.min(100, Math.max(5, defaultTopN || 25));
+          this.intakeForm.enable_related_pins = false;
+          this.intakeForm.surfaces = {
+            search: true,
+            boards: true,
+            idea_page: true,
+            related_pins: false
+          };
           await this.submitKeywordIntake();
         },
 

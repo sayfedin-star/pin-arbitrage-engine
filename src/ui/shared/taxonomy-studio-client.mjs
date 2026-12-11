@@ -244,7 +244,7 @@ ${getTaxonomyStudioInspectorClientMembers()},
         async taxStudioAddToCampaign(rawTerm) {
           const term = this.decodeText(rawTerm || '').trim();
           if (!term || this.taxStudioActionBusy) return;
-          const folderId = Number(this.activeFolderId || this.taxStudioTargetFolderId || this.folders?.[0]?.id || 0);
+          const folderId = Number(this.activeFolderId || this.taxStudioTargetFolderId || 0);
           if (!folderId) { this.showToast('Select or create a campaign first.', 'warning'); return; }
           this.taxStudioActionBusy = true;
           try {

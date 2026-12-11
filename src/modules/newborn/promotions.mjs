@@ -48,8 +48,17 @@ export async function promoteNewbornCandidates(sql, options = {}) {
     env = null,
     ctx = null,
     runKeywordIntakeFn = null,
-    executionMode = null
+    executionMode = null,
+    execution_mode = null
   } = options;
+  const rawExecMode = executionMode ?? execution_mode;
+  if (rawExecMode !== undefined && rawExecMode !== null && typeof rawExecMode !== 'string') {
+    const err = new Error('execution_mode must be a string.');
+    err.status = 400;
+    err.code = 'BAD_REQUEST';
+    throw err;
+  }
+  const cleanExecutionMode = typeof rawExecMode === 'string' && rawExecMode.trim() ? rawExecMode.trim() : null;
 
   const cleanPinIds = Array.from(new Set(
     (Array.isArray(pinIds) ? pinIds : [pinIds])
@@ -176,7 +185,7 @@ export async function promoteNewbornCandidates(sql, options = {}) {
         folderId: numericFolderId,
         folder_id: numericFolderId,
         category: 'Newborn Breakout',
-        ...(executionMode ? { execution_mode: executionMode } : {}),
+        ...(cleanExecutionMode ? { execution_mode: cleanExecutionMode } : {}),
         env,
         ctx
       });

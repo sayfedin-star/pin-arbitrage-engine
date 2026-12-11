@@ -27,6 +27,7 @@ import { runPg16Phase4S2bTaxonomyTests } from './helpers/phase4-s2b-taxonomy-pg1
 import { runPg16VelocityPlannerAndWave4ReconcileTests } from './helpers/wave4-reconcile-and-velocity-pg16-tests.mjs';
 import { runPg16Phase1FanoutAndAntiloopTests } from './helpers/phase1-fanout-and-antiloop-pg16-tests.mjs';
 import { runPg16Phase1VelocityStage1WatchlistTests } from './helpers/phase1-velocity-stage1-watchlist-pg16-tests.mjs';
+import { runPhase1RemediationClosurePg16Tests } from './helpers/phase1-remediation-closure-pg16-tests.mjs';
 
 const DATABASE_URL = String(process.env.DATABASE_URL || '').trim();
 const REQUIRE_PG16 = process.env.PAE_REQUIRE_PG16 === '1';
@@ -92,5 +93,9 @@ describe('PG16 Real-Database Integration (001_clean_schema & Behavioral Invarian
 
   it('locks Phase 1 <5ms 6-surface velocity SLA, 10M+ ceiling & full_sweep isolation, Stage-1 CGN persistence, 404/null-save guards, and watchlist/dismissal isolation', async () => {
     await runPg16Phase1VelocityStage1WatchlistTests(sql);
+  });
+
+  it('locks Phase 1 remediation closure invariants on real PG16 (settings merge, Stage-1 resilience, 85-handle parity, rollup/pin-less domains, entity slugs/<10ms 2.5k SLA & Day-1/10M+ crossover)', async () => {
+    await runPhase1RemediationClosurePg16Tests(sql);
   });
 });

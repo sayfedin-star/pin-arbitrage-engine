@@ -63,11 +63,15 @@ function parseBoolFlag(raw, fallback = false) {
   return s === 'true' || s === '1' || s === 'yes';
 }
 
+function resolvePgPoolMax(env = process.env) {
+  return Math.max(1, Math.min(4, Number.parseInt(env?.PG_POOL_MAX || '1', 10) || 1));
+}
+
 async function withShortManagedSql(applicationName, taskFn) {
   const dbUrl = process.env.DATABASE_URL;
   if (!dbUrl) throw new Error(`DATABASE_URL environment variable is required for ${applicationName}.`);
   return await withManagedCloudflaredTunnel(async () => {
-    const sql = createSqlClient(dbUrl, { applicationName: String(applicationName).slice(0, 63), max: 2 });
+    const sql = createSqlClient(dbUrl, { applicationName: String(applicationName).slice(0, 63), max: resolvePgPoolMax() });
     try {
       return await taskFn(sql);
     } finally {
@@ -239,7 +243,7 @@ async function main() {
   await runFleetLifecycle('taxonomy-harvester', async ({ sql, signal, workerIndex, workerTotal, workerSlot }) => {
     const dbUrl = process.env.DATABASE_URL;
     const reconnectSqlFn = dbUrl
-      ? () => createSqlClient(dbUrl, { applicationName: `pae-taxonomy-s${workerSlot}of${workerTotal}`.slice(0, 63), max: 2 })
+      ? () => createSqlClient(dbUrl, { applicationName: `pae-taxonomy-s${workerSlot}of${workerTotal}`.slice(0, 63), max: resolvePgPoolMax() })
       : null;
     const summary = await harvestTaxonomyForScope(sql, {
       mode, workspaceId, folderId, keywordId, forceRefresh, maxTerms,

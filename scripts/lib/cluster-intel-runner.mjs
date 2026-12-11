@@ -165,6 +165,21 @@ async function resolveSeedsQueue({
   return { seeds: seedsToProcess, emptyForShard: effShardIdx !== null && seedsToProcess.length === 0, effectiveShardTot };
 }
 
+async function loadCachedWorkspaceSettings(sql, workspaceId, cache) {
+  const wid = Number.isSafeInteger(Number(workspaceId)) && Number(workspaceId) > 0
+    ? Number(workspaceId)
+    : null;
+  if (wid === null) return null;
+  if (!cache.has(wid)) {
+    const bundle = await getWorkspaceSettingsBundle(sql, wid, { includeCookieEnc: false }).catch((err) => {
+      if (isFatalPgSqlError(err)) throw err;
+      return null;
+    });
+    cache.set(wid, bundle?.wsSettings || null);
+  }
+  return cache.get(wid);
+}
+
 async function runJob2EnrichAndStage({
   sql, signal, dispatcher, targetSeeds, shardIdx, shardTot,
   workspaceFilterId, folderFilterId, enrichCandidatesWithPinMetrics
@@ -176,17 +191,13 @@ async function runJob2EnrichAndStage({
 
   for (const seed of targetSeeds) {
     if (signal?.aborted) break;
+    const firstLinkWid = Array.isArray(seed.campaign_links)
+      ? seed.campaign_links.map((l) => Number(l?.workspace_id)).find((id) => Number.isSafeInteger(id) && id > 0) ?? null
+      : null;
     const wid = workspaceFilterId
       ?? (Number.isSafeInteger(Number(seed.workspace_id)) && Number(seed.workspace_id) > 0 ? Number(seed.workspace_id) : null)
-      ?? (Array.isArray(seed.campaign_links) ? Number(seed.campaign_links[0]?.workspace_id) || null : null);
-    let wsSettings = null;
-    if (wid !== null) {
-      if (!wsSettingsCache.has(wid)) {
-        const b = await getWorkspaceSettingsBundle(sql, wid, { includeCookieEnc: false }).catch(() => null);
-        wsSettingsCache.set(wid, b?.wsSettings || null);
-      }
-      wsSettings = wsSettingsCache.get(wid);
-    }
+      ?? firstLinkWid;
+    const wsSettings = await loadCachedWorkspaceSettings(sql, wid, wsSettingsCache);
 
     await enrichCandidatesWithPinMetrics(seed.pin_id, DEFAULT_GUEST_HEADERS, null, {
       sql,
@@ -286,7 +297,15 @@ export async function runClusterIntelligenceMain({
     });
     const seedIds = Array.from(new Set(seeds.map((s) => String(s.pin_id || '').trim()).filter(Boolean)));
     const rows = seedIds.length > 0
-      ? await sqlWithRetry(() => sql`SELECT COUNT(DISTINCT cgn.candidate_pin_id)::int AS cnt FROM candidate_graph_nodes cgn WHERE cgn.seed_pin_id = ANY(${seedIds}::text[]);`)
+      ? await sqlWithRetry(() => sql`
+          SELECT COUNT(DISTINCT cgn.candidate_pin_id)::int AS cnt
+          FROM candidate_graph_nodes cgn
+          LEFT JOIN universal_master_pins ump ON ump.pin_id = cgn.candidate_pin_id
+          WHERE cgn.seed_pin_id = ANY(${seedIds}::text[])
+            AND COALESCE(ump.metadata->>'is_deleted', 'false') <> 'true'
+            AND COALESCE(ump.metadata->>'deleted_status', '') <> 'archived_404'
+            AND COALESCE(ump.metadata->>'status', '') <> 'archived_404';
+        `)
       : [];
     const candidateCount = Number(rows?.[0]?.cnt || 0);
     const enrichShardCount = candidateCount > 0
@@ -342,17 +361,39 @@ export async function runClusterIntelligenceMain({
     if (jobMode === 'all') {
       try {
         const seedsNeedingEnrichment = await sqlWithRetry(() => sql`
-          SELECT cgn.seed_pin_id
+          SELECT
+            cgn.seed_pin_id,
+            COALESCE(
+              ${workspaceFilterId}::int,
+              (SELECT cpgs.workspace_id FROM campaign_pin_graph_seeds cpgs WHERE cpgs.seed_pin_id IN (cgn.seed_pin_id, 'seed:' || cgn.seed_pin_id) ORDER BY cpgs.created_at ASC LIMIT 1),
+              (SELECT csp.workspace_id FROM competitor_seed_pins csp WHERE csp.pin_id = cgn.seed_pin_id ORDER BY csp.created_at ASC LIMIT 1),
+              (SELECT ww.workspace_id FROM workspace_watchlist ww WHERE ww.entity_type = 'pin' AND LOWER(ww.entity_key) = LOWER(cgn.seed_pin_id) ORDER BY ww.created_at ASC LIMIT 1),
+              (SELECT ctp.workspace_id FROM campaign_tracked_pins ctp WHERE ctp.pin_id = cgn.seed_pin_id AND ctp.is_active = TRUE ORDER BY ctp.added_at ASC LIMIT 1)
+            )::int AS workspace_id
           FROM candidate_graph_nodes cgn
           INNER JOIN cluster_seeds cs ON cs.pin_id = cgn.seed_pin_id
+          LEFT JOIN universal_master_pins ump ON ump.pin_id = cgn.candidate_pin_id
           WHERE (cgn.repins IS NULL OR cgn.saves IS NULL)
+            AND COALESCE(ump.metadata->>'is_deleted', 'false') <> 'true'
+            AND COALESCE(ump.metadata->>'deleted_status', '') <> 'archived_404'
+            AND COALESCE(ump.metadata->>'status', '') <> 'archived_404'
             AND (${shardIdx}::int IS NULL OR ${shardModSql(sql, 'cgn.seed_pin_id', shardIdx ?? 0, effectiveShardTot)})
           GROUP BY cgn.seed_pin_id
           ORDER BY COUNT(*) DESC, cgn.seed_pin_id ASC;
         `);
+        const wsSettingsCache = new Map();
         for (const row of (seedsNeedingEnrichment || [])) {
           if (signal?.aborted) break;
-          await enrichCandidatesWithPinMetrics(row.seed_pin_id, DEFAULT_GUEST_HEADERS, null, { signal });
+          const wid = workspaceFilterId
+            ?? (Number.isSafeInteger(Number(row.workspace_id)) && Number(row.workspace_id) > 0 ? Number(row.workspace_id) : null);
+          const wsSettings = await loadCachedWorkspaceSettings(sql, wid, wsSettingsCache);
+          await enrichCandidatesWithPinMetrics(row.seed_pin_id, DEFAULT_GUEST_HEADERS, null, {
+            sql,
+            signal,
+            dispatcher,
+            emptyAnnotationRetryEnabled: wsSettings?.empty_annotation_retry_enabled ?? true,
+            emptyAnnotationRetryDays: wsSettings?.empty_annotation_retry_days ?? 7
+          });
         }
       } catch (e) {
         console.warn('[!] Auto-enrichment sweep error:', redactSecrets(e?.message || String(e)));

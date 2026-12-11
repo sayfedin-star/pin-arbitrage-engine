@@ -352,7 +352,7 @@ describe('57. V6 Phase 1 Wave 1.0 & Wave 1.2 Shared Contracts', () => {
     assert.equal(probeSql.calls[1].sql.includes("INTERVAL '7 days'"), false, 'Prong 2 probe must use 14d retryFailedDays parity');
     assert.equal(probeSql.calls[1].values.includes(14), true, 'Prong 2 probe must bind retryFailedDays=14');
     const taxSqlCalls = probeSql.calls.slice(2).map((c) => c.sql).join('\n');
-    assert.match(taxSqlCalls, /ELSE s\.eff_days END\)::double precision \* 77760\.0[\s\S]*HAVING COUNT\(DISTINCT pin_id\)/i);
+    assert.match(taxSqlCalls, /ELSE s\.eff_days END\)::double precision \* 77760\.0[\s\S]*FROM ann_slugs a/i);
 
     const manualTaxSql = createMockSql((q) => (/FROM workspace_settings/i.test(q) ? [{ ws_targets: { taxonomy_refresh_days: 0 } }] : []));
     const manualRes = await probeTaxonomyDue(manualTaxSql, { workspaceId: 1 });
@@ -368,7 +368,7 @@ describe('57. V6 Phase 1 Wave 1.0 & Wave 1.2 Shared Contracts', () => {
     const jitterTaxSql = createMockSql((q) => {
       if (/FROM workspace_settings/i.test(q)) return [{ ws_targets: { taxonomy_refresh_days: 7, taxonomy_annotation_cooldown_days: 60 } }];
       if (/FROM keyword_folders/i.test(q)) return [];
-      if (/pae_extract_annotation_tags/i.test(q)) return [{ scope_key: 0, slug: hiJitterSlug, updated_at: age62d, is_mapped: true }];
+      if (/FROM slugged s/i.test(q)) return [{ kind: 'ann', scope_key: 0, slug: hiJitterSlug, updated_at: age62d, is_mapped: true }];
       return [];
     });
     assert.deepEqual(await probeTaxonomyDue(jitterTaxSql, { workspaceId: 1 }), { due: 0, has_due: false, reason: 'fresh' });
@@ -381,7 +381,7 @@ describe('57. V6 Phase 1 Wave 1.0 & Wave 1.2 Shared Contracts', () => {
     assert.deepEqual(dispatched.map((d) => [d.workflowFile, d.inputs.mode, d.inputs.skip_wakeup, d.inputs.trigger_source]), [
       ['creator-profile-metrics.yml', 'due_only', 'true', 'fanout'],
       ['domain-intelligence.yml', 'full', 'true', 'fanout'],
-      ['taxonomy-harvester.yml', 'campaign_sync', 'true', 'fanout']
+      ['taxonomy-harvester.yml', 'campaign_sync', 'false', 'fanout']
     ]);
     fakeNow += 5_000;
     const r2 = await executePostCrawlFanout({ sql: async () => [{ has_due: true }], env: envGh, workspaceId: 3, folderId: 9, source: 'keyword_fleet', dispatchWorkflowFn: dispatchStub, nowFn: () => fakeNow, coalesceWindowMs: FANOUT_COALESCE_WINDOW_MS });

@@ -30,6 +30,7 @@ import {
   countFreshCandidates30d,
   resolveAuthoritativeCandidateCounts,
   applyEnrichedRowsToCandidates,
+  pruneArchivedCandidatesInPlace,
   reloadPostEnrichmentCandidates
 } from './cluster-intel-candidate-merge.mjs';
 
@@ -245,6 +246,9 @@ export async function crawlSeed(sql, seed, {
         emptyAnnotationRetryDays: wsBundle?.wsSettings?.empty_annotation_retry_days ?? 7
       });
       applyEnrichedRowsToCandidates(allCandidates, enrichRes?.enrichedRows);
+      if (Array.isArray(enrichRes?.archived404PinIds) && enrichRes.archived404PinIds.length > 0) {
+        pruneArchivedCandidatesInPlace(allCandidates, new Set(enrichRes.archived404PinIds.map(String)));
+      }
     }
   }
 

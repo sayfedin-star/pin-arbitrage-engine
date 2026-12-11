@@ -15,7 +15,9 @@ import { schedulePostCrawlFanout } from '../fanout/post-crawl-fanout.mjs';
 import { buildIntakeSurfaceOverrides } from './intake-helpers.mjs';
 import {
   buildGitHubDispatchFailureError,
-  rollbackIntakeBatchMetadata
+  markFailedNewbornRun,
+  rollbackIntakeBatchMetadata,
+  rollbackSurgicalIntakeBatch
 } from './intake-rollback.mjs';
 
 export async function executeIntakeSerpAndFleetDispatch(sql, {
@@ -23,6 +25,8 @@ export async function executeIntakeSerpAndFleetDispatch(sql, {
   runExpansion,
   runSerp,
   registeredKeywords,
+  batchDelta = null,
+  dispatchState = null,
   folderRow,
   folderId,
   wid,
@@ -55,29 +59,52 @@ export async function executeIntakeSerpAndFleetDispatch(sql, {
       }
       const shouldDispatchWorkflow = (runExpansion && !expansionPaused) || (runSerp && !serpDisabled);
       if (shouldDispatchWorkflow) {
-        const dispatchRes = await dispatchGitHubWorkflow(options.env, {
-          workflowFile: 'keyword-intelligence-velocity.yml',
-          allowPat: true,
-          timeoutMs: 8000,
-          inputs: {
-            target_keyword: '',
-            intake_batch_id: intakeBatchId,
-            folder_id: folderId ? String(folderId) : '',
-            workspace_id: String(wid),
-            max_pins: String(effectiveSerpTopN),
-            max_serp_pins: String(effectiveSerpTopN),
-            enable_serp_harvest: (runSerp && !serpDisabled) ? 'true' : 'false'
-          }
-        });
-        if (!dispatchRes?.ok) {
-          await rollbackIntakeBatchMetadata(sql, {
-            workspaceId: wid,
-            keywordIds: registeredKeywords.map((k) => k.id),
-            intakeBatchId,
-            clearTrackedIntakeKey: true
+        let dispatchRes = null;
+        try {
+          dispatchRes = await dispatchGitHubWorkflow(options.env, {
+            workflowFile: 'keyword-intelligence-velocity.yml',
+            allowPat: true,
+            timeoutMs: 8000,
+            inputs: {
+              target_keyword: '',
+              intake_batch_id: intakeBatchId,
+              folder_id: folderId ? String(folderId) : '',
+              workspace_id: String(wid),
+              max_pins: String(effectiveSerpTopN),
+              max_serp_pins: String(effectiveSerpTopN),
+              enable_serp_harvest: (runSerp && !serpDisabled) ? 'true' : 'false'
+            }
           });
-          throw buildGitHubDispatchFailureError(dispatchRes, 'keyword-intelligence-velocity.yml');
+        } catch (err) {
+          dispatchRes = {
+            ok: false,
+            status: err?.status ?? err?.statusCode ?? 502,
+            code: err?.code || null,
+            error: err?.message || String(err)
+          };
         }
+        if (!dispatchRes?.ok) {
+          const anyPriorDispatched = Boolean(dispatchState?.newbornWorkflowDispatched);
+          if (!anyPriorDispatched) {
+            if (batchDelta) {
+              await rollbackSurgicalIntakeBatch(sql, { batchDelta, failedNewbornRunId: null });
+            } else {
+              await rollbackIntakeBatchMetadata(sql, {
+                workspaceId: wid,
+                keywordIds: registeredKeywords.map((k) => k.id),
+                intakeBatchId,
+                clearTrackedIntakeKey: true
+              });
+            }
+          }
+          throw buildGitHubDispatchFailureError(dispatchRes, 'keyword-intelligence-velocity.yml', {
+            partialDispatch: anyPriorDispatched,
+            dispatchedPipelines: anyPriorDispatched ? ['newborn_fleet'] : [],
+            failedPipeline: 'keyword_fleet',
+            intakeBatchId
+          });
+        }
+        if (dispatchState) dispatchState.keywordWorkflowDispatched = true;
         if (runExpansion && !expansionPaused) {
           expansionSummary.dispatched = true;
           expansionSummary.workflow = 'keyword-intelligence-velocity.yml';
@@ -146,6 +173,8 @@ export async function executeIntakeSerpAndFleetDispatch(sql, {
 export async function executeIntakeNewbornDispatch(sql, {
   runNewborn,
   registeredKeywords,
+  batchDelta = null,
+  dispatchState = null,
   folderRow,
   folderId,
   wid,
@@ -198,6 +227,41 @@ export async function executeIntakeNewbornDispatch(sql, {
           guest_dead_surfaces: preflight.guest_dead_surfaces || []
         };
       } else if (useFleetDispatch) {
+        const keywordAlreadyDispatched = Boolean(dispatchState?.keywordWorkflowDispatched);
+        const handleNewbornFleetFailure = async (failureObj, failedRunId) => {
+          const failureMsg = failureObj?.message || failureObj?.error || 'Failed to dispatch newborn-hunter.yml.';
+          if (keywordAlreadyDispatched) {
+            await markFailedNewbornRun(sql, {
+              workspaceId: wid,
+              newbornRunId: failedRunId,
+              failureMessage: failureMsg
+            });
+            throw buildGitHubDispatchFailureError(failureObj, 'newborn-hunter.yml', {
+              partialDispatch: true,
+              dispatchedPipelines: ['keyword_fleet'],
+              failedPipeline: 'newborn_fleet',
+              intakeBatchId,
+              failedNewbornRunId: failedRunId
+            });
+          }
+          if (batchDelta) {
+            await rollbackSurgicalIntakeBatch(sql, {
+              batchDelta,
+              failedNewbornRunId: failedRunId
+            });
+          } else {
+            await rollbackIntakeBatchMetadata(sql, {
+              workspaceId: wid,
+              keywordIds: registeredKeywords.map((k) => k.id),
+              intakeBatchId,
+              clearTrackedIntakeKey: true,
+              newbornRunId: failedRunId,
+              failureMessage: failureMsg
+            });
+          }
+          throw buildGitHubDispatchFailureError(failureObj, 'newborn-hunter.yml');
+        };
+
         try {
           newbornRun = await createFleetBackedNewbornRun(sql, {
             runType: 'discovery',
@@ -211,28 +275,15 @@ export async function executeIntakeNewbornDispatch(sql, {
           });
         } catch (err) {
           if (err?.status === 502 || err?.status === 503 || err?.code === 'GITHUB_DISPATCH_FAILED' || err?.code === 'GITHUB_TOKEN_MISSING') {
-            await rollbackIntakeBatchMetadata(sql, {
-              workspaceId: wid,
-              keywordIds: registeredKeywords.map((k) => k.id),
-              intakeBatchId,
-              clearTrackedIntakeKey: true,
-              newbornRunId: err?.run_id ?? null,
-              failureMessage: err?.message || String(err)
-            });
-            throw err;
+            await handleNewbornFleetFailure(err, err?.run_id ?? null);
           }
           newbornRun = { success: false, execution_mode: 'fleet', error: err?.message || String(err) };
         }
         if (newbornRun && newbornRun.ok === false && !newbornRun.skipped) {
-          await rollbackIntakeBatchMetadata(sql, {
-            workspaceId: wid,
-            keywordIds: registeredKeywords.map((k) => k.id),
-            intakeBatchId,
-            clearTrackedIntakeKey: true,
-            newbornRunId: newbornRun.run_id ?? null,
-            failureMessage: newbornRun.message || newbornRun.error || 'Failed to dispatch newborn-hunter.yml.'
-          });
-          throw buildGitHubDispatchFailureError(newbornRun, 'newborn-hunter.yml');
+          await handleNewbornFleetFailure(newbornRun, newbornRun.run_id ?? null);
+        }
+        if (dispatchState && newbornRun && newbornRun.ok !== false && !newbornRun.skipped) {
+          dispatchState.newbornWorkflowDispatched = true;
         }
         if (preflight.warnings.length > 0 && newbornRun && typeof newbornRun === 'object') {
           newbornRun.preflight_warnings = preflight.warnings;

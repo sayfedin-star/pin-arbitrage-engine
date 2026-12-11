@@ -180,7 +180,7 @@ export async function runPg16Phase1FanoutAndAntiloopTests(sql) {
 
     const capTax = [];
     assert.equal((await probeTaxonomyDue(createExplainRecorder(tx, capTax), { workspaceId: ws.id })).has_due, false);
-    assert.ok(capTax.length >= 4, 'probeTaxonomyDue fresh run must capture plan + keyword + annotation queries');
+    assert.ok(capTax.length >= 3, 'probeTaxonomyDue fresh run must capture plan + combined keyword/annotation query');
     await assertCapturedPlansUnderMs(tx, capTax, 'probeTaxonomyDue', 10.0);
   });
 
@@ -287,6 +287,20 @@ export async function runPg16Phase1FanoutAndAntiloopTests(sql) {
     assert.deepEqual(await countDomainEnrichDue(tx, ws.id), { whoisDue: 0, adsDue: 0 });
 
     await tx`UPDATE public.domain_facts SET ads_checked_at = NOW() - INTERVAL '15 days', updated_at = NOW() - INTERVAL '15 days' WHERE domain = 'p2-ads-failed.com';`;
+    assert.equal((await probeDomainsDue(tx, { workspaceId: ws.id })).has_due, true);
+    assert.deepEqual(await countDomainEnrichDue(tx, ws.id), { whoisDue: 0, adsDue: 1 });
+
+    // P2-17: ad_network='protected' ads_checked_at cooldown parity (within 60m -> 0, 10d < 14d -> 0, 15d -> 1)
+    await tx`UPDATE public.domain_facts SET ads_checked_at = NOW(), updated_at = NOW() WHERE domain = 'p2-ads-failed.com';`;
+    await tx`UPDATE public.domain_facts SET ads_checked_at = NOW() - INTERVAL '25 minutes', updated_at = NOW() - INTERVAL '25 minutes' WHERE domain = 'p2-whois-shielded.com';`;
+    assert.equal((await probeDomainsDue(tx, { workspaceId: ws.id })).has_due, false);
+    assert.deepEqual(await countDomainEnrichDue(tx, ws.id), { whoisDue: 0, adsDue: 0 });
+
+    await tx`UPDATE public.domain_facts SET ads_checked_at = NOW() - INTERVAL '10 days', updated_at = NOW() - INTERVAL '10 days' WHERE domain = 'p2-whois-shielded.com';`;
+    assert.equal((await probeDomainsDue(tx, { workspaceId: ws.id })).has_due, false);
+    assert.deepEqual(await countDomainEnrichDue(tx, ws.id), { whoisDue: 0, adsDue: 0 });
+
+    await tx`UPDATE public.domain_facts SET ads_checked_at = NOW() - INTERVAL '15 days', updated_at = NOW() - INTERVAL '15 days' WHERE domain = 'p2-whois-shielded.com';`;
     assert.equal((await probeDomainsDue(tx, { workspaceId: ws.id })).has_due, true);
     assert.deepEqual(await countDomainEnrichDue(tx, ws.id), { whoisDue: 0, adsDue: 1 });
   });

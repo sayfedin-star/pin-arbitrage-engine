@@ -58,7 +58,7 @@ const PRONG_DEFS = Object.freeze([
       workspace_id: String(wid),
       ...(fid ? { folder_id: String(fid) } : {}),
       ...(kid ? { keyword_id: String(kid) } : {}),
-      skip_wakeup: 'true',
+      skip_wakeup: 'false',
       trigger_source: 'fanout'
     })
   }
@@ -151,8 +151,11 @@ async function runWorkspaceProngFanout({
       outcomes[def.key] = { dispatched: false, skipped: 'self_source', due: 0, workflow: def.workflowFile };
       continue;
     }
-    const burstKey = `${wid}:${def.key}`;
-    const lastTs = fanoutBurstWindow.get(burstKey);
+    const wsAllKey = `${wid}:${def.key}:all`;
+    const scopeKey = fid ? `${wid}:${def.key}:folder:${fid}` : (kid ? `${wid}:${def.key}:kw:${kid}` : wsAllKey);
+    const scopeTs = fanoutBurstWindow.get(scopeKey);
+    const allTs = scopeKey !== wsAllKey ? fanoutBurstWindow.get(wsAllKey) : undefined;
+    const lastTs = (allTs !== undefined && (scopeTs === undefined || allTs > scopeTs)) ? allTs : scopeTs;
     if (lastTs !== undefined && (nowMs - lastTs) < coalesceWindowMs) {
       outcomes[def.key] = {
         dispatched: false,
@@ -163,13 +166,13 @@ async function runWorkspaceProngFanout({
       };
       continue;
     }
-    toProbe.push(def);
+    toProbe.push({ def, scopeKey });
   }
 
   if (toProbe.length === 0) return outcomes;
 
   const probeResults = await Promise.allSettled(
-    toProbe.map((def) => {
+    toProbe.map(({ def }) => {
       const probeFn = typeof probes?.[def.key] === 'function' ? probes[def.key] : def.probe;
       return probeFn(sql, { workspaceId: wid, folderId: fid, keywordId: kid });
     })
@@ -177,7 +180,7 @@ async function runWorkspaceProngFanout({
 
   const toDispatch = [];
   for (let i = 0; i < toProbe.length; i++) {
-    const def = toProbe[i];
+    const { def, scopeKey } = toProbe[i];
     const settled = probeResults[i];
     if (settled.status !== 'fulfilled') {
       outcomes[def.key] = {
@@ -199,8 +202,7 @@ async function runWorkspaceProngFanout({
       };
       continue;
     }
-    recordBurstStamp(`${wid}:${def.key}`, nowMs);
-    toDispatch.push({ def, dueCount, reason: probeVal.reason || 'due' });
+    toDispatch.push({ def, scopeKey, dueCount, reason: probeVal.reason || 'due' });
   }
 
   if (toDispatch.length === 0) return outcomes;
@@ -215,7 +217,7 @@ async function runWorkspaceProngFanout({
   );
 
   for (let i = 0; i < toDispatch.length; i++) {
-    const { def, dueCount, reason } = toDispatch[i];
+    const { def, scopeKey, dueCount, reason } = toDispatch[i];
     const settled = dispatchResults[i];
     if (settled.status !== 'fulfilled') {
       outcomes[def.key] = {
@@ -228,13 +230,17 @@ async function runWorkspaceProngFanout({
       continue;
     }
     const res = settled.value || {};
+    const dispatched = Boolean(res?.ok);
+    if (dispatched) {
+      recordBurstStamp(scopeKey, nowMs);
+    }
     outcomes[def.key] = {
-      dispatched: Boolean(res.ok),
+      dispatched,
       due: dueCount,
       reason,
       workflow: def.workflowFile,
       status: Number(res.status) || 0,
-      ...(res.ok ? {} : { error: redactSecrets(res.error || res.code || 'dispatch_failed') })
+      ...(dispatched ? {} : { error: redactSecrets(res.error || res.code || 'dispatch_failed') })
     };
   }
 

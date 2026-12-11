@@ -109,6 +109,8 @@ jobs:
         id: plan
         env:
           DATABASE_URL: ${{ secrets.DATABASE_URL }}
+          INSTABOX_API_KEY: ${{ secrets.INSTABOX_API_KEY }}
+          INSTABOX_MACHINE_ID: ${{ vars.INSTABOX_MACHINE_ID || 'm_agq2t32m5xv5joj67rqoze5h4u' }}
           CREATOR_METRICS_MODE: ${{ github.event_name == 'schedule' && 'due_only' || (inputs.mode || 'due_only') }}
           WORKSPACE_ID: ${{ inputs.workspace_id || 'all' }}
           FOLDER_ID: ${{ inputs.folder_id || '' }}
@@ -177,6 +179,8 @@ jobs:
       - name: 4. Hydrate Creator Profile Metrics Shard
         env:
           DATABASE_URL: ${{ secrets.DATABASE_URL }}
+          INSTABOX_API_KEY: ${{ secrets.INSTABOX_API_KEY }}
+          INSTABOX_MACHINE_ID: ${{ vars.INSTABOX_MACHINE_ID || 'm_agq2t32m5xv5joj67rqoze5h4u' }}
           CREATOR_METRICS_MODE: ${{ github.event_name == 'schedule' && 'due_only' || (inputs.mode || 'due_only') }}
           WORKSPACE_ID: ${{ inputs.workspace_id || 'all' }}
           FOLDER_ID: ${{ inputs.folder_id || '' }}

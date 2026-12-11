@@ -125,7 +125,7 @@ export async function reconcilePinMetricsAfterSnapshotDelete({ sql, pinId }) {
           elapsedDays: daysDiff,
           pinCreatedAt: curr.created_at_pinterest || prevSave.created_at_pinterest || sharedCreatedAt
         };
-        if (curSavesNum === 10000001 || (prevSavesNum === 10000001 && curSavesNum > 10000001)) {
+        if (curSavesNum >= 10000001 || prevSavesNum >= 10000001) {
           newSaveVel = 0;
         } else {
           const isSaveJump = detectHydrationJump(prevSave, curr, jumpOpts);
@@ -155,8 +155,8 @@ export async function reconcilePinMetricsAfterSnapshotDelete({ sql, pinId }) {
           pinCreatedAt: curr.created_at_pinterest || prevRepin.created_at_pinterest || sharedCreatedAt
         };
         if (
-          curRepinsNum === 10000001 ||
-          (prevRepinsNum === 10000001 && curRepinsNum > 10000001) ||
+          curRepinsNum >= 10000001 ||
+          prevRepinsNum >= 10000001 ||
           isRepinHydrationJump(prevRepin, curr, repinJumpOpts)
         ) {
           newRepinVel = 0;

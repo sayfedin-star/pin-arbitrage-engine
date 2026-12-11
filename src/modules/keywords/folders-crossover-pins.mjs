@@ -5,7 +5,10 @@
  * Deduplication for `folders-crossover-builders.mjs` (`< 500 LOC`).
  */
 
-import { extractCanonicalAnnotations } from '../../domain/pin-intelligence.mjs';
+import {
+  MAX_VISUAL_ANNOTATION_TAGS,
+  extractCanonicalAnnotations
+} from '../../domain/pin-intelligence.mjs';
 import { decodeHtmlEntities } from '../../domain/normalizers.mjs';
 import { sanitizeHttpUrl } from '../../domain/wire-sanitizer.mjs';
 import { sanitizeVisualAnnotationsWire } from './displaced-and-tombstones.mjs';
@@ -373,7 +376,7 @@ export function buildNormalizedCatalogPins({
     if (p.is_vacuum_pin) vacuumPinsCount++;
 
     const rawTags = new Set();
-    const canonicalTags = extractCanonicalAnnotations(p.visual_annotations, { lemmatizeDedupe: true, titleCase: false, limit: 25 });
+    const canonicalTags = extractCanonicalAnnotations(p.visual_annotations, { lemmatizeDedupe: true, titleCase: false, limit: MAX_VISUAL_ANNOTATION_TAGS });
     for (const rawTag of canonicalTags) {
       if (rawTag && rawTag.length >= 3 && !STOPWORDS.has(rawTag)) {
         const lemma = normalizeTagLemma(rawTag);

@@ -160,7 +160,9 @@ async function refreshSingleWorkspaceRollup(sql, wid, referenceTime) {
         domain_intelligence_rollup.accounts_count IS DISTINCT FROM EXCLUDED.accounts_count OR
         domain_intelligence_rollup.sample_accounts IS DISTINCT FROM EXCLUDED.sample_accounts OR
         domain_intelligence_rollup.decay_rate_pct IS DISTINCT FROM EXCLUDED.decay_rate_pct OR
-        domain_intelligence_rollup.arbitrage_score IS DISTINCT FROM EXCLUDED.arbitrage_score
+        domain_intelligence_rollup.arbitrage_score IS DISTINCT FROM EXCLUDED.arbitrage_score OR
+        domain_intelligence_rollup.refreshed_at IS NULL OR
+        domain_intelligence_rollup.refreshed_at < NOW() - INTERVAL '55 minutes'
       RETURNING domain
     ),
     pruned AS (

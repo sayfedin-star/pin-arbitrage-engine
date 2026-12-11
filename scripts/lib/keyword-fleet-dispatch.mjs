@@ -149,9 +149,10 @@ export async function runKeywordFleetDispatch({ sql, env = process.env }) {
       serpTargetRows = batchRes.serpTargetRows;
       velocityTargetRows = batchRes.velocityTargetRows;
       if (runExpansionEnabled && workspaceId !== null && batchRes.batchRows.length > 0) {
-        const expCfg = resolveStage0ExpansionConfig(env, batchRes.batchRows, workspaceId);
-        if (expCfg.shouldRun) {
-          expansionTargetRows = batchRes.batchRows;
+        const expansionEligibleRows = batchRes.batchRows.filter((r) => !r.expansionBlockedByFolder);
+        const expCfg = resolveStage0ExpansionConfig(env, expansionEligibleRows, workspaceId, intakeBatchId);
+        if (expCfg.shouldRun && expansionEligibleRows.length > 0) {
+          expansionTargetRows = expansionEligibleRows;
           expansionCountry = expCfg.country;
           shouldRunExpansion = true;
         }
@@ -162,10 +163,11 @@ export async function runKeywordFleetDispatch({ sql, env = process.env }) {
       for (const kwStr of commaKeywords) {
         const sw = await resolveKeywordCampaignSwitches(sql, kwStr, workspaceId);
         if (sw.foreignBlocked) continue;
-        const row = ((runExpansionEnabled && effectiveWid !== null) || !sw.blocked)
+        const canExpandKw = runExpansionEnabled && !sw.expansionBlockedByFolder && effectiveWid !== null;
+        const row = (canExpandKw || !sw.blocked)
           ? await ensureKeywordRow(sql, kwStr, maxSerpPins || globalFallbackSerpPins, workspaceId)
           : null;
-        if (row && runExpansionEnabled && effectiveWid !== null) expansionTargets.push(row);
+        if (row && canExpandKw) expansionTargets.push(row);
         if (sw.blocked || !row) continue;
         if (sw.serpAllowed) serpTargetRows.push(row);
         if (sw.velocityAllowed) velocityTargetRows.push(row);

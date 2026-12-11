@@ -10,6 +10,7 @@
 
 import { clampSerpTopN } from '../../src/lib/validators.mjs';
 import {
+  activeCampaignFolderFilterSql,
   activeSerpCampaignFilterSql,
   activeVelocityCampaignFilterSql,
   activeScopedKeywordWhereSql
@@ -90,7 +91,15 @@ export async function fetchIntakeBatchKeywordsForDispatch(sql, {
         WHERE kfi_v.keyword_id = tk.id
           AND kf_v.workspace_id = ${wid}
           AND (${fid}::int IS NULL OR kfi_v.folder_id = ${fid}::int)
-      ), FALSE) AS has_active_velocity_folder
+      ), FALSE) AS has_active_velocity_folder,
+      COALESCE((
+        SELECT BOOL_OR(${activeCampaignFolderFilterSql(sql, 'kf_e')} AND kfi_e.is_active = TRUE)
+        FROM keyword_folder_items kfi_e
+        JOIN keyword_folders kf_e ON kf_e.id = kfi_e.folder_id
+        WHERE kfi_e.keyword_id = tk.id
+          AND kf_e.workspace_id = ${wid}
+          AND (${fid}::int IS NULL OR kfi_e.folder_id = ${fid}::int)
+      ), FALSE) AS has_active_campaign_folder
     FROM workspace_keywords wk
     JOIN tracked_keywords tk ON tk.id = wk.keyword_id
     LEFT JOIN workspace_settings ws_cur ON ws_cur.workspace_id = wk.workspace_id
@@ -116,14 +125,16 @@ export async function fetchIntakeBatchKeywordsForDispatch(sql, {
   const velocityTargetRows = [];
   for (const r of (Array.isArray(rows) ? rows : [])) {
     const effTopN = clampSerpTopN(r.effective_serp_top_n, globalFallbackSerpPins);
+    const linked = Number(r.linked_folder_count || 0) > 0;
+    const expansionBlockedByFolder = linked && r.has_active_campaign_folder === false;
     const normalized = {
       ...r,
       id: Number(r.id),
       target_pin_count: effTopN,
-      effective_serp_top_n: effTopN
+      effective_serp_top_n: effTopN,
+      expansionBlockedByFolder
     };
     batchRows.push(normalized);
-    const linked = Number(r.linked_folder_count || 0) > 0;
     const serpAllowed = linked ? r.has_active_serp_folder === true : r.wk_is_active !== false;
     const velocityAllowed = linked ? r.has_active_velocity_folder === true : r.wk_is_active !== false;
     if (serpAllowed) serpTargetRows.push(normalized);
@@ -163,6 +174,7 @@ export async function resolveKeywordCampaignSwitches(sql, kwLower, workspaceId =
           COUNT(*)::int AS total_linked_count,
           COALESCE(BOOL_OR(${activeSerpCampaignFilterSql(sql, 'kf')} AND kfi.is_active = TRUE) FILTER (WHERE kf.workspace_id = ${workspaceId}), FALSE) AS has_active_serp,
           COALESCE(BOOL_OR(${activeVelocityCampaignFilterSql(sql, 'kf')} AND kfi.is_active = TRUE) FILTER (WHERE kf.workspace_id = ${workspaceId}), FALSE) AS has_active_velocity,
+          COALESCE(BOOL_OR(${activeCampaignFolderFilterSql(sql, 'kf')} AND kfi.is_active = TRUE) FILTER (WHERE kf.workspace_id = ${workspaceId}), FALSE) AS has_active_campaign_folder,
           EXISTS (
             SELECT 1 FROM workspace_keywords wk
             JOIN tracked_keywords tk_w ON tk_w.id = wk.keyword_id
@@ -184,6 +196,7 @@ export async function resolveKeywordCampaignSwitches(sql, kwLower, workspaceId =
           COUNT(kfi.id)::int AS total_linked_count,
           COALESCE(BOOL_OR(${activeSerpCampaignFilterSql(sql, 'kf')} AND kfi.is_active = TRUE), FALSE) AS has_active_serp,
           COALESCE(BOOL_OR(${activeVelocityCampaignFilterSql(sql, 'kf')} AND kfi.is_active = TRUE), FALSE) AS has_active_velocity,
+          COALESCE(BOOL_OR(${activeCampaignFolderFilterSql(sql, 'kf')} AND kfi.is_active = TRUE), FALSE) AS has_active_campaign_folder,
           EXISTS (
             SELECT 1 FROM workspace_keywords wk
             JOIN tracked_keywords tk_w ON tk_w.id = wk.keyword_id
@@ -225,7 +238,8 @@ export async function resolveKeywordCampaignSwitches(sql, kwLower, workspaceId =
   const hasActiveUngrouped = workspaceId === null && row?.has_active_ungrouped_workspace_keyword === true;
   const serpAllowed = row?.has_active_serp === true || hasActiveUngrouped;
   const velocityAllowed = row?.has_active_velocity === true || hasActiveUngrouped;
-  return { serpAllowed, velocityAllowed, blocked: !serpAllowed && !velocityAllowed, foreignBlocked: false };
+  const expansionBlockedByFolder = !hasActiveUngrouped && row?.has_active_campaign_folder === false;
+  return { serpAllowed, velocityAllowed, blocked: !serpAllowed && !velocityAllowed, foreignBlocked: false, expansionBlockedByFolder };
 }
 
 export async function resolveKeywordEffectiveSerpTopN(sql, keywordId, fallback = 25, { workspaceId = null } = {}) {

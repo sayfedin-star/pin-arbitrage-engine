@@ -247,6 +247,16 @@ export async function newbornCandidatesRoutesPlugin(app) {
         message: 'source, notes, and keyword must be strings.'
       }, 400, -1);
     }
+    if (nonStrOpt(body?.execution_mode)) {
+      return jsonResponse({
+        success: false,
+        error: 'BAD_REQUEST',
+        message: 'execution_mode must be a string.'
+      }, 400, -1);
+    }
+    const explicitExecMode = typeof body?.execution_mode === 'string' && body.execution_mode.trim()
+      ? body.execution_mode.trim()
+      : null;
 
     let pinsResult;
     try {
@@ -262,6 +272,7 @@ export async function newbornCandidatesRoutesPlugin(app) {
         },
         source: body?.source || 'manual',
         notes: body?.notes || '',
+        executionMode: explicitExecMode,
         env,
         ctx,
         verifiedFolder,
@@ -282,7 +293,12 @@ export async function newbornCandidatesRoutesPlugin(app) {
           : (status === 404 ? 'NOT_FOUND'
           : (status === 409 ? 'CONFLICT'
           : (status === 503 ? 'GITHUB_TOKEN_MISSING' : 'GITHUB_DISPATCH_FAILED')));
-        return jsonResponse({ success: false, error: err.code || defaultCode, message: redactSecrets(err.message) }, status, -1);
+        return jsonResponse({
+          success: false,
+          error: err.code || defaultCode,
+          message: redactSecrets(err.message),
+          ...(err.partial_dispatch ? { partial_dispatch: true } : {})
+        }, status, -1);
       }
       throw err;
     }

@@ -173,6 +173,19 @@ export function applyEnrichedRowsToCandidates(allCandidates, enrichedRows) {
   }
 }
 
+export function pruneArchivedCandidatesInPlace(allCandidates, archivedIdsSet) {
+  if (!Array.isArray(allCandidates) || !(archivedIdsSet instanceof Set) || archivedIdsSet.size === 0) return 0;
+  let removed = 0;
+  for (let i = allCandidates.length - 1; i >= 0; i -= 1) {
+    const id = String(allCandidates[i]?.candidate_pin_id || allCandidates[i]?.pin_id || '').trim();
+    if (id && archivedIdsSet.has(id)) {
+      allCandidates.splice(i, 1);
+      removed += 1;
+    }
+  }
+  return removed;
+}
+
 export async function reloadPostEnrichmentCandidates(sql, {
   pinId,
   allCandidates,
@@ -194,14 +207,27 @@ export async function reloadPostEnrichmentCandidates(sql, {
         COALESCE(ump.destination_url, cgn.destination_url) AS destination_url,
         ump.is_linkless,
         COALESCE(ump.created_at_pinterest, cgn.pin_created_at) AS pin_created_at,
-        CASE WHEN COALESCE(ump.created_at_pinterest, cgn.pin_created_at) IS NOT NULL THEN cgn.age_days ELSE NULL END AS age_days
+        CASE WHEN COALESCE(ump.created_at_pinterest, cgn.pin_created_at) IS NOT NULL THEN cgn.age_days ELSE NULL END AS age_days,
+        (
+          COALESCE(ump.metadata->>'is_deleted', 'false') = 'true'
+          OR COALESCE(ump.metadata->>'deleted_status', '') = 'archived_404'
+          OR COALESCE(ump.metadata->>'status', '') = 'archived_404'
+        ) AS is_archived_404
       FROM candidate_graph_nodes cgn
       LEFT JOIN universal_master_pins ump ON ump.pin_id = cgn.candidate_pin_id
       WHERE cgn.seed_pin_id = ${pinId}
     `;
     if (freshCandidates && freshCandidates.length > 0) {
-      activeHighSaveTokens = computeHighSaveTokens(freshCandidates);
-      const freshById = new Map(freshCandidates.map((row) => [String(row.candidate_pin_id), row]));
+      const archivedIds = new Set(
+        freshCandidates
+          .filter((row) => row?.is_archived_404 === true)
+          .map((row) => String(row.candidate_pin_id || '').trim())
+          .filter(Boolean)
+      );
+      if (archivedIds.size > 0) pruneArchivedCandidatesInPlace(allCandidates, archivedIds);
+      const liveRows = freshCandidates.filter((row) => row?.is_archived_404 !== true);
+      activeHighSaveTokens = liveRows.length > 0 ? computeHighSaveTokens(liveRows) : fallbackHighSaveTokens;
+      const freshById = new Map(liveRows.map((row) => [String(row.candidate_pin_id), row]));
       for (const candidate of allCandidates) {
         const fresh = freshById.get(String(candidate.candidate_pin_id || candidate.pin_id || ''));
         if (fresh) applyStage1FieldsToCandidate(candidate, fresh);
@@ -248,6 +274,9 @@ export async function loadShardedCandidatesForSeed(sql, {
     FROM candidate_graph_nodes cgn
     LEFT JOIN universal_master_pins ump ON ump.pin_id = cgn.candidate_pin_id
     WHERE cgn.seed_pin_id = ${pinId}
+      AND COALESCE(ump.metadata->>'is_deleted', 'false') <> 'true'
+      AND COALESCE(ump.metadata->>'deleted_status', '') <> 'archived_404'
+      AND COALESCE(ump.metadata->>'status', '') <> 'archived_404'
       ${hasShard ? sql`AND ${shardModSql(sql, 'cgn.candidate_pin_id', Number(workerIndex), Number(workerTotal))}` : sql``}
     ORDER BY cgn.candidate_pin_id ASC;
   `;

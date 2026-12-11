@@ -9,6 +9,7 @@
 
 import { parseJsonObject } from '../../utils.mjs';
 import {
+  MAX_VISUAL_ANNOTATION_TAGS,
   resolveCanonicalPinTitle,
   extractCanonicalAnnotations,
   normalizeCleanDomain
@@ -256,7 +257,7 @@ export function calculateKeywordIntelligenceSummary(pins = [], options = {}) {
   const tagCounts = new Map();
   for (const p of normalizedPins.slice(0, 30)) {
     const rawAnns = p._meta?.visual_annotations || p.visual_annotations || [];
-    const tags = extractCanonicalAnnotations(rawAnns, { limit: 15 });
+    const tags = extractCanonicalAnnotations(rawAnns, { limit: MAX_VISUAL_ANNOTATION_TAGS });
     for (const cleanTag of tags) {
       tagCounts.set(cleanTag, (tagCounts.get(cleanTag) || 0) + 1);
     }

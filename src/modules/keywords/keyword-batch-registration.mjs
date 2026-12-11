@@ -5,6 +5,7 @@
  * a single `runInTx` transaction) and shared keyword projection helpers for `keyword-registration.mjs`.
  */
 
+import { parseJsonObject } from '../../utils.mjs';
 import { clampSerpTopN } from '../../lib/validators.mjs';
 import { createHttpError } from '../../http/security-and-response.mjs';
 import { runInTx, runInSavepoint, jsonbParam } from '../../db/client.mjs';
@@ -99,7 +100,7 @@ export async function batchRegisterKeywords(sql, {
 
   return await runInTx(sql, async (tx) => {
     const existingRows = await tx`
-      SELECT id, keyword, canonical_keyword, category
+      SELECT id, keyword, canonical_keyword, category, metadata
       FROM tracked_keywords
       WHERE LOWER(keyword) = ANY(${cleanTerms}::text[])
          OR (${slugList.length > 0}::boolean = TRUE AND canonical_keyword = ANY(${slugList}::text[]))
@@ -108,11 +109,20 @@ export async function batchRegisterKeywords(sql, {
 
     const byLower = new Map();
     const bySlug = new Map();
+    const priorTrackedById = new Map();
     for (const row of (Array.isArray(existingRows) ? existingRows : [])) {
       const lk = String(row?.keyword || '').trim().toLowerCase();
       const cs = String(row?.canonical_keyword || '').trim().toLowerCase();
+      const kid = Number(row?.id);
       if (lk && !byLower.has(lk)) byLower.set(lk, row);
       if (cs && !bySlug.has(cs)) bySlug.set(cs, row);
+      if (Number.isInteger(kid) && kid > 0 && !priorTrackedById.has(kid)) {
+        priorTrackedById.set(kid, {
+          id: kid,
+          keyword: lk,
+          metadata: parseJsonObject(row?.metadata, { fallback: {}, unwrapDoubleEncoded: true })
+        });
+      }
     }
 
     const resolvedMap = new Map();
@@ -126,6 +136,7 @@ export async function batchRegisterKeywords(sql, {
       }
     }
 
+    const newlyInsertedTrackedSet = new Set();
     if (missingToInsert.length > 0) {
       missingToInsert.sort((a, b) => a.keyword.localeCompare(b.keyword));
       const insertedRows = await tx`
@@ -136,11 +147,23 @@ export async function batchRegisterKeywords(sql, {
         ON CONFLICT (keyword) DO UPDATE SET
           canonical_keyword = COALESCE(NULLIF(tracked_keywords.canonical_keyword, ''), NULL),
           updated_at = NOW()
-        RETURNING id, keyword, canonical_keyword, category;
+        RETURNING id, keyword, canonical_keyword, category, metadata, (xmax = 0) AS was_inserted;
       `;
       for (const row of (Array.isArray(insertedRows) ? insertedRows : [])) {
         const lk = String(row?.keyword || '').trim().toLowerCase();
-        if (lk && row?.id) resolvedMap.set(lk, projectSafeSharedKeyword(row));
+        const kid = Number(row?.id);
+        if (lk && Number.isInteger(kid) && kid > 0) {
+          resolvedMap.set(lk, projectSafeSharedKeyword(row));
+          if (row.was_inserted === true || (row.was_inserted === undefined && !priorTrackedById.has(kid))) {
+            newlyInsertedTrackedSet.add(kid);
+          } else if (!priorTrackedById.has(kid)) {
+            priorTrackedById.set(kid, {
+              id: kid,
+              keyword: lk,
+              metadata: parseJsonObject(row?.metadata, { fallback: {}, unwrapDoubleEncoded: true })
+            });
+          }
+        }
       }
     }
 
@@ -158,9 +181,63 @@ export async function batchRegisterKeywords(sql, {
     const keywordIds = Array.from(new Set(registered.map((r) => r.id))).sort((a, b) => a - b);
     if (keywordIds.length === 0) return [];
 
+    const keywordIdSet = new Set(keywordIds);
+    const newlyInsertedTrackedKeywordIds = Array.from(newlyInsertedTrackedSet)
+      .filter((id) => keywordIdSet.has(id))
+      .sort((a, b) => a - b);
+    const priorTrackedKeywords = Array.from(priorTrackedById.values())
+      .filter((p) => keywordIdSet.has(p.id) && !newlyInsertedTrackedSet.has(p.id))
+      .sort((a, b) => a.id - b.id);
+    const preExistingTrackedIds = priorTrackedKeywords.map((p) => p.id);
+
+    const priorWkById = new Map();
+    const priorFolderById = new Map();
+    if (preExistingTrackedIds.length > 0) {
+      const existingWkRows = await tx`
+        SELECT keyword_id, is_active, metadata
+        FROM workspace_keywords
+        WHERE workspace_id = ${wid}
+          AND keyword_id = ANY(${preExistingTrackedIds}::int[])
+        ORDER BY keyword_id ASC;
+      `;
+      for (const row of (Array.isArray(existingWkRows) ? existingWkRows : [])) {
+        const kid = Number(row?.keyword_id);
+        if (Number.isInteger(kid) && kid > 0 && keywordIdSet.has(kid) && !priorWkById.has(kid)) {
+          priorWkById.set(kid, {
+            keyword_id: kid,
+            is_active: row.is_active !== false,
+            metadata: parseJsonObject(row?.metadata, { fallback: {}, unwrapDoubleEncoded: true })
+          });
+        }
+      }
+
+      if (targetFolderId !== null) {
+        const existingKfiRows = await tx`
+          SELECT keyword_id, is_active, serp_top_n
+          FROM keyword_folder_items
+          WHERE folder_id = ${targetFolderId}
+            AND workspace_id = ${wid}
+            AND keyword_id = ANY(${preExistingTrackedIds}::int[])
+          ORDER BY keyword_id ASC;
+        `;
+        for (const row of (Array.isArray(existingKfiRows) ? existingKfiRows : [])) {
+          const kid = Number(row?.keyword_id);
+          if (Number.isInteger(kid) && kid > 0 && keywordIdSet.has(kid) && !priorFolderById.has(kid)) {
+            priorFolderById.set(kid, {
+              keyword_id: kid,
+              is_active: row.is_active !== false,
+              serp_top_n: row.serp_top_n === undefined ? null : row.serp_top_n
+            });
+          }
+        }
+      }
+    }
+
+    const racedExistingWkIds = new Set();
+    const nowIso = new Date().toISOString();
     if (cleanBatchId) {
       const batchEntry = {
-        created_at: new Date().toISOString(),
+        created_at: nowIso,
         ...(intakeBatchMeta && typeof intakeBatchMeta === 'object' ? intakeBatchMeta : {})
       };
       const wkBatchPatch = {
@@ -168,7 +245,7 @@ export async function batchRegisterKeywords(sql, {
         intake_batches: { [cleanBatchId]: batchEntry }
       };
       const wkSingleBatchEntry = { [cleanBatchId]: batchEntry };
-      await tx`
+      const wkMutRows = await tx`
         INSERT INTO workspace_keywords (workspace_id, keyword_id, is_active, last_crawl_status, first_tracked_at, metadata, created_at, updated_at)
         SELECT ${wid}, k_id, TRUE, 'pending', NOW(), ${jsonbParam(tx, wkBatchPatch)}, NOW(), NOW()
         FROM UNNEST(${keywordIds}::int[]) AS k_id
@@ -194,6 +271,7 @@ export async function batchRegisterKeywords(sql, {
                   ) AS e(key, value)
                   WHERE jsonb_typeof(e.value) = 'object'
                     AND CASE
+                      WHEN NOT (e.value ? 'created_at') THEN TRUE
                       WHEN (e.value->>'created_at') ~ '^[0-9]{4}-(0[1-9]|1[0-2])-(0[1-9]|[12][0-9]|3[01])T([01][0-9]|2[0-3]):[0-5][0-9]:[0-5][0-9]'
                       THEN (e.value->>'created_at')::timestamptz >= NOW() - (${INTAKE_BATCH_RETENTION_DAYS}::int * INTERVAL '1 day')
                       ELSE FALSE
@@ -212,48 +290,113 @@ export async function batchRegisterKeywords(sql, {
             ),
             true
           ),
-          updated_at = NOW();
+          updated_at = NOW()
+        RETURNING keyword_id, (xmax = 0) AS was_inserted;
       `;
+      for (const row of (Array.isArray(wkMutRows) ? wkMutRows : [])) {
+        if (row?.was_inserted === false) racedExistingWkIds.add(Number(row.keyword_id));
+      }
     } else {
-      await tx`
+      const wkMutRows = await tx`
         INSERT INTO workspace_keywords (workspace_id, keyword_id, is_active, last_crawl_status, first_tracked_at, created_at, updated_at)
         SELECT ${wid}, k_id, TRUE, 'pending', NOW(), NOW(), NOW()
         FROM UNNEST(${keywordIds}::int[]) AS k_id
         ORDER BY k_id ASC
         ON CONFLICT (workspace_id, keyword_id) DO UPDATE SET
           is_active = TRUE,
-          updated_at = NOW();
+          updated_at = NOW()
+        RETURNING keyword_id, (xmax = 0) AS was_inserted;
       `;
+      for (const row of (Array.isArray(wkMutRows) ? wkMutRows : [])) {
+        if (row?.was_inserted === false) racedExistingWkIds.add(Number(row.keyword_id));
+      }
     }
 
     if (trackedIntakePatch && typeof trackedIntakePatch === 'object' && Object.keys(trackedIntakePatch).length > 0) {
-      await tx`
-        UPDATE tracked_keywords
-        SET metadata = (CASE WHEN jsonb_typeof(metadata) = 'object' THEN metadata ELSE '{}'::jsonb END) || ${jsonbParam(tx, trackedIntakePatch)},
-            updated_at = NOW()
-        WHERE id = ANY(${keywordIds}::int[]);
-      `;
-    }
-
-    if (targetFolderId !== null) {
-      if (kfiSerpTopN !== null) {
+      const wsMetaKey = `intake_ws_${wid}`;
+      const wsPatchVal = trackedIntakePatch[wsMetaKey];
+      if (cleanBatchId && wsPatchVal && typeof wsPatchVal === 'object' && !Array.isArray(wsPatchVal)) {
+        const wsPatchPayload = {
+          ...wsPatchVal,
+          intake_batch_id: cleanBatchId,
+          created_at: wsPatchVal.created_at || nowIso
+        };
+        const tkSingleBatchEntry = {
+          [cleanBatchId]: {
+            country: wsPatchPayload.country,
+            run_expansion: wsPatchPayload.run_expansion,
+            created_at: wsPatchPayload.created_at
+          }
+        };
         await tx`
-          INSERT INTO keyword_folder_items (folder_id, workspace_id, keyword_id, serp_top_n, added_at)
-          SELECT ${targetFolderId}, ${wid}, k_id, ${kfiSerpTopN}, NOW()
-          FROM UNNEST(${keywordIds}::int[]) AS k_id
-          ORDER BY k_id ASC
-          ON CONFLICT (folder_id, keyword_id) DO UPDATE SET
-            serp_top_n = EXCLUDED.serp_top_n,
-            is_active = TRUE;
+          UPDATE tracked_keywords
+          SET metadata = jsonb_set(
+                (CASE WHEN jsonb_typeof(metadata) = 'object' THEN metadata ELSE '{}'::jsonb END)
+                  || ${jsonbParam(tx, trackedIntakePatch)},
+                ARRAY[${wsMetaKey}],
+                (CASE WHEN jsonb_typeof(metadata->${wsMetaKey}) = 'object' THEN metadata->${wsMetaKey} ELSE '{}'::jsonb END)
+                  || ${jsonbParam(tx, wsPatchPayload)}
+                  || jsonb_build_object(
+                    'batches',
+                    COALESCE(
+                      (
+                        SELECT jsonb_object_agg(pruned.k, pruned.v)
+                        FROM (
+                          SELECT e.key AS k, e.value AS v
+                          FROM jsonb_each(
+                            COALESCE(
+                              CASE WHEN jsonb_typeof(metadata->${wsMetaKey}->'batches') = 'object'
+                                THEN metadata->${wsMetaKey}->'batches'
+                                ELSE NULL END,
+                              '{}'::jsonb
+                            ) || ${jsonbParam(tx, tkSingleBatchEntry)}
+                          ) AS e(key, value)
+                          WHERE jsonb_typeof(e.value) = 'object'
+                          ORDER BY (e.value->>'created_at') DESC NULLS LAST, e.key DESC
+                          LIMIT ${MAX_INTAKE_BATCHES_PER_ROW}
+                        ) AS pruned
+                      ),
+                      '{}'::jsonb
+                    )
+                  ),
+                true
+              ),
+              updated_at = NOW()
+          WHERE id = ANY(${keywordIds}::int[]);
         `;
       } else {
         await tx`
-          INSERT INTO keyword_folder_items (folder_id, workspace_id, keyword_id, added_at)
-          SELECT ${targetFolderId}, ${wid}, k_id, NOW()
-          FROM UNNEST(${keywordIds}::int[]) AS k_id
-          ORDER BY k_id ASC
-          ON CONFLICT (folder_id, keyword_id) DO UPDATE SET is_active = TRUE;
+          UPDATE tracked_keywords
+          SET metadata = (CASE WHEN jsonb_typeof(metadata) = 'object' THEN metadata ELSE '{}'::jsonb END) || ${jsonbParam(tx, trackedIntakePatch)},
+              updated_at = NOW()
+          WHERE id = ANY(${keywordIds}::int[]);
         `;
+      }
+    }
+
+    const racedExistingFolderIds = new Set();
+    if (targetFolderId !== null) {
+      const kfiMutRows = kfiSerpTopN !== null
+        ? await tx`
+            INSERT INTO keyword_folder_items (folder_id, workspace_id, keyword_id, serp_top_n, added_at)
+            SELECT ${targetFolderId}, ${wid}, k_id, ${kfiSerpTopN}, NOW()
+            FROM UNNEST(${keywordIds}::int[]) AS k_id
+            ORDER BY k_id ASC
+            ON CONFLICT (folder_id, keyword_id) DO UPDATE SET
+              serp_top_n = EXCLUDED.serp_top_n,
+              is_active = TRUE
+            RETURNING keyword_id, (xmax = 0) AS was_inserted;
+          `
+        : await tx`
+            INSERT INTO keyword_folder_items (folder_id, workspace_id, keyword_id, added_at)
+            SELECT ${targetFolderId}, ${wid}, k_id, NOW()
+            FROM UNNEST(${keywordIds}::int[]) AS k_id
+            ORDER BY k_id ASC
+            ON CONFLICT (folder_id, keyword_id) DO UPDATE SET is_active = TRUE
+            RETURNING keyword_id, (xmax = 0) AS was_inserted;
+          `;
+      for (const row of (Array.isArray(kfiMutRows) ? kfiMutRows : [])) {
+        if (row?.was_inserted === false) racedExistingFolderIds.add(Number(row.keyword_id));
       }
       try {
         await runInSavepoint(tx, 'sp_init_batch_kw_newborn_sched', (sp) =>
@@ -267,6 +410,31 @@ export async function batchRegisterKeywords(sql, {
         console.warn('[keyword-registration] Batch Newborn schedule init warning:', schedErr?.message || String(schedErr));
       }
     }
+
+    const newlyInsertedWorkspaceKeywordIds = keywordIds.filter(
+      (id) => !priorWkById.has(id) && !racedExistingWkIds.has(id)
+    );
+    const newlyInsertedFolderItemKeywordIds = targetFolderId !== null
+      ? keywordIds.filter((id) => !priorFolderById.has(id) && !racedExistingFolderIds.has(id))
+      : [];
+    const priorWorkspaceKeywords = Array.from(priorWkById.values()).sort((a, b) => a.keyword_id - b.keyword_id);
+    const priorFolderItems = Array.from(priorFolderById.values()).sort((a, b) => a.keyword_id - b.keyword_id);
+
+    Object.defineProperty(registered, 'batchDelta', {
+      value: {
+        batchId: cleanBatchId,
+        workspaceId: wid,
+        targetFolderId: targetFolderId || null,
+        newlyInsertedTrackedKeywordIds,
+        newlyInsertedWorkspaceKeywordIds,
+        newlyInsertedFolderItemKeywordIds,
+        priorWorkspaceKeywords,
+        priorFolderItems,
+        priorTrackedKeywords
+      },
+      enumerable: false,
+      configurable: true
+    });
 
     return registered;
   });

@@ -7,6 +7,7 @@ import { renderAppSidebar } from '../app-sidebar.mjs';
 import { renderCampaignWorkspaceHeader } from '../campaign-workspace-header.mjs';
 import { getKeywordsDashboardViewHtml } from './keywords-dashboard-view.mjs';
 import { getKeywordsSerpStudioViewHtml } from './keywords-serp-studio.mjs';
+import { getKeywordsIntakeModalHtml } from './keywords-intake-modal.mjs';
 import { getKeywordsModalsHtml } from './keywords-modals.mjs';
 import { renderClientJsScriptTag, serializeSafeJsonForInlineScript } from '../client-assets.mjs';
 import { renderSharedDocumentHead, compactHtmlFragment } from '../shared-head.mjs';
@@ -76,6 +77,8 @@ ${renderSharedDocumentHead({
     ${compactHtmlFragment(getKeywordsSerpStudioViewHtml())}
 
   </main>
+
+  ${compactHtmlFragment(getKeywordsIntakeModalHtml())}
 
   ${compactHtmlFragment(getKeywordsModalsHtml())}
 

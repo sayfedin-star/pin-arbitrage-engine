@@ -136,17 +136,38 @@ export function isLinklessVacuumDomain(domainStr) {
   return !d || d === 'uploaded by user' || d === 'uploaded-by-user' || d === 'organic';
 }
 
+const PINTEREST_CEILING_VALUE = 10000001;
+
+function parseNullableNum(val) {
+  if (val === null || val === undefined || val === '') return null;
+  const n = Number(val);
+  return Number.isFinite(n) ? n : null;
+}
+
+function suppressCeilingMetric(val, totalCount) {
+  const v = parseNullableNum(val);
+  if (v === null) return null;
+  if (v >= PINTEREST_CEILING_VALUE) return 0;
+  const c = parseNullableNum(totalCount);
+  if (c !== null && (c >= PINTEREST_CEILING_VALUE || (c - v) >= PINTEREST_CEILING_VALUE)) {
+    return 0;
+  }
+  return v;
+}
+
 /**
- * Extracts authentic database rolling-window gains without fake extrapolation.
+ * Extracts authentic database rolling-window gains without fake extrapolation,
+ * suppressing `>= 10,000,001` (`10M+`) ceiling spikes to `0` while preserving `null`.
  */
 export function extractAuthenticRowGains(row, safeNum) {
   const raw24h = row?.gains_24h ?? row?.delta_saves_24h;
+  const curSaves = parseNullableNum(row?.save_count ?? row?.metadata?.raw_saves);
   return {
-    gains_5d: safeNum(row.gains_5d, null),
-    gains_7d: safeNum(row.gains_7d, null),
-    gains_10d: safeNum(row.gains_10d, null),
-    gains_15d: safeNum(row.gains_15d, null),
-    gains_24h: (raw24h != null && Number.isFinite(Number(raw24h))) ? Number(raw24h) : null
+    gains_5d: suppressCeilingMetric(safeNum(row.gains_5d, null), curSaves),
+    gains_7d: suppressCeilingMetric(safeNum(row.gains_7d, null), curSaves),
+    gains_10d: suppressCeilingMetric(safeNum(row.gains_10d, null), curSaves),
+    gains_15d: suppressCeilingMetric(safeNum(row.gains_15d, null), curSaves),
+    gains_24h: suppressCeilingMetric((raw24h != null && Number.isFinite(Number(raw24h))) ? Number(raw24h) : null, curSaves)
   };
 }
 
@@ -230,6 +251,18 @@ export function applyFailClosedPinAnchoring(p, { rr, repinWindowDegraded, todayS
         p[`repins_gains_${w}d`] = safeNum(rr[`repins_${w}d`], null);
       }
     }
+  }
+
+  const curSaves = parseNullableNum(p.save_count);
+  const curRepins = parseNullableNum(p.repin_count);
+  p.daily_save_velocity = suppressCeilingMetric(p.daily_save_velocity, curSaves);
+  p.effective_velocity = suppressCeilingMetric(p.effective_velocity, curSaves);
+  p.delta_saves_24h = suppressCeilingMetric(p.delta_saves_24h, curSaves);
+  p.daily_repin_velocity = suppressCeilingMetric(p.daily_repin_velocity, curRepins);
+  p.delta_repins_24h = suppressCeilingMetric(p.delta_repins_24h, curRepins);
+  for (const w of [5, 7, 10, 15]) {
+    p[`gains_${w}d`] = suppressCeilingMetric(p[`gains_${w}d`], curSaves);
+    p[`repins_gains_${w}d`] = suppressCeilingMetric(p[`repins_gains_${w}d`], curRepins);
   }
 
   p.velocity_source = (p.daily_save_velocity != null && p.daily_save_velocity > 0)

@@ -322,7 +322,7 @@ export function computeFourPillarSyncVelocities({
         baselineDate
       });
 
-  const isRepinCeiling = newRepins === 10000001 || (baselineRepins === 10000001 && newRepins !== null && newRepins > 10000001);
+  const isRepinCeiling = (newRepins !== null && newRepins >= 10000001) || (baselineRepins !== null && baselineRepins >= 10000001);
   const repinJumpDetected = isRepinCeiling || isRepinHydrationJump(
     { save_count: baselineSaves, repin_count: baselineRepins, is_hydrated: baselineIsHydrated },
     { save_count: newSaves, repin_count: newRepins },

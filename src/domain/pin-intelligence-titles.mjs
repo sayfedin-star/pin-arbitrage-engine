@@ -150,7 +150,7 @@ export function sanitizeVisualAnnotations(rawInput, { maxItems = MAX_VISUAL_ANNO
   return out;
 }
 
-export function extractCanonicalAnnotations(rawInput, { lemmatizeDedupe = true, titleCase = false, limit = 20 } = {}) {
+export function extractCanonicalAnnotations(rawInput, { lemmatizeDedupe = true, titleCase = false, limit = MAX_VISUAL_ANNOTATION_TAGS } = {}) {
   if (!rawInput) return [];
 
   let list = [];

@@ -181,82 +181,95 @@ export async function runModularKeywordIntake(sql, options = {}) {
   };
 
   if (!useFleetDispatch && runExpansion && registeredKeywords.length > 0) {
-    const expSem = new Semaphore(3);
-    const expansionOpts = typeof options.run_expansion === 'object' && options.run_expansion !== null
-      ? options.run_expansion
-      : {};
-    const doTypeahead = expansionOpts.typeahead !== false;
-    const doInterest = expansionOpts.interest !== false;
-    const doTrends = expansionOpts.trends !== false;
+    if (expansionBlockedByFolder) {
+      expansionSummary.skipped = true;
+      expansionSummary.reason = 'FOLDER_CRAWLING_PAUSED';
+    } else {
+      const expSem = new Semaphore(3);
+      const expansionOpts = typeof options.run_expansion === 'object' && options.run_expansion !== null
+        ? options.run_expansion
+        : {};
+      const doTypeahead = expansionOpts.typeahead !== false;
+      const doInterest = expansionOpts.interest !== false;
+      const doTrends = expansionOpts.trends !== false;
 
-    await Promise.allSettled(registeredKeywords.map((kw) => expSem.run(async () => {
-      if (doTypeahead) {
-        try {
-          const taRes = await fetchKeywordTypeahead(kw.keyword);
-          if (taRes?.success && Array.isArray(taRes.suggestions) && taRes.suggestions.length > 0) {
-            const up = await persistTypeaheadExpansions(sql, {
+      await Promise.allSettled(registeredKeywords.map((kw) => expSem.run(async () => {
+        if (doTypeahead) {
+          try {
+            const taRes = await fetchKeywordTypeahead(kw.keyword);
+            if (taRes?.success && Array.isArray(taRes.suggestions) && taRes.suggestions.length > 0) {
+              const up = await persistTypeaheadExpansions(sql, {
+                workspaceId: wid,
+                folderId,
+                seedKeywordId: kw.id,
+                seedTerm: kw.keyword,
+                suggestions: taRes.suggestions,
+                country: safeCountry
+              });
+              expansionSummary.typeahead_upserted += Number(up?.upserted_count || 0);
+            }
+          } catch (err) {
+            expansionSummary.errors.push(`typeahead:${kw.keyword}:${err?.message || err}`);
+          }
+        }
+
+        if (doInterest) {
+          try {
+            const intRes = await fetchPinterestInterestVolume(kw.keyword);
+            if (intRes && (Array.isArray(intRes.seo_related_objects) || Array.isArray(intRes.seo_related_interests) || Array.isArray(intRes.ideas_pivots))) {
+              const up = await persistInterestExpansions(sql, {
+                workspaceId: wid,
+                folderId,
+                seedKeywordId: kw.id,
+                seedTerm: kw.keyword,
+                relatedInterests: intRes.seo_related_objects || intRes.seo_related_interests || [],
+                ideasPivots: (intRes.ideas_pivots || []).map((p) => ({ name: p.full_name || p.label, id: p.id, url: p.url })),
+                country: safeCountry
+              });
+              expansionSummary.interest_upserted += Number(up?.upserted_count || 0);
+            }
+          } catch (err) {
+            expansionSummary.errors.push(`interest:${kw.keyword}:${err?.message || err}`);
+          }
+        }
+
+        if (doTrends) {
+          try {
+            const trRes = await fetchPinterestTrends(kw.keyword, safeCountry, Boolean(options.force), {
+              sql,
               workspaceId: wid,
               folderId,
-              seedKeywordId: kw.id,
-              seedTerm: kw.keyword,
-              suggestions: taRes.suggestions,
-              country: safeCountry
+              seedKeywordId: kw.id
             });
-            expansionSummary.typeahead_upserted += Number(up?.upserted_count || 0);
+            if (trRes?.success) {
+              expansionSummary.trends_fetched += 1;
+              expansionSummary.trends_upserted += Number(trRes.expansions_upserted || 0);
+            }
+          } catch (err) {
+            expansionSummary.errors.push(`trends:${kw.keyword}:${err?.message || err}`);
           }
-        } catch (err) {
-          expansionSummary.errors.push(`typeahead:${kw.keyword}:${err?.message || err}`);
         }
-      }
-
-      if (doInterest) {
-        try {
-          const intRes = await fetchPinterestInterestVolume(kw.keyword);
-          if (intRes && (Array.isArray(intRes.seo_related_objects) || Array.isArray(intRes.seo_related_interests) || Array.isArray(intRes.ideas_pivots))) {
-            const up = await persistInterestExpansions(sql, {
-              workspaceId: wid,
-              folderId,
-              seedKeywordId: kw.id,
-              seedTerm: kw.keyword,
-              relatedInterests: intRes.seo_related_objects || intRes.seo_related_interests || [],
-              ideasPivots: (intRes.ideas_pivots || []).map((p) => ({ name: p.full_name || p.label, id: p.id, url: p.url })),
-              country: safeCountry
-            });
-            expansionSummary.interest_upserted += Number(up?.upserted_count || 0);
-          }
-        } catch (err) {
-          expansionSummary.errors.push(`interest:${kw.keyword}:${err?.message || err}`);
-        }
-      }
-
-      if (doTrends) {
-        try {
-          const trRes = await fetchPinterestTrends(kw.keyword, safeCountry, Boolean(options.force), {
-            sql,
-            workspaceId: wid,
-            folderId,
-            seedKeywordId: kw.id
-          });
-          if (trRes?.success) {
-            expansionSummary.trends_fetched += 1;
-            expansionSummary.trends_upserted += Number(trRes.expansions_upserted || 0);
-          }
-        } catch (err) {
-          expansionSummary.errors.push(`trends:${kw.keyword}:${err?.message || err}`);
-        }
-      }
-    })));
-    expansionSummary.total_upserted =
-      expansionSummary.typeahead_upserted +
-      expansionSummary.interest_upserted +
-      expansionSummary.trends_upserted;
+      })));
+      expansionSummary.total_upserted =
+        expansionSummary.typeahead_upserted +
+        expansionSummary.interest_upserted +
+        expansionSummary.trends_upserted;
+    }
   }
+
+  const batchDelta = registeredKeywords?.batchDelta || null;
+  const dispatchState = {
+    keywordWorkflowDispatched: false,
+    newbornWorkflowDispatched: false
+  };
 
   const serpResults = await executeIntakeSerpAndFleetDispatch(sql, {
     useFleetDispatch,
     runExpansion,
     runSerp,
     registeredKeywords,
+    batchDelta,
+    dispatchState,
     folderRow,
     folderId,
     wid,
@@ -273,6 +286,8 @@ export async function runModularKeywordIntake(sql, options = {}) {
   const newbornRun = await executeIntakeNewbornDispatch(sql, {
     runNewborn,
     registeredKeywords,
+    batchDelta,
+    dispatchState,
     folderRow,
     folderId,
     wid,

@@ -107,6 +107,12 @@ export function registerFolderTrackingSubroutes(app, {
     if (hasBadPrimList(body.pin_ids) || isBadPrimScalar(body.pin_id) || isBadPrimScalar(body.source_type) || isBadPrimScalar(body.source) || isBadPrimScalar(body.source_ref)) {
       return jsonResponse({ success: false, error: 'BAD_REQUEST', message: 'Invalid pin_ids or source_type value.' }, 400);
     }
+    if (body.execution_mode !== undefined && body.execution_mode !== null && typeof body.execution_mode !== 'string') {
+      return jsonResponse({ success: false, error: 'BAD_REQUEST', message: 'execution_mode must be a string.' }, 400);
+    }
+    const explicitExecMode = typeof body.execution_mode === 'string' && body.execution_mode.trim()
+      ? body.execution_mode.trim()
+      : null;
     const pinIds = Array.isArray(body.pin_ids) ? body.pin_ids : (body.pin_id ? [body.pin_id] : []);
     const rawSourceType = toSafePrimitiveString(body.source_type || body.source || 'newborn').trim().toLowerCase() || 'newborn';
     const effectiveSourceType = rawSourceType === 'creator' ? 'search' : rawSourceType;
@@ -118,6 +124,7 @@ export function registerFolderTrackingSubroutes(app, {
         pinIds,
         sourceType: effectiveSourceType,
         sourceRef: toSafePrimitiveString(body.source_ref),
+        executionMode: explicitExecMode,
         verifiedFolder: own.folderRow,
         env,
         ctx

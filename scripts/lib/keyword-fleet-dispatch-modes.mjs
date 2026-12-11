@@ -90,7 +90,7 @@ export async function dispatchFolderPinPartitionMode(sql, {
         if (ensured) candidateTargets.push(ensured);
       }
     }
-    const expCfg = resolveStage0ExpansionConfig(env, candidateTargets, effectiveWid);
+    const expCfg = resolveStage0ExpansionConfig(env, candidateTargets, effectiveWid, intakeBatchId);
     if (expCfg.shouldRun && candidateTargets.length > 0) {
       expansionTargetRows = candidateTargets;
       expansionCountry = expCfg.country;
@@ -240,14 +240,15 @@ export async function dispatchSinglePinPartitionMode(sql, {
   const singleKeyword = commaKeywords[0];
   const effectiveWid = workspaceId;
   const sw = await resolveKeywordCampaignSwitches(sql, singleKeyword, workspaceId);
+  const expansionBlockedByFolder = Boolean(sw.expansionBlockedByFolder);
   const singleSerpEnabled = sw.serpAllowed && enableSerpHarvest;
-  const kwRow = (!sw.foreignBlocked && ((runExpansionEnabled && effectiveWid !== null) || (!sw.blocked && (singleSerpEnabled || sw.velocityAllowed))))
+  const kwRow = (!sw.foreignBlocked && ((runExpansionEnabled && !expansionBlockedByFolder && effectiveWid !== null) || (!sw.blocked && (singleSerpEnabled || sw.velocityAllowed))))
     ? await ensureKeywordRow(sql, singleKeyword, maxSerpPins || globalFallbackSerpPins, workspaceId)
     : null;
 
   let shouldRunExpansion = false;
   let expansionCountry = 'US';
-  if (runExpansionEnabled && effectiveWid !== null && kwRow && !sw.foreignBlocked) {
+  if (runExpansionEnabled && !expansionBlockedByFolder && effectiveWid !== null && kwRow && !sw.foreignBlocked) {
     const expCfg = resolveStage0ExpansionConfig(env, [kwRow], effectiveWid);
     if (expCfg.shouldRun) {
       shouldRunExpansion = true;

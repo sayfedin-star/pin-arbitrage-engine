@@ -11,32 +11,16 @@ import { createHttpError } from './security-and-response.mjs';
 
 const GITHUB_REPOSITORY_RE = /^[a-zA-Z0-9._-]+\/[a-zA-Z0-9._-]+$/;
 
-function hasValidGitHubAppConfig(env = null) {
-  const procEnv = (typeof process !== 'undefined' && process?.env) ? process.env : {};
-  const appId = String((env && env.GITHUB_APP_ID) || procEnv.GITHUB_APP_ID || '').trim();
-  const installId = String((env && env.GITHUB_APP_INSTALLATION_ID) || procEnv.GITHUB_APP_INSTALLATION_ID || '').trim();
-  const privateKey = String((env && env.GITHUB_APP_PRIVATE_KEY) || procEnv.GITHUB_APP_PRIVATE_KEY || '').trim();
-  return Boolean(
-    appId &&
-    installId &&
-    privateKey &&
-    /^[1-9]\d*$/.test(appId) &&
-    /^[1-9]\d*$/.test(installId) &&
-    privateKey.length >= 32
-  );
-}
-
 /**
- * Verifies non-empty `GITHUB_TOKEN` / `GITHUB_PAT` (or complete GitHub App credentials)
+ * Verifies non-empty `GITHUB_TOKEN` / `GITHUB_PAT` (tokens supported by `dispatchGitHubWorkflow`)
  * AND valid `owner/repo` `GITHUB_REPOSITORY` format before any fleet-backed DB mutation.
  */
 export function verifyGitHubDispatchPreflight(env = null, { allowPat = true } = {}) {
   const { githubToken, githubRepo } = resolveGitHubAuth(env, { allowPat });
   const hasToken = Boolean(githubToken);
-  const hasAppConfig = !hasToken && hasValidGitHubAppConfig(env);
   const cleanRepo = String(githubRepo || '').trim();
 
-  if (!hasToken && !hasAppConfig) {
+  if (!hasToken) {
     return {
       ok: false,
       status: 503,
@@ -69,7 +53,7 @@ export function verifyGitHubDispatchPreflight(env = null, { allowPat = true } = 
     error: null,
     missingToken: false,
     hasToken: true,
-    authSource: hasToken ? 'token' : 'github_app',
+    authSource: 'token',
     githubRepo: cleanRepo,
     message: ''
   };

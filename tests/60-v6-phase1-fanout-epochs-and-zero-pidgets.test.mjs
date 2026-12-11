@@ -189,9 +189,10 @@ describe('60. V6 Phase 1D — Zero-Pidgets Dual-SERP, Unified Fan-Out, Cache Epo
       });
 
       assert.equal(ghDispatches.length, 2);
-      for (const call of ghDispatches) {
-        assert.deepEqual([call.body.inputs.skip_wakeup, call.body.inputs.trigger_source, call.body.inputs.workspace_id, call.body.inputs.folder_id], ['true', 'fanout', '2', '12']);
-      }
+      assert.deepEqual(
+        ghDispatches.map((c) => [c.url.includes('taxonomy-harvester.yml') ? 'tax' : 'cr', c.body.inputs.skip_wakeup, c.body.inputs.trigger_source, c.body.inputs.workspace_id, c.body.inputs.folder_id]).sort(),
+        [['cr', 'true', 'fanout', '2', '12'], ['tax', 'false', 'fanout', '2', '12']]
+      );
 
       // Multi-workspace keyword_id resolution (keyword_id=77 -> ws [1, 3])
       keywordTaxonomyCache.set('ws:1:kw:77:tax', { ws: 1 });
@@ -246,25 +247,36 @@ describe('60. V6 Phase 1D — Zero-Pidgets Dual-SERP, Unified Fan-Out, Cache Epo
     assert.deepEqual([p1.dispatched.creators.dispatched, p1.dispatched.domains.dispatched, p1.dispatched.taxonomy.dispatched], [true, false, true]);
     assert.deepEqual(dispatchedCalls.map((d) => [d.workflowFile, d.inputs.skip_wakeup, d.inputs.trigger_source]), [
       ['creator-profile-metrics.yml', 'true', 'fanout'],
-      ['taxonomy-harvester.yml', 'true', 'fanout']
+      ['taxonomy-harvester.yml', 'false', 'fanout']
     ]);
 
-    // Within 20s window: creators & taxonomy coalesced; domains (never dispatched) runs; ws 6 unblocked
+    // P2-11 & P2-15: repeat folder 21 coalesces within 20s AND still flushes & bumps epochs; sibling folder 22 & ws-wide 'all' unblocked; ws-wide 'all' coalesces folder 23; ws 6 unblocked; failed 503 does not stamp burst window
+    const allDueProbes = { creators: async () => ({ due: 2 }), domains: async () => ({ due: 1 }), taxonomy: async () => ({ due: 1 }) };
+    const okDispatch = async (_e, opts) => { dispatchedCalls.push(opts); return { ok: true, status: 204 }; };
     nowMs += 10_000;
-    const p2 = await executePostCrawlFanout({
-      sql: async () => [], env: { GITHUB_TOKEN: 'ghp_t' }, workspaceId: 5, source: 'keyword_fleet',
-      dispatchWorkflowFn: async (_e, opts) => { dispatchedCalls.push(opts); return { ok: true, status: 204 }; },
-      nowFn: () => nowMs,
-      probes: { creators: async () => ({ due: 2 }), domains: async () => ({ due: 1 }), taxonomy: async () => ({ due: 1 }) }
-    });
-    assert.deepEqual([p2.dispatched.creators.coalesced, p2.dispatched.taxonomy.coalesced, p2.dispatched.domains.dispatched, p2.dispatched.creators.retry_after_ms], [true, true, true, 10_000]);
+    const preEp5 = getWorkspaceScopeEpoch(5, 'folders');
+    const p2Same = await executePostCrawlFanout({ sql: async () => [], env: { GITHUB_TOKEN: 'ghp_t' }, workspaceId: 5, folderId: 21, scopes: ['folders'], source: 'keyword_fleet', dispatchWorkflowFn: okDispatch, nowFn: () => nowMs, probes: allDueProbes });
+    assert.deepEqual([p2Same.flushed, p2Same.epochs.scopes.folders > preEp5, p2Same.dispatched.creators.coalesced, p2Same.dispatched.taxonomy.coalesced, p2Same.dispatched.domains.dispatched, p2Same.dispatched.creators.retry_after_ms], [true, true, true, true, true, 10_000]);
+    assert.equal(dispatchedCalls.at(-1).inputs.skip_wakeup, 'true', 'domain-intelligence.yml stays skip_wakeup=true');
+
+    const p2Sib = await executePostCrawlFanout({ sql: async () => [], env: { GITHUB_TOKEN: 'ghp_t' }, workspaceId: 5, folderId: 22, source: 'keyword_fleet', dispatchWorkflowFn: okDispatch, nowFn: () => nowMs, probes: allDueProbes });
+    assert.deepEqual([p2Sib.dispatched.creators.dispatched, p2Sib.dispatched.taxonomy.dispatched], [true, true]);
+
+    const p2All = await executePostCrawlFanout({ sql: async () => [], env: { GITHUB_TOKEN: 'ghp_t' }, workspaceId: 5, folderId: null, source: 'keyword_fleet', dispatchWorkflowFn: okDispatch, nowFn: () => nowMs, probes: allDueProbes });
+    assert.deepEqual([p2All.dispatched.creators.dispatched, p2All.dispatched.domains.dispatched, p2All.dispatched.taxonomy.dispatched], [true, true, true]);
+    const p2F23 = await executePostCrawlFanout({ sql: async () => [], env: { GITHUB_TOKEN: 'ghp_t' }, workspaceId: 5, folderId: 23, source: 'keyword_fleet', dispatchWorkflowFn: okDispatch, nowFn: () => nowMs, probes: allDueProbes });
+    assert.deepEqual([p2F23.dispatched.creators.coalesced, p2F23.dispatched.domains.coalesced, p2F23.dispatched.taxonomy.coalesced], [true, true, true]);
+
+    const p2Ws6Fail = await executePostCrawlFanout({ sql: async () => [], env: { GITHUB_TOKEN: 'ghp_t' }, workspaceId: 6, folderId: 21, source: 'keyword_fleet', dispatchWorkflowFn: async () => ({ ok: false, status: 503 }), nowFn: () => nowMs, probes: allDueProbes });
+    assert.deepEqual([p2Ws6Fail.dispatched.creators.dispatched, p2Ws6Fail.dispatched.creators.status], [false, 503]);
+    const p2Ws6Retry = await executePostCrawlFanout({ sql: async () => [], env: { GITHUB_TOKEN: 'ghp_t' }, workspaceId: 6, folderId: 21, source: 'keyword_fleet', dispatchWorkflowFn: okDispatch, nowFn: () => nowMs, probes: allDueProbes });
+    assert.deepEqual([p2Ws6Retry.dispatched.creators.dispatched, p2Ws6Retry.dispatched.domains.dispatched, p2Ws6Retry.dispatched.taxonomy.dispatched], [true, true, true]);
 
     // After 20s window expires (>= 20_000ms), prongs dispatch again; self_source skips own prong
-    nowMs += 11_000;
+    nowMs += 21_000;
     const p3 = await executePostCrawlFanout({
       sql: async () => [], env: { GITHUB_TOKEN: 'ghp_t' }, workspaceId: 5, source: 'creator_profile_metrics',
-      dispatchWorkflowFn: async (_e, opts) => { dispatchedCalls.push(opts); return { ok: true, status: 204 }; },
-      nowFn: () => nowMs,
+      dispatchWorkflowFn: okDispatch, nowFn: () => nowMs,
       probes: { creators: async () => ({ due: 5 }), domains: async () => ({ due: 0 }), taxonomy: async () => ({ due: 2 }) }
     });
     assert.deepEqual([p3.dispatched.creators.skipped, p3.dispatched.taxonomy.dispatched], ['self_source', true]);

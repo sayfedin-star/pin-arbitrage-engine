@@ -9,11 +9,10 @@ import { describe, it } from 'node:test';
 import assert from 'node:assert/strict';
 import vm from 'node:vm';
 
-import {
-  MAX_INTAKE_KEYWORDS, INTAKE_BATCH_RETENTION_DAYS, MAX_INTAKE_BATCHES_PER_ROW
-} from '../src/modules/keywords/intake-helpers.mjs';
+import { MAX_INTAKE_KEYWORDS, INTAKE_BATCH_RETENTION_DAYS, MAX_INTAKE_BATCHES_PER_ROW } from '../src/modules/keywords/intake-helpers.mjs';
 import { batchRegisterKeywords } from '../src/modules/keywords/keyword-batch-registration.mjs';
 import { stampWorkspaceKeywordsIntakeBatch } from '../src/modules/keywords/intake-rollback.mjs';
+import { executeIntakeSerpAndFleetDispatch } from '../src/modules/keywords/intake-dispatch.mjs';
 import { buildRelatedPinsStatus } from '../src/modules/workspaces/context.mjs';
 import { planNewbornFleetShards, resolveShardAssignmentForWorker } from '../src/modules/newborn/fleet-work-units.mjs';
 import { getKeywordsIntakeModalHtml } from '../src/ui/keywords/keywords-intake-modal.mjs';
@@ -21,9 +20,7 @@ import { getKeywordsClientIntakeMembers } from '../src/ui/keywords/keywords-clie
 import { getTaxonomyStudioClientMembers } from '../src/ui/shared/taxonomy-studio-client.mjs';
 import { getNewbornClientBasketJs } from '../src/ui/newborn/newborn-client-basket.mjs';
 import { getNewbornSettingsAndModalsHtml } from '../src/ui/newborn/newborn-settings-and-modals.mjs';
-import {
-  resolveDynamicFleetWorkerCount, shouldUseCompactMatrix, serializeFleetMatrixJson, COMPACT_MATRIX_BYTE_THRESHOLD
-} from '../scripts/lib/fleet-matrix.mjs';
+import { resolveDynamicFleetWorkerCount, shouldUseCompactMatrix, serializeFleetMatrixJson, COMPACT_MATRIX_BYTE_THRESHOLD } from '../scripts/lib/fleet-matrix.mjs';
 import { runKeywordFleetDispatch } from '../scripts/lib/keyword-fleet-dispatch.mjs';
 import { runGlobalKeywordSweepMode } from '../scripts/lib/keyword-velocity-mode-a.mjs';
 import { runFolderPinPartitionMode } from '../scripts/lib/keyword-velocity-modes-bc.mjs';
@@ -32,9 +29,7 @@ import { runClusterIntelligenceMain } from '../scripts/lib/cluster-intel-runner.
 import { runCreatorFleetDispatch } from '../scripts/creator-fleet.mjs';
 import { computeDynamicShardPlan, encodeHarvestManifestBounded } from '../scripts/lib/taxonomy-harvester-tunnel.mjs';
 import { runTelemetryRetentionPruner } from '../scripts/lib/retention-pruner.mjs';
-import {
-  TEST_API_KEY, createMockSql, makeTestApp, withMockedGlobalFetch, createMockFetchRouter
-} from './helpers/mock-harness.mjs';
+import { TEST_API_KEY, createMockSql, makeTestApp, withMockedGlobalFetch, createMockFetchRouter } from './helpers/mock-harness.mjs';
 
 const AUTH_HDR = { 'x-api-key': TEST_API_KEY, 'x-workspace-id': '1', 'content-type': 'application/json' };
 const GH_ENV = { GITHUB_TOKEN: 'ghp_test_intake_token_123456', GITHUB_REPOSITORY: 'owner/pae-repo', GITHUB_REF: 'main' };
@@ -49,28 +44,79 @@ function createIntakeMockSql(opts = {}) {
     if (/FROM\s+workspace_settings\b/i.test(q)) return [{ workspace_id: 1, default_serp_top_n: 25, execution_mode: 'fleet', pin_graph_rules: {}, extraction_targets: {} }];
     if (/FROM\s+newborn_settings\b/i.test(q)) return [{ workspace_id: 1, settings_json: {} }];
     if (/FROM\s+keyword_folders\b/i.test(q)) return [{ id: 7, workspace_id: 1, name: 'Autumn Decor', serp_crawl_enabled: true, velocity_tracking_enabled: true, newborn_crawl_enabled: true, serp_top_n: 25, pin_graph_rules: {}, metadata: {} }];
-    if (/INSERT\s+INTO\s+tracked_keywords\b/i.test(q)) {
-      const raw = vals.find((v) => typeof v === 'string' && v.trim().startsWith('['));
-      return (raw ? JSON.parse(raw) : []).map((x) => ({ id: nextKwId++, keyword: x.keyword, canonical_keyword: null, category: x.category || 'General' }));
-    }
-    if (/\bAS\s+lower_keyword\b/i.test(q)) {
-      return Array.from(trackedSet).map((kw, i) => ({ id: 50 + i, keyword: kw, lower_keyword: kw, canonical_keyword: kw.replace(/\s+/g, '-') }));
-    }
-    if (/FROM\s+workspace_keywords\b/i.test(q)) {
-      const arr = vals.find((v) => Array.isArray(v));
-      return arr ? arr.map((id) => ({ keyword_id: Number(id), id: Number(id) })) : [{ keyword_id: Number(vals[0]) || 11, id: Number(vals[0]) || 11 }];
-    }
+    if (/INSERT\s+INTO\s+tracked_keywords\b/i.test(q)) { const raw = vals.find((v) => typeof v === 'string' && v.trim().startsWith('[')); return (raw ? JSON.parse(raw) : []).map((x) => ({ id: nextKwId++, keyword: x.keyword, canonical_keyword: null, category: x.category || 'General' })); }
+    if (/\bAS\s+lower_keyword\b/i.test(q)) return Array.from(trackedSet).map((kw, i) => ({ id: 50 + i, keyword: kw, lower_keyword: kw, canonical_keyword: kw.replace(/\s+/g, '-') }));
+    if (/FROM\s+workspace_keywords\b/i.test(q)) { const arr = vals.find((v) => Array.isArray(v)); return arr ? arr.map((id) => ({ keyword_id: Number(id), id: Number(id) })) : [{ keyword_id: Number(vals[0]) || 11, id: Number(vals[0]) || 11 }]; }
     if (/INSERT\s+INTO\s+newborn_runs\b/i.test(q)) return [{ id: 901, workspace_id: 1, run_type: 'discovery', status: 'queued', execution_mode: 'fleet', shards_total: 20 }];
     if (/SELECT\s+id,\s*expanded_term,\s*folder_id,\s*country\s+FROM\s+keyword_expansions/i.test(q)) return [{ id: 301, expanded_term: 'terracotta planter', folder_id: 7, country: 'US' }];
     if (/UPDATE\s+keyword_expansions\b/i.test(q)) return [{ id: 301 }];
-    if (/FROM\s+workspace_newborn_pins\s+wnp\s+(LEFT\s+)?JOIN\s+universal_master_pins\s+ump/i.test(q)) {
-      return [{ workspace_id: 1, pin_id: '123456789012', stage: 'staged', folder_id: 7, seed_query: opts.candidateSeedQuery ?? 'untracked lamp', title: 'Ceramic Lamp', save_count: 45, repin_count: 12, visual_annotations: ['Ceramic Lamp'], metadata: {}, crossover_blueprint: {}, missing_in_master: false }];
-    }
+    if (/FROM\s+workspace_newborn_pins\s+wnp\s+(LEFT\s+)?JOIN\s+universal_master_pins\s+ump/i.test(q)) return [{ workspace_id: 1, pin_id: '123456789012', stage: 'staged', folder_id: 7, seed_query: opts.candidateSeedQuery ?? 'untracked lamp', title: 'Ceramic Lamp', save_count: 45, repin_count: 12, visual_annotations: ['Ceramic Lamp'], metadata: {}, crossover_blueprint: {}, missing_in_master: false }];
     if (/INSERT\s+INTO\s+campaign_tracked_pins\b/i.test(q)) return [{ pin_id: '123456789012', folder_id: 7 }];
     if (/INSERT\s+INTO\s+keyword_folder_items\b/i.test(q)) return [{ folder_id: 7, keyword_id: 11 }];
     if (/SELECT\b/i.test(q) && /\bpin_id\b/i.test(q) && JSON.stringify(vals).includes('123456789012')) return [{ pin_id: '123456789012', owned: true, anchor_ts: '2026-12-01T00:00:00.000Z' }];
     return [];
   });
+}
+
+function createStatefulIntakeDb() {
+  let nextKwId = 100; let nextRunId = 901;
+  const st = {
+    tk: new Map([[50, { id: 50, keyword: 'existing oak', canonical_keyword: 'existing-oak', category: 'General', metadata: { intake_ws_1: { country: 'GB', run_expansion: true, intake_batch_id: 'other_batch' } } }]]),
+    wk: new Map([[50, { keyword_id: 50, is_active: false, metadata: { intake_batch_id: 'other_batch', intake_batches: { other_batch: { created_at: '2026-12-10T00:00:00.000Z', run_expansion: true } } } }]]),
+    kfi: new Map([[50, { folder_id: 7, keyword_id: 50, is_active: false, serp_top_n: 15 }]]),
+    nbRuns: new Map()
+  };
+  const jArr = (vals) => JSON.parse(vals.find((v) => typeof v === 'string' && v.trim().startsWith('[')) || '[]');
+  const sql = createMockSql((q, vals) => {
+    if (/FROM\s+workspaces\b/i.test(q)) return [{ id: 1, name: 'Default' }];
+    if (/FROM\s+workspace_settings\b/i.test(q)) return [{ workspace_id: 1, default_serp_top_n: 25, execution_mode: 'fleet', pin_graph_rules: {}, extraction_targets: {} }];
+    if (/FROM\s+newborn_settings\b/i.test(q)) return [{ workspace_id: 1, settings_json: {} }];
+    if (/FROM\s+keyword_folders\b/i.test(q)) return [{ id: 7, workspace_id: 1, name: 'Autumn Decor', serp_crawl_enabled: true, velocity_tracking_enabled: true, newborn_crawl_enabled: true, serp_top_n: 25, pin_graph_rules: {}, metadata: {} }];
+    if (/SELECT\s+id,\s*keyword,\s*canonical_keyword,\s*category,\s*metadata\s+FROM\s+tracked_keywords/i.test(q)) {
+      const [terms, slugs] = [new Set(vals[0] || []), new Set(vals[2] || [])];
+      return [...st.tk.values()].filter((r) => terms.has(r.keyword) || slugs.has(r.canonical_keyword)).map((r) => structuredClone(r));
+    }
+    if (/INSERT\s+INTO\s+tracked_keywords/i.test(q)) return jArr(vals).map((x) => { const row = { id: nextKwId++, keyword: x.keyword, canonical_keyword: x.keyword.replace(/\s+/g, '-'), category: x.category || 'General', metadata: {} }; st.tk.set(row.id, structuredClone(row)); return { ...row, was_inserted: true }; });
+    if (/SELECT\s+keyword_id,\s*is_active,\s*metadata\s+FROM\s+workspace_keywords/i.test(q)) return (vals[1] || []).filter((id) => st.wk.has(id)).map((id) => structuredClone(st.wk.get(id)));
+    if (/SELECT\s+keyword_id,\s*is_active,\s*serp_top_n\s+FROM\s+keyword_folder_items/i.test(q)) return (vals[2] || []).filter((id) => st.kfi.has(id)).map((id) => structuredClone(st.kfi.get(id)));
+    if (/INSERT\s+INTO\s+workspace_keywords/i.test(q)) {
+      const pStr = vals.find((v) => typeof v === 'string' && v.includes('intake_batches'));
+      const pObj = pStr ? JSON.parse(pStr) : null;
+      return (vals.find(Array.isArray) || []).map((id) => {
+        const had = st.wk.has(id); const prev = had ? st.wk.get(id) : { keyword_id: id, is_active: true, metadata: {} };
+        st.wk.set(id, { keyword_id: id, is_active: true, metadata: pObj ? { ...prev.metadata, intake_batch_id: pObj.intake_batch_id, intake_batches: { ...(prev.metadata?.intake_batches || {}), ...pObj.intake_batches } } : prev.metadata });
+        return { keyword_id: id, was_inserted: !had };
+      });
+    }
+    if (/UPDATE\s+tracked_keywords[\s\S]*jsonb_build_object\s*\(\s*'batches'/i.test(q)) {
+      const wsPatch = JSON.parse(vals.find((v) => typeof v === 'string' && v.includes('intake_batch_id')) || '{}');
+      for (const id of (vals.at(-1) || [])) if (st.tk.has(id)) st.tk.get(id).metadata[vals[1]] = { ...(st.tk.get(id).metadata[vals[1]] || {}), ...wsPatch };
+      return [];
+    }
+    if (/INSERT\s+INTO\s+keyword_folder_items/i.test(q)) {
+      const topN = /serp_top_n/i.test(q) ? Number(vals[2]) : null;
+      return (vals.find(Array.isArray) || []).map((id) => { const had = st.kfi.has(id); st.kfi.set(id, { folder_id: 7, keyword_id: id, is_active: true, serp_top_n: topN ?? (had ? st.kfi.get(id).serp_top_n : null) }); return { keyword_id: id, was_inserted: !had }; });
+    }
+    if (/INSERT\s+INTO\s+newborn_runs/i.test(q)) { const run = { id: nextRunId++, workspace_id: 1, run_type: 'discovery', status: 'queued', execution_mode: 'fleet', shards_total: 20, github_run_id: null }; st.nbRuns.set(run.id, run); return [structuredClone(run)]; }
+    if (/UPDATE\s+newborn_runs[\s\S]*status\s*=\s*'failed'/i.test(q)) { const rid = Number(vals.find((v) => typeof v === 'number' && st.nbRuns.has(v))); if (st.nbRuns.has(rid)) st.nbRuns.get(rid).status = 'failed'; return []; }
+    if (/DELETE\s+FROM\s+newborn_runs/i.test(q)) { st.nbRuns.delete(Number(vals[0])); return []; }
+    if (/DELETE\s+FROM\s+keyword_folder_items/i.test(q)) { for (const id of (vals[2] || [])) st.kfi.delete(id); return []; }
+    if (/UPDATE\s+keyword_folder_items\s+AS\s+kfi/i.test(q)) { for (const r of jArr(vals)) if (st.kfi.has(r.keyword_id)) Object.assign(st.kfi.get(r.keyword_id), { is_active: r.is_active, serp_top_n: r.serp_top_n }); return []; }
+    if (/DELETE\s+FROM\s+workspace_keywords/i.test(q)) { for (const id of (vals[1] || [])) st.wk.delete(id); return []; }
+    if (/WITH\s+target_rows\s+AS[\s\S]*UPDATE\s+workspace_keywords\s+AS\s+wk/i.test(q)) {
+      for (const p of jArr(vals)) {
+        const cur = st.wk.get(p.keyword_id); if (!cur) continue;
+        if (cur.metadata?.intake_batches) delete cur.metadata.intake_batches[vals[0]];
+        if (cur.metadata?.intake_batch_id === vals[0]) { cur.is_active = p.prior_is_active; if (p.prior_batch_id) cur.metadata.intake_batch_id = p.prior_batch_id; else delete cur.metadata.intake_batch_id; }
+      }
+      return [];
+    }
+    if (/UPDATE\s+tracked_keywords\s+AS\s+tk/i.test(q)) { for (const x of jArr(vals)) if (st.tk.has(x.id)) st.tk.get(x.id).metadata[vals[0]] = x.prior_ws_meta; return []; }
+    if (/UPDATE\s+tracked_keywords[\s\S]*THEN\s+metadata\s*-/i.test(q)) { for (const id of (vals.find(Array.isArray) || [])) if (st.tk.has(id)) delete st.tk.get(id).metadata[vals[0]]; return []; }
+    if (/DELETE\s+FROM\s+tracked_keywords\s+tk/i.test(q)) { for (const id of (vals[0] || [])) if (!st.wk.has(id) && !st.kfi.has(id)) st.tk.delete(id); return []; }
+    return [];
+  });
+  return { sql, st };
 }
 
 function makeGhFetchRouter({ kwStatus = 204, newbornStatus = 204 } = {}) {
@@ -167,32 +213,59 @@ describe('58. V6 Phase 1A (Unified Intake SSOT) & Phase 1B (20-Worker Fleets)', 
     } finally { await Promise.all([appOk.close(), appFree.close(), appUntracked.close()]); }
   });
 
-  it('3. rolls back post-commit dispatch failures with truthful 502/503 and enforces 7d/max-16 batch pruning', async () => {
-    const [sqlFailKw, sqlFailNb] = [createIntakeMockSql(), createIntakeMockSql()];
-    const [appFailKw, appFailNb] = [makeTestApp({ sql: sqlFailKw, env: GH_ENV }), makeTestApp({ sql: sqlFailNb, env: GH_ENV })];
+  it('3. locks P1-01 partial dispatch preservation, P1-02 surgical mixed-batch rollback & 7d/max-16 pruning', async () => {
+    // P1-01A: kw=204 OK + newborn=503 -> preserve committed batch/rows & mark ONLY newborn_runs failed
+    const dbPart = createStatefulIntakeDb();
+    const appPart = makeTestApp({ sql: dbPart.sql, env: GH_ENV });
     try {
-      await withMockedGlobalFetch(makeGhFetchRouter({ kwStatus: 500 }), async () => {
-        const res = await appFailKw.inject({ method: 'POST', url: '/api/keywords/intake', headers: AUTH_HDR, payload: { keywords: ['linen bench'] } });
-        assert.deepEqual([res.statusCode, res.json().error], [502, 'GITHUB_DISPATCH_FAILED']);
-        assert.ok(sqlFailKw.calls.some((c) => /UPDATE\s+workspace_keywords[\s\S]*intake_batches/i.test(c.sql)));
-        assert.ok(sqlFailKw.calls.some((c) => /UPDATE\s+tracked_keywords[\s\S]*metadata\s*-/i.test(c.sql)));
-      });
       await withMockedGlobalFetch(makeGhFetchRouter({ kwStatus: 204, newbornStatus: 503 }), async () => {
-        const res = await appFailNb.inject({ method: 'POST', url: '/api/keywords/intake', headers: AUTH_HDR, payload: { keywords: ['velvet chair'] } });
-        assert.equal(res.statusCode, 503);
-        assert.ok(sqlFailNb.calls.some((c) => /UPDATE\s+workspace_keywords[\s\S]*intake_batches/i.test(c.sql)));
-        assert.ok(sqlFailNb.calls.some((c) => /UPDATE\s+newborn_runs[\s\S]*status\s*=\s*'failed'/i.test(c.sql)));
+        const res = await appPart.inject({ method: 'POST', url: '/api/keywords/intake', headers: AUTH_HDR, payload: { keywords: ['existing oak', 'velvet chair'], folder_id: 7, serp_top_n: 40 } });
+        assert.deepEqual([res.statusCode, res.json().error], [503, 'GITHUB_DISPATCH_FAILED']);
+        assert.match(res.json().message, /Partial fleet dispatch/i);
+        assert.equal(dbPart.st.tk.size, 2, 'Committed tracked_keywords preserved on partial dispatch');
+        assert.equal(dbPart.st.wk.get(100)?.is_active, true);
+        assert.equal(dbPart.st.kfi.get(100)?.serp_top_n, 40);
+        const liveBatchId = dbPart.st.wk.get(100)?.metadata?.intake_batch_id;
+        assert.ok(liveBatchId && dbPart.st.wk.get(50)?.metadata?.intake_batches?.[liveBatchId] && dbPart.st.wk.get(50)?.metadata?.intake_batches?.other_batch);
+        assert.equal(dbPart.st.nbRuns.get(901)?.status, 'failed');
+        assert.equal(dbPart.sql.calls.filter((c) => /DELETE\s+FROM\s+(tracked_keywords|workspace_keywords|keyword_folder_items|newborn_runs)/i.test(c.sql)).length, 0);
       });
-    } finally { await Promise.all([appFailKw.close(), appFailNb.close()]); }
+      // P1-01B: vice versa (newbornWorkflowDispatched=true, keyword workflow fails 503) -> 0 rollback + partial_dispatch
+      const revDelta = { batchId: 'b_rev', workspaceId: 1, targetFolderId: 7, newlyInsertedTrackedKeywordIds: [100], newlyInsertedWorkspaceKeywordIds: [100], newlyInsertedFolderItemKeywordIds: [100], priorWorkspaceKeywords: [], priorFolderItems: [], priorTrackedKeywords: [] };
+      await withMockedGlobalFetch(makeGhFetchRouter({ kwStatus: 503 }), async () => {
+        await assert.rejects(
+          () => executeIntakeSerpAndFleetDispatch(dbPart.sql, { useFleetDispatch: true, runExpansion: true, runSerp: true, registeredKeywords: [{ id: 100, keyword: 'velvet chair' }], batchDelta: revDelta, dispatchState: { keywordWorkflowDispatched: false, newbornWorkflowDispatched: true }, folderRow: null, folderId: 7, wid: 1, effectiveSerpTopN: 25, intakeBatchId: 'b_rev', workspaceSettings: {}, settingsBundle: {}, relatedPinsStatus: { enabled: false }, capsuleMode: 'smart_compound', options: { env: GH_ENV }, expansionSummary: {} }),
+          (e) => e.status === 503 && e.partial_dispatch === true && e.failed_pipeline === 'keyword_fleet' && e.dispatched_pipelines?.[0] === 'newborn_fleet'
+        );
+        assert.equal(dbPart.st.tk.has(100), true, 'Reverse partial dispatch must not roll back committed batch');
+      });
+    } finally { await appPart.close(); }
+
+    // P1-02: Total dispatch failure (0 workflows dispatched on 503) -> surgical mixed-batch rollback
+    const [dbTotKw, dbTotNb] = [createStatefulIntakeDb(), createStatefulIntakeDb()];
+    const [appTotKw, appTotNb] = [makeTestApp({ sql: dbTotKw.sql, env: GH_ENV }), makeTestApp({ sql: dbTotNb.sql, env: GH_ENV })];
+    try {
+      await withMockedGlobalFetch(makeGhFetchRouter({ kwStatus: 503 }), async () => {
+        const res = await appTotKw.inject({ method: 'POST', url: '/api/keywords/intake', headers: AUTH_HDR, payload: { keywords: ['existing oak', 'fresh cedar'], folder_id: 7, serp_top_n: 40 } });
+        assert.deepEqual([res.statusCode, res.json().error], [503, 'GITHUB_DISPATCH_FAILED']);
+        assert.deepEqual([[...dbTotKw.st.tk.keys()], [...dbTotKw.st.wk.keys()], [...dbTotKw.st.kfi.keys()]], [[50], [50], [50]]);
+        assert.deepEqual([dbTotKw.st.kfi.get(50).is_active, dbTotKw.st.kfi.get(50).serp_top_n, dbTotKw.st.wk.get(50).is_active, dbTotKw.st.wk.get(50).metadata.intake_batch_id], [false, 15, false, 'other_batch']);
+        assert.deepEqual(Object.keys(dbTotKw.st.wk.get(50).metadata.intake_batches), ['other_batch']);
+        assert.equal(dbTotKw.st.tk.get(50).metadata.intake_ws_1.intake_batch_id, 'other_batch');
+      });
+      await withMockedGlobalFetch(makeGhFetchRouter({ newbornStatus: 503 }), async () => {
+        const res = await appTotNb.inject({ method: 'POST', url: '/api/keywords/intake', headers: AUTH_HDR, payload: { keywords: ['existing oak', 'cedar tray'], folder_id: 7, serp_top_n: 40, run_serp: false, run_expansion: false, extract_newborn_pins: true } });
+        assert.deepEqual([res.statusCode, res.json().error], [503, 'GITHUB_DISPATCH_FAILED']);
+        assert.deepEqual([dbTotNb.st.nbRuns.size, [...dbTotNb.st.tk.keys()], dbTotNb.st.kfi.get(50).is_active, dbTotNb.st.kfi.get(50).serp_top_n], [0, [50], false, 15]);
+      });
+    } finally { await Promise.all([appTotKw.close(), appTotNb.close()]); }
 
     const sqlPrune = createIntakeMockSql();
     await batchRegisterKeywords(sqlPrune, { keywords: ['brass sconce'], workspaceId: 1, intakeBatchId: 'intake_ws_1_abc_1234', intakeBatchMeta: { country: 'US' } });
     const wkReg = sqlPrune.calls.find((c) => /INSERT\s+INTO\s+workspace_keywords/i.test(c.sql));
-    assert.ok(wkReg.values.includes(7) && wkReg.values.includes(16));
     await stampWorkspaceKeywordsIntakeBatch(sqlPrune, { workspaceId: 1, keywordIds: [101], intakeBatchId: 'intake_ws_1_xyz_5678', batchEntry: { created_at: new Date().toISOString() } });
     const wkStamp = sqlPrune.calls.find((c) => /UPDATE\s+workspace_keywords[\s\S]*jsonb_each/i.test(c.sql));
-    assert.ok(wkStamp.values.includes(7) && wkStamp.values.includes(16));
-
+    assert.ok(wkReg.values.includes(7) && wkReg.values.includes(16) && wkStamp.values.includes(7) && wkStamp.values.includes(16));
     const sqlRet = createMockSql((q) => (/RETURNING/i.test(q) ? [{ keyword_id: 1, id: 1 }] : []));
     const retSum = await runTelemetryRetentionPruner(sqlRet, { maxBatchesPerTable: 1 });
     assert.deepEqual([retSum.workspace_keywords_intake_batches, retSum.tracked_keywords_intake_meta], [1, 1]);
@@ -222,12 +295,17 @@ describe('58. V6 Phase 1A (Unified Intake SSOT) & Phase 1B (20-Worker Fleets)', 
     await kwCtx.submitKeywordIntake();
     assert.deepEqual([posted[0].url, posted[0].body.folder_id, posted[0].body.run_serp, posted[0].body.extract_newborn_pins], ['/api/keywords/intake', null, true, true]);
 
+    const taxToasts = [];
     const taxCtx = vm.runInNewContext(`({
-      activeFolderId: null, folders: [{ id: 14, name: 'Living Room' }],
-      decodeText: (s) => String(s || ''), getApiUrl: (p) => p, showToast: () => {},
+      activeFolderId: null, taxStudioTargetFolderId: '', folders: [{ id: 14, name: 'Living Room' }],
+      decodeText: (s) => String(s || ''), getApiUrl: (p) => p, showToast: (msg, type) => taxToasts.push({ msg, type }),
       ${getTaxonomyStudioClientMembers({ context: 'keyword' })}
-    })`, { window: { apiFetch: mockFetch }, fetch: mockFetch, URLSearchParams });
+    })`, { window: { apiFetch: mockFetch }, fetch: mockFetch, URLSearchParams, taxToasts });
     await taxCtx.taxStudioTrackTerm('boho rug');
+    await taxCtx.taxStudioAddToCampaign('boho rug');
+    assert.equal(posted.length, 2, 'P2-04: unset activeFolderId & taxStudioTargetFolderId must not fall back to folders[0]');
+    assert.equal(taxToasts.at(-1)?.type, 'warning');
+    taxCtx.taxStudioTargetFolderId = '14';
     await taxCtx.taxStudioAddToCampaign('boho rug');
     assert.deepEqual(posted[1], { url: '/api/keywords/intake', method: 'POST', body: { keywords: ['boho rug'], folder_id: null } });
     assert.deepEqual(posted[2], { url: '/api/keywords/intake', method: 'POST', body: { keywords: ['boho rug'], folder_id: 14 } });
@@ -342,34 +420,22 @@ describe('58. V6 Phase 1A (Unified Intake SSOT) & Phase 1B (20-Worker Fleets)', 
     assert.deepEqual(modeARes.matrixTasks.flatMap((t) => (t.expansion_keyword_ids ? t.expansion_keyword_ids.split(',').map(Number) : [])).sort((a, b) => a - b), [201, 202, 203, 204, 205, 206]);
     assert.ok(modeARes.matrixTasks.every((t) => t.enable_serp_harvest === false && t.serp_keyword_ids === '' && t.run_expansion === true));
 
-    const sqlC = createMockSql((q) => {
-      if (/FROM\s+workspace_settings/i.test(q)) return [{ workspace_id: 1, default_serp_top_n: 25 }];
-      if (/FROM\s+keyword_folders/i.test(q)) return [{ id: 7, workspace_id: 1, name: 'Paused SERP Camp', serp_crawl_enabled: false, velocity_tracking_enabled: false, serp_top_n: 25, workspace_default_serp_top_n: 25, metadata: {} }];
-      return /intake_batch_id/i.test(q) ? batch6.slice(0, 5) : [{ total: 0, cnt: 0 }];
-    });
+    const sqlC = createMockSql((q) => (/FROM\s+workspace_settings/i.test(q) ? [{ workspace_id: 1, default_serp_top_n: 25 }] : (/FROM\s+keyword_folders/i.test(q) ? [{ id: 7, workspace_id: 1, name: 'Paused SERP Camp', serp_crawl_enabled: false, velocity_tracking_enabled: false, serp_top_n: 25, workspace_default_serp_top_n: 25, metadata: {} }] : (/intake_batch_id/i.test(q) ? batch6.slice(0, 5) : [{ total: 0, cnt: 0 }]))));
     const modeCRes = await runKeywordFleetDispatch({ sql: sqlC, env: { FOLDER_ID: '7', INTAKE_BATCH_ID: 'intake_ws_1_exp_0002', WORKSPACE_ID: '1', DYNAMIC_SHARD_SIZING: 'true' } });
     assert.deepEqual(modeCRes.matrixTasks.flatMap((t) => (t.expansion_keyword_ids ? t.expansion_keyword_ids.split(',').map(Number) : [])).sort((a, b) => a - b), [201, 202, 203, 204, 205]);
     assert.ok(modeCRes.matrixTasks.every((t) => t.enable_serp_harvest === false && t.serp_keyword_ids === ''));
 
-    const expFetch = createMockFetchRouter([
-      { match: /AdvancedTypeaheadResource/, json: { resource_response: { data: { items: [{ query: 'ceramic bowl ideas' }] } } } },
-      { match: /InterestResource|ideas|trends\.pinterest\.com/, status: 404, json: {} }
-    ]);
+    const expFetch = createMockFetchRouter([{ match: /AdvancedTypeaheadResource/, json: { resource_response: { data: { items: [{ query: 'ceramic bowl ideas' }] } } } }, { match: /InterestResource|ideas|trends\.pinterest\.com/, status: 404, json: {} }]);
     await withMockedGlobalFetch(expFetch, async () => {
       const sqlWA = createMockSql((q) => (/SELECT\s+id,\s*keyword,\s*metadata\s+FROM\s+tracked_keywords/i.test(q) ? [{ id: 201, keyword: 'ceramic bowl', metadata: {} }] : (/INSERT\s+INTO\s+keyword_expansions/i.test(q) ? [{ id: 1 }] : [])));
       await runGlobalKeywordSweepMode({ sql: sqlWA, cfg: { workerIndex: 0, workerTotal: 1, workspaceIdInput: 1, enableSerpHarvest: false, hasExplicitKeywordIdsEnv: true, hasExplicitAllKeywordIdsEnv: true, serpKeywordIdsInput: [], velocityKeywordIdsInput: [], allKeywordIdsInput: [], runExpansion: true, expansionKeywordIdsInput: [201], expansionCountry: 'US', scopedKeywordsEnv: true, intakeBatchId: 'intake_ws_1_exp_0001' } });
       assert.ok(sqlWA.calls.some((c) => /INSERT\s+INTO\s+keyword_expansions/i.test(c.sql)));
-
       const sqlWC = createMockSql((q) => (/FROM\s+keyword_folders/i.test(q) ? [{ id: 7, name: 'Paused SERP', serp_crawl_enabled: false, velocity_tracking_enabled: false, workspace_id: 1 }] : (/SELECT\s+id,\s*keyword,\s*metadata\s+FROM\s+tracked_keywords/i.test(q) ? [{ id: 202, keyword: 'linen pillow', metadata: {} }] : (/INSERT\s+INTO\s+keyword_expansions/i.test(q) ? [{ id: 2 }] : []))));
       await runFolderPinPartitionMode({ sql: sqlWC, cfg: { workerIndex: 0, workerTotal: 1, folderIdInput: 7, workspaceIdInput: 1, enableSerpHarvest: false, keywordIdsInput: [], allKeywordIdsInput: [], allSerpKeywordIdsInput: [], runExpansion: true, expansionKeywordIdsInput: [202], expansionCountry: 'US', scopedKeywordsEnv: true, intakeBatchId: 'intake_ws_1_exp_0002' } });
       assert.ok(sqlWC.calls.some((c) => /INSERT\s+INTO\s+keyword_expansions/i.test(c.sql)));
     });
 
-    const sqlZeroSerp = createMockSql((q) => {
-      if (/FROM\s+workspace_settings/i.test(q)) return [{ workspace_id: 1, default_serp_top_n: 25 }];
-      if (/SELECT\s+COUNT\s*\(/i.test(q) && /FROM\s+campaign_tracked_pins\b/i.test(q)) return [{ total: 35, cnt: 35 }];
-      return /SELECT\s+COUNT\s*\(/i.test(q) ? [{ total: 0, cnt: 0 }] : [];
-    });
+    const sqlZeroSerp = createMockSql((q) => (/FROM\s+workspace_settings/i.test(q) ? [{ workspace_id: 1, default_serp_top_n: 25 }] : (/SELECT\s+COUNT\s*\(/i.test(q) && /FROM\s+campaign_tracked_pins\b/i.test(q) ? [{ total: 35, cnt: 35 }] : (/SELECT\s+COUNT\s*\(/i.test(q) ? [{ total: 0, cnt: 0 }] : []))));
     const zeroSerpRes = await runKeywordFleetDispatch({ sql: sqlZeroSerp, env: { TARGET_KEYWORD: 'all', WORKSPACE_ID: '1', DYNAMIC_SHARD_SIZING: 'true' } });
     assert.ok(zeroSerpRes.taskCount >= 2);
     assert.ok(zeroSerpRes.matrixTasks.every((t) => t.enable_serp_harvest === false && t.keywords_count === 0 && t.campaign_tracked_pins_count === 35));
