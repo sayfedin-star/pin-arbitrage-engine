@@ -2,7 +2,7 @@
  * src/domain/pin-intelligence-meta.mjs
  *
  * Rich 48-field metadata payload builder, 18h shared pin freshness gate,
- * and aggregated cluster save detector (`< 375 LOC`).
+ * and aggregated cluster save detector (`< 330 LOC`).
  * Re-exported via `src/domain/pin-intelligence.mjs`.
  */
 
@@ -11,20 +11,30 @@ import { toSafePrimitiveString } from './normalizers.mjs';
 import { isTrueIdeaPin, hasValidVideoSignal, resolveCanonicalPinFormat } from './pin-format.mjs';
 import { extractCanonicalAnnotations } from './pin-intelligence-titles.mjs';
 import { isRedundantOrTruncatedSeoDescription } from './pin-title-engine.mjs';
+import {
+  normalizeReactionBreakdownObject,
+  sumReactionBreakdown,
+  slimVisualObjects,
+  slimAnnotationsWithLinks,
+  slimSeoRelatedInterests,
+  capTextAtWordBoundary
+} from './pin-intelligence-slim.mjs';
 
 export const DEEP_DNA_RECHECK_WINDOW_MS = 14 * 86_400_000;
 
 const BLOATED_METADATA_BLOB_KEYS = [
-  'rich_metadata',
-  'story_pin_data',
-  'carousel_data',
-  'embed_data',
-  'native_pin_stats',
-  'pin_join_annotations',
-  'shopping_data',
-  'videos',
-  'images',
-  'raw_pin'
+  'rich_metadata', 'story_pin_data', 'carousel_data', 'embed_data', 'native_pin_stats',
+  'pin_join_annotations', 'shopping_data', 'videos', 'images', 'raw_pin'
+];
+
+const TREASURE_META_KEYS = [
+  'is_repin', 'native_creator', 'origin_pinner', 'via_pinner', 'domain_official_user',
+  'creator_id', 'creator_full_name', 'creator_follower_count', 'creator_is_verified_merchant', 'board_id',
+  'board_url', 'board_category', 'board_pin_count', 'board_follower_count', 'board_is_collaborative',
+  'board_collaborated_by', 'board_order_modified_at', 'image_signature', 'image_dimensions', 'aspect_ratio',
+  'seo_canonical_domain', 'seo_breadcrumbs', 'seo_noindex_reason', 'visibility', 'is_go_linkless',
+  'is_whitelisted_for_tried_it', 'is_promoted', 'is_eligible_for_pdp', 'category_breadcrumbs', 'top_interest_id',
+  'canonical_pin_id', 'tracked_link', 'utm_link', 'shopping_flags', 'deep_dna_checked_at'
 ];
 
 const isForbiddenKey = (k) => k === '__proto__' || k === 'constructor' || k === 'prototype';
@@ -40,105 +50,6 @@ function isEmptyIncomingMetaValue(val) {
   return false;
 }
 
-function normalizeReactionBreakdownObject(raw) {
-  if (!isPlainRecord(raw)) return null;
-  const clean = {};
-  let count = 0;
-  for (const [k, v] of Object.entries(raw)) {
-    if (isForbiddenKey(k)) continue;
-    const n = toFiniteNumOrNull(v);
-    if (n !== null && n >= 0) {
-      clean[k] = Math.round(n);
-      count++;
-    }
-  }
-  return count > 0 ? clean : null;
-}
-
-function sumReactionBreakdown(obj) {
-  if (!isPlainRecord(obj)) return 0;
-  return Object.entries(obj).reduce((acc, [k, v]) => {
-    if (k === 'total' || isForbiddenKey(k)) return acc;
-    const n = toFiniteNumOrNull(v);
-    return acc + (n !== null && n > 0 ? Math.round(n) : 0);
-  }, 0);
-}
-
-function slimVisualObjects(list) {
-  if (!Array.isArray(list) || list.length === 0) return null;
-  const out = [];
-  const seen = new Set();
-  for (const item of list) {
-    const label = typeof item === 'string'
-      ? item.trim()
-      : toSafePrimitiveString(item?.label || item?.name || item?.title).trim();
-    if (!label) continue;
-    const key = label.toLowerCase();
-    if (seen.has(key)) continue;
-    seen.add(key);
-    out.push({ label: label.slice(0, 80) });
-    if (out.length >= 15) break;
-  }
-  return out.length > 0 ? out : null;
-}
-
-function slimAnnotationsWithLinks(list) {
-  if (!Array.isArray(list) || list.length === 0) return null;
-  const out = [];
-  for (const item of list) {
-    if (!item || typeof item !== 'object') continue;
-    const name = toSafePrimitiveString(item.name || item.label).trim().slice(0, 80);
-    if (!name) continue;
-    const entry = { name };
-    const ideaId = toSafePrimitiveString(item.idea_id).trim();
-    if (ideaId) entry.idea_id = ideaId.slice(0, 64);
-    const url = toSafePrimitiveString(item.url).trim();
-    if (url) entry.url = url.slice(0, 240);
-    out.push(entry);
-    if (out.length >= 15) break;
-  }
-  return out.length > 0 ? out : null;
-}
-
-function slimSeoRelatedInterests(list) {
-  if (!Array.isArray(list) || list.length === 0) return null;
-  const out = [];
-  for (const item of list) {
-    if (typeof item === 'string') {
-      const name = item.trim().slice(0, 80);
-      if (name) out.push({ name });
-    } else if (item && typeof item === 'object') {
-      const name = toSafePrimitiveString(item.name || item.label).trim().slice(0, 80);
-      if (!name) continue;
-      const entry = { name };
-      const url = toSafePrimitiveString(item.url).trim();
-      if (url) entry.url = url.slice(0, 240);
-      out.push(entry);
-    }
-    if (out.length >= 15) break;
-  }
-  return out.length > 0 ? out : null;
-}
-
-function capTextAtWordBoundary(text, maxLen = 1200) {
-  const trimmed = String(text || '').trim();
-  if (!trimmed || trimmed.length <= maxLen) return trimmed;
-  const slice = trimmed.slice(0, maxLen);
-  const nextChar = trimmed.charAt(maxLen);
-  if (!nextChar || /\s/.test(nextChar)) {
-    return `${slice.replace(/[\s,;:\-–—]+$/u, '').trimEnd()}…`;
-  }
-  let lastWs = -1;
-  for (let i = slice.length - 1; i >= 0; i--) {
-    if (/\s/.test(slice[i])) {
-      lastWs = i;
-      break;
-    }
-  }
-  const head = lastWs > 0 ? slice.slice(0, lastWs) : slice;
-  return `${head.replace(/[\s,;:\-–—]+$/u, '').trimEnd()}…`;
-}
-
 export function buildRichPinMetadataPayload(pin = {}, existingMeta = {}) {
   const base = {};
   if (isPlainRecord(existingMeta)) {
@@ -152,28 +63,17 @@ export function buildRichPinMetadataPayload(pin = {}, existingMeta = {}) {
   const merged = { ...base };
   for (const [k, v] of Object.entries(incomingMeta)) {
     if (isForbiddenKey(k)) continue;
-    if (isEmptyIncomingMetaValue(v) && !isEmptyIncomingMetaValue(merged[k])) {
-      continue;
-    }
-    if (v !== undefined) {
-      merged[k] = v;
-    }
+    if (isEmptyIncomingMetaValue(v) && !isEmptyIncomingMetaValue(merged[k])) continue;
+    if (v !== undefined) merged[k] = v;
   }
 
   const assignIfDefined = (key, val) => {
-    if (val !== undefined && val !== null && val !== '') {
-      merged[key] = val;
-    }
+    if (val !== undefined && val !== null && val !== '') merged[key] = val;
   };
 
   const candidateMethods = [
-    pin.creation_method,
-    pin.method,
-    pin.scrape_method,
-    incomingMeta.creation_method,
-    incomingMeta.method,
-    base.creation_method,
-    base.method
+    pin.creation_method, pin.method, pin.scrape_method,
+    incomingMeta.creation_method, incomingMeta.method, base.creation_method, base.method
   ].filter((m) => m && typeof m === 'string' && m.trim().length > 0);
 
   const resolvedMethod = candidateMethods.find((m) => {
@@ -239,45 +139,7 @@ export function buildRichPinMetadataPayload(pin = {}, existingMeta = {}) {
   assignIfDefined('delta_saves_24h', pin.delta_saves_24h);
   assignIfDefined('delta_repins_24h', pin.delta_repins_24h);
 
-  const treasureKeys = [
-    'is_repin',
-    'native_creator',
-    'origin_pinner',
-    'via_pinner',
-    'domain_official_user',
-    'creator_id',
-    'creator_full_name',
-    'creator_follower_count',
-    'creator_is_verified_merchant',
-    'board_id',
-    'board_url',
-    'board_category',
-    'board_pin_count',
-    'board_follower_count',
-    'board_is_collaborative',
-    'board_collaborated_by',
-    'board_order_modified_at',
-    'image_signature',
-    'image_dimensions',
-    'aspect_ratio',
-    'seo_canonical_domain',
-    'seo_breadcrumbs',
-    'seo_noindex_reason',
-    'visibility',
-    'is_go_linkless',
-    'is_whitelisted_for_tried_it',
-    'is_promoted',
-    'is_eligible_for_pdp',
-    'category_breadcrumbs',
-    'top_interest_id',
-    'canonical_pin_id',
-    'tracked_link',
-    'utm_link',
-    'shopping_flags',
-    'deep_dna_checked_at'
-  ];
-
-  for (const key of treasureKeys) {
+  for (const key of TREASURE_META_KEYS) {
     const val = pin[key] !== undefined ? pin[key] : incomingMeta[key];
     if (val !== undefined && val !== null && val !== '') {
       if (Array.isArray(val) && val.length === 0) continue;
@@ -299,18 +161,11 @@ export function buildRichPinMetadataPayload(pin = {}, existingMeta = {}) {
   else delete merged.seo_related_interests;
 
   const rawRichTitle = toSafePrimitiveString(
-    pin.rich_title ??
-    incomingMeta.rich_title ??
-    pin.rich_metadata?.title ??
-    pin.rich_metadata?.article_title ??
-    pin.rich_metadata?.article?.name ??
-    incomingMeta.rich_metadata?.title ??
-    incomingMeta.rich_metadata?.article_title ??
-    merged.rich_metadata?.title ??
-    merged.rich_metadata?.article_title ??
-    pin.rich_summary?.display_name ??
-    incomingMeta.rich_summary?.display_name ??
-    merged.rich_title
+    pin.rich_title ?? incomingMeta.rich_title ??
+    pin.rich_metadata?.title ?? pin.rich_metadata?.article_title ?? pin.rich_metadata?.article?.name ??
+    incomingMeta.rich_metadata?.title ?? incomingMeta.rich_metadata?.article_title ??
+    merged.rich_metadata?.title ?? merged.rich_metadata?.article_title ??
+    pin.rich_summary?.display_name ?? incomingMeta.rich_summary?.display_name ?? merged.rich_title
   ).trim();
   if (rawRichTitle) merged.rich_title = rawRichTitle.slice(0, 200);
 
@@ -349,15 +204,10 @@ export function buildRichPinMetadataPayload(pin = {}, existingMeta = {}) {
   const topDesc = typeof pin.description === 'string' ? pin.description.trim() : '';
   const topAlt = typeof pin.alt_text === 'string' ? pin.alt_text.trim() : '';
 
-  if (typeof merged.title === 'string' && (!merged.title.trim() || merged.title.trim() === topTitle)) {
-    delete merged.title;
-  }
-  if (typeof merged.description === 'string' && (!merged.description.trim() || merged.description.trim() === topDesc)) {
-    delete merged.description;
-  }
-  if (typeof merged.alt_text === 'string' && (!merged.alt_text.trim() || merged.alt_text.trim() === topAlt)) {
-    delete merged.alt_text;
-  }
+  if (typeof merged.title === 'string' && (!merged.title.trim() || merged.title.trim() === topTitle)) delete merged.title;
+  if (typeof merged.description === 'string' && (!merged.description.trim() || merged.description.trim() === topDesc)) delete merged.description;
+  if (typeof merged.alt_text === 'string' && (!merged.alt_text.trim() || merged.alt_text.trim() === topAlt)) delete merged.alt_text;
+
   const effectiveDesc = topDesc || (typeof merged.description === 'string' ? merged.description.trim() : '');
   for (const textKey of ['seo_title', 'seo_description']) {
     const incomingText = pin[textKey] ?? incomingMeta[textKey] ?? merged[textKey];
@@ -365,11 +215,8 @@ export function buildRichPinMetadataPayload(pin = {}, existingMeta = {}) {
       const trimmed = incomingText.trim();
       const dupesTop = (textKey === 'seo_title' && trimmed === topTitle)
         || (textKey === 'seo_description' && (trimmed === effectiveDesc || isRedundantOrTruncatedSeoDescription(trimmed, effectiveDesc)));
-      if (!trimmed || dupesTop) {
-        delete merged[textKey];
-      } else {
-        merged[textKey] = capTextAtWordBoundary(trimmed, 1200);
-      }
+      if (!trimmed || dupesTop) delete merged[textKey];
+      else merged[textKey] = capTextAtWordBoundary(trimmed, 1200);
     }
   }
 

@@ -213,13 +213,32 @@ export function createPinnedSafeFetch({
   return pinnedSafeFetch;
 }
 
-const defaultSafeFetchInstance = createPinnedSafeFetch();
+let defaultSafeFetchInstance = null;
+
+function getOrCreateDefaultSafeFetch() {
+  if (!defaultSafeFetchInstance) {
+    defaultSafeFetchInstance = createPinnedSafeFetch();
+  }
+  return defaultSafeFetchInstance;
+}
 
 /**
  * Default shared SSRF-safe external HTTP/HTTPS fetch with DNS IP pinning and safe redirect hops.
  */
 export async function safeExternalFetch(url, options = {}) {
-  return await defaultSafeFetchInstance(url, options);
+  return await getOrCreateDefaultSafeFetch()(url, options);
+}
+
+/**
+ * Closes and resets the lazily-created default SSRF-safe Undici Agent idempotently.
+ * Subsequent `safeExternalFetch()` calls create a clean new pinned Agent.
+ */
+export async function closeSafeExternalFetch() {
+  const inst = defaultSafeFetchInstance;
+  defaultSafeFetchInstance = null;
+  if (inst && typeof inst.close === 'function') {
+    await inst.close();
+  }
 }
 
 /**

@@ -22,6 +22,7 @@ export {
 } from './pin-title-engine.mjs';
 export {
   CORRUPTED_OBJECT_STRING_RE,
+  MAX_VISUAL_ANNOTATION_TAGS,
   normalizeAnnotationTag,
   formatTagTitleCase,
   sanitizeVisualAnnotations,

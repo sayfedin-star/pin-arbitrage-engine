@@ -2,13 +2,26 @@
  * Unified Process-Local Workspace-Scoped Cache & Invalidation Registry
  * (`src/lib/cache-registry.mjs`)
  *
- * Pure Layer-1 leaf (imports ONLY `./validators.mjs` and `./ttl-cache.mjs`; 0 cycles).
+ * Pure Layer-1 leaf (imports ONLY `./validators.mjs`, `./ttl-cache.mjs`, `./cache-epochs.mjs`; 0 cycles).
  * Centrally registers and manages ALL process-local caches with strict workspace prefix
- * isolation (`ws:${wid}:`) and zero cross-workspace collateral eviction.
+ * isolation (`ws:${wid}:`), monotonic per-(workspace, scope) epochs, and zero cross-workspace bleed.
  */
 
 import { parseStrictPositiveInt } from './validators.mjs';
 import { TtlSingleflightCache } from './ttl-cache.mjs';
+import {
+  bumpWorkspaceScopeEpoch,
+  getWorkspaceScopeEpoch,
+  getCacheEpochSnapshot,
+  _resetCacheEpochsForTest
+} from './cache-epochs.mjs';
+
+export {
+  bumpWorkspaceScopeEpoch,
+  getWorkspaceScopeEpoch,
+  getCacheEpochSnapshot,
+  _resetCacheEpochsForTest
+};
 
 const DEFAULT_WS_ID = 1;
 const parsePositiveInt = (val) => parseStrictPositiveInt(val, { allowLeadingZeros: true });
@@ -37,15 +50,9 @@ function hasEvictionMethod(instance) {
   );
 }
 
-/**
- * Registers any process-local cache instance into the central registry so
- * `invalidateWorkspaceCaches` deterministically evicts it without cross-tenant bleed.
- */
 export function registerWorkspaceCache(name, cacheInstance, opts = {}) {
   const cleanName = String(name || '').trim();
-  if (!cleanName || !hasEvictionMethod(cacheInstance)) {
-    return cacheInstance;
-  }
+  if (!cleanName || !hasEvictionMethod(cacheInstance)) return cacheInstance;
   workspaceCacheRegistry.set(cleanName, {
     name: cleanName,
     cache: cacheInstance,
@@ -58,9 +65,6 @@ export function registerWorkspaceCache(name, cacheInstance, opts = {}) {
   return cacheInstance;
 }
 
-/**
- * Returns lightweight registry diagnostics for authenticated `/api/health`.
- */
 export function getWorkspaceCacheRegistryStats() {
   const caches = {};
   let totalEntries = 0;
@@ -70,23 +74,13 @@ export function getWorkspaceCacheRegistryStats() {
     const bytes = Number(entry.cache?.currentBytes || 0);
     totalEntries += size;
     totalBytes += bytes;
-    caches[name] = {
-      scope: entry.scope,
-      workspace_scoped: entry.workspaceScoped,
-      entries: size,
-      bytes
-    };
+    caches[name] = { scope: entry.scope, workspace_scoped: entry.workspaceScoped, entries: size, bytes };
   }
-  return {
-    registered_count: workspaceCacheRegistry.size,
-    total_entries: totalEntries,
-    total_bytes: totalBytes,
-    caches
-  };
+  return { registered_count: workspaceCacheRegistry.size, total_entries: totalEntries, total_bytes: totalBytes, caches };
 }
 
 // ============================================================================
-// 2. Canonical Registered Process-Local Caches (15 Named Caches + Cooldowns)
+// 2. Canonical Registered Process-Local Caches (17 Named Caches + Cooldowns)
 // ============================================================================
 
 export const CROSSOVER_TTL_MS = 10 * 60 * 1000;
@@ -97,108 +91,27 @@ const KEYWORD_TAXONOMY_TTL_MS = 3 * 60 * 1000;
 const FOLDER_FORCE_REFRESH_COOLDOWN_MS = 15 * 1000;
 const PULSE_MEMORY_TTL_MS = 120_000;
 const PULSE_FORCE_REFRESH_COOLDOWN_MS = 15_000;
+const MB = 1024 * 1024;
 
-export const crossoverCache = registerWorkspaceCache(
-  'crossoverCache',
-  new TtlSingleflightCache({ maxEntries: 50, maxBytes: 32 * 1024 * 1024, defaultTtlMs: CROSSOVER_TTL_MS }),
-  { scope: 'folders', workspaceScoped: true, folderScoped: true }
-);
+const reg = (name, cfg, opts) => registerWorkspaceCache(name, new TtlSingleflightCache(cfg), opts);
 
-export const campaignTaxonomyCache = registerWorkspaceCache(
-  'campaignTaxonomyCache',
-  new TtlSingleflightCache({ maxEntries: 60, maxBytes: 24 * 1024 * 1024, defaultTtlMs: CAMPAIGN_TAXONOMY_TTL_MS }),
-  { scope: 'folders', workspaceScoped: true, folderScoped: true }
-);
-
-export const campaignTaxonomyPinsCache = registerWorkspaceCache(
-  'campaignTaxonomyPinsCache',
-  new TtlSingleflightCache({ maxEntries: 120, maxBytes: 16 * 1024 * 1024, defaultTtlMs: CAMPAIGN_TAXONOMY_TTL_MS }),
-  { scope: 'folders', workspaceScoped: true, folderScoped: true }
-);
-
-export const keywordTaxonomyCache = registerWorkspaceCache(
-  'keywordTaxonomyCache',
-  new TtlSingleflightCache({ maxEntries: 60, maxBytes: 16 * 1024 * 1024, defaultTtlMs: KEYWORD_TAXONOMY_TTL_MS }),
-  { scope: 'keywords', workspaceScoped: true, keywordScoped: true }
-);
-
-export const keywordTaxonomyPinsCache = registerWorkspaceCache(
-  'keywordTaxonomyPinsCache',
-  new TtlSingleflightCache({ maxEntries: 120, maxBytes: 12 * 1024 * 1024, defaultTtlMs: KEYWORD_TAXONOMY_TTL_MS }),
-  { scope: 'keywords', workspaceScoped: true, keywordScoped: true }
-);
-
-export const folderTrendsCache = registerWorkspaceCache(
-  'folderTrendsCache',
-  new TtlSingleflightCache({ maxEntries: 100, maxBytes: 16 * 1024 * 1024, defaultTtlMs: 60 * 60 * 1000 }),
-  { scope: 'trends', workspaceScoped: false }
-);
-
-export const folderForceRefreshCooldown = registerWorkspaceCache(
-  'folderForceRefreshCooldown',
-  new TtlSingleflightCache({ maxEntries: 200, defaultTtlMs: FOLDER_FORCE_REFRESH_COOLDOWN_MS }),
-  { scope: 'folders', workspaceScoped: true, folderScoped: true }
-);
-
-export const trendsCache = registerWorkspaceCache(
-  'trendsCache',
-  new TtlSingleflightCache({ maxEntries: 300, defaultTtlMs: 60 * 60 * 1000 }),
-  { scope: 'trends', workspaceScoped: false }
-);
-
-export const relatedInterestsCache = registerWorkspaceCache(
-  'relatedInterestsCache',
-  new TtlSingleflightCache({ maxEntries: 200, defaultTtlMs: 2 * 60 * 60 * 1000 }),
-  { scope: 'trends', workspaceScoped: false }
-);
-
-export const typeaheadCache = registerWorkspaceCache(
-  'typeaheadCache',
-  new TtlSingleflightCache({ maxEntries: 500, defaultTtlMs: 15 * 60 * 1000 }),
-  { scope: 'typeahead', workspaceScoped: false }
-);
-
-export const visualLensCache = registerWorkspaceCache(
-  'visualLensCache',
-  new TtlSingleflightCache({ maxEntries: 500, defaultTtlMs: 15 * 60 * 1000 }),
-  { scope: 'visual_lens', workspaceScoped: true, pinScoped: true }
-);
-
-export const pulseMemoryCache = registerWorkspaceCache(
-  'pulseMemoryCache',
-  new TtlSingleflightCache({ maxEntries: 25, maxBytes: 24 * 1024 * 1024, defaultTtlMs: PULSE_MEMORY_TTL_MS }),
-  { scope: 'pulse', workspaceScoped: true, folderScoped: true }
-);
-
-export const pulseForceRefreshCooldown = registerWorkspaceCache(
-  'pulseForceRefreshCooldown',
-  new TtlSingleflightCache({ maxEntries: 200, defaultTtlMs: PULSE_FORCE_REFRESH_COOLDOWN_MS }),
-  { scope: 'pulse', workspaceScoped: true, folderScoped: true }
-);
-
-export const pinDossierCache = registerWorkspaceCache(
-  'pinDossierCache',
-  new TtlSingleflightCache({ maxEntries: 250, maxBytes: 16 * 1024 * 1024, defaultTtlMs: 60 * 1000 }),
-  { scope: 'pins', workspaceScoped: true, pinScoped: true }
-);
-
-export const domainIntelligenceCache = registerWorkspaceCache(
-  'domainIntelligenceCache',
-  new TtlSingleflightCache({ maxEntries: 200, maxBytes: 16 * 1024 * 1024, defaultTtlMs: 60 * 1000 }),
-  { scope: 'domains', workspaceScoped: true, folderScoped: true }
-);
-
-export const creatorIntelligenceCache = registerWorkspaceCache(
-  'creatorIntelligenceCache',
-  new TtlSingleflightCache({ maxEntries: 200, maxBytes: 16 * 1024 * 1024, defaultTtlMs: 60 * 1000 }),
-  { scope: 'creators', workspaceScoped: true, folderScoped: true }
-);
-
-export const searchAutocompleteCache = registerWorkspaceCache(
-  'searchAutocompleteCache',
-  new TtlSingleflightCache({ maxEntries: 250, maxBytes: 8 * 1024 * 1024, defaultTtlMs: 15 * 1000, defaultStaleMs: 45 * 1000 }),
-  { scope: 'search', workspaceScoped: true }
-);
+export const crossoverCache = reg('crossoverCache', { maxEntries: 50, maxBytes: 32 * MB, defaultTtlMs: CROSSOVER_TTL_MS }, { scope: 'folders', workspaceScoped: true, folderScoped: true });
+export const campaignTaxonomyCache = reg('campaignTaxonomyCache', { maxEntries: 60, maxBytes: 24 * MB, defaultTtlMs: CAMPAIGN_TAXONOMY_TTL_MS }, { scope: 'folders', workspaceScoped: true, folderScoped: true });
+export const campaignTaxonomyPinsCache = reg('campaignTaxonomyPinsCache', { maxEntries: 120, maxBytes: 16 * MB, defaultTtlMs: CAMPAIGN_TAXONOMY_TTL_MS }, { scope: 'folders', workspaceScoped: true, folderScoped: true });
+export const keywordTaxonomyCache = reg('keywordTaxonomyCache', { maxEntries: 60, maxBytes: 16 * MB, defaultTtlMs: KEYWORD_TAXONOMY_TTL_MS }, { scope: 'keywords', workspaceScoped: true, keywordScoped: true });
+export const keywordTaxonomyPinsCache = reg('keywordTaxonomyPinsCache', { maxEntries: 120, maxBytes: 12 * MB, defaultTtlMs: KEYWORD_TAXONOMY_TTL_MS }, { scope: 'keywords', workspaceScoped: true, keywordScoped: true });
+export const folderTrendsCache = reg('folderTrendsCache', { maxEntries: 100, maxBytes: 16 * MB, defaultTtlMs: 60 * 60 * 1000 }, { scope: 'trends', workspaceScoped: false });
+export const folderForceRefreshCooldown = reg('folderForceRefreshCooldown', { maxEntries: 200, defaultTtlMs: FOLDER_FORCE_REFRESH_COOLDOWN_MS }, { scope: 'folders', workspaceScoped: true, folderScoped: true });
+export const trendsCache = reg('trendsCache', { maxEntries: 300, defaultTtlMs: 60 * 60 * 1000 }, { scope: 'trends', workspaceScoped: false });
+export const relatedInterestsCache = reg('relatedInterestsCache', { maxEntries: 200, defaultTtlMs: 2 * 60 * 60 * 1000 }, { scope: 'trends', workspaceScoped: false });
+export const typeaheadCache = reg('typeaheadCache', { maxEntries: 500, defaultTtlMs: 15 * 60 * 1000 }, { scope: 'typeahead', workspaceScoped: false });
+export const visualLensCache = reg('visualLensCache', { maxEntries: 500, defaultTtlMs: 15 * 60 * 1000 }, { scope: 'visual_lens', workspaceScoped: true, pinScoped: true });
+export const pulseMemoryCache = reg('pulseMemoryCache', { maxEntries: 25, maxBytes: 24 * MB, defaultTtlMs: PULSE_MEMORY_TTL_MS }, { scope: 'pulse', workspaceScoped: true, folderScoped: true });
+export const pulseForceRefreshCooldown = reg('pulseForceRefreshCooldown', { maxEntries: 200, defaultTtlMs: PULSE_FORCE_REFRESH_COOLDOWN_MS }, { scope: 'pulse', workspaceScoped: true, folderScoped: true });
+export const pinDossierCache = reg('pinDossierCache', { maxEntries: 250, maxBytes: 16 * MB, defaultTtlMs: 60 * 1000 }, { scope: 'pins', workspaceScoped: true, pinScoped: true });
+export const domainIntelligenceCache = reg('domainIntelligenceCache', { maxEntries: 200, maxBytes: 16 * MB, defaultTtlMs: 60 * 1000 }, { scope: 'domains', workspaceScoped: true, folderScoped: true });
+export const creatorIntelligenceCache = reg('creatorIntelligenceCache', { maxEntries: 200, maxBytes: 16 * MB, defaultTtlMs: 60 * 1000 }, { scope: 'creators', workspaceScoped: true, folderScoped: true });
+export const searchAutocompleteCache = reg('searchAutocompleteCache', { maxEntries: 250, maxBytes: 8 * MB, defaultTtlMs: 15 * 1000, defaultStaleMs: 45 * 1000 }, { scope: 'search', workspaceScoped: true });
 
 // ============================================================================
 // 3. Deterministic Workspace-Scoped & Entity-Scoped Invalidation
@@ -215,11 +128,8 @@ function normalizeScopeSet(scopes) {
 }
 
 function evictEntireCache(cache) {
-  if (typeof cache.invalidate === 'function') {
-    cache.invalidate('');
-  } else if (typeof cache.clear === 'function') {
-    cache.clear();
-  }
+  if (typeof cache.invalidate === 'function') cache.invalidate('');
+  else if (typeof cache.clear === 'function') cache.clear();
 }
 
 function evictWorkspacePrefix(cache, wid) {
@@ -253,8 +163,7 @@ function evictWorkspaceEntry(entry, { wid, fid, kid, pid }) {
 
   if (fid !== null && kid === null && pid === null) {
     if (name === 'crossoverCache' || name === 'folderForceRefreshCooldown') {
-      const exactKey = `${wsPrefix}folder:${fid}`;
-      cache.delete?.(exactKey);
+      cache.delete?.(`${wsPrefix}folder:${fid}`);
       return;
     }
     if (name === 'campaignTaxonomyCache' || name === 'campaignTaxonomyPinsCache') {
@@ -289,14 +198,12 @@ function evictWorkspaceEntry(entry, { wid, fid, kid, pid }) {
     return;
   }
 
-  // Strictly scoped to `ws:${wid}:*` (never clears sibling workspaces or unscoped shared entries)
   evictWorkspacePrefix(cache, wid);
 }
 
 /**
  * Deterministically evicts all matching process-local + HTTP edge caches for `workspaceId`
- * (`ws:${wid}:*`) with zero cross-workspace collateral eviction.
- * When `workspaceId` is `null` / omitted, performs a global cache flush across matched scopes.
+ * (`ws:${wid}:*`) with zero cross-workspace collateral eviction and bumps monotonic epochs.
  */
 export function invalidateWorkspaceCaches(
   workspaceId = null,
@@ -310,22 +217,15 @@ export function invalidateWorkspaceCaches(
   const evicted = [];
 
   for (const entry of workspaceCacheRegistry.values()) {
-    if (scopeSet && !scopeSet.has(entry.scope) && !scopeSet.has(entry.name.toLowerCase())) {
-      continue;
-    }
-    if (wid === null) {
-      evictEntireCache(entry.cache);
-    } else {
-      evictWorkspaceEntry(entry, { wid, fid, kid, pid });
-    }
+    if (scopeSet && !scopeSet.has(entry.scope) && !scopeSet.has(entry.name.toLowerCase())) continue;
+    if (wid === null) evictEntireCache(entry.cache);
+    else evictWorkspaceEntry(entry, { wid, fid, kid, pid });
     evicted.push(entry.name);
   }
 
-  return {
-    workspace_id: wid,
-    global: wid === null,
-    evicted_caches: evicted
-  };
+  bumpWorkspaceScopeEpoch(wid, scopeSet);
+
+  return { workspace_id: wid, global: wid === null, evicted_caches: evicted };
 }
 
 // ============================================================================
@@ -337,8 +237,7 @@ export function cacheFolderTrends(term, data, workspaceId = null) {
   const cleanTerm = term.trim().toLowerCase();
   if (!cleanTerm) return;
   const wid = parsePositiveInt(workspaceId);
-  const key = wid !== null ? `ws:${wid}:${cleanTerm}` : cleanTerm;
-  folderTrendsCache.set(key, data);
+  folderTrendsCache.set(wid !== null ? `ws:${wid}:${cleanTerm}` : cleanTerm, data);
 }
 
 export function buildFolderCacheKey(folderId, workspaceId = null) {
@@ -347,30 +246,24 @@ export function buildFolderCacheKey(folderId, workspaceId = null) {
   return `ws:${parsedWs}:folder:${fid}`;
 }
 
-/**
- * Invalidate in-memory crossover & campaign taxonomy caches for a folder, workspace, or globally.
- */
+function evictScopedFolderKey(scopedKey) {
+  const taxPrefix = `${scopedKey}:`;
+  crossoverCache.delete(scopedKey);
+  folderForceRefreshCooldown.delete(scopedKey);
+  campaignTaxonomyCache.invalidate(taxPrefix);
+  campaignTaxonomyPinsCache.invalidate(taxPrefix);
+}
+
 export function invalidateFolderCache(folderId = null, workspaceId = null) {
   const parsedWs = parsePositiveInt(workspaceId);
   if (folderId) {
     const fid = Number(folderId);
     if (parsedWs !== null) {
-      const scopedKey = buildFolderCacheKey(fid, parsedWs);
-      const scopedTaxPrefix = `${scopedKey}:`;
-      crossoverCache.delete(scopedKey);
-      folderForceRefreshCooldown.delete(scopedKey);
-      campaignTaxonomyCache.invalidate(scopedTaxPrefix);
-      campaignTaxonomyPinsCache.invalidate(scopedTaxPrefix);
+      evictScopedFolderKey(buildFolderCacheKey(fid, parsedWs));
+      bumpWorkspaceScopeEpoch(parsedWs, ['folders']);
     } else {
       const storeWs = getContextWorkspaceId();
-      if (storeWs !== null) {
-        const ctxKey = buildFolderCacheKey(fid, storeWs);
-        const ctxTaxPrefix = `${ctxKey}:`;
-        crossoverCache.delete(ctxKey);
-        folderForceRefreshCooldown.delete(ctxKey);
-        campaignTaxonomyCache.invalidate(ctxTaxPrefix);
-        campaignTaxonomyPinsCache.invalidate(ctxTaxPrefix);
-      }
+      if (storeWs !== null) evictScopedFolderKey(buildFolderCacheKey(fid, storeWs));
       const suffix = `:folder:${fid}`;
       const taxMid = `:folder:${fid}:`;
       const matchesFolder = (k) => k === String(fid) || (typeof k === 'string' && k.endsWith(suffix));
@@ -379,6 +272,7 @@ export function invalidateFolderCache(folderId = null, workspaceId = null) {
       folderForceRefreshCooldown.deleteKeysMatching(matchesFolder);
       campaignTaxonomyCache.deleteKeysMatching(matchesTaxFolder);
       campaignTaxonomyPinsCache.deleteKeysMatching(matchesTaxFolder);
+      bumpWorkspaceScopeEpoch(null, ['folders']);
     }
   } else if (parsedWs !== null) {
     const wsPrefix = `ws:${parsedWs}:folder:`;
@@ -387,18 +281,17 @@ export function invalidateFolderCache(folderId = null, workspaceId = null) {
     folderForceRefreshCooldown.deleteKeysMatching(matchesWs);
     campaignTaxonomyCache.invalidate(wsPrefix);
     campaignTaxonomyPinsCache.invalidate(wsPrefix);
+    bumpWorkspaceScopeEpoch(parsedWs, ['folders']);
   } else {
     crossoverCache.invalidate();
     folderForceRefreshCooldown.invalidate();
     folderTrendsCache.invalidate();
     campaignTaxonomyCache.invalidate();
     campaignTaxonomyPinsCache.invalidate();
+    bumpWorkspaceScopeEpoch(null, ['folders', 'trends']);
   }
 }
 
-/**
- * Invalidate in-memory pulse caches strictly scoped to `workspaceId` (and optionally `folderId`).
- */
 export async function invalidateGlobalPulseCache(workspaceId = null, folderId = null) {
   const wid = parsePositiveInt(workspaceId);
   const fid = parsePositiveInt(folderId);
@@ -409,6 +302,7 @@ export async function invalidateGlobalPulseCache(workspaceId = null, folderId = 
     const matcher = (k) => typeof k === 'string' && (k.startsWith(folderPrefix) || k.startsWith(allPrefix));
     pulseMemoryCache.deleteKeysMatching(matcher);
     pulseForceRefreshCooldown.deleteKeysMatching(matcher);
+    bumpWorkspaceScopeEpoch(wid, ['pulse']);
     return;
   }
 
@@ -417,9 +311,11 @@ export async function invalidateGlobalPulseCache(workspaceId = null, folderId = 
     const matcher = (k) => typeof k === 'string' && k.startsWith(wsPrefix);
     pulseMemoryCache.deleteKeysMatching(matcher);
     pulseForceRefreshCooldown.deleteKeysMatching(matcher);
+    bumpWorkspaceScopeEpoch(wid, ['pulse']);
     return;
   }
 
   pulseMemoryCache.invalidate();
   pulseForceRefreshCooldown.invalidate();
+  bumpWorkspaceScopeEpoch(null, ['pulse']);
 }

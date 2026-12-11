@@ -28,6 +28,7 @@ const ANNOTATION_STOPWORDS = new Set([
 const ANNOTATION_TAG_CACHE = new Map();
 
 export const CORRUPTED_OBJECT_STRING_RE = /^\[object\s+[^\]]+\]$/i;
+export const MAX_VISUAL_ANNOTATION_TAGS = 100;
 
 export function normalizeAnnotationTag(rawTag, { lemmatize = false } = {}) {
   if (!rawTag) return '';
@@ -84,7 +85,7 @@ export function formatTagTitleCase(tag) {
     .join(' ');
 }
 
-export function sanitizeVisualAnnotations(rawInput, { maxItems = 15 } = {}) {
+export function sanitizeVisualAnnotations(rawInput, { maxItems = MAX_VISUAL_ANNOTATION_TAGS } = {}) {
   if (!rawInput) return [];
 
   let list = [];
@@ -115,7 +116,7 @@ export function sanitizeVisualAnnotations(rawInput, { maxItems = 15 } = {}) {
 
   const seenLower = new Set();
   const out = [];
-  const cap = Math.max(1, Number(maxItems) || 15);
+  const cap = Math.max(1, Number(maxItems) || MAX_VISUAL_ANNOTATION_TAGS);
 
   for (const item of list) {
     if (item == null) continue;
