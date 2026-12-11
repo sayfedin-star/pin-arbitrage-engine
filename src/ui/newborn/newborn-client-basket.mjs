@@ -46,7 +46,6 @@ export function getNewbornClientBasketJs() {
           this.selectedClusterKeywords = this.selectedClusterKeywords.filter((k) => String(k).trim().toLowerCase() !== norm);
           if (this.clusterBasket.length <= 10) this.basketExpanded = false;
           if (this.clusterBasket.length <= 3) this.basketTrayOpen = false;
-          if (this.clusterBasket.length === 0 && this.selectedPinIds.length === 0) this.dockModesOpen = false;
         },
 
         clearBasket() {
@@ -54,7 +53,16 @@ export function getNewbornClientBasketJs() {
           this.selectedClusterKeywords = [];
           this.basketExpanded = false;
           this.basketTrayOpen = false;
-          this.dockModesOpen = false;
+        },
+
+        _areKeywordsFromActiveCluster(terms) {
+          const list = Array.isArray(terms) ? terms : [];
+          if (list.length === 0) return false;
+          const clusterRows = Array.isArray(this.activeCluster?.keywords) ? this.activeCluster.keywords : [];
+          if (clusterRows.length === 0) return false;
+          const clusterSet = new Set(clusterRows.map((k) => String(k?.keyword || '').trim().toLowerCase()).filter(Boolean));
+          if (clusterSet.size === 0) return false;
+          return list.every((t) => clusterSet.has(String(t || '').trim().toLowerCase()));
         },
 
         syncBasketCampaignDefaults() {
@@ -78,26 +86,46 @@ export function getNewbornClientBasketJs() {
           this.basketCampaignForm.surfaces[key] = !this.basketCampaignForm.surfaces[key];
         },
 
-        openBasketCampaignModal() {
-          if (this.clusterBasket.length === 0) return;
-          this.syncBasketCampaignDefaults();
-          if (!this.basketCampaignForm.newName) {
-            this.basketCampaignForm.newName = String(this.huntInput || this.clusterBasket[0] || 'New Campaign').slice(0, 60);
+        _openCampaignModalForKeywords(terms, { fromBasket = true } = {}) {
+          const clean = Array.from(new Set((Array.isArray(terms) ? terms : []).map((k) => this.decodeText(k || '').trim()).filter(Boolean)));
+          if (clean.length === 0) return;
+          if (clean.length > 500) {
+            this.toast('Maximum 500 keywords allowed per campaign intake batch (selected ' + clean.length + ').', 'warning');
+            return;
           }
+          this.syncBasketCampaignDefaults();
+          this.campaignModalKeywords = clean;
+          this.campaignModalFromBasket = Boolean(fromBasket);
+          this.campaignModalFromCluster = this._areKeywordsFromActiveCluster(clean);
+          const defaultSeedName = this.decodeText(this.activeCluster?.seed_keyword || this.huntInput || clean[0] || 'New Campaign').trim();
+          this.basketCampaignForm.newName = defaultSeedName.slice(0, 60);
           if (!this.basketCampaignForm.existingFolderId && this.foldersList.length > 0) {
             this.basketCampaignForm.existingFolderId = String(this.foldersList[0].id);
           }
           this.basketCampaignModalOpen = true;
         },
 
+        openBasketCampaignModal() {
+          if (this.clusterBasket.length === 0) return;
+          this._openCampaignModalForKeywords(this.clusterBasket, { fromBasket: true });
+        },
+
         openSingleKeywordCampaignModal(rawTerm) {
-          this.addKeywordsToBasket([rawTerm]);
-          this.openBasketCampaignModal();
+          const clean = this.decodeText(rawTerm || '').trim();
+          if (!clean) return;
+          this._openCampaignModalForKeywords([clean], { fromBasket: false });
         },
 
         async submitBasketToCampaign() {
-          const keywords = Array.from(new Set(this.clusterBasket.map((k) => String(k || '').trim()).filter(Boolean)));
+          const sourceList = (Array.isArray(this.campaignModalKeywords) && this.campaignModalKeywords.length > 0)
+            ? this.campaignModalKeywords
+            : this.clusterBasket;
+          const keywords = Array.from(new Set(sourceList.map((k) => String(k || '').trim()).filter(Boolean)));
           if (keywords.length === 0 || this.isSubmittingBasketCampaign) return;
+          if (keywords.length > 500) {
+            this.toast('Maximum 500 keywords allowed per campaign intake batch (received ' + keywords.length + ').', 'warning');
+            return;
+          }
           this.isSubmittingBasketCampaign = true;
           try {
             const topN = Math.min(100, Math.max(5, Number(this.basketCampaignForm.serpTopN || this.workspaceSettings?.default_serp_top_n || 25)));
@@ -114,6 +142,7 @@ export function getNewbornClientBasketJs() {
             }
             if (!folderId) throw new Error('Select a target campaign.');
             const extractNewborn = Boolean(this.basketCampaignForm.extractNewbornPins !== false);
+            const alreadyExpandedInCluster = this._areKeywordsFromActiveCluster(keywords);
             const rawSurfaces = this.basketCampaignForm.surfaces || {};
             const surfaces = {
               search: rawSurfaces.search !== false,
@@ -131,7 +160,8 @@ export function getNewbornClientBasketJs() {
                 serp_top_n: topN,
                 capsule_mode: this.capsuleMode || 'smart_compound',
                 execution_mode: this.workspaceSettings?.execution_mode || 'fleet',
-                run_expansion: true,
+                run_expansion: !alreadyExpandedInCluster,
+                ...(alreadyExpandedInCluster && this.activeCluster?.id ? { source_cluster_id: Number(this.activeCluster.id) } : {}),
                 run_serp: Boolean(this.basketCampaignForm.trackTopNDaily),
                 extract_newborn_pins: extractNewborn,
                 run_newborn: extractNewborn,
@@ -140,7 +170,9 @@ export function getNewbornClientBasketJs() {
               })
             });
             this.basketCampaignModalOpen = false;
-            this.clearBasket();
+            const shouldClearBasket = this.campaignModalFromBasket === true;
+            this.campaignModalKeywords = [];
+            if (shouldClearBasket) this.clearBasket();
             this.toast('Queued intake for ' + keywords.length + ' keyword(s) in Campaign', 'success');
           } catch (err) {
             this.toast('Campaign save failed: ' + err.message, 'error');

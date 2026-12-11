@@ -139,6 +139,7 @@ export async function buildNewbornKeywordCluster(sql, options = {}) {
     resolveTrendsLatestAvailableDate(router).catch(() => null),
     sql && typeof sql === 'function' ? getWorkspaceSettings(sql, wid) : Promise.resolve(null)
   ]);
+  const defaultCapsuleMode = wsSettings?.default_capsule_mode === 'raw_capsule' ? 'raw_capsule' : 'smart_compound';
 
   const typeaheadQueries = buildTypeaheadExpansionQueries(seedKeyword, l1Interest);
   const typeaheadSem = new Semaphore(4);
@@ -195,6 +196,7 @@ export async function buildNewbornKeywordCluster(sql, options = {}) {
   const trendsCountsByTab = {};
   for (const tabRes of trendsTabResults) {
     const tabName = tabRes?.trend_type || 'growing';
+    const tabFromCache = tabRes?.from_cache === true;
     const list = Array.isArray(tabRes?.trends) ? tabRes.trends : [];
     trendsCountsByTab[tabName] = list.length;
     for (const tr of list) {
@@ -202,6 +204,7 @@ export async function buildNewbornKeywordCluster(sql, options = {}) {
         keyword: tr.term,
         source: 'trends',
         trend_type: tabName,
+        from_cache: tabFromCache || tr.from_cache === true,
         l1_interest: tr.l1_interest || (l1Interest !== 'all' ? l1Interest : null),
         weekly_change: tr.weekly_change,
         monthly_change: tr.monthly_change,
@@ -254,7 +257,7 @@ export async function buildNewbornKeywordCluster(sql, options = {}) {
 
   let searchBubbleLiveCount = 0;
   for (const guide of (Array.isArray(liveSearchGuides) ? liveSearchGuides : [])) {
-    const formatted = formatCapsuleTerm(seedKeyword, guide, 'smart_compound');
+    const formatted = formatCapsuleTerm(seedKeyword, guide, defaultCapsuleMode);
     if (!formatted || formatted === seedKeyword) continue;
     searchBubbleLiveCount++;
     rawEntries.push({
@@ -274,6 +277,7 @@ export async function buildNewbornKeywordCluster(sql, options = {}) {
       expanded_term: expTerm,
       source: 'search_bubble',
       sources: ['search_bubble', exp?.source_type || 'serp_capsule'],
+      from_cache: true,
       is_search_bubble: true,
       volume: exp?.search_volume ?? null,
       interest_id: exp?.interest_id || null,
@@ -369,7 +373,8 @@ export async function buildNewbornKeywordCluster(sql, options = {}) {
       typeaheadResults,
       ideaPageRes: effectiveIdeaPage,
       discoveredRelatedFromTop,
-      searchGuides: liveSearchGuides
+      searchGuides: liveSearchGuides,
+      capsuleMode: defaultCapsuleMode
     });
   }
 

@@ -38,17 +38,17 @@ export function getNewbornIdeaPageStripHtml() {
               <template x-if="activeIdeaPage.weekly_change != null">
                 <span class="px-2 py-0.5 rounded-lg text-[11px] font-semibold"
                       :class="Number(activeIdeaPage.weekly_change) > 0 ? 'bg-emerald-50 text-emerald-700 dark:bg-emerald-950/60 dark:text-emerald-400' : 'bg-slate-100 dark:bg-slate-800 text-slate-600 dark:text-slate-300'"
-                      x-text="'7d ' + (Number(activeIdeaPage.weekly_change) > 0 ? '+' : '') + activeIdeaPage.weekly_change + '%'"></span>
+                      x-text="'7d ' + formatTrendDeltaPct(activeIdeaPage.weekly_change)"></span>
               </template>
               <template x-if="activeIdeaPage.monthly_change != null">
                 <span class="px-2 py-0.5 rounded-lg text-[11px] font-semibold"
                       :class="Number(activeIdeaPage.monthly_change) > 0 ? 'bg-emerald-50 text-emerald-700 dark:bg-emerald-950/60 dark:text-emerald-400' : 'bg-slate-100 dark:bg-slate-800 text-slate-600 dark:text-slate-300'"
-                      x-text="'30d ' + (Number(activeIdeaPage.monthly_change) > 0 ? '+' : '') + activeIdeaPage.monthly_change + '%'"></span>
+                      x-text="'30d ' + formatTrendDeltaPct(activeIdeaPage.monthly_change)"></span>
               </template>
               <template x-if="activeIdeaPage.yearly_change != null">
                 <span class="px-2 py-0.5 rounded-lg text-[11px] font-semibold"
                       :class="Number(activeIdeaPage.yearly_change) > 0 ? 'bg-emerald-50 text-emerald-700 dark:bg-emerald-950/60 dark:text-emerald-400' : 'bg-slate-100 dark:bg-slate-800 text-slate-600 dark:text-slate-300'"
-                      x-text="'1y ' + (Number(activeIdeaPage.yearly_change) > 0 ? '+' : '') + activeIdeaPage.yearly_change + '%'"></span>
+                      x-text="'1y ' + formatTrendDeltaPct(activeIdeaPage.yearly_change)"></span>
               </template>
               <template x-if="getIdeaPageTotalPivotsCount() > 0">
                 <button type="button"

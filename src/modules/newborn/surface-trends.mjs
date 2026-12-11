@@ -21,10 +21,11 @@ import {
   TRENDS_PRESET_CODES,
   resolveTrendsL1InterestId,
   resolveTrendsLatestAvailableDate,
-  buildTrendsFilterCacheKey
+  buildTrendsFilterCacheKey,
+  mergeOverlappingTrendRows
 } from './surface-trends-constants.mjs';
 
-export { resolveTrendsL1InterestId, resolveTrendsLatestAvailableDate };
+export { resolveTrendsL1InterestId, resolveTrendsLatestAvailableDate, mergeOverlappingTrendRows };
 
 /**
  * Resolves Official Pinterest `Idea Page` Intelligence for any seed keyword with
@@ -85,7 +86,7 @@ export async function resolveIdeaPageIntelligence(term, { router = null, country
     }
 
     if (prefRes.status === 'fulfilled' && prefRes.value?.ok && Array.isArray(prefRes.value.data) && prefRes.value.data.length > 0) {
-      const exact = prefRes.value.data.find((x) => String(x?.term || '').trim().toLowerCase() === cleanTerm) || prefRes.value.data[0];
+      const exact = prefRes.value.data.find((x) => String(x?.term || '').trim().toLowerCase() === cleanTerm) || null;
       const counts = Array.isArray(exact?.counts) ? exact.counts : [];
       if (counts.length >= 2) {
         velocityInfo = computeTrendsCurveChanges(counts);
@@ -298,15 +299,17 @@ export async function harvestGrowingTrendsSurface(router, {
     }
   }
 
-  if (isLiveValuesFormat && trends.length > 1) {
-    const gVal = (v) => (v === null || v === undefined ? -9999 : Number(v));
-    if (cleanTrendType === 'growing') trends.sort((a, b) => (gVal(b.weekly_change) - gVal(a.weekly_change)) || (gVal(b.monthly_change) - gVal(a.monthly_change)));
-    else if (cleanTrendType === 'monthly') trends.sort((a, b) => (gVal(b.monthly_change) - gVal(a.monthly_change)) || (gVal(b.weekly_change) - gVal(a.weekly_change)));
-    else if (cleanTrendType === 'yearly') trends.sort((a, b) => (gVal(b.yearly_change) - gVal(a.yearly_change)) || (gVal(b.monthly_change) - gVal(a.monthly_change)));
-    else if (cleanTrendType === 'seasonal') trends.sort((a, b) => ((b.seasonality_score ?? -1) - (a.seasonality_score ?? -1)) || (gVal(b.monthly_change) - gVal(a.monthly_change)));
+  const dedupedTrends = mergeOverlappingTrendRows(trends);
+
+  if (isLiveValuesFormat && dedupedTrends.length > 1) {
+    const gVal = (v) => (v === null || v === undefined ? -Infinity : Number(v));
+    if (cleanTrendType === 'growing') dedupedTrends.sort((a, b) => (gVal(b.weekly_change) - gVal(a.weekly_change)) || (gVal(b.monthly_change) - gVal(a.monthly_change)) || a.term.localeCompare(b.term));
+    else if (cleanTrendType === 'monthly') dedupedTrends.sort((a, b) => (gVal(b.monthly_change) - gVal(a.monthly_change)) || (gVal(b.weekly_change) - gVal(a.weekly_change)) || a.term.localeCompare(b.term));
+    else if (cleanTrendType === 'yearly') dedupedTrends.sort((a, b) => (gVal(b.yearly_change) - gVal(a.yearly_change)) || (gVal(b.monthly_change) - gVal(a.monthly_change)) || a.term.localeCompare(b.term));
+    else if (cleanTrendType === 'seasonal') dedupedTrends.sort((a, b) => ((b.seasonality_score ?? -1) - (a.seasonality_score ?? -1)) || (gVal(b.monthly_change) - gVal(a.monthly_change)) || a.term.localeCompare(b.term));
   }
 
-  const trimmedTrends = trends.slice(0, clampedLimit);
+  const trimmedTrends = dedupedTrends.slice(0, clampedLimit);
 
   if (fetch90dForecast && trimmedTrends.length > 0) {
     const forecastSlice = trimmedTrends.slice(0, 12).map((t) => t.term);
@@ -324,6 +327,19 @@ export async function harvestGrowingTrendsSurface(router, {
           tr.counts = metricCounts;
           if (tr.vol_index === null || tr.vol_index === undefined) {
             tr.vol_index = normalizeVolIndex(seriesEntry?.normalizedCount ?? seriesEntry?.searchCount, metricCounts);
+          }
+          const derived = computeTrendsCurveChanges(metricCounts);
+          if (tr.weekly_change === null && derived.weekly_change !== null) {
+            tr.weekly_change = derived.weekly_change;
+            tr.weekly_growth_pct = derived.weekly_change;
+          }
+          if (tr.monthly_change === null && derived.monthly_change !== null) {
+            tr.monthly_change = derived.monthly_change;
+            tr.monthly_growth_pct = derived.monthly_change;
+          }
+          if (tr.yearly_change === null && derived.yearly_change !== null) {
+            tr.yearly_change = derived.yearly_change;
+            tr.yearly_growth_pct = derived.yearly_change;
           }
         }
         const metricExact = parseExactVolume(seriesEntry);

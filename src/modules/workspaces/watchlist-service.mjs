@@ -9,6 +9,7 @@
  */
 
 import { runInTx } from '../../db/client.mjs';
+import { normalizeExternalDomain } from '../../domain/pin-intelligence.mjs';
 import {
   decodeHtmlEntities,
   isValidCreatorHandle,
@@ -26,6 +27,10 @@ import {
   assertPinAdmissibleInWorkspace,
   assertDomainAdmissibleInWorkspace
 } from './pin-admission-sql.mjs';
+import {
+  buildWorkspacePinAdmissionAnchorsCteSql,
+  buildWorkspaceDailyVelocityLateralSql
+} from './workspace-velocity-sql.mjs';
 import {
   queryWatchlistCampaignMaps,
   formatWatchlistMutationRow,
@@ -55,8 +60,8 @@ export function normalizeWatchlistEntityKey(entityType, rawKey) {
     return u && isValidCreatorHandle(u) ? u : '';
   }
   if (type === 'domain') {
-    const d = raw.replace(/^https?:\/\//i, '').replace(/^www\./i, '').replace(/\/.*$/, '').trim().toLowerCase();
-    return d && !/[\s[\]{}<>"']/.test(d) ? d : '';
+    if (/[\s[\]{}<>"']/.test(raw)) return '';
+    return normalizeExternalDomain(raw) || '';
   }
   if (type === 'pin') {
     if (/^[0-9]{10,30}$/.test(raw)) return raw;
@@ -64,6 +69,50 @@ export function normalizeWatchlistEntityKey(entityType, rawKey) {
     return urlMatch ? urlMatch[1] : '';
   }
   return '';
+}
+
+async function queryWatchlistPinVelocities(sql, wid, rawRows) {
+  const pinIds = Array.from(new Set(
+    (Array.isArray(rawRows) ? rawRows : [])
+      .filter((r) => String(r?.entity_type || '').toLowerCase() === 'pin' && r?.entity_key)
+      .map((r) => String(r.entity_key).trim())
+      .filter(Boolean)
+  ));
+  const velMap = new Map();
+  if (!sql || pinIds.length === 0) return velMap;
+  const pinAnchorsCte = buildWorkspacePinAdmissionAnchorsCteSql(sql, {
+    wid,
+    pinIdsCteName: 'wl_pin_ids',
+    pinIdColumn: 'pin_id',
+    anchorCteName: 'wl_pin_anchors',
+    includeCrawledGraphSeeds: true
+  });
+  const wsVelLateral = buildWorkspaceDailyVelocityLateralSql(sql, {
+    pinIdExpr: 'ump.pin_id',
+    umpAlias: 'ump',
+    anchorDateCol: 'wpa.anchor_date',
+    lateralAlias: 'ws_vel'
+  });
+  const velRows = await sql`
+    WITH wl_pin_ids AS (
+      SELECT UNNEST(${pinIds}::text[]) AS pin_id
+    ),
+    ${pinAnchorsCte}
+    SELECT
+      ump.pin_id,
+      ws_vel.daily_save_velocity,
+      ws_vel.daily_repin_velocity,
+      ws_vel.delta_saves_24h,
+      ws_vel.delta_repins_24h
+    FROM wl_pin_ids wp
+    JOIN universal_master_pins ump ON ump.pin_id = wp.pin_id
+    LEFT JOIN wl_pin_anchors wpa ON wpa.pin_id = ump.pin_id
+    ${wsVelLateral};
+  `.catch(() => []);
+  for (const r of (Array.isArray(velRows) ? velRows : [])) {
+    if (r?.pin_id) velMap.set(String(r.pin_id), r);
+  }
+  return velMap;
 }
 
 export async function listWatchlist(sql, { workspaceId = DEFAULT_WORKSPACE_ID, entityType = null, limit = 250, offset = 0 } = {}) {
@@ -80,26 +129,12 @@ export async function listWatchlist(sql, { workspaceId = DEFAULT_WORKSPACE_ID, e
   const [rows, countRows] = await Promise.all([
     sql`
       SELECT
-        w.id,
-        w.workspace_id,
-        w.entity_type,
-        w.entity_key,
-        w.sweep_mode,
-        w.is_paused,
-        w.last_swept_at,
-        w.next_sweep_at,
-        w.notes,
-        w.added_from_folder_id,
-        w.created_at,
-        w.updated_at,
-        cp.id AS competitor_id,
-        cp.display_name AS creator_display_name,
-        cp.avatar_url AS creator_avatar_url,
-        cp.monthly_reach AS creator_monthly_reach,
-        cp.profile_views AS creator_profile_views,
-        cp.total_pins AS creator_total_pins,
+        w.id, w.workspace_id, w.entity_type, w.entity_key, w.sweep_mode, w.is_paused,
+        w.last_swept_at, w.next_sweep_at, w.notes, w.added_from_folder_id, w.created_at, w.updated_at,
+        cp.id AS competitor_id, cp.display_name AS creator_display_name, cp.avatar_url AS creator_avatar_url,
+        cp.monthly_reach AS creator_monthly_reach, cp.profile_views AS creator_profile_views, cp.total_pins AS creator_total_pins,
         CASE
-          WHEN w.sweep_mode = 'full_sweep' AND w.is_paused = FALSE THEN
+          WHEN w.sweep_mode = 'full_sweep' THEN
             COALESCE(
               NULLIF((SELECT COUNT(DISTINCT LOWER(TRIM(cb.name)))::int FROM competitor_boards cb WHERE cb.competitor_id = cp.id), 0),
               cp.total_boards
@@ -113,10 +148,10 @@ export async function listWatchlist(sql, { workspaceId = DEFAULT_WORKSPACE_ID, e
         ump.image_url AS pin_image_url,
         ump.save_count AS pin_save_count,
         ump.repin_count AS pin_repin_count,
-        CASE WHEN COALESCE(pin_anchor.has_multi_day, FALSE) THEN ump.daily_save_velocity ELSE NULL END AS pin_daily_save_velocity,
-        CASE WHEN COALESCE(pin_anchor.has_multi_day, FALSE) THEN ump.daily_repin_velocity ELSE NULL END AS pin_daily_repin_velocity,
-        CASE WHEN COALESCE(pin_anchor.has_multi_day, FALSE) THEN ump.delta_saves_24h ELSE NULL END AS pin_delta_saves_24h,
-        CASE WHEN COALESCE(pin_anchor.has_multi_day, FALSE) THEN ump.delta_repins_24h ELSE NULL END AS pin_delta_repins_24h,
+        NULL::double precision AS pin_daily_save_velocity,
+        NULL::double precision AS pin_daily_repin_velocity,
+        NULL::bigint AS pin_delta_saves_24h,
+        NULL::bigint AS pin_delta_repins_24h,
         COALESCE(ump.clean_domain, ump.domain, '') AS pin_domain,
         CASE
           WHEN w.entity_type = 'pin' AND w.last_swept_at IS NOT NULL THEN COALESCE(pin_rel.related_count, 0)::int
@@ -132,14 +167,6 @@ export async function listWatchlist(sql, { workspaceId = DEFAULT_WORKSPACE_ID, e
         ON w.entity_type = 'creator' AND LOWER(cp.username) = LOWER(w.entity_key)
       LEFT JOIN universal_master_pins ump
         ON w.entity_type = 'pin' AND ump.pin_id = w.entity_key
-      LEFT JOIN LATERAL (
-        SELECT (COUNT(*) >= 2 AND MAX(pdm.recorded_date) > MIN(pdm.recorded_date)) AS has_multi_day
-        FROM pins_daily_metrics pdm
-        WHERE w.entity_type = 'pin'
-          AND (w.created_at AT TIME ZONE 'UTC')::date < (NOW() AT TIME ZONE 'UTC')::date
-          AND pdm.pin_id = ump.pin_id
-          AND pdm.recorded_date >= (w.created_at AT TIME ZONE 'UTC')::date
-      ) pin_anchor ON TRUE
       LEFT JOIN LATERAL (
         SELECT COUNT(*)::int AS related_count
         FROM candidate_graph_nodes cgn
@@ -175,8 +202,23 @@ export async function listWatchlist(sql, { workspaceId = DEFAULT_WORKSPACE_ID, e
   }
 
   const rawRows = Array.isArray(rows) ? rows : [];
-  const campaignMaps = await queryWatchlistCampaignMaps(sql, wid, rawRows);
-  const items = rawRows.map((r) => formatWatchlistListItem(r, wid, campaignMaps));
+  const [campaignMaps, pinVelMap] = await Promise.all([
+    queryWatchlistCampaignMaps(sql, wid, rawRows),
+    queryWatchlistPinVelocities(sql, wid, rawRows)
+  ]);
+  const items = rawRows.map((r) => {
+    const vel = String(r?.entity_type || '').toLowerCase() === 'pin' ? pinVelMap.get(String(r.entity_key || '')) : null;
+    const enrichedRow = vel
+      ? {
+          ...r,
+          pin_daily_save_velocity: vel.daily_save_velocity ?? null,
+          pin_daily_repin_velocity: vel.daily_repin_velocity ?? null,
+          pin_delta_saves_24h: vel.delta_saves_24h ?? null,
+          pin_delta_repins_24h: vel.delta_repins_24h ?? null
+        }
+      : r;
+    return formatWatchlistListItem(enrichedRow, wid, campaignMaps);
+  });
 
   return { items, counts };
 }
@@ -235,7 +277,11 @@ export async function upsertWatchlistItem(sql, {
         ${cleanMode}, ${cleanIsPaused}, ${cleanNotes}, ${cleanFolderId}, NOW(), NOW()
       )
       ON CONFLICT (workspace_id, entity_type, entity_key) DO UPDATE SET
-        sweep_mode = EXCLUDED.sweep_mode,
+        sweep_mode = CASE
+          WHEN workspace_watchlist.entity_type = 'creator' AND workspace_watchlist.sweep_mode = 'full_sweep'
+            THEN 'full_sweep'
+          ELSE EXCLUDED.sweep_mode
+        END,
         is_paused = CASE WHEN ${hasExplicitPaused} THEN EXCLUDED.is_paused ELSE workspace_watchlist.is_paused END,
         notes = CASE WHEN EXCLUDED.notes <> '' THEN EXCLUDED.notes ELSE workspace_watchlist.notes END,
         added_from_folder_id = COALESCE(EXCLUDED.added_from_folder_id, workspace_watchlist.added_from_folder_id),
@@ -254,7 +300,10 @@ export async function upsertWatchlistItem(sql, {
     return { existing: prev, item: upserted };
   });
 
-  const formatted = formatWatchlistMutationRow(item, wid, cleanMode);
+  const effectiveSweepMode = (existing && cleanType === 'creator' && existing.sweep_mode === 'full_sweep')
+    ? 'full_sweep'
+    : (item?.sweep_mode || cleanMode);
+  const formatted = formatWatchlistMutationRow(item, wid, effectiveSweepMode);
   const becameActiveFullSweep = Boolean(
     formatted &&
     formatted.entity_type === 'creator' &&
@@ -271,7 +320,8 @@ export async function updateWatchlistItem(sql, {
   sweepMode,
   creatorTrackingMode,
   isPaused,
-  notes
+  notes,
+  addedFromFolderId
 } = {}) {
   const wid = parsePositiveWorkspaceId(workspaceId) || DEFAULT_WORKSPACE_ID;
   const itemId = (typeof id === 'number' || typeof id === 'string') ? Number(id) : NaN;
@@ -294,6 +344,7 @@ export async function updateWatchlistItem(sql, {
 
   if (notes !== undefined && notes !== null && typeof notes !== 'string') throw badWatchReq('notes must be a string.');
   const cleanNotes = notes !== undefined ? (notes === null ? '' : notes.trim().slice(0, 1000)) : null;
+  const clearFolderRef = addedFromFolderId === null;
 
   const [updated] = await sql`
     WITH prior AS (
@@ -307,9 +358,11 @@ export async function updateWatchlistItem(sql, {
       sweep_mode = COALESCE(${cleanMode}, w.sweep_mode),
       is_paused = COALESCE(${cleanIsPaused}, w.is_paused),
       notes = COALESCE(${cleanNotes}, w.notes),
+      added_from_folder_id = CASE WHEN ${clearFolderRef} THEN NULL ELSE w.added_from_folder_id END,
       updated_at = NOW()
     FROM prior
     WHERE w.id = prior.id
+      AND w.workspace_id = ${wid}
     RETURNING w.*, prior.prev_sweep_mode, prior.prev_is_paused;
   `;
 
@@ -351,43 +404,31 @@ async function reapOrphanedPinClusterSeedTx(tx, pinId) {
   `;
 }
 
+async function reapDeletedWatchlistEntityTx(tx, deletedRow, wid) {
+  if (!deletedRow) return;
+  const deletedType = String(deletedRow.entity_type || '').toLowerCase();
+  if (deletedType === 'creator') {
+    const [cp] = await tx`SELECT id FROM competitor_profiles WHERE LOWER(username) = LOWER(${deletedRow.entity_key}) LIMIT 1;`;
+    if (cp?.id) await reapOrphanedCreatorsAfterUnlink(tx, [Number(cp.id)], wid);
+  } else if (deletedType === 'pin') {
+    await reapOrphanedPinClusterSeedTx(tx, deletedRow.entity_key);
+  }
+}
+
 export async function removeWatchlistItem(sql, { workspaceId = DEFAULT_WORKSPACE_ID, id } = {}) {
   const wid = parsePositiveWorkspaceId(workspaceId) || DEFAULT_WORKSPACE_ID;
   const itemId = Number(id);
-  if (!Number.isInteger(itemId) || itemId <= 0) {
-    const err = new Error('Invalid watchlist item ID.');
-    err.status = 400;
-    throw err;
-  }
+  if (!Number.isInteger(itemId) || itemId <= 0) throw badWatchReq('Invalid watchlist item ID.', 400);
 
   const deleted = await runInTx(sql, async (tx) => {
     const [deletedRow] = await tx`
-      DELETE FROM workspace_watchlist
-      WHERE id = ${itemId}
-        AND workspace_id = ${wid}
-      RETURNING *;
+      DELETE FROM workspace_watchlist WHERE id = ${itemId} AND workspace_id = ${wid} RETURNING *;
     `;
-    const deletedType = String(deletedRow?.entity_type || '').toLowerCase();
-    if (deletedRow && deletedType === 'creator') {
-      const [cp] = await tx`
-        SELECT id FROM competitor_profiles
-        WHERE LOWER(username) = LOWER(${deletedRow.entity_key})
-        LIMIT 1;
-      `;
-      if (cp?.id) {
-        await reapOrphanedCreatorsAfterUnlink(tx, [Number(cp.id)], wid);
-      }
-    } else if (deletedRow && deletedType === 'pin') {
-      await reapOrphanedPinClusterSeedTx(tx, deletedRow.entity_key);
-    }
+    await reapDeletedWatchlistEntityTx(tx, deletedRow, wid);
     return deletedRow || null;
   });
 
-  if (!deleted) {
-    const err = new Error(`Watchlist item #${itemId} not found in active workspace.`);
-    err.status = 404;
-    throw err;
-  }
+  if (!deleted) throw badWatchReq(`Watchlist item #${itemId} not found in active workspace.`, 404);
 
   return {
     removed: true,
@@ -411,24 +452,10 @@ export async function removeWatchlistItemByEntity(sql, { workspaceId = DEFAULT_W
   const deleted = await runInTx(sql, async (tx) => {
     const [deletedRow] = await tx`
       DELETE FROM workspace_watchlist
-      WHERE workspace_id = ${wid}
-        AND entity_type = ${cleanType}
-        AND entity_key = ${cleanKey}
+      WHERE workspace_id = ${wid} AND entity_type = ${cleanType} AND LOWER(entity_key) = LOWER(${cleanKey})
       RETURNING *;
     `;
-    const deletedType = String(deletedRow?.entity_type || '').toLowerCase();
-    if (deletedRow && deletedType === 'creator') {
-      const [cp] = await tx`
-        SELECT id FROM competitor_profiles
-        WHERE LOWER(username) = LOWER(${deletedRow.entity_key})
-        LIMIT 1;
-      `;
-      if (cp?.id) {
-        await reapOrphanedCreatorsAfterUnlink(tx, [Number(cp.id)], wid);
-      }
-    } else if (deletedRow && deletedType === 'pin') {
-      await reapOrphanedPinClusterSeedTx(tx, deletedRow.entity_key);
-    }
+    await reapDeletedWatchlistEntityTx(tx, deletedRow, wid);
     return deletedRow || null;
   });
 

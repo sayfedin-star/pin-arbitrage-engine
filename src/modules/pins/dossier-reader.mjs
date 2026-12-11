@@ -9,6 +9,7 @@
 
 import { normalizeCleanDomain } from '../../domain/pin-intelligence.mjs';
 import { sanitizeDestinationUrl, sanitizeHttpUrl } from '../../domain/wire-sanitizer.mjs';
+import { pinDossierCache } from '../../lib/cache-registry.mjs';
 import { resolvePinWorkspaceAnchorDate } from '../workspaces/ownership-sql.mjs';
 import { workspaceOwnsCrawledGraphSeedSql } from '../workspaces/seed-ownership-sql.mjs';
 import { synthesizeCanonicalMasterRecord } from './dossier-normalizers.mjs';
@@ -21,6 +22,19 @@ import {
 import { buildUnifiedDossier } from './dossier-builder.mjs';
 
 export { synthesizeCanonicalMasterRecord };
+
+const sqlInstanceTags = new WeakMap();
+let nextSqlInstanceTag = 1;
+
+function getSqlInstanceTag(sql) {
+  if (!sql || (typeof sql !== 'function' && typeof sql !== 'object')) return 0;
+  let tag = sqlInstanceTags.get(sql);
+  if (!tag) {
+    tag = nextSqlInstanceTag++;
+    sqlInstanceTags.set(sql, tag);
+  }
+  return tag;
+}
 
 function synthesizeGraphCandidatePinRow(cgnRow, cleanPinId) {
   if (!cgnRow) return null;
@@ -216,7 +230,8 @@ export async function fetchUniversalPinDossier({
   workspaceId = null,
   wsAnchorDateOverride = undefined,
   focusedKeywordId = null,
-  range = 'all'
+  range = 'all',
+  bypassCache = false
 } = {}) {
   const cleanPinId = String(pinId || '').trim();
   if (!cleanPinId) throw new Error('Pin ID is required');
@@ -229,24 +244,34 @@ export async function fetchUniversalPinDossier({
     };
   }
 
-  const raw = await loadRawPinDossierRows(sql, cleanPinId, 90, workspaceId, { wsAnchorDateOverride });
-  if (raw.dbError) {
-    return {
-      success: false,
-      error: 'DB_UNAVAILABLE',
-      reason: raw.dbError.code || 'DB_ERROR',
-      message: `Database query failed for pin ${cleanPinId}.`
-    };
-  }
+  const effectiveWid = Number.isInteger(Number(workspaceId)) && Number(workspaceId) > 0 ? Number(workspaceId) : 1;
+  const cacheKey = `ws:${effectiveWid}:pin:${cleanPinId}:kw:${focusedKeywordId || 0}:r:${String(range || 'all').toLowerCase()}:db:${getSqlInstanceTag(sql)}`;
 
-  const built = buildUnifiedDossier({ ...raw, cleanPinId, focusedKeywordId, range });
-  if (built?.notFound) {
-    return {
-      success: false,
-      error: 'NOT_FOUND',
-      message: `Pin ${cleanPinId} not found in any intelligence pillar.`
-    };
-  }
+  const loadAndBuild = async () => {
+    const raw = await loadRawPinDossierRows(sql, cleanPinId, 90, workspaceId, { wsAnchorDateOverride });
+    if (raw.dbError) {
+      return {
+        success: false,
+        error: 'DB_UNAVAILABLE',
+        reason: raw.dbError.code || 'DB_ERROR',
+        message: `Database query failed for pin ${cleanPinId}.`
+      };
+    }
 
-  return built;
+    const built = buildUnifiedDossier({ ...raw, cleanPinId, focusedKeywordId, range });
+    if (built?.notFound) {
+      return {
+        success: false,
+        error: 'NOT_FOUND',
+        message: `Pin ${cleanPinId} not found in any intelligence pillar.`
+      };
+    }
+
+    return built;
+  };
+
+  return await pinDossierCache.getOrFetch(cacheKey, loadAndBuild, {
+    forceRefresh: Boolean(bypassCache),
+    shouldCache: (val) => Boolean(val && val.success === true && val.pin_id)
+  });
 }

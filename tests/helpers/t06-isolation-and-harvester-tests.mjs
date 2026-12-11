@@ -157,15 +157,15 @@ export async function runNewbornWorkspaceIsolationAndInboxTests() {
   assert.ok(sql.calls.some((c) => c.sql.includes('INSERT INTO campaign_tracked_pins') && c.values.includes(2)));
   assert.ok(sql.calls.some((c) => c.sql.includes('INSERT INTO public.workspace_creator_tracked_pins') && c.values.includes('auto_newborn')));
 
-  // 2. Standalone promotion -> workspace_watchlist with sweep_mode = 'metrics_only' (ZERO creator_tracking_mode)
+  // 2. Standalone promotion NEVER auto-inserts into Personal Watchlist Vault (0 workspace_watchlist inserts)
   const standalonePromo = await promoteNewbornCandidates(sql, {
     pinIds: ['91000000000001'],
     workspaceId: 2,
     destinations: { promote_to_daily_ssot: true }
   });
   assert.equal(standalonePromo.ok, true);
-  const wlInsert = sql.calls.find((c) => c.sql.includes('INSERT INTO workspace_watchlist'));
-  assert.ok(wlInsert && wlInsert.sql.includes('sweep_mode') && !wlInsert.sql.includes('creator_tracking_mode'));
+  assert.equal(standalonePromo.watchlist_tracked_count, 0);
+  assert.equal(sql.calls.some((c) => c.sql.includes('INSERT INTO workspace_watchlist')), false, 'Newborn promotion must NEVER auto-insert into Personal Watchlist');
 
   // 3. Campaign-Scoped Inbox Service: list, promote (ids + filter), discard
   const inboxList = await listFolderNewbornInbox(sql, { workspaceId: 2, folderId: 13, stage: 'discovered', minSaves: 50 });

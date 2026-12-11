@@ -273,11 +273,14 @@ export function getNewbornClientTableHelpersJs() {
                     country: this.selectedCountry || 'US'
                   });
                   const { data } = await this.apiJson('/api/keywords/trends?' + params.toString());
-                  const counts = Array.isArray(data?.counts_52_weeks) && data.counts_52_weeks.length >= 2
+                  const returnedTerm = String(data?.term || '').trim().toLowerCase();
+                  const isExactCurveMatch = !returnedTerm || returnedTerm === item.key;
+                  const rawCounts = Array.isArray(data?.counts_52_weeks) && data.counts_52_weeks.length >= 2
                     ? data.counts_52_weeks
                     : (Array.isArray(data?.counts) && data.counts.length >= 2 ? data.counts : null);
+                  const counts = isExactCurveMatch ? rawCounts : null;
                   const exactVol = Number(data?.exact_volume ?? data?.estimated_volume ?? 0);
-                  const volIdx = data?.current_index != null && Number.isFinite(Number(data.current_index))
+                  const volIdx = isExactCurveMatch && data?.current_index != null && Number.isFinite(Number(data.current_index))
                     ? Math.max(0, Math.min(100, Math.round(Number(data.current_index))))
                     : null;
                   patchCache(item.key, {

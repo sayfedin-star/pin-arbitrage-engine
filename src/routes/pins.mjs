@@ -33,7 +33,8 @@ import {
 import {
   invalidatePinMutationCaches,
   resolveLivePinForSync,
-  deletePinAtomicallyInWorkspace
+  deletePinAtomicallyInWorkspace,
+  executePinAnnotationsRecheckRoute
 } from './pins-helpers.mjs';
 import { registerPinRelatedRoutes } from './pins-related-routes.mjs';
 
@@ -165,14 +166,17 @@ export async function pinsRoutesPlugin(app) {
         }, 400);
       }
       const cleanMode = rawModeInput.trim().toLowerCase();
-      if (!['quick', 'repins', 'deep'].includes(cleanMode)) {
+      if (!['quick', 'repins', 'deep', 'annotations'].includes(cleanMode)) {
         return jsonResponse({
           success: false,
           error: 'BAD_REQUEST',
-          message: "Invalid sync mode. Expected 'quick', 'repins', or 'deep'."
+          message: "Invalid sync mode. Expected 'quick', 'repins', 'deep', or 'annotations'."
         }, 400);
       }
       syncMode = cleanMode;
+    }
+    if (syncMode === 'annotations') {
+      return executePinAnnotationsRecheckRoute(request, reply);
     }
     const isRepinsMode = syncMode === 'repins';
     try {
@@ -263,6 +267,9 @@ export async function pinsRoutesPlugin(app) {
       return jsonResponse({ success: false, error: 'SYNC_ERROR', message: redactSecrets(err.message), pin_id: pinId }, 500);
     }
   });
+
+  // 2A. POST /api/pins/:pin_id/annotations/recheck (pure zero-cookie PinResource, 0 pins_daily_metrics writes)
+  app.post('/api/pins/:pin_id/annotations/recheck', executePinAnnotationsRecheckRoute);
 
   // 2B. GET /api/pins/:pin_id/annotations-intel
   app.get('/api/pins/:pin_id/annotations-intel', async (request) => {
@@ -412,13 +419,15 @@ export async function pinsRoutesPlugin(app) {
     }
 
     try {
+      const bypassCache = searchParams?.get('refresh') === 'true' || searchParams?.get('force') === 'true';
       const dossier = await fetchUniversalPinDossier({
         sql,
         pinId,
         workspaceId: effectiveWid,
         wsAnchorDateOverride: pinVisibility?.anchorDate,
         focusedKeywordId,
-        range: rawRange
+        range: rawRange,
+        bypassCache
       });
 
       if (!dossier || !dossier.pin_id || !dossier.success) {

@@ -14,6 +14,10 @@
 import { parseJsonArray, parseJsonObject } from '../../utils.mjs';
 import { workspaceOwnsCreatorSql, workspaceHasFullSweepCreatorSql } from '../workspaces/ownership-sql.mjs';
 import { workspaceOwnsVisiblePinSql } from '../workspaces/pin-admission-sql.mjs';
+import {
+  buildWorkspacePinAdmissionAnchorsCteSql,
+  buildWorkspaceDailyVelocityLateralSql
+} from '../workspaces/workspace-velocity-sql.mjs';
 
 export async function loadPinCreatorProfileRow(sql, cleanPinId, cleanWid, effectiveWatchlistWid, captureDbErr = null) {
   const fullSweepSql = cleanWid !== null ? workspaceHasFullSweepCreatorSql(sql, cleanWid, 'cp') : sql`TRUE`;
@@ -21,126 +25,127 @@ export async function loadPinCreatorProfileRow(sql, cleanPinId, cleanWid, effect
   const scopePinFilterSql = cleanWid !== null ? workspaceOwnsVisiblePinSql(sql, cleanWid, 'ump_c') : sql`TRUE`;
 
   const rows = await sql`
-    SELECT
-      cp.id,
-      cp.username,
-      cp.display_name,
-      cp.avatar_url,
-      cp.website_url,
-      cp.bio,
-      (ww_c.id IS NOT NULL) AS is_watchlisted,
-      COALESCE(ww_c.is_paused, FALSE) AS is_paused,
-      CASE
-        WHEN ww_c.id IS NULL THEN 'not_watched'
-        WHEN ww_c.sweep_mode = 'full_sweep' THEN 'full_sweep'
-        ELSE 'metrics_only'
-      END AS watchlist_status,
-      cp.monthly_reach,
-      cp.delta_reach_24h,
-      cp.profile_views,
-      cp.delta_views_24h,
-      cp.total_pins,
-      cp.delta_pins_24h,
-      cp.total_boards,
-      cp.delta_boards_24h,
-      cp.follower_count,
-      cp.following_count,
-      (
-        SELECT CASE
-          WHEN COUNT(*) >= 2
-          THEN (ARRAY_AGG(chs.follower_count ORDER BY chs.recorded_date DESC))[1]
-             - (ARRAY_AGG(chs.follower_count ORDER BY chs.recorded_date DESC))[2]
-          ELSE NULL
-        END
-        FROM (
-          SELECT recorded_date, follower_count
-          FROM competitor_history_snapshots
-          WHERE competitor_id = cp.id
-            AND follower_count IS NOT NULL
-          ORDER BY recorded_date DESC
-          LIMIT 2
-        ) chs
-      ) AS delta_followers_24h,
-      (
-        SELECT COUNT(DISTINCT wctp_cnt.pin_id)::int
-        FROM workspace_creator_tracked_pins wctp_cnt
-        WHERE wctp_cnt.competitor_id = cp.id
-          AND wctp_cnt.is_active = TRUE
-          AND (${cleanWid}::int IS NULL OR wctp_cnt.workspace_id = ${cleanWid})
-      ) AS workspace_tracked_pins,
-      EXISTS (
-        SELECT 1
-        FROM workspace_creator_tracked_pins wctp_pin
-        WHERE wctp_pin.competitor_id = cp.id
-          AND wctp_pin.pin_id = ${cleanPinId}
-          AND wctp_pin.is_active = TRUE
-          AND (${cleanWid}::int IS NULL OR wctp_pin.workspace_id = ${cleanWid})
-      ) AS is_creator_tracked_pin,
-      ws_creator_pins.workspace_held_pins,
-      ws_creator_pins.pin_saves_velocity_24h,
-      ws_creator_pins.pin_saves_gained_24h,
-      cp.last_synced_at,
-      cp.metadata
-    FROM competitor_profiles cp
-    JOIN (
-      SELECT COALESCE(
-        NULLIF(TRIM(BOTH FROM REPLACE(COALESCE(origin_creator_username, ''), '@', '')), ''),
-        NULLIF(TRIM(BOTH FROM REPLACE(COALESCE(metadata->'native_creator'->>'username', ''), '@', '')), ''),
-        NULLIF(TRIM(BOTH FROM REPLACE(COALESCE(metadata->'origin_pinner'->>'username', ''), '@', '')), ''),
-        CASE WHEN COALESCE(is_repin, FALSE) = FALSE
-          THEN NULLIF(TRIM(BOTH FROM REPLACE(COALESCE(creator_username, ''), '@', '')), '')
-          ELSE NULL
-        END
-      ) AS username, 1 AS priority
-      FROM public.universal_master_pins
-      WHERE pin_id = ${cleanPinId}
-      UNION ALL
-      SELECT COALESCE(
-        NULLIF(TRIM(BOTH FROM REPLACE(COALESCE(pinner_username, ''), '@', '')), ''),
-        NULLIF(TRIM(BOTH FROM REPLACE(COALESCE(metadata->'pinner'->>'username', ''), '@', '')), ''),
-        NULLIF(TRIM(BOTH FROM REPLACE(COALESCE(creator_username, ''), '@', '')), ''),
-        NULLIF(TRIM(BOTH FROM REPLACE(COALESCE(metadata->'domain_official_user'->>'username', ''), '@', '')), '')
-      ) AS username, 2 AS priority
-      FROM public.universal_master_pins
-      WHERE pin_id = ${cleanPinId}
-      UNION ALL
-      SELECT NULLIF(TRIM(BOTH FROM REPLACE(COALESCE(cp_wctp.username, ''), '@', '')), '') AS username, 3 AS priority
-      FROM public.workspace_creator_tracked_pins wctp
-      JOIN public.competitor_profiles cp_wctp ON cp_wctp.id = wctp.competitor_id
-      WHERE wctp.pin_id = ${cleanPinId}
-        AND wctp.is_active = TRUE
-        AND (${cleanWid}::int IS NULL OR wctp.workspace_id = ${cleanWid})
-    ) pc ON LOWER(TRIM(BOTH FROM REPLACE(COALESCE(cp.username, ''), '@', ''))) = LOWER(TRIM(BOTH FROM REPLACE(COALESCE(pc.username, ''), '@', '')))
-    LEFT JOIN workspace_watchlist ww_c
-      ON ww_c.workspace_id = ${effectiveWatchlistWid}
-     AND ww_c.entity_type = 'creator'
-     AND LOWER(ww_c.entity_key) = LOWER(cp.username)
-    LEFT JOIN LATERAL (
+    WITH matched_creator AS (
+      SELECT
+        cp.id, cp.username, cp.display_name, cp.avatar_url, cp.website_url, cp.bio,
+        (ww_c.id IS NOT NULL) AS is_watchlisted,
+        COALESCE(ww_c.is_paused, FALSE) AS is_paused,
+        CASE
+          WHEN ww_c.id IS NULL THEN 'not_watched'
+          WHEN ww_c.sweep_mode = 'full_sweep' THEN 'full_sweep'
+          ELSE 'metrics_only'
+        END AS watchlist_status,
+        cp.monthly_reach, cp.delta_reach_24h, cp.profile_views, cp.delta_views_24h,
+        cp.total_pins, cp.delta_pins_24h, cp.total_boards, cp.delta_boards_24h,
+        cp.follower_count, cp.following_count,
+        (
+          SELECT CASE
+            WHEN COUNT(*) >= 2
+            THEN (ARRAY_AGG(chs.follower_count ORDER BY chs.recorded_date DESC))[1]
+               - (ARRAY_AGG(chs.follower_count ORDER BY chs.recorded_date DESC))[2]
+            ELSE NULL
+          END
+          FROM (
+            SELECT recorded_date, follower_count FROM competitor_history_snapshots
+            WHERE competitor_id = cp.id AND follower_count IS NOT NULL
+            ORDER BY recorded_date DESC LIMIT 2
+          ) chs
+        ) AS delta_followers_24h,
+        (
+          SELECT COUNT(DISTINCT wctp_cnt.pin_id)::int
+          FROM workspace_creator_tracked_pins wctp_cnt
+          WHERE wctp_cnt.competitor_id = cp.id AND wctp_cnt.is_active = TRUE
+            AND (${cleanWid}::int IS NULL OR wctp_cnt.workspace_id = ${cleanWid})
+        ) AS workspace_tracked_pins,
+        EXISTS (
+          SELECT 1 FROM workspace_creator_tracked_pins wctp_pin
+          WHERE wctp_pin.competitor_id = cp.id AND wctp_pin.pin_id = ${cleanPinId} AND wctp_pin.is_active = TRUE
+            AND (${cleanWid}::int IS NULL OR wctp_pin.workspace_id = ${cleanWid})
+        ) AS is_creator_tracked_pin,
+        (${fullSweepSql}) AS _has_full_sweep,
+        cp.last_synced_at, cp.metadata
+      FROM competitor_profiles cp
+      JOIN (
+        SELECT COALESCE(
+          NULLIF(TRIM(BOTH FROM REPLACE(COALESCE(origin_creator_username, ''), '@', '')), ''),
+          NULLIF(TRIM(BOTH FROM REPLACE(COALESCE(metadata->'native_creator'->>'username', ''), '@', '')), ''),
+          NULLIF(TRIM(BOTH FROM REPLACE(COALESCE(metadata->'origin_pinner'->>'username', ''), '@', '')), ''),
+          CASE WHEN COALESCE(is_repin, FALSE) = FALSE
+            THEN NULLIF(TRIM(BOTH FROM REPLACE(COALESCE(creator_username, ''), '@', '')), '')
+            ELSE NULL
+          END
+        ) AS username, 1 AS priority
+        FROM public.universal_master_pins WHERE pin_id = ${cleanPinId}
+        UNION ALL
+        SELECT COALESCE(
+          NULLIF(TRIM(BOTH FROM REPLACE(COALESCE(pinner_username, ''), '@', '')), ''),
+          NULLIF(TRIM(BOTH FROM REPLACE(COALESCE(metadata->'pinner'->>'username', ''), '@', '')), ''),
+          NULLIF(TRIM(BOTH FROM REPLACE(COALESCE(creator_username, ''), '@', '')), ''),
+          NULLIF(TRIM(BOTH FROM REPLACE(COALESCE(metadata->'domain_official_user'->>'username', ''), '@', '')), '')
+        ) AS username, 2 AS priority
+        FROM public.universal_master_pins WHERE pin_id = ${cleanPinId}
+        UNION ALL
+        SELECT NULLIF(TRIM(BOTH FROM REPLACE(COALESCE(cp_wctp.username, ''), '@', '')), '') AS username, 3 AS priority
+        FROM public.workspace_creator_tracked_pins wctp
+        JOIN public.competitor_profiles cp_wctp ON cp_wctp.id = wctp.competitor_id
+        WHERE wctp.pin_id = ${cleanPinId} AND wctp.is_active = TRUE
+          AND (${cleanWid}::int IS NULL OR wctp.workspace_id = ${cleanWid})
+      ) pc ON LOWER(TRIM(BOTH FROM REPLACE(COALESCE(cp.username, ''), '@', ''))) = LOWER(TRIM(BOTH FROM REPLACE(COALESCE(pc.username, ''), '@', '')))
+      LEFT JOIN workspace_watchlist ww_c
+        ON ww_c.workspace_id = ${effectiveWatchlistWid} AND ww_c.entity_type = 'creator' AND LOWER(ww_c.entity_key) = LOWER(cp.username)
+      WHERE pc.username IS NOT NULL AND btrim(pc.username) <> ''
+        AND ${ownsCreatorSql}
+      ORDER BY pc.priority ASC, cp.last_synced_at DESC NULLS LAST, cp.id ASC
+      LIMIT 1
+    ),
+    creator_pins AS (
+      SELECT DISTINCT pin_id FROM (
+        SELECT cbp_c.pin_id
+        FROM matched_creator mc
+        JOIN competitor_board_pins cbp_c ON mc._has_full_sweep = TRUE AND cbp_c.competitor_id = mc.id
+        UNION ALL
+        SELECT ump_c.pin_id
+        FROM matched_creator mc
+        JOIN universal_master_pins ump_c
+          ON LOWER(TRIM(BOTH FROM REPLACE(COALESCE(ump_c.creator_username, ''), '@', ''))) = LOWER(mc.username)
+         AND ${scopePinFilterSql}
+      ) c_pins
+    ),
+    ${buildWorkspacePinAdmissionAnchorsCteSql(sql, {
+      wid: cleanWid,
+      pinIdsCteName: 'creator_pins',
+      pinIdColumn: 'pin_id',
+      anchorCteName: 'ws_creator_anchors',
+      includeCrawledGraphSeeds: true
+    })},
+    ws_creator_pins AS (
       SELECT
         COUNT(*)::int AS workspace_held_pins,
-        ROUND(COALESCE(SUM(CASE WHEN COALESCE(ws_p.daily_save_velocity, 0) > 0 THEN ws_p.daily_save_velocity ELSE 0 END), 0)::numeric, 2)::double precision AS pin_saves_velocity_24h,
-        COALESCE(SUM(COALESCE(ws_p.delta_saves_24h, 0)), 0)::bigint AS pin_saves_gained_24h
-      FROM (
-        SELECT DISTINCT ON (pin_id) pin_id, daily_save_velocity, delta_saves_24h
-        FROM (
-          SELECT cbp_c.pin_id, ump_c.daily_save_velocity, ump_c.delta_saves_24h, 0 AS pri
-          FROM competitor_board_pins cbp_c
-          JOIN universal_master_pins ump_c ON ump_c.pin_id = cbp_c.pin_id
-          WHERE ${fullSweepSql}
-            AND cbp_c.competitor_id = cp.id
-          UNION ALL
-          SELECT ump_c.pin_id, ump_c.daily_save_velocity, ump_c.delta_saves_24h, 1 AS pri
-          FROM universal_master_pins ump_c
-          WHERE LOWER(TRIM(BOTH FROM REPLACE(COALESCE(ump_c.creator_username, ''), '@', ''))) = LOWER(cp.username)
-            AND ${scopePinFilterSql}
-        ) c_pins
-        ORDER BY pin_id, pri ASC
-      ) ws_p
-    ) ws_creator_pins ON TRUE
-    WHERE pc.username IS NOT NULL AND btrim(pc.username) <> ''
-      AND ${ownsCreatorSql}
-    ORDER BY pc.priority ASC, cp.last_synced_at DESC NULLS LAST, cp.id ASC
-    LIMIT 1;
+        ROUND(COALESCE(SUM(CASE WHEN COALESCE(ws_vel.daily_save_velocity, 0) > 0 THEN ws_vel.daily_save_velocity ELSE 0 END), 0)::numeric, 2)::double precision AS pin_saves_velocity_24h,
+        COALESCE(SUM(COALESCE(ws_vel.delta_saves_24h, 0)), 0)::bigint AS pin_saves_gained_24h
+      FROM creator_pins cp_p
+      JOIN universal_master_pins ump_cp ON ump_cp.pin_id = cp_p.pin_id
+      LEFT JOIN ws_creator_anchors wca ON wca.pin_id = cp_p.pin_id
+      ${buildWorkspaceDailyVelocityLateralSql(sql, {
+        pinIdExpr: 'cp_p.pin_id',
+        umpAlias: 'ump_cp',
+        anchorDateCol: 'wca.anchor_date',
+        lateralAlias: 'ws_vel'
+      })}
+    )
+    SELECT
+      mc.id, mc.username, mc.display_name, mc.avatar_url, mc.website_url, mc.bio,
+      mc.is_watchlisted, mc.is_paused, mc.watchlist_status,
+      mc.monthly_reach, mc.delta_reach_24h, mc.profile_views, mc.delta_views_24h,
+      mc.total_pins, mc.delta_pins_24h, mc.total_boards, mc.delta_boards_24h,
+      mc.follower_count, mc.following_count, mc.delta_followers_24h,
+      mc.workspace_tracked_pins, mc.is_creator_tracked_pin,
+      COALESCE(wcp.workspace_held_pins, 0)::int AS workspace_held_pins,
+      COALESCE(wcp.pin_saves_velocity_24h, 0)::double precision AS pin_saves_velocity_24h,
+      COALESCE(wcp.pin_saves_gained_24h, 0)::bigint AS pin_saves_gained_24h,
+      mc.last_synced_at, mc.metadata
+    FROM matched_creator mc
+    LEFT JOIN ws_creator_pins wcp ON TRUE;
   `.catch((err) => {
     if (typeof captureDbErr === 'function') captureDbErr(err);
     return [];
@@ -192,6 +197,16 @@ export async function loadPinSerpCampaignsAndNewborn(sql, cleanPinId, cleanWid, 
           WHERE wk_ws.workspace_id = ${cleanWid} AND wk_ws.keyword_id = ksp.keyword_id
         ))
     ),
+    target_pin AS (
+      SELECT ${cleanPinId}::text AS pin_id
+    ),
+    ${buildWorkspacePinAdmissionAnchorsCteSql(sql, {
+      wid: cleanWid,
+      pinIdsCteName: 'target_pin',
+      pinIdColumn: 'pin_id',
+      anchorCteName: 'ws_pin_anchors',
+      includeCrawledGraphSeeds: true
+    })},
     explicit_tracked AS (
       SELECT
         ctp.folder_id, ctp.workspace_id,
@@ -204,35 +219,111 @@ export async function loadPinSerpCampaignsAndNewborn(sql, cleanPinId, cleanWid, 
         AND ctp.is_active = TRUE
         AND (${cleanWid}::int IS NULL OR ctp.workspace_id = ${cleanWid})
     ),
-    newborn_promoted AS (
+    newborn_campaigns AS (
       SELECT DISTINCT ON (nb.folder_id)
         nb.folder_id, kf.workspace_id,
         kf.name AS folder_name, kf.color AS folder_color,
-        'newborn'::text AS source_type, 'discover_promote'::text AS source_ref,
+        'newborn'::text AS source_type,
+        COALESCE(NULLIF(BTRIM(nb.discovery_surface), ''), 'discover')::text AS source_ref,
         nb.seed_query, nb.added_at, nb.notes,
-        'newborn_promoted'::text AS membership_type, TRUE AS can_remove
+        CASE WHEN (nb.stage = 'promoted' OR nb.promoted_at IS NOT NULL) THEN 'newborn_promoted'::text ELSE 'newborn'::text END AS membership_type,
+        TRUE AS can_remove,
+        nb.discovery_surface,
+        nb.stage
       FROM (
         SELECT
-          COALESCE(wnp.folder_id, kf_fallback.id) AS folder_id,
-          wnp.workspace_id, wnp.seed_query,
+          wnp.folder_id, wnp.workspace_id, wnp.seed_query, wnp.stage, wnp.promoted_at,
+          wnp.first_surface AS discovery_surface,
           COALESCE(wnp.promoted_at, wnp.updated_at, wnp.first_seen_at) AS added_at,
-          NULL::text AS notes, 0 AS priority
+          NULL::text AS notes,
+          CASE WHEN (wnp.stage = 'promoted' OR wnp.promoted_at IS NOT NULL) THEN 0 ELSE 1 END AS priority
         FROM workspace_newborn_pins wnp
-        LEFT JOIN keyword_folders kf_fallback
-          ON wnp.folder_id IS NULL
-          AND kf_fallback.workspace_id = wnp.workspace_id
-          AND wnp.seed_query IS NOT NULL
-          AND BTRIM(wnp.seed_query) <> ''
-          AND LOWER(BTRIM(kf_fallback.name)) = LOWER(BTRIM(wnp.seed_query))
-        WHERE wnp.pin_id = ${cleanPinId}
+        WHERE wnp.pin_id = ${cleanPinId} AND wnp.stage <> 'discarded' AND wnp.folder_id IS NOT NULL
           AND (${cleanWid}::int IS NULL OR wnp.workspace_id = ${cleanWid})
-          AND COALESCE(wnp.folder_id, kf_fallback.id) IS NOT NULL
-          AND (wnp.stage = 'promoted' OR wnp.promoted_at IS NOT NULL)
+        UNION ALL
+        SELECT
+          kfi_nb.folder_id, wnp.workspace_id, wnp.seed_query, wnp.stage, wnp.promoted_at,
+          wnp.first_surface AS discovery_surface,
+          COALESCE(wnp.promoted_at, wnp.updated_at, wnp.first_seen_at) AS added_at,
+          NULL::text AS notes, 2 AS priority
+        FROM workspace_newborn_pins wnp
+        JOIN keyword_folder_items kfi_nb
+          ON kfi_nb.workspace_id = wnp.workspace_id AND kfi_nb.keyword_id = wnp.source_keyword_id
+        WHERE wnp.pin_id = ${cleanPinId} AND wnp.stage <> 'discarded'
+          AND wnp.folder_id IS NULL AND wnp.source_keyword_id IS NOT NULL
+          AND (${cleanWid}::int IS NULL OR wnp.workspace_id = ${cleanWid})
+        UNION ALL
+        SELECT
+          kfi_tk.folder_id, wnp.workspace_id, wnp.seed_query, wnp.stage, wnp.promoted_at,
+          wnp.first_surface AS discovery_surface,
+          COALESCE(wnp.promoted_at, wnp.updated_at, wnp.first_seen_at) AS added_at,
+          NULL::text AS notes, 3 AS priority
+        FROM workspace_newborn_pins wnp
+        JOIN tracked_keywords tk_nb
+          ON LOWER(BTRIM(tk_nb.keyword)) IN (
+            NULLIF(LOWER(BTRIM(COALESCE(wnp.seed_query, ''))), ''),
+            NULLIF(LOWER(BTRIM(COALESCE(wnp.metadata->>'root_seed_query', ''))), '')
+          )
+        JOIN keyword_folder_items kfi_tk
+          ON kfi_tk.workspace_id = wnp.workspace_id AND kfi_tk.keyword_id = tk_nb.id
+        WHERE wnp.pin_id = ${cleanPinId} AND wnp.stage <> 'discarded'
+          AND wnp.folder_id IS NULL AND wnp.source_keyword_id IS NULL
+          AND (${cleanWid}::int IS NULL OR wnp.workspace_id = ${cleanWid})
+        UNION ALL
+        SELECT
+          kf_fb.id AS folder_id, wnp.workspace_id, wnp.seed_query, wnp.stage, wnp.promoted_at,
+          wnp.first_surface AS discovery_surface,
+          COALESCE(wnp.promoted_at, wnp.updated_at, wnp.first_seen_at) AS added_at,
+          NULL::text AS notes, 4 AS priority
+        FROM workspace_newborn_pins wnp
+        JOIN keyword_folders kf_fb
+          ON kf_fb.workspace_id = wnp.workspace_id
+          AND wnp.seed_query IS NOT NULL AND BTRIM(wnp.seed_query) <> ''
+          AND LOWER(BTRIM(kf_fb.name)) = LOWER(BTRIM(wnp.seed_query))
+        WHERE wnp.pin_id = ${cleanPinId} AND wnp.stage <> 'discarded' AND wnp.folder_id IS NULL
+          AND (${cleanWid}::int IS NULL OR wnp.workspace_id = ${cleanWid})
       ) nb
       JOIN keyword_folders kf ON kf.id = nb.folder_id AND kf.workspace_id = nb.workspace_id
       WHERE (${cleanWid}::int IS NULL OR kf.workspace_id = ${cleanWid})
-        AND NOT EXISTS (SELECT 1 FROM explicit_tracked et_ex WHERE et_ex.folder_id = nb.folder_id)
       ORDER BY nb.folder_id ASC, nb.priority ASC, nb.added_at DESC NULLS LAST
+    ),
+    related_seed_campaigns AS (
+      SELECT DISTINCT ON (rs.folder_id)
+        rs.folder_id, kf.workspace_id,
+        kf.name AS folder_name, kf.color AS folder_color,
+        'related'::text AS source_type,
+        COALESCE(rs.parent_seed_pin_id, 'pin_graph_seed')::text AS source_ref,
+        NULL::text AS seed_query,
+        rs.added_at,
+        NULL::text AS notes,
+        CASE WHEN rs.parent_seed_pin_id IS NOT NULL THEN 'related_child'::text ELSE 'related_seed'::text END AS membership_type,
+        FALSE AS can_remove,
+        rs.parent_seed_pin_id
+      FROM (
+        SELECT
+          cpgs.folder_id, cpgs.workspace_id,
+          NULL::text AS parent_seed_pin_id,
+          COALESCE(cpgs.last_crawled_at, cpgs.created_at) AS added_at,
+          0 AS priority
+        FROM campaign_pin_graph_seeds cpgs
+        WHERE REGEXP_REPLACE(COALESCE(cpgs.seed_pin_id, ''), '^seed:', '') = ${cleanPinId}
+          AND (${cleanWid}::int IS NULL OR cpgs.workspace_id = ${cleanWid})
+        UNION ALL
+        SELECT
+          cpgs.folder_id, cpgs.workspace_id,
+          REGEXP_REPLACE(COALESCE(cgn_p.seed_pin_id, ''), '^seed:', '') AS parent_seed_pin_id,
+          COALESCE(cgn_p.extracted_at, cpgs.last_crawled_at, cpgs.created_at) AS added_at,
+          1 AS priority
+        FROM candidate_graph_nodes cgn_p
+        JOIN campaign_pin_graph_seeds cpgs
+          ON REGEXP_REPLACE(COALESCE(cpgs.seed_pin_id, ''), '^seed:', '') = REGEXP_REPLACE(COALESCE(cgn_p.seed_pin_id, ''), '^seed:', '')
+          AND (${cleanWid}::int IS NULL OR cpgs.workspace_id = ${cleanWid})
+        WHERE cgn_p.candidate_pin_id = ${cleanPinId}
+          AND REGEXP_REPLACE(COALESCE(cgn_p.seed_pin_id, ''), '^seed:', '') <> ${cleanPinId}
+      ) rs
+      JOIN keyword_folders kf ON kf.id = rs.folder_id AND kf.workspace_id = rs.workspace_id
+      WHERE (${cleanWid}::int IS NULL OR kf.workspace_id = ${cleanWid})
+      ORDER BY rs.folder_id ASC, rs.priority ASC, rs.added_at DESC NULLS LAST
     ),
     serp_cluster_folders AS (
       SELECT
@@ -256,27 +347,48 @@ export async function loadPinSerpCampaignsAndNewborn(sql, cleanPinId, cleanWid, 
         et.folder_id, et.workspace_id, et.folder_name, et.folder_color,
         et.source_type, et.source_ref, et.seed_query, et.added_at, et.notes,
         et.membership_type, et.can_remove,
-        COALESCE(scf.keyword_count, 0)::int AS keyword_count, scf.best_rank
+        COALESCE(scf.keyword_count, 0)::int AS keyword_count, scf.best_rank,
+        nc.discovery_surface,
+        COALESCE(rsc.parent_seed_pin_id, CASE WHEN et.source_type = 'related' AND et.source_ref ~ '^[0-9]{10,30}$' THEN et.source_ref ELSE NULL END) AS parent_seed_pin_id,
+        nc.stage
       FROM explicit_tracked et
       LEFT JOIN serp_cluster_folders scf ON scf.folder_id = et.folder_id
+      LEFT JOIN newborn_campaigns nc ON nc.folder_id = et.folder_id
+      LEFT JOIN related_seed_campaigns rsc ON rsc.folder_id = et.folder_id
       UNION ALL
       SELECT
         np.folder_id, np.workspace_id, np.folder_name, np.folder_color,
         np.source_type, np.source_ref, np.seed_query, np.added_at, np.notes,
         np.membership_type, np.can_remove,
-        COALESCE(scf.keyword_count, 0)::int AS keyword_count, scf.best_rank
-      FROM newborn_promoted np
+        COALESCE(scf.keyword_count, 0)::int AS keyword_count, scf.best_rank,
+        np.discovery_surface, rsc.parent_seed_pin_id, np.stage
+      FROM newborn_campaigns np
       LEFT JOIN serp_cluster_folders scf ON scf.folder_id = np.folder_id
+      LEFT JOIN related_seed_campaigns rsc ON rsc.folder_id = np.folder_id
+      WHERE NOT EXISTS (SELECT 1 FROM explicit_tracked et_ex WHERE et_ex.folder_id = np.folder_id)
+      UNION ALL
+      SELECT
+        rsc.folder_id, rsc.workspace_id, rsc.folder_name, rsc.folder_color,
+        rsc.source_type, rsc.source_ref, rsc.seed_query, rsc.added_at, rsc.notes,
+        rsc.membership_type, rsc.can_remove,
+        COALESCE(scf.keyword_count, 0)::int AS keyword_count, scf.best_rank,
+        NULL::text AS discovery_surface, rsc.parent_seed_pin_id, NULL::text AS stage
+      FROM related_seed_campaigns rsc
+      LEFT JOIN serp_cluster_folders scf ON scf.folder_id = rsc.folder_id
+      WHERE NOT EXISTS (SELECT 1 FROM explicit_tracked et_ex2 WHERE et_ex2.folder_id = rsc.folder_id)
+        AND NOT EXISTS (SELECT 1 FROM newborn_campaigns nc_ex2 WHERE nc_ex2.folder_id = rsc.folder_id)
       UNION ALL
       SELECT
         scf.folder_id, scf.workspace_id, scf.folder_name, scf.folder_color,
         scf.source_type, NULL::text AS source_ref, NULL::text AS seed_query,
         scf.latest_seen_at AS added_at, NULL::text AS notes,
         'cluster_serp'::text AS membership_type, FALSE AS can_remove,
-        scf.keyword_count, scf.best_rank
+        scf.keyword_count, scf.best_rank,
+        NULL::text AS discovery_surface, NULL::text AS parent_seed_pin_id, NULL::text AS stage
       FROM serp_cluster_folders scf
       WHERE NOT EXISTS (SELECT 1 FROM explicit_tracked et2 WHERE et2.folder_id = scf.folder_id)
-        AND NOT EXISTS (SELECT 1 FROM newborn_promoted np2 WHERE np2.folder_id = scf.folder_id)
+        AND NOT EXISTS (SELECT 1 FROM newborn_campaigns np2 WHERE np2.folder_id = scf.folder_id)
+        AND NOT EXISTS (SELECT 1 FROM related_seed_campaigns rsc2 WHERE rsc2.folder_id = scf.folder_id)
     ),
     newborn_ctx AS (
       SELECT
@@ -291,29 +403,30 @@ export async function loadPinSerpCampaignsAndNewborn(sql, cleanPinId, cleanWid, 
         wnp.watchlist_added_at, wnp.promoted_at, wnp.last_polled_at,
         wnp.first_seen_at, wnp.last_seen_at, wnp.updated_at,
         COALESCE(wnp.metadata, '{}'::jsonb) AS metadata,
-        ump.title, ump.description, ump.alt_text, ump.image_url, ump.image_signature,
-        ump.dominant_color, ump.destination_url, ump.clean_domain, ump.is_linkless,
-        ump.pinner_username, ump.origin_creator_username,
-        ump.creator_username AS effective_creator_username,
-        ump.is_repin, ump.board_id, ump.board_name, ump.board_url, ump.board_order_modified_at,
-        ump.upload_provenance, ump.creation_method AS raw_creation_method,
-        ump.has_ai_disclosure, ump.is_video, ump.is_carousel, ump.is_product,
-        ump.created_at_pinterest, ump.save_count, ump.repin_count,
-        ump.comment_count, ump.share_count, ump.reaction_count, ump.is_hydrated,
-        CASE WHEN COALESCE(ws_pdm.has_ws_vel, FALSE) THEN ump.daily_repin_velocity ELSE NULL END AS repin_per_day,
-        CASE WHEN COALESCE(ws_pdm.has_ws_vel, FALSE) THEN ump.daily_save_velocity ELSE NULL END AS save_per_day,
-        CASE WHEN COALESCE(ws_pdm.has_ws_vel, FALSE) THEN ump.delta_repins_24h ELSE NULL END AS daily_repin_delta,
-        CASE WHEN COALESCE(ws_pdm.has_ws_vel, FALSE) THEN ump.delta_saves_24h ELSE NULL END AS daily_save_delta,
-        ump.visual_annotations, ump.save_count AS anchor_baseline_saves,
+        nb_ump.title, nb_ump.description, nb_ump.alt_text, nb_ump.image_url, nb_ump.image_signature,
+        nb_ump.dominant_color, nb_ump.destination_url, nb_ump.clean_domain, nb_ump.is_linkless,
+        nb_ump.pinner_username, nb_ump.origin_creator_username,
+        nb_ump.creator_username AS effective_creator_username,
+        nb_ump.is_repin, nb_ump.board_id, nb_ump.board_name, nb_ump.board_url, nb_ump.board_order_modified_at,
+        nb_ump.upload_provenance, nb_ump.creation_method AS raw_creation_method,
+        nb_ump.has_ai_disclosure, nb_ump.is_video, nb_ump.is_carousel, nb_ump.is_product,
+        nb_ump.created_at_pinterest, nb_ump.save_count, nb_ump.repin_count,
+        nb_ump.comment_count, nb_ump.share_count, nb_ump.reaction_count, nb_ump.is_hydrated,
+        ws_vel.daily_repin_velocity AS repin_per_day,
+        ws_vel.daily_save_velocity AS save_per_day,
+        ws_vel.delta_repins_24h AS daily_repin_delta,
+        ws_vel.delta_saves_24h AS daily_save_delta,
+        nb_ump.visual_annotations, nb_ump.save_count AS anchor_baseline_saves,
         nkf.name AS folder_name, nkf.color AS folder_color
       FROM workspace_newborn_pins wnp
-      LEFT JOIN universal_master_pins ump ON ump.pin_id = wnp.pin_id
-      LEFT JOIN LATERAL (
-        SELECT (COUNT(DISTINCT pdm.recorded_date) >= 2) AS has_ws_vel
-        FROM pins_daily_metrics pdm
-        WHERE pdm.pin_id = wnp.pin_id
-          AND pdm.recorded_date >= (wnp.first_seen_at AT TIME ZONE 'UTC')::date
-      ) ws_pdm ON TRUE
+      LEFT JOIN universal_master_pins nb_ump ON nb_ump.pin_id = wnp.pin_id
+      LEFT JOIN ws_pin_anchors pa ON pa.pin_id = wnp.pin_id
+      ${buildWorkspaceDailyVelocityLateralSql(sql, {
+        pinIdExpr: 'wnp.pin_id',
+        umpAlias: 'nb_ump',
+        anchorDateCol: 'pa.anchor_date',
+        lateralAlias: 'ws_vel'
+      })}
       LEFT JOIN keyword_folders nkf ON nkf.id = wnp.folder_id AND nkf.workspace_id = wnp.workspace_id
       WHERE wnp.pin_id = ${cleanPinId}
         AND (${cleanWid}::int IS NULL OR wnp.workspace_id = ${cleanWid})

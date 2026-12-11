@@ -12,6 +12,10 @@ import { invalidateEdgeCache, isValidPinId } from '../../http/security-and-respo
 import { decodeHtmlEntities } from '../../domain/normalizers.mjs';
 import { assertFolderInWorkspace } from '../workspaces/context.mjs';
 import { parseStrictPositiveInt } from '../workspaces/entity-lifecycle.mjs';
+import {
+  buildWorkspacePinAdmissionAnchorsCteSql,
+  buildWorkspaceDailyVelocityLateralSql
+} from '../workspaces/workspace-velocity-sql.mjs';
 import { assertRunInWorkspace } from './queries-runs.mjs';
 import {
   parseFiniteOrNull,
@@ -20,30 +24,6 @@ import {
   enrichCandidateRow,
   buildCandidateOrderBySql
 } from './queries-candidates-helpers.mjs';
-
-function buildPdmAnchorLateralSql(sql) {
-  return sql`
-    LEFT JOIN LATERAL (
-      SELECT (COUNT(*) >= 2) AS has_multi
-      FROM (
-        SELECT DISTINCT pdm.recorded_date
-        FROM pins_daily_metrics pdm
-        WHERE pdm.pin_id = wnp.pin_id
-          AND pdm.recorded_date >= (wnp.first_seen_at AT TIME ZONE 'UTC')::date
-        LIMIT 2
-      ) d
-    ) pdm_anchor ON TRUE
-  `;
-}
-
-function buildWorkspaceAnchoredVelocityCols(sql) {
-  return sql`
-    CASE WHEN COALESCE(pdm_anchor.has_multi, FALSE) THEN ump.daily_save_velocity ELSE NULL END AS daily_save_velocity,
-    CASE WHEN COALESCE(pdm_anchor.has_multi, FALSE) THEN ump.daily_repin_velocity ELSE NULL END AS daily_repin_velocity,
-    CASE WHEN COALESCE(pdm_anchor.has_multi, FALSE) THEN ump.delta_saves_24h ELSE NULL END AS delta_saves_24h,
-    CASE WHEN COALESCE(pdm_anchor.has_multi, FALSE) THEN ump.delta_repins_24h ELSE NULL END AS delta_repins_24h
-  `;
-}
 
 /**
  * Queries staged `workspace_newborn_pins JOIN universal_master_pins` with strict optional `run_id`
@@ -134,37 +114,62 @@ export async function listNewbornCandidates(sql, filters = {}) {
       ? sql`, COALESCE(nrc.matched_queries, '[]'::jsonb) AS run_matched_queries, nrc.surface AS run_surface, COALESCE(nrc.surfaces, '[]'::jsonb) AS run_surfaces`
       : sql``;
     const orderBy = buildCandidateOrderBySql(sql, sort, runId !== null);
-    const velCols = buildWorkspaceAnchoredVelocityCols(sql);
-    const pdmAnchorLateral = buildPdmAnchorLateralSql(sql);
 
     return await Promise.all([
       sql`
+        WITH paged_candidates AS (
+          SELECT
+            wnp.*,
+            ump.title, ump.description, ump.alt_text, ump.image_url, ump.dominant_color,
+            ump.destination_url, ump.domain, ump.clean_domain, ump.is_linkless,
+            ump.is_product, ump.is_video, ump.is_carousel, ump.has_ai_disclosure, ump.is_repin,
+            ump.upload_provenance, ump.creation_method AS raw_creation_method,
+            ump.image_signature, ump.seo_noindex_reason, ump.canonical_pin_id, ump.root_pin_id,
+            ump.root_age_verified, ump.is_hydrated, ump.created_at_pinterest,
+            ump.save_count, ump.repin_count, ump.comment_count, ump.share_count, ump.reaction_count,
+            ump.visual_annotations, ump.creator_username, ump.pinner_username, ump.origin_creator_username,
+            COALESCE(NULLIF(wnp.metadata->>'effective_creator_username', ''), ump.origin_creator_username, ump.pinner_username, ump.creator_username) AS effective_creator_username,
+            ump.board_id, COALESCE(wnp.discovery_board_name, ump.board_name) AS board_name,
+            COALESCE(wnp.discovery_board_url, ump.board_url) AS board_url,
+            ump.board_name AS pin_board_name, ump.board_url AS pin_board_url,
+            CASE WHEN ump.created_at_pinterest IS NOT NULL
+              THEN GREATEST(0.05, ROUND((EXTRACT(EPOCH FROM (NOW() - ump.created_at_pinterest)) / 86400.0)::numeric, 1))::double precision
+              ELSE NULL END AS age_days,
+            ROW_NUMBER() OVER (${orderBy})::int AS _sort_ord
+            ${runCols}
+          FROM workspace_newborn_pins wnp
+          JOIN universal_master_pins ump ON ump.pin_id = wnp.pin_id
+          ${runJoin}
+          WHERE ${whereCond}
+          ${orderBy}
+          LIMIT ${limit} OFFSET ${offset}
+        ),
+        paged_pin_ids AS (
+          SELECT pin_id FROM paged_candidates
+        ),
+        ${buildWorkspacePinAdmissionAnchorsCteSql(sql, {
+          wid,
+          pinIdsCteName: 'paged_pin_ids',
+          pinIdColumn: 'pin_id',
+          anchorCteName: 'ws_nb_anchors',
+          includeCrawledGraphSeeds: true
+        })}
         SELECT
-          wnp.*,
-          ump.title, ump.description, ump.alt_text, ump.image_url, ump.dominant_color,
-          ump.destination_url, ump.domain, ump.clean_domain, ump.is_linkless,
-          ump.is_product, ump.is_video, ump.is_carousel, ump.has_ai_disclosure, ump.is_repin,
-          ump.upload_provenance, ump.creation_method AS raw_creation_method,
-          ump.image_signature, ump.seo_noindex_reason, ump.canonical_pin_id, ump.root_pin_id,
-          ump.root_age_verified, ump.is_hydrated, ump.created_at_pinterest,
-          ump.save_count, ump.repin_count, ump.comment_count, ump.share_count, ump.reaction_count,
-          ${velCols},
-          ump.visual_annotations, ump.creator_username, ump.pinner_username, ump.origin_creator_username,
-          COALESCE(NULLIF(wnp.metadata->>'effective_creator_username', ''), ump.origin_creator_username, ump.pinner_username, ump.creator_username) AS effective_creator_username,
-          ump.board_id, COALESCE(wnp.discovery_board_name, ump.board_name) AS board_name,
-          COALESCE(wnp.discovery_board_url, ump.board_url) AS board_url,
-          ump.board_name AS pin_board_name, ump.board_url AS pin_board_url,
-          CASE WHEN ump.created_at_pinterest IS NOT NULL
-            THEN GREATEST(0.05, ROUND((EXTRACT(EPOCH FROM (NOW() - ump.created_at_pinterest)) / 86400.0)::numeric, 1))::double precision
-            ELSE NULL END AS age_days
-          ${runCols}
-        FROM workspace_newborn_pins wnp
-        JOIN universal_master_pins ump ON ump.pin_id = wnp.pin_id
-        ${pdmAnchorLateral}
-        ${runJoin}
-        WHERE ${whereCond}
-        ${orderBy}
-        LIMIT ${limit} OFFSET ${offset};
+          pc.*,
+          ws_vel.daily_save_velocity,
+          ws_vel.daily_repin_velocity,
+          ws_vel.delta_saves_24h,
+          ws_vel.delta_repins_24h
+        FROM paged_candidates pc
+        JOIN universal_master_pins ump_v ON ump_v.pin_id = pc.pin_id
+        LEFT JOIN ws_nb_anchors pa ON pa.pin_id = pc.pin_id
+        ${buildWorkspaceDailyVelocityLateralSql(sql, {
+          pinIdExpr: 'pc.pin_id',
+          umpAlias: 'ump_v',
+          anchorDateCol: 'pa.anchor_date',
+          lateralAlias: 'ws_vel'
+        })}
+        ORDER BY pc._sort_ord ASC;
       `,
       sql`
         SELECT COUNT(*)::int AS total
@@ -193,7 +198,7 @@ export async function listNewbornCandidates(sql, filters = {}) {
     limit,
     offset,
     run_id: runId,
-    candidates: (rows || []).map(enrichCandidateRow)
+    candidates: (rows || []).map(({ _sort_ord: _dropOrd, ...row }) => enrichCandidateRow(row))
   };
 }
 
@@ -257,10 +262,6 @@ export async function updateNewbornCandidateStage(sql, pinIds, nextStage, { work
       await tx`
         UPDATE campaign_tracked_pins SET is_active = FALSE
         WHERE pin_id = ANY(${updatedIds}::text[]) AND source_type = 'newborn' AND workspace_id = ${wid} AND is_active = TRUE;
-      `;
-      await tx`
-        DELETE FROM workspace_watchlist
-        WHERE workspace_id = ${wid} AND entity_type = 'pin' AND entity_key = ANY(${updatedIds}::text[]);
       `;
     }
     return rows || [];

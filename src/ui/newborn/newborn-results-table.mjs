@@ -133,7 +133,7 @@ export function getNewbornResultsTableHtml({ folderId = '' } = {}) {
           <div class="bg-white dark:bg-slate-900 rounded-2xl border border-dashed border-slate-300 dark:border-slate-700 p-10 text-center space-y-2">
             <h2 class="text-sm font-semibold text-slate-900 dark:text-slate-100">No Golden Pins in this view yet</h2>
             <p class="text-xs text-slate-500 dark:text-slate-400 max-w-md mx-auto">
-              Enter a seed keyword above or select keywords from Trends Explorer or 4-Source Cluster Builder, then launch a hunt from the bottom dock.
+              Enter a seed keyword above or select keywords from Trends Explorer or 4-Source Cluster Builder, then launch a hunt from the omnibar or Cluster Builder basket bar.
             </p>
           </div>
         </template>
@@ -256,6 +256,11 @@ export function getNewbornResultsTableHtml({ folderId = '' } = {}) {
                             <span class="px-1.5 py-0.5 rounded bg-slate-100 dark:bg-slate-800 text-slate-700 dark:text-slate-300 text-[10px] font-semibold" x-text="formatSurfaceLabel(surf)"></span>
                           </template>
                         </div>
+                        <template x-if="pin.seed_query">
+                          <a :href="buildKeywordHref(pin.seed_query)"
+                             class="block text-[11px] text-slate-600 dark:text-slate-300 hover:underline truncate max-w-[145px] mt-1"
+                             x-text="decodeText(pin.seed_query)"></a>
+                        </template>
                         <template x-if="pin.discovery_board_name && formatBoardUrl(pin.discovery_board_url || pin.board_url)">
                           <a :href="safeUrl(formatBoardUrl(pin.discovery_board_url || pin.board_url))" target="_blank" rel="noopener noreferrer"
                              class="block text-[11px] text-slate-600 dark:text-slate-300 hover:underline truncate max-w-[145px] mt-1"

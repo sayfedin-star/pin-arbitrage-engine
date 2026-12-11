@@ -19,7 +19,7 @@ import {
   normalizeFolderLinkKeyword
 } from '../keywords/campaign-enrollment.mjs';
 import { autoEnrollCreatorTrackedPinsBatch } from '../creators/tracked-pins-repo.mjs';
-import { invalidateFolderCache, invalidateGlobalPulseCache } from '../../lib/cache-registry.mjs';
+import { invalidateFolderCache, invalidateGlobalPulseCache, invalidateWorkspaceCaches } from '../../lib/cache-registry.mjs';
 import { bulkCreateClusterSeedsService } from '../related-pins/seed-writer.mjs';
 import {
   DEFAULT_WORKSPACE_ID,
@@ -28,52 +28,11 @@ import {
 } from '../workspaces/context.mjs';
 
 /**
- * Shared atomic helper to enroll folder-less standalone Track Daily pins into
- * `workspace_watchlist (entity_type = 'pin', sweep_mode = 'metrics_only')` inside an active transaction.
- */
-async function enrollStandaloneWatchlistPinsTx(tx, {
-  workspaceId = DEFAULT_WORKSPACE_ID,
-  pinIds = [],
-  notes = ''
-} = {}) {
-  const wid = parsePositiveWorkspaceId(workspaceId) || DEFAULT_WORKSPACE_ID;
-  const cleanNotes = typeof notes === 'string' ? notes.trim().slice(0, 500) : '';
-  const sortedIds = Array.from(new Set(
-    (Array.isArray(pinIds) ? pinIds : [])
-      .filter((id) => typeof id === 'string' || typeof id === 'number')
-      .map((id) => String(id).trim())
-      .filter(Boolean)
-  )).sort((a, b) => a.localeCompare(b));
-  if (sortedIds.length === 0) return 0;
-
-  const rows = await tx`
-    INSERT INTO workspace_watchlist (
-      workspace_id, entity_type, entity_key, sweep_mode, notes, created_at, updated_at
-    )
-    SELECT
-      ${wid},
-      'pin',
-      t.pin_id,
-      'metrics_only',
-      ${cleanNotes},
-      NOW(),
-      NOW()
-    FROM UNNEST(${sortedIds}::text[]) AS t(pin_id)
-    ORDER BY t.pin_id ASC
-    ON CONFLICT (workspace_id, entity_type, entity_key) DO UPDATE SET
-      notes = CASE WHEN EXCLUDED.notes <> '' THEN EXCLUDED.notes ELSE workspace_watchlist.notes END,
-      updated_at = NOW()
-    RETURNING entity_key;
-  `;
-  return Array.isArray(rows) && rows.length > 0 ? rows.length : sortedIds.length;
-}
-
-/**
  * Promotes staged Newborn candidate pins into selected SSOT destinations inside a single
  * atomic PostgreSQL transaction (`runInTx`):
  * - `universal_master_pins` + `pins_daily_metrics`
  * - Campaign Folder tracking (`campaign_tracked_pins` with `source_type = 'newborn'`, zero fake SERP rows)
- * - Standalone folder-less tracking (`workspace_watchlist` with `entity_type = 'pin'`, `sweep_mode = 'metrics_only'`)
+ * - Strictly zero automatic `workspace_watchlist` insertions (Personal Bookmark Vault is 100% manual)
  * - Tracked creator auto-enrollment (`workspace_creator_tracked_pins` with `enrollment_source = 'auto_newborn'`)
  * - Optional Tracked Keyword (`tracked_keywords` + `keyword_folder_items`)
  * - Optional Discovery Cluster Seeds (`cluster_seeds`)
@@ -83,7 +42,6 @@ export async function promoteNewbornCandidates(sql, options = {}) {
     pinIds = [],
     destinations = {},
     source = 'manual',
-    notes = '',
     workspaceId = null,
     verifiedFolder = null
   } = options;
@@ -159,7 +117,7 @@ export async function promoteNewbornCandidates(sql, options = {}) {
   const appliedDestinations = [];
   let anchorsCreated = 0;
   let campaignTrackedCreated = 0;
-  let watchlistTrackedCreated = 0;
+  const watchlistTrackedCreated = 0;
   let creatorTrackedCount = 0;
   const createdKeywords = [];
   let clusterSeedsCreated = 0;
@@ -231,7 +189,7 @@ export async function promoteNewbornCandidates(sql, options = {}) {
     }
     if (createdKeywords.length > 0) appliedDestinations.push('tracked_keywords');
 
-    // 2B. Campaign Folder tracking (`campaign_tracked_pins`) OR standalone folder-less tracking (`workspace_watchlist`)
+    // 2B. Campaign Folder tracking (`campaign_tracked_pins`); NEVER auto-insert into Personal Watchlist Vault
     if (numericFolderId !== null) {
       const seedQueryByPin = new Map();
       for (const c of candidateRows) {
@@ -248,14 +206,6 @@ export async function promoteNewbornCandidates(sql, options = {}) {
       });
       anchorsCreated = campaignTrackedCreated;
       appliedDestinations.push(`campaign_folder:${numericFolderId}`);
-    } else if (promoteToDailySsot) {
-      watchlistTrackedCreated = await enrollStandaloneWatchlistPinsTx(tx, {
-        workspaceId: resolvedWorkspaceId,
-        pinIds: promotedIds,
-        notes: notes || `Promoted from Discover (${String(source || 'manual').slice(0, 32)})`
-      });
-      anchorsCreated = watchlistTrackedCreated;
-      appliedDestinations.push('workspace_watchlist');
     }
 
     // 2C. Auto-enroll matching tracked creators into `workspace_creator_tracked_pins`
@@ -305,8 +255,8 @@ export async function promoteNewbornCandidates(sql, options = {}) {
     edgePrefixes.push('folders');
     invalidateFolderCache(numericFolderId, resolvedWorkspaceId);
   }
-  if (watchlistTrackedCreated > 0) edgePrefixes.push('watchlist');
   if (promoteClusterSeeds) edgePrefixes.push('api:seeds');
+  invalidateWorkspaceCaches(resolvedWorkspaceId, numericFolderId ? { folderId: numericFolderId } : {});
   await invalidateWorkspaceEdgeCache(resolvedWorkspaceId, ...edgePrefixes);
   await invalidateGlobalPulseCache(resolvedWorkspaceId, numericFolderId).catch(() => {});
 

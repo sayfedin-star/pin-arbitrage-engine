@@ -8,6 +8,7 @@
  */
 
 import { assertSafeTableAlias } from '../../lib/sql-guards.mjs';
+import { normalizeExternalDomain } from '../../domain/pin-intelligence.mjs';
 import { createHttpError } from '../../http/security-and-response.mjs';
 import { DEFAULT_WORKSPACE_ID, parsePositiveWorkspaceId } from './settings-helpers.mjs';
 import {
@@ -143,58 +144,18 @@ export async function assertPinAdmissibleInWorkspace(
 }
 
 /**
- * Zero-Oracle domain admission guard for `POST /api/watchlist` (`entity_type = 'domain'`).
- * Admits `cleanDomain` iff caller `wid` owns >= 1 non-repin pin on `cleanDomain`, has it in
- * `folder_pinned_domains`, OR owns a creator (`metrics_only` or `full_sweep`) whose normalized
- * `website_url` host matches `cleanDomain`. Throws uniform `404` otherwise.
+ * Strict external FQDN admission guard for `POST /api/watchlist` (`entity_type = 'domain'`).
+ * Admits ANY valid external FQDN even with `0` current workspace pins (`0` false `404`s),
+ * rejecting only Pinterest-internal hosts (`pinterest.*`, `pinimg.*`, `pin.it`) and invalid/private hosts (`400`).
  */
-export async function assertDomainAdmissibleInWorkspace(sql, cleanDomain, workspaceId) {
+export async function assertDomainAdmissibleInWorkspace(_sql, cleanDomain, workspaceId) {
   const wid = parsePositiveWorkspaceId(workspaceId);
-  const normDomain = String(cleanDomain || '')
-    .trim().toLowerCase().replace(/^https?:\/\//, '').replace(/[/?#:].*$/, '').replace(/\.+$/, '').replace(/^www\./, '');
-  if (!wid || !normDomain) throw createHttpError(400, 'Valid domain and workspace_id are required.', { code: 'BAD_REQUEST' });
-  if (!sql || typeof sql !== 'function') return { admissible: true, domain: normDomain };
-
-  const rows = await sql`
-    SELECT (
-      EXISTS (
-        SELECT 1 FROM folder_pinned_domains fpd
-        WHERE fpd.workspace_id = ${wid} AND REGEXP_REPLACE(LOWER(TRIM(fpd.domain)), '^www\\.', '') = ${normDomain}
-      )
-      OR EXISTS (
-        SELECT 1 FROM competitor_profiles cp
-        WHERE ${workspaceOwnsCreatorSql(sql, wid, 'cp')}
-          AND cp.website_url IS NOT NULL AND BTRIM(cp.website_url) <> ''
-          AND NULLIF(REGEXP_REPLACE(REGEXP_REPLACE(COALESCE(SUBSTRING(LOWER(BTRIM(cp.website_url)) FROM '^(?:https?://)?(?:www\\.)?([^/?#:\\s]+)'), ''), '\\.+$', ''), '^www\\.', ''), '') = ${normDomain}
-      )
-      OR EXISTS (
-        SELECT 1 FROM universal_master_pins ump
-        WHERE ump.is_repin = FALSE AND LOWER(ump.clean_domain) = ${normDomain}
-          AND (
-            EXISTS (
-              SELECT 1 FROM keyword_serp_positions ksp
-              WHERE ksp.workspace_id = ${wid} AND ksp.pin_id = ump.pin_id
-                AND NOT EXISTS (SELECT 1 FROM keyword_ignored_pins kip WHERE kip.workspace_id = ${wid} AND kip.keyword_id = ksp.keyword_id AND kip.pin_id = ksp.pin_id)
-                AND (
-                  EXISTS (SELECT 1 FROM workspace_keywords wk WHERE wk.workspace_id = ${wid} AND wk.keyword_id = ksp.keyword_id)
-                  OR EXISTS (SELECT 1 FROM keyword_folder_items kfi JOIN keyword_folders kf ON kf.id = kfi.folder_id WHERE kfi.keyword_id = ksp.keyword_id AND kfi.workspace_id = ${wid} AND kf.workspace_id = ${wid})
-                )
-            )
-            OR EXISTS (SELECT 1 FROM campaign_tracked_pins ctp WHERE ctp.workspace_id = ${wid} AND ctp.pin_id = ump.pin_id AND ctp.is_active = TRUE)
-            OR EXISTS (SELECT 1 FROM workspace_newborn_pins wnp WHERE wnp.workspace_id = ${wid} AND wnp.pin_id = ump.pin_id)
-            OR EXISTS (SELECT 1 FROM workspace_creator_tracked_pins wctp WHERE wctp.workspace_id = ${wid} AND wctp.pin_id = ump.pin_id AND wctp.is_active = TRUE)
-            OR EXISTS (SELECT 1 FROM workspace_watchlist ww WHERE ww.workspace_id = ${wid} AND ww.entity_type = 'pin' AND LOWER(ww.entity_key) = LOWER(ump.pin_id))
-            OR EXISTS (
-              SELECT 1 FROM competitor_board_pins cbp
-              JOIN competitor_profiles cp_d ON cp_d.id = cbp.competitor_id
-              WHERE cbp.pin_id = ump.pin_id AND ${workspaceHasFullSweepCreatorSql(sql, wid, 'cp_d')}
-            )
-          )
-      )
-    ) AS admissible;
-  `;
-
-  if (!rows?.[0]?.admissible) throw createHttpError(404, `Domain ${normDomain} not found in current workspace`, { code: 'NOT_FOUND' });
+  if (!wid) throw createHttpError(400, 'Valid domain and workspace_id are required.', { code: 'BAD_REQUEST' });
+  const raw = typeof cleanDomain === 'string' ? cleanDomain.trim() : '';
+  const normDomain = normalizeExternalDomain(raw);
+  if (!normDomain) {
+    throw createHttpError(400, 'Valid external domain FQDN is required (Pinterest-internal and private/local hosts are not allowed).', { code: 'BAD_REQUEST' });
+  }
   return { admissible: true, domain: normDomain };
 }
 

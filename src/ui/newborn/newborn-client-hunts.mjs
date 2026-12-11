@@ -1,7 +1,7 @@
 /**
  * src/ui/newborn/newborn-client-hunts.mjs
  *
- * Unified Launch Dock execution (`discover`, `cluster/hunt`, `snowball`, `auto-run`, `fleet-dispatch`),
+ * Unified Basket & Omnibar hunt execution (`discover`, `cluster/hunt`, per-pin Related Pins crawl),
  * HTTP 202 live run polling, and Tab 4 Past Hunts CRUD.
  */
 
@@ -88,6 +88,10 @@ export function getNewbornClientHuntsJs() {
             this.toast('Select at least one keyword first.', 'warning');
             return;
           }
+          if (picked.length > 500) {
+            this.toast('Maximum 500 keywords allowed per batch hunt (selected ' + picked.length + ').', 'warning');
+            return;
+          }
           this.isLaunchingClusterHunt = true;
           try {
             const payload = {
@@ -115,69 +119,23 @@ export function getNewbornClientHuntsJs() {
           if (ids.length === 0) return;
           this.isSubmittingHunt = true;
           try {
-            const includeGuestOnly = Boolean(this.workspaceSettingsLoaded || this.guestOnlyOverrideTouched);
-            const { data } = await this.apiJson('/api/newborn/snowball', {
-              method: 'POST',
-              body: JSON.stringify({
-                seed_pin_ids: ids,
-                target_pins: Number(this.huntPaths.related.target_pins || 300),
-                folder_id: this.scopedFolderId ? Number(this.scopedFolderId) : undefined,
-                enable_related_pins: true,
-                ...(includeGuestOnly ? { guest_only_discovery: Boolean(this.guestOnlyDiscovery) } : {})
-              })
-            });
-            this._attachLaunchedRun(data, 'Related Pins snowball queued for ' + ids.length + ' seed pin(s)');
+            const targetPins = Number(this.huntPaths.related.target_pins || 300);
+            const maxPages = Math.max(5, Math.min(80, Math.ceil(targetPins / 24)));
+            let launched = 0;
+            for (const pid of ids.slice(0, 10)) {
+              await this.apiJson('/api/pins/' + encodeURIComponent(pid) + '/related-pins/crawl', {
+                method: 'POST',
+                body: JSON.stringify({
+                  max_pages: maxPages,
+                  folder_id: this.scopedFolderId ? Number(this.scopedFolderId) : undefined
+                })
+              });
+              launched++;
+            }
             await this.loadOverviewAndRuns();
-            this.toast('Related Pins snowball launched', 'success');
+            this.toast('Launched Related Pins extraction for ' + launched + ' seed pin(s)', 'success');
           } catch (err) {
-            this.toast('Snowball launch failed: ' + err.message, 'error');
-          } finally {
-            this.isSubmittingHunt = false;
-          }
-        },
-
-        async runAutoCycleNow() {
-          if (this.isSubmittingHunt) return;
-          this.isSubmittingHunt = true;
-          try {
-            const seeds = this.clusterBasket.length > 0
-              ? this.clusterBasket
-              : (this.huntInput.trim() ? [this.huntInput.trim()] : []);
-            const { data } = await this.apiJson('/api/newborn/auto-run', {
-              method: 'POST',
-              body: JSON.stringify({
-                force: true,
-                seed_queries: seeds,
-                folder_id: this.scopedFolderId ? Number(this.scopedFolderId) : undefined,
-                ...this.buildSurfaceOverrides()
-              })
-            });
-            this._attachLaunchedRun(data, 'Auto-run cycle queued');
-            await this.loadOverviewAndRuns();
-            this.toast('Auto-run cycle dispatched', 'success');
-          } catch (err) {
-            this.toast('Auto-run failed: ' + err.message, 'error');
-          } finally {
-            this.isSubmittingHunt = false;
-          }
-        },
-
-        async dispatchFleetWorkflow() {
-          if (this.isSubmittingHunt) return;
-          this.isSubmittingHunt = true;
-          try {
-            const { data } = await this.apiJson('/api/newborn/fleet-dispatch', {
-              method: 'POST',
-              body: JSON.stringify({
-                mode: 'auto_cycle',
-                query: String(this.huntInput || '').trim(),
-                cluster_id: this.activeCluster?.id || undefined,
-                folder_id: this.scopedFolderId ? Number(this.scopedFolderId) : undefined
-              })
-            });
-            this.toast('Fleet workflow dispatched (' + (data?.workflow || 'newborn-hunter.yml') + ')', 'success');
-          } catch (err) {
-            this.toast('Fleet dispatch failed: ' + err.message, 'error');
+            this.toast('Related Pins launch failed: ' + err.message, 'error');
           } finally {
             this.isSubmittingHunt = false;
           }

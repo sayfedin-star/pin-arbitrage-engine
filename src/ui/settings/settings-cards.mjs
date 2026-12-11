@@ -81,7 +81,7 @@ export function getSettingsCoreCardsHtml() {
                 Raw Capsule
               </button>
             </div>
-            <p class="text-[11px] text-slate-500 dark:text-slate-400 mt-1.5">Controls default term display in Discovery Studio.</p>
+            <p class="text-[11px] text-slate-500 dark:text-slate-400 mt-1.5">Saved per workspace in database settings for Discovery Studio &amp; Campaign intake.</p>
           </div>
         </div>
 
@@ -199,7 +199,7 @@ export function getSettingsCoreCardsHtml() {
                 <input type="checkbox" aria-label="Enable Related Pins extraction" x-model="form.extraction_targets.related_pins.enabled" class="rounded border-slate-300 dark:border-slate-700 text-slate-900 focus:ring-slate-500 cursor-pointer" />
               </div>
               <input id="ext-related" type="number" min="10" max="2000" aria-describedby="ext-related-hint" x-model.number="form.extraction_targets.related_pins.target_pins" class="w-full px-2.5 py-1.5 text-xs font-mono tabular-nums rounded-lg bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 text-slate-900 dark:text-slate-100" />
-              <p id="ext-related-hint" class="text-[10px] font-mono tabular-nums leading-snug text-slate-500 dark:text-slate-400">Auth ~500/seed · SEO Pure / Graph</p>
+              <p id="ext-related-hint" class="text-[10px] font-mono tabular-nums leading-snug text-slate-500 dark:text-slate-400">Auth ~500/seed · Auto-background only (manual 1-click always enabled)</p>
             </div>
 
             <div class="p-3 rounded-xl bg-slate-50 dark:bg-slate-950 border border-slate-200 dark:border-slate-800 space-y-1.5">
@@ -317,7 +317,7 @@ export function getSettingsCoreCardsHtml() {
               </div>
             </div>
             <div class="flex items-center justify-between gap-3 transition-opacity" :class="form.watchlist_pins_auto_related_enabled ? '' : 'opacity-50'">
-              <label for="set-wl-pins-related-limit" class="text-xs font-semibold text-slate-700 dark:text-slate-300">Related Limit / Pin (10–50)</label>
+              <label for="set-wl-pins-related-limit" class="text-xs font-semibold text-slate-700 dark:text-slate-300">Watchlist Seed Pins / Run (10–50)</label>
               <input
                 id="set-wl-pins-related-limit"
                 type="number"
@@ -325,6 +325,7 @@ export function getSettingsCoreCardsHtml() {
                 max="50"
                 :disabled="!form.watchlist_pins_auto_related_enabled"
                 x-model.number="form.watchlist_pins_related_limit"
+                aria-label="Watchlist Seed Pins per Run (10 to 50)"
                 class="w-24 px-2.5 py-1.5 text-xs font-mono tabular-nums rounded-xl bg-slate-50 dark:bg-slate-950 border border-slate-200 dark:border-slate-800 text-slate-900 dark:text-slate-100 disabled:cursor-not-allowed focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-slate-500" />
             </div>
           </div>
@@ -378,10 +379,11 @@ export function getSettingsCoreCardsHtml() {
             </div>
             <div>
               <label for="pg-match-mode" class="block text-[11px] font-mono uppercase text-slate-500 dark:text-slate-400 mb-1">Match Mode</label>
-              <select id="pg-match-mode" x-model="form.pin_graph_rules.match_mode" class="w-full px-3 py-2 text-xs rounded-xl bg-slate-50 dark:bg-slate-950 border border-slate-200 dark:border-slate-800 text-slate-900 dark:text-slate-100">
-                <option value="any">Any Threshold (OR)</option>
+              <select id="pg-match-mode" aria-describedby="pg-match-mode-hint" x-model="form.pin_graph_rules.match_mode" class="w-full px-3 py-2 text-xs rounded-xl bg-slate-50 dark:bg-slate-950 border border-slate-200 dark:border-slate-800 text-slate-900 dark:text-slate-100">
                 <option value="all">All Thresholds (AND)</option>
+                <option value="any">Any Threshold (OR)</option>
               </select>
+              <p id="pg-match-mode-hint" class="text-[10px] text-slate-500 dark:text-slate-400 mt-1">Default AND: Max Pin Age AND Min Saves AND Min Re-pins.</p>
             </div>
             <div>
               <label for="pg-max-pages" class="block text-[11px] font-mono uppercase text-slate-500 dark:text-slate-400 mb-1">Max Graph Pages</label>

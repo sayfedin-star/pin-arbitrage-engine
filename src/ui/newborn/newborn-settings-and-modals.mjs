@@ -204,8 +204,16 @@ export function getNewbornSettingsAndModalsHtml() {
         <form @submit.prevent="submitBasketToCampaign()" class="relative z-10 w-full max-w-lg bg-white dark:bg-slate-900 rounded-2xl border border-slate-200 dark:border-slate-800 shadow-2xl p-5 space-y-4">
           <div class="flex items-center justify-between gap-2 border-b border-slate-100 dark:border-slate-800 pb-3">
             <div>
-              <h2 id="basket-campaign-modal-title" class="text-sm font-semibold text-slate-900 dark:text-slate-100">Add Keywords to Campaign</h2>
-              <p class="text-xs text-slate-500 dark:text-slate-400" x-text="clusterBasket.length + ' keywords selected'"></p>
+              <h2 id="basket-campaign-modal-title" class="text-sm font-semibold text-slate-900 dark:text-slate-100" x-text="campaignModalFromBasket ? 'Add Basket to Campaign' : 'Add Keyword to Campaign'">Add Keywords to Campaign</h2>
+              <p class="text-xs text-slate-500 dark:text-slate-400">
+                <span x-text="campaignModalKeywords.length + ' keyword' + (campaignModalKeywords.length === 1 ? '' : 's') + ' selected'"></span>
+                <template x-if="!campaignModalFromBasket && campaignModalKeywords[0]">
+                  <span class="font-mono text-slate-700 dark:text-slate-300" x-text="' · ' + decodeText(campaignModalKeywords[0])"></span>
+                </template>
+                <template x-if="campaignModalFromCluster">
+                  <span class="text-slate-500 dark:text-slate-400"> · Cluster already expanded (skipping duplicate 4-source expansion)</span>
+                </template>
+              </p>
             </div>
             <button type="button" @click="basketCampaignModalOpen = false" aria-label="Close campaign modal" class="p-1.5 rounded-lg text-slate-400 hover:text-slate-900 dark:hover:text-slate-100 cursor-pointer">
               <i data-lucide="x" class="w-4 h-4" aria-hidden="true"></i>

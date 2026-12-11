@@ -8,17 +8,23 @@
 import {
   redactSecrets,
   jsonResponse,
+  checkPinterestCircuitBreaker,
+  tripPinterestCircuitBreaker,
+  safeWaitUntil,
   invalidateEdgeCache,
   invalidateWorkspaceEdgeCache
 } from '../http/security-and-response.mjs';
 import { dispatchGitHubWorkflow, resolveGitHubAuth } from '../http/github-workflow.mjs';
-import { invalidateFolderCache, invalidateGlobalPulseCache } from '../lib/cache-registry.mjs';
+import { invalidateFolderCache, invalidateGlobalPulseCache, invalidateWorkspaceCaches } from '../lib/cache-registry.mjs';
 import { invalidateKeywordTaxonomyCache } from '../modules/keywords/keyword-taxonomy-service.mjs';
+import { quickPulseCreator, runFullSweepCreator } from '../modules/creators/creator-analytics.mjs';
 import {
   VALID_WATCHLIST_TYPES,
   VALID_WATCHLIST_SWEEP_MODES,
   VALID_CREATOR_TRACKING_MODES,
-  assertFolderInWorkspace
+  assertFolderInWorkspace,
+  getWorkspaceSettingsBundle,
+  resolveActivePinterestCookie
 } from '../modules/workspaces/context.mjs';
 import { parseStrictPositiveInt } from '../modules/workspaces/entity-lifecycle.mjs';
 import {
@@ -31,8 +37,9 @@ import {
 import { API_ERROR_RESPONSES, WATCHLIST_GET_200_SCHEMA } from './schemas/hot-responses.mjs';
 import { registerWatchlistRelatedRoutes } from './watchlist-related-routes.mjs';
 
-async function bustRadarCaches(workspaceId) {
+async function bustRadarCaches(workspaceId, pinId = null) {
   const effectiveWid = Number.isInteger(Number(workspaceId)) && Number(workspaceId) > 0 ? Number(workspaceId) : 1;
+  invalidateWorkspaceCaches(effectiveWid, pinId ? { pinId } : {});
   invalidateFolderCache(null, effectiveWid);
   invalidateKeywordTaxonomyCache(effectiveWid);
   await Promise.all([
@@ -174,7 +181,8 @@ export async function watchlistRoutesPlugin(app) {
         sweepMode: body?.sweep_mode,
         creatorTrackingMode: body?.creator_tracking_mode,
         isPaused: body?.is_paused,
-        notes: body?.notes
+        notes: body?.notes,
+        ...(body?.added_from_folder_id === null ? { addedFromFolderId: null } : {})
       });
       const fleetDispatched = await maybeDispatchCreatorFullSweepFleet(sql, env, workspaceId, item);
       await bustRadarCaches(workspaceId, item?.entity_type === 'pin' ? item.entity_key : null);
@@ -238,6 +246,156 @@ export async function watchlistRoutesPlugin(app) {
       return jsonResponse({ success: true, ...result }, 200, -1);
     } catch (err) {
       return jsonResponse({ success: false, error: redactSecrets(err?.message || String(err)) }, err.status || 400, -1);
+    }
+  });
+
+  // 4C. POST /api/watchlist/:id/sync — Manual creator Sync Now (allows paused Full Sweep without 403 or unpausing)
+  app.post('/api/watchlist/:id/sync', async (request, reply) => {
+    const { sql, workspaceId, env, ctx } = request.paeApi;
+    reply.header('Cache-Control', 'private, no-store, no-cache, must-revalidate');
+    const id = parseStrictPositiveInt(String(request.params?.id || ''));
+    if (!id) {
+      return jsonResponse({ success: false, error: 'BAD_REQUEST', message: 'Valid positive integer watchlist item ID is required.' }, 400, -1);
+    }
+    if (!sql) {
+      return jsonResponse({ success: false, error: 'Database unavailable' }, 503, -1);
+    }
+    try {
+      const body = await request.json().catch(() => ({}));
+      const rows = await sql`
+        SELECT id, workspace_id, entity_type, entity_key, sweep_mode, is_paused
+        FROM workspace_watchlist
+        WHERE id = ${id} AND workspace_id = ${workspaceId}
+        LIMIT 1;
+      `;
+      const row = Array.isArray(rows) ? (rows[0] || null) : null;
+      if (!row) {
+        return jsonResponse({ success: false, error: 'NOT_FOUND', message: `Watchlist item #${id} not found in active workspace.` }, 404, -1);
+      }
+      if (String(row.entity_type || '').toLowerCase() !== 'creator') {
+        return jsonResponse({ success: false, error: 'BAD_REQUEST', message: 'Manual creator sync is only supported for creator watchlist entries.' }, 400, -1);
+      }
+
+      const username = String(row.entity_key || '').trim();
+      const storedMode = String(row.sweep_mode || '').toLowerCase() === 'full_sweep' ? 'full_sweep' : 'metrics_only';
+      const requestedMode = String(body?.crawl_mode || '').toLowerCase();
+      const isFull = requestedMode === 'metrics_only' || requestedMode === 'pulse_only'
+        ? false
+        : (storedMode === 'full_sweep');
+      const crawlMode = isFull ? 'full_sweep' : 'metrics_only';
+
+      const bundle = await getWorkspaceSettingsBundle(sql, workspaceId);
+      const wsMode = String(bundle?.wsSettings?.execution_mode || 'fleet').toLowerCase() === 'direct' ? 'direct' : 'fleet';
+      const reqExec = String(body?.execution_mode || '').toLowerCase();
+      const execMode = (reqExec === 'direct' || reqExec === 'fleet') ? reqExec : wsMode;
+
+      if (execMode === 'fleet') {
+        const ghAuth = resolveGitHubAuth(env, { allowPat: true });
+        if (!ghAuth?.token) {
+          return jsonResponse({
+            success: false,
+            error: 'GITHUB_TOKEN_MISSING',
+            code: 'GITHUB_TOKEN_MISSING',
+            message: 'GitHub Actions token is not configured for fleet sync.'
+          }, 503, -1);
+        }
+        if (isFull) {
+          await sql`
+            INSERT INTO competitor_profiles (username, display_name, updated_at)
+            VALUES (${username}, ${username}, NOW())
+            ON CONFLICT (username) DO UPDATE SET
+              metadata = (CASE WHEN jsonb_typeof(competitor_profiles.metadata) = 'object' THEN competitor_profiles.metadata ELSE '{}'::jsonb END) - 'profile_pulse_only',
+              updated_at = NOW();
+          `;
+        }
+        const dRes = await dispatchGitHubWorkflow(env, {
+          workflowFile: 'crawler-pipeline.yml',
+          allowPat: true,
+          inputs: {
+            target_account: username,
+            crawl_mode: isFull ? 'sharded_boards' : 'pulse_only',
+            workspace_id: String(workspaceId)
+          }
+        });
+        if (!dRes?.ok) {
+          return jsonResponse({
+            success: false,
+            error: 'FLEET_DISPATCH_FAILED',
+            message: redactSecrets(dRes?.error || 'Failed to dispatch creator sync workflow.')
+          }, 502, -1);
+        }
+        await bustRadarCaches(workspaceId);
+        return jsonResponse({
+          success: true,
+          dispatched: true,
+          accepted: true,
+          queued: true,
+          execution_mode: 'fleet',
+          crawl_mode: crawlMode,
+          is_paused: Boolean(row.is_paused),
+          username
+        }, 202, -1);
+      }
+
+      const cb = await checkPinterestCircuitBreaker(env, 'www');
+      if (cb?.active) {
+        const retrySec = Math.max(1, Number(cb.remaining_seconds ?? cb.remainingSeconds) || 60);
+        reply.header('Retry-After', String(retrySec));
+        reply.header('X-Circuit-Breaker', 'OPEN');
+        return jsonResponse({
+          success: false,
+          error: 'CIRCUIT_BREAKER_OPEN',
+          message: `Pinterest www host circuit breaker active (${retrySec}s remaining).`,
+          retry_after: retrySec
+        }, 429, -1);
+      }
+
+      const profRows = await sql`
+        INSERT INTO competitor_profiles (username, display_name, updated_at)
+        VALUES (${username}, ${username}, NOW())
+        ON CONFLICT (username) DO UPDATE SET updated_at = NOW()
+        RETURNING id, username;
+      `;
+      const profileId = Number(profRows?.[0]?.id) || username;
+      const resolvedCookie = await resolveActivePinterestCookie(sql, { workspaceId, env });
+      const cookie = resolvedCookie?.rawCookie || '';
+
+      if (!isFull) {
+        const result = await quickPulseCreator(sql, profileId, cookie, { workspaceId, pulseOnly: true });
+        await bustRadarCaches(workspaceId);
+        return jsonResponse({
+          success: true,
+          execution_mode: 'direct',
+          crawl_mode: 'metrics_only',
+          is_paused: Boolean(row.is_paused),
+          username,
+          ...result
+        }, 200, -1);
+      }
+
+      safeWaitUntil(ctx, async () => {
+        try {
+          await runFullSweepCreator(sql, profileId, { workspaceId, env });
+          await bustRadarCaches(workspaceId);
+        } catch (err) {
+          if (err?.message && (err.message.includes('429') || err.message.includes('403'))) {
+            await tripPinterestCircuitBreaker(env, `Rate limit in watchlist manual full sweep: ${err.message}`, 900, err?.host || 'www').catch(() => {});
+          }
+        }
+      }, 'watchlistCreatorManualFullSweep');
+
+      return jsonResponse({
+        success: true,
+        accepted: true,
+        queued: true,
+        execution_mode: 'direct',
+        crawl_mode: 'full_sweep',
+        is_paused: Boolean(row.is_paused),
+        username,
+        message: 'Creator full sweep queued in background.'
+      }, 202, -1);
+    } catch (err) {
+      return jsonResponse({ success: false, error: redactSecrets(err?.message || String(err)) }, err.status || 500, -1);
     }
   });
 

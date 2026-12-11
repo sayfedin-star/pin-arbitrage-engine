@@ -75,7 +75,7 @@ export function getPinDetailsLedgerAndRankingsHtml() {
                           :aria-label="'Toggle keyword details for ' + day.snapshot_date"
                           class="p-1 rounded text-slate-500 hover:text-slate-900 dark:hover:text-white cursor-pointer"
                         >
-                          <svg class="w-4 h-4 transition-transform duration-200" :class="isDayExpanded(getDayRowKey(day)) ? 'rotate-90 text-slate-900 dark:text-slate-100' : ''" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="m9 18 6-6-6-6"/></svg>
+                          <svg class="w-4 h-4 transition-transform duration-200 pd-ic" :class="isDayExpanded(getDayRowKey(day)) ? 'rotate-90 text-slate-900 dark:text-slate-100' : ''" aria-hidden="true"><use href="#pd-chev-r"/></svg>
                         </button>
                       </td>
 
@@ -157,11 +157,11 @@ export function getPinDetailsLedgerAndRankingsHtml() {
                         <button
                           type="button"
                           @click="day.is_intraday_checkpoint && day.snapshot_id ? requestDeleteSnapshot(day.snapshot_id, day.snapshot_date) : requestDeleteDay(day.snapshot_date)"
-                          class="p-1.5 rounded-md hover:bg-slate-100 dark:hover:bg-slate-800 text-slate-500 hover:text-slate-900 dark:hover:text-white transition cursor-pointer focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-slate-500"
+                          class="p-1.5 rounded-md hover:bg-slate-100 dark:hover:bg-slate-800 text-slate-500 hover:text-slate-900 dark:hover:text-white transition cursor-pointer pd-f"
                           aria-label="Remove snapshot row"
                           title="Remove this snapshot row"
                         >
-                          <svg class="w-3.5 h-3.5" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M3 6h18"/><path d="M19 6v14c0 1-1 2-2 2H7c-1 0-2-1-2-2V6"/><path d="M8 6V4c0-1 1-2 2-2h4c1 0 2 1 2 2v2"/></svg>
+                          <svg class="w-3.5 h-3.5 pd-ic" aria-hidden="true"><use href="#pd-trash"/></svg>
                         </button>
                       </td>
                     </tr>
@@ -190,7 +190,7 @@ export function getPinDetailsLedgerAndRankingsHtml() {
                                 <template x-for="kw in filteredKeywordsForDay(day)" :key="kw.keyword">
                                   <tr class="hover:bg-slate-50 dark:hover:bg-slate-800/60 transition">
                                     <td class="py-2 px-3 font-medium text-slate-900 dark:text-slate-100">
-                                      <a :href="'/keywords?q=' + encodeURIComponent(kw.keyword)" class="hover:underline" x-text="decodeText(kw.keyword)"></a>
+                                      <a :href="buildKeywordHref(kw.keyword)" class="hover:underline" x-text="decodeText(kw.keyword)"></a>
                                     </td>
                                     <td class="py-2 px-3 font-mono tabular-nums font-semibold text-slate-800 dark:text-slate-200">
                                       <span x-text="formatKeywordRankBadge(kw, true)"></span>
@@ -220,7 +220,7 @@ export function getPinDetailsLedgerAndRankingsHtml() {
                                         aria-label="Remove keyword ranking"
                                         title="Remove keyword ranking"
                                       >
-                                        <svg class="w-3.5 h-3.5" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M18 6 6 18"/><path d="m6 6 12 12"/></svg>
+                                        <svg class="w-3.5 h-3.5 pd-ic" aria-hidden="true"><use href="#pd-x"/></svg>
                                       </button>
                                     </td>
                                   </tr>
@@ -285,7 +285,6 @@ export function getPinDetailsLedgerAndRankingsHtml() {
                     <th class="py-3 px-4 text-right">Guest Seen</th>
                     <th class="py-3 px-4 text-right">Vacuum</th>
                     <th class="py-3 px-4">First Seen</th>
-                    <th class="py-3 px-4 text-right">Radar</th>
                   </tr>
                 </thead>
                 <tbody class="divide-y divide-slate-100 dark:divide-slate-800">
@@ -293,7 +292,7 @@ export function getPinDetailsLedgerAndRankingsHtml() {
                     <tr class="hover:bg-slate-50 dark:hover:bg-slate-800/60 transition" :class="kw.is_focused ? 'bg-slate-50/90 dark:bg-slate-800/40' : ''">
                       <td class="py-3 px-4 font-semibold text-slate-900 dark:text-slate-100">
                         <div class="flex items-center gap-1.5">
-                          <a :href="'/keywords?q=' + encodeURIComponent(kw.keyword)" class="hover:underline" x-text="decodeText(kw.keyword)"></a>
+                          <a :href="buildKeywordHref(kw.keyword)" class="hover:underline" x-text="decodeText(kw.keyword)"></a>
                           <template x-if="kw.is_focused">
                             <span class="px-1.5 py-0.5 rounded text-[9.5px] font-mono uppercase bg-slate-900 text-white dark:bg-slate-100 dark:text-slate-900">Focus</span>
                           </template>
@@ -307,20 +306,11 @@ export function getPinDetailsLedgerAndRankingsHtml() {
                       <td class="py-3 px-4 text-right font-mono tabular-nums text-slate-600 dark:text-slate-300 whitespace-nowrap" x-text="kw.guest_seen_count > 0 ? (kw.guest_seen_count + 'x') : '—'"></td>
                       <td class="py-3 px-4 text-right font-mono tabular-nums text-slate-700 dark:text-slate-300 whitespace-nowrap" x-text="kw.vacuum_opportunity_score != null ? Number(kw.vacuum_opportunity_score).toFixed(0) : '—'"></td>
                       <td class="py-3 px-4 font-mono tabular-nums text-[11px] text-slate-500 dark:text-slate-400 whitespace-nowrap" x-text="formatShortDate(kw.first_seen_at)"></td>
-                      <td class="py-3 px-4 text-right whitespace-nowrap">
-                        <a
-                          :href="'/keywords?q=' + encodeURIComponent(kw.keyword)"
-                          class="inline-flex items-center gap-1 px-2.5 py-1 rounded-lg border border-slate-200 dark:border-slate-700 bg-slate-50 dark:bg-slate-800 hover:bg-slate-100 dark:hover:bg-slate-700 text-slate-700 dark:text-slate-200 transition text-xs font-medium"
-                        >
-                          <span>Open</span>
-                          <svg class="w-3 h-3" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M5 12h14"/><path d="m12 5 7 7-7 7"/></svg>
-                        </a>
-                      </td>
                     </tr>
                   </template>
                   <template x-if="getFilteredKeywordsPortfolio().length === 0">
                     <tr>
-                      <td colspan="8" class="py-8 px-4 text-center text-xs text-slate-500 dark:text-slate-400">
+                      <td colspan="7" class="py-8 px-4 text-center text-xs text-slate-500 dark:text-slate-400">
                         No keyword SERP rankings match your search filter.
                       </td>
                     </tr>

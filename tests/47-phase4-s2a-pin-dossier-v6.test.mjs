@@ -294,9 +294,9 @@ describe('47. Phase 4 S2A — Related Pins Controls (Sort/Filter/Pagination), Ze
     await loadPinRelatedPinsContext(capSql, '900000001234', { workspaceId: 2, limit: 999 });
     const limitCall = capSql.calls.find((c) => /WITH ws_seeds AS/i.test(c.sql));
     assert.ok(limitCall && limitCall.values.includes(500));
-    assert.ok(limitCall.sql.includes('(ump.pin_id IS NOT NULL) AS has_dossier'));
+    assert.ok(/\(ump\.pin_id IS NOT NULL AND \([\s\S]+?\)\) AS has_dossier/i.test(limitCall.sql), 'outgoing has_dossier must be strictly workspace-scoped');
     assert.ok(limitCall.sql.includes('(ww_cand.id IS NOT NULL) AS is_watchlisted'));
-    assert.ok(limitCall.sql.includes('(ump_s.pin_id IS NOT NULL) AS has_dossier'));
+    assert.ok(/\(ump_s\.pin_id IS NOT NULL AND \([\s\S]+?\)\) AS has_dossier/i.test(limitCall.sql), 'reverse_nodes has_dossier must be strictly workspace-scoped');
 
     const trackCalls = [];
     const rig = makePinRig('900000001234', async (url, opts = {}) => {
@@ -425,7 +425,7 @@ describe('47. Phase 4 S2A — Related Pins Controls (Sort/Filter/Pagination), Ze
         const okRes = await app.inject({ method: 'POST', url: '/api/pins/900000001234/related-pins/track', headers: WS_HEADERS(2), payload: JSON.stringify({ candidate_pin_id: '900000009999' }) });
         assert.equal(okRes.statusCode, 200, okRes.body);
         assert.deepEqual(okRes.json(), {
-          success: true, seed_pin_id: '900000001234',
+          success: true, seed_pin_id: '900000001234', destination: 'watchlist',
           tracked_pin_ids: ['900000009999'], newly_tracked_count: 1, already_tracked_count: 0,
           folder_id: null, folder_name: null, enrolled_campaigns: [],
           pin_id: '900000009999', has_dossier: true, is_watchlisted: true, hydrated: false, dossier_url: '/pin/900000009999'

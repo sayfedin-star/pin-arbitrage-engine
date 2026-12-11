@@ -12,6 +12,7 @@ import { getStandardPinterestHeaders, pinterestFetch } from './client.mjs';
 import { enforceCookieZoneHeaders } from './client-transport.mjs';
 import { sanitizeHttpUrl } from '../../domain/wire-sanitizer.mjs';
 import { TtlSingleflightCache } from '../../lib/ttl-cache.mjs';
+import { registerWorkspaceCache } from '../../lib/cache-registry.mjs';
 import { redactSecrets } from '../../http/security-and-response.mjs';
 import { redactKeyword, redactText } from '../../lib/ci-redaction.mjs';
 
@@ -19,10 +20,14 @@ const ISO_COUNTRY_CODE_RE = /^[A-Z]{2}$/;
 const TERM_IMAGES_CACHE_MAX = 400;
 const TERM_IMAGES_TTL_MS = 2 * 60 * 60 * 1000;
 
-const termImagesCache = new TtlSingleflightCache({
-  maxEntries: TERM_IMAGES_CACHE_MAX,
-  defaultTtlMs: TERM_IMAGES_TTL_MS
-});
+const termImagesCache = registerWorkspaceCache(
+  'trendsTermImagesCache',
+  new TtlSingleflightCache({
+    maxEntries: TERM_IMAGES_CACHE_MAX,
+    defaultTtlMs: TERM_IMAGES_TTL_MS
+  }),
+  { scope: 'trends', workspaceScoped: false }
+);
 
 export function clearTrendsTermImagesCache() {
   termImagesCache.clear();
@@ -57,25 +62,41 @@ export function buildTrendsApiHeaders(extraHeaders = {}) {
 }
 
 /**
+ * Non-colliding sentinel returned ONLY for zero-baseline infinite jumps (`0 -> positive` / `Infinity`,
+ * rendered as `+10,000%+`). Finite percentages (including `>= 10,000%`, e.g. `+28,400%`) never collide.
+ */
+export const ZERO_BASELINE_GROWTH_SENTINEL = 1000000000;
+
+/**
  * Parses a Pinterest Trends growth ratio object (`{ value, type }`) or direct percentage value.
- * Strictly returns `null` when absent or non-finite (NEVER fabricates `0%`).
+ * Strictly returns `null` when absent or non-finite (NEVER fabricates `0%`) and NEVER clamps
+ * positive breakouts at `+999%` or `+10,000%`.
  */
 export function parseTrendsGrowthPct(ratioObj, directVal = null) {
+  const MAX_FINITE_GROWTH = ZERO_BASELINE_GROWTH_SENTINEL - 1;
   if (ratioObj && typeof ratioObj === 'object' && ratioObj.value !== undefined && ratioObj.value !== null && ratioObj.value !== '') {
-    const n = Number(ratioObj.value);
+    const rawVal = ratioObj.value;
+    const n = Number(rawVal);
+    if (n === Infinity || String(rawVal).trim().toLowerCase() === 'infinity') {
+      return ZERO_BASELINE_GROWTH_SENTINEL;
+    }
     if (Number.isFinite(n)) {
       const pct = Math.round(n * 100);
       const isDecrease = String(ratioObj.type || '').trim().toUpperCase() === 'DECREASE';
-      return Math.max(-100, Math.min(999, isDecrease && pct > 0 ? -pct : pct));
+      return Math.min(MAX_FINITE_GROWTH, Math.max(-100, isDecrease && pct > 0 ? -pct : pct));
     }
-  } else if (typeof ratioObj === 'number' && Number.isFinite(ratioObj)) {
-    return Math.max(-100, Math.min(999, Math.round(ratioObj)));
+  } else if (typeof ratioObj === 'number') {
+    if (ratioObj === Infinity) return ZERO_BASELINE_GROWTH_SENTINEL;
+    if (Number.isFinite(ratioObj)) return Math.min(MAX_FINITE_GROWTH, Math.max(-100, Math.round(ratioObj)));
   }
 
   if (directVal !== undefined && directVal !== null && directVal !== '') {
     const d = Number(directVal);
+    if (d === Infinity || String(directVal).trim().toLowerCase() === 'infinity') {
+      return ZERO_BASELINE_GROWTH_SENTINEL;
+    }
     if (Number.isFinite(d)) {
-      return Math.max(-100, Math.min(999, Math.round(d)));
+      return Math.min(MAX_FINITE_GROWTH, Math.max(-100, Math.round(d)));
     }
   }
   return null;
@@ -83,7 +104,8 @@ export function parseTrendsGrowthPct(ratioObj, directVal = null) {
 
 /**
  * Computes percentage change from `past` to `curr` on a time series.
- * Returns `null` when either endpoint is missing/non-finite; clamps to `[-100, 999]`.
+ * Returns `null` when either endpoint is missing/non-finite; NEVER clamps positive finite growth;
+ * uses `ZERO_BASELINE_GROWTH_SENTINEL` (`1000000000` -> `+10,000%+`) ONLY for zero-baseline jumps (`0 -> >0`).
  */
 function computeSeriesGrowthPct(curr, past) {
   if (
@@ -95,8 +117,9 @@ function computeSeriesGrowthPct(curr, past) {
   const c = Number(curr);
   const p = Number(past);
   if (!Number.isFinite(c) || !Number.isFinite(p)) return null;
-  if (p > 0) return Math.max(-100, Math.min(999, Math.round(((c - p) / p) * 100)));
-  return c > 0 ? 100 : 0;
+  if (p > 0) return Math.min(ZERO_BASELINE_GROWTH_SENTINEL - 1, Math.max(-100, Math.round(((c - p) / p) * 100)));
+  if (p === 0) return c > 0 ? ZERO_BASELINE_GROWTH_SENTINEL : 0;
+  return null;
 }
 
 /**

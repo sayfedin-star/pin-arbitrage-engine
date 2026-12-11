@@ -22,7 +22,8 @@ export const VALID_TAXONOMY_ANNOTATION_COOLDOWN_DAYS = Object.freeze([14, 30, 60
 export const VALID_TAXONOMY_UNMAPPED_RETRY_DAYS = Object.freeze([14, 30, 60, 90]);
 export const VALID_TAXONOMY_MIN_ANNOTATION_PINS = Object.freeze([1, 2, 3, 5]);
 export const VALID_RELATED_PIN_ENGINE_MODES = Object.freeze(['seo_pure', 'personalized', 'both']);
-const VALID_EMPTY_ANNOTATION_RETRY_DAYS = Object.freeze([3, 7, 10, 14]);
+export const VALID_DEFAULT_CAPSULE_MODES = Object.freeze(['smart_compound', 'raw_capsule']);
+export const VALID_EMPTY_ANNOTATION_RETRY_DAYS = Object.freeze([3, 7, 10, 14]);
 
 export const EXTRACTION_TARGET_BOUNDS = Object.freeze({
   search: Object.freeze({ min: 10, max: 1000 }),
@@ -57,6 +58,7 @@ export const DEFAULT_WORKSPACE_SETTINGS = Object.freeze({
   watchlist_pins_auto_related_enabled: false,
   watchlist_pins_related_limit: 30,
   execution_mode: 'fleet',
+  default_capsule_mode: 'smart_compound',
   extraction_targets: {
     search: { enabled: true, target_pins: 500 },
     boards: { enabled: true, max_boards: 10, target_pins_per_board: 100 },
@@ -167,54 +169,24 @@ export function normalizeNewbornCadenceDays(raw, fallback = 10, { allowNull = fa
 }
 
 function normalizeDiscreteInt(raw, fallback, allowed, fieldName, { strict = false } = {}) {
-  const parsedFallback = parseStrictFiniteNumber(fallback);
-  const safeFallback = (parsedFallback !== null && Number.isInteger(parsedFallback) && allowed.includes(parsedFallback))
-    ? parsedFallback
-    : allowed[0];
-  if (raw === undefined) return safeFallback;
-  if (raw === null || raw === '' || typeof raw === 'boolean') {
-    if (strict) {
-      throw Object.assign(
-        new Error(`Invalid ${fieldName}. Allowed values: ${allowed.join(', ')}`),
-        { status: 400, statusCode: 400 }
-      );
-    }
-    return safeFallback;
-  }
-  const parsed = parseStrictFiniteNumber(raw);
+  const pf = parseStrictFiniteNumber(fallback);
+  const safeFb = (pf !== null && Number.isInteger(pf) && allowed.includes(pf)) ? pf : allowed[0];
+  if (raw === undefined) return safeFb;
+  const parsed = (raw === null || raw === '' || typeof raw === 'boolean') ? null : parseStrictFiniteNumber(raw);
   if (parsed === null || !Number.isInteger(parsed) || !allowed.includes(parsed)) {
-    if (strict) {
-      throw Object.assign(
-        new Error(`Invalid ${fieldName} '${String(raw)}'. Allowed values: ${allowed.join(', ')}`),
-        { status: 400, statusCode: 400 }
-      );
-    }
-    return safeFallback;
+    if (strict) throw Object.assign(new Error(`Invalid ${fieldName}. Allowed values: ${allowed.join(', ')}`), { status: 400, statusCode: 400 });
+    return safeFb;
   }
   return parsed;
 }
 
 function normalizeBoundedStrictInt(raw, fallback, min, max, fieldName, { strict = false } = {}) {
-  const safeFallback = clampInt(fallback, min, min, max);
-  if (raw === undefined) return safeFallback;
-  if (raw === null || raw === '' || typeof raw === 'boolean') {
-    if (strict) {
-      throw Object.assign(
-        new Error(`Invalid ${fieldName}. Expected integer between ${min} and ${max}.`),
-        { status: 400, statusCode: 400 }
-      );
-    }
-    return safeFallback;
-  }
-  const parsed = parseStrictFiniteNumber(raw);
+  const safeFb = clampInt(fallback, min, min, max);
+  if (raw === undefined) return safeFb;
+  const parsed = (raw === null || raw === '' || typeof raw === 'boolean') ? null : parseStrictFiniteNumber(raw);
   if (parsed === null || !Number.isInteger(parsed) || parsed < min || parsed > max) {
-    if (strict) {
-      throw Object.assign(
-        new Error(`Invalid ${fieldName} '${String(raw)}'. Expected integer between ${min} and ${max}.`),
-        { status: 400, statusCode: 400 }
-      );
-    }
-    return parsed !== null ? Math.min(max, Math.max(min, Math.round(parsed))) : safeFallback;
+    if (strict) throw Object.assign(new Error(`Invalid ${fieldName}. Expected integer between ${min} and ${max}.`), { status: 400, statusCode: 400 });
+    return parsed !== null ? Math.min(max, Math.max(min, Math.round(parsed))) : safeFb;
   }
   return parsed;
 }
@@ -247,38 +219,39 @@ export function normalizeTaxonomyMinAnnotationPins(raw, fallback = 1, opts = {})
   return normalizeDiscreteInt(raw, fallback, VALID_TAXONOMY_MIN_ANNOTATION_PINS, 'taxonomy_min_annotation_pins', opts);
 }
 
-export function normalizeTaxonomyScopeIncludeRelated(raw, fallback = true, { strict = false } = {}) {
-  const safeFallback = typeof fallback === 'boolean' ? fallback : true;
-  if (raw === undefined) return safeFallback;
+function normalizeStrictBool(raw, fallback, fieldName, { strict = false } = {}) {
+  const safeFb = typeof fallback === 'boolean' ? fallback : true;
+  if (raw === undefined) return safeFb;
   if (typeof raw !== 'boolean') {
-    if (strict) {
-      throw Object.assign(
-        new Error('taxonomy_scope_include_related must be a boolean.'),
-        { status: 400, statusCode: 400 }
-      );
-    }
-    return safeFallback;
+    if (strict) throw Object.assign(new Error(`${fieldName} must be a boolean.`), { status: 400, statusCode: 400 });
+    return safeFb;
   }
   return raw;
 }
 
-export function normalizeEmptyAnnotationRetryEnabled(raw, fallback = true, { strict = false } = {}) {
-  const safeFallback = typeof fallback === 'boolean' ? fallback : true;
-  if (raw === undefined) return safeFallback;
-  if (typeof raw !== 'boolean') {
-    if (strict) {
-      throw Object.assign(
-        new Error('empty_annotation_retry_enabled must be a boolean.'),
-        { status: 400, statusCode: 400 }
-      );
-    }
-    return safeFallback;
-  }
-  return raw;
+export function normalizeTaxonomyScopeIncludeRelated(raw, fallback = true, opts = {}) {
+  return normalizeStrictBool(raw, fallback, 'taxonomy_scope_include_related', opts);
+}
+
+export function normalizeEmptyAnnotationRetryEnabled(raw, fallback = true, opts = {}) {
+  return normalizeStrictBool(raw, fallback, 'empty_annotation_retry_enabled', opts);
 }
 
 export function normalizeEmptyAnnotationRetryDays(raw, fallback = 7, opts = {}) {
   return normalizeDiscreteInt(raw, fallback, VALID_EMPTY_ANNOTATION_RETRY_DAYS, 'empty_annotation_retry_days', opts);
+}
+
+export function normalizeDefaultCapsuleMode(raw, fallback = 'smart_compound', { strict = false } = {}) {
+  const safeFb = VALID_DEFAULT_CAPSULE_MODES.includes(String(fallback || '').trim().toLowerCase()) ? String(fallback).trim().toLowerCase() : 'smart_compound';
+  if (raw === undefined) return safeFb;
+  const clean = typeof raw === 'string' ? raw.trim().toLowerCase() : '';
+  if (!clean || !VALID_DEFAULT_CAPSULE_MODES.includes(clean)) {
+    if (strict) {
+      throw Object.assign(new Error(`Invalid default_capsule_mode. Allowed values: ${VALID_DEFAULT_CAPSULE_MODES.join(', ')}`), { status: 400, statusCode: 400 });
+    }
+    return safeFb;
+  }
+  return clean;
 }
 
 /**

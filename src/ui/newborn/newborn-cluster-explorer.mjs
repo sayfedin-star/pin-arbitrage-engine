@@ -179,12 +179,6 @@ export function getNewbornClusterExplorerHtml() {
                             class="px-3 py-1.5 rounded-lg border border-slate-200 dark:border-slate-700 bg-slate-50 dark:bg-slate-800 text-xs font-semibold text-slate-700 dark:text-slate-200 cursor-pointer"
                             x-text="'Retry Failed (' + getClusterFailedVolumeCount() + ')'"></button>
                   </template>
-
-                  <button type="button"
-                          @click="launchClusterHunt()"
-                          :disabled="isLaunchingClusterHunt || selectedClusterKeywords.length === 0"
-                          class="px-3.5 py-1.5 rounded-lg bg-slate-900 text-white hover:bg-slate-800 dark:bg-slate-100 dark:text-slate-900 dark:hover:bg-white disabled:opacity-50 text-xs font-semibold cursor-pointer"
-                          x-text="isLaunchingClusterHunt ? 'Launching...' : ('Hunt Selected (' + selectedClusterKeywords.length + ')')"></button>
                 </div>
               </div>
 

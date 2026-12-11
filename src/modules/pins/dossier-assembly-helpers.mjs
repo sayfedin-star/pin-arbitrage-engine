@@ -196,12 +196,16 @@ export function normalizeCampaignRows(trackedCampaignRows = []) {
       folder_name: row.folder_name ? decodeOptionalText(row.folder_name) : `Campaign #${row.folder_id}`,
       folder_color: row.folder_color || null,
       source_type: (toSafePrimitiveString(row.source_type) || 'manual').trim().toLowerCase(),
+      source_ref: row.source_ref ? toSafePrimitiveString(row.source_ref).trim() : null,
       source_query: seedQuery,
       membership_type: membershipType,
       can_remove: canRemove,
       keyword_count: row.keyword_count != null ? Number(row.keyword_count) : 0,
       best_rank: row.best_rank != null ? Number(row.best_rank) : null,
       seed_query: seedQuery,
+      discovery_surface: row.discovery_surface ? toSafePrimitiveString(row.discovery_surface).trim() : null,
+      parent_seed_pin_id: row.parent_seed_pin_id ? toSafePrimitiveString(row.parent_seed_pin_id).trim() : null,
+      stage: row.stage ? toSafePrimitiveString(row.stage).trim().toLowerCase() : null,
       added_at: repoSafeIsoDate(row.added_at),
       notes: row.notes ? decodeOptionalText(row.notes) : null
     };

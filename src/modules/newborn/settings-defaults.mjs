@@ -284,7 +284,7 @@ export function normalizeNewbornSettings(patch = {}, base = DEFAULT_NEWBORN_SETT
       country,
       default_l1_interest: defaultL1Interest,
       max_board_age_days: clampInt(patchDisc.max_board_age_days, baseDisc.max_board_age_days ?? 90, 1, 365),
-      max_queries_per_run: clampInt(patchDisc.max_queries_per_run, baseDisc.max_queries_per_run ?? 25, 1, 100),
+      max_queries_per_run: clampInt(patchDisc.max_queries_per_run, baseDisc.max_queries_per_run ?? 25, 1, 500),
       guest_only_discovery: cleanBool(patchDisc.guest_only_discovery, cleanBool(baseDisc.guest_only_discovery, false)),
       related_engine_mode: normalizeRelatedPinEngineMode(patchDisc.related_engine_mode ?? patchDisc.engine_mode, baseDisc.related_engine_mode ?? 'seo_pure'),
       ...(Array.isArray(patchDisc.covered_search_queries) ? { covered_search_queries: patchDisc.covered_search_queries } : (Array.isArray(baseDisc.covered_search_queries) ? { covered_search_queries: baseDisc.covered_search_queries } : {})),

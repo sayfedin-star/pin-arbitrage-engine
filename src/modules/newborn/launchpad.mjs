@@ -26,7 +26,8 @@ import { NewbornCookieRouter } from './cookie-router.mjs';
 import {
   resolveIdeaPageIntelligence,
   harvestGrowingTrendsSurface,
-  harvestZeroQueryPopularSurface
+  harvestZeroQueryPopularSurface,
+  mergeOverlappingTrendRows
 } from './surface-trends.mjs';
 import { sanitizeNewbornWireMetadata } from './surface-normalizers-helpers.mjs';
 
@@ -249,7 +250,7 @@ export async function refreshNewbornLaunchpadFeed(sql, options = {}) {
     harvestZeroQueryFn(router, { country: resolvedCountry })
   ]);
 
-  const allTrends = Array.isArray(trendsRes.trends) ? trendsRes.trends : [];
+  const allTrends = mergeOverlappingTrendRows(Array.isArray(trendsRes.trends) ? trendsRes.trends : []);
   const popularTerms = zeroQueryRes.popular_terms || zeroQueryRes.terms || [];
   const ideasForYouTerms = zeroQueryRes.ideas_for_you_terms || [];
   const nowIso = new Date().toISOString();

@@ -11,11 +11,21 @@ import {
   fetchPinFromPinResource,
   fetchPinsBatchFromPidgets
 } from '../core/pinterest/index.mjs';
-import { invalidateFolderCache, invalidateGlobalPulseCache } from '../lib/cache-registry.mjs';
+import { invalidateWorkspaceCaches } from '../lib/cache-registry.mjs';
 import { invalidateKeywordTaxonomyCache } from '../modules/keywords/keyword-taxonomy-service.mjs';
+import { recheckPinAnnotationsZeroCookie } from '../modules/pins/annotations-recheck.mjs';
+import { fetchUniversalPinDossier } from '../modules/pins/dossier-reader.mjs';
+import { assertPinVisibleWithAnchor } from '../modules/workspaces/ownership-sql.mjs';
 import { assertPinSoleOwnerForDestructiveOp } from '../modules/workspaces/pin-admission-sql.mjs';
 import { reapOrphanedCreatorsAfterUnlink } from '../modules/workspaces/entity-lifecycle.mjs';
-import { invalidateWorkspaceEdgeCache } from '../http/security-and-response.mjs';
+import {
+  invalidateWorkspaceEdgeCache,
+  jsonResponse,
+  checkPinterestCircuitBreaker,
+  tripPinterestCircuitBreaker,
+  isValidPinId,
+  redactSecrets
+} from '../http/security-and-response.mjs';
 
 const STRUCTURAL_MERGE_KEYS = [
   'canonical_pin_id',
@@ -38,7 +48,7 @@ const STRUCTURAL_MERGE_KEYS = [
   'created_at'
 ];
 
-export async function invalidatePinMutationCaches(_targetPinId, effectiveWid, extraPrefixes = []) {
+export async function invalidatePinMutationCaches(targetPinId, effectiveWid, extraPrefixes = []) {
   const prefixes = Array.from(new Set([
     'pins',
     'folders',
@@ -51,12 +61,101 @@ export async function invalidatePinMutationCaches(_targetPinId, effectiveWid, ex
     'creators',
     ...(Array.isArray(extraPrefixes) ? extraPrefixes : [])
   ].filter(Boolean)));
-  invalidateFolderCache(null, effectiveWid);
+  invalidateWorkspaceCaches(effectiveWid, targetPinId ? { pinId: String(targetPinId).trim() } : {});
   invalidateKeywordTaxonomyCache(effectiveWid);
-  await Promise.all([
-    Promise.resolve(invalidateWorkspaceEdgeCache(effectiveWid, ...prefixes)).catch(() => {}),
-    invalidateGlobalPulseCache(effectiveWid).catch(() => {})
-  ]);
+  await Promise.resolve(invalidateWorkspaceEdgeCache(effectiveWid, ...prefixes)).catch(() => {});
+}
+
+/**
+ * Shared handler for `POST /api/pins/:pin_id/annotations/recheck` and `POST /api/pins/:pin_id/sync`
+ * (`mode: 'annotations'`). Executes pure zero-cookie `PinResource` (`ZONE_ZERO_COOKIE`, `0` SSR
+ * fallback, `0` writes to `pins_daily_metrics`) and stamps check timestamps ONLY on valid response.
+ */
+export async function executePinAnnotationsRecheckRoute(request, reply) {
+  const { sql, workspaceId, env } = request.paeApi;
+  const pinId = String(request.params?.pin_id || '').trim();
+  const effectiveWid = Number.isInteger(Number(workspaceId)) && Number(workspaceId) > 0 ? Number(workspaceId) : 1;
+  if (!pinId || !isValidPinId(pinId)) {
+    return jsonResponse({
+      success: false,
+      error: 'INVALID_PIN_ID',
+      message: 'Pin ID must be a valid identifier (numeric Snowflake, 10-30 digits)'
+    }, 400, 0);
+  }
+  try {
+    await assertPinVisibleWithAnchor(sql, pinId, effectiveWid);
+  } catch (ownErr) {
+    if (ownErr?.status === 404 || ownErr?.status === 400) {
+      return jsonResponse({
+        success: false,
+        error: ownErr.status === 404 ? 'NOT_FOUND' : 'BAD_REQUEST',
+        message: redactSecrets(ownErr.message)
+      }, ownErr.status, 0);
+    }
+    throw ownErr;
+  }
+  const cb = await checkPinterestCircuitBreaker(env, 'www');
+  if (cb?.active) {
+    if (reply && typeof reply.header === 'function') {
+      reply.header('Retry-After', String(cb.remaining_seconds));
+      reply.header('X-Circuit-Breaker', 'OPEN');
+    }
+    return jsonResponse({
+      success: false,
+      error: 'PINTEREST_RATE_LIMITED',
+      message: `Pinterest rate-limit circuit breaker is active. Operations cooling down for ${cb.remaining_seconds}s.`,
+      retry_after: cb.remaining_seconds,
+      reason: cb.reason,
+      host: cb.host || 'www',
+      pin_id: pinId
+    }, 429, 0);
+  }
+
+  const recheck = await recheckPinAnnotationsZeroCookie({
+    sql,
+    pinId,
+    workspaceId: effectiveWid,
+    ...(typeof env?.FETCH_PIN_RESOURCE === 'function' ? { fetchPinResourceFn: env.FETCH_PIN_RESOURCE } : {})
+  });
+  if (!recheck.ok) {
+    if (recheck.rate_limited || Number(recheck.status) === 429) {
+      const retryAfter = Math.max(1, Number(recheck.retry_after) || 60);
+      await tripPinterestCircuitBreaker(env, `Rate limit in POST /api/pins/${pinId}/annotations/recheck (www)`, retryAfter, 'www').catch(() => {});
+      if (reply && typeof reply.header === 'function') {
+        reply.header('Retry-After', String(retryAfter));
+        reply.header('X-Circuit-Breaker', 'OPEN');
+      }
+      return jsonResponse({
+        success: false,
+        error: 'PINTEREST_RATE_LIMITED',
+        message: redactSecrets(recheck.error || `Pinterest rate-limited annotation re-check for pin ${pinId}.`),
+        retry_after: retryAfter,
+        host: 'www',
+        pin_id: pinId
+      }, 429, 0);
+    }
+    return jsonResponse({
+      success: false,
+      error: 'ANNOTATIONS_RECHECK_FAILED',
+      message: redactSecrets(recheck.error || 'Failed to re-check Vision Tags from PinResource.'),
+      pin_id: pinId
+    }, recheck.status || 502, 0);
+  }
+
+  await invalidatePinMutationCaches(pinId, effectiveWid, ['keywords', 'domains:leaderboard', 'domains:dossier']);
+  const dossier = await fetchUniversalPinDossier({
+    sql,
+    pinId,
+    workspaceId: effectiveWid,
+    bypassCache: true
+  }).catch(() => null);
+
+  return jsonResponse({
+    success: true,
+    mode: 'annotations',
+    ...recheck,
+    ...(dossier?.success ? { dossier } : {})
+  }, 200, 0);
 }
 
 /**

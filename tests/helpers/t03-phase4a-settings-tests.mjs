@@ -184,9 +184,6 @@ export async function runWorkspaceSettingsPersistenceTests() {
     if (q.includes('FROM keyword_folders')) {
       return [{ id: 5, name: 'Recipes', workspace_id: 1, serp_top_n: null, serp_crawl_enabled: true, newborn_crawl_enabled: true, velocity_tracking_enabled: true, pin_graph_rules: {}, metadata: {} }];
     }
-    if (q.includes('FROM workspace_newborn_pins')) {
-      return [{ pin_id: '123456789012', seed_query: 'easy pasta', missing_in_master: false }];
-    }
     if (q.includes('FROM campaign_tracked_pins') && q.includes('GROUP BY source_type')) {
       return [{ source_type: 'search', cnt: 3 }, { source_type: 'newborn', cnt: 2 }];
     }
@@ -210,6 +207,9 @@ export async function runWorkspaceSettingsPersistenceTests() {
         destination_url: 'javascript:alert(1)',
         seed_query: 'easy pasta'
       }];
+    }
+    if (q.includes('FROM workspace_newborn_pins')) {
+      return [{ pin_id: '123456789012', seed_query: 'easy pasta', missing_in_master: false }];
     }
     if (q.includes('FROM keyword_folder_items kfi')) {
       return [{ pin_id: '123456789012' }];

@@ -25,8 +25,6 @@ import { getNewbornKeywordClusterById } from '../modules/newborn/cluster-builder
 
 export const NEWBORN_CRAWLER_PATHS = new Set([
   '/api/newborn/discover',
-  '/api/newborn/snowball',
-  '/api/newborn/auto-run',
   '/api/newborn/candidates/fetch-accounts',
   '/api/newborn/cluster/hunt'
 ]);

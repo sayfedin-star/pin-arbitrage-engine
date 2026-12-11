@@ -6,6 +6,7 @@
 export function getPinDetailsClientActionsMembers() {
   return `        isSyncingRepins: false,
         isEnrichingDomain: false,
+        isRecheckingAnnotations: false,
 
         _applyDossierData(data) {
           this._relatedHydrateSeq = (this._relatedHydrateSeq || 0) + 1;
@@ -373,11 +374,50 @@ export function getPinDetailsClientActionsMembers() {
           }
         },
 
+        async recheckPinAnnotations() {
+          if (this.isRecheckingAnnotations || !this.pinId) return;
+          this.isRecheckingAnnotations = true;
+          try {
+            const fetcher = typeof window !== 'undefined' ? (window.safeApiFetch || fetch) : fetch;
+            const res = await fetcher('/api/pins/' + encodeURIComponent(this.pinId) + '/annotations/recheck', {
+              method: 'POST',
+              headers: { 'Content-Type': 'application/json', Accept: 'application/json' },
+              body: '{}'
+            });
+            const data = await res.json().catch(() => ({}));
+            if (res.ok && data?.success !== false) {
+              this.annotationsIntelData = null;
+              this.annotationsIntelPinId = null;
+              this.annotationsIntelError = '';
+              if (data?.dossier?.success && data.dossier.creative && !this.originKeywordId) {
+                this._applyDossierData(data.dossier);
+              } else {
+                if (this.dossier?.creative) {
+                  if (data.checked_at) this.dossier.creative.deep_dna_checked_at = data.checked_at;
+                  if (Array.isArray(data.visual_annotations) && data.visual_annotations.length > 0) {
+                    this.dossier.creative.visual_annotations = data.visual_annotations;
+                  }
+                }
+                await this.loadDossier(true, true);
+              }
+              const cnt = Number(data?.annotations_count ?? this.activeLiveTags().length ?? 0);
+              this.showToast(cnt > 0 ? ('Found ' + cnt + ' Vision Tags via PinResource.') : 'Stage-1 check completed (0 Vision Tags on Pinterest).');
+            } else if (res.status === 429) {
+              const waitHint = data?.retry_after ? (' Retry in ' + data.retry_after + 's.') : '';
+              this.showToast(data?.message || ('Pinterest rate limit active.' + waitHint), 'error');
+            } else {
+              this.showToast(data?.message || data?.error || ('Annotation re-check failed (HTTP ' + res.status + ')'), 'error');
+            }
+          } catch (err) {
+            this.showToast('Annotation re-check error: ' + err.message, 'error');
+          } finally {
+            this.isRecheckingAnnotations = false;
+          }
+        },
+
         activeLiveTags() {
           const list = this.dossier?.creative?.visual_annotations_detailed;
-          if (Array.isArray(list) && list.length > 0) {
-            return list.filter((t) => t.is_live);
-          }
+          if (Array.isArray(list) && list.length > 0) return list.filter((t) => t.is_live);
           return (this.dossier?.creative?.visual_annotations || []).map((t) => ({
             name: typeof t === 'object' && t !== null ? (t.name || t.tag || t.label || t.term || '') : t,
             is_live: true
@@ -386,11 +426,8 @@ export function getPinDetailsClientActionsMembers() {
 
         async toggleAnnotationsIntel() {
           this.annotationsIntelOpen = !this.annotationsIntelOpen;
-          if (this.annotationsIntelOpen) {
-            const hasCachedForPin = Boolean(this.annotationsIntelData && this.annotationsIntelPinId === this.pinId);
-            if (!hasCachedForPin && !this.annotationsIntelLoading) {
-              await this.loadAnnotationsIntel(false);
-            }
+          if (this.annotationsIntelOpen && !(this.annotationsIntelData && this.annotationsIntelPinId === this.pinId) && !this.annotationsIntelLoading) {
+            await this.loadAnnotationsIntel(false);
           }
         },
 
@@ -408,7 +445,7 @@ export function getPinDetailsClientActionsMembers() {
               signal: (typeof AbortSignal !== 'undefined' && typeof AbortSignal.timeout === 'function') ? AbortSignal.timeout(20000) : undefined
             });
             const data = await res.json().catch(() => ({}));
-            if (res.ok && data && data.success) {
+            if (res.ok && data?.success) {
               this.annotationsIntelData = data;
               this.annotationsIntelPinId = this.pinId;
             } else {
@@ -421,19 +458,12 @@ export function getPinDetailsClientActionsMembers() {
           }
         },
 
-        annotationsIntelRows() {
-          return Array.isArray(this.annotationsIntelData?.annotations) ? this.annotationsIntelData.annotations : [];
-        },
+        annotationsIntelRows() { return Array.isArray(this.annotationsIntelData?.annotations) ? this.annotationsIntelData.annotations : []; },
 
         copyAllAnnotations() {
           const rows = this.annotationsIntelRows();
-          const names = rows.length > 0
-            ? rows.map((r) => r?.annotation).filter(Boolean)
-            : this.activeLiveTags().map((t) => t?.name).filter(Boolean);
-          if (!names.length) {
-            this.showToast('No annotations available to copy', 'error');
-            return;
-          }
+          const names = rows.length > 0 ? rows.map((r) => r?.annotation).filter(Boolean) : this.activeLiveTags().map((t) => t?.name).filter(Boolean);
+          if (!names.length) return this.showToast('No annotations available to copy', 'error');
           this.copyText(names.join('\\n'), names.length + ' Annotations');
         }`;
 }

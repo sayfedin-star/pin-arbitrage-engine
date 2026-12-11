@@ -65,13 +65,16 @@ export function getPinDetailsClientCampaignsMembers() {
         formatCampaignSourceBadge(tc) {
           if (!tc) return 'tracked';
           const src = String(tc.source_type || 'tracked').trim().toLowerCase();
+          const parts = [src];
+          if (tc.discovery_surface) parts.push(String(tc.discovery_surface).trim());
+          if (tc.parent_seed_pin_id) parts.push('seed #' + String(tc.parent_seed_pin_id).slice(-6));
           const kwCount = Number(tc.keyword_count || 0);
           const bestRank = Number(tc.best_rank || 0);
           if (kwCount > 0) {
-            const kwLabel = kwCount + ' ' + (kwCount === 1 ? 'kw' : 'kws');
-            return bestRank > 0 ? (src + ' · ' + kwLabel + ' · #' + bestRank) : (src + ' · ' + kwLabel);
+            parts.push(kwCount + ' ' + (kwCount === 1 ? 'kw' : 'kws'));
+            if (bestRank > 0) parts.push('#' + bestRank);
           }
-          return src;
+          return parts.join(' · ');
         },
 
         formatCampaignSelectOption(folder) {

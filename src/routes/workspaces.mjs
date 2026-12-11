@@ -14,7 +14,7 @@ import {
   invalidateEdgeCache,
   invalidateWorkspaceEdgeCache
 } from '../http/security-and-response.mjs';
-import { invalidateFolderCache, invalidateGlobalPulseCache } from '../lib/cache-registry.mjs';
+import { invalidateFolderCache, invalidateGlobalPulseCache, invalidateWorkspaceCaches } from '../lib/cache-registry.mjs';
 import { normalizePinterestCookie } from '../utils.mjs';
 import {
   defaultLivePinterestCookieProbe,
@@ -30,6 +30,8 @@ import {
   VALID_TAXONOMY_UNMAPPED_RETRY_DAYS,
   VALID_TAXONOMY_MIN_ANNOTATION_PINS,
   VALID_RELATED_PIN_ENGINE_MODES,
+  VALID_DEFAULT_CAPSULE_MODES,
+  VALID_EMPTY_ANNOTATION_RETRY_DAYS,
   parsePositiveWorkspaceId,
   normalizeTaxonomyRefreshDays,
   normalizeTaxonomyAnnotationCooldownDays,
@@ -38,6 +40,9 @@ import {
   normalizeTaxonomyInteractiveSyncLimit,
   normalizeTaxonomyMinAnnotationPins,
   normalizeTaxonomyScopeIncludeRelated,
+  normalizeEmptyAnnotationRetryEnabled,
+  normalizeEmptyAnnotationRetryDays,
+  normalizeDefaultCapsuleMode,
   buildWorkspaceCookieHeader,
   buildRelatedPinsStatus,
   computeWorkspaceZoneRoutingMode,
@@ -72,6 +77,9 @@ function buildWorkspaceSettingsPayload(rawSettings, numericWid) {
     taxonomy_interactive_sync_limit: normalizeTaxonomyInteractiveSyncLimit(rawSettings?.taxonomy_interactive_sync_limit, 5000),
     taxonomy_min_annotation_pins: normalizeTaxonomyMinAnnotationPins(rawSettings?.taxonomy_min_annotation_pins, 1),
     taxonomy_scope_include_related: normalizeTaxonomyScopeIncludeRelated(rawSettings?.taxonomy_scope_include_related, true),
+    empty_annotation_retry_enabled: normalizeEmptyAnnotationRetryEnabled(rawSettings?.empty_annotation_retry_enabled, true),
+    empty_annotation_retry_days: normalizeEmptyAnnotationRetryDays(rawSettings?.empty_annotation_retry_days, 7),
+    default_capsule_mode: normalizeDefaultCapsuleMode(rawSettings?.default_capsule_mode, 'smart_compound'),
     watchlist_daily_metrics_enabled: pickBool('watchlist_daily_metrics_enabled', true),
     watchlist_full_sweep_enabled: pickBool('watchlist_full_sweep_enabled', true),
     watchlist_sweep_interval_days: Number(rawSettings?.watchlist_sweep_interval_days ?? 7),
@@ -99,6 +107,8 @@ function buildWorkspaceSettingsPayload(rawSettings, numericWid) {
     valid_taxonomy_unmapped_retry_days: VALID_TAXONOMY_UNMAPPED_RETRY_DAYS,
     valid_taxonomy_min_annotation_pins: VALID_TAXONOMY_MIN_ANNOTATION_PINS,
     valid_related_pin_engine_modes: VALID_RELATED_PIN_ENGINE_MODES,
+    valid_default_capsule_modes: VALID_DEFAULT_CAPSULE_MODES,
+    valid_empty_annotation_retry_days: VALID_EMPTY_ANNOTATION_RETRY_DAYS,
     settings
   };
 }
@@ -196,6 +206,7 @@ export async function workspacesRoutesPlugin(app) {
       }
     }
     const rawSaved = await updateWorkspaceSettings(sql, workspaceId, body);
+    invalidateWorkspaceCaches(workspaceId);
     await invalidateWorkspaceEdgeCache(workspaceId);
     return jsonResponse(buildWorkspaceSettingsPayload(rawSaved, workspaceId), 200, -1);
   });

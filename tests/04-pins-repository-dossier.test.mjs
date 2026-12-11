@@ -25,6 +25,7 @@ import {
 } from './helpers/t04-dossier-isolation-tests.mjs';
 import { runPinSyncPrimaryResourceTests } from './helpers/t04-pin-sync-primary-tests.mjs';
 import { runPhase4A5PinXssSanitizationTests } from './helpers/t04-phase4a5-xss-tests.mjs';
+import { runWave2BPinDossierAndRelatedTests } from './helpers/t04-wave2b-pin-dossier-tests.mjs';
 
 describe('04. Unified Pin Repository (ingestPinsBatch SSOT)', () => {
   it('filters obfuscated e1_* IDs, dedupes numeric Snowflake pins, enforces symmetric positive save_count/repin_count + GREATEST counters, strips 10 TOAST blob keys, and derives scalar reaction_count', async () => {
@@ -67,5 +68,9 @@ describe('04. Universal Pin Dossier, Workspace Isolation, Shared-Snapshot 409 Gu
 
   it('Phase 4A.5 P2-2: sanitizes javascript:, &#106;avascript:, and control-char schemes across GET /api/pins/:pin_id while preserving valid https://i.pinimg.com and relative /chef/board/ URLs', async () => {
     await runPhase4A5PinXssSanitizationTests();
+  });
+
+  it('Wave 2B: enforces zero-cookie Vision Tags re-check (0 daily_metrics writes), <180 KiB sprite SSR, Pidgets CB hydration, and mutually exclusive Campaign vs Watchlist tracking', async () => {
+    await runWave2BPinDossierAndRelatedTests();
   });
 });

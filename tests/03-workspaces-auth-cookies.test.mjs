@@ -32,6 +32,7 @@ import { runWatchlistSweepModeAndDecodeTests } from './helpers/t03-phase4a-watch
 import {
   runWorkspaceTxAndCacheInvalidationTests
 } from './helpers/t03-phase4a-tx-invalidation-tests.mjs';
+import { runWave2BWatchlistAndSettingsTests } from './helpers/t03-wave2b-watchlist-settings-tests.mjs';
 
 describe('03. Workspace Context, Strict Cookie Vault & Cache Busting', () => {
   it('encrypts saved cookies as enc:v1: and fails closed with 503 when COOKIE_ENCRYPTION_KEY is absent', async () => {
@@ -96,5 +97,9 @@ describe('03. Phase 4A Settings, Watchlist Sweep Modes, Campaign Tracking & Scop
 
   it('wraps createWorkspace & addCampaignPinGraphSeeds in runInTx, supports legacy breakout_max_pin_age_days + fleet fallback, and dispatches GitHub workflow for full_sweep watchlisted creators', async () => {
     await runWorkspaceTxAndCacheInvalidationTests();
+  });
+
+  it('Wave 2B: enforces external FQDN Watchlist admission, workspace-scoped deletes, paused full_sweep manual Sync Now, Settings SSOT defaults, 7-day empty-annotation retry, and router POST forwarding', async () => {
+    await runWave2BWatchlistAndSettingsTests();
   });
 });

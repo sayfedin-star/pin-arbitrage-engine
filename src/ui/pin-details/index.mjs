@@ -37,69 +37,58 @@ ${renderClientJsScriptTag('pin-details')}
 function getPinDetailsStyles() {
   return `
   <style>
-    :root {
-      --canvas-bg: #F8FAFC;
-      --surface-card: #FFFFFF;
-      --surface-secondary: #F1F5F9;
-      --surface-hover: #E2E8F0;
-      --surface-highlight: #E2E8F0;
-      --border-subtle: #E2E8F0;
-      --border-divider: #F1F5F9;
-      --text-primary: #0F172A;
-      --text-secondary: #475569;
-      --text-muted: #94A3B8;
-      --signal-emerald: #047857;
-      --card-shadow: 0 1px 2px 0 rgba(15, 23, 42, 0.04);
-      color-scheme: light;
-    }
-
-    .dark {
-      --canvas-bg: #020617;
-      --surface-card: #0F172A;
-      --surface-secondary: #1E293B;
-      --surface-hover: #334155;
-      --surface-highlight: #334155;
-      --border-subtle: #1E293B;
-      --border-divider: #1E293B;
-      --text-primary: #F8FAFC;
-      --text-secondary: #94A3B8;
-      --text-muted: #64748B;
-      --signal-emerald: #34D399;
-      --card-shadow: 0 1px 2px 0 rgba(2, 6, 23, 0.45);
-      color-scheme: dark;
-    }
-
-    select, input {
-      color: var(--text-primary);
-    }
-
-    svg line.grid-line {
-      stroke: var(--border-subtle);
-    }
-
-    .chip-rose {
-      background-color: #FFF1F2;
-      border-color: #FECDD3;
-    }
-
-    .dark .chip-rose {
-      background-color: rgba(76, 5, 25, 0.55);
-      border-color: rgba(136, 19, 55, 0.75);
-    }
-
-    .chip-rose-link:hover {
-      background-color: #FFE4E6;
-    }
-
-    .dark .chip-rose-link:hover {
-      background-color: rgba(136, 19, 55, 0.45);
-    }
+    :root{--canvas-bg:#F8FAFC;--surface-card:#FFFFFF;--surface-secondary:#F1F5F9;--surface-hover:#E2E8F0;--surface-highlight:#E2E8F0;--border-subtle:#E2E8F0;--border-divider:#F1F5F9;--text-primary:#0F172A;--text-secondary:#475569;--text-muted:#94A3B8;--signal-emerald:#047857;--card-shadow:0 1px 2px 0 rgba(15,23,42,.04);color-scheme:light}
+    .dark{--canvas-bg:#020617;--surface-card:#0F172A;--surface-secondary:#1E293B;--surface-hover:#334155;--surface-highlight:#334155;--border-subtle:#1E293B;--border-divider:#1E293B;--text-primary:#F8FAFC;--text-secondary:#94A3B8;--text-muted:#64748B;--signal-emerald:#34D399;--card-shadow:0 1px 2px 0 rgba(2,6,23,.45);color-scheme:dark}
+    select,input{color:var(--text-primary)}
+    svg line.grid-line{stroke:var(--border-subtle)}
+    .chip-rose{background-color:#FFF1F2;border-color:#FECDD3}
+    .dark .chip-rose{background-color:rgba(76,5,25,.55);border-color:rgba(136,19,55,.75)}
+    .chip-rose-link:hover{background-color:#FFE4E6}
+    .dark .chip-rose-link:hover{background-color:rgba(136,19,55,.45)}
+    .pd-ic{fill:none;stroke:currentColor;stroke-width:2;stroke-linecap:round;stroke-linejoin:round}
+    .pd-f:focus-visible{outline:none;box-shadow:0 0 0 2px #64748b}
+    .pd-chip{padding:.25rem .5rem;border-radius:.5rem;font-size:11px;font-family:ui-monospace,SFMono-Regular,Menlo,monospace;font-variant-numeric:tabular-nums;border:1px solid var(--border-subtle);background:var(--surface-card);color:var(--text-secondary);cursor:pointer;transition:background .15s,color .15s,border-color .15s}
+    .pd-chip:hover{background:var(--surface-secondary)}
+    .pd-chip-on{background:#0f172a;color:#fff;border-color:#0f172a;font-weight:600}
+    .dark .pd-chip-on{background:#f1f5f9;color:#0f172a;border-color:#f1f5f9}
+    .pd-tab{padding:.5rem .875rem;border-radius:.5rem;font-size:.75rem;font-weight:600;display:inline-flex;align-items:center;gap:.375rem;cursor:pointer;flex-shrink:0;border:1px solid transparent;transition:all .15s}
+    .pd-tab-on{background:#fff;color:#0f172a;border-color:rgba(226,232,240,.8);box-shadow:0 1px 2px rgba(15,23,42,.05)}
+    .dark .pd-tab-on{background:#1e293b;color:#f1f5f9;border-color:#334155}
+    .pd-tab-off{color:#475569}.pd-tab-off:hover{color:#0f172a}
+    .dark .pd-tab-off{color:#94a3b8}.dark .pd-tab-off:hover{color:#e2e8f0}
+    @media (prefers-reduced-motion:reduce){.pd-ic,.pd-chip,.pd-tab{transition:none}}
   </style>
   `;
 }
 
+function getPinDetailsSvgSpriteHtml() {
+  return `<svg class="hidden" aria-hidden="true"><defs>
+    <symbol id="pd-arrow-left" viewBox="0 0 24 24"><path d="m12 19-7-7 7-7"/><path d="M19 12H5"/></symbol>
+    <symbol id="pd-spin" viewBox="0 0 24 24"><path d="M21 12a9 9 0 1 1-6.219-8.56"/></symbol>
+    <symbol id="pd-shield" viewBox="0 0 24 24"><path d="M12 22s8-4 8-10V5l-8-3-8 3v7c0 6 8 10 8 10z"/><path d="m9 12 2 2 4-4"/></symbol>
+    <symbol id="pd-repeat" viewBox="0 0 24 24"><path d="m17 2 4 4-4 4"/><path d="M3 11v-1a4 4 0 0 1 4-4h14"/><path d="m7 22-4-4 4-4"/><path d="M21 13v1a4 4 0 0 1-4 4H3"/></symbol>
+    <symbol id="pd-link" viewBox="0 0 24 24"><path d="M10 13a5 5 0 0 0 7.54.54l3-3a5 5 0 0 0-7.07-7.07l-1.72 1.71"/><path d="M14 11a5 5 0 0 0-7.54-.54l-3 3a5 5 0 0 0 7.07 7.07l1.71-1.71"/></symbol>
+    <symbol id="pd-unlink" viewBox="0 0 24 24"><path d="M18.84 12.25 20.56 10.53a5 5 0 0 0-7.07-7.07l-1.72 1.71"/><path d="M5.17 11.75 3.45 13.47a5 5 0 0 0 7.07 7.07l1.71-1.71"/><line x1="2" y1="2" x2="22" y2="22"/></symbol>
+    <symbol id="pd-globe" viewBox="0 0 24 24"><circle cx="12" cy="12" r="10"/><path d="M12 2a14.5 14.5 0 0 0 0 20 14.5 14.5 0 0 0 0-20"/><path d="M2 12h20"/></symbol>
+    <symbol id="pd-ban" viewBox="0 0 24 24"><circle cx="12" cy="12" r="10"/><line x1="4.93" y1="4.93" x2="19.07" y2="19.07"/></symbol>
+    <symbol id="pd-chev-r" viewBox="0 0 24 24"><path d="m9 18 6-6-6-6"/></symbol>
+    <symbol id="pd-chev-d" viewBox="0 0 24 24"><path d="m6 9 6 6 6-6"/></symbol>
+    <symbol id="pd-ext" viewBox="0 0 24 24"><path d="M7 17 17 7"/><path d="M7 7h10v10"/></symbol>
+    <symbol id="pd-chart" viewBox="0 0 24 24"><path d="M3 3v18h18"/><path d="m19 9-5 5-4-4-3 3"/></symbol>
+    <symbol id="pd-copy" viewBox="0 0 24 24"><rect width="14" height="14" x="8" y="8" rx="2" ry="2"/><path d="M4 16c-1.1 0-2-.9-2-2V4c0-1.1.9-2 2-2h10c1.1 0 2 .9 2 2"/></symbol>
+    <symbol id="pd-check" viewBox="0 0 24 24"><path d="M20 6 9 17l-5-5"/></symbol>
+    <symbol id="pd-bookmark" viewBox="0 0 24 24"><path d="m19 21-7-4-7 4V5a2 2 0 0 1 2-2h10a2 2 0 0 1 2 2v16z"/></symbol>
+    <symbol id="pd-trash" viewBox="0 0 24 24"><path d="M3 6h18"/><path d="M19 6v14c0 1-1 2-2 2H7c-1 0-2-1-2-2V6"/><path d="M8 6V4c0-1 1-2 2-2h4c1 0 2 1 2 2v2"/></symbol>
+    <symbol id="pd-folder" viewBox="0 0 24 24"><path d="M20 20a2 2 0 0 0 2-2V8a2 2 0 0 0-2-2h-7.9a2 2 0 0 1-1.69-.9L9.6 3.9A2 2 0 0 0 7.93 3H4a2 2 0 0 0-2 2v13a2 2 0 0 0 2 2Z"/></symbol>
+    <symbol id="pd-x" viewBox="0 0 24 24"><path d="M18 6 6 18"/><path d="m6 6 12 12"/></symbol>
+    <symbol id="pd-plus" viewBox="0 0 24 24"><path d="M5 12h14"/><path d="M12 5v14"/></symbol>
+    <symbol id="pd-grid" viewBox="0 0 24 24"><rect width="7" height="7" x="3" y="3" rx="1"/><rect width="7" height="7" x="14" y="3" rx="1"/><rect width="7" height="7" x="14" y="14" rx="1"/><rect width="7" height="7" x="3" y="14" rx="1"/></symbol>
+    <symbol id="pd-refresh" viewBox="0 0 24 24"><path d="M21 12a9 9 0 1 1-9-9c2.52 0 4.93 1 6.74 2.74L21 8"/><path d="M21 3v5h-5"/></symbol>
+  </defs></svg>`;
+}
+
 function getPinDetailsBodyHtml(safePinId) {
-  const headerBtnCls = 'inline-flex h-9 items-center gap-1.5 px-3 rounded-xl border border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-900 hover:bg-slate-100 dark:hover:bg-slate-800 text-xs font-semibold text-slate-700 dark:text-slate-200 transition shadow-2xs shrink-0 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-slate-500';
+  const headerBtnCls = 'inline-flex h-9 items-center gap-1.5 px-3 rounded-xl border border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-900 hover:bg-slate-100 dark:hover:bg-slate-800 text-xs font-semibold text-slate-700 dark:text-slate-200 transition shadow-2xs shrink-0 pd-f';
 
   const customHeaderLeftHtml = `
       <a
@@ -107,7 +96,7 @@ function getPinDetailsBodyHtml(safePinId) {
         class="${headerBtnCls}"
         :title="getBackButtonTitle()"
       >
-        <svg class="w-3.5 h-3.5 text-slate-400 shrink-0" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="m12 19-7-7 7-7"/><path d="M19 12H5"/></svg>
+        <svg class="w-3.5 h-3.5 text-slate-400 shrink-0 pd-ic" aria-hidden="true"><use href="#pd-arrow-left"/></svg>
         <span class="truncate max-w-[120px] sm:max-w-[160px]" x-text="getBackButtonLabel()">Back</span>
       </a>
 
@@ -188,7 +177,7 @@ function getPinDetailsBodyHtml(safePinId) {
             <template x-if="originKeyword">
               <span class="flex items-center gap-1.5 truncate">
                 <span class="text-slate-400 dark:text-slate-600">/</span>
-                <span class="text-slate-900 dark:text-slate-100 font-medium truncate" x-text="decodeText(originKeyword)"></span>
+                <a :href="buildKeywordHref(originKeyword)" class="text-slate-900 dark:text-slate-100 hover:underline font-medium truncate" x-text="decodeText(originKeyword)"></a>
               </span>
             </template>
           </div>
@@ -201,13 +190,14 @@ function getPinDetailsBodyHtml(safePinId) {
       <!-- Silent Refresh Pill -->
       <template x-if="isSilentRefreshing">
         <div class="inline-flex h-9 items-center gap-1.5 px-3 rounded-xl text-[11px] text-slate-600 dark:text-slate-300 bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 shadow-2xs">
-          <svg class="w-3.5 h-3.5 animate-spin text-slate-500" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M21 12a9 9 0 1 1-6.219-8.56"/></svg>
+          <svg class="w-3.5 h-3.5 animate-spin text-slate-500 pd-ic" aria-hidden="true"><use href="#pd-spin"/></svg>
           <span class="hidden sm:inline">Refreshing...</span>
         </div>
       </template>`;
 
   return `
 <body x-cloak class="bg-slate-50 text-slate-900 dark:bg-slate-950 dark:text-slate-100 min-h-screen antialiased flex flex-col font-sans transition-colors duration-150" x-data="pinDetailApp('${safePinId}')">
+  ${getPinDetailsSvgSpriteHtml()}
 
   ${renderAppSidebar({
     activeNav: 'keywords',
@@ -261,7 +251,7 @@ function getPinDetailsBodyHtml(safePinId) {
       <div class="flex-1 min-w-0 space-y-6">
         ${getPinDetailsOverviewHtml()}
 
-        <!-- 4-Tab Segmented Navigation Bar (DESIGN.md) -->
+        <!-- 4-Tab Segmented Navigation Bar -->
         <div class="space-y-4">
           <div class="flex items-center justify-between gap-2 overflow-x-auto pb-1">
             <div
@@ -269,70 +259,19 @@ function getPinDetailsBodyHtml(safePinId) {
               role="tablist"
               aria-label="Pin telemetry sections"
             >
-              <button
-                type="button"
-                id="pin-tab-intelligence"
-                role="tab"
-                aria-controls="pin-panel-intelligence"
-                :aria-selected="activeTab === 'intelligence' ? 'true' : 'false'"
-                :tabindex="activeTab === 'intelligence' ? 0 : -1"
-                @click="activeTab = 'intelligence'"
-                @keydown="onTabKeydown($event, 0)"
-                class="px-3.5 py-2 rounded-lg text-xs font-semibold transition flex items-center gap-1.5 cursor-pointer shrink-0 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-slate-500"
-                :class="activeTab === 'intelligence' ? 'bg-white dark:bg-slate-800 text-slate-900 dark:text-slate-100 shadow-2xs border border-slate-200/80 dark:border-slate-700' : 'text-slate-600 hover:text-slate-900 dark:text-slate-400 dark:hover:text-slate-200 border border-transparent'"
-              >
-                <i data-lucide="sparkles" class="w-3.5 h-3.5" aria-hidden="true"></i>
-                <span>Intelligence</span>
+              <button type="button" id="pin-tab-intelligence" role="tab" aria-controls="pin-panel-intelligence" :aria-selected="activeTab === 'intelligence' ? 'true' : 'false'" :tabindex="activeTab === 'intelligence' ? 0 : -1" @click="activeTab = 'intelligence'" @keydown="onTabKeydown($event, 0)" class="pd-tab pd-f" :class="activeTab === 'intelligence' ? 'pd-tab-on' : 'pd-tab-off'">
+                <i data-lucide="sparkles" class="w-3.5 h-3.5" aria-hidden="true"></i><span>Intelligence</span>
               </button>
-
-              <button
-                type="button"
-                id="pin-tab-ledger"
-                role="tab"
-                aria-controls="pin-panel-ledger"
-                :aria-selected="activeTab === 'ledger' ? 'true' : 'false'"
-                :tabindex="activeTab === 'ledger' ? 0 : -1"
-                @click="activeTab = 'ledger'"
-                @keydown="onTabKeydown($event, 1)"
-                class="px-3.5 py-2 rounded-lg text-xs font-semibold transition flex items-center gap-1.5 cursor-pointer shrink-0 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-slate-500"
-                :class="activeTab === 'ledger' ? 'bg-white dark:bg-slate-800 text-slate-900 dark:text-slate-100 shadow-2xs border border-slate-200/80 dark:border-slate-700' : 'text-slate-600 hover:text-slate-900 dark:text-slate-400 dark:hover:text-slate-200 border border-transparent'"
-              >
-                <i data-lucide="history" class="w-3.5 h-3.5" aria-hidden="true"></i>
-                <span>Snapshot Log</span>
+              <button type="button" id="pin-tab-ledger" role="tab" aria-controls="pin-panel-ledger" :aria-selected="activeTab === 'ledger' ? 'true' : 'false'" :tabindex="activeTab === 'ledger' ? 0 : -1" @click="activeTab = 'ledger'" @keydown="onTabKeydown($event, 1)" class="pd-tab pd-f" :class="activeTab === 'ledger' ? 'pd-tab-on' : 'pd-tab-off'">
+                <i data-lucide="history" class="w-3.5 h-3.5" aria-hidden="true"></i><span>Snapshot Log</span>
                 <span class="px-1.5 py-0.5 rounded-md font-mono tabular-nums text-[10px] font-semibold" :class="activeTab === 'ledger' ? 'bg-slate-900 text-white dark:bg-slate-100 dark:text-slate-900' : 'bg-slate-200/80 text-slate-700 dark:bg-slate-800 dark:text-slate-300'" x-text="filteredDays().length"></span>
               </button>
-
-              <button
-                type="button"
-                id="pin-tab-rankings"
-                role="tab"
-                aria-controls="pin-panel-rankings"
-                :aria-selected="activeTab === 'rankings' ? 'true' : 'false'"
-                :tabindex="activeTab === 'rankings' ? 0 : -1"
-                @click="activeTab = 'rankings'"
-                @keydown="onTabKeydown($event, 2)"
-                class="px-3.5 py-2 rounded-lg text-xs font-semibold transition flex items-center gap-1.5 cursor-pointer shrink-0 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-slate-500"
-                :class="activeTab === 'rankings' ? 'bg-white dark:bg-slate-800 text-slate-900 dark:text-slate-100 shadow-2xs border border-slate-200/80 dark:border-slate-700' : 'text-slate-600 hover:text-slate-900 dark:text-slate-400 dark:hover:text-slate-200 border border-transparent'"
-              >
-                <i data-lucide="search" class="w-3.5 h-3.5" aria-hidden="true"></i>
-                <span>SERP Rankings</span>
+              <button type="button" id="pin-tab-rankings" role="tab" aria-controls="pin-panel-rankings" :aria-selected="activeTab === 'rankings' ? 'true' : 'false'" :tabindex="activeTab === 'rankings' ? 0 : -1" @click="activeTab = 'rankings'" @keydown="onTabKeydown($event, 2)" class="pd-tab pd-f" :class="activeTab === 'rankings' ? 'pd-tab-on' : 'pd-tab-off'">
+                <i data-lucide="search" class="w-3.5 h-3.5" aria-hidden="true"></i><span>SERP Rankings</span>
                 <span class="px-1.5 py-0.5 rounded-md font-mono tabular-nums text-[10px] font-semibold" :class="activeTab === 'rankings' ? 'bg-slate-900 text-white dark:bg-slate-100 dark:text-slate-900' : 'bg-slate-200/80 text-slate-700 dark:bg-slate-800 dark:text-slate-300'" x-text="dossier?.dual_serp?.ranking_keywords?.length || 0"></span>
               </button>
-
-              <button
-                type="button"
-                id="pin-tab-related"
-                role="tab"
-                aria-controls="pin-panel-related"
-                :aria-selected="activeTab === 'related' ? 'true' : 'false'"
-                :tabindex="activeTab === 'related' ? 0 : -1"
-                @click="activeTab = 'related'"
-                @keydown="onTabKeydown($event, 3)"
-                class="px-3.5 py-2 rounded-lg text-xs font-semibold transition flex items-center gap-1.5 cursor-pointer shrink-0 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-slate-500"
-                :class="activeTab === 'related' ? 'bg-white dark:bg-slate-800 text-slate-900 dark:text-slate-100 shadow-2xs border border-slate-200/80 dark:border-slate-700' : 'text-slate-600 hover:text-slate-900 dark:text-slate-400 dark:hover:text-slate-200 border border-transparent'"
-              >
-                <i data-lucide="git-branch" class="w-3.5 h-3.5" aria-hidden="true"></i>
-                <span>Related Pins</span>
+              <button type="button" id="pin-tab-related" role="tab" aria-controls="pin-panel-related" :aria-selected="activeTab === 'related' ? 'true' : 'false'" :tabindex="activeTab === 'related' ? 0 : -1" @click="activeTab = 'related'" @keydown="onTabKeydown($event, 3)" class="pd-tab pd-f" :class="activeTab === 'related' ? 'pd-tab-on' : 'pd-tab-off'">
+                <i data-lucide="git-branch" class="w-3.5 h-3.5" aria-hidden="true"></i><span>Related Pins</span>
                 <span class="px-1.5 py-0.5 rounded-md font-mono tabular-nums text-[10px] font-semibold" :class="activeTab === 'related' ? 'bg-slate-900 text-white dark:bg-slate-100 dark:text-slate-900' : 'bg-slate-200/80 text-slate-700 dark:bg-slate-800 dark:text-slate-300'" x-text="dossier?.related_pins?.total_related_pins || 0"></span>
               </button>
             </div>
