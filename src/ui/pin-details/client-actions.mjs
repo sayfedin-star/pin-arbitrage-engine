@@ -126,50 +126,6 @@ export function getPinDetailsClientActionsMembers() {
           }
         },
 
-        async hydrateRemainingRelatedPins(expectedPinId = null) {
-          const targetPinId = expectedPinId || this.pinId;
-          const rel = this.dossier?.related_pins;
-          const total = Number(rel?.total_related_pins || 0);
-          const existing = Array.isArray(rel?.nodes) ? rel.nodes : [];
-          if (!targetPinId || existing.length >= total) return;
-          const fetcher = typeof window !== 'undefined' ? (window.safeApiFetch || fetch) : fetch;
-          if (!fetcher) return;
-          this._relatedHydrateSeq = (this._relatedHydrateSeq || 0) + 1;
-          const seq = this._relatedHydrateSeq;
-          const seenIds = new Set(existing.map((n) => String(n?.pin_id || n?.candidate_pin_id || '')).filter(Boolean));
-          let offset = existing.length;
-          for (let page = 0; page < 10 && offset < total; page++) {
-            try {
-              const res = await fetcher('/api/pins/' + encodeURIComponent(targetPinId) + '/related-pins?limit=500&offset=' + offset);
-              if (seq !== this._relatedHydrateSeq || targetPinId !== this.pinId || !this.dossier?.related_pins) return;
-              if (!res || !res.ok) break;
-              const pageData = await res.json().catch(() => null);
-              if (seq !== this._relatedHydrateSeq || targetPinId !== this.pinId || !this.dossier?.related_pins) return;
-              if (pageData?.summary && typeof pageData.summary === 'object') {
-                this.dossier.related_pins.summary = pageData.summary;
-              }
-              const batch = Array.isArray(pageData?.nodes)
-                ? pageData.nodes
-                : (Array.isArray(pageData?.related_pins) ? pageData.related_pins : []);
-              if (batch.length === 0) break;
-              const added = [];
-              for (const n of batch) {
-                const pid = String(n?.pin_id || n?.candidate_pin_id || '').trim();
-                if (!pid || seenIds.has(pid)) continue;
-                seenIds.add(pid);
-                added.push(n);
-              }
-              if (added.length > 0) {
-                this.dossier.related_pins.nodes = [...(this.dossier.related_pins.nodes || []), ...added];
-              }
-              offset += batch.length;
-              if (batch.length < 500) break;
-            } catch (_) {
-              break;
-            }
-          }
-        },
-
         async hydrateUrlGlobalSaves(url, expectedPinId = null) {
           if (!url) return;
           const targetPinId = expectedPinId || this.pinId;
@@ -269,50 +225,6 @@ export function getPinDetailsClientActionsMembers() {
           return this.triggerRefreshRepins();
         },
 
-        async trackRelatedPin(node) {
-          const cid = String(node?.pin_id || node?.candidate_pin_id || '').trim();
-          if (!cid || !this.pinId || this.trackingRelatedPinIds[cid]) return;
-          this.trackingRelatedPinIds = { ...this.trackingRelatedPinIds, [cid]: true };
-          try {
-            const fetcher = typeof window !== 'undefined' ? (window.safeApiFetch || fetch) : fetch;
-            const reqPayload = typeof this._buildRelatedTrackPayload === 'function'
-              ? this._buildRelatedTrackPayload({ candidate_pin_id: cid })
-              : { candidate_pin_id: cid };
-            const res = await fetcher('/api/pins/' + encodeURIComponent(this.pinId) + '/related-pins/track', {
-              method: 'POST',
-              headers: { 'Content-Type': 'application/json', Accept: 'application/json' },
-              body: JSON.stringify(reqPayload)
-            });
-            const data = await res.json().catch(() => ({}));
-            if (res.ok && data?.success !== false) {
-              if (typeof this._applyRelatedTrackResultToNode === 'function') {
-                this._applyRelatedTrackResultToNode(node, data);
-              } else {
-                node.is_tracked = true;
-                node.has_dossier = true;
-                node.is_watchlisted = true;
-              }
-              if (this.dossier?.related_pins?.summary && typeof this.dossier.related_pins.summary === 'object') {
-                const allNodes = typeof this.getAllRelatedNodes === 'function' ? this.getAllRelatedNodes() : [];
-                this.dossier.related_pins.summary.tracked_count = allNodes.filter((n) => this.isRelatedNodeTracked(n)).length;
-              }
-              if (Array.isArray(this.relatedSelectedIds) && this.relatedSelectedIds.includes(cid)) {
-                this.relatedSelectedIds = this.relatedSelectedIds.filter((id) => id !== cid);
-              }
-              const destMsg = data?.folder_name ? (' tracked in ' + data.folder_name + '.') : ' tracked & added to Watchlist.';
-              this.showToast('Pin #' + cid + destMsg);
-            } else {
-              this.showToast(data?.message || data?.error || ('Could not track pin #' + cid), 'error');
-            }
-          } catch (err) {
-            this.showToast('Track error: ' + err.message, 'error');
-          } finally {
-            const next = { ...this.trackingRelatedPinIds };
-            delete next[cid];
-            this.trackingRelatedPinIds = next;
-          }
-        },
-
         async enrichPinDomain(force = false) {
           const domain = this.getPinDomain();
           if (!domain || this.isEnrichingDomain) return;
@@ -338,39 +250,6 @@ export function getPinDetailsClientActionsMembers() {
             this.showToast('Domain enrichment error: ' + err.message, 'error');
           } finally {
             this.isEnrichingDomain = false;
-          }
-        },
-
-        async launchRelatedFleet() {
-          if (this.isLaunchingRelatedFleet || !this.pinId) return;
-          this.isLaunchingRelatedFleet = true;
-          try {
-            const fetcher = typeof window !== 'undefined' ? (window.safeApiFetch || fetch) : fetch;
-            const payload = {};
-            const defaultFolderId = this.originFolderId || this.uniqueTrackedCampaigns?.[0]?.folder_id || null;
-            if (defaultFolderId) payload.folder_id = Number(defaultFolderId);
-            const res = await fetcher('/api/pins/' + encodeURIComponent(this.pinId) + '/related-pins/crawl', {
-              method: 'POST',
-              headers: { 'Content-Type': 'application/json', Accept: 'application/json' },
-              body: JSON.stringify(payload)
-            });
-            const data = await res.json().catch(() => ({}));
-            const errCode = String(data?.error || data?.code || '').toUpperCase();
-            if (res.status === 202 || (res.ok && data?.success !== false)) {
-              const runLabel = data?.run?.id ? (' (Run #' + data.run.id + ')') : '';
-              this.showToast('Related pin crawl dispatched for #' + this.pinId + runLabel + '.');
-              await this.loadDossier(true, true);
-            } else if (res.status === 503 && errCode.includes('TOKEN_MISSING')) {
-              this.showToast('Fleet dispatch is unavailable because workflow authentication is not configured on this server.', 'error');
-            } else if (res.status === 503) {
-              this.showToast(data?.message || 'Fleet dispatch service is temporarily unavailable.', 'error');
-            } else {
-              this.showToast(data?.message || data?.error || ('Failed to launch related fleet (HTTP ' + res.status + ')'), 'error');
-            }
-          } catch (err) {
-            this.showToast('Fleet launch error: ' + err.message, 'error');
-          } finally {
-            this.isLaunchingRelatedFleet = false;
           }
         },
 
