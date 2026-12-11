@@ -24,6 +24,7 @@ import {
   executePostCrawlFanout, schedulePostCrawlFanout, _resetFanoutBurstWindowForTest
 } from '../src/modules/fanout/post-crawl-fanout.mjs';
 import { probeCreatorsDue, probeDomainsDue, probeTaxonomyDue } from '../src/modules/fanout/fanout-due-probes.mjs';
+import { isTaxonomyCandidateDue } from '../src/modules/fanout/taxonomy-due-policy.mjs';
 import { TEST_API_KEY, TEST_SHIELD_PIN, createMockSql, makeTestApp, loginTestSession, withMockedGlobalFetch } from './helpers/mock-harness.mjs';
 
 describe('57. V6 Phase 1 Wave 1.0 & Wave 1.2 Shared Contracts', () => {
@@ -353,9 +354,37 @@ describe('57. V6 Phase 1 Wave 1.0 & Wave 1.2 Shared Contracts', () => {
     await probeDomainsDue(probeSql, { workspaceId: 1 });
     await probeTaxonomyDue(probeSql, { workspaceId: 1 });
     assert.equal(probeSql.calls[0].sql.includes('candidate_graph_nodes'), false, 'Prong 1 probe must exclude candidate_graph_nodes');
+    assert.match(probeSql.calls[0].sql, /profile_metrics_attempted_at[\s\S]*60 minutes[\s\S]*make_interval\(hours/i);
+    assert.equal(probeSql.calls[0].sql.includes("INTERVAL '6 hours'"), false, 'Prong 1 probe must not use mismatched 6h window');
     assert.match(probeSql.calls[1].sql, /whois_checked_at[\s\S]*60 minutes[\s\S]*ads_checked_at[\s\S]*60 minutes/i);
-    assert.match(probeSql.calls[2].sql, /INTERVAL '30 days'[\s\S]*INTERVAL '7 days'/i);
-    assert.match(probeSql.calls[3].sql, /INTERVAL '30 days'[\s\S]*INTERVAL '60 days'/i);
+    assert.equal(probeSql.calls[1].sql.includes("INTERVAL '7 days'"), false, 'Prong 2 probe must use 14d retryFailedDays parity');
+    assert.equal(probeSql.calls[1].values.includes(14), true, 'Prong 2 probe must bind retryFailedDays=14');
+    const taxSqlCalls = probeSql.calls.slice(2).map((c) => c.sql).join('\n');
+    assert.match(taxSqlCalls, /77760\.0[\s\S]*HAVING COUNT\(DISTINCT pin_id\)/i);
+
+    const manualTaxSql = createMockSql((q) => (
+      /FROM workspace_settings/i.test(q) ? [{ ws_targets: { taxonomy_refresh_days: 0 } }] : []
+    ));
+    const manualRes = await probeTaxonomyDue(manualTaxSql, { workspaceId: 1 });
+    assert.deepEqual([manualRes.has_due, manualRes.reason], [false, 'manual_policy']);
+
+    let hiJitterSlug = '';
+    for (let i = 0; i < 200; i += 1) {
+      const s = `jitter-probe-${i}`;
+      const age62d = new Date(Date.now() - (62 * 86_400_000)).toISOString();
+      if (!isTaxonomyCandidateDue({ updatedAt: age62d, mapped: true, slug: s, refreshDays: 60, unmappedRetryDays: 30, applyJitter: true })) {
+        hiJitterSlug = s;
+        break;
+      }
+    }
+    assert.ok(hiJitterSlug, 'Must find a slug with deterministic jitterFactor > 1.033');
+    const jitterTaxSql = createMockSql((q) => {
+      if (/FROM workspace_settings/i.test(q)) return [{ ws_targets: { taxonomy_refresh_days: 7, taxonomy_annotation_cooldown_days: 60 } }];
+      if (/FROM keyword_folders/i.test(q)) return [];
+      if (/pae_extract_annotation_tags/i.test(q)) return [{ scope_key: 0, slug: hiJitterSlug, updated_at: new Date(Date.now() - (62 * 86_400_000)).toISOString(), is_mapped: true }];
+      return [];
+    });
+    assert.deepEqual(await probeTaxonomyDue(jitterTaxSql, { workspaceId: 1 }), { due: 0, has_due: false, reason: 'fresh' });
 
     let fakeNow = 1_700_000_000_000;
     const dispatched = [];

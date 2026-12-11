@@ -259,7 +259,7 @@ export function getDashboardClientWatchlistMembers() {
                   watchlist_is_paused: nextPaused
                 });
                 await this._syncActiveCreatorAfterWatchlistChange(clean, {
-                  hasFullSweep: nextMode === 'full_sweep',
+                  hasFullSweep: nextMode === 'full_sweep' || Boolean(this.activeCreatorDetail?.campaign_full_sweep === true),
                   watchlistMode: nextMode
                 });
                 this.showToast('Added @' + clean + ' to Watchlist.', 'success');
@@ -297,23 +297,26 @@ export function getDashboardClientWatchlistMembers() {
             }
             const data = await res.json().catch(() => ({}));
             if (res.ok && data.success) {
+              const nextMode = data.item?.sweep_mode || sweepMode;
               const isPaused = Boolean(data.item?.is_paused);
+              const effectiveFullSweep = nextMode === 'full_sweep' || Boolean(this.activeCreatorDetail?.campaign_full_sweep === true);
               this.watchlistedCreators = {
                 ...this.watchlistedCreators,
-                [clean]: { id: data.item?.id || existing?.id || null, sweep_mode: sweepMode, is_paused: isPaused }
+                [clean]: { id: data.item?.id || existing?.id || null, sweep_mode: nextMode, is_paused: isPaused }
               };
               this._patchCompetitorWatchlistRow(clean, {
                 is_watchlisted: true,
                 watchlist_id: data.item?.id || existing?.id || null,
-                watchlist_sweep_mode: sweepMode,
-                tracking_mode: sweepMode,
+                watchlist_sweep_mode: nextMode,
+                tracking_mode: effectiveFullSweep ? 'full_sweep' : nextMode,
+                has_full_sweep: effectiveFullSweep,
                 watchlist_is_paused: isPaused
               });
               await this._syncActiveCreatorAfterWatchlistChange(clean, {
-                hasFullSweep: sweepMode === 'full_sweep',
-                watchlistMode: sweepMode
+                hasFullSweep: effectiveFullSweep,
+                watchlistMode: nextMode
               });
-              this.showToast('Watchlist mode set to ' + (sweepMode === 'full_sweep' ? 'Full Sweep' : 'Metrics Only') + '.', 'success');
+              this.showToast('Watchlist mode set to ' + (nextMode === 'full_sweep' ? 'Full Sweep' : 'Metrics Only') + '.', 'success');
             } else {
               this.showToast(data.error || 'Could not update Watchlist mode.', 'error');
             }

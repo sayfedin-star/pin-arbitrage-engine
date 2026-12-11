@@ -193,10 +193,32 @@ export async function enrichNextUncheckedBatch(sql, {
   });
 }
 
+async function hasWhoisDueDomains(sql, {
+  workspaceId = null,
+  folderId = null,
+  forceRefresh = false,
+  workerIndex = 0,
+  workerTotal = 1
+} = {}) {
+  const scopeCte = buildWorkspaceExternalDomainsCteSql(workspaceId, { folderId });
+  const dueWhere = buildWhoisDueWhereFrag({ forceRefresh, workerIndex, workerTotal });
+  const existsTail = sqlFrag`
+    SELECT EXISTS (
+      SELECT 1
+      FROM scoped_external_domains sed
+      LEFT JOIN domain_facts df ON df.domain = sed.domain
+      WHERE ${dueWhere}
+    ) AS has_due;
+  `;
+  const [row] = await execComposedSql(sql, ['', ' ', ''], scopeCte, existsTail);
+  return Boolean(row?.has_due);
+}
+
 /**
  * Fail-closed WHOIS batch loop used by `scripts/domain-enrich.mjs`:
  * - Propagates DB errors fail-closed (never treats DB error stats as `0` unchecked domains)
- * - Accumulates `enriched` / `resolved` / `failed` counters BEFORE checking `batchRes.is_complete`
+ * - Gates early exit on actual WHOIS due rows (`buildWhoisDueWhereFrag`) so 30d+ `'failed'` retries execute
+ * - Accumulates `enriched` / `resolved` / `failed` counters BEFORE checking loop termination
  *   so final and single-batch runs (`<= batchSize` domains) report exact totals.
  */
 export async function runWhoisEnrichBatchLoop(sql, {
@@ -222,7 +244,12 @@ export async function runWhoisEnrichBatchLoop(sql, {
   if (typeof onStartStats === 'function') onStartStats(startStats);
 
   if (!forceRefresh && Number(startStats?.unchecked_domains || 0) === 0 && !folderId) {
-    return { processed: 0, resolved: 0, failed: 0, startStats, finalStats: startStats };
+    const hasDue = typeof sql === 'function'
+      ? await hasWhoisDueDomains(sql, { workspaceId, folderId, forceRefresh, workerIndex, workerTotal })
+      : Number(startStats?.failed_domains || 0) > 0;
+    if (!hasDue) {
+      return { processed: 0, resolved: 0, failed: 0, startStats, finalStats: startStats };
+    }
   }
 
   let totalProcessed = 0;
@@ -271,9 +298,7 @@ export async function runWhoisEnrichBatchLoop(sql, {
     }
 
     if (
-      batchRes.is_complete
-      || Number(batchRes.batch_size || 0) < effectiveBatchSize
-      || (!forceRefresh && Number(currentStats?.unchecked_domains || 0) === 0)
+      Number(batchRes.batch_size || 0) < effectiveBatchSize
       || signal?.aborted
     ) {
       break;

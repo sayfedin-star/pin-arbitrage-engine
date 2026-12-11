@@ -124,9 +124,11 @@ function parseDomainEnrichArgs(argv = process.argv.slice(2), env = process.env) 
 async function runDomainEnrichPlan(sql, parsed) {
   let whoisDue = 0;
   let adsDue = 0;
+  const scopeCte = parsed.mode !== 'rollup'
+    ? buildWorkspaceExternalDomainsCteSql(parsed.workspaceId, { folderId: parsed.folderId })
+    : null;
 
-  if (parsed.mode !== 'rollup') {
-    const scopeCte = buildWorkspaceExternalDomainsCteSql(parsed.workspaceId, { folderId: parsed.folderId });
+  if (scopeCte) {
     if (parsed.mode === 'whois' || parsed.mode === 'all') {
       const wWhere = buildWhoisDueWhereFrag({ forceRefresh: parsed.forceRefresh });
       const wTail = sqlFrag`
@@ -162,7 +164,15 @@ async function runDomainEnrichPlan(sql, parsed) {
     shard_slot: idx + 1
   }));
   const hasWork = dueCount > 0 && shardCount > 0;
-  const needsRollup = parsed.mode === 'rollup' || hasWork || (parsed.mode === 'all' && parsed.triggerSource === 'cron');
+  let rollupDue = false;
+  if (scopeCte && parsed.mode === 'all' && !hasWork && parsed.triggerSource !== 'cron') {
+    const rTail = parsed.workspaceId !== null
+      ? sqlFrag`SELECT EXISTS (SELECT 1 FROM scoped_external_domains sed LEFT JOIN domain_intelligence_rollup dir ON dir.workspace_id = ${parsed.workspaceId} AND dir.domain = sed.domain WHERE dir.domain IS NULL OR dir.refreshed_at < NOW() - INTERVAL '60 minutes') AS needs_rollup;`
+      : sqlFrag`SELECT EXISTS (SELECT 1 FROM scoped_external_domains sed WHERE NOT EXISTS (SELECT 1 FROM domain_intelligence_rollup dir WHERE dir.domain = sed.domain AND dir.refreshed_at >= NOW() - INTERVAL '60 minutes')) AS needs_rollup;`;
+    const [rRow] = await execComposedSql(sql, ['', ' ', ''], scopeCte, rTail);
+    rollupDue = Boolean(rRow?.needs_rollup);
+  }
+  const needsRollup = parsed.mode === 'rollup' || hasWork || rollupDue || (parsed.mode === 'all' && parsed.triggerSource === 'cron');
 
   await writeGitHubOutput('has_work', hasWork ? 'true' : 'false');
   await writeGitHubOutput('due_count', String(dueCount));

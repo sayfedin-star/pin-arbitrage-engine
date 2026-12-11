@@ -42,6 +42,12 @@ import {
   loadCreatorHistoryBaselinesBatch,
   upsertCreatorProfileMetricsBatch
 } from './lib/creator-profile-metrics-queries.mjs';
+import {
+  CREATOR_PROFILE_NEG_DEAD_TTL_SECONDS,
+  CREATOR_PROFILE_NEG_TRANSIENT_TTL_SECONDS,
+  upsertCreatorProfileNegCacheBatch,
+  stampCreatorProfileAttemptedBatch
+} from '../src/modules/fanout/creator-metrics-due-sql.mjs';
 
 const VALID_MODES = new Set(['due_only', 'workspace_sync', 'force_all']);
 const SYNC_META_KEYS = [
@@ -250,7 +256,7 @@ async function runPlan(sql, cfg) {
 
 async function pruneDeadEntriesWatchlistSafe(sql, deadEntries) {
   if (!Array.isArray(deadEntries) || deadEntries.length === 0) {
-    return { deletedCount: 0, protectedCount: 0 };
+    return { deletedCount: 0, protectedCount: 0, deletedHandles: [] };
   }
   const byReason = new Map();
   for (const item of deadEntries) {
@@ -262,6 +268,7 @@ async function pruneDeadEntriesWatchlistSafe(sql, deadEntries) {
   }
   let deletedCount = 0;
   let protectedCount = 0;
+  const deletedHandles = [];
   for (const [deadReason, idSet] of byReason.entries()) {
     const res = await pruneDeadZeroOneCreators(sql, {
       competitorIds: [...idSet].sort((a, b) => a - b),
@@ -272,8 +279,13 @@ async function pruneDeadEntriesWatchlistSafe(sql, deadEntries) {
     });
     deletedCount += Number(res?.deleted_count || 0);
     protectedCount += Array.isArray(res?.protected_ids) ? res.protected_ids.length : 0;
+    if (Array.isArray(res?.deleted_usernames)) {
+      for (const username of res.deleted_usernames) {
+        if (username) deletedHandles.push({ username, status: deadReason });
+      }
+    }
   }
-  return { deletedCount, protectedCount };
+  return { deletedCount, protectedCount, deletedHandles };
 }
 
 async function runWorker(sql, cfg) {
@@ -298,6 +310,8 @@ async function runWorker(sql, cfg) {
   const flushSem = new Semaphore(1);
   const buffer = [];
   const deadExisting = [];
+  const negCacheEntries = [];
+  const transientExistingIds = [];
   let hydrated = 0;
   let deadNewSkipped = 0;
   let errors = 0;
@@ -311,15 +325,19 @@ async function runWorker(sql, cfg) {
     });
   };
 
+  const recordNeg = (username, status, ttlSeconds) => negCacheEntries.push({ username, status, ttlSeconds });
+
   await Promise.allSettled(targets.map((acc) => sem.run(async () => {
     try {
       const res = await fetchUserResource(acc.username, '');
       if (!res?.ok) {
         if (res?.notFound === true || res?.status === 404) {
           if (acc.id) deadExisting.push({ id: acc.id, username: acc.username, deadReason: 'not_found' });
-          else deadNewSkipped += 1;
+          else { deadNewSkipped += 1; recordNeg(acc.username, 'not_found', CREATOR_PROFILE_NEG_DEAD_TTL_SECONDS); }
         } else {
           errors += 1;
+          if (acc.id) transientExistingIds.push(acc.id);
+          else recordNeg(acc.username, 'transient_error', CREATOR_PROFILE_NEG_TRANSIENT_TTL_SECONDS);
         }
         return;
       }
@@ -328,7 +346,7 @@ async function runWorker(sql, cfg) {
       const built = buildProfileMetricRecord(acc, res, hist);
       if (built.dead) {
         if (acc.id) deadExisting.push({ id: acc.id, username: acc.username, deadReason: built.deadReason });
-        else deadNewSkipped += 1;
+        else { deadNewSkipped += 1; recordNeg(acc.username, built.deadReason || 'inactive', CREATOR_PROFILE_NEG_DEAD_TTL_SECONDS); }
         return;
       }
       if (built.ceilingSuppressed) ceilingGuardHits += 1;
@@ -338,6 +356,8 @@ async function runWorker(sql, cfg) {
       }
     } catch (err) {
       errors += 1;
+      if (acc.id) transientExistingIds.push(acc.id);
+      else recordNeg(acc.username, 'transient_error', CREATOR_PROFILE_NEG_TRANSIENT_TTL_SECONDS);
       console.warn(
         `[CreatorProfileMetrics] Warning for ${redactCreator(acc.username, { id: acc.id })}:`,
         redactSecrets(err?.message || String(err))
@@ -352,10 +372,16 @@ async function runWorker(sql, cfg) {
   }
 
   const pruneStats = await pruneDeadEntriesWatchlistSafe(sql, deadExisting);
+  for (const pruned of pruneStats.deletedHandles) {
+    recordNeg(pruned.username, pruned.status || 'inactive', CREATOR_PROFILE_NEG_DEAD_TTL_SECONDS);
+  }
+  const attemptedStamped = await stampCreatorProfileAttemptedBatch(sql, transientExistingIds);
+  const negCached = await upsertCreatorProfileNegCacheBatch(sql, negCacheEntries);
   console.log(
     `[CreatorProfileMetrics] Done shard ${cfg.workerIndex + 1}/${cfg.workerTotal}: ` +
     `hydrated=${hydrated}, ceilingGuarded=${ceilingGuardHits}, deadPruned=${pruneStats.deletedCount}, ` +
-    `watchlistProtected=${pruneStats.protectedCount}, deadNewSkipped=${deadNewSkipped}, errors=${errors}`
+    `watchlistProtected=${pruneStats.protectedCount}, deadNewSkipped=${deadNewSkipped}, ` +
+    `negCached=${negCached}, attemptedStamped=${attemptedStamped}, errors=${errors}`
   );
 }
 

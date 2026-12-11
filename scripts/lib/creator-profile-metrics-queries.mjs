@@ -19,15 +19,16 @@
 import { jsonbParam } from '../../src/db/client.mjs';
 import { PINTEREST_CEILING_VALUE } from '../../src/core/pinterest/index.mjs';
 import {
-  SQL_BLOCKED_CREATOR_HANDLES,
   isValidCreatorHandle,
   normalizePinterestUsername
 } from '../../src/domain/normalizers.mjs';
+import {
+  buildValidCreatorHandleWhereSql,
+  buildCreatorProfileDueWhereSql,
+  deleteCreatorProfileNegCacheBatch
+} from '../../src/modules/fanout/creator-metrics-due-sql.mjs';
 
 export const MAX_CREATOR_METRICS_SHARDS = 6;
-const DUE_FRESHNESS_HOURS = 20;
-const CREATOR_HANDLE_PG_RE = '^[a-z0-9][a-z0-9._-]{1,49}$';
-const BLOCKED_HANDLE_ARRAY = [...SQL_BLOCKED_CREATOR_HANDLES];
 
 export function computeCreatorMetricsShardCount(dueCount) {
   const n = Math.max(0, Math.floor(Number(dueCount) || 0));
@@ -166,22 +167,14 @@ function buildActiveSurfaceHandlesCteSql(sql, { workspaceId = null, folderId = n
   `;
 }
 
-function buildDueFilterSql(sql, forceAll) {
-  if (forceAll) return sql`TRUE`;
-  return sql`(
-    cp.id IS NULL
-    OR cp.last_synced_at IS NULL
-    OR cp.last_synced_at <= NOW() - make_interval(hours => ${DUE_FRESHNESS_HOURS})
-  )`;
-}
-
 export async function countDueCreatorMetricsTargets(sql, {
   workspaceId = null, folderId = null, forceAll = false
 } = {}) {
   const handlesCte = buildActiveSurfaceHandlesCteSql(sql, {
     workspaceId, folderId, includePausedWatchlist: forceAll
   });
-  const duePred = buildDueFilterSql(sql, forceAll);
+  const validPred = buildValidCreatorHandleWhereSql(sql);
+  const duePred = buildCreatorProfileDueWhereSql(sql, { forceRefresh: forceAll });
   const [row] = await sql`
     WITH ${handlesCte},
     valid_handles AS (
@@ -192,9 +185,7 @@ export async function countDueCreatorMetricsTargets(sql, {
     SELECT COUNT(*)::int AS cnt
     FROM valid_handles vh
     LEFT JOIN competitor_profiles cp ON LOWER(cp.username) = vh.username
-    WHERE vh.username !~ '^(preview_|__system_)'
-      AND vh.username ~ ${CREATOR_HANDLE_PG_RE}
-      AND NOT (vh.username = ANY(${BLOCKED_HANDLE_ARRAY}::text[]))
+    WHERE ${validPred}
       AND ${duePred};
   `;
   return Number(row?.cnt || 0);
@@ -209,7 +200,8 @@ export async function loadDueCreatorMetricsTargets(sql, {
   const handlesCte = buildActiveSurfaceHandlesCteSql(sql, {
     workspaceId, folderId, includePausedWatchlist: forceAll
   });
-  const duePred = buildDueFilterSql(sql, forceAll);
+  const validPred = buildValidCreatorHandleWhereSql(sql);
+  const duePred = buildCreatorProfileDueWhereSql(sql, { forceRefresh: forceAll });
   const shardPred = wTotal > 1
     ? sql`AND (ABS(hashtext(vh.username)::bigint) % ${wTotal}) = ${wIdx}`
     : sql``;
@@ -237,9 +229,7 @@ export async function loadDueCreatorMetricsTargets(sql, {
       cp.last_synced_at
     FROM valid_handles vh
     LEFT JOIN competitor_profiles cp ON LOWER(cp.username) = vh.username
-    WHERE vh.username !~ '^(preview_|__system_)'
-      AND vh.username ~ ${CREATOR_HANDLE_PG_RE}
-      AND NOT (vh.username = ANY(${BLOCKED_HANDLE_ARRAY}::text[]))
+    WHERE ${validPred}
       AND ${duePred}
       ${shardPred}
     ORDER BY (cp.last_synced_at IS NULL) DESC, cp.last_synced_at ASC NULLS FIRST, vh.username ASC;
@@ -365,7 +355,7 @@ export async function upsertCreatorProfileMetricsBatch(sql, records = []) {
       follower_count = CASE WHEN EXCLUDED.follower_count > 0 THEN EXCLUDED.follower_count ELSE competitor_profiles.follower_count END,
       following_count = CASE WHEN EXCLUDED.following_count > 0 THEN EXCLUDED.following_count ELSE competitor_profiles.following_count END,
       activity_status = COALESCE(NULLIF(EXCLUDED.activity_status, ''), competitor_profiles.activity_status),
-      metadata = ((CASE WHEN jsonb_typeof(competitor_profiles.metadata) = 'object' THEN competitor_profiles.metadata ELSE '{}'::jsonb END) - 'profile_status')
+      metadata = ((CASE WHEN jsonb_typeof(competitor_profiles.metadata) = 'object' THEN competitor_profiles.metadata ELSE '{}'::jsonb END) - 'profile_status' - 'profile_metrics_attempted_at')
         || (CASE WHEN jsonb_typeof(EXCLUDED.metadata) = 'object' THEN EXCLUDED.metadata ELSE '{}'::jsonb END),
       last_synced_at = NOW(),
       updated_at = NOW()
@@ -423,6 +413,8 @@ export async function upsertCreatorProfileMetricsBatch(sql, records = []) {
         OR competitor_history_snapshots.total_boards IS DISTINCT FROM EXCLUDED.total_boards;
     `;
   }
+
+  await deleteCreatorProfileNegCacheBatch(sql, sorted.map((r) => r.username));
 
   return snapRows.length;
 }

@@ -11,50 +11,22 @@ import { activeCampaignFolderFilterSql } from '../../src/lib/sql-guards.mjs';
 import { interestSlugPgExprSql, slugifyInterestTerm } from '../../src/domain/interest-slug.mjs';
 import { decodeHtmlEntities, toSafePrimitiveString } from '../../src/domain/normalizers.mjs';
 import { sanitizeHttpUrl } from '../../src/domain/wire-sanitizer.mjs';
-import {
-  VALID_TAXONOMY_REFRESH_DAYS, normalizeTaxonomyRefreshDays, normalizeTaxonomyAnnotationCooldownDays,
-  normalizeTaxonomyUnmappedRetryDays, normalizeTaxonomyDailyHarvestLimit, normalizeTaxonomyInteractiveSyncLimit,
-  normalizeTaxonomyMinAnnotationPins, normalizeTaxonomyScopeIncludeRelated
-} from '../../src/modules/workspaces/context.mjs';
+import { normalizeTaxonomyAnnotationCooldownDays } from '../../src/modules/workspaces/context.mjs';
 import { workspaceOwnsCrawledGraphSeedSql } from '../../src/modules/workspaces/seed-ownership-sql.mjs';
 import { buildFolderNewbornOwnershipSql } from '../../src/modules/newborn/provenance-sql-helpers.mjs';
-import { getInterestTaxonomyCacheEntries, isInterestTaxonomyFresh, isPgProgrammingError } from '../../src/modules/keywords/trends-cache.mjs';
+import { getInterestTaxonomyCacheEntries, isPgProgrammingError } from '../../src/modules/keywords/trends-cache.mjs';
 import { buildCanonicalTaxonomyChain } from '../../src/modules/keywords/taxonomy-service.mjs';
-
-function parseJsonObj(raw) {
-  if (raw && typeof raw === 'object' && !Array.isArray(raw)) return raw;
-  if (typeof raw === 'string') {
-    try { const p = JSON.parse(raw); return (p && typeof p === 'object' && !Array.isArray(p)) ? p : {}; } catch (_) { return {}; }
-  }
-  return {};
-}
-
-function resolveScopePolicy(folderMetaRaw, wsTargetsRaw) {
-  const fMeta = parseJsonObj(folderMetaRaw);
-  const ws = parseJsonObj(wsTargetsRaw);
-  let refreshDays = normalizeTaxonomyRefreshDays(ws.taxonomy_refresh_days, 7);
-  const ov = fMeta.taxonomy_refresh_days;
-  if (ov !== null && ov !== undefined && ov !== '' && typeof ov !== 'boolean' && Number.isInteger(Number(ov)) && VALID_TAXONOMY_REFRESH_DAYS.includes(Number(ov))) refreshDays = Number(ov);
-  return {
-    refreshDays,
-    annotationCooldownDays: normalizeTaxonomyAnnotationCooldownDays(ws.taxonomy_annotation_cooldown_days, 60),
-    unmappedRetryDays: normalizeTaxonomyUnmappedRetryDays(ws.taxonomy_unmapped_retry_days, 30),
-    dailyHarvestLimit: normalizeTaxonomyDailyHarvestLimit(ws.taxonomy_daily_harvest_limit, 1500),
-    interactiveSyncLimit: normalizeTaxonomyInteractiveSyncLimit(ws.taxonomy_interactive_sync_limit, 5000),
-    minAnnotationPins: normalizeTaxonomyMinAnnotationPins(ws.taxonomy_min_annotation_pins, 1),
-    includeRelated: normalizeTaxonomyScopeIncludeRelated(ws.taxonomy_scope_include_related, true)
-  };
-}
+import {
+  resolveTaxonomyScopePolicy,
+  pickMinActiveRefreshDays,
+  buildTaxonomyPreLimitDueFilterSql,
+  isTaxonomyCandidateDue
+} from '../../src/modules/fanout/taxonomy-due-policy.mjs';
 
 function fnv1a32(str) {
   const s = String(str || ''); let h = 2166136261;
   for (let i = 0; i < s.length; i++) h = Math.imul(h ^ s.charCodeAt(i), 16777619) >>> 0;
   return h;
-}
-
-function pickMinActiveRefreshDays(a, b) {
-  const na = Number(a || 0); const nb = Number(b || 0);
-  return (na > 0 && nb > 0) ? Math.min(na, nb) : (na > 0 ? na : (nb > 0 ? nb : 0));
 }
 
 export async function resolveHarvestScopes(sql, { mode = 'scheduled_due', workspaceId = null, folderId = null, keywordId = null } = {}) {
@@ -73,7 +45,7 @@ export async function resolveHarvestScopes(sql, { mode = 'scheduled_due', worksp
     const row = Array.isArray(rows) ? rows[0] : null;
     if (!row) return { scopes: [], skippedManual: 0 };
     return {
-      scopes: [{ kind: 'keyword', workspaceId: Number(row.workspace_id || wid || 1), folderId: null, keywordId: Number(row.keyword_id), keywordText: String(row.keyword || '').trim(), label: `keyword:${row.keyword_id}`, ...resolveScopePolicy(row.folder_meta, row.ws_targets) }],
+      scopes: [{ kind: 'keyword', workspaceId: Number(row.workspace_id || wid || 1), folderId: null, keywordId: Number(row.keyword_id), keywordText: String(row.keyword || '').trim(), label: `keyword:${row.keyword_id}`, ...resolveTaxonomyScopePolicy(row.folder_meta, row.ws_targets) }],
       skippedManual: 0
     };
   }
@@ -86,7 +58,7 @@ export async function resolveHarvestScopes(sql, { mode = 'scheduled_due', worksp
     const row = Array.isArray(rows) ? rows[0] : null;
     if (!row) return { scopes: [], skippedManual: 0 };
     return {
-      scopes: [{ kind: 'campaign', workspaceId: Number(row.workspace_id), folderId: Number(row.folder_id), keywordId: null, label: `folder:${row.folder_id}`, ...resolveScopePolicy(row.metadata, row.ws_targets) }],
+      scopes: [{ kind: 'campaign', workspaceId: Number(row.workspace_id), folderId: Number(row.folder_id), keywordId: null, label: `folder:${row.folder_id}`, ...resolveTaxonomyScopePolicy(row.metadata, row.ws_targets) }],
       skippedManual: 0
     };
   }
@@ -107,12 +79,12 @@ export async function resolveHarvestScopes(sql, { mode = 'scheduled_due', worksp
 
   const scopes = []; let skippedManual = 0;
   for (const r of (Array.isArray(folderRows) ? folderRows : [])) {
-    const policy = resolveScopePolicy(r.metadata, r.ws_targets);
+    const policy = resolveTaxonomyScopePolicy(r.metadata, r.ws_targets);
     if (cleanMode === 'scheduled_due' && policy.refreshDays === 0) { skippedManual += 1; continue; }
     scopes.push({ kind: 'campaign', workspaceId: Number(r.workspace_id), folderId: Number(r.folder_id), keywordId: null, label: `folder:${r.folder_id}`, ...policy });
   }
   for (const w of (Array.isArray(wsRows) ? wsRows : [])) {
-    const policy = resolveScopePolicy(null, w.ws_targets);
+    const policy = resolveTaxonomyScopePolicy(null, w.ws_targets);
     if (cleanMode === 'scheduled_due' && policy.refreshDays === 0) { skippedManual += 1; continue; }
     scopes.push({ kind: 'workspace_standalone', workspaceId: Number(w.workspace_id), folderId: null, keywordId: null, label: `ws:${w.workspace_id}:standalone`, ...policy });
   }
@@ -170,16 +142,6 @@ function buildScopePinsUnionSql(sql, scope) {
   return sql`${wsCoreSql} UNION SELECT cgn.candidate_pin_id AS pin_id FROM (${wsCoreSql}) ws_seeds JOIN candidate_graph_nodes cgn ON cgn.seed_pin_id = ws_seeds.pin_id WHERE ${ownsWsSeedSql}`;
 }
 
-function buildPreLimitDueFilterSql(sql, { forceRefresh, refreshDays, unmappedRetryDays }) {
-  if (forceRefresh) return sql`TRUE`;
-  const days = Number(refreshDays);
-  if (Number.isFinite(days) && days === 0) return sql`tc.filter_key IS NULL`;
-  const effDays = (Number.isFinite(days) && days > 0) ? days : 7;
-  const parsedUnmapped = Number(unmappedRetryDays);
-  const effUnmapped = (Number.isFinite(parsedUnmapped) && parsedUnmapped > 0) ? parsedUnmapped : 30;
-  return sql`(tc.filter_key IS NULL OR tc.updated_at IS NULL OR tc.updated_at <= NOW() - make_interval(secs => (CASE WHEN LOWER(COALESCE(tc.payload->>'mapped', 'true')) = 'false' THEN ${effUnmapped} ELSE ${effDays} END)::double precision * 77760.0))`;
-}
-
 export async function collectPriorityTermsForScope(sql, scope, { forceRefresh = false, limit = 5000, mode = null, minAnnotationPins = null } = {}) {
   const safeLimit = Math.max(1, Math.min(5000, Number(limit) || 5000));
   const isScheduled = String(mode || '').trim().toLowerCase() === 'scheduled_due';
@@ -194,8 +156,8 @@ export async function collectPriorityTermsForScope(sql, scope, { forceRefresh = 
   const tagSlugSql = interestSlugPgExprSql(sql, 't.raw_tag');
   const expSlugSql = interestSlugPgExprSql(sql, 'ke.expanded_term');
   const scopePinsSql = buildScopePinsUnionSql(sql, scope);
-  const activeDueSql = buildPreLimitDueFilterSql(sql, { forceRefresh, refreshDays, unmappedRetryDays });
-  const annDueSql = buildPreLimitDueFilterSql(sql, { forceRefresh, refreshDays: annMappedDays, unmappedRetryDays: annUnmappedDays });
+  const activeDueSql = buildTaxonomyPreLimitDueFilterSql(sql, { forceRefresh, refreshDays, unmappedRetryDays });
+  const annDueSql = buildTaxonomyPreLimitDueFilterSql(sql, { forceRefresh, refreshDays: annMappedDays, unmappedRetryDays: annUnmappedDays });
   const expLimit = Math.max(400, Math.min(5000, safeLimit * 2));
   const annLimit = Math.max(1500, Math.min(5000, safeLimit * 2));
 
@@ -254,10 +216,16 @@ export async function collectPriorityTermsForScope(sql, scope, { forceRefresh = 
   for (const cand of allCandidates) {
     const cached = existingMap.get(cand.slug);
     const isAnn = cand.tier >= 3;
-    const isFresh = !forceRefresh && cached?.hit && isInterestTaxonomyFresh(cached.updated_at, isAnn ? annMappedDays : refreshDays, {
-      mapped: cached.payload?.mapped !== false, unmappedRefreshDays: isAnn ? annUnmappedDays : unmappedRetryDays, jitterSlug: isScheduled ? cand.slug : ''
+    const isDue = isTaxonomyCandidateDue({
+      updatedAt: cached?.hit ? cached.updated_at : null,
+      mapped: cached?.payload?.mapped !== false,
+      slug: cand.slug,
+      refreshDays: isAnn ? annMappedDays : refreshDays,
+      unmappedRetryDays: isAnn ? annUnmappedDays : unmappedRetryDays,
+      forceRefresh,
+      applyJitter: isScheduled
     });
-    if (isFresh) { freshSkipped += 1; continue; }
+    if (!isDue) { freshSkipped += 1; continue; }
     due.push(cand);
     if (due.length >= safeLimit) break;
   }

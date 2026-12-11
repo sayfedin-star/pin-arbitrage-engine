@@ -163,10 +163,11 @@ export function buildNotDismissedInFolderSql(sql, fid, wnpAlias = 'wnp') {
   return sql`(
     ${metaCol} IS NULL
     OR jsonb_typeof(${metaCol}) <> 'object'
-    OR jsonb_typeof(${metaCol}->'dismissed_folder_ids') <> 'array'
+    OR NOT (${metaCol} ? 'dismissed_folder_ids')
+    OR COALESCE(jsonb_typeof(${metaCol}->'dismissed_folder_ids'), '') <> 'array'
     OR NOT (
-      (${metaCol}->'dismissed_folder_ids') @> ${fidArrNum}
-      OR (${metaCol}->'dismissed_folder_ids') @> ${fidArrStr}
+      COALESCE((${metaCol}->'dismissed_folder_ids') @> ${fidArrNum}, FALSE)
+      OR COALESCE((${metaCol}->'dismissed_folder_ids') @> ${fidArrStr}, FALSE)
     )
   )`;
 }
