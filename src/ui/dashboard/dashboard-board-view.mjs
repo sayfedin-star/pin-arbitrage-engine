@@ -36,7 +36,7 @@ export function getDashboardBoardViewHtml() {
           <a :href="activeBoard ? safeUrl(activeBoard.url || ('https://www.pinterest.com/' + encodeURIComponent(cleanHandle(activeBoardCreator ? activeBoardCreator.username : (activeCreator ? activeCreator.username : ''))) + '/' + encodeURIComponent(normalizeBoardSlug(activeBoardName || '')) + '/')) : '#'"
              target="_blank" rel="noopener noreferrer"
              class="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-xl bg-slate-900 text-white hover:bg-slate-800 dark:bg-slate-100 dark:text-slate-900 dark:hover:bg-white text-xs font-semibold transition">
-            <span>Open on Pinterest</span>
+            <span>View on Pinterest</span>
             <i data-lucide="external-link" class="w-3.5 h-3.5" aria-hidden="true"></i>
           </a>
         </div>

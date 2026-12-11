@@ -19,6 +19,7 @@ import {
 } from '../../domain/normalizers.mjs';
 import { sanitizeHttpUrl } from '../../domain/wire-sanitizer.mjs';
 import { DEFAULT_WORKSPACE_ID, resolveActivePinterestCookie } from '../workspaces/context.mjs';
+import { validateNonEmptyDecryptedCookie } from '../workspaces/auth-session-guard.mjs';
 import { jsonbParam } from '../../db/client.mjs';
 import { decodeOptionalUrl } from './creator-detail-helpers.mjs';
 import {
@@ -200,16 +201,45 @@ export async function syncCompetitorProfile(sql, username, cookie = '', options 
   );
 
   let resolvedCookie = '';
+  const requireAuthCookie = options.requireAuthCookie === true;
   if (cookie !== undefined && cookie !== null) {
-    resolvedCookie = String(cookie).trim();
+    const rawSupplied = typeof cookie === 'string' ? cookie.trim() : '';
+    if (rawSupplied !== '' || requireAuthCookie) {
+      const check = validateNonEmptyDecryptedCookie(cookie);
+      if (!check.ok) {
+        const err = new Error(`Invalid Pinterest session cookie (${check.reason}).`);
+        err.status = 400;
+        err.code = 'INVALID_AUTH_COOKIE';
+        err.cookieReason = check.reason;
+        throw err;
+      }
+      resolvedCookie = check.rawCookie;
+    }
   } else {
     const active = await resolveActivePinterestCookie(sql, {
       workspaceId: options.workspaceId || DEFAULT_WORKSPACE_ID,
       env: options.env || null
     });
-    resolvedCookie = active?.rawCookie || '';
+    if (active?.decryptFailed) {
+      const err = new Error('Workspace Pinterest session cookie failed decryption.');
+      err.status = 503;
+      err.code = 'COOKIE_DECRYPT_FAILED';
+      err.cookieReason = 'decrypt_failed';
+      throw err;
+    }
+    if (active?.hasCookie || requireAuthCookie) {
+      const check = validateNonEmptyDecryptedCookie(active);
+      if (!check.ok) {
+        const err = new Error(`Valid non-empty decrypted Pinterest session cookie is required (${check.reason}).`);
+        err.status = 400;
+        err.code = 'INVALID_AUTH_COOKIE';
+        err.cookieReason = check.reason;
+        throw err;
+      }
+      resolvedCookie = check.rawCookie;
+    }
   }
-  const formattedCookie = formatPinterestCookie(resolvedCookie);
+  const formattedCookie = resolvedCookie ? formatPinterestCookie(resolvedCookie) : '';
   const rawSyncWid = options.workspaceId ?? options.workspace_id ?? null;
   const parsedSyncWid = Number.isInteger(Number(rawSyncWid)) && Number(rawSyncWid) > 0 ? Number(rawSyncWid) : null;
 
@@ -267,10 +297,10 @@ export async function syncCompetitorProfile(sql, username, cookie = '', options 
 
   let monthlyReach = normalizeCeilingMetric(rawReach, prevExistingReach);
   let profileViews = normalizeCeilingMetric(rawViews, prevExistingViews);
-  const totalPins = rawPins > 0 ? Math.max(rawPins, prevExistingPins) : prevExistingPins;
-  const totalBoards = rawBoards > 0 ? Math.max(rawBoards, prevExistingBoards) : prevExistingBoards;
+  const totalPins = rawPins > 0 ? rawPins : prevExistingPins;
+  const totalBoards = rawBoards > 0 ? rawBoards : prevExistingBoards;
   const followers = rawFollowers > 0 ? rawFollowers : prevExistingFollowers;
-  const following = rawFollowing > 0 ? Math.max(rawFollowing, prevExistingFollowing) : prevExistingFollowing;
+  const following = rawFollowing > 0 ? rawFollowing : prevExistingFollowing;
 
   let prior24h = null;
   let baseline7d = null;
@@ -367,14 +397,14 @@ export async function syncCompetitorProfile(sql, username, cookie = '', options 
       END,
       delta_views_24h = EXCLUDED.delta_views_24h,
       views_delta_7d = EXCLUDED.views_delta_7d,
-      total_pins = GREATEST(competitor_profiles.total_pins, EXCLUDED.total_pins),
+      total_pins = CASE WHEN EXCLUDED.total_pins > 0 THEN EXCLUDED.total_pins ELSE competitor_profiles.total_pins END,
       delta_pins_24h = EXCLUDED.delta_pins_24h,
       pins_delta_7d = EXCLUDED.pins_delta_7d,
-      total_boards = GREATEST(competitor_profiles.total_boards, EXCLUDED.total_boards),
+      total_boards = CASE WHEN EXCLUDED.total_boards > 0 THEN EXCLUDED.total_boards ELSE competitor_profiles.total_boards END,
       delta_boards_24h = EXCLUDED.delta_boards_24h,
       boards_delta_7d = EXCLUDED.boards_delta_7d,
       follower_count = CASE WHEN EXCLUDED.follower_count > 0 THEN EXCLUDED.follower_count ELSE competitor_profiles.follower_count END,
-      following_count = GREATEST(competitor_profiles.following_count, EXCLUDED.following_count),
+      following_count = CASE WHEN EXCLUDED.following_count > 0 THEN EXCLUDED.following_count ELSE competitor_profiles.following_count END,
       activity_status = ${activityStatus},
       metadata = ((CASE WHEN jsonb_typeof(competitor_profiles.metadata) = 'object' THEN competitor_profiles.metadata ELSE '{}'::jsonb END) - 'profile_pulse_only') || ${jsonbParam(sql, metaUpdate)},
       last_synced_at = NOW(),

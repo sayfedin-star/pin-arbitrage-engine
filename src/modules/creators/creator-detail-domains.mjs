@@ -240,7 +240,14 @@ export async function queryCreatorDetailMetricsAndDomains(sql, {
         COUNT(*) FILTER (WHERE created_at_pinterest >= NOW() - INTERVAL '30 days')::int AS pins_last_30d,
         COUNT(*) FILTER (WHERE created_at_pinterest IS NOT NULL)::int AS dated_pins_count,
         COUNT(*) FILTER (WHERE is_winning = TRUE)::int AS winning_pins_count,
-        COUNT(DISTINCT NULLIF(NULLIF(REGEXP_REPLACE(REGEXP_REPLACE(REGEXP_REPLACE(LOWER(TRIM(COALESCE(destination_url, ''))), '^https?://(www\\.)?[^/]+', ''), '[?#].*$', ''), '/+$', ''), ''), '/')) FILTER (WHERE NOT (norm_dom ~* ${PINTEREST_INTERNAL_DOMAIN_SQL_REGEX}))::int AS official_urls_count,
+        COUNT(DISTINCT CASE
+          WHEN is_linkless_pin = FALSE
+            AND norm_dom <> ''
+            AND POSITION('.' IN norm_dom) > 0
+            AND NOT (norm_dom ~* ${PINTEREST_INTERNAL_DOMAIN_SQL_REGEX})
+            AND NULLIF(NULLIF(REGEXP_REPLACE(REGEXP_REPLACE(REGEXP_REPLACE(LOWER(TRIM(COALESCE(destination_url, ''))), '^https?://(www\\.)?[^/]+', ''), '[?#].*$', ''), '/+$', ''), ''), '/') IS NOT NULL
+          THEN norm_dom || ':' || REGEXP_REPLACE(REGEXP_REPLACE(REGEXP_REPLACE(LOWER(TRIM(COALESCE(destination_url, ''))), '^https?://(www\\.)?[^/]+', ''), '[?#].*$', ''), '/+$', '')
+        END)::int AS official_urls_count,
         GREATEST(1.0, EXTRACT(EPOCH FROM (MAX(created_at_pinterest) - MIN(created_at_pinterest))) / 86400.0) AS span_days
       FROM classified_cp
     ),
@@ -273,17 +280,27 @@ export async function queryCreatorDetailMetricsAndDomains(sql, {
       SELECT
         c.pin_id,
         COALESCE(c.save_count, 0)::bigint AS saves,
-        NULLIF(NULLIF(REGEXP_REPLACE(REGEXP_REPLACE(REGEXP_REPLACE(LOWER(TRIM(COALESCE(c.destination_url, ''))), '^https?://(www\\.)?[^/]+', ''), '[?#].*$', ''), '/+$', ''), ''), '/') AS slug,
+        CASE
+          WHEN NULLIF(NULLIF(REGEXP_REPLACE(REGEXP_REPLACE(REGEXP_REPLACE(LOWER(TRIM(COALESCE(c.destination_url, ''))), '^https?://(www\\.)?[^/]+', ''), '[?#].*$', ''), '/+$', ''), ''), '/') IS NOT NULL
+          THEN c.norm_dom || ':' || REGEXP_REPLACE(REGEXP_REPLACE(REGEXP_REPLACE(LOWER(TRIM(COALESCE(c.destination_url, ''))), '^https?://(www\\.)?[^/]+', ''), '[?#].*$', ''), '/+$', '')
+          ELSE NULL
+        END AS slug,
         'official'::text AS src
       FROM classified_cp c
       CROSS JOIN resolved_alias ra
-      WHERE ra.primary_domain <> ''
-        AND c.is_official_domain = TRUE
+      WHERE c.is_linkless_pin = FALSE
+        AND c.norm_dom <> ''
+        AND POSITION('.' IN c.norm_dom) > 0
+        AND NOT (c.norm_dom ~* ${PINTEREST_INTERNAL_DOMAIN_SQL_REGEX})
       UNION ALL
       SELECT
         ump.pin_id,
         COALESCE(ump.save_count, 0)::bigint AS saves,
-        NULLIF(NULLIF(REGEXP_REPLACE(REGEXP_REPLACE(REGEXP_REPLACE(LOWER(TRIM(COALESCE(ump.destination_url, ''))), '^https?://(www\\.)?[^/]+', ''), '[?#].*$', ''), '/+$', ''), ''), '/') AS slug,
+        CASE
+          WHEN NULLIF(NULLIF(REGEXP_REPLACE(REGEXP_REPLACE(REGEXP_REPLACE(LOWER(TRIM(COALESCE(ump.destination_url, ''))), '^https?://(www\\.)?[^/]+', ''), '[?#].*$', ''), '/+$', ''), ''), '/') IS NOT NULL
+          THEN ra.primary_domain || ':' || REGEXP_REPLACE(REGEXP_REPLACE(REGEXP_REPLACE(LOWER(TRIM(COALESCE(ump.destination_url, ''))), '^https?://(www\\.)?[^/]+', ''), '[?#].*$', ''), '/+$', '')
+          ELSE NULL
+        END AS slug,
         'curator'::text AS src
       FROM resolved_alias ra
       JOIN universal_master_pins ump

@@ -9,8 +9,9 @@ export function getDomainsClientEnrichmentMembers() {
           if (!target) return false;
           target.age_years = r.age_years;
           target.age_days = r.age_days;
-          target.domain_created_at = r.registered_at;
-          target.age_status = r.lookup_status;
+          target.domain_created_at = r.domain_created_at || r.registered_at || null;
+          target.domain_expires_at = r.domain_expires_at || r.expires_at || null;
+          target.age_status = r.age_status || r.lookup_status;
           target.lookup_source = r.lookup_source;
           return true;
         },
@@ -335,7 +336,7 @@ export function getDomainsClientEnrichmentMembers() {
             raptive: 'Raptive', mediavine: 'Mediavine', journey: 'Journey', ezoic: 'Ezoic',
             hbagency: 'HBAgency', monumetric: 'Monumetric', shemedia: 'SheMedia', freestar: 'Freestar',
             playwire: 'Playwire', snigel: 'Snigel', adsense: 'AdSense', affiliate_only: 'Affiliate Only',
-            unmonetized: 'Direct / None', protected: 'Bot Protected', failed: 'Unreachable'
+            organic_unlinked: 'Organic / Linkless', unmonetized: 'Direct / None', protected: 'Bot Protected', failed: 'Unreachable'
           };
           return map[net] || this.capitalize(net);
         },

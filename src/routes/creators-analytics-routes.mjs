@@ -37,10 +37,10 @@ import {
   jsonResponse,
   clampLimit,
   buildCanonicalCacheKey,
-  getCachedOrFetch,
   redactSecrets
 } from '../http/security-and-response.mjs';
 import {
+  getCreatorCachedOrFetch,
   invalidateCreatorsCache,
   checkCreatorOwnership,
   parseCreatorAllPinsQueryParams,
@@ -72,24 +72,28 @@ export async function creatorsAnalyticsRoutesPlugin(app) {
     if (!v.ok) return v.response;
     try {
       const hasFullSweep = v.owned?.hasFullSweep === true;
+      const isPaused = v.owned?.isPaused === true;
       const watchlistMode = v.owned?.watchlistMode || (hasFullSweep ? 'full_sweep' : 'not_watched');
+      const bypass = searchParams.get('bypass_cache') === '1' || searchParams.get('refresh') === 'true' || searchParams.has('_t');
       const cacheKey = buildCanonicalCacheKey('creators:detail', {
         workspace_id: numericWid,
         idOrUser: v.target,
         username: v.username,
         has_full_sweep: hasFullSweep,
+        is_paused: isPaused,
         watchlist_mode: watchlistMode
       });
-      const detailData = await getCachedOrFetch(cacheKey, async () => {
+      const detailData = await getCreatorCachedOrFetch(cacheKey, async () => {
         const detail = await getCompetitorDetail(sql, v.target, {
           username: v.username,
           workspaceId: numericWid,
           hasFullSweep,
+          isPaused,
           watchlistMode,
           prefetchedProfile: v.owned?.profile || null
         });
         return { success: true, ...detail };
-      }, 20000, 60000);
+      }, { ttlMs: 20000, staleMs: 60000, forceRefresh: bypass });
       return jsonResponse(detailData, 200, 20);
     } catch (err) {
       if (isTransientPgConnectionError(err)) throw err;
@@ -119,13 +123,14 @@ export async function creatorsAnalyticsRoutesPlugin(app) {
         has_full_sweep: hasFullSweep
       };
       const cacheKey = buildCanonicalCacheKey('creators:all-pins', cacheParams);
-      const allPinsData = await getCachedOrFetch(cacheKey, async () => {
+      const bypass = searchParams.get('bypass_cache') === '1' || searchParams.get('refresh') === 'true' || searchParams.has('_t');
+      const allPinsData = await getCreatorCachedOrFetch(cacheKey, async () => {
         const data = await listCompetitorAccountPins(sql, v.target, {
           ...cacheParams,
           prefetchedProfile: v.owned?.profile || null
         });
         return { success: true, ...data };
-      }, 20000, 60000);
+      }, { ttlMs: 20000, staleMs: 60000, forceRefresh: bypass });
       return jsonResponse(allPinsData, 200, 15);
     } catch (err) {
       if (isTransientPgConnectionError(err)) throw err;
@@ -155,10 +160,11 @@ export async function creatorsAnalyticsRoutesPlugin(app) {
         scope: searchParams.get('scope') || 'ecosystem'
       };
       const cacheKey = buildCanonicalCacheKey('creators:top-urls', cacheParams);
-      const topUrlsData = await getCachedOrFetch(cacheKey, async () => {
+      const bypass = searchParams.get('bypass_cache') === '1' || searchParams.get('refresh') === 'true' || searchParams.has('_t');
+      const topUrlsData = await getCreatorCachedOrFetch(cacheKey, async () => {
         const result = await getTopDestinationUrls(sql, v.target, cacheParams);
         return { success: true, ...result };
-      }, 20000, 60000);
+      }, { ttlMs: 20000, staleMs: 60000, forceRefresh: bypass });
       return jsonResponse(topUrlsData, 200, 15);
     } catch (err) {
       if (isTransientPgConnectionError(err)) throw err;
@@ -190,10 +196,11 @@ export async function creatorsAnalyticsRoutesPlugin(app) {
         offset: Math.max(0, parseInt(searchParams.get('offset'), 10) || 0)
       };
       const cacheKey = buildCanonicalCacheKey('creators:top-urls:pins', cacheParams);
-      const data = await getCachedOrFetch(cacheKey, async () => {
+      const bypass = searchParams.get('bypass_cache') === '1' || searchParams.get('refresh') === 'true' || searchParams.has('_t');
+      const data = await getCreatorCachedOrFetch(cacheKey, async () => {
         const result = await getTopDestinationUrlPins(sql, v.target, cacheParams);
         return { success: true, ...result };
-      }, 15000, 45000);
+      }, { ttlMs: 15000, staleMs: 45000, forceRefresh: bypass });
       return jsonResponse(data, 200, 15);
     } catch (err) {
       if (isTransientPgConnectionError(err)) throw err;
@@ -211,7 +218,11 @@ export async function creatorsAnalyticsRoutesPlugin(app) {
     if (!resTarget.ok) return jsonResponse(resTarget.payload, resTarget.status);
     const { competitorId, username, target } = resTarget;
     const limit = clampLimit(searchParams.get('limit'), 100, 500);
-    const offset = Math.max(0, parseInt(searchParams.get('offset'), 10) || 0);
+    const hasExplicitOffset = searchParams.has('offset');
+    const rawPage = parseInt(searchParams.get('page'), 10);
+    const offset = hasExplicitOffset
+      ? Math.max(0, parseInt(searchParams.get('offset'), 10) || 0)
+      : (Number.isInteger(rawPage) && rawPage > 1 ? (rawPage - 1) * limit : 0);
     let canonicalCompId = competitorId || null;
     let canonicalUser = username;
     if (target !== '') {

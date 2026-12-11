@@ -115,6 +115,9 @@ export function getDashboardClientStateMembers() {
 
         activeCreatorTrackedPins: [],
         activeCreatorTrackedPinsTotal: 0,
+        activeCreatorTrackedPinsPage: 1,
+        activeCreatorTrackedPinsLimit: 25,
+        activeCreatorTrackedPinsTotalPages: 1,
         isLoadingTrackedPins: false,
 
         creatorAllPinSearch: '',
@@ -202,6 +205,18 @@ export function getDashboardClientStateMembers() {
         normalizeBoardSlug(str) {
           if (!str) return '';
           return String(str).toLowerCase().replace(/[^\\p{L}\\p{N}]+/gu, '-').replace(/^-|-$/g, '');
+        },
+
+        getKeywordHref(kwOrObj) {
+          const isObj = Boolean(kwOrObj && typeof kwOrObj === 'object');
+          const raw = isObj ? (kwOrObj.keyword_slug || kwOrObj.canonical_keyword || kwOrObj.keyword || kwOrObj.active_keyword || '') : String(kwOrObj || '');
+          const clean = String(raw || '').trim();
+          if (!clean) return '/keywords';
+          if (typeof window !== 'undefined' && window.PAE && typeof window.PAE.keywordHref === 'function') {
+            return window.PAE.keywordHref(clean);
+          }
+          const slug = clean.toLowerCase().replace(/[^a-z0-9]+/g, '-').replace(/^-+|-+$/g, '');
+          return slug ? ('/keywords/' + encodeURIComponent(slug)) : '/keywords';
         },
 
         formatDelta(val, suffix = '') {

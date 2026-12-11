@@ -6,6 +6,7 @@
  */
 
 import { decodeHtmlEntities } from '../../domain/normalizers.mjs';
+import { toCanonicalKeywordSlug } from '../../domain/keyword-slug.mjs';
 import { markWireDecoded } from '../../domain/wire-sanitizer.mjs';
 import {
   decodeSafeDomainUrl,
@@ -181,8 +182,12 @@ export function consolidateDomainPins({ serpPins = [], umpPins = [], kId = null,
       const lastKnown = bestPositiveRank(row.last_known_rank, row.last_known_guest_rank);
       const rankDelta = (prevRank != null && activeRank != null) ? (prevRank - activeRank) : null;
       const decodedKwName = row.keyword_name ? decodeHtmlEntities(row.keyword_name) : `Keyword #${row.keyword_id}`;
+      const kwSlug = toCanonicalKeywordSlug(row.keyword_slug || decodedKwName);
 
-      if (activeRank !== null && (pEntry.best_rank === null || activeRank < pEntry.best_rank)) pEntry.best_rank = activeRank;
+      if (activeRank !== null) {
+        if (pEntry.best_rank === null || activeRank < pEntry.best_rank) pEntry.best_rank = activeRank;
+        pEntry.is_displaced = false;
+      }
       if (lastKnown !== null && (pEntry.best_vault_rank === null || lastKnown < pEntry.best_vault_rank)) pEntry.best_vault_rank = lastKnown;
       if (row.is_displaced && pEntry.best_rank === null) pEntry.is_displaced = true;
       if (row.first_seen_at && (!pEntry.first_seen_at || new Date(row.first_seen_at).getTime() < new Date(pEntry.first_seen_at).getTime())) {
@@ -205,6 +210,7 @@ export function consolidateDomainPins({ serpPins = [], umpPins = [], kId = null,
       pEntry.serp_appearances.push({
         keyword_id: Number(row.keyword_id),
         keyword_name: decodedKwName,
+        keyword_slug: kwSlug,
         rank_position: activeRank,
         auth_rank_position: authRank,
         guest_rank_position: guestRank,
@@ -223,6 +229,7 @@ export function consolidateDomainPins({ serpPins = [], umpPins = [], kId = null,
         keywordMatrixMap.set(kwKey, {
           keyword_id: kwKey,
           keyword_name: decodedKwName,
+          keyword_slug: kwSlug,
           active_slots: 0,
           displaced_slots: 0,
           best_rank: null,

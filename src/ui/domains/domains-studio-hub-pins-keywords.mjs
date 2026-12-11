@@ -16,7 +16,7 @@ export function getDomainsStudioHubPinsKeywordsHtml() {
                         <th class="py-3 px-3 w-16">Preview</th>
                         <th class="py-3 px-3 min-w-[270px]">Pin, Article &amp; SERP Appearances</th>
                         <th class="py-3 px-3 min-w-[120px]">Creator</th>
-                        <th class="py-3 px-3 text-right">Daily Velocity</th>
+                        <th class="py-3 px-3 text-right">Total Daily Velocity</th>
                         <th class="py-3 px-3 text-right">Saves &amp; Engagement</th>
                         <th class="py-3 px-3 text-right">Pin Age</th>
                       </tr>
@@ -92,16 +92,15 @@ export function getDomainsStudioHubPinsKeywordsHtml() {
                               </div>
                               <div class="flex items-center gap-1.5 flex-wrap mt-2">
                                 <template x-for="app in (dossierExpandedPinKws[p.pin_id] ? (p.serp_appearances || []) : (p.serp_appearances || []).slice(0, 5))" :key="app.keyword_id">
-                                  <button type="button" @click="toggleKeywordFilter(app.keyword_name)"
-                                          class="text-[10px] font-mono tabular-nums px-2 py-0.5 rounded-md border transition inline-flex items-center gap-1 cursor-pointer"
-                                          :class="(dossierSelectedKeyword && dossierSelectedKeyword.toLowerCase() === app.keyword_name.toLowerCase()) ? 'bg-slate-900 text-white border-slate-900 dark:bg-slate-100 dark:text-slate-900 dark:border-slate-100 font-bold' : 'bg-slate-50 hover:bg-slate-100 dark:bg-slate-950 dark:hover:bg-slate-800 text-slate-700 dark:text-slate-300 border-slate-200 dark:border-slate-800'"
-                                          :title="'Filter Hub by keyword: ' + app.keyword_name">
+                                  <a :href="getKeywordHref(app.keyword_slug || app.keyword_name)"
+                                     class="text-[10px] font-mono tabular-nums px-2 py-0.5 rounded-md border transition inline-flex items-center gap-1 bg-slate-50 hover:bg-slate-100 dark:bg-slate-950 dark:hover:bg-slate-800 text-slate-700 dark:text-slate-300 border-slate-200 dark:border-slate-800 hover:underline"
+                                     :title="'View keyword SERP: ' + app.keyword_name">
                                     <span x-text="app.rank_position ? '#' + app.rank_position : (app.last_known_rank ? 'Vault #' + app.last_known_rank : 'Displaced')" class="font-bold"></span>
                                     <template x-if="app.rank_delta != null && app.rank_delta !== 0">
                                       <span class="text-[9px] font-semibold" :class="app.rank_delta > 0 ? 'text-emerald-700 dark:text-emerald-400' : 'text-slate-500 dark:text-slate-400'" x-text="(app.rank_delta > 0 ? '+' : '-') + Math.abs(app.rank_delta)"></span>
                                     </template>
                                     <span class="truncate max-w-[150px]" x-text="app.keyword_name"></span>
-                                  </button>
+                                  </a>
                                 </template>
                                 <template x-if="(p.serp_appearances || []).length > 5">
                                   <button type="button" @click="togglePinKeywordsExpand(p.pin_id)"
@@ -114,7 +113,7 @@ export function getDomainsStudioHubPinsKeywordsHtml() {
                           domainHtml: `
                           <td class="py-3 px-3 font-mono tabular-nums text-xs">
                             <template x-if="p.creator_username">
-                              <a :href="safeUrl('/creators?creator=' + encodeURIComponent(p.creator_username.replace(/^@+/, '')))" target="_blank" rel="noopener noreferrer" class="text-slate-800 dark:text-slate-200 hover:underline truncate max-w-[140px] block" :title="'Inspect creator @' + p.creator_username" x-text="'@' + p.creator_username"></a>
+                              <a :href="getCreatorHref(p.creator_username)" class="text-slate-800 dark:text-slate-200 hover:underline truncate max-w-[140px] block" :title="'Inspect creator @' + p.creator_username" x-text="'@' + p.creator_username"></a>
                             </template>
                             <template x-if="!p.creator_username">
                               <span class="text-slate-400">Unknown</span>
@@ -202,7 +201,7 @@ export function getDomainsStudioHubPinsKeywordsHtml() {
                       <div class="py-3 px-3">Keyword &amp; Strategy</div>
                       <div class="py-3 px-3">Positions (Active &amp; Vault)</div>
                       <div class="py-3 px-3 text-right">Slots</div>
-                      <div class="py-3 px-3 text-right">Daily Velocity</div>
+                      <div class="py-3 px-3 text-right">Total Daily Velocity</div>
                       <div class="py-3 px-3 text-right">Saves</div>
                       <div class="py-3 px-3 text-right">Pin Age</div>
                       <div class="py-3 px-3">Top Driver</div>
@@ -222,7 +221,7 @@ export function getDomainsStudioHubPinsKeywordsHtml() {
                               <div class="py-2.5 px-3 min-w-0">
                                 <div class="flex items-center gap-2 flex-wrap">
                                   <button type="button" @click="toggleKeywordExpand(kw.keyword_id)" class="text-sm font-bold text-slate-900 dark:text-slate-100 hover:underline text-left cursor-pointer" x-text="kw.keyword_name"></button>
-                                  <a :href="safeUrl('/keywords/' + encodeURIComponent(kw.keyword_name))" target="_blank" rel="noopener noreferrer" class="text-[10.5px] text-slate-600 dark:text-slate-400 hover:text-slate-900 dark:hover:text-slate-100 hover:underline font-mono tabular-nums inline-flex items-center gap-0.5">
+                                  <a :href="getKeywordHref(kw.keyword_slug || kw.keyword_name)" class="text-[10.5px] text-slate-600 dark:text-slate-400 hover:text-slate-900 dark:hover:text-slate-100 hover:underline font-mono tabular-nums inline-flex items-center gap-0.5">
                                     <span>SERP</span>
                                     <i data-lucide="arrow-up-right" class="w-3 h-3" aria-hidden="true"></i>
                                   </a>
@@ -316,7 +315,7 @@ export function getDomainsStudioHubPinsKeywordsHtml() {
                                         <th class="py-2 px-3">Slot</th>
                                         <th class="py-2 px-3">Pin &amp; Article</th>
                                         <th class="py-2 px-3">Creator</th>
-                                        <th class="py-2 px-3 text-right">Daily Velocity</th>
+                                        <th class="py-2 px-3 text-right">Total Daily Velocity</th>
                                         <th class="py-2 px-3 text-right">Saves &amp; Repins</th>
                                         <th class="py-2 px-3 text-right">Pin Age</th>
                                       </tr>
@@ -336,7 +335,12 @@ export function getDomainsStudioHubPinsKeywordsHtml() {
                                               <span class="text-[10px] text-slate-400 block">Root (/)</span>
                                             </template>
                                           </td>
-                                          <td class="py-2 px-3 text-[11px] text-slate-700 dark:text-slate-300" x-text="slot.creator_username ? '@' + slot.creator_username : '—'"></td>
+                                          <td class="py-2 px-3 text-[11px] text-slate-700 dark:text-slate-300">
+                                            <template x-if="slot.creator_username">
+                                              <a :href="getCreatorHref(slot.creator_username)" class="hover:underline" x-text="'@' + slot.creator_username"></a>
+                                            </template>
+                                            <template x-if="!slot.creator_username"><span>&mdash;</span></template>
+                                          </td>
                                           <td class="py-2 px-3 text-right">
                                             <span class="font-bold" :class="(slot.velocity != null && Number(slot.velocity) > 0) ? 'text-emerald-700 dark:text-emerald-400' : 'text-slate-500 dark:text-slate-400'" x-text="formatVelocity(slot.velocity)"></span>
                                             <span class="text-[10px] text-slate-500 dark:text-slate-400 ml-1" x-text="'(7d ' + formatSignedDelta(slot.gains_7d) + ')'"></span>

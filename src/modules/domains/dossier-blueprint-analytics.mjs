@@ -11,7 +11,7 @@ import { decodeWireTextOnce, isWireDecoded, markWireDecoded, sanitizeDestination
 
 const TITLE_STOP_WORDS = new Set([
   'the', 'and', 'for', 'with', 'in', 'of', 'to', 'a', 'on', 'easy',
-  'recipe', 'recipes', 'how', 'make', 'best', 'that'
+  'how', 'make', 'best', 'that'
 ]);
 
 /**

@@ -4,33 +4,8 @@
  */
 
 export function getDomainsStudioSecondaryTabsHtml() {
-  return `            <!-- TAB 2: ASSOCIATED CREATORS & NETWORK -->
+  return `            <!-- TAB 2: ASSOCIATED CREATORS -->
             <div x-show="dossierTab === 'accounts'" class="space-y-3">
-              <template x-if="dossierData?.sybil_pbn_metrics">
-                <div class="bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-2xl p-3.5 shadow-xs grid grid-cols-2 sm:grid-cols-5 gap-3 font-mono tabular-nums text-center">
-                  <div class="p-2.5 rounded-xl bg-slate-50 dark:bg-slate-950 border border-slate-100 dark:border-slate-800">
-                    <div class="text-[10px] text-slate-500 dark:text-slate-400 uppercase">Network Tier</div>
-                    <div class="text-xs font-bold text-slate-900 dark:text-slate-100 mt-0.5 truncate" x-text="dossierData.sybil_pbn_metrics.sybil_tier"></div>
-                  </div>
-                  <div class="p-2.5 rounded-xl bg-slate-50 dark:bg-slate-950 border border-slate-100 dark:border-slate-800">
-                    <div class="text-[10px] text-slate-500 dark:text-slate-400 uppercase">Network Score</div>
-                    <div class="text-sm font-bold text-slate-900 dark:text-slate-100 mt-0.5" x-text="(dossierData.sybil_pbn_metrics.sybil_risk_score ?? 0) + ' / 100'"></div>
-                  </div>
-                  <div class="p-2.5 rounded-xl bg-slate-50 dark:bg-slate-950 border border-slate-100 dark:border-slate-800">
-                    <div class="text-[10px] text-slate-500 dark:text-slate-400 uppercase">Effective Creators</div>
-                    <div class="text-sm font-bold text-slate-900 dark:text-slate-100 mt-0.5" x-text="dossierData.sybil_pbn_metrics.effective_creator_count ?? 1"></div>
-                  </div>
-                  <div class="p-2.5 rounded-xl bg-slate-50 dark:bg-slate-950 border border-slate-100 dark:border-slate-800">
-                    <div class="text-[10px] text-slate-500 dark:text-slate-400 uppercase">Concentration (HHI)</div>
-                    <div class="text-sm font-bold text-slate-900 dark:text-slate-100 mt-0.5" x-text="dossierData.sybil_pbn_metrics.hhi_creator_concentration ?? '—'"></div>
-                  </div>
-                  <div class="p-2.5 rounded-xl bg-slate-50 dark:bg-slate-950 border border-slate-100 dark:border-slate-800">
-                    <div class="text-[10px] text-slate-500 dark:text-slate-400 uppercase">Multi-Creator Overlap</div>
-                    <div class="text-sm font-bold text-slate-900 dark:text-slate-100 mt-0.5" x-text="Math.round((dossierData.sybil_pbn_metrics.bipartite_slug_overlap ?? 0) * 100) + '%'"></div>
-                  </div>
-                </div>
-              </template>
-
               <template x-for="acc in filteredDossierAccounts()" :key="acc.username">
                 <div class="bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-2xl p-4 flex flex-col gap-3 shadow-xs">
                   <div class="flex items-center justify-between gap-3 flex-wrap">
@@ -42,14 +17,12 @@ export function getDomainsStudioSecondaryTabsHtml() {
                       </div>
                       <div class="flex flex-col min-w-0">
                         <div class="flex items-center gap-2 flex-wrap">
-                          <a :href="safeUrl('https://pinterest.com/' + acc.username)"
-                             target="_blank"
-                             rel="noopener noreferrer"
+                          <a :href="getCreatorHref(acc.username)"
                              class="text-sm font-bold font-mono tabular-nums text-slate-900 dark:text-slate-100 hover:underline truncate"
                              x-text="'@' + acc.username"></a>
                           <span class="inline-flex items-center gap-1 text-[10px] font-mono tabular-nums px-2 py-0.5 rounded-full font-semibold border"
                                 :class="acc.role === 'PRIMARY_BRAND' ? 'bg-slate-900 text-white border-slate-900 dark:bg-slate-100 dark:text-slate-900 dark:border-slate-100' : 'bg-slate-100 dark:bg-slate-800 text-slate-700 dark:text-slate-300 border-slate-200 dark:border-slate-700'">
-                            <span x-text="acc.role === 'PRIMARY_BRAND' ? 'Primary Brand' : 'Satellite Creator'"></span>
+                            <span x-text="acc.role === 'PRIMARY_BRAND' ? 'Primary Brand' : 'Contributing Creator'"></span>
                           </span>
                         </div>
                         <div class="flex items-center gap-2 text-xs text-slate-500 dark:text-slate-400 font-mono tabular-nums mt-1 flex-wrap">
@@ -87,9 +60,7 @@ export function getDomainsStudioSecondaryTabsHtml() {
                         <span x-show="!isCreatorWatchlisted(acc.username)" class="inline-flex items-center"><i data-lucide="plus" class="w-3.5 h-3.5 shrink-0" aria-hidden="true"></i></span>
                         <span x-text="isCreatorWatchlisted(acc.username) ? 'Watchlisted' : 'Watchlist'"></span>
                       </button>
-                      <a :href="safeUrl('/creators?creator=' + encodeURIComponent(acc.username))"
-                         target="_blank"
-                         rel="noopener noreferrer"
+                      <a :href="getCreatorHref(acc.username)"
                          class="px-3 py-1.5 rounded-xl bg-slate-100 hover:bg-slate-200 dark:bg-slate-800 dark:hover:bg-slate-700 text-slate-800 dark:text-slate-200 border border-slate-200 dark:border-slate-700 text-xs font-semibold transition font-mono tabular-nums inline-flex items-center gap-1">
                         <span>Profile</span>
                         <i data-lucide="arrow-up-right" class="w-3 h-3" aria-hidden="true"></i>

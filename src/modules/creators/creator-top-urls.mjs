@@ -13,6 +13,7 @@ import { PINTEREST_INTERNAL_DOMAIN_SQL_REGEX } from '../domains/domain-constants
 import { queryDomainsWithDossierSet } from '../domains/enrichment-scope-sql.mjs';
 import { normalizeExternalDomain } from '../../domain/pin-intelligence.mjs';
 import { decodeHtmlEntities } from '../../domain/normalizers.mjs';
+import { toCanonicalKeywordSlug } from '../../domain/keyword-slug.mjs';
 import { resolveLocalCompetitorId } from './competitors-crud.mjs';
 import { DEFAULT_WORKSPACE_ID, parsePositiveWorkspaceId } from '../workspaces/context.mjs';
 import { workspaceOwnsVisiblePinSql } from '../workspaces/pin-admission-sql.mjs';
@@ -57,7 +58,7 @@ export async function getTopDestinationUrls(sql, competitorId, {
     ? escapeSqlWildcards(search.toLowerCase().trim())
     : null;
   const searchPattern = cleanSearch ? `%${cleanSearch}%` : null;
-  const activeScope = (scope === 'official' || scope === 'curators' || scope === 'ecosystem' || scope === 'external') ? scope : 'ecosystem';
+  const activeScope = (scope === 'official' || scope === 'curators' || scope === 'ecosystem' || scope === 'external' || scope === 'all') ? scope : 'ecosystem';
 
   const rows = await sql`
     WITH direct_creator_pins_raw AS MATERIALIZED (
@@ -164,7 +165,8 @@ export async function getTopDestinationUrls(sql, competitorId, {
         )
         AND (
           ${primaryDomain} = ''
-          OR (${activeScope} IN ('official', 'ecosystem') AND COALESCE(NULLIF(LOWER(BTRIM(dcp.clean_domain)), ''), REGEXP_REPLACE(LOWER(COALESCE(dcp.destination_url, '')), '^https?://(?:www\\.)?([^/?#:]+).*$', '\\1')) = ${primaryDomain})
+          OR ${activeScope} IN ('ecosystem', 'all')
+          OR (${activeScope} = 'official' AND COALESCE(NULLIF(LOWER(BTRIM(dcp.clean_domain)), ''), REGEXP_REPLACE(LOWER(COALESCE(dcp.destination_url, '')), '^https?://(?:www\\.)?([^/?#:]+).*$', '\\1')) = ${primaryDomain})
           OR (${activeScope} = 'external' AND COALESCE(NULLIF(LOWER(BTRIM(dcp.clean_domain)), ''), REGEXP_REPLACE(LOWER(COALESCE(dcp.destination_url, '')), '^https?://(?:www\\.)?([^/?#:]+).*$', '\\1')) <> ${primaryDomain})
         )
       UNION ALL
@@ -214,7 +216,7 @@ export async function getTopDestinationUrls(sql, competitorId, {
         BOOL_OR(COALESCE(link_domain ILIKE '%amazon%' OR link_domain ILIKE '%amzn.to%' OR link_domain ILIKE '%etsy%' OR link_domain ILIKE '%shopify%' OR link_domain ILIKE '%rstyle%' OR link_domain ILIKE '%liketoknow%' OR link_domain ILIKE '%shopstyle%' OR link_domain ILIKE '%shareasale%' OR link_domain ILIKE '%rewardstyle%', false)) AS is_affiliate
       FROM base
       WHERE clean_slug IS NOT NULL AND clean_slug <> '' AND clean_slug <> '/'
-      GROUP BY clean_slug
+      GROUP BY link_domain, clean_slug
     ),
     paged_urls AS (
       SELECT
@@ -269,6 +271,7 @@ export async function getTopDestinationUrls(sql, competitorId, {
       SELECT jsonb_agg(
         jsonb_build_object(
           'keyword', sub.keyword,
+          'keyword_slug', sub.keyword_slug,
           'rank_position', sub.best_rank,
           'is_displaced', sub.is_displaced
         )
@@ -277,6 +280,7 @@ export async function getTopDestinationUrls(sql, competitorId, {
       FROM (
         SELECT
           tk.keyword,
+          MAX(tk.canonical_keyword) AS keyword_slug,
           MIN(COALESCE(ksp.rank_position, ksp.guest_rank_position, ksp.last_known_rank, ksp.last_known_guest_rank)) AS best_rank,
           BOOL_AND(ksp.is_displaced) AS is_displaced
         FROM public.keyword_serp_positions ksp
@@ -324,10 +328,14 @@ export async function getTopDestinationUrls(sql, competitorId, {
         age_span_days: Number(r.age_span_days || 0),
         is_domain_watchlisted: isDomWatchlisted,
         has_domain_dossier: Boolean(isDomWatchlisted || (normDom && dossierDomainSet.has(normDom))),
-        ranked_keywords: rkList.map((kw) => ({
-          ...kw,
-          keyword: kw?.keyword ? decodeHtmlEntities(kw.keyword) : ''
-        })),
+        ranked_keywords: rkList.map((kw) => {
+          const decodedKw = kw?.keyword ? decodeHtmlEntities(kw.keyword) : '';
+          return {
+            ...kw,
+            keyword: decodedKw,
+            keyword_slug: kw?.keyword_slug || (decodedKw ? toCanonicalKeywordSlug(decodedKw) : '')
+          };
+        }),
         first_pin_date: r.first_pin_date,
         last_pin_date: r.last_pin_date,
         is_product: Boolean(r.is_product),

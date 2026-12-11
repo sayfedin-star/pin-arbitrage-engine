@@ -258,6 +258,19 @@ export function getDomainsClientDossierMembers() {
           this.dossierExpandedArtKws = { ...this.dossierExpandedArtKws, [slug]: !this.dossierExpandedArtKws[slug] };
         },
 
+        getKeywordHref(slugOrTerm) {
+          if (typeof window !== 'undefined' && window.PAE && typeof window.PAE.keywordHref === 'function') {
+            return window.PAE.keywordHref(slugOrTerm);
+          }
+          const clean = String(slugOrTerm || '').trim().toLowerCase().replace(/[^a-z0-9]+/g, '-').replace(/^-+|-+$/g, '');
+          return clean ? ('/keywords/' + encodeURIComponent(clean)) : '/keywords';
+        },
+
+        getCreatorHref(username) {
+          const clean = String(username || '').replace(/^@+/, '').trim();
+          return clean ? this.safeUrl('/creators/@' + encodeURIComponent(clean)) : '/creators';
+        },
+
         getPinInspectUrl(pinId) {
           const dom = encodeURIComponent(this.dossierDomain || '');
           const fid = this.scopedFolderId ? encodeURIComponent(this.scopedFolderId) : '';

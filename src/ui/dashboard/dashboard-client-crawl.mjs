@@ -19,7 +19,7 @@ export function getDashboardClientCrawlMembers() {
           }
           if (t && typeof t.has_full_sweep === 'boolean') return t.has_full_sweep;
           const wl = tHandle && typeof this.getCreatorWatchlistItem === 'function' ? this.getCreatorWatchlistItem(tHandle) : null;
-          return Boolean(wl && String(wl.sweep_mode || '').toLowerCase() === 'full_sweep' && !wl.is_paused);
+          return Boolean(wl && String(wl.sweep_mode || '').toLowerCase() === 'full_sweep');
         },
 
         hasDomainInStudio(domOrObj) {
@@ -116,7 +116,8 @@ export function getDashboardClientCrawlMembers() {
           if (!cleanUser && !numericId) return false;
 
           this.crawlMenuOpen = false;
-          const mode = String(scope || 'metrics_only').trim().toLowerCase();
+          const rawMode = String(scope || 'metrics_only').trim().toLowerCase();
+          const mode = rawMode === 'pulse_only' ? 'metrics_only' : rawMode;
           const folderNum = this.scopedFolderId ? Number(this.scopedFolderId) : null;
           const payload = {
             ...(numericId ? { competitor_id: numericId } : {}),

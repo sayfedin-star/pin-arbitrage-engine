@@ -13,16 +13,11 @@ import { normalizeMonetizationRecord } from './ad-network-service.mjs';
 import {
   sqlFrag,
   execComposedSql,
-  buildWorkspaceVelocityExprSql,
-  buildWorkspaceRepinVelocityExprSql,
+  buildDomainWorkspaceVelocityLateralFrag,
   buildWorkspaceDeltaMetricExprSql
 } from './rollup-workspace-scope.mjs';
 
 function buildDossierUmpColumnsSql(anchorExpr, activeSurfaceExpr) {
-  const velocityExpr = buildWorkspaceVelocityExprSql(anchorExpr);
-  const repinVelocityExpr = buildWorkspaceRepinVelocityExprSql(anchorExpr);
-  const deltaSaves24hExpr = buildWorkspaceDeltaMetricExprSql(anchorExpr, sqlFrag`ump.delta_saves_24h`, 1);
-  const deltaRepins24hExpr = buildWorkspaceDeltaMetricExprSql(anchorExpr, sqlFrag`ump.delta_repins_24h`, 1);
   const gains5dExpr = buildWorkspaceDeltaMetricExprSql(anchorExpr, sqlFrag`ump.gains_5d`, 5);
   const gains7dExpr = buildWorkspaceDeltaMetricExprSql(anchorExpr, sqlFrag`ump.gains_7d`, 7);
   const gains10dExpr = buildWorkspaceDeltaMetricExprSql(anchorExpr, sqlFrag`ump.gains_10d`, 10);
@@ -42,10 +37,10 @@ function buildDossierUmpColumnsSql(anchorExpr, activeSurfaceExpr) {
     ump.url_global_saves::bigint AS url_global_saves,
     COALESCE(ump.is_hydrated, FALSE) AS is_hydrated,
     ${activeSurfaceExpr} AS is_active_surface,
-    ${velocityExpr} AS velocity,
-    ${repinVelocityExpr} AS repin_velocity,
-    ${deltaSaves24hExpr} AS delta_saves_24h,
-    ${deltaRepins24hExpr} AS delta_repins_24h,
+    CASE WHEN ws_vel.daily_save_velocity IS NOT NULL THEN ws_vel.daily_save_velocity::numeric ELSE NULL::numeric END AS velocity,
+    CASE WHEN ws_vel.daily_repin_velocity IS NOT NULL THEN ws_vel.daily_repin_velocity::numeric ELSE NULL::numeric END AS repin_velocity,
+    CASE WHEN ws_vel.delta_saves_24h IS NOT NULL THEN ws_vel.delta_saves_24h::bigint ELSE NULL::bigint END AS delta_saves_24h,
+    CASE WHEN ws_vel.delta_repins_24h IS NOT NULL THEN ws_vel.delta_repins_24h::bigint ELSE NULL::bigint END AS delta_repins_24h,
     ${gains5dExpr} AS gains_5d,
     ${gains7dExpr} AS gains_7d,
     ${gains10dExpr} AS gains_10d,
@@ -78,8 +73,10 @@ export async function fetchDomainRollupFastPath(sql, cleanDomain) {
   const referenceTime = new Date(Math.floor(Date.now() / 3600000) * 3600000).toISOString();
   const buildPendingAge = () => ({
     domain: cleanDomain,
+    domain_created_at: null,
     registered_at: null,
     updated_at_whois: null,
+    domain_expires_at: null,
     expires_at: null,
     lookup_source: null,
     lookup_status: 'pending',
@@ -163,8 +160,10 @@ export async function fetchDomainRollupFastPath(sql, cleanDomain) {
     const ageInfo = hasResolvedAge
       ? {
           domain: row.domain || cleanDomain,
+          domain_created_at: row.registered_at || null,
           registered_at: row.registered_at || null,
           updated_at_whois: row.updated_at_whois || null,
+          domain_expires_at: row.expires_at || null,
           expires_at: row.expires_at || null,
           lookup_source: row.lookup_source || null,
           lookup_status: row.lookup_status || row.age_status || 'resolved',
@@ -212,11 +211,18 @@ export async function fetchDomainRollupFastPath(sql, cleanDomain) {
 export async function queryDomainSerpPins(sql, { cleanDomain, isOrganicVault, fId, kId, wid, guardQueryTimeout }) {
   const umpCols = buildDossierUmpColumnsSql(sqlFrag`ksp.first_seen_at`, sqlFrag`TRUE`);
   const domainMatch = buildDomainMatchWhereSql(cleanDomain, isOrganicVault);
+  const velocityLateral = buildDomainWorkspaceVelocityLateralFrag({
+    pinIdExpr: 'ump.pin_id',
+    umpAlias: 'ump',
+    anchorDateCol: 'serp_anchor.anchor_date',
+    lateralAlias: 'ws_vel'
+  });
   const queryFrag = sqlFrag`
     SELECT
       ksp.pin_id,
       ksp.keyword_id,
       tk.keyword AS keyword_name,
+      tk.canonical_keyword AS keyword_slug,
       ksp.rank_position,
       ksp.prev_rank_position,
       ksp.guest_rank_position,
@@ -232,6 +238,8 @@ export async function queryDomainSerpPins(sql, { cleanDomain, isOrganicVault, fI
     FROM keyword_serp_positions ksp
     JOIN universal_master_pins ump ON ump.pin_id = ksp.pin_id
     LEFT JOIN tracked_keywords tk ON tk.id = ksp.keyword_id
+    CROSS JOIN LATERAL (SELECT (ksp.first_seen_at AT TIME ZONE 'UTC')::date AS anchor_date) serp_anchor
+    ${velocityLateral}
     WHERE ${domainMatch}
       AND (${wid}::int IS NULL OR ksp.workspace_id = ${wid})
       AND NOT EXISTS (
@@ -265,12 +273,19 @@ export async function queryDomainMasterPins(sql, { cleanDomain, isOrganicVault, 
 
   if (fId === null && kId === null && wid !== null) {
     const umpCols = buildDossierUmpColumnsSql(sqlFrag`wps.ws_anchor_ts`, sqlFrag`wps.is_active_surface`);
+    const velocityLateral = buildDomainWorkspaceVelocityLateralFrag({
+      pinIdExpr: 'ump.pin_id',
+      umpAlias: 'ump',
+      anchorDateCol: 'wps.anchor_date',
+      lateralAlias: 'ws_vel'
+    });
     const queryFrag = sqlFrag`
       WITH ws_pin_scope AS (
         SELECT
           combined.pin_id,
           BOOL_OR(combined.is_active_surface) AS is_active_surface,
-          MIN(combined.entry_ts) AS ws_anchor_ts
+          MIN(combined.entry_ts) AS ws_anchor_ts,
+          (MIN(combined.entry_ts) AT TIME ZONE 'UTC')::date AS anchor_date
         FROM (
           SELECT ctp.pin_id, TRUE AS is_active_surface, ctp.added_at AS entry_ts
           FROM campaign_tracked_pins ctp
@@ -309,6 +324,7 @@ export async function queryDomainMasterPins(sql, { cleanDomain, isOrganicVault, 
       SELECT ump.pin_id, ${umpCols}
       FROM ws_pin_scope wps
       JOIN universal_master_pins ump ON ump.pin_id = wps.pin_id
+      ${velocityLateral}
       WHERE ${domainMatch}
       ORDER BY ump.save_count DESC NULLS LAST
       LIMIT 5000;
@@ -319,9 +335,17 @@ export async function queryDomainMasterPins(sql, { cleanDomain, isOrganicVault, 
 
   if (fId === null && kId === null) {
     const umpCols = buildDossierUmpColumnsSql(sqlFrag`NULL::timestamptz`, sqlFrag`FALSE`);
+    const velocityLateral = buildDomainWorkspaceVelocityLateralFrag({
+      pinIdExpr: 'ump.pin_id',
+      umpAlias: 'ump',
+      anchorDateCol: 'global_anchor.anchor_date',
+      lateralAlias: 'ws_vel'
+    });
     const queryFrag = sqlFrag`
       SELECT ump.pin_id, ${umpCols}
       FROM universal_master_pins ump
+      CROSS JOIN LATERAL (SELECT (ump.first_discovered_at AT TIME ZONE 'UTC')::date AS anchor_date) global_anchor
+      ${velocityLateral}
       WHERE ${domainMatch}
       ORDER BY ump.save_count DESC NULLS LAST
       LIMIT 5000;
@@ -332,12 +356,19 @@ export async function queryDomainMasterPins(sql, { cleanDomain, isOrganicVault, 
 
   if (fId !== null && kId === null) {
     const umpCols = buildDossierUmpColumnsSql(sqlFrag`fps.ws_anchor_ts`, sqlFrag`fps.is_active_surface`);
+    const velocityLateral = buildDomainWorkspaceVelocityLateralFrag({
+      pinIdExpr: 'ump.pin_id',
+      umpAlias: 'ump',
+      anchorDateCol: 'fps.anchor_date',
+      lateralAlias: 'ws_vel'
+    });
     const queryFrag = sqlFrag`
       WITH folder_pin_scope AS (
         SELECT
           combined.pin_id,
           BOOL_OR(combined.is_active_surface) AS is_active_surface,
-          MIN(combined.entry_ts) AS ws_anchor_ts
+          MIN(combined.entry_ts) AS ws_anchor_ts,
+          (MIN(combined.entry_ts) AT TIME ZONE 'UTC')::date AS anchor_date
         FROM (
           SELECT ctp.pin_id, TRUE AS is_active_surface, ctp.added_at AS entry_ts
           FROM campaign_tracked_pins ctp
@@ -356,6 +387,7 @@ export async function queryDomainMasterPins(sql, { cleanDomain, isOrganicVault, 
       SELECT ump.pin_id, ${umpCols}
       FROM folder_pin_scope fps
       JOIN universal_master_pins ump ON ump.pin_id = fps.pin_id
+      ${velocityLateral}
       WHERE ${domainMatch}
       ORDER BY ump.save_count DESC NULLS LAST
       LIMIT 5000;

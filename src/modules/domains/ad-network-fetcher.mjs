@@ -219,10 +219,18 @@ export async function fetchAndCacheDomainAdNetwork(sql, rawDomain, { forceRefres
     });
   }
 
-  // If new fetch failed or was blocked, preserve previous valid network rather than degrading to 'failed'
-  const finalNetwork = (detectedNetwork === KNOWN_AD_NETWORKS.FAILED && isMeaningfulOld)
+  // If new fetch failed or hit Cloudflare/bot protection, preserve previously resolved network
+  const isTransientOrProtected = (
+    detectedNetwork === KNOWN_AD_NETWORKS.FAILED ||
+    detectedNetwork === KNOWN_AD_NETWORKS.PROTECTED ||
+    detectedNetwork === KNOWN_AD_NETWORKS.UNCHECKED
+  );
+  const finalNetwork = (isTransientOrProtected && isMeaningfulOld)
     ? oldNetwork
     : detectedNetwork;
+  const finalAdsTxtStatus = (isTransientOrProtected && isMeaningfulOld && existing?.ads_txt_status)
+    ? existing.ads_txt_status
+    : adsTxtStatus;
 
   try {
     const [saved] = await sql`
@@ -248,19 +256,31 @@ export async function fetchAndCacheDomainAdNetwork(sql, rawDomain, { forceRefres
         ${prevNetwork},
         ${switchedAt},
         ${jsonbParam(sql, networkHistory)},
-        ${adsTxtStatus},
+        ${finalAdsTxtStatus},
         ${headerSnippet},
         NOW(),
         NOW()
       FROM eligible
       ON CONFLICT (domain) DO UPDATE SET
-        ad_network = EXCLUDED.ad_network,
+        ad_network = CASE
+          WHEN EXCLUDED.ad_network IN ('failed', 'protected', 'unchecked')
+            AND domain_facts.ad_network IS NOT NULL
+            AND domain_facts.ad_network NOT IN ('failed', 'protected', 'unchecked')
+            THEN domain_facts.ad_network
+          ELSE EXCLUDED.ad_network
+        END,
         ad_manager_domain = COALESCE(EXCLUDED.ad_manager_domain, domain_facts.ad_manager_domain),
         primary_pub_id = COALESCE(EXCLUDED.primary_pub_id, domain_facts.primary_pub_id),
         previous_ad_network = COALESCE(EXCLUDED.previous_ad_network, domain_facts.previous_ad_network),
         ad_switched_at = COALESCE(EXCLUDED.ad_switched_at, domain_facts.ad_switched_at),
         ad_network_history = EXCLUDED.ad_network_history,
-        ads_txt_status = EXCLUDED.ads_txt_status,
+        ads_txt_status = CASE
+          WHEN EXCLUDED.ads_txt_status IN ('failed', 'protected', 'pending')
+            AND domain_facts.ad_network IS NOT NULL
+            AND domain_facts.ad_network NOT IN ('failed', 'protected', 'unchecked')
+            THEN COALESCE(domain_facts.ads_txt_status, EXCLUDED.ads_txt_status)
+          ELSE EXCLUDED.ads_txt_status
+        END,
         raw_header_snippet = COALESCE(EXCLUDED.raw_header_snippet, domain_facts.raw_header_snippet),
         ads_checked_at = NOW(),
         updated_at = NOW()

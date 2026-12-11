@@ -111,12 +111,27 @@ export async function runRoutesIdorAndRetirementsTests({ rulesShimRetired = fals
         assert.equal(typeof rulesRes.json().rules.tier1_min_saves, 'number');
       }
 
+      // Reject orphan POST /api/creators lacking both folder_id and add_to_watchlist: true -> HTTP 400
+      for (const orphanPayload of [
+        { username: 'ui_orphan_creator' },
+        { username: 'ui_orphan_creator', add_to_watchlist: false }
+      ]) {
+        const orphanRes = await foreignApp.inject({
+          method: 'POST',
+          url: '/api/creators',
+          headers: ws1Headers,
+          payload: orphanPayload
+        });
+        assert.equal(orphanRes.statusCode, 400, 'Orphan POST /api/creators without folder_id or add_to_watchlist:true must return 400');
+        assert.equal(orphanRes.json().error, 'BAD_REQUEST');
+      }
+
       // Zero-VPS-Egress + handle/checkbox validation on POST /api/creators
       const createRes = await foreignApp.inject({
         method: 'POST',
         url: '/api/creators',
         headers: ws1Headers,
-        payload: { username: 'ui_added_creator' }
+        payload: { username: 'ui_added_creator', add_to_watchlist: true }
       });
       assert.equal(createRes.statusCode, 200);
       assert.equal(outboundFetches, 0, 'POST /api/creators must default fetchLive=false with 0 outbound Pinterest calls');
@@ -125,7 +140,7 @@ export async function runRoutesIdorAndRetirementsTests({ rulesShimRetired = fals
         method: 'POST',
         url: '/api/creators',
         headers: ws1Headers,
-        payload: { username: 'preview_example_com' }
+        payload: { username: 'preview_example_com', add_to_watchlist: true }
       });
       assert.equal(badPreviewRes.statusCode, 400, 'POST /api/creators must reject preview_* shadow handles');
 

@@ -22,9 +22,9 @@ import {
   reapOrphanedCreatorsAfterUnlink
 } from '../workspaces/entity-lifecycle.mjs';
 import {
-  workspaceOwnsCreatorSql,
-  workspaceHasFullSweepCreatorSql
+  workspaceOwnsCreatorSql
 } from '../workspaces/ownership-sql.mjs';
+import { creatorHasFullSweepModeSql } from './creator-velocity-anchor-sql.mjs';
 
 export function sanitizeCreatorProfileWire(p, { skipDisplayNameDecode = false, skipBioDecode = false } = {}) {
   if (!p || typeof p !== 'object') return p;
@@ -88,7 +88,15 @@ function extractGuardProfile(row) {
       Object.prototype.hasOwnProperty.call(row, 'total_pins'))
   );
   if (!hasFullProfile) return null;
-  const { owned: _o, direct_owned: _do, other_workspace_count: _oc, has_full_sweep: _hf, watchlist_mode: _wm, ...profileFields } = row;
+  const {
+    owned: _o,
+    direct_owned: _do,
+    other_workspace_count: _oc,
+    has_full_sweep: _hf,
+    watchlist_mode: _wm,
+    watchlist_is_paused: _wp,
+    ...profileFields
+  } = row;
   return profileFields;
 }
 
@@ -117,8 +125,9 @@ export async function assertCompetitorInWorkspace(sql, idOrUsername, workspaceId
         ws_agg AS (SELECT BOOL_OR(wid = ${wid}) AS owned, COUNT(*) FILTER (WHERE wid <> ${wid})::int AS other_workspace_count FROM creator_workspaces),
         ws_watch AS (SELECT ww.sweep_mode, ww.is_paused FROM workspace_watchlist ww WHERE ww.workspace_id = ${wid} AND ww.entity_type = 'creator' AND LOWER(ww.entity_key) = (SELECT LOWER(t.username) FROM target t LIMIT 1) LIMIT 1)
         SELECT t.*, COALESCE(wa.owned, ${workspaceOwnsCreatorSql(sql, wid, 't')}, FALSE) AS owned, COALESCE(wa.other_workspace_count, 0)::int AS other_workspace_count,
-          CASE WHEN wsw.sweep_mode = 'full_sweep' AND COALESCE(wsw.is_paused, FALSE) = FALSE THEN 'full_sweep' WHEN wsw.sweep_mode IS NOT NULL THEN 'metrics_only' ELSE 'not_watched' END AS watchlist_mode,
-          COALESCE((wsw.sweep_mode = 'full_sweep' AND COALESCE(wsw.is_paused, FALSE) = FALSE), ${workspaceHasFullSweepCreatorSql(sql, wid, 't')}, FALSE) AS has_full_sweep
+          CASE WHEN wsw.sweep_mode = 'full_sweep' THEN 'full_sweep' WHEN wsw.sweep_mode IS NOT NULL THEN 'metrics_only' ELSE 'not_watched' END AS watchlist_mode,
+          COALESCE(wsw.is_paused, FALSE) AS watchlist_is_paused,
+          COALESCE((wsw.sweep_mode = 'full_sweep'), ${creatorHasFullSweepModeSql(sql, wid, 't')}, FALSE) AS has_full_sweep
         FROM ws_agg wa LEFT JOIN target t ON TRUE LEFT JOIN ws_watch wsw ON TRUE;
       `
     : await sql`
@@ -133,8 +142,9 @@ export async function assertCompetitorInWorkspace(sql, idOrUsername, workspaceId
         ws_agg AS (SELECT BOOL_OR(wid = ${wid}) AS owned, COUNT(*) FILTER (WHERE wid <> ${wid})::int AS other_workspace_count FROM creator_workspaces),
         ws_watch AS (SELECT ww.sweep_mode, ww.is_paused FROM workspace_watchlist ww WHERE ww.workspace_id = ${wid} AND ww.entity_type = 'creator' AND LOWER(ww.entity_key) = ${cleanUser} LIMIT 1)
         SELECT t.*, COALESCE(wa.owned, ${workspaceOwnsCreatorSql(sql, wid, 't')}, FALSE) AS owned, COALESCE(wa.other_workspace_count, 0)::int AS other_workspace_count,
-          CASE WHEN wsw.sweep_mode = 'full_sweep' AND COALESCE(wsw.is_paused, FALSE) = FALSE THEN 'full_sweep' WHEN wsw.sweep_mode IS NOT NULL THEN 'metrics_only' ELSE 'not_watched' END AS watchlist_mode,
-          COALESCE((wsw.sweep_mode = 'full_sweep' AND COALESCE(wsw.is_paused, FALSE) = FALSE), ${workspaceHasFullSweepCreatorSql(sql, wid, 't')}, FALSE) AS has_full_sweep
+          CASE WHEN wsw.sweep_mode = 'full_sweep' THEN 'full_sweep' WHEN wsw.sweep_mode IS NOT NULL THEN 'metrics_only' ELSE 'not_watched' END AS watchlist_mode,
+          COALESCE(wsw.is_paused, FALSE) AS watchlist_is_paused,
+          COALESCE((wsw.sweep_mode = 'full_sweep'), ${creatorHasFullSweepModeSql(sql, wid, 't')}, FALSE) AS has_full_sweep
         FROM ws_agg wa LEFT JOIN target t ON TRUE LEFT JOIN ws_watch wsw ON TRUE;
       `;
 
@@ -143,11 +153,13 @@ export async function assertCompetitorInWorkspace(sql, idOrUsername, workspaceId
     throw Object.assign(new Error(`Creator ${label} not found in current workspace`), { status: 404 });
   }
   const hasFullSweep = Boolean(row?.has_full_sweep);
+  const isPaused = Boolean(row?.watchlist_is_paused ?? row?.is_paused ?? false);
   return {
     id: row?.id != null && Number.isFinite(Number(row.id)) ? Number(row.id) : fallbackId,
     username: cleanUser || (row?.username ? normalizePinterestUsername(row.username) : ''),
     otherWorkspaceCount: Number(row?.other_workspace_count || 0),
     hasFullSweep,
+    isPaused,
     watchlistMode: normalizeGuardWatchlistMode(row?.watchlist_mode, hasFullSweep),
     profile: extractGuardProfile(row)
   };
@@ -177,7 +189,7 @@ export async function assertCompetitorsInWorkspace(sql, targets = [], workspaceI
   const users = Array.from(userSet);
   const rows = await sql`
     WITH matched_profiles AS (
-      SELECT cp.id, LOWER(cp.username) AS norm_username, cp.username, ${workspaceHasFullSweepCreatorSql(sql, wid, 'cp')} AS has_full_sweep
+      SELECT cp.id, LOWER(cp.username) AS norm_username, cp.username, ${creatorHasFullSweepModeSql(sql, wid, 'cp')} AS has_full_sweep
       FROM competitor_profiles cp
       WHERE ((${ids.length > 0} AND cp.id = ANY(${ids}::int[])) OR (${users.length > 0} AND LOWER(cp.username) = ANY(${users}::text[])))
         AND ${workspaceOwnsCreatorSql(sql, wid, 'cp')}
@@ -189,8 +201,9 @@ export async function assertCompetitorsInWorkspace(sql, targets = [], workspaceI
         AND ((${users.length > 0} AND LOWER(ww.entity_key) = ANY(${users}::text[])) OR LOWER(ww.entity_key) IN (SELECT norm_username FROM matched_profiles))
     )
     SELECT mp.id, COALESCE(mp.username, wh.norm_username) AS username,
-      CASE WHEN wh.sweep_mode = 'full_sweep' AND COALESCE(wh.is_paused, FALSE) = FALSE THEN 'full_sweep' WHEN wh.sweep_mode IS NOT NULL THEN 'metrics_only' ELSE 'not_watched' END AS watchlist_mode,
-      COALESCE((wh.sweep_mode = 'full_sweep' AND COALESCE(wh.is_paused, FALSE) = FALSE), mp.has_full_sweep, FALSE) AS has_full_sweep
+      CASE WHEN wh.sweep_mode = 'full_sweep' THEN 'full_sweep' WHEN wh.sweep_mode IS NOT NULL THEN 'metrics_only' ELSE 'not_watched' END AS watchlist_mode,
+      COALESCE(wh.is_paused, FALSE) AS watchlist_is_paused,
+      COALESCE((wh.sweep_mode = 'full_sweep'), mp.has_full_sweep, FALSE) AS has_full_sweep
     FROM matched_profiles mp FULL OUTER JOIN watched_handles wh ON wh.norm_username = mp.norm_username;
   `;
   const byId = new Map();
@@ -200,7 +213,16 @@ export async function assertCompetitorsInWorkspace(sql, targets = [], workspaceI
     const rid = Number.isFinite(rawId) && rawId > 0 ? rawId : null;
     const rUser = normalizePinterestUsername(r?.username);
     const hasFullSweep = Boolean(r?.has_full_sweep);
-    const entry = { id: rid, username: rUser, otherWorkspaceCount: 0, hasFullSweep, watchlistMode: normalizeGuardWatchlistMode(r?.watchlist_mode, hasFullSweep), profile: null };
+    const isPaused = Boolean(r?.watchlist_is_paused ?? r?.is_paused ?? false);
+    const entry = {
+      id: rid,
+      username: rUser,
+      otherWorkspaceCount: 0,
+      hasFullSweep,
+      isPaused,
+      watchlistMode: normalizeGuardWatchlistMode(r?.watchlist_mode, hasFullSweep),
+      profile: null
+    };
     if (rid !== null) byId.set(rid, entry);
     if (rUser) byUser.set(rUser, entry);
   }
@@ -297,6 +319,8 @@ export async function deleteCompetitor(sql, idOrUsername, options = {}) {
   const cleanUser = !isNumeric ? normalizePinterestUsername(raw) : '';
   const rawWid = options?.workspaceId ?? options?.workspace_id ?? null;
   const wid = Number.isInteger(Number(rawWid)) && Number(rawWid) > 0 ? Number(rawWid) : null;
+  const rawFid = options?.folderId ?? options?.folder_id ?? null;
+  const fid = parseStrictPositiveInt(rawFid);
 
   const ownership = wid !== null ? await assertCompetitorInWorkspace(sql, idOrUsername, wid) : null;
   let targetUsername = ownership?.username || cleanUser;
@@ -316,6 +340,19 @@ export async function deleteCompetitor(sql, idOrUsername, options = {}) {
     targetId = targetProfile?.id ? Number(targetProfile.id) : targetId;
     targetUsername = cleanUser || (targetProfile?.username ? normalizePinterestUsername(targetProfile.username) : targetUsername);
 
+    if (wid !== null && fid !== null) {
+      if (targetId) {
+        await tx`
+          DELETE FROM folder_competitor_items
+          WHERE folder_id = ${fid} AND workspace_id = ${wid} AND competitor_id = ${targetId};
+        `;
+        await tx`UPDATE keyword_folders SET updated_at = NOW() WHERE id = ${fid} AND workspace_id = ${wid};`;
+        const reaped = await reapOrphanedCreatorsAfterUnlink(tx, [targetId], wid);
+        purged = reaped.includes(targetId);
+      }
+      return;
+    }
+
     await unlinkCompetitorLinksTx(tx, { targetId, targetUsername, wid });
 
     if (wid !== null) {
@@ -331,7 +368,13 @@ export async function deleteCompetitor(sql, idOrUsername, options = {}) {
     }
   });
 
-  return { ok: true, deleted: targetUsername || targetId, purged, unlinked_only: !purged };
+  return {
+    ok: true,
+    deleted: targetUsername || targetId,
+    purged,
+    unlinked_only: !purged,
+    ...(fid !== null ? { unlinked_folder_id: fid } : {})
+  };
 }
 
 function normalizeRequestedSweepMode(rawMode) {
@@ -375,7 +418,6 @@ export async function enrollCreatorWorkspaceLink(sql, {
       VALUES (${wid}, 'creator', ${cleanUsername}, ${resolvedSweepMode}, FALSE, ${fid}, NOW(), NOW())
       ON CONFLICT (workspace_id, entity_type, entity_key) DO UPDATE SET
         sweep_mode = CASE WHEN ${isExplicitFull} THEN 'full_sweep' ELSE workspace_watchlist.sweep_mode END,
-        is_paused = CASE WHEN ${isExplicitFull} THEN FALSE ELSE workspace_watchlist.is_paused END,
         added_from_folder_id = COALESCE(workspace_watchlist.added_from_folder_id, EXCLUDED.added_from_folder_id),
         updated_at = NOW();
     `;

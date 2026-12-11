@@ -34,6 +34,7 @@ import {
   runPhase4A6BulkAndAutoDiscoverTests
 } from './helpers/creators-phase4a5-and-bulk-tests.mjs';
 import { runPhase4A6WireSweepTests } from './helpers/creators-phase4a6-wire-tests.mjs';
+import { runWave2CCreatorsBehavioralTests } from './helpers/creators-w2c-tests.mjs';
 
 describe('07. Immediate 0/0 & 1/1 Purge, Ingest Gate, Metadata Guards & Core Helpers', () => {
   it('prunes 0/0 & 1/1 dead creators unconditionally when scoped by competitorIds, protects unsynced UI-added creators on unscoped sweeps, and cascades workspace_creator_tracked_pins', async () => {
@@ -95,5 +96,9 @@ describe('07. Retired Routes, 202 Full Sweep, Tenant IDOR Isolation & Clean Watc
   it('enforces Phase 4A.6 retired bulk creator routes (405), autoDiscover WS1 symmetry, plus P2-4/P2-5/P3-3 wire-JSON URL sanitization across all 9 creator/workspace serializers', async () => {
     await runPhase4A6BulkAndAutoDiscoverTests();
     await runPhase4A6WireSweepTests();
+  });
+
+  it('enforces Wave 2C Creator Intelligence contracts: zero-cookie Sync Boards, decoupled is_paused, campaign-scoped Remove, honest declines, unswept suppression, all external Website Links, Tracked Daily pagination, scoped pruning, cookie validation & cache registry', async () => {
+    await runWave2CCreatorsBehavioralTests();
   });
 });

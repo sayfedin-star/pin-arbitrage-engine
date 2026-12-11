@@ -78,12 +78,12 @@ describe('34. P1-01 — assertCompetitorsInWorkspace Batch Parity for Watchlist-
         for (const p of dbState.profiles) {
           if ((!idsArg.includes(p.id) && !usersArg.includes(p.username)) || !p.ownedBy.includes(wid)) continue;
           const mode = p.modeByWs[wid] || 'not_watched';
-          rows.push({ id: p.id, username: p.username, watchlist_mode: mode, has_full_sweep: mode === 'full_sweep' });
+          rows.push({ id: p.id, username: p.username, watchlist_mode: mode, has_full_sweep: mode === 'full_sweep', is_paused: false });
         }
         for (const w of dbState.watchlistOnly) {
           if (w.workspace_id !== wid || !usersArg.includes(w.entity_key)) continue;
-          const isActiveFull = w.sweep_mode === 'full_sweep' && !w.is_paused;
-          rows.push({ id: null, username: w.entity_key, watchlist_mode: isActiveFull ? 'full_sweep' : 'metrics_only', has_full_sweep: isActiveFull });
+          const isFull = w.sweep_mode === 'full_sweep';
+          rows.push({ id: null, username: w.entity_key, watchlist_mode: isFull ? 'full_sweep' : 'metrics_only', has_full_sweep: isFull, is_paused: Boolean(w.is_paused) });
         }
         return rows;
       }
@@ -92,8 +92,8 @@ describe('34. P1-01 — assertCompetitorsInWorkspace Batch Parity for Watchlist-
         const wid = Number(vals.find((v) => v === 1 || v === 2) || 2);
         const w = dbState.watchlistOnly.find((x) => x.workspace_id === wid && x.entity_key === target);
         if (w) {
-          const isActiveFull = w.sweep_mode === 'full_sweep' && !w.is_paused;
-          return [{ id: null, username: null, owned: true, other_workspace_count: 0, watchlist_mode: isActiveFull ? 'full_sweep' : 'metrics_only', has_full_sweep: isActiveFull }];
+          const isFull = w.sweep_mode === 'full_sweep';
+          return [{ id: null, username: null, owned: true, other_workspace_count: 0, watchlist_mode: isFull ? 'full_sweep' : 'metrics_only', has_full_sweep: isFull, is_paused: Boolean(w.is_paused) }];
         }
         return [{ owned: false, other_workspace_count: 0 }];
       }
@@ -108,13 +108,15 @@ describe('34. P1-01 — assertCompetitorsInWorkspace Batch Parity for Watchlist-
     const callsBeforeBatch = sql.calls.length;
     const batchMixed = await assertCompetitorsInWorkspace(sql, [10, 'newhandle', 'paused_new', 'metrics_new', 11, 12], 2);
     assert.equal(sql.calls.length - callsBeforeBatch, 1, 'Batch check must run in O(1) single SQL query');
-    assert.deepEqual(batchMixed.map((x) => ({ id: x.id, username: x.username, hasFullSweep: x.hasFullSweep, watchlistMode: x.watchlistMode })), [
-      { id: 10, username: 'existing_full', hasFullSweep: true, watchlistMode: 'full_sweep' },
-      { id: null, username: 'newhandle', hasFullSweep: true, watchlistMode: 'full_sweep' },
-      { id: null, username: 'paused_new', hasFullSweep: false, watchlistMode: 'metrics_only' },
-      { id: null, username: 'metrics_new', hasFullSweep: false, watchlistMode: 'metrics_only' },
-      { id: 11, username: 'existing_metrics', hasFullSweep: false, watchlistMode: 'metrics_only' },
-      { id: 12, username: 'folder_only', hasFullSweep: false, watchlistMode: 'not_watched' }
+    const batchSql = sql.calls[sql.calls.length - 1].sql;
+    assert.equal(/has_full_sweep[\s\S]{0,120}is_paused\s*=\s*FALSE/i.test(batchSql), false, 'has_full_sweep SQL must be decoupled from is_paused');
+    assert.deepEqual(batchMixed.map((x) => ({ id: x.id, username: x.username, hasFullSweep: x.hasFullSweep, watchlistMode: x.watchlistMode, isPaused: x.isPaused })), [
+      { id: 10, username: 'existing_full', hasFullSweep: true, watchlistMode: 'full_sweep', isPaused: false },
+      { id: null, username: 'newhandle', hasFullSweep: true, watchlistMode: 'full_sweep', isPaused: false },
+      { id: null, username: 'paused_new', hasFullSweep: true, watchlistMode: 'full_sweep', isPaused: true },
+      { id: null, username: 'metrics_new', hasFullSweep: false, watchlistMode: 'metrics_only', isPaused: false },
+      { id: 11, username: 'existing_metrics', hasFullSweep: false, watchlistMode: 'metrics_only', isPaused: false },
+      { id: 12, username: 'folder_only', hasFullSweep: false, watchlistMode: 'not_watched', isPaused: false }
     ]);
 
     // Duplicate watchlist-only targets preserve exact input length & order

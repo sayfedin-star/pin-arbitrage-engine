@@ -9,7 +9,7 @@ import { escapeSqlWildcards } from '../../utils.mjs';
 import { normalizeExternalDomain } from '../../domain/pin-intelligence.mjs';
 import { sanitizeStoredCeilingDelta } from '../../core/pinterest/index.mjs';
 import { queryDomainsWithDossierSet } from '../domains/enrichment-scope-sql.mjs';
-import { workspaceOwnsCreatorSql, workspaceHasFullSweepCreatorSql } from '../workspaces/ownership-sql.mjs';
+import { workspaceOwnsCreatorSql } from '../workspaces/ownership-sql.mjs';
 import { sanitizeCreatorProfileWire } from './competitors-seeds-and-admin.mjs';
 
 export { sanitizeStoredCeilingDelta };
@@ -223,7 +223,7 @@ export async function listCompetitors(sql, { search = '', limit = 1000, offset =
             cp.profile_views, cp.delta_views_24h, cp.views_delta_7d,
             cp.total_pins, cp.delta_pins_24h, cp.pins_delta_7d,
             CASE
-              WHEN ${workspaceHasFullSweepCreatorSql(sql, wid, 'cp')} THEN
+              WHEN ww.sweep_mode = 'full_sweep' THEN
                 COALESCE(
                   NULLIF((SELECT COUNT(DISTINCT LOWER(TRIM(cb.name)))::int FROM competitor_boards cb WHERE cb.competitor_id = cp.id), 0),
                   cp.total_boards,
@@ -268,7 +268,7 @@ export async function listCompetitors(sql, { search = '', limit = 1000, offset =
               cp.profile_views, cp.delta_views_24h, cp.views_delta_7d,
               cp.total_pins, cp.delta_pins_24h, cp.pins_delta_7d,
               CASE
-                WHEN ${workspaceHasFullSweepCreatorSql(sql, wid, 'cp')} THEN
+                WHEN ww.sweep_mode = 'full_sweep' THEN
                   COALESCE(
                     NULLIF((SELECT COUNT(DISTINCT LOWER(TRIM(cb.name)))::int FROM competitor_boards cb WHERE cb.competitor_id = cp.id), 0),
                     cp.total_boards,

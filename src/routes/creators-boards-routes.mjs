@@ -11,6 +11,7 @@
 
 import { isTransientPgConnectionError } from '../db/client.mjs';
 import { getCompetitorBoards, getOrSyncBoardDetail } from '../modules/creators/boards-service.mjs';
+import { syncCompetitorBoardsMetadata } from '../modules/creators/boards-metadata-sync.mjs';
 import {
   fetchCreatorLatestPinsPidgets,
   fetchBoardPinsPidgets,
@@ -20,23 +21,24 @@ import { sanitizeHttpUrl, sanitizeWireMetadata } from '../domain/wire-sanitizer.
 import { DEFAULT_WORKSPACE_ID } from '../modules/workspaces/context.mjs';
 import {
   queryWorkspaceOwnedPinIds,
-  workspaceOwnsCreatorSql,
-  workspaceHasFullSweepCreatorSql
+  workspaceOwnsCreatorSql
 } from '../modules/workspaces/ownership-sql.mjs';
+import { creatorHasFullSweepModeSql } from '../modules/creators/creator-velocity-anchor-sql.mjs';
 import { FULL_SWEEP_REQUIRED_PAYLOAD } from './creators-dispatch-helpers.mjs';
 import {
   apiOk,
   apiError,
   jsonResponse,
   buildCanonicalCacheKey,
-  getCachedOrFetch,
   redactSecrets,
   tripPinterestCircuitBreaker
 } from '../http/security-and-response.mjs';
 import { decodeHtmlEntities, normalizePinterestUsername } from '../domain/normalizers.mjs';
 import {
   checkCreatorOwnership,
+  getCreatorCachedOrFetch,
   guardDirectModeCircuitBreaker,
+  invalidateCreatorsCache,
   resolveCreatorTarget,
   resolveExplicitNonEmptyString
 } from './creators-route-helpers.mjs';
@@ -118,8 +120,9 @@ export async function creatorsBoardsRoutesPlugin(app) {
       sort,
       has_full_sweep: hasFullSweep
     });
+    const bypass = searchParams.get('bypass_cache') === '1' || searchParams.get('refresh') === 'true' || searchParams.has('_t');
     try {
-      const boardsData = await getCachedOrFetch(cacheKey, async () => {
+      const boardsData = await getCreatorCachedOrFetch(cacheKey, async () => {
         const boards = await getCompetitorBoards(sql, canonicalTarget, {
           username: canonicalUser,
           sort,
@@ -127,7 +130,7 @@ export async function creatorsBoardsRoutesPlugin(app) {
           hasFullSweep
         });
         return { success: true, sort, boards };
-      }, 30000, 60000);
+      }, { ttlMs: 30000, staleMs: 60000, forceRefresh: bypass });
       return jsonResponse(boardsData, 200, 30);
     } catch (err) {
       console.error('[CreatorsRoute.GET /boards] DB error:', err?.message || err);
@@ -137,6 +140,68 @@ export async function creatorsBoardsRoutesPlugin(app) {
         degraded: true,
         message: 'Competitor boards temporarily unavailable while database is waking up. Retry in 3 seconds.'
       }, 503, 0, { 'Retry-After': '3' });
+    }
+  });
+
+  // 1b. POST /api/creators/boards/sync-metadata (zero-cookie public boards baseline/delta sync — never upgrades to full_sweep, never returns 403, never leaks competitor_board_pins/latest-pins)
+  app.post('/api/creators/boards/sync-metadata', async (request, reply) => {
+    const { sql, workspaceId, env, searchParams } = request.paeApi;
+    const body = await request.json().catch(() => ({}));
+    const resolved = resolveCreatorTarget(body, searchParams);
+    if (!resolved.ok) return jsonResponse(resolved.payload, resolved.status);
+    if (resolved.target === '') return apiError('BAD_REQUEST', 'competitor_id or username is required', 400);
+    const numericWid = Number(workspaceId) || DEFAULT_WORKSPACE_ID;
+    const own = await checkCreatorOwnership(sql, resolved, numericWid);
+    if (!own.ok) return jsonResponse(own.payload, own.status);
+
+    if (await guardDirectModeCircuitBreaker(env, reply, 'www')) return;
+
+    const canonicalId = own.owned?.id || null;
+    const canonicalUser = normalizePinterestUsername(own.owned?.username || resolved.username) || '';
+    const hasFullSweep = own.owned?.hasFullSweep === true;
+    const rawSort = String(body?.sort || searchParams.get('sort') || 'pins_desc').trim().toLowerCase();
+    const sort = VALID_BOARD_SORTS.has(rawSort) ? rawSort : 'pins_desc';
+    const rawMaxPages = body?.max_pages ?? body?.maxPages ?? null;
+
+    try {
+      const syncRes = await syncCompetitorBoardsMetadata(sql, {
+        competitorId: canonicalId,
+        username: canonicalUser,
+        maxPages: rawMaxPages,
+        autoCreate: true
+      });
+      if (!syncRes?.ok) {
+        if (syncRes?.rate_limited || syncRes?.status === 429 || syncRes?.status === 403) {
+          await tripPinterestCircuitBreaker(env, `HTTP ${syncRes.status || 429} in /api/creators/boards/sync-metadata`, 900, 'www').catch(() => {});
+        }
+        const failStatus = syncRes?.status === 429 || syncRes?.rate_limited ? 429 : 502;
+        return apiError(
+          failStatus === 429 ? 'PINTEREST_RATE_LIMITED' : 'BOARDS_METADATA_SYNC_FAILED',
+          redactSecrets(syncRes?.error || 'Failed to sync public board metadata.'),
+          failStatus
+        );
+      }
+      await invalidateCreatorsCache(numericWid);
+      const boards = await getCompetitorBoards(sql, syncRes.competitor_id || canonicalId || canonicalUser, {
+        username: syncRes.username || canonicalUser,
+        sort,
+        workspaceId: numericWid,
+        hasFullSweep
+      });
+      return apiOk({
+        competitor_id: syncRes.competitor_id,
+        username: syncRes.username,
+        has_full_sweep: hasFullSweep,
+        is_baseline: Boolean(syncRes.is_baseline),
+        fetched_count: Number(syncRes.fetched_count || 0),
+        synced_count: Number(syncRes.synced_count || 0),
+        new_boards_count: Number(syncRes.new_boards_count || 0),
+        sort,
+        boards
+      }, 200, 0);
+    } catch (err) {
+      if (isTransientPgConnectionError(err)) throw err;
+      return apiError('BOARDS_METADATA_SYNC_ERROR', redactSecrets(err?.message || String(err)), 500);
     }
   });
 
@@ -197,7 +262,7 @@ export async function creatorsBoardsRoutesPlugin(app) {
           JOIN competitor_profiles cp ON cp.id = cb.competitor_id
           WHERE cb.board_id = ${boardId}
             AND cb.competitor_id = ${ownedCompId}
-            AND ${workspaceHasFullSweepCreatorSql(sql, numericWid, 'cp')}
+            AND ${creatorHasFullSweepModeSql(sql, numericWid, 'cp')}
           LIMIT 1;
         `;
         ownerRow = row || null;
@@ -213,7 +278,7 @@ export async function creatorsBoardsRoutesPlugin(app) {
           JOIN competitor_profiles cp ON cp.id = cb.competitor_id
           WHERE cb.board_id = ${boardId}
             AND ${workspaceOwnsCreatorSql(sql, numericWid, 'cp')}
-            AND ${workspaceHasFullSweepCreatorSql(sql, numericWid, 'cp')}
+            AND ${creatorHasFullSweepModeSql(sql, numericWid, 'cp')}
           ORDER BY cb.id ASC
           LIMIT 1;
         `;

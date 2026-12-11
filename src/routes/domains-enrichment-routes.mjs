@@ -21,10 +21,12 @@ import { isOrganicVaultName, getErrorStatus, queryIsDomainAllowedInWorkspace, bu
 const safeInt = (v, fb) => ((typeof v === 'number' || typeof v === 'string') && Number(v) ? Number(v) : fb);
 
 function buildUnifiedFactsPayload(ageInfo, adInfo) {
+  const domainCreatedAt = ageInfo?.domain_created_at || ageInfo?.registered_at || null;
+  const domainExpiresAt = ageInfo?.domain_expires_at || ageInfo?.expires_at || null;
   return {
     age_days: ageInfo?.age_days ?? null, age_years: ageInfo?.age_years ?? null,
     age_status: ageInfo?.age_status || ageInfo?.lookup_status || null,
-    domain_created_at: ageInfo?.domain_created_at || null, domain_expires_at: ageInfo?.domain_expires_at || null,
+    domain_created_at: domainCreatedAt, domain_expires_at: domainExpiresAt,
     lookup_source: ageInfo?.lookup_source || null, lookup_status: ageInfo?.lookup_status || null,
     ad_network: adInfo?.ad_network || adInfo?.current_ad_network || null,
     ad_manager_domain: adInfo?.ad_manager_domain || null, primary_pub_id: adInfo?.primary_pub_id || null,
@@ -34,6 +36,8 @@ function buildUnifiedFactsPayload(ageInfo, adInfo) {
 
 async function persistPinAuthorizedDomainFacts(sql, cleanDomain, ageInfo, adInfo) {
   const ageStatus = ageInfo?.age_status || ageInfo?.lookup_status || 'failed';
+  const domainCreatedAt = ageInfo?.domain_created_at || ageInfo?.registered_at || null;
+  const domainExpiresAt = ageInfo?.domain_expires_at || ageInfo?.expires_at || null;
   const adNetwork = adInfo?.ad_network || adInfo?.current_ad_network || null;
   const history = Array.isArray(adInfo?.ad_network_history) ? adInfo.ad_network_history : [];
   await sql`
@@ -41,23 +45,49 @@ async function persistPinAuthorizedDomainFacts(sql, cleanDomain, ageInfo, adInfo
       domain, domain_created_at, domain_expires_at, age_days, age_years, lookup_source, lookup_status, age_status,
       whois_checked_at, ad_network, ad_manager_domain, primary_pub_id, ad_network_history, ads_txt_status, ads_checked_at, updated_at
     ) VALUES (
-      ${cleanDomain}, ${ageInfo?.domain_created_at || null}, ${ageInfo?.domain_expires_at || null},
+      ${cleanDomain}, ${domainCreatedAt}, ${domainExpiresAt},
       ${ageInfo?.age_days ?? null}, ${ageInfo?.age_years ?? null}, ${ageInfo?.lookup_source || null}, ${ageStatus}, ${ageStatus},
       NOW(), ${adNetwork}, ${adInfo?.ad_manager_domain || null}, ${adInfo?.primary_pub_id || null},
       ${jsonbParam(sql, history)}, ${adInfo?.ads_txt_status || null}, NOW(), NOW()
     )
     ON CONFLICT (domain) DO UPDATE SET
-      domain_created_at = CASE WHEN EXCLUDED.lookup_status = 'resolved' THEN EXCLUDED.domain_created_at ELSE domain_facts.domain_created_at END,
+      domain_created_at = COALESCE(
+        CASE WHEN EXCLUDED.lookup_status = 'resolved' THEN EXCLUDED.domain_created_at ELSE NULL END,
+        domain_facts.domain_created_at
+      ),
       domain_expires_at = COALESCE(EXCLUDED.domain_expires_at, domain_facts.domain_expires_at),
-      age_days = CASE WHEN EXCLUDED.lookup_status = 'resolved' THEN EXCLUDED.age_days ELSE domain_facts.age_days END,
-      age_years = CASE WHEN EXCLUDED.lookup_status = 'resolved' THEN EXCLUDED.age_years ELSE domain_facts.age_years END,
-      lookup_source = CASE WHEN EXCLUDED.lookup_status = 'resolved' THEN EXCLUDED.lookup_source ELSE domain_facts.lookup_source END,
+      age_days = COALESCE(
+        CASE WHEN EXCLUDED.lookup_status = 'resolved' THEN EXCLUDED.age_days ELSE NULL END,
+        domain_facts.age_days
+      ),
+      age_years = COALESCE(
+        CASE WHEN EXCLUDED.lookup_status = 'resolved' THEN EXCLUDED.age_years ELSE NULL END,
+        domain_facts.age_years
+      ),
+      lookup_source = COALESCE(
+        CASE WHEN EXCLUDED.lookup_status = 'resolved' THEN EXCLUDED.lookup_source ELSE NULL END,
+        domain_facts.lookup_source
+      ),
       lookup_status = CASE WHEN EXCLUDED.lookup_status = 'resolved' OR domain_facts.lookup_status = 'resolved' THEN 'resolved' ELSE EXCLUDED.lookup_status END,
       age_status = CASE WHEN EXCLUDED.age_status = 'resolved' OR domain_facts.age_status = 'resolved' THEN 'resolved' ELSE EXCLUDED.age_status END,
-      whois_checked_at = NOW(), ad_network = COALESCE(EXCLUDED.ad_network, domain_facts.ad_network),
+      whois_checked_at = NOW(),
+      ad_network = CASE
+        WHEN EXCLUDED.ad_network IN ('failed', 'protected', 'unchecked')
+          AND domain_facts.ad_network IS NOT NULL
+          AND domain_facts.ad_network NOT IN ('failed', 'protected', 'unchecked')
+          THEN domain_facts.ad_network
+        ELSE COALESCE(EXCLUDED.ad_network, domain_facts.ad_network)
+      END,
       ad_manager_domain = COALESCE(EXCLUDED.ad_manager_domain, domain_facts.ad_manager_domain),
       primary_pub_id = COALESCE(EXCLUDED.primary_pub_id, domain_facts.primary_pub_id),
-      ads_txt_status = COALESCE(EXCLUDED.ads_txt_status, domain_facts.ads_txt_status), ads_checked_at = NOW(), updated_at = NOW();
+      ads_txt_status = CASE
+        WHEN EXCLUDED.ads_txt_status IN ('failed', 'protected', 'pending')
+          AND domain_facts.ad_network IS NOT NULL
+          AND domain_facts.ad_network NOT IN ('failed', 'protected', 'unchecked')
+          THEN COALESCE(domain_facts.ads_txt_status, EXCLUDED.ads_txt_status)
+        ELSE COALESCE(EXCLUDED.ads_txt_status, domain_facts.ads_txt_status)
+      END,
+      ads_checked_at = NOW(), updated_at = NOW();
   `;
 }
 

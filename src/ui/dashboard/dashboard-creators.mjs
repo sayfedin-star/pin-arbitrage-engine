@@ -62,11 +62,11 @@ ${renderCreatorsLedgerView({ safeFolderId })}
                 <span>Show 50 Pins</span>
               </button>
 
-              <!-- Open on Pinterest -->
+              <!-- View on Pinterest -->
               <a :href="'https://www.pinterest.com/' + encodeURIComponent(cleanHandle(activeCreator.username)) + '/'"
                  target="_blank" rel="noopener noreferrer"
                  class="inline-flex h-9 items-center justify-center gap-1.5 rounded-xl border border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-900 px-3 text-xs font-semibold text-slate-700 dark:text-slate-300 hover:bg-slate-50 dark:hover:bg-slate-800 transition focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-slate-500">
-                <span>Open on Pinterest</span>
+                <span>View on Pinterest</span>
                 <i data-lucide="external-link" class="w-3.5 h-3.5" aria-hidden="true"></i>
               </a>
 
@@ -218,9 +218,9 @@ ${renderCreatorsLedgerView({ safeFolderId })}
                 <span class="text-[11px] uppercase tracking-wider text-slate-500 dark:text-slate-400 font-semibold">Total catalog pins</span>
                 <div>
                   <div class="text-xl sm:text-2xl font-bold tracking-tight text-slate-900 dark:text-slate-100 font-mono tabular-nums"
-                       x-text="formatNumber(activeCreator.total_pins || activeCreatorCatalogTotal || 0)"></div>
+                       x-text="formatNumber(activeCreator.total_pins || (hasActiveCreatorFullSweep() ? activeCreatorCatalogTotal : 0) || 0)"></div>
                   <div class="mt-0.5 text-[11px] font-mono tabular-nums text-slate-500 dark:text-slate-400"
-                       x-text="formatNumber(activeCreatorCatalogTotal || 0) + ' indexed'"></div>
+                       x-text="hasActiveCreatorFullSweep() ? (formatNumber(activeCreatorCatalogTotal || 0) + ' indexed') : 'Profile total'"></div>
                 </div>
               </div>
 
@@ -237,8 +237,8 @@ ${renderCreatorsLedgerView({ safeFolderId })}
                 </div>
               </div>
             </div>
-            <!-- Row 2: Full-Sweep Catalog Saves & Catalog Repins KPIs -->
-            <div class="grid grid-cols-1 sm:grid-cols-2 divide-y sm:divide-y-0 sm:divide-x divide-slate-200 dark:divide-slate-800 border-t border-slate-200 dark:border-slate-800 bg-slate-50 dark:bg-slate-950/60">
+            <!-- Row 2: Full-Sweep Catalog Saves & Catalog Repins KPIs (hidden when unswept) -->
+            <div x-show="hasActiveCreatorFullSweep()" class="grid grid-cols-1 sm:grid-cols-2 divide-y sm:divide-y-0 sm:divide-x divide-slate-200 dark:divide-slate-800 border-t border-slate-200 dark:border-slate-800 bg-slate-50 dark:bg-slate-950/60">
               <!-- Cell 6: Total Catalog Saves -->
               <div class="p-4 sm:p-5 flex flex-col justify-between gap-2">
                 <div class="flex items-center justify-between gap-2">
@@ -250,9 +250,9 @@ ${renderCreatorsLedgerView({ safeFolderId })}
                 </div>
                 <div>
                   <div class="text-xl sm:text-2xl font-bold tracking-tight text-slate-900 dark:text-slate-100 font-mono tabular-nums"
-                       x-text="formatNumber(activeCreatorDetail?.engagement?.total_catalog_saves ?? activeCreatorDetail?.engagement?.total_saves ?? 0)"></div>
+                       x-text="(activeCreatorDetail?.engagement?.total_catalog_saves ?? activeCreatorDetail?.engagement?.total_saves) != null ? formatNumber(activeCreatorDetail?.engagement?.total_catalog_saves ?? activeCreatorDetail?.engagement?.total_saves) : '—'"></div>
                   <div class="mt-0.5 text-[11px] font-mono tabular-nums text-slate-500 dark:text-slate-400"
-                       x-text="formatNumber(activeCreatorDetail?.engagement?.total_shares || 0) + ' shares across indexed catalog'"></div>
+                       x-text="activeCreatorDetail?.engagement?.total_shares != null ? (formatNumber(activeCreatorDetail.engagement.total_shares) + ' shares across indexed catalog') : '—'"></div>
                 </div>
               </div>
 
@@ -267,7 +267,7 @@ ${renderCreatorsLedgerView({ safeFolderId })}
                 </div>
                 <div>
                   <div class="text-xl sm:text-2xl font-bold tracking-tight text-slate-900 dark:text-slate-100 font-mono tabular-nums"
-                       x-text="formatNumber(activeCreatorDetail?.engagement?.total_catalog_repins ?? activeCreatorDetail?.engagement?.total_repins ?? 0)"></div>
+                       x-text="(activeCreatorDetail?.engagement?.total_catalog_repins ?? activeCreatorDetail?.engagement?.total_repins) != null ? formatNumber(activeCreatorDetail?.engagement?.total_catalog_repins ?? activeCreatorDetail?.engagement?.total_repins) : '—'"></div>
                   <div class="mt-0.5 text-[11px] font-mono tabular-nums text-slate-500 dark:text-slate-400">
                     Summed across full-sweep indexed catalog
                   </div>

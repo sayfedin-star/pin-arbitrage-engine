@@ -138,7 +138,7 @@ export async function runPhase4A3GuardsTests() {
       url: '/api/creators',
       headers: ws1Headers,
       remoteAddress: '127.0.0.7',
-      payload: { username: 'secret_ws2_handle', display_name: 'Spoofed Name', is_active: false, tracking_mode: 'pulse_only', auto_archive_winning: false }
+      payload: { username: 'secret_ws2_handle', add_to_watchlist: true, display_name: 'Spoofed Name', is_active: false, tracking_mode: 'pulse_only', auto_archive_winning: false }
     });
     assert.equal(foreignPost.statusCode, 200);
     assert.equal(foreignPost.json().competitor.display_name, 'Original WS2 Name', 'Foreign creator display_name must never be overwritten');
@@ -149,7 +149,7 @@ export async function runPhase4A3GuardsTests() {
       url: '/api/creators',
       headers: ws1Headers,
       remoteAddress: '127.0.0.7',
-      payload: { username: 'shared_handle', display_name: 'Spoofed Shared', is_active: false }
+      payload: { username: 'shared_handle', add_to_watchlist: true, display_name: 'Spoofed Shared', is_active: false }
     });
     assert.equal(sharedPost.statusCode, 200);
     assert.equal(sharedPost.json().competitor.display_name, 'Shared Creator');

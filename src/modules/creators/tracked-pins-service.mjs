@@ -12,8 +12,8 @@ import { runInTx } from '../../db/client.mjs';
 import { escapeSqlWildcards } from '../../utils.mjs';
 import { normalizePinterestUsername, toSafePrimitiveString } from '../../domain/normalizers.mjs';
 import { resolveLocalCompetitorId } from './competitors-crud.mjs';
-import { workspaceOwnsCreatorSql, workspaceHasFullSweepCreatorSql } from '../workspaces/ownership-sql.mjs';
-import { buildCreatorPinVelocityGateCtesSql } from './creator-velocity-anchor-sql.mjs';
+import { workspaceOwnsCreatorSql } from '../workspaces/ownership-sql.mjs';
+import { buildCreatorPinVelocityGateCtesSql, creatorHasFullSweepModeSql } from './creator-velocity-anchor-sql.mjs';
 import {
   enrollCreatorTrackedPinsByIds,
   removeCreatorTrackedPins,
@@ -69,7 +69,7 @@ export async function getTrackedPinsForCreator(
   if (competitorId !== null && competitorId !== undefined && toSafePrimitiveString(competitorId).trim() !== '' || toSafePrimitiveString(username).trim() !== '') {
     const resolved = await resolveCreatorTarget(sql, { competitorId, username });
     if (!resolved.competitorId) {
-      return { items: [], total: 0, limit: Number(limit) || 100, offset: Number(offset) || 0 };
+      return { items: [], total: 0, limit: Number(limit) || 100, offset: Number(offset) || 0, page: 1, total_pages: 1 };
     }
     targetCompId = resolved.competitorId;
   }
@@ -169,7 +169,7 @@ export async function bulkEnrollTrackedPins(
     const velocityGateCtesSql = buildCreatorPinVelocityGateCtesSql(tx, { wid, pinIdsCteName: 'candidate_pins' });
     return tx`
     WITH target_creator AS (
-      SELECT cp.id, cp.username, ${workspaceHasFullSweepCreatorSql(tx, wid, 'cp')} AS has_full_sweep
+      SELECT cp.id, cp.username, ${creatorHasFullSweepModeSql(tx, wid, 'cp')} AS has_full_sweep
       FROM public.competitor_profiles cp
       WHERE cp.id = ${target.competitorId}::integer
         AND ${workspaceOwnsCreatorSql(tx, wid, 'cp')}

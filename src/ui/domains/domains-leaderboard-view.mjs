@@ -104,7 +104,7 @@ ${getDomainsLeaderboardControlsHtml()}
               <th @click="toggleSortColumn('saves')" role="button" tabindex="0"
                   @keydown.enter.prevent="toggleSortColumn('saves')" @keydown.space.prevent="toggleSortColumn('saves')"
                   class="py-3 px-4 font-semibold cursor-pointer hover:text-slate-900 dark:hover:text-slate-100 transition-colors">
-                Saves &amp; Velocity
+                Saves &amp; Total Daily Velocity
               </th>
               <th @click="toggleSortColumn('arbitrage_score')" role="button" tabindex="0"
                   @keydown.enter.prevent="toggleSortColumn('arbitrage_score')" @keydown.space.prevent="toggleSortColumn('arbitrage_score')"
@@ -326,8 +326,8 @@ ${getDomainsLeaderboardControlsHtml()}
                       <span class="text-slate-500 dark:text-slate-400 text-[10px]">saves</span>
                     </div>
                     <span class="inline-flex items-center text-[10px] font-semibold px-1.5 py-0.5 rounded w-fit"
-                          :class="(d.avg_velocity != null && Number(d.avg_velocity) > 0) ? 'bg-emerald-50 text-emerald-700 dark:bg-emerald-950/60 dark:text-emerald-400' : 'text-slate-500 dark:text-slate-400'"
-                          x-text="formatVelocity(d.avg_velocity)"></span>
+                          :class="((d.daily_saves_velocity ?? d.avg_velocity) != null && Number(d.daily_saves_velocity ?? d.avg_velocity) > 0) ? 'bg-emerald-50 text-emerald-700 dark:bg-emerald-950/60 dark:text-emerald-400' : 'text-slate-500 dark:text-slate-400'"
+                          x-text="formatVelocity(d.daily_saves_velocity ?? d.avg_velocity)"></span>
                   </div>
                 </td>
 
@@ -341,7 +341,7 @@ ${getDomainsLeaderboardControlsHtml()}
                     </span>
                     <div class="flex items-center gap-1 flex-wrap">
                       <template x-for="acc in (d.sample_accounts || []).slice(0, 2)" :key="acc">
-                        <span class="text-[10px] font-mono tabular-nums text-slate-700 dark:text-slate-300 bg-slate-100 dark:bg-slate-800 border border-slate-200 dark:border-slate-700 px-1.5 py-0.2 rounded" x-text="'@' + acc"></span>
+                        <a :href="getCreatorHref(acc)" @click.stop class="text-[10px] font-mono tabular-nums text-slate-700 dark:text-slate-300 bg-slate-100 dark:bg-slate-800 border border-slate-200 dark:border-slate-700 px-1.5 py-0.2 rounded hover:underline" x-text="'@' + acc"></a>
                       </template>
                       <template x-if="d.accounts_count > 2">
                         <span class="text-[10px] text-slate-500 dark:text-slate-400 font-mono tabular-nums" x-text="'+' + (d.accounts_count - 2)"></span>

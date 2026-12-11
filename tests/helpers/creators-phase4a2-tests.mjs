@@ -51,6 +51,7 @@ export async function runPhase4A2GuardsTests() {
         headers: { 'x-api-key': TEST_API_KEY, 'x-workspace-id': '1', 'content-type': 'application/json' },
         payload: {
           username: 'victim_creator',
+          add_to_watchlist: true,
           is_synced: true,
           monthly_reach: 0,
           profile_views: 0,

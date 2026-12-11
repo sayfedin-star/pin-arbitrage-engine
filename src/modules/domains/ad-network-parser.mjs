@@ -21,6 +21,7 @@ export const KNOWN_AD_NETWORKS = {
   SNIGEL: 'snigel',
   ADSENSE: 'adsense',
   AFFILIATE_ONLY: 'affiliate_only',
+  ORGANIC_UNLINKED: 'organic_unlinked',
   PROTECTED: 'protected',
   FAILED: 'failed'
 };
@@ -96,6 +97,12 @@ export const AD_NETWORK_DISPLAY_CONFIG = {
     label: 'Affiliate Only',
     badge: 'Affiliate Only',
     icon: 'shopping-cart',
+    colorClasses: 'bg-slate-500/10 text-slate-700 dark:text-slate-300 border-slate-500/20'
+  },
+  [KNOWN_AD_NETWORKS.ORGANIC_UNLINKED]: {
+    label: 'Organic / Linkless',
+    badge: 'Organic / Linkless',
+    icon: 'layers',
     colorClasses: 'bg-slate-500/10 text-slate-700 dark:text-slate-300 border-slate-500/20'
   },
   [KNOWN_AD_NETWORKS.PROTECTED]: {

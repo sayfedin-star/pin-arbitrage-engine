@@ -257,8 +257,8 @@ export function getDomainsLeaderboardControlsHtml() {
             <option value="ge_5k">5k+ saves</option>
             <option value="ge_10k">10k+ saves</option>
             <option value="ge_50k">50k+ saves</option>
-            <option value="vel_5">Velocity +5/d+</option>
-            <option value="vel_20">Velocity +20/d+</option>
+            <option value="vel_5">Total Daily Velocity +5/d+</option>
+            <option value="vel_20">Total Daily Velocity +20/d+</option>
           </select>
         </div>
 
@@ -271,7 +271,7 @@ export function getDomainsLeaderboardControlsHtml() {
             <option value="age_asc">Sort: Youngest</option>
             <option value="pins_count">Sort: Pins</option>
             <option value="saves">Sort: Saves</option>
-            <option value="velocity">Sort: Velocity</option>
+            <option value="velocity">Sort: Total Daily Velocity</option>
             <option value="avg_rank">Sort: Best Rank</option>
             <option value="multiplier">Sort: Multiplier</option>
             <option value="domain_asc">Sort: Domain (A-Z)</option>

@@ -220,7 +220,7 @@ async function runDomainAdsEnrich(sql, {
     const chunkResults = await Promise.all(
       chunk.map(async (domain) => {
         try {
-          return await fetchAndCacheDomainAdNetwork(sql, domain, { forceRefresh });
+          return await fetchAndCacheDomainAdNetwork(sql, domain, { forceRefresh, workspaceId });
         } catch (err) {
           console.warn(`  [!] Ad network check failed for ${redactDomain(domain)}: ${redactSecrets(redactText(err?.message || String(err), { domains: [domain] }))}`);
           return { domain, current_ad_network: 'failed' };

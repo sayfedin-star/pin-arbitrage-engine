@@ -64,7 +64,7 @@ function buildBoardMetadataRecord(rawBoard, isNewOnInsert) {
 export async function syncCompetitorBoardsMetadata(
   sql,
   {
-    competitorId = null, username = '', maxPages = null, isBaseline = undefined,
+    competitorId = null, username = '', maxPages = null, isBaseline = undefined, autoCreate = false,
     fetchBoardsResourceFn = fetchBoardsResource, signal = null,
     dispatcher = undefined, timeoutMs = undefined, circuitBreaker = undefined
   } = {}
@@ -76,11 +76,19 @@ export async function syncCompetitorBoardsMetadata(
   let effectiveIsBaseline = typeof isBaseline === 'boolean' ? isBaseline : null;
 
   if (!numericId || !cleanUser || effectiveIsBaseline === null) {
-    const [profile] = numericId
+    let [profile] = numericId
       ? await sql`SELECT id, username, boards_baseline_indexed_at FROM competitor_profiles WHERE id = ${numericId} LIMIT 1;`
       : (cleanUser
         ? await sql`SELECT id, username, boards_baseline_indexed_at FROM competitor_profiles WHERE LOWER(username) = ${cleanUser} LIMIT 1;`
         : []);
+    if (!profile?.id && autoCreate && cleanUser) {
+      [profile] = await sql`
+        INSERT INTO competitor_profiles (username, display_name, updated_at)
+        VALUES (${cleanUser}, ${cleanUser}, NOW())
+        ON CONFLICT (username) DO UPDATE SET updated_at = NOW()
+        RETURNING id, username, boards_baseline_indexed_at;
+      `;
+    }
     if (!profile?.id) return { ok: false, error: 'competitor_not_found', fetched_count: 0, synced_count: 0 };
     numericId = Number(profile.id);
     cleanUser = cleanUser || normalizePinterestUsername(profile.username);

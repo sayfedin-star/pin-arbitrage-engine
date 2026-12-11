@@ -279,7 +279,7 @@ export function renderCreatorsLedgerView({ safeFolderId = '' } = {}) {
                             </span>
                           </button>
                           <button type="button" @click.stop="deleteCompetitor(c)"
-                                  :aria-label="scopedFolderId ? ('Remove @' + cleanHandle(c.username) + ' from campaign') : ('Remove @' + cleanHandle(c.username))"
+                                  :aria-label="(scopedFolderId || folderFilter) ? ('Remove @' + cleanHandle(c.username) + ' from campaign') : ('Remove @' + cleanHandle(c.username))"
                                   class="px-2.5 py-1 rounded-lg border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-900 hover:bg-slate-100 dark:hover:bg-slate-800 text-[11px] font-semibold text-slate-600 dark:text-slate-400 hover:text-slate-900 dark:hover:text-slate-100 transition cursor-pointer focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-slate-500">
                             Remove
                           </button>

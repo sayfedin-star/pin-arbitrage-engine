@@ -1,187 +1,160 @@
 /**
  * src/modules/pulse/pulse-queries-kpis.mjs
  *
- * Window-aware Executive Pulse KPI query (`queryKPIs`) and shared workspace-anchored
- * velocity/delta SQL builders (`buildPulseWorkspaceAnchorSql`) extracted from
- * `src/modules/pulse/pulse-queries.mjs` to stay well under the `< 485 LOC` budget.
+ * Strict 24h / 3d Pulse KPI query (`queryKPIs`) and Wave-1 workspace-anchored
+ * save-only velocity/window SQL builders (`buildPulseWorkspaceVelocitySql`).
  *
  * Guarantees:
- * - Honors requested `window` (`24h`, `5d`, `7d`, `10d`, `15d`, `30d`) in both recency cutoff & gain metric
- * - Workspace-anchored Dual-SERP & tracked pin velocity via `pins_daily_metrics` (zero Day-1 cross-workspace bleed)
+ * - Strictly accepts ONLY `'24h'` and `'3d'` windows (throws HTTP 400 on `5d`/`7d`/`10d`/`15d`/`30d`/other)
+ * - Uses Wave-1 `buildWorkspacePinAdmissionAnchorsCteSql` + `buildWorkspaceDailyVelocityLateralSql`
+ *   (NULL on Day 1 or < 2 post-anchor daily snapshots; zero Day-1 cross-workspace bleed)
+ * - Save-only gains (NEVER mixes repin deltas into save gain counts or sort keys)
+ * - Includes ONLY active `keyword_folder_items` (`is_active = TRUE`) from active (non-paused) `keyword_folders`
  * - Strict third-party repin exclusion (`COALESCE(ump.is_repin, FALSE) = FALSE`)
- * - Exact domain-count parity (`active_domains_24h`) with `/api/folders/:id` and `/api/domains`
- *   (SERP + active `campaign_tracked_pins` + non-discarded `workspace_newborn_pins` + active `full_sweep` creators,
- *    hydrated linkless `'uploaded by user'`, excluding ONLY Pinterest internal hosts)
  */
 
+import {
+  activeCampaignFolderFilterSql,
+  assertSafeTableAlias
+} from '../../lib/sql-guards.mjs';
+import {
+  buildWorkspacePinAdmissionAnchorsCteSql,
+  buildWorkspaceDailyVelocityLateralSql
+} from '../workspaces/workspace-velocity-sql.mjs';
 import { sqlFrag, execComposedSql } from '../domains/rollup-workspace-scope.mjs';
 import { PINTEREST_INTERNAL_DOMAIN_SQL_REGEX } from '../domains/domain-constants.mjs';
 
 const PULSE_WINDOW_DAYS = Object.freeze({
   '24h': 1,
-  '5d': 5,
-  '7d': 7,
-  '10d': 10,
-  '15d': 15,
-  '30d': 30
+  '3d': 3
 });
 
-function normalizePulseWindow(rawWindow = '24h') {
-  const key = String(rawWindow || '24h').trim().toLowerCase();
-  const win = Object.prototype.hasOwnProperty.call(PULSE_WINDOW_DAYS, key) ? key : '24h';
-  return { window: win, days: PULSE_WINDOW_DAYS[win] };
+/**
+ * Strictly validates a Pulse window parameter (`'24h'` or `'3d'`).
+ * Throws an Error with `status = 400` for any unsupported window (`5d`, `7d`, `10d`, `15d`, `30d`, etc.).
+ */
+export function parseStrictPulseWindow(rawWindow) {
+  if (rawWindow === undefined || rawWindow === null || String(rawWindow).trim() === '') {
+    return { window: '24h', days: 1 };
+  }
+  const key = String(rawWindow).trim().toLowerCase();
+  if (!Object.prototype.hasOwnProperty.call(PULSE_WINDOW_DAYS, key)) {
+    const err = new Error("Unsupported pulse window. Supported windows are '24h' and '3d'.");
+    err.status = 400;
+    err.code = 'BAD_REQUEST';
+    throw err;
+  }
+  return { window: key, days: PULSE_WINDOW_DAYS[key] };
 }
 
 /**
- * Builds a single-pass `LEFT JOIN LATERAL` against `pins_daily_metrics` and workspace-anchored
- * velocity/delta/window-gain SQL expressions for `ump` anchored at `anchorExpr`.
+ * Composes Wave-1 workspace-anchored daily velocity CTE + LATERAL joins (`ws_vel`, and `ws_3d` for `3d`).
+ * Returns strictly save-only `winGainExpr` preserving `NULL` on Day 1 / < 2 post-anchor snapshots.
  */
-export function buildPulseWorkspaceAnchorSql(anchorExpr) {
-  const joinLateralSql = sqlFrag`
-    LEFT JOIN LATERAL (
-      SELECT pdm_a.save_count, pdm_a.recorded_date
-      FROM pins_daily_metrics pdm_a
-      WHERE pdm_a.pin_id = ump.pin_id
-        AND ${anchorExpr} IS NOT NULL
-        AND ((${anchorExpr}) AT TIME ZONE 'UTC')::date < (NOW() AT TIME ZONE 'UTC')::date
-        AND ump.first_discovered_at IS NOT NULL
-        AND ((${anchorExpr}) AT TIME ZONE 'UTC')::date > (ump.first_discovered_at AT TIME ZONE 'UTC')::date
-        AND pdm_a.recorded_date >= ((${anchorExpr}) AT TIME ZONE 'UTC')::date
-        AND pdm_a.save_count IS NOT NULL
-      ORDER BY pdm_a.recorded_date ASC
-      LIMIT 1
-    ) ws_snap ON TRUE
+export function buildPulseWorkspaceVelocitySql(
+  sql,
+  {
+    wid,
+    pinIdsCteName,
+    pinIdColumn = 'pin_id',
+    anchorCteName = 'pa',
+    windowParam = '24h'
+  }
+) {
+  const { window: win, days } = parseStrictPulseWindow(windowParam);
+  const safeAnchor = assertSafeTableAlias(anchorCteName);
+  const anchorsCteSql = buildWorkspacePinAdmissionAnchorsCteSql(sql, {
+    wid,
+    pinIdsCteName,
+    pinIdColumn,
+    anchorCteName: safeAnchor
+  });
+  const velocityLateralSql = buildWorkspaceDailyVelocityLateralSql(sql, {
+    pinIdExpr: 'ump.pin_id',
+    umpAlias: 'ump',
+    anchorDateCol: `${safeAnchor}.anchor_date`,
+    lateralAlias: 'ws_vel'
+  });
+
+  const anchorRef = sql && typeof sql.unsafe === 'function' ? sql.unsafe(safeAnchor) : safeAnchor;
+  const anchorJoinSql = sqlFrag`LEFT JOIN ${anchorRef} ON ${anchorRef}.pin_id = ump.pin_id`;
+
+  const gain3dLateralSql = win === '3d'
+    ? sqlFrag`
+        LEFT JOIN LATERAL (
+          SELECT
+            CASE
+              WHEN COUNT(*) < 2
+                OR MAX(t3.recorded_date) <= MIN(t3.recorded_date)
+                OR (ARRAY_AGG(t3.save_count ORDER BY t3.recorded_date DESC))[1] = 10000001
+                OR ((ARRAY_AGG(t3.save_count ORDER BY t3.recorded_date ASC))[1] = 0
+                    AND (ARRAY_AGG(t3.save_count ORDER BY t3.recorded_date DESC))[1] >= 100)
+                OR ((ARRAY_AGG(t3.save_count ORDER BY t3.recorded_date ASC))[1] = 0
+                    AND COALESCE((ARRAY_AGG(t3.is_hydrated ORDER BY t3.recorded_date ASC))[1], FALSE) = FALSE)
+                THEN NULL::bigint
+              ELSE LEAST(
+                75000::bigint,
+                GREATEST(
+                  0::bigint,
+                  ((ARRAY_AGG(t3.save_count ORDER BY t3.recorded_date DESC))[1]
+                    - (ARRAY_AGG(t3.save_count ORDER BY t3.recorded_date ASC))[1])::bigint
+                )
+              )
+            END AS gains_3d
+          FROM (
+            SELECT pdm3.recorded_date, pdm3.save_count, pdm3.is_hydrated
+            FROM pins_daily_metrics pdm3
+            WHERE NOT ws_vel.is_day1_blocked
+              AND pdm3.pin_id = ump.pin_id
+              AND pdm3.recorded_date >= GREATEST(${anchorRef}.anchor_date, (NOW() AT TIME ZONE 'UTC')::date - 3)
+              AND pdm3.save_count IS NOT NULL
+            ORDER BY pdm3.recorded_date DESC
+            LIMIT 4
+          ) t3
+        ) ws_3d ON TRUE
+      `
+    : sqlFrag``;
+
+  const joinSql = sqlFrag`
+    ${anchorJoinSql}
+    ${velocityLateralSql}
+    ${gain3dLateralSql}
   `;
 
-  const gainSinceAnchor = sqlFrag`GREATEST(0, COALESCE(ump.save_count, 0) - ws_snap.save_count)`;
-  const isDay1 = sqlFrag`(${anchorExpr} IS NOT NULL AND ((${anchorExpr}) AT TIME ZONE 'UTC')::date >= (NOW() AT TIME ZONE 'UTC')::date)`;
-  const isPostDiscovery = sqlFrag`(${anchorExpr} IS NOT NULL AND ump.first_discovered_at IS NOT NULL AND ((${anchorExpr}) AT TIME ZONE 'UTC')::date > (ump.first_discovered_at AT TIME ZONE 'UTC')::date)`;
+  const gains3dExpr = win === '3d'
+    ? sqlFrag`CASE WHEN ws_vel.is_day1_blocked THEN NULL::bigint ELSE ws_3d.gains_3d END`
+    : sqlFrag`NULL::bigint`;
 
-  const velocityExpr = sqlFrag`
-    CASE
-      WHEN ${isDay1} THEN 0::double precision
-      WHEN ${isPostDiscovery} THEN
-        CASE
-          WHEN ws_snap.save_count IS NOT NULL THEN
-            ROUND(
-              ${gainSinceAnchor}::numeric
-              / GREATEST(1, EXTRACT(EPOCH FROM (COALESCE(ump.last_scraped_at, NOW()) - (ws_snap.recorded_date::timestamp AT TIME ZONE 'UTC'))) / 86400.0),
-              2
-            )::double precision
-          ELSE 0::double precision
-        END
-      ELSE COALESCE(ump.daily_save_velocity, 0)::double precision
-    END
-  `;
-
-  const deltaSaves24hExpr = sqlFrag`
-    CASE
-      WHEN ${isDay1} THEN 0::bigint
-      WHEN ${isPostDiscovery} THEN
-        CASE
-          WHEN ws_snap.save_count IS NOT NULL THEN LEAST(GREATEST(0, COALESCE(ump.delta_saves_24h, 0)), ${gainSinceAnchor})::bigint
-          ELSE 0::bigint
-        END
-      ELSE GREATEST(0, COALESCE(ump.delta_saves_24h, 0))::bigint
-    END
-  `;
-
-  const deltaRepins24hExpr = sqlFrag`
-    CASE
-      WHEN ${isDay1} THEN 0::bigint
-      WHEN ${isPostDiscovery} THEN
-        CASE
-          WHEN ws_snap.recorded_date IS NOT NULL AND ws_snap.recorded_date < (NOW() AT TIME ZONE 'UTC')::date
-            THEN GREATEST(0, COALESCE(ump.delta_repins_24h, 0))::bigint
-          ELSE 0::bigint
-        END
-      ELSE GREATEST(0, COALESCE(ump.delta_repins_24h, 0))::bigint
-    END
-  `;
-
-  const gains5dExpr = sqlFrag`
-    CASE
-      WHEN ${isDay1} THEN 0::bigint
-      WHEN ${isPostDiscovery} THEN
-        CASE
-          WHEN ((${anchorExpr}) AT TIME ZONE 'UTC')::date > (NOW() AT TIME ZONE 'UTC')::date - 5 THEN
-            CASE WHEN ws_snap.save_count IS NOT NULL THEN ${gainSinceAnchor}::bigint ELSE 0::bigint END
-          ELSE GREATEST(0, COALESCE(ump.gains_5d, 0))::bigint
-        END
-      ELSE GREATEST(0, COALESCE(ump.gains_5d, 0))::bigint
-    END
-  `;
-
-  const gains7dExpr = sqlFrag`
-    CASE
-      WHEN ${isDay1} THEN 0::bigint
-      WHEN ${isPostDiscovery} THEN
-        CASE
-          WHEN ((${anchorExpr}) AT TIME ZONE 'UTC')::date > (NOW() AT TIME ZONE 'UTC')::date - 7 THEN
-            CASE WHEN ws_snap.save_count IS NOT NULL THEN ${gainSinceAnchor}::bigint ELSE 0::bigint END
-          ELSE GREATEST(0, COALESCE(ump.gains_7d, 0))::bigint
-        END
-      ELSE GREATEST(0, COALESCE(ump.gains_7d, 0))::bigint
-    END
-  `;
-
-  const gains10dExpr = sqlFrag`
-    CASE
-      WHEN ${isDay1} THEN 0::bigint
-      WHEN ${isPostDiscovery} THEN
-        CASE
-          WHEN ((${anchorExpr}) AT TIME ZONE 'UTC')::date > (NOW() AT TIME ZONE 'UTC')::date - 10 THEN
-            CASE WHEN ws_snap.save_count IS NOT NULL THEN ${gainSinceAnchor}::bigint ELSE 0::bigint END
-          ELSE GREATEST(0, COALESCE(ump.gains_10d, 0))::bigint
-        END
-      ELSE GREATEST(0, COALESCE(ump.gains_10d, 0))::bigint
-    END
-  `;
-
-  const gains15dExpr = sqlFrag`
-    CASE
-      WHEN ${isDay1} THEN 0::bigint
-      WHEN ${isPostDiscovery} THEN
-        CASE
-          WHEN ((${anchorExpr}) AT TIME ZONE 'UTC')::date > (NOW() AT TIME ZONE 'UTC')::date - 15 THEN
-            CASE WHEN ws_snap.save_count IS NOT NULL THEN ${gainSinceAnchor}::bigint ELSE 0::bigint END
-          ELSE GREATEST(0, COALESCE(ump.gains_15d, 0))::bigint
-        END
-      ELSE GREATEST(0, COALESCE(ump.gains_15d, 0))::bigint
-    END
-  `;
+  const winGainExpr = win === '3d'
+    ? sqlFrag`CASE
+        WHEN ws_vel.is_day1_blocked THEN NULL::double precision
+        ELSE COALESCE(ws_3d.gains_3d::double precision, ws_vel.delta_saves_24h::double precision, ws_vel.daily_save_velocity)
+      END`
+    : sqlFrag`ws_vel.daily_save_velocity`;
 
   const selectColumnsSql = sqlFrag`
-    ${velocityExpr} AS daily_save_velocity,
-    ${deltaSaves24hExpr} AS delta_saves_24h,
-    ${deltaRepins24hExpr} AS delta_repins_24h,
-    ${gains5dExpr} AS gains_5d,
-    ${gains7dExpr} AS gains_7d,
-    ${gains10dExpr} AS gains_10d,
-    ${gains15dExpr} AS gains_15d
+    ws_vel.daily_save_velocity AS daily_save_velocity,
+    ws_vel.delta_saves_24h AS delta_saves_24h,
+    ws_vel.daily_repin_velocity AS daily_repin_velocity,
+    ws_vel.delta_repins_24h AS delta_repins_24h,
+    ws_vel.is_day1_blocked AS is_day1_blocked,
+    ${gains3dExpr} AS gains_3d
   `;
 
-  const getWindowGainExpr = (windowParam) => {
-    const { window: win } = normalizePulseWindow(windowParam);
-    if (win === '5d') return sqlFrag`GREATEST(${gains5dExpr}::numeric, ${deltaSaves24hExpr}::numeric, ${velocityExpr}::numeric)`;
-    if (win === '7d') return sqlFrag`GREATEST(${gains7dExpr}::numeric, ${deltaSaves24hExpr}::numeric, ${velocityExpr}::numeric)`;
-    if (win === '10d') return sqlFrag`GREATEST(${gains10dExpr}::numeric, ${deltaSaves24hExpr}::numeric, ${velocityExpr}::numeric)`;
-    if (win === '15d' || win === '30d') return sqlFrag`GREATEST(${gains15dExpr}::numeric, ${deltaSaves24hExpr}::numeric, ${velocityExpr}::numeric)`;
-    return sqlFrag`GREATEST(${deltaSaves24hExpr}::numeric, ${velocityExpr}::numeric)`;
-  };
-
   return {
-    joinLateralSql,
-    velocityExpr,
-    deltaSaves24hExpr,
-    deltaRepins24hExpr,
-    selectColumnsSql,
-    getWindowGainExpr
+    window: win,
+    days,
+    anchorsCteSql,
+    joinSql,
+    velocityExpr: sqlFrag`ws_vel.daily_save_velocity`,
+    deltaSaves24hExpr: sqlFrag`ws_vel.delta_saves_24h`,
+    winGainExpr,
+    selectColumnsSql
   };
 }
 
 /**
- * Query 7: Executive Pulse KPI Telemetry (Strictly Workspace, Folder & Window Scoped).
+ * Query 7: Executive Pulse KPI Telemetry (Strictly Workspace, Active-Campaign, Save-Only & Window Scoped).
  */
 export async function queryKPIs(sql, folderIdNum = null, wid = 1, windowParam = '24h') {
   if (!sql) return null;
@@ -189,9 +162,17 @@ export async function queryKPIs(sql, folderIdNum = null, wid = 1, windowParam = 
   const safeFid = (folderIdNum !== null && folderIdNum !== undefined && Number.isInteger(Number(folderIdNum)) && Number(folderIdNum) > 0)
     ? Number(folderIdNum)
     : null;
-  const { window: win, days: windowDays } = normalizePulseWindow(windowParam);
-  const anchor = buildPulseWorkspaceAnchorSql(sqlFrag`sp.ws_anchor_ts`);
-  const winGainExpr = anchor.getWindowGainExpr(win);
+  const { window: win, days: windowDays } = parseStrictPulseWindow(windowParam);
+
+  const activeFolderKf = activeCampaignFolderFilterSql(sql, 'kf');
+  const activeFolderKfCtp = activeCampaignFolderFilterSql(sql, 'kf_ctp');
+  const activeFolderKfWnp = activeCampaignFolderFilterSql(sql, 'kf_wnp');
+  const vel = buildPulseWorkspaceVelocitySql(sql, {
+    wid: safeWid,
+    pinIdsCteName: 'scoped_pins',
+    anchorCteName: 'pa',
+    windowParam: win
+  });
 
   const mapKpiRow = (r) => ({
     window: win,
@@ -221,10 +202,13 @@ export async function queryKPIs(sql, folderIdNum = null, wid = 1, windowParam = 
         (ksp.is_displaced = FALSE AND (ksp.rank_position >= 1 OR ksp.guest_rank_position >= 1)) AS is_active_pulse
       FROM keyword_folders kf
       JOIN keyword_folder_items kfi
-        ON kfi.folder_id = kf.id AND kfi.workspace_id = kf.workspace_id
+        ON kfi.folder_id = kf.id
+       AND kfi.workspace_id = kf.workspace_id
+       AND kfi.is_active = TRUE
       JOIN keyword_serp_positions ksp
         ON ksp.workspace_id = kf.workspace_id AND ksp.keyword_id = kfi.keyword_id
       WHERE kf.workspace_id = ${safeWid}
+        AND ${activeFolderKf}
         AND ((ksp.is_displaced = FALSE AND (ksp.rank_position >= 1 OR ksp.guest_rank_position >= 1)) OR ksp.is_displaced = TRUE)
         AND (${safeFid}::int IS NULL OR kfi.folder_id = ${safeFid}::int)
         AND NOT EXISTS (
@@ -242,6 +226,13 @@ export async function queryKPIs(sql, folderIdNum = null, wid = 1, windowParam = 
       WHERE ${safeFid}::int IS NULL
         AND wk.workspace_id = ${safeWid}
         AND wk.is_active = TRUE
+        AND NOT EXISTS (
+          SELECT 1 FROM keyword_folder_items kfi_any
+          JOIN keyword_folders kf_any ON kf_any.id = kfi_any.folder_id
+          WHERE kfi_any.workspace_id = ${safeWid}
+            AND kf_any.workspace_id = ${safeWid}
+            AND kfi_any.keyword_id = ksp.keyword_id
+        )
         AND ((ksp.is_displaced = FALSE AND (ksp.rank_position >= 1 OR ksp.guest_rank_position >= 1)) OR ksp.is_displaced = TRUE)
         AND NOT EXISTS (
           SELECT 1 FROM keyword_ignored_pins kip
@@ -250,9 +241,10 @@ export async function queryKPIs(sql, folderIdNum = null, wid = 1, windowParam = 
       UNION ALL
       SELECT ctp.pin_id, ctp.added_at AS entry_ts, TRUE AS is_active_pulse
       FROM campaign_tracked_pins ctp
-      JOIN keyword_folders kf ON kf.id = ctp.folder_id AND kf.workspace_id = ${safeWid}
+      JOIN keyword_folders kf_ctp ON kf_ctp.id = ctp.folder_id AND kf_ctp.workspace_id = ${safeWid}
       WHERE ctp.workspace_id = ${safeWid}
         AND ctp.is_active = TRUE
+        AND ${activeFolderKfCtp}
         AND (${safeFid}::int IS NULL OR ctp.folder_id = ${safeFid}::int)
     ),
     scoped_pins AS (
@@ -261,6 +253,7 @@ export async function queryKPIs(sql, folderIdNum = null, wid = 1, windowParam = 
       WHERE is_active_pulse = TRUE
       GROUP BY pin_id
     ),
+    ${vel.anchorsCteSql},
     window_scored AS (
       SELECT
         ump.pin_id,
@@ -274,11 +267,10 @@ export async function queryKPIs(sql, folderIdNum = null, wid = 1, windowParam = 
             OR sp.ws_anchor_ts >= NOW() - (${windowDays}::int * INTERVAL '1 day')
           )
         ) AS in_window,
-        ${winGainExpr} AS ws_win_gain,
-        ${anchor.deltaRepins24hExpr} AS ws_delta_repins
+        ${vel.winGainExpr} AS ws_win_gain
       FROM scoped_pins sp
       JOIN universal_master_pins ump ON ump.pin_id = sp.pin_id
-      ${anchor.joinLateralSql}
+      ${vel.joinSql}
       WHERE COALESCE(ump.is_repin, FALSE) = FALSE
     ),
     domain_pin_universe AS (
@@ -287,9 +279,11 @@ export async function queryKPIs(sql, folderIdNum = null, wid = 1, windowParam = 
       UNION
       SELECT wnp.pin_id
       FROM workspace_newborn_pins wnp
+      LEFT JOIN keyword_folders kf_wnp ON kf_wnp.id = wnp.folder_id AND kf_wnp.workspace_id = ${safeWid}
       WHERE NOT (SELECT ready FROM rollup_ready)
         AND wnp.workspace_id = ${safeWid}
         AND wnp.stage <> 'discarded'
+        AND (wnp.folder_id IS NULL OR (kf_wnp.id IS NOT NULL AND ${activeFolderKfWnp}))
         AND (${safeFid}::int IS NULL OR wnp.folder_id = ${safeFid}::int)
       UNION
       SELECT ww.entity_key AS pin_id
@@ -321,7 +315,7 @@ export async function queryKPIs(sql, folderIdNum = null, wid = 1, windowParam = 
     SELECT
       COUNT(DISTINCT ws.pin_id)::bigint AS total_active_serp_pins,
       COUNT(DISTINCT ws.pin_id) FILTER (WHERE ws.in_window)::bigint AS active_pins_24h,
-      COUNT(DISTINCT ws.pin_id) FILTER (WHERE ws.is_hydrated = TRUE AND (ws.ws_win_gain > 0 OR ws.ws_delta_repins > 0))::bigint AS pins_gaining_in_window,
+      COUNT(DISTINCT ws.pin_id) FILTER (WHERE ws.is_hydrated = TRUE AND ws.ws_win_gain > 0)::bigint AS pins_gaining_in_window,
       CASE
         WHEN (SELECT ready FROM rollup_ready) THEN (
           SELECT COUNT(*)::bigint
@@ -338,7 +332,7 @@ export async function queryKPIs(sql, folderIdNum = null, wid = 1, windowParam = 
         )
       END AS active_domains_24h,
       COUNT(DISTINCT ws.creator_username) FILTER (WHERE ws.in_window)::bigint AS active_creators_24h,
-      COALESCE(ROUND(AVG(ws.ws_win_gain) FILTER (WHERE ws.in_window)::numeric, 2), 0)::numeric(12,2) AS avg_velocity_24h,
+      COALESCE(ROUND(AVG(ws.ws_win_gain) FILTER (WHERE ws.in_window AND ws.ws_win_gain IS NOT NULL)::numeric, 2), 0)::numeric(12,2) AS avg_velocity_24h,
       COALESCE(MAX(ws.ws_win_gain) FILTER (WHERE ws.in_window), 0)::numeric(12,2) AS max_velocity_24h,
       COALESCE(ROUND(SUM(ws.ws_win_gain) FILTER (WHERE ws.is_hydrated = TRUE AND ws.ws_win_gain > 0))::bigint, 0)::bigint AS total_delta_saves_24h,
       (SELECT MAX(dir.refreshed_at) FROM domain_intelligence_rollup dir WHERE dir.workspace_id = ${safeWid}) AS rollup_refreshed_at

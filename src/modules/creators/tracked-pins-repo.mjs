@@ -428,6 +428,8 @@ export async function listCreatorTrackedPins(
     items,
     total,
     limit: safeLimit,
-    offset: safeOffset
+    offset: safeOffset,
+    page: Math.floor(safeOffset / safeLimit) + 1,
+    total_pages: Math.max(1, Math.ceil(total / safeLimit))
   };
 }

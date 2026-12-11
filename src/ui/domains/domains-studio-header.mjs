@@ -57,7 +57,7 @@ export function getDomainsStudioHeaderHtml() {
               <h2 class="text-xl font-bold text-slate-900 dark:text-slate-100 font-mono tabular-nums tracking-tight truncate" x-text="dossierDomain"></h2>
               <template x-if="isOrganicDomain(dossierDomain)">
                 <span class="inline-flex items-center gap-1 text-xs font-mono tabular-nums text-slate-600 dark:text-slate-300 font-semibold">
-                  <span>Linkless Direct Uploads &middot; Unmonetized Organic Traffic</span>
+                  <span>Linkless Direct Uploads &middot; Organic / Linkless</span>
                 </span>
               </template>
               <template x-if="!isOrganicDomain(dossierDomain)">
@@ -112,7 +112,7 @@ export function getDomainsStudioHeaderHtml() {
           <div class="flex items-center gap-2 flex-wrap font-mono tabular-nums text-xs pt-3 border-t border-slate-100 dark:border-slate-800">
             <span class="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-lg bg-slate-100 dark:bg-slate-800 text-slate-700 dark:text-slate-300 border border-slate-200 dark:border-slate-700 font-semibold">
               <i data-lucide="target" class="w-3.5 h-3.5 shrink-0" aria-hidden="true"></i>
-              <span>Unmonetized Organic Vault</span>
+              <span>Organic / Linkless</span>
             </span>
             <span class="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-lg bg-slate-100 dark:bg-slate-800 text-slate-700 dark:text-slate-300 border border-slate-200 dark:border-slate-700 font-semibold">
               <span>0 Outbound Links &middot; Top Search Rankings</span>
@@ -126,22 +126,22 @@ export function getDomainsStudioHeaderHtml() {
         <template x-if="!dossierData?.summary?.is_organic_vault">
           <div class="flex items-center gap-2 flex-wrap font-mono tabular-nums text-xs pt-3 border-t border-slate-100 dark:border-slate-800">
             <span class="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-lg border text-xs font-semibold bg-slate-100 dark:bg-slate-800 text-slate-700 dark:text-slate-300 border-slate-200 dark:border-slate-700"
-                  :title="dossierData?.age_info?.registered_at ? 'Registered: ' + dossierData.age_info.registered_at.slice(0, 10) : 'Domain Age'">
+                  :title="(dossierData?.age_info?.domain_created_at || dossierData?.age_info?.registered_at) ? 'Registered: ' + (dossierData.age_info.domain_created_at || dossierData.age_info.registered_at).slice(0, 10) : 'Domain Age'">
               <i data-lucide="sprout" class="w-3.5 h-3.5 shrink-0 text-slate-500 dark:text-slate-400" aria-hidden="true"></i>
               <span x-text="dossierData?.age_info?.age_days != null ? formatDomainAge(dossierData.age_info.age_days) : (dossierData?.age_info?.lookup_status === 'failed' ? 'Registry Privacy Shielded' : 'Unverified Age')"></span>
             </span>
 
-            <template x-if="dossierData?.age_info?.registered_at">
+            <template x-if="dossierData?.age_info?.domain_created_at || dossierData?.age_info?.registered_at">
               <span class="px-2.5 py-1 rounded-lg bg-slate-50 dark:bg-slate-950 border border-slate-200 dark:border-slate-800 text-slate-600 dark:text-slate-300">
                 <span class="text-slate-400">Reg: </span>
-                <span class="font-semibold text-slate-800 dark:text-slate-200" x-text="dossierData.age_info.registered_at.slice(0, 10)"></span>
+                <span class="font-semibold text-slate-800 dark:text-slate-200" x-text="(dossierData.age_info.domain_created_at || dossierData.age_info.registered_at).slice(0, 10)"></span>
               </span>
             </template>
 
-            <template x-if="dossierData?.age_info?.expires_at">
+            <template x-if="dossierData?.age_info?.domain_expires_at || dossierData?.age_info?.expires_at">
               <span class="px-2.5 py-1 rounded-lg bg-slate-50 dark:bg-slate-950 border border-slate-200 dark:border-slate-800 text-slate-600 dark:text-slate-300">
                 <span class="text-slate-400">Expires: </span>
-                <span class="font-semibold text-slate-800 dark:text-slate-200" x-text="dossierData.age_info.expires_at.slice(0, 10)"></span>
+                <span class="font-semibold text-slate-800 dark:text-slate-200" x-text="(dossierData.age_info.domain_expires_at || dossierData.age_info.expires_at).slice(0, 10)"></span>
               </span>
             </template>
 
@@ -179,15 +179,15 @@ export function getDomainsStudioHeaderHtml() {
 
       <!-- 6 Smart Interactive KPI Navigation Cards -->
       <div class="grid grid-cols-2 sm:grid-cols-3 lg:grid-cols-6 gap-3 font-mono tabular-nums">
-        <!-- 1. Daily Velocity -->
+        <!-- 1. Total Daily Velocity -->
         <button type="button"
                 @click="navigateDossierView('hub', 'pins', 'velocity')"
                 :aria-pressed="dossierTab === 'hub' && dossierSort === 'velocity'"
                 class="text-center bg-white dark:bg-slate-900 border p-3.5 rounded-2xl shadow-xs flex flex-col items-center gap-1 transition hover:border-slate-400 dark:hover:border-slate-600 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-slate-500 cursor-pointer"
                 :class="(dossierTab === 'hub' && dossierSort === 'velocity') ? 'border-slate-900 dark:border-slate-100 ring-1 ring-slate-900/15 dark:ring-slate-100/20' : 'border-slate-200 dark:border-slate-800'"
-                title="Jump to Pins sorted by Daily Save Velocity">
+                title="Jump to Pins sorted by Total Daily Velocity">
           <div class="text-[10px] text-slate-500 dark:text-slate-400 uppercase tracking-wider inline-flex items-center gap-1">
-            <i data-lucide="trending-up" class="w-3 h-3 shrink-0" aria-hidden="true"></i><span>Daily Velocity</span>
+            <i data-lucide="trending-up" class="w-3 h-3 shrink-0" aria-hidden="true"></i><span>Total Daily Velocity</span>
           </div>
           <div class="text-2xl font-bold"
                :class="Number((dossierData?.summary?.total_daily_velocity ?? dossierData?.summary?.avg_velocity) ?? 0) > 0 ? 'text-emerald-700 dark:text-emerald-400' : 'text-slate-900 dark:text-slate-100'"
@@ -265,7 +265,7 @@ export function getDomainsStudioHeaderHtml() {
           <div class="text-2xl font-bold text-slate-900 dark:text-slate-100"
                x-text="formatNumber(dossierData?.summary?.accounts_count || 0)"></div>
           <div class="text-[11px] text-slate-500 dark:text-slate-400 truncate max-w-full"
-               x-text="Math.max(0, (dossierData?.summary?.accounts_count || 0) - (dossierData?.summary?.sybil_accounts_count || 0)) + ' Brand · ' + (dossierData?.summary?.sybil_accounts_count || 0) + ' Satellite'"></div>
+               x-text="formatNumber(dossierData?.summary?.accounts_count || 0) + ' active creators'"></div>
         </button>
       </div>
 

@@ -16,6 +16,61 @@ const DEFAULT_LEASE_TTL_SEC = 45;
 const DEFAULT_MAX_DAILY_REQUESTS = 1200;
 const DEFAULT_COOLDOWN_SEC = 180;
 const UNHEALTHY_COOKIE_STATES = new Set(['expired', 'missing', 'decrypt_failed']);
+const ENCRYPTED_COOKIE_PREFIX_RE = /^enc:v\d+:/i;
+const CONTROL_CHAR_RE = /[\r\n\0]/;
+
+/**
+ * Validates that a resolved or raw Pinterest session cookie is genuinely decrypted,
+ * non-empty, free of header-injection control characters, and contains a non-empty token.
+ */
+export function validateNonEmptyDecryptedCookie(cookieInput) {
+  if (cookieInput && typeof cookieInput === 'object') {
+    if (cookieInput.decryptFailed === true) {
+      return { ok: false, reason: 'decrypt_failed', rawCookie: '' };
+    }
+    const inner = cookieInput.rawCookie ?? cookieInput.formattedCookie ?? '';
+    return validateNonEmptyDecryptedCookie(inner);
+  }
+  if (typeof cookieInput !== 'string') {
+    return { ok: false, reason: 'empty_cookie', rawCookie: '' };
+  }
+  const trimmed = cookieInput.trim();
+  if (!trimmed) {
+    return { ok: false, reason: 'empty_cookie', rawCookie: '' };
+  }
+  if (CONTROL_CHAR_RE.test(trimmed)) {
+    return { ok: false, reason: 'invalid_cookie_chars', rawCookie: '' };
+  }
+  if (ENCRYPTED_COOKIE_PREFIX_RE.test(trimmed)) {
+    return { ok: false, reason: 'encrypted_cookie_not_decrypted', rawCookie: '' };
+  }
+  if (trimmed.includes('=')) {
+    const parts = trimmed.split(';').map((p) => p.trim()).filter(Boolean);
+    let hasSessKey = false;
+    let hasValidSessValue = false;
+    let hasAnySubstantialToken = false;
+    for (const part of parts) {
+      const eqIdx = part.indexOf('=');
+      if (eqIdx === -1) continue;
+      const key = part.slice(0, eqIdx).trim().toLowerCase();
+      const val = part.slice(eqIdx + 1).trim();
+      if (key === '_pinterest_sess') {
+        hasSessKey = true;
+        if (val.length > 10) hasValidSessValue = true;
+      }
+      if (val.length > 10) hasAnySubstantialToken = true;
+    }
+    if (hasSessKey && !hasValidSessValue) {
+      return { ok: false, reason: 'empty_session_token', rawCookie: '' };
+    }
+    if (!hasAnySubstantialToken) {
+      return { ok: false, reason: 'empty_session_token', rawCookie: '' };
+    }
+  } else if (trimmed.length <= 10) {
+    return { ok: false, reason: 'cookie_too_short', rawCookie: '' };
+  }
+  return { ok: true, reason: 'valid', rawCookie: trimmed };
+}
 
 function isMissingAuthGuardColumnError(err) {
   const code = String(err?.code || '').trim();
@@ -149,12 +204,30 @@ export async function getWorkspaceAuthGuardState(sql, workspaceId, { nowMs = Dat
 export async function acquireWorkspaceAuthLease(
   sql,
   workspaceId,
-  { ownerId = '', ttlSeconds = DEFAULT_LEASE_TTL_SEC, maxDailyRequests = DEFAULT_MAX_DAILY_REQUESTS, nowMs = Date.now() } = {}
+  {
+    ownerId = '',
+    ttlSeconds = DEFAULT_LEASE_TTL_SEC,
+    maxDailyRequests = DEFAULT_MAX_DAILY_REQUESTS,
+    nowMs = Date.now(),
+    cookie = undefined,
+    requireCookie = false
+  } = {}
 ) {
   const wid = parseStrictPositiveInt(workspaceId);
   const safeOwner = normalizeOwnerId(ownerId);
   if (!wid || typeof sql !== 'function') {
     return { acquired: false, reason: 'invalid_args', ownerId: safeOwner };
+  }
+  if (requireCookie === true || cookie !== undefined) {
+    const cookieCheck = validateNonEmptyDecryptedCookie(cookie);
+    if (!cookieCheck.ok) {
+      return {
+        acquired: false,
+        reason: 'invalid_cookie',
+        cookieReason: cookieCheck.reason,
+        ownerId: safeOwner
+      };
+    }
   }
   const safeTtlSec = clampInt(ttlSeconds, DEFAULT_LEASE_TTL_SEC, 5, 600);
   const safeMaxDaily = clampInt(maxDailyRequests, DEFAULT_MAX_DAILY_REQUESTS, 1, 50_000);

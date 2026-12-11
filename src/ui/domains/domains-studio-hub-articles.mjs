@@ -4,47 +4,14 @@
  */
 
 export function getDomainsStudioHubArticlesHtml() {
-  return `              <!-- Top Keywords Strip -->
-              <template x-if="(dossierData?.keyword_monopoly || []).length > 0">
-                <div class="bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-2xl p-3.5 shadow-xs flex flex-col gap-2.5">
-                  <div class="flex items-center justify-between flex-wrap gap-2">
-                    <div class="flex items-center gap-2">
-                      <span class="inline-flex items-center gap-1.5 text-[11px] font-mono tabular-nums font-bold uppercase tracking-wider text-slate-700 dark:text-slate-300">
-                        <i data-lucide="git-fork" class="w-3.5 h-3.5 text-slate-500 dark:text-slate-400 shrink-0" aria-hidden="true"></i>
-                        <span>Top Keywords</span>
-                      </span>
-                      <span class="text-[11px] font-mono tabular-nums text-slate-500 dark:text-slate-400" x-text="'(' + (dossierData?.keyword_monopoly?.length || 0) + ' total)'"></span>
-                    </div>
-                    <div class="flex items-center gap-2">
-                      <template x-if="dossierSelectedKeyword">
-                        <button type="button" @click="dossierSelectedKeyword = ''"
-                                class="px-2 py-0.5 rounded-md text-[11px] font-mono tabular-nums font-semibold bg-slate-900 text-white hover:bg-slate-800 dark:bg-slate-100 dark:text-slate-900 dark:hover:bg-white transition inline-flex items-center gap-1 cursor-pointer">
-                          <span x-text="'Filtered: ' + dossierSelectedKeyword"></span>
-                          <i data-lucide="x" class="w-3 h-3" aria-hidden="true"></i>
-                        </button>
-                      </template>
-                      <template x-if="(dossierData?.keyword_monopoly?.length || 0) > 12">
-                        <button type="button" @click="dossierShowAllKeywordsStrip = !dossierShowAllKeywordsStrip"
-                                class="px-2.5 py-0.5 rounded-md text-[11px] font-mono tabular-nums font-semibold border border-slate-200 dark:border-slate-800 bg-slate-50 hover:bg-slate-100 dark:bg-slate-950 dark:hover:bg-slate-800 text-slate-700 dark:text-slate-300 transition cursor-pointer">
-                          <span x-text="dossierShowAllKeywordsStrip ? 'Show top 12' : 'Show all (' + (dossierData?.keyword_monopoly?.length || 0) + ')'"></span>
-                        </button>
-                      </template>
-                    </div>
-                  </div>
-                  <div class="flex items-center gap-1.5 flex-wrap">
-                    <template x-for="kw in topKeywordsStripList()" :key="kw.keyword_id">
-                      <button type="button"
-                              @click="toggleKeywordFilter(kw.keyword_name)"
-                              :aria-pressed="dossierSelectedKeyword && dossierSelectedKeyword.toLowerCase() === kw.keyword_name.toLowerCase()"
-                              class="px-2 py-1 rounded-lg text-[11px] font-mono tabular-nums border transition inline-flex items-center gap-1.5 cursor-pointer focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-slate-500"
-                              :class="(dossierSelectedKeyword && dossierSelectedKeyword.toLowerCase() === kw.keyword_name.toLowerCase()) ? 'bg-slate-900 text-white border-slate-900 dark:bg-slate-100 dark:text-slate-900 dark:border-slate-100 font-bold' : 'bg-slate-50 hover:bg-slate-100 dark:bg-slate-950 dark:hover:bg-slate-800 text-slate-700 dark:text-slate-300 border-slate-200 dark:border-slate-800'"
-                              :title="'Filter Hub to keyword: ' + kw.keyword_name + ' (' + formatNumber(kw.total_saves) + ' saves, ' + formatVelocity(kw.daily_velocity) + ')'">
-                        <span class="font-bold" x-text="kw.best_rank ? '#' + kw.best_rank : (kw.best_vault_rank ? 'V#' + kw.best_vault_rank : 'Vault')"></span>
-                        <span class="truncate max-w-[190px]" x-text="kw.keyword_name"></span>
-                        <span class="text-[10px] opacity-75" x-text="'(' + (kw.active_slots + kw.displaced_slots) + ')'"></span>
-                      </button>
-                    </template>
-                  </div>
+  return `              <!-- Active Keyword Filter Pill -->
+              <template x-if="dossierSelectedKeyword">
+                <div class="flex items-center gap-2">
+                  <button type="button" @click="dossierSelectedKeyword = ''"
+                          class="px-2.5 py-1 rounded-lg text-[11px] font-mono tabular-nums font-semibold bg-slate-900 text-white hover:bg-slate-800 dark:bg-slate-100 dark:text-slate-900 dark:hover:bg-white transition inline-flex items-center gap-1.5 cursor-pointer">
+                    <span x-text="'Keyword filter: ' + dossierSelectedKeyword"></span>
+                    <i data-lucide="x" class="w-3 h-3" aria-hidden="true"></i>
+                  </button>
                 </div>
               </template>
 
@@ -97,7 +64,7 @@ export function getDomainsStudioHubArticlesHtml() {
                           aria-label="Sort dossier items by"
                           class="text-xs font-mono tabular-nums rounded-lg border border-slate-200 dark:border-slate-800 bg-slate-50 dark:bg-slate-950 px-2.5 py-1.5 text-slate-700 dark:text-slate-300 focus:outline-none focus:ring-2 focus:ring-slate-500 cursor-pointer">
                     <option value="saves">Sort: Highest Saves</option>
-                    <option value="velocity">Sort: Highest Velocity</option>
+                    <option value="velocity">Sort: Highest Total Daily Velocity</option>
                     <option value="gains_7d">Sort: Highest 7d Gains</option>
                     <option value="age_asc">Sort: Newest Pin</option>
                     <option value="age_desc">Sort: Oldest Pin</option>
@@ -130,7 +97,7 @@ export function getDomainsStudioHubArticlesHtml() {
                       <div class="py-3 px-2.5 text-center" aria-label="Expand article pins"></div>
                       <div class="py-3 px-3">Article Slug, Intents &amp; Keywords</div>
                       <div class="py-3 px-3 text-right">Pins</div>
-                      <div class="py-3 px-3 text-right">Daily Velocity</div>
+                      <div class="py-3 px-3 text-right">Total Daily Velocity</div>
                       <div class="py-3 px-3 text-right">Saves &amp; Engagement</div>
                       <div class="py-3 px-3 text-right">Best Rank</div>
                       <div class="py-3 px-3 text-right">Pin Age</div>
@@ -169,12 +136,11 @@ export function getDomainsStudioHubArticlesHtml() {
                                     </span>
                                   </template>
                                   <template x-for="kw in (dossierExpandedArtKws[art.clean_slug] ? (art.keywords || art.target_keywords || []) : (art.keywords || art.target_keywords || []).slice(0, 5))" :key="kw">
-                                    <button type="button" @click="toggleKeywordFilter(kw)"
-                                            class="text-[10px] font-mono tabular-nums px-2 py-0.5 rounded-md border transition inline-flex items-center gap-1 cursor-pointer"
-                                            :class="(dossierSelectedKeyword && dossierSelectedKeyword.toLowerCase() === kw.toLowerCase()) ? 'bg-slate-900 text-white border-slate-900 dark:bg-slate-100 dark:text-slate-900 dark:border-slate-100 font-bold' : 'bg-slate-50 hover:bg-slate-100 dark:bg-slate-950 dark:hover:bg-slate-800 text-slate-700 dark:text-slate-300 border-slate-200 dark:border-slate-800'"
-                                            :title="'Filter Hub by keyword: ' + kw">
+                                    <a :href="getKeywordHref(kw)"
+                                       class="text-[10px] font-mono tabular-nums px-2 py-0.5 rounded-md border transition inline-flex items-center gap-1 bg-slate-50 hover:bg-slate-100 dark:bg-slate-950 dark:hover:bg-slate-800 text-slate-700 dark:text-slate-300 border-slate-200 dark:border-slate-800 hover:underline"
+                                       :title="'View keyword SERP: ' + kw">
                                       <span x-text="kw"></span>
-                                    </button>
+                                    </a>
                                   </template>
                                   <template x-if="(art.keywords || art.target_keywords || []).length > 5">
                                     <button type="button" @click="toggleArticleKeywordsExpand(art.clean_slug)"
@@ -235,10 +201,10 @@ export function getDomainsStudioHubArticlesHtml() {
                                 <a :href="safeUrl(art.sample_url)"
                                    target="_blank"
                                    rel="noopener noreferrer"
-                                   class="px-2.5 py-1 rounded-lg bg-slate-100 hover:bg-slate-200 dark:bg-slate-800 dark:hover:bg-slate-700 text-slate-800 dark:text-slate-200 text-[11px] font-semibold font-mono transition inline-flex items-center gap-0.5"
-                                   title="Open article URL">
-                                  <span>Open</span>
-                                  <i data-lucide="arrow-up-right" class="w-3 h-3" aria-hidden="true"></i>
+                                   class="inline-flex items-center justify-center w-7 h-7 rounded-lg border border-slate-200 dark:border-slate-800 text-slate-600 hover:text-slate-900 dark:text-slate-300 dark:hover:text-slate-100 hover:bg-slate-100 dark:hover:bg-slate-800 transition-colors shrink-0 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-slate-500"
+                                   title="Visit article URL"
+                                   aria-label="Visit article URL">
+                                  <i data-lucide="arrow-up-right" class="w-3.5 h-3.5" aria-hidden="true"></i>
                                 </a>
                               </div>
                             </div>
@@ -253,7 +219,7 @@ export function getDomainsStudioHubArticlesHtml() {
                                         <th class="py-2 px-3 w-14">Pin</th>
                                         <th class="py-2 px-3 min-w-[230px]">Title, Intent &amp; Keywords</th>
                                         <th class="py-2 px-3">Creator</th>
-                                        <th class="py-2 px-3 text-right">Daily Velocity &amp; Gains</th>
+                                        <th class="py-2 px-3 text-right">Total Daily Velocity &amp; Gains</th>
                                         <th class="py-2 px-3 text-right">Saves &amp; Engagement</th>
                                         <th class="py-2 px-3 text-right">Rank</th>
                                         <th class="py-2 px-3 text-right">Pin Age</th>
@@ -301,11 +267,11 @@ export function getDomainsStudioHubArticlesHtml() {
                                             </div>
                                             <div class="flex items-center gap-1 flex-wrap mt-1.5">
                                               <template x-for="sa in (dossierExpandedPinKws[art.clean_slug + ':' + p.pin_id] ? (p.serp_appearances || []) : (p.serp_appearances || []).slice(0, 4))" :key="sa.keyword_id">
-                                                <button type="button" @click="toggleKeywordFilter(sa.keyword_name)"
-                                                        class="text-[10px] font-mono tabular-nums px-1.5 py-0.5 rounded bg-slate-100 hover:bg-slate-200 dark:bg-slate-800 dark:hover:bg-slate-700 text-slate-700 dark:text-slate-300 border border-slate-200 dark:border-slate-700 inline-flex items-center gap-1 cursor-pointer">
+                                                <a :href="getKeywordHref(sa.keyword_slug || sa.keyword_name)"
+                                                   class="text-[10px] font-mono tabular-nums px-1.5 py-0.5 rounded bg-slate-100 hover:bg-slate-200 dark:bg-slate-800 dark:hover:bg-slate-700 text-slate-700 dark:text-slate-300 border border-slate-200 dark:border-slate-700 inline-flex items-center gap-1 hover:underline">
                                                   <span class="font-bold" x-text="sa.rank_position ? '#' + sa.rank_position : (sa.last_known_rank ? 'V#' + sa.last_known_rank : 'Vault')"></span>
                                                   <span class="truncate max-w-[140px]" x-text="sa.keyword_name"></span>
-                                                </button>
+                                                </a>
                                               </template>
                                               <template x-if="(p.serp_appearances || []).length > 4">
                                                 <button type="button" @click="togglePinKeywordsExpand(art.clean_slug + ':' + p.pin_id)"
@@ -316,7 +282,7 @@ export function getDomainsStudioHubArticlesHtml() {
                                           </td>
                                           <td class="py-2.5 px-3 font-mono tabular-nums text-[11px]">
                                             <template x-if="p.creator_username">
-                                              <a :href="safeUrl('/creators?creator=' + encodeURIComponent(p.creator_username.replace(/^@+/, '')))" target="_blank" rel="noopener noreferrer" class="text-slate-800 dark:text-slate-200 hover:underline truncate max-w-[120px] block" x-text="'@' + p.creator_username"></a>
+                                              <a :href="getCreatorHref(p.creator_username)" class="text-slate-800 dark:text-slate-200 hover:underline truncate max-w-[120px] block" x-text="'@' + p.creator_username"></a>
                                             </template>
                                             <template x-if="!p.creator_username"><span class="text-slate-400">&mdash;</span></template>
                                           </td>

@@ -138,8 +138,8 @@ export async function runPhase4A4GuardsTests() {
     assert.equal(foreignFidRes.statusCode, 404);
     assert.equal(stateProfiles.length, 0);
 
-    // Brand-new WS2 creator without folder_id + with folder_id=22
-    const ws2Create1 = await enrollApp.inject({ method: 'POST', url: '/api/creators', headers: ws2Headers, remoteAddress: '127.0.0.11', payload: { username: 'brand_new_ws2' } });
+    // Brand-new WS2 creator with explicit watchlist intent + with folder_id=22
+    const ws2Create1 = await enrollApp.inject({ method: 'POST', url: '/api/creators', headers: ws2Headers, remoteAddress: '127.0.0.11', payload: { username: 'brand_new_ws2', add_to_watchlist: true } });
     const ws2Create2 = await enrollApp.inject({ method: 'POST', url: '/api/creators', headers: ws2Headers, remoteAddress: '127.0.0.11', payload: { username: 'brand_new_ws2_folder', folder_id: 22 } });
     const ws1Create = await enrollApp.inject({ method: 'POST', url: '/api/creators', headers: ws1Headers, remoteAddress: '127.0.0.11', payload: { username: 'brand_new_ws1', folder_id: 11 } });
     assert.equal(ws2Create1.statusCode, 200);

@@ -109,10 +109,11 @@ export function renderCreatorsProfileUrls() {
                           <template x-if="Array.isArray(item.ranked_keywords) && item.ranked_keywords.length > 0">
                             <div class="flex flex-wrap gap-1 max-w-[220px]">
                               <template x-for="kw in item.ranked_keywords.slice(0, 3)" :key="kw.keyword">
-                                <span class="inline-flex items-center gap-1 px-1.5 py-0.5 rounded bg-slate-100 dark:bg-slate-800 border border-slate-200 dark:border-slate-700 text-[10px] text-slate-700 dark:text-slate-300">
+                                <a :href="getKeywordHref(kw)"
+                                   class="inline-flex items-center gap-1 px-1.5 py-0.5 rounded bg-slate-100 dark:bg-slate-800 border border-slate-200 dark:border-slate-700 text-[10px] text-slate-700 dark:text-slate-300 hover:bg-slate-200 dark:hover:bg-slate-700 hover:underline transition">
                                   <span class="truncate max-w-[110px]" x-text="decodeText(kw.keyword)"></span>
                                   <span class="font-mono tabular-nums text-slate-500 dark:text-slate-400" x-text="'#' + kw.rank_position"></span>
-                                </span>
+                                </a>
                               </template>
                             </div>
                           </template>

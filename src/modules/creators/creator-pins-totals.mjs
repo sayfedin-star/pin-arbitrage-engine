@@ -8,6 +8,7 @@
 
 import { PINTEREST_INTERNAL_DOMAIN_SQL_REGEX } from '../domains/domain-constants.mjs';
 import { decodeHtmlEntities } from '../../domain/normalizers.mjs';
+import { toCanonicalKeywordSlug } from '../../domain/keyword-slug.mjs';
 import { sanitizeHttpUrl, sanitizeDestinationUrl, sanitizeWireAnnotations } from '../../domain/wire-sanitizer.mjs';
 import { workspaceOwnsVisiblePinSql } from '../workspaces/pin-admission-sql.mjs';
 import { buildCreatorFolderScopeFilterSql } from './creator-detail-helpers.mjs';
@@ -77,6 +78,7 @@ export function formatCreatorPinsListPayload({
         destination_url: sanitizeExternalPinUrl(r.destination_url),
         annotations: sanitizeWireAnnotations(r.annotations),
         active_keyword: r.active_keyword ? decodeHtmlEntities(r.active_keyword) : null,
+        active_keyword_slug: r.active_keyword_slug || (r.active_keyword ? toCanonicalKeywordSlug(decodeHtmlEntities(r.active_keyword)) : null),
         attribution_source: r.attribution_source || 'official',
         curator_username: r.curator_username || cleanUsername || '',
         saves: Number(r.save_count || 0),

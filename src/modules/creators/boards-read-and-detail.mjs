@@ -12,9 +12,8 @@ import { decodeHtmlEntities, normalizePinterestUsername, toSafePrimitiveString }
 import { sanitizeHttpUrl, decodeWireBoardVase } from '../../domain/wire-sanitizer.mjs';
 import { resolveLocalCompetitorId } from './competitors-crud.mjs';
 import { parsePositiveWorkspaceId } from '../workspaces/context.mjs';
-import { workspaceHasFullSweepCreatorSql } from '../workspaces/ownership-sql.mjs';
 import { computeBoardAgeDays } from './creator-detail-helpers.mjs';
-import { buildCreatorPinVelocityGateCtesSql } from './creator-velocity-anchor-sql.mjs';
+import { buildCreatorPinVelocityGateCtesSql, creatorHasFullSweepModeSql } from './creator-velocity-anchor-sql.mjs';
 
 const VALID_BOARD_SORTS = new Set(['growing_7d', 'saves_desc', 'repins_desc', 'age_asc', 'pins_desc']);
 
@@ -184,7 +183,7 @@ export async function getCompetitorBoards(sql, competitorId, {
   let effectiveFullSweep = typeof hasFullSweep === 'boolean' ? hasFullSweep : true;
   if (wid !== null && typeof hasFullSweep !== 'boolean') {
     const [fsRow] = await sql`
-      SELECT cp.username, ${workspaceHasFullSweepCreatorSql(sql, wid, 'cp')} AS has_full_sweep
+      SELECT cp.username, ${creatorHasFullSweepModeSql(sql, wid, 'cp')} AS has_full_sweep
       FROM competitor_profiles cp
       WHERE cp.id = ${numericId}
       LIMIT 1;
@@ -330,7 +329,10 @@ export async function getCompetitorBoards(sql, competitorId, {
     const boardCreatedAt = b.board_created_at || null;
     const rawGain24h = b.gain_24h !== undefined ? Math.round(Number(b.gain_24h || 0)) : (gain24hByBoardId.get(toSafePrimitiveString(b.board_id)) ?? 0);
     const exposeSwept = effectiveFullSweep === true;
-    const gain24h = exposeSwept ? rawGain24h : null;
+    const rawTotalSaves = toNullableMetric(b.total_saves);
+    const rawTotalRepins = toNullableMetric(b.total_repins);
+    const hasBoardSweepData = exposeSwept && Boolean(b.last_swept_at || (rawTotalSaves !== null && rawTotalSaves > 0) || (rawTotalRepins !== null && rawTotalRepins > 0));
+    const gain24h = hasBoardSweepData ? rawGain24h : null;
     return {
       id: b.id, competitor_id: b.competitor_id, board_id: b.board_id,
       name: b.name || '',
@@ -349,11 +351,11 @@ export async function getCompetitorBoards(sql, competitorId, {
       first_indexed_at: b.first_indexed_at || null,
       is_new_board: Boolean(b.is_new_board),
       last_metadata_synced_at: b.last_metadata_synced_at || null,
-      total_saves: exposeSwept ? toNullableMetric(b.total_saves) : null,
-      total_repins: exposeSwept ? toNullableMetric(b.total_repins) : null,
-      saves_gain_last_sweep: exposeSwept ? toNullableMetric(b.saves_gain_last_sweep) : null,
-      repins_gain_last_sweep: exposeSwept ? toNullableMetric(b.repins_gain_last_sweep) : null,
-      pins_gain_last_sweep: exposeSwept ? toNullableMetric(b.pins_gain_last_sweep) : null,
+      total_saves: hasBoardSweepData ? rawTotalSaves : null,
+      total_repins: hasBoardSweepData ? rawTotalRepins : null,
+      saves_gain_last_sweep: hasBoardSweepData ? toNullableMetric(b.saves_gain_last_sweep) : null,
+      repins_gain_last_sweep: hasBoardSweepData ? toNullableMetric(b.repins_gain_last_sweep) : null,
+      pins_gain_last_sweep: hasBoardSweepData ? toNullableMetric(b.pins_gain_last_sweep) : null,
       last_swept_at: exposeSwept ? (b.last_swept_at || null) : null,
       gain_24h: gain24h, '24h_gain': gain24h,
       image_cover_url: sanitizeBoardCoverUrl(b.image_cover_url) || sanitizeBoardCoverUrl(meta.image_cover_url) || sanitizeBoardCoverUrl(meta.cover_url),

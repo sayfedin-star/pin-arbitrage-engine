@@ -87,10 +87,12 @@ function renderDashboardCreatorModals() {
         <div class="p-3.5 rounded-xl bg-slate-50 dark:bg-slate-950 border border-slate-200 dark:border-slate-800 space-y-3">
           <label class="flex items-start gap-2.5 cursor-pointer">
             <input type="checkbox" x-model="newCompetitorAddToWatchlist"
-                   class="mt-0.5 rounded border-slate-300 dark:border-slate-700 text-slate-900 dark:text-slate-100 focus:ring-slate-500" />
+                   :disabled="!scopedFolderId && !folderFilter"
+                   class="mt-0.5 rounded border-slate-300 dark:border-slate-700 text-slate-900 dark:text-slate-100 focus:ring-slate-500 disabled:opacity-60" />
             <div>
               <span class="font-semibold text-slate-900 dark:text-slate-100 block">Add to Workspace Watchlist</span>
-              <span class="text-[11px] text-slate-500 dark:text-slate-400 block mt-0.5">Enroll this creator for recurring background telemetry updates.</span>
+              <span class="text-[11px] text-slate-500 dark:text-slate-400 block mt-0.5"
+                    x-text="(!scopedFolderId && !folderFilter) ? 'Required when tracking outside a specific campaign.' : 'Enroll this creator for recurring background telemetry updates.'"></span>
             </div>
           </label>
 

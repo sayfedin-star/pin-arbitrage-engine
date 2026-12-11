@@ -23,6 +23,7 @@ import {
   runStatsBatchAndAnglesTests,
   runDomainWireSanitizerTests
 } from './helpers/t08-enrichment-sanitizer-tests.mjs';
+import { runWave2CDomainsBehavioralTests } from './helpers/t08-w2c-domains-tests.mjs';
 
 describe('08. Domain Visibility Policy, Lowercase Organic Parity & Rollup Leaderboard', () => {
   it('excludes ONLY Pinterest internal domains in buildDomainAggregationCtes, syncSingleDomainRollup, and refreshDomainIntelligenceRollup while canonicalizing lowercase "uploaded by user"', async () => {
@@ -49,5 +50,9 @@ describe('08. Ads.txt Parser, Mocked Fetchers, WHOIS/RDAP Enrichment & Niche-Agn
 
   it('Phase 4A.6 P2-4: sanitizes image_url and destination_url across Domain Dossier ranked_pins, catalog_pins, and money_urls while preserving valid CDN URLs', () => {
     runDomainWireSanitizerTests();
+  });
+
+  it('enforces Wave 2C Domain Intelligence contracts: WHOIS created/expires COALESCE persistence, protected/failed ad-network guard, organic_unlinked linkless vault + external KPI exclusion, sticky is_displaced clearance, niche-agnostic titles & domainIntelligenceCache', async () => {
+    await runWave2CDomainsBehavioralTests();
   });
 });

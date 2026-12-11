@@ -265,7 +265,12 @@ export function renderCreatorsProfilePins() {
                                  class="text-slate-600 dark:text-slate-300 hover:underline truncate max-w-[180px]"
                                  x-text="p.clean_domain || p.link_domain || p.domain || 'Link'"></a>
                             </template>
-                            <template x-if="p.active_serp_rank != null || p.rank_position != null">
+                            <template x-if="(p.active_serp_rank != null || p.rank_position != null) && p.active_keyword">
+                              <a :href="getKeywordHref({ keyword: p.active_keyword, keyword_slug: p.active_keyword_slug })"
+                                 class="px-1.5 py-0.5 rounded bg-slate-100 dark:bg-slate-800 border border-slate-200 dark:border-slate-700 text-slate-700 dark:text-slate-300 hover:underline truncate max-w-[180px]"
+                                 x-text="'#' + (p.active_serp_rank ?? p.rank_position) + ' · ' + decodeText(p.active_keyword)"></a>
+                            </template>
+                            <template x-if="(p.active_serp_rank != null || p.rank_position != null) && !p.active_keyword">
                               <span class="px-1.5 py-0.5 rounded bg-slate-100 dark:bg-slate-800 border border-slate-200 dark:border-slate-700 text-slate-700 dark:text-slate-300"
                                     x-text="'#' + (p.active_serp_rank ?? p.rank_position)"></span>
                             </template>
@@ -393,6 +398,20 @@ export function renderCreatorsProfilePins() {
                     </template>
                   </tbody>
                 </table>
+              </div>
+
+              <!-- Tracked Daily Server Pagination Bar -->
+              <div x-show="!isLoadingTrackedPins && activeCreatorTrackedPinsTotal > 0"
+                   class="flex items-center justify-between border-t border-slate-200 dark:border-slate-800 px-5 py-3 bg-slate-50 dark:bg-slate-950/60 text-xs text-slate-500 dark:text-slate-400">
+                <span class="font-mono tabular-nums"
+                      x-text="'Showing ' + (((activeCreatorTrackedPinsPage - 1) * activeCreatorTrackedPinsLimit) + 1) + '–' + Math.min(activeCreatorTrackedPinsPage * activeCreatorTrackedPinsLimit, activeCreatorTrackedPinsTotal) + ' of ' + formatNumber(activeCreatorTrackedPinsTotal) + ' tracked pins'"></span>
+                <div class="flex items-center gap-2">
+                  <button type="button" @click="activeCreatorTrackedPinsPage = Math.max(1, activeCreatorTrackedPinsPage - 1); fetchCreatorTrackedPins()" :disabled="activeCreatorTrackedPinsPage <= 1"
+                          class="rounded-lg border border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-900 px-3 py-1 text-xs font-semibold text-slate-700 dark:text-slate-300 disabled:opacity-40 cursor-pointer">Previous</button>
+                  <span class="font-mono tabular-nums text-slate-700 dark:text-slate-300" x-text="'Page ' + activeCreatorTrackedPinsPage + ' / ' + Math.max(1, activeCreatorTrackedPinsTotalPages)"></span>
+                  <button type="button" @click="activeCreatorTrackedPinsPage = activeCreatorTrackedPinsPage + 1; fetchCreatorTrackedPins()" :disabled="activeCreatorTrackedPinsPage >= activeCreatorTrackedPinsTotalPages"
+                          class="rounded-lg border border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-900 px-3 py-1 text-xs font-semibold text-slate-700 dark:text-slate-300 disabled:opacity-40 cursor-pointer">Next</button>
+                </div>
               </div>
             </div>
           </div>`;
