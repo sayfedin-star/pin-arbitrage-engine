@@ -246,7 +246,11 @@ export async function queryDomainSerpPins(sql, { cleanDomain, isOrganicVault, fI
         SELECT 1 FROM keyword_ignored_pins kip
         WHERE kip.workspace_id = ksp.workspace_id AND kip.keyword_id = ksp.keyword_id AND kip.pin_id = ksp.pin_id
       )
-      AND (${fId}::int IS NULL OR ksp.keyword_id IN (SELECT keyword_id FROM keyword_folder_items WHERE folder_id = ${fId}))
+      AND (${fId}::int IS NULL OR ksp.keyword_id IN (
+        SELECT keyword_id FROM keyword_folder_items
+        WHERE folder_id = ${fId}
+          AND (${wid}::int IS NULL OR workspace_id = ${wid})
+      ))
       AND (${kId}::int IS NULL OR ksp.keyword_id = ${kId})
       AND (${wid}::int IS NULL OR ${fId}::int IS NOT NULL OR ${kId}::int IS NOT NULL OR (
         EXISTS (
@@ -378,7 +382,19 @@ export async function queryDomainMasterPins(sql, { cleanDomain, isOrganicVault, 
           UNION ALL
           SELECT wnp.pin_id, TRUE AS is_active_surface, wnp.first_seen_at AS entry_ts
           FROM workspace_newborn_pins wnp
-          WHERE wnp.folder_id = ${fId}
+          WHERE (
+              wnp.folder_id = ${fId}
+              OR (
+                wnp.folder_id IS NULL
+                AND wnp.source_keyword_id IS NOT NULL
+                AND EXISTS (
+                  SELECT 1 FROM keyword_folder_items kfi_nb
+                  WHERE kfi_nb.folder_id = ${fId}
+                    AND (${wid}::int IS NULL OR kfi_nb.workspace_id = ${wid})
+                    AND kfi_nb.keyword_id = wnp.source_keyword_id
+                )
+              )
+            )
             AND (${wid}::int IS NULL OR wnp.workspace_id = ${wid})
             AND wnp.stage <> 'discarded'
         ) combined
@@ -414,7 +430,11 @@ export async function queryDomainCrossFootprint(sql, { cleanUsernames, cleanDoma
         AND ump.clean_domain IS NOT NULL AND ump.clean_domain <> ''
         AND ump.clean_domain <> ${cleanDomain}
         AND NOT (REGEXP_REPLACE(LOWER(ump.clean_domain), '^www\\.', '') ~* ${PINTEREST_INTERNAL_DOMAIN_SQL_REGEX})
-        AND (${fId}::int IS NULL OR ksp.keyword_id IN (SELECT keyword_id FROM keyword_folder_items WHERE folder_id = ${fId}))
+        AND (${fId}::int IS NULL OR ksp.keyword_id IN (
+        SELECT keyword_id FROM keyword_folder_items
+        WHERE folder_id = ${fId}
+          AND (${wid}::int IS NULL OR workspace_id = ${wid})
+      ))
         AND (${kId}::int IS NULL OR ksp.keyword_id = ${kId})
         AND (${wid}::int IS NULL OR ksp.workspace_id = ${wid})
         AND (${wid}::int IS NULL OR (

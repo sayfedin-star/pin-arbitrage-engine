@@ -54,26 +54,6 @@ export async function queryWinnersAndDomains(sql, wid = 1, folderIdNum = null, w
             WHERE kip.workspace_id = ${safeWid} AND kip.keyword_id = ksp_ws.keyword_id AND kip.pin_id = ksp_ws.pin_id
           )
         UNION ALL
-        SELECT ksp_wk.pin_id, ksp_wk.first_seen_at AS entry_ts
-        FROM keyword_serp_positions ksp_wk
-        JOIN workspace_keywords wk_ws
-          ON wk_ws.workspace_id = ksp_wk.workspace_id
-         AND wk_ws.keyword_id = ksp_wk.keyword_id
-        WHERE ${safeFid}::int IS NULL
-          AND ksp_wk.workspace_id = ${safeWid}
-          AND wk_ws.is_active = TRUE
-          AND NOT EXISTS (
-            SELECT 1 FROM keyword_folder_items kfi_any
-            JOIN keyword_folders kf_any ON kf_any.id = kfi_any.folder_id
-            WHERE kfi_any.workspace_id = ${safeWid}
-              AND kf_any.workspace_id = ${safeWid}
-              AND kfi_any.keyword_id = ksp_wk.keyword_id
-          )
-          AND NOT EXISTS (
-            SELECT 1 FROM keyword_ignored_pins kip
-            WHERE kip.workspace_id = ${safeWid} AND kip.keyword_id = ksp_wk.keyword_id AND kip.pin_id = ksp_wk.pin_id
-          )
-        UNION ALL
         SELECT ctp_ws.pin_id, ctp_ws.added_at AS entry_ts
         FROM campaign_tracked_pins ctp_ws
         JOIN keyword_folders kf_ctp
@@ -83,12 +63,6 @@ export async function queryWinnersAndDomains(sql, wid = 1, folderIdNum = null, w
           AND ctp_ws.is_active = TRUE
           AND ${activeKfCtp}
           AND (${safeFid}::int IS NULL OR ctp_ws.folder_id = ${safeFid}::int)
-        UNION ALL
-        SELECT ww_ws.entity_key AS pin_id, ww_ws.created_at AS entry_ts
-        FROM workspace_watchlist ww_ws
-        WHERE ${safeFid}::int IS NULL
-          AND ww_ws.workspace_id = ${safeWid}
-          AND ww_ws.entity_type = 'pin'
       ) raw_wp
       GROUP BY pin_id
     ),

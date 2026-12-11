@@ -222,8 +222,13 @@ export function mergePinIntoMap(pinMap, row, sourceTag, keywordFoldersMap = null
     row.created_at_pinterest = row.created_at_pinterest.toISOString();
   }
 
+  const rowHydrated = typeof row.is_hydrated === 'boolean'
+    ? row.is_hydrated
+    : (typeof row.db_is_hydrated === 'boolean' ? row.db_is_hydrated : null);
+
   const rawSaves = row.save_count ?? row.saves;
-  const rowSaves = (typeof rawSaves === 'number') ? rawSaves : fastNum(rawSaves);
+  const isNullUnhydratedSaves = (rawSaves === null || rawSaves === undefined || rawSaves === '') && rowHydrated !== true;
+  const rowSaves = isNullUnhydratedSaves ? null : ((typeof rawSaves === 'number') ? rawSaves : fastNum(rawSaves));
   const rawRepins = row.repin_count ?? row.repins;
   const rowRepins = (typeof rawRepins === 'number') ? rawRepins : fastNum(rawRepins);
   const rawVel = row.daily_save_velocity ?? row.velocity;
@@ -255,10 +260,6 @@ export function mergePinIntoMap(pinMap, row, sourceTag, keywordFoldersMap = null
 
   const rawAnns = row.visual_annotations || row.annotations;
   const rowCleanAnns = (rawAnns && rawAnns.length > 0) ? extractCleanAnnotations(rawAnns) : null;
-
-  const rowHydrated = typeof row.is_hydrated === 'boolean'
-    ? row.is_hydrated
-    : (typeof row.db_is_hydrated === 'boolean' ? row.db_is_hydrated : null);
 
   const alreadyDecoded = isWireDecoded(row);
   const cleanTitle = decodeWireTextOnce(row.title || '', alreadyDecoded);
@@ -314,7 +315,7 @@ export function mergePinIntoMap(pinMap, row, sourceTag, keywordFoldersMap = null
     if (typeof rowHydrated === 'boolean') {
       p.db_is_hydrated = p.db_is_hydrated === true || rowHydrated === true;
     }
-    if (rowSaves > p.save_count) p.save_count = rowSaves;
+    if (rowSaves !== null && (p.save_count === null || rowSaves > p.save_count)) p.save_count = rowSaves;
     if (rowRepins > p.repin_count) p.repin_count = rowRepins;
     if (rowVel !== null && (p.daily_save_velocity === null || rowVel > p.daily_save_velocity)) {
       p.daily_save_velocity = rowVel;

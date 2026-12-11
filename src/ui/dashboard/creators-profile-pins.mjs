@@ -248,14 +248,14 @@ export function renderCreatorsProfilePins() {
                                  class="rounded border-slate-300 dark:border-slate-700 text-slate-900 cursor-pointer" />
                         </td>
                         <td class="py-2.5 px-3 w-14">
-                          <a :href="getPinActionHref(p)" :target="hasPinDossier(p) ? null : '_blank'" :rel="hasPinDossier(p) ? null : 'noopener noreferrer'" @click.prevent="openPinDossier(p)" :aria-label="'Inspect Pin ' + p.pin_id" class="block w-10 h-14 rounded-lg overflow-hidden border border-slate-200 dark:border-slate-800 bg-slate-100 dark:bg-slate-800 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-slate-500">
+                          <a :href="getPinActionHref(p)" :target="hasPinDossier(p) ? null : '_blank'" :rel="hasPinDossier(p) ? null : 'noopener noreferrer'" @click="onPinDossierLinkClick($event, p)" :aria-label="'Inspect Pin ' + p.pin_id" class="block w-10 h-14 rounded-lg overflow-hidden border border-slate-200 dark:border-slate-800 bg-slate-100 dark:bg-slate-800 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-slate-500">
                             <template x-if="safeImg(p.image_url)">
                               <img :src="safeImg(p.image_url)" alt="" loading="lazy" class="w-full h-full object-cover" onerror="if(window.handlePinImgError){window.handlePinImgError(this)}else{this.onerror=null}" />
                             </template>
                           </a>
                         </td>
                         <td class="py-2.5 px-4 font-sans max-w-md">
-                          <a :href="getPinActionHref(p)" :target="hasPinDossier(p) ? null : '_blank'" :rel="hasPinDossier(p) ? null : 'noopener noreferrer'" @click.prevent="openPinDossier(p)"
+                          <a :href="getPinActionHref(p)" :target="hasPinDossier(p) ? null : '_blank'" :rel="hasPinDossier(p) ? null : 'noopener noreferrer'" @click="onPinDossierLinkClick($event, p)"
                              class="font-semibold text-slate-900 dark:text-slate-100 hover:underline line-clamp-2"
                              x-text="decodeText(p.title || 'Untitled Pin')"></a>
                           <div class="flex items-center gap-2 mt-1 text-[10px] font-mono tabular-nums text-slate-500 dark:text-slate-400 flex-wrap">
@@ -357,14 +357,14 @@ export function renderCreatorsProfilePins() {
                     <template x-for="tp in activeCreatorTrackedPins" :key="tp.pin_id">
                       <tr class="hover:bg-slate-50 dark:hover:bg-slate-800/40 transition">
                         <td class="py-2.5 px-3 w-14">
-                          <a :href="getPinActionHref(tp)" :target="hasPinDossier(tp) ? null : '_blank'" :rel="hasPinDossier(tp) ? null : 'noopener noreferrer'" @click.prevent="openPinDossier(tp)" :aria-label="'Inspect Pin ' + tp.pin_id" class="block w-10 h-14 rounded-lg overflow-hidden border border-slate-200 dark:border-slate-800 bg-slate-100 dark:bg-slate-800 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-slate-500">
+                          <a :href="getPinActionHref(tp)" :target="hasPinDossier(tp) ? null : '_blank'" :rel="hasPinDossier(tp) ? null : 'noopener noreferrer'" @click="onPinDossierLinkClick($event, tp)" :aria-label="'Inspect Pin ' + tp.pin_id" class="block w-10 h-14 rounded-lg overflow-hidden border border-slate-200 dark:border-slate-800 bg-slate-100 dark:bg-slate-800 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-slate-500">
                             <template x-if="safeImg(tp.image_url)">
                               <img :src="safeImg(tp.image_url)" alt="" loading="lazy" class="w-full h-full object-cover" onerror="if(window.handlePinImgError){window.handlePinImgError(this)}else{this.onerror=null}" />
                             </template>
                           </a>
                         </td>
                         <td class="py-2.5 px-4 font-sans max-w-md">
-                          <a :href="getPinActionHref(tp)" :target="hasPinDossier(tp) ? null : '_blank'" :rel="hasPinDossier(tp) ? null : 'noopener noreferrer'" @click.prevent="openPinDossier(tp)"
+                          <a :href="getPinActionHref(tp)" :target="hasPinDossier(tp) ? null : '_blank'" :rel="hasPinDossier(tp) ? null : 'noopener noreferrer'" @click="onPinDossierLinkClick($event, tp)"
                              class="font-semibold text-slate-900 dark:text-slate-100 hover:underline line-clamp-2"
                              x-text="decodeText(tp.title || ('Pin #' + tp.pin_id))"></a>
                           <div class="text-[11px] text-slate-500 dark:text-slate-400 mt-0.5 truncate" x-text="decodeText(tp.board_name || 'General')"></div>

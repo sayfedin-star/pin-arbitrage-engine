@@ -258,6 +258,12 @@ export function getDomainsClientDossierMembers() {
           this.dossierExpandedArtKws = { ...this.dossierExpandedArtKws, [slug]: !this.dossierExpandedArtKws[slug] };
         },
 
+        onCloseDossierLinkClick(ev) {
+          if (ev && (ev.metaKey || ev.ctrlKey || ev.shiftKey || ev.altKey || (ev.button !== undefined && ev.button !== 0))) return;
+          if (ev && typeof ev.preventDefault === 'function') ev.preventDefault();
+          this.closeDossier();
+        },
+
         getKeywordHref(slugOrTerm) {
           if (typeof window !== 'undefined' && window.PAE && typeof window.PAE.keywordHref === 'function') {
             return window.PAE.keywordHref(slugOrTerm);

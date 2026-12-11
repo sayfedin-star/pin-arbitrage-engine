@@ -211,7 +211,7 @@ export function formatPinSummary(p) {
     ...(isAggregatedClusterPin({
       daily_save_velocity: dailyVel ?? 0,
       delta_repins_24h: rawDeltaRepins ?? 0,
-      save_count: p.save_count,
+      save_count: p.save_count ?? 0,
       repin_count: p.repin_count
     }) ? { is_aggregated_cluster: true } : {}),
     ...(effective24hGain !== dailyVel ? { effective_24h_gain: effective24hGain } : {}),
@@ -283,7 +283,7 @@ export function buildBreakoutAndSurgeFeeds({ allActivePins, paPinsList }) {
         freshRocketCandidates.push(p);
       }
     }
-    if (p.is_domainless_viral && (hasGain || p.save_count >= 100)) {
+    if (p.is_domainless_viral && (hasGain || (p.save_count || 0) >= 100)) {
       domainlessViralTotalCount++;
     }
     if (p.sources && p.sources.includes('vault_surge') && hasGain) {

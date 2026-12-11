@@ -15,7 +15,7 @@ export function getDomainsStudioHeaderHtml() {
           </button>
           <span class="text-slate-300 dark:text-slate-700" aria-hidden="true">|</span>
           <nav aria-label="Domain studio breadcrumb" class="flex items-center gap-1.5 text-slate-500 dark:text-slate-400">
-            <a :href="getBaseStudioPath()" href="/domains" @click.prevent="closeDossier()" class="hover:text-slate-900 dark:hover:text-slate-100 inline-flex items-center gap-1 transition">
+            <a :href="getBaseStudioPath()" href="/domains" @click="onCloseDossierLinkClick($event)" class="hover:text-slate-900 dark:hover:text-slate-100 inline-flex items-center gap-1 transition">
               <i data-lucide="globe" class="w-3.5 h-3.5 shrink-0" aria-hidden="true"></i><span>Domains</span>
             </a>
             <template x-if="scopedFolderId && activeFolder && activeFolder.name">

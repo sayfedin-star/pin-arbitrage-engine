@@ -20,6 +20,10 @@ import { buildDomainAggregationCtes } from '../../src/modules/domains/rollup-sql
 import { formatDomainsLeaderboardResponse } from '../../src/modules/domains/rollup-filter-format.mjs';
 import { buildVisualDnaProfile } from '../../src/modules/domains/dossier-blueprint-analytics.mjs';
 import { consolidateDomainPins } from '../../src/modules/domains/dossier-blueprint-aggregators.mjs';
+import {
+  queryDomainSerpPins,
+  queryDomainMasterPins
+} from '../../src/modules/domains/dossier-blueprint-queries.mjs';
 import { getDomainsPageHtml } from '../../src/ui/domains/index.mjs';
 import { getClientJsAsset } from '../../src/ui/client-assets.mjs';
 import { PAE_SHELL_TEXT } from '../../src/ui/shell-asset.mjs';
@@ -134,17 +138,33 @@ export async function runWave2CDomainsBehavioralTests() {
   assert.match(cteText, /COALESCE\(is_displaced,\s*FALSE\)\s*AND\s*active_rank\s*IS\s*NULL/i, 'Sticky is_displaced must clear whenever an active SERP rank exists');
   assert.match(cteText, /LEAST\(NULLIF\(ksp\.rank_position,\s*0\),\s*NULLIF\(ksp\.guest_rank_position,\s*0\)\)/i, 'Domain CTE must consider both Auth and Guest active SERP ranks');
 
-  // Behavioral sticky is_displaced clearance in consolidateDomainPins (displaced on kw1, active on kw2 -> is_displaced=false)
+  // Behavioral sticky is_displaced clearance & #34 Fix #2: preserve NULL Day-1 velocity (never coerce to 0)
   const consolidated = consolidateDomainPins({
     serpPins: [
       { pin_id: '701', keyword_id: 1, keyword_name: 'Old Keyword', is_displaced: true, last_known_rank: 5, saves: 300, velocity: 10, destination_url: 'https://makerblog.com/post-a' },
-      { pin_id: '701', keyword_id: 2, keyword_name: 'Active Keyword', is_displaced: false, guest_rank_position: 4, saves: 300, velocity: 10, destination_url: 'https://makerblog.com/post-a' }
+      { pin_id: '701', keyword_id: 2, keyword_name: 'Active Keyword', is_displaced: false, guest_rank_position: 4, saves: 300, velocity: 10, destination_url: 'https://makerblog.com/post-a' },
+      { pin_id: '702', keyword_id: 2, keyword_name: 'Active Keyword', is_displaced: false, rank_position: 2, saves: 150, velocity: null, repin_velocity: null, destination_url: 'https://makerblog.com/post-b' }
     ]
   });
   const consolidatedPin = consolidated.pinsMap.get('701');
   assert.ok(consolidatedPin);
   assert.equal(consolidatedPin.best_rank, 4);
   assert.equal(consolidatedPin.is_displaced, false, 'Active Guest/Auth SERP rank must clear sticky is_displaced');
+  const day1DomainPin = consolidated.pinsMap.get('702');
+  assert.equal(day1DomainPin.velocity, null, 'Day-1 NULL pin velocity must remain null (not fake 0)');
+  assert.equal(day1DomainPin.repin_velocity, null, 'Day-1 NULL pin repin_velocity must remain null');
+  const day1Slot = consolidated.keywordMatrixMap.get(2).slots_detail.find((s) => s.pin_id === '702');
+  assert.equal(day1Slot.velocity, null, 'Day-1 NULL slot velocity must remain null');
+
+  // #34 Fix #6: Campaign-scoped domain SQL enforces composite workspace_id on keyword_folder_items & unfoldered Newborn provenance
+  const folderCteText = flattenFrag(buildDomainAggregationCtes({ workspaceId: 2, fId: 7, kId: null, referenceTime: '2026-06-01T00:00:00Z' }));
+  assert.match(folderCteText, /FROM keyword_folder_items[\s\S]{0,120}workspace_id\s*=/i, 'Folder rollup CTE must scope keyword_folder_items by workspace_id');
+  assert.match(folderCteText, /wnp\.folder_id IS NULL[\s\S]{0,120}wnp\.source_keyword_id IS NOT NULL/i, 'Folder rollup CTE must match unfoldered campaign Newborn pins via source_keyword_id');
+  const dossierFolderSql = createMockSql(() => []);
+  await queryDomainSerpPins(dossierFolderSql, { cleanDomain: 'makerblog.com', isOrganicVault: false, fId: 7, kId: null, wid: 2, guardQueryTimeout: (e) => { throw e; } });
+  await queryDomainMasterPins(dossierFolderSql, { cleanDomain: 'makerblog.com', isOrganicVault: false, fId: 7, kId: null, wid: 2, guardQueryTimeout: (e) => { throw e; } });
+  assert.match(dossierFolderSql.calls[0].sql, /FROM keyword_folder_items[\s\S]{0,120}workspace_id\s*=/i, 'Dossier SERP query must scope keyword_folder_items by workspace_id');
+  assert.match(dossierFolderSql.calls[1].sql, /wnp\.folder_id IS NULL[\s\S]{0,120}wnp\.source_keyword_id IS NOT NULL/i, 'Dossier master query must match unfoldered campaign Newborn pins');
 
   // 4. Niche-agnostic title patterns: 'recipe' & 'recipes' are NOT hardcoded stopwords
   const dna = buildVisualDnaProfile([
@@ -228,6 +248,18 @@ export async function runWave2CDomainsBehavioralTests() {
   assert.equal(vm.getCreatorHref('artisan_baker'), '/creators/@artisan_baker');
   assert.equal(vm.isOrganicDomain('uploaded by user'), true);
   assert.equal(vm.isOrganicDomain('youtube.com'), false);
+  assert.equal(vm.formatVelocity(null), '—', 'NULL Day-1 velocity must render em-dash');
+  const domainsMainHtml = domainsHtml.slice(domainsHtml.indexOf('<main'), domainsHtml.indexOf('</main>'));
+  assert.equal(/<a\b[^>]*@click\.prevent=/i.test(domainsMainHtml), false, 'Domains <main> HTML must not hijack modifier-click on <a> links');
+  let closeCalled = 0;
+  let prevented = 0;
+  vm.closeDossier = () => { closeCalled += 1; };
+  vm.onCloseDossierLinkClick({ metaKey: true, button: 0, preventDefault: () => { prevented += 1; } });
+  assert.equal(closeCalled, 0, 'Cmd+click on Domains breadcrumb must preserve native new-tab navigation');
+  assert.equal(prevented, 0);
+  vm.onCloseDossierLinkClick({ metaKey: false, ctrlKey: false, shiftKey: false, altKey: false, button: 0, preventDefault: () => { prevented += 1; } });
+  assert.equal(closeCalled, 1);
+  assert.equal(prevented, 1);
   assert.ok(domainsHtml.includes("setDomainTypeFilter('linkless')"), 'Domains controls must expose Linkless scope tab');
   assert.ok(domainsHtml.includes("setDomainTypeFilter('all')"), 'Domains controls must expose All scope tab');
 }

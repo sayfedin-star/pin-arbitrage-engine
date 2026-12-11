@@ -216,29 +216,6 @@ export async function queryKPIs(sql, folderIdNum = null, wid = 1, windowParam = 
           WHERE kip.workspace_id = kf.workspace_id AND kip.keyword_id = ksp.keyword_id AND kip.pin_id = ksp.pin_id
         )
       UNION ALL
-      SELECT
-        ksp.pin_id,
-        ksp.first_seen_at AS entry_ts,
-        (ksp.is_displaced = FALSE AND (ksp.rank_position >= 1 OR ksp.guest_rank_position >= 1)) AS is_active_pulse
-      FROM workspace_keywords wk
-      JOIN keyword_serp_positions ksp
-        ON ksp.workspace_id = wk.workspace_id AND ksp.keyword_id = wk.keyword_id
-      WHERE ${safeFid}::int IS NULL
-        AND wk.workspace_id = ${safeWid}
-        AND wk.is_active = TRUE
-        AND NOT EXISTS (
-          SELECT 1 FROM keyword_folder_items kfi_any
-          JOIN keyword_folders kf_any ON kf_any.id = kfi_any.folder_id
-          WHERE kfi_any.workspace_id = ${safeWid}
-            AND kf_any.workspace_id = ${safeWid}
-            AND kfi_any.keyword_id = ksp.keyword_id
-        )
-        AND ((ksp.is_displaced = FALSE AND (ksp.rank_position >= 1 OR ksp.guest_rank_position >= 1)) OR ksp.is_displaced = TRUE)
-        AND NOT EXISTS (
-          SELECT 1 FROM keyword_ignored_pins kip
-          WHERE kip.workspace_id = wk.workspace_id AND kip.keyword_id = ksp.keyword_id AND kip.pin_id = ksp.pin_id
-        )
-      UNION ALL
       SELECT ctp.pin_id, ctp.added_at AS entry_ts, TRUE AS is_active_pulse
       FROM campaign_tracked_pins ctp
       JOIN keyword_folders kf_ctp ON kf_ctp.id = ctp.folder_id AND kf_ctp.workspace_id = ${safeWid}

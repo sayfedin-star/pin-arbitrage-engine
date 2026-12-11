@@ -229,7 +229,7 @@ export function getRadarPulsePanelHtml() {
                       <td class="px-4 py-3 text-right align-top whitespace-nowrap font-mono tabular-nums">
                         <span class="inline-flex items-center px-1.5 py-0.5 rounded bg-slate-100 dark:bg-slate-800 border border-slate-200 dark:border-slate-700 text-[11px] text-slate-700 dark:text-slate-300" x-text="formatPinAgeLabel(p)"></span>
                       </td>
-                      <td class="px-4 py-3 text-right align-top font-mono tabular-nums font-semibold text-slate-900 dark:text-slate-100" x-text="fmtNum(p.save_count ?? p.repin_count ?? p.saves)"></td>
+                      <td class="px-4 py-3 text-right align-top font-mono tabular-nums font-semibold text-slate-900 dark:text-slate-100" x-text="fmtNum(p.save_count ?? p.saves)"></td>
                       <td class="px-4 py-3 text-right align-top font-mono tabular-nums font-semibold">
                         <span
                           class="inline-flex items-center px-1.5 py-0.5 rounded-md text-[11px]"

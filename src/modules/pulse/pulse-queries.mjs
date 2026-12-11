@@ -94,29 +94,14 @@ export async function queryActiveSerp(sql, folderIdNum, workspaceId = 1, windowP
           WHERE kip.workspace_id = ${wid} AND kip.keyword_id = ksp.keyword_id AND kip.pin_id = ksp.pin_id
         )
         AND (
-          (${folderIdNum}::int IS NULL AND (
-            EXISTS (
-              SELECT 1 FROM keyword_folder_items fi_ws
-              JOIN keyword_folders kf_ws ON kf_ws.id = fi_ws.folder_id
-              WHERE fi_ws.workspace_id = ${wid}
-                AND fi_ws.keyword_id = ksp.keyword_id
-                AND fi_ws.is_active = TRUE
-                AND kf_ws.workspace_id = ${wid}
-                AND ${activeKfWs}
-            )
-            OR (
-              EXISTS (
-                SELECT 1 FROM workspace_keywords wk_ws
-                WHERE wk_ws.workspace_id = ${wid} AND wk_ws.keyword_id = ksp.keyword_id AND wk_ws.is_active = TRUE
-              )
-              AND NOT EXISTS (
-                SELECT 1 FROM keyword_folder_items fi_any
-                JOIN keyword_folders kf_any ON kf_any.id = fi_any.folder_id
-                WHERE fi_any.workspace_id = ${wid}
-                  AND kf_any.workspace_id = ${wid}
-                  AND fi_any.keyword_id = ksp.keyword_id
-              )
-            )
+          (${folderIdNum}::int IS NULL AND EXISTS (
+            SELECT 1 FROM keyword_folder_items fi_ws
+            JOIN keyword_folders kf_ws ON kf_ws.id = fi_ws.folder_id
+            WHERE fi_ws.workspace_id = ${wid}
+              AND fi_ws.keyword_id = ksp.keyword_id
+              AND fi_ws.is_active = TRUE
+              AND kf_ws.workspace_id = ${wid}
+              AND ${activeKfWs}
           ))
           OR EXISTS (
             SELECT 1 FROM keyword_folder_items fi
@@ -257,23 +242,12 @@ export async function queryCampaignTrackedPins(sql, folderIdNum, workspaceId = 1
       FROM tracked_keywords tk_m
       WHERE tf.seed_query IS NOT NULL
         AND LOWER(BTRIM(tk_m.keyword)) = LOWER(BTRIM(tf.seed_query))
-        AND (
-          EXISTS (
-            SELECT 1 FROM workspace_keywords wk_m
-            WHERE wk_m.workspace_id = ${wid} AND wk_m.keyword_id = tk_m.id AND wk_m.is_active = TRUE
-              AND NOT EXISTS (
-                SELECT 1 FROM keyword_folder_items kfi_any
-                JOIN keyword_folders kf_any ON kf_any.id = kfi_any.folder_id
-                WHERE kfi_any.workspace_id = ${wid} AND kf_any.workspace_id = ${wid} AND kfi_any.keyword_id = tk_m.id
-              )
-          )
-          OR EXISTS (
-            SELECT 1 FROM keyword_folder_items kfi_m
-            JOIN keyword_folders kf_m ON kf_m.id = kfi_m.folder_id
-            WHERE kfi_m.workspace_id = ${wid} AND kf_m.workspace_id = ${wid}
-              AND kfi_m.keyword_id = tk_m.id AND kfi_m.is_active = TRUE
-              AND ${activeKfM}
-          )
+        AND EXISTS (
+          SELECT 1 FROM keyword_folder_items kfi_m
+          JOIN keyword_folders kf_m ON kf_m.id = kfi_m.folder_id
+          WHERE kfi_m.workspace_id = ${wid} AND kf_m.workspace_id = ${wid}
+            AND kfi_m.keyword_id = tk_m.id AND kfi_m.is_active = TRUE
+            AND ${activeKfM}
         )
       ORDER BY tk_m.id ASC
       LIMIT 1
@@ -320,29 +294,14 @@ export async function queryVaultAndVacuum(sql, folderIdNum, _env, wid = 1, windo
           WHERE kip.workspace_id = ${safeWid} AND kip.keyword_id = ksp.keyword_id AND kip.pin_id = ksp.pin_id
         )
         AND (
-          (${folderIdNum}::int IS NULL AND (
-            EXISTS (
-              SELECT 1 FROM keyword_folder_items fi_ws
-              JOIN keyword_folders kf_ws ON kf_ws.id = fi_ws.folder_id
-              WHERE fi_ws.workspace_id = ${safeWid}
-                AND fi_ws.keyword_id = ksp.keyword_id
-                AND fi_ws.is_active = TRUE
-                AND kf_ws.workspace_id = ${safeWid}
-                AND ${activeKfWs}
-            )
-            OR (
-              EXISTS (
-                SELECT 1 FROM workspace_keywords wk_ws
-                WHERE wk_ws.workspace_id = ${safeWid} AND wk_ws.keyword_id = ksp.keyword_id AND wk_ws.is_active = TRUE
-              )
-              AND NOT EXISTS (
-                SELECT 1 FROM keyword_folder_items fi_any
-                JOIN keyword_folders kf_any ON kf_any.id = fi_any.folder_id
-                WHERE fi_any.workspace_id = ${safeWid}
-                  AND kf_any.workspace_id = ${safeWid}
-                  AND fi_any.keyword_id = ksp.keyword_id
-              )
-            )
+          (${folderIdNum}::int IS NULL AND EXISTS (
+            SELECT 1 FROM keyword_folder_items fi_ws
+            JOIN keyword_folders kf_ws ON kf_ws.id = fi_ws.folder_id
+            WHERE fi_ws.workspace_id = ${safeWid}
+              AND fi_ws.keyword_id = ksp.keyword_id
+              AND fi_ws.is_active = TRUE
+              AND kf_ws.workspace_id = ${safeWid}
+              AND ${activeKfWs}
           ))
           OR EXISTS (
             SELECT 1 FROM keyword_folder_items fi
@@ -395,9 +354,18 @@ export async function queryVaultAndVacuum(sql, folderIdNum, _env, wid = 1, windo
       FROM displaced_base db
       JOIN universal_master_pins ump ON ump.pin_id = db.pin_id
       WHERE COALESCE(ump.is_repin, FALSE) = FALSE
-        AND (ump.daily_save_velocity > 0 OR COALESCE(ump.delta_saves_24h, 0) > 0)
+        AND (
+          ump.daily_save_velocity > 0
+          OR COALESCE(ump.delta_saves_24h, 0) > 0
+          OR (${vel.window === '3d'}::boolean = TRUE AND COALESCE(ump.gains_5d, 0) > 0)
+        )
         AND (ump.last_scraped_at >= NOW() - INTERVAL '72 hours' OR ump.updated_at >= NOW() - INTERVAL '72 hours')
-      ORDER BY ump.daily_save_velocity DESC NULLS LAST, ump.save_count DESC NULLS LAST
+      ORDER BY
+        CASE
+          WHEN ${vel.window === '3d'}::boolean = TRUE THEN GREATEST(COALESCE(ump.gains_5d, 0)::double precision, COALESCE(ump.daily_save_velocity, 0))
+          ELSE COALESCE(ump.daily_save_velocity, 0)
+        END DESC NULLS LAST,
+        ump.save_count DESC NULLS LAST
       LIMIT 2500
     ),
     ${vel.anchorsCteSql},

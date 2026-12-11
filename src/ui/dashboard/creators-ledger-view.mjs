@@ -170,7 +170,7 @@ export function renderCreatorsLedgerView({ safeFolderId = '' } = {}) {
                       <!-- Creator Handle -> Account Studio -->
                       <td class="py-3 px-4 font-sans">
                         <a :href="'/@' + encodeURIComponent(cleanHandle(c.username))"
-                           @click.prevent="openCreatorDossier(c)"
+                           @click="onCreatorLinkClick($event, c)"
                            class="flex items-center gap-3 group min-w-0">
                           <template x-if="safeImg(c.avatar_url)">
                             <img :src="safeImg(c.avatar_url)" alt="" loading="lazy"

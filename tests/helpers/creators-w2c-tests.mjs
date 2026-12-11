@@ -215,6 +215,13 @@ export async function runWave2CCreatorsBehavioralTests() {
   assert.equal(tpPage2.page, 2);
   assert.equal(tpPage2.total_pages, 3);
   assert.equal(tpPage2.total, 60);
+  // #34 Fix #3: listCreatorTrackedPins uses Wave-1 6-surface anchor + workspace-velocity-sql.mjs SSOT
+  const tpSelectCall = tpSql.calls.find((c) => /FROM tracked_scope t/i.test(c.sql));
+  assert.ok(tpSelectCall, 'listCreatorTrackedPins must materialize tracked_scope CTE');
+  assert.match(tpSelectCall.sql, /ws_pin_anchors AS \(/i, 'listCreatorTrackedPins must anchor via Wave-1 buildWorkspacePinAdmissionAnchorsCteSql');
+  assert.match(tpSelectCall.sql, /ws_vel\.daily_save_velocity AS daily_save_velocity/i, 'listCreatorTrackedPins must compute velocity via Wave-1 buildWorkspaceDailyVelocityLateralSql');
+  assert.match(tpSelectCall.sql, /pdm\.save_count IS NOT NULL/i, 'listCreatorTrackedPins must filter NULL saves in escalation lateral');
+  assert.equal(/t\.enrolled_at AT TIME ZONE 'UTC'/i.test(tpSelectCall.sql), false, 'listCreatorTrackedPins must NOT anchor solely to t.enrolled_at');
 
   invalidateWorkspaceCaches(2);
   let creatorHubHits = 0;
@@ -279,4 +286,21 @@ export async function runWave2CCreatorsBehavioralTests() {
   vm.confirmAction = async () => true;
   await vm.deleteCompetitor({ id: 77, username: 'shared_camp_creator' });
   assert.ok(uiCalls.some((c) => c.url === '/api/folders/22/creators/77' && c.method === 'DELETE'), 'Campaign-filtered Remove must unlink ONLY that campaign');
+
+  // #34 Fix #7: Zero unconditional @click.prevent hijacking on Creator/Pin <a> links
+  const creatorsMainHtml = creatorsHtml.slice(creatorsHtml.indexOf('<main'), creatorsHtml.indexOf('</main>'));
+  assert.equal(/<a\b[^>]*@click\.prevent=/i.test(creatorsMainHtml), false, 'Creator Studio <main> HTML must not hijack modifier-click on <a> links');
+  let navCalls = 0;
+  let prevented = 0;
+  vm.openCreatorDossier = () => { navCalls += 1; };
+  vm.openPinDossier = () => { navCalls += 1; };
+  vm.openPinPage = () => { navCalls += 1; };
+  vm.onCreatorLinkClick({ ctrlKey: true, button: 0, preventDefault: () => { prevented += 1; } }, { username: 'baker' });
+  vm.onPinDossierLinkClick({ button: 1, preventDefault: () => { prevented += 1; } }, { pin_id: '1' });
+  vm.onPinPageLinkClick({ shiftKey: true, button: 0, preventDefault: () => { prevented += 1; } }, { pin_id: '1' });
+  assert.equal(navCalls, 0, 'Modified/middle clicks on Creator/Pin <a> links must never be hijacked');
+  assert.equal(prevented, 0);
+  vm.onCreatorLinkClick({ button: 0, preventDefault: () => { prevented += 1; } }, { username: 'baker' });
+  assert.equal(navCalls, 1);
+  assert.equal(prevented, 1);
 }

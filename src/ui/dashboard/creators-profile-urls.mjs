@@ -189,7 +189,7 @@ export function renderCreatorsProfileUrls() {
                       <a :href="getPinActionHref(up)"
                          :target="hasPinDossier(up) ? null : '_blank'"
                          :rel="hasPinDossier(up) ? null : 'noopener noreferrer'"
-                         @click.prevent="openPinDossier(up)"
+                         @click="onPinDossierLinkClick($event, up)"
                          class="flex items-center gap-3 p-2.5 rounded-xl border border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-900 hover:border-slate-400 dark:hover:border-slate-600 transition">
                         <template x-if="safeImg(up.image_url)">
                           <img :src="safeImg(up.image_url)" alt="" loading="lazy" class="w-11 h-14 rounded-lg object-cover border border-slate-200 dark:border-slate-800 shrink-0" onerror="if(window.handlePinImgError){window.handlePinImgError(this)}else{this.onerror=null}" />

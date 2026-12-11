@@ -211,7 +211,11 @@ export function buildWorkspaceScopedRawOccurrencesSql({ wid, fId = null, kId = n
           ksp.first_seen_at AS entry_ts
         FROM keyword_serp_positions ksp
         WHERE (${wid}::int IS NULL OR ksp.workspace_id = ${wid})
-          AND ksp.keyword_id IN (SELECT keyword_id FROM keyword_folder_items WHERE folder_id = ${fId})
+          AND ksp.keyword_id IN (
+            SELECT keyword_id FROM keyword_folder_items
+            WHERE folder_id = ${fId}
+              AND (${wid}::int IS NULL OR workspace_id = ${wid})
+          )
           AND NOT EXISTS (
             SELECT 1 FROM keyword_ignored_pins kip
             WHERE kip.workspace_id = ksp.workspace_id
@@ -228,7 +232,19 @@ export function buildWorkspaceScopedRawOccurrencesSql({ wid, fId = null, kId = n
         UNION ALL
         SELECT wnp.pin_id, NULL::int, FALSE, FALSE, TRUE, wnp.first_seen_at
         FROM workspace_newborn_pins wnp
-        WHERE wnp.folder_id = ${fId}
+        WHERE (
+            wnp.folder_id = ${fId}
+            OR (
+              wnp.folder_id IS NULL
+              AND wnp.source_keyword_id IS NOT NULL
+              AND EXISTS (
+                SELECT 1 FROM keyword_folder_items kfi_nb
+                WHERE kfi_nb.folder_id = ${fId}
+                  AND (${wid}::int IS NULL OR kfi_nb.workspace_id = ${wid})
+                  AND kfi_nb.keyword_id = wnp.source_keyword_id
+              )
+            )
+          )
           AND (${wid}::int IS NULL OR wnp.workspace_id = ${wid})
           AND wnp.stage <> 'discarded'
           AND ${pillar} NOT IN ('serp', 'displaced')

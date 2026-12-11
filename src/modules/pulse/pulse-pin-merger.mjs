@@ -143,7 +143,7 @@ export function mergeAndScorePulsePins({
     p.pin_age_days = pinAgeDays;
     p.is_fresh_14d = isFresh14d;
     p.is_fresh_30d = isFresh30d;
-    p.lifetime_velocity = (pinAgeDays !== null && pinAgeDays > 0)
+    p.lifetime_velocity = (pinAgeDays !== null && pinAgeDays > 0 && p.save_count !== null)
       ? Math.round((p.save_count / pinAgeDays) * 10) / 10
       : null;
 
@@ -211,8 +211,8 @@ export function mergeAndScorePulsePins({
     );
     p.breakout_score = anscombeScores.breakout_score;
 
-    const urlLeverageRatio = (p.url_global_saves > 0 && p.save_count > 0)
-      ? Math.round((p.url_global_saves / p.save_count) * 100) / 100
+    const urlLeverageRatio = (p.url_global_saves > 0 && (p.save_count || 0) > 0)
+      ? Math.round((p.url_global_saves / (p.save_count || 1)) * 100) / 100
       : 1.0;
 
     p.is_hydrated = typeof p.db_is_hydrated === 'boolean'

@@ -207,6 +207,28 @@ export function getDashboardClientStateMembers() {
           return String(str).toLowerCase().replace(/[^\\p{L}\\p{N}]+/gu, '-').replace(/^-|-$/g, '');
         },
 
+        _isModifiedNavClick(ev) {
+          return Boolean(ev && (ev.metaKey || ev.ctrlKey || ev.shiftKey || ev.altKey || (ev.button !== undefined && ev.button !== 0)));
+        },
+
+        onCreatorLinkClick(ev, creator) {
+          if (this._isModifiedNavClick(ev)) return;
+          if (ev && typeof ev.preventDefault === 'function') ev.preventDefault();
+          this.openCreatorDossier(creator);
+        },
+
+        onPinDossierLinkClick(ev, pin) {
+          if (this._isModifiedNavClick(ev)) return;
+          if (ev && typeof ev.preventDefault === 'function') ev.preventDefault();
+          this.openPinDossier(pin);
+        },
+
+        onPinPageLinkClick(ev, pin) {
+          if (this._isModifiedNavClick(ev)) return;
+          if (ev && typeof ev.preventDefault === 'function') ev.preventDefault();
+          this.openPinPage(pin);
+        },
+
         getKeywordHref(kwOrObj) {
           const isObj = Boolean(kwOrObj && typeof kwOrObj === 'object');
           const raw = isObj ? (kwOrObj.keyword_slug || kwOrObj.canonical_keyword || kwOrObj.keyword || kwOrObj.active_keyword || '') : String(kwOrObj || '');

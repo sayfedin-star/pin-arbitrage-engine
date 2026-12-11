@@ -16,12 +16,19 @@ import {
   parseStrictPulseWindow,
   queryKPIs
 } from '../../src/modules/pulse/pulse-queries-kpis.mjs';
-import { queryActiveSerp } from '../../src/modules/pulse/pulse-queries.mjs';
 import {
-  makeActivePinSortComparator
+  queryActiveSerp,
+  queryCampaignTrackedPins,
+  queryVaultAndVacuum
+} from '../../src/modules/pulse/pulse-queries.mjs';
+import { queryWinnersAndDomains } from '../../src/modules/pulse/pulse-queries-winners.mjs';
+import {
+  makeActivePinSortComparator,
+  mergePinIntoMap
 } from '../../src/modules/pulse/pulse-normalizers.mjs';
 import { mergeAndScorePulsePins } from '../../src/modules/pulse/pulse-pin-merger.mjs';
 import {
+  formatPinSummary,
   buildBreakoutAndSurgeFeeds
 } from '../../src/modules/pulse/pulse-payload-sections.mjs';
 import { getRadarPageHtml } from '../../src/ui/radar/index.mjs';
@@ -170,21 +177,39 @@ export async function runWave2CRadarBehavioralTests() {
   const cmp3d = makeActivePinSortComparator('3d');
   assert.ok(cmp3d({ gains_3d: 95, daily_save_velocity: 38 }, { gains_3d: null, daily_save_velocity: null }) < 0);
 
-  // 3. SQL queries consume Wave-1 workspace-anchored velocity & enforce active kfi + active campaign folders
+  // 2b. #34 Fix #1: Unhydrated NULL saves stay null (never fabricated 0) & never conflate repin_count
+  const nullSaveMap = new Map();
+  mergePinIntoMap(nullSaveMap, { pin_id: '109', title: 'Unhydrated Pin', save_count: null, repin_count: 55, is_hydrated: false }, 'active_serp');
+  assert.equal(nullSaveMap.get('109').save_count, null, 'Unhydrated NULL save_count must stay null (not fabricated 0)');
+  const nullSaveWire = formatPinSummary(nullSaveMap.get('109'));
+  assert.equal(nullSaveWire.save_count, null, 'Wire summary must preserve null save_count on unhydrated pins');
+
+  // 3. #34 Fixes #4 & #5: Pulse SQL consumes Wave-1 velocity, excludes standalone workspace_keywords/watchlist discovery, & preserves 3d vault surges
   const sqlSpy = createMockSql(() => []);
   await queryKPIs(sqlSpy, null, 2, '3d');
   await queryActiveSerp(sqlSpy, null, 2, '3d');
-  assert.ok(sqlSpy.calls.length >= 2);
+  await queryCampaignTrackedPins(sqlSpy, null, 2, '3d');
+  await queryVaultAndVacuum(sqlSpy, null, {}, 2, '3d');
+  await queryWinnersAndDomains(sqlSpy, 2, null, '3d');
+  assert.ok(sqlSpy.calls.length >= 5);
   for (const call of sqlSpy.calls) {
-    assert.match(call.sql, /kfi\.is_active\s*=\s*TRUE/i, 'Pulse SQL must require active keyword_folder_items');
-    assert.match(call.sql, /is_paused/i, 'Pulse SQL must filter out paused campaign folders');
     assert.match(call.sql, /ws_vel\.daily_save_velocity/i, 'Pulse SQL must consume Wave-1 ws_vel.daily_save_velocity');
+    const beforeAnchor = call.sql.split('pa AS (')[0];
+    assert.equal(/FROM\s+workspace_keywords\b/i.test(beforeAnchor), false, 'Pulse candidate selection must exclude standalone workspace_keywords');
   }
+  const winnersSql = sqlSpy.calls[sqlSpy.calls.length - 1].sql;
+  const winnersBeforeAnchor = winnersSql.split('pa AS (')[0];
+  assert.equal(/FROM\s+workspace_watchlist\b/i.test(winnersBeforeAnchor), false, 'Pulse winners candidate selection must exclude standalone workspace_watchlist pins');
+  const vaultCall = sqlSpy.calls.find((c) => /top_vault\s+AS\s+MATERIALIZED/i.test(c.sql));
+  assert.ok(vaultCall, 'queryVaultAndVacuum must emit top_vault CTE');
+  assert.match(vaultCall.sql, /COALESCE\(ump\.gains_5d,\s*0\)\s*>\s*0/i, '3d top_vault pre-filter must include gains_5d > 0');
 
-  // 4. SSR HTML & Alpine VM: single initial API call, zero duplicate tabs, Auth #N / Guest #N, zero Blueprint/Open
+  // 4. SSR HTML & Alpine VM: single initial API call, zero duplicate tabs, Auth #N / Guest #N, zero Blueprint/Open, Saves never falls back to repin_count
   const radarHtml = getRadarPageHtml('pulse', '');
   assert.equal(radarHtml.includes('Creator Hub'), false);
   assert.equal(radarHtml.includes('Domain Radar'), false);
+  assert.equal(radarHtml.includes('p.save_count ?? p.repin_count'), false, 'Radar Saves column must NEVER fall back to repin_count');
+  assert.ok(radarHtml.includes('fmtNum(p.save_count ?? p.saves)'), 'Radar Saves column must render save_count ?? saves only');
   assert.ok(radarHtml.includes('Auth #'), 'Radar must render distinct Auth #N SERP rank badge');
   assert.ok(radarHtml.includes('Guest #'), 'Radar must render distinct Guest #N SERP rank badge');
 
