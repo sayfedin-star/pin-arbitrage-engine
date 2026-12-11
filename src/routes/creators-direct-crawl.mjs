@@ -25,11 +25,12 @@ import {
   invalidateCreatorsCache,
   guardDirectModeCircuitBreaker
 } from './creators-route-helpers.mjs';
+import { schedulePostCrawlFanout } from '../modules/fanout/post-crawl-fanout.mjs';
 
 const safeOptNum = (v, fb) => ((typeof v === 'number' || typeof v === 'string') && v !== '' && Number.isFinite(Number(v)) ? Number(v) : fb);
 
 export async function executeDirectCreatorCrawl({
-  sql, env, ctx, reply, body, numericWid, dispatchMode, targetBoardsInfo, resolvedTargets
+  sql, env, ctx, reply, body, numericWid, folderId = null, dispatchMode, targetBoardsInfo, resolvedTargets
 }) {
   if (await guardDirectModeCircuitBreaker(env, reply, 'www')) return;
   const rawTargets = resolvedTargets.isBatch
@@ -60,6 +61,7 @@ export async function executeDirectCreatorCrawl({
       if (targets.length === 1) {
         const result = await quickPulseCreator(sql, targets[0].id, cookie, { workspaceId: numericWid, pulseOnly: true });
         await invalidateCreatorsCache(numericWid);
+        schedulePostCrawlFanout({ sql, env, ctx, workspaceId: numericWid, folderId, source: 'creators_direct_pulse', scopes: ['creators', 'watchlist', 'pins'] });
         return apiOk({ execution_mode: 'direct', crawl_mode: 'pulse_only', ...result });
       }
       const results = [];
@@ -78,6 +80,9 @@ export async function executeDirectCreatorCrawl({
         }
       }
       await invalidateCreatorsCache(numericWid);
+      if (results.some((r) => r.ok)) {
+        schedulePostCrawlFanout({ sql, env, ctx, workspaceId: numericWid, folderId, source: 'creators_direct_pulse', scopes: ['creators', 'watchlist', 'pins'] });
+      }
       return apiOk({ execution_mode: 'direct', crawl_mode: 'pulse_only', results });
     } catch (err) {
       if (isTransientPgConnectionError(err)) throw err;
@@ -100,6 +105,7 @@ export async function executeDirectCreatorCrawl({
         const result = await fastRefreshCompetitorArchivedPins(sql, targets[0].id, fastRefreshOpts);
         if (!result.ok) return apiError('REFRESH_FAILED', result.error || 'Fast refresh failed.', 400, result);
         await invalidateCreatorsCache(numericWid);
+        schedulePostCrawlFanout({ sql, env, ctx, workspaceId: numericWid, folderId, source: 'creators_direct_refresh', scopes: ['creators', 'pins', 'domains'] });
         return apiOk({ execution_mode: 'direct', crawl_mode: 'refresh', ...result });
       }
       const results = [];
@@ -114,7 +120,10 @@ export async function executeDirectCreatorCrawl({
           results.push({ id: t.rawId, ok: false, error: redactSecrets(itemErr?.message || String(itemErr)) });
         }
       }
-      if (results.some((r) => r.ok)) await invalidateCreatorsCache(numericWid);
+      if (results.some((r) => r.ok)) {
+        await invalidateCreatorsCache(numericWid);
+        schedulePostCrawlFanout({ sql, env, ctx, workspaceId: numericWid, folderId, source: 'creators_direct_refresh', scopes: ['creators', 'pins', 'domains'] });
+      }
       return apiOk({
         execution_mode: 'direct',
         crawl_mode: 'refresh',
@@ -210,6 +219,7 @@ export async function executeDirectCreatorCrawl({
       }
 
       await invalidateCreatorsCache(numericWid);
+      schedulePostCrawlFanout({ sql, env, ctx, workspaceId: numericWid, folderId, source: 'creators_direct_boards', scopes: ['creators', 'pins', 'domains'] });
       return apiOk({
         execution_mode: 'direct',
         crawl_mode: dispatchMode,
@@ -240,6 +250,7 @@ export async function executeDirectCreatorCrawl({
         await runFullSweepCreator(sql, t.id, sweepOpts);
       }
       await invalidateCreatorsCache(numericWid);
+      schedulePostCrawlFanout({ sql, env, ctx, workspaceId: numericWid, folderId, source: 'creators_direct_full_sweep', scopes: ['creators', 'pins', 'domains', 'folders'] });
     } catch (err) {
       if (err?.message && (err.message.includes('429') || err.message.includes('403'))) {
         const errHost = err?.host || 'www';

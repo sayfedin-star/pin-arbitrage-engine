@@ -1,7 +1,7 @@
 /**
  * tests/57-v6-phase1-contracts.test.mjs
  *
- * Pure behavioral offline contract tests for PAE V6 Phase 1 Wave 1.0 shared exports.
+ * Pure behavioral offline contract tests for PAE V6 Phase 1 Wave 1.0 & Wave 1.2 shared exports.
  */
 
 import { describe, it } from 'node:test';
@@ -11,25 +11,32 @@ import { MAX_VISUAL_ANNOTATION_TAGS, sanitizeVisualAnnotations } from '../src/do
 import { SsrfBlockedError, safeExternalFetch, closeSafeExternalFetch } from '../src/lib/net-guard.mjs';
 import {
   crossoverCache, campaignTaxonomyCache, keywordTaxonomyCache, pulseMemoryCache,
+  trendsCache, pinDossierCache, creatorIntelligenceCache,
   invalidateWorkspaceCaches, invalidateFolderCache, invalidateGlobalPulseCache,
-  bumpWorkspaceScopeEpoch, getWorkspaceScopeEpoch, getCacheEpochSnapshot, _resetCacheEpochsForTest
+  bumpWorkspaceScopeEpoch, getWorkspaceScopeEpoch, isStaleAgainstEpoch,
+  getCacheEpochSnapshot, _resetCacheEpochsForTest
 } from '../src/lib/cache-registry.mjs';
+import { TtlSingleflightCache } from '../src/lib/ttl-cache.mjs';
+import { mapEdgePrefixToRegistryScopes } from '../src/http/edge-cache.mjs';
+import { VALID_WORKFLOW_CHOICES, dispatchGitHubWorkflow } from '../src/http/github-workflow.mjs';
 import {
-  POST_CRAWL_FANOUT_PATH, notifyPostCrawlFanoutHttp, executePostCrawlFanout,
-  schedulePostCrawlFanout, _resetFanoutBurstWindowForTest
+  POST_CRAWL_FANOUT_PATH, FANOUT_COALESCE_WINDOW_MS, notifyPostCrawlFanoutHttp,
+  executePostCrawlFanout, schedulePostCrawlFanout, _resetFanoutBurstWindowForTest
 } from '../src/modules/fanout/post-crawl-fanout.mjs';
+import { probeCreatorsDue, probeDomainsDue, probeTaxonomyDue } from '../src/modules/fanout/fanout-due-probes.mjs';
+import { TEST_API_KEY, TEST_SHIELD_PIN, createMockSql, makeTestApp, loginTestSession, withMockedGlobalFetch } from './helpers/mock-harness.mjs';
 
-describe('57. V6 Phase 1 Wave 1.0 Shared Contracts', () => {
+describe('57. V6 Phase 1 Wave 1.0 & Wave 1.2 Shared Contracts', () => {
   it('1. enforces 100-tag MAX_VISUAL_ANNOTATION_TAGS default and invalid maxItems fallback', () => {
     assert.equal(MAX_VISUAL_ANNOTATION_TAGS, 100);
     const rawTags = Array.from({ length: 125 }, (_, i) => `Decor Tag ${i + 1}`);
     const sanitized = sanitizeVisualAnnotations(rawTags);
-    assert.equal(sanitized.length, 100);
-    assert.equal(sanitized[0], 'Decor Tag 1');
-    assert.equal(sanitized[99], 'Decor Tag 100');
-    assert.equal(sanitizeVisualAnnotations(rawTags, { maxItems: 0 }).length, 100);
-    assert.equal(sanitizeVisualAnnotations(rawTags, { maxItems: Number.NaN }).length, 100);
-    assert.equal(sanitizeVisualAnnotations(rawTags, { maxItems: 12 }).length, 12);
+    assert.deepEqual([sanitized.length, sanitized[0], sanitized[99]], [100, 'Decor Tag 1', 'Decor Tag 100']);
+    assert.deepEqual([
+      sanitizeVisualAnnotations(rawTags, { maxItems: 0 }).length,
+      sanitizeVisualAnnotations(rawTags, { maxItems: Number.NaN }).length,
+      sanitizeVisualAnnotations(rawTags, { maxItems: 12 }).length
+    ], [100, 100, 12]);
   });
 
   it('2. lazily creates default safe fetch agent and closes idempotently', async () => {
@@ -44,7 +51,6 @@ describe('57. V6 Phase 1 Wave 1.0 Shared Contracts', () => {
   it('3. advances monotonic per-(workspace, scope) cache epochs with strict isolation', async () => {
     _resetCacheEpochsForTest();
     assert.deepEqual([getWorkspaceScopeEpoch(1, 'keywords'), getWorkspaceScopeEpoch(2, 'keywords')], [0, 0]);
-
     bumpWorkspaceScopeEpoch(1, ['keywords']);
     assert.deepEqual([getWorkspaceScopeEpoch(1, 'keywords'), getWorkspaceScopeEpoch(1, 'folders'), getWorkspaceScopeEpoch(2, 'keywords')], [1, 0, 0]);
 
@@ -62,14 +68,11 @@ describe('57. V6 Phase 1 Wave 1.0 Shared Contracts', () => {
 
     invalidateWorkspaceCaches(1);
     assert.deepEqual([getWorkspaceScopeEpoch(1, 'keywords'), getWorkspaceScopeEpoch(1, 'pins'), getWorkspaceScopeEpoch(2, 'keywords')], [2, 1, 0]);
-
     bumpWorkspaceScopeEpoch(null, ['pins']);
     assert.deepEqual([getWorkspaceScopeEpoch(1, 'pins'), getWorkspaceScopeEpoch(2, 'pins')], [2, 1]);
 
     const snap = getCacheEpochSnapshot(1);
-    assert.equal(snap.workspace_id, 1);
-    assert.equal(snap.scopes.keywords, 2);
-    assert.equal(snap.scopes.pins, 2);
+    assert.deepEqual([snap.workspace_id, snap.scopes.keywords, snap.scopes.pins], [1, 2, 2]);
     assert.ok(snap.all >= 3);
     _resetCacheEpochsForTest();
   });
@@ -78,16 +81,12 @@ describe('57. V6 Phase 1 Wave 1.0 Shared Contracts', () => {
     _resetCacheEpochsForTest();
     _resetFanoutBurstWindowForTest();
     assert.equal(POST_CRAWL_FANOUT_PATH, '/api/cache/post-crawl-fanout');
-
-    const skippedRes = await notifyPostCrawlFanoutHttp({ appPublicUrl: '', apiSecretKey: 'secret' });
-    assert.deepEqual(skippedRes, { ok: false, status: 0, body: null, skipped: true });
+    assert.deepEqual(await notifyPostCrawlFanoutHttp({ appPublicUrl: '', apiSecretKey: 'secret' }), { ok: false, status: 0, body: null, skipped: true });
 
     let captured = null;
     const httpRes = await notifyPostCrawlFanoutHttp({
-      appPublicUrl: 'http://127.0.0.1:3000/',
-      apiSecretKey: 'test-secret-key',
-      workspaceId: 7, folderId: 12, keywordId: 33,
-      source: 'keyword_fleet', scopes: ['keywords', 'folders'],
+      appPublicUrl: 'http://127.0.0.1:3000/', apiSecretKey: 'test-secret-key',
+      workspaceId: 7, folderId: 12, keywordId: 33, source: 'keyword_fleet', scopes: ['keywords', 'folders'],
       fetchImpl: async (url, init) => {
         captured = { url, init };
         return { ok: true, status: 200, json: async () => ({ success: true, flushed: true }) };
@@ -96,9 +95,7 @@ describe('57. V6 Phase 1 Wave 1.0 Shared Contracts', () => {
     assert.deepEqual([httpRes.ok, httpRes.status, httpRes.skipped], [true, 200, false]);
     assert.equal(captured.url, 'http://127.0.0.1:3000/api/cache/post-crawl-fanout');
     assert.equal(captured.init.headers['x-api-key'], 'test-secret-key');
-    assert.deepEqual(JSON.parse(captured.init.body), {
-      workspace_id: 7, folder_id: 12, keyword_id: 33, source: 'keyword_fleet', scopes: ['keywords', 'folders']
-    });
+    assert.deepEqual(JSON.parse(captured.init.body), { workspace_id: 7, folder_id: 12, keyword_id: 33, source: 'keyword_fleet', scopes: ['keywords', 'folders'] });
 
     crossoverCache.set('ws:7:folder:12', { cached: 1 });
     const execRes = await executePostCrawlFanout({ workspaceId: 7, folderId: 12, source: 'unit', scopes: ['folders'] });
@@ -109,10 +106,7 @@ describe('57. V6 Phase 1 Wave 1.0 Shared Contracts', () => {
 
     crossoverCache.set('ws:8:folder:44', { cached: 2 });
     const pending = [];
-    const sched = schedulePostCrawlFanout({
-      ctx: { waitUntil: (p) => pending.push(p) },
-      workspaceId: 8, folderId: 44, source: 'unit_sched'
-    });
+    const sched = schedulePostCrawlFanout({ ctx: { waitUntil: (p) => pending.push(p) }, workspaceId: 8, folderId: 44, source: 'unit_sched' });
     assert.deepEqual([sched.scheduled, sched.flushed, pending.length], [true, true, 1]);
     assert.equal(crossoverCache.get('ws:8:folder:44'), undefined);
     await Promise.all(pending);
@@ -127,59 +121,33 @@ describe('57. V6 Phase 1 Wave 1.0 Shared Contracts', () => {
     crossoverCache.set('ws:2:folder:20', { ws: 2 });
 
     const pending = [];
-    const folderSql = async (strings, ...values) => {
-      const q = strings.join('?');
-      if (q.includes('keyword_folders') && values[0] === 10) return [{ workspace_id: 1 }];
-      return [];
-    };
-
-    const sched = schedulePostCrawlFanout({
-      sql: folderSql,
-      ctx: { waitUntil: (p) => pending.push(p) },
-      workspaceId: null, folderId: 10, scopes: ['folders']
-    });
+    const folderSql = async (strings, ...values) => (strings.join('?').includes('keyword_folders') && values[0] === 10 ? [{ workspace_id: 1 }] : []);
+    const sched = schedulePostCrawlFanout({ sql: folderSql, ctx: { waitUntil: (p) => pending.push(p) }, workspaceId: null, folderId: 10, scopes: ['folders'] });
     assert.deepEqual([sched.scheduled, sched.flushed, sched.epochs, pending.length], [true, false, null, 1]);
-    assert.deepEqual(crossoverCache.get('ws:1:folder:10'), { ws: 1 });
-    assert.deepEqual(crossoverCache.get('ws:2:folder:20'), { ws: 2 });
+    assert.deepEqual([crossoverCache.get('ws:1:folder:10'), crossoverCache.get('ws:2:folder:20')], [{ ws: 1 }, { ws: 2 }]);
     assert.deepEqual([getWorkspaceScopeEpoch(1, 'folders'), getWorkspaceScopeEpoch(2, 'folders')], [0, 0]);
-
     await Promise.all(pending);
     assert.equal(crossoverCache.get('ws:1:folder:10'), undefined);
     assert.deepEqual(crossoverCache.get('ws:2:folder:20'), { ws: 2 });
-    assert.ok(getWorkspaceScopeEpoch(1, 'folders') >= 1);
-    assert.equal(getWorkspaceScopeEpoch(2, 'folders'), 0);
+    assert.ok(getWorkspaceScopeEpoch(1, 'folders') >= 1 && getWorkspaceScopeEpoch(2, 'folders') === 0);
 
     keywordTaxonomyCache.set('ws:1:kw:55:tax', { ws: 1 });
     keywordTaxonomyCache.set('ws:2:kw:55:tax', { ws: 2 });
     const kwPending = [];
-    const kwSql = async (strings, ...values) => {
-      const q = strings.join('?');
-      if (q.includes('workspace_keywords') && values[0] === 55) return [{ workspace_id: 1 }];
-      return [];
-    };
-    const kwSched = schedulePostCrawlFanout({
-      sql: kwSql,
-      ctx: { waitUntil: (p) => kwPending.push(p) },
-      workspaceId: null, keywordId: 55, scopes: ['keywords']
-    });
+    const kwSql = async (strings, ...values) => (strings.join('?').includes('workspace_keywords') && values[0] === 55 ? [{ workspace_id: 1 }] : []);
+    const kwSched = schedulePostCrawlFanout({ sql: kwSql, ctx: { waitUntil: (p) => kwPending.push(p) }, workspaceId: null, keywordId: 55, scopes: ['keywords'] });
     assert.deepEqual([kwSched.scheduled, kwSched.flushed, kwSched.epochs, kwPending.length], [true, false, null, 1]);
-    assert.deepEqual(keywordTaxonomyCache.get('ws:1:kw:55:tax'), { ws: 1 });
-    assert.deepEqual(keywordTaxonomyCache.get('ws:2:kw:55:tax'), { ws: 2 });
+    assert.deepEqual([keywordTaxonomyCache.get('ws:1:kw:55:tax'), keywordTaxonomyCache.get('ws:2:kw:55:tax')], [{ ws: 1 }, { ws: 2 }]);
     await Promise.all(kwPending);
     assert.equal(keywordTaxonomyCache.get('ws:1:kw:55:tax'), undefined);
     assert.deepEqual(keywordTaxonomyCache.get('ws:2:kw:55:tax'), { ws: 2 });
-    assert.ok(getWorkspaceScopeEpoch(1, 'keywords') >= 1);
-    assert.equal(getWorkspaceScopeEpoch(2, 'keywords'), 0);
+    assert.ok(getWorkspaceScopeEpoch(1, 'keywords') >= 1 && getWorkspaceScopeEpoch(2, 'keywords') === 0);
 
     crossoverCache.set('ws:1:folder:10', { ws: 1 });
     const globalPending = [];
-    const globalSched = schedulePostCrawlFanout({
-      ctx: { waitUntil: (p) => globalPending.push(p) },
-      workspaceId: null, folderId: null, keywordId: null, scopes: ['folders']
-    });
+    const globalSched = schedulePostCrawlFanout({ ctx: { waitUntil: (p) => globalPending.push(p) }, workspaceId: null, folderId: null, keywordId: null, scopes: ['folders'] });
     assert.deepEqual([globalSched.scheduled, globalSched.flushed], [true, true]);
-    assert.equal(crossoverCache.get('ws:1:folder:10'), undefined);
-    assert.equal(crossoverCache.get('ws:2:folder:20'), undefined);
+    assert.deepEqual([crossoverCache.get('ws:1:folder:10'), crossoverCache.get('ws:2:folder:20')], [undefined, undefined]);
     await Promise.all(globalPending);
     keywordTaxonomyCache.delete('ws:2:kw:55:tax');
     _resetFanoutBurstWindowForTest();
@@ -203,43 +171,26 @@ describe('57. V6 Phase 1 Wave 1.0 Shared Contracts', () => {
       return [];
     };
 
-    const multiRes = await executePostCrawlFanout({
-      sql: sharedKwSql, workspaceId: null, keywordId: 77, scopes: ['keywords']
-    });
-    assert.equal(multiRes.flushed, true);
-    assert.equal(multiRes.workspace_id, null);
-    assert.deepEqual(multiRes.workspace_ids, [1, 2]);
-    assert.ok(seenQueries[0].q.includes('SELECT DISTINCT workspace_id FROM workspace_keywords'));
-    assert.ok(seenQueries[0].q.includes('ORDER BY workspace_id ASC'));
-    assert.equal(keywordTaxonomyCache.get('ws:1:kw:77:tax'), undefined);
-    assert.equal(keywordTaxonomyCache.get('ws:2:kw:77:tax'), undefined);
-    assert.deepEqual(keywordTaxonomyCache.get('ws:3:kw:77:tax'), { ws: 3 });
-    assert.deepEqual(crossoverCache.get('ws:3:folder:99'), { ws: 3 });
-    assert.ok(multiRes.epochs[1].scopes.keywords >= 1);
-    assert.ok(multiRes.epochs[2].scopes.keywords >= 1);
-    assert.equal(getWorkspaceScopeEpoch(3, 'keywords'), 0);
+    const multiRes = await executePostCrawlFanout({ sql: sharedKwSql, workspaceId: null, keywordId: 77, scopes: ['keywords'] });
+    assert.deepEqual([multiRes.flushed, multiRes.workspace_id, multiRes.workspace_ids], [true, null, [1, 2]]);
+    assert.ok(seenQueries[0].q.includes('SELECT DISTINCT workspace_id FROM workspace_keywords') && seenQueries[0].q.includes('ORDER BY workspace_id ASC'));
+    assert.deepEqual([keywordTaxonomyCache.get('ws:1:kw:77:tax'), keywordTaxonomyCache.get('ws:2:kw:77:tax')], [undefined, undefined]);
+    assert.deepEqual([keywordTaxonomyCache.get('ws:3:kw:77:tax'), crossoverCache.get('ws:3:folder:99')], [{ ws: 3 }, { ws: 3 }]);
+    assert.ok(multiRes.epochs[1].scopes.keywords >= 1 && multiRes.epochs[2].scopes.keywords >= 1 && getWorkspaceScopeEpoch(3, 'keywords') === 0);
 
-    const singleRes = await executePostCrawlFanout({
-      sql: sharedKwSql, workspaceId: null, keywordId: 88, scopes: ['keywords']
-    });
-    assert.equal(singleRes.flushed, true);
-    assert.equal(singleRes.workspace_id, 4);
-    assert.deepEqual(singleRes.workspace_ids, [4]);
-    assert.equal(singleRes.epochs.workspace_id, 4);
+    const singleRes = await executePostCrawlFanout({ sql: sharedKwSql, workspaceId: null, keywordId: 88, scopes: ['keywords'] });
+    assert.deepEqual([singleRes.flushed, singleRes.workspace_id, singleRes.workspace_ids, singleRes.epochs.workspace_id], [true, 4, [4], 4]);
 
-    const beforeWs3All = getWorkspaceScopeEpoch(3, 'all');
-    const beforeGlobalAll = getWorkspaceScopeEpoch(null, 'all');
-    const missFolder = await executePostCrawlFanout({ sql: sharedKwSql, workspaceId: null, folderId: 9999 });
-    const missKw = await executePostCrawlFanout({ sql: sharedKwSql, workspaceId: null, keywordId: 9999 });
-    const noSql = await executePostCrawlFanout({ sql: null, workspaceId: null, folderId: 9999 });
-    for (const r of [missFolder, missKw, noSql]) {
-      assert.deepEqual([r.success, r.flushed, r.workspace_id, r.epochs], [true, false, null, null]);
-      assert.deepEqual(r.workspace_ids, []);
+    const [beforeWs3All, beforeGlobalAll] = [getWorkspaceScopeEpoch(3, 'all'), getWorkspaceScopeEpoch(null, 'all')];
+    for (const r of [
+      await executePostCrawlFanout({ sql: sharedKwSql, workspaceId: null, folderId: 9999 }),
+      await executePostCrawlFanout({ sql: sharedKwSql, workspaceId: null, keywordId: 9999 }),
+      await executePostCrawlFanout({ sql: null, workspaceId: null, folderId: 9999 })
+    ]) {
+      assert.deepEqual([r.success, r.flushed, r.workspace_id, r.epochs, r.workspace_ids], [true, false, null, null, []]);
     }
-    assert.deepEqual(keywordTaxonomyCache.get('ws:3:kw:77:tax'), { ws: 3 });
-    assert.deepEqual(crossoverCache.get('ws:3:folder:99'), { ws: 3 });
-    assert.equal(getWorkspaceScopeEpoch(3, 'all'), beforeWs3All);
-    assert.equal(getWorkspaceScopeEpoch(null, 'all'), beforeGlobalAll);
+    assert.deepEqual([keywordTaxonomyCache.get('ws:3:kw:77:tax'), crossoverCache.get('ws:3:folder:99')], [{ ws: 3 }, { ws: 3 }]);
+    assert.deepEqual([getWorkspaceScopeEpoch(3, 'all'), getWorkspaceScopeEpoch(null, 'all')], [beforeWs3All, beforeGlobalAll]);
     keywordTaxonomyCache.delete('ws:3:kw:77:tax');
     crossoverCache.delete('ws:3:folder:99');
     _resetFanoutBurstWindowForTest();
@@ -251,25 +202,12 @@ describe('57. V6 Phase 1 Wave 1.0 Shared Contracts', () => {
     _resetFanoutBurstWindowForTest();
     crossoverCache.set('ws:1:folder:11', { ws: 1 });
     crossoverCache.set('ws:2:folder:22', { ws: 2 });
-
     const pgErr = Object.assign(new Error('relation "workspace_keywords" does not exist'), { code: '42P01' });
     const failingSql = async () => { throw pgErr; };
-
-    await assert.rejects(
-      () => executePostCrawlFanout({ sql: failingSql, workspaceId: null, keywordId: 42 }),
-      (err) => err === pgErr && err.code === '42P01'
-    );
-    await assert.rejects(
-      () => executePostCrawlFanout({ sql: failingSql, workspaceId: null, folderId: 11 }),
-      (err) => err === pgErr
-    );
-    assert.deepEqual(crossoverCache.get('ws:1:folder:11'), { ws: 1 });
-    assert.deepEqual(crossoverCache.get('ws:2:folder:22'), { ws: 2 });
-    assert.deepEqual([
-      getWorkspaceScopeEpoch(1, 'all'),
-      getWorkspaceScopeEpoch(2, 'all'),
-      getWorkspaceScopeEpoch(null, 'all')
-    ], [0, 0, 0]);
+    await assert.rejects(() => executePostCrawlFanout({ sql: failingSql, workspaceId: null, keywordId: 42 }), (e) => e === pgErr && e.code === '42P01');
+    await assert.rejects(() => executePostCrawlFanout({ sql: failingSql, workspaceId: null, folderId: 11 }), (e) => e === pgErr);
+    assert.deepEqual([crossoverCache.get('ws:1:folder:11'), crossoverCache.get('ws:2:folder:22')], [{ ws: 1 }, { ws: 2 }]);
+    assert.deepEqual([getWorkspaceScopeEpoch(1, 'all'), getWorkspaceScopeEpoch(2, 'all'), getWorkspaceScopeEpoch(null, 'all')], [0, 0, 0]);
     crossoverCache.delete('ws:1:folder:11');
     crossoverCache.delete('ws:2:folder:22');
     _resetFanoutBurstWindowForTest();
@@ -279,15 +217,11 @@ describe('57. V6 Phase 1 Wave 1.0 Shared Contracts', () => {
   it('8. [2A] preserves strictly monotonic epochs across workspace and scope capacity evictions', () => {
     _resetCacheEpochsForTest();
     for (let i = 0; i < 5; i += 1) bumpWorkspaceScopeEpoch(1, ['keywords']);
-    const beforeWs1Kw = getWorkspaceScopeEpoch(1, 'keywords');
-    const beforeWs1All = getWorkspaceScopeEpoch(1, 'all');
-    assert.deepEqual([beforeWs1Kw, beforeWs1All], [5, 5]);
+    assert.deepEqual([getWorkspaceScopeEpoch(1, 'keywords'), getWorkspaceScopeEpoch(1, 'all')], [5, 5]);
     for (let wid = 2; wid <= 505; wid += 1) bumpWorkspaceScopeEpoch(wid, ['keywords']);
-    assert.ok(getWorkspaceScopeEpoch(1, 'keywords') >= beforeWs1Kw);
-    assert.ok(getWorkspaceScopeEpoch(1, 'all') >= beforeWs1All);
+    assert.ok(getWorkspaceScopeEpoch(1, 'keywords') >= 5 && getWorkspaceScopeEpoch(1, 'all') >= 5);
     bumpWorkspaceScopeEpoch(1, ['keywords']);
-    assert.ok(getWorkspaceScopeEpoch(1, 'keywords') > beforeWs1Kw);
-    assert.ok(getWorkspaceScopeEpoch(1, 'all') > beforeWs1All);
+    assert.ok(getWorkspaceScopeEpoch(1, 'keywords') > 5 && getWorkspaceScopeEpoch(1, 'all') > 5);
 
     _resetCacheEpochsForTest();
     for (let i = 0; i < 4; i += 1) bumpWorkspaceScopeEpoch(1, null);
@@ -307,17 +241,11 @@ describe('57. V6 Phase 1 Wave 1.0 Shared Contracts', () => {
     _resetCacheEpochsForTest();
     for (let i = 0; i < 3; i += 1) bumpWorkspaceScopeEpoch(null, ['gscope_0']);
     for (let i = 1; i <= 70; i += 1) bumpWorkspaceScopeEpoch(null, [`gscope_${i}`]);
-    assert.ok(getWorkspaceScopeEpoch(null, 'gscope_0') >= 3);
-    assert.ok(getWorkspaceScopeEpoch(1, 'gscope_0') >= 3);
+    assert.ok(getWorkspaceScopeEpoch(null, 'gscope_0') >= 3 && getWorkspaceScopeEpoch(1, 'gscope_0') >= 3);
     bumpWorkspaceScopeEpoch(null, ['gscope_0']);
     assert.ok(getWorkspaceScopeEpoch(null, 'gscope_0') >= 4);
-
     _resetCacheEpochsForTest();
-    assert.deepEqual([
-      getWorkspaceScopeEpoch(1, 'keywords'),
-      getWorkspaceScopeEpoch(1, 'all'),
-      getWorkspaceScopeEpoch(null, 'gscope_0')
-    ], [0, 0, 0]);
+    assert.deepEqual([getWorkspaceScopeEpoch(1, 'keywords'), getWorkspaceScopeEpoch(1, 'all'), getWorkspaceScopeEpoch(null, 'gscope_0')], [0, 0, 0]);
   });
 
   it('9. [2B] folds matched cache entry.scope into epoch bump without widening cache eviction', () => {
@@ -329,16 +257,150 @@ describe('57. V6 Phase 1 Wave 1.0 Shared Contracts', () => {
     const res = invalidateWorkspaceCaches(1, { scopes: ['crossoverCache'] });
     assert.deepEqual(res.evicted_caches, ['crossoverCache']);
     assert.equal(crossoverCache.get('ws:1:folder:10'), undefined);
-    assert.deepEqual(campaignTaxonomyCache.get('ws:1:folder:10:tax'), { tax: 1 });
-    assert.deepEqual(crossoverCache.get('ws:2:folder:10'), { cached: 2 });
-    assert.equal(getWorkspaceScopeEpoch(1, 'folders'), 1);
-    assert.equal(getWorkspaceScopeEpoch(1, 'crossoverCache'), 1);
-    assert.equal(getWorkspaceScopeEpoch(2, 'folders'), 0);
+    assert.deepEqual([campaignTaxonomyCache.get('ws:1:folder:10:tax'), crossoverCache.get('ws:2:folder:10')], [{ tax: 1 }, { cached: 2 }]);
+    assert.deepEqual([getWorkspaceScopeEpoch(1, 'folders'), getWorkspaceScopeEpoch(1, 'crossoverCache'), getWorkspaceScopeEpoch(2, 'folders')], [1, 1, 0]);
 
     invalidateWorkspaceCaches(1, { scopes: ['crossoverCache', 'campaignTaxonomyCache'] });
     assert.equal(getWorkspaceScopeEpoch(1, 'folders'), 2);
     assert.equal(campaignTaxonomyCache.get('ws:1:folder:10:tax'), undefined);
     crossoverCache.delete('ws:2:folder:10');
     _resetCacheEpochsForTest();
+  });
+
+  it('10. [W1.2] enforces cache-epoch write-guards on TtlSingleflightCache, wires newborn/watchlist/taxonomy prefixes, and bumps /api/cache/invalidate scopes', async () => {
+    _resetCacheEpochsForTest();
+    assert.deepEqual([
+      mapEdgePrefixToRegistryScopes('newborn:list'),
+      mapEdgePrefixToRegistryScopes('watchlist:items'),
+      mapEdgePrefixToRegistryScopes('taxonomy:tree')
+    ], [['newborn'], ['watchlist'], ['taxonomy']]);
+
+    campaignTaxonomyCache.set('ws:1:folder:5:tax', { ws: 1 });
+    campaignTaxonomyCache.set('ws:2:folder:5:tax', { ws: 2 });
+    keywordTaxonomyCache.set('ws:1:kw:9:tax', { ws: 1 });
+    pinDossierCache.set('ws:1:pin:123', { ws: 1 });
+    trendsCache.set('global_term', { v: 1 });
+    invalidateWorkspaceCaches(1, { scopes: ['taxonomy'] });
+    assert.deepEqual([
+      campaignTaxonomyCache.get('ws:1:folder:5:tax'), keywordTaxonomyCache.get('ws:1:kw:9:tax'),
+      pinDossierCache.get('ws:1:pin:123'), trendsCache.get('global_term')
+    ], [undefined, undefined, undefined, undefined]);
+    assert.deepEqual(campaignTaxonomyCache.get('ws:2:folder:5:tax'), { ws: 2 });
+
+    creatorIntelligenceCache.set('ws:1:creator:chef', { ws: 1 });
+    pinDossierCache.set('ws:1:pin:456', { ws: 1 });
+    invalidateWorkspaceCaches(1, { scopes: ['watchlist'] });
+    assert.deepEqual([creatorIntelligenceCache.get('ws:1:creator:chef'), pinDossierCache.get('ws:1:pin:456')], [undefined, undefined]);
+
+    const guarded = new TtlSingleflightCache({ maxEntries: 20, scope: 'keywords' });
+    const preEpoch = getWorkspaceScopeEpoch(1, 'keywords');
+    assert.equal(isStaleAgainstEpoch(1, 'keywords', preEpoch), false);
+    const staleVal = await guarded.getOrLoad('ws:1:kw:7', async () => {
+      bumpWorkspaceScopeEpoch(1, ['keywords']);
+      return { fresh_for_caller: true };
+    });
+    assert.deepEqual(staleVal, { fresh_for_caller: true });
+    assert.equal(guarded.get('ws:1:kw:7'), undefined, 'Pre-invalidation loader must NOT write stale data into cache');
+    assert.equal(isStaleAgainstEpoch(1, 'keywords', preEpoch), true);
+    assert.equal(guarded.set('ws:1:kw:7', { stale: 1 }, { expectedEpoch: preEpoch }), null);
+
+    const ws2Val = await guarded.getOrLoad('ws:2:kw:7', async () => { bumpWorkspaceScopeEpoch(1, ['keywords']); return { ws2: true }; });
+    assert.deepEqual([ws2Val, guarded.get('ws:2:kw:7')], [{ ws2: true }, { ws2: true }]);
+
+    const app = makeTestApp({ sql: null });
+    try {
+      const beforeTax = getWorkspaceScopeEpoch(1, 'taxonomy');
+      const res = await app.inject({
+        method: 'POST', url: '/api/cache/invalidate',
+        headers: { 'x-api-key': TEST_API_KEY, 'x-workspace-id': '1', 'content-type': 'application/json' },
+        payload: { scope: 'taxonomy', event: 'taxonomy_harvester' }
+      });
+      assert.equal(res.statusCode, 200);
+      assert.ok(getWorkspaceScopeEpoch(1, 'taxonomy') > beforeTax && getWorkspaceScopeEpoch(2, 'taxonomy') === 0);
+    } finally {
+      await app.close();
+      campaignTaxonomyCache.delete('ws:2:folder:5:tax');
+      _resetCacheEpochsForTest();
+    }
+  });
+
+  it('11. [W1.2] validates all 7 operational workflow contracts, fan-out route/coalescing/probes, and /api/health HTTP idle tracking', async () => {
+    _resetCacheEpochsForTest();
+    _resetFanoutBurstWindowForTest();
+    assert.deepEqual([...VALID_WORKFLOW_CHOICES['creator-profile-metrics.yml'].mode], ['due_only', 'workspace_sync', 'force_all']);
+    assert.deepEqual([...VALID_WORKFLOW_CHOICES['domain-intelligence.yml'].mode], ['full', 'whois', 'ads_txt', 'rollup']);
+    assert.deepEqual([...VALID_WORKFLOW_CHOICES['taxonomy-harvester.yml'].trigger_source], ['manual', 'fanout', 'cron']);
+
+    const envGh = { GITHUB_TOKEN: 'ghp_test_w12_token', GITHUB_REPOSITORY: 'owner/repo' };
+    await withMockedGlobalFetch(async () => new Response(null, { status: 204 }), async () => {
+      assert.equal((await dispatchGitHubWorkflow(envGh, {
+        workflowFile: 'creator-profile-metrics.yml',
+        inputs: { mode: 'due_only', workspace_id: '1', folder_id: '5', force_refresh: 'false', skip_wakeup: 'true', trigger_source: 'fanout' }
+      })).ok, true);
+      assert.equal((await dispatchGitHubWorkflow(envGh, {
+        workflowFile: 'domain-intelligence.yml',
+        inputs: { mode: 'full', workspace_id: '1', folder_id: '5', max_limit: '100', force_refresh: 'false', skip_wakeup: 'true', trigger_source: 'fanout' }
+      })).ok, true);
+      assert.equal((await dispatchGitHubWorkflow(envGh, {
+        workflowFile: 'taxonomy-harvester.yml',
+        inputs: { mode: 'campaign_sync', workspace_id: '1', folder_id: '5', keyword_id: '', force_refresh: 'false', max_terms: '500', skip_wakeup: 'true', trigger_source: 'fanout' }
+      })).ok, true);
+      assert.equal((await dispatchGitHubWorkflow(envGh, { workflowFile: 'creator-profile-metrics.yml', inputs: { mode: 'due_only', bad_input: '1' } })).ok, false);
+    });
+
+    const probeSql = createMockSql(() => [{ has_due: false }]);
+    await probeCreatorsDue(probeSql, { workspaceId: 1 });
+    await probeDomainsDue(probeSql, { workspaceId: 1 });
+    await probeTaxonomyDue(probeSql, { workspaceId: 1 });
+    assert.equal(probeSql.calls[0].sql.includes('candidate_graph_nodes'), false, 'Prong 1 probe must exclude candidate_graph_nodes');
+    assert.match(probeSql.calls[1].sql, /whois_checked_at[\s\S]*60 minutes[\s\S]*ads_checked_at[\s\S]*60 minutes/i);
+    assert.match(probeSql.calls[2].sql, /INTERVAL '30 days'[\s\S]*INTERVAL '7 days'/i);
+    assert.match(probeSql.calls[3].sql, /INTERVAL '30 days'[\s\S]*INTERVAL '60 days'/i);
+
+    let fakeNow = 1_700_000_000_000;
+    const dispatched = [];
+    const dispatchStub = async (_e, opts) => { dispatched.push(opts); return { ok: true, status: 204 }; };
+    const r1 = await executePostCrawlFanout({
+      sql: async () => [{ has_due: true }], env: envGh, workspaceId: 3, folderId: 9, source: 'keyword_fleet',
+      dispatchWorkflowFn: dispatchStub, nowFn: () => fakeNow, coalesceWindowMs: FANOUT_COALESCE_WINDOW_MS
+    });
+    assert.deepEqual([r1.flushed, r1.due_probes_skipped, dispatched.length], [true, null, 3]);
+    assert.deepEqual(dispatched.map((d) => [d.workflowFile, d.inputs.mode, d.inputs.skip_wakeup, d.inputs.trigger_source]), [
+      ['creator-profile-metrics.yml', 'due_only', 'true', 'fanout'],
+      ['domain-intelligence.yml', 'full', 'true', 'fanout'],
+      ['taxonomy-harvester.yml', 'campaign_sync', 'true', 'fanout']
+    ]);
+    fakeNow += 5_000;
+    const r2 = await executePostCrawlFanout({
+      sql: async () => [{ has_due: true }], env: envGh, workspaceId: 3, folderId: 9, source: 'keyword_fleet',
+      dispatchWorkflowFn: dispatchStub, nowFn: () => fakeNow, coalesceWindowMs: FANOUT_COALESCE_WINDOW_MS
+    });
+    assert.deepEqual([r2.dispatched.creators.coalesced, r2.dispatched.domains.coalesced, r2.dispatched.taxonomy.coalesced, dispatched.length], [true, true, true, 3]);
+
+    let clockMs = 1_700_000_000_000;
+    const app = makeTestApp({ sql: null, env: { ACTIVITY_NOW_FN: () => clockMs } });
+    try {
+      const sess = await loginTestSession(app, { pin: TEST_SHIELD_PIN, remoteAddress: '198.51.100.57' });
+      const sessRes = await app.inject({
+        method: 'POST', url: POST_CRAWL_FANOUT_PATH,
+        headers: { host: 'app.hymum.com', origin: 'https://app.hymum.com', 'sec-fetch-site': 'same-origin', cookie: sess.cookie, 'x-pae-csrf': sess.csrfToken, 'content-type': 'application/json' },
+        payload: { workspace_id: 1 }
+      });
+      assert.equal(sessRes.statusCode, 403);
+      assert.equal((await app.inject({ method: 'POST', url: POST_CRAWL_FANOUT_PATH, headers: { 'x-api-key': TEST_API_KEY, 'content-type': 'application/json' }, payload: { workspace_id: -5 } })).statusCode, 400);
+      const offRes = await app.inject({ method: 'POST', url: POST_CRAWL_FANOUT_PATH, headers: { 'x-api-key': TEST_API_KEY, 'content-type': 'application/json' }, payload: { workspace_id: 1, source: 'offline_test' } });
+      assert.deepEqual([offRes.statusCode, offRes.json().due_probes_skipped], [200, 'db_unavailable']);
+      clockMs += 130_000;
+      const h1 = (await app.inject({ method: 'GET', url: '/api/health', headers: { 'x-api-key': TEST_API_KEY } })).json();
+      assert.equal(h1.active_http_requests, 0);
+      assert.ok(h1.seconds_since_last_request >= 130);
+      clockMs += 10_000;
+      const h2 = (await app.inject({ method: 'GET', url: '/api/health', headers: { 'x-api-key': TEST_API_KEY } })).json();
+      assert.ok(h2.seconds_since_last_request >= 140, '/api/health polling must never reset seconds_since_last_request');
+    } finally {
+      await app.close();
+      _resetFanoutBurstWindowForTest();
+      _resetCacheEpochsForTest();
+    }
   });
 });

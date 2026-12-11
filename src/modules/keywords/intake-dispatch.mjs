@@ -11,6 +11,7 @@ import { runNewbornDiscovery } from '../newborn/orchestrator.mjs';
 import { createFleetBackedNewbornRun } from '../newborn/run-queue-fleet.mjs';
 import { validateNewbornPreflightSurfaces } from '../newborn/rehunt-scheduler.mjs';
 import { dispatchGitHubWorkflow } from '../../http/github-workflow.mjs';
+import { schedulePostCrawlFanout } from '../fanout/post-crawl-fanout.mjs';
 import { buildIntakeSurfaceOverrides } from './intake-helpers.mjs';
 import {
   buildGitHubDispatchFailureError,
@@ -123,6 +124,18 @@ export async function executeIntakeSerpAndFleetDispatch(sql, {
         } catch (err) {
           serpResults.push({ keyword_id: kw.id, keyword: kw.keyword, success: false, error: err?.message || String(err) });
         }
+      }
+      if (serpResults.some((r) => r && r.success !== false)) {
+        schedulePostCrawlFanout({
+          sql,
+          env: options.env || null,
+          ctx: options.ctx || null,
+          workspaceId: wid,
+          folderId,
+          keywordId: registeredKeywords.length === 1 ? registeredKeywords[0].id : null,
+          source: 'intake_direct_serp',
+          scopes: ['keywords', 'folders', 'pulse', 'pins', 'domains', 'creators']
+        });
       }
     }
   }
@@ -244,6 +257,17 @@ export async function executeIntakeNewbornDispatch(sql, {
           if (preflight.warnings.length > 0 && newbornRun && typeof newbornRun === 'object') {
             newbornRun.preflight_warnings = preflight.warnings;
             newbornRun.stripped_surfaces = preflight.stripped_surfaces;
+          }
+          if (newbornRun && newbornRun.success !== false) {
+            schedulePostCrawlFanout({
+              sql,
+              env: options.env || null,
+              ctx: options.ctx || null,
+              workspaceId: wid,
+              folderId,
+              source: 'intake_direct_newborn',
+              scopes: ['newborn', 'folders', 'pulse', 'pins']
+            });
           }
         } catch (err) {
           newbornRun = { success: false, error: err?.message || String(err) };

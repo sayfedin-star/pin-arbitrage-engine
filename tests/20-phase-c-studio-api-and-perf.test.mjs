@@ -177,19 +177,19 @@ describe('20. Phase C — Creator Studio API, Isolation & Latest-Pins Previews',
     resetPinterestCircuitBreaker();
     try {
       await app.ready();
-      // Route count check: 184 total / 154 /api/* (+3 V6 overhaul routes: keyword taxonomy/pins + related track-batch)
+      // Route count check: 185 total / 155 /api/* (+1 Wave 1.2: POST /api/cache/post-crawl-fanout)
       const apiRoutes = [...mountedRoutes].filter((k) => k.includes(' /api/'));
       for (const r of [
         'GET /api/creators/:username/boards/:boardId/latest-pins', 'POST /api/domains/enrich',
         'POST /api/pins/:pin_id/related-pins/track', 'POST /api/pins/:pin_id/related-pins/track-batch',
         'GET /api/keywords/:keywordId/newborn', 'POST /api/keywords/:keywordId/newborn/extract', 'GET /pulse',
-        'GET /api/folders/:id/taxonomy', 'GET /api/folders/:id/taxonomy/pins',
+        'GET /api/folders/:id/taxonomy', 'GET /api/folders/:id/taxonomy/pins', 'POST /api/cache/post-crawl-fanout',
         'POST /api/folders/:id/taxonomy/sync', 'POST /api/keywords/:keywordId/taxonomy/sync',
         'GET /api/keywords/:keywordId/taxonomy', 'GET /api/keywords/:keywordId/taxonomy/pins'
       ]) assert.ok(mountedRoutes.has(r), `Missing route: ${r}`);
       assert.equal(mountedRoutes.has('GET /api/domains/blueprint'), false, 'Retired GET /api/domains/blueprint must be removed');
-      assert.equal(mountedRoutes.size, 184, `Expected exact 184 mounted non-HEAD routes (V6 Overhaul), got ${mountedRoutes.size}`);
-      assert.equal(apiRoutes.length, 154, `Expected exact 154 mounted /api/* routes (V6 Overhaul), got ${apiRoutes.length}`);
+      assert.equal(mountedRoutes.size, 185, `Expected exact 185 mounted non-HEAD routes (Wave 1.2), got ${mountedRoutes.size}`);
+      assert.equal(apiRoutes.length, 155, `Expected exact 155 mounted /api/* routes (Wave 1.2), got ${apiRoutes.length}`);
 
       // A. Board latest-pins happy path (full_sweep + metrics_only + group-board owner URL parsing + pin_id dedup)
       const boardFetchUrls = [];

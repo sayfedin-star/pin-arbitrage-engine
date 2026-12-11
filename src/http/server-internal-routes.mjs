@@ -73,7 +73,7 @@ function getGitCommitSha(forceRefresh = false, envObj = null) {
 /**
  * Registers `/api/health` on the Fastify app.
  */
-export function registerInternalServerRoutes(app, { env, taskQueue, getServerSqlClient }) {
+export function registerInternalServerRoutes(app, { env, taskQueue, getServerSqlClient, getHttpActivityStats } = {}) {
   // Native Fastify GET /api/health (minimal unauth; full diagnostics only when authenticated)
   app.get('/api/health', {
     schema: {
@@ -99,6 +99,9 @@ export function registerInternalServerRoutes(app, { env, taskQueue, getServerSql
 
     const isHealthy = dbStatus === 'connected' || !env.DATABASE_URL;
     const isAuthenticated = request.authMode === 'api_key' || request.authMode === 'session';
+    const rawActivity = typeof getHttpActivityStats === 'function' ? getHttpActivityStats() : null;
+    const activeHttpRequests = Math.max(0, Math.trunc(Number(rawActivity?.active_http_requests) || 0));
+    const secondsSinceLastRequest = Math.max(0, Math.trunc(Number(rawActivity?.seconds_since_last_request) || 0));
 
     if (!isAuthenticated) {
       const unauthPayload = {
@@ -115,6 +118,8 @@ export function registerInternalServerRoutes(app, { env, taskQueue, getServerSql
       );
       if (isLoopbackIp(rawPeerIp) && isLoopbackIp(request.ip) && !hasProxyHeader) {
         unauthPayload.commit = getGitCommitSha(false, env);
+        unauthPayload.active_http_requests = activeHttpRequests;
+        unauthPayload.seconds_since_last_request = secondsSinceLastRequest;
       }
       return reply
         .code(isHealthy ? 200 : 503)
@@ -134,6 +139,8 @@ export function registerInternalServerRoutes(app, { env, taskQueue, getServerSql
       topology: 'unified_postgres',
       commit: getGitCommitSha(false, env),
       uptime_seconds: Math.floor(process.uptime()),
+      active_http_requests: activeHttpRequests,
+      seconds_since_last_request: secondsSinceLastRequest,
       background_queue: {
         pending: taskQueue.pending,
         active: taskQueue.active,

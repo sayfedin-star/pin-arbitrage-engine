@@ -31,6 +31,7 @@ import {
 import { parseStrictPositiveInt } from '../modules/workspaces/entity-lifecycle.mjs';
 import { dispatchGitHubWorkflow } from '../http/github-workflow.mjs';
 import { verifyGitHubDispatchPreflight } from '../http/github-workflow-preflight.mjs';
+import { schedulePostCrawlFanout } from '../modules/fanout/post-crawl-fanout.mjs';
 import {
   jsonResponse,
   checkPinterestCircuitBreaker,
@@ -398,7 +399,19 @@ export function registerKeywordSyncRoute(app, { invalidateKeywordMutationCaches,
       ctx
     });
 
-    if (res?.success) await invalidateKeywordMutationCaches(workspaceId);
+    if (res?.success) {
+      await invalidateKeywordMutationCaches(workspaceId);
+      schedulePostCrawlFanout({
+        sql,
+        env,
+        ctx,
+        workspaceId: numericWid,
+        folderId: folderRow ? Number(folderRow.id) : null,
+        keywordId,
+        source: 'keywords_direct_sync',
+        scopes: ['keywords', 'folders', 'pulse', 'pins', 'domains', 'creators']
+      });
+    }
 
     if (body.dispatch_workflow === true && verifyGitHubDispatchPreflight(env, { allowPat: true }).ok && res?.success) {
       const targetKw = res.keyword || body.target_keyword || body.keyword || resolvedKw?.keyword || '';

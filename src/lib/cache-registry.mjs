@@ -10,8 +10,10 @@
 import { parseStrictPositiveInt } from './validators.mjs';
 import { TtlSingleflightCache } from './ttl-cache.mjs';
 import {
+  CANONICAL_CACHE_SCOPES,
   bumpWorkspaceScopeEpoch,
   getWorkspaceScopeEpoch,
+  isStaleAgainstEpoch,
   getCacheEpochSnapshot,
   _resetCacheEpochsForTest
 } from './cache-epochs.mjs';
@@ -19,6 +21,7 @@ import {
 export {
   bumpWorkspaceScopeEpoch,
   getWorkspaceScopeEpoch,
+  isStaleAgainstEpoch,
   getCacheEpochSnapshot,
   _resetCacheEpochsForTest
 };
@@ -50,13 +53,50 @@ function hasEvictionMethod(instance) {
   );
 }
 
+const CANONICAL_SCOPE_SET = new Set(CANONICAL_CACHE_SCOPES);
+const TAXONOMY_CACHE_NAMES = new Set([
+  'campaigntaxonomycache', 'campaigntaxonomypinscache',
+  'keywordtaxonomycache', 'keywordtaxonomypinscache', 'pindossiercache'
+]);
+const WATCHLIST_CACHE_NAMES = new Set(['creatorintelligencecache', 'pindossiercache']);
+const NEWBORN_CACHE_NAMES = new Set([
+  'pulsememorycache', 'pulseforcerefreshcooldown',
+  'crossovercache', 'campaigntaxonomycache', 'campaigntaxonomypinscache', 'folderforcerefreshcooldown'
+]);
+
+function deriveEpochScopesForCache(nameLower, scope, explicitScopes) {
+  const scopes = new Set();
+  if (scope) scopes.add(scope);
+  if (Array.isArray(explicitScopes)) {
+    for (const s of explicitScopes) {
+      const clean = String(s || '').trim().toLowerCase();
+      if (clean) scopes.add(clean);
+    }
+  }
+  if (scope === 'trends' || TAXONOMY_CACHE_NAMES.has(nameLower)) scopes.add('taxonomy');
+  if (scope === 'pulse' || scope === 'folders' || scope === 'newborn' || NEWBORN_CACHE_NAMES.has(nameLower)) scopes.add('newborn');
+  if (scope === 'creators' || scope === 'watchlist' || WATCHLIST_CACHE_NAMES.has(nameLower)) scopes.add('watchlist');
+  return Array.from(scopes);
+}
+
 export function registerWorkspaceCache(name, cacheInstance, opts = {}) {
   const cleanName = String(name || '').trim();
   if (!cleanName || !hasEvictionMethod(cacheInstance)) return cacheInstance;
+  const scope = String(opts.scope || cleanName).trim().toLowerCase();
+  const nameLower = cleanName.toLowerCase();
+  const epochScopes = deriveEpochScopesForCache(nameLower, scope, opts.epochScopes);
+  if (typeof cacheInstance.bindEpochScope === 'function') {
+    cacheInstance.bindEpochScope({
+      scopes: opts.scopeResolver ? null : epochScopes,
+      scopeResolver: opts.scopeResolver || null
+    });
+  }
   workspaceCacheRegistry.set(cleanName, {
     name: cleanName,
+    nameLower,
     cache: cacheInstance,
-    scope: String(opts.scope || cleanName).trim().toLowerCase(),
+    scope,
+    epochScopes,
     workspaceScoped: opts.workspaceScoped !== false,
     folderScoped: Boolean(opts.folderScoped),
     keywordScoped: Boolean(opts.keywordScoped),
@@ -201,6 +241,15 @@ function evictWorkspaceEntry(entry, { wid, fid, kid, pid }) {
   evictWorkspacePrefix(cache, wid);
 }
 
+function entryMatchesScopeSet(entry, scopeSet) {
+  if (!scopeSet) return true;
+  if (scopeSet.has(entry.scope) || scopeSet.has(entry.nameLower)) return true;
+  if (scopeSet.has('taxonomy') && (entry.scope === 'trends' || TAXONOMY_CACHE_NAMES.has(entry.nameLower))) return true;
+  if (scopeSet.has('newborn') && (entry.scope === 'pulse' || entry.scope === 'folders' || NEWBORN_CACHE_NAMES.has(entry.nameLower))) return true;
+  if (scopeSet.has('watchlist') && (entry.scope === 'creators' || WATCHLIST_CACHE_NAMES.has(entry.nameLower))) return true;
+  return false;
+}
+
 /**
  * Deterministically evicts all matching process-local + HTTP edge caches for `workspaceId`
  * (`ws:${wid}:*`) with zero cross-workspace collateral eviction and bumps monotonic epochs.
@@ -215,12 +264,30 @@ export function invalidateWorkspaceCaches(
   const pid = pinId !== null && pinId !== undefined && String(pinId).trim() ? String(pinId).trim() : null;
   const scopeSet = normalizeScopeSet(scopes);
   const epochScopes = scopeSet ? new Set(scopeSet) : null;
+  const canonicalRequestedScopes = scopeSet
+    ? Array.from(scopeSet).filter((s) => CANONICAL_SCOPE_SET.has(s))
+    : [];
   const evicted = [];
 
   for (const entry of workspaceCacheRegistry.values()) {
-    if (scopeSet && !scopeSet.has(entry.scope) && !scopeSet.has(entry.name.toLowerCase())) continue;
-    if (wid === null) evictEntireCache(entry.cache);
-    else evictWorkspaceEntry(entry, { wid, fid, kid, pid });
+    if (scopeSet && entry.name === 'edgeCache' && !scopeSet.has('edge') && !scopeSet.has('edgecache')) {
+      if (canonicalRequestedScopes.length > 0) {
+        for (const s of canonicalRequestedScopes) {
+          if (wid === null) entry.cache.invalidate?.(s);
+          else entry.cache.invalidateWorkspace?.(wid, s);
+        }
+        evicted.push(entry.name);
+      }
+      continue;
+    }
+    if (scopeSet && !entryMatchesScopeSet(entry, scopeSet)) continue;
+    if (wid === null) {
+      evictEntireCache(entry.cache);
+    } else if (scopeSet && !entry.workspaceScoped) {
+      evictEntireCache(entry.cache);
+    } else {
+      evictWorkspaceEntry(entry, { wid, fid, kid, pid });
+    }
     evicted.push(entry.name);
     if (epochScopes && entry.scope) epochScopes.add(entry.scope);
   }

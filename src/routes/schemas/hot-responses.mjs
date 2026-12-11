@@ -49,6 +49,8 @@ export const HEALTH_RESPONSE_200_SCHEMA = {
     topology: { type: 'string' },
     commit: { type: 'string' },
     uptime_seconds: { type: 'number' },
+    active_http_requests: { type: 'integer' },
+    seconds_since_last_request: { type: 'integer' },
     background_queue: {
       type: ['object', 'null'],
       additionalProperties: true,

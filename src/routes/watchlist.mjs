@@ -36,6 +36,7 @@ import {
 } from '../modules/workspaces/tracking.mjs';
 import { API_ERROR_RESPONSES, WATCHLIST_GET_200_SCHEMA } from './schemas/hot-responses.mjs';
 import { registerWatchlistRelatedRoutes } from './watchlist-related-routes.mjs';
+import { schedulePostCrawlFanout } from '../modules/fanout/post-crawl-fanout.mjs';
 
 async function bustRadarCaches(workspaceId, pinId = null) {
   const effectiveWid = Number.isInteger(Number(workspaceId)) && Number(workspaceId) > 0 ? Number(workspaceId) : 1;
@@ -128,7 +129,7 @@ export async function watchlistRoutesPlugin(app) {
 
   // 2. POST /api/watchlist
   app.post('/api/watchlist', async (request, reply) => {
-    const { sql, workspaceId, env } = request.paeApi;
+    const { sql, workspaceId, env, ctx } = request.paeApi;
     reply.header('Cache-Control', 'private, no-store, no-cache, must-revalidate');
     if (!sql) {
       return jsonResponse({ success: false, error: 'Database unavailable' }, 503, -1);
@@ -136,8 +137,9 @@ export async function watchlistRoutesPlugin(app) {
     try {
       const body = await request.json().catch(() => ({}));
       const rawFolderId = body?.added_from_folder_id ?? body?.folder_id ?? null;
+      let parsedFolder = null;
       if (rawFolderId !== null && rawFolderId !== undefined && (typeof rawFolderId !== 'string' || rawFolderId.trim() !== '')) {
-        const parsedFolder = parseStrictPositiveInt(rawFolderId);
+        parsedFolder = parseStrictPositiveInt(rawFolderId);
         if (!parsedFolder) {
           return jsonResponse({ success: false, error: 'Valid positive integer folder_id is required' }, 400, -1);
         }
@@ -155,6 +157,17 @@ export async function watchlistRoutesPlugin(app) {
       });
       const fleetDispatched = await maybeDispatchCreatorFullSweepFleet(sql, env, workspaceId, item);
       await bustRadarCaches(workspaceId, item?.entity_type === 'pin' ? item.entity_key : null);
+      if (!fleetDispatched && !item?.is_paused) {
+        schedulePostCrawlFanout({
+          sql,
+          env,
+          ctx,
+          workspaceId,
+          folderId: parsedFolder,
+          source: 'watchlist_upsert',
+          scopes: ['watchlist', 'creators', 'domains', 'pins']
+        });
+      }
       return jsonResponse({ success: true, item, fleet_dispatched: fleetDispatched }, 201, -1);
     } catch (err) {
       return jsonResponse({ success: false, error: redactSecrets(err?.message || String(err)) }, err.status || 400, -1);
@@ -163,7 +176,7 @@ export async function watchlistRoutesPlugin(app) {
 
   // 3. PATCH /api/watchlist/:id
   app.patch('/api/watchlist/:id', async (request, reply) => {
-    const { sql, workspaceId, env } = request.paeApi;
+    const { sql, workspaceId, env, ctx } = request.paeApi;
     reply.header('Cache-Control', 'private, no-store, no-cache, must-revalidate');
     const rawId = String(request.params?.id || '');
     const id = parseStrictPositiveInt(rawId);
@@ -186,6 +199,17 @@ export async function watchlistRoutesPlugin(app) {
       });
       const fleetDispatched = await maybeDispatchCreatorFullSweepFleet(sql, env, workspaceId, item);
       await bustRadarCaches(workspaceId, item?.entity_type === 'pin' ? item.entity_key : null);
+      if (!fleetDispatched && !item?.is_paused) {
+        schedulePostCrawlFanout({
+          sql,
+          env,
+          ctx,
+          workspaceId,
+          folderId: item?.added_from_folder_id ?? null,
+          source: 'watchlist_update',
+          scopes: ['watchlist', 'creators', 'domains', 'pins']
+        });
+      }
       return jsonResponse({ success: true, item, fleet_dispatched: fleetDispatched }, 200, -1);
     } catch (err) {
       return jsonResponse({ success: false, error: redactSecrets(err?.message || String(err)) }, err.status || 400, -1);
@@ -363,6 +387,7 @@ export async function watchlistRoutesPlugin(app) {
       if (!isFull) {
         const result = await quickPulseCreator(sql, profileId, cookie, { workspaceId, pulseOnly: true });
         await bustRadarCaches(workspaceId);
+        schedulePostCrawlFanout({ sql, env, ctx, workspaceId, source: 'watchlist_direct_pulse', scopes: ['watchlist', 'creators'] });
         return jsonResponse({
           success: true,
           execution_mode: 'direct',
@@ -377,6 +402,7 @@ export async function watchlistRoutesPlugin(app) {
         try {
           await runFullSweepCreator(sql, profileId, { workspaceId, env });
           await bustRadarCaches(workspaceId);
+          schedulePostCrawlFanout({ sql, env, ctx, workspaceId, source: 'watchlist_direct_full_sweep', scopes: ['watchlist', 'creators', 'pins', 'domains'] });
         } catch (err) {
           if (err?.message && (err.message.includes('429') || err.message.includes('403'))) {
             await tripPinterestCircuitBreaker(env, `Rate limit in watchlist manual full sweep: ${err.message}`, 900, err?.host || 'www').catch(() => {});

@@ -334,30 +334,46 @@ jobs:
           export TARGET_ACCOUNT
           node scripts/creator-fleet.mjs --stage=consolidate
 
-      - name: 5. Recompute Domain Intelligence Rollup
-        if: github.event_name == 'schedule' || inputs.target_account == ''
-        env:
-          DATABASE_URL: ${{ secrets.DATABASE_URL }}
-          INSTABOX_API_KEY: ${{ secrets.INSTABOX_API_KEY }}
-          INSTABOX_MACHINE_ID: ${{ vars.INSTABOX_MACHINE_ID || 'm_agq2t32m5xv5joj67rqoze5h4u' }}
-        run: node scripts/domain-enrich.mjs --mode=rollup
-
-      - name: 6. Notify VPS Server Cache Refresh
+      - name: 5. Notify VPS Server Post-Crawl Fan-Out
         if: success()
         env:
           API_SECRET_KEY: ${{ secrets.API_SECRET_KEY }}
           APP_PUBLIC_URL: ${{ secrets.APP_PUBLIC_URL || 'https://app.hymum.com' }}
+          WORKSPACE_ID: ${{ inputs.workspace_id || 'all' }}
+          FOLDER_ID: ${{ inputs.folder_id || '' }}
         run: |
           if [ -z "$API_SECRET_KEY" ]; then
-            echo "⚠️ API_SECRET_KEY secret is not configured — skipping VPS cache invalidation."
+            echo "⚠️ API_SECRET_KEY secret is not configured — skipping VPS post-crawl fan-out."
             exit 0
           fi
-          HTTP_CODE=$(curl -s -o /tmp/cache-invalidate.out -w "%{http_code}" --max-time 15 \
-            -X POST "${APP_PUBLIC_URL}/api/cache/invalidate" \
-            -H "x-api-key: $API_SECRET_KEY" \
-            -H "Content-Type: application/json" \
-            -d '{"scope":"all_folders","event":"crawl_complete"}' || echo "000")
-          echo "VPS cache invalidation (${APP_PUBLIC_URL}/api/cache/invalidate) returned HTTP ${HTTP_CODE}."
+          PAYLOAD=$(jq -nc \
+            --arg ws "$WORKSPACE_ID" \
+            --arg fid "$FOLDER_ID" \
+            --arg src "crawler_pipeline" \
+            '{source: $src}
+             + (if ($ws | test("^[1-9][0-9]*$")) then {workspace_id: ($ws | tonumber)} else {} end)
+             + (if ($fid | test("^[1-9][0-9]*$")) then {folder_id: ($fid | tonumber)} else {} end)')
+          HTTP_CODE="000"
+          for attempt in 1 2 3; do
+            HTTP_CODE=$(curl -s -o /tmp/post-crawl-fanout.out -w "%{http_code}" --max-time 25 \
+              -X POST "${APP_PUBLIC_URL}/api/cache/post-crawl-fanout" \
+              -H "x-api-key: $API_SECRET_KEY" \
+              -H "Content-Type: application/json" \
+              -d "$PAYLOAD" || true)
+            HTTP_CODE="${HTTP_CODE:-000}"
+            echo "Attempt ${attempt}/3: VPS post-crawl fan-out (${APP_PUBLIC_URL}/api/cache/post-crawl-fanout) returned HTTP ${HTTP_CODE}."
+            case "$HTTP_CODE" in
+              000|502|503|504)
+                if [ "$attempt" -lt 3 ]; then
+                  sleep $((attempt * 5))
+                  continue
+                fi
+                ;;
+              *)
+                break
+                ;;
+            esac
+          done
           if [ "$HTTP_CODE" -lt 200 ] || [ "$HTTP_CODE" -ge 300 ]; then
-            echo "⚠️ Non-2xx response from cache invalidate (non-fatal): $(head -c 200 /tmp/cache-invalidate.out 2>/dev/null || true)"
+            echo "⚠️ Non-2xx response from post-crawl fan-out (non-fatal): $(head -c 200 /tmp/post-crawl-fanout.out 2>/dev/null || true)"
           fi

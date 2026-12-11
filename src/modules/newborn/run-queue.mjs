@@ -13,6 +13,7 @@ import {
   redactSecrets
 } from '../../http/security-and-response.mjs';
 import { runNewbornDiscovery } from './orchestrator.mjs';
+import { schedulePostCrawlFanout } from '../fanout/post-crawl-fanout.mjs';
 import {
   resolveVerifiedFolder,
   buildRelatedPinsStatus,
@@ -347,6 +348,17 @@ export async function enqueueNewbornRun(sql, options = {}) {
           });
         }
         await invalidateWorkspaceEdgeCache(wid, 'newborn').catch(() => {});
+        if (finishedCleanly && fallbackStatus !== 'cancelled' && fallbackStatus !== 'failed') {
+          schedulePostCrawlFanout({
+            sql,
+            env,
+            ctx,
+            workspaceId: wid,
+            folderId: effectiveFolderId,
+            source: 'newborn_direct_queue',
+            scopes: ['newborn', 'pulse', 'folders', 'pins']
+          });
+        }
       }
     };
 

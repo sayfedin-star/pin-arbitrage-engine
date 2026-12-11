@@ -44,6 +44,7 @@ import { creatorsAnalyticsRoutesPlugin } from '../routes/creators-analytics-rout
 import { keywordsCrudRoutesPlugin } from '../routes/keywords-crud-routes.mjs';
 import { keywordsSerpRoutesPlugin } from '../routes/keywords-serp-routes.mjs';
 import { keywordsExpansionRoutesPlugin } from '../routes/keywords-expansion-routes.mjs';
+import { registerPostCrawlFanoutRoute } from '../routes/post-crawl-fanout-route.mjs';
 
 const FLEET_ROUTABLE_NEWBORN_PATHS = new Set([
   '/api/newborn/cluster/hunt',
@@ -94,6 +95,7 @@ function resolveOutboundCircuitBreakerHost(pathname) {
 function isNonDbApiRoute(method, pathname) {
   return (
     pathname === '/api/cache/invalidate' ||
+    pathname === '/api/cache/post-crawl-fanout' ||
     pathname === '/api/pins/resolve-shortlink' ||
     pathname === '/api/urls/global-saves' ||
     pathname === '/api/urls/batch-global-saves' ||
@@ -274,6 +276,13 @@ export async function apiRoutesPlugin(app, options = {}) {
         return jsonResponse({ success: false, error: 'BAD_REQUEST', message: 'Valid positive integer folder_id is required.' }, 400, -1);
       }
     }
+    const isSpecificScope = Boolean(
+      normalizedScope
+      && normalizedScope !== 'global'
+      && normalizedScope !== 'all'
+      && normalizedScope !== 'all_folders'
+      && normalizedScope !== 'workspace'
+    );
     const isGlobal = isBrowserSessionCaller ? false : (
       normalizedScope === 'global'
       || normalizedScope === 'all'
@@ -281,10 +290,18 @@ export async function apiRoutesPlugin(app, options = {}) {
       || (normalizedScope === 'newborn' && !hasExplicitWorkspace && !folderId)
       || (!hasExplicitWorkspace && !folderId && normalizedScope !== 'workspace')
     );
-    invalidateWorkspaceCaches(isGlobal ? null : targetWorkspaceId, isGlobal ? {} : { folderId });
     if (isGlobal) {
-      await invalidateEdgeCache();
+      if (isSpecificScope && normalizedScope !== 'newborn') {
+        invalidateWorkspaceCaches(null, { scopes: [normalizedScope] });
+      } else {
+        invalidateWorkspaceCaches(null);
+        await invalidateEdgeCache();
+      }
+    } else if (isSpecificScope) {
+      invalidateWorkspaceCaches(targetWorkspaceId, { folderId, scopes: [normalizedScope] });
+      await invalidateWorkspaceEdgeCache(targetWorkspaceId, normalizedScope);
     } else {
+      invalidateWorkspaceCaches(targetWorkspaceId, { folderId });
       await invalidateWorkspaceEdgeCache(targetWorkspaceId);
     }
     const effectiveScope = isBrowserSessionCaller && (
@@ -303,6 +320,9 @@ export async function apiRoutesPlugin(app, options = {}) {
       event: body?.event || 'manual'
     });
   });
+
+  // Machine-Authenticated 3-Pronged Post-Crawl Fan-Out Endpoint (+1 Route -> 185 / 155)
+  registerPostCrawlFanoutRoute(app);
 
   // Register all 17 native radix-tree domain API route plugins
   app.register(workspacesRoutesPlugin);

@@ -17,7 +17,16 @@ export const VALID_WORKFLOW_CHOICES = Object.freeze({
     mode: Object.freeze(['seed_deep', 'account_quick', 'watchlist_pins'])
   }),
   'taxonomy-harvester.yml': Object.freeze({
-    mode: Object.freeze(['scheduled_due', 'campaign_sync', 'keyword_sync', 'workspace_sync'])
+    mode: Object.freeze(['scheduled_due', 'campaign_sync', 'keyword_sync', 'workspace_sync']),
+    trigger_source: Object.freeze(['manual', 'fanout', 'cron'])
+  }),
+  'creator-profile-metrics.yml': Object.freeze({
+    mode: Object.freeze(['due_only', 'workspace_sync', 'force_all']),
+    trigger_source: Object.freeze(['manual', 'fanout', 'cron'])
+  }),
+  'domain-intelligence.yml': Object.freeze({
+    mode: Object.freeze(['full', 'whois', 'ads_txt', 'rollup']),
+    trigger_source: Object.freeze(['manual', 'fanout', 'cron'])
   }),
   'ci.yml': Object.freeze({
     mode: Object.freeze(['verify_only', 'deploy_and_verify'])
@@ -43,7 +52,13 @@ const DECLARED_WORKFLOW_INPUTS = Object.freeze({
     'mode', 'seed_pin_id', 'target_account', 'pin_ids', 'max_pages', 'workspace_id', 'folder_id', 'force_recrawl'
   ]),
   'taxonomy-harvester.yml': new Set([
-    'mode', 'workspace_id', 'folder_id', 'keyword_id', 'force_refresh', 'max_terms'
+    'mode', 'workspace_id', 'folder_id', 'keyword_id', 'force_refresh', 'max_terms', 'skip_wakeup', 'trigger_source'
+  ]),
+  'creator-profile-metrics.yml': new Set([
+    'mode', 'workspace_id', 'folder_id', 'force_refresh', 'skip_wakeup', 'trigger_source'
+  ]),
+  'domain-intelligence.yml': new Set([
+    'mode', 'workspace_id', 'folder_id', 'max_limit', 'force_refresh', 'skip_wakeup', 'trigger_source'
   ]),
   'ci.yml': new Set(['mode'])
 });

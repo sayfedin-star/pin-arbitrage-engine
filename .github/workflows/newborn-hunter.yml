@@ -280,15 +280,43 @@ jobs:
           NEWBORN_WORKSPACE_ID: ${{ needs.dispatch.outputs.workspace_id || '' }}
         run: node scripts/newborn-fleet.mjs --mode=consolidate
 
-      - name: 5. Notify Origin Server Cache Invalidation
+      - name: 5. Notify Origin Server Post-Crawl Fan-Out
         if: success()
         env:
           API_SECRET_KEY: ${{ secrets.API_SECRET_KEY }}
           APP_PUBLIC_URL: ${{ secrets.APP_PUBLIC_URL || 'https://app.hymum.com' }}
+          WORKSPACE_ID: ${{ needs.dispatch.outputs.workspace_id || inputs.workspace_id || 'all' }}
         run: |
-          if [ -n "$API_SECRET_KEY" ]; then
-            curl -s --max-time 15 -X POST "${APP_PUBLIC_URL}/api/cache/invalidate" \
+          if [ -z "$API_SECRET_KEY" ]; then
+            echo "⚠️ API_SECRET_KEY secret is not configured — skipping VPS post-crawl fan-out."
+            exit 0
+          fi
+          PAYLOAD=$(jq -nc \
+            --arg ws "$WORKSPACE_ID" \
+            --arg src "newborn_hunter" \
+            '{source: $src, scopes: ["newborn", "pulse", "folders", "pins"]}
+             + (if ($ws | test("^[1-9][0-9]*$")) then {workspace_id: ($ws | tonumber)} else {} end)')
+          HTTP_CODE="000"
+          for attempt in 1 2 3; do
+            HTTP_CODE=$(curl -s -o /tmp/post-crawl-fanout.out -w "%{http_code}" --max-time 25 \
+              -X POST "${APP_PUBLIC_URL}/api/cache/post-crawl-fanout" \
               -H "x-api-key: $API_SECRET_KEY" \
               -H "Content-Type: application/json" \
-              -d '{"scope":"newborn","event":"newborn_fleet_complete"}' || true
+              -d "$PAYLOAD" || true)
+            HTTP_CODE="${HTTP_CODE:-000}"
+            echo "Attempt ${attempt}/3: VPS post-crawl fan-out (${APP_PUBLIC_URL}/api/cache/post-crawl-fanout) returned HTTP ${HTTP_CODE}."
+            case "$HTTP_CODE" in
+              000|502|503|504)
+                if [ "$attempt" -lt 3 ]; then
+                  sleep $((attempt * 5))
+                  continue
+                fi
+                ;;
+              *)
+                break
+                ;;
+            esac
+          done
+          if [ "$HTTP_CODE" -lt 200 ] || [ "$HTTP_CODE" -ge 300 ]; then
+            echo "⚠️ Non-2xx response from post-crawl fan-out (non-fatal): $(head -c 200 /tmp/post-crawl-fanout.out 2>/dev/null || true)"
           fi

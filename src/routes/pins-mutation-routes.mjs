@@ -26,6 +26,7 @@ import {
   deletePinAtomicallyInWorkspace,
   executePinAnnotationsRecheckRoute
 } from './pins-helpers.mjs';
+import { schedulePostCrawlFanout } from '../modules/fanout/post-crawl-fanout.mjs';
 
 export function registerPinMutationRoutes(app) {
   // 1. DELETE /api/pins/:pin_id/snapshots/:snapshot_id
@@ -137,7 +138,11 @@ export function registerPinMutationRoutes(app) {
       syncMode = cleanMode;
     }
     if (syncMode === 'annotations') {
-      return executePinAnnotationsRecheckRoute(request, reply);
+      const recheckRes = await executePinAnnotationsRecheckRoute(request, reply);
+      if (reply.statusCode >= 200 && reply.statusCode < 300) {
+        schedulePostCrawlFanout({ sql, env, ctx, workspaceId: effectiveWid, source: 'pin_annotations_recheck', scopes: ['pins', 'taxonomy'] });
+      }
+      return recheckRes;
     }
     const isRepinsMode = syncMode === 'repins';
     try {
@@ -214,6 +219,14 @@ export function registerPinMutationRoutes(app) {
         'domains:dossier',
         'creators'
       ]);
+      schedulePostCrawlFanout({
+        sql,
+        env,
+        ctx,
+        workspaceId: effectiveWid,
+        source: 'pin_direct_sync',
+        scopes: ['pins', 'keywords', 'domains', 'creators', 'taxonomy']
+      });
 
       return jsonResponse({
         success: true,
@@ -245,7 +258,15 @@ export function registerPinMutationRoutes(app) {
   });
 
   // 2A. POST /api/pins/:pin_id/annotations/recheck (pure zero-cookie PinResource, 0 pins_daily_metrics writes)
-  app.post('/api/pins/:pin_id/annotations/recheck', executePinAnnotationsRecheckRoute);
+  app.post('/api/pins/:pin_id/annotations/recheck', async (request, reply) => {
+    const res = await executePinAnnotationsRecheckRoute(request, reply);
+    if (reply.statusCode >= 200 && reply.statusCode < 300) {
+      const { sql, workspaceId, env, ctx } = request.paeApi;
+      const effectiveWid = Number.isInteger(Number(workspaceId)) && Number(workspaceId) > 0 ? Number(workspaceId) : 1;
+      schedulePostCrawlFanout({ sql, env, ctx, workspaceId: effectiveWid, source: 'pin_annotations_recheck', scopes: ['pins', 'taxonomy'] });
+    }
+    return res;
+  });
 
   // 3A. DELETE /api/pins/:pin_id
   app.delete('/api/pins/:pin_id', async (request) => {

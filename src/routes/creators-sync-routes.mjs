@@ -31,6 +31,7 @@ import {
   validateOptionalFolderParam
 } from './creators-route-helpers.mjs';
 import { executeDirectCreatorCrawl } from './creators-direct-crawl.mjs';
+import { schedulePostCrawlFanout } from '../modules/fanout/post-crawl-fanout.mjs';
 
 export async function creatorsSyncRoutesPlugin(app) {
   // 1. POST /api/creators/dispatch-crawl (unified creator crawl dispatch across all 4 scopes)
@@ -88,10 +89,21 @@ export async function creatorsSyncRoutesPlugin(app) {
       if (sweepCheck.needsUpgrade) {
         const committed = await assertFullSweepOrUpgrade(sql, { ...sweepGateArgs, dryRun: false });
         if (!committed.ok) return committed.response;
-        if (committed.upgraded) await invalidateCreatorsCache(numericWid);
+        if (committed.upgraded) {
+          await invalidateCreatorsCache(numericWid);
+          schedulePostCrawlFanout({
+            sql,
+            env,
+            ctx,
+            workspaceId: numericWid,
+            folderId: folderCheck.folderId,
+            source: 'creators_sweep_upgrade',
+            scopes: ['creators', 'watchlist']
+          });
+        }
       }
       return executeDirectCreatorCrawl({
-        sql, env, ctx, reply, body, numericWid, dispatchMode, targetBoardsInfo, resolvedTargets
+        sql, env, ctx, reply, body, numericWid, folderId: folderCheck.folderId, dispatchMode, targetBoardsInfo, resolvedTargets
       });
     }
 

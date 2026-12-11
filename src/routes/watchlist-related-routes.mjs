@@ -21,6 +21,7 @@ import {
   launchWatchlistPinsRelatedFleet,
   drainStrandedCampaignGraphSeeds
 } from '../modules/related-pins/seed-deep-dispatch.mjs';
+import { schedulePostCrawlFanout } from '../modules/fanout/post-crawl-fanout.mjs';
 
 function buildDirectCandidateEdge(seedPinId, raw) {
   const candidatePinId = extractCanonicalNumericPinId(raw);
@@ -63,7 +64,7 @@ function parseExplicitPinIds(body) {
 export function registerWatchlistRelatedRoutes(app) {
   // 1. POST /api/watchlist/pins/extract-related
   app.post('/api/watchlist/pins/extract-related', async (request, reply) => {
-    const { sql, workspaceId, env } = request.paeApi;
+    const { sql, workspaceId, env, ctx } = request.paeApi;
     reply.header('Cache-Control', 'private, no-store, no-cache, must-revalidate');
     if (!sql) return jsonResponse({ success: false, error: 'Database unavailable' }, 503, -1);
 
@@ -158,6 +159,14 @@ export function registerWatchlistRelatedRoutes(app) {
 
       invalidateWorkspaceCaches(wid);
       await invalidateWorkspaceEdgeCache(wid).catch(() => {});
+      schedulePostCrawlFanout({
+        sql,
+        env,
+        ctx,
+        workspaceId: wid,
+        source: 'watchlist_direct_related',
+        scopes: ['watchlist', 'pins', 'newborn']
+      });
       return jsonResponse({
         success: true, dispatched: false, execution_mode: 'direct', mode: 'watchlist_pins',
         workspace_id: wid, seed_pin_ids: directPins, seed_count: directPins.length,

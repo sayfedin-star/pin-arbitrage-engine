@@ -8,9 +8,9 @@
 
 import { parseStrictPositiveInt } from './validators.mjs';
 
-const CANONICAL_CACHE_SCOPES = Object.freeze([
+export const CANONICAL_CACHE_SCOPES = Object.freeze([
   'folders', 'keywords', 'pins', 'domains', 'creators', 'pulse',
-  'newborn', 'watchlist', 'search', 'trends', 'typeahead', 'visual_lens'
+  'newborn', 'watchlist', 'taxonomy', 'search', 'trends', 'typeahead', 'visual_lens'
 ]);
 const MAX_TRACKED_WORKSPACES = 500;
 const MAX_SCOPES_PER_BUCKET = 64;
@@ -120,6 +120,21 @@ export function getWorkspaceScopeEpoch(workspaceId = null, scope = 'all') {
       + readCounter(workspaceAllBucket, wid)
     : 0;
   return wsPart + readCounter(globalScopeBucket, cleanScope) + globalAllEpoch;
+}
+
+export function isStaleAgainstEpoch(workspaceId = null, scope = 'all', capturedEpoch = 0) {
+  if (capturedEpoch && typeof capturedEpoch === 'object') {
+    const wid = workspaceId ?? capturedEpoch.workspace_id ?? null;
+    const cleanScope = normalizeSingleScope(scope);
+    const baseline = cleanScope === null
+      ? Number(capturedEpoch.all)
+      : Number(capturedEpoch.scopes?.[cleanScope] ?? capturedEpoch.all);
+    if (!Number.isFinite(baseline) || baseline < 0) return false;
+    return getWorkspaceScopeEpoch(wid, cleanScope ?? 'all') > baseline;
+  }
+  const expected = Number(capturedEpoch);
+  if (!Number.isFinite(expected) || expected < 0) return false;
+  return getWorkspaceScopeEpoch(workspaceId, scope) > expected;
 }
 
 export function getCacheEpochSnapshot(workspaceId = null) {

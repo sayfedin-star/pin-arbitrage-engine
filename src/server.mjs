@@ -133,6 +133,13 @@ function getServerSqlClient(dsn) {
 const serverBackgroundTaskQueue = new AsyncTaskQueue(4, 250);
 registerDefaultBackgroundQueue(serverBackgroundTaskQueue);
 
+function isHealthProbeRequest(request) {
+  const raw = String(request?.url || '');
+  const qIdx = raw.indexOf('?');
+  const pathPart = (qIdx === -1 ? raw : raw.slice(0, qIdx)).replace(/\/+$/, '') || '/';
+  return pathPart.toLowerCase() === '/api/health';
+}
+
 /**
  * Creates and configures the native Fastify v5 application instance.
  */
@@ -157,6 +164,33 @@ export function createFastifyApp(customEnv = {}) {
   });
 
   registerServerErrorHandler(app);
+
+  // Track non-health in-flight HTTP requests & idle window for 4-gate VM suspend protection
+  const activityNowFn = typeof customEnv.ACTIVITY_NOW_FN === 'function' ? customEnv.ACTIVITY_NOW_FN : Date.now;
+  let activeHttpRequests = 0;
+  let lastRequestAtMs = activityNowFn();
+  const trackedActiveRequests = new WeakSet();
+  const releaseActiveRequest = (request) => {
+    if (!trackedActiveRequests.has(request)) return;
+    trackedActiveRequests.delete(request);
+    activeHttpRequests = Math.max(0, activeHttpRequests - 1);
+    lastRequestAtMs = activityNowFn();
+  };
+  app.addHook('onRequest', async (request) => {
+    if (isHealthProbeRequest(request)) return;
+    if (!trackedActiveRequests.has(request)) {
+      trackedActiveRequests.add(request);
+      activeHttpRequests += 1;
+      lastRequestAtMs = activityNowFn();
+      request.raw?.once?.('close', () => releaseActiveRequest(request));
+    }
+  });
+  app.addHook('onResponse', async (request) => { releaseActiveRequest(request); });
+  app.addHook('onRequestAbort', async (request) => { releaseActiveRequest(request); });
+  const getHttpActivityStats = () => ({
+    active_http_requests: activeHttpRequests,
+    seconds_since_last_request: Math.max(0, Math.floor((activityNowFn() - lastRequestAtMs) / 1000))
+  });
 
   const isProcessTestRuntime = (
     Boolean(globalThis.__PAE_TEST_MODE__) ||
@@ -282,7 +316,7 @@ export function createFastifyApp(customEnv = {}) {
   app.register(authGatePlugin, { env, ctx, allowDevIframe });
 
   // 2-4. Native Fastify /api/health, /api/internal/ingest, /api/internal/queue
-  registerInternalServerRoutes(app, { env, taskQueue, getServerSqlClient });
+  registerInternalServerRoutes(app, { env, taskQueue, getServerSqlClient, getHttpActivityStats });
 
   // 5. Native Fastify Domain API Plugin & SSR Pages Plugin (zero catch-all route handlers)
   app.register(apiRoutesPlugin, { env, ctx });

@@ -12,7 +12,7 @@ const MAX_CACHE_ENTRIES = 512;
 const MAX_CACHE_BYTES = 64 * 1024 * 1024; // 64 MiB hard LRU byte cap
 const WS_PREFIX_RE = /^ws:([1-9]\d*):(.*)$/;
 
-function mapEdgePrefixToRegistryScopes(prefix) {
+export function mapEdgePrefixToRegistryScopes(prefix) {
   const clean = String(prefix || '').replace(/^ws:\d+:/, '').trim().toLowerCase();
   if (!clean) return null;
   if (clean.startsWith('domains')) return ['domains'];
@@ -23,6 +23,9 @@ function mapEdgePrefixToRegistryScopes(prefix) {
   if (clean.startsWith('keywords')) return ['keywords'];
   if (clean.startsWith('folders')) return ['folders'];
   if (clean.startsWith('pulse')) return ['pulse'];
+  if (clean.startsWith('newborn')) return ['newborn'];
+  if (clean.startsWith('watchlist')) return ['watchlist'];
+  if (clean.startsWith('taxonomy')) return ['taxonomy'];
   return [];
 }
 
@@ -64,7 +67,14 @@ export function createEdgeCachePrimitives({ requestContextStorage, redactSecrets
       defaultTtlMs: 15_000,
       defaultStaleMs: 60_000
     }),
-    { scope: 'edge', workspaceScoped: true }
+    {
+      scope: 'edge',
+      workspaceScoped: true,
+      scopeResolver: (key) => {
+        const mapped = mapEdgePrefixToRegistryScopes(key);
+        return Array.isArray(mapped) && mapped.length > 0 ? mapped : ['edge'];
+      }
+    }
   );
 
   function buildCanonicalCacheKey(prefix, params = {}) {

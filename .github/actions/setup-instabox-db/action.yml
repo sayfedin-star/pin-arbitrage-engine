@@ -30,6 +30,14 @@ inputs:
     description: 'Optional Cloudflare Access Service Token Client Secret'
     required: false
     default: ''
+  app-public-url:
+    description: 'Optional public app URL for /api/health HTTP idle gate before preemptive VM suspend'
+    required: false
+    default: ''
+  api-secret-key:
+    description: 'Optional API key for authenticated /api/health probe before preemptive VM suspend'
+    required: false
+    default: ''
 
 runs:
   using: 'composite'
@@ -40,6 +48,8 @@ runs:
         IB_API_KEY: ${{ inputs.instabox-api-key }}
         IB_MACHINE_ID: ${{ inputs.machine-id }}
         IB_SKIP_WAKEUP: ${{ inputs.skip-wakeup }}
+        HEALTH_APP_PUBLIC_URL: ${{ inputs.app-public-url }}
+        HEALTH_API_SECRET_KEY: ${{ inputs.api-secret-key }}
       run: |
         set -uo pipefail
         if [ "${IB_SKIP_WAKEUP}" = "true" ] || [ "${SKIP_WAKEUP:-false}" = "true" ]; then
@@ -86,7 +96,7 @@ runs:
           fi
 
           # Preemptive external suspend -> poll -> start reset using dynamic MAX_RUN_MIN ceiling
-          # Fail-safe guard: NEVER suspend while active leases, in-flight operations, or non-server DB/crawler workers are running.
+          # Fail-safe 4-gate guard: NEVER suspend while active leases, guest workers, DB queries (incl. pae-server), or HTTP traffic are active.
           PREEMPT_MIN=$(( MAX_RUN_MIN - 65 > 45 ? MAX_RUN_MIN - 65 : 45 ))
           if [ "${M_STATE}" = "running" ] && [ "${ELAPSED_MIN}" -ge "${PREEMPT_MIN}" ]; then
             echo "⚠️ Continuous runtime is ${ELAPSED_MIN}m (>= ${PREEMPT_MIN}m guard approaching ${MAX_RUN_MIN}m ceiling). Checking active leases & workers before suspend..."
@@ -125,36 +135,76 @@ runs:
             fi
             rm -f /tmp/ib-leases.json
 
-            GUEST_BUSY="unknown"
+            DB_QUERIES_STATUS="unknown"
+            GUEST_WORKERS_STATUS="unknown"
+            HTTP_IDLE_STATUS="unknown"
             GUEST_EXEC_EXIT="skipped"
             if [ "${META_BUSY}" = "idle" ] && [ "${LEASE_CHECK_STATUS}" = "idle" ]; then
-              EXEC_RESP=$(curl -s --max-time 15 -X POST "https://api.instabox.sh/v1/machines/${IB_MACHINE_ID}/exec" \
+              # Gate 2 & 3: Include pae-server active/idle-in-transaction DB queries AND running guest workers + local loopback /api/health
+              EXEC_CMD='DB_Q=$(docker exec pae-postgres psql -U postgres -d pin_arbitrage -tAc "SELECT COUNT(*) FROM pg_stat_activity WHERE datname = current_database() AND pid <> pg_backend_pid() AND state IN ('\''active'\'', '\''idle in transaction'\'') AND COALESCE(application_name, '\'''\'') NOT IN ('\''psql'\'', '\'''\'');" 2>/dev/null | tr -d "[:space:]"); NB_W=$(docker exec pae-postgres psql -U postgres -d pin_arbitrage -tAc "SELECT COALESCE((CASE WHEN to_regclass('\''public.newborn_runs'\'') IS NOT NULL THEN (SELECT COUNT(*) FROM newborn_runs WHERE status = '\''running'\'' AND started_at > NOW() - INTERVAL '\''90 minutes'\'') ELSE 0 END), 0);" 2>/dev/null | tr -d "[:space:]"); PROC_W=$(pgrep -fc "node.*scripts/(keyword|creator|newborn|cluster|account-related|domain-enrich|taxonomy-harvester)" 2>/dev/null | tr -d "[:space:]" || true); PROC_W=${PROC_W:-0}; LOCAL_HC=$(curl -s --max-time 5 -o /tmp/pae-local-health.json -w "%{http_code}" "http://127.0.0.1:3000/api/health" 2>/dev/null || true); LOCAL_HC=${LOCAL_HC:-000}; LOCAL_HB=$(tr -d "\r\n" < /tmp/pae-local-health.json 2>/dev/null || echo "{}"); rm -f /tmp/pae-local-health.json; printf "%s|%s|%s|%s|%s\n" "${DB_Q:-err}" "${NB_W:-err}" "${PROC_W}" "${LOCAL_HC}" "${LOCAL_HB}"'
+              EXEC_PAYLOAD=$(node -e 'console.log(JSON.stringify({ argv: ["bash", "-lc", process.argv[1]], noHistory: true, timeoutSeconds: 15 }))' "${EXEC_CMD}")
+              EXEC_RESP=$(curl -s --max-time 20 -X POST "https://api.instabox.sh/v1/machines/${IB_MACHINE_ID}/exec" \
                 -H "Authorization: Bearer ${IB_API_KEY}" \
                 -H "X-API-Key: ${IB_API_KEY}" \
                 -H "Content-Type: application/json" \
-                -d '{"argv":["bash","-lc","docker exec pae-postgres psql -U postgres -d pin_arbitrage -tAc \"SELECT (SELECT COUNT(*) FROM pg_stat_activity WHERE datname = current_database() AND pid <> pg_backend_pid() AND state IN ('\''active'\'', '\''idle in transaction'\'') AND COALESCE(application_name, '\'''\'') NOT IN ('\''pae-server'\'', '\''psql'\'', '\'''\'')) + COALESCE((CASE WHEN to_regclass('\''public.newborn_runs'\'') IS NOT NULL THEN (SELECT COUNT(*) FROM newborn_runs WHERE status = '\''running'\'' AND started_at > NOW() - INTERVAL '\''90 minutes'\'') ELSE 0 END), 0);\""],"noHistory":true,"timeoutSeconds":15}' || echo "{}")
-              PARSED_GUEST=$(node -e '
+                -d "${EXEC_PAYLOAD}" || echo "{}")
+
+              PUB_HEALTH_URL="${HEALTH_APP_PUBLIC_URL:-${APP_PUBLIC_URL:-}}"
+              PUB_HEALTH_KEY="${HEALTH_API_SECRET_KEY:-${API_SECRET_KEY:-}}"
+              PUB_HC="000"; PUB_HB="{}"
+              if [ -n "${PUB_HEALTH_URL}" ]; then
+                PUB_BASE="${PUB_HEALTH_URL%/}"
+                HDR_ARGS=(); [ -n "${PUB_HEALTH_KEY}" ] && HDR_ARGS=(-H "x-api-key: ${PUB_HEALTH_KEY}")
+                PUB_HC=$(curl -s --max-time 10 -o /tmp/ib-pub-health.json -w "%{http_code}" ${HDR_ARGS[@]+"${HDR_ARGS[@]}"} "${PUB_BASE}/api/health" || true)
+                PUB_HC="${PUB_HC:-000}"; PUB_HB=$(tr -d "\r\n" < /tmp/ib-pub-health.json 2>/dev/null || echo "{}"); rm -f /tmp/ib-pub-health.json
+              fi
+
+              PARSED_GATES=$(node -e '
+                const evalHealth = (code, raw) => {
+                  const c = String(code || "").trim();
+                  if (!c || c === "000") return null;
+                  if (c !== "200") return `http_${c}`;
+                  try {
+                    const h = JSON.parse(raw || "{}");
+                    if (typeof h.active_http_requests === "number" && typeof h.seconds_since_last_request === "number") {
+                      return (h.active_http_requests === 0 && h.seconds_since_last_request >= 120)
+                        ? "idle"
+                        : `busy:active=${h.active_http_requests},idle_s=${h.seconds_since_last_request}`;
+                    }
+                    return "missing_fields";
+                  } catch (_) { return "parse_error"; }
+                };
                 try {
                   const r = JSON.parse(process.argv[1] || "{}");
                   const exitCode = typeof r.exitCode === "number" ? r.exitCode : (typeof r.exit_code === "number" ? r.exit_code : 1);
-                  const out = String(r.stdout || r.output || "").trim();
-                  const count = Number(out);
-                  if (exitCode !== 0 || !Number.isFinite(count)) {
-                    console.log(`unknown|${exitCode}`);
-                  } else {
-                    console.log(`${count > 0 ? `busy:${count}` : "idle"}|${exitCode}`);
-                  }
+                  const line = String(r.stdout || r.output || "").trim().split(/\r?\n/).pop() || "";
+                  const p = line.split("|");
+                  const dbQ = Number(p[0]);
+                  const nbW = Number(p[1]);
+                  const procW = Number(p[2] || 0);
+                  const localHc = p[3] || "000";
+                  const localHb = p.slice(4).join("|");
+                  const dbSt = (exitCode !== 0 || !Number.isFinite(dbQ)) ? "unknown" : (dbQ > 0 ? `busy:${dbQ}` : "idle");
+                  const wTotal = (Number.isFinite(nbW) ? nbW : NaN) + (Number.isFinite(procW) ? procW : 0);
+                  const wSt = (exitCode !== 0 || !Number.isFinite(wTotal)) ? "unknown" : (wTotal > 0 ? `busy:${wTotal}` : "idle");
+                  const pubEval = evalHealth(process.argv[2], process.argv[3]);
+                  const locEval = evalHealth(localHc, localHb);
+                  let httpSt = "skipped_unreachable";
+                  if (pubEval === "idle" || (pubEval && pubEval.startsWith("busy:"))) httpSt = pubEval;
+                  else if (locEval === "idle" || (locEval && locEval.startsWith("busy:"))) httpSt = locEval;
+                  else if (pubEval || locEval) httpSt = `unknown:${pubEval || locEval}`;
+                  console.log(`${dbSt}|${wSt}|${httpSt}|${exitCode}`);
                 } catch (_) {
-                  console.log("unknown|parse_error");
+                  console.log("unknown|unknown|unknown|parse_error");
                 }
-              ' "${EXEC_RESP}")
-              IFS='|' read -r GUEST_BUSY GUEST_EXEC_EXIT <<< "${PARSED_GUEST}"
+              ' "${EXEC_RESP}" "${PUB_HC}" "${PUB_HB}")
+              IFS='|' read -r DB_QUERIES_STATUS GUEST_WORKERS_STATUS HTTP_IDLE_STATUS GUEST_EXEC_EXIT <<< "${PARSED_GATES}"
             fi
 
-            if [ "${META_BUSY}" != "idle" ] || [ "${LEASE_CHECK_STATUS}" != "idle" ] || [ "${GUEST_BUSY}" != "idle" ]; then
-              echo "🛡️ Skipping preemptive >=${PREEMPT_MIN}m suspend (fail-safe guard active: meta=${META_BUSY}, leases=${LEASE_CHECK_STATUS}, lease_http=${LEASE_HTTP_CODE}, guest_workers=${GUEST_BUSY}, guest_exec_exit=${GUEST_EXEC_EXIT})."
+            if [ "${META_BUSY}" != "idle" ] || [ "${LEASE_CHECK_STATUS}" != "idle" ] || [ "${GUEST_WORKERS_STATUS}" != "idle" ] || [ "${DB_QUERIES_STATUS}" != "idle" ] || { [ "${HTTP_IDLE_STATUS}" != "idle" ] && [ "${HTTP_IDLE_STATUS}" != "skipped_unreachable" ]; }; then
+              echo "🛡️ Skipping preemptive >=${PREEMPT_MIN}m suspend (4-gate fail-safe guard active: leases=${META_BUSY}/${LEASE_CHECK_STATUS}, lease_http=${LEASE_HTTP_CODE}, guest_workers=${GUEST_WORKERS_STATUS}, db_queries=${DB_QUERIES_STATUS}, http_idle=${HTTP_IDLE_STATUS}, guest_exec_exit=${GUEST_EXEC_EXIT})."
             else
-              echo "✅ Zero active leases or background workers detected (lease_http=${LEASE_HTTP_CODE}, guest_exec_exit=${GUEST_EXEC_EXIT}). Performing clean external POST /suspend -> poll -> POST /start reset..."
+              echo "✅ All 4 idle gates green (leases=0, guest_workers=0, db_queries=0, http_idle=${HTTP_IDLE_STATUS}, lease_http=${LEASE_HTTP_CODE}, guest_exec_exit=${GUEST_EXEC_EXIT}). Performing clean external POST /suspend -> poll -> POST /start reset..."
               SUSP_KEY="gha-preempt-suspend-${IB_MACHINE_ID}-${GITHUB_RUN_ID:-0}-$(date +%s)"
               SUSP_RESP=$(curl -s --max-time 15 -X POST "https://api.instabox.sh/v1/machines/${IB_MACHINE_ID}/suspend" \
                 -H "Authorization: Bearer ${IB_API_KEY}" \

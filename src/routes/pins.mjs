@@ -28,6 +28,7 @@ import {
 } from '../http/security-and-response.mjs';
 import { registerPinRelatedRoutes } from './pins-related-routes.mjs';
 import { registerPinMutationRoutes } from './pins-mutation-routes.mjs';
+import { schedulePostCrawlFanout } from '../modules/fanout/post-crawl-fanout.mjs';
 
 export async function pinsRoutesPlugin(app) {
   registerPinRelatedRoutes(app);
@@ -62,7 +63,7 @@ export async function pinsRoutesPlugin(app) {
 
   // 2B. GET /api/pins/:pin_id/annotations-intel
   app.get('/api/pins/:pin_id/annotations-intel', async (request) => {
-    const { sql, workspaceId, env, searchParams } = request.paeApi;
+    const { sql, workspaceId, env, ctx, searchParams } = request.paeApi;
     const pinId = String(request.params?.pin_id || '');
     const effectiveWid = Number.isInteger(Number(workspaceId)) && Number(workspaceId) > 0 ? Number(workspaceId) : 1;
     if (!pinId || !isValidPinId(pinId)) {
@@ -96,6 +97,16 @@ export async function pinsRoutesPlugin(app) {
       });
       if (!result.found) {
         return jsonResponse({ success: false, error: 'NOT_FOUND', message: `Pin not found for pin_id: ${pinId}`, pin_id: pinId }, 404, 0);
+      }
+      if (force || Number(result.payload?.fetched_live || result.payload?.fresh_fetched || 0) > 0) {
+        schedulePostCrawlFanout({
+          sql,
+          env,
+          ctx,
+          workspaceId: effectiveWid,
+          source: 'pin_annotations_intel',
+          scopes: ['pins', 'taxonomy']
+        });
       }
       return jsonResponse(result.payload, 200, 0);
     } catch (err) {
