@@ -105,34 +105,64 @@ export function getFoldersClientCoreMembers() {
             : 'font-medium bg-slate-100 dark:bg-slate-800 text-slate-600 dark:text-slate-400 border border-slate-200 dark:border-slate-700';
         },
 
+        _resolveUrlScopeFilter() {
+          if (typeof window === 'undefined' || !window.location) return '';
+          const fallbackLoc = String(window.location.href || window.location.pathname || '');
+          const qIdx = fallbackLoc.indexOf('?');
+          const rawSearch = window.location.search || (qIdx >= 0 ? fallbackLoc.slice(qIdx) : '');
+          if (!rawSearch) return '';
+          try {
+            const raw = String(new URLSearchParams(rawSearch).get('scope') || '').trim().toLowerCase();
+            if (!raw) return '';
+            const map = {
+              all: 'all',
+              newborn: 'newborn_only',
+              newborn_only: 'newborn_only',
+              related: 'related_only',
+              related_only: 'related_only',
+              active: 'active_only',
+              active_only: 'active_only',
+              vault: 'vault_only',
+              vault_only: 'vault_only',
+              super: 'super_only',
+              super_only: 'super_only',
+              tracked: 'tracked_only',
+              tracked_only: 'tracked_only'
+            };
+            return map[raw] || '';
+          } catch (_) { return ''; }
+        },
+
         switchRoom(room, opts = {}) {
           const raw = String(room || 'crossover').trim().toLowerCase();
+          const isLegacyInbox = raw === 'inbox';
           const target = raw === 'settings'
             ? 'settings'
-            : (raw === 'inbox'
-              ? 'inbox'
-              : (raw === 'taxonomy'
-                ? 'taxonomy'
-                : ((raw === 'promoted' || raw === 'promoted-ads') ? 'promoted' : 'crossover')));
+            : (raw === 'taxonomy'
+              ? 'taxonomy'
+              : ((raw === 'promoted' || raw === 'promoted-ads') ? 'promoted' : 'crossover'));
           this.currentRoom = target;
+          if (isLegacyInbox) {
+            this.scopeFilter = 'newborn_only';
+            this.currentPage = 1;
+          }
           if (opts.pushState !== false && this.activeFolderId && typeof window !== 'undefined' && window.history && typeof window.history.pushState === 'function') {
-            const suffix = target === 'inbox'
-              ? '/inbox'
+            const suffix = isLegacyInbox
+              ? '?scope=newborn'
               : (target === 'promoted'
                 ? '/promoted-ads'
                 : (target === 'taxonomy'
                   ? '/taxonomy'
                   : (target === 'settings' ? '/settings' : '')));
             const nextPath = '/campaigns/' + encodeURIComponent(this.activeFolderId) + suffix;
-            if (window.location?.pathname !== nextPath) {
+            const currentFull = (window.location?.pathname || '') + (window.location?.search || '');
+            if (currentFull !== nextPath) {
               try { window.history.pushState({ room: target }, '', nextPath); } catch (_) {}
             }
           }
           if (this.activeFolderId) {
             if (target === 'taxonomy' && !this.campTaxLoaded && !this.campTaxLoading) {
               this.fetchCampaignTaxonomy({ resetPage: false }).catch(() => {});
-            } else if (target === 'inbox' && !this.inboxItems.length && !this.inboxLoading) {
-              this.loadNewbornInbox(true).catch(() => {});
             } else if (target === 'promoted' && !this.promotedAdsLoaded && !this.promotedAdsLoading) {
               this.loadPromotedAds(true).catch(() => {});
             } else if (target === 'crossover' && !this.crossoverData && !this.crossoverLoading) {
@@ -144,6 +174,9 @@ export function getFoldersClientCoreMembers() {
 
         async init() {
           if (typeof window !== 'undefined') {
+            const urlScope = this._resolveUrlScopeFilter();
+            if (urlScope) this.scopeFilter = urlScope;
+            else if (typeof initialScopeFromRoute === 'string' && initialScopeFromRoute) this.scopeFilter = initialScopeFromRoute;
             window.addEventListener('popstate', () => {
               try {
                 const path = window.location.pathname || '';
@@ -152,11 +185,6 @@ export function getFoldersClientCoreMembers() {
                   const subRoute = (segs[2] || '').toLowerCase();
                   if (subRoute === 'settings') {
                     this.currentRoom = 'settings';
-                  } else if (subRoute === 'inbox') {
-                    this.currentRoom = 'inbox';
-                    if (this.activeFolderId && !this.inboxLoading) {
-                      this.loadNewbornInbox(false).catch(() => {});
-                    }
                   } else if (subRoute === 'promoted-ads' || subRoute === 'promoted') {
                     this.currentRoom = 'promoted';
                     if (this.activeFolderId && !this.promotedAdsLoading) {
@@ -167,8 +195,13 @@ export function getFoldersClientCoreMembers() {
                     if (this.activeFolderId && !this.campTaxLoading) {
                       this.fetchCampaignTaxonomy({ resetPage: false }).catch(() => {});
                     }
-                  } else if (subRoute === 'crossover' || !subRoute) {
+                  } else if (subRoute === 'crossover' || subRoute === 'inbox' || !subRoute) {
                     this.currentRoom = 'crossover';
+                    const nextScope = subRoute === 'inbox' ? 'newborn_only' : this._resolveUrlScopeFilter();
+                    if (nextScope) {
+                      this.scopeFilter = nextScope;
+                      this.currentPage = 1;
+                    }
                     if (this.activeFolderId && !this.crossoverData && !this.crossoverLoading) {
                       this.loadActiveFolder().catch(() => {});
                     }
@@ -201,15 +234,10 @@ export function getFoldersClientCoreMembers() {
               this.loadActiveFolder()
             ]);
             this.syncFolderSettingsFromActive();
-            if (this.currentRoom === 'inbox') {
-              await this.loadNewbornInbox(true);
-            } else if (this.currentRoom === 'promoted') {
+            if (this.currentRoom === 'promoted') {
               await this.loadPromotedAds(true);
             } else if (this.currentRoom === 'taxonomy') {
               await this.fetchCampaignTaxonomy({ resetPage: false });
-            }
-            if (this.currentRoom !== 'taxonomy' && !this.campTaxLoaded && !this.campTaxLoading && Number(this.campTaxTotalUniqueSlugs || 0) === 0 && typeof this.loadCampaignTaxonomy === 'function') {
-              this.loadCampaignTaxonomy('all', { silent: true }).catch(() => {});
             }
             this.loadFolders().catch(() => {});
           } else {
@@ -223,9 +251,7 @@ export function getFoldersClientCoreMembers() {
             }
           });
           this.$watch('currentRoom', () => {
-            if (this.currentRoom === 'inbox' && this.activeFolderId && !this.inboxItems.length && !this.inboxLoading) {
-              this.loadNewbornInbox(true).catch(() => {});
-            } else if (this.currentRoom === 'promoted' && this.activeFolderId && !this.promotedAdsLoaded && !this.promotedAdsLoading) {
+            if (this.currentRoom === 'promoted' && this.activeFolderId && !this.promotedAdsLoaded && !this.promotedAdsLoading) {
               this.loadPromotedAds(true).catch(() => {});
             } else if (this.currentRoom === 'taxonomy' && this.activeFolderId && !this.campTaxLoaded && !this.campTaxLoading) {
               this.fetchCampaignTaxonomy({ resetPage: false }).catch(() => {});
@@ -289,14 +315,12 @@ export function getFoldersClientCoreMembers() {
               if (reqSeq !== this._folderReqSeq || (signal && signal.aborted)) return;
               const fetched = data.folder || null;
               this.activeFolder = fetched ? (this.activeFolder ? { ...this.activeFolder, ...fetched } : fetched) : null;
-              if (fetched && fetched.newborn_inbox_count != null && this.inboxCountsLoaded) {
-                this.inboxCounts = { ...this.inboxCounts, discovered: Number(fetched.newborn_inbox_count) };
-              }
               if (fetched && fetched.promoted_ads_count != null && this.promotedAdsLoaded && !this.promotedAdsFilter?.activeOnly) {
                 this.promotedAdsTotal = Number(fetched.promoted_ads_count);
               }
-              if (fetched && fetched.campaign_total_unique_slugs != null && Number(fetched.campaign_total_unique_slugs) > 0) {
-                this.campTaxTotalUniqueSlugs = Number(fetched.campaign_total_unique_slugs);
+              const taxCount = fetched?.taxonomy_terms_count ?? fetched?.campaign_total_unique_slugs;
+              if (taxCount != null && Number(taxCount) > 0) {
+                this.campTaxTotalUniqueSlugs = Number(taxCount);
               }
               this.syncFolderSettingsFromActive();
             } else {
@@ -309,7 +333,7 @@ export function getFoldersClientCoreMembers() {
             this.showToast('Network error loading campaign', 'error');
           }
 
-          if (this.currentRoom === 'settings' || this.currentRoom === 'inbox' || this.currentRoom === 'promoted' || this.currentRoom === 'taxonomy') {
+          if (this.currentRoom === 'settings' || this.currentRoom === 'promoted' || this.currentRoom === 'taxonomy') {
             this.crossoverLoading = false;
             if (forceRefresh === true && this.currentRoom === 'settings') {
               this.showToast('Campaign settings refreshed', 'success');
@@ -411,9 +435,6 @@ export function getFoldersClientCoreMembers() {
                 : ('Newborn hunt queued' + runLabel);
               this.showToast(summary, 'success');
               this.loadActiveFolder(false).catch(() => {});
-              if (this.currentRoom === 'inbox') {
-                this.loadNewbornInbox(false).catch(() => {});
-              }
             } else if (res.status === 409) {
               this.showToast(data.message || 'Newborn hunt blocked: campaign is paused or Newborn discovery crawl is disabled in Settings.', 'error');
             } else if (res.status === 503 || data.error === 'GITHUB_TOKEN_MISSING') {

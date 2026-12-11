@@ -4,7 +4,10 @@
  * and `listKeywordPromotedPins` (`./serp-promoted-store.mjs`).
  */
 
-import { serpWorkspaceVelocityLateralSql } from '../../lib/sql-guards.mjs';
+import {
+  buildWorkspacePinAdmissionAnchorsCteSql,
+  buildWorkspaceDailyVelocityLateralSql
+} from '../workspaces/workspace-velocity-sql.mjs';
 import { slugifyInterestTerm } from '../../domain/interest-slug.mjs';
 import { normalizeExternalDomain } from '../../domain/pin-intelligence.mjs';
 import { decodeHtmlEntities, toSafePrimitiveString } from '../../domain/normalizers.mjs';
@@ -71,8 +74,38 @@ function sanitizeSerpReadRow(p, { slimMetadata = false } = {}) {
 }
 
 async function queryWorkspaceAnchoredActiveSerpPins(sql, { wid, kid }) {
-  const { selectColsSql: wsVelSelectSql, joinLateralSql: wsVelLateralSql } = serpWorkspaceVelocityLateralSql(sql);
+  const anchorsCteSql = buildWorkspacePinAdmissionAnchorsCteSql(sql, {
+    wid,
+    pinIdsCteName: 'active_ksp',
+    pinIdColumn: 'pin_id',
+    anchorCteName: 'ws_pin_anchors'
+  });
+  const velLateralSql = buildWorkspaceDailyVelocityLateralSql(sql, {
+    pinIdExpr: 'ksp.pin_id',
+    umpAlias: 'ump',
+    anchorDateCol: 'resolved_anchor.anchor_date',
+    lateralAlias: 'ws_vel'
+  });
   return await sql`
+    WITH active_ksp AS (
+      SELECT
+        ksp.pin_id, ksp.keyword_id,
+        ksp.rank_position, ksp.prev_rank_position, ksp.last_known_rank,
+        ksp.guest_rank_position, ksp.prev_guest_rank_position, ksp.last_known_guest_rank,
+        ksp.guest_seen_count, ksp.guest_first_seen_at, ksp.guest_last_seen_at,
+        ksp.serp_presence, ksp.first_seen_at, ksp.crawled_at, ksp.updated_at,
+        ksp.is_displaced, ksp.vacuum_opportunity_score
+      FROM keyword_serp_positions ksp
+      WHERE ksp.workspace_id = ${wid}
+        AND ksp.keyword_id = ${kid}
+        AND ksp.is_displaced = FALSE
+        AND (ksp.rank_position >= 1 OR ksp.guest_rank_position >= 1)
+        AND NOT EXISTS (
+          SELECT 1 FROM keyword_ignored_pins kip
+          WHERE kip.workspace_id = ${wid} AND kip.keyword_id = ${kid} AND kip.pin_id = ksp.pin_id
+        )
+    ),
+    ${anchorsCteSql}
     SELECT
       ksp.pin_id, ksp.keyword_id,
       ksp.rank_position, ksp.prev_rank_position, ksp.last_known_rank,
@@ -82,22 +115,17 @@ async function queryWorkspaceAnchoredActiveSerpPins(sql, { wid, kid }) {
       ump.title, COALESCE(ump.clean_domain, '') AS domain, ump.destination_url, ump.image_url,
       ump.is_linkless, ump.is_video, ump.is_product,
       ump.save_count, ump.repin_count, ump.comment_count, ump.share_count,
-      ${wsVelSelectSql},
+      ws_vel.daily_save_velocity, ws_vel.daily_repin_velocity,
+      ws_vel.delta_saves_24h, ws_vel.delta_repins_24h, ws_vel.is_day1_blocked,
       ump.creator_username, ump.board_name, ump.dominant_color,
       COALESCE(ump.visual_annotations, '[]'::jsonb) AS visual_annotations,
       ump.created_at_pinterest, ump.creation_method,
       ump.metadata, ksp.crawled_at, ksp.updated_at, ksp.is_displaced, ksp.vacuum_opportunity_score
-    FROM keyword_serp_positions ksp
+    FROM active_ksp ksp
     JOIN universal_master_pins ump ON ump.pin_id = ksp.pin_id
-    ${wsVelLateralSql}
-    WHERE ksp.workspace_id = ${wid}
-      AND ksp.keyword_id = ${kid}
-      AND ksp.is_displaced = FALSE
-      AND (ksp.rank_position >= 1 OR ksp.guest_rank_position >= 1)
-      AND NOT EXISTS (
-        SELECT 1 FROM keyword_ignored_pins kip
-        WHERE kip.workspace_id = ${wid} AND kip.keyword_id = ${kid} AND kip.pin_id = ksp.pin_id
-      )
+    LEFT JOIN ws_pin_anchors pa ON pa.pin_id = ksp.pin_id
+    LEFT JOIN LATERAL (SELECT COALESCE(pa.anchor_date, (ksp.first_seen_at AT TIME ZONE 'UTC')::date) AS anchor_date) resolved_anchor ON TRUE
+    ${velLateralSql}
     ORDER BY COALESCE(ksp.rank_position, ksp.guest_rank_position + 1000) ASC, ksp.guest_rank_position ASC NULLS LAST;
   `;
 }

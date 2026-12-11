@@ -215,11 +215,13 @@ export function getKeywordsClientInspectorMembers() {
           return this._cachedTrajectoryVal;
         },
 
-        formatVelocitySafe(val) {
+        formatVelocitySafe(val, pin = null) {
+          if (val === null || val === undefined || (typeof val === 'string' && val.trim() === '')) {
+            return pin?.is_day1_blocked ? 'Day 1' : '—';
+          }
           if (typeof window !== 'undefined' && window.PAE && typeof window.PAE.formatVelocity === 'function') {
             return window.PAE.formatVelocity(val);
           }
-          if (val === null || val === undefined || (typeof val === 'string' && val.trim() === '')) return '—';
           const n = Number(val);
           if (!Number.isFinite(n)) return '—';
           const abs = Math.abs(n);

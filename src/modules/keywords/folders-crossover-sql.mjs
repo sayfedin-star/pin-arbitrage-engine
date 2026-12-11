@@ -1,13 +1,75 @@
 /**
  * src/modules/keywords/folders-crossover-sql.mjs
  *
- * Extracted workspace-scoped SQL leaf for Campaign Crossover Matrix (Layer L4, < 260 LOC).
- * Zero sibling imports. Enforces fail-closed `ws_anchor_date` (`LEAST(pa.pin_first_seen_at,
- * wnp.first_seen_at, ctp.added_at)`) and single-pass post-anchor `pins_daily_metrics`
- * baselines (saves + repins + distinct post-anchor days + MAX-MIN span).
+ * Extracted workspace-scoped SQL leaf for Campaign Crossover Matrix (Layer L4, < 340 LOC).
+ * Uses Wave-1 `workspace-velocity-sql.mjs` SSOT for workspace-anchored daily velocity and
+ * includes active non-discarded campaign Newborn pins directly (Inbox promotion gating retired).
  */
 
+import {
+  buildWorkspacePinAdmissionAnchorsCteSql,
+  buildWorkspaceDailyVelocityLateralSql
+} from '../workspaces/workspace-velocity-sql.mjs';
+import { buildNewbornRunProvenanceExistsSql } from '../newborn/inbox-sql-helpers.mjs';
+
+function buildCampaignNewbornMatchCteSql(sql, fid, wid) {
+  const provSql = buildNewbornRunProvenanceExistsSql(sql, wid, {
+    lowerKeywordSql: sql`LOWER(BTRIM(tk.keyword))`,
+    keywordIdSql: sql`kfi.keyword_id`,
+    useRunAliases: false
+  });
+  return sql`
+    campaign_newborn_pins AS (
+      SELECT DISTINCT ON (wnp.pin_id)
+        wnp.pin_id,
+        COALESCE(
+          NULLIF(TRIM(wnp.seed_query), ''),
+          NULLIF(TRIM(wnp.metadata->>'root_seed_query'), ''),
+          NULLIF(TRIM(wnp.crossover_blueprint->>'primary_keyword'), '')
+        ) AS seed_query,
+        wnp.first_seen_at
+      FROM workspace_newborn_pins wnp
+      WHERE wnp.workspace_id = ${wid}
+        AND wnp.stage <> 'discarded'
+        AND (
+          wnp.folder_id = ${fid}
+          OR (
+            wnp.folder_id IS NULL
+            AND EXISTS (
+              SELECT 1
+              FROM keyword_folder_items kfi
+              JOIN tracked_keywords tk ON tk.id = kfi.keyword_id
+              WHERE kfi.folder_id = ${fid}
+                AND kfi.workspace_id = ${wid}
+                AND (
+                  (wnp.source_keyword_id IS NOT NULL AND wnp.source_keyword_id = kfi.keyword_id)
+                  OR (wnp.seed_query IS NOT NULL AND LOWER(BTRIM(wnp.seed_query)) = LOWER(BTRIM(tk.keyword)))
+                  OR (wnp.metadata ? 'root_seed_query' AND LOWER(BTRIM(COALESCE(wnp.metadata->>'root_seed_query', ''))) = LOWER(BTRIM(tk.keyword)))
+                  OR ${provSql}
+                )
+            )
+          )
+        )
+      ORDER BY wnp.pin_id, wnp.first_seen_at ASC NULLS LAST
+    )
+  `;
+}
+
 export async function queryAggregatedFolderPins(sql, fid, wid) {
+  const newbornCteSql = buildCampaignNewbornMatchCteSql(sql, fid, wid);
+  const anchorsCteSql = buildWorkspacePinAdmissionAnchorsCteSql(sql, {
+    wid,
+    pinIdsCteName: 'combined_pins',
+    pinIdColumn: 'pin_id',
+    anchorCteName: 'ws_pin_anchors'
+  });
+  const velLateralSql = buildWorkspaceDailyVelocityLateralSql(sql, {
+    pinIdExpr: 'cp.pin_id',
+    umpAlias: 'ump',
+    anchorDateCol: 'resolved_anchor.anchor_date',
+    lateralAlias: 'ws_vel'
+  });
+
   return await sql`
     WITH folder_positions AS (
       SELECT
@@ -65,15 +127,14 @@ export async function queryAggregatedFolderPins(sql, fid, wid) {
       FROM folder_positions fp
       GROUP BY fp.pin_id
     ),
-    tracked_agg AS (
+    ${newbornCteSql},
+    raw_tracked AS (
       SELECT
         ctp.pin_id,
-        ARRAY_AGG(DISTINCT ctp.source_type ORDER BY ctp.source_type) AS tracked_sources,
-        BOOL_OR(ctp.source_type = 'newborn') AS is_newborn_tracked,
-        MAX(COALESCE(NULLIF(TRIM(ctp.seed_query), ''), NULLIF(TRIM(wnp.seed_query), ''))) FILTER (WHERE ctp.source_type = 'newborn') AS newborn_seed_query,
-        NULL::text AS creator_source_ref,
-        MAX(NULLIF(TRIM(ctp.source_ref), '')) FILTER (WHERE ctp.source_type = 'related') AS related_source_ref,
-        MIN(LEAST(ctp.added_at, wnp.first_seen_at)) AS tracked_added_at
+        ctp.source_type,
+        COALESCE(NULLIF(TRIM(ctp.seed_query), ''), NULLIF(TRIM(wnp.seed_query), '')) AS seed_query,
+        NULLIF(TRIM(ctp.source_ref), '') AS source_ref,
+        LEAST(ctp.added_at, COALESCE(wnp.first_seen_at, ctp.added_at)) AS tracked_added_at
       FROM campaign_tracked_pins ctp
       LEFT JOIN workspace_newborn_pins wnp
         ON wnp.pin_id = ctp.pin_id
@@ -81,7 +142,26 @@ export async function queryAggregatedFolderPins(sql, fid, wid) {
       WHERE ctp.folder_id = ${fid}
         AND ctp.workspace_id = ${wid}
         AND ctp.is_active = TRUE
-      GROUP BY ctp.pin_id
+      UNION ALL
+      SELECT
+        cnp.pin_id,
+        'newborn'::text AS source_type,
+        cnp.seed_query,
+        NULL::text AS source_ref,
+        cnp.first_seen_at AS tracked_added_at
+      FROM campaign_newborn_pins cnp
+    ),
+    tracked_agg AS (
+      SELECT
+        rt.pin_id,
+        ARRAY_AGG(DISTINCT rt.source_type ORDER BY rt.source_type) AS tracked_sources,
+        BOOL_OR(rt.source_type = 'newborn') AS is_newborn_tracked,
+        MAX(rt.seed_query) FILTER (WHERE rt.source_type = 'newborn') AS newborn_seed_query,
+        NULL::text AS creator_source_ref,
+        MAX(rt.source_ref) FILTER (WHERE rt.source_type = 'related') AS related_source_ref,
+        MIN(rt.tracked_added_at) AS tracked_added_at
+      FROM raw_tracked rt
+      GROUP BY rt.pin_id
     ),
     combined_pins AS (
       SELECT
@@ -102,9 +182,11 @@ export async function queryAggregatedFolderPins(sql, fid, wid) {
         ta.related_source_ref
       FROM pin_agg pa
       FULL OUTER JOIN tracked_agg ta ON ta.pin_id = pa.pin_id
-    )
+    ),
+    ${anchorsCteSql}
     SELECT
-      cp.pin_id, cp.has_active_rank, cp.has_vault_rank, cp.pin_first_seen_at, cp.ws_anchor_date,
+      cp.pin_id, cp.has_active_rank, cp.has_vault_rank, cp.pin_first_seen_at,
+      COALESCE(pa.anchor_date, cp.ws_anchor_date) AS ws_anchor_date,
       cp.folder_added_at, cp.crawled_at, cp.snapshot_date, cp.rankings,
       cp.is_tracked_pin, cp.tracked_sources, cp.is_newborn_tracked,
       cp.newborn_seed_query, cp.creator_source_ref, cp.related_source_ref,
@@ -113,7 +195,9 @@ export async function queryAggregatedFolderPins(sql, fid, wid) {
       COALESCE(ump.visual_annotations, '[]'::jsonb) AS visual_annotations,
       ump.creation_method, ump.save_count, ump.repin_count, ump.comment_count,
       ump.first_discovered_at, ump.is_video, ump.is_carousel, ump.is_product, ump.is_linkless,
-      ump.daily_save_velocity, ump.daily_repin_velocity, ump.delta_saves_24h, ump.delta_repins_24h,
+      ws_vel.daily_save_velocity, ws_vel.daily_repin_velocity,
+      ws_vel.delta_saves_24h, ws_vel.delta_repins_24h,
+      ws_vel.is_day1_blocked,
       ump.gains_5d, ump.gains_7d, ump.gains_10d, ump.gains_15d,
       ump.created_at_pinterest,
       (ump.metadata->>'aspect_ratio') AS aspect_ratio,
@@ -121,7 +205,11 @@ export async function queryAggregatedFolderPins(sql, fid, wid) {
       (ump.metadata->>'seo_title') AS seo_title
     FROM combined_pins cp
     JOIN universal_master_pins ump ON ump.pin_id = cp.pin_id
-    ORDER BY ump.daily_save_velocity DESC NULLS LAST, ump.save_count DESC NULLS LAST;
+    LEFT JOIN ws_pin_anchors pa ON pa.pin_id = cp.pin_id
+    LEFT JOIN LATERAL (SELECT COALESCE(pa.anchor_date, cp.ws_anchor_date) AS anchor_date) resolved_anchor ON TRUE
+    ${velLateralSql}
+    WHERE COALESCE(ump.is_repin, FALSE) = FALSE
+    ORDER BY ws_vel.daily_save_velocity DESC NULLS LAST, ump.save_count DESC NULLS LAST;
   `;
 }
 
@@ -195,6 +283,29 @@ export async function queryAnchoredPinWindowMetrics(sql, fid, wid) {
         WHERE ctp.folder_id = ${fid}
           AND ctp.workspace_id = ${wid}
           AND ctp.is_active = TRUE
+        UNION ALL
+        SELECT wnp2.pin_id, wnp2.first_seen_at AS anchor_ts
+        FROM workspace_newborn_pins wnp2
+        WHERE wnp2.workspace_id = ${wid}
+          AND wnp2.stage <> 'discarded'
+          AND (
+            wnp2.folder_id = ${fid}
+            OR (
+              wnp2.folder_id IS NULL
+              AND (
+                (wnp2.source_keyword_id IS NOT NULL AND EXISTS (
+                  SELECT 1 FROM keyword_folder_items kfi_n
+                  WHERE kfi_n.folder_id = ${fid} AND kfi_n.workspace_id = ${wid} AND kfi_n.keyword_id = wnp2.source_keyword_id
+                ))
+                OR (wnp2.seed_query IS NOT NULL AND EXISTS (
+                  SELECT 1 FROM keyword_folder_items kfi_q
+                  JOIN tracked_keywords tk_q ON tk_q.id = kfi_q.keyword_id
+                  WHERE kfi_q.folder_id = ${fid} AND kfi_q.workspace_id = ${wid}
+                    AND LOWER(BTRIM(tk_q.keyword)) = LOWER(BTRIM(wnp2.seed_query))
+                ))
+              )
+            )
+          )
       ) raw_fp
       GROUP BY pin_id
     ),

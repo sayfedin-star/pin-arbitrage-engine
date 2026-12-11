@@ -4,7 +4,7 @@
  * Returns pure client-side JS (no <script> wrapper) exposing global `keywordStudio()`
  * and `window.keywordStudio`, decomposed across < 445 LOC sibling mixin modules.
  */
-import { getVisualAnnotationsMatrixClientMembers } from '../shared/visual-annotations-matrix-client.mjs';
+import { getTaxonomyStudioClientMembers } from '../shared/taxonomy-studio-client.mjs';
 import { getKeywordsClientStateMembers } from './keywords-client-state.mjs';
 import { getKeywordsClientDashboardMembers } from './keywords-client-dashboard.mjs';
 import { getKeywordsClientBulkMembers } from './keywords-client-bulk.mjs';
@@ -14,8 +14,6 @@ import { getKeywordsClientIntelMembers } from './keywords-client-intel.mjs';
 import { getKeywordsClientInspectorMembers } from './keywords-client-inspector.mjs';
 import { getKeywordsClientStudioV6Members } from './keywords-client-studio-v6.mjs';
 import { getKeywordsClientNewbornMembers } from './keywords-client-newborn.mjs';
-import { getKeywordsClientTaxonomyMembers } from './keywords-client-taxonomy.mjs';
-import { getKeywordsClientMatrixAdapterMembers } from './keywords-client-matrix-adapter.mjs';
 import { getKeywordsClientUiHelpersMembers } from './keywords-client-ui-helpers.mjs';
 
 export function getKeywordsClientAppScript() {
@@ -39,11 +37,7 @@ ${getKeywordsClientStudioV6Members()},
 
 ${getKeywordsClientNewbornMembers()},
 
-${getKeywordsClientTaxonomyMembers()},
-
-${getKeywordsClientMatrixAdapterMembers()},
-
-${getVisualAnnotationsMatrixClientMembers({ defaultTab: 'pairs', defaultSort: 'velocity' })},
+${getTaxonomyStudioClientMembers({ context: 'keyword' })},
 
 ${getKeywordsClientUiHelpersMembers()}
       };

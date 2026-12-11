@@ -212,7 +212,7 @@ export function buildNormalizedCatalogPins({
         aspect_ratio: row.aspect_ratio || meta.aspect_ratio || '2:3',
         creation_method: row.creation_method || meta.creation_method || null,
         repin_count: rowRepins, comment_count: safeNum(row.comment_count),
-        daily_save_velocity: vel, effective_velocity: vel,
+        daily_save_velocity: vel, effective_velocity: vel, is_day1_blocked: Boolean(row.is_day1_blocked),
         velocity_source: (vel != null && vel > 0) ? 'saves' : ((rowDeltaRepins24h != null && rowDeltaRepins24h > 0) ? 'repins' : 'saves'),
         creator_username: row.creator_username || pinner.username || '',
         creator_name: decodeHtmlEntities(pinner.full_name || row.creator_username || ''),
@@ -334,6 +334,14 @@ export function buildNormalizedCatalogPins({
   for (const p of allPins) {
     p.has_active_rank = p.rankings.some((r) => !r.is_displaced);
     p.has_vault_rank = p.rankings.some((r) => r.is_displaced);
+    const provenanceSources = [];
+    if (p.has_active_rank) provenanceSources.push('organic_serp');
+    if (p.has_vault_rank) provenanceSources.push('vault');
+    if (p.is_newborn_tracked || (p.tracked_sources || []).includes('newborn')) provenanceSources.push('newborn');
+    if ((p.tracked_sources || []).includes('related')) provenanceSources.push('related');
+    if ((p.tracked_sources || []).includes('search') || (p.tracked_sources || []).includes('manual')) provenanceSources.push('manual');
+    p.provenance_sources = provenanceSources;
+    p.can_remove_tracked = Boolean(!p.has_active_rank && (p.is_tracked_pin || p.is_newborn_tracked || (p.tracked_sources && p.tracked_sources.length > 0)));
     p.overlap_count = p.rankings.length;
     p.overlap_percentage = totalKeywords > 0 ? Math.round((p.overlap_count / safeTotalKeywords) * 100) : 0;
     p.is_super_pin = p.overlap_count >= minSuperOverlap && p.overlap_count >= 1 && p.rankings.every((r) => r.is_displaced || (Number.isFinite(r.rank_position) && r.rank_position >= 1));

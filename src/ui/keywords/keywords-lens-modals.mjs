@@ -73,7 +73,7 @@ export function getKeywordsLensAndFolderModalsHtml() {
             <i data-lucide="git-branch" class="w-3.5 h-3.5" :class="isLaunchingRelatedGraph ? 'animate-spin' : ''" aria-hidden="true"></i>
             <span x-text="isLaunchingRelatedGraph ? 'Launching...' : (relatedGraphLaunchStatus === 'queued' ? 'Related Graph Queued' : 'Launch Related Pins Graph')">Launch Related Pins Graph</span>
           </button>
-          <template x-if="visualLensPin?.pin_id"><a :href="getPinDossierUrl(visualLensPin)" class="text-[11px] kw-n kw-m hover:underline">Open /pin/<span x-text="visualLensPin.pin_id"></span></a></template>
+          <template x-if="visualLensPin?.pin_id"><a :href="getPinDossierUrl(visualLensPin)" class="text-[11px] kw-n kw-m hover:underline">Pin Dossier #<span x-text="visualLensPin.pin_id"></span></a></template>
         </div>
         <button type="button" @click="closeVisualLens()" class="px-4 py-2 rounded-xl text-xs font-semibold kw-btn kw-rf">Close</button>
       </div>

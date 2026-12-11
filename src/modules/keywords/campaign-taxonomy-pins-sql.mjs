@@ -1,8 +1,9 @@
 /**
  * src/modules/keywords/campaign-taxonomy-pins-sql.mjs
  *
- * Set-Deduplicated Campaign Taxonomy Tag & Branch Matching Pins SQL Engine + Wire Formatter (`< 130 LOC`).
- * Supports tag-list inspection (`all`/`any`/`modifier`), true uncapped `COUNT(*) OVER()` total counts,
+ * Set-Deduplicated Campaign Taxonomy Tag, Branch & Zero-Annotation Pins SQL Engine + Wire Formatter (`< 160 LOC`).
+ * Supports `all | any | modifier | zero_annotations`, `include_related` scope gating,
+ * Wave-1 workspace-anchored daily velocity (`Day-1 NULL` guard), true uncapped `COUNT(*) OVER()`,
  * `velocity | saves | age` sorting, and `LIMIT / OFFSET` pagination (excluding third-party repins).
  */
 
@@ -15,13 +16,14 @@ import { sanitizeVisualAnnotationsWire } from './displaced-and-tombstones.mjs';
 import {
   buildSurfacePinsUnionSql,
   buildCandidateGraphFallbackLateralSql,
-  buildAnchoredVelocityLateralSql,
+  buildTaxonomyVelocityCteSql,
+  buildTaxonomyVelocityJoinSql,
   buildEffectiveVelocityExprSql
 } from './campaign-taxonomy-sql.mjs';
 import { resolveTaxonomyPinProvenance, sanitizeFallbackDomain } from './campaign-taxonomy-helpers.mjs';
 
 export async function queryCampaignTaxonomyMatchingPins(sql, {
-  fid, wid, surface = 'all', tags = [], mode = 'all', page = 1, limit = 48, sort = 'velocity'
+  fid, wid, surface = 'all', includeRelated = true, tags = [], mode = 'all', page = 1, limit = 48, sort = 'velocity'
 }) {
   const safeLimit = Math.max(1, Math.min(100, Number.parseInt(limit, 10) || 48));
   const safePage = Math.max(1, Number.parseInt(page, 10) || 1);
@@ -32,29 +34,32 @@ export async function queryCampaignTaxonomyMatchingPins(sql, {
   const rawList = Array.isArray(tags) ? tags : [];
   const cleanSlugs = Array.from(new Set(rawList.map((t) => slugifyInterestTerm(t)).filter(Boolean)));
   const normMode = String(mode || 'all').trim().toLowerCase();
-  const unionSql = buildSurfacePinsUnionSql(sql, { fid, wid, surface });
+  const unionSql = buildSurfacePinsUnionSql(sql, { fid, wid, surface, includeRelated });
   const cgnFbSql = buildCandidateGraphFallbackLateralSql(sql, wid);
-  const velLatSql = buildAnchoredVelocityLateralSql(sql);
+  const velCteSql = buildTaxonomyVelocityCteSql(sql, wid);
+  const velJoinSql = buildTaxonomyVelocityJoinSql(sql);
   const velExprSql = buildEffectiveVelocityExprSql(sql);
   const tagSlugSql = interestSlugPgExprSql(sql, 't.raw_tag');
   const titleSlugSql = interestSlugPgExprSql(sql, 'COALESCE(ump.title, cgn_fb.title)');
 
-  const tagFilterSql = cleanSlugs.length === 0
-    ? sql`TRUE`
-    : (normMode === 'modifier'
-      ? sql`(
-          EXISTS (SELECT 1 FROM UNNEST(${cleanSlugs}::text[]) AS mod_s(slug) WHERE POSITION('-' || mod_s.slug || '-' IN '-' || ${titleSlugSql} || '-') > 0)
-          OR EXISTS (
-            SELECT 1 FROM UNNEST(public.pae_extract_annotation_tags(COALESCE(ump.visual_annotations, '[]'::jsonb))) AS t(raw_tag)
-            CROSS JOIN UNNEST(${cleanSlugs}::text[]) AS mod_s(slug)
-            WHERE POSITION('-' || mod_s.slug || '-' IN '-' || ${tagSlugSql} || '-') > 0
-          )
-        )`
-      : (normMode === 'any'
-        ? sql`EXISTS (SELECT 1 FROM UNNEST(public.pae_extract_annotation_tags(COALESCE(ump.visual_annotations, '[]'::jsonb))) AS t(raw_tag) WHERE ${tagSlugSql} = ANY(${cleanSlugs}::text[]))`
-        : sql`(SELECT COUNT(DISTINCT m.slug) FROM (
-                SELECT ${tagSlugSql} AS slug FROM UNNEST(public.pae_extract_annotation_tags(COALESCE(ump.visual_annotations, '[]'::jsonb))) AS t(raw_tag)
-              ) m WHERE m.slug = ANY(${cleanSlugs}::text[])) = ${cleanSlugs.length}`));
+  const tagFilterSql = normMode === 'zero_annotations'
+    ? sql`CARDINALITY(public.pae_extract_annotation_tags(COALESCE(ump.visual_annotations, '[]'::jsonb))) = 0`
+    : (cleanSlugs.length === 0
+      ? sql`TRUE`
+      : (normMode === 'modifier'
+        ? sql`(
+            EXISTS (SELECT 1 FROM UNNEST(${cleanSlugs}::text[]) AS mod_s(slug) WHERE POSITION('-' || mod_s.slug || '-' IN '-' || ${titleSlugSql} || '-') > 0)
+            OR EXISTS (
+              SELECT 1 FROM UNNEST(public.pae_extract_annotation_tags(COALESCE(ump.visual_annotations, '[]'::jsonb))) AS t(raw_tag)
+              CROSS JOIN UNNEST(${cleanSlugs}::text[]) AS mod_s(slug)
+              WHERE POSITION('-' || mod_s.slug || '-' IN '-' || ${tagSlugSql} || '-') > 0
+            )
+          )`
+        : (normMode === 'any'
+          ? sql`EXISTS (SELECT 1 FROM UNNEST(public.pae_extract_annotation_tags(COALESCE(ump.visual_annotations, '[]'::jsonb))) AS t(raw_tag) WHERE ${tagSlugSql} = ANY(${cleanSlugs}::text[]))`
+          : sql`(SELECT COUNT(DISTINCT m.slug) FROM (
+                  SELECT ${tagSlugSql} AS slug FROM UNNEST(public.pae_extract_annotation_tags(COALESCE(ump.visual_annotations, '[]'::jsonb))) AS t(raw_tag)
+                ) m WHERE m.slug = ANY(${cleanSlugs}::text[])) = ${cleanSlugs.length}`)));
 
   const orderBySql = cleanSort === 'saves'
     ? sql`COALESCE(ump.save_count, cgn_fb.saves) DESC NULLS LAST, daily_save_velocity DESC NULLS LAST, sp.pin_id ASC`
@@ -71,7 +76,8 @@ export async function queryCampaignTaxonomyMatchingPins(sql, {
              MIN(ru.displaced_rank) AS displaced_rank,
              ARRAY_AGG(DISTINCT ru.surface_name ORDER BY ru.surface_name) AS surfaces
       FROM raw_union ru GROUP BY ru.pin_id
-    )
+    ),
+    ${velCteSql}
     SELECT sp.pin_id, sp.best_rank AS rank_position, sp.guest_rank_position, sp.displaced_rank, sp.surfaces,
            COALESCE(ump.title, cgn_fb.title) AS title, COALESCE(ump.image_url, cgn_fb.image_url) AS image_url,
            COALESCE(ump.clean_domain, cgn_fb.domain, '') AS domain,
@@ -83,12 +89,14 @@ export async function queryCampaignTaxonomyMatchingPins(sql, {
            COALESCE(ump.is_video, cgn_fb.is_video, FALSE) AS is_video,
            COALESCE(ump.is_product, cgn_fb.is_product, FALSE) AS is_product,
            ump.creation_method,
-           ${velExprSql} AS daily_save_velocity, COALESCE(ump.visual_annotations, '[]'::jsonb) AS visual_annotations,
+           ${velExprSql} AS daily_save_velocity,
+           COALESCE(ws_vel.is_day1_blocked, FALSE) AS is_day1_blocked,
+           COALESCE(ump.visual_annotations, '[]'::jsonb) AS visual_annotations,
            COUNT(*) OVER()::int AS total_matching
     FROM scoped_pins sp
     LEFT JOIN universal_master_pins ump ON ump.pin_id = sp.pin_id
     ${cgnFbSql}
-    ${velLatSql}
+    ${velJoinSql}
     WHERE COALESCE(ump.is_repin, FALSE) = FALSE
       AND ${tagFilterSql}
     ORDER BY ${orderBySql}
@@ -126,6 +134,7 @@ export function formatCampaignTaxonomyPinRow(r, { fid, matchSlugSet, mode = 'all
     save_count: toNullableNumber(r.save_count),
     repin_count: toNullableNumber(r.repin_count),
     daily_save_velocity: toNullableNumber(r.daily_save_velocity),
+    is_day1_blocked: Boolean(r.is_day1_blocked),
     created_at_pinterest: r.created_at_pinterest || null,
     creator_username: toSafePrimitiveString(r.creator_username || '').trim() || null,
     is_video: Boolean(r.is_video),

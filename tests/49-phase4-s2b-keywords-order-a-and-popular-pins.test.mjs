@@ -38,8 +38,8 @@ describe('49A. Keyword Studio 3-Tab Order A SSR Structure, Legacy Deep-Links & S
   it('enforces 3-tab structure, locked 5-row Order A DOM sequence, < 250 KiB budget, and removes retired blocks', () => {
     const rootHtml = getKeywordsPageHtml();
     const folderHtml = getKeywordsPageHtml('easy-lunch-ideas', '', '2');
-    assert.ok(Buffer.byteLength(rootHtml, 'utf8') < 250 * 1024);
-    assert.ok(Buffer.byteLength(folderHtml, 'utf8') < 250 * 1024);
+    assert.ok(Buffer.byteLength(rootHtml, 'utf8') < 245 * 1024);
+    assert.ok(Buffer.byteLength(folderHtml, 'utf8') < 245 * 1024);
 
     for (const html of [rootHtml, folderHtml]) {
       assert.ok(html.includes('SERP &amp; Newborn Matrix') && html.includes('Promoted Ads') && html.includes('Taxonomy &amp; Trend Intelligence'));
@@ -48,20 +48,21 @@ describe('49A. Keyword Studio 3-Tab Order A SSR Structure, Legacy Deep-Links & S
       assert.equal(html.includes('Co-Occurring Visual Power Pairs'), false, 'Retired separate Power Pairs wall must be deleted');
       assert.equal(html.includes("setSerpScope('breakout')") || html.includes("setSerpScope('velocity')"), false, 'Breakouts & High Velocity scopes must be deleted');
       assert.equal(html.includes('dominant_colors'), false, 'Zero dominant_colors in Keyword Studio');
-
+      assert.equal(html.includes('growthPaceFilter'), false, 'Redundant PACE (24h / All) sub-toggle must be deleted');
+      assert.equal(html.includes('copyPinBlueprint'), false, 'Blueprint action must be deleted');
       assert.equal(html.includes('Category Tree Frequency'), false, '4-col Category Tree Frequency sidebar must be deleted');
       assert.equal(html.includes('Top Niches') || html.includes('kwTaxTreeMode'), false, 'Hierarchy | Top Niches toggle must be deleted');
-      assert.ok(html.includes('kw-bento-12') && html.includes('Category hierarchy breadcrumb') && html.includes('Horizontal sub-niche capsule rail'), 'Row 2 must render full-width 12-col horizontal capsule rail');
+      assert.ok(html.includes('id="keyword-taxonomy-studio"') && html.includes('Include Related Pins in Scope'), 'Tab 3 must render unified Master-Detail Taxonomy Studio');
+      assert.ok(html.includes('Switch Keyword') && html.includes('extractSelectedPinsRelated()'), 'Must render Switch Keyword selector and bulk Extract Related Pins toolbar');
 
-      // Strictly locked 5-Row Order A vertical sequence inside Tab 3
+      // Unified Order A vertical sequence inside Tab 3
       const idxR1 = html.indexOf('52-Week Interest Over Time');
       const idxR1Aud = html.indexOf('Audience Age &amp; Gender');
-      const idxR2Exp = html.indexOf('Annotation &amp; Taxonomy Explorer');
-      const idxR3Mat = html.indexOf('id="keyword-taxonomy-visual-matrix"');
-      const idxR4Pop = html.indexOf('Official 9-Pin Popular Pins');
-      const idxR5Fresh = html.indexOf('Page-1 Freshness &amp; Saves Benchmarks');
-      const idxR5Dom = html.indexOf('Domain &amp; Creator Dominance');
-      assert.ok(idxR1 > 0 && idxR1 < idxR1Aud && idxR1Aud < idxR2Exp && idxR2Exp < idxR3Mat && idxR3Mat < idxR4Pop && idxR4Pop < idxR5Fresh && idxR5Fresh < idxR5Dom, 'Tab 3 must render in exact Order A (Row 1 -> Row 2 -> Row 3 -> Row 4 -> Row 5)');
+      const idxStudio = html.indexOf('id="keyword-taxonomy-studio"');
+      const idxPop = html.indexOf('Official 9-Pin Popular Pins');
+      const idxFresh = html.indexOf('Page-1 Freshness &amp; Saves Benchmarks');
+      const idxDom = html.indexOf('Domain &amp; Creator Dominance');
+      assert.ok(idxR1 > 0 && idxR1 < idxR1Aud && idxR1Aud < idxStudio && idxStudio < idxPop && idxPop < idxFresh && idxFresh < idxDom, 'Tab 3 must render in unified Master-Detail sequence');
     }
 
     const rig = createKwRig();
@@ -172,88 +173,88 @@ describe('49A. Keyword Studio 3-Tab Order A SSR Structure, Legacy Deep-Links & S
   });
 });
 
-describe('49B. Unified 5-Source Taxonomy Explorer, Shared Visual Matrix & Order A Bulk Actions', () => {
-  it('merges all 5 sources with full_name Guided Pivots, bidirectional tree filter, 24h velocity matrix sort (0 Colors) & bulk actions', async () => {
+describe('49B. Unified Master-Detail Keyword Taxonomy Studio, Bulk Related Extraction & Popular Pins', () => {
+  it('loads unified 6-surface Master-Detail studio, honors include_related toggle, runs Track/Campaign/Sync & bulk Related Pins dispatch', async () => {
     const reqs = [];
     const rig = createKwRig({
       fetchImpl: async (url, opts = {}) => {
         const u = String(url);
         const body = opts.body ? JSON.parse(opts.body) : null;
         reqs.push({ url: u, method: String(opts.method || 'GET').toUpperCase(), body });
+        if (u.startsWith('/api/keywords/55/taxonomy/pins')) {
+          return okJson({ success: true, total: 2, pins: [{ pin_id: '501', title: 'High Protein Lunch Bowl', save_count: 900, daily_save_velocity: 40, surface_badge: '#1' }] });
+        }
+        if (u.startsWith('/api/keywords/55/taxonomy?')) {
+          const incRel = !u.includes('include_related=false');
+          return okJson({
+            success: true, keyword_id: 55, surface: 'all', include_related: incRel,
+            surface_counts: { all: incRel ? 15 : 10, organic_serp: 8, newborn: 2, related: incRel ? 5 : 0, creators: 0, promoted_ads: 0 },
+            telemetry: { total_pins: incRel ? 15 : 10, total_unique_slugs: 3, mapped_count: 2, due_count: 1, coverage_pct: 67, zero_annotation_pins_count: 1, execution_mode: 'fleet', interactive_sync_limit: 5000 },
+            category_capsules: [
+              { path: 'Food', name: 'Food', kind: 'branch', term_count: 2, mapped_count: 2, coverage_pct: 100, pin_count: 3, share_pct: 100, velocity_sum: 65 },
+              { path: '__unmapped_emerging__', name: 'Unmapped & Emerging', kind: 'unmapped', term_count: 1, mapped_count: 0, coverage_pct: 0, pin_count: 1, share_pct: 33 }
+            ],
+            tabs: {
+              hierarchy_tree: { roots: [{ path: 'Food', name: 'Food', depth: 0, term_count: 2, mapped_count: 2, coverage_pct: 100, pin_count: 3, share_pct: 100, velocity_sum: 65, children: [{ path: 'Food > Lunch', name: 'Lunch', depth: 1, term_count: 2, mapped_count: 2, coverage_pct: 100, pin_count: 3, share_pct: 100 }] }], standalone: null },
+              top_interests: [{ slug: 'bento-box', label: 'Bento Box', search_volume: 310000, pin_count: 2, share_pct: 67, daily_save_velocity: 65, branch: 'Food > Lunch', freshness: 'fresh' }],
+              arbitrage_gaps: [{ slug: 'easy-lunch-ideas-for-work', label: 'Easy Lunch Ideas For Work', search_volume: 145000, pin_count: 1, opportunity_score: 88, gap_reason: 'Untracked · Low Saturation', branch: 'Food > Lunch' }],
+              cross_surface_matrix: { rows: [{ slug: 'bento-box', label: 'Bento Box', surfaces: { organic_serp: 2, newborn: 1, related: incRel ? 2 : 0, creators: 0, promoted_ads: 0 }, surface_count: incRel ? 3 : 2, pin_count: 2, daily_save_velocity: 65 }], pairs: [{ key: 'pair:bento-box||meal-prep', label: 'Bento Box + Meal Prep', slugs: ['bento-box', 'meal-prep'], pin_count: 2, daily_save_velocity: 65 }] },
+              unmapped_emerging: { zero_annotation_pins_count: 1, unmapped_count: 1, pending_count: 0, terms: [{ slug: 'pasta-salad', label: 'Pasta Salad', pin_count: 1, daily_save_velocity: 5, taxonomy_status: 'unmapped' }] }
+            }
+          });
+        }
         if (u === '/api/keywords/55/taxonomy/sync') return okJson({ success: true, queued: true, execution_mode: 'fleet' }, 202);
-        return okJson({ success: true, keywords: [], folders: [{ id: 9, name: 'Lunch Ops' }] });
+        if (u === '/api/keywords/55/related-pins/crawl' || u === '/api/folders/9/pin-graph-seeds') return okJson({ success: true, queued_count: 2, skipped_recent_count: 0, mode: 'fleet' }, 202);
+        return okJson({ success: true, keywords: [{ id: 55, keyword: 'easy lunch ideas', slug: 'easy-lunch-ideas' }, { id: 56, keyword: 'high protein dinner', slug: 'high-protein-dinner' }], folders: [{ id: 9, name: 'Lunch Ops' }] });
       }
     });
     const kw = rig.appInstance;
     kw.activeFolderId = 9;
     kw.selectedKeyword = { id: 55, keyword: 'easy lunch ideas' };
-    kw.selectedKeywordDetails = {
-      keyword: { id: 55, keyword: 'easy lunch ideas', search_volume: 429912 },
-      current_pins: [
-        { pin_id: '501', rank_position: 1, title: 'High Protein Lunch Bowl', save_count: 900, daily_save_velocity: 40, visual_annotations: ['Bento Box', 'Meal Prep'] },
-        { pin_id: '502', rank_position: 2, title: 'Quick Protein Bento Box', save_count: 600, daily_save_velocity: 25, visual_annotations: ['Bento Box', 'Meal Prep'] },
-        { pin_id: '503', rank_position: 3, title: 'Budget Pasta Lunch', save_count: 400, daily_save_velocity: 5, visual_annotations: ['Pasta Salad', 'Meal Prep'] }
-      ],
-      expansions: [{ expanded_term: 'easy work lunch ideas', search_volume: 88000, category_tree: 'Food > Lunch > Work Lunch' }],
-      taxonomy_explorer: {
-        last_updated_at: '2026-12-09T04:00:00Z',
-        dictionary_entries: {
-          'bento-box': { slug: 'bento-box', search_volume: 310000, taxonomy_status: 'mapped', category_tree: 'Food > Lunch > Bento Box' },
-          'meal-prep': { slug: 'meal-prep', search_volume: 540000, taxonomy_status: 'mapped', category_tree: 'Food > Lunch > Meal Prep' },
-          'pasta-salad': { slug: 'pasta-salad', search_volume: null, taxonomy_status: 'unmapped', category_tree: '' }
-        }
-      },
-      visual_intelligence: { top_annotations: [], power_pairs: [], power_triplets: [] }
-    };
-    kw.trendsData = {
-      term: 'easy lunch ideas',
-      exact_volume: 429912,
-      category_tree: ['Food', 'Lunch'],
-      related_interests: [{ name: 'Healthy School Lunch', search_volume: 92000, category_tree: 'Food > Lunch > School' }],
-      ideas_pivots: [{ short_label: 'Work', label: 'Work', full_name: 'Easy Lunch Ideas For Work', search_volume: 145000, category_tree: 'Food > Lunch > Work Lunch' }],
-      collage_images: Array.from({ length: 11 }, (_, i) => `https://i.pinimg.com/236x/aa/bb/cc/img${i}.jpg`)
-    };
-    kw._recomputePinScopes();
-    kw.syncSharedMatrixSelection();
+    kw.keywords = [
+      { id: 55, keyword: 'easy lunch ideas', slug: 'easy-lunch-ideas' },
+      { id: 56, keyword: 'high protein dinner', slug: 'high-protein-dinner' }
+    ];
+    kw.trendsData = { term: 'easy lunch ideas', collage_images: Array.from({ length: 11 }, (_, i) => `https://i.pinimg.com/236x/aa/bb/cc/img${i}.jpg`) };
 
-    // 1. Unified 5-source Explorer preserves full_name Guided Pivots (NEVER truncated 'Work')
-    const labels = kw.kwTaxExplorerRows.map((r) => r.label);
-    assert.ok(labels.includes('easy lunch ideas'), 'Source 1: Seed');
-    assert.ok(labels.includes('Healthy School Lunch'), 'Source 2: Related Interest');
-    assert.ok(labels.includes('Easy Lunch Ideas For Work'), 'Source 3: Full-name Guided Pivot');
-    assert.equal(labels.includes('Work'), false, 'Must NEVER render truncated short_label suffix');
-    assert.ok(labels.includes('easy work lunch ideas'), 'Source 4: Expansion');
-    assert.ok(labels.includes('Bento Box'), 'Source 5: SERP Annotation');
+    await kw.fetchKeywordTaxonomy('all');
+    assert.deepEqual([kw.taxStudioSurfaceCounts.all, kw.taxStudioCapsules.length, kw.taxStudioTopInterests.length, kw.taxStudioArbitrageGaps.length, kw.taxStudioZeroAnnotationCount], [15, 2, 1, 1, 1]);
 
-    // 2. Category Tree Frequency Counter & bidirectional tree sync with Shared Visual Matrix
-    assert.ok(kw.kwTaxCategoryTrees.length >= 2);
-    kw.setKeywordTreeFilter('Food > Lunch > Bento Box');
-    assert.equal(kw.sharedMatrixTreeFilter, 'Food > Lunch > Bento Box');
-    assert.equal(kw.kwTaxFilteredRows.every((r) => r.category_tree.includes('Bento Box')), true);
-    kw.setKeywordTreeFilter('Food > Lunch > Bento Box'); // toggle off
-    assert.equal(kw.sharedMatrixTreeFilter, '');
+    // Toggle Include Related Pins in Scope OFF end-to-end
+    await kw.taxStudioToggleIncludeRelated();
+    assert.equal(kw.taxStudioIncludeRelated, false);
+    assert.equal(kw.taxStudioSurfaceCounts.related, 0);
+    assert.ok(reqs.some((r) => r.url.includes('/api/keywords/55/taxonomy?') && r.url.includes('include_related=false')));
 
-    // 3. Shared Visual Matrix: 24h velocity default sort, 0 Colors tab, 4 tabs, matching pins inspector
-    assert.equal(kw.sharedMatrixSort, 'velocity');
-    const matrixTabs = kw.getSharedMatrixTabs();
-    assert.deepEqual(Array.from(matrixTabs, (t) => t.key), ['pairs', 'triplets', 'bridges', 'modifiers']);
-    assert.equal(matrixTabs.some((t) => /color/i.test(t.key) || /color/i.test(t.label)), false);
-    const pairRows = kw.getSharedMatrixRows();
-    assert.equal(pairRows[0].label, 'Bento Box + Meal Prep');
-    assert.equal(pairRows[0].velocity, 65);
-    assert.equal(kw.sharedMatrixInspectorPins.length, 2);
+    // Sticky Right-Pane Inspector lazy loads pins & 0-Annotation Pins separation
+    kw.taxStudioInspectZeroAnnotations();
+    await new Promise((r) => setTimeout(r, 15));
+    assert.ok(reqs.some((r) => r.url.includes('/api/keywords/55/taxonomy/pins') && r.url.includes('mode=zero_annotations')));
 
-    // 4. Bulk actions: Track Keywords, Add to Campaign & Sync Taxonomy
-    kw.kwTaxToggleSelect('easy-lunch-ideas-for-work');
-    await kw.kwTaxTrackSelected();
+    // 1-Click Track Keyword, Add to Campaign & Sync Now
+    await kw.taxStudioTrackTerm('Easy Lunch Ideas For Work');
     assert.ok(reqs.some((r) => r.url === '/api/keywords/intake' && r.body.keywords.includes('Easy Lunch Ideas For Work')));
-    kw.kwTaxToggleSelect('easy-lunch-ideas-for-work');
-    await kw.kwTaxAddSelectedToCampaign();
+    await kw.taxStudioAddToCampaign('Easy Lunch Ideas For Work');
     assert.ok(reqs.some((r) => r.url === '/api/folders/9/items' && r.body.keywords.includes('Easy Lunch Ideas For Work')));
     await kw.triggerKeywordTaxonomySync(false);
     assert.ok(reqs.some((r) => r.url === '/api/keywords/55/taxonomy/sync' && r.method === 'POST'));
 
-    // 5. Official 9-Pin Popular Pins: default 'collage', 'full' toggle, <=9 /736x/, 0 /pin/:id links
+    // Top bulk toolbar [Extract Related Pins] + [Clear] -> Wave-1 SSOT (campaign route when activeFolderId set, keyword route when standalone)
+    kw.selectedPinIds = ['501000000001', '502000000002'];
+    await kw.extractSelectedPinsRelated();
+    assert.ok(reqs.some((r) => r.url === '/api/folders/9/pin-graph-seeds' && r.body.pin_ids.length === 2));
+    assert.equal(kw.selectedPinIds.length, 0);
+    kw.activeFolderId = null;
+    kw.selectedPinIds = ['503000000003', '504000000004'];
+    await kw.extractSelectedPinsRelated();
+    assert.ok(reqs.some((r) => r.url === '/api/keywords/55/related-pins/crawl' && r.body.pin_ids.length === 2));
+    assert.equal(kw.selectedPinIds.length, 0);
+
+    // Searchable Switch Keyword lists ALL keywords with canonical /keywords/:slug href
+    assert.equal(kw.switchKeywordMatches.length, 2);
+    assert.equal(kw.getCanonicalKeywordHref({ keyword: 'high protein dinner' }), '/keywords/high-protein-dinner');
+
+    // Official 9-Pin Popular Pins: default 'collage', 'full' toggle, <=9 /736x/, 0 /pin/:id links
     assert.equal(kw.popularPinsView, 'collage');
     assert.equal(kw.effectivePopularPins.length, 9);
     assert.ok(kw.effectivePopularPins.every((p) => p.pin_id === '' && p.hd_url.includes('/736x/') && !p.pinterest_url.includes('/pin/')));
@@ -261,15 +262,16 @@ describe('49B. Unified 5-Source Taxonomy Explorer, Shared Visual Matrix & Order 
     assert.equal(kw.popularPinsView, 'full');
   });
 
-  it('enforces single-fetch /keywords/:slug boot, non-reactive dictionary store, micro-leaf rollup, uncapped Branch Pins (>60) & formatFilter linkless veto', async () => {
+  it('enforces single-fetch /keywords/:slug boot, non-reactive dictionary store, formatFilter linkless veto & Day-1 velocity formatting', async () => {
     const serpCalls = [];
-    const pins75 = Array.from({ length: 75 }, (_, i) => ({
+    const pins10 = Array.from({ length: 10 }, (_, i) => ({
       pin_id: String(200000000001 + i), rank_position: i + 1, title: `Bento Pin ${i + 1}`,
-      save_count: 100 + i * 10, daily_save_velocity: i + 1, created_at_pinterest: new Date(Date.now() - i * 86_400_000).toISOString(),
+      save_count: 100 + i * 10, daily_save_velocity: i === 0 ? null : i + 1, is_day1_blocked: i === 0,
+      created_at_pinterest: new Date(Date.now() - i * 86_400_000).toISOString(),
       domain: i === 0 ? 'lunchblog.example' : (i === 1 ? '' : 'recipes.example'),
       destination_url: i === 1 ? '' : `https://recipes.example/p${i}`, is_linkless: i === 1,
       format: i <= 1 ? 'IDEA PIN' : 'STANDARD IMAGE',
-      visual_annotations: i === 0 ? ['Bento Box', 'Tiny Spice'] : (i === 1 ? ['Bento Box', 'Solo Hack', 'Ghost Tag'] : ['Bento Box'])
+      visual_annotations: ['Bento Box']
     }));
     const rig = createKwRig({
       fetchImpl: async (url) => {
@@ -277,16 +279,8 @@ describe('49B. Unified 5-Source Taxonomy Explorer, Shared Visual Matrix & Order 
         if (u.startsWith('/api/keywords/serp-compare')) {
           serpCalls.push(u);
           return okJson({
-            success: true, keyword: { id: 88, keyword: 'bento lunch ideas' }, current_pins: pins75, dropped_out_pins: [], newborn_pins: [], expansions: [],
-            taxonomy_explorer: {
-              last_updated_at: '2026-12-10T01:00:00Z',
-              dictionary_entries: {
-                'bento-box': { slug: 'bento-box', search_volume: 310000, taxonomy_status: 'mapped', category_tree: 'Food > Lunch > Bento Box' },
-                'tiny-spice': { slug: 'tiny-spice', search_volume: 1200, taxonomy_status: 'mapped', category_tree: 'Food > Micro Leaf > Tiny Spice' },
-                'solo-hack': { slug: 'solo-hack', search_volume: 9500, taxonomy_status: 'mapped', is_standalone: true, standalone_url: 'https://www.pinterest.com/ideas/solo-hack/99999/' },
-                'ghost-tag': { slug: 'ghost-tag', search_volume: null, taxonomy_status: 'unmapped', category_tree: '' }
-              }
-            },
+            success: true, keyword: { id: 88, keyword: 'bento lunch ideas' }, current_pins: pins10, dropped_out_pins: [], newborn_pins: [], expansions: [],
+            taxonomy_explorer: { last_updated_at: '2026-12-10T01:00:00Z', dictionary_entries: { 'bento-box': { slug: 'bento-box', search_volume: 310000 } } },
             visual_intelligence: { top_annotations: [], power_pairs: [], power_triplets: [] }
           });
         }
@@ -298,23 +292,7 @@ describe('49B. Unified 5-Source Taxonomy Explorer, Shared Visual Matrix & Order 
     assert.equal(serpCalls.length, 1, 'Initial slug boot must fetch /api/keywords/serp-compare at most ONCE');
     assert.ok(serpCalls[0].includes('slug=bento-lunch-ideas'));
     assert.equal('dictionary_entries' in (kw.selectedKeywordDetails?.taxonomy_explorer || {}), false, 'dictionary_entries must stay out of reactive selectedKeywordDetails');
-    const bentoRow = kw.kwTaxExplorerRows.find((r) => r.slug === 'bento-box');
-    assert.deepEqual(Array.from(bentoRow?._crumbs || [], (c) => c.branch_path), ['Food', 'Food > Lunch']);
-    // Progressive horizontal capsules + 1 term · 1 pin micro-leaf rollup
-    assert.deepEqual(Array.from(kw.kwTaxSubNicheCapsules, (c) => c.name), ['Food', 'Standalone', 'Pending / Unmapped']);
-    kw.setKeywordTreeFilter('Food');
-    assert.deepEqual(Array.from(kw.kwTaxBreadcrumbTrail, (b) => b.path), ['Food']);
-    assert.deepEqual(Array.from(kw.kwTaxSubNicheCapsules, (c) => c.name), ['Lunch']);
-    assert.equal(kw.kwTaxFoldedMicroLeafCount, 1, '1 term · 1 pin Micro Leaf must be folded from capsules');
-    assert.ok(kw.kwTaxFilteredRows.some((r) => r.slug === 'tiny-spice'), 'Folded micro-leaf term must stay searchable in Matching Terms');
-    // Uncapped paginated Branch Pins (>60) & 1:1 count parity with active branch capsule
-    kw.kwTaxInspectBranchPins('Food > Lunch');
-    assert.deepEqual([kw.kwTaxBranchPinsTotal, kw.kwTaxBranchPinsAll.length, kw.kwTaxPinsTotalPages, kw.kwTaxBranchPins.length], [75, 75, 2, 48]);
-    kw.kwTaxPinsPage = 2;
-    assert.equal(kw.kwTaxBranchPins.length, 27);
-    kw.kwTaxPinsSort = 'saves';
-    assert.equal(kw.kwTaxBranchPinsAll[0].pin_id, '200000000075');
-    // formatFilter linkless veto (outbound pin #1 with stale IDEA PIN excluded from IDEA PIN & included in STANDARD IMAGE)
+    assert.equal(kw.formatVelocitySafe(null, { is_day1_blocked: true }), 'Day 1');
     kw.formatFilter = 'IDEA PIN';
     assert.deepEqual(Array.from(kw.filteredPins, (p) => p.pin_id), ['200000000002']);
     kw.formatFilter = 'STANDARD IMAGE';

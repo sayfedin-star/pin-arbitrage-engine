@@ -110,7 +110,7 @@ export function getKeywordsDashboardTableHtml() {
                     <div class="max-w-md mx-auto space-y-3 p-4">
                       <h3 class="text-sm font-semibold kw-i">No Tracked Keywords Found</h3>
                       <p class="text-xs kw-m">Launch Keyword Intake to expand seeds across 4 sources and track SERP rankings or newborn discoveries.</p>
-                      <button type="button" @click="openIntakeModal()" class="px-4 py-2 rounded-xl kw-pri text-xs font-semibold kw-rf">Open Keyword Intake</button>
+                      <button type="button" @click="openIntakeModal()" class="px-4 py-2 rounded-xl kw-pri text-xs font-semibold kw-rf">Add Keywords</button>
                     </div>
                   </td>
                 </tr>

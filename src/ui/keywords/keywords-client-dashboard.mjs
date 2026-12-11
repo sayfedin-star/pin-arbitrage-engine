@@ -8,9 +8,28 @@ export function getKeywordsClientDashboardMembers() {
         },
 
         get omnibarTrackedMatches() {
+          const list = Array.isArray(this.keywords) ? this.keywords : [];
           const q = (this.omnibarQuery || '').trim().toLowerCase();
-          if (!q) return (this.keywords || []).slice(0, 6);
-          return (this.keywords || []).filter(k => String(k.keyword || '').toLowerCase().includes(q)).slice(0, 8);
+          if (!q) return list;
+          return list.filter(k => String(k.keyword || '').toLowerCase().includes(q));
+        },
+
+        get switchKeywordMatches() {
+          const list = Array.isArray(this.keywords) ? this.keywords : [];
+          const q = (this.keywordSwitcherQuery || '').trim().toLowerCase();
+          if (!q) return list;
+          return list.filter(k => String(k.keyword || '').toLowerCase().includes(q));
+        },
+
+        getCanonicalKeywordHref(kw) {
+          const rawText = typeof kw === 'string' ? kw : String(kw?.keyword || '');
+          const text = this.decodeText(rawText).trim();
+          if (!text) return '/keywords';
+          if (typeof window !== 'undefined' && window.PAE && typeof window.PAE.keywordHref === 'function') {
+            return window.PAE.keywordHref(text);
+          }
+          const slug = text.toLowerCase().replace(/[^a-z0-9]+/g, '-').replace(/^-+|-+$/g, '');
+          return slug ? ('/keywords/' + encodeURIComponent(slug)) : '/keywords';
         },
 
         get filteredDashboardKeywords() {

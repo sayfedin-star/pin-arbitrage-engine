@@ -111,7 +111,7 @@ export function matchesTaxonomyBranch(rowTree = '', filterTree = '', { isStandal
 
 function createBucket(extra = {}) {
   return {
-    ...extra, annotation_count: 0, soleTermSlug: null, pinSet: new Set(), usesPinSet: false,
+    ...extra, annotation_count: 0, mapped_count: 0, soleTermSlug: null, pinSet: new Set(), usesPinSet: false,
     fallbackPinCount: 0, fallbackVelSum: 0, fallbackHasVel: false,
     max_search_volume: 0, total_search_volume: 0, sampleSet: new Set(), sample_tags: []
   };
@@ -119,6 +119,10 @@ function createBucket(extra = {}) {
 
 function accumulateBucket(bucket, row, termSlug, usePinMetrics) {
   bucket.annotation_count += 1;
+  const st = String(row.taxonomy_status || '').trim().toLowerCase();
+  if (st === 'mapped' || row.mapped === true || row.has_taxonomy === true || row.is_standalone === true || Boolean(row.interest_id)) {
+    bucket.mapped_count += 1;
+  }
   bucket.soleTermSlug = bucket.annotation_count === 1 ? termSlug : null;
   if (usePinMetrics && (Array.isArray(row.pin_keys) || row.pin_keys instanceof Set)) {
     bucket.usesPinSet = true;
@@ -142,16 +146,20 @@ function accumulateBucket(bucket, row, termSlug, usePinMetrics) {
   }
 }
 
-function resolveBucketMetrics(bucket, pinMetricsByKey) {
+function resolveBucketMetrics(bucket, pinMetricsByKey, totalScopedPins = 0) {
+  const coverage_pct = bucket.annotation_count > 0 ? Math.round((bucket.mapped_count / bucket.annotation_count) * 100) : 0;
   if (bucket.usesPinSet && pinMetricsByKey instanceof Map) {
     let velSum = 0; let velCount = 0;
     for (const pk of bucket.pinSet) {
       const m = pinMetricsByKey.get(pk);
       if (m && m.vel !== null && m.vel !== undefined && Number.isFinite(Number(m.vel))) { velSum += Math.max(0, Number(m.vel)); velCount += 1; }
     }
-    return { pin_count: bucket.pinSet.size, velocity_sum: velCount > 0 ? round1(velSum) : null };
+    const pin_count = bucket.pinSet.size;
+    const share_pct = totalScopedPins > 0 ? Math.round((pin_count / totalScopedPins) * 1000) / 10 : 0;
+    return { pin_count, velocity_sum: velCount > 0 ? round1(velSum) : null, mapped_count: bucket.mapped_count, coverage_pct, share_pct };
   }
-  return { pin_count: bucket.fallbackPinCount, velocity_sum: bucket.fallbackHasVel ? round1(bucket.fallbackVelSum) : null };
+  const share_pct = totalScopedPins > 0 ? Math.round((bucket.fallbackPinCount / totalScopedPins) * 1000) / 10 : 0;
+  return { pin_count: bucket.fallbackPinCount, velocity_sum: bucket.fallbackHasVel ? round1(bucket.fallbackVelSum) : null, mapped_count: bucket.mapped_count, coverage_pct, share_pct };
 }
 
 function extractRowBranchSegments(row, termSlug) {
@@ -180,8 +188,11 @@ const byNodeRank = (a, b) =>
   ((b.velocity_sum ?? -1) - (a.velocity_sum ?? -1)) || (b.pin_count - a.pin_count)
   || (b.annotation_count - a.annotation_count) || (b.max_search_volume - a.max_search_volume) || a.path.localeCompare(b.path);
 
-export function buildUnifiedCategoryTrees(rows = [], { pinMetricsByKey = null, maxRoots = 100 } = {}) {
+export function buildUnifiedCategoryTrees(rows = [], { pinMetricsByKey = null, maxRoots = 200, totalScopedPins = null } = {}) {
   const usePinMetrics = pinMetricsByKey instanceof Map && pinMetricsByKey.size > 0;
+  const scopedPinDenominator = totalScopedPins != null && Number.isFinite(Number(totalScopedPins))
+    ? Math.max(0, Number(totalScopedPins))
+    : (usePinMetrics ? pinMetricsByKey.size : 0);
   const flatBranches = new Map();
   const rootNodes = new Map();
   const standaloneBucket = createBucket();
@@ -234,7 +245,7 @@ export function buildUnifiedCategoryTrees(rows = [], { pinMetricsByKey = null, m
   const category_trees = Array.from(flatBranches.values()).map((b) => ({
     category_tree: b.category_tree, category_tree_links: b.category_tree_links,
     l1_category: b.l1_category, leaf_name: b.leaf_name, annotation_count: b.annotation_count,
-    ...resolveBucketMetrics(b, pinMetricsByKey), max_search_volume: b.max_search_volume,
+    ...resolveBucketMetrics(b, pinMetricsByKey, scopedPinDenominator), max_search_volume: b.max_search_volume,
     total_search_volume: b.total_search_volume, sample_tags: b.sample_tags
   })).sort(byVelPinVol).slice(0, 60);
 
@@ -253,10 +264,10 @@ export function buildUnifiedCategoryTrees(rows = [], { pinMetricsByKey = null, m
       }
     }
     children.sort(byNodeRank);
-    const { pin_count, velocity_sum } = resolveBucketMetrics(node, pinMetricsByKey);
+    const { pin_count, velocity_sum, mapped_count, coverage_pct, share_pct } = resolveBucketMetrics(node, pinMetricsByKey, scopedPinDenominator);
     const out = {
       path: node.path, name: node.name, depth: node.depth, url: node.url,
-      annotation_count: node.annotation_count, pin_count, velocity_sum,
+      annotation_count: node.annotation_count, mapped_count, coverage_pct, pin_count, share_pct, velocity_sum,
       max_search_volume: node.max_search_volume, total_search_volume: node.total_search_volume,
       sample_tags: node.sample_tags, children,
       ...(foldedMicroLeafCount > 0 ? { folded_micro_leaf_count: foldedMicroLeafCount } : {})
@@ -264,14 +275,14 @@ export function buildUnifiedCategoryTrees(rows = [], { pinMetricsByKey = null, m
     if (children.length === 0 || (node.depth >= 1 && node.directRowCount > 0)) {
       niches.push({
         path: out.path, name: out.name, l1_category: node.l1_category, depth: out.depth, url: out.url,
-        annotation_count: out.annotation_count, pin_count, velocity_sum,
+        annotation_count: out.annotation_count, mapped_count, coverage_pct, pin_count, share_pct, velocity_sum,
         max_search_volume: out.max_search_volume, total_search_volume: out.total_search_volume, sample_tags: out.sample_tags
       });
     }
     return out;
   };
 
-  const roots = Array.from(rootNodes.values()).map(finalizeNode).sort(byNodeRank).slice(0, Math.max(1, Number(maxRoots) || 100));
+  const roots = Array.from(rootNodes.values()).map(finalizeNode).sort(byNodeRank).slice(0, Math.max(1, Number(maxRoots) || 200));
   const multiNiches = niches.filter((n) => !(n.depth >= 1 && n.annotation_count <= 1 && n.pin_count <= 1));
   const topNiches = (multiNiches.length > 0 ? multiNiches : niches).sort(byNodeRank).slice(0, 40);
   return {
@@ -281,7 +292,7 @@ export function buildUnifiedCategoryTrees(rows = [], { pinMetricsByKey = null, m
       top_niches: topNiches,
       standalone: {
         key: STANDALONE_TREE_KEY, label: 'Standalone Interests',
-        annotation_count: standaloneBucket.annotation_count, ...resolveBucketMetrics(standaloneBucket, pinMetricsByKey),
+        annotation_count: standaloneBucket.annotation_count, ...resolveBucketMetrics(standaloneBucket, pinMetricsByKey, scopedPinDenominator),
         max_search_volume: standaloneBucket.max_search_volume, total_search_volume: standaloneBucket.total_search_volume,
         sample_tags: standaloneBucket.sample_tags
       }

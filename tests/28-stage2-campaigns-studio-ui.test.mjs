@@ -76,16 +76,21 @@ describe('28. Stage 2 Campaign Studio — SSR Budget, Route Alias, Hygiene & Alp
     }
 
     const promotedHtml = variants[3][1];
-    const inboxTabIdx = promotedHtml.indexOf('href="/campaigns/42/inbox"');
+    const overviewTabIdx = promotedHtml.indexOf('href="/campaigns/42"');
     const promotedTabIdx = promotedHtml.indexOf('href="/campaigns/42/promoted-ads"');
     const keywordsTabIdx = promotedHtml.indexOf('href="/campaigns/42/keywords"');
-    assert.ok(inboxTabIdx > 0 && promotedTabIdx > inboxTabIdx && keywordsTabIdx > promotedTabIdx,
-      'Promoted Ads tab must sit directly beside Newborn Inbox before Keywords');
+    const taxonomyTabIdx = promotedHtml.indexOf('href="/campaigns/42/taxonomy"');
+    assert.equal(promotedHtml.includes('href="/campaigns/42/inbox"'), false, 'Retired Newborn Inbox tab must be removed from Campaign header');
+    assert.ok(overviewTabIdx > 0 && promotedTabIdx > overviewTabIdx && keywordsTabIdx > promotedTabIdx && taxonomyTabIdx > keywordsTabIdx,
+      'Campaign header must order Overview -> Promoted Ads -> Keywords -> Taxonomy');
     assert.ok(promotedHtml.includes('data-lucide="megaphone"'));
     assert.ok(promotedHtml.includes('Promoted Ads Archive'));
     assert.ok(promotedHtml.includes('Periodic Re-Hunt Cadence'));
     assert.ok(promotedHtml.includes('Auto-Track SERP Creators'));
     assert.ok(promotedHtml.includes('Hunt Newborn Now'));
+    assert.ok(promotedHtml.includes('Run Fleet Audit'));
+    assert.equal(promotedHtml.includes('copyPinBlueprint'), false, 'Blueprint button must be retired across Campaigns UI');
+    assert.equal(promotedHtml.includes('syncTopNSerpPins'), false, 'Organic SERP Top-N cloning button must be retired');
 
     const rig = createCampaignRig({ room: 'promoted', pathname: '/campaigns/42/promoted-ads' });
     for (const [label, html] of variants.slice(1)) {
@@ -196,22 +201,16 @@ describe('28. Stage 2 Campaign Studio — Promoted Ads Tab & Safe Outbound Rende
   });
 });
 
-describe('28. Stage 2 Campaign Studio — Newborn Inbox Badge Accuracy & Server Filter Params', () => {
-  it('falls back to activeFolder.newborn_inbox_count on settings/crossover/promoted, preserves counts across lite reload, and passes surface & link_filter', async () => {
+describe('28. Stage 2 Campaign Studio — Retired Inbox ?scope=newborn Parity, Lightweight Badges & Atomic Dismiss', () => {
+  it('honors ?scope=newborn & legacy inbox room on Overview, uses lightweight taxonomy count (0 background /taxonomy fetch), and hides Remove on active organic SERP pins', async () => {
     const reqUrls = [];
-    const postBodies = [];
     const sharedFetch = async (url, opts = {}) => {
       const u = String(url);
       const method = String(opts.method || 'GET').toUpperCase();
       reqUrls.push(`${method} ${u}`);
-      if (opts.body) postBodies.push({ url: u, body: JSON.parse(opts.body) });
-      if (u === '/api/folders/42') return makeJsonRes({ success: true, folder: { id: 42, name: 'Campaign 42', newborn_inbox_count: 17, promoted_ads_count: 6 } });
+      if (u === '/api/folders/42') return makeJsonRes({ success: true, folder: { id: 42, name: 'Campaign 42', promoted_ads_count: 6, taxonomy_terms_count: 145 } });
       if (u.includes('/api/folders?lite=true')) return makeJsonRes({ success: true, folders: [{ id: 42, name: 'Campaign 42' }] });
       if (u.includes('/api/folders/42/promoted-ads')) return makeJsonRes({ success: true, total: 6, active_count: 3, unique_advertisers: 2, keywords_with_ads: 2, promoted_pins: [] });
-      if (u.includes('/api/folders/42/newborn-inbox/promote')) return makeJsonRes({ success: true, promoted_count: 4 });
-      if (u.includes('/api/folders/42/newborn-inbox')) {
-        return makeJsonRes({ success: true, total: 0, counts: { discovered: 0, watchlist: 2, promoted: 19, discarded: 3 }, items: [] });
-      }
       if (u.includes('/crossover')) return makeJsonRes({ success: true, crossover: { summary: { total_unique_pins: 10 }, all_pins: [] } });
       return makeJsonRes({ success: true, settings: { default_serp_top_n: 25, default_newborn_cadence_days: 10, auto_track_serp_creators: true } });
     };
@@ -224,39 +223,28 @@ describe('28. Stage 2 Campaign Studio — Newborn Inbox Badge Accuracy & Server 
       const rig = createCampaignRig({ room, pathname, fetchImpl: sharedFetch });
       const app = rig.appInstance;
       app.$watch = () => {};
-      assert.equal(app.inboxCounts.discovered, null, `[${room}] inboxCounts.discovered must start as null`);
-      assert.equal(app.inboxCountsLoaded, false);
       await app.init();
       await app.loadFolders();
       const html = getCampaignFoldersPageHtml('42', room);
-      assert.equal(evalHeaderBadgeExpr(html, '/inbox', app), '17', `[${room}] Newborn Inbox badge must display 17`);
       assert.equal(evalHeaderBadgeExpr(html, '/promoted-ads', app), '6', `[${room}] Promoted Ads badge must display 6`);
+      assert.equal(evalHeaderBadgeExpr(html, '/taxonomy', app), '145', `[${room}] Taxonomy badge must display lightweight 145`);
     }
+    assert.equal(reqUrls.some((r) => r.includes('/api/folders/42/taxonomy')), false, 'Overview/Settings/Promoted boot must NEVER fire background /taxonomy request');
 
-    const inboxRig = createCampaignRig({ room: 'inbox', pathname: '/campaigns/42/inbox', fetchImpl: sharedFetch });
-    const inboxApp = inboxRig.appInstance;
-    inboxApp.$watch = () => {};
-    await inboxApp.init();
-    assert.equal(inboxApp.inboxCountsLoaded, true);
-    assert.equal(inboxApp.inboxCounts.discovered, 0);
-    assert.equal(inboxApp.activeFolder.newborn_inbox_count, 0);
-    assert.equal(evalHeaderBadgeExpr(getCampaignFoldersPageHtml('42', 'inbox'), '/inbox', inboxApp), '0');
+    const nbRig = createCampaignRig({ room: 'crossover', pathname: '/campaigns/42?scope=newborn', fetchImpl: sharedFetch });
+    const nbApp = nbRig.appInstance;
+    nbApp.$watch = () => {};
+    await nbApp.init();
+    assert.equal(nbApp.currentRoom, 'crossover');
+    assert.equal(nbApp.scopeFilter, 'newborn_only', '?scope=newborn must activate newborn_only filter on Campaign Overview');
 
-    inboxApp.inboxFilters.surface = 'search';
-    inboxApp.inboxFilters.linkMode = 'has_link';
-    await inboxApp.loadNewbornInbox(true);
-    const inboxGet = reqUrls.find((r) => r.includes('GET /api/folders/42/newborn-inbox?') && r.includes('surface=pin_serp_capsules'));
-    assert.ok(inboxGet, 'loadNewbornInbox must pass canonical surface=pin_serp_capsules');
-    assert.ok(inboxGet.includes('link_filter=linked'), 'loadNewbornInbox must pass link_filter=linked');
+    const legacyInboxRig = createCampaignRig({ room: 'inbox', pathname: '/campaigns/42/inbox', fetchImpl: sharedFetch });
+    assert.equal(legacyInboxRig.appInstance.currentRoom, 'crossover', 'Legacy inbox room must normalize to crossover Overview');
+    assert.equal(legacyInboxRig.appInstance.scopeFilter, 'newborn_only');
 
-    inboxApp.inboxTotal = 20;
-    inboxApp.enableSelectAllFilteredInbox();
-    await inboxApp.promoteInboxSelection();
-    const promoteReq = postBodies.find((p) => p.url.includes('/newborn-inbox/promote'));
-    assert.ok(promoteReq);
-    assert.equal(promoteReq.body.mode, 'filter');
-    assert.equal(promoteReq.body.filters.surface, 'pin_serp_capsules');
-    assert.equal(promoteReq.body.filters.link_filter, 'linked');
+    assert.equal(nbApp.canRemoveCampaignPin({ pin_id: '101', has_active_rank: true, is_tracked_pin: true, is_newborn_tracked: true }), false, 'Active organic SERP pins must hide Remove action');
+    assert.equal(nbApp.canRemoveCampaignPin({ pin_id: '102', has_active_rank: false, is_newborn_tracked: true }), true, 'Newborn pins must keep atomic 1-click Remove/Dismiss');
+    assert.equal(nbApp.canRemoveCampaignPin({ pin_id: '103', has_active_rank: false, tracked_sources: ['related'] }), true, 'Related tracked pins must keep atomic 1-click Remove/Dismiss');
   });
 });
 

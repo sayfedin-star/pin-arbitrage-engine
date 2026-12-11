@@ -29,8 +29,8 @@ export function runKeywordsV6ShrinkageAndOverlayAssertions() {
   const rootBytes = Buffer.byteLength(rootHtml, 'utf8');
   const folderBytes = Buffer.byteLength(folderHtml, 'utf8');
 
-  assert.ok(rootBytes < 250 * 1024, `root SSR HTML (${(rootBytes / 1024).toFixed(2)} KiB) must be < 250 KiB`);
-  assert.ok(folderBytes < 250 * 1024, `folder SSR HTML (${(folderBytes / 1024).toFixed(2)} KiB) must be < 250 KiB`);
+  assert.ok(rootBytes < 245 * 1024, `root SSR HTML (${(rootBytes / 1024).toFixed(2)} KiB) must be < 245 KiB`);
+  assert.ok(folderBytes < 245 * 1024, `folder SSR HTML (${(folderBytes / 1024).toFixed(2)} KiB) must be < 245 KiB`);
 
   for (const [label, html] of [['root', rootHtml], ['folder', folderHtml]]) {
     assert.equal(html.includes('keywords-dashboard-grid'), false, `[${label}] dead dashboard grid must be removed`);
@@ -46,8 +46,13 @@ export function runKeywordsV6ShrinkageAndOverlayAssertions() {
     assert.equal(html.includes('Semantic Visual Signals'), false, `[${label}] retired Signals Bento must be removed`);
     assert.equal(html.includes('Co-Occurring Visual Power Pairs'), false, `[${label}] retired standalone Power Pairs wall must be removed`);
     assert.equal(html.includes('Guided Keywords:'), false, `[${label}] duplicated header Guided Keywords strip must be removed`);
+    assert.equal(html.includes('growthPaceFilter'), false, `[${label}] redundant PACE (24h / All) toggle must be removed`);
+    assert.equal(html.includes('copyPinBlueprint'), false, `[${label}] retired Blueprint action must be removed`);
+    assert.ok(html.includes('Switch Keyword'), `[${label}] must render searchable Switch Keyword selector`);
+    assert.ok(html.includes('extractSelectedPinsRelated()'), `[${label}] must render top bulk Extract Related Pins toolbar`);
     assert.ok(html.includes('triggerKeywordNewbornExtract()'), `[${label}] must render Extract Newborn Pins CTA inside Newborn scope`);
-    assert.ok(html.includes('keyword-taxonomy-visual-matrix'), `[${label}] must render Shared Visual Annotations & Intent Matrix`);
+    assert.ok(html.includes('id="keyword-taxonomy-studio"'), `[${label}] must render unified Master-Detail Taxonomy Studio`);
+    assert.ok(html.includes('Include Related Pins in Scope'), `[${label}] must render Include Related Pins in Scope toggle`);
     assert.ok(html.includes('Page-1 Freshness &amp; Saves Benchmarks'), `[${label}] must render Order A Row 5 Freshness & Benchmarks card`);
     assert.ok(html.includes('Domain &amp; Creator Dominance'), `[${label}] must render Order A Row 5 Dominance card`);
   }
@@ -314,18 +319,15 @@ export function runKeywordsV6IntelBentoTests(createRig) {
   assert.deepEqual(Array.from(kw.filteredPins, (p) => p.pin_id), ['1', '2']);
   kw.activeCreatorFilter = '';
 
-  // Module 5: Shared Visual Matrix power pairs + filterByVisualTagPair dual-tag Matrix filter
-  kw.syncSharedMatrixSelection();
-  const pairRows = kw.getSharedMatrixRows();
-  assert.ok(pairRows.some((p) => p.tags.includes('Boho Decor') && p.tags.includes('Rattan Lamp') && p.pin_count === 2));
+  // Module 5: Unified Taxonomy Studio tabs (0 Colors tab) + filterByVisualTagPair dual-tag Matrix filter
   kw.activeTab = 'intelligence';
   kw.filterByVisualTagPair('Boho Decor', 'Rattan Lamp');
   assert.equal(kw.activeTab, 'serp');
   assert.deepEqual(Array.from(kw.filteredPins, (p) => p.pin_id), ['1', '2']);
   kw.activeVisualTagPair = null;
 
-  // Signals & Modifiers feed Shared Matrix tabs (0 Colors tab)
-  assert.equal(kw.getSharedMatrixTabs().some((t) => /color/i.test(t.key) || /color/i.test(t.label)), false);
+  assert.deepEqual(Array.from(kw.taxStudioTabs, (t) => t.key), ['tree', 'top', 'gaps', 'matrix', 'unmapped']);
+  assert.equal(kw.taxStudioTabs.some((t) => /color/i.test(t.key) || /color/i.test(t.label)), false);
   assert.ok(intel1.signals.some((s) => s.tag === 'Boho Decor' && s.count === 3));
 
   // Scope switch to Full Catalog recomputes memoized bento including hydrated displaced repins

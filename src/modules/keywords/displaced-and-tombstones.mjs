@@ -4,7 +4,10 @@
  */
 
 import { parseStrictPositiveInt } from '../../lib/validators.mjs';
-import { serpWorkspaceVelocityLateralSql } from '../../lib/sql-guards.mjs';
+import {
+  buildWorkspacePinAdmissionAnchorsCteSql,
+  buildWorkspaceDailyVelocityLateralSql
+} from '../workspaces/workspace-velocity-sql.mjs';
 import { jsonbParam, runInTx } from '../../db/client.mjs';
 import {
   sanitizeVisualAnnotationsWire,
@@ -153,11 +156,46 @@ export async function getKeywordDisplacedPins(sql, keywordId, options = {}) {
   const lim = Math.min(500, Math.max(1, Number(limit) || 500));
   const off = Math.max(0, Number(offset) || 0);
 
-  const { selectColsSql: wsVelSelectSql, joinLateralSql: wsVelLateralSql } = serpWorkspaceVelocityLateralSql(sql, {
-    includeCalculatedAlias: true
+  const anchorsCteSql = buildWorkspacePinAdmissionAnchorsCteSql(sql, {
+    wid,
+    pinIdsCteName: 'displaced_ksp',
+    pinIdColumn: 'pin_id',
+    anchorCteName: 'ws_pin_anchors'
+  });
+  const velLateralSql = buildWorkspaceDailyVelocityLateralSql(sql, {
+    pinIdExpr: 'ksp.pin_id',
+    umpAlias: 'ump',
+    anchorDateCol: 'resolved_anchor.anchor_date',
+    lateralAlias: 'ws_vel'
   });
   const [rawRows, cntRows, activeStatsRows] = await Promise.all([
     sql`
+      WITH displaced_ksp AS (
+        SELECT
+          ksp.keyword_id,
+          ksp.pin_id,
+          ksp.last_known_rank,
+          ksp.last_known_guest_rank,
+          ksp.guest_seen_count,
+          ksp.guest_first_seen_at,
+          ksp.guest_last_seen_at,
+          ksp.serp_presence,
+          ksp.first_seen_at,
+          ksp.displaced_date,
+          ksp.vacuum_opportunity_score,
+          ksp.updated_at
+        FROM keyword_serp_positions ksp
+        WHERE ksp.workspace_id = ${wid}
+          AND ksp.keyword_id = ${kid}
+          AND ksp.is_displaced = TRUE
+          AND NOT EXISTS (
+            SELECT 1 FROM keyword_ignored_pins kip
+            WHERE kip.workspace_id = ${wid} AND kip.keyword_id = ${kid} AND kip.pin_id = ksp.pin_id
+          )
+        ORDER BY ksp.vacuum_opportunity_score DESC NULLS LAST, COALESCE(ksp.last_known_rank, ksp.last_known_guest_rank) ASC NULLS LAST
+        LIMIT ${lim} OFFSET ${off}
+      ),
+      ${anchorsCteSql}
       SELECT
         ksp.keyword_id,
         ksp.pin_id,
@@ -184,7 +222,12 @@ export async function getKeywordDisplacedPins(sql, keywordId, options = {}) {
         ump.comment_count,
         ump.share_count AS current_shares,
         ump.share_count,
-        ${wsVelSelectSql},
+        ws_vel.daily_save_velocity,
+        ws_vel.daily_save_velocity AS calculated_daily_velocity,
+        ws_vel.daily_repin_velocity,
+        ws_vel.delta_saves_24h,
+        ws_vel.delta_repins_24h,
+        ws_vel.is_day1_blocked,
         ksp.vacuum_opportunity_score,
         COALESCE(ump.alt_text, '') AS seo_alt_text,
         COALESCE(ump.visual_annotations, '[]'::jsonb) AS annotations,
@@ -193,18 +236,12 @@ export async function getKeywordDisplacedPins(sql, keywordId, options = {}) {
         COALESCE(NULLIF(ump.creation_method, ''), 'pinterest_platform') AS creation_method,
         COALESCE(ump.metadata, '{}'::jsonb) AS metadata,
         ksp.updated_at AS created_at
-      FROM keyword_serp_positions ksp
+      FROM displaced_ksp ksp
       JOIN universal_master_pins ump ON ump.pin_id = ksp.pin_id
-      ${wsVelLateralSql}
-      WHERE ksp.workspace_id = ${wid}
-        AND ksp.keyword_id = ${kid}
-        AND ksp.is_displaced = TRUE
-        AND NOT EXISTS (
-          SELECT 1 FROM keyword_ignored_pins kip
-          WHERE kip.workspace_id = ${wid} AND kip.keyword_id = ${kid} AND kip.pin_id = ksp.pin_id
-        )
-      ORDER BY ksp.vacuum_opportunity_score DESC NULLS LAST, COALESCE(ksp.last_known_rank, ksp.last_known_guest_rank) ASC NULLS LAST
-      LIMIT ${lim} OFFSET ${off};
+      LEFT JOIN ws_pin_anchors pa ON pa.pin_id = ksp.pin_id
+      LEFT JOIN LATERAL (SELECT COALESCE(pa.anchor_date, (ksp.first_seen_at AT TIME ZONE 'UTC')::date) AS anchor_date) resolved_anchor ON TRUE
+      ${velLateralSql}
+      ORDER BY ksp.vacuum_opportunity_score DESC NULLS LAST, COALESCE(ksp.last_known_rank, ksp.last_known_guest_rank) ASC NULLS LAST;
     `,
     sql`
       SELECT COUNT(*)::int AS total

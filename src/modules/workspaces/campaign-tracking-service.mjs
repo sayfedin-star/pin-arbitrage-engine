@@ -11,8 +11,8 @@ import { decodeHtmlEntities } from '../../domain/normalizers.mjs';
 import { sanitizeHttpUrl } from '../../domain/wire-sanitizer.mjs';
 
 const sanitizeCampaignWireUrl = (raw) => (raw ? (sanitizeHttpUrl(String(raw), { allowRelative: false }) || null) : null);
-import { runInTx } from '../../db/client.mjs';
-import { invalidateFolderCache, invalidateGlobalPulseCache } from '../../lib/cache-registry.mjs';
+import { runInTx, jsonbParam } from '../../db/client.mjs';
+import { invalidateFolderCache, invalidateGlobalPulseCache, invalidateWorkspaceCaches } from '../../lib/cache-registry.mjs';
 import {
   DEFAULT_WORKSPACE_ID,
   VALID_TRACKING_SOURCES,
@@ -20,6 +20,10 @@ import {
   resolveVerifiedFolder
 } from './context.mjs';
 import { assertPinAdmissibleInWorkspace } from './pin-admission-sql.mjs';
+import {
+  buildWorkspacePinAdmissionAnchorsCteSql,
+  buildWorkspaceDailyVelocityLateralSql
+} from './workspace-velocity-sql.mjs';
 import {
   resolveEffectiveCampaignSerpTopN,
   syncCampaignTopNSerpPins
@@ -219,6 +223,19 @@ export async function listCampaignTrackedPins(sql, { folderId, workspaceId, sour
   const lim = Math.max(1, Math.min(500, Number(limit) || 250));
   const off = Math.max(0, Number(offset) || 0);
 
+  const anchorsCteSql = buildWorkspacePinAdmissionAnchorsCteSql(sql, {
+    wid,
+    pinIdsCteName: 'paged_ctp',
+    pinIdColumn: 'pin_id',
+    anchorCteName: 'ws_pin_anchors'
+  });
+  const velLateralSql = buildWorkspaceDailyVelocityLateralSql(sql, {
+    pinIdExpr: 'p.pin_id',
+    umpAlias: 'ump',
+    anchorDateCol: 'resolved_anchor.anchor_date',
+    lateralAlias: 'ws_vel'
+  });
+
   const rows = await sql`
     WITH paged_ctp AS (
       SELECT
@@ -233,41 +250,8 @@ export async function listCampaignTrackedPins(sql, { folderId, workspaceId, sour
         ) AS seed_query,
         ctp.is_active,
         ctp.added_at,
-        (LEAST(ctp.added_at, COALESCE(wnp.first_seen_at, ctp.added_at)) AT TIME ZONE 'UTC')::date AS anchor_date,
-        ump.title,
-        ump.board_name,
-        ump.image_url,
-        COALESCE(ump.clean_domain, ump.domain, '') AS domain,
-        ump.destination_url,
-        ump.creator_username,
-        ump.save_count,
-        ump.repin_count,
-        ump.daily_save_velocity,
-        ump.daily_repin_velocity,
-        ump.delta_saves_24h,
-        ump.delta_repins_24h,
-        ump.gains_5d,
-        ump.gains_7d,
-        ump.gains_10d,
-        ump.gains_15d,
-        ump.created_at_pinterest,
-        ump.last_scraped_at,
-        CASE
-          WHEN ump.daily_save_velocity IS NOT NULL
-            AND ump.daily_save_velocity <> 0
-            AND (LEAST(ctp.added_at, COALESCE(wnp.first_seen_at, ctp.added_at)) AT TIME ZONE 'UTC')::date < (NOW() AT TIME ZONE 'UTC')::date
-            AND EXISTS (
-              SELECT 1
-              FROM pins_daily_metrics pdm_chk
-              WHERE pdm_chk.pin_id = ctp.pin_id
-                AND pdm_chk.recorded_date >= (LEAST(ctp.added_at, COALESCE(wnp.first_seen_at, ctp.added_at)) AT TIME ZONE 'UTC')::date
-              OFFSET 1 LIMIT 1
-            )
-          THEN ump.daily_save_velocity
-          ELSE 0
-        END AS sort_velocity
+        (LEAST(ctp.added_at, COALESCE(wnp.first_seen_at, ctp.added_at)) AT TIME ZONE 'UTC')::date AS anchor_date
       FROM campaign_tracked_pins ctp
-      LEFT JOIN universal_master_pins ump ON ump.pin_id = ctp.pin_id
       LEFT JOIN workspace_newborn_pins wnp
         ON wnp.workspace_id = ctp.workspace_id
        AND wnp.pin_id = ctp.pin_id
@@ -275,9 +259,10 @@ export async function listCampaignTrackedPins(sql, { folderId, workspaceId, sour
         AND ctp.workspace_id = ${wid}
         AND ctp.is_active = TRUE
         AND (${cleanSource}::text IS NULL OR ctp.source_type = ${cleanSource})
-      ORDER BY sort_velocity DESC, ctp.added_at DESC
+      ORDER BY ctp.added_at DESC
       LIMIT ${lim} OFFSET ${off}
-    )
+    ),
+    ${anchorsCteSql}
     SELECT
       p.folder_id,
       p.workspace_id,
@@ -287,35 +272,37 @@ export async function listCampaignTrackedPins(sql, { folderId, workspaceId, sour
       p.seed_query,
       p.is_active,
       p.added_at,
-      p.title,
-      p.board_name,
-      p.image_url,
-      p.domain,
-      p.destination_url,
-      p.creator_username,
-      p.save_count,
-      p.repin_count,
-      CASE WHEN COALESCE(pa.has_multi_day, FALSE) THEN p.daily_save_velocity ELSE NULL END AS daily_save_velocity,
-      CASE WHEN COALESCE(pa.has_multi_day, FALSE) THEN p.daily_repin_velocity ELSE NULL END AS daily_repin_velocity,
-      CASE WHEN COALESCE(pa.has_multi_day, FALSE) THEN p.delta_saves_24h ELSE NULL END AS delta_saves_24h,
-      CASE WHEN COALESCE(pa.has_multi_day, FALSE) THEN p.delta_repins_24h ELSE NULL END AS delta_repins_24h,
-      CASE WHEN COALESCE(pa.elapsed_days, 0) >= 5 THEN p.gains_5d ELSE NULL END AS gains_5d,
-      CASE WHEN COALESCE(pa.elapsed_days, 0) >= 7 THEN p.gains_7d ELSE NULL END AS gains_7d,
-      CASE WHEN COALESCE(pa.elapsed_days, 0) >= 10 THEN p.gains_10d ELSE NULL END AS gains_10d,
-      CASE WHEN COALESCE(pa.elapsed_days, 0) >= 15 THEN p.gains_15d ELSE NULL END AS gains_15d,
-      p.created_at_pinterest,
-      p.last_scraped_at
+      ump.title,
+      ump.board_name,
+      ump.image_url,
+      COALESCE(ump.clean_domain, ump.domain, '') AS domain,
+      ump.destination_url,
+      ump.creator_username,
+      ump.save_count,
+      ump.repin_count,
+      ws_vel.daily_save_velocity,
+      ws_vel.daily_repin_velocity,
+      ws_vel.delta_saves_24h,
+      ws_vel.delta_repins_24h,
+      CASE WHEN COALESCE(ws_span.elapsed_days, 0) >= 5 THEN ump.gains_5d ELSE NULL END AS gains_5d,
+      CASE WHEN COALESCE(ws_span.elapsed_days, 0) >= 7 THEN ump.gains_7d ELSE NULL END AS gains_7d,
+      CASE WHEN COALESCE(ws_span.elapsed_days, 0) >= 10 THEN ump.gains_10d ELSE NULL END AS gains_10d,
+      CASE WHEN COALESCE(ws_span.elapsed_days, 0) >= 15 THEN ump.gains_15d ELSE NULL END AS gains_15d,
+      ump.created_at_pinterest,
+      ump.last_scraped_at
     FROM paged_ctp p
+    LEFT JOIN universal_master_pins ump ON ump.pin_id = p.pin_id
+    LEFT JOIN ws_pin_anchors pa ON pa.pin_id = p.pin_id
+    LEFT JOIN LATERAL (SELECT COALESCE(pa.anchor_date, p.anchor_date) AS anchor_date) resolved_anchor ON TRUE
+    ${velLateralSql}
     LEFT JOIN LATERAL (
-      SELECT
-        (COUNT(*) >= 2 AND MAX(pdm.recorded_date) > MIN(pdm.recorded_date)) AS has_multi_day,
-        COALESCE(MAX(pdm.recorded_date) - MIN(pdm.recorded_date), 0)::int AS elapsed_days
+      SELECT COALESCE(MAX(pdm.recorded_date) - MIN(pdm.recorded_date), 0)::int AS elapsed_days
       FROM pins_daily_metrics pdm
-      WHERE p.anchor_date < (NOW() AT TIME ZONE 'UTC')::date
+      WHERE resolved_anchor.anchor_date < (NOW() AT TIME ZONE 'UTC')::date
         AND pdm.pin_id = p.pin_id
-        AND pdm.recorded_date >= p.anchor_date
-    ) pa ON TRUE
-    ORDER BY p.sort_velocity DESC, p.added_at DESC;
+        AND pdm.recorded_date >= resolved_anchor.anchor_date
+    ) ws_span ON TRUE
+    ORDER BY ws_vel.daily_save_velocity DESC NULLS LAST, p.added_at DESC;
   `;
 
   return (Array.isArray(rows) ? rows : []).map((r) => ({
@@ -380,8 +367,10 @@ export async function getCampaignTrackedPinsSummary(sql, { folderId, workspaceId
 }
 
 /**
- * Removes a tracked pin from a Campaign while strictly preserving `workspace_newborn_pins.folder_id`
- * so campaign ownership and velocity-tracking scoping are never orphaned.
+ * Atomically removes / dismisses a non-SERP tracked pin from a Campaign:
+ * - Deactivates matching `campaign_tracked_pins` rows (`is_active = FALSE`) across matching campaign sources
+ * - Persists permanent workspace-wide Dismiss Memory (`workspace_newborn_pins.stage = 'discarded'`)
+ *   while strictly preserving `folder_id` and NEVER inserting into `workspace_watchlist`.
  */
 export async function removeCampaignTrackedPin(sql, { folderId, workspaceId, pinId, sourceType = null, verifiedFolder = null } = {}) {
   await resolveVerifiedFolder(sql, folderId, workspaceId, verifiedFolder);
@@ -391,33 +380,53 @@ export async function removeCampaignTrackedPin(sql, { folderId, workspaceId, pin
   const cleanSource = sourceType && VALID_TRACKING_SOURCES.includes(String(sourceType).toLowerCase())
     ? String(sourceType).toLowerCase()
     : null;
+  const dismissedIso = new Date().toISOString();
 
-  const deleted = await sql`
-    DELETE FROM campaign_tracked_pins
-    WHERE folder_id = ${fid}
-      AND workspace_id = ${wid}
-      AND pin_id = ${cleanPinId}
-      AND (${cleanSource}::text IS NULL OR source_type = ${cleanSource})
-    RETURNING pin_id, source_type;
-  `;
+  let deactivated = [];
+  let discardedNewborn = 0;
 
-  let revertedNewborn = 0;
-  if (cleanSource === null || cleanSource === 'newborn') {
-    const nbReverted = await sql`
-      UPDATE workspace_newborn_pins
-      SET stage = CASE WHEN stage = 'promoted' THEN 'discovered' ELSE stage END,
-          updated_at = NOW()
-      WHERE workspace_id = ${wid}
+  await runInTx(sql, async (tx) => {
+    deactivated = await tx`
+      UPDATE campaign_tracked_pins
+      SET is_active = FALSE
+      WHERE folder_id = ${fid}
+        AND workspace_id = ${wid}
         AND pin_id = ${cleanPinId}
-        AND folder_id = ${fid}
-        AND stage = 'promoted'
-      RETURNING pin_id;
+        AND is_active = TRUE
+        AND (${cleanSource}::text IS NULL OR source_type = ${cleanSource})
+      RETURNING pin_id, source_type;
     `;
-    revertedNewborn += Array.isArray(nbReverted) ? nbReverted.length : 0;
-  }
+
+    if (cleanSource === null || cleanSource === 'newborn') {
+      const dismissMeta = { dismissed_at: dismissedIso, dismissed_from_folder_id: fid };
+      const nbDiscarded = await tx`
+        INSERT INTO workspace_newborn_pins (
+          workspace_id, pin_id, folder_id, stage, first_seen_at, last_seen_at, metadata, updated_at
+        )
+        SELECT ${wid}, ump.pin_id, ${fid}, 'discarded', NOW(), NOW(), ${jsonbParam(tx, dismissMeta)}, NOW()
+        FROM universal_master_pins ump
+        WHERE ump.pin_id = ${cleanPinId}
+        ON CONFLICT (workspace_id, pin_id) DO UPDATE
+          SET stage = 'discarded',
+              folder_id = COALESCE(workspace_newborn_pins.folder_id, EXCLUDED.folder_id),
+              metadata = COALESCE(workspace_newborn_pins.metadata, '{}'::jsonb) || EXCLUDED.metadata,
+              updated_at = NOW()
+        RETURNING pin_id;
+      `;
+      discardedNewborn += Array.isArray(nbDiscarded) ? nbDiscarded.length : 0;
+    }
+  });
 
   invalidateFolderCache(fid, wid);
+  invalidateWorkspaceCaches(wid);
   await invalidateGlobalPulseCache(wid, fid).catch(() => {});
-  const removedCount = (Array.isArray(deleted) ? deleted.length : 0) + (revertedNewborn > 0 && (!Array.isArray(deleted) || deleted.length === 0) ? 1 : 0);
-  return { removed: removedCount, pin_id: cleanPinId, preserved_folder_id: fid };
+  const deactivatedRows = Array.isArray(deactivated) ? deactivated : [];
+  const removedCount = deactivatedRows.length > 0 ? deactivatedRows.length : (discardedNewborn > 0 ? 1 : 0);
+  return {
+    removed: removedCount,
+    deactivated_sources: deactivatedRows.map((r) => r.source_type).filter(Boolean),
+    discarded_newborn: discardedNewborn > 0,
+    pin_id: cleanPinId,
+    preserved_folder_id: fid
+  };
 }
