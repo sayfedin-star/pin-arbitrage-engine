@@ -12,8 +12,8 @@ import { isFatalPgSqlError } from '../../db/retry.mjs';
 import { decodeHtmlEntities, normalizePinterestUsername, toSafePrimitiveString } from '../../domain/normalizers.mjs';
 import { sanitizeHttpUrl, decodeWireBoardVase } from '../../domain/wire-sanitizer.mjs';
 import { parsePositiveWorkspaceId } from '../workspaces/context.mjs';
-import { workspaceHasFullSweepCreatorSql } from '../workspaces/ownership-sql.mjs';
 import { computeBoardAgeDays } from './creator-detail-helpers.mjs';
+import { creatorHasFullSweepModeSql } from './creator-velocity-anchor-sql.mjs';
 
 const sanitizeBoardUrl = (raw) => sanitizeHttpUrl(toSafePrimitiveString(raw), { allowRelative: true }) || null;
 const sanitizeBoardCoverUrl = (raw) => sanitizeHttpUrl(toSafePrimitiveString(raw), { allowRelative: false }) || null;
@@ -44,7 +44,7 @@ export async function getOrSyncBoardDetail(sql, username, boardNameOrSlug, optio
   let competitorId = null;
   let hasFullSweep = options?.hasFullSweep === true;
   const profRows = wid !== null && typeof options?.hasFullSweep !== 'boolean'
-    ? await sql`SELECT cp.id, cp.username, ${workspaceHasFullSweepCreatorSql(sql, wid, 'cp')} AS has_full_sweep FROM competitor_profiles cp WHERE LOWER(cp.username) = ${cleanUsername} LIMIT 1;`
+    ? await sql`SELECT cp.id, cp.username, ${creatorHasFullSweepModeSql(sql, wid, 'cp')} AS has_full_sweep FROM competitor_profiles cp WHERE LOWER(cp.username) = ${cleanUsername} LIMIT 1;`
     : await sql`SELECT id, username FROM competitor_profiles WHERE LOWER(username) = ${cleanUsername} LIMIT 1;`;
   const c = Array.isArray(profRows) ? profRows[0] : null;
   if (c?.id) competitorId = c.id;

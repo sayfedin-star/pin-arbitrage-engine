@@ -1,8 +1,8 @@
 /**
  * src/ui/radar/radar-client-app.mjs
  *
- * Calm Slate Monochrome Alpine.js client controller for Workspace Radar (`/radar`, `/pulse`).
- * Composes watchlist & filter helpers from `./radar-client-helpers.mjs`.
+ * Calm Slate Monochrome Alpine.js client controller for Rising Pins Studio (`/radar`, `/pulse`).
+ * Fires strictly 1 initial API call (`/api/pulse/24h` or `/api/pulse/3d`) on load.
  */
 
 import { getRadarWatchlistAndFilterMembers } from './radar-client-helpers.mjs';
@@ -26,17 +26,11 @@ export function getRadarClientAppScript() {
 
       window.radarApp = function() {
         var pageData = (typeof window !== 'undefined' && window.__PAE_PAGE_DATA__) || {};
-        var initialTab = String(pageData.initialTab || 'pulse').toLowerCase();
-        if (initialTab !== 'pulse' && initialTab !== 'creators' && initialTab !== 'domains') {
-          initialTab = 'pulse';
-        }
         var rawFolderId = String(pageData.folderId || '').trim();
         var scopedFolderId = /^\\d+$/.test(rawFolderId) ? rawFolderId : '';
 
         var base = window.PAE.createStudioBaseMethods({ decodeMethodNames: ['decodeTitle'] });
         var pulseGate = base.createRequestGate();
-        var creatorsGate = base.createRequestGate();
-        var domainsGate = base.createRequestGate();
 
         return {
           ...base,
@@ -46,7 +40,6 @@ export function getRadarClientAppScript() {
           isMobileMenuOpen: false,
           isSidebarCollapsed: (typeof localStorage !== 'undefined' && localStorage.getItem('pae_sidebar_collapsed') === 'true'),
 
-          activeTab: initialTab,
           pulseFeedView: 'breakouts',
           scopedFolderId: scopedFolderId,
           timeframe: '24h',
@@ -57,17 +50,15 @@ export function getRadarClientAppScript() {
           expandedCampaigns: {},
           isLoading: false,
           isPulseDegraded: false,
-          errors: { pulse: '', creators: '', domains: '' },
+          errors: { pulse: '' },
           _generalError: '',
           get errorMessage() {
-            return this.errors.pulse || this.errors.creators || this.errors.domains || this._generalError || '';
+            return this.errors.pulse || this._generalError || '';
           },
           set errorMessage(val) {
             var msg = String(val || '');
             if (!msg) {
               this.errors.pulse = '';
-              this.errors.creators = '';
-              this.errors.domains = '';
               this._generalError = '';
             } else {
               this._generalError = msg;
@@ -78,11 +69,15 @@ export function getRadarClientAppScript() {
           freshRocketPins: [],
           vaultSurgePins: [],
           creatorBreakouts: [],
-          pulseSummary: { total_pins: 0, total_gain: 0, hot_pins: 0 },
-          creators: [],
-          creatorsSummary: { tracked_profiles: 0, total_pins: 0, total_audience: 0, avg_monthly_views: 0 },
-          domains: [],
-          domainsSummary: { total_domains: 0, total_pins: 0, total_pins_is_partial: false, sampled_domains_count: 0 },
+          pulseSummary: {
+            total_pins: 0,
+            total_gain: 0,
+            hot_pins: 0,
+            fresh_rockets: 0,
+            vault_surges: 0,
+            active_domains: 0,
+            breakout_creators: 0
+          },
           watchlistKeys: {},
           _hasInitialized: false,
 
@@ -96,10 +91,6 @@ export function getRadarClientAppScript() {
               });
             }
             if (typeof this.$watch === 'function') {
-              this.$watch('activeTab', function() {
-                self.currentPage = 1;
-                self._refreshIcons();
-              });
               this.$watch('pulseFeedView', function() {
                 self.currentPage = 1;
                 self._refreshIcons();
@@ -112,7 +103,7 @@ export function getRadarClientAppScript() {
                 self._refreshIcons();
               });
             }
-            this.loadAll();
+            return this.loadAll();
           },
 
           fmtSigned(n) {
@@ -126,39 +117,28 @@ export function getRadarClientAppScript() {
 
           pinGain(pin) {
             if (!pin) return null;
-            var base24 = firstFiniteNum([
+            if (this.timeframe === '3d') {
+              return firstFiniteNum([
+                pin.window_saves_gain,
+                pin.gains_3d,
+                pin.effective_24h_gain,
+                pin.daily_save_velocity,
+                pin.delta_saves_24h,
+                pin.saves_gain_24h
+              ], null);
+            }
+            return firstFiniteNum([
               pin.effective_24h_gain,
-              pin.delta_saves_24h,
-              pin.delta_repins_24h,
               pin.daily_save_velocity,
-              pin.gain_24h,
-              pin.repin_gain_24h,
+              pin.delta_saves_24h,
               pin.saves_gain_24h
             ], null);
-            if (this.timeframe !== '24h') {
-              var winGain = toFiniteNum(pin.window_saves_gain, NaN);
-              if (isFinite(winGain)) return winGain;
-            }
-            if (this.timeframe === '5d') return firstFiniteNum([pin.gain_5d, pin.repin_gain_5d, pin.saves_gain_5d], base24);
-            if (this.timeframe === '7d') return firstFiniteNum([pin.gain_7d, pin.repin_gain_7d, pin.saves_gain_7d, pin.saves_delta_7d], base24);
-            if (this.timeframe === '10d') return firstFiniteNum([pin.gain_10d, pin.repin_gain_10d, pin.gain_7d], base24);
-            if (this.timeframe === '15d') return firstFiniteNum([pin.gain_15d, pin.repin_gain_15d, pin.gain_7d], base24);
-            if (this.timeframe === '30d') return firstFiniteNum([pin.gain_30d, pin.repin_gain_30d, pin.gain_15d, pin.gain_7d], base24);
-            return base24;
           },
 
-          domainGain(dom) {
-            if (!dom) return null;
-            return firstFiniteNum([dom.daily_saves_velocity, dom.avg_velocity, dom.gain_24h, dom.saves_gain_24h], null);
-          },
-
-          setActiveTab(tab) {
-            var valid = ['pulse', 'creators', 'domains'];
-            var next = valid.indexOf(String(tab || '')) !== -1 ? String(tab) : 'pulse';
-            if (this.activeTab === next) return;
-            this.activeTab = next;
-            this.currentPage = 1;
-            this._refreshIcons();
+          pinGainLabel(pin) {
+            var g = this.pinGain(pin);
+            if (g === null) return (pin && (pin.is_day1 || pin.is_day1_blocked)) ? 'Day 1' : '—';
+            return this.fmtSigned(g);
           },
 
           setPulseFeedView(view) {
@@ -173,10 +153,12 @@ export function getRadarClientAppScript() {
           },
 
           setTimeframe(tf) {
-            if (this.timeframe === tf) return;
-            this.timeframe = tf;
+            var clean = String(tf || '').trim().toLowerCase();
+            if (clean !== '24h' && clean !== '3d') return Promise.resolve();
+            if (this.timeframe === clean) return Promise.resolve();
+            this.timeframe = clean;
             this.currentPage = 1;
-            this.loadPulse();
+            return this.loadPulse();
           },
 
           setPageSize(size) {
@@ -229,14 +211,9 @@ export function getRadarClientAppScript() {
             this.isLoading = true;
             this.errorMessage = '';
             try {
-              await Promise.all([
-                this.loadPulse(),
-                this.loadCreators(),
-                this.loadDomains(),
-                this.loadWatchlistIndex()
-              ]);
+              await this.loadPulse();
             } catch (err) {
-              this.errorMessage = String((err && err.message) || 'Failed to load workspace radar data');
+              this.errorMessage = String((err && err.message) || 'Failed to load rising pins radar');
             } finally {
               this.isLoading = false;
               this._refreshIcons();
@@ -249,7 +226,8 @@ export function getRadarClientAppScript() {
             this.errors.pulse = '';
             try {
               var reqFn = (typeof window !== 'undefined' && typeof window.apiFetch === 'function') ? window.apiFetch : fetch;
-              var url = '/api/pulse/24h?window=' + encodeURIComponent(this.timeframe) + (this.scopedFolderId ? ('&folder_id=' + encodeURIComponent(this.scopedFolderId)) : '');
+              var win = this.timeframe === '3d' ? '3d' : '24h';
+              var url = '/api/pulse/' + encodeURIComponent(win) + (this.scopedFolderId ? ('?folder_id=' + encodeURIComponent(this.scopedFolderId)) : '');
               var opts = { credentials: 'same-origin' };
               if (req.signal) opts.signal = req.signal;
               var res = await reqFn(url, opts);
@@ -283,7 +261,7 @@ export function getRadarClientAppScript() {
                 if (g !== null) {
                   gainSum += g;
                   gainCovered++;
-                  if (g >= 10) hotCount++;
+                  if (g > 0) hotCount++;
                 }
               }
               var fallbackGainSum = gainCovered > 0 ? gainSum : null;
@@ -296,102 +274,19 @@ export function getRadarClientAppScript() {
                   data.total,
                   rows.length
                 ], 0),
-                total_gain: this.timeframe !== '24h'
+                total_gain: win === '3d'
                   ? firstFiniteNum([kpis.total_window_saves_gain, fallbackGainSum], null)
                   : firstFiniteNum([kpis.total_24h_saves_velocity, fallbackGainSum], null),
-                hot_pins: firstFiniteNum([kpis.pins_gaining_24h_count, hotCount], 0)
+                hot_pins: firstFiniteNum([kpis.pins_gaining_24h_count, hotCount], 0),
+                fresh_rockets: firstFiniteNum([kpis.fresh_rocket_pins_14d_count, this.freshRocketPins.length], 0),
+                vault_surges: firstFiniteNum([kpis.vault_surge_pins_count, this.vaultSurgePins.length], 0),
+                active_domains: firstFiniteNum([kpis.active_domains_24h], 0),
+                breakout_creators: firstFiniteNum([kpis.breakout_creators_count, this.creatorBreakouts.length], 0)
               };
             } catch (err) {
               if (err && err.name === 'AbortError') return;
               if (!req.isCurrent()) return;
               this.errors.pulse = String((err && err.message) || 'Failed to load Pulse data.');
-            }
-          },
-
-          async loadCreators() {
-            var req = creatorsGate.next();
-            this.errors.creators = '';
-            try {
-              var reqFn = (typeof window !== 'undefined' && typeof window.apiFetch === 'function') ? window.apiFetch : fetch;
-              var url = '/api/creators?limit=200&workspace_scope=1' + (this.scopedFolderId ? ('&folder_id=' + encodeURIComponent(this.scopedFolderId)) : '');
-              var opts = { credentials: 'same-origin' };
-              if (req.signal) opts.signal = req.signal;
-              var res = await reqFn(url, opts);
-              if (!req.isCurrent()) return;
-              if (!res.ok) {
-                this.errors.creators = 'Failed to load Creators data (HTTP ' + res.status + ').';
-                return;
-              }
-              var data = await res.json();
-              if (!req.isCurrent()) return;
-              if (!data || data.success === false) {
-                this.errors.creators = String((data && (data.message || data.error)) || 'Failed to load Creators data.');
-                return;
-              }
-              this.errors.creators = '';
-              var rows = Array.isArray(data.creators) ? data.creators : (Array.isArray(data.competitors) ? data.competitors : (Array.isArray(data.data) ? data.data : []));
-              this.creators = rows;
-              var ov = data.overview || {};
-              var trackedProfiles = firstFiniteNum([ov.total_scoped_creators, ov.tracked_profiles, rows.length], 0);
-              var avgDivisor = Math.max(1, firstFiniteNum([ov.tracked_profiles, rows.length], 1));
-              var explicitAvg = toFiniteNum(ov.avg_monthly_views, NaN);
-              var avgMonthlyViews = isFinite(explicitAvg)
-                ? explicitAvg
-                : Math.round(firstFiniteNum([ov.total_impressions], 0) / avgDivisor);
-              this.creatorsSummary = {
-                tracked_profiles: trackedProfiles,
-                total_pins: firstFiniteNum([ov.pins_tracked, ov.total_pins], 0),
-                total_audience: firstFiniteNum([ov.total_audience, ov.combined_reach], 0),
-                avg_monthly_views: avgMonthlyViews
-              };
-            } catch (err) {
-              if (err && err.name === 'AbortError') return;
-              if (!req.isCurrent()) return;
-              this.errors.creators = String((err && err.message) || 'Failed to load Creators data.');
-            }
-          },
-
-          async loadDomains() {
-            var req = domainsGate.next();
-            this.errors.domains = '';
-            try {
-              var reqFn = (typeof window !== 'undefined' && typeof window.apiFetch === 'function') ? window.apiFetch : fetch;
-              var domUrl = '/api/domains?limit=200&sort=velocity&workspace_scope=1' + (this.scopedFolderId ? ('&folder_id=' + encodeURIComponent(this.scopedFolderId)) : '');
-              var opts = { credentials: 'same-origin' };
-              if (req.signal) opts.signal = req.signal;
-              var res = await reqFn(domUrl, opts);
-              if (!req.isCurrent()) return;
-              if (!res.ok) {
-                this.errors.domains = 'Failed to load Domains data (HTTP ' + res.status + ').';
-                return;
-              }
-              var data = await res.json();
-              if (!req.isCurrent()) return;
-              if (!data || data.success === false) {
-                this.errors.domains = String((data && (data.message || data.error)) || 'Failed to load Domains data.');
-                return;
-              }
-              this.errors.domains = '';
-              var rows = Array.isArray(data.domains) ? data.domains : (Array.isArray(data.data) ? data.data : []);
-              this.domains = rows;
-              var ov = data.overview || {};
-              var totalDomains = firstFiniteNum([ov.total_domains, data.total_domains, data.total_count, data.total, rows.length], 0);
-              var serverTotalPins = firstFiniteNum([ov.total_pins, ov.mapped_pins, data.total_pins], null);
-              var rowPinsSum = 0;
-              for (var i = 0; i < rows.length; i++) {
-                rowPinsSum += firstFiniteNum([rows[i].pin_count, rows[i].total_pins], 0);
-              }
-              var isExactTotal = serverTotalPins !== null || rows.length >= totalDomains;
-              this.domainsSummary = {
-                total_domains: totalDomains,
-                total_pins: serverTotalPins !== null ? serverTotalPins : rowPinsSum,
-                total_pins_is_partial: !isExactTotal,
-                sampled_domains_count: rows.length
-              };
-            } catch (err) {
-              if (err && err.name === 'AbortError') return;
-              if (!req.isCurrent()) return;
-              this.errors.domains = String((err && err.message) || 'Failed to load Domains data.');
             }
           },
 ${getRadarWatchlistAndFilterMembers()}

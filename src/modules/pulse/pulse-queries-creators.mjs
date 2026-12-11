@@ -1,14 +1,15 @@
 /**
  * src/modules/pulse/pulse-queries-creators.mjs
  *
- * Extracted creator, winner, and domain-leader SQL queries for the Global 24h Pulse engine
+ * Extracted creator & winner SQL queries for the Rising Pins Pulse engine
  * (`< 485 LOC`, strictly re-exported by `src/modules/pulse/pulse-queries.mjs`).
  */
 
+import { activeCreatorFolderFilterSql } from '../../lib/sql-guards.mjs';
 import { decodeHtmlEntities } from '../../domain/normalizers.mjs';
 import { markWireDecoded, sanitizeDestinationUrl, sanitizeHttpUrl } from '../../domain/wire-sanitizer.mjs';
 import { sqlFrag, execComposedSql } from '../domains/rollup-workspace-scope.mjs';
-import { buildPulseWorkspaceAnchorSql } from './pulse-queries-kpis.mjs';
+import { buildPulseWorkspaceVelocitySql } from './pulse-queries-kpis.mjs';
 
 export { queryWinnersAndDomains } from './pulse-queries-winners.mjs';
 
@@ -18,16 +19,20 @@ const sanitizePulseImgUrl = (v) => (typeof v === 'string' && v ? (sanitizeHttpUr
 
 /**
  * Query 6: Top 120 Surging Competitor & Creator Pins (active full_sweep creators + workspace tracked creator pins)
- * Strictly enforces repin exclusion (`is_repin = FALSE`), active `full_sweep` gate, workspace-anchored velocity,
- * and positive gain floor so unranked 0-velocity catalog pins never enter the Pulse pool.
+ * Strictly enforces repin exclusion (`is_repin = FALSE`), active non-paused campaigns, Wave-1 save-only velocity.
  */
 export async function queryViralCreatorPins(sql, folderIdNum, wid = 1, windowParam = '24h') {
   const safeWid = Number(wid) > 0 ? Number(wid) : 1;
-  const anchor = buildPulseWorkspaceAnchorSql(sqlFrag`sc.ws_anchor_ts`);
-  const winGainExpr = anchor.getWindowGainExpr(windowParam);
+  const activeKfScope = activeCreatorFolderFilterSql(sql, 'kf_scope');
+  const vel = buildPulseWorkspaceVelocitySql(sql, {
+    wid: safeWid,
+    pinIdsCteName: 'scoped_creator_pins',
+    anchorCteName: 'pa',
+    windowParam
+  });
 
   const q = sqlFrag`
-    WITH scoped_creator_pins AS (
+    WITH scoped_creator_pins AS MATERIALIZED (
       SELECT pin_id, MIN(competitor_id) AS competitor_id, MIN(entry_ts) AS ws_anchor_ts
       FROM (
         SELECT cbp.pin_id, cbp.competitor_id, COALESCE(ww_fs.created_at, cbp.discovered_at) AS entry_ts
@@ -53,6 +58,7 @@ export async function queryViralCreatorPins(sql, folderIdNum, wid = 1, windowPar
         JOIN competitor_board_pins cbp ON cbp.competitor_id = fci.competitor_id
         WHERE fci.workspace_id = ${safeWid}
           AND fci.is_active = TRUE
+          AND ${activeKfScope}
           AND (${folderIdNum}::int IS NULL OR fci.folder_id = ${folderIdNum}::int)
         UNION ALL
         SELECT wctp.pin_id, wctp.competitor_id, wctp.enrolled_at AS entry_ts
@@ -62,7 +68,8 @@ export async function queryViralCreatorPins(sql, folderIdNum, wid = 1, windowPar
           AND wctp.is_active = TRUE
       ) raw_cp
       GROUP BY pin_id
-    )
+    ),
+    ${vel.anchorsCteSql}
     SELECT
       ump.pin_id,
       COALESCE(NULLIF(ump.title, ''), '') AS title,
@@ -79,19 +86,19 @@ export async function queryViralCreatorPins(sql, folderIdNum, wid = 1, windowPar
       ump.save_count,
       ump.repin_count,
       ump.is_hydrated,
-      ${anchor.selectColumnsSql},
+      ${vel.selectColumnsSql},
       ump.created_at_pinterest,
       COALESCE(NULLIF(ump.visual_annotations, '[]'::jsonb), '[]'::jsonb) AS visual_annotations,
-      ${winGainExpr} AS window_sort_gain
+      ${vel.winGainExpr} AS window_sort_gain
     FROM scoped_creator_pins sc
     JOIN universal_master_pins ump ON ump.pin_id = sc.pin_id
     LEFT JOIN competitor_profiles cp ON cp.id = sc.competitor_id
-    ${anchor.joinLateralSql}
+    ${vel.joinSql}
     WHERE COALESCE(ump.is_repin, FALSE) = FALSE
       AND ump.is_hydrated = TRUE
       AND COALESCE(NULLIF(ump.image_url, ''), '') <> ''
-      AND (${winGainExpr} > 0 OR ${anchor.deltaRepins24hExpr} > 0)
-    ORDER BY ${winGainExpr} DESC NULLS LAST, ump.save_count DESC NULLS LAST
+      AND ${vel.winGainExpr} > 0
+    ORDER BY ${vel.winGainExpr} DESC NULLS LAST, ump.save_count DESC NULLS LAST
     LIMIT 120;
   `;
 
@@ -109,16 +116,19 @@ export async function queryViralCreatorPins(sql, folderIdNum, wid = 1, windowPar
 
 /**
  * Query 4: Breakout Creators with Historical Delta Fallbacks and Top 3 Workspace-Owned Driver Pins
- * Strictly enforces:
- * - Active unpaused `full_sweep` watchlist enrollment in `safeWid` for board/catalog driver pins
- *   (or active `workspace_creator_tracked_pins` when workspace-wide) — NEVER joining global
- *   `universal_master_pins` by bare `creator_username`
- * - Workspace-anchored velocity/deltas via `buildPulseWorkspaceAnchorSql` (`0` Day-1 bleed)
- * - Explicit UTC date arithmetic (`(NOW() AT TIME ZONE 'UTC')::date`)
  */
 export async function queryBreakoutCreators(sql, folderIdNum, wid = 1) {
   const safeWid = Number(wid) > 0 ? Number(wid) : 1;
-  const driverAnchor = buildPulseWorkspaceAnchorSql(sqlFrag`sdp.ws_anchor_ts`);
+  const activeKfWs = activeCreatorFolderFilterSql(sql, 'kf_ws');
+  const activeKfScope = activeCreatorFolderFilterSql(sql, 'kf_scope');
+  const activeKfDriver = activeCreatorFolderFilterSql(sql, 'kf_drv');
+  const vel = buildPulseWorkspaceVelocitySql(sql, {
+    wid: safeWid,
+    pinIdsCteName: 'scoped_driver_pins',
+    anchorCteName: 'pa',
+    windowParam: '24h'
+  });
+
   const q = sqlFrag`
     WITH snap_prev1d AS (
       SELECT competitor_id, monthly_reach AS prev_reach_1d, profile_views AS prev_views_1d
@@ -179,7 +189,10 @@ export async function queryBreakoutCreators(sql, folderIdNum, wid = 1) {
             EXISTS (
               SELECT 1 FROM folder_competitor_items fci_ws
               JOIN keyword_folders kf_ws ON kf_ws.id = fci_ws.folder_id AND kf_ws.workspace_id = fci_ws.workspace_id
-              WHERE fci_ws.competitor_id = cprof.id AND kf_ws.workspace_id = ${safeWid} AND fci_ws.is_active = TRUE
+              WHERE fci_ws.competitor_id = cprof.id
+                AND kf_ws.workspace_id = ${safeWid}
+                AND fci_ws.is_active = TRUE
+                AND ${activeKfWs}
             )
             OR EXISTS (
               SELECT 1 FROM workspace_watchlist ww_ws
@@ -197,6 +210,7 @@ export async function queryBreakoutCreators(sql, folderIdNum, wid = 1) {
               AND fci.folder_id = ${folderIdNum}::int
               AND kf_scope.workspace_id = ${safeWid}
               AND fci.is_active = TRUE
+              AND ${activeKfScope}
           )
         )
     ),
@@ -211,7 +225,7 @@ export async function queryBreakoutCreators(sql, folderIdNum, wid = 1) {
         monthly_reach DESC NULLS LAST
       LIMIT 60
     ),
-    scoped_driver_pins AS (
+    scoped_driver_pins AS MATERIALIZED (
       SELECT competitor_id, pin_id, MIN(entry_ts) AS ws_anchor_ts
       FROM (
         SELECT tc.id AS competitor_id, cbp.pin_id, COALESCE(ww_fs.created_at, cbp.discovered_at) AS entry_ts
@@ -234,9 +248,9 @@ export async function queryBreakoutCreators(sql, folderIdNum, wid = 1) {
          AND fci.workspace_id = ${safeWid}
          AND fci.is_active = TRUE
          AND (${folderIdNum}::int IS NULL OR fci.folder_id = ${folderIdNum}::int)
-        JOIN keyword_folders kf_scope
-          ON kf_scope.id = fci.folder_id
-         AND kf_scope.workspace_id = ${safeWid}
+        JOIN keyword_folders kf_drv
+          ON kf_drv.id = fci.folder_id
+         AND kf_drv.workspace_id = ${safeWid}
         JOIN workspace_watchlist ww_fs
           ON ww_fs.workspace_id = ${safeWid}
          AND ww_fs.entity_type = 'creator'
@@ -244,6 +258,7 @@ export async function queryBreakoutCreators(sql, folderIdNum, wid = 1) {
          AND ww_fs.is_paused = FALSE
          AND LOWER(ww_fs.entity_key) = LOWER(tc.username)
         JOIN competitor_board_pins cbp ON cbp.competitor_id = tc.id
+        WHERE ${activeKfDriver}
 
         UNION ALL
 
@@ -256,6 +271,7 @@ export async function queryBreakoutCreators(sql, folderIdNum, wid = 1) {
       ) raw_dp
       GROUP BY competitor_id, pin_id
     ),
+    ${vel.anchorsCteSql},
     deduped_creator_pins AS (
       SELECT
         sdp.competitor_id,
@@ -267,12 +283,12 @@ export async function queryBreakoutCreators(sql, folderIdNum, wid = 1) {
         COALESCE(NULLIF(ump.destination_url, ''), '') AS destination_url,
         ump.save_count,
         ump.repin_count,
-        ${driverAnchor.deltaSaves24hExpr}::numeric AS delta_saves_24h,
-        ${driverAnchor.velocityExpr}::numeric AS daily_save_velocity,
+        ${vel.deltaSaves24hExpr}::numeric AS delta_saves_24h,
+        ${vel.velocityExpr}::numeric AS daily_save_velocity,
         ump.created_at_pinterest
       FROM scoped_driver_pins sdp
       JOIN universal_master_pins ump ON ump.pin_id = sdp.pin_id
-      ${driverAnchor.joinLateralSql}
+      ${vel.joinSql}
       WHERE COALESCE(ump.is_repin, FALSE) = FALSE
         AND COALESCE(NULLIF(ump.image_url, ''), '') <> ''
     ),
@@ -281,8 +297,8 @@ export async function queryBreakoutCreators(sql, folderIdNum, wid = 1) {
         dcp.*,
         ROW_NUMBER() OVER (
           PARTITION BY dcp.competitor_id
-          ORDER BY (CASE WHEN GREATEST(dcp.delta_saves_24h, dcp.daily_save_velocity) > 0 THEN 1 ELSE 0 END) DESC,
-                   GREATEST(dcp.delta_saves_24h, dcp.daily_save_velocity) DESC NULLS LAST,
+          ORDER BY (CASE WHEN COALESCE(dcp.daily_save_velocity, dcp.delta_saves_24h, 0) > 0 THEN 1 ELSE 0 END) DESC,
+                   dcp.daily_save_velocity DESC NULLS LAST,
                    dcp.save_count DESC NULLS LAST
         ) AS rn
       FROM deduped_creator_pins dcp

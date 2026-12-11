@@ -8,11 +8,11 @@
 import { PINTEREST_INTERNAL_DOMAIN_SQL_REGEX, isPinterestInternalDomain } from '../domains/domain-constants.mjs';
 import { sanitizeDestinationUrl, sanitizeHttpUrl } from '../../domain/wire-sanitizer.mjs';
 import { decodeHtmlEntities, normalizePinterestUsername } from '../../domain/normalizers.mjs';
+import { toCanonicalKeywordSlug } from '../../domain/keyword-slug.mjs';
 import { resolveLocalCompetitorId } from './competitors-crud.mjs';
 import { DEFAULT_WORKSPACE_ID, parsePositiveWorkspaceId } from '../workspaces/context.mjs';
-import { workspaceHasFullSweepCreatorSql } from '../workspaces/ownership-sql.mjs';
 import { workspaceOwnsVisiblePinSql } from '../workspaces/pin-admission-sql.mjs';
-import { buildCreatorPinVelocityGateCtesSql } from './creator-velocity-anchor-sql.mjs';
+import { buildCreatorPinVelocityGateCtesSql, creatorHasFullSweepModeSql } from './creator-velocity-anchor-sql.mjs';
 
 export const safeDestUrl = (raw) => (typeof raw === 'string' && raw ? (sanitizeDestinationUrl(raw) || '') : '');
 export const safeImageUrl = (raw) => (typeof raw === 'string' && raw ? (sanitizeHttpUrl(raw, { allowRelative: false }) || '') : '');
@@ -42,7 +42,7 @@ export async function resolveCreatorPrimaryDomain(sql, numericId, {
   let c = preloadedProfile;
   if (!c) {
     [c] = wid !== null && typeof hasFullSweep !== 'boolean'
-      ? await sql`SELECT cp.username, cp.website_url, ${workspaceHasFullSweepCreatorSql(sql, wid, 'cp')} AS has_full_sweep FROM competitor_profiles cp WHERE cp.id = ${numericId} LIMIT 1;`
+      ? await sql`SELECT cp.username, cp.website_url, ${creatorHasFullSweepModeSql(sql, wid, 'cp')} AS has_full_sweep FROM competitor_profiles cp WHERE cp.id = ${numericId} LIMIT 1;`
       : await sql`SELECT username, website_url FROM competitor_profiles WHERE id = ${numericId} LIMIT 1;`;
   }
   const effectiveFullSweep = typeof hasFullSweep === 'boolean'
@@ -201,10 +201,11 @@ export async function getTopDestinationUrlPins(sql, competitorId, {
         WHERE t.workspace_id = ${wid} AND t.competitor_id = ${numericId} AND t.pin_id = p.pin_id AND t.is_active = TRUE
       ) AS is_tracked,
       ksp.active_keyword,
+      ksp.active_keyword_slug,
       ksp.rank_position
     FROM gated_paged p
     LEFT JOIN LATERAL (
-      SELECT tk.keyword AS active_keyword, COALESCE(s.rank_position, s.guest_rank_position, s.last_known_rank, s.last_known_guest_rank) AS rank_position
+      SELECT tk.keyword AS active_keyword, tk.canonical_keyword AS active_keyword_slug, COALESCE(s.rank_position, s.guest_rank_position, s.last_known_rank, s.last_known_guest_rank) AS rank_position
       FROM public.keyword_serp_positions s
       JOIN public.tracked_keywords tk ON tk.id = s.keyword_id
       WHERE s.workspace_id = ${wid}
@@ -241,6 +242,7 @@ export async function getTopDestinationUrlPins(sql, competitorId, {
       is_tracked: Boolean(r.is_tracked),
       has_dossier: r.has_dossier !== undefined ? Boolean(r.has_dossier) : true,
       active_keyword: r.active_keyword ? decodeHtmlEntities(r.active_keyword) : null,
+      active_keyword_slug: r.active_keyword_slug || (r.active_keyword ? toCanonicalKeywordSlug(decodeHtmlEntities(r.active_keyword)) : null),
       rank_position: r.rank_position !== null && r.rank_position !== undefined ? Number(r.rank_position) : null
     })),
     total,

@@ -203,6 +203,8 @@ export function getDashboardClientRouterMembers() {
           this.pinFilterMinVelocity = '';
           this.pinFilterLinkState = 'all';
           this.activeCreatorAllPinsPage = 1;
+          this.activeCreatorTrackedPinsPage = 1;
+          this.activeCreatorTrackedPinsTotalPages = 1;
           this.selectedCreatorPinIds = [];
           this.selectAllFilteredMode = false;
           this.selectedBoardIds = [];
@@ -347,6 +349,9 @@ export function getDashboardClientRouterMembers() {
           this.activeCreatorDetail = null;
           this.activeCreatorAllPins = [];
           this.activeCreatorTrackedPins = [];
+          this.activeCreatorTrackedPinsTotal = 0;
+          this.activeCreatorTrackedPinsPage = 1;
+          this.activeCreatorTrackedPinsTotalPages = 1;
           this.activeCreatorBoards = [];
           this.activeCreatorSnapshots = [];
           this.activeCreatorTopUrls = [];

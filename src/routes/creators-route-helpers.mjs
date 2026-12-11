@@ -6,9 +6,15 @@
 
 import { isCreatorFolderMetadataPaused } from '../lib/sql-guards.mjs';
 import { DEFAULT_WORKSPACE_ID, resolveActivePinterestCookie } from '../modules/workspaces/context.mjs';
+import { validateNonEmptyDecryptedCookie } from '../modules/workspaces/auth-session-guard.mjs';
 import { assertPinAdmissibleInWorkspace } from '../modules/workspaces/pin-admission-sql.mjs';
 import { normalizeFolderMetadata } from '../modules/keywords/folders-crossover-helpers.mjs';
-import { invalidateFolderCache, invalidateGlobalPulseCache, invalidateWorkspaceCaches } from '../lib/cache-registry.mjs';
+import {
+  creatorIntelligenceCache,
+  invalidateFolderCache,
+  invalidateGlobalPulseCache,
+  invalidateWorkspaceCaches
+} from '../lib/cache-registry.mjs';
 import { safeDecodeUriParam } from '../domain/keyword-slug.mjs';
 import {
   clampLimit,
@@ -53,10 +59,31 @@ export function hasForbiddenClientCookie(body) {
   return typeof body.cookie === 'string' ? body.cookie.trim() !== '' : true;
 }
 
-export async function resolveWorkspaceCookieForCreators(sql, workspaceId, env) {
+export async function resolveWorkspaceCookieForCreators(sql, workspaceId, env, { requireAuth = false } = {}) {
   const numericWid = Number(workspaceId) || DEFAULT_WORKSPACE_ID;
   const resolved = await resolveActivePinterestCookie(sql, { workspaceId: numericWid, env });
-  return resolved?.rawCookie || '';
+  const check = validateNonEmptyDecryptedCookie(resolved);
+  if (check.ok) return check.rawCookie;
+  if (requireAuth) {
+    const err = new Error(`Valid non-empty decrypted Pinterest session cookie is required (${check.reason}).`);
+    err.status = resolved?.decryptFailed ? 503 : 400;
+    err.code = resolved?.decryptFailed ? 'COOKIE_DECRYPT_FAILED' : 'INVALID_AUTH_COOKIE';
+    throw err;
+  }
+  return '';
+}
+
+export async function getCreatorCachedOrFetch(cacheKey, fetcher, {
+  ttlMs = 20_000,
+  staleMs = 60_000,
+  forceRefresh = false
+} = {}) {
+  return await creatorIntelligenceCache.getOrFetch(cacheKey, fetcher, {
+    ttlMs,
+    staleMs,
+    forceRefresh,
+    shouldCache: (val) => Boolean(val && val.success !== false && !val.degraded && !val._degraded)
+  });
 }
 
 export async function invalidateCreatorsCache(workspaceId) {

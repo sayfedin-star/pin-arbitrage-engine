@@ -23,16 +23,12 @@ export const fastParseIsoDateMs = (val) => {
   if (val instanceof Date) return val.getTime();
   if (typeof val === 'number') return Number.isFinite(val) ? val : NaN;
   if (typeof val !== 'string') return NaN;
-  const trimmed = val.trim();
-  // Only use UTC midnight shortcut for strict date-only YYYY-MM-DD strings; preserve full precision for timestamps
-  if (trimmed.length === 10 && trimmed.charCodeAt(4) === 45 && trimmed.charCodeAt(7) === 45) {
-    const y = +trimmed.slice(0, 4);
-    const m = (+trimmed.slice(5, 7)) - 1;
-    const d = +trimmed.slice(8, 10);
-    const t = Date.UTC(y, m, d);
+  const s = val.trim();
+  if (s.length === 10 && s.charCodeAt(4) === 45 && s.charCodeAt(7) === 45) {
+    const t = Date.UTC(+s.slice(0, 4), (+s.slice(5, 7)) - 1, +s.slice(8, 10));
     if (!Number.isNaN(t)) return t;
   }
-  return Date.parse(trimmed);
+  return Date.parse(s);
 };
 
 export function getCanonicalCreativeKey(p) {
@@ -41,51 +37,35 @@ export function getCanonicalCreativeKey(p) {
   const t = (p.title || '').trim().toLowerCase();
   const d = (p.domain || '').trim().toLowerCase();
   let key;
-  if (t && t.length >= 8 && d && d !== 'uploaded by user' && !d.includes('pinterest.')) {
-    key = `td:${d}:${t}`;
-  } else if (p.image_url) {
+  if (t.length >= 8 && d && d !== 'uploaded by user' && !d.includes('pinterest.')) key = `td:${d}:${t}`;
+  else if (p.image_url) {
     const url = String(p.image_url);
     const slashIdx = url.lastIndexOf('/');
     key = slashIdx >= 0 ? `img:${url.slice(slashIdx + 1).toLowerCase()}` : `img:${url}`;
-  } else if (t && d) {
-    key = `td:${d}:${t}`;
-  } else {
-    key = `pid:${p.pin_id || ''}`;
-  }
-  p._cKey = key;
-  return key;
+  } else key = (t && d) ? `td:${d}:${t}` : `pid:${p.pin_id || ''}`;
+  return (p._cKey = key);
 }
 
-/**
- * Normalizes and extracts clean visual annotations from polymorphic shapes:
- * - Plain string arrays: ["Dinner Ideas", "Quick Meals"]
- * - Object arrays: [{"name": "Summer Outfits", "idea_id": "123"}]
- * - Stringified JSON strings
- * - Wrapped objects: { tags: [...] }
- * Deduplicates intra-pin tags, filters labels < 2 chars, and preserves { norm, display } structure.
- */
 const cleanAnnotationsCache = new WeakMap();
 
 function extractCleanAnnotations(raw) {
   if (!raw) return [];
-  if (typeof raw === 'object' && cleanAnnotationsCache.has(raw)) {
-    return cleanAnnotationsCache.get(raw);
-  }
+  if (typeof raw === 'object' && cleanAnnotationsCache.has(raw)) return cleanAnnotationsCache.get(raw);
   let arr = raw;
   if (typeof arr === 'string' && arr.trim()) {
-    try {
-      arr = JSON.parse(arr);
-    } catch (_) {
-      arr = arr.split(',').map(s => s.trim());
-    }
+    try { arr = JSON.parse(arr); } catch (_) { arr = arr.split(',').map(s => s.trim()); }
   }
-  if (arr && typeof arr === 'object' && !Array.isArray(arr) && Array.isArray(arr.tags)) {
-    arr = arr.tags;
-  }
+  if (arr && typeof arr === 'object' && !Array.isArray(arr) && Array.isArray(arr.tags)) arr = arr.tags;
   if (!Array.isArray(arr)) return [];
   if (cleanAnnotationsCache.has(arr)) return cleanAnnotationsCache.get(arr);
   if (arr.length === 0) return [];
   const arrDecoded = isWireDecoded(raw) || isWireDecoded(arr);
+  const cacheAndReturn = (list) => {
+    markWireDecoded(list);
+    cleanAnnotationsCache.set(arr, list);
+    if (typeof raw === 'object' && raw !== arr) cleanAnnotationsCache.set(raw, list);
+    return list;
+  };
   if (typeof arr[0] === 'object' && arr[0]?.norm && arr[0]?.display) {
     const filtered = [];
     for (let i = 0; i < arr.length; i++) {
@@ -97,12 +77,8 @@ function extractCleanAnnotations(raw) {
         filtered.push(markWireDecoded({ norm, display: disp }));
       }
     }
-    markWireDecoded(filtered);
-    cleanAnnotationsCache.set(arr, filtered);
-    if (typeof raw === 'object' && raw !== arr) cleanAnnotationsCache.set(raw, filtered);
-    return filtered;
+    return cacheAndReturn(filtered);
   }
-
   const result = [];
   for (let i = 0; i < arr.length; i++) {
     const item = arr[i];
@@ -113,18 +89,9 @@ function extractCleanAnnotations(raw) {
     if (!label || label.length < 2 || CORRUPTED_OBJECT_STRING_RE.test(label)) continue;
     const norm = label.toLowerCase().replace(/\s+/g, ' ');
     if (!norm || norm.length < 2 || norm === 'object object') continue;
-    let duplicate = false;
-    for (let j = 0; j < result.length; j++) {
-      if (result[j].norm === norm) { duplicate = true; break; }
-    }
-    if (!duplicate) {
-      result.push(markWireDecoded({ norm, display: label }));
-    }
+    if (!result.some((r) => r.norm === norm)) result.push(markWireDecoded({ norm, display: label }));
   }
-  markWireDecoded(result);
-  cleanAnnotationsCache.set(arr, result);
-  if (typeof raw === 'object' && raw !== arr) cleanAnnotationsCache.set(raw, result);
-  return result;
+  return cacheAndReturn(result);
 }
 
 export function isPlaceholderColor(hex) {
@@ -182,44 +149,47 @@ export const fastNum = (v) => {
  */
 export const SKELETON_REPIN_MIN_THRESHOLD = 15;
 
+const compareNullableDesc = (aVal, bVal) => {
+  const aNull = aVal === null || aVal === undefined || !Number.isFinite(aVal);
+  const bNull = bVal === null || bVal === undefined || !Number.isFinite(bVal);
+  if (aNull && bNull) return 0;
+  if (aNull) return 1;
+  if (bNull) return -1;
+  return bVal - aVal;
+};
+
 export const activePinSortComparator = (a, b) => {
-  if (b.is_hydrated_int !== a.is_hydrated_int) {
-    return b.is_hydrated_int - a.is_hydrated_int;
-  }
-  if (b.effective_24h_gain !== a.effective_24h_gain) {
-    return b.effective_24h_gain - a.effective_24h_gain;
-  }
-  if (b.effective_24h_momentum !== a.effective_24h_momentum) {
-    return b.effective_24h_momentum - a.effective_24h_momentum;
-  }
-  if (b.daily_save_velocity !== a.daily_save_velocity) {
-    return b.daily_save_velocity - a.daily_save_velocity;
-  }
-  return b.save_count - a.save_count;
+  const hydDiff = (b?.is_hydrated_int ?? 1) - (a?.is_hydrated_int ?? 1);
+  if (hydDiff !== 0) return hydDiff;
+  const gainDiff = compareNullableDesc(a?.effective_24h_gain ?? a?.daily_save_velocity, b?.effective_24h_gain ?? b?.daily_save_velocity);
+  if (gainDiff !== 0) return gainDiff;
+  const velDiff = compareNullableDesc(a?.daily_save_velocity, b?.daily_save_velocity);
+  return velDiff !== 0 ? velDiff : (b?.save_count || 0) - (a?.save_count || 0);
 };
 
 export function makeActivePinSortComparator(windowParam = '24h') {
-  const win = String(windowParam || '24h').toLowerCase();
-  if (win === '24h') {
-    return activePinSortComparator;
-  }
+  if (String(windowParam || '24h').toLowerCase() === '24h') return activePinSortComparator;
   return (a, b) => {
-    if (b.is_hydrated_int !== a.is_hydrated_int) {
-      return b.is_hydrated_int - a.is_hydrated_int;
-    }
-    const aWin = Number(a.window_saves_gain ?? a.effective_24h_gain ?? 0);
-    const bWin = Number(b.window_saves_gain ?? b.effective_24h_gain ?? 0);
-    if (bWin !== aWin) {
-      return bWin - aWin;
-    }
-    if (b.effective_24h_gain !== a.effective_24h_gain) {
-      return b.effective_24h_gain - a.effective_24h_gain;
-    }
-    if (b.daily_save_velocity !== a.daily_save_velocity) {
-      return b.daily_save_velocity - a.daily_save_velocity;
-    }
-    return b.save_count - a.save_count;
+    const hydDiff = (b?.is_hydrated_int ?? 1) - (a?.is_hydrated_int ?? 1);
+    if (hydDiff !== 0) return hydDiff;
+    const winDiff = compareNullableDesc(
+      a?.window_saves_gain ?? a?.gains_3d ?? a?.effective_24h_gain ?? a?.daily_save_velocity,
+      b?.window_saves_gain ?? b?.gains_3d ?? b?.effective_24h_gain ?? b?.daily_save_velocity
+    );
+    if (winDiff !== 0) return winDiff;
+    return activePinSortComparator(a, b);
   };
+}
+
+function ratchetDualRanks(target, authRank, prevAuthRank, guestRank, prevGuestRank) {
+  if (authRank != null && (target.rank_position == null || authRank < target.rank_position)) {
+    target.rank_position = authRank;
+    if (prevAuthRank != null) target.prev_rank_position = prevAuthRank;
+  } else if (target.prev_rank_position == null && prevAuthRank != null) target.prev_rank_position = prevAuthRank;
+  if (guestRank != null && (target.guest_rank_position == null || guestRank < target.guest_rank_position)) {
+    target.guest_rank_position = guestRank;
+    if (prevGuestRank != null) target.prev_guest_rank_position = prevGuestRank;
+  } else if (target.prev_guest_rank_position == null && prevGuestRank != null) target.prev_guest_rank_position = prevGuestRank;
 }
 
 function normalizeCreationMethodValue(raw) {
@@ -252,42 +222,44 @@ export function mergePinIntoMap(pinMap, row, sourceTag, keywordFoldersMap = null
     row.created_at_pinterest = row.created_at_pinterest.toISOString();
   }
 
+  const rowHydrated = typeof row.is_hydrated === 'boolean'
+    ? row.is_hydrated
+    : (typeof row.db_is_hydrated === 'boolean' ? row.db_is_hydrated : null);
+
   const rawSaves = row.save_count ?? row.saves;
-  const rowSaves = (typeof rawSaves === 'number') ? rawSaves : fastNum(rawSaves);
+  const isNullUnhydratedSaves = (rawSaves === null || rawSaves === undefined || rawSaves === '') && rowHydrated !== true;
+  const rowSaves = isNullUnhydratedSaves ? null : ((typeof rawSaves === 'number') ? rawSaves : fastNum(rawSaves));
   const rawRepins = row.repin_count ?? row.repins;
   const rowRepins = (typeof rawRepins === 'number') ? rawRepins : fastNum(rawRepins);
   const rawVel = row.daily_save_velocity ?? row.velocity;
-  const rowVel = (typeof rawVel === 'number') ? rawVel : fastNum(rawVel);
-  const rowDeltaSaves = (typeof row.delta_saves_24h === 'number') ? row.delta_saves_24h : fastNum(row.delta_saves_24h);
-  const rawDeltaRepins = (typeof row.delta_repins_24h === 'number') ? row.delta_repins_24h : fastNum(row.delta_repins_24h);
+  const rowVel = safeNullableNum(rawVel);
+  const rowDeltaSaves = safeNullableNum(row.delta_saves_24h);
+  const rawDeltaRepins = safeNullableNum(row.delta_repins_24h);
   let rowDeltaRepins = rawDeltaRepins;
+  const rowVelNum = rowVel ?? 0;
+  const rowDeltaSavesNum = rowDeltaSaves ?? 0;
   // [INVARIANT: ANTI-HYDRATION-SPIKE-REPINS]
   // Protect against unhydrated 0-repin or skeleton repin baselines jumping to full lifetime repins
-  const isSkeletonRepinJump =
-    (rowRepins >= 15 && rowDeltaRepins >= rowRepins && rowVel === 0 && rowDeltaSaves === 0) ||
+  const isSkeletonRepinJump = rowDeltaRepins !== null && (
+    (rowRepins >= 15 && rowDeltaRepins >= rowRepins && rowVelNum === 0 && rowDeltaSavesNum === 0) ||
     (
       rowRepins >= 200 &&
       rowDeltaRepins >= 150 &&
       (rowRepins - rowDeltaRepins) <= Math.max(60, rowRepins * 0.05) &&
-      rowVel < rowDeltaRepins * 0.15 &&
-      rowDeltaSaves < rowDeltaRepins * 0.15
-    );
+      rowVelNum < rowDeltaRepins * 0.15 &&
+      rowDeltaSavesNum < rowDeltaRepins * 0.15
+    )
+  );
   if (isSkeletonRepinJump) {
     rowDeltaRepins = 0;
   }
 
-  const rowGains5d = (typeof row.gains_5d === 'number') ? row.gains_5d : (row.gains_5d ? fastNum(row.gains_5d) : 0);
-  const rowGains7d = (typeof row.gains_7d === 'number') ? row.gains_7d : (row.gains_7d ? fastNum(row.gains_7d) : 0);
-  const rowGains10d = (typeof row.gains_10d === 'number') ? row.gains_10d : (row.gains_10d ? fastNum(row.gains_10d) : 0);
-  const rowGains15d = (typeof row.gains_15d === 'number') ? row.gains_15d : (row.gains_15d ? fastNum(row.gains_15d) : 0);
+  const rowGains3d = safeNullableNum(row.gains_3d);
+  const rowIsDay1 = row.is_day1_blocked === true || (rowVel === null && rowDeltaSaves === null && rowGains3d === null);
   const rowUrlGlobalSaves = (typeof row.url_global_saves === 'number') ? row.url_global_saves : (row.url_global_saves ? fastNum(row.url_global_saves) : 0);
 
   const rawAnns = row.visual_annotations || row.annotations;
   const rowCleanAnns = (rawAnns && rawAnns.length > 0) ? extractCleanAnnotations(rawAnns) : null;
-
-  const rowHydrated = typeof row.is_hydrated === 'boolean'
-    ? row.is_hydrated
-    : (typeof row.db_is_hydrated === 'boolean' ? row.db_is_hydrated : null);
 
   const alreadyDecoded = isWireDecoded(row);
   const cleanTitle = decodeWireTextOnce(row.title || '', alreadyDecoded);
@@ -322,7 +294,7 @@ export function mergePinIntoMap(pinMap, row, sourceTag, keywordFoldersMap = null
       board_name: cleanBoardName, dominant_color: row.dominant_color || '#888888',
       save_count: rowSaves, repin_count: rowRepins, daily_save_velocity: rowVel,
       delta_saves_24h: rowDeltaSaves, delta_repins_24h: rowDeltaRepins,
-      gains_5d: rowGains5d, gains_7d: rowGains7d, gains_10d: rowGains10d, gains_15d: rowGains15d,
+      gains_3d: rowGains3d, is_day1_blocked: rowIsDay1,
       url_global_saves: rowUrlGlobalSaves, description: cleanDesc, alt_text: cleanAlt,
       cleanAnnotations: rowCleanAnns || [],
       created_at_pinterest: row.created_at_pinterest || null,
@@ -343,19 +315,25 @@ export function mergePinIntoMap(pinMap, row, sourceTag, keywordFoldersMap = null
     if (typeof rowHydrated === 'boolean') {
       p.db_is_hydrated = p.db_is_hydrated === true || rowHydrated === true;
     }
-    if (rowSaves > p.save_count) p.save_count = rowSaves;
+    if (rowSaves !== null && (p.save_count === null || rowSaves > p.save_count)) p.save_count = rowSaves;
     if (rowRepins > p.repin_count) p.repin_count = rowRepins;
-    if (rowVel > p.daily_save_velocity) p.daily_save_velocity = rowVel;
-    if (rowDeltaSaves > p.delta_saves_24h) p.delta_saves_24h = rowDeltaSaves;
+    if (rowVel !== null && (p.daily_save_velocity === null || rowVel > p.daily_save_velocity)) {
+      p.daily_save_velocity = rowVel;
+      p.is_day1_blocked = false;
+    }
+    if (rowDeltaSaves !== null && (p.delta_saves_24h === null || rowDeltaSaves > p.delta_saves_24h)) {
+      p.delta_saves_24h = rowDeltaSaves;
+      p.is_day1_blocked = false;
+    }
     const isPrimaryPin = p.sources.includes('active_serp') || p.sources.includes('vault_surge') || p.sources.includes('campaign_tracked');
     const isIncomingSecondary = sourceTag === 'creator_feed' || sourceTag === 'pinarchive_winner';
-    if (rowDeltaRepins > p.delta_repins_24h && !(isPrimaryPin && isIncomingSecondary)) {
+    if (rowDeltaRepins !== null && (p.delta_repins_24h === null || rowDeltaRepins > p.delta_repins_24h) && !(isPrimaryPin && isIncomingSecondary)) {
       p.delta_repins_24h = rowDeltaRepins;
     }
-    if (rowGains5d > p.gains_5d) p.gains_5d = rowGains5d;
-    if (rowGains7d > p.gains_7d) p.gains_7d = rowGains7d;
-    if (rowGains10d > p.gains_10d) p.gains_10d = rowGains10d;
-    if (rowGains15d > p.gains_15d) p.gains_15d = rowGains15d;
+    if (rowGains3d !== null && (p.gains_3d === null || rowGains3d > p.gains_3d)) {
+      p.gains_3d = rowGains3d;
+      p.is_day1_blocked = false;
+    }
     if (rowUrlGlobalSaves > p.url_global_saves) p.url_global_saves = rowUrlGlobalSaves;
 
     // Prefer longest, non-empty, non-synthetic title
@@ -456,25 +434,11 @@ export function mergePinIntoMap(pinMap, row, sourceTag, keywordFoldersMap = null
     } else {
       if (!existingKw.folder_name && folderName) existingKw.folder_name = folderName;
       if (!existingKw.keyword_slug && kwSlug) existingKw.keyword_slug = kwSlug;
-      if (authRank != null && (existingKw.rank_position == null || authRank < existingKw.rank_position)) {
-        existingKw.rank_position = authRank;
-        if (prevAuthRank != null) existingKw.prev_rank_position = prevAuthRank;
-      } else if (existingKw.prev_rank_position == null && prevAuthRank != null) existingKw.prev_rank_position = prevAuthRank;
-      if (guestRank != null && (existingKw.guest_rank_position == null || guestRank < existingKw.guest_rank_position)) {
-        existingKw.guest_rank_position = guestRank;
-        if (prevGuestRank != null) existingKw.prev_guest_rank_position = prevGuestRank;
-      } else if (existingKw.prev_guest_rank_position == null && prevGuestRank != null) existingKw.prev_guest_rank_position = prevGuestRank;
+      ratchetDualRanks(existingKw, authRank, prevAuthRank, guestRank, prevGuestRank);
       if (vaultRank != null && (existingKw.last_known_rank == null || vaultRank < existingKw.last_known_rank)) existingKw.last_known_rank = vaultRank;
     }
   } else if (p.keywords.length === 0) {
-    if (authRank != null && (p.rank_position == null || authRank < p.rank_position)) {
-      p.rank_position = authRank;
-      if (prevAuthRank != null) p.prev_rank_position = prevAuthRank;
-    } else if (p.prev_rank_position == null && prevAuthRank != null) p.prev_rank_position = prevAuthRank;
-    if (guestRank != null && (p.guest_rank_position == null || guestRank < p.guest_rank_position)) {
-      p.guest_rank_position = guestRank;
-      if (prevGuestRank != null) p.prev_guest_rank_position = prevGuestRank;
-    } else if (p.prev_guest_rank_position == null && prevGuestRank != null) p.prev_guest_rank_position = prevGuestRank;
+    ratchetDualRanks(p, authRank, prevAuthRank, guestRank, prevGuestRank);
   }
   syncPinRankSummary(p);
   return p;

@@ -109,10 +109,11 @@ export function renderCreatorsProfileUrls() {
                           <template x-if="Array.isArray(item.ranked_keywords) && item.ranked_keywords.length > 0">
                             <div class="flex flex-wrap gap-1 max-w-[220px]">
                               <template x-for="kw in item.ranked_keywords.slice(0, 3)" :key="kw.keyword">
-                                <span class="inline-flex items-center gap-1 px-1.5 py-0.5 rounded bg-slate-100 dark:bg-slate-800 border border-slate-200 dark:border-slate-700 text-[10px] text-slate-700 dark:text-slate-300">
+                                <a :href="getKeywordHref(kw)"
+                                   class="inline-flex items-center gap-1 px-1.5 py-0.5 rounded bg-slate-100 dark:bg-slate-800 border border-slate-200 dark:border-slate-700 text-[10px] text-slate-700 dark:text-slate-300 hover:bg-slate-200 dark:hover:bg-slate-700 hover:underline transition">
                                   <span class="truncate max-w-[110px]" x-text="decodeText(kw.keyword)"></span>
                                   <span class="font-mono tabular-nums text-slate-500 dark:text-slate-400" x-text="'#' + kw.rank_position"></span>
-                                </span>
+                                </a>
                               </template>
                             </div>
                           </template>
@@ -188,7 +189,7 @@ export function renderCreatorsProfileUrls() {
                       <a :href="getPinActionHref(up)"
                          :target="hasPinDossier(up) ? null : '_blank'"
                          :rel="hasPinDossier(up) ? null : 'noopener noreferrer'"
-                         @click.prevent="openPinDossier(up)"
+                         @click="onPinDossierLinkClick($event, up)"
                          class="flex items-center gap-3 p-2.5 rounded-xl border border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-900 hover:border-slate-400 dark:hover:border-slate-600 transition">
                         <template x-if="safeImg(up.image_url)">
                           <img :src="safeImg(up.image_url)" alt="" loading="lazy" class="w-11 h-14 rounded-lg object-cover border border-slate-200 dark:border-slate-800 shrink-0" onerror="if(window.handlePinImgError){window.handlePinImgError(this)}else{this.onerror=null}" />

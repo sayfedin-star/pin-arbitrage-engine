@@ -13,6 +13,7 @@ import { redactSecrets } from '../../http/security-and-response.mjs';
 import { redactCreator, redactText } from '../../lib/ci-redaction.mjs';
 import { pruneOrphanCandidateGraphNodes } from '../related-pins/graph-writer.mjs';
 import { reapOrphanedCreatorsAfterUnlink } from '../workspaces/entity-lifecycle.mjs';
+import { workspaceOwnsCreatorSql } from '../workspaces/ownership-sql.mjs';
 
 /**
  * Single-strike dead `(0,0)` / `(1,1)` / HTTP `404` creator pruning.
@@ -49,6 +50,7 @@ export async function pruneDeadZeroOneCreators(sql, {
   const protectedIds = [];
 
   await runInTx(sql, async (tx) => {
+    const wsOwnerPredSql = scopedWid !== null ? workspaceOwnsCreatorSql(tx, scopedWid, 'cp') : tx`TRUE`;
     const doomedRows = scopedIds
       ? await tx`
           SELECT
@@ -61,6 +63,7 @@ export async function pruneDeadZeroOneCreators(sql, {
             ) AS is_watchlisted
           FROM competitor_profiles cp
           WHERE cp.id = ANY(${scopedIds}::int[])
+            AND ${wsOwnerPredSql}
             AND (${includeUnsynced}::boolean = TRUE OR cp.last_synced_at IS NOT NULL)
             AND (
               ${Boolean(confirmedDead)}::boolean = TRUE
@@ -80,7 +83,8 @@ export async function pruneDeadZeroOneCreators(sql, {
                 AND (${scopedWid}::int IS NULL OR ww.workspace_id = ${scopedWid})
             ) AS is_watchlisted
           FROM competitor_profiles cp
-          WHERE (${includeUnsynced}::boolean = TRUE OR cp.last_synced_at IS NOT NULL)
+          WHERE ${wsOwnerPredSql}
+            AND (${includeUnsynced}::boolean = TRUE OR cp.last_synced_at IS NOT NULL)
             AND (
               (COALESCE(cp.monthly_reach, 0) = 0 AND COALESCE(cp.profile_views, 0) = 0)
               OR (COALESCE(cp.monthly_reach, 0) = 1 AND COALESCE(cp.profile_views, 0) = 1)

@@ -385,6 +385,16 @@ export function getDashboardClientComputedMembers() {
         },
 
         get boardTotalSaves() {
-          return (this.boardPins || []).reduce((acc, p) => acc + (Number(p.saves ?? p.save_count) || 0), 0);
+          if (typeof this.hasActiveCreatorFullSweep === 'function' && !this.hasActiveCreatorFullSweep()) {
+            return null;
+          }
+          const pins = this.boardPins || [];
+          if (pins.length === 0) {
+            if (this.activeBoard && this.activeBoard.last_swept_at && this.activeBoard.total_saves != null) {
+              return Number(this.activeBoard.total_saves);
+            }
+            return null;
+          }
+          return pins.reduce((acc, p) => acc + (Number(p.saves ?? p.save_count) || 0), 0);
         }`;
 }

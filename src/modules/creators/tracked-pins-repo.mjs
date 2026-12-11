@@ -13,6 +13,10 @@ import { sanitizeDestinationUrl, sanitizeHttpUrl } from '../../domain/wire-sanit
 import { reapOrphanedCreatorsAfterUnlink } from '../workspaces/entity-lifecycle.mjs';
 import { workspaceOwnsCreatorSql } from '../workspaces/ownership-sql.mjs';
 import { assertPinAdmissibleInWorkspace } from '../workspaces/pin-admission-sql.mjs';
+import {
+  buildWorkspacePinAdmissionAnchorsCteSql,
+  buildWorkspaceDailyVelocityLateralSql
+} from '../workspaces/workspace-velocity-sql.mjs';
 
 const VALID_ENROLLMENT_SOURCES = new Set(['manual_filter', 'auto_serp', 'auto_newborn']);
 const PIN_ID_RE = /^[0-9]{10,30}$/;
@@ -363,6 +367,19 @@ export async function listCreatorTrackedPins(
   const parsedOffset = Number(offset);
   const safeOffset = Number.isFinite(parsedOffset) ? Math.max(0, Math.floor(parsedOffset)) : 0;
 
+  const anchorsCteSql = buildWorkspacePinAdmissionAnchorsCteSql(sql, {
+    wid,
+    pinIdsCteName: 'tracked_scope',
+    pinIdColumn: 'pin_id',
+    anchorCteName: 'ws_pin_anchors'
+  });
+  const velocityLateralSql = buildWorkspaceDailyVelocityLateralSql(sql, {
+    pinIdExpr: 'ump.pin_id',
+    umpAlias: 'ump',
+    anchorDateCol: 'pa.anchor_date',
+    lateralAlias: 'ws_vel'
+  });
+
   const [countRows, rows] = await Promise.all([
     sql`
       SELECT COUNT(*)::int AS total
@@ -373,37 +390,63 @@ export async function listCreatorTrackedPins(
         AND is_active = TRUE
     `,
     sql`
-      SELECT
-        t.workspace_id, t.competitor_id, t.pin_id, t.enrollment_source,
-        t.source_folder_id, t.is_active, t.enrolled_at, t.updated_at,
-        cp.username, cp.display_name AS creator_display_name,
-        ump.title, ump.description, ump.image_url, ump.destination_url,
-        ump.domain, ump.clean_domain, ump.is_linkless, ump.board_id, ump.board_name,
-        ump.save_count, ump.repin_count, ump.comment_count, ump.share_count,
-        CASE WHEN COALESCE(pa.has_multi_day, FALSE) THEN ump.daily_save_velocity ELSE NULL END AS daily_save_velocity,
-        CASE WHEN COALESCE(pa.has_multi_day, FALSE) THEN ump.delta_saves_24h ELSE NULL END AS delta_saves_24h,
-        CASE WHEN COALESCE(pa.has_multi_day, FALSE) THEN ump.delta_repins_24h ELSE NULL END AS delta_repins_24h,
-        CASE WHEN COALESCE(pa.elapsed_days, 0) >= 7 THEN ump.gains_7d ELSE NULL END AS gains_7d,
-        ump.created_at_pinterest, ump.last_scraped_at,
-        ump.is_hydrated, ump.is_video, ump.is_product
-      FROM public.workspace_creator_tracked_pins t
-      JOIN public.competitor_profiles cp ON cp.id = t.competitor_id
-      JOIN public.universal_master_pins ump ON ump.pin_id = t.pin_id
-      LEFT JOIN LATERAL (
+      WITH tracked_scope AS MATERIALIZED (
         SELECT
-          COUNT(DISTINCT pdm.recorded_date) >= 2 AS has_multi_day,
-          COALESCE(MAX(pdm.recorded_date) - MIN(pdm.recorded_date), 0)::int AS elapsed_days
+          t.workspace_id, t.competitor_id, t.pin_id, t.enrollment_source,
+          t.source_folder_id, t.is_active, t.enrolled_at, t.updated_at
+        FROM public.workspace_creator_tracked_pins t
+        WHERE t.workspace_id = ${wid}
+          AND (${cid}::int IS NULL OR t.competitor_id = ${cid})
+          AND (${fid}::int IS NULL OR t.source_folder_id = ${fid})
+          AND t.is_active = TRUE
+      ),
+      ${anchorsCteSql},
+      paged_tracked AS (
+        SELECT
+          t.workspace_id, t.competitor_id, t.pin_id, t.enrollment_source,
+          t.source_folder_id, t.is_active, t.enrolled_at, t.updated_at,
+          pa.anchor_date,
+          cp.username, cp.display_name AS creator_display_name,
+          ump.title, ump.description, ump.image_url, ump.destination_url,
+          ump.domain, ump.clean_domain, ump.is_linkless, ump.board_id, ump.board_name,
+          ump.save_count, ump.repin_count, ump.comment_count, ump.share_count,
+          ws_vel.daily_save_velocity AS daily_save_velocity,
+          ws_vel.delta_saves_24h AS delta_saves_24h,
+          ws_vel.delta_repins_24h AS delta_repins_24h,
+          ump.gains_7d AS raw_gains_7d,
+          ump.created_at_pinterest, ump.last_scraped_at,
+          ump.is_hydrated, ump.is_video, ump.is_product
+        FROM tracked_scope t
+        JOIN public.competitor_profiles cp ON cp.id = t.competitor_id
+        JOIN public.universal_master_pins ump ON ump.pin_id = t.pin_id
+        LEFT JOIN ws_pin_anchors pa ON pa.pin_id = t.pin_id
+        ${velocityLateralSql}
+        ORDER BY ws_vel.daily_save_velocity DESC NULLS LAST, t.enrolled_at DESC, t.pin_id ASC
+        LIMIT ${safeLimit}
+        OFFSET ${safeOffset}
+      )
+      SELECT
+        pt.workspace_id, pt.competitor_id, pt.pin_id, pt.enrollment_source,
+        pt.source_folder_id, pt.is_active, pt.enrolled_at, pt.updated_at,
+        pt.username, pt.creator_display_name,
+        pt.title, pt.description, pt.image_url, pt.destination_url,
+        pt.domain, pt.clean_domain, pt.is_linkless, pt.board_id, pt.board_name,
+        pt.save_count, pt.repin_count, pt.comment_count, pt.share_count,
+        pt.daily_save_velocity, pt.delta_saves_24h, pt.delta_repins_24h,
+        CASE WHEN COALESCE(ws_span.elapsed_days, 0) >= 7 THEN pt.raw_gains_7d ELSE NULL END AS gains_7d,
+        pt.created_at_pinterest, pt.last_scraped_at,
+        pt.is_hydrated, pt.is_video, pt.is_product
+      FROM paged_tracked pt
+      LEFT JOIN LATERAL (
+        SELECT COALESCE(MAX(pdm.recorded_date) - MIN(pdm.recorded_date), 0)::int AS elapsed_days
         FROM pins_daily_metrics pdm
-        WHERE pdm.pin_id = t.pin_id
-          AND pdm.recorded_date >= (t.enrolled_at AT TIME ZONE 'UTC')::date
-      ) pa ON TRUE
-      WHERE t.workspace_id = ${wid}
-        AND (${cid}::int IS NULL OR t.competitor_id = ${cid})
-        AND (${fid}::int IS NULL OR t.source_folder_id = ${fid})
-        AND t.is_active = TRUE
-      ORDER BY COALESCE(CASE WHEN COALESCE(pa.has_multi_day, FALSE) THEN ump.daily_save_velocity ELSE NULL END, 0) DESC, t.enrolled_at DESC, t.pin_id ASC
-      LIMIT ${safeLimit}
-      OFFSET ${safeOffset}
+        WHERE pt.anchor_date IS NOT NULL
+          AND pt.anchor_date < (NOW() AT TIME ZONE 'UTC')::date
+          AND pdm.pin_id = pt.pin_id
+          AND pdm.recorded_date >= pt.anchor_date
+          AND pdm.save_count IS NOT NULL
+      ) ws_span ON TRUE
+      ORDER BY pt.daily_save_velocity DESC NULLS LAST, pt.enrolled_at DESC, pt.pin_id ASC
     `
   ]);
 
@@ -428,6 +471,8 @@ export async function listCreatorTrackedPins(
     items,
     total,
     limit: safeLimit,
-    offset: safeOffset
+    offset: safeOffset,
+    page: Math.floor(safeOffset / safeLimit) + 1,
+    total_pages: Math.max(1, Math.ceil(total / safeLimit))
   };
 }

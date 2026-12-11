@@ -129,17 +129,43 @@ export function getDashboardClientUrlsBoardsMembers() {
         async syncCompetitorBoardsAction(competitor) {
           const target = competitor || this.activeCreator;
           if (!target || this.isSyncingBoards || this.isSyncingActiveCreator) return false;
+          const cleanUser = this.cleanHandle(target.username);
+          const numericId = this.getNumericCreatorId(target);
+          if (!numericId && !cleanUser) return false;
           this.isSyncingBoards = true;
           try {
-            const mode = this.hasActiveCreatorFullSweep() ? 'full_sweep' : 'pulse_only';
-            const ok = await this.dispatchCreatorCrawlScope(mode, { creator: target });
-            if (ok) {
+            const res = await (window.safeApiFetch || window.apiFetch || fetch)('/api/creators/boards/sync-metadata', {
+              method: 'POST',
+              headers: { 'Content-Type': 'application/json' },
+              body: JSON.stringify({
+                ...(numericId ? { competitor_id: numericId } : {}),
+                ...(cleanUser ? { username: cleanUser } : {}),
+                sort: this.creatorBoardSort || 'pins_desc'
+              })
+            });
+            const data = await res.json().catch(() => ({}));
+            if (res.ok && data.success !== false) {
               this._clientCache?.boards?.clear();
-              await this.fetchCreatorBoards(target, true);
+              if (Array.isArray(data.boards)) {
+                this.activeCreatorBoards = data.boards;
+                if (this.activeCreator && (this.activeCreator.id === target.id || this.activeCreator.username === target.username)) {
+                  this.activeCreator.total_boards = Math.max(Number(this.activeCreator.total_boards || 0), data.boards.length);
+                }
+              } else {
+                await this.fetchCreatorBoards(target, true);
+              }
+              const count = Number(data.synced_count ?? data.fetched_count ?? this.activeCreatorBoards.length ?? 0);
+              this.showToast('Synced ' + formatNumberSafe(count) + ' public board(s).', 'success');
+              return true;
             }
-            return ok;
+            this.showToast(data.message || data.error || 'Could not sync boards.', 'error');
+            return false;
+          } catch (e) {
+            this.showToast('Board sync error: ' + (e.message || 'Network error'), 'error');
+            return false;
           } finally {
             this.isSyncingBoards = false;
+            this.$nextTick(() => { if (typeof window !== 'undefined' && window.lucide) window.lucide.createIcons(); });
           }
         },
 

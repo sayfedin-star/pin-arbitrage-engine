@@ -5,6 +5,7 @@
  * builders for Domain Deep Dossiers.
  */
 
+import { toCanonicalKeywordSlug } from '../../domain/keyword-slug.mjs';
 import { isWireDecoded, markWireDecoded } from '../../domain/wire-sanitizer.mjs';
 import { detectMarketingAngle } from './dossier-blueprint-analytics.mjs';
 
@@ -114,6 +115,7 @@ export function buildMoneyUrlsAndFinalizePins({ pinsMap, accountsMap, cleanDomai
           best_vault_rank: p.best_vault_rank,
           last_known_rank: primarySa?.rank_position || primarySa?.last_known_rank || null,
           primary_keyword: primarySa?.keyword_name || '',
+          primary_keyword_slug: primarySa?.keyword_slug || (primarySa?.keyword_name ? toCanonicalKeywordSlug(primarySa.keyword_name) : ''),
           keywords_count: Array.isArray(p.serp_appearances) ? p.serp_appearances.length : 0,
           serp_appearances: p.serp_appearances,
           creator_username: p.creator_username,
@@ -125,7 +127,7 @@ export function buildMoneyUrlsAndFinalizePins({ pinsMap, accountsMap, cleanDomai
           is_video: p.is_video,
           is_vulnerable: p.is_vulnerable,
           vulnerability_score: p.vulnerability_score,
-          is_displaced: Boolean(p.is_displaced),
+          is_displaced: Boolean(p.is_displaced && p.best_rank === null),
           detected_angle: angleInfo.angle,
           intent_tag: angleInfo.intent_tag,
           badge_color: angleInfo.badge_color
@@ -224,6 +226,7 @@ export function buildKeywordMonopolyMatrix(keywordMatrixMap) {
       return {
         keyword_id: k.keyword_id,
         keyword_name: k.keyword_name,
+        keyword_slug: k.keyword_slug || toCanonicalKeywordSlug(k.keyword_name),
         active_slots: k.active_slots,
         displaced_slots: k.displaced_slots,
         best_rank: k.best_rank,

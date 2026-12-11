@@ -1,0 +1,307 @@
+/**
+ * tests/helpers/creators-w2c-tests.mjs
+ *
+ * Wave 2 Track 2C behavioral verification for Creator Intelligence (`/creators` & `/creators/@username`):
+ * - Zero-cookie `POST /api/creators/boards/sync-metadata` + UI `syncCompetitorBoardsAction`
+ *   (no 403, no full_sweep upgrade, zero `competitor_board_pins` writes / `latest-pins` leak)
+ * - `is_paused` cleanly decoupled from `has_full_sweep`
+ * - Campaign-scoped `Remove` (`DELETE /api/creators?id=...&folder_id=...` & UI `folderFilter`) +
+ *   orphan `POST /api/creators` rejected with HTTP 400
+ * - Honest `monthly_reach` / `profile_views` declines (zero `GREATEST()` ratchets, preserves 10M+ ceiling)
+ * - Unswept lifetime saves/repins suppressed (`null` / `'—'`)
+ * - All external domains surfaced in `Website Links` (`creator-top-urls.mjs` + `creator-detail-domains.mjs`)
+ * - Tracked Daily server pagination (`limit`/`offset`/`page`/`total_pages` + UI controls)
+ * - Workspace-scoped `(0,0)`/`(1,1)` dead-creator pruning preserving 100% of `universal_master_pins`
+ * - Non-empty decrypted cookie validation (`validateNonEmptyDecryptedCookie`)
+ * - `creatorIntelligenceCache` (`ws:${wid}:`) wired & invalidated cleanly + canonical `/keywords/:slug`
+ */
+
+import assert from 'node:assert/strict';
+
+import {
+  validateNonEmptyDecryptedCookie,
+  acquireWorkspaceAuthLease
+} from '../../src/modules/workspaces/auth-session-guard.mjs';
+import { deleteCompetitor } from '../../src/modules/creators/competitors-seeds-and-admin.mjs';
+import { persistCompetitorSyncArtifacts } from '../../src/modules/creators/competitors-sync-persist.mjs';
+import { getCompetitorDetail } from '../../src/modules/creators/creator-detail-service.mjs';
+import { getCompetitorBoards } from '../../src/modules/creators/boards-read-and-detail.mjs';
+import { getTopDestinationUrls } from '../../src/modules/creators/creator-top-urls.mjs';
+import { pruneDeadZeroOneCreators } from '../../src/modules/creators/competitors-seeds-repo.mjs';
+import { getTrackedPinsForCreator } from '../../src/modules/creators/tracked-pins-service.mjs';
+import { getDashboardHtml } from '../../src/ui/dashboard/index.mjs';
+import { getClientJsAsset } from '../../src/ui/client-assets.mjs';
+import { PAE_SHELL_TEXT } from '../../src/ui/shell-asset.mjs';
+import {
+  creatorIntelligenceCache,
+  invalidateWorkspaceCaches
+} from '../../src/lib/cache-registry.mjs';
+import {
+  TEST_API_KEY,
+  createMockSql,
+  makeTestApp,
+  withMockedGlobalFetch
+} from './mock-harness.mjs';
+import { instantiateStudioWithShell } from './ui-shell-alpine-audit.mjs';
+
+const okJson = (body, status = 200) => new Response(JSON.stringify(body), {
+  status,
+  headers: { 'content-type': 'application/json' }
+});
+
+const WORKSPACES = [
+  { id: 1, name: 'Default Workspace', slug: 'default', icon: 'briefcase', is_default: true, campaign_count: 1 },
+  { id: 2, name: 'Workspace 2', slug: 'ws-2', icon: 'flame', is_default: false, campaign_count: 1 }
+];
+
+export async function runWave2CCreatorsBehavioralTests() {
+  // 1. Non-empty decrypted cookie validation (auth-session-guard.mjs)
+  for (const bad of ['', '   ', 'enc:v1:deadbeefciphertext', 'abc', '_pinterest_sess=;', 'a=1\r\nb=2', { cookie: 'ok_cookie_long_enough_value', decryptFailed: true }]) {
+    const check = validateNonEmptyDecryptedCookie(bad);
+    assert.equal(check.ok, false, `Invalid cookie input (${JSON.stringify(bad)}) must fail validation`);
+  }
+  const goodCheck = validateNonEmptyDecryptedCookie('_pinterest_sess=valid_session_token_value_12345; csrftoken=abcdef123456');
+  assert.equal(goodCheck.ok, true);
+
+  const leaseSql = createMockSql(() => []);
+  const deniedLease = await acquireWorkspaceAuthLease(leaseSql, 2, {
+    requireCookie: true,
+    cookie: 'enc:v1:unencrypted_cipher'
+  });
+  assert.equal(deniedLease.acquired, false, 'Un-decrypted enc:v1: cookie must fail closed in acquireWorkspaceAuthLease');
+  assert.equal(deniedLease.reason, 'invalid_cookie');
+  assert.equal(deniedLease.cookieReason, 'encrypted_cookie_not_decrypted');
+  assert.equal(leaseSql.calls.length, 0, 'Invalid cookie must short-circuit with 0 DB queries');
+
+  // 2. Zero-cookie POST /api/creators/boards/sync-metadata works for metrics_only without 403 or full_sweep upgrade
+  const syncMetaSql = createMockSql((q) => {
+    if (/FROM workspaces w/i.test(q)) return WORKSPACES;
+    if (/WITH target AS/i.test(q) && /creator_workspaces AS/i.test(q)) {
+      return [{ id: 44, username: 'metrics_baker', owned: true, other_workspace_count: 0, watchlist_mode: 'metrics_only', has_full_sweep: false, is_paused: false }];
+    }
+    if (/FROM competitor_profiles/i.test(q)) {
+      return [{ id: 44, username: 'metrics_baker', display_name: 'Metrics Baker', total_pins: 120, total_boards: 2 }];
+    }
+    if (/FROM competitor_boards/i.test(q)) {
+      return [{ id: 901, board_id: 'b_901', board_name: 'Sourdough Loaves', board_slug: 'sourdough-loaves', pin_count: 60, follower_count: 300, swept_pins_count: 0, archived_pins_count: 0 }];
+    }
+    return [];
+  });
+  const syncMetaApp = makeTestApp({ sql: syncMetaSql });
+  try {
+    await withMockedGlobalFetch(async () => new Response(JSON.stringify({
+      status: 'success',
+      data: {
+        user: { username: 'metrics_baker' },
+        pins: [{ id: '111', board: { id: 'b_901', name: 'Sourdough Loaves', url: '/metrics_baker/sourdough-loaves/', pin_count: 60, follower_count: 300 } }]
+      }
+    }), { status: 200, headers: { 'content-type': 'application/json' } }), async () => {
+      const res = await syncMetaApp.inject({
+        method: 'POST',
+        url: '/api/creators/boards/sync-metadata',
+        headers: { 'x-api-key': TEST_API_KEY, 'x-workspace-id': '2', 'content-type': 'application/json' },
+        payload: { username: 'metrics_baker' }
+      });
+      assert.equal(res.statusCode, 200, 'Zero-cookie Sync Boards must succeed (never 403) for metrics_only creators');
+      const body = res.json();
+      assert.equal(body.success, true);
+      assert.equal(body.has_full_sweep, false, 'Sync Boards must NEVER upgrade metrics_only creator to full_sweep');
+      assert.equal(syncMetaSql.calls.some((c) => /INSERT INTO competitor_board_pins/i.test(c.sql)), false, 'Sync Boards must NEVER write competitor_board_pins');
+      assert.equal(syncMetaSql.calls.some((c) => /^\s*(INSERT|UPDATE)\b[\s\S]*sweep_mode[\s\S]*'full_sweep'/i.test(c.sql)), false, 'Sync Boards must NEVER mutate sweep_mode to full_sweep');
+    });
+  } finally {
+    await syncMetaApp.close();
+  }
+
+  // 3. Campaign-scoped Remove unlinks ONLY folder_competitor_items and delegates global reap to entity-lifecycle
+  const unlinkSql = createMockSql((q) => {
+    if (/WITH target AS/i.test(q) && /creator_workspaces AS/i.test(q)) {
+      return [{ id: 77, username: 'shared_camp_creator', owned: true, other_workspace_count: 0, watchlist_mode: 'metrics_only', has_full_sweep: false, is_paused: false }];
+    }
+    if (/SELECT id, username FROM competitor_profiles/i.test(q)) {
+      return [{ id: 77, username: 'shared_camp_creator' }];
+    }
+    // Simulate creator still watchlisted -> reapOrphanedCreatorsAfterUnlink returns [] (not globally reaped)
+    if (/DELETE FROM competitor_profiles/i.test(q)) return [];
+    return [];
+  });
+  const unlinkRes = await deleteCompetitor(unlinkSql, 77, { workspaceId: 2, folderId: 22 });
+  assert.equal(unlinkRes.ok, true);
+  assert.equal(unlinkRes.unlinked_folder_id, 22);
+  assert.equal(unlinkRes.purged, false);
+  assert.equal(unlinkRes.unlinked_only, true);
+  assert.ok(unlinkSql.calls.some((c) => /DELETE FROM folder_competitor_items\s+WHERE folder_id =/i.test(c.sql)), 'Campaign-scoped remove must delete ONLY folder_competitor_items for that folder');
+  assert.equal(unlinkSql.calls.some((c) => /DELETE FROM workspace_watchlist/i.test(c.sql)), false, 'Campaign-scoped remove must NOT delete workspace_watchlist entry');
+
+  // 4. Honest declines: persistCompetitorSyncArtifacts uses zero GREATEST() ratchets on monthly_reach/profile_views
+  const persistSql = createMockSql(() => []);
+  await persistCompetitorSyncArtifacts(persistSql, {
+    updated: { id: 55, username: 'honest_decline', monthly_reach: 320000, profile_views: 180000, follower_count: 14000, total_pins: 200, total_boards: 8 },
+    monthlyReach: 320000,
+    profileViews: 180000,
+    followers: 14000,
+    totalPins: 200,
+    totalBoards: 8,
+    isPulseOnly: false
+  });
+  const snapUpsert = persistSql.calls.find((c) => /INSERT INTO competitor_history_snapshots/i.test(c.sql));
+  assert.ok(snapUpsert, 'persistCompetitorSyncArtifacts must write competitor_history_snapshots');
+  assert.equal(/GREATEST\s*\(\s*competitor_history_snapshots\.(monthly_reach|profile_views)/i.test(snapUpsert.sql), false, 'Snapshot upsert must NOT ratchet monthly_reach/profile_views with GREATEST()');
+
+  // 5. Unswept lifetime saves/repins suppressed (null) on metrics_only creator detail & unswept boards
+  const detailSql = createMockSql((q) => {
+    if (/FROM competitor_profiles/i.test(q)) {
+      return [{ id: 66, username: 'metrics_only_user', display_name: 'Metrics Only', monthly_reach: 45000, profile_views: 12000, total_pins: 180, total_boards: 4, _ws_has_full_sweep: false, _ws_is_paused: true, _ws_watchlist_mode: 'metrics_only' }];
+    }
+    return [];
+  });
+  const detail = await getCompetitorDetail(detailSql, 'metrics_only_user', { workspaceId: 2, hasFullSweep: false });
+  assert.equal(detail.has_full_sweep, false);
+  assert.equal(detail.is_paused, true, 'is_paused must be exposed orthogonally');
+  assert.equal(detail.engagement.total_saves, null, 'Unswept creator must return null total_saves (not misleading 0)');
+  assert.equal(detail.engagement.total_catalog_saves, null);
+  assert.equal(detail.engagement.total_catalog_repins, null);
+
+  const boardsSql = createMockSql((q) => {
+    if (/FROM competitor_profiles/i.test(q)) {
+      return [{ id: 66, username: 'metrics_only_user', total_pins: 180, total_boards: 2 }];
+    }
+    if (/FROM competitor_boards/i.test(q)) {
+      return [{ id: 1, board_id: 'b1', name: 'Board A', board_name: 'Board A', pin_count: 90, swept_pins_count: 0, archived_pins_count: 0, total_saves: 0, total_repins: 0 }];
+    }
+    return [];
+  });
+  const boardsRes = await getCompetitorBoards(boardsSql, 'metrics_only_user', { workspaceId: 2, hasFullSweep: false });
+  assert.equal(boardsRes[0].total_saves, null, 'Unswept board must report null total_saves');
+  assert.equal(boardsRes[0].total_repins, null, 'Unswept board must report null total_repins');
+
+  // 6. All external domains surfaced in Website Links + canonical keyword_slug
+  const urlsSql = createMockSql((q) => {
+    if (/FROM competitor_profiles/i.test(q)) {
+      return [{ id: 66, username: 'metrics_only_user', website_domain: 'primary-site.com', website_url: 'https://primary-site.com' }];
+    }
+    return [{
+      sample_url: 'https://amazon.com/dp/B001',
+      domain: 'amazon.com',
+      clean_slug: 'dp/b001',
+      pin_count: 4,
+      total_saves: 900,
+      ranked_keywords: [{ keyword_id: 1, keyword: 'Kitchen Storage Hacks' }]
+    }];
+  });
+  const urlsRes = await getTopDestinationUrls(urlsSql, 66, { workspaceId: 2, scope: 'ecosystem', hasFullSweep: true });
+  assert.equal(urlsRes.urls.length, 1);
+  assert.equal(urlsRes.urls[0].domain, 'amazon.com');
+  assert.equal(urlsRes.urls[0].ranked_keywords[0].keyword_slug, 'kitchen-storage-hacks');
+
+  // 7. Workspace-scoped (0,0)/(1,1) pruning preserves universal_master_pins 100%
+  const pruneSql = createMockSql((q) => {
+    if (/SELECT[\s\S]*cp\.id, cp\.username/i.test(q)) return [{ id: 88, username: 'dead_ws2_acct', is_watchlisted: false }];
+    return [];
+  });
+  await pruneDeadZeroOneCreators(pruneSql, { workspaceId: 2 });
+  assert.ok(pruneSql.calls[0].sql.includes('workspace_watchlist') && pruneSql.calls[0].sql.includes('folder_competitor_items'), 'Workspace-scoped pruning must restrict candidates via workspaceOwnsCreatorSql');
+  assert.equal(pruneSql.calls.some((c) => /DELETE FROM universal_master_pins/i.test(c.sql)), false, 'Pruning dead creators must preserve 100% of universal_master_pins');
+
+  // 8. Tracked Daily server pagination (limit/offset/page/total_pages) & UI controls + creatorIntelligenceCache
+  const tpSql = createMockSql((q) => {
+    if (/FROM public\.competitor_profiles|FROM competitor_profiles/i.test(q) && !/workspace_creator_tracked_pins/i.test(q)) {
+      return [{ id: 66, username: 'metrics_only_user' }];
+    }
+    if (/COUNT\(\*\)::int AS total/i.test(q)) return [{ total: 60 }];
+    return [{ pin_id: '9001', title: 'Tracked Pin', save_count: 200, daily_save_velocity: 14 }];
+  });
+  const tpPage2 = await getTrackedPinsForCreator(tpSql, { workspaceId: 2, competitorId: 66, limit: 25, offset: 25 });
+  assert.equal(tpPage2.page, 2);
+  assert.equal(tpPage2.total_pages, 3);
+  assert.equal(tpPage2.total, 60);
+  // #34 Fix #3: listCreatorTrackedPins uses Wave-1 6-surface anchor + workspace-velocity-sql.mjs SSOT
+  const tpSelectCall = tpSql.calls.find((c) => /FROM tracked_scope t/i.test(c.sql));
+  assert.ok(tpSelectCall, 'listCreatorTrackedPins must materialize tracked_scope CTE');
+  assert.match(tpSelectCall.sql, /ws_pin_anchors AS \(/i, 'listCreatorTrackedPins must anchor via Wave-1 buildWorkspacePinAdmissionAnchorsCteSql');
+  assert.match(tpSelectCall.sql, /ws_vel\.daily_save_velocity AS daily_save_velocity/i, 'listCreatorTrackedPins must compute velocity via Wave-1 buildWorkspaceDailyVelocityLateralSql');
+  assert.match(tpSelectCall.sql, /pdm\.save_count IS NOT NULL/i, 'listCreatorTrackedPins must filter NULL saves in escalation lateral');
+  assert.match(tpSelectCall.sql, /paged_tracked AS \([\s\S]*MAX\(pdm\.recorded_date\)\s*-\s*MIN\(pdm\.recorded_date\)/i, 'listCreatorTrackedPins must gate gains_7d on post-anchor MAX-MIN span over paged rows');
+  assert.equal(/t\.enrolled_at AT TIME ZONE 'UTC'/i.test(tpSelectCall.sql), false, 'listCreatorTrackedPins must NOT anchor solely to t.enrolled_at');
+
+  invalidateWorkspaceCaches(2);
+  let creatorHubHits = 0;
+  const cacheSql = createMockSql((q) => {
+    if (/FROM workspaces w/i.test(q)) return WORKSPACES;
+    if (/FROM competitor_profiles/i.test(q)) {
+      creatorHubHits += 1;
+      return [];
+    }
+    return [];
+  });
+  const cacheApp = makeTestApp({ sql: cacheSql });
+  try {
+    const h = { 'x-api-key': TEST_API_KEY, 'x-workspace-id': '2' };
+    await cacheApp.inject({ method: 'GET', url: '/api/creators', headers: h });
+    const afterFirst = creatorHubHits;
+    await cacheApp.inject({ method: 'GET', url: '/api/creators', headers: h });
+    assert.equal(creatorHubHits, afterFirst, 'GET /api/creators must hit creatorIntelligenceCache');
+    assert.ok(creatorIntelligenceCache.size >= 1);
+    invalidateWorkspaceCaches(2);
+    await cacheApp.inject({ method: 'GET', url: '/api/creators', headers: h });
+    assert.ok(creatorHubHits > afterFirst, 'invalidateWorkspaceCaches(2) must evict WS2 creatorIntelligenceCache');
+  } finally {
+    await cacheApp.close();
+  }
+
+  // 9. Creator Studio UI: Sync Boards endpoint, campaign-scoped Remove, Tracked Daily pagination, canonical keywordHref, zero Open/Blueprint
+  const creatorsHtml = getDashboardHtml('');
+  assert.equal(creatorsHtml.includes('Open on Pinterest'), false, 'Open buttons must be removed in favor of View on Pinterest');
+  assert.ok(creatorsHtml.includes('activeCreatorTrackedPinsTotalPages') && creatorsHtml.includes('fetchCreatorTrackedPins()'), 'Tracked Daily must render pagination controls');
+
+  const uiCalls = [];
+  const rig = instantiateStudioWithShell({
+    shellCode: PAE_SHELL_TEXT,
+    cmdCode: getClientJsAsset('command-palette').code,
+    studioCode: getClientJsAsset('dashboard').code,
+    factoryExpr: 'window.dashboardApp()',
+    pathname: '/creators',
+    pageData: { initialUsername: '', folderId: '' },
+    fetchImpl: async (url, init) => {
+      uiCalls.push({ url: String(url), method: init?.method || 'GET', body: init?.body ? JSON.parse(init.body) : null });
+      if (String(url).includes('/api/creators/boards/sync-metadata')) return okJson({ success: true, boards: [], has_full_sweep: false });
+      if (String(url).includes('/api/creators/tracked-pins')) return okJson({ success: true, items: [], total: 60, page: 2, total_pages: 3 });
+      return okJson({ success: true, competitors: [], overview: {} });
+    }
+  });
+  const vm = rig.appInstance;
+  vm.activeCreator = { id: 44, username: 'metrics_baker', has_full_sweep: false };
+  await vm.syncCompetitorBoardsAction();
+  assert.ok(uiCalls.some((c) => c.url === '/api/creators/boards/sync-metadata' && c.method === 'POST'), 'Sync Boards must POST /api/creators/boards/sync-metadata');
+
+  vm.activeCreatorTrackedPinsLimit = 25;
+  vm.activeCreatorTrackedPinsPage = 2;
+  vm.activeCreatorTrackedPinsTotalPages = 3;
+  await vm.fetchCreatorTrackedPins();
+  assert.ok(uiCalls.some((c) => c.url.includes('/api/creators/tracked-pins') && c.url.includes('limit=25') && c.url.includes('offset=25')), 'Tracked Daily pagination must pass limit & offset to server');
+
+  assert.equal(vm.getKeywordHref({ keyword_text: 'Sourdough Tips', keyword_slug: 'sourdough-tips' }), '/keywords/sourdough-tips');
+
+  // Campaign-scoped Remove calls DELETE /api/folders/:fid/creators/:seg when folderFilter is active
+  vm.folderFilter = '22';
+  vm.confirmAction = async () => true;
+  await vm.deleteCompetitor({ id: 77, username: 'shared_camp_creator' });
+  assert.ok(uiCalls.some((c) => c.url === '/api/folders/22/creators/77' && c.method === 'DELETE'), 'Campaign-filtered Remove must unlink ONLY that campaign');
+
+  // #34 Fix #7: Zero unconditional @click.prevent hijacking on Creator/Pin <a> links
+  const creatorsMainHtml = creatorsHtml.slice(creatorsHtml.indexOf('<main'), creatorsHtml.indexOf('</main>'));
+  assert.equal(/<a\b[^>]*@click\.prevent=/i.test(creatorsMainHtml), false, 'Creator Studio <main> HTML must not hijack modifier-click on <a> links');
+  let navCalls = 0;
+  let prevented = 0;
+  vm.openCreatorDossier = () => { navCalls += 1; };
+  vm.openPinDossier = () => { navCalls += 1; };
+  vm.openPinPage = () => { navCalls += 1; };
+  vm.onCreatorLinkClick({ ctrlKey: true, button: 0, preventDefault: () => { prevented += 1; } }, { username: 'baker' });
+  vm.onPinDossierLinkClick({ button: 1, preventDefault: () => { prevented += 1; } }, { pin_id: '1' });
+  vm.onPinPageLinkClick({ shiftKey: true, button: 0, preventDefault: () => { prevented += 1; } }, { pin_id: '1' });
+  assert.equal(navCalls, 0, 'Modified/middle clicks on Creator/Pin <a> links must never be hijacked');
+  assert.equal(prevented, 0);
+  vm.onCreatorLinkClick({ button: 0, preventDefault: () => { prevented += 1; } }, { username: 'baker' });
+  assert.equal(navCalls, 1);
+  assert.equal(prevented, 1);
+}

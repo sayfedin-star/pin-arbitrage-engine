@@ -15,6 +15,7 @@ import {
   runPulseServiceAndNormalizerTests,
   runPulseWireSanitizerTests
 } from './helpers/pulse-radar-behavioral-tests.mjs';
+import { runWave2CRadarBehavioralTests } from './helpers/pulse-radar-w2c-tests.mjs';
 import { runCoreShellAndPaletteVmTests } from './helpers/ui-shells-vm-core-tests.mjs';
 import { runRemainingStudiosVmTests } from './helpers/ui-shells-studios-vm-tests.mjs';
 import {
@@ -35,6 +36,10 @@ describe('09. Global 24h Pulse Service, Normalizers, Byte Budget & Pin Blueprint
 
   it('sanitizes javascript: and entity-encoded &#106;avascript: URLs across Pulse, Watchlist, and Autocomplete while preserving valid https://i.pinimg.com URLs', async () => {
     await runPulseWireSanitizerTests();
+  });
+
+  it('enforces Wave 2C Workspace Radar contracts: strict 24h/3d HTTP 400 validation, save-only gains, Day-1 nulls-last, Dual-SERP badges, active campaign/keyword filters, canonical slugs & single-call Rising Pins Studio', async () => {
+    await runWave2CRadarBehavioralTests();
   });
 });
 

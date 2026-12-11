@@ -332,6 +332,6 @@ export function buildEmptyDomainsResponse({ page, limit, workspaceId, workspaceS
 }
 
 export async function bustDomainCaches(workspaceId = null) {
-  invalidateWorkspaceCaches(workspaceId, { scopes: ['domains'] });
+  invalidateWorkspaceCaches(workspaceId, { scopes: ['domains', 'search'] });
   await invalidateWorkspaceEdgeCache(workspaceId, 'domains:leaderboard', 'domains:dossier');
 }

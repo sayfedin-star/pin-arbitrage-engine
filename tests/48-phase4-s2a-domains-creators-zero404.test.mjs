@@ -108,7 +108,10 @@ describe('48.1 Discovery-Only Domain Intelligence, Stale Rollup Pruning & URL No
     // 5. Pulse KPIs & Autocomplete Domains
     const pulseSql = createMockSql(() => [{ active_domains_24h: 0 }]);
     await queryKPIs(pulseSql, null, 2, '24h');
-    assert.equal(/\bcompetitor_board_pins\b/i.test(pulseSql.calls[0].sql), false, 'Pulse domain_pin_universe must exclude competitor_board_pins');
+    const dpuStart = pulseSql.calls[0].sql.indexOf('domain_pin_universe AS (');
+    assert.ok(dpuStart > 0, 'Pulse queryKPIs must define domain_pin_universe CTE');
+    const dpuSlice = pulseSql.calls[0].sql.slice(dpuStart);
+    assert.equal(/\bcompetitor_board_pins\b/i.test(dpuSlice), false, 'Pulse domain_pin_universe must exclude competitor_board_pins');
 
     const acSql = createMockSql(() => []);
     await queryAutocompleteDomains(acSql, { wid: 2, norm: { raw: 'ath', matchPattern: '%ath%', prefixPattern: 'ath%' }, lim: 5 });

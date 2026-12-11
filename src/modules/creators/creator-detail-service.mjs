@@ -13,7 +13,6 @@ import { queryDomainsWithDossierSet } from '../domains/enrichment-scope-sql.mjs'
 import { decodeHtmlEntities, normalizePinterestUsername, toSafePrimitiveString } from '../../domain/normalizers.mjs';
 import { sanitizeHttpUrl, sanitizeWireMetadata, decodeWireBoardVase } from '../../domain/wire-sanitizer.mjs';
 import { parsePositiveWorkspaceId } from '../workspaces/context.mjs';
-import { workspaceHasFullSweepCreatorSql } from '../workspaces/ownership-sql.mjs';
 import {
   decodeOptionalUrl,
   computeBoardAgeDays,
@@ -72,9 +71,10 @@ async function fetchProfileRowForDetail(sql, { numericId, cleanUsername, wid, ge
           )
           SELECT
             cp.*,
-            ${workspaceHasFullSweepCreatorSql(sql, wid, 'cp')} AS _ws_has_full_sweep,
+            COALESCE(wsw.sweep_mode = 'full_sweep', FALSE) AS _ws_has_full_sweep,
+            COALESCE(wsw.is_paused, FALSE) AS _ws_is_paused,
             CASE
-              WHEN wsw.sweep_mode = 'full_sweep' AND COALESCE(wsw.is_paused, FALSE) = FALSE THEN 'full_sweep'
+              WHEN wsw.sweep_mode = 'full_sweep' THEN 'full_sweep'
               WHEN wsw.sweep_mode IS NOT NULL THEN 'metrics_only'
               ELSE 'not_watched'
             END AS _ws_watchlist_mode
@@ -103,9 +103,10 @@ async function fetchProfileRowForDetail(sql, { numericId, cleanUsername, wid, ge
           )
           SELECT
             cp.*,
-            ${workspaceHasFullSweepCreatorSql(sql, wid, 'cp')} AS _ws_has_full_sweep,
+            COALESCE(wsw.sweep_mode = 'full_sweep', FALSE) AS _ws_has_full_sweep,
+            COALESCE(wsw.is_paused, FALSE) AS _ws_is_paused,
             CASE
-              WHEN wsw.sweep_mode = 'full_sweep' AND COALESCE(wsw.is_paused, FALSE) = FALSE THEN 'full_sweep'
+              WHEN wsw.sweep_mode = 'full_sweep' THEN 'full_sweep'
               WHEN wsw.sweep_mode IS NOT NULL THEN 'metrics_only'
               ELSE 'not_watched'
             END AS _ws_watchlist_mode
@@ -188,6 +189,9 @@ function formatDetailBoards(rawBoards, effectiveFullSweep = true) {
         ? b.board_vase
         : (Array.isArray(meta.board_vase) ? meta.board_vase : []);
       const safeVase = decodeWireBoardVase(rawVase);
+      const rawSaves = toNullableBoardNum(b.total_saves);
+      const rawRepins = toNullableBoardNum(b.total_repins);
+      const hasBoardSweepData = effectiveFullSweep && Boolean(b.last_swept_at || (rawSaves !== null && rawSaves > 0) || (rawRepins !== null && rawRepins > 0));
       return {
         ...b,
         name: b.name || '',
@@ -203,11 +207,11 @@ function formatDetailBoards(rawBoards, effectiveFullSweep = true) {
         first_indexed_at: b.first_indexed_at || null,
         is_new_board: Boolean(b.is_new_board),
         last_metadata_synced_at: b.last_metadata_synced_at || null,
-        total_saves: effectiveFullSweep ? toNullableBoardNum(b.total_saves) : null,
-        total_repins: effectiveFullSweep ? toNullableBoardNum(b.total_repins) : null,
-        saves_gain_last_sweep: effectiveFullSweep ? toNullableBoardNum(b.saves_gain_last_sweep) : null,
-        repins_gain_last_sweep: effectiveFullSweep ? toNullableBoardNum(b.repins_gain_last_sweep) : null,
-        pins_gain_last_sweep: effectiveFullSweep ? toNullableBoardNum(b.pins_gain_last_sweep) : null,
+        total_saves: hasBoardSweepData ? rawSaves : null,
+        total_repins: hasBoardSweepData ? rawRepins : null,
+        saves_gain_last_sweep: hasBoardSweepData ? toNullableBoardNum(b.saves_gain_last_sweep) : null,
+        repins_gain_last_sweep: hasBoardSweepData ? toNullableBoardNum(b.repins_gain_last_sweep) : null,
+        pins_gain_last_sweep: hasBoardSweepData ? toNullableBoardNum(b.pins_gain_last_sweep) : null,
         last_swept_at: effectiveFullSweep ? (b.last_swept_at || null) : null,
         image_cover_url: sanitizeCreatorUrl(b.image_cover_url) || sanitizeCreatorUrl(meta.image_cover_url) || sanitizeCreatorUrl(meta.cover_url),
         board_vase: safeVase,
@@ -227,6 +231,7 @@ export async function getCompetitorDetail(sql, competitorIdOrUsername, {
   workspaceId = null,
   workspace_id = null,
   hasFullSweep = undefined,
+  isPaused = undefined,
   watchlistMode = undefined,
   prefetchedProfile = null
 } = {}) {
@@ -257,11 +262,14 @@ export async function getCompetitorDetail(sql, competitorIdOrUsername, {
   const effectiveFullSweep = typeof hasFullSweep === 'boolean'
     ? hasFullSweep
     : (wid !== null ? Boolean(profile._ws_has_full_sweep) : true);
+  const effectiveIsPaused = typeof isPaused === 'boolean'
+    ? isPaused
+    : Boolean(profile._ws_is_paused);
   const effectiveWatchlistMode = normalizeWatchlistMode(
     watchlistMode !== undefined ? watchlistMode : profile._ws_watchlist_mode,
     effectiveFullSweep
   );
-  const { _ws_has_full_sweep: _dropFullSweep, _ws_watchlist_mode: _dropMode, ...cleanProfileRow } = profile;
+  const { _ws_has_full_sweep: _dropFullSweep, _ws_is_paused: _dropPaused, _ws_watchlist_mode: _dropMode, ...cleanProfileRow } = profile;
   profile = cleanProfileRow;
 
   const compId = profile.id;
@@ -362,6 +370,7 @@ export async function getCompetitorDetail(sql, competitorIdOrUsername, {
 
   return {
     has_full_sweep: effectiveFullSweep,
+    is_paused: effectiveIsPaused,
     watchlist_mode: effectiveWatchlistMode,
     profile: {
       ...profile,
@@ -377,7 +386,7 @@ export async function getCompetitorDetail(sql, competitorIdOrUsername, {
       profile_views: summary.resolvedProfileViews,
       follower_count: Number(profile.follower_count || 0),
       following_count: Number(profile.following_count || 0),
-      total_pins: Number(profile.total_pins || boards.reduce((acc, b) => acc + (b.pin_count || 0), 0) || summary.totalCatalog || 0),
+      total_pins: Number(profile.total_pins || (effectiveFullSweep ? summary.totalCatalog : 0) || 0),
       total_boards: Math.max(Number(profile.total_boards || 0), boards.length),
       boards_baseline_indexed_at: profile.boards_baseline_indexed_at || null,
       boards_last_synced_at: profile.boards_last_synced_at || null,
@@ -391,17 +400,17 @@ export async function getCompetitorDetail(sql, competitorIdOrUsername, {
     domains,
     linkless_summary: linklessSummary,
     domain_ecosystem: domainEcosystem,
-    top_urls_count: Number(domainEcosystem.ecosystem_unique_urls || domainEcosystem.official_urls || 0),
+    top_urls_count: Math.max(Number(domainEcosystem.ecosystem_unique_urls || 0), Number(domainEcosystem.official_urls || 0)),
     account_age: { days: summary.accountAgeDays, created_at: summary.accountCreatedDateStr },
     strategy_age: { days: summary.strategyAgeDays, oldest_board_date: summary.oldestBoardDateStr },
     engagement: {
-      total_saves: Number(aggStats.total_saves || 0),
-      total_repins: Number(aggStats.total_repins || 0),
-      total_catalog_saves: Number(aggStats.total_saves || 0),
-      total_catalog_repins: Number(aggStats.total_repins || 0),
-      total_shares: Number(aggStats.total_shares || 0),
-      delta_saves_24h: summary.deltaSaves24h,
-      delta_repins_24h: summary.deltaRepins24h
+      total_saves: effectiveFullSweep ? Number(aggStats.total_saves || 0) : null,
+      total_repins: effectiveFullSweep ? Number(aggStats.total_repins || 0) : null,
+      total_catalog_saves: effectiveFullSweep ? Number(aggStats.total_saves || 0) : null,
+      total_catalog_repins: effectiveFullSweep ? Number(aggStats.total_repins || 0) : null,
+      total_shares: effectiveFullSweep ? Number(aggStats.total_shares || 0) : null,
+      delta_saves_24h: effectiveFullSweep ? summary.deltaSaves24h : null,
+      delta_repins_24h: effectiveFullSweep ? summary.deltaRepins24h : null
     },
     pinning_velocity: {
       pins_per_day: summary.pinningVelocity,

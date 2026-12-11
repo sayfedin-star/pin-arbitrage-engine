@@ -7,6 +7,7 @@
  */
 
 import { normalizeExternalDomain } from '../domain/pin-intelligence.mjs';
+import { domainIntelligenceCache } from '../lib/cache-registry.mjs';
 import { normalizeDomainType } from '../modules/domains/rollup-workspace-scope.mjs';
 import {
   listDomainsIntelligenceFast,
@@ -19,7 +20,6 @@ import {
   jsonResponse,
   clampLimit,
   buildCanonicalCacheKey,
-  getCachedOrFetch,
   invalidateWorkspaceEdgeCache,
   redactSecrets
 } from '../http/security-and-response.mjs';
@@ -71,7 +71,7 @@ export async function domainsRoutesPlugin(app) {
       const canMutateInBackground = Boolean(
         request.authMode === 'api_key' || request.authMode === 'session' || request.authMode === 'dev_bypass'
       );
-      const isForceRefresh = searchParams.get('refresh') === 'true' || searchParams.get('force') === 'true';
+      const isForceRefresh = searchParams.get('refresh') === 'true' || searchParams.get('force') === 'true' || searchParams.get('bypass_cache') === '1';
       const numericWid = Number(workspaceId) || 1;
       const [validatedFolderId, validatedKeywordId] = await Promise.all([
         validateFolderScope(sql, searchParams.get('folder_id'), numericWid),
@@ -79,6 +79,7 @@ export async function domainsRoutesPlugin(app) {
       ]);
 
       if (isForceRefresh && canMutateInBackground) {
+        domainIntelligenceCache.invalidateWorkspace(numericWid, 'domains:leaderboard');
         await invalidateWorkspaceEdgeCache(numericWid, 'domains:leaderboard');
       }
 
@@ -143,7 +144,12 @@ export async function domainsRoutesPlugin(app) {
 
       const data = isForceRefresh
         ? await fetchDomains()
-        : await getCachedOrFetch(cacheKey, fetchDomains, SIX_HOURS_MS, ONE_HOUR_MS, { forceRefresh: isForceRefresh });
+        : await domainIntelligenceCache.getOrFetch(cacheKey, fetchDomains, {
+            ttlMs: SIX_HOURS_MS,
+            staleMs: ONE_HOUR_MS,
+            forceRefresh: isForceRefresh,
+            shouldCache: (val) => Boolean(val && val.success !== false && !val.degraded)
+          });
 
       return jsonResponse({ success: true, ...data }, 200, 15);
     } catch (err) {
@@ -172,7 +178,7 @@ export async function domainsRoutesPlugin(app) {
         validateFolderScope(sql, searchParams.get('folder_id'), numericWid),
         validateKeywordScope(sql, searchParams.get('keyword_id'), numericWid)
       ]);
-      const isForceRefresh = searchParams.get('refresh') === 'true' || searchParams.get('force') === 'true';
+      const isForceRefresh = searchParams.get('refresh') === 'true' || searchParams.get('force') === 'true' || searchParams.get('bypass_cache') === '1';
       const folderId = validatedFolderId ? String(validatedFolderId) : null;
       const keywordId = validatedKeywordId ? String(validatedKeywordId) : null;
 
@@ -199,12 +205,15 @@ export async function domainsRoutesPlugin(app) {
         await bustDomainCaches(numericWid);
       }
 
-      const dossier = await getCachedOrFetch(
+      const dossier = await domainIntelligenceCache.getOrFetch(
         cacheKey,
         () => getDomainDeepDossier(sql, cleanDomain, { folderId, keywordId, workspaceId: numericWid, env, fastPath: true }),
-        60000,
-        900000,
-        { forceRefresh: isForceRefresh, timeoutMs: 27000 }
+        {
+          ttlMs: 60000,
+          staleMs: 900000,
+          forceRefresh: isForceRefresh,
+          shouldCache: (val) => Boolean(val && val.success !== false && !val.degraded)
+        }
       );
       if ((isOrganicVault || validatedFolderId || validatedKeywordId) && Number(dossier?.summary?.total_pins || 0) === 0) {
         const isPinnedInFolder = Boolean(

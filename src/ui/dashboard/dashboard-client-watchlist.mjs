@@ -254,7 +254,7 @@ export function getDashboardClientWatchlistMembers() {
                   watchlist_is_paused: nextPaused
                 });
                 await this._syncActiveCreatorAfterWatchlistChange(clean, {
-                  hasFullSweep: nextMode === 'full_sweep' && !nextPaused,
+                  hasFullSweep: nextMode === 'full_sweep',
                   watchlistMode: nextMode
                 });
                 this.showToast('Added @' + clean + ' to Watchlist.', 'success');
@@ -305,7 +305,7 @@ export function getDashboardClientWatchlistMembers() {
                 watchlist_is_paused: isPaused
               });
               await this._syncActiveCreatorAfterWatchlistChange(clean, {
-                hasFullSweep: sweepMode === 'full_sweep' && !isPaused,
+                hasFullSweep: sweepMode === 'full_sweep',
                 watchlistMode: sweepMode
               });
               this.showToast('Watchlist mode set to ' + (sweepMode === 'full_sweep' ? 'Full Sweep' : 'Metrics Only') + '.', 'success');

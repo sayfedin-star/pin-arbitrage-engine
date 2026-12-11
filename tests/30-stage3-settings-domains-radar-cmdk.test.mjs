@@ -236,13 +236,19 @@ describe('30. Stage 3 — Domains null pins_per_url, Discovery-Only Cleanup & Ex
   });
 });
 
-describe('30. Stage 3 — Pulse Radar /pulse Parity, 10M+ Ceiling, Degraded Banner & Multi-Section Feed', () => {
-  it('serves HTTP 200 Radar HTML on /pulse, keeps radar-ui compact (< 120 KiB), enforces 10M+ ceiling, reads daily_saves_velocity & overview.total_pins, handles degraded/error payloads, and switches feed views', async () => {
+describe('30. Stage 3 — Pulse Radar /pulse Parity, 10M+ Ceiling, Degraded Banner & Single-Call Rising Pins Studio', () => {
+  it('serves HTTP 200 Radar HTML on /pulse, keeps radar-ui compact (< 120 KiB), restricts windows to 24h/3d, fires 1 initial API call, enforces save-only gains + Dual-SERP badges + canonical keyword links, and switches feed views', async () => {
     const html = getRadarPageHtml('pulse', '42');
     const byteLen = Buffer.byteLength(html, 'utf8');
     assert.ok(byteLen < 120 * 1024, `radar-ui HTML (${byteLen} B) must remain compact (< 120 KiB, ceiling 300 KiB)`);
     assert.ok(html.includes('Degraded Pulse Telemetry'), 'Radar HTML must include degraded-telemetry banner');
     assert.ok(html.includes('Breakout Pins') && html.includes('Fresh Rockets') && html.includes('Vault Surges') && html.includes('Creator Breakouts'));
+    assert.equal(html.includes('Creator Hub'), false, 'Duplicate Creator Hub tab must be deleted from /radar');
+    assert.equal(html.includes('Domain Radar'), false, 'Duplicate Domain Radar tab must be deleted from /radar');
+    assert.equal(html.includes('>Blueprint<') || html.includes('>Open<'), false, 'Blueprint/Open buttons must be removed from /radar');
+    for (const retiredWin of ["'5d'", "'7d'", "'10d'", "'15d'", "'30d'"]) {
+      assert.equal(html.includes(retiredWin), false, `Retired window ${retiredWin} must not exist in /radar HTML`);
+    }
 
     const httpApp = makeTestApp();
     try {
@@ -258,20 +264,38 @@ describe('30. Stage 3 — Pulse Radar /pulse Parity, 10M+ Ceiling, Degraded Bann
       success: true,
       degraded: true,
       kpis: { total_active_serp_pins: 240, total_24h_saves_velocity: 880, pins_gaining_24h_count: 35 },
-      breakout_pins: [{ pin_id: '501', title: 'Breakout Tart', domain: 'bake.example', save_count: 900, daily_save_velocity: 45 }],
-      fresh_rocket_pins: [{ pin_id: '502', title: 'Fresh Rocket Pie', domain: 'fresh.example', save_count: 320, daily_save_velocity: 60, pin_age_days: 5, is_fresh_14d: true }],
-      vault_surge_pins: [{ pin_id: '503', title: 'Vault Surge Cake', domain: 'vault.example', save_count: 1500, daily_save_velocity: 28, is_vault_surge: true }],
+      breakout_pins: [
+        {
+          pin_id: '501',
+          title: 'Breakout Tart',
+          clean_domain: 'bake.example',
+          domain: 'bake.example',
+          save_count: 900,
+          daily_save_velocity: 45,
+          delta_saves_24h: 45,
+          delta_repins_24h: 999,
+          rank_position: 3,
+          guest_rank_position: 7,
+          keywords: [{ keyword_id: 11, keyword_text: 'Sourdough Tart Recipes', keyword_slug: 'sourdough-tart-recipes', rank_position: 3, guest_rank_position: 7 }]
+        },
+        {
+          pin_id: '504',
+          title: 'Day One Pin',
+          clean_domain: 'uploaded by user',
+          domain: 'uploaded by user',
+          save_count: 250,
+          daily_save_velocity: null,
+          delta_saves_24h: null,
+          delta_repins_24h: 400,
+          is_day1_blocked: true
+        }
+      ],
+      fresh_rocket_pins: [{ pin_id: '502', title: 'Fresh Rocket Pie', clean_domain: 'fresh.example', domain: 'fresh.example', save_count: 320, daily_save_velocity: 60, delta_saves_24h: 60, pin_age_days: 5, is_fresh_14d: true }],
+      vault_surge_pins: [{ pin_id: '503', title: 'Vault Surge Cake', clean_domain: 'vault.example', domain: 'vault.example', save_count: 1500, daily_save_velocity: 28, delta_saves_24h: 28, is_vault_surge: true }],
       creator_breakouts: [{ id: 9, username: 'titan_baker', display_name: 'Titan Baker', monthly_reach: 10000001, profile_views: 4200000, effective_delta_reach_24h: 150000, max_pin_velocity: 85, milestone_tier: 'Titan (10M+)' }]
     };
-    let domainsMockPayload = {
-      success: true,
-      total_domains: 185,
-      overview: { total_domains: 185, total_pins: 12450 },
-      domains: [
-        { domain: 'bake.example', total_pins: 40, daily_saves_velocity: 42.5, avg_velocity: 11 }
-      ]
-    };
 
+    const fetchedUrls = [];
     const rig = instantiateStudioWithShell({
       shellCode: PAE_SHELL_TEXT,
       cmdCode: getClientJsAsset('command-palette').code,
@@ -281,10 +305,9 @@ describe('30. Stage 3 — Pulse Radar /pulse Parity, 10M+ Ceiling, Degraded Bann
       pageData: { initialTab: 'pulse', folderId: '' },
       fetchImpl: async (url) => {
         const u = String(url);
-        if (u.startsWith('/api/pulse/24h')) return okJson(pulseMockPayload);
-        if (u.startsWith('/api/domains')) return okJson(domainsMockPayload);
-        if (u.startsWith('/api/creators')) return okJson({ success: true, creators: [], overview: {} });
-        return okJson({ success: true, items: [] });
+        fetchedUrls.push(u);
+        if (u.startsWith('/api/pulse/24h') || u.startsWith('/api/pulse/3d')) return okJson(pulseMockPayload);
+        return okJson({ success: false, error: 'UNEXPECTED_FETCH' }, 500);
       }
     });
     const app = rig.appInstance;
@@ -306,19 +329,26 @@ describe('30. Stage 3 — Pulse Radar /pulse Parity, 10M+ Ceiling, Degraded Bann
       label: 'radar-ui (stage3)'
     });
 
-    // 10M+ ceiling & domainGain precedence
+    // Strictly 1 initial API call on init() (/api/pulse/24h) — zero /api/creators or /api/domains fetches
+    await app.init();
+    assert.equal(fetchedUrls.length, 1, 'Radar init() must fire strictly 1 initial API call');
+    assert.match(fetchedUrls[0], /^\/api\/pulse\/24h/);
+    assert.equal(app.isPulseDegraded, true);
+    assert.equal(app.errorMessage, '');
+
+    // 10M+ ceiling, save-only gain (no repin mixing), Day 1 null guard, Dual-SERP badges, canonical keyword href
     assert.equal(app.fmtNum(10000001), '10M+');
     assert.equal(app.fmtNum(18500000), '10M+');
     assert.equal(app.fmtNum(10000000), '10M');
-    assert.equal(app.domainGain({ daily_saves_velocity: 42.5, avg_velocity: 11, gain_24h: 5 }), 42.5);
-    assert.equal(app.domainGain({ avg_velocity: 14, gain_24h: 5 }), 14);
+    assert.equal(app.pinGain({ delta_saves_24h: 0, delta_repins_24h: 500, daily_save_velocity: 0 }), 0);
+    assert.equal(app.pinGain({ delta_saves_24h: null, daily_save_velocity: null, delta_repins_24h: 500, is_day1_blocked: true }), null);
+    assert.equal(app.pinGainLabel({ delta_saves_24h: null, daily_save_velocity: null, is_day1_blocked: true }), 'Day 1');
+    assert.equal(app.pinAuthRank(pulseMockPayload.breakout_pins[0]), 3);
+    assert.equal(app.pinGuestRank(pulseMockPayload.breakout_pins[0]), 7);
+    assert.equal(app.pinKeywordHref(pulseMockPayload.breakout_pins[0]), '/keywords/sourdough-tart-recipes');
+    assert.deepEqual(Array.from(app.filteredActivePulsePins, (p) => p.pin_id), ['501', '504']);
 
-    // Degraded telemetry & multi-section feed switching
-    await app.loadPulse();
-    assert.equal(app.isPulseDegraded, true);
-    assert.equal(app.errorMessage, '');
-    assert.deepEqual(Array.from(app.filteredActivePulsePins, (p) => p.pin_id), ['501']);
-
+    // Multi-section feed switching & strict 24h / 3d window clamping
     app.setPulseFeedView('fresh_rockets');
     assert.deepEqual(Array.from(app.filteredActivePulsePins, (p) => p.pin_id), ['502']);
     app.setPulseFeedView('vault_surges');
@@ -327,28 +357,17 @@ describe('30. Stage 3 — Pulse Radar /pulse Parity, 10M+ Ceiling, Degraded Bann
     assert.deepEqual(Array.from(app.filteredCreatorBreakouts, (c) => c.username), ['titan_baker']);
     assert.equal(app.fmtNum(app.filteredCreatorBreakouts[0].monthly_reach), '10M+');
 
+    await app.setTimeframe('30d');
+    assert.equal(app.timeframe, '24h', 'Unsupported timeframes must fall back to 24h');
+    await app.setTimeframe('3d');
+    assert.equal(app.timeframe, '3d');
+    assert.match(fetchedUrls[fetchedUrls.length - 1], /^\/api\/pulse\/3d/);
+
     // success: false sets errorMessage cleanly
     pulseMockPayload = { success: false, error: 'PULSE_TIMEOUT', message: 'Pulse query timed out' };
     await app.loadPulse();
     assert.equal(app.errorMessage, 'Pulse query timed out');
     assert.equal(app.isPulseDegraded, false);
-
-    // domainsSummary uses server overview.total_pins instead of top-60 row sum
-    await app.loadDomains();
-    assert.equal(app.domainsSummary.total_domains, 185);
-    assert.equal(app.domainsSummary.total_pins, 12450);
-    assert.equal(app.domainsSummary.total_pins_is_partial, false);
-
-    // Fallback marks partial when server omits overview.total_pins on > page rows
-    domainsMockPayload = {
-      success: true,
-      total_domains: 185,
-      overview: { total_domains: 185 },
-      domains: [{ domain: 'bake.example', total_pins: 40, daily_saves_velocity: 12 }]
-    };
-    await app.loadDomains();
-    assert.equal(app.domainsSummary.total_pins, 40);
-    assert.equal(app.domainsSummary.total_pins_is_partial, true);
   });
 });
 

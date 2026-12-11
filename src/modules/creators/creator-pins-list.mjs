@@ -11,7 +11,6 @@ import { isFatalPgSqlError } from '../../db/retry.mjs';
 import { redactSecrets } from '../../http/security-and-response.mjs';
 import { PINTEREST_INTERNAL_DOMAIN_SQL_REGEX, isPinterestInternalDomain } from '../domains/domain-constants.mjs';
 import { normalizePinterestUsername } from '../../domain/normalizers.mjs';
-import { workspaceHasFullSweepCreatorSql } from '../workspaces/ownership-sql.mjs';
 import { workspaceOwnsVisiblePinSql } from '../workspaces/pin-admission-sql.mjs';
 import { deriveBrandPreviewAlias } from './creator-detail-service.mjs';
 import { buildCreatorFolderScopeFilterSql } from './creator-detail-helpers.mjs';
@@ -22,7 +21,7 @@ import {
   formatCreatorPinsListPayload
 } from './creator-pins-totals.mjs';
 import { resolveCreatorPrimaryDomain } from './creator-top-url-pins.mjs';
-import { buildCreatorPinVelocityGateCtesSql } from './creator-velocity-anchor-sql.mjs';
+import { buildCreatorPinVelocityGateCtesSql, creatorHasFullSweepModeSql } from './creator-velocity-anchor-sql.mjs';
 
 export { computePinStage };
 
@@ -58,7 +57,7 @@ async function resolveCreatorTargetForPinsList(sql, competitorIdOrUsername, { us
     primaryDomain = extractDomainFromSafeWebsiteUrl(prefetchedProfile.website_url);
     if (resolvedFullSweep === null) resolvedFullSweep = Boolean(prefetchedProfile.has_full_sweep);
   } else if (!isNaN(numericId) && numericId > 0) {
-    const profRows = await sql`SELECT cp.id, cp.username, cp.website_url, ${workspaceHasFullSweepCreatorSql(sql, wid, 'cp')} AS has_full_sweep FROM competitor_profiles cp WHERE cp.id = ${numericId} LIMIT 1;`;
+    const profRows = await sql`SELECT cp.id, cp.username, cp.website_url, ${creatorHasFullSweepModeSql(sql, wid, 'cp')} AS has_full_sweep FROM competitor_profiles cp WHERE cp.id = ${numericId} LIMIT 1;`;
     const c = Array.isArray(profRows) ? profRows[0] : null;
     if (c && (!cleanUsername || normalizePinterestUsername(c.username) === cleanUsername)) {
       cleanUsername = c.username;
@@ -69,7 +68,7 @@ async function resolveCreatorTargetForPinsList(sql, competitorIdOrUsername, { us
     if (!cleanUsername) cleanUsername = normalizePinterestUsername(rawCompArg);
     numericId = null;
     if (cleanUsername) {
-      const profRows = await sql`SELECT cp.id, cp.username, cp.website_url, ${workspaceHasFullSweepCreatorSql(sql, wid, 'cp')} AS has_full_sweep FROM competitor_profiles cp WHERE LOWER(cp.username) = ${cleanUsername} LIMIT 1;`;
+      const profRows = await sql`SELECT cp.id, cp.username, cp.website_url, ${creatorHasFullSweepModeSql(sql, wid, 'cp')} AS has_full_sweep FROM competitor_profiles cp WHERE LOWER(cp.username) = ${cleanUsername} LIMIT 1;`;
       const c = Array.isArray(profRows) ? profRows[0] : null;
       if (c) {
         numericId = c.id;
@@ -292,13 +291,14 @@ export async function listCompetitorAccountPins(sql, competitorIdOrUsername, opt
       COALESCE(ksp.rank_position, ksp.guest_rank_position, ksp.last_known_rank, ksp.last_known_guest_rank) AS rank_position,
       CASE WHEN ksp.is_displaced = FALSE THEN COALESCE(ksp.rank_position, ksp.guest_rank_position) ELSE NULL END AS active_serp_rank,
       ksp.active_keyword,
+      ksp.active_keyword_slug,
       (p.pin_id IS NOT NULL AND EXISTS (
         SELECT 1 FROM public.workspace_creator_tracked_pins wctp
         WHERE wctp.workspace_id = ${wid} AND wctp.competitor_id = ${numericId} AND wctp.pin_id = p.pin_id AND wctp.is_active = TRUE
       )) AS is_tracked
     FROM filtered_total ft LEFT JOIN paged p ON TRUE
     LEFT JOIN LATERAL (
-      SELECT ksp_sub.rank_position, ksp_sub.guest_rank_position, k.keyword AS active_keyword, ksp_sub.last_known_rank, ksp_sub.last_known_guest_rank, ksp_sub.is_displaced
+      SELECT ksp_sub.rank_position, ksp_sub.guest_rank_position, k.keyword AS active_keyword, k.canonical_keyword AS active_keyword_slug, ksp_sub.last_known_rank, ksp_sub.last_known_guest_rank, ksp_sub.is_displaced
       FROM keyword_serp_positions ksp_sub LEFT JOIN tracked_keywords k ON k.id = ksp_sub.keyword_id
       WHERE p.pin_id IS NOT NULL AND ksp_sub.workspace_id = ${wid} AND ksp_sub.pin_id = p.pin_id
         AND NOT EXISTS (SELECT 1 FROM keyword_ignored_pins kip WHERE kip.workspace_id = ${wid} AND kip.keyword_id = ksp_sub.keyword_id AND kip.pin_id = ksp_sub.pin_id)

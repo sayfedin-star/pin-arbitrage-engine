@@ -143,62 +143,63 @@ export function mergeAndScorePulsePins({
     p.pin_age_days = pinAgeDays;
     p.is_fresh_14d = isFresh14d;
     p.is_fresh_30d = isFresh30d;
-    p.lifetime_velocity = (pinAgeDays !== null && pinAgeDays > 0)
+    p.lifetime_velocity = (pinAgeDays !== null && pinAgeDays > 0 && p.save_count !== null)
       ? Math.round((p.save_count / pinAgeDays) * 10) / 10
       : null;
 
-    // Unified 24h Velocity & Effective Gain [Fix 2.1 SSOT: Math.max()]
-    // [INVARIANT: ANTI-HYDRATION-SPIKE-REPINS]
-    // Zero out delta_repins_24h if 0-repin or skeleton-to-lifetime hydration jump is detected
-    const isPostMergeSkeletonRepinJump =
-      (p.repin_count >= SKELETON_REPIN_MIN_THRESHOLD && p.delta_repins_24h >= p.repin_count && p.daily_save_velocity === 0 && p.delta_saves_24h === 0) ||
+    // Strictly Save-Only 24h / 3d Gains (NEVER mixes repin deltas into save gains; preserves NULL on Day 1)
+    const pVelNum = p.daily_save_velocity ?? 0;
+    const pDeltaSavesNum = p.delta_saves_24h ?? 0;
+    const pDeltaRepinsNum = p.delta_repins_24h ?? 0;
+    const isPostMergeSkeletonRepinJump = p.delta_repins_24h !== null && (
+      (p.repin_count >= SKELETON_REPIN_MIN_THRESHOLD && pDeltaRepinsNum >= p.repin_count && pVelNum === 0 && pDeltaSavesNum === 0) ||
       (
         p.repin_count >= 200 &&
-        p.delta_repins_24h >= 150 &&
-        (p.repin_count - p.delta_repins_24h) <= Math.max(60, p.repin_count * 0.05) &&
-        p.daily_save_velocity < p.delta_repins_24h * 0.15 &&
-        p.delta_saves_24h < p.delta_repins_24h * 0.15
-      );
+        pDeltaRepinsNum >= 150 &&
+        (p.repin_count - pDeltaRepinsNum) <= Math.max(60, p.repin_count * 0.05) &&
+        pVelNum < pDeltaRepinsNum * 0.15 &&
+        pDeltaSavesNum < pDeltaRepinsNum * 0.15
+      )
+    );
     if (isPostMergeSkeletonRepinJump) {
       p.delta_repins_24h = 0;
     }
 
-    let effectiveSaves24h = p.delta_saves_24h;
-    if (effectiveSaves24h <= 0 || !Number.isFinite(effectiveSaves24h)) {
+    let effectiveSaves24h = null;
+    if (p.daily_save_velocity !== null && p.delta_saves_24h !== null) {
+      if (p.delta_saves_24h > 0 && p.daily_save_velocity > 0 && p.daily_save_velocity < p.delta_saves_24h * 5) {
+        effectiveSaves24h = Math.max(p.daily_save_velocity, p.delta_saves_24h);
+      } else {
+        effectiveSaves24h = p.daily_save_velocity > 0 ? p.daily_save_velocity : p.delta_saves_24h;
+      }
+    } else if (p.daily_save_velocity !== null) {
       effectiveSaves24h = p.daily_save_velocity;
-    } else if (p.daily_save_velocity > 0 && p.daily_save_velocity < effectiveSaves24h * 5) {
-      effectiveSaves24h = (p.daily_save_velocity > p.delta_saves_24h) ? p.daily_save_velocity : p.delta_saves_24h;
+    } else if (p.delta_saves_24h !== null) {
+      effectiveSaves24h = p.delta_saves_24h;
     }
-    const effectiveRepins24h = (p.delta_repins_24h > 0) ? p.delta_repins_24h : 0;
-    const effective24hGain = (effectiveSaves24h > effectiveRepins24h) ? effectiveSaves24h : effectiveRepins24h;
+
+    const effective24hGain = effectiveSaves24h;
     p.effective_24h_gain = effective24hGain;
 
-    // Windowed Momentum Calculation (never suppressed to 0 if 24h deltas are positive)
     let windowSavesGain = effectiveSaves24h;
-    let effectiveMomentum = effective24hGain;
-    if (windowParam === '5d') {
-      windowSavesGain = (p.gains_5d > effectiveSaves24h) ? p.gains_5d : effectiveSaves24h;
-      effectiveMomentum = (effective24hGain > p.gains_5d) ? effective24hGain : p.gains_5d;
-    } else if (windowParam === '7d') {
-      windowSavesGain = (p.gains_7d > effectiveSaves24h) ? p.gains_7d : effectiveSaves24h;
-      effectiveMomentum = (effective24hGain > p.gains_7d) ? effective24hGain : p.gains_7d;
-    } else if (windowParam === '10d') {
-      windowSavesGain = (p.gains_10d > effectiveSaves24h) ? p.gains_10d : effectiveSaves24h;
-      effectiveMomentum = (effective24hGain > p.gains_10d) ? effective24hGain : p.gains_10d;
-    } else if (windowParam === '15d' || windowParam === '30d') {
-      const gainLong = windowParam === '30d'
-        ? Math.max(p.gains_15d || 0, p.gains_30d || 0)
-        : (p.gains_15d || 0);
-      windowSavesGain = (gainLong > effectiveSaves24h) ? gainLong : effectiveSaves24h;
-      effectiveMomentum = (effective24hGain > gainLong) ? effective24hGain : gainLong;
-    } else {
-      const momFallback = p.daily_save_velocity + (p.delta_repins_24h * 0.5);
-      effectiveMomentum = (momFallback > effective24hGain) ? momFallback : effective24hGain;
+    if (windowParam === '3d') {
+      if (p.gains_3d !== null) {
+        windowSavesGain = effectiveSaves24h !== null ? Math.max(p.gains_3d, effectiveSaves24h) : p.gains_3d;
+      } else {
+        windowSavesGain = effectiveSaves24h;
+      }
     }
     p.window_saves_gain = windowSavesGain;
+    p.is_day1 = Boolean(p.is_day1_blocked && effectiveSaves24h === null && windowSavesGain === null);
+    const effectiveMomentum = windowSavesGain;
 
     // Single-pass Anscombe & algorithmic velocity acceleration via SSOT math (uses precomputed p.pin_age_days)
-    const anscombeScores = computeAnscombeInflectionScore(p);
+    const anscombeScores = computeAnscombeInflectionScore({
+      ...p,
+      daily_save_velocity: p.daily_save_velocity ?? 0,
+      delta_saves_24h: p.delta_saves_24h ?? 0,
+      delta_repins_24h: p.delta_repins_24h ?? 0
+    });
     const accelerationRatio = anscombeScores.acceleration_score;
     const isAccelerating = accelerationRatio >= 1.5;
 
@@ -210,8 +211,8 @@ export function mergeAndScorePulsePins({
     );
     p.breakout_score = anscombeScores.breakout_score;
 
-    const urlLeverageRatio = (p.url_global_saves > 0 && p.save_count > 0)
-      ? Math.round((p.url_global_saves / p.save_count) * 100) / 100
+    const urlLeverageRatio = (p.url_global_saves > 0 && (p.save_count || 0) > 0)
+      ? Math.round((p.url_global_saves / (p.save_count || 1)) * 100) / 100
       : 1.0;
 
     p.is_hydrated = typeof p.db_is_hydrated === 'boolean'
@@ -251,10 +252,15 @@ export function mergeAndScorePulsePins({
       }
     }
 
-    const hasGain = (effective24hGain > 0 || p.daily_save_velocity > 0 || p.delta_repins_24h > 0 || windowSavesGain > 0);
-    if (p.is_hydrated && hasGain) {
-      totalSavesVelocity += (windowParam !== '24h' ? windowSavesGain : effectiveSaves24h);
-      totalRepinsDelta += p.delta_repins_24h;
+    const hasSaveGain = Boolean(
+      (effective24hGain !== null && effective24hGain > 0) ||
+      (p.daily_save_velocity !== null && p.daily_save_velocity > 0) ||
+      (windowSavesGain !== null && windowSavesGain > 0)
+    );
+    if (p.is_hydrated && hasSaveGain) {
+      const gainForTotals = windowParam === '3d' ? (windowSavesGain ?? 0) : (effectiveSaves24h ?? 0);
+      totalSavesVelocity += gainForTotals;
+      totalRepinsDelta += Math.max(0, p.delta_repins_24h ?? 0);
       pinsGainingCount++;
       if (isFresh14d) freshRocketCount++;
     }
@@ -279,7 +285,7 @@ export function mergeAndScorePulsePins({
     p.creation_method = (cleanMethod && cleanMethod.toLowerCase() !== 'unhydrated_stub') ? cleanMethod : 'pinterest_platform';
     p.tracked_sources = trackedSources;
     p.discovery_surface = discoverySurface;
-    p.effective_24h_momentum = Math.round(effectiveMomentum * 100) / 100;
+    p.effective_24h_momentum = effectiveMomentum !== null ? (Math.round(effectiveMomentum * 100) / 100) : null;
     p.acceleration_ratio = accelerationRatio;
     p.is_accelerating = isAccelerating;
     p.competitor_board_presence = hasCompetitorBoard;

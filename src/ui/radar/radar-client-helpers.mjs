@@ -1,35 +1,12 @@
 /**
  * src/ui/radar/radar-client-helpers.mjs
  *
- * Watchlist mutations & multi-section Pulse/Creator/Domain filter getters
- * composed into `src/ui/radar/radar-client-app.mjs` to stay well below `< 485 LOC`.
+ * Watchlist mutations, Dual-SERP rank badges, canonical keyword hrefs & Rising Pins filters
+ * composed into `src/ui/radar/radar-client-app.mjs` (`< 450 LOC`).
  */
 
 export function getRadarWatchlistAndFilterMembers() {
   return `
-          async loadWatchlistIndex() {
-            this._generalError = '';
-            try {
-              var reqFn = (typeof window !== 'undefined' && typeof window.apiFetch === 'function') ? window.apiFetch : fetch;
-              var res = await reqFn('/api/watchlist?limit=500', { credentials: 'same-origin' });
-              if (!res.ok) {
-                this._generalError = 'Failed to load Watchlist state (HTTP ' + res.status + ').';
-                return;
-              }
-              var data = await res.json();
-              var items = Array.isArray(data.items) ? data.items : [];
-              var map = {};
-              for (var i = 0; i < items.length; i++) {
-                var it = items[i];
-                map[String(it.entity_type) + ':' + String(it.entity_key).toLowerCase()] = true;
-              }
-              this.watchlistKeys = map;
-              this._generalError = '';
-            } catch (err) {
-              this._generalError = String((err && err.message) || 'Failed to load Watchlist state.');
-            }
-          },
-
           isWatched(entityType, entityKey) {
             return Boolean(this.watchlistKeys[String(entityType) + ':' + String(entityKey || '').toLowerCase()]);
           },
@@ -100,19 +77,68 @@ export function getRadarWatchlistAndFilterMembers() {
 
           pinKeywordLabel(p) {
             if (!p) return '';
-            return this.decodeTitle(p.keyword_text || p.keyword || '').trim();
+            var firstKw = Array.isArray(p.keywords) && p.keywords.length > 0 ? p.keywords[0] : null;
+            return this.decodeTitle(p.keyword_text || p.keyword || (firstKw && (firstKw.keyword_text || firstKw.keyword)) || '').trim();
           },
 
           pinKeywordSlug(p) {
             if (!p) return '';
-            var slug = String(p.keyword_slug || '').trim();
-            return (Number(p.keyword_id) > 0 && Boolean(slug)) ? slug : '';
+            var directSlug = String(p.keyword_slug || '').trim();
+            if (Number(p.keyword_id) > 0 && Boolean(directSlug)) return directSlug;
+            var firstKw = Array.isArray(p.keywords) && p.keywords.length > 0 ? p.keywords[0] : null;
+            if (firstKw) {
+              var nestedSlug = String(firstKw.keyword_slug || '').trim();
+              if (Number(firstKw.keyword_id) > 0 && Boolean(nestedSlug)) return nestedSlug;
+            }
+            return '';
+          },
+
+          pinKeywordHref(p) {
+            var slug = this.pinKeywordSlug(p);
+            if (!slug) return '/keywords';
+            if (typeof window !== 'undefined' && window.PAE && typeof window.PAE.keywordHref === 'function') {
+              return window.PAE.keywordHref(slug);
+            }
+            return '/keywords/' + encodeURIComponent(slug);
           },
 
           _posRank(raw) {
             if (raw === null || raw === undefined || raw === '') return null;
             var n = Number(raw);
             return (isFinite(n) && n > 0) ? Math.round(n) : null;
+          },
+
+          _isVaultOnlyPin(p) {
+            if (!p) return false;
+            return Boolean(p.is_vault_surge || p.is_displaced || this.pulseFeedView === 'vault_surges');
+          },
+
+          pinAuthRank(p) {
+            if (!p) return null;
+            if (this._isVaultOnlyPin(p) && this.pulseFeedView === 'vault_surges') return null;
+            return this._posRank(p.rank_position);
+          },
+
+          pinGuestRank(p) {
+            if (!p) return null;
+            if (this._isVaultOnlyPin(p) && this.pulseFeedView === 'vault_surges') return null;
+            return this._posRank(p.guest_rank_position);
+          },
+
+          pinVaultRankLabel(p) {
+            if (!p) return '';
+            var authRank = this.pinAuthRank(p);
+            var guestRank = this.pinGuestRank(p);
+            if (this._isVaultOnlyPin(p) && (this.pulseFeedView === 'vault_surges' || (authRank === null && guestRank === null))) {
+              var vaultRank = this._posRank(p.last_known_rank);
+              if (vaultRank === null) vaultRank = this._posRank(p.best_rank);
+              if (vaultRank === null && this.pulseFeedView === 'vault_surges') {
+                vaultRank = this._posRank(p.rank_position) !== null ? this._posRank(p.rank_position) : this._posRank(p.guest_rank_position);
+              }
+              return vaultRank !== null ? ('Was #' + vaultRank) : 'Vault';
+            }
+            var fallback = this._posRank(p.best_rank);
+            return fallback !== null ? ('#' + fallback) : '';
           },
 
           pinRankNum(p) {
@@ -128,26 +154,18 @@ export function getRadarWatchlistAndFilterMembers() {
 
           pinRankLabel(p) {
             if (!p) return '';
-            var authRank = this._posRank(p.rank_position);
-            var guestRank = this._posRank(p.guest_rank_position);
-            var isVault = Boolean(p.is_vault_surge || p.is_displaced || this.pulseFeedView === 'vault_surges');
-            if (isVault && (this.pulseFeedView === 'vault_surges' || (authRank === null && guestRank === null))) {
-              var vaultRank = this._posRank(p.last_known_rank);
-              if (vaultRank === null) vaultRank = this._posRank(p.best_rank);
-              if (vaultRank === null && this.pulseFeedView === 'vault_surges') vaultRank = authRank !== null ? authRank : guestRank;
-              return vaultRank !== null ? ('Was #' + vaultRank) : 'Vault';
-            }
-            if (authRank !== null && guestRank !== null && guestRank !== authRank) {
-              return '#' + authRank + ' · G#' + guestRank;
+            var authRank = this.pinAuthRank(p);
+            var guestRank = this.pinGuestRank(p);
+            if (authRank !== null && guestRank !== null) {
+              return 'Auth #' + authRank + ' · Guest #' + guestRank;
             }
             if (authRank !== null) {
-              return '#' + authRank;
+              return 'Auth #' + authRank;
             }
             if (guestRank !== null) {
               return 'Guest #' + guestRank;
             }
-            var fallbackRank = this._posRank(p.best_rank);
-            return fallbackRank !== null ? ('#' + fallbackRank) : '';
+            return this.pinVaultRankLabel(p);
           },
 
           pinRankClimb(p) {
@@ -355,7 +373,7 @@ export function getRadarWatchlistAndFilterMembers() {
               var anns = Array.isArray(p.visual_annotations) ? p.visual_annotations.join(' ') : '';
               var hay = (
                 self.decodeTitle(p.title || '') + ' ' +
-                String(p.domain || p.clean_domain || '') + ' ' +
+                String(p.clean_domain || p.domain || '') + ' ' +
                 String(p.keyword_text || p.keyword || '') + ' ' +
                 String(p.keyword_slug || '') + ' ' +
                 campNames + ' ' +
@@ -391,30 +409,5 @@ export function getRadarWatchlistAndFilterMembers() {
 
           get paginatedCreatorBreakouts() {
             return this._paginateList(this.filteredCreatorBreakouts);
-          },
-
-          get filteredCreators() {
-            var q = String(this.searchQuery || '').trim().toLowerCase();
-            if (!q) return this.creators;
-            return this.creators.filter(function(c) {
-              var hay = (String(c.username || '') + ' ' + String(c.display_name || c.full_name || '') + ' ' + String(c.website_url || c.domain || '')).toLowerCase();
-              return hay.indexOf(q) !== -1;
-            });
-          },
-
-          get paginatedCreators() {
-            return this._paginateList(this.filteredCreators);
-          },
-
-          get filteredDomains() {
-            var q = String(this.searchQuery || '').trim().toLowerCase();
-            if (!q) return this.domains;
-            return this.domains.filter(function(d) {
-              return String(d.domain || d.clean_domain || '').toLowerCase().indexOf(q) !== -1;
-            });
-          },
-
-          get paginatedDomains() {
-            return this._paginateList(this.filteredDomains);
           }`;
 }

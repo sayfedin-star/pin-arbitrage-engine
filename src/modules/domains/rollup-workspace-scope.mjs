@@ -11,6 +11,8 @@
  * - Workspace-anchored daily save velocity (zero Day-1 cross-workspace velocity bleed)
  */
 
+import { buildWorkspaceDailyVelocityLateralSql } from '../workspaces/workspace-velocity-sql.mjs';
+
 /**
  * Unforgeable module-private Symbol tag for `sqlFrag` containers.
  * Plain objects (`{ __sqlFrag: true, strings: [...] }`) are NEVER spliced as raw SQL —
@@ -61,89 +63,8 @@ export function normalizeDomainType(rawValue) {
 }
 
 /**
- * Builds a workspace-anchored daily save velocity SQL expression over `ump` + an anchor timestamp expression.
- */
-export function buildWorkspaceVelocityExprSql(anchorExpr) {
-  return sqlFrag`
-    CASE
-      WHEN ${anchorExpr} IS NOT NULL AND ((${anchorExpr}) AT TIME ZONE 'UTC')::date >= (NOW() AT TIME ZONE 'UTC')::date THEN 0::numeric
-      WHEN ${anchorExpr} IS NOT NULL
-        AND ump.first_discovered_at IS NOT NULL
-        AND ((${anchorExpr}) AT TIME ZONE 'UTC')::date > (ump.first_discovered_at AT TIME ZONE 'UTC')::date THEN
-        COALESCE(
-          (
-            SELECT CASE
-              WHEN (
-                SELECT COUNT(DISTINCT pdm_c.recorded_date)
-                FROM pins_daily_metrics pdm_c
-                WHERE pdm_c.pin_id = ump.pin_id
-                  AND pdm_c.recorded_date >= ((${anchorExpr}) AT TIME ZONE 'UTC')::date
-              ) >= 2 THEN
-                ROUND(
-                  GREATEST(0, COALESCE(ump.save_count, 0) - pdm_a.save_count)::numeric
-                  / GREATEST(1, EXTRACT(EPOCH FROM (COALESCE(ump.last_scraped_at, NOW()) - (pdm_a.recorded_date::timestamp AT TIME ZONE 'UTC'))) / 86400.0),
-                  2
-                )
-              ELSE 0::numeric
-            END
-            FROM pins_daily_metrics pdm_a
-            WHERE pdm_a.pin_id = ump.pin_id
-              AND pdm_a.recorded_date >= ((${anchorExpr}) AT TIME ZONE 'UTC')::date
-              AND pdm_a.save_count IS NOT NULL
-            ORDER BY pdm_a.recorded_date ASC
-            LIMIT 1
-          ),
-          0::numeric
-        )
-      ELSE COALESCE(ump.daily_save_velocity, 0)::numeric
-    END
-  `;
-}
-
-/**
- * Builds a workspace-anchored daily repin velocity SQL expression over `ump` + an anchor timestamp expression.
- */
-export function buildWorkspaceRepinVelocityExprSql(anchorExpr) {
-  return sqlFrag`
-    CASE
-      WHEN ${anchorExpr} IS NOT NULL AND ((${anchorExpr}) AT TIME ZONE 'UTC')::date >= (NOW() AT TIME ZONE 'UTC')::date THEN 0::numeric
-      WHEN ${anchorExpr} IS NOT NULL
-        AND ump.first_discovered_at IS NOT NULL
-        AND ((${anchorExpr}) AT TIME ZONE 'UTC')::date > (ump.first_discovered_at AT TIME ZONE 'UTC')::date THEN
-        COALESCE(
-          (
-            SELECT CASE
-              WHEN (
-                SELECT COUNT(DISTINCT pdm_c.recorded_date)
-                FROM pins_daily_metrics pdm_c
-                WHERE pdm_c.pin_id = ump.pin_id
-                  AND pdm_c.recorded_date >= ((${anchorExpr}) AT TIME ZONE 'UTC')::date
-                  AND pdm_c.repin_count IS NOT NULL
-              ) >= 2 THEN
-                ROUND(
-                  GREATEST(0, COALESCE(ump.repin_count, 0) - pdm_r.repin_count)::numeric
-                  / GREATEST(1, EXTRACT(EPOCH FROM (COALESCE(ump.last_scraped_at, NOW()) - (pdm_r.recorded_date::timestamp AT TIME ZONE 'UTC'))) / 86400.0),
-                  2
-                )
-              ELSE 0::numeric
-            END
-            FROM pins_daily_metrics pdm_r
-            WHERE pdm_r.pin_id = ump.pin_id
-              AND pdm_r.recorded_date >= ((${anchorExpr}) AT TIME ZONE 'UTC')::date
-              AND pdm_r.repin_count IS NOT NULL
-            ORDER BY pdm_r.recorded_date ASC
-            LIMIT 1
-          ),
-          0::numeric
-        )
-      ELSE COALESCE(ump.daily_repin_velocity, 0)::numeric
-    END
-  `;
-}
-
-/**
- * Builds a workspace-anchored rolling delta/gain SQL expression (`delta_saves_24h`, `delta_repins_24h`,
- * `gains_5d..15d`) suppressing pre-anchor values when elapsed days < `minDays` or fewer than 2
+ * Builds a workspace-anchored rolling delta/gain SQL expression (`gains_5d..15d`)
+ * suppressing pre-anchor values when elapsed days < `minDays` or fewer than 2
  * post-anchor `pins_daily_metrics` snapshots exist on a pre-existing shared pin.
  */
 export function buildWorkspaceDeltaMetricExprSql(anchorExpr, rawColFrag, minDays = 1) {
@@ -166,8 +87,32 @@ export function buildWorkspaceDeltaMetricExprSql(anchorExpr, rawColFrag, minDays
   `;
 }
 
+/**
+ * Emits a `sqlFrag`-tagged Wave-1 `LEFT JOIN LATERAL (...) ws_vel ON TRUE` fragment
+ * compatible with both live `postgres.js` and `execComposedSql` mock harnesses.
+ */
+export function buildDomainWorkspaceVelocityLateralFrag({
+  pinIdExpr = 'ump.pin_id',
+  umpAlias = 'ump',
+  anchorDateCol = 'scoped.anchor_date',
+  lateralAlias = 'ws_vel'
+} = {}) {
+  const rawFrag = buildWorkspaceDailyVelocityLateralSql(null, {
+    pinIdExpr,
+    umpAlias,
+    anchorDateCol,
+    lateralAlias
+  });
+  return sqlFrag([rawFrag.strings[0]]);
+}
+
 function buildProjectedPinSelectSql(scopedSubquery, { keywordIdExpr, whereTailSql }) {
-  const velocityExpr = buildWorkspaceVelocityExprSql(sqlFrag`scoped.ws_anchor_ts`);
+  const velocityLateral = buildDomainWorkspaceVelocityLateralFrag({
+    pinIdExpr: 'ump.pin_id',
+    umpAlias: 'ump',
+    anchorDateCol: 'scoped.anchor_date',
+    lateralAlias: 'ws_vel'
+  });
   return sqlFrag`
     SELECT
       CASE
@@ -182,7 +127,7 @@ function buildProjectedPinSelectSql(scopedSubquery, { keywordIdExpr, whereTailSq
       ump.save_count::bigint AS saves,
       ump.repin_count::bigint AS repins,
       COALESCE(ump.is_hydrated, FALSE) AS is_hydrated,
-      ${velocityExpr} AS velocity,
+      CASE WHEN ws_vel.daily_save_velocity IS NOT NULL THEN ws_vel.daily_save_velocity::numeric ELSE NULL::numeric END AS velocity,
       LOWER(TRIM(REPLACE(COALESCE(ump.creator_username, ''), '@', ''))) AS username,
       COALESCE(NULLIF(REGEXP_REPLACE(LOWER(REGEXP_REPLACE(REGEXP_REPLACE(TRIM(COALESCE(ump.destination_url, '')), '^(https?://)?(www\\.)?[^/]+', ''), '[?#].*$', '')), '/+$', ''), ''), '/') AS url_slug,
       scoped.is_serp_ranked,
@@ -192,6 +137,7 @@ function buildProjectedPinSelectSql(scopedSubquery, { keywordIdExpr, whereTailSq
       ${scopedSubquery}
     ) scoped
     JOIN universal_master_pins ump ON ump.pin_id = scoped.pin_id
+    ${velocityLateral}
     WHERE COALESCE(ump.is_repin, FALSE) = FALSE
       ${whereTailSql}
   `;
@@ -206,14 +152,21 @@ export function buildWorkspaceScopedRawOccurrencesSql({ wid, fId = null, kId = n
       SELECT
         ksp.pin_id,
         ksp.keyword_id,
-        CASE
+        MIN(CASE
           WHEN ksp.is_displaced = FALSE THEN LEAST(NULLIF(ksp.rank_position, 0), NULLIF(ksp.guest_rank_position, 0))
           ELSE NULL
-        END AS active_rank,
-        COALESCE(ksp.is_displaced, FALSE) AS is_displaced,
+        END) AS active_rank,
+        (
+          BOOL_OR(COALESCE(ksp.is_displaced, FALSE))
+          AND MIN(CASE
+            WHEN ksp.is_displaced = FALSE THEN LEAST(NULLIF(ksp.rank_position, 0), NULLIF(ksp.guest_rank_position, 0))
+            ELSE NULL
+          END) IS NULL
+        ) AS is_displaced,
         TRUE AS is_serp_ranked,
         FALSE AS is_tracked,
-        ksp.first_seen_at AS ws_anchor_ts
+        MIN(ksp.first_seen_at) AS ws_anchor_ts,
+        (MIN(ksp.first_seen_at) AT TIME ZONE 'UTC')::date AS anchor_date
       FROM keyword_serp_positions ksp
       WHERE (${wid}::int IS NULL OR ksp.workspace_id = ${wid})
         AND ksp.keyword_id = ${kId}
@@ -223,6 +176,7 @@ export function buildWorkspaceScopedRawOccurrencesSql({ wid, fId = null, kId = n
             AND kip.keyword_id = ksp.keyword_id
             AND kip.pin_id = ksp.pin_id
         )
+      GROUP BY ksp.pin_id, ksp.keyword_id
     `;
     return buildProjectedPinSelectSql(scopedSubquery, {
       keywordIdExpr: sqlFrag`scoped.keyword_id`,
@@ -242,7 +196,8 @@ export function buildWorkspaceScopedRawOccurrencesSql({ wid, fId = null, kId = n
         BOOL_OR(combined.is_displaced) AND MIN(combined.active_rank) IS NULL AS is_displaced,
         BOOL_OR(combined.is_serp_ranked) AS is_serp_ranked,
         BOOL_OR(combined.is_tracked) AS is_tracked,
-        MIN(combined.entry_ts) AS ws_anchor_ts
+        MIN(combined.entry_ts) AS ws_anchor_ts,
+        (MIN(combined.entry_ts) AT TIME ZONE 'UTC')::date AS anchor_date
       FROM (
         SELECT
           ksp.pin_id,
@@ -256,7 +211,11 @@ export function buildWorkspaceScopedRawOccurrencesSql({ wid, fId = null, kId = n
           ksp.first_seen_at AS entry_ts
         FROM keyword_serp_positions ksp
         WHERE (${wid}::int IS NULL OR ksp.workspace_id = ${wid})
-          AND ksp.keyword_id IN (SELECT keyword_id FROM keyword_folder_items WHERE folder_id = ${fId})
+          AND ksp.keyword_id IN (
+            SELECT keyword_id FROM keyword_folder_items
+            WHERE folder_id = ${fId}
+              AND (${wid}::int IS NULL OR workspace_id = ${wid})
+          )
           AND NOT EXISTS (
             SELECT 1 FROM keyword_ignored_pins kip
             WHERE kip.workspace_id = ksp.workspace_id
@@ -273,7 +232,19 @@ export function buildWorkspaceScopedRawOccurrencesSql({ wid, fId = null, kId = n
         UNION ALL
         SELECT wnp.pin_id, NULL::int, FALSE, FALSE, TRUE, wnp.first_seen_at
         FROM workspace_newborn_pins wnp
-        WHERE wnp.folder_id = ${fId}
+        WHERE (
+            wnp.folder_id = ${fId}
+            OR (
+              wnp.folder_id IS NULL
+              AND wnp.source_keyword_id IS NOT NULL
+              AND EXISTS (
+                SELECT 1 FROM keyword_folder_items kfi_nb
+                WHERE kfi_nb.folder_id = ${fId}
+                  AND (${wid}::int IS NULL OR kfi_nb.workspace_id = ${wid})
+                  AND kfi_nb.keyword_id = wnp.source_keyword_id
+              )
+            )
+          )
           AND (${wid}::int IS NULL OR wnp.workspace_id = ${wid})
           AND wnp.stage <> 'discarded'
           AND ${pillar} NOT IN ('serp', 'displaced')
@@ -297,7 +268,8 @@ export function buildWorkspaceScopedRawOccurrencesSql({ wid, fId = null, kId = n
       BOOL_OR(combined.is_displaced) AND MIN(combined.active_rank) IS NULL AS is_displaced,
       BOOL_OR(combined.is_serp_ranked) AS is_serp_ranked,
       BOOL_OR(combined.is_tracked) AS is_tracked,
-      MIN(combined.entry_ts) AS ws_anchor_ts
+      MIN(combined.entry_ts) AS ws_anchor_ts,
+      (MIN(combined.entry_ts) AT TIME ZONE 'UTC')::date AS anchor_date
     FROM (
       SELECT
         ksp.pin_id,

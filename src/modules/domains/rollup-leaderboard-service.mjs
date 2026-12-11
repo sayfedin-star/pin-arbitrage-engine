@@ -356,7 +356,7 @@ export async function listDomainsIntelligenceFast(sql, options = {}) {
               ELSE COALESCE(NULLIF(df.age_status, 'unchecked'), NULLIF(df.lookup_status, 'pending'), df.age_status, 'unchecked')
             END AS age_status,
             CASE
-              WHEN LOWER(r.domain) = 'uploaded by user' THEN 'unmonetized'
+              WHEN LOWER(r.domain) = 'uploaded by user' THEN 'organic_unlinked'
               ELSE COALESCE(df.ad_network, 'unchecked')
             END AS ad_network,
             df.ad_manager_domain,

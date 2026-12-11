@@ -74,7 +74,13 @@ export function buildModularFilterAndSortSql({
     modular_filtered AS (
       SELECT
         *,
-        ROW_NUMBER() OVER (ORDER BY visibility_score DESC, total_saves DESC, domain ASC) AS top5_rn
+        CASE
+          WHEN LOWER(domain) = 'uploaded by user' THEN NULL::bigint
+          ELSE ROW_NUMBER() OVER (
+            PARTITION BY (LOWER(domain) <> 'uploaded by user')
+            ORDER BY visibility_score DESC, total_saves DESC, domain ASC
+          )
+        END AS top5_rn
       FROM modular_evaluated
       WHERE (
         CASE
@@ -91,11 +97,12 @@ export function buildModularFilterAndSortSql({
     modular_stats AS (
       SELECT
         COUNT(*)::int AS total_filtered_domains,
-        COALESCE(SUM(top10_pins), 0)::int AS global_top10_slots,
-        COALESCE(SUM(CASE WHEN top5_rn <= 5 THEN top10_pins ELSE 0 END), 0)::int AS top5_global_slots,
-        COUNT(*) FILTER (WHERE age_years IS NOT NULL AND age_years <= 2.0 AND (top10_pins >= 1 OR total_saves >= 1000))::int AS baby_giants_count,
-        COUNT(*) FILTER (WHERE accounts_count >= 2)::int AS multi_account_domains_count,
-        ROUND(AVG(pins_per_url), 2) AS global_avg_multiplier
+        COUNT(*) FILTER (WHERE LOWER(domain) <> 'uploaded by user')::int AS external_ranked_domains,
+        COALESCE(SUM(top10_pins) FILTER (WHERE LOWER(domain) <> 'uploaded by user'), 0)::int AS global_top10_slots,
+        COALESCE(SUM(CASE WHEN LOWER(domain) <> 'uploaded by user' AND top5_rn <= 5 THEN top10_pins ELSE 0 END), 0)::int AS top5_global_slots,
+        COUNT(*) FILTER (WHERE LOWER(domain) <> 'uploaded by user' AND age_years IS NOT NULL AND age_years <= 2.0 AND (top10_pins >= 1 OR total_saves >= 1000))::int AS baby_giants_count,
+        COUNT(*) FILTER (WHERE LOWER(domain) <> 'uploaded by user' AND accounts_count >= 2)::int AS multi_account_domains_count,
+        ROUND(AVG(pins_per_url) FILTER (WHERE LOWER(domain) <> 'uploaded by user'), 2) AS global_avg_multiplier
       FROM modular_filtered
     ),
     modular_page AS (
@@ -119,6 +126,7 @@ export function buildModularFilterAndSortSql({
     SELECT
       p.*,
       s.total_filtered_domains,
+      s.external_ranked_domains,
       s.global_top10_slots,
       s.top5_global_slots,
       s.baby_giants_count,
@@ -133,12 +141,18 @@ export function buildModularFilterAndSortSql({
 export function formatDomainsLeaderboardResponse(rows, { page, limit, includeCatalogOnly = true, cached = undefined } = {}) {
   const safeRows = Array.isArray(rows) ? rows : [];
   const dataRows = safeRows.filter((r) => r && r.domain != null && String(r.domain).trim() !== '');
+  const externalDataRows = dataRows.filter((r) => String(r.domain || '').trim().toLowerCase() !== 'uploaded by user');
   const statsRow = safeRows[0] || null;
   const total = Number(statsRow?.total_filtered_domains || 0);
+  const externalRankedTotal = statsRow?.external_ranked_domains !== undefined
+    ? Number(statsRow.external_ranked_domains || 0)
+    : (total > 0 && dataRows.length > 0
+      ? Math.max(0, total - (dataRows.length - externalDataRows.length))
+      : externalDataRows.length);
   const globalTop10Raw = Number(statsRow?.global_top10_slots || 0);
   const top5Share = statsRow?.top5_global_slots !== undefined
     ? Number(statsRow.top5_global_slots)
-    : dataRows.slice(0, 5).reduce((acc, r) => acc + Number(r.top10_pins || 0), 0);
+    : externalDataRows.slice(0, 5).reduce((acc, r) => acc + Number(r.top10_pins || 0), 0);
   const top5MonopolyPct = globalTop10Raw > 0
     ? Number(Math.min(100, Math.max(0, (top5Share / globalTop10Raw) * 100)).toFixed(1))
     : 0;
@@ -148,7 +162,7 @@ export function formatDomainsLeaderboardResponse(rows, { page, limit, includeCat
 
   const payload = {
     overview: {
-      total_domains: total,
+      total_domains: externalRankedTotal,
       top5_monopoly_pct: top5MonopolyPct,
       baby_giants_count: Number(statsRow?.baby_giants_count || 0),
       multi_account_count: Number(statsRow?.multi_account_domains_count || 0),
@@ -182,8 +196,8 @@ export function formatDomainsLeaderboardResponse(rows, { page, limit, includeCat
         domain_expires_at: r.domain_expires_at || null,
         age_days: r.age_days != null ? Number(r.age_days) : null,
         age_years: r.age_years != null ? Number(r.age_years) : null,
-        age_status: r.age_status || 'unchecked',
-        ad_network: r.ad_network || 'unchecked',
+        age_status: isLinkless ? 'organic_unlinked' : (r.age_status || 'unchecked'),
+        ad_network: isLinkless ? 'organic_unlinked' : (r.ad_network || 'unchecked'),
         ad_manager_domain: r.ad_manager_domain || null,
         primary_pub_id: r.primary_pub_id || null,
         previous_ad_network: r.previous_ad_network || null,

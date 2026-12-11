@@ -193,8 +193,9 @@ export function getDashboardClientCreatorsMembers() {
           const isNumeric = numericId !== null;
           const cleanUsername = this.cleanHandle(compObj?.username || (!isNumeric ? key : '')).replace(/^serp_/, '').toLowerCase();
 
-          if (this.scopedFolderId) {
-            const confirmed = await this.confirmAction('Remove @' + (cleanUsername || numericId) + ' from this campaign? The creator stays in your workspace catalog.', {
+          const activeFolderId = this.scopedFolderId || this.folderFilter;
+          if (activeFolderId) {
+            const confirmed = await this.confirmAction('Remove @' + (cleanUsername || numericId) + ' from this campaign? The creator stays in any other campaigns or Watchlist.', {
               title: 'Remove Creator from Campaign',
               confirmLabel: 'Remove',
               danger: true
@@ -204,9 +205,9 @@ export function getDashboardClientCreatorsMembers() {
             this.competitors = this.competitors.filter(c => this.getCreatorSelectionKey(c) !== key);
             try {
               const seg = numericId ? String(numericId) : cleanUsername;
-              const res = await (window.apiFetch || fetch)('/api/folders/' + encodeURIComponent(this.scopedFolderId) + '/creators/' + encodeURIComponent(seg), { method: 'DELETE' });
+              const res = await (window.apiFetch || fetch)('/api/folders/' + encodeURIComponent(activeFolderId) + '/creators/' + encodeURIComponent(seg), { method: 'DELETE' });
               if (res.ok) {
-                await this.loadFolderCreators(this.scopedFolderId);
+                await this.loadFolderCreators(activeFolderId);
                 this.showToast('Removed @' + (cleanUsername || seg) + ' from campaign.', 'success');
               } else {
                 this.competitors = prev;
@@ -295,6 +296,10 @@ export function getDashboardClientCreatorsMembers() {
           }
           const addToWatchlist = Boolean(this.newCompetitorAddToWatchlist);
           const targetFolderId = this.scopedFolderId || this.folderFilter;
+          if (!targetFolderId && !addToWatchlist) {
+            this.showToast('Select a campaign or keep Watchlist enabled to track a creator.', 'warning');
+            return;
+          }
           this.isSubmittingCreator = true;
           try {
             const res = await (window.apiFetch || fetch)('/api/creators', {

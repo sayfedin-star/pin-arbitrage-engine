@@ -73,8 +73,8 @@ export async function persistCompetitorSyncArtifacts(sql, {
         ELSE competitor_history_snapshots.profile_views
       END,
       follower_count = CASE WHEN EXCLUDED.follower_count > 0 THEN EXCLUDED.follower_count ELSE competitor_history_snapshots.follower_count END,
-      total_pins = GREATEST(competitor_history_snapshots.total_pins, EXCLUDED.total_pins),
-      total_boards = GREATEST(competitor_history_snapshots.total_boards, EXCLUDED.total_boards),
+      total_pins = CASE WHEN EXCLUDED.total_pins > 0 THEN EXCLUDED.total_pins ELSE competitor_history_snapshots.total_pins END,
+      total_boards = CASE WHEN EXCLUDED.total_boards > 0 THEN EXCLUDED.total_boards ELSE competitor_history_snapshots.total_boards END,
       metadata = (CASE WHEN jsonb_typeof(competitor_history_snapshots.metadata) = 'object' THEN competitor_history_snapshots.metadata ELSE '{}'::jsonb END) || ${jsonbParam(sql, pinAgg)}
     WHERE
       competitor_history_snapshots.monthly_reach IS DISTINCT FROM EXCLUDED.monthly_reach

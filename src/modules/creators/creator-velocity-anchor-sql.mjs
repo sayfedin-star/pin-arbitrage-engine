@@ -15,6 +15,23 @@ import { parsePositiveWorkspaceId } from '../workspaces/settings-helpers.mjs';
 import { buildWorkspacePinAdmissionAnchorsCteSql } from '../workspaces/workspace-velocity-sql.mjs';
 
 /**
+ * Parameterized SQL boolean fragment evaluating TRUE iff `workspaceId` has enrolled
+ * `cpAlias` in `full_sweep` mode — cleanly decoupled from `is_paused` so pausing
+ * background scheduling never downgrades or strips a creator's `full_sweep` mode.
+ */
+export function creatorHasFullSweepModeSql(sql, workspaceId, cpAlias = 'cp') {
+  const wid = parsePositiveWorkspaceId(workspaceId) || 1;
+  const a = assertSafeTableAlias(cpAlias);
+  if (typeof sql === 'function' && typeof sql.unsafe === 'function') {
+    const userCol = sql.unsafe(`${a}.username`);
+    return sql`EXISTS (SELECT 1 FROM workspace_watchlist ww_fs WHERE ww_fs.workspace_id = ${wid} AND ww_fs.entity_type = 'creator' AND ww_fs.sweep_mode = 'full_sweep' AND LOWER(ww_fs.entity_key) = LOWER(${userCol}))`;
+  }
+  const s0 = `EXISTS (SELECT 1 FROM workspace_watchlist ww_fs WHERE ww_fs.workspace_id = `;
+  const s1 = ` AND ww_fs.entity_type = 'creator' AND ww_fs.sweep_mode = 'full_sweep' AND LOWER(ww_fs.entity_key) = LOWER(${a}.username))`;
+  return { __sqlFrag: true, strings: [s0, s1], raw: [s0, s1], args: [wid], toString: () => `${s0}${wid}${s1}` };
+}
+
+/**
  * Emits CTE fragment (`pin_anchors` + `pin_velocity_gate`, with trailing comma)
  * gating velocity/delta metrics for all `pin_id`s present in `pinIdsCteName`.
  * Delegates multi-surface workspace admission anchoring strictly to the canonical

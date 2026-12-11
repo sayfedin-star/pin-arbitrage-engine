@@ -173,12 +173,12 @@ export async function runPhase4A5GuardsTests() {
 
   const coApp = makeTestApp({ sql: coSql });
   try {
-    const coRes = await coApp.inject({ method: 'POST', url: '/api/creators', headers: ws2Headers, remoteAddress: '127.0.0.15', payload: { username: 'shared_api_creator' } });
+    const coRes = await coApp.inject({ method: 'POST', url: '/api/creators', headers: ws2Headers, remoteAddress: '127.0.0.15', payload: { username: 'shared_api_creator', add_to_watchlist: true } });
     assert.equal(coRes.statusCode, 200);
     assert.ok(watchlist.some((w) => w.workspace_id === 2 && w.entity_key === 'shared_api_creator'));
     assert.equal(watchlist.some((w) => w.workspace_id === 1 && w.entity_key === 'shared_api_creator'), false, 'WS2 POST /api/creators must never auto-enroll WS1');
 
-    const ws3CoRes = await coApp.inject({ method: 'POST', url: '/api/creators', headers: ws2Headers, remoteAddress: '127.0.0.15', payload: { username: 'ws3_private_creator' } });
+    const ws3CoRes = await coApp.inject({ method: 'POST', url: '/api/creators', headers: ws2Headers, remoteAddress: '127.0.0.15', payload: { username: 'ws3_private_creator', add_to_watchlist: true } });
     assert.equal(ws3CoRes.statusCode, 200);
     assert.equal(watchlist.some((w) => w.workspace_id === 1 && w.entity_key === 'ws3_private_creator'), false);
     assert.ok(watchlist.some((w) => w.workspace_id === 2 && w.entity_key === 'ws3_private_creator'));

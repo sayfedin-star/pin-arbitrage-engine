@@ -33,8 +33,10 @@ export async function fetchAndCacheDomainAge(sql, rawDomain, { forceRefresh = fa
       const [cached] = await sql`
         SELECT
           domain,
+          domain_created_at,
           domain_created_at AS registered_at,
           updated_at_whois,
+          domain_expires_at,
           domain_expires_at AS expires_at,
           lookup_source,
           COALESCE(NULLIF(lookup_status, 'pending'), NULLIF(age_status, 'unchecked'), lookup_status) AS lookup_status,
@@ -58,8 +60,14 @@ export async function fetchAndCacheDomainAge(sql, rawDomain, { forceRefresh = fa
         LIMIT 1;
       `;
       if (cached && (cached.lookup_status === 'resolved' || !forceRefresh)) {
+        const createdAt = cached.domain_created_at ?? cached.registered_at ?? null;
+        const expiresAt = cached.domain_expires_at ?? cached.expires_at ?? null;
         return {
           ...cached,
+          domain_created_at: createdAt,
+          registered_at: createdAt,
+          domain_expires_at: expiresAt,
+          expires_at: expiresAt,
           cached: true,
           age_days: cached.age_days != null ? Number(cached.age_days) : null,
           age_years: cached.age_years != null ? Number(cached.age_years) : null
@@ -77,8 +85,10 @@ export async function fetchAndCacheDomainAge(sql, rawDomain, { forceRefresh = fa
   if (fastPath) {
     return {
       domain: cleanDomain,
+      domain_created_at: null,
       registered_at: null,
       updated_at_whois: null,
+      domain_expires_at: null,
       expires_at: null,
       lookup_source: null,
       lookup_status: 'pending',
@@ -138,12 +148,24 @@ export async function fetchAndCacheDomainAge(sql, rawDomain, { forceRefresh = fa
         NOW()
       FROM eligible
       ON CONFLICT (domain) DO UPDATE SET
-        domain_created_at = CASE WHEN EXCLUDED.lookup_status = 'resolved' THEN EXCLUDED.domain_created_at ELSE domain_facts.domain_created_at END,
+        domain_created_at = COALESCE(
+          CASE WHEN EXCLUDED.lookup_status = 'resolved' THEN EXCLUDED.domain_created_at ELSE NULL END,
+          domain_facts.domain_created_at
+        ),
         updated_at_whois = COALESCE(EXCLUDED.updated_at_whois, domain_facts.updated_at_whois),
         domain_expires_at = COALESCE(EXCLUDED.domain_expires_at, domain_facts.domain_expires_at),
-        age_days = CASE WHEN EXCLUDED.lookup_status = 'resolved' THEN EXCLUDED.age_days ELSE domain_facts.age_days END,
-        age_years = CASE WHEN EXCLUDED.lookup_status = 'resolved' THEN EXCLUDED.age_years ELSE domain_facts.age_years END,
-        lookup_source = CASE WHEN EXCLUDED.lookup_status = 'resolved' THEN EXCLUDED.lookup_source ELSE domain_facts.lookup_source END,
+        age_days = COALESCE(
+          CASE WHEN EXCLUDED.lookup_status = 'resolved' THEN EXCLUDED.age_days ELSE NULL END,
+          domain_facts.age_days
+        ),
+        age_years = COALESCE(
+          CASE WHEN EXCLUDED.lookup_status = 'resolved' THEN EXCLUDED.age_years ELSE NULL END,
+          domain_facts.age_years
+        ),
+        lookup_source = COALESCE(
+          CASE WHEN EXCLUDED.lookup_status = 'resolved' THEN EXCLUDED.lookup_source ELSE NULL END,
+          domain_facts.lookup_source
+        ),
         lookup_status = CASE
           WHEN EXCLUDED.lookup_status = 'resolved' THEN 'resolved'
           WHEN domain_facts.lookup_status = 'resolved' OR domain_facts.age_status = 'resolved' THEN 'resolved'
@@ -158,8 +180,10 @@ export async function fetchAndCacheDomainAge(sql, rawDomain, { forceRefresh = fa
         updated_at = NOW()
       RETURNING
         domain,
+        domain_created_at,
         domain_created_at AS registered_at,
         updated_at_whois,
+        domain_expires_at,
         domain_expires_at AS expires_at,
         lookup_source,
         lookup_status,
@@ -176,17 +200,26 @@ export async function fetchAndCacheDomainAge(sql, rawDomain, { forceRefresh = fa
     `;
 
     if (saved) {
+      const createdAt = saved.domain_created_at ?? saved.registered_at ?? null;
+      const expiresAt = saved.domain_expires_at ?? saved.expires_at ?? null;
       return {
         ...saved,
+        domain_created_at: createdAt,
+        registered_at: createdAt,
+        domain_expires_at: expiresAt,
+        expires_at: expiresAt,
         age_days: saved.age_days != null ? Number(saved.age_days) : null,
         age_years: saved.age_years != null ? Number(saved.age_years) : null
       };
     }
 
+    const createdIso = isValidCreated ? parsedCreated.toISOString() : null;
     return {
       domain: cleanDomain,
-      registered_at: isValidCreated ? parsedCreated.toISOString() : null,
+      domain_created_at: createdIso,
+      registered_at: createdIso,
       updated_at_whois: parsedUpdated,
+      domain_expires_at: parsedExpires,
       expires_at: parsedExpires,
       age_days: ageDays,
       age_years: ageYears,

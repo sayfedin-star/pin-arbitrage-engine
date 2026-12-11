@@ -28,6 +28,7 @@ import {
   queryWinnersAndDomains,
   queryKPIs
 } from './pulse-queries.mjs';
+import { parseStrictPulseWindow } from './pulse-queries-kpis.mjs';
 import { mergeAndScorePulsePins } from './pulse-pin-merger.mjs';
 import {
   buildBreakoutAndSurgeFeeds,
@@ -41,9 +42,8 @@ import {
  */
 export async function getGlobal24hPulseService(sql, env, options = {}) {
   const folderId = options.folderId || options.folder_id || 'all';
-  const rawWindow = String(options.window || '24h').toLowerCase();
-  const windowParam = ['24h', '5d', '7d', '10d', '15d', '30d'].includes(rawWindow) ? rawWindow : '24h';
-  const forceRefresh = Boolean(options.forceRefresh || options.force_refresh);
+  const { window: windowParam } = parseStrictPulseWindow(options.window ?? options.timeframe);
+  const forceRefresh = Boolean(options.forceRefresh || options.force_refresh || options.refresh);
   const parsedMinAudience = Number(options.minAudience ?? options.min_audience ?? 0);
   const minAudience = Number.isFinite(parsedMinAudience) && parsedMinAudience > 0 ? parsedMinAudience : 0;
   const bypassCache = Boolean(options.bypassCache || options.skipCache);
@@ -81,13 +81,13 @@ export async function getGlobal24hPulseService(sql, env, options = {}) {
       creatorViralRows,
       matviewKpis
     ] = await Promise.all([
-      poolSem.run(() => queryActiveSerp(sql, folderIdNum, wid)),
-      poolSem.run(() => queryCampaignTrackedPins(sql, folderIdNum, wid).catch((err) => {
+      poolSem.run(() => queryActiveSerp(sql, folderIdNum, wid, windowParam)),
+      poolSem.run(() => queryCampaignTrackedPins(sql, folderIdNum, wid, windowParam).catch((err) => {
         console.warn('[Pulse.queryCampaignTrackedPins] Query degraded:', err?.message || err);
         degraded = true;
         return [];
       })),
-      poolSem.run(() => queryVaultAndVacuum(sql, folderIdNum, env, wid)),
+      poolSem.run(() => queryVaultAndVacuum(sql, folderIdNum, env, wid, windowParam)),
       poolSem.run(() => queryBreakoutCreators(sql, folderIdNum, wid)),
       poolSem.run(() => queryWinnersAndDomains(sql, wid, folderIdNum, windowParam)),
       poolSem.run(() => queryViralCreatorPins(sql, folderIdNum, wid, windowParam).catch(() => {

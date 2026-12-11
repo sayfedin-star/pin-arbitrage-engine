@@ -25,6 +25,7 @@ export const CREATOR_DETAIL_200_SCHEMA = {
   properties: {
     success: { type: 'boolean' },
     has_full_sweep: { type: 'boolean' },
+    is_paused: NULLABLE_BOOL,
     watchlist_mode: NULLABLE_STR,
     top_urls_count: NULLABLE_INT,
     profile: {

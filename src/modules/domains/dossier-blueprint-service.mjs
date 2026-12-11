@@ -66,8 +66,8 @@ export async function getDomainDeepDossier(sql, rawDomain, { folderId = null, ke
   };
   const organicAdStub = {
     domain: 'uploaded by user',
-    current_ad_network: 'unmonetized',
-    ad_network: 'unmonetized',
+    current_ad_network: 'organic_unlinked',
+    ad_network: 'organic_unlinked',
     ad_network_history: [],
     ads_txt_status: 'organic_unlinked'
   };
@@ -77,8 +77,8 @@ export async function getDomainDeepDossier(sql, rawDomain, { folderId = null, ke
     : (fastPath
         ? fetchDomainRollupFastPath(sql, cleanDomain)
         : Promise.all([
-            fetchAndCacheDomainAge(sql, cleanDomain, { fastPath: false }),
-            fetchAndCacheDomainAdNetwork(sql, cleanDomain, { fastPath: false }).catch((err) => {
+            fetchAndCacheDomainAge(sql, cleanDomain, { fastPath: false, workspaceId: wid }),
+            fetchAndCacheDomainAdNetwork(sql, cleanDomain, { fastPath: false, workspaceId: wid }).catch((err) => {
               console.warn(`[getDomainDeepDossier] Ad-network lookup failed for ${cleanDomain}:`, err?.message || err);
               return null;
             })

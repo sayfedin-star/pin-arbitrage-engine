@@ -17,9 +17,10 @@ import {
   normalizePinterestUsername
 } from '../domain/normalizers.mjs';
 import { DEFAULT_WORKSPACE_ID } from '../modules/workspaces/context.mjs';
-import { jsonResponse, clampLimit, buildCanonicalCacheKey, getCachedOrFetch, redactSecrets } from '../http/security-and-response.mjs';
+import { jsonResponse, clampLimit, buildCanonicalCacheKey, redactSecrets } from '../http/security-and-response.mjs';
 import {
   checkCreatorOwnership,
+  getCreatorCachedOrFetch,
   invalidateCreatorsCache,
   resolveCreatorTarget,
   resolveExplicitStrictId,
@@ -73,7 +74,8 @@ export async function creatorsCrudRoutesPlugin(app) {
 
     try {
       const canForceRefresh = Boolean(request.authMode === 'api_key' || request.authMode === 'session' || request.authMode === 'dev_bypass');
-      const data = await getCachedOrFetch(cacheKey, async () => {
+      const bypass = searchParams.get('bypass_cache') === '1' || searchParams.get('refresh') === 'true' || searchParams.has('_t');
+      const data = await getCreatorCachedOrFetch(cacheKey, async () => {
         const [overview, competitors] = await Promise.all([
           getCompetitorsOverview(sql, { workspaceId: numericWid, folderId: folderIdNum }),
           listCompetitors(sql, { search, limit, offset, workspaceId: numericWid, folderId: folderIdNum })
@@ -84,8 +86,10 @@ export async function creatorsCrudRoutesPlugin(app) {
           workspace_id: numericWid,
           workspace_scoped: true
         };
-      }, 8000, 30000, {
-        forceRefresh: canForceRefresh && (searchParams.get('refresh') === 'true' || searchParams.has('_t'))
+      }, {
+        ttlMs: 8000,
+        staleMs: 30000,
+        forceRefresh: canForceRefresh && bypass
       });
 
       return jsonResponse({ success: true, ...data }, 200, 0);
@@ -125,6 +129,13 @@ export async function creatorsCrudRoutesPlugin(app) {
         return jsonResponse({ success: false, error: 'BAD_REQUEST', message: 'add_to_watchlist must be a boolean.' }, 400);
       }
       addToWatchlist = body.add_to_watchlist;
+    }
+    if (validatedFolderId === null && addToWatchlist !== true) {
+      return jsonResponse({
+        success: false,
+        error: 'BAD_REQUEST',
+        message: 'Tracking a creator requires a valid campaign (folder_id) or explicit watchlist enrollment (add_to_watchlist: true).'
+      }, 400);
     }
     const [existing] = await sql`
       SELECT id, username, display_name, avatar_url, website_url
@@ -181,7 +192,7 @@ export async function creatorsCrudRoutesPlugin(app) {
     return jsonResponse({ success: true, competitor: row });
   });
 
-  // 6. DELETE /api/creators
+  // 6. DELETE /api/creators (supports optional campaign-scoped folder_id unlink)
   app.delete('/api/creators', async (request) => {
     const { sql, workspaceId, searchParams } = request.paeApi;
     const body = await request.json().catch(() => ({}));
@@ -189,18 +200,24 @@ export async function creatorsCrudRoutesPlugin(app) {
     if (!resolved.ok) return jsonResponse(resolved.payload, resolved.status);
     if (resolved.target === '') return jsonResponse({ error: 'id or username is required to delete competitor' }, 400);
     const numericWid = Number(workspaceId) || DEFAULT_WORKSPACE_ID;
+    const folderCheck = await validateOptionalFolderParam(sql, body, searchParams, ['folder_id', 'folderId'], numericWid);
+    if (!folderCheck.ok) return jsonResponse(folderCheck.payload, folderCheck.status);
     const own = await checkCreatorOwnership(sql, resolved, numericWid);
     if (!own.ok) return jsonResponse(own.payload, own.status);
     const canonicalId = own.owned?.id || resolved.competitorId || null;
     const canonicalUser = normalizePinterestUsername(own.owned?.username || resolved.username) || '';
     try {
       const deleteArg = canonicalId !== null ? canonicalId : canonicalUser;
-      const res = await deleteCompetitor(sql, deleteArg, { workspaceId: numericWid });
+      const res = await deleteCompetitor(sql, deleteArg, {
+        workspaceId: numericWid,
+        ...(folderCheck.folderId !== null ? { folderId: folderCheck.folderId } : {})
+      });
       await invalidateCreatorsCache(numericWid);
       return jsonResponse({
         success: true,
         ...(canonicalId !== null ? { deleted_id: canonicalId } : {}),
         ...(canonicalUser && (canonicalId === null || resolved.username) ? { deleted_username: canonicalUser } : {}),
+        ...(folderCheck.folderId !== null ? { unlinked_folder_id: folderCheck.folderId } : {}),
         purged: Boolean(res?.purged),
         unlinked_only: Boolean(res?.unlinked_only)
       });

@@ -7,7 +7,9 @@
  */
 
 import { toSafePrimitiveString } from '../../domain/normalizers.mjs';
+import { toCanonicalKeywordSlug } from '../../domain/keyword-slug.mjs';
 import { isAggregatedClusterPin } from '../../domain/pin-intelligence.mjs';
+import { PINTEREST_INTERNAL_HOST_RE } from '../domains/domain-constants.mjs';
 import {
   decodeWireTextOnce,
   isWireDecoded,
@@ -18,8 +20,36 @@ import {
   fastParseIsoDateMs,
   getCanonicalCreativeKey,
   isPlaceholderColor,
+  safeNullableNum,
   sortByRankAsc
 } from './pulse-normalizers.mjs';
+
+const PLACEHOLDER_PULSE_DOMAINS = new Set([
+  'uploaded by user',
+  'uploaded-by-user',
+  'uploaded by pinner',
+  'organic',
+  'none',
+  'null',
+  'undefined',
+  'unknown',
+  'n/a',
+  'localhost'
+]);
+
+function resolveSummaryExternalDomain(rawVal) {
+  const clean = toSafePrimitiveString(rawVal)
+    .trim()
+    .toLowerCase()
+    .replace(/^https?:\/\//i, '')
+    .split(/[/?#:]/)[0]
+    .replace(/\.+$/, '')
+    .replace(/^www\./i, '');
+  if (!clean || PLACEHOLDER_PULSE_DOMAINS.has(clean) || PINTEREST_INTERNAL_HOST_RE.test(clean)) {
+    return '';
+  }
+  return clean;
+}
 
 const posRank = (v) => {
   if (v == null || v === '') return null;
@@ -49,22 +79,23 @@ export function formatPinSummary(p) {
     }
   }
   const annStrings = allAnnStrings.length > 4 ? allAnnStrings.slice(0, 4) : allAnnStrings;
-  const effectiveSaves24h = (p.daily_save_velocity > p.delta_saves_24h) ? p.daily_save_velocity : p.delta_saves_24h;
-  const effectiveRepins24h = (p.delta_repins_24h > 0) ? p.delta_repins_24h : 0;
-  const effective24hGain = Number.isFinite(p.effective_24h_gain)
-    ? p.effective_24h_gain
-    : (effectiveSaves24h > effectiveRepins24h ? effectiveSaves24h : effectiveRepins24h);
+  const rawDailyVel = safeNullableNum(p.daily_save_velocity);
+  const rawDeltaSaves = safeNullableNum(p.delta_saves_24h);
+  const rawDeltaRepins = safeNullableNum(p.delta_repins_24h);
+  const effectiveSaves24h = (rawDailyVel !== null && rawDeltaSaves !== null)
+    ? Math.max(rawDailyVel, rawDeltaSaves)
+    : (rawDailyVel !== null ? rawDailyVel : rawDeltaSaves);
+  const effective24hGain = p.effective_24h_gain !== undefined
+    ? safeNullableNum(p.effective_24h_gain)
+    : effectiveSaves24h;
 
   const sanitizedDest = already ? toSafePrimitiveString(p.destination_url) : (sanitizeDestinationUrl(toSafePrimitiveString(p.destination_url)) || '');
-  const domLower = toSafePrimitiveString(p.domain).trim().toLowerCase();
+  const resolvedExternalDom = resolveSummaryExternalDomain(p.clean_domain) || resolveSummaryExternalDomain(p.domain) || resolveSummaryExternalDomain(sanitizedDest);
   const isDomainless = Boolean(
-    !domLower ||
-    domLower === 'uploaded by user' ||
-    domLower === 'uploaded-by-user' ||
-    domLower === 'organic' ||
-    domLower.includes('pinterest.') ||
-    !sanitizedDest
+    !resolvedExternalDom ||
+    (p.is_linkless === true && !sanitizedDest)
   );
+  const resolvedCleanDomain = isDomainless ? 'uploaded by user' : resolvedExternalDom;
 
   const sortedKws = (Array.isArray(p.keywords) && p.keywords.length > 1)
     ? [...p.keywords].sort(sortByRankAsc)
@@ -75,15 +106,16 @@ export function formatPinSummary(p) {
   const kwIdNum = (rawKwId !== null && rawKwId !== undefined && rawKwId !== '') ? Number(rawKwId) : null;
   const kwId = (kwIdNum !== null && Number.isFinite(kwIdNum) && kwIdNum > 0) ? Math.round(kwIdNum) : null;
   const rawKwSlug = toSafePrimitiveString(primaryKw?.keyword_slug || p.keyword_slug || '').trim();
-  const kwSlug = (kwId !== null && kwId > 0) ? rawKwSlug : '';
+  const kwSlug = (kwId !== null && kwId > 0) ? toCanonicalKeywordSlug(rawKwSlug || kwText) : '';
   const isVaultSurge = Boolean(p.is_vault_surge || (p.sources && p.sources.includes('vault_surge')));
   const hasActiveSerp = Boolean(p.sources && p.sources.includes('active_serp'));
   const isDisplaced = Boolean((isVaultSurge && !hasActiveSerp) || (p.sources && p.sources.includes('displaced')) || (p.is_displaced && !hasActiveSerp));
   const authRank = !isDisplaced ? (posRank(primaryKw?.rank_position) ?? posRank(p.rank_position)) : null;
   const guestRank = !isDisplaced ? (posRank(primaryKw?.guest_rank_position) ?? posRank(p.guest_rank_position)) : null;
   const lastKnownRank = posRank(primaryKw?.last_known_rank) ?? posRank(p.last_known_rank) ?? (isDisplaced ? posRank(p.best_rank) : null);
-  const dailyVel = p.daily_save_velocity > 0 ? p.daily_save_velocity : effectiveSaves24h;
-  const winGain = p.window_saves_gain ?? dailyVel;
+  const dailyVel = (rawDailyVel !== null && rawDailyVel > 0) ? rawDailyVel : effectiveSaves24h;
+  const winGain = p.window_saves_gain !== undefined ? safeNullableNum(p.window_saves_gain) : dailyVel;
+  const isDay1 = Boolean(p.is_day1 || (dailyVel === null && winGain === null && effective24hGain === null));
   const overlapCount = p.overlap_count ?? sortedKws.length;
   const rankClimb = (p.rank_delta != null && Number.isFinite(Number(p.rank_delta)))
     ? Math.round(Number(p.rank_delta))
@@ -148,7 +180,7 @@ export function formatPinSummary(p) {
         const kText = decodeWireTextOnce(k.keyword_text || '', already || isWireDecoded(k));
         const kIdNum = (k.keyword_id !== null && k.keyword_id !== undefined && k.keyword_id !== '') ? Number(k.keyword_id) : null;
         const kId = (kIdNum !== null && Number.isFinite(kIdNum) && kIdNum > 0) ? Math.round(kIdNum) : null;
-        const kSlug = (kId !== null && kId > 0) ? toSafePrimitiveString(k.keyword_slug || '').trim() : '';
+        const kSlug = (kId !== null && kId > 0) ? toCanonicalKeywordSlug(toSafePrimitiveString(k.keyword_slug || '').trim() || kText) : '';
         const kAuth = posRank(k.rank_position);
         const kGuest = posRank(k.guest_rank_position);
         return {
@@ -160,7 +192,8 @@ export function formatPinSummary(p) {
         };
       })
     } : {}),
-    ...(p.domain ? { domain: p.domain } : {}),
+    domain: resolvedCleanDomain,
+    clean_domain: resolvedCleanDomain,
     ...(cleanDest ? { destination_url: cleanDest } : {}),
     image_url: already ? toSafePrimitiveString(p.image_url) : (sanitizeHttpUrl(toSafePrimitiveString(p.image_url), { allowRelative: false }) || ''),
     ...(p.creator_username ? { creator_username: p.creator_username } : {}),
@@ -172,12 +205,13 @@ export function formatPinSummary(p) {
     ...(p.url_leverage_ratio && p.url_leverage_ratio !== 1 ? { url_leverage_ratio: p.url_leverage_ratio } : {}),
     daily_save_velocity: dailyVel,
     ...(winGain !== dailyVel ? { window_saves_gain: winGain } : {}),
-    ...(p.delta_saves_24h > 0 && p.delta_saves_24h !== dailyVel ? { delta_saves_24h: p.delta_saves_24h } : {}),
-    ...(p.delta_repins_24h > 0 ? { delta_repins_24h: p.delta_repins_24h } : {}),
+    ...(rawDeltaSaves !== null && rawDeltaSaves > 0 && rawDeltaSaves !== dailyVel ? { delta_saves_24h: rawDeltaSaves } : {}),
+    ...(rawDeltaRepins !== null && rawDeltaRepins > 0 ? { delta_repins_24h: rawDeltaRepins } : {}),
+    ...(isDay1 ? { is_day1: true } : {}),
     ...(isAggregatedClusterPin({
-      daily_save_velocity: dailyVel,
-      delta_repins_24h: p.delta_repins_24h,
-      save_count: p.save_count,
+      daily_save_velocity: dailyVel ?? 0,
+      delta_repins_24h: rawDeltaRepins ?? 0,
+      save_count: p.save_count ?? 0,
       repin_count: p.repin_count
     }) ? { is_aggregated_cluster: true } : {}),
     ...(effective24hGain !== dailyVel ? { effective_24h_gain: effective24hGain } : {}),
@@ -212,27 +246,35 @@ export function buildBreakoutAndSurgeFeeds({ allActivePins, paPinsList }) {
   const breakoutPinsTop250 = [];
 
   const hydratedPins = [];
+  const day1ActivePins = [];
   const freshRocketCandidates = [];
   const seenFreshRocketKeys = new Set();
   const vaultSurgeCandidates = [];
   let domainlessViralTotalCount = 0;
   let vaultSurgeTotalCount = 0;
 
-  const pinHasPositiveGain = (p) => Boolean(
+  const pinHasPositiveSaveGain = (p) => Boolean(
     p && (
-      (p.effective_24h_gain || 0) > 0 ||
-      (p.daily_save_velocity || 0) > 0 ||
-      (p.delta_repins_24h || 0) > 0 ||
-      (p.window_saves_gain || 0) > 0
+      (p.effective_24h_gain != null && p.effective_24h_gain > 0) ||
+      (p.daily_save_velocity != null && p.daily_save_velocity > 0) ||
+      (p.window_saves_gain != null && p.window_saves_gain > 0)
     )
   );
 
   for (let i = 0; i < allActivePins.length; i++) {
     const p = allActivePins[i];
     if (p.is_repin === true) continue;
-    const hasGain = pinHasPositiveGain(p);
+    const hasGain = pinHasPositiveSaveGain(p);
     if (p.is_hydrated_int === 1 && hasGain && hydratedPins.length < 500) {
       hydratedPins.push(p);
+    } else if (
+      p.is_hydrated_int === 1 &&
+      p.is_day1 === true &&
+      p.sources &&
+      (p.sources.includes('active_serp') || p.sources.includes('campaign_tracked')) &&
+      day1ActivePins.length < 250
+    ) {
+      day1ActivePins.push(p);
     }
     if (freshRocketCandidates.length < 100 && p.is_fresh_14d && hasGain) {
       const cKey = getCanonicalCreativeKey(p);
@@ -241,7 +283,7 @@ export function buildBreakoutAndSurgeFeeds({ allActivePins, paPinsList }) {
         freshRocketCandidates.push(p);
       }
     }
-    if (p.is_domainless_viral && (hasGain || p.save_count >= 100)) {
+    if (p.is_domainless_viral && (hasGain || (p.save_count || 0) >= 100)) {
       domainlessViralTotalCount++;
     }
     if (p.sources && p.sources.includes('vault_surge') && hasGain) {
@@ -264,13 +306,22 @@ export function buildBreakoutAndSurgeFeeds({ allActivePins, paPinsList }) {
   for (let i = 0; i < paPinsList.length; i++) {
     if (breakoutPinsTop250.length >= 250) break;
     const p = paPinsList[i];
-    if (p.is_repin === true || p.is_hydrated_int !== 1 || !pinHasPositiveGain(p)) continue;
+    if (p.is_repin === true || p.is_hydrated_int !== 1 || !pinHasPositiveSaveGain(p)) continue;
     const cKey = getCanonicalCreativeKey(p);
     if (!seenBreakoutIds.has(p.pin_id) && (!cKey || !seenCreativeKeys.has(cKey))) {
       seenBreakoutIds.add(p.pin_id);
       if (cKey) seenCreativeKeys.add(cKey);
       breakoutPinsTop250.push(formatPinSummary(p));
     }
+  }
+  for (let i = 0; i < day1ActivePins.length; i++) {
+    if (breakoutPinsTop250.length >= 250) break;
+    const p = day1ActivePins[i];
+    const cKey = getCanonicalCreativeKey(p);
+    if (seenBreakoutIds.has(p.pin_id) || (cKey && seenCreativeKeys.has(cKey))) continue;
+    seenBreakoutIds.add(p.pin_id);
+    if (cKey) seenCreativeKeys.add(cKey);
+    breakoutPinsTop250.push(formatPinSummary(p));
   }
 
   const freshRocketPinsTop100 = freshRocketCandidates.slice(0, 100).map(formatPinSummary);
