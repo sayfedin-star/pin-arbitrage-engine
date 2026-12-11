@@ -20,25 +20,68 @@ function resolveRowFreshness(row, { refreshDays = 7, unmappedRetryDays = 30 } = 
   return fresh ? 'fresh' : 'due';
 }
 
-function slimHierarchyNode(node, depthLimit = 4) {
-  if (!node || typeof node !== 'object') return null;
-  const depth = Number(node.depth || 0);
-  const rawChildren = Array.isArray(node.children) && depth < depthLimit ? node.children : [];
-  const children = rawChildren.slice(0, 20).map((c) => slimHierarchyNode(c, depthLimit)).filter(Boolean);
+function toSlimHierarchyNode(node) {
   return {
     path: node.path,
     name: node.name,
-    depth,
+    depth: Number(node.depth || 0),
     term_count: Number(node.annotation_count || 0),
-    mapped_count: Number(node.mapped_count || 0),
     coverage_pct: Number(node.coverage_pct || 0),
     pin_count: Number(node.pin_count || 0),
     share_pct: Number(node.share_pct || 0),
-    ...(node.velocity_sum != null ? { velocity_sum: node.velocity_sum } : {}),
-    ...(Number(node.max_search_volume || 0) > 0 ? { max_search_volume: Number(node.max_search_volume) } : {}),
-    ...(children.length ? { children } : {}),
-    ...(node.folded_micro_leaf_count ? { folded_micro_leaf_count: node.folded_micro_leaf_count } : {})
+    ...(node.velocity_sum != null ? { velocity_sum: node.velocity_sum } : {})
   };
+}
+
+function buildBoundedHierarchyRoots(rawRoots, {
+  maxRoots = 40,
+  maxDepth = 3,
+  childCaps = [10, 6, 4],
+  maxTotalNodes = 120
+} = {}) {
+  const roots = [];
+  const sourceRoots = (Array.isArray(rawRoots) ? rawRoots : []).filter((n) => n && typeof n === 'object');
+  let emitted = 0;
+  let currentLevel = [];
+  for (const r of sourceRoots.slice(0, Math.min(maxRoots, maxTotalNodes))) {
+    const out = toSlimHierarchyNode(r);
+    roots.push(out);
+    currentLevel.push({ raw: r, out });
+    emitted += 1;
+  }
+  for (let lvl = 0; lvl < maxDepth && currentLevel.length > 0 && emitted < maxTotalNodes; lvl++) {
+    const capPerParent = childCaps[lvl] ?? 5;
+    const candidates = [];
+    for (let pIdx = 0; pIdx < currentLevel.length; pIdx++) {
+      const parent = currentLevel[pIdx];
+      const kids = Array.isArray(parent.raw.children) ? parent.raw.children.slice(0, capPerParent) : [];
+      for (let cIdx = 0; cIdx < kids.length; cIdx++) {
+        const childRaw = kids[cIdx];
+        if (childRaw && typeof childRaw === 'object') {
+          candidates.push({ parentOut: parent.out, childRaw, pIdx, cIdx });
+        }
+      }
+    }
+    candidates.sort((a, b) =>
+      ((b.childRaw.velocity_sum ?? -1) - (a.childRaw.velocity_sum ?? -1)) ||
+      (Number(b.childRaw.pin_count || 0) - Number(a.childRaw.pin_count || 0)) ||
+      (Number(b.childRaw.annotation_count || 0) - Number(a.childRaw.annotation_count || 0)) ||
+      (a.pIdx - b.pIdx) ||
+      (a.cIdx - b.cIdx)
+    );
+    const selected = candidates.slice(0, Math.max(0, maxTotalNodes - emitted));
+    selected.sort((a, b) => (a.pIdx - b.pIdx) || (a.cIdx - b.cIdx));
+    const nextLevel = [];
+    for (const item of selected) {
+      const childOut = toSlimHierarchyNode(item.childRaw);
+      if (!item.parentOut.children) item.parentOut.children = [];
+      item.parentOut.children.push(childOut);
+      nextLevel.push({ raw: item.childRaw, out: childOut });
+      emitted += 1;
+    }
+    currentLevel = nextLevel;
+  }
+  return roots;
 }
 
 function buildCategoryCapsules({ taxonomyHierarchy, unmappedRows, pinMetricsByKey, totalScopedPins }) {
@@ -49,8 +92,6 @@ function buildCategoryCapsules({ taxonomyHierarchy, unmappedRows, pinMetricsByKe
       name: root.name,
       kind: 'branch',
       term_count: Number(root.annotation_count || 0),
-      mapped_count: Number(root.mapped_count || 0),
-      coverage_pct: Number(root.coverage_pct || 0),
       pin_count: Number(root.pin_count || 0),
       share_pct: Number(root.share_pct || 0),
       ...(root.velocity_sum != null ? { velocity_sum: root.velocity_sum } : {})
@@ -63,8 +104,6 @@ function buildCategoryCapsules({ taxonomyHierarchy, unmappedRows, pinMetricsByKe
       name: 'Standalone',
       kind: 'standalone',
       term_count: Number(st.annotation_count || 0),
-      mapped_count: Number(st.mapped_count || st.annotation_count || 0),
-      coverage_pct: 100,
       pin_count: Number(st.pin_count || 0),
       share_pct: Number(st.share_pct || 0),
       ...(st.velocity_sum != null ? { velocity_sum: st.velocity_sum } : {})
@@ -95,8 +134,6 @@ function buildCategoryCapsules({ taxonomyHierarchy, unmappedRows, pinMetricsByKe
       name: 'Unmapped & Emerging',
       kind: 'unmapped',
       term_count: unmappedRows.length,
-      mapped_count: 0,
-      coverage_pct: 0,
       pin_count: pinCount,
       share_pct: sharePct,
       ...(velN > 0 ? { velocity_sum: Math.round(velSum * 10) / 10 } : {})
@@ -141,7 +178,7 @@ export function buildMasterDetailTaxonomyStudioPayload({
   const category_capsules = buildCategoryCapsules({ taxonomyHierarchy, unmappedRows, pinMetricsByKey, totalScopedPins: safeTotalPins });
 
   const hierarchy_tree = {
-    roots: (Array.isArray(taxonomyHierarchy?.roots) ? taxonomyHierarchy.roots : []).map((n) => slimHierarchyNode(n, 4)).filter(Boolean),
+    roots: buildBoundedHierarchyRoots(taxonomyHierarchy?.roots),
     standalone: taxonomyHierarchy?.standalone ? {
       key: STANDALONE_TREE_KEY,
       label: 'Standalone Interests',
@@ -152,10 +189,10 @@ export function buildMasterDetailTaxonomyStudioPayload({
     } : null
   };
 
-  // Tab 2: Top Interests leaderboard (top 60, lean wire projection)
+  // Tab 2: Top Interests leaderboard (top 40, lean wire projection)
   const top_interests = [...allRows]
     .sort((a, b) => cmpVel(a, b) || (Number(b.pin_count || 0) - Number(a.pin_count || 0)) || ((b.search_volume ?? -1) - (a.search_volume ?? -1)))
-    .slice(0, 60)
+    .slice(0, 40)
     .map((r) => {
       const pc = Number(r.pin_count || 0);
       const branch = resolveRowTaxonomyBranch(r);
@@ -170,7 +207,6 @@ export function buildMasterDetailTaxonomyStudioPayload({
         ...(r.daily_save_velocity != null ? { daily_save_velocity: r.daily_save_velocity } : {}),
         ...(branch ? { branch } : {}),
         ...(r.is_standalone ? { is_standalone: true } : {}),
-        taxonomy_status: r.taxonomy_status || 'pending',
         freshness: resolveRowFreshness(r, { refreshDays, unmappedRetryDays }),
         ...(r.is_tracked_keyword || r.is_tracked ? { is_tracked: true } : {})
       };
@@ -196,17 +232,15 @@ export function buildMasterDetailTaxonomyStudioPayload({
       ...optionalTrackTerm(r),
       search_volume: Math.round(vol),
       pin_count: pc,
-      ...(r.daily_save_velocity != null ? { daily_save_velocity: r.daily_save_velocity } : {}),
       opportunity_score: Math.min(99, Math.max(1, score)),
       gap_reason,
       ...(branch ? { branch } : {}),
-      ...(r.is_standalone ? { is_standalone: true } : {}),
-      ...(tracked ? { is_tracked: true } : {})
+      ...(r.is_standalone ? { is_standalone: true } : {})
     });
   }
   const arbitrage_gaps = Array.from(gapPool.values())
     .sort((a, b) => (b.opportunity_score - a.opportunity_score) || (b.search_volume - a.search_volume) || (a.pin_count - b.pin_count))
-    .slice(0, 50);
+    .slice(0, 40);
 
   // Tab 4: Cross-Surface Matrix (comparing interest presence across all 5 underlying surfaces)
   const crossRows = allRows
@@ -218,11 +252,11 @@ export function buildMasterDetailTaxonomyStudioPayload({
         label: r.label,
         ...optionalTrackTerm(r),
         surfaces: {
-          organic_serp: sb.organic_serp,
-          newborn: sb.newborn,
-          related: sb.related,
-          creators: sb.creators,
-          promoted_ads: sb.promoted_ads
+          ...(sb.organic_serp > 0 ? { organic_serp: sb.organic_serp } : {}),
+          ...(sb.newborn > 0 ? { newborn: sb.newborn } : {}),
+          ...(sb.related > 0 ? { related: sb.related } : {}),
+          ...(sb.creators > 0 ? { creators: sb.creators } : {}),
+          ...(sb.promoted_ads > 0 ? { promoted_ads: sb.promoted_ads } : {})
         },
         surface_count: sb.surface_count,
         pin_count: Number(r.pin_count || 0),
@@ -233,9 +267,9 @@ export function buildMasterDetailTaxonomyStudioPayload({
     })
     .filter((r) => r.pin_count > 0)
     .sort((a, b) => (b.surface_count - a.surface_count) || cmpVel(a, b) || (b.pin_count - a.pin_count))
-    .slice(0, 50);
+    .slice(0, 35);
 
-  const slimPairs = (Array.isArray(pairs) ? pairs : []).slice(0, 24).map((p) => ({
+  const slimPairs = (Array.isArray(pairs) ? pairs : []).slice(0, 20).map((p) => ({
     key: p.key,
     label: p.label,
     slugs: p.slugs,
@@ -246,7 +280,7 @@ export function buildMasterDetailTaxonomyStudioPayload({
   // Tab 5: Unmapped & Emerging (explicitly separating 0-Annotation Pins from unmapped/pending terms)
   const unmapped_terms = [...unmappedRows]
     .sort((a, b) => cmpVel(a, b) || (Number(b.pin_count || 0) - Number(a.pin_count || 0)))
-    .slice(0, 60)
+    .slice(0, 40)
     .map((r) => ({
       slug: r.slug,
       label: r.label,

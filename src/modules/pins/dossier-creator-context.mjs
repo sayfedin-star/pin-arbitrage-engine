@@ -6,6 +6,7 @@
  */
 
 import { toNullableNumber as toNullableNum, toNullableInt } from '../../lib/validators.mjs';
+import { sanitizeStoredCeilingDelta } from '../../core/pinterest/pin-metrics.mjs';
 import { decodeHtmlEntities, normalizePinterestUsername } from '../../domain/normalizers.mjs';
 import { normalizeCleanDomain } from '../../domain/pin-intelligence.mjs';
 import { decodeWireTextOnce, isWireDecoded } from '../../domain/wire-sanitizer.mjs';
@@ -142,6 +143,11 @@ export function buildCreatorSummaryPayload({
     ? 'not_watched'
     : (rawWlStatus === 'full_sweep' ? 'full_sweep' : 'metrics_only');
 
+  const totalAudience = toNullableNum(creatorProfile.monthly_reach);
+  const impressions = toNullableNum(creatorProfile.profile_views);
+  const rawDeltaReach = toNullableNum(creatorProfile.delta_reach_24h);
+  const rawDeltaViews = toNullableNum(creatorProfile.delta_views_24h);
+
   return {
     competitor_id: Number(creatorProfile.id),
     username: safeUsername,
@@ -157,16 +163,16 @@ export function buildCreatorSummaryPayload({
     is_watchlisted: isWatchlisted,
     is_paused: Boolean(creatorProfile.is_paused),
     is_creator_tracked_pin: Boolean(creatorProfile.is_creator_tracked_pin),
-    total_audience: toNullableNum(creatorProfile.monthly_reach),
-    impressions: toNullableNum(creatorProfile.profile_views),
+    total_audience: totalAudience,
+    impressions,
     follower_count: toNullableInt(creatorProfile.follower_count),
     following_count: toNullableInt(creatorProfile.following_count),
     total_pins: toNullableInt(creatorProfile.total_pins),
     total_boards: toNullableInt(creatorProfile.total_boards),
     workspace_held_pins: toNullableInt(creatorProfile.workspace_held_pins),
     workspace_tracked_pins: toNullableInt(creatorProfile.workspace_tracked_pins),
-    delta_reach_24h: toNullableNum(creatorProfile.delta_reach_24h),
-    delta_views_24h: toNullableNum(creatorProfile.delta_views_24h),
+    delta_reach_24h: rawDeltaReach !== null ? sanitizeStoredCeilingDelta(totalAudience, rawDeltaReach) : null,
+    delta_views_24h: rawDeltaViews !== null ? sanitizeStoredCeilingDelta(impressions, rawDeltaViews) : null,
     delta_followers_24h: toNullableInt(creatorProfile.delta_followers_24h),
     delta_pins_24h: toNullableInt(creatorProfile.delta_pins_24h),
     delta_boards_24h: toNullableInt(creatorProfile.delta_boards_24h),

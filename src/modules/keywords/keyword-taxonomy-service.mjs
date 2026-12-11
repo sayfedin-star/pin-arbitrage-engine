@@ -27,7 +27,7 @@ import { assertKeywordInWorkspace } from './displaced-and-tombstones.mjs';
 import { getLeanInterestTaxonomyCacheEntries, isInterestTaxonomyFresh, isPgProgrammingError } from './trends-cache.mjs';
 import { CANONICAL_TAXONOMY_SURFACES, normalizeTaxonomySurfaceParam, round1, buildTaxonomyEntrySummary } from './campaign-taxonomy-sql.mjs';
 import {
-  round1OrNull, cmpVel, normalizeTreeParam, formatTaxFields, toLeanExplorerRow, sliceCampaignExplorerRows,
+  round1OrNull, cmpVel, normalizeTreeParam, formatTaxFields, toLeanWireCategoryTree, toLeanExplorerRow, sliceCampaignExplorerRows,
   pickBestConstituentTaxonomy, resolveDomainRowTaxonomySummary,
   resolveFullPhraseAndModifierChip, computePhrasePinMetrics,
   isRedundantSubstringTagCombo
@@ -318,7 +318,7 @@ async function computeKeywordTaxonomyBaseState(sql, { kid, wid, cleanSurface, in
     },
     category_capsules: studio.category_capsules,
     tabs: studio.tabs,
-    category_trees,
+    category_trees: category_trees.map(toLeanWireCategoryTree),
     rows,
     leanRows: rows.map(toLeanExplorerRow),
     last_updated_at: lastUpdatedIso

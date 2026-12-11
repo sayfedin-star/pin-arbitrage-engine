@@ -160,23 +160,31 @@ export async function queryBreakoutCreators(sql, folderIdNum, wid = 1) {
         COALESCE(cprof.delta_pins_24h, 0) AS delta_pins_24h,
         cprof.last_synced_at,
         CASE
-          WHEN COALESCE(cprof.delta_reach_24h, 0) <> 0 THEN cprof.delta_reach_24h
-          WHEN sp1.prev_reach_1d IS NOT NULL AND sp1.prev_reach_1d > 0 THEN (COALESCE(cprof.monthly_reach, 0) - sp1.prev_reach_1d)
+          WHEN COALESCE(cprof.monthly_reach, 0) = 10000001 THEN 0
+          WHEN COALESCE(cprof.delta_reach_24h, 0) <> 0 THEN
+            CASE WHEN (COALESCE(cprof.monthly_reach, 0) - cprof.delta_reach_24h) = 10000001 THEN 0 ELSE cprof.delta_reach_24h END
+          WHEN sp1.prev_reach_1d IS NOT NULL AND sp1.prev_reach_1d > 0 AND sp1.prev_reach_1d <> 10000001 THEN (COALESCE(cprof.monthly_reach, 0) - sp1.prev_reach_1d)
           ELSE 0
         END AS effective_delta_reach_24h,
         CASE
-          WHEN COALESCE(cprof.delta_views_24h, 0) <> 0 THEN cprof.delta_views_24h
-          WHEN sp1.prev_views_1d IS NOT NULL AND sp1.prev_views_1d > 0 THEN (COALESCE(cprof.profile_views, 0) - sp1.prev_views_1d)
+          WHEN COALESCE(cprof.profile_views, 0) = 10000001 THEN 0
+          WHEN COALESCE(cprof.delta_views_24h, 0) <> 0 THEN
+            CASE WHEN (COALESCE(cprof.profile_views, 0) - cprof.delta_views_24h) = 10000001 THEN 0 ELSE cprof.delta_views_24h END
+          WHEN sp1.prev_views_1d IS NOT NULL AND sp1.prev_views_1d > 0 AND sp1.prev_views_1d <> 10000001 THEN (COALESCE(cprof.profile_views, 0) - sp1.prev_views_1d)
           ELSE 0
         END AS effective_delta_views_24h,
         CASE
-          WHEN COALESCE(cprof.reach_delta_7d, 0) <> 0 THEN cprof.reach_delta_7d
-          WHEN sp7.prev_reach_7d IS NOT NULL AND sp7.prev_reach_7d > 0 THEN (COALESCE(cprof.monthly_reach, 0) - sp7.prev_reach_7d)
+          WHEN COALESCE(cprof.monthly_reach, 0) = 10000001 THEN 0
+          WHEN COALESCE(cprof.reach_delta_7d, 0) <> 0 THEN
+            CASE WHEN (COALESCE(cprof.monthly_reach, 0) - cprof.reach_delta_7d) = 10000001 THEN 0 ELSE cprof.reach_delta_7d END
+          WHEN sp7.prev_reach_7d IS NOT NULL AND sp7.prev_reach_7d > 0 AND sp7.prev_reach_7d <> 10000001 THEN (COALESCE(cprof.monthly_reach, 0) - sp7.prev_reach_7d)
           ELSE 0
         END AS effective_reach_delta_7d,
         CASE
-          WHEN COALESCE(cprof.views_delta_7d, 0) <> 0 THEN cprof.views_delta_7d
-          WHEN sp7.prev_views_7d IS NOT NULL AND sp7.prev_views_7d > 0 THEN (COALESCE(cprof.profile_views, 0) - sp7.prev_views_7d)
+          WHEN COALESCE(cprof.profile_views, 0) = 10000001 THEN 0
+          WHEN COALESCE(cprof.views_delta_7d, 0) <> 0 THEN
+            CASE WHEN (COALESCE(cprof.profile_views, 0) - cprof.views_delta_7d) = 10000001 THEN 0 ELSE cprof.views_delta_7d END
+          WHEN sp7.prev_views_7d IS NOT NULL AND sp7.prev_views_7d > 0 AND sp7.prev_views_7d <> 10000001 THEN (COALESCE(cprof.profile_views, 0) - sp7.prev_views_7d)
           ELSE 0
         END AS effective_views_delta_7d
       FROM competitor_profiles cprof

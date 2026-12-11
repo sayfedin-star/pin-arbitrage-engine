@@ -246,7 +246,20 @@ export async function listCompetitors(sql, { search = '', limit = 1000, offset =
               )
             )
             AND (${searchPattern}::text IS NULL OR LOWER(cp.username) LIKE ${searchPattern} ESCAPE '\\' OR LOWER(COALESCE(cp.display_name, '')) LIKE ${searchPattern} ESCAPE '\\')
-          ORDER BY cp.monthly_reach DESC NULLS LAST
+          ORDER BY
+            CASE
+              WHEN cp.monthly_reach = 10000001
+                OR (COALESCE(cp.monthly_reach, 0) - COALESCE(cp.delta_reach_24h, 0)) = 10000001
+              THEN 0
+              ELSE COALESCE(cp.delta_reach_24h, 0)
+            END DESC NULLS LAST,
+            CASE
+              WHEN cp.profile_views = 10000001
+                OR (COALESCE(cp.profile_views, 0) - COALESCE(cp.delta_views_24h, 0)) = 10000001
+              THEN 0
+              ELSE COALESCE(cp.delta_views_24h, 0)
+            END DESC NULLS LAST,
+            cp.monthly_reach DESC NULLS LAST
           LIMIT ${lim} OFFSET ${off};
         `
       : wid !== null
@@ -301,7 +314,20 @@ export async function listCompetitors(sql, { search = '', limit = 1000, offset =
                   AND NOT (COALESCE(cp.monthly_reach, 0) = 1 AND COALESCE(cp.profile_views, 0) = 1)
                 )
               )
-            ORDER BY cp.monthly_reach DESC NULLS LAST
+            ORDER BY
+              CASE
+                WHEN cp.monthly_reach = 10000001
+                  OR (COALESCE(cp.monthly_reach, 0) - COALESCE(cp.delta_reach_24h, 0)) = 10000001
+                THEN 0
+                ELSE COALESCE(cp.delta_reach_24h, 0)
+              END DESC NULLS LAST,
+              CASE
+                WHEN cp.profile_views = 10000001
+                  OR (COALESCE(cp.profile_views, 0) - COALESCE(cp.delta_views_24h, 0)) = 10000001
+                THEN 0
+                ELSE COALESCE(cp.delta_views_24h, 0)
+              END DESC NULLS LAST,
+              cp.monthly_reach DESC NULLS LAST
             LIMIT ${lim} OFFSET ${off};
           `
         : await sql`
@@ -329,7 +355,20 @@ export async function listCompetitors(sql, { search = '', limit = 1000, offset =
                   AND NOT (COALESCE(monthly_reach, 0) = 1 AND COALESCE(profile_views, 0) = 1)
                 )
               )
-            ORDER BY monthly_reach DESC NULLS LAST
+            ORDER BY
+              CASE
+                WHEN monthly_reach = 10000001
+                  OR (COALESCE(monthly_reach, 0) - COALESCE(delta_reach_24h, 0)) = 10000001
+                THEN 0
+                ELSE COALESCE(delta_reach_24h, 0)
+              END DESC NULLS LAST,
+              CASE
+                WHEN profile_views = 10000001
+                  OR (COALESCE(profile_views, 0) - COALESCE(delta_views_24h, 0)) = 10000001
+                THEN 0
+                ELSE COALESCE(delta_views_24h, 0)
+              END DESC NULLS LAST,
+              monthly_reach DESC NULLS LAST
             LIMIT ${lim} OFFSET ${off};
           `;
 

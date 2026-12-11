@@ -4,7 +4,7 @@
  * Pure formatting, monotonic snapshot healing, age & velocity helpers for `creator-detail-service.mjs`.
  */
 
-import { PINTEREST_CEILING_VALUE, sanitizeDestinationUrl } from '../../core/pinterest/index.mjs';
+import { PINTEREST_CEILING_VALUE, sanitizeCeilingDelta, sanitizeDestinationUrl } from '../../core/pinterest/index.mjs';
 import { toSafePrimitiveString } from '../../domain/normalizers.mjs';
 import { assertSafeSqlColumn } from '../../lib/sql-guards.mjs';
 
@@ -100,10 +100,16 @@ export function computeCreatorDetailSummary({ profile, profileMeta, boards, snap
     const change = cv - pv;
     return { change, percent: pv > 0 ? Number(((change / pv) * 100).toFixed(1)) : 0 };
   };
+  const calcCeilingDelta = (c, p) => {
+    const cv = Number(c) || 0; const pv = Number(p) || 0;
+    if (cv === PINTEREST_CEILING_VALUE || pv === PINTEREST_CEILING_VALUE) return { change: 0, percent: 0 };
+    const change = sanitizeCeilingDelta(cv, pv, cv);
+    return { change, percent: pv > 0 ? Number(((change / pv) * 100).toFixed(1)) : 0 };
+  };
   const deltas = snapshots.length >= 2
     ? {
-        reach: calcDelta(snapshots[snapshots.length - 1].monthly_reach, snapshots[snapshots.length - 2].monthly_reach),
-        views: calcDelta(snapshots[snapshots.length - 1].profile_views, snapshots[snapshots.length - 2].profile_views),
+        reach: calcCeilingDelta(snapshots[snapshots.length - 1].monthly_reach, snapshots[snapshots.length - 2].monthly_reach),
+        views: calcCeilingDelta(snapshots[snapshots.length - 1].profile_views, snapshots[snapshots.length - 2].profile_views),
         followers: calcDelta(snapshots[snapshots.length - 1].follower_count, snapshots[snapshots.length - 2].follower_count),
         pins: calcDelta(snapshots[snapshots.length - 1].total_pins, snapshots[snapshots.length - 2].total_pins)
       }

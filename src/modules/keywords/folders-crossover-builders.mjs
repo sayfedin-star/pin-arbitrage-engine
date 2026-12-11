@@ -4,6 +4,7 @@
  */
 
 import { parsePositiveWorkspaceId } from '../workspaces/context.mjs';
+import { sanitizeStoredCeilingDelta } from '../../core/pinterest/pin-metrics.mjs';
 import { cleanExternalDomain } from './folders-crossover-helpers.mjs';
 import { buildNormalizedCatalogPins } from './folders-crossover-pins.mjs';
 import { buildTagBridges, buildGuidedPivots, buildSeasonalityWave } from './folders-crossover-pivots.mjs';
@@ -153,11 +154,22 @@ export async function buildFolderCrossoverMatrix({
   let matchedCreatorsCount = 0;
   for (const cp of (creatorRows || [])) {
     if (cp.username) {
-      creatorProfilesMap.set(cp.username.toLowerCase(), cp);
-      matchedCreatorsCount++;
-      const d24 = Number(cp.delta_reach_24h ?? 0);
-      const d7 = Number(cp.reach_delta_7d ?? 0);
       const totalReach = Number(cp.monthly_reach ?? 0);
+      const totalViews = Number(cp.profile_views ?? 0);
+      const safeD24 = cp.delta_reach_24h != null ? sanitizeStoredCeilingDelta(totalReach, cp.delta_reach_24h) : null;
+      const safeD7 = cp.reach_delta_7d != null ? sanitizeStoredCeilingDelta(totalReach, cp.reach_delta_7d) : null;
+      const safeV24 = cp.delta_views_24h != null ? sanitizeStoredCeilingDelta(totalViews, cp.delta_views_24h) : null;
+      const safeV7 = cp.views_delta_7d != null ? sanitizeStoredCeilingDelta(totalViews, cp.views_delta_7d) : null;
+      creatorProfilesMap.set(cp.username.toLowerCase(), {
+        ...cp,
+        delta_reach_24h: safeD24,
+        reach_delta_7d: safeD7,
+        delta_views_24h: safeV24,
+        views_delta_7d: safeV7
+      });
+      matchedCreatorsCount++;
+      const d24 = Number(safeD24 ?? 0);
+      const d7 = Number(safeD7 ?? 0);
       if (Number.isFinite(d24) && d24 > 0) clusterReach24h += d24;
       if (Number.isFinite(d7) && d7 > 0) clusterReach7d += d7;
       if (Number.isFinite(totalReach) && totalReach > 0) clusterReachAll += totalReach;

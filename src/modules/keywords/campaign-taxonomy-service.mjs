@@ -39,7 +39,7 @@ import {
 import { queryCampaignTaxonomyMatchingPins, formatCampaignTaxonomyPinRow } from './campaign-taxonomy-pins-sql.mjs';
 import {
   round1OrNull, normalizeTreeParam, formatTaxFields,
-  pickBestConstituentTaxonomy, toLeanExplorerRow, sliceCampaignExplorerRows,
+  pickBestConstituentTaxonomy, toLeanWireCategoryTree, toLeanExplorerRow, sliceCampaignExplorerRows,
   buildKeywordVisualIntelligenceAndTaxonomy, resolveDomainRowTaxonomySummary,
   resolveFullPhraseAndModifierChip, computePhrasePinMetrics,
   isRedundantSubstringTagCombo
@@ -288,7 +288,7 @@ async function computeCampaignTaxonomyBaseState(sql, { fid, wid, cleanSurface, i
     },
     category_capsules: studio.category_capsules,
     tabs: studio.tabs,
-    category_trees,
+    category_trees: category_trees.map(toLeanWireCategoryTree),
     baseRows,
     leanRows: baseRows.map(toLeanExplorerRow)
   };
