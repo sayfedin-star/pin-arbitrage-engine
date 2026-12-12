@@ -2,29 +2,21 @@
  * src/routes/creators-analytics-routes.mjs
  *
  * Native Fastify Route Plugin for Creator Detail, Pins Inventory, Top URLs (+ drilldown),
- * Account Studio Tracked Pins, Related Seeds & Intersections:
+ * and Account Studio Tracked Pins:
  * - GET /api/creators/detail
  * - GET /api/creators/all-pins
  * - GET /api/creators/top-urls
  * - GET /api/creators/top-urls/pins
  * - GET / DELETE /api/creators/tracked-pins
  * - POST /api/creators/tracked-pins/bulk
- * - GET / POST / DELETE /api/creators/related-pins/seeds
- * - GET /api/creators/related-pins/intersections
  */
 
 import { isTransientPgConnectionError } from '../db/client.mjs';
 import {
-  getCompetitorSeeds,
-  addCompetitorSeeds,
-  deleteCompetitorSeed
-} from '../modules/creators/competitors-crud.mjs';
-import {
   getCompetitorDetail,
   listCompetitorAccountPins,
   getTopDestinationUrls,
-  getTopDestinationUrlPins,
-  getCompetitorRelatedIntersections
+  getTopDestinationUrlPins
 } from '../modules/creators/creator-analytics.mjs';
 import {
   getTrackedPinsForCreator,
@@ -45,7 +37,6 @@ import {
   checkCreatorOwnership,
   parseCreatorAllPinsQueryParams,
   resolveCreatorTarget,
-  resolveExplicitStrictId,
   validateOptionalFolderParam,
   verifyRequiredCreatorTarget
 } from './creators-route-helpers.mjs';
@@ -313,105 +304,6 @@ export async function creatorsAnalyticsRoutesPlugin(app) {
       });
       await invalidateCreatorsCache(numericWid);
       return jsonResponse({ success: true, workspace_id: numericWid, ...result }, 200, 0);
-    } catch (err) {
-      if (isTransientPgConnectionError(err)) throw err;
-      return jsonResponse({ success: false, error: redactSecrets(err?.message || String(err)) }, err.status || 500);
-    }
-  });
-
-  // 5. GET / POST / DELETE /api/creators/related-pins/seeds (tenant-guarded)
-  app.get('/api/creators/related-pins/seeds', async (request) => {
-    const { sql, workspaceId, searchParams } = request.paeApi;
-    const numericWid = Number(workspaceId) || DEFAULT_WORKSPACE_ID;
-    const v = await verifyRequiredCreatorTarget(sql, null, searchParams, numericWid, { missingMessage: 'competitor_id is required' });
-    if (!v.ok) return v.response;
-    try {
-      const result = await getCompetitorSeeds(sql, v.target, { workspaceId: numericWid });
-      return jsonResponse({ success: true, ...result });
-    } catch (err) {
-      if (isTransientPgConnectionError(err)) throw err;
-      return jsonResponse({ success: false, error: redactSecrets(err?.message || String(err)) }, err.status || 500);
-    }
-  });
-
-  app.post('/api/creators/related-pins/seeds', async (request) => {
-    const { sql, workspaceId, searchParams } = request.paeApi;
-    const body = await request.json().catch(() => ({}));
-    const numericWid = Number(workspaceId) || DEFAULT_WORKSPACE_ID;
-    const v = await verifyRequiredCreatorTarget(sql, body, searchParams, numericWid, { missingMessage: 'competitor_id is required' });
-    if (!v.ok) return v.response;
-    if (hasNonPrimPin(body.pin_ids) || hasNonPrimPin(body.pins)) return jsonResponse({ error: 'Valid pin_ids are required' }, 400);
-    try {
-      const result = await addCompetitorSeeds(sql, v.target, body.pin_ids || body.pins || [], { workspaceId: numericWid });
-      await invalidateCreatorsCache(numericWid);
-      return jsonResponse({ success: true, ...result });
-    } catch (err) {
-      if (isTransientPgConnectionError(err)) throw err;
-      return jsonResponse({ success: false, error: redactSecrets(err?.message || String(err)) }, err.status || 500);
-    }
-  });
-
-  app.delete('/api/creators/related-pins/seeds', async (request) => {
-    const { sql, workspaceId, searchParams } = request.paeApi;
-    const body = await request.json().catch(() => ({}));
-    const resTarget = resolveCreatorTarget(body, searchParams);
-    if (!resTarget.ok) return jsonResponse(resTarget.payload, resTarget.status);
-    const seedRes = resolveExplicitStrictId(body, searchParams, ['seed_id'], 'seed_id');
-    if (!seedRes.ok) return jsonResponse(seedRes.payload, seedRes.status);
-    if (hasNonPrimPin(body.pin_id) || hasNonPrimPin(body.pin_ids)) return jsonResponse({ error: 'Valid pin_id is required' }, 400);
-    let pinId = searchParams.get('pin_id') || searchParams.get('pin_ids') || body.pin_id || body.pin_ids;
-    const numericWid = Number(workspaceId) || DEFAULT_WORKSPACE_ID;
-    let own = null;
-    if (resTarget.target !== '') {
-      own = await checkCreatorOwnership(sql, resTarget, numericWid);
-      if (!own.ok) return jsonResponse(own.payload, own.status);
-    }
-    if (seedRes.present) {
-      const [seedRow] = await sql`
-        SELECT competitor_id, pin_id
-        FROM competitor_seed_pins
-        WHERE id = ${seedRes.id} AND workspace_id = ${numericWid}
-        LIMIT 1;
-      `;
-      if (!seedRow) {
-        return jsonResponse({ success: false, error: 'NOT_FOUND', message: `Seed #${seedRes.id} not found in current workspace` }, 404);
-      }
-      if (own && Number(seedRow.competitor_id) !== Number(own.owned?.id)) {
-        return jsonResponse({ success: false, error: 'BAD_REQUEST', message: 'seed_id does not match target creator.' }, 400);
-      }
-      if (!own) {
-        own = await checkCreatorOwnership(sql, Number(seedRow.competitor_id), numericWid);
-        if (!own.ok) return jsonResponse(own.payload, own.status);
-      }
-      pinId = pinId || seedRow.pin_id;
-    }
-    if (!own || !pinId) return jsonResponse({ error: 'competitor_id and pin_id are required' }, 400);
-    try {
-      const result = await deleteCompetitorSeed(sql, own.owned?.id || resTarget.target, pinId, { workspaceId: numericWid });
-      await invalidateCreatorsCache(numericWid);
-      return jsonResponse({ success: true, ...result });
-    } catch (err) {
-      if (isTransientPgConnectionError(err)) throw err;
-      return jsonResponse({ success: false, error: redactSecrets(err?.message || String(err)) }, err.status || 500);
-    }
-  });
-
-  // 6. GET /api/creators/related-pins/intersections (tenant-guarded)
-  app.get('/api/creators/related-pins/intersections', async (request) => {
-    const { sql, workspaceId, searchParams } = request.paeApi;
-    const numericWid = Number(workspaceId) || DEFAULT_WORKSPACE_ID;
-    const v = await verifyRequiredCreatorTarget(sql, null, searchParams, numericWid, { missingMessage: 'competitor_id is required' });
-    if (!v.ok) return v.response;
-    try {
-      const result = await getCompetitorRelatedIntersections(sql, v.target, {
-        workspaceId: numericWid,
-        min_overlap: Number(searchParams.get('min_overlap') || 2),
-        page: Number(searchParams.get('page') || 1),
-        limit: clampLimit(searchParams.get('limit'), 50, 1000),
-        filter: searchParams.get('filter') || 'all',
-        search: searchParams.get('search') || ''
-      });
-      return jsonResponse({ success: true, ...result });
     } catch (err) {
       if (isTransientPgConnectionError(err)) throw err;
       return jsonResponse({ success: false, error: redactSecrets(err?.message || String(err)) }, err.status || 500);

@@ -16,7 +16,6 @@ import {
   resolveVerifiedFolder
 } from './context.mjs';
 import { assertPinAdmissibleInWorkspace } from './pin-admission-sql.mjs';
-import { syncCampaignTopNSerpPins } from './campaign-serp-sync.mjs';
 import {
   normalizeCandidateForMasterIngest,
   enrollCampaignTrackedPinsTx,
@@ -26,7 +25,6 @@ import {
 import { runModularKeywordIntake } from '../keywords/intake-orchestrator.mjs';
 import { ingestPinsBatch } from '../pins/repository.mjs';
 
-export { syncCampaignTopNSerpPins };
 export { removeCampaignTrackedPin } from './campaign-tracking-dismiss.mjs';
 export {
   listCampaignTrackedPins,

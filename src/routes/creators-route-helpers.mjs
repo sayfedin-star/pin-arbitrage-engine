@@ -7,8 +7,6 @@
 import { isCreatorFolderMetadataPaused } from '../lib/sql-guards.mjs';
 import { DEFAULT_WORKSPACE_ID, resolveActivePinterestCookie } from '../modules/workspaces/context.mjs';
 import { validateNonEmptyDecryptedCookie } from '../modules/workspaces/auth-session-guard.mjs';
-import { assertPinAdmissibleInWorkspace } from '../modules/workspaces/pin-admission-sql.mjs';
-import { normalizeFolderMetadata } from '../modules/keywords/folders-crossover-helpers.mjs';
 import {
   creatorIntelligenceCache,
   invalidateFolderCache,
@@ -19,12 +17,8 @@ import { safeDecodeUriParam } from '../domain/keyword-slug.mjs';
 import {
   clampLimit,
   guardDirectModeCircuitBreaker,
-  invalidateWorkspaceEdgeCache,
-  isValidPinId,
-  jsonResponse
+  invalidateWorkspaceEdgeCache
 } from '../http/security-and-response.mjs';
-import { dispatchGitHubWorkflow } from '../http/github-workflow.mjs';
-import { normalizePinterestUsername, toSafePrimitiveString } from '../domain/normalizers.mjs';
 import {
   checkCreatorOwnership,
   resolveCreatorBatchOrSingleTargets,
@@ -45,8 +39,6 @@ export {
   validateOptionalFolderParam,
   verifyRequiredCreatorTarget
 };
-
-const MAX_RELATED_DISPATCH_PIN_IDS = 50;
 
 export const CLIENT_COOKIE_FORBIDDEN_PAYLOAD = {
   success: false,
@@ -138,130 +130,4 @@ export function parseCreatorAllPinsQueryParams(searchParams, { workspaceId, idOr
     changed_only: searchParams.get('changed_only') === 'true',
     scope: searchParams.get('scope') || 'official'
   };
-}
-
-export async function handleDispatchRelatedWorkflow(request) {
-  const { sql, workspaceId, env, searchParams } = request.paeApi;
-  const body = await request.json().catch(() => ({}));
-  const folderCheck = await validateOptionalFolderParam(sql, body, searchParams, ['folder_id', 'folderId'], workspaceId);
-  if (!folderCheck.ok) return jsonResponse(folderCheck.payload, folderCheck.status);
-  if (folderCheck.folderRow && isFolderPausedForCreators(normalizeFolderMetadata(folderCheck.folderRow?.metadata))) {
-    return jsonResponse({ success: false, error: 'FOLDER_COMPETITORS_PAUSED', message: 'Competitor crawling is paused or fleet ingestion is blocked for this campaign.' }, 409);
-  }
-  const resolved = resolveCreatorTarget(body, searchParams);
-  if (!resolved.ok) return jsonResponse(resolved.payload, resolved.status);
-  if (resolved.target === '') return jsonResponse({ error: 'username or competitor_id is required' }, 400);
-  const numericWid = Number(workspaceId) || DEFAULT_WORKSPACE_ID;
-  const own = await checkCreatorOwnership(sql, resolved, numericWid);
-  if (!own.ok) return jsonResponse(own.payload, own.status);
-  const username = normalizePinterestUsername(own.owned?.username || resolved.target) || String(resolved.target);
-  if (folderCheck.folderId === null) {
-    const cleanLower = username.toLowerCase();
-    const [wwRow] = await sql`
-      SELECT 1 FROM workspace_watchlist
-      WHERE workspace_id = ${numericWid} AND entity_type = 'creator'
-        AND LOWER(entity_key) = ${cleanLower}
-      LIMIT 1;
-    `;
-    if (!wwRow) {
-      const linkedFolders = await sql`
-        SELECT kf.metadata FROM folder_competitor_items fci
-        JOIN competitor_profiles cp ON cp.id = fci.competitor_id
-        JOIN keyword_folders kf ON kf.id = fci.folder_id
-        WHERE kf.workspace_id = ${numericWid} AND LOWER(LTRIM(BTRIM(cp.username), '@')) = ${cleanLower};
-      `;
-      if (Array.isArray(linkedFolders) && linkedFolders.length > 0 && linkedFolders.every((row) => isFolderPausedForCreators(normalizeFolderMetadata(row?.metadata)))) {
-        return jsonResponse({
-          success: false, error: 'FOLDER_COMPETITORS_PAUSED',
-          message: 'Competitor crawling is paused or fleet ingestion is blocked across all campaigns linked to this creator.'
-        }, 409);
-      }
-    }
-  }
-  const rawPinInput = body.pin_ids !== undefined ? body.pin_ids : body.pins;
-  if (rawPinInput !== undefined && rawPinInput !== null && typeof rawPinInput !== 'string' && typeof rawPinInput !== 'number' && !Array.isArray(rawPinInput)) {
-    return jsonResponse({ success: false, error: 'BAD_REQUEST', message: 'pin_ids must be a string or array of pin IDs.' }, 400);
-  }
-  const rawTokens = [];
-  if (Array.isArray(rawPinInput)) {
-    for (const item of rawPinInput) {
-      if (typeof item !== 'string' && typeof item !== 'number') {
-        return jsonResponse({ success: false, error: 'BAD_REQUEST', message: 'Each pin_id must be a valid 10-30 digit numeric Pinterest Pin ID.' }, 400);
-      }
-      const trimmed = String(item).trim();
-      if (!trimmed) {
-        return jsonResponse({ success: false, error: 'BAD_REQUEST', message: 'Each pin_id must be a valid 10-30 digit numeric Pinterest Pin ID.' }, 400);
-      }
-      rawTokens.push(trimmed);
-    }
-  } else if (rawPinInput !== undefined && rawPinInput !== null) {
-    const rawStr = toSafePrimitiveString(rawPinInput).trim();
-    if (rawStr) {
-      for (const part of rawStr.split(/[\s,]+/)) {
-        const trimmed = part.trim();
-        if (trimmed) rawTokens.push(trimmed);
-      }
-    }
-  }
-  if (rawTokens.length > MAX_RELATED_DISPATCH_PIN_IDS) {
-    return jsonResponse({
-      success: false,
-      error: 'BAD_REQUEST',
-      message: `Maximum ${MAX_RELATED_DISPATCH_PIN_IDS} pin_ids allowed per workflow dispatch.`
-    }, 400);
-  }
-  const validPinIds = [];
-  const seenPinIds = new Set();
-  for (const tok of rawTokens) {
-    if (!isValidPinId(tok)) {
-      return jsonResponse({
-        success: false,
-        error: 'BAD_REQUEST',
-        message: 'Each pin_id must be a valid 10-30 digit numeric Pinterest Pin ID.'
-      }, 400);
-    }
-    if (!seenPinIds.has(tok)) {
-      seenPinIds.add(tok);
-      validPinIds.push(tok);
-    }
-  }
-  if (validPinIds.length > 0) {
-    const { rejectedPinIds } = await assertPinAdmissibleInWorkspace(sql, validPinIds, numericWid, {
-      throwOnMissing: false
-    });
-    if (rejectedPinIds.length > 0) {
-      return jsonResponse({
-        success: false,
-        error: 'NOT_FOUND',
-        message: `Pin ${rejectedPinIds[0]} not found in current workspace.`
-      }, 404);
-    }
-  }
-  const pinIdsInputStr = validPinIds.join(',');
-  const rawQuickPagesVal = body.max_pages;
-  const rawQuickPages = (typeof rawQuickPagesVal === 'number' || typeof rawQuickPagesVal === 'string') ? Number(rawQuickPagesVal) : NaN;
-  const maxPages = String(Number.isFinite(rawQuickPages) && rawQuickPages > 0 ? Math.min(Math.floor(rawQuickPages), 20) : 2);
-  const dRes = await dispatchGitHubWorkflow(env, {
-    workflowFile: 'related-pins-crawler.yml',
-    inputs: {
-      mode: 'account_quick',
-      target_account: username,
-      pin_ids: pinIdsInputStr,
-      max_pages: maxPages,
-      workspace_id: String(numericWid)
-    },
-    allowPat: true
-  });
-  if (dRes.ok) {
-    return jsonResponse({
-      success: true, workflow: 'related-pins-crawler.yml', mode: 'account_quick',
-      target_account: username, max_pages: maxPages, workspace_id: numericWid,
-      message: `Related Pins Crawler (account_quick) dispatched successfully on GitHub Actions for @${username}!`
-    });
-  }
-  return jsonResponse({
-    success: false,
-    error: dRes.missingToken ? 'GITHUB_TOKEN_MISSING' : dRes.error,
-    message: dRes.error
-  }, dRes.missingToken ? 503 : (dRes.status || 502));
 }

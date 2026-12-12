@@ -102,7 +102,6 @@ function isNonDbApiRoute(method, pathname) {
     (method === 'GET' && (
       pathname === '/api/workspaces' ||
       pathname === '/api/workspaces/settings' ||
-      pathname === '/api/newborn/settings' ||
       pathname === '/api/newborn/launchpad' ||
       pathname === '/api/newborn/idea-intelligence' ||
       pathname === '/api/newborn/clusters'
@@ -133,7 +132,7 @@ export async function apiRoutesPlugin(app, options = {}) {
     const effectiveDsn = Object.prototype.hasOwnProperty.call(env || {}, 'DATABASE_URL')
       ? env.DATABASE_URL
       : process.env?.DATABASE_URL;
-    const sql = env?.SQL_CLIENT || (effectiveDsn ? getSqlClient(env) : null);
+    const sql = env?.SQL_CLIENT || (effectiveDsn ? getSqlClient(env, { connection: { jit: 'off' } }) : null);
 
     // 2. Pinterest Rate-Limit Circuit Breaker Gate (direct-egress proxy/crawler endpoints only; fleet-routable & validated direct routes gate internally)
     const isMutatingMethod = method === 'POST' || method === 'DELETE' || method === 'PUT' || method === 'PATCH';

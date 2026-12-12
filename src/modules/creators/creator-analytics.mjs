@@ -18,7 +18,6 @@ export {
 export {
   getTopDestinationUrls,
   getTopDestinationUrlPins,
-  getCompetitorRelatedIntersections,
   quickPulseCreator,
   runFullSweepCreator
 } from './creator-harvest-and-archive.mjs';
