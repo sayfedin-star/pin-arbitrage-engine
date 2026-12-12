@@ -20,38 +20,20 @@ import {
   defaultLivePinterestCookieProbe,
   persistCookieProbeHealth
 } from './workspaces-cookie-probe.mjs';
-import { normalizeWatchlistPinsRelatedLimit } from '../modules/workspaces/settings-helpers.mjs';
+import {
+  normalizeWorkspaceSettingsPatchBody,
+  buildEnrichedWorkspaceSettingsResponse
+} from './workspaces-settings-payload.mjs';
 import {
   DEFAULT_WORKSPACE_ID,
-  VALID_WATCHLIST_SWEEP_INTERVALS,
-  VALID_NEWBORN_CADENCE_DAYS,
-  VALID_TAXONOMY_REFRESH_DAYS,
-  VALID_TAXONOMY_ANNOTATION_COOLDOWN_DAYS,
-  VALID_TAXONOMY_UNMAPPED_RETRY_DAYS,
-  VALID_TAXONOMY_MIN_ANNOTATION_PINS,
-  VALID_RELATED_PIN_ENGINE_MODES,
-  VALID_DEFAULT_CAPSULE_MODES,
-  VALID_EMPTY_ANNOTATION_RETRY_DAYS,
   parsePositiveWorkspaceId,
-  normalizeTaxonomyRefreshDays,
-  normalizeTaxonomyAnnotationCooldownDays,
-  normalizeTaxonomyUnmappedRetryDays,
-  normalizeTaxonomyDailyHarvestLimit,
-  normalizeTaxonomyInteractiveSyncLimit,
-  normalizeTaxonomyMinAnnotationPins,
-  normalizeTaxonomyScopeIncludeRelated,
-  normalizeEmptyAnnotationRetryEnabled,
-  normalizeEmptyAnnotationRetryDays,
-  normalizeDefaultCapsuleMode,
   buildWorkspaceCookieHeader,
-  buildRelatedPinsStatus,
   computeWorkspaceZoneRoutingMode,
   listWorkspaces,
   getWorkspaceById,
   createWorkspace,
   updateWorkspace,
   deleteWorkspace,
-  getWorkspaceSettings,
   updateWorkspaceSettings,
   getWorkspaceCookieStatus,
   resolveWorkspaceRawCookie,
@@ -64,54 +46,6 @@ import {
   WORKSPACES_LIST_200_SCHEMA,
   WORKSPACE_SETTINGS_200_SCHEMA
 } from './schemas/hot-responses.mjs';
-
-function buildWorkspaceSettingsPayload(rawSettings, numericWid) {
-  const relatedPinsStatus = rawSettings?.related_pins_status || buildRelatedPinsStatus(rawSettings?.pin_graph_rules);
-  const pickBool = (key, def) => (typeof rawSettings?.[key] === 'boolean' ? rawSettings[key] : def);
-  const projected = {
-    guest_only_discovery: pickBool('guest_only_discovery', false),
-    default_taxonomy_refresh_days: normalizeTaxonomyRefreshDays(rawSettings?.default_taxonomy_refresh_days, 7),
-    taxonomy_annotation_cooldown_days: normalizeTaxonomyAnnotationCooldownDays(rawSettings?.taxonomy_annotation_cooldown_days, 60),
-    taxonomy_unmapped_retry_days: normalizeTaxonomyUnmappedRetryDays(rawSettings?.taxonomy_unmapped_retry_days, 30),
-    taxonomy_daily_harvest_limit: normalizeTaxonomyDailyHarvestLimit(rawSettings?.taxonomy_daily_harvest_limit, 1500),
-    taxonomy_interactive_sync_limit: normalizeTaxonomyInteractiveSyncLimit(rawSettings?.taxonomy_interactive_sync_limit, 5000),
-    taxonomy_min_annotation_pins: normalizeTaxonomyMinAnnotationPins(rawSettings?.taxonomy_min_annotation_pins, 1),
-    taxonomy_scope_include_related: normalizeTaxonomyScopeIncludeRelated(rawSettings?.taxonomy_scope_include_related, true),
-    empty_annotation_retry_enabled: normalizeEmptyAnnotationRetryEnabled(rawSettings?.empty_annotation_retry_enabled, true),
-    empty_annotation_retry_days: normalizeEmptyAnnotationRetryDays(rawSettings?.empty_annotation_retry_days, 7),
-    default_capsule_mode: normalizeDefaultCapsuleMode(rawSettings?.default_capsule_mode, 'smart_compound'),
-    watchlist_daily_metrics_enabled: pickBool('watchlist_daily_metrics_enabled', true),
-    watchlist_full_sweep_enabled: pickBool('watchlist_full_sweep_enabled', true),
-    watchlist_sweep_interval_days: Number(rawSettings?.watchlist_sweep_interval_days ?? 7),
-    watchlist_pins_auto_related_enabled: pickBool('watchlist_pins_auto_related_enabled', false),
-    watchlist_pins_related_limit: normalizeWatchlistPinsRelatedLimit(rawSettings?.watchlist_pins_related_limit, 30),
-    related_pins_status: relatedPinsStatus
-  };
-  const settings = rawSettings && typeof rawSettings === 'object'
-    ? {
-      ...rawSettings,
-      workspace_id: Number.isInteger(Number(rawSettings.workspace_id)) && Number(rawSettings.workspace_id) > 0
-        ? Number(rawSettings.workspace_id)
-        : numericWid,
-      ...projected
-    }
-    : rawSettings;
-  return {
-    success: true,
-    workspace_id: numericWid,
-    ...projected,
-    valid_watchlist_sweep_intervals: VALID_WATCHLIST_SWEEP_INTERVALS,
-    valid_newborn_cadence_days: VALID_NEWBORN_CADENCE_DAYS,
-    valid_taxonomy_refresh_days: VALID_TAXONOMY_REFRESH_DAYS,
-    valid_taxonomy_annotation_cooldown_days: VALID_TAXONOMY_ANNOTATION_COOLDOWN_DAYS,
-    valid_taxonomy_unmapped_retry_days: VALID_TAXONOMY_UNMAPPED_RETRY_DAYS,
-    valid_taxonomy_min_annotation_pins: VALID_TAXONOMY_MIN_ANNOTATION_PINS,
-    valid_related_pin_engine_modes: VALID_RELATED_PIN_ENGINE_MODES,
-    valid_default_capsule_modes: VALID_DEFAULT_CAPSULE_MODES,
-    valid_empty_annotation_retry_days: VALID_EMPTY_ANNOTATION_RETRY_DAYS,
-    settings
-  };
-}
 
 function isSecureWorkspaceCookieRequest(request, env) {
   return Boolean(
@@ -181,34 +115,32 @@ export async function workspacesRoutesPlugin(app) {
       }
     }
   }, async (request, reply) => {
-    const { sql, workspaceId } = request.paeApi;
+    const { sql, workspaceId, env } = request.paeApi;
     reply.header('Cache-Control', 'private, no-store, no-cache, must-revalidate');
-    const rawSettings = await getWorkspaceSettings(sql, workspaceId);
-    const numericWid = Number.isInteger(Number(workspaceId)) && Number(workspaceId) > 0
-      ? Number(workspaceId)
-      : DEFAULT_WORKSPACE_ID;
-    return jsonResponse(buildWorkspaceSettingsPayload(rawSettings, numericWid), 200, -1);
+    const numericWid = parsePositiveWorkspaceId(workspaceId) || DEFAULT_WORKSPACE_ID;
+    const payload = await buildEnrichedWorkspaceSettingsResponse(sql, numericWid, { env });
+    return jsonResponse(payload, 200, -1);
   });
 
   // 3B. PATCH /api/workspaces/settings
-  app.patch('/api/workspaces/settings', async (request, reply) => {
-    const { sql, workspaceId } = request.paeApi;
+  app.patch('/api/workspaces/settings', {
+    schema: {
+      response: {
+        200: WORKSPACE_SETTINGS_200_SCHEMA,
+        ...API_ERROR_RESPONSES
+      }
+    }
+  }, async (request, reply) => {
+    const { sql, workspaceId, env } = request.paeApi;
     reply.header('Cache-Control', 'private, no-store, no-cache, must-revalidate');
-    const body = await request.json().catch(() => ({}));
-    if (body.default_serp_top_n !== undefined && body.default_serp_top_n !== null && body.default_serp_top_n !== '') {
-      if (!parsePositiveWorkspaceId(body.default_serp_top_n)) {
-        return jsonResponse({ success: false, error: 'BAD_REQUEST', message: 'Valid positive integer default_serp_top_n is required.' }, 400, -1);
-      }
-    }
-    if (body.watchlist_pins_related_limit !== undefined && body.watchlist_pins_related_limit !== null && body.watchlist_pins_related_limit !== '') {
-      if (!parsePositiveWorkspaceId(body.watchlist_pins_related_limit)) {
-        return jsonResponse({ success: false, error: 'BAD_REQUEST', message: 'Valid positive integer watchlist_pins_related_limit (10-50) is required.' }, 400, -1);
-      }
-    }
-    const rawSaved = await updateWorkspaceSettings(sql, workspaceId, body);
-    invalidateWorkspaceCaches(workspaceId);
-    await invalidateWorkspaceEdgeCache(workspaceId);
-    return jsonResponse(buildWorkspaceSettingsPayload(rawSaved, workspaceId), 200, -1);
+    const rawBody = await request.json().catch(() => ({}));
+    const normalizedPatch = normalizeWorkspaceSettingsPatchBody(rawBody);
+    const numericWid = parsePositiveWorkspaceId(workspaceId) || DEFAULT_WORKSPACE_ID;
+    const rawSaved = await updateWorkspaceSettings(sql, numericWid, normalizedPatch);
+    invalidateWorkspaceCaches(numericWid);
+    await invalidateWorkspaceEdgeCache(numericWid);
+    const payload = await buildEnrichedWorkspaceSettingsResponse(sql, numericWid, { env, savedSettings: rawSaved });
+    return jsonResponse(payload, 200, -1);
   });
 
   // 4A. GET /api/workspaces/cookie (100% symmetric across WS1 and WSN; zero env fallback)

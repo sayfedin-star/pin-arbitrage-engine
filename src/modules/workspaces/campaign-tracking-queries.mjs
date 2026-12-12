@@ -14,15 +14,27 @@ import {
   DEFAULT_WORKSPACE_ID,
   VALID_TRACKING_SOURCES,
   parsePositiveWorkspaceId,
-  resolveVerifiedFolder
+  resolveVerifiedFolder,
+  getWorkspaceSettings
 } from './context.mjs';
 import {
   buildWorkspacePinAdmissionAnchorsCteSql,
   buildWorkspaceDailyVelocityLateralSql,
   buildSaveHydrationJumpPredSql
 } from './workspace-velocity-sql.mjs';
-import { resolveEffectiveCampaignSerpTopN } from './campaign-serp-sync.mjs';
 import { buildNotDismissedInFolderSql } from '../newborn/provenance-sql-helpers.mjs';
+
+async function resolveEffectiveCampaignSerpTopN(sql, folder, workspaceId) {
+  if (folder?.serp_top_n !== null && folder?.serp_top_n !== undefined && folder?.serp_top_n !== '') {
+    const parsed = Math.round(Number(folder.serp_top_n));
+    if (Number.isFinite(parsed) && parsed >= 5) {
+      return Math.min(100, Math.max(5, parsed));
+    }
+  }
+  const settings = await getWorkspaceSettings(sql, workspaceId);
+  const wsDefault = Math.round(Number(settings?.default_serp_top_n ?? 25));
+  return Number.isFinite(wsDefault) ? Math.min(100, Math.max(5, wsDefault)) : 25;
+}
 
 const CEIL = 10000001;
 const ROLLING_WINDOWS = [5, 7, 10, 15];

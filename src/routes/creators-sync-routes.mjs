@@ -1,9 +1,8 @@
 /**
  * src/routes/creators-sync-routes.mjs
  *
- * Native Fastify Route Plugin for Unified Creator Crawl Dispatch & Related-Pins Workflow:
+ * Native Fastify Route Plugin for Unified Creator Crawl Dispatch:
  * - POST /api/creators/dispatch-crawl (all 4 crawl scopes: full_sweep/all_pins, single_board, multi_board/selected_boards, metrics_only/pulse_only, plus discovery & refresh)
- * - POST /api/creators/related-pins/dispatch-workflow
  */
 
 import { normalizeFolderMetadata } from '../modules/keywords/folders-crossover-helpers.mjs';
@@ -26,7 +25,6 @@ import {
   invalidateCreatorsCache,
   isFolderPausedForCreators,
   guardDirectModeCircuitBreaker,
-  handleDispatchRelatedWorkflow,
   resolveCreatorBatchOrSingleTargets,
   validateOptionalFolderParam
 } from './creators-route-helpers.mjs';
@@ -203,7 +201,4 @@ export async function creatorsSyncRoutesPlugin(app) {
       results
     }, 202, 0);
   });
-
-  // 2. POST /api/creators/related-pins/dispatch-workflow
-  app.post('/api/creators/related-pins/dispatch-workflow', handleDispatchRelatedWorkflow);
 }

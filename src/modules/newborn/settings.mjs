@@ -253,64 +253,6 @@ export async function updateNewbornSettings(sql, incomingSettings = {}, { worksp
 }
 
 /**
- * Partially patches workspace-scoped Newborn Engine settings, writing through to `workspace_settings` SSOT columns.
- */
-export async function patchNewbornSettings(sql, patch = {}, { workspaceId = 1 } = {}) {
-  if (!sql || typeof sql !== 'function') {
-    throw new Error('Database client (sql) is required to patch Newborn settings.');
-  }
-  const wid = cleanNullablePositiveInt(workspaceId, 1) || 1;
-  const rawRow = await selectRawWorkspaceSettingsRow(sql, wid);
-  const current = deriveNewbornSettingsFromRow(rawRow);
-  const merged = normalizeNewbornSettings(patch, current);
-
-  await assertSettingsDestinationFoldersInWorkspace(sql, {
-    workspaceId: wid,
-    automation: merged.automation,
-    rawAutomation: patch?.automation || null
-  });
-
-  const existingRawExt = parseJsonObject(rawRow?.extraction_targets, { fallback: {} });
-  const existingRawPg = parseJsonObject(rawRow?.pin_graph_rules, { fallback: {} });
-  const syncedExtTargets = buildWorkspaceExtractionTargetsPatchFromNewborn(merged, existingRawExt);
-  const syncedPinGraphRules = normalizePinGraphRules(
-    { engine_mode: merged.discovery.related_engine_mode },
-    existingRawPg
-  );
-  const [saved] = await sql`
-    INSERT INTO workspace_settings (
-      workspace_id, max_pin_age_days, min_repin_count, min_save_count,
-      guest_only_discovery, extraction_targets, pin_graph_rules, newborn_settings, updated_at
-    )
-    VALUES (
-      ${wid}, ${merged.qualification.max_age_days}, ${merged.qualification.min_repin_count},
-      ${merged.qualification.min_save_count}, ${Boolean(merged.discovery.guest_only_discovery)},
-      ${jsonbParam(sql, syncedExtTargets)}, ${jsonbParam(sql, syncedPinGraphRules)}, ${jsonbParam(sql, merged)}, NOW()
-    )
-    ON CONFLICT (workspace_id) DO UPDATE SET
-      max_pin_age_days = EXCLUDED.max_pin_age_days,
-      min_repin_count = EXCLUDED.min_repin_count,
-      min_save_count = EXCLUDED.min_save_count,
-      guest_only_discovery = EXCLUDED.guest_only_discovery,
-      extraction_targets = COALESCE(workspace_settings.extraction_targets, '{}'::jsonb) || EXCLUDED.extraction_targets,
-      pin_graph_rules = jsonb_set(
-        COALESCE(workspace_settings.pin_graph_rules, EXCLUDED.pin_graph_rules),
-        '{engine_mode}',
-        to_jsonb(${merged.discovery.related_engine_mode}::text),
-        true
-      ),
-      newborn_settings = EXCLUDED.newborn_settings,
-      updated_at = NOW()
-    RETURNING updated_at;
-  `;
-
-  return {
-    ...merged,
-    updated_at: saved?.updated_at ? new Date(saved.updated_at).toISOString() : new Date().toISOString()
-  };
-}
-
-/**
  * Atomically stamps `last_discovery_run_at` or `last_watchlist_poll_at` inside
  * `workspace_settings.newborn_settings` via PostgreSQL `jsonb_set` (zero read-modify-write race).
  */

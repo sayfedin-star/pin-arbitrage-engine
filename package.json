@@ -12,7 +12,6 @@
     "postinstall": "node scripts/patch-postgres.mjs",
     "crawl": "node --use-system-ca scripts/cluster-intelligence.mjs",
     "crawl:creators": "node --use-system-ca scripts/creator-velocity-crawler.mjs",
-    "crawl:account-related": "node --use-system-ca scripts/account-related-crawler.mjs",
     "dashboard": "node --use-system-ca src/server.mjs",
     "enrich:domains": "node --use-system-ca scripts/domain-enrich.mjs --mode=whois",
     "enrich:ads": "node --use-system-ca scripts/domain-enrich.mjs --mode=ads",

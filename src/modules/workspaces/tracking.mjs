@@ -11,7 +11,6 @@ export {
   addCampaignTrackedPins,
   listCampaignTrackedPins,
   getCampaignTrackedPinsSummary,
-  syncCampaignTopNSerpPins,
   removeCampaignTrackedPin
 } from './campaign-tracking-service.mjs';
 

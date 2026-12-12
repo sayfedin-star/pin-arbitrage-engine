@@ -1,35 +1,24 @@
 name: Related Pins
-run-name: "Related Pins Crawler [${{ inputs.mode || 'seed_deep' }}]${{ inputs.target_account != '' && ' (targeted creator)' || (inputs.seed_pin_id != '' && ' (targeted seed)' || '') }}"
+run-name: "Related Pins Crawler [${{ inputs.mode || 'seed_deep' }}]${{ inputs.seed_pin_id != '' && ' (targeted seed)' || '' }}"
 
 on:
   workflow_dispatch:
     inputs:
       mode:
-        description: 'Execution mode: seed_deep (2-job dynamic cluster deep crawl) | account_quick (2-job competitor overlap) | watchlist_pins (Watchlist Pins related extraction)'
+        description: 'Execution mode: seed_deep (2-job dynamic cluster deep crawl) | watchlist_pins (Watchlist Pins related extraction)'
         required: true
         type: choice
         default: seed_deep
         options:
           - seed_deep
-          - account_quick
           - watchlist_pins
       seed_pin_id:
         description: '[seed_deep|watchlist_pins] Target Seed Pin ID(s), comma-separated (leave empty to sweep due seeds)'
         required: false
         type: string
         default: ''
-      target_account:
-        description: '[account_quick] Target competitor handle to crawl related pins for (e.g. creator_handle)'
-        required: false
-        type: string
-        default: ''
-      pin_ids:
-        description: '[account_quick] Specific Pin IDs, comma-separated (leave empty to crawl all registered competitor seeds)'
-        required: false
-        type: string
-        default: ''
       max_pages:
-        description: 'Max pagination depth per seed (defaults: 60 for seed_deep, 2 for account_quick)'
+        description: 'Max pagination depth per seed (default: 60 for seed_deep)'
         required: false
         type: string
         default: ''
@@ -109,21 +98,15 @@ jobs:
           WORKSPACE_ID: ${{ inputs.workspace_id || 'all' }}
           FOLDER_ID: ${{ inputs.folder_id || '' }}
           CRAWL_MODE: ${{ inputs.mode || 'seed_deep' }}
-          MAX_PAGES: ${{ inputs.max_pages || (inputs.mode == 'account_quick' && '2' || '60') }}
+          MAX_PAGES: ${{ inputs.max_pages || '60' }}
           DYNAMIC_SHARD_SIZING: 'true'
         run: |
-          TARGET_PIN_ID="$(jq -r '[.inputs.seed_pin_id // "", .inputs.pin_ids // ""] | map(select(length > 0)) | join(",")' "$GITHUB_EVENT_PATH" 2>/dev/null || true)"
-          TARGET_ACCOUNT="$(jq -r '.inputs.target_account // ""' "$GITHUB_EVENT_PATH" 2>/dev/null || true)"
-          TARGET_PIN_IDS="$(jq -r '.inputs.pin_ids // ""' "$GITHUB_EVENT_PATH" 2>/dev/null || true)"
-          for _v in "$TARGET_PIN_ID" "$TARGET_ACCOUNT" "$TARGET_PIN_IDS"; do [ -n "$_v" ] && printf '::add-mask::%s\n' "$_v"; done
-          IFS=',' read -ra _RP_IDS <<< "${TARGET_PIN_ID},${TARGET_PIN_IDS}"
+          TARGET_PIN_ID="$(jq -r '.inputs.seed_pin_id // ""' "$GITHUB_EVENT_PATH" 2>/dev/null || true)"
+          [ -n "$TARGET_PIN_ID" ] && printf '::add-mask::%s\n' "$TARGET_PIN_ID"
+          IFS=',' read -ra _RP_IDS <<< "${TARGET_PIN_ID}"
           for _pid in "${_RP_IDS[@]}"; do _p="${_pid//[[:space:]]/}"; [ -n "$_p" ] && printf '::add-mask::%s\n' "$_p"; done
-          export TARGET_PIN_ID TARGET_ACCOUNT TARGET_PIN_IDS
-          if [ "${CRAWL_MODE}" = "account_quick" ]; then
-            node scripts/account-related-crawler.mjs --job=plan-crawl
-          else
-            node scripts/cluster-intelligence.mjs --job=plan-crawl
-          fi
+          export TARGET_PIN_ID
+          node scripts/cluster-intelligence.mjs --job=plan-crawl
 
   # ============================================================================
   # JOB 1: Bookmark Crawl into candidate_graph_nodes (1..min(20, seeds))
@@ -176,24 +159,18 @@ jobs:
           WORKSPACE_ID: ${{ inputs.workspace_id || 'all' }}
           FOLDER_ID: ${{ inputs.folder_id || '' }}
           CRAWL_MODE: ${{ inputs.mode || 'seed_deep' }}
-          MAX_PAGES: ${{ inputs.max_pages || (inputs.mode == 'account_quick' && '2' || '60') }}
+          MAX_PAGES: ${{ inputs.max_pages || '60' }}
           FORCE_RECRAWL: ${{ inputs.force_recrawl && 'true' || 'false' }}
           SHARD_NUMBER: ${{ matrix.shard }}
           SHARD_TOTAL: ${{ needs.check-seeds.outputs.shard_count }}
           RUN_STARTED_AT: ${{ needs.check-seeds.outputs.run_started_at }}
         run: |
-          TARGET_PIN_ID="$(jq -r '[.inputs.seed_pin_id // "", .inputs.pin_ids // ""] | map(select(length > 0)) | join(",")' "$GITHUB_EVENT_PATH" 2>/dev/null || true)"
-          TARGET_ACCOUNT="$(jq -r '.inputs.target_account // ""' "$GITHUB_EVENT_PATH" 2>/dev/null || true)"
-          TARGET_PIN_IDS="$(jq -r '.inputs.pin_ids // ""' "$GITHUB_EVENT_PATH" 2>/dev/null || true)"
-          for _v in "$TARGET_PIN_ID" "$TARGET_ACCOUNT" "$TARGET_PIN_IDS"; do [ -n "$_v" ] && printf '::add-mask::%s\n' "$_v"; done
-          IFS=',' read -ra _RP_IDS <<< "${TARGET_PIN_ID},${TARGET_PIN_IDS}"
+          TARGET_PIN_ID="$(jq -r '.inputs.seed_pin_id // ""' "$GITHUB_EVENT_PATH" 2>/dev/null || true)"
+          [ -n "$TARGET_PIN_ID" ] && printf '::add-mask::%s\n' "$TARGET_PIN_ID"
+          IFS=',' read -ra _RP_IDS <<< "${TARGET_PIN_ID}"
           for _pid in "${_RP_IDS[@]}"; do _p="${_pid//[[:space:]]/}"; [ -n "$_p" ] && printf '::add-mask::%s\n' "$_p"; done
-          export TARGET_PIN_ID TARGET_ACCOUNT TARGET_PIN_IDS
-          if [ "${CRAWL_MODE}" = "account_quick" ]; then
-            node scripts/account-related-crawler.mjs --job=crawl
-          else
-            node scripts/cluster-intelligence.mjs --job=crawl
-          fi
+          export TARGET_PIN_ID
+          node scripts/cluster-intelligence.mjs --job=crawl
 
   # ============================================================================
   # STAGE 1.5: Plan Job 2 Dynamic Enrichment Shards (1..20 by candidate_pin_id)
@@ -247,18 +224,12 @@ jobs:
           RUN_STARTED_AT: ${{ needs.check-seeds.outputs.run_started_at }}
           DYNAMIC_SHARD_SIZING: 'true'
         run: |
-          TARGET_PIN_ID="$(jq -r '[.inputs.seed_pin_id // "", .inputs.pin_ids // ""] | map(select(length > 0)) | join(",")' "$GITHUB_EVENT_PATH" 2>/dev/null || true)"
-          TARGET_ACCOUNT="$(jq -r '.inputs.target_account // ""' "$GITHUB_EVENT_PATH" 2>/dev/null || true)"
-          TARGET_PIN_IDS="$(jq -r '.inputs.pin_ids // ""' "$GITHUB_EVENT_PATH" 2>/dev/null || true)"
-          for _v in "$TARGET_PIN_ID" "$TARGET_ACCOUNT" "$TARGET_PIN_IDS"; do [ -n "$_v" ] && printf '::add-mask::%s\n' "$_v"; done
-          IFS=',' read -ra _RP_IDS <<< "${TARGET_PIN_ID},${TARGET_PIN_IDS}"
+          TARGET_PIN_ID="$(jq -r '.inputs.seed_pin_id // ""' "$GITHUB_EVENT_PATH" 2>/dev/null || true)"
+          [ -n "$TARGET_PIN_ID" ] && printf '::add-mask::%s\n' "$TARGET_PIN_ID"
+          IFS=',' read -ra _RP_IDS <<< "${TARGET_PIN_ID}"
           for _pid in "${_RP_IDS[@]}"; do _p="${_pid//[[:space:]]/}"; [ -n "$_p" ] && printf '::add-mask::%s\n' "$_p"; done
-          export TARGET_PIN_ID TARGET_ACCOUNT TARGET_PIN_IDS
-          if [ "${CRAWL_MODE}" = "account_quick" ]; then
-            node scripts/account-related-crawler.mjs --job=plan-enrich
-          else
-            node scripts/cluster-intelligence.mjs --job=plan-enrich
-          fi
+          export TARGET_PIN_ID
+          node scripts/cluster-intelligence.mjs --job=plan-enrich
 
   # ============================================================================
   # JOB 2: Sharded Stage-1 Enrichment & Rule Evaluation/Staging (1..20 Workers)
@@ -313,18 +284,12 @@ jobs:
           SHARD_TOTAL: ${{ needs.plan-enrich.outputs.enrich_shard_count }}
           RUN_STARTED_AT: ${{ needs.check-seeds.outputs.run_started_at }}
         run: |
-          TARGET_PIN_ID="$(jq -r '[.inputs.seed_pin_id // "", .inputs.pin_ids // ""] | map(select(length > 0)) | join(",")' "$GITHUB_EVENT_PATH" 2>/dev/null || true)"
-          TARGET_ACCOUNT="$(jq -r '.inputs.target_account // ""' "$GITHUB_EVENT_PATH" 2>/dev/null || true)"
-          TARGET_PIN_IDS="$(jq -r '.inputs.pin_ids // ""' "$GITHUB_EVENT_PATH" 2>/dev/null || true)"
-          for _v in "$TARGET_PIN_ID" "$TARGET_ACCOUNT" "$TARGET_PIN_IDS"; do [ -n "$_v" ] && printf '::add-mask::%s\n' "$_v"; done
-          IFS=',' read -ra _RP_IDS <<< "${TARGET_PIN_ID},${TARGET_PIN_IDS}"
+          TARGET_PIN_ID="$(jq -r '.inputs.seed_pin_id // ""' "$GITHUB_EVENT_PATH" 2>/dev/null || true)"
+          [ -n "$TARGET_PIN_ID" ] && printf '::add-mask::%s\n' "$TARGET_PIN_ID"
+          IFS=',' read -ra _RP_IDS <<< "${TARGET_PIN_ID}"
           for _pid in "${_RP_IDS[@]}"; do _p="${_pid//[[:space:]]/}"; [ -n "$_p" ] && printf '::add-mask::%s\n' "$_p"; done
-          export TARGET_PIN_ID TARGET_ACCOUNT TARGET_PIN_IDS
-          if [ "${CRAWL_MODE}" = "account_quick" ]; then
-            node scripts/account-related-crawler.mjs --job=enrich
-          else
-            node scripts/cluster-intelligence.mjs --job=enrich
-          fi
+          export TARGET_PIN_ID
+          node scripts/cluster-intelligence.mjs --job=enrich
 
   # ============================================================================
   # STAGE 2: Finalize Seed Statuses & Notify VPS Cache Refresh
@@ -372,39 +337,27 @@ jobs:
           CRAWL_MODE: ${{ inputs.mode || 'seed_deep' }}
           RUN_STARTED_AT: ${{ needs.check-seeds.outputs.run_started_at }}
         run: |
-          TARGET_PIN_ID="$(jq -r '[.inputs.seed_pin_id // "", .inputs.pin_ids // ""] | map(select(length > 0)) | join(",")' "$GITHUB_EVENT_PATH" 2>/dev/null || true)"
-          TARGET_ACCOUNT="$(jq -r '.inputs.target_account // ""' "$GITHUB_EVENT_PATH" 2>/dev/null || true)"
-          TARGET_PIN_IDS="$(jq -r '.inputs.pin_ids // ""' "$GITHUB_EVENT_PATH" 2>/dev/null || true)"
-          for _v in "$TARGET_PIN_ID" "$TARGET_ACCOUNT" "$TARGET_PIN_IDS"; do [ -n "$_v" ] && printf '::add-mask::%s\n' "$_v"; done
-          IFS=',' read -ra _RP_IDS <<< "${TARGET_PIN_ID},${TARGET_PIN_IDS}"
+          TARGET_PIN_ID="$(jq -r '.inputs.seed_pin_id // ""' "$GITHUB_EVENT_PATH" 2>/dev/null || true)"
+          [ -n "$TARGET_PIN_ID" ] && printf '::add-mask::%s\n' "$TARGET_PIN_ID"
+          IFS=',' read -ra _RP_IDS <<< "${TARGET_PIN_ID}"
           for _pid in "${_RP_IDS[@]}"; do _p="${_pid//[[:space:]]/}"; [ -n "$_p" ] && printf '::add-mask::%s\n' "$_p"; done
-          export TARGET_PIN_ID TARGET_ACCOUNT TARGET_PIN_IDS
-          if [ "${CRAWL_MODE}" = "account_quick" ]; then
-            node scripts/account-related-crawler.mjs --job=finalize
-          else
-            node scripts/cluster-intelligence.mjs --job=finalize
-          fi
+          export TARGET_PIN_ID
+          node scripts/cluster-intelligence.mjs --job=finalize
       - name: Notify VPS Server Post-Crawl Fan-Out
         env:
           API_SECRET_KEY: ${{ secrets.API_SECRET_KEY }}
           APP_PUBLIC_URL: ${{ vars.APP_PUBLIC_URL || secrets.APP_PUBLIC_URL || 'https://app.hymum.com' }}
           WORKSPACE_ID: ${{ inputs.workspace_id || 'all' }}
           FOLDER_ID: ${{ inputs.folder_id || '' }}
-          CRAWL_MODE: ${{ inputs.mode || 'seed_deep' }}
         run: |
           if [ -z "$API_SECRET_KEY" ]; then
             echo "⚠️ API_SECRET_KEY secret is not configured — skipping VPS post-crawl fan-out."
             exit 0
           fi
-          SOURCE_NAME="related_pins_crawler"
-          if [ "${CRAWL_MODE}" = "account_quick" ]; then
-            SOURCE_NAME="account_related_crawler"
-          fi
           PAYLOAD=$(jq -nc \
             --arg ws "$WORKSPACE_ID" \
             --arg fid "$FOLDER_ID" \
-            --arg src "$SOURCE_NAME" \
-            '{source: $src}
+            '{source: "related_pins_crawler"}
              + (if ($ws | test("^[1-9][0-9]*$")) then {workspace_id: ($ws | tonumber)} else {} end)
              + (if ($fid | test("^[1-9][0-9]*$")) then {folder_id: ($fid | tonumber)} else {} end)')
           HTTP_CODE="000"

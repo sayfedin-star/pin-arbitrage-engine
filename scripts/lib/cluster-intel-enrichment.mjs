@@ -20,7 +20,7 @@ import {
 } from '../../src/core/pinterest/index.mjs';
 import { redactSecrets } from '../../src/http/security-and-response.mjs';
 import { isStage1AnnotationCheckSatisfied } from '../../src/modules/workspaces/settings-helpers.mjs';
-import { upsertMasterCatalogNonDestructiveTx } from './reconcile-v6-hydration.mjs';
+import { upsertMasterCatalogNonDestructiveTx } from '../../src/modules/pins/catalog-hydration.mjs';
 import {
   fetchPinDetails,
   isConfirmedDeletedPinResponse,

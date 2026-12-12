@@ -1,28 +1,11 @@
 /**
  * src/routes/newborn-settings-routes.mjs
  *
- * Native Fastify Route Plugin for Newborn Settings & Launchpad (`< 220 LOC`).
- * Backed cleanly by `workspace_settings` (`newborn_settings`, `pin_graph_rules`, `extraction_targets`).
- * Named Rule Profiles (`/api/newborn/rules*`) are permanently retired in V6.
+ * Native Fastify Route Plugin for Newborn Trends Launchpad (`GET / POST /api/newborn/launchpad`).
+ * Discovery settings are unified into canonical `GET / PATCH /api/workspaces/settings`.
  */
 
-import { invalidateWorkspaceCaches } from '../lib/cache-registry.mjs';
 import { normalizeTrendCountry } from '../modules/keywords/trends-service.mjs';
-import {
-  buildRelatedPinsStatus,
-  getWorkspaceSettingsBundle
-} from '../modules/workspaces/context.mjs';
-import {
-  SURFACES_CATALOG,
-  VALID_UPLOAD_PROVENANCE,
-  OFFICIAL_L1_INTERESTS,
-  SUPPORTED_TREND_TYPES,
-  SUPPORTED_TREND_COUNTRIES,
-  getNewbornSettings,
-  patchNewbornSettings,
-  evaluateAutomationSchedule,
-  getNewbornCookieStatus
-} from '../modules/newborn/settings.mjs';
 import {
   getNewbornLaunchpadFeed,
   refreshNewbornLaunchpadFeed
@@ -32,11 +15,9 @@ import {
   clampLimit,
   buildCanonicalCacheKey,
   getCachedOrFetch,
-  invalidateWorkspaceEdgeCache,
   checkPinterestCircuitBreaker
 } from '../http/security-and-response.mjs';
 import {
-  assertOptionalSettingsPlainObject,
   validateNewbornQueryOwnership,
   resolveNewbornFolderInput,
   sendDirectModeCircuitBreaker,
@@ -44,62 +25,7 @@ import {
 } from './newborn-helpers.mjs';
 
 export async function newbornSettingsRoutesPlugin(app) {
-  // 1. GET /api/newborn/settings — strictly no-store, backed by workspace_settings
-  app.get('/api/newborn/settings', async (request) => {
-    const { sql, workspaceId, env } = request.paeApi;
-    const bundle = await getWorkspaceSettingsBundle(sql, workspaceId, {
-      includeNewborn: true,
-      includeCookieEnc: true,
-      env
-    });
-    const wsSettings = sql ? bundle.wsSettings : null;
-    const [settings, cookieStatus] = await Promise.all([
-      getNewbornSettings(sql, { workspaceId, preloadedRow: bundle.newbornSettings }),
-      getNewbornCookieStatus(sql, env, { workspaceId, resolvedCookie: bundle.resolvedCookie, wsSettings })
-    ]);
-    const schedule = evaluateAutomationSchedule(settings);
-    return jsonResponse({
-      success: true,
-      settings,
-      schedule,
-      cookie_status: cookieStatus,
-      pin_graph_rules: wsSettings?.pin_graph_rules || null,
-      related_pins_status: buildRelatedPinsStatus(wsSettings?.pin_graph_rules),
-      surfaces_catalog: SURFACES_CATALOG,
-      valid_upload_provenance: VALID_UPLOAD_PROVENANCE,
-      l1_interests_catalog: OFFICIAL_L1_INTERESTS,
-      supported_trend_types: SUPPORTED_TREND_TYPES,
-      supported_countries: SUPPORTED_TREND_COUNTRIES
-    }, 200, -1);
-  });
-
-  // 1B. PATCH /api/newborn/settings
-  app.patch('/api/newborn/settings', async (request) => {
-    const { sql, workspaceId, env } = request.paeApi;
-    const body = await request.json();
-    let rawPayload;
-    try {
-      assertOptionalSettingsPlainObject(body);
-      rawPayload = (body && typeof body === 'object' && body.settings && typeof body.settings === 'object')
-        ? body.settings
-        : (body || {});
-    } catch (err) {
-      return await handleNewbornRouteError(err, env);
-    }
-
-    const settings = await patchNewbornSettings(sql, rawPayload, { workspaceId });
-    const schedule = evaluateAutomationSchedule(settings);
-    invalidateWorkspaceCaches(workspaceId);
-    await invalidateWorkspaceEdgeCache(workspaceId, 'newborn');
-
-    return jsonResponse({
-      success: true,
-      settings,
-      schedule
-    }, 200, -1);
-  });
-
-  // 2A. GET /api/newborn/launchpad (pure read from trends_cache + workspace_newborn_pins)
+  // 1A. GET /api/newborn/launchpad (pure read from trends_cache + workspace_newborn_pins)
   app.get('/api/newborn/launchpad', async (request) => {
     const { sql, workspaceId, searchParams } = request.paeApi;
     const ownership = await validateNewbornQueryOwnership(sql, searchParams, workspaceId);
@@ -150,7 +76,7 @@ export async function newbornSettingsRoutesPlugin(app) {
     return jsonResponse({ success: true, ...feed }, 200, -1);
   });
 
-  // 2B. POST /api/newborn/launchpad (live refresh against trends.pinterest.com — isolated 'trends' breaker)
+  // 1B. POST /api/newborn/launchpad (live refresh against trends.pinterest.com — isolated 'trends' breaker)
   app.post('/api/newborn/launchpad', async (request, reply) => {
     const { sql, workspaceId, env } = request.paeApi;
     const body = await request.json().catch(() => ({}));

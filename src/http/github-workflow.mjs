@@ -14,7 +14,7 @@ export const VALID_WORKFLOW_CHOICES = Object.freeze({
     mode: Object.freeze(['auto_cycle', 'discovery', 'watchlist_poll', 'snowball', 'db_run'])
   }),
   'related-pins-crawler.yml': Object.freeze({
-    mode: Object.freeze(['seed_deep', 'account_quick', 'watchlist_pins'])
+    mode: Object.freeze(['seed_deep', 'watchlist_pins'])
   }),
   'taxonomy-harvester.yml': Object.freeze({
     mode: Object.freeze(['scheduled_due', 'campaign_sync', 'keyword_sync', 'workspace_sync']),
@@ -49,7 +49,7 @@ const DECLARED_WORKFLOW_INPUTS = Object.freeze({
     'mode', 'query', 'shards', 'run_id', 'cluster_id', 'workspace_id', 'force'
   ]),
   'related-pins-crawler.yml': new Set([
-    'mode', 'seed_pin_id', 'target_account', 'pin_ids', 'max_pages', 'workspace_id', 'folder_id', 'force_recrawl'
+    'mode', 'seed_pin_id', 'max_pages', 'workspace_id', 'folder_id', 'force_recrawl'
   ]),
   'taxonomy-harvester.yml': new Set([
     'mode', 'workspace_id', 'folder_id', 'keyword_id', 'force_refresh', 'max_terms', 'skip_wakeup', 'trigger_source'

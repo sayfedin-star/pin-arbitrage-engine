@@ -17,9 +17,6 @@ export {
   getTopDestinationUrls,
   getTopDestinationUrlPins
 } from './creator-top-urls.mjs';
-export {
-  getCompetitorRelatedIntersections
-} from './creator-related-and-sweep.mjs';
 
 /**
  * Quick Pulse (~3s): high-speed parallel sync of creator profile & boards metadata.

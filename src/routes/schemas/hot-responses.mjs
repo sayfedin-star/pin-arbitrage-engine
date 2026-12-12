@@ -92,9 +92,51 @@ export const WORKSPACES_LIST_200_SCHEMA = {
   }
 };
 
+const PIN_GRAPH_RULES_SCHEMA = {
+  type: ['object', 'null'],
+  additionalProperties: false,
+  properties: {
+    auto_trigger_enabled: { type: 'boolean' },
+    min_saves: { type: 'integer' },
+    min_repins: { type: 'integer' },
+    max_pin_age_days: { type: 'integer' },
+    match_mode: { type: 'string' },
+    linkless_only: { type: 'boolean' },
+    max_pages: { type: 'integer' },
+    seed_dedup_days: { type: 'integer' },
+    engine_mode: { type: 'string' }
+  }
+};
+
+const RELATED_PINS_STATUS_SCHEMA = {
+  type: ['object', 'null'],
+  additionalProperties: false,
+  properties: {
+    enabled: { type: 'boolean' },
+    auto_trigger_enabled: { type: 'boolean' },
+    min_saves: { type: 'integer' },
+    min_repins: { type: 'integer' },
+    max_pin_age_days: { type: 'integer' },
+    match_mode: { type: 'string' },
+    linkless_only: { type: 'boolean' },
+    max_pages: { type: 'integer' },
+    seed_dedup_days: { type: 'integer' },
+    engine_mode: { type: 'string' }
+  }
+};
+
+const EXTRACTION_SURFACE_TARGET_SCHEMA = {
+  type: 'object',
+  additionalProperties: false,
+  properties: {
+    enabled: { type: 'boolean' },
+    target_pins: { type: 'integer' }
+  }
+};
+
 export const WORKSPACE_SETTINGS_200_SCHEMA = {
   type: 'object',
-  additionalProperties: true,
+  additionalProperties: false,
   properties: {
     success: { type: 'boolean' },
     workspace_id: { type: 'integer' },
@@ -114,7 +156,103 @@ export const WORKSPACE_SETTINGS_200_SCHEMA = {
     watchlist_sweep_interval_days: { type: ['integer', 'null'] },
     watchlist_pins_auto_related_enabled: { type: ['boolean', 'null'] },
     watchlist_pins_related_limit: { type: ['integer', 'null'] },
-    related_pins_status: { type: ['object', 'null'], additionalProperties: true },
+    pin_graph_rules: PIN_GRAPH_RULES_SCHEMA,
+    related_pins_status: RELATED_PINS_STATUS_SCHEMA,
+    schedule: {
+      type: ['object', 'null'],
+      additionalProperties: false,
+      properties: {
+        auto_track_enabled: { type: 'boolean' },
+        cadence: { type: 'string' },
+        interval_minutes: { type: 'number' },
+        watchlist_poll_interval_minutes: { type: 'number' },
+        in_target_window: { type: 'boolean' },
+        current_utc_hour: { type: 'integer' },
+        target_window_utc: {
+          type: 'object',
+          additionalProperties: false,
+          properties: {
+            start_hour: { type: 'integer' },
+            end_hour: { type: 'integer' }
+          }
+        },
+        cooldown_active: { type: 'boolean' },
+        cooldown_remaining_seconds: { type: 'integer' },
+        discovery_due: { type: 'boolean' },
+        watchlist_poll_due: { type: 'boolean' },
+        last_discovery_run_at: { type: ['string', 'null'] },
+        last_watchlist_poll_at: { type: ['string', 'null'] },
+        next_discovery_at: { type: ['string', 'null'] },
+        next_watchlist_poll_at: { type: ['string', 'null'] }
+      }
+    },
+    cookie_status: {
+      type: ['object', 'null'],
+      additionalProperties: false,
+      properties: {
+        has_cookie: { type: 'boolean' },
+        is_configured: { type: 'boolean' },
+        guest_only_discovery: { type: ['boolean', 'null'] },
+        misconfigured: { type: ['boolean', 'null'] },
+        status: { type: ['string', 'null'] },
+        error_code: { type: ['string', 'null'] },
+        preview: { type: 'string' },
+        zone_routing_mode: { type: 'string' },
+        auth_surfaces_unlocked: { type: 'array', items: { type: 'string' } },
+        zero_cookie_surfaces: { type: 'array', items: { type: 'string' } },
+        source: { type: 'string' },
+        cookie_health: { type: ['string', 'null'] },
+        cookie_checked_at: { type: ['string', 'null'] },
+        cookie_last_error: { type: ['string', 'null'] }
+      }
+    },
+    surfaces_catalog: {
+      type: ['array', 'null'],
+      items: {
+        type: 'object',
+        additionalProperties: false,
+        properties: {
+          id: { type: 'string' },
+          label: { type: 'string' },
+          endpoint: { type: 'string' },
+          cookie_zone: { type: 'string' },
+          guest_fallback_supported: { type: 'boolean' },
+          default_enabled: { type: 'boolean' },
+          default_max_pages: { type: 'integer' }
+        }
+      }
+    },
+    valid_upload_provenance: {
+      type: ['array', 'null'],
+      items: { type: 'string' }
+    },
+    l1_interests_catalog: {
+      type: ['array', 'null'],
+      items: {
+        type: 'object',
+        additionalProperties: false,
+        properties: {
+          id: { type: 'string' },
+          slug: { type: 'string' },
+          label: { type: 'string' }
+        }
+      }
+    },
+    supported_trend_types: {
+      type: ['array', 'null'],
+      items: { type: 'string' }
+    },
+    supported_countries: {
+      type: ['array', 'null'],
+      items: {
+        type: 'object',
+        additionalProperties: false,
+        properties: {
+          code: { type: 'string' },
+          label: { type: 'string' }
+        }
+      }
+    },
     valid_watchlist_sweep_intervals: {
       type: ['array', 'null'],
       items: { type: 'integer' }
@@ -153,7 +291,7 @@ export const WORKSPACE_SETTINGS_200_SCHEMA = {
     },
     settings: {
       type: ['object', 'null'],
-      additionalProperties: true,
+      additionalProperties: false,
       properties: {
         workspace_id: { type: 'integer' },
         max_pin_age_days: { type: ['integer', 'null'] },
@@ -179,9 +317,27 @@ export const WORKSPACE_SETTINGS_200_SCHEMA = {
         watchlist_pins_related_limit: { type: ['integer', 'null'] },
         execution_mode: { type: ['string', 'null'] },
         default_capsule_mode: { type: ['string', 'null'] },
-        extraction_targets: { type: ['object', 'null'], additionalProperties: true },
-        pin_graph_rules: { type: ['object', 'null'], additionalProperties: true },
-        related_pins_status: { type: ['object', 'null'], additionalProperties: true },
+        extraction_targets: {
+          type: ['object', 'null'],
+          additionalProperties: false,
+          properties: {
+            search: EXTRACTION_SURFACE_TARGET_SCHEMA,
+            boards: {
+              type: 'object',
+              additionalProperties: false,
+              properties: {
+                enabled: { type: 'boolean' },
+                max_boards: { type: 'integer' },
+                target_pins_per_board: { type: 'integer' }
+              }
+            },
+            idea_page: EXTRACTION_SURFACE_TARGET_SCHEMA,
+            home_feed: EXTRACTION_SURFACE_TARGET_SCHEMA,
+            related_pins: EXTRACTION_SURFACE_TARGET_SCHEMA
+          }
+        },
+        pin_graph_rules: PIN_GRAPH_RULES_SCHEMA,
+        related_pins_status: RELATED_PINS_STATUS_SCHEMA,
         has_cookie: { type: ['boolean', 'null'] },
         cookie_health: { type: ['string', 'null'] },
         cookie_checked_at: { type: ['string', 'null'] },

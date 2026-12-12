@@ -12,7 +12,7 @@ import { extractAuthenticPinTitle, isAiVisionCaptionTitle } from '../../src/doma
 import { sanitizeDestinationUrl } from '../../src/domain/wire-sanitizer.mjs';
 import { redactSecrets } from '../../src/http/security-and-response.mjs';
 import { buildStage1DeepDnaMetaPatch } from '../../src/modules/workspaces/settings-helpers.mjs';
-import { normalizePinResourceDetails } from './reconcile-v6-hydration.mjs';
+import { normalizePinResourceDetails } from '../../src/modules/pins/catalog-hydration.mjs';
 
 function resolveEnrichedTitle(candidate, enriched) {
   const existingEval = extractAuthenticPinTitle(

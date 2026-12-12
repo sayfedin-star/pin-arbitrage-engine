@@ -136,11 +136,9 @@ ${getNewbornClientDefaultsJs()}
 
         async loadSettingsAndCatalogs() {
           try {
-            const [wsRes, nbRes] = await Promise.all([
-              this.apiJson('/api/workspaces/settings').catch(() => null),
-              this.apiJson('/api/newborn/settings').catch(() => null)
-            ]);
-            const ws = wsRes?.data?.settings || null;
+            const wsRes = await this.apiJson('/api/workspaces/settings').catch(() => null);
+            const wsData = wsRes?.data || null;
+            const ws = wsData?.settings || null;
             if (ws) {
               this.workspaceSettings = ws;
               this.workspaceSettingsLoaded = true;
@@ -172,14 +170,13 @@ ${getNewbornClientDefaultsJs()}
                 home_feed: Boolean(et.home_feed?.enabled)
               };
             }
-            const nbData = nbRes?.data || null;
-            if (nbData) {
-              if (nbData.cookie_status) this.cookieStatus = nbData.cookie_status;
-              if (Array.isArray(nbData.l1_interests_catalog) && nbData.l1_interests_catalog.length > 0) {
-                this.l1InterestsCatalog = nbData.l1_interests_catalog;
+            if (wsData) {
+              if (wsData.cookie_status) this.cookieStatus = wsData.cookie_status;
+              if (Array.isArray(wsData.l1_interests_catalog) && wsData.l1_interests_catalog.length > 0) {
+                this.l1InterestsCatalog = wsData.l1_interests_catalog;
               }
-              if (Array.isArray(nbData.supported_countries) && nbData.supported_countries.length > 0) {
-                this.supportedCountries = nbData.supported_countries;
+              if (Array.isArray(wsData.supported_countries) && wsData.supported_countries.length > 0) {
+                this.supportedCountries = wsData.supported_countries;
               }
             }
           } catch (err) {
@@ -200,6 +197,16 @@ ${getNewbornClientDefaultsJs()}
           return 'Age <= ' + age + 'd · Min Re-pins ' + repins + ' · Min Saves ' + saves + ' · Top ' + topN + ' · ' + mode + guestSuffix;
         },
 
+        async saveSettings(patch = {}) {
+          const { data } = await this.apiJson('/api/workspaces/settings', {
+            method: 'PATCH',
+            body: JSON.stringify(patch || {})
+          });
+          if (data?.settings) this.workspaceSettings = data.settings;
+          if (data?.cookie_status) this.cookieStatus = data.cookie_status;
+          return data;
+        },
+
         async savePinTargetsToWorkspaceSettings() {
           if (this.isSavingPinTargets) return;
           this.isSavingPinTargets = true;
@@ -216,11 +223,7 @@ ${getNewbornClientDefaultsJs()}
               related_pins: { enabled: Boolean(p.related?.enabled), target_pins: Math.max(25, Math.min(2000, Number(p.related?.target_pins) || 300)) },
               home_feed: { enabled: Boolean(p.home_feed?.enabled), target_pins: Math.max(25, Math.min(2000, Number(p.home_feed?.target_pins) || 250)) }
             };
-            const { data } = await this.apiJson('/api/workspaces/settings', {
-              method: 'PATCH',
-              body: JSON.stringify({ extraction_targets })
-            });
-            if (data?.settings) this.workspaceSettings = data.settings;
+            await this.saveSettings({ extraction_targets });
             this.pinTargetsPopoverOpen = false;
             this.toast('Saved surface pin targets to Workspace Settings', 'success');
           } catch (err) {
@@ -237,13 +240,9 @@ ${getNewbornClientDefaultsJs()}
           this.isTogglingRelatedAutoTrigger = true;
           try {
             const currentRules = (this.workspaceSettings && this.workspaceSettings.pin_graph_rules) || {};
-            const { data } = await this.apiJson('/api/workspaces/settings', {
-              method: 'PATCH',
-              body: JSON.stringify({
-                pin_graph_rules: { ...currentRules, auto_trigger_enabled: nextVal }
-              })
+            await this.saveSettings({
+              pin_graph_rules: { ...currentRules, auto_trigger_enabled: nextVal }
             });
-            if (data?.settings) this.workspaceSettings = data.settings;
             this.toast('Related Auto-Trigger ' + (nextVal ? 'enabled' : 'disabled'), 'success');
           } catch (err) {
             this.relatedAutoTriggerEnabled = prevVal;

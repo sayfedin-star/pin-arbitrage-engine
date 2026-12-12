@@ -11,7 +11,6 @@ import { invalidateKeywordTaxonomyCache } from '../modules/keywords/keyword-taxo
 import {
   addCampaignTrackedPins,
   getCampaignTrackedPinsSummary,
-  syncCampaignTopNSerpPins,
   removeCampaignTrackedPin,
   listCampaignPinGraphSeeds,
   addCampaignPinGraphSeeds,
@@ -55,23 +54,6 @@ export function registerFolderTrackingSubroutes(app, {
   };
 
   // 4. Tracked pins: /api/folders/:id/tracked-pins/*
-  app.post('/api/folders/:id/tracked-pins/sync-top-n', async (request) => {
-    const { sql, workspaceId, env } = request.paeApi;
-    const own = await requireOwnedFolder(sql, request.params?.id, workspaceId);
-    if (!own.ok) return own.response;
-    const body = await request.json().catch(() => ({}));
-    const result = await syncCampaignTopNSerpPins(sql, {
-      folderId: own.folderId,
-      workspaceId,
-      topN: body?.top_n ?? body?.serp_top_n ?? null,
-      triggerCrawl: body?.trigger_crawl !== false,
-      env,
-      verifiedFolder: own.folderRow
-    });
-    await bustFolderTrackingCaches(workspaceId, own.folderId);
-    return jsonResponse({ success: true, ...result });
-  });
-
   app.get('/api/folders/:id/tracked-pins', async (request) => {
     const { sql, workspaceId, searchParams } = request.paeApi;
     const own = await requireOwnedFolder(sql, request.params?.id, workspaceId);

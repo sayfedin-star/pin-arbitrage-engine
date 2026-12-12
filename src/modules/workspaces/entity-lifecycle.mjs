@@ -26,13 +26,12 @@ export { parseStrictPositiveInt };
 
 /**
  * Canonical 1-to-1 active discovery-surface creator retention predicate shared by
- * Prong 1 (`creator-profile-metrics.mjs`), `reapOrphanedCreatorsAfterUnlink`, and
- * `reconcile-v6-wave4-dml.mjs`. Preserves creators referenced by Active SERP & Displaced
- * Vault (`keyword_serp_positions` for owned keywords minus ignored pins), active
- * `campaign_tracked_pins`, non-discarded `workspace_newborn_pins`, and watchlisted pins,
- * while STRICTLY EXCLUDING raw unpromoted `candidate_graph_nodes`.
+ * Prong 1 (`creator-profile-metrics.mjs`) and `reapOrphanedCreatorsAfterUnlink`.
+ * Preserves creators referenced by Active SERP & Displaced Vault (`keyword_serp_positions`
+ * for owned keywords minus ignored pins), active `campaign_tracked_pins`, non-discarded
+ * `workspace_newborn_pins`, and watchlisted pins, while STRICTLY EXCLUDING raw unpromoted `candidate_graph_nodes`.
  */
-export function creatorReferencedByActiveDiscoverySurfaceSql(tx, cpAlias = 'cp') {
+function creatorReferencedByActiveDiscoverySurfaceSql(tx, cpAlias = 'cp') {
   const a = assertSafeTableAlias(cpAlias);
   const cleanUmpUserExpr = `LOWER(TRIM(REPLACE(COALESCE(ump_act.creator_username, ''), '@', '')))`;
   if (typeof tx === 'function' && typeof tx.unsafe === 'function') {

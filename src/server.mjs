@@ -127,7 +127,7 @@ if (!isInitialTestEnv && typeof process !== 'undefined' && typeof process.loadEn
 function getServerSqlClient(dsn) {
   const targetDsn = dsn !== undefined ? dsn : (typeof process !== 'undefined' ? process.env?.DATABASE_URL : '') || '';
   if (!targetDsn) return null;
-  return getSqlClient({ DATABASE_URL: targetDsn }, { applicationName: 'pae-server' });
+  return getSqlClient({ DATABASE_URL: targetDsn }, { applicationName: 'pae-server', connection: { jit: 'off' } });
 }
 
 const serverBackgroundTaskQueue = new AsyncTaskQueue(4, 250);
