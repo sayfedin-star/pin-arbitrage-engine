@@ -7,6 +7,7 @@
  */
 
 import { parseJsonArray, parseJsonObject } from '../../utils.mjs';
+import { liveMasterPinPredicateSql } from '../../lib/live-pin-sql.mjs';
 import { DEFAULT_WORKSPACE_ID, parsePositiveWorkspaceId } from '../workspaces/context.mjs';
 import { workspaceOwnsVisiblePinSql } from '../workspaces/pin-admission-sql.mjs';
 import { workspaceOwnsCrawledGraphSeedSql } from '../workspaces/seed-ownership-sql.mjs';
@@ -154,6 +155,7 @@ export async function loadPinRelatedPinsContext(sql, pinId, {
         JOIN candidate_graph_nodes cgn
           ON ss.seed_count > 0 AND ss.has_crawled = TRUE AND cgn.seed_pin_id = ${cleanPinId}
         LEFT JOIN universal_master_pins ump ON ump.pin_id = cgn.candidate_pin_id
+        WHERE ${liveMasterPinPredicateSql(sql, 'ump')}
       ),
       base_pin_ids AS (
         SELECT candidate_pin_id AS pin_id FROM base_candidates
@@ -257,6 +259,7 @@ export async function loadPinRelatedPinsContext(sql, pinId, {
         FROM candidate_graph_nodes cgn_r
         LEFT JOIN universal_master_pins ump_s ON ump_s.pin_id = cgn_r.seed_pin_id
         WHERE cgn_r.candidate_pin_id = ${cleanPinId} AND cgn_r.seed_pin_id <> ${cleanPinId}
+          AND ${liveMasterPinPredicateSql(sql, 'ump_s')}
           AND ${workspaceOwnsCrawledGraphSeedSql(sql, wid, 'cgn_r.seed_pin_id')}
         ORDER BY cgn_r.seed_pin_id, cgn_r.extracted_at DESC NULLS LAST
         LIMIT 20

@@ -11,6 +11,7 @@
 import { isCommercialOrAdPin } from '../../domain/ad-classifier.mjs';
 import { toSafePrimitiveString, extractImageSignature } from '../../domain/normalizers.mjs';
 import { extractAuthenticPinTitle } from '../../domain/pin-title-engine.mjs';
+import { isPinTombstoned } from '../../lib/live-pin-sql.mjs';
 import {
   sanitizeDestinationUrl,
   sanitizeHttpUrl,
@@ -27,6 +28,9 @@ import {
   extractCreationMethodAndMedia,
   extractRepinAndRootInfo
 } from './pin-formatter-helpers.mjs';
+import { findPinInTree, extractRichAndTaxonomyFields } from './pin-formatter-tree.mjs';
+
+export { findPinInTree };
 
 /**
  * Extracts a canonical numeric Pinterest Snowflake Pin ID (`/^\d{10,30}$/`) from a raw pin payload.
@@ -55,65 +59,6 @@ export function extractCanonicalNumericPinId(raw) {
       return s;
     }
   }
-  return null;
-}
-
-function isPinCandidate(o) {
-  if (!o || typeof o !== 'object') return false;
-  return Boolean(
-    o.title !== undefined ||
-    o.description !== undefined ||
-    o.images ||
-    o.images_orig ||
-    o.aggregated_pin_data ||
-    o.aggregatedStats ||
-    o.aggregatedPinData ||
-    o.board ||
-    o.pinner ||
-    o.save_count !== undefined ||
-    o.saveCount !== undefined ||
-    o.repin_count !== undefined ||
-    o.repinCount !== undefined ||
-    o.pinJoin
-  );
-}
-
-/**
- * Recursively search a Pinterest JSON/Redux/Relay object tree for a pin matching pinId.
- */
-export function findPinInTree(obj, pinId, depth = 0) {
-  if (depth > 20 || !obj || typeof obj !== 'object') return null;
-
-  const pIdStr = toSafePrimitiveString(pinId);
-  if (!pIdStr) return null;
-  const idMatch =
-    (obj.id && toSafePrimitiveString(obj.id) === pIdStr) ||
-    (obj.pin_id && toSafePrimitiveString(obj.pin_id) === pIdStr) ||
-    (obj.entityId && toSafePrimitiveString(obj.entityId) === pIdStr) ||
-    (obj.node_id && toSafePrimitiveString(obj.node_id) === pIdStr);
-
-  if (idMatch && isPinCandidate(obj)) {
-    return obj;
-  }
-
-  if (Object.prototype.hasOwnProperty.call(obj, pIdStr) && isPinCandidate(obj[pIdStr])) {
-    return obj[pIdStr];
-  }
-
-  if (Array.isArray(obj)) {
-    for (const item of obj) {
-      const found = findPinInTree(item, pinId, depth + 1);
-      if (found) return found;
-    }
-    return null;
-  }
-
-  for (const key of Object.keys(obj)) {
-    if (key === '__proto__' || key === 'constructor' || key === 'prototype') continue;
-    const found = findPinInTree(obj[key], pinId, depth + 1);
-    if (found) return found;
-  }
-
   return null;
 }
 
@@ -256,51 +201,8 @@ export function formatPin(pin) {
     ''
   );
 
-  const isForbiddenRichKey = (rk) => {
-    if (rk === '__proto__' || rk === 'constructor' || rk === 'prototype') return true;
-    const stripped = rk.replace(/[\u0000-\u001F\u007F]|[\uD800-\uDBFF](?![\uDC00-\uDFFF])|(?<![\uD800-\uDBFF])[\uDC00-\uDFFF]/g, '').trim();
-    return stripped === '__proto__' || stripped === 'constructor' || stripped === 'prototype';
-  };
-  const copySafeRich = (src) => {
-    const clean = {};
-    for (const [rk, rv] of Object.entries(src)) {
-      if (isForbiddenRichKey(rk)) continue;
-      clean[rk] = rv;
-    }
-    return clean;
-  };
-  const richMetadata = (pin.rich_metadata && typeof pin.rich_metadata === 'object' && !Array.isArray(pin.rich_metadata)) ? {
-    ...copySafeRich(pin.rich_metadata),
-    ...(pin.rich_metadata.title !== undefined ? { title: cleanDecodedText(pin.rich_metadata.title) } : {}),
-    ...(pin.rich_metadata.description !== undefined ? { description: cleanDecodedText(pin.rich_metadata.description) } : {}),
-    ...(pin.rich_metadata.site_name !== undefined ? { site_name: cleanDecodedText(pin.rich_metadata.site_name) } : {}),
-    url: sanitizeDestinationUrl(toSafePrimitiveString(pin.rich_metadata.url))
-  } : (pin.richMetadata ? {
-    site_name: cleanDecodedText(pin.richMetadata.siteName || ''),
-    title: cleanDecodedText(pin.richMetadata.title || ''),
-    description: cleanDecodedText(pin.richMetadata.description || ''),
-    url: sanitizeDestinationUrl(toSafePrimitiveString(pin.richMetadata.url)),
-    article_published_at: pin.article_published_at || pin.richMetadata.article?.datePublished || null,
-    type: pin.richMetadata.type || (pin.richMetadata.article ? 'article' : null)
-  } : null);
-
-  const categoryBreadcrumbs = Array.isArray(pin.pinJoin?.seoBreadcrumbs)
-    ? pin.pinJoin.seoBreadcrumbs.map((b) => cleanDecodedText(b?.name)).filter(Boolean)
-    : (Array.isArray(pin.seo_breadcrumbs) ? pin.seo_breadcrumbs.map((b) => cleanDecodedText(b)).filter(Boolean) : []);
-
-  const seoRelatedInterests = Array.isArray(pin.pinJoin?.seoRelatedInterests)
-    ? pin.pinJoin.seoRelatedInterests
-      .map((i) => ({ name: cleanDecodedText(i?.name), url: sanitizeHttpUrl(i?.url || '', { allowRelative: true }) }))
-      .filter((i) => i.name)
-    : (Array.isArray(pin.seo_related_interests)
-      ? pin.seo_related_interests.map((i) => (i && typeof i === 'object'
-        ? {
-            ...copySafeRich(i),
-            ...(i.name !== undefined ? { name: cleanDecodedText(i.name) } : {}),
-            url: sanitizeHttpUrl(toSafePrimitiveString(i.url), { allowRelative: true })
-          }
-        : cleanDecodedText(i)))
-      : []);
+  const { richMetadata, categoryBreadcrumbs, seoRelatedInterests } = extractRichAndTaxonomyFields(pin);
+  const isDeleted = isPinTombstoned(pin);
 
   const titleExtract = extractAuthenticPinTitle(pin, { decodeEntities: false });
   const authenticTitle = cleanDecodedText(titleExtract.title);
@@ -371,6 +273,7 @@ export function formatPin(pin) {
     is_video: isVideoPin,
     is_carousel: isCarousel,
     is_product: isProduct,
+    ...(isDeleted ? { is_deleted: true, deleted_status: 'archived_404' } : {}),
     save_count: saves,
     saves,
     has_explicit_saves: hasExplicitSaves,

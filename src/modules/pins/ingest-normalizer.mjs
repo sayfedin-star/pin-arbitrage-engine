@@ -6,6 +6,7 @@
  * monotonically, and enforces strict numeric Snowflake Pin IDs before DB writes.
  */
 
+import { buildCanonicalTombstoneMetadata } from '../../lib/live-pin-sql.mjs';
 import { buildRichPinMetadataPayload } from '../../domain/pin-intelligence.mjs';
 import {
   qualifyPin,
@@ -130,7 +131,7 @@ export function prepareBatchIngestionPayload(pins = [], accountUsernameOrOptions
       const hasExplicitRepins = Boolean(
         repinCount !== null && (repinCount > 0 || isPidgetsRepin || (!isUnhydratedRepinSrc && effExplicitRepins !== false))
       );
-      const isHydrated = isDeleted ? Boolean(p.is_hydrated === true) : Boolean(p.is_hydrated === true || (saveCount !== null && Number.isFinite(saveCount)));
+      const isHydrated = isDeleted ? false : Boolean(p.is_hydrated === true || (saveCount !== null && Number.isFinite(saveCount)));
       const velNum = parseStrictFiniteMetric(p.velocity);
       const rawCreatorHandle = cleanHandle(p.creator_username || p.account_username || cleanAccount);
       const creatorUsername = canon.is_repin
@@ -165,11 +166,12 @@ export function prepareBatchIngestionPayload(pins = [], accountUsernameOrOptions
         ...richMeta,
         ...(p.deep_dna_checked_at && !richMeta.deep_dna_checked_at ? { deep_dna_checked_at: p.deep_dna_checked_at } : {}),
         ...(p.empty_annotation_retried_at && !richMeta.empty_annotation_retried_at ? { empty_annotation_retried_at: p.empty_annotation_retried_at } : {}),
-        ...(isDeleted ? {
-          is_deleted: true,
-          deleted_status: 'archived_404',
-          deleted_at: safeParseIsoTimestamp(p.deleted_at || p.metadata?.deleted_at || richMeta.deleted_at) || new Date().toISOString()
-        } : {}),
+        ...(isDeleted
+          ? buildCanonicalTombstoneMetadata(
+            {},
+            safeParseIsoTimestamp(p.deleted_at || p.metadata?.deleted_at || richMeta.deleted_at) || new Date().toISOString()
+          )
+          : {}),
         ...(titleInfo.title_tier > 0 ? { title_tier: titleInfo.title_tier } : {}),
         ...(titleInfo.auto_alt_text && !richMeta.auto_alt_text ? { auto_alt_text: titleInfo.auto_alt_text } : {}),
         ...(resolvedCreationMethod !== rawCanonMethod ? { creation_method: resolvedCreationMethod, method: resolvedCreationMethod } : {}),
@@ -210,10 +212,10 @@ export function prepareBatchIngestionPayload(pins = [], accountUsernameOrOptions
         daily_repin_velocity: isDeleted ? null : (repinCount !== null ? parseStrictFiniteMetric(p.daily_repin_velocity) : null),
         delta_saves_24h: isDeleted ? null : parseStrictBigIntMetric(p.delta_saves_24h, { nonNegative: true }),
         delta_repins_24h: isDeleted ? null : parseStrictBigIntMetric(p.delta_repins_24h, { nonNegative: true }),
-        gains_5d: parseStrictBigIntMetric(p.gains_5d),
-        gains_7d: parseStrictBigIntMetric(p.gains_7d),
-        gains_10d: parseStrictBigIntMetric(p.gains_10d),
-        gains_15d: parseStrictBigIntMetric(p.gains_15d),
+        gains_5d: isDeleted ? null : parseStrictBigIntMetric(p.gains_5d),
+        gains_7d: isDeleted ? null : parseStrictBigIntMetric(p.gains_7d),
+        gains_10d: isDeleted ? null : parseStrictBigIntMetric(p.gains_10d),
+        gains_15d: isDeleted ? null : parseStrictBigIntMetric(p.gains_15d),
         is_product: Boolean(p.is_product || richMeta.is_product),
         is_video: isVideo,
         creation_method: resolvedCreationMethod,
@@ -233,7 +235,8 @@ export function prepareBatchIngestionPayload(pins = [], accountUsernameOrOptions
 
     const serpWorkspaceId = parsePosInt(p.workspace_id) ?? parsePosInt(options.workspaceId ?? options.workspace_id);
     if (serpWorkspaceId) {
-      mergeSerpPositionRow(serpPositionDedupMap, p, { pid, kwId, wid: serpWorkspaceId });
+      const serpPin = isConfirmedDeletedPin(p, p?.metadata) ? { ...p, is_displaced: true } : p;
+      mergeSerpPositionRow(serpPositionDedupMap, serpPin, { pid, kwId, wid: serpWorkspaceId });
     }
     mergeCompetitorBoardRow(competitorBoardDedupMap, p, { pid, competitorId, boardId });
   }

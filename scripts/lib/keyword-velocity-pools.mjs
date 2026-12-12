@@ -11,6 +11,7 @@ import {
   activeVelocityCampaignFilterSql,
   shardModSql
 } from '../../src/lib/sql-guards.mjs';
+import { liveMasterPinPredicateSql } from '../../src/lib/live-pin-sql.mjs';
 
 /**
  * Fetches active Campaign tracked pins (`campaign_tracked_pins`: search/newborn/related)
@@ -77,6 +78,7 @@ export async function fetchCampaignTrackedPinsForWorker(targetSql, { workerIndex
       LEFT JOIN universal_master_pins ump ON ump.pin_id = ctp.pin_id
       WHERE ctp.is_active = TRUE
         AND ctp.pin_id ~ '^[0-9]{10,30}$'
+        AND ${liveMasterPinPredicateSql(targetSql, 'ump')}
         AND ${activeVelocityCampaignFilterSql(targetSql, 'kf')}
         AND ${shardModSql(targetSql, 'ctp.pin_id', wIdx, wTotal)}
         AND (${cleanFolderId}::int IS NULL OR ctp.folder_id = ${cleanFolderId})
@@ -155,6 +157,7 @@ export async function fetchWatchlistPinsForWorker(targetSql, { workerIndex = 0, 
         AND ww.is_paused = FALSE
         AND COALESCE(ws.watchlist_daily_metrics_enabled, TRUE) = TRUE
         AND ww.entity_key ~ '^[0-9]{10,30}$'
+        AND ${liveMasterPinPredicateSql(targetSql, 'ump')}
         AND ${shardModSql(targetSql, 'ww.entity_key', wIdx, wTotal)}
         AND (${cleanWid}::int IS NULL OR ww.workspace_id = ${cleanWid})
       ORDER BY ww.entity_key ASC, ww.updated_at DESC;
@@ -238,6 +241,7 @@ export async function fetchNewbornInboxPinsForWorker(targetSql, workerIndexOrOpt
       LEFT JOIN keyword_folders kf ON kf.id = wnp.folder_id AND kf.workspace_id = wnp.workspace_id
       WHERE wnp.stage <> 'discarded'
         AND wnp.pin_id ~ '^[0-9]{10,30}$'
+        AND ${liveMasterPinPredicateSql(targetSql, 'ump')}
         AND (wnp.folder_id IS NULL OR ${activeVelocityCampaignFilterSql(targetSql, 'kf')})
         AND ${shardModSql(targetSql, 'wnp.pin_id', wIdx, wTotal)}
         AND (${cleanFolderId}::int IS NULL OR wnp.folder_id = ${cleanFolderId})

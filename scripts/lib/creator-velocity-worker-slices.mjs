@@ -5,6 +5,7 @@
  * extracted from `scripts/creator-velocity-crawler.mjs`.
  */
 
+import { isFatalPgSqlError } from '../../src/db/retry.mjs';
 import { normalizePinterestUsername } from '../../src/domain/normalizers.mjs';
 import { matchesTargetBoard, parseTargetBoardsTokens } from '../../src/domain/board-matcher.mjs';
 import { syncCompetitorProfile } from '../../src/modules/creators/competitors-crud.mjs';
@@ -312,13 +313,25 @@ export async function runMultiAccountBatchWorker(
           }
         })));
       } catch (bQueryErr) {
+        if (isFatalPgSqlError(bQueryErr)) throw bQueryErr;
         errors.push(redactSecrets(redactText(bQueryErr?.message || String(bQueryErr), { handles: [targetAccount], env })));
       }
     }
 
-    await dbSql`UPDATE competitor_profiles SET updated_at = NOW() WHERE id = ${targetId};`.catch(() => {});
+    await dbSql`UPDATE competitor_profiles SET updated_at = NOW() WHERE id = ${targetId};`.catch((updErr) => {
+      if (isFatalPgSqlError(updErr)) throw updErr;
+      const msg = redactSecrets(redactText(updErr?.message || String(updErr), { handles: [targetAccount], env }));
+      console.warn(`[MultiBatch] Profile timestamp update warning (${creatorLabel}):`, msg);
+      errors.push(msg);
+    });
     if (!hasTargetBoards && !hadRateLimitOrFatal && !signal?.aborted) {
-      const stamped = await stampWatchlistCreatorSweepFn(dbSql, { username: targetAccount, workspaceId: workspaceIdInput, forceStamp: true }).catch(() => []);
+      const stamped = await stampWatchlistCreatorSweepFn(dbSql, { username: targetAccount, workspaceId: workspaceIdInput, forceStamp: true }).catch((stampErr) => {
+        if (isFatalPgSqlError(stampErr)) throw stampErr;
+        const msg = redactSecrets(redactText(stampErr?.message || String(stampErr), { handles: [targetAccount], env }));
+        console.warn(`[MultiBatch] Watchlist sweep stamp warning (${creatorLabel}):`, msg);
+        errors.push(msg);
+        return [];
+      });
       stampedCount += Array.isArray(stamped) ? stamped.length : 0;
     }
     accountsProcessed++;
@@ -361,6 +374,7 @@ export async function runMultiAccountBatchWorker(
         }
       })));
     } catch (shardedErr) {
+      if (isFatalPgSqlError(shardedErr)) throw shardedErr;
       errors.push(redactSecrets(redactText(shardedErr?.message || String(shardedErr), { env })));
     }
   }
@@ -372,6 +386,7 @@ export async function runMultiAccountBatchWorker(
         dbSql, allBatchAccounts.map((a) => Number(a.id)), cfg, { signal }
       );
     } catch (p2Err) {
+      if (isFatalPgSqlError(p2Err)) throw p2Err;
       errors.push(redactSecrets(redactText(p2Err?.message || String(p2Err), { env })));
     }
   }

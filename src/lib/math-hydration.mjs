@@ -263,8 +263,13 @@ export function isRepinHydrationJump(prev, curr, options = {}) {
     return cRepins >= 0;
   }
 
-  // Only delegate save-hydration check for object snapshot pairs (never pass numeric repins as saves)
-  if (isObjPair && isMultiStageHydrationJump(prev, curr, opts)) {
+  const cSavesObj = isObjPair
+    ? parseNullableFiniteNumber(curr.save_count ?? curr.saves ?? curr.currentSaves ?? curr.cur_saves)
+    : null;
+
+  // Only delegate save-hydration check for object snapshot pairs when BOTH endpoints have non-null saves
+  // (decouples repin velocity from mid-window NULL save_count snapshots).
+  if (isObjPair && pSavesObj !== null && cSavesObj !== null && isMultiStageHydrationJump(prev, curr, opts)) {
     return true;
   }
 
@@ -277,13 +282,12 @@ export function isRepinHydrationJump(prev, curr, options = {}) {
   }
 
   // 2. Skeleton-to-lifetime repin hydration jump (e.g., 48 -> 2248 while saves move minimally)
-  const pSaves = pSavesObj ?? 0;
-  const cSaves = typeof curr === 'object' ? (parseNullableFiniteNumber(curr.save_count ?? curr.saves ?? curr.currentSaves ?? curr.cur_saves) ?? 0) : 0;
-  const rawSaveDelta = Math.max(0, cSaves - pSaves);
-  if (pRepins > 0 && cRepins >= pRepins * 4 && rawRepinDelta >= 200 && (!isObjPair || rawSaveDelta < rawRepinDelta * 0.15)) {
+  const hasBothSaves = isObjPair && pSavesObj !== null && cSavesObj !== null;
+  const rawSaveDelta = hasBothSaves ? Math.max(0, cSavesObj - pSavesObj) : 0;
+  if (pRepins > 0 && cRepins >= pRepins * 4 && rawRepinDelta >= 200 && (!hasBothSaves || rawSaveDelta < rawRepinDelta * 0.15)) {
     return true;
   }
-  if (pRepins > 0 && pRepins < 100 && cRepins >= 500 && (!isObjPair || rawSaveDelta < rawRepinDelta * 0.25)) {
+  if (pRepins > 0 && pRepins < 100 && cRepins >= 500 && (!hasBothSaves || rawSaveDelta < rawRepinDelta * 0.25)) {
     return true;
   }
 

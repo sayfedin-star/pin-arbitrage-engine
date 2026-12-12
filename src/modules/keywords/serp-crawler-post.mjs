@@ -9,6 +9,11 @@
 
 import { jsonbParam } from '../../db/client.mjs';
 import { redactKeyword } from '../../lib/ci-redaction.mjs';
+import {
+  isPinTombstoned,
+  liveMasterPinPredicateSql,
+  buildCanonicalTombstoneMetadata
+} from '../../lib/live-pin-sql.mjs';
 import { ingestPinsBatch } from '../pins/repository.mjs';
 import { autoEnrollCreatorTrackedPinsBatch } from '../creators/tracked-pins-repo.mjs';
 import { persistSearchRankedGuides } from './expansion-engine.mjs';
@@ -73,30 +78,56 @@ export async function persistSerpTransaction(sql, {
   let autoEnrolledCreatorPinsCount = 0;
   let promotedPersistedCount = 0;
 
+  const deletedPinMetaById = new Map();
+  const markDeletedPin = (p) => {
+    const pid = String(p?.pin_id || '').trim();
+    if (!pid || !isPinTombstoned(p)) return false;
+    if (!deletedPinMetaById.has(pid)) {
+      deletedPinMetaById.set(pid, {
+        pin_id: pid,
+        meta_patch: buildCanonicalTombstoneMetadata({}, p?.deleted_at || p?.metadata?.deleted_at || new Date().toISOString())
+      });
+    }
+    return true;
+  };
+  for (const p of [...(Array.isArray(preparedPins) ? preparedPins : []), ...(Array.isArray(guestIngestPins) ? guestIngestPins : []), ...(Array.isArray(resolvedGuestPins) ? resolvedGuestPins : [])]) {
+    markDeletedPin(p);
+  }
+  const deletedPinIds = Array.from(deletedPinMetaById.keys()).sort((a, b) => a.localeCompare(b));
+  const livePreparedPins = (Array.isArray(preparedPins) ? preparedPins : []).filter((p) => !deletedPinMetaById.has(String(p?.pin_id || '').trim()));
+  const liveGuestIngestPins = (Array.isArray(guestIngestPins) ? guestIngestPins : []).filter((p) => !deletedPinMetaById.has(String(p?.pin_id || '').trim()));
+  const liveResolvedGuestPins = (Array.isArray(resolvedGuestPins) ? resolvedGuestPins : []).filter((p) => !deletedPinMetaById.has(String(p?.pin_id || '').trim()));
+  const liveHubSerpPayload = (Array.isArray(hubSerpPayload) ? hubSerpPayload : []).filter((r) => !deletedPinMetaById.has(String(r?.pin_id || '').trim()));
+  const effectiveTopPin = (topPin && deletedPinMetaById.has(String(topPin.pinId || '')))
+    ? (livePreparedPins.find((p) => p?.image_url)
+      ? (() => { const fp = livePreparedPins.find((p) => p?.image_url); return { pinId: fp.pin_id, title: fp.title || '', imageUrl: fp.image_url }; })()
+      : null)
+    : topPin;
+
   const resolvedGuestIdSet = new Set(
-    (Array.isArray(resolvedGuestPins) ? resolvedGuestPins : [])
+    liveResolvedGuestPins
       .map((gp) => String(gp?.pin_id || '').trim())
       .filter(Boolean)
   );
   const pinsToIngestById = new Map();
-  if (authPassRan && !isSuspectedIncompleteCrawl && (preparedPins.length > 0 || droppedOutList.length > 0)) {
-    for (const p of preparedPins) {
+  if (authPassRan && !isSuspectedIncompleteCrawl && (livePreparedPins.length > 0 || droppedOutList.length > 0)) {
+    for (const p of livePreparedPins) {
       const pid = String(p.pin_id || '');
       if (!pid) continue;
       const isExistingPin = immediateMap.has(pid) || globalSavesMap.has(pid);
       if (skipTopEnrich && isExistingPin && !p.was_live_scraped && !p.metadata?.is_deep_hydrated) continue;
       pinsToIngestById.set(pid, { ...p, keyword_id: kid, is_displaced: false });
     }
-  } else if (guestPassRan && resolvedGuestIdSet.size > 0 && preparedPins.length > 0) {
+  } else if (guestPassRan && resolvedGuestIdSet.size > 0 && livePreparedPins.length > 0) {
     // Incomplete/skipped Auth write safety: still guarantee UMP existence for Tier-1 resolved Guest pins
-    for (const p of preparedPins) {
+    for (const p of livePreparedPins) {
       const pid = String(p.pin_id || '');
       if (!pid || !resolvedGuestIdSet.has(pid)) continue;
       pinsToIngestById.set(pid, { ...p, keyword_id: kid, is_displaced: false });
     }
   }
-  if (guestPassRan && Array.isArray(guestIngestPins) && guestIngestPins.length > 0) {
-    for (const gp of guestIngestPins) {
+  if (guestPassRan && liveGuestIngestPins.length > 0) {
+    for (const gp of liveGuestIngestPins) {
       const pid = String(gp?.pin_id || '');
       if (!pid || pinsToIngestById.has(pid)) continue;
       pinsToIngestById.set(pid, { ...gp, keyword_id: kid, is_displaced: false });
@@ -108,7 +139,35 @@ export async function persistSerpTransaction(sql, {
     txBatch.push((db) => ingestPinsBatch(db, pinsToIngest, { pillar: 'keyword', inTransaction: true, skipSerpUpsert: true }));
   }
 
-  if (authPassRan && hubSerpPayload.length > 0 && !isSuspectedIncompleteCrawl) {
+  // Rule A/B: Stamp canonical tombstone + clear all 8 live velocities ONLY on already-cataloged UMP rows
+  // (never mint ghost 0-save UMP rows for uncataloged 404 pins) and displace active SERP rows into Vault.
+  if (deletedPinIds.length > 0) {
+    const tombstonePatches = deletedPinIds.map((pid) => deletedPinMetaById.get(pid));
+    txBatch.push((db) => db`
+      UPDATE universal_master_pins ump
+      SET
+        daily_save_velocity = NULL,
+        daily_repin_velocity = NULL,
+        delta_saves_24h = NULL,
+        delta_repins_24h = NULL,
+        gains_5d = NULL,
+        gains_7d = NULL,
+        gains_10d = NULL,
+        gains_15d = NULL,
+        metadata = (CASE WHEN jsonb_typeof(ump.metadata) = 'object' THEN ump.metadata ELSE '{}'::jsonb END)
+          || x.meta_patch
+          || CASE
+               WHEN jsonb_typeof(ump.metadata) = 'object' AND NULLIF(BTRIM(ump.metadata->>'deleted_at'), '') IS NOT NULL
+                 THEN jsonb_build_object('deleted_at', ump.metadata->>'deleted_at')
+               ELSE '{}'::jsonb
+             END,
+        updated_at = NOW()
+      FROM jsonb_to_recordset(${jsonbParam(db, tombstonePatches)}) AS x(pin_id text, meta_patch jsonb)
+      WHERE ump.pin_id = x.pin_id;
+    `);
+  }
+
+  if (authPassRan && liveHubSerpPayload.length > 0 && !isSuspectedIncompleteCrawl) {
     txBatch.push((db) => db`
       INSERT INTO keyword_serp_positions (
         workspace_id, keyword_id, pin_id, rank_position, prev_rank_position,
@@ -117,10 +176,10 @@ export async function persistSerpTransaction(sql, {
       SELECT
         ${effectiveWorkspaceId}, ${kid}, u.pin_id, u.rank_position, u.prev_rank_position,
         FALSE, u.rank_position, COALESCE(u.crawled_at::timestamptz, NOW()), u.crawled_at::timestamptz, NOW()
-      FROM jsonb_to_recordset(${jsonbParam(db, hubSerpPayload)}) AS u(
+      FROM jsonb_to_recordset(${jsonbParam(db, liveHubSerpPayload)}) AS u(
         pin_id text, rank_position int, prev_rank_position int, crawled_at text
       )
-      WHERE EXISTS (SELECT 1 FROM universal_master_pins ump WHERE ump.pin_id = u.pin_id)
+      WHERE EXISTS (SELECT 1 FROM universal_master_pins ump WHERE ump.pin_id = u.pin_id AND ${liveMasterPinPredicateSql(db, 'ump')})
       AND NOT EXISTS (
         SELECT 1 FROM keyword_ignored_pins kip
         WHERE kip.workspace_id = ${effectiveWorkspaceId}
@@ -147,7 +206,7 @@ export async function persistSerpTransaction(sql, {
         updated_at = NOW();
     `);
 
-    const pinIds = preparedPins.map((p) => p.pin_id);
+    const pinIds = livePreparedPins.map((p) => p.pin_id);
     if (pinIds.length >= minRequiredForEviction) {
       txBatch.push((db) => db`
         WITH active_top10_stats AS (
@@ -204,11 +263,37 @@ export async function persistSerpTransaction(sql, {
     txBatch.push((db) => persistGuestSerpAndUnresolvedTx(db, {
       workspaceId: effectiveWorkspaceId,
       keywordId: kid,
-      resolvedGuestPins,
+      resolvedGuestPins: liveResolvedGuestPins,
       unresolvedGuestPins,
       minRequiredForEviction: guestMinRequiredForEviction,
       guestIncomplete
     }));
+  }
+
+  // Always displace any tombstoned active Auth/Guest SERP rows cleanly into Displaced Vault (`Was #N`)
+  if (authPassRan || guestPassRan || deletedPinIds.length > 0) {
+    txBatch.push((db) => db`
+      UPDATE keyword_serp_positions ksp
+      SET
+        is_displaced = TRUE,
+        last_known_rank = COALESCE(ksp.rank_position, ksp.last_known_rank),
+        last_known_guest_rank = COALESCE(ksp.guest_rank_position, ksp.last_known_guest_rank),
+        rank_position = NULL,
+        guest_rank_position = NULL,
+        displaced_date = COALESCE(ksp.displaced_date, NOW()),
+        updated_at = NOW()
+      WHERE ksp.workspace_id = ${effectiveWorkspaceId}
+        AND ksp.keyword_id = ${kid}
+        AND (ksp.is_displaced = FALSE OR ksp.rank_position IS NOT NULL OR ksp.guest_rank_position IS NOT NULL)
+        AND (
+          ksp.pin_id = ANY(${deletedPinIds}::text[])
+          OR EXISTS (
+            SELECT 1 FROM universal_master_pins ump_d
+            WHERE ump_d.pin_id = ksp.pin_id
+              AND NOT ${liveMasterPinPredicateSql(db, 'ump_d')}
+          )
+        );
+    `);
   }
 
   if (authPassRan || guestPassRan) {
@@ -238,12 +323,12 @@ export async function persistSerpTransaction(sql, {
     }));
   }
 
-  // Zero-Cost Daily Page-1 Newborn Catch (Auth + Resolved Guest Page-1 entrants)
+  // Zero-Cost Daily Page-1 Newborn Catch (Auth + Resolved Guest Page-1 live entrants; never tombstoned pins)
   const newbornCandidatePool = [];
   const seenNewbornPids = new Set();
-  for (const p of [...preparedPins, ...guestIngestPins]) {
+  for (const p of [...livePreparedPins, ...liveGuestIngestPins]) {
     const pid = String(p?.pin_id || '').trim();
-    if (!pid || seenNewbornPids.has(pid)) continue;
+    if (!pid || seenNewbornPids.has(pid) || isPinTombstoned(p)) continue;
     seenNewbornPids.add(pid);
     newbornCandidatePool.push(p);
   }
@@ -286,9 +371,9 @@ export async function persistSerpTransaction(sql, {
 
   txBatch.push((db) => db`
     UPDATE workspace_keywords SET
-      top_pin_id = ${topPin && !isSuspectedIncompleteCrawl ? topPin.pinId : (keywordRow.top_pin_id ?? null)},
-      top_pin_title = ${topPin && !isSuspectedIncompleteCrawl ? topPin.title : (keywordRow.top_pin_title ?? null)},
-      top_pin_image = ${topPin && !isSuspectedIncompleteCrawl ? topPin.imageUrl : (keywordRow.top_pin_image ?? null)},
+      top_pin_id = ${effectiveTopPin && !isSuspectedIncompleteCrawl ? effectiveTopPin.pinId : (keywordRow.top_pin_id ?? null)},
+      top_pin_title = ${effectiveTopPin && !isSuspectedIncompleteCrawl ? effectiveTopPin.title : (keywordRow.top_pin_title ?? null)},
+      top_pin_image = ${effectiveTopPin && !isSuspectedIncompleteCrawl ? effectiveTopPin.imageUrl : (keywordRow.top_pin_image ?? null)},
       last_crawled_at = COALESCE(${lastCrawledAtVal}::timestamptz, last_crawled_at),
       last_auth_crawled_at = COALESCE(${lastAuthCrawledAtVal}::timestamptz, last_auth_crawled_at),
       last_guest_crawled_at = COALESCE(${lastGuestCrawledAtVal}::timestamptz, last_guest_crawled_at),

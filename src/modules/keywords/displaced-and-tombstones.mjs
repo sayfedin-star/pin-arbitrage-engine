@@ -4,6 +4,7 @@
  */
 
 import { parseStrictPositiveInt } from '../../lib/validators.mjs';
+import { liveMasterPinPredicateSql } from '../../lib/live-pin-sql.mjs';
 import {
   buildWorkspacePinAdmissionAnchorsCteSql,
   buildWorkspaceDailyVelocityLateralSql
@@ -222,11 +223,11 @@ export async function getKeywordDisplacedPins(sql, keywordId, options = {}) {
         ump.comment_count,
         ump.share_count AS current_shares,
         ump.share_count,
-        ws_vel.daily_save_velocity,
-        ws_vel.daily_save_velocity AS calculated_daily_velocity,
-        ws_vel.daily_repin_velocity,
-        ws_vel.delta_saves_24h,
-        ws_vel.delta_repins_24h,
+        CASE WHEN ${liveMasterPinPredicateSql(sql, 'ump')} THEN ws_vel.daily_save_velocity ELSE NULL END AS daily_save_velocity,
+        CASE WHEN ${liveMasterPinPredicateSql(sql, 'ump')} THEN ws_vel.daily_save_velocity ELSE NULL END AS calculated_daily_velocity,
+        CASE WHEN ${liveMasterPinPredicateSql(sql, 'ump')} THEN ws_vel.daily_repin_velocity ELSE NULL END AS daily_repin_velocity,
+        CASE WHEN ${liveMasterPinPredicateSql(sql, 'ump')} THEN ws_vel.delta_saves_24h ELSE NULL END AS delta_saves_24h,
+        CASE WHEN ${liveMasterPinPredicateSql(sql, 'ump')} THEN ws_vel.delta_repins_24h ELSE NULL END AS delta_repins_24h,
         ws_vel.is_day1_blocked,
         ksp.vacuum_opportunity_score,
         COALESCE(ump.alt_text, '') AS seo_alt_text,
@@ -263,7 +264,8 @@ export async function getKeywordDisplacedPins(sql, keywordId, options = {}) {
       WHERE ksp.workspace_id = ${wid}
         AND ksp.keyword_id = ${kid}
         AND ksp.is_displaced = FALSE
-        AND (ksp.rank_position <= 10 OR ksp.guest_rank_position <= 10);
+        AND (ksp.rank_position <= 10 OR ksp.guest_rank_position <= 10)
+        AND ${liveMasterPinPredicateSql(sql, 'ump')};
     `
   ]);
 

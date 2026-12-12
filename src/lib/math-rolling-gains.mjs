@@ -102,7 +102,6 @@ export function calculateRollingGainsFromSnapshots(snapshots, refDate = null) {
     };
   }
 
-  const oldest = sorted[sorted.length - 1];
   const currentSaves = latest.save_count != null ? Number(latest.save_count) : null;
   const currentRepins = latest.repin_count != null ? Number(latest.repin_count) : null;
 
@@ -114,8 +113,6 @@ export function calculateRollingGainsFromSnapshots(snapshots, refDate = null) {
   const sharedPinAgeDays = sharedAgeSnap ? (sharedAgeSnap.pin_age_days ?? sharedAgeSnap.pinAgeDays) : undefined;
 
   const latestDayMs = Date.parse(`${latest.snapshot_date}T00:00:00Z`);
-  const oldestDayMs = Date.parse(`${oldest.snapshot_date}T00:00:00Z`);
-  const actualSpanDays = Math.max(0, Math.round((latestDayMs - oldestDayMs) / 86400000));
 
   let anchorDayMs = latestDayMs;
   let stalenessDays = 0;
@@ -195,11 +192,18 @@ export function calculateRollingGainsFromSnapshots(snapshots, refDate = null) {
     }
   }
 
+  const saveSnaps = sorted.filter((s) => s.save_count !== null);
+  const saveLatestMs = saveSnaps.length > 0 ? Date.parse(`${saveSnaps[0].snapshot_date}T00:00:00Z`) : NaN;
+  const saveOldestMs = saveSnaps.length > 0 ? Date.parse(`${saveSnaps[saveSnaps.length - 1].snapshot_date}T00:00:00Z`) : NaN;
+  const saveSpanDays = Number.isFinite(saveLatestMs) && Number.isFinite(saveOldestMs)
+    ? Math.max(0, Math.round((saveLatestMs - saveOldestMs) / 86400000))
+    : 0;
+
   function getGainsForWindow(windowDays) {
-    if (sorted.length < 2 || currentSaves === null || currentSaves <= 0) return null;
+    if (saveSnaps.length < 2 || currentSaves === null || currentSaves <= 0) return null;
     const minSpanDays = Math.ceil(windowDays * 0.6);
     const maxToleranceDays = Math.ceil(windowDays * 0.4);
-    if (actualSpanDays < minSpanDays) return null;
+    if (saveSpanDays < minSpanDays) return null;
     if (refDate != null && stalenessDays > maxToleranceDays) return null;
 
     let bestSnap = null;
@@ -207,8 +211,8 @@ export function calculateRollingGainsFromSnapshots(snapshots, refDate = null) {
     let bestSnapDaysAgo = Infinity;
     let minDiff = Infinity;
 
-    for (let i = 1; i < sorted.length; i++) {
-      const s = sorted[i];
+    for (let i = 1; i < saveSnaps.length; i++) {
+      const s = saveSnaps[i];
       const sTime = Date.parse(`${s.snapshot_date}T00:00:00Z`);
       if (!Number.isFinite(sTime)) continue;
       const snapDaysAgo = Math.round((anchorDayMs - sTime) / 86400000);
@@ -235,22 +239,22 @@ export function calculateRollingGainsFromSnapshots(snapshots, refDate = null) {
       return 0;
     }
 
-    // Check every consecutive transition across the window so genuine multi-day newborn growth
-    // from hydrated 0 yields true gains while any single-step hydration or ceiling spike returns 0.
+    // Check every consecutive non-null save transition across the window so mid-window NULL save rows
+    // never clobber valid gains while any single-step hydration or ceiling spike returns 0.
     for (let k = bestIdx; k > 0; k--) {
-      const stepPrevSaves = sorted[k]?.save_count != null ? Number(sorted[k].save_count) : null;
-      const stepCurrSaves = sorted[k - 1]?.save_count != null ? Number(sorted[k - 1].save_count) : null;
+      const stepPrevSaves = saveSnaps[k]?.save_count != null ? Number(saveSnaps[k].save_count) : null;
+      const stepCurrSaves = saveSnaps[k - 1]?.save_count != null ? Number(saveSnaps[k - 1].save_count) : null;
       if (
         (stepPrevSaves !== null && stepPrevSaves >= PINTEREST_CEILING_VALUE) ||
         (stepCurrSaves !== null && stepCurrSaves >= PINTEREST_CEILING_VALUE)
       ) {
         return 0;
       }
-      if (isMultiStageHydrationJump(sorted[k], sorted[k - 1], {
-        prevIsHydrated: sorted[k].is_hydrated,
+      if (isMultiStageHydrationJump(saveSnaps[k], saveSnaps[k - 1], {
+        prevIsHydrated: saveSnaps[k].is_hydrated,
         pinCreatedAt,
-        pinAgeDays: sorted[k - 1]?.pin_age_days ?? sorted[k - 1]?.pinAgeDays ?? sharedPinAgeDays,
-        currentDate: sorted[k - 1]?.snapshot_date
+        pinAgeDays: saveSnaps[k - 1]?.pin_age_days ?? saveSnaps[k - 1]?.pinAgeDays ?? sharedPinAgeDays,
+        currentDate: saveSnaps[k - 1]?.snapshot_date
       })) {
         return 0;
       }

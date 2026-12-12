@@ -8,6 +8,7 @@
 
 import { jsonbParam } from '../../db/client.mjs';
 import { IMAGE_SIG_RE } from '../../domain/pin-intelligence-domain.mjs';
+import { isPinTombstoned, liveMasterPinPredicateSql } from '../../lib/live-pin-sql.mjs';
 
 /**
  * Persists Guest Page-1 active slots into `keyword_serp_positions` (once-per-UTC-day `guest_seen_count`),
@@ -25,6 +26,7 @@ export async function persistGuestSerpAndUnresolvedTx(tx, {
   const dedupResolved = [];
   const seenPids = new Set();
   for (const p of resolvedGuestPins) {
+    if (isPinTombstoned(p)) continue;
     const pid = String(p?.pin_id || '').trim();
     const gRank = Number(p?.guest_rank_position);
     if (!pid || !Number.isInteger(gRank) || gRank < 1 || seenPids.has(pid)) continue;
@@ -49,7 +51,7 @@ export async function persistGuestSerpAndUnresolvedTx(tx, {
       FROM jsonb_to_recordset(${jsonbParam(tx, dedupResolved)}) AS u(
         pin_id text, guest_rank_position int
       )
-      WHERE EXISTS (SELECT 1 FROM universal_master_pins ump WHERE ump.pin_id = u.pin_id)
+      WHERE EXISTS (SELECT 1 FROM universal_master_pins ump WHERE ump.pin_id = u.pin_id AND ${liveMasterPinPredicateSql(tx, 'ump')})
         AND NOT EXISTS (
           SELECT 1 FROM keyword_ignored_pins kip
           WHERE kip.workspace_id = ${workspaceId}
@@ -220,4 +222,24 @@ export async function persistGuestSerpAndUnresolvedTx(tx, {
         AND NOT (image_signature = ANY(${activeUnresolvedSigs}::text[]));
     `;
   }
+
+  await tx`
+    UPDATE keyword_serp_positions ksp
+    SET
+      is_displaced = TRUE,
+      last_known_rank = COALESCE(ksp.rank_position, ksp.last_known_rank),
+      last_known_guest_rank = COALESCE(ksp.guest_rank_position, ksp.last_known_guest_rank),
+      rank_position = NULL,
+      guest_rank_position = NULL,
+      displaced_date = COALESCE(ksp.displaced_date, NOW()),
+      updated_at = NOW()
+    WHERE ksp.workspace_id = ${workspaceId}
+      AND ksp.keyword_id = ${keywordId}
+      AND (ksp.is_displaced = FALSE OR ksp.rank_position IS NOT NULL OR ksp.guest_rank_position IS NOT NULL)
+      AND EXISTS (
+        SELECT 1 FROM universal_master_pins ump_d
+        WHERE ump_d.pin_id = ksp.pin_id
+          AND NOT ${liveMasterPinPredicateSql(tx, 'ump_d')}
+      );
+  `;
 }

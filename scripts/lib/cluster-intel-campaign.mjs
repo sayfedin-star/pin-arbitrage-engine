@@ -11,6 +11,7 @@
 import { parseStrictPositiveInt as parsePositiveWorkspaceId } from '../../src/lib/validators.mjs';
 import { runInTx } from '../../src/db/client.mjs';
 import { isFatalPgSqlError } from '../../src/db/retry.mjs';
+import { isPinTombstoned, liveMasterPinPredicateSql } from '../../src/lib/live-pin-sql.mjs';
 import { ingestPinsBatch } from '../../src/modules/pins/repository.mjs';
 import { enrollCampaignTrackedPinsTx } from '../../src/modules/keywords/campaign-enrollment.mjs';
 import {
@@ -161,6 +162,7 @@ export async function recordCampaignRelatedPins(dbSql, {
 
   const matchedByPin = new Map();
   for (const cand of (Array.isArray(candidates) ? candidates : [])) {
+    if (isPinTombstoned(cand) || isPinTombstoned(cand?.ump_metadata)) continue;
     const pid = String(cand?.candidate_pin_id || cand?.pin_id || '').trim();
     if (!/^\d{10,30}$/.test(pid) || pid === seedId || matchedByPin.has(pid)) continue;
     if (evaluatePinGraphCandidateRules({ ...cand, candidate_pin_id: pid }, evalRules)) {
@@ -186,7 +188,12 @@ export async function recordCampaignRelatedPins(dbSql, {
       WHERE workspace_id = ${wid}
         AND folder_id = ${fid}
         AND pin_id = ANY(${matchingIds}::text[])
-        AND is_active = FALSE;
+        AND is_active = FALSE
+      UNION
+      SELECT ump.pin_id
+      FROM universal_master_pins ump
+      WHERE ump.pin_id = ANY(${matchingIds}::text[])
+        AND NOT ${liveMasterPinPredicateSql(tx, 'ump')};
     `;
     const discardedSet = new Set((Array.isArray(discardedRows) ? discardedRows : []).map((r) => String(r?.pin_id || '').trim()));
     const activeIds = matchingIds.filter((pid) => !discardedSet.has(pid));
