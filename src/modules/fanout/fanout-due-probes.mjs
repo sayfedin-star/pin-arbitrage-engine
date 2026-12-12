@@ -42,6 +42,7 @@ import {
   buildTaxonomyAnnSlugsCtesSql,
   findFirstDueTaxonomyRow
 } from './fanout-taxonomy-due-sql.mjs';
+import { buildNotDismissedInFolderSql } from '../newborn/provenance-sql-helpers.mjs';
 
 const WCTP_WATCHLIST_GUARD_FRAG = sqlFrag([TRACKED_CREATOR_PIN_WATCHLIST_GUARD_SQL({ wctpAlias: 'wctp', cpAlias: 'cp' })]);
 const LIVE_UMP_FRAG = sqlFrag([LIVE_MASTER_PIN_PREDICATE_SQL('ump', { hasVelocityColumn: true })]);
@@ -65,11 +66,12 @@ function serpOwnershipPredSql(sql, wid, fid) {
 
 function buildCreatorSurfacePinsSql(sql, wid, fid) {
   const serpOwn = serpOwnershipPredSql(sql, wid, fid);
+  const wnpDismissedGuard = fid !== null ? sql` AND ${buildNotDismissedInFolderSql(sql, fid, 'wnp')}` : sql``;
   return sql`
     SELECT ksp.pin_id FROM keyword_serp_positions ksp WHERE ksp.workspace_id = ${wid} AND ${serpOwn}
       AND NOT EXISTS (SELECT 1 FROM ws_ignored kip WHERE kip.keyword_id = ksp.keyword_id AND kip.pin_id = ksp.pin_id)
     UNION ALL SELECT ctp.pin_id FROM campaign_tracked_pins ctp WHERE ctp.workspace_id = ${wid} AND ctp.is_active = TRUE AND (${fid}::int IS NULL OR ctp.folder_id = ${fid})
-    UNION ALL SELECT wnp.pin_id FROM workspace_newborn_pins wnp WHERE wnp.workspace_id = ${wid} AND COALESCE(wnp.stage, '') <> 'discarded' AND (${fid}::int IS NULL OR wnp.folder_id = ${fid})
+    UNION ALL SELECT wnp.pin_id FROM workspace_newborn_pins wnp WHERE wnp.workspace_id = ${wid} AND COALESCE(wnp.stage, '') <> 'discarded' AND (${fid}::int IS NULL OR wnp.folder_id = ${fid})${wnpDismissedGuard}
     UNION ALL SELECT ww.entity_key AS pin_id FROM workspace_watchlist ww WHERE ww.workspace_id = ${wid} AND ww.entity_type = 'pin' AND COALESCE(ww.is_paused, FALSE) = FALSE AND (${fid}::int IS NULL OR ww.added_from_folder_id = ${fid})`;
 }
 

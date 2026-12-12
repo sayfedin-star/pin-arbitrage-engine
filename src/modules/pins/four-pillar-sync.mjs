@@ -7,6 +7,8 @@
  * and `keyword_serp_positions`, then returns refreshed dossier.
  */
 
+import { jsonbParam } from '../../db/client.mjs';
+import { buildCanonicalTombstoneMetadata } from '../../lib/live-pin-sql.mjs';
 import { normalizeExactPinUrlForCount } from '../../core/pinterest/urls.mjs';
 import { checkPinterestCircuitBreaker } from '../../http/security-and-response.mjs';
 import { reconcileArticleUrlGlobalSaves } from '../../routes/urls-global-saves-guards.mjs';
@@ -96,7 +98,7 @@ export async function syncPinAcrossAllFourPillars({
 
     let existingUmpMeta = targetRows[0]?.ump_metadata || displacedRows[0]?.ump_metadata || null;
     let hadExistingAnns = Boolean(targetRows[0]?.ump_has_anns || displacedRows[0]?.ump_has_anns);
-    if (!existingUmpMeta && isVerifiedPinResource) {
+    if (!existingUmpMeta && (isVerifiedPinResource || isConfirmedDeleted)) {
       const [existingUmpRow] = await tx`
         SELECT metadata, (jsonb_typeof(visual_annotations) = 'array' AND jsonb_array_length(visual_annotations) > 0) AS has_existing_anns
         FROM universal_master_pins
@@ -106,14 +108,51 @@ export async function syncPinAcrossAllFourPillars({
       existingUmpMeta = existingUmpRow?.metadata || null;
       hadExistingAnns = hadExistingAnns || existingUmpRow?.has_existing_anns === true;
     }
-    const finalMetaToStore = applyExistingStage1MetaPatch(metaToStore, {
-      existingMeta: existingUmpMeta,
+    let parsedExistingMeta = existingUmpMeta;
+    if (typeof parsedExistingMeta === 'string') {
+      try { parsedExistingMeta = JSON.parse(parsedExistingMeta); } catch (_) { parsedExistingMeta = null; }
+    }
+    const existingMetaObj = (parsedExistingMeta && typeof parsedExistingMeta === 'object' && !Array.isArray(parsedExistingMeta))
+      ? parsedExistingMeta
+      : null;
+
+    const nowDate = new Date();
+    const nowIso = nowDate.toISOString();
+    let finalMetaToStore = applyExistingStage1MetaPatch(metaToStore, {
+      existingMeta: existingMetaObj,
       inputPrevDeepDnaCheckedAt,
       inputPrevEmptyAnnotationRetriedAt,
       isVerifiedPinResource,
       isConfirmedDeleted,
-      hasAnnotations: hasAnnotations || hadExistingAnns
+      hasAnnotations: hasAnnotations || hadExistingAnns,
+      nowIso
     });
+    let resolvedDeletedStatus = 'archived_404';
+    let resolvedDeletedAt = null;
+    if (isConfirmedDeleted) {
+      const rawHttpStatus = Number(scrapedPin?.status ?? scrapedPin?.http_status ?? scrapedPin?.metadata?.http_status ?? 0);
+      const inDelStatus = String(scrapedPin?.deleted_status ?? scrapedPin?.metadata?.deleted_status ?? '').trim().toLowerCase();
+      const inStatus = String(scrapedPin?.status ?? scrapedPin?.metadata?.status ?? '').trim().toLowerCase();
+      const prevDelStatus = String(existingMetaObj?.deleted_status ?? existingMetaObj?.status ?? '').trim().toLowerCase();
+      const validStatuses = new Set(['archived_404', 'deleted_404', 'deleted_410']);
+      resolvedDeletedStatus = (rawHttpStatus === 410 || inDelStatus === 'deleted_410' || inStatus === 'deleted_410')
+        ? 'deleted_410'
+        : (validStatuses.has(prevDelStatus)
+          ? prevDelStatus
+          : (validStatuses.has(inDelStatus) ? inDelStatus : (validStatuses.has(inStatus) ? inStatus : 'archived_404')));
+      const existingDelAt = typeof existingMetaObj?.deleted_at === 'string' && existingMetaObj.deleted_at.trim()
+        ? existingMetaObj.deleted_at.trim()
+        : '';
+      const inputDelAt = typeof finalMetaToStore?.deleted_at === 'string' && finalMetaToStore.deleted_at.trim()
+        ? finalMetaToStore.deleted_at.trim()
+        : '';
+      resolvedDeletedAt = existingDelAt || inputDelAt || nowIso;
+      finalMetaToStore = buildCanonicalTombstoneMetadata(
+        { ...finalMetaToStore, deleted_at: resolvedDeletedAt },
+        nowIso,
+        { deletedStatus: resolvedDeletedStatus }
+      );
+    }
 
     const priorShardMetrics = await tx`
       SELECT recorded_date::text AS snapshot_date, is_hydrated, save_count, repin_count, comment_count, share_count, reaction_count, daily_save_velocity, daily_repin_velocity, updated_at
@@ -124,7 +163,6 @@ export async function syncPinAcrossAllFourPillars({
     `;
 
     // [INVARIANT: UTC-MIDNIGHT-NORMALIZED-VELOCITY] 3-State Hydration vs Organic Zero-Save Parity
-    const nowDate = new Date();
     const todayUtcStr = nowDate.toISOString().slice(0, 10);
     const todayShardRow = priorShardMetrics.find((m) => toIsoDateStr(m.snapshot_date) === todayUtcStr) || null;
     const priorDayShardRow = priorShardMetrics.find((m) => {
@@ -173,18 +211,28 @@ export async function syncPinAcrossAllFourPillars({
       share_count: newShares,
       reaction_count: totalReactions,
       is_hydrated: hasExplicitScrapedSaves || newSaves !== null,
-      daily_save_velocity: syncVelocityVal,
-      daily_repin_velocity: syncRepinVelocity,
-      delta_saves_24h: syncSavesDelta,
-      delta_repins_24h: syncRepinsDelta,
+      daily_save_velocity: isConfirmedDeleted ? null : syncVelocityVal,
+      daily_repin_velocity: isConfirmedDeleted ? null : syncRepinVelocity,
+      delta_saves_24h: isConfirmedDeleted ? null : syncSavesDelta,
+      delta_repins_24h: isConfirmedDeleted ? null : syncRepinsDelta,
       is_product: Boolean(rawMetaToStore.is_product),
       is_video: Boolean(rawMetaToStore.is_video),
       creation_method: rawMetaToStore.creation_method,
       image_signature: rawMetaToStore.image_signature || null,
       ...canonicalUmpFields,
       ...(typeof scrapedPin.has_explicit_repin_flag === 'boolean' ? { has_explicit_repin_flag: scrapedPin.has_explicit_repin_flag } : {}),
-      ...(isConfirmedDeleted ? { is_deleted: true, deleted_status: 'archived_404' } : {}),
-      was_live_scraped: !isConfirmedDeleted && newSaves !== null,
+      ...(isConfirmedDeleted
+        ? {
+            gains_5d: null,
+            gains_7d: null,
+            gains_10d: null,
+            gains_15d: null,
+            is_deleted: true,
+            deleted_status: resolvedDeletedStatus,
+            deleted_at: resolvedDeletedAt
+          }
+        : {}),
+      was_live_scraped: isConfirmedDeleted ? true : newSaves !== null,
       metadata: finalMetaToStore
     }], {
       inTransaction: true,
@@ -193,7 +241,37 @@ export async function syncPinAcrossAllFourPillars({
       isLiveSync: true
     });
 
-    return syncVelocityVal;
+    if (isConfirmedDeleted) {
+      const tombstonePatch = {
+        is_deleted: true,
+        deleted_status: resolvedDeletedStatus,
+        deleted_at: resolvedDeletedAt
+      };
+      await tx`
+        UPDATE universal_master_pins
+        SET
+          daily_save_velocity = NULL,
+          daily_repin_velocity = NULL,
+          delta_saves_24h = NULL,
+          delta_repins_24h = NULL,
+          gains_5d = NULL,
+          gains_7d = NULL,
+          gains_10d = NULL,
+          gains_15d = NULL,
+          last_scraped_at = NOW(),
+          updated_at = NOW(),
+          metadata = (CASE WHEN jsonb_typeof(metadata) = 'object' THEN metadata ELSE '{}'::jsonb END)
+            || ${jsonbParam(tx, tombstonePatch)}
+            || CASE
+                 WHEN jsonb_typeof(metadata) = 'object' AND NULLIF(BTRIM(metadata->>'deleted_at'), '') IS NOT NULL
+                   THEN jsonb_build_object('deleted_at', metadata->>'deleted_at')
+                 ELSE '{}'::jsonb
+               END
+        WHERE pin_id = ${cleanPinId};
+      `;
+    }
+
+    return isConfirmedDeleted ? null : syncVelocityVal;
   };
 
   const syncVelocity = typeof dbSql.begin === 'function'

@@ -22,11 +22,6 @@ export {
   resolveLocalCompetitorId
 } from './competitors-seeds-and-admin.mjs';
 export {
-  getCompetitorSeeds,
-  addCompetitorSeeds,
-  deleteCompetitorSeed
-} from './competitors-seeds.mjs';
-export {
   trackCompetitor,
   syncCompetitorProfile
 } from './competitors-profile-sync.mjs';
@@ -229,6 +224,20 @@ export async function listCompetitors(sql, { search = '', limit = 1000, offset =
 
     const query = wid !== null && fid !== null
       ? await sql`
+          WITH creator_board_counts AS (
+            SELECT
+              cb.competitor_id,
+              COUNT(DISTINCT LOWER(TRIM(cb.name)))::int AS board_count
+            FROM competitor_boards cb
+            WHERE cb.competitor_id IN (
+                SELECT fci_bc.competitor_id
+                FROM folder_competitor_items fci_bc
+                WHERE fci_bc.folder_id = ${fid} AND fci_bc.workspace_id = ${wid}
+              )
+              AND COALESCE(LOWER(cb.metadata->>'is_group_board'), 'false') <> 'true'
+              AND COALESCE(LOWER(cb.metadata->>'is_collaborative'), 'false') <> 'true'
+            GROUP BY cb.competitor_id
+          )
           SELECT
             cp.id, cp.username, cp.display_name, cp.avatar_url, cp.website_url,
             (ww.id IS NOT NULL) AS is_watchlisted,
@@ -244,13 +253,14 @@ export async function listCompetitors(sql, { search = '', limit = 1000, offset =
             cp.total_pins, cp.delta_pins_24h, cp.pins_delta_7d,
             CASE
               WHEN ww.sweep_mode = 'full_sweep' OR fci.tracking_mode = 'full_sweep' THEN
-                COALESCE(NULLIF((SELECT COUNT(DISTINCT LOWER(TRIM(cb.name)))::int FROM competitor_boards cb WHERE cb.competitor_id = cp.id), 0), cp.total_boards, 0)
+                COALESCE(NULLIF(cbc.board_count, 0), cp.total_boards, 0)
               ELSE COALESCE(cp.total_boards, 0)
             END::int AS total_boards,
             cp.delta_boards_24h, cp.boards_delta_7d,
             cp.follower_count, cp.activity_status, cp.last_synced_at, cp.updated_at, cp.created_at
           FROM folder_competitor_items fci
           JOIN competitor_profiles cp ON cp.id = fci.competitor_id
+          LEFT JOIN creator_board_counts cbc ON cbc.competitor_id = cp.id
           LEFT JOIN workspace_watchlist ww
             ON ww.workspace_id = ${wid} AND ww.entity_type = 'creator' AND LOWER(ww.entity_key) = LOWER(cp.username)
           WHERE fci.folder_id = ${fid} AND fci.workspace_id = ${wid} AND ${aliveCpSql}
@@ -260,6 +270,31 @@ export async function listCompetitors(sql, { search = '', limit = 1000, offset =
         `
       : wid !== null
         ? await sql`
+            WITH ws_owned_creator_ids AS (
+              SELECT fci_bc.competitor_id
+              FROM folder_competitor_items fci_bc
+              JOIN keyword_folders kf_bc ON kf_bc.id = fci_bc.folder_id
+              WHERE kf_bc.workspace_id = ${wid}
+              UNION
+              SELECT cp_bc.id AS competitor_id
+              FROM workspace_watchlist ww_bc
+              JOIN competitor_profiles cp_bc ON LOWER(cp_bc.username) = LOWER(ww_bc.entity_key)
+              WHERE ww_bc.workspace_id = ${wid} AND ww_bc.entity_type = 'creator'
+              UNION
+              SELECT wctp_bc.competitor_id
+              FROM workspace_creator_tracked_pins wctp_bc
+              WHERE wctp_bc.workspace_id = ${wid}
+            ),
+            creator_board_counts AS (
+              SELECT
+                cb.competitor_id,
+                COUNT(DISTINCT LOWER(TRIM(cb.name)))::int AS board_count
+              FROM competitor_boards cb
+              JOIN ws_owned_creator_ids woc ON woc.competitor_id = cb.competitor_id
+              WHERE COALESCE(LOWER(cb.metadata->>'is_group_board'), 'false') <> 'true'
+                AND COALESCE(LOWER(cb.metadata->>'is_collaborative'), 'false') <> 'true'
+              GROUP BY cb.competitor_id
+            )
             SELECT
               cp.id, cp.username, cp.display_name, cp.avatar_url, cp.website_url,
               (ww.id IS NOT NULL) AS is_watchlisted,
@@ -275,12 +310,13 @@ export async function listCompetitors(sql, { search = '', limit = 1000, offset =
               cp.total_pins, cp.delta_pins_24h, cp.pins_delta_7d,
               CASE
                 WHEN ww.sweep_mode = 'full_sweep' OR COALESCE(fci_agg.any_campaign_full_sweep, FALSE) THEN
-                  COALESCE(NULLIF((SELECT COUNT(DISTINCT LOWER(TRIM(cb.name)))::int FROM competitor_boards cb WHERE cb.competitor_id = cp.id), 0), cp.total_boards, 0)
+                  COALESCE(NULLIF(cbc.board_count, 0), cp.total_boards, 0)
                 ELSE COALESCE(cp.total_boards, 0)
               END::int AS total_boards,
               cp.delta_boards_24h, cp.boards_delta_7d,
               cp.follower_count, cp.activity_status, cp.last_synced_at, cp.updated_at, cp.created_at
             FROM competitor_profiles cp
+            LEFT JOIN creator_board_counts cbc ON cbc.competitor_id = cp.id
             LEFT JOIN workspace_watchlist ww
               ON ww.workspace_id = ${wid} AND ww.entity_type = 'creator' AND LOWER(ww.entity_key) = LOWER(cp.username)
             LEFT JOIN (

@@ -11,6 +11,7 @@ import crypto from 'node:crypto';
 import { withDbRetry } from '../../src/db/client.mjs';
 import { isFatalPgSqlError } from '../../src/db/retry.mjs';
 import { sleep } from '../../src/core/pinterest/index.mjs';
+import { liveMasterPinPredicateSql } from '../../src/lib/live-pin-sql.mjs';
 import { shardModSql } from '../../src/lib/sql-guards.mjs';
 import { buildUnifiedSyncList } from './keyword-velocity-guard.mjs';
 import { inspectPinsConcurrently } from './keyword-velocity-inspect.mjs';
@@ -194,8 +195,7 @@ export async function runSingleKeywordPartitionMode({ sql, signal = null, cfg })
     WHERE ksp.keyword_id = ${kwRow.id}
       AND (${workspaceIdInput}::int IS NULL OR ksp.workspace_id = ${workspaceIdInput})
       AND ksp.pin_id IS NOT NULL AND ksp.pin_id <> ''
-      AND COALESCE(ump.metadata->>'is_deleted', 'false') <> 'true'
-      AND COALESCE(ump.metadata->>'deleted_status', '') <> 'archived_404'
+      AND ${liveMasterPinPredicateSql(phase1bSqlB, 'ump', { hasVelocityColumn: true })}
       AND ${shardModSql(phase1bSqlB, 'ksp.pin_id', workerIndex, workerTotal)}
       AND NOT EXISTS (
         SELECT 1 FROM keyword_ignored_pins kip

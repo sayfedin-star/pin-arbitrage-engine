@@ -11,6 +11,7 @@ import {
   fetchPinFromPinterest
 } from '../../src/core/pinterest/index.mjs';
 import { MAX_VISUAL_ANNOTATION_TAGS, sanitizeVisualAnnotations } from '../../src/domain/pin-intelligence.mjs';
+import { isPinTombstoned } from '../../src/lib/live-pin-sql.mjs';
 import { isStage1AnnotationCheckSatisfied } from '../../src/modules/workspaces/settings-helpers.mjs';
 import { extractAuthenticPinTitle } from '../../src/domain/pin-title-engine.mjs';
 import { CREATOR_PIDGETS_DEDUP_WINDOW_MS } from './creator-velocity-context.mjs';
@@ -67,7 +68,7 @@ export async function prehydrateCreatorCatalogWithPidgets(slicePins, options = {
     const rawPrevSaves = useUmpFields ? (p.ump_saves ?? p.save_count) : (p.saves ?? p.save_count);
     const prevSaves = rawPrevSaves != null ? Math.max(0, Number(rawPrevSaves)) : null;
     const meta = (p.ump_metadata && typeof p.ump_metadata === 'object') ? p.ump_metadata : (p.metadata && typeof p.metadata === 'object' ? p.metadata : {});
-    if (meta.is_deleted === true || meta.deleted_status === 'archived_404') continue;
+    if (isPinTombstoned(p) || isPinTombstoned(meta)) continue;
     const rawPrevRepins = useUmpFields ? (p.ump_repins ?? p.repin_count) : (p.repins ?? p.repin_count);
     const prevRepins = rawPrevRepins != null ? Math.max(0, Number(rawPrevRepins)) : null;
     const needsRepinHydration = prevRepins === null && !hasFreshRepinBackfillCheck(meta, nowMs);
@@ -126,7 +127,7 @@ export async function hydrateCreatorCatalogPinSource(p, ctx) {
         const resStatus = Number(rawResourceRes.status || 0);
         if (rawResourceRes.rate_limited === true || resStatus === 429) {
           isRateLimited = true;
-        } else if (rawResourceRes.ok === false && (rawResourceRes.confirmed_deleted === true || resStatus === 404 || resStatus === 410)) {
+        } else if (rawResourceRes.ok === false && (rawResourceRes.confirmed_deleted === true || resStatus === 404 || resStatus === 410 || isPinTombstoned(rawResourceRes))) {
           isConfirmedDeleted = true;
         } else if (rawResourceRes.ok === true && rawResourceRes.pin && typeof rawResourceRes.pin === 'object') {
           pinResourceChecked = true;
@@ -134,7 +135,7 @@ export async function hydrateCreatorCatalogPinSource(p, ctx) {
         }
       } else {
         const rawStatus = Number(rawResourceRes.status || 0);
-        if (rawResourceRes.is_deleted === true || rawResourceRes.confirmed_deleted === true || rawStatus === 404 || rawStatus === 410) {
+        if (isPinTombstoned(rawResourceRes) || rawResourceRes.confirmed_deleted === true || rawStatus === 404 || rawStatus === 410) {
           isConfirmedDeleted = true;
         } else {
           pinResourceChecked = true;

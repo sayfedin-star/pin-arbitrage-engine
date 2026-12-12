@@ -10,6 +10,7 @@ import crypto from 'node:crypto';
 import { withDbRetry } from '../../src/db/client.mjs';
 import { isFatalPgSqlError } from '../../src/db/retry.mjs';
 import { sleep } from '../../src/core/pinterest/index.mjs';
+import { liveMasterPinPredicateSql } from '../../src/lib/live-pin-sql.mjs';
 import { shardModSql } from '../../src/lib/sql-guards.mjs';
 import { Semaphore } from '../../src/utils.mjs';
 import { buildUnifiedSyncList } from './keyword-velocity-guard.mjs';
@@ -317,8 +318,7 @@ export async function runFolderPinPartitionMode({ sql, signal = null, cfg }) {
         AND kfi.workspace_id = ${folderRow.workspace_id}
         AND kfi.is_active = TRUE
         AND ksp.pin_id IS NOT NULL AND ksp.pin_id <> ''
-        AND COALESCE(ump.metadata->>'is_deleted', 'false') <> 'true'
-        AND COALESCE(ump.metadata->>'deleted_status', '') <> 'archived_404'
+        AND ${liveMasterPinPredicateSql(phase1bSql, 'ump', { hasVelocityColumn: true })}
         AND (${targetKeywordsList.length === 0}::boolean OR LOWER(tk.keyword) = ANY(${targetKeywordsList}))
         AND (${targetKeywordsList.length > 0 || phase1bScopedIds.length === 0}::boolean OR ksp.keyword_id = ANY(${phase1bScopedIds}))
         AND ${shardModSql(phase1bSql, 'ksp.pin_id', workerIndex, workerTotal)}

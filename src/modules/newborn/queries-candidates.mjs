@@ -8,9 +8,12 @@
 
 import { escapeSqlWildcards } from '../../utils.mjs';
 import { runInTx } from '../../db/client.mjs';
-import { liveMasterPinPredicateSql } from '../../lib/live-pin-sql.mjs';
+import {
+  liveMasterPinPredicateSql,
+  normalizeAnnotationTagForGin,
+  visualAnnotationHasTagGinSql
+} from '../../lib/live-pin-sql.mjs';
 import { invalidateEdgeCache, isValidPinId } from '../../http/security-and-response.mjs';
-import { decodeHtmlEntities } from '../../domain/normalizers.mjs';
 import { assertFolderInWorkspace } from '../workspaces/context.mjs';
 import { parseStrictPositiveInt } from '../workspaces/entity-lifecycle.mjs';
 import {
@@ -53,7 +56,12 @@ export async function listNewbornCandidates(sql, filters = {}) {
   const minSaves = parseFiniteOrNull(filters.min_saves ?? filters.min_save_count);
   const minRepins = parseFiniteOrNull(filters.min_repins ?? filters.min_repin_count);
   const maxAgeDays = parseFiniteOrNull(filters.max_age_days);
-  const cleanAnnotation = filters.annotation ? decodeHtmlEntities(String(filters.annotation)).trim().toLowerCase() || null : null;
+  const rawAnnotation = (typeof filters.annotation === 'string' || typeof filters.annotation === 'number')
+    ? String(filters.annotation)
+    : '';
+  const cleanAnnotationTag = (normalizeAnnotationTagForGin(rawAnnotation) !== '' || rawAnnotation.trim() !== '')
+    ? rawAnnotation
+    : null;
 
   const rawSearch = String(filters.search || filters.q || '').trim().toLowerCase();
   const searchPattern = rawSearch ? `%${escapeSqlWildcards(rawSearch)}%` : null;
@@ -65,215 +73,195 @@ export async function listNewbornCandidates(sql, filters = {}) {
   if (folderId !== null) await assertFolderInWorkspace(sql, folderId, wid);
   if (runId !== null) await assertRunInWorkspace(sql, runId, wid);
 
-  const runListQueries = async (useAnnotationGinFn = true) => {
-    const surfaceCond = buildNewbornSurfaceWhereSql(sql, surface, { includeRunAlias: runId !== null });
+  const surfaceCond = buildNewbornSurfaceWhereSql(sql, surface, { includeRunAlias: runId !== null });
+  const annotationCond = cleanAnnotationTag === null
+    ? sql`TRUE`
+    : visualAnnotationHasTagGinSql(sql, cleanAnnotationTag, 'ump.visual_annotations');
 
-    const annotationCond = cleanAnnotation === null
-      ? sql`TRUE`
-      : useAnnotationGinFn
-        ? sql`public.pae_extract_annotation_tags(ump.visual_annotations) @> ARRAY[${cleanAnnotation}]::text[]`
-        : sql`EXISTS (
-            SELECT 1 FROM jsonb_array_elements(COALESCE(ump.visual_annotations, '[]'::jsonb)) AS elem
-            WHERE (CASE WHEN jsonb_typeof(elem) = 'object' THEN LOWER(COALESCE(elem->>'name', '')) ELSE LOWER(elem #>> '{}') END) = ${cleanAnnotation}
-          )`;
+  const notDismissedInFolderSql = folderId !== null
+    ? buildNotDismissedInFolderSql(sql, folderId, 'wnp')
+    : sql`TRUE`;
+  const liveUmpSql = liveMasterPinPredicateSql(sql, 'ump', { hasVelocityColumn: true });
+  const whereCond = sql`
+    wnp.workspace_id = ${wid}
+    AND ${liveUmpSql}
+    AND (${stage}::text IS NULL OR wnp.stage = ${stage} OR (${stage} = 'discarded' AND ${folderId}::int IS NOT NULL AND NOT ${notDismissedInFolderSql}))
+    AND (${stage !== null}::boolean = TRUE OR (COALESCE(wnp.stage, '') <> 'discarded' AND ${notDismissedInFolderSql}))
+    AND (${stage === null || stage === 'discarded'}::boolean = TRUE OR ${notDismissedInFolderSql})
+    AND (${folderId}::int IS NULL OR wnp.folder_id = ${folderId})
+    AND (${qualifiedOnly}::boolean = FALSE OR wnp.qualified = TRUE)
+    AND ${surfaceCond}
+    AND (${provenance}::text IS NULL OR ump.upload_provenance = ${provenance})
+    AND (${creationMethod}::text IS NULL OR LOWER(COALESCE(ump.creation_method, '')) = ${creationMethod})
+    AND (${repinFilter}::boolean IS NULL OR ump.is_repin = ${repinFilter})
+    AND (${goldenOnly}::boolean = FALSE OR wnp.is_golden_pin = TRUE)
+    AND (
+      ${linkFilter}::text = 'all'
+      OR (${linkFilter}::text = 'linkless' AND ump.is_linkless = TRUE)
+      OR (${linkFilter}::text = 'linked' AND ump.is_linkless = FALSE)
+    )
+    AND (${minGoldenScore}::double precision IS NULL OR wnp.golden_score >= ${minGoldenScore})
+    AND (${minSaves}::double precision IS NULL OR ump.save_count >= ${minSaves})
+    AND (${minRepins}::double precision IS NULL OR ump.repin_count >= ${minRepins})
+    AND (${maxAgeDays}::double precision IS NULL OR (ump.created_at_pinterest IS NOT NULL AND EXTRACT(EPOCH FROM (NOW() - ump.created_at_pinterest)) / 86400.0 <= ${maxAgeDays}))
+    AND ${annotationCond}
+    AND (
+      ${searchPattern}::text IS NULL
+      OR LOWER(COALESCE(ump.title, '')) LIKE ${searchPattern} ESCAPE '\\'
+      OR LOWER(COALESCE(ump.board_name, wnp.discovery_board_name, '')) LIKE ${searchPattern} ESCAPE '\\'
+      OR LOWER(COALESCE(wnp.metadata->>'effective_creator_username', ump.origin_creator_username, ump.pinner_username, '')) LIKE ${searchPattern} ESCAPE '\\'
+      OR LOWER(COALESCE(ump.clean_domain, '')) LIKE ${searchPattern} ESCAPE '\\'
+      OR LOWER(COALESCE(wnp.seed_query, '')) LIKE ${searchPattern} ESCAPE '\\'
+      OR wnp.pin_id LIKE ${searchPattern} ESCAPE '\\'
+    )
+  `;
 
-    const notDismissedInFolderSql = folderId !== null
-      ? buildNotDismissedInFolderSql(sql, folderId, 'wnp')
-      : sql`TRUE`;
-    const liveUmpSql = liveMasterPinPredicateSql(sql, 'ump', { hasVelocityColumn: true });
-    const whereCond = sql`
-      wnp.workspace_id = ${wid}
-      AND ${liveUmpSql}
-      AND (${stage}::text IS NULL OR wnp.stage = ${stage} OR (${stage} = 'discarded' AND ${folderId}::int IS NOT NULL AND NOT ${notDismissedInFolderSql}))
-      AND (${stage !== null}::boolean = TRUE OR (COALESCE(wnp.stage, '') <> 'discarded' AND ${notDismissedInFolderSql}))
-      AND (${stage === null || stage === 'discarded'}::boolean = TRUE OR ${notDismissedInFolderSql})
-      AND (${folderId}::int IS NULL OR wnp.folder_id = ${folderId})
-      AND (${qualifiedOnly}::boolean = FALSE OR wnp.qualified = TRUE)
-      AND ${surfaceCond}
-      AND (${provenance}::text IS NULL OR ump.upload_provenance = ${provenance})
-      AND (${creationMethod}::text IS NULL OR LOWER(COALESCE(ump.creation_method, '')) = ${creationMethod})
-      AND (${repinFilter}::boolean IS NULL OR ump.is_repin = ${repinFilter})
-      AND (${goldenOnly}::boolean = FALSE OR wnp.is_golden_pin = TRUE)
-      AND (
-        ${linkFilter}::text = 'all'
-        OR (${linkFilter}::text = 'linkless' AND ump.is_linkless = TRUE)
-        OR (${linkFilter}::text = 'linked' AND ump.is_linkless = FALSE)
-      )
-      AND (${minGoldenScore}::double precision IS NULL OR wnp.golden_score >= ${minGoldenScore})
-      AND (${minSaves}::double precision IS NULL OR ump.save_count >= ${minSaves})
-      AND (${minRepins}::double precision IS NULL OR ump.repin_count >= ${minRepins})
-      AND (${maxAgeDays}::double precision IS NULL OR (ump.created_at_pinterest IS NOT NULL AND EXTRACT(EPOCH FROM (NOW() - ump.created_at_pinterest)) / 86400.0 <= ${maxAgeDays}))
-      AND ${annotationCond}
-      AND (
-        ${searchPattern}::text IS NULL
-        OR LOWER(COALESCE(ump.title, '')) LIKE ${searchPattern} ESCAPE '\\'
-        OR LOWER(COALESCE(ump.board_name, wnp.discovery_board_name, '')) LIKE ${searchPattern} ESCAPE '\\'
-        OR LOWER(COALESCE(wnp.metadata->>'effective_creator_username', ump.origin_creator_username, ump.pinner_username, '')) LIKE ${searchPattern} ESCAPE '\\'
-        OR LOWER(COALESCE(ump.clean_domain, '')) LIKE ${searchPattern} ESCAPE '\\'
-        OR LOWER(COALESCE(wnp.seed_query, '')) LIKE ${searchPattern} ESCAPE '\\'
-        OR wnp.pin_id LIKE ${searchPattern} ESCAPE '\\'
-      )
-    `;
+  const runJoin = runId !== null
+    ? sql`JOIN newborn_run_candidates nrc ON nrc.workspace_id = wnp.workspace_id AND nrc.pin_id = wnp.pin_id AND nrc.run_id = ${runId}`
+    : sql``;
+  const runCols = runId !== null
+    ? sql`, COALESCE(nrc.matched_queries, '[]'::jsonb) AS run_matched_queries, nrc.surface AS run_surface, COALESCE(nrc.surfaces, '[]'::jsonb) AS run_surfaces`
+    : sql``;
+  const orderBy = buildCandidateOrderBySql(sql, sort, runId !== null);
+  const isVelocitySort = sort === 'save_velocity' || sort === 'save_per_day' || sort === 'repin_velocity' || sort === 'repin_per_day';
+  const velOrderBy = (sort === 'repin_velocity' || sort === 'repin_per_day')
+    ? sql`ORDER BY ws_vel.daily_repin_velocity DESC NULLS LAST, ws_vel.daily_save_velocity DESC NULLS LAST, cs.golden_score DESC, cs.pin_id ASC`
+    : sql`ORDER BY ws_vel.daily_save_velocity DESC NULLS LAST, cs.golden_score DESC, cs.pin_id ASC`;
+  const candidateSelectColsSql = sql`
+    wnp.*,
+    ump.title, ump.description, ump.alt_text, ump.image_url, ump.dominant_color,
+    ump.destination_url, ump.domain, ump.clean_domain, ump.is_linkless,
+    ump.is_product, ump.is_video, ump.is_carousel, ump.has_ai_disclosure, ump.is_repin,
+    ump.upload_provenance, ump.creation_method AS raw_creation_method,
+    ump.image_signature, ump.seo_noindex_reason, ump.canonical_pin_id, ump.root_pin_id,
+    ump.root_age_verified, ump.is_hydrated, ump.created_at_pinterest,
+    ump.save_count, ump.repin_count, ump.comment_count, ump.share_count, ump.reaction_count,
+    ump.visual_annotations, ump.creator_username, ump.pinner_username, ump.origin_creator_username,
+    COALESCE(NULLIF(wnp.metadata->>'effective_creator_username', ''), ump.origin_creator_username, ump.pinner_username, ump.creator_username) AS effective_creator_username,
+    ump.board_id, COALESCE(wnp.discovery_board_name, ump.board_name) AS board_name,
+    COALESCE(wnp.discovery_board_url, ump.board_url) AS board_url,
+    ump.board_name AS pin_board_name, ump.board_url AS pin_board_url,
+    CASE WHEN ump.created_at_pinterest IS NOT NULL
+      THEN GREATEST(0.05, ROUND((EXTRACT(EPOCH FROM (NOW() - ump.created_at_pinterest)) / 86400.0)::numeric, 1))::double precision
+      ELSE NULL END AS age_days
+  `;
 
-    const runJoin = runId !== null
-      ? sql`JOIN newborn_run_candidates nrc ON nrc.workspace_id = wnp.workspace_id AND nrc.pin_id = wnp.pin_id AND nrc.run_id = ${runId}`
-      : sql``;
-    const runCols = runId !== null
-      ? sql`, COALESCE(nrc.matched_queries, '[]'::jsonb) AS run_matched_queries, nrc.surface AS run_surface, COALESCE(nrc.surfaces, '[]'::jsonb) AS run_surfaces`
-      : sql``;
-    const orderBy = buildCandidateOrderBySql(sql, sort, runId !== null);
-    const isVelocitySort = sort === 'save_velocity' || sort === 'save_per_day' || sort === 'repin_velocity' || sort === 'repin_per_day';
-    const velOrderBy = (sort === 'repin_velocity' || sort === 'repin_per_day')
-      ? sql`ORDER BY ws_vel.daily_repin_velocity DESC NULLS LAST, ws_vel.daily_save_velocity DESC NULLS LAST, cs.golden_score DESC, cs.pin_id ASC`
-      : sql`ORDER BY ws_vel.daily_save_velocity DESC NULLS LAST, cs.golden_score DESC, cs.pin_id ASC`;
-    const candidateSelectColsSql = sql`
-      wnp.*,
-      ump.title, ump.description, ump.alt_text, ump.image_url, ump.dominant_color,
-      ump.destination_url, ump.domain, ump.clean_domain, ump.is_linkless,
-      ump.is_product, ump.is_video, ump.is_carousel, ump.has_ai_disclosure, ump.is_repin,
-      ump.upload_provenance, ump.creation_method AS raw_creation_method,
-      ump.image_signature, ump.seo_noindex_reason, ump.canonical_pin_id, ump.root_pin_id,
-      ump.root_age_verified, ump.is_hydrated, ump.created_at_pinterest,
-      ump.save_count, ump.repin_count, ump.comment_count, ump.share_count, ump.reaction_count,
-      ump.visual_annotations, ump.creator_username, ump.pinner_username, ump.origin_creator_username,
-      COALESCE(NULLIF(wnp.metadata->>'effective_creator_username', ''), ump.origin_creator_username, ump.pinner_username, ump.creator_username) AS effective_creator_username,
-      ump.board_id, COALESCE(wnp.discovery_board_name, ump.board_name) AS board_name,
-      COALESCE(wnp.discovery_board_url, ump.board_url) AS board_url,
-      ump.board_name AS pin_board_name, ump.board_url AS pin_board_url,
-      CASE WHEN ump.created_at_pinterest IS NOT NULL
-        THEN GREATEST(0.05, ROUND((EXTRACT(EPOCH FROM (NOW() - ump.created_at_pinterest)) / 86400.0)::numeric, 1))::double precision
-        ELSE NULL END AS age_days
-    `;
-
-    const listQueryPromise = isVelocitySort
-      ? sql`
-          WITH candidate_scope AS MATERIALIZED (
-            SELECT
-              wnp.pin_id,
-              wnp.golden_score,
-              ump.save_count,
-              ump.repin_count,
-              ump.delta_saves_24h,
-              ump.delta_repins_24h,
-              ump.daily_save_velocity,
-              ump.daily_repin_velocity,
-              ump.created_at_pinterest,
-              ump.first_discovered_at,
-              ump.last_scraped_at
-            FROM workspace_newborn_pins wnp
-            JOIN universal_master_pins ump ON ump.pin_id = wnp.pin_id
-            ${runJoin}
-            WHERE ${whereCond}
-          ),
-          ${buildWorkspacePinAdmissionAnchorsCteSql(sql, {
-            wid,
-            pinIdsCteName: 'candidate_scope',
-            pinIdColumn: 'pin_id',
-            anchorCteName: 'ws_nb_anchors',
-            includeCrawledGraphSeeds: true,
-            pinIdsAlreadyDistinct: true
-          })},
-          paged_nb AS MATERIALIZED (
-            SELECT
-              cs.pin_id,
-              ws_vel.daily_save_velocity,
-              ws_vel.daily_repin_velocity,
-              ws_vel.delta_saves_24h,
-              ws_vel.delta_repins_24h,
-              ROW_NUMBER() OVER (${velOrderBy})::int AS _sort_ord
-            FROM candidate_scope cs
-            LEFT JOIN ws_nb_anchors pa ON pa.pin_id = cs.pin_id
-            ${buildWorkspaceDailyVelocityLateralSql(sql, {
-              pinIdExpr: 'cs.pin_id',
-              umpAlias: 'cs',
-              anchorDateCol: 'pa.anchor_date',
-              lateralAlias: 'ws_vel',
-              knownLive: true
-            })}
-            ${velOrderBy}
-            LIMIT ${limit} OFFSET ${offset}
-          )
+  const listQueryPromise = isVelocitySort
+    ? sql`
+        WITH candidate_scope AS MATERIALIZED (
           SELECT
-            ${candidateSelectColsSql},
-            pn.daily_save_velocity,
-            pn.daily_repin_velocity,
-            pn.delta_saves_24h,
-            pn.delta_repins_24h,
-            pn._sort_ord
-            ${runCols}
-          FROM paged_nb pn
-          JOIN workspace_newborn_pins wnp ON wnp.workspace_id = ${wid} AND wnp.pin_id = pn.pin_id
-          JOIN universal_master_pins ump ON ump.pin_id = pn.pin_id
+            wnp.pin_id,
+            wnp.golden_score,
+            ump.save_count,
+            ump.repin_count,
+            ump.delta_saves_24h,
+            ump.delta_repins_24h,
+            ump.daily_save_velocity,
+            ump.daily_repin_velocity,
+            ump.created_at_pinterest,
+            ump.first_discovered_at,
+            ump.last_scraped_at
+          FROM workspace_newborn_pins wnp
+          JOIN universal_master_pins ump ON ump.pin_id = wnp.pin_id
           ${runJoin}
-          ORDER BY pn._sort_ord ASC;
-        `
-      : sql`
-          WITH paged_candidates AS (
-            SELECT
-              ${candidateSelectColsSql},
-              ROW_NUMBER() OVER (${orderBy})::int AS _sort_ord
-              ${runCols}
-            FROM workspace_newborn_pins wnp
-            JOIN universal_master_pins ump ON ump.pin_id = wnp.pin_id
-            ${runJoin}
-            WHERE ${whereCond}
-            ${orderBy}
-            LIMIT ${limit} OFFSET ${offset}
-          ),
-          paged_pin_ids AS (
-            SELECT pin_id FROM paged_candidates
-          ),
-          ${buildWorkspacePinAdmissionAnchorsCteSql(sql, {
-            wid,
-            pinIdsCteName: 'paged_pin_ids',
-            pinIdColumn: 'pin_id',
-            anchorCteName: 'ws_nb_anchors',
-            includeCrawledGraphSeeds: true,
-            pinIdsAlreadyDistinct: true,
-            smallTargetSet: limit <= 100
-          })}
+          WHERE ${whereCond}
+        ),
+        ${buildWorkspacePinAdmissionAnchorsCteSql(sql, {
+          wid,
+          pinIdsCteName: 'candidate_scope',
+          pinIdColumn: 'pin_id',
+          anchorCteName: 'ws_nb_anchors',
+          includeCrawledGraphSeeds: true,
+          pinIdsAlreadyDistinct: true
+        })},
+        paged_nb AS MATERIALIZED (
           SELECT
-            pc.*,
+            cs.pin_id,
             ws_vel.daily_save_velocity,
             ws_vel.daily_repin_velocity,
             ws_vel.delta_saves_24h,
-            ws_vel.delta_repins_24h
-          FROM paged_candidates pc
-          JOIN universal_master_pins ump_v ON ump_v.pin_id = pc.pin_id
-          LEFT JOIN ws_nb_anchors pa ON pa.pin_id = pc.pin_id
+            ws_vel.delta_repins_24h,
+            ROW_NUMBER() OVER (${velOrderBy})::int AS _sort_ord
+          FROM candidate_scope cs
+          LEFT JOIN ws_nb_anchors pa ON pa.pin_id = cs.pin_id
           ${buildWorkspaceDailyVelocityLateralSql(sql, {
-            pinIdExpr: 'pc.pin_id',
-            umpAlias: 'ump_v',
+            pinIdExpr: 'cs.pin_id',
+            umpAlias: 'cs',
             anchorDateCol: 'pa.anchor_date',
             lateralAlias: 'ws_vel',
             knownLive: true
           })}
-          ORDER BY pc._sort_ord ASC;
-        `;
-
-    return await Promise.all([
-      listQueryPromise,
-      sql`
-        SELECT COUNT(*)::int AS total
-        FROM workspace_newborn_pins wnp
-        JOIN universal_master_pins ump ON ump.pin_id = wnp.pin_id
+          ${velOrderBy}
+          LIMIT ${limit} OFFSET ${offset}
+        )
+        SELECT
+          ${candidateSelectColsSql},
+          pn.daily_save_velocity,
+          pn.daily_repin_velocity,
+          pn.delta_saves_24h,
+          pn.delta_repins_24h,
+          pn._sort_ord
+          ${runCols}
+        FROM paged_nb pn
+        JOIN workspace_newborn_pins wnp ON wnp.workspace_id = ${wid} AND wnp.pin_id = pn.pin_id
+        JOIN universal_master_pins ump ON ump.pin_id = pn.pin_id
         ${runJoin}
-        WHERE ${whereCond};
+        ORDER BY pn._sort_ord ASC;
       `
-    ]);
-  };
+    : sql`
+        WITH paged_candidates AS (
+          SELECT
+            ${candidateSelectColsSql},
+            ROW_NUMBER() OVER (${orderBy})::int AS _sort_ord
+            ${runCols}
+          FROM workspace_newborn_pins wnp
+          JOIN universal_master_pins ump ON ump.pin_id = wnp.pin_id
+          ${runJoin}
+          WHERE ${whereCond}
+          ${orderBy}
+          LIMIT ${limit} OFFSET ${offset}
+        ),
+        paged_pin_ids AS (
+          SELECT pin_id FROM paged_candidates
+        ),
+        ${buildWorkspacePinAdmissionAnchorsCteSql(sql, {
+          wid,
+          pinIdsCteName: 'paged_pin_ids',
+          pinIdColumn: 'pin_id',
+          anchorCteName: 'ws_nb_anchors',
+          includeCrawledGraphSeeds: true,
+          pinIdsAlreadyDistinct: true,
+          smallTargetSet: limit <= 100
+        })}
+        SELECT
+          pc.*,
+          ws_vel.daily_save_velocity,
+          ws_vel.daily_repin_velocity,
+          ws_vel.delta_saves_24h,
+          ws_vel.delta_repins_24h
+        FROM paged_candidates pc
+        JOIN universal_master_pins ump_v ON ump_v.pin_id = pc.pin_id
+        LEFT JOIN ws_nb_anchors pa ON pa.pin_id = pc.pin_id
+        ${buildWorkspaceDailyVelocityLateralSql(sql, {
+          pinIdExpr: 'pc.pin_id',
+          umpAlias: 'ump_v',
+          anchorDateCol: 'pa.anchor_date',
+          lateralAlias: 'ws_vel',
+          knownLive: true
+        })}
+        ORDER BY pc._sort_ord ASC;
+      `;
 
-  let rows;
-  let countRows;
-  try {
-    [rows, countRows] = await runListQueries(true);
-  } catch (err) {
-    if (String(err?.code || '') === '42883' && cleanAnnotation !== null) {
-      [rows, countRows] = await runListQueries(false);
-    } else {
-      throw err;
-    }
-  }
+  const [rows, countRows] = await Promise.all([
+    listQueryPromise,
+    sql`
+      SELECT COUNT(*)::int AS total
+      FROM workspace_newborn_pins wnp
+      JOIN universal_master_pins ump ON ump.pin_id = wnp.pin_id
+      ${runJoin}
+      WHERE ${whereCond};
+    `
+  ]);
 
   return {
     total: Number(countRows?.[0]?.total || 0),

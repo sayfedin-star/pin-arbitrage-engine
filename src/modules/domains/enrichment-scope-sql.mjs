@@ -27,6 +27,10 @@ import {
   runDomainCandidateBatch,
   runNextUncheckedDomainBatchCore
 } from './enrichment-batch-runner.mjs';
+import {
+  buildWorkspaceAdmittedPinsCtesSql,
+  buildWorkspaceOwnedExternalDomainsUnionSql
+} from './workspace-domain-pins-sql.mjs';
 
 export { runDomainCandidateBatch };
 
@@ -106,33 +110,8 @@ export function buildAdsDueWhereFrag({ forceRefresh = false, retryFailedDays = 7
 const WCTP_WATCHLIST_GUARD_FRAG = sqlFrag([TRACKED_CREATOR_PIN_WATCHLIST_GUARD_SQL({ wctpAlias: 'wctp', cpAlias: 'cp' })]);
 
 /**
- * Shared 5-branch discovery-only workspace pin-domain ownership predicate over `ump.pin_id`.
- * Purges `competitor_board_pins` (creator full_sweep catalogs) so Domain Intelligence reflects
- * strictly workspace-discovered / tracked pins.
- */
-function workspacePinDomainExistsSql(sql, wid) {
-  return sql`
-    (
-      EXISTS (SELECT 1 FROM workspace_watchlist ww_p WHERE ww_p.workspace_id = ${wid} AND ww_p.entity_type = 'pin' AND ww_p.entity_key = ump.pin_id)
-      OR EXISTS (SELECT 1 FROM campaign_tracked_pins ctp WHERE ctp.workspace_id = ${wid} AND ctp.pin_id = ump.pin_id AND ctp.is_active = TRUE)
-      OR EXISTS (
-        SELECT 1 FROM keyword_serp_positions ksp
-        WHERE ksp.workspace_id = ${wid} AND ksp.pin_id = ump.pin_id
-          AND (
-            EXISTS (SELECT 1 FROM keyword_folder_items kfi JOIN keyword_folders kf ON kf.id = kfi.folder_id WHERE kfi.keyword_id = ksp.keyword_id AND kf.workspace_id = ${wid})
-            OR EXISTS (SELECT 1 FROM workspace_keywords wk WHERE wk.workspace_id = ${wid} AND wk.keyword_id = ksp.keyword_id)
-          )
-          AND NOT EXISTS (SELECT 1 FROM keyword_ignored_pins kip WHERE kip.workspace_id = ${wid} AND kip.keyword_id = ksp.keyword_id AND kip.pin_id = ksp.pin_id)
-      )
-      OR EXISTS (SELECT 1 FROM workspace_newborn_pins wnp WHERE wnp.workspace_id = ${wid} AND wnp.pin_id = ump.pin_id AND wnp.stage <> 'discarded')
-      OR EXISTS (SELECT 1 FROM workspace_creator_tracked_pins wctp WHERE wctp.workspace_id = ${wid} AND wctp.pin_id = ump.pin_id AND wctp.is_active = TRUE)
-    )
-  `;
-}
-
-/**
  * Single batched membership query returning the Set of normalized candidate domains that
- * currently resolve to a 200 OK Domain Dossier in `workspaceId` (discovery-only pins OR
+ * currently resolve to a 200 OK Domain Dossier in `workspaceId` (discovery-only admitted pins OR
  * explicit `workspace_watchlist(entity_type='domain')` OR `folder_pinned_domains`).
  */
 export async function queryDomainsWithDossierSet(sql, workspaceId, candidateDomains = []) {
@@ -147,37 +126,18 @@ export async function queryDomainsWithDossierSet(sql, workspaceId, candidateDoma
   ));
   if (normalized.length === 0) return new Set();
 
-  const pinPredicate = workspacePinDomainExistsSql(sql, wid);
-  const livePinSql = liveMasterPinPredicateSql(sql, 'ump');
   const eligibleCandSql = eligibleExternalDomainSql(sql, 'd');
-  const canonWwSql = canonicalExternalDomainSql(sql, 'ww.entity_key');
-  const canonFpdSql = canonicalExternalDomainSql(sql, 'fpd.domain');
-  const canonUmpSql = canonicalExternalDomainSql(sql, 'ump.clean_domain');
   const rows = await sql`
     WITH candidates AS (
-      SELECT DISTINCT d AS domain FROM unnest(${normalized}::text[]) AS t(d) WHERE ${eligibleCandSql}
+      SELECT DISTINCT d AS domain FROM UNNEST(${normalized}::text[]) AS t(d) WHERE ${eligibleCandSql}
+    ),
+    ${buildWorkspaceAdmittedPinsCtesSql(sql, wid)},
+    owned AS (
+      ${buildWorkspaceOwnedExternalDomainsUnionSql(sql, wid)}
     )
-    SELECT c.domain FROM candidates c
-    WHERE EXISTS (
-        SELECT 1 FROM workspace_watchlist ww
-        WHERE ww.workspace_id = ${wid} AND ww.entity_type = 'domain' AND ww.entity_key IS NOT NULL
-          AND ${canonWwSql} = c.domain
-      )
-      OR EXISTS (
-        SELECT 1 FROM folder_pinned_domains fpd JOIN keyword_folders kf ON kf.id = fpd.folder_id
-        WHERE kf.workspace_id = ${wid} AND fpd.domain IS NOT NULL AND ${canonFpdSql} = c.domain
-      )
-      OR EXISTS (
-        SELECT 1 FROM universal_master_pins ump
-        WHERE COALESCE(ump.is_repin, FALSE) = FALSE AND ${livePinSql}
-          AND ump.clean_domain IN (c.domain, 'www.' || c.domain) AND ${pinPredicate}
-      )
-      OR EXISTS (
-        SELECT 1 FROM universal_master_pins ump
-        WHERE COALESCE(ump.is_repin, FALSE) = FALSE AND ${livePinSql}
-          AND ump.clean_domain IS NOT NULL AND ump.clean_domain <> ''
-          AND ${canonUmpSql} = c.domain AND ${pinPredicate}
-      );`;
+    SELECT c.domain
+    FROM candidates c
+    JOIN owned o ON o.domain = c.domain;`;
   const result = new Set();
   for (const r of (rows || [])) {
     const dom = normalizeExternalDomain(r?.domain);
@@ -308,7 +268,7 @@ export function buildWorkspaceExternalDomainsCteSql(workspaceId = null, { folder
 
 /**
  * Batched single-query workspace ownership check returning the Set of normalized external domains
- * owned by `workspaceId` across all 8 canonical V6 surfaces (fail-closed on invalid/missing wid).
+ * owned by `workspaceId` across discovery-only admitted workspace pins, watchlist, & pinned domains.
  */
 export async function queryAllowedDomainsInWorkspace(sql, domains = [], workspaceId) {
   const wid = parseStrictPositiveInt(workspaceId);
@@ -317,27 +277,14 @@ export async function queryAllowedDomainsInWorkspace(sql, domains = [], workspac
   }
   const uniqueDomains = [...new Set(domains.map((d) => normalizeExternalDomain(d)).filter(Boolean))];
   if (uniqueDomains.length === 0) return new Set();
-  const candidateVariants = uniqueDomains.flatMap((d) => [d, `www.${d}`]);
-  const livePinSql = liveMasterPinPredicateSql(sql, 'ump');
-  const canonWwSql = canonicalExternalDomainSql(sql, 'ww.entity_key');
-  const canonFpdSql = canonicalExternalDomainSql(sql, 'fpd.domain');
-  const canonUmpSql = canonicalExternalDomainSql(sql, 'ump.clean_domain');
-  const pinPredicate = workspacePinDomainExistsSql(sql, wid);
+  const eligibleReqSql = eligibleExternalDomainSql(sql, 'd');
   const rows = await sql`
-    WITH requested AS (SELECT UNNEST(${uniqueDomains}::text[]) AS domain),
+    WITH requested AS (
+      SELECT DISTINCT d AS domain FROM UNNEST(${uniqueDomains}::text[]) AS t(d) WHERE ${eligibleReqSql}
+    ),
+    ${buildWorkspaceAdmittedPinsCtesSql(sql, wid)},
     owned AS (
-      SELECT DISTINCT ${canonWwSql} AS domain FROM workspace_watchlist ww
-      WHERE ww.workspace_id = ${wid} AND ww.entity_type = 'domain' AND ww.entity_key IS NOT NULL
-        AND ${canonWwSql} = ANY(${uniqueDomains}::text[])
-      UNION
-      SELECT DISTINCT ${canonFpdSql} AS domain FROM folder_pinned_domains fpd JOIN keyword_folders kf ON kf.id = fpd.folder_id
-      WHERE kf.workspace_id = ${wid} AND fpd.domain IS NOT NULL AND ${canonFpdSql} = ANY(${uniqueDomains}::text[])
-      UNION
-      SELECT DISTINCT ${canonUmpSql} AS domain FROM universal_master_pins ump
-      WHERE COALESCE(ump.is_repin, FALSE) = FALSE AND ${livePinSql}
-        AND ump.clean_domain IS NOT NULL AND ump.clean_domain <> ''
-        AND (ump.clean_domain = ANY(${candidateVariants}::text[]) OR ${canonUmpSql} = ANY(${uniqueDomains}::text[]))
-        AND ${pinPredicate}
+      ${buildWorkspaceOwnedExternalDomainsUnionSql(sql, wid)}
     )
     SELECT r.domain FROM requested r JOIN owned o ON o.domain = r.domain;`;
   const allowed = new Set();
@@ -349,43 +296,34 @@ export async function queryAllowedDomainsInWorkspace(sql, domains = [], workspac
 }
 
 /**
- * Canonical `WITH eligible AS (...)` gate guarding shared `domain_facts` upserts
+ * Canonical `WITH ... eligible AS (...)` gate guarding shared `domain_facts` upserts
  * across `ad-network-fetcher.mjs` and `whois-resolver.mjs`.
  */
 export function domainFactsEligibleCteSql(sql, cleanDomain, { workspaceId = null } = {}) {
   const wid = parseStrictPositiveInt(workspaceId);
+  if (wid !== null) {
+    const normalizedCandidates = cleanDomain ? [String(cleanDomain).trim().toLowerCase()] : [];
+    const eligibleCandSql = eligibleExternalDomainSql(sql, 'd');
+    return sql`
+      WITH candidates AS (
+        SELECT DISTINCT d AS domain FROM UNNEST(${normalizedCandidates}::text[]) AS t(d) WHERE ${eligibleCandSql}
+      ),
+      ${buildWorkspaceAdmittedPinsCtesSql(sql, wid)},
+      owned AS (
+        ${buildWorkspaceOwnedExternalDomainsUnionSql(sql, wid)}
+      ),
+      eligible AS (
+        SELECT 1 AS ok
+        WHERE EXISTS (
+          SELECT 1 FROM candidates c JOIN owned o ON o.domain = c.domain
+        )
+      )`;
+  }
   const wwwDomain = `www.${cleanDomain}`;
   const livePinSql = liveMasterPinPredicateSql(sql, 'ump');
   const canonWwSql = canonicalExternalDomainSql(sql, 'ww.entity_key');
   const canonFpdSql = canonicalExternalDomainSql(sql, 'fpd.domain');
   const canonUmpSql = canonicalExternalDomainSql(sql, 'ump.clean_domain');
-  if (wid !== null) {
-    const pinPred = workspacePinDomainExistsSql(sql, wid);
-    return sql`
-      WITH eligible AS (
-        SELECT 1 AS ok
-        WHERE EXISTS (
-          SELECT 1 FROM workspace_watchlist ww
-          WHERE ww.workspace_id = ${wid} AND ww.entity_type = 'domain'
-            AND ww.entity_key IS NOT NULL AND ${canonWwSql} = ${cleanDomain}
-        )
-        OR EXISTS (
-          SELECT 1 FROM folder_pinned_domains fpd JOIN keyword_folders kf ON kf.id = fpd.folder_id
-          WHERE kf.workspace_id = ${wid} AND fpd.domain IS NOT NULL AND ${canonFpdSql} = ${cleanDomain}
-        )
-        OR EXISTS (
-          SELECT 1 FROM universal_master_pins ump
-          WHERE COALESCE(ump.is_repin, FALSE) = FALSE AND ${livePinSql}
-            AND ump.clean_domain IN (${cleanDomain}, ${wwwDomain}) AND ${pinPred}
-        )
-        OR EXISTS (
-          SELECT 1 FROM universal_master_pins ump
-          WHERE COALESCE(ump.is_repin, FALSE) = FALSE AND ${livePinSql}
-            AND ump.clean_domain IS NOT NULL AND ump.clean_domain <> ''
-            AND ${canonUmpSql} = ${cleanDomain} AND ${pinPred}
-        )
-      )`;
-  }
   return sql`
     WITH eligible AS (
       SELECT 1 AS ok
