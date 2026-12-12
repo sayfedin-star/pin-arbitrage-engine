@@ -28,6 +28,10 @@ import { runPg16VelocityPlannerAndWave4ReconcileTests } from './helpers/wave4-re
 import { runPg16Phase1FanoutAndAntiloopTests } from './helpers/phase1-fanout-and-antiloop-pg16-tests.mjs';
 import { runPg16Phase1VelocityStage1WatchlistTests } from './helpers/phase1-velocity-stage1-watchlist-pg16-tests.mjs';
 import { runPhase1RemediationClosurePg16Tests } from './helpers/phase1-remediation-closure-pg16-tests.mjs';
+import { runPhase1Seam1ConcurrencyPg16Tests } from './helpers/phase1-seam1-concurrency-pg16-tests.mjs';
+import { runPhase1Seam25TombstonePg16Tests } from './helpers/phase1-seam25-tombstone-pg16-tests.mjs';
+import { runPhase1Seam349FuzzAndProbesPg16Tests } from './helpers/phase1-seam349-fuzz-probes-pg16-tests.mjs';
+import { runPhase1Seam8VelocityPg16Tests } from './helpers/phase1-seam8-velocity-pg16-tests.mjs';
 
 const DATABASE_URL = String(process.env.DATABASE_URL || '').trim();
 const REQUIRE_PG16 = process.env.PAE_REQUIRE_PG16 === '1';
@@ -97,5 +101,21 @@ describe('PG16 Real-Database Integration (001_clean_schema & Behavioral Invarian
 
   it('locks Phase 1 remediation closure invariants on real PG16 (settings merge, Stage-1 resilience, 85-handle parity, rollup/pin-less domains, entity slugs/<10ms 2.5k SLA & Day-1/10M+ crossover)', async () => {
     await runPhase1RemediationClosurePg16Tests(sql);
+  });
+
+  it('locks Phase 1 Seam 1 2-session READ COMMITTED FOR UPDATE concurrency, 9-FK reaper preservation & concurrent intake rollback isolation', async () => {
+    await runPhase1Seam1ConcurrencyPg16Tests(sql, DATABASE_URL);
+  });
+
+  it('locks Phase 1 Seam 2 & 5 tombstone/404 Rules A/B/C, historical vault preservation, unconditional quarantine & fatal PG SQLSTATE rethrows', async () => {
+    await runPhase1Seam25TombstonePg16Tests(sql);
+  });
+
+  it('locks Phase 1 Seam 3, 4 & 9 1,650-vector 3-way slug fuzzer, <10ms skewed due-probes SLA, 2.5k 4-shard domain drain & domain/taxonomy quarantine', async () => {
+    await runPhase1Seam349FuzzAndProbesPg16Tests(sql);
+  });
+
+  it('locks Phase 1 Seam 8 6-surface velocity SSOT, 10M+ ceiling & 404 nulling, plus <5ms 11,100-pin Creator EXPLAIN SLA', async () => {
+    await runPhase1Seam8VelocityPg16Tests(sql);
   });
 });
