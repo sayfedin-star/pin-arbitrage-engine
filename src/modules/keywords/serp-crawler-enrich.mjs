@@ -7,6 +7,10 @@
 
 import { parseStrictFiniteNumber as toFiniteNumOrNull } from '../../lib/validators.mjs';
 import {
+  isPinTombstoned,
+  buildCanonicalTombstoneMetadata
+} from '../../lib/live-pin-sql.mjs';
+import {
   fetchPinsBatchFromPidgets,
   extractCanonicalNumericPinId,
   sanitizeDestinationUrl
@@ -338,11 +342,7 @@ export async function enrichSerpPinsWithPidgetsAndHybrid({
   if (!Array.isArray(preparedPins) || preparedPins.length === 0) return;
 
   const nowMs = Date.now();
-  const isCachedPinDeleted = (cached) => Boolean(
-    cached?.is_deleted === true ||
-    cached?.metadata?.is_deleted === true ||
-    cached?.metadata?.deleted_status === 'archived_404'
-  );
+  const isCachedPinDeleted = (cached) => isPinTombstoned(cached);
   const isStage1CompleteInCache = (pid) => {
     const cached = masterCacheMap?.get?.(String(pid));
     if (!cached || !cached.created_at_pinterest || !cached.is_hydrated) return false;
@@ -359,7 +359,13 @@ export async function enrichSerpPinsWithPidgetsAndHybrid({
     if (!p?.pin_id) continue;
     const cached = masterCacheMap?.get?.(String(p.pin_id));
     if (!isCachedPinDeleted(cached)) continue;
+    const tombMeta = buildCanonicalTombstoneMetadata(
+      p.metadata,
+      cached?.metadata?.deleted_at || p.metadata?.deleted_at || new Date().toISOString(),
+      { deletedStatus: cached?.metadata?.deleted_status || cached?.deleted_status || cached?.metadata?.status || cached?.status || null }
+    );
     p.is_deleted = true;
+    p.deleted_status = tombMeta.deleted_status;
     p.was_live_scraped = false;
     p.is_hydrated = false;
     p.save_count = null;
@@ -368,20 +374,15 @@ export async function enrichSerpPinsWithPidgetsAndHybrid({
     p.daily_save_velocity = null;
     p.daily_repin_velocity = null;
     p.delta_repins_24h = null;
-    p.metadata = {
-      ...(p.metadata && typeof p.metadata === 'object' ? p.metadata : {}),
-      is_deleted: true,
-      deleted_status: 'archived_404',
-      deleted_at: cached?.metadata?.deleted_at || p.metadata?.deleted_at || new Date().toISOString()
-    };
+    p.metadata = tombMeta;
   }
 
   // Eliminate `skip_top_enrich` blind spots on newly discovered / Stage-1-incomplete pins:
   // when `skipTopEnrich` is true, skip only pins that ALREADY have complete Stage-1 DNA in cache
   // (Phase 1B 50x Pidgets refreshes their daily counts), while ALWAYS enriching net-new / unhydrated pins.
-  // Always skip already-confirmed `archived_404` / `is_deleted` pins.
+  // Always skip already-confirmed tombstoned pins.
   const targetPins = preparedPins.filter((p) => {
-    if (!p?.pin_id || p.is_deleted === true) return false;
+    if (!p?.pin_id || isPinTombstoned(p)) return false;
     if (isCachedPinDeleted(masterCacheMap?.get?.(String(p.pin_id)))) return false;
     return skipTopEnrich ? !isStage1CompleteInCache(p.pin_id) : true;
   });

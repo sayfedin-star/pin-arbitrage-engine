@@ -6,6 +6,10 @@
  */
 
 import { MAX_VISUAL_ANNOTATION_TAGS, sanitizeVisualAnnotations } from '../../src/domain/pin-intelligence.mjs';
+import {
+  isPinTombstoned,
+  buildCanonicalTombstoneMetadata
+} from '../../src/lib/live-pin-sql.mjs';
 import { isStage1AnnotationCheckSatisfied } from '../../src/modules/workspaces/settings-helpers.mjs';
 
 const PIDGETS_DEDUP_WINDOW_MS = 10 * 60 * 1000; // 10-minute dedup window for Pidgets fast telemetry
@@ -44,15 +48,7 @@ function resolveForceDeepFlag(options = {}) {
 
 export function isPinConfirmedDeleted(pin) {
   if (!pin || typeof pin !== 'object') return false;
-  if (pin.is_deleted === true) return true;
-  const meta = (pin.metadata && typeof pin.metadata === 'object') ? pin.metadata : {};
-  const extra = (pin.extra_meta && typeof pin.extra_meta === 'object') ? pin.extra_meta : {};
-  return Boolean(
-    meta.is_deleted === true ||
-    meta.deleted_status === 'archived_404' ||
-    extra.is_deleted === true ||
-    extra.deleted_status === 'archived_404'
-  );
+  return Boolean(pin.confirmed_deleted === true || isPinTombstoned(pin));
 }
 
 export function hasCompleteStructuralDna(pin, currentUtcTimestamp = Date.now(), options = {}) {
@@ -341,10 +337,16 @@ export function buildUnifiedSyncList(candidatePins, enrichedPins, defaultKeyword
         ? enriched.extra_meta
         : ((enriched.metadata && typeof enriched.metadata === 'object') ? enriched.metadata : {});
       const deletedAt = deletedMeta.deleted_at || new Date().toISOString();
+      const tombMeta = buildCanonicalTombstoneMetadata(
+        deletedMeta,
+        deletedAt,
+        { deletedStatus: enriched.deleted_status || deletedMeta.deleted_status || enriched.status || deletedMeta.status || null }
+      );
       merged.push({
         ...enriched,
         pin_id: pid,
         is_deleted: true,
+        deleted_status: tombMeta.deleted_status,
         from_hydration_cache: false,
         was_live_scraped: false,
         is_hydrated: false,
@@ -357,12 +359,7 @@ export function buildUnifiedSyncList(candidatePins, enrichedPins, defaultKeyword
         daily_repin_velocity: null,
         delta_saves_24h: null,
         delta_repins_24h: null,
-        extra_meta: {
-          ...deletedMeta,
-          is_deleted: true,
-          deleted_status: 'archived_404',
-          deleted_at: deletedAt
-        }
+        extra_meta: tombMeta
       });
       continue;
     }

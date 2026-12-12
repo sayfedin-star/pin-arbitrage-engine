@@ -8,6 +8,7 @@
 import { isFatalPgSqlError } from '../../src/db/retry.mjs';
 import { CANONICAL_FINGERPRINT } from '../../src/core/pinterest/index.mjs';
 import { redactSecrets } from '../../src/http/security-and-response.mjs';
+import { liveMasterPinPredicateSql } from '../../src/lib/live-pin-sql.mjs';
 import { shardModSql } from '../../src/lib/sql-guards.mjs';
 import { getWorkspaceSettingsBundle } from '../../src/modules/workspaces/context.mjs';
 import {
@@ -302,9 +303,7 @@ export async function runClusterIntelligenceMain({
           FROM candidate_graph_nodes cgn
           LEFT JOIN universal_master_pins ump ON ump.pin_id = cgn.candidate_pin_id
           WHERE cgn.seed_pin_id = ANY(${seedIds}::text[])
-            AND COALESCE(ump.metadata->>'is_deleted', 'false') <> 'true'
-            AND COALESCE(ump.metadata->>'deleted_status', '') <> 'archived_404'
-            AND COALESCE(ump.metadata->>'status', '') <> 'archived_404';
+            AND ${liveMasterPinPredicateSql(sql, 'ump', { hasVelocityColumn: true })};
         `)
       : [];
     const candidateCount = Number(rows?.[0]?.cnt || 0);
@@ -374,9 +373,7 @@ export async function runClusterIntelligenceMain({
           INNER JOIN cluster_seeds cs ON cs.pin_id = cgn.seed_pin_id
           LEFT JOIN universal_master_pins ump ON ump.pin_id = cgn.candidate_pin_id
           WHERE (cgn.repins IS NULL OR cgn.saves IS NULL)
-            AND COALESCE(ump.metadata->>'is_deleted', 'false') <> 'true'
-            AND COALESCE(ump.metadata->>'deleted_status', '') <> 'archived_404'
-            AND COALESCE(ump.metadata->>'status', '') <> 'archived_404'
+            AND ${liveMasterPinPredicateSql(sql, 'ump', { hasVelocityColumn: true })}
             AND (${shardIdx}::int IS NULL OR ${shardModSql(sql, 'cgn.seed_pin_id', shardIdx ?? 0, effectiveShardTot)})
           GROUP BY cgn.seed_pin_id
           ORDER BY COUNT(*) DESC, cgn.seed_pin_id ASC;

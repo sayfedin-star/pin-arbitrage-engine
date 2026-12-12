@@ -6,6 +6,7 @@
  */
 
 import { withDbRetry } from '../../src/db/client.mjs';
+import { liveMasterPinPredicateSql } from '../../src/lib/live-pin-sql.mjs';
 import {
   shardModSql,
   activeSerpCampaignFilterSql,
@@ -149,8 +150,7 @@ export async function queryModeAGlobalSerpPins(phase1bSqlA, {
       WHERE ksp.keyword_id = ANY(${velocityKeywordIds})
         AND (${workspaceIdInput}::int IS NULL OR ksp.workspace_id = ${workspaceIdInput})
         AND ksp.pin_id IS NOT NULL AND ksp.pin_id <> ''
-        AND COALESCE(ump.metadata->>'is_deleted', 'false') <> 'true'
-        AND COALESCE(ump.metadata->>'deleted_status', '') <> 'archived_404'
+        AND ${liveMasterPinPredicateSql(phase1bSqlA, 'ump', { hasVelocityColumn: true })}
         AND ${shardModSql(phase1bSqlA, 'ksp.pin_id', workerIndex, workerTotal)}
         AND NOT EXISTS (
           SELECT 1 FROM keyword_ignored_pins kip
@@ -219,8 +219,7 @@ export async function fetchCreatorTrackedPinsForWorker(targetSql, { workerIndex 
     LEFT JOIN universal_master_pins ump ON ump.pin_id = wctp.pin_id
     WHERE wctp.is_active = TRUE
       AND wctp.pin_id ~ '^[0-9]{10,30}$'
-      AND COALESCE(ump.metadata->>'is_deleted', 'false') <> 'true'
-      AND COALESCE(ump.metadata->>'deleted_status', '') <> 'archived_404'
+      AND ${liveMasterPinPredicateSql(targetSql, 'ump', { hasVelocityColumn: true })}
       AND ${trackedCreatorPinWatchlistGuardSql(targetSql, { wctpAlias: 'wctp', cpAlias: 'cp' })}
       AND ${shardModSql(targetSql, 'wctp.pin_id', wIdx, wTotal)}
       AND (${cleanWid}::int IS NULL OR wctp.workspace_id = ${cleanWid})
@@ -264,8 +263,7 @@ export async function fetchFullSweepWatchlistBoardPinsForWorker(targetSql, { wor
       AND ww.sweep_mode = 'full_sweep'
       AND COALESCE(ws.watchlist_daily_metrics_enabled, TRUE) = TRUE
       AND cbp.pin_id ~ '^[0-9]{10,30}$'
-      AND COALESCE(ump.metadata->>'is_deleted', 'false') <> 'true'
-      AND COALESCE(ump.metadata->>'deleted_status', '') <> 'archived_404'
+      AND ${liveMasterPinPredicateSql(targetSql, 'ump', { hasVelocityColumn: true })}
       AND ${shardModSql(targetSql, 'cbp.pin_id', wIdx, wTotal)}
       AND (${cleanWid}::int IS NULL OR ww.workspace_id = ${cleanWid})
     ORDER BY cbp.pin_id ASC, cbp.updated_at DESC;

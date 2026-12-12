@@ -6,6 +6,10 @@
  */
 
 import { withDbRetry, jsonbParam } from '../../src/db/client.mjs';
+import {
+  isPinTombstoned,
+  buildCanonicalTombstoneMetadata
+} from '../../src/lib/live-pin-sql.mjs';
 import { PINTEREST_CEILING_VALUE } from '../../src/core/pinterest/index.mjs';
 import { ingestPinsBatch } from '../../src/modules/pins/repository.mjs';
 import { MAX_VISUAL_ANNOTATION_TAGS, sanitizeVisualAnnotations } from '../../src/domain/pin-intelligence.mjs';
@@ -171,12 +175,12 @@ export async function syncPinsToMasterCatalog(hubSql, enrichedPins, extraOptions
       reactionCount = Math.max(0, Number(p.reactions));
     }
 
+    const rawHttpStatus = Number(p.status ?? p.http_status ?? p.metadata?.http_status ?? 0);
     const isDeletedPin = Boolean(
-      p.is_deleted === true ||
       p.confirmed_deleted === true ||
-      p.deleted_status === 'archived_404' ||
-      p.metadata?.is_deleted === true ||
-      p.metadata?.deleted_status === 'archived_404'
+      rawHttpStatus === 404 ||
+      rawHttpStatus === 410 ||
+      isPinTombstoned(p)
     );
     const hasSaves = !isDeletedPin && (p.saves != null || p.save_count != null);
     const saveCount = hasSaves ? Math.max(0, Number(p.saves ?? p.save_count)) : null;
@@ -190,12 +194,15 @@ export async function syncPinsToMasterCatalog(hubSql, enrichedPins, extraOptions
       : (extraOptions.competitor_id != null ? Number(extraOptions.competitor_id) : null);
     const resolvedBoardId = String(p.board_id || extraOptions.board_id || '').trim() || null;
     const deletedMeta = isDeletedPin
-      ? {
-          ...(p.metadata && typeof p.metadata === 'object' ? p.metadata : {}),
-          is_deleted: true,
-          deleted_status: 'archived_404',
-          deleted_at: p.metadata?.deleted_at || p.deleted_at || new Date().toISOString()
-        }
+      ? buildCanonicalTombstoneMetadata(
+          p.metadata,
+          p.metadata?.deleted_at || p.deleted_at || new Date().toISOString(),
+          {
+            deletedStatus: rawHttpStatus === 410
+              ? 'deleted_410'
+              : (p.deleted_status || p.metadata?.deleted_status || p.status || p.metadata?.status || null)
+          }
+        )
       : p.metadata;
 
     normalizedMap.set(pid, {
@@ -213,7 +220,7 @@ export async function syncPinsToMasterCatalog(hubSql, enrichedPins, extraOptions
       reaction_count: reactionCount,
       visual_annotations: sanitizeVisualAnnotations(p.visual_annotations, { maxItems: MAX_VISUAL_ANNOTATION_TAGS }),
       is_hydrated: Boolean(p.is_hydrated || (hasSaves && saveCount !== null)),
-      ...(isDeletedPin ? { is_deleted: true, deleted_status: 'archived_404' } : {}),
+      ...(isDeletedPin ? { is_deleted: true, deleted_status: deletedMeta.deleted_status } : {}),
       ...(deletedMeta !== undefined ? { metadata: deletedMeta } : {}),
       was_live_scraped: isDeletedPin
         ? false

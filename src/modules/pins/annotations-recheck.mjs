@@ -91,9 +91,10 @@ export async function recheckPinAnnotationsZeroCookie({
     const status = isConfirmed404
       ? (rawStatus === 410 ? 410 : 404)
       : (rawStatus >= 400 ? rawStatus : 502);
+    const deletedStatus = status === 410 ? 'deleted_410' : 'archived_404';
     if (isConfirmed404 && typeof sql === 'function') {
       const wid = Number.isInteger(Number(workspaceId)) && Number(workspaceId) > 0 ? Number(workspaceId) : 1;
-      const deletedPatch = buildCanonicalTombstoneMetadata({}, new Date().toISOString());
+      const deletedPatch = buildCanonicalTombstoneMetadata({}, new Date().toISOString(), { deletedStatus });
       await sql`
         UPDATE universal_master_pins
         SET
@@ -107,11 +108,14 @@ export async function recheckPinAnnotationsZeroCookie({
           gains_15d = NULL,
           metadata = (CASE WHEN jsonb_typeof(metadata) = 'object' THEN metadata ELSE '{}'::jsonb END)
             || ${jsonbParam(sql, deletedPatch)}
-            || CASE
-                 WHEN jsonb_typeof(metadata) = 'object' AND NULLIF(BTRIM(metadata->>'deleted_at'), '') IS NOT NULL
-                   THEN jsonb_build_object('deleted_at', metadata->>'deleted_at')
-                 ELSE '{}'::jsonb
-               END,
+            || jsonb_build_object(
+                 'deleted_at',
+                 COALESCE(
+                   CASE WHEN jsonb_typeof(metadata) = 'object' THEN NULLIF(BTRIM(metadata->>'deleted_at'), '') ELSE NULL END,
+                   to_jsonb(NOW())#>>'{}'
+                 )
+               ),
+          last_scraped_at = NOW(),
           updated_at = NOW()
         WHERE pin_id = ${cleanPinId};
       `;
@@ -134,7 +138,7 @@ export async function recheckPinAnnotationsZeroCookie({
       ok: false,
       status,
       rate_limited: false,
-      ...(isConfirmed404 ? { confirmed_deleted: true, is_deleted: true, deleted_status: 'archived_404' } : {}),
+      ...(isConfirmed404 ? { confirmed_deleted: true, is_deleted: true, deleted_status: deletedStatus } : {}),
       error: envRes?.error || 'PinResource did not return a valid pin payload.'
     };
   }

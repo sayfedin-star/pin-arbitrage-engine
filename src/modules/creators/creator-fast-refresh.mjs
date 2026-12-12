@@ -11,6 +11,11 @@ import {
   randomJitterMs
 } from '../../core/pinterest/index.mjs';
 import { ingestPinsBatch as repoIngestPinsBatch } from '../pins/repository.mjs';
+import {
+  liveMasterPinPredicateSql,
+  isPinTombstoned,
+  buildCanonicalTombstoneMetadata
+} from '../../lib/live-pin-sql.mjs';
 import { normalizePinterestUsername } from '../../domain/normalizers.mjs';
 import { MAX_VISUAL_ANNOTATION_TAGS, sanitizeVisualAnnotations } from '../../domain/pin-intelligence.mjs';
 import {
@@ -41,20 +46,19 @@ export async function fastRefreshCompetitorArchivedPins(sql, competitorIdOrUsern
   const normUser = cleanUsername.toLowerCase();
   const pinsToRefresh = await sql`
     SELECT
-      pin_id,
-      title,
-      save_count AS saves,
-      repin_count AS repins,
-      comment_count AS comments,
-      created_at_pinterest,
-      is_hydrated,
-      metadata,
-      (visual_annotations IS NOT NULL AND jsonb_array_length(COALESCE(visual_annotations, '[]'::jsonb)) > 0) AS has_annotations
-    FROM universal_master_pins
-    WHERE LOWER(TRIM(BOTH FROM REPLACE(COALESCE(creator_username, ''), '@', ''))) = ${normUser}
-      AND COALESCE(metadata->>'is_deleted', 'false') <> 'true'
-      AND COALESCE(metadata->>'deleted_status', '') <> 'archived_404'
-    ORDER BY save_count DESC NULLS LAST;
+      ump.pin_id,
+      ump.title,
+      ump.save_count AS saves,
+      ump.repin_count AS repins,
+      ump.comment_count AS comments,
+      ump.created_at_pinterest,
+      ump.is_hydrated,
+      ump.metadata,
+      (ump.visual_annotations IS NOT NULL AND jsonb_array_length(COALESCE(ump.visual_annotations, '[]'::jsonb)) > 0) AS has_annotations
+    FROM universal_master_pins ump
+    WHERE LOWER(TRIM(BOTH FROM REPLACE(COALESCE(ump.creator_username, ''), '@', ''))) = ${normUser}
+      AND ${liveMasterPinPredicateSql(sql, 'ump', { hasVelocityColumn: true })}
+    ORDER BY ump.save_count DESC NULLS LAST;
   `;
 
   if (pinsToRefresh.length === 0) {
@@ -128,6 +132,7 @@ export async function fastRefreshCompetitorArchivedPins(sql, competitorIdOrUsern
       } else {
         usedFallback = true;
         pinResourceFallbacks++;
+        let deletedHttpStatus = 0;
         const rawResource = await pinResourceFn(pid, { returnEnvelope: true });
         if (rawResource && typeof rawResource === 'object') {
           if ('ok' in rawResource) {
@@ -137,16 +142,18 @@ export async function fastRefreshCompetitorArchivedPins(sql, competitorIdOrUsern
               rateErr.status = 429;
               throw rateErr;
             }
-            if (rawResource.ok === false && (rawResource.confirmed_deleted === true || st === 404 || st === 410)) {
+            if (rawResource.ok === false && (rawResource.confirmed_deleted === true || st === 404 || st === 410 || isPinTombstoned(rawResource))) {
               confirmedDeleted = true;
+              deletedHttpStatus = st;
             } else if (rawResource.ok === true && rawResource.pin && typeof rawResource.pin === 'object') {
               live = rawResource.pin;
               stampedDeepCheck = true;
             }
           } else {
             const st = Number(rawResource.status || 0);
-            if (rawResource.is_deleted === true || rawResource.confirmed_deleted === true || st === 404 || st === 410) {
+            if (isPinTombstoned(rawResource) || rawResource.confirmed_deleted === true || st === 404 || st === 410) {
               confirmedDeleted = true;
+              deletedHttpStatus = st;
             } else {
               live = rawResource;
               stampedDeepCheck = true;
@@ -154,6 +161,11 @@ export async function fastRefreshCompetitorArchivedPins(sql, competitorIdOrUsern
           }
         }
         if (confirmedDeleted) {
+          const tombMeta = buildCanonicalTombstoneMetadata(
+            meta,
+            nowIso,
+            { deletedStatus: deletedHttpStatus === 410 ? 'deleted_410' : null }
+          );
           pinsToPersist.push({
             pin_id: pid,
             competitor_id: numericId || null,
@@ -162,9 +174,9 @@ export async function fastRefreshCompetitorArchivedPins(sql, competitorIdOrUsern
             repin_count: null,
             is_hydrated: Boolean(pin.is_hydrated),
             is_deleted: true,
-            deleted_status: 'archived_404',
+            deleted_status: tombMeta.deleted_status,
             was_live_scraped: false,
-            metadata: { ...meta, is_deleted: true, deleted_status: 'archived_404', deleted_at: nowIso }
+            metadata: tombMeta
           });
           continue;
         }
