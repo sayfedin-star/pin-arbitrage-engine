@@ -64,7 +64,11 @@ export async function runNextUncheckedDomainBatchCore(sql, scopeCte, {
   const lim = Math.max(1, Math.min(Number(batchSize) || defaultBatchSize, 50));
   const conc = Math.max(1, Math.min(Number(concurrency) || defaultConcurrency, maxConcurrency));
   const normalizedExcludes = Array.isArray(excludeDomains)
-    ? [...new Set(excludeDomains.map((d) => normalizeExternalDomain(d)).filter(Boolean))]
+    ? [...new Set(excludeDomains.flatMap((d) => {
+        const raw = String(d || '').trim().toLowerCase();
+        const norm = normalizeExternalDomain(raw);
+        return [raw, norm].filter(Boolean);
+      }))]
     : [];
 
   const selectTail = sqlFrag`
@@ -73,28 +77,31 @@ export async function runNextUncheckedDomainBatchCore(sql, scopeCte, {
     LEFT JOIN domain_facts df ON df.domain = sed.domain
     WHERE (
       ${normalizedExcludes.length === 0} = TRUE
-      OR NOT (REGEXP_REPLACE(LOWER(sed.domain), '^www\\.', '') = ANY(${normalizedExcludes}::text[]))
+      OR NOT (LOWER(BTRIM(sed.domain)) = ANY(${normalizedExcludes}::text[]))
     )
     AND (${stalenessWhereFrag})
     ORDER BY sed.visibility_score DESC, sed.total_saves DESC
     LIMIT ${lim};
   `;
   const candidateRows = await execComposedSql(sql, ['', ' ', ''], scopeCte, selectTail);
-
-  const domainList = candidateRows
-    .map((r) => normalizeExternalDomain(r.domain))
+  const rawCandidateCount = Array.isArray(candidateRows) ? candidateRows.length : 0;
+  const rawCandidates = (Array.isArray(candidateRows) ? candidateRows : [])
+    .map((r) => String(r?.domain || '').trim().toLowerCase())
     .filter(Boolean);
+  const domainList = [...new Set(rawCandidates.map((d) => normalizeExternalDomain(d)).filter(Boolean))];
 
   if (domainList.length === 0) {
     const stats = await getStats(sql, { workspaceId: wid, throwOnError: true });
     const extra = typeof formatExtra === 'function' ? formatExtra([]) : {};
     return {
       batch_size: 0,
+      raw_candidate_count: rawCandidateCount,
+      raw_candidates: rawCandidates,
       enriched: 0,
       ...extra,
       results: [],
       stats,
-      is_complete: stats.unchecked_domains === 0 || candidateRows.length < lim
+      is_complete: stats.unchecked_domains === 0 || rawCandidateCount < lim
     };
   }
 
@@ -124,10 +131,12 @@ export async function runNextUncheckedDomainBatchCore(sql, scopeCte, {
   const extra = typeof formatExtra === 'function' ? formatExtra(results) : {};
   return {
     batch_size: domainList.length,
+    raw_candidate_count: rawCandidateCount,
+    raw_candidates: rawCandidates,
     enriched: results.length,
     ...extra,
     results,
     stats,
-    is_complete: stats.unchecked_domains === 0 || candidateRows.length < lim
+    is_complete: stats.unchecked_domains === 0 || rawCandidateCount < lim
   };
 }

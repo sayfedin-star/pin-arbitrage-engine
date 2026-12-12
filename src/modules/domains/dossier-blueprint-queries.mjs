@@ -8,16 +8,20 @@
  * - Cross-domain P2P Sybil footprint query excluding ONLY Pinterest internal hosts
  */
 
+import { LIVE_MASTER_PIN_PREDICATE_SQL, liveMasterPinPredicateSql } from '../../lib/live-pin-sql.mjs';
 import { PINTEREST_INTERNAL_DOMAIN_SQL_REGEX } from './domain-constants.mjs';
 import {
   sqlFrag,
   execComposedSql,
+  buildNotDismissedInFolderFrag,
   buildDomainWorkspaceVelocityAnchorsFrag,
   buildDomainWorkspaceVelocityLateralFrag,
   buildWorkspaceDeltaMetricExprSql
 } from './rollup-workspace-scope.mjs';
 
 export { fetchDomainRollupFastPath } from './dossier-facts-enrich.mjs';
+
+const LIVE_UMP_FRAG = sqlFrag([LIVE_MASTER_PIN_PREDICATE_SQL('ump')]);
 
 function buildDossierUmpColumnsSql(anchorExpr, activeSurfaceExpr) {
   const gains5dExpr = buildWorkspaceDeltaMetricExprSql(anchorExpr, sqlFrag`ump.gains_5d`, 5);
@@ -61,6 +65,7 @@ function buildDossierUmpColumnsSql(anchorExpr, activeSurfaceExpr) {
 function buildDomainMatchWhereSql(cleanDomain, isOrganicVault) {
   return sqlFrag`
     COALESCE(ump.is_repin, FALSE) = FALSE
+    AND ${LIVE_UMP_FRAG}
     AND (
       (NOT ${isOrganicVault}::boolean AND ump.clean_domain IS NOT NULL AND ump.clean_domain <> '' AND ump.clean_domain = ${cleanDomain})
       OR (${isOrganicVault}::boolean AND ump.clean_domain IS NULL AND COALESCE(ump.is_linkless, FALSE) = TRUE AND COALESCE(ump.is_hydrated, FALSE) = TRUE)
@@ -70,12 +75,12 @@ function buildDomainMatchWhereSql(cleanDomain, isOrganicVault) {
 
 export async function queryDomainSerpPins(sql, { cleanDomain, isOrganicVault, fId, kId, wid, guardQueryTimeout }) {
   const useAnchoredSsot = wid !== null && Number.isInteger(Number(wid)) && Number(wid) > 0;
-  const umpCols = buildDossierUmpColumnsSql(useAnchoredSsot ? sqlFrag`pa.anchor_ts` : sqlFrag`sb.first_seen_at`, sqlFrag`TRUE`);
+  const umpCols = buildDossierUmpColumnsSql(sqlFrag`resolved_anchor.anchor_ts`, sqlFrag`TRUE`);
   const domainMatch = buildDomainMatchWhereSql(cleanDomain, isOrganicVault);
   const velocityLateral = buildDomainWorkspaceVelocityLateralFrag({
     pinIdExpr: 'ump.pin_id',
     umpAlias: 'ump',
-    anchorDateCol: useAnchoredSsot ? 'pa.anchor_date' : 'serp_anchor.anchor_date',
+    anchorDateCol: 'resolved_anchor.anchor_date',
     lateralAlias: 'ws_vel'
   });
   const anchorsCte = useAnchoredSsot
@@ -159,7 +164,11 @@ export async function queryDomainSerpPins(sql, { cleanDomain, isOrganicVault, fI
     FROM serp_base sb
     JOIN universal_master_pins ump ON ump.pin_id = sb.pin_id
     LEFT JOIN ws_dom_anchors pa ON pa.pin_id = sb.pin_id
-    CROSS JOIN LATERAL (SELECT (sb.first_seen_at AT TIME ZONE 'UTC')::date AS anchor_date) serp_anchor
+    CROSS JOIN LATERAL (
+      SELECT
+        COALESCE(pa.anchor_ts, sb.first_seen_at) AS anchor_ts,
+        COALESCE(pa.anchor_date, (sb.first_seen_at AT TIME ZONE 'UTC')::date) AS anchor_date
+    ) resolved_anchor
     ${velocityLateral}
     ORDER BY sb.is_displaced ASC, LEAST(NULLIF(sb.rank_position, 0), NULLIF(sb.guest_rank_position, 0)) ASC NULLS LAST, ump.save_count DESC NULLS LAST;
   `;
@@ -171,7 +180,7 @@ export async function queryDomainMasterPins(sql, { cleanDomain, isOrganicVault, 
   const domainMatch = buildDomainMatchWhereSql(cleanDomain, isOrganicVault);
 
   if (fId === null && kId === null && wid !== null) {
-    const umpCols = buildDossierUmpColumnsSql(sqlFrag`pa.anchor_ts`, sqlFrag`wps.is_active_surface`);
+    const umpCols = buildDossierUmpColumnsSql(sqlFrag`resolved_anchor.anchor_ts`, sqlFrag`wps.is_active_surface`);
     const anchorsCte = buildDomainWorkspaceVelocityAnchorsFrag({
       wid,
       pinIdsCteName: 'ws_pin_scope',
@@ -181,7 +190,7 @@ export async function queryDomainMasterPins(sql, { cleanDomain, isOrganicVault, 
     const velocityLateral = buildDomainWorkspaceVelocityLateralFrag({
       pinIdExpr: 'ump.pin_id',
       umpAlias: 'ump',
-      anchorDateCol: 'pa.anchor_date',
+      anchorDateCol: 'resolved_anchor.anchor_date',
       lateralAlias: 'ws_vel'
     });
     const queryFrag = sqlFrag`
@@ -231,6 +240,11 @@ export async function queryDomainMasterPins(sql, { cleanDomain, isOrganicVault, 
       FROM ws_pin_scope wps
       JOIN universal_master_pins ump ON ump.pin_id = wps.pin_id
       LEFT JOIN ws_dom_anchors pa ON pa.pin_id = wps.pin_id
+      CROSS JOIN LATERAL (
+        SELECT
+          COALESCE(pa.anchor_ts, wps.ws_anchor_ts) AS anchor_ts,
+          COALESCE(pa.anchor_date, wps.anchor_date) AS anchor_date
+      ) resolved_anchor
       ${velocityLateral}
       WHERE ${domainMatch}
       ORDER BY ump.save_count DESC NULLS LAST
@@ -263,7 +277,8 @@ export async function queryDomainMasterPins(sql, { cleanDomain, isOrganicVault, 
 
   if (fId !== null && kId === null) {
     const useAnchoredSsot = wid !== null && Number.isInteger(Number(wid)) && Number(wid) > 0;
-    const umpCols = buildDossierUmpColumnsSql(useAnchoredSsot ? sqlFrag`pa.anchor_ts` : sqlFrag`fps.ws_anchor_ts`, sqlFrag`fps.is_active_surface`);
+    const notDismissedFrag = buildNotDismissedInFolderFrag(fId, 'wnp');
+    const umpCols = buildDossierUmpColumnsSql(sqlFrag`resolved_anchor.anchor_ts`, sqlFrag`fps.is_active_surface`);
     const anchorsCte = useAnchoredSsot
       ? buildDomainWorkspaceVelocityAnchorsFrag({
           wid: Number(wid),
@@ -275,7 +290,7 @@ export async function queryDomainMasterPins(sql, { cleanDomain, isOrganicVault, 
     const velocityLateral = buildDomainWorkspaceVelocityLateralFrag({
       pinIdExpr: 'ump.pin_id',
       umpAlias: 'ump',
-      anchorDateCol: 'pa.anchor_date',
+      anchorDateCol: 'resolved_anchor.anchor_date',
       lateralAlias: 'ws_vel'
     });
     const queryFrag = sqlFrag`
@@ -309,6 +324,7 @@ export async function queryDomainMasterPins(sql, { cleanDomain, isOrganicVault, 
             )
             AND (${wid}::int IS NULL OR wnp.workspace_id = ${wid})
             AND wnp.stage <> 'discarded'
+            AND ${notDismissedFrag}
         ) combined
         GROUP BY combined.pin_id
       ),
@@ -317,6 +333,11 @@ export async function queryDomainMasterPins(sql, { cleanDomain, isOrganicVault, 
       FROM folder_pin_scope fps
       JOIN universal_master_pins ump ON ump.pin_id = fps.pin_id
       LEFT JOIN ws_dom_anchors pa ON pa.pin_id = fps.pin_id
+      CROSS JOIN LATERAL (
+        SELECT
+          COALESCE(pa.anchor_ts, fps.ws_anchor_ts) AS anchor_ts,
+          COALESCE(pa.anchor_date, fps.anchor_date) AS anchor_date
+      ) resolved_anchor
       ${velocityLateral}
       WHERE ${domainMatch}
       ORDER BY ump.save_count DESC NULLS LAST
@@ -331,6 +352,7 @@ export async function queryDomainMasterPins(sql, { cleanDomain, isOrganicVault, 
 
 export async function queryDomainCrossFootprint(sql, { cleanUsernames, cleanDomain, fId, kId, wid, guardQueryTimeout }) {
   if (!Array.isArray(cleanUsernames) || cleanUsernames.length === 0) return [];
+  const livePinSql = liveMasterPinPredicateSql(sql, 'ump');
   try {
     return await sql`
       SELECT
@@ -340,6 +362,7 @@ export async function queryDomainCrossFootprint(sql, { cleanUsernames, cleanDoma
       FROM keyword_serp_positions ksp
       JOIN universal_master_pins ump ON ump.pin_id = ksp.pin_id
       WHERE COALESCE(ump.is_repin, FALSE) = FALSE
+        AND ${livePinSql}
         AND lower(TRIM(BOTH FROM replace((COALESCE(ump.creator_username, ''::character varying))::text, '@'::text, ''::text))) = ANY(${cleanUsernames}::text[])
         AND ump.clean_domain IS NOT NULL AND ump.clean_domain <> ''
         AND ump.clean_domain <> ${cleanDomain}

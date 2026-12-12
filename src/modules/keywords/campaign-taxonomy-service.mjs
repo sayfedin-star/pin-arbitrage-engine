@@ -38,24 +38,18 @@ import {
 } from './campaign-taxonomy-sql.mjs';
 import { queryCampaignTaxonomyMatchingPins, formatCampaignTaxonomyPinRow } from './campaign-taxonomy-pins-sql.mjs';
 import {
+  parseWsTargetsObj, collectTaxonomyPinProjections, formatTaxonomyMatrixPairRow,
   round1OrNull, normalizeTreeParam, formatTaxFields,
-  pickBestConstituentTaxonomy, toLeanWireCategoryTree, toLeanExplorerRow, sliceCampaignExplorerRows,
-  buildKeywordVisualIntelligenceAndTaxonomy, resolveDomainRowTaxonomySummary,
-  resolveFullPhraseAndModifierChip, computePhrasePinMetrics,
+  toLeanWireCategoryTree, toLeanExplorerRow, sliceCampaignExplorerRows,
+  resolveDomainRowTaxonomySummary, resolveFullPhraseAndModifierChip, computePhrasePinMetrics,
   isRedundantSubstringTagCombo
 } from './campaign-taxonomy-helpers.mjs';
+import { buildKeywordVisualIntelligenceAndTaxonomy } from './keyword-visual-intelligence.mjs';
 import { buildMasterDetailTaxonomyStudioPayload } from './campaign-taxonomy-studio-payload.mjs';
 
 export { buildKeywordVisualIntelligenceAndTaxonomy };
 
 const VALID_PINS_SORTS = new Set(['velocity', 'saves', 'age']);
-
-function parseWsTargetsObj(raw) {
-  if (typeof raw === 'string') {
-    try { const p = JSON.parse(raw); return p && typeof p === 'object' ? p : {}; } catch (_) { return {}; }
-  }
-  return raw && typeof raw === 'object' ? raw : {};
-}
 
 async function resolveCampaignTaxonomyScopeConfig(sql, wid, folderRow, explicitIncludeRelated) {
   const wsRows = await sql`SELECT execution_mode, extraction_targets FROM workspace_settings WHERE workspace_id = ${wid} LIMIT 1;`
@@ -80,31 +74,12 @@ async function computeCampaignTaxonomyBaseState(sql, { fid, wid, cleanSurface, i
   ]);
 
   const formattedFolder = formatFolderRow({ ...folderRow, ws_extraction_targets: scopeCfg.rawTargets }, wid);
-  const pinMetricsByKey = new Map();
-  const pinProjections = [];
-  let hasPinProjections = false;
-  let scopedZeroAnnotationPins = 0;
-  for (const pm of (Array.isArray(scopedPinMetrics) ? scopedPinMetrics : [])) {
-    const idx = Number(pm?.pin_idx);
-    const saves = toNullableNumber(pm?.save_count);
-    const vel = toNullableNumber(pm?.ws_vel);
-    if (Number.isInteger(idx) && idx > 0) pinMetricsByKey.set(idx, { saves, vel });
-    const tagSlugs = Array.isArray(pm?.tag_slugs) ? pm.tag_slugs.map((s) => toSafePrimitiveString(s || '').trim()).filter(Boolean) : [];
-    if (tagSlugs.length === 0) scopedZeroAnnotationPins += 1;
-    if (pm && (pm.title_slug !== undefined || Array.isArray(pm.tag_slugs))) {
-      hasPinProjections = true;
-      pinProjections.push({
-        pin_idx: Number.isInteger(idx) && idx > 0 ? idx : 0,
-        title_slug: toSafePrimitiveString(pm.title_slug || '').trim(),
-        tag_slugs: tagSlugs,
-        saves,
-        vel
-      });
-    }
-  }
-  const zeroAnnotationPinsCount = scopedPinMetrics?.length > 0
-    ? scopedZeroAnnotationPins
-    : Number(surfaceCounts.zero_annotation_pins_count || 0);
+  const {
+    pinMetricsByKey,
+    pinProjections,
+    hasPinProjections,
+    zeroAnnotationPinsCount
+  } = collectTaxonomyPinProjections(scopedPinMetrics, surfaceCounts.zero_annotation_pins_count);
 
   const taxSummaryBySlug = new Map();
   let maxUpdatedMs = 0;
@@ -197,24 +172,7 @@ async function computeCampaignTaxonomyBaseState(sql, { fid, wid, cleanSurface, i
     }
   }
 
-  const pairs = cleanPairRaw.map((p) => {
-    const [tagA, tagB] = [p.tag_a || p.slug_a, p.tag_b || p.slug_b].map((x) => formatTagTitleCase(decodeHtmlEntities(toSafePrimitiveString(x))));
-    const combSlug = slugifyInterestTerm(`${tagA} ${tagB}`);
-    const directTax = taxSummaryBySlug.get(combSlug);
-    const tax = (directTax && directTax.taxonomy_status === 'mapped')
-      ? { ...directTax, is_peak_tag_taxonomy: false, peak_tag_label: null }
-      : pickBestConstituentTaxonomy([p.slug_a, p.slug_b], taxSummaryBySlug, [tagA, tagB]);
-    const velAvg = toNullableNumber(p.velocity_avg);
-    return {
-      key: `pair:${p.slug_a}||${p.slug_b}`, label: `${tagA} + ${tagB}`, slug: combSlug || p.slug_a,
-      tag_a: tagA, tag_b: tagB, tags: [tagA, tagB], slugs: [p.slug_a, p.slug_b], pin_count: Number(p.pin_count || 0),
-      kw_count: Number(p.kw_count || 0),
-      lift: Math.round((((Number(p.pin_count) + 1) * (Number(p.total_n || 1) + 4)) / ((Number(p.fa || 1) + 2) * (Number(p.fb || 1) + 2))) * 100) / 100,
-      avg_saves: toNullableNumber(p.avg_saves), total_saves: Number(p.total_saves || 0),
-      daily_save_velocity: round1OrNull(p.velocity_sum), avg_daily_velocity: velAvg,
-      ...formatTaxFields(tax), is_peak_tag_taxonomy: Boolean(tax.is_peak_tag_taxonomy), peak_tag_label: tax.peak_tag_label || null
-    };
-  });
+  const pairs = cleanPairRaw.map((p) => formatTaxonomyMatrixPairRow(p, taxSummaryBySlug, { includeKwCount: true }));
 
   const baseRows = formattedAnnRows;
   const totalScopedPins = Number(surfaceCounts[cleanSurface] ?? pinMetricsByKey.size ?? 0);
@@ -360,13 +318,15 @@ export async function getCampaignTaxonomyPins(sql, folderId, {
   const rawMode = String(mode || 'all').trim().toLowerCase();
   const cleanMode = ['all', 'tags', 'any', 'modifier', 'zero_annotations', 'unmapped'].includes(rawMode) ? rawMode : 'all';
   const rawTags = Array.isArray(tags) ? tags : String(tags || '').split(/[|,]+/).map((s) => s.trim()).filter(Boolean);
-  const cleanTags = rawTags.map((t) => decodeHtmlEntities(toSafePrimitiveString(t)).trim()).filter(Boolean).slice(0, 12);
+  const rawCleanTags = rawTags.map((t) => toSafePrimitiveString(t).trim()).filter(Boolean).slice(0, 12);
+  const cleanTags = rawCleanTags.map((t) => decodeHtmlEntities(t).trim()).filter(Boolean);
   const cleanTree = normalizeTreeParam(tree);
   const isZeroAnnMode = cleanMode === 'zero_annotations';
   const isUnmappedMode = !isZeroAnnMode && (cleanMode === 'unmapped' || cleanTree === '__unmapped_emerging__');
-  const isTreeMode = Boolean(!isZeroAnnMode && !isUnmappedMode && cleanTree && cleanTags.length === 0);
+  const isTreeMode = Boolean(!isZeroAnnMode && !isUnmappedMode && cleanTree && rawCleanTags.length === 0);
 
-  const normTagsKey = cleanTags.map((t) => slugifyInterestTerm(t)).filter(Boolean).sort().join(',');
+  const tagSlugs = rawCleanTags.map((t) => slugifyInterestTerm(t)).filter(Boolean);
+  const normTagsKey = [...tagSlugs].sort().join(',');
   const filterKey = isZeroAnnMode
     ? 'zero_annotations'
     : (isUnmappedMode ? 'unmapped' : (isTreeMode ? `tree:${cleanTree.toLowerCase()}` : `tags:${cleanMode}:${normTagsKey}`));
@@ -375,11 +335,11 @@ export async function getCampaignTaxonomyPins(sql, folderId, {
   return await campaignTaxonomyPinsCache.getOrFetch(
     pinsCacheKey,
     async () => {
-      let queryTags = cleanTags;
+      let queryTags = tagSlugs;
       let queryMode = cleanMode;
-      let matchSlugSet = new Set(cleanTags.map((t) => slugifyInterestTerm(t)).filter(Boolean));
+      let matchSlugSet = new Set(tagSlugs);
 
-      if (isUnmappedMode && cleanTags.length === 0) {
+      if (isUnmappedMode && rawCleanTags.length === 0) {
         const baseState = await getOrLoadCampaignTaxonomyBaseState(sql, {
           fid, wid, cleanSurface, includeRelated: effIncludeRelated, folderRow, scopeCfg, refresh
         });

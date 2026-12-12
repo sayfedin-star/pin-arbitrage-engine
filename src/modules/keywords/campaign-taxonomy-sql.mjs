@@ -1,253 +1,41 @@
 /**
  * src/modules/keywords/campaign-taxonomy-sql.mjs
  *
- * High-Scale 6-Surface Campaign Taxonomy & Intelligence PostgreSQL Engine (`< 470 LOC`).
+ * High-Scale 6-Surface Campaign Taxonomy & Intelligence PostgreSQL Engine (`< 365 LOC`).
  * Canonical Surfaces: `all | organic_serp | newborn | related | creators | promoted_ads`.
- * Built for 50+ keywords and 15,000+ deduplicated pins: 100% PostgreSQL (`0` live HTTP calls),
- * Wave-1 workspace-anchored 24h velocity (`Day-1 NULL` guard, `One-Time Filter` escalation),
- * `include_related` scope gating, and `public.pae_extract_annotation_tags` + `trends_cache` joins.
+ * Enforces single-pass raw JSONB annotation extraction (`rawJsonbAnnotationTermsSql` -> `interestSlugPgExprSql`),
+ * live-pin tombstone quarantine (`liveMasterPinPredicateSql`), `fci.tracking_mode = 'full_sweep'` isolation,
+ * and zero `cgn_fb.daily_velocity` lifetime-rate fallback.
  */
 
-import { interestSlugPgExprSql, slugifyInterestTerm } from '../../domain/interest-slug.mjs';
-import { toSafePrimitiveString } from '../../domain/normalizers.mjs';
-import { classifyInterestHierarchy, normalizeTaxonomyBreadcrumbLinks } from '../../domain/taxonomy-tree.mjs';
-import { sanitizeHttpUrl } from '../../domain/wire-sanitizer.mjs';
+import { interestSlugPgExprSql } from '../../domain/interest-slug.mjs';
 import { toNullableNumber } from '../../lib/validators.mjs';
-import { workspaceOwnsCrawledGraphSeedSql } from '../workspaces/seed-ownership-sql.mjs';
+import { liveMasterPinPredicateSql, rawJsonbAnnotationTermsSql } from '../../lib/live-pin-sql.mjs';
+import { buildSurfacePinsUnionSql } from './campaign-taxonomy-surface-sql.mjs';
 import {
-  buildWorkspacePinAdmissionAnchorsCteSql,
-  buildWorkspaceDailyVelocityLateralSql
-} from '../workspaces/workspace-velocity-sql.mjs';
-import { buildFolderNewbornOwnershipSql } from '../newborn/provenance-sql-helpers.mjs';
+  CANONICAL_TAXONOMY_SURFACES,
+  normalizeTaxonomySurfaceParam,
+  round1,
+  buildTaxonomyEntrySummary,
+  buildCandidateGraphFallbackLateralSql,
+  buildTaxonomyVelocityCteSql,
+  buildTaxonomyVelocityJoinSql,
+  buildEffectiveVelocityExprSql,
+  leanTaxonomyPayloadSql,
+  buildZeroRawAnnotationsPredicateSql
+} from './taxonomy-sql-shared.mjs';
 
-export const CANONICAL_TAXONOMY_SURFACES = Object.freeze([
-  'all', 'organic_serp', 'newborn', 'related', 'creators', 'promoted_ads'
-]);
-
-export function normalizeTaxonomySurfaceParam(raw, { allowLegacy = true } = {}) {
-  const clean = String(raw || 'all').trim().toLowerCase() || 'all';
-  if (CANONICAL_TAXONOMY_SURFACES.includes(clean)) return { valid: true, surface: clean, requested: clean };
-  if (!allowLegacy) return { valid: false, surface: null, requested: clean };
-  if (clean === 'active_serp' || clean === 'serp' || clean === 'vault') return { valid: true, surface: 'organic_serp', requested: clean };
-  if (clean === 'promoted' || clean === 'ads') return { valid: true, surface: 'promoted_ads', requested: clean };
-  if (clean === 'keywords_pivots' || clean === 'keywords') return { valid: true, surface: 'all', requested: clean };
-  return { valid: false, surface: null, requested: clean };
-}
-
-const toIsoOrNull = (val) => {
-  if (!val) return null;
-  const d = val instanceof Date ? val : new Date(val);
-  return Number.isNaN(d.getTime()) ? null : d.toISOString();
+export {
+  CANONICAL_TAXONOMY_SURFACES,
+  normalizeTaxonomySurfaceParam,
+  round1,
+  buildTaxonomyEntrySummary,
+  buildCandidateGraphFallbackLateralSql,
+  buildTaxonomyVelocityCteSql,
+  buildTaxonomyVelocityJoinSql,
+  buildEffectiveVelocityExprSql,
+  buildSurfacePinsUnionSql
 };
-
-export function round1(val) {
-  const n = Number(val);
-  return Number.isFinite(n) ? Math.round(n * 10) / 10 : 0;
-}
-
-export function buildTaxonomyEntrySummary(slug, payload = null, updatedAt = null) {
-  const cleanSlug = slugifyInterestTerm(slug);
-  const tsIso = toIsoOrNull(updatedAt);
-  const empty = {
-    slug: cleanSlug, mapped: false, search_volume: null, interest_id: null,
-    canonical_url: null, is_standalone: false, standalone_url: null,
-    category_tree: '', category_tree_links: [], parent_branch: '', display_links: [],
-    taxonomy_updated_at: tsIso
-  };
-  if (!payload || typeof payload !== 'object' || Array.isArray(payload)) return { ...empty, taxonomy_status: 'pending' };
-  if (payload.mapped === false) return { ...empty, taxonomy_status: 'unmapped' };
-
-  const links = normalizeTaxonomyBreadcrumbLinks(payload.seo_breadcrumb_links, payload.seo_breadcrumbs);
-  const rawVol = payload.search_volume !== undefined ? payload.search_volume : payload.internal_search_count;
-  const parsedVol = (rawVol !== null && rawVol !== undefined && !(typeof rawVol === 'string' && rawVol.trim() === '') && Number.isFinite(Number(rawVol)) && Number(rawVol) >= 0)
-    ? Math.round(Number(rawVol))
-    : null;
-  const vol = (parsedVol === 0 && payload.has_explicit_volume !== true) ? null : parsedVol;
-  const rawId = toSafePrimitiveString(payload.interest_id || payload.id || '').trim();
-  const interestId = rawId && rawId !== '0' ? rawId : null;
-  const rawCanonical = sanitizeHttpUrl(toSafePrimitiveString(payload.canonical_url || payload.idea_url || ''), { pinterestBase: true });
-  const canonicalUrl = (rawCanonical && /^https:\/\/(?:[a-z0-9-]+\.)?pinterest\.(?:com|co\.[a-z]{2}|com\.[a-z]{2}|[a-z]{2,3})\/ideas\//i.test(rawCanonical)) ? rawCanonical : null;
-  const mapped = Boolean(payload.mapped === true || payload.has_taxonomy === true || interestId || links.length > 0 || canonicalUrl || vol !== null);
-  const h = classifyInterestHierarchy({
-    slug: cleanSlug, label: toSafePrimitiveString(payload.name || payload.key || cleanSlug),
-    interestId, canonicalUrl, mapped, links
-  });
-  return {
-    slug: cleanSlug, taxonomy_status: mapped ? 'mapped' : 'pending', mapped, search_volume: vol,
-    interest_id: interestId, canonical_url: canonicalUrl || h.standalone_url || null,
-    is_standalone: h.is_standalone, standalone_url: h.standalone_url, category_tree: h.category_tree,
-    category_tree_links: h.category_tree_links, parent_branch: h.parent_branch, display_links: h.display_links,
-    taxonomy_updated_at: tsIso
-  };
-}
-
-export function buildCandidateGraphFallbackLateralSql(sql, wid) {
-  const ownsSeedSql = workspaceOwnsCrawledGraphSeedSql(sql, wid, 'cgn.seed_pin_id');
-  return sql`
-    LEFT JOIN LATERAL (
-      SELECT cgn.title, cgn.saves, cgn.repins, cgn.daily_velocity, cgn.pin_created_at,
-             cgn.domain, cgn.destination_url, cgn.image_url, cgn.creator_username,
-             cgn.is_video, cgn.is_product
-      FROM candidate_graph_nodes cgn
-      WHERE ump.pin_id IS NULL AND cgn.candidate_pin_id = sp.pin_id AND ${ownsSeedSql}
-      ORDER BY cgn.extracted_at DESC NULLS LAST, cgn.id DESC LIMIT 1
-    ) cgn_fb ON TRUE
-  `;
-}
-
-export function buildTaxonomyVelocityCteSql(sql, wid) {
-  return buildWorkspacePinAdmissionAnchorsCteSql(sql, { wid, pinIdsCteName: 'scoped_pins', pinIdColumn: 'pin_id', anchorCteName: 'ws_pin_anchors', includeCrawledGraphSeeds: true });
-}
-
-export function buildTaxonomyVelocityJoinSql(sql) {
-  const velLatSql = buildWorkspaceDailyVelocityLateralSql(sql, { pinIdExpr: 'sp.pin_id', umpAlias: 'ump', anchorDateCol: 'resolved_anchor.anchor_date', lateralAlias: 'ws_vel' });
-  return sql`
-    LEFT JOIN ws_pin_anchors pa ON pa.pin_id = sp.pin_id
-    LEFT JOIN LATERAL (SELECT COALESCE(pa.anchor_date, (sp.anchor_ts AT TIME ZONE 'UTC')::date) AS anchor_date) resolved_anchor ON TRUE
-    ${velLatSql}
-  `;
-}
-
-export function buildEffectiveVelocityExprSql(sql) {
-  return sql`CASE
-    WHEN ump.pin_id IS NULL THEN
-      CASE WHEN resolved_anchor.anchor_date IS NULL OR resolved_anchor.anchor_date >= (NOW() AT TIME ZONE 'UTC')::date
-        THEN NULL::double precision ELSE cgn_fb.daily_velocity::double precision END
-    ELSE ws_vel.daily_save_velocity
-  END`;
-}
-
-export function buildSurfacePinsUnionSql(sql, { fid, wid, surface = 'all', includeRelated = true }) {
-  const norm = normalizeTaxonomySurfaceParam(surface);
-  const eff = norm.valid ? norm.surface : 'all';
-  const allowRelated = includeRelated !== false;
-  const kwByQuerySql = (expr) => sql`(SELECT kfi_q.keyword_id FROM keyword_folder_items kfi_q JOIN tracked_keywords tk_q ON tk_q.id = kfi_q.keyword_id WHERE kfi_q.folder_id = ${fid} AND kfi_q.workspace_id = ${wid} AND ${expr} IS NOT NULL AND LOWER(BTRIM(tk_q.keyword)) = LOWER(BTRIM(${expr})) LIMIT 1)`;
-  const parts = [];
-
-  if (eff === 'all' || eff === 'organic_serp') {
-    parts.push(sql`
-      SELECT ksp.pin_id, 'organic_serp'::text AS surface_name, ksp.first_seen_at AS anchor_ts, kfi.keyword_id AS kw_id,
-             CASE WHEN ksp.is_displaced = FALSE THEN NULLIF(ksp.rank_position, 0) ELSE NULL::int END AS active_rank_position,
-             CASE WHEN ksp.is_displaced = FALSE THEN NULLIF(ksp.guest_rank_position, 0) ELSE NULL::int END AS active_guest_rank_position,
-             CASE WHEN ksp.is_displaced = TRUE THEN COALESCE(NULLIF(ksp.last_known_rank, 0), NULLIF(ksp.last_known_guest_rank, 0)) ELSE NULL::int END AS displaced_rank
-      FROM keyword_folder_items kfi
-      JOIN keyword_serp_positions ksp ON ksp.workspace_id = ${wid} AND ksp.keyword_id = kfi.keyword_id
-      WHERE kfi.folder_id = ${fid} AND kfi.workspace_id = ${wid}
-        AND (ksp.is_displaced = TRUE OR ksp.rank_position >= 1 OR ksp.guest_rank_position >= 1)
-        AND NOT EXISTS (SELECT 1 FROM keyword_ignored_pins kip WHERE kip.workspace_id = ${wid} AND kip.keyword_id = ksp.keyword_id AND kip.pin_id = ksp.pin_id)
-    `);
-  }
-
-  if (eff === 'all' || eff === 'newborn') {
-    const nbOwnSql = buildFolderNewbornOwnershipSql(sql, wid, fid);
-    parts.push(sql`
-      SELECT wnp.pin_id, 'newborn'::text AS surface_name, wnp.first_seen_at AS anchor_ts,
-             COALESCE(wnp.source_keyword_id, ${kwByQuerySql(sql`wnp.seed_query`)}) AS kw_id,
-             NULL::int AS active_rank_position, NULL::int AS active_guest_rank_position, NULL::int AS displaced_rank
-      FROM workspace_newborn_pins wnp
-      WHERE wnp.workspace_id = ${wid} AND wnp.stage <> 'discarded' AND ${nbOwnSql}
-    `);
-    parts.push(sql`
-      SELECT ctp.pin_id, 'newborn'::text AS surface_name, ctp.added_at AS anchor_ts, ${kwByQuerySql(sql`ctp.seed_query`)} AS kw_id,
-             NULL::int AS active_rank_position, NULL::int AS active_guest_rank_position, NULL::int AS displaced_rank
-      FROM campaign_tracked_pins ctp
-      WHERE ctp.folder_id = ${fid} AND ctp.workspace_id = ${wid} AND ctp.is_active = TRUE AND ctp.source_type = 'newborn'
-    `);
-  }
-
-  if (allowRelated && (eff === 'all' || eff === 'related')) {
-    const nbOwnRelSql = buildFolderNewbornOwnershipSql(sql, wid, fid);
-    parts.push(sql`
-      SELECT cgn.candidate_pin_id AS pin_id, 'related'::text AS surface_name,
-             GREATEST(cpgs.created_at, COALESCE(cpgs.last_crawled_at, cpgs.created_at), COALESCE(cgn.extracted_at, cpgs.created_at)) AS anchor_ts,
-             seed_kw.kw_id, NULL::int AS active_rank_position, NULL::int AS active_guest_rank_position, NULL::int AS displaced_rank
-      FROM campaign_pin_graph_seeds cpgs
-      JOIN candidate_graph_nodes cgn
-        ON REGEXP_REPLACE(COALESCE(cgn.seed_pin_id, ''), '^seed:', '') = REGEXP_REPLACE(COALESCE(cpgs.seed_pin_id, ''), '^seed:', '')
-      LEFT JOIN LATERAL (
-        SELECT kfi_sk.keyword_id AS kw_id FROM keyword_folder_items kfi_sk
-        JOIN keyword_serp_positions ksp_sk ON ksp_sk.workspace_id = ${wid} AND ksp_sk.keyword_id = kfi_sk.keyword_id
-          AND ksp_sk.pin_id = REGEXP_REPLACE(COALESCE(cpgs.seed_pin_id, ''), '^seed:', '')
-        WHERE kfi_sk.folder_id = ${fid} AND kfi_sk.workspace_id = ${wid}
-        UNION
-        SELECT wnp_sk.source_keyword_id AS kw_id FROM workspace_newborn_pins wnp_sk
-        WHERE wnp_sk.workspace_id = ${wid} AND wnp_sk.pin_id = REGEXP_REPLACE(COALESCE(cpgs.seed_pin_id, ''), '^seed:', '')
-          AND wnp_sk.stage <> 'discarded' AND wnp_sk.source_keyword_id IS NOT NULL
-          AND EXISTS (SELECT 1 FROM keyword_folder_items kfi_wk WHERE kfi_wk.folder_id = ${fid} AND kfi_wk.workspace_id = ${wid} AND kfi_wk.keyword_id = wnp_sk.source_keyword_id)
-      ) seed_kw ON TRUE
-      WHERE cpgs.folder_id = ${fid} AND cpgs.workspace_id = ${wid}
-        AND (cpgs.status = 'crawled' OR EXISTS (SELECT 1 FROM cluster_seeds cs_c WHERE cs_c.pin_id = REGEXP_REPLACE(COALESCE(cpgs.seed_pin_id, ''), '^seed:', '') AND cs_c.last_crawled_at IS NOT NULL))
-    `);
-    parts.push(sql`
-      SELECT cgn.candidate_pin_id AS pin_id, 'related'::text AS surface_name,
-             GREATEST(camp_seeds.seed_anchor_ts, COALESCE(cgn.extracted_at, camp_seeds.seed_anchor_ts)) AS anchor_ts,
-             camp_seeds.kw_id, NULL::int AS active_rank_position, NULL::int AS active_guest_rank_position, NULL::int AS displaced_rank
-      FROM (
-        SELECT ksp_r.pin_id AS seed_pin_id, kfi_r.keyword_id AS kw_id, MIN(ksp_r.first_seen_at) AS seed_anchor_ts
-        FROM keyword_folder_items kfi_r
-        JOIN keyword_serp_positions ksp_r ON ksp_r.workspace_id = ${wid} AND ksp_r.keyword_id = kfi_r.keyword_id
-        WHERE kfi_r.folder_id = ${fid} AND kfi_r.workspace_id = ${wid}
-          AND NOT EXISTS (SELECT 1 FROM keyword_ignored_pins kip_r WHERE kip_r.workspace_id = ${wid} AND kip_r.keyword_id = ksp_r.keyword_id AND kip_r.pin_id = ksp_r.pin_id)
-        GROUP BY ksp_r.pin_id, kfi_r.keyword_id
-        UNION
-        SELECT wnp.pin_id AS seed_pin_id, COALESCE(wnp.source_keyword_id, ${kwByQuerySql(sql`wnp.seed_query`)}) AS kw_id, MIN(wnp.first_seen_at) AS seed_anchor_ts
-        FROM workspace_newborn_pins wnp
-        WHERE wnp.workspace_id = ${wid} AND wnp.stage <> 'discarded' AND ${nbOwnRelSql}
-        GROUP BY wnp.pin_id, wnp.source_keyword_id, wnp.seed_query
-        UNION
-        SELECT ctp_r.pin_id AS seed_pin_id, ${kwByQuerySql(sql`ctp_r.seed_query`)} AS kw_id, MIN(ctp_r.added_at) AS seed_anchor_ts
-        FROM campaign_tracked_pins ctp_r
-        WHERE ctp_r.folder_id = ${fid} AND ctp_r.workspace_id = ${wid} AND ctp_r.is_active = TRUE
-        GROUP BY ctp_r.pin_id, ctp_r.seed_query
-      ) camp_seeds
-      JOIN candidate_graph_nodes cgn ON REGEXP_REPLACE(COALESCE(cgn.seed_pin_id, ''), '^seed:', '') = camp_seeds.seed_pin_id
-      WHERE EXISTS (SELECT 1 FROM cluster_seeds cs WHERE cs.pin_id = REGEXP_REPLACE(COALESCE(cgn.seed_pin_id, ''), '^seed:', '') AND cs.last_crawled_at IS NOT NULL)
-    `);
-    parts.push(sql`
-      SELECT ctp.pin_id, 'related'::text AS surface_name, ctp.added_at AS anchor_ts,
-             COALESCE(${kwByQuerySql(sql`ctp.seed_query`)}, (SELECT kfi_rs.keyword_id FROM keyword_folder_items kfi_rs JOIN keyword_serp_positions ksp_rs ON ksp_rs.workspace_id = ${wid} AND ksp_rs.keyword_id = kfi_rs.keyword_id AND ksp_rs.pin_id = REGEXP_REPLACE(COALESCE(ctp.source_ref, ''), '^seed:', '') WHERE kfi_rs.folder_id = ${fid} AND kfi_rs.workspace_id = ${wid} AND ctp.source_ref <> '' LIMIT 1)) AS kw_id,
-             NULL::int AS active_rank_position, NULL::int AS active_guest_rank_position, NULL::int AS displaced_rank
-      FROM campaign_tracked_pins ctp
-      WHERE ctp.folder_id = ${fid} AND ctp.workspace_id = ${wid} AND ctp.is_active = TRUE AND ctp.source_type = 'related'
-    `);
-  }
-
-  if (eff === 'all' || eff === 'creators') {
-    parts.push(sql`
-      SELECT cbp.pin_id, 'creators'::text AS surface_name,
-             GREATEST(fci.added_at, COALESCE(cbp.discovered_at, fci.added_at)) AS anchor_ts,
-             NULL::int AS kw_id, NULL::int AS active_rank_position, NULL::int AS active_guest_rank_position, NULL::int AS displaced_rank
-      FROM folder_competitor_items fci
-      JOIN competitor_board_pins cbp ON cbp.competitor_id = fci.competitor_id
-      WHERE fci.folder_id = ${fid} AND fci.workspace_id = ${wid} AND fci.is_active = TRUE
-    `);
-    parts.push(sql`
-      SELECT wctp.pin_id, 'creators'::text AS surface_name, wctp.enrolled_at AS anchor_ts,
-             NULL::int AS kw_id, NULL::int AS active_rank_position, NULL::int AS active_guest_rank_position, NULL::int AS displaced_rank
-      FROM workspace_creator_tracked_pins wctp
-      WHERE wctp.workspace_id = ${wid} AND wctp.is_active = TRUE
-        AND (wctp.source_folder_id = ${fid} OR wctp.competitor_id IN (
-          SELECT fci2.competitor_id FROM folder_competitor_items fci2
-          WHERE fci2.folder_id = ${fid} AND fci2.workspace_id = ${wid} AND fci2.is_active = TRUE
-        ))
-    `);
-  }
-
-  if (eff === 'all' || eff === 'promoted_ads') {
-    parts.push(sql`
-      SELECT kspp.pin_id, 'promoted_ads'::text AS surface_name, kspp.first_seen_at AS anchor_ts,
-             kfi.keyword_id AS kw_id, NULL::int AS active_rank_position, NULL::int AS active_guest_rank_position, NULL::int AS displaced_rank
-      FROM keyword_folder_items kfi
-      JOIN keyword_serp_promoted_pins kspp ON kspp.workspace_id = ${wid} AND kspp.keyword_id = kfi.keyword_id
-      WHERE kfi.folder_id = ${fid} AND kfi.workspace_id = ${wid} AND kspp.pin_id IS NOT NULL
-    `);
-  }
-
-  if (parts.length === 0) {
-    return sql`SELECT NULL::varchar(64) AS pin_id, ${eff}::text AS surface_name, NULL::timestamptz AS anchor_ts, NULL::int AS kw_id, NULL::int AS active_rank_position, NULL::int AS active_guest_rank_position, NULL::int AS displaced_rank WHERE FALSE`;
-  }
-  return parts.reduce((acc, part) => (acc ? sql`${acc} UNION ALL ${part}` : part), null);
-}
 
 function buildEnrichedPinsCteSql(sql, { fid, wid, surface, includeRelated = true }) {
   const unionSql = buildSurfacePinsUnionSql(sql, { fid, wid, surface, includeRelated });
@@ -255,6 +43,7 @@ function buildEnrichedPinsCteSql(sql, { fid, wid, surface, includeRelated = true
   const velCteSql = buildTaxonomyVelocityCteSql(sql, wid);
   const velJoinSql = buildTaxonomyVelocityJoinSql(sql);
   const velExprSql = buildEffectiveVelocityExprSql(sql);
+  const livePinSql = liveMasterPinPredicateSql(sql, 'ump');
   return sql`
     raw_union AS (${unionSql}),
     scoped_pins AS (
@@ -273,32 +62,23 @@ function buildEnrichedPinsCteSql(sql, { fid, wid, surface, includeRelated = true
       LEFT JOIN universal_master_pins ump ON ump.pin_id = sp.pin_id
       ${cgnFbSql}
       ${velJoinSql}
-      WHERE COALESCE(ump.is_repin, FALSE) = FALSE
+      WHERE COALESCE(ump.is_repin, FALSE) = FALSE AND ${livePinSql}
     )
   `;
 }
 
-export function leanTaxonomyPayloadSql(sql) {
-  return sql`CASE WHEN tc.payload IS NULL THEN NULL ELSE jsonb_build_object(
-    'mapped', tc.payload->'mapped', 'interest_id', COALESCE(tc.payload->'interest_id', tc.payload->'id'),
-    'id', tc.payload->'id', 'name', COALESCE(tc.payload->'name', tc.payload->'key'),
-    'key', tc.payload->'key', 'url_name', tc.payload->'url_name',
-    'search_volume', tc.payload->'search_volume', 'internal_search_count', tc.payload->'internal_search_count',
-    'has_explicit_volume', tc.payload->'has_explicit_volume', 'canonical_url', tc.payload->'canonical_url',
-    'seo_breadcrumbs', tc.payload->'seo_breadcrumbs', 'seo_breadcrumb_links', tc.payload->'seo_breadcrumb_links'
-  ) END`;
-}
-
 function buildPinTagsPrefixCteSql(sql, { fid, wid, surface, includeRelated = true, minTagLen = 2 }) {
   const enrichedSql = buildEnrichedPinsCteSql(sql, { fid, wid, surface, includeRelated });
+  const rawAnnTermsSql = rawJsonbAnnotationTermsSql(sql, 'ep.visual_annotations');
   const tagSlugSql = interestSlugPgExprSql(sql, 'dt.raw_tag');
   return sql`
     ${enrichedSql},
     raw_pin_tags AS (
       SELECT ep.pin_id, ep.pin_idx, ep.kw_ids, ep.surfaces, ep.save_count, ep.ws_vel, t.raw_tag
       FROM enriched_pins ep
-      CROSS JOIN LATERAL UNNEST(public.pae_extract_annotation_tags(ep.visual_annotations)) AS t(raw_tag)
-      WHERE LENGTH(BTRIM(t.raw_tag)) >= ${minTagLen}
+      CROSS JOIN LATERAL ${rawAnnTermsSql} AS t_raw
+      CROSS JOIN LATERAL (SELECT LOWER(BTRIM(t_raw.term)) AS raw_tag) t
+      WHERE t_raw.term IS NOT NULL AND LENGTH(t.raw_tag) >= ${minTagLen}
     ),
     distinct_tag_slugs AS MATERIALIZED (
       SELECT dt.raw_tag, ${tagSlugSql} AS slug_val
@@ -317,6 +97,9 @@ function buildPinTagsPrefixCteSql(sql, { fid, wid, surface, includeRelated = tru
 
 export async function queryCampaignSurfaceCounts(sql, { fid, wid, includeRelated = true }) {
   const allUnionSql = buildSurfacePinsUnionSql(sql, { fid, wid, surface: 'all', includeRelated });
+  const livePinSql = liveMasterPinPredicateSql(sql, 'ump');
+  const rawAnnTermsSql = rawJsonbAnnotationTermsSql(sql, 'ump.visual_annotations');
+  const zeroAnnSql = buildZeroRawAnnotationsPredicateSql(sql, 'ump.visual_annotations');
   const tagSlugSql = interestSlugPgExprSql(sql, 'dt.raw_tag');
   const rows = await sql`
     WITH raw_union AS (${allUnionSql}),
@@ -327,15 +110,15 @@ export async function queryCampaignSurfaceCounts(sql, { fid, wid, includeRelated
              BOOL_OR(ru.surface_name = 'related') AS in_related,
              BOOL_OR(ru.surface_name = 'creators') AS in_creators,
              BOOL_OR(ru.surface_name = 'promoted_ads') AS in_promoted_ads,
-             BOOL_OR(CARDINALITY(public.pae_extract_annotation_tags(COALESCE(ump.visual_annotations, '[]'::jsonb))) = 0) AS has_zero_annotations
+             BOOL_OR(${zeroAnnSql}) AS has_zero_annotations
       FROM raw_union ru LEFT JOIN universal_master_pins ump ON ump.pin_id = ru.pin_id
-      WHERE COALESCE(ump.is_repin, FALSE) = FALSE GROUP BY ru.pin_id
+      WHERE COALESCE(ump.is_repin, FALSE) = FALSE AND ${livePinSql} GROUP BY ru.pin_id
     ),
     distinct_ann_tags AS (
-      SELECT DISTINCT t.raw_tag
+      SELECT DISTINCT LOWER(BTRIM(t_raw.term)) AS raw_tag
       FROM pin_surfaces ps JOIN universal_master_pins ump ON ump.pin_id = ps.pin_id
-      CROSS JOIN LATERAL UNNEST(public.pae_extract_annotation_tags(ump.visual_annotations)) AS t(raw_tag)
-      WHERE LENGTH(BTRIM(t.raw_tag)) >= 2
+      CROSS JOIN LATERAL ${rawAnnTermsSql} AS t_raw
+      WHERE ${livePinSql} AND t_raw.term IS NOT NULL AND LENGTH(BTRIM(t_raw.term)) >= 2
     ),
     ann_slug_cnt AS (
       SELECT COUNT(DISTINCT s.slug_val)::int AS cnt FROM (SELECT ${tagSlugSql} AS slug_val FROM distinct_ann_tags dt) s WHERE s.slug_val <> ''
@@ -363,14 +146,15 @@ export async function queryCampaignSurfaceCounts(sql, { fid, wid, includeRelated
 
 export async function queryCampaignScopedPinMetrics(sql, { fid, wid, surface = 'all', includeRelated = true }) {
   const enrichedSql = buildEnrichedPinsCteSql(sql, { fid, wid, surface, includeRelated });
+  const rawAnnTermsSql = rawJsonbAnnotationTermsSql(sql, 'ep.visual_annotations');
   const titleSlugSql = interestSlugPgExprSql(sql, 'ep.title');
   const tagSlugSql = interestSlugPgExprSql(sql, 'dt.raw_tag');
   return await sql`
     WITH ${enrichedSql},
     raw_pin_tags AS (
-      SELECT ep.pin_id, t.raw_tag FROM enriched_pins ep
-      CROSS JOIN LATERAL UNNEST(public.pae_extract_annotation_tags(ep.visual_annotations)) AS t(raw_tag)
-      WHERE LENGTH(BTRIM(t.raw_tag)) >= 1
+      SELECT ep.pin_id, LOWER(BTRIM(t_raw.term)) AS raw_tag FROM enriched_pins ep
+      CROSS JOIN LATERAL ${rawAnnTermsSql} AS t_raw
+      WHERE t_raw.term IS NOT NULL AND LENGTH(BTRIM(t_raw.term)) >= 1
     ),
     distinct_tag_slugs AS MATERIALIZED (
       SELECT dt.raw_tag, ${tagSlugSql} AS slug_val FROM (SELECT DISTINCT raw_tag FROM raw_pin_tags) dt

@@ -5,6 +5,8 @@
  * extracted from `dossier-blueprint-queries.mjs` (re-exported by `dossier-blueprint-queries.mjs`).
  */
 
+import { isFatalPgSqlError } from '../../db/retry.mjs';
+import { redactSecrets } from '../../http/security-and-response.mjs';
 import { DOMAIN_RETRY_COOLDOWN_MS } from './enrichment-scope-sql.mjs';
 import { normalizeMonetizationRecord } from './ad-network-service.mjs';
 
@@ -150,7 +152,8 @@ export async function fetchDomainRollupFastPath(sql, cleanDomain) {
 
     return { ageInfo, adInfo };
   } catch (err) {
-    console.warn(`[getDomainDeepDossier] Fast-path domain_facts read failed for ${cleanDomain}:`, err?.message || err);
+    if (isFatalPgSqlError(err)) throw err;
+    console.warn(`[getDomainDeepDossier] Fast-path domain_facts read failed for ${cleanDomain}:`, redactSecrets(err?.message || String(err)));
     return { ageInfo: buildPendingAge(), adInfo: buildPendingAd(null) };
   }
 }

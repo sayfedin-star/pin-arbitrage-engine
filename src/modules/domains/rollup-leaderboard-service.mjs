@@ -187,7 +187,9 @@ async function refreshSingleWorkspaceRollup(sql, wid, referenceTime) {
           SELECT set_config('statement_timeout', ${String(timeoutMs)}, true) AS timeout_set,
                  pg_try_advisory_xact_lock(706165900, ${wid}) AS lock_acquired;
         `;
-        if (lockRows?.[0]?.lock_acquired === false) return { count: 0, skipped: true };
+        if (lockRows?.[0]?.lock_acquired === false) {
+          return { count: 0, skipped: true, skip_reason: 'lock_contention', completed: false };
+        }
         return await fn(tx);
       });
     }
@@ -199,7 +201,7 @@ async function refreshSingleWorkspaceRollup(sql, wid, referenceTime) {
     const liveDomains = Array.isArray(liveRows)
       ? liveRows.map((r) => String(r.domain || '').trim().toLowerCase()).filter(Boolean)
       : [];
-    return { count: liveDomains.length, skipped: false };
+    return { count: liveDomains.length, skipped: false, completed: true };
   });
 }
 
@@ -236,11 +238,20 @@ export async function refreshDomainIntelligenceRollup(sql, { workspaceId = null,
         if (res.skipped) skippedCount += 1;
       }
 
+      const allSkipped = skippedCount > 0 && skippedCount === targetWorkspaceIds.length;
       return {
         success: true,
+        completed: skippedCount === 0,
         count: totalCount,
         workspaces_refreshed: targetWorkspaceIds.length - skippedCount,
-        ...(skippedCount > 0 ? { skipped: true, workspaces_skipped: skippedCount } : {}),
+        ...(skippedCount > 0
+          ? {
+              skipped: true,
+              skip_reason: 'lock_contention',
+              workspaces_skipped: skippedCount,
+              all_skipped: allSkipped
+            }
+          : {}),
         per_workspace: perWorkspace
       };
     };

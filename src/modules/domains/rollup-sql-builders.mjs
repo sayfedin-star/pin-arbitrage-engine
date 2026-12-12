@@ -12,7 +12,11 @@
  */
 
 import { parseStrictPositiveInt as parseOptionalWorkspaceId } from '../../lib/validators.mjs';
-import { PINTEREST_INTERNAL_DOMAIN_SQL_REGEX } from './domain-constants.mjs';
+import {
+  PINTEREST_INTERNAL_DOMAIN_SQL_REGEX,
+  canonicalExternalDomainSqlExpr,
+  eligibleExternalDomainWhereSql
+} from './domain-constants.mjs';
 import {
   sqlFrag,
   execComposedSql,
@@ -21,6 +25,10 @@ import {
 } from './rollup-workspace-scope.mjs';
 
 export { sqlFrag, execComposedSql, normalizeDomainType };
+
+const FPD_CANON_DOMAIN_FRAG = sqlFrag([canonicalExternalDomainSqlExpr('fpd.domain')]);
+const WW_CANON_DOMAIN_FRAG = sqlFrag([canonicalExternalDomainSqlExpr('ww.entity_key')]);
+const ELIGIBLE_WP_DOMAIN_FRAG = sqlFrag([eligibleExternalDomainWhereSql('wp.domain')]);
 
 /**
  * Single Source of Truth (SSOT) ad-network WHERE predicate fragment shared by
@@ -67,16 +75,16 @@ export function buildZeroPinExplicitDomainsUnionSql({
 
   const explicitSourceSql = fId !== null
     ? sqlFrag`
-        SELECT DISTINCT REGEXP_REPLACE(LOWER(TRIM(fpd.domain)), '^www\\.', '') AS domain
+        SELECT DISTINCT ${FPD_CANON_DOMAIN_FRAG} AS domain
         FROM folder_pinned_domains fpd
         WHERE fpd.workspace_id = ${wid} AND fpd.folder_id = ${fId} AND fpd.domain IS NOT NULL
       `
     : sqlFrag`
-        SELECT DISTINCT REGEXP_REPLACE(LOWER(TRIM(ww.entity_key)), '^www\\.', '') AS domain
+        SELECT DISTINCT ${WW_CANON_DOMAIN_FRAG} AS domain
         FROM workspace_watchlist ww
         WHERE ww.workspace_id = ${wid} AND ww.entity_type = 'domain' AND ww.entity_key IS NOT NULL
         UNION
-        SELECT DISTINCT REGEXP_REPLACE(LOWER(TRIM(fpd.domain)), '^www\\.', '') AS domain
+        SELECT DISTINCT ${FPD_CANON_DOMAIN_FRAG} AS domain
         FROM folder_pinned_domains fpd
         WHERE fpd.workspace_id = ${wid} AND fpd.domain IS NOT NULL
       `;
@@ -111,7 +119,7 @@ export function buildZeroPinExplicitDomainsUnionSql({
       FROM (
         ${explicitSourceSql}
       ) wp
-      WHERE wp.domain IS NOT NULL AND wp.domain <> '' AND wp.domain <> 'uploaded by user'
+      WHERE ${ELIGIBLE_WP_DOMAIN_FRAG}
         AND NOT (wp.domain ~* ${PINTEREST_INTERNAL_DOMAIN_SQL_REGEX})
         AND (${searchPattern}::text IS NULL OR wp.domain LIKE LOWER(${searchPattern}) ESCAPE '\\')
         ${allowedFilterSql}
@@ -149,7 +157,7 @@ export function buildZeroPinExplicitDomainsUnionSql({
     FROM (
       ${explicitSourceSql}
     ) wp
-    WHERE wp.domain IS NOT NULL AND wp.domain <> '' AND wp.domain <> 'uploaded by user'
+    WHERE ${ELIGIBLE_WP_DOMAIN_FRAG}
       AND NOT (wp.domain ~* ${PINTEREST_INTERNAL_DOMAIN_SQL_REGEX})
       AND (${searchPattern}::text IS NULL OR wp.domain LIKE LOWER(${searchPattern}) ESCAPE '\\')
       ${allowedFilterSql}

@@ -8,6 +8,7 @@
 
 import { jsonbParam } from '../../src/db/client.mjs';
 import { activeCampaignFolderFilterSql } from '../../src/lib/sql-guards.mjs';
+import { liveMasterPinPredicateSql, rawJsonbAnnotationTermsSql } from '../../src/lib/live-pin-sql.mjs';
 import { interestSlugPgExprSql, slugifyInterestTerm } from '../../src/domain/interest-slug.mjs';
 import { decodeHtmlEntities, toSafePrimitiveString } from '../../src/domain/normalizers.mjs';
 import { sanitizeHttpUrl } from '../../src/domain/wire-sanitizer.mjs';
@@ -166,6 +167,8 @@ export async function collectPriorityTermsForScope(sql, scope, { forceRefresh = 
   const { kind, workspaceId: wid, folderId: fid, keywordId: kid } = scope;
   const tagSlugSql = interestSlugPgExprSql(sql, 't.raw_tag');
   const expSlugSql = interestSlugPgExprSql(sql, 'ke.expanded_term');
+  const livePinSql = liveMasterPinPredicateSql(sql, 'ump');
+  const rawAnnTermsSql = rawJsonbAnnotationTermsSql(sql, 'ump.visual_annotations');
   const scopePinsSql = buildScopePinsUnionSql(sql, scope);
   const activeDueSql = buildTaxonomyPreLimitDueFilterSql(sql, { forceRefresh, refreshDays, unmappedRetryDays });
   const annDueSql = buildTaxonomyPreLimitDueFilterSql(sql, { forceRefresh, refreshDays: annMappedDays, unmappedRetryDays: annUnmappedDays });
@@ -189,9 +192,10 @@ export async function collectPriorityTermsForScope(sql, scope, { forceRefresh = 
     pin_tags AS (
       SELECT DISTINCT ON (sp.pin_id, sl.slug_val) sp.pin_id, ump.save_count, ump.daily_save_velocity, t.raw_tag, sl.slug_val
       FROM scoped_pins sp JOIN universal_master_pins ump ON ump.pin_id = sp.pin_id
-      CROSS JOIN LATERAL UNNEST(public.pae_extract_annotation_tags(ump.visual_annotations)) AS t(raw_tag)
+      CROSS JOIN LATERAL ${rawAnnTermsSql} AS t_raw
+      CROSS JOIN LATERAL (SELECT LOWER(BTRIM(t_raw.term)) AS raw_tag) t
       CROSS JOIN LATERAL (SELECT ${tagSlugSql} AS slug_val) sl
-      WHERE COALESCE(ump.is_repin, FALSE) = FALSE AND LENGTH(BTRIM(t.raw_tag)) >= 2 AND sl.slug_val <> ''
+      WHERE COALESCE(ump.is_repin, FALSE) = FALSE AND ${livePinSql} AND t_raw.term IS NOT NULL AND LENGTH(t.raw_tag) >= 2 AND sl.slug_val <> ''
       ORDER BY sp.pin_id, sl.slug_val, LENGTH(t.raw_tag) ASC
     ),
     grouped_tags AS (
@@ -208,9 +212,10 @@ export async function collectPriorityTermsForScope(sql, scope, { forceRefresh = 
   const [kwRows, expRows, annRows] = await Promise.all([kwPromise, expPromise, annPromise]);
   const bySlug = new Map();
   const addCandidate = (rawTerm, tier, meta = {}) => {
-    const clean = decodeHtmlEntities(toSafePrimitiveString(rawTerm)).replace(/\s+/g, ' ').trim();
-    const slug = slugifyInterestTerm(clean);
+    const rawStr = toSafePrimitiveString(rawTerm).trim();
+    const slug = slugifyInterestTerm(rawStr);
     if (!slug || slug.length < 2 || bySlug.has(slug)) return;
+    const clean = decodeHtmlEntities(rawStr).replace(/\s+/g, ' ').trim() || rawStr;
     bySlug.set(slug, { slug, term: clean, tier, workspaceId: wid, folderId: fid ?? null, refreshDays, annotationCooldownDays, unmappedRetryDays, pinCount: 0, velocitySum: 0, maxSaves: 0, ...meta });
   };
   for (const r of (Array.isArray(kwRows) ? kwRows : [])) addCandidate(r.term, 1, { keywordId: r.id });
@@ -347,6 +352,8 @@ export async function queryFolderTaxonomyTotals(sql, { workspaceId, folderId, in
   const empty = { total: 0, mapped: 0, standalone: 0, unmapped: 0, pending: 0 };
   if (typeof sql !== 'function' || !Number.isInteger(wid) || wid <= 0 || !Number.isInteger(fid) || fid <= 0) return empty;
   const scopePinsSql = buildScopePinsUnionSql(sql, { kind: 'campaign', workspaceId: wid, folderId: fid, includeRelated });
+  const livePinSql = liveMasterPinPredicateSql(sql, 'ump');
+  const rawAnnTermsSql = rawJsonbAnnotationTermsSql(sql, 'ump.visual_annotations');
   const tagSlugSql = interestSlugPgExprSql(sql, 't.raw_tag');
   const kwSlugSql = interestSlugPgExprSql(sql, 'tk.keyword');
   const expSlugSql = interestSlugPgExprSql(sql, 'ke.expanded_term');
@@ -358,8 +365,9 @@ export async function queryFolderTaxonomyTotals(sql, { workspaceId, folderId, in
       UNION SELECT ${expSlugSql} AS slug FROM keyword_expansions ke WHERE ke.workspace_id = ${wid} AND ke.routing_status <> 'dismissed'
         AND (ke.folder_id = ${fid} OR ke.seed_keyword_id IN (SELECT keyword_id FROM keyword_folder_items WHERE folder_id = ${fid} AND workspace_id = ${wid}))
       UNION SELECT DISTINCT ${tagSlugSql} AS slug FROM scoped_pins sp JOIN universal_master_pins ump ON ump.pin_id = sp.pin_id
-        CROSS JOIN LATERAL UNNEST(public.pae_extract_annotation_tags(ump.visual_annotations)) AS t(raw_tag)
-        WHERE COALESCE(ump.is_repin, FALSE) = FALSE AND LENGTH(BTRIM(t.raw_tag)) >= 2
+        CROSS JOIN LATERAL ${rawAnnTermsSql} AS t_raw
+        CROSS JOIN LATERAL (SELECT LOWER(BTRIM(t_raw.term)) AS raw_tag) t
+        WHERE COALESCE(ump.is_repin, FALSE) = FALSE AND ${livePinSql} AND t_raw.term IS NOT NULL AND LENGTH(t.raw_tag) >= 2
     ),
     valid_slugs AS (SELECT DISTINCT slug FROM all_slugs WHERE LENGTH(slug) >= 2),
     classified AS (

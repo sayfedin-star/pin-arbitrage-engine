@@ -125,7 +125,14 @@ export async function fetchAndCacheDomainAdNetwork(sql, rawDomain, { forceRefres
         raw_header_snippet,
         ads_checked_at AS checked_at,
         ads_checked_at,
-        updated_at
+        updated_at,
+        NOW() AS db_now,
+        EXTRACT(EPOCH FROM (
+          NOW() - COALESCE(
+            ads_checked_at,
+            CASE WHEN COALESCE(ad_network, 'unchecked') IN ('failed', 'protected') THEN updated_at ELSE NULL END
+          )
+        ))::double precision AS ads_elapsed_secs
       FROM domain_facts
       WHERE domain = ${cleanDomain};
     `;
@@ -138,14 +145,21 @@ export async function fetchAndCacheDomainAdNetwork(sql, rawDomain, { forceRefres
     }
   }
 
-  // Return cached result if fresh and not forced (exact 60m cooldown on recent/failed/unchecked attempts, 14d on resolved/protected)
+  // Return cached result if fresh and not forced (exact 60m cooldown on recent/failed/unchecked attempts, 14d on resolved/protected; anchored to PostgreSQL NOW())
   if (!forceRefresh && existing) {
     const net = existing.current_ad_network || 'unchecked';
     const checkedTs = existing.ads_checked_at || existing.checked_at || (
       (net === 'failed' || net === 'protected') ? existing.updated_at : null
     );
+    const pgElapsedSecs = existing.ads_elapsed_secs !== undefined && existing.ads_elapsed_secs !== null
+      ? Number(existing.ads_elapsed_secs)
+      : NaN;
+    const dbNowMs = existing.db_now ? new Date(existing.db_now).getTime() : NaN;
+    const refNowMs = Number.isFinite(dbNowMs) ? dbNowMs : Date.now();
     const checkedMs = checkedTs ? new Date(checkedTs).getTime() : NaN;
-    const elapsedMs = Number.isFinite(checkedMs) ? (Date.now() - checkedMs) : Infinity;
+    const elapsedMs = Number.isFinite(pgElapsedSecs)
+      ? (pgElapsedSecs * 1000)
+      : (Number.isFinite(checkedMs) ? (refNowMs - checkedMs) : Infinity);
     const inRecentCooldown = elapsedMs < DOMAIN_RETRY_COOLDOWN_MS;
     const isResolvedFresh = net !== 'unchecked' && net !== 'failed' && elapsedMs < (14 * 86400000);
     if (inRecentCooldown || isResolvedFresh) {
