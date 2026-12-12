@@ -133,7 +133,6 @@ export async function launchManualRelatedSeedDeep(sql, {
     inputs: {
       mode: 'seed_deep',
       seed_pin_id: cleanPinIds.join(','),
-      pin_ids: '',
       max_pages: String(clampedPages),
       workspace_id: String(wid),
       folder_id: fid !== null ? String(fid) : '',
@@ -264,7 +263,6 @@ export async function launchWatchlistPinsRelatedFleet(sql, {
     inputs: {
       mode: 'watchlist_pins',
       seed_pin_id: cleanPinIds.join(','),
-      pin_ids: '',
       max_pages: String(clampedPages),
       workspace_id: String(wid),
       folder_id: '',
@@ -381,7 +379,6 @@ export async function drainStrandedCampaignGraphSeeds(sql, {
       inputs: {
         mode: 'seed_deep',
         seed_pin_id: cleanPinIds.join(','),
-        pin_ids: '',
         max_pages: String(bucket.maxPages),
         workspace_id: String(wid),
         folder_id: '',

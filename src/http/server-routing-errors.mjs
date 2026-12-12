@@ -18,6 +18,7 @@ const BAD_URL_HTML = '<!DOCTYPE html><html lang="en"><head><meta charset="UTF-8"
 const RETIRED_FOLDER_ID_SLUGS = new Set(['items']);
 const RETIRED_NEWBORN_RUN_ID_SLUGS = new Set(['clear-empty', 'bulk-delete']);
 const RETIRED_PIN_GRAPH_SEED_SLUGS = new Set(['dispatch']);
+const RETIRED_TRACKED_PIN_SLUGS = new Set(['sync-top-n']);
 const STATIC_ASSET_EXT_RE = /\.(?:ico|png|jpe?g|gif|svg|webp|css|js|map|woff2?|ttf|xml|txt|json)$/i;
 
 function formatAllowHeader(methodSet) {
@@ -57,6 +58,8 @@ function matchesParamRoutePattern(entry, pathname, reqSegs) {
     if (RETIRED_NEWBORN_RUN_ID_SLUGS.has(reqSegs[3].toLowerCase())) return false;
   } else if (entry.rawUrl === '/api/folders/:id/pin-graph-seeds/:pinId') {
     if (RETIRED_PIN_GRAPH_SEED_SLUGS.has(reqSegs[4].toLowerCase())) return false;
+  } else if (entry.rawUrl === '/api/folders/:id/tracked-pins/:pinId') {
+    if (RETIRED_TRACKED_PIN_SLUGS.has(reqSegs[4].toLowerCase())) return false;
   }
 
   return true;

@@ -63,6 +63,7 @@ export function buildTaxonomyTermsCteSql(sql, { wid, fid, kid, plan }) {
 export function buildTaxonomyAnnSlugsCtesSql(sql, { scopePinsSql, annScopeKeys, annScopeDays, plan, tagSlugSql, sampleLimit = null }) {
   const livePinSql = liveMasterPinPredicateSql(sql, 'ump', { hasVelocityColumn: true });
   const vRawAnnSql = rawJsonbAnnotationTermsSql(sql, 'v.va');
+  const dvaRawAnnSql = rawJsonbAnnotationTermsSql(sql, 'dva.va');
   const uniqueDays = Array.from(new Set(annScopeDays.map((d) => Number(d) || plan.minAnnMappedDays)));
 
   if (plan.minAnnotationPins > 1) {
@@ -70,7 +71,7 @@ export function buildTaxonomyAnnSlugsCtesSql(sql, { scopePinsSql, annScopeKeys, 
       scoped_pins AS (${scopePinsSql}),
       scope_days AS (SELECT sd_u.scope_key, sd_u.ann_days FROM unnest(${annScopeKeys}::int[], ${annScopeDays}::int[]) AS sd_u(scope_key, ann_days)),
       distinct_scope_pins AS MATERIALIZED (
-        SELECT DISTINCT sp.scope_key, sp.pin_id FROM scoped_pins sp WHERE sp.pin_id IS NOT NULL ORDER BY sp.pin_id
+        SELECT DISTINCT sp.scope_key, sp.pin_id FROM scoped_pins sp WHERE sp.pin_id IS NOT NULL
       ),
       pin_ann_tags AS MATERIALIZED (
         SELECT DISTINCT dsp.scope_key, dsp.pin_id, LOWER(BTRIM(tag_txt.term)) AS raw_tag
@@ -79,7 +80,7 @@ export function buildTaxonomyAnnSlugsCtesSql(sql, { scopePinsSql, annScopeKeys, 
         CROSS JOIN LATERAL (SELECT ump.visual_annotations AS va OFFSET 0) v
         CROSS JOIN LATERAL ${vRawAnnSql} AS tag_txt
         WHERE ump.is_repin IS NOT TRUE AND ${livePinSql}
-          AND v.va IS NOT NULL AND jsonb_typeof(v.va) = 'array'
+          AND v.va IS NOT NULL AND pg_column_size(v.va) > 8
           AND tag_txt.term IS NOT NULL AND LENGTH(BTRIM(tag_txt.term)) >= 2
       ),
       distinct_raw_tags AS MATERIALIZED (SELECT DISTINCT pat.raw_tag FROM pin_ann_tags pat),
@@ -96,21 +97,30 @@ export function buildTaxonomyAnnSlugsCtesSql(sql, { scopePinsSql, annScopeKeys, 
 
   if (uniqueDays.length <= 1) {
     const uniformDays = uniqueDays[0] || plan.minAnnMappedDays;
-    const sampleLimitSql = Number.isInteger(sampleLimit) && sampleLimit > 0 ? sql` LIMIT ${sampleLimit}` : sql``;
+    const hasSample = Number.isInteger(sampleLimit) && sampleLimit > 0;
+    const distinctPinsCteSql = hasSample
+      ? sql`distinct_scoped_pins AS MATERIALIZED (
+        SELECT DISTINCT sp.pin_id FROM scoped_pins sp WHERE sp.pin_id IS NOT NULL ORDER BY sp.pin_id LIMIT ${sampleLimit}
+      )`
+      : sql`distinct_scoped_pins AS (
+        SELECT DISTINCT sp.pin_id FROM scoped_pins sp WHERE sp.pin_id IS NOT NULL
+      )`;
     return sql`
       scoped_pins AS (${scopePinsSql}),
-      distinct_scoped_pins AS MATERIALIZED (
-        SELECT DISTINCT sp.pin_id FROM scoped_pins sp WHERE sp.pin_id IS NOT NULL ORDER BY sp.pin_id${sampleLimitSql}
+      ${distinctPinsCteSql},
+      distinct_va AS MATERIALIZED (
+        SELECT ump.visual_annotations AS va
+        FROM distinct_scoped_pins sp
+        JOIN universal_master_pins ump ON ump.pin_id = sp.pin_id
+        WHERE ump.is_repin IS NOT TRUE AND ${livePinSql}
+          AND ump.visual_annotations IS NOT NULL AND pg_column_size(ump.visual_annotations) > 8
+        GROUP BY ump.visual_annotations
       ),
       distinct_raw_tags AS MATERIALIZED (
         SELECT DISTINCT LOWER(BTRIM(tag_txt.term)) AS raw_tag, ${uniformDays}::int AS eff_days
-        FROM distinct_scoped_pins sp
-        JOIN universal_master_pins ump ON ump.pin_id = sp.pin_id
-        CROSS JOIN LATERAL (SELECT ump.visual_annotations AS va OFFSET 0) v
-        CROSS JOIN LATERAL ${vRawAnnSql} AS tag_txt
-        WHERE ump.is_repin IS NOT TRUE AND ${livePinSql}
-          AND v.va IS NOT NULL AND jsonb_typeof(v.va) = 'array'
-          AND tag_txt.term IS NOT NULL AND LENGTH(BTRIM(tag_txt.term)) >= 2
+        FROM distinct_va dva
+        CROSS JOIN LATERAL ${dvaRawAnnSql} AS tag_txt
+        WHERE tag_txt.term IS NOT NULL AND LENGTH(BTRIM(tag_txt.term)) >= 2
       ),
       tag_slugs AS MATERIALIZED (SELECT ${tagSlugSql} AS slug_val, drt.eff_days FROM distinct_raw_tags drt),
       ann_slugs AS MATERIALIZED (
@@ -122,23 +132,26 @@ export function buildTaxonomyAnnSlugsCtesSql(sql, { scopePinsSql, annScopeKeys, 
   return sql`
     scoped_pins AS (${scopePinsSql}),
     scope_days AS (SELECT sd_u.scope_key, sd_u.ann_days FROM unnest(${annScopeKeys}::int[], ${annScopeDays}::int[]) AS sd_u(scope_key, ann_days)),
-    distinct_scoped_pins AS MATERIALIZED (
+    distinct_scoped_pins AS (
       SELECT sp.pin_id, MIN(COALESCE(sd.ann_days, ${plan.minAnnMappedDays}::int))::int AS eff_days
       FROM scoped_pins sp
       LEFT JOIN scope_days sd ON sd.scope_key = sp.scope_key
       WHERE sp.pin_id IS NOT NULL
       GROUP BY sp.pin_id
-      ORDER BY sp.pin_id
     ),
-    distinct_raw_tags AS MATERIALIZED (
-      SELECT LOWER(BTRIM(tag_txt.term)) AS raw_tag, MIN(sp.eff_days)::int AS eff_days
+    distinct_va AS MATERIALIZED (
+      SELECT ump.visual_annotations AS va, MIN(sp.eff_days)::int AS eff_days
       FROM distinct_scoped_pins sp
       JOIN universal_master_pins ump ON ump.pin_id = sp.pin_id
-      CROSS JOIN LATERAL (SELECT ump.visual_annotations AS va OFFSET 0) v
-      CROSS JOIN LATERAL ${vRawAnnSql} AS tag_txt
       WHERE ump.is_repin IS NOT TRUE AND ${livePinSql}
-        AND v.va IS NOT NULL AND jsonb_typeof(v.va) = 'array'
-        AND tag_txt.term IS NOT NULL AND LENGTH(BTRIM(tag_txt.term)) >= 2
+        AND ump.visual_annotations IS NOT NULL AND pg_column_size(ump.visual_annotations) > 8
+      GROUP BY ump.visual_annotations
+    ),
+    distinct_raw_tags AS MATERIALIZED (
+      SELECT LOWER(BTRIM(tag_txt.term)) AS raw_tag, MIN(dva.eff_days)::int AS eff_days
+      FROM distinct_va dva
+      CROSS JOIN LATERAL ${dvaRawAnnSql} AS tag_txt
+      WHERE tag_txt.term IS NOT NULL AND LENGTH(BTRIM(tag_txt.term)) >= 2
       GROUP BY 1
     ),
     tag_slugs AS MATERIALIZED (SELECT ${tagSlugSql} AS slug_val, drt.eff_days FROM distinct_raw_tags drt),

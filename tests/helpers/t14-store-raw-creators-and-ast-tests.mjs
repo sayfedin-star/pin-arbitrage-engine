@@ -168,20 +168,9 @@ export async function runPhase4A10CreatorsAndFoldersStoreRawTests() {
       }
       return new Response(null, { status: 204 });
     }, async () => {
-      // 1. Creator Seeds write -> read
-      const addSeed = await app.inject({
-        method: 'POST',
-        url: '/api/creators/related-pins/seeds',
-        headers: WS_HEADERS(2),
-        payload: JSON.stringify({ competitor_id: 201, pin_ids: ['980000000555'] })
-      });
-      assert.equal(addSeed.statusCode, 200, addSeed.body);
-      assert.equal(storedSeed.title, DBL, 'competitor_seed_pins must store RAW title');
-      assert.equal(storedSeed.board_name, DBL, 'competitor_seed_pins must store RAW board_name');
-      const listSeeds = await app.inject({ method: 'GET', url: '/api/creators/related-pins/seeds?competitor_id=201', headers: WS_HEADERS(2) });
-      assert.equal(listSeeds.statusCode, 200);
-      assert.equal(listSeeds.json().seeds[0].title, ONCE);
-      assert.equal(listSeeds.json().seeds[0].board_name, ONCE);
+      // 1. Retired Creator Seeds routes return 404 NOT_FOUND
+      assert.equal((await app.inject({ method: 'POST', url: '/api/creators/related-pins/seeds', headers: WS_HEADERS(2), payload: JSON.stringify({ competitor_id: 201, pin_ids: ['980000000555'] }) })).statusCode, 404);
+      assert.equal((await app.inject({ method: 'GET', url: '/api/creators/related-pins/seeds?competitor_id=201', headers: WS_HEADERS(2) })).statusCode, 404);
 
       // 2. Creator Board write -> board-detail / boards / detail reads
       const syncedBoard = await getOrSyncBoardDetail(sql, 'ws2_chef', 'raw-board', { competitorId: 201, forceRefresh: true });
@@ -300,7 +289,7 @@ export async function runPhase4A10ExplicitAliasesAndRulesTests() {
         { method: 'POST', url: '/api/newborn/fleet-dispatch', payload: JSON.stringify({ folder_id: 20, folderId: 21 }) },
         { method: 'POST', url: '/api/newborn/fleet-dispatch', payload: JSON.stringify({ run_id: '' }) },
         { method: 'POST', url: '/api/newborn/fleet-dispatch', payload: JSON.stringify({ settings: [1] }) },
-        { method: 'PATCH', url: '/api/newborn/settings', payload: JSON.stringify({ settings: [1] }) }
+        { method: 'PATCH', url: '/api/workspaces/settings', payload: JSON.stringify({ settings: [1] }) }
       ];
       for (const req of badAliasCases) {
         const r = await app.inject({ ...req, headers: WS_HEADERS(2) });

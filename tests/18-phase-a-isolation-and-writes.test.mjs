@@ -325,9 +325,6 @@ describe('18. Phase A W6 Destructive Lock & Zero-Oracle Admission', () => {
       const rBulk = await app.inject({ method: 'POST', url: '/api/creators/tracked-pins/bulk', headers: WS_HEADERS(2), payload: JSON.stringify({ competitor_id: 201, mode: 'ids', pin_ids: ['999999999901'] }) });
       assert.equal(rBulk.statusCode, 404);
 
-      const rCreatorSeeds = await app.inject({ method: 'POST', url: '/api/creators/related-pins/seeds', headers: WS_HEADERS(2), payload: JSON.stringify({ competitor_id: 201, pin_ids: ['999999999901'] }) });
-      assert.equal(rCreatorSeeds.statusCode, 404);
-
       // Unified Zero-Oracle 404 on POST /api/folders/:id/pin-graph-seeds (P1-03): unowned pins rejected with 0 DB writes
       const rGraphSeeds = await app.inject({ method: 'POST', url: '/api/folders/20/pin-graph-seeds', headers: WS_HEADERS(2), payload: JSON.stringify({ pin_ids: ['999999999901'] }) });
       assert.equal(rGraphSeeds.statusCode, 404);

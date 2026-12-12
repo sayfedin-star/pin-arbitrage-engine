@@ -7,7 +7,7 @@
  * 3. Frequency-priority long tags, `newborn_seed_query`, honest `keywords_count: 0`, velocity clamping, clone/cohort anti-flood
  * 4. Client-server lemmatizer/capsule/raw-chip/Filter-Table-count parity, WAI-ARIA tablist & `cooldown_cached` via Alpine VM
  * 5. Fail-closed Day-1, shared-pin, degraded, `wnp.first_seen_at`, non-shared elapsed window, zero `?? 1` & scoped `folderTrendsCache`
- * 6. `_crossover_schema_v === 8`, route contract, canonical `'Standard Image'`/`'Uploaded by user'` hygiene & 4-file SERP Studio sync
+ * 6. `_crossover_schema_v === 9`, deflated crossover contract, canonical `'Standard Image'`/`'Uploaded by user'` hygiene & 4-file SERP Studio sync
  * 7. `N = 2000` latency scale guard (`< 150ms`) & deterministic tie-breaking
  * Zero filesystem reads (`node:fs` strictly absent).
  */
@@ -275,10 +275,10 @@ describe('21. Phase D — Fail-Closed Anchoring, Isolation & Cache Registry Scop
     });
     invalidateFolderCache(33, 2);
     const trackedRes = await calculateFolderCrossover(trackedOnlySql, 33, { workspaceId: 2, refresh: true });
-    assert.equal(trackedRes._crossover_schema_v, 8);
+    assert.equal(trackedRes._crossover_schema_v, 9);
     assert.equal(trackedRes.degraded, true, 'DB enrichment error must mark payload degraded=true');
     assert.equal(crossoverCache.get(buildFolderCacheKey(33, 2)), undefined, 'Degraded payload must NEVER be cached');
-    assert.ok(calls.some((q) => /FROM keyword_expansions ke/i.test(q) && /ke\.folder_id =/i.test(q)));
+    assert.equal(calls.some((q) => /FROM keyword_expansions ke/i.test(q)), false, 'Wave 2.0-A must omit dead queryFolderCapsules SQL query');
     assert.ok(calls.some((q) => /ump\.is_video,\s*ump\.is_carousel,\s*ump\.is_product,\s*ump\.is_linkless/i.test(q)));
 
     // Scoped folderTrendsCache invalidation
@@ -311,8 +311,19 @@ describe('21. Phase D — VM Client-Server Parity, Format/Linkless Hygiene & SER
       workspaceId: 1
     });
 
-    assert.equal(matrix._crossover_schema_v, 8);
+    assert.equal(matrix._crossover_schema_v, 9);
     assert.equal(matrix.dominant_colors, undefined, 'dominant_colors must be purged from crossover payload');
+    for (const removedKey of ['tag_bridges', 'guided_pivots', 'topic_cluster_blueprint', 'pulse_analytics']) {
+      assert.equal(removedKey in matrix, false, `Deflated crossover v9 must omit ${removedKey}`);
+    }
+    for (const keptKey of ['tag_pairs', 'tag_triplets', 'summary', 'super_pins', 'all_pins', 'top_creators', 'seasonality']) {
+      assert.equal(keptKey in matrix, true, `Crossover v9 must preserve ${keptKey}`);
+    }
+    for (const pin of matrix.all_pins) {
+      for (const removedPinKey of ['raw_title', 'canonical_tags', 'bridge_tags', '_raw_title', '_canonical_tags']) {
+        assert.equal(removedPinKey in pin, false, `Crossover v9 wire pin must omit ${removedPinKey}`);
+      }
+    }
     assert.ok(matrix.tag_pairs.length >= 3 && matrix.tag_triplets.length >= 1);
     assert.equal(matrix.all_pins.find((p) => p.pin_id === '8001').format, 'Standard Image');
     assert.equal(matrix.all_pins.find((p) => p.pin_id === '8002').format, 'Video Pin');
@@ -347,17 +358,25 @@ describe('21. Phase D — VM Client-Server Parity, Format/Linkless Hygiene & SER
     await app.loadActiveFolder(true);
     assert.ok(toasts.some((t) => /cooldown/i.test(t.msg)), 'loadActiveFolder(true) must detect cdata.crossover.cooldown_cached');
 
-    for (const rawBridge of ['crockpot potato dinner', 'chocolate chip cookie', 'garlic chive sauce']) {
-      const bridge = matrix.tag_bridges.find((b) => b.raw_tag === rawBridge);
-      assert.ok(bridge, `Expected server bridge ${rawBridge}`);
-      app.applyMatrixFilter(bridge, 'anchors');
-      assert.equal(app.filteredPinsList().length, 3, `Filter Table must match all 3 rows for ${rawBridge}`);
+    for (const rawAnchor of ['crockpot potato dinner', 'chocolate chip cookie', 'garlic chive sauce']) {
+      app.applyMatrixFilter({ tag: rawAnchor, raw_tag: rawAnchor }, 'anchors');
+      assert.equal(app.filteredPinsList().length, 3, `Filter Table must match all 3 rows via visual_annotations for ${rawAnchor}`);
       app.clearMatrixFilter();
     }
 
-    const capsule = matrix.guided_pivots.find((g) => g.term === 'garlic potato');
-    assert.ok(capsule);
-    app.applyMatrixFilter(capsule, 'guided');
+    // Direct pinMatchesMatrixItem verification on visual_annotations without canonical_tags
+    const topPair = matrix.tag_pairs[0];
+    const pairTags = Array.isArray(topPair.raw_tags) && topPair.raw_tags.length ? topPair.raw_tags : [topPair.raw_tag_a || topPair.tag_a, topPair.raw_tag_b || topPair.tag_b];
+    assert.equal(app.pinMatchesMatrixItem({ visual_annotations: ['Garlic Potatoes', 'Chives'] }, { term: 'garlic potato' }, 'guided'), true);
+    assert.equal(app.pinMatchesMatrixItem({ visual_annotations: ['Easy Crockpot Potatoes For Dinner'] }, { raw_tag: 'crockpot potato dinner' }, 'anchors'), true);
+    assert.equal(app.pinMatchesMatrixItem({ visual_annotations: pairTags }, topPair, 'pairs'), true);
+    assert.equal(app.pinMatchesMatrixItem({ visual_annotations: ['Unrelated Salad'] }, topPair, 'pairs'), false);
+
+    app.applyMatrixFilter({ term: 'garlic potato', label: 'Garlic Potatoes' }, 'guided');
+    assert.equal(app.filteredPinsList().length, 3);
+    app.clearMatrixFilter();
+
+    app.applyMatrixFilter(matrix.tag_pairs[0], 'pairs');
     assert.equal(app.filteredPinsList().length, 3);
     app.clearMatrixFilter();
 
@@ -390,8 +409,12 @@ describe('21. Phase D — VM Client-Server Parity, Format/Linkless Hygiene & SER
     try {
       const okRes = await app.inject({ method: 'GET', url: '/api/folders/12/crossover?refresh=true', headers: WS_HEADERS(1) });
       assert.equal(okRes.statusCode, 200);
-      assert.equal(okRes.json().crossover._crossover_schema_v, 8);
-      assert.ok(Array.isArray(okRes.json().crossover.tag_pairs) && Array.isArray(okRes.json().crossover.tag_triplets));
+      const emptyCross = okRes.json().crossover;
+      assert.equal(emptyCross._crossover_schema_v, 9);
+      assert.ok(Array.isArray(emptyCross.tag_pairs) && Array.isArray(emptyCross.tag_triplets));
+      for (const removedKey of ['tag_bridges', 'guided_pivots', 'topic_cluster_blueprint', 'pulse_analytics']) {
+        assert.equal(removedKey in emptyCross, false, `Empty-folder crossover v9 must omit ${removedKey}`);
+      }
 
       const retiredRes = await app.inject({ method: 'GET', url: '/api/folders/12/raw-visual-crossover', headers: WS_HEADERS(1) });
       assert.equal(retiredRes.statusCode, 404);

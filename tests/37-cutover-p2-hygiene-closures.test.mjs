@@ -18,14 +18,8 @@ import { describe, it } from 'node:test';
 import assert from 'node:assert/strict';
 
 import { resolveLocalCompetitorId } from '../src/modules/creators/competitors-seeds-repo.mjs';
-import {
-  getCompetitorSeeds,
-  addCompetitorSeeds,
-  deleteCompetitorSeed
-} from '../src/modules/creators/competitors-seeds.mjs';
 import { getTopDestinationUrls } from '../src/modules/creators/creator-top-urls.mjs';
 import { getTopDestinationUrlPins } from '../src/modules/creators/creator-top-url-pins.mjs';
-import { getCompetitorRelatedIntersections } from '../src/modules/creators/creator-related-and-sweep.mjs';
 import { fastRefreshCompetitorArchivedPins } from '../src/modules/creators/creator-fast-refresh.mjs';
 import { quickPulseCreator } from '../src/modules/creators/creator-harvest-and-archive.mjs';
 import {
@@ -105,12 +99,8 @@ describe('37. V-P2-1: resolveLocalCompetitorId Hygiene & Primary Caller 503 Outa
     const outageSql = createMockSql(() => { throw makePgErr('57P01', 'terminating connection due to admin command'); });
     const expect57P01 = (e) => e.code === '57P01';
 
-    await assert.rejects(() => getCompetitorSeeds(outageSql, 15, { workspaceId: 1 }), expect57P01);
-    await assert.rejects(() => addCompetitorSeeds(outageSql, 15, ['900000000001'], { workspaceId: 1 }), expect57P01);
-    await assert.rejects(() => deleteCompetitorSeed(outageSql, 15, '900000000001', { workspaceId: 1 }), expect57P01);
     await assert.rejects(() => getTopDestinationUrls(outageSql, 15, { workspaceId: 1 }), expect57P01);
     await assert.rejects(() => getTopDestinationUrlPins(outageSql, 15, { workspaceId: 1, slug: '/soup' }), expect57P01);
-    await assert.rejects(() => getCompetitorRelatedIntersections(outageSql, 15, { workspaceId: 1 }), expect57P01);
     await assert.rejects(() => fastRefreshCompetitorArchivedPins(outageSql, 15), expect57P01);
     await assert.rejects(() => quickPulseCreator(outageSql, 15), expect57P01);
     await assert.rejects(() => getTrackedPinsForCreator(outageSql, { workspaceId: 1, competitorId: 15 }), expect57P01);
@@ -135,9 +125,7 @@ describe('37. V-P2-1: resolveLocalCompetitorId Hygiene & Primary Caller 503 Outa
         '/api/creators/top-urls?competitor_id=15',
         '/api/creators/top-urls/pins?competitor_id=15&slug=/soup',
         '/api/creators/board-detail?competitor_id=15&board=dinners',
-        '/api/creators/related-pins/seeds?competitor_id=15',
-        '/api/creators/tracked-pins?competitor_id=15',
-        '/api/creators/related-pins/intersections?competitor_id=15'
+        '/api/creators/tracked-pins?competitor_id=15'
       ]) {
         const res = await app.inject({ method: 'GET', url, headers: WS_HEADERS(1) });
         assert.equal(res.statusCode, 503, `${url} must return 503 on transient PG outage, got ${res.statusCode}: ${res.body}`);

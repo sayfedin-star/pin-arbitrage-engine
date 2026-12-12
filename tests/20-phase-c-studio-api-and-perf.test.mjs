@@ -177,7 +177,7 @@ describe('20. Phase C — Creator Studio API, Isolation & Latest-Pins Previews',
     resetPinterestCircuitBreaker();
     try {
       await app.ready();
-      // Route count check: 185 total / 155 /api/* (+1 Wave 1.2: POST /api/cache/post-crawl-fanout)
+      // Route count check: 177 total / 147 /api/* (-8 Wave 2.0-A retired endpoints)
       const apiRoutes = [...mountedRoutes].filter((k) => k.includes(' /api/'));
       for (const r of [
         'GET /api/creators/:username/boards/:boardId/latest-pins', 'POST /api/domains/enrich',
@@ -187,9 +187,15 @@ describe('20. Phase C — Creator Studio API, Isolation & Latest-Pins Previews',
         'POST /api/folders/:id/taxonomy/sync', 'POST /api/keywords/:keywordId/taxonomy/sync',
         'GET /api/keywords/:keywordId/taxonomy', 'GET /api/keywords/:keywordId/taxonomy/pins'
       ]) assert.ok(mountedRoutes.has(r), `Missing route: ${r}`);
-      assert.equal(mountedRoutes.has('GET /api/domains/blueprint'), false, 'Retired GET /api/domains/blueprint must be removed');
-      assert.equal(mountedRoutes.size, 185, `Expected exact 185 mounted non-HEAD routes (Wave 1.2), got ${mountedRoutes.size}`);
-      assert.equal(apiRoutes.length, 155, `Expected exact 155 mounted /api/* routes (Wave 1.2), got ${apiRoutes.length}`);
+      for (const retired of [
+        'GET /api/domains/blueprint',
+        'GET /api/creators/related-pins/seeds', 'POST /api/creators/related-pins/seeds', 'DELETE /api/creators/related-pins/seeds',
+        'GET /api/creators/related-pins/intersections', 'POST /api/creators/related-pins/dispatch-workflow',
+        'POST /api/folders/:id/tracked-pins/sync-top-n',
+        'GET /api/newborn/settings', 'PATCH /api/newborn/settings'
+      ]) assert.equal(mountedRoutes.has(retired), false, `Retired ${retired} must be removed`);
+      assert.equal(mountedRoutes.size, 177, `Expected exact 177 mounted non-HEAD routes (Wave 2.0-A), got ${mountedRoutes.size}`);
+      assert.equal(apiRoutes.length, 147, `Expected exact 147 mounted /api/* routes (Wave 2.0-A), got ${apiRoutes.length}`);
 
       // A. Board latest-pins happy path (full_sweep + metrics_only + group-board owner URL parsing + pin_id dedup)
       const boardFetchUrls = [];

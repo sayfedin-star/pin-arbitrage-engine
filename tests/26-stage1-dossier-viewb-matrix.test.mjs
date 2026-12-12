@@ -411,7 +411,9 @@ describe('26. Stage 1 — P2-1.3a..e UX & Crossover Matrix Polish', () => {
     assert.equal(pair.joint_count, 2);
     for (const pid of ['9501', '9502', '9503']) {
       const row = matrix.all_pins.find((p) => p.pin_id === pid);
-      assert.ok(row.canonical_tags.includes('garlic') && row.canonical_tags.includes('parmesan'), `Pin ${pid} must inherit cluster-merged canonical_tags`);
+      assert.equal('canonical_tags' in row, false, 'Deflated crossover v9 wire pins must omit canonical_tags');
+      const lowerVas = (row.visual_annotations || []).map((v) => String(v).toLowerCase());
+      assert.ok(lowerVas.includes('garlic') && lowerVas.includes('parmesan'), `Pin ${pid} must inherit cluster-merged visual_annotations`);
     }
 
     const fApp = makeStudioRig('folders', "foldersApp('55', 'crossover')", '/campaigns/55').appInstance;

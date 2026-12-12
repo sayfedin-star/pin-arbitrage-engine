@@ -121,7 +121,13 @@ describe('52A. Choice 1A Standalone Isolation & Choice 2A Self-Leaf Folding / Se
     const kwSql = createMockSql((q) => {
       if (/WITH kw_workspaces AS|BOOL_OR\(wid\s*=/i.test(q)) return [{ owned: true, other_workspace_count: 0 }];
       if (/FROM tracked_keywords\b/i.test(q)) return [{ id: 55, keyword: 'chicken wraps', last_crawled_at: '2026-12-09T01:00:00Z' }];
-      if (/FROM keyword_serp_positions ksp/i.test(q) && /is_displaced = FALSE/i.test(q)) return [{ pin_id: '701', rank_position: 1, title: 'Active Wrap', domain: 'a.example', save_count: 1000, daily_save_velocity: null, visual_annotations: ['Wrap Recipes'] }];
+      if (/FROM keyword_serp_positions ksp/i.test(q) && /is_displaced = FALSE/i.test(q)) {
+        return [
+          { pin_id: '701', rank_position: 1, title: 'Active Wrap 1', domain: 'a.example', save_count: 1000, daily_save_velocity: null, visual_annotations: ['Wrap Recipes'] },
+          { pin_id: '711', rank_position: 2, title: 'Active Wrap 2', domain: 'a.example', save_count: 900, daily_save_velocity: null, visual_annotations: ['Wrap Recipes'] },
+          { pin_id: '712', rank_position: 3, title: 'Active Wrap 3', domain: 'a.example', save_count: 800, daily_save_velocity: null, visual_annotations: ['Wrap Recipes'] }
+        ];
+      }
       if (/FROM keyword_serp_positions ksp/i.test(q) && /is_displaced = TRUE/i.test(q)) return [{ pin_id: '702', last_known_rank: 9, title: 'Vault Wrap', domain: 'v.example', save_count: 500, daily_save_velocity: 12, is_displaced: true, visual_annotations: ['Vault Tag'] }];
       if (/WITH paged_wnp AS/i.test(q)) {
         return [
@@ -129,14 +135,15 @@ describe('52A. Choice 1A Standalone Isolation & Choice 2A Self-Leaf Folding / Se
           { pin_id: '704', title: 'Newborn Repin', domain: 'r.example', save_count: 90, daily_save_velocity: 90, stage: 'discovered', is_repin: true, visual_annotations: ['Repin Excluded Tag'] }
         ];
       }
-      if (/FROM trends_cache/i.test(q)) return [{ filter_key: 'wrap-recipes', updated_at: new Date().toISOString(), payload: { mapped: true, interest_id: '92001', search_volume: 120000, seo_breadcrumbs: ['Food', 'Lunch', 'Wrap Recipes'] } }];
+      if (/FROM trends_cache/i.test(q)) return [{ filter_key: 'chicken-wraps', updated_at: '2026-12-10T02:00:00.000Z', payload: { mapped: true, interest_id: '92001', search_volume: 120000, seo_breadcrumbs: ['Food', 'Lunch', 'Wrap Recipes'] } }];
       return [];
     });
     const comp = await getKeywordSERPComparison(kwSql, 55, null, { workspaceId: 1 });
-    const annSlugs = comp.visual_intelligence.top_annotations.map((a) => a.slug);
-    assert.ok(annSlugs.includes('wrap-recipes') && annSlugs.includes('vault-tag') && annSlugs.includes('newborn-tag'));
-    assert.equal(annSlugs.includes('repin-excluded-tag'), false, 'Newborn repins must be excluded from discovery taxonomy union');
-    assert.equal(comp.visual_intelligence.top_annotations.find((a) => a.slug === 'wrap-recipes')?.daily_save_velocity, null);
+    assert.equal('visual_intelligence' in comp, false);
+    assert.equal('taxonomy_explorer' in comp, false);
+    assert.equal('tag_frequencies' in comp, false);
+    assert.equal(comp.taxonomy_updated_at, '2026-12-10T02:00:00.000Z');
+    assert.deepEqual(comp.core_anchors, [{ tag: 'wrap recipes', count: 3 }]);
 
     // Keyword UI VM: segment-clickable breadcrumbs, honest Day-1 '—', organic serpIntelV6 purity & Branch Pins sort
     const kwRig = instantiateStudioWithShell({
@@ -155,13 +162,8 @@ describe('52A. Choice 1A Standalone Isolation & Choice 2A Self-Leaf Folding / Se
       current_pins: [{ pin_id: '701', rank_position: 1, title: 'Active Wrap', save_count: 1000, daily_save_velocity: null, visual_annotations: ['Wrap Recipes'] }],
       dropped_out_pins: kw.displacedPins,
       newborn_pins: kw.newbornPins,
-      taxonomy_explorer: {
-        dictionary_entries: {
-          'wrap-recipes': { slug: 'wrap-recipes', taxonomy_status: 'mapped', search_volume: 120000, category_tree: 'Food > Lunch > Wrap Recipes', parent_branch: 'Food > Lunch' },
-          'chicken-wraps': { slug: 'chicken-wraps', taxonomy_status: 'mapped', search_volume: 80000, category_tree: 'Food > Lunch > Chicken Wraps', parent_branch: 'Food > Lunch' }
-        }
-      },
-      visual_intelligence: { top_annotations: [], power_pairs: [], power_triplets: [] }
+      taxonomy_updated_at: '2026-12-10T02:00:00.000Z',
+      core_anchors: [{ tag: 'wrap recipes', count: 1 }]
     };
     kw._recomputePinScopes();
     assert.deepEqual([kw.serpIntelV6.total, kw.serpIntelV6.benchmarks.p1Floor, kw.taxStudioFormatVel(null), kw.taxStudioFormatPinVel({ is_day1_blocked: true })], [1, 1000, '—', 'Day 1']);

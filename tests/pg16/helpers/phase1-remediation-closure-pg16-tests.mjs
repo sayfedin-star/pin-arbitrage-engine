@@ -76,7 +76,7 @@ function createExplainRecorder(tx, captured) {
 }
 
 export async function runPhase1RemediationClosurePg16Tests(sql) {
-  // 1. P2-16: Real PG16 /api/workspaces/settings <-> /api/newborn/settings bidirectional PATCH + GET merge
+  // 1. P2-16 / Wave 2.0-A: Real PG16 canonical /api/workspaces/settings partial PATCH + GET merge (retired /api/newborn/settings -> 404)
   await withRolledBackTx(sql, async (tx) => {
     const ws = await createTestWs(tx, 'pg16-rem-settings-ws', {
       taxonomy_refresh_days: 14, empty_annotation_retry_days: 10, default_capsule_mode: 'raw_capsule',
@@ -94,14 +94,13 @@ export async function runPhase1RemediationClosurePg16Tests(sql) {
         payload: { max_pin_age_days: 9999, min_repin_count: 12_000_000, min_save_count: 8_500_000, extraction_targets: { search: { enabled: true, target_pins: 600 } } }
       });
       assert.equal(rWs.statusCode, 200);
-      const rNb = await app.inject({
-        method: 'PATCH', url: '/api/newborn/settings', headers: hdr,
+      const rAlias = await app.inject({
+        method: 'PATCH', url: '/api/workspaces/settings', headers: hdr,
         payload: { qualification: { max_age_days: 180, min_save_count: 9_250_000 }, discovery: { related_engine_mode: 'both' } }
       });
-      assert.equal(rNb.statusCode, 200);
+      assert.equal(rAlias.statusCode, 200);
       const [dbWs] = await tx`SELECT extraction_targets, pin_graph_rules FROM public.workspace_settings WHERE workspace_id = ${ws.id};`;
       const wsGet = (await app.inject({ method: 'GET', url: '/api/workspaces/settings', headers: hdr })).json();
-      const nbGet = (await app.inject({ method: 'GET', url: '/api/newborn/settings', headers: hdr })).json();
       const s = wsGet.settings || wsGet;
       assert.deepEqual([s.max_pin_age_days, s.min_repin_count, s.min_save_count], [180, 10_000_000, 9_250_000]);
       assert.deepEqual([
@@ -116,10 +115,9 @@ export async function runPhase1RemediationClosurePg16Tests(sql) {
         dbWs.pin_graph_rules.min_saves, dbWs.pin_graph_rules.min_repins, dbWs.pin_graph_rules.linkless_only,
         dbWs.pin_graph_rules.max_pages, dbWs.pin_graph_rules.seed_dedup_days, dbWs.pin_graph_rules.engine_mode
       ], [500, 2500, true, 45, 21, 'both']);
-      assert.deepEqual([
-        nbGet.settings.qualification.max_age_days, nbGet.settings.qualification.min_save_count,
-        nbGet.pin_graph_rules.min_saves, nbGet.pin_graph_rules.engine_mode
-      ], [180, 9_250_000, 500, 'both']);
+      assert.deepEqual([wsGet.pin_graph_rules.min_saves, wsGet.pin_graph_rules.engine_mode], [500, 'both']);
+      assert.equal((await app.inject({ method: 'GET', url: '/api/newborn/settings', headers: hdr })).statusCode, 404);
+      assert.equal((await app.inject({ method: 'PATCH', url: '/api/newborn/settings', headers: hdr, payload: {} })).statusCode, 404);
     } finally { await app.close(); }
   });
 
@@ -251,6 +249,7 @@ export async function runPhase1RemediationClosurePg16Tests(sql) {
   });
 
   // 5. P1-12, P2-08, P2-11 (Entities): PG16 slug parity, 5-surface topic purity & 2,500-row <10ms SLA
+  await sql`VACUUM public.universal_master_pins, public.keyword_serp_positions, public.keyword_expansions, public.trends_cache;`;
   await withRolledBackTx(sql, async (tx) => {
     const terms = ['Caf&#233;', 'Caf&#xE9; D&#xe9;cor', 'Mother&amp;#39;s Day', 'Caf&amp;#233;', 'Caf&#38;#233;', 'Bad &#55296; Surrogate', 'Overflow &#999999999; Entity', 'Clean ASCII Term'];
     const strExpr = interestSlugPgExprSql(tx, 't.raw_term');

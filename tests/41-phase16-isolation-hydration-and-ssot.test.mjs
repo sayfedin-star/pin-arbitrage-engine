@@ -28,8 +28,6 @@ import { upsertCandidateGraphEdges, deduplicateAndSortCandidateEdges } from '../
 import { parsePinCandidate } from '../scripts/lib/cluster-intel-parser.mjs';
 import { enrichCandidatesWithPinMetrics } from '../scripts/lib/cluster-intel-enrichment.mjs';
 import { evaluateStandaloneSeedDedup, finalizeCrawledSeedStaging } from '../scripts/lib/cluster-intel-staging.mjs';
-import { extractRelatedPinEdges } from '../scripts/lib/account-related-helpers.mjs';
-import { runAccountRelatedCrawler } from '../scripts/account-related-crawler.mjs';
 import { resolveSerpCookieForKeyword } from '../scripts/lib/keyword-velocity-db.mjs';
 import { TEST_API_KEY, createMockSql, makeTestApp, withMockedGlobalFetch } from './helpers/mock-harness.mjs';
 import { runPhase16VerifierEdgeCaseTests } from './helpers/t41-phase16-verifier-regressions.mjs';
@@ -69,21 +67,6 @@ describe('41. Phase 1.6 Closure — Capability Isolation, Unhydrated Metric Trut
     });
     assert.deepEqual([preflight.guest_only_discovery, preflight.has_cookie, preflight.stripped_surfaces.includes('related_pin_snowball')], [true, false, true]);
     assert.equal(computeWorkspaceZoneRoutingMode({ hasCookie: true, cookieHealth: 'valid', guestOnlyDiscovery: true }), 'pure_guest_discovery_override');
-
-    const acctCalls = [];
-    const acctSql = createMockSql((q) => (
-      q.includes('FROM workspace_settings') ? [guestWsRow]
-        : q.includes('FROM competitor_profiles') ? [{ id: 7, username: 'rival1', display_name: 'Rival' }]
-          : q.includes('FROM competitor_seed_pins') ? [{ pin_id: '100000000001' }]
-            : q.includes('total_nodes') ? [{ total_nodes: 1, unique_candidates: 1, self_nodes: 0, rival_nodes: 1 }]
-              : q.includes('multi_hit_hubs') ? [{ multi_hit_hubs: 0 }] : []
-    ));
-    await runAccountRelatedCrawler(acctSql, {
-      env: { TARGET_ACCOUNT: 'rival1', WORKSPACE_ID: '1', MAX_PAGES: '1', COOKIE_ENCRYPTION_KEY: TEST_ENC_KEY },
-      argv: ['node', 'account-related-crawler.mjs'], skipDelay: true,
-      fetchImpl: async (url, opts) => { acctCalls.push({ url: String(url), cookie: opts?.headers?.Cookie || opts?.headers?.cookie || '' }); return okJson({ resource_response: { data: [makeGridPin('500000000011')], bookmark: '-end-' } }); }
-    });
-    assert.ok(acctCalls.some((c) => c.url.includes('RelatedPinFeedResource') && c.cookie.includes('_pinterest_sess=')));
 
     const routeSql = createMockSql((q) => (
       q.includes('FROM workspaces') ? [{ id: 1, name: 'Default', slug: 'default', is_default: true }]
@@ -192,10 +175,17 @@ describe('41. Phase 1.6 Closure — Capability Isolation, Unhydrated Metric Trut
     assert.deepEqual(hydratedIds, ['700000000001']);
     assert.equal(candidateMap.get('700000000001').repin_count, 4200);
 
-    const edges = extractRelatedPinEdges([rawGrid], '100000000001', { provenanceEngine: 'SEO_PURE_RELATED_FEED' });
-    assert.equal(edges[0].repins, null);
-    assert.ok(edges[0].pin_created_at);
-    assert.equal(typeof edges[0].age_days, 'number');
+    assert.ok(parsedCand.pin_created_at);
+    assert.equal(typeof parsedCand.age_days, 'number');
+    const edges = [{
+      seed_pin_id: '100000000001',
+      candidate_pin_id: parsedCand.candidate_pin_id,
+      saves: parsedCand.saves,
+      repins: parsedCand.repins,
+      pin_created_at: parsedCand.pin_created_at,
+      age_days: parsedCand.age_days,
+      provenance_engine: 'P2P_SEO_PURE'
+    }];
 
     const mergedDup = deduplicateAndSortCandidateEdges([
       { seed_pin_id: '100000000001', candidate_pin_id: '700000000001', saves: 9000, pin_created_at: null, age_days: null },

@@ -395,7 +395,7 @@ describe('19. Phase B + E1 — All 44 Retired Routes Closed (41 Phase-B + 3 Phas
         ['POST', '/api/keywords/trends', [405]],
         ['POST', '/api/keywords/visual-search/seed-deep', [404]],
         ['GET', '/api/newborn', [404]],
-        ['PUT', '/api/newborn/settings', [405]],
+        ['PUT', '/api/newborn/settings', [404]],
         ['POST', '/api/newborn/runs/clear-empty', [404]],
         ['POST', '/api/newborn/runs/bulk-delete', [404]],
         ['DELETE', '/api/pins/900000000001/serp-positions', [404]],
@@ -458,6 +458,31 @@ describe('19. Phase B + E1 — All 44 Retired Routes Closed (41 Phase-B + 3 Phas
       for (const legacyPath of ['/chef/pin/900000000001', '/chef/pins/900000000001']) {
         const res = await app.inject({ method: 'GET', url: legacyPath, headers: WS_HEADERS(1) });
         assert.equal(res.statusCode, 404, `Legacy SSR redirect ${legacyPath} must return 404`);
+      }
+
+      // Wave 2.0-A: All 8 retired endpoints must return 404 with uniform { success: false, error: 'NOT_FOUND' }
+      const retiredWave2aCases = [
+        ['GET', '/api/creators/related-pins/seeds'],
+        ['POST', '/api/creators/related-pins/seeds'],
+        ['DELETE', '/api/creators/related-pins/seeds'],
+        ['GET', '/api/creators/related-pins/intersections'],
+        ['POST', '/api/creators/related-pins/dispatch-workflow'],
+        ['POST', '/api/folders/20/tracked-pins/sync-top-n'],
+        ['GET', '/api/newborn/settings'],
+        ['PATCH', '/api/newborn/settings']
+      ];
+      assert.equal(retiredWave2aCases.length, 8);
+      for (const [method, url] of retiredWave2aCases) {
+        const res = await app.inject({
+          method,
+          url,
+          headers: WS_HEADERS(1),
+          ...(method === 'GET' || method === 'DELETE' ? {} : { payload: JSON.stringify({}) })
+        });
+        assert.equal(res.statusCode, 404, `Wave 2.0-A retired ${method} ${url} expected 404, got ${res.statusCode}`);
+        const body = res.json();
+        assert.equal(body.success, false, `${method} ${url} must emit success: false`);
+        assert.equal(body.error, 'NOT_FOUND', `${method} ${url} must emit error: 'NOT_FOUND'`);
       }
     } finally {
       await app.close();

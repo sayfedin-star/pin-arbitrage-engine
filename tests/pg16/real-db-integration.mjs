@@ -32,6 +32,7 @@ import { runPhase1Seam1ConcurrencyPg16Tests } from './helpers/phase1-seam1-concu
 import { runPhase1Seam25TombstonePg16Tests } from './helpers/phase1-seam25-tombstone-pg16-tests.mjs';
 import { runPhase1Seam349FuzzAndProbesPg16Tests } from './helpers/phase1-seam349-fuzz-probes-pg16-tests.mjs';
 import { runPhase1Seam8VelocityPg16Tests } from './helpers/phase1-seam8-velocity-pg16-tests.mjs';
+import { runWave2aFoundationsPg16Tests } from './helpers/wave2a-foundations-pg16-tests.mjs';
 
 const DATABASE_URL = String(process.env.DATABASE_URL || '').trim();
 const REQUIRE_PG16 = process.env.PAE_REQUIRE_PG16 === '1';
@@ -117,5 +118,9 @@ describe('PG16 Real-Database Integration (001_clean_schema & Behavioral Invarian
 
   it('locks Phase 1 Seam 8 6-surface velocity SSOT, 10M+ ceiling & 404 nulling, plus <5ms 11,100-pin Creator EXPLAIN SLA', async () => {
     await runPhase1Seam8VelocityPg16Tests(sql);
+  });
+
+  it('proves Wave 2.0-A two-tier loop-safe upsert de-amplification, canonical workspace settings zero-secret wire, <3ms/<1ms GIN annotation filter, <15ms inverted domain/creator plans, 404/410 sync & dismissal parity', async () => {
+    await runWave2aFoundationsPg16Tests(sql);
   });
 });

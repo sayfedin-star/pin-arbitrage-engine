@@ -17,8 +17,6 @@ import {
   getOrSyncBoardDetail
 } from '../../src/modules/creators/boards-service.mjs';
 import { listCreatorTrackedPins } from '../../src/modules/creators/tracked-pins-repo.mjs';
-import { getCompetitorSeeds } from '../../src/modules/creators/competitors-seeds.mjs';
-import { getCompetitorRelatedIntersections } from '../../src/modules/creators/creator-related-and-sweep.mjs';
 import { listCampaignTrackedPins } from '../../src/modules/workspaces/campaign-tracking-service.mjs';
 import { listCampaignPinGraphSeeds } from '../../src/modules/workspaces/pin-graph-seeds-service.mjs';
 import { createMockSql } from './mock-harness.mjs';
@@ -87,25 +85,6 @@ export async function runPhase4A6WireSweepTests() {
         { workspace_id: 1, competitor_id: 333, pin_id: '100000000000822', title: 'Tracked 2', image_url: xssEvilProtoRel, destination_url: xssBackslash },
         { workspace_id: 1, competitor_id: 333, pin_id: '100000000000823', title: 'Tracked 3', image_url: safePinProtoRel, destination_url: 'https://example.com/tracked' }
       ];
-    }
-    if (q.includes('FROM competitor_seed_pins csp') && q.includes('LEFT JOIN candidate_graph_nodes')) {
-      return [
-        { id: 1, workspace_id: 1, competitor_id: 333, pin_id: '100000000000831', title: 'CSeed 1', image_url: xssTab, board_name: 'Dinner' },
-        { id: 2, workspace_id: 1, competitor_id: 333, pin_id: '100000000000832', title: 'CSeed 2', image_url: xssEvilProtoRel, board_name: 'Dinner' },
-        { id: 3, workspace_id: 1, competitor_id: 333, pin_id: '100000000000833', title: 'CSeed 3', image_url: safePinProtoRel, board_name: 'Dinner' }
-      ];
-    }
-    if (q.includes('WITH scoped_edges AS') && q.includes('SELECT COUNT(*)::int AS total')) {
-      return [{ total: 2 }];
-    }
-    if (q.includes('WITH scoped_edges AS')) {
-      return [
-        { candidate_pin_id: '100000000000841', title: 'Inter 1', image_url: xssTab, destination_url: xssEvilProtoRel, saves: 10, repins: 2, seed_overlap_count: 2 },
-        { candidate_pin_id: '100000000000842', title: 'Inter 2', image_url: safePinProtoRel, destination_url: 'https://example.com/inter', saves: 15, repins: 3, seed_overlap_count: 2 }
-      ];
-    }
-    if (q.includes('FROM competitor_seed_pins csp') && q.includes('total_nodes')) {
-      return [{ total_seeds: 2, total_nodes: 2, unique_candidates: 2, self_nodes: 1, rival_nodes: 1 }];
     }
     if (q.includes('FROM competitor_profiles') && q.includes('LIMIT 1')) {
       return [{
@@ -274,17 +253,6 @@ export async function runPhase4A6WireSweepTests() {
   assert.equal(creatorTracked.items[2].image_url, expectedSafePinUrl);
   assert.equal(creatorTracked.items[2].destination_url, 'https://example.com/tracked');
 
-  const compSeeds = await getCompetitorSeeds(sweepSql, 333, { workspaceId: 1 });
-  assert.equal(compSeeds.seeds[0].image_url, null);
-  assert.equal(compSeeds.seeds[1].image_url, null);
-  assert.equal(compSeeds.seeds[2].image_url, expectedSafePinUrl);
-
-  const intersections = await getCompetitorRelatedIntersections(sweepSql, 333, { workspaceId: 1, min_overlap: 1 });
-  assert.equal(intersections.intersections[0].image_url, '');
-  assert.equal(intersections.intersections[0].destination_url, '');
-  assert.equal(intersections.intersections[1].image_url, expectedSafePinUrl);
-  assert.equal(intersections.intersections[1].destination_url, 'https://example.com/inter');
-
   const allPins = await listCompetitorAccountPins(sweepSql, 333, { workspaceId: 1 });
   assert.equal(allPins.pins.length, 2);
   assert.equal(allPins.pins[0].pin_id, '100000000000851');
@@ -371,8 +339,6 @@ export async function runPhase4A6WireSweepTests() {
     campTracked,
     campSeeds,
     creatorTracked,
-    compSeeds,
-    intersections,
     allPins,
     detail,
     compBoards,

@@ -137,7 +137,8 @@ export async function runPhase4A8RuleProfileAndOwnershipTests() {
     assert.equal((await app.inject({ method: 'GET', url: '/api/newborn/rules', headers: WS_HEADERS(2) })).statusCode, 404);
     assert.equal((await app.inject({ method: 'POST', url: '/api/newborn/discover', headers: WS_HEADERS(2), payload: JSON.stringify({ seed_queries: ['pasta'], folder_id: 'bad' }) })).statusCode, 400);
     assert.equal((await app.inject({ method: 'POST', url: '/api/newborn/discover', headers: WS_HEADERS(2), payload: JSON.stringify({ seed_queries: ['pasta'], folder_id: 999 }) })).statusCode, 404);
-    assert.equal((await app.inject({ method: 'PATCH', url: '/api/newborn/settings', headers: WS_HEADERS(2), payload: JSON.stringify({ settings: [1] }) })).statusCode, 400);
+    assert.equal((await app.inject({ method: 'PATCH', url: '/api/workspaces/settings', headers: WS_HEADERS(2), payload: JSON.stringify({ settings: [1] }) })).statusCode, 400);
+    assert.equal((await app.inject({ method: 'PATCH', url: '/api/newborn/settings', headers: WS_HEADERS(2), payload: JSON.stringify({ settings: [1] }) })).statusCode, 404);
 
     // P2-4: Foreign pin sync (404), foreign creator ID on POST /api/creators (404), foreign expansion route (404)
     assert.equal((await app.inject({ method: 'POST', url: '/api/pins/900000000111/sync', headers: WS_HEADERS(2), payload: '{}' })).statusCode, 404);

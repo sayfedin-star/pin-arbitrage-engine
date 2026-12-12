@@ -144,7 +144,6 @@ export async function runPhase4A10CreatorTargetMismatchTests() {
         { method: 'GET', url: '/api/creators/all-pins?competitor_id=' },
         { method: 'GET', url: '/api/creators/tracked-pins?competitor_id=' },
         { method: 'DELETE', url: '/api/creators/tracked-pins?competitor_id=' },
-        { method: 'DELETE', url: '/api/creators/related-pins/seeds?seed_id=' },
         { method: 'DELETE', url: '/api/creators/snapshot', payload: JSON.stringify({ snapshot_id: '' }) },
         { method: 'DELETE', url: '/api/creators', payload: JSON.stringify({ competitor_id: '', username: 'ws2_chef' }) },
         { method: 'POST', url: '/api/folders/20/creators', payload: JSON.stringify({ competitor_id: '', username: 'ws2_chef' }) },

@@ -24,7 +24,6 @@ import {
 import { runHydratedVelocityAndSerpGuardTests } from './helpers/t10-velocity-and-serp-guard-tests.mjs';
 import {
   runNewbornRollingGainsPropagationTests,
-  runAccountRelatedCrawlerScopingTests,
   runCreatorFleetAndPhase1APurgeTests
 } from './helpers/t10-rolling-gains-and-phase1a-tests.mjs';
 import {
@@ -74,10 +73,6 @@ describe('10. Crawler Workspace Isolation, 429 Non-Tombstoning & Cluster Pin Gra
 
   it('propagates newborn (<=14d) 3-snapshot rolling gains (0->35->35 => gains_5d=35) across refreshRollingWindowGainsBatch, flushToUnifiedPostgres, and reconcilePinMetricsAfterSnapshotDelete', async () => {
     await runNewbornRollingGainsPropagationTests();
-  });
-
-  it('scopes runAccountRelatedCrawler (@all, seed lookup, retention telemetry, and intersections) strictly by workspace_id', async () => {
-    await runAccountRelatedCrawlerScopingTests();
   });
 
   it('enforces immediate 0/0 & 1/1 dead-account purge in creator-fleet dispatch/consolidate and Phase 1A pulse without multi-strike or account_type exemptions', async () => {

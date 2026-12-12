@@ -27,7 +27,6 @@ import { assertPinSoleOwnerForDestructiveOp } from '../../../src/modules/workspa
 import { recheckPinAnnotationsZeroCookie } from '../../../src/modules/pins/annotations-recheck.mjs';
 import { listWatchlist } from '../../../src/modules/workspaces/watchlist-queries.mjs';
 import { enrichCandidatesWithPinMetrics } from '../../../scripts/lib/cluster-intel-enrichment.mjs';
-import { hydrateGraphCandidatesZeroCookie } from '../../../scripts/lib/reconcile-v6-hydration.mjs';
 import { buildCreatorPhase2FreshnessClause } from '../../../scripts/lib/creator-velocity-velocity.mjs';
 import {
   fetchCampaignTrackedPinsForWorker,
@@ -63,7 +62,6 @@ export async function runPhase1Seam25TombstonePg16Tests(sql) {
     const seed = '880100000001';
     const cat404 = '880100000002';
     const uncat404 = '880100000003';
-    const recUncat404 = '880100000004';
     await tx`
       INSERT INTO public.universal_master_pins (
         pin_id, title, save_count, repin_count, daily_save_velocity, gains_5d, gains_7d, is_hydrated, metadata
@@ -79,8 +77,7 @@ export async function runPhase1Seam25TombstonePg16Tests(sql) {
       INSERT INTO public.candidate_graph_nodes (seed_pin_id, candidate_pin_id, title, saves, repins)
       VALUES
         (${seed}, ${cat404}, 'Cataloged', 10000, 900),
-        (${seed}, ${uncat404}, 'Uncataloged Dead', 0, 0),
-        (${seed}, ${recUncat404}, 'Reconcile Dead', NULL, NULL);
+        (${seed}, ${uncat404}, 'Uncataloged Dead', 0, 0);
     `;
 
     const enr = await enrichCandidatesWithPinMetrics(seed, {}, null, {
@@ -95,23 +92,14 @@ export async function runPhase1Seam25TombstonePg16Tests(sql) {
     });
     assert.deepEqual(enr.archived404PinIds.sort(), [cat404, uncat404]);
 
-    const rec = await hydrateGraphCandidatesZeroCookie(tx, {
-      maxPins: 50,
-      fetchBatchPidgets: async () => new Map(),
-      fetchPinResource: async (id) => (
-        id === recUncat404 ? { ok: false, status: 404, confirmed_deleted: true } : { ok: false, status: 502 }
-      )
-    });
-    assert.ok(rec.pruned_404_count >= 1, 'reconcile-v6-hydration must prune uncataloged 404 edges');
-
     const ghostRows = await tx`
-      SELECT pin_id FROM public.universal_master_pins WHERE pin_id = ANY(${[uncat404, recUncat404]}::text[]);
+      SELECT pin_id FROM public.universal_master_pins WHERE pin_id = ${uncat404};
     `;
     assert.equal(ghostRows.length, 0, 'S2-1: uncataloged 404 candidates must mint 0 ghost UMP rows');
 
     const deadEdges = await tx`
       SELECT candidate_pin_id FROM public.candidate_graph_nodes
-      WHERE seed_pin_id = ${seed} AND candidate_pin_id = ANY(${[cat404, uncat404, recUncat404]}::text[]);
+      WHERE seed_pin_id = ${seed} AND candidate_pin_id = ANY(${[cat404, uncat404]}::text[]);
     `;
     assert.equal(deadEdges.length, 0, 'S2-1: all confirmed 404 edges pruned from candidate_graph_nodes');
 
@@ -356,9 +344,10 @@ export async function runPhase1Seam25TombstonePg16Tests(sql) {
     const [kw] = await tx`INSERT INTO public.tracked_keywords (keyword) VALUES ('pg16 s27 kw') RETURNING id;`;
     await tx`INSERT INTO public.workspace_keywords (workspace_id, keyword_id, is_active) VALUES (${ws1.id}, ${kw.id}, TRUE);`;
     await tx`
-      INSERT INTO public.universal_master_pins (pin_id, title, save_count, daily_save_velocity, gains_5d, is_hydrated, metadata)
-      VALUES (${sharedPin}, 'Shared Creator Pin', 2500, 18.5, 95, TRUE, '{}'::jsonb);
+      INSERT INTO public.universal_master_pins (pin_id, title, save_count, daily_save_velocity, gains_5d, is_hydrated, last_scraped_at, metadata)
+      VALUES (${sharedPin}, 'Shared Creator Pin', 2500, 18.5, 95, TRUE, NOW() - INTERVAL '3 days', '{}'::jsonb);
     `;
+    const [beforeRec] = await tx`SELECT last_scraped_at FROM public.universal_master_pins WHERE pin_id = ${sharedPin};`;
     const [comp] = await tx`INSERT INTO public.competitor_profiles (username) VALUES ('pg16_shared_creator') RETURNING id;`;
     await tx`INSERT INTO public.competitor_boards (competitor_id, board_id, name) VALUES (${comp.id}, 'b_s27_1', 'Board 1');`;
     await tx`INSERT INTO public.competitor_board_pins (competitor_id, board_id, pin_id) VALUES (${comp.id}, 'b_s27_1', ${sharedPin});`;
@@ -372,15 +361,18 @@ export async function runPhase1Seam25TombstonePg16Tests(sql) {
     const sole = await assertPinSoleOwnerForDestructiveOp(tx, sharedPin, ws1.id);
     assert.deepEqual([sole.isSoleOwner, sole.otherWorkspaceCount], [false, 1], 'S2-7: non-full_sweep creator ownership in WS2 must block WS1 sole-owner physical delete');
 
+    const firstDeletedAt = '2026-12-01T12:00:00.000Z';
+    await tx`UPDATE public.universal_master_pins SET metadata = ${jsonbParam(tx, { deleted_at: firstDeletedAt })} WHERE pin_id = ${sharedPin};`;
     const rec404 = await recheckPinAnnotationsZeroCookie({
       sql: tx,
       pinId: sharedPin,
       workspaceId: ws1.id,
-      fetchPinResourceFn: async () => ({ ok: false, status: 404, confirmed_deleted: true, error: 'Gone' })
+      fetchPinResourceFn: async () => ({ ok: false, status: 410, confirmed_deleted: true, error: 'Gone' })
     });
-    assert.deepEqual([rec404.ok, rec404.status, rec404.is_deleted], [false, 404, true]);
-    const [afterRec] = await tx`SELECT save_count, daily_save_velocity, gains_5d, metadata FROM public.universal_master_pins WHERE pin_id = ${sharedPin};`;
-    assert.deepEqual([Number(afterRec.save_count), afterRec.daily_save_velocity, afterRec.gains_5d, afterRec.metadata.is_deleted], [2500, null, null, true]);
+    assert.deepEqual([rec404.ok, rec404.status, rec404.is_deleted, rec404.deleted_status], [false, 410, true, 'deleted_410']);
+    const [afterRec] = await tx`SELECT save_count, daily_save_velocity, gains_5d, last_scraped_at, metadata FROM public.universal_master_pins WHERE pin_id = ${sharedPin};`;
+    assert.deepEqual([Number(afterRec.save_count), afterRec.daily_save_velocity, afterRec.gains_5d, afterRec.metadata.is_deleted, afterRec.metadata.deleted_status, afterRec.metadata.deleted_at], [2500, null, null, true, 'deleted_410', firstDeletedAt]);
+    assert.ok(new Date(afterRec.last_scraped_at).getTime() > new Date(beforeRec.last_scraped_at).getTime(), 'Confirmed 404/410 must advance last_scraped_at');
     const [afterKsp] = await tx`SELECT is_displaced, rank_position, last_known_rank FROM public.keyword_serp_positions WHERE workspace_id = ${ws1.id} AND keyword_id = ${kw.id} AND pin_id = ${sharedPin};`;
     assert.deepEqual([afterKsp.is_displaced, afterKsp.rank_position, afterKsp.last_known_rank], [true, null, 5]);
 

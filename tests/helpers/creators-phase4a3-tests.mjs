@@ -273,7 +273,7 @@ export async function runPhase4A3GuardsTests() {
       remoteAddress: '127.0.0.10',
       payload: { competitor_id: 77, pin_ids: '100000000000077' }
     });
-    assert.equal(relWfRes.statusCode, 200);
+    assert.equal(relWfRes.statusCode, 404);
 
     const singleBoardRes = await wfApp.inject({
       method: 'POST',
@@ -302,13 +302,12 @@ export async function runPhase4A3GuardsTests() {
     });
     assert.equal(pulseOnlyRes.statusCode, 202);
 
-    assert.equal(ghCalls.length, 5, 'All 5 workflow dispatches must succeed via GITHUB_PAT (allowPat: true)');
+    assert.equal(ghCalls.length, 4, 'All 4 active creator workflow dispatches must succeed via GITHUB_PAT (allowPat: true)');
     for (const call of ghCalls) {
       assert.equal(call.auth, 'Bearer ghp_pat_fallback_4a3', `Expected GITHUB_PAT bearer auth on ${call.url}`);
       assert.equal(call.body?.inputs?.workspace_id, '1', `Expected workspace_id="1" on ${call.url}`);
       assert.equal(call.body?.inputs?.target_account, 'secret_ws1_handle', `Expected resolved handle on ${call.url}`);
     }
-    assert.equal(ghCalls.filter((c) => c.url.includes('related-pins-crawler.yml/dispatches')).length, 1);
     assert.equal(ghCalls.filter((c) => c.url.includes('crawler-pipeline.yml/dispatches')).length, 4);
   } finally {
     await wfApp.close();

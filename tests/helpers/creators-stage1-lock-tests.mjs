@@ -22,8 +22,7 @@ import {
 import {
   deleteCompetitorSnapshot,
   syncCompetitorProfile,
-  trackCompetitor,
-  addCompetitorSeeds
+  trackCompetitor
 } from '../../src/modules/creators/competitors-crud.mjs';
 import { syncCompetitorPins } from '../../src/modules/creators/creator-ingest.mjs';
 import { listCompetitorAccountPins } from '../../src/modules/creators/creator-pins-list.mjs';
@@ -193,23 +192,6 @@ export async function runWorkspaceMultiStrikeDeadSyncTest() {
 }
 
 export async function runSeedSortAndPreFlight503Tests() {
-  let capturedJsonb = null;
-  const seedSql = createMockSql((q, vals) => {
-    if (/FROM competitor_profiles/i.test(q)) return [{ id: 15 }];
-    if (/WITH visible_pins|SELECT DISTINCT ump\.pin_id/i.test(q)) {
-      return [{ pin_id: '900000000009' }, { pin_id: '100000000001' }, { pin_id: '500000000005' }];
-    }
-    if (/INSERT INTO competitor_seed_pins/i.test(q)) {
-      capturedJsonb = JSON.parse(String(vals[0]?.value ?? vals[0]));
-      assert.match(q, /ORDER BY x\.workspace_id ASC, x\.competitor_id ASC, x\.pin_id ASC/i);
-      return capturedJsonb.map((r) => ({ pin_id: r.pin_id }));
-    }
-    return [];
-  });
-  const seedRes = await addCompetitorSeeds(seedSql, 15, ['900000000009', '100000000001', '500000000005'], { workspaceId: 2 });
-  assert.equal(seedRes.added_count, 3);
-  assert.deepEqual(capturedJsonb.map((r) => r.pin_id), ['100000000001', '500000000005', '900000000009']);
-
   const watchlistWrites = [];
   const sql = createMockSql((q) => {
     if (/FROM workspaces w/i.test(q)) return STAGE1_WORKSPACES;

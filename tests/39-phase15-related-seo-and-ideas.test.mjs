@@ -4,7 +4,7 @@
  * Pure-Behavioral Phase 1.5 Suite Part 1 (Zero `node:fs`, Zero network, Zero DB):
  * 1. Selectable Related Pins Engine (`seo_pure` / `personalized` / `both`) across router,
  *    Newborn Snowball, Visual Lens / `/api/pins/:pin_id/related-pins?preview=true`, and
- *    Deep Graph Crawlers (`cluster-intel-crawl.mjs` & `account-related-crawler.mjs`).
+ *    Deep Graph Crawler (`cluster-intel-crawl.mjs`).
  * 2. Smart Anti-Duplicate `Idea Page` (`"Ideas like this"` `rs: "ipsf"` direct vs. `Search ON`
  *    auto-pivots budget distribution, strict `page_size: 25`, `gated` omitted, Fleet slicing).
  */
@@ -29,7 +29,6 @@ import {
 import { fetchVisualSearchLens } from '../src/modules/keywords/serp-visual-lens.mjs';
 import { computeDualEnginePageBudgets } from '../src/modules/related-pins/engine-requests.mjs';
 import { crawlSeed } from '../scripts/lib/cluster-intel-crawl.mjs';
-import { runAccountRelatedCrawler } from '../scripts/account-related-crawler.mjs';
 import { encryptSecret, buildWorkspaceCookieAad } from '../src/lib/secret-crypto.mjs';
 import { TEST_API_KEY, createMockSql, makeTestApp } from './helpers/mock-harness.mjs';
 
@@ -171,29 +170,6 @@ describe('39. Phase 1.5 Part 1 — Selectable RelatedPinFeed Engine & Smart Anti
     assert.ok(crawlUrls.some((u) => u.includes('RelatedModulesResource')));
     assert.deepEqual(crawlRes.candidates.map((c) => c.candidate_pin_id), ['400000000001', '400000000002']);
     assert.equal(crawlRes.candidates[0].provenance_engine, 'P2P_SEO_PURE');
-
-    // Path 3B: Account-Scoped Related Crawler (`runAccountRelatedCrawler`) honors workspace `engine_mode`
-    const acctUrls = [];
-    const acctSql = createMockSql((q) => {
-      if (q.includes('FROM workspace_settings')) {
-        return [{ workspace_id: 1, pinterest_cookie_enc: encWs1Cookie, cookie_health: 'valid', pin_graph_rules: { engine_mode: 'seo_pure' } }];
-      }
-      if (q.includes('FROM competitor_profiles')) return [{ id: 9, username: 'targetcreator', display_name: 'Target' }];
-      if (q.includes('FROM competitor_seed_pins')) return [{ pin_id: '100000000001' }];
-      if (q.includes('total_nodes')) return [{ total_nodes: 1, unique_candidates: 1, self_nodes: 0, rival_nodes: 1 }];
-      if (q.includes('multi_hit_hubs')) return [{ multi_hit_hubs: 0 }];
-      return [];
-    });
-    await runAccountRelatedCrawler(acctSql, {
-      env: { TARGET_ACCOUNT: 'targetcreator', WORKSPACE_ID: '1', MAX_PAGES: '1', COOKIE_ENCRYPTION_KEY: testEncKey },
-      argv: ['node', 'account-related-crawler.mjs'],
-      skipDelay: true,
-      fetchImpl: async (url) => {
-        acctUrls.push(String(url));
-        return okJson({ resource_response: { data: [makePin('500000000001', 'Account SEO Pin')], bookmark: '-end-' } });
-      }
-    });
-    assert.ok(acctUrls.length >= 1 && acctUrls.every((u) => u.includes('RelatedPinFeedResource') && !u.includes('gated')));
 
     // Audit regressions: Dual budget sum === total, invalid auth string never calls RelatedPinFeedResource,
     // guest_only_discovery=true blocks Vault cookie in crawlSeed, and invalid ?engine_mode returns 400

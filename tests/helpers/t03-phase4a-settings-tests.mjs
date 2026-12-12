@@ -21,7 +21,6 @@ import {
   addCampaignTrackedPins,
   listCampaignTrackedPins,
   getCampaignTrackedPinsSummary,
-  syncCampaignTopNSerpPins,
   removeCampaignTrackedPin
 } from '../../src/modules/workspaces/tracking.mjs';
 import { TEST_API_KEY, createMockSql, makeTestApp, withMockedGlobalFetch } from './mock-harness.mjs';
@@ -294,9 +293,6 @@ export async function runWorkspaceSettingsPersistenceTests() {
   assert.equal(summary.serp_top_n, 35);
   assert.deepEqual(summary.source_counts, { all: 5, search: 3, newborn: 2, related: 0 });
   assert.equal('creator' in summary.source_counts, false);
-
-  const syncRes = await syncCampaignTopNSerpPins(sql, { folderId: 5, workspaceId: 1 });
-  assert.equal(syncRes.top_n, 35);
 
   const remRes = await removeCampaignTrackedPin(sql, { folderId: 5, workspaceId: 1, pinId: '123456789012', sourceType: 'newborn' });
   assert.equal(remRes.removed, 1);

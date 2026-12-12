@@ -149,6 +149,7 @@ describe('29. Stage 3 Discovery Studio (/discover) & Keyword/Cluster Intake V5.1
         if (u.startsWith('/api/workspaces/settings')) {
           return makeJsonRes({
             success: true,
+            cookie_status: { has_cookie: true },
             settings: {
               default_serp_top_n: 25,
               execution_mode: 'fleet',
@@ -162,7 +163,6 @@ describe('29. Stage 3 Discovery Studio (/discover) & Keyword/Cluster Intake V5.1
             }
           });
         }
-        if (u.startsWith('/api/newborn/settings')) return makeJsonRes({ success: true, cookie_status: { has_cookie: true } });
         if (u.startsWith('/api/newborn/launchpad') && method === 'GET') {
           return makeJsonRes({ success: true, limit: 100, cached_total: 0, cache_insufficient: true, trends: [] });
         }

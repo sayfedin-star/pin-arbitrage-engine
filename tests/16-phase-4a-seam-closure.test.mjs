@@ -20,8 +20,6 @@ import { upsertCandidateGraphEdges } from '../src/modules/related-pins/graph-wri
 import { createSqlRetryContext, createZoneASeedAuthState, fetchWithRetry } from '../scripts/lib/cluster-intel-http.mjs';
 import { parseNewbornFleetArgs } from '../scripts/newborn-fleet.mjs';
 import { runNewbornFleetDispatch } from '../scripts/lib/newborn-fleet-dispatch.mjs';
-import { runAccountRelatedCrawler } from '../scripts/account-related-crawler.mjs';
-import { parseAccountCrawlerRuntimeConfig } from '../scripts/lib/account-related-helpers.mjs';
 import { flushToUnifiedPostgres } from '../scripts/lib/keyword-velocity-flush.mjs';
 import { refreshRollingWindowGainsBatch } from '../scripts/lib/keyword-fleet-gains.mjs';
 import {
@@ -230,11 +228,11 @@ describe('16. Phase 4A Cross-Phase Seam Closure (P0-1, P1-1..P1-4 & P2)', () => 
     for (const stmt of insertSqls) {
       assert.match(stmt, /WHEN candidate_graph_nodes\.saves IS NULL AND EXCLUDED\.saves IS NULL THEN NULL/);
       assert.match(stmt, /WHEN candidate_graph_nodes\.repins IS NULL AND EXCLUDED\.repins IS NULL THEN NULL/);
-      assert.equal(stmt.includes('COALESCE(x.repins, 0)'), false, 'INSERT must preserve unhydrated NULL repins');
+      assert.match(stmt, /x\.saves,\s*x\.repins,/, 'INSERT must preserve unhydrated NULL saves and repins');
     }
   });
 
-  it('P1-3: workspace_id="all" scopes across all active workspaces in newborn-fleet & account-related-crawler while rejecting malformed IDs', async () => {
+  it('P1-3: workspace_id="all" scopes across all active workspaces in newborn-fleet while rejecting malformed IDs', async () => {
     // 1. newborn-fleet argument parsing
     assert.equal(parseNewbornFleetArgs(['--mode=dispatch'], { WORKSPACE_ID: 'all', NEWBORN_WORKSPACE_ID: '' }).workspaceId, null);
     assert.equal(parseNewbornFleetArgs(['--mode=dispatch'], {}).workspaceId, null);
@@ -260,45 +258,6 @@ describe('16. Phase 4A Cross-Phase Seam Closure (P0-1, P1-1..P1-4 & P2)', () => 
     assert.deepEqual(dispatchRes.workspaceIds, [1, 2]);
     const dispatchedWsIds = [...new Set(dispatchRes.matrixTasks.map((t) => t.workspace_id))].sort();
     assert.deepEqual(dispatchedWsIds, ['1', '2'], 'workspace_id="all" must dispatch tasks for every workspace');
-
-    // 3. account-related-crawler config parsing & multi-workspace @all run
-    assert.equal(parseAccountCrawlerRuntimeConfig({ TARGET_ACCOUNT: 'all', WORKSPACE_ID: 'all' }, []).workspaceId, null);
-    assert.equal(parseAccountCrawlerRuntimeConfig({ TARGET_ACCOUNT: 'all' }, []).workspaceId, null);
-    assert.equal(parseAccountCrawlerRuntimeConfig({ TARGET_ACCOUNT: 'all', WORKSPACE_ID: '4' }, []).workspaceId, 4);
-    assert.throws(() => parseAccountCrawlerRuntimeConfig({ TARGET_ACCOUNT: 'all', WORKSPACE_ID: 'bogus' }, []), RangeError);
-
-    const accSql = createMockSql((q, vals) => {
-      if (q.includes('INNER JOIN competitor_seed_pins csp') && q.includes('SELECT DISTINCT csp.workspace_id')) {
-        return [
-          { workspace_id: 1, username: 'ws1_creator' },
-          { workspace_id: 2, username: 'ws2_creator' }
-        ];
-      }
-      if (q.includes('FROM competitor_profiles')) {
-        const u = vals[0];
-        return [{ id: u === 'ws1_creator' ? 10 : 20, username: u, display_name: u }];
-      }
-      if (q.includes('SELECT pin_id') && q.includes('FROM competitor_seed_pins')) {
-        return [{ pin_id: vals[0] === 1 ? '100000000000000011' : '200000000000000022' }];
-      }
-      if (q.includes('AS total_nodes')) return [{ total_nodes: 0, unique_candidates: 0, self_nodes: 0, rival_nodes: 0 }];
-      if (q.includes('AS multi_hit_hubs')) return [{ multi_hit_hubs: 0 }];
-      return [];
-    });
-
-    await runAccountRelatedCrawler(accSql, {
-      env: { TARGET_ACCOUNT: 'all', WORKSPACE_ID: 'all', MAX_PAGES: '1' },
-      argv: ['node', 'account-related-crawler.mjs'],
-      fetchImpl: async () => new Response(JSON.stringify({ resource_response: { data: [] } }), {
-        status: 200,
-        headers: { 'content-type': 'application/json' }
-      }),
-      skipDelay: true
-    });
-
-    const seedQueries = accSql.calls.filter((c) => c.sql.includes('SELECT pin_id') && c.sql.includes('FROM competitor_seed_pins'));
-    const queriedWorkspaces = seedQueries.map((c) => c.values[0]).sort((a, b) => a - b);
-    assert.deepEqual(queriedWorkspaces, [1, 2], 'account-related-crawler with WORKSPACE_ID=all must process both WS 1 and WS 2');
   });
 
   it('P1-4: seed_deep sticky ZERO_COOKIE fallback + cookie_health="expired" persistence on 401 and 3x 412 without tripping breaker or AIMD', async () => {

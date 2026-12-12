@@ -115,8 +115,7 @@ describe('49A. Keyword Studio 3-Tab Order A SSR Structure, Legacy Deep-Links & S
             success: true, keyword: { id: 55, keyword: 'easy lunch ideas', target_pin_count: 25, search_volume: 432400 },
             current_pins: active25, dropped_out_pins: [], newborn_count: 2,
             newborn_stage_counts: { discovered: 1, watchlist: 1, promoted: 0, discarded: 0 }, newborn_pins: newborn2,
-            expansions: [], taxonomy_explorer: { last_updated_at: '2026-12-09T03:00:00Z', dictionary_entries: {} },
-            visual_intelligence: { top_annotations: [], power_pairs: [], power_triplets: [] }
+            expansions: [], taxonomy_updated_at: '2026-12-09T03:00:00Z', core_anchors: []
           });
         }
         if (u.startsWith('/api/keywords/trends')) {
@@ -280,8 +279,7 @@ describe('49B. Unified Master-Detail Keyword Taxonomy Studio, Bulk Related Extra
           serpCalls.push(u);
           return okJson({
             success: true, keyword: { id: 88, keyword: 'bento lunch ideas' }, current_pins: pins10, dropped_out_pins: [], newborn_pins: [], expansions: [],
-            taxonomy_explorer: { last_updated_at: '2026-12-10T01:00:00Z', dictionary_entries: { 'bento-box': { slug: 'bento-box', search_volume: 310000 } } },
-            visual_intelligence: { top_annotations: [], power_pairs: [], power_triplets: [] }
+            taxonomy_updated_at: '2026-12-10T01:00:00Z', core_anchors: [{ tag: 'bento box', count: 10 }]
           });
         }
         return okJson({ success: true, folders: [], keywords: [] });
@@ -291,7 +289,9 @@ describe('49B. Unified Master-Detail Keyword Taxonomy Studio, Bulk Related Extra
     await kw.loadKeywordBySlugOrText('bento-lunch-ideas', false, false);
     assert.equal(serpCalls.length, 1, 'Initial slug boot must fetch /api/keywords/serp-compare at most ONCE');
     assert.ok(serpCalls[0].includes('slug=bento-lunch-ideas'));
-    assert.equal('dictionary_entries' in (kw.selectedKeywordDetails?.taxonomy_explorer || {}), false, 'dictionary_entries must stay out of reactive selectedKeywordDetails');
+    assert.equal(kw.selectedKeywordDetails?.taxonomy_updated_at, '2026-12-10T01:00:00Z');
+    assert.equal('taxonomy_explorer' in (kw.selectedKeywordDetails || {}), false);
+    assert.equal('visual_intelligence' in (kw.selectedKeywordDetails || {}), false);
     assert.equal(kw.formatVelocitySafe(null, { is_day1_blocked: true }), 'Day 1');
     kw.formatFilter = 'IDEA PIN';
     assert.deepEqual(Array.from(kw.filteredPins, (p) => p.pin_id), ['200000000002']);
@@ -440,6 +440,12 @@ describe('49C. Popular Pins Cache Healing, Fleet includeCollage:true & Promoted 
     const comp = await getKeywordSERPComparison(serpSql, 55, null, { workspaceId: 1 });
     assert.deepEqual(comp.current_pins.map((p) => [p.pin_id, p.has_domain_dossier]), [['101', true], ['102', false], ['103', false], ['104', false]]);
     assert.deepEqual([comp.dropped_out_pins[0].has_domain_dossier, comp.newborn_pins[0]?.has_domain_dossier], [false, true]);
+    for (const removedField of ['visual_intelligence', 'taxonomy_explorer', 'tag_frequencies']) {
+      assert.equal(removedField in comp, false, `getKeywordSERPComparison must omit ${removedField}`);
+    }
+    for (const keptField of ['taxonomy_updated_at', 'current_pins', 'promoted_pins', 'newborn_pins', 'expansions', 'guides', 'core_anchors', 'intelligence', 'stats']) {
+      assert.equal(keptField in comp, true, `getKeywordSERPComparison must preserve ${keptField}`);
+    }
 
     failDossier = true;
     await assert.rejects(() => getKeywordSERPComparison(serpSql, 55, null, { workspaceId: 1 }), { code: '42P01' });

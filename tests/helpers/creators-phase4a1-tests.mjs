@@ -10,7 +10,6 @@
 import assert from 'node:assert/strict';
 
 import {
-  addCompetitorSeeds,
   trackCompetitor
 } from '../../src/modules/creators/competitors-crud.mjs';
 import { getCompetitorDetail } from '../../src/modules/creators/creator-analytics.mjs';
@@ -229,24 +228,4 @@ export async function runPhase4A1GuardsTests() {
   } finally {
     globalThis.fetch = origFetch;
   }
-
-  // P3-3: addCompetitorSeeds enforces strict 10-30 digit Snowflake pin IDs (rejects 6-9 digit IDs)
-  const insertedSeedIds = [];
-  const seedSql = createMockSql((q, vals) => {
-    if (q.includes('WITH visible_pins') || q.includes('SELECT DISTINCT ump.pin_id')) {
-      const pids = vals.find((v) => Array.isArray(v)) || ['123456789012345'];
-      return pids.map((pin_id) => ({ pin_id }));
-    }
-    if (q.includes('FROM competitor_profiles')) return [{ id: 12, username: 'seed_chef', has_full_sweep: true }];
-    if (q.includes('INSERT INTO competitor_seed_pins')) {
-      const jsonArg = vals.find((v) => typeof v === 'string' && v.trim().startsWith('['));
-      const rows = jsonArg ? JSON.parse(jsonArg) : [];
-      for (const r of rows) insertedSeedIds.push(r.pin_id);
-      return rows.map((r) => ({ pin_id: r.pin_id }));
-    }
-    return [];
-  });
-  const seedRes = await addCompetitorSeeds(seedSql, 12, ['123456', 'https://www.pinterest.com/pin/123456789/', '123456789012345']);
-  assert.equal(seedRes.added_count, 1, 'addCompetitorSeeds must reject <10-digit pin IDs and accept 10-30 digit Snowflake IDs');
-  assert.deepEqual(insertedSeedIds, ['123456789012345']);
 }

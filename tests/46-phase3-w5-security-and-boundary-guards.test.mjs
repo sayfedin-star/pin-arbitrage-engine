@@ -9,7 +9,7 @@
  *   5. Live SSRF pre-check (`if (!ssrfCheck.safe)`) on `POST /api/domains/enrich`
  *   6. `net-guard.mjs` tuple headers redirect stripping & `15_000` ms default timeout
  *   7. `urls.mjs` `2 MiB` bounded stream read & `.text()` mock fallback
- *   8. `creators-route-helpers`, `account-related-helpers`, & `newborn-helpers` guards
+ *   8. `newborn-helpers` boundary guards
  *
  * Zero filesystem reads (`node:fs` strictly absent).
  */
@@ -28,7 +28,6 @@ import { crossoverCache, pulseMemoryCache } from '../src/lib/cache-registry.mjs'
 import { createPinnedSafeFetch, stripCrossOriginRedirectHeaders } from '../src/lib/net-guard.mjs';
 import { fetchUrlGlobalSaves } from '../src/core/pinterest/urls.mjs';
 import { buildHuntOverridesFromBody } from '../src/routes/newborn-helpers.mjs';
-import { resolveAndEnsureSeedPins } from '../scripts/lib/account-related-helpers.mjs';
 import { createFastifyApp } from '../src/server.mjs';
 import {
   TEST_API_KEY,
@@ -331,7 +330,7 @@ describe('Phase 3 Objective 4.2 — Pure Application-Code Security & Boundary Ha
     }
   });
 
-  it('8. enforces creators related pin_ids validation/admission, account-related full_sweep guard, and newborn createHttpError order', async () => {
+  it('8. enforces newborn createHttpError boundary validation order', () => {
     assert.throws(
       () => buildHuntOverridesFromBody({ guest_only_discovery: 'yes' }),
       (err) => err.status === 400 && err.statusCode === 400 && err.code === 'BAD_REQUEST' && err.message === 'guest_only_discovery must be a boolean.'
@@ -340,51 +339,5 @@ describe('Phase 3 Objective 4.2 — Pure Application-Code Security & Boundary Ha
       () => buildHuntOverridesFromBody({ related_engine_mode: 'bogus' }),
       (err) => err.status === 400 && err.statusCode === 400 && err.code === 'BAD_REQUEST' && /Invalid related_engine_mode/i.test(err.message)
     );
-
-    const seedSql = createMockSql(() => []);
-    assert.deepEqual(await resolveAndEnsureSeedPins(seedSql, {
-      workspaceId: 2, competitorId: 77, username: 'chef_ws2', targetPinIdsArg: 'abc100000000000001def, 12345, not_numeric'
-    }), []);
-    assert.equal(seedSql.calls.length, 0);
-
-    assert.deepEqual(await resolveAndEnsureSeedPins(seedSql, {
-      workspaceId: 2, competitorId: 77, username: 'chef_ws2', targetPinIdsArg: 'foo100000000000001bar, 12345, 200000000000002'
-    }), ['200000000000002']);
-    const metaQ = seedSql.calls.find((c) => c.sql.includes('FROM competitor_board_pins cbp'));
-    assert.ok(metaQ);
-    assert.match(metaQ.sql, /JOIN competitor_profiles cp ON cp\.id = cbp\.competitor_id/i);
-    assert.match(metaQ.sql, /workspace_watchlist ww_fs[\s\S]*sweep_mode = 'full_sweep'/i);
-
-    const origFetch = globalThis.fetch;
-    const prevGhToken = process.env.GITHUB_TOKEN;
-    process.env.GITHUB_TOKEN = 'ghp_test_w5_token';
-    let ghDispatches = 0;
-    globalThis.fetch = async () => { ghDispatches += 1; return new Response(null, { status: 204 }); };
-    const relSql = createMockSql((q, vals) => {
-      if (q.includes('FROM workspaces')) return WORKSPACES_MOCK;
-      if (/creator_workspaces\s+AS|BOOL_OR\(wid\s*=/i.test(q)) return [{ id: 77, username: 'ws1_creator', owned: true, other_workspace_count: 0, has_full_sweep: true }];
-      if (q.includes('WITH visible_pins')) return (vals.find((v) => Array.isArray(v)) || []).filter((id) => id === '100000000000077').map((pin_id) => ({ pin_id }));
-      return [];
-    });
-    const relApp = makeTestApp({ sql: relSql });
-    try {
-      const headers = { 'x-api-key': TEST_API_KEY, 'x-workspace-id': '1', 'content-type': 'application/json' };
-      const postRel = (payload) => relApp.inject({ method: 'POST', url: '/api/creators/related-pins/dispatch-workflow', headers, payload });
-
-      assert.equal((await postRel({ competitor_id: 77, pin_ids: ['100000000000077', 'bad_pin'] })).statusCode, 400);
-      assert.equal((await postRel({ competitor_id: 77, pin_ids: '12345' })).statusCode, 400);
-      const fiftyOne = Array.from({ length: 51 }, (_, i) => String(100000000000000n + BigInt(i)));
-      assert.equal((await postRel({ competitor_id: 77, pin_ids: fiftyOne })).statusCode, 400);
-      assert.equal((await postRel({ competitor_id: 77, pin_ids: ['999999999999999'] })).statusCode, 404);
-      assert.equal(ghDispatches, 0);
-
-      assert.equal((await postRel({ competitor_id: 77, pin_ids: ['100000000000077'] })).statusCode, 200);
-      assert.equal(ghDispatches, 1);
-    } finally {
-      await relApp.close();
-      globalThis.fetch = origFetch;
-      if (prevGhToken !== undefined) process.env.GITHUB_TOKEN = prevGhToken;
-      else delete process.env.GITHUB_TOKEN;
-    }
   });
 });

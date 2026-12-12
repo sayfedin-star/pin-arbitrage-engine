@@ -60,6 +60,10 @@ function parseRowRankings(row) {
   return [{ keyword_id: row.keyword_id, keyword: row.keyword_text, rank_position: rankNum, is_displaced: isDisplaced }];
 }
 
+function extractVaDedupeKey(va) {
+  return String((typeof va === 'object' && va !== null) ? (va.name || va.tag || va.label || va.term || '') : (va || '')).trim().toLowerCase();
+}
+
 function deduplicateCreativeClusterPins(pinsList) {
   const sorted = (pinsList || []).slice().sort((a, b) => {
     const aVel = nullableVelRank(a);
@@ -106,6 +110,18 @@ function deduplicateCreativeClusterPins(pinsList) {
         for (const ct of p._canonical_tags) mergedTags.add(ct);
         existing._canonical_tags = Array.from(mergedTags);
       }
+      if (Array.isArray(p.visual_annotations) && p.visual_annotations.length > 0) {
+        const nextVa = Array.isArray(existing.visual_annotations) ? existing.visual_annotations.slice() : [];
+        const seenVa = new Set(nextVa.map(extractVaDedupeKey).filter(Boolean));
+        for (const item of p.visual_annotations) {
+          const k = extractVaDedupeKey(item);
+          if (k && !seenVa.has(k) && nextVa.length < MAX_VISUAL_ANNOTATION_TAGS) {
+            seenVa.add(k);
+            nextVa.push(item);
+          }
+        }
+        existing.visual_annotations = nextVa;
+      }
       const members = clusterMembers.get(existing);
       if (members) members.push(p);
       continue;
@@ -115,6 +131,7 @@ function deduplicateCreativeClusterPins(pinsList) {
       ...p,
       repin_clones_count: 0,
       rankings: Array.isArray(p.rankings) ? p.rankings.slice() : [],
+      visual_annotations: Array.isArray(p.visual_annotations) ? p.visual_annotations.slice() : [],
       _canonical_tags: Array.isArray(p._canonical_tags) ? p._canonical_tags.slice() : []
     };
     clusterMembers.set(cloned, [p]);
@@ -125,8 +142,10 @@ function deduplicateCreativeClusterPins(pinsList) {
   }
   for (const [rep, members] of clusterMembers.entries()) {
     const mergedTags = Array.isArray(rep._canonical_tags) ? rep._canonical_tags : [];
+    const mergedVa = Array.isArray(rep.visual_annotations) ? rep.visual_annotations : [];
     for (const member of members) {
       member._canonical_tags = mergedTags.slice();
+      if (members.length > 1) member.visual_annotations = mergedVa.slice();
     }
   }
   return uniqueList;

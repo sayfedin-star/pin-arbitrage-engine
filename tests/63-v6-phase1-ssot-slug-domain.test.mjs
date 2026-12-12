@@ -16,6 +16,8 @@ import {
   liveMasterPinPredicateSql,
   isPinTombstoned,
   buildCanonicalTombstoneMetadata,
+  normalizeAnnotationTagForGin,
+  visualAnnotationHasTagGinSql,
   RAW_JSONB_ANNOTATION_TERMS_SQL,
   rawJsonbAnnotationTermsSql
 } from '../src/lib/live-pin-sql.mjs';
@@ -93,8 +95,9 @@ describe('63A. Live-Pin Tombstone & Raw JSONB Annotation SSOT (src/lib/live-pin-
     assert.ok(rawDefault.includes("jsonb_typeof(ump.metadata) = 'object'"));
     assert.ok(rawDefault.includes("ump.metadata->>'is_deleted'") && rawDefault.includes("<> 'true'"));
     assert.ok(rawDefault.includes("NOT IN ('archived_404', 'deleted_404', 'deleted_410')"));
-    assert.ok(rawDefault.includes("ump.metadata->>'status'") && rawDefault.includes("<> 'archived_404'"));
-    assert.ok(rawCustom.includes('p2.metadata->>\'deleted_status\''));
+    assert.ok(rawDefault.includes("LOWER(BTRIM(COALESCE(ump.metadata->>'deleted_status', ''))) NOT IN ('archived_404', 'deleted_404', 'deleted_410')"));
+    assert.ok(rawDefault.includes("LOWER(BTRIM(COALESCE(ump.metadata->>'status', ''))) NOT IN ('archived_404', 'deleted_404', 'deleted_410')"));
+    assert.ok(rawCustom.includes('p2.metadata->>\'deleted_status\'') && rawCustom.includes('p2.metadata->>\'status\''));
 
     const liveFrag = liveMasterPinPredicateSql(mockSql, 'ump');
     assert.equal(liveFrag.text, rawDefault);
@@ -116,10 +119,16 @@ describe('63A. Live-Pin Tombstone & Raw JSONB Annotation SSOT (src/lib/live-pin-
       { deleted_status: 'archived_404' },
       { deleted_status: 'deleted_404' },
       { deleted_status: 'deleted_410' },
+      { deleted_status: ' DELETED_410 ' },
       { status: 'archived_404' },
+      { status: 'deleted_404' },
       { status: 'deleted_410' },
+      { status: ' ARCHIVED_404 ' },
       { metadata: { is_deleted: true } },
       { metadata: { deleted_status: 'deleted_404' } },
+      { metadata: { status: 'deleted_404' } },
+      { extra_meta: { status: 'deleted_410' } },
+      { ump_metadata: { deleted_status: 'archived_404' } },
       { metadata: JSON.stringify({ is_deleted: true }) },
       { metadata: JSON.stringify(JSON.stringify({ deleted_status: 'archived_404' })) },
       JSON.stringify({ status: 'archived_404' })
@@ -170,6 +179,29 @@ describe('63A. Live-Pin Tombstone & Raw JSONB Annotation SSOT (src/lib/live-pin-
     for (const badCol of ['', 'ump.visual_annotations; DROP TABLE x', 'ump.a -- x', '1bad']) {
       assert.throws(() => RAW_JSONB_ANNOTATION_TERMS_SQL(badCol), TypeError);
     }
+  });
+
+  it('normalizes visual-annotation tags for functional GIN index parity (exact entity decoding, ASCII-space trim, lowercase, non-slugification)', () => {
+    assert.equal(normalizeAnnotationTagForGin("  Chef&rsquo;s Knife &amp; Board  "), 'chef\u2019s knife & board');
+    assert.equal(normalizeAnnotationTagForGin('  One-Pot Pasta  '), 'one-pot pasta');
+    assert.equal(normalizeAnnotationTagForGin({ name: ' &ldquo;Quick&rdquo; &lsquo;Bites&rsquo; &#39;A&#x27; &apos;B&apos; &quot;C&quot; &lt;3&gt;&nbsp;OK ' }), '\u201cquick\u201d \u2018bites\u2019 \'a\' \'b\' "c" <3> ok');
+    // &amp; is replaced last so double-encoded &amp;rsquo; is decoded once to &rsquo; (never double-decoded)
+    assert.equal(normalizeAnnotationTagForGin('Chef&amp;rsquo;s'), 'chef&rsquo;s');
+    // Non-ASCII whitespace (e.g., \t or \u00A0) is NOT trimmed by ASCII-space TRIM (' '), matching PG16 TRIM(val)
+    assert.equal(normalizeAnnotationTagForGin('\tTabbed Tag\t'), '\ttabbed tag\t');
+    assert.equal(normalizeAnnotationTagForGin('   '), '');
+    assert.equal(normalizeAnnotationTagForGin(null), '');
+    assert.equal(normalizeAnnotationTagForGin(['bad']), '');
+    assert.equal(normalizeAnnotationTagForGin(2026), '2026');
+
+    const mockSql = createMockSql(() => []);
+    const ginFrag = visualAnnotationHasTagGinSql(mockSql, "Chef&rsquo;s Knife &amp; Board");
+    assert.ok(String(ginFrag.sql || ginFrag.text || '').includes('pae_extract_annotation_tags(ump.visual_annotations) @> ARRAY['));
+    assert.deepEqual(ginFrag.values, ['chef\u2019s knife & board']);
+    const fallbackGin = visualAnnotationHasTagGinSql(null, 'One-Pot Pasta', 'p.visual_annotations');
+    assert.deepEqual([fallbackGin.__sqlFrag, fallbackGin.values], [true, ['one-pot pasta']]);
+    assert.equal(String(visualAnnotationHasTagGinSql(null, '   ').text), 'FALSE');
+    assert.throws(() => visualAnnotationHasTagGinSql(mockSql, 'ok', 'ump.va; DROP TABLE x'), TypeError);
   });
 });
 

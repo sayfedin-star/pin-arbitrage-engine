@@ -179,7 +179,7 @@ export async function runNewbornWorkspaceIsolationAndInboxTests() {
   await getFolder(sql, 13, { workspaceId: 2 });
   await listFolderCreatorsWithDiscovery(sql, 13, { workspaceId: 2 });
 
-  // 5. Routes: GET /api/newborn/settings, retired GET /api/newborn/candidates/:pin_id -> 405, POST /api/newborn/promote rejects rookie-only payload, DELETE /api/pins/:id
+  // 5. Routes: canonical GET /api/workspaces/settings, retired GET /api/newborn/settings -> 404, retired GET /api/newborn/candidates/:pin_id -> 405, POST /api/newborn/promote rejects rookie-only payload, DELETE /api/pins/:id
   const app = makeTestApp({ sql });
   try {
     const retiredCandGet = await app.inject({
@@ -188,9 +188,15 @@ export async function runNewbornWorkspaceIsolationAndInboxTests() {
       headers: { 'x-api-key': TEST_API_KEY, 'x-workspace-id': '2' }
     });
     assert.equal(retiredCandGet.statusCode, 405, 'Retired GET /api/newborn/candidates/:pin_id must return 405');
-    const settingsRes = await app.inject({
+    const retiredNbSettingsRes = await app.inject({
       method: 'GET',
       url: '/api/newborn/settings',
+      headers: { 'x-api-key': TEST_API_KEY, 'x-workspace-id': '2' }
+    });
+    assert.equal(retiredNbSettingsRes.statusCode, 404, 'Retired GET /api/newborn/settings must return 404');
+    const settingsRes = await app.inject({
+      method: 'GET',
+      url: '/api/workspaces/settings',
       headers: { 'x-api-key': TEST_API_KEY, 'x-workspace-id': '2' }
     });
     assert.equal(settingsRes.statusCode, 200);

@@ -2,7 +2,7 @@
  * tests/helpers/t10-rolling-gains-and-phase1a-tests.mjs
  *
  * Extracted behavioral tests for Suite 10 Part 4:
- * Newborn 3-snapshot rolling gains propagation, runAccountRelatedCrawler workspace scoping,
+ * Newborn 3-snapshot rolling gains propagation
  * and immediate 0/0 & 1/1 dead-account purge in creator-fleet & Phase 1A pulse.
  */
 
@@ -19,7 +19,6 @@ import {
   runPhase1ABatchPulse
 } from '../../scripts/creator-velocity-crawler.mjs';
 import { reconcilePinMetricsAfterSnapshotDelete } from '../../src/modules/pins/snapshot-service.mjs';
-import { runAccountRelatedCrawler } from '../../scripts/account-related-crawler.mjs';
 import { createMockSql } from './mock-harness.mjs';
 
 export async function runNewbornRollingGainsPropagationTests() {
@@ -156,82 +155,6 @@ export async function runNewbornRollingGainsPropagationTests() {
   assert.ok(gains5dMatch, 'UPDATE universal_master_pins must bind gains_5d');
   const reconciledGains5d = umpReconcileCall.values[Number(gains5dMatch[1]) - 1];
   assert.equal(reconciledGains5d, 35, 'reconcilePinMetricsAfterSnapshotDelete must persist gains_5d === 35 on universal_master_pins');
-}
-
-export async function runAccountRelatedCrawlerScopingTests() {
-  const accSql = createMockSql((q) => {
-    if (q.includes('INNER JOIN competitor_seed_pins csp') && q.includes('SELECT DISTINCT cp.username')) {
-      return [{ username: 'ws2_seed_creator' }];
-    }
-    if (q.includes('SELECT id, username, display_name') && q.includes('FROM competitor_profiles')) {
-      return [{ id: 44, username: 'ws2_seed_creator', display_name: 'WS2 Seed Creator' }];
-    }
-    if (q.includes('SELECT pin_id') && q.includes('FROM competitor_seed_pins')) {
-      return [{ pin_id: '1098245059167667976' }];
-    }
-    if (q.includes('AS total_nodes')) {
-      return [{ total_nodes: 2, unique_candidates: 2, self_nodes: 1, rival_nodes: 1 }];
-    }
-    if (q.includes('AS multi_hit_hubs')) {
-      return [{ multi_hit_hubs: 1 }];
-    }
-    return [];
-  });
-
-  const mockRelatedFetch = async () => new Response(
-    JSON.stringify({ resource_response: { status: 'success', data: [] } }),
-    { status: 200, headers: { 'content-type': 'application/json' } }
-  );
-
-  await runAccountRelatedCrawler(accSql, {
-    env: { TARGET_ACCOUNT: 'all', WORKSPACE_ID: '2', MAX_PAGES: '1' },
-    argv: ['node', 'account-related-crawler.mjs'],
-    fetchImpl: mockRelatedFetch,
-    skipDelay: true
-  });
-
-  const discoveryCall = accSql.calls.find(
-    (c) => c.sql.includes('INNER JOIN competitor_seed_pins csp') && c.sql.includes('SELECT DISTINCT cp.username')
-  );
-  assert.ok(
-    discoveryCall && discoveryCall.sql.includes('csp.workspace_id =') && discoveryCall.values.includes(2),
-    '@all discovery join must scope competitor_seed_pins by csp.workspace_id = 2'
-  );
-
-  const seedLookupCall = accSql.calls.find(
-    (c) => c.sql.includes('SELECT pin_id') && c.sql.includes('FROM competitor_seed_pins')
-  );
-  assert.ok(
-    seedLookupCall && seedLookupCall.sql.includes('workspace_id =') && seedLookupCall.values.includes(2),
-    'seed lookup must scope competitor_seed_pins by workspace_id = 2'
-  );
-
-  const retentionCall = accSql.calls.find((c) => c.sql.includes('AS total_nodes'));
-  assert.ok(
-    retentionCall && retentionCall.sql.includes('csp.workspace_id =') && retentionCall.values.includes(2),
-    'retention telemetry query must scope competitor_seed_pins by csp.workspace_id = 2'
-  );
-
-  const intersectionsCall = accSql.calls.find((c) => c.sql.includes('AS multi_hit_hubs'));
-  assert.ok(
-    intersectionsCall && intersectionsCall.sql.includes('csp.workspace_id =') && intersectionsCall.values.includes(2),
-    'multi-seed intersections query must scope competitor_seed_pins by csp.workspace_id = 2'
-  );
-
-  // Auto-registration of a brand-new creator must NOT reference dropped account_type column
-  const autoRegSql = createMockSql((q) => {
-    if (q.includes('INSERT INTO competitor_profiles')) return [{ id: 99, username: 'fresh_new_creator' }];
-    return [];
-  });
-  await runAccountRelatedCrawler(autoRegSql, {
-    env: { TARGET_ACCOUNT: 'fresh_new_creator', WORKSPACE_ID: '1', MAX_PAGES: '1' },
-    argv: ['node', 'account-related-crawler.mjs'],
-    fetchImpl: mockRelatedFetch,
-    skipDelay: true
-  });
-  const insertCompCall = autoRegSql.calls.find((c) => c.sql.includes('INSERT INTO competitor_profiles'));
-  assert.ok(insertCompCall, 'auto-registration must insert into competitor_profiles');
-  assert.equal(insertCompCall.sql.includes('account_type'), false, 'INSERT into competitor_profiles must omit dropped account_type column');
 }
 
 export async function runCreatorFleetAndPhase1APurgeTests() {

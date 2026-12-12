@@ -28,7 +28,6 @@ import {
 } from '../../../src/modules/domains/enrichment-scope-sql.mjs';
 import { countDueCreatorMetricsTargets, loadDueCreatorMetricsTargets } from '../../../scripts/lib/creator-profile-metrics-queries.mjs';
 import { collectShardedGlobalDueTerms } from '../../../scripts/lib/taxonomy-harvester-queries.mjs';
-import { runWave4CleanupsTx } from '../../../scripts/lib/reconcile-v6-wave4-dml.mjs';
 
 const ROLLBACK_SENTINEL = new Error('__pg16_phase1_fanout_rollback__');
 
@@ -233,10 +232,6 @@ export async function runPg16Phase1FanoutAndAntiloopTests(sql) {
       assert.deepEqual(surv.map((r) => r.username), expectedRetained);
       throw spRollback;
     }), (e) => e === spRollback);
-
-    await runWave4CleanupsTx(tx, { dryRun: false });
-    const survWave4 = await tx`SELECT username FROM public.competitor_profiles WHERE id = ANY(${allProfIds}::int[]) ORDER BY username;`;
-    assert.deepEqual(survWave4.map((r) => r.username), expectedRetained, 'Wave 4 reaper must retain exact 4 active discovery surfaces');
 
     // trends_cache creator_profile_neg (GL) suppresses cp.id IS NULL dead/404 loop for 24h & 60m TTL
     await tx`INSERT INTO public.keyword_serp_positions (workspace_id, keyword_id, pin_id, rank_position, is_displaced) VALUES (${ws.id}, ${kw.id}, ${pins.dead404}, 3, FALSE);`;

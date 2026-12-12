@@ -196,7 +196,7 @@ export async function runFolderCrossoverAccountingParityTests() {
     pulseAnalyticsPromise: Promise.resolve({ trendsLoaded: 0, trendsResults: [] })
   });
 
-  assert.equal(matrix._crossover_schema_v, 8);
+  assert.equal(matrix._crossover_schema_v, 9);
   assert.equal(matrix.summary.active_pins_count, 20);
   assert.equal(matrix.summary.vault_pins_count, 0);
   assert.equal(matrix.summary.tracked_only_pins_count, 23);

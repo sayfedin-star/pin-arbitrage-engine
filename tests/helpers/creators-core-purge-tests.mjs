@@ -11,7 +11,6 @@ import assert from 'node:assert/strict';
 
 import {
   pruneDeadZeroOneCreators,
-  addCompetitorSeeds,
   syncCompetitorProfile,
   trackCompetitor
 } from '../../src/modules/creators/competitors-crud.mjs';
@@ -219,31 +218,6 @@ export async function runMetadataAndEntityGuardsTests() {
 }
 
 export async function runSeedsAndHelpersTests() {
-  let capturedSeedRecords = [];
-  const scopedSeedSql = createMockSql((q, vals) => {
-    if (q.includes('WITH visible_links')) return [{ owned: true, anchor_ts: '2026-12-01T00:00:00.000Z' }];
-    if (q.includes('WITH visible_pins') || q.includes('SELECT DISTINCT ump.pin_id')) {
-      const pids = vals.find((v) => Array.isArray(v)) || ['1098245059167667976', '998877665544332211'];
-      return pids.map((pin_id) => ({ pin_id }));
-    }
-    if (/FROM competitor_profiles/i.test(q)) return [{ id: 15, username: 'seed_creator', has_full_sweep: true }];
-    if (/INSERT INTO competitor_seed_pins/i.test(q)) {
-      capturedSeedRecords = JSON.parse(String(vals[0] || '[]'));
-      return capturedSeedRecords.map((r) => ({ pin_id: r.pin_id }));
-    }
-    return [];
-  });
-  const addRes = await addCompetitorSeeds(scopedSeedSql, 15, [
-    'https://www.pinterest.com/pin/1098245059167667976/',
-    '12345',
-    '998877665544332211'
-  ], { workspaceId: 2 });
-  assert.equal(addRes.added_count, 2);
-  assert.equal(capturedSeedRecords[0]?.workspace_id, 2);
-  assert.deepEqual(capturedSeedRecords.map((r) => r.pin_id), ['1098245059167667976', '998877665544332211']);
-  const seedInsertCall = scopedSeedSql.calls.find((c) => c.sql.includes('INSERT INTO competitor_seed_pins'));
-  assert.ok(seedInsertCall && seedInsertCall.sql.includes('ON CONFLICT (workspace_id, competitor_id, pin_id)'));
-
   assert.equal(deriveBrandPreviewAlias('https://www.foodstudio.com/recipes'), 'preview_foodstudio_com');
   assert.equal(deriveBrandPreviewAlias('spiceupbites.com'), 'preview_spiceupbites_com');
   assert.equal(deriveBrandPreviewAlias('invalid'), '');

@@ -53,16 +53,9 @@ import {
 } from '../src/domain/pin-title-engine.mjs';
 import { buildRichPinMetadataPayload } from '../src/domain/pin-intelligence-meta.mjs';
 import {
-  hydrateGraphCandidatesZeroCookie,
-  upsertMasterCatalogNonDestructiveTx,
-  purgeAiVisionCaptionsTx,
-  cleanRedundantSeoDescriptionsTx
-} from '../scripts/lib/reconcile-v6-hydration.mjs';
-import { runReconciliation } from '../scripts/reconcile-v6-overhaul-dml.mjs';
-import {
-  assertCookieVaultMd5Parity,
-  assertPreservedPinCounts
-} from '../scripts/lib/reconcile-v6-wave4-dml.mjs';
+  normalizePinResourceDetails,
+  upsertMasterCatalogNonDestructiveTx
+} from '../src/modules/pins/catalog-hydration.mjs';
 import { getCachedOrFetch } from '../src/http/security-and-response.mjs';
 import { TEST_API_KEY, createMockSql, makeTestApp } from './helpers/mock-harness.mjs';
 import { instantiateStudioWithShell } from './helpers/ui-shell-alpine-audit.mjs';
@@ -395,44 +388,20 @@ describe('55.5 — Pillar 5: Single-Plus Track, Campaign-Aware Tracking, Cache I
     const relCtx = await loadPinRelatedPinsContext(relSql, '900000001234', { workspaceId: 1 });
     assert.equal(relCtx.nodes[0].ocr_text, null);
 
-    // Zero-Cookie reconciliation dry-run / skip-network idempotency
-    let networkDials = 0;
-    const recSql = createMockSql((q) => {
-      if (/FROM candidate_graph_nodes/i.test(q)) return [{ id: 1, candidate_pin_id: '900000009999', title: passiveCap, ocr_text: passiveCap }];
-      if (/FROM universal_master_pins/i.test(q)) return [{ pin_id: '900000009999', description: 'A cozy weeknight garlic bread recipe with roasted herbs and melted butter.', seo_description: 'Jun 20, 2026 — A cozy weeknight garlic bread recipe with roasted herbs…' }];
-      return [];
-    });
-    const skipped = await hydrateGraphCandidatesZeroCookie(recSql, { skipNetwork: true, fetchBatchPidgets: async () => { networkDials += 1; return new Map(); } });
-    assert.equal(skipped.skipped, true);
-    const dryHyd = await hydrateGraphCandidatesZeroCookie(recSql, { dryRun: true, fetchBatchPidgets: async () => { networkDials += 1; return new Map(); } });
-    assert.equal(dryHyd.scanned, 1);
-    assert.equal(networkDials, 0, 'skipNetwork & dryRun must make 0 network calls');
-    assert.equal(await upsertMasterCatalogNonDestructiveTx(recSql, [{ pin_id: '900000009999', title: 'Valid' }], { dryRun: true }), 0);
-    const aiDry = await purgeAiVisionCaptionsTx(recSql, new Map(), { dryRun: true });
-    assert.equal(aiDry.cgn_ai_vision_purged, 0);
-    assert.equal(aiDry.candidates.cgn_ai_vision, 1);
-    const seoDry = await cleanRedundantSeoDescriptionsTx(recSql, { dryRun: true });
-    assert.equal(seoDry.ump_seo_cleaned, 0);
-    assert.equal(seoDry.candidates.ump_seo_redundant, 1);
+    // Canonical catalog-hydration dry-run & AI-vision caption / placeholder rejection
+    const normCap = normalizePinResourceDetails({ pin_id: '900000009999', title: passiveCap, save_count: 140, visual_annotations: ['Garlic Bread'] });
+    assert.equal(normCap.title, null, 'normalizePinResourceDetails must strip passive AI vision caption titles');
+    assert.equal(normCap.is_hydrated, true);
+    assert.deepEqual(normCap.annotations, ['Garlic Bread']);
 
-    // Transactional Wave 4 Zero-DDL DML reconciliation dry-run + fail-closed safety guards
-    const w4Sql = createMockSql((q) => {
-      if (/FROM workspace_settings/i.test(q)) return [{ workspace_id: 1, cookie_md5: 'abc123' }];
-      if (/SELECT COUNT\(\*\)::int AS cnt/i.test(q)) return [{ cnt: 2 }];
-      return [];
-    });
-    const w4Summary = await runReconciliation(w4Sql, { dryRun: true, skipNetwork: true });
-    assert.equal(w4Summary.cookie_vault_md5_parity.verified, true);
-    assert.equal(w4Summary.pin_preservation.verified, true);
-    assert.equal(w4Summary.wave4_dml.total_mutated, 0);
-    assert.throws(
-      () => assertCookieVaultMd5Parity({ digest: 'aaa', entries: [{ workspace_id: 1, cookie_md5: '1' }] }, { digest: 'bbb', entries: [{ workspace_id: 1, cookie_md5: '2' }] }),
-      /COOKIE_VAULT_MD5_PARITY_VIOLATION/
-    );
-    assert.throws(
-      () => assertPreservedPinCounts({ universal_master_pins: 10, keyword_serp_positions: 5, workspace_newborn_pins: 3 }, { universal_master_pins: 9, keyword_serp_positions: 5, workspace_newborn_pins: 3 }),
-      /PIN_PRESERVATION_VIOLATION/
-    );
+    const catSql = createMockSql(() => [{ cnt: 1 }]);
+    assert.equal(await upsertMasterCatalogNonDestructiveTx(catSql, [{ pin_id: '900000009999', title: 'Valid' }], { dryRun: true }), 0);
+    assert.equal(catSql.calls.length, 0, 'dryRun must execute 0 SQL writes');
+    const upsertedCnt = await upsertMasterCatalogNonDestructiveTx(catSql, [
+      { pin_id: '900000009999', title: passiveCap, save_count: 200, visual_annotations: ['Garlic Bread'] }
+    ]);
+    assert.equal(upsertedCnt, 1);
+    assert.ok(catSql.calls.some((c) => /INSERT INTO universal_master_pins/i.test(c.sql)));
   });
 });
 

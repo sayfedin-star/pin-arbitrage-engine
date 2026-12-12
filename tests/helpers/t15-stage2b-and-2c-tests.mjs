@@ -111,7 +111,7 @@ export async function runPhase4A11Stage2BParserScalarTests() {
   const app = makeTestApp({ sql, env: { GITHUB_TOKEN: 'ghp_valid_token_123456', GITHUB_REPOSITORY: 'owner/repo' } });
   try {
     const rRel = await app.inject({ method: 'POST', url: '/api/creators/related-pins/dispatch-workflow', headers: WS_HEADERS(2), payload: JSON.stringify({ competitor_id: 201, pin_ids: badObj }) });
-    assert.equal(rRel.statusCode, 400);
+    assert.equal(rRel.statusCode, 404);
     const rBd1 = await app.inject({ method: 'POST', url: '/api/creators/dispatch-crawl', headers: WS_HEADERS(2), payload: JSON.stringify({ competitor_id: 201, board: badObj }) });
     assert.equal(rBd1.statusCode, 400);
     const rBd2 = await app.inject({ method: 'POST', url: '/api/creators/dispatch-crawl', headers: WS_HEADERS(2), payload: JSON.stringify({ competitor_id: 201, target_boards: [badObj] }) });

@@ -221,7 +221,7 @@ export async function runPhase4A11StoreRawAndDecodeTests() {
       assert.equal(gBoards.json().boards[0].description, ONCE);
       assert.equal(gBoards.json().boards[0].board_vase[0].text, ONCE);
 
-      // 2. upsertCandidateGraphEdges -> DB raw (0x) -> GET intersections exact 1x
+      // 2. upsertCandidateGraphEdges -> DB raw (0x) & retired intersections -> 404
       await upsertCandidateGraphEdges(sql, [{
         seed_pin_id: '950000000001',
         candidate_pin_id: '950000000999',
@@ -235,8 +235,7 @@ export async function runPhase4A11StoreRawAndDecodeTests() {
       assert.equal(persistedEdges[0].title, DBL, 'candidate_graph_nodes must persist RAW 0x title');
       assert.equal(persistedEdges[0].creator_name, DBL, 'candidate_graph_nodes must persist RAW 0x creator_name');
       const gInter = await app.inject({ method: 'GET', url: '/api/creators/related-pins/intersections?competitor_id=10&min_overlap=1', headers: WS_HEADERS(1) });
-      assert.equal(gInter.json().intersections[0].title, ONCE);
-      assert.equal(gInter.json().intersections[0].creator_name, ONCE);
+      assert.equal(gInter.statusCode, 404);
 
       // 3. Visual Search HTML fallback seed_pin.title exact 1x (never 2x)
       const vRes = await app.inject({ method: 'GET', url: '/api/keywords/visual-search?pin_id=970000000099', headers: WS_HEADERS(1) });

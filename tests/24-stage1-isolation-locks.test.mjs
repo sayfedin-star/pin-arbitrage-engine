@@ -11,7 +11,6 @@ import assert from 'node:assert/strict';
 import { buildTargetPinSeeds } from '../scripts/cluster-intelligence.mjs';
 import { crawlSeed } from '../scripts/lib/cluster-intel-crawl.mjs';
 import { fetchDueOwnedClusterSeeds, recordCampaignRelatedPins, evaluateSeedDedupBeforeCrawl } from '../scripts/lib/cluster-intel-campaign.mjs';
-import { runAccountRelatedCrawler } from '../scripts/account-related-crawler.mjs';
 import { runStage0KeywordExpansions } from '../scripts/lib/keyword-fleet-expansion.mjs';
 import { runNewbornFleetWorker } from '../scripts/lib/newborn-fleet-worker.mjs';
 import { stampPhase1ABarrierToken, resolveSerpCookieForKeyword, runPhase1ASerpHarvestForKeyword } from '../scripts/lib/keyword-velocity-db.mjs';
@@ -98,15 +97,6 @@ describe('24. Stage 1 — P0-1.1a Standalone seed_deep & Scripts WS1 Fallback Sw
     });
     assert.equal(recRes.skippedReason, 'invalid_args');
     assert.equal((await runStage0KeywordExpansions(failClosedSql, { keywords: [{ id: 1, keyword: 'pasta' }] })).total_upserted, 0);
-
-    let accFetched = false;
-    await runAccountRelatedCrawler(createMockSql(() => []), {
-      env: { TARGET_ACCOUNT: 'orphan_creator', MAX_PAGES: '1' },
-      argv: ['node', 'account-related-crawler.mjs'],
-      fetchImpl: async () => { accFetched = true; return new Response('{}', { status: 200 }); },
-      skipDelay: true
-    });
-    assert.equal(accFetched, false, 'account-related-crawler must refuse WS1 fallback for unowned single creator');
 
     const badRunSql = createMockSql((q) => (/FROM newborn_runs/i.test(q) ? [{ id: 50, run_type: 'discovery', workspace_id: null, status: 'running' }] : []));
     await assert.rejects(() => runNewbornFleetWorker({ sql: badRunSql, parsedArgs: { mode: 'db_run', runId: 50 } }), RangeError);

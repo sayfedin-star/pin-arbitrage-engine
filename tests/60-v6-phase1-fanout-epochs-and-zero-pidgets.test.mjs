@@ -357,13 +357,13 @@ describe('60. V6 Phase 1D — Zero-Pidgets Dual-SERP, Unified Fan-Out, Cache Epo
       { wf: 'keyword-intelligence-velocity.yml', inputs: { target_keyword: 'sourdough', intake_batch_id: 'b1', max_pins: '25', max_serp_pins: '25', max_catalog_inspect: '10', enable_serp_harvest: 'true', folder_id: '5', force_refresh: 'false', force_deep_refresh: 'false', workspace_id: '1' }, bad: null },
       { wf: 'crawler-pipeline.yml', inputs: { target_account: 'chef', crawl_mode: 'sharded_boards', max_pages: '5', personal_boards_only: 'true', target_boards: '[]', folder_id: '5', workspace_id: '1' }, bad: { crawl_mode: 'legacy_full' } },
       { wf: 'newborn-hunter.yml', inputs: { mode: 'auto_cycle', query: 'fall decor', shards: '20', run_id: '9', cluster_id: '4', workspace_id: '1', force: 'false' }, bad: { mode: 'unknown_hunt' } },
-      { wf: 'related-pins-crawler.yml', inputs: { mode: 'seed_deep', seed_pin_id: '100000000000001', target_account: '', pin_ids: '[]', max_pages: '20', workspace_id: '1', folder_id: '5', force_recrawl: 'false' }, bad: { mode: 'bad_related_mode' } }
+      { wf: 'related-pins-crawler.yml', inputs: { mode: 'seed_deep', seed_pin_id: '100000000000001', max_pages: '20', workspace_id: '1', folder_id: '5', force_recrawl: 'false' }, bad: { mode: 'bad_related_mode' } }
     ];
 
     assert.equal(validCases.length, 7);
     assert.deepEqual([...VALID_WORKFLOW_CHOICES['crawler-pipeline.yml'].crawl_mode], ['sharded_boards', 'discovery', 'refresh', 'pulse_only']);
     assert.deepEqual([...VALID_WORKFLOW_CHOICES['newborn-hunter.yml'].mode], ['auto_cycle', 'discovery', 'watchlist_poll', 'snowball', 'db_run']);
-    assert.deepEqual([...VALID_WORKFLOW_CHOICES['related-pins-crawler.yml'].mode], ['seed_deep', 'account_quick', 'watchlist_pins']);
+    assert.deepEqual([...VALID_WORKFLOW_CHOICES['related-pins-crawler.yml'].mode], ['seed_deep', 'watchlist_pins']);
 
     const envGh = { GITHUB_TOKEN: 'ghp_contract_test_token', GITHUB_REPOSITORY: 'owner/repo' };
     let outboundGhCount = 0;

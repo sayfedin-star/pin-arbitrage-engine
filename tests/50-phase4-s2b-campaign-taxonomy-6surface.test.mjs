@@ -40,9 +40,12 @@ describe('50A. 12-Col Horizontal Capsule Rail, SSR Budget, Micro-Leaf Rollup & L
       folder: { id: 12, workspace_id: 1, name: 'Dinner Ops', created_at: '2026-10-01T00:00:00Z' },
       folderKeywords: [{ id: 1, keyword: 'easy dinner' }], totalKeywords: 1,
       pinRows: [{ pin_id: '900000000101', title: 'Quick Skillet', domain: 'food.example', dominant_color: '#ff0000', save_count: 500, daily_save_velocity: 20, visual_annotations: ['Quick Dinner'], rankings: [{ keyword_id: 1, keyword: 'easy dinner', rank_position: 1, is_displaced: false }] }],
-      displacedRows: [], capsuleRows: [], repinWindowRows: [], workspaceId: 1
+      displacedRows: [], repinWindowRows: [], workspaceId: 1
     });
+    assert.equal(crossover._crossover_schema_v, 9);
     assert.equal(crossover.dominant_colors, undefined);
+    assert.deepEqual([crossover.tag_bridges, crossover.guided_pivots, crossover.topic_cluster_blueprint, crossover.pulse_analytics], [undefined, undefined, undefined, undefined]);
+    assert.deepEqual(['canonical_tags' in crossover.all_pins[0], 'bridge_tags' in crossover.all_pins[0], 'raw_title' in crossover.all_pins[0]], [false, false, false]);
 
     const overviewHtml = getCampaignFoldersPageHtml('12', 'crossover');
     const taxonomyHtml = getCampaignFoldersPageHtml('12', 'taxonomy');

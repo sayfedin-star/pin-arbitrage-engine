@@ -6,7 +6,6 @@
  * 2. All 6 Surfaces format integrity + badge declutter (Dossier, Campaign, Keyword Studio, PinRow, Newborn, Watchlist Related)
  * 3. Pin Dossier bottom-up anti-chain dominant trees (Pin 1104648614905636505), `Standalone` badge & honest `null` volume
  * 4. Cloudflare RUM CSP, `/originals/` image fallback ladder & Promoted Ads lazy `236x` thumbnails
- * 5. Idempotent Zero-DDL PG16 hygiene script `runPinFormatAndTaxonomyDataHygiene` (dry-run + write)
  */
 
 import { describe, it } from 'node:test';
@@ -33,7 +32,6 @@ import { getFoldersCrossoverTableHtml } from '../src/ui/folders/folders-crossove
 import { getKeywordsPageHtml } from '../src/ui/keywords/index.mjs';
 import { renderSerpStudioPromotedTab } from '../src/ui/keywords/serp-studio-promoted-tab.mjs';
 import { getPinDetailPageHtml } from '../src/ui/pin-details/index.mjs';
-import { runPinFormatAndTaxonomyDataHygiene } from '../scripts/hygiene-pin-formats-and-taxonomy.mjs';
 import { TEST_API_KEY, createMockSql, makeTestApp, withMockedGlobalFetch } from './helpers/mock-harness.mjs';
 import { instantiateStudioWithShell } from './helpers/ui-shell-alpine-audit.mjs';
 
@@ -413,57 +411,11 @@ describe('53.3 — Pin Dossier Anti-Chain Dominance, Standalone Badge & Honest N
   });
 });
 
-describe('53.4 — Cloudflare RUM CSP & Idempotent Zero-DDL PG16 Hygiene Script', () => {
+describe('53.4 — Cloudflare RUM CSP', () => {
   it('permits Cloudflare RUM origins in CSP while preserving strict self-first directives', () => {
     const csp = String(HTML_HEADERS['Content-Security-Policy'] || '');
     assert.match(csp, /script-src 'self' 'unsafe-inline' 'unsafe-eval' https:\/\/static\.cloudflareinsights\.com;/);
     assert.match(csp, /connect-src 'self' https:\/\/cloudflareinsights\.com https:\/\/static\.cloudflareinsights\.com;/);
     assert.equal(csp.includes('cdn.tailwindcss.com'), false);
-  });
-
-  it('executes dry-run and idempotent transactional write repairs in runPinFormatAndTaxonomyDataHygiene', async () => {
-    const drySql = createMockSql((q) => {
-      if (/FROM universal_master_pins/i.test(q)) return [{ cnt: 14 }];
-      if (/FROM trends_cache/i.test(q)) return [{ cnt: 27 }];
-      return [];
-    });
-    const dryRes = await runPinFormatAndTaxonomyDataHygiene(drySql, { dryRun: true });
-    assert.deepEqual(dryRes, {
-      dryRun: true,
-      repairedIdeaPinRows: 0,
-      candidateIdeaPinRows: 14,
-      normalizedZeroVolumeRows: 0,
-      candidateZeroVolumeRows: 27
-    });
-    assert.equal(drySql.calls.some((c) => /\bUPDATE\b/i.test(c.sql)), false, 'dryRun must execute zero UPDATEs');
-
-    let pass = 0;
-    const writeSql = createMockSql((q) => {
-      if (/UPDATE universal_master_pins/i.test(q)) return [{ cnt: pass === 1 ? 14 : 0 }];
-      if (/UPDATE trends_cache/i.test(q)) return [{ cnt: pass === 1 ? 27 : 0 }];
-      return [];
-    });
-    pass = 1;
-    const run1 = await runPinFormatAndTaxonomyDataHygiene(writeSql, { dryRun: false });
-    assert.equal(run1.dryRun, false);
-    assert.equal(run1.repairedIdeaPinRows, 14);
-    assert.equal(run1.normalizedZeroVolumeRows, 27);
-
-    const umpSql = writeSql.calls.find((c) => /UPDATE universal_master_pins/i.test(c.sql))?.sql || '';
-    const umpVals = writeSql.calls.find((c) => /UPDATE universal_master_pins/i.test(c.sql))?.values || [];
-    assert.ok(umpSql.includes("jsonb_set(") && umpSql.includes("to_jsonb(") && umpSql.includes("'VIDEO PIN'::text"));
-    assert.ok(umpSql.includes("is_linkless = FALSE") && umpSql.includes("clean_domain") && umpSql.includes("destination_url"));
-    assert.ok(umpSql.includes("is_go_linkless"), 'P1-1: must honor metadata.is_go_linkless authentic Idea Pins');
-    assert.ok(umpSql.includes("!~*") && umpVals.some((v) => String(v).includes('pinterest') && String(v).includes('pin\\.it')), 'P1-1: must exclude Pinterest-internal destination_url/clean_domain hosts');
-
-    const tcSql = writeSql.calls.find((c) => /UPDATE trends_cache/i.test(c.sql))?.sql || '';
-    assert.ok(tcSql.includes("cache_kind = 'interest_taxonomy'") && tcSql.includes("jsonb_build_object('search_volume', NULL") && tcSql.includes("has_explicit_volume"));
-    assert.equal(tcSql.includes("to_jsonb(NULL"), false, 'Must never pass SQL NULL to STRICT jsonb_set');
-    assert.ok(tcSql.includes("internal_search_count"), 'P1-2: must also null legacy internal_search_count = 0 when has_explicit_volume is false');
-
-    pass = 2;
-    const run2 = await runPinFormatAndTaxonomyDataHygiene(writeSql, { dryRun: false });
-    assert.equal(run2.repairedIdeaPinRows, 0);
-    assert.equal(run2.normalizedZeroVolumeRows, 0);
   });
 });
