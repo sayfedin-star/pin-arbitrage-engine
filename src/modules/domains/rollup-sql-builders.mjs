@@ -247,10 +247,10 @@ export function buildDomainAggregationCtes({
       `;
 
   return sqlFrag`
-    WITH raw_occurrences AS (
+    WITH raw_occurrences AS MATERIALIZED (
       ${rawOccurrencesSql}
     ),
-    deduped_pins AS (
+    deduped_pins AS MATERIALIZED (
       SELECT
         clean_domain,
         pin_id,

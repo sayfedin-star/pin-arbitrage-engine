@@ -13,141 +13,39 @@
  * - Aligned paused/disabled watchlist guards (`S9-4`)
  */
 
-import { jsonbParam } from '../../db/client.mjs';
 import { TRACKED_CREATOR_PIN_WATCHLIST_GUARD_SQL } from '../../lib/sql-guards.mjs';
 import { LIVE_MASTER_PIN_PREDICATE_SQL } from '../../lib/live-pin-sql.mjs';
 import {
-  canonicalExternalDomainSqlExpr,
-  eligibleExternalDomainWhereSql
-} from './domain-constants.mjs';
-import { buildNotDismissedInFolderSql } from '../newborn/provenance-sql-helpers.mjs';
+  sqlFrag,
+  execComposedSql,
+  fragSqlAdapter,
+  buildNotDismissedInFolderFrag,
+  normalizeDomainType,
+  buildWorkspaceDeltaMetricExprSql,
+  buildFastCanonicalDomainSqlExpr,
+  buildEligibleRollupDomainSqlExpr,
+  buildUrlNoSchemeSqlExpr,
+  buildPureUrlSlugFromNoSchemeSqlExpr
+} from './rollup-domain-norm-sql.mjs';
 import {
   buildWorkspacePinAdmissionAnchorsCteSql,
   buildWorkspaceDailyVelocityLateralSql
 } from '../workspaces/workspace-velocity-sql.mjs';
 
-const SQL_FRAG_SYMBOL = Symbol('pae.sqlFrag');
-const SQL_JSONB_WRAPPER_SYMBOL = Symbol('pae.sqlJsonbParam');
-const LIVE_UMP_FRAG = sqlFrag([LIVE_MASTER_PIN_PREDICATE_SQL('ump')]);
-const UMP_CANON_DOM_FRAG = sqlFrag([canonicalExternalDomainSqlExpr('ump.clean_domain')]);
-const ELIGIBLE_DOM_NORM_FRAG = sqlFrag([eligibleExternalDomainWhereSql('dom_norm.domain')]);
+export {
+  sqlFrag,
+  execComposedSql,
+  buildNotDismissedInFolderFrag,
+  normalizeDomainType,
+  buildWorkspaceDeltaMetricExprSql
+};
+
+const LIVE_UMP_FRAG = sqlFrag([LIVE_MASTER_PIN_PREDICATE_SQL('ump', { hasVelocityColumn: true })]);
+const FAST_RAW_DOM_FRAG = sqlFrag([buildFastCanonicalDomainSqlExpr('d.raw_clean_domain')]);
+const ELIGIBLE_ED_DOM_FRAG = sqlFrag([buildEligibleRollupDomainSqlExpr('ed.domain')]);
+const URL_NO_SCHEME_FRAG = sqlFrag([buildUrlNoSchemeSqlExpr('ump.destination_url')]);
+const PURE_URL_SLUG_FRAG = sqlFrag([buildPureUrlSlugFromNoSchemeSqlExpr('su.url_no_scheme')]);
 const WCTP_WATCHLIST_GUARD_FRAG = sqlFrag([TRACKED_CREATOR_PIN_WATCHLIST_GUARD_SQL({ wctpAlias: 'wctp', cpAlias: 'cp' })]);
-
-/**
- * Pure parameterized SQL fragment container tagged with `SQL_FRAG_SYMBOL` that flattens cleanly into
- * a single `TemplateStringsArray` + bound `values` call on both `postgres.js` and unit-test SQL mocks.
- */
-export function sqlFrag(strings, ...values) {
-  return Object.freeze({
-    [SQL_FRAG_SYMBOL]: true,
-    strings: Object.freeze(Array.from(strings)),
-    values: Object.freeze(values)
-  });
-}
-
-export function execComposedSql(sql, strings, ...values) {
-  const outStrings = [''];
-  const outValues = [];
-  const appendPart = (strs, vals) => {
-    outStrings[outStrings.length - 1] += strs[0];
-    for (let i = 0; i < vals.length; i++) {
-      const v = vals[i];
-      if (v && typeof v === 'object' && v[SQL_FRAG_SYMBOL] === true) {
-        appendPart(v.strings, v.values);
-        outStrings[outStrings.length - 1] += strs[i + 1];
-      } else if (v && typeof v === 'object' && v[SQL_JSONB_WRAPPER_SYMBOL] === true) {
-        outValues.push(jsonbParam(sql, v.value));
-        outStrings.push(strs[i + 1]);
-      } else {
-        outValues.push(v);
-        outStrings.push(strs[i + 1]);
-      }
-    }
-  };
-  appendPart(strings, values);
-  const tpl = Object.freeze(Object.assign(outStrings, { raw: [...outStrings] }));
-  return sql(tpl, ...outValues);
-}
-
-const fragSqlAdapter = Object.assign(
-  (strings, ...values) => sqlFrag(strings, ...values),
-  {
-    unsafe: (text) => sqlFrag([String(text)]),
-    json: (value) => Object.freeze({ [SQL_JSONB_WRAPPER_SYMBOL]: true, value })
-  }
-);
-
-/**
- * Emits a `sqlFrag`-tagged folder-dismissed newborn exclusion predicate wrapping
- * `buildNotDismissedInFolderSql` with live `jsonbParam(sql, ...)` binding on execution.
- */
-export function buildNotDismissedInFolderFrag(fid, wnpAlias = 'wnp') {
-  return buildNotDismissedInFolderSql(fragSqlAdapter, fid, wnpAlias);
-}
-
-/**
- * Normalizes domain type filter (`'all' | 'external' | 'linkless'`).
- */
-export function normalizeDomainType(rawValue) {
-  const clean = String(rawValue || 'all').trim().toLowerCase();
-  if (clean === 'external' || clean === 'linkless') return clean;
-  return 'all';
-}
-
-/**
- * Builds a workspace-anchored rolling delta/gain SQL expression (`gains_5d..15d`):
- * - Emits `NULL::bigint` on Day 1 or when elapsed days `< minDays` (never fabricating `0::bigint`)
- * - Suppresses `>= 10,000,001` (`10M+`) ceiling spikes on BOTH latest & baseline endpoints (`0::bigint`)
- * - When `isSharedEarlier` holds (including fail-closed `ump.first_discovered_at IS NULL`), recomputes
- *   post-anchor window gains strictly from `pins_daily_metrics` (`recorded_date >= anchor_date`)
- *   with `>= 10,000,001` ceiling & hydration-jump suppression.
- */
-export function buildWorkspaceDeltaMetricExprSql(anchorExpr, rawColFrag, minDays = 1) {
-  const safeMinDays = Math.max(1, Math.round(Number(minDays) || 1));
-  return sqlFrag`
-    CASE
-      WHEN ${anchorExpr} IS NOT NULL
-        AND ((NOW() AT TIME ZONE 'UTC')::date - ((${anchorExpr}) AT TIME ZONE 'UTC')::date) < ${safeMinDays}::int THEN NULL::bigint
-      WHEN COALESCE(ump.save_count, 0) >= 10000001
-        OR (ump.save_count IS NOT NULL AND ${rawColFrag} IS NOT NULL AND (ump.save_count - COALESCE(${rawColFrag}, 0)) >= 10000001)
-        THEN 0::bigint
-      WHEN ${anchorExpr} IS NOT NULL
-        AND (
-          ump.first_discovered_at IS NULL
-          OR ((${anchorExpr}) AT TIME ZONE 'UTC')::date > (ump.first_discovered_at AT TIME ZONE 'UTC')::date
-        ) THEN (
-          SELECT CASE
-            WHEN lat.cur_date IS NULL OR base.base_date IS NULL THEN NULL::bigint
-            WHEN lat.cur_saves >= 10000001 OR base.base_saves >= 10000001 THEN 0::bigint
-            WHEN (base.base_saves = 0 AND COALESCE(base.base_is_hydrated, FALSE) = FALSE)
-              OR (base.base_saves = 0 AND lat.cur_saves >= 100)
-              THEN 0::bigint
-            ELSE GREATEST(0::bigint, (lat.cur_saves - base.base_saves)::bigint)
-          END
-          FROM (
-            SELECT pdm_c.recorded_date AS cur_date, pdm_c.save_count AS cur_saves
-            FROM pins_daily_metrics pdm_c
-            WHERE pdm_c.pin_id = ump.pin_id
-              AND pdm_c.recorded_date >= ((${anchorExpr}) AT TIME ZONE 'UTC')::date
-              AND pdm_c.save_count IS NOT NULL
-            ORDER BY pdm_c.recorded_date DESC
-            LIMIT 1
-          ) lat
-          LEFT JOIN LATERAL (
-            SELECT pdm_b.recorded_date AS base_date, pdm_b.save_count AS base_saves, pdm_b.is_hydrated AS base_is_hydrated
-            FROM pins_daily_metrics pdm_b
-            WHERE pdm_b.pin_id = ump.pin_id
-              AND pdm_b.recorded_date >= ((${anchorExpr}) AT TIME ZONE 'UTC')::date
-              AND pdm_b.recorded_date <= (lat.cur_date - ${safeMinDays}::int)
-              AND pdm_b.save_count IS NOT NULL
-            ORDER BY pdm_b.recorded_date DESC
-            LIMIT 1
-          ) base ON TRUE
-        )
-      ELSE ${rawColFrag}::bigint
-    END
-  `;
-}
 
 /**
  * Emits a `sqlFrag`-tagged 6-surface workspace velocity admission anchors CTE
@@ -176,13 +74,15 @@ export function buildDomainWorkspaceVelocityLateralFrag({
   pinIdExpr = 'ump.pin_id',
   umpAlias = 'ump',
   anchorDateCol = 'scoped.anchor_date',
-  lateralAlias = 'ws_vel'
+  lateralAlias = 'ws_vel',
+  knownLive = false
 } = {}) {
   const rawFrag = buildWorkspaceDailyVelocityLateralSql(null, {
     pinIdExpr,
     umpAlias,
     anchorDateCol,
-    lateralAlias
+    lateralAlias,
+    knownLive
   });
   return sqlFrag([rawFrag.strings[0]]);
 }
@@ -190,69 +90,80 @@ export function buildDomainWorkspaceVelocityLateralFrag({
 function buildProjectedPinSelectSql(scopedSubquery, { wid = null, keywordIdExpr, whereTailSql }) {
   const useAnchoredSsot = wid !== null && Number.isInteger(Number(wid)) && Number(wid) > 0;
   const velocityLateral = buildDomainWorkspaceVelocityLateralFrag({
-    pinIdExpr: 'ump.pin_id',
-    umpAlias: 'ump',
-    anchorDateCol: useAnchoredSsot ? 'resolved_anchor.anchor_date' : 'scoped.anchor_date',
-    lateralAlias: 'ws_vel'
+    pinIdExpr: 'su.pin_id',
+    umpAlias: 'su',
+    anchorDateCol: useAnchoredSsot ? 'resolved_anchor.anchor_date' : 'su.anchor_date',
+    lateralAlias: 'ws_vel',
+    knownLive: true
   });
+  const scopedUmpCteFrag = sqlFrag`
+    scoped_pins AS MATERIALIZED (${scopedSubquery}),
+    scoped_ump AS MATERIALIZED (
+      SELECT scoped.pin_id, ${keywordIdExpr} AS keyword_id, scoped.active_rank, scoped.is_displaced,
+             scoped.is_serp_ranked, scoped.is_tracked, scoped.ws_anchor_ts, scoped.anchor_date,
+             ump.clean_domain AS raw_clean_domain, ump.is_linkless, ump.is_hydrated,
+             ump.save_count, ump.repin_count, ump.delta_saves_24h, ump.delta_repins_24h,
+             ump.daily_save_velocity, ump.daily_repin_velocity, ump.created_at_pinterest,
+             ump.first_discovered_at, ump.last_scraped_at, ump.creator_username, ump.image_signature,
+             ${URL_NO_SCHEME_FRAG} AS url_no_scheme
+      FROM scoped_pins scoped
+      JOIN universal_master_pins ump ON ump.pin_id = scoped.pin_id
+      WHERE COALESCE(ump.is_repin, FALSE) = FALSE AND ${LIVE_UMP_FRAG} ${whereTailSql}
+    ),
+    distinct_domains AS MATERIALIZED (
+      SELECT d.raw_clean_domain, ed.domain
+      FROM (SELECT DISTINCT su.raw_clean_domain FROM scoped_ump su WHERE su.raw_clean_domain IS NOT NULL AND su.raw_clean_domain <> '') d
+      CROSS JOIN LATERAL (SELECT (${FAST_RAW_DOM_FRAG}) AS domain OFFSET 0) ed
+      WHERE ${ELIGIBLE_ED_DOM_FRAG}
+    )`;
+
   const selectColumnsFrag = sqlFrag`
     SELECT
       CASE
-        WHEN ump.clean_domain IS NOT NULL AND ump.clean_domain <> '' AND ${ELIGIBLE_DOM_NORM_FRAG} THEN dom_norm.domain
-        WHEN ump.clean_domain IS NULL AND COALESCE(ump.is_linkless, FALSE) = TRUE AND COALESCE(ump.is_hydrated, FALSE) = TRUE THEN 'uploaded by user'
+        WHEN dd.domain IS NOT NULL THEN dd.domain
+        WHEN su.raw_clean_domain IS NULL AND COALESCE(su.is_linkless, FALSE) = TRUE AND COALESCE(su.is_hydrated, FALSE) = TRUE THEN 'uploaded by user'
         ELSE NULL
       END AS clean_domain,
-      scoped.pin_id,
-      ${keywordIdExpr} AS keyword_id,
-      scoped.active_rank,
-      scoped.is_displaced,
-      ump.save_count::bigint AS saves,
-      ump.repin_count::bigint AS repins,
-      COALESCE(ump.is_hydrated, FALSE) AS is_hydrated,
+      su.pin_id,
+      su.keyword_id,
+      su.active_rank,
+      su.is_displaced,
+      su.save_count::bigint AS saves,
+      su.repin_count::bigint AS repins,
+      COALESCE(su.is_hydrated, FALSE) AS is_hydrated,
       CASE WHEN ws_vel.daily_save_velocity IS NOT NULL THEN ws_vel.daily_save_velocity::numeric ELSE NULL::numeric END AS velocity,
-      LOWER(TRIM(REPLACE(COALESCE(ump.creator_username, ''), '@', ''))) AS username,
-      COALESCE(NULLIF(REGEXP_REPLACE(LOWER(REGEXP_REPLACE(REGEXP_REPLACE(TRIM(COALESCE(ump.destination_url, '')), '^(https?://)?(www\\.)?[^/]+', ''), '[?#].*$', '')), '/+$', ''), ''), '/') AS url_slug,
-      scoped.is_serp_ranked,
-      scoped.is_tracked,
-      COALESCE(NULLIF(TRIM(ump.image_signature), ''), scoped.pin_id) AS creative_signature`;
+      LOWER(TRIM(REPLACE(COALESCE(su.creator_username, ''), '@', ''))) AS username,
+      ${PURE_URL_SLUG_FRAG} AS url_slug,
+      su.is_serp_ranked,
+      su.is_tracked,
+      COALESCE(NULLIF(TRIM(su.image_signature), ''), su.pin_id) AS creative_signature`;
 
   if (useAnchoredSsot) {
     const anchorsCte = buildDomainWorkspaceVelocityAnchorsFrag({
       wid: Number(wid),
-      pinIdsCteName: 'scoped_pins',
+      pinIdsCteName: 'scoped_ump',
       pinIdColumn: 'pin_id',
       anchorCteName: 'ws_dom_anchors'
     });
     return sqlFrag`
-      WITH scoped_pins AS MATERIALIZED (
-        ${scopedSubquery}
-      ),
+      WITH ${scopedUmpCteFrag},
       ${anchorsCte}
       ${selectColumnsFrag}
-      FROM scoped_pins scoped
-      JOIN universal_master_pins ump ON ump.pin_id = scoped.pin_id
-      CROSS JOIN LATERAL (SELECT ${UMP_CANON_DOM_FRAG} AS domain) dom_norm
-      LEFT JOIN ws_dom_anchors pa ON pa.pin_id = scoped.pin_id
+      FROM scoped_ump su
+      LEFT JOIN distinct_domains dd ON dd.raw_clean_domain = su.raw_clean_domain
+      LEFT JOIN ws_dom_anchors pa ON pa.pin_id = su.pin_id
       CROSS JOIN LATERAL (
-        SELECT COALESCE(pa.anchor_date, scoped.anchor_date, (scoped.ws_anchor_ts AT TIME ZONE 'UTC')::date) AS anchor_date
+        SELECT COALESCE(pa.anchor_date, su.anchor_date, (su.ws_anchor_ts AT TIME ZONE 'UTC')::date) AS anchor_date
       ) resolved_anchor
       ${velocityLateral}
-      WHERE COALESCE(ump.is_repin, FALSE) = FALSE
-        AND ${LIVE_UMP_FRAG}
-        ${whereTailSql}
     `;
   }
   return sqlFrag`
+    WITH ${scopedUmpCteFrag}
     ${selectColumnsFrag}
-    FROM (
-      ${scopedSubquery}
-    ) scoped
-    JOIN universal_master_pins ump ON ump.pin_id = scoped.pin_id
-    CROSS JOIN LATERAL (SELECT ${UMP_CANON_DOM_FRAG} AS domain) dom_norm
+    FROM scoped_ump su
+    LEFT JOIN distinct_domains dd ON dd.raw_clean_domain = su.raw_clean_domain
     ${velocityLateral}
-    WHERE COALESCE(ump.is_repin, FALSE) = FALSE
-      AND ${LIVE_UMP_FRAG}
-      ${whereTailSql}
   `;
 }
 
@@ -400,16 +311,12 @@ export function buildWorkspaceScopedRawOccurrencesSql({ wid, fId = null, kId = n
         ksp.first_seen_at AS entry_ts
       FROM keyword_serp_positions ksp
       WHERE ksp.workspace_id = ${wid}
-        AND (
-          EXISTS (
-            SELECT 1 FROM workspace_keywords wk
-            WHERE wk.workspace_id = ${wid} AND wk.keyword_id = ksp.keyword_id
-          )
-          OR EXISTS (
-            SELECT 1 FROM keyword_folder_items kfi
-            JOIN keyword_folders kf ON kf.id = kfi.folder_id
-            WHERE kfi.keyword_id = ksp.keyword_id AND kf.workspace_id = ${wid}
-          )
+        AND ksp.keyword_id IN (
+          SELECT keyword_id FROM workspace_keywords WHERE workspace_id = ${wid}
+          UNION
+          SELECT kfi.keyword_id FROM keyword_folder_items kfi
+          JOIN keyword_folders kf ON kf.id = kfi.folder_id
+          WHERE kf.workspace_id = ${wid}
         )
         AND NOT EXISTS (
           SELECT 1 FROM keyword_ignored_pins kip

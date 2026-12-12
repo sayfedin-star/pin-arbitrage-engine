@@ -80,7 +80,7 @@ export async function listNewbornCandidates(sql, filters = {}) {
     const notDismissedInFolderSql = folderId !== null
       ? buildNotDismissedInFolderSql(sql, folderId, 'wnp')
       : sql`TRUE`;
-    const liveUmpSql = liveMasterPinPredicateSql(sql, 'ump');
+    const liveUmpSql = liveMasterPinPredicateSql(sql, 'ump', { hasVelocityColumn: true });
     const whereCond = sql`
       wnp.workspace_id = ${wid}
       AND ${liveUmpSql}
@@ -123,6 +123,9 @@ export async function listNewbornCandidates(sql, filters = {}) {
       : sql``;
     const orderBy = buildCandidateOrderBySql(sql, sort, runId !== null);
     const isVelocitySort = sort === 'save_velocity' || sort === 'save_per_day' || sort === 'repin_velocity' || sort === 'repin_per_day';
+    const velOrderBy = (sort === 'repin_velocity' || sort === 'repin_per_day')
+      ? sql`ORDER BY ws_vel.daily_repin_velocity DESC NULLS LAST, ws_vel.daily_save_velocity DESC NULLS LAST, cs.golden_score DESC, cs.pin_id ASC`
+      : sql`ORDER BY ws_vel.daily_save_velocity DESC NULLS LAST, cs.golden_score DESC, cs.pin_id ASC`;
     const candidateSelectColsSql = sql`
       wnp.*,
       ump.title, ump.description, ump.alt_text, ump.image_url, ump.dominant_color,
@@ -145,7 +148,18 @@ export async function listNewbornCandidates(sql, filters = {}) {
     const listQueryPromise = isVelocitySort
       ? sql`
           WITH candidate_scope AS MATERIALIZED (
-            SELECT wnp.pin_id
+            SELECT
+              wnp.pin_id,
+              wnp.golden_score,
+              ump.save_count,
+              ump.repin_count,
+              ump.delta_saves_24h,
+              ump.delta_repins_24h,
+              ump.daily_save_velocity,
+              ump.daily_repin_velocity,
+              ump.created_at_pinterest,
+              ump.first_discovered_at,
+              ump.last_scraped_at
             FROM workspace_newborn_pins wnp
             JOIN universal_master_pins ump ON ump.pin_id = wnp.pin_id
             ${runJoin}
@@ -157,27 +171,40 @@ export async function listNewbornCandidates(sql, filters = {}) {
             pinIdColumn: 'pin_id',
             anchorCteName: 'ws_nb_anchors',
             includeCrawledGraphSeeds: true
-          })}
+          })},
+          paged_nb AS MATERIALIZED (
+            SELECT
+              cs.pin_id,
+              ws_vel.daily_save_velocity,
+              ws_vel.daily_repin_velocity,
+              ws_vel.delta_saves_24h,
+              ws_vel.delta_repins_24h,
+              ROW_NUMBER() OVER (${velOrderBy})::int AS _sort_ord
+            FROM candidate_scope cs
+            LEFT JOIN ws_nb_anchors pa ON pa.pin_id = cs.pin_id
+            ${buildWorkspaceDailyVelocityLateralSql(sql, {
+              pinIdExpr: 'cs.pin_id',
+              umpAlias: 'cs',
+              anchorDateCol: 'pa.anchor_date',
+              lateralAlias: 'ws_vel',
+              knownLive: true
+            })}
+            ${velOrderBy}
+            LIMIT ${limit} OFFSET ${offset}
+          )
           SELECT
             ${candidateSelectColsSql},
-            ws_vel.daily_save_velocity,
-            ws_vel.daily_repin_velocity,
-            ws_vel.delta_saves_24h,
-            ws_vel.delta_repins_24h
+            pn.daily_save_velocity,
+            pn.daily_repin_velocity,
+            pn.delta_saves_24h,
+            pn.delta_repins_24h,
+            pn._sort_ord
             ${runCols}
-          FROM candidate_scope cs
-          JOIN workspace_newborn_pins wnp ON wnp.workspace_id = ${wid} AND wnp.pin_id = cs.pin_id
-          JOIN universal_master_pins ump ON ump.pin_id = cs.pin_id
+          FROM paged_nb pn
+          JOIN workspace_newborn_pins wnp ON wnp.workspace_id = ${wid} AND wnp.pin_id = pn.pin_id
+          JOIN universal_master_pins ump ON ump.pin_id = pn.pin_id
           ${runJoin}
-          LEFT JOIN ws_nb_anchors pa ON pa.pin_id = cs.pin_id
-          ${buildWorkspaceDailyVelocityLateralSql(sql, {
-            pinIdExpr: 'cs.pin_id',
-            umpAlias: 'ump',
-            anchorDateCol: 'pa.anchor_date',
-            lateralAlias: 'ws_vel'
-          })}
-          ${orderBy}
-          LIMIT ${limit} OFFSET ${offset};
+          ORDER BY pn._sort_ord ASC;
         `
       : sql`
           WITH paged_candidates AS (
@@ -215,7 +242,8 @@ export async function listNewbornCandidates(sql, filters = {}) {
             pinIdExpr: 'pc.pin_id',
             umpAlias: 'ump_v',
             anchorDateCol: 'pa.anchor_date',
-            lateralAlias: 'ws_vel'
+            lateralAlias: 'ws_vel',
+            knownLive: true
           })}
           ORDER BY pc._sort_ord ASC;
         `;

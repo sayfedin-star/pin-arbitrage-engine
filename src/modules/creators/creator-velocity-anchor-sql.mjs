@@ -81,7 +81,7 @@ export function buildCreatorPinVelocityGateCtesSql(sql, { wid = null, pinIdsCteN
   const safeCte = assertSafeTableAlias(pinIdsCteName);
   const cteRef = makeRawFrag(sql, safeCte);
   const safeWid = parsePositiveWorkspaceId(wid);
-  const liveUmpVaFrag = makeRawFrag(sql, LIVE_MASTER_PIN_PREDICATE_SQL('ump_va'));
+  const liveUmpVaFrag = makeRawFrag(sql, LIVE_MASTER_PIN_PREDICATE_SQL('ump_va', { hasVelocityColumn: true }));
 
   if (safeWid === null) {
     return sql`

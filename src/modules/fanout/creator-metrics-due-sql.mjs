@@ -51,18 +51,15 @@ export function buildValidCreatorHandleWhereSql(sql) {
 export function buildCreatorProfileDueWhereSql(sql, { forceRefresh = false } = {}) {
   if (forceRefresh) return sql`TRUE`;
   return sql`(
-    NOT EXISTS (
-      SELECT 1 FROM trends_cache tc_neg
-      WHERE tc_neg.cache_kind = ${CREATOR_PROFILE_NEG_CACHE_KIND}
-        AND tc_neg.country = ${CREATOR_PROFILE_NEG_COUNTRY}
-        AND tc_neg.filter_key = vh.username
-        AND tc_neg.expires_at > NOW()
-    )
-    AND (
-      cp.id IS NULL
-      OR (
+    CASE
+      WHEN (
+        cp.id IS NULL
+        OR cp.last_synced_at IS NULL
+        OR cp.last_synced_at <= NOW() - make_interval(hours => ${CREATOR_METRICS_DUE_HOURS})
+      ) THEN (
         (
-          cp.metadata IS NULL
+          cp.id IS NULL
+          OR cp.metadata IS NULL
           OR jsonb_typeof(cp.metadata) <> 'object'
           OR NOT (cp.metadata ? 'profile_metrics_attempted_at')
           OR (
@@ -73,12 +70,16 @@ export function buildCreatorProfileDueWhereSql(sql, { forceRefresh = false } = {
             END
           )
         )
-        AND (
-          cp.last_synced_at IS NULL
-          OR cp.last_synced_at <= NOW() - make_interval(hours => ${CREATOR_METRICS_DUE_HOURS})
+        AND NOT EXISTS (
+          SELECT 1 FROM trends_cache tc_neg
+          WHERE tc_neg.cache_kind = ${CREATOR_PROFILE_NEG_CACHE_KIND}
+            AND tc_neg.country = ${CREATOR_PROFILE_NEG_COUNTRY}
+            AND tc_neg.filter_key = vh.username
+            AND tc_neg.expires_at > NOW()
         )
       )
-    )
+      ELSE FALSE
+    END
   )`;
 }
 

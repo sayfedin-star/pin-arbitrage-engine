@@ -82,14 +82,13 @@ export function buildWorkspacePinAdmissionAnchorsCteSql(
         FROM public.workspace_watchlist ww_cva
         JOIN competitor_profiles cp_va
           ON LOWER(cp_va.username) = LOWER(ww_cva.entity_key)
-        JOIN (SELECT DISTINCT ${pinColRef} AS pin_id FROM ${pinCteRef}) tp_cva ON TRUE
+        JOIN _tp tp_cva ON TRUE
         JOIN LATERAL (
-          SELECT cbp_i.pin_id, cbp_i.discovered_at
-          FROM competitor_board_pins cbp_i
-          WHERE cbp_i.competitor_id = cp_va.id
-            AND cbp_i.pin_id = tp_cva.pin_id
-          ORDER BY cbp_i.discovered_at ASC
-          LIMIT 1
+          SELECT cbp_va.pin_id, cbp_va.discovered_at
+          FROM competitor_board_pins cbp_va
+          WHERE cbp_va.competitor_id = cp_va.id
+            AND cbp_va.pin_id = tp_cva.pin_id
+          OFFSET 0
         ) cbp_va ON TRUE
         WHERE ww_cva.workspace_id = ${safeWid}
           AND ww_cva.entity_type = 'creator'
@@ -108,14 +107,13 @@ export function buildWorkspacePinAdmissionAnchorsCteSql(
         JOIN keyword_folders kf_fci
           ON kf_fci.id = fci_va.folder_id
          AND kf_fci.workspace_id = ${safeWid}
-        JOIN (SELECT DISTINCT ${pinColRef} AS pin_id FROM ${pinCteRef}) tp_fci ON TRUE
+        JOIN _tp tp_fci ON TRUE
         JOIN LATERAL (
-          SELECT cbp_j.pin_id, cbp_j.discovered_at
-          FROM competitor_board_pins cbp_j
-          WHERE cbp_j.competitor_id = fci_va.competitor_id
-            AND cbp_j.pin_id = tp_fci.pin_id
-          ORDER BY cbp_j.discovered_at ASC
-          LIMIT 1
+          SELECT cbp_fci.pin_id, cbp_fci.discovered_at
+          FROM competitor_board_pins cbp_fci
+          WHERE cbp_fci.competitor_id = fci_va.competitor_id
+            AND cbp_fci.pin_id = tp_fci.pin_id
+          OFFSET 0
         ) cbp_fci ON TRUE
         WHERE fci_va.workspace_id = ${safeWid}
           AND fci_va.is_active = TRUE
@@ -132,7 +130,7 @@ export function buildWorkspacePinAdmissionAnchorsCteSql(
         FROM campaign_pin_graph_seeds cpgs_va
         WHERE cpgs_va.workspace_id = ${safeWid}
           AND cpgs_va.status = 'crawled'
-          AND cpgs_va.seed_pin_id IN (SELECT ${pinColRef} FROM ${pinCteRef})
+          AND cpgs_va.seed_pin_id IN (SELECT pin_id FROM _tp)
       `
     : rawVelocitySql(sql, '');
 
@@ -142,13 +140,13 @@ export function buildWorkspacePinAdmissionAnchorsCteSql(
         SELECT csp_va.pin_id, csp_va.created_at AS anchor_ts
         FROM public.competitor_seed_pins csp_va
         WHERE csp_va.workspace_id = ${safeWid}
-          AND csp_va.pin_id IN (SELECT ${pinColRef} FROM ${pinCteRef})
+          AND csp_va.pin_id IN (SELECT pin_id FROM _tp)
         UNION ALL
         SELECT
           cgn_va.candidate_pin_id AS pin_id,
           COALESCE(cgn_va.extracted_at, NOW()) AS anchor_ts
         FROM candidate_graph_nodes cgn_va
-        WHERE cgn_va.candidate_pin_id IN (SELECT ${pinColRef} FROM ${pinCteRef})
+        WHERE cgn_va.candidate_pin_id IN (SELECT pin_id FROM _tp)
           AND ${workspaceOwnsCrawledGraphSeedSql(sql, safeWid, 'cgn_va.seed_pin_id')}
         UNION ALL
         SELECT
@@ -159,12 +157,12 @@ export function buildWorkspacePinAdmissionAnchorsCteSql(
           ON fci_pas.competitor_id = cbp_pas.competitor_id
          AND fci_pas.workspace_id = ${safeWid}
          AND fci_pas.is_active = TRUE
-        WHERE cbp_pas.pin_id IN (SELECT ${pinColRef} FROM ${pinCteRef})
+        WHERE cbp_pas.pin_id IN (SELECT pin_id FROM _tp)
         UNION ALL
         SELECT ksp_pas.pin_id, ksp_pas.first_seen_at AS anchor_ts
         FROM public.keyword_serp_positions ksp_pas
         WHERE ksp_pas.workspace_id = ${safeWid}
-          AND ksp_pas.pin_id IN (SELECT ${pinColRef} FROM ${pinCteRef})
+          AND ksp_pas.pin_id IN (SELECT pin_id FROM _tp)
           AND NOT EXISTS (
             SELECT 1 FROM keyword_ignored_pins kip_pas
             WHERE kip_pas.workspace_id = ${safeWid}
@@ -190,6 +188,24 @@ export function buildWorkspacePinAdmissionAnchorsCteSql(
 
   return sql`
     ${anchorCteRef} AS (
+      WITH _tp AS MATERIALIZED (
+        SELECT DISTINCT ${pinColRef} AS pin_id
+        FROM ${pinCteRef}
+        WHERE ${pinColRef} IS NOT NULL
+      ),
+      _active_kw AS MATERIALIZED (
+        SELECT wk_va.keyword_id
+        FROM workspace_keywords wk_va
+        WHERE wk_va.workspace_id = ${safeWid}
+          AND wk_va.is_active = TRUE
+        UNION
+        SELECT kfi_va.keyword_id
+        FROM keyword_folder_items kfi_va
+        JOIN keyword_folders kf_va ON kf_va.id = kfi_va.folder_id
+        WHERE kfi_va.workspace_id = ${safeWid}
+          AND kfi_va.is_active = TRUE
+          AND kf_va.workspace_id = ${safeWid}
+      )
       SELECT
         a.pin_id,
         MIN(a.anchor_ts) AS anchor_ts,
@@ -198,44 +214,29 @@ export function buildWorkspacePinAdmissionAnchorsCteSql(
         SELECT ksp_va.pin_id, ksp_va.first_seen_at AS anchor_ts
         FROM public.keyword_serp_positions ksp_va
         WHERE ksp_va.workspace_id = ${safeWid}
-          AND ksp_va.pin_id IN (SELECT ${pinColRef} FROM ${pinCteRef})
+          AND ksp_va.pin_id IN (SELECT pin_id FROM _tp)
           AND NOT EXISTS (
             SELECT 1 FROM keyword_ignored_pins kip_va
             WHERE kip_va.workspace_id = ${safeWid}
               AND kip_va.keyword_id = ksp_va.keyword_id
               AND kip_va.pin_id = ksp_va.pin_id
           )
-          AND (
-            EXISTS (
-              SELECT 1 FROM workspace_keywords wk_va
-              WHERE wk_va.workspace_id = ${safeWid}
-                AND wk_va.keyword_id = ksp_va.keyword_id
-                AND wk_va.is_active = TRUE
-            )
-            OR EXISTS (
-              SELECT 1 FROM keyword_folder_items kfi_va
-              JOIN keyword_folders kf_va ON kf_va.id = kfi_va.folder_id
-              WHERE kfi_va.keyword_id = ksp_va.keyword_id
-                AND kfi_va.workspace_id = ${safeWid}
-                AND kfi_va.is_active = TRUE
-                AND kf_va.workspace_id = ${safeWid}
-            )
-          )
+          AND ksp_va.keyword_id IN (SELECT keyword_id FROM _active_kw)
         UNION ALL
         SELECT wnp_va.pin_id, wnp_va.first_seen_at AS anchor_ts
         FROM workspace_newborn_pins wnp_va
         WHERE wnp_va.workspace_id = ${safeWid}
           AND COALESCE(wnp_va.stage, '') <> 'discarded'
-          AND wnp_va.pin_id IN (SELECT ${pinColRef} FROM ${pinCteRef})
+          AND wnp_va.pin_id IN (SELECT pin_id FROM _tp)
         UNION ALL
         SELECT ct_va.pin_id, ct_va.added_at AS anchor_ts
         FROM campaign_tracked_pins ct_va
         WHERE ct_va.workspace_id = ${safeWid}
           AND ct_va.is_active = TRUE
-          AND ct_va.pin_id IN (SELECT ${pinColRef} FROM ${pinCteRef})
+          AND ct_va.pin_id IN (SELECT pin_id FROM _tp)
         UNION ALL
         SELECT tp_ww.pin_id, ww_va.created_at AS anchor_ts
-        FROM (SELECT DISTINCT ${pinColRef} AS pin_id FROM ${pinCteRef}) tp_ww
+        FROM _tp tp_ww
         JOIN workspace_watchlist ww_va
           ON ww_va.workspace_id = ${safeWid}
          AND ww_va.entity_type = 'pin'
@@ -245,7 +246,7 @@ export function buildWorkspacePinAdmissionAnchorsCteSql(
         FROM workspace_creator_tracked_pins wctp_va
         WHERE wctp_va.workspace_id = ${safeWid}
           AND wctp_va.is_active = TRUE
-          AND wctp_va.pin_id IN (SELECT ${pinColRef} FROM ${pinCteRef})
+          AND wctp_va.pin_id IN (SELECT pin_id FROM _tp)
         ${watchlistFullSweepBranchSql}
         UNION ALL
         SELECT kspp_va.pin_id, kspp_va.first_seen_at AS anchor_ts
@@ -253,23 +254,8 @@ export function buildWorkspacePinAdmissionAnchorsCteSql(
         WHERE kspp_va.workspace_id = ${safeWid}
           AND kspp_va.is_active_latest = TRUE
           AND kspp_va.pin_id IS NOT NULL
-          AND kspp_va.pin_id IN (SELECT ${pinColRef} FROM ${pinCteRef})
-          AND (
-            EXISTS (
-              SELECT 1 FROM workspace_keywords wk_pa
-              WHERE wk_pa.workspace_id = ${safeWid}
-                AND wk_pa.keyword_id = kspp_va.keyword_id
-                AND wk_pa.is_active = TRUE
-            )
-            OR EXISTS (
-              SELECT 1 FROM keyword_folder_items kfi_pa
-              JOIN keyword_folders kf_pa ON kf_pa.id = kfi_pa.folder_id
-              WHERE kfi_pa.keyword_id = kspp_va.keyword_id
-                AND kfi_pa.workspace_id = ${safeWid}
-                AND kfi_pa.is_active = TRUE
-                AND kf_pa.workspace_id = ${safeWid}
-            )
-          )
+          AND kspp_va.pin_id IN (SELECT pin_id FROM _tp)
+          AND kspp_va.keyword_id IN (SELECT keyword_id FROM _active_kw)
         ${campaignFullSweepBranchSql}
         ${crawledSeedBranchSql}
         ${passiveFallbackBranchSql}

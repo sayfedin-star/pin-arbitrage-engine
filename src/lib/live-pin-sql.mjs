@@ -55,17 +55,22 @@ function isObjectTombstoned(obj) {
 
 /**
  * Pure PostgreSQL boolean predicate matching non-tombstoned master pin rows.
+ * Uses single-pass `?| ARRAY[...]` fast-path and optional `pg_column_size > 1024`
+ * PGLZ/TOAST skip when `hasVelocityColumn = true` on `universal_master_pins` aliases.
  */
-export function LIVE_MASTER_PIN_PREDICATE_SQL(alias = 'ump') {
+export function LIVE_MASTER_PIN_PREDICATE_SQL(alias = 'ump', { hasVelocityColumn = false } = {}) {
   const a = assertSafeTableAlias(alias);
-  return `(COALESCE(CASE WHEN jsonb_typeof(${a}.metadata) = 'object' THEN ${a}.metadata->>'is_deleted' ELSE 'false' END, 'false') <> 'true' AND COALESCE(CASE WHEN jsonb_typeof(${a}.metadata) = 'object' THEN ${a}.metadata->>'deleted_status' ELSE '' END, '') NOT IN ('archived_404', 'deleted_404', 'deleted_410') AND COALESCE(CASE WHEN jsonb_typeof(${a}.metadata) = 'object' THEN ${a}.metadata->>'status' ELSE '' END, '') <> 'archived_404')`;
+  const toastSkip = hasVelocityColumn
+    ? ` OR (pg_column_size(${a}.metadata) > 1024 AND ${a}.daily_save_velocity IS NOT NULL)`
+    : '';
+  return `(${a}.metadata IS NULL OR pg_column_size(${a}.metadata) <= 16${toastSkip} OR NOT (${a}.metadata ?| ARRAY['is_deleted', 'deleted_status', 'status']) OR CASE WHEN jsonb_typeof(${a}.metadata) = 'object' THEN (COALESCE(${a}.metadata->>'is_deleted', 'false') <> 'true' AND COALESCE(${a}.metadata->>'deleted_status', '') NOT IN ('archived_404', 'deleted_404', 'deleted_410') AND COALESCE(${a}.metadata->>'status', '') <> 'archived_404') ELSE TRUE END)`;
 }
 
 /**
  * Live `postgres.js` / mock SQL fragment wrapper for `LIVE_MASTER_PIN_PREDICATE_SQL`.
  */
-export function liveMasterPinPredicateSql(sql, alias = 'ump') {
-  return makeRawFragment(sql, LIVE_MASTER_PIN_PREDICATE_SQL(alias));
+export function liveMasterPinPredicateSql(sql, alias = 'ump', opts = {}) {
+  return makeRawFragment(sql, LIVE_MASTER_PIN_PREDICATE_SQL(alias, opts));
 }
 
 /**

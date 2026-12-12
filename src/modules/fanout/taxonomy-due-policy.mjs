@@ -247,7 +247,9 @@ export function buildTaxonomyProbePinsSql(sql, { wid, fid = null, kid = null, pl
     const seedParts = [];
     if (!hasFolderKws || plan.folderKeywordIds.length > 0) {
       seedParts.push(hasFolderKws
-        ? sql`(SELECT ${fid}::int AS scope_key, ksp.pin_id FROM keyword_serp_positions ksp WHERE ksp.workspace_id = ${wid} AND ksp.keyword_id = ANY(${plan.folderKeywordIds}::int[]) AND ${notIgnoredSql(sql`ksp.keyword_id`, sql`ksp.pin_id`)})`
+        ? (plan.folderKeywordIds.length === 1
+          ? sql`(SELECT ${fid}::int AS scope_key, ksp.pin_id FROM keyword_serp_positions ksp WHERE ksp.workspace_id = ${wid} AND ksp.keyword_id = ${plan.folderKeywordIds[0]} AND ${notIgnoredSql(sql`ksp.keyword_id`, sql`ksp.pin_id`)})`
+          : sql`(SELECT ${fid}::int AS scope_key, ksp.pin_id FROM keyword_serp_positions ksp WHERE ksp.workspace_id = ${wid} AND ksp.keyword_id = ANY(${plan.folderKeywordIds}::int[]) AND ${notIgnoredSql(sql`ksp.keyword_id`, sql`ksp.pin_id`)})`)
         : sql`(SELECT ${fid}::int AS scope_key, ksp.pin_id FROM keyword_folder_items kfi JOIN keyword_serp_positions ksp ON ksp.workspace_id = ${wid} AND ksp.keyword_id = kfi.keyword_id WHERE kfi.folder_id = ${fid} AND kfi.workspace_id = ${wid} AND ${notIgnoredSql(sql`ksp.keyword_id`, sql`ksp.pin_id`)})`);
     }
     if (hasNewborn) seedParts.push(sql`(SELECT ${fid}::int AS scope_key, wnp.pin_id FROM workspace_newborn_pins wnp WHERE wnp.workspace_id = ${wid} AND COALESCE(wnp.stage, '') <> 'discarded' AND ${nbOwnSql})`);
@@ -293,7 +295,9 @@ export function buildTaxonomyProbePinsSql(sql, { wid, fid = null, kid = null, pl
     const fCoreParts = [];
     if (!canUseFlatKwIds || plan.activeFolderKeywordIds.length > 0) {
       fCoreParts.push(canUseFlatKwIds
-        ? sql`(SELECT ${folderIds[0]}::int AS scope_key, ksp.pin_id FROM keyword_serp_positions ksp WHERE ksp.workspace_id = ${wid} AND ksp.keyword_id = ANY(${plan.activeFolderKeywordIds}::int[]) AND ${notIgnoredSql(sql`ksp.keyword_id`, sql`ksp.pin_id`)})`
+        ? (plan.activeFolderKeywordIds.length === 1
+          ? sql`(SELECT ${folderIds[0]}::int AS scope_key, ksp.pin_id FROM keyword_serp_positions ksp WHERE ksp.workspace_id = ${wid} AND ksp.keyword_id = ${plan.activeFolderKeywordIds[0]} AND ${notIgnoredSql(sql`ksp.keyword_id`, sql`ksp.pin_id`)})`
+          : sql`(SELECT ${folderIds[0]}::int AS scope_key, ksp.pin_id FROM keyword_serp_positions ksp WHERE ksp.workspace_id = ${wid} AND ksp.keyword_id = ANY(${plan.activeFolderKeywordIds}::int[]) AND ${notIgnoredSql(sql`ksp.keyword_id`, sql`ksp.pin_id`)})`)
         : sql`(SELECT kfi.folder_id AS scope_key, ksp.pin_id FROM keyword_folder_items kfi JOIN keyword_serp_positions ksp ON ksp.workspace_id = ${wid} AND ksp.keyword_id = kfi.keyword_id WHERE kfi.workspace_id = ${wid} AND kfi.folder_id = ANY(${folderIds}::int[]) AND ${notIgnoredSql(sql`ksp.keyword_id`, sql`ksp.pin_id`)})`);
     }
     if (hasNewborn) fCoreParts.push(sql`(SELECT COALESCE(wnp.folder_id, kfi_n.folder_id) AS scope_key, wnp.pin_id FROM workspace_newborn_pins wnp LEFT JOIN keyword_folder_items kfi_n ON wnp.folder_id IS NULL AND kfi_n.workspace_id = ${wid} AND kfi_n.keyword_id = wnp.source_keyword_id AND kfi_n.folder_id = ANY(${folderIds}::int[]) WHERE wnp.workspace_id = ${wid} AND COALESCE(wnp.stage, '') <> 'discarded' AND (wnp.folder_id = ANY(${folderIds}::int[]) OR kfi_n.folder_id IS NOT NULL))`);
@@ -318,7 +322,9 @@ export function buildTaxonomyProbePinsSql(sql, { wid, fid = null, kid = null, pl
     const wsCoreParts = [];
     if (!hasStandaloneKws || plan.standaloneKeywordIds.length > 0) {
       wsCoreParts.push(hasStandaloneKws
-        ? sql`(SELECT 0::int AS scope_key, ksp.pin_id, TRUE AS is_seed_owner FROM keyword_serp_positions ksp WHERE ksp.workspace_id = ${wid} AND ksp.keyword_id = ANY(${plan.standaloneKeywordIds}::int[]) AND ${notIgnoredSql(sql`ksp.keyword_id`, sql`ksp.pin_id`)})`
+        ? (plan.standaloneKeywordIds.length === 1
+          ? sql`(SELECT 0::int AS scope_key, ksp.pin_id, TRUE AS is_seed_owner FROM keyword_serp_positions ksp WHERE ksp.workspace_id = ${wid} AND ksp.keyword_id = ${plan.standaloneKeywordIds[0]} AND ${notIgnoredSql(sql`ksp.keyword_id`, sql`ksp.pin_id`)})`
+          : sql`(SELECT 0::int AS scope_key, ksp.pin_id, TRUE AS is_seed_owner FROM keyword_serp_positions ksp WHERE ksp.workspace_id = ${wid} AND ksp.keyword_id = ANY(${plan.standaloneKeywordIds}::int[]) AND ${notIgnoredSql(sql`ksp.keyword_id`, sql`ksp.pin_id`)})`)
         : sql`(SELECT 0::int AS scope_key, ksp.pin_id, TRUE AS is_seed_owner FROM workspace_keywords wk JOIN keyword_serp_positions ksp ON ksp.workspace_id = ${wid} AND ksp.keyword_id = wk.keyword_id WHERE wk.workspace_id = ${wid} AND wk.is_active = TRUE AND NOT EXISTS (SELECT 1 FROM keyword_folder_items kfi WHERE kfi.workspace_id = ${wid} AND kfi.keyword_id = wk.keyword_id) AND ${notIgnoredSql(sql`ksp.keyword_id`, sql`ksp.pin_id`)})`);
     }
     if (hasNewborn) wsCoreParts.push(sql`(SELECT 0::int AS scope_key, wnp.pin_id, TRUE AS is_seed_owner FROM workspace_newborn_pins wnp WHERE wnp.workspace_id = ${wid} AND wnp.folder_id IS NULL AND COALESCE(wnp.stage, '') <> 'discarded')`);

@@ -60,7 +60,8 @@ export function buildPulseWorkspaceVelocitySql(
     pinIdsCteName,
     pinIdColumn = 'pin_id',
     anchorCteName = 'pa',
-    windowParam = '24h'
+    windowParam = '24h',
+    knownLive = false
   }
 ) {
   const { window: win, days } = parseStrictPulseWindow(windowParam);
@@ -75,7 +76,8 @@ export function buildPulseWorkspaceVelocitySql(
     pinIdExpr: 'ump.pin_id',
     umpAlias: 'ump',
     anchorDateCol: `${safeAnchor}.anchor_date`,
-    lateralAlias: 'ws_vel'
+    lateralAlias: 'ws_vel',
+    knownLive
   });
 
   const anchorRef = sql && typeof sql.unsafe === 'function' ? sql.unsafe(safeAnchor) : safeAnchor;
@@ -165,6 +167,7 @@ export function buildPulseWorkspaceVelocitySql(
               ) w3
             ) t3
           ) s3
+          OFFSET 0
         ) ws_3d ON TRUE
       `
     : sqlFrag``;
@@ -221,12 +224,13 @@ export async function queryKPIs(sql, folderIdNum = null, wid = 1, windowParam = 
   const activeFolderKf = activeCampaignFolderFilterSql(sql, 'kf');
   const activeFolderKfCtp = activeCampaignFolderFilterSql(sql, 'kf_ctp');
   const activeFolderKfWnp = activeCampaignFolderFilterSql(sql, 'kf_wnp');
-  const liveUmpSql = liveMasterPinPredicateSql(sql, 'ump');
+  const liveUmpSql = liveMasterPinPredicateSql(sql, 'ump', { hasVelocityColumn: true });
   const vel = buildPulseWorkspaceVelocitySql(sql, {
     wid: safeWid,
     pinIdsCteName: 'scoped_pins',
     anchorCteName: 'pa',
-    windowParam: win
+    windowParam: win,
+    knownLive: true
   });
 
   const mapKpiRow = (r) => ({

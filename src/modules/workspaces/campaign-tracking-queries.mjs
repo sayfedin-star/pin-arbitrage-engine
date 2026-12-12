@@ -9,7 +9,7 @@
 
 import { decodeHtmlEntities } from '../../domain/normalizers.mjs';
 import { sanitizeHttpUrl } from '../../domain/wire-sanitizer.mjs';
-import { LIVE_MASTER_PIN_PREDICATE_SQL, liveMasterPinPredicateSql, isPinTombstoned } from '../../lib/live-pin-sql.mjs';
+import { isPinTombstoned } from '../../lib/live-pin-sql.mjs';
 import {
   DEFAULT_WORKSPACE_ID,
   VALID_TRACKING_SOURCES,
@@ -92,11 +92,10 @@ function buildCampaignWindowLateralSql(sql) {
 }
 
 function buildCampaignGainSelectSql(sql) {
-  const livePred = LIVE_MASTER_PIN_PREDICATE_SQL('ump');
   const isSharedSql = `(ump.first_discovered_at IS NULL OR resolved_anchor.anchor_date > (ump.first_discovered_at AT TIME ZONE 'UTC')::date)`;
   const parts = ROLLING_WINDOWS.map((w) => `
       CASE
-        WHEN ws_vel.is_tombstoned OR NOT (${livePred}) OR COALESCE(ws_span.elapsed_days, 0) < ${w} THEN NULL::bigint
+        WHEN ws_vel.is_tombstoned OR COALESCE(ws_span.elapsed_days, 0) < ${w} THEN NULL::bigint
         WHEN COALESCE(ump.save_count, 0) >= ${CEIL} OR COALESCE(ws_span.has_ceiling_${w}d, FALSE) THEN 0::bigint
         WHEN ${isSharedSql} THEN ws_span.ws_gains_${w}d
         WHEN ws_span.ws_gains_${w}d IS NOT NULL THEN ws_span.ws_gains_${w}d
@@ -132,7 +131,6 @@ export async function listCampaignTrackedPins(sql, { folderId, workspaceId, sour
     anchorDateCol: 'resolved_anchor.anchor_date',
     lateralAlias: 'ws_vel'
   });
-  const livePinSql = liveMasterPinPredicateSql(sql, 'ump');
   const wsSpanLateralSql = buildCampaignWindowLateralSql(sql);
   const gainsSelectSql = buildCampaignGainSelectSql(sql);
 
@@ -184,8 +182,8 @@ export async function listCampaignTrackedPins(sql, { folderId, workspaceId, sour
       ump.creator_username,
       ump.save_count,
       ump.repin_count,
-      (NOT ${livePinSql}) AS is_deleted,
-      CASE WHEN jsonb_typeof(ump.metadata) = 'object' THEN ump.metadata->>'deleted_status' ELSE NULL END AS deleted_status,
+      ws_vel.is_tombstoned AS is_deleted,
+      CASE WHEN ws_vel.is_tombstoned AND jsonb_typeof(ump.metadata) = 'object' THEN ump.metadata->>'deleted_status' ELSE NULL END AS deleted_status,
       ws_vel.daily_save_velocity,
       ws_vel.daily_repin_velocity,
       ws_vel.delta_saves_24h,

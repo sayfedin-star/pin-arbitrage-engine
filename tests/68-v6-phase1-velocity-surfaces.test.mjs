@@ -112,11 +112,11 @@ describe('68. V6 Phase 1 Track 5 — Velocity SSOT, Crossover Parity, Creator <5
       assert.match(q, /dismissed_folder_ids/i, `S8-14: ${name} query must enforce buildNotDismissedInFolderSql`);
     }
 
-    // S8-1(a,b,c) window SQL locks
-    assert.match(winSql, /ARRAY_AGG\(pdm\.save_count\s+ORDER\s+BY\s+pdm\.recorded_date\s+DESC\)\s+FILTER\s*\(WHERE\s+pdm\.save_count\s+IS\s+NOT\s+NULL\)\)\[1\]/i);
-    assert.match(winSql, /ARRAY_AGG\(pdm\.save_count\s+ORDER\s+BY\s+pdm\.recorded_date\s+DESC\)\s+FILTER\s*\(WHERE\s+pdm\.save_count\s+IS\s+NOT\s+NULL\)\)\[2\]/i);
-    assert.match(winSql, /ARRAY_AGG\(pdm\.repin_count\s+ORDER\s+BY\s+pdm\.recorded_date\s+DESC\)\s+FILTER\s*\(WHERE\s+pdm\.repin_count\s+IS\s+NOT\s+NULL\)\)\[2\]/i);
-    assert.match(winSql, /pdm\.recorded_date\s*<=\s*\(pdm\.latest_saves_date_w\s*-\s*make_interval\(days\s*=>\s*5\)\)::date/i);
+    // S8-1(a,b,c) window SQL locks (backward PK lateral scan + unsorted array unpacking + generate_subscripts baseline check)
+    assert.match(winSql, /ARRAY_AGG\(pdm\.save_count\)\s+FILTER\s*\(WHERE\s+pdm\.save_count\s+IS\s+NOT\s+NULL\)\s+AS\s+s_vals[\s\S]*pa\.s_vals\[1\]\s+AS\s+latest_saves/i);
+    assert.match(winSql, /pa\.s_vals\[2\]\s+AS\s+prev_saves/i);
+    assert.match(winSql, /ARRAY_AGG\(pdm\.repin_count\)\s+FILTER\s*\(WHERE\s+pdm\.repin_count\s+IS\s+NOT\s+NULL\)\s+AS\s+r_vals[\s\S]*pa\.r_vals\[2\]\s+AS\s+prev_repins/i);
+    assert.match(winSql, /pa\.s_dates\[i\]\s*<=\s*\(pa\.s_dates\[1\]\s*-\s*make_interval\(days\s*=>\s*5\)\)::date/i);
     assert.match(winSql, /LEAST\(25000::double\s+precision/i, 'S8-1c: window SQL must cap ws_daily_save_velocity at 25,000');
     assert.match(winSql, /has_save_ceiling_5d[\s\S]*has_save_ceiling_15d/i, 'S8-12: window SQL must emit per-window ceiling flags');
     assert.match(winSql, /AS\s+is_tombstoned/i, 'Rule B: window SQL must preserve 404 rows with is_tombstoned');

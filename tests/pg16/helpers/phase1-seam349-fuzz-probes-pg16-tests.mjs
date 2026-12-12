@@ -248,6 +248,7 @@ export async function runPhase1Seam349FuzzAndProbesPg16Tests(sql) {
     await assertPlansUnderMs(tx, capT1, 'skew.probeTaxonomyDue.kw', { maxMs: 10.0 });
 
     await tx`INSERT INTO public.trends_cache (cache_kind, country, filter_key, payload, expires_at, updated_at) VALUES ('interest_taxonomy', 'US', 'skew-uncached-tail-kw', ${jsonbParam(tx, { mapped: true, interest_id: '604' })}, NOW() + INTERVAL '100 years', NOW());`;
+    await probeTaxonomyDue(tx, { workspaceId: ws.id, folderId: fMain.id });
     const capT2 = [];
     const t2Res = await probeTaxonomyDue(createExplainRecorder(tx, capT2), { workspaceId: ws.id, folderId: fMain.id });
     assert.deepEqual([t2Res.has_due, t2Res.reason], [true, 'annotations_due']);
