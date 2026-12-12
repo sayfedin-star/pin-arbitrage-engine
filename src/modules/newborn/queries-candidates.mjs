@@ -85,7 +85,7 @@ export async function listNewbornCandidates(sql, filters = {}) {
       wnp.workspace_id = ${wid}
       AND ${liveUmpSql}
       AND (${stage}::text IS NULL OR wnp.stage = ${stage} OR (${stage} = 'discarded' AND ${folderId}::int IS NOT NULL AND NOT ${notDismissedInFolderSql}))
-      AND (${stage !== null}::boolean = TRUE OR (wnp.stage <> 'discarded' AND ${notDismissedInFolderSql}))
+      AND (${stage !== null}::boolean = TRUE OR (COALESCE(wnp.stage, '') <> 'discarded' AND ${notDismissedInFolderSql}))
       AND (${stage === null || stage === 'discarded'}::boolean = TRUE OR ${notDismissedInFolderSql})
       AND (${folderId}::int IS NULL OR wnp.folder_id = ${folderId})
       AND (${qualifiedOnly}::boolean = FALSE OR wnp.qualified = TRUE)
@@ -170,7 +170,8 @@ export async function listNewbornCandidates(sql, filters = {}) {
             pinIdsCteName: 'candidate_scope',
             pinIdColumn: 'pin_id',
             anchorCteName: 'ws_nb_anchors',
-            includeCrawledGraphSeeds: true
+            includeCrawledGraphSeeds: true,
+            pinIdsAlreadyDistinct: true
           })},
           paged_nb AS MATERIALIZED (
             SELECT
@@ -227,7 +228,9 @@ export async function listNewbornCandidates(sql, filters = {}) {
             pinIdsCteName: 'paged_pin_ids',
             pinIdColumn: 'pin_id',
             anchorCteName: 'ws_nb_anchors',
-            includeCrawledGraphSeeds: true
+            includeCrawledGraphSeeds: true,
+            pinIdsAlreadyDistinct: true,
+            smallTargetSet: limit <= 100
           })}
           SELECT
             pc.*,

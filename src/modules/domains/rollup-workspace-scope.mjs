@@ -55,13 +55,15 @@ export function buildDomainWorkspaceVelocityAnchorsFrag({
   wid,
   pinIdsCteName = 'scoped_pins',
   pinIdColumn = 'pin_id',
-  anchorCteName = 'ws_dom_anchors'
+  anchorCteName = 'ws_dom_anchors',
+  pinIdsAlreadyDistinct = false
 } = {}) {
   return buildWorkspacePinAdmissionAnchorsCteSql(fragSqlAdapter, {
     wid,
     pinIdsCteName,
     pinIdColumn,
     anchorCteName,
+    pinIdsAlreadyDistinct,
     includeWatchlistFullSweepCreators: false
   });
 }
@@ -139,14 +141,22 @@ function buildProjectedPinSelectSql(scopedSubquery, { wid = null, keywordIdExpr,
       COALESCE(NULLIF(TRIM(su.image_signature), ''), su.pin_id) AS creative_signature`;
 
   if (useAnchoredSsot) {
+    // Pins scraped only on their global discovery day are `is_day1_blocked` (NULL velocity) for
+    // ANY anchor and `resolved_anchor` is not projected, so their admission anchors are never needed.
     const anchorsCte = buildDomainWorkspaceVelocityAnchorsFrag({
       wid: Number(wid),
-      pinIdsCteName: 'scoped_ump',
+      pinIdsCteName: 'vel_eligible_ump',
       pinIdColumn: 'pin_id',
-      anchorCteName: 'ws_dom_anchors'
+      anchorCteName: 'ws_dom_anchors',
+      pinIdsAlreadyDistinct: true
     });
     return sqlFrag`
       WITH ${scopedUmpCteFrag},
+      vel_eligible_ump AS MATERIALIZED (
+        SELECT su.pin_id FROM scoped_ump su
+        WHERE NOT (su.first_discovered_at IS NOT NULL AND su.last_scraped_at IS NOT NULL
+          AND (su.last_scraped_at AT TIME ZONE 'UTC')::date <= (su.first_discovered_at AT TIME ZONE 'UTC')::date)
+      ),
       ${anchorsCte}
       ${selectColumnsFrag}
       FROM scoped_ump su
@@ -201,6 +211,7 @@ export function buildWorkspaceScopedRawOccurrencesSql({ wid, fId = null, kId = n
             AND kip.pin_id = ksp.pin_id
         )
       GROUP BY ksp.pin_id, ksp.keyword_id
+      ORDER BY ksp.pin_id
     `;
     return buildProjectedPinSelectSql(scopedSubquery, {
       wid,
@@ -272,11 +283,12 @@ export function buildWorkspaceScopedRawOccurrencesSql({ wid, fId = null, kId = n
             )
           )
           AND (${wid}::int IS NULL OR wnp.workspace_id = ${wid})
-          AND wnp.stage <> 'discarded'
+          AND COALESCE(wnp.stage, '') <> 'discarded'
           AND ${notDismissedFrag}
           AND ${pillar} NOT IN ('serp', 'displaced')
       ) combined
       GROUP BY combined.pin_id
+      ORDER BY combined.pin_id
     `;
     return buildProjectedPinSelectSql(scopedSubquery, {
       wid,
@@ -331,7 +343,7 @@ export function buildWorkspaceScopedRawOccurrencesSql({ wid, fId = null, kId = n
       UNION ALL
       SELECT wnp.pin_id, NULL::int, FALSE, FALSE, TRUE, wnp.first_seen_at
       FROM workspace_newborn_pins wnp
-      WHERE wnp.workspace_id = ${wid} AND wnp.stage <> 'discarded'
+      WHERE wnp.workspace_id = ${wid} AND COALESCE(wnp.stage, '') <> 'discarded'
       UNION ALL
       SELECT wctp.pin_id, NULL::int, FALSE, FALSE, TRUE, wctp.enrolled_at
       FROM workspace_creator_tracked_pins wctp
@@ -346,6 +358,7 @@ export function buildWorkspaceScopedRawOccurrencesSql({ wid, fId = null, kId = n
         AND COALESCE(ws.watchlist_daily_metrics_enabled, TRUE) = TRUE
     ) combined
     GROUP BY combined.pin_id
+    ORDER BY combined.pin_id
   `;
 
   return buildProjectedPinSelectSql(scopedSubquery, {

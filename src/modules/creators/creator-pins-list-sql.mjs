@@ -17,6 +17,8 @@ import { buildCreatorFolderScopeFilterSql } from './creator-detail-helpers.mjs';
 import { buildCreatorPinVelocityGateCtesSql } from './creator-velocity-anchor-sql.mjs';
 
 const SNOWFLAKE_PIN_PRED = "ump.pin_id >= '0' AND ump.pin_id < ':'";
+const CLEAN_CREATOR_EXPR = "LOWER(TRIM(BOTH FROM REPLACE(COALESCE(ump.creator_username, ''), '@', '')))";
+const SMALL_TARGET_PAGE_MAX = 100;
 const PRODUCT_HEURISTIC_EXPR = `(COALESCE(ump_out.is_product, false) OR COALESCE(ump_out.clean_domain ILIKE '%etsy%' OR ump_out.clean_domain ILIKE '%shopify%' OR ump_out.clean_domain ILIKE '%amazon%' OR ump_out.destination_url ILIKE '%/listing/%' OR ump_out.destination_url ILIKE '%/product/%' OR ump_out.destination_url ILIKE '%/item/%' OR ump_out.destination_url ILIKE '%gumroad.com%', false))`;
 
 function makeRawFrag(sql, text) {
@@ -63,14 +65,42 @@ function buildWsNonBoardVisiblePinIdsSubquerySql(sql, wid) {
   `;
 }
 
-function buildCreatorIdentityMatchSql(sql, { normCreatorUser, primaryDomain, brandPreviewAlias }) {
-  return sql`(
-    (${normCreatorUser} <> '' AND LOWER(TRIM(BOTH FROM REPLACE(COALESCE(ump.creator_username, ''), '@', ''))) = ${normCreatorUser})
-    OR (${primaryDomain} <> '' AND ump.clean_domain IS NOT NULL AND ump.clean_domain <> '' AND ump.clean_domain = ${primaryDomain}
-      AND (LOWER(TRIM(BOTH FROM REPLACE(COALESCE(ump.creator_username, ''), '@', ''))) IN ('', 'uploaded by user', 'uploaded by pinner', 'anonymous', 'community_curator')
-        OR (${brandPreviewAlias} <> '' AND LOWER(TRIM(BOTH FROM REPLACE(COALESCE(ump.creator_username, ''), '@', ''))) = ${brandPreviewAlias})))
-  )`;
+/**
+ * Workspace-visible pin ids; under `full_sweep`, pre-filters out catalog (`competitor_board_pins`)
+ * pins BEFORE the `universal_master_pins` join (`OFFSET 0` fence). Without `full_sweep` the cbp
+ * branch is empty, so the anti-join is omitted entirely (provably the same row set).
+ */
+function buildWsNonCatalogVisiblePinIdsSql(sql, { wid, numericId, fullSweep }) {
+  const wsVisSql = buildWsNonBoardVisiblePinIdsSubquerySql(sql, wid);
+  if (!fullSweep) return wsVisSql;
+  return sql`
+    SELECT wv.pin_id FROM (${wsVisSql}) wv
+    WHERE NOT EXISTS (SELECT 1 FROM competitor_board_pins cbp_skip WHERE cbp_skip.competitor_id = ${numericId} AND cbp_skip.pin_id = wv.pin_id)
+  `;
 }
+
+const hasText = (v) => v !== null && v !== undefined && String(v) !== '';
+
+/**
+ * Creator identity predicate built in JS: empty `normCreatorUser`/`primaryDomain`/`brandPreviewAlias`
+ * branches (`$x <> ''` = FALSE) are omitted instead of emitted, so the planner sees a plain
+ * `idx_ump_creator_clean` / `clean_domain` predicate (BitmapOr-able). Values stay bound parameters.
+ */
+function buildCreatorIdentityMatchSql(sql, { normCreatorUser, primaryDomain, brandPreviewAlias }) {
+  const creatorExpr = makeRawFrag(sql, CLEAN_CREATOR_EXPR);
+  const userSql = hasText(normCreatorUser) ? sql`${creatorExpr} = ${normCreatorUser}` : null;
+  const aliasSql = hasText(brandPreviewAlias) ? sql` OR ${creatorExpr} = ${brandPreviewAlias}` : sql``;
+  const domainSql = hasText(primaryDomain)
+    ? sql`(ump.clean_domain IS NOT NULL AND ump.clean_domain <> '' AND ump.clean_domain = ${primaryDomain}
+      AND (${creatorExpr} IN ('', 'uploaded by user', 'uploaded by pinner', 'anonymous', 'community_curator')${aliasSql}))`
+    : null;
+  if (userSql && domainSql) return sql`((${userSql}) OR ${domainSql})`;
+  if (userSql) return sql`(${userSql})`;
+  if (domainSql) return sql`(${domainSql})`;
+  return makeRawFrag(sql, 'FALSE');
+}
+
+const ANNOTATIONS_OUT_SQL = "CASE WHEN jsonb_typeof(ump_out.visual_annotations) = 'array' THEN ump_out.visual_annotations ELSE '[]'::jsonb END AS annotations";
 
 function buildNarrowFastQuerySql(sql, ctx) {
   const {
@@ -80,14 +110,18 @@ function buildNarrowFastQuerySql(sql, ctx) {
   } = ctx;
   const snowflakeFrag = makeRawFrag(sql, SNOWFLAKE_PIN_PRED);
   const productFrag = makeRawFrag(sql, PRODUCT_HEURISTIC_EXPR);
+  const annotationsOutFrag = makeRawFrag(sql, ANNOTATIONS_OUT_SQL);
   const liveUmpOutSql = liveMasterPinPredicateSql(sql, 'ump_out');
   const orderFrag = resolveNonVelocityOrderSql(sql, sort);
-  const wsVisSql = buildWsNonBoardVisiblePinIdsSubquerySql(sql, wid);
+  const fullSweep = effectiveFullSweep === true;
+  const wsVisSql = buildWsNonCatalogVisiblePinIdsSql(sql, { wid, numericId, fullSweep });
   const idMatchSql = buildCreatorIdentityMatchSql(sql, { normCreatorUser, primaryDomain, brandPreviewAlias });
   const folderScopeFilterSql = buildCreatorFolderScopeFilterSql(sql, {
     folderId: safeFolderId, wid, numericId, pinIdExpr: 'e.pin_id', clause: 'AND', includeCreatorTracked: true
   });
-  const velocityGateCtesSql = buildCreatorPinVelocityGateCtesSql(sql, { wid, pinIdsCteName: 'paged' });
+  const velocityGateCtesSql = buildCreatorPinVelocityGateCtesSql(sql, {
+    wid, pinIdsCteName: 'paged', pinIdsAlreadyDistinct: true, smallTargetSet: Number(pLim) <= SMALL_TARGET_PAGE_MAX
+  });
   const hasNarrowFilter = Boolean(
     safeFolderId !== null || ranked_only || minSavesNum !== null || maxSavesNum !== null ||
     minRepinsNum !== null || maxRepinsNum !== null || minAgeDaysNum !== null || maxAgeDaysNum !== null || cleanBoardId !== null
@@ -109,35 +143,46 @@ function buildNarrowFastQuerySql(sql, ctx) {
       AND (${cleanBoardId}::text IS NULL OR e.board_id = ${cleanBoardId})
   ` : sql``;
 
-  const cbpPartSql = cleanBoardId !== null
-    ? sql`
+  const cbpPartSql = !fullSweep
+    ? sql``
+    : cleanBoardId !== null
+      ? sql`
       SELECT cbp_d.pin_id, cbp_d.board_id, ump.save_count, ump.repin_count, ump.comment_count, ump.created_at_pinterest, ump.first_discovered_at
       FROM (
         SELECT DISTINCT ON (cbp.pin_id) cbp.pin_id, cbp.board_id
         FROM competitor_board_pins cbp
-        WHERE ${effectiveFullSweep} = TRUE AND cbp.competitor_id = ${numericId} AND cbp.board_id = ${cleanBoardId}
+        WHERE cbp.competitor_id = ${numericId} AND cbp.board_id = ${cleanBoardId}
         ORDER BY cbp.pin_id, cbp.board_id
       ) cbp_d
       JOIN universal_master_pins ump ON ump.pin_id = cbp_d.pin_id
-      WHERE ${snowflakeFrag}`
-    : sql`
+      WHERE ${snowflakeFrag}
+      UNION ALL`
+      : sql`
       SELECT ump.pin_id, NULL::text AS board_id, ump.save_count, ump.repin_count, ump.comment_count, ump.created_at_pinterest, ump.first_discovered_at
-      FROM universal_master_pins ump
-      WHERE ${effectiveFullSweep} = TRUE
-        AND ${snowflakeFrag}
-        AND EXISTS (SELECT 1 FROM competitor_board_pins cbp WHERE cbp.competitor_id = ${numericId} AND cbp.pin_id = ump.pin_id)`;
+      FROM (SELECT DISTINCT cbp.pin_id FROM competitor_board_pins cbp WHERE cbp.competitor_id = ${numericId} ORDER BY cbp.pin_id) cbp_d
+      JOIN universal_master_pins ump ON ump.pin_id = cbp_d.pin_id
+      WHERE ${snowflakeFrag}
+      UNION ALL`;
+  // Without full_sweep, no catalog pins exist in the page (cbp branch omitted) => cbp_b is always NULL.
+  const cbpBoardJoinSql = fullSweep ? sql`
+    LEFT JOIN LATERAL (
+      SELECT cbp_s.board_id FROM (
+        SELECT cbp_i.board_id FROM competitor_board_pins cbp_i
+        WHERE p.pin_id IS NOT NULL AND p.board_id IS NULL AND cbp_i.competitor_id = ${numericId} AND cbp_i.pin_id = p.pin_id
+        OFFSET 0
+      ) cbp_s
+      ORDER BY cbp_s.board_id ASC LIMIT 1
+    ) cbp_b ON TRUE` : sql``;
+  const boardIdExpr = makeRawFrag(sql, fullSweep ? 'COALESCE(p.board_id, cbp_b.board_id)' : 'p.board_id');
 
   return sql`WITH direct_pins AS (
+      WITH ws_vis AS MATERIALIZED (${wsVisSql})
       ${cbpPartSql}
-      UNION ALL
       SELECT ump.pin_id, ump.board_id, ump.save_count, ump.repin_count, ump.comment_count, ump.created_at_pinterest, ump.first_discovered_at
-      FROM (${wsVisSql}) ws_vis
-      JOIN universal_master_pins ump ON ump.pin_id = ws_vis.pin_id
+      FROM universal_master_pins ump
+      JOIN ws_vis ON ws_vis.pin_id = ump.pin_id
       WHERE ${snowflakeFrag}
         AND ${idMatchSql}
-        AND (${effectiveFullSweep} = FALSE OR NOT EXISTS (
-          SELECT 1 FROM competitor_board_pins cbp_skip WHERE cbp_skip.competitor_id = ${numericId} AND cbp_skip.pin_id = ump.pin_id
-        ))
     ),
     enriched AS (
       SELECT
@@ -173,7 +218,7 @@ function buildNarrowFastQuerySql(sql, ctx) {
       LEFT JOIN pin_velocity_gate pvg ON pvg.pin_id = p.pin_id
     )
     SELECT
-      ${numericId}::int AS competitor_id, COALESCE(p.board_id, cbp_b.board_id, ump_out.board_id) AS board_id, p.pin_id,
+      ${numericId}::int AS competitor_id, COALESCE(${boardIdExpr}, ump_out.board_id) AS board_id, p.pin_id,
       'official'::text AS attribution_source, ${cleanUsername || ''}::text AS curator_username,
       COALESCE(ump_out.title, '') AS title, COALESCE(ump_out.description, '') AS description,
       COALESCE(ump_out.clean_domain, ump_out.domain, '') AS link_domain,
@@ -188,7 +233,7 @@ function buildNarrowFastQuerySql(sql, ctx) {
       CASE WHEN NOT ${liveUmpOutSql} OR p._pvg_pin_id IS NULL THEN NULL ELSE p.ws_delta_repins_24h END::numeric AS delta_repins_24h,
       COALESCE(ump_out.is_linkless, FALSE) AS is_linkless,
       COALESCE(NULLIF(ump_out.dominant_color, '#888888'), '#888888') AS dominant_color,
-      COALESCE(CASE WHEN jsonb_typeof(ump_out.visual_annotations) = 'array' AND jsonb_array_length(ump_out.visual_annotations) > 0 THEN ump_out.visual_annotations ELSE NULL END, '[]'::jsonb) AS annotations,
+      ${annotationsOutFrag},
       '{}'::jsonb AS reactions, COALESCE(ump_out.alt_text, '') AS alt_text,
       p.created_at_pinterest, p.first_seen_at, ump_out.updated_at AS last_seen_at,
       ${productFrag} AS is_product,
@@ -209,12 +254,12 @@ function buildNarrowFastQuerySql(sql, ctx) {
     FROM filtered_total ft
     LEFT JOIN enriched_paged p ON TRUE
     LEFT JOIN universal_master_pins ump_out ON ump_out.pin_id = p.pin_id
+    ${cbpBoardJoinSql}
     LEFT JOIN LATERAL (
-      SELECT cbp_i.board_id FROM competitor_board_pins cbp_i
-      WHERE p.pin_id IS NOT NULL AND p.board_id IS NULL AND ${effectiveFullSweep} = TRUE AND cbp_i.competitor_id = ${numericId} AND cbp_i.pin_id = p.pin_id
-      ORDER BY cbp_i.board_id ASC LIMIT 1
-    ) cbp_b ON TRUE
-    LEFT JOIN competitor_boards cb_out ON cb_out.competitor_id = ${numericId} AND cb_out.board_id = COALESCE(p.board_id, cbp_b.board_id)
+      SELECT b_out.name FROM competitor_boards b_out
+      WHERE ${boardIdExpr} IS NOT NULL AND b_out.competitor_id = ${numericId} AND b_out.board_id = ${boardIdExpr}
+      LIMIT 1
+    ) cb_out ON TRUE
     LEFT JOIN LATERAL (
       SELECT ksp_sub.rank_position, ksp_sub.guest_rank_position, k.keyword AS active_keyword, k.canonical_keyword AS active_keyword_slug, ksp_sub.last_known_rank, ksp_sub.last_known_guest_rank, ksp_sub.is_displaced
       FROM keyword_serp_positions ksp_sub LEFT JOIN tracked_keywords k ON k.id = ksp_sub.keyword_id
@@ -237,13 +282,18 @@ function buildWideFilteredQuerySql(sql, ctx, needsPreLimitVelocity) {
   } = ctx;
   const snowflakeFrag = makeRawFrag(sql, SNOWFLAKE_PIN_PRED);
   const liveUmpSql = liveMasterPinPredicateSql(sql, 'ump');
+  const annotationsOutFrag = makeRawFrag(sql, ANNOTATIONS_OUT_SQL);
+  const fullSweep = effectiveFullSweep === true;
   const wsVisSql = buildWsNonBoardVisiblePinIdsSubquerySql(sql, wid);
+  const wsNonCatalogSql = buildWsNonCatalogVisiblePinIdsSql(sql, { wid, numericId, fullSweep });
   const idMatchSql = buildCreatorIdentityMatchSql(sql, { normCreatorUser, primaryDomain, brandPreviewAlias });
   const folderScopeFilterSql = buildCreatorFolderScopeFilterSql(sql, {
     folderId: safeFolderId, wid, numericId, pinIdExpr: 'e.pin_id', clause: 'AND', includeCreatorTracked: true
   });
   const orderFrag = resolveAnyOrderSql(sql, sort);
-  const velocityGateCtesSql = buildCreatorPinVelocityGateCtesSql(sql, { wid, pinIdsCteName: needsPreLimitVelocity ? 'base_filtered' : 'paged' });
+  const velocityGateCtesSql = buildCreatorPinVelocityGateCtesSql(sql, needsPreLimitVelocity
+    ? { wid, pinIdsCteName: 'base_filtered' }
+    : { wid, pinIdsCteName: 'paged', pinIdsAlreadyDistinct: true, smallTargetSet: Number(pLim) <= SMALL_TARGET_PAGE_MAX });
   const pagedRef = makeRawFrag(sql, needsPreLimitVelocity ? 'paged' : 'enriched_paged');
 
   const baseFilterSql = sql`
@@ -268,7 +318,8 @@ function buildWideFilteredQuerySql(sql, ctx, needsPreLimitVelocity) {
       AND (${articles_only} = FALSE OR e.is_product = FALSE)
   `;
 
-  const directAndEnrichedSql = sql`WITH direct_pins AS (
+  // Without full_sweep the catalog (cbp) branch is provably empty, so it is omitted entirely.
+  const catalogPinsSql = fullSweep ? sql`
       SELECT
         ${numericId}::int AS competitor_id, cbp_d.board_id, cbp_d.pin_id, cb.name AS cb_board_name,
         ump.title, ump.description, ump.clean_domain, ump.domain, ump.destination_url, ump.board_name, ump.board_slug,
@@ -278,23 +329,26 @@ function buildWideFilteredQuerySql(sql, ctx, needsPreLimitVelocity) {
       FROM (
         SELECT DISTINCT ON (cbp.pin_id) cbp.pin_id, cbp.board_id
         FROM competitor_board_pins cbp
-        WHERE ${effectiveFullSweep} = TRUE AND cbp.competitor_id = ${numericId}
+        WHERE cbp.competitor_id = ${numericId}
         ORDER BY cbp.pin_id, cbp.board_id
       ) cbp_d
       JOIN universal_master_pins ump ON ump.pin_id = cbp_d.pin_id
       LEFT JOIN competitor_boards cb ON cb.competitor_id = ${numericId} AND cb.board_id = cbp_d.board_id
       WHERE ${snowflakeFrag}
-      UNION ALL
+      UNION ALL` : sql``;
+
+  const directAndEnrichedSql = sql`WITH direct_pins AS (
+      WITH ws_vis AS MATERIALIZED (${wsNonCatalogSql})
+      ${catalogPinsSql}
       SELECT
         ${numericId}::int AS competitor_id, ump.board_id, ump.pin_id, NULL::text AS cb_board_name,
         ump.title, ump.description, ump.clean_domain, ump.domain, ump.destination_url, ump.board_name, ump.board_slug,
         ump.save_count, ump.repin_count, ump.comment_count, ump.created_at_pinterest, ump.first_discovered_at,
         ump.is_product, ump.is_linkless, (NOT ${liveUmpSql}) AS is_deleted,
         CASE WHEN jsonb_typeof(ump.metadata) = 'object' THEN ump.metadata->>'deleted_status' ELSE NULL END AS deleted_status
-      FROM (${wsVisSql}) ws_vis
-      JOIN universal_master_pins ump ON ump.pin_id = ws_vis.pin_id
+      FROM universal_master_pins ump
+      JOIN ws_vis ON ws_vis.pin_id = ump.pin_id
       WHERE ${snowflakeFrag} AND ${idMatchSql}
-        AND (${effectiveFullSweep} = FALSE OR NOT EXISTS (SELECT 1 FROM competitor_board_pins cbp_skip WHERE cbp_skip.competitor_id = ${numericId} AND cbp_skip.pin_id = ump.pin_id))
     ),
     enriched AS (
       SELECT
@@ -326,8 +380,8 @@ function buildWideFilteredQuerySql(sql, ctx, needsPreLimitVelocity) {
         (NOT ${liveUmpSql}) AS is_deleted,
         CASE WHEN jsonb_typeof(ump.metadata) = 'object' THEN ump.metadata->>'deleted_status' ELSE NULL END AS deleted_status,
         (COALESCE(ump.is_product, false) OR COALESCE(ump.clean_domain ILIKE '%etsy%' OR ump.clean_domain ILIKE '%shopify%' OR ump.clean_domain ILIKE '%amazon%' OR ump.destination_url ILIKE '%/listing/%' OR ump.destination_url ILIKE '%/product/%' OR ump.destination_url ILIKE '%/item/%' OR ump.destination_url ILIKE '%gumroad.com%', false)) AS is_product
-      FROM (${wsVisSql}) ws_cur
-      JOIN universal_master_pins ump ON ump.pin_id = ws_cur.pin_id
+      FROM universal_master_pins ump
+      JOIN (${wsVisSql}) ws_cur ON ws_cur.pin_id = ump.pin_id
       WHERE ${activeScope} IN ('ecosystem', 'curators', 'all') AND ${primaryDomain} <> '' AND ${snowflakeFrag}
         AND ump.clean_domain IS NOT NULL AND ump.clean_domain <> '' AND ump.clean_domain = ${primaryDomain}
         AND LOWER(TRIM(BOTH FROM REPLACE(COALESCE(ump.creator_username, ''), '@', ''))) NOT IN ('', 'uploaded by user', 'uploaded by pinner', 'anonymous', 'community_curator', ${normCreatorUser}, ${brandPreviewAlias})
@@ -386,7 +440,7 @@ function buildWideFilteredQuerySql(sql, ctx, needsPreLimitVelocity) {
       p.save_count, p.repin_count, p.comment_count, COALESCE(ump_out.share_count, 0)::bigint AS share_count,
       p.velocity, p.daily_repin_velocity, p.delta_saves_24h, p.delta_repins_24h, p.is_linkless,
       COALESCE(NULLIF(ump_out.dominant_color, '#888888'), '#888888') AS dominant_color,
-      COALESCE(CASE WHEN jsonb_typeof(ump_out.visual_annotations) = 'array' AND jsonb_array_length(ump_out.visual_annotations) > 0 THEN ump_out.visual_annotations ELSE NULL END, '[]'::jsonb) AS annotations,
+      ${annotationsOutFrag},
       '{}'::jsonb AS reactions, COALESCE(ump_out.alt_text, '') AS alt_text,
       p.created_at_pinterest, p.first_seen_at, ump_out.updated_at AS last_seen_at,
       p.is_product, p.is_qualified, p.is_deleted, p.deleted_status, p._page_ord, ft.full_count,

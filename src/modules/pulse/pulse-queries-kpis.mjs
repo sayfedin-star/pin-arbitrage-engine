@@ -17,7 +17,7 @@ import {
   activeCampaignFolderFilterSql,
   assertSafeTableAlias
 } from '../../lib/sql-guards.mjs';
-import { liveMasterPinPredicateSql } from '../../lib/live-pin-sql.mjs';
+import { liveMasterPinPredicateSql, LIVE_MASTER_PIN_PREDICATE_SQL } from '../../lib/live-pin-sql.mjs';
 import {
   buildWorkspacePinAdmissionAnchorsCteSql,
   buildWorkspaceDailyVelocityLateralSql,
@@ -50,7 +50,9 @@ export function parseStrictPulseWindow(rawWindow) {
 }
 
 /**
- * Composes Wave-1 workspace-anchored daily velocity CTE + LATERAL joins (`ws_vel`, and `ws_3d` for `3d`).
+ * Composes Wave-1 workspace-anchored daily velocity CTE + LATERAL joins (`ws_vel`), plus for `3d` ONE
+ * set-based `<anchor>_recent_pdm_3d` CTE (latest <= 4 post-anchor non-NULL-save snapshots per live
+ * non-Day-1 pin, per-step `LAG` hydration-jump Rules 1-5 + `>= 10,000,001` ceilings) joined as `ws_3d`.
  * Returns strictly save-only `winGainExpr` preserving `NULL` on Day 1 / < 2 post-anchor snapshots.
  */
 export function buildPulseWorkspaceVelocitySql(
@@ -61,16 +63,18 @@ export function buildPulseWorkspaceVelocitySql(
     pinIdColumn = 'pin_id',
     anchorCteName = 'pa',
     windowParam = '24h',
-    knownLive = false
+    knownLive = false,
+    pinIdsAlreadyDistinct = false
   }
 ) {
   const { window: win, days } = parseStrictPulseWindow(windowParam);
   const safeAnchor = assertSafeTableAlias(anchorCteName);
-  const anchorsCteSql = buildWorkspacePinAdmissionAnchorsCteSql(sql, {
+  const anchorsOnlyCteSql = buildWorkspacePinAdmissionAnchorsCteSql(sql, {
     wid,
     pinIdsCteName,
     pinIdColumn,
-    anchorCteName: safeAnchor
+    anchorCteName: safeAnchor,
+    pinIdsAlreadyDistinct
   });
   const velocityLateralSql = buildWorkspaceDailyVelocityLateralSql(sql, {
     pinIdExpr: 'ump.pin_id',
@@ -84,7 +88,7 @@ export function buildPulseWorkspaceVelocitySql(
   const anchorJoinSql = sqlFrag`LEFT JOIN ${anchorRef} ON ${anchorRef}.pin_id = ump.pin_id`;
 
   const makeUnsafe = (txt) => (sql && typeof sql.unsafe === 'function' ? sql.unsafe(txt) : { __sqlFrag: true, strings: [txt], raw: [txt], args: [], toString: () => txt });
-  const endJumpFrag = makeUnsafe(buildSaveHydrationJumpPredSql({
+  const endJumpSql = buildSaveHydrationJumpPredSql({
     curSaves: 's3.cur_saves',
     prevSaves: 's3.prev_saves',
     curRepins: 's3.cur_repins',
@@ -92,9 +96,9 @@ export function buildPulseWorkspaceVelocitySql(
     prevIsHydrated: 's3.prev_is_hydrated',
     curDate: 's3.cur_date',
     prevDate: 's3.prev_date',
-    createdAt: 'ump.created_at_pinterest'
-  }));
-  const stepJumpFrag = makeUnsafe(buildSaveHydrationJumpPredSql({
+    createdAt: 's3.created_at_pinterest'
+  });
+  const stepJumpSql = buildSaveHydrationJumpPredSql({
     curSaves: 'w3.save_count',
     prevSaves: 'w3.lag_saves',
     curRepins: 'w3.repin_count',
@@ -102,73 +106,97 @@ export function buildPulseWorkspaceVelocitySql(
     prevIsHydrated: 'w3.lag_hyd',
     curDate: 'w3.recorded_date',
     prevDate: 'w3.lag_date',
-    createdAt: 'ump.created_at_pinterest'
-  }));
+    createdAt: 'w3.created_at_pinterest'
+  });
+  const recent3dCte = `${safeAnchor}_recent_pdm_3d`;
+  const liveUmp3Sql = knownLive ? 'TRUE' : LIVE_MASTER_PIN_PREDICATE_SQL('ump3', { hasVelocityColumn: true });
+  const today = "(NOW() AT TIME ZONE 'UTC')::date";
+  const lsDate = "(ump3.last_scraped_at AT TIME ZONE 'UTC')::date";
+  const recent3dCteSql = makeUnsafe(`${recent3dCte} AS MATERIALIZED (
+      SELECT
+        s3.pin_id,
+        CASE
+          WHEN s3.row_cnt < 2 OR s3.cur_date IS NULL OR s3.prev_date IS NULL OR s3.cur_date <= s3.prev_date
+            THEN NULL::bigint
+          WHEN COALESCE(s3.ump_save_count, 0) >= 10000001
+            OR s3.cur_saves >= 10000001
+            OR s3.prev_saves >= 10000001
+            OR COALESCE(s3.has_ceil, FALSE)
+            THEN 0::bigint
+          WHEN COALESCE(s3.has_step_jump, FALSE) OR ${endJumpSql}
+            THEN 0::bigint
+          ELSE LEAST(75000::bigint, GREATEST(0::bigint, (s3.cur_saves - s3.prev_saves)::bigint))
+        END AS gains_3d
+      FROM (
+        SELECT
+          t3.pin_id,
+          MAX(t3.ump_save_count) AS ump_save_count,
+          MAX(t3.created_at_pinterest) AS created_at_pinterest,
+          COUNT(*)::int AS row_cnt,
+          MAX(t3.recorded_date) AS cur_date,
+          MIN(t3.recorded_date) AS prev_date,
+          (ARRAY_AGG(t3.save_count ORDER BY t3.recorded_date DESC))[1] AS cur_saves,
+          (ARRAY_AGG(t3.save_count ORDER BY t3.recorded_date ASC))[1] AS prev_saves,
+          (ARRAY_AGG(t3.repin_count ORDER BY t3.recorded_date DESC))[1] AS cur_repins,
+          (ARRAY_AGG(t3.repin_count ORDER BY t3.recorded_date ASC))[1] AS prev_repins,
+          (ARRAY_AGG(t3.is_hydrated ORDER BY t3.recorded_date ASC))[1] AS prev_is_hydrated,
+          COALESCE(BOOL_OR(t3.save_count >= 10000001), FALSE) AS has_ceil,
+          COALESCE(BOOL_OR(t3.step_jump), FALSE) AS has_step_jump
+        FROM (
+          SELECT
+            w3.*,
+            CASE WHEN w3.lag_date IS NOT NULL AND (${stepJumpSql}) THEN TRUE ELSE FALSE END AS step_jump
+          FROM (
+            SELECT
+              r3.pin_id,
+              r3.ump_save_count,
+              r3.created_at_pinterest,
+              r3.recorded_date,
+              r3.save_count,
+              r3.repin_count,
+              r3.is_hydrated,
+              LAG(r3.recorded_date) OVER w3_win AS lag_date,
+              LAG(r3.save_count) OVER w3_win AS lag_saves,
+              LAG(r3.repin_count) OVER w3_win AS lag_repins,
+              LAG(r3.is_hydrated) OVER w3_win AS lag_hyd
+            FROM (
+              SELECT
+                pdm3.pin_id,
+                ump3.save_count AS ump_save_count,
+                ump3.created_at_pinterest,
+                pdm3.recorded_date,
+                pdm3.save_count,
+                pdm3.repin_count,
+                pdm3.is_hydrated,
+                ROW_NUMBER() OVER (PARTITION BY pdm3.pin_id ORDER BY pdm3.recorded_date DESC) AS rn3
+              FROM ${safeAnchor} a3
+              JOIN universal_master_pins ump3 ON ump3.pin_id = a3.pin_id
+              JOIN pins_daily_metrics pdm3
+                ON pdm3.pin_id = a3.pin_id
+               AND pdm3.recorded_date >= GREATEST(a3.anchor_date, ${today} - 3)
+               AND pdm3.recorded_date >= ${today} - 3
+               AND pdm3.save_count IS NOT NULL
+              WHERE a3.anchor_date IS NOT NULL
+                AND NOT (ump3.last_scraped_at IS NOT NULL AND ${lsDate} <= a3.anchor_date)
+                AND NOT (ump3.first_discovered_at IS NOT NULL AND ump3.last_scraped_at IS NOT NULL
+                  AND ${lsDate} <= (ump3.first_discovered_at AT TIME ZONE 'UTC')::date)
+                AND ${liveUmp3Sql}
+            ) r3
+            WHERE r3.rn3 <= 4
+            WINDOW w3_win AS (PARTITION BY r3.pin_id ORDER BY r3.recorded_date ASC)
+          ) w3
+        ) t3
+        GROUP BY t3.pin_id
+      ) s3
+    )`);
+  const anchorsCteSql = win === '3d'
+    ? sqlFrag`${anchorsOnlyCteSql},
+    ${recent3dCteSql}`
+    : anchorsOnlyCteSql;
 
   const gain3dLateralSql = win === '3d'
     ? sqlFrag`
-        LEFT JOIN LATERAL (
-          SELECT
-            CASE
-              WHEN COALESCE(s3.row_cnt, 0) < 2
-                OR s3.cur_date IS NULL
-                OR s3.prev_date IS NULL
-                OR s3.cur_date <= s3.prev_date
-                THEN NULL::bigint
-              WHEN COALESCE(ump.save_count, 0) >= 10000001
-                OR s3.cur_saves >= 10000001
-                OR s3.prev_saves >= 10000001
-                OR COALESCE(s3.has_ceil, FALSE)
-                THEN 0::bigint
-              WHEN COALESCE(s3.has_step_jump, FALSE) OR ${endJumpFrag}
-                THEN 0::bigint
-              ELSE LEAST(
-                75000::bigint,
-                GREATEST(0::bigint, (s3.cur_saves - s3.prev_saves)::bigint)
-              )
-            END AS gains_3d
-          FROM (
-            SELECT
-              COUNT(*)::int AS row_cnt,
-              MAX(t3.recorded_date) AS cur_date,
-              MIN(t3.recorded_date) AS prev_date,
-              (ARRAY_AGG(t3.save_count ORDER BY t3.recorded_date DESC))[1] AS cur_saves,
-              (ARRAY_AGG(t3.save_count ORDER BY t3.recorded_date ASC))[1] AS prev_saves,
-              (ARRAY_AGG(t3.repin_count ORDER BY t3.recorded_date DESC))[1] AS cur_repins,
-              (ARRAY_AGG(t3.repin_count ORDER BY t3.recorded_date ASC))[1] AS prev_repins,
-              (ARRAY_AGG(t3.is_hydrated ORDER BY t3.recorded_date ASC))[1] AS prev_is_hydrated,
-              COALESCE(BOOL_OR(t3.save_count >= 10000001), FALSE) AS has_ceil,
-              COALESCE(BOOL_OR(t3.step_jump), FALSE) AS has_step_jump
-            FROM (
-              SELECT
-                w3.*,
-                CASE WHEN w3.lag_date IS NOT NULL AND (${stepJumpFrag}) THEN TRUE ELSE FALSE END AS step_jump
-              FROM (
-                SELECT
-                  r3.recorded_date,
-                  r3.save_count,
-                  r3.repin_count,
-                  r3.is_hydrated,
-                  LAG(r3.recorded_date) OVER (ORDER BY r3.recorded_date ASC) AS lag_date,
-                  LAG(r3.save_count) OVER (ORDER BY r3.recorded_date ASC) AS lag_saves,
-                  LAG(r3.repin_count) OVER (ORDER BY r3.recorded_date ASC) AS lag_repins,
-                  LAG(r3.is_hydrated) OVER (ORDER BY r3.recorded_date ASC) AS lag_hyd
-                FROM (
-                  SELECT pdm3.recorded_date, pdm3.save_count, pdm3.repin_count, pdm3.is_hydrated
-                  FROM pins_daily_metrics pdm3
-                  WHERE NOT ws_vel.is_day1_blocked
-                    AND NOT ws_vel.is_tombstoned
-                    AND pdm3.pin_id = ump.pin_id
-                    AND pdm3.recorded_date >= GREATEST(${anchorRef}.anchor_date, (NOW() AT TIME ZONE 'UTC')::date - 3)
-                    AND pdm3.save_count IS NOT NULL
-                  ORDER BY pdm3.recorded_date DESC
-                  LIMIT 4
-                ) r3
-              ) w3
-            ) t3
-          ) s3
-          OFFSET 0
-        ) ws_3d ON TRUE
+        LEFT JOIN ${makeUnsafe(recent3dCte)} ws_3d ON ws_3d.pin_id = ump.pin_id
       `
     : sqlFrag``;
 
@@ -230,7 +258,8 @@ export async function queryKPIs(sql, folderIdNum = null, wid = 1, windowParam = 
     pinIdsCteName: 'scoped_pins',
     anchorCteName: 'pa',
     windowParam: win,
-    knownLive: true
+    knownLive: true,
+    pinIdsAlreadyDistinct: true
   });
 
   const mapKpiRow = (r) => ({
@@ -288,6 +317,7 @@ export async function queryKPIs(sql, folderIdNum = null, wid = 1, windowParam = 
       FROM base_serp_and_tracked
       WHERE is_active_pulse = TRUE
       GROUP BY pin_id
+      ORDER BY pin_id
     ),
     ${vel.anchorsCteSql},
     window_scored AS (
@@ -352,22 +382,22 @@ export async function queryKPIs(sql, folderIdNum = null, wid = 1, windowParam = 
         AND ${liveUmpSql}
     )
     SELECT
-      COUNT(DISTINCT ws.pin_id)::bigint AS total_active_serp_pins,
-      COUNT(DISTINCT ws.pin_id) FILTER (WHERE ws.in_window)::bigint AS active_pins_24h,
-      COUNT(DISTINCT ws.pin_id) FILTER (WHERE ws.is_hydrated = TRUE AND ws.ws_win_gain > 0)::bigint AS pins_gaining_in_window,
+      COUNT(*)::bigint AS total_active_serp_pins,
+      COUNT(*) FILTER (WHERE ws.in_window)::bigint AS active_pins_24h,
+      COUNT(*) FILTER (WHERE ws.is_hydrated = TRUE AND ws.ws_win_gain > 0)::bigint AS pins_gaining_in_window,
       CASE
         WHEN (SELECT ready FROM rollup_ready) THEN (
           SELECT COUNT(*)::bigint
           FROM domain_intelligence_rollup dir
           WHERE dir.workspace_id = ${safeWid}
             AND dir.total_pins > 0
-            AND (dir.domain = 'uploaded by user' OR dir.domain !~* ${PINTEREST_INTERNAL_DOMAIN_SQL_REGEX})
+            AND (dir.domain = 'uploaded by user' OR NOT (POSITION('pin' IN LOWER(dir.domain)) > 0 AND dir.domain ~* ${PINTEREST_INTERNAL_DOMAIN_SQL_REGEX}))
         )
         ELSE (
           SELECT COUNT(*)::bigint
           FROM canonical_domains cd
           WHERE cd.resolved_domain IS NOT NULL
-            AND (cd.resolved_domain = 'uploaded by user' OR cd.resolved_domain !~* ${PINTEREST_INTERNAL_DOMAIN_SQL_REGEX})
+            AND (cd.resolved_domain = 'uploaded by user' OR NOT (POSITION('pin' IN LOWER(cd.resolved_domain)) > 0 AND cd.resolved_domain ~* ${PINTEREST_INTERNAL_DOMAIN_SQL_REGEX}))
         )
       END AS active_domains_24h,
       COUNT(DISTINCT ws.creator_username) FILTER (WHERE ws.in_window)::bigint AS active_creators_24h,

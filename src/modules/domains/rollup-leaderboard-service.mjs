@@ -169,7 +169,7 @@ async function refreshSingleWorkspaceRollup(sql, wid, referenceTime) {
       DELETE FROM domain_intelligence_rollup dir
       WHERE dir.workspace_id = ${wid}
         AND (
-          REGEXP_REPLACE(LOWER(dir.domain), '^www\\.', '') ~* ${PINTEREST_INTERNAL_DOMAIN_SQL_REGEX}
+          (POSITION('pin' IN LOWER(dir.domain)) > 0 AND REGEXP_REPLACE(LOWER(dir.domain), '^www\\.', '') ~* ${PINTEREST_INTERNAL_DOMAIN_SQL_REGEX})
           OR (
             NOT EXISTS (SELECT 1 FROM upserted u WHERE LOWER(u.domain) = LOWER(dir.domain))
             AND NOT EXISTS (SELECT 1 FROM enriched e WHERE LOWER(e.domain) = LOWER(dir.domain))
@@ -346,7 +346,7 @@ export async function listDomainsIntelligenceFast(sql, options = {}) {
             AND (${searchPattern}::text IS NULL OR LOWER(r.domain) LIKE ${searchPattern} ESCAPE '\\')
             ${domainTypeFilterSql}
             ${allowedDomainsFilterSql}
-            AND NOT (REGEXP_REPLACE(LOWER(r.domain), '^www\\.', '') ~* ${PINTEREST_INTERNAL_DOMAIN_SQL_REGEX})
+            AND NOT (POSITION('pin' IN LOWER(r.domain)) > 0 AND REGEXP_REPLACE(LOWER(r.domain), '^www\\.', '') ~* ${PINTEREST_INTERNAL_DOMAIN_SQL_REGEX})
           ${zeroPinRollupUnionSql}
         ),
         rollup_src AS (

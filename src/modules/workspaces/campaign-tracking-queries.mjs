@@ -51,9 +51,9 @@ function buildCampaignWindowLateralSql(sql) {
       prevIsHydrated: `s.base_hyd_${w}d`,
       curDate: 's.latest_date',
       prevDate: `s.base_date_${w}d`,
-      createdAt: 'ump.created_at_pinterest'
+      createdAt: 'p.created_at_pinterest'
     });
-    const ceilPred = `(COALESCE(ump.save_count, 0) >= ${CEIL} OR COALESCE(s.latest_saves, 0) >= ${CEIL} OR COALESCE(s.base_saves_${w}d, 0) >= ${CEIL} OR COALESCE(s.mid_ceil_${w}d, FALSE))`;
+    const ceilPred = `(COALESCE(p.save_count, 0) >= ${CEIL} OR COALESCE(s.latest_saves, 0) >= ${CEIL} OR COALESCE(s.base_saves_${w}d, 0) >= ${CEIL} OR COALESCE(s.mid_ceil_${w}d, FALSE))`;
     return `
         ${ceilPred} AS has_ceiling_${w}d,
         CASE
@@ -92,16 +92,16 @@ function buildCampaignWindowLateralSql(sql) {
 }
 
 function buildCampaignGainSelectSql(sql) {
-  const isSharedSql = `(ump.first_discovered_at IS NULL OR resolved_anchor.anchor_date > (ump.first_discovered_at AT TIME ZONE 'UTC')::date)`;
+  const isSharedSql = `(p.first_discovered_at IS NULL OR resolved_anchor.anchor_date > (p.first_discovered_at AT TIME ZONE 'UTC')::date)`;
   const parts = ROLLING_WINDOWS.map((w) => `
       CASE
         WHEN ws_vel.is_tombstoned OR COALESCE(ws_span.elapsed_days, 0) < ${w} THEN NULL::bigint
-        WHEN COALESCE(ump.save_count, 0) >= ${CEIL} OR COALESCE(ws_span.has_ceiling_${w}d, FALSE) THEN 0::bigint
+        WHEN COALESCE(p.save_count, 0) >= ${CEIL} OR COALESCE(ws_span.has_ceiling_${w}d, FALSE) THEN 0::bigint
         WHEN ${isSharedSql} THEN ws_span.ws_gains_${w}d
         WHEN ws_span.ws_gains_${w}d IS NOT NULL THEN ws_span.ws_gains_${w}d
-        WHEN ump.gains_${w}d IS NULL THEN NULL::bigint
-        WHEN ump.gains_${w}d >= ${CEIL} OR (ump.save_count IS NOT NULL AND (ump.save_count - ump.gains_${w}d) >= ${CEIL}) THEN 0::bigint
-        ELSE ump.gains_${w}d
+        WHEN p.gains_${w}d IS NULL THEN NULL::bigint
+        WHEN p.gains_${w}d >= ${CEIL} OR (p.save_count IS NOT NULL AND (p.save_count - p.gains_${w}d) >= ${CEIL}) THEN 0::bigint
+        ELSE p.gains_${w}d
       END AS gains_${w}d`);
   return makeRawFrag(sql, parts.join(',\n'));
 }
@@ -123,11 +123,12 @@ export async function listCampaignTrackedPins(sql, { folderId, workspaceId, sour
     wid,
     pinIdsCteName: 'paged_ctp',
     pinIdColumn: 'pin_id',
-    anchorCteName: 'ws_pin_anchors'
+    anchorCteName: 'ws_pin_anchors',
+    smallTargetSet: lim <= 100
   });
   const velLateralSql = buildWorkspaceDailyVelocityLateralSql(sql, {
     pinIdExpr: 'p.pin_id',
-    umpAlias: 'ump',
+    umpAlias: 'p',
     anchorDateCol: 'resolved_anchor.anchor_date',
     lateralAlias: 'ws_vel'
   });
@@ -149,7 +150,12 @@ export async function listCampaignTrackedPins(sql, { folderId, workspaceId, sour
         ) AS seed_query,
         ctp.is_active,
         ctp.added_at,
-        (LEAST(ctp.added_at, COALESCE(wnp.first_seen_at, ctp.added_at)) AT TIME ZONE 'UTC')::date AS anchor_date
+        (LEAST(ctp.added_at, COALESCE(wnp.first_seen_at, ctp.added_at)) AT TIME ZONE 'UTC')::date AS anchor_date,
+        ump_f.title, ump_f.board_name, ump_f.image_url, ump_f.clean_domain, ump_f.domain,
+        ump_f.destination_url, ump_f.creator_username, ump_f.save_count, ump_f.repin_count,
+        ump_f.metadata, ump_f.created_at_pinterest, ump_f.last_scraped_at, ump_f.first_discovered_at,
+        ump_f.delta_saves_24h, ump_f.delta_repins_24h, ump_f.daily_save_velocity, ump_f.daily_repin_velocity,
+        ump_f.gains_5d, ump_f.gains_7d, ump_f.gains_10d, ump_f.gains_15d
       FROM campaign_tracked_pins ctp
       LEFT JOIN universal_master_pins ump_f ON ump_f.pin_id = ctp.pin_id
       LEFT JOIN workspace_newborn_pins wnp
@@ -174,30 +180,28 @@ export async function listCampaignTrackedPins(sql, { folderId, workspaceId, sour
       p.seed_query,
       p.is_active,
       p.added_at,
-      ump.title,
-      ump.board_name,
-      ump.image_url,
-      COALESCE(ump.clean_domain, ump.domain, '') AS domain,
-      ump.destination_url,
-      ump.creator_username,
-      ump.save_count,
-      ump.repin_count,
+      p.title,
+      p.board_name,
+      p.image_url,
+      COALESCE(p.clean_domain, p.domain, '') AS domain,
+      p.destination_url,
+      p.creator_username,
+      p.save_count,
+      p.repin_count,
       ws_vel.is_tombstoned AS is_deleted,
-      CASE WHEN ws_vel.is_tombstoned AND jsonb_typeof(ump.metadata) = 'object' THEN ump.metadata->>'deleted_status' ELSE NULL END AS deleted_status,
+      CASE WHEN ws_vel.is_tombstoned AND jsonb_typeof(p.metadata) = 'object' THEN p.metadata->>'deleted_status' ELSE NULL END AS deleted_status,
       ws_vel.daily_save_velocity,
       ws_vel.daily_repin_velocity,
       ws_vel.delta_saves_24h,
       ws_vel.delta_repins_24h,
       ${gainsSelectSql},
-      ump.created_at_pinterest,
-      ump.last_scraped_at
+      p.created_at_pinterest,
+      p.last_scraped_at
     FROM paged_ctp p
-    LEFT JOIN universal_master_pins ump ON ump.pin_id = p.pin_id
     LEFT JOIN ws_pin_anchors pa ON pa.pin_id = p.pin_id
     LEFT JOIN LATERAL (SELECT COALESCE(pa.anchor_date, p.anchor_date) AS anchor_date) resolved_anchor ON TRUE
     ${velLateralSql}
     ${wsSpanLateralSql}
-    WHERE COALESCE(ump.is_repin, FALSE) = FALSE
     ORDER BY ws_vel.daily_save_velocity DESC NULLS LAST, p.added_at DESC;
   `;
 

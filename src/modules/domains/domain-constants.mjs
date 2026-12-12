@@ -31,6 +31,11 @@ const SAFE_DOMAIN_SQL_EXPR_RE = /^[a-zA-Z0-9_.\s(),':/?#@*+\-[\]^\\$]+$/;
 const SQL_PLACEHOLDER_IN_CLAUSE = PLACEHOLDER_DOMAINS_SQL_LIST
   .map((token) => `'${token.replace(/'/g, "''")}'`)
   .join(', ');
+const BLOCKED_TLD_SQL_IN_CLAUSE = (BLOCKED_TLD_SQL_REGEX.match(/\(([a-z|]+)\)\$$/)?.[1] || '')
+  .split('|')
+  .map((tld) => `'${tld}'`)
+  .join(', ');
+if (!BLOCKED_TLD_SQL_IN_CLAUSE) throw new Error('BLOCKED_TLD_SQL_REGEX must end with a (tld|...)$ alternation');
 
 function assertSafeDomainSqlExpr(exprSql) {
   const expr = String(exprSql || '').trim();
@@ -84,7 +89,14 @@ export function canonicalExternalDomainSqlExpr(colExpr) {
  */
 export function eligibleExternalDomainWhereSql(canonicalExpr = 'domain') {
   const expr = assertSafeDomainSqlExpr(canonicalExpr);
-  return `(${expr} IS NOT NULL AND ${expr} <> '' AND LENGTH(${expr}) <= 253 AND ${expr} NOT IN (${SQL_PLACEHOLDER_IN_CLAUSE}) AND ${expr} ~ '${EXTERNAL_FQDN_SQL_REGEX}' AND NOT (${expr} ~* '${BLOCKED_TLD_SQL_REGEX}') AND NOT (${expr} ~* '${PINTEREST_INTERNAL_DOMAIN_SQL_REGEX}'))`;
+  const tld = `SPLIT_PART(${expr}, '.', -1)`;
+  // Pure-C ASCII FQDN fast path: total length <= 63 bounds every label <= 61 chars and the
+  // absence of `xn--` rules out the punycode TLD branch, so it is set-equal to the FQDN regex.
+  const fastFqdn = `POSITION('.' IN ${expr}) > 1 AND TRANSLATE(${expr}, 'abcdefghijklmnopqrstuvwxyz0123456789.-', '') = '' AND LEFT(${expr}, 1) <> '-' AND RIGHT(${expr}, 1) NOT IN ('.', '-') AND POSITION('..' IN ${expr}) = 0 AND POSITION('.-' IN ${expr}) = 0 AND POSITION('-.' IN ${expr}) = 0 AND LENGTH(${tld}) >= 2 AND TRANSLATE(${tld}, 'abcdefghijklmnopqrstuvwxyz', '') = ''`;
+  const fqdn = `(CASE WHEN LENGTH(${expr}) <= 63 AND POSITION('xn--' IN ${expr}) = 0 THEN (${fastFqdn}) ELSE ${expr} ~ '${EXTERNAL_FQDN_SQL_REGEX}' END)`;
+  // The FQDN conjunct admits only lowercase ASCII, so the literal TLD / 'pin' guards below are
+  // exact pre-filters: each regex can only match when its guard holds.
+  return `(${expr} IS NOT NULL AND ${expr} <> '' AND LENGTH(${expr}) <= 253 AND ${expr} NOT IN (${SQL_PLACEHOLDER_IN_CLAUSE}) AND ${fqdn} AND NOT (${tld} IN (${BLOCKED_TLD_SQL_IN_CLAUSE}) AND ${expr} ~* '${BLOCKED_TLD_SQL_REGEX}') AND NOT (POSITION('pin' IN ${expr}) > 0 AND ${expr} ~* '${PINTEREST_INTERNAL_DOMAIN_SQL_REGEX}'))`;
 }
 
 /**

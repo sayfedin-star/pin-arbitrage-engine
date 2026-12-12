@@ -216,10 +216,8 @@ export async function probeTaxonomyDue(sql, { workspaceId, folderId = null, keyw
   if (!plan.active) return { due: 0, has_due: false, reason: plan.reason };
 
   const nowMs = Date.now();
-  const rawTermSlugSql = interestSlugPgExprSql(sql, 'dt.norm_term');
-  const rawTagSlugSql = interestSlugPgExprSql(sql, 'drt.raw_tag');
-  const termSlugSql = sql`CASE WHEN dt.norm_term ~ '^[a-z0-9]+( [a-z0-9]+)*$' THEN REPLACE(dt.norm_term, ' ', '-') ELSE ${rawTermSlugSql} END`;
-  const tagSlugSql = sql`CASE WHEN drt.raw_tag ~ '^[a-z0-9]+( [a-z0-9]+)*$' THEN REPLACE(drt.raw_tag, ' ', '-') ELSE ${rawTagSlugSql} END`;
+  const termSlugSql = interestSlugPgExprSql(sql, 'dt.norm_term');
+  const tagSlugSql = interestSlugPgExprSql(sql, 'drt.raw_tag');
   const termsCteSql = buildTaxonomyTermsCteSql(sql, { wid, fid, kid, plan });
   const minPossibleDays = Math.max(
     1,
@@ -272,31 +270,37 @@ export async function probeTaxonomyDue(sql, { workspaceId, folderId = null, keyw
   const scopePinsSql = buildTaxonomyProbePinsSql(sql, { wid, fid, kid, plan });
   const annScopeKeys = Array.from(plan.scopeAnnDaysMap.keys());
   const annScopeDays = Array.from(plan.scopeAnnDaysMap.values());
-  const annSlugsCtesSql = buildTaxonomyAnnSlugsCtesSql(sql, { scopePinsSql, annScopeKeys, annScopeDays, plan, tagSlugSql });
-  const annRows = await sql`
-    WITH ${annSlugsCtesSql},
-    uncached_ann AS MATERIALIZED (
-      SELECT 'ann'::text AS kind, a.slug, a.eff_days AS days, NULL::timestamptz AS updated_at, TRUE AS is_mapped
-      FROM ann_slugs a
-      WHERE NOT EXISTS (
-        SELECT 1 FROM trends_cache tc
-        WHERE tc.cache_kind = 'interest_taxonomy' AND tc.country = 'US' AND tc.filter_key = a.slug
+  const runAnnProbe = async (sampleLimit = null) => {
+    const annSlugsCtesSql = buildTaxonomyAnnSlugsCtesSql(sql, { scopePinsSql, annScopeKeys, annScopeDays, plan, tagSlugSql, sampleLimit });
+    return sql`
+      WITH ${annSlugsCtesSql},
+      uncached_ann AS MATERIALIZED (
+        SELECT 'ann'::text AS kind, a.slug, a.eff_days AS days, NULL::timestamptz AS updated_at, TRUE AS is_mapped
+        FROM ann_slugs a
+        WHERE NOT EXISTS (
+          SELECT 1 FROM trends_cache tc
+          WHERE tc.cache_kind = 'interest_taxonomy' AND tc.country = 'US' AND tc.filter_key = a.slug
+        )
+        LIMIT 1
       )
-      LIMIT 1
-    )
-    SELECT kind, slug, days, updated_at, is_mapped FROM uncached_ann
-    UNION ALL
-    SELECT 'ann'::text AS kind, a.slug, a.eff_days AS days, tc.updated_at,
-           (CASE WHEN tc.updated_at IS NULL OR tc.updated_at > NOW() - make_interval(secs => ${minPossibleDays}::double precision * 77760.0)
-                 THEN TRUE ELSE LOWER(COALESCE(tc.payload->>'mapped', 'true')) <> 'false' END) AS is_mapped
-    FROM ann_slugs a
-    JOIN trends_cache tc ON tc.cache_kind = 'interest_taxonomy' AND tc.country = 'US' AND tc.filter_key = a.slug
-    WHERE NOT EXISTS (SELECT 1 FROM uncached_ann)
-      AND (tc.updated_at IS NULL
-        OR (tc.updated_at <= NOW() - make_interval(secs => ${minPossibleDays}::double precision * 77760.0)
-            AND tc.updated_at <= NOW() - make_interval(secs => (CASE WHEN LOWER(COALESCE(tc.payload->>'mapped', 'true')) = 'false' THEN ${plan.unmappedRetryDays} ELSE a.eff_days END)::double precision * 77760.0)));`;
-
-  const annDue = findFirstDueTaxonomyRow(annRows, plan, nowMs, 'ann');
+      SELECT kind, slug, days, updated_at, is_mapped FROM uncached_ann
+      UNION ALL
+      SELECT 'ann'::text AS kind, a.slug, a.eff_days AS days, tc.updated_at,
+             (CASE WHEN tc.updated_at IS NULL OR tc.updated_at > NOW() - make_interval(secs => ${minPossibleDays}::double precision * 77760.0)
+                   THEN TRUE ELSE LOWER(COALESCE(tc.payload->>'mapped', 'true')) <> 'false' END) AS is_mapped
+      FROM ann_slugs a
+      JOIN trends_cache tc ON tc.cache_kind = 'interest_taxonomy' AND tc.country = 'US' AND tc.filter_key = a.slug
+      WHERE NOT EXISTS (SELECT 1 FROM uncached_ann)
+        AND (tc.updated_at IS NULL
+          OR (tc.updated_at <= NOW() - make_interval(secs => ${minPossibleDays}::double precision * 77760.0)
+              AND tc.updated_at <= NOW() - make_interval(secs => (CASE WHEN LOWER(COALESCE(tc.payload->>'mapped', 'true')) = 'false' THEN ${plan.unmappedRetryDays} ELSE a.eff_days END)::double precision * 77760.0)));`;
+  };
+  const uniqueAnnDays = new Set(annScopeDays.map((d) => Number(d) || plan.minAnnMappedDays));
+  if (plan.minAnnotationPins <= 1 && uniqueAnnDays.size <= 1) {
+    const sampleDue = findFirstDueTaxonomyRow(await runAnnProbe(64), plan, nowMs, 'ann');
+    if (sampleDue) return sampleDue;
+  }
+  const annDue = findFirstDueTaxonomyRow(await runAnnProbe(null), plan, nowMs, 'ann');
   if (annDue) return annDue;
 
   return { due: 0, has_due: false, reason: 'fresh' };

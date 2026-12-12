@@ -120,7 +120,7 @@ export function buildZeroPinExplicitDomainsUnionSql({
         ${explicitSourceSql}
       ) wp
       WHERE ${ELIGIBLE_WP_DOMAIN_FRAG}
-        AND NOT (wp.domain ~* ${PINTEREST_INTERNAL_DOMAIN_SQL_REGEX})
+        AND NOT (POSITION('pin' IN LOWER(wp.domain)) > 0 AND wp.domain ~* ${PINTEREST_INTERNAL_DOMAIN_SQL_REGEX})
         AND (${searchPattern}::text IS NULL OR wp.domain LIKE LOWER(${searchPattern}) ESCAPE '\\')
         ${allowedFilterSql}
         AND NOT EXISTS (
@@ -158,7 +158,7 @@ export function buildZeroPinExplicitDomainsUnionSql({
       ${explicitSourceSql}
     ) wp
     WHERE ${ELIGIBLE_WP_DOMAIN_FRAG}
-      AND NOT (wp.domain ~* ${PINTEREST_INTERNAL_DOMAIN_SQL_REGEX})
+      AND NOT (POSITION('pin' IN LOWER(wp.domain)) > 0 AND wp.domain ~* ${PINTEREST_INTERNAL_DOMAIN_SQL_REGEX})
       AND (${searchPattern}::text IS NULL OR wp.domain LIKE LOWER(${searchPattern}) ESCAPE '\\')
       ${allowedFilterSql}
       AND NOT EXISTS (
@@ -207,16 +207,18 @@ export function buildDomainAggregationCtes({
     pillar: forRollupRefresh ? 'all' : pillar
   });
 
+  // Every Pinterest-internal alternative contains a literal `pin`, so the pure-C POSITION guard
+  // only skips rows the case-insensitive regex could never match.
   const dedupWhereSql = forRollupRefresh
     ? sqlFrag`
         WHERE clean_domain IS NOT NULL
           AND clean_domain <> ''
-          AND NOT (REGEXP_REPLACE(LOWER(clean_domain), '^www\\.', '') ~* ${PINTEREST_INTERNAL_DOMAIN_SQL_REGEX})
+          AND NOT (POSITION('pin' IN LOWER(clean_domain)) > 0 AND REGEXP_REPLACE(LOWER(clean_domain), '^www\\.', '') ~* ${PINTEREST_INTERNAL_DOMAIN_SQL_REGEX})
       `
     : sqlFrag`
         WHERE clean_domain IS NOT NULL
           AND clean_domain <> ''
-          AND NOT (REGEXP_REPLACE(LOWER(clean_domain), '^www\\.', '') ~* ${PINTEREST_INTERNAL_DOMAIN_SQL_REGEX})
+          AND NOT (POSITION('pin' IN LOWER(clean_domain)) > 0 AND REGEXP_REPLACE(LOWER(clean_domain), '^www\\.', '') ~* ${PINTEREST_INTERNAL_DOMAIN_SQL_REGEX})
           AND (${searchPattern}::text IS NULL OR LOWER(clean_domain) LIKE LOWER(${searchPattern}) ESCAPE '\\')
           ${domainTypeFilterSql}
           ${allowedDomainsFilterSql}
@@ -264,7 +266,11 @@ export function buildDomainAggregationCtes({
         velocity::numeric AS velocity,
         NULLIF(username, '') AS username,
         COALESCE(NULLIF(url_slug, '/'), '/') AS url_slug,
-        COALESCE(creative_signature, pin_id) AS creative_signature
+        COALESCE(creative_signature, pin_id) AS creative_signature,
+        (
+          POSITION(REPLACE(username, '_', '') IN SPLIT_PART(REPLACE(clean_domain, '-', ''), '.', 1)) > 0
+          OR POSITION(SPLIT_PART(REPLACE(clean_domain, '-', ''), '.', 1) IN REPLACE(username, '_', '')) > 0
+        ) AS is_brand_account
       FROM raw_occurrences
       ${dedupWhereSql}
     ),
@@ -312,11 +318,7 @@ export function buildDomainAggregationCtes({
               MIN(dp.username) FILTER (
                 WHERE dp.username IS NOT NULL AND dp.username <> ''
                   AND dp.username NOT LIKE 'preview\\_%' ESCAPE '\\'
-                  AND (
-                    REPLACE(dp.username, '_', '') = SPLIT_PART(REPLACE(dp.clean_domain, '-', ''), '.', 1)
-                    OR SPLIT_PART(REPLACE(dp.clean_domain, '-', ''), '.', 1) LIKE '%' || REPLACE(REPLACE(REPLACE(REPLACE(dp.username, '_', ''), '\\', '\\\\'), '%', '\\%'), '_', '\\_') || '%' ESCAPE '\\'
-                    OR REPLACE(dp.username, '_', '') LIKE '%' || REPLACE(REPLACE(REPLACE(SPLIT_PART(REPLACE(dp.clean_domain, '-', ''), '.', 1), '\\', '\\\\'), '%', '\\%'), '_', '\\_') || '%' ESCAPE '\\'
-                  )
+                  AND dp.is_brand_account
               )
             ],
             NULL
@@ -324,11 +326,7 @@ export function buildDomainAggregationCtes({
             (ARRAY_AGG(DISTINCT dp.username) FILTER (
               WHERE dp.username IS NOT NULL AND dp.username <> ''
                 AND dp.username NOT LIKE 'preview\\_%' ESCAPE '\\'
-                AND NOT (
-                  REPLACE(dp.username, '_', '') = SPLIT_PART(REPLACE(dp.clean_domain, '-', ''), '.', 1)
-                  OR SPLIT_PART(REPLACE(dp.clean_domain, '-', ''), '.', 1) LIKE '%' || REPLACE(REPLACE(REPLACE(REPLACE(dp.username, '_', ''), '\\', '\\\\'), '%', '\\%'), '_', '\\_') || '%' ESCAPE '\\'
-                  OR REPLACE(dp.username, '_', '') LIKE '%' || REPLACE(REPLACE(REPLACE(SPLIT_PART(REPLACE(dp.clean_domain, '-', ''), '.', 1), '\\', '\\\\'), '%', '\\%'), '_', '\\_') || '%' ESCAPE '\\'
-                )
+                AND NOT dp.is_brand_account
             ))[1:5],
             ARRAY[]::text[]
           )

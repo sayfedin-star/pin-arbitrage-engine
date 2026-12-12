@@ -42,6 +42,11 @@ export {
 /**
  * Emits a named CTE (`<anchorCteName>`) returning `(pin_id, anchor_ts, anchor_date)` for all
  * `pin_id`s in `pinIdsCteName` across all 6 active daily-tracked workspace surfaces.
+ *
+ * Planner options (result-neutral; output is always one row per admitted pin):
+ * - `pinIdsAlreadyDistinct`: skips `DISTINCT` in `_tp` when the caller's pin CTE is already unique.
+ * - `smallTargetSet`: for paged callers (`<= ~100` pins) drives per-pin `LATERAL` index probes
+ *   (`idx_ksp_pin_id`, `workspace_newborn_pins` PK, `idx_ctp_pin_ws`, `idx_wctp_pin_ws`) from `_tp`.
  */
 export function buildWorkspacePinAdmissionAnchorsCteSql(
   sql,
@@ -53,7 +58,9 @@ export function buildWorkspacePinAdmissionAnchorsCteSql(
     includeWatchlistFullSweepCreators = true,
     includeCrawledGraphSeeds = false,
     includeCampaignFullSweepCreators = false,
-    includePassiveDiscoveryFallback = false
+    includePassiveDiscoveryFallback = false,
+    pinIdsAlreadyDistinct = false,
+    smallTargetSet = false
   } = {}
 ) {
   const safeWid = parsePositiveWorkspaceId(wid);
@@ -73,27 +80,37 @@ export function buildWorkspacePinAdmissionAnchorsCteSql(
     `;
   }
 
+  // MIN(created_at) per competitor is exact: GREATEST(a, COALESCE(d, a)) is non-decreasing in `a`.
+  const wlFullSweepCteSql = includeWatchlistFullSweepCreators
+    ? sql`,
+      _wl_fs AS MATERIALIZED (
+        SELECT cp_va.id AS competitor_id, MIN(ww_cva.created_at) AS created_at
+        FROM public.workspace_watchlist ww_cva
+        JOIN competitor_profiles cp_va
+          ON LOWER(cp_va.username) = LOWER(ww_cva.entity_key)
+        WHERE ww_cva.workspace_id = ${safeWid}
+          AND ww_cva.entity_type = 'creator'
+          AND ww_cva.sweep_mode = 'full_sweep'
+          AND ww_cva.is_paused = FALSE
+        GROUP BY cp_va.id
+      )`
+    : rawVelocitySql(sql, '');
+
   const watchlistFullSweepBranchSql = includeWatchlistFullSweepCreators
     ? sql`
         UNION ALL
         SELECT
           cbp_va.pin_id,
-          GREATEST(ww_cva.created_at, COALESCE(cbp_va.discovered_at, ww_cva.created_at)) AS anchor_ts
-        FROM public.workspace_watchlist ww_cva
-        JOIN competitor_profiles cp_va
-          ON LOWER(cp_va.username) = LOWER(ww_cva.entity_key)
-        JOIN _tp tp_cva ON TRUE
+          GREATEST(wl_cva.created_at, COALESCE(cbp_va.discovered_at, wl_cva.created_at)) AS anchor_ts
+        FROM _tp tp_cva
         JOIN LATERAL (
-          SELECT cbp_va.pin_id, cbp_va.discovered_at
+          SELECT cbp_va.pin_id, cbp_va.competitor_id, cbp_va.discovered_at
           FROM competitor_board_pins cbp_va
-          WHERE cbp_va.competitor_id = cp_va.id
-            AND cbp_va.pin_id = tp_cva.pin_id
+          WHERE cbp_va.pin_id = tp_cva.pin_id
           OFFSET 0
         ) cbp_va ON TRUE
-        WHERE ww_cva.workspace_id = ${safeWid}
-          AND ww_cva.entity_type = 'creator'
-          AND ww_cva.sweep_mode = 'full_sweep'
-          AND ww_cva.is_paused = FALSE
+        JOIN _wl_fs wl_cva ON wl_cva.competitor_id = cbp_va.competitor_id
+        WHERE EXISTS (SELECT 1 FROM _wl_fs)
       `
     : rawVelocitySql(sql, '');
 
@@ -102,24 +119,128 @@ export function buildWorkspacePinAdmissionAnchorsCteSql(
         UNION ALL
         SELECT
           cbp_fci.pin_id,
-          GREATEST(fci_va.added_at, COALESCE(cbp_fci.discovered_at, fci_va.added_at)) AS anchor_ts
+          GREATEST(fs_fci.added_at, COALESCE(cbp_fci.discovered_at, fs_fci.added_at)) AS anchor_ts
+        FROM _tp tp_fci
+        JOIN LATERAL (
+          SELECT cbp_fci.pin_id, cbp_fci.competitor_id, cbp_fci.discovered_at
+          FROM competitor_board_pins cbp_fci
+          WHERE cbp_fci.pin_id = tp_fci.pin_id
+          OFFSET 0
+        ) cbp_fci ON TRUE
+        JOIN _fci_fs fs_fci ON fs_fci.competitor_id = cbp_fci.competitor_id
+        WHERE EXISTS (SELECT 1 FROM _fci_fs)
+      `
+    : rawVelocitySql(sql, '');
+
+  // MIN(added_at) per competitor is exact: GREATEST(a, COALESCE(d, a)) is non-decreasing in `a`.
+  const fciFullSweepCteSql = includeCampaignFullSweepCreators
+    ? sql`,
+      _fci_fs AS MATERIALIZED (
+        SELECT fci_va.competitor_id, MIN(fci_va.added_at) AS added_at
         FROM public.folder_competitor_items fci_va
         JOIN keyword_folders kf_fci
           ON kf_fci.id = fci_va.folder_id
          AND kf_fci.workspace_id = ${safeWid}
-        JOIN _tp tp_fci ON TRUE
-        JOIN LATERAL (
-          SELECT cbp_fci.pin_id, cbp_fci.discovered_at
-          FROM competitor_board_pins cbp_fci
-          WHERE cbp_fci.competitor_id = fci_va.competitor_id
-            AND cbp_fci.pin_id = tp_fci.pin_id
-          OFFSET 0
-        ) cbp_fci ON TRUE
         WHERE fci_va.workspace_id = ${safeWid}
           AND fci_va.is_active = TRUE
           AND LOWER(COALESCE(fci_va.tracking_mode, '')) = 'full_sweep'
-      `
+        GROUP BY fci_va.competitor_id
+      )`
     : rawVelocitySql(sql, '');
+
+  const tpDistinctSql = rawVelocitySql(sql, pinIdsAlreadyDistinct ? '' : 'DISTINCT ');
+  const coreSurfacesSql = smallTargetSet
+    ? sql`
+        SELECT tp_k.pin_id, ksp_l.anchor_ts
+        FROM _tp tp_k
+        JOIN LATERAL (
+          SELECT ksp_va.first_seen_at AS anchor_ts
+          FROM public.keyword_serp_positions ksp_va
+          WHERE ksp_va.pin_id = tp_k.pin_id
+            AND ksp_va.workspace_id = ${safeWid}
+            AND NOT EXISTS (
+              SELECT 1 FROM keyword_ignored_pins kip_va
+              WHERE kip_va.workspace_id = ${safeWid}
+                AND kip_va.keyword_id = ksp_va.keyword_id
+                AND kip_va.pin_id = ksp_va.pin_id
+            )
+            AND ksp_va.keyword_id IN (SELECT keyword_id FROM _active_kw)
+        ) ksp_l ON TRUE
+        WHERE EXISTS (SELECT 1 FROM _active_kw)
+        UNION ALL
+        SELECT tp_n.pin_id, wnp_l.anchor_ts
+        FROM _tp tp_n
+        JOIN LATERAL (
+          SELECT wnp_va.first_seen_at AS anchor_ts
+          FROM workspace_newborn_pins wnp_va
+          WHERE wnp_va.workspace_id = ${safeWid}
+            AND wnp_va.pin_id = tp_n.pin_id
+            AND COALESCE(wnp_va.stage, '') <> 'discarded'
+        ) wnp_l ON TRUE
+        UNION ALL
+        SELECT tp_c.pin_id, ct_l.anchor_ts
+        FROM _tp tp_c
+        JOIN LATERAL (
+          SELECT ct_va.added_at AS anchor_ts
+          FROM campaign_tracked_pins ct_va
+          WHERE ct_va.pin_id = tp_c.pin_id
+            AND ct_va.workspace_id = ${safeWid}
+            AND ct_va.is_active = TRUE
+        ) ct_l ON TRUE
+        UNION ALL
+        SELECT tp_ww.pin_id, ww_va.created_at AS anchor_ts
+        FROM _tp tp_ww
+        JOIN workspace_watchlist ww_va
+          ON ww_va.workspace_id = ${safeWid}
+         AND ww_va.entity_type = 'pin'
+         AND LOWER(ww_va.entity_key) = LOWER(tp_ww.pin_id)
+        UNION ALL
+        SELECT tp_t.pin_id, wctp_l.anchor_ts
+        FROM _tp tp_t
+        JOIN LATERAL (
+          SELECT wctp_va.enrolled_at AS anchor_ts
+          FROM workspace_creator_tracked_pins wctp_va
+          WHERE wctp_va.pin_id = tp_t.pin_id
+            AND wctp_va.workspace_id = ${safeWid}
+            AND wctp_va.is_active = TRUE
+        ) wctp_l ON TRUE`
+    : sql`
+        SELECT ksp_va.pin_id, ksp_va.first_seen_at AS anchor_ts
+        FROM public.keyword_serp_positions ksp_va
+        WHERE ksp_va.workspace_id = ${safeWid}
+          AND ksp_va.pin_id IN (SELECT pin_id FROM _tp)
+          AND NOT EXISTS (
+            SELECT 1 FROM keyword_ignored_pins kip_va
+            WHERE kip_va.workspace_id = ${safeWid}
+              AND kip_va.keyword_id = ksp_va.keyword_id
+              AND kip_va.pin_id = ksp_va.pin_id
+          )
+          AND ksp_va.keyword_id IN (SELECT keyword_id FROM _active_kw)
+        UNION ALL
+        SELECT wnp_va.pin_id, wnp_va.first_seen_at AS anchor_ts
+        FROM workspace_newborn_pins wnp_va
+        WHERE wnp_va.workspace_id = ${safeWid}
+          AND COALESCE(wnp_va.stage, '') <> 'discarded'
+          AND wnp_va.pin_id IN (SELECT pin_id FROM _tp)
+        UNION ALL
+        SELECT ct_va.pin_id, ct_va.added_at AS anchor_ts
+        FROM campaign_tracked_pins ct_va
+        WHERE ct_va.workspace_id = ${safeWid}
+          AND ct_va.is_active = TRUE
+          AND ct_va.pin_id IN (SELECT pin_id FROM _tp)
+        UNION ALL
+        SELECT tp_ww.pin_id, ww_va.created_at AS anchor_ts
+        FROM _tp tp_ww
+        JOIN workspace_watchlist ww_va
+          ON ww_va.workspace_id = ${safeWid}
+         AND ww_va.entity_type = 'pin'
+         AND LOWER(ww_va.entity_key) = LOWER(tp_ww.pin_id)
+        UNION ALL
+        SELECT wctp_va.pin_id, wctp_va.enrolled_at AS anchor_ts
+        FROM workspace_creator_tracked_pins wctp_va
+        WHERE wctp_va.workspace_id = ${safeWid}
+          AND wctp_va.is_active = TRUE
+          AND wctp_va.pin_id IN (SELECT pin_id FROM _tp)`;
 
   const crawledSeedBranchSql = (includeCrawledGraphSeeds || includePassiveDiscoveryFallback)
     ? sql`
@@ -189,7 +310,7 @@ export function buildWorkspacePinAdmissionAnchorsCteSql(
   return sql`
     ${anchorCteRef} AS (
       WITH _tp AS MATERIALIZED (
-        SELECT DISTINCT ${pinColRef} AS pin_id
+        SELECT ${tpDistinctSql}${pinColRef} AS pin_id
         FROM ${pinCteRef}
         WHERE ${pinColRef} IS NOT NULL
       ),
@@ -205,48 +326,13 @@ export function buildWorkspacePinAdmissionAnchorsCteSql(
         WHERE kfi_va.workspace_id = ${safeWid}
           AND kfi_va.is_active = TRUE
           AND kf_va.workspace_id = ${safeWid}
-      )
+      )${wlFullSweepCteSql}${fciFullSweepCteSql}
       SELECT
         a.pin_id,
         MIN(a.anchor_ts) AS anchor_ts,
         (MIN(a.anchor_ts) AT TIME ZONE 'UTC')::date AS anchor_date
       FROM (
-        SELECT ksp_va.pin_id, ksp_va.first_seen_at AS anchor_ts
-        FROM public.keyword_serp_positions ksp_va
-        WHERE ksp_va.workspace_id = ${safeWid}
-          AND ksp_va.pin_id IN (SELECT pin_id FROM _tp)
-          AND NOT EXISTS (
-            SELECT 1 FROM keyword_ignored_pins kip_va
-            WHERE kip_va.workspace_id = ${safeWid}
-              AND kip_va.keyword_id = ksp_va.keyword_id
-              AND kip_va.pin_id = ksp_va.pin_id
-          )
-          AND ksp_va.keyword_id IN (SELECT keyword_id FROM _active_kw)
-        UNION ALL
-        SELECT wnp_va.pin_id, wnp_va.first_seen_at AS anchor_ts
-        FROM workspace_newborn_pins wnp_va
-        WHERE wnp_va.workspace_id = ${safeWid}
-          AND COALESCE(wnp_va.stage, '') <> 'discarded'
-          AND wnp_va.pin_id IN (SELECT pin_id FROM _tp)
-        UNION ALL
-        SELECT ct_va.pin_id, ct_va.added_at AS anchor_ts
-        FROM campaign_tracked_pins ct_va
-        WHERE ct_va.workspace_id = ${safeWid}
-          AND ct_va.is_active = TRUE
-          AND ct_va.pin_id IN (SELECT pin_id FROM _tp)
-        UNION ALL
-        SELECT tp_ww.pin_id, ww_va.created_at AS anchor_ts
-        FROM _tp tp_ww
-        JOIN workspace_watchlist ww_va
-          ON ww_va.workspace_id = ${safeWid}
-         AND ww_va.entity_type = 'pin'
-         AND LOWER(ww_va.entity_key) = LOWER(tp_ww.pin_id)
-        UNION ALL
-        SELECT wctp_va.pin_id, wctp_va.enrolled_at AS anchor_ts
-        FROM workspace_creator_tracked_pins wctp_va
-        WHERE wctp_va.workspace_id = ${safeWid}
-          AND wctp_va.is_active = TRUE
-          AND wctp_va.pin_id IN (SELECT pin_id FROM _tp)
+        ${coreSurfacesSql}
         ${watchlistFullSweepBranchSql}
         UNION ALL
         SELECT kspp_va.pin_id, kspp_va.first_seen_at AS anchor_ts

@@ -76,8 +76,16 @@ export function creatorHasFullSweepModeSql(sql, workspaceId, cpAlias = 'cp') {
  * Emits CTE fragment (`pin_anchors` + `pin_velocity_gate`, with trailing comma)
  * computing workspace-anchored save & repin velocities/deltas + both-endpoint `10,000,001`
  * ceiling flags for all `pin_id`s present in `pinIdsCteName`.
+ * `pin_anchors` joins `universal_master_pins` ONCE (live + anchored rows, precomputed Tier-1 flag)
+ * so Tier-2 only probes `pins_daily_metrics` for `NOT is_tier1` rows. Post-LIMIT `paged` callers
+ * are 1-row-per-pin page slices, so they default to `pinIdsAlreadyDistinct`/`smallTargetSet`.
  */
-export function buildCreatorPinVelocityGateCtesSql(sql, { wid = null, pinIdsCteName = 'direct_pins' } = {}) {
+export function buildCreatorPinVelocityGateCtesSql(sql, {
+  wid = null,
+  pinIdsCteName = 'direct_pins',
+  pinIdsAlreadyDistinct = pinIdsCteName === 'paged',
+  smallTargetSet = pinIdsCteName === 'paged'
+} = {}) {
   const safeCte = assertSafeTableAlias(pinIdsCteName);
   const cteRef = makeRawFrag(sql, safeCte);
   const safeWid = parsePositiveWorkspaceId(wid);
@@ -106,8 +114,10 @@ export function buildCreatorPinVelocityGateCtesSql(sql, { wid = null, pinIdsCteN
   const pinAnchorsCteSql = buildWorkspacePinAdmissionAnchorsCteSql(sql, {
     wid: safeWid,
     pinIdsCteName: safeCte,
-    anchorCteName: 'pin_anchors',
-    includeCampaignFullSweepCreators: true
+    anchorCteName: 'pin_admission_anchors',
+    includeCampaignFullSweepCreators: true,
+    pinIdsAlreadyDistinct: Boolean(pinIdsAlreadyDistinct),
+    smallTargetSet: Boolean(smallTargetSet)
   });
 
   const saveHydPred = makeRawFrag(sql, buildSaveHydrationJumpPredSql({
@@ -141,9 +151,22 @@ export function buildCreatorPinVelocityGateCtesSql(sql, { wid = null, pinIdsCteN
 
   return sql`
     ${pinAnchorsCteSql},
+    pin_anchors AS MATERIALIZED (
+      SELECT
+        pa.pin_id, pa.anchor_date,
+        ump_va.first_discovered_at, ump_va.last_scraped_at, ump_va.created_at_pinterest,
+        ump_va.save_count, ump_va.repin_count,
+        ump_va.daily_save_velocity, ump_va.delta_saves_24h,
+        ump_va.daily_repin_velocity, ump_va.delta_repins_24h,
+        ${tier1PredFrag} AS is_tier1
+      FROM pin_admission_anchors pa
+      JOIN universal_master_pins ump_va ON ump_va.pin_id = pa.pin_id
+      WHERE ${liveUmpVaFrag}
+        AND pa.anchor_date IS NOT NULL
+    ),
     pin_velocity_gate AS (
       SELECT
-        pa.pin_id,
+        ump_va.pin_id,
         FALSE AS has_save_ceiling,
         FALSE AS has_repin_ceiling,
         (ump_va.daily_save_velocity IS NOT NULL OR ump_va.delta_saves_24h IS NOT NULL) AS has_multi_day_saves,
@@ -164,11 +187,8 @@ export function buildCreatorPinVelocityGateCtesSql(sql, { wid = null, pinIdsCteN
           WHEN ump_va.daily_repin_velocity IS NULL AND ump_va.delta_repins_24h IS NULL THEN NULL::bigint
           ELSE LEAST(${DAILY_VELOCITY_CAP}::bigint, GREATEST(0::bigint, COALESCE(ump_va.delta_repins_24h, ROUND(ump_va.daily_repin_velocity::numeric)::bigint)))
         END AS ws_delta_repins_24h
-      FROM pin_anchors pa
-      JOIN universal_master_pins ump_va ON ump_va.pin_id = pa.pin_id
-      WHERE ${liveUmpVaFrag}
-        AND pa.anchor_date IS NOT NULL
-        AND ${tier1PredFrag}
+      FROM pin_anchors ump_va
+      WHERE ump_va.is_tier1
       UNION ALL
       SELECT
         agg2.pin_id,
@@ -215,9 +235,9 @@ export function buildCreatorPinVelocityGateCtesSql(sql, { wid = null, pinIdsCteN
         FROM (
           SELECT
             pa.pin_id,
-            ump_va.created_at_pinterest,
-            ump_va.save_count AS ump_save_count,
-            ump_va.repin_count AS ump_repin_count,
+            pa.created_at_pinterest,
+            pa.save_count AS ump_save_count,
+            pa.repin_count AS ump_repin_count,
             (COUNT(DISTINCT pdm_va.recorded_date) FILTER (WHERE pdm_va.save_count IS NOT NULL) >= 2 AND MAX(pdm_va.recorded_date) FILTER (WHERE pdm_va.save_count IS NOT NULL) > pa.anchor_date) AS has_multi_day_saves,
             (COUNT(DISTINCT pdm_va.recorded_date) FILTER (WHERE pdm_va.repin_count IS NOT NULL) >= 2 AND MAX(pdm_va.recorded_date) FILTER (WHERE pdm_va.repin_count IS NOT NULL) > pa.anchor_date) AS has_multi_day_repins,
             ARRAY_AGG(pdm_va.save_count ORDER BY pdm_va.recorded_date DESC) FILTER (WHERE pdm_va.save_count IS NOT NULL) AS s_arr,
@@ -229,16 +249,13 @@ export function buildCreatorPinVelocityGateCtesSql(sql, { wid = null, pinIdsCteN
             ARRAY_AGG(pdm_va.save_count ORDER BY pdm_va.recorded_date DESC) FILTER (WHERE pdm_va.repin_count IS NOT NULL) AS rs_arr,
             ARRAY_AGG(pdm_va.is_hydrated ORDER BY pdm_va.recorded_date DESC) FILTER (WHERE pdm_va.repin_count IS NOT NULL) AS rh_arr
           FROM pin_anchors pa
-          JOIN universal_master_pins ump_va ON ump_va.pin_id = pa.pin_id
           JOIN pins_daily_metrics pdm_va
             ON pdm_va.pin_id = pa.pin_id
            AND pdm_va.recorded_date >= pa.anchor_date
            AND (pdm_va.save_count IS NOT NULL OR pdm_va.repin_count IS NOT NULL)
-          WHERE ${liveUmpVaFrag}
-            AND pa.anchor_date IS NOT NULL
-            AND NOT ${tier1PredFrag}
-            AND (ump_va.last_scraped_at IS NULL OR (ump_va.last_scraped_at AT TIME ZONE 'UTC')::date > pa.anchor_date)
-          GROUP BY pa.pin_id, pa.anchor_date, ump_va.pin_id
+          WHERE NOT pa.is_tier1
+            AND (pa.last_scraped_at IS NULL OR (pa.last_scraped_at AT TIME ZONE 'UTC')::date > pa.anchor_date)
+          GROUP BY pa.pin_id, pa.anchor_date, pa.created_at_pinterest, pa.save_count, pa.repin_count
           HAVING COUNT(DISTINCT pdm_va.recorded_date) >= 2
              AND MAX(pdm_va.recorded_date) > pa.anchor_date
         ) raw

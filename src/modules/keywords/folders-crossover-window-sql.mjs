@@ -32,9 +32,9 @@ function makeRawFrag(sql, text) {
 
 function buildBaselineIdxLateralSql() {
   const cols = WINDOWS.map((w) => `
-          (SELECT i FROM generate_subscripts(pa.s_dates, 1) AS i WHERE pa.s_dates[i] <= (pa.s_dates[1] - make_interval(days => ${w}))::date ORDER BY i ASC LIMIT 1) AS si_${w},
-          (SELECT i FROM generate_subscripts(pa.r_dates, 1) AS i WHERE pa.r_dates[i] <= (pa.r_dates[1] - make_interval(days => ${w}))::date ORDER BY i ASC LIMIT 1) AS ri_${w}`).join(',');
-  return `LEFT JOIN LATERAL (SELECT${cols}) idx ON TRUE`;
+          (SELECT MIN(i) FROM generate_subscripts(pa.s_dates, 1) AS i WHERE pa.s_dates[i] <= (pa.s_dates[1] - make_interval(days => ${w}))::date) AS si_${w},
+          (SELECT MIN(i) FROM generate_subscripts(pa.r_dates, 1) AS i WHERE pa.r_dates[i] <= (pa.r_dates[1] - make_interval(days => ${w}))::date) AS ri_${w}`).join(',');
+  return `LEFT JOIN LATERAL (SELECT${cols} OFFSET 0) idx ON TRUE`;
 }
 
 function buildBaselineWindowUnpackSql() {
@@ -160,8 +160,8 @@ function buildFinalWindowColsSql() {
 
 export async function queryAnchoredPinWindowMetrics(sql, fid, wid) {
   const nbProvSql = buildNewbornRunProvenanceExistsSql(sql, wid, {
-    lowerKeywordSql: sql`LOWER(BTRIM(tk_q.keyword))`,
-    keywordIdSql: sql`kfi_q.keyword_id`,
+    lowerKeywordSql: sql`fk_q.kw_lower`,
+    keywordIdSql: sql`fk_q.keyword_id`,
     useRunAliases: false
   });
   const notDismissedSql = buildNotDismissedInFolderSql(sql, fid, 'wnp');
@@ -169,7 +169,8 @@ export async function queryAnchoredPinWindowMetrics(sql, fid, wid) {
     wid,
     pinIdsCteName: 'folder_pins',
     pinIdColumn: 'pin_id',
-    anchorCteName: 'ws_pin_anchors'
+    anchorCteName: 'ws_pin_anchors',
+    pinIdsAlreadyDistinct: true
   });
   const isTombstonedFrag = makeRawFrag(sql, `(NOT ${LIVE_MASTER_PIN_PREDICATE_SQL('ump', { hasVelocityColumn: true })})`);
   const baselineIdxLateralFrag = makeRawFrag(sql, buildBaselineIdxLateralSql());
@@ -178,15 +179,20 @@ export async function queryAnchoredPinWindowMetrics(sql, fid, wid) {
 
   return await sql`
     WITH folder_pins AS (
-      WITH raw_folder_pins AS MATERIALIZED (
+      WITH folder_kws AS MATERIALIZED (
+        SELECT kfi_q.keyword_id, LOWER(BTRIM(tk_q.keyword)) AS kw_lower
+        FROM keyword_folder_items kfi_q
+        JOIN tracked_keywords tk_q ON tk_q.id = kfi_q.keyword_id
+        WHERE kfi_q.folder_id = ${fid}
+          AND kfi_q.workspace_id = ${wid}
+      ),
+      raw_folder_pins AS MATERIALIZED (
         SELECT raw_fp.pin_id, (MIN(raw_fp.anchor_ts) AT TIME ZONE 'UTC')::date AS local_anchor_date
         FROM (
           SELECT c.pin_id, c.first_seen_at AS anchor_ts
-          FROM keyword_folder_items i
-          JOIN keyword_serp_positions c ON c.workspace_id = ${wid} AND c.keyword_id = i.keyword_id
-          WHERE i.folder_id = ${fid}
-            AND i.workspace_id = ${wid}
-            AND (
+          FROM folder_kws fk_s
+          JOIN keyword_serp_positions c ON c.workspace_id = ${wid} AND c.keyword_id = fk_s.keyword_id
+          WHERE (
               (c.is_displaced IS FALSE AND (
                 (c.rank_position IS NOT NULL AND c.rank_position >= 1)
                 OR (c.guest_rank_position IS NOT NULL AND c.guest_rank_position >= 1)
@@ -201,8 +207,7 @@ export async function queryAnchoredPinWindowMetrics(sql, fid, wid) {
           SELECT ctp.pin_id, LEAST(ctp.added_at, COALESCE(wnp.first_seen_at, ctp.added_at)) AS anchor_ts
           FROM campaign_tracked_pins ctp
           LEFT JOIN workspace_newborn_pins wnp
-            ON wnp.pin_id = ctp.pin_id
-           AND wnp.workspace_id = ctp.workspace_id
+            ON wnp.workspace_id = ctp.workspace_id AND wnp.pin_id = ctp.pin_id
           WHERE ctp.folder_id = ${fid}
             AND ctp.workspace_id = ${wid}
             AND ctp.is_active = TRUE
@@ -211,7 +216,7 @@ export async function queryAnchoredPinWindowMetrics(sql, fid, wid) {
           SELECT wnp.pin_id, wnp.first_seen_at AS anchor_ts
           FROM workspace_newborn_pins wnp
           WHERE wnp.workspace_id = ${wid}
-            AND wnp.stage <> 'discarded'
+            AND COALESCE(wnp.stage, '') <> 'discarded'
             AND ${notDismissedSql}
             AND (
               wnp.folder_id = ${fid}
@@ -219,17 +224,14 @@ export async function queryAnchoredPinWindowMetrics(sql, fid, wid) {
                 wnp.folder_id IS NULL
                 AND EXISTS (
                   SELECT 1
-                  FROM keyword_folder_items kfi_q
-                  JOIN tracked_keywords tk_q ON tk_q.id = kfi_q.keyword_id
-                  WHERE kfi_q.folder_id = ${fid}
-                    AND kfi_q.workspace_id = ${wid}
-                    AND (
-                      (wnp.source_keyword_id IS NOT NULL AND wnp.source_keyword_id = kfi_q.keyword_id)
-                      OR (wnp.seed_query IS NOT NULL AND LOWER(BTRIM(wnp.seed_query)) = LOWER(BTRIM(tk_q.keyword)))
-                      OR (wnp.metadata ? 'root_seed_query' AND LOWER(BTRIM(COALESCE(wnp.metadata->>'root_seed_query', ''))) = LOWER(BTRIM(tk_q.keyword)))
-                      OR (wnp.crossover_blueprint ? 'primary_keyword' AND LOWER(BTRIM(COALESCE(wnp.crossover_blueprint->>'primary_keyword', ''))) = LOWER(BTRIM(tk_q.keyword)))
-                      OR ${nbProvSql}
-                    )
+                  FROM folder_kws fk_q
+                  WHERE (
+                    (wnp.source_keyword_id IS NOT NULL AND wnp.source_keyword_id = fk_q.keyword_id)
+                    OR (wnp.seed_query IS NOT NULL AND LOWER(BTRIM(wnp.seed_query)) = fk_q.kw_lower)
+                    OR (wnp.metadata ? 'root_seed_query' AND LOWER(BTRIM(COALESCE(wnp.metadata->>'root_seed_query', ''))) = fk_q.kw_lower)
+                    OR (wnp.crossover_blueprint ? 'primary_keyword' AND LOWER(BTRIM(COALESCE(wnp.crossover_blueprint->>'primary_keyword', ''))) = fk_q.kw_lower)
+                    OR ${nbProvSql}
+                  )
                 )
               )
             )
@@ -259,40 +261,58 @@ export async function queryAnchoredPinWindowMetrics(sql, fid, wid) {
         fp.is_tombstoned
       FROM folder_pins fp
       LEFT JOIN ws_pin_anchors pa ON pa.pin_id = fp.pin_id
-      ORDER BY fp.pin_id ASC
     ),
-    pin_agg AS (
+    pin_agg AS MATERIALIZED (
       SELECT
         fp.pin_id,
-        COUNT(*)::int AS distinct_post_anchor_days,
-        COUNT(*) FILTER (WHERE pdm.save_count IS NOT NULL)::int AS distinct_save_days,
-        COUNT(*) FILTER (WHERE pdm.repin_count IS NOT NULL)::int AS distinct_repin_days,
-        COALESCE(MAX(pdm.recorded_date) - MIN(pdm.recorded_date), 0)::int AS post_anchor_span_days,
-        COALESCE(MAX(pdm.recorded_date) FILTER (WHERE pdm.save_count IS NOT NULL) - MIN(pdm.recorded_date) FILTER (WHERE pdm.save_count IS NOT NULL), 0)::int AS save_span_days,
-        COALESCE(MAX(pdm.recorded_date) FILTER (WHERE pdm.repin_count IS NOT NULL) - MIN(pdm.recorded_date) FILTER (WHERE pdm.repin_count IS NOT NULL), 0)::int AS repin_span_days,
-        ARRAY_AGG(pdm.save_count) FILTER (WHERE pdm.save_count IS NOT NULL) AS s_vals,
-        ARRAY_AGG(pdm.recorded_date) FILTER (WHERE pdm.save_count IS NOT NULL) AS s_dates,
-        ARRAY_AGG(pdm.repin_count) FILTER (WHERE pdm.save_count IS NOT NULL) AS s_repins,
-        ARRAY_AGG(pdm.is_hydrated) FILTER (WHERE pdm.save_count IS NOT NULL) AS s_hyds,
-        ARRAY_AGG(pdm.repin_count) FILTER (WHERE pdm.repin_count IS NOT NULL) AS r_vals,
-        ARRAY_AGG(pdm.recorded_date) FILTER (WHERE pdm.repin_count IS NOT NULL) AS r_dates,
-        ARRAY_AGG(pdm.save_count) FILTER (WHERE pdm.repin_count IS NOT NULL) AS r_saves,
-        ARRAY_AGG(pdm.is_hydrated) FILTER (WHERE pdm.repin_count IS NOT NULL) AS r_hyds,
-        COALESCE(BOOL_OR(pdm.save_count >= ${CEIL}), FALSE) AS any_save_ceil,
-        COALESCE(BOOL_OR(pdm.repin_count >= ${CEIL}), FALSE) AS any_repin_ceil
+        agg.distinct_post_anchor_days,
+        agg.distinct_save_days,
+        agg.distinct_repin_days,
+        agg.post_anchor_span_days,
+        agg.save_span_days,
+        agg.repin_span_days,
+        agg.s_vals,
+        agg.s_dates,
+        agg.s_repins,
+        agg.s_hyds,
+        agg.r_vals,
+        agg.r_dates,
+        agg.r_saves,
+        agg.r_hyds,
+        agg.any_save_ceil,
+        agg.any_repin_ceil
       FROM anchored_folder_pins fp
       JOIN LATERAL (
-        SELECT m.recorded_date, m.save_count, m.repin_count, m.is_hydrated
-        FROM pins_daily_metrics m
-        WHERE NOT fp.is_tombstoned
-          AND m.pin_id = fp.pin_id
-          AND m.recorded_date >= GREATEST(((NOW() AT TIME ZONE 'UTC')::date - 45), COALESCE(fp.ws_anchor_date, DATE '1970-01-01'))
-        ORDER BY m.recorded_date DESC
-        OFFSET 0
-      ) pdm ON TRUE
-      GROUP BY fp.pin_id
+        SELECT
+          COUNT(*)::int AS distinct_post_anchor_days,
+          COUNT(*) FILTER (WHERE pdm.save_count IS NOT NULL)::int AS distinct_save_days,
+          COUNT(*) FILTER (WHERE pdm.repin_count IS NOT NULL)::int AS distinct_repin_days,
+          COALESCE(MAX(pdm.recorded_date) - MIN(pdm.recorded_date), 0)::int AS post_anchor_span_days,
+          COALESCE(MAX(pdm.recorded_date) FILTER (WHERE pdm.save_count IS NOT NULL) - MIN(pdm.recorded_date) FILTER (WHERE pdm.save_count IS NOT NULL), 0)::int AS save_span_days,
+          COALESCE(MAX(pdm.recorded_date) FILTER (WHERE pdm.repin_count IS NOT NULL) - MIN(pdm.recorded_date) FILTER (WHERE pdm.repin_count IS NOT NULL), 0)::int AS repin_span_days,
+          ARRAY_AGG(pdm.save_count) FILTER (WHERE pdm.save_count IS NOT NULL) AS s_vals,
+          ARRAY_AGG(pdm.recorded_date) FILTER (WHERE pdm.save_count IS NOT NULL) AS s_dates,
+          ARRAY_AGG(pdm.repin_count) FILTER (WHERE pdm.save_count IS NOT NULL) AS s_repins,
+          ARRAY_AGG(pdm.is_hydrated) FILTER (WHERE pdm.save_count IS NOT NULL) AS s_hyds,
+          ARRAY_AGG(pdm.repin_count) FILTER (WHERE pdm.repin_count IS NOT NULL) AS r_vals,
+          ARRAY_AGG(pdm.recorded_date) FILTER (WHERE pdm.repin_count IS NOT NULL) AS r_dates,
+          ARRAY_AGG(pdm.save_count) FILTER (WHERE pdm.repin_count IS NOT NULL) AS r_saves,
+          ARRAY_AGG(pdm.is_hydrated) FILTER (WHERE pdm.repin_count IS NOT NULL) AS r_hyds,
+          COALESCE(BOOL_OR(pdm.save_count >= ${CEIL}), FALSE) AS any_save_ceil,
+          COALESCE(BOOL_OR(pdm.repin_count >= ${CEIL}), FALSE) AS any_repin_ceil
+        FROM (
+          SELECT m.recorded_date, m.save_count, m.repin_count, m.is_hydrated
+          FROM pins_daily_metrics m
+          WHERE NOT fp.is_tombstoned
+            AND m.pin_id = fp.pin_id
+            AND m.recorded_date >= GREATEST(((NOW() AT TIME ZONE 'UTC')::date - 45), COALESCE(fp.ws_anchor_date, DATE '1970-01-01'))
+          ORDER BY m.recorded_date DESC
+          OFFSET 0
+        ) pdm
+        HAVING COUNT(*) > 0
+      ) agg ON TRUE
     ),
-    pin_baselines AS (
+    pin_baselines AS MATERIALIZED (
       SELECT
         pa.pin_id,
         pa.distinct_post_anchor_days,
