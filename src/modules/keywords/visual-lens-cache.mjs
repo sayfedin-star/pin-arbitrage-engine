@@ -12,11 +12,17 @@
 
 import { jsonbParam } from '../../db/client.mjs';
 import { redactSecrets } from '../../http/security-and-response.mjs';
+import { TtlSingleflightCache } from '../../lib/ttl-cache.mjs';
+import { registerWorkspaceCache } from '../../lib/cache-registry.mjs';
 import { DEFAULT_WORKSPACE_ID, parsePositiveWorkspaceId } from '../workspaces/context.mjs';
 import { isPgProgrammingError } from './trends-cache.mjs';
 
-const seedPinMemoryCache = new Map();
 const MAX_SEED_PIN_CACHE = 500;
+const seedPinMemoryCache = registerWorkspaceCache(
+  'seedPinMemoryCache',
+  new TtlSingleflightCache({ maxEntries: MAX_SEED_PIN_CACHE, defaultTtlMs: 7 * 86_400_000 }),
+  { scope: 'visual_lens', epochScopes: ['pins', 'visual_lens'], workspaceScoped: true, pinScoped: true }
+);
 
 function resolveVisualWorkspaceId(optionsOrEnv = null) {
   if (typeof optionsOrEnv === 'number' || typeof optionsOrEnv === 'string') {
@@ -29,26 +35,14 @@ function makeVisualCacheKey(workspaceId, cleanPin) {
   return `ws:${workspaceId}:${cleanPin}`;
 }
 
-function rememberSeedPin(cacheKey, seedPin, ttlDays = 7) {
+function rememberSeedPin(cacheKey, seedPin, ttlDays = 7, epochSnapshot = null) {
   if (!cacheKey || !seedPin || typeof seedPin !== 'object') return;
-  const expiresAt = Date.now() + Math.max(1, Number(ttlDays) || 7) * 86_400_000;
-  seedPinMemoryCache.delete(cacheKey);
-  seedPinMemoryCache.set(cacheKey, { seedPin, expiresAt });
-  while (seedPinMemoryCache.size > MAX_SEED_PIN_CACHE) {
-    const oldest = seedPinMemoryCache.keys().next().value;
-    if (oldest === undefined) break;
-    seedPinMemoryCache.delete(oldest);
-  }
+  const ttlMs = Math.max(1, Number(ttlDays) || 7) * 86_400_000;
+  seedPinMemoryCache.set(cacheKey, seedPin, { ttlMs, ...(epochSnapshot ? { epochSnapshot } : {}) });
 }
 
 function recallSeedPin(cacheKey) {
-  const entry = seedPinMemoryCache.get(cacheKey);
-  if (!entry) return null;
-  if (Date.now() >= entry.expiresAt) {
-    seedPinMemoryCache.delete(cacheKey);
-    return null;
-  }
-  return entry.seedPin;
+  return seedPinMemoryCache.get(cacheKey) || null;
 }
 
 export async function getCachedVisualSearchMatches(sql, pinId, optionsOrEnv = null) {
@@ -117,13 +111,13 @@ export async function purgeExpiredVisualCache(sql, batchLimit = 500) {
   }
 }
 
-export async function setCachedVisualSearchMatches(sql, pinId, matches, ttlDays = 7, optionsOrEnv = null, seedPin = null) {
+export async function setCachedVisualSearchMatches(sql, pinId, matches, ttlDays = 7, optionsOrEnv = null, seedPin = null, { epochSnapshot = null } = {}) {
   const cleanPin = String(pinId || '').trim();
   if (!cleanPin || !Array.isArray(matches) || matches.length === 0) return false;
   const wid = resolveVisualWorkspaceId(optionsOrEnv);
   const cacheKey = makeVisualCacheKey(wid, cleanPin);
   if (seedPin && typeof seedPin === 'object') {
-    rememberSeedPin(cacheKey, seedPin, ttlDays);
+    rememberSeedPin(cacheKey, seedPin, ttlDays, epochSnapshot);
   }
 
   // Write to Postgres using strict parameterized make_interval

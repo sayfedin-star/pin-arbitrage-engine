@@ -60,42 +60,49 @@ export async function getTrendsCacheEntry(sql, { cacheKind, country = 'US', filt
   const cc = normalizeCountry(country);
   const fk = normalizeFilterKey(filterKey);
   const memKey = getTrendsSqlKey(sql, kind, cc, fk);
-  const memHit = trendsDbMemoryCache.get(memKey);
-  if (memHit) {
-    const expMs = memHit.expires_at ? Date.parse(memHit.expires_at) : NaN;
-    if (!Number.isFinite(expMs) || expMs > Date.now()) {
-      return memHit;
-    }
-    trendsDbMemoryCache.delete(memKey);
-  }
 
-  try {
-    const rows = await sql`
-      SELECT payload, updated_at, expires_at
-      FROM trends_cache
-      WHERE cache_kind = ${kind}
-        AND country = ${cc}
-        AND filter_key = ${fk}
-        AND expires_at > NOW()
-      LIMIT 1;
-    `;
-    const row = Array.isArray(rows) ? rows[0] : null;
-    if (!row || !row.payload || typeof row.payload !== 'object') {
+  const loadFromDb = async () => {
+    try {
+      const rows = await sql`
+        SELECT payload, updated_at, expires_at
+        FROM trends_cache
+        WHERE cache_kind = ${kind}
+          AND country = ${cc}
+          AND filter_key = ${fk}
+          AND expires_at > NOW()
+        LIMIT 1;
+      `;
+      const row = Array.isArray(rows) ? rows[0] : null;
+      if (!row || !row.payload || typeof row.payload !== 'object') {
+        return { hit: false, payload: null, updated_at: null, expires_at: null };
+      }
+      return {
+        hit: true,
+        payload: row.payload,
+        updated_at: row.updated_at || null,
+        expires_at: row.expires_at || null
+      };
+    } catch (err) {
+      if (isPgProgrammingError(err)) throw err;
+      console.warn(`[trends-cache] read failed (${kind}/${cc}):`, redactSecrets(err?.message || String(err)));
       return { hit: false, payload: null, updated_at: null, expires_at: null };
     }
-    const entry = {
-      hit: true,
-      payload: row.payload,
-      updated_at: row.updated_at || null,
-      expires_at: row.expires_at || null
-    };
-    trendsDbMemoryCache.set(memKey, entry);
-    return entry;
-  } catch (err) {
-    if (isPgProgrammingError(err)) throw err;
-    console.warn(`[trends-cache] read failed (${kind}/${cc}):`, redactSecrets(err?.message || String(err)));
-    return { hit: false, payload: null, updated_at: null, expires_at: null };
+  };
+
+  const entry = await trendsDbMemoryCache.getOrFetch(memKey, loadFromDb, {
+    shouldCache: (val) => Boolean(val && val.hit)
+  });
+  if (entry?.hit && entry.expires_at) {
+    const expMs = Date.parse(entry.expires_at);
+    if (Number.isFinite(expMs) && expMs <= Date.now()) {
+      trendsDbMemoryCache.delete(memKey);
+      return await trendsDbMemoryCache.getOrFetch(memKey, loadFromDb, {
+        forceRefresh: true,
+        shouldCache: (val) => Boolean(val && val.hit)
+      });
+    }
   }
+  return entry || { hit: false, payload: null, updated_at: null, expires_at: null };
 }
 
 /**

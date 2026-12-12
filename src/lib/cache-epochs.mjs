@@ -10,7 +10,7 @@ import { parseStrictPositiveInt } from './validators.mjs';
 
 export const CANONICAL_CACHE_SCOPES = Object.freeze([
   'folders', 'keywords', 'pins', 'domains', 'creators', 'pulse',
-  'newborn', 'watchlist', 'taxonomy', 'search', 'trends', 'typeahead', 'visual_lens'
+  'newborn', 'watchlist', 'taxonomy', 'search', 'trends', 'typeahead', 'visual_lens', 'url_saves'
 ]);
 const MAX_TRACKED_WORKSPACES = 500;
 const MAX_SCOPES_PER_BUCKET = 64;
@@ -135,6 +135,30 @@ export function isStaleAgainstEpoch(workspaceId = null, scope = 'all', capturedE
   const expected = Number(capturedEpoch);
   if (!Number.isFinite(expected) || expected < 0) return false;
   return getWorkspaceScopeEpoch(workspaceId, scope) > expected;
+}
+
+export function captureCacheEpochVector(workspaceId = null, scopes = []) {
+  const wid = parsePositiveInt(workspaceId);
+  const rawList = Array.isArray(scopes) || scopes instanceof Set ? Array.from(scopes) : [scopes];
+  const seen = new Set();
+  const snapshots = [];
+  for (const item of rawList) {
+    const clean = normalizeSingleScope(item);
+    const key = clean ?? 'all';
+    if (!seen.has(key)) {
+      seen.add(key);
+      snapshots.push([key, getWorkspaceScopeEpoch(wid, key)]);
+    }
+  }
+  return { workspaceId: wid, snapshots };
+}
+
+export function isEpochVectorStale(vector) {
+  if (!vector || !Array.isArray(vector.snapshots) || vector.snapshots.length === 0) return false;
+  for (const [scope, baseline] of vector.snapshots) {
+    if (isStaleAgainstEpoch(vector.workspaceId, scope, baseline)) return true;
+  }
+  return false;
 }
 
 export function getCacheEpochSnapshot(workspaceId = null) {

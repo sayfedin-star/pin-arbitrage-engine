@@ -6,6 +6,9 @@
  */
 
 import { isCampaignFolderMetadataPaused, isNewbornFolderPaused } from '../../lib/sql-guards.mjs';
+import { isFatalPgSqlError } from '../../db/retry.mjs';
+import { redactSecrets } from '../../http/security-and-response.mjs';
+import { invalidateWorkspaceCaches } from '../../lib/cache-registry.mjs';
 import { crawlKeywordSERP } from './serp-crawler.mjs';
 import { runNewbornDiscovery } from '../newborn/orchestrator.mjs';
 import { createFleetBackedNewbornRun } from '../newborn/run-queue-fleet.mjs';
@@ -76,16 +79,21 @@ export async function executeIntakeSerpAndFleetDispatch(sql, {
             }
           });
         } catch (err) {
+          if (isFatalPgSqlError(err)) throw err;
           dispatchRes = {
             ok: false,
             status: err?.status ?? err?.statusCode ?? 502,
             code: err?.code || null,
-            error: err?.message || String(err)
+            error: redactSecrets(err?.message || String(err))
           };
         }
         if (!dispatchRes?.ok) {
           const anyPriorDispatched = Boolean(dispatchState?.newbornWorkflowDispatched);
-          if (!anyPriorDispatched) {
+          if (anyPriorDispatched) {
+            invalidateWorkspaceCaches(wid, {
+              scopes: ['keywords', 'folders', 'newborn', 'pulse', 'domains', 'creators', 'search']
+            });
+          } else {
             if (batchDelta) {
               await rollbackSurgicalIntakeBatch(sql, { batchDelta, failedNewbornRunId: null });
             } else {
@@ -149,7 +157,13 @@ export async function executeIntakeSerpAndFleetDispatch(sql, {
           });
           serpResults.push({ keyword_id: kw.id, keyword: kw.keyword, ...crawlRes });
         } catch (err) {
-          serpResults.push({ keyword_id: kw.id, keyword: kw.keyword, success: false, error: err?.message || String(err) });
+          if (isFatalPgSqlError(err)) throw err;
+          serpResults.push({
+            keyword_id: kw.id,
+            keyword: kw.keyword,
+            success: false,
+            error: redactSecrets(err?.message || String(err))
+          });
         }
       }
       if (serpResults.some((r) => r && r.success !== false)) {
@@ -236,6 +250,9 @@ export async function executeIntakeNewbornDispatch(sql, {
               newbornRunId: failedRunId,
               failureMessage: failureMsg
             });
+            invalidateWorkspaceCaches(wid, {
+              scopes: ['keywords', 'folders', 'newborn', 'pulse', 'domains', 'creators', 'search']
+            });
             throw buildGitHubDispatchFailureError(failureObj, 'newborn-hunter.yml', {
               partialDispatch: true,
               dispatchedPipelines: ['keyword_fleet'],
@@ -274,10 +291,11 @@ export async function executeIntakeNewbornDispatch(sql, {
             verifiedFolder: folderRow
           });
         } catch (err) {
+          if (isFatalPgSqlError(err)) throw err;
           if (err?.status === 502 || err?.status === 503 || err?.code === 'GITHUB_DISPATCH_FAILED' || err?.code === 'GITHUB_TOKEN_MISSING') {
             await handleNewbornFleetFailure(err, err?.run_id ?? null);
           }
-          newbornRun = { success: false, execution_mode: 'fleet', error: err?.message || String(err) };
+          newbornRun = { success: false, execution_mode: 'fleet', error: redactSecrets(err?.message || String(err)) };
         }
         if (newbornRun && newbornRun.ok === false && !newbornRun.skipped) {
           await handleNewbornFleetFailure(newbornRun, newbornRun.run_id ?? null);
@@ -321,7 +339,8 @@ export async function executeIntakeNewbornDispatch(sql, {
             });
           }
         } catch (err) {
-          newbornRun = { success: false, error: err?.message || String(err) };
+          if (isFatalPgSqlError(err)) throw err;
+          newbornRun = { success: false, error: redactSecrets(err?.message || String(err)) };
         }
       }
     }

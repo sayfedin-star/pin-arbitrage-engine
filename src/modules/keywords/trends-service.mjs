@@ -92,6 +92,7 @@ export async function fetchPinterestBatchVelocity(seedQuery, terms = [], country
   const sortedTermsKey = [...normalizedTerms].sort().join('|');
   const termsDigest = crypto.createHash('sha256').update(sortedTermsKey).digest('hex').slice(0, 16);
   const inflightKey = `batch:${cleanSeed}_${safeCountry}_${termsDigest}`;
+  const batchEpoch = velocityCache.captureEpochSnapshot(inflightKey);
   const fetchedEntries = await velocityCache.runSingleflight(inflightKey, async () => {
     const localMap = new Map(cachedResult);
     const headers = buildTrendsApiHeaders();
@@ -108,7 +109,7 @@ export async function fetchPinterestBatchVelocity(seedQuery, terms = [], country
               const t = String(item.term || '').trim().toLowerCase();
               const parsed = parseItemVelocity(item);
               if (t && parsed) {
-                velocityCache.set(`${t}_${safeCountry}`, parsed);
+                velocityCache.set(`${t}_${safeCountry}`, parsed, { epochSnapshot: batchEpoch });
                 if (normalizedTerms.includes(t)) localMap.set(t, parsed);
               }
             }
@@ -134,7 +135,7 @@ export async function fetchPinterestBatchVelocity(seedQuery, terms = [], country
               const exact = data.find((x) => String(x.term || '').trim().toLowerCase() === mTerm) || data[0];
               const parsed = parseItemVelocity(exact);
               if (parsed) {
-                velocityCache.set(`${mTerm}_${safeCountry}`, parsed);
+                velocityCache.set(`${mTerm}_${safeCountry}`, parsed, { epochSnapshot: batchEpoch });
                 localMap.set(mTerm, parsed);
               }
             }

@@ -258,11 +258,10 @@ const _validWorkspaceCacheBySql = new WeakMap();
 let _workspaceCacheGen = 0;
 
 export function invalidateWorkspaceCache(sql = null) {
+  _workspaceCacheGen += 1;
   if (sql && typeof sql === 'function') {
     _validWorkspaceCacheBySql.delete(sql);
-    return;
   }
-  _workspaceCacheGen++;
 }
 
 /**
@@ -283,24 +282,34 @@ export async function resolveActiveWorkspaceId(sql, request, searchParams = null
     }
   }
 
+  const gen = _workspaceCacheGen;
   const all = await listWorkspaces(sql, { ownerUserId });
   const ids = new Set((Array.isArray(all) ? all : []).map((w) => Number(w.id)).filter((id) => Number.isInteger(id) && id > 0));
   const fallbackId = all?.[0]?.id ? Number(all[0].id) : DEFAULT_WORKSPACE_ID;
 
-  let clientMap = _validWorkspaceCacheBySql.get(sql);
-  if (!clientMap) {
-    clientMap = new Map();
-    _validWorkspaceCacheBySql.set(sql, clientMap);
+  if (gen === _workspaceCacheGen) {
+    let clientMap = _validWorkspaceCacheBySql.get(sql);
+    if (!clientMap) {
+      clientMap = new Map();
+      _validWorkspaceCacheBySql.set(sql, clientMap);
+    }
+    clientMap.set(cacheScope, {
+      ids,
+      fallbackId,
+      gen,
+      expiresAt: Date.now() + WORKSPACE_ID_CACHE_TTL_MS
+    });
   }
-  clientMap.set(cacheScope, {
-    ids,
-    fallbackId,
-    gen: _workspaceCacheGen,
-    expiresAt: now + WORKSPACE_ID_CACHE_TTL_MS
-  });
 
   if (ids.has(requestedId)) return requestedId;
   return fallbackId;
+}
+
+function badWorkspaceReq(message) {
+  const err = new Error(message);
+  err.status = 400;
+  err.statusCode = 400;
+  return err;
 }
 
 /**
@@ -308,18 +317,8 @@ export async function resolveActiveWorkspaceId(sql, request, searchParams = null
  */
 export async function createWorkspace(sql, { name, icon = 'briefcase', ownerUserId = null } = {}) {
   const cleanName = typeof name === 'string' ? name.trim().slice(0, 120) : '';
-  if (!cleanName) {
-    const err = new Error('Workspace name is required.');
-    err.status = 400;
-    err.statusCode = 400;
-    throw err;
-  }
-  if (icon !== undefined && icon !== null && typeof icon !== 'string') {
-    const err = new Error('Workspace icon must be a string.');
-    err.status = 400;
-    err.statusCode = 400;
-    throw err;
-  }
+  if (!cleanName) throw badWorkspaceReq('Workspace name is required.');
+  if (icon !== undefined && icon !== null && typeof icon !== 'string') throw badWorkspaceReq('Workspace icon must be a string.');
   const cleanIcon = String(icon || 'briefcase').trim().slice(0, 64) || 'briefcase';
   const baseSlug = slugifyWorkspaceName(cleanName);
   const uniqueSlug = `${baseSlug}-${Date.now().toString(36).slice(-4)}`;
@@ -353,26 +352,10 @@ export async function createWorkspace(sql, { name, icon = 'briefcase', ownerUser
  */
 export async function updateWorkspace(sql, workspaceId, { name, icon } = {}, { ownerUserId = null } = {}) {
   const wid = parsePositiveWorkspaceId(workspaceId);
-  if (!wid) {
-    const err = new Error('Valid numeric workspace ID is required.');
-    err.status = 400;
-    err.statusCode = 400;
-    throw err;
-  }
-
-  if (name !== undefined && (typeof name !== 'string' || !name.trim())) {
-    const err = new Error('Workspace name cannot be empty.');
-    err.status = 400;
-    err.statusCode = 400;
-    throw err;
-  }
+  if (!wid) throw badWorkspaceReq('Valid numeric workspace ID is required.');
+  if (name !== undefined && (typeof name !== 'string' || !name.trim())) throw badWorkspaceReq('Workspace name cannot be empty.');
   const cleanName = name !== undefined ? name.trim().slice(0, 120) : null;
-  if (icon !== undefined && icon !== null && typeof icon !== 'string') {
-    const err = new Error('Workspace icon must be a string.');
-    err.status = 400;
-    err.statusCode = 400;
-    throw err;
-  }
+  if (icon !== undefined && icon !== null && typeof icon !== 'string') throw badWorkspaceReq('Workspace icon must be a string.');
   const cleanIcon = (icon !== undefined && icon !== null) ? icon.trim().slice(0, 64) : null;
 
   const rows = ownerUserId !== null && ownerUserId !== undefined

@@ -75,23 +75,11 @@ function parseExplicitSearchVolume(raw) {
 
 function makeUnmappedOutcome(cleanTerm, slug, reason) {
   return {
-    outcome: 'unmapped',
-    reason,
-    data: null,
+    outcome: 'unmapped', reason, data: null,
     cachePayload: {
-      mapped: false,
-      slug,
-      interest_id: null,
-      name: cleanTerm,
-      url_name: null,
-      canonical_url: null,
-      search_volume: null,
-      has_explicit_volume: false,
-      seo_breadcrumbs: [],
-      seo_breadcrumb_links: [],
-      related_interests: [],
-      ideas_pivots: [],
-      reason
+      mapped: false, slug, interest_id: null, name: cleanTerm, url_name: null, canonical_url: null,
+      search_volume: null, has_explicit_volume: false, seo_breadcrumbs: [], seo_breadcrumb_links: [],
+      related_interests: [], ideas_pivots: [], reason
     }
   };
 }
@@ -117,25 +105,14 @@ function hydrateMappedFromTaxonomyCache(payload, cleanTerm, slug) {
   const searchVolume = legacyUnverifiedZero ? null : parsedVol.volume;
   const hasExplicitVolume = legacyUnverifiedZero ? false : parsedVol.hasExplicit;
   return {
-    success: true,
-    found: true,
-    id: rawId,
-    interest_id: rawId,
-    key: name,
-    name,
-    url_name: urlName,
-    canonical_url: canonicalUrl,
-    internal_search_count: searchVolume,
-    search_volume: searchVolume,
-    has_explicit_volume: hasExplicitVolume,
-    feed_update_time: payload.feed_update_time || null,
-    seo_breadcrumbs: seoBreadcrumbs,
-    seo_breadcrumb_links: breadcrumbLinks,
+    success: true, found: true, id: rawId, interest_id: rawId, key: name, name, url_name: urlName,
+    canonical_url: canonicalUrl, internal_search_count: searchVolume, search_volume: searchVolume,
+    has_explicit_volume: hasExplicitVolume, feed_update_time: payload.feed_update_time || null,
+    seo_breadcrumbs: seoBreadcrumbs, seo_breadcrumb_links: breadcrumbLinks,
     seo_related_interests: rawRelated.map((r) => String(typeof r === 'string' ? r : (r?.name || r?.key || '')).trim()).filter(Boolean),
     seo_related_objects: rawRelated.filter((r) => r && typeof r === 'object'),
     ideas_pivots: Array.isArray(payload.ideas_pivots) ? payload.ideas_pivots : [],
-    cached: true,
-    cache_source: INTEREST_TAXONOMY_CACHE_KIND
+    cached: true, cache_source: INTEREST_TAXONOMY_CACHE_KIND
   };
 }
 
@@ -369,13 +346,15 @@ export async function fetchPinterestInterestTaxonomyOutcome(term, options = {}) 
 
   const timeoutMs = Math.max(500, Math.min(15000, Number(options?.timeoutMs) || DEFAULT_INTEREST_TIMEOUT_MS));
   const fetchImpl = typeof options?.fetchImpl === 'function' ? options.fetchImpl : pinterestFetch;
+  const posEpoch = interestCache.captureEpochSnapshot(slug);
+  const negEpoch = interestNegativeCache.captureEpochSnapshot(slug);
   const live = await interestCache.runSingleflight(`live:${slug}`, () =>
     fetchLiveInterestOutcome(slug, cleanTerm, { timeoutMs, externalSignal, fetchImpl })
   );
 
   if (live.outcome === 'mapped') {
-    interestNegativeCache.delete(slug);
-    interestCache.set(slug, live.data);
+    if (interestNegativeCache.isEpochSnapshotValid(slug, negEpoch)) interestNegativeCache.delete(slug);
+    interestCache.set(slug, live.data, { epochSnapshot: posEpoch });
     if (sql && !skipCacheWrite) await setInterestTaxonomyCacheEntry(sql, slug, live.cachePayload, { country: 'US' });
     if (sql && persistExpansions) {
       await persistInterestExpansions(sql, {
@@ -397,7 +376,7 @@ export async function fetchPinterestInterestTaxonomyOutcome(term, options = {}) 
   }
 
   if (live.outcome === 'unmapped') {
-    interestNegativeCache.set(slug, true, { ttlMs: INTEREST_NEGATIVE_TTL_MS });
+    interestNegativeCache.set(slug, true, { ttlMs: INTEREST_NEGATIVE_TTL_MS, epochSnapshot: negEpoch });
     if (sql && !skipCacheWrite) await setInterestTaxonomyCacheEntry(sql, slug, live.cachePayload, { country: 'US' });
     return { outcome: 'unmapped', found: false, transient_error: false, http_status: null, slug, reason: live.reason, data: null, cached: false };
   }

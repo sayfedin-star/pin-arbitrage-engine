@@ -332,6 +332,9 @@ export function buildEmptyDomainsResponse({ page, limit, workspaceId, workspaceS
 }
 
 export async function bustDomainCaches(workspaceId = null) {
-  invalidateWorkspaceCaches(workspaceId, { scopes: ['domains', 'search'] });
-  await invalidateWorkspaceEdgeCache(workspaceId, 'domains:leaderboard', 'domains:dossier');
+  // domain_facts (PK: domain) is shared across workspaces & studios (Domains, Pin Dossier, Crossover, Pulse)
+  invalidateWorkspaceCaches(null, { scopes: ['domains', 'pins', 'folders', 'pulse', 'search'] });
+  if (workspaceId !== null && workspaceId !== undefined) {
+    await invalidateWorkspaceEdgeCache(workspaceId, 'domains:leaderboard', 'domains:dossier');
+  }
 }

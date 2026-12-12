@@ -16,6 +16,11 @@ import { assertSafeTableAlias } from '../../lib/sql-guards.mjs';
 import { runInTx } from '../../db/client.mjs';
 import { DEFAULT_WORKSPACE_ID, parsePositiveWorkspaceId } from './settings-helpers.mjs';
 import { clusterSeedHasAnyOwnerSql } from './seed-ownership-sql.mjs';
+import {
+  lockTrackedKeywordsForUpdateTx,
+  findUnreferencedTrackedKeywordIdsTx,
+  reapUnreferencedTrackedKeywordsTx
+} from './tracked-keyword-reaper.mjs';
 
 export { parseStrictPositiveInt };
 
@@ -80,39 +85,18 @@ export function creatorReferencedByActiveDiscoverySurfaceSql(tx, cpAlias = 'cp')
 export async function assertFolderInWorkspace(sql, folderId, workspaceId) {
   const fid = parseStrictPositiveInt(folderId);
   const wid = parsePositiveWorkspaceId(workspaceId) || DEFAULT_WORKSPACE_ID;
-  if (!fid) {
-    const err = new Error('Valid numeric folder ID is required.');
-    err.status = 400;
-    throw err;
-  }
-  if (!sql || typeof sql !== 'function') {
-    const err = new Error(`Folder ${fid} not found in workspace ${wid}.`);
-    err.status = 404;
-    throw err;
-  }
+  if (!fid) { const err = new Error('Valid numeric folder ID is required.'); err.status = 400; throw err; }
+  if (!sql || typeof sql !== 'function') { const err = new Error(`Folder ${fid} not found in workspace ${wid}.`); err.status = 404; throw err; }
 
   const rows = await sql`
-    SELECT
-      id,
-      name,
-      workspace_id,
-      serp_top_n,
-      serp_crawl_enabled,
-      newborn_crawl_enabled,
-      velocity_tracking_enabled,
-      pin_graph_rules,
-      metadata
+    SELECT id, name, workspace_id, serp_top_n, serp_crawl_enabled, newborn_crawl_enabled, velocity_tracking_enabled, pin_graph_rules, metadata
     FROM keyword_folders
     WHERE id = ${fid} AND workspace_id = ${wid}
     LIMIT 1;
   `;
 
   const row = rows?.[0];
-  if (!row) {
-    const notFound = new Error(`Folder ${fid} not found.`);
-    notFound.status = 404;
-    throw notFound;
-  }
+  if (!row) { const notFound = new Error(`Folder ${fid} not found.`); notFound.status = 404; throw notFound; }
   return {
     ...row,
     id: Number(row.id),
@@ -189,6 +173,9 @@ export async function reapOrphanedKeywordsAfterUnlink(tx, actuallyUnlinkedKeywor
   const cleanIds = normalizePositiveIdArray(actuallyUnlinkedKeywordIds);
   if (cleanIds.length === 0) return [];
 
+  // Lock candidate tracked_keywords rows in ascending PK order BEFORE reading/mutating child tables
+  await lockTrackedKeywordsForUpdateTx(tx, cleanIds);
+
   // Clean workspace-scoped keyword overlays for keywords no longer in any folder of `wid`
   const wsUnownedRows = await tx`
     SELECT tk.id
@@ -209,36 +196,13 @@ export async function reapOrphanedKeywordsAfterUnlink(tx, actuallyUnlinkedKeywor
     await tx`DELETE FROM keyword_expansions WHERE workspace_id = ${wid} AND seed_keyword_id = ANY(${wsUnownedIds}::int[]);`;
   }
 
-  // Lock candidate tracked_keywords rows in ascending PK order before NOT EXISTS orphan reap
-  await tx`
-    SELECT tk.id
-    FROM tracked_keywords tk
-    WHERE tk.id = ANY(${cleanIds}::int[])
-    ORDER BY tk.id ASC
-    FOR UPDATE;
-  `;
-
-  // Reap global tracked_keywords rows left with 0 workspace owners across BOTH folder items AND ungrouped workspace_keywords
-  const orphanRows = await tx`
-    SELECT tk.id
-    FROM tracked_keywords tk
-    WHERE tk.id = ANY(${cleanIds}::int[])
-      AND NOT EXISTS (
-        SELECT 1 FROM keyword_folder_items kfi
-        WHERE kfi.keyword_id = tk.id
-      )
-      AND NOT EXISTS (
-        SELECT 1 FROM workspace_keywords wk
-        WHERE wk.keyword_id = tk.id
-      )
-    ORDER BY tk.id ASC;
-  `;
-  const orphanIds = normalizePositiveIdArray((orphanRows || []).map((r) => r?.id));
+  // Reap global tracked_keywords rows left with 0 references across ALL 9 referencing FK tables
+  const orphanIds = await findUnreferencedTrackedKeywordIdsTx(tx, cleanIds);
   if (orphanIds.length === 0) return [];
 
   await tx`UPDATE keyword_expansions SET seed_keyword_id = NULL WHERE seed_keyword_id = ANY(${orphanIds}::int[]) AND workspace_id <> ${wid};`;
-  await tx`DELETE FROM tracked_keywords WHERE id = ANY(${orphanIds}::int[]);`;
-  return orphanIds;
+  const deletedIds = await reapUnreferencedTrackedKeywordsTx(tx, orphanIds, { alreadyLocked: true, useUnaliasedDelete: true });
+  return deletedIds.length > 0 ? deletedIds : orphanIds;
 }
 
 /**

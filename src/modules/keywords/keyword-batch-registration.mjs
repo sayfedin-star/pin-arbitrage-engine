@@ -17,26 +17,22 @@ import {
 import { parseStrictPositiveInt } from '../workspaces/entity-lifecycle.mjs';
 import { initializeFolderKeywordNewbornScheduleTx } from '../newborn/cadence-store.mjs';
 import {
-  MAX_INTAKE_KEYWORDS,
   INTAKE_BATCH_RETENTION_DAYS,
   MAX_INTAKE_BATCHES_PER_ROW
 } from './intake-helpers.mjs';
+import {
+  DEFAULT_SERP_QUOTA,
+  projectSafeSharedKeyword,
+  normalizeBatchRegistrationTerms,
+  attachBatchRegistrationDelta
+} from './keyword-batch-registration-helpers.mjs';
 
-export const DEFAULT_SERP_QUOTA = 25;
-
-export function projectSafeSharedKeyword(row) {
-  return {
-    id: row.id,
-    keyword: row.keyword,
-    canonical_keyword: row.canonical_keyword || null,
-    category: row.category || 'General'
-  };
-}
+export { DEFAULT_SERP_QUOTA, projectSafeSharedKeyword };
 
 /**
- * Batched workspace-scoped keyword registration (`1..500` keywords in ~4 PG statements inside
- * a single `runInTx` transaction), stamping workspace-isolated `intake_batch_id` metadata
- * Zero-DDL inside `workspace_keywords.metadata` and optional `tracked_keywords.metadata`.
+ * Batched workspace-scoped keyword registration (`1..500` keywords inside a single `runInTx`
+ * transaction), stamping workspace-isolated `intake_batch_id` metadata Zero-DDL inside
+ * `workspace_keywords.metadata` and optional `tracked_keywords.metadata`.
  */
 export async function batchRegisterKeywords(sql, {
   keywords = [],
@@ -52,27 +48,8 @@ export async function batchRegisterKeywords(sql, {
 } = {}) {
   const wid = parsePositiveWorkspaceId(workspaceId) || DEFAULT_WORKSPACE_ID;
   const cleanCategory = (typeof category === 'string' && category.trim()) ? category.trim() : 'General';
-  const rawInputList = Array.isArray(keywords) ? keywords : [keywords];
-  if (rawInputList.length > MAX_INTAKE_KEYWORDS) {
-    throw createHttpError(
-      400,
-      `Keyword registration is limited to at most ${MAX_INTAKE_KEYWORDS} keywords per request (received ${rawInputList.length}).`,
-      { code: 'BAD_REQUEST' }
-    );
-  }
-  const cleanTerms = Array.from(new Set(
-    rawInputList
-      .map((k) => String(k || '').replace(/\s+/g, ' ').trim().toLowerCase())
-      .filter((k) => k.length >= 2)
-  )).sort((a, b) => a.localeCompare(b));
+  const cleanTerms = normalizeBatchRegistrationTerms(keywords);
   if (cleanTerms.length === 0) return [];
-  if (cleanTerms.length > MAX_INTAKE_KEYWORDS) {
-    throw createHttpError(
-      400,
-      `Keyword registration is limited to at most ${MAX_INTAKE_KEYWORDS} unique keywords per request (received ${cleanTerms.length}).`,
-      { code: 'BAD_REQUEST' }
-    );
-  }
 
   let targetFolderId = null;
   if (folderId !== null && folderId !== undefined && folderId !== '') {
@@ -99,12 +76,15 @@ export async function batchRegisterKeywords(sql, {
   const slugList = Array.from(new Set(termEntries.map((e) => e.slug).filter(Boolean)));
 
   return await runInTx(sql, async (tx) => {
+    // FOR KEY SHARE serializes safely against concurrent FOR UPDATE orphan reaps while allowing
+    // concurrent registrations across sibling workspaces to execute without contention.
     const existingRows = await tx`
       SELECT id, keyword, canonical_keyword, category, metadata
       FROM tracked_keywords
       WHERE LOWER(keyword) = ANY(${cleanTerms}::text[])
          OR (${slugList.length > 0}::boolean = TRUE AND canonical_keyword = ANY(${slugList}::text[]))
-      ORDER BY id ASC;
+      ORDER BY id ASC
+      FOR KEY SHARE;
     `;
 
     const byLower = new Map();
@@ -203,10 +183,15 @@ export async function batchRegisterKeywords(sql, {
       for (const row of (Array.isArray(existingWkRows) ? existingWkRows : [])) {
         const kid = Number(row?.keyword_id);
         if (Number.isInteger(kid) && kid > 0 && keywordIdSet.has(kid) && !priorWkById.has(kid)) {
+          const parsedMeta = parseJsonObject(row?.metadata, { fallback: {}, unwrapDoubleEncoded: true });
+          const priorBatches = (parsedMeta?.intake_batches && typeof parsedMeta.intake_batches === 'object' && !Array.isArray(parsedMeta.intake_batches))
+            ? Object.keys(parsedMeta.intake_batches).sort()
+            : [];
           priorWkById.set(kid, {
             keyword_id: kid,
             is_active: row.is_active !== false,
-            metadata: parseJsonObject(row?.metadata, { fallback: {}, unwrapDoubleEncoded: true })
+            metadata: parsedMeta,
+            prior_batch_keys: priorBatches
           });
         }
       }
@@ -315,6 +300,12 @@ export async function batchRegisterKeywords(sql, {
     if (trackedIntakePatch && typeof trackedIntakePatch === 'object' && Object.keys(trackedIntakePatch).length > 0) {
       const wsMetaKey = `intake_ws_${wid}`;
       const wsPatchVal = trackedIntakePatch[wsMetaKey];
+      await tx`
+        SELECT id FROM tracked_keywords
+        WHERE id = ANY(${keywordIds}::int[])
+        ORDER BY id ASC
+        FOR NO KEY UPDATE;
+      `;
       if (cleanBatchId && wsPatchVal && typeof wsPatchVal === 'object' && !Array.isArray(wsPatchVal)) {
         const wsPatchPayload = {
           ...wsPatchVal,
@@ -411,31 +402,11 @@ export async function batchRegisterKeywords(sql, {
       }
     }
 
-    const newlyInsertedWorkspaceKeywordIds = keywordIds.filter(
-      (id) => !priorWkById.has(id) && !racedExistingWkIds.has(id)
-    );
-    const newlyInsertedFolderItemKeywordIds = targetFolderId !== null
-      ? keywordIds.filter((id) => !priorFolderById.has(id) && !racedExistingFolderIds.has(id))
-      : [];
-    const priorWorkspaceKeywords = Array.from(priorWkById.values()).sort((a, b) => a.keyword_id - b.keyword_id);
-    const priorFolderItems = Array.from(priorFolderById.values()).sort((a, b) => a.keyword_id - b.keyword_id);
-
-    Object.defineProperty(registered, 'batchDelta', {
-      value: {
-        batchId: cleanBatchId,
-        workspaceId: wid,
-        targetFolderId: targetFolderId || null,
-        newlyInsertedTrackedKeywordIds,
-        newlyInsertedWorkspaceKeywordIds,
-        newlyInsertedFolderItemKeywordIds,
-        priorWorkspaceKeywords,
-        priorFolderItems,
-        priorTrackedKeywords
-      },
-      enumerable: false,
-      configurable: true
+    return attachBatchRegistrationDelta(registered, {
+      cleanBatchId, wid, targetFolderId, keywordIds,
+      newlyInsertedTrackedKeywordIds, priorTrackedKeywords,
+      priorWkById, racedExistingWkIds,
+      priorFolderById, racedExistingFolderIds
     });
-
-    return registered;
   });
 }

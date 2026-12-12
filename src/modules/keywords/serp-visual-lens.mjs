@@ -226,47 +226,29 @@ export async function fetchVisualSearchLens(
     await invalidateCachedVisualSearchMatches(sql, cleanPin, wsOpts);
   }
 
-  if (!refresh) {
-    const l1Hit = visualLensCache.get(cacheKey);
-    if (l1Hit) {
-      return hybridEnvelope({
-        success: true,
-        pin_id: cleanPin,
-        matches: sanitizeVisualMatches(l1Hit.matches),
-        seed_pin: sanitizeSeedPin(l1Hit.seed_pin),
-        source_mode: l1Hit.source_mode || 'visual_cache',
-        related_graph_count: Number(l1Hit.related_graph_count || 0),
-        cached: true
-      });
-    }
-
-    const dbCached = await getCachedVisualSearchMatches(sql, cleanPin, wsOpts);
-    if (dbCached && isDbCacheCompatibleWithEngineMode(dbCached.matches, engineMode)) {
-      const seedPin = dbCached.seed_pin || await lookupSeedPinRow(sql, cleanPin);
-      const rawSeedPin = sanitizeSeedPin(seedPin, { decodeText: false });
-      const rawMatches = sanitizeVisualMatches(dbCached.matches, { decodeText: false });
-      const graphMeta = await loadExistingRelatedGraphPreview(sql, cleanPin, seedPin, wid, 1);
-      visualLensCache.set(cacheKey, {
-        matches: rawMatches,
-        seed_pin: rawSeedPin,
-        source_mode: 'visual_cache',
-        related_graph_count: graphMeta.total
-      });
-      return hybridEnvelope({
-        success: true,
-        pin_id: cleanPin,
-        matches: sanitizeVisualMatches(rawMatches),
-        seed_pin: sanitizeSeedPin(rawSeedPin),
-        source_mode: 'visual_cache',
-        related_graph_count: graphMeta.total,
-        cached: true
-      });
-    }
-  }
-
   const { value, cached } = await visualLensCache.getOrFetchWithMeta(
     cacheKey,
     async () => {
+      const seedEpoch = visualLensCache.captureEpochSnapshot(cacheKey);
+      if (!refresh) {
+        const dbCached = await getCachedVisualSearchMatches(sql, cleanPin, wsOpts);
+        if (dbCached && isDbCacheCompatibleWithEngineMode(dbCached.matches, engineMode)) {
+          const seedPin = dbCached.seed_pin || await lookupSeedPinRow(sql, cleanPin);
+          const rawSeedPin = sanitizeSeedPin(seedPin, { decodeText: false });
+          const rawMatches = sanitizeVisualMatches(dbCached.matches, { decodeText: false });
+          const graphMeta = await loadExistingRelatedGraphPreview(sql, cleanPin, seedPin, wid, 1);
+          return {
+            success: true,
+            pin_id: cleanPin,
+            matches: rawMatches,
+            seed_pin: rawSeedPin,
+            source_mode: 'visual_cache',
+            related_graph_count: graphMeta.total,
+            _dbCached: true
+          };
+        }
+      }
+
       let pinRow = await lookupSeedPinRow(sql, cleanPin);
       if (!pinRow?.title) {
         let pinRes;
@@ -300,7 +282,7 @@ export async function fetchVisualSearchLens(
       if (!refresh && graphPreview.matches.length > 0) {
         const rawSeedPin = sanitizeSeedPin(pinRow, { decodeText: false });
         const rawMatches = sanitizeVisualMatches(graphPreview.matches, { decodeText: false });
-        await setCachedVisualSearchMatches(sql, cleanPin, rawMatches, 7, wsOpts, rawSeedPin);
+        await setCachedVisualSearchMatches(sql, cleanPin, rawMatches, 7, wsOpts, rawSeedPin, { epochSnapshot: seedEpoch });
         return {
           success: true,
           pin_id: cleanPin,
@@ -366,7 +348,7 @@ export async function fetchVisualSearchLens(
         const rawSeedPin = sanitizeSeedPin(pinRow, { decodeText: false });
         const rawMatches = sanitizeVisualMatches(effectiveMatches, { decodeText: false });
         if (rawMatches.length > 0 && !isDegradedResult) {
-          await setCachedVisualSearchMatches(sql, cleanPin, rawMatches, 7, wsOpts, rawSeedPin);
+          await setCachedVisualSearchMatches(sql, cleanPin, rawMatches, 7, wsOpts, rawSeedPin, { epochSnapshot: seedEpoch });
         }
         return {
           success: true,
@@ -385,14 +367,18 @@ export async function fetchVisualSearchLens(
         return { success: false, pin_id: cleanPin, matches: [], error: err.message };
       }
     },
-    { shouldCache: (val) => Boolean(val?.success && !val?.degraded_fallback && Array.isArray(val.matches) && val.matches.length > 0) }
+    {
+      forceRefresh: refresh,
+      shouldCache: (val) => Boolean(val?.success && !val?.degraded_fallback && Array.isArray(val.matches) && val.matches.length > 0)
+    }
   );
 
   if (!value?.success) return value;
+  const { _dbCached, ...cleanValue } = value;
   return hybridEnvelope({
-    ...value,
-    seed_pin: sanitizeSeedPin(value.seed_pin),
-    matches: sanitizeVisualMatches(value.matches),
-    cached
+    ...cleanValue,
+    seed_pin: sanitizeSeedPin(cleanValue.seed_pin),
+    matches: sanitizeVisualMatches(cleanValue.matches),
+    cached: Boolean(cached || _dbCached)
   });
 }

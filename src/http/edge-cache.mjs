@@ -26,7 +26,21 @@ export function mapEdgePrefixToRegistryScopes(prefix) {
   if (clean.startsWith('newborn')) return ['newborn'];
   if (clean.startsWith('watchlist')) return ['watchlist'];
   if (clean.startsWith('taxonomy')) return ['taxonomy'];
+  if (clean.startsWith('trends')) return ['trends'];
   return [];
+}
+
+function resolveEdgeKeyEpochScopes(key) {
+  const mapped = mapEdgePrefixToRegistryScopes(key);
+  if (!Array.isArray(mapped) || mapped.length === 0) return ['edge'];
+  const scopes = new Set(mapped);
+  if (scopes.has('keywords')) scopes.add('taxonomy');
+  if (scopes.has('folders')) { scopes.add('taxonomy'); scopes.add('newborn'); scopes.add('domains'); }
+  if (scopes.has('pins')) { scopes.add('taxonomy'); scopes.add('watchlist'); scopes.add('domains'); scopes.add('creators'); }
+  if (scopes.has('creators')) scopes.add('watchlist');
+  if (scopes.has('pulse')) { scopes.add('newborn'); scopes.add('domains'); }
+  if (scopes.has('trends')) scopes.add('taxonomy');
+  return Array.from(scopes);
 }
 
 const CASE_INSENSITIVE_CACHE_KEYS = new Set([
@@ -70,10 +84,7 @@ export function createEdgeCachePrimitives({ requestContextStorage, redactSecrets
     {
       scope: 'edge',
       workspaceScoped: true,
-      scopeResolver: (key) => {
-        const mapped = mapEdgePrefixToRegistryScopes(key);
-        return Array.isArray(mapped) && mapped.length > 0 ? mapped : ['edge'];
-      }
+      scopeResolver: (key) => resolveEdgeKeyEpochScopes(key)
     }
   );
 
