@@ -1,18 +1,21 @@
 /**
  * src/modules/creators/tracked-pins-repo-sql.mjs
  *
- * Extracted Layer-3 read query helper for `public.workspace_creator_tracked_pins` (`< 160 LOC`).
- * Keeps `tracked-pins-repo.mjs` well under the `< 450 LOC` modular bound while anchoring
- * tracked creator pins strictly via `workspace-velocity-sql.mjs` (with campaign `full_sweep`
- * enabled for Creator-scoped views and both-endpoint `10,000,001` ceiling suppression).
+ * Extracted Layer-3 read query helper for `public.workspace_creator_tracked_pins` (`< 220 LOC`).
+ * Anchors tracked creator pins strictly via `workspace-velocity-sql.mjs` (campaign `full_sweep`
+ * enabled for Creator-scoped views), recomputes post-anchor `gains_7d` with canonical hydration
+ * Rules 1-5 & `>= 10,000,001` ceiling suppression (`S8-6`), and keeps cataloged `404` pins
+ * visible with `is_deleted: true` and `NULL` live velocity/gains.
  */
 
 import { parseStrictPositiveInt } from '../../lib/validators.mjs';
+import { liveMasterPinPredicateSql, isPinTombstoned } from '../../lib/live-pin-sql.mjs';
 import { decodeHtmlEntities, toSafePrimitiveString } from '../../domain/normalizers.mjs';
 import { sanitizeDestinationUrl, sanitizeHttpUrl } from '../../domain/wire-sanitizer.mjs';
 import {
   buildWorkspacePinAdmissionAnchorsCteSql,
-  buildWorkspaceDailyVelocityLateralSql
+  buildWorkspaceDailyVelocityLateralSql,
+  buildSaveHydrationJumpPredSql
 } from '../workspaces/workspace-velocity-sql.mjs';
 
 const PINTEREST_CEILING_VALUE = 10000001;
@@ -25,6 +28,11 @@ const sanitizeTrackedDestUrl = (raw) => {
 
 const resolveWorkspaceId = (raw) => parseStrictPositiveInt(raw) ?? 1;
 const resolveOptionalPositiveInt = (raw) => parseStrictPositiveInt(raw);
+
+function makeRawFrag(sql, text) {
+  if (sql && typeof sql.unsafe === 'function') return sql.unsafe(text);
+  return { __sqlFrag: true, strings: [text], raw: [text], args: [], toString: () => text };
+}
 
 /**
  * Lists active tracked creator pins for a workspace (and optional competitor) with decoded metadata.
@@ -55,6 +63,17 @@ export async function listCreatorTrackedPins(
     anchorDateCol: 'pa.anchor_date',
     lateralAlias: 'ws_vel'
   });
+  const livePinSql = liveMasterPinPredicateSql(sql, 'ump');
+  const saveHyd7dFrag = makeRawFrag(sql, buildSaveHydrationJumpPredSql({
+    curSaves: 's.latest_saves',
+    prevSaves: 's.base_saves_7d',
+    curRepins: 's.latest_repins',
+    prevRepins: 's.base_repins_7d',
+    prevIsHydrated: 's.base_hyd_7d',
+    curDate: 's.latest_date',
+    prevDate: 's.base_date_7d',
+    createdAt: 'pt.created_at_pinterest'
+  }));
 
   const [countRows, rows] = await Promise.all([
     sql`
@@ -86,6 +105,9 @@ export async function listCreatorTrackedPins(
           ump.title, ump.description, ump.image_url, ump.destination_url,
           ump.domain, ump.clean_domain, ump.is_linkless, ump.board_id, ump.board_name,
           ump.save_count, ump.repin_count, ump.comment_count, ump.share_count,
+          (NOT ${livePinSql}) AS is_deleted,
+          CASE WHEN jsonb_typeof(ump.metadata) = 'object' THEN ump.metadata->>'deleted_status' ELSE NULL END AS deleted_status,
+          ump.first_discovered_at,
           ws_vel.daily_save_velocity AS daily_save_velocity,
           ws_vel.delta_saves_24h AS delta_saves_24h,
           ws_vel.delta_repins_24h AS delta_repins_24h,
@@ -108,11 +130,20 @@ export async function listCreatorTrackedPins(
         pt.title, pt.description, pt.image_url, pt.destination_url,
         pt.domain, pt.clean_domain, pt.is_linkless, pt.board_id, pt.board_name,
         pt.save_count, pt.repin_count, pt.comment_count, pt.share_count,
+        pt.is_deleted, pt.deleted_status,
         pt.daily_save_velocity, pt.delta_saves_24h, pt.delta_repins_24h,
         CASE
-          WHEN COALESCE(ws_span.elapsed_days, 0) < 7 THEN NULL
+          WHEN pt.is_deleted OR COALESCE(ws_span.elapsed_days, 0) < 7 THEN NULL::bigint
           WHEN COALESCE(pt.save_count, 0) >= ${PINTEREST_CEILING_VALUE}
             OR COALESCE(ws_span.has_ceiling_endpoint, FALSE) = TRUE
+            THEN 0::bigint
+          WHEN pt.first_discovered_at IS NULL
+            OR pt.anchor_date > (pt.first_discovered_at AT TIME ZONE 'UTC')::date
+            THEN ws_span.ws_gains_7d
+          WHEN ws_span.ws_gains_7d IS NOT NULL THEN ws_span.ws_gains_7d
+          WHEN pt.raw_gains_7d IS NULL THEN NULL::bigint
+          WHEN pt.raw_gains_7d >= ${PINTEREST_CEILING_VALUE}
+            OR (pt.save_count IS NOT NULL AND (pt.save_count - pt.raw_gains_7d) >= ${PINTEREST_CEILING_VALUE})
             THEN 0::bigint
           ELSE pt.raw_gains_7d
         END AS gains_7d,
@@ -121,35 +152,63 @@ export async function listCreatorTrackedPins(
       FROM paged_tracked pt
       LEFT JOIN LATERAL (
         SELECT
-          COALESCE(MAX(pdm.recorded_date) - MIN(pdm.recorded_date), 0)::int AS elapsed_days,
-          COALESCE(BOOL_OR(pdm.save_count >= ${PINTEREST_CEILING_VALUE}), FALSE) AS has_ceiling_endpoint
-        FROM pins_daily_metrics pdm
-        WHERE pt.anchor_date IS NOT NULL
-          AND pt.anchor_date < (NOW() AT TIME ZONE 'UTC')::date
-          AND pdm.pin_id = pt.pin_id
-          AND pdm.recorded_date >= pt.anchor_date
-          AND pdm.save_count IS NOT NULL
+          s.elapsed_days,
+          s.has_ceiling_endpoint,
+          CASE
+            WHEN COALESCE(s.elapsed_days, 0) < 7 OR s.latest_saves IS NULL OR s.base_saves_7d IS NULL OR s.base_date_7d IS NULL THEN NULL::bigint
+            WHEN s.has_ceiling_endpoint OR s.latest_saves >= ${PINTEREST_CEILING_VALUE} OR s.base_saves_7d >= ${PINTEREST_CEILING_VALUE} OR ${saveHyd7dFrag} THEN 0::bigint
+            ELSE GREATEST(0, s.latest_saves - s.base_saves_7d)::bigint
+          END AS ws_gains_7d
+        FROM (
+          SELECT
+            COALESCE(MAX(pdm.recorded_date) - MIN(pdm.recorded_date), 0)::int AS elapsed_days,
+            COALESCE(BOOL_OR(pdm.save_count >= ${PINTEREST_CEILING_VALUE}), FALSE) AS has_ceiling_endpoint,
+            MAX(pdm.recorded_date) AS latest_date,
+            (ARRAY_AGG(pdm.save_count ORDER BY pdm.recorded_date DESC))[1] AS latest_saves,
+            (ARRAY_AGG(pdm.repin_count ORDER BY pdm.recorded_date DESC))[1] AS latest_repins,
+            (ARRAY_AGG(pdm.save_count ORDER BY pdm.recorded_date DESC) FILTER (WHERE pdm.recorded_date <= (pdm.latest_d - make_interval(days => 7))::date))[1] AS base_saves_7d,
+            (ARRAY_AGG(pdm.recorded_date ORDER BY pdm.recorded_date DESC) FILTER (WHERE pdm.recorded_date <= (pdm.latest_d - make_interval(days => 7))::date))[1] AS base_date_7d,
+            (ARRAY_AGG(pdm.repin_count ORDER BY pdm.recorded_date DESC) FILTER (WHERE pdm.recorded_date <= (pdm.latest_d - make_interval(days => 7))::date))[1] AS base_repins_7d,
+            (ARRAY_AGG(pdm.is_hydrated ORDER BY pdm.recorded_date DESC) FILTER (WHERE pdm.recorded_date <= (pdm.latest_d - make_interval(days => 7))::date))[1] AS base_hyd_7d
+          FROM (
+            SELECT
+              pdm.recorded_date, pdm.save_count, pdm.repin_count, pdm.is_hydrated,
+              MAX(pdm.recorded_date) OVER () AS latest_d
+            FROM pins_daily_metrics pdm
+            WHERE NOT pt.is_deleted
+              AND pt.anchor_date IS NOT NULL
+              AND pt.anchor_date < (NOW() AT TIME ZONE 'UTC')::date
+              AND pdm.pin_id = pt.pin_id
+              AND pdm.recorded_date >= pt.anchor_date
+              AND pdm.save_count IS NOT NULL
+          ) pdm
+        ) s
       ) ws_span ON TRUE
       ORDER BY pt.daily_save_velocity DESC NULLS LAST, pt.enrolled_at DESC, pt.pin_id ASC
     `
   ]);
 
   const total = Number(countRows?.[0]?.total ?? 0);
-  const items = (rows || []).map((row) => ({
-    ...row,
-    creator_display_name: row.creator_display_name ? decodeHtmlEntities(row.creator_display_name) : null,
-    title: row.title ? decodeHtmlEntities(row.title) : null,
-    description: row.description ? decodeHtmlEntities(row.description) : null,
-    board_name: row.board_name ? decodeHtmlEntities(row.board_name) : null,
-    image_url: sanitizeTrackedImageUrl(row.image_url),
-    destination_url: sanitizeTrackedDestUrl(row.destination_url),
-    save_count: row.save_count !== null && row.save_count !== undefined && row.save_count !== '' && Number.isFinite(Number(row.save_count)) ? Number(row.save_count) : null,
-    repin_count: row.repin_count !== null && row.repin_count !== undefined && row.repin_count !== '' && Number.isFinite(Number(row.repin_count)) ? Number(row.repin_count) : null,
-    daily_save_velocity: row.daily_save_velocity !== null && row.daily_save_velocity !== undefined && row.daily_save_velocity !== '' && Number.isFinite(Number(row.daily_save_velocity)) ? Number(row.daily_save_velocity) : null,
-    delta_saves_24h: row.delta_saves_24h !== null && row.delta_saves_24h !== undefined && row.delta_saves_24h !== '' && Number.isFinite(Number(row.delta_saves_24h)) ? Number(row.delta_saves_24h) : null,
-    delta_repins_24h: row.delta_repins_24h !== null && row.delta_repins_24h !== undefined && row.delta_repins_24h !== '' && Number.isFinite(Number(row.delta_repins_24h)) ? Number(row.delta_repins_24h) : null,
-    gains_7d: row.gains_7d !== null && row.gains_7d !== undefined && row.gains_7d !== '' && Number.isFinite(Number(row.gains_7d)) ? Number(row.gains_7d) : null
-  }));
+  const items = (rows || []).map((row) => {
+    const isDeleted = Boolean(row.is_deleted === true || isPinTombstoned(row));
+    return {
+      ...row,
+      is_deleted: isDeleted,
+      deleted_status: row.deleted_status || (isDeleted ? 'archived_404' : null),
+      creator_display_name: row.creator_display_name ? decodeHtmlEntities(row.creator_display_name) : null,
+      title: row.title ? decodeHtmlEntities(row.title) : null,
+      description: row.description ? decodeHtmlEntities(row.description) : null,
+      board_name: row.board_name ? decodeHtmlEntities(row.board_name) : null,
+      image_url: sanitizeTrackedImageUrl(row.image_url),
+      destination_url: sanitizeTrackedDestUrl(row.destination_url),
+      save_count: row.save_count !== null && row.save_count !== undefined && row.save_count !== '' && Number.isFinite(Number(row.save_count)) ? Number(row.save_count) : null,
+      repin_count: row.repin_count !== null && row.repin_count !== undefined && row.repin_count !== '' && Number.isFinite(Number(row.repin_count)) ? Number(row.repin_count) : null,
+      daily_save_velocity: isDeleted ? null : (row.daily_save_velocity !== null && row.daily_save_velocity !== undefined && row.daily_save_velocity !== '' && Number.isFinite(Number(row.daily_save_velocity)) ? Number(row.daily_save_velocity) : null),
+      delta_saves_24h: isDeleted ? null : (row.delta_saves_24h !== null && row.delta_saves_24h !== undefined && row.delta_saves_24h !== '' && Number.isFinite(Number(row.delta_saves_24h)) ? Number(row.delta_saves_24h) : null),
+      delta_repins_24h: isDeleted ? null : (row.delta_repins_24h !== null && row.delta_repins_24h !== undefined && row.delta_repins_24h !== '' && Number.isFinite(Number(row.delta_repins_24h)) ? Number(row.delta_repins_24h) : null),
+      gains_7d: isDeleted ? null : (row.gains_7d !== null && row.gains_7d !== undefined && row.gains_7d !== '' && Number.isFinite(Number(row.gains_7d)) ? Number(row.gains_7d) : null)
+    };
+  });
 
   return {
     items,

@@ -8,6 +8,7 @@
  */
 
 import { toNullableNonNegNum } from '../../lib/validators.mjs';
+import { isPinTombstoned } from '../../lib/live-pin-sql.mjs';
 import { sanitizeDossierTrajectory } from '../../lib/math.mjs';
 import { normalizePinterestUsername, toSafePrimitiveString } from '../../domain/normalizers.mjs';
 import { isTrueIdeaPin, hasValidVideoSignal } from '../../domain/pin-format.mjs';
@@ -165,14 +166,23 @@ export function buildUnifiedDossier({
     legacyScalarReactions
   );
 
+  const isDeleted = Boolean(
+    isPinTombstoned(masterRecord) || isPinTombstoned(snapMeta) || isPinTombstoned(pin)
+  );
+  const deletedStatus = toSafePrimitiveString(
+    snapMeta?.deleted_status || masterRecord?.metadata?.deleted_status || pin?.metadata?.deleted_status || ''
+  ).trim() || (isDeleted ? 'archived_404' : null);
+
   const {
     pickNullableNum,
     isDay1Baseline,
     isTrajectoryStale24h,
-    gateGainWindow,
+    computeWindowGain,
     resolvedDailySaveVelocity,
-    resolvedDailyRepinVelocity
-  } = computeDossierVelocityMetrics({ masterRecord, dailyRows, hubSerpRows, anchorIso });
+    resolvedDailyRepinVelocity,
+    resolvedDeltaSaves24h,
+    resolvedDeltaRepins24h
+  } = computeDossierVelocityMetrics({ masterRecord, dailyRows, hubSerpRows, anchorIso, isTombstoned: isDeleted });
 
   const isWatchlisted = Boolean(watchlistRow && watchlistRow.id != null);
   const watchlistItemId = isWatchlisted ? Number(watchlistRow.id) : null;
@@ -226,7 +236,8 @@ export function buildUnifiedDossier({
       is_product: isProduct,
       is_carousel: isCarousel,
       has_ai_disclosure: Boolean(pin?.has_ai_disclosure ?? masterRecord?.has_ai_disclosure ?? newbornContextRow?.has_ai_disclosure ?? false),
-      is_deleted: Boolean(masterRecord?.metadata?.is_deleted || masterRecord?.metadata?.deleted_status === 'archived_404' || masterRecord?.metadata?.status === 'archived_404'),
+      is_deleted: isDeleted,
+      deleted_status: deletedStatus,
       pinner_username: pinnerUsername || (isRepin ? (normalizePinterestUsername(masterRecord?.creator_username) || null) : null),
       origin_creator_username: originCreatorUsername || null,
       board_id: pin?.board_id || masterRecord?.board_id || newbornContextRow?.board_id || null,
@@ -243,12 +254,12 @@ export function buildUnifiedDossier({
       url_global_saves: toNullableNonNegNum(pin?.url_global_saves ?? masterRecord?.url_global_saves),
       daily_save_velocity: resolvedDailySaveVelocity,
       daily_repin_velocity: resolvedDailyRepinVelocity,
-      delta_saves_24h: isDay1Baseline || masterRecord?.delta_saves_24h == null ? null : Number(masterRecord.delta_saves_24h),
-      delta_repins_24h: isDay1Baseline || masterRecord?.delta_repins_24h == null ? null : Number(masterRecord.delta_repins_24h),
-      gains_5d: gateGainWindow(masterRecord?.gains_5d, 5),
-      gains_7d: gateGainWindow(masterRecord?.gains_7d, 7),
-      gains_10d: gateGainWindow(masterRecord?.gains_10d, 10),
-      gains_15d: gateGainWindow(masterRecord?.gains_15d, 15),
+      delta_saves_24h: resolvedDeltaSaves24h,
+      delta_repins_24h: resolvedDeltaRepins24h,
+      gains_5d: computeWindowGain(5),
+      gains_7d: computeWindowGain(7),
+      gains_10d: computeWindowGain(10),
+      gains_15d: computeWindowGain(15),
       is_day1_baseline: isDay1Baseline,
       _trajectoryStale24h: isTrajectoryStale24h
     },

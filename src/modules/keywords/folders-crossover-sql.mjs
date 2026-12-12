@@ -6,6 +6,7 @@
  * includes active non-discarded campaign Newborn pins directly (Inbox promotion gating retired).
  */
 
+import { liveMasterPinPredicateSql } from '../../lib/live-pin-sql.mjs';
 import {
   buildWorkspacePinAdmissionAnchorsCteSql,
   buildWorkspaceDailyVelocityLateralSql
@@ -52,6 +53,7 @@ function buildCampaignNewbornMatchCteSql(sql, fid, wid) {
                   (wnp.source_keyword_id IS NOT NULL AND wnp.source_keyword_id = kfi.keyword_id)
                   OR (wnp.seed_query IS NOT NULL AND LOWER(BTRIM(wnp.seed_query)) = LOWER(BTRIM(tk.keyword)))
                   OR (wnp.metadata ? 'root_seed_query' AND LOWER(BTRIM(COALESCE(wnp.metadata->>'root_seed_query', ''))) = LOWER(BTRIM(tk.keyword)))
+                  OR (wnp.crossover_blueprint ? 'primary_keyword' AND LOWER(BTRIM(COALESCE(wnp.crossover_blueprint->>'primary_keyword', ''))) = LOWER(BTRIM(tk.keyword)))
                   OR ${provSql}
                 )
             )
@@ -65,6 +67,7 @@ function buildCampaignNewbornMatchCteSql(sql, fid, wid) {
 export async function queryAggregatedFolderPins(sql, fid, wid) {
   const newbornCteSql = buildCampaignNewbornMatchCteSql(sql, fid, wid);
   const notDismissedTrackedSql = buildNotDismissedInFolderSql(sql, fid, 'wnp');
+  const livePinSql = liveMasterPinPredicateSql(sql, 'ump');
   const anchorsCteSql = buildWorkspacePinAdmissionAnchorsCteSql(sql, {
     wid,
     pinIdsCteName: 'combined_pins',
@@ -207,8 +210,10 @@ export async function queryAggregatedFolderPins(sql, fid, wid) {
       ws_vel.daily_save_velocity, ws_vel.daily_repin_velocity,
       ws_vel.delta_saves_24h, ws_vel.delta_repins_24h,
       ws_vel.is_day1_blocked,
+      (NOT ${livePinSql}) AS is_deleted,
+      CASE WHEN jsonb_typeof(ump.metadata) = 'object' THEN ump.metadata->>'deleted_status' ELSE NULL END AS deleted_status,
       CASE
-        WHEN ump.gains_5d IS NULL THEN NULL::bigint
+        WHEN NOT ${livePinSql} OR ump.gains_5d IS NULL THEN NULL::bigint
         WHEN COALESCE(ump.save_count, 0) >= 10000001
           OR ump.gains_5d >= 10000001
           OR (ump.save_count IS NOT NULL AND (ump.save_count - ump.gains_5d) >= 10000001)
@@ -216,7 +221,7 @@ export async function queryAggregatedFolderPins(sql, fid, wid) {
         ELSE ump.gains_5d
       END AS gains_5d,
       CASE
-        WHEN ump.gains_7d IS NULL THEN NULL::bigint
+        WHEN NOT ${livePinSql} OR ump.gains_7d IS NULL THEN NULL::bigint
         WHEN COALESCE(ump.save_count, 0) >= 10000001
           OR ump.gains_7d >= 10000001
           OR (ump.save_count IS NOT NULL AND (ump.save_count - ump.gains_7d) >= 10000001)
@@ -224,7 +229,7 @@ export async function queryAggregatedFolderPins(sql, fid, wid) {
         ELSE ump.gains_7d
       END AS gains_7d,
       CASE
-        WHEN ump.gains_10d IS NULL THEN NULL::bigint
+        WHEN NOT ${livePinSql} OR ump.gains_10d IS NULL THEN NULL::bigint
         WHEN COALESCE(ump.save_count, 0) >= 10000001
           OR ump.gains_10d >= 10000001
           OR (ump.save_count IS NOT NULL AND (ump.save_count - ump.gains_10d) >= 10000001)
@@ -232,7 +237,7 @@ export async function queryAggregatedFolderPins(sql, fid, wid) {
         ELSE ump.gains_10d
       END AS gains_10d,
       CASE
-        WHEN ump.gains_15d IS NULL THEN NULL::bigint
+        WHEN NOT ${livePinSql} OR ump.gains_15d IS NULL THEN NULL::bigint
         WHEN COALESCE(ump.save_count, 0) >= 10000001
           OR ump.gains_15d >= 10000001
           OR (ump.save_count IS NOT NULL AND (ump.save_count - ump.gains_15d) >= 10000001)

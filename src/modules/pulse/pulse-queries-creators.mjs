@@ -6,6 +6,7 @@
  */
 
 import { activeCreatorFolderFilterSql } from '../../lib/sql-guards.mjs';
+import { liveMasterPinPredicateSql } from '../../lib/live-pin-sql.mjs';
 import { decodeHtmlEntities } from '../../domain/normalizers.mjs';
 import { markWireDecoded, sanitizeDestinationUrl, sanitizeHttpUrl } from '../../domain/wire-sanitizer.mjs';
 import { sqlFrag, execComposedSql } from '../domains/rollup-workspace-scope.mjs';
@@ -95,6 +96,7 @@ export async function queryViralCreatorPins(sql, folderIdNum, wid = 1, windowPar
     LEFT JOIN competitor_profiles cp ON cp.id = sc.competitor_id
     ${vel.joinSql}
     WHERE COALESCE(ump.is_repin, FALSE) = FALSE
+      AND ${liveMasterPinPredicateSql(sql, 'ump')}
       AND ump.is_hydrated = TRUE
       AND COALESCE(NULLIF(ump.image_url, ''), '') <> ''
       AND ${vel.winGainExpr} > 0
@@ -154,49 +156,49 @@ export async function queryBreakoutCreators(sql, folderIdNum, wid = 1) {
         COALESCE(cprof.total_boards, 0) AS total_boards,
         COALESCE(cprof.follower_count, 0) AS follower_count,
         CASE
-          WHEN COALESCE(cprof.monthly_reach, 0) = 10000001 OR (COALESCE(cprof.monthly_reach, 0) - COALESCE(cprof.delta_reach_24h, 0)) = 10000001 THEN 0
+          WHEN COALESCE(cprof.monthly_reach, 0) >= 10000001 OR (COALESCE(cprof.monthly_reach, 0) - COALESCE(cprof.delta_reach_24h, 0)) >= 10000001 THEN 0
           ELSE COALESCE(cprof.delta_reach_24h, 0)
         END AS delta_reach_24h,
         CASE
-          WHEN COALESCE(cprof.profile_views, 0) = 10000001 OR (COALESCE(cprof.profile_views, 0) - COALESCE(cprof.delta_views_24h, 0)) = 10000001 THEN 0
+          WHEN COALESCE(cprof.profile_views, 0) >= 10000001 OR (COALESCE(cprof.profile_views, 0) - COALESCE(cprof.delta_views_24h, 0)) >= 10000001 THEN 0
           ELSE COALESCE(cprof.delta_views_24h, 0)
         END AS delta_views_24h,
         CASE
-          WHEN COALESCE(cprof.monthly_reach, 0) = 10000001 OR (COALESCE(cprof.monthly_reach, 0) - COALESCE(cprof.reach_delta_7d, 0)) = 10000001 THEN 0
+          WHEN COALESCE(cprof.monthly_reach, 0) >= 10000001 OR (COALESCE(cprof.monthly_reach, 0) - COALESCE(cprof.reach_delta_7d, 0)) >= 10000001 THEN 0
           ELSE COALESCE(cprof.reach_delta_7d, 0)
         END AS reach_delta_7d,
         CASE
-          WHEN COALESCE(cprof.profile_views, 0) = 10000001 OR (COALESCE(cprof.profile_views, 0) - COALESCE(cprof.views_delta_7d, 0)) = 10000001 THEN 0
+          WHEN COALESCE(cprof.profile_views, 0) >= 10000001 OR (COALESCE(cprof.profile_views, 0) - COALESCE(cprof.views_delta_7d, 0)) >= 10000001 THEN 0
           ELSE COALESCE(cprof.views_delta_7d, 0)
         END AS views_delta_7d,
         COALESCE(cprof.delta_pins_24h, 0) AS delta_pins_24h,
         cprof.last_synced_at,
         CASE
-          WHEN COALESCE(cprof.monthly_reach, 0) = 10000001 THEN 0
+          WHEN COALESCE(cprof.monthly_reach, 0) >= 10000001 THEN 0
           WHEN COALESCE(cprof.delta_reach_24h, 0) <> 0 THEN
-            CASE WHEN (COALESCE(cprof.monthly_reach, 0) - cprof.delta_reach_24h) = 10000001 THEN 0 ELSE cprof.delta_reach_24h END
-          WHEN COALESCE(cprof.monthly_reach, 0) > 0 AND sp1.prev_reach_1d IS NOT NULL AND sp1.prev_reach_1d > 0 AND sp1.prev_reach_1d <> 10000001 THEN (COALESCE(cprof.monthly_reach, 0) - sp1.prev_reach_1d)
+            CASE WHEN (COALESCE(cprof.monthly_reach, 0) - cprof.delta_reach_24h) >= 10000001 THEN 0 ELSE cprof.delta_reach_24h END
+          WHEN COALESCE(cprof.monthly_reach, 0) > 0 AND sp1.prev_reach_1d IS NOT NULL AND sp1.prev_reach_1d > 0 AND sp1.prev_reach_1d < 10000001 THEN (COALESCE(cprof.monthly_reach, 0) - sp1.prev_reach_1d)
           ELSE 0
         END AS effective_delta_reach_24h,
         CASE
-          WHEN COALESCE(cprof.profile_views, 0) = 10000001 THEN 0
+          WHEN COALESCE(cprof.profile_views, 0) >= 10000001 THEN 0
           WHEN COALESCE(cprof.delta_views_24h, 0) <> 0 THEN
-            CASE WHEN (COALESCE(cprof.profile_views, 0) - cprof.delta_views_24h) = 10000001 THEN 0 ELSE cprof.delta_views_24h END
-          WHEN COALESCE(cprof.profile_views, 0) > 0 AND sp1.prev_views_1d IS NOT NULL AND sp1.prev_views_1d > 0 AND sp1.prev_views_1d <> 10000001 THEN (COALESCE(cprof.profile_views, 0) - sp1.prev_views_1d)
+            CASE WHEN (COALESCE(cprof.profile_views, 0) - cprof.delta_views_24h) >= 10000001 THEN 0 ELSE cprof.delta_views_24h END
+          WHEN COALESCE(cprof.profile_views, 0) > 0 AND sp1.prev_views_1d IS NOT NULL AND sp1.prev_views_1d > 0 AND sp1.prev_views_1d < 10000001 THEN (COALESCE(cprof.profile_views, 0) - sp1.prev_views_1d)
           ELSE 0
         END AS effective_delta_views_24h,
         CASE
-          WHEN COALESCE(cprof.monthly_reach, 0) = 10000001 THEN 0
+          WHEN COALESCE(cprof.monthly_reach, 0) >= 10000001 THEN 0
           WHEN COALESCE(cprof.reach_delta_7d, 0) <> 0 THEN
-            CASE WHEN (COALESCE(cprof.monthly_reach, 0) - cprof.reach_delta_7d) = 10000001 THEN 0 ELSE cprof.reach_delta_7d END
-          WHEN COALESCE(cprof.monthly_reach, 0) > 0 AND sp7.prev_reach_7d IS NOT NULL AND sp7.prev_reach_7d > 0 AND sp7.prev_reach_7d <> 10000001 THEN (COALESCE(cprof.monthly_reach, 0) - sp7.prev_reach_7d)
+            CASE WHEN (COALESCE(cprof.monthly_reach, 0) - cprof.reach_delta_7d) >= 10000001 THEN 0 ELSE cprof.reach_delta_7d END
+          WHEN COALESCE(cprof.monthly_reach, 0) > 0 AND sp7.prev_reach_7d IS NOT NULL AND sp7.prev_reach_7d > 0 AND sp7.prev_reach_7d < 10000001 THEN (COALESCE(cprof.monthly_reach, 0) - sp7.prev_reach_7d)
           ELSE 0
         END AS effective_reach_delta_7d,
         CASE
-          WHEN COALESCE(cprof.profile_views, 0) = 10000001 THEN 0
+          WHEN COALESCE(cprof.profile_views, 0) >= 10000001 THEN 0
           WHEN COALESCE(cprof.views_delta_7d, 0) <> 0 THEN
-            CASE WHEN (COALESCE(cprof.profile_views, 0) - cprof.views_delta_7d) = 10000001 THEN 0 ELSE cprof.views_delta_7d END
-          WHEN COALESCE(cprof.profile_views, 0) > 0 AND sp7.prev_views_7d IS NOT NULL AND sp7.prev_views_7d > 0 AND sp7.prev_views_7d <> 10000001 THEN (COALESCE(cprof.profile_views, 0) - sp7.prev_views_7d)
+            CASE WHEN (COALESCE(cprof.profile_views, 0) - cprof.views_delta_7d) >= 10000001 THEN 0 ELSE cprof.views_delta_7d END
+          WHEN COALESCE(cprof.profile_views, 0) > 0 AND sp7.prev_views_7d IS NOT NULL AND sp7.prev_views_7d > 0 AND sp7.prev_views_7d < 10000001 THEN (COALESCE(cprof.profile_views, 0) - sp7.prev_views_7d)
           ELSE 0
         END AS effective_views_delta_7d
       FROM competitor_profiles cprof
@@ -310,6 +312,7 @@ export async function queryBreakoutCreators(sql, folderIdNum, wid = 1) {
       JOIN universal_master_pins ump ON ump.pin_id = sdp.pin_id
       ${vel.joinSql}
       WHERE COALESCE(ump.is_repin, FALSE) = FALSE
+        AND ${liveMasterPinPredicateSql(sql, 'ump')}
         AND COALESCE(NULLIF(ump.image_url, ''), '') <> ''
     ),
     ranked_pins AS (

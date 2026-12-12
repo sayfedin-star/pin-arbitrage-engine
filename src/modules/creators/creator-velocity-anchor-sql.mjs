@@ -6,17 +6,35 @@
  * `creator-top-urls`, `creator-top-url-pins`, `boards-read-and-detail`,
  * `creator-pins-totals`, `tracked-pins-service`).
  *
- * Enforces >= 2 distinct post-anchor UTC dates in `pins_daily_metrics` anchored to
- * the caller workspace's earliest pin/creator link timestamp (including active campaign
- * `folder_competitor_items.tracking_mode = 'full_sweep'` inside Creator-scoped views ONLY)
- * and surfaces `10,000,001` (`10M+`) both-endpoint ceiling guards.
+ * Two-Tier architecture (`S8-4` + Owner Override #2 Rule B):
+ * - Excludes archived `404`/`410` tombstones (`LIVE_MASTER_PIN_PREDICATE_SQL`) from
+ *   `pin_velocity_gate` so tombstoned creator pins stay visible with `NULL` live velocity
+ *   and `is_qualified`/`is_winning = FALSE`.
+ * - Branch 1 (Tier-1 Zero-Buffer Fast Path): reuses `ump` velocity with `0` `pins_daily_metrics`
+ *   reads when workspace admission predates/matches `ump.first_discovered_at` and metrics are below
+ *   near-ceiling (`< 9,900,000`).
+ * - Branch 2 (Tier-2 Post-Anchor Escalation): computes independent per-metric save AND repin
+ *   post-anchor velocities/deltas from `pins_daily_metrics` (`[1]`/`[2]` per metric, canonical
+ *   hydration Rules 1-5, `25,000` cap, `>= 10,000,001` both-endpoint ceilings) so shared WS1->WS2
+ *   pins never leak pre-anchor velocity and repin-only pins never get clobbered.
  */
 
 import { assertSafeTableAlias } from '../../lib/sql-guards.mjs';
+import { LIVE_MASTER_PIN_PREDICATE_SQL } from '../../lib/live-pin-sql.mjs';
 import { parsePositiveWorkspaceId } from '../workspaces/settings-helpers.mjs';
-import { buildWorkspacePinAdmissionAnchorsCteSql } from '../workspaces/workspace-velocity-sql.mjs';
+import {
+  buildWorkspacePinAdmissionAnchorsCteSql,
+  buildSaveHydrationJumpPredSql,
+  buildRepinHydrationJumpPredSql
+} from '../workspaces/workspace-velocity-sql.mjs';
 
 const PINTEREST_CEILING_VALUE = 10000001;
+const DAILY_VELOCITY_CAP = 25000;
+
+function makeRawFrag(sql, text) {
+  if (sql && typeof sql.unsafe === 'function') return sql.unsafe(text);
+  return { __sqlFrag: true, strings: [text], raw: [text], args: [], toString: () => text };
+}
 
 /**
  * Parameterized SQL boolean fragment evaluating TRUE iff `workspaceId` has enrolled
@@ -56,21 +74,31 @@ export function creatorHasFullSweepModeSql(sql, workspaceId, cpAlias = 'cp') {
 
 /**
  * Emits CTE fragment (`pin_anchors` + `pin_velocity_gate`, with trailing comma)
- * gating velocity/delta metrics for all `pin_id`s present in `pinIdsCteName`.
- * Delegates multi-surface workspace admission anchoring strictly to the canonical
- * `workspace-velocity-sql.mjs` contract (with `includeCampaignFullSweepCreators: true`
- * strictly scoped to Creator views) and enforces >= 2 distinct post-anchor UTC
- * `save_count IS NOT NULL` metric days + both-endpoint `10,000,001` ceiling flags.
+ * computing workspace-anchored save & repin velocities/deltas + both-endpoint `10,000,001`
+ * ceiling flags for all `pin_id`s present in `pinIdsCteName`.
  */
 export function buildCreatorPinVelocityGateCtesSql(sql, { wid = null, pinIdsCteName = 'direct_pins' } = {}) {
   const safeCte = assertSafeTableAlias(pinIdsCteName);
-  const cteRef = typeof sql?.unsafe === 'function' ? sql.unsafe(safeCte) : safeCte;
+  const cteRef = makeRawFrag(sql, safeCte);
   const safeWid = parsePositiveWorkspaceId(wid);
+  const liveUmpVaFrag = makeRawFrag(sql, LIVE_MASTER_PIN_PREDICATE_SQL('ump_va'));
+
   if (safeWid === null) {
     return sql`
       pin_velocity_gate AS (
-        SELECT DISTINCT pin_id, FALSE AS has_save_ceiling, FALSE AS has_repin_ceiling
-        FROM ${cteRef}
+        SELECT
+          src.pin_id,
+          (COALESCE(ump_va.save_count, 0) >= ${PINTEREST_CEILING_VALUE}) AS has_save_ceiling,
+          (COALESCE(ump_va.repin_count, 0) >= ${PINTEREST_CEILING_VALUE}) AS has_repin_ceiling,
+          (ump_va.daily_save_velocity IS NOT NULL OR ump_va.delta_saves_24h IS NOT NULL) AS has_multi_day_saves,
+          (ump_va.daily_repin_velocity IS NOT NULL OR ump_va.delta_repins_24h IS NOT NULL) AS has_multi_day_repins,
+          CASE WHEN COALESCE(ump_va.save_count, 0) >= ${PINTEREST_CEILING_VALUE} THEN 0::double precision ELSE ump_va.daily_save_velocity END AS ws_daily_save_velocity,
+          CASE WHEN COALESCE(ump_va.save_count, 0) >= ${PINTEREST_CEILING_VALUE} THEN 0::bigint ELSE ump_va.delta_saves_24h END AS ws_delta_saves_24h,
+          CASE WHEN COALESCE(ump_va.repin_count, 0) >= ${PINTEREST_CEILING_VALUE} THEN 0::double precision ELSE ump_va.daily_repin_velocity END AS ws_daily_repin_velocity,
+          CASE WHEN COALESCE(ump_va.repin_count, 0) >= ${PINTEREST_CEILING_VALUE} THEN 0::bigint ELSE ump_va.delta_repins_24h END AS ws_delta_repins_24h
+        FROM (SELECT DISTINCT pin_id FROM ${cteRef}) src
+        JOIN universal_master_pins ump_va ON ump_va.pin_id = src.pin_id
+        WHERE ${liveUmpVaFrag}
       ),
     `;
   }
@@ -82,27 +110,139 @@ export function buildCreatorPinVelocityGateCtesSql(sql, { wid = null, pinIdsCteN
     includeCampaignFullSweepCreators: true
   });
 
+  const saveHydPred = makeRawFrag(sql, buildSaveHydrationJumpPredSql({
+    curSaves: 'agg2.cur_saves',
+    prevSaves: 'agg2.prev_saves',
+    curRepins: 'agg2.cur_s_repins',
+    prevRepins: 'agg2.prev_s_repins',
+    prevIsHydrated: 'agg2.prev_s_hyd',
+    curDate: 'agg2.cur_s_date',
+    prevDate: 'agg2.prev_s_date',
+    createdAt: 'agg2.created_at_pinterest'
+  }));
+  const repinHydPred = makeRawFrag(sql, buildRepinHydrationJumpPredSql({
+    curRepins: 'agg2.cur_repins',
+    prevRepins: 'agg2.prev_repins',
+    curSaves: 'agg2.cur_r_saves',
+    prevSaves: 'agg2.prev_r_saves',
+    prevIsHydrated: 'agg2.prev_r_hyd'
+  }));
+
+  const tier1PredFrag = makeRawFrag(sql, `(
+    ump_va.first_discovered_at IS NOT NULL
+    AND ump_va.last_scraped_at IS NOT NULL
+    AND (ump_va.last_scraped_at AT TIME ZONE 'UTC')::date > pa.anchor_date
+    AND (ump_va.last_scraped_at AT TIME ZONE 'UTC')::date > (ump_va.first_discovered_at AT TIME ZONE 'UTC')::date
+    AND pa.anchor_date <= (ump_va.first_discovered_at AT TIME ZONE 'UTC')::date
+    AND COALESCE(ump_va.save_count, 0) < 9900000
+    AND COALESCE(ump_va.repin_count, 0) < 9900000
+    AND NOT (ump_va.daily_save_velocity IS NULL AND ump_va.daily_repin_velocity IS NULL AND ump_va.delta_saves_24h IS NULL AND ump_va.delta_repins_24h IS NULL)
+  )`);
+
   return sql`
     ${pinAnchorsCteSql},
     pin_velocity_gate AS (
       SELECT
         pa.pin_id,
-        (
-          COALESCE((ARRAY_AGG(pdm_va.save_count ORDER BY pdm_va.recorded_date DESC))[1], 0) >= ${PINTEREST_CEILING_VALUE}
-          OR COALESCE((ARRAY_AGG(pdm_va.save_count ORDER BY pdm_va.recorded_date DESC))[2], 0) >= ${PINTEREST_CEILING_VALUE}
-        ) AS has_save_ceiling,
-        (
-          COALESCE((ARRAY_AGG(pdm_va.repin_count ORDER BY pdm_va.recorded_date DESC) FILTER (WHERE pdm_va.repin_count IS NOT NULL))[1], 0) >= ${PINTEREST_CEILING_VALUE}
-          OR COALESCE((ARRAY_AGG(pdm_va.repin_count ORDER BY pdm_va.recorded_date DESC) FILTER (WHERE pdm_va.repin_count IS NOT NULL))[2], 0) >= ${PINTEREST_CEILING_VALUE}
-        ) AS has_repin_ceiling
+        FALSE AS has_save_ceiling,
+        FALSE AS has_repin_ceiling,
+        (ump_va.daily_save_velocity IS NOT NULL OR ump_va.delta_saves_24h IS NOT NULL) AS has_multi_day_saves,
+        (ump_va.daily_repin_velocity IS NOT NULL OR ump_va.delta_repins_24h IS NOT NULL) AS has_multi_day_repins,
+        CASE
+          WHEN ump_va.daily_save_velocity IS NULL AND ump_va.delta_saves_24h IS NULL THEN NULL::double precision
+          ELSE LEAST(${DAILY_VELOCITY_CAP}::double precision, GREATEST(0::double precision, COALESCE(ump_va.daily_save_velocity, ump_va.delta_saves_24h::double precision)))
+        END AS ws_daily_save_velocity,
+        CASE
+          WHEN ump_va.daily_save_velocity IS NULL AND ump_va.delta_saves_24h IS NULL THEN NULL::bigint
+          ELSE LEAST(${DAILY_VELOCITY_CAP}::bigint, GREATEST(0::bigint, COALESCE(ump_va.delta_saves_24h, ROUND(ump_va.daily_save_velocity::numeric)::bigint)))
+        END AS ws_delta_saves_24h,
+        CASE
+          WHEN ump_va.daily_repin_velocity IS NULL AND ump_va.delta_repins_24h IS NULL THEN NULL::double precision
+          ELSE LEAST(${DAILY_VELOCITY_CAP}::double precision, GREATEST(0::double precision, COALESCE(ump_va.daily_repin_velocity, ump_va.delta_repins_24h::double precision)))
+        END AS ws_daily_repin_velocity,
+        CASE
+          WHEN ump_va.daily_repin_velocity IS NULL AND ump_va.delta_repins_24h IS NULL THEN NULL::bigint
+          ELSE LEAST(${DAILY_VELOCITY_CAP}::bigint, GREATEST(0::bigint, COALESCE(ump_va.delta_repins_24h, ROUND(ump_va.daily_repin_velocity::numeric)::bigint)))
+        END AS ws_delta_repins_24h
       FROM pin_anchors pa
-      JOIN pins_daily_metrics pdm_va
-        ON pdm_va.pin_id = pa.pin_id
-       AND pdm_va.recorded_date >= pa.anchor_date
-       AND pdm_va.save_count IS NOT NULL
-      GROUP BY pa.pin_id, pa.anchor_date
-      HAVING COUNT(DISTINCT pdm_va.recorded_date) >= 2
-         AND MAX(pdm_va.recorded_date) > pa.anchor_date
+      JOIN universal_master_pins ump_va ON ump_va.pin_id = pa.pin_id
+      WHERE ${liveUmpVaFrag}
+        AND pa.anchor_date IS NOT NULL
+        AND ${tier1PredFrag}
+      UNION ALL
+      SELECT
+        agg2.pin_id,
+        agg2.has_save_ceiling,
+        agg2.has_repin_ceiling,
+        agg2.has_multi_day_saves,
+        agg2.has_multi_day_repins,
+        CASE
+          WHEN NOT agg2.has_multi_day_saves THEN NULL::double precision
+          WHEN agg2.has_save_ceiling OR ${saveHydPred} THEN 0::double precision
+          ELSE LEAST(${DAILY_VELOCITY_CAP}::double precision, ROUND(GREATEST(0, agg2.cur_saves - agg2.prev_saves)::numeric / GREATEST(1, (agg2.cur_s_date - agg2.prev_s_date)), 2)::double precision)
+        END AS ws_daily_save_velocity,
+        CASE
+          WHEN NOT agg2.has_multi_day_saves THEN NULL::bigint
+          WHEN agg2.has_save_ceiling OR ${saveHydPred} THEN 0::bigint
+          ELSE LEAST(${DAILY_VELOCITY_CAP}::bigint, ROUND(GREATEST(0, agg2.cur_saves - agg2.prev_saves)::numeric / GREATEST(1, (agg2.cur_s_date - agg2.prev_s_date)))::bigint)
+        END AS ws_delta_saves_24h,
+        CASE
+          WHEN NOT agg2.has_multi_day_repins THEN NULL::double precision
+          WHEN agg2.has_repin_ceiling OR ${repinHydPred} THEN 0::double precision
+          ELSE LEAST(${DAILY_VELOCITY_CAP}::double precision, ROUND(GREATEST(0, agg2.cur_repins - agg2.prev_repins)::numeric / GREATEST(1, (agg2.cur_r_date - agg2.prev_r_date)), 2)::double precision)
+        END AS ws_daily_repin_velocity,
+        CASE
+          WHEN NOT agg2.has_multi_day_repins THEN NULL::bigint
+          WHEN agg2.has_repin_ceiling OR ${repinHydPred} THEN 0::bigint
+          ELSE LEAST(${DAILY_VELOCITY_CAP}::bigint, ROUND(GREATEST(0, agg2.cur_repins - agg2.prev_repins)::numeric / GREATEST(1, (agg2.cur_r_date - agg2.prev_r_date)))::bigint)
+        END AS ws_delta_repins_24h
+      FROM (
+        SELECT
+          raw.pin_id,
+          raw.created_at_pinterest,
+          (COALESCE(raw.s_arr[1], 0) >= ${PINTEREST_CEILING_VALUE} OR COALESCE(raw.s_arr[2], 0) >= ${PINTEREST_CEILING_VALUE} OR COALESCE(raw.ump_save_count, 0) >= ${PINTEREST_CEILING_VALUE}) AS has_save_ceiling,
+          (COALESCE(raw.r_arr[1], 0) >= ${PINTEREST_CEILING_VALUE} OR COALESCE(raw.r_arr[2], 0) >= ${PINTEREST_CEILING_VALUE} OR COALESCE(raw.ump_repin_count, 0) >= ${PINTEREST_CEILING_VALUE}) AS has_repin_ceiling,
+          raw.has_multi_day_saves,
+          raw.has_multi_day_repins,
+          raw.s_arr[1] AS cur_saves, raw.s_arr[2] AS prev_saves,
+          raw.sd_arr[1] AS cur_s_date, raw.sd_arr[2] AS prev_s_date,
+          raw.sr_arr[1] AS cur_s_repins, raw.sr_arr[2] AS prev_s_repins,
+          raw.sh_arr[2] AS prev_s_hyd,
+          raw.r_arr[1] AS cur_repins, raw.r_arr[2] AS prev_repins,
+          raw.rd_arr[1] AS cur_r_date, raw.rd_arr[2] AS prev_r_date,
+          raw.rs_arr[1] AS cur_r_saves, raw.rs_arr[2] AS prev_r_saves,
+          raw.rh_arr[2] AS prev_r_hyd
+        FROM (
+          SELECT
+            pa.pin_id,
+            ump_va.created_at_pinterest,
+            ump_va.save_count AS ump_save_count,
+            ump_va.repin_count AS ump_repin_count,
+            (COUNT(DISTINCT pdm_va.recorded_date) FILTER (WHERE pdm_va.save_count IS NOT NULL) >= 2 AND MAX(pdm_va.recorded_date) FILTER (WHERE pdm_va.save_count IS NOT NULL) > pa.anchor_date) AS has_multi_day_saves,
+            (COUNT(DISTINCT pdm_va.recorded_date) FILTER (WHERE pdm_va.repin_count IS NOT NULL) >= 2 AND MAX(pdm_va.recorded_date) FILTER (WHERE pdm_va.repin_count IS NOT NULL) > pa.anchor_date) AS has_multi_day_repins,
+            ARRAY_AGG(pdm_va.save_count ORDER BY pdm_va.recorded_date DESC) FILTER (WHERE pdm_va.save_count IS NOT NULL) AS s_arr,
+            ARRAY_AGG(pdm_va.recorded_date ORDER BY pdm_va.recorded_date DESC) FILTER (WHERE pdm_va.save_count IS NOT NULL) AS sd_arr,
+            ARRAY_AGG(pdm_va.repin_count ORDER BY pdm_va.recorded_date DESC) FILTER (WHERE pdm_va.save_count IS NOT NULL) AS sr_arr,
+            ARRAY_AGG(pdm_va.is_hydrated ORDER BY pdm_va.recorded_date DESC) FILTER (WHERE pdm_va.save_count IS NOT NULL) AS sh_arr,
+            ARRAY_AGG(pdm_va.repin_count ORDER BY pdm_va.recorded_date DESC) FILTER (WHERE pdm_va.repin_count IS NOT NULL) AS r_arr,
+            ARRAY_AGG(pdm_va.recorded_date ORDER BY pdm_va.recorded_date DESC) FILTER (WHERE pdm_va.repin_count IS NOT NULL) AS rd_arr,
+            ARRAY_AGG(pdm_va.save_count ORDER BY pdm_va.recorded_date DESC) FILTER (WHERE pdm_va.repin_count IS NOT NULL) AS rs_arr,
+            ARRAY_AGG(pdm_va.is_hydrated ORDER BY pdm_va.recorded_date DESC) FILTER (WHERE pdm_va.repin_count IS NOT NULL) AS rh_arr
+          FROM pin_anchors pa
+          JOIN universal_master_pins ump_va ON ump_va.pin_id = pa.pin_id
+          JOIN pins_daily_metrics pdm_va
+            ON pdm_va.pin_id = pa.pin_id
+           AND pdm_va.recorded_date >= pa.anchor_date
+           AND (pdm_va.save_count IS NOT NULL OR pdm_va.repin_count IS NOT NULL)
+          WHERE ${liveUmpVaFrag}
+            AND pa.anchor_date IS NOT NULL
+            AND NOT ${tier1PredFrag}
+            AND (ump_va.last_scraped_at IS NULL OR (ump_va.last_scraped_at AT TIME ZONE 'UTC')::date > pa.anchor_date)
+          GROUP BY pa.pin_id, pa.anchor_date, ump_va.pin_id
+          HAVING COUNT(DISTINCT pdm_va.recorded_date) >= 2
+             AND MAX(pdm_va.recorded_date) > pa.anchor_date
+        ) raw
+      ) agg2
     ),
   `;
 }

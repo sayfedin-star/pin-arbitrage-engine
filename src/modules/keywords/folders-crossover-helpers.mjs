@@ -7,6 +7,7 @@
  */
 
 import { parseJsonObject } from '../../utils.mjs';
+import { isPinTombstoned } from '../../lib/live-pin-sql.mjs';
 import {
   normalizeAnnotationTag,
   isSyntheticGarbageTitle,
@@ -199,18 +200,29 @@ export function resolveCanonicalMediaFormat(row, meta) {
 export function applyFailClosedPinAnchoring(p, { rr, repinWindowDegraded, todayStr, safeNum }) {
   const anchorDate = parseUtcDateStr(p._ws_anchor_date || p.pin_first_seen_at);
   const umpDiscoveredDate = parseUtcDateStr(p._first_discovered_at);
+  const isTombstoned = Boolean(p.is_deleted === true || rr?.is_tombstoned === true || isPinTombstoned(p));
   const isDay1 = Boolean(anchorDate && anchorDate >= todayStr);
-  const isSharedEarlier = Boolean(umpDiscoveredDate && anchorDate && umpDiscoveredDate < anchorDate);
+  const isSharedEarlier = Boolean(!umpDiscoveredDate || (anchorDate && umpDiscoveredDate < anchorDate));
   const elapsedDays = anchorDate ? diffUtcDays(todayStr, anchorDate) : null;
   const postAnchorDays = rr && rr.distinct_post_anchor_days != null ? Number(rr.distinct_post_anchor_days) : null;
+  const saveDays = rr && rr.distinct_save_days != null ? Number(rr.distinct_save_days) : postAnchorDays;
+  const repinDays = rr && rr.distinct_repin_days != null ? Number(rr.distinct_repin_days) : postAnchorDays;
   const postAnchorSpan = rr && rr.post_anchor_span_days != null ? Number(rr.post_anchor_span_days) : null;
+  const saveSpan = rr && rr.save_span_days != null ? Number(rr.save_span_days) : postAnchorSpan;
+  const repinSpan = rr && rr.repin_span_days != null ? Number(rr.repin_span_days) : postAnchorSpan;
 
-  const nullAll24h = () => {
+  const nullSaves24h = () => {
     p.daily_save_velocity = null;
     p.effective_velocity = null;
-    p.daily_repin_velocity = null;
     p.delta_saves_24h = null;
+  };
+  const nullRepins24h = () => {
+    p.daily_repin_velocity = null;
     p.delta_repins_24h = null;
+  };
+  const nullAll24h = () => {
+    nullSaves24h();
+    nullRepins24h();
   };
   const nullAllRolling = () => {
     for (const w of [5, 7, 10, 15]) {
@@ -219,36 +231,64 @@ export function applyFailClosedPinAnchoring(p, { rr, repinWindowDegraded, todayS
     }
   };
 
-  if (isDay1 || (isSharedEarlier && (repinWindowDegraded || !rr))) {
+  if (isTombstoned) {
+    p.is_deleted = true;
+    nullAll24h();
+    nullAllRolling();
+  } else if (isDay1 || (isSharedEarlier && (repinWindowDegraded || !rr))) {
     nullAll24h();
     nullAllRolling();
   } else if (isSharedEarlier) {
-    if (postAnchorDays === null || postAnchorDays < 2) {
-      nullAll24h();
+    if (saveDays === null || saveDays < 2) {
+      nullSaves24h();
     } else {
       const wsVel = safeNum(rr.ws_daily_save_velocity, null);
       p.daily_save_velocity = wsVel;
       p.effective_velocity = wsVel;
       p.delta_saves_24h = safeNum(rr.ws_delta_saves_24h, wsVel);
+    }
+    if (repinDays === null || repinDays < 2) {
+      nullRepins24h();
+    } else {
       p.daily_repin_velocity = safeNum(rr.ws_daily_repin_velocity, null);
       p.delta_repins_24h = safeNum(rr.ws_delta_repins_24h, null);
     }
     for (const w of [5, 7, 10, 15]) {
-      const eligible = (elapsedDays === null || elapsedDays >= w) && postAnchorSpan !== null && postAnchorSpan >= w;
-      p[`gains_${w}d`] = eligible ? safeNum(rr[`ws_gains_${w}d`], null) : null;
-      p[`repins_gains_${w}d`] = eligible ? safeNum(rr[`repins_${w}d`], null) : null;
+      const saveElig = (elapsedDays === null || elapsedDays >= w) && saveSpan !== null && saveSpan >= w;
+      const repinElig = (elapsedDays === null || elapsedDays >= w) && repinSpan !== null && repinSpan >= w;
+      p[`gains_${w}d`] = saveElig ? safeNum(rr[`ws_gains_${w}d`], null) : null;
+      p[`repins_gains_${w}d`] = repinElig ? safeNum(rr[`repins_${w}d`], null) : null;
     }
   } else {
-    if (postAnchorDays !== null && postAnchorDays < 2) {
-      nullAll24h();
+    if (saveDays !== null && saveDays < 2) {
+      nullSaves24h();
+    } else if (rr?.has_save_ceiling_24h === true) {
+      if (p.daily_save_velocity != null) p.daily_save_velocity = 0;
+      if (p.effective_velocity != null) p.effective_velocity = 0;
+      if (p.delta_saves_24h != null) p.delta_saves_24h = 0;
+    }
+    if (repinDays !== null && repinDays < 2) {
+      nullRepins24h();
+    } else if (rr?.has_repin_ceiling_24h === true) {
+      if (p.daily_repin_velocity != null) p.daily_repin_velocity = 0;
+      if (p.delta_repins_24h != null) p.delta_repins_24h = 0;
     }
     for (const w of [5, 7, 10, 15]) {
-      const blocked = (elapsedDays !== null && elapsedDays < w) || (postAnchorSpan !== null && postAnchorSpan < w);
-      if (blocked) {
+      const saveBlocked = (elapsedDays !== null && elapsedDays < w) || (saveSpan !== null && saveSpan < w);
+      const repinBlocked = (elapsedDays !== null && elapsedDays < w) || (repinSpan !== null && repinSpan < w);
+      if (saveBlocked) {
         p[`gains_${w}d`] = null;
+      } else if (rr) {
+        if (rr[`has_save_ceiling_${w}d`] === true) {
+          p[`gains_${w}d`] = 0;
+        } else if (rr[`ws_gains_${w}d`] !== undefined) {
+          p[`gains_${w}d`] = safeNum(rr[`ws_gains_${w}d`], null);
+        }
+      }
+      if (repinBlocked) {
         p[`repins_gains_${w}d`] = null;
       } else if (rr) {
-        p[`repins_gains_${w}d`] = safeNum(rr[`repins_${w}d`], null);
+        p[`repins_gains_${w}d`] = rr[`has_repin_ceiling_${w}d`] === true ? 0 : safeNum(rr[`repins_${w}d`], null);
       }
     }
   }
