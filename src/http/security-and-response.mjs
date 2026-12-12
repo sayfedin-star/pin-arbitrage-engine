@@ -17,11 +17,19 @@ import {
 } from './circuit-breaker-guard.mjs';
 import { isValidPinId, clampLimit, normalizePath } from '../lib/validators.mjs';
 import {
-  CSRF_HEADER_NAME,
   timingSafeEqualStr,
   resolveRuntimeEnvMode,
   verifyApiAuthentication
 } from './auth-gate.mjs';
+import {
+  CORS_ALLOW_HEADERS,
+  redactSecrets,
+  getCorsHeaders,
+  resolveDefaultErrorCode,
+  resolveNormalizedErrorCode,
+  createHttpError,
+  pickPartialDispatchFields
+} from './response-helpers.mjs';
 
 export {
   isValidPinId,
@@ -32,31 +40,19 @@ export {
   verifyApiAuthentication,
   checkPinterestCircuitBreaker,
   tripPinterestCircuitBreaker,
-  resetPinterestCircuitBreaker
+  resetPinterestCircuitBreaker,
+  redactSecrets,
+  getCorsHeaders,
+  createHttpError,
+  pickPartialDispatchFields
 };
 
 export const requestContextStorage = new AsyncLocalStorage();
 globalThis.__requestContextStorage = requestContextStorage;
 
-const CORS_ALLOW_HEADERS = `Content-Type, Authorization, x-api-key, ${CSRF_HEADER_NAME}, x-workspace-id`;
-
 // [INVARIANT: RESERVED-SYSTEM-SLUGS-SSOT]
 // Single SSOT synchronized with `src/domain/keyword-slug.mjs` to prevent route swallowing.
 export const RESERVED_KEYWORD_SLUGS = RESERVED_KEYWORD_ROUTE_SEGMENTS;
-
-// Zero-Trust Security & Credential Redaction Sanitizer
-export function redactSecrets(str) {
-  if (!str || typeof str !== 'string') return '';
-  return str
-    .replace(/postgres(?:ql)?:\/\/[^\s"'<>]+/gi, '[REDACTED_DATABASE_URL]')
-    .replace(/(Bearer\s+)[A-Za-z0-9_.+/=-]{12,}/gi, '$1[REDACTED_TOKEN]')
-    .replace(/\bibk_[A-Za-z0-9_-]{12,}\b/g, '[REDACTED_INSTABOX_KEY]')
-    .replace(/(gh[pousr]_[A-Za-z0-9_]{20,})/gi, '[REDACTED_GH_TOKEN]')
-    .replace(/(github_pat_[A-Za-z0-9_]{20,})/gi, '[REDACTED_GH_PAT]')
-    .replace(/(_pinterest_sess=)(?:"[^"]*"|'[^']*'|[^;\s"']+)/gi, '$1[REDACTED_COOKIE]')
-    .replace(/([?&](?:password|token|secret|apiKey|api_key|shield_pin|session_hmac_secret|api_secret_key_prev)=)[^&\s"']+/gi, '$1[REDACTED]')
-    .replace(/\b((?:password|passwd|pwd|shield_pin|session_hmac_secret|api_secret_key_prev|api_secret_key|admin_key|internal_ingest_key|instabox_api_key|github_token|cookie_encryption_key_prev|cookie_encryption_key|cf_access_client_secret|x-api-key)\s*[=:]\s*)[^\s,;'"&]+/gi, '$1[REDACTED]');
-}
 
 let defaultBackgroundQueue = null;
 const drainableBackgroundQueues = new Set();
@@ -157,69 +153,6 @@ export async function guardDirectModeCircuitBreaker(env, reply = null, host = 'w
   if (!cb?.active) return false;
   sendPinterestCircuitBreakerResponse(cb, reply);
   return true;
-}
-
-export function getCorsHeaders(requestOrigin = null, env = {}) {
-  const allowedOriginsStr = String((env && env.ALLOWED_ORIGINS) || '').trim();
-  let matchedOrigin = null;
-
-  if (allowedOriginsStr === '*') {
-    matchedOrigin = '*';
-  } else if (allowedOriginsStr.length > 0 && requestOrigin && typeof requestOrigin === 'string') {
-    const cleanReqOrigin = requestOrigin.trim();
-    const list = allowedOriginsStr
-      .split(',')
-      .map((s) => s.trim().toLowerCase())
-      .filter(Boolean);
-    if (cleanReqOrigin && list.includes(cleanReqOrigin.toLowerCase())) {
-      matchedOrigin = cleanReqOrigin;
-    }
-  }
-
-  const headers = {
-    'X-Content-Type-Options': 'nosniff',
-    'X-Frame-Options': 'DENY',
-    'Referrer-Policy': 'strict-origin-when-cross-origin'
-  };
-
-  if (matchedOrigin) {
-    headers['Access-Control-Allow-Origin'] = matchedOrigin;
-    headers['Access-Control-Allow-Methods'] = 'GET, POST, PUT, PATCH, DELETE, OPTIONS';
-    headers['Access-Control-Allow-Headers'] = CORS_ALLOW_HEADERS;
-    if (matchedOrigin !== '*') {
-      headers['Vary'] = 'Origin';
-    }
-  }
-
-  return headers;
-}
-
-function resolveDefaultErrorCode(status) {
-  return status === 400 ? 'BAD_REQUEST'
-    : status === 401 ? 'UNAUTHORIZED'
-    : status === 403 ? 'FORBIDDEN'
-    : status === 404 ? 'NOT_FOUND'
-    : status === 405 ? 'METHOD_NOT_ALLOWED'
-    : status === 409 ? 'CONFLICT'
-    : status === 413 ? 'PAYLOAD_TOO_LARGE'
-    : status === 415 ? 'UNSUPPORTED_MEDIA_TYPE'
-    : status === 429 ? 'RATE_LIMITED'
-    : status === 502 ? 'BAD_GATEWAY'
-    : status === 503 ? 'SERVICE_UNAVAILABLE'
-    : 'INTERNAL_SERVER_ERROR';
-}
-
-const MACHINE_ERROR_CODE_RE = /^[A-Z][A-Z0-9_]*$/;
-
-function resolveNormalizedErrorCode(rawError, status) {
-  const redacted = typeof rawError === 'string' ? redactSecrets(rawError).trim() : '';
-  if (redacted && MACHINE_ERROR_CODE_RE.test(redacted)) {
-    return redacted;
-  }
-  if (status === 503 && /database|\bdb\b/i.test(redacted)) {
-    return 'DB_UNAVAILABLE';
-  }
-  return resolveDefaultErrorCode(status);
 }
 
 function sendJsonResponse(reply, data, status = 200, cacheSeconds = 0, customCors = null) {
@@ -391,25 +324,17 @@ export const HTML_HEADERS = {
   'Content-Security-Policy': "default-src 'self'; script-src 'self' 'unsafe-inline' 'unsafe-eval' https://static.cloudflareinsights.com; style-src 'self' 'unsafe-inline' https://fonts.googleapis.com; font-src 'self' https://fonts.gstatic.com data:; img-src 'self' data: blob: https:; connect-src 'self' https://cloudflareinsights.com https://static.cloudflareinsights.com; base-uri 'self'; object-src 'none'; form-action 'self'; frame-ancestors 'none';"
 };
 
-/**
- * Anti-swap HTTP error factory setting both `err.status` and `err.statusCode`.
- */
-export function createHttpError(status, message, { code = null } = {}) {
-  const err = new Error(message);
-  err.status = status;
-  err.statusCode = status;
-  if (code) err.code = code;
-  return err;
-}
-
-/**
- * Maps scoped domain errors with status in `allowedStatuses` to redacted JSON responses.
- */
 export function handleScopedHttpError(err, allowedStatuses = [400, 404]) {
   const status = err?.status ?? err?.statusCode;
   if (allowedStatuses.includes(status)) {
     const code = err.code || resolveDefaultErrorCode(status);
-    return jsonResponse({ success: false, error: code, message: redactSecrets(err.message) }, status);
+    const partial = pickPartialDispatchFields(err);
+    return jsonResponse({
+      success: false,
+      error: code,
+      message: redactSecrets(err.message),
+      ...(partial || {})
+    }, status);
   }
   throw err;
 }

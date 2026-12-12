@@ -177,6 +177,11 @@ export async function keywordsExpansionRoutesPlugin(app) {
       invalidateGlobalPulseCache(workspaceId, effectiveFolderId).catch(() => {});
       return jsonResponse({ success: true, routing_status: routingStatus, ...result });
     } catch (err) {
+      if (err?.partial_dispatch === true) {
+        await invalidateWorkspaceEdgeCache(workspaceId, 'keywords', 'folders');
+        invalidateFolderCache(folderId, workspaceId);
+        invalidateGlobalPulseCache(workspaceId, folderId).catch(() => {});
+      }
       if ((err?.status ?? err?.statusCode) === 429 && err?.code === 'PINTEREST_RATE_LIMITED') {
         return sendPinterestCircuitBreakerResponse({
           remaining_seconds: err.retryAfter,

@@ -6,17 +6,22 @@
  */
 
 import { TtlSingleflightCache } from '../../lib/ttl-cache.mjs';
+import { registerWorkspaceCache } from '../../lib/cache-registry.mjs';
 import { sanitizeDestinationUrl, sanitizeHttpUrl } from '../../domain/wire-sanitizer.mjs';
 import { PINTEREST_PAGE_HEADERS, getDefaultDispatcher, pinterestFetch } from './client.mjs';
 
 const MAX_COUNT_JSON_BYTES = 2 * 1024 * 1024;
 const URL_SAVES_CACHE_TTL_MS = 6 * 60 * 60 * 1000;
 
-const urlSavesMemoryCache = new TtlSingleflightCache({
-  maxEntries: 2000,
-  maxBytes: 4 * 1024 * 1024,
-  defaultTtlMs: URL_SAVES_CACHE_TTL_MS
-});
+const urlSavesMemoryCache = registerWorkspaceCache(
+  'urlSavesMemoryCache',
+  new TtlSingleflightCache({
+    maxEntries: 2000,
+    maxBytes: 4 * 1024 * 1024,
+    defaultTtlMs: URL_SAVES_CACHE_TTL_MS
+  }),
+  { scope: 'url_saves', workspaceScoped: false }
+);
 
 async function readBoundedResponseText(res, maxBytes = MAX_COUNT_JSON_BYTES) {
   const rawContentLength = typeof res.headers?.get === 'function' ? res.headers.get('content-length') : null;
@@ -197,8 +202,9 @@ export async function fetchUrlGlobalSaves(rawUrl, options = {}) {
       const cached = urlSavesMemoryCache.get(exactUrl);
       if (cached && cached.ok) return { ...cached };
     }
+    const epochSnapshot = urlSavesMemoryCache.captureEpochSnapshot(exactUrl);
     const fresh = await executeFetch();
-    if (fresh.ok) urlSavesMemoryCache.set(exactUrl, fresh);
+    if (fresh.ok) urlSavesMemoryCache.set(exactUrl, fresh, { epochSnapshot });
     return fresh;
   }
 

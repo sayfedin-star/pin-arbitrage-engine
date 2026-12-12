@@ -135,7 +135,7 @@ const MB = 1024 * 1024;
 
 const reg = (name, cfg, opts) => registerWorkspaceCache(name, new TtlSingleflightCache(cfg), opts);
 
-export const crossoverCache = reg('crossoverCache', { maxEntries: 50, maxBytes: 32 * MB, defaultTtlMs: CROSSOVER_TTL_MS }, { scope: 'folders', workspaceScoped: true, folderScoped: true });
+export const crossoverCache = reg('crossoverCache', { maxEntries: 50, maxBytes: 32 * MB, defaultTtlMs: CROSSOVER_TTL_MS }, { scope: 'folders', epochScopes: ['folders', 'newborn', 'domains'], workspaceScoped: true, folderScoped: true });
 export const campaignTaxonomyCache = reg('campaignTaxonomyCache', { maxEntries: 60, maxBytes: 24 * MB, defaultTtlMs: CAMPAIGN_TAXONOMY_TTL_MS }, { scope: 'folders', workspaceScoped: true, folderScoped: true });
 export const campaignTaxonomyPinsCache = reg('campaignTaxonomyPinsCache', { maxEntries: 120, maxBytes: 16 * MB, defaultTtlMs: CAMPAIGN_TAXONOMY_TTL_MS }, { scope: 'folders', workspaceScoped: true, folderScoped: true });
 export const keywordTaxonomyCache = reg('keywordTaxonomyCache', { maxEntries: 60, maxBytes: 16 * MB, defaultTtlMs: KEYWORD_TAXONOMY_TTL_MS }, { scope: 'keywords', workspaceScoped: true, keywordScoped: true });
@@ -145,10 +145,18 @@ export const folderForceRefreshCooldown = reg('folderForceRefreshCooldown', { ma
 export const trendsCache = reg('trendsCache', { maxEntries: 300, defaultTtlMs: 60 * 60 * 1000 }, { scope: 'trends', workspaceScoped: false });
 export const relatedInterestsCache = reg('relatedInterestsCache', { maxEntries: 200, defaultTtlMs: 2 * 60 * 60 * 1000 }, { scope: 'trends', workspaceScoped: false });
 export const typeaheadCache = reg('typeaheadCache', { maxEntries: 500, defaultTtlMs: 15 * 60 * 1000 }, { scope: 'typeahead', workspaceScoped: false });
-export const visualLensCache = reg('visualLensCache', { maxEntries: 500, defaultTtlMs: 15 * 60 * 1000 }, { scope: 'visual_lens', workspaceScoped: true, pinScoped: true });
-export const pulseMemoryCache = reg('pulseMemoryCache', { maxEntries: 25, maxBytes: 24 * MB, defaultTtlMs: PULSE_MEMORY_TTL_MS }, { scope: 'pulse', workspaceScoped: true, folderScoped: true });
-export const pulseForceRefreshCooldown = reg('pulseForceRefreshCooldown', { maxEntries: 200, defaultTtlMs: PULSE_FORCE_REFRESH_COOLDOWN_MS }, { scope: 'pulse', workspaceScoped: true, folderScoped: true });
-export const pinDossierCache = reg('pinDossierCache', { maxEntries: 250, maxBytes: 16 * MB, defaultTtlMs: 60 * 1000 }, { scope: 'pins', workspaceScoped: true, pinScoped: true });
+export const visualLensCache = reg('visualLensCache', { maxEntries: 500, defaultTtlMs: 15 * 60 * 1000 }, { scope: 'visual_lens', epochScopes: ['visual_lens', 'pins'], workspaceScoped: true, pinScoped: true });
+function resolvePulseKeyEpochScopes(key) {
+  const m = /^ws:\d+:pulse:([^:]+):/.exec(String(key || ''));
+  if (m && m[1] !== 'all') {
+    return ['pulse_ws', 'newborn', 'domains', `pulse_f_${m[1]}`];
+  }
+  return ['pulse', 'pulse_ws', 'newborn', 'domains', 'pulse_f_all'];
+}
+
+export const pulseMemoryCache = reg('pulseMemoryCache', { maxEntries: 25, maxBytes: 24 * MB, defaultTtlMs: PULSE_MEMORY_TTL_MS }, { scope: 'pulse', epochScopes: ['pulse', 'newborn', 'domains'], scopeResolver: resolvePulseKeyEpochScopes, workspaceScoped: true, folderScoped: true });
+export const pulseForceRefreshCooldown = reg('pulseForceRefreshCooldown', { maxEntries: 200, defaultTtlMs: PULSE_FORCE_REFRESH_COOLDOWN_MS }, { scope: 'pulse', epochScopes: ['pulse', 'newborn', 'domains'], scopeResolver: resolvePulseKeyEpochScopes, workspaceScoped: true, folderScoped: true });
+export const pinDossierCache = reg('pinDossierCache', { maxEntries: 250, maxBytes: 16 * MB, defaultTtlMs: 60 * 1000 }, { scope: 'pins', epochScopes: ['pins', 'taxonomy', 'watchlist', 'domains', 'creators'], workspaceScoped: true, pinScoped: true });
 export const domainIntelligenceCache = reg('domainIntelligenceCache', { maxEntries: 200, maxBytes: 16 * MB, defaultTtlMs: 60 * 1000 }, { scope: 'domains', workspaceScoped: true, folderScoped: true });
 export const creatorIntelligenceCache = reg('creatorIntelligenceCache', { maxEntries: 200, maxBytes: 16 * MB, defaultTtlMs: 60 * 1000 }, { scope: 'creators', workspaceScoped: true, folderScoped: true });
 export const searchAutocompleteCache = reg('searchAutocompleteCache', { maxEntries: 250, maxBytes: 8 * MB, defaultTtlMs: 15 * 1000, defaultStaleMs: 45 * 1000 }, { scope: 'search', workspaceScoped: true });
@@ -244,6 +252,7 @@ function evictWorkspaceEntry(entry, { wid, fid, kid, pid }) {
 function entryMatchesScopeSet(entry, scopeSet) {
   if (!scopeSet) return true;
   if (scopeSet.has(entry.scope) || scopeSet.has(entry.nameLower)) return true;
+  if (Array.isArray(entry.epochScopes) && entry.epochScopes.some((s) => scopeSet.has(s))) return true;
   if (scopeSet.has('taxonomy') && (entry.scope === 'trends' || TAXONOMY_CACHE_NAMES.has(entry.nameLower))) return true;
   if (scopeSet.has('newborn') && (entry.scope === 'pulse' || entry.scope === 'folders' || NEWBORN_CACHE_NAMES.has(entry.nameLower))) return true;
   if (scopeSet.has('watchlist') && (entry.scope === 'creators' || WATCHLIST_CACHE_NAMES.has(entry.nameLower))) return true;
@@ -263,28 +272,27 @@ export function invalidateWorkspaceCaches(
   const kid = parsePositiveInt(keywordId);
   const pid = pinId !== null && pinId !== undefined && String(pinId).trim() ? String(pinId).trim() : null;
   const scopeSet = normalizeScopeSet(scopes);
+  const hasCanonicalRequestedScope = Boolean(scopeSet && Array.from(scopeSet).some((s) => CANONICAL_SCOPE_SET.has(s)));
   const epochScopes = scopeSet ? new Set(scopeSet) : null;
-  const canonicalRequestedScopes = scopeSet
-    ? Array.from(scopeSet).filter((s) => CANONICAL_SCOPE_SET.has(s))
-    : [];
+  const globalEvictedScopes = new Set();
   const evicted = [];
+  const unmatchedEntries = [];
+  let deferredEdgeEntry = null;
 
   for (const entry of workspaceCacheRegistry.values()) {
     if (scopeSet && entry.name === 'edgeCache' && !scopeSet.has('edge') && !scopeSet.has('edgecache')) {
-      if (canonicalRequestedScopes.length > 0) {
-        for (const s of canonicalRequestedScopes) {
-          if (wid === null) entry.cache.invalidate?.(s);
-          else entry.cache.invalidateWorkspace?.(wid, s);
-        }
-        evicted.push(entry.name);
-      }
+      deferredEdgeEntry = entry;
       continue;
     }
-    if (scopeSet && !entryMatchesScopeSet(entry, scopeSet)) continue;
-    if (wid === null) {
+    if (scopeSet && !entryMatchesScopeSet(entry, scopeSet)) {
+      unmatchedEntries.push(entry);
+      continue;
+    }
+    if (wid === null || !entry.workspaceScoped) {
       evictEntireCache(entry.cache);
-    } else if (scopeSet && !entry.workspaceScoped) {
-      evictEntireCache(entry.cache);
+      if (wid !== null && !entry.workspaceScoped && entry.scope) {
+        globalEvictedScopes.add(entry.scope);
+      }
     } else {
       evictWorkspaceEntry(entry, { wid, fid, kid, pid });
     }
@@ -292,7 +300,40 @@ export function invalidateWorkspaceCaches(
     if (epochScopes && entry.scope) epochScopes.add(entry.scope);
   }
 
+  // S7-3: Evict edgeCache across the full expanded epochScopes when a canonical scope was requested
+  // (e.g. 'taxonomy' -> 'keywords', 'folders', 'pins', 'trends'), preserving exact single-cache evictions.
+  if (deferredEdgeEntry && epochScopes) {
+    const expandedEdgeScopes = hasCanonicalRequestedScope
+      ? Array.from(epochScopes).filter((s) => CANONICAL_SCOPE_SET.has(s))
+      : [];
+    if (expandedEdgeScopes.length > 0) {
+      for (const s of expandedEdgeScopes) {
+        if (wid === null) deferredEdgeEntry.cache.invalidate?.(s);
+        else deferredEdgeEntry.cache.invalidateWorkspace?.(wid, s);
+      }
+      evicted.push(deferredEdgeEntry.name);
+    }
+  }
+
+  if (epochScopes && epochScopes.has('pulse')) {
+    if (fid !== null && kid === null && pid === null) {
+      epochScopes.add(`pulse_f_${fid}`);
+      epochScopes.add('pulse_f_all');
+    } else {
+      epochScopes.add('pulse_ws');
+    }
+  }
+
   bumpWorkspaceScopeEpoch(wid, epochScopes);
+  if (scopeSet && epochScopes && !hasCanonicalRequestedScope && unmatchedEntries.length > 0) {
+    const foldedScopes = Array.from(epochScopes).filter((s) => !scopeSet.has(s));
+    if (foldedScopes.length > 0) {
+      for (const entry of unmatchedEntries) entry.cache.syncReadEpochs?.(wid, foldedScopes);
+    }
+  }
+  if (wid !== null && globalEvictedScopes.size > 0) {
+    bumpWorkspaceScopeEpoch(null, globalEvictedScopes);
+  }
 
   return { workspace_id: wid, global: wid === null, evicted_caches: evicted };
 }
@@ -371,7 +412,7 @@ export async function invalidateGlobalPulseCache(workspaceId = null, folderId = 
     const matcher = (k) => typeof k === 'string' && (k.startsWith(folderPrefix) || k.startsWith(allPrefix));
     pulseMemoryCache.deleteKeysMatching(matcher);
     pulseForceRefreshCooldown.deleteKeysMatching(matcher);
-    bumpWorkspaceScopeEpoch(wid, ['pulse']);
+    bumpWorkspaceScopeEpoch(wid, ['pulse', `pulse_f_${fid}`, 'pulse_f_all']);
     return;
   }
 
@@ -380,11 +421,11 @@ export async function invalidateGlobalPulseCache(workspaceId = null, folderId = 
     const matcher = (k) => typeof k === 'string' && k.startsWith(wsPrefix);
     pulseMemoryCache.deleteKeysMatching(matcher);
     pulseForceRefreshCooldown.deleteKeysMatching(matcher);
-    bumpWorkspaceScopeEpoch(wid, ['pulse']);
+    bumpWorkspaceScopeEpoch(wid, ['pulse', 'pulse_ws']);
     return;
   }
 
   pulseMemoryCache.invalidate();
   pulseForceRefreshCooldown.invalidate();
-  bumpWorkspaceScopeEpoch(null, ['pulse']);
+  bumpWorkspaceScopeEpoch(null, ['pulse', 'pulse_ws']);
 }

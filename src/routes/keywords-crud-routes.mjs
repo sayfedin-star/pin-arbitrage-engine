@@ -25,6 +25,7 @@ import {
   getCachedOrFetch,
   invalidateEdgeCache,
   invalidateWorkspaceEdgeCache,
+  pickPartialDispatchFields,
   redactSecrets
 } from '../http/security-and-response.mjs';
 import { registerKeywordSyncRoute } from './keywords-sync-route.mjs';
@@ -49,10 +50,12 @@ function handleKeywordScopedErr(err, reply = null) {
     }, reply);
   }
   if (status === 502 || status === 503) {
+    const partial = pickPartialDispatchFields(err);
     return jsonResponse({
       success: false,
       error: err.code || (status === 503 ? 'GITHUB_TOKEN_MISSING' : 'GITHUB_DISPATCH_FAILED'),
-      message: redactSecrets(err.message)
+      message: redactSecrets(err.message),
+      ...(partial || {})
     }, status);
   }
   if (status === 404 || status === 400 || status === 409) {
@@ -137,6 +140,9 @@ export async function keywordsCrudRoutesPlugin(app) {
         ctx
       });
     } catch (err) {
+      if (err?.partial_dispatch === true) {
+        await invalidateKeywordMutationCaches(numericWid);
+      }
       return handleKeywordScopedErr(err, reply);
     }
     const primaryKeyword = Array.isArray(result?.keywords) ? (result.keywords[0] || null) : null;
@@ -159,6 +165,9 @@ export async function keywordsCrudRoutesPlugin(app) {
       await invalidateKeywordMutationCaches(workspaceId);
       return jsonResponse(result);
     } catch (err) {
+      if (err?.partial_dispatch === true) {
+        await invalidateKeywordMutationCaches(workspaceId);
+      }
       return handleKeywordScopedErr(err, reply);
     }
   });

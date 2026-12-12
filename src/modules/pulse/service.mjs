@@ -68,7 +68,8 @@ export async function getGlobal24hPulseService(sql, env, options = {}) {
   }
 
   const computePulsePayload = async () => {
-    const startEpoch = pulseMemoryCache.epoch;
+    const pulseEpoch = pulseMemoryCache.captureEpochSnapshot(cacheKey);
+    const cooldownEpoch = pulseForceRefreshCooldown.captureEpochSnapshot(cacheKey);
     let degraded = false;
     // Phase A: Bounded-concurrency hub queries (max <= 5 simultaneous PG pool slots)
     const poolSem = new Semaphore(5);
@@ -170,8 +171,13 @@ export async function getGlobal24hPulseService(sql, env, options = {}) {
       payload.degraded = true;
     }
 
-    if (!degraded && !bypassCache && pulseMemoryCache.isWriteValid(cacheKey, startEpoch)) {
-      pulseForceRefreshCooldown.set(cacheKey, Date.now());
+    if (
+      !degraded &&
+      !bypassCache &&
+      pulseMemoryCache.isEpochSnapshotValid(cacheKey, pulseEpoch) &&
+      pulseForceRefreshCooldown.isEpochSnapshotValid(cacheKey, cooldownEpoch)
+    ) {
+      pulseForceRefreshCooldown.set(cacheKey, Date.now(), { epochSnapshot: cooldownEpoch });
     }
 
     return payload;

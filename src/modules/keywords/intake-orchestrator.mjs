@@ -42,6 +42,19 @@ import {
   executeIntakeNewbornDispatch
 } from './intake-dispatch.mjs';
 
+function parseIntakeBooleanFlag(val, defaultVal = true) {
+  if (val === undefined || val === null) return defaultVal;
+  if (typeof val === 'boolean') return val;
+  if (typeof val === 'number') return val !== 0;
+  if (typeof val === 'string') {
+    const lower = val.trim().toLowerCase();
+    if (!lower) return defaultVal;
+    if (lower === 'false' || lower === '0' || lower === 'no' || lower === 'off') return false;
+    if (lower === 'true' || lower === '1' || lower === 'yes' || lower === 'on') return true;
+  }
+  return Boolean(val);
+}
+
 /**
  * Executes modular keyword intake for a workspace / campaign folder.
  */
@@ -72,19 +85,15 @@ export async function runModularKeywordIntake(sql, options = {}) {
     folderId = Number(folderRow.id);
   }
 
-  const runExpansion = !(options.run_expansion === false || options.run_expansion === 'false' || options.run_expansion === 0);
+  const runExpansion = parseIntakeBooleanFlag(options.run_expansion, true);
   const rawSerpToggle = options.run_serp !== undefined
     ? options.run_serp
     : options.crawl_serp;
-  const runSerp = (rawSerpToggle === undefined || rawSerpToggle === null)
-    ? (folderRow ? folderRow.serp_crawl_enabled !== false : true)
-    : !(rawSerpToggle === false || rawSerpToggle === 'false' || rawSerpToggle === 0);
+  const runSerp = parseIntakeBooleanFlag(rawSerpToggle, folderRow ? folderRow.serp_crawl_enabled !== false : true);
   const rawNewbornToggle = options.extract_newborn_pins !== undefined
     ? options.extract_newborn_pins
     : options.run_newborn;
-  const runNewborn = (rawNewbornToggle === undefined || rawNewbornToggle === null)
-    ? (folderRow ? folderRow.newborn_crawl_enabled !== false : true)
-    : !(rawNewbornToggle === false || rawNewbornToggle === 'false' || rawNewbornToggle === 0);
+  const runNewborn = parseIntakeBooleanFlag(rawNewbornToggle, folderRow ? folderRow.newborn_crawl_enabled !== false : true);
 
   const settingsBundle = await getWorkspaceSettingsBundle(sql, wid, {
     includeNewborn: Boolean(runNewborn),

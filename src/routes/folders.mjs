@@ -218,6 +218,9 @@ export async function foldersRoutesPlugin(app) {
           added_count: count
         });
       } catch (err) {
+        if (err?.partial_dispatch === true) {
+          await invalidateFolderCrossCaches(workspaceId, folderId);
+        }
         if ((err?.status ?? err?.statusCode) === 429 && err?.code === 'PINTEREST_RATE_LIMITED') {
           return sendPinterestCircuitBreakerResponse({
             remaining_seconds: err.retryAfter,

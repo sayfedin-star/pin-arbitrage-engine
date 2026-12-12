@@ -155,17 +155,17 @@ export async function fetchTrendsTermImages(term, country = 'US', options = {}) 
   if (externalSignal?.aborted) return [];
 
   const cacheKey = `${cleanTerm}_${safeCountry}`;
-  if (!forceRefresh && typeof options?.readCache === 'function') {
-    const dbImages = await options.readCache(cleanTerm, safeCountry).catch(() => null);
-    if (Array.isArray(dbImages) && dbImages.length > 0) {
-      termImagesCache.set(cacheKey, dbImages);
-      return dbImages;
-    }
-  }
-
+  let loadedFromDbCache = false;
   const images = await termImagesCache.getOrFetch(
     cacheKey,
     async () => {
+      if (!forceRefresh && typeof options?.readCache === 'function') {
+        const dbImages = await options.readCache(cleanTerm, safeCountry).catch(() => null);
+        if (Array.isArray(dbImages) && dbImages.length > 0) {
+          loadedFromDbCache = true;
+          return dbImages;
+        }
+      }
       if (externalSignal?.aborted) return [];
       const termImagesUrl = 'https://trends.pinterest.com/term_images/';
       const baseHeaders = buildTrendsApiHeaders({ 'content-type': 'application/json' });
@@ -215,7 +215,7 @@ export async function fetchTrendsTermImages(term, country = 'US', options = {}) 
     { forceRefresh, shouldCache: (val) => Array.isArray(val) && val.length > 0 }
   );
 
-  if (Array.isArray(images) && images.length > 0 && typeof options?.writeCache === 'function') {
+  if (!loadedFromDbCache && Array.isArray(images) && images.length > 0 && typeof options?.writeCache === 'function') {
     await options.writeCache(cleanTerm, safeCountry, images).catch(() => {});
   }
 

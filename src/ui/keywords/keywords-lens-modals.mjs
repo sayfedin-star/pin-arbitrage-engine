@@ -80,7 +80,7 @@ export function getKeywordsLensAndFolderModalsHtml() {
     </div>
   </div>
 
-  <div x-show="isCreateFolderModalOpen" x-cloak class="fixed inset-0 z-50 flex items-center justify-center p-4" @keydown.escape.window="isCreateFolderModalOpen = false">
+  <div x-show="isCreateFolderModalOpen" x-cloak class="fixed inset-0 z-[60] flex items-center justify-center p-4" @keydown.escape.window="if (isCreateFolderModalOpen) { $event.stopImmediatePropagation(); isCreateFolderModalOpen = false; }">
     <div x-show="isCreateFolderModalOpen" @click="isCreateFolderModalOpen = false" class="fixed inset-0 bg-slate-950/60 backdrop-blur-xs"></div>
     <div x-show="isCreateFolderModalOpen" class="relative w-full max-w-md kw-s rounded-2xl shadow-2xl p-6 space-y-4 z-10" role="dialog" aria-modal="true" aria-label="Create Campaign">
       <div class="flex items-center justify-between pb-3 border-b kw-b">

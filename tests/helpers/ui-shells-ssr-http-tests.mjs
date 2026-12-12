@@ -205,7 +205,7 @@ export async function runFastifySsrAndAssetHttpTests() {
       assert.deepEqual(c.get('ws:3:probe'), { ws: 3 }, 'WS3 key must survive WS1 eviction');
     }
     for (const shared of [folderTrendsCache, trendsCache, relatedInterestsCache, typeaheadCache]) {
-      assert.deepEqual(shared.get('shared_term'), { shared: true }, 'Shared non-tenant cache must survive WS1 eviction');
+      assert.equal(shared.get('shared_term'), undefined, 'S7-4: global non-workspace-scoped cache must be evicted on full-workspace flush (scopes: null)');
     }
     invalidateWorkspaceCaches(null);
     for (const c of [...allTenantCaches, folderTrendsCache, trendsCache, relatedInterestsCache, typeaheadCache]) {

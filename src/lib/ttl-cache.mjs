@@ -1,49 +1,18 @@
 /**
- * src/lib/ttl-cache.mjs — Bounded LRU + Monotonic Epoch-Guarded Singleflight & SWR Cache.
+ * src/lib/ttl-cache.mjs — Bounded LRU + Multi-Scope Epoch-Vector Singleflight & SWR Cache.
  */
 
-import { getWorkspaceScopeEpoch, isStaleAgainstEpoch } from './cache-epochs.mjs';
-
-const WS_KEY_PREFIX_RE = /^ws:([1-9]\d*):/;
-
-function normalizeEpochScopeList(raw) {
-  if (!raw) return [];
-  const list = Array.isArray(raw) || raw instanceof Set ? Array.from(raw) : [raw];
-  const out = [];
-  const seen = new Set();
-  for (const item of list) {
-    const clean = String(item || '').trim().toLowerCase();
-    if (clean && !seen.has(clean)) { seen.add(clean); out.push(clean); }
-  }
-  return out;
-}
-
-function estimateApproxBytes(key, value) {
-  let bytes = Buffer.byteLength(String(key || ''), 'utf8') + 64;
-  if (value === null || value === undefined) return bytes;
-  const seen = new WeakSet();
-  const stack = [value];
-  for (let visited = 0; stack.length > 0 && visited < 4096; visited++) {
-    const cur = stack.pop();
-    if (cur === null || cur === undefined) { bytes += 4; continue; }
-    const t = typeof cur;
-    if (t === 'string') { bytes += Buffer.byteLength(cur, 'utf8'); continue; }
-    if (t === 'number' || t === 'boolean' || t === 'bigint') { bytes += 8; continue; }
-    if (t !== 'object') { bytes += 16; continue; }
-    if (ArrayBuffer.isView(cur)) { bytes += cur.byteLength; continue; }
-    if (cur instanceof Date) { bytes += 32; continue; }
-    if (seen.has(cur)) continue;
-    seen.add(cur);
-    if (Array.isArray(cur)) {
-      bytes += 32 + cur.length * 8;
-      for (let i = 0; i < cur.length; i++) stack.push(cur[i]);
-    } else {
-      bytes += 48;
-      for (const [k, v] of Object.entries(cur)) { bytes += k.length + 16; stack.push(v); }
-    }
-  }
-  return bytes + stack.length * 64;
-}
+import {
+  captureCacheEpochVector,
+  isEpochVectorStale
+} from './cache-epochs.mjs';
+import {
+  normalizeEpochScopeList,
+  extractWorkspaceIdFromKey,
+  verifyExternalEpochSpec,
+  syncStoredReadEpochs,
+  estimateApproxBytes
+} from './ttl-cache-helpers.mjs';
 
 export class TtlSingleflightCache {
   constructor({
@@ -81,17 +50,12 @@ export class TtlSingleflightCache {
     return this;
   }
 
-  _extractWorkspaceId(key, explicitWs) {
-    if (explicitWs !== undefined && explicitWs !== null && explicitWs !== '') {
-      const n = Number(explicitWs);
-      return Number.isInteger(n) && n > 0 ? n : null;
-    }
-    const m = WS_KEY_PREFIX_RE.exec(String(key || ''));
-    return m ? Number(m[1]) : null;
+  syncReadEpochs(workspaceId, scopes) {
+    syncStoredReadEpochs(this.store, workspaceId, scopes);
   }
 
   _resolveEpochTarget(key, opts = {}) {
-    const wid = this._extractWorkspaceId(key, opts.workspaceId);
+    const wid = extractWorkspaceIdFromKey(key, opts.workspaceId);
     const explicit = normalizeEpochScopeList(opts.scopes ?? opts.scope);
     if (explicit.length > 0) return { workspaceId: wid, scopes: explicit };
     if (typeof this.scopeResolver === 'function') {
@@ -104,19 +68,30 @@ export class TtlSingleflightCache {
   _captureExternalEpochs(key, opts = {}) {
     const { workspaceId, scopes } = this._resolveEpochTarget(key, opts);
     if (!scopes || scopes.length === 0) return null;
-    return {
-      workspaceId,
-      snapshots: scopes.map((s) => [s, getWorkspaceScopeEpoch(workspaceId, s)])
-    };
+    return captureCacheEpochVector(workspaceId, scopes);
   }
 
   _isExternalEpochStale(captured) {
-    if (!captured || !Array.isArray(captured.snapshots) || captured.snapshots.length === 0) return false;
-    for (const [scope, epoch] of captured.snapshots) {
-      if (isStaleAgainstEpoch(captured.workspaceId, scope, epoch)) return true;
-    }
-    return false;
+    return isEpochVectorStale(captured);
   }
+
+  /**
+   * Captures a full pre-fetch local + multi-scope external epoch vector for `key`.
+   */
+  captureEpochSnapshot(key, opts = {}) {
+    const k = this._normKey(key);
+    const ext = this._captureExternalEpochs(k, opts);
+    return { workspaceId: ext ? ext.workspaceId : extractWorkspaceIdFromKey(k, opts.workspaceId), snapshots: ext ? ext.snapshots : [], localEpoch: this.epoch };
+  }
+
+  isEpochSnapshotValid(key, snapshot) {
+    if (!snapshot || typeof snapshot !== 'object') return true;
+    const k = this._normKey(key);
+    if (snapshot.localEpoch !== undefined && snapshot.localEpoch !== null && !this.isWriteValid(k, snapshot.localEpoch)) return false;
+    return !(Array.isArray(snapshot.snapshots) && snapshot.snapshots.length > 0 && this._isExternalEpochStale(snapshot));
+  }
+
+  _verifyExternalExpectedSpec(k, spec, opts) { return verifyExternalEpochSpec(this, k, spec, opts); }
 
   _normKey(key) { return String(key); }
   get size() { return this.store.size; }
@@ -148,7 +123,6 @@ export class TtlSingleflightCache {
     if (this.minEvictedEpoch > startEpoch) return false;
     const keyEp = this.keyEpochs.get(k);
     if (keyEp !== undefined) {
-      // Refresh LRU recency for active exact-key tombstones
       this.keyEpochs.delete(k);
       this.keyEpochs.set(k, keyEp);
       if (keyEp > startEpoch) return false;
@@ -160,14 +134,10 @@ export class TtlSingleflightCache {
       if (this._matchesPrefix(k, pfx)) {
         matchedPrefix = pfx;
         matchedPrefixEpoch = ep;
-        if (ep > startEpoch) {
-          invalidated = true;
-          break;
-        }
+        if (ep > startEpoch) { invalidated = true; break; }
       }
     }
     if (matchedPrefix !== null) {
-      // Refresh LRU recency outside iteration so hot prefixes are not evicted by cold keys
       this.prefixEpochs.delete(matchedPrefix);
       this.prefixEpochs.set(matchedPrefix, matchedPrefixEpoch);
     }
@@ -193,6 +163,7 @@ export class TtlSingleflightCache {
     const k = this._normKey(key);
     const entry = this.store.get(k);
     if (!entry) return false;
+    if (entry.externalEpochs && this._isExternalEpochStale(entry.externalEpochs)) { this._deleteStoredEntry(k); return false; }
     if (now >= entry.expiresAt) { if (now >= entry.staleUntil) this._deleteStoredEntry(k); return false; }
     return true;
   }
@@ -201,6 +172,7 @@ export class TtlSingleflightCache {
     const k = this._normKey(key);
     const entry = this.store.get(k);
     if (!entry) return undefined;
+    if (entry.externalEpochs && this._isExternalEpochStale(entry.externalEpochs)) { this._deleteStoredEntry(k); return undefined; }
     if (now >= entry.expiresAt) { if (now >= entry.staleUntil) this._deleteStoredEntry(k); return undefined; }
     this.store.delete(k);
     this.store.set(k, entry);
@@ -212,11 +184,20 @@ export class TtlSingleflightCache {
     workspaceId, scope, scopes, expectedEpoch, epochSnapshot = null
   } = {}) {
     const k = this._normKey(key);
-    if (epochSnapshot && this._isExternalEpochStale(epochSnapshot)) return null;
+    const epochOpts = { workspaceId, scope, scopes };
+    let storedExternal = null;
+    if (epochSnapshot !== undefined && epochSnapshot !== null) {
+      const snapCheck = this._verifyExternalExpectedSpec(k, epochSnapshot, epochOpts);
+      if (!snapCheck.valid) return null;
+      storedExternal = snapCheck.vector;
+    }
     if (expectedEpoch !== undefined && expectedEpoch !== null) {
-      const target = this._resolveEpochTarget(k, { workspaceId, scope, scopes });
-      const checkScopes = target.scopes.length > 0 ? target.scopes : ['all'];
-      if (checkScopes.some((s) => isStaleAgainstEpoch(target.workspaceId, s, expectedEpoch))) return null;
+      const expCheck = this._verifyExternalExpectedSpec(k, expectedEpoch, epochOpts);
+      if (!expCheck.valid) return null;
+      if (!storedExternal && expCheck.vector) storedExternal = expCheck.vector;
+    }
+    if (!storedExternal) {
+      storedExternal = this._captureExternalEpochs(k, epochOpts);
     }
     const effTtl = Math.max(1, Number(ttlMs) || this.defaultTtlMs);
     const effStale = Math.max(0, Number(staleMs ?? swrMs ?? this.defaultStaleMs) || 0);
@@ -232,7 +213,11 @@ export class TtlSingleflightCache {
     }
 
     const approxBytes = estimateApproxBytes(k, value);
-    const entry = { value, data: value, timestamp: now, expiresAt: now + effTtl, staleUntil: now + effTtl + effStale, approxBytes };
+    const entry = {
+      value, data: value, timestamp: now,
+      expiresAt: now + effTtl, staleUntil: now + effTtl + effStale,
+      approxBytes, externalEpochs: storedExternal
+    };
     this.store.set(k, entry);
     this._currentBytes += approxBytes;
 
@@ -260,10 +245,6 @@ export class TtlSingleflightCache {
 
   clear() { this.invalidate(''); }
 
-  /**
-   * Deletes all keys across `store`, `inflight`, and `swrInflight` matching `predicate`,
-   * recording exact-key epoch tombstones so pre-invalidation in-flight fetches cannot write back.
-   */
   deleteKeysMatching(predicate) {
     if (typeof predicate !== 'function') return 0;
     const matched = new Set();
@@ -328,10 +309,6 @@ export class TtlSingleflightCache {
     return await promise;
   }
 
-  /**
-   * Fetches from cache or executes `fetcher` with singleflight coalescing, optional SWR,
-   * and epoch-guarded write-back. Returns `{ value, cached }`.
-   */
   async getOrFetchWithMeta(
     key,
     fetcher,
@@ -349,13 +326,13 @@ export class TtlSingleflightCache {
     const epochOpts = { workspaceId, scope, scopes };
 
     if (!forceRefresh && entry) {
-      if (now < entry.expiresAt) {
+      if (entry.externalEpochs && this._isExternalEpochStale(entry.externalEpochs)) {
+        this._deleteStoredEntry(k);
+      } else if (now < entry.expiresAt) {
         this.store.delete(k);
         this.store.set(k, entry);
         return { value: entry.value, cached: true, stale: false };
-      }
-
-      if (effStaleMs > 0 && now < entry.staleUntil) {
+      } else if (effStaleMs > 0 && now < entry.staleUntil) {
         if (!this.swrInflight.has(k) && !this.inflight.has(k)) {
           const revalEpoch = this.epoch;
           const revalExternal = this._captureExternalEpochs(k, epochOpts);
@@ -363,7 +340,7 @@ export class TtlSingleflightCache {
             try {
               const fresh = await this._runWithOptionalTimeout(k, fetcher, timeoutMs);
               if (shouldCache(fresh) && this.isWriteValid(k, revalEpoch) && !this._isExternalEpochStale(revalExternal)) {
-                this.set(k, fresh, { ttlMs: effTtlMs, staleMs: effStaleMs });
+                this.set(k, fresh, { ttlMs: effTtlMs, staleMs: effStaleMs, epochSnapshot: revalExternal, ...epochOpts });
               }
               return fresh;
             } catch (swrErr) {
@@ -376,9 +353,9 @@ export class TtlSingleflightCache {
           if (typeof onBackgroundPromise === 'function') onBackgroundPromise(swrPromise, k);
         }
         return { value: entry.value, cached: true, stale: true };
+      } else {
+        this._deleteStoredEntry(k);
       }
-
-      this._deleteStoredEntry(k);
     }
 
     if (!forceRefresh && this.inflight.has(k)) {
@@ -406,7 +383,7 @@ export class TtlSingleflightCache {
       try {
         const fresh = await this._runWithOptionalTimeout(k, fetcher, timeoutMs);
         if (shouldCache(fresh) && this.isWriteValid(k, fetchEpoch) && !this._isExternalEpochStale(fetchExternal)) {
-          this.set(k, fresh, { ttlMs: effTtlMs, staleMs: effStaleMs });
+          this.set(k, fresh, { ttlMs: effTtlMs, staleMs: effStaleMs, epochSnapshot: fetchExternal, ...epochOpts });
         }
         return fresh;
       } finally {

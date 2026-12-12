@@ -15,7 +15,7 @@ export function getKeywordsIntakeModalHtml() {
                 <p class="text-[11px] kw-m truncate">Expand seeds across 4 sources and dispatch via background fleet.</p>
               </div>
             </div>
-            <button type="button" @click="closeIntakeModal()" aria-label="Close Keyword Intake modal" class="${CLOSE_BTN}"><i data-lucide="x" class="w-4 h-4" aria-hidden="true"></i></button>
+            <button type="button" @click="closeIntakeModal()" :disabled="intakeSubmitting" aria-label="Close Keyword Intake modal" class="${CLOSE_BTN} disabled:opacity-50"><i data-lucide="x" class="w-4 h-4" aria-hidden="true"></i></button>
           </div>
           <div class="p-6 overflow-y-auto space-y-5 text-xs">
             <div class="space-y-3">
@@ -142,7 +142,7 @@ export function getKeywordsIntakeModalHtml() {
           <div class="px-6 py-4 border-t kw-b kw-w flex items-center justify-between gap-3 shrink-0">
             <span class="text-[11px] kw-n kw-m">Execution: Background Fleet</span>
             <div class="flex items-center gap-2">
-              <button type="button" @click="closeIntakeModal()" class="px-4 py-2 rounded-xl text-xs font-medium kw-btn kw-rf">Cancel</button>
+              <button type="button" @click="closeIntakeModal()" :disabled="intakeSubmitting" class="px-4 py-2 rounded-xl text-xs font-medium kw-btn disabled:opacity-50 kw-rf">Cancel</button>
               <button type="button" @click="submitKeywordIntake()" :disabled="intakeSubmitting || !getParsedIntakeKeywords().length" class="px-5 py-2 rounded-xl text-xs font-semibold kw-pri disabled:opacity-50 inline-flex items-center gap-1.5 kw-rf"><i data-lucide="send" class="w-3.5 h-3.5" :class="intakeSubmitting ? 'animate-pulse' : ''" aria-hidden="true"></i><span x-text="intakeSubmitting ? 'Submitting Intake...' : ('Launch Intake (' + getParsedIntakeKeywords().length + ')')"></span></button>
             </div>
           </div>
