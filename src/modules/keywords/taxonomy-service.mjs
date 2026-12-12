@@ -41,8 +41,9 @@ export function buildCanonicalTaxonomyChain(rawBreadcrumbs = [], {
   searchVolume = null
 } = {}) {
   const normalized = normalizeTaxonomyBreadcrumbLinks(rawBreadcrumbs);
-  const cleanKw = decodeHtmlEntities(toSafePrimitiveString(keyword)).trim();
-  const cleanKwSlug = cleanKw ? slugifyInterestTerm(cleanKw) : '';
+  const rawKw = toSafePrimitiveString(keyword).trim();
+  const cleanKw = decodeHtmlEntities(rawKw).trim();
+  const cleanKwSlug = rawKw ? slugifyInterestTerm(rawKw) : '';
 
   if (
     normalized.length === 0 ||
@@ -64,13 +65,13 @@ export function buildCanonicalTaxonomyChain(rawBreadcrumbs = [], {
     if (existingLeaf) {
       if (!existingLeaf.id && cleanId) existingLeaf.id = cleanId;
       if (!existingLeaf.url || (cleanId && !existingLeaf.url.includes(`/${cleanId}/`))) {
-        existingLeaf.url = canonicalizeIdeaUrl(existingLeaf.url, cleanKw, existingLeaf.id || cleanId);
+        existingLeaf.url = canonicalizeIdeaUrl(existingLeaf.url, rawKw, existingLeaf.id || cleanId);
       }
       if (volNum !== null) existingLeaf.search_volume = volNum;
     } else if (cleanId || volNum !== null) {
       chain.push({
         name: cleanKw,
-        url: canonicalizeIdeaUrl('', cleanKw, cleanId),
+        url: canonicalizeIdeaUrl('', rawKw, cleanId),
         id: cleanId,
         ...(volNum !== null ? { search_volume: volNum } : {})
       });

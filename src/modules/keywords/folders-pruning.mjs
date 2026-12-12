@@ -9,6 +9,8 @@ import { createHttpError } from '../../http/security-and-response.mjs';
 import { runInTx } from '../../db/client.mjs';
 import { invalidateFolderCache } from '../../lib/cache-registry.mjs';
 import { decodeHtmlEntities } from '../../domain/normalizers.mjs';
+import { normalizeExternalDomain } from '../../domain/pin-intelligence.mjs';
+import { canonicalExternalDomainSql } from '../domains/domain-constants.mjs';
 import { sanitizeHttpUrl } from '../../domain/wire-sanitizer.mjs';
 import { ignoreAndRemoveSerpPin } from './displaced-and-tombstones.mjs';
 import {
@@ -30,13 +32,10 @@ export async function pinDomainToFolder(sql, folderId, domain, notes = '', { wor
   if (!fid) throw createHttpError(400, 'Invalid folder ID');
   const wid = parsePositiveWorkspaceId(workspaceId) || DEFAULT_WORKSPACE_ID;
   await resolveVerifiedFolder(sql, fid, wid, verifiedFolder);
-  if (typeof domain !== 'string') throw createHttpError(400, 'Valid domain is required');
+  if (typeof domain !== 'string') throw createHttpError(400, 'Valid external domain is required');
   if (notes !== null && notes !== undefined && typeof notes !== 'string') throw createHttpError(400, 'notes must be a string');
-  const cleanDomain = domain
-    .trim().toLowerCase()
-    .replace(/^https?:\/\//i, '').replace(/^www\./i, '')
-    .split('/')[0].split('?')[0];
-  if (!cleanDomain) throw createHttpError(400, 'Valid domain is required');
+  const cleanDomain = normalizeExternalDomain(domain);
+  if (!cleanDomain) throw createHttpError(400, 'Valid external domain is required');
 
   const [item] = await sql`
     INSERT INTO folder_pinned_domains (folder_id, workspace_id, domain, notes, pinned_at)
@@ -60,15 +59,18 @@ export async function unpinDomainFromFolder(sql, folderId, domain, { workspaceId
   const wid = parsePositiveWorkspaceId(workspaceId) || DEFAULT_WORKSPACE_ID;
   await resolveVerifiedFolder(sql, fid, wid, verifiedFolder);
   if (typeof domain !== 'string') throw createHttpError(400, 'Valid domain is required');
-  const cleanDomain = domain
+  const rawClean = domain
     .trim().toLowerCase()
     .replace(/^https?:\/\//i, '').replace(/^www\./i, '')
     .split('/')[0].split('?')[0];
+  const cleanDomain = normalizeExternalDomain(domain) || rawClean;
   if (!cleanDomain) throw createHttpError(400, 'Valid domain is required');
+  const canonDomainSql = canonicalExternalDomainSql(sql, 'domain');
 
   const [deleted] = await sql`
     DELETE FROM folder_pinned_domains
-    WHERE folder_id = ${fid} AND workspace_id = ${wid} AND domain = ${cleanDomain}
+    WHERE folder_id = ${fid} AND workspace_id = ${wid}
+      AND (domain = ${cleanDomain} OR ${canonDomainSql} = ${cleanDomain})
     RETURNING id, domain;
   `;
 

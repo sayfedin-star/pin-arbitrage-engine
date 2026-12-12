@@ -271,12 +271,22 @@ export async function runWhoisEnrichBatchLoop(sql, {
       concurrency,
       excludeDomains: Array.from(seenDomains)
     });
-    if (!batchRes || Number(batchRes.batch_size || 0) === 0) {
+    const rawCandidateCount = Number(
+      batchRes?.raw_candidate_count !== undefined
+        ? batchRes.raw_candidate_count
+        : (batchRes?.batch_size || 0)
+    );
+    if (!batchRes || rawCandidateCount === 0) {
       break;
     }
 
+    const prevSeenSize = seenDomains.size;
+    for (const rawDom of (Array.isArray(batchRes.raw_candidates) ? batchRes.raw_candidates : [])) {
+      const cleanRaw = String(rawDom || '').trim().toLowerCase();
+      if (cleanRaw) seenDomains.add(cleanRaw);
+    }
     for (const r of (Array.isArray(batchRes.results) ? batchRes.results : [])) {
-      if (r?.domain) seenDomains.add(String(r.domain).toLowerCase());
+      if (r?.domain) seenDomains.add(String(r.domain).trim().toLowerCase());
     }
     totalProcessed += Number(batchRes.enriched || 0);
     totalResolved += Number(batchRes.resolved || 0);
@@ -298,7 +308,8 @@ export async function runWhoisEnrichBatchLoop(sql, {
     }
 
     if (
-      Number(batchRes.batch_size || 0) < effectiveBatchSize
+      rawCandidateCount < effectiveBatchSize
+      || (Number(batchRes.enriched || 0) === 0 && seenDomains.size === prevSeenSize)
       || signal?.aborted
     ) {
       break;

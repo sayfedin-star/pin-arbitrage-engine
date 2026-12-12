@@ -35,6 +35,7 @@ import {
   removeWatchlistItemByEntity
 } from '../modules/workspaces/tracking.mjs';
 import { API_ERROR_RESPONSES, WATCHLIST_GET_200_SCHEMA } from './schemas/hot-responses.mjs';
+import { normalizeExternalDomain } from '../domain/pin-intelligence.mjs';
 import { registerWatchlistRelatedRoutes } from './watchlist-related-routes.mjs';
 import { schedulePostCrawlFanout } from '../modules/fanout/post-crawl-fanout.mjs';
 
@@ -136,6 +137,18 @@ export async function watchlistRoutesPlugin(app) {
     }
     try {
       const body = await request.json().catch(() => ({}));
+      const rawEntityType = typeof body?.entity_type === 'string' ? body.entity_type.trim().toLowerCase() : '';
+      let rawEntityKey = body?.entity_key ?? body?.username ?? body?.domain ?? body?.pin_id;
+      if (rawEntityType === 'domain') {
+        const rawDomainStr = typeof rawEntityKey === 'string' ? rawEntityKey.trim() : '';
+        const canonicalDomain = rawDomainStr && !/[\s[\]{}<>"']/.test(rawDomainStr)
+          ? normalizeExternalDomain(rawDomainStr)
+          : '';
+        if (!canonicalDomain) {
+          return jsonResponse({ success: false, error: 'Valid external domain is required' }, 400, -1);
+        }
+        rawEntityKey = canonicalDomain;
+      }
       const rawFolderId = body?.added_from_folder_id ?? body?.folder_id ?? null;
       let parsedFolder = null;
       if (rawFolderId !== null && rawFolderId !== undefined && (typeof rawFolderId !== 'string' || rawFolderId.trim() !== '')) {
@@ -148,7 +161,7 @@ export async function watchlistRoutesPlugin(app) {
       const item = await upsertWatchlistItem(sql, {
         workspaceId,
         entityType: body?.entity_type,
-        entityKey: body?.entity_key ?? body?.username ?? body?.domain ?? body?.pin_id,
+        entityKey: rawEntityKey,
         sweepMode: body?.sweep_mode,
         creatorTrackingMode: body?.creator_tracking_mode,
         isPaused: body?.is_paused,

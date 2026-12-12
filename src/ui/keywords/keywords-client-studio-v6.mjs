@@ -44,8 +44,15 @@ export function getKeywordsClientStudioV6Members() {
         },
 
         _slugifyIdeaTerm(term) {
+          if (typeof window !== 'undefined' && window.PAE && typeof window.PAE.slugifyInterestTerm === 'function') {
+            return window.PAE.slugifyInterestTerm(term);
+          }
           return String(term || '')
-            .trim()
+            .replace(/\\u00B4+/g, '')
+            .toLowerCase()
+            .normalize('NFKD')
+            .replace(/[\\u0300-\\u036f]+/g, '')
+            .replace(/['\\u2019\\u2018\\u201B\\u02BC\`\\u00B4]+/g, '')
             .toLowerCase()
             .replace(/[^a-z0-9]+/g, '-')
             .replace(/^-+|-+$/g, '');
@@ -96,13 +103,14 @@ export function getKeywordsClientStudioV6Members() {
               continue;
             }
             if (!item || typeof item !== 'object') continue;
-            const name = this.decodeText(item.name || item.label || item.title || '').trim();
+            const rawName = String(item.name || item.label || item.title || '').trim();
+            const name = this.decodeText(rawName).trim();
             if (!name) continue;
             const k = name.toLowerCase();
             if (seen.has(k)) continue;
             seen.add(k);
             const idStr = String(item.id || item.interest_id || '').trim() || null;
-            const url = this._canonicalIdeaCrumbUrl(item.url || item.idea_url || item.href || '', name, idStr);
+            const url = this._canonicalIdeaCrumbUrl(item.url || item.idea_url || item.href || '', rawName, idStr);
             const rawVol = item.search_volume;
             const vol = (rawVol !== null && rawVol !== undefined && rawVol !== '' && Number.isFinite(Number(rawVol)))
               ? Math.max(0, Math.round(Number(rawVol)))

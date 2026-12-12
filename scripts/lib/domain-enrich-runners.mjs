@@ -14,8 +14,17 @@ import {
 import { normalizeExternalDomain } from '../../src/domain/pin-intelligence.mjs';
 import { parseStrictPositiveInt } from '../../src/lib/validators.mjs';
 import { TRACKED_CREATOR_PIN_WATCHLIST_GUARD_SQL } from '../../src/lib/sql-guards.mjs';
-import { PINTEREST_INTERNAL_DOMAIN_SQL_REGEX } from '../../src/modules/domains/domain-constants.mjs';
-import { sqlFrag, execComposedSql } from '../../src/modules/domains/rollup-workspace-scope.mjs';
+import { LIVE_MASTER_PIN_PREDICATE_SQL } from '../../src/lib/live-pin-sql.mjs';
+import { isFatalPgSqlError } from '../../src/db/retry.mjs';
+import {
+  canonicalExternalDomainSqlExpr,
+  eligibleExternalDomainWhereSql
+} from '../../src/modules/domains/domain-constants.mjs';
+import {
+  sqlFrag,
+  execComposedSql,
+  buildNotDismissedInFolderFrag
+} from '../../src/modules/domains/rollup-workspace-scope.mjs';
 import {
   buildWorkspaceExternalDomainsCteSql,
   buildAdsDueWhereFrag
@@ -27,6 +36,9 @@ import { renderProgressBar } from './fleet-runner.mjs';
 import { redactDomain, redactText } from '../../src/lib/ci-redaction.mjs';
 
 const WCTP_WATCHLIST_GUARD_FRAG = sqlFrag([TRACKED_CREATOR_PIN_WATCHLIST_GUARD_SQL({ wctpAlias: 'wctp', cpAlias: 'cp' })]);
+const LIVE_UMP_FRAG = sqlFrag([LIVE_MASTER_PIN_PREDICATE_SQL('ump')]);
+const UMP_CANON_DOMAIN_FRAG = sqlFrag([canonicalExternalDomainSqlExpr('ump.clean_domain')]);
+const ELIGIBLE_ED_DOMAIN_FRAG = sqlFrag([eligibleExternalDomainWhereSql('ed.domain')]);
 
 /**
  * Checks whether any active discovery-pin external domain (`has_pin = TRUE`, strictly
@@ -58,6 +70,7 @@ export async function checkPinBackedRollupDue(sql, { workspaceId = null, folderI
             AND kfi.is_active = TRUE
         )
       )`;
+  const wnpDismissedGuard = fid !== null ? sqlFrag` AND ${buildNotDismissedInFolderFrag(fid, 'wnp')}` : sqlFrag``;
   const surfacePinsFrag = sqlFrag`
     SELECT ksp.workspace_id, ksp.pin_id
     FROM keyword_serp_positions ksp
@@ -80,7 +93,7 @@ export async function checkPinBackedRollupDue(sql, { workspaceId = null, folderI
     FROM workspace_newborn_pins wnp
     WHERE (${wid}::int IS NULL OR wnp.workspace_id = ${wid})
       AND COALESCE(wnp.stage, '') <> 'discarded'
-      AND (${fid}::int IS NULL OR wnp.folder_id = ${fid})
+      AND (${fid}::int IS NULL OR wnp.folder_id = ${fid})${wnpDismissedGuard}
     UNION ALL
     SELECT ww.workspace_id, ww.entity_key AS pin_id
     FROM workspace_watchlist ww
@@ -100,18 +113,19 @@ export async function checkPinBackedRollupDue(sql, { workspaceId = null, folderI
       AND ${WCTP_WATCHLIST_GUARD_FRAG}
   `;
   const queryFrag = sqlFrag`
-    WITH surface_pins AS (
+    WITH surface_pins AS MATERIALIZED (
       SELECT DISTINCT sp_raw.workspace_id, sp_raw.pin_id
       FROM (${surfacePinsFrag}) sp_raw
     ),
     ext_domains AS (
       SELECT
         sp.workspace_id,
-        REGEXP_REPLACE(LOWER(BTRIM(ump.clean_domain)), '^www\\.', '') AS domain,
+        ${UMP_CANON_DOMAIN_FRAG} AS domain,
         TRUE AS has_pin
       FROM surface_pins sp
       JOIN universal_master_pins ump ON ump.pin_id = sp.pin_id
       WHERE COALESCE(ump.is_repin, FALSE) = FALSE
+        AND ${LIVE_UMP_FRAG}
         AND ump.clean_domain IS NOT NULL
         AND ump.clean_domain <> ''
       GROUP BY 1, 2
@@ -122,13 +136,7 @@ export async function checkPinBackedRollupDue(sql, { workspaceId = null, folderI
       LEFT JOIN domain_intelligence_rollup dir
         ON dir.workspace_id = ed.workspace_id AND dir.domain = ed.domain
       WHERE ed.has_pin = TRUE
-        AND ed.domain IS NOT NULL
-        AND ed.domain <> ''
-        AND ed.domain <> 'uploaded by user'
-        AND ed.domain LIKE '%.%'
-        AND ed.domain NOT LIKE '% %'
-        AND LENGTH(ed.domain) >= 4
-        AND NOT (ed.domain ~* ${PINTEREST_INTERNAL_DOMAIN_SQL_REGEX})
+        AND ${ELIGIBLE_ED_DOMAIN_FRAG}
         AND (dir.domain IS NULL OR dir.refreshed_at < NOW() - INTERVAL '60 minutes')
     ) AS needs_rollup;
   `;
@@ -148,7 +156,10 @@ export async function runDomainWhoisEnrich(sql, {
   batchSize = 25,
   concurrency = 4,
   maxTotal = Infinity,
-  signal = null
+  signal = null,
+  sleepFn = sleep,
+  enrichBatchFn = null,
+  getStatsFn = null
 } = {}) {
   console.log(
     `[*] [DomainWhois] ws=${workspaceId ?? 'all'} folder=${folderId ?? 'all'} shard=${workerIndex + 1}/${workerTotal} ` +
@@ -166,7 +177,9 @@ export async function runDomainWhoisEnrich(sql, {
     concurrency,
     maxTotal,
     signal,
-    sleepFn: sleep,
+    sleepFn,
+    ...(typeof enrichBatchFn === 'function' ? { enrichBatchFn } : {}),
+    ...(typeof getStatsFn === 'function' ? { getStatsFn } : {}),
     onProgress: ({ processed, resolved, failed, stats }) => {
       const elapsedSec = Math.max(1, (Date.now() - startTime) / 1000);
       const rate = (processed / elapsedSec).toFixed(1);
@@ -184,21 +197,29 @@ export async function runDomainWhoisEnrich(sql, {
 }
 
 /**
- * Mode `ads` / `ads_txt`: IAB ads.txt & publisher monetization network classification
+ * Mode `ads` / `ads_txt`: IAB ads.txt & publisher monetization network classification.
+ * Drains the entire shard iteratively using a `seenDomains` cursor guard until
+ * `candidateRows.length === 0` (or `candidateRows.length < batchSize` / `maxTotal`),
+ * guaranteeing `2,500+` due domains across 4 shards converge to `postProbeDue === 0` in 1 pass.
  */
 export async function runDomainAdsEnrich(sql, {
   workspaceId = null,
   folderId = null,
   workerIndex = 0,
   workerTotal = 1,
+  batchSize = 200,
   concurrency = 3,
   maxTotal = Infinity,
   forceRefresh = false,
-  signal = null
+  signal = null,
+  fetchAdNetworkFn = fetchAndCacheDomainAdNetwork,
+  sleepFn = sleep
 } = {}) {
+  const effBatch = Math.max(1, Math.min(500, Number(batchSize) || 200));
+  const conc = Math.max(1, Math.min(10, Number(concurrency) || 3));
   console.log(
     `[*] [DomainAds] ws=${workspaceId ?? 'all'} folder=${folderId ?? 'all'} shard=${workerIndex + 1}/${workerTotal} ` +
-    `conc=${concurrency} force=${forceRefresh}`
+    `batch=${effBatch} conc=${conc} force=${forceRefresh}`
   );
 
   const initialStats = await getDatabaseMonetizationStats(sql, { workspaceId, throwOnError: true });
@@ -208,70 +229,103 @@ export async function runDomainAdsEnrich(sql, {
 
   const scopeCte = buildWorkspaceExternalDomainsCteSql(workspaceId, { folderId });
   const adsWhere = buildAdsDueWhereFrag({ forceRefresh, retryFailedDays: 14, workerIndex, workerTotal });
-  const selectTail = sqlFrag`
-    SELECT sed.domain
-    FROM scoped_external_domains sed
-    LEFT JOIN domain_facts df ON df.domain = sed.domain
-    WHERE ${adsWhere}
-    ORDER BY sed.visibility_score DESC, sed.total_saves DESC
-    LIMIT ${Number.isFinite(maxTotal) ? maxTotal : 500};
-  `;
-  const candidateRows = await execComposedSql(sql, ['', ' ', ''], scopeCte, selectTail);
-
-  const domainList = Array.from(new Set(
-    candidateRows.map((r) => normalizeExternalDomain(r.domain)).filter(Boolean)
-  ));
-
-  const totalToEnrich = domainList.length;
-  console.log(`[*] [DomainAds] Discovered ${totalToEnrich} candidate domains pending ads.txt enrichment.`);
-  if (totalToEnrich === 0) {
-    return { processed: 0, detectedCounts: {} };
-  }
 
   let processedCount = 0;
+  let batchCount = 0;
   const detectedCounts = {
     raptive: 0, mediavine: 0, journey: 0, ezoic: 0,
     adsense: 0, affiliate_only: 0, protected: 0, failed: 0, other: 0, switches: 0
   };
+  const seenDomains = new Set();
   const startTime = Date.now();
 
-  for (let i = 0; i < domainList.length; i += concurrency) {
-    if (signal?.aborted) break;
-    const chunk = domainList.slice(i, i + concurrency);
-    const chunkResults = await Promise.all(
-      chunk.map(async (domain) => {
-        try {
-          return await fetchAndCacheDomainAdNetwork(sql, domain, { forceRefresh, workspaceId });
-        } catch (err) {
-          console.warn(
-            `  [!] Ad network check failed for ${redactDomain(domain)}: ` +
-            `${redactSecrets(redactText(err?.message || String(err), { domains: [domain] }))}`
-          );
-          return { domain, current_ad_network: 'failed' };
-        }
-      })
-    );
+  while (!signal?.aborted && processedCount < maxTotal) {
+    const remaining = Number.isFinite(maxTotal) ? Math.max(1, maxTotal - processedCount) : effBatch;
+    const lim = Math.min(effBatch, remaining);
+    const excludeArr = Array.from(seenDomains);
+    const selectTail = sqlFrag`
+      SELECT sed.domain
+      FROM scoped_external_domains sed
+      LEFT JOIN domain_facts df ON df.domain = sed.domain
+      WHERE (
+        ${excludeArr.length === 0} = TRUE
+        OR NOT (LOWER(BTRIM(sed.domain)) = ANY(${excludeArr}::text[]))
+      )
+      AND (${adsWhere})
+      ORDER BY sed.visibility_score DESC, sed.total_saves DESC
+      LIMIT ${lim};
+    `;
+    const candidateRows = await execComposedSql(sql, ['', ' ', ''], scopeCte, selectTail);
+    const rawCount = Array.isArray(candidateRows) ? candidateRows.length : 0;
+    if (rawCount === 0) break;
 
-    for (const r of chunkResults) {
-      if (!r) continue;
-      processedCount += 1;
-      const net = r.current_ad_network;
-      if (detectedCounts[net] !== undefined) detectedCounts[net] += 1;
-      else detectedCounts.other += 1;
-      if (r.previous_ad_network) detectedCounts.switches += 1;
-      const conf = AD_NETWORK_DISPLAY_CONFIG[net] || AD_NETWORK_DISPLAY_CONFIG.failed;
-      const switchNotice = r.previous_ad_network ? ` (Ex-${r.previous_ad_network})` : '';
-      console.log(`  [${processedCount}/${totalToEnrich}] ${redactDomain(r.domain).padEnd(28)} -> ${conf.badge}${switchNotice}`);
+    batchCount += 1;
+    const prevSeenSize = seenDomains.size;
+    const domainList = [];
+    const batchDedup = new Set();
+    for (const r of candidateRows) {
+      const rawDom = String(r?.domain || '').trim().toLowerCase();
+      if (rawDom) seenDomains.add(rawDom);
+      const norm = normalizeExternalDomain(rawDom);
+      if (norm) {
+        seenDomains.add(norm);
+        if (!batchDedup.has(norm)) {
+          batchDedup.add(norm);
+          domainList.push(norm);
+        }
+      }
     }
 
-    if (i + concurrency < domainList.length && !signal?.aborted) {
-      await sleep(randomJitterMs(200, 450));
+    if (batchCount === 1) {
+      console.log(`[*] [DomainAds] Batch #1 discovered ${domainList.length} candidate domains pending ads.txt enrichment.`);
+    }
+
+    for (let i = 0; i < domainList.length && !signal?.aborted && processedCount < maxTotal; i += conc) {
+      const remainingChunk = Number.isFinite(maxTotal) ? Math.max(1, maxTotal - processedCount) : conc;
+      const chunk = domainList.slice(i, i + Math.min(conc, remainingChunk));
+      const chunkResults = await Promise.all(
+        chunk.map(async (domain) => {
+          try {
+            return await fetchAdNetworkFn(sql, domain, { forceRefresh, workspaceId });
+          } catch (err) {
+            if (err?.isDbError || isFatalPgSqlError(err)) throw err;
+            console.warn(
+              `  [!] Ad network check failed for ${redactDomain(domain)}: ` +
+              `${redactSecrets(redactText(err?.message || String(err), { domains: [domain] }))}`
+            );
+            return { domain, current_ad_network: 'failed' };
+          }
+        })
+      );
+
+      for (const r of chunkResults) {
+        if (!r) continue;
+        processedCount += 1;
+        const net = r.current_ad_network;
+        if (detectedCounts[net] !== undefined) detectedCounts[net] += 1;
+        else detectedCounts.other += 1;
+        if (r.previous_ad_network) detectedCounts.switches += 1;
+        const conf = AD_NETWORK_DISPLAY_CONFIG[net] || AD_NETWORK_DISPLAY_CONFIG.failed;
+        const switchNotice = r.previous_ad_network ? ` (Ex-${r.previous_ad_network})` : '';
+        console.log(`  [${processedCount}] ${redactDomain(r.domain).padEnd(28)} -> ${conf.badge}${switchNotice}`);
+      }
+
+      if (i + conc < domainList.length && !signal?.aborted && typeof sleepFn === 'function' && chunkResults.some((r) => r && !r.cached)) {
+        await sleepFn(randomJitterMs(200, 450));
+      }
+    }
+
+    if (rawCount < lim || (domainList.length === 0 && seenDomains.size === prevSeenSize) || signal?.aborted) {
+      break;
+    }
+    if (typeof sleepFn === 'function') {
+      await sleepFn(200);
     }
   }
 
   const elapsedSec = ((Date.now() - startTime) / 1000).toFixed(1);
-  console.log(`[✓] [DomainAds] Done in ${elapsedSec}s: processed=${processedCount}, switches=${detectedCounts.switches}`);
-  return { processed: processedCount, detectedCounts };
+  console.log(`[✓] [DomainAds] Done in ${elapsedSec}s: processed=${processedCount}, batches=${batchCount}, switches=${detectedCounts.switches}`);
+  return { processed: processedCount, batches: batchCount, detectedCounts };
 }
 
 /**
@@ -284,6 +338,13 @@ export async function runDomainRollupRefresh(sql, { workspaceId = null } = {}) {
   const elapsed = ((Date.now() - startTime) / 1000).toFixed(2);
   if (!res?.success) {
     throw new Error(`Domain intelligence rollup refresh failed in ${elapsed}s: ${res?.error || 'unknown error'}`);
+  }
+  if (res.skipped || res.skip_reason === 'lock_contention' || res.completed === false) {
+    console.log(
+      `[DomainRollup] Rollup refresh skipped due to lock contention in ${elapsed}s ` +
+      `(completed=false, skip_reason=${res.skip_reason || 'lock_contention'}, workspaces_skipped=${res.workspaces_skipped ?? 1}).`
+    );
+    return res;
   }
   console.log(`[DomainRollup] Successfully refreshed domain intelligence rollup in ${elapsed}s.`);
   return res;

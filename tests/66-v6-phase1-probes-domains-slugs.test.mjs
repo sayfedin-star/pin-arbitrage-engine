@@ -1,0 +1,365 @@
+/**
+ * tests/66-v6-phase1-probes-domains-slugs.test.mjs
+ *
+ * Offline Behavioral Regression Suite for Phase 1 Track 3 (`probes-domains`, `< 430 LOC`):
+ *  - 66A: Non-starving <10ms probes, (fid, kid) precedence, active/paused & live-pin parity (S4-1/2/5/6, S2-3)
+ *  - 66B: End-to-end single-pass slugification, browser studio parity & S8-2 taxonomy velocity/metrics_only (S3-3/4, S2-4, S8-2)
+ *  - 66C: Iterative shard draining, raw-count WHOIS loop, strict domain write validation, PG NOW(), lock contention & fatal PG rethrow (S4-3/4, S9-1..4, S5-5)
+ *  - 66D: Domain workspace-anchored velocity, Day-1 NULL, 10M+ ceiling & folder dismissal (S8-5, S8-14)
+ */
+
+import { describe, it } from 'node:test';
+import assert from 'node:assert/strict';
+import vm from 'node:vm';
+
+import { probeCreatorsDue, probeDomainsDue, probeTaxonomyDue } from '../src/modules/fanout/fanout-due-probes.mjs';
+import { buildTaxonomyProbePinsSql } from '../src/modules/fanout/taxonomy-due-policy.mjs';
+import { countDueCreatorMetricsTargets, loadDueCreatorMetricsTargets } from '../scripts/lib/creator-profile-metrics-queries.mjs';
+import { collectShardedGlobalDueTerms } from '../scripts/lib/taxonomy-harvester-queries.mjs';
+import { ensureKeywordTaxonomySynced } from '../src/modules/keywords/taxonomy-service.mjs';
+import { queryCampaignSurfaceCounts, queryCampaignScopedPinMetrics, buildSurfacePinsUnionSql } from '../src/modules/keywords/campaign-taxonomy-sql.mjs';
+import { queryKeywordScopedPinMetrics, queryKeywordSurfaceAnnotations } from '../src/modules/keywords/keyword-taxonomy-sql.mjs';
+import { resolveFullPhraseAndModifierChip } from '../src/modules/keywords/campaign-taxonomy-helpers.mjs';
+import { buildKeywordVisualIntelligenceAndTaxonomy } from '../src/modules/keywords/keyword-visual-intelligence.mjs';
+import { getKeywordsClientStudioV6Members } from '../src/ui/keywords/keywords-client-studio-v6.mjs';
+import { PAE_SHELL_TEXT } from '../src/ui/shell-asset.mjs';
+import { pinDomainToFolder } from '../src/modules/keywords/folders-pruning.mjs';
+import { runNextUncheckedDomainBatchCore } from '../src/modules/domains/enrichment-batch-runner.mjs';
+import { runWhoisEnrichBatchLoop } from '../src/modules/domains/whois-age-service.mjs';
+import { fetchAndCacheDomainAdNetwork } from '../src/modules/domains/ad-network-fetcher.mjs';
+import { fetchDomainRollupFastPath } from '../src/modules/domains/dossier-facts-enrich.mjs';
+import { buildWorkspaceDeltaMetricExprSql, sqlFrag, execComposedSql } from '../src/modules/domains/rollup-workspace-scope.mjs';
+import { buildDomainAggregationCtes, refreshDomainIntelligenceRollup } from '../src/modules/domains/rollup-leaderboard-service.mjs';
+import { queryDomainSerpPins, queryDomainMasterPins } from '../src/modules/domains/dossier-blueprint-queries.mjs';
+import { runDomainAdsEnrich, checkPinBackedRollupDue } from '../scripts/lib/domain-enrich-runners.mjs';
+import { TEST_API_KEY, createMockSql, makeTestApp } from './helpers/mock-harness.mjs';
+
+function flattenFrag(frag) {
+  let text = '';
+  let values = [];
+  execComposedSql((strings, ...vals) => {
+    text = strings.join('?');
+    values = vals;
+    return [];
+  }, ['', ''], frag);
+  return { text, values };
+}
+
+function loadStudioV6Vm({ withPae = true } = {}) {
+  const sb = {
+    URL, URLSearchParams, console, Date, Number, String, Object, Array, RegExp, Math,
+    document: { addEventListener() {}, querySelector: () => null, querySelectorAll: () => [], documentElement: { classList: { add() {}, remove() {}, toggle() {}, contains: () => false } } },
+    location: { pathname: '/keywords', search: '', href: 'http://localhost/keywords' },
+    localStorage: { getItem: () => null, setItem() {}, removeItem() {} },
+    sessionStorage: { getItem: () => null, setItem() {}, removeItem() {} },
+    matchMedia: () => ({ matches: false, addEventListener() {} }),
+    addEventListener() {}, setTimeout: () => 0, clearTimeout() {}, setInterval: () => 0, clearInterval() {}
+  };
+  sb.window = sb;
+  sb.globalThis = sb;
+  if (withPae) vm.runInNewContext(PAE_SHELL_TEXT, sb);
+  const membersCode = getKeywordsClientStudioV6Members();
+  return vm.runInNewContext(`({ safeUrl(u) { return String(u || ''); }, ${membersCode} })`, sb);
+}
+
+describe('66A. Non-Starving Probes, Precedence & Live-Pin Quarantine (S4-1/2/5/6, S2-3)', () => {
+  it('eliminates LIMIT 250/48/30 starvation, materializes surface_pins, enforces live-pin quarantine & active/paused guards', async () => {
+    const sql = createMockSql((q) => {
+      if (/FROM workspace_settings/i.test(q)) return [{ ws_targets: { taxonomy_refresh_days: 7, taxonomy_annotation_cooldown_days: 60 } }];
+      if (/FROM keyword_folders/i.test(q)) return [{ id: 10, metadata: {} }];
+      return [{ has_due: false }];
+    });
+
+    await probeCreatorsDue(sql, { workspaceId: 2, folderId: 10 });
+    await probeDomainsDue(sql, { workspaceId: 2, folderId: 10 });
+    await probeTaxonomyDue(sql, { workspaceId: 2, folderId: 10 });
+
+    const creatorQ = sql.calls[0].sql;
+    const domainQ = sql.calls[1].sql;
+    const taxQueries = sql.calls.slice(2).map((c) => c.sql);
+    const taxJoined = taxQueries.join('\n');
+
+    assert.equal(/LIMIT\s+250/i.test(creatorQ), false, 'probeCreatorsDue must remove LIMIT 250 starvation');
+    assert.match(creatorQ, /surface_pins AS MATERIALIZED/i);
+    assert.match(creatorQ, /deleted_status/i, 'probeCreatorsDue must enforce live-pin quarantine');
+    assert.match(creatorQ, /fci\.is_active = TRUE/i);
+    assert.match(creatorQ, /COALESCE\(ww\.is_paused, FALSE\) = FALSE/i);
+
+    assert.equal(/LIMIT\s+250/i.test(domainQ), false, 'probeDomainsDue must remove LIMIT 250 starvation');
+    assert.match(domainQ, /surface_pins AS MATERIALIZED/i, 'S4-5: probeDomainsDue must materialize surface_pins');
+    assert.match(domainQ, /deleted_status/i, 'probeDomainsDue must enforce live-pin quarantine');
+    assert.match(domainQ, /dismissed_folder_ids/i, 'S8-14: folder-scoped probeDomainsDue must exclude dismissed newborn pins');
+    assert.match(domainQ, /xn--/i, 'S9-1: probeDomainsDue must enforce unified FQDN + IDN punycode predicate');
+
+    assert.equal(/LIMIT\s+(?:48|36|30|12)\b/i.test(taxJoined), false, 'probeTaxonomyDue must remove pre-filter caps');
+    assert.match(taxJoined, /uncached_kw AS MATERIALIZED[\s\S]*LIMIT 1/i, 'S4-2: uncached keywords prioritized before jitter band');
+    assert.match(taxJoined, /uncached_ann AS MATERIALIZED[\s\S]*LIMIT 1/i, 'S4-2: uncached annotations prioritized before jitter band');
+    assert.equal(/pae_extract_annotation_tags/i.test(taxJoined), false, 'S3-3: probeTaxonomyDue must use single-pass raw JSONB annotations');
+
+    // Independent kw short-circuit vs ann evaluation when kw is fresh
+    const kwDueSql = createMockSql((q) => {
+      if (/FROM workspace_settings/i.test(q)) return [{ ws_targets: { taxonomy_refresh_days: 7 } }];
+      if (/FROM slugged s/i.test(q)) return [{ kind: 'kw', slug: 'uncached-kw', days: 7, updated_at: null, is_mapped: true }];
+      return [];
+    });
+    const kwRes = await probeTaxonomyDue(kwDueSql, { workspaceId: 2 });
+    assert.deepEqual(kwRes, { due: 1, has_due: true, reason: 'tracked_keywords_due' });
+    assert.equal(kwDueSql.calls.some((c) => /FROM ann_slugs/i.test(c.sql)), false, 'Must short-circuit before annotation scan when keyword is due');
+
+    // S4-6: Unified (fid, kid) precedence (fid wins over kid in buildTaxonomyProbePinsSql)
+    const pinSqlMock = createMockSql(() => []);
+    const precFrag = buildTaxonomyProbePinsSql(pinSqlMock, {
+      wid: 2, fid: 99, kid: 55,
+      plan: { activeFolderIds: [99], includeStandalone: false }
+    });
+    assert.ok(precFrag.values.includes(99), 'Folder ID must take precedence when both fid & kid passed');
+    assert.equal(precFrag.values.includes(55), false, 'Keyword ID must not override folder scope when fid is set');
+
+    // S4-6 & S2-3: creator-profile-metrics-queries aligns active/paused & live-pin quarantine
+    const cmSql = createMockSql(() => [{ cnt: 0 }]);
+    await countDueCreatorMetricsTargets(cmSql, { workspaceId: 2 });
+    await loadDueCreatorMetricsTargets(cmSql, { workspaceId: 2, limit: 10 });
+    for (const c of cmSql.calls) {
+      assert.match(c.sql, /fci\.is_active = TRUE/i);
+      assert.match(c.sql, /wctp\.is_active = TRUE/i);
+      assert.match(c.sql, /kfi\.is_active = TRUE/i);
+      assert.match(c.sql, /wk\.is_active = TRUE/i);
+      assert.match(c.sql, /deleted_status/i);
+    }
+  });
+});
+
+describe('66B. Single-Pass Slugification, Browser Studio Parity & Taxonomy S8-2 (S3-3/4, S2-4, S8-2)', () => {
+  it('delegates keywords-client-studio-v6 _slugifyIdeaTerm to window.PAE.slugifyInterestTerm with safe fallback', () => {
+    const withPae = loadStudioV6Vm({ withPae: true });
+    assert.equal(withPae._slugifyIdeaTerm('Thermomix&trade; recipes'), 'thermomixtm-recipes');
+    assert.equal(withPae._slugifyIdeaTerm('caf&amp;#233;'), 'caf-233');
+    assert.equal(withPae._slugifyIdeaTerm("men&amp;#39;s fashion"), 'men-39-s-fashion');
+    assert.equal(
+      withPae._canonicalIdeaCrumbUrl('', 'Thermomix&trade; recipes', '9999'),
+      'https://www.pinterest.com/ideas/thermomixtm-recipes/9999/'
+    );
+
+    const noPae = loadStudioV6Vm({ withPae: false });
+    assert.equal(noPae._slugifyIdeaTerm("Women's Café Décor"), 'womens-cafe-decor');
+  });
+
+  it('prevents double-decoding across taxonomy harvester, taxonomy-service, campaign/keyword helpers & visual intelligence', async () => {
+    // 1. Harvester SQL uses single-pass rawJsonbAnnotationTermsSql + live pin predicate, and single-pass JS slug
+    const harvSql = createMockSql((q) => {
+      if (/FROM workspaces w/i.test(q)) return [{ workspace_id: 1, ws_targets: { taxonomy_refresh_days: 7, taxonomy_min_annotation_pins: 1 } }];
+      if (/FROM keyword_folders/i.test(q)) return [];
+      if (/FROM pin_tags WHERE slug_val/i.test(q)) return [{ term: "men&amp;#39;s fashion", slug: 'men-39-s-fashion', pin_count: 2 }];
+      if (/JOIN tracked_keywords tk/i.test(q)) return [{ id: 1, term: 'Thermomix&trade; recipes' }, { id: 2, term: 'caf&amp;#233;' }];
+      return [];
+    });
+    const due = await collectShardedGlobalDueTerms(harvSql, { mode: 'workspace_sync', workspaceId: 1, triggerSource: 'fanout' });
+    assert.deepEqual(due.shardDue.map((d) => d.slug).sort(), ['caf-233', 'men-39-s-fashion', 'thermomixtm-recipes']);
+    const harvSqlText = harvSql.calls.map((c) => c.sql).join('\n');
+    assert.equal(/pae_extract_annotation_tags/i.test(harvSqlText), false, 'Harvester must not call double-decoding pae_extract_annotation_tags');
+    assert.match(harvSqlText, /deleted_status/i, 'Harvester must apply live-pin quarantine');
+
+    // 2. taxonomy-service single-pass slugification on smuggled entity
+    const taxSvcSql = createMockSql((q) => {
+      if (/FROM trends_cache/i.test(q)) {
+        return [{
+          payload: { mapped: true, interest_id: '42', name: 'Caf&#233;', slug: 'caf-233' },
+          updated_at: new Date().toISOString(),
+          expires_at: new Date(Date.now() + 86_400_000).toISOString()
+        }];
+      }
+      return [];
+    });
+    const synced = await ensureKeywordTaxonomySynced(taxSvcSql, { keywordId: 7, keyword: 'caf&amp;#233;' });
+    assert.equal(synced.updated, true, 'taxonomy-service must resolve cached single-pass slug without double-decode');
+    assert.equal(taxSvcSql.calls[0].values.includes('caf-233'), true);
+
+    // 3. campaign-taxonomy-helpers + keyword-visual-intelligence single-pass slugification
+    const taxMap = new Map([
+      ['caf-233', { payload: { mapped: true, interest_id: '1', search_volume: 1000, seo_breadcrumbs: ['Food'] }, updated_at: new Date().toISOString() }],
+      ['thermomixtm-recipes', { payload: { mapped: true, interest_id: '2', search_volume: 2000, seo_breadcrumbs: ['Food'] }, updated_at: new Date().toISOString() }]
+    ]);
+    const chip = resolveFullPhraseAndModifierChip({ term: 'caf&amp;#233;', display_label: 'caf&amp;#233;' }, 'caf-233');
+    assert.equal(chip.modifierChip, null, 'Single-pass display_label slug must match caf-233 without bogus modifierChip');
+
+    const vis = buildKeywordVisualIntelligenceAndTaxonomy({
+      keyword: { keyword: 'caf&amp;#233;' },
+      currentPins: [{ pin_id: '100000000001', save_count: 500, daily_save_velocity: 20, visual_annotations: [{ name: 'Thermomix&trade; recipes' }, 12345] }],
+      expansions: [{ id: 1, expanded_term: "men&amp;#39;s fashion" }],
+      taxonomyMap: taxMap
+    });
+    assert.ok(vis.taxonomy_explorer.dictionary_entries['caf-233']);
+    assert.equal(vis.visual_intelligence.top_annotations[0].slug, 'thermomixtm-recipes');
+    assert.equal(vis.expansions[0].slug, 'men-39-s-fashion');
+
+    // 4. Campaign & Keyword Taxonomy SQL: 0 pae_extract_annotation_tags, 0 cgn_fb.daily_velocity, full_sweep only, live-pin quarantine
+    const taxSql = createMockSql(() => []);
+    const unionFrag = buildSurfacePinsUnionSql(taxSql, { fid: 5, wid: 1, surface: 'creators' });
+    assert.match(unionFrag.text, /LOWER\(COALESCE\(fci\.tracking_mode, ''\)\) = 'full_sweep'/i, 'S8-2: creators surface must require full_sweep');
+    await queryCampaignSurfaceCounts(taxSql, { fid: 5, wid: 1 });
+    await queryCampaignScopedPinMetrics(taxSql, { fid: 5, wid: 1 });
+    await queryKeywordScopedPinMetrics(taxSql, { kid: 9, wid: 1 });
+    await queryKeywordSurfaceAnnotations(taxSql, { kid: 9, wid: 1 });
+    const allTaxSql = taxSql.calls.map((c) => c.sql).join('\n');
+    assert.equal(/pae_extract_annotation_tags/i.test(allTaxSql), false);
+    assert.equal(/cgn_fb\.daily_velocity/i.test(allTaxSql), false, 'S8-2: must remove cgn_fb.daily_velocity lifetime fallback');
+    assert.match(allTaxSql, /deleted_status/i, 'S2-4: taxonomy SQL must quarantine tombstoned pins');
+  });
+});
+
+describe('66C. Domain Write Validation, Iterative Shard Draining, Raw-Count WHOIS & S9-4/S5-5', () => {
+  it('rejects invalid/internal domains with 400 and canonicalizes valid domains in pinDomainToFolder & POST /api/watchlist', async () => {
+    const dbMock = createMockSql((q) => {
+      if (/FROM workspaces w/i.test(q)) return [{ id: 1, name: 'Default', slug: 'default', icon: 'briefcase', is_default: true, campaign_count: 1 }];
+      if (/FROM keyword_folders/i.test(q)) return [{ id: 5, workspace_id: 1, name: 'Camp' }];
+      if (/INSERT INTO folder_pinned_domains/i.test(q)) return [{ id: 1, folder_id: 5, workspace_id: 1, domain: 'example.com', notes: '' }];
+      if (/INSERT INTO workspace_watchlist/i.test(q)) return [{ id: 9, workspace_id: 1, entity_type: 'domain', entity_key: 'example.com', sweep_mode: 'metrics_only', is_paused: false }];
+      if (/AS allowed/i.test(q)) return [{ allowed: true }];
+      return [];
+    });
+
+    const badDomains = ['pin.it.', 'pinterest.com:443', 'my_blog.com', '1.2.3.4', 'foo.local', 'foo.test', 'uploaded by user'];
+    for (const bad of badDomains) {
+      dbMock.calls.length = 0;
+      await assert.rejects(
+        () => pinDomainToFolder(dbMock, 5, bad, '', { workspaceId: 1, verifiedFolder: { id: 5, workspace_id: 1 } }),
+        (err) => err.status === 400
+      );
+      assert.equal(dbMock.calls.some((c) => /INSERT INTO folder_pinned_domains/i.test(c.sql)), false);
+    }
+
+    for (const [raw, expected] of [['WWW.Example.COM.', 'example.com'], ['example.com:8080', 'example.com'], ['example.xn--p1ai', 'example.xn--p1ai']]) {
+      dbMock.calls.length = 0;
+      await pinDomainToFolder(dbMock, 5, raw, '', { workspaceId: 1, verifiedFolder: { id: 5, workspace_id: 1 } });
+      const ins = dbMock.calls.find((c) => /INSERT INTO folder_pinned_domains/i.test(c.sql));
+      assert.ok(ins && ins.values.includes(expected), `pinDomainToFolder must persist canonical "${expected}" for "${raw}"`);
+    }
+
+    const app = makeTestApp({ sql: dbMock });
+    try {
+      for (const bad of badDomains) {
+        dbMock.calls.length = 0;
+        const res = await app.inject({
+          method: 'POST', url: '/api/watchlist',
+          headers: { 'x-api-key': TEST_API_KEY, 'x-workspace-id': '1', 'content-type': 'application/json' },
+          payload: { entity_type: 'domain', entity_key: bad }
+        });
+        assert.equal(res.statusCode, 400, `POST /api/watchlist must reject "${bad}" with 400`);
+        assert.equal(dbMock.calls.some((c) => /INSERT INTO workspace_watchlist/i.test(c.sql)), false);
+      }
+      const okRes = await app.inject({
+        method: 'POST', url: '/api/watchlist',
+        headers: { 'x-api-key': TEST_API_KEY, 'x-workspace-id': '1', 'content-type': 'application/json' },
+        payload: { entity_type: 'domain', entity_key: 'WWW.Example.COM.:8080' }
+      });
+      assert.equal(okRes.statusCode, 201);
+      const insWl = dbMock.calls.find((c) => /INSERT INTO workspace_watchlist/i.test(c.sql));
+      assert.ok(insWl && insWl.values.includes('example.com'));
+    } finally {
+      await app.close();
+    }
+  });
+
+  it('continues WHOIS loop on raw candidate count (S4-4) and drains multi-batch ads shards iteratively (S4-3/S9-3)', async () => {
+    // S4-4: Batch 1 returns 2 raw un-normalizable domains (batch_size=0, raw_candidate_count=2 === effectiveBatchSize); Batch 2 returns 1 valid domain
+    const allSqlDomains = ['my_blog.com', '1.2.3.4', 'valid-after-bad.com'];
+    const whoisSql = createMockSql((q, vals) => {
+      if (/SELECT sed\.domain/i.test(q)) {
+        const excluded = new Set((vals.find((v) => Array.isArray(v)) || []).map((x) => String(x).toLowerCase()));
+        return allSqlDomains.filter((d) => !excluded.has(d)).slice(0, 2).map((domain) => ({ domain }));
+      }
+      return [{ total_domains: 3, checked_domains: 1, resolved_domains: 1, failed_domains: 0, unchecked_domains: 2, percent_complete: 33.3 }];
+    });
+    const enrichedWhois = [];
+    const loopRes = await runWhoisEnrichBatchLoop(whoisSql, {
+      workspaceId: 1, batchSize: 2, concurrency: 2, sleepFn: null,
+      getStatsFn: async () => ({ total_domains: 3, checked_domains: 1, unchecked_domains: 2 }),
+      enrichBatchFn: (db, opts) => runNextUncheckedDomainBatchCore(db, sqlFrag`WITH scoped_external_domains AS (SELECT 1)`, {
+        ...opts,
+        stalenessWhereFrag: sqlFrag`TRUE`,
+        enrichOne: async (_d, dom) => { enrichedWhois.push(dom); return { domain: dom, lookup_status: 'resolved', cached: true }; },
+        getStats: async () => ({ total_domains: 3, checked_domains: 2, unchecked_domains: 1 }),
+        onExternalError: (dom) => ({ domain: dom, lookup_status: 'failed' }),
+        formatExtra: (r) => ({ resolved: r.length, failed: 0 })
+      })
+    });
+    assert.deepEqual(enrichedWhois, ['valid-after-bad.com'], 'S4-4: WHOIS loop must advance past raw un-normalizable batch');
+    assert.equal(loopRes.processed, 1);
+
+    // S4-3/S9-3: Iterative ads shard loop drains 5 domains across 3 batches of batchSize=2
+    const dueAds = ['d1.com', 'd2.com', 'd3.com', 'd4.com', 'd5.com'];
+    const adsSql = createMockSql((q, vals) => {
+      if (/FROM domain_intelligence_rollup|FROM distinct_rollup/i.test(q)) return [{ total_domains: 5, total_checked: 0 }];
+      if (/SELECT sed\.domain/i.test(q)) {
+        const excluded = new Set((vals.find((v) => Array.isArray(v)) || []).map((x) => String(x).toLowerCase()));
+        return dueAds.filter((d) => !excluded.has(d)).slice(0, 2).map((domain) => ({ domain }));
+      }
+      return [];
+    });
+    const enrichedAds = [];
+    const adsRes = await runDomainAdsEnrich(adsSql, {
+      workspaceId: 1, batchSize: 2, concurrency: 2, sleepFn: null,
+      fetchAdNetworkFn: async (_db, dom) => { enrichedAds.push(dom); return { domain: dom, current_ad_network: 'mediavine', cached: true }; }
+    });
+    assert.deepEqual(enrichedAds, dueAds);
+    assert.deepEqual([adsRes.processed, adsRes.batches], [5, 3]);
+
+    // checkPinBackedRollupDue uses MATERIALIZED surface_pins + live-pin quarantine + canonical FQDN
+    const chkSql = createMockSql(() => [{ needs_rollup: false }]);
+    await checkPinBackedRollupDue(chkSql, { workspaceId: 1, folderId: 7 });
+    assert.match(chkSql.calls[0].sql, /surface_pins AS MATERIALIZED/i);
+    assert.match(chkSql.calls[0].sql, /deleted_status/i);
+    assert.match(chkSql.calls[0].sql, /dismissed_folder_ids/i);
+  });
+
+  it('anchors ad-network-fetcher to PG NOW(), reports honest rollup lock contention (S9-4), and rethrows fatal PG errors (S5-5)', async () => {
+    // PG NOW() freshness in ad-network-fetcher
+    const freshAdsSql = createMockSql(() => [{
+      domain: 'fresh-pg-now.com', ad_network: 'mediavine', ads_txt_status: 'verified',
+      ads_checked_at: new Date(0).toISOString(), ads_elapsed_secs: 120, db_now: new Date().toISOString()
+    }]);
+    const cachedRes = await fetchAndCacheDomainAdNetwork(freshAdsSql, 'fresh-pg-now.com', { fetchAdsTxtFn: async () => { throw new Error('Should not fetch when PG ads_elapsed_secs < TTL'); } });
+    assert.equal(cachedRes.cached, true);
+    assert.match(freshAdsSql.calls[0].sql, /EXTRACT\(EPOCH FROM \(\s*NOW\(\)/i);
+
+    // Honest lock contention skip telemetry in rollup-leaderboard-service
+    const lockSql = createMockSql((q) => (/pg_try_advisory_xact_lock/i.test(q) ? [{ timeout_set: '120000', lock_acquired: false }] : []));
+    const lockRes = await refreshDomainIntelligenceRollup(lockSql, { workspaceId: 4 });
+    assert.deepEqual([lockRes.success, lockRes.skipped, lockRes.completed, lockRes.skip_reason, lockRes.all_skipped], [true, true, false, 'lock_contention', true]);
+
+    // Fatal PG SQL error rethrow in dossier-facts-enrich (S5-5)
+    const fatalErr = Object.assign(new Error('relation "domain_facts" does not exist'), { code: '42P01' });
+    const fatalSql = createMockSql(() => { throw fatalErr; });
+    await assert.rejects(() => fetchDomainRollupFastPath(fatalSql, 'example.com'), (err) => err.code === '42P01');
+  });
+});
+
+describe('66D. Domain Velocity Anchoring, Day-1 NULL, 10M+ Ceiling & Folder Dismissal (S8-5, S8-14)', () => {
+  it('emits NULL on Day-1, enforces 10M+ ceiling, falls back to scoped anchor for paused keywords, and excludes dismissed newborn pins', async () => {
+    const { text: deltaSql } = flattenFrag(buildWorkspaceDeltaMetricExprSql(
+      sqlFrag`resolved_anchor.anchor_ts`,
+      sqlFrag`ump.gains_5d`,
+      5
+    ));
+    assert.match(deltaSql, /THEN NULL::bigint/i, 'S8-5: Day-1 domain delta must emit NULL::bigint');
+    assert.match(deltaSql, />= 10000001[\s\S]*THEN 0::bigint/i, 'S8-5: 10M+ ceiling suppression');
+    assert.match(deltaSql, /FROM pins_daily_metrics pdm_c[\s\S]*FROM pins_daily_metrics pdm_b/i, 'S8-5: shared pin recomputes post-anchor delta from pdm');
+
+    const { text: scopeSql } = flattenFrag(buildDomainAggregationCtes({
+      workspaceId: 3, fId: 11, kId: null, referenceTime: '2026-05-01T00:00:00Z', forRollupRefresh: false
+    }));
+    assert.match(scopeSql, /resolved_anchor/i, 'S8-5: paused keyword fallback uses resolved_anchor');
+    assert.match(scopeSql, /deleted_status/i, 'S2-3: domain scope quarantines tombstoned pins');
+    assert.match(scopeSql, /dismissed_folder_ids/i, 'S8-14: folder-scoped domains exclude dismissed newborn pins');
+    assert.match(scopeSql, /xn--/i, 'S9-1: rollup workspace scope enforces unified FQDN + IDN predicate');
+
+    const dosSql = createMockSql(() => []);
+    const passThru = async (_t, fn) => fn(dosSql);
+    await queryDomainSerpPins(dosSql, { cleanDomain: 'example.com', isOrganicVault: false, fId: 11, kId: null, wid: 3, guardQueryTimeout: passThru });
+    await queryDomainMasterPins(dosSql, { cleanDomain: 'example.com', isOrganicVault: false, fId: 11, kId: null, wid: 3, guardQueryTimeout: passThru });
+    const dosJoined = dosSql.calls.map((c) => c.sql).join('\n');
+    assert.match(dosJoined, /resolved_anchor/i, 'S8-5: dossier queries fall back to scoped anchor for paused keywords');
+    assert.match(dosJoined, /deleted_status/i, 'S2-3: dossier queries enforce live-pin quarantine');
+    assert.match(dosJoined, /dismissed_folder_ids/i, 'S8-14: folder-scoped dossier excludes dismissed newborn pins');
+  });
+});

@@ -17,6 +17,7 @@
  */
 
 import { jsonbParam } from '../../src/db/client.mjs';
+import { liveMasterPinPredicateSql } from '../../src/lib/live-pin-sql.mjs';
 import { PINTEREST_CEILING_VALUE } from '../../src/core/pinterest/index.mjs';
 import {
   isValidCreatorHandle,
@@ -41,6 +42,7 @@ function buildActiveSurfaceHandlesCteSql(sql, { workspaceId = null, folderId = n
   const wid = Number.isInteger(Number(workspaceId)) && Number(workspaceId) > 0 ? Number(workspaceId) : null;
   const fid = Number.isInteger(Number(folderId)) && Number(folderId) > 0 ? Number(folderId) : null;
   const incPaused = Boolean(includePausedWatchlist);
+  const livePinSql = liveMasterPinPredicateSql(sql, 'ump');
 
   if (fid !== null) {
     return sql`
@@ -49,12 +51,14 @@ function buildActiveSurfaceHandlesCteSql(sql, { workspaceId = null, folderId = n
         FROM folder_competitor_items fci
         JOIN competitor_profiles cp ON cp.id = fci.competitor_id
         WHERE fci.folder_id = ${fid}
+          AND fci.is_active = TRUE
           AND (${wid}::int IS NULL OR fci.workspace_id = ${wid})
         UNION
         SELECT cp.username
         FROM workspace_creator_tracked_pins wctp
         JOIN competitor_profiles cp ON cp.id = wctp.competitor_id
         WHERE wctp.source_folder_id = ${fid}
+          AND wctp.is_active = TRUE
           AND (${wid}::int IS NULL OR wctp.workspace_id = ${wid})
         UNION
         SELECT ww.entity_key
@@ -72,6 +76,8 @@ function buildActiveSurfaceHandlesCteSql(sql, { workspaceId = null, folderId = n
          AND ksp.keyword_id = kfi.keyword_id
         JOIN universal_master_pins ump ON ump.pin_id = ksp.pin_id
         WHERE kfi.folder_id = ${fid}
+          AND kfi.is_active = TRUE
+          AND ${livePinSql}
           AND (${wid}::int IS NULL OR (kfi.workspace_id = ${wid} AND kf.workspace_id = ${wid}))
           AND NOT EXISTS (
             SELECT 1 FROM keyword_ignored_pins kip
@@ -85,6 +91,7 @@ function buildActiveSurfaceHandlesCteSql(sql, { workspaceId = null, folderId = n
         JOIN universal_master_pins ump ON ump.pin_id = ctp.pin_id
         WHERE ctp.folder_id = ${fid}
           AND ctp.is_active = TRUE
+          AND ${livePinSql}
           AND (${wid}::int IS NULL OR ctp.workspace_id = ${wid})
         UNION
         SELECT ump.creator_username
@@ -92,13 +99,16 @@ function buildActiveSurfaceHandlesCteSql(sql, { workspaceId = null, folderId = n
         JOIN universal_master_pins ump ON ump.pin_id = wnp.pin_id
         WHERE wnp.folder_id = ${fid}
           AND COALESCE(wnp.stage, '') <> 'discarded'
+          AND ${livePinSql}
           AND (${wid}::int IS NULL OR wnp.workspace_id = ${wid})
         UNION
         SELECT ump.creator_username
         FROM workspace_watchlist ww
         JOIN universal_master_pins ump
-          ON ww.entity_type = 'pin' AND LOWER(ww.entity_key) = LOWER(ump.pin_id)
+          ON ww.entity_type = 'pin' AND ww.entity_key = ump.pin_id
         WHERE ww.added_from_folder_id = ${fid}
+          AND (${incPaused}::boolean = TRUE OR COALESCE(ww.is_paused, FALSE) = FALSE)
+          AND ${livePinSql}
           AND (${wid}::int IS NULL OR ww.workspace_id = ${wid})
       )
     `;
@@ -109,7 +119,8 @@ function buildActiveSurfaceHandlesCteSql(sql, { workspaceId = null, folderId = n
       SELECT cp.username
       FROM folder_competitor_items fci
       JOIN competitor_profiles cp ON cp.id = fci.competitor_id
-      WHERE (${wid}::int IS NULL OR fci.workspace_id = ${wid})
+      WHERE fci.is_active = TRUE
+        AND (${wid}::int IS NULL OR fci.workspace_id = ${wid})
       UNION
       SELECT ww.entity_key
       FROM workspace_watchlist ww
@@ -120,12 +131,14 @@ function buildActiveSurfaceHandlesCteSql(sql, { workspaceId = null, folderId = n
       SELECT cp.username
       FROM workspace_creator_tracked_pins wctp
       JOIN competitor_profiles cp ON cp.id = wctp.competitor_id
-      WHERE (${wid}::int IS NULL OR wctp.workspace_id = ${wid})
+      WHERE wctp.is_active = TRUE
+        AND (${wid}::int IS NULL OR wctp.workspace_id = ${wid})
       UNION
       SELECT ump.creator_username
       FROM keyword_serp_positions ksp
       JOIN universal_master_pins ump ON ump.pin_id = ksp.pin_id
       WHERE (${wid}::int IS NULL OR ksp.workspace_id = ${wid})
+        AND ${livePinSql}
         AND NOT EXISTS (
           SELECT 1 FROM keyword_ignored_pins kip
           WHERE kip.workspace_id = ksp.workspace_id
@@ -135,13 +148,16 @@ function buildActiveSurfaceHandlesCteSql(sql, { workspaceId = null, folderId = n
         AND (
           EXISTS (
             SELECT 1 FROM workspace_keywords wk
-            WHERE wk.workspace_id = ksp.workspace_id AND wk.keyword_id = ksp.keyword_id
+            WHERE wk.workspace_id = ksp.workspace_id
+              AND wk.keyword_id = ksp.keyword_id
+              AND wk.is_active = TRUE
           )
           OR EXISTS (
             SELECT 1 FROM keyword_folder_items kfi
             JOIN keyword_folders kf ON kf.id = kfi.folder_id
             WHERE kfi.workspace_id = ksp.workspace_id
               AND kfi.keyword_id = ksp.keyword_id
+              AND kfi.is_active = TRUE
               AND kf.workspace_id = ksp.workspace_id
           )
         )
@@ -150,19 +166,23 @@ function buildActiveSurfaceHandlesCteSql(sql, { workspaceId = null, folderId = n
       FROM campaign_tracked_pins ctp
       JOIN universal_master_pins ump ON ump.pin_id = ctp.pin_id
       WHERE ctp.is_active = TRUE
+        AND ${livePinSql}
         AND (${wid}::int IS NULL OR ctp.workspace_id = ${wid})
       UNION
       SELECT ump.creator_username
       FROM workspace_newborn_pins wnp
       JOIN universal_master_pins ump ON ump.pin_id = wnp.pin_id
       WHERE COALESCE(wnp.stage, '') <> 'discarded'
+        AND ${livePinSql}
         AND (${wid}::int IS NULL OR wnp.workspace_id = ${wid})
       UNION
       SELECT ump.creator_username
       FROM workspace_watchlist ww
       JOIN universal_master_pins ump
-        ON ww.entity_type = 'pin' AND LOWER(ww.entity_key) = LOWER(ump.pin_id)
+        ON ww.entity_type = 'pin' AND ww.entity_key = ump.pin_id
       WHERE (${wid}::int IS NULL OR ww.workspace_id = ${wid})
+        AND (${incPaused}::boolean = TRUE OR COALESCE(ww.is_paused, FALSE) = FALSE)
+        AND ${livePinSql}
     )
   `;
 }
