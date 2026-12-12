@@ -233,17 +233,16 @@
     return (num > 0 ? '+' : '-') + fmt + sfx;
   }
 
-  var INTERNAL_DOMAIN_RE = /^(?:uploaded by user|uploaded by pinner|uploaded-by-user|organic|none|null|undefined|unknown|n\/a|localhost|(?:[a-z0-9-]+\.)*(?:pinterest\.[a-z.]+|pinimg\.[a-z.]+|pin\.it))$/i;
-  var FQDN_RE = /^(?:[a-z0-9](?:[a-z0-9-]*[a-z0-9])?\.)+[a-z]{2,}$/;
+  var INTERNAL_DOMAIN_RE = /^(?:uploaded by user|uploaded by pinner|uploaded-by-user|organic|none|null|undefined|unknown|n\/a|localhost|(?:[a-z0-9-]+\.)*(?:pinterest\.(?:[a-z.]+|xn--[a-z0-9-]{1,58}[a-z0-9])|pinimg\.(?:[a-z.]+|xn--[a-z0-9-]{1,58}[a-z0-9])|pin\.it|local|internal|lan|home|corp|test|example|invalid|arpa|onion|localhost))$/i;
+  var FQDN_RE = /^(?:[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?\.)+(?:[a-z]{2,63}|xn--[a-z0-9-]{1,58}[a-z0-9])$/;
 
   function hasExternalHost(val, requireHttp) {
     var s = toSafePrimitiveString(val).trim();
-    if (!s) return false;
-    if (requireHttp && !/^https?:\/\//i.test(s)) return false;
+    if (!s || (requireHttp && !/^https?:\/\//i.test(s))) return false;
     var low = s.toLowerCase();
     if (INTERNAL_DOMAIN_RE.test(low)) return false;
-    var host = low.replace(/^https?:\/\//, '').split(/[/?#:]/)[0].replace(/\.+$/, '').replace(/^www\./, '').trim();
-    if (!host || INTERNAL_DOMAIN_RE.test(host)) return false;
+    var host = low.replace(/^https?:\/\//, '').replace(/[/?#][\s\S]*$/, '').replace(/^[\s\S]*@/, '').replace(/:[0-9]*$/, '').replace(/\.+$/, '').replace(/^www\./, '');
+    if (!host || host.length > 253 || INTERNAL_DOMAIN_RE.test(host)) return false;
     return FQDN_RE.test(host);
   }
 

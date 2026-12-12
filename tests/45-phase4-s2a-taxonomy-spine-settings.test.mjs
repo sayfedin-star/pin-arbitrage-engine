@@ -71,9 +71,9 @@ describe('45A. Cross-Layer Deterministic Interest-Term Slugifier (Node <-> Shell
       assert.ok(frag.text.includes('normalize(') && frag.text.includes('NFKD'));
       assert.ok(frag.text.includes("U&'[\\0300-\\036f]+'"));
       assert.ok(frag.text.includes('translate(') && frag.text.includes("BTRIM(regexp_replace(") && frag.text.includes("'[^a-z0-9]+'"));
-      assert.ok(frag.text.includes('&(rsquo|lsquo|#0*8217|#0*8216|#x0*2019|#x0*2018|#0*39|#x0*27|apos);'), 'PG16 expr must decode apostrophe entities');
-      assert.ok(frag.text.includes('&(amp|#0*38|#x0*26);'), 'PG16 expr must decode &amp; last');
-      assert.ok(frag.text.indexOf('&(amp|#0*38|#x0*26);') < frag.text.indexOf("U&'\\00B4'"), 'Entity decode chain must run before U&\\00B4 / NFKD');
+      assert.ok(frag.text.includes('regexp_matches(') && frag.text.includes("'(&(?:#[0-9]+|#[xX][0-9a-fA-F]+|[a-zA-Z]+);)|([^&]+|&)'"), 'PG16 expr must decode entities in a single atomic regexp_matches pass');
+      assert.ok(frag.text.includes("WHEN '&trade;' THEN U&'\\2122'") && frag.text.includes("WHEN '&apos;' THEN ''''"), 'PG16 expr must decode named entities including &trade; and &apos;');
+      assert.ok(frag.text.indexOf("WHEN '&amp;' THEN '&'") < frag.text.lastIndexOf("U&'\\00B4'"), 'Single-pass entity decode must run before U&\\00B4 / NFKD');
       assert.equal(frag.text.includes('[[:alnum:]]'), false, 'PG16 expr must never rely on [[:alnum:]]');
       assert.equal(frag.text.includes('\\p{L}'), false, 'PG16 expr must never rely on \\p{L}');
     }

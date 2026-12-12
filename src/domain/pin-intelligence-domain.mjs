@@ -10,29 +10,17 @@
  */
 export const IMAGE_SIG_RE = /^[0-9a-f]{32}$/;
 
-const IGNORED_INTERNAL_DOMAINS = [
-  'pinterest.com',
-  'www.pinterest.com',
-  'pin.it',
-  'uploaded by user',
-  'localhost'
-];
+const MAX_FQDN_LENGTH = 253;
 
-const BLOCKED_TLD_SUFFIXES = [
-  '.local',
-  '.internal',
-  '.lan',
-  '.home',
-  '.corp',
-  '.test',
-  '.example',
-  '.invalid',
-  '.arpa',
-  '.onion',
-  '.localhost'
-];
+export const EXTERNAL_FQDN_REGEX_SOURCE = '^([a-z0-9]([a-z0-9-]{0,61}[a-z0-9])?\\.)+([a-z]{2,63}|xn--[a-z0-9-]{1,58}[a-z0-9])$';
+export const BLOCKED_TLD_REGEX_SOURCE = '(^|\\.)(local|internal|lan|home|corp|test|example|invalid|arpa|onion|localhost)$';
+export const PINTEREST_INTERNAL_REGEX_SOURCE = '(^|\\.)(pinterest\\.([a-z.]+|xn--[a-z0-9-]{1,58}[a-z0-9])|pinimg\\.([a-z.]+|xn--[a-z0-9-]{1,58}[a-z0-9])|pin\\.it)$';
 
-const PLACEHOLDER_DOMAIN_TOKENS = new Set([
+const EXTERNAL_FQDN_RE = new RegExp(EXTERNAL_FQDN_REGEX_SOURCE);
+const BLOCKED_TLD_RE = new RegExp(BLOCKED_TLD_REGEX_SOURCE, 'i');
+const PINTEREST_INTERNAL_RE = new RegExp(PINTEREST_INTERNAL_REGEX_SOURCE, 'i');
+
+export const PLACEHOLDER_DOMAIN_LIST = Object.freeze([
   'uploaded by user',
   'uploaded by pinner',
   'uploaded-by-user',
@@ -45,6 +33,8 @@ const PLACEHOLDER_DOMAIN_TOKENS = new Set([
   'localhost'
 ]);
 
+const PLACEHOLDER_DOMAIN_TOKENS = new Set(PLACEHOLDER_DOMAIN_LIST);
+
 const ORGANIC_DOMAIN_TOKENS = new Set([
   'uploaded by user',
   'uploaded by pinner',
@@ -52,20 +42,22 @@ const ORGANIC_DOMAIN_TOKENS = new Set([
   'organic'
 ]);
 
-function extractCandidateHostname(raw) {
+/**
+ * Deterministic candidate hostname extractor in 1:1 parity with PG16 `canonicalExternalDomainSqlExpr`:
+ * trims ASCII whitespace, lowercases, strips `http(s)://`, path/query/hash, `user:pass@` credentials,
+ * trailing numeric `:port`, trailing dots, and leading `www.` in any combination.
+ */
+export function extractCandidateHostname(raw) {
   if (!raw || typeof raw !== 'string') return '';
-  let cleaned = raw.trim().toLowerCase();
-  if (!cleaned) return '';
-  try {
-    if (cleaned.startsWith('http://') || cleaned.startsWith('https://')) {
-      cleaned = new URL(cleaned).hostname.toLowerCase();
-    } else {
-      cleaned = cleaned.split('/')[0].split('?')[0].split('#')[0].split(':')[0];
-    }
-  } catch (_) {
-    cleaned = cleaned.replace(/^https?:\/\//, '').split('/')[0].split('?')[0].split('#')[0].split(':')[0];
-  }
-  return cleaned.replace(/\.+$/, '').replace(/^www\./, '').trim();
+  const trimmed = raw.trim().toLowerCase();
+  if (!trimmed) return '';
+  return trimmed
+    .replace(/^https?:\/\//, '')
+    .replace(/[/?#][\s\S]*$/, '')
+    .replace(/^[\s\S]*@/, '')
+    .replace(/:[0-9]*$/, '')
+    .replace(/\.+$/, '')
+    .replace(/^www\./, '');
 }
 
 /**
@@ -104,24 +96,13 @@ export function normalizeCleanDomain(
     }
 
     if (excludeInternal) {
-      if (
-        IGNORED_INTERNAL_DOMAINS.includes(cleaned) ||
-        IGNORED_INTERNAL_DOMAINS.some((d) => cleaned.endsWith('.' + d)) ||
-        /(?:^|\.)pinterest\.[a-z.]+$/.test(cleaned) ||
-        /(?:^|\.)pinimg\.[a-z.]+$/.test(cleaned)
-      ) {
-        return { domain: '', isOrganic: false };
-      }
-      if (BLOCKED_TLD_SUFFIXES.some((suffix) => cleaned === suffix.slice(1) || cleaned.endsWith(suffix))) {
+      if (PINTEREST_INTERNAL_RE.test(cleaned) || BLOCKED_TLD_RE.test(cleaned)) {
         return { domain: '', isOrganic: false };
       }
     }
 
     if (strictFqdn) {
-      if (!cleaned.includes('.') || cleaned.startsWith('.') || cleaned.endsWith('.') || cleaned.includes('..')) {
-        return { domain: '', isOrganic: false };
-      }
-      if (!/^(?:[a-z0-9](?:[a-z0-9-]*[a-z0-9])?\.)+[a-z]{2,}$/.test(cleaned)) {
+      if (cleaned.length > MAX_FQDN_LENGTH || !EXTERNAL_FQDN_RE.test(cleaned)) {
         return { domain: '', isOrganic: false };
       }
     }
