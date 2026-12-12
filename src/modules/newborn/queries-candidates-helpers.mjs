@@ -143,8 +143,8 @@ export function buildCandidateOrderBySql(sql, sort, hasRunId) {
       ? sql`ORDER BY jsonb_array_length(COALESCE(nrc.matched_queries, '[]'::jsonb)) DESC, ump.repin_count DESC NULLS LAST, ump.created_at_pinterest DESC NULLS LAST, wnp.pin_id ASC`
       : sql`ORDER BY ump.repin_count DESC NULLS LAST, ump.created_at_pinterest DESC NULLS LAST, wnp.pin_id ASC`;
   }
-  if (sort === 'repin_velocity' || sort === 'repin_per_day') return sql`ORDER BY ump.daily_repin_velocity DESC NULLS LAST, ump.daily_save_velocity DESC NULLS LAST, wnp.golden_score DESC, wnp.pin_id ASC`;
-  if (sort === 'save_velocity' || sort === 'save_per_day') return sql`ORDER BY ump.daily_save_velocity DESC NULLS LAST, wnp.golden_score DESC, wnp.pin_id ASC`;
+  if (sort === 'repin_velocity' || sort === 'repin_per_day') return sql`ORDER BY ws_vel.daily_repin_velocity DESC NULLS LAST, ws_vel.daily_save_velocity DESC NULLS LAST, wnp.golden_score DESC, wnp.pin_id ASC`;
+  if (sort === 'save_velocity' || sort === 'save_per_day') return sql`ORDER BY ws_vel.daily_save_velocity DESC NULLS LAST, wnp.golden_score DESC, wnp.pin_id ASC`;
   if (sort === 'saves' || sort === 'save_count') return sql`ORDER BY ump.save_count DESC NULLS LAST, wnp.golden_score DESC, wnp.pin_id ASC`;
   if (sort === 'repins_asc') return sql`ORDER BY ump.repin_count ASC NULLS LAST, ump.created_at_pinterest DESC NULLS LAST, wnp.pin_id ASC`;
   if (sort === 'fresh' || sort === 'age_days' || sort === 'age_asc') return sql`ORDER BY ump.created_at_pinterest DESC NULLS LAST, ump.repin_count DESC NULLS LAST, wnp.pin_id ASC`;
@@ -152,5 +152,5 @@ export function buildCandidateOrderBySql(sql, sort, hasRunId) {
   if (sort === 'recent') return sql`ORDER BY wnp.first_seen_at DESC, wnp.pin_id ASC`;
   if (sort === 'shares' || sort === 'share_count') return sql`ORDER BY ump.share_count DESC NULLS LAST, ump.repin_count DESC NULLS LAST, wnp.pin_id ASC`;
   if (sort === 'golden_score') return sql`ORDER BY wnp.golden_score DESC, ump.repin_count DESC NULLS LAST, wnp.pin_id ASC`;
-  return sql`ORDER BY ump.repin_count DESC NULLS LAST, ump.daily_repin_velocity DESC NULLS LAST, ump.created_at_pinterest DESC NULLS LAST, wnp.pin_id ASC`;
+  return sql`ORDER BY ump.repin_count DESC NULLS LAST, ump.created_at_pinterest DESC NULLS LAST, wnp.golden_score DESC, wnp.pin_id ASC`;
 }

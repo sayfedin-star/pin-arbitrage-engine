@@ -1,12 +1,15 @@
 /**
  * Campaign Tracked Pins Read Queries (`src/modules/workspaces/campaign-tracking-queries.mjs`)
  *
- * Extracted read-time query leaf from `campaign-tracking-service.mjs` (`< 200 LOC`, 0 SCCs)
- * providing workspace-anchored velocity & rolling-gain projections for Campaign Tracked Pins.
+ * Extracted read-time query leaf from `campaign-tracking-service.mjs` (`< 300 LOC`, 0 SCCs)
+ * providing workspace-anchored velocity & post-anchor rolling-gain projections for Campaign
+ * Tracked Pins (`S8-6`), repin exclusion, `>= 10,000,001` ceiling guards, and historical
+ * `404` visibility with `is_deleted: true` and `NULL` live velocity/gains.
  */
 
 import { decodeHtmlEntities } from '../../domain/normalizers.mjs';
 import { sanitizeHttpUrl } from '../../domain/wire-sanitizer.mjs';
+import { LIVE_MASTER_PIN_PREDICATE_SQL, liveMasterPinPredicateSql, isPinTombstoned } from '../../lib/live-pin-sql.mjs';
 import {
   DEFAULT_WORKSPACE_ID,
   VALID_TRACKING_SOURCES,
@@ -15,12 +18,94 @@ import {
 } from './context.mjs';
 import {
   buildWorkspacePinAdmissionAnchorsCteSql,
-  buildWorkspaceDailyVelocityLateralSql
+  buildWorkspaceDailyVelocityLateralSql,
+  buildSaveHydrationJumpPredSql
 } from './workspace-velocity-sql.mjs';
 import { resolveEffectiveCampaignSerpTopN } from './campaign-serp-sync.mjs';
 import { buildNotDismissedInFolderSql } from '../newborn/provenance-sql-helpers.mjs';
 
+const CEIL = 10000001;
+const ROLLING_WINDOWS = [5, 7, 10, 15];
+
 const sanitizeCampaignWireUrl = (raw) => (raw ? (sanitizeHttpUrl(String(raw), { allowRelative: false }) || null) : null);
+
+function makeRawFrag(sql, text) {
+  if (sql && typeof sql.unsafe === 'function') return sql.unsafe(text);
+  return { __sqlFrag: true, strings: [text], raw: [text], args: [], toString: () => text };
+}
+
+function buildCampaignWindowLateralSql(sql) {
+  const aggCols = ROLLING_WINDOWS.map((w) => `
+          (ARRAY_AGG(m.save_count ORDER BY m.recorded_date DESC) FILTER (WHERE m.recorded_date <= (m.latest_date - make_interval(days => ${w}))::date))[1] AS base_saves_${w}d,
+          (ARRAY_AGG(m.recorded_date ORDER BY m.recorded_date DESC) FILTER (WHERE m.recorded_date <= (m.latest_date - make_interval(days => ${w}))::date))[1] AS base_date_${w}d,
+          (ARRAY_AGG(m.repin_count ORDER BY m.recorded_date DESC) FILTER (WHERE m.recorded_date <= (m.latest_date - make_interval(days => ${w}))::date))[1] AS base_repins_${w}d,
+          (ARRAY_AGG(m.is_hydrated ORDER BY m.recorded_date DESC) FILTER (WHERE m.recorded_date <= (m.latest_date - make_interval(days => ${w}))::date))[1] AS base_hyd_${w}d,
+          COALESCE(BOOL_OR(m.save_count >= ${CEIL}) FILTER (WHERE m.recorded_date >= (m.latest_date - make_interval(days => ${w}))::date), FALSE) AS mid_ceil_${w}d`).join(',');
+
+  const outCols = ROLLING_WINDOWS.map((w) => {
+    const hydPred = buildSaveHydrationJumpPredSql({
+      curSaves: 's.latest_saves',
+      prevSaves: `s.base_saves_${w}d`,
+      curRepins: 's.latest_repins',
+      prevRepins: `s.base_repins_${w}d`,
+      prevIsHydrated: `s.base_hyd_${w}d`,
+      curDate: 's.latest_date',
+      prevDate: `s.base_date_${w}d`,
+      createdAt: 'ump.created_at_pinterest'
+    });
+    const ceilPred = `(COALESCE(ump.save_count, 0) >= ${CEIL} OR COALESCE(s.latest_saves, 0) >= ${CEIL} OR COALESCE(s.base_saves_${w}d, 0) >= ${CEIL} OR COALESCE(s.mid_ceil_${w}d, FALSE))`;
+    return `
+        ${ceilPred} AS has_ceiling_${w}d,
+        CASE
+          WHEN COALESCE(s.elapsed_days, 0) < ${w} OR s.latest_saves IS NULL OR s.base_saves_${w}d IS NULL OR s.base_date_${w}d IS NULL THEN NULL::bigint
+          WHEN ${ceilPred} OR ${hydPred} THEN 0::bigint
+          ELSE GREATEST(0, s.latest_saves - s.base_saves_${w}d)::bigint
+        END AS ws_gains_${w}d`;
+  }).join(',');
+
+  return makeRawFrag(sql, `LEFT JOIN LATERAL (
+      SELECT
+        s.elapsed_days,${outCols}
+      FROM (
+        SELECT
+          COALESCE(MAX(pdm.recorded_date) - MIN(pdm.recorded_date), 0)::int AS elapsed_days,
+          MAX(pdm.recorded_date) AS latest_date,
+          (ARRAY_AGG(pdm.save_count ORDER BY pdm.recorded_date DESC))[1] AS latest_saves,
+          (ARRAY_AGG(pdm.repin_count ORDER BY pdm.recorded_date DESC))[1] AS latest_repins,${aggCols.replace(/\bm\./g, 'pdm.')}
+        FROM (
+          SELECT
+            pdm_in.recorded_date,
+            pdm_in.save_count,
+            pdm_in.repin_count,
+            pdm_in.is_hydrated,
+            MAX(pdm_in.recorded_date) OVER () AS latest_date
+          FROM pins_daily_metrics pdm_in
+          WHERE NOT ws_vel.is_tombstoned
+            AND resolved_anchor.anchor_date IS NOT NULL
+            AND resolved_anchor.anchor_date < (NOW() AT TIME ZONE 'UTC')::date
+            AND pdm_in.pin_id = p.pin_id
+            AND pdm_in.recorded_date >= resolved_anchor.anchor_date
+            AND pdm_in.save_count IS NOT NULL
+        ) pdm
+      ) s
+    ) ws_span ON TRUE`);
+}
+
+function buildCampaignGainSelectSql(sql) {
+  const livePred = LIVE_MASTER_PIN_PREDICATE_SQL('ump');
+  const isSharedSql = `(ump.first_discovered_at IS NULL OR resolved_anchor.anchor_date > (ump.first_discovered_at AT TIME ZONE 'UTC')::date)`;
+  const parts = ROLLING_WINDOWS.map((w) => `
+      CASE
+        WHEN ws_vel.is_tombstoned OR NOT (${livePred}) OR COALESCE(ws_span.elapsed_days, 0) < ${w} THEN NULL::bigint
+        WHEN COALESCE(ump.save_count, 0) >= ${CEIL} OR COALESCE(ws_span.has_ceiling_${w}d, FALSE) THEN 0::bigint
+        WHEN ${isSharedSql} THEN ws_span.ws_gains_${w}d
+        WHEN ws_span.ws_gains_${w}d IS NOT NULL THEN ws_span.ws_gains_${w}d
+        WHEN ump.gains_${w}d IS NULL THEN NULL::bigint
+        WHEN ump.gains_${w}d >= ${CEIL} OR (ump.save_count IS NOT NULL AND (ump.save_count - ump.gains_${w}d) >= ${CEIL}) THEN 0::bigint
+        ELSE ump.gains_${w}d
+      END AS gains_${w}d`);
+  return makeRawFrag(sql, parts.join(',\n'));
+}
 
 /**
  * Lists tracked pins for a Campaign, enriched with live `universal_master_pins` metrics and decoded HTML entities.
@@ -47,6 +132,9 @@ export async function listCampaignTrackedPins(sql, { folderId, workspaceId, sour
     anchorDateCol: 'resolved_anchor.anchor_date',
     lateralAlias: 'ws_vel'
   });
+  const livePinSql = liveMasterPinPredicateSql(sql, 'ump');
+  const wsSpanLateralSql = buildCampaignWindowLateralSql(sql);
+  const gainsSelectSql = buildCampaignGainSelectSql(sql);
 
   const notDismissedSql = buildNotDismissedInFolderSql(sql, fid, 'wnp');
   const rows = await sql`
@@ -65,12 +153,14 @@ export async function listCampaignTrackedPins(sql, { folderId, workspaceId, sour
         ctp.added_at,
         (LEAST(ctp.added_at, COALESCE(wnp.first_seen_at, ctp.added_at)) AT TIME ZONE 'UTC')::date AS anchor_date
       FROM campaign_tracked_pins ctp
+      LEFT JOIN universal_master_pins ump_f ON ump_f.pin_id = ctp.pin_id
       LEFT JOIN workspace_newborn_pins wnp
         ON wnp.workspace_id = ctp.workspace_id
        AND wnp.pin_id = ctp.pin_id
       WHERE ctp.folder_id = ${fid}
         AND ctp.workspace_id = ${wid}
         AND ctp.is_active = TRUE
+        AND COALESCE(ump_f.is_repin, FALSE) = FALSE
         AND (wnp.pin_id IS NULL OR ${notDismissedSql})
         AND (${cleanSource}::text IS NULL OR ctp.source_type = ${cleanSource})
       ORDER BY ctp.added_at DESC
@@ -94,42 +184,13 @@ export async function listCampaignTrackedPins(sql, { folderId, workspaceId, sour
       ump.creator_username,
       ump.save_count,
       ump.repin_count,
+      (NOT ${livePinSql}) AS is_deleted,
+      CASE WHEN jsonb_typeof(ump.metadata) = 'object' THEN ump.metadata->>'deleted_status' ELSE NULL END AS deleted_status,
       ws_vel.daily_save_velocity,
       ws_vel.daily_repin_velocity,
       ws_vel.delta_saves_24h,
       ws_vel.delta_repins_24h,
-      CASE
-        WHEN COALESCE(ws_span.elapsed_days, 0) < 5 OR ump.gains_5d IS NULL THEN NULL
-        WHEN COALESCE(ump.save_count, 0) >= 10000001
-          OR ump.gains_5d >= 10000001
-          OR (ump.save_count IS NOT NULL AND (ump.save_count - ump.gains_5d) >= 10000001)
-          THEN 0::bigint
-        ELSE ump.gains_5d
-      END AS gains_5d,
-      CASE
-        WHEN COALESCE(ws_span.elapsed_days, 0) < 7 OR ump.gains_7d IS NULL THEN NULL
-        WHEN COALESCE(ump.save_count, 0) >= 10000001
-          OR ump.gains_7d >= 10000001
-          OR (ump.save_count IS NOT NULL AND (ump.save_count - ump.gains_7d) >= 10000001)
-          THEN 0::bigint
-        ELSE ump.gains_7d
-      END AS gains_7d,
-      CASE
-        WHEN COALESCE(ws_span.elapsed_days, 0) < 10 OR ump.gains_10d IS NULL THEN NULL
-        WHEN COALESCE(ump.save_count, 0) >= 10000001
-          OR ump.gains_10d >= 10000001
-          OR (ump.save_count IS NOT NULL AND (ump.save_count - ump.gains_10d) >= 10000001)
-          THEN 0::bigint
-        ELSE ump.gains_10d
-      END AS gains_10d,
-      CASE
-        WHEN COALESCE(ws_span.elapsed_days, 0) < 15 OR ump.gains_15d IS NULL THEN NULL
-        WHEN COALESCE(ump.save_count, 0) >= 10000001
-          OR ump.gains_15d >= 10000001
-          OR (ump.save_count IS NOT NULL AND (ump.save_count - ump.gains_15d) >= 10000001)
-          THEN 0::bigint
-        ELSE ump.gains_15d
-      END AS gains_15d,
+      ${gainsSelectSql},
       ump.created_at_pinterest,
       ump.last_scraped_at
     FROM paged_ctp p
@@ -137,23 +198,32 @@ export async function listCampaignTrackedPins(sql, { folderId, workspaceId, sour
     LEFT JOIN ws_pin_anchors pa ON pa.pin_id = p.pin_id
     LEFT JOIN LATERAL (SELECT COALESCE(pa.anchor_date, p.anchor_date) AS anchor_date) resolved_anchor ON TRUE
     ${velLateralSql}
-    LEFT JOIN LATERAL (
-      SELECT COALESCE(MAX(pdm.recorded_date) - MIN(pdm.recorded_date), 0)::int AS elapsed_days
-      FROM pins_daily_metrics pdm
-      WHERE resolved_anchor.anchor_date < (NOW() AT TIME ZONE 'UTC')::date
-        AND pdm.pin_id = p.pin_id
-        AND pdm.recorded_date >= resolved_anchor.anchor_date
-    ) ws_span ON TRUE
+    ${wsSpanLateralSql}
+    WHERE COALESCE(ump.is_repin, FALSE) = FALSE
     ORDER BY ws_vel.daily_save_velocity DESC NULLS LAST, p.added_at DESC;
   `;
 
-  return (Array.isArray(rows) ? rows : []).map((r) => ({
-    ...r,
-    title: decodeHtmlEntities(r.title || ''),
-    board_name: decodeHtmlEntities(r.board_name || ''),
-    image_url: sanitizeCampaignWireUrl(r.image_url),
-    destination_url: sanitizeCampaignWireUrl(r.destination_url)
-  }));
+  const toOptNum = (v) => (v !== null && v !== undefined && v !== '' && Number.isFinite(Number(v)) ? Number(v) : null);
+  return (Array.isArray(rows) ? rows : []).map((r) => {
+    const isDeleted = Boolean(r.is_deleted === true || isPinTombstoned(r));
+    return {
+      ...r,
+      is_deleted: isDeleted,
+      deleted_status: r.deleted_status || (isDeleted ? 'archived_404' : null),
+      daily_save_velocity: isDeleted ? null : toOptNum(r.daily_save_velocity),
+      daily_repin_velocity: isDeleted ? null : toOptNum(r.daily_repin_velocity),
+      delta_saves_24h: isDeleted ? null : toOptNum(r.delta_saves_24h),
+      delta_repins_24h: isDeleted ? null : toOptNum(r.delta_repins_24h),
+      gains_5d: isDeleted ? null : toOptNum(r.gains_5d),
+      gains_7d: isDeleted ? null : toOptNum(r.gains_7d),
+      gains_10d: isDeleted ? null : toOptNum(r.gains_10d),
+      gains_15d: isDeleted ? null : toOptNum(r.gains_15d),
+      title: decodeHtmlEntities(r.title || ''),
+      board_name: decodeHtmlEntities(r.board_name || ''),
+      image_url: sanitizeCampaignWireUrl(r.image_url),
+      destination_url: sanitizeCampaignWireUrl(r.destination_url)
+    };
+  });
 }
 
 /**
@@ -170,12 +240,14 @@ export async function getCampaignTrackedPinsSummary(sql, { folderId, workspaceId
     sql`
       SELECT ctp.source_type AS source_type, COUNT(*)::int AS cnt
       FROM campaign_tracked_pins ctp
+      LEFT JOIN universal_master_pins ump_f ON ump_f.pin_id = ctp.pin_id
       LEFT JOIN workspace_newborn_pins wnp
         ON wnp.workspace_id = ctp.workspace_id
        AND wnp.pin_id = ctp.pin_id
       WHERE ctp.folder_id = ${fid}
         AND ctp.workspace_id = ${wid}
         AND ctp.is_active = TRUE
+        AND COALESCE(ump_f.is_repin, FALSE) = FALSE
         AND (wnp.pin_id IS NULL OR ${notDismissedSummarySql})
       GROUP BY source_type;
     `,

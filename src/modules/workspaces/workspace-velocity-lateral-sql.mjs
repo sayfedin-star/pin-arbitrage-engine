@@ -2,23 +2,21 @@
  * Two-Tier Sub-5ms Workspace Daily Velocity Lateral SQL Builder
  * (`src/modules/workspaces/workspace-velocity-lateral-sql.mjs`)
  *
- * Layer-3 pure leaf inside `src/modules/workspaces/` (`< 240 LOC`, 0 SCCs).
- * Imports ONLY `../../lib/sql-guards.mjs`.
+ * Layer-3 pure leaf inside `src/modules/workspaces/` (`< 300 LOC`, 0 SCCs).
+ * Imports ONLY `../../lib/sql-guards.mjs` and `../../lib/live-pin-sql.mjs`.
  *
  * Guarantees:
- * - Global Day-1 Short-Circuit: skips `pins_daily_metrics` when `anchor_date IS NULL`,
- *   `last_scraped_at::date <= anchor_date`, single-day global capture
- *   (`last_scraped_at::date <= first_discovered_at::date`), or `ump` has no velocity/delta yet.
- * - Tier-1 Zero-Buffer Fast Path: when pin admission predates/matches `first_discovered_at`,
- *   reuses `ump.daily_save_velocity`/`ump.daily_repin_velocity` with `0` extra buffer hits.
- * - Tier-2 `One-Time Filter` Lateral Escalation: ONLY when `needs_ws_escalation = TRUE`,
- *   reads indexed `pins_daily_metrics (pin_id, recorded_date DESC) LIMIT 2` independently for
- *   non-null saves and non-null repins.
- * - `10,000,001` (`10M+`) Ceiling Suppression on BOTH latest AND baseline endpoints across
- *   Tier-1 and Tier-2 (saves & repins).
+ * - Tombstone Nulling (Owner Override #2 Rule B): archived `404`/`410` pins emit `NULL`
+ *   for live velocities/deltas with `0` `pins_daily_metrics` reads.
+ * - Global Day-1 Short-Circuit (`S8-10`): skips `pins_daily_metrics` ONLY on `anchor_date IS NULL`,
+ *   `last_scraped_at::date <= anchor_date`, or single-day global capture; unconsolidated multi-day
+ *   pins (`ump` velocity columns NULL) escalate to `pins_daily_metrics` (`LIMIT 2`).
+ * - Tier-1 Zero-Buffer Fast Path & Tier-2 `One-Time Filter` Lateral Escalation (`LIMIT 2` per metric).
+ * - Canonical multi-stage hydration-jump Rules 1-5 & `10,000,001` (`10M+`) both-endpoint suppression.
  */
 
 import { assertSafeSqlColumn, assertSafeTableAlias } from '../../lib/sql-guards.mjs';
+import { LIVE_MASTER_PIN_PREDICATE_SQL } from '../../lib/live-pin-sql.mjs';
 
 const DAILY_VELOCITY_CAP = 25000;
 const PINTEREST_CEILING_VALUE = 10000001;
@@ -37,9 +35,76 @@ export function rawVelocitySql(sql, text) {
 }
 
 /**
+ * Canonical PostgreSQL boolean predicate for save multi-stage hydration jumps (Rules 1-5).
+ */
+export function buildSaveHydrationJumpPredSql({
+  curSaves,
+  prevSaves,
+  curRepins,
+  prevRepins,
+  prevIsHydrated,
+  curDate,
+  prevDate,
+  createdAt
+}) {
+  return `(${prevSaves} IS NULL
+          OR ${prevSaves} < 0
+          OR (${prevSaves} = 0 AND COALESCE(${prevIsHydrated}, FALSE) = FALSE)
+          OR (${prevSaves} = 0 AND ${curSaves} >= 100)
+          OR (${prevSaves} = 0 AND ${curSaves} > 0 AND NOT (
+            (${curDate} - ${prevDate}) >= 1
+            AND COALESCE(${curRepins}, 0) < 25
+            AND (${curSaves} < 25 OR (
+              ${createdAt} IS NOT NULL
+              AND EXTRACT(EPOCH FROM (NOW() - ${createdAt})) >= 0
+              AND EXTRACT(EPOCH FROM (NOW() - ${createdAt})) / 86400.0 <= 14
+              AND ${curSaves} < 50
+            ))
+          ))
+          OR (COALESCE(${prevRepins}, 0) > 0 AND ${prevSaves} = ${prevRepins}
+              AND ${curSaves} > COALESCE(NULLIF(${curRepins}, 0), ${prevRepins}) * 1.35)
+          OR (COALESCE(${prevRepins}, 0) = 0 AND COALESCE(${curRepins}, 0) >= 25
+              AND ${curSaves} >= ${prevSaves} * 2.5)
+          OR (${prevSaves} > 0 AND ${curSaves} >= ${prevSaves} * 4
+              AND (${curSaves} - ${prevSaves}) >= 2500)
+          OR (${prevSaves} < 500 AND (${curSaves} - ${prevSaves}) > 2000
+              AND (${curSaves}::numeric / GREATEST(1, ${prevSaves})) > 20))`;
+}
+
+/**
+ * Canonical PostgreSQL boolean predicate for repin multi-stage hydration jumps.
+ */
+export function buildRepinHydrationJumpPredSql({
+  curRepins,
+  prevRepins,
+  curSaves,
+  prevSaves,
+  prevIsHydrated
+}) {
+  return `(${prevRepins} IS NULL
+          OR ${prevRepins} < 0
+          OR (${prevIsHydrated} IS FALSE)
+          OR (${prevRepins} = 0 AND COALESCE(${prevIsHydrated}, FALSE) = FALSE)
+          OR (${prevRepins} = 0 AND ${curRepins} >= 25)
+          OR (${prevSaves} IS NOT NULL AND ${curSaves} IS NOT NULL AND (
+            (${prevSaves} = 0 AND ${curSaves} >= 100)
+            OR (${prevSaves} > 0 AND ${curSaves} >= ${prevSaves} * 4 AND (${curSaves} - ${prevSaves}) >= 2500)
+            OR (${prevSaves} < 500 AND (${curSaves} - ${prevSaves}) > 2000 AND (${curSaves}::numeric / GREATEST(1, ${prevSaves})) > 20)
+          ))
+          OR (${prevRepins} > 0 AND ${prevRepins} < 100 AND ${curRepins} >= 500
+              AND (${curSaves} IS NULL OR ${prevSaves} IS NULL
+                OR GREATEST(0, ${curSaves} - ${prevSaves}) < (${curRepins} - ${prevRepins}) * 0.25))
+          OR (${prevRepins} > 0 AND ${curRepins} >= ${prevRepins} * 4
+              AND (${curRepins} - ${prevRepins}) >= 200
+              AND (${curSaves} IS NULL OR ${prevSaves} IS NULL
+                OR GREATEST(0, ${curSaves} - ${prevSaves}) < (${curRepins} - ${prevRepins}) * 0.15)))`;
+}
+
+/**
  * Emits a `LEFT JOIN LATERAL (...) <lateralAlias> ON TRUE` fragment computing workspace-anchored
  * `daily_save_velocity`, `daily_repin_velocity`, `delta_saves_24h`, `delta_repins_24h`,
- * `has_multi_day_saves`, `has_multi_day_repins`, `is_day1_blocked`, and `needs_ws_escalation`.
+ * `has_multi_day_saves`, `has_multi_day_repins`, `is_day1_blocked`, `is_tombstoned`, and
+ * `needs_ws_escalation`.
  */
 export function buildWorkspaceDailyVelocityLateralSql(
   sql,
@@ -56,9 +121,29 @@ export function buildWorkspaceDailyVelocityLateralSql(
   const lat = assertSafeTableAlias(lateralAlias);
   const cap = DAILY_VELOCITY_CAP;
   const ceil = PINTEREST_CEILING_VALUE;
+  const isTombstonedSql = `(NOT ${LIVE_MASTER_PIN_PREDICATE_SQL(ump)})`;
+
+  const saveHydrationPred = buildSaveHydrationJumpPredSql({
+    curSaves: 'ws_save_lat.cur_saves',
+    prevSaves: 'ws_save_lat.prev_saves',
+    curRepins: 'ws_save_lat.cur_repins',
+    prevRepins: 'ws_save_lat.prev_repins',
+    prevIsHydrated: 'ws_save_lat.prev_is_hydrated',
+    curDate: 'ws_save_lat.cur_date',
+    prevDate: 'ws_save_lat.prev_date',
+    createdAt: 'ws_gate.created_at_pinterest'
+  });
+
+  const repinHydrationPred = buildRepinHydrationJumpPredSql({
+    curRepins: 'ws_repin_lat.cur_repins',
+    prevRepins: 'ws_repin_lat.prev_repins',
+    curSaves: 'ws_repin_lat.cur_saves',
+    prevSaves: 'ws_repin_lat.prev_saves',
+    prevIsHydrated: 'ws_repin_lat.prev_is_hydrated'
+  });
 
   const saveVelExpr = `CASE
-        WHEN ws_gate.is_day1_blocked THEN NULL::double precision
+        WHEN ws_gate.is_tombstoned OR ws_gate.is_day1_blocked THEN NULL::double precision
         WHEN NOT ws_gate.needs_ws_escalation THEN
           CASE
             WHEN ws_gate.master_save_vel IS NULL THEN NULL::double precision
@@ -75,28 +160,7 @@ export function buildWorkspaceDailyVelocityLateralSql(
         WHEN ws_save_lat.cur_saves >= ${ceil}
           OR ws_save_lat.prev_saves >= ${ceil}
           THEN 0::double precision
-        WHEN ws_save_lat.prev_saves IS NULL
-          OR ws_save_lat.prev_saves < 0
-          OR (ws_save_lat.prev_saves = 0 AND COALESCE(ws_save_lat.prev_is_hydrated, FALSE) = FALSE)
-          OR (ws_save_lat.prev_saves = 0 AND ws_save_lat.cur_saves >= 100)
-          OR (ws_save_lat.prev_saves = 0 AND ws_save_lat.cur_saves > 0 AND NOT (
-            (ws_save_lat.cur_date - ws_save_lat.prev_date) >= 1
-            AND COALESCE(ws_save_lat.cur_repins, 0) < 25
-            AND (ws_save_lat.cur_saves < 25 OR (
-              ws_gate.created_at_pinterest IS NOT NULL
-              AND EXTRACT(EPOCH FROM (NOW() - ws_gate.created_at_pinterest)) >= 0
-              AND EXTRACT(EPOCH FROM (NOW() - ws_gate.created_at_pinterest)) / 86400.0 <= 14
-              AND ws_save_lat.cur_saves < 50
-            ))
-          ))
-          OR (COALESCE(ws_save_lat.prev_repins, 0) > 0 AND ws_save_lat.prev_saves = ws_save_lat.prev_repins
-              AND ws_save_lat.cur_saves > COALESCE(NULLIF(ws_save_lat.cur_repins, 0), ws_save_lat.prev_repins) * 1.35)
-          OR (COALESCE(ws_save_lat.prev_repins, 0) = 0 AND COALESCE(ws_save_lat.cur_repins, 0) >= 25
-              AND ws_save_lat.cur_saves >= ws_save_lat.prev_saves * 2.5)
-          OR (ws_save_lat.prev_saves > 0 AND ws_save_lat.cur_saves >= ws_save_lat.prev_saves * 4
-              AND (ws_save_lat.cur_saves - ws_save_lat.prev_saves) >= 2500)
-          OR (ws_save_lat.prev_saves < 500 AND (ws_save_lat.cur_saves - ws_save_lat.prev_saves) > 2000
-              AND (ws_save_lat.cur_saves::numeric / GREATEST(1, ws_save_lat.prev_saves)) > 20)
+        WHEN ${saveHydrationPred}
           THEN 0::double precision
         ELSE LEAST(
           ${cap}::double precision,
@@ -109,7 +173,7 @@ export function buildWorkspaceDailyVelocityLateralSql(
       END`;
 
   const repinVelExpr = `CASE
-        WHEN ws_gate.is_day1_blocked THEN NULL::double precision
+        WHEN ws_gate.is_tombstoned OR ws_gate.is_day1_blocked THEN NULL::double precision
         WHEN NOT ws_gate.needs_ws_escalation THEN
           CASE
             WHEN ws_gate.master_repin_vel IS NULL THEN NULL::double precision
@@ -126,17 +190,7 @@ export function buildWorkspaceDailyVelocityLateralSql(
         WHEN ws_repin_lat.cur_repins >= ${ceil}
           OR ws_repin_lat.prev_repins >= ${ceil}
           THEN 0::double precision
-        WHEN ws_repin_lat.prev_repins IS NULL
-          OR ws_repin_lat.prev_repins < 0
-          OR (ws_repin_lat.prev_repins = 0 AND COALESCE(ws_repin_lat.prev_is_hydrated, FALSE) = FALSE)
-          OR (ws_repin_lat.prev_repins = 0 AND ws_repin_lat.cur_repins >= 25)
-          OR (ws_repin_lat.prev_repins > 0 AND ws_repin_lat.prev_repins < 100 AND ws_repin_lat.cur_repins >= 500
-              AND (ws_repin_lat.cur_saves IS NULL OR ws_repin_lat.prev_saves IS NULL
-                OR GREATEST(0, ws_repin_lat.cur_saves - ws_repin_lat.prev_saves) < (ws_repin_lat.cur_repins - ws_repin_lat.prev_repins) * 0.25))
-          OR (ws_repin_lat.prev_repins > 0 AND ws_repin_lat.cur_repins >= ws_repin_lat.prev_repins * 4
-              AND (ws_repin_lat.cur_repins - ws_repin_lat.prev_repins) >= 200
-              AND (ws_repin_lat.cur_saves IS NULL OR ws_repin_lat.prev_saves IS NULL
-                OR GREATEST(0, ws_repin_lat.cur_saves - ws_repin_lat.prev_saves) < (ws_repin_lat.cur_repins - ws_repin_lat.prev_repins) * 0.15))
+        WHEN ${repinHydrationPred}
           THEN 0::double precision
         ELSE LEAST(
           ${cap}::double precision,
@@ -152,12 +206,12 @@ export function buildWorkspaceDailyVelocityLateralSql(
             (${anchorCol})::date IS NULL
             OR (${ump}.last_scraped_at IS NOT NULL AND (${ump}.last_scraped_at AT TIME ZONE 'UTC')::date <= (${anchorCol})::date)
             OR (${ump}.first_discovered_at IS NOT NULL AND ${ump}.last_scraped_at IS NOT NULL AND (${ump}.last_scraped_at AT TIME ZONE 'UTC')::date <= (${ump}.first_discovered_at AT TIME ZONE 'UTC')::date)
-            OR (${ump}.daily_save_velocity IS NULL AND ${ump}.daily_repin_velocity IS NULL AND ${ump}.delta_saves_24h IS NULL AND ${ump}.delta_repins_24h IS NULL)
           )`;
 
   const fragment = `LEFT JOIN LATERAL (
     SELECT
       ws_eval.anchor_date,
+      ws_eval.is_tombstoned,
       ws_eval.is_day1_blocked,
       ws_eval.needs_ws_escalation,
       ws_eval.has_multi_day_saves,
@@ -169,15 +223,16 @@ export function buildWorkspaceDailyVelocityLateralSql(
     FROM (
       SELECT
         ws_gate.anchor_date,
+        ws_gate.is_tombstoned,
         ws_gate.is_day1_blocked,
         ws_gate.needs_ws_escalation,
         CASE
-          WHEN ws_gate.is_day1_blocked THEN FALSE
+          WHEN ws_gate.is_tombstoned OR ws_gate.is_day1_blocked THEN FALSE
           WHEN NOT ws_gate.needs_ws_escalation THEN (ws_gate.master_save_vel IS NOT NULL)
           ELSE (COALESCE(ws_save_lat.row_cnt, 0) >= 2 AND ws_save_lat.cur_date > ws_gate.anchor_date)
         END AS has_multi_day_saves,
         CASE
-          WHEN ws_gate.is_day1_blocked THEN FALSE
+          WHEN ws_gate.is_tombstoned OR ws_gate.is_day1_blocked THEN FALSE
           WHEN NOT ws_gate.needs_ws_escalation THEN (ws_gate.master_repin_vel IS NOT NULL)
           ELSE (COALESCE(ws_repin_lat.row_cnt, 0) >= 2 AND ws_repin_lat.cur_date > ws_gate.anchor_date)
         END AS has_multi_day_repins,
@@ -194,13 +249,16 @@ export function buildWorkspaceDailyVelocityLateralSql(
           ${ump}.daily_save_velocity AS master_save_vel,
           ${ump}.daily_repin_velocity AS master_repin_vel,
           ${ump}.created_at_pinterest AS created_at_pinterest,
+          ${isTombstonedSql} AS is_tombstoned,
           ${day1ShortCircuitSql} AS is_day1_blocked,
           (
-            NOT ${day1ShortCircuitSql}
+            NOT ${isTombstonedSql}
+            AND NOT ${day1ShortCircuitSql}
             AND (
               ${ump}.first_discovered_at IS NULL
               OR ${ump}.last_scraped_at IS NULL
               OR (${anchorCol})::date > (${ump}.first_discovered_at AT TIME ZONE 'UTC')::date
+              OR (${ump}.daily_save_velocity IS NULL AND ${ump}.daily_repin_velocity IS NULL AND ${ump}.delta_saves_24h IS NULL AND ${ump}.delta_repins_24h IS NULL)
             )
           ) AS needs_ws_escalation
       ) ws_gate

@@ -6,6 +6,7 @@
  * `linkless_summary`, and Workspace-Scoped `domain_ecosystem` for `GET /api/creators/detail`.
  */
 
+import { liveMasterPinPredicateSql } from '../../lib/live-pin-sql.mjs';
 import { PINTEREST_INTERNAL_DOMAIN_SQL_REGEX, isPinterestInternalDomain } from '../domains/domain-constants.mjs';
 import { workspaceOwnsVisiblePinSql } from '../workspaces/pin-admission-sql.mjs';
 import { buildCreatorPinVelocityGateCtesSql } from './creator-velocity-anchor-sql.mjs';
@@ -111,18 +112,19 @@ export async function queryCreatorDetailMetricsAndDomains(sql, {
     wid: hasWid ? watchWid : null,
     pinIdsCteName: 'direct_pins'
   });
+  const liveUmpSql = liveMasterPinPredicateSql(sql, 'ump');
 
   const rows = await sql`
     WITH base_direct_pins AS MATERIALIZED (
       SELECT DISTINCT ON (pin_id)
         pin_id, save_count, repin_count, share_count, daily_save_velocity,
         delta_saves_24h, delta_repins_24h, destination_url, created_at_pinterest,
-        first_discovered_at, clean_domain, is_linkless
+        first_discovered_at, clean_domain, is_linkless, is_deleted
       FROM (
         SELECT
           cbp.pin_id, ump.save_count, ump.repin_count, ump.share_count, ump.daily_save_velocity,
           ump.delta_saves_24h, ump.delta_repins_24h, ump.destination_url, ump.created_at_pinterest,
-          ump.first_discovered_at, ump.clean_domain, ump.is_linkless, 0 AS src_priority
+          ump.first_discovered_at, ump.clean_domain, ump.is_linkless, (NOT ${liveUmpSql}) AS is_deleted, 0 AS src_priority
         FROM competitor_board_pins cbp
         JOIN universal_master_pins ump ON ump.pin_id = cbp.pin_id
         WHERE ${effectiveFullSweep} = TRUE AND cbp.competitor_id = ${compId} AND ump.pin_id ~ '^[0-9]{10,30}$'
@@ -130,7 +132,7 @@ export async function queryCreatorDetailMetricsAndDomains(sql, {
         SELECT
           ump.pin_id, ump.save_count, ump.repin_count, ump.share_count, ump.daily_save_velocity,
           ump.delta_saves_24h, ump.delta_repins_24h, ump.destination_url, ump.created_at_pinterest,
-          ump.first_discovered_at, ump.clean_domain, ump.is_linkless, 1 AS src_priority
+          ump.first_discovered_at, ump.clean_domain, ump.is_linkless, (NOT ${liveUmpSql}) AS is_deleted, 1 AS src_priority
         FROM universal_master_pins ump
         WHERE ${normUser} <> '' AND ump.pin_id ~ '^[0-9]{10,30}$'
           AND LOWER(TRIM(BOTH FROM REPLACE(COALESCE(ump.creator_username, ''), '@', ''))) = ${normUser}
@@ -169,14 +171,14 @@ export async function queryCreatorDetailMetricsAndDomains(sql, {
       SELECT DISTINCT ON (pin_id)
         pin_id, save_count, repin_count, share_count, daily_save_velocity,
         delta_saves_24h, delta_repins_24h, destination_url, created_at_pinterest,
-        first_discovered_at, clean_domain, is_linkless
+        first_discovered_at, clean_domain, is_linkless, is_deleted
       FROM (
         SELECT bdp.*, 0 AS dp_pri FROM base_direct_pins bdp
         UNION ALL
         SELECT
           ump.pin_id, ump.save_count, ump.repin_count, ump.share_count, ump.daily_save_velocity,
           ump.delta_saves_24h, ump.delta_repins_24h, ump.destination_url, ump.created_at_pinterest,
-          ump.first_discovered_at, ump.clean_domain, ump.is_linkless, 1 AS dp_pri
+          ump.first_discovered_at, ump.clean_domain, ump.is_linkless, (NOT ${liveUmpSql}) AS is_deleted, 1 AS dp_pri
         FROM resolved_alias ra
         JOIN universal_master_pins ump
           ON ump.clean_domain = ra.primary_domain
@@ -200,32 +202,39 @@ export async function queryCreatorDetailMetricsAndDomains(sql, {
         dp.repin_count,
         dp.share_count,
         CASE
-          WHEN pvg.pin_id IS NULL THEN NULL
+          WHEN dp.is_deleted OR pvg.pin_id IS NULL THEN NULL::double precision
           WHEN COALESCE(pvg.has_save_ceiling, FALSE) OR COALESCE(dp.save_count, 0) >= 10000001 THEN 0::double precision
-          ELSE dp.daily_save_velocity
+          ELSE pvg.ws_daily_save_velocity
         END AS daily_save_velocity,
         CASE
-          WHEN pvg.pin_id IS NULL THEN NULL
+          WHEN dp.is_deleted OR pvg.pin_id IS NULL THEN NULL::bigint
           WHEN COALESCE(pvg.has_save_ceiling, FALSE) OR COALESCE(dp.save_count, 0) >= 10000001 THEN 0::bigint
-          ELSE dp.delta_saves_24h
+          ELSE pvg.ws_delta_saves_24h
         END AS delta_saves_24h,
         CASE
-          WHEN pvg.pin_id IS NULL THEN NULL
+          WHEN dp.is_deleted OR pvg.pin_id IS NULL THEN NULL::bigint
           WHEN COALESCE(pvg.has_repin_ceiling, FALSE) OR COALESCE(dp.repin_count, 0) >= 10000001 THEN 0::bigint
-          ELSE dp.delta_repins_24h
+          ELSE pvg.ws_delta_repins_24h
         END AS delta_repins_24h,
         dp.destination_url,
         dp.created_at_pinterest,
         dp.first_discovered_at,
         dp.clean_domain,
         dp.is_linkless,
+        dp.is_deleted,
         REGEXP_REPLACE(LOWER(BTRIM(COALESCE(dp.clean_domain, ''))), '^www\\.', '') AS norm_dom,
         (
           ra.primary_domain = ''
           OR LOWER(BTRIM(COALESCE(dp.clean_domain, ''))) IN ('', 'uploaded by user', 'uploaded-by-user', 'organic', ra.primary_domain)
           OR (REGEXP_REPLACE(LOWER(BTRIM(COALESCE(dp.clean_domain, ''))), '^www\\.', '') ~* ${PINTEREST_INTERNAL_DOMAIN_SQL_REGEX})
         ) AS is_official_domain,
-        (COALESCE(dp.save_count, 0) >= 100 OR (pvg.pin_id IS NOT NULL AND COALESCE(dp.daily_save_velocity, 0) >= 3.5)) AS is_winning,
+        (
+          NOT dp.is_deleted
+          AND (
+            COALESCE(dp.save_count, 0) >= 100
+            OR (pvg.pin_id IS NOT NULL AND NOT COALESCE(pvg.has_save_ceiling, FALSE) AND COALESCE(dp.save_count, 0) < 10000001 AND COALESCE(pvg.ws_daily_save_velocity, 0) >= 3.5)
+          )
+        ) AS is_winning,
         (
           COALESCE(dp.is_linkless, FALSE) = TRUE
           OR LOWER(BTRIM(COALESCE(dp.clean_domain, ''))) IN ('', 'uploaded by user', 'uploaded-by-user', 'organic')

@@ -28,10 +28,16 @@ import { parsePositiveWorkspaceId } from './settings-helpers.mjs';
 import { workspaceOwnsCrawledGraphSeedSql } from './seed-ownership-sql.mjs';
 import {
   buildWorkspaceDailyVelocityLateralSql,
+  buildSaveHydrationJumpPredSql,
+  buildRepinHydrationJumpPredSql,
   rawVelocitySql
 } from './workspace-velocity-lateral-sql.mjs';
 
-export { buildWorkspaceDailyVelocityLateralSql };
+export {
+  buildWorkspaceDailyVelocityLateralSql,
+  buildSaveHydrationJumpPredSql,
+  buildRepinHydrationJumpPredSql
+};
 
 /**
  * Emits a named CTE (`<anchorCteName>`) returning `(pin_id, anchor_ts, anchor_date)` for all
@@ -73,15 +79,22 @@ export function buildWorkspacePinAdmissionAnchorsCteSql(
         SELECT
           cbp_va.pin_id,
           GREATEST(ww_cva.created_at, COALESCE(cbp_va.discovered_at, ww_cva.created_at)) AS anchor_ts
-        FROM competitor_board_pins cbp_va
-        JOIN competitor_profiles cp_va ON cp_va.id = cbp_va.competitor_id
-        JOIN workspace_watchlist ww_cva
-          ON ww_cva.workspace_id = ${safeWid}
-         AND ww_cva.entity_type = 'creator'
-         AND ww_cva.sweep_mode = 'full_sweep'
-         AND ww_cva.is_paused = FALSE
-         AND LOWER(ww_cva.entity_key) = LOWER(cp_va.username)
-        WHERE cbp_va.pin_id IN (SELECT ${pinColRef} FROM ${pinCteRef})
+        FROM public.workspace_watchlist ww_cva
+        JOIN competitor_profiles cp_va
+          ON LOWER(cp_va.username) = LOWER(ww_cva.entity_key)
+        JOIN (SELECT DISTINCT ${pinColRef} AS pin_id FROM ${pinCteRef}) tp_cva ON TRUE
+        JOIN LATERAL (
+          SELECT cbp_i.pin_id, cbp_i.discovered_at
+          FROM competitor_board_pins cbp_i
+          WHERE cbp_i.competitor_id = cp_va.id
+            AND cbp_i.pin_id = tp_cva.pin_id
+          ORDER BY cbp_i.discovered_at ASC
+          LIMIT 1
+        ) cbp_va ON TRUE
+        WHERE ww_cva.workspace_id = ${safeWid}
+          AND ww_cva.entity_type = 'creator'
+          AND ww_cva.sweep_mode = 'full_sweep'
+          AND ww_cva.is_paused = FALSE
       `
     : rawVelocitySql(sql, '');
 
@@ -91,16 +104,22 @@ export function buildWorkspacePinAdmissionAnchorsCteSql(
         SELECT
           cbp_fci.pin_id,
           GREATEST(fci_va.added_at, COALESCE(cbp_fci.discovered_at, fci_va.added_at)) AS anchor_ts
-        FROM competitor_board_pins cbp_fci
-        JOIN folder_competitor_items fci_va
-          ON fci_va.competitor_id = cbp_fci.competitor_id
-         AND fci_va.workspace_id = ${safeWid}
-         AND fci_va.is_active = TRUE
-         AND LOWER(COALESCE(fci_va.tracking_mode, '')) = 'full_sweep'
+        FROM public.folder_competitor_items fci_va
         JOIN keyword_folders kf_fci
           ON kf_fci.id = fci_va.folder_id
          AND kf_fci.workspace_id = ${safeWid}
-        WHERE cbp_fci.pin_id IN (SELECT ${pinColRef} FROM ${pinCteRef})
+        JOIN (SELECT DISTINCT ${pinColRef} AS pin_id FROM ${pinCteRef}) tp_fci ON TRUE
+        JOIN LATERAL (
+          SELECT cbp_j.pin_id, cbp_j.discovered_at
+          FROM competitor_board_pins cbp_j
+          WHERE cbp_j.competitor_id = fci_va.competitor_id
+            AND cbp_j.pin_id = tp_fci.pin_id
+          ORDER BY cbp_j.discovered_at ASC
+          LIMIT 1
+        ) cbp_fci ON TRUE
+        WHERE fci_va.workspace_id = ${safeWid}
+          AND fci_va.is_active = TRUE
+          AND LOWER(COALESCE(fci_va.tracking_mode, '')) = 'full_sweep'
       `
     : rawVelocitySql(sql, '');
 

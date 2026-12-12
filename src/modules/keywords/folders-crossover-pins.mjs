@@ -5,6 +5,7 @@
  * Deduplication for `folders-crossover-builders.mjs` (`< 500 LOC`).
  */
 
+import { isPinTombstoned } from '../../lib/live-pin-sql.mjs';
 import {
   MAX_VISUAL_ANNOTATION_TAGS,
   extractCanonicalAnnotations
@@ -188,6 +189,8 @@ export function buildNormalizedCatalogPins({
     const rowWsAnchorDate = parseUtcDateStr(row.ws_anchor_date || row.pin_first_seen_at);
     const rowFirstDiscoveredAt = row.first_discovered_at || meta.first_discovered_at || null;
     const rowIsLinkless = row.is_linkless === true;
+    const rowIsDeleted = Boolean(row.is_deleted === true || isPinTombstoned(row) || isPinTombstoned(meta));
+    const rowDeletedStatus = row.deleted_status || meta.deleted_status || (rowIsDeleted ? 'archived_404' : null);
 
     if (!pinMap.has(pid)) {
       const pinner = meta.pinner || {};
@@ -197,6 +200,7 @@ export function buildNormalizedCatalogPins({
       const safeImageUrl = sanitizeHttpUrl(String(row.image_url || meta.image_url || ''));
       pinMap.set(pid, {
         pin_id: pid, raw_title: authenticTitle, title: authenticTitle,
+        is_deleted: rowIsDeleted, deleted_status: rowDeletedStatus,
         seo_title: decodeHtmlEntities(row.seo_title || meta.seo_title || ''),
         image_url: safeImageUrl,
         domain: resolvedDomain, is_linkless: rowIsLinkless || isLinklessVacuumDomain(resolvedDomain),
@@ -231,6 +235,10 @@ export function buildNormalizedCatalogPins({
       });
     } else {
       const existingPin = pinMap.get(pid);
+      if (rowIsDeleted) {
+        existingPin.is_deleted = true;
+        if (!existingPin.deleted_status && rowDeletedStatus) existingPin.deleted_status = rowDeletedStatus;
+      }
       if (rowIsTrackedPin) existingPin.is_tracked_pin = true;
       if (rowIsNewbornTracked) existingPin.is_newborn_tracked = true;
       if (!existingPin.newborn_seed_query && rowNewbornSeedQuery) existingPin.newborn_seed_query = rowNewbornSeedQuery;

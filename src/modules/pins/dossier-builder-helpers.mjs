@@ -5,6 +5,12 @@
  * and trajectory post-processing helpers for `src/modules/pins/dossier-builder.mjs` (`< 260 LOC`).
  */
 
+import { isPinTombstoned } from '../../lib/live-pin-sql.mjs';
+import {
+  parseNullableFiniteNumber,
+  isMultiStageHydrationJump,
+  isRepinHydrationJump
+} from '../../lib/math-hydration.mjs';
 import { normalizePinterestUsername, toSafePrimitiveString } from '../../domain/normalizers.mjs';
 import { MAX_VISUAL_ANNOTATION_TAGS } from '../../domain/pin-intelligence.mjs';
 import { isTrueIdeaPin, hasValidVideoSignal } from '../../domain/pin-format.mjs';
@@ -175,25 +181,62 @@ export function resolveDossierMasterAndSerp({ pin, serpRows, newbornContextRow, 
   };
 }
 
-export function computeDossierVelocityMetrics({ masterRecord, dailyRows, hubSerpRows, anchorIso }) {
+const PINTEREST_CEILING_VALUE = 10000001;
+const DAILY_VELOCITY_CAP = 25000;
+
+function diffUtcDaysStr(laterIso, earlierIso) {
+  const t1 = Date.parse(`${laterIso}T00:00:00Z`);
+  const t0 = Date.parse(`${earlierIso}T00:00:00Z`);
+  if (!Number.isFinite(t1) || !Number.isFinite(t0)) return 0;
+  return Math.max(0, Math.round((t1 - t0) / 86400000));
+}
+
+function buildPostAnchorDailySeries(dailyRows) {
+  const byDay = new Map();
+  for (const row of (Array.isArray(dailyRows) ? dailyRows : [])) {
+    const dStr = String(row?.snapshot_date || '').slice(0, 10);
+    if (!/^\d{4}-\d{2}-\d{2}$/.test(dStr)) continue;
+    const saves = parseNullableFiniteNumber(row?.save_count);
+    const repins = parseNullableFiniteNumber(row?.repin_count);
+    const hydrated = typeof row?.is_hydrated === 'boolean' ? row.is_hydrated : undefined;
+    const prev = byDay.get(dStr);
+    if (!prev) {
+      byDay.set(dStr, {
+        snapshot_date: dStr,
+        save_count: saves,
+        repin_count: repins,
+        is_hydrated: hydrated,
+        created_at_pinterest: row?.created_at_pinterest ?? null
+      });
+    } else {
+      if (hydrated === true || prev.is_hydrated === true) prev.is_hydrated = true;
+      else if (hydrated === false && prev.is_hydrated === undefined) prev.is_hydrated = false;
+      if (saves !== null && (prev.save_count === null || saves > prev.save_count)) prev.save_count = saves;
+      if (repins !== null && (prev.repin_count === null || repins > prev.repin_count)) prev.repin_count = repins;
+      if (!prev.created_at_pinterest && row?.created_at_pinterest) prev.created_at_pinterest = row.created_at_pinterest;
+    }
+  }
+  return Array.from(byDay.values()).sort((a, b) => b.snapshot_date.localeCompare(a.snapshot_date));
+}
+
+export function computeDossierVelocityMetrics({ masterRecord, dailyRows, hubSerpRows, anchorIso, isTombstoned = false }) {
   const pickNullableNum = (...vals) => {
     const nums = vals.filter((v) => v !== null && v !== undefined && String(v).trim() !== '' && Number.isFinite(Number(v))).map(Number);
     return nums.length > 0 ? Math.max(0, ...nums) : null;
   };
-  const distinctDays = new Set(dailyRows.map((d) => String(d.snapshot_date || '').slice(0, 10)).filter(Boolean)).size;
+  const byDayDesc = buildPostAnchorDailySeries(dailyRows);
+  const distinctDays = byDayDesc.length;
   const isDay1Baseline = distinctDays <= 1;
   const masterOrHubVel = Number(masterRecord?.daily_save_velocity || hubSerpRows[0]?.daily_save_velocity || 0);
-  const latestSnapDateStr = dailyRows[0]?.snapshot_date ? String(dailyRows[0].snapshot_date).slice(0, 10) : null;
+  const latestSnapDateStr = byDayDesc[0]?.snapshot_date || (dailyRows[0]?.snapshot_date ? String(dailyRows[0].snapshot_date).slice(0, 10) : null);
   const latestSnapMs = latestSnapDateStr ? Date.parse(`${latestSnapDateStr}T00:00:00Z`) : NaN;
   const refNowRaw = masterRecord?.updated_at || hubSerpRows[0]?.crawled_at || hubSerpRows[0]?.updated_at || null;
   const refNowMs = refNowRaw ? Date.parse(refNowRaw) : Date.now();
   const isTrajectoryStale24h = Boolean(
     Number.isFinite(latestSnapMs) && Number.isFinite(refNowMs) && ((refNowMs - latestSnapMs) / 86400000) > 2.5 && masterOrHubVel <= 0
   );
-  const rawTrajVel24h = dailyRows[0]?.window_24h_velocity ?? dailyRows[0]?.daily_save_velocity ?? masterRecord?.daily_save_velocity ?? null;
-  const trajVel24h = rawTrajVel24h !== null && rawTrajVel24h !== undefined && Number.isFinite(Number(rawTrajVel24h)) ? Number(rawTrajVel24h) : null;
   const anchorMs = anchorIso ? Date.parse(`${anchorIso}T00:00:00Z`) : NaN;
-  const earliestSnapDateStr = dailyRows.length > 0 ? String(dailyRows[dailyRows.length - 1]?.snapshot_date || '').slice(0, 10) : null;
+  const earliestSnapDateStr = byDayDesc.length > 0 ? byDayDesc[byDayDesc.length - 1].snapshot_date : null;
   const earliestSnapMs = earliestSnapDateStr ? Date.parse(`${earliestSnapDateStr}T00:00:00Z`) : NaN;
   const effectiveStartMs = (Number.isFinite(anchorMs) && Number.isFinite(earliestSnapMs))
     ? Math.max(anchorMs, earliestSnapMs)
@@ -202,25 +245,116 @@ export function computeDossierVelocityMetrics({ masterRecord, dailyRows, hubSerp
   const wsElapsedDays = (Number.isFinite(effectiveStartMs) && Number.isFinite(latestRefMs))
     ? Math.max(0, Math.floor((latestRefMs - effectiveStartMs) / 86400000))
     : null;
-  const gateGainWindow = (rawVal, windowDays) => {
-    if (isDay1Baseline || rawVal === null || rawVal === undefined) return null;
+
+  const pinCreatedAt = masterRecord?.created_at_pinterest || byDayDesc.find((d) => d.created_at_pinterest)?.created_at_pinterest || null;
+  const creativeSaves = pickNullableNum(masterRecord?.save_count, hubSerpRows[0]?.save_count, byDayDesc[0]?.save_count);
+  const creativeRepins = pickNullableNum(masterRecord?.repin_count, hubSerpRows[0]?.repin_count, byDayDesc[0]?.repin_count);
+  const saveDaysDesc = byDayDesc.filter((d) => d.save_count !== null);
+  const repinDaysDesc = byDayDesc.filter((d) => d.repin_count !== null);
+
+  let resolvedDailySaveVelocity = null;
+  let resolvedDeltaSaves24h = null;
+  let resolvedDailyRepinVelocity = null;
+  let resolvedDeltaRepins24h = null;
+
+  if (!isTombstoned && !isDay1Baseline) {
+    if (saveDaysDesc.length >= 2) {
+      const cur = saveDaysDesc[0];
+      const prev = saveDaysDesc[1];
+      const elapsed = Math.max(1, diffUtcDaysStr(cur.snapshot_date, prev.snapshot_date));
+      const isCeil = cur.save_count >= PINTEREST_CEILING_VALUE
+        || prev.save_count >= PINTEREST_CEILING_VALUE
+        || (creativeSaves !== null && creativeSaves >= PINTEREST_CEILING_VALUE);
+      const isJump = isMultiStageHydrationJump(prev, cur, {
+        prevIsHydrated: prev.is_hydrated,
+        elapsedDays: elapsed,
+        pinCreatedAt,
+        currentDate: cur.snapshot_date
+      });
+      if (isCeil || isJump || isTrajectoryStale24h) {
+        resolvedDailySaveVelocity = 0;
+        resolvedDeltaSaves24h = 0;
+      } else {
+        const perDay = Math.max(0, cur.save_count - prev.save_count) / elapsed;
+        resolvedDailySaveVelocity = Math.min(DAILY_VELOCITY_CAP, Math.round(perDay * 100) / 100);
+        resolvedDeltaSaves24h = Math.min(DAILY_VELOCITY_CAP, Math.round(perDay));
+      }
+    }
+
+    if (repinDaysDesc.length >= 2) {
+      const cur = repinDaysDesc[0];
+      const prev = repinDaysDesc[1];
+      const elapsed = Math.max(1, diffUtcDaysStr(cur.snapshot_date, prev.snapshot_date));
+      const isCeil = cur.repin_count >= PINTEREST_CEILING_VALUE
+        || prev.repin_count >= PINTEREST_CEILING_VALUE
+        || (creativeRepins !== null && creativeRepins >= PINTEREST_CEILING_VALUE);
+      const repinJump = (prev.save_count === null || cur.save_count === null)
+        ? isRepinHydrationJump(prev.repin_count, cur.repin_count, { prevIsHydrated: prev.is_hydrated })
+        : isRepinHydrationJump(prev, cur, {
+            prevIsHydrated: prev.is_hydrated,
+            elapsedDays: elapsed,
+            pinCreatedAt,
+            currentDate: cur.snapshot_date
+          });
+      if (isCeil || repinJump) {
+        resolvedDailyRepinVelocity = 0;
+        resolvedDeltaRepins24h = 0;
+      } else {
+        const perDay = Math.max(0, cur.repin_count - prev.repin_count) / elapsed;
+        resolvedDailyRepinVelocity = Math.min(DAILY_VELOCITY_CAP, Math.round(perDay * 100) / 100);
+        resolvedDeltaRepins24h = Math.min(DAILY_VELOCITY_CAP, Math.round(perDay));
+      }
+    }
+  }
+
+  const computeWindowGain = (windowDays) => {
+    if (isTombstoned || isDay1Baseline || saveDaysDesc.length < 2) return null;
     if (wsElapsedDays !== null && wsElapsedDays < windowDays) return null;
-    const n = Number(rawVal);
-    return Number.isFinite(n) ? n : null;
+    const latest = saveDaysDesc[0];
+    let baseIdx = -1;
+    for (let i = 1; i < saveDaysDesc.length; i++) {
+      if (diffUtcDaysStr(latest.snapshot_date, saveDaysDesc[i].snapshot_date) >= windowDays) {
+        baseIdx = i;
+        break;
+      }
+    }
+    if (baseIdx < 0) return null;
+    const base = saveDaysDesc[baseIdx];
+    if (
+      (creativeSaves !== null && creativeSaves >= PINTEREST_CEILING_VALUE) ||
+      latest.save_count >= PINTEREST_CEILING_VALUE ||
+      base.save_count >= PINTEREST_CEILING_VALUE
+    ) {
+      return 0;
+    }
+    for (let k = baseIdx; k > 0; k--) {
+      const stepPrev = saveDaysDesc[k];
+      const stepCurr = saveDaysDesc[k - 1];
+      if (stepPrev.save_count >= PINTEREST_CEILING_VALUE || stepCurr.save_count >= PINTEREST_CEILING_VALUE) {
+        return 0;
+      }
+      const stepElapsed = Math.max(1, diffUtcDaysStr(stepCurr.snapshot_date, stepPrev.snapshot_date));
+      if (isMultiStageHydrationJump(stepPrev, stepCurr, {
+        prevIsHydrated: stepPrev.is_hydrated,
+        elapsedDays: stepElapsed,
+        pinCreatedAt,
+        currentDate: stepCurr.snapshot_date
+      })) {
+        return 0;
+      }
+    }
+    return Math.max(0, latest.save_count - base.save_count);
   };
-  const resolvedDailySaveVelocity = isDay1Baseline || rawTrajVel24h === null
-    ? null
-    : (isTrajectoryStale24h ? 0 : (trajVel24h > 0 ? trajVel24h : 0));
-  const rawRepinVel = dailyRows[0]?.daily_repin_velocity ?? masterRecord?.daily_repin_velocity ?? hubSerpRows[0]?.daily_repin_velocity ?? null;
-  const resolvedDailyRepinVelocity = isDay1Baseline || rawRepinVel === null ? null : Number(rawRepinVel || 0);
 
   return {
     pickNullableNum,
     isDay1Baseline,
     isTrajectoryStale24h,
-    gateGainWindow,
+    computeWindowGain,
     resolvedDailySaveVelocity,
-    resolvedDailyRepinVelocity
+    resolvedDailyRepinVelocity,
+    resolvedDeltaSaves24h,
+    resolvedDeltaRepins24h
   };
 }
 
@@ -245,8 +379,19 @@ export function postProcessSanitizedDossier(sanitized, range) {
     if ('_trajectoryStale24h' in sanitized.creative) {
       delete sanitized.creative._trajectoryStale24h;
     }
+    const isDeleted = Boolean(sanitized.creative.is_deleted === true || isPinTombstoned(sanitized.creative));
     const headRow = Array.isArray(sanitized?.trajectory?.daily_rows) ? sanitized.trajectory.daily_rows[0] : null;
-    if (!sanitized.trajectory?.is_day1_baseline && headRow) {
+    if (isDeleted) {
+      sanitized.creative.is_deleted = true;
+      sanitized.creative.daily_save_velocity = null;
+      sanitized.creative.daily_repin_velocity = null;
+      sanitized.creative.delta_saves_24h = null;
+      sanitized.creative.delta_repins_24h = null;
+      sanitized.creative.gains_5d = null;
+      sanitized.creative.gains_7d = null;
+      sanitized.creative.gains_10d = null;
+      sanitized.creative.gains_15d = null;
+    } else if (!sanitized.trajectory?.is_day1_baseline && headRow) {
       if (headRow.is_hydration_jump) {
         sanitized.creative.daily_save_velocity = 0;
         sanitized.creative.daily_repin_velocity = 0;

@@ -1,8 +1,8 @@
 /**
  * src/modules/creators/competitors-crud.mjs
  *
- * Layer 1 Facade for Competitors Overview, Listing, Profile Sync, Purge & Seeds.
- * Clean-slate: zero legacy creator exemption flags or transitional table queries.
+ * Layer 1 Facade for Competitors Overview, Listing, Profile Sync, Purge & Seeds (`< 360 LOC`).
+ * Enforces `>= 10,000,001` (`10M+`) ceiling suppression on reach/views deltas (`S8-8`).
  */
 
 import { escapeSqlWildcards } from '../../utils.mjs';
@@ -31,6 +31,52 @@ export {
   syncCompetitorProfile
 } from './competitors-profile-sync.mjs';
 
+const PINTEREST_CEILING_VALUE = 10000001;
+
+function makeRawFrag(sql, text) {
+  if (sql && typeof sql.unsafe === 'function') return sql.unsafe(text);
+  return { __sqlFrag: true, strings: [text], raw: [text], args: [], toString: () => text };
+}
+
+function buildAliveCreatorPredSql(sql, alias = 'cp') {
+  const p = alias ? `${alias}.` : '';
+  return makeRawFrag(sql, `(
+    ${p}last_synced_at IS NULL
+    OR (
+      (COALESCE(${p}monthly_reach, 0) > 0 OR COALESCE(${p}profile_views, 0) > 0)
+      AND NOT (COALESCE(${p}monthly_reach, 0) = 1 AND COALESCE(${p}profile_views, 0) = 1)
+    )
+  )`);
+}
+
+function buildCeilingSafeOrderBySql(sql, alias = 'cp') {
+  const p = alias ? `${alias}.` : '';
+  return makeRawFrag(sql, `ORDER BY
+    CASE
+      WHEN ${p}monthly_reach = 10000001
+        OR ${p}monthly_reach >= 10000001
+        OR (COALESCE(${p}monthly_reach, 0) - COALESCE(${p}delta_reach_24h, 0)) >= 10000001
+      THEN 0
+      ELSE COALESCE(${p}delta_reach_24h, 0)
+    END DESC NULLS LAST,
+    CASE
+      WHEN ${p}profile_views = 10000001
+        OR ${p}profile_views >= 10000001
+        OR (COALESCE(${p}profile_views, 0) - COALESCE(${p}delta_views_24h, 0)) >= 10000001
+      THEN 0
+      ELSE COALESCE(${p}delta_views_24h, 0)
+    END DESC NULLS LAST,
+    ${p}monthly_reach DESC NULLS LAST`);
+}
+
+function suppressCreatorCeilingDelta(metricValue, deltaValue) {
+  const safe = sanitizeStoredCeilingDelta(metricValue, deltaValue);
+  const metric = Number(metricValue || 0);
+  if (!Number.isFinite(metric) || !Number.isFinite(safe)) return 0;
+  if (metric >= PINTEREST_CEILING_VALUE || (metric - safe) >= PINTEREST_CEILING_VALUE) return 0;
+  return safe;
+}
+
 /**
  * Format large numbers with commas or abbreviation (e.g. 10.5M, 42.8K)
  */
@@ -54,29 +100,21 @@ export async function getCompetitorsOverview(sql, options = {}) {
   const wid = Number.isInteger(Number(rawWid)) && Number(rawWid) > 0 ? Number(rawWid) : null;
   const rawFid = (options && typeof options === 'object') ? (options.folderId ?? options.folder_id) : null;
   const fid = Number.isInteger(Number(rawFid)) && Number(rawFid) > 0 ? Number(rawFid) : null;
+  const aliveCpSql = buildAliveCreatorPredSql(sql, 'cp');
+  const aliveBareSql = buildAliveCreatorPredSql(sql, '');
   try {
     const totalsRes = wid !== null && fid !== null
       ? await sql`
           WITH scoped AS (
             SELECT
-              cp.monthly_reach,
-              cp.profile_views,
-              cp.total_pins,
+              cp.monthly_reach, cp.profile_views, cp.total_pins,
               COALESCE(
                 (SELECT NOT ww.is_paused FROM workspace_watchlist ww WHERE ww.workspace_id = ${wid} AND ww.entity_type = 'creator' AND LOWER(ww.entity_key) = LOWER(cp.username) LIMIT 1),
-                fci.is_active,
-                TRUE
+                fci.is_active, TRUE
               ) AS is_active
             FROM folder_competitor_items fci
             JOIN competitor_profiles cp ON cp.id = fci.competitor_id
-            WHERE fci.folder_id = ${fid} AND fci.workspace_id = ${wid}
-              AND (
-                cp.last_synced_at IS NULL
-                OR (
-                  (COALESCE(cp.monthly_reach, 0) > 0 OR COALESCE(cp.profile_views, 0) > 0)
-                  AND NOT (COALESCE(cp.monthly_reach, 0) = 1 AND COALESCE(cp.profile_views, 0) = 1)
-                )
-              )
+            WHERE fci.folder_id = ${fid} AND fci.workspace_id = ${wid} AND ${aliveCpSql}
           )
           SELECT
             COUNT(*)::int AS total_profiles,
@@ -92,23 +130,14 @@ export async function getCompetitorsOverview(sql, options = {}) {
         ? await sql`
             WITH scoped AS (
               SELECT
-                cp.monthly_reach,
-                cp.profile_views,
-                cp.total_pins,
+                cp.monthly_reach, cp.profile_views, cp.total_pins,
                 COALESCE(
                   (SELECT NOT ww.is_paused FROM workspace_watchlist ww WHERE ww.workspace_id = ${wid} AND ww.entity_type = 'creator' AND LOWER(ww.entity_key) = LOWER(cp.username) LIMIT 1),
                   (SELECT BOOL_OR(fci.is_active) FROM folder_competitor_items fci WHERE fci.workspace_id = ${wid} AND fci.competitor_id = cp.id),
                   TRUE
                 ) AS is_active
               FROM competitor_profiles cp
-              WHERE ${workspaceOwnsCreatorSql(sql, wid, 'cp')}
-                AND (
-                  cp.last_synced_at IS NULL
-                  OR (
-                    (COALESCE(cp.monthly_reach, 0) > 0 OR COALESCE(cp.profile_views, 0) > 0)
-                    AND NOT (COALESCE(cp.monthly_reach, 0) = 1 AND COALESCE(cp.profile_views, 0) = 1)
-                  )
-                )
+              WHERE ${workspaceOwnsCreatorSql(sql, wid, 'cp')} AND ${aliveCpSql}
             )
             SELECT
               COUNT(*)::int AS total_profiles,
@@ -130,11 +159,7 @@ export async function getCompetitorsOverview(sql, options = {}) {
               COALESCE(SUM(monthly_reach), 0)::bigint AS combined_reach,
               COALESCE(SUM(total_pins), 0)::bigint AS total_pins_tracked
             FROM competitor_profiles
-            WHERE last_synced_at IS NULL
-               OR (
-                 (COALESCE(monthly_reach, 0) > 0 OR COALESCE(profile_views, 0) > 0)
-                 AND NOT (COALESCE(monthly_reach, 0) = 1 AND COALESCE(profile_views, 0) = 1)
-               );
+            WHERE ${aliveBareSql};
           `;
     const totals = totalsRes?.[0] || {};
 
@@ -143,29 +168,23 @@ export async function getCompetitorsOverview(sql, options = {}) {
           SELECT cp.username, cp.monthly_reach
           FROM folder_competitor_items fci
           JOIN competitor_profiles cp ON cp.id = fci.competitor_id
-          WHERE fci.folder_id = ${fid} AND fci.workspace_id = ${wid}
-            AND cp.monthly_reach > 0
-          ORDER BY cp.monthly_reach DESC NULLS LAST
-          LIMIT 1;
+          WHERE fci.folder_id = ${fid} AND fci.workspace_id = ${wid} AND cp.monthly_reach > 0
+          ORDER BY cp.monthly_reach DESC NULLS LAST LIMIT 1;
         `
       : wid !== null
         ? await sql`
             SELECT cp.username, cp.monthly_reach
             FROM competitor_profiles cp
-            WHERE cp.monthly_reach > 0
-              AND ${workspaceOwnsCreatorSql(sql, wid, 'cp')}
-            ORDER BY cp.monthly_reach DESC NULLS LAST
-            LIMIT 1;
+            WHERE cp.monthly_reach > 0 AND ${workspaceOwnsCreatorSql(sql, wid, 'cp')}
+            ORDER BY cp.monthly_reach DESC NULLS LAST LIMIT 1;
           `
         : await sql`
             SELECT username, monthly_reach
             FROM competitor_profiles
             WHERE monthly_reach > 0
-            ORDER BY monthly_reach DESC NULLS LAST
-            LIMIT 1;
+            ORDER BY monthly_reach DESC NULLS LAST LIMIT 1;
           `;
     const topProfile = topProfileRes?.[0] || null;
-
     const totalProfiles = Number(totals.total_profiles ?? totals.tracked_profiles ?? 0);
     return {
       tracked_profiles: totalProfiles,
@@ -203,24 +222,21 @@ export async function listCompetitors(sql, { search = '', limit = 1000, offset =
     const wid = Number.isInteger(Number(rawWid)) && Number(rawWid) > 0 ? Number(rawWid) : null;
     const rawFid = folderId ?? folder_id ?? null;
     const fid = Number.isInteger(Number(rawFid)) && Number(rawFid) > 0 ? Number(rawFid) : null;
+    const aliveCpSql = buildAliveCreatorPredSql(sql, 'cp');
+    const aliveBareSql = buildAliveCreatorPredSql(sql, '');
+    const orderByCpSql = buildCeilingSafeOrderBySql(sql, 'cp');
+    const orderByBareSql = buildCeilingSafeOrderBySql(sql, '');
 
     const query = wid !== null && fid !== null
       ? await sql`
           SELECT
             cp.id, cp.username, cp.display_name, cp.avatar_url, cp.website_url,
             (ww.id IS NOT NULL) AS is_watchlisted,
-            ww.id AS watchlist_id,
-            ww.sweep_mode AS watchlist_sweep_mode,
+            ww.id AS watchlist_id, ww.sweep_mode AS watchlist_sweep_mode,
             COALESCE(ww.is_paused, FALSE) AS watchlist_is_paused,
-            CASE
-              WHEN ww.id IS NOT NULL THEN 'watchlist'
-              ELSE COALESCE(NULLIF(BTRIM(fci.source), ''), 'manual')
-            END AS discovery_source,
+            CASE WHEN ww.id IS NOT NULL THEN 'watchlist' ELSE COALESCE(NULLIF(BTRIM(fci.source), ''), 'manual') END AS discovery_source,
             COALESCE(NOT ww.is_paused, fci.is_active, TRUE) AS is_active,
-            CASE
-              WHEN fci.tracking_mode = 'full_sweep' OR ww.sweep_mode = 'full_sweep' THEN 'full_sweep'
-              ELSE COALESCE(fci.tracking_mode, ww.sweep_mode, 'metrics_only')
-            END AS tracking_mode,
+            CASE WHEN fci.tracking_mode = 'full_sweep' OR ww.sweep_mode = 'full_sweep' THEN 'full_sweep' ELSE COALESCE(fci.tracking_mode, ww.sweep_mode, 'metrics_only') END AS tracking_mode,
             (fci.tracking_mode = 'full_sweep' OR ww.sweep_mode = 'full_sweep') AS has_full_sweep,
             COALESCE(NULLIF(BTRIM(fci.custom_label), ''), '') AS custom_label,
             cp.monthly_reach, cp.delta_reach_24h, cp.reach_delta_7d,
@@ -228,11 +244,7 @@ export async function listCompetitors(sql, { search = '', limit = 1000, offset =
             cp.total_pins, cp.delta_pins_24h, cp.pins_delta_7d,
             CASE
               WHEN ww.sweep_mode = 'full_sweep' OR fci.tracking_mode = 'full_sweep' THEN
-                COALESCE(
-                  NULLIF((SELECT COUNT(DISTINCT LOWER(TRIM(cb.name)))::int FROM competitor_boards cb WHERE cb.competitor_id = cp.id), 0),
-                  cp.total_boards,
-                  0
-                )
+                COALESCE(NULLIF((SELECT COUNT(DISTINCT LOWER(TRIM(cb.name)))::int FROM competitor_boards cb WHERE cb.competitor_id = cp.id), 0), cp.total_boards, 0)
               ELSE COALESCE(cp.total_boards, 0)
             END::int AS total_boards,
             cp.delta_boards_24h, cp.boards_delta_7d,
@@ -241,29 +253,9 @@ export async function listCompetitors(sql, { search = '', limit = 1000, offset =
           JOIN competitor_profiles cp ON cp.id = fci.competitor_id
           LEFT JOIN workspace_watchlist ww
             ON ww.workspace_id = ${wid} AND ww.entity_type = 'creator' AND LOWER(ww.entity_key) = LOWER(cp.username)
-          WHERE fci.folder_id = ${fid} AND fci.workspace_id = ${wid}
-            AND (
-              cp.last_synced_at IS NULL
-              OR (
-                (COALESCE(cp.monthly_reach, 0) > 0 OR COALESCE(cp.profile_views, 0) > 0)
-                AND NOT (COALESCE(cp.monthly_reach, 0) = 1 AND COALESCE(cp.profile_views, 0) = 1)
-              )
-            )
+          WHERE fci.folder_id = ${fid} AND fci.workspace_id = ${wid} AND ${aliveCpSql}
             AND (${searchPattern}::text IS NULL OR LOWER(cp.username) LIKE ${searchPattern} ESCAPE '\\' OR LOWER(COALESCE(cp.display_name, '')) LIKE ${searchPattern} ESCAPE '\\')
-          ORDER BY
-            CASE
-              WHEN cp.monthly_reach = 10000001
-                OR (COALESCE(cp.monthly_reach, 0) - COALESCE(cp.delta_reach_24h, 0)) = 10000001
-              THEN 0
-              ELSE COALESCE(cp.delta_reach_24h, 0)
-            END DESC NULLS LAST,
-            CASE
-              WHEN cp.profile_views = 10000001
-                OR (COALESCE(cp.profile_views, 0) - COALESCE(cp.delta_views_24h, 0)) = 10000001
-              THEN 0
-              ELSE COALESCE(cp.delta_views_24h, 0)
-            END DESC NULLS LAST,
-            cp.monthly_reach DESC NULLS LAST
+          ${orderByCpSql}
           LIMIT ${lim} OFFSET ${off};
         `
       : wid !== null
@@ -271,30 +263,19 @@ export async function listCompetitors(sql, { search = '', limit = 1000, offset =
             SELECT
               cp.id, cp.username, cp.display_name, cp.avatar_url, cp.website_url,
               (ww.id IS NOT NULL) AS is_watchlisted,
-              ww.id AS watchlist_id,
-              ww.sweep_mode AS watchlist_sweep_mode,
+              ww.id AS watchlist_id, ww.sweep_mode AS watchlist_sweep_mode,
               COALESCE(ww.is_paused, FALSE) AS watchlist_is_paused,
               COALESCE(NOT ww.is_paused, fci_agg.any_active, TRUE) AS is_active,
-              CASE
-                WHEN ww.sweep_mode = 'full_sweep' OR COALESCE(fci_agg.any_campaign_full_sweep, FALSE) THEN 'full_sweep'
-                ELSE COALESCE(ww.sweep_mode, fci_agg.latest_tracking_mode, 'metrics_only')
-              END AS tracking_mode,
+              CASE WHEN ww.sweep_mode = 'full_sweep' OR COALESCE(fci_agg.any_campaign_full_sweep, FALSE) THEN 'full_sweep' ELSE COALESCE(ww.sweep_mode, fci_agg.latest_tracking_mode, 'metrics_only') END AS tracking_mode,
               (ww.sweep_mode = 'full_sweep' OR COALESCE(fci_agg.any_campaign_full_sweep, FALSE)) AS has_full_sweep,
-              CASE
-                WHEN ww.id IS NOT NULL THEN 'watchlist'
-                ELSE COALESCE(fci_agg.preferred_source, 'manual')
-              END AS discovery_source,
+              CASE WHEN ww.id IS NOT NULL THEN 'watchlist' ELSE COALESCE(fci_agg.preferred_source, 'manual') END AS discovery_source,
               COALESCE(fci_agg.latest_custom_label, '') AS custom_label,
               cp.monthly_reach, cp.delta_reach_24h, cp.reach_delta_7d,
               cp.profile_views, cp.delta_views_24h, cp.views_delta_7d,
               cp.total_pins, cp.delta_pins_24h, cp.pins_delta_7d,
               CASE
                 WHEN ww.sweep_mode = 'full_sweep' OR COALESCE(fci_agg.any_campaign_full_sweep, FALSE) THEN
-                  COALESCE(
-                    NULLIF((SELECT COUNT(DISTINCT LOWER(TRIM(cb.name)))::int FROM competitor_boards cb WHERE cb.competitor_id = cp.id), 0),
-                    cp.total_boards,
-                    0
-                  )
+                  COALESCE(NULLIF((SELECT COUNT(DISTINCT LOWER(TRIM(cb.name)))::int FROM competitor_boards cb WHERE cb.competitor_id = cp.id), 0), cp.total_boards, 0)
                 ELSE COALESCE(cp.total_boards, 0)
               END::int AS total_boards,
               cp.delta_boards_24h, cp.boards_delta_7d,
@@ -315,41 +296,16 @@ export async function listCompetitors(sql, { search = '', limit = 1000, offset =
               GROUP BY fci.competitor_id
             ) fci_agg ON fci_agg.competitor_id = cp.id
             WHERE (${searchPattern}::text IS NULL OR LOWER(cp.username) LIKE ${searchPattern} ESCAPE '\\' OR LOWER(COALESCE(cp.display_name, '')) LIKE ${searchPattern} ESCAPE '\\')
-              AND ${workspaceOwnsCreatorSql(sql, wid, 'cp')}
-              AND (
-                cp.last_synced_at IS NULL
-                OR (
-                  (COALESCE(cp.monthly_reach, 0) > 0 OR COALESCE(cp.profile_views, 0) > 0)
-                  AND NOT (COALESCE(cp.monthly_reach, 0) = 1 AND COALESCE(cp.profile_views, 0) = 1)
-                )
-              )
-            ORDER BY
-              CASE
-                WHEN cp.monthly_reach = 10000001
-                  OR (COALESCE(cp.monthly_reach, 0) - COALESCE(cp.delta_reach_24h, 0)) = 10000001
-                THEN 0
-                ELSE COALESCE(cp.delta_reach_24h, 0)
-              END DESC NULLS LAST,
-              CASE
-                WHEN cp.profile_views = 10000001
-                  OR (COALESCE(cp.profile_views, 0) - COALESCE(cp.delta_views_24h, 0)) = 10000001
-                THEN 0
-                ELSE COALESCE(cp.delta_views_24h, 0)
-              END DESC NULLS LAST,
-              cp.monthly_reach DESC NULLS LAST
+              AND ${workspaceOwnsCreatorSql(sql, wid, 'cp')} AND ${aliveCpSql}
+            ${orderByCpSql}
             LIMIT ${lim} OFFSET ${off};
           `
         : await sql`
             SELECT
               id, username, display_name, avatar_url, website_url,
-              FALSE AS is_watchlisted,
-              NULL::int AS watchlist_id,
-              NULL::text AS watchlist_sweep_mode,
-              FALSE AS watchlist_is_paused,
-              'manual'::text AS discovery_source,
-              TRUE AS is_active,
-              'metrics_only'::text AS tracking_mode,
-              ''::text AS custom_label,
+              FALSE AS is_watchlisted, NULL::int AS watchlist_id, NULL::text AS watchlist_sweep_mode,
+              FALSE AS watchlist_is_paused, 'manual'::text AS discovery_source,
+              TRUE AS is_active, 'metrics_only'::text AS tracking_mode, ''::text AS custom_label,
               monthly_reach, delta_reach_24h, reach_delta_7d,
               profile_views, delta_views_24h, views_delta_7d,
               total_pins, delta_pins_24h, pins_delta_7d,
@@ -357,27 +313,8 @@ export async function listCompetitors(sql, { search = '', limit = 1000, offset =
               follower_count, activity_status, last_synced_at, updated_at, created_at
             FROM competitor_profiles
             WHERE (${searchPattern}::text IS NULL OR LOWER(username) LIKE ${searchPattern} ESCAPE '\\' OR LOWER(COALESCE(display_name, '')) LIKE ${searchPattern} ESCAPE '\\')
-              AND (
-                last_synced_at IS NULL
-                OR (
-                  (COALESCE(monthly_reach, 0) > 0 OR COALESCE(profile_views, 0) > 0)
-                  AND NOT (COALESCE(monthly_reach, 0) = 1 AND COALESCE(profile_views, 0) = 1)
-                )
-              )
-            ORDER BY
-              CASE
-                WHEN monthly_reach = 10000001
-                  OR (COALESCE(monthly_reach, 0) - COALESCE(delta_reach_24h, 0)) = 10000001
-                THEN 0
-                ELSE COALESCE(delta_reach_24h, 0)
-              END DESC NULLS LAST,
-              CASE
-                WHEN profile_views = 10000001
-                  OR (COALESCE(profile_views, 0) - COALESCE(delta_views_24h, 0)) = 10000001
-                THEN 0
-                ELSE COALESCE(delta_views_24h, 0)
-              END DESC NULLS LAST,
-              monthly_reach DESC NULLS LAST
+              AND ${aliveBareSql}
+            ${orderByBareSql}
             LIMIT ${lim} OFFSET ${off};
           `;
 
@@ -411,11 +348,11 @@ export async function listCompetitors(sql, { search = '', limit = 1000, offset =
         watchlist_is_paused: Boolean(p.watchlist_is_paused),
         discovery_source: p.discovery_source || (isWatchlisted ? 'watchlist' : 'manual'),
         monthly_reach: mReach,
-        delta_reach_24h: sanitizeStoredCeilingDelta(mReach, p.delta_reach_24h),
-        reach_delta_7d: sanitizeStoredCeilingDelta(mReach, p.reach_delta_7d),
+        delta_reach_24h: suppressCreatorCeilingDelta(mReach, p.delta_reach_24h),
+        reach_delta_7d: suppressCreatorCeilingDelta(mReach, p.reach_delta_7d),
         profile_views: pViews,
-        delta_views_24h: sanitizeStoredCeilingDelta(pViews, p.delta_views_24h),
-        views_delta_7d: sanitizeStoredCeilingDelta(pViews, p.views_delta_7d),
+        delta_views_24h: suppressCreatorCeilingDelta(pViews, p.delta_views_24h),
+        views_delta_7d: suppressCreatorCeilingDelta(pViews, p.views_delta_7d),
         total_pins: Number(p.total_pins || 0),
         delta_pins_24h: Number(p.delta_pins_24h || 0),
         pins_delta_7d: Number(p.pins_delta_7d || 0),

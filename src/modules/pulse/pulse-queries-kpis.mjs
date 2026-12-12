@@ -17,9 +17,11 @@ import {
   activeCampaignFolderFilterSql,
   assertSafeTableAlias
 } from '../../lib/sql-guards.mjs';
+import { liveMasterPinPredicateSql } from '../../lib/live-pin-sql.mjs';
 import {
   buildWorkspacePinAdmissionAnchorsCteSql,
-  buildWorkspaceDailyVelocityLateralSql
+  buildWorkspaceDailyVelocityLateralSql,
+  buildSaveHydrationJumpPredSql
 } from '../workspaces/workspace-velocity-sql.mjs';
 import { sqlFrag, execComposedSql } from '../domains/rollup-workspace-scope.mjs';
 import { PINTEREST_INTERNAL_DOMAIN_SQL_REGEX } from '../domains/domain-constants.mjs';
@@ -79,42 +81,90 @@ export function buildPulseWorkspaceVelocitySql(
   const anchorRef = sql && typeof sql.unsafe === 'function' ? sql.unsafe(safeAnchor) : safeAnchor;
   const anchorJoinSql = sqlFrag`LEFT JOIN ${anchorRef} ON ${anchorRef}.pin_id = ump.pin_id`;
 
+  const makeUnsafe = (txt) => (sql && typeof sql.unsafe === 'function' ? sql.unsafe(txt) : { __sqlFrag: true, strings: [txt], raw: [txt], args: [], toString: () => txt });
+  const endJumpFrag = makeUnsafe(buildSaveHydrationJumpPredSql({
+    curSaves: 's3.cur_saves',
+    prevSaves: 's3.prev_saves',
+    curRepins: 's3.cur_repins',
+    prevRepins: 's3.prev_repins',
+    prevIsHydrated: 's3.prev_is_hydrated',
+    curDate: 's3.cur_date',
+    prevDate: 's3.prev_date',
+    createdAt: 'ump.created_at_pinterest'
+  }));
+  const stepJumpFrag = makeUnsafe(buildSaveHydrationJumpPredSql({
+    curSaves: 'w3.save_count',
+    prevSaves: 'w3.lag_saves',
+    curRepins: 'w3.repin_count',
+    prevRepins: 'w3.lag_repins',
+    prevIsHydrated: 'w3.lag_hyd',
+    curDate: 'w3.recorded_date',
+    prevDate: 'w3.lag_date',
+    createdAt: 'ump.created_at_pinterest'
+  }));
+
   const gain3dLateralSql = win === '3d'
     ? sqlFrag`
         LEFT JOIN LATERAL (
           SELECT
             CASE
-              WHEN COUNT(*) < 2
-                OR MAX(t3.recorded_date) <= MIN(t3.recorded_date)
+              WHEN COALESCE(s3.row_cnt, 0) < 2
+                OR s3.cur_date IS NULL
+                OR s3.prev_date IS NULL
+                OR s3.cur_date <= s3.prev_date
                 THEN NULL::bigint
-              WHEN (ARRAY_AGG(t3.save_count ORDER BY t3.recorded_date DESC))[1] >= 10000001
-                OR (ARRAY_AGG(t3.save_count ORDER BY t3.recorded_date ASC))[1] >= 10000001
-                OR BOOL_OR(t3.save_count >= 10000001)
+              WHEN COALESCE(ump.save_count, 0) >= 10000001
+                OR s3.cur_saves >= 10000001
+                OR s3.prev_saves >= 10000001
+                OR COALESCE(s3.has_ceil, FALSE)
                 THEN 0::bigint
-              WHEN ((ARRAY_AGG(t3.save_count ORDER BY t3.recorded_date ASC))[1] = 0
-                    AND (ARRAY_AGG(t3.save_count ORDER BY t3.recorded_date DESC))[1] >= 100)
-                OR ((ARRAY_AGG(t3.save_count ORDER BY t3.recorded_date ASC))[1] = 0
-                    AND COALESCE((ARRAY_AGG(t3.is_hydrated ORDER BY t3.recorded_date ASC))[1], FALSE) = FALSE)
+              WHEN COALESCE(s3.has_step_jump, FALSE) OR ${endJumpFrag}
                 THEN 0::bigint
               ELSE LEAST(
                 75000::bigint,
-                GREATEST(
-                  0::bigint,
-                  ((ARRAY_AGG(t3.save_count ORDER BY t3.recorded_date DESC))[1]
-                    - (ARRAY_AGG(t3.save_count ORDER BY t3.recorded_date ASC))[1])::bigint
-                )
+                GREATEST(0::bigint, (s3.cur_saves - s3.prev_saves)::bigint)
               )
             END AS gains_3d
           FROM (
-            SELECT pdm3.recorded_date, pdm3.save_count, pdm3.is_hydrated
-            FROM pins_daily_metrics pdm3
-            WHERE NOT ws_vel.is_day1_blocked
-              AND pdm3.pin_id = ump.pin_id
-              AND pdm3.recorded_date >= GREATEST(${anchorRef}.anchor_date, (NOW() AT TIME ZONE 'UTC')::date - 3)
-              AND pdm3.save_count IS NOT NULL
-            ORDER BY pdm3.recorded_date DESC
-            LIMIT 4
-          ) t3
+            SELECT
+              COUNT(*)::int AS row_cnt,
+              MAX(t3.recorded_date) AS cur_date,
+              MIN(t3.recorded_date) AS prev_date,
+              (ARRAY_AGG(t3.save_count ORDER BY t3.recorded_date DESC))[1] AS cur_saves,
+              (ARRAY_AGG(t3.save_count ORDER BY t3.recorded_date ASC))[1] AS prev_saves,
+              (ARRAY_AGG(t3.repin_count ORDER BY t3.recorded_date DESC))[1] AS cur_repins,
+              (ARRAY_AGG(t3.repin_count ORDER BY t3.recorded_date ASC))[1] AS prev_repins,
+              (ARRAY_AGG(t3.is_hydrated ORDER BY t3.recorded_date ASC))[1] AS prev_is_hydrated,
+              COALESCE(BOOL_OR(t3.save_count >= 10000001), FALSE) AS has_ceil,
+              COALESCE(BOOL_OR(t3.step_jump), FALSE) AS has_step_jump
+            FROM (
+              SELECT
+                w3.*,
+                CASE WHEN w3.lag_date IS NOT NULL AND (${stepJumpFrag}) THEN TRUE ELSE FALSE END AS step_jump
+              FROM (
+                SELECT
+                  r3.recorded_date,
+                  r3.save_count,
+                  r3.repin_count,
+                  r3.is_hydrated,
+                  LAG(r3.recorded_date) OVER (ORDER BY r3.recorded_date ASC) AS lag_date,
+                  LAG(r3.save_count) OVER (ORDER BY r3.recorded_date ASC) AS lag_saves,
+                  LAG(r3.repin_count) OVER (ORDER BY r3.recorded_date ASC) AS lag_repins,
+                  LAG(r3.is_hydrated) OVER (ORDER BY r3.recorded_date ASC) AS lag_hyd
+                FROM (
+                  SELECT pdm3.recorded_date, pdm3.save_count, pdm3.repin_count, pdm3.is_hydrated
+                  FROM pins_daily_metrics pdm3
+                  WHERE NOT ws_vel.is_day1_blocked
+                    AND NOT ws_vel.is_tombstoned
+                    AND pdm3.pin_id = ump.pin_id
+                    AND pdm3.recorded_date >= GREATEST(${anchorRef}.anchor_date, (NOW() AT TIME ZONE 'UTC')::date - 3)
+                    AND pdm3.save_count IS NOT NULL
+                  ORDER BY pdm3.recorded_date DESC
+                  LIMIT 4
+                ) r3
+              ) w3
+            ) t3
+          ) s3
         ) ws_3d ON TRUE
       `
     : sqlFrag``;
@@ -126,13 +176,13 @@ export function buildPulseWorkspaceVelocitySql(
   `;
 
   const gains3dExpr = win === '3d'
-    ? sqlFrag`CASE WHEN ws_vel.is_day1_blocked THEN NULL::bigint ELSE ws_3d.gains_3d END`
+    ? sqlFrag`CASE WHEN ws_vel.is_day1_blocked OR ws_vel.is_tombstoned THEN NULL::bigint ELSE ws_3d.gains_3d END`
     : sqlFrag`NULL::bigint`;
 
   const winGainExpr = win === '3d'
     ? sqlFrag`CASE
-        WHEN ws_vel.is_day1_blocked THEN NULL::double precision
-        ELSE COALESCE(ws_3d.gains_3d::double precision, ws_vel.delta_saves_24h::double precision, ws_vel.daily_save_velocity)
+        WHEN ws_vel.is_day1_blocked OR ws_vel.is_tombstoned THEN NULL::double precision
+        ELSE ws_3d.gains_3d::double precision
       END`
     : sqlFrag`ws_vel.daily_save_velocity`;
 
@@ -171,6 +221,7 @@ export async function queryKPIs(sql, folderIdNum = null, wid = 1, windowParam = 
   const activeFolderKf = activeCampaignFolderFilterSql(sql, 'kf');
   const activeFolderKfCtp = activeCampaignFolderFilterSql(sql, 'kf_ctp');
   const activeFolderKfWnp = activeCampaignFolderFilterSql(sql, 'kf_wnp');
+  const liveUmpSql = liveMasterPinPredicateSql(sql, 'ump');
   const vel = buildPulseWorkspaceVelocitySql(sql, {
     wid: safeWid,
     pinIdsCteName: 'scoped_pins',
@@ -248,11 +299,13 @@ export async function queryKPIs(sql, folderIdNum = null, wid = 1, windowParam = 
             OR sp.ws_anchor_ts >= NOW() - (${windowDays}::int * INTERVAL '1 day')
           )
         ) AS in_window,
+        ${vel.velocityExpr} AS daily_save_velocity,
         ${vel.winGainExpr} AS ws_win_gain
       FROM scoped_pins sp
       JOIN universal_master_pins ump ON ump.pin_id = sp.pin_id
       ${vel.joinSql}
       WHERE COALESCE(ump.is_repin, FALSE) = FALSE
+        AND ${liveUmpSql}
     ),
     domain_pin_universe AS (
       SELECT pin_id FROM base_serp_and_tracked
@@ -292,6 +345,7 @@ export async function queryKPIs(sql, folderIdNum = null, wid = 1, windowParam = 
       JOIN universal_master_pins ump ON ump.pin_id = dpu.pin_id
       WHERE NOT (SELECT ready FROM rollup_ready)
         AND COALESCE(ump.is_repin, FALSE) = FALSE
+        AND ${liveUmpSql}
     )
     SELECT
       COUNT(DISTINCT ws.pin_id)::bigint AS total_active_serp_pins,
