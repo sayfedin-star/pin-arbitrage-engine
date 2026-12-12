@@ -94,21 +94,48 @@ export async function runPinHydrationBatch(
         const existingCand = candidateMap.get(cand.pin_id) || cand;
         const deletedAt = new Date(nowMs).toISOString();
         const delPatch = { is_deleted: true, deleted_status: 'archived_404', deleted_at: deletedAt };
+        const existingDeletedAt = typeof existingCand?.metadata?.deleted_at === 'string' && existingCand.metadata.deleted_at.trim()
+          ? existingCand.metadata.deleted_at.trim()
+          : '';
+        const mergedDelPatch = existingDeletedAt ? { ...delPatch, deleted_at: existingDeletedAt } : delPatch;
         candidateMap.set(cand.pin_id, {
           ...existingCand,
-          ...delPatch,
+          ...mergedDelPatch,
+          daily_save_velocity: null,
+          daily_repin_velocity: null,
+          delta_saves_24h: null,
+          delta_repins_24h: null,
+          gains_5d: null,
+          gains_7d: null,
+          gains_10d: null,
+          gains_15d: null,
           was_live_scraped: false,
           qualified: false,
           metadata: {
             ...(existingCand?.metadata && typeof existingCand.metadata === 'object' ? existingCand.metadata : {}),
-            ...delPatch
+            ...mergedDelPatch
           }
         });
         if (ctx.sql && typeof ctx.sql === 'function') {
           await ctx.sql`
             UPDATE universal_master_pins
-            SET metadata = COALESCE(metadata, '{}'::jsonb) || ${jsonbParam(ctx.sql, delPatch)},
-                updated_at = NOW()
+            SET
+              daily_save_velocity = NULL,
+              daily_repin_velocity = NULL,
+              delta_saves_24h = NULL,
+              delta_repins_24h = NULL,
+              gains_5d = NULL,
+              gains_7d = NULL,
+              gains_10d = NULL,
+              gains_15d = NULL,
+              metadata = (CASE WHEN jsonb_typeof(metadata) = 'object' THEN metadata ELSE '{}'::jsonb END)
+                || ${jsonbParam(ctx.sql, delPatch)}
+                || CASE
+                     WHEN jsonb_typeof(metadata) = 'object' AND NULLIF(BTRIM(metadata->>'deleted_at'), '') IS NOT NULL
+                       THEN jsonb_build_object('deleted_at', metadata->>'deleted_at')
+                     ELSE '{}'::jsonb
+                   END,
+              updated_at = NOW()
             WHERE pin_id = ${cand.pin_id};
           `.catch(() => {});
         }

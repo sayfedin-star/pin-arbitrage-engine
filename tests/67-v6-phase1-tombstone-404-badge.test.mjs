@@ -30,6 +30,7 @@ import { runMultiAccountBatchWorker } from '../scripts/lib/creator-velocity-work
 import { listWatchlist } from '../src/modules/workspaces/watchlist-queries.mjs';
 import { assertPinSoleOwnerForDestructiveOp } from '../src/modules/workspaces/pin-admission-sql.mjs';
 import { recheckPinAnnotationsZeroCookie } from '../src/modules/pins/annotations-recheck.mjs';
+import { runPinHydrationBatch } from '../src/modules/newborn/harvester-hydration.mjs';
 import { evaluatePinGraphCandidateRules } from '../src/modules/related-pins/rule-evaluator.mjs';
 import { formatPin } from '../src/core/pinterest/pin-formatter.mjs';
 import { synthesizeCanonicalMasterRecord } from '../src/modules/pins/dossier-normalizers.mjs';
@@ -187,6 +188,33 @@ describe('Phase 1 Track 4: Tombstone Preservation, 404 Badge, Queue Quarantine &
     });
     assert.deepEqual([r503.ok, r503.status, r503.is_deleted ?? false], [false, 503, false]);
     assert.equal(recheck503Sql.calls.length, 0, 'Transient 503 must perform 0 tombstone writes');
+
+    // Newborn harvester-hydration 404 tombstone must clear all 8 velocities/gains and preserve prior deleted_at
+    const harvSql = createMockSql(() => []);
+    const harvCandMap = new Map([['710000000023', { pin_id: '710000000023', daily_save_velocity: 12.5, metadata: { deleted_at: '2026-10-01T00:00:00Z' } }]]);
+    await runPinHydrationBatch(
+      [{ pin_id: '710000000023' }],
+      {
+        sql: harvSql,
+        router: { discoveryBreaker: { state: 'CLOSED', getRemainingCooldownMs: () => 0 }, requestJson: async () => ({ ok: false, status: 404, data: null }) },
+        rootPinCache: new Map(),
+        nowMs: Date.parse('2026-11-10T00:00:00Z'),
+        resolveRootPin: false,
+        signal: null,
+        candidateMap: harvCandMap,
+        attemptedHydrationPinIds: new Set(),
+        funnel: { matched_repins: 0, hydrated_pins: 0 },
+        ingestCandidate: () => {},
+        reportProgress: async () => {},
+        state: { cancelledTriggered: false, hydrationRateLimitedGlobal: false, salvageTriggered: false, stopReason: null }
+      }
+    );
+    const harvUpdateSql = harvSql.calls.find((c) => /UPDATE\s+universal_master_pins/i.test(c.sql))?.sql || '';
+    for (const col of ['daily_save_velocity', 'daily_repin_velocity', 'delta_saves_24h', 'delta_repins_24h', 'gains_5d', 'gains_7d', 'gains_10d', 'gains_15d']) {
+      assert.match(harvUpdateSql, new RegExp(`${col}\\s*=\\s*NULL`, 'i'), `harvester-hydration 404 must clear ${col} = NULL`);
+    }
+    assert.match(harvUpdateSql, /NULLIF\(BTRIM\(metadata->>'deleted_at'\),\s*''\)\s+IS\s+NOT\s+NULL/i, 'harvester-hydration 404 must preserve existing deleted_at');
+    assert.deepEqual([harvCandMap.get('710000000023')?.daily_save_velocity, harvCandMap.get('710000000023')?.metadata?.deleted_at], [null, '2026-10-01T00:00:00Z']);
   });
 
   it('5. S5-1..S5-4: propagates fatal PG errors (42703/42P01) instead of swallowing in enrichment, watchlist, pin sync & creator slices', async () => {
