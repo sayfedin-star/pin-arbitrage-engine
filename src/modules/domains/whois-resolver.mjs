@@ -191,6 +191,37 @@ export async function fetchAndCacheDomainAge(sql, rawDomain, { forceRefresh = fa
         END,
         whois_checked_at = NOW(),
         updated_at = NOW()
+      WHERE ${Boolean(forceRefresh)} = TRUE
+        OR domain_facts.whois_checked_at IS NULL
+        OR domain_facts.whois_checked_at <= NOW() - INTERVAL '2 minutes'
+        OR COALESCE(
+          CASE WHEN EXCLUDED.lookup_status = 'resolved' THEN EXCLUDED.domain_created_at ELSE NULL END,
+          domain_facts.domain_created_at
+        ) IS DISTINCT FROM domain_facts.domain_created_at
+        OR COALESCE(EXCLUDED.updated_at_whois, domain_facts.updated_at_whois) IS DISTINCT FROM domain_facts.updated_at_whois
+        OR COALESCE(EXCLUDED.domain_expires_at, domain_facts.domain_expires_at) IS DISTINCT FROM domain_facts.domain_expires_at
+        OR COALESCE(
+          CASE WHEN EXCLUDED.lookup_status = 'resolved' THEN EXCLUDED.age_days ELSE NULL END,
+          domain_facts.age_days
+        ) IS DISTINCT FROM domain_facts.age_days
+        OR COALESCE(
+          CASE WHEN EXCLUDED.lookup_status = 'resolved' THEN EXCLUDED.age_years ELSE NULL END,
+          domain_facts.age_years
+        ) IS DISTINCT FROM domain_facts.age_years
+        OR COALESCE(
+          CASE WHEN EXCLUDED.lookup_status = 'resolved' THEN EXCLUDED.lookup_source ELSE NULL END,
+          domain_facts.lookup_source
+        ) IS DISTINCT FROM domain_facts.lookup_source
+        OR (CASE
+          WHEN EXCLUDED.lookup_status = 'resolved' THEN 'resolved'
+          WHEN domain_facts.lookup_status = 'resolved' OR domain_facts.age_status = 'resolved' THEN 'resolved'
+          ELSE EXCLUDED.lookup_status
+        END) IS DISTINCT FROM domain_facts.lookup_status
+        OR (CASE
+          WHEN EXCLUDED.age_status = 'resolved' THEN 'resolved'
+          WHEN domain_facts.age_status = 'resolved' OR domain_facts.lookup_status = 'resolved' THEN 'resolved'
+          ELSE EXCLUDED.age_status
+        END) IS DISTINCT FROM domain_facts.age_status
       RETURNING
         domain,
         domain_created_at,

@@ -8,6 +8,7 @@
  *    `keyword-intelligence-velocity.yml` scanning workspaces with `watchlist_pins_auto_related_enabled = TRUE`)
  */
 
+import { jsonbParam } from '../db/client.mjs';
 import { redactSecrets, jsonResponse, isValidPinId, checkPinterestCircuitBreaker, invalidateWorkspaceEdgeCache } from '../http/security-and-response.mjs';
 import { invalidateWorkspaceCaches } from '../lib/cache-registry.mjs';
 import { isTrueIdeaPin, hasValidVideoSignal } from '../domain/pin-format.mjs';
@@ -59,6 +60,59 @@ function parseExplicitPinIds(body) {
     out.push(clean);
   }
   return { explicit: true, invalid: false, pinIds: Array.from(new Set(out)).sort((a, b) => a.localeCompare(b)).slice(0, 50) };
+}
+
+async function fetchWatchlistRelatedDirect(directPins, { cookie = '', engineMode = 'seo_pure' } = {}) {
+  const allEdges = [];
+  const succeededSeeds = [];
+  const results = [];
+  let totalDiscovered = 0;
+
+  for (const seedPinId of directPins) {
+    const preview = await fetchLiveRelatedPinsPreview(seedPinId, { cookie, engineMode });
+    const edges = (preview?.items || []).map((item) => buildDirectCandidateEdge(seedPinId, item)).filter(Boolean);
+    const cleanPreview = Boolean(
+      preview &&
+      !preview.error &&
+      !preview.rateLimited &&
+      preview.sourceMode !== 'related_pin_feed_auth_required'
+    );
+    if (edges.length > 0) {
+      allEdges.push(...edges);
+    }
+    if (edges.length > 0 || cleanPreview) {
+      succeededSeeds.push({ pin_id: seedPinId, label: `Watchlist Pin ${seedPinId}` });
+    }
+    totalDiscovered += edges.length;
+    results.push({
+      seed_pin_id: seedPinId,
+      discovered: edges.length,
+      staged: 0,
+      source_mode: preview?.sourceMode || engineMode
+    });
+  }
+
+  return { allEdges, succeededSeeds, totalDiscovered, results };
+}
+
+async function upsertWatchlistSeedPinsBatch(sql, workspaceId, sortedSeedIds, { status = 'crawled' } = {}) {
+  if (!workspaceId || !Array.isArray(sortedSeedIds) || sortedSeedIds.length === 0 || status !== 'crawled') {
+    return 0;
+  }
+  const rows = await sql`
+    WITH target_pins AS (
+      SELECT p.pin_id
+      FROM UNNEST(${sortedSeedIds}::text[]) AS p(pin_id)
+      ORDER BY p.pin_id ASC
+    )
+    UPDATE workspace_watchlist SET last_swept_at = NOW(), updated_at = NOW()
+    FROM target_pins tp
+    WHERE workspace_watchlist.workspace_id = ${workspaceId}
+      AND workspace_watchlist.entity_type = 'pin'
+      AND workspace_watchlist.entity_key = tp.pin_id
+    RETURNING workspace_watchlist.entity_key;
+  `;
+  return Array.isArray(rows) ? rows.length : 0;
 }
 
 export function registerWatchlistRelatedRoutes(app) {
@@ -130,31 +184,25 @@ export function registerWatchlistRelatedRoutes(app) {
       const engineMode = normalizeRelatedPinEngineMode(wsSettings?.pin_graph_rules?.engine_mode, 'seo_pure');
       const cookie = fullBundle?.resolvedCookie?.rawCookie || '';
       const directPins = targetPinIds.slice(0, 10);
-      let totalDiscovered = 0;
-      const results = [];
+      const { allEdges, succeededSeeds, totalDiscovered, results } = await fetchWatchlistRelatedDirect(directPins, {
+        cookie,
+        engineMode
+      });
 
-      for (const seedPinId of directPins) {
-        const preview = await fetchLiveRelatedPinsPreview(seedPinId, { cookie, engineMode });
-        const edges = (preview?.items || []).map((item) => buildDirectCandidateEdge(seedPinId, item)).filter(Boolean);
-        const cleanPreview = Boolean(
-          preview &&
-          !preview.error &&
-          !preview.rateLimited &&
-          preview.sourceMode !== 'related_pin_feed_auth_required'
-        );
-        if (edges.length > 0) {
-          await upsertCandidateGraphEdges(sql, edges, { mode: 'quick', defaultSeedPinId: seedPinId });
-        }
-        if (edges.length > 0 || cleanPreview) {
-          await sql`UPDATE workspace_watchlist SET last_swept_at = NOW(), updated_at = NOW() WHERE workspace_id = ${wid} AND entity_type = 'pin' AND entity_key = ${seedPinId};`;
-          await sql`
-            INSERT INTO cluster_seeds (pin_id, label, is_competitor, velocity, last_crawled_at)
-            VALUES (${seedPinId}, ${'Watchlist Pin ' + seedPinId}, FALSE, 0, NOW())
-            ON CONFLICT (pin_id) DO UPDATE SET last_crawled_at = NOW();
-          `;
-        }
-        totalDiscovered += edges.length;
-        results.push({ seed_pin_id: seedPinId, discovered: edges.length, staged: 0, source_mode: preview?.sourceMode || engineMode });
+      if (allEdges.length > 0) {
+        await upsertCandidateGraphEdges(sql, allEdges, { mode: 'quick' });
+      }
+      if (succeededSeeds.length > 0) {
+        const sortedSeedRows = [...succeededSeeds].sort((a, b) => a.pin_id.localeCompare(b.pin_id));
+        const sortedSeedIds = sortedSeedRows.map((s) => s.pin_id);
+        await sql`
+          INSERT INTO cluster_seeds (pin_id, label, is_competitor, velocity, last_crawled_at)
+          SELECT r.pin_id, r.label, FALSE, 0, NOW()
+          FROM jsonb_to_recordset(${jsonbParam(sql, sortedSeedRows)}) AS r(pin_id text, label text)
+          ORDER BY r.pin_id ASC
+          ON CONFLICT (pin_id) DO UPDATE SET last_crawled_at = NOW();
+        `;
+        await upsertWatchlistSeedPinsBatch(sql, wid, sortedSeedIds, { status: 'crawled' });
       }
 
       invalidateWorkspaceCaches(wid);

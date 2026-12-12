@@ -45,6 +45,31 @@ export async function ingestPinsBatch(sql, pins = [], accountUsernameOrOptions =
   }
 
   const isLiveSync = Boolean(options.isLiveSync);
+  const liveTombstoneOverrides = new Map();
+  for (const p of pins) {
+    if (!p || typeof p !== 'object' || Array.isArray(p) || !isPinTombstoned(p)) continue;
+    const rawId = String(p.pin_id ?? p.id ?? '').trim();
+    if (!/^[0-9]{10,30}$/.test(rawId)) continue;
+    const isCached = Boolean(p.from_hydration_cache === true || p.scrape_failed === true || p.fromCache === true);
+    const liveScraped = !isCached && (p.was_live_scraped === true || isLiveSync);
+    const rawDelStatus = String(p.deleted_status ?? p.metadata?.deleted_status ?? p.status ?? p.metadata?.status ?? '').trim().toLowerCase();
+    const delStatus = ['archived_404', 'deleted_404', 'deleted_410'].includes(rawDelStatus) ? rawDelStatus : null;
+    const prev = liveTombstoneOverrides.get(rawId);
+    liveTombstoneOverrides.set(rawId, {
+      wasLiveScraped: Boolean(prev?.wasLiveScraped || liveScraped),
+      deletedStatus: delStatus && delStatus !== 'archived_404' ? delStatus : (prev?.deletedStatus || delStatus)
+    });
+  }
+  if (liveTombstoneOverrides.size > 0) {
+    for (const r of rows) {
+      const ov = liveTombstoneOverrides.get(r.pin_id);
+      if (!ov || !isPinTombstoned(r)) continue;
+      if (ov.wasLiveScraped) r.was_live_scraped = true;
+      if (ov.deletedStatus && r.metadata && typeof r.metadata === 'object') {
+        r.metadata.deleted_status = ov.deletedStatus;
+      }
+    }
+  }
 
   const executeAtomicBatch = async (tx) => {
     const res = rows.length > 0 ? await tx`
@@ -81,7 +106,7 @@ export async function ingestPinsBatch(sql, pins = [], accountUsernameOrOptions =
           cb.image_signature, NULLIF(TRIM(cb.seo_noindex_reason), ''),
           NULLIF(TRIM(cb.canonical_pin_id), ''), NULLIF(TRIM(cb.root_pin_id), ''), COALESCE(cb.root_age_verified, FALSE),
           cb.first_discovered_pillar, NOW(),
-          CASE WHEN cb.was_live_scraped = TRUE AND COALESCE(cb.is_confirmed_deleted, FALSE) = FALSE THEN NOW() ELSE NULL END,
+          CASE WHEN cb.was_live_scraped = TRUE THEN NOW() ELSE NULL END,
           NOW(), cb.effective_metadata
         FROM computed_batch cb
         ORDER BY cb.pin_id ASC
@@ -223,6 +248,13 @@ export async function ingestPinsBatch(sql, pins = [], accountUsernameOrOptions =
               - ARRAY['rich_metadata','story_pin_data','carousel_data','embed_data','native_pin_stats','pin_join_annotations','shopping_data','videos','images','raw_pin']::text[]
             )
             || COALESCE(EXCLUDED.metadata, '{}'::jsonb)
+            || CASE
+                 WHEN COALESCE(EXCLUDED.metadata->>'is_deleted', 'false') = 'true'
+                   AND jsonb_typeof(universal_master_pins.metadata) = 'object'
+                   AND NULLIF(BTRIM(COALESCE(universal_master_pins.metadata->>'deleted_at', '')), '') IS NOT NULL
+                 THEN jsonb_build_object('deleted_at', BTRIM(universal_master_pins.metadata->>'deleted_at'))
+                 ELSE '{}'::jsonb
+               END
             || jsonb_build_object(
                  'reactions', CASE
                    WHEN jsonb_typeof(EXCLUDED.metadata->'reactions') = 'object' AND EXCLUDED.metadata->'reactions' <> '{}'::jsonb THEN EXCLUDED.metadata->'reactions'
@@ -296,19 +328,26 @@ export async function ingestPinsBatch(sql, pins = [], accountUsernameOrOptions =
             OR universal_master_pins.gains_10d IS NOT NULL
             OR universal_master_pins.gains_15d IS NOT NULL
             OR COALESCE(universal_master_pins.metadata->>'is_deleted', 'false') <> 'true'
-            OR COALESCE(universal_master_pins.metadata->>'deleted_status', '') <> 'archived_404'
+            OR COALESCE(universal_master_pins.metadata->>'deleted_status', '') IS DISTINCT FROM COALESCE(EXCLUDED.metadata->>'deleted_status', 'archived_404')
+            OR NULLIF(BTRIM(COALESCE(universal_master_pins.metadata->>'deleted_at', '')), '') IS NULL
           )
         ) OR (
           COALESCE(EXCLUDED.metadata->>'is_deleted', 'false') <> 'true'
           AND (
-            EXCLUDED.last_scraped_at IS NOT NULL OR ${isLiveSync} = TRUE
+            (EXCLUDED.last_scraped_at IS NOT NULL AND NOT ${liveMasterPinPredicateSql(tx, 'universal_master_pins')})
           OR (NULLIF(EXCLUDED.title, '') IS NOT NULL AND EXCLUDED.title IS DISTINCT FROM universal_master_pins.title)
           OR (NULLIF(EXCLUDED.clean_domain, '') IS NOT NULL AND EXCLUDED.clean_domain IS DISTINCT FROM universal_master_pins.clean_domain)
           OR (NULLIF(EXCLUDED.destination_url, '') IS NOT NULL AND EXCLUDED.destination_url IS DISTINCT FROM universal_master_pins.destination_url)
           OR (NULLIF(EXCLUDED.image_url, '') IS NOT NULL AND EXCLUDED.image_url IS DISTINCT FROM universal_master_pins.image_url)
+          OR (NULLIF(EXCLUDED.description, '') IS NOT NULL AND EXCLUDED.description IS DISTINCT FROM universal_master_pins.description)
+          OR (NULLIF(EXCLUDED.alt_text, '') IS NOT NULL AND EXCLUDED.alt_text IS DISTINCT FROM universal_master_pins.alt_text)
+          OR (NULLIF(EXCLUDED.dominant_color, '') IS NOT NULL AND EXCLUDED.dominant_color <> '#888888' AND EXCLUDED.dominant_color IS DISTINCT FROM universal_master_pins.dominant_color)
           OR (NULLIF(EXCLUDED.creator_username, '') IS NOT NULL AND EXCLUDED.creator_username IS DISTINCT FROM universal_master_pins.creator_username)
           OR (NULLIF(EXCLUDED.pinner_username, '') IS NOT NULL AND EXCLUDED.pinner_username IS DISTINCT FROM universal_master_pins.pinner_username)
           OR (NULLIF(EXCLUDED.origin_creator_username, '') IS NOT NULL AND EXCLUDED.origin_creator_username IS DISTINCT FROM universal_master_pins.origin_creator_username)
+          OR (NULLIF(EXCLUDED.board_id, '') IS NOT NULL AND EXCLUDED.board_id IS DISTINCT FROM universal_master_pins.board_id)
+          OR (NULLIF(EXCLUDED.board_name, '') IS NOT NULL AND EXCLUDED.board_name IS DISTINCT FROM universal_master_pins.board_name)
+          OR (NULLIF(EXCLUDED.board_slug, '') IS NOT NULL AND EXCLUDED.board_slug IS DISTINCT FROM universal_master_pins.board_slug)
           OR (NULLIF(EXCLUDED.board_url, '') IS NOT NULL AND EXCLUDED.board_url IS DISTINCT FROM universal_master_pins.board_url)
           OR (EXCLUDED.board_order_modified_at IS NOT NULL AND EXCLUDED.board_order_modified_at IS DISTINCT FROM universal_master_pins.board_order_modified_at)
           OR (NULLIF(EXCLUDED.canonical_pin_id, '') IS NOT NULL AND EXCLUDED.canonical_pin_id IS DISTINCT FROM universal_master_pins.canonical_pin_id)
@@ -317,16 +356,19 @@ export async function ingestPinsBatch(sql, pins = [], accountUsernameOrOptions =
           OR (NULLIF(EXCLUDED.upload_provenance, '') IS NOT NULL AND UPPER(TRIM(EXCLUDED.upload_provenance)) <> 'UNKNOWN' AND EXCLUDED.upload_provenance IS DISTINCT FROM universal_master_pins.upload_provenance)
           OR (EXCLUDED.root_age_verified = TRUE AND universal_master_pins.root_age_verified = FALSE)
           OR (NULLIF(EXCLUDED.image_signature, '') IS NOT NULL AND EXCLUDED.image_signature IS DISTINCT FROM universal_master_pins.image_signature)
+          OR (EXCLUDED.is_product = TRUE AND universal_master_pins.is_product = FALSE)
+          OR (EXCLUDED.is_video = TRUE AND universal_master_pins.is_video = FALSE)
           OR (EXCLUDED.is_repin = TRUE AND universal_master_pins.is_repin = FALSE)
           OR (EXCLUDED.is_linkless = FALSE AND universal_master_pins.is_linkless = TRUE)
           OR (EXCLUDED.is_linkless = TRUE AND universal_master_pins.is_linkless = FALSE AND NULLIF(BTRIM(COALESCE(universal_master_pins.clean_domain, universal_master_pins.destination_url, '')), '') IS NULL)
           OR (EXCLUDED.is_carousel = TRUE AND universal_master_pins.is_carousel = FALSE)
           OR (EXCLUDED.has_ai_disclosure = TRUE AND universal_master_pins.has_ai_disclosure = FALSE)
           OR (LOWER(TRIM(COALESCE(universal_master_pins.creation_method, ''))) = 'idea_pin' AND COALESCE(EXCLUDED.is_linkless, FALSE) = FALSE AND EXCLUDED.creation_method IS DISTINCT FROM universal_master_pins.creation_method)
-          OR (EXCLUDED.save_count IS NOT NULL AND EXCLUDED.save_count IS DISTINCT FROM universal_master_pins.save_count)
-          OR (EXCLUDED.repin_count IS NOT NULL AND EXCLUDED.repin_count IS DISTINCT FROM universal_master_pins.repin_count)
+          OR (EXCLUDED.save_count IS NOT NULL AND (CASE WHEN COALESCE(EXCLUDED.save_count, 0) > 0 THEN EXCLUDED.save_count WHEN COALESCE(universal_master_pins.save_count, 0) > 0 THEN universal_master_pins.save_count ELSE COALESCE(EXCLUDED.save_count, universal_master_pins.save_count) END) IS DISTINCT FROM universal_master_pins.save_count)
+          OR (EXCLUDED.repin_count IS NOT NULL AND (CASE WHEN COALESCE(EXCLUDED.repin_count, 0) > 0 THEN EXCLUDED.repin_count WHEN COALESCE(universal_master_pins.repin_count, 0) > 0 THEN universal_master_pins.repin_count ELSE COALESCE(EXCLUDED.repin_count, universal_master_pins.repin_count) END) IS DISTINCT FROM universal_master_pins.repin_count)
           OR (EXCLUDED.comment_count IS NOT NULL AND EXCLUDED.comment_count > COALESCE(universal_master_pins.comment_count, -1))
           OR (EXCLUDED.share_count IS NOT NULL AND EXCLUDED.share_count > COALESCE(universal_master_pins.share_count, -1))
+          OR (COALESCE(EXCLUDED.reaction_count, 0) > COALESCE(universal_master_pins.reaction_count, 0))
           OR (EXCLUDED.daily_save_velocity IS NOT NULL AND EXCLUDED.daily_save_velocity IS DISTINCT FROM universal_master_pins.daily_save_velocity)
           OR (EXCLUDED.daily_repin_velocity IS NOT NULL AND EXCLUDED.daily_repin_velocity IS DISTINCT FROM universal_master_pins.daily_repin_velocity)
           OR (EXCLUDED.delta_saves_24h IS NOT NULL AND EXCLUDED.delta_saves_24h IS DISTINCT FROM universal_master_pins.delta_saves_24h)
@@ -352,6 +394,13 @@ export async function ingestPinsBatch(sql, pins = [], accountUsernameOrOptions =
               AND EXCLUDED.metadata->'annotations_with_links' IS DISTINCT FROM universal_master_pins.metadata->'annotations_with_links')
           OR (NULLIF(EXCLUDED.metadata->>'repin_backfill_checked_at', '') IS NOT NULL
               AND EXCLUDED.metadata->>'repin_backfill_checked_at' IS DISTINCT FROM universal_master_pins.metadata->>'repin_backfill_checked_at')
+          )
+        ) OR (
+          EXCLUDED.last_scraped_at IS NOT NULL
+          AND (
+            ${isLiveSync} = TRUE
+            OR universal_master_pins.last_scraped_at IS NULL
+            OR universal_master_pins.last_scraped_at <= NOW() - INTERVAL '15 minutes'
           )
         )
         RETURNING pin_id, (xmax = 0) AS is_insert

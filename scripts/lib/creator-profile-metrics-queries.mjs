@@ -16,18 +16,18 @@
  * STRICTLY EXCLUDES raw unpromoted `candidate_graph_nodes` and NEVER writes `workspace_watchlist`.
  */
 
-import { jsonbParam } from '../../src/db/client.mjs';
 import { liveMasterPinPredicateSql } from '../../src/lib/live-pin-sql.mjs';
-import { PINTEREST_CEILING_VALUE } from '../../src/core/pinterest/index.mjs';
 import {
   isValidCreatorHandle,
   normalizePinterestUsername
 } from '../../src/domain/normalizers.mjs';
+import { buildNotDismissedInFolderSql } from '../../src/modules/newborn/provenance-sql-helpers.mjs';
 import {
   buildValidCreatorHandleWhereSql,
-  buildCreatorProfileDueWhereSql,
-  deleteCreatorProfileNegCacheBatch
+  buildCreatorProfileDueWhereSql
 } from '../../src/modules/fanout/creator-metrics-due-sql.mjs';
+
+export { upsertCreatorProfileMetricsBatch } from './creator-profile-metrics-persist.mjs';
 
 export const MAX_CREATOR_METRICS_SHARDS = 6;
 
@@ -99,6 +99,7 @@ function buildActiveSurfaceHandlesCteSql(sql, { workspaceId = null, folderId = n
         JOIN universal_master_pins ump ON ump.pin_id = wnp.pin_id
         WHERE wnp.folder_id = ${fid}
           AND COALESCE(wnp.stage, '') <> 'discarded'
+          ${fid !== null ? sql`AND ${buildNotDismissedInFolderSql(sql, fid, 'wnp')}` : sql``}
           AND ${livePinSql}
           AND (${wid}::int IS NULL OR wnp.workspace_id = ${wid})
         UNION
@@ -314,127 +315,4 @@ export async function loadCreatorHistoryBaselinesBatch(sql, competitorIds = []) 
     });
   }
   return historyMap;
-}
-
-export async function upsertCreatorProfileMetricsBatch(sql, records = []) {
-  if (!Array.isArray(records) || records.length === 0) return 0;
-  const sorted = [...records].sort((a, b) => String(a.username).localeCompare(String(b.username)));
-
-  const upsertedRows = await sql`
-    INSERT INTO competitor_profiles (
-      username, display_name, avatar_url, bio, website_url,
-      monthly_reach, delta_reach_24h, reach_delta_7d,
-      profile_views, delta_views_24h, views_delta_7d,
-      total_pins, delta_pins_24h, pins_delta_7d,
-      total_boards, delta_boards_24h, boards_delta_7d,
-      follower_count, following_count, activity_status,
-      last_synced_at, metadata, created_at, updated_at
-    )
-    SELECT
-      u.username, u.display_name, u.avatar_url, u.bio, u.website_url,
-      u.monthly_reach, u.delta_reach_24h, u.reach_delta_7d,
-      u.profile_views, u.delta_views_24h, u.views_delta_7d,
-      u.total_pins, u.delta_pins_24h, u.pins_delta_7d,
-      u.total_boards, u.delta_boards_24h, u.boards_delta_7d,
-      u.follower_count, u.following_count, u.activity_status,
-      NOW(), COALESCE(u.meta_update, '{}'::jsonb), NOW(), NOW()
-    FROM jsonb_to_recordset(${jsonbParam(sql, sorted)}) AS u(
-      username text, display_name text, avatar_url text, bio text, website_url text,
-      monthly_reach bigint, delta_reach_24h bigint, reach_delta_7d bigint,
-      profile_views bigint, delta_views_24h bigint, views_delta_7d bigint,
-      total_pins int, delta_pins_24h int, pins_delta_7d int,
-      total_boards int, delta_boards_24h int, boards_delta_7d int,
-      follower_count int, following_count int, activity_status text,
-      meta_update jsonb
-    )
-    ON CONFLICT (username) DO UPDATE SET
-      display_name = COALESCE(NULLIF(EXCLUDED.display_name, ''), competitor_profiles.display_name),
-      avatar_url = COALESCE(NULLIF(EXCLUDED.avatar_url, ''), competitor_profiles.avatar_url),
-      bio = COALESCE(NULLIF(EXCLUDED.bio, ''), competitor_profiles.bio),
-      website_url = COALESCE(NULLIF(EXCLUDED.website_url, ''), competitor_profiles.website_url),
-      monthly_reach = CASE
-        WHEN EXCLUDED.monthly_reach = ${PINTEREST_CEILING_VALUE} AND competitor_profiles.monthly_reach > ${PINTEREST_CEILING_VALUE} THEN competitor_profiles.monthly_reach
-        WHEN EXCLUDED.monthly_reach > 0 THEN EXCLUDED.monthly_reach
-        ELSE competitor_profiles.monthly_reach
-      END,
-      delta_reach_24h = EXCLUDED.delta_reach_24h,
-      reach_delta_7d = EXCLUDED.reach_delta_7d,
-      profile_views = CASE
-        WHEN EXCLUDED.profile_views = ${PINTEREST_CEILING_VALUE} AND competitor_profiles.profile_views > ${PINTEREST_CEILING_VALUE} THEN competitor_profiles.profile_views
-        WHEN EXCLUDED.profile_views > 0 THEN EXCLUDED.profile_views
-        ELSE competitor_profiles.profile_views
-      END,
-      delta_views_24h = EXCLUDED.delta_views_24h,
-      views_delta_7d = EXCLUDED.views_delta_7d,
-      total_pins = CASE WHEN EXCLUDED.total_pins > 0 THEN EXCLUDED.total_pins ELSE competitor_profiles.total_pins END,
-      delta_pins_24h = EXCLUDED.delta_pins_24h,
-      pins_delta_7d = EXCLUDED.pins_delta_7d,
-      total_boards = CASE WHEN EXCLUDED.total_boards > 0 THEN EXCLUDED.total_boards ELSE competitor_profiles.total_boards END,
-      delta_boards_24h = EXCLUDED.delta_boards_24h,
-      boards_delta_7d = EXCLUDED.boards_delta_7d,
-      follower_count = CASE WHEN EXCLUDED.follower_count > 0 THEN EXCLUDED.follower_count ELSE competitor_profiles.follower_count END,
-      following_count = CASE WHEN EXCLUDED.following_count > 0 THEN EXCLUDED.following_count ELSE competitor_profiles.following_count END,
-      activity_status = COALESCE(NULLIF(EXCLUDED.activity_status, ''), competitor_profiles.activity_status),
-      metadata = ((CASE WHEN jsonb_typeof(competitor_profiles.metadata) = 'object' THEN competitor_profiles.metadata ELSE '{}'::jsonb END) - 'profile_status' - 'profile_metrics_attempted_at')
-        || (CASE WHEN jsonb_typeof(EXCLUDED.metadata) = 'object' THEN EXCLUDED.metadata ELSE '{}'::jsonb END),
-      last_synced_at = NOW(),
-      updated_at = NOW()
-    RETURNING id, username, monthly_reach, profile_views, follower_count, total_pins, total_boards;
-  `;
-
-  const metaByUser = new Map(sorted.map((r) => [r.username, r.snap_meta || {}]));
-  const snapRows = (Array.isArray(upsertedRows) ? upsertedRows : [])
-    .map((row) => ({
-      competitor_id: Number(row.id),
-      monthly_reach: Number(row.monthly_reach || 0),
-      profile_views: Number(row.profile_views || 0),
-      follower_count: Number(row.follower_count || 0),
-      total_pins: Number(row.total_pins || 0),
-      total_boards: Number(row.total_boards || 0),
-      snap_meta: metaByUser.get(String(row.username || '').toLowerCase()) || {}
-    }))
-    .filter((s) => Number.isInteger(s.competitor_id) && s.competitor_id > 0)
-    .sort((a, b) => a.competitor_id - b.competitor_id);
-
-  if (snapRows.length > 0) {
-    await sql`
-      INSERT INTO competitor_history_snapshots (
-        competitor_id, monthly_reach, profile_views, follower_count,
-        total_pins, total_boards, recorded_date, metadata
-      )
-      SELECT
-        u.competitor_id, u.monthly_reach, u.profile_views, u.follower_count,
-        u.total_pins, u.total_boards, (NOW() AT TIME ZONE 'UTC')::date, COALESCE(u.snap_meta, '{}'::jsonb)
-      FROM jsonb_to_recordset(${jsonbParam(sql, snapRows)}) AS u(
-        competitor_id int, monthly_reach bigint, profile_views bigint,
-        follower_count int, total_pins int, total_boards int, snap_meta jsonb
-      )
-      ON CONFLICT (competitor_id, recorded_date) DO UPDATE SET
-        monthly_reach = CASE
-          WHEN EXCLUDED.monthly_reach = ${PINTEREST_CEILING_VALUE} AND competitor_history_snapshots.monthly_reach > ${PINTEREST_CEILING_VALUE} THEN competitor_history_snapshots.monthly_reach
-          WHEN EXCLUDED.monthly_reach > 0 THEN EXCLUDED.monthly_reach
-          ELSE competitor_history_snapshots.monthly_reach
-        END,
-        profile_views = CASE
-          WHEN EXCLUDED.profile_views = ${PINTEREST_CEILING_VALUE} AND competitor_history_snapshots.profile_views > ${PINTEREST_CEILING_VALUE} THEN competitor_history_snapshots.profile_views
-          WHEN EXCLUDED.profile_views > 0 THEN EXCLUDED.profile_views
-          ELSE competitor_history_snapshots.profile_views
-        END,
-        follower_count = CASE WHEN EXCLUDED.follower_count > 0 THEN EXCLUDED.follower_count ELSE competitor_history_snapshots.follower_count END,
-        total_pins = CASE WHEN EXCLUDED.total_pins > 0 THEN EXCLUDED.total_pins ELSE competitor_history_snapshots.total_pins END,
-        total_boards = CASE WHEN EXCLUDED.total_boards > 0 THEN EXCLUDED.total_boards ELSE competitor_history_snapshots.total_boards END,
-        metadata = (CASE WHEN jsonb_typeof(competitor_history_snapshots.metadata) = 'object' THEN competitor_history_snapshots.metadata ELSE '{}'::jsonb END)
-          || (CASE WHEN jsonb_typeof(EXCLUDED.metadata) = 'object' THEN EXCLUDED.metadata ELSE '{}'::jsonb END)
-      WHERE
-        competitor_history_snapshots.monthly_reach IS DISTINCT FROM EXCLUDED.monthly_reach
-        OR competitor_history_snapshots.profile_views IS DISTINCT FROM EXCLUDED.profile_views
-        OR competitor_history_snapshots.follower_count IS DISTINCT FROM EXCLUDED.follower_count
-        OR competitor_history_snapshots.total_pins IS DISTINCT FROM EXCLUDED.total_pins
-        OR competitor_history_snapshots.total_boards IS DISTINCT FROM EXCLUDED.total_boards;
-    `;
-  }
-
-  await deleteCreatorProfileNegCacheBatch(sql, sorted.map((r) => r.username));
-
-  return snapRows.length;
 }

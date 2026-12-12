@@ -33,9 +33,7 @@ export function buildPinIngestVelocityCtesSql(tx, rows) {
         SELECT
           rb.*,
           (
-            COALESCE(CASE WHEN jsonb_typeof(rb.metadata) = 'object' THEN rb.metadata->>'is_deleted' ELSE 'false' END, 'false') = 'true'
-            OR COALESCE(CASE WHEN jsonb_typeof(rb.metadata) = 'object' THEN rb.metadata->>'deleted_status' ELSE '' END, '') IN ('archived_404', 'deleted_404', 'deleted_410')
-            OR COALESCE(CASE WHEN jsonb_typeof(rb.metadata) = 'object' THEN rb.metadata->>'status' ELSE '' END, '') IN ('archived_404', 'deleted_404', 'deleted_410')
+            NOT ${liveMasterPinPredicateSql(tx, 'rb')}
             OR (
               ump_prev.pin_id IS NOT NULL
               AND NOT ${liveMasterPinPredicateSql(tx, 'ump_prev')}
@@ -43,6 +41,12 @@ export function buildPinIngestVelocityCtesSql(tx, rows) {
             )
           ) AS is_confirmed_deleted,
           CASE WHEN jsonb_typeof(ump_prev.metadata) = 'object' THEN NULLIF(BTRIM(ump_prev.metadata->>'deleted_at'), '') ELSE NULL END AS prev_deleted_at,
+          CASE
+            WHEN jsonb_typeof(ump_prev.metadata) = 'object'
+              AND COALESCE(ump_prev.metadata->>'deleted_status', '') IN ('archived_404', 'deleted_404', 'deleted_410')
+            THEN ump_prev.metadata->>'deleted_status'
+            ELSE NULL
+          END AS prev_deleted_status,
           COALESCE(prev.save_count, prev_s.save_count) AS prev_save_count,
           COALESCE(prev.repin_count, prev_s.repin_count) AS prev_save_row_repin_count,
           prev.is_hydrated AS prev_is_hydrated,
@@ -139,7 +143,17 @@ export function buildPinIngestVelocityCtesSql(tx, rows) {
               (CASE WHEN jsonb_typeof(eb.metadata) = 'object' THEN eb.metadata ELSE '{}'::jsonb END)
               || jsonb_build_object(
                 'is_deleted', true,
-                'deleted_status', 'archived_404',
+                'deleted_status', CASE
+                  WHEN jsonb_typeof(eb.metadata) = 'object'
+                    AND COALESCE(eb.metadata->>'deleted_status', '') IN ('deleted_410', 'deleted_404')
+                  THEN eb.metadata->>'deleted_status'
+                  WHEN jsonb_typeof(eb.metadata) = 'object'
+                    AND COALESCE(eb.metadata->>'status', '') IN ('deleted_410', 'deleted_404')
+                  THEN eb.metadata->>'status'
+                  WHEN eb.prev_deleted_status IN ('deleted_410', 'deleted_404')
+                  THEN eb.prev_deleted_status
+                  ELSE 'archived_404'
+                END,
                 'deleted_at', COALESCE(
                   eb.prev_deleted_at,
                   NULLIF(BTRIM(CASE WHEN jsonb_typeof(eb.metadata) = 'object' THEN eb.metadata->>'deleted_at' ELSE '' END), ''),
@@ -215,10 +229,7 @@ export function buildUpsertDailyMetricsCteSql(tx) {
         FROM computed_batch cb
         WHERE cb.save_count IS NOT NULL
           AND COALESCE(cb.is_confirmed_deleted, FALSE) = FALSE
-          AND COALESCE(cb.metadata->>'is_deleted', 'false') <> 'true'
-          AND COALESCE(cb.metadata->>'deleted_status', '') <> 'archived_404'
-          AND COALESCE(cb.metadata->>'deleted_status', '') NOT IN ('deleted_404', 'deleted_410')
-          AND COALESCE(cb.metadata->>'status', '') <> 'archived_404'
+          AND ${liveMasterPinPredicateSql(tx, 'cb')}
           AND (
             (cb.was_live_scraped = TRUE AND COALESCE(cb.is_cached_carryover, FALSE) = FALSE)
             OR (cb.prev_recorded_date IS NULL
@@ -235,6 +246,14 @@ export function buildUpsertDailyMetricsCteSql(tx) {
           daily_save_velocity = COALESCE(EXCLUDED.daily_save_velocity, pins_daily_metrics.daily_save_velocity),
           daily_repin_velocity = COALESCE(EXCLUDED.daily_repin_velocity, pins_daily_metrics.daily_repin_velocity),
           updated_at = NOW()
+        WHERE (pins_daily_metrics.is_hydrated OR EXCLUDED.is_hydrated) IS DISTINCT FROM pins_daily_metrics.is_hydrated
+          OR (CASE WHEN COALESCE(EXCLUDED.save_count, 0) > 0 THEN EXCLUDED.save_count WHEN COALESCE(pins_daily_metrics.save_count, 0) > 0 THEN pins_daily_metrics.save_count ELSE COALESCE(EXCLUDED.save_count, pins_daily_metrics.save_count) END) IS DISTINCT FROM pins_daily_metrics.save_count
+          OR (CASE WHEN COALESCE(EXCLUDED.repin_count, 0) > 0 THEN EXCLUDED.repin_count WHEN COALESCE(pins_daily_metrics.repin_count, 0) > 0 THEN pins_daily_metrics.repin_count ELSE COALESCE(EXCLUDED.repin_count, pins_daily_metrics.repin_count) END) IS DISTINCT FROM pins_daily_metrics.repin_count
+          OR COALESCE(EXCLUDED.comment_count, pins_daily_metrics.comment_count) IS DISTINCT FROM pins_daily_metrics.comment_count
+          OR COALESCE(EXCLUDED.share_count, pins_daily_metrics.share_count) IS DISTINCT FROM pins_daily_metrics.share_count
+          OR COALESCE(EXCLUDED.reaction_count, pins_daily_metrics.reaction_count) IS DISTINCT FROM pins_daily_metrics.reaction_count
+          OR COALESCE(EXCLUDED.daily_save_velocity, pins_daily_metrics.daily_save_velocity) IS DISTINCT FROM pins_daily_metrics.daily_save_velocity
+          OR COALESCE(EXCLUDED.daily_repin_velocity, pins_daily_metrics.daily_repin_velocity) IS DISTINCT FROM pins_daily_metrics.daily_repin_velocity
       )
   `;
 }

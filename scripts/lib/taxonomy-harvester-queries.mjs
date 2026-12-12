@@ -310,9 +310,38 @@ export async function syncMappedTaxonomyToDomainTables(sql, { slug, term, mapped
   const kwSlugSql = interestSlugPgExprSql(sql, 'keyword');
   const expSlugSql = interestSlugPgExprSql(sql, 'expanded_term');
   try {
+    const chainParam = jsonbParam(sql, p.chain);
     const [kwRes, expRes] = await Promise.all([
-      sql`UPDATE tracked_keywords SET search_volume = COALESCE(${p.vol}, search_volume), interest_id = COALESCE(${p.interestId}, interest_id), seo_breadcrumbs = CASE WHEN ${p.chain.length > 0} THEN ${jsonbParam(sql, p.chain)} ELSE seo_breadcrumbs END, taxonomy_checked_at = NOW(), updated_at = NOW() WHERE ${kwSlugSql} = ${p.slug} RETURNING id;`,
-      sql`UPDATE keyword_expansions SET search_volume = COALESCE(${p.vol}, search_volume), interest_id = COALESCE(${p.interestId}, interest_id), idea_url = COALESCE(${p.ideaUrl}, idea_url), has_taxonomy = TRUE, updated_at = NOW() WHERE ${expSlugSql} = ${p.slug} AND (${p.wid}::int IS NULL OR workspace_id = ${p.wid}) RETURNING id;`
+      sql`UPDATE tracked_keywords
+          SET search_volume = COALESCE(${p.vol}, search_volume),
+              interest_id = COALESCE(${p.interestId}, interest_id),
+              seo_breadcrumbs = CASE WHEN ${p.chain.length > 0} THEN ${chainParam} ELSE seo_breadcrumbs END,
+              taxonomy_checked_at = NOW(),
+              updated_at = NOW()
+          WHERE ${kwSlugSql} = ${p.slug}
+            AND (
+              COALESCE(${p.vol}, search_volume) IS DISTINCT FROM search_volume
+              OR COALESCE(${p.interestId}, interest_id) IS DISTINCT FROM interest_id
+              OR (CASE WHEN ${p.chain.length > 0} THEN ${chainParam} ELSE seo_breadcrumbs END) IS DISTINCT FROM seo_breadcrumbs
+              OR taxonomy_checked_at IS NULL
+              OR taxonomy_checked_at <= NOW() - INTERVAL '15 minutes'
+            )
+          RETURNING id;`,
+      sql`UPDATE keyword_expansions
+          SET search_volume = COALESCE(${p.vol}, search_volume),
+              interest_id = COALESCE(${p.interestId}, interest_id),
+              idea_url = COALESCE(${p.ideaUrl}, idea_url),
+              has_taxonomy = TRUE,
+              updated_at = NOW()
+          WHERE ${expSlugSql} = ${p.slug}
+            AND (${p.wid}::int IS NULL OR workspace_id = ${p.wid})
+            AND (
+              COALESCE(${p.vol}, search_volume) IS DISTINCT FROM search_volume
+              OR COALESCE(${p.interestId}, interest_id) IS DISTINCT FROM interest_id
+              OR COALESCE(${p.ideaUrl}, idea_url) IS DISTINCT FROM idea_url
+              OR has_taxonomy IS DISTINCT FROM TRUE
+            )
+          RETURNING id;`
     ]);
     return { keywordsUpdated: Array.isArray(kwRes) ? kwRes.length : 0, expansionsUpdated: Array.isArray(expRes) ? expRes.length : 0 };
   } catch (err) { if (isPgProgrammingError(err)) throw err; return { keywordsUpdated: 0, expansionsUpdated: 0 }; }
@@ -334,14 +363,46 @@ export async function syncMappedTaxonomyBatchToDomainTables(sql, mappedItems = [
   const expSlugSql = interestSlugPgExprSql(sql, 'ke.expanded_term');
   try {
     const [kwRes, expRes] = await Promise.all([
-      sql`WITH incoming AS (SELECT slug, search_volume, interest_id, seo_breadcrumbs FROM jsonb_to_recordset(${jsonbParam(sql, kwRows)}) AS r(slug text, search_volume integer, interest_id text, seo_breadcrumbs jsonb))
-          UPDATE tracked_keywords tk SET search_volume = COALESCE(inc.search_volume, tk.search_volume), interest_id = COALESCE(inc.interest_id, tk.interest_id),
-              seo_breadcrumbs = CASE WHEN inc.seo_breadcrumbs IS NOT NULL AND jsonb_array_length(inc.seo_breadcrumbs) > 0 THEN inc.seo_breadcrumbs ELSE tk.seo_breadcrumbs END, taxonomy_checked_at = NOW(), updated_at = NOW()
-          FROM incoming inc WHERE ${kwSlugSql} = inc.slug RETURNING tk.id;`,
-      sql`WITH incoming AS (SELECT slug, search_volume, interest_id, idea_url, workspace_id FROM jsonb_to_recordset(${jsonbParam(sql, expRows)}) AS r(slug text, search_volume integer, interest_id text, idea_url text, workspace_id integer))
-          UPDATE keyword_expansions ke SET search_volume = COALESCE(inc.search_volume, ke.search_volume), interest_id = COALESCE(inc.interest_id, ke.interest_id),
-              idea_url = COALESCE(inc.idea_url, ke.idea_url), has_taxonomy = TRUE, updated_at = NOW()
-          FROM incoming inc WHERE ${expSlugSql} = inc.slug AND (inc.workspace_id IS NULL OR ke.workspace_id = inc.workspace_id) RETURNING ke.id;`
+      sql`WITH incoming AS (
+            SELECT slug, search_volume, interest_id, seo_breadcrumbs
+            FROM jsonb_to_recordset(${jsonbParam(sql, kwRows)}) AS r(slug text, search_volume bigint, interest_id text, seo_breadcrumbs jsonb)
+          )
+          UPDATE tracked_keywords tk
+          SET search_volume = COALESCE(inc.search_volume, tk.search_volume),
+              interest_id = COALESCE(inc.interest_id, tk.interest_id),
+              seo_breadcrumbs = CASE WHEN inc.seo_breadcrumbs IS NOT NULL AND jsonb_array_length(inc.seo_breadcrumbs) > 0 THEN inc.seo_breadcrumbs ELSE tk.seo_breadcrumbs END,
+              taxonomy_checked_at = NOW(),
+              updated_at = NOW()
+          FROM incoming inc
+          WHERE ${kwSlugSql} = inc.slug
+            AND (
+              COALESCE(inc.search_volume, tk.search_volume) IS DISTINCT FROM tk.search_volume
+              OR COALESCE(inc.interest_id, tk.interest_id) IS DISTINCT FROM tk.interest_id
+              OR (CASE WHEN inc.seo_breadcrumbs IS NOT NULL AND jsonb_array_length(inc.seo_breadcrumbs) > 0 THEN inc.seo_breadcrumbs ELSE tk.seo_breadcrumbs END) IS DISTINCT FROM tk.seo_breadcrumbs
+              OR tk.taxonomy_checked_at IS NULL
+              OR tk.taxonomy_checked_at <= NOW() - INTERVAL '15 minutes'
+            )
+          RETURNING tk.id;`,
+      sql`WITH incoming AS (
+            SELECT slug, search_volume, interest_id, idea_url, workspace_id
+            FROM jsonb_to_recordset(${jsonbParam(sql, expRows)}) AS r(slug text, search_volume bigint, interest_id text, idea_url text, workspace_id integer)
+          )
+          UPDATE keyword_expansions ke
+          SET search_volume = COALESCE(inc.search_volume, ke.search_volume),
+              interest_id = COALESCE(inc.interest_id, ke.interest_id),
+              idea_url = COALESCE(inc.idea_url, ke.idea_url),
+              has_taxonomy = TRUE,
+              updated_at = NOW()
+          FROM incoming inc
+          WHERE ${expSlugSql} = inc.slug
+            AND (inc.workspace_id IS NULL OR ke.workspace_id = inc.workspace_id)
+            AND (
+              COALESCE(inc.search_volume, ke.search_volume) IS DISTINCT FROM ke.search_volume
+              OR COALESCE(inc.interest_id, ke.interest_id) IS DISTINCT FROM ke.interest_id
+              OR COALESCE(inc.idea_url, ke.idea_url) IS DISTINCT FROM ke.idea_url
+              OR ke.has_taxonomy IS DISTINCT FROM TRUE
+            )
+          RETURNING ke.id;`
     ]);
     return { keywordsUpdated: Array.isArray(kwRes) ? kwRes.length : 0, expansionsUpdated: Array.isArray(expRes) ? expRes.length : 0 };
   } catch (err) { if (isPgProgrammingError(err)) throw err; return { keywordsUpdated: 0, expansionsUpdated: 0 }; }

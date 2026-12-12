@@ -145,13 +145,45 @@ export async function upsertSerpPositionsBatch(tx, serpRows) {
       END,
       crawled_at = COALESCE(EXCLUDED.crawled_at, keyword_serp_positions.crawled_at),
       updated_at = NOW()
-    WHERE EXCLUDED.crawled_at IS DISTINCT FROM keyword_serp_positions.crawled_at
-      OR (EXCLUDED.rank_position IS NULL AND COALESCE(EXCLUDED.guest_rank_position, keyword_serp_positions.guest_rank_position) IS NULL) IS DISTINCT FROM keyword_serp_positions.is_displaced
+    WHERE (EXCLUDED.rank_position IS NULL AND COALESCE(EXCLUDED.guest_rank_position, keyword_serp_positions.guest_rank_position) IS NULL) IS DISTINCT FROM keyword_serp_positions.is_displaced
       OR EXCLUDED.rank_position IS DISTINCT FROM keyword_serp_positions.rank_position
       OR COALESCE(EXCLUDED.guest_rank_position, keyword_serp_positions.guest_rank_position) IS DISTINCT FROM keyword_serp_positions.guest_rank_position
+      OR (CASE
+        WHEN EXCLUDED.rank_position IS NOT NULL OR COALESCE(EXCLUDED.guest_rank_position, keyword_serp_positions.guest_rank_position) IS NOT NULL THEN NULL
+        ELSE COALESCE(keyword_serp_positions.displaced_date, EXCLUDED.displaced_date, NOW())
+      END) IS DISTINCT FROM keyword_serp_positions.displaced_date
       OR COALESCE(EXCLUDED.last_known_rank, EXCLUDED.rank_position, keyword_serp_positions.rank_position, keyword_serp_positions.last_known_rank) IS DISTINCT FROM keyword_serp_positions.last_known_rank
       OR COALESCE(EXCLUDED.last_known_guest_rank, EXCLUDED.guest_rank_position, keyword_serp_positions.guest_rank_position, keyword_serp_positions.last_known_guest_rank) IS DISTINCT FROM keyword_serp_positions.last_known_guest_rank
-      OR COALESCE(EXCLUDED.vacuum_opportunity_score, keyword_serp_positions.vacuum_opportunity_score) IS DISTINCT FROM keyword_serp_positions.vacuum_opportunity_score;
+      OR COALESCE(EXCLUDED.vacuum_opportunity_score, keyword_serp_positions.vacuum_opportunity_score) IS DISTINCT FROM keyword_serp_positions.vacuum_opportunity_score
+      OR (CASE
+        WHEN EXCLUDED.rank_position IS NOT NULL
+          AND keyword_serp_positions.rank_position IS NOT NULL
+          AND (
+            keyword_serp_positions.auth_last_seen_at IS NULL
+            OR (keyword_serp_positions.auth_last_seen_at AT TIME ZONE 'UTC')::date < (NOW() AT TIME ZONE 'UTC')::date
+          )
+        THEN keyword_serp_positions.rank_position
+        ELSE keyword_serp_positions.prev_rank_position
+      END) IS DISTINCT FROM keyword_serp_positions.prev_rank_position
+      OR (CASE
+        WHEN EXCLUDED.guest_rank_position IS NOT NULL
+          AND keyword_serp_positions.guest_rank_position IS NOT NULL
+          AND (
+            keyword_serp_positions.guest_last_seen_at IS NULL
+            OR (keyword_serp_positions.guest_last_seen_at AT TIME ZONE 'UTC')::date < (NOW() AT TIME ZONE 'UTC')::date
+          )
+        THEN keyword_serp_positions.guest_rank_position
+        ELSE keyword_serp_positions.prev_guest_rank_position
+      END) IS DISTINCT FROM keyword_serp_positions.prev_guest_rank_position
+      OR (EXCLUDED.rank_position IS NOT NULL AND keyword_serp_positions.auth_last_seen_at IS NULL)
+      OR (EXCLUDED.guest_rank_position IS NOT NULL AND keyword_serp_positions.guest_last_seen_at IS NULL)
+      OR (
+        EXCLUDED.crawled_at IS DISTINCT FROM keyword_serp_positions.crawled_at
+        AND (
+          keyword_serp_positions.crawled_at IS NULL
+          OR keyword_serp_positions.crawled_at <= NOW() - INTERVAL '15 minutes'
+        )
+      );
   `;
 }
 

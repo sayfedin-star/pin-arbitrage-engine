@@ -136,9 +136,16 @@ export async function setTrendsCacheEntry(sql, {
         NOW()
       )
       ON CONFLICT (cache_kind, country, filter_key) DO UPDATE SET
-        payload = EXCLUDED.payload,
+        payload = CASE
+          WHEN trends_cache.payload IS DISTINCT FROM EXCLUDED.payload THEN EXCLUDED.payload
+          ELSE trends_cache.payload
+        END,
         expires_at = EXCLUDED.expires_at,
-        updated_at = NOW();
+        updated_at = NOW()
+      WHERE trends_cache.payload IS DISTINCT FROM EXCLUDED.payload
+        OR trends_cache.expires_at <= NOW() + MAKE_INTERVAL(secs => ${Math.floor(safeTtl * 0.5)}::double precision)
+        OR trends_cache.updated_at IS NULL
+        OR trends_cache.updated_at <= NOW() - INTERVAL '15 minutes';
     `;
     trendsDbMemoryCache.delete(getTrendsSqlKey(sql, kind, cc, fk));
     return true;
@@ -376,9 +383,17 @@ export async function setInterestTaxonomyCacheEntry(sql, slug, payload = {}, { c
       INSERT INTO trends_cache (cache_kind, country, filter_key, payload, expires_at, updated_at)
       VALUES ('interest_taxonomy', ${cc}, ${fk}, ${jsonbParam(sql, safePayload)}, NOW() + INTERVAL '100 years', NOW())
       ON CONFLICT (cache_kind, country, filter_key) DO UPDATE SET
-        payload = EXCLUDED.payload,
+        payload = CASE
+          WHEN (trends_cache.payload - 'fetched_at' - 'checked_at') IS DISTINCT FROM (EXCLUDED.payload - 'fetched_at' - 'checked_at')
+            THEN EXCLUDED.payload
+          ELSE trends_cache.payload
+        END,
         expires_at = CASE WHEN trends_cache.expires_at > NOW() + INTERVAL '50 years' THEN trends_cache.expires_at ELSE EXCLUDED.expires_at END,
-        updated_at = NOW();
+        updated_at = NOW()
+      WHERE (trends_cache.payload - 'fetched_at' - 'checked_at') IS DISTINCT FROM (EXCLUDED.payload - 'fetched_at' - 'checked_at')
+        OR trends_cache.updated_at IS NULL
+        OR trends_cache.updated_at <= NOW() - INTERVAL '15 minutes'
+        OR trends_cache.expires_at <= NOW() + INTERVAL '50 years';
     `;
     return true;
   } catch (err) {
@@ -414,9 +429,17 @@ export async function setInterestTaxonomyCacheBatch(sql, entries = [], { country
       FROM jsonb_to_recordset(${jsonbParam(sql, rows)}) AS r(filter_key text, payload jsonb)
       WHERE r.filter_key IS NOT NULL AND r.filter_key <> ''
       ON CONFLICT (cache_kind, country, filter_key) DO UPDATE SET
-        payload = EXCLUDED.payload,
+        payload = CASE
+          WHEN (trends_cache.payload - 'fetched_at' - 'checked_at') IS DISTINCT FROM (EXCLUDED.payload - 'fetched_at' - 'checked_at')
+            THEN EXCLUDED.payload
+          ELSE trends_cache.payload
+        END,
         expires_at = CASE WHEN trends_cache.expires_at > NOW() + INTERVAL '50 years' THEN trends_cache.expires_at ELSE EXCLUDED.expires_at END,
-        updated_at = NOW();
+        updated_at = NOW()
+      WHERE (trends_cache.payload - 'fetched_at' - 'checked_at') IS DISTINCT FROM (EXCLUDED.payload - 'fetched_at' - 'checked_at')
+        OR trends_cache.updated_at IS NULL
+        OR trends_cache.updated_at <= NOW() - INTERVAL '15 minutes'
+        OR trends_cache.expires_at <= NOW() + INTERVAL '50 years';
     `;
     return rows.length;
   } catch (err) {

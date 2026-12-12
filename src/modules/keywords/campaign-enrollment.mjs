@@ -11,7 +11,6 @@ import { toSafePrimitiveString } from '../../domain/normalizers.mjs';
 import { MAX_VISUAL_ANNOTATION_TAGS, sanitizeVisualAnnotations } from '../../domain/pin-intelligence.mjs';
 import { DEFAULT_WORKSPACE_ID, parsePositiveWorkspaceId } from '../workspaces/context.mjs';
 import { initializeFolderKeywordNewbornScheduleTx } from '../newborn/cadence-store.mjs';
-import { addKeyword } from './settings.mjs';
 
 export function normalizeCandidateForMasterIngest(cand) {
   const annotations = sanitizeVisualAnnotations(cand.visual_annotations, { maxItems: MAX_VISUAL_ANNOTATION_TAGS });
@@ -268,15 +267,20 @@ export async function findUntrackedCandidateKeywords(sql, {
  * active transaction. Strictly NEVER fabricates `keyword_serp_positions` rows.
  */
 export async function ensureFolderKeywordsLinkedTx(tx, {
-  folderId,
+  folderId = null,
   workspaceId = DEFAULT_WORKSPACE_ID,
   keywords = [],
+  keywordIds = [],
   category = 'Newborn Breakout',
   notes = 'Auto-linked from Discover promotion'
 } = {}) {
-  const fid = Number(folderId);
-  if (!fid || !Number.isInteger(fid) || fid <= 0) return [];
+  const fid = (folderId === null || folderId === undefined || folderId === '')
+    ? null
+    : (Number.isInteger(Number(folderId)) && Number(folderId) > 0 ? Number(folderId) : NaN);
+  if (Number.isNaN(fid)) return [];
   const wid = parsePositiveWorkspaceId(workspaceId) || DEFAULT_WORKSPACE_ID;
+  const cleanCategory = (typeof category === 'string' && category.trim()) ? category.trim().slice(0, 100) : 'Newborn Breakout';
+  const cleanNotes = String(notes || 'Auto-linked from Discover promotion').slice(0, 255);
 
   const normalizedTerms = Array.from(new Set(
     (Array.isArray(keywords) ? keywords : [keywords])
@@ -284,52 +288,120 @@ export async function ensureFolderKeywordsLinkedTx(tx, {
       .filter(Boolean)
   )).sort((a, b) => a.localeCompare(b));
 
-  if (normalizedTerms.length === 0) return [];
+  const explicitIds = Array.from(new Set(
+    (Array.isArray(keywordIds) ? keywordIds : [keywordIds])
+      .map((id) => Number(id))
+      .filter((n) => Number.isInteger(n) && n > 0)
+  )).sort((a, b) => a - b);
 
-  const linked = [];
-  for (const kwTerm of normalizedTerms) {
-    const cleanSlug = kwTerm.replace(/[^a-z0-9]+/g, '-').replace(/^-+|-+$/g, '');
+  if (normalizedTerms.length === 0 && explicitIds.length === 0) return [];
+
+  const byId = new Map();
+  for (const id of explicitIds) byId.set(id, '');
+
+  if (normalizedTerms.length > 0) {
+    const termEntries = normalizedTerms.map((term) => ({
+      term,
+      slug: term.replace(/[^a-z0-9]+/g, '-').replace(/^-+|-+$/g, '')
+    }));
+    const slugList = Array.from(new Set(termEntries.map((e) => e.slug).filter(Boolean)));
     const existingRows = await tx`
       SELECT id, keyword
       FROM tracked_keywords
-      WHERE LOWER(keyword) = ${kwTerm}
-         OR (${cleanSlug} <> '' AND canonical_keyword = ${cleanSlug})
-      ORDER BY id ASC
-      LIMIT 1;
+      WHERE LOWER(keyword) = ANY(${normalizedTerms}::text[])
+         OR (${slugList.length > 0}::boolean = TRUE AND canonical_keyword = ANY(${slugList}::text[]))
+      ORDER BY id ASC;
     `;
-    let kwRow = (Array.isArray(existingRows) && existingRows[0]?.id) ? existingRows[0] : null;
-
-    if (!kwRow || !kwRow.id) {
-      kwRow = await addKeyword(tx, { keyword: kwTerm, category, workspaceId: wid });
+    const byLower = new Map();
+    const bySlug = new Map();
+    for (const row of (Array.isArray(existingRows) ? existingRows : [])) {
+      const kid = Number(row?.id);
+      if (!Number.isInteger(kid) || kid <= 0) continue;
+      const kwText = String(row.keyword || '').trim();
+      const lk = kwText.toLowerCase();
+      const slug = String(row.canonical_keyword || lk.replace(/[^a-z0-9]+/g, '-').replace(/^-+|-+$/g, '')).trim().toLowerCase();
+      if (lk && !byLower.has(lk)) byLower.set(lk, { id: kid, keyword: kwText });
+      if (slug && !bySlug.has(slug)) bySlug.set(slug, { id: kid, keyword: kwText });
     }
 
-    if (kwRow && kwRow.id) {
-      const kwId = Number(kwRow.id);
-      await tx`
-        INSERT INTO workspace_keywords (workspace_id, keyword_id, last_crawl_status, first_tracked_at, created_at, updated_at)
-        VALUES (${wid}, ${kwId}, 'pending', NOW(), NOW(), NOW())
-        ON CONFLICT (workspace_id, keyword_id) DO NOTHING;
+    const missingTerms = [];
+    for (const entry of termEntries) {
+      const hit = byLower.get(entry.term) || (entry.slug ? bySlug.get(entry.slug) : null);
+      if (hit?.id) {
+        byId.set(hit.id, hit.keyword || entry.term);
+      } else {
+        missingTerms.push(entry.term);
+      }
+    }
+
+    if (missingTerms.length > 0) {
+      const insertedRows = await tx`
+        INSERT INTO tracked_keywords (keyword, canonical_keyword, category, created_at, updated_at)
+        SELECT u.keyword, NULL, ${cleanCategory}, NOW(), NOW()
+        FROM UNNEST(${missingTerms}::text[]) AS u(keyword)
+        ORDER BY u.keyword ASC
+        ON CONFLICT (keyword) DO UPDATE SET
+          canonical_keyword = COALESCE(NULLIF(tracked_keywords.canonical_keyword, ''), NULL),
+          updated_at = NOW()
+        RETURNING id, keyword;
       `;
-      await tx`
-        INSERT INTO keyword_folder_items (folder_id, workspace_id, keyword_id, notes, added_at)
-        VALUES (${fid}, ${wid}, ${kwId}, ${String(notes || 'Auto-linked from Discover promotion').slice(0, 255)}, NOW())
-        ON CONFLICT (folder_id, keyword_id) DO NOTHING;
-      `;
-      linked.push({ id: kwId, keyword: kwRow.keyword || kwTerm });
+      for (const row of (Array.isArray(insertedRows) ? insertedRows : [])) {
+        const kid = Number(row?.id);
+        if (Number.isInteger(kid) && kid > 0) {
+          byId.set(kid, String(row.keyword || '').trim());
+        }
+      }
     }
   }
-  if (linked.length > 0) {
+
+  const sortedIds = Array.from(byId.keys())
+    .filter((n) => Number.isInteger(n) && n > 0)
+    .sort((a, b) => a - b);
+  if (sortedIds.length === 0) return [];
+
+  await tx`
+    INSERT INTO workspace_keywords (
+      workspace_id, keyword_id, is_active, last_crawl_status, first_tracked_at, created_at, updated_at
+    )
+    SELECT ${wid}, u.keyword_id, TRUE, 'pending', NOW(), NOW(), NOW()
+    FROM UNNEST(${sortedIds}::int[]) AS u(keyword_id)
+    ORDER BY u.keyword_id ASC
+    ON CONFLICT (workspace_id, keyword_id) DO UPDATE SET
+      is_active = TRUE,
+      updated_at = NOW()
+    WHERE workspace_keywords.is_active IS DISTINCT FROM TRUE;
+  `;
+
+  if (fid !== null) {
+    await tx`
+      INSERT INTO keyword_folder_items (folder_id, workspace_id, keyword_id, is_active, notes, added_at)
+      SELECT ${fid}, ${wid}, u.keyword_id, TRUE, n.notes, NOW()
+      FROM UNNEST(${sortedIds}::int[]) AS u(keyword_id)
+      CROSS JOIN (SELECT ${cleanNotes}::text AS notes) n
+      ORDER BY u.keyword_id ASC
+      ON CONFLICT (folder_id, keyword_id) DO UPDATE SET
+        is_active = TRUE,
+        notes = CASE
+          WHEN COALESCE(BTRIM(keyword_folder_items.notes), '') = '' AND EXCLUDED.notes <> ''
+            THEN EXCLUDED.notes
+          ELSE keyword_folder_items.notes
+        END
+      WHERE keyword_folder_items.is_active IS DISTINCT FROM TRUE
+        OR (COALESCE(BTRIM(keyword_folder_items.notes), '') = '' AND EXCLUDED.notes <> '');
+    `;
+
     try {
       await runInSavepoint(tx, 'sp_enroll_kw_newborn_sched', (sp) =>
         initializeFolderKeywordNewbornScheduleTx(sp, {
           workspaceId: wid,
           folderId: fid,
-          keywordIds: linked.map((k) => k.id)
+          keywordIds: sortedIds
         })
       );
     } catch (schedErr) {
       console.warn('[campaign-enrollment] Newborn schedule init warning:', schedErr?.message || String(schedErr));
     }
   }
-  return linked;
+
+  return sortedIds.map((id) => ({ id, keyword: byId.get(id) || '' }));
 }
