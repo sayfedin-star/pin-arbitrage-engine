@@ -16,7 +16,7 @@ import { redactSecrets } from '../../http/security-and-response.mjs';
  * and any initial boards discovered during profile sync.
  */
 export async function persistCompetitorSyncArtifacts(sql, {
-  updated, isPulseOnly = false, monthlyReach = 0, profileViews = 0,
+  updated, isPulseOnly = false, forceRefresh = false, monthlyReach = 0, profileViews = 0,
   followers = 0, totalPins = 0, totalBoards = 0, deltas = {}, initialBoards = []
 } = {}) {
   if (!updated) return;
@@ -77,11 +77,19 @@ export async function persistCompetitorSyncArtifacts(sql, {
       total_boards = CASE WHEN EXCLUDED.total_boards > 0 THEN EXCLUDED.total_boards ELSE competitor_history_snapshots.total_boards END,
       metadata = (CASE WHEN jsonb_typeof(competitor_history_snapshots.metadata) = 'object' THEN competitor_history_snapshots.metadata ELSE '{}'::jsonb END) || ${jsonbParam(sql, pinAgg)}
     WHERE
-      competitor_history_snapshots.monthly_reach IS DISTINCT FROM EXCLUDED.monthly_reach
-      OR competitor_history_snapshots.profile_views IS DISTINCT FROM EXCLUDED.profile_views
-      OR competitor_history_snapshots.follower_count IS DISTINCT FROM EXCLUDED.follower_count
-      OR competitor_history_snapshots.total_pins IS DISTINCT FROM EXCLUDED.total_pins
-      OR competitor_history_snapshots.total_boards IS DISTINCT FROM EXCLUDED.total_boards
+      (CASE
+        WHEN EXCLUDED.monthly_reach = ${PINTEREST_CEILING_VALUE} AND competitor_history_snapshots.monthly_reach > ${PINTEREST_CEILING_VALUE} THEN competitor_history_snapshots.monthly_reach
+        WHEN EXCLUDED.monthly_reach > 0 THEN EXCLUDED.monthly_reach
+        ELSE competitor_history_snapshots.monthly_reach
+      END) IS DISTINCT FROM competitor_history_snapshots.monthly_reach
+      OR (CASE
+        WHEN EXCLUDED.profile_views = ${PINTEREST_CEILING_VALUE} AND competitor_history_snapshots.profile_views > ${PINTEREST_CEILING_VALUE} THEN competitor_history_snapshots.profile_views
+        WHEN EXCLUDED.profile_views > 0 THEN EXCLUDED.profile_views
+        ELSE competitor_history_snapshots.profile_views
+      END) IS DISTINCT FROM competitor_history_snapshots.profile_views
+      OR (CASE WHEN EXCLUDED.follower_count > 0 THEN EXCLUDED.follower_count ELSE competitor_history_snapshots.follower_count END) IS DISTINCT FROM competitor_history_snapshots.follower_count
+      OR (CASE WHEN EXCLUDED.total_pins > 0 THEN EXCLUDED.total_pins ELSE competitor_history_snapshots.total_pins END) IS DISTINCT FROM competitor_history_snapshots.total_pins
+      OR (CASE WHEN EXCLUDED.total_boards > 0 THEN EXCLUDED.total_boards ELSE competitor_history_snapshots.total_boards END) IS DISTINCT FROM competitor_history_snapshots.total_boards
       OR (
         ${hasCatalogRollups}::boolean = TRUE
         AND (
@@ -167,12 +175,16 @@ export async function persistCompetitorSyncArtifacts(sql, {
             END,
             last_metadata_synced_at = NOW(),
             updated_at = NOW()
-          WHERE competitor_boards.name IS DISTINCT FROM EXCLUDED.name
+          WHERE ${Boolean(forceRefresh)} = TRUE
+             OR competitor_boards.last_metadata_synced_at IS NULL
+             OR (competitor_boards.last_metadata_synced_at AT TIME ZONE 'UTC')::date < (NOW() AT TIME ZONE 'UTC')::date
+             OR competitor_boards.name IS DISTINCT FROM EXCLUDED.name
+             OR competitor_boards.url IS DISTINCT FROM EXCLUDED.url
              OR competitor_boards.pin_count IS DISTINCT FROM EXCLUDED.pin_count
              OR competitor_boards.follower_count IS DISTINCT FROM EXCLUDED.follower_count
              OR competitor_boards.section_count IS DISTINCT FROM EXCLUDED.section_count
-             OR competitor_boards.last_pinned_at IS DISTINCT FROM EXCLUDED.last_pinned_at
-             OR competitor_boards.board_created_at IS DISTINCT FROM EXCLUDED.board_created_at;
+             OR COALESCE(EXCLUDED.last_pinned_at, competitor_boards.last_pinned_at) IS DISTINCT FROM competitor_boards.last_pinned_at
+             OR COALESCE(EXCLUDED.board_created_at, competitor_boards.board_created_at) IS DISTINCT FROM competitor_boards.board_created_at;
         `;
       }
     } catch (boardErr) {

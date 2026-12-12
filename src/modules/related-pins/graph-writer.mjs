@@ -93,7 +93,11 @@ export async function upsertCandidateGraphEdges(sql, edges, {
           COALESCE(x.aspect_ratio, 0.56),
           x.saves,
           x.repins,
-          COALESCE(x.save_rate, 0),
+          CASE
+            WHEN COALESCE(x.repins, 0) > 0 AND COALESCE(x.saves, 0) > 0
+              THEN ROUND((x.repins::numeric / x.saves::numeric) * 100, 2)
+            ELSE COALESCE(x.save_rate, 0)
+          END,
           x.domain,
           NULLIF(x.destination_url, ''),
           COALESCE(x.is_product, FALSE),
@@ -163,6 +167,12 @@ export async function upsertCandidateGraphEdges(sql, edges, {
           OR COALESCE(EXCLUDED.aspect_ratio, candidate_graph_nodes.aspect_ratio) IS DISTINCT FROM candidate_graph_nodes.aspect_ratio
           OR (CASE WHEN candidate_graph_nodes.saves IS NULL AND EXCLUDED.saves IS NULL THEN NULL ELSE GREATEST(COALESCE(candidate_graph_nodes.saves, 0), COALESCE(EXCLUDED.saves, 0)) END) IS DISTINCT FROM candidate_graph_nodes.saves
           OR (CASE WHEN candidate_graph_nodes.repins IS NULL AND EXCLUDED.repins IS NULL THEN NULL ELSE GREATEST(COALESCE(candidate_graph_nodes.repins, 0), COALESCE(EXCLUDED.repins, 0)) END) IS DISTINCT FROM candidate_graph_nodes.repins
+          OR (CASE
+            WHEN GREATEST(COALESCE(candidate_graph_nodes.repins, 0), COALESCE(EXCLUDED.repins, 0)) > 0
+              AND GREATEST(COALESCE(candidate_graph_nodes.saves, 0), COALESCE(EXCLUDED.saves, 0)) > 0
+              THEN ROUND((GREATEST(COALESCE(candidate_graph_nodes.repins, 0), COALESCE(EXCLUDED.repins, 0))::numeric / GREATEST(COALESCE(candidate_graph_nodes.saves, 0), COALESCE(EXCLUDED.saves, 0))::numeric) * 100, 2)
+            ELSE COALESCE(EXCLUDED.save_rate, candidate_graph_nodes.save_rate)
+          END) IS DISTINCT FROM candidate_graph_nodes.save_rate
           OR COALESCE(NULLIF(EXCLUDED.domain, ''), candidate_graph_nodes.domain) IS DISTINCT FROM candidate_graph_nodes.domain
           OR COALESCE(NULLIF(EXCLUDED.destination_url, ''), candidate_graph_nodes.destination_url) IS DISTINCT FROM candidate_graph_nodes.destination_url
           OR (COALESCE(candidate_graph_nodes.is_product, FALSE) OR COALESCE(EXCLUDED.is_product, FALSE)) IS DISTINCT FROM candidate_graph_nodes.is_product
@@ -198,7 +208,7 @@ export async function upsertCandidateGraphEdges(sql, edges, {
           x.domain,
           NULLIF(x.destination_url, ''),
           COALESCE(x.is_product, FALSE),
-          NULLIF(x.pin_created_at, '')::timestamptz,
+          NULLIF(TRIM(COALESCE(x.pin_created_at, '')), '')::timestamptz,
           x.age_days,
           NULLIF(x.creator_username, ''),
           NULLIF(x.creator_name, ''),
@@ -218,7 +228,7 @@ export async function upsertCandidateGraphEdges(sql, edges, {
             destination_url text,
             is_product boolean,
             pin_created_at text,
-            age_days int,
+            age_days numeric,
             creator_username varchar,
             creator_name varchar,
             provenance_engine varchar
@@ -251,6 +261,12 @@ export async function upsertCandidateGraphEdges(sql, edges, {
           OR COALESCE(NULLIF(NULLIF(EXCLUDED.dominant_color, ''), '#888888'), candidate_graph_nodes.dominant_color) IS DISTINCT FROM candidate_graph_nodes.dominant_color
           OR (CASE WHEN candidate_graph_nodes.saves IS NULL AND EXCLUDED.saves IS NULL THEN NULL ELSE GREATEST(COALESCE(candidate_graph_nodes.saves, 0), COALESCE(EXCLUDED.saves, 0)) END) IS DISTINCT FROM candidate_graph_nodes.saves
           OR (CASE WHEN candidate_graph_nodes.repins IS NULL AND EXCLUDED.repins IS NULL THEN NULL ELSE GREATEST(COALESCE(candidate_graph_nodes.repins, 0), COALESCE(EXCLUDED.repins, 0)) END) IS DISTINCT FROM candidate_graph_nodes.repins
+          OR (CASE
+            WHEN GREATEST(COALESCE(candidate_graph_nodes.repins, 0), COALESCE(EXCLUDED.repins, 0)) > 0
+              AND GREATEST(COALESCE(candidate_graph_nodes.saves, 0), COALESCE(EXCLUDED.saves, 0)) > 0
+              THEN ROUND((GREATEST(COALESCE(candidate_graph_nodes.repins, 0), COALESCE(EXCLUDED.repins, 0))::numeric / GREATEST(COALESCE(candidate_graph_nodes.saves, 0), COALESCE(EXCLUDED.saves, 0))::numeric) * 100, 2)
+            ELSE COALESCE(EXCLUDED.save_rate, candidate_graph_nodes.save_rate)
+          END) IS DISTINCT FROM candidate_graph_nodes.save_rate
           OR COALESCE(NULLIF(EXCLUDED.domain, ''), candidate_graph_nodes.domain) IS DISTINCT FROM candidate_graph_nodes.domain
           OR COALESCE(NULLIF(EXCLUDED.destination_url, ''), candidate_graph_nodes.destination_url) IS DISTINCT FROM candidate_graph_nodes.destination_url
           OR (COALESCE(candidate_graph_nodes.is_product, FALSE) OR COALESCE(EXCLUDED.is_product, FALSE)) IS DISTINCT FROM candidate_graph_nodes.is_product

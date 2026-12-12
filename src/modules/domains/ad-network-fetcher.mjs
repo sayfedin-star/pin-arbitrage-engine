@@ -314,6 +314,29 @@ export async function fetchAndCacheDomainAdNetwork(sql, rawDomain, { forceRefres
         raw_header_snippet = COALESCE(EXCLUDED.raw_header_snippet, domain_facts.raw_header_snippet),
         ads_checked_at = NOW(),
         updated_at = NOW()
+      WHERE ${Boolean(forceRefresh)} = TRUE
+        OR domain_facts.ads_checked_at IS NULL
+        OR domain_facts.ads_checked_at <= NOW() - INTERVAL '2 minutes'
+        OR (CASE
+          WHEN EXCLUDED.ad_network IN ('failed', 'protected', 'unchecked')
+            AND domain_facts.ad_network IS NOT NULL
+            AND domain_facts.ad_network NOT IN ('failed', 'protected', 'unchecked')
+            THEN domain_facts.ad_network
+          ELSE EXCLUDED.ad_network
+        END) IS DISTINCT FROM domain_facts.ad_network
+        OR COALESCE(EXCLUDED.ad_manager_domain, domain_facts.ad_manager_domain) IS DISTINCT FROM domain_facts.ad_manager_domain
+        OR COALESCE(EXCLUDED.primary_pub_id, domain_facts.primary_pub_id) IS DISTINCT FROM domain_facts.primary_pub_id
+        OR COALESCE(EXCLUDED.previous_ad_network, domain_facts.previous_ad_network) IS DISTINCT FROM domain_facts.previous_ad_network
+        OR COALESCE(EXCLUDED.ad_switched_at, domain_facts.ad_switched_at) IS DISTINCT FROM domain_facts.ad_switched_at
+        OR EXCLUDED.ad_network_history IS DISTINCT FROM domain_facts.ad_network_history
+        OR (CASE
+          WHEN EXCLUDED.ads_txt_status IN ('failed', 'protected', 'pending')
+            AND domain_facts.ad_network IS NOT NULL
+            AND domain_facts.ad_network NOT IN ('failed', 'protected', 'unchecked')
+            THEN COALESCE(domain_facts.ads_txt_status, EXCLUDED.ads_txt_status)
+          ELSE EXCLUDED.ads_txt_status
+        END) IS DISTINCT FROM domain_facts.ads_txt_status
+        OR COALESCE(EXCLUDED.raw_header_snippet, domain_facts.raw_header_snippet) IS DISTINCT FROM domain_facts.raw_header_snippet
       RETURNING
         domain,
         ad_network AS current_ad_network,
@@ -338,14 +361,14 @@ export async function fetchAndCacheDomainAdNetwork(sql, rawDomain, { forceRefres
     return normalizeMonetizationRecord({
       domain: cleanDomain,
       current_ad_network: finalNetwork,
-      ad_manager_domain: managerDomain,
-      primary_pub_id: primaryPubId,
+      ad_manager_domain: managerDomain ?? existing?.ad_manager_domain ?? null,
+      primary_pub_id: primaryPubId ?? existing?.primary_pub_id ?? null,
       previous_ad_network: prevNetwork,
       switched_at: switchedAt,
       network_history: networkHistory,
-      ads_txt_status: adsTxtStatus,
-      raw_header_snippet: headerSnippet,
-      checked_at: new Date().toISOString()
+      ads_txt_status: finalAdsTxtStatus,
+      raw_header_snippet: headerSnippet ?? existing?.raw_header_snippet ?? null,
+      checked_at: existing?.ads_checked_at || new Date().toISOString()
     });
   } catch (dbWriteErr) {
     console.error(`[ad-network-service] DB persist failed for ${redactDomain(cleanDomain)}:`, redactSecrets(redactText(dbWriteErr?.message || String(dbWriteErr), { domains: [cleanDomain] })));
@@ -357,14 +380,14 @@ export async function fetchAndCacheDomainAdNetwork(sql, rawDomain, { forceRefres
     return normalizeMonetizationRecord({
       domain: cleanDomain,
       current_ad_network: finalNetwork,
-      ad_manager_domain: managerDomain,
-      primary_pub_id: primaryPubId,
+      ad_manager_domain: managerDomain ?? existing?.ad_manager_domain ?? null,
+      primary_pub_id: primaryPubId ?? existing?.primary_pub_id ?? null,
       previous_ad_network: prevNetwork,
       switched_at: switchedAt,
       network_history: networkHistory,
-      ads_txt_status: adsTxtStatus,
-      raw_header_snippet: headerSnippet,
-      checked_at: new Date().toISOString()
+      ads_txt_status: finalAdsTxtStatus,
+      raw_header_snippet: headerSnippet ?? existing?.raw_header_snippet ?? null,
+      checked_at: existing?.ads_checked_at || new Date().toISOString()
     });
   }
 }
