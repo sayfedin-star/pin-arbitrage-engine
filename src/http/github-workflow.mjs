@@ -63,6 +63,27 @@ const DECLARED_WORKFLOW_INPUTS = Object.freeze({
   'ci.yml': new Set(['mode'])
 });
 
+const BOOLEAN_WORKFLOW_INPUTS = Object.freeze({
+  'crawler-pipeline.yml': new Set(['personal_boards_only']),
+  'keyword-intelligence-velocity.yml': new Set(['enable_serp_harvest', 'force_refresh', 'force_deep_refresh']),
+  'newborn-hunter.yml': new Set(['force']),
+  'related-pins-crawler.yml': new Set(['force_recrawl']),
+  'taxonomy-harvester.yml': new Set(['force_refresh', 'skip_wakeup']),
+  'creator-profile-metrics.yml': new Set(['force_refresh', 'skip_wakeup']),
+  'domain-intelligence.yml': new Set(['force_refresh', 'skip_wakeup'])
+});
+
+export function parseStrictWorkflowBoolean(raw) {
+  if (raw === true || raw === 1) return { ok: true, value: 'true' };
+  if (raw === false || raw === 0) return { ok: true, value: 'false' };
+  if (typeof raw === 'string') {
+    const norm = raw.trim().toLowerCase();
+    if (norm === 'true' || norm === '1') return { ok: true, value: 'true' };
+    if (norm === 'false' || norm === '0') return { ok: true, value: 'false' };
+  }
+  return { ok: false, value: null };
+}
+
 /**
  * Validates choice-typed workflow_dispatch inputs against canonical GitHub workflow schemas.
  */
@@ -106,23 +127,24 @@ function validateWorkflowInputContract(workflowFile, inputs) {
   const safeInputs = inputs ?? {};
   const keys = Object.keys(safeInputs);
   if (keys.length > MAX_GITHUB_WORKFLOW_INPUTS) {
-    return {
-      ok: false,
-      message: `GitHub workflow_dispatch supports at most ${MAX_GITHUB_WORKFLOW_INPUTS} inputs (received ${keys.length} for ${workflowFile}).`
-    };
+    return { ok: false, message: `GitHub workflow_dispatch supports at most ${MAX_GITHUB_WORKFLOW_INPUTS} inputs (received ${keys.length} for ${workflowFile}).` };
   }
   const declared = DECLARED_WORKFLOW_INPUTS[workflowFile];
-  if (declared) {
-    for (const key of keys) {
-      if (!declared.has(key)) {
-        return {
-          ok: false,
-          message: `Undeclared workflow_dispatch input "${key}" for ${workflowFile}.`
-        };
+  const boolKeys = BOOLEAN_WORKFLOW_INPUTS[workflowFile];
+  const normalizedInputs = { ...safeInputs };
+  for (const key of keys) {
+    if (declared && !declared.has(key)) {
+      return { ok: false, message: `Undeclared workflow_dispatch input "${key}" for ${workflowFile}.` };
+    }
+    if (boolKeys?.has(key) && safeInputs[key] !== undefined && safeInputs[key] !== null && safeInputs[key] !== '') {
+      const parsed = parseStrictWorkflowBoolean(safeInputs[key]);
+      if (!parsed.ok) {
+        return { ok: false, message: `Invalid boolean input "${key}" for ${workflowFile}. Allowed values: true, false, 1, 0.` };
       }
+      normalizedInputs[key] = parsed.value;
     }
   }
-  return { ok: true };
+  return { ok: true, normalizedInputs };
 }
 
 /**
@@ -176,103 +198,34 @@ export async function dispatchGitHubWorkflow(envOrOptions, maybeOptions = {}) {
   } = options || {};
 
   const { githubToken, githubRepo } = resolveGitHubAuth(env, { allowPat, defaultRepo });
-  if (!workflowFile) {
-    const msg = 'Missing workflowFile for GitHub dispatch';
-    return {
-      ok: false,
-      status: 400,
-      missingToken: false,
-      hasToken: Boolean(githubToken),
-      githubRepo,
-      error: msg,
-      errorText: msg
-    };
-  }
+  const failDispatch = (status, msg, extra = {}) => ({
+    ok: false, status, missingToken: false, hasToken: Boolean(githubToken), githubRepo, error: msg, errorText: msg, ...extra
+  });
+  if (!workflowFile) return failDispatch(400, 'Missing workflowFile for GitHub dispatch');
 
   const cleanWorkflow = String(workflowFile).trim();
   if (!/^[a-zA-Z0-9._-]+\.ya?ml$/i.test(cleanWorkflow) || cleanWorkflow.includes('..') || cleanWorkflow.includes('/')) {
-    const msg = 'Invalid workflowFile name for GitHub dispatch';
-    return {
-      ok: false,
-      status: 400,
-      missingToken: false,
-      hasToken: Boolean(githubToken),
-      githubRepo,
-      error: msg,
-      errorText: msg
-    };
+    return failDispatch(400, 'Invalid workflowFile name for GitHub dispatch');
   }
 
   const choiceCheck = validateWorkflowChoiceInputs(cleanWorkflow, inputs);
-  if (!choiceCheck.ok) {
-    return {
-      ok: false,
-      status: 400,
-      code: 'BAD_REQUEST',
-      missingToken: false,
-      hasToken: Boolean(githubToken),
-      githubRepo,
-      error: choiceCheck.message,
-      errorText: choiceCheck.message
-    };
-  }
+  if (!choiceCheck.ok) return failDispatch(400, choiceCheck.message, { code: 'BAD_REQUEST' });
 
   const inputContract = validateWorkflowInputContract(cleanWorkflow, inputs);
-  if (!inputContract.ok) {
-    return {
-      ok: false,
-      status: 400,
-      code: 'BAD_REQUEST',
-      missingToken: false,
-      hasToken: Boolean(githubToken),
-      githubRepo,
-      error: inputContract.message,
-      errorText: inputContract.message
-    };
-  }
+  if (!inputContract.ok) return failDispatch(400, inputContract.message, { code: 'BAD_REQUEST' });
 
   if (!githubToken || !githubRepo) {
     const missingToken = !githubToken;
-    const msg = missingToken
-      ? 'GITHUB_TOKEN_MISSING'
-      : 'Missing GITHUB_REPOSITORY in environment';
-    return {
-      ok: false,
-      status: 503,
-      code: 'GITHUB_TOKEN_MISSING',
-      missingToken,
-      hasToken: Boolean(githubToken),
-      githubRepo,
-      error: msg,
-      errorText: msg
-    };
+    return failDispatch(503, missingToken ? 'GITHUB_TOKEN_MISSING' : 'Missing GITHUB_REPOSITORY in environment', { code: 'GITHUB_TOKEN_MISSING', missingToken });
   }
 
   const cleanRepo = String(githubRepo).trim();
   const cleanRef = String(ref ?? '').trim() || 'main';
   if (!/^[a-zA-Z0-9._-]+\/[a-zA-Z0-9._-]+$/.test(cleanRepo) || cleanRepo.includes('..')) {
-    const msg = 'Invalid GITHUB_REPOSITORY format for GitHub dispatch';
-    return {
-      ok: false,
-      status: 400,
-      missingToken: false,
-      hasToken: true,
-      githubRepo: cleanRepo,
-      error: msg,
-      errorText: msg
-    };
+    return failDispatch(400, 'Invalid GITHUB_REPOSITORY format for GitHub dispatch', { hasToken: true, githubRepo: cleanRepo });
   }
   if (!cleanRef || !/^[^\s?#\\]+$/.test(cleanRef) || cleanRef.includes('..')) {
-    const msg = 'Invalid git ref for GitHub dispatch';
-    return {
-      ok: false,
-      status: 400,
-      missingToken: false,
-      hasToken: true,
-      githubRepo: cleanRepo,
-      error: msg,
-      errorText: msg
-    };
+    return failDispatch(400, 'Invalid git ref for GitHub dispatch', { hasToken: true, githubRepo: cleanRepo });
   }
 
   const dispatchUrl = `https://api.github.com/repos/${cleanRepo}/actions/workflows/${cleanWorkflow}/dispatches`;
@@ -289,21 +242,12 @@ export async function dispatchGitHubWorkflow(envOrOptions, maybeOptions = {}) {
       },
       body: JSON.stringify({
         ref: cleanRef,
-        inputs: inputs ?? {}
+        inputs: inputContract.normalizedInputs
       }),
       signal: AbortSignal.timeout(timeoutMs)
     });
   } catch (err) {
-    const msg = err?.message || 'GitHub workflow dispatch network error';
-    return {
-      ok: false,
-      status: 502,
-      missingToken: false,
-      hasToken: true,
-      githubRepo,
-      error: msg,
-      errorText: msg
-    };
+    return failDispatch(502, err?.message || 'GitHub workflow dispatch network error', { hasToken: true });
   }
 
   if (ghRes.ok || ghRes.status === 204) {

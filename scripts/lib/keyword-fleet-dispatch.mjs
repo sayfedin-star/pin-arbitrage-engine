@@ -242,15 +242,22 @@ export async function runKeywordFleetDispatch({ sql, env = process.env }) {
         env
       });
       const topNExtra = `Top ${explicitEnvSerpPins ?? globalFallbackSerpPins}`;
-      const buildModeATasks = (compact) => {
-        const velocityKeywordIdsCsv = compact ? '' : velocityTargetRows.map((r) => r.id).join(',');
-        const allSerpIdsCsv = compact ? '' : serpTargetRows.map((r) => r.id).join(',');
+      const hasDurableDbReloadKey = isSweepAll || Boolean(intakeBatchId);
+      const buildModeATasks = (compact, { deduplicateAllSerp = false } = {}) => {
+        const omitIdLists = compact && hasDurableDbReloadKey;
+        const velocityKeywordIdsCsv = omitIdLists ? '' : velocityTargetRows.map((r) => r.id).join(',');
+        const allSerpIdsCsv = (omitIdLists || deduplicateAllSerp) ? '' : serpTargetRows.map((r) => r.id).join(',');
+        const allKeywordIdsCsv = compact ? '' : velocityKeywordIdsCsv;
         const tasks = [];
         for (let w = 0; w < WORKER_COUNT; w++) {
           const serpChunk = serpTargetRows.filter((_, idx) => idx % WORKER_COUNT === w);
-          const serpChunkCsv = compact ? '' : serpChunk.map((r) => r.id).join(',');
+          const serpChunkCsv = omitIdLists ? '' : serpChunk.map((r) => r.id).join(',');
           const expChunk = expansionTargetRows.filter((_, idx) => idx % WORKER_COUNT === w);
-          const expChunkCsv = compact ? '' : expChunk.map((r) => r.id).join(',');
+          const expChunkCsv = omitIdLists ? '' : expChunk.map((r) => r.id).join(',');
+          const velChunk = velocityTargetRows.filter((_, idx) => idx % WORKER_COUNT === w);
+          const scopedChunkCsv = (!hasDurableDbReloadKey && !omitIdLists)
+            ? Array.from(new Set([...serpChunk.map((r) => r.id), ...velChunk.map((r) => r.id), ...expChunk.map((r) => r.id)])).join(',')
+            : '';
           const displayLabel = serpChunk.length > 0
             ? formatOpaqueShardLabel({ slot: w + 1, total: WORKER_COUNT, count: serpChunk.length, unit: 'kw', extra: topNExtra })
             : (expChunk.length > 0
@@ -272,6 +279,7 @@ export async function runKeywordFleetDispatch({ sql, env = process.env }) {
             target_keyword: isSweepAll ? 'all' : (compact || intakeBatchId || ciRedact ? '' : commaKeywords.join(',')),
             intake_batch_id: intakeBatchId,
             scoped_keywords: !isSweepAll || Boolean(intakeBatchId),
+            scoped_keyword_ids: scopedChunkCsv,
             workspace_id: workspaceId !== null ? String(workspaceId) : 'all',
             display_label: displayLabel,
             keyword: displayLabel,
@@ -280,8 +288,8 @@ export async function runKeywordFleetDispatch({ sql, env = process.env }) {
             serp_keyword_ids: serpChunkCsv,
             all_serp_keyword_ids: allSerpIdsCsv,
             velocity_keyword_ids: velocityKeywordIdsCsv,
-            all_keyword_ids: velocityKeywordIdsCsv,
-            run_expansion: hasExpansionTargets && (compact || expChunk.length > 0),
+            all_keyword_ids: allKeywordIdsCsv,
+            run_expansion: hasExpansionTargets && (omitIdLists || expChunk.length > 0),
             expansion_keyword_ids: expChunkCsv,
             expansion_keywords_count: expChunk.length,
             expansion_country: expansionCountry,
@@ -309,6 +317,9 @@ export async function runKeywordFleetDispatch({ sql, env = process.env }) {
       if (!isCompactMatrix && shouldUseCompactMatrix({ matrixTasks, maxBytes: COMPACT_MATRIX_BYTE_THRESHOLD })) {
         isCompactMatrix = true;
         matrixTasks = buildModeATasks(true);
+      }
+      if (isCompactMatrix && !hasDurableDbReloadKey && shouldUseCompactMatrix({ matrixTasks, maxBytes: COMPACT_MATRIX_BYTE_THRESHOLD })) {
+        matrixTasks = buildModeATasks(true, { deduplicateAllSerp: true });
       }
     }
 

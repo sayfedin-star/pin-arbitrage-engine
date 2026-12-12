@@ -7,13 +7,13 @@ inputs:
     required: false
     default: ''
   machine-id:
-    description: 'InstaBox Machine ID'
+    description: 'InstaBox Machine ID (auto-falls back when instabox-api-key is set)'
     required: false
-    default: 'm_agq2t32m5xv5joj67rqoze5h4u'
+    default: ''
   db-hostname:
-    description: 'Cloudflare Tunnel Hostname for DB'
+    description: 'Cloudflare Tunnel Hostname for DB (auto-falls back to db.hymum.com when CF Access credentials are set)'
     required: false
-    default: 'db.hymum.com'
+    default: ''
   skip-wakeup:
     description: 'Skip InstaBox API wakeup call when Stage 0 already woke the VM'
     required: false
@@ -52,9 +52,14 @@ runs:
         HEALTH_API_SECRET_KEY: ${{ inputs.api-secret-key }}
       run: |
         set -uo pipefail
+        if [ -z "${IB_API_KEY}" ]; then
+          echo "24/7 dedicated VPS mode (INSTABOX_API_KEY unset) — skipping InstaBox VM wakeup (no-op)."
+          exit 0
+        fi
         if [ "${IB_SKIP_WAKEUP}" = "true" ] || [ "${SKIP_WAKEUP:-false}" = "true" ]; then
           echo "Skipping InstaBox wakeup API call (already woken by Stage 0)."
         elif [ -n "${IB_API_KEY}" ]; then
+          IB_MACHINE_ID="${IB_MACHINE_ID:-m_agq2t32m5xv5joj67rqoze5h4u}"
           echo "Inspecting InstaBox machine ${IB_MACHINE_ID} lifecycle state (120m->480m dynamic runtime guard)..."
           META_JSON=$(curl -s --max-time 15 "https://api.instabox.sh/v1/machines/${IB_MACHINE_ID}" \
             -H "Authorization: Bearer ${IB_API_KEY}" \
@@ -296,6 +301,7 @@ runs:
         fi
 
     - name: 1b. Restore cached cloudflared-linux-amd64 binary (2026.11.1)
+      if: inputs.cf-access-client-id != '' && inputs.cf-access-client-secret != ''
       uses: actions/cache@v5
       with:
         path: ~/.cache/cloudflared
@@ -312,6 +318,11 @@ runs:
         CF_ACCESS_CLIENT_SECRET: ${{ inputs.cf-access-client-secret }}
       run: |
         set -eo pipefail
+        if [ -z "${CF_ACCESS_CLIENT_ID}" ] || [ -z "${CF_ACCESS_CLIENT_SECRET}" ]; then
+          echo "24/7 dedicated VPS mode (CF_ACCESS_CLIENT_ID / CF_ACCESS_CLIENT_SECRET unset) — skipping cloudflared and passing DATABASE_URL directly through."
+          exit 0
+        fi
+        EFFECTIVE_DB_HOSTNAME="${DB_HOSTNAME:-db.hymum.com}"
         CLOUDFLARED_VERSION="2026.11.1"
         CLOUDFLARED_DEB_SHA256="744ce90be92adb361103d51c85f78646314c47e4a68bbaadfe12ab5acc16c9b6"
         CLOUDFLARED_CACHE_DIR="${HOME}/.cache/cloudflared"
@@ -339,22 +350,20 @@ runs:
         fi
 
         # Pass Cloudflare Access Service Token via environment variables (NEVER CLI argv / ps aux)
-        CF_ACCESS_ARGS=(access tcp --hostname "${DB_HOSTNAME}" --url 127.0.0.1:5432)
-        if [ -n "${CF_ACCESS_CLIENT_ID}" ] && [ -n "${CF_ACCESS_CLIENT_SECRET}" ]; then
-          export TUNNEL_SERVICE_TOKEN_ID="${CF_ACCESS_CLIENT_ID}"
-          export TUNNEL_SERVICE_TOKEN_SECRET="${CF_ACCESS_CLIENT_SECRET}"
-        fi
+        CF_ACCESS_ARGS=(access tcp --hostname "${EFFECTIVE_DB_HOSTNAME}" --url 127.0.0.1:5432)
+        export TUNNEL_SERVICE_TOKEN_ID="${CF_ACCESS_CLIENT_ID}"
+        export TUNNEL_SERVICE_TOKEN_SECRET="${CF_ACCESS_CLIENT_SECRET}"
 
         CLOUDFLARED_LOG="/tmp/cloudflared.log"
         (umask 077 && : > "${CLOUDFLARED_LOG}")
 
-        echo "Starting Cloudflare TCP proxy to ${DB_HOSTNAME} on 127.0.0.1:5432..."
+        echo "Starting Cloudflare TCP proxy to ${EFFECTIVE_DB_HOSTNAME} on 127.0.0.1:5432..."
         cloudflared "${CF_ACCESS_ARGS[@]}" >> "${CLOUDFLARED_LOG}" 2>&1 &
         CLOUDFLARED_PID=$!
         (umask 077 && printf '%s\n' "${CLOUDFLARED_PID}" > /tmp/pae-cloudflared.pid)
 
         set +e
-        echo "Verifying end-to-end PostgreSQL responsiveness over Cloudflare Tunnel (127.0.0.1:5432 -> ${DB_HOSTNAME})..."
+        echo "Verifying end-to-end PostgreSQL responsiveness over Cloudflare Tunnel (127.0.0.1:5432 -> ${EFFECTIVE_DB_HOSTNAME})..."
         HANDSHAKE_OK=false
         for i in {1..20}; do
           if node -e '
@@ -377,6 +386,7 @@ runs:
         done
 
         if [ "${HANDSHAKE_OK}" != "true" ] && [ -n "${IB_API_KEY}" ]; then
+          IB_MACHINE_ID="${IB_MACHINE_ID:-m_agq2t32m5xv5joj67rqoze5h4u}"
           echo "⚠️ Initial 20s probe failed. Attempting emergency InstaBox machine wakeup/resume on ${IB_MACHINE_ID}..."
           RETRY_IDEMP_KEY="gha-retry-wake-${IB_MACHINE_ID}-${GITHUB_RUN_ID:-0}-$(date +%s)"
           RETRY_START=$(curl -s --max-time 15 -X POST "https://api.instabox.sh/v1/machines/${IB_MACHINE_ID}/start" \
@@ -423,7 +433,7 @@ runs:
         fi
 
         if [ "${HANDSHAKE_OK}" != "true" ]; then
-          echo "❌ FATAL: Remote PostgreSQL handshake over Cloudflare Tunnel (127.0.0.1:5432 -> ${DB_HOSTNAME}) failed to respond."
+          echo "❌ FATAL: Remote PostgreSQL handshake over Cloudflare Tunnel (127.0.0.1:5432 -> ${EFFECTIVE_DB_HOSTNAME}) failed to respond."
           echo "--- Diagnostic Information ---"
           echo "cloudflared processes:"
           ps -eo pid,ppid,user,stat,etime,comm | grep "[c]loudflared" || echo "No running cloudflared process found!"

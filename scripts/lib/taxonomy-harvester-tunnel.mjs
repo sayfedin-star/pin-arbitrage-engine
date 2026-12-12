@@ -117,7 +117,7 @@ export async function withManagedCloudflaredTunnel(fn, opts = {}) {
   const cfClientId = String(opts.cfAccessClientId ?? env.CF_ACCESS_CLIENT_ID ?? '').trim();
   const cfClientSecret = String(opts.cfAccessClientSecret ?? env.CF_ACCESS_CLIENT_SECRET ?? '').trim();
   const explicitDbHost = String(opts.dbHostname ?? env.DB_HOSTNAME ?? '').trim();
-  if (!cfClientId && !explicitDbHost) return await fn({ tunnelSpawned: false, reusedExisting: false, pid: null });
+  if (!cfClientId || !cfClientSecret) return await fn({ tunnelSpawned: false, reusedExisting: false, pid: null });
 
   const host = String(opts.host ?? DEFAULT_HOST).trim() || DEFAULT_HOST;
   const port = Number(opts.port ?? DEFAULT_PORT) || DEFAULT_PORT;

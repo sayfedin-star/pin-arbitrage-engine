@@ -56,6 +56,8 @@ export async function runGlobalKeywordSweepMode({ sql, signal = null, cfg }) {
     expansionKeywordIdsInput = [],
     expansionCountry = 'US',
     scopedKeywordsEnv = false,
+    scopedKeywordIdsInput = [],
+    targetKeywordIdsInput = [],
     rawTargetKeyword = '',
     targetKeyword,
     keywordIdInput,
@@ -74,14 +76,21 @@ export async function runGlobalKeywordSweepMode({ sql, signal = null, cfg }) {
   } = cfg;
 
   const cleanRawTarget = String(rawTargetKeyword || '').trim().toLowerCase();
-  const isTargetedCommaRun = Boolean(intakeBatchId || scopedKeywordsEnv || (cleanRawTarget && !['all', 'cron', '*'].includes(cleanRawTarget)));
+  const fallbackScopedIds = Array.from(new Set(
+    [...scopedKeywordIdsInput, ...targetKeywordIdsInput].map(Number).filter((n) => Number.isInteger(n) && n > 0)
+  ));
+  const isTargetedCommaRun = Boolean(
+    intakeBatchId || scopedKeywordsEnv || fallbackScopedIds.length > 0 || (cleanRawTarget && !['all', 'cron', '*'].includes(cleanRawTarget))
+  );
   const commaTargets = (cleanRawTarget && !['all', 'cron', '*'].includes(cleanRawTarget))
     ? Array.from(new Set(cleanRawTarget.split(',').map((s) => s.trim().toLowerCase()).filter(Boolean)))
     : [];
 
   let velocityKeywordIds = velocityKeywordIdsInput.length > 0 ? velocityKeywordIdsInput : [];
   if (velocityKeywordIds.length === 0 && !hasExplicitAllKeywordIdsEnv) {
-    if (isTargetedCommaRun && commaTargets.length > 0) {
+    if (fallbackScopedIds.length > 0) {
+      velocityKeywordIds = fallbackScopedIds;
+    } else if (isTargetedCommaRun && commaTargets.length > 0) {
       velocityKeywordIds = await queryModeATargetedKeywordIds(sql, { workspaceIdInput, filterSqlFn: activeVelocityCampaignFilterSql, terms: commaTargets });
     } else if (scopedKeywordsEnv) {
       velocityKeywordIds = [];
@@ -99,7 +108,7 @@ export async function runGlobalKeywordSweepMode({ sql, signal = null, cfg }) {
     } else if (isTargetedCommaRun && commaTargets.length > 0) {
       allSerpFleetKeywordIds = await queryModeATargetedKeywordIds(sql, { workspaceIdInput, filterSqlFn: activeSerpCampaignFilterSql, terms: commaTargets });
     } else if (scopedKeywordsEnv) {
-      allSerpFleetKeywordIds = serpKeywordIdsInput;
+      allSerpFleetKeywordIds = serpKeywordIdsInput.length > 0 ? serpKeywordIdsInput : fallbackScopedIds;
     } else if (targetKeyword && workerTotal === 1 && !hasExplicitKeywordIdsEnv) {
       allSerpFleetKeywordIds = await queryModeATargetedKeywordIds(sql, { workspaceIdInput, filterSqlFn: activeSerpCampaignFilterSql, terms: [targetKeyword] });
     } else if (!hasExplicitKeywordIdsEnv || ['all', 'cron', '*'].includes(cleanRawTarget)) {
@@ -110,24 +119,29 @@ export async function runGlobalKeywordSweepMode({ sql, signal = null, cfg }) {
   }
 
   const useCompactDbSerpSlice = Boolean(
-    compactMatrix && enableSerpHarvest && !hasExplicitKeywordIdsEnv && (!scopedKeywordsEnv || commaTargets.length > 0)
+    compactMatrix && enableSerpHarvest && !hasExplicitKeywordIdsEnv && serpKeywordIdsInput.length === 0 && (!scopedKeywordsEnv || commaTargets.length > 0)
   );
   const mySerpKeywordIds = hasExplicitKeywordIdsEnv
     ? serpKeywordIdsInput
-    : (useCompactDbSerpSlice
-      ? await queryModeACompactSerpSlice(sql, {
-          workspaceIdInput,
-          filterSqlFn: activeSerpCampaignFilterSql,
-          terms: isTargetedCommaRun ? commaTargets : [],
-          workerIndex,
-          workerTotal
-        })
-      : (keywordIdInput && workerTotal === 1
-        ? allSerpFleetKeywordIds.filter((id) => id === keywordIdInput)
-        : allSerpFleetKeywordIds.filter((_, idx) => idx % workerTotal === workerIndex)));
+    : (serpKeywordIdsInput.length > 0
+      ? serpKeywordIdsInput
+      : (useCompactDbSerpSlice
+        ? await queryModeACompactSerpSlice(sql, {
+            workspaceIdInput,
+            filterSqlFn: activeSerpCampaignFilterSql,
+            terms: isTargetedCommaRun ? commaTargets : [],
+            workerIndex,
+            workerTotal
+          })
+        : (keywordIdInput && workerTotal === 1
+          ? allSerpFleetKeywordIds.filter((id) => id === keywordIdInput)
+          : allSerpFleetKeywordIds.filter((_, idx) => idx % workerTotal === workerIndex))));
 
   const hasExpansionWork = Boolean(
-    runExpansion && workspaceIdInput && (expansionKeywordIdsInput.length > 0 || compactMatrix)
+    runExpansion && workspaceIdInput && (
+      expansionKeywordIdsInput.length > 0
+      || (compactMatrix && (!scopedKeywordsEnv || Boolean(intakeBatchId) || commaTargets.length > 0))
+    )
   );
 
   const baseSql = sql?.noRetry || sql;

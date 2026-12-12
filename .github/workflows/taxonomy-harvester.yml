@@ -65,7 +65,7 @@ permissions:
 
 env:
   PG_POOL_MAX: '1'
-  DB_HOSTNAME: 'db.hymum.com'
+  DB_HOSTNAME: ${{ vars.DB_HOSTNAME || '' }}
   FORCE_JAVASCRIPT_ACTIONS_TO_NODE24: true
 
 jobs:
@@ -116,7 +116,8 @@ jobs:
         uses: ./.github/actions/setup-instabox-db
         with:
           instabox-api-key: ${{ secrets.INSTABOX_API_KEY }}
-          machine-id: ${{ vars.INSTABOX_MACHINE_ID || 'm_agq2t32m5xv5joj67rqoze5h4u' }}
+          machine-id: ${{ secrets.INSTABOX_API_KEY != '' && (vars.INSTABOX_MACHINE_ID || 'm_agq2t32m5xv5joj67rqoze5h4u') || '' }}
+          db-hostname: ${{ vars.DB_HOSTNAME || '' }}
           cf-access-client-id: ${{ secrets.CF_ACCESS_CLIENT_ID }}
           cf-access-client-secret: ${{ secrets.CF_ACCESS_CLIENT_SECRET }}
           skip-wakeup: ${{ inputs.skip_wakeup || 'false' }}
@@ -129,9 +130,9 @@ jobs:
           CF_ACCESS_CLIENT_ID: ${{ secrets.CF_ACCESS_CLIENT_ID }}
           CF_ACCESS_CLIENT_SECRET: ${{ secrets.CF_ACCESS_CLIENT_SECRET }}
           INSTABOX_API_KEY: ${{ secrets.INSTABOX_API_KEY }}
-          INSTABOX_MACHINE_ID: ${{ vars.INSTABOX_MACHINE_ID || 'm_agq2t32m5xv5joj67rqoze5h4u' }}
+          INSTABOX_MACHINE_ID: ${{ secrets.INSTABOX_API_KEY != '' && (vars.INSTABOX_MACHINE_ID || 'm_agq2t32m5xv5joj67rqoze5h4u') || '' }}
           API_SECRET_KEY: ${{ secrets.API_SECRET_KEY }}
-          APP_PUBLIC_URL: ${{ secrets.APP_PUBLIC_URL || 'https://app.hymum.com' }}
+          APP_PUBLIC_URL: ${{ vars.APP_PUBLIC_URL || secrets.APP_PUBLIC_URL || 'https://app.hymum.com' }}
           HARVEST_MODE: ${{ github.event_name == 'schedule' && 'scheduled_due' || (inputs.mode || 'scheduled_due') }}
           WORKSPACE_ID: ${{ inputs.workspace_id || 'all' }}
           FOLDER_ID: ${{ inputs.folder_id }}
@@ -186,19 +187,34 @@ jobs:
           path: node_modules
           key: ${{ runner.os }}-node22-nm-${{ hashFiles('package-lock.json', 'scripts/patch-postgres.mjs') }}
 
-      - name: 2c. Restore cached cloudflared-linux-amd64 binary (2026.11.1)
+      - name: 2c. Detect Cloudflare Tunnel Mode
+        id: tunnel-mode
+        env:
+          CF_ACCESS_CLIENT_ID: ${{ secrets.CF_ACCESS_CLIENT_ID }}
+          CF_ACCESS_CLIENT_SECRET: ${{ secrets.CF_ACCESS_CLIENT_SECRET }}
+        run: |
+          if [ -n "${CF_ACCESS_CLIENT_ID}" ] && [ -n "${CF_ACCESS_CLIENT_SECRET}" ]; then
+            echo "enabled=true" >> "$GITHUB_OUTPUT"
+          else
+            echo "enabled=false" >> "$GITHUB_OUTPUT"
+          fi
+
+      - name: 2d. Restore cached cloudflared-linux-amd64 binary (2026.11.1)
+        if: steps.tunnel-mode.outputs.enabled == 'true'
         uses: actions/cache@v5
         with:
           path: ~/.cache/cloudflared
           key: ${{ runner.os }}-cloudflared-linux-amd64-2026.11.1
 
       - name: 3. Install dependencies, verify postgres patch & ensure cloudflared binary
+        env:
+          CF_TUNNEL_ENABLED: ${{ steps.tunnel-mode.outputs.enabled }}
         run: |
           if [ "${{ steps.nm-cache.outputs.cache-hit }}" != "true" ]; then
             npm ci --prefer-offline --no-audit --no-fund || npm install --no-audit --no-fund
           fi
           node scripts/patch-postgres.mjs
-          if ! command -v cloudflared >/dev/null 2>&1; then
+          if [ "${CF_TUNNEL_ENABLED}" = "true" ] && ! command -v cloudflared >/dev/null 2>&1; then
             CACHE_BIN="${HOME}/.cache/cloudflared/cloudflared-linux-amd64"
             if [ -x "${CACHE_BIN}" ]; then
               sudo install -m 0755 "${CACHE_BIN}" /usr/local/bin/cloudflared
@@ -219,7 +235,7 @@ jobs:
           CF_ACCESS_CLIENT_ID: ${{ secrets.CF_ACCESS_CLIENT_ID }}
           CF_ACCESS_CLIENT_SECRET: ${{ secrets.CF_ACCESS_CLIENT_SECRET }}
           INSTABOX_API_KEY: ${{ secrets.INSTABOX_API_KEY }}
-          INSTABOX_MACHINE_ID: ${{ vars.INSTABOX_MACHINE_ID || 'm_agq2t32m5xv5joj67rqoze5h4u' }}
+          INSTABOX_MACHINE_ID: ${{ secrets.INSTABOX_API_KEY != '' && (vars.INSTABOX_MACHINE_ID || 'm_agq2t32m5xv5joj67rqoze5h4u') || '' }}
           MANIFEST_GZ_B64: ${{ needs.plan-fleet.outputs.manifest_gz_b64 }}
           HARVEST_MODE: ${{ github.event_name == 'schedule' && 'scheduled_due' || (inputs.mode || 'scheduled_due') }}
           WORKSPACE_ID: ${{ inputs.workspace_id || 'all' }}
@@ -270,19 +286,34 @@ jobs:
           path: node_modules
           key: ${{ runner.os }}-node22-nm-${{ hashFiles('package-lock.json', 'scripts/patch-postgres.mjs') }}
 
-      - name: 2c. Restore cached cloudflared-linux-amd64 binary (2026.11.1)
+      - name: 2c. Detect Cloudflare Tunnel Mode
+        id: tunnel-mode
+        env:
+          CF_ACCESS_CLIENT_ID: ${{ secrets.CF_ACCESS_CLIENT_ID }}
+          CF_ACCESS_CLIENT_SECRET: ${{ secrets.CF_ACCESS_CLIENT_SECRET }}
+        run: |
+          if [ -n "${CF_ACCESS_CLIENT_ID}" ] && [ -n "${CF_ACCESS_CLIENT_SECRET}" ]; then
+            echo "enabled=true" >> "$GITHUB_OUTPUT"
+          else
+            echo "enabled=false" >> "$GITHUB_OUTPUT"
+          fi
+
+      - name: 2d. Restore cached cloudflared-linux-amd64 binary (2026.11.1)
+        if: steps.tunnel-mode.outputs.enabled == 'true'
         uses: actions/cache@v5
         with:
           path: ~/.cache/cloudflared
           key: ${{ runner.os }}-cloudflared-linux-amd64-2026.11.1
 
       - name: 3. Install dependencies, verify postgres patch & ensure cloudflared binary
+        env:
+          CF_TUNNEL_ENABLED: ${{ steps.tunnel-mode.outputs.enabled }}
         run: |
           if [ "${{ steps.nm-cache.outputs.cache-hit }}" != "true" ]; then
             npm ci --prefer-offline --no-audit --no-fund || npm install --no-audit --no-fund
           fi
           node scripts/patch-postgres.mjs
-          if ! command -v cloudflared >/dev/null 2>&1; then
+          if [ "${CF_TUNNEL_ENABLED}" = "true" ] && ! command -v cloudflared >/dev/null 2>&1; then
             CACHE_BIN="${HOME}/.cache/cloudflared/cloudflared-linux-amd64"
             if [ -x "${CACHE_BIN}" ]; then
               sudo install -m 0755 "${CACHE_BIN}" /usr/local/bin/cloudflared
@@ -303,9 +334,9 @@ jobs:
           CF_ACCESS_CLIENT_ID: ${{ secrets.CF_ACCESS_CLIENT_ID }}
           CF_ACCESS_CLIENT_SECRET: ${{ secrets.CF_ACCESS_CLIENT_SECRET }}
           INSTABOX_API_KEY: ${{ secrets.INSTABOX_API_KEY }}
-          INSTABOX_MACHINE_ID: ${{ vars.INSTABOX_MACHINE_ID || 'm_agq2t32m5xv5joj67rqoze5h4u' }}
+          INSTABOX_MACHINE_ID: ${{ secrets.INSTABOX_API_KEY != '' && (vars.INSTABOX_MACHINE_ID || 'm_agq2t32m5xv5joj67rqoze5h4u') || '' }}
           API_SECRET_KEY: ${{ secrets.API_SECRET_KEY }}
-          APP_PUBLIC_URL: ${{ secrets.APP_PUBLIC_URL || 'https://app.hymum.com' }}
+          APP_PUBLIC_URL: ${{ vars.APP_PUBLIC_URL || secrets.APP_PUBLIC_URL || 'https://app.hymum.com' }}
           MANIFEST_GZ_B64: ${{ needs.plan-fleet.outputs.manifest_gz_b64 }}
           HARVEST_MODE: ${{ github.event_name == 'schedule' && 'scheduled_due' || (inputs.mode || 'scheduled_due') }}
           WORKSPACE_ID: ${{ inputs.workspace_id || 'all' }}

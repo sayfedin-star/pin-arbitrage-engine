@@ -190,8 +190,8 @@ describe('60. V6 Phase 1D — Zero-Pidgets Dual-SERP, Unified Fan-Out, Cache Epo
 
       assert.equal(ghDispatches.length, 2);
       assert.deepEqual(
-        ghDispatches.map((c) => [c.url.includes('taxonomy-harvester.yml') ? 'tax' : 'cr', c.body.inputs.skip_wakeup, c.body.inputs.trigger_source, c.body.inputs.workspace_id, c.body.inputs.folder_id]).sort(),
-        [['cr', 'true', 'fanout', '2', '12'], ['tax', 'false', 'fanout', '2', '12']]
+        ghDispatches.map((c) => [c.url.includes('taxonomy-harvester.yml') ? 'tax' : 'cr', 'skip_wakeup' in c.body.inputs, c.body.inputs.trigger_source, c.body.inputs.workspace_id, c.body.inputs.folder_id]).sort(),
+        [['cr', false, 'fanout', '2', '12'], ['tax', false, 'fanout', '2', '12']]
       );
 
       // Multi-workspace keyword_id resolution (keyword_id=77 -> ws [1, 3])
@@ -245,9 +245,9 @@ describe('60. V6 Phase 1D — Zero-Pidgets Dual-SERP, Unified Fan-Out, Cache Epo
     });
     assert.equal(maxInFlight, 2, 'Due prongs must dispatch concurrently via Promise.allSettled');
     assert.deepEqual([p1.dispatched.creators.dispatched, p1.dispatched.domains.dispatched, p1.dispatched.taxonomy.dispatched], [true, false, true]);
-    assert.deepEqual(dispatchedCalls.map((d) => [d.workflowFile, d.inputs.skip_wakeup, d.inputs.trigger_source]), [
-      ['creator-profile-metrics.yml', 'true', 'fanout'],
-      ['taxonomy-harvester.yml', 'false', 'fanout']
+    assert.deepEqual(dispatchedCalls.map((d) => [d.workflowFile, 'skip_wakeup' in d.inputs, d.inputs.trigger_source]), [
+      ['creator-profile-metrics.yml', false, 'fanout'],
+      ['taxonomy-harvester.yml', false, 'fanout']
     ]);
 
     // P2-11 & P2-15: repeat folder 21 coalesces within 20s AND still flushes & bumps epochs; sibling folder 22 & ws-wide 'all' unblocked; ws-wide 'all' coalesces folder 23; ws 6 unblocked; failed 503 does not stamp burst window
@@ -257,7 +257,7 @@ describe('60. V6 Phase 1D — Zero-Pidgets Dual-SERP, Unified Fan-Out, Cache Epo
     const preEp5 = getWorkspaceScopeEpoch(5, 'folders');
     const p2Same = await executePostCrawlFanout({ sql: async () => [], env: { GITHUB_TOKEN: 'ghp_t' }, workspaceId: 5, folderId: 21, scopes: ['folders'], source: 'keyword_fleet', dispatchWorkflowFn: okDispatch, nowFn: () => nowMs, probes: allDueProbes });
     assert.deepEqual([p2Same.flushed, p2Same.epochs.scopes.folders > preEp5, p2Same.dispatched.creators.coalesced, p2Same.dispatched.taxonomy.coalesced, p2Same.dispatched.domains.dispatched, p2Same.dispatched.creators.retry_after_ms], [true, true, true, true, true, 10_000]);
-    assert.equal(dispatchedCalls.at(-1).inputs.skip_wakeup, 'true', 'domain-intelligence.yml stays skip_wakeup=true');
+    assert.equal('skip_wakeup' in dispatchedCalls.at(-1).inputs, false, 'domain-intelligence.yml fanout payload omits staging skip_wakeup');
 
     const p2Sib = await executePostCrawlFanout({ sql: async () => [], env: { GITHUB_TOKEN: 'ghp_t' }, workspaceId: 5, folderId: 22, source: 'keyword_fleet', dispatchWorkflowFn: okDispatch, nowFn: () => nowMs, probes: allDueProbes });
     assert.deepEqual([p2Sib.dispatched.creators.dispatched, p2Sib.dispatched.taxonomy.dispatched], [true, true]);

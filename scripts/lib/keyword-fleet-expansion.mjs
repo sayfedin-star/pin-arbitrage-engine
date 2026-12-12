@@ -8,6 +8,7 @@
  */
 
 import { Semaphore, parseJsonObject } from '../../src/utils.mjs';
+import { activeCampaignFolderFilterSql } from '../../src/lib/sql-guards.mjs';
 import { fetchKeywordTypeahead } from '../../src/modules/keywords/typeahead.mjs';
 import {
   normalizeTrendCountry,
@@ -164,6 +165,33 @@ export async function runStage1ExpansionSlice(sql, {
       `;
     }
   } else if (compactMode) {
+    const folderExpansionGuardSql = fid !== null
+      ? sql`EXISTS (
+          SELECT 1 FROM keyword_folder_items kfi_f
+          JOIN keyword_folders kf_f ON kf_f.id = kfi_f.folder_id
+          WHERE kfi_f.folder_id = ${fid}
+            AND kfi_f.workspace_id = ${wid}
+            AND kf_f.workspace_id = ${wid}
+            AND kfi_f.keyword_id = tk.id
+            AND kfi_f.is_active = TRUE
+            AND ${activeCampaignFolderFilterSql(sql, 'kf_f')}
+        )`
+      : sql`(
+          NOT EXISTS (
+            SELECT 1 FROM keyword_folder_items kfi_l
+            JOIN keyword_folders kf_l ON kf_l.id = kfi_l.folder_id
+            WHERE kfi_l.keyword_id = tk.id
+              AND kf_l.workspace_id = ${wid}
+          )
+          OR EXISTS (
+            SELECT 1 FROM keyword_folder_items kfi_a
+            JOIN keyword_folders kf_a ON kf_a.id = kfi_a.folder_id
+            WHERE kfi_a.keyword_id = tk.id
+              AND kf_a.workspace_id = ${wid}
+              AND kfi_a.is_active = TRUE
+              AND ${activeCampaignFolderFilterSql(sql, 'kf_a')}
+          )
+        )`;
     if (cleanBatchId) {
       targetRows = await sql`
         WITH ordered_exp AS (
@@ -173,20 +201,12 @@ export async function runStage1ExpansionSlice(sql, {
           FROM workspace_keywords wk
           JOIN tracked_keywords tk ON tk.id = wk.keyword_id
           WHERE wk.workspace_id = ${wid}
+            AND wk.is_active = TRUE
             AND (
               wk.metadata->>'intake_batch_id' = ${cleanBatchId}
               OR (jsonb_typeof(wk.metadata->'intake_batches') = 'object' AND wk.metadata->'intake_batches' ? ${cleanBatchId})
             )
-            AND (
-              ${fid}::int IS NULL
-              OR EXISTS (
-                SELECT 1 FROM keyword_folder_items kfi_f
-                WHERE kfi_f.folder_id = ${fid}::int
-                  AND kfi_f.workspace_id = ${wid}
-                  AND kfi_f.keyword_id = tk.id
-                  AND kfi_f.is_active = TRUE
-              )
-            )
+            AND ${folderExpansionGuardSql}
         )
         SELECT id, keyword, metadata
         FROM ordered_exp
@@ -199,18 +219,12 @@ export async function runStage1ExpansionSlice(sql, {
           SELECT
             tk.id, tk.keyword, tk.metadata,
             (ROW_NUMBER() OVER (ORDER BY tk.id ASC) - 1) AS row_idx
-          FROM tracked_keywords tk
-          WHERE LOWER(tk.keyword) = ANY(${cleanScopedTerms})
-            AND (
-              ${fid}::int IS NULL
-              OR EXISTS (
-                SELECT 1 FROM keyword_folder_items kfi_f
-                WHERE kfi_f.folder_id = ${fid}::int
-                  AND kfi_f.workspace_id = ${wid}
-                  AND kfi_f.keyword_id = tk.id
-                  AND kfi_f.is_active = TRUE
-              )
-            )
+          FROM workspace_keywords wk
+          JOIN tracked_keywords tk ON tk.id = wk.keyword_id
+          WHERE wk.workspace_id = ${wid}
+            AND wk.is_active = TRUE
+            AND LOWER(tk.keyword) = ANY(${cleanScopedTerms})
+            AND ${folderExpansionGuardSql}
         )
         SELECT id, keyword, metadata
         FROM ordered_exp
@@ -224,10 +238,17 @@ export async function runStage1ExpansionSlice(sql, {
             tk.id, tk.keyword, tk.metadata,
             (ROW_NUMBER() OVER (ORDER BY tk.id ASC) - 1) AS row_idx
           FROM keyword_folder_items kfi
+          JOIN keyword_folders kf ON kf.id = kfi.folder_id
+          JOIN workspace_keywords wk
+            ON wk.workspace_id = kfi.workspace_id
+           AND wk.keyword_id = kfi.keyword_id
           JOIN tracked_keywords tk ON tk.id = kfi.keyword_id
           WHERE kfi.folder_id = ${fid}
             AND kfi.workspace_id = ${wid}
+            AND kf.workspace_id = ${wid}
             AND kfi.is_active = TRUE
+            AND wk.is_active = TRUE
+            AND ${activeCampaignFolderFilterSql(sql, 'kf')}
         )
         SELECT id, keyword, metadata
         FROM ordered_exp

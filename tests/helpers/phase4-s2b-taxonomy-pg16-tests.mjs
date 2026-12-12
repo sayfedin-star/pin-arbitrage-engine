@@ -441,27 +441,26 @@ export function registerPhase4S2bTaxonomyFleetTests() {
       );
       assert.deepEqual(signals2, ['SIGTERM', 'SIGKILL'], 'Stubborn cloudflared child must be force-killed with SIGKILL');
 
-      // DB_HOSTNAME set without CF_ACCESS_CLIENT_ID -> still spawns public cloudflared access tcp cleanly
-      let pubProbe = 0;
-      let pubSpawn = null;
-      const pubSignals = [];
-      const pubChild = Object.assign(new EventEmitter(), {
-        pid: 62626,
-        unref() {},
-        kill(sig) { pubSignals.push(sig); this.emit('exit', 0); }
+      // Dual-mode VPS pass-through (VPS-2): DB_HOSTNAME without both CF_ACCESS_* secrets skips cloudflared completely
+      let passThroughSpawns = 0;
+      const resPass = await withManagedCloudflaredTunnel(async (ctx) => ctx, {
+        env: { DB_HOSTNAME: 'db.hymum.com' }, pidFile: null,
+        spawnFn: () => { passThroughSpawns += 1; throw new Error('must not spawn without CF_ACCESS credentials'); }
       });
-      const resPub = await withManagedCloudflaredTunnel(async (ctx) => ctx, {
-        env: { DB_HOSTNAME: 'db.hymum.com' },
-        pidFile: null,
-        pollIntervalMs: 10,
-        killGraceMs: 40,
-        probePortFn: async () => { pubProbe += 1; return pubProbe >= 2; },
-        spawnFn: (bin, args, spawnOpts) => { pubSpawn = { bin, args, env: spawnOpts.env }; return pubChild; }
+      assert.deepEqual([resPass, passThroughSpawns], [{ tunnelSpawned: false, reusedExisting: false, pid: null }, 0]);
+
+      // Both CF_ACCESS_* secrets + custom DB_HOSTNAME -> spawns authenticated cloudflared targeting custom host
+      let customProbe = 0;
+      let customSpawn = null;
+      const customSignals = [];
+      const customChild = Object.assign(new EventEmitter(), { pid: 62626, unref() {}, kill(sig) { customSignals.push(sig); this.emit('exit', 0); } });
+      const resCustom = await withManagedCloudflaredTunnel(async (ctx) => ctx, {
+        env: { CF_ACCESS_CLIENT_ID: 'cf-id-2', CF_ACCESS_CLIENT_SECRET: 'cf-sec-2', DB_HOSTNAME: 'pg-custom.example.com' },
+        pidFile: null, pollIntervalMs: 10, killGraceMs: 40,
+        probePortFn: async () => { customProbe += 1; return customProbe >= 2; },
+        spawnFn: (bin, args, spawnOpts) => { customSpawn = { bin, args, env: spawnOpts.env }; return customChild; }
       });
-      assert.deepEqual(resPub, { tunnelSpawned: true, reusedExisting: false, pid: 62626 });
-      assert.equal(pubSpawn.args.includes('db.hymum.com'), true);
-      assert.equal('TUNNEL_SERVICE_TOKEN_ID' in pubSpawn.env, false);
-      assert.deepEqual(pubSignals, ['SIGTERM']);
+      assert.deepEqual([resCustom, customSpawn.args.includes('pg-custom.example.com'), customSpawn.env.TUNNEL_SERVICE_TOKEN_ID, customSignals], [{ tunnelSpawned: true, reusedExisting: false, pid: 62626 }, true, 'cf-id-2', ['SIGTERM']]);
     });
   });
 }

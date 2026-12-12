@@ -29,6 +29,7 @@ import { getSettingsPageHtml } from '../src/ui/settings/index.mjs';
 import { getLoginPageHtml } from '../src/ui/login/index.mjs';
 import { getClientJsAsset, listClientJsAssets } from '../src/ui/client-assets.mjs';
 import { PAE_SHELL_TEXT } from '../src/ui/shell-asset.mjs';
+import { verifyWorkflowVaultAndDualModeHygiene } from './lib/workflow-hygiene-check.mjs';
 
 const VOID_HTML_TAGS = new Set([
   'area', 'base', 'br', 'col', 'embed', 'hr', 'img', 'input',
@@ -387,11 +388,14 @@ export function runSyntaxAndTemplateChecks(rootDir = process.cwd()) {
   verifyCampaignFoldersHierarchy(foldersInboxHtml, 'campaign-folders-ui (inbox)');
   verifyCampaignFoldersHierarchy(foldersTaxonomyHtml, 'campaign-folders-ui (taxonomy)');
 
+  // 5. Verify GitHub Workflow Zero-Secret Vault Isolation & Dual-Mode VPS/InstaBox Hygiene
+  const wfHygiene = verifyWorkflowVaultAndDualModeHygiene(rootDir);
+
   const durationMs = (performance.now() - startTime).toFixed(1);
   console.log(
-    `✅ [STATIC CHECK PASSED] ${mjsCount} .mjs files, ${shellAssetCount} shell JS units, ${clientAssetCount} extracted JS assets (${totalAssetRefs} SSR refs), ${totalInlineScripts} inline <script> blocks, ${ssrPages.length} SSR DOM trees, and ${totalXIfTemplates} <template x-if> roots verified in ${durationMs}ms.`
+    `✅ [STATIC CHECK PASSED] ${mjsCount} .mjs files, ${shellAssetCount} shell JS units, ${clientAssetCount} extracted JS assets (${totalAssetRefs} SSR refs), ${totalInlineScripts} inline <script> blocks, ${ssrPages.length} SSR DOM trees, ${totalXIfTemplates} <template x-if> roots, and ${wfHygiene.workflowCount} workflows verified in ${durationMs}ms.`
   );
-  return { mjsCount, shellAssetCount, clientAssetCount, totalAssetRefs, totalInlineScripts, ssrViews: ssrPages.length, totalXIfTemplates };
+  return { mjsCount, shellAssetCount, clientAssetCount, totalAssetRefs, totalInlineScripts, ssrViews: ssrPages.length, totalXIfTemplates, workflowCount: wfHygiene.workflowCount };
 }
 
 if (process.argv[1] && path.resolve(process.argv[1]) === fileURLToPath(import.meta.url)) {

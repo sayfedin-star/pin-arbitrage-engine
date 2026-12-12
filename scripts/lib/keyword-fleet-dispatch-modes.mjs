@@ -156,14 +156,21 @@ export async function dispatchFolderPinPartitionMode(sql, {
     env
   });
   const folderTopNLabel = `Top ${explicitEnvSerpPins ?? folderFallbackTopN}`;
-  const buildModeCTasks = (compact) => {
-    const velocityIdsCsv = compact ? '' : folderVelocityKeywords.map((k) => k.id).join(',');
-    const allFolderSerpIdsCsv = compact ? '' : folderKeywords.map((k) => k.id).join(',');
+  const hasDurableDbReloadKey = isSweepAll || Boolean(intakeBatchId);
+  const buildModeCTasks = (compact, { deduplicateAllSerp = false } = {}) => {
+    const omitIdLists = compact && hasDurableDbReloadKey;
+    const velocityIdsCsv = omitIdLists ? '' : folderVelocityKeywords.map((k) => k.id).join(',');
+    const allFolderSerpIdsCsv = (omitIdLists || deduplicateAllSerp) ? '' : folderKeywords.map((k) => k.id).join(',');
+    const allKeywordIdsCsv = compact ? '' : velocityIdsCsv;
     return Array.from({ length: numWorkers }, (_, idx) => {
       const assignedKeywords = folderKeywords.filter((_, kIdx) => kIdx % numWorkers === idx);
-      const assignedCsv = compact ? '' : assignedKeywords.map((k) => k.id).join(',');
+      const assignedCsv = omitIdLists ? '' : assignedKeywords.map((k) => k.id).join(',');
       const assignedExpKeywords = expansionTargetRows.filter((_, kIdx) => kIdx % numWorkers === idx);
-      const assignedExpCsv = compact ? '' : assignedExpKeywords.map((k) => k.id).join(',');
+      const assignedExpCsv = omitIdLists ? '' : assignedExpKeywords.map((k) => k.id).join(',');
+      const assignedVel = folderVelocityKeywords.filter((_, kIdx) => kIdx % numWorkers === idx);
+      const scopedChunkCsv = (!hasDurableDbReloadKey && !omitIdLists)
+        ? Array.from(new Set([...assignedKeywords.map((k) => k.id), ...assignedVel.map((k) => k.id), ...assignedExpKeywords.map((k) => k.id)])).join(',')
+        : '';
       const displayLabel = formatOpaqueShardLabel({
         slot: idx + 1,
         total: numWorkers,
@@ -179,6 +186,7 @@ export async function dispatchFolderPinPartitionMode(sql, {
         target_keyword: (!compact && !intakeBatchId && !isSweepAll && !ciRedact) ? commaKeywords.join(',') : '',
         intake_batch_id: intakeBatchId,
         scoped_keywords: !isSweepAll || Boolean(intakeBatchId),
+        scoped_keyword_ids: scopedChunkCsv,
         folder_id: fid,
         folder_name: `Folder #${fid}`,
         display_label: displayLabel,
@@ -188,8 +196,8 @@ export async function dispatchFolderPinPartitionMode(sql, {
         serp_keyword_ids: assignedCsv,
         all_serp_keyword_ids: allFolderSerpIdsCsv,
         velocity_keyword_ids: velocityIdsCsv,
-        all_keyword_ids: velocityIdsCsv,
-        run_expansion: hasExpansionTargets && (compact || assignedExpKeywords.length > 0),
+        all_keyword_ids: allKeywordIdsCsv,
+        run_expansion: hasExpansionTargets && (omitIdLists || assignedExpKeywords.length > 0),
         expansion_keyword_ids: assignedExpCsv,
         expansion_keywords_count: assignedExpKeywords.length,
         expansion_country: expansionCountry,
@@ -209,6 +217,9 @@ export async function dispatchFolderPinPartitionMode(sql, {
   if (!compactMatrix && shouldUseCompactMatrix({ matrixTasks, maxBytes: COMPACT_MATRIX_BYTE_THRESHOLD })) {
     compactMatrix = true;
     matrixTasks = buildModeCTasks(true);
+  }
+  if (compactMatrix && !hasDurableDbReloadKey && shouldUseCompactMatrix({ matrixTasks, maxBytes: COMPACT_MATRIX_BYTE_THRESHOLD })) {
+    matrixTasks = buildModeCTasks(true, { deduplicateAllSerp: true });
   }
 
   const summaryDetails = {

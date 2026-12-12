@@ -111,6 +111,7 @@ export async function fetchRelatedModulesWithZoneA(url, options = {}) {
     };
   }
 
+  const wid = parseStrictPositiveInt(workspaceId);
   const execOnce = (reqHeaders) => executeRouterNetworkFetch({
     url,
     headers: reqHeaders,
@@ -120,10 +121,12 @@ export async function fetchRelatedModulesWithZoneA(url, options = {}) {
     skipCircuitBreaker,
     aimdController,
     dispatcher,
-    fetchImpl
+    fetchImpl,
+    sql,
+    workspaceId: wid,
+    cookieSource: resolvedCookieSource
   });
 
-  const wid = parseStrictPositiveInt(workspaceId);
   const firstRes = await execOnce(headers);
   const firstRetryAfter = extractRetryAfterHeader(firstRes);
 

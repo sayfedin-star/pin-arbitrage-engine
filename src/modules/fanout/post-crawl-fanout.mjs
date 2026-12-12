@@ -8,6 +8,7 @@
  * zero-cookie operational workflows via `Promise.allSettled`.
  */
 
+import { isFatalPgSqlError } from '../../db/retry.mjs';
 import { parseStrictPositiveInt } from '../../lib/validators.mjs';
 import { invalidateWorkspaceCaches, getCacheEpochSnapshot } from '../../lib/cache-registry.mjs';
 import { invalidateWorkspaceEdgeCache, safeWaitUntil, redactSecrets } from '../../http/security-and-response.mjs';
@@ -20,6 +21,7 @@ export const FANOUT_COALESCE_WINDOW_MS = 20_000;
 const MAX_BURST_ENTRIES = 2000;
 const parsePosInt = (val) => parseStrictPositiveInt(val, { allowLeadingZeros: true });
 const fanoutBurstWindow = new Map();
+const inFlightProngDispatches = new Map();
 
 const PRONG_DEFS = Object.freeze([
   {
@@ -31,7 +33,6 @@ const PRONG_DEFS = Object.freeze([
       mode: 'due_only',
       workspace_id: String(wid),
       ...(fid ? { folder_id: String(fid) } : {}),
-      skip_wakeup: 'true',
       trigger_source: 'fanout'
     })
   },
@@ -44,7 +45,6 @@ const PRONG_DEFS = Object.freeze([
       mode: 'full',
       workspace_id: String(wid),
       ...(fid ? { folder_id: String(fid) } : {}),
-      skip_wakeup: 'true',
       trigger_source: 'fanout'
     })
   },
@@ -58,7 +58,6 @@ const PRONG_DEFS = Object.freeze([
       workspace_id: String(wid),
       ...(fid ? { folder_id: String(fid) } : {}),
       ...(kid ? { keyword_id: String(kid) } : {}),
-      skip_wakeup: 'false',
       trigger_source: 'fanout'
     })
   }
@@ -134,17 +133,19 @@ async function resolveAllActiveWorkspaceIds(sql) {
       if (wid !== null) wids.push(wid);
     }
     return wids;
-  } catch (_) {
+  } catch (err) {
+    if (isFatalPgSqlError(err)) throw err;
     return [];
   }
 }
 
 async function runWorkspaceProngFanout({
-  sql, env, wid, fid, kid, cleanSource, nowMs, coalesceWindowMs, dispatchWorkflowFn, probes
+  sql, env, wid, fid, kid, cleanSource, nowFn, coalesceWindowMs, dispatchWorkflowFn, probes
 }) {
+  const getNowMs = () => (typeof nowFn === 'function' ? nowFn() : Date.now());
   const sourceLower = cleanSource.toLowerCase();
   const outcomes = {};
-  const toProbe = [];
+  const pendingProngs = [];
 
   for (const def of PRONG_DEFS) {
     if (def.selfSources.has(sourceLower)) {
@@ -153,96 +154,110 @@ async function runWorkspaceProngFanout({
     }
     const wsAllKey = `${wid}:${def.key}:all`;
     const scopeKey = fid ? `${wid}:${def.key}:folder:${fid}` : (kid ? `${wid}:${def.key}:kw:${kid}` : wsAllKey);
+    const checkNowMs = getNowMs();
     const scopeTs = fanoutBurstWindow.get(scopeKey);
     const allTs = scopeKey !== wsAllKey ? fanoutBurstWindow.get(wsAllKey) : undefined;
     const lastTs = (allTs !== undefined && (scopeTs === undefined || allTs > scopeTs)) ? allTs : scopeTs;
-    if (lastTs !== undefined && (nowMs - lastTs) < coalesceWindowMs) {
+    if (lastTs !== undefined && (checkNowMs - lastTs) < coalesceWindowMs) {
       outcomes[def.key] = {
         dispatched: false,
         coalesced: true,
         due: null,
-        retry_after_ms: Math.max(0, coalesceWindowMs - (nowMs - lastTs)),
+        retry_after_ms: Math.max(0, coalesceWindowMs - (checkNowMs - lastTs)),
         workflow: def.workflowFile
       };
       continue;
     }
-    toProbe.push({ def, scopeKey });
-  }
 
-  if (toProbe.length === 0) return outcomes;
-
-  const probeResults = await Promise.allSettled(
-    toProbe.map(({ def }) => {
-      const probeFn = typeof probes?.[def.key] === 'function' ? probes[def.key] : def.probe;
-      return probeFn(sql, { workspaceId: wid, folderId: fid, keywordId: kid });
-    })
-  );
-
-  const toDispatch = [];
-  for (let i = 0; i < toProbe.length; i++) {
-    const { def, scopeKey } = toProbe[i];
-    const settled = probeResults[i];
-    if (settled.status !== 'fulfilled') {
-      outcomes[def.key] = {
-        dispatched: false,
-        due: 0,
-        workflow: def.workflowFile,
-        error: redactSecrets(settled.reason?.message || String(settled.reason || 'probe_failed'))
-      };
+    const existingFlight = inFlightProngDispatches.get(scopeKey)
+      || (scopeKey !== wsAllKey ? inFlightProngDispatches.get(wsAllKey) : null);
+    if (existingFlight) {
+      pendingProngs.push({ def, isFollower: true, flight: existingFlight });
       continue;
     }
-    const probeVal = settled.value || {};
-    const dueCount = Number(probeVal.due ?? (probeVal.has_due ? 1 : 0)) || 0;
-    if (dueCount <= 0) {
+
+    const probeFn = typeof probes?.[def.key] === 'function' ? probes[def.key] : def.probe;
+    const flight = { stampedAtMs: null, promise: null };
+    inFlightProngDispatches.set(scopeKey, flight);
+    flight.promise = (async () => {
+      try {
+        let probeVal;
+        try {
+          probeVal = (await probeFn(sql, { workspaceId: wid, folderId: fid, keywordId: kid })) || {};
+        } catch (probeErr) {
+          return {
+            dispatched: false,
+            due: 0,
+            workflow: def.workflowFile,
+            error: redactSecrets(probeErr?.message || String(probeErr || 'probe_failed'))
+          };
+        }
+        const dueCount = Number(probeVal.due ?? (probeVal.has_due ? 1 : 0)) || 0;
+        const reason = probeVal.reason || (dueCount > 0 ? 'due' : 'fresh');
+        if (dueCount <= 0) {
+          return { dispatched: false, due: 0, reason, workflow: def.workflowFile };
+        }
+        let res;
+        try {
+          res = (await dispatchWorkflowFn(env, {
+            workflowFile: def.workflowFile,
+            allowPat: true,
+            timeoutMs: 10000,
+            inputs: def.buildInputs({ wid, fid, kid })
+          })) || {};
+        } catch (dispErr) {
+          return {
+            dispatched: false,
+            due: dueCount,
+            reason,
+            workflow: def.workflowFile,
+            error: redactSecrets(dispErr?.message || String(dispErr || 'dispatch_error'))
+          };
+        }
+        const dispatched = Boolean(res?.ok);
+        if (dispatched) {
+          const stampedAtMs = getNowMs();
+          flight.stampedAtMs = stampedAtMs;
+          recordBurstStamp(scopeKey, stampedAtMs);
+        }
+        return {
+          dispatched,
+          due: dueCount,
+          reason,
+          workflow: def.workflowFile,
+          status: Number(res.status) || 0,
+          ...(dispatched ? {} : { error: redactSecrets(res.error || res.code || 'dispatch_failed') })
+        };
+      } finally {
+        if (inFlightProngDispatches.get(scopeKey) === flight) {
+          inFlightProngDispatches.delete(scopeKey);
+        }
+      }
+    })();
+    pendingProngs.push({ def, isFollower: false, flight });
+  }
+
+  if (pendingProngs.length === 0) return outcomes;
+
+  await Promise.all(pendingProngs.map(async ({ def, isFollower, flight }) => {
+    const leaderOutcome = await flight.promise;
+    if (!isFollower) {
+      outcomes[def.key] = leaderOutcome;
+      return;
+    }
+    if (leaderOutcome?.dispatched) {
+      const elapsed = Math.max(0, getNowMs() - (flight.stampedAtMs ?? getNowMs()));
       outcomes[def.key] = {
         dispatched: false,
-        due: 0,
-        reason: probeVal.reason || 'fresh',
+        coalesced: true,
+        due: null,
+        retry_after_ms: Math.max(0, coalesceWindowMs - elapsed),
         workflow: def.workflowFile
       };
-      continue;
+      return;
     }
-    toDispatch.push({ def, scopeKey, dueCount, reason: probeVal.reason || 'due' });
-  }
-
-  if (toDispatch.length === 0) return outcomes;
-
-  const dispatchResults = await Promise.allSettled(
-    toDispatch.map(({ def }) => dispatchWorkflowFn(env, {
-      workflowFile: def.workflowFile,
-      allowPat: true,
-      timeoutMs: 10000,
-      inputs: def.buildInputs({ wid, fid, kid })
-    }))
-  );
-
-  for (let i = 0; i < toDispatch.length; i++) {
-    const { def, scopeKey, dueCount, reason } = toDispatch[i];
-    const settled = dispatchResults[i];
-    if (settled.status !== 'fulfilled') {
-      outcomes[def.key] = {
-        dispatched: false,
-        due: dueCount,
-        reason,
-        workflow: def.workflowFile,
-        error: redactSecrets(settled.reason?.message || String(settled.reason || 'dispatch_error'))
-      };
-      continue;
-    }
-    const res = settled.value || {};
-    const dispatched = Boolean(res?.ok);
-    if (dispatched) {
-      recordBurstStamp(scopeKey, nowMs);
-    }
-    outcomes[def.key] = {
-      dispatched,
-      due: dueCount,
-      reason,
-      workflow: def.workflowFile,
-      status: Number(res.status) || 0,
-      ...(dispatched ? {} : { error: redactSecrets(res.error || res.code || 'dispatch_failed') })
-    };
-  }
+    outcomes[def.key] = { ...leaderOutcome, dispatched: false, coalesced: true };
+  }));
 
   return outcomes;
 }
@@ -309,7 +324,6 @@ export async function executePostCrawlFanout({
   const normScopes = normalizeFanoutScopes(scopes);
   const cleanSource = String(source || 'crawler').trim() || 'crawler';
   const hasSql = typeof sql === 'function';
-  const nowMs = typeof nowFn === 'function' ? nowFn() : Date.now();
   const effCoalesce = Number.isFinite(Number(coalesceWindowMs)) && Number(coalesceWindowMs) >= 0
     ? Number(coalesceWindowMs)
     : FANOUT_COALESCE_WINDOW_MS;
@@ -327,7 +341,7 @@ export async function executePostCrawlFanout({
     const dispatchedByWs = {};
     for (const wid of activeWids) {
       dispatchedByWs[wid] = await runWorkspaceProngFanout({
-        sql, env, wid, fid: null, kid: null, cleanSource, nowMs,
+        sql, env, wid, fid: null, kid: null, cleanSource, nowFn,
         coalesceWindowMs: effCoalesce, dispatchWorkflowFn, probes
       });
     }
@@ -352,7 +366,7 @@ export async function executePostCrawlFanout({
     const epochs = flushAffectedCachesSync({ workspaceId: wid, folderId: fid, keywordId: kid, scopes: normScopes });
     const dispatched = hasSql
       ? await runWorkspaceProngFanout({
-        sql, env, wid, fid, kid, cleanSource, nowMs,
+        sql, env, wid, fid, kid, cleanSource, nowFn,
         coalesceWindowMs: effCoalesce, dispatchWorkflowFn, probes
       })
       : {};
@@ -369,7 +383,7 @@ export async function executePostCrawlFanout({
     epochsByWorkspace[wid] = flushAffectedCachesSync({ workspaceId: wid, folderId: fid, keywordId: kid, scopes: normScopes });
     if (hasSql) {
       dispatchedByWorkspace[wid] = await runWorkspaceProngFanout({
-        sql, env, wid, fid, kid, cleanSource, nowMs,
+        sql, env, wid, fid, kid, cleanSource, nowFn,
         coalesceWindowMs: effCoalesce, dispatchWorkflowFn, probes
       });
     }
@@ -410,4 +424,5 @@ export function schedulePostCrawlFanout({
 
 export function _resetFanoutBurstWindowForTest() {
   fanoutBurstWindow.clear();
+  inFlightProngDispatches.clear();
 }

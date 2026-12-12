@@ -7,6 +7,7 @@
 
 import { sanitizeForJsonb } from '../../utils.mjs';
 import { jsonbParam, runInTx } from '../../db/client.mjs';
+import { isFatalPgSqlError } from '../../db/retry.mjs';
 import { isNewbornFolderPaused } from '../../lib/sql-guards.mjs';
 import { invalidateEdgeCache, redactSecrets } from '../../http/security-and-response.mjs';
 import { dispatchGitHubWorkflow, resolveGitHubAuth } from '../../http/github-workflow.mjs';
@@ -136,7 +137,10 @@ export async function createFleetBackedNewbornRun(sql, options = {}) {
     ? Number(dedupActiveFolderWindowHours)
     : null;
 
-  await reapStaleNewbornRuns(sql, { workspaceId: wid, nowMs }).catch(() => ({ reapedCount: 0, reapedIds: [] }));
+  await reapStaleNewbornRuns(sql, { workspaceId: wid, nowMs }).catch((err) => {
+    if (isFatalPgSqlError(err)) throw err;
+    return { reapedCount: 0, reapedIds: [] };
+  });
 
   let createdRow = null;
   if (dedupHours !== null && effectiveFolderId !== null) {

@@ -11,7 +11,7 @@ import { validateIntakeBatchId } from '../modules/keywords/intake-helpers.mjs';
 import { isCampaignFolderMetadataPaused } from '../lib/sql-guards.mjs';
 import { DEFAULT_WORKSPACE_ID, assertFolderInWorkspace } from '../modules/workspaces/context.mjs';
 import { parseStrictPositiveInt } from '../modules/workspaces/entity-lifecycle.mjs';
-import { dispatchGitHubWorkflow } from '../http/github-workflow.mjs';
+import { dispatchGitHubWorkflow, parseStrictWorkflowBoolean } from '../http/github-workflow.mjs';
 import { jsonResponse, handleScopedHttpError } from '../http/security-and-response.mjs';
 
 export function registerKeywordsDispatchWorkflowRoute(app) {
@@ -35,12 +35,17 @@ export function registerKeywordsDispatchWorkflowRoute(app) {
     }
     const intakeBatchIdInput = batchCheck.batchId;
 
-    const parseRequestedSerpHarvest = (raw, fallback = true) => {
-      if (raw === undefined || raw === null || raw === '') return Boolean(fallback);
-      if (raw === false || raw === 0) return false;
-      const s = primStr(raw).trim().toLowerCase();
-      return s !== 'false' && s !== '0';
-    };
+    let explicitSerpHarvest = null;
+    if (body.enable_serp_harvest !== undefined && body.enable_serp_harvest !== null && body.enable_serp_harvest !== '') {
+      const parsedSerp = parseStrictWorkflowBoolean(body.enable_serp_harvest);
+      if (!parsedSerp.ok) {
+        return jsonResponse({ success: false, error: 'BAD_REQUEST', message: 'Invalid enable_serp_harvest: must be a boolean (true/false/1/0).' }, 400);
+      }
+      explicitSerpHarvest = parsedSerp.value === 'true';
+    }
+    const parseRequestedSerpHarvest = (_raw, fallback = true) => (
+      explicitSerpHarvest !== null ? explicitSerpHarvest : Boolean(fallback)
+    );
 
     let resolvedSerpEnabled = parseRequestedSerpHarvest(body.enable_serp_harvest, true);
     if (folderIdInput) {
@@ -167,8 +172,20 @@ export function registerKeywordsDispatchWorkflowRoute(app) {
       max_catalog_inspect: maxCatalogInspectInput,
       enable_serp_harvest: enableSerpHarvestInput
     };
-    if (body.force_refresh !== undefined) inputs.force_refresh = String(Boolean(body.force_refresh));
-    if (body.force_deep_refresh !== undefined) inputs.force_deep_refresh = String(Boolean(body.force_deep_refresh));
+    if (body.force_refresh !== undefined && body.force_refresh !== null && body.force_refresh !== '') {
+      const parsedForceRefresh = parseStrictWorkflowBoolean(body.force_refresh);
+      if (!parsedForceRefresh.ok) {
+        return jsonResponse({ success: false, error: 'BAD_REQUEST', message: 'Invalid force_refresh: must be a boolean (true/false/1/0).' }, 400);
+      }
+      inputs.force_refresh = parsedForceRefresh.value;
+    }
+    if (body.force_deep_refresh !== undefined && body.force_deep_refresh !== null && body.force_deep_refresh !== '') {
+      const parsedDeepRefresh = parseStrictWorkflowBoolean(body.force_deep_refresh);
+      if (!parsedDeepRefresh.ok) {
+        return jsonResponse({ success: false, error: 'BAD_REQUEST', message: 'Invalid force_deep_refresh: must be a boolean (true/false/1/0).' }, 400);
+      }
+      inputs.force_deep_refresh = parsedDeepRefresh.value;
+    }
 
     const dRes = await dispatchGitHubWorkflow(env, {
       workflowFile: 'keyword-intelligence-velocity.yml',

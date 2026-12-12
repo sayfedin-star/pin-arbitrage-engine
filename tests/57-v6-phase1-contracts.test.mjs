@@ -378,10 +378,10 @@ describe('57. V6 Phase 1 Wave 1.0 & Wave 1.2 Shared Contracts', () => {
     const dispatchStub = async (_e, opts) => { dispatched.push(opts); return { ok: true, status: 204 }; };
     const r1 = await executePostCrawlFanout({ sql: async () => [{ has_due: true }], env: envGh, workspaceId: 3, folderId: 9, source: 'keyword_fleet', dispatchWorkflowFn: dispatchStub, nowFn: () => fakeNow, coalesceWindowMs: FANOUT_COALESCE_WINDOW_MS });
     assert.deepEqual([r1.flushed, r1.due_probes_skipped, dispatched.length], [true, null, 3]);
-    assert.deepEqual(dispatched.map((d) => [d.workflowFile, d.inputs.mode, d.inputs.skip_wakeup, d.inputs.trigger_source]), [
-      ['creator-profile-metrics.yml', 'due_only', 'true', 'fanout'],
-      ['domain-intelligence.yml', 'full', 'true', 'fanout'],
-      ['taxonomy-harvester.yml', 'campaign_sync', 'false', 'fanout']
+    assert.deepEqual(dispatched.map((d) => [d.workflowFile, d.inputs.mode, 'skip_wakeup' in d.inputs, d.inputs.trigger_source]), [
+      ['creator-profile-metrics.yml', 'due_only', false, 'fanout'],
+      ['domain-intelligence.yml', 'full', false, 'fanout'],
+      ['taxonomy-harvester.yml', 'campaign_sync', false, 'fanout']
     ]);
     fakeNow += 5_000;
     const r2 = await executePostCrawlFanout({ sql: async () => [{ has_due: true }], env: envGh, workspaceId: 3, folderId: 9, source: 'keyword_fleet', dispatchWorkflowFn: dispatchStub, nowFn: () => fakeNow, coalesceWindowMs: FANOUT_COALESCE_WINDOW_MS });
