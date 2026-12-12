@@ -24,7 +24,7 @@ import { refreshDomainIntelligenceRollup } from '../../../src/modules/domains/ro
 import { checkPinBackedRollupDue } from '../../../scripts/lib/domain-enrich-runners.mjs';
 import { resolveHarvestScopes, collectShardedGlobalDueTerms } from '../../../scripts/lib/taxonomy-harvester-queries.mjs';
 import { enrichCandidatesWithPinMetrics } from '../../../scripts/lib/cluster-intel-enrichment.mjs';
-import { loadShardedCandidatesForSeed, reloadPostEnrichmentCandidates } from '../../../scripts/lib/cluster-intel-candidate-merge.mjs';
+import { loadShardedCandidatesForSeed, pruneArchivedCandidatesInPlace, reloadPostEnrichmentCandidates } from '../../../scripts/lib/cluster-intel-candidate-merge.mjs';
 import { calculateFolderCrossover } from '../../../src/modules/keywords/folders-crossover.mjs';
 import { queryAggregatedFolderPins, queryAnchoredPinWindowMetrics } from '../../../src/modules/keywords/folders-crossover-sql.mjs';
 import { listCampaignTrackedPins } from '../../../src/modules/workspaces/campaign-tracking-queries.mjs';
@@ -184,10 +184,12 @@ export async function runPhase1RemediationClosurePg16Tests(sql) {
     assert.equal(archOut.archived404, 2);
     assert.deepEqual(archOut.archived404PinIds, [p.live404, p.uncat404]);
     const metaRows = await tx`SELECT pin_id, metadata FROM public.universal_master_pins WHERE pin_id = ANY(${[p.live404, p.live429, p.uncat404]}::text[]) ORDER BY pin_id;`;
-    assert.equal(metaRows.length, 3, 'Uncataloged 404 candidate must upsert tombstone into universal_master_pins');
+    assert.equal(metaRows.length, 2, 'S2-1: uncataloged 404 candidate must NOT mint a ghost row in universal_master_pins');
+    assert.deepEqual(metaRows.map((r) => r.pin_id), [p.live404, p.live429]);
     assert.deepEqual([metaRows[0].metadata.is_deleted, metaRows[0].metadata.deleted_status], [true, 'archived_404']);
     assert.equal(metaRows[1].metadata.deleted_status ?? null, null, '429 must never stamp archived_404');
-    assert.deepEqual([metaRows[2].metadata.is_deleted, metaRows[2].metadata.deleted_status], [true, 'archived_404']);
+    const deadEdges = await tx`SELECT candidate_pin_id FROM public.candidate_graph_nodes WHERE seed_pin_id = ${seed} AND candidate_pin_id = ANY(${[p.live404, p.uncat404]}::text[]);`;
+    assert.equal(deadEdges.length, 0, 'S2-1: confirmed 404 candidates must be pruned from candidate_graph_nodes');
     const afterProbe = await probeIds(14, true);
     assert.deepEqual([afterProbe.includes(p.live404), afterProbe.includes(p.uncat404)], [false, false], 'Archived 404 pins permanently excluded on subsequent query');
 
@@ -195,8 +197,9 @@ export async function runPhase1RemediationClosurePg16Tests(sql) {
     const shardedIds = sharded.map((r) => String(r.candidate_pin_id));
     assert.deepEqual([shardedIds.includes(p.delFlag), shardedIds.includes(p.arch404), shardedIds.includes(p.live404), shardedIds.includes(p.uncat404)], [false, false, false, false], 'loadShardedCandidatesForSeed must exclude confirmed 404/deleted pins from staging');
     const inMemCands = [p.emptyTs, p.delFlag, p.arch404, p.live404, p.uncat404].map((id) => ({ candidate_pin_id: id, title: 'Cand' }));
+    pruneArchivedCandidatesInPlace(inMemCands, new Set(archOut.archived404PinIds));
     await reloadPostEnrichmentCandidates(tx, { pinId: seed, allCandidates: inMemCands, fallbackHighSaveTokens: [] });
-    assert.deepEqual(inMemCands.map((c) => c.candidate_pin_id), [p.emptyTs], 'reloadPostEnrichmentCandidates must prune confirmed 404/deleted pins in-place');
+    assert.deepEqual(inMemCands.map((c) => c.candidate_pin_id), [p.emptyTs], 'prune + reloadPostEnrichmentCandidates must prune confirmed 404/deleted pins in-place');
   });
 
   // 3. P1-10: Real PG16 + JS 1-to-1 parity across all 85 RESERVED_PINTEREST_HANDLES + preview_/__system_

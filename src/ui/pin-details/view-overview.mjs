@@ -66,6 +66,7 @@ export function getPinDetailsOverviewHtml() {
               <span x-text="dossier?.seo?.noindex_reason ? ('Noindex · ' + dossier.seo.noindex_reason) : 'Not Indexed'"></span>
             </span>
           </template>
+          <template x-if="dossier?.creative?.is_deleted"><span class="${warnChip}"><svg class="w-3.5 h-3.5 shrink-0 pd-ic" aria-hidden="true"><use href="#pd-ban"/></svg><span>Removed · 404</span></span></template>
 
           <template x-if="dossier?.creative?.has_ai_disclosure"><span class="${metaChip}"><span>AI Disclosure</span></span></template>
           <template x-if="dossier?.creative?.is_carousel"><span class="${metaChip}"><span>Carousel</span></span></template>

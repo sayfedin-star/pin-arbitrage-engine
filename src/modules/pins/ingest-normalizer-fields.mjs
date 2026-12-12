@@ -7,9 +7,10 @@
 
 import {
   MAX_VISUAL_ANNOTATION_TAGS,
-  normalizeCleanDomain,
+  normalizeExternalDomain,
   sanitizeVisualAnnotations
 } from '../../domain/pin-intelligence.mjs';
+import { isPinTombstoned } from '../../lib/live-pin-sql.mjs';
 import {
   toSafePrimitiveString,
   deriveIsLinkless
@@ -73,11 +74,11 @@ function resolveUsernameFromObjOrStr(val) {
 
 export function resolveExternalCleanDomain(candidates = [], destUrl = null) {
   for (const cand of candidates) {
-    const cleaned = normalizeCleanDomain(toSafePrimitiveString(cand).trim(), { excludeInternal: true });
+    const cleaned = normalizeExternalDomain(toSafePrimitiveString(cand).trim());
     if (cleaned) return cleaned;
   }
   if (destUrl) {
-    const fromDest = normalizeCleanDomain(destUrl, { excludeInternal: true });
+    const fromDest = normalizeExternalDomain(destUrl);
     if (fromDest) return fromDest;
   }
   return '';
@@ -215,20 +216,13 @@ export function resolveReactionCount(p, richMeta) {
 
 export function isConfirmedDeletedPin(p = {}, richMeta = {}) {
   const meta = (p?.metadata && typeof p.metadata === 'object' && !Array.isArray(p.metadata)) ? p.metadata : {};
-  const rm = (richMeta && typeof richMeta === 'object' && !Array.isArray(richMeta)) ? richMeta : {};
   const rawStatus = Number(p?.status ?? p?.http_status ?? meta?.http_status ?? 0);
   return Boolean(
-    p?.is_deleted === true ||
     p?.confirmed_deleted === true ||
     rawStatus === 404 ||
     rawStatus === 410 ||
-    p?.deleted_status === 'archived_404' ||
-    meta?.is_deleted === true ||
-    meta?.deleted_status === 'archived_404' ||
-    meta?.status === 'archived_404' ||
-    rm?.is_deleted === true ||
-    rm?.deleted_status === 'archived_404' ||
-    rm?.status === 'archived_404'
+    isPinTombstoned(p) ||
+    isPinTombstoned(richMeta)
   );
 }
 

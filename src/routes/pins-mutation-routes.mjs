@@ -9,6 +9,7 @@
  */
 
 import { jsonbParam } from '../db/client.mjs';
+import { buildCanonicalTombstoneMetadata } from '../lib/live-pin-sql.mjs';
 import { syncPinAcrossAllFourPillars } from '../modules/pins/four-pillar-sync.mjs';
 import { assertPinVisibleWithAnchor } from '../modules/workspaces/ownership-sql.mjs';
 import { deletePinSnapshotByTarget } from '../modules/pins/snapshot-service.mjs';
@@ -182,18 +183,41 @@ export function registerPinMutationRoutes(app) {
           }, 429);
         }
         if (!isRepinsMode && (Number(liveOutcome.status) === 404 || Number(liveOutcome.status) === 410)) {
-          const deletedPatch = {
-            is_deleted: true,
-            deleted_status: 'archived_404',
-            deleted_at: new Date().toISOString()
-          };
+          const deletedPatch = buildCanonicalTombstoneMetadata({}, new Date().toISOString());
           await sql`
             UPDATE universal_master_pins
             SET
-              metadata = (CASE WHEN jsonb_typeof(metadata) = 'object' THEN metadata ELSE '{}'::jsonb END) || ${jsonbParam(sql, deletedPatch)},
+              daily_save_velocity = NULL,
+              daily_repin_velocity = NULL,
+              delta_saves_24h = NULL,
+              delta_repins_24h = NULL,
+              gains_5d = NULL,
+              gains_7d = NULL,
+              gains_10d = NULL,
+              gains_15d = NULL,
+              metadata = (CASE WHEN jsonb_typeof(metadata) = 'object' THEN metadata ELSE '{}'::jsonb END)
+                || ${jsonbParam(sql, deletedPatch)}
+                || CASE
+                     WHEN jsonb_typeof(metadata) = 'object' AND NULLIF(BTRIM(metadata->>'deleted_at'), '') IS NOT NULL
+                       THEN jsonb_build_object('deleted_at', metadata->>'deleted_at')
+                     ELSE '{}'::jsonb
+                   END,
               updated_at = NOW()
             WHERE pin_id = ${pinId};
-          `.catch(() => {});
+          `;
+          await sql`
+            UPDATE keyword_serp_positions
+            SET
+              is_displaced = TRUE,
+              last_known_rank = COALESCE(rank_position, last_known_rank),
+              last_known_guest_rank = COALESCE(guest_rank_position, last_known_guest_rank),
+              rank_position = NULL,
+              guest_rank_position = NULL,
+              displaced_date = COALESCE(displaced_date, NOW()),
+              updated_at = NOW()
+            WHERE pin_id = ${pinId}
+              AND (is_displaced = FALSE OR rank_position IS NOT NULL OR guest_rank_position IS NOT NULL);
+          `;
           await invalidatePinMutationCaches(pinId, effectiveWid, ['keywords', 'domains:leaderboard', 'domains:dossier', 'creators']);
         }
         return jsonResponse({
@@ -253,6 +277,7 @@ export function registerPinMutationRoutes(app) {
           pin_id: pinId
         }, 429);
       }
+      console.error(`[PinsRoute.POST sync] sync error for ${pinId}:`, redactSecrets(err?.message || String(err)));
       return jsonResponse({ success: false, error: 'SYNC_ERROR', message: redactSecrets(err.message), pin_id: pinId }, 500);
     }
   });

@@ -288,13 +288,16 @@ describe('62. V6 Phase 1 Remediation Closure (Offline Behavioral Locks)', () => 
     assert.deepEqual(fetchedIds.sort(), ['500000000003', '500000000004', '500000000005', '500000000006'], 'Must exclude pre-deleted/archived_404 overrides');
     assert.equal(enrichRes.archived404, 2, 'Only confirmed 404 & 410 archived; never 429/503');
     assert.deepEqual(enrichRes.archived404PinIds, ['500000000003', '500000000004']);
-    const archCall = enrichSql.calls.find((c) => /INSERT\s+INTO\s+universal_master_pins\s+AS\s+ump[\s\S]*ON\s+CONFLICT\s*\(pin_id\)\s+DO\s+UPDATE/i.test(c.sql) && /archived_404/i.test(c.sql));
-    assert.ok(archCall, 'Confirmed 404/410 must upsert tombstone into universal_master_pins');
+    const archCall = enrichSql.calls.find((c) => /UPDATE\s+universal_master_pins\s+ump[\s\S]*daily_save_velocity\s*=\s*NULL/i.test(c.sql));
+    assert.ok(archCall, 'Confirmed 404/410 must tombstone already-cataloged rows via UPDATE (never ghost-insert uncataloged rows)');
+    assert.equal(enrichSql.calls.some((c) => /INSERT\s+INTO\s+universal_master_pins[\s\S]*archived_404/i.test(c.sql)), false, 'S2-1: uncataloged 404/410 candidates must never mint ghost universal_master_pins rows');
     const archRows = JSON.parse(archCall.values[0]);
     assert.deepEqual(archRows.map((r) => [r.pin_id, r.meta_patch.is_deleted, r.meta_patch.deleted_status]), [
       ['500000000003', true, 'archived_404'],
       ['500000000004', true, 'archived_404']
     ]);
+    const pruneCall = enrichSql.calls.find((c) => /DELETE\s+FROM\s+candidate_graph_nodes/i.test(c.sql));
+    assert.ok(pruneCall, 'S2-1: confirmed 404/410 candidates must prune dead edges from candidate_graph_nodes');
     assert.equal(enrichSql.calls.filter((c) => /UPDATE\s+candidate_graph_nodes/i.test(c.sql)).length, 0);
 
     // P2-07: 100 canonical tags across pin-intelligence-titles, analytics & folders-crossover-pins + limit:3 title fallback

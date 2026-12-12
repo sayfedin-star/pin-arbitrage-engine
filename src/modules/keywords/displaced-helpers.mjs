@@ -7,6 +7,7 @@
 
 import { decodeHtmlEntities, toSafePrimitiveString } from '../../domain/normalizers.mjs';
 import { isTrueIdeaPin, hasValidVideoSignal, resolveCanonicalPinFormat } from '../../domain/pin-format.mjs';
+import { isPinTombstoned } from '../../lib/live-pin-sql.mjs';
 import {
   decodeWireTextOnce,
   isWireDecoded,
@@ -48,7 +49,7 @@ export function slimSerpPinMetadata(rawMeta) {
   const scalarKeys = [
     'pin_age_days', 'format', 'aspect_ratio', 'aspect_ratio_tier',
     'is_new', 'rank_delta', 'prev_rank', 'baseline_date',
-    'is_deleted', 'status', 'raw_saves', 'repin_count', 'is_idea_pin',
+    'is_deleted', 'deleted_status', 'deleted_at', 'status', 'raw_saves', 'repin_count', 'is_idea_pin',
     'board_name', 'creation_method', 'method', 'created_at', 'created_at_pinterest'
   ];
   for (const k of scalarKeys) {
@@ -80,11 +81,20 @@ export function slimSerpPinMetadata(rawMeta) {
  * vacuum opportunity score when absent.
  */
 export function formatDisplacedPinRow(pin, { domainlessTop10Count = 0, medianTop10Saves = 500 } = {}) {
+  const isDeleted = isPinTombstoned(pin);
+  pin.is_deleted = isDeleted;
+  pin.deleted_status = isDeleted ? 'archived_404' : null;
   pin.save_count = pin.save_count != null ? Number(pin.save_count) : (pin.current_saves != null ? Number(pin.current_saves) : null);
   pin.repin_count = pin.repin_count != null ? Number(pin.repin_count) : (pin.current_repins != null ? Number(pin.current_repins) : null);
   pin.comment_count = pin.comment_count != null ? Number(pin.comment_count) : (pin.current_comments != null ? Number(pin.current_comments) : null);
   pin.share_count = pin.share_count != null ? Number(pin.share_count) : (pin.current_shares != null ? Number(pin.current_shares) : null);
-  if (pin.daily_save_velocity === undefined && pin.calculated_velocity !== undefined) {
+  if (isDeleted) {
+    pin.daily_save_velocity = null;
+    pin.calculated_daily_velocity = null;
+    pin.daily_repin_velocity = null;
+    pin.delta_saves_24h = null;
+    pin.delta_repins_24h = null;
+  } else if (pin.daily_save_velocity === undefined && pin.calculated_velocity !== undefined) {
     pin.daily_save_velocity = pin.calculated_velocity != null ? Number(pin.calculated_velocity) : null;
   } else if (pin.daily_save_velocity !== null && pin.daily_save_velocity !== undefined) {
     pin.daily_save_velocity = Number(pin.daily_save_velocity);
@@ -112,6 +122,10 @@ export function formatDisplacedPinRow(pin, { domainlessTop10Count = 0, medianTop
     : (rawMethod || null);
   pin.created_at_pinterest = pin.created_at_pinterest || pin.metadata?.created_at_pinterest || pin.metadata?.created_at || null;
   pin.metadata = slimSerpPinMetadata(pin.metadata);
+  if (isDeleted) {
+    pin.metadata.is_deleted = true;
+    pin.metadata.deleted_status = 'archived_404';
+  }
   if (trueIdea) {
     pin.metadata.is_idea_pin = true;
   } else {

@@ -6,6 +6,7 @@
  */
 
 import { calculateDailyVelocity } from '../../src/lib/math.mjs';
+import { liveMasterPinPredicateSql } from '../../src/lib/live-pin-sql.mjs';
 import {
   normalizeEmptyAnnotationRetryEnabled,
   normalizeEmptyAnnotationRetryDays
@@ -32,9 +33,10 @@ export function resolveCreatorForceRefresh(options = {}) {
  * Pidgets dedup window while honoring FORCE_REFRESH / --force / workflow_dispatch.
  */
 export function buildCreatorPhase2FreshnessClause(sqlTag, options = {}) {
+  const livePinGuard = liveMasterPinPredicateSql(sqlTag, 'p');
   const forceRefresh = resolveCreatorForceRefresh(options);
   if (forceRefresh) {
-    return sqlTag`TRUE`;
+    return sqlTag`(${livePinGuard})`;
   }
   const pidgetsDedupMinutes = Math.max(1, Number(options.pidgetsDedupMinutes || PHASE2_PIDGETS_DEDUP_MINUTES));
   const deepFreshnessHours = Math.max(1, Number(options.deepFreshnessHours || 18));
@@ -50,8 +52,7 @@ export function buildCreatorPhase2FreshnessClause(sqlTag, options = {}) {
       )`
     : sqlTag`(COALESCE(p.metadata->>'deep_dna_checked_at', '') ~ '^\\d{4}-\\d{2}-\\d{2}T')`;
   return sqlTag`(
-    COALESCE(p.metadata->>'is_deleted', 'false') <> 'true'
-    AND COALESCE(p.metadata->>'deleted_status', '') <> 'archived_404'
+    ${livePinGuard}
     AND (
       p.last_scraped_at IS NULL
       OR (p.last_scraped_at AT TIME ZONE 'UTC')::date < (NOW() AT TIME ZONE 'UTC')::date

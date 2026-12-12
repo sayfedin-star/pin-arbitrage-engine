@@ -6,7 +6,8 @@
  */
 
 import { fetchPinFromPinResource } from '../../src/core/pinterest/index.mjs';
-import { normalizeCleanDomain } from '../../src/domain/pin-intelligence.mjs';
+import { normalizeExternalDomain } from '../../src/domain/pin-intelligence.mjs';
+import { isPinTombstoned } from '../../src/lib/live-pin-sql.mjs';
 import { extractAuthenticPinTitle, isAiVisionCaptionTitle } from '../../src/domain/pin-title-engine.mjs';
 import { sanitizeDestinationUrl } from '../../src/domain/wire-sanitizer.mjs';
 import { redactSecrets } from '../../src/http/security-and-response.mjs';
@@ -57,12 +58,7 @@ export function isConfirmedDeletedPinResponse(res, err = null) {
     resStatus === 404 ||
     resStatus === 410 ||
     res?.confirmed_deleted === true ||
-    res?.is_deleted === true ||
-    res?.deleted_status === 'archived_404' ||
-    res?.status === 'archived_404' ||
-    res?.metadata?.is_deleted === true ||
-    res?.metadata?.deleted_status === 'archived_404' ||
-    res?.metadata?.status === 'archived_404' ||
+    isPinTombstoned(res) ||
     err?.notFound === true ||
     err?.confirmed_deleted === true ||
     errStatus === 404 ||
@@ -170,9 +166,7 @@ export function buildEnrichedCandidateRecords({
     : Number(candidate.daily_velocity || 0);
   const healedTitle = resolveEnrichedTitle(candidate, sourceObj);
   const destinationUrl = sanitizeDestinationUrl(sourceObj?.destination_url || sourceObj?.link || candidate.destination_url || '') || '';
-  const cleanDomain = normalizeCleanDomain(sourceObj?.clean_domain || sourceObj?.domain || candidate.domain || '', {
-    strictFqdn: true,
-    excludeInternal: true,
+  const cleanDomain = normalizeExternalDomain(sourceObj?.clean_domain || sourceObj?.domain || candidate.domain || '', {
     fallbackUrl: destinationUrl
   }) || '';
   const isLinkless = Boolean(

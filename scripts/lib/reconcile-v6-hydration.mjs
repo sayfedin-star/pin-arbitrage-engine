@@ -9,27 +9,36 @@
 
 import { jsonbParam } from '../../src/db/client.mjs';
 import {
+  liveMasterPinPredicateSql,
+  isPinTombstoned,
+  buildCanonicalTombstoneMetadata
+} from '../../src/lib/live-pin-sql.mjs';
+import {
   sleep,
   randomJitterMs,
   fetchPinFromPinResource,
   fetchPinsBatchFromPidgets
 } from '../../src/core/pinterest/index.mjs';
 import { normalizeCanonicalCreationMethod, toSafePrimitiveString } from '../../src/domain/normalizers.mjs';
-import { MAX_VISUAL_ANNOTATION_TAGS, normalizeCleanDomain } from '../../src/domain/pin-intelligence.mjs';
+import { MAX_VISUAL_ANNOTATION_TAGS, normalizeExternalDomain } from '../../src/domain/pin-intelligence.mjs';
 import { buildStage1DeepDnaMetaPatch } from '../../src/modules/workspaces/settings-helpers.mjs';
 import {
   extractAuthenticPinTitle,
-  isAiVisionCaptionTitle,
-  isRedundantOrTruncatedSeoDescription
+  isAiVisionCaptionTitle
 } from '../../src/domain/pin-title-engine.mjs';
 import { sanitizeDestinationUrl, sanitizeHttpUrl } from '../../src/domain/wire-sanitizer.mjs';
 import { redactSecrets } from '../../src/http/security-and-response.mjs';
+import {
+  PLACEHOLDER_PIN_TITLE_RE,
+  PLACEHOLDER_PIN_TITLE_SQL_RE,
+  AI_VISION_SQL_PREFILTER_RE,
+  purgeAiVisionCaptionsTx,
+  cleanRedundantSeoDescriptionsTx
+} from './reconcile-v6-cleanup.mjs';
+
+export { purgeAiVisionCaptionsTx, cleanRedundantSeoDescriptionsTx };
 
 const SNOWFLAKE_RE = /^\d{10,30}$/;
-const PLACEHOLDER_PIN_TITLE_RE = /^Pin\s+#?\d+$/i;
-const PLACEHOLDER_PIN_TITLE_SQL_RE = '^Pin[[:space:]]+#?[0-9]+$';
-const AI_VISION_SQL_PREFILTER_RE =
-  '(\\m(is|are)[[:space:]]+(shown|pictured|displayed|seen|arranged|placed)\\M|^(this[[:space:]]+is[[:space:]]+)?(an?[[:space:]]+)?(close[- ]?up[[:space:]]+|overhead[[:space:]]+|top[- ]?down[[:space:]]+)?(image|photo|picture|photograph|collage|screenshot|graphic|illustration|drawing|painting|poster|flyer|infographic|banner|sign|card|quote|meme|diagram|chart)[[:space:]]+(of|with|showing|featuring|depicting|containing|that[[:space:]]+says)\\M|^(may[[:space:]]+be|might[[:space:]]+be)[[:space:]]+(an?[[:space:]]+)?image\\M|^image[[:space:]]+may[[:space:]]+contain\\M|^(someone|a[[:space:]]+person|a[[:space:]]+woman|a[[:space:]]+man|a[[:space:]]+girl|a[[:space:]]+boy|a[[:space:]]+child|a[[:space:]]+hand|hands|people)[[:space:]]+(is[[:space:]]+|are[[:space:]]+)?(holding|wearing|standing|sitting|making|pouring|cooking|baking|cutting|eating|drinking|showing|pointing|looking)\\M|^someone[[:space:]]+is\\M|^there[[:space:]]+(is|are)[[:space:]]+(a|an|some|two|three|four|five|several|many)\\M|^(an?[[:space:]]+)?(close[- ]?up|view|shot)[[:space:]]+of\\M|text[[:space:]]+that[[:space:]]+says|words[[:space:]]+that[[:space:]]+say|text[[:space:]]+reading|^(an?[[:space:]]+)?(white|black|pink|blue|green|red|yellow|brown|beige|wooden|marble)[[:space:]]+(background|plate|bowl|cup|glass|mug|jar|table|surface|counter|board)[[:space:]]+with\\M)';
 
 const toNonNegInt = (raw) => (raw !== null && raw !== undefined && raw !== '' && Number.isFinite(Number(raw)) && Number(raw) >= 0 ? Math.round(Number(raw)) : null);
 const toIsoOrNull = (raw) => { if (!raw) return null; const d = raw instanceof Date ? raw : new Date(raw); return Number.isNaN(d.getTime()) ? null : d.toISOString(); };
@@ -68,8 +77,8 @@ export function normalizePinResourceDetails(formatted) {
 
   const titleInfo = extractAuthenticPinTitle(formatted, { allowSlugFallback: true, allowTagFallback: false, decodeEntities: true });
   const destinationUrl = sanitizeDestinationUrl(formatted.destination_url || formatted.link || '') || '';
-  const cleanDomain = normalizeCleanDomain(formatted.clean_domain || formatted.domain || formatted.link_domain || '', {
-    strictFqdn: true, excludeInternal: true, fallbackUrl: destinationUrl
+  const cleanDomain = normalizeExternalDomain(formatted.clean_domain || formatted.domain || formatted.link_domain || '', {
+    fallbackUrl: destinationUrl
   }) || '';
   const annotations = normalizeAnnotationsList(formatted.visual_annotations ?? formatted.annotations ?? formatted.tags);
   const createdIso = toIsoOrNull(formatted.created_at_pinterest || formatted.created_at);
@@ -116,12 +125,20 @@ export function normalizePinResourceDetails(formatted) {
 
 export async function upsertMasterCatalogNonDestructiveTx(tx, rawRows = [], { dryRun = false } = {}) {
   const dedup = new Map();
+  const tombstoneById = new Map();
   for (const r of (Array.isArray(rawRows) ? rawRows : [])) {
     const pid = String(r?.pin_id || r?.id || r?.candidate_pin_id || '').trim();
     if (!SNOWFLAKE_RE.test(pid)) continue;
+    if (isPinTombstoned(r) || isPinTombstoned(r?.metadata_patch)) {
+      tombstoneById.set(pid, {
+        pin_id: pid,
+        meta_patch: buildCanonicalTombstoneMetadata({}, r?.metadata_patch?.deleted_at || r?.deleted_at || new Date().toISOString())
+      });
+      continue;
+    }
     const destUrl = sanitizeDestinationUrl(r.destination_url || r.link || '') || null;
-    const cleanDomain = normalizeCleanDomain(r.clean_domain || r.domain || '', {
-      strictFqdn: true, excludeInternal: true, fallbackUrl: destUrl || ''
+    const cleanDomain = normalizeExternalDomain(r.clean_domain || r.domain || '', {
+      fallbackUrl: destUrl || ''
     }) || null;
     const rawTitle = toSafePrimitiveString(r.title || '').trim();
     const safeTitle = rawTitle && !isAiVisionCaptionTitle(rawTitle) && !PLACEHOLDER_PIN_TITLE_RE.test(rawTitle) ? rawTitle.slice(0, 240) : null;
@@ -151,9 +168,33 @@ export async function upsertMasterCatalogNonDestructiveTx(tx, rawRows = [], { dr
     });
   }
   const rows = Array.from(dedup.values()).sort((a, b) => a.pin_id.localeCompare(b.pin_id));
-  if (rows.length === 0 || dryRun) return 0;
+  const tombstoneRows = Array.from(tombstoneById.values()).sort((a, b) => a.pin_id.localeCompare(b.pin_id));
+  if ((rows.length === 0 && tombstoneRows.length === 0) || dryRun) return 0;
 
   let totalUpserted = 0;
+  if (tombstoneRows.length > 0) {
+    for (let i = 0; i < tombstoneRows.length; i += 250) {
+      const tChunk = tombstoneRows.slice(i, i + 250);
+      const tRes = await tx`
+        WITH updated AS (
+          UPDATE universal_master_pins ump
+          SET
+            daily_save_velocity = NULL, daily_repin_velocity = NULL,
+            delta_saves_24h = NULL, delta_repins_24h = NULL,
+            gains_5d = NULL, gains_7d = NULL, gains_10d = NULL, gains_15d = NULL,
+            metadata = (CASE WHEN jsonb_typeof(ump.metadata) = 'object' THEN ump.metadata ELSE '{}'::jsonb END)
+              || x.meta_patch
+              || CASE WHEN jsonb_typeof(ump.metadata) = 'object' AND NULLIF(BTRIM(ump.metadata->>'deleted_at'), '') IS NOT NULL
+                   THEN jsonb_build_object('deleted_at', ump.metadata->>'deleted_at') ELSE '{}'::jsonb END,
+            updated_at = NOW()
+          FROM jsonb_to_recordset(${jsonbParam(tx, tChunk)}) AS x(pin_id text, meta_patch jsonb)
+          WHERE ump.pin_id = x.pin_id
+          RETURNING 1
+        ) SELECT COUNT(*)::int AS cnt FROM updated;
+      `;
+      totalUpserted += Number(tRes?.[0]?.cnt || 0);
+    }
+  }
   for (let i = 0; i < rows.length; i += 250) {
     const chunk = rows.slice(i, i + 250);
     const res = await tx`
@@ -220,7 +261,8 @@ export async function upsertMasterCatalogNonDestructiveTx(tx, rawRows = [], { dr
           metadata = (CASE WHEN jsonb_typeof(universal_master_pins.metadata) = 'object' THEN universal_master_pins.metadata ELSE '{}'::jsonb END)
             || (CASE WHEN jsonb_typeof(EXCLUDED.metadata) = 'object' THEN EXCLUDED.metadata ELSE '{}'::jsonb END),
           updated_at = NOW()
-        WHERE (NULLIF(BTRIM(EXCLUDED.title), '') IS NOT NULL AND (NULLIF(BTRIM(universal_master_pins.title), '') IS NULL OR universal_master_pins.title ~* ${AI_VISION_SQL_PREFILTER_RE} OR BTRIM(universal_master_pins.title) ~* ${PLACEHOLDER_PIN_TITLE_SQL_RE}))
+        WHERE ${liveMasterPinPredicateSql(tx, 'universal_master_pins')}
+          AND ((NULLIF(BTRIM(EXCLUDED.title), '') IS NOT NULL AND (NULLIF(BTRIM(universal_master_pins.title), '') IS NULL OR universal_master_pins.title ~* ${AI_VISION_SQL_PREFILTER_RE} OR BTRIM(universal_master_pins.title) ~* ${PLACEHOLDER_PIN_TITLE_SQL_RE}))
            OR (NULLIF(BTRIM(universal_master_pins.description), '') IS NULL AND NULLIF(BTRIM(EXCLUDED.description), '') IS NOT NULL)
            OR (jsonb_array_length(COALESCE(universal_master_pins.visual_annotations, '[]'::jsonb)) = 0 AND jsonb_array_length(COALESCE(EXCLUDED.visual_annotations, '[]'::jsonb)) > 0)
            OR (universal_master_pins.save_count IS NULL AND EXCLUDED.save_count IS NOT NULL)
@@ -233,8 +275,7 @@ export async function upsertMasterCatalogNonDestructiveTx(tx, rawRows = [], { dr
            OR (COALESCE(NULLIF(BTRIM(universal_master_pins.creation_method), ''), 'unhydrated_stub') IN ('unhydrated_stub', 'pinterest_platform') AND NULLIF(BTRIM(EXCLUDED.creation_method), '') IS NOT NULL AND EXCLUDED.creation_method NOT IN ('unhydrated_stub', 'pinterest_platform'))
            OR (COALESCE(universal_master_pins.is_hydrated, FALSE) = FALSE AND COALESCE(EXCLUDED.is_hydrated, FALSE) = TRUE)
            OR (NULLIF(EXCLUDED.metadata->>'deep_dna_checked_at', '') IS NOT NULL AND EXCLUDED.metadata->>'deep_dna_checked_at' IS DISTINCT FROM universal_master_pins.metadata->>'deep_dna_checked_at')
-           OR (NULLIF(EXCLUDED.metadata->>'empty_annotation_retried_at', '') IS NOT NULL AND EXCLUDED.metadata->>'empty_annotation_retried_at' IS DISTINCT FROM universal_master_pins.metadata->>'empty_annotation_retried_at')
-           OR (COALESCE(EXCLUDED.metadata->>'is_deleted', 'false') = 'true' AND COALESCE(universal_master_pins.metadata->>'is_deleted', 'false') <> 'true')
+           OR (NULLIF(EXCLUDED.metadata->>'empty_annotation_retried_at', '') IS NOT NULL AND EXCLUDED.metadata->>'empty_annotation_retried_at' IS DISTINCT FROM universal_master_pins.metadata->>'empty_annotation_retried_at'))
         RETURNING 1
       )
       SELECT COUNT(*)::int AS cnt FROM upserted;
@@ -262,12 +303,12 @@ export async function hydrateGraphCandidatesZeroCookie(sql, {
       COALESCE(ump.dominant_color, cgn.dominant_color) AS existing_color,
       COALESCE(ump.creator_username, cgn.creator_username) AS existing_creator,
       COALESCE(ump.metadata, '{}'::jsonb) AS existing_metadata,
+      (ump.pin_id IS NOT NULL) AS is_cataloged,
       (jsonb_typeof(ump.visual_annotations) = 'array' AND jsonb_array_length(ump.visual_annotations) > 0) AS existing_has_anns
     FROM candidate_graph_nodes cgn
     LEFT JOIN universal_master_pins ump ON ump.pin_id = cgn.candidate_pin_id
     WHERE cgn.candidate_pin_id ~ '^[0-9]{10,30}$'
-      AND COALESCE(ump.metadata->>'is_deleted', 'false') <> 'true'
-      AND COALESCE(ump.metadata->>'deleted_status', '') <> 'archived_404'
+      AND ${liveMasterPinPredicateSql(sql, 'ump')}
       AND (
         ump.pin_id IS NULL
         OR COALESCE(NULLIF(BTRIM(ump.title), ''), NULLIF(BTRIM(cgn.title), '')) IS NULL
@@ -300,6 +341,8 @@ export async function hydrateGraphCandidatesZeroCookie(sql, {
   }
 
   const hydratedRecords = [];
+  const deadCandidatePinIds = [];
+  const catalogedDeadPatches = [];
   let pidgetsHits = 0; let pinResourceHits = 0;
   const effConc = Math.max(1, Math.min(8, Number(concurrency) || 6));
   for (let i = 0; i < list.length; i += effConc) {
@@ -322,9 +365,14 @@ export async function hydrateGraphCandidatesZeroCookie(sql, {
       }
       const existingMeta = (row.existing_metadata && typeof row.existing_metadata === 'object' && !Array.isArray(row.existing_metadata)) ? row.existing_metadata : {};
       const nowIso = new Date().toISOString();
-      const stage1Patch = isConfirmedDeleted
-        ? { is_deleted: true, deleted_status: 'archived_404', deleted_at: nowIso }
-        : buildStage1DeepDnaMetaPatch({ pinResourceChecked, hadAnnotations: row.existing_has_anns === true || (Array.isArray(details?.visual_annotations) && details.visual_annotations.length > 0), prevDeepDnaCheckedAt: existingMeta.deep_dna_checked_at || null, prevEmptyAnnotationRetriedAt: existingMeta.empty_annotation_retried_at || null, nowIso });
+      if (isConfirmedDeleted) {
+        deadCandidatePinIds.push(cid);
+        if (row.is_cataloged === true) {
+          catalogedDeadPatches.push({ pin_id: cid, meta_patch: buildCanonicalTombstoneMetadata({}, existingMeta.deleted_at || nowIso) });
+        }
+        return;
+      }
+      const stage1Patch = buildStage1DeepDnaMetaPatch({ pinResourceChecked, hadAnnotations: row.existing_has_anns === true || (Array.isArray(details?.visual_annotations) && details.visual_annotations.length > 0), prevDeepDnaCheckedAt: existingMeta.deep_dna_checked_at || null, prevEmptyAnnotationRetriedAt: existingMeta.empty_annotation_retried_at || null, nowIso });
       const existingTitleClean = toSafePrimitiveString(row.existing_title || '').trim();
       const usableExistingTitle = existingTitleClean && !isAiVisionCaptionTitle(existingTitleClean) && !PLACEHOLDER_PIN_TITLE_RE.test(existingTitleClean) ? existingTitleClean : '';
       const mergedInput = {
@@ -336,11 +384,11 @@ export async function hydrateGraphCandidatesZeroCookie(sql, {
       };
       const titleEval = extractAuthenticPinTitle(mergedInput, { allowSlugFallback: true, allowTagFallback: false, decodeEntities: true });
       const destUrl = sanitizeDestinationUrl(mergedInput.destination_url) || '';
-      const cleanDomain = normalizeCleanDomain(mergedInput.domain, { strictFqdn: true, excludeInternal: true, fallbackUrl: destUrl }) || '';
-      const saves = isConfirmedDeleted ? null : (details?.saves ?? toNonNegInt(p?.saves ?? p?.save_count) ?? toNonNegInt(row.existing_saves));
-      const repins = isConfirmedDeleted ? null : (details?.repins ?? toNonNegInt(p?.repins ?? p?.repin_count) ?? toNonNegInt(row.existing_repins));
+      const cleanDomain = normalizeExternalDomain(mergedInput.domain, { fallbackUrl: destUrl }) || '';
+      const saves = details?.saves ?? toNonNegInt(p?.saves ?? p?.save_count) ?? toNonNegInt(row.existing_saves);
+      const repins = details?.repins ?? toNonNegInt(p?.repins ?? p?.repin_count) ?? toNonNegInt(row.existing_repins);
       const createdAt = details?.pin_created_at || toIsoOrNull(p?.created_at_pinterest || p?.created_at) || toIsoOrNull(row.existing_created_at);
-      if (details || hasPidgets || titleEval.title || isConfirmedDeleted) {
+      if (details || hasPidgets || titleEval.title) {
         hydratedRecords.push({
           ...(details || {}), pin_id: cid, title: titleEval.title || null,
           description: details?.description || toSafePrimitiveString(p?.description || '').trim() || '',
@@ -359,83 +407,12 @@ export async function hydrateGraphCandidatesZeroCookie(sql, {
     }));
     if (i + effConc < list.length) await sleep(randomJitterMs(100, 220));
   }
-  return { skipped: false, scanned: list.length, pidgets_hits: pidgetsHits, pin_resource_hits: pinResourceHits, hydrated_records: hydratedRecords };
-}
-
-export async function purgeAiVisionCaptionsTx(tx, hydratedById = new Map(), { dryRun = false } = {}) {
-  const [cgnRows, umpRows] = await Promise.all([
-    tx`SELECT id, candidate_pin_id, title, ocr_text, destination_url FROM candidate_graph_nodes WHERE COALESCE(title, '') ~* ${AI_VISION_SQL_PREFILTER_RE} OR COALESCE(ocr_text, '') ~* ${AI_VISION_SQL_PREFILTER_RE} ORDER BY id ASC;`,
-    tx`SELECT pin_id, title, description, destination_url FROM universal_master_pins WHERE COALESCE(title, '') ~* ${AI_VISION_SQL_PREFILTER_RE} ORDER BY pin_id ASC;`
-  ]);
-  const cgnUpdates = [];
-  for (const r of (Array.isArray(cgnRows) ? cgnRows : [])) {
-    const titleIsAi = isAiVisionCaptionTitle(r.title);
-    const ocrIsAi = isAiVisionCaptionTitle(r.ocr_text);
-    if (!titleIsAi && !ocrIsAi) continue;
-    const hyd = hydratedById.get(String(r.candidate_pin_id)) || null;
-    const derived = titleIsAi
-      ? extractAuthenticPinTitle({ pin_id: r.candidate_pin_id, title: hyd?.title || '', description: hyd?.description || '', destination_url: hyd?.destination_url || r.destination_url || '' }, { allowSlugFallback: true, allowTagFallback: false, decodeEntities: true }).title || null
-      : r.title;
-    cgnUpdates.push({ id: Number(r.id), next_title: derived, clear_ocr: ocrIsAi });
+  const uniqueDeadIds = Array.from(new Set(deadCandidatePinIds)).sort((a, b) => a.localeCompare(b));
+  if (uniqueDeadIds.length > 0 && typeof sql === 'function') {
+    if (catalogedDeadPatches.length > 0) {
+      await upsertMasterCatalogNonDestructiveTx(sql, catalogedDeadPatches.map((d) => ({ pin_id: d.pin_id, is_deleted: true, metadata_patch: d.meta_patch })));
+    }
+    await sql`DELETE FROM candidate_graph_nodes WHERE candidate_pin_id = ANY(${uniqueDeadIds}::text[]);`;
   }
-  const umpUpdates = [];
-  for (const r of (Array.isArray(umpRows) ? umpRows : [])) {
-    if (!isAiVisionCaptionTitle(r.title)) continue;
-    const hyd = hydratedById.get(String(r.pin_id)) || null;
-    const derived = extractAuthenticPinTitle({ pin_id: r.pin_id, title: hyd?.title || '', description: hyd?.description || r.description || '', destination_url: hyd?.destination_url || r.destination_url || '' }, { allowSlugFallback: true, allowTagFallback: false, decodeEntities: true }).title || '';
-    umpUpdates.push({ pin_id: String(r.pin_id), next_title: derived });
-  }
-  if (dryRun) return { cgn_ai_vision_purged: 0, ump_ai_vision_purged: 0, candidates: { cgn_ai_vision: cgnUpdates.length, ump_ai_vision: umpUpdates.length } };
-
-  let cgnCount = 0;
-  for (let i = 0; i < cgnUpdates.length; i += 250) {
-    const res = await tx`
-      WITH updated AS (
-        UPDATE candidate_graph_nodes cgn
-        SET title = x.next_title, ocr_text = CASE WHEN x.clear_ocr THEN NULL ELSE cgn.ocr_text END
-        FROM jsonb_to_recordset(${jsonbParam(tx, cgnUpdates.slice(i, i + 250))}) AS x(id bigint, next_title text, clear_ocr boolean)
-        WHERE cgn.id = x.id AND (cgn.title IS DISTINCT FROM x.next_title OR (x.clear_ocr AND cgn.ocr_text IS NOT NULL))
-        RETURNING 1
-      ) SELECT COUNT(*)::int AS cnt FROM updated;
-    `;
-    cgnCount += Number(res?.[0]?.cnt || 0);
-  }
-  let umpCount = 0;
-  for (let i = 0; i < umpUpdates.length; i += 250) {
-    const res = await tx`
-      WITH updated AS (
-        UPDATE universal_master_pins ump SET title = x.next_title, updated_at = NOW()
-        FROM jsonb_to_recordset(${jsonbParam(tx, umpUpdates.slice(i, i + 250))}) AS x(pin_id text, next_title text)
-        WHERE ump.pin_id = x.pin_id AND ump.title IS DISTINCT FROM x.next_title
-        RETURNING 1
-      ) SELECT COUNT(*)::int AS cnt FROM updated;
-    `;
-    umpCount += Number(res?.[0]?.cnt || 0);
-  }
-  return { cgn_ai_vision_purged: cgnCount, ump_ai_vision_purged: umpCount };
-}
-
-export async function cleanRedundantSeoDescriptionsTx(tx, { dryRun = false } = {}) {
-  const [umpRows, wnpRows] = await Promise.all([
-    tx`SELECT pin_id, COALESCE(description, '') AS description, metadata->>'seo_description' AS seo_description FROM universal_master_pins WHERE metadata IS NOT NULL AND jsonb_typeof(metadata) = 'object' AND metadata ? 'seo_description' ORDER BY pin_id ASC;`,
-    tx`SELECT wnp.workspace_id, wnp.pin_id, COALESCE(NULLIF(BTRIM(ump.description), ''), COALESCE(wnp.metadata->>'description', '')) AS description, wnp.metadata->>'seo_description' AS seo_description FROM workspace_newborn_pins wnp LEFT JOIN universal_master_pins ump ON ump.pin_id = wnp.pin_id WHERE wnp.metadata IS NOT NULL AND jsonb_typeof(wnp.metadata) = 'object' AND wnp.metadata ? 'seo_description' ORDER BY wnp.workspace_id ASC, wnp.pin_id ASC;`
-  ]);
-  const umpIds = (Array.isArray(umpRows) ? umpRows : []).filter((r) => isRedundantOrTruncatedSeoDescription(r.seo_description, r.description)).map((r) => String(r.pin_id));
-  const wnpPairs = (Array.isArray(wnpRows) ? wnpRows : [])
-    .filter((r) => isRedundantOrTruncatedSeoDescription(r.seo_description, r.description))
-    .map((r) => ({ workspace_id: Number(r.workspace_id), pin_id: String(r.pin_id || '').trim() }))
-    .filter((r) => Number.isInteger(r.workspace_id) && r.workspace_id > 0 && r.pin_id.length > 0);
-  if (dryRun) return { ump_seo_cleaned: 0, wnp_seo_cleaned: 0, candidates: { ump_seo_redundant: umpIds.length, wnp_seo_redundant: wnpPairs.length } };
-
-  let umpCleaned = 0;
-  for (let i = 0; i < umpIds.length; i += 500) {
-    const res = await tx`WITH updated AS (UPDATE universal_master_pins SET metadata = metadata - 'seo_description', updated_at = NOW() WHERE pin_id = ANY(${umpIds.slice(i, i + 500)}::text[]) AND metadata ? 'seo_description' RETURNING 1) SELECT COUNT(*)::int AS cnt FROM updated;`;
-    umpCleaned += Number(res?.[0]?.cnt || 0);
-  }
-  let wnpCleaned = 0;
-  for (let i = 0; i < wnpPairs.length; i += 500) {
-    const res = await tx`WITH updated AS (UPDATE workspace_newborn_pins wnp SET metadata = wnp.metadata - 'seo_description', updated_at = NOW() FROM jsonb_to_recordset(${jsonbParam(tx, wnpPairs.slice(i, i + 500))}) AS x(workspace_id integer, pin_id text) WHERE wnp.workspace_id = x.workspace_id AND wnp.pin_id = x.pin_id AND wnp.metadata ? 'seo_description' RETURNING 1) SELECT COUNT(*)::int AS cnt FROM updated;`;
-    wnpCleaned += Number(res?.[0]?.cnt || 0);
-  }
-  return { ump_seo_cleaned: umpCleaned, wnp_seo_cleaned: wnpCleaned };
+  return { skipped: false, scanned: list.length, pidgets_hits: pidgetsHits, pin_resource_hits: pinResourceHits, pruned_404_count: uniqueDeadIds.length, hydrated_records: hydratedRecords };
 }

@@ -175,6 +175,7 @@ export function renderPinRowTemplate({
             <template x-if="${p}.is_repin === true">
               <span class="px-1.5 py-0.5 rounded text-[9px] font-mono font-semibold border shrink-0 bg-slate-100 dark:bg-slate-800 text-slate-600 dark:text-slate-300 border-slate-200 dark:border-slate-700">Repin</span>
             </template>
+            <template x-if="${p}.is_deleted || ${p}.metadata?.is_deleted"><span class="px-1.5 py-0.5 rounded text-[9px] font-mono font-semibold border shrink-0 text-rose-600 dark:text-rose-400" style="background:rgba(225,29,72,.08);border-color:rgba(225,29,72,.35)">Removed · 404</span></template>
 
             <!-- Age Badge -->
             <template x-if="${p}.pin_age_days !== null && ${p}.pin_age_days !== undefined && ${p}.pin_age_days !== ''">

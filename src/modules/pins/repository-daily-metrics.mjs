@@ -7,6 +7,7 @@
  */
 
 import { jsonbParam } from '../../db/client.mjs';
+import { liveMasterPinPredicateSql } from '../../lib/live-pin-sql.mjs';
 
 export function buildPinIngestVelocityCtesSql(tx, rows) {
   return tx`
@@ -32,17 +33,16 @@ export function buildPinIngestVelocityCtesSql(tx, rows) {
         SELECT
           rb.*,
           (
-            COALESCE(rb.metadata->>'is_deleted', 'false') = 'true'
-            OR COALESCE(rb.metadata->>'deleted_status', '') = 'archived_404'
-            OR COALESCE(rb.metadata->>'status', '') = 'archived_404'
+            COALESCE(CASE WHEN jsonb_typeof(rb.metadata) = 'object' THEN rb.metadata->>'is_deleted' ELSE 'false' END, 'false') = 'true'
+            OR COALESCE(CASE WHEN jsonb_typeof(rb.metadata) = 'object' THEN rb.metadata->>'deleted_status' ELSE '' END, '') IN ('archived_404', 'deleted_404', 'deleted_410')
+            OR COALESCE(CASE WHEN jsonb_typeof(rb.metadata) = 'object' THEN rb.metadata->>'status' ELSE '' END, '') IN ('archived_404', 'deleted_404', 'deleted_410')
             OR (
-              rb.was_live_scraped = FALSE
-              AND (
-                COALESCE(ump_prev.metadata->>'is_deleted', 'false') = 'true'
-                OR COALESCE(ump_prev.metadata->>'deleted_status', '') = 'archived_404'
-              )
+              ump_prev.pin_id IS NOT NULL
+              AND NOT ${liveMasterPinPredicateSql(tx, 'ump_prev')}
+              AND NOT (rb.was_live_scraped = TRUE AND COALESCE(rb.is_cached_carryover, FALSE) = FALSE)
             )
           ) AS is_confirmed_deleted,
+          CASE WHEN jsonb_typeof(ump_prev.metadata) = 'object' THEN NULLIF(BTRIM(ump_prev.metadata->>'deleted_at'), '') ELSE NULL END AS prev_deleted_at,
           COALESCE(prev.save_count, prev_s.save_count) AS prev_save_count,
           COALESCE(prev.repin_count, prev_s.repin_count) AS prev_save_row_repin_count,
           prev.is_hydrated AS prev_is_hydrated,
@@ -124,6 +124,30 @@ export function buildPinIngestVelocityCtesSql(tx, rows) {
       ),
       computed_batch AS (
         SELECT eb.*,
+          CASE WHEN eb.is_confirmed_deleted = TRUE THEN NULL::bigint ELSE eb.save_count END AS effective_save_count,
+          CASE WHEN eb.is_confirmed_deleted = TRUE THEN NULL::bigint ELSE eb.safe_repin_count END AS effective_repin_count,
+          CASE WHEN eb.is_confirmed_deleted = TRUE THEN NULL::int ELSE eb.comment_count END AS effective_comment_count,
+          CASE WHEN eb.is_confirmed_deleted = TRUE THEN NULL::int ELSE eb.share_count END AS effective_share_count,
+          CASE WHEN eb.is_confirmed_deleted = TRUE THEN NULL::int ELSE eb.reaction_count END AS effective_reaction_count,
+          CASE WHEN eb.is_confirmed_deleted = TRUE THEN FALSE ELSE (eb.is_hydrated OR eb.save_count IS NOT NULL) END AS effective_is_hydrated,
+          CASE WHEN eb.is_confirmed_deleted = TRUE THEN NULL::bigint ELSE eb.gains_5d END AS effective_gains_5d,
+          CASE WHEN eb.is_confirmed_deleted = TRUE THEN NULL::bigint ELSE eb.gains_7d END AS effective_gains_7d,
+          CASE WHEN eb.is_confirmed_deleted = TRUE THEN NULL::bigint ELSE eb.gains_10d END AS effective_gains_10d,
+          CASE WHEN eb.is_confirmed_deleted = TRUE THEN NULL::bigint ELSE eb.gains_15d END AS effective_gains_15d,
+          CASE
+            WHEN eb.is_confirmed_deleted = TRUE THEN
+              (CASE WHEN jsonb_typeof(eb.metadata) = 'object' THEN eb.metadata ELSE '{}'::jsonb END)
+              || jsonb_build_object(
+                'is_deleted', true,
+                'deleted_status', 'archived_404',
+                'deleted_at', COALESCE(
+                  eb.prev_deleted_at,
+                  NULLIF(BTRIM(CASE WHEN jsonb_typeof(eb.metadata) = 'object' THEN eb.metadata->>'deleted_at' ELSE '' END), ''),
+                  to_char(NOW() AT TIME ZONE 'UTC', 'YYYY-MM-DD"T"HH24:MI:SS.MS"Z"')
+                )
+              )
+            ELSE COALESCE(eb.metadata, '{}'::jsonb)
+          END AS effective_metadata,
           CASE
             WHEN eb.is_confirmed_deleted = TRUE OR eb.was_live_scraped = FALSE OR COALESCE(eb.is_cached_carryover, FALSE) = TRUE THEN NULL::double precision
             WHEN eb.save_count IS NULL THEN NULL
@@ -193,6 +217,7 @@ export function buildUpsertDailyMetricsCteSql(tx) {
           AND COALESCE(cb.is_confirmed_deleted, FALSE) = FALSE
           AND COALESCE(cb.metadata->>'is_deleted', 'false') <> 'true'
           AND COALESCE(cb.metadata->>'deleted_status', '') <> 'archived_404'
+          AND COALESCE(cb.metadata->>'deleted_status', '') NOT IN ('deleted_404', 'deleted_410')
           AND COALESCE(cb.metadata->>'status', '') <> 'archived_404'
           AND (
             (cb.was_live_scraped = TRUE AND COALESCE(cb.is_cached_carryover, FALSE) = FALSE)

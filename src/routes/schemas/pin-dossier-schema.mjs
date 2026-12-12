@@ -62,6 +62,8 @@ export const PIN_DOSSIER_200_SCHEMA = {
         is_carousel: { type: 'boolean' },
         has_ai_disclosure: { type: 'boolean' },
         is_deleted: { type: 'boolean' },
+        deleted_status: { type: ['string', 'null'] },
+        deleted_at: { type: ['string', 'null'] },
         pinner_username: { type: ['string', 'null'] },
         origin_creator_username: { type: ['string', 'null'] },
         board_id: { type: ['string', 'null'] },

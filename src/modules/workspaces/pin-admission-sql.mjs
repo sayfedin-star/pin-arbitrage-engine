@@ -63,14 +63,13 @@ export async function assertPinSoleOwnerForDestructiveOp(tx, pinId, workspaceId)
       SELECT ww_o.workspace_id FROM competitor_board_pins cbp_o
       JOIN competitor_profiles cp_o ON cp_o.id = cbp_o.competitor_id
       JOIN workspace_watchlist ww_o
-        ON ww_o.entity_type = 'creator' AND ww_o.sweep_mode = 'full_sweep'
+        ON ww_o.entity_type = 'creator'
        AND LOWER(ww_o.entity_key) = LOWER(cp_o.username) AND ww_o.workspace_id <> ${wid}
       WHERE cbp_o.pin_id = ${cleanPinId}
       UNION
       SELECT fci_o.workspace_id FROM competitor_board_pins cbp_fo
       JOIN folder_competitor_items fci_o
         ON fci_o.competitor_id = cbp_fo.competitor_id
-       AND fci_o.tracking_mode = 'full_sweep'
        AND fci_o.workspace_id <> ${wid}
       WHERE cbp_fo.pin_id = ${cleanPinId}
       UNION

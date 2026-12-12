@@ -9,6 +9,7 @@
  */
 
 import { jsonbParam } from '../../db/client.mjs';
+import { buildCanonicalTombstoneMetadata } from '../../lib/live-pin-sql.mjs';
 import { fetchPinFromPinResource } from '../../core/pinterest/index.mjs';
 import { MAX_VISUAL_ANNOTATION_TAGS, sanitizeVisualAnnotations } from '../../domain/pin-intelligence.mjs';
 import { buildStage1DeepDnaMetaPatch } from '../workspaces/settings-helpers.mjs';
@@ -79,13 +80,61 @@ export async function recheckPinAnnotationsZeroCookie({
   }
 
   if (!envRes?.ok || !envRes.pin) {
-    const status = (envRes?.confirmed_deleted || envRes?.status === 404 || envRes?.status === 410)
-      ? (envRes.status === 410 ? 410 : 404)
-      : (Number(envRes?.status) >= 400 ? Number(envRes.status) : 502);
+    const rawStatus = Number(envRes?.status ?? 0);
+    const isTransient = Boolean(envRes?.is_transient_error === true || rawStatus >= 500);
+    const isConfirmed404 = Boolean(
+      !isTransient &&
+      !envRes?.rate_limited &&
+      rawStatus !== 429 &&
+      (envRes?.confirmed_deleted === true || rawStatus === 404 || rawStatus === 410)
+    );
+    const status = isConfirmed404
+      ? (rawStatus === 410 ? 410 : 404)
+      : (rawStatus >= 400 ? rawStatus : 502);
+    if (isConfirmed404 && typeof sql === 'function') {
+      const wid = Number.isInteger(Number(workspaceId)) && Number(workspaceId) > 0 ? Number(workspaceId) : 1;
+      const deletedPatch = buildCanonicalTombstoneMetadata({}, new Date().toISOString());
+      await sql`
+        UPDATE universal_master_pins
+        SET
+          daily_save_velocity = NULL,
+          daily_repin_velocity = NULL,
+          delta_saves_24h = NULL,
+          delta_repins_24h = NULL,
+          gains_5d = NULL,
+          gains_7d = NULL,
+          gains_10d = NULL,
+          gains_15d = NULL,
+          metadata = (CASE WHEN jsonb_typeof(metadata) = 'object' THEN metadata ELSE '{}'::jsonb END)
+            || ${jsonbParam(sql, deletedPatch)}
+            || CASE
+                 WHEN jsonb_typeof(metadata) = 'object' AND NULLIF(BTRIM(metadata->>'deleted_at'), '') IS NOT NULL
+                   THEN jsonb_build_object('deleted_at', metadata->>'deleted_at')
+                 ELSE '{}'::jsonb
+               END,
+          updated_at = NOW()
+        WHERE pin_id = ${cleanPinId};
+      `;
+      await sql`
+        UPDATE keyword_serp_positions
+        SET
+          is_displaced = TRUE,
+          last_known_rank = COALESCE(rank_position, last_known_rank),
+          last_known_guest_rank = COALESCE(guest_rank_position, last_known_guest_rank),
+          rank_position = NULL,
+          guest_rank_position = NULL,
+          displaced_date = COALESCE(displaced_date, NOW()),
+          updated_at = NOW()
+        WHERE pin_id = ${cleanPinId}
+          AND (is_displaced = FALSE OR rank_position IS NOT NULL OR guest_rank_position IS NOT NULL);
+      `;
+      invalidateWorkspaceCaches(wid, { pinId: cleanPinId });
+    }
     return {
       ok: false,
       status,
       rate_limited: false,
+      ...(isConfirmed404 ? { confirmed_deleted: true, is_deleted: true, deleted_status: 'archived_404' } : {}),
       error: envRes?.error || 'PinResource did not return a valid pin payload.'
     };
   }

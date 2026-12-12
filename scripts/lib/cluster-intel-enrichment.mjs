@@ -9,6 +9,11 @@ import { jsonbParam } from '../../src/db/client.mjs';
 import { isFatalPgSqlError } from '../../src/db/retry.mjs';
 import { shardModSql } from '../../src/lib/sql-guards.mjs';
 import {
+  liveMasterPinPredicateSql,
+  isPinTombstoned,
+  buildCanonicalTombstoneMetadata
+} from '../../src/lib/live-pin-sql.mjs';
+import {
   sleep,
   randomJitterMs,
   fetchPinsBatchFromPidgets
@@ -79,9 +84,7 @@ export async function enrichCandidatesWithPinMetrics(seedPinId, baseHeaders, can
         LEFT JOIN universal_master_pins ump ON ump.pin_id = cgn.candidate_pin_id
         WHERE cgn.seed_pin_id = ${seedPinId}
           ${candShardSql ? dbSql`AND ${candShardSql}` : dbSql``}
-          AND COALESCE(ump.metadata->>'is_deleted', 'false') <> 'true'
-          AND COALESCE(ump.metadata->>'deleted_status', '') <> 'archived_404'
-          AND COALESCE(ump.metadata->>'status', '') <> 'archived_404'
+          AND ${liveMasterPinPredicateSql(dbSql, 'ump')}
           AND (
             cgn.repins IS NULL
             OR cgn.saves IS NULL
@@ -122,21 +125,12 @@ export async function enrichCandidatesWithPinMetrics(seedPinId, baseHeaders, can
         LIMIT ${maxPidgetsCandidates};
       `;
     } else {
-      candidatesNeedingEnrichment = candidatesNeedingEnrichment.filter((c) => {
-        const meta = c?.ump_metadata && typeof c.ump_metadata === 'object' ? c.ump_metadata : {};
-        return !(
-          c?.is_deleted === true ||
-          c?.deleted_status === 'archived_404' ||
-          meta.is_deleted === true ||
-          meta.deleted_status === 'archived_404' ||
-          meta.status === 'archived_404'
-        );
-      });
+      candidatesNeedingEnrichment = candidatesNeedingEnrichment.filter((c) => !isPinTombstoned(c) && !isPinTombstoned(c?.ump_metadata));
     }
 
     if (candidatesNeedingEnrichment.length === 0) {
       console.log(`[+] All candidate nodes for seed ${seedPinId} already have authentic metrics.`);
-      return { total: 0, pidgetsHits: 0, fallbackCalls: 0, enriched: 0, archived404: 0, enrichedRows: [] };
+      return { total: 0, pidgetsHits: 0, fallbackCalls: 0, enriched: 0, catalogUpserted: 0, archived404: 0, archived404PinIds: [], enrichedRows: [] };
     }
 
     console.log(`[*] Auto-enriching ${candidatesNeedingEnrichment.length} candidates (Stage 1: 50x Pidgets batch, Stage 2: selective PinResource)...`);
@@ -153,11 +147,7 @@ export async function enrichCandidatesWithPinMetrics(seedPinId, baseHeaders, can
       if (!pid || archived404Map.has(pid)) return;
       archived404Map.set(pid, {
         pin_id: pid,
-        meta_patch: {
-          is_deleted: true,
-          deleted_status: 'archived_404',
-          deleted_at: new Date().toISOString()
-        }
+        meta_patch: buildCanonicalTombstoneMetadata({}, new Date().toISOString())
       });
     };
 
@@ -310,6 +300,7 @@ export async function enrichCandidatesWithPinMetrics(seedPinId, baseHeaders, can
       `;
       if (catalogBatch.length > 0) {
         catalogUpserted = await upsertMasterCatalogNonDestructiveTx(dbSql, catalogBatch).catch((catErr) => {
+          if (isFatalPgSqlError(catErr)) throw catErr;
           console.warn(`[!] Master catalog non-destructive upsert warning: ${redactSecrets(catErr?.message || String(catErr))}`);
           return 0;
         });
@@ -334,32 +325,53 @@ export async function enrichCandidatesWithPinMetrics(seedPinId, baseHeaders, can
     }
 
     const archived404Patches = Array.from(archived404Map.values()).sort((a, b) => a.pin_id.localeCompare(b.pin_id));
+    const archived404PinIds = archived404Patches.map((p) => p.pin_id);
     if (archived404Patches.length > 0 && dbSql) {
+      // Rule A (S2-1): Stamp tombstone + clear live velocities ONLY on already-cataloged UMP rows
+      // (never mint ghost 0-save is_linkless stubs for uncataloged graph candidates), then prune dead edges.
       await dbSql`
-        INSERT INTO universal_master_pins AS ump (
-          pin_id, first_discovered_pillar, metadata, updated_at
-        )
-        SELECT
-          x.pin_id, 'related', COALESCE(x.meta_patch, '{}'::jsonb), NOW()
+        UPDATE universal_master_pins ump
+        SET
+          daily_save_velocity = NULL,
+          daily_repin_velocity = NULL,
+          delta_saves_24h = NULL,
+          delta_repins_24h = NULL,
+          gains_5d = NULL,
+          gains_7d = NULL,
+          gains_10d = NULL,
+          gains_15d = NULL,
+          metadata = (CASE WHEN jsonb_typeof(ump.metadata) = 'object' THEN ump.metadata ELSE '{}'::jsonb END)
+            || x.meta_patch
+            || CASE
+                 WHEN jsonb_typeof(ump.metadata) = 'object' AND NULLIF(BTRIM(ump.metadata->>'deleted_at'), '') IS NOT NULL
+                   THEN jsonb_build_object('deleted_at', ump.metadata->>'deleted_at')
+                 ELSE '{}'::jsonb
+               END,
+          updated_at = NOW()
         FROM jsonb_to_recordset(${jsonbParam(dbSql, archived404Patches)}) AS x(pin_id text, meta_patch jsonb)
-        WHERE x.pin_id ~ '^[0-9]{10,30}$'
-          AND jsonb_typeof(COALESCE(x.meta_patch, '{}'::jsonb)) = 'object'
-        ON CONFLICT (pin_id) DO UPDATE
-        SET metadata = (CASE WHEN jsonb_typeof(ump.metadata) = 'object' THEN ump.metadata ELSE '{}'::jsonb END) || EXCLUDED.metadata,
-            updated_at = NOW()
-        WHERE COALESCE(ump.metadata->>'is_deleted', 'false') <> 'true'
-           OR COALESCE(ump.metadata->>'deleted_status', '') <> 'archived_404';
+        WHERE ump.pin_id = x.pin_id
+          AND x.pin_id ~ '^[0-9]{10,30}$'
+          AND jsonb_typeof(COALESCE(x.meta_patch, '{}'::jsonb)) = 'object';
       `.catch((archiveErr) => {
         if (isFatalPgSqlError(archiveErr)) throw archiveErr;
-        console.warn(`[!] Stage-2 404 archival metadata upsert warning: ${redactSecrets(archiveErr?.message || String(archiveErr))}`);
+        console.warn(`[!] Stage-2 404 archival metadata update warning: ${redactSecrets(archiveErr?.message || String(archiveErr))}`);
+      });
+
+      await dbSql`
+        DELETE FROM candidate_graph_nodes
+        WHERE candidate_pin_id = ANY(${archived404PinIds}::text[]);
+      `.catch((pruneErr) => {
+        if (isFatalPgSqlError(pruneErr)) throw pruneErr;
+        console.warn(`[!] Stage-2 404 candidate graph prune warning: ${redactSecrets(pruneErr?.message || String(pruneErr))}`);
       });
     }
 
-    const archived404PinIds = archived404Patches.map((p) => p.pin_id);
     console.log(`[+] Successfully enriched ${enrichedBatch.length}/${candidatesNeedingEnrichment.length} candidates with authentic Pinterest repin counts.`);
     return { total: candidatesNeedingEnrichment.length, pidgetsHits, fallbackCalls, enriched: enrichedBatch.length, catalogUpserted, archived404: archived404Patches.length, archived404PinIds, enrichedRows: enrichedBatch };
   } catch (err) {
-    console.warn(`[!] Deep enrichment encountered non-fatal error: ${redactSecrets(err?.message || String(err))}`);
-    return { total: 0, pidgetsHits: 0, fallbackCalls: 0, enriched: 0, archived404: 0, archived404PinIds: [], enrichedRows: [], error: err.message };
+    if (isFatalPgSqlError(err)) throw err;
+    const safeErrMsg = redactSecrets(err?.message || String(err));
+    console.warn(`[!] Deep enrichment encountered non-fatal error: ${safeErrMsg}`);
+    return { total: 0, pidgetsHits: 0, fallbackCalls: 0, enriched: 0, catalogUpserted: 0, archived404: 0, archived404PinIds: [], enrichedRows: [], error: safeErrMsg };
   }
 }

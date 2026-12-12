@@ -6,6 +6,7 @@
  */
 
 import { jsonbParam } from '../../db/client.mjs';
+import { isPinTombstoned, liveMasterPinPredicateSql } from '../../lib/live-pin-sql.mjs';
 import { resolvePinVerifiedAgeDays } from '../related-pins/rule-evaluator.mjs';
 
 /**
@@ -32,6 +33,7 @@ export async function stageSerpNewbornDualCapture(db, {
 
   const stagedById = new Map();
   for (const p of pins) {
+    if (isPinTombstoned(p)) continue;
     const pid = String(p?.pin_id || '').trim();
     if (!pid || stagedById.has(pid)) continue;
     const ageDays = resolvePinVerifiedAgeDays(p, nowMs);
@@ -121,7 +123,9 @@ export async function stageSerpNewbornDualCapture(db, {
       metadata jsonb
     )
     WHERE EXISTS (
-      SELECT 1 FROM universal_master_pins ump WHERE ump.pin_id = r.pin_id
+      SELECT 1 FROM universal_master_pins ump
+      WHERE ump.pin_id = r.pin_id
+        AND ${liveMasterPinPredicateSql(db, 'ump')}
     )
     AND NOT EXISTS (
       SELECT 1 FROM workspace_newborn_pins d

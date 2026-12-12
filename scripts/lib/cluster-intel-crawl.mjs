@@ -216,19 +216,6 @@ export async function crawlSeed(sql, seed, {
     };
   }
 
-  authoritativeCandidateCounts = await resolveAuthoritativeCandidateCounts(sql, {
-    pinId,
-    allCandidates,
-    authoritativeCandidateCounts
-  });
-
-  const productCount = allCandidates.filter((c) => c.is_product).length;
-  const commercialGapRatio = totalCandidates > 0
-    ? Number((((totalCandidates - productCount) / totalCandidates) * 100).toFixed(2))
-    : 100.00;
-  const centroids = computeColorCentroids(allCandidates);
-  const highSaveTokens = computeHighSaveTokens(allCandidates);
-
   if (allCandidates.length > 0) {
     await upsertCandidateGraphEdges(sql, allCandidates, {
       mode: 'deep',
@@ -252,15 +239,29 @@ export async function crawlSeed(sql, seed, {
     }
   }
 
+  // Rule A (S2-1): Compute cluster_arbitrage_metrics strictly AFTER dead-edge 404/410 pruning!
+  const fallbackHighSaveTokens = computeHighSaveTokens(allCandidates);
   const activeHighSaveTokens = skipEnrich
-    ? highSaveTokens
+    ? fallbackHighSaveTokens
     : await reloadPostEnrichmentCandidates(sql, {
         pinId,
         allCandidates,
-        fallbackHighSaveTokens: highSaveTokens
+        fallbackHighSaveTokens
       });
 
-  // Engine-agnostic live Fresh Pins (<= 30d) computed post-enrichment across all candidates
+  const liveTotalCandidates = allCandidates.length;
+  authoritativeCandidateCounts = await resolveAuthoritativeCandidateCounts(sql, {
+    pinId,
+    allCandidates,
+    authoritativeCandidateCounts
+  });
+  const productCount = allCandidates.filter((c) => c.is_product).length;
+  const commercialGapRatio = liveTotalCandidates > 0
+    ? Number((((liveTotalCandidates - productCount) / liveTotalCandidates) * 100).toFixed(2))
+    : 100.00;
+  const centroids = computeColorCentroids(allCandidates);
+
+  // Engine-agnostic live Fresh Pins (<= 30d) computed post-enrichment & post-404-pruning
   const liveFreshCandidateCount = countFreshCandidates30d(allCandidates);
   const enginePoolSum = authoritativeCandidateCounts
     ? (
@@ -270,7 +271,7 @@ export async function crawlSeed(sql, seed, {
         authoritativeCandidateCounts.two_tower_count
       )
     : 0;
-  const candidatePoolTotal = Math.max(totalCandidates, enginePoolSum);
+  const candidatePoolTotal = liveTotalCandidates > 0 ? Math.max(liveTotalCandidates, enginePoolSum) : 0;
 
   const insertMetricsSql = noRetrySql || sql;
   await insertMetricsSql`
@@ -317,7 +318,7 @@ export async function crawlSeed(sql, seed, {
 
   console.log(`[+] Seed ${pinId} cluster intelligence pipeline completed successfully (engine=${engineMode}).`);
   return {
-    totalCandidates,
+    totalCandidates: liveTotalCandidates,
     candidates: allCandidates,
     engineMode,
     workspacePinGraphRules,

@@ -6,6 +6,7 @@
  */
 
 import { Semaphore } from '../../utils.mjs';
+import { isPinTombstoned, buildCanonicalTombstoneMetadata } from '../../lib/live-pin-sql.mjs';
 import { fetchPinHybrid } from '../../core/pinterest/index.mjs';
 import { isSyntheticPinTitle } from './folders-crossover-helpers.mjs';
 import { MAX_VISUAL_ANNOTATION_TAGS, sanitizeVisualAnnotations } from '../../domain/pin-intelligence.mjs';
@@ -30,11 +31,7 @@ export async function enrichSerpPinsDeepDna({
   emptyAnnotationRetryDays = 7
 }) {
   const nowEnrichMs = Date.now();
-  const isCachedDeleted = (cached) => Boolean(
-    cached?.is_deleted === true ||
-    cached?.metadata?.is_deleted === true ||
-    cached?.metadata?.deleted_status === 'archived_404'
-  );
+  const isCachedDeleted = (cached) => isPinTombstoned(cached);
   const hasFreshCachedDeepDna = (pinId) => {
     const cached = masterCacheMap.get(String(pinId));
     if (!cached || !cached.created_at_pinterest || !cached.is_hydrated) return false;
@@ -52,9 +49,25 @@ export async function enrichSerpPinsDeepDna({
   const pinsToEnrich = (Array.isArray(preparedPins) ? preparedPins : []).filter((p) => {
     const pid = String(p?.pin_id || '').trim();
     if (!/^[0-9]{10,30}$/.test(pid)) return false;
-    if (p.is_deleted === true || p.metadata?.is_deleted === true || p.metadata?.deleted_status === 'archived_404') return false;
-    const cached = masterCacheMap.get(pid);
-    if (isCachedDeleted(cached)) return false;
+    const cached = masterCacheMap?.get?.(pid);
+    if (isPinTombstoned(p) || isCachedDeleted(cached)) {
+      const deletedAt = cached?.metadata?.deleted_at || p.metadata?.deleted_at || new Date().toISOString();
+      p.is_deleted = true;
+      p.is_hydrated = false;
+      p._uncataloged_404 = !masterCacheMap?.has?.(pid);
+      p.save_count = null;
+      p.repin_count = null;
+      p.daily_save_velocity = null;
+      p.daily_repin_velocity = null;
+      p.delta_saves_24h = null;
+      p.delta_repins_24h = null;
+      p.gains_5d = null;
+      p.gains_7d = null;
+      p.gains_10d = null;
+      p.gains_15d = null;
+      p.metadata = buildCanonicalTombstoneMetadata(p.metadata, deletedAt);
+      return false;
+    }
     if (!hasFreshCachedDeepDna(pid)) return true;
     if (cached) {
       if (!p.created_at_pinterest && cached.created_at_pinterest) p.created_at_pinterest = cached.created_at_pinterest;
@@ -95,6 +108,7 @@ export async function enrichSerpPinsDeepDna({
       if (isConfirmed404) {
         const deletedAt = p.metadata?.deleted_at || new Date().toISOString();
         p.is_deleted = true;
+        p._uncataloged_404 = !masterCacheMap?.has?.(String(p.pin_id));
         p.was_live_scraped = false;
         p.is_hydrated = false;
         p.save_count = null;
@@ -105,13 +119,12 @@ export async function enrichSerpPinsDeepDna({
         p.daily_repin_velocity = null;
         p.delta_saves_24h = null;
         p.delta_repins_24h = null;
+        p.gains_5d = null;
+        p.gains_7d = null;
+        p.gains_10d = null;
+        p.gains_15d = null;
         p.has_explicit_saves = false;
-        p.metadata = {
-          ...(p.metadata && typeof p.metadata === 'object' ? p.metadata : {}),
-          is_deleted: true,
-          deleted_status: 'archived_404',
-          deleted_at: deletedAt
-        };
+        p.metadata = buildCanonicalTombstoneMetadata(p.metadata, deletedAt);
         return;
       }
       if (detail?.ok === false) return;

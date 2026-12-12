@@ -133,9 +133,7 @@ export function renderSerpStudioMatrixTab() {
                         <a :href="getPinDossierUrl(pin)" @click.stop class="font-semibold kw-i hover:underline line-clamp-2 block" x-text="decodeText(pin.title || 'Untitled Pin')"></a>
                         <div class="flex items-center flex-wrap gap-1.5 text-[10px] kw-m kw-n">
                           <a :href="getPinDossierUrl(pin)" @click.stop class="hover:underline truncate" x-text="'ID: ' + pin.pin_id"></a>
-                          <template x-if="pin.is_newborn">
-                            <span class="px-1.5 py-0.2 rounded text-[9px] font-semibold kw-em shrink-0">NEWBORN</span>
-                          </template>
+                          <template x-if="pin.is_newborn"><span class="px-1.5 py-0.2 rounded text-[9px] font-semibold kw-em shrink-0">NEWBORN</span></template><template x-if="pin.is_deleted||pin.metadata?.is_deleted"><span class="px-1.5 rounded text-[9px] font-semibold kw-rose shrink-0">Removed · 404</span></template>
                           <template x-if="pin.is_related || pin.surface === 'related' || pin.source === 'related'">
                             <span class="px-1.5 py-0.2 rounded text-[9px] font-semibold kw-p shrink-0">Related</span>
                           </template>
@@ -209,7 +207,7 @@ export function renderSerpStudioMatrixTab() {
                             <span class="px-2 py-0.5 rounded-lg kw-p text-xs" x-text="'#' + (pin.catalog_rank || (effectiveSerpTopN + (getPinGlobalIndex(idx) + 1)))"></span>
                             <span class="px-1.5 py-0.5 rounded-md kw-p text-[10px]" x-text="'Was #' + (pin.last_known_rank ?? pin.last_known_guest_rank ?? pin.rank_position ?? '?')"></span>
                           </div>
-                          <span class="text-[9px] kw-m" x-text="(pin.is_deleted || pin.metadata?.is_deleted || pin.metadata?.status === 'archived_404') ? 'Removed (404)' : ('Vault · ' + (pin.status || 'displaced'))"></span>
+                          <span class="text-[9px]" :class="pin.is_deleted?'px-1 rounded font-semibold kw-rose w-fit':'kw-m'" x-text="pin.is_deleted?'Removed · 404':('Vault · '+(pin.status||'displaced'))"></span>
                         </div>
                       </template>
                     </td>`,

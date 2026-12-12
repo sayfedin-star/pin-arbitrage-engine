@@ -7,6 +7,7 @@
  */
 
 import { isRepinHydrationJump } from '../../src/lib/math.mjs';
+import { isPinTombstoned, buildCanonicalTombstoneMetadata } from '../../src/lib/live-pin-sql.mjs';
 import { PINTEREST_CEILING_VALUE } from '../../src/core/pinterest/index.mjs';
 import { MAX_VISUAL_ANNOTATION_TAGS, shouldSkipFreshPinEnrichment, sanitizeVisualAnnotations } from '../../src/domain/pin-intelligence.mjs';
 import {
@@ -65,7 +66,7 @@ export async function processCreatorCatalogPin(p, options, collectors) {
   const meta = (p.ump_metadata && typeof p.ump_metadata === 'object')
     ? p.ump_metadata
     : (p.metadata && typeof p.metadata === 'object' ? p.metadata : {});
-  if (!forceRefresh && (meta.is_deleted === true || meta.deleted_status === 'archived_404')) {
+  if (isPinTombstoned(p) || isPinTombstoned(meta)) {
     return { refreshed: false, usedPidgets: false, fromCache: false, isDeleted: true };
   }
   const cleanExistingAnnotations = sanitizeVisualAnnotations(p.visual_annotations ?? meta.visual_annotations, { maxItems: MAX_VISUAL_ANNOTATION_TAGS });
@@ -234,9 +235,10 @@ export async function processCreatorCatalogPin(p, options, collectors) {
       created_at_pinterest: p.created_at_pinterest || null,
       saves: null, repins: null, comments: prevComments, share_count: Number(p.ump_shares ?? p.share_count ?? 0),
       velocity: null, daily_save_velocity: null, delta_saves_24h: null, daily_repin_velocity: null, delta_repins_24h: null,
-      is_hydrated: Boolean(p.is_hydrated), is_deleted: true, deleted_status: 'archived_404',
+      gains_5d: null, gains_7d: null, gains_10d: null, gains_15d: null,
+      is_hydrated: false, is_deleted: true, deleted_status: 'archived_404',
       from_hydration_cache: false, was_live_scraped: false,
-      metadata: { ...meta, is_deleted: true, deleted_status: 'archived_404', deleted_at: deletedAtIso }
+      metadata: buildCanonicalTombstoneMetadata(meta, deletedAtIso)
     });
     return { refreshed: false, usedPidgets: false, fromCache: false, isDeleted: true };
   }

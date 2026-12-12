@@ -8,70 +8,29 @@ import {
   buildWorkspacePinAdmissionAnchorsCteSql,
   buildWorkspaceDailyVelocityLateralSql
 } from '../workspaces/workspace-velocity-sql.mjs';
-import { slugifyInterestTerm } from '../../domain/interest-slug.mjs';
-import { normalizeExternalDomain } from '../../domain/pin-intelligence.mjs';
 import { decodeHtmlEntities, toSafePrimitiveString } from '../../domain/normalizers.mjs';
-import { decodeWireTextOnce, isWireDecoded, markWireDecoded, sanitizeHttpUrl } from '../../domain/wire-sanitizer.mjs';
-import { queryDomainsWithDossierSet } from '../domains/enrichment-scope-sql.mjs';
+import { decodeWireTextOnce, isWireDecoded, sanitizeHttpUrl } from '../../domain/wire-sanitizer.mjs';
+import { liveMasterPinPredicateSql } from '../../lib/live-pin-sql.mjs';
 import { listKeywordNewbornPins } from '../newborn/keyword-newborn-service.mjs';
 import { derivePinTitle } from './folders-crossover-helpers.mjs';
 import { calculateKeywordIntelligenceSummary } from './analytics.mjs';
-import { assertKeywordInWorkspace, getKeywordDisplacedPins, slimSerpPinMetadata, sanitizeVisualAnnotationsWire } from './displaced-and-tombstones.mjs';
+import { assertKeywordInWorkspace, getKeywordDisplacedPins, slimSerpPinMetadata } from './displaced-and-tombstones.mjs';
 import { sanitizeExpansionRow } from './expansion-mappers.mjs';
 import { getLeanInterestTaxonomyCacheEntries, isPgProgrammingError } from './trends-cache.mjs';
 import { buildKeywordVisualIntelligenceAndTaxonomy } from './campaign-taxonomy-service.mjs';
 import { sanitizeKeywordSummaryRow, listKeywords } from './serp-dossier-list.mjs';
 import { listKeywordPromotedPins } from './serp-promoted-store.mjs';
 import { buildCanonicalTaxonomyChain } from './taxonomy-service.mjs';
+import {
+  sanitizeSerpReadRow,
+  stampPinDomainDossierFlags,
+  buildKeywordDiscoveryPins,
+  collectKeywordTaxonomySlugs,
+  computeSerpTagFrequencies
+} from './serp-dossier-helpers.mjs';
 
 export { listKeywords, listKeywordPromotedPins };
 export { fetchVisualSearchLens } from './serp-visual-lens.mjs';
-
-function sanitizeSerpReadRow(p, { slimMetadata = false } = {}) {
-  if (!p || typeof p !== 'object') return p;
-  if (!isWireDecoded(p)) {
-    p.destination_url = sanitizeHttpUrl(toSafePrimitiveString(p.destination_url));
-    p.image_url = sanitizeHttpUrl(toSafePrimitiveString(p.image_url));
-    if (p.title != null) p.title = decodeHtmlEntities(p.title);
-    if (p.board_name != null) p.board_name = decodeHtmlEntities(p.board_name);
-    if (p.description != null) p.description = decodeHtmlEntities(p.description);
-    if (p.seo_alt_text != null) p.seo_alt_text = decodeHtmlEntities(p.seo_alt_text);
-    if (p.alt_text != null) p.alt_text = decodeHtmlEntities(p.alt_text);
-    if (Array.isArray(p.visual_annotations)) p.visual_annotations = sanitizeVisualAnnotationsWire(p.visual_annotations);
-    if (Array.isArray(p.annotations)) p.annotations = sanitizeVisualAnnotationsWire(p.annotations);
-  }
-  p.guest_seen_count = Number(p.guest_seen_count || 0);
-  p.guest_rank_position = p.guest_rank_position != null ? Number(p.guest_rank_position) : null;
-  p.prev_guest_rank_position = p.prev_guest_rank_position != null ? Number(p.prev_guest_rank_position) : null;
-  p.last_known_guest_rank = p.last_known_guest_rank != null ? Number(p.last_known_guest_rank) : null;
-  p.rank_position = p.rank_position != null ? Number(p.rank_position) : null;
-  p.prev_rank_position = p.prev_rank_position != null ? Number(p.prev_rank_position) : null;
-  p.last_known_rank = p.last_known_rank != null ? Number(p.last_known_rank) : null;
-  p.daily_save_velocity = p.daily_save_velocity != null ? Number(p.daily_save_velocity) : null;
-  p.daily_repin_velocity = p.daily_repin_velocity != null ? Number(p.daily_repin_velocity) : null;
-  p.serp_presence = p.serp_presence || (
-    p.rank_position != null && p.guest_rank_position != null ? 'dual'
-      : (p.rank_position != null ? 'auth_only'
-        : (p.guest_rank_position != null ? 'guest_only' : 'displaced'))
-  );
-
-  if (slimMetadata) {
-    p.metadata = slimSerpPinMetadata(p.metadata);
-  } else if (p.metadata && typeof p.metadata === 'object' && !Array.isArray(p.metadata) && !isWireDecoded(p.metadata)) {
-    if (p.metadata.pinner && typeof p.metadata.pinner === 'object') {
-      const pinnerDecoded = isWireDecoded(p.metadata.pinner);
-      const pinner = { ...p.metadata.pinner };
-      if (pinner.full_name) pinner.full_name = decodeWireTextOnce(pinner.full_name, pinnerDecoded);
-      if (pinner.image_small_url) {
-        const safeAvatar = sanitizeHttpUrl(toSafePrimitiveString(pinner.image_small_url));
-        if (safeAvatar) pinner.image_small_url = safeAvatar;
-        else delete pinner.image_small_url;
-      }
-      p.metadata = { ...p.metadata, pinner: markWireDecoded(pinner) };
-    }
-  }
-  return markWireDecoded(p);
-}
 
 async function queryWorkspaceAnchoredActiveSerpPins(sql, { wid, kid }) {
   const anchorsCteSql = buildWorkspacePinAdmissionAnchorsCteSql(sql, {
@@ -126,6 +85,7 @@ async function queryWorkspaceAnchoredActiveSerpPins(sql, { wid, kid }) {
     LEFT JOIN ws_pin_anchors pa ON pa.pin_id = ksp.pin_id
     LEFT JOIN LATERAL (SELECT COALESCE(pa.anchor_date, (ksp.first_seen_at AT TIME ZONE 'UTC')::date) AS anchor_date) resolved_anchor ON TRUE
     ${velLateralSql}
+    WHERE ${liveMasterPinPredicateSql(sql, 'ump')}
     ORDER BY COALESCE(ksp.rank_position, ksp.guest_rank_position + 1000) ASC, ksp.guest_rank_position ASC NULLS LAST;
   `;
 }
@@ -192,66 +152,6 @@ async function queryKeywordExpansions(sql, { wid, kid }) {
     ORDER BY expansion_score DESC, search_volume DESC NULLS LAST, id DESC LIMIT 250;
   `;
   return (Array.isArray(rows) ? rows : []).map(sanitizeExpansionRow);
-}
-
-async function stampPinDomainDossierFlags(sql, wid, pinGroups) {
-  const allPins = pinGroups.flatMap((g) => (Array.isArray(g) ? g : []));
-  if (allPins.length === 0) return;
-  const candidateDomains = Array.from(new Set(
-    allPins.map((p) => normalizeExternalDomain(p?.clean_domain || p?.domain || '')).filter(Boolean)
-  ));
-  const dossierSet = candidateDomains.length > 0
-    ? await queryDomainsWithDossierSet(sql, wid, candidateDomains)
-        .catch((err) => { if (isPgProgrammingError(err)) throw err; return new Set(); })
-    : new Set();
-  for (const p of allPins) {
-    const normDom = normalizeExternalDomain(p?.clean_domain || p?.domain || '');
-    p.has_domain_dossier = Boolean(normDom && dossierSet.has(normDom));
-  }
-}
-
-function buildKeywordDiscoveryPins(currentPins = [], droppedOutPins = [], newbornPins = []) {
-  const byId = new Map();
-  const add = (p) => { const pid = String(p?.pin_id || '').trim(); if (pid && !byId.has(pid)) byId.set(pid, p); };
-  for (const p of (Array.isArray(currentPins) ? currentPins : [])) add(p);
-  for (const p of (Array.isArray(droppedOutPins) ? droppedOutPins : [])) add(p);
-  for (const p of (Array.isArray(newbornPins) ? newbornPins : [])) {
-    if (String(p?.stage || '').toLowerCase() === 'discarded' || p?.is_repin === true) continue;
-    add(p);
-  }
-  return Array.from(byId.values());
-}
-
-function collectKeywordTaxonomySlugs(keywordText, discoveryPins, expansions) {
-  const slugs = new Set();
-  const seedSlug = slugifyInterestTerm(keywordText || '');
-  if (seedSlug) slugs.add(seedSlug);
-  for (const exp of (Array.isArray(expansions) ? expansions : [])) {
-    const s = slugifyInterestTerm(exp?.expanded_term || exp?.display_label || '');
-    if (s) slugs.add(s);
-  }
-  const perPinCapped = [];
-  for (const p of (Array.isArray(discoveryPins) ? discoveryPins : [])) {
-    const raw = p.visual_annotations || p.annotations || p.metadata?.visual_annotations || [];
-    if (!Array.isArray(raw)) continue;
-    const pinTags = [];
-    for (const t of raw) {
-      const str = typeof t === 'string' ? t.trim() : (t?.name || t?.label || t?.term || '').trim();
-      const s = str.length >= 2 ? slugifyInterestTerm(str) : '';
-      if (s) { slugs.add(s); if (pinTags.length < 8) pinTags.push({ str, s }); }
-    }
-    if (pinTags.length >= 2) perPinCapped.push(pinTags);
-  }
-  for (const capped of perPinCapped) {
-    for (let i = 0; i < capped.length && slugs.size < 2500; i++) {
-      for (let j = i + 1; j < capped.length && slugs.size < 2500; j++) {
-        const comb = slugifyInterestTerm(`${capped[i].str} ${capped[j].str}`);
-        if (comb) slugs.add(comb);
-      }
-    }
-    if (slugs.size >= 2500) break;
-  }
-  return Array.from(slugs);
 }
 
 export async function getKeywordSERPComparison(sql, keywordId, knownKeyword = null, options = {}) {
@@ -419,26 +319,7 @@ export async function getKeywordSERPComparison(sql, keywordId, knownKeyword = nu
     p.title = derivePinTitle(p.title, p.destination_url, keyword.keyword, p.board_name, meta.visual_annotations, safeDesc, safeAlt, safeSeoTitle);
   }
 
-  const tagFrequencies = {};
-  for (const p of [...currentPins, ...droppedOutPins]) {
-    const raw = p.metadata?.visual_annotations || p.annotations || p.visual_annotations || [];
-    if (!Array.isArray(raw)) continue;
-    const seenForPin = new Set();
-    for (const t of raw) {
-      const str = typeof t === 'string' ? t.trim() : (t?.name || t?.label || t?.term || '').trim();
-      if (str && str.length >= 2) {
-        const lower = str.toLowerCase();
-        if (!seenForPin.has(lower)) {
-          seenForPin.add(lower);
-          tagFrequencies[lower] = (tagFrequencies[lower] || 0) + 1;
-        }
-      }
-    }
-  }
-  const coreAnchors = Object.entries(tagFrequencies)
-    .filter(([, count]) => count >= 3)
-    .map(([tag, count]) => ({ tag, count }))
-    .sort((a, b) => b.count - a.count);
+  const { tagFrequencies, coreAnchors } = computeSerpTagFrequencies([...currentPins, ...droppedOutPins]);
 
   const intelligence = calculateKeywordIntelligenceSummary(currentPins);
   const keywordDiscoveryPins = buildKeywordDiscoveryPins(currentPins, droppedOutPins, newbornPins);

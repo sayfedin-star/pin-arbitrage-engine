@@ -7,6 +7,7 @@
 
 import { jsonbParam } from '../../db/client.mjs';
 import { IMAGE_SIG_RE } from '../../domain/pin-intelligence-domain.mjs';
+import { liveMasterPinPredicateSql } from '../../lib/live-pin-sql.mjs';
 import {
   decodeHtmlEntities,
   extractImageSignature,
@@ -297,6 +298,7 @@ export async function resolveGuestCandidatesWithMultiSignal(sql, {
         ON ump.image_signature = g.image_signature
        AND ump.image_signature IS NOT NULL
        AND ump.image_signature <> ''
+       AND ${liveMasterPinPredicateSql(sql, 'ump')}
       LEFT JOIN keyword_serp_positions ksp_cur
         ON ksp_cur.workspace_id = ${workspaceId}
        AND ksp_cur.keyword_id = ${keywordId}

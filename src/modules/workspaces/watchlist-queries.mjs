@@ -55,7 +55,7 @@ async function queryWatchlistPinVelocities(sql, wid, rawRows) {
     JOIN universal_master_pins ump ON ump.pin_id = wp.pin_id
     LEFT JOIN wl_pin_anchors wpa ON wpa.pin_id = ump.pin_id
     ${wsVelLateral};
-  `.catch(() => []);
+  `;
   for (const r of (Array.isArray(velRows) ? velRows : [])) {
     if (r?.pin_id) velMap.set(String(r.pin_id), r);
   }

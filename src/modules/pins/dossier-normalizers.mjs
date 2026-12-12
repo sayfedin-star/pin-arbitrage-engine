@@ -1,269 +1,49 @@
 /**
  * src/modules/pins/dossier-normalizers.mjs
  *
- * Pure normalization, L0 HTML entity decoding, destination URL sanitization,
- * annotation merging, and canonical master-record synthesis for Pin Dossiers.
+ * Canonical 4-Pillar master-record synthesizer for Pin Dossiers (`< 260 LOC`).
+ * Pure date/URL/text/annotation/metadata helpers live in `./dossier-normalizers-text.mjs`.
  */
 
-import { extractIdeaIdFromUrl as extractIdeaIdFromAnnotationUrl } from '../../core/pinterest/pin-formatter-annotations.mjs';
 import { isTrueIdeaPin, hasValidVideoSignal, resolveCanonicalPinFormat } from '../../domain/pin-format.mjs';
-import { normalizeCanonicalCreationMethod, toSafePrimitiveString } from '../../domain/normalizers.mjs';
+import { toSafePrimitiveString } from '../../domain/normalizers.mjs';
 import {
-  decodeWireTextOnce,
-  isWireDecoded,
   markWireDecoded,
   sanitizeDestinationUrl,
   sanitizeHttpUrl,
-  sanitizeWireMetadata,
-  sanitizeWireAnnotations
+  sanitizeWireMetadata
 } from '../../domain/wire-sanitizer.mjs';
+import { isPinTombstoned } from '../../lib/live-pin-sql.mjs';
+import {
+  repoSafeIsoDate,
+  formatUtcDate,
+  decodeSafeOptionalUrl,
+  decodeSafeOptionalImageUrl,
+  sanitizeWireUrlOrRelativePath,
+  decodeOptionalText,
+  sanitizeSeoDescriptionText,
+  normalizeMetadata,
+  normalizeVisualAnnotations,
+  mergeLinkedAnnotations,
+  resolveBestCanonicalMethod,
+  maxFiniteMetric,
+  sanitizeDossierSnapMeta
+} from './dossier-normalizers-text.mjs';
 
-export function repoSafeIsoDate(val, fallback = null) {
-  if (!val) return fallback;
-  try {
-    const d = new Date(val);
-    return !isNaN(d.getTime()) ? d.toISOString() : fallback;
-  } catch (_) {
-    return fallback;
-  }
-}
-
-export function formatUtcDate(val) {
-  if (!val) return '';
-  if (val instanceof Date) {
-    if (isNaN(val.getTime())) return '';
-    const year = val.getUTCFullYear();
-    const month = String(val.getUTCMonth() + 1).padStart(2, '0');
-    const day = String(val.getUTCDate()).padStart(2, '0');
-    return `${year}-${month}-${day}`;
-  }
-  if (typeof val === 'string') {
-    const s = val.trim();
-    if (/^\d{4}-\d{2}-\d{2}$/.test(s)) return s;
-    const d = new Date(s);
-    if (!isNaN(d.getTime())) {
-      const year = d.getUTCFullYear();
-      const month = String(d.getUTCMonth() + 1).padStart(2, '0');
-      const day = String(d.getUTCDate()).padStart(2, '0');
-      return `${year}-${month}-${day}`;
-    }
-    if (/^\d{4}-\d{2}-\d{2}/.test(s)) return s.slice(0, 10);
-  }
-  const d = new Date(val);
-  if (!isNaN(d.getTime())) {
-    const year = d.getUTCFullYear();
-    const month = String(d.getUTCMonth() + 1).padStart(2, '0');
-    const day = String(d.getUTCDate()).padStart(2, '0');
-    return `${year}-${month}-${day}`;
-  }
-  return '';
-}
-
-export function decodeSafeOptionalUrl(raw) {
-  const s = sanitizeDestinationUrl(raw);
-  return s || null;
-}
-
-export function decodeSafeOptionalImageUrl(raw) {
-  return sanitizeHttpUrl(raw, { allowRelative: false }) || null;
-}
-
-export function sanitizeWireUrlOrRelativePath(raw, options = {}) {
-  const s = sanitizeHttpUrl(raw, { allowRelative: true, pinterestBase: Boolean(options?.pinterestBase) });
-  return s || null;
-}
-
-export function decodeOptionalText(raw, alreadyDecoded = false) {
-  if (raw === null || raw === undefined || raw === '') return '';
-  return decodeWireTextOnce(raw, alreadyDecoded);
-}
-
-/**
- * Ensures `seo_description` never mid-word truncates and cleanly strips a broken trailing
- * partial token from legacy DB rows stored at exactly 300 chars mid-word.
- */
-export function sanitizeSeoDescriptionText(raw, maxLen = 1200) {
-  const str = toSafePrimitiveString(raw);
-  const trimmed = str.trim();
-  if (!trimmed) return '';
-  if (trimmed.length === 300 && !/[.!?…]$/.test(trimmed)) {
-    let lastWs = -1;
-    for (let i = trimmed.length - 1; i >= 0; i--) {
-      if (/\s/.test(trimmed[i])) {
-        lastWs = i;
-        break;
-      }
-    }
-    if (lastWs > 0) {
-      const cleaned = trimmed.slice(0, lastWs).replace(/[\s,;:\-–—]+$/u, '').trimEnd();
-      if (cleaned) return `${cleaned}…`;
-    }
-  }
-  if (trimmed.length <= maxLen) return trimmed;
-  const slice = trimmed.slice(0, maxLen);
-  const nextChar = trimmed.charAt(maxLen);
-  if (!nextChar || /\s/.test(nextChar)) {
-    return `${slice.replace(/[\s,;:\-–—]+$/u, '').trimEnd()}…`;
-  }
-  let lastWs = -1;
-  for (let i = slice.length - 1; i >= 0; i--) {
-    if (/\s/.test(slice[i])) {
-      lastWs = i;
-      break;
-    }
-  }
-  const head = lastWs > 0 ? slice.slice(0, lastWs) : slice;
-  return `${head.replace(/[\s,;:\-–—]+$/u, '').trimEnd()}…`;
-}
-
-export function normalizeMetadata(raw) {
-  if (!raw) return {};
-  if (typeof raw === 'string') {
-    try {
-      return normalizeMetadata(JSON.parse(raw));
-    } catch (_) {
-      return {};
-    }
-  }
-  if (Array.isArray(raw)) {
-    let merged = {};
-    let allDecoded = raw.length > 0;
-    for (const item of raw) {
-      const next = normalizeMetadata(item);
-      if (!isWireDecoded(next)) allDecoded = false;
-      merged = { ...merged, ...next };
-    }
-    return allDecoded ? markWireDecoded(merged) : merged;
-  }
-  if (typeof raw === 'object') {
-    const clean = {};
-    for (const [k, v] of Object.entries(raw)) {
-      if (k === '__proto__' || k === 'constructor' || k === 'prototype') continue;
-      if (v !== '' && v !== null && v !== undefined) {
-        clean[k] = v;
-      }
-    }
-    return isWireDecoded(raw) ? markWireDecoded(clean) : clean;
-  }
-  return {};
-}
-
-export function normalizeVisualAnnotations(raw) {
-  if (!raw) return [];
-  if (Array.isArray(raw) && isWireDecoded(raw) && raw.every((t) => typeof t === 'string')) {
-    return markWireDecoded(raw.map((t) => t.trim()).filter((tag) => Boolean(tag) && !/^\[object\s+object\]$/i.test(tag)));
-  }
-  let list = [];
-  if (Array.isArray(raw)) {
-    list = raw;
-  } else if (typeof raw === 'string') {
-    try {
-      const parsed = JSON.parse(raw);
-      list = Array.isArray(parsed) ? parsed : [];
-    } catch (_) {
-      list = [];
-    }
-  }
-  const tags = sanitizeWireAnnotations(list)
-    .map((a) => (typeof a === 'string' ? a : toSafePrimitiveString(a?.name || a?.label || '')).trim())
-    .filter((tag) => Boolean(tag) && !/^\[object\s+object\]$/i.test(tag));
-  return markWireDecoded(tags);
-}
-
-function extractLinkedAnnotationsFromRaw(raw) {
-  if (!raw) return [];
-  let list = [];
-  if (Array.isArray(raw)) {
-    list = raw;
-  } else if (typeof raw === 'string') {
-    try {
-      const parsed = JSON.parse(raw);
-      list = Array.isArray(parsed) ? parsed : [];
-    } catch (_) {
-      list = [];
-    }
-  }
-  const listDecoded = isWireDecoded(list);
-  const out = [];
-  for (const item of list) {
-    if (!item || typeof item !== 'object') continue;
-    const rawName = toSafePrimitiveString(item.name || item.label || item.tag || item.term || '');
-    const name = decodeWireTextOnce(rawName, isWireDecoded(item) || listDecoded).trim();
-    if (name.length < 2 || /^\[object\s+object\]$/i.test(name)) continue;
-    const url = typeof item.url === 'string' && item.url.trim()
-      ? sanitizeWireUrlOrRelativePath(item.url, { pinterestBase: true })
-      : null;
-    const rawId = item.idea_id || item.annotation_id || item.id || extractIdeaIdFromAnnotationUrl(url);
-    const rawIdStr = toSafePrimitiveString(rawId).trim();
-    const ideaId = rawIdStr && rawIdStr !== '0' ? rawIdStr : null;
-    if (url || ideaId) {
-      out.push(markWireDecoded({ name, idea_id: ideaId, url }));
-    }
-  }
-  return markWireDecoded(out);
-}
-
-export function mergeLinkedAnnotations(...sources) {
-  const byKey = new Map();
-  for (const src of sources) {
-    for (const item of extractLinkedAnnotationsFromRaw(src)) {
-      const key = item.name.toLowerCase();
-      const existing = byKey.get(key);
-      if (!existing) {
-        byKey.set(key, item);
-      } else {
-        byKey.set(key, markWireDecoded({
-          name: existing.name || item.name,
-          idea_id: existing.idea_id || item.idea_id || null,
-          url: existing.url || item.url || null
-        }));
-      }
-    }
-  }
-  return markWireDecoded(Array.from(byKey.values()));
-}
-
-export function resolveBestCanonicalMethod(candidates, { isHydrated = true, isCarousel = false } = {}) {
-  const normalized = [];
-  for (const raw of candidates) {
-    if (!raw || typeof raw !== 'string' || !raw.trim()) continue;
-    const clean = normalizeCanonicalCreationMethod(raw, { isHydrated });
-    if (clean) normalized.push(clean);
-  }
-  const specific = normalized.find((m) => m !== 'pinterest_platform' && m !== 'unhydrated_stub');
-  if (specific) return specific;
-  if (isCarousel) return 'carousel';
-  if (normalized.includes('pinterest_platform')) return 'pinterest_platform';
-  return normalized[0] || 'pinterest_platform';
-}
-
-function maxFiniteMetric(a, b) {
-  const aValid = a !== null && a !== undefined && a !== '' && Number.isFinite(Number(a));
-  const bValid = b !== null && b !== undefined && b !== '' && Number.isFinite(Number(b));
-  if (aValid && bValid) return Math.max(Number(a), Number(b));
-  if (aValid) return Number(a);
-  if (bValid) return Number(b);
-  return null;
-}
-
-export function sanitizeDossierSnapMeta(raw) {
-  if (raw && typeof raw === 'object' && !Array.isArray(raw) && isWireDecoded(raw)) return raw;
-  const normalized = normalizeMetadata(raw);
-  if (!normalized || typeof normalized !== 'object' || Array.isArray(normalized)) return {};
-  const cleaned = sanitizeWireMetadata(normalized, { parseJson: false });
-  if (!cleaned || typeof cleaned !== 'object' || Array.isArray(cleaned)) return {};
-  if (typeof cleaned.seo_description === 'string') {
-    const cleanSeoDesc = sanitizeSeoDescriptionText(cleaned.seo_description);
-    if (cleanSeoDesc) cleaned.seo_description = cleanSeoDesc;
-    else delete cleaned.seo_description;
-  }
-  if (Array.isArray(cleaned.annotations_with_links)) {
-    const cleanAnns = mergeLinkedAnnotations(cleaned.annotations_with_links);
-    if (cleanAnns.length > 0) cleaned.annotations_with_links = cleanAnns;
-    else delete cleaned.annotations_with_links;
-  }
-  return markWireDecoded(cleaned);
-}
+export {
+  repoSafeIsoDate,
+  formatUtcDate,
+  decodeSafeOptionalUrl,
+  decodeSafeOptionalImageUrl,
+  sanitizeWireUrlOrRelativePath,
+  decodeOptionalText,
+  sanitizeSeoDescriptionText,
+  normalizeMetadata,
+  normalizeVisualAnnotations,
+  mergeLinkedAnnotations,
+  resolveBestCanonicalMethod,
+  sanitizeDossierSnapMeta
+};
 
 /**
  * Pure 4-Pillar canonical master record synthesizer.
@@ -275,8 +55,10 @@ export function synthesizeCanonicalMasterRecord({ pin = null, newbornContextRow 
 
   const pinMeta = normalizeMetadata(pin?.metadata);
   const wnpMeta = normalizeMetadata(newbornContextRow?.metadata);
+  const isDeleted = isPinTombstoned(pin) || isPinTombstoned(newbornContextRow) || isPinTombstoned(pinMeta) || isPinTombstoned(wnpMeta);
   const isHydrated = Boolean(
-    pin ||
+    pin?.is_hydrated ||
+    (pin && pin.is_hydrated !== false) ||
     newbornContextRow?.is_hydrated ||
     Number(newbornContextRow?.save_count || 0) > 0 ||
     Number(newbornContextRow?.repin_count || 0) > 0
@@ -371,7 +153,8 @@ export function synthesizeCanonicalMasterRecord({ pin = null, newbornContextRow 
     ...synthesizedWnpMeta,
     ...pinMeta,
     creation_method: resolvedMethod,
-    method: resolvedMethod
+    method: resolvedMethod,
+    ...(isDeleted ? { is_deleted: true, deleted_status: 'archived_404' } : {})
   };
   if (trueIdeaPin) {
     rawMergedMeta.is_idea_pin = true;
@@ -390,8 +173,19 @@ export function synthesizeCanonicalMasterRecord({ pin = null, newbornContextRow 
   }
   const mergedMeta = markWireDecoded({
     ...(cleanedMeta && typeof cleanedMeta === 'object' && !Array.isArray(cleanedMeta) ? cleanedMeta : {}),
+    ...(isDeleted ? { is_deleted: true, deleted_status: 'archived_404' } : {}),
     ...(mergedLinkedAnnotations.length > 0 ? { annotations_with_links: mergedLinkedAnnotations } : {})
   });
+  const nullDeletedVelocity = isDeleted ? {
+    daily_save_velocity: null,
+    daily_repin_velocity: null,
+    delta_saves_24h: null,
+    delta_repins_24h: null,
+    gains_5d: null,
+    gains_7d: null,
+    gains_10d: null,
+    gains_15d: null
+  } : {};
 
   if (pin) {
     const pinAnns = normalizeVisualAnnotations(pin.visual_annotations);
@@ -418,6 +212,8 @@ export function synthesizeCanonicalMasterRecord({ pin = null, newbornContextRow 
       is_product: Boolean(pin.is_product || newbornContextRow?.is_product),
       is_video: resolvedIsVideo,
       is_idea_pin: trueIdeaPin,
+      is_deleted: isDeleted,
+      deleted_status: isDeleted ? 'archived_404' : null,
       save_count: maxFiniteMetric(pin.save_count, newbornContextRow?.save_count),
       repin_count: maxFiniteMetric(pin.repin_count, newbornContextRow?.repin_count),
       comment_count: maxFiniteMetric(pin.comment_count, newbornContextRow?.comment_count) ?? 0,
@@ -427,6 +223,7 @@ export function synthesizeCanonicalMasterRecord({ pin = null, newbornContextRow 
       first_discovered_at: pin.first_discovered_at || newbornContextRow?.first_seen_at || null,
       last_scraped_at: pin.last_scraped_at || pin.updated_at || newbornContextRow?.last_seen_at || newbornContextRow?.updated_at || null,
       creation_method: resolvedMethod,
+      ...nullDeletedVelocity,
       metadata: mergedMeta
     });
   }
@@ -460,10 +257,10 @@ export function synthesizeCanonicalMasterRecord({ pin = null, newbornContextRow 
     comment_count: wnp.comment_count != null ? Number(wnp.comment_count) : 0,
     share_count: wnp.share_count != null ? Number(wnp.share_count) : 0,
     reaction_count: wnp.reaction_count != null ? Number(wnp.reaction_count) : 0,
-    daily_save_velocity: wnp.daily_save_delta != null ? Number(wnp.daily_save_delta) : (wnp.save_per_day != null ? Number(wnp.save_per_day) : 0),
-    daily_repin_velocity: wnp.daily_repin_delta != null ? Number(wnp.daily_repin_delta) : (wnp.repin_per_day != null ? Number(wnp.repin_per_day) : 0),
-    delta_saves_24h: wnp.daily_save_delta != null ? Number(wnp.daily_save_delta) : null,
-    delta_repins_24h: wnp.daily_repin_delta != null ? Number(wnp.daily_repin_delta) : null,
+    daily_save_velocity: isDeleted ? null : (wnp.daily_save_delta != null ? Number(wnp.daily_save_delta) : (wnp.save_per_day != null ? Number(wnp.save_per_day) : 0)),
+    daily_repin_velocity: isDeleted ? null : (wnp.daily_repin_delta != null ? Number(wnp.daily_repin_delta) : (wnp.repin_per_day != null ? Number(wnp.repin_per_day) : 0)),
+    delta_saves_24h: isDeleted ? null : (wnp.daily_save_delta != null ? Number(wnp.daily_save_delta) : null),
+    delta_repins_24h: isDeleted ? null : (wnp.daily_repin_delta != null ? Number(wnp.daily_repin_delta) : null),
     gains_5d: null,
     gains_7d: null,
     gains_10d: null,
@@ -471,6 +268,8 @@ export function synthesizeCanonicalMasterRecord({ pin = null, newbornContextRow 
     is_product: Boolean(wnp.is_product),
     is_video: resolvedIsVideo,
     is_idea_pin: trueIdeaPin,
+    is_deleted: isDeleted,
+    deleted_status: isDeleted ? 'archived_404' : null,
     creation_method: resolvedMethod,
     image_signature: wnp.image_signature || null,
     seo_noindex_reason: null,

@@ -8,6 +8,7 @@
  * and `competitor_board_pins` in a single atomic transaction.
  */
 
+import { liveMasterPinPredicateSql, isPinTombstoned } from '../../lib/live-pin-sql.mjs';
 import { prepareBatchIngestionPayload } from './ingest-normalizer.mjs';
 import {
   buildPinIngestVelocityCtesSql,
@@ -70,10 +71,10 @@ export async function ingestPinsBatch(sql, pins = [], accountUsernameOrOptions =
           cb.destination_url, COALESCE(cb.is_linkless, FALSE),
           cb.image_url, cb.description, cb.alt_text, cb.dominant_color, cb.visual_annotations,
           NULLIF(TRIM(cb.created_at_pinterest), '')::timestamptz,
-          cb.save_count, cb.safe_repin_count, cb.comment_count, cb.share_count, cb.reaction_count,
-          (cb.is_hydrated OR cb.save_count IS NOT NULL),
+          cb.effective_save_count, cb.effective_repin_count, cb.effective_comment_count, cb.effective_share_count, cb.effective_reaction_count,
+          cb.effective_is_hydrated,
           cb.effective_save_velocity, cb.effective_repin_velocity, cb.true_delta_saves_24h, cb.true_delta_repins_24h,
-          cb.gains_5d, cb.gains_7d, cb.gains_10d, cb.gains_15d,
+          cb.effective_gains_5d, cb.effective_gains_7d, cb.effective_gains_10d, cb.effective_gains_15d,
           COALESCE(cb.is_product, FALSE), COALESCE(cb.is_video, FALSE), COALESCE(cb.is_carousel, FALSE),
           COALESCE(cb.has_ai_disclosure, FALSE), COALESCE(cb.is_repin, FALSE),
           cb.creation_method, COALESCE(NULLIF(TRIM(cb.upload_provenance), ''), 'UNKNOWN'),
@@ -81,7 +82,7 @@ export async function ingestPinsBatch(sql, pins = [], accountUsernameOrOptions =
           NULLIF(TRIM(cb.canonical_pin_id), ''), NULLIF(TRIM(cb.root_pin_id), ''), COALESCE(cb.root_age_verified, FALSE),
           cb.first_discovered_pillar, NOW(),
           CASE WHEN cb.was_live_scraped = TRUE AND COALESCE(cb.is_confirmed_deleted, FALSE) = FALSE THEN NOW() ELSE NULL END,
-          NOW(), cb.metadata
+          NOW(), cb.effective_metadata
         FROM computed_batch cb
         ORDER BY cb.pin_id ASC
         ON CONFLICT (pin_id) DO UPDATE SET
@@ -100,6 +101,7 @@ export async function ingestPinsBatch(sql, pins = [], accountUsernameOrOptions =
           board_url = COALESCE(NULLIF(EXCLUDED.board_url, ''), universal_master_pins.board_url),
           board_order_modified_at = COALESCE(EXCLUDED.board_order_modified_at, universal_master_pins.board_order_modified_at),
           title = CASE
+            WHEN COALESCE(EXCLUDED.metadata->>'is_deleted', 'false') = 'true' THEN universal_master_pins.title
             WHEN EXCLUDED.title IS NOT NULL AND BTRIM(EXCLUDED.title) <> ''
              AND EXCLUDED.title !~* '(^|\\s)(Inspiration|Idea)$'
              AND EXCLUDED.title !~* '^(Untitled(\\s+Pin)?|Pin(\\s*#?\\s*\\w+)?|Pinterest\\s+(Visual\\s+Guide|Pin\\s+Idea))$'
@@ -118,6 +120,7 @@ export async function ingestPinsBatch(sql, pins = [], accountUsernameOrOptions =
             ELSE COALESCE(NULLIF(universal_master_pins.title, ''), EXCLUDED.title)
           END,
           domain = CASE
+            WHEN COALESCE(EXCLUDED.metadata->>'is_deleted', 'false') = 'true' THEN universal_master_pins.domain
             WHEN NULLIF(BTRIM(EXCLUDED.domain), '') IS NOT NULL
              AND LOWER(BTRIM(EXCLUDED.domain)) NOT IN ('uploaded by user', 'uploaded-by-user', 'uploaded by pinner', 'organic', 'none', 'null', 'undefined', 'unknown', 'n/a', 'localhost')
              AND LOWER(BTRIM(EXCLUDED.domain)) !~ '(^|\\.)(pinterest\\.[a-z.]+|pinimg\\.[a-z.]+|pin\\.it)$'
@@ -125,14 +128,19 @@ export async function ingestPinsBatch(sql, pins = [], accountUsernameOrOptions =
             ELSE universal_master_pins.domain
           END,
           clean_domain = CASE
+            WHEN COALESCE(EXCLUDED.metadata->>'is_deleted', 'false') = 'true' THEN universal_master_pins.clean_domain
             WHEN NULLIF(BTRIM(EXCLUDED.clean_domain), '') IS NOT NULL
              AND LOWER(BTRIM(EXCLUDED.clean_domain)) NOT IN ('uploaded by user', 'uploaded-by-user', 'uploaded by pinner', 'organic', 'none', 'null', 'undefined', 'unknown', 'n/a', 'localhost')
              AND LOWER(BTRIM(EXCLUDED.clean_domain)) !~ '(^|\\.)(pinterest\\.[a-z.]+|pinimg\\.[a-z.]+|pin\\.it)$'
             THEN EXCLUDED.clean_domain
             ELSE universal_master_pins.clean_domain
           END,
-          destination_url = COALESCE(NULLIF(BTRIM(EXCLUDED.destination_url), ''), universal_master_pins.destination_url),
+          destination_url = CASE
+            WHEN COALESCE(EXCLUDED.metadata->>'is_deleted', 'false') = 'true' THEN universal_master_pins.destination_url
+            ELSE COALESCE(NULLIF(BTRIM(EXCLUDED.destination_url), ''), universal_master_pins.destination_url)
+          END,
           is_linkless = CASE
+            WHEN COALESCE(EXCLUDED.metadata->>'is_deleted', 'false') = 'true' THEN universal_master_pins.is_linkless
             WHEN NULLIF(BTRIM(COALESCE(EXCLUDED.destination_url, universal_master_pins.destination_url, '')), '') IS NOT NULL
              AND LOWER(COALESCE(SUBSTRING(BTRIM(COALESCE(EXCLUDED.destination_url, universal_master_pins.destination_url, '')) FROM '^https?://(?:www\\.)?([^/?#:\\s]+)'), '')) <> ''
              AND LOWER(SUBSTRING(BTRIM(COALESCE(EXCLUDED.destination_url, universal_master_pins.destination_url, '')) FROM '^https?://(?:www\\.)?([^/?#:\\s]+)')) !~ '(^|\\.)(pinterest\\.[a-z.]+|pinimg\\.[a-z.]+|pin\\.it)$'
@@ -149,18 +157,20 @@ export async function ingestPinsBatch(sql, pins = [], accountUsernameOrOptions =
             )), '') IS NOT NULL THEN FALSE
             ELSE TRUE
           END,
-          image_url = COALESCE(NULLIF(EXCLUDED.image_url, ''), universal_master_pins.image_url),
-          description = COALESCE(NULLIF(EXCLUDED.description, ''), universal_master_pins.description),
-          alt_text = COALESCE(NULLIF(EXCLUDED.alt_text, ''), universal_master_pins.alt_text),
-          dominant_color = CASE WHEN EXCLUDED.dominant_color NOT IN ('', '#888888') THEN EXCLUDED.dominant_color ELSE universal_master_pins.dominant_color END,
-          visual_annotations = CASE WHEN jsonb_array_length(COALESCE(EXCLUDED.visual_annotations, '[]'::jsonb)) > 0 THEN EXCLUDED.visual_annotations ELSE universal_master_pins.visual_annotations END,
+          image_url = CASE WHEN COALESCE(EXCLUDED.metadata->>'is_deleted', 'false') = 'true' THEN universal_master_pins.image_url ELSE COALESCE(NULLIF(EXCLUDED.image_url, ''), universal_master_pins.image_url) END,
+          description = CASE WHEN COALESCE(EXCLUDED.metadata->>'is_deleted', 'false') = 'true' THEN universal_master_pins.description ELSE COALESCE(NULLIF(EXCLUDED.description, ''), universal_master_pins.description) END,
+          alt_text = CASE WHEN COALESCE(EXCLUDED.metadata->>'is_deleted', 'false') = 'true' THEN universal_master_pins.alt_text ELSE COALESCE(NULLIF(EXCLUDED.alt_text, ''), universal_master_pins.alt_text) END,
+          dominant_color = CASE WHEN COALESCE(EXCLUDED.metadata->>'is_deleted', 'false') = 'true' THEN universal_master_pins.dominant_color WHEN EXCLUDED.dominant_color NOT IN ('', '#888888') THEN EXCLUDED.dominant_color ELSE universal_master_pins.dominant_color END,
+          visual_annotations = CASE WHEN COALESCE(EXCLUDED.metadata->>'is_deleted', 'false') = 'true' THEN universal_master_pins.visual_annotations WHEN jsonb_array_length(COALESCE(EXCLUDED.visual_annotations, '[]'::jsonb)) > 0 THEN EXCLUDED.visual_annotations ELSE universal_master_pins.visual_annotations END,
           created_at_pinterest = COALESCE(EXCLUDED.created_at_pinterest, universal_master_pins.created_at_pinterest),
           save_count = CASE
+            WHEN COALESCE(EXCLUDED.metadata->>'is_deleted', 'false') = 'true' THEN universal_master_pins.save_count
             WHEN COALESCE(EXCLUDED.save_count, 0) > 0 THEN EXCLUDED.save_count
             WHEN COALESCE(universal_master_pins.save_count, 0) > 0 THEN universal_master_pins.save_count
             ELSE COALESCE(EXCLUDED.save_count, universal_master_pins.save_count)
           END,
           repin_count = CASE
+            WHEN COALESCE(EXCLUDED.metadata->>'is_deleted', 'false') = 'true' THEN universal_master_pins.repin_count
             WHEN COALESCE(EXCLUDED.repin_count, 0) > 0 THEN EXCLUDED.repin_count
             WHEN COALESCE(universal_master_pins.repin_count, 0) > 0 THEN universal_master_pins.repin_count
             ELSE COALESCE(EXCLUDED.repin_count, universal_master_pins.repin_count)
@@ -168,15 +178,18 @@ export async function ingestPinsBatch(sql, pins = [], accountUsernameOrOptions =
           comment_count = GREATEST(universal_master_pins.comment_count, EXCLUDED.comment_count),
           share_count = GREATEST(universal_master_pins.share_count, EXCLUDED.share_count),
           reaction_count = GREATEST(COALESCE(universal_master_pins.reaction_count, 0), COALESCE(EXCLUDED.reaction_count, 0)),
-          is_hydrated = (universal_master_pins.is_hydrated OR EXCLUDED.is_hydrated OR EXCLUDED.save_count IS NOT NULL),
-          daily_save_velocity = COALESCE(EXCLUDED.daily_save_velocity, universal_master_pins.daily_save_velocity),
-          daily_repin_velocity = COALESCE(EXCLUDED.daily_repin_velocity, universal_master_pins.daily_repin_velocity),
-          delta_saves_24h = COALESCE(EXCLUDED.delta_saves_24h, universal_master_pins.delta_saves_24h),
-          delta_repins_24h = COALESCE(EXCLUDED.delta_repins_24h, universal_master_pins.delta_repins_24h),
-          gains_5d = COALESCE(EXCLUDED.gains_5d, universal_master_pins.gains_5d),
-          gains_7d = COALESCE(EXCLUDED.gains_7d, universal_master_pins.gains_7d),
-          gains_10d = COALESCE(EXCLUDED.gains_10d, universal_master_pins.gains_10d),
-          gains_15d = COALESCE(EXCLUDED.gains_15d, universal_master_pins.gains_15d),
+          is_hydrated = CASE
+            WHEN COALESCE(EXCLUDED.metadata->>'is_deleted', 'false') = 'true' THEN universal_master_pins.is_hydrated
+            ELSE (universal_master_pins.is_hydrated OR EXCLUDED.is_hydrated OR EXCLUDED.save_count IS NOT NULL)
+          END,
+          daily_save_velocity = CASE WHEN COALESCE(EXCLUDED.metadata->>'is_deleted', 'false') = 'true' THEN NULL::double precision ELSE COALESCE(EXCLUDED.daily_save_velocity, universal_master_pins.daily_save_velocity) END,
+          daily_repin_velocity = CASE WHEN COALESCE(EXCLUDED.metadata->>'is_deleted', 'false') = 'true' THEN NULL::double precision ELSE COALESCE(EXCLUDED.daily_repin_velocity, universal_master_pins.daily_repin_velocity) END,
+          delta_saves_24h = CASE WHEN COALESCE(EXCLUDED.metadata->>'is_deleted', 'false') = 'true' THEN NULL::bigint ELSE COALESCE(EXCLUDED.delta_saves_24h, universal_master_pins.delta_saves_24h) END,
+          delta_repins_24h = CASE WHEN COALESCE(EXCLUDED.metadata->>'is_deleted', 'false') = 'true' THEN NULL::bigint ELSE COALESCE(EXCLUDED.delta_repins_24h, universal_master_pins.delta_repins_24h) END,
+          gains_5d = CASE WHEN COALESCE(EXCLUDED.metadata->>'is_deleted', 'false') = 'true' THEN NULL::bigint ELSE COALESCE(EXCLUDED.gains_5d, universal_master_pins.gains_5d) END,
+          gains_7d = CASE WHEN COALESCE(EXCLUDED.metadata->>'is_deleted', 'false') = 'true' THEN NULL::bigint ELSE COALESCE(EXCLUDED.gains_7d, universal_master_pins.gains_7d) END,
+          gains_10d = CASE WHEN COALESCE(EXCLUDED.metadata->>'is_deleted', 'false') = 'true' THEN NULL::bigint ELSE COALESCE(EXCLUDED.gains_10d, universal_master_pins.gains_10d) END,
+          gains_15d = CASE WHEN COALESCE(EXCLUDED.metadata->>'is_deleted', 'false') = 'true' THEN NULL::bigint ELSE COALESCE(EXCLUDED.gains_15d, universal_master_pins.gains_15d) END,
           is_product = (universal_master_pins.is_product OR COALESCE(EXCLUDED.is_product, FALSE)),
           is_video = (universal_master_pins.is_video OR COALESCE(EXCLUDED.is_video, FALSE)),
           is_carousel = (universal_master_pins.is_carousel OR COALESCE(EXCLUDED.is_carousel, FALSE)),
@@ -201,7 +214,12 @@ export async function ingestPinsBatch(sql, pins = [], accountUsernameOrOptions =
           root_age_verified = (universal_master_pins.root_age_verified OR COALESCE(EXCLUDED.root_age_verified, FALSE)),
           metadata = (
             (
-              (CASE WHEN jsonb_typeof(universal_master_pins.metadata) = 'object' THEN universal_master_pins.metadata ELSE '{}'::jsonb END)
+              (
+                CASE WHEN EXCLUDED.last_scraped_at IS NOT NULL AND COALESCE(EXCLUDED.metadata->>'is_deleted', 'false') <> 'true'
+                  THEN (CASE WHEN jsonb_typeof(universal_master_pins.metadata) = 'object' THEN universal_master_pins.metadata ELSE '{}'::jsonb END) - ARRAY['is_deleted','deleted_status','deleted_at']::text[]
+                  ELSE (CASE WHEN jsonb_typeof(universal_master_pins.metadata) = 'object' THEN universal_master_pins.metadata ELSE '{}'::jsonb END)
+                END
+              )
               - ARRAY['rich_metadata','story_pin_data','carousel_data','embed_data','native_pin_stats','pin_join_annotations','shopping_data','videos','images','raw_pin']::text[]
             )
             || COALESCE(EXCLUDED.metadata, '{}'::jsonb)
@@ -265,7 +283,25 @@ export async function ingestPinsBatch(sql, pins = [], accountUsernameOrOptions =
                END,
           last_scraped_at = COALESCE(EXCLUDED.last_scraped_at, universal_master_pins.last_scraped_at),
           updated_at = NOW()
-        WHERE EXCLUDED.last_scraped_at IS NOT NULL OR ${isLiveSync} = TRUE
+        WHERE (
+          COALESCE(EXCLUDED.metadata->>'is_deleted', 'false') = 'true'
+          AND (
+            ${liveMasterPinPredicateSql(tx, 'universal_master_pins')}
+            OR universal_master_pins.daily_save_velocity IS NOT NULL
+            OR universal_master_pins.daily_repin_velocity IS NOT NULL
+            OR universal_master_pins.delta_saves_24h IS NOT NULL
+            OR universal_master_pins.delta_repins_24h IS NOT NULL
+            OR universal_master_pins.gains_5d IS NOT NULL
+            OR universal_master_pins.gains_7d IS NOT NULL
+            OR universal_master_pins.gains_10d IS NOT NULL
+            OR universal_master_pins.gains_15d IS NOT NULL
+            OR COALESCE(universal_master_pins.metadata->>'is_deleted', 'false') <> 'true'
+            OR COALESCE(universal_master_pins.metadata->>'deleted_status', '') <> 'archived_404'
+          )
+        ) OR (
+          COALESCE(EXCLUDED.metadata->>'is_deleted', 'false') <> 'true'
+          AND (
+            EXCLUDED.last_scraped_at IS NOT NULL OR ${isLiveSync} = TRUE
           OR (NULLIF(EXCLUDED.title, '') IS NOT NULL AND EXCLUDED.title IS DISTINCT FROM universal_master_pins.title)
           OR (NULLIF(EXCLUDED.clean_domain, '') IS NOT NULL AND EXCLUDED.clean_domain IS DISTINCT FROM universal_master_pins.clean_domain)
           OR (NULLIF(EXCLUDED.destination_url, '') IS NOT NULL AND EXCLUDED.destination_url IS DISTINCT FROM universal_master_pins.destination_url)
@@ -316,10 +352,8 @@ export async function ingestPinsBatch(sql, pins = [], accountUsernameOrOptions =
               AND EXCLUDED.metadata->'annotations_with_links' IS DISTINCT FROM universal_master_pins.metadata->'annotations_with_links')
           OR (NULLIF(EXCLUDED.metadata->>'repin_backfill_checked_at', '') IS NOT NULL
               AND EXCLUDED.metadata->>'repin_backfill_checked_at' IS DISTINCT FROM universal_master_pins.metadata->>'repin_backfill_checked_at')
-          OR (COALESCE(EXCLUDED.metadata->>'is_deleted', 'false') = 'true'
-              AND COALESCE(universal_master_pins.metadata->>'is_deleted', 'false') <> 'true')
-          OR (NULLIF(EXCLUDED.metadata->>'deleted_status', '') IS NOT NULL
-              AND EXCLUDED.metadata->>'deleted_status' IS DISTINCT FROM universal_master_pins.metadata->>'deleted_status')
+          )
+        )
         RETURNING pin_id, (xmax = 0) AS is_insert
       ),
       ${buildUpsertDailyMetricsCteSql(tx)}
@@ -332,8 +366,11 @@ export async function ingestPinsBatch(sql, pins = [], accountUsernameOrOptions =
     if (competitorRows.length > 0) {
       await upsertCompetitorBoardPinsBatch(tx, competitorRows);
     }
-    if (!options.skipGuestPromotion && rows.some((r) => typeof r.image_signature === 'string' && /^[0-9a-f]{32}$/.test(r.image_signature))) {
-      await promoteUnresolvedGuestPinsBatch(tx, rows);
+    const liveRowsForPromo = rows.filter(
+      (r) => !isPinTombstoned(r) && typeof r.image_signature === 'string' && /^[0-9a-f]{32}$/.test(r.image_signature)
+    );
+    if (!options.skipGuestPromotion && liveRowsForPromo.length > 0) {
+      await promoteUnresolvedGuestPinsBatch(tx, liveRowsForPromo);
     }
 
     return res;
