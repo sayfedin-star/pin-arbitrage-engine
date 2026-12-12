@@ -12,7 +12,9 @@ import { interestSlugPgExprSql, slugifyInterestTerm } from '../../domain/interes
 import { decodeHtmlEntities, toSafePrimitiveString } from '../../domain/normalizers.mjs';
 import { sanitizeDestinationUrl, sanitizeHttpUrl } from '../../domain/wire-sanitizer.mjs';
 import { toNullableNumber } from '../../lib/validators.mjs';
+import { liveMasterPinPredicateSql, rawJsonbAnnotationTermsSql } from '../../lib/live-pin-sql.mjs';
 import { sanitizeVisualAnnotationsWire } from './displaced-and-tombstones.mjs';
+import { buildZeroRawAnnotationsPredicateSql } from './taxonomy-sql-shared.mjs';
 import {
   buildSurfacePinsUnionSql,
   buildCandidateGraphFallbackLateralSql,
@@ -39,26 +41,32 @@ export async function queryCampaignTaxonomyMatchingPins(sql, {
   const velCteSql = buildTaxonomyVelocityCteSql(sql, wid);
   const velJoinSql = buildTaxonomyVelocityJoinSql(sql);
   const velExprSql = buildEffectiveVelocityExprSql(sql);
+  const livePinSql = liveMasterPinPredicateSql(sql, 'ump');
+  const rawAnnTermsSql = rawJsonbAnnotationTermsSql(sql, 'ump.visual_annotations');
+  const zeroAnnSql = buildZeroRawAnnotationsPredicateSql(sql, 'ump.visual_annotations');
   const tagSlugSql = interestSlugPgExprSql(sql, 't.raw_tag');
   const titleSlugSql = interestSlugPgExprSql(sql, 'COALESCE(ump.title, cgn_fb.title)');
 
   const tagFilterSql = normMode === 'zero_annotations'
-    ? sql`CARDINALITY(public.pae_extract_annotation_tags(COALESCE(ump.visual_annotations, '[]'::jsonb))) = 0`
+    ? zeroAnnSql
     : (cleanSlugs.length === 0
       ? sql`TRUE`
       : (normMode === 'modifier'
         ? sql`(
             EXISTS (SELECT 1 FROM UNNEST(${cleanSlugs}::text[]) AS mod_s(slug) WHERE POSITION('-' || mod_s.slug || '-' IN '-' || ${titleSlugSql} || '-') > 0)
             OR EXISTS (
-              SELECT 1 FROM UNNEST(public.pae_extract_annotation_tags(COALESCE(ump.visual_annotations, '[]'::jsonb))) AS t(raw_tag)
+              SELECT 1 FROM ${rawAnnTermsSql} AS t_raw
+              CROSS JOIN LATERAL (SELECT LOWER(BTRIM(t_raw.term)) AS raw_tag) t
               CROSS JOIN UNNEST(${cleanSlugs}::text[]) AS mod_s(slug)
-              WHERE POSITION('-' || mod_s.slug || '-' IN '-' || ${tagSlugSql} || '-') > 0
+              WHERE t_raw.term IS NOT NULL AND POSITION('-' || mod_s.slug || '-' IN '-' || ${tagSlugSql} || '-') > 0
             )
           )`
         : (normMode === 'any'
-          ? sql`EXISTS (SELECT 1 FROM UNNEST(public.pae_extract_annotation_tags(COALESCE(ump.visual_annotations, '[]'::jsonb))) AS t(raw_tag) WHERE ${tagSlugSql} = ANY(${cleanSlugs}::text[]))`
+          ? sql`EXISTS (SELECT 1 FROM ${rawAnnTermsSql} AS t_raw CROSS JOIN LATERAL (SELECT LOWER(BTRIM(t_raw.term)) AS raw_tag) t WHERE t_raw.term IS NOT NULL AND ${tagSlugSql} = ANY(${cleanSlugs}::text[]))`
           : sql`(SELECT COUNT(DISTINCT m.slug) FROM (
-                  SELECT ${tagSlugSql} AS slug FROM UNNEST(public.pae_extract_annotation_tags(COALESCE(ump.visual_annotations, '[]'::jsonb))) AS t(raw_tag)
+                  SELECT ${tagSlugSql} AS slug FROM ${rawAnnTermsSql} AS t_raw
+                  CROSS JOIN LATERAL (SELECT LOWER(BTRIM(t_raw.term)) AS raw_tag) t
+                  WHERE t_raw.term IS NOT NULL
                 ) m WHERE m.slug = ANY(${cleanSlugs}::text[])) = ${cleanSlugs.length}`)));
 
   const orderBySql = cleanSort === 'saves'
@@ -98,6 +106,7 @@ export async function queryCampaignTaxonomyMatchingPins(sql, {
     ${cgnFbSql}
     ${velJoinSql}
     WHERE COALESCE(ump.is_repin, FALSE) = FALSE
+      AND ${livePinSql}
       AND ${tagFilterSql}
     ORDER BY ${orderBySql}
     LIMIT ${safeLimit} OFFSET ${offset};
@@ -107,18 +116,23 @@ export async function queryCampaignTaxonomyMatchingPins(sql, {
 export function formatCampaignTaxonomyPinRow(r, { fid, matchSlugSet, mode = 'all' }) {
   const pid = String(r.pin_id || '').trim();
   const prov = resolveTaxonomyPinProvenance(r);
-  const cleanAnns = sanitizeVisualAnnotationsWire(Array.isArray(r.visual_annotations) ? r.visual_annotations : []);
+  const rawAnns = Array.isArray(r.visual_annotations) ? r.visual_annotations : [];
+  const cleanAnns = sanitizeVisualAnnotationsWire(rawAnns);
   const matchingTags = [];
   if (matchSlugSet && matchSlugSet.size > 0) {
     const matchSlugsArr = mode === 'modifier' ? Array.from(matchSlugSet) : null;
     const seenMt = new Set();
-    for (const a of cleanAnns) {
-      const txt = typeof a === 'string' ? a.trim() : toSafePrimitiveString(a?.name || a?.label || a?.term || '').trim();
-      const sl = txt ? slugifyInterestTerm(txt) : '';
+    for (const a of rawAnns) {
+      const rawTxt = typeof a === 'string'
+        ? a.trim()
+        : (a && typeof a === 'object'
+          ? (typeof a.name === 'string' ? a.name : (typeof a.label === 'string' ? a.label : (typeof a.term === 'string' ? a.term : ''))).trim()
+          : '');
+      const sl = rawTxt ? slugifyInterestTerm(rawTxt) : '';
       const hit = Boolean(sl && (matchSlugSet.has(sl) || (matchSlugsArr && matchSlugsArr.some((ms) => `-${sl}-`.includes(`-${ms}-`)))));
       if (hit && !seenMt.has(sl)) {
         seenMt.add(sl);
-        matchingTags.push(formatTagTitleCase(txt));
+        matchingTags.push(formatTagTitleCase(decodeHtmlEntities(rawTxt).trim() || rawTxt));
         if (matchingTags.length >= 12) break;
       }
     }

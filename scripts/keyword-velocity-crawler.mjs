@@ -48,7 +48,8 @@ export {
   resolveSerpCookieForKeyword,
   classifyInspectPinOutcome,
   inspectPinsConcurrently,
-  flushToUnifiedPostgres
+  flushToUnifiedPostgres,
+  readWorkerRuntimeConfig
 };
 
 const isMainModule = Boolean(process.argv[1] && (
@@ -67,6 +68,8 @@ function readWorkerRuntimeConfig() {
   const allSerpKeywordIdsInput = parseCsvIds(process.env.ALL_SERP_KEYWORD_IDS);
   const velocityKeywordIdsInput = process.env.VELOCITY_KEYWORD_IDS !== undefined ? parseCsvIds(process.env.VELOCITY_KEYWORD_IDS) : allKeywordIdsInput;
   const expansionKeywordIdsInput = parseCsvIds(process.env.EXPANSION_KEYWORD_IDS);
+  const scopedKeywordIdsInput = parseCsvIds(process.env.SCOPED_KEYWORD_IDS);
+  const targetKeywordIdsInput = parseCsvIds(process.env.TARGET_KEYWORD_IDS);
   const runExpansion = ['true', '1'].includes(String(process.env.RUN_KEYWORD_EXPANSION || '').trim().toLowerCase());
   const expansionCountry = String(process.env.EXPANSION_COUNTRY || process.env.TREND_COUNTRY || 'US').trim().toUpperCase() || 'US';
 
@@ -84,7 +87,7 @@ function readWorkerRuntimeConfig() {
     : (process.env.EXPANSION_KEYWORD_IDS !== undefined);
 
   const rawTargetKeyword = (process.env.TARGET_KEYWORD || '').trim().toLowerCase();
-  const targetKeyword = (hasExplicitKeywordIdsEnv || hasExplicitAllKeywordIdsEnv) ? '' : rawTargetKeyword;
+  const targetKeyword = (hasExplicitKeywordIdsEnv || hasExplicitAllKeywordIdsEnv || scopedKeywordIdsInput.length > 0 || targetKeywordIdsInput.length > 0) ? '' : rawTargetKeyword;
   const keywordIdInput = parseIntEnv(process.env.KEYWORD_ID, null, 1);
   const folderIdInput = parseIntEnv(process.env.FOLDER_ID, null, 1);
   const rawWorkspaceEnv = String(process.env.WORKSPACE_ID || '').trim();
@@ -106,7 +109,9 @@ function readWorkerRuntimeConfig() {
   const enableSerpHarvest = (envHarvest !== undefined && envHarvest !== '')
     ? (envHarvest === 'true' || envHarvest === '1')
     : true;
-  const scopedKeywordsEnv = ['true', '1'].includes(String(process.env.SCOPED_KEYWORDS || '').trim().toLowerCase());
+  const scopedKeywordsEnv = ['true', '1'].includes(String(process.env.SCOPED_KEYWORDS || '').trim().toLowerCase())
+    || scopedKeywordIdsInput.length > 0
+    || targetKeywordIdsInput.length > 0;
 
   return {
     mode,
@@ -121,6 +126,8 @@ function readWorkerRuntimeConfig() {
     expansionKeywordIdsInput,
     expansionCountry,
     scopedKeywordsEnv,
+    scopedKeywordIdsInput,
+    targetKeywordIdsInput,
     rawTargetKeyword,
     targetKeyword,
     keywordIdInput,

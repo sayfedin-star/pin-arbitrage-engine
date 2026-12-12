@@ -28,6 +28,7 @@ import {
 import { _resetCacheEpochsForTest } from '../src/lib/cache-registry.mjs';
 import { createFleetBackedNewbornRun } from '../src/modules/newborn/run-queue-fleet-create.mjs';
 import { runKeywordFleetDispatch } from '../scripts/lib/keyword-fleet-dispatch.mjs';
+import { readWorkerRuntimeConfig } from '../scripts/keyword-velocity-crawler.mjs';
 import { runGlobalKeywordSweepMode } from '../scripts/lib/keyword-velocity-mode-a.mjs';
 import { runFolderPinPartitionMode } from '../scripts/lib/keyword-velocity-modes-bc.mjs';
 import { runStage1ExpansionSlice } from '../scripts/lib/keyword-fleet-expansion.mjs';
@@ -305,6 +306,43 @@ describe('64. V6 Phase 1 Track 1 — Dual-Mode Infra, Zero-Secret Workflows, Sin
     assert.ok(phase1bC, 'Mode C Stage 1 must run Phase 1B strictly scoped to the 45 keyword IDs');
     assert.equal(workerCSql.calls.some((c) => /campaign_tracked_pins|workspace_newborn_pins/i.test(c.sql)), false, 'Scoped Mode C must NEVER blow out to unscoped folder tracked/newborn pins');
     assert.ok(phase1bC.values.some((v) => Array.isArray(v) && v.length === 45), 'Mode C Phase 1B must bind the 45 scoped keyword IDs');
+
+    // S10-2 End-to-End Entrypoint Wiring: SCOPED_KEYWORD_IDS env -> readWorkerRuntimeConfig() -> Mode A & Mode C
+    const envKeys = [
+      'MODE', 'COMPACT_MATRIX', 'SCOPED_KEYWORDS', 'SCOPED_KEYWORD_IDS', 'TARGET_KEYWORD',
+      'WORKSPACE_ID', 'FOLDER_ID', 'WORKER_INDEX', 'WORKER_TOTAL', 'ENABLE_SERP_HARVEST',
+      'KEYWORD_IDS', 'SERP_KEYWORD_IDS', 'ALL_KEYWORD_IDS', 'VELOCITY_KEYWORD_IDS', 'ALL_SERP_KEYWORD_IDS', 'INTAKE_BATCH_ID'
+    ];
+    const savedEnv = Object.fromEntries(envKeys.map((k) => [k, process.env[k]]));
+    try {
+      for (const k of envKeys) delete process.env[k];
+      Object.assign(process.env, {
+        MODE: 'keyword_sweep', COMPACT_MATRIX: 'true', SCOPED_KEYWORDS: 'true',
+        SCOPED_KEYWORD_IDS: '301,302,303', TARGET_KEYWORD: '', WORKSPACE_ID: '1',
+        WORKER_INDEX: '0', WORKER_TOTAL: '1', ENABLE_SERP_HARVEST: 'false'
+      });
+      const cfgA = readWorkerRuntimeConfig();
+      assert.deepEqual([cfgA.scopedKeywordsEnv, cfgA.scopedKeywordIdsInput], [true, [301, 302, 303]]);
+      const e2eSqlA = createMockSql(() => []);
+      await runGlobalKeywordSweepMode({ sql: e2eSqlA, cfg: cfgA });
+      const e2eP1bA = e2eSqlA.calls.find((c) => /FROM keyword_serp_positions ksp/i.test(c.sql));
+      assert.ok(e2eP1bA && e2eP1bA.values.some((v) => Array.isArray(v) && v.join(',') === '301,302,303'), 'readWorkerRuntimeConfig must wire SCOPED_KEYWORD_IDS end-to-end into Mode A');
+
+      process.env.MODE = 'folder_pin_partition';
+      process.env.FOLDER_ID = '7';
+      const cfgC = readWorkerRuntimeConfig();
+      assert.deepEqual([cfgC.folderIdInput, cfgC.scopedKeywordIdsInput], [7, [301, 302, 303]]);
+      const e2eSqlC = createMockSql((q) => (/FROM\s+keyword_folders/i.test(q) ? [{ id: 7, name: 'Fall', serp_crawl_enabled: true, velocity_tracking_enabled: true, workspace_id: 1 }] : []));
+      await runFolderPinPartitionMode({ sql: e2eSqlC, cfg: cfgC });
+      const e2eP1bC = e2eSqlC.calls.find((c) => /FROM keyword_serp_positions ksp/i.test(c.sql));
+      assert.ok(e2eP1bC && e2eP1bC.values.some((v) => Array.isArray(v) && v.join(',') === '301,302,303'), 'readWorkerRuntimeConfig must wire SCOPED_KEYWORD_IDS end-to-end into Mode C');
+      assert.equal(e2eSqlC.calls.some((c) => /campaign_tracked_pins|workspace_newborn_pins/i.test(c.sql)), false);
+    } finally {
+      for (const k of envKeys) {
+        if (savedEnv[k] === undefined) delete process.env[k];
+        else process.env[k] = savedEnv[k];
+      }
+    }
 
     // S10-3: compactMode=true expansion SQL enforces wk.is_active=TRUE + paused-folder guard across all 3 branches
     for (const opts of [

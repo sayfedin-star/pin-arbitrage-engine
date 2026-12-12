@@ -176,7 +176,8 @@ describe('50B. Lean SQL, Server TTL Cache, O(1) Paginated Branch Pins & Zero-Rou
         assert.deepEqual([aggQueries, jSorted.explorer.total, jSorted.explorer.rows[0].slug, jSorted.explorer.all_rows], [aggWarm, 3, 'bento-lunch', undefined]);
         const jZero = (await app.inject({ method: 'GET', url: '/api/folders/12/taxonomy/pins?surface=all&mode=zero_annotations', headers: H(1) })).json();
         assert.equal(jZero.mode, 'zero_annotations');
-        assert.ok(capturedSql[capturedSql.length - 1].sql.includes('CARDINALITY(public.pae_extract_annotation_tags'), 'zero_annotations mode must filter pins with 0 annotations in SQL');
+        const zeroSql = capturedSql[capturedSql.length - 1].sql;
+        assert.ok(zeroSql.includes('NOT EXISTS (SELECT 1 FROM') && zeroSql.includes('AS za WHERE za.term IS NOT NULL') && !zeroSql.includes('pae_extract_annotation_tags'), 'zero_annotations mode must filter pins with 0 raw string annotations in SQL');
 
         // O(1) tree slug resolution from warm campaignTaxonomyCache + uncapped COUNT(*) OVER() pagination + sort=age
         const jBp = (await app.inject({ method: 'GET', url: '/api/folders/12/taxonomy/pins?surface=all&tree=Food%20%3E%20Dinner&page=2&limit=2&sort=age', headers: H(1) })).json();

@@ -65,8 +65,7 @@ function buildCreatorSurfacePinsSql(sql, wid, fid) {
   const serpOwn = serpOwnershipPredSql(sql, wid, fid);
   return sql`
     SELECT ksp.pin_id FROM keyword_serp_positions ksp WHERE ksp.workspace_id = ${wid} AND ${serpOwn}
-      AND (NOT EXISTS (SELECT 1 FROM keyword_ignored_pins kip0 WHERE kip0.workspace_id = ${wid})
-        OR NOT EXISTS (SELECT 1 FROM keyword_ignored_pins kip WHERE kip.workspace_id = ${wid} AND kip.keyword_id = ksp.keyword_id AND kip.pin_id = ksp.pin_id))
+      AND NOT EXISTS (SELECT 1 FROM keyword_ignored_pins kip WHERE kip.workspace_id = ${wid} AND kip.keyword_id = ksp.keyword_id AND kip.pin_id = ksp.pin_id)
     UNION ALL SELECT ctp.pin_id FROM campaign_tracked_pins ctp WHERE ctp.workspace_id = ${wid} AND ctp.is_active = TRUE AND (${fid}::int IS NULL OR ctp.folder_id = ${fid})
     UNION ALL SELECT wnp.pin_id FROM workspace_newborn_pins wnp WHERE wnp.workspace_id = ${wid} AND COALESCE(wnp.stage, '') <> 'discarded' AND (${fid}::int IS NULL OR wnp.folder_id = ${fid})
     UNION ALL SELECT ww.entity_key AS pin_id FROM workspace_watchlist ww WHERE ww.workspace_id = ${wid} AND ww.entity_type = 'pin' AND COALESCE(ww.is_paused, FALSE) = FALSE AND (${fid}::int IS NULL OR ww.added_from_folder_id = ${fid})`;
@@ -79,8 +78,7 @@ function buildDomainSurfacePinsFrag(wid, fid) {
   const wnpDismissedGuard = fid !== null ? sqlFrag` AND ${buildNotDismissedInFolderFrag(fid, 'wnp')}` : sqlFrag``;
   return sqlFrag`
     SELECT ksp.pin_id FROM keyword_serp_positions ksp WHERE ksp.workspace_id = ${wid} AND ${serpOwn}
-      AND (NOT EXISTS (SELECT 1 FROM keyword_ignored_pins kip0 WHERE kip0.workspace_id = ${wid})
-        OR NOT EXISTS (SELECT 1 FROM keyword_ignored_pins kip WHERE kip.workspace_id = ${wid} AND kip.keyword_id = ksp.keyword_id AND kip.pin_id = ksp.pin_id))
+      AND NOT EXISTS (SELECT 1 FROM keyword_ignored_pins kip WHERE kip.workspace_id = ${wid} AND kip.keyword_id = ksp.keyword_id AND kip.pin_id = ksp.pin_id)
     UNION ALL SELECT ctp.pin_id FROM campaign_tracked_pins ctp WHERE ctp.workspace_id = ${wid} AND ctp.is_active = TRUE AND (${fid}::int IS NULL OR ctp.folder_id = ${fid})
     UNION ALL SELECT wnp.pin_id FROM workspace_newborn_pins wnp WHERE wnp.workspace_id = ${wid} AND COALESCE(wnp.stage, '') <> 'discarded' AND (${fid}::int IS NULL OR wnp.folder_id = ${fid})${wnpDismissedGuard}
     UNION ALL SELECT ww.entity_key AS pin_id FROM workspace_watchlist ww LEFT JOIN workspace_settings ws ON ws.workspace_id = ww.workspace_id
@@ -149,11 +147,7 @@ export async function probeCreatorsDue(sql, { workspaceId, folderId = null } = {
   return { due: hasDue ? 1 : 0, has_due: hasDue, reason: hasDue ? 'creators_due' : 'fresh' };
 }
 
-/**
- * Prong 2 (`domain-intelligence.yml`) non-starving <10ms indexed due-probe reusing
- * materialized `surface_pins`, canonical external FQDN+IDN SSOT, live-pin quarantine,
- * `buildWhoisDueWhereFrag`, and `buildAdsDueWhereFrag({ retryFailedDays: 14 })`.
- */
+/** Prong 2 (`domain-intelligence.yml`) non-starving <10ms indexed due-probe. */
 export async function probeDomainsDue(sql, { workspaceId, folderId = null } = {}) {
   const wid = parsePosInt(workspaceId);
   const fid = parsePosInt(folderId);
@@ -219,29 +213,50 @@ export async function probeDomainsDue(sql, { workspaceId, folderId = null } = {}
 }
 
 function buildTaxonomyTermsCteSql(sql, { wid, fid, kid, plan }) {
+  const hasExp = plan.presence?.hasExpansions !== false;
   if (fid !== null) {
+    const base = sql`(SELECT tk.keyword AS term, ${plan.minKwRefreshDays}::int AS eff_days FROM keyword_folder_items kfi JOIN tracked_keywords tk ON tk.id = kfi.keyword_id WHERE kfi.workspace_id = ${wid} AND kfi.folder_id = ${fid})`;
+    if (!hasExp) return sql`raw_terms AS (${base})`;
     return sql`raw_terms AS (
-      (SELECT tk.keyword AS term, ${plan.minKwRefreshDays}::int AS eff_days FROM keyword_folder_items kfi JOIN tracked_keywords tk ON tk.id = kfi.keyword_id WHERE kfi.workspace_id = ${wid} AND kfi.folder_id = ${fid})
+      ${base}
       UNION ALL (SELECT ke.expanded_term AS term, ${plan.minKwRefreshDays}::int AS eff_days FROM keyword_expansions ke WHERE ke.workspace_id = ${wid} AND ke.folder_id = ${fid} AND ke.routing_status <> 'dismissed')
       UNION ALL (SELECT ke.expanded_term AS term, ${plan.minKwRefreshDays}::int AS eff_days FROM keyword_folder_items kfi2 JOIN keyword_expansions ke ON ke.workspace_id = ${wid} AND ke.folder_id IS NULL AND ke.seed_keyword_id = kfi2.keyword_id WHERE kfi2.workspace_id = ${wid} AND kfi2.folder_id = ${fid} AND ke.routing_status <> 'dismissed')
     )`;
   }
   if (kid !== null) {
+    const base = sql`(SELECT tk.keyword AS term, ${plan.minKwRefreshDays}::int AS eff_days FROM tracked_keywords tk WHERE tk.id = ${kid})`;
+    if (!hasExp) return sql`raw_terms AS (${base})`;
     return sql`raw_terms AS (
-      (SELECT tk.keyword AS term, ${plan.minKwRefreshDays}::int AS eff_days FROM tracked_keywords tk WHERE tk.id = ${kid})
+      ${base}
       UNION ALL (SELECT ke.expanded_term AS term, ${plan.minKwRefreshDays}::int AS eff_days FROM keyword_expansions ke WHERE ke.workspace_id = ${wid} AND ke.seed_keyword_id = ${kid} AND ke.routing_status <> 'dismissed')
     )`;
   }
   const wsDays = plan.wsPolicy.refreshDays > 0 ? plan.wsPolicy.refreshDays : plan.minKwRefreshDays;
+  const parts = [];
+  if (plan.activeFolderIds.length > 0) {
+    parts.push(sql`(SELECT tk.keyword AS term, af.refresh_days AS eff_days FROM active_folders af JOIN keyword_folder_items kfi ON kfi.workspace_id = ${wid} AND kfi.folder_id = af.fid JOIN tracked_keywords tk ON tk.id = kfi.keyword_id)`);
+    if (hasExp) {
+      parts.push(
+        sql`(SELECT ke.expanded_term AS term, af.refresh_days AS eff_days FROM active_folders af JOIN keyword_expansions ke ON ke.workspace_id = ${wid} AND ke.folder_id = af.fid AND ke.routing_status <> 'dismissed')`,
+        sql`(SELECT ke.expanded_term AS term, af.refresh_days AS eff_days FROM active_folders af JOIN keyword_folder_items kfi2 ON kfi2.workspace_id = ${wid} AND kfi2.folder_id = af.fid JOIN keyword_expansions ke ON ke.workspace_id = ${wid} AND ke.folder_id IS NULL AND ke.seed_keyword_id = kfi2.keyword_id AND ke.routing_status <> 'dismissed')`
+      );
+    }
+  }
+  if (plan.includeStandalone) {
+    if (!Array.isArray(plan.standaloneKeywordIds) || plan.standaloneKeywordIds.length > 0) {
+      parts.push(Array.isArray(plan.standaloneKeywordIds)
+        ? sql`(SELECT tk.keyword AS term, ${wsDays}::int AS eff_days FROM tracked_keywords tk WHERE tk.id = ANY(${plan.standaloneKeywordIds}::int[]))`
+        : sql`(SELECT tk.keyword AS term, ${wsDays}::int AS eff_days FROM workspace_keywords wk JOIN tracked_keywords tk ON tk.id = wk.keyword_id WHERE wk.workspace_id = ${wid} AND wk.is_active = TRUE AND NOT EXISTS (SELECT 1 FROM keyword_folder_items kfi WHERE kfi.workspace_id = ${wid} AND kfi.keyword_id = wk.keyword_id))`);
+    }
+    if (hasExp) {
+      parts.push(sql`(SELECT ke.expanded_term AS term, ${wsDays}::int AS eff_days FROM keyword_expansions ke WHERE ke.workspace_id = ${wid} AND ke.folder_id IS NULL AND ke.routing_status <> 'dismissed')`);
+    }
+  }
+  let unionSql = parts.length > 0 ? parts[0] : sql`(SELECT NULL::varchar(255) AS term, ${wsDays}::int AS eff_days WHERE FALSE)`;
+  for (let i = 1; i < parts.length; i += 1) unionSql = sql`${unionSql} UNION ALL ${parts[i]}`;
   return sql`
     active_folders AS (SELECT f.fid, f.refresh_days FROM unnest(${plan.activeFolderIds}::int[], ${plan.activeFolderRefreshDays}::int[]) AS f(fid, refresh_days)),
-    raw_terms AS (
-      (SELECT tk.keyword AS term, af.refresh_days AS eff_days FROM active_folders af JOIN keyword_folder_items kfi ON kfi.workspace_id = ${wid} AND kfi.folder_id = af.fid JOIN tracked_keywords tk ON tk.id = kfi.keyword_id)
-      UNION ALL (SELECT ke.expanded_term AS term, af.refresh_days AS eff_days FROM active_folders af JOIN keyword_expansions ke ON ke.workspace_id = ${wid} AND ke.folder_id = af.fid AND ke.routing_status <> 'dismissed')
-      UNION ALL (SELECT ke.expanded_term AS term, af.refresh_days AS eff_days FROM active_folders af JOIN keyword_folder_items kfi2 ON kfi2.workspace_id = ${wid} AND kfi2.folder_id = af.fid JOIN keyword_expansions ke ON ke.workspace_id = ${wid} AND ke.folder_id IS NULL AND ke.seed_keyword_id = kfi2.keyword_id AND ke.routing_status <> 'dismissed')
-      UNION ALL (SELECT tk.keyword AS term, ${wsDays}::int AS eff_days FROM workspace_keywords wk JOIN tracked_keywords tk ON tk.id = wk.keyword_id WHERE ${plan.includeStandalone}::boolean = TRUE AND wk.workspace_id = ${wid} AND wk.is_active = TRUE AND NOT EXISTS (SELECT 1 FROM keyword_folder_items kfi WHERE kfi.workspace_id = ${wid} AND kfi.keyword_id = wk.keyword_id))
-      UNION ALL (SELECT ke.expanded_term AS term, ${wsDays}::int AS eff_days FROM keyword_expansions ke WHERE ${plan.includeStandalone}::boolean = TRUE AND ke.workspace_id = ${wid} AND ke.folder_id IS NULL AND ke.routing_status <> 'dismissed')
-    )`;
+    raw_terms AS (${unionSql})`;
 }
 
 function buildTaxonomyAnnSlugsCtesSql(sql, { scopePinsSql, annScopeKeys, annScopeDays, plan, tagSlugSql }) {
@@ -259,12 +274,12 @@ function buildTaxonomyAnnSlugsCtesSql(sql, { scopePinsSql, annScopeKeys, annScop
         SELECT dsp.scope_key, ump.visual_annotations, COUNT(*)::int AS pin_cnt
         FROM distinct_scope_pins dsp
         JOIN universal_master_pins ump ON ump.pin_id = dsp.pin_id
-        WHERE ump.is_repin IS NOT TRUE AND ${fastLivePinSql} AND ump.visual_annotations IS NOT NULL
+        WHERE ump.is_repin IS NOT TRUE AND ${fastLivePinSql} AND ump.visual_annotations IS NOT NULL AND ump.visual_annotations <> '[]'::jsonb
         GROUP BY dsp.scope_key, ump.visual_annotations
       ),
       distinct_ann_arrays AS MATERIALIZED (
         SELECT DISTINCT saa.visual_annotations FROM scope_ann_arrays saa
-        WHERE saa.visual_annotations <> '[]'::jsonb AND jsonb_typeof(saa.visual_annotations) = 'array'
+        WHERE jsonb_typeof(saa.visual_annotations) = 'array'
       ),
       array_raw_tags AS MATERIALIZED (
         SELECT DISTINCT daa.visual_annotations, LOWER(BTRIM(tag_txt.term)) AS raw_tag
@@ -295,13 +310,13 @@ function buildTaxonomyAnnSlugsCtesSql(sql, { scopePinsSql, annScopeKeys, annScop
         SELECT ump.visual_annotations, ${uniformDays}::int AS eff_days
         FROM scoped_pins sp
         JOIN universal_master_pins ump ON ump.pin_id = sp.pin_id
-        WHERE ump.is_repin IS NOT TRUE AND ${fastLivePinSql} AND ump.visual_annotations IS NOT NULL
+        WHERE ump.is_repin IS NOT TRUE AND ${fastLivePinSql} AND ump.visual_annotations IS NOT NULL AND ump.visual_annotations <> '[]'::jsonb
         GROUP BY ump.visual_annotations
       ),
       distinct_raw_tags AS MATERIALIZED (
         SELECT LOWER(BTRIM(tag_txt.term)) AS raw_tag, MIN(daa.eff_days)::int AS eff_days
         FROM distinct_ann_arrays daa CROSS JOIN LATERAL ${daaRawAnnSql} AS tag_txt
-        WHERE daa.visual_annotations <> '[]'::jsonb AND jsonb_typeof(daa.visual_annotations) = 'array'
+        WHERE jsonb_typeof(daa.visual_annotations) = 'array'
           AND tag_txt.term IS NOT NULL AND LENGTH(BTRIM(tag_txt.term)) >= 2
         GROUP BY 1
       ),
@@ -320,13 +335,13 @@ function buildTaxonomyAnnSlugsCtesSql(sql, { scopePinsSql, annScopeKeys, annScop
       FROM scoped_pins sp
       JOIN universal_master_pins ump ON ump.pin_id = sp.pin_id
       LEFT JOIN scope_days sd ON sd.scope_key = sp.scope_key
-      WHERE ump.is_repin IS NOT TRUE AND ${fastLivePinSql} AND ump.visual_annotations IS NOT NULL
+      WHERE ump.is_repin IS NOT TRUE AND ${fastLivePinSql} AND ump.visual_annotations IS NOT NULL AND ump.visual_annotations <> '[]'::jsonb
       GROUP BY ump.visual_annotations
     ),
     distinct_raw_tags AS MATERIALIZED (
       SELECT LOWER(BTRIM(tag_txt.term)) AS raw_tag, MIN(daa.eff_days)::int AS eff_days
       FROM distinct_ann_arrays daa CROSS JOIN LATERAL ${daaRawAnnSql} AS tag_txt
-      WHERE daa.visual_annotations <> '[]'::jsonb AND jsonb_typeof(daa.visual_annotations) = 'array'
+      WHERE jsonb_typeof(daa.visual_annotations) = 'array'
         AND tag_txt.term IS NOT NULL AND LENGTH(BTRIM(tag_txt.term)) >= 2
       GROUP BY 1
     ),
@@ -365,11 +380,7 @@ function findFirstDueTaxonomyRow(rows, plan, nowMs, defaultKind) {
   return null;
 }
 
-/**
- * Prong 3 (`taxonomy-harvester.yml`) non-starving sub-10ms indexed due-probe with full
- * workspace/folder policy, uncached-first priority, independent `kw` and `ann` evaluation,
- * and `[0.90, 1.10]` deterministic slug-jitter parity against Stage 0 `collectShardedGlobalDueTerms`.
- */
+/** Prong 3 (`taxonomy-harvester.yml`) non-starving <10ms indexed due-probe with exact slug-jitter parity. */
 export async function probeTaxonomyDue(sql, { workspaceId, folderId = null, keywordId = null } = {}) {
   const wid = parsePosInt(workspaceId);
   const fid = parsePosInt(folderId);
@@ -394,7 +405,7 @@ export async function probeTaxonomyDue(sql, { workspaceId, folderId = null, keyw
     )
   );
 
-  // Branch 1: Keywords & expansions evaluated independently (uncached LIMIT 1 short-circuits BEFORE jitter-band rows)
+  // Branch 1: Keywords & expansions evaluated independently (uncached LIMIT 1 short-circuits BEFORE ann planning/scan)
   const kwRows = await sql`
     WITH ${termsCteSql},
     distinct_terms AS MATERIALIZED (
@@ -432,7 +443,7 @@ export async function probeTaxonomyDue(sql, { workspaceId, folderId = null, keyw
   const kwDue = findFirstDueTaxonomyRow(kwRows, plan, nowMs, 'kw');
   if (kwDue) return kwDue;
 
-  // Branch 2: Pin visual annotations evaluated independently (never shadowed by keyword rows or outer LIMIT)
+  // Branch 2: Pin visual annotations evaluated independently with presence-gated lean scoped_pins (zero JIT, <10ms)
   const scopePinsSql = buildTaxonomyProbePinsSql(sql, { wid, fid, kid, plan });
   const annScopeKeys = Array.from(plan.scopeAnnDaysMap.keys());
   const annScopeDays = Array.from(plan.scopeAnnDaysMap.values());

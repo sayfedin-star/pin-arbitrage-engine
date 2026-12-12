@@ -88,23 +88,58 @@ function isBareDueStubRow(row, expectedKeys) {
   return Boolean(row && typeof row === 'object' && Object.prototype.hasOwnProperty.call(row, 'has_due') && expectedKeys.every((k) => row[k] === undefined));
 }
 
+function readPresenceFlags(row) {
+  const flag = (k) => (row && typeof row[k] === 'boolean' ? row[k] : true);
+  return {
+    hasIgnoredPins: flag('has_ignored_pins'),
+    hasCrawledSeeds: flag('has_crawled_seeds'),
+    hasPromotedPins: flag('has_promoted_pins'),
+    hasNewbornPins: flag('has_newborn_pins'),
+    hasTrackedPins: flag('has_tracked_pins'),
+    hasWatchlistPins: flag('has_watchlist_pins'),
+    hasExpansions: flag('has_expansions')
+  };
+}
+
+function presenceSelectSql(sql, wid) {
+  return sql`
+    EXISTS (SELECT 1 FROM keyword_ignored_pins kip WHERE kip.workspace_id = ${wid}) AS has_ignored_pins,
+    (EXISTS (SELECT 1 FROM cluster_seeds cs WHERE cs.last_crawled_at IS NOT NULL)
+      OR EXISTS (SELECT 1 FROM campaign_pin_graph_seeds cpgs WHERE cpgs.workspace_id = ${wid} AND cpgs.status = 'crawled')) AS has_crawled_seeds,
+    EXISTS (SELECT 1 FROM keyword_serp_promoted_pins kspp WHERE kspp.workspace_id = ${wid} AND kspp.pin_id IS NOT NULL) AS has_promoted_pins,
+    EXISTS (SELECT 1 FROM workspace_newborn_pins wnp WHERE wnp.workspace_id = ${wid} AND COALESCE(wnp.stage, '') <> 'discarded') AS has_newborn_pins,
+    EXISTS (SELECT 1 FROM campaign_tracked_pins ctp WHERE ctp.workspace_id = ${wid} AND ctp.is_active = TRUE) AS has_tracked_pins,
+    EXISTS (SELECT 1 FROM workspace_watchlist ww WHERE ww.workspace_id = ${wid} AND ww.entity_type = 'pin') AS has_watchlist_pins,
+    EXISTS (SELECT 1 FROM keyword_expansions ke WHERE ke.workspace_id = ${wid} AND ke.routing_status <> 'dismissed') AS has_expansions`;
+}
+
+function joinUnionAllSql(sql, parts) {
+  if (!parts || parts.length === 0) return sql`(SELECT 0::int AS scope_key, NULL::varchar(64) AS pin_id WHERE FALSE)`;
+  let acc = parts[0];
+  for (let i = 1; i < parts.length; i += 1) acc = sql`${acc} UNION ALL ${parts[i]}`;
+  return acc;
+}
+
 export async function resolveTaxonomyProbePlan(sql, { wid, fid = null, kid = null } = {}) {
   const activeFolderFilter = activeCampaignFolderFilterSql(sql, 'kf');
-  const buildSinglePlan = (policy, scopeKey, isFolder = false) => {
+  const presenceSql = presenceSelectSql(sql, wid);
+  const buildSinglePlan = (policy, scopeKey, isFolder = false, presence = null) => {
     if (policy.refreshDays === 0) return { active: false, reason: 'manual_policy' };
     return {
       active: true, reason: 'ok', includeStandalone: !isFolder, wsPolicy: policy,
       activeFolderIds: isFolder ? [scopeKey] : [], activeFolderRefreshDays: isFolder ? [policy.refreshDays] : [],
       scopeAnnDaysMap: new Map([[scopeKey, policy.annMappedDays]]),
       minKwRefreshDays: policy.refreshDays, minAnnMappedDays: policy.annMappedDays,
-      unmappedRetryDays: policy.unmappedRetryDays, minAnnotationPins: policy.minAnnotationPins, includeRelated: policy.includeRelated
+      unmappedRetryDays: policy.unmappedRetryDays, minAnnotationPins: policy.minAnnotationPins, includeRelated: policy.includeRelated,
+      ...(presence ? { presence } : {})
     };
   };
 
   if (fid !== null) {
     const rows = await sql`
       SELECT kf.id AS folder_id, kf.metadata AS folder_meta, ws.extraction_targets AS ws_targets,
-             (SELECT COALESCE(ARRAY_AGG(kfi.keyword_id), ARRAY[]::int[]) FROM keyword_folder_items kfi WHERE kfi.workspace_id = ${wid} AND kfi.folder_id = kf.id) AS folder_keyword_ids
+             (SELECT COALESCE(ARRAY_AGG(kfi.keyword_id), ARRAY[]::int[]) FROM keyword_folder_items kfi WHERE kfi.workspace_id = ${wid} AND kfi.folder_id = kf.id) AS folder_keyword_ids,
+             ${presenceSql}
       FROM keyword_folders kf LEFT JOIN workspace_settings ws ON ws.workspace_id = kf.workspace_id
       WHERE kf.id = ${fid} AND kf.workspace_id = ${wid} AND ${activeFolderFilter} LIMIT 1;`;
     const row = Array.isArray(rows) ? rows[0] : null;
@@ -112,7 +147,7 @@ export async function resolveTaxonomyProbePlan(sql, { wid, fid = null, kid = nul
     const pol = isBareDueStubRow(row, ['folder_id', 'folder_meta', 'ws_targets'])
       ? resolveTaxonomyScopePolicy(null, null)
       : resolveTaxonomyScopePolicy(row.folder_meta, row.ws_targets);
-    const plan = buildSinglePlan(pol, fid, true);
+    const plan = buildSinglePlan(pol, fid, true, readPresenceFlags(row));
     if (Array.isArray(row.folder_keyword_ids)) {
       plan.folderKeywordIds = row.folder_keyword_ids.map(Number).filter((n) => Number.isInteger(n) && n > 0);
     }
@@ -123,13 +158,14 @@ export async function resolveTaxonomyProbePlan(sql, { wid, fid = null, kid = nul
     const rows = await sql`
       SELECT ws.extraction_targets AS ws_targets,
              (SELECT kf.metadata FROM keyword_folder_items kfi JOIN keyword_folders kf ON kf.id = kfi.folder_id
-              WHERE kfi.keyword_id = ${kid} AND kf.workspace_id = ${wid} AND ${activeFolderFilter} ORDER BY kfi.folder_id ASC LIMIT 1) AS folder_meta
+              WHERE kfi.keyword_id = ${kid} AND kf.workspace_id = ${wid} AND ${activeFolderFilter} ORDER BY kfi.folder_id ASC LIMIT 1) AS folder_meta,
+             ${presenceSql}
       FROM workspaces w LEFT JOIN workspace_settings ws ON ws.workspace_id = w.id WHERE w.id = ${wid} LIMIT 1;`;
     const row = Array.isArray(rows) ? rows[0] : null;
     const pol = (!row || isBareDueStubRow(row, ['ws_targets', 'folder_meta']))
       ? resolveTaxonomyScopePolicy(null, null)
       : resolveTaxonomyScopePolicy(row.folder_meta, row.ws_targets);
-    return buildSinglePlan(pol, 0, false);
+    return buildSinglePlan(pol, 0, false, readPresenceFlags(row));
   }
 
   const [wsRows, folderRows] = await Promise.all([
@@ -137,7 +173,8 @@ export async function resolveTaxonomyProbePlan(sql, { wid, fid = null, kid = nul
                (SELECT COALESCE(ARRAY_AGG(wk.keyword_id), ARRAY[]::int[])
                 FROM workspace_keywords wk
                 WHERE wk.workspace_id = ${wid} AND wk.is_active = TRUE
-                  AND NOT EXISTS (SELECT 1 FROM keyword_folder_items kfi WHERE kfi.workspace_id = ${wid} AND kfi.keyword_id = wk.keyword_id)) AS standalone_keyword_ids
+                  AND NOT EXISTS (SELECT 1 FROM keyword_folder_items kfi WHERE kfi.workspace_id = ${wid} AND kfi.keyword_id = wk.keyword_id)) AS standalone_keyword_ids,
+               ${presenceSql}
         FROM workspace_settings ws WHERE ws.workspace_id = ${wid} LIMIT 1;`,
     sql`SELECT kf.id AS folder_id, kf.metadata AS folder_meta,
                (SELECT COALESCE(ARRAY_AGG(kfi.keyword_id), ARRAY[]::int[]) FROM keyword_folder_items kfi WHERE kfi.workspace_id = ${wid} AND kfi.folder_id = kf.id) AS folder_keyword_ids
@@ -145,6 +182,7 @@ export async function resolveTaxonomyProbePlan(sql, { wid, fid = null, kid = nul
   ]);
   const wsRow = Array.isArray(wsRows) ? wsRows[0] : null;
   if (isBareDueStubRow(wsRow, ['ws_targets'])) return buildSinglePlan(resolveTaxonomyScopePolicy(null, null), 0, false);
+  const presence = readPresenceFlags(wsRow);
   const standaloneKeywordIds = Array.isArray(wsRow?.standalone_keyword_ids)
     ? wsRow.standalone_keyword_ids.map(Number).filter((n) => Number.isInteger(n) && n > 0)
     : null;
@@ -182,7 +220,7 @@ export async function resolveTaxonomyProbePlan(sql, { wid, fid = null, kid = nul
   if (!includeStandalone && activeFolderIds.length === 0) return { active: false, reason: 'manual_policy' };
 
   return {
-    active: true, reason: 'ok', includeStandalone, wsPolicy, activeFolderIds, activeFolderRefreshDays,
+    active: true, reason: 'ok', includeStandalone, wsPolicy, activeFolderIds, activeFolderRefreshDays, presence,
     ...(hasFolderKwIds && activeFolderIds.length > 0 ? { activeFolderKeywordIds: Array.from(activeFolderKwIdSet) } : {}),
     ...(standaloneKeywordIds !== null ? { standaloneKeywordIds } : {}),
     scopeAnnDaysMap, minKwRefreshDays: minKwRefreshDays || 7, minAnnMappedDays: minAnnMappedDays || 60,
@@ -191,41 +229,51 @@ export async function resolveTaxonomyProbePlan(sql, { wid, fid = null, kid = nul
 }
 
 export function buildTaxonomyProbePinsSql(sql, { wid, fid = null, kid = null, plan }) {
-  const notIgnoredSql = (kwExpr, pinExpr) => sql`(
-    NOT EXISTS (SELECT 1 FROM keyword_ignored_pins kip0 WHERE kip0.workspace_id = ${wid})
-    OR NOT EXISTS (SELECT 1 FROM keyword_ignored_pins kip WHERE kip.workspace_id = ${wid} AND kip.keyword_id = ${kwExpr} AND kip.pin_id = ${pinExpr})
-  )`;
+  const p = plan.presence || {};
+  const hasIgnored = p.hasIgnoredPins !== false;
+  const hasSeeds = p.hasCrawledSeeds !== false;
+  const hasPromoted = p.hasPromotedPins !== false;
+  const hasNewborn = p.hasNewbornPins !== false;
+  const hasTracked = p.hasTrackedPins !== false;
+  const hasWatchlist = p.hasWatchlistPins !== false;
+  const useRelated = Boolean(plan.includeRelated && hasSeeds);
+  const notIgnoredSql = (kwExpr, pinExpr) => (hasIgnored
+    ? sql`NOT EXISTS (SELECT 1 FROM keyword_ignored_pins kip WHERE kip.workspace_id = ${wid} AND kip.keyword_id = ${kwExpr} AND kip.pin_id = ${pinExpr})`
+    : sql`TRUE`);
+
   if (fid !== null) {
     const nbOwnSql = buildFolderNewbornOwnershipSql(sql, wid, fid);
     const hasFolderKws = Array.isArray(plan.folderKeywordIds);
-    const serpBranchSql = hasFolderKws
-      ? (plan.folderKeywordIds.length > 0
-          ? sql`(SELECT ${fid}::int AS scope_key, ksp.pin_id FROM keyword_serp_positions ksp WHERE ksp.workspace_id = ${wid} AND ksp.keyword_id = ANY(${plan.folderKeywordIds}::int[]) AND ${notIgnoredSql(sql`ksp.keyword_id`, sql`ksp.pin_id`)})`
-          : sql`(SELECT ${fid}::int AS scope_key, NULL::varchar(64) AS pin_id WHERE FALSE)`)
-      : sql`(SELECT ${fid}::int AS scope_key, ksp.pin_id FROM keyword_folder_items kfi JOIN keyword_serp_positions ksp ON ksp.workspace_id = ${wid} AND ksp.keyword_id = kfi.keyword_id WHERE kfi.folder_id = ${fid} AND kfi.workspace_id = ${wid} AND ${notIgnoredSql(sql`ksp.keyword_id`, sql`ksp.pin_id`)})`;
-    const seedCoreSql = sql`
-      ${serpBranchSql}
-      UNION ALL (SELECT ${fid}::int AS scope_key, wnp.pin_id FROM workspace_newborn_pins wnp WHERE wnp.workspace_id = ${wid} AND COALESCE(wnp.stage, '') <> 'discarded' AND ${nbOwnSql})
-      UNION ALL (SELECT ${fid}::int AS scope_key, ctp.pin_id FROM campaign_tracked_pins ctp WHERE ctp.folder_id = ${fid} AND ctp.workspace_id = ${wid} AND ctp.is_active = TRUE)`;
-    const surfacesSql = sql`SELECT scope_key, pin_id FROM seed_core
-      UNION ALL (SELECT ${fid}::int AS scope_key, ww.entity_key AS pin_id FROM workspace_watchlist ww WHERE ww.workspace_id = ${wid} AND ww.entity_type = 'pin' AND ww.added_from_folder_id = ${fid})
-      UNION ALL (SELECT ${fid}::int AS scope_key, kspp.pin_id FROM keyword_folder_items kfi JOIN keyword_serp_promoted_pins kspp ON kspp.workspace_id = ${wid} AND kspp.keyword_id = kfi.keyword_id WHERE kfi.folder_id = ${fid} AND kfi.workspace_id = ${wid} AND kspp.pin_id IS NOT NULL)`;
-    if (!plan.includeRelated) return sql`WITH seed_core AS (${seedCoreSql}) ${surfacesSql}`;
-    return sql`WITH seed_core AS (${seedCoreSql}) ${surfacesSql}
-      UNION ALL (SELECT ${fid}::int AS scope_key, cgn.candidate_pin_id AS pin_id FROM campaign_pin_graph_seeds cpgs JOIN candidate_graph_nodes cgn ON cgn.seed_pin_id = cpgs.seed_pin_id WHERE cpgs.folder_id = ${fid} AND cpgs.workspace_id = ${wid} AND cpgs.status = 'crawled')
-      UNION ALL (SELECT ${fid}::int AS scope_key, cgn.candidate_pin_id AS pin_id
-        FROM cluster_seeds cs JOIN candidate_graph_nodes cgn ON cgn.seed_pin_id = cs.pin_id
-        WHERE cs.last_crawled_at IS NOT NULL AND EXISTS (SELECT 1 FROM seed_core sc WHERE sc.pin_id = cs.pin_id))`;
+    const seedParts = [];
+    if (!hasFolderKws || plan.folderKeywordIds.length > 0) {
+      seedParts.push(hasFolderKws
+        ? sql`(SELECT ${fid}::int AS scope_key, ksp.pin_id FROM keyword_serp_positions ksp WHERE ksp.workspace_id = ${wid} AND ksp.keyword_id = ANY(${plan.folderKeywordIds}::int[]) AND ${notIgnoredSql(sql`ksp.keyword_id`, sql`ksp.pin_id`)})`
+        : sql`(SELECT ${fid}::int AS scope_key, ksp.pin_id FROM keyword_folder_items kfi JOIN keyword_serp_positions ksp ON ksp.workspace_id = ${wid} AND ksp.keyword_id = kfi.keyword_id WHERE kfi.folder_id = ${fid} AND kfi.workspace_id = ${wid} AND ${notIgnoredSql(sql`ksp.keyword_id`, sql`ksp.pin_id`)})`);
+    }
+    if (hasNewborn) seedParts.push(sql`(SELECT ${fid}::int AS scope_key, wnp.pin_id FROM workspace_newborn_pins wnp WHERE wnp.workspace_id = ${wid} AND COALESCE(wnp.stage, '') <> 'discarded' AND ${nbOwnSql})`);
+    if (hasTracked) seedParts.push(sql`(SELECT ${fid}::int AS scope_key, ctp.pin_id FROM campaign_tracked_pins ctp WHERE ctp.folder_id = ${fid} AND ctp.workspace_id = ${wid} AND ctp.is_active = TRUE)`);
+    const extraParts = [];
+    if (hasWatchlist) extraParts.push(sql`(SELECT ${fid}::int AS scope_key, ww.entity_key AS pin_id FROM workspace_watchlist ww WHERE ww.workspace_id = ${wid} AND ww.entity_type = 'pin' AND ww.added_from_folder_id = ${fid})`);
+    if (hasPromoted) extraParts.push(sql`(SELECT ${fid}::int AS scope_key, kspp.pin_id FROM keyword_folder_items kfi JOIN keyword_serp_promoted_pins kspp ON kspp.workspace_id = ${wid} AND kspp.keyword_id = kfi.keyword_id WHERE kfi.folder_id = ${fid} AND kfi.workspace_id = ${wid} AND kspp.pin_id IS NOT NULL)`);
+    if (!useRelated) return joinUnionAllSql(sql, [...seedParts, ...extraParts]);
+    const seedCoreSql = joinUnionAllSql(sql, seedParts);
+    const surfacesSql = joinUnionAllSql(sql, [
+      sql`SELECT scope_key, pin_id FROM seed_core`,
+      ...extraParts,
+      sql`(SELECT ${fid}::int AS scope_key, cgn.candidate_pin_id AS pin_id FROM campaign_pin_graph_seeds cpgs JOIN candidate_graph_nodes cgn ON cgn.seed_pin_id = cpgs.seed_pin_id WHERE cpgs.folder_id = ${fid} AND cpgs.workspace_id = ${wid} AND cpgs.status = 'crawled')`,
+      sql`(SELECT ${fid}::int AS scope_key, cgn.candidate_pin_id AS pin_id FROM cluster_seeds cs JOIN candidate_graph_nodes cgn ON cgn.seed_pin_id = cs.pin_id WHERE cs.last_crawled_at IS NOT NULL AND EXISTS (SELECT 1 FROM seed_core sc WHERE sc.pin_id = cs.pin_id))`
+    ]);
+    return sql`WITH seed_core AS (${seedCoreSql}) ${surfacesSql}`;
   }
 
   if (kid !== null) {
-    const baseKwSql = sql`
-      (SELECT 0::int AS scope_key, ksp.pin_id FROM keyword_serp_positions ksp
-       WHERE ksp.workspace_id = ${wid} AND ksp.keyword_id = ${kid}
-         AND ${notIgnoredSql(sql`${kid}::int`, sql`ksp.pin_id`)})
-      UNION ALL (SELECT 0::int AS scope_key, wnp.pin_id FROM workspace_newborn_pins wnp WHERE wnp.workspace_id = ${wid} AND COALESCE(wnp.stage, '') <> 'discarded' AND wnp.source_keyword_id = ${kid})
-      UNION ALL (SELECT 0::int AS scope_key, kspp.pin_id FROM keyword_serp_promoted_pins kspp WHERE kspp.workspace_id = ${wid} AND kspp.keyword_id = ${kid} AND kspp.pin_id IS NOT NULL)`;
-    if (!plan.includeRelated) return baseKwSql;
+    const baseParts = [
+      sql`(SELECT 0::int AS scope_key, ksp.pin_id FROM keyword_serp_positions ksp WHERE ksp.workspace_id = ${wid} AND ksp.keyword_id = ${kid} AND ${notIgnoredSql(sql`${kid}::int`, sql`ksp.pin_id`)})`
+    ];
+    if (hasNewborn) baseParts.push(sql`(SELECT 0::int AS scope_key, wnp.pin_id FROM workspace_newborn_pins wnp WHERE wnp.workspace_id = ${wid} AND COALESCE(wnp.stage, '') <> 'discarded' AND wnp.source_keyword_id = ${kid})`);
+    if (hasPromoted) baseParts.push(sql`(SELECT 0::int AS scope_key, kspp.pin_id FROM keyword_serp_promoted_pins kspp WHERE kspp.workspace_id = ${wid} AND kspp.keyword_id = ${kid} AND kspp.pin_id IS NOT NULL)`);
+    const baseKwSql = joinUnionAllSql(sql, baseParts);
+    if (!useRelated) return baseKwSql;
     const ownsCrawledSql = workspaceOwnsCrawledGraphSeedSql(sql, wid, 'kc.pin_id');
     return sql`WITH kw_core AS MATERIALIZED (${baseKwSql})
       SELECT scope_key, pin_id FROM kw_core
@@ -235,70 +283,70 @@ export function buildTaxonomyProbePinsSql(sql, { wid, fid = null, kid = null, pl
   }
 
   const folderIds = plan.activeFolderIds;
-  const ctes = [
-    sql`ws_kspp AS MATERIALIZED (SELECT keyword_id, pin_id FROM keyword_serp_promoted_pins WHERE workspace_id = ${wid} AND pin_id IS NOT NULL)`
-  ];
+  const ctes = [];
+  if (hasPromoted) ctes.push(sql`ws_kspp AS MATERIALIZED (SELECT keyword_id, pin_id FROM keyword_serp_promoted_pins WHERE workspace_id = ${wid} AND pin_id IS NOT NULL)`);
   const parts = [];
   if (folderIds.length > 0) {
     const canUseFlatKwIds = Array.isArray(plan.activeFolderKeywordIds)
       && plan.minAnnotationPins <= 1
       && new Set(Array.from(plan.scopeAnnDaysMap?.values() || [])).size <= 1;
-    const fSerpSql = canUseFlatKwIds
-      ? (plan.activeFolderKeywordIds.length > 0
-          ? sql`(SELECT ${folderIds[0]}::int AS scope_key, ksp.pin_id FROM keyword_serp_positions ksp WHERE ksp.workspace_id = ${wid} AND ksp.keyword_id = ANY(${plan.activeFolderKeywordIds}::int[]) AND ${notIgnoredSql(sql`ksp.keyword_id`, sql`ksp.pin_id`)})`
-          : sql`(SELECT ${folderIds[0]}::int AS scope_key, NULL::varchar(64) AS pin_id WHERE FALSE)`)
-      : sql`(SELECT kfi.folder_id AS scope_key, ksp.pin_id FROM keyword_folder_items kfi JOIN keyword_serp_positions ksp ON ksp.workspace_id = ${wid} AND ksp.keyword_id = kfi.keyword_id WHERE kfi.workspace_id = ${wid} AND kfi.folder_id = ANY(${folderIds}::int[]) AND ${notIgnoredSql(sql`ksp.keyword_id`, sql`ksp.pin_id`)})`;
-    ctes.push(sql`f_core AS (
-      ${fSerpSql}
-      UNION ALL (SELECT COALESCE(wnp.folder_id, kfi_n.folder_id) AS scope_key, wnp.pin_id FROM workspace_newborn_pins wnp LEFT JOIN keyword_folder_items kfi_n ON wnp.folder_id IS NULL AND kfi_n.workspace_id = ${wid} AND kfi_n.keyword_id = wnp.source_keyword_id AND kfi_n.folder_id = ANY(${folderIds}::int[])
-       WHERE wnp.workspace_id = ${wid} AND COALESCE(wnp.stage, '') <> 'discarded' AND (wnp.folder_id = ANY(${folderIds}::int[]) OR kfi_n.folder_id IS NOT NULL))
-      UNION ALL (SELECT ctp.folder_id AS scope_key, ctp.pin_id FROM campaign_tracked_pins ctp WHERE ctp.workspace_id = ${wid} AND ctp.is_active = TRUE AND ctp.folder_id = ANY(${folderIds}::int[]))
-    )`);
-    let fPart = sql`SELECT scope_key, pin_id FROM f_core
-      UNION ALL (SELECT ww.added_from_folder_id AS scope_key, ww.entity_key AS pin_id FROM workspace_watchlist ww WHERE ww.workspace_id = ${wid} AND ww.entity_type = 'pin' AND ww.added_from_folder_id = ANY(${folderIds}::int[]))
-      UNION ALL (SELECT kfi.folder_id AS scope_key, kspp.pin_id FROM keyword_folder_items kfi JOIN ws_kspp kspp ON kspp.keyword_id = kfi.keyword_id WHERE kfi.workspace_id = ${wid} AND kfi.folder_id = ANY(${folderIds}::int[]))`;
-    if (plan.includeRelated) {
-      fPart = sql`${fPart}
-        UNION ALL (SELECT cpgs.folder_id AS scope_key, cgn.candidate_pin_id AS pin_id FROM campaign_pin_graph_seeds cpgs JOIN candidate_graph_nodes cgn ON cgn.seed_pin_id = cpgs.seed_pin_id WHERE cpgs.workspace_id = ${wid} AND cpgs.folder_id = ANY(${folderIds}::int[]) AND cpgs.status = 'crawled')
-        UNION ALL (SELECT fc.scope_key, cgn.candidate_pin_id AS pin_id
-          FROM cluster_seeds cs JOIN candidate_graph_nodes cgn ON cgn.seed_pin_id = cs.pin_id
-          JOIN (SELECT DISTINCT scope_key, pin_id FROM f_core) fc ON fc.pin_id = cs.pin_id
-          WHERE cs.last_crawled_at IS NOT NULL)`;
+    const fCoreParts = [];
+    if (!canUseFlatKwIds || plan.activeFolderKeywordIds.length > 0) {
+      fCoreParts.push(canUseFlatKwIds
+        ? sql`(SELECT ${folderIds[0]}::int AS scope_key, ksp.pin_id FROM keyword_serp_positions ksp WHERE ksp.workspace_id = ${wid} AND ksp.keyword_id = ANY(${plan.activeFolderKeywordIds}::int[]) AND ${notIgnoredSql(sql`ksp.keyword_id`, sql`ksp.pin_id`)})`
+        : sql`(SELECT kfi.folder_id AS scope_key, ksp.pin_id FROM keyword_folder_items kfi JOIN keyword_serp_positions ksp ON ksp.workspace_id = ${wid} AND ksp.keyword_id = kfi.keyword_id WHERE kfi.workspace_id = ${wid} AND kfi.folder_id = ANY(${folderIds}::int[]) AND ${notIgnoredSql(sql`ksp.keyword_id`, sql`ksp.pin_id`)})`);
     }
-    parts.push(fPart);
+    if (hasNewborn) fCoreParts.push(sql`(SELECT COALESCE(wnp.folder_id, kfi_n.folder_id) AS scope_key, wnp.pin_id FROM workspace_newborn_pins wnp LEFT JOIN keyword_folder_items kfi_n ON wnp.folder_id IS NULL AND kfi_n.workspace_id = ${wid} AND kfi_n.keyword_id = wnp.source_keyword_id AND kfi_n.folder_id = ANY(${folderIds}::int[]) WHERE wnp.workspace_id = ${wid} AND COALESCE(wnp.stage, '') <> 'discarded' AND (wnp.folder_id = ANY(${folderIds}::int[]) OR kfi_n.folder_id IS NOT NULL))`);
+    if (hasTracked) fCoreParts.push(sql`(SELECT ctp.folder_id AS scope_key, ctp.pin_id FROM campaign_tracked_pins ctp WHERE ctp.workspace_id = ${wid} AND ctp.is_active = TRUE AND ctp.folder_id = ANY(${folderIds}::int[]))`);
+    const fExtra = [];
+    if (hasWatchlist) fExtra.push(sql`(SELECT ww.added_from_folder_id AS scope_key, ww.entity_key AS pin_id FROM workspace_watchlist ww WHERE ww.workspace_id = ${wid} AND ww.entity_type = 'pin' AND ww.added_from_folder_id = ANY(${folderIds}::int[]))`);
+    if (hasPromoted) fExtra.push(sql`(SELECT kfi.folder_id AS scope_key, kspp.pin_id FROM keyword_folder_items kfi JOIN ws_kspp kspp ON kspp.keyword_id = kfi.keyword_id WHERE kfi.workspace_id = ${wid} AND kfi.folder_id = ANY(${folderIds}::int[]))`);
+    if (!useRelated) {
+      parts.push(...fCoreParts, ...fExtra);
+    } else {
+      ctes.push(sql`f_core AS (${joinUnionAllSql(sql, fCoreParts)})`);
+      parts.push(
+        sql`SELECT scope_key, pin_id FROM f_core`,
+        ...fExtra,
+        sql`(SELECT cpgs.folder_id AS scope_key, cgn.candidate_pin_id AS pin_id FROM campaign_pin_graph_seeds cpgs JOIN candidate_graph_nodes cgn ON cgn.seed_pin_id = cpgs.seed_pin_id WHERE cpgs.workspace_id = ${wid} AND cpgs.folder_id = ANY(${folderIds}::int[]) AND cpgs.status = 'crawled')`,
+        sql`(SELECT fc.scope_key, cgn.candidate_pin_id AS pin_id FROM cluster_seeds cs JOIN candidate_graph_nodes cgn ON cgn.seed_pin_id = cs.pin_id JOIN (SELECT DISTINCT scope_key, pin_id FROM f_core) fc ON fc.pin_id = cs.pin_id WHERE cs.last_crawled_at IS NOT NULL)`
+      );
+    }
   }
   if (plan.includeStandalone) {
     const hasStandaloneKws = Array.isArray(plan.standaloneKeywordIds);
-    const wsSerpSql = hasStandaloneKws
-      ? (plan.standaloneKeywordIds.length > 0
-          ? sql`(SELECT 0::int AS scope_key, ksp.pin_id FROM keyword_serp_positions ksp WHERE ksp.workspace_id = ${wid} AND ksp.keyword_id = ANY(${plan.standaloneKeywordIds}::int[]) AND ${notIgnoredSql(sql`ksp.keyword_id`, sql`ksp.pin_id`)})`
-          : sql`(SELECT 0::int AS scope_key, NULL::varchar(64) AS pin_id WHERE FALSE)`)
-      : sql`(SELECT 0::int AS scope_key, ksp.pin_id FROM workspace_keywords wk JOIN keyword_serp_positions ksp ON ksp.workspace_id = ${wid} AND ksp.keyword_id = wk.keyword_id WHERE wk.workspace_id = ${wid} AND wk.is_active = TRUE AND NOT EXISTS (SELECT 1 FROM keyword_folder_items kfi WHERE kfi.workspace_id = ${wid} AND kfi.keyword_id = wk.keyword_id) AND ${notIgnoredSql(sql`ksp.keyword_id`, sql`ksp.pin_id`)})`;
-    const wsPromotedSql = hasStandaloneKws
-      ? (plan.standaloneKeywordIds.length > 0
-          ? sql`(SELECT 0::int AS scope_key, kspp.pin_id FROM ws_kspp kspp WHERE kspp.keyword_id = ANY(${plan.standaloneKeywordIds}::int[]))`
-          : sql`(SELECT 0::int AS scope_key, NULL::varchar(64) AS pin_id WHERE FALSE)`)
-      : sql`(SELECT 0::int AS scope_key, kspp.pin_id FROM workspace_keywords wk JOIN ws_kspp kspp ON kspp.keyword_id = wk.keyword_id WHERE wk.workspace_id = ${wid} AND wk.is_active = TRUE AND NOT EXISTS (SELECT 1 FROM keyword_folder_items kfi WHERE kfi.workspace_id = ${wid} AND kfi.keyword_id = wk.keyword_id))`;
-    ctes.push(sql`ws_core AS (
-      ${wsSerpSql}
-      UNION ALL (SELECT 0::int AS scope_key, wnp.pin_id FROM workspace_newborn_pins wnp WHERE wnp.workspace_id = ${wid} AND wnp.folder_id IS NULL AND COALESCE(wnp.stage, '') <> 'discarded')
-      UNION ALL (SELECT 0::int AS scope_key, ctp.pin_id FROM campaign_tracked_pins ctp WHERE ctp.workspace_id = ${wid} AND ctp.folder_id IS NULL AND ctp.is_active = TRUE)
-      UNION ALL (SELECT 0::int AS scope_key, ww.entity_key AS pin_id FROM workspace_watchlist ww WHERE ww.workspace_id = ${wid} AND ww.entity_type = 'pin')
-      UNION ALL ${wsPromotedSql}
-    )`);
-    let wsPart = sql`SELECT scope_key, pin_id FROM ws_core`;
-    if (plan.includeRelated) {
-      const ownsWsSeedSql = workspaceOwnsCrawledGraphSeedSql(sql, wid, 'cs.pin_id');
-      wsPart = sql`${wsPart}
-        UNION ALL (SELECT 0::int AS scope_key, cgn.candidate_pin_id AS pin_id
-          FROM cluster_seeds cs JOIN candidate_graph_nodes cgn ON cgn.seed_pin_id = cs.pin_id
-          WHERE cs.last_crawled_at IS NOT NULL AND ${ownsWsSeedSql} AND EXISTS (SELECT 1 FROM ws_core wc WHERE wc.pin_id = cs.pin_id))`;
+    const wsCoreParts = [];
+    if (!hasStandaloneKws || plan.standaloneKeywordIds.length > 0) {
+      wsCoreParts.push(hasStandaloneKws
+        ? sql`(SELECT 0::int AS scope_key, ksp.pin_id, TRUE AS is_seed_owner FROM keyword_serp_positions ksp WHERE ksp.workspace_id = ${wid} AND ksp.keyword_id = ANY(${plan.standaloneKeywordIds}::int[]) AND ${notIgnoredSql(sql`ksp.keyword_id`, sql`ksp.pin_id`)})`
+        : sql`(SELECT 0::int AS scope_key, ksp.pin_id, TRUE AS is_seed_owner FROM workspace_keywords wk JOIN keyword_serp_positions ksp ON ksp.workspace_id = ${wid} AND ksp.keyword_id = wk.keyword_id WHERE wk.workspace_id = ${wid} AND wk.is_active = TRUE AND NOT EXISTS (SELECT 1 FROM keyword_folder_items kfi WHERE kfi.workspace_id = ${wid} AND kfi.keyword_id = wk.keyword_id) AND ${notIgnoredSql(sql`ksp.keyword_id`, sql`ksp.pin_id`)})`);
     }
-    parts.push(wsPart);
+    if (hasNewborn) wsCoreParts.push(sql`(SELECT 0::int AS scope_key, wnp.pin_id, TRUE AS is_seed_owner FROM workspace_newborn_pins wnp WHERE wnp.workspace_id = ${wid} AND wnp.folder_id IS NULL AND COALESCE(wnp.stage, '') <> 'discarded')`);
+    if (hasTracked) wsCoreParts.push(sql`(SELECT 0::int AS scope_key, ctp.pin_id, TRUE AS is_seed_owner FROM campaign_tracked_pins ctp WHERE ctp.workspace_id = ${wid} AND ctp.folder_id IS NULL AND ctp.is_active = TRUE)`);
+    if (hasWatchlist) wsCoreParts.push(sql`(SELECT 0::int AS scope_key, ww.entity_key AS pin_id, (ww.is_paused = FALSE OR ww.last_swept_at IS NOT NULL) AS is_seed_owner FROM workspace_watchlist ww WHERE ww.workspace_id = ${wid} AND ww.entity_type = 'pin')`);
+    if (hasPromoted && (!hasStandaloneKws || plan.standaloneKeywordIds.length > 0)) {
+      wsCoreParts.push(hasStandaloneKws
+        ? sql`(SELECT 0::int AS scope_key, kspp.pin_id, FALSE AS is_seed_owner FROM ws_kspp kspp WHERE kspp.keyword_id = ANY(${plan.standaloneKeywordIds}::int[]))`
+        : sql`(SELECT 0::int AS scope_key, kspp.pin_id, FALSE AS is_seed_owner FROM workspace_keywords wk JOIN ws_kspp kspp ON kspp.keyword_id = wk.keyword_id WHERE wk.workspace_id = ${wid} AND wk.is_active = TRUE AND NOT EXISTS (SELECT 1 FROM keyword_folder_items kfi WHERE kfi.workspace_id = ${wid} AND kfi.keyword_id = wk.keyword_id))`);
+    }
+    if (wsCoreParts.length > 0) {
+      if (!useRelated) {
+        parts.push(sql`SELECT scope_key, pin_id FROM (${joinUnionAllSql(sql, wsCoreParts)}) ws_flat`);
+      } else {
+        ctes.push(sql`ws_core AS (${joinUnionAllSql(sql, wsCoreParts)})`);
+        parts.push(
+          sql`SELECT scope_key, pin_id FROM ws_core`,
+          sql`(SELECT 0::int AS scope_key, cgn.candidate_pin_id AS pin_id
+            FROM cluster_seeds cs JOIN candidate_graph_nodes cgn ON cgn.seed_pin_id = cs.pin_id
+            WHERE cs.last_crawled_at IS NOT NULL
+              AND EXISTS (SELECT 1 FROM ws_core wc WHERE wc.pin_id = cs.pin_id AND wc.is_seed_owner = TRUE))`
+        );
+      }
+    }
   }
-  const cteListSql = ctes.length === 3
-    ? sql`${ctes[0]}, ${ctes[1]}, ${ctes[2]}`
-    : (ctes.length === 2 ? sql`${ctes[0]}, ${ctes[1]}` : ctes[0]);
-  const unionSql = parts.length === 2 ? sql`${parts[0]} UNION ALL ${parts[1]}` : parts[0];
+  const unionSql = joinUnionAllSql(sql, parts);
+  if (ctes.length === 0) return unionSql;
+  let cteListSql = ctes[0];
+  for (let i = 1; i < ctes.length; i += 1) cteListSql = sql`${cteListSql}, ${ctes[i]}`;
   return sql`WITH ${cteListSql} ${unionSql}`;
 }

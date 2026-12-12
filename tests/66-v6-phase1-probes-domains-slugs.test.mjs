@@ -18,6 +18,7 @@ import { countDueCreatorMetricsTargets, loadDueCreatorMetricsTargets } from '../
 import { collectShardedGlobalDueTerms } from '../scripts/lib/taxonomy-harvester-queries.mjs';
 import { ensureKeywordTaxonomySynced } from '../src/modules/keywords/taxonomy-service.mjs';
 import { queryCampaignSurfaceCounts, queryCampaignScopedPinMetrics, buildSurfacePinsUnionSql } from '../src/modules/keywords/campaign-taxonomy-sql.mjs';
+import { queryCampaignTaxonomyMatchingPins, formatCampaignTaxonomyPinRow } from '../src/modules/keywords/campaign-taxonomy-pins-sql.mjs';
 import { queryKeywordScopedPinMetrics, queryKeywordSurfaceAnnotations } from '../src/modules/keywords/keyword-taxonomy-sql.mjs';
 import { resolveFullPhraseAndModifierChip } from '../src/modules/keywords/campaign-taxonomy-helpers.mjs';
 import { buildKeywordVisualIntelligenceAndTaxonomy } from '../src/modules/keywords/keyword-visual-intelligence.mjs';
@@ -198,12 +199,24 @@ describe('66B. Single-Pass Slugification, Browser Studio Parity & Taxonomy S8-2 
     assert.match(unionFrag.text, /LOWER\(COALESCE\(fci\.tracking_mode, ''\)\) = 'full_sweep'/i, 'S8-2: creators surface must require full_sweep');
     await queryCampaignSurfaceCounts(taxSql, { fid: 5, wid: 1 });
     await queryCampaignScopedPinMetrics(taxSql, { fid: 5, wid: 1 });
+    await queryCampaignTaxonomyMatchingPins(taxSql, { fid: 5, wid: 1, tags: ['men-39-s-fashion'], mode: 'all' });
+    await queryCampaignTaxonomyMatchingPins(taxSql, { fid: 5, wid: 1, mode: 'zero_annotations' });
     await queryKeywordScopedPinMetrics(taxSql, { kid: 9, wid: 1 });
     await queryKeywordSurfaceAnnotations(taxSql, { kid: 9, wid: 1 });
     const allTaxSql = taxSql.calls.map((c) => c.sql).join('\n');
     assert.equal(/pae_extract_annotation_tags/i.test(allTaxSql), false);
     assert.equal(/cgn_fb\.daily_velocity/i.test(allTaxSql), false, 'S8-2: must remove cgn_fb.daily_velocity lifetime fallback');
     assert.match(allTaxSql, /deleted_status/i, 'S2-4: taxonomy SQL must quarantine tombstoned pins');
+    const pinFmt = formatCampaignTaxonomyPinRow(
+      { pin_id: '77000000000201', title: 'Live', visual_annotations: [{ name: "men&amp;#39;s fashion" }, 12345], surfaces: ['organic_serp'] },
+      { fid: 5, matchSlugSet: new Set(['men-39-s-fashion', '12345']), mode: 'all' }
+    );
+    assert.deepEqual(pinFmt.matching_tags, ["Men&#39;s Fashion"], 'S3-3: formatCampaignTaxonomyPinRow must match raw single-pass slug and ignore numeric primitives');
+    const pinFmtDouble = formatCampaignTaxonomyPinRow(
+      { pin_id: '77000000000201', title: 'Live', visual_annotations: [{ name: "men&amp;#39;s fashion" }, 12345], surfaces: ['organic_serp'] },
+      { fid: 5, matchSlugSet: new Set(['mens-fashion']), mode: 'all' }
+    );
+    assert.deepEqual(pinFmtDouble.matching_tags, [], 'S3-3: must not double-decode into mens-fashion');
   });
 });
 
