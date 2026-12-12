@@ -40,10 +40,7 @@ function nullableVelRank(p) {
 }
 
 function parseRowRankings(row) {
-  let rawRankings = row.rankings;
-  if (typeof rawRankings === 'string') {
-    try { rawRankings = JSON.parse(rawRankings); } catch (_) { rawRankings = null; }
-  }
+  const rawRankings = row.rankings;
   if (Array.isArray(rawRankings) && rawRankings.length > 0) {
     return rawRankings
       .map((r) => {
@@ -84,7 +81,7 @@ function deduplicateCreativeClusterPins(pinsList) {
     const imgSig = imgSeg.length >= 8 ? `img:${imgSeg}` : '';
 
     const cleanDom = cleanExternalDomain(p.domain) || String(p.domain || '').toLowerCase().replace(/^www\./, '').trim();
-    const normTitle = String(p.raw_title || p.title || '').toLowerCase().replace(/[^a-z0-9\s]/g, ' ').replace(/\s+/g, ' ').trim();
+    const normTitle = String(p._raw_title || p.title || '').toLowerCase().replace(/[^a-z0-9\s]/g, ' ').replace(/\s+/g, ' ').trim();
     const hasRealTitle = normTitle.length >= 4 && normTitle !== 'untitled' && normTitle !== 'untitled pin' && !isSyntheticPinTitle(normTitle);
     const titleDomSig = (hasRealTitle && cleanDom) ? `td:${normTitle}|${cleanDom}` : '';
     const titleWordCount = hasRealTitle ? normTitle.split(' ').length : 0;
@@ -199,7 +196,7 @@ export function buildNormalizedCatalogPins({
       const resolvedDomain = rowIsLinkless ? '' : (row.domain || meta.domain || '');
       const safeImageUrl = sanitizeHttpUrl(String(row.image_url || meta.image_url || ''));
       pinMap.set(pid, {
-        pin_id: pid, raw_title: authenticTitle, title: authenticTitle,
+        pin_id: pid, _raw_title: authenticTitle, title: authenticTitle,
         is_deleted: rowIsDeleted, deleted_status: rowDeletedStatus,
         seo_title: decodeHtmlEntities(row.seo_title || meta.seo_title || ''),
         image_url: safeImageUrl,
@@ -246,7 +243,7 @@ export function buildNormalizedCatalogPins({
       if (!existingPin.related_source_ref && rowRelatedSourceRef) existingPin.related_source_ref = rowRelatedSourceRef;
       if (rowTrackedSources.length > 0) existingPin.tracked_sources = Array.from(new Set([...(existingPin.tracked_sources || []), ...rowTrackedSources]));
       const incomingTitle = decodeHtmlEntities(String(row.title || meta.title || '').trim());
-      if (!existingPin.raw_title && !isSyntheticPinTitle(incomingTitle)) { existingPin.raw_title = incomingTitle; existingPin.title = incomingTitle; }
+      if (!existingPin._raw_title && !isSyntheticPinTitle(incomingTitle)) { existingPin._raw_title = incomingTitle; existingPin.title = incomingTitle; }
       if (!existingPin.seo_title && (row.seo_title || meta.seo_title)) existingPin.seo_title = decodeHtmlEntities(row.seo_title || meta.seo_title);
       if (!existingPin.image_url && (row.image_url || meta.image_url)) {
         existingPin.image_url = sanitizeHttpUrl(String(row.image_url || meta.image_url || ''));
@@ -377,8 +374,9 @@ export function buildNormalizedCatalogPins({
     if (!p.aspect_ratio) p.aspect_ratio = '2:3';
     if (!p.title || isSyntheticPinTitle(p.title)) {
       const pinKw = p.rankings[0]?.keyword || primaryKeyword;
-      p.title = derivePinTitle(p.raw_title || '', p.destination_url || p.domain || '', pinKw, p.board_name || '', p.visual_annotations || [], p.description || '', p.alt_text || '', p.seo_title || '');
+      p.title = derivePinTitle(p._raw_title || '', p.destination_url || p.domain || '', pinKw, p.board_name || '', p.visual_annotations || [], p.description || '', p.alt_text || '', p.seo_title || '');
     }
+    delete p._raw_title;
 
     p.is_vacuum_pin = Boolean(p.image_url) && (p.is_linkless || isLinklessVacuumDomain(p.domain)) && safeNum(p.save_count) >= 100;
     if (p.is_vacuum_pin) vacuumPinsCount++;

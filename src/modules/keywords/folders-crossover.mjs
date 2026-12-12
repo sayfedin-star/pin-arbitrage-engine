@@ -14,11 +14,10 @@ import { formatFolderRow } from './folders-read.mjs';
 import { buildFolderCrossoverMatrix } from './folders-crossover-builders.mjs';
 import {
   queryAggregatedFolderPins,
-  queryFolderCapsules,
   queryAnchoredPinWindowMetrics
 } from './folders-crossover-sql.mjs';
 
-const CROSSOVER_SCHEMA_VERSION = 8;
+const CROSSOVER_SCHEMA_VERSION = 9;
 
 /**
  * Deep Algorithmic Crossover Matrix Engine
@@ -124,7 +123,6 @@ async function _executeFolderCrossover(sql, fid, wid) {
   `;
 
   const totalKeywords = folderKeywords.length;
-  const keywordIds = folderKeywords.map((k) => k.id);
 
   let activeTrackedPinsCount = 0;
   if (totalKeywords === 0) {
@@ -161,16 +159,13 @@ async function _executeFolderCrossover(sql, fid, wid) {
         universal_tags_count: 0,
         tag_pairs_count: 0,
         tag_triplets_count: 0,
-        shared_pivots_count: 0,
         monopoly_domain_count: 0,
         competitor_audience_gains: { '24h': 0, '7d': 0, 'all': 0, matched_creators_count: 0 }
       },
       super_pins: [],
       all_pins: [],
-      tag_bridges: [],
       tag_pairs: [],
       tag_triplets: [],
-      guided_pivots: [],
       top_creators: [],
       seasonality: {
         status: 'insufficient_data',
@@ -179,17 +174,15 @@ async function _executeFolderCrossover(sql, fid, wid) {
         peak_months: [],
         recommended_launch_window: 'Add keywords to see launch window',
         trends_loaded_count: 0
-      },
-      topic_cluster_blueprint: null
+      }
     };
   }
 
-  // 2. Query aggregated pins, capsules (including folder-level pin_graph_capsule even with 0 keywords), and anchored post-anchor metrics in parallel
+  // 2. Query aggregated pins and anchored post-anchor metrics in parallel
   // [INVARIANT: TARGETED-JSONB-PROJECTION]
   let repinWindowDegraded = false;
-  let [pinRows, capsuleRows, repinWindowRows] = await Promise.all([
+  let [pinRows, repinWindowRows] = await Promise.all([
     queryAggregatedFolderPins(sql, fid, wid),
-    queryFolderCapsules(sql, fid, wid, keywordIds),
     queryAnchoredPinWindowMetrics(sql, fid, wid).catch((err) => {
       repinWindowDegraded = true;
       console.warn(`[calculateFolderCrossover] Anchored window metrics warning for folder ${fid}:`, err?.message || err);
@@ -198,7 +191,6 @@ async function _executeFolderCrossover(sql, fid, wid) {
   ]);
 
   if (!pinRows) pinRows = [];
-  if (!capsuleRows) capsuleRows = [];
   if (!repinWindowRows) repinWindowRows = [];
 
   const matrix = await buildFolderCrossoverMatrix({
@@ -208,7 +200,6 @@ async function _executeFolderCrossover(sql, fid, wid) {
     totalKeywords,
     pinRows,
     displacedRows: [],
-    capsuleRows,
     repinWindowRows,
     repinWindowDegraded,
     workspaceId: wid

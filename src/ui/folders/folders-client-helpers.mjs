@@ -107,7 +107,8 @@ export function getFoldersClientHelperMembers() {
           if (!item) return;
           const tab = String(tabOverride || 'anchors');
           const tagText = String(item.label || item.tag || item.raw_tag || item.term || '').trim();
-          const tags = Array.isArray(item.tags) && item.tags.length ? item.tags : (tagText ? [tagText] : []);
+          const pairTags = (item.tag_a && item.tag_b) ? [item.tag_a, item.tag_b] : [];
+          const tags = Array.isArray(item.tags) && item.tags.length ? item.tags : (pairTags.length ? pairTags : (tagText ? [tagText] : []));
           const badgeMap = { pairs: '2-Tag Pair', triplets: '3-Tag Triplet', bridges: 'Visual Bridge', modifiers: 'Intent Modifier' };
           this.activeMatrixFilter = { type: tab, badge: badgeMap[tab] || 'Visual Tag', label: tagText || tags.join(' + '), item: { ...item, tags, tag: tags[0] || tagText, term: tagText } };
           this.currentPage = 1; this._pinsCacheKey = ''; this.scrollToSection('pins-table-section');
@@ -116,16 +117,49 @@ export function getFoldersClientHelperMembers() {
         pinMatchesMatrixItem(pin, item, tabOverride = 'anchors') {
           if (!pin || !item) return false;
           const norm = (v) => String(v || '').toLowerCase().replace(/[^a-z0-9 ]/g, ' ').replace(/  +/g, ' ').trim();
+          const sw = new Set('the and for with from that this your you are was were have has had not but what all can her his one our out day get make made how who why when where which their there been will would could should about into over after under between through during before some such than too very just more most other new best easy quick simple great good free pinterest pin pins board boards image images photo photos picture pictures'.split(' '));
+          const lemWord = (w) => {
+            if (!w || w.length <= 2) return w;
+            if (/^(?:cookies|brownies|smoothies|pies|shoes|canoes|toes)$/.test(w)) return w.slice(0, -1);
+            if (/^(?:clothes|pants|jeans|shorts|tights|leggings|scissors|sunglasses|stairs|outdoors|indoors|news|series|species|means|lens|canvas|christmas|xmas|texas|vegas|grits|tapas)$/.test(w)) return w;
+            if (w === 'children') return 'child'; if (w === 'women') return 'woman'; if (w === 'men') return 'man';
+            if (w === 'teeth') return 'tooth'; if (w === 'feet') return 'foot'; if (w === 'mice') return 'mouse'; if (w === 'geese') return 'goose';
+            if (w === 'fries') return 'fry';
+            if (w.endsWith('ies') && w.length > 3) return w.slice(0, -3) + 'y';
+            if (w.endsWith('ves') && w.length > 3) {
+              if (/^(?:kni|wi|li)ves$/.test(w)) return w.slice(0, -3) + 'fe';
+              if (/(?:loa|lea|hal|shel|wol|cal|scar|thie|el|shea|hoo|sel|roo)ves$/.test(w)) return w.slice(0, -3) + 'f';
+              return w.slice(0, -1);
+            }
+            if (w.endsWith('oes') && w.length > 4) return w.slice(0, -2);
+            if (/(?:ches|shes|xes|zes|sses)$/.test(w) && w.length > 4) return w.slice(0, -2);
+            if (w.endsWith('ses') && w.length > 4 && !/(?:roses|houses|blouses|vases|cheeses|courses|horses|nurses|purses|phrases|cases|bases|uses|noises|pauses)$/.test(w)) return w.slice(0, -2);
+            if (w.endsWith('s') && !/(?:ss|us|is)$/.test(w) && w.length > 3) return w.slice(0, -1);
+            return w;
+          };
+          const lemFull = (s) => s ? s.split(' ').map(lemWord).filter(Boolean).join(' ') : '';
+          const lemClean = (s) => s ? s.split(' ').map(lemWord).filter((w) => w.length >= 2 && !sw.has(w)).join(' ') : '';
           const pinTags = new Set();
-          for (const ct of (Array.isArray(pin.canonical_tags) ? pin.canonical_tags : [])) { const s = norm(ct); if (s) pinTags.add(s); }
-          for (const va of (Array.isArray(pin.visual_annotations) ? pin.visual_annotations : [])) { const s = norm(this.vaLabel(va)); if (s) pinTags.add(s); }
+          for (const va of (Array.isArray(pin.visual_annotations) ? pin.visual_annotations : [])) {
+            const s = norm(this.vaLabel(va));
+            if (!s) continue;
+            pinTags.add(s);
+            const lf = lemFull(s); if (lf) pinTags.add(lf);
+            const lc = lemClean(s); if (lc) pinTags.add(lc);
+          }
           const tab = String(tabOverride || 'anchors');
           if (tab === 'modifiers' || tab === 'guided') {
             const blob = ' ' + Array.from(pinTags).join('  ') + '  ' + norm(pin.title) + '  ' + norm(pin.seo_title) + ' ';
             const term = norm(item.term || item.label || item.tag);
-            return Boolean(term && blob.includes(' ' + term + ' '));
+            const termLem = lemFull(term);
+            return Boolean(term && (blob.includes(' ' + term + ' ') || (termLem && blob.includes(' ' + termLem + ' '))));
           }
-          const req = (Array.isArray(item.tags) && item.tags.length ? item.tags : [item.raw_tag || item.tag || item.label]).map((t) => norm(t)).filter(Boolean);
-          return req.length > 0 && req.every((t) => pinTags.has(t));
+          const rawReq = Array.isArray(item.raw_tags) && item.raw_tags.length ? item.raw_tags
+            : (Array.isArray(item.tags) && item.tags.length ? item.tags
+              : ((item.raw_tag_a && item.raw_tag_b) ? [item.raw_tag_a, item.raw_tag_b]
+                : ((item.tag_a && item.tag_b) ? [item.tag_a, item.tag_b]
+                  : [item.raw_tag || item.tag || item.label])));
+          const req = rawReq.map((t) => norm(t)).filter(Boolean);
+          return req.length > 0 && req.every((t) => pinTags.has(t) || pinTags.has(lemFull(t)) || pinTags.has(lemClean(t)));
         }`;
 }

@@ -111,7 +111,6 @@ export function getKeywordsClientSerpMembers() {
           } else {
             if (existingReq && !existingReq.isCurrent()) return;
             this.selectedKeyword = { id: null, keyword: normalized };
-            if (typeof this._setKwRawTaxonomyExplorer === 'function') this._setKwRawTaxonomyExplorer(null);
             this.selectedKeywordDetails = { current_pins: [], displaced_pins: [], guides: [], stats: {} };
             this._recomputePinScopes();
             this.isDetailsLoading = false;
@@ -155,11 +154,13 @@ export function getKeywordsClientSerpMembers() {
                 data = await res.json();
                 if (!req.isCurrent()) return;
               }
-              const rawTaxExplorer = data?.taxonomy_explorer || null;
-              if (typeof this._setKwRawTaxonomyExplorer === 'function') this._setKwRawTaxonomyExplorer(rawTaxExplorer);
-              this.selectedKeywordDetails = data
-                ? { ...data, taxonomy_explorer: { last_updated_at: rawTaxExplorer?.last_updated_at || null } }
-                : {};
+              const taxUpdatedAt = data?.taxonomy_updated_at || data?.keyword?.taxonomy_checked_at || null;
+              this.selectedKeywordDetails = data ? { ...data, taxonomy_updated_at: taxUpdatedAt } : {};
+              delete this.selectedKeywordDetails.taxonomy_explorer;
+              delete this.selectedKeywordDetails.visual_intelligence;
+              if (taxUpdatedAt && this.taxStudioTelemetry && !this.taxStudioTelemetry.last_updated_at) {
+                this.taxStudioTelemetry = { ...this.taxStudioTelemetry, last_updated_at: taxUpdatedAt };
+              }
               if (data?.keyword) this.selectedKeyword = { ...kw, ...data.keyword };
               const resolvedKwId = this.selectedKeyword?.id || kw.id;
               const dropped = Array.isArray(data?.dropped_out_pins)

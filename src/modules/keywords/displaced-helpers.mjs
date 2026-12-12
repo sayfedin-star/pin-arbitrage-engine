@@ -13,9 +13,34 @@ import {
   isWireDecoded,
   markWireDecoded,
   sanitizeHttpUrl,
-  sanitizeWireAnnotations,
-  sanitizeWireMetadata
+  sanitizeWireAnnotations
 } from '../../domain/wire-sanitizer.mjs';
+
+const SPECIFIC_TOMBSTONE_STATUSES = new Set(['deleted_410', 'deleted_404', 'archived_404']);
+
+function parseMetaCandidate(raw) {
+  if (!raw) return null;
+  if (typeof raw === 'object' && !Array.isArray(raw)) return raw;
+  if (typeof raw === 'string') {
+    try {
+      const parsed = JSON.parse(raw);
+      return (parsed && typeof parsed === 'object' && !Array.isArray(parsed)) ? parsed : null;
+    } catch (_) {
+      return null;
+    }
+  }
+  return null;
+}
+
+export function resolveTombstonedStatus(pin) {
+  if (!pin || typeof pin !== 'object') return 'archived_404';
+  const meta = parseMetaCandidate(pin.metadata);
+  for (const cand of [pin.deleted_status, meta?.deleted_status, pin.status, meta?.status]) {
+    const norm = String(cand ?? '').trim().toLowerCase();
+    if (norm && SPECIFIC_TOMBSTONE_STATUSES.has(norm)) return norm;
+  }
+  return 'archived_404';
+}
 
 export function sanitizeVisualAnnotationsWire(raw) {
   return Array.isArray(raw) ? sanitizeWireAnnotations(raw) : raw;
@@ -57,9 +82,6 @@ export function slimSerpPinMetadata(rawMeta) {
       slim[k] = k === 'board_name' ? decodeWireTextOnce(rawMeta[k], metaDecoded) : rawMeta[k];
     }
   }
-  if (rawMeta.deltas && typeof rawMeta.deltas === 'object' && !Array.isArray(rawMeta.deltas)) {
-    slim.deltas = sanitizeWireMetadata(rawMeta.deltas, { parseJson: false });
-  }
   if (rawMeta.pinner && typeof rawMeta.pinner === 'object') {
     const p = rawMeta.pinner;
     const pinnerDecoded = metaDecoded || isWireDecoded(p);
@@ -82,8 +104,9 @@ export function slimSerpPinMetadata(rawMeta) {
  */
 export function formatDisplacedPinRow(pin, { domainlessTop10Count = 0, medianTop10Saves = 500 } = {}) {
   const isDeleted = isPinTombstoned(pin);
+  const deletedStatus = isDeleted ? resolveTombstonedStatus(pin) : null;
   pin.is_deleted = isDeleted;
-  pin.deleted_status = isDeleted ? 'archived_404' : null;
+  pin.deleted_status = deletedStatus;
   pin.save_count = pin.save_count != null ? Number(pin.save_count) : (pin.current_saves != null ? Number(pin.current_saves) : null);
   pin.repin_count = pin.repin_count != null ? Number(pin.repin_count) : (pin.current_repins != null ? Number(pin.current_repins) : null);
   pin.comment_count = pin.comment_count != null ? Number(pin.comment_count) : (pin.current_comments != null ? Number(pin.current_comments) : null);
@@ -124,7 +147,7 @@ export function formatDisplacedPinRow(pin, { domainlessTop10Count = 0, medianTop
   pin.metadata = slimSerpPinMetadata(pin.metadata);
   if (isDeleted) {
     pin.metadata.is_deleted = true;
-    pin.metadata.deleted_status = 'archived_404';
+    pin.metadata.deleted_status = deletedStatus;
   }
   if (trueIdea) {
     pin.metadata.is_idea_pin = true;

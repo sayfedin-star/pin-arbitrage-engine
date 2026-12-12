@@ -5,13 +5,13 @@
 
 import { parsePositiveWorkspaceId } from '../workspaces/context.mjs';
 import { sanitizeStoredCeilingDelta } from '../../core/pinterest/pin-metrics.mjs';
-import { cleanExternalDomain } from './folders-crossover-helpers.mjs';
+import { cleanExternalDomain, STOPWORDS } from './folders-crossover-helpers.mjs';
 import { buildNormalizedCatalogPins } from './folders-crossover-pins.mjs';
-import { buildTagBridges, buildGuidedPivots, buildSeasonalityWave } from './folders-crossover-pivots.mjs';
+import { buildSeasonalityWave } from './folders-crossover-pivots.mjs';
 import { buildTagPairsAndTriplets } from './folders-crossover-ngrams.mjs';
 
 /**
- * Builds the 6-dimension crossover matrix payload from queried catalog rows.
+ * Builds the crossover matrix payload from queried catalog rows.
  */
 export async function buildFolderCrossoverMatrix({
   sql,
@@ -20,11 +20,9 @@ export async function buildFolderCrossoverMatrix({
   totalKeywords,
   pinRows,
   displacedRows,
-  capsuleRows,
   repinWindowRows,
   repinWindowDegraded = false,
   todayUtcDate = null,
-  pulseAnalyticsPromise = null,
   workspaceId = null
 }) {
   const effectiveWorkspaceId = parsePositiveWorkspaceId(workspaceId ?? folder?.workspace_id);
@@ -49,15 +47,39 @@ export async function buildFolderCrossoverMatrix({
     todayUtcDate
   });
 
-  const { tagBridges, tagMap, universalTagsCount } = buildTagBridges({
-    folderKeywords, totalKeywords, allPins, uniqueCreativePins
-  });
+  const distinctClusterTerms = new Set(
+    (folderKeywords || []).map((k) => String(k?.keyword || '').trim().toLowerCase()).filter(Boolean)
+  );
+  for (const pin of uniqueCreativePins) {
+    for (const r of (pin.rankings || [])) {
+      if (r?.keyword) distinctClusterTerms.add(String(r.keyword).trim().toLowerCase());
+    }
+    if (pin.newborn_seed_query) distinctClusterTerms.add(String(pin.newborn_seed_query).trim().toLowerCase());
+  }
+  const effectiveTotalTerms = Math.max(Number(totalKeywords) || 0, distinctClusterTerms.size, 1);
+  const tagMap = new Map();
+  for (const pin of uniqueCreativePins) {
+    const pinVel = Math.max(0, Number(pin.effective_velocity ?? pin.daily_save_velocity ?? pin.delta_saves_24h ?? 0));
+    for (const t of (pin._canonical_tags || [])) {
+      if (!t || t.length < 3 || STOPWORDS.has(t.toLowerCase())) continue;
+      let rec = tagMap.get(t);
+      if (!rec) { rec = { pin_count: 0, velocity_gain: 0, keywords_set: new Set() }; tagMap.set(t, rec); }
+      rec.pin_count += 1;
+      rec.velocity_gain += pinVel;
+      for (const r of (pin.rankings || [])) { if (r?.keyword) rec.keywords_set.add(r.keyword); }
+      if (pin.newborn_seed_query) rec.keywords_set.add(pin.newborn_seed_query);
+    }
+  }
+  const isSingleTerm = effectiveTotalTerms <= 1;
+  let universalTagsCount = 0;
+  for (const rec of tagMap.values()) {
+    const isUniv = isSingleTerm ? rec.pin_count >= 2 : Math.round((rec.keywords_set.size / effectiveTotalTerms) * 100) >= 50;
+    if (isUniv) universalTagsCount++;
+  }
 
   const { tagPairs, tagTriplets } = buildTagPairsAndTriplets({
     uniqueCreativePins, tagMap
   });
-
-  const guidedPivots = buildGuidedPivots({ folder, folderKeywords, totalKeywords, capsuleRows, uniqueCreativePins });
 
   // =========================================================================
   // DIMENSION D: DOMAIN & CREATOR MONOPOLY OVERLAP
@@ -201,8 +223,8 @@ export async function buildFolderCrossoverMatrix({
   const activeSerpSlotsCount = allPins.reduce((sum, p) => sum + (p.rankings || []).filter((r) => !r.is_displaced).length, 0);
 
   for (const p of allPins) {
-    p.canonical_tags = Array.isArray(p._canonical_tags) ? p._canonical_tags : [];
     delete p._canonical_tags;
+    delete p._raw_title;
   }
 
   const sumWindowField = (field) => {
@@ -261,7 +283,7 @@ export async function buildFolderCrossoverMatrix({
   };
 
   return {
-    _crossover_schema_v: 8,
+    _crossover_schema_v: 9,
     ...(degraded ? { degraded: true } : {}),
     folder,
     summary: {
@@ -284,7 +306,6 @@ export async function buildFolderCrossoverMatrix({
       universal_tags_count: universalTagsCount,
       tag_pairs_count: tagPairs.length,
       tag_triplets_count: tagTriplets.length,
-      shared_pivots_count: guidedPivots.filter((p) => p.is_connector).length,
       monopoly_domain_count: commercialDomainsSet.size,
       monopoly_creator_count: creatorMap.size,
       competitor_audience_gains: {
@@ -315,14 +336,9 @@ export async function buildFolderCrossoverMatrix({
     super_pins: (superPins.length > 0 ? superPins : topRankedPins).slice(0, 20),
     all_pins: allPins.slice().sort(cmpVelDesc),
     has_super_pins: superPins.length > 0,
-    tag_bridges: tagBridges,
     tag_pairs: tagPairs,
     tag_triplets: tagTriplets,
-    guided_pivots: guidedPivots,
     top_creators: creatorMonopoly,
-    pulse_analytics: pulseAnalyticsPromise ? await pulseAnalyticsPromise : null,
-    seasonality,
-    topic_cluster_blueprint: null,
-    has_unhydrated_priority_pins: false
+    seasonality
   };
 }
