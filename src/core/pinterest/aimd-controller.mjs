@@ -20,6 +20,7 @@ const DEFAULT_HOST_PROFILES = Object.freeze({
 });
 
 const HOST_ALIASES = Object.freeze({
+  pidgets: 'widgets.pinterest.com',
   widgets: 'widgets.pinterest.com',
   'widgets.pinterest.com': 'widgets.pinterest.com',
   www: 'www.pinterest.com',
@@ -217,8 +218,11 @@ export class AimdConcurrencyController {
     );
     const code = isNumeric ? Number(statusOrReason) : null;
 
-    // HTTP 401, 412, and 404 MUST NOT reduce concurrency
+    // HTTP 401, 412, and 404 MUST NOT reduce concurrency;
+    // isolated HTTP 403 on the public-widget Pidgets host (`widgets.pinterest.com`) signals a
+    // private/widget-restricted resource and MUST NOT throttle public-widget concurrency.
     if (code === 401 || code === 412 || code === 404) return state.limit;
+    if (code === 403 && state.host === 'widgets.pinterest.com') return state.limit;
 
     const isThrottle = Boolean(
       code === 429 || code === 503 || code === 403 ||

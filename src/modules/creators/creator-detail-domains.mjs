@@ -114,6 +114,7 @@ export async function queryCreatorDetailMetricsAndDomains(sql, {
   effectiveFullSweep = false
 }) {
   const scopePinFilterSql = wid !== null ? workspaceOwnsVisiblePinSql(sql, wid, 'ump') : sql`TRUE`;
+  const scopePinFilterForCopSql = wid !== null ? workspaceOwnsVisiblePinSql(sql, wid, 'cop') : sql`TRUE`;
   const cleanInitialPrimary = (initialPrimaryDomain && !isPinterestInternalDomain(initialPrimaryDomain))
     ? String(initialPrimaryDomain).trim().toLowerCase().replace(/^www\./, '')
     : '';
@@ -129,33 +130,54 @@ export async function queryCreatorDetailMetricsAndDomains(sql, {
   const watchWid = hasWid ? Number(wid) : 0;
   const velocityGateCtesSql = buildCreatorPinVelocityGateCtesSql(sql, {
     wid: hasWid ? watchWid : null,
-    pinIdsCteName: 'direct_pins'
+    pinIdsCteName: 'direct_pins',
+    pinIdsAlreadyDistinct: true
   });
   const liveUmpSql = liveMasterPinPredicateSql(sql, 'ump');
 
   const rows = await sql`
     WITH base_direct_pins AS MATERIALIZED (
+      WITH cbp_ids AS MATERIALIZED (
+        SELECT DISTINCT cbp.pin_id
+        FROM competitor_board_pins cbp
+        WHERE ${effectiveFullSweep} = TRUE AND cbp.competitor_id = ${compId}
+      ),
+      creator_own_pins AS MATERIALIZED (
+        SELECT
+          ump.pin_id, ump.save_count, ump.repin_count, ump.share_count, ump.daily_save_velocity,
+          ump.delta_saves_24h, ump.delta_repins_24h, ump.destination_url, ump.created_at_pinterest,
+          ump.first_discovered_at, ump.clean_domain, ump.is_linkless, (NOT ${liveUmpSql}) AS is_deleted
+        FROM universal_master_pins ump
+        WHERE ${normUser} <> '' AND ump.pin_id ~ '^[0-9]{10,30}$'
+          AND LOWER(TRIM(BOTH FROM REPLACE(COALESCE(ump.creator_username, '')::text, '@', ''))) = ${normUser}
+      ),
+      cbp_only_ids AS MATERIALIZED (
+        SELECT ci.pin_id
+        FROM cbp_ids ci
+        WHERE NOT EXISTS (SELECT 1 FROM creator_own_pins cop WHERE cop.pin_id = ci.pin_id)
+      )
       SELECT DISTINCT ON (pin_id)
         pin_id, save_count, repin_count, share_count, daily_save_velocity,
         delta_saves_24h, delta_repins_24h, destination_url, created_at_pinterest,
         first_discovered_at, clean_domain, is_linkless, is_deleted
       FROM (
-        SELECT
-          cbp.pin_id, ump.save_count, ump.repin_count, ump.share_count, ump.daily_save_velocity,
-          ump.delta_saves_24h, ump.delta_repins_24h, ump.destination_url, ump.created_at_pinterest,
-          ump.first_discovered_at, ump.clean_domain, ump.is_linkless, (NOT ${liveUmpSql}) AS is_deleted, 0 AS src_priority
-        FROM competitor_board_pins cbp
-        JOIN universal_master_pins ump ON ump.pin_id = cbp.pin_id
-        WHERE ${effectiveFullSweep} = TRUE AND cbp.competitor_id = ${compId} AND ump.pin_id ~ '^[0-9]{10,30}$'
+        SELECT cop.*, 0 AS src_priority
+        FROM creator_own_pins cop
+        JOIN cbp_ids ci ON ci.pin_id = cop.pin_id
         UNION ALL
         SELECT
           ump.pin_id, ump.save_count, ump.repin_count, ump.share_count, ump.daily_save_velocity,
           ump.delta_saves_24h, ump.delta_repins_24h, ump.destination_url, ump.created_at_pinterest,
-          ump.first_discovered_at, ump.clean_domain, ump.is_linkless, (NOT ${liveUmpSql}) AS is_deleted, 1 AS src_priority
+          ump.first_discovered_at, ump.clean_domain, ump.is_linkless, (NOT ${liveUmpSql}) AS is_deleted, 0 AS src_priority
         FROM universal_master_pins ump
-        WHERE ${normUser} <> '' AND ump.pin_id ~ '^[0-9]{10,30}$'
-          AND LOWER(TRIM(BOTH FROM REPLACE(COALESCE(ump.creator_username, ''), '@', ''))) = ${normUser}
-          AND ${scopePinFilterSql}
+        WHERE EXISTS (SELECT 1 FROM cbp_only_ids)
+          AND ump.pin_id = ANY(ARRAY(SELECT pin_id FROM cbp_only_ids))
+          AND ump.pin_id ~ '^[0-9]{10,30}$'
+        UNION ALL
+        SELECT cop.*, 1 AS src_priority
+        FROM creator_own_pins cop
+        WHERE NOT EXISTS (SELECT 1 FROM cbp_ids ci WHERE ci.pin_id = cop.pin_id)
+          AND ${scopePinFilterForCopSql}
       ) dp_raw
       ORDER BY pin_id, src_priority ASC
     ),
@@ -195,12 +217,13 @@ export async function queryCreatorDetailMetricsAndDomains(sql, {
          AND ump.clean_domain <> ''
         WHERE CARDINALITY(${effectiveVerifiedDomains}::text[]) > 0
           AND ump.pin_id ~ '^[0-9]{10,30}$'
-          AND ${scopePinFilterSql}
           AND (
-            LOWER(TRIM(BOTH FROM REPLACE(COALESCE(ump.creator_username, ''), '@', ''))) IN ('', 'uploaded by user', 'uploaded by pinner', 'anonymous', 'community_curator')
-            OR (ra.brand_preview_alias <> '' AND LOWER(TRIM(BOTH FROM REPLACE(COALESCE(ump.creator_username, ''), '@', ''))) = ra.brand_preview_alias)
-            OR LOWER(TRIM(BOTH FROM REPLACE(COALESCE(ump.creator_username, ''), '@', ''))) = ANY(${verifiedAliases}::text[])
+            LOWER(TRIM(BOTH FROM REPLACE(COALESCE(ump.creator_username, '')::text, '@', ''))) IN ('', 'uploaded by user', 'uploaded by pinner', 'anonymous', 'community_curator')
+            OR (ra.brand_preview_alias <> '' AND LOWER(TRIM(BOTH FROM REPLACE(COALESCE(ump.creator_username, '')::text, '@', ''))) = ra.brand_preview_alias)
+            OR LOWER(TRIM(BOTH FROM REPLACE(COALESCE(ump.creator_username, '')::text, '@', ''))) = ANY(${verifiedAliases}::text[])
           )
+          AND NOT EXISTS (SELECT 1 FROM base_direct_pins bdp_ex WHERE bdp_ex.pin_id = ump.pin_id)
+          AND ${scopePinFilterSql}
       ) merged_dp
       ORDER BY pin_id, dp_pri ASC
     ),

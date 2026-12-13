@@ -33,6 +33,15 @@ export function isTrendsTermImagesUrl(url) {
   }
 }
 
+export function isPidgetsWidgetHostUrl(url) {
+  try {
+    const host = new URL(String(url || '')).hostname.toLowerCase();
+    return host === 'widgets.pinterest.com' || host.startsWith('widgets.');
+  } catch (_) {
+    return String(url || '').toLowerCase().includes('widgets.pinterest.com');
+  }
+}
+
 function isTrendsPostRequest(url, method) {
   if (String(method || 'GET').trim().toUpperCase() !== 'POST') return false;
   try {

@@ -36,7 +36,8 @@ import {
   isTimeoutError,
   mergeHeadersCaseInsensitive,
   enforceCookieZoneHeaders,
-  isTrendsTermImagesUrl
+  isTrendsTermImagesUrl,
+  isPidgetsWidgetHostUrl
 } from './client-transport.mjs';
 
 const INITIAL_GLOBAL_FETCH = globalThis.fetch;
@@ -245,6 +246,14 @@ export async function pinterestFetch(url, options = {}) {
 
         // Trends `/term_images/` HTTP 403 is a CSRF challenge, NEVER a globalTrendsCircuitBreaker IP-ban
         if (status === 403 && isTrendsTermImagesUrl(url)) {
+          activeBreaker?.releaseProbe?.();
+          return;
+        }
+
+        // Public-widget Pidgets host (`widgets.pinterest.com`) HTTP 403 signals an isolated
+        // private/widget-restricted profile, board, or section — NEVER an IP-ban, AIMD throttle,
+        // or global public-widget circuit-breaker trip.
+        if (status === 403 && isPidgetsWidgetHostUrl(url)) {
           activeBreaker?.releaseProbe?.();
           return;
         }
