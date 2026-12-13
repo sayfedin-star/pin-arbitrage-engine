@@ -6,7 +6,7 @@ export function getKeywordsClientInspectorMembers() {
           if (!pin?.pin_id) return;
           const req = this._getReqGate('visualLens').next();
           this.visualLensPin = pin;
-          if (!refresh) this.visualLensResults = [];
+          if (!refresh) this.visualLensResults = this._freezeRows([]);
           this.visualLensError = '';
           this.relatedGraphLaunchStatus = '';
           this.visualLensMeta = {
@@ -26,7 +26,7 @@ export function getKeywordsClientInspectorMembers() {
             const data = await res.json().catch(() => ({}));
             if (!req.isCurrent()) return;
             if (!res.ok) throw new Error(data.error || data.message || ('HTTP ' + res.status));
-            this.visualLensResults = data.matches || data.results || data.pins || [];
+            this.visualLensResults = this._freezeRows(data.matches || data.results || data.pins || []);
             if (data.seed_pin && typeof data.seed_pin === 'object') {
               this.visualLensPin = { ...pin, ...data.seed_pin };
             }
@@ -51,6 +51,20 @@ export function getKeywordsClientInspectorMembers() {
           this._abortReqGate('visualLens');
           this.isVisualLensLoading = false;
           this.isVisualLensModalOpen = false;
+        },
+
+        _normalizeInspectorCopy(raw) {
+          if (raw === null || raw === undefined) return '';
+          return this.decodeText(String(raw)).replace(/\\s+/g, ' ').trim().toLowerCase();
+        },
+
+        shouldShowInspectorSeoAlt(pinOverride = null, dossierOverride = null) {
+          const pin = pinOverride || this.activeInspectorPin;
+          const cr = (dossierOverride || this.dossierData)?.creative;
+          const altNorm = this._normalizeInspectorCopy(cr?.alt_text || pin?.seo_alt_text || '');
+          if (!altNorm) return true;
+          const descNorm = this._normalizeInspectorCopy(cr?.description || pin?.description || pin?.metadata?.description || '');
+          return !descNorm || altNorm !== descNorm;
         },
 
         getPinDossierUrl(pin) {

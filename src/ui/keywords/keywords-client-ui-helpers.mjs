@@ -250,76 +250,33 @@ export function getKeywordsClientUiHelpersMembers() {
             : 'bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 text-slate-700 dark:text-slate-300 hover:bg-slate-100 dark:hover:bg-slate-800';
         },
 
-        async onOmnibarInput() {
-          const q = (this.omnibarQuery || '').trim();
-          if (q.length < 2) {
-            this.typeaheadSuggestions = [];
-            return;
-          }
-          this.isTypeaheadLoading = true;
-          try {
-            const res = await (window.apiFetch || fetch)(this.getApiUrl('/api/keywords/typeahead?q=' + encodeURIComponent(q)));
-            if (res.ok) {
-              const data = await res.json();
-              const list = data?.suggestions || data?.items || [];
-              this.typeaheadSuggestions = list.map(s => (typeof s === 'string' ? s : (s.term || s.query || ''))).filter(Boolean).slice(0, 10);
-            }
-          } catch (_) {
-          } finally {
-            this.isTypeaheadLoading = false;
-          }
-        },
-
-        async submitOmnibarKeyword() {
-          const q = (this.omnibarQuery || '').trim();
-          if (!q) return;
-          this.isOmnibarDropdownOpen = false;
-          if (/^https?:\\/\\/(pin\\.it|www\\.pinterest\\.|pinterest\\.)/i.test(q)) {
-            await this.resolveAndInspectShortlink(q);
-            return;
-          }
-          const existing = (this.keywords || []).find(k => String(k.keyword || '').toLowerCase() === q.toLowerCase());
-          this.omnibarQuery = '';
-          if (existing) await this.selectKeyword(existing, true);
-          else this.openIntakeModal(q);
-        },
-
-        async resolveAndInspectShortlink(url) {
-          try {
-            const res = await (window.apiFetch || fetch)(this.getApiUrl('/api/pins/resolve-shortlink?url=' + encodeURIComponent(url)));
-            if (!res.ok) return;
-            const data = await res.json();
-            if (data?.success && data.pin_id) {
-              await this.openPinInspector({ pin_id: data.pin_id });
-            }
-          } catch (_) {}
-        },
-
         researchKeywordTag(tag) {
           const clean = String(tag || '').trim();
           if (!clean) return;
           this.openIntakeModal(clean);
         },
 
+        get effectivePinPageSize() {
+          const n = Number(this.pinPageSize);
+          return (Number.isFinite(n) && n > 0) ? Math.min(100, Math.max(10, Math.floor(n))) : 25;
+        },
         get pinTotalPages() {
-          if (this.pinPageSize === 'all' || !Number(this.pinPageSize)) return 1;
-          return Math.max(1, Math.ceil(this.filteredPins.length / Number(this.pinPageSize)));
+          return Math.max(1, Math.ceil(this.filteredPins.length / this.effectivePinPageSize));
         },
         get effectivePinPage() { return Math.min(Math.max(1, Number(this.pinPage) || 1), this.pinTotalPages); },
         get pinRangeStart() {
           const total = this.filteredPins.length;
           if (total === 0) return 0;
-          return this.pinPageSize === 'all' ? 1 : (((this.effectivePinPage - 1) * (Number(this.pinPageSize) || 25)) + 1);
+          return ((this.effectivePinPage - 1) * this.effectivePinPageSize) + 1;
         },
         get pinRangeEnd() {
           const total = this.filteredPins.length;
           if (total === 0) return 0;
-          return this.pinPageSize === 'all' ? total : Math.min(this.effectivePinPage * (Number(this.pinPageSize) || 25), total);
+          return Math.min(this.effectivePinPage * this.effectivePinPageSize, total);
         },
         get paginatedPins() {
           const list = this.filteredPins;
-          if (this.pinPageSize === 'all') return list;
-          const size = Math.max(1, Number(this.pinPageSize) || 25);
+          const size = this.effectivePinPageSize;
           const start = (this.effectivePinPage - 1) * size;
           return list.slice(start, start + size);
         },
@@ -339,13 +296,7 @@ export function getKeywordsClientUiHelpersMembers() {
           if (Number.isFinite(num)) this.pinPage = Math.min(Math.max(1, num), this.pinTotalPages);
         },
         getPinGlobalIndex(idx) {
-          return this.pinPageSize === 'all' ? idx : (((this.effectivePinPage - 1) * Number(this.pinPageSize || 25)) + idx);
-        },
-        getPaceDelta(pin, metric = 'saves') {
-          if (!pin) return '';
-          const delta = metric === 'repins' ? (pin.delta_repins_24h ?? pin.repins_24h_delta ?? pin.metadata?.repins_24h_delta ?? 0) : (pin.delta_saves_24h ?? pin.saves_24h_delta ?? pin.metadata?.saves_24h_delta ?? 0);
-          const n = Number(delta || 0);
-          return (!Number.isFinite(n) || n <= 0) ? '' : ('+' + this.formatNumber(n) + ' 24h');
+          return ((this.effectivePinPage - 1) * this.effectivePinPageSize) + idx;
         },
         clearSelectedPins() {
           this.selectedPinIds = [];

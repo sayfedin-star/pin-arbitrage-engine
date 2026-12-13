@@ -222,21 +222,23 @@ export async function runKeywordsV6NewbornTabTests(createRig) {
   await kw.extractKeywordNewborn();
   assert.equal(kw.isExtractingNewborn, false);
 
-  // 1-click Watchlist toggle (POST -> DELETE) with display_label & optional folder_id
-  const pin = kw.newbornPins[0];
-  await kw.toggleNewbornWatchlist(pin);
-  assert.equal(pin.is_watchlisted, true);
+  // 1-click Watchlist toggle (POST -> DELETE) with immutable shallow-frozen replacement, display_label & optional folder_id
+  assert.equal(Object.isFrozen(kw.newbornPins), true);
+  assert.equal(Object.isFrozen(kw.newbornPins[0]), true);
+  await kw.toggleNewbornWatchlist(kw.newbornPins[0]);
+  assert.equal(kw.newbornPins[0].is_watchlisted, true);
+  assert.equal(Object.isFrozen(kw.newbornPins[0]), true);
   const wlAddReq = reqs.find((r) => r.url === '/api/watchlist' && r.method === 'POST' && r.body.entity_type === 'pin' && r.body.entity_key === '777001');
   assert.ok(wlAddReq);
   assert.equal(wlAddReq.body.display_label, 'Fresh Lamp Idea');
   assert.equal(wlAddReq.body.folder_id, undefined);
 
-  await kw.toggleNewbornWatchlist(pin);
-  assert.equal(pin.is_watchlisted, false);
+  await kw.toggleNewbornWatchlist(kw.newbornPins[0]);
+  assert.equal(kw.newbornPins[0].is_watchlisted, false);
   assert.ok(reqs.some((r) => r.url === '/api/watchlist?entity_type=pin&entity_key=777001' && r.method === 'DELETE'));
 
   kw.activeFolderId = 42;
-  await kw.toggleNewbornWatchlist(pin);
+  await kw.toggleNewbornWatchlist(kw.newbornPins[0]);
   assert.ok(reqs.some((r) => r.url === '/api/watchlist' && r.method === 'POST' && r.body.folder_id === 42 && r.body.display_label === 'Fresh Lamp Idea'));
   kw.activeFolderId = null;
 

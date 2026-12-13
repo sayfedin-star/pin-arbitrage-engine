@@ -26,8 +26,51 @@ export function getKeywordsClientSerpFilterMembers() {
             if (!clean) continue;
             const k = clean.toLowerCase();
             if (!seen.has(k)) { seen.add(k); out.push(clean); }
+            if (out.length >= 100) break;
           }
           return out;
+        },
+
+        _normalizePinRecord(pin, overrides = null) {
+          if (!pin || typeof pin !== 'object') return pin;
+          const base = overrides ? { ...pin, ...overrides } : { ...pin };
+          if (base.visual_annotations || base.metadata?.visual_annotations || base.annotations || base.metadata?.annotations) {
+            delete base._cachedVisualTags;
+          }
+          const tags = this.getPinVisualTags(base).slice(0, 100);
+          base._cachedVisualTags = Object.freeze(tags);
+          base._hasVisualTags = tags.length > 0;
+          base._cachedVisualTagsSlice = Object.freeze(tags.slice(0, 1));
+          base._extraTagsCount = Math.max(0, tags.length - 1);
+          return base;
+        },
+
+        _patchPinArrayImmutable(list, targetId, patch) {
+          if (!Array.isArray(list) || list.length === 0) return list;
+          let changed = false;
+          const next = list.map((row) => {
+            if (!row || String(row.pin_id) !== targetId) return row;
+            changed = true;
+            return { ...row, ...patch };
+          });
+          const fr = (a) => (typeof this._freezeRows === 'function' ? this._freezeRows(a) : a);
+          return changed ? fr(next) : list;
+        },
+
+        _patchCachedPinById(pinId, patch) {
+          const targetId = String(pinId || '').trim();
+          if (!targetId || !patch || typeof patch !== 'object') return;
+          if (this.selectedKeywordDetails && Array.isArray(this.selectedKeywordDetails.current_pins)) {
+            const nextCur = this._patchPinArrayImmutable(this.selectedKeywordDetails.current_pins, targetId, patch);
+            if (nextCur !== this.selectedKeywordDetails.current_pins) {
+              this.selectedKeywordDetails.current_pins = nextCur;
+            }
+          }
+          this.displacedPins = this._patchPinArrayImmutable(this.displacedPins, targetId, patch);
+          this.newbornPins = this._patchPinArrayImmutable(this.newbornPins, targetId, patch);
+          this._cachedOrganicCombinedPins = this._patchPinArrayImmutable(this._cachedOrganicCombinedPins, targetId, patch);
+          this._cachedCombinedPins = this._patchPinArrayImmutable(this._cachedCombinedPins, targetId, patch);
+          this._cachedNewbornScopedPins = this._patchPinArrayImmutable(this._cachedNewbornScopedPins, targetId, patch);
         },
 
         rebuildPinCaches() {
@@ -49,17 +92,17 @@ export function getKeywordsClientSerpFilterMembers() {
           const tagNewbornMeta = (p, isDisplaced) => {
             const pid = String(p.pin_id);
             const nb = nbById.get(pid);
-            const base = { ...p, is_displaced: isDisplaced, is_newborn: Boolean(nb), is_newborn_only: false };
+            const overrides = { is_displaced: isDisplaced, is_newborn: Boolean(nb), is_newborn_only: false };
             if (nb) {
-              base.newborn_stage = nb.stage || 'discovered'; base.stage = nb.stage || 'discovered';
-              base.newborn_surface = nb.first_surface || (Array.isArray(nb.discovered_surfaces) ? nb.discovered_surfaces[0] : '') || 'search';
-              base.first_surface = nb.first_surface || base.first_surface || '';
-              base.discovered_surfaces = nb.discovered_surfaces || base.discovered_surfaces || [];
-              base.is_watchlisted = Boolean(nb.is_watchlisted);
-              if (nb.age_days != null && base.age_days == null) base.age_days = nb.age_days;
-              if (nb.pin_age_days != null && base.pin_age_days == null) base.pin_age_days = nb.pin_age_days;
+              overrides.newborn_stage = nb.stage || 'discovered'; overrides.stage = nb.stage || 'discovered';
+              overrides.newborn_surface = nb.first_surface || (Array.isArray(nb.discovered_surfaces) ? nb.discovered_surfaces[0] : '') || 'search';
+              overrides.first_surface = nb.first_surface || p.first_surface || '';
+              overrides.discovered_surfaces = nb.discovered_surfaces || p.discovered_surfaces || [];
+              overrides.is_watchlisted = Boolean(nb.is_watchlisted);
+              if (nb.age_days != null && p.age_days == null) overrides.age_days = nb.age_days;
+              if (nb.pin_age_days != null && p.pin_age_days == null) overrides.pin_age_days = nb.pin_age_days;
             }
-            return base;
+            return this._normalizePinRecord(p, overrides);
           };
 
           const organicActive = activeRaw.map(p => tagNewbornMeta(p, false));
@@ -69,8 +112,8 @@ export function getKeywordsClientSerpFilterMembers() {
           const newbornOnly = [];
           for (const [pid, nb] of nbById.entries()) {
             if (activeIds.has(pid) || vaultIds.has(pid)) continue;
-            const nbPin = {
-              ...nb, pin_id: pid, is_displaced: false, is_newborn: true, is_newborn_only: true,
+            const nbPin = this._normalizePinRecord(nb, {
+              pin_id: pid, is_displaced: false, is_newborn: true, is_newborn_only: true,
               rank_position: null, guest_rank_position: null, serp_presence: 'newborn',
               newborn_stage: nb.stage || 'discovered', stage: nb.stage || 'discovered',
               newborn_surface: nb.first_surface || (Array.isArray(nb.discovered_surfaces) ? nb.discovered_surfaces[0] : '') || 'search',
@@ -78,7 +121,7 @@ export function getKeywordsClientSerpFilterMembers() {
               daily_save_velocity: nb.daily_save_velocity ?? nb.save_per_day ?? null,
               domain: nb.clean_domain || nb.domain || '', clean_domain: nb.clean_domain || nb.domain || '',
               created_at_pinterest: nb.created_at_pinterest || nb.pin_created_at || null
-            };
+            });
             newbornOnly.push(nbPin);
           }
 
@@ -88,19 +131,16 @@ export function getKeywordsClientSerpFilterMembers() {
           const freq = {};
           for (const pin of combined) {
             const tags = this.getPinVisualTags(pin);
-            pin._cachedVisualTags = tags;
-            pin._hasVisualTags = tags.length > 0;
-            pin._cachedVisualTagsSlice = tags.slice(0, 1);
-            pin._extraTagsCount = Math.max(0, tags.length - 1);
             for (const t of tags) {
               const k = t.toLowerCase();
               freq[k] = (freq[k] || 0) + 1;
             }
           }
 
-          this._cachedOrganicCombinedPins = organicCombined;
-          this._cachedCombinedPins = combined;
-          this._cachedNewbornScopedPins = newbornScoped;
+          const fr = (a) => (typeof this._freezeRows === 'function' ? this._freezeRows(a) : a);
+          this._cachedOrganicCombinedPins = fr(organicCombined);
+          this._cachedCombinedPins = fr(combined);
+          this._cachedNewbornScopedPins = fr(newbornScoped);
           this._cachedTagFreqMap = freq;
           this._recomputeSerpIntelV6();
           if (typeof this._kwTaxPushSharedMatrix === 'function') this._kwTaxPushSharedMatrix();

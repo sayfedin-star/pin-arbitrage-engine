@@ -47,7 +47,7 @@ export function getKeywordsClientNewbornMembers() {
         },
 
         _resetNewbornState() {
-          this.newbornPins = [];
+          this.newbornPins = this._freezeRows([]);
           this.newbornTotal = 0;
           this.newbornWindow = 'all';
           this.newbornStage = 'all';
@@ -127,7 +127,7 @@ export function getKeywordsClientNewbornMembers() {
               throw new Error(data?.message || data?.error || ('HTTP ' + res.status));
             }
             const rows = Array.isArray(data?.pins) ? data.pins : (Array.isArray(data?.items) ? data.items : []);
-            this.newbornPins = rows;
+            this.newbornPins = this._freezeRows(rows.map(p => this._normalizePinRecord(p)));
             this.newbornTotal = Number(data?.total ?? rows.length);
             const wc = data?.window_counts || {};
             this.newbornWindowCounts = {
@@ -218,9 +218,24 @@ export function getKeywordsClientNewbornMembers() {
             });
             const data = await res.json().catch(() => ({}));
             if (!res.ok) throw new Error(data?.message || data?.error || ('HTTP ' + res.status));
-            this.newbornPins = (this.newbornPins || []).map(p => (
-              String(p.pin_id) === pid ? { ...p, stage: nextStage, is_watchlisted: nextStage === 'watchlist' } : p
-            ));
+            const nextWatch = nextStage === 'watchlist';
+            if (!Object.isFrozen(pin)) {
+              pin.stage = nextStage;
+              pin.newborn_stage = nextStage;
+              pin.is_watchlisted = nextWatch;
+            }
+            this.newbornPins = this._freezeRows((this.newbornPins || []).map(p => (
+              String(p.pin_id) === pid ? { ...p, stage: nextStage, newborn_stage: nextStage, is_watchlisted: nextWatch } : p
+            )));
+            if (this.activeInspectorPin && String(this.activeInspectorPin.pin_id) === pid) {
+              if (!Object.isFrozen(this.activeInspectorPin)) {
+                this.activeInspectorPin.stage = nextStage;
+                this.activeInspectorPin.newborn_stage = nextStage;
+                this.activeInspectorPin.is_watchlisted = nextWatch;
+              } else {
+                this.activeInspectorPin = this._freezeShallow({ ...this.activeInspectorPin, stage: nextStage, newborn_stage: nextStage, is_watchlisted: nextWatch });
+              }
+            }
             this._recomputePinScopes();
             this.showToast(nextStage === 'watchlist' ? 'Newborn pin marked as tracked.' : 'Newborn pin returned to discovered.', 'success');
           } catch (err) {
@@ -242,7 +257,7 @@ export function getKeywordsClientNewbornMembers() {
             });
             const data = await res.json().catch(() => ({}));
             if (!res.ok) throw new Error(data?.message || data?.error || ('HTTP ' + res.status));
-            this.newbornPins = (this.newbornPins || []).filter(p => String(p.pin_id) !== pid);
+            this.newbornPins = this._freezeRows((this.newbornPins || []).filter(p => String(p.pin_id) !== pid));
             this.newbornTotal = Math.max(0, Number(this.newbornTotal || 0) - 1);
             this._recomputePinScopes();
             this.showToast('Newborn pin dismissed.', 'success');
@@ -280,7 +295,13 @@ export function getKeywordsClientNewbornMembers() {
             const nextWatch = !wasWatchlisted;
             if (!Object.isFrozen(pin)) pin.is_watchlisted = nextWatch;
             if (Array.isArray(this.newbornPins) && this.newbornPins.length > 0) {
-              this.newbornPins = this.newbornPins.map(p => (String(p.pin_id) === pid ? (p === pin ? p : { ...p, is_watchlisted: nextWatch }) : p));
+              this.newbornPins = this._freezeRows(this.newbornPins.map(p => (
+                String(p.pin_id) === pid ? { ...p, is_watchlisted: nextWatch } : p
+              )));
+            }
+            if (this.activeInspectorPin && String(this.activeInspectorPin.pin_id) === pid) {
+              if (!Object.isFrozen(this.activeInspectorPin)) this.activeInspectorPin.is_watchlisted = nextWatch;
+              else this.activeInspectorPin = this._freezeShallow({ ...this.activeInspectorPin, is_watchlisted: nextWatch });
             }
             if (typeof this._recomputePinScopes === 'function') this._recomputePinScopes();
             if (this.newbornSummary && typeof this.newbornSummary.watchlisted_count === 'number') {

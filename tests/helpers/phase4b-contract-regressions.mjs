@@ -101,7 +101,7 @@ export async function runPhase4BContractRegressions() {
 
   const kw = kwRig.appInstance;
   assert.equal(typeof kwRig.ctx.initLucide, 'undefined', 'keywords.js must not leak global window.initLucide');
-  assert.deepEqual(Object.keys(kw.visibleColumns).sort(), ['actions', 'created_at', 'keyword', 'last_crawled', 'preview', 'status', 'total_pins']);
+  assert.deepEqual(Object.keys(kw.visibleColumns).sort(), ['created_at', 'keyword', 'last_crawled', 'preview', 'status', 'total_pins']);
   assert.equal(kw.isSidebarCollapsed, false);
   kw.toggleSidebar();
   assert.equal(kw.isSidebarCollapsed, true, 'toggleSidebar() must collapse from false -> true');

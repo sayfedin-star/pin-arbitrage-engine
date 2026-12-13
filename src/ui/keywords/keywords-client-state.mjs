@@ -86,8 +86,7 @@ export function getKeywordsClientStateMembers() {
           { key: 'total_pins', label: 'SERP Breakdown', required: false },
           { key: 'status', label: 'Status', required: false },
           { key: 'created_at', label: 'Date Added', required: false },
-          { key: 'last_crawled', label: 'Last Crawled', required: false },
-          { key: 'actions', label: 'Actions', required: true }
+          { key: 'last_crawled', label: 'Last Crawled', required: false }
         ],
         visibleColumns: {
           preview: true,
@@ -95,8 +94,7 @@ export function getKeywordsClientStateMembers() {
           total_pins: true,
           status: true,
           created_at: true,
-          last_crawled: true,
-          actions: true
+          last_crawled: true
         },
 
         // SERP Studio Matrix Table Columns (Board & Comments hidden by default)
@@ -162,12 +160,6 @@ export function getKeywordsClientStateMembers() {
         _cachedTrajectoryKey: '',
         _cachedTrajectoryVal: null,
 
-        // Omnibar & Typeahead
-        omnibarQuery: '',
-        isOmnibarDropdownOpen: false,
-        isTypeaheadLoading: false,
-        typeaheadSuggestions: [],
-
         // Trends & Taxonomy Intelligence
         trendsData: null,
         relatedInterestsData: null,
@@ -221,6 +213,22 @@ export function getKeywordsClientStateMembers() {
         hoverPreview: { open: false, src: '', title: '', meta: '', x: 0, y: 0 },
         annotationPopover: { open: false, pinId: null, pinTitle: '', tags: [], x: 0, y: 0 },
         _reqGates: null,
+
+        _freezeRows(rows) {
+          if (typeof window !== 'undefined' && window.PAE && typeof window.PAE.freezeRows === 'function') {
+            return window.PAE.freezeRows(rows);
+          }
+          if (!Array.isArray(rows)) return Object.freeze([]);
+          return Object.freeze(rows.map(r => (r && typeof r === 'object' ? Object.freeze(r) : r)));
+        },
+
+        _freezeShallow(obj) {
+          if (!obj || typeof obj !== 'object') return obj;
+          if (typeof window !== 'undefined' && window.PAE && typeof window.PAE.freezeShallow === 'function') {
+            return window.PAE.freezeShallow(obj);
+          }
+          return Object.isFrozen(obj) ? obj : Object.freeze(obj);
+        },
 
         _getReqGate(name) {
           if (!this._reqGates) this._reqGates = {};
@@ -387,7 +395,6 @@ export function getKeywordsClientStateMembers() {
                   if (typeof parsed[key] === 'boolean') nextCols[key] = parsed[key];
                 }
                 nextCols.keyword = true;
-                nextCols.actions = true;
                 this.visibleColumns = nextCols;
               }
             }
