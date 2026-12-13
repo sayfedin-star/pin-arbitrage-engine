@@ -34,6 +34,7 @@ import { runPhase1Seam349FuzzAndProbesPg16Tests } from './helpers/phase1-seam349
 import { runPhase1Seam8VelocityPg16Tests } from './helpers/phase1-seam8-velocity-pg16-tests.mjs';
 import { runWave2aFoundationsPg16Tests } from './helpers/wave2a-foundations-pg16-tests.mjs';
 import { runPhase2FeaturesPg16Tests } from './helpers/phase2-features-pg16-tests.mjs';
+import { runPhase3aCreatorsDomainsPg16Tests } from './helpers/phase3a-creators-domains-pg16-tests.mjs';
 
 const DATABASE_URL = String(process.env.DATABASE_URL || '').trim();
 const REQUIRE_PG16 = process.env.PAE_REQUIRE_PG16 === '1';
@@ -127,5 +128,9 @@ describe('PG16 Real-Database Integration (001_clean_schema & Behavioral Invarian
 
   it('proves Phase 2 (Pillars 2A-2D): default PG16 JIT off, 36/4/5 sacred lock, 5-surface taxonomy + 100-tag Apriori + 404 preservation, <15ms 3-tab Radar + 304 ETag, and v10 paginated Campaign Overview + bulk dismiss + unified Pin Graph Seeds', async () => {
     await runPhase2FeaturesPg16Tests(sql);
+  });
+
+  it('proves Phase 3A (Pillars 3A-1..3A-6): verified 1->N domains & @amazon guard, <1ms/<3ms Quick Peek 50 admission, atomic +Track & 7D Tracked Daily (<5ms), 11k-pin/105-board dynamic rollup, and Creator Lifecycle Hygiene on real PG16', async () => {
+    await runPhase3aCreatorsDomainsPg16Tests(sql);
   });
 });
