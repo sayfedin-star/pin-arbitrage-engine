@@ -6,6 +6,10 @@
  * routes text decoding through `window.PAE.decodeHtmlEntities()`.
  */
 
+import { SHARED_MULTI_TENANT_HOSTS_SQL_ARRAY } from '../domain/verified-domain-ownership.mjs';
+
+const SHARED_HOSTS_PIPE = SHARED_MULTI_TENANT_HOSTS_SQL_ARRAY.join('|');
+
 export function renderPinDossierHeader(opts = {}) {
   const {
     iconHtml = '',
@@ -126,6 +130,51 @@ export function renderPinDossierKpiGrid(opts = {}) {
               ${cardsHtml}
             </div>
           </div>`;
+}
+
+export function renderPinDossierAttribution(opts = {}) {
+  const {
+    dossierExpr = 'dossierData',
+    pinExpr = 'activeInspectorPin'
+  } = opts;
+  const xData = `{_sh:'${SHARED_HOSTS_PIPE}'.split('|'),_isSh:function(m,d){if(d?.domain_summary?.is_shared_host===true)return true;var h=String(m||'').trim().toLowerCase().replace(/^https?:\\/\\//i,'').split(/[/?#]/)[0].replace(/:\\d+$/,'').replace(/\\.+$/,'').replace(/^www\\./,'');if(!h)return false;if(/(?:^|\\.)(?:pinterest\\.[a-z.]+|pinimg\\.[a-z.]+|pin\\.it)$/i.test(h)||this._sh.indexOf(h)!==-1)return true;for(var i=h.indexOf('.');i!==-1;i=h.indexOf('.',i+1))if(this._sh.indexOf(h.slice(i+1))!==-1)return true;return /(?:^|\\.)(?:amazon|blogspot|ebay|pinterest)\\.[a-z]{2,3}(?:\\.[a-z]{2})?$/i.test(h);},_attr:function(d,p){var cs=d?.creator_summary,ds=d?.domain_summary,cr=d?.creative,pm=p?.metadata,pp=pm?.pinner,ll=Boolean(ds?.is_linkless);var dm=ll?'':String(ds?.clean_domain||cr?.clean_domain||p?.clean_domain||p?.domain||'').trim().toLowerCase().replace(/^www\\./,'');var sv=String(cs?.saved_by_username||d?.saved_by_username||cr?.pinner_username||cs?.username||p?.pinner_username||p?.creator_username||pp?.username||'').replace(/^@+/,'').trim();var ps=Boolean(cs?.saved_by_is_personal===true||cs?.is_personal_account===true||d?.saved_by_is_personal===true||p?.saved_by_is_personal===true||p?.is_personal_account===true||pp?.is_personal_account===true);var ro=(ll||this._isSh(dm,d))?null:(cs?.official_domain_owner||ds?.official_domain_owner||d?.official_domain_owner||(ds?.official_owner_username&&ds.official_owner_verified!==false?{username:ds.official_owner_username,full_name:ds.official_owner_full_name||''}:null)||cr?.domain_official_user||cr?.metadata?.domain_official_user||pm?.domain_official_user||null);var ou=(ro&&typeof ro==='object')?String(ro.username||'').replace(/^@+/,'').trim():'';var ow=ou?{username:ou,full_name:String(ro.full_name||ro.display_name||''),is_personal_account:Boolean(ro.is_personal_account)}:null;return {id:String(d?.pin_id||cr?.pin_id||p?.pin_id||'').trim(),dm:dm,sv:sv,sn:cs?.saved_by_display_name||cs?.display_name||pp?.full_name||(sv?'@'+sv:'@creator'),ps:ps,av:cs?.avatar_url||pp?.image_small_url||'',fc:cs?.follower_count??pp?.follower_count??null,bn:cr?.board_name||pm?.board_name||p?.board_name||'',ll:ll,dl:ds?.display_label||p?.domain||'',du:cr?.destination_url||p?.destination_url||'',ow:ow,ho:Boolean(ow&&(!sv||ow.username.toLowerCase()!==sv.toLowerCase()))};}}`;
+  const btn = 'px-2 py-0.5 rounded text-[10px] font-sans font-semibold kw-btn kw-rf';
+  const qpSv = "typeof openCreatorVisualFeed==='function'?openCreatorVisualFeed(a.sv,{pinId:a.id,domain:a.dm}):(window.location.href=pinDossierHref(a.id,{quick_peek:a.sv}))";
+  const qpOw = "typeof openCreatorVisualFeed==='function'?openCreatorVisualFeed(a.ow.username,{pinId:a.id,domain:a.dm}):(window.location.href=pinDossierHref(a.id,{quick_peek:a.ow.username}))";
+
+  return `<div x-data="${xData}"><template x-for="a in [_attr(${dossierExpr},${pinExpr})]" :key="0"><div class="space-y-2 pt-1">
+            <div class="flex flex-wrap items-center justify-between text-xs kw-m gap-2 kw-n">
+              <div class="flex flex-wrap items-center gap-1.5">
+                <span class="text-[10px] uppercase tracking-wider font-semibold">Saved by</span>
+                <template x-if="a.av"><img :src="safeUrl(a.av)" alt="" class="w-5 h-5 rounded-full object-cover"></template>
+                <span class="font-semibold kw-t" x-text="decodeText(a.sn)"></span>
+                <template x-if="a.ps"><span data-testid="drawer-personal-account-badge" class="px-1.5 py-0.5 rounded text-[10px] font-sans font-semibold kw-p">Personal Account</span></template>
+                <template x-if="a.fc!=null"><span class="px-1.5 py-0.5 rounded text-[10px] kw-p" x-text="formatNumber(a.fc)+' followers'"></span></template>
+                <template x-if="a.bn"><span>in <span class="font-semibold kw-t" x-text="decodeText(a.bn)"></span></span></template>
+              </div>
+              <div class="flex flex-wrap items-center gap-1.5">
+                <template x-if="a.sv"><button type="button" @click="${qpSv}" class="${btn}" title="Quick Peek 50 latest pins">Quick Peek 50</button></template>
+                <template x-if="a.sv&&!a.ps"><a :href="creatorProfileHref(a.sv)" class="${btn}">Creator Studio</a></template>
+                <template x-if="a.sv&&a.ps"><a :href="externalPinterestProfileUrl(a.sv)" target="_blank" rel="noopener noreferrer" class="${btn}">Pinterest</a></template>
+                <template x-if="a.ll"><span class="px-2 py-0.5 rounded-md kw-p text-[11px]">Uploaded by user</span></template>
+                <template x-if="!a.ll&&a.dl"><a :href="safeUrl(a.du)" target="_blank" rel="noopener noreferrer" class="kw-t hover:underline inline-flex items-center gap-1 kw-rf rounded"><i data-lucide="globe" class="w-3 h-3" aria-hidden="true"></i><span x-text="a.dl"></span></a></template>
+              </div>
+            </div>
+            <template x-if="a.ho">
+              <div data-testid="drawer-official-domain-owner" class="flex flex-wrap items-center justify-between gap-2 px-3 py-2 rounded-xl kw-em text-xs">
+                <div class="flex flex-wrap items-center gap-1.5 min-w-0">
+                  <span class="font-semibold text-[10.5px]">Official Domain Owner · Claimed</span>
+                  <span class="font-mono font-semibold truncate" x-text="'@'+a.ow.username"></span>
+                  <template x-if="a.ow.is_personal_account"><span class="px-1.5 py-0.5 rounded text-[10px] font-sans font-semibold kw-p">Personal Account</span></template>
+                </div>
+                <div class="flex items-center gap-1.5 shrink-0">
+                  <button type="button" @click="${qpOw}" class="${btn}">Quick Peek 50</button>
+                  <template x-if="!a.ow.is_personal_account"><a :href="creatorProfileHref(a.ow.username)" class="${btn}">Creator Studio</a></template>
+                  <a :href="externalPinterestProfileUrl(a.ow.username)" target="_blank" rel="noopener noreferrer" class="${btn}">Pinterest</a>
+                </div>
+              </div>
+            </template>
+          </div></template></div>`;
 }
 
 export function renderPinDossierDrawer(opts = {}) {

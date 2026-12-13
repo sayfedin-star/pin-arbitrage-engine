@@ -3,11 +3,17 @@
  * (`src/ui/domains/domains-client-state.mjs`)
  */
 
+import { SHARED_MULTI_TENANT_HOSTS_SQL_ARRAY } from '../../domain/verified-domain-ownership.mjs';
+
+const SHARED_HOSTS_JSON = JSON.stringify(SHARED_MULTI_TENANT_HOSTS_SQL_ARRAY);
+
 export function getDomainsClientStateMembers() {
   return `        ...window.PAE.createStudioBaseMethods({
           defaultColorFallback: '#64748b',
           decodeMethodNames: ['decodeHtmlEntities']
         }),
+        ...window.PAE.createVisualFeedMixin({ toastMethodName: 'showToast' }),
+        _sharedMultiTenantHosts: new Set(${SHARED_HOSTS_JSON}),
         scopedFolderId: scopedFolderId || '',
         activeFolder: null,
         actionsOpen: false,
@@ -226,5 +232,67 @@ export function getDomainsClientStateMembers() {
         capitalize(str) {
           if (!str) return '';
           return str.charAt(0).toUpperCase() + str.slice(1);
+        },
+
+        isSharedHostDomain(rowOrDomain) {
+          if (!rowOrDomain) return false;
+          if (typeof rowOrDomain === 'object') {
+            if (rowOrDomain.is_shared_host === true || rowOrDomain.isSharedHost === true || rowOrDomain.summary?.is_shared_host === true) {
+              return true;
+            }
+          }
+          const raw = typeof rowOrDomain === 'string' ? rowOrDomain : (rowOrDomain.domain || rowOrDomain.clean_domain || '');
+          const host = this.normalizeInputDomain(raw);
+          if (!host || this.isOrganicDomain(host)) return false;
+          if (/(?:^|\\.)(?:pinterest\\.[a-z.]+|pinimg\\.[a-z.]+|pin\\.it)$/i.test(host)) return true;
+          if (this._sharedMultiTenantHosts && this._sharedMultiTenantHosts.has(host)) return true;
+          let dotIdx = host.indexOf('.');
+          while (dotIdx !== -1) {
+            if (this._sharedMultiTenantHosts && this._sharedMultiTenantHosts.has(host.slice(dotIdx + 1))) return true;
+            dotIdx = host.indexOf('.', dotIdx + 1);
+          }
+          return /(?:^|\\.)(?:amazon|blogspot|ebay|pinterest)\\.[a-z]{2,3}(?:\\.[a-z]{2})?$/i.test(host);
+        },
+
+        getVerifiedOfficialOwner(rowOrDossier) {
+          if (!rowOrDossier || typeof rowOrDossier !== 'object') return null;
+          const domain = rowOrDossier.domain || this.dossierDomain || '';
+          if (this.isOrganicDomain(domain) || this.isSharedHostDomain(rowOrDossier)) return null;
+          const verified = rowOrDossier.official_owner_verified === true || rowOrDossier.summary?.official_owner_verified === true;
+          const rawUser = rowOrDossier.official_owner_username || rowOrDossier.summary?.official_owner_username || '';
+          const username = this.cleanHandle(rawUser);
+          if (!verified || !username) return null;
+          return {
+            username,
+            full_name: this.decodeHtmlEntities(rowOrDossier.official_owner_full_name || rowOrDossier.summary?.official_owner_full_name || ''),
+            source: String(rowOrDossier.official_owner_source || rowOrDossier.summary?.official_owner_source || 'verified'),
+            is_personal_account: Boolean(rowOrDossier.official_owner_is_personal || rowOrDossier.summary?.official_owner_is_personal)
+          };
+        },
+
+        hasVerifiedOfficialOwner(rowOrDossier) {
+          return Boolean(this.getVerifiedOfficialOwner(rowOrDossier));
+        },
+
+        getLeaderboardSampleAccounts(d) {
+          const list = Array.isArray(d && d.sample_accounts) ? d.sample_accounts : [];
+          const owner = this.getVerifiedOfficialOwner(d);
+          if (!owner) return list.slice(0, 2);
+          const ownerLow = owner.username.toLowerCase();
+          return list.filter((acc) => this.cleanHandle(acc).toLowerCase() !== ownerLow).slice(0, 2);
+        },
+
+        isDossierAccountVerifiedOwner(acc) {
+          if (this.isSharedHostDomain(this.dossierData || this.dossierDomain)) return false;
+          if (acc && (acc.is_official_owner === true || acc.ownership_role === 'OFFICIAL_OWNER')) return true;
+          const owner = this.getVerifiedOfficialOwner(this.dossierData);
+          const u = this.cleanHandle(acc && acc.username || '').toLowerCase();
+          return Boolean(owner && u && owner.username.toLowerCase() === u);
+        },
+
+        getDossierAccountRoleLabel(acc) {
+          if (this.isSharedHostDomain(this.dossierData || this.dossierDomain)) return 'Contributing Creator';
+          if (this.isDossierAccountVerifiedOwner(acc)) return 'Verified Owner · Claimed';
+          return (acc && acc.role === 'PRIMARY_BRAND') ? 'Primary Brand' : 'Contributing Creator';
         }`;
 }

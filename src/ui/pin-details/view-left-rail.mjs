@@ -52,7 +52,7 @@ export function getPinDetailsLeftRailHtml() {
         <!-- 50% / 50% Action Row: [Refresh Repins] | [Sync Pin] -->
         <div class="p-3 border-t border-slate-200 dark:border-slate-800 bg-slate-50/70 dark:bg-slate-900/80 rounded-b-2xl">
           <div class="grid grid-cols-2 gap-2">
-            <button type="button" @click="triggerRefreshRepins()" :disabled="isSyncingRepins || isSyncing" class="inline-flex h-9 items-center justify-center gap-1.5 px-2.5 rounded-xl border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-800 hover:bg-slate-100 dark:hover:bg-slate-700 text-slate-700 dark:text-slate-200 text-xs font-semibold transition shadow-2xs cursor-pointer disabled:opacity-50 pd-f" title="Refresh repin count via zero-cookie Pidgets">
+            <button type="button" @click="triggerRefreshRepins()" :disabled="isSyncingRepins || isSyncing" class="inline-flex h-9 items-center justify-center gap-1.5 px-2.5 rounded-xl border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-800 hover:bg-slate-100 dark:hover:bg-slate-700 text-slate-700 dark:text-slate-200 text-xs font-semibold transition shadow-2xs cursor-pointer disabled:opacity-50 pd-f" title="Refresh repin count">
               <i data-lucide="repeat-2" :class="isSyncingRepins ? 'animate-spin' : ''" class="w-3.5 h-3.5 shrink-0" aria-hidden="true"></i>
               <span class="truncate" x-text="isSyncingRepins ? 'Refreshing...' : 'Refresh Repins'">Refresh Repins</span>
             </button>

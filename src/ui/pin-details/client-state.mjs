@@ -108,6 +108,8 @@ ${getPinDetailsClientTaxonomyMembers()},
         originFolderName: '',
         originDomain: '',
         originReturnUrl: '',
+        detectedPersonalHandles: {},
+        _pendingQuickPeekHandle: '',
 
         initTheme() {
           const saved = typeof localStorage !== 'undefined'
@@ -209,6 +211,13 @@ ${getPinDetailsClientTaxonomyMembers()},
         async init() {
           this.initTheme();
           this._refreshIcons();
+          if (typeof this.$watch === 'function') {
+            this.$watch('visualFeedUser', (u) => {
+              if (typeof this._syncPersonalAccountFromVisualFeed === 'function') {
+                this._syncPersonalAccountFromVisualFeed(u);
+              }
+            });
+          }
           const bootFolders = this.getBootstrapSlice('folders');
           const hydratedFolders = Array.isArray(bootFolders?.folders) ? bootFolders.folders : (Array.isArray(bootFolders) ? bootFolders : null);
           if (hydratedFolders !== null) {
@@ -222,6 +231,11 @@ ${getPinDetailsClientTaxonomyMembers()},
           }
           await this.loadDossier();
           this._finalizeBreadcrumbContext();
+          if (this._pendingQuickPeekHandle && typeof this.openCreatorVisualFeed === 'function') {
+            const qpHandle = this._pendingQuickPeekHandle;
+            this._pendingQuickPeekHandle = '';
+            this.openCreatorVisualFeed(qpHandle, { pinId: this.pinId, domain: this.getPinDomain() });
+          }
         },
 
         _resolveBreadcrumbFromUrl() {
@@ -362,6 +376,8 @@ ${getPinDetailsClientTaxonomyMembers()},
               const rawTab = String(new URLSearchParams(window.location.search).get('tab') || '').trim().toLowerCase();
               const aliases = { intelligence: 'intelligence', ledger: 'ledger', snapshots: 'ledger', rankings: 'rankings', serp: 'rankings', related: 'related', related_pins: 'related' };
               if (aliases[rawTab]) this.activeTab = aliases[rawTab];
+              const qpParam = this.cleanHandle(new URLSearchParams(window.location.search).get('quick_peek') || '');
+              if (qpParam) this._pendingQuickPeekHandle = qpParam;
             } catch (_) {}
           }
           const ctx = this._resolveBreadcrumbFromUrl()
@@ -417,7 +433,7 @@ ${getPinDetailsClientTaxonomyMembers()},
         _finalizeBreadcrumbContext() {
           if (!this._hasOriginContext()) {
             const creatorSummary = this.dossier?.creator_summary;
-            if (creatorSummary?.is_owned && creatorSummary?.username) {
+            if (creatorSummary?.is_owned && creatorSummary?.username && !this.isSavedByPersonalAccount()) {
               this.originCreator = String(creatorSummary.username).replace(/^@+/, '').trim();
               this.originBoard = this.originBoard || this.dossier?.creative?.board_name || '';
               this.originSource = 'creator';
