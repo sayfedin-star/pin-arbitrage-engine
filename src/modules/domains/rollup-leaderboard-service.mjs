@@ -66,7 +66,10 @@ async function hydrateRowsWithWarmOwnersAndCreatorStatuses(sql, wid, rows) {
   }
 
   let effectiveRows = safeRows;
-  if (dataRows.some((r) => r.owner_cache_warm === false)) {
+  const hasColdExternalDomain = dataRows.some(
+    (r) => r.owner_cache_warm === false && String(r.domain || '').trim().toLowerCase() !== 'uploaded by user'
+  );
+  if (hasColdExternalDomain) {
     const warmed = await warmWorkspaceDomainOwnersCache(sql, wid);
     const byDomain = warmed?.payload?.by_domain;
     if (warmed?.warmed && byDomain && typeof byDomain === 'object') {

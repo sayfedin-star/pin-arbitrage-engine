@@ -61,8 +61,8 @@ export function buildDomainAdWhereSql({
         AND df.previous_ad_network IS NOT NULL
         AND df.ad_network IS NOT NULL
         AND LOWER(df.previous_ad_network) <> LOWER(df.ad_network)
-        AND LOWER(df.previous_ad_network) NOT IN ('', 'unchecked', 'pending', 'failed', 'protected', 'organic_unlinked', 'unmonetized', 'unknown', 'none', 'error')
-        AND LOWER(df.ad_network) NOT IN ('', 'unchecked', 'pending', 'failed', 'protected', 'organic_unlinked', 'unmonetized', 'unknown', 'none', 'error')
+        AND LOWER(df.previous_ad_network) NOT IN ('', 'unchecked', 'pending', 'failed', 'protected', 'organic_unlinked', 'unmonetized', 'affiliate_only', 'unknown', 'none', 'error')
+        AND LOWER(df.ad_network) NOT IN ('', 'unchecked', 'pending', 'failed', 'protected', 'organic_unlinked', 'unmonetized', 'affiliate_only', 'unknown', 'none', 'error')
       )
       OR (${adNetwork} = 'unchecked' AND LOWER(${a}.domain) <> 'uploaded by user' AND (df.ad_network IS NULL OR df.ad_network = 'unchecked'))
       OR (LOWER(${a}.domain) <> 'uploaded by user' AND df.ad_network = ${adNetwork})

@@ -50,6 +50,7 @@ const NON_RESOLVED_AD_STATUSES = new Set([
   'protected',
   'organic_unlinked',
   'unmonetized',
+  'affiliate_only',
   'unknown',
   'none',
   'error'

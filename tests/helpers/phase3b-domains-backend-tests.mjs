@@ -24,6 +24,8 @@ import {
   listDomainsIntelligenceFast,
   refreshDomainIntelligenceRollup
 } from '../../src/modules/domains/rollup-leaderboard-service.mjs';
+import { buildDomainAdWhereSql } from '../../src/modules/domains/rollup-sql-builders.mjs';
+import { warmWorkspaceDomainOwnersCache } from '../../src/modules/domains/domain-official-owners-cache.mjs';
 import {
   buildModularFilterAndSortSql,
   formatDomainsLeaderboardResponse
@@ -91,6 +93,10 @@ export async function runPillar3B1KpisLinklessAndSwitchesTests() {
   assert.deepEqual(sanitizeAuthenticAdSwitch('mediavine', 'mediavine', '2026-04-01T00:00:00Z'), { previous_ad_network: null, ad_switched_at: null });
   assert.deepEqual(sanitizeAuthenticAdSwitch('protected', 'mediavine', '2026-04-01T00:00:00Z'), { previous_ad_network: null, ad_switched_at: null });
   assert.deepEqual(sanitizeAuthenticAdSwitch('mediavine', 'failed', '2026-04-01T00:00:00Z'), { previous_ad_network: null, ad_switched_at: null });
+  assert.deepEqual(sanitizeAuthenticAdSwitch('mediavine', 'affiliate_only', '2026-04-01T00:00:00Z'), { previous_ad_network: null, ad_switched_at: null });
+  assert.deepEqual(sanitizeAuthenticAdSwitch('affiliate_only', 'mediavine', '2026-04-01T00:00:00Z'), { previous_ad_network: null, ad_switched_at: null });
+  const { sqlText: switchedSql } = flattenFrag(buildDomainAdWhereSql({ adNetwork: 'switched', alias: 'r' }));
+  assert.equal((switchedSql.match(/'affiliate_only'/g) || []).length, 2, 'SQL switched predicate must exclude affiliate_only on both sides');
 
   // 48h-old protected ads.txt must be due under unified 24h cooldown & suppress non-resolved previous_ad_network
   const oldProtectedTs = new Date(Date.now() - (48 * 3600 * 1000)).toISOString();
@@ -259,6 +265,45 @@ export async function runPillar3B2OwnershipColdWarmAndSixSurfacesTests() {
   assert.deepEqual([rankedOfficial.creator_is_tracked_in_workspace, rankedOfficial.creator_is_personal_account], [true, false]);
   const kwSlotUnenrolled = dossier.keyword_monopoly[0].slots.find((s) => s.creator_username === 'unenrolled_biz');
   assert.deepEqual([kwSlotUnenrolled.creator_is_tracked_in_workspace, kwSlotUnenrolled.creator_is_personal_account], [false, false]);
+
+  // 4. Cold-cache pre-rollup Day-0 admitted external pin coverage + atomic sql.begin + linkless-only zero-loop guard
+  let warmBeginCount = 0;
+  const day0Sql = createMockSql((q) => {
+    if (q.includes('ws_admitted_ext_pins AS MATERIALIZED')) {
+      return [{
+        domain: 'dayzerobrand.com',
+        pin_official_users: [],
+        profile_verified_owners: [{ username: 'dayzero_owner', display_name: 'Day Zero', website_url: 'https://dayzerobrand.com', follower_count: 12000, metadata: { domain_verified: true } }]
+      }];
+    }
+    return [];
+  });
+  const origBegin = day0Sql.begin;
+  day0Sql.begin = async (fn) => { warmBeginCount += 1; return origBegin(fn); };
+  const day0Warm = await warmWorkspaceDomainOwnersCache(day0Sql, 2);
+  assert.equal(day0Warm.warmed, true);
+  assert.equal(day0Warm.payload.by_domain['dayzerobrand.com']?.username, 'dayzero_owner');
+  assert.equal(warmBeginCount, 1, 'warmWorkspaceDomainOwnersCache must wrap multi-table persistence in sql.begin');
+  const warmSelectSql = day0Sql.calls.find((c) => c.sql.includes('ws_all_domains AS'))?.sql || '';
+  assert.match(warmSelectSql, /ws_admitted_ext_pins AS MATERIALIZED/i);
+  assert.match(warmSelectSql, /SELECT DISTINCT domain FROM ws_admitted_ext_pins/i);
+
+  let linklessWarmCalls = 0;
+  const linklessOnlySql = createMockSql((q) => {
+    if (q.includes('FROM domain_intelligence_rollup r') && q.includes('ws_owner_cache')) {
+      return [{
+        domain: 'uploaded by user', total_pins: 12, unique_urls: 0, pins_per_url: null, total_saves: 5000,
+        daily_saves_velocity: -1, avg_velocity: -1, accounts_count: 1, sample_accounts: ['cozy_pinner'],
+        official_owner_entry: null, owner_cache_warm: false, total_filtered_domains: 1, external_ranked_domains: 0
+      }];
+    }
+    if (q.includes('ws_admitted_ext_pins AS MATERIALIZED') || q.includes('INSERT INTO trends_cache')) {
+      linklessWarmCalls += 1;
+    }
+    return [];
+  });
+  await listDomainsIntelligenceFast(linklessOnlySql, { workspaceId: 1, allowBackgroundRefresh: false });
+  assert.equal(linklessWarmCalls, 0, 'Linkless-only cold leaderboard must NOT trigger warmWorkspaceDomainOwnersCache loop');
 }
 
 export async function runPillar3B3SentinelFiltersAnd10kLimitTests() {

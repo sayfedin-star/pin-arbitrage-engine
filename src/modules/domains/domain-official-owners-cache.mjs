@@ -242,24 +242,33 @@ export async function warmWorkspaceDomainOwnersCache(sql, workspaceId, {
           WHERE r.workspace_id = ${wid}
             AND r.domain <> 'uploaded by user'
         ),
-        ws_pin_official AS (
+        ws_admitted_ext_pins AS MATERIALIZED (
           SELECT
             ${umpDomSql} AS domain,
-            jsonb_agg(DISTINCT ump.metadata->'domain_official_user') AS pin_official_users
+            ump.metadata->'domain_official_user' AS official_user
           FROM ws_admitted_pins wap
           JOIN universal_master_pins ump ON ump.pin_id = wap.pin_id
           WHERE COALESCE(ump.is_repin, FALSE) = FALSE
+            AND COALESCE(ump.is_linkless, FALSE) = FALSE
             AND ump.clean_domain IS NOT NULL
             AND ump.clean_domain <> ''
             AND LOWER(ump.clean_domain) <> 'uploaded by user'
-            AND jsonb_typeof(ump.metadata->'domain_official_user') = 'object'
-            AND NULLIF(BTRIM(ump.metadata->'domain_official_user'->>'username'), '') IS NOT NULL
-          GROUP BY 1
+        ),
+        ws_pin_official AS (
+          SELECT
+            domain,
+            jsonb_agg(DISTINCT official_user) AS pin_official_users
+          FROM ws_admitted_ext_pins
+          WHERE domain IS NOT NULL
+            AND domain <> ''
+            AND jsonb_typeof(official_user) = 'object'
+            AND NULLIF(BTRIM(official_user->>'username'), '') IS NOT NULL
+          GROUP BY domain
         ),
         ws_all_domains AS (
           SELECT domain FROM ws_rollup_domains
           UNION
-          SELECT domain FROM ws_pin_official WHERE domain <> ''
+          SELECT DISTINCT domain FROM ws_admitted_ext_pins WHERE domain IS NOT NULL AND domain <> ''
         ),
         ws_profile_verified AS (
           SELECT
@@ -304,7 +313,9 @@ export async function warmWorkspaceDomainOwnersCache(sql, workspaceId, {
         ? signalRows.filter((r) => String(r?.domain || '').trim() !== '')
         : [];
       if (validRows.length === 0) return empty;
-      const payload = await persistWorkspaceDomainOwnersTx(sql, wid, validRows, { referenceTime });
+      const payload = typeof sql.begin === 'function'
+        ? await sql.begin((tx) => persistWorkspaceDomainOwnersTx(tx, wid, validRows, { referenceTime }))
+        : await persistWorkspaceDomainOwnersTx(sql, wid, validRows, { referenceTime });
       return { warmed: true, payload };
     })().finally(() => {
       inflightWarmByWorkspace.delete(wid);
