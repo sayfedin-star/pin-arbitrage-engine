@@ -22,7 +22,11 @@ import {
 import { buildPinCategoryRows } from './dossier-taxonomy.mjs';
 import { buildDomainSummaryPayload } from './dossier-domain-summary.mjs';
 import { buildDossierSnapshotsAndTrajectory } from './dossier-trajectory.mjs';
-import { pickFirstPositiveRank, buildCreatorSummaryPayload } from './dossier-creator-context.mjs';
+import {
+  pickFirstPositiveRank,
+  buildCreatorSummaryPayload,
+  computeDualAttributionPayload
+} from './dossier-creator-context.mjs';
 import {
   extractCreativeAndSeoFields,
   buildDetailedAnnotations,
@@ -102,11 +106,10 @@ export function buildUnifiedDossier({
     pin?.origin_creator_username || masterRecord?.origin_creator_username ||
     snapMeta.native_creator?.username || snapMeta.origin_pinner?.username || newbornContextRow?.origin_creator_username || ''
   ) || '';
-  const creatorUsername = originCreatorUsername
-    || pinnerUsername
+  const creatorUsername = pinnerUsername
+    || originCreatorUsername
     || normalizePinterestUsername(masterRecord?.creator_username)
     || normalizePinterestUsername(hubSerpRows[0]?.creator_username)
-    || normalizePinterestUsername(snapMeta.domain_official_user?.username)
     || '';
   const boardName = toSafePrimitiveString(masterRecord?.board_name || hubSerpRows[0]?.board_name || snapMeta?.board_name || '');
   const boardSlug = toSafePrimitiveString(masterRecord?.board_slug)
@@ -126,7 +129,13 @@ export function buildUnifiedDossier({
     visualAnnotations: finalVisualAnnotations
   });
 
-  const domainSummary = buildDomainSummaryPayload({ pin, masterRecord, safeCreativeDestUrl });
+  const domainSummary = buildDomainSummaryPayload({ pin, masterRecord, safeCreativeDestUrl, creatorProfile });
+  const dualAttribution = computeDualAttributionPayload({
+    pin,
+    masterRecord,
+    candidateDomain: domainSummary.is_linkless ? null : domainSummary.clean_domain,
+    creatorProfile
+  });
   const dossierFormatProbe = {
     ...masterRecord, metadata: snapMeta, clean_domain: domainSummary.clean_domain,
     destination_url: safeCreativeDestUrl, is_linkless: domainSummary.is_linkless,
@@ -137,7 +146,7 @@ export function buildUnifiedDossier({
   const finalCreationMethod = (!finalIsIdeaPin && ['idea_pin', 'story_pin'].includes(String(resolvedCreationMethod || '').toLowerCase()))
     ? (finalIsVideo ? 'video' : 'pinterest_platform')
     : resolvedCreationMethod;
-  const creatorSummary = buildCreatorSummaryPayload({ creatorProfile, creatorUsername, snapMeta });
+  const creatorSummary = buildCreatorSummaryPayload({ creatorProfile, creatorUsername, snapMeta, dualAttribution });
   const detailedAnnotations = buildDetailedAnnotations({
     finalVisualAnnotations, masterTags, newbornContextRow, snapMeta, hubSerpRows, pin
   });

@@ -1,10 +1,44 @@
 /**
  * src/routes/schemas/pin-dossier-schema.mjs
  *
- * Layer-5a `fast-json-stringify` JSON Response Schema for `GET /api/pins/:pin_id` (`< 190 LOC`).
+ * Layer-5a `fast-json-stringify` JSON Response Schema for `GET /api/pins/:pin_id` (`< 270 LOC`).
  * Zero local imports. Every object and nested object sets `additionalProperties: true`
  * and uses nullable union types for optional/nullable DB columns.
  */
+
+const OFFICIAL_DOMAIN_OWNER_SCHEMA = {
+  type: ['object', 'null'],
+  additionalProperties: true,
+  properties: {
+    username: { type: ['string', 'null'] },
+    full_name: { type: ['string', 'null'] },
+    follower_count: { type: ['integer', 'null'] },
+    is_verified_merchant: { type: 'boolean' },
+    is_tracked_in_workspace: { type: 'boolean' },
+    is_tracked: { type: 'boolean' },
+    is_personal_account: { type: 'boolean' },
+    is_removed_404: { type: 'boolean' },
+    removed_at: { type: ['string', 'null'] }
+  }
+};
+
+const ORIGIN_CREATOR_SCHEMA = {
+  type: ['object', 'null'],
+  additionalProperties: true,
+  properties: {
+    username: { type: ['string', 'null'] },
+    display_name: { type: ['string', 'null'] },
+    profile_url: { type: ['string', 'null'] },
+    avatar_url: { type: ['string', 'null'] },
+    follower_count: { type: ['integer', 'null'] },
+    is_verified_merchant: { type: 'boolean' },
+    is_tracked_in_workspace: { type: 'boolean' },
+    is_tracked: { type: 'boolean' },
+    is_personal_account: { type: 'boolean' },
+    is_removed_404: { type: 'boolean' },
+    removed_at: { type: ['string', 'null'] }
+  }
+};
 
 export const PIN_DOSSIER_200_SCHEMA = {
   type: 'object',
@@ -58,6 +92,7 @@ export const PIN_DOSSIER_200_SCHEMA = {
         root_age_verified: { type: 'boolean' },
         is_hydrated: { type: 'boolean' },
         is_video: { type: 'boolean' },
+        is_idea_pin: { type: 'boolean' },
         is_product: { type: 'boolean' },
         is_carousel: { type: 'boolean' },
         has_ai_disclosure: { type: 'boolean' },
@@ -114,6 +149,10 @@ export const PIN_DOSSIER_200_SCHEMA = {
             }
           }
         },
+        pin_category_rows: {
+          type: 'array',
+          items: { type: 'object', additionalProperties: true }
+        },
         related_interests: { type: 'array' },
         visual_objects: { type: 'array' }
       }
@@ -136,8 +175,12 @@ export const PIN_DOSSIER_200_SCHEMA = {
         saved_by_is_personal: { type: 'boolean' },
         saved_by_is_tracked: { type: 'boolean' },
         origin_creator_username: { type: ['string', 'null'] },
-        official_domain_owner: { type: ['object', 'null'], additionalProperties: true },
+        has_distinct_origin_creator: { type: 'boolean' },
+        origin_creator: ORIGIN_CREATOR_SCHEMA,
+        official_domain_owner: OFFICIAL_DOMAIN_OWNER_SCHEMA,
         has_distinct_official_domain_owner: { type: 'boolean' },
+        is_removed_404: { type: 'boolean' },
+        removed_at: { type: ['string', 'null'] },
         watchlist_status: { type: 'string' },
         is_watchlisted: { type: 'boolean' },
         is_paused: { type: 'boolean' },
@@ -173,7 +216,7 @@ export const PIN_DOSSIER_200_SCHEMA = {
         saved_by_username: { type: ['string', 'null'] },
         saved_by_is_personal: { type: 'boolean' },
         saved_by_is_tracked: { type: 'boolean' },
-        official_domain_owner: { type: ['object', 'null'], additionalProperties: true },
+        official_domain_owner: OFFICIAL_DOMAIN_OWNER_SCHEMA,
         has_distinct_official_domain_owner: { type: 'boolean' },
         total_pins: { type: ['integer', 'null'] },
         active_serp_pins: { type: ['integer', 'null'] },
@@ -217,8 +260,10 @@ export const PIN_DOSSIER_200_SCHEMA = {
         seed_status: { type: 'string' },
         last_crawled_at: { type: ['string', 'null'] },
         total_related_pins: { type: 'integer' },
+        filtered_total: { type: ['integer', 'null'] },
         fresh_30d_count: { type: ['integer', 'null'] },
         launch_url: { type: 'string' },
+        summary: { type: ['object', 'null'], additionalProperties: true },
         arbitrage_summary: { type: ['object', 'null'], additionalProperties: true },
         nodes: { type: 'array', items: { type: 'object', additionalProperties: true } },
         reverse_edges: { type: 'array', items: { type: 'object', additionalProperties: true } }
