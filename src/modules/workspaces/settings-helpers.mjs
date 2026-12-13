@@ -263,6 +263,26 @@ export function normalizeExtractionTargets(raw = {}, base = DEFAULT_WORKSPACE_SE
 }
 
 /**
+ * Builds the canonical `workspace_settings.extraction_targets` JSON object for fresh workspace
+ * initialization and settings persistence so direct SQL readers immediately observe every default.
+ */
+export function buildDefaultExtractionTargetsForDb() {
+  return {
+    ...normalizeExtractionTargets(),
+    default_capsule_mode: DEFAULT_WORKSPACE_SETTINGS.default_capsule_mode,
+    taxonomy_refresh_days: DEFAULT_WORKSPACE_SETTINGS.default_taxonomy_refresh_days,
+    taxonomy_annotation_cooldown_days: DEFAULT_WORKSPACE_SETTINGS.taxonomy_annotation_cooldown_days,
+    taxonomy_unmapped_retry_days: DEFAULT_WORKSPACE_SETTINGS.taxonomy_unmapped_retry_days,
+    taxonomy_daily_harvest_limit: DEFAULT_WORKSPACE_SETTINGS.taxonomy_daily_harvest_limit,
+    taxonomy_interactive_sync_limit: DEFAULT_WORKSPACE_SETTINGS.taxonomy_interactive_sync_limit,
+    taxonomy_min_annotation_pins: DEFAULT_WORKSPACE_SETTINGS.taxonomy_min_annotation_pins,
+    taxonomy_scope_include_related: DEFAULT_WORKSPACE_SETTINGS.taxonomy_scope_include_related,
+    empty_annotation_retry_enabled: DEFAULT_WORKSPACE_SETTINGS.empty_annotation_retry_enabled,
+    empty_annotation_retry_days: DEFAULT_WORKSPACE_SETTINGS.empty_annotation_retry_days
+  };
+}
+
+/**
  * Canonical SSOT helper computing `zone_routing_mode` across all `/api/workspaces/cookie*`
  * and Discovery cookie status endpoints.
  */

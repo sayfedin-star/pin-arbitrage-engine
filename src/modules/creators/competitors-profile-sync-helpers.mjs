@@ -27,6 +27,18 @@ function sanitizeOptionalImageUrl(raw) {
   return sanitizeHttpUrl(raw, { allowRelative: false }) || null;
 }
 
+export function makeTransientCreatorVerificationError(cleanUsername, httpStatus = null) {
+  const status = Number(httpStatus) === 429 ? 429 : 503;
+  const msg = status === 429
+    ? `Pinterest rate limit reached (HTTP 429) while verifying @${cleanUsername}. Please retry shortly.`
+    : `Unable to verify @${cleanUsername} on Pinterest right now (HTTP ${httpStatus || 503}). Please retry shortly.`;
+  return Object.assign(new Error(msg), {
+    status,
+    statusCode: status,
+    code: status === 429 ? 'PINTEREST_RATE_LIMITED' : 'CREATOR_VERIFICATION_UNAVAILABLE'
+  });
+}
+
 export async function pruneOrReportDeadCreator(
   sql,
   { existingId, username, workspaceId, deadReason, httpStatus = 404, monthlyReach = 0, profileViews = 0 }
