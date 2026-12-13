@@ -197,11 +197,11 @@ export async function getCompetitorBoards(sql, competitorId, {
     if (row?.username) cleanUser = normalizePinterestUsername(row.username);
   }
 
-  const rawBoardVelGateSql = effectiveFullSweep ? buildCreatorPinVelocityGateCtesSql(sql, { wid, pinIdsCteName: 'board_pin_scope' }) : null;
-  const board24hVelGateSql = effectiveFullSweep ? buildCreatorPinVelocityGateCtesSql(sql, { wid, pinIdsCteName: 'board_pin_scope' }) : null;
+  const rawBoardVelGateSql = effectiveFullSweep ? buildCreatorPinVelocityGateCtesSql(sql, { wid, pinIdsCteName: 'vel_pin_scope' }) : null;
+  const board24hVelGateSql = effectiveFullSweep ? buildCreatorPinVelocityGateCtesSql(sql, { wid, pinIdsCteName: 'vel_pin_scope' }) : null;
   const wsVisibleUmpSql = !effectiveFullSweep && wid !== null ? workspaceOwnsVisiblePinSql(sql, wid, 'ump') : sql`TRUE`;
 
-  const [storedBoards, rawBoards, board24hRows, wsMetricsBoardRows] = await Promise.all([
+  const [storedBoards, rawBoards, boardDynamicRows, board24hRows, wsMetricsBoardRows] = await Promise.all([
     sql`
       WITH deduped AS (
         SELECT DISTINCT ON (LOWER(TRIM(cb.name))) cb.*
@@ -215,17 +215,16 @@ export async function getCompetitorBoards(sql, competitorId, {
     effectiveFullSweep
       ? sql`
           WITH board_pin_scope AS MATERIALIZED (
-            SELECT
-              cbp.pin_id,
-              ump.board_name,
-              ump.save_count,
-              ump.repin_count,
-              ump.delta_saves_24h,
-              ump.daily_save_velocity,
-              ump.created_at_pinterest
+            SELECT cbp.pin_id, ump.board_name, ump.save_count, ump.repin_count, ump.delta_saves_24h, ump.daily_save_velocity, ump.created_at_pinterest
             FROM competitor_board_pins cbp
             JOIN universal_master_pins ump ON ump.pin_id = cbp.pin_id
-            WHERE cbp.competitor_id = ${numericId} AND ump.board_name IS NOT NULL AND TRIM(ump.board_name) <> ''
+            WHERE NOT EXISTS (SELECT 1 FROM competitor_boards cb_ex WHERE cb_ex.competitor_id = ${numericId})
+              AND cbp.competitor_id = ${numericId}
+              AND ump.board_name IS NOT NULL AND TRIM(ump.board_name) <> ''
+          ),
+          vel_pin_scope AS MATERIALIZED (
+            SELECT DISTINCT pin_id FROM board_pin_scope
+            WHERE COALESCE(delta_saves_24h, daily_save_velocity, 0) > 0 AND COALESCE(save_count, 0) < 10000001
           ),
           ${rawBoardVelGateSql}
           board_rollup AS (
@@ -241,43 +240,52 @@ export async function getCompetitorBoards(sql, competitorId, {
                 ELSE 0
               END), 0)::double precision AS gain_24h,
               MAX(bps.created_at_pinterest) AS last_pinned_at,
-              MIN(bps.created_at_pinterest) AS board_created_at
+              NULL::timestamptz AS board_created_at
             FROM board_pin_scope bps
             LEFT JOIN pin_velocity_gate pvg ON pvg.pin_id = bps.pin_id
             GROUP BY name
           )
-          SELECT *
-          FROM board_rollup
-          ORDER BY pin_count DESC NULLS LAST;
+          SELECT * FROM board_rollup ORDER BY pin_count DESC NULLS LAST;
         `
       : Promise.resolve([]),
     effectiveFullSweep
       ? sql`
-          WITH board_pin_scope AS MATERIALIZED (
-            SELECT cbp.board_id, cbp.pin_id, ump.save_count, ump.repin_count, ump.delta_saves_24h, ump.daily_save_velocity
+          SELECT
+            cbp.board_id,
+            COUNT(*)::int AS indexed_pin_count,
+            COALESCE(SUM(COALESCE(ump.save_count, 0)), 0)::bigint AS dynamic_total_saves,
+            COALESCE(SUM(COALESCE(ump.repin_count, 0)), 0)::bigint AS dynamic_total_repins,
+            COUNT(*) FILTER (WHERE ump.repin_count IS NOT NULL)::int AS repin_hydrated_count
+          FROM competitor_board_pins cbp
+          JOIN universal_master_pins ump ON ump.pin_id = cbp.pin_id
+          WHERE cbp.competitor_id = ${numericId}
+          GROUP BY cbp.board_id;
+        `
+      : Promise.resolve([]),
+    effectiveFullSweep
+      ? sql`
+          WITH vel_pin_scope AS MATERIALIZED (
+            SELECT cbp.board_id, cbp.pin_id, ump.save_count, ump.delta_saves_24h, ump.daily_save_velocity
             FROM competitor_board_pins cbp
             JOIN universal_master_pins ump ON ump.pin_id = cbp.pin_id
             WHERE cbp.competitor_id = ${numericId}
+              AND COALESCE(ump.delta_saves_24h, ump.daily_save_velocity, 0) > 0
+              AND COALESCE(ump.save_count, 0) < 10000001
           ),
           ${board24hVelGateSql}
           board_24h_gains AS (
             SELECT
               cbp.board_id,
-              COUNT(*)::int AS indexed_pin_count,
-              COALESCE(SUM(COALESCE(cbp.save_count, 0)), 0)::bigint AS dynamic_total_saves,
-              COALESCE(SUM(COALESCE(cbp.repin_count, 0)), 0)::bigint AS dynamic_total_repins,
-              COUNT(*) FILTER (WHERE cbp.repin_count IS NOT NULL)::int AS repin_hydrated_count,
               COALESCE(SUM(CASE
                 WHEN pvg.pin_id IS NOT NULL AND NOT COALESCE(pvg.has_save_ceiling, FALSE) AND COALESCE(cbp.save_count, 0) < 10000001
                   THEN COALESCE(cbp.delta_saves_24h, cbp.daily_save_velocity, 0)
                 ELSE 0
               END), 0)::double precision AS gain_24h
-            FROM board_pin_scope cbp
+            FROM vel_pin_scope cbp
             LEFT JOIN pin_velocity_gate pvg ON pvg.pin_id = cbp.pin_id
             GROUP BY cbp.board_id
           )
-          SELECT board_id, indexed_pin_count, dynamic_total_saves, dynamic_total_repins, repin_hydrated_count, gain_24h
-          FROM board_24h_gains;
+          SELECT board_id, gain_24h FROM board_24h_gains;
         `
       : Promise.resolve([]),
     (!effectiveFullSweep && cleanUser && wid !== null)
@@ -299,16 +307,28 @@ export async function getCompetitorBoards(sql, competitorId, {
   ]);
 
   const boardRollupByBoardId = new Map();
-  for (const r of (Array.isArray(board24hRows) ? board24hRows : [])) {
+  for (const r of (Array.isArray(boardDynamicRows) ? boardDynamicRows : [])) {
     if (r?.board_id) {
       boardRollupByBoardId.set(String(r.board_id), {
         indexed_pin_count: Number(r.indexed_pin_count || 0),
         dynamic_total_saves: r.dynamic_total_saves != null ? Number(r.dynamic_total_saves) : null,
         dynamic_total_repins: r.dynamic_total_repins != null ? Number(r.dynamic_total_repins) : null,
         repin_hydrated_count: Number(r.repin_hydrated_count || 0),
-        gain_24h: Math.round(Number(r.gain_24h || 0))
+        gain_24h: 0
       });
     }
+  }
+  for (const r of (Array.isArray(board24hRows) ? board24hRows : [])) {
+    if (!r?.board_id) continue;
+    const key = String(r.board_id);
+    const prev = boardRollupByBoardId.get(key);
+    boardRollupByBoardId.set(key, {
+      indexed_pin_count: prev ? prev.indexed_pin_count : Number(r.indexed_pin_count || 0),
+      dynamic_total_saves: prev ? prev.dynamic_total_saves : (r.dynamic_total_saves != null ? Number(r.dynamic_total_saves) : null),
+      dynamic_total_repins: prev ? prev.dynamic_total_repins : (r.dynamic_total_repins != null ? Number(r.dynamic_total_repins) : null),
+      repin_hydrated_count: prev ? prev.repin_hydrated_count : Number(r.repin_hydrated_count || 0),
+      gain_24h: Math.round(Number(r.gain_24h || 0))
+    });
   }
   const wsBoardRollupByBoardId = new Map();
   for (const r of (Array.isArray(wsMetricsBoardRows) ? wsMetricsBoardRows : [])) {
