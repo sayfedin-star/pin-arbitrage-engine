@@ -20,7 +20,6 @@ import {
 import { queryActiveSerp, queryKPIs } from '../../src/modules/pulse/pulse-queries.mjs';
 import {
   formatPinSummary,
-  buildCreatorBreakouts,
   assemblePulsePayload,
   stripVerbosePinFields,
   enforcePulsePayloadByteBudget
@@ -109,26 +108,44 @@ export async function runPulseServiceAndNormalizerTests() {
 
   const pulseSql = createMockSql((q) => {
     if (q.includes('FROM keyword_folders') && q.includes('WHERE id =')) return [{ id: 13, workspace_id: 1, name: 'cranberry sauce' }];
-    if (q.includes('FROM campaign_tracked_pins ctp') && q.includes('JOIN universal_master_pins')) return surgingTracked;
+    if (/SET LOCAL jit/i.test(q)) return [];
+    if (/base_serp_and_tracked AS MATERIALIZED/i.test(q)) {
+      return [{
+        total_active_serp_pins: 25,
+        total_active_serp_slots: 25,
+        active_pins_24h: 25,
+        pins_gaining_in_window: 25,
+        fresh_rocket_pins_30d_count: 25,
+        fresh_rocket_pins_14d_count: 25,
+        vault_surge_pins_count: 0,
+        active_domains_24h: 1,
+        winning_pins: surgingTracked
+      }];
+    }
     return [];
   });
 
   await invalidateGlobalPulseCache(1, 13);
   const pulse = await getGlobal24hPulseService(pulseSql, {}, { workspaceId: 1, folderId: 13, timeframe: '24h', refresh: true });
   assert.equal(pulse.breakout_pins.length, 25);
+  assert.equal(pulse.fresh_rocket_pins.length, 25);
+  assert.equal(pulse.creator_breakouts, undefined);
   assert.equal(pulse.kpis.total_active_serp_pins, 25);
   assert.equal(pulse.kpis.pins_gaining_24h_count, 25);
+  assert.equal(pulse.kpis.breakout_creators_count, undefined);
   assert.equal(pulse.degraded, undefined);
   assert.equal(pulseSql.calls.some((c) => c.sql.includes('mv_pulse_24h_summary')), false);
 
-  const failingTrackedSql = createMockSql((q) => {
-    if (q.includes('FROM keyword_folders') && q.includes('WHERE id =')) return [{ id: 13, workspace_id: 1, name: 'cranberry sauce' }];
-    if (q.includes('FROM campaign_tracked_pins ctp') && q.includes('ctp.seed_query')) throw new Error('SIMULATED_TRACKED_QUERY_FAILURE');
+  const failingSql = createMockSql((q) => {
+    if (/SET LOCAL jit/i.test(q)) return [];
+    if (/base_serp_and_tracked AS MATERIALIZED/i.test(q)) throw new Error('SIMULATED_SINGLE_PASS_FAILURE');
     return [];
   });
   await invalidateGlobalPulseCache(1, 13);
-  const degradedPulse = await getGlobal24hPulseService(failingTrackedSql, {}, { workspaceId: 1, folderId: 13, timeframe: '24h', refresh: true });
-  assert.equal(degradedPulse.degraded, true);
+  await assert.rejects(
+    () => getGlobal24hPulseService(failingSql, {}, { workspaceId: 1, folderId: 13, timeframe: '24h', refresh: true }),
+    /SIMULATED_SINGLE_PASS_FAILURE/
+  );
 
   pulseMemoryCache.set('ws:1:pulse:13:24h:0', { ok: true });
   pulseMemoryCache.set('ws:2:pulse:13:24h:0', { ok: true });
@@ -165,72 +182,29 @@ export async function runPulseWireSanitizerTests() {
   assert.equal(formatPinSummary({ pin_id: '900000000002', image_url: entityJs, save_count: 10 }).image_url, '');
   assert.equal(formatPinSummary({ pin_id: '900000000003', image_url: validImg, save_count: 10 }).image_url, validImg);
 
-  const { creatorBreakouts } = buildCreatorBreakouts({
-    creatorBreakoutRows: [
-      {
-        id: 1,
-        username: 'poison_creator',
-        display_name: 'Poison Creator',
-        avatar_url: entityJs,
-        website_url: rawJs,
-        monthly_reach: 120000,
-        profile_views: 50000,
-        total_pins: 80,
-        delta_reach_24h: 1500,
-        driver_pins: [
-          { pin_id: '900000000010', image_url: rawJs, destination_url: entityJs, save_count: 200, daily_save_velocity: 40 },
-          { pin_id: '900000000011', image_url: validImg, destination_url: 'https://example.com/ok', save_count: 150, daily_save_velocity: 30 }
-        ]
-      },
-      {
-        id: 2,
-        username: 'safe_creator',
-        display_name: 'Safe Creator',
-        avatar_url: validAvatar,
-        website_url: 'https://example.com',
-        monthly_reach: 100000,
-        profile_views: 40000,
-        total_pins: 50,
-        delta_reach_24h: 1200,
-        driver_pins: []
-      }
-    ],
-    minAudience: 0,
-    nowMs: Date.now()
-  });
-  const poisonCreator = creatorBreakouts.find((c) => c.username === 'poison_creator');
-  const safeCreator = creatorBreakouts.find((c) => c.username === 'safe_creator');
-  assert.equal(poisonCreator.avatar_url, '');
-  assert.equal(poisonCreator.website_url, '');
-  assert.equal(poisonCreator.driver_pins[0].image_url, '');
-  assert.equal(poisonCreator.driver_pins[0].destination_url, '');
-  assert.equal(poisonCreator.driver_pins[1].image_url, validImg);
-  assert.equal(safeCreator.avatar_url, validAvatar);
-
   const assembled = assemblePulsePayload({
     folderId: 19,
     windowParam: '24h',
-    minAudience: 0,
     totalActivePinsCount: 2,
     totalActiveSerpSlots: 2,
     pinsGainingCount: 1,
     totalSavesVelocity: 40,
     totalRepinsDelta: 5,
     freshRocketCount: 0,
-    breakoutCreatorsCount: 0,
     domainlessViralTotalCount: 0,
     vaultSurgeTotalCount: 0,
     liveDomainCount: 1,
     matviewKpis: null,
     breakoutPinsTop250: [],
     freshRocketPinsTop100: [],
-    vaultSurgePinsFormatted: [],
-    creatorBreakouts: []
+    vaultSurgePinsFormatted: []
   });
   assert.equal(assembled.kpis.total_active_serp_pins, 2);
   assert.equal(assembled.kpis.active_domains_24h, 1);
   assert.equal(assembled.kpis.from_matview, undefined);
   assert.equal(assembled.kpis.matview_refreshed_at, undefined);
+  assert.equal(assembled.kpis.breakout_creators_count, undefined);
+  assert.equal(assembled.creator_breakouts, undefined);
   assert.equal(assembled.pinarchive_winners, undefined);
   assert.equal(assembled.annotation_crossovers, undefined);
   assert.equal(assembled.guided_capsule_crossovers, undefined);
@@ -241,33 +215,46 @@ export async function runPulseWireSanitizerTests() {
     if (/FROM keyword_folders/i.test(q) && /WHERE id =/i.test(q)) {
       return [{ id: 19, workspace_id: 1, name: 'XSS Sanitize Campaign' }];
     }
-    if (/FROM keyword_serp_positions ksp/i.test(q) && /COUNT\(\*\) OVER\(\)/i.test(q)) {
-      return [
-        {
-          full_count: 2, keyword_id: 7, keyword_text: 'boho lamp', pin_id: '910000000001', rank_position: 1,
-          title: 'Poison SERP Pin', domain: 'example.com', destination_url: entityJs, image_url: entityJs,
-          save_count: 500, repin_count: 100, is_hydrated: true, daily_save_velocity: 80, delta_saves_24h: 80
-        },
-        {
-          full_count: 2, keyword_id: 7, keyword_text: 'boho lamp', pin_id: '910000000002', rank_position: 2,
-          title: 'Safe SERP Pin', domain: 'example.com', destination_url: 'https://example.com/safe', image_url: validImg,
-          save_count: 450, repin_count: 90, is_hydrated: true, daily_save_velocity: 70, delta_saves_24h: 70
-        }
-      ];
-    }
-    if (/AS account_username/i.test(q)) {
-      return [
-        { pin_id: '910000000001', account_username: 'pa_user', title: 'PA Poison', link: rawJs, image_url: entityJs, saves: 300, velocity: 50 },
-        { pin_id: '910000000002', account_username: 'pa_user', title: 'PA Safe', link: 'https://example.com/pa', image_url: validImg, saves: 250, velocity: 40 }
-      ];
-    }
-    if (/FROM competitor_profiles/i.test(q)) {
+    if (/SET LOCAL jit/i.test(q)) return [];
+    if (/base_serp_and_tracked AS MATERIALIZED/i.test(q)) {
       return [{
-        id: 41, username: 'wire_creator', display_name: 'Wire Creator', avatar_url: rawJs, website_url: entityJs,
-        monthly_reach: 90000, profile_views: 30000, total_pins: 40, effective_delta_reach_24h: 1200,
-        driver_pins: [
-          { pin_id: '930000000001', image_url: entityJs, save_count: 100, daily_save_velocity: 25 },
-          { pin_id: '930000000002', image_url: validImg, save_count: 90, daily_save_velocity: 20 }
+        total_active_serp_pins: 2,
+        total_active_serp_slots: 2,
+        pins_gaining_in_window: 2,
+        active_domains_24h: 1,
+        winning_pins: [
+          {
+            pin_id: '910000000001',
+            has_active_serp: true,
+            title: 'Poison SERP Pin',
+            domain: 'example.com',
+            clean_domain: 'example.com',
+            destination_url: entityJs,
+            image_url: entityJs,
+            save_count: 500,
+            repin_count: 100,
+            is_hydrated: true,
+            daily_save_velocity: 80,
+            delta_saves_24h: 80,
+            ws_win_gain: 80,
+            serp_keywords: [{ keyword_id: 7, keyword_text: 'boho lamp', keyword_slug: 'boho-lamp', rank_position: 1, is_displaced: false }]
+          },
+          {
+            pin_id: '910000000002',
+            has_active_serp: true,
+            title: 'Safe SERP Pin',
+            domain: 'example.com',
+            clean_domain: 'example.com',
+            destination_url: 'https://example.com/safe',
+            image_url: validImg,
+            save_count: 450,
+            repin_count: 90,
+            is_hydrated: true,
+            daily_save_velocity: 70,
+            delta_saves_24h: 70,
+            ws_win_gain: 70,
+            serp_keywords: [{ keyword_id: 7, keyword_text: 'boho lamp', keyword_slug: 'boho-lamp', rank_position: 2, is_displaced: false }]
+          }
         ]
       }];
     }
@@ -286,11 +273,10 @@ export async function runPulseWireSanitizerTests() {
     const poisonSerp = body.breakout_pins.find((p) => p.pin_id === '910000000001');
     const safeSerp = body.breakout_pins.find((p) => p.pin_id === '910000000002');
     assert.equal(poisonSerp.image_url, '');
+    assert.equal(poisonSerp.destination_url, undefined);
     assert.equal(safeSerp.image_url, validImg);
     assert.equal(body.pinarchive_winners, undefined);
-    assert.equal(body.creator_breakouts[0].avatar_url, '');
-    assert.equal(body.creator_breakouts[0].driver_pins.length, 1);
-    assert.equal(body.creator_breakouts[0].driver_pins[0].image_url, validImg);
+    assert.equal(body.creator_breakouts, undefined);
     assert.equal(/javascript:/i.test(JSON.stringify(body)), false, 'Pulse wire payload must contain 0 javascript: URLs');
   } finally {
     await invalidateGlobalPulseCache(1, 19);

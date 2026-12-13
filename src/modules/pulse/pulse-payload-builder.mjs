@@ -1,18 +1,16 @@
 /**
- * Global 24-Hour Algorithmic Pulse Phase C & D Payload Builders (`< 485 LOC`)
+ * Global 24-Hour Algorithmic Pulse Phase C & D Payload Builders (`< 200 LOC`)
  * Extracted from src/modules/pulse/service.mjs.
  *
- * Re-exports `formatPinSummary`, `buildBreakoutAndSurgeFeeds`,
- * `buildCreatorBreakouts` from `./pulse-payload-sections.mjs` and
- * `stripVerbosePinFields`, `enforcePulsePayloadByteBudget` from `./pulse-budget.mjs`.
+ * Re-exports `formatPinSummary`, `buildBreakoutAndSurgeFeeds` from `./pulse-payload-sections.mjs`
+ * and `stripVerbosePinFields`, `enforcePulsePayloadByteBudget` from `./pulse-budget.mjs`.
  */
 
 import { PULSE_MAX_PAYLOAD_BYTES } from '../../lib/cache-registry.mjs';
 import { PINTEREST_INTERNAL_HOST_RE } from '../domains/domain-constants.mjs';
 import {
   formatPinSummary,
-  buildBreakoutAndSurgeFeeds,
-  buildCreatorBreakouts
+  buildBreakoutAndSurgeFeeds
 } from './pulse-payload-sections.mjs';
 import {
   stripVerbosePinFields,
@@ -22,7 +20,6 @@ import {
 export {
   formatPinSummary,
   buildBreakoutAndSurgeFeeds,
-  buildCreatorBreakouts,
   stripVerbosePinFields,
   enforcePulsePayloadByteBudget
 };
@@ -92,42 +89,47 @@ export function computePulseActiveCoverage({ allActivePins = [], activeSerpRows 
 }
 
 /**
- * Assembles the final KPI ribbon (reconciled 1-to-1 with returned lists & active window)
- * + full Pulse payload and enforces the 900 KB wire ceiling.
+ * Assembles the final KPI ribbon (uncapped single-pass SQL counters reconciled with active window)
+ * + pure 3-lens Breakout Radar payload and enforces the 900 KB wire ceiling.
+ * Stores `generated_at` inside the returned object so cached payloads produce identical Weak ETags.
  */
 export function assemblePulsePayload({
   folderId,
   windowParam,
-  minAudience,
   totalActivePinsCount,
   totalActiveSerpSlots,
   pinsGainingCount,
   totalSavesVelocity,
   totalRepinsDelta,
   freshRocketCount,
-  breakoutCreatorsCount,
+  freshRocket14dCount = 0,
   domainlessViralTotalCount,
   vaultSurgeTotalCount,
   liveDomainCount,
+  activeCreatorsCount = 0,
   matviewKpis,
   breakoutPinsTop250,
   freshRocketPinsTop100,
   vaultSurgePinsFormatted,
-  creatorBreakouts
+  generatedAt = null
 }) {
-  const isTruncated = Number(totalActiveSerpSlots || 0) > 2500;
-  const reconciledTotalActiveSerpPins = Math.max(
-    Number(totalActivePinsCount || 0),
-    Number(matviewKpis?.total_active_serp_pins || 0)
-  );
-  const reconciledPinsGaining = isTruncated
-    ? Math.max(Number(pinsGainingCount || 0), Number(matviewKpis?.pins_gaining_in_window || 0))
+  const reconciledTotalActiveSerpPins = matviewKpis
+    ? Math.max(Number(totalActivePinsCount || 0), Number(matviewKpis.total_active_serp_pins || 0))
+    : Number(totalActivePinsCount || 0);
+  const reconciledTotalActiveSerpSlots = matviewKpis?.total_active_serp_slots !== undefined
+    ? Math.max(Number(totalActiveSerpSlots || 0), Number(matviewKpis.total_active_serp_slots || 0))
+    : Number(totalActiveSerpSlots || 0);
+  const reconciledPinsGaining = matviewKpis
+    ? Math.max(Number(pinsGainingCount || 0), Number(matviewKpis.pins_gaining_in_window || 0))
     : Number(pinsGainingCount || 0);
   const reconciledActivePinsWindow = matviewKpis
     ? Math.max(Number(matviewKpis.active_pins_24h || 0), reconciledPinsGaining)
     : Math.max(reconciledTotalActiveSerpPins, reconciledPinsGaining);
-  const effectiveVelocityRaw = isTruncated
-    ? Math.max(Number(totalSavesVelocity || 0), Number(matviewKpis?.total_delta_saves_24h || 0))
+  const sqlWindowGain = matviewKpis
+    ? Number(matviewKpis.total_window_saves_gain ?? matviewKpis.total_delta_saves_24h ?? 0)
+    : 0;
+  const effectiveVelocityRaw = matviewKpis
+    ? Math.max(Number(totalSavesVelocity || 0), sqlWindowGain)
     : Number(totalSavesVelocity || 0);
   const reconciledVelocity = Number(effectiveVelocityRaw.toFixed(2));
   const listMaxVelocity = breakoutPinsTop250.length > 0
@@ -137,25 +139,40 @@ export function assemblePulsePayload({
           : (p.daily_save_velocity ?? p.effective_24h_gain ?? 0)
       ))).toFixed(2))
     : 0;
-  const reconciledMaxVelocity = isTruncated
-    ? Math.max(listMaxVelocity, Number(matviewKpis?.max_velocity_24h || 0))
+  const reconciledMaxVelocity = matviewKpis
+    ? Math.max(listMaxVelocity, Number(matviewKpis.max_velocity_24h || 0))
     : listMaxVelocity;
+  const reconciledFresh30 = matviewKpis?.fresh_rocket_pins_30d_count !== undefined
+    ? Math.max(Number(freshRocketCount || 0), Number(matviewKpis.fresh_rocket_pins_30d_count || 0))
+    : Number(freshRocketCount || 0);
+  const reconciledFresh14 = matviewKpis?.fresh_rocket_pins_14d_count !== undefined
+    ? Math.max(Number(freshRocket14dCount || 0), Number(matviewKpis.fresh_rocket_pins_14d_count || 0))
+    : Number(freshRocket14dCount || 0);
+  const reconciledVaultSurges = matviewKpis?.vault_surge_pins_count !== undefined
+    ? Math.max(Number(vaultSurgeTotalCount || 0), Number(matviewKpis.vault_surge_pins_count || 0))
+    : Number(vaultSurgeTotalCount || 0);
+  const reconciledDomainless = matviewKpis?.domainless_viral_pins_count !== undefined
+    ? Math.max(Number(domainlessViralTotalCount || 0), Number(matviewKpis.domainless_viral_pins_count || 0))
+    : Number(domainlessViralTotalCount || 0);
+  const reconciledRepinsDelta = matviewKpis?.total_24h_repins_delta !== undefined
+    ? Math.max(Number(totalRepinsDelta || 0), Number(matviewKpis.total_24h_repins_delta || 0))
+    : Number(totalRepinsDelta || 0);
 
   const kpis = {
     window: windowParam,
     total_active_serp_pins: reconciledTotalActiveSerpPins,
-    total_active_serp_slots: totalActiveSerpSlots,
+    total_active_serp_slots: reconciledTotalActiveSerpSlots,
     pins_gaining_24h_count: reconciledPinsGaining,
     total_24h_saves_velocity: reconciledVelocity,
     total_window_saves_gain: reconciledVelocity,
-    total_24h_repins_delta: totalRepinsDelta,
-    fresh_rocket_pins_14d_count: freshRocketCount,
-    breakout_creators_count: breakoutCreatorsCount,
-    domainless_viral_pins_count: domainlessViralTotalCount,
-    vault_surge_pins_count: vaultSurgeTotalCount,
+    total_24h_repins_delta: reconciledRepinsDelta,
+    fresh_rocket_pins_30d_count: reconciledFresh30,
+    fresh_rocket_pins_14d_count: reconciledFresh14,
+    domainless_viral_pins_count: reconciledDomainless,
+    vault_surge_pins_count: reconciledVaultSurges,
     active_pins_24h: reconciledActivePinsWindow,
     active_domains_24h: matviewKpis?.active_domains_24h ?? liveDomainCount,
-    active_creators_24h: matviewKpis?.active_creators_24h ?? breakoutCreatorsCount,
+    active_creators_24h: matviewKpis?.active_creators_24h ?? activeCreatorsCount,
     avg_velocity_24h: reconciledPinsGaining > 0 ? Number((reconciledVelocity / reconciledPinsGaining).toFixed(2)) : 0,
     max_velocity_24h: reconciledMaxVelocity,
     total_delta_saves_24h: Math.round(reconciledVelocity)
@@ -163,17 +180,15 @@ export function assemblePulsePayload({
 
   const payload = {
     success: true,
-    generated_at: new Date().toISOString(),
+    generated_at: typeof generatedAt === 'string' && generatedAt ? generatedAt : new Date().toISOString(),
     filters: {
       folder_id: folderId || 'all',
-      window: windowParam,
-      min_audience: minAudience
+      window: windowParam
     },
     kpis,
     breakout_pins: breakoutPinsTop250,
     fresh_rocket_pins: freshRocketPinsTop100,
-    vault_surge_pins: vaultSurgePinsFormatted,
-    creator_breakouts: creatorBreakouts
+    vault_surge_pins: vaultSurgePinsFormatted
   };
 
   enforcePulsePayloadByteBudget(payload, PULSE_MAX_PAYLOAD_BYTES);
