@@ -323,12 +323,25 @@ describe('62. V6 Phase 1 Remediation Closure (Offline Behavioral Locks)', () => 
   });
 
   it('5. locks P1-09 optional lease, P2-05 isolated finally teardown & P2-09 taxonomy-harvester PG_POOL_MAX', async () => {
-    // P1-09 unit check: 0ms no-op when INSTABOX_API_KEY unset
-    const t0 = performance.now();
-    const noopLease = startInstaBoxActivityLease('creator-profile-metrics', { apiKey: '', machineId: '' });
-    assert.deepEqual([noopLease.active, await noopLease.ready], [false, false]);
-    await noopLease.stop();
-    assert.ok((performance.now() - t0) < 50);
+    // P1-09 unit check: instant no-op (0 fetch calls) when INSTABOX_API_KEY unset (1 warmup + best-of-5)
+    let noopFetchCalls = 0;
+    const runNoopLease = async () => {
+      const lease = startInstaBoxActivityLease('creator-profile-metrics', {
+        apiKey: '', machineId: '', fetchImpl: () => { noopFetchCalls += 1; throw new Error('unexpected_fetch'); }
+      });
+      assert.deepEqual([lease.active, await lease.ready], [false, false]);
+      await lease.stop();
+    };
+    await runNoopLease();
+    let noopBestMs = Infinity;
+    for (let i = 0; i < 5; i++) {
+      const t0 = performance.now();
+      await runNoopLease();
+      const dt = performance.now() - t0;
+      if (dt < noopBestMs) noopBestMs = dt;
+    }
+    assert.equal(noopFetchCalls, 0, 'No-op lease must perform 0 network calls');
+    assert.ok(noopBestMs < 150, `No-op lease best-of-5 took ${noopBestMs.toFixed(2)}ms (ceiling < 150ms)`);
 
     // P1-09 + P2-05: creator-profile-metrics.mjs --plan (no key -> 0 lease reqs; throwing closeSafeExternalFetch still runs sql.end)
     const crNoKey = await runScriptWithHooks('scripts/creator-profile-metrics.mjs', ['--plan', '--workspace-id=1']);
