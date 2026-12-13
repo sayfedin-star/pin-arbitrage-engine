@@ -125,10 +125,13 @@ export function createSqlClient(dsn, options = {}) {
       : 0;
   }
 
-  const rawJit = options.connection?.jit;
-  const resolvedJit = (rawJit !== undefined && rawJit !== null && String(rawJit).trim() !== '')
-    ? String(rawJit).trim()
-    : 'off';
+  const rawJitOpt = options.connection?.jit;
+  const rawJitEnv = typeof process !== 'undefined' ? process.env?.PG_JIT : undefined;
+  const resolvedJit = (rawJitOpt !== undefined && rawJitOpt !== null && String(rawJitOpt).trim() !== '')
+    ? String(rawJitOpt).trim()
+    : ((rawJitEnv !== undefined && rawJitEnv !== null && String(rawJitEnv).trim() !== '')
+      ? String(rawJitEnv).trim()
+      : 'off');
 
   const pgClient = postgres(cleanDsn, {
     max: maxConnections,

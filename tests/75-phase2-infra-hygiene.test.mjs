@@ -126,20 +126,27 @@ function makeInfraStateSql(state) {
 
 describe('75. Phase 2 Pillar 2D — Performance, DB JIT & Cache Hygiene', () => {
   it('1. disables PostgreSQL JIT by default in createSqlClient while preserving overrides and mock transparency', async () => {
+    const prevPgJit = process.env.PG_JIT;
+    delete process.env.PG_JIT;
     const defaultClient = createSqlClient('postgres://pae_test:secret@127.0.0.1:5432/pae_test_db', { max: 1 });
     const workerClient = createSqlClient('postgres://pae_test:secret@10.0.0.5:5432/pae_test_db?sslmode=require', { max: 2, connection: { application_name: 'pae-fleet-worker' } });
     const explicitOnClient = createSqlClient('postgres://pae_test:secret@127.0.0.1:5432/pae_test_db', { max: 1, connection: { jit: 'on' } });
     const blankJitClient = createSqlClient('postgres://pae_test:secret@127.0.0.1:5432/pae_test_db', { max: 1, connection: { jit: '' } });
+    process.env.PG_JIT = 'on';
+    const envOnClient = createSqlClient('postgres://pae_test:secret@127.0.0.1:5432/pae_test_db', { max: 1 });
+    if (prevPgJit === undefined) delete process.env.PG_JIT;
+    else process.env.PG_JIT = prevPgJit;
     try {
       assert.equal(defaultClient.options?.connection?.jit, 'off', 'Default direct/tunnel PG client must disable JIT');
       assert.equal(workerClient.options?.connection?.jit, 'off', 'CLI fleet worker client must default JIT off');
       assert.equal(workerClient.options?.connection?.application_name, 'pae-fleet-worker');
       assert.equal(explicitOnClient.options?.connection?.jit, 'on', 'Explicit connection.jit override must be honored');
       assert.equal(blankJitClient.options?.connection?.jit, 'off', 'Blank connection.jit must fall back to off');
+      assert.equal(envOnClient.options?.connection?.jit, 'on', 'Explicit PG_JIT env override must be honored');
       const mockSql = createMockSql(() => [{ ok: 1 }]);
       assert.equal(getSqlClient({ SQL_CLIENT: mockSql }), mockSql, 'getSqlClient must return injected SQL_CLIENT transparently');
     } finally {
-      await Promise.all([defaultClient, workerClient, explicitOnClient, blankJitClient].map((c) => c.end({ timeout: 1 }).catch(() => {})));
+      await Promise.all([defaultClient, workerClient, explicitOnClient, blankJitClient, envOnClient].map((c) => c.end({ timeout: 1 }).catch(() => {})));
     }
   });
 

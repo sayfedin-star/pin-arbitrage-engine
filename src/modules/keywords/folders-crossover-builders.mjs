@@ -128,7 +128,6 @@ export async function buildFolderCrossoverMatrix({
   }
 
   const domainNames = Array.from(commercialDomainsSet).filter(Boolean);
-  const creatorUsernames = Array.from(creatorMap.keys()).filter(Boolean);
   const domainRollupMap = new Map();
   const creatorProfilesMap = new Map();
 
@@ -148,7 +147,7 @@ export async function buildFolderCrossoverMatrix({
           return [];
         })
       : Promise.resolve([]),
-    (creatorUsernames.length > 0 && effectiveFolderId !== null)
+    effectiveFolderId !== null
       ? sql`
           SELECT
             cp.id,
@@ -169,6 +168,7 @@ export async function buildFolderCrossoverMatrix({
             ON fci.competitor_id = cp.id
            AND fci.folder_id = ${effectiveFolderId}
            AND fci.workspace_id = ${effectiveWorkspaceId}
+           AND fci.is_active = TRUE
           INNER JOIN keyword_folders kf
             ON kf.id = fci.folder_id
            AND kf.workspace_id = ${effectiveWorkspaceId}
@@ -195,7 +195,7 @@ export async function buildFolderCrossoverMatrix({
               LIMIT 1
             ) base3d ON TRUE
           ) chs_3d ON TRUE
-          WHERE LOWER(cp.username) = ANY(${creatorUsernames})
+          WHERE (cp.last_synced_at IS NULL OR ((COALESCE(cp.monthly_reach, 0) > 0 OR COALESCE(cp.profile_views, 0) > 0) AND NOT (COALESCE(cp.monthly_reach, 0) = 1 AND COALESCE(cp.profile_views, 0) = 1)))
         `.catch((err) => {
           if (isPgProgrammingError(err)) throw err;
           degraded = true;
@@ -233,10 +233,14 @@ export async function buildFolderCrossoverMatrix({
 
   for (const cp of (creatorRows || [])) {
     if (!cp?.username) continue;
-    const totalReach = Number(cp.monthly_reach ?? 0);
-    const totalViews = Number(cp.profile_views ?? 0);
-    const safeD24 = cp.delta_reach_24h != null ? sanitizeStoredCeilingDelta(totalReach, cp.delta_reach_24h) : null;
-    const safeV24 = cp.delta_views_24h != null ? sanitizeStoredCeilingDelta(totalViews, cp.delta_views_24h) : null;
+    const rawReach = cp.monthly_reach != null && cp.monthly_reach !== '' ? Number(cp.monthly_reach) : 0;
+    const rawViews = cp.profile_views != null && cp.profile_views !== '' ? Number(cp.profile_views) : 0;
+    const totalReach = Number.isFinite(rawReach) ? rawReach : 0;
+    const totalViews = Number.isFinite(rawViews) ? rawViews : 0;
+    const hasD24 = cp.delta_reach_24h != null && cp.delta_reach_24h !== '' && Number.isFinite(Number(cp.delta_reach_24h));
+    const hasV24 = cp.delta_views_24h != null && cp.delta_views_24h !== '' && Number.isFinite(Number(cp.delta_views_24h));
+    const safeD24 = hasD24 ? sanitizeStoredCeilingDelta(totalReach, cp.delta_reach_24h) : null;
+    const safeV24 = hasV24 ? sanitizeStoredCeilingDelta(totalViews, cp.delta_views_24h) : null;
     const safeD3 = computeAuthentic3dCreatorDelta(cp, totalReach, 'chs_latest_reach', 'chs_base_reach_3d', 'reach_delta_3d');
     const safeV3 = computeAuthentic3dCreatorDelta(cp, totalViews, 'chs_latest_views', 'chs_base_views_3d', 'views_delta_3d');
 

@@ -386,18 +386,27 @@ export async function runPhase1RemediationClosurePg16Tests(sql) {
 
     const winByPin = Object.fromEntries((await queryAnchoredPinWindowMetrics(tx, fNew.id, ws.id)).map((r) => [r.pin_id, r]));
     assert.equal(Number(winByPin[p.existingWs]?.ws_daily_save_velocity), 921, 'P1-13: already-tracked workspace pin retains +921/d on Day-1 in new campaign');
-    assert.equal(winByPin[p.trueDay1]?.ws_daily_save_velocity ?? null, null, 'P1-13: genuinely Day-1 workspace pin stays null');
-    assert.deepEqual([Number(winByPin[p.ceilExact].ws_daily_save_velocity), Number(winByPin[p.ceilExact].ws_gains_7d), Number(winByPin[p.ceilExact].repins_7d)], [0, 0, 0]);
-    assert.deepEqual([Number(winByPin[p.ceilOver].ws_daily_save_velocity), Number(winByPin[p.ceilOver].ws_gains_7d), Number(winByPin[p.ceilOver].repins_7d)], [0, 0, 0]);
+    assert.deepEqual(
+      [winByPin[p.trueDay1]?.ws_daily_save_velocity ?? null, winByPin[p.trueDay1]?.ws_delta_saves_24h ?? null, winByPin[p.trueDay1]?.ws_gains_3d ?? null, winByPin[p.trueDay1]?.repins_3d ?? null],
+      [null, null, null, null],
+      'P1-13: genuinely Day-1 workspace pin stays strictly null across 24h and 3d windows'
+    );
+    assert.deepEqual([Number(winByPin[p.ceilExact].ws_daily_save_velocity), Number(winByPin[p.ceilExact].ws_delta_saves_24h), Number(winByPin[p.ceilExact].ws_gains_3d), Number(winByPin[p.ceilExact].repins_3d)], [0, 0, 0, 0]);
+    assert.deepEqual([Number(winByPin[p.ceilOver].ws_daily_save_velocity), Number(winByPin[p.ceilOver].ws_delta_saves_24h), Number(winByPin[p.ceilOver].ws_gains_3d), Number(winByPin[p.ceilOver].repins_3d)], [0, 0, 0, 0]);
 
     const aggByPin = Object.fromEntries((await queryAggregatedFolderPins(tx, fNew.id, ws.id)).map((r) => [r.pin_id, r]));
-    assert.deepEqual([Number(aggByPin[p.ceilExact].gains_7d), Number(aggByPin[p.ceilOver].gains_7d)], [0, 0]);
+    assert.deepEqual([Number(aggByPin[p.ceilExact].daily_save_velocity), Number(aggByPin[p.ceilExact].delta_saves_24h), Number(aggByPin[p.ceilOver].daily_save_velocity), Number(aggByPin[p.ceilOver].delta_saves_24h)], [0, 0, 0, 0]);
+    assert.equal(aggByPin[p.trueDay1]?.daily_save_velocity ?? null, null);
 
     const crossover = await calculateFolderCrossover(tx, fNew.id, { refresh: true, workspaceId: ws.id });
     const crossByPin = Object.fromEntries(crossover.all_pins.map((r) => [r.pin_id, r]));
     assert.equal(crossByPin[p.existingWs]?.daily_save_velocity, 921);
-    assert.equal(crossByPin[p.trueDay1]?.daily_save_velocity, null);
-    assert.deepEqual([crossByPin[p.ceilExact].daily_save_velocity, crossByPin[p.ceilExact].gains_7d, crossByPin[p.ceilOver].daily_save_velocity, crossByPin[p.ceilOver].gains_7d], [0, 0, 0, 0]);
+    assert.deepEqual([crossByPin[p.trueDay1]?.daily_save_velocity, crossByPin[p.trueDay1]?.delta_saves_24h, crossByPin[p.trueDay1]?.gains_3d, crossByPin[p.trueDay1]?.repins_gains_3d], [null, null, null, null]);
+    assert.deepEqual([
+      crossByPin[p.ceilExact].daily_save_velocity, crossByPin[p.ceilExact].delta_saves_24h, crossByPin[p.ceilExact].gains_3d, crossByPin[p.ceilExact].repins_gains_3d,
+      crossByPin[p.ceilOver].daily_save_velocity, crossByPin[p.ceilOver].delta_saves_24h, crossByPin[p.ceilOver].gains_3d, crossByPin[p.ceilOver].repins_gains_3d
+    ], [0, 0, 0, 0, 0, 0, 0, 0]);
+    assert.deepEqual([crossover.summary.multi_window_gains['24h'].saves, crossover.summary.multi_window_gains['3d'].saves], [921, 0], 'Summary 24h/3d totals must exclude Day-1 & 10M+ phantom gains');
 
     const ctpByPin = Object.fromEntries((await listCampaignTrackedPins(tx, { folderId: fNew.id, workspaceId: ws.id })).map((r) => [r.pin_id, r]));
     assert.deepEqual([Number(ctpByPin[p.ceilExact].gains_7d), Number(ctpByPin[p.ceilOver].gains_7d)], [0, 0], 'P2-14: listCampaignTrackedPins suppresses ump.save_count>=10000001 gains_7d=5000 to 0');

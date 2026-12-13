@@ -25,6 +25,7 @@ import { calculateFolderCrossover } from '../../../src/modules/keywords/folders-
 import { removeCampaignTrackedPin, bulkDismissCampaignTrackedPins } from '../../../src/modules/workspaces/campaign-tracking-service.mjs';
 import { listCampaignPinGraphSeeds } from '../../../src/modules/workspaces/pin-graph-seeds-service.mjs';
 import { buildSinglePassBreakoutRadarSql } from '../../../src/modules/pulse/pulse-single-pass-sql.mjs';
+import { execComposedSql } from '../../../src/modules/domains/rollup-workspace-scope.mjs';
 import { getGlobal24hPulseService } from '../../../src/modules/pulse/service.mjs';
 import { TEST_API_KEY, makeTestApp } from '../../helpers/mock-harness.mjs';
 
@@ -143,7 +144,11 @@ export async function runPhase2FeaturesPg16Tests(sql) {
       sql: tx, pinId: pDead404, workspaceId: ws.id,
       fetchPinResourceFn: async () => ({ ok: false, status: 404, confirmed_deleted: true })
     });
-    assert.equal(tombRes.ok, true);
+    assert.deepEqual(
+      [tombRes.ok, tombRes.status, tombRes.confirmed_deleted, tombRes.is_deleted, tombRes.deleted_status],
+      [false, 404, true, true, 'archived_404'],
+      '404 recheck must report confirmed_deleted 404 envelope while atomically tombstoning UMP & displacing SERP'
+    );
     const [tombUmp] = await tx`
       SELECT save_count, title, clean_domain, visual_annotations, daily_save_velocity, daily_repin_velocity,
              delta_saves_24h, delta_repins_24h, gains_5d, gains_7d, gains_10d, gains_15d, metadata
@@ -164,8 +169,12 @@ export async function runPhase2FeaturesPg16Tests(sql) {
     assert.deepEqual([tombSerp.is_displaced, tombSerp.rank_position, tombSerp.last_known_rank], [true, null, 3], '404 must displace active SERP pin to Displaced Vault');
 
     const campTax = await getCampaignTaxonomyIntelligence(tx, folder.id, { workspaceId: ws.id, surface: 'all', tab: 'pairs', pairsMode: 'triplets', refresh: true });
-    assert.deepEqual(Object.keys(campTax.surface_counts).sort(), ['active_serp', 'all', 'displaced_vault', 'newborn', 'related']);
-    assert.deepEqual([campTax.surface_counts.all, campTax.surface_counts.active_serp, campTax.surface_counts.displaced_vault, campTax.surface_counts.related], [4, 2, 1, 1]);
+    assert.deepEqual(
+      Object.keys(campTax.surface_counts).filter((k) => !k.endsWith('_count') && k !== 'total_unique_slugs').sort(),
+      ['active_serp', 'all', 'displaced_vault', 'newborn', 'related']
+    );
+    assert.equal('creators' in campTax.surface_counts || 'promoted_ads' in campTax.surface_counts || 'organic_serp' in campTax.surface_counts, false);
+    assert.deepEqual([campTax.surface_counts.all, campTax.surface_counts.active_serp, campTax.surface_counts.displaced_vault, campTax.surface_counts.related, campTax.surface_counts.tombstoned_annotated_pins_count, campTax.surface_counts.zero_annotation_pins_count], [4, 2, 1, 1, 1, 0]);
     for (const bleed of ['watchlist-bleed-tag', 'creator-bleed-tag', 'promoted-ad-bleed-tag']) {
       assert.equal(campTax.explorer.rows.some((r) => r.slug === bleed), false, `Retired surface bleed detected: ${bleed}`);
     }
@@ -173,8 +182,8 @@ export async function runPhase2FeaturesPg16Tests(sql) {
     const trip95_98_100 = campTax.tabs.pairs_triplets.triplets.find((t) =>
       t.slugs.includes('handcrafted-stoneware') && t.slugs.includes('wabi-sabi-mug') && t.slugs.includes('minimalist-ceramic')
     );
-    assert.ok(pair95_100 && pair95_100.pin_count === 3 && pair95_100.tombstoned_pin_count === 1, '100-tag Apriori must mine tag #95 + #100 including annotated 404 pin');
-    assert.ok(trip95_98_100 && trip95_98_100.pin_count === 3 && trip95_98_100.tombstoned_pin_count === 1, '100-tag Apriori must mine 3-tag triplet #95+#98+#100');
+    assert.ok(pair95_100 && pair95_100.pin_count === 3 && pair95_100.tombstoned_count === 1, '100-tag Apriori must mine tag #95 + #100 including annotated 404 pin');
+    assert.ok(trip95_98_100 && trip95_98_100.pin_count === 3 && trip95_98_100.tombstoned_count === 1, '100-tag Apriori must mine 3-tag triplet #95+#98+#100');
     assert.equal(Number(trip95_98_100.velocity_avg), 25, 'Live-only velocity_avg must average 30 & 20 (=25), excluding tombstoned null');
 
     const insp = await getCampaignTaxonomyPins(tx, folder.id, {
@@ -187,7 +196,7 @@ export async function runPhase2FeaturesPg16Tests(sql) {
     // Keyword scope + Include-Related persistence via folder.metadata
     await updateFolder(tx, folder.id, { workspaceId: ws.id, taxonomy_scope_include_related: false });
     const campNoRel = await getCampaignTaxonomyIntelligence(tx, folder.id, { workspaceId: ws.id, surface: 'all', refresh: true });
-    assert.deepEqual([campNoRel.include_related, campNoRel.include_related_source, campNoRel.surface_counts.related], [false, 'folder', 0]);
+    assert.deepEqual([campNoRel.include_related, campNoRel.include_related_source, campNoRel.surface_counts.related], [false, 'campaign_folder', 0]);
     const kwTax = await getKeywordTaxonomyIntelligence(tx, kw.id, { workspaceId: ws.id, folderId: folder.id, surface: 'all', refresh: true });
     assert.equal(kwTax.include_related, false, 'Keyword taxonomy scoped to folder must inherit folder include_related=false');
     invalidateWorkspaceCaches(ws.id);
@@ -250,9 +259,7 @@ export async function runPhase2FeaturesPg16Tests(sql) {
     // EXPLAIN (ANALYZE, FORMAT JSON) single-pass 3d Radar SQL (< 15ms cold, 0 JIT)
     await tx`SET LOCAL jit = off;`;
     const { query } = buildSinglePassBreakoutRadarSql({ wid: ws.id, folderIdNum: null, windowParam: '3d' });
-    const head = `EXPLAIN (ANALYZE, FORMAT JSON)\n${query.strings[0]}`;
-    const expTpl = Object.assign([head, ...query.strings.slice(1)], { raw: [head, ...query.strings.raw.slice(1)] });
-    const expRows = await tx(expTpl, ...query.values);
+    const expRows = await execComposedSql(tx, ['EXPLAIN (ANALYZE, FORMAT JSON)\n', ''], query);
     const planRoot = expRows?.[0]?.['QUERY PLAN']?.[0];
     const radarMs = Number(planRoot?.['Execution Time'] ?? 999);
     assert.equal(planRoot?.JIT, undefined, 'Breakout Radar single-pass SQL must run with JIT disabled');
