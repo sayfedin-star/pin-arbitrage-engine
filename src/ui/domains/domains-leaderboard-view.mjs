@@ -339,8 +339,27 @@ ${getDomainsLeaderboardControlsHtml()}
                       <i data-lucide="zap" class="w-3 h-3 shrink-0 text-slate-500 dark:text-slate-400" aria-hidden="true"></i>
                       <span x-text="d.arbitrage_score"></span>
                     </span>
+                    <template x-if="hasVerifiedOfficialOwner(d)">
+                      <div data-testid="domain-verified-owner" class="flex items-center gap-1 flex-wrap">
+                        <span class="inline-flex items-center px-1.5 py-0.2 rounded text-[9.5px] font-semibold bg-emerald-50 text-emerald-700 border border-emerald-200 dark:bg-emerald-950/60 dark:text-emerald-400 dark:border-emerald-900">Claimed</span>
+                        <a :href="getVerifiedOfficialOwner(d).is_personal_account ? externalPinterestProfileUrl(getVerifiedOfficialOwner(d).username) : getCreatorHref(getVerifiedOfficialOwner(d).username)"
+                           :target="getVerifiedOfficialOwner(d).is_personal_account ? '_blank' : null"
+                           :rel="getVerifiedOfficialOwner(d).is_personal_account ? 'noopener noreferrer' : null"
+                           @click.stop
+                           class="text-[10.5px] font-mono font-semibold text-emerald-700 dark:text-emerald-400 hover:underline truncate max-w-[140px]"
+                           :title="getVerifiedOfficialOwner(d).full_name || ('Official owner @' + getVerifiedOfficialOwner(d).username)"
+                           x-text="'@' + getVerifiedOfficialOwner(d).username"></a>
+                        <button type="button"
+                                @click.stop="openCreatorVisualFeed(getVerifiedOfficialOwner(d).username, { domain: d.domain })"
+                                :aria-label="'Quick Peek 50 pins for @' + getVerifiedOfficialOwner(d).username"
+                                class="px-1.5 py-0.2 rounded text-[9.5px] font-sans font-semibold bg-slate-100 hover:bg-slate-200 dark:bg-slate-800 dark:hover:bg-slate-700 text-slate-700 dark:text-slate-200 border border-slate-200 dark:border-slate-700 transition cursor-pointer focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-slate-500">Quick Peek 50</button>
+                      </div>
+                    </template>
+                    <template x-if="isSharedHostDomain(d)">
+                      <span data-testid="domain-shared-host-badge" class="inline-flex items-center px-1.5 py-0.2 rounded text-[9.5px] font-medium bg-slate-100 dark:bg-slate-800 text-slate-600 dark:text-slate-300 border border-slate-200 dark:border-slate-700 w-fit">Shared Platform</span>
+                    </template>
                     <div class="flex items-center gap-1 flex-wrap">
-                      <template x-for="acc in (d.sample_accounts || []).slice(0, 2)" :key="acc">
+                      <template x-for="acc in getLeaderboardSampleAccounts(d)" :key="acc">
                         <a :href="getCreatorHref(acc)" @click.stop class="text-[10px] font-mono tabular-nums text-slate-700 dark:text-slate-300 bg-slate-100 dark:bg-slate-800 border border-slate-200 dark:border-slate-700 px-1.5 py-0.2 rounded hover:underline" x-text="'@' + acc"></a>
                       </template>
                       <template x-if="d.accounts_count > 2">

@@ -9,6 +9,7 @@ import { parseStrictFiniteNumber } from '../../lib/validators.mjs';
 import {
   VALID_RELATED_PIN_ENGINE_MODES,
   VALID_EMPTY_ANNOTATION_RETRY_DAYS,
+  MAX_DISMISSED_CREATOR_HANDLES,
   DEFAULT_PIN_GRAPH_RULES,
   clampSettingsInt as clampInt,
   normalizeDiscreteInt,
@@ -19,20 +20,23 @@ import {
   buildStage1DeepDnaMetaPatch,
   normalizeRelatedPinEngineMode,
   normalizePinGraphRules,
-  buildRelatedPinsStatus
+  buildRelatedPinsStatus,
+  normalizeDismissedCreatorHandles
 } from './settings-stage1-helpers.mjs';
 
 export { parseStrictPositiveInt as parsePositiveWorkspaceId } from '../../lib/validators.mjs';
 export {
   VALID_RELATED_PIN_ENGINE_MODES,
   VALID_EMPTY_ANNOTATION_RETRY_DAYS,
+  MAX_DISMISSED_CREATOR_HANDLES,
   normalizeEmptyAnnotationRetryEnabled,
   normalizeEmptyAnnotationRetryDays,
   isStage1AnnotationCheckSatisfied,
   buildStage1DeepDnaMetaPatch,
   normalizeRelatedPinEngineMode,
   normalizePinGraphRules,
-  buildRelatedPinsStatus
+  buildRelatedPinsStatus,
+  normalizeDismissedCreatorHandles
 };
 
 export const DEFAULT_WORKSPACE_ID = 1;

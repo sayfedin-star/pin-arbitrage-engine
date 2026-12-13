@@ -15,12 +15,7 @@ import { getDashboardClientUrlsBoardsMembers } from './dashboard-client-boards.m
 import { getDashboardClientCrawlMembers } from './dashboard-client-crawl.mjs';
 
 export function getDashboardClientAppScript() {
-  return `    function formatNumberSafe(v) {
-      const n = Number(v || 0);
-      return Number.isFinite(n) ? n.toLocaleString() : '0';
-    }
-
-    function dashboardApp(initialFolderId) {
+  return `    function dashboardApp(initialFolderId) {
       const _initFolderId = String(
         initialFolderId !== undefined && initialFolderId !== null && initialFolderId !== ''
           ? initialFolderId

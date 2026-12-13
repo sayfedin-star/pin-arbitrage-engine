@@ -262,7 +262,8 @@ export async function queryFolderOverviewAuxCounts(sql, fid, wid) {
         FROM folder_competitor_items fci
         JOIN competitor_profiles cp ON cp.id = fci.competitor_id
         WHERE fci.folder_id = ${fid} AND fci.workspace_id = ${wid}
-          AND (cp.last_synced_at IS NULL OR ((COALESCE(cp.monthly_reach, 0) > 0 OR COALESCE(cp.profile_views, 0) > 0) AND NOT (COALESCE(cp.monthly_reach, 0) = 1 AND COALESCE(cp.profile_views, 0) = 1)))
+          AND fci.is_active = TRUE
+          AND (cp.last_synced_at IS NULL OR COALESCE(cp.activity_status, '') = 'removed_404' OR ((COALESCE(cp.monthly_reach, 0) > 0 OR COALESCE(cp.profile_views, 0) > 0) AND NOT (COALESCE(cp.monthly_reach, 0) = 1 AND COALESCE(cp.profile_views, 0) = 1)))
       ), 0)::int AS creator_count;
   `;
   const row = Array.isArray(rows) ? rows[0] : null;

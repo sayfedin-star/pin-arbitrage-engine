@@ -6,7 +6,9 @@
  */
 
 import { escapeSqlWildcards } from '../../utils.mjs';
+import { decodeHtmlEntities } from '../../domain/normalizers.mjs';
 import { normalizeExternalDomain } from '../../domain/pin-intelligence.mjs';
+import { resolveCreatorVerifiedDomains } from '../../domain/verified-domain-ownership.mjs';
 import { sanitizeStoredCeilingDelta } from '../../core/pinterest/index.mjs';
 import { queryDomainsWithDossierSet } from '../domains/enrichment-scope-sql.mjs';
 import { workspaceOwnsCreatorSql } from '../workspaces/ownership-sql.mjs';
@@ -14,6 +16,7 @@ import { sanitizeCreatorProfileWire } from './competitors-seeds-and-admin.mjs';
 
 export { sanitizeStoredCeilingDelta };
 export {
+  markCompetitorRemoved404,
   pruneDeadZeroOneCreators,
   assertCompetitorInWorkspace,
   assertCompetitorsInWorkspace,
@@ -37,6 +40,7 @@ function buildAliveCreatorPredSql(sql, alias = 'cp') {
   const p = alias ? `${alias}.` : '';
   return makeRawFrag(sql, `(
     ${p}last_synced_at IS NULL
+    OR COALESCE(${p}activity_status, '') = 'removed_404'
     OR (
       (COALESCE(${p}monthly_reach, 0) > 0 OR COALESCE(${p}profile_views, 0) > 0)
       AND NOT (COALESCE(${p}monthly_reach, 0) = 1 AND COALESCE(${p}profile_views, 0) = 1)
@@ -109,7 +113,7 @@ export async function getCompetitorsOverview(sql, options = {}) {
               ) AS is_active
             FROM folder_competitor_items fci
             JOIN competitor_profiles cp ON cp.id = fci.competitor_id
-            WHERE fci.folder_id = ${fid} AND fci.workspace_id = ${wid} AND ${aliveCpSql}
+            WHERE fci.folder_id = ${fid} AND fci.workspace_id = ${wid} AND fci.is_active = TRUE AND ${aliveCpSql}
           )
           SELECT
             COUNT(*)::int AS total_profiles,
@@ -128,7 +132,7 @@ export async function getCompetitorsOverview(sql, options = {}) {
                 cp.monthly_reach, cp.profile_views, cp.total_pins,
                 COALESCE(
                   (SELECT NOT ww.is_paused FROM workspace_watchlist ww WHERE ww.workspace_id = ${wid} AND ww.entity_type = 'creator' AND LOWER(ww.entity_key) = LOWER(cp.username) LIMIT 1),
-                  (SELECT BOOL_OR(fci.is_active) FROM folder_competitor_items fci WHERE fci.workspace_id = ${wid} AND fci.competitor_id = cp.id),
+                  (SELECT BOOL_OR(fci.is_active) FROM folder_competitor_items fci WHERE fci.workspace_id = ${wid} AND fci.competitor_id = cp.id AND fci.is_active = TRUE),
                   TRUE
                 ) AS is_active
               FROM competitor_profiles cp
@@ -163,7 +167,7 @@ export async function getCompetitorsOverview(sql, options = {}) {
           SELECT cp.username, cp.monthly_reach
           FROM folder_competitor_items fci
           JOIN competitor_profiles cp ON cp.id = fci.competitor_id
-          WHERE fci.folder_id = ${fid} AND fci.workspace_id = ${wid} AND cp.monthly_reach > 0
+          WHERE fci.folder_id = ${fid} AND fci.workspace_id = ${wid} AND fci.is_active = TRUE AND cp.monthly_reach > 0
           ORDER BY cp.monthly_reach DESC NULLS LAST LIMIT 1;
         `
       : wid !== null
@@ -232,14 +236,14 @@ export async function listCompetitors(sql, { search = '', limit = 1000, offset =
             WHERE cb.competitor_id IN (
                 SELECT fci_bc.competitor_id
                 FROM folder_competitor_items fci_bc
-                WHERE fci_bc.folder_id = ${fid} AND fci_bc.workspace_id = ${wid}
+                WHERE fci_bc.folder_id = ${fid} AND fci_bc.workspace_id = ${wid} AND fci_bc.is_active = TRUE
               )
               AND COALESCE(LOWER(cb.metadata->>'is_group_board'), 'false') <> 'true'
               AND COALESCE(LOWER(cb.metadata->>'is_collaborative'), 'false') <> 'true'
             GROUP BY cb.competitor_id
           )
           SELECT
-            cp.id, cp.username, cp.display_name, cp.avatar_url, cp.website_url,
+            cp.id, cp.username, cp.display_name, cp.avatar_url, cp.website_url, cp.metadata,
             (ww.id IS NOT NULL) AS is_watchlisted,
             ww.id AS watchlist_id, ww.sweep_mode AS watchlist_sweep_mode,
             COALESCE(ww.is_paused, FALSE) AS watchlist_is_paused,
@@ -248,6 +252,12 @@ export async function listCompetitors(sql, { search = '', limit = 1000, offset =
             CASE WHEN fci.tracking_mode = 'full_sweep' OR ww.sweep_mode = 'full_sweep' THEN 'full_sweep' ELSE COALESCE(fci.tracking_mode, ww.sweep_mode, 'metrics_only') END AS tracking_mode,
             (fci.tracking_mode = 'full_sweep' OR ww.sweep_mode = 'full_sweep') AS has_full_sweep,
             COALESCE(NULLIF(BTRIM(fci.custom_label), ''), '') AS custom_label,
+            json_build_array(json_build_object(
+              'folder_id', fci.folder_id,
+              'name', COALESCE(kf.name, ''),
+              'tracking_mode', COALESCE(fci.tracking_mode, 'metrics_only'),
+              'source', COALESCE(NULLIF(BTRIM(fci.source), ''), 'manual')
+            )) AS campaigns,
             cp.monthly_reach, cp.delta_reach_24h, cp.reach_delta_7d,
             cp.profile_views, cp.delta_views_24h, cp.views_delta_7d,
             cp.total_pins, cp.delta_pins_24h, cp.pins_delta_7d,
@@ -259,11 +269,12 @@ export async function listCompetitors(sql, { search = '', limit = 1000, offset =
             cp.delta_boards_24h, cp.boards_delta_7d,
             cp.follower_count, cp.activity_status, cp.last_synced_at, cp.updated_at, cp.created_at
           FROM folder_competitor_items fci
+          JOIN keyword_folders kf ON kf.id = fci.folder_id AND kf.workspace_id = fci.workspace_id
           JOIN competitor_profiles cp ON cp.id = fci.competitor_id
           LEFT JOIN creator_board_counts cbc ON cbc.competitor_id = cp.id
           LEFT JOIN workspace_watchlist ww
             ON ww.workspace_id = ${wid} AND ww.entity_type = 'creator' AND LOWER(ww.entity_key) = LOWER(cp.username)
-          WHERE fci.folder_id = ${fid} AND fci.workspace_id = ${wid} AND ${aliveCpSql}
+          WHERE fci.folder_id = ${fid} AND fci.workspace_id = ${wid} AND fci.is_active = TRUE AND ${aliveCpSql}
             AND (${searchPattern}::text IS NULL OR LOWER(cp.username) LIKE ${searchPattern} ESCAPE '\\' OR LOWER(COALESCE(cp.display_name, '')) LIKE ${searchPattern} ESCAPE '\\')
           ${orderByCpSql}
           LIMIT ${lim} OFFSET ${off};
@@ -274,16 +285,12 @@ export async function listCompetitors(sql, { search = '', limit = 1000, offset =
               SELECT fci_bc.competitor_id
               FROM folder_competitor_items fci_bc
               JOIN keyword_folders kf_bc ON kf_bc.id = fci_bc.folder_id
-              WHERE kf_bc.workspace_id = ${wid}
+              WHERE kf_bc.workspace_id = ${wid} AND fci_bc.is_active = TRUE
               UNION
               SELECT cp_bc.id AS competitor_id
               FROM workspace_watchlist ww_bc
               JOIN competitor_profiles cp_bc ON LOWER(cp_bc.username) = LOWER(ww_bc.entity_key)
               WHERE ww_bc.workspace_id = ${wid} AND ww_bc.entity_type = 'creator'
-              UNION
-              SELECT wctp_bc.competitor_id
-              FROM workspace_creator_tracked_pins wctp_bc
-              WHERE wctp_bc.workspace_id = ${wid}
             ),
             creator_board_counts AS (
               SELECT
@@ -296,7 +303,7 @@ export async function listCompetitors(sql, { search = '', limit = 1000, offset =
               GROUP BY cb.competitor_id
             )
             SELECT
-              cp.id, cp.username, cp.display_name, cp.avatar_url, cp.website_url,
+              cp.id, cp.username, cp.display_name, cp.avatar_url, cp.website_url, cp.metadata,
               (ww.id IS NOT NULL) AS is_watchlisted,
               ww.id AS watchlist_id, ww.sweep_mode AS watchlist_sweep_mode,
               COALESCE(ww.is_paused, FALSE) AS watchlist_is_paused,
@@ -305,6 +312,7 @@ export async function listCompetitors(sql, { search = '', limit = 1000, offset =
               (ww.sweep_mode = 'full_sweep' OR COALESCE(fci_agg.any_campaign_full_sweep, FALSE)) AS has_full_sweep,
               CASE WHEN ww.id IS NOT NULL THEN 'watchlist' ELSE COALESCE(fci_agg.preferred_source, 'manual') END AS discovery_source,
               COALESCE(fci_agg.latest_custom_label, '') AS custom_label,
+              COALESCE(fci_agg.campaigns, '[]'::json) AS campaigns,
               cp.monthly_reach, cp.delta_reach_24h, cp.reach_delta_7d,
               cp.profile_views, cp.delta_views_24h, cp.views_delta_7d,
               cp.total_pins, cp.delta_pins_24h, cp.pins_delta_7d,
@@ -326,9 +334,16 @@ export async function listCompetitors(sql, { search = '', limit = 1000, offset =
                 BOOL_OR(fci.tracking_mode = 'full_sweep' AND fci.is_active = TRUE) AS any_campaign_full_sweep,
                 (ARRAY_AGG(fci.tracking_mode ORDER BY fci.added_at DESC))[1] AS latest_tracking_mode,
                 (ARRAY_AGG(NULLIF(BTRIM(fci.source), '') ORDER BY CASE WHEN fci.source = 'manual' THEN 0 ELSE 1 END, fci.added_at DESC))[1] AS preferred_source,
-                (ARRAY_AGG(NULLIF(BTRIM(fci.custom_label), '') ORDER BY fci.added_at DESC))[1] AS latest_custom_label
+                (ARRAY_AGG(NULLIF(BTRIM(fci.custom_label), '') ORDER BY fci.added_at DESC))[1] AS latest_custom_label,
+                COALESCE(json_agg(json_build_object(
+                  'folder_id', fci.folder_id,
+                  'name', COALESCE(kf.name, ''),
+                  'tracking_mode', COALESCE(fci.tracking_mode, 'metrics_only'),
+                  'source', COALESCE(NULLIF(BTRIM(fci.source), ''), 'manual')
+                ) ORDER BY fci.added_at DESC, fci.folder_id ASC), '[]'::json) AS campaigns
               FROM folder_competitor_items fci
-              WHERE fci.workspace_id = ${wid}
+              JOIN keyword_folders kf ON kf.id = fci.folder_id AND kf.workspace_id = fci.workspace_id
+              WHERE fci.workspace_id = ${wid} AND fci.is_active = TRUE
               GROUP BY fci.competitor_id
             ) fci_agg ON fci_agg.competitor_id = cp.id
             WHERE (${searchPattern}::text IS NULL OR LOWER(cp.username) LIKE ${searchPattern} ESCAPE '\\' OR LOWER(COALESCE(cp.display_name, '')) LIKE ${searchPattern} ESCAPE '\\')
@@ -338,10 +353,11 @@ export async function listCompetitors(sql, { search = '', limit = 1000, offset =
           `
         : await sql`
             SELECT
-              id, username, display_name, avatar_url, website_url,
+              id, username, display_name, avatar_url, website_url, metadata,
               FALSE AS is_watchlisted, NULL::int AS watchlist_id, NULL::text AS watchlist_sweep_mode,
               FALSE AS watchlist_is_paused, 'manual'::text AS discovery_source,
               TRUE AS is_active, 'metrics_only'::text AS tracking_mode, ''::text AS custom_label,
+              '[]'::json AS campaigns,
               monthly_reach, delta_reach_24h, reach_delta_7d,
               profile_views, delta_views_24h, views_delta_7d,
               total_pins, delta_pins_24h, pins_delta_7d,
@@ -354,12 +370,34 @@ export async function listCompetitors(sql, { search = '', limit = 1000, offset =
             LIMIT ${lim} OFFSET ${off};
           `;
 
-    if (!Array.isArray(query)) return [];
+    if (!Array.isArray(query) || query.length === 0) return [];
+
+    let wsByCreatorDomains = {};
+    if (wid !== null) {
+      const [ownerCache] = await sql`
+        SELECT payload FROM trends_cache
+        WHERE cache_kind = 'ws_domain_owners' AND country = 'GL' AND filter_key = ${String(wid)} AND expires_at > NOW()
+        LIMIT 1;
+      `;
+      const rawPay = ownerCache?.payload;
+      const parsedPay = (rawPay && typeof rawPay === 'object' && !Array.isArray(rawPay)) ? rawPay : null;
+      if (parsedPay?.by_creator && typeof parsedPay.by_creator === 'object') wsByCreatorDomains = parsedPay.by_creator;
+    }
 
     const cleanedRows = query.map((p) => {
       const clean = sanitizeCreatorProfileWire(p);
-      const normDom = normalizeExternalDomain(clean.website_url || '');
-      return { p, clean, normDom };
+      const meta = (clean.metadata && typeof clean.metadata === 'object' && !Array.isArray(clean.metadata)) ? clean.metadata : {};
+      const unameLower = String(p.username || '').trim().toLowerCase();
+      const vd = resolveCreatorVerifiedDomains({
+        username: unameLower,
+        websiteUrl: clean.website_url || '',
+        domainVerified: meta.domain_verified === true,
+        isVerifiedMerchant: meta.is_verified_merchant === true,
+        pinClaimedDomains: Array.isArray(wsByCreatorDomains[unameLower]) ? wsByCreatorDomains[unameLower] : [],
+        metadataClaimedDomains: Array.isArray(meta.claimed_domains) ? meta.claimed_domains : []
+      });
+      const normDom = vd.primaryVerifiedDomain || vd.bioDomain || normalizeExternalDomain(clean.website_url || '') || null;
+      return { p, clean, meta, vd, normDom };
     });
     const candidateDomains = wid !== null
       ? Array.from(new Set(cleanedRows.map((x) => x.normDom).filter(Boolean)))
@@ -368,15 +406,38 @@ export async function listCompetitors(sql, { search = '', limit = 1000, offset =
       ? await queryDomainsWithDossierSet(sql, wid, candidateDomains)
       : new Set();
 
-    return cleanedRows.map(({ p, clean, normDom }) => {
+    return cleanedRows.map(({ p, clean, meta, vd, normDom }) => {
       const mReach = Number(p.monthly_reach || 0);
       const pViews = Number(p.profile_views || 0);
       const isWatchlisted = Boolean(p.is_watchlisted);
+      const profStatus = String(meta.profile_status || '').trim().toLowerCase();
+      const isRemoved404 = String(p.activity_status || '').trim().toLowerCase() === 'removed_404' || ['removed_404', 'not_found', 'gone'].includes(profStatus);
+      const rawCamps = Array.isArray(p.campaigns) ? p.campaigns : [];
+      const campaigns = rawCamps
+        .filter((c) => c && Number.isInteger(Number(c.folder_id)) && Number(c.folder_id) > 0)
+        .map((c) => ({
+          folder_id: Number(c.folder_id),
+          name: decodeHtmlEntities(String(c.name || '')),
+          tracking_mode: c.tracking_mode || 'metrics_only',
+          source: c.source || 'manual'
+        }));
 
       return {
         ...clean,
         handle: `@${p.username}`,
+        campaigns,
+        verified_domain: vd.verifiedDomains.length > 0,
+        verified_domains: vd.verifiedDomains,
+        primary_verified_domain: vd.primaryVerifiedDomain,
+        bio_domain: vd.bioDomain,
+        is_bio_domain_verified: vd.isBioDomainVerified,
+        is_bio_shared_host: vd.isBioSharedHost,
+        is_verified_merchant: vd.isVerifiedMerchant,
         has_domain_dossier: Boolean(normDom && dossierDomainSet.has(normDom)),
+        is_removed_404: isRemoved404,
+        removed_at: (typeof meta.removed_at === 'string' && meta.removed_at.trim()) ? meta.removed_at.trim() : null,
+        at_reach_cap: mReach >= PINTEREST_CEILING_VALUE,
+        at_views_cap: pViews >= PINTEREST_CEILING_VALUE,
         has_full_sweep: Boolean(p.has_full_sweep ?? (p.tracking_mode === 'full_sweep')),
         is_watchlisted: isWatchlisted,
         watchlist_id: p.watchlist_id != null ? Number(p.watchlist_id) : null,

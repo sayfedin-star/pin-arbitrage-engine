@@ -9,6 +9,7 @@
 import { runInSavepoint } from '../../db/client.mjs';
 import { toSafePrimitiveString } from '../../domain/normalizers.mjs';
 import { MAX_VISUAL_ANNOTATION_TAGS, sanitizeVisualAnnotations } from '../../domain/pin-intelligence.mjs';
+import { extractDomainOfficialUser } from '../../domain/verified-domain-ownership.mjs';
 import { DEFAULT_WORKSPACE_ID, parsePositiveWorkspaceId } from '../workspaces/context.mjs';
 import { initializeFolderKeywordNewbornScheduleTx } from '../newborn/cadence-store.mjs';
 
@@ -44,6 +45,7 @@ export function normalizeCandidateForMasterIngest(cand) {
   const hasAiDisclosure = Boolean(cand.has_ai_disclosure ?? candMeta.has_ai_disclosure ?? false);
   const deepDnaCheckedAt = cand.deep_dna_checked_at || candMeta.deep_dna_checked_at || null;
   const emptyAnnotationRetriedAt = cand.empty_annotation_retried_at || candMeta.empty_annotation_retried_at || null;
+  const domainOfficialUser = extractDomainOfficialUser(cand);
 
   return {
     pin_id: pinIdStr,
@@ -93,6 +95,7 @@ export function normalizeCandidateForMasterIngest(cand) {
     upload_provenance: uploadProvenance,
     creation_method: cand.raw_creation_method || cand.upload_provenance?.toLowerCase() || 'pinterest_platform',
     image_signature: cand.image_signature || null,
+    ...(domainOfficialUser ? { domain_official_user: domainOfficialUser } : {}),
     was_live_scraped: false,
     metadata: {
       newborn_promoted: true,
@@ -104,6 +107,7 @@ export function normalizeCandidateForMasterIngest(cand) {
       pinner_username: pinnerUsername,
       root_age_verified: rootAgeVerified,
       root_pin_id: rootPinId,
+      ...(domainOfficialUser ? { domain_official_user: domainOfficialUser } : {}),
       ...(deepDnaCheckedAt ? { deep_dna_checked_at: deepDnaCheckedAt } : {}),
       ...(emptyAnnotationRetriedAt ? { empty_annotation_retried_at: emptyAnnotationRetriedAt } : {})
     }

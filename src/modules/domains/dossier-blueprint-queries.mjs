@@ -58,7 +58,8 @@ function buildDossierUmpColumnsSql(anchorExpr, activeSurfaceExpr) {
     ump.creation_method,
     ump.is_video,
     ump.alt_text,
-    COALESCE(ump.metadata->>'aspect_ratio', '2:3') AS aspect_ratio
+    COALESCE(ump.metadata->>'aspect_ratio', '2:3') AS aspect_ratio,
+    ump.metadata->'domain_official_user' AS domain_official_user
   `;
 }
 

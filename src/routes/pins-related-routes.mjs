@@ -162,7 +162,7 @@ export function registerPinRelatedRoutes(app) {
       return rateLimitedRes(
         reply,
         { ...cb, host: cb.host || 'pidgets' },
-        `Pinterest Pidgets circuit breaker is active. Cooling down for ${cb.remaining_seconds}s.`,
+        `Pinterest public preview rate limit is active. Cooling down for ${cb.remaining_seconds}s.`,
         { seed_pin_id: pinId }
       );
     }
@@ -194,7 +194,7 @@ export function registerPinRelatedRoutes(app) {
         return jsonResponse({
           success: false,
           error: 'PINTEREST_RATE_LIMITED',
-          message: redactSecrets(outcome.error || 'Pinterest Pidgets API rate limited (HTTP 429).'),
+          message: redactSecrets(String(outcome.error || 'Pinterest public preview rate limited (HTTP 429).').replace(/\bPidgets\b/gi, 'public preview')),
           retry_after: retryAfter,
           host: 'pidgets',
           seed_pin_id: pinId
@@ -202,8 +202,8 @@ export function registerPinRelatedRoutes(app) {
       }
       return jsonResponse({
         success: false,
-        error: 'PIDGETS_HYDRATE_FAILED',
-        message: redactSecrets(outcome.error || 'Zero-cookie Pidgets hydration failed.'),
+        error: 'PIN_HYDRATE_FAILED',
+        message: redactSecrets(String(outcome.error || 'Public pin hydration failed.').replace(/\bPidgets\b/gi, 'public preview')),
         seed_pin_id: pinId
       }, outcome.status || 502, -1);
     }

@@ -7,6 +7,7 @@
 
 import { decodeHtmlEntities, normalizeCanonicalCreationMethod } from '../../domain/normalizers.mjs';
 import { extractAuthenticPinTitle } from '../../domain/pin-title-engine.mjs';
+import { extractDomainOfficialUser } from '../../domain/verified-domain-ownership.mjs';
 import { formatPinterestBoardUrl } from './surface-normalizers-helpers.mjs';
 
 const SURFACE_PRIORITY = Object.freeze([
@@ -91,6 +92,11 @@ export function mergeCandidatePinRecords(base, incoming) {
   const repinCount = pickMaxNullable(base.repin_count, incoming.repin_count);
   const destinationUrl = incoming.destination_url || base.destination_url || null;
   const cleanDomain = incoming.clean_domain || base.clean_domain || null;
+  const baseOfficial = extractDomainOfficialUser(base);
+  const incomingOfficial = extractDomainOfficialUser(incoming);
+  const domainOfficialUser = (incomingOfficial && baseOfficial)
+    ? ((incoming.is_hydrated && !base.is_hydrated) || incomingOfficial.follower_count >= baseOfficial.follower_count ? incomingOfficial : baseOfficial)
+    : (incomingOfficial || baseOfficial || null);
   const preferText = (bVal, iVal) => {
     const b = decodeHtmlEntities(bVal || '').trim(), inc = decodeHtmlEntities(iVal || '').trim();
     return (incoming.is_hydrated && inc) ? inc : ((base.is_hydrated && !incoming.is_hydrated && b) ? b : (inc || b || ''));
@@ -112,6 +118,7 @@ export function mergeCandidatePinRecords(base, incoming) {
     image_url: incoming.image_url || base.image_url || '', image_signature: incoming.image_signature || base.image_signature || null,
     dominant_color: (incoming.dominant_color && incoming.dominant_color !== '#888888') ? incoming.dominant_color : (base.dominant_color || '#888888'),
     destination_url: destinationUrl, clean_domain: cleanDomain, is_linkless: !destinationUrl || !cleanDomain || Boolean(/(^|\.)(pinterest\.|pin\.it)/i.test(String(cleanDomain))),
+    domain_official_user: domainOfficialUser,
     pinner_username: pinnerUser, pinner_full_name: preferText(base.pinner_full_name, incoming.pinner_full_name) || null, pinner_followers: pinnerFollowers, pinner_pin_count: pinnerPinCount,
     origin_creator_username: originUser, origin_creator_full_name: preferText(base.origin_creator_full_name, incoming.origin_creator_full_name) || null, origin_creator_followers: originFollowers,
     effective_creator_username: originUser || pinnerUser || incoming.effective_creator_username || base.effective_creator_username || null,

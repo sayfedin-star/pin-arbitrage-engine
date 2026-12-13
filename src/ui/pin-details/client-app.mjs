@@ -7,6 +7,7 @@
 
 import { getPinDetailsClientStateMembers } from './client-state.mjs';
 import { getPinDetailsClientTelemetryMembers } from './client-telemetry.mjs';
+import { getPinDetailsClientAttributionMembers } from './client-attribution.mjs';
 import { getPinDetailsClientLedgerMembers } from './client-ledger.mjs';
 import { getPinDetailsClientActionsMembers } from './client-actions.mjs';
 import { getPinDetailsClientWatchlistDeleteMembers } from './client-watchlist-delete.mjs';
@@ -19,6 +20,8 @@ export function getPinDetailsClientAppScripts() {
 ${getPinDetailsClientStateMembers()},
 
 ${getPinDetailsClientTelemetryMembers()},
+
+${getPinDetailsClientAttributionMembers()},
 
 ${getPinDetailsClientLedgerMembers()},
 

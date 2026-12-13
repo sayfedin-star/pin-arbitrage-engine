@@ -8,7 +8,140 @@
 export function getDashboardClientCrawlMembers() {
   return `        crawlMenuOpen: false,
         selectedBoardIds: [],
-        boardFeedModalTitle: '',
+
+        hasVerifiedDomains() {
+          return Array.isArray(this.activeCreatorVerifiedDomains) && this.activeCreatorVerifiedDomains.length > 0;
+        },
+
+        isOfficialDomainInDomainsTable() {
+          const rawDom = String(this.activeCreatorMeta?.domain || '').trim().toLowerCase().replace(/^www\\./, '');
+          if (!rawDom) return false;
+          return (this.activeCreatorDetail?.domains || []).some(
+            d => String(d?.domain || '').trim().toLowerCase().replace(/^www\\./, '') === rawDom
+          );
+        },
+
+        async setIncludeCurators(flag) {
+          const next = Boolean(flag);
+          if (this.includeCurators === next) return;
+          this.includeCurators = next;
+          this.activeCreatorAllPinsPage = 1;
+          this.creatorTopUrlsPage = 1;
+          this.expandedUrlSlug = '';
+          this.expandedUrlPins = [];
+          this.clearSelectedCreatorPins();
+          if (!this.activeCreator) return;
+          const handle = this.cleanHandle(this.activeCreator.username).toLowerCase();
+          const numericId = this.getNumericCreatorId(this.activeCreator);
+          if (handle && this._clientCache?.creators) this._clientCache.creators.delete(handle);
+          const fetches = [this.fetchCreatorAllPins(), this.fetchCreatorTopUrls()];
+          const detailParams = new URLSearchParams({ username: handle, include_curators: next ? 'true' : 'false' });
+          if (numericId) detailParams.set('id', String(numericId));
+          fetches.push((async () => {
+            try {
+              const res = await (window.apiFetch || fetch)('/api/creators/detail?' + detailParams.toString());
+              if (res && res.ok) {
+                const fresh = await res.json().catch(() => null);
+                if (fresh && (fresh.profile || Array.isArray(fresh.domains))) {
+                  this.activeCreatorDetail = { ...this.activeCreatorDetail, ...fresh };
+                  this.creatorTopUrlsTotal = Number(fresh.top_urls_count ?? fresh.domain_ecosystem?.ecosystem_unique_urls ?? this.creatorTopUrlsTotal ?? 0);
+                }
+              }
+            } catch (_) {}
+          })());
+          await Promise.allSettled(fetches);
+          this._refreshIcons();
+        },
+
+        async _probeUnenrolledCreatorPreview(handle, detailReq) {
+          this.activeCreator = null;
+          this.activeCreatorDetail = null;
+          try {
+            const probeRes = await (window.apiFetch || fetch)(
+              '/api/creators/' + encodeURIComponent(handle) + '/latest-pins',
+              detailReq && detailReq.signal ? { signal: detailReq.signal } : {}
+            );
+            if (detailReq && !detailReq.isCurrent()) return;
+            if (probeRes && probeRes.ok) {
+              const data = await probeRes.json().catch(() => ({}));
+              if (detailReq && !detailReq.isCurrent()) return;
+              const isPers = Boolean(data.is_personal_account);
+              const src = data.creator || data.user || { username: handle, display_name: handle };
+              this.creatorPreviewState = {
+                status: 'preview',
+                username: data.username || handle,
+                competitor_id: data.competitor_id || null,
+                creator: src,
+                pins: this.freezeRows(Array.isArray(data.pins) ? data.pins : []),
+                is_personal_account: isPers,
+                account_classification: data.account_classification || (isPers ? 'personal' : 'business'),
+                can_track_creator: Boolean(!isPers && data.can_track_creator),
+                can_track_pins: Boolean(!isPers && data.can_track_pins),
+                is_tracked_in_workspace: Boolean(data.is_tracked_in_workspace),
+                is_enrolled_competitor: Boolean(data.is_enrolled_competitor),
+                preview_only: data.preview_only !== false
+              };
+              if (this.creatorPreviewState.can_track_creator && !this.getVisualFeedFolders().length && typeof this.loadFolders === 'function') {
+                await this.loadFolders();
+                if (detailReq && !detailReq.isCurrent()) return;
+              }
+              const availFolders = this.getVisualFeedFolders();
+              const curPrevFid = String(this.previewTrackFolderId || '').trim();
+              if (!curPrevFid || !availFolders.some((f) => f && String(f.id) === curPrevFid)) {
+                this.previewTrackFolderId = String(this.scopedFolderId || this.folderFilter || (availFolders[0] && availFolders[0].id) || '').trim();
+              }
+              return;
+            }
+          } catch (err) {
+            if (detailReq && this._isAbortError(err, detailReq.signal)) return;
+          }
+          this.creatorPreviewState = {
+            status: 'not_found',
+            username: handle,
+            message: 'This Pinterest handle is not tracked or visible in the active workspace.'
+          };
+        },
+
+        async enrollPreviewCreator() {
+          const st = this.creatorPreviewState;
+          if (!st || st.status !== 'preview' || st.is_personal_account || !st.can_track_creator || this.isEnrollingPreviewCreator) return false;
+          const handle = this.cleanHandle(st.username).toLowerCase();
+          if (!handle) return false;
+          const availFolders = this.getVisualFeedFolders();
+          const targetFolderId = Number(this.previewTrackFolderId || this.scopedFolderId || this.folderFilter || (availFolders[0] && availFolders[0].id) || 0);
+          if (!Number.isInteger(targetFolderId) || targetFolderId <= 0) {
+            this.showToast('Create a campaign first to track business competitors, or use + Watchlist.', 'warning');
+            return false;
+          }
+          this.isEnrollingPreviewCreator = true;
+          try {
+            const body = {
+              username: handle,
+              folder_id: targetFolderId,
+              is_active: true,
+              add_to_watchlist: false
+            };
+            const res = await (window.safeApiFetch || window.apiFetch || fetch)('/api/creators', {
+              method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(body)
+            });
+            const data = await res.json().catch(() => ({}));
+            if (res.ok && data.success !== false) {
+              this._clientCache?.creators?.delete(handle);
+              this.creatorPreviewState = null;
+              this.showToast('Enrolled @' + handle + ' in workspace.', 'success');
+              await this.openCreatorPage(data.competitor || { username: handle, id: data.competitor_id || data.id }, 'overview', false);
+              return true;
+            }
+            this.showToast(data.message || data.error || 'Could not track creator.', 'error');
+            return false;
+          } catch (err) {
+            this.showToast('Network error: ' + (err?.message || 'Unknown error'), 'error');
+            return false;
+          } finally {
+            this.isEnrollingPreviewCreator = false;
+            this._refreshIcons();
+          }
+        },
 
         hasActiveCreatorFullSweep(target = null) {
           const t = target || this.activeCreator;
@@ -41,9 +174,11 @@ export function getDashboardClientCrawlMembers() {
         },
 
         hasOfficialDomainInStudio() {
-          const rawDom = String(this.activeCreatorDetail?.profile?.website_domain || '').trim().toLowerCase().replace(/^www\\./, '');
+          const d = this.activeCreatorDetail || {};
+          const prof = d.profile || {};
+          const rawDom = String(this.activeCreatorMeta?.domain || '').trim().toLowerCase().replace(/^www\\./, '');
           if (!rawDom) return false;
-          if (this.activeCreatorDetail?.profile?.has_official_domain_dossier === true) return true;
+          if (d.has_domain_dossier === true || prof.has_official_domain_dossier === true || prof.has_domain_dossier === true) return true;
           return this.hasDomainInStudio(rawDom);
         },
 
@@ -76,7 +211,7 @@ export function getDashboardClientCrawlMembers() {
 
         onCreatorTabKeydown(event, currentTab) {
           if (!event) return;
-          const tabs = this.externalUrlsCount > 0 ? ['overview', 'all_pins', 'top_urls', 'boards'] : ['overview', 'all_pins', 'boards'];
+          const tabs = ['overview', 'all_pins', 'top_urls', 'boards'];
           const idx = tabs.indexOf(currentTab);
           if (idx < 0) return;
           const k = event.key;
@@ -103,10 +238,27 @@ export function getDashboardClientCrawlMembers() {
           this.fetchCreatorAllPins();
           if (this.activeCreator && typeof window !== 'undefined') {
             const cleanU = this.cleanHandle(this.activeCreator.username).toLowerCase();
-            const targetPath = '/@' + encodeURIComponent(cleanU) + '/all-pins';
+            const targetPath = this.creatorProfileHref(cleanU, 'all-pins');
             if (window.location.pathname !== targetPath) window.history.pushState({ creator: cleanU, tab: 'all_pins' }, '', targetPath);
           }
           this.showToast('Filtered Account Pins to domain: ' + clean, 'info');
+        },
+
+        filterCreatorPinsLinkless() {
+          this.activeCreatorTab = 'all_pins';
+          this.creatorPinsViewMode = 'all';
+          this.creatorAllPinSearch = '';
+          this.creatorAllPinBoard = '';
+          this.pinFilterLinkState = 'linkless';
+          this.activeCreatorAllPinsPage = 1;
+          this.clearSelectedCreatorPins();
+          this.fetchCreatorAllPins();
+          if (this.activeCreator && typeof window !== 'undefined') {
+            const cleanU = this.cleanHandle(this.activeCreator.username).toLowerCase();
+            const targetPath = this.creatorProfileHref(cleanU, 'all-pins');
+            if (window.location.pathname !== targetPath) window.history.pushState({ creator: cleanU, tab: 'all_pins' }, '', targetPath);
+          }
+          this.showToast('Filtered Account Pins to Linkless uploads.', 'info');
         },
 
         async dispatchCreatorCrawlScope(scope, opts = {}) {

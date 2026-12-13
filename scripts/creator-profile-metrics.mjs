@@ -31,7 +31,10 @@ import {
   isDeadZeroOrOneCreator
 } from '../src/domain/normalizers.mjs';
 import { sanitizeDestinationUrl, sanitizeHttpUrl } from '../src/domain/wire-sanitizer.mjs';
-import { pruneDeadZeroOneCreators } from '../src/modules/creators/competitors-crud.mjs';
+import {
+  markCompetitorRemoved404,
+  pruneDeadZeroOneCreators
+} from '../src/modules/creators/competitors-crud.mjs';
 import { Semaphore } from '../src/utils.mjs';
 import { redactSecrets } from '../src/http/security-and-response.mjs';
 import { redactCreator } from '../src/lib/ci-redaction.mjs';
@@ -46,7 +49,9 @@ import {
 import {
   CREATOR_PROFILE_NEG_DEAD_TTL_SECONDS,
   CREATOR_PROFILE_NEG_TRANSIENT_TTL_SECONDS,
+  classifyFetchedCreatorProfile,
   upsertCreatorProfileNegCacheBatch,
+  upsertCreatorNonBusinessCacheBatch,
   stampCreatorProfileAttemptedBatch
 } from '../src/modules/fanout/creator-metrics-due-sql.mjs';
 
@@ -54,7 +59,7 @@ const VALID_MODES = new Set(['due_only', 'workspace_sync', 'force_all']);
 const SYNC_META_KEYS = [
   'account_created_at', 'last_pin_save_time', 'pinterest_id',
   'group_board_count', 'domain_verified', 'is_verified_merchant',
-  'has_catalog', 'video_pin_count', 'story_pin_count'
+  'is_partner', 'has_catalog', 'video_pin_count', 'story_pin_count'
 ];
 
 function parsePositiveIntOrNull(raw) {
@@ -190,6 +195,19 @@ function buildProfileMetricRecord(acc, res, hist = {}) {
   for (const k of SYNC_META_KEYS) {
     if (res[k] !== undefined && res[k] !== null && res[k] !== '') metaUpdate[k] = res[k];
   }
+  const prevStatus = String(acc?.metadata?.profile_status || '').trim().toLowerCase();
+  const wasRemoved404 = (
+    String(acc?.activity_status || '').trim().toLowerCase() === 'removed_404' ||
+    prevStatus === 'removed_404' || prevStatus === 'not_found' || prevStatus === 'gone'
+  );
+  let activityStatus = computeActivityStatus(res.last_pin_save_time);
+  if (wasRemoved404) {
+    activityStatus = 'active';
+    metaUpdate.profile_status = 'active';
+    metaUpdate.removed_at = null;
+    metaUpdate.http_status = 200;
+    metaUpdate.restored_at = new Date().toISOString();
+  }
 
   return {
     dead: false,
@@ -214,7 +232,7 @@ function buildProfileMetricRecord(acc, res, hist = {}) {
       boards_delta_7d: boardsDelta7d,
       follower_count: followers,
       following_count: following,
-      activity_status: computeActivityStatus(res.last_pin_save_time),
+      activity_status: activityStatus,
       meta_update: metaUpdate,
       snap_meta: {
         delta_reach_24h: deltaReach24h,
@@ -311,6 +329,8 @@ async function runWorker(sql, cfg) {
   const flushSem = new Semaphore(1);
   const buffer = [];
   const deadExisting = [];
+  const tombstone404Existing = [];
+  const nonBusinessCacheEntries = [];
   const negCacheEntries = [];
   const transientExistingIds = [];
   let hydrated = 0;
@@ -332,9 +352,16 @@ async function runWorker(sql, cfg) {
     try {
       const res = await fetchUserResource(acc.username, '');
       if (!res?.ok) {
-        if (res?.notFound === true || res?.status === 404) {
-          if (acc.id) deadExisting.push({ id: acc.id, username: acc.username, deadReason: 'not_found' });
-          else { deadNewSkipped += 1; recordNeg(acc.username, 'not_found', CREATOR_PROFILE_NEG_DEAD_TTL_SECONDS); }
+        const rawStatus = Number(res?.httpStatus ?? res?.status ?? 0);
+        if (res?.notFound === true || rawStatus === 404 || rawStatus === 410) {
+          const httpStatus = rawStatus === 410 ? 410 : 404;
+          if (acc.id) {
+            tombstone404Existing.push({ id: acc.id, username: acc.username, httpStatus });
+          } else {
+            deadNewSkipped += 1;
+            nonBusinessCacheEntries.push({ handle: acc.username, classification: 'not_found', is_personal_account: false, httpStatus });
+            recordNeg(acc.username, 'not_found', CREATOR_PROFILE_NEG_DEAD_TTL_SECONDS);
+          }
         } else {
           errors += 1;
           if (acc.id) transientExistingIds.push(acc.id);
@@ -343,11 +370,21 @@ async function runWorker(sql, cfg) {
         return;
       }
 
+      if (!acc.id) {
+        const classified = classifyFetchedCreatorProfile(res, acc.username);
+        if (!classified.eligible) {
+          deadNewSkipped += 1;
+          if (classified.shouldCache30d) nonBusinessCacheEntries.push(classified);
+          recordNeg(acc.username, classified.classification || 'inactive', CREATOR_PROFILE_NEG_DEAD_TTL_SECONDS);
+          return;
+        }
+      }
+
       const hist = acc.id ? (historyMap.get(acc.id) || {}) : {};
       const built = buildProfileMetricRecord(acc, res, hist);
       if (built.dead) {
-        if (acc.id) deadExisting.push({ id: acc.id, username: acc.username, deadReason: built.deadReason });
-        else { deadNewSkipped += 1; recordNeg(acc.username, built.deadReason || 'inactive', CREATOR_PROFILE_NEG_DEAD_TTL_SECONDS); }
+        if (acc.id) deadExisting.push({ id: acc.id, username: acc.username, deadReason: 'inactive' });
+        else { deadNewSkipped += 1; recordNeg(acc.username, 'inactive', CREATOR_PROFILE_NEG_DEAD_TTL_SECONDS); }
         return;
       }
       if (built.ceilingSuppressed) ceilingGuardHits += 1;
@@ -372,17 +409,19 @@ async function runWorker(sql, cfg) {
     await flushChunk(buffer.splice(0, buffer.length));
   }
 
+  const tombStats = await markCompetitorRemoved404(sql, { entries: tombstone404Existing });
   const pruneStats = await pruneDeadEntriesWatchlistSafe(sql, deadExisting);
   for (const pruned of pruneStats.deletedHandles) {
     recordNeg(pruned.username, pruned.status || 'inactive', CREATOR_PROFILE_NEG_DEAD_TTL_SECONDS);
   }
   const attemptedStamped = await stampCreatorProfileAttemptedBatch(sql, transientExistingIds);
+  const nonBizCached = await upsertCreatorNonBusinessCacheBatch(sql, nonBusinessCacheEntries);
   const negCached = await upsertCreatorProfileNegCacheBatch(sql, negCacheEntries);
   console.log(
     `[CreatorProfileMetrics] Done shard ${cfg.workerIndex + 1}/${cfg.workerTotal}: ` +
-    `hydrated=${hydrated}, ceilingGuarded=${ceilingGuardHits}, deadPruned=${pruneStats.deletedCount}, ` +
+    `hydrated=${hydrated}, ceilingGuarded=${ceilingGuardHits}, tombstoned404=${tombStats.tombstoned_count}, deadPruned=${pruneStats.deletedCount}, ` +
     `watchlistProtected=${pruneStats.protectedCount}, deadNewSkipped=${deadNewSkipped}, ` +
-    `negCached=${negCached}, attemptedStamped=${attemptedStamped}, errors=${errors}`
+    `nonBizCached=${nonBizCached}, negCached=${negCached}, attemptedStamped=${attemptedStamped}, errors=${errors}`
   );
 }
 

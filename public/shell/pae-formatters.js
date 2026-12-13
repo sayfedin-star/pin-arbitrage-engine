@@ -50,6 +50,57 @@
     return (Math.round(num) || 0).toLocaleString('en-US');
   }
 
+  function formatNumberSafe(val) {
+    if (isBlankInput(val)) return '0';
+    var num = Number(val);
+    return Number.isFinite(num) ? (Math.round(num) || 0).toLocaleString('en-US') : '0';
+  }
+  function isAtMetricCap(val, explicitFlag) {
+    if (explicitFlag === true) return true;
+    var num = Number(val);
+    return Number.isFinite(num) && num >= 10000001;
+  }
+  function formatCeilingDelta(deltaVal, metricVal, options) {
+    var opts = typeof options === 'string' ? { suffix: options } : (options && typeof options === 'object' ? options : {});
+    if (isAtMetricCap(metricVal, opts.atCap) || (opts.prevVal !== undefined && isAtMetricCap(opts.prevVal))) {
+      return opts.compact ? EM_DASH : (opts.capLabel || 'At 10M+ cap');
+    }
+    return formatDelta(deltaVal, typeof opts.suffix === 'string' ? opts.suffix : '');
+  }
+  function formatUrlPinAgeLabel(item) {
+    if (!item || typeof item !== 'object') return EM_DASH;
+    if (typeof item.pin_age_label === 'string' && item.pin_age_label.trim()) return item.pin_age_label.trim();
+    var pinCount = Number(item.pin_count || 0);
+    if (pinCount <= 1) {
+      var singleAge = item.latest_pin_age_days != null ? item.latest_pin_age_days
+        : (item.newest_pin_at || item.oldest_pin_at || item.created_at_pinterest || item.age_span_days);
+      var lbl = formatUniversalAge(singleAge);
+      return lbl === EM_DASH ? EM_DASH : (lbl + ' old');
+    }
+    var latestLbl = formatUniversalAge(item.latest_pin_age_days != null ? item.latest_pin_age_days : item.newest_pin_at);
+    var spanLbl = formatAgeDays(item.age_span_days);
+    if (latestLbl !== EM_DASH && spanLbl !== EM_DASH) return 'Latest: ' + latestLbl + ' old \u00b7 Span: ' + spanLbl;
+    return spanLbl;
+  }
+  function formatEnrollmentSourceBadge(source) {
+    var s = String(source || '').trim().toLowerCase();
+    if (!s || s === 'manual_filter' || s === 'manual' || s === 'quick_peek_pin' || s === 'manual_track') return 'Manual +Track';
+    if (s === 'auto_serp' || s === 'auto_newborn' || s === 'auto' || s === 'auto_top20') return 'Auto Top-20';
+    return s.replace(/_/g, ' ');
+  }
+  function extractCleanDomain(rawOrObj) {
+    var raw = (rawOrObj && typeof rawOrObj === 'object')
+      ? (rawOrObj.primary_verified_domain || rawOrObj.website_domain || rawOrObj.bio_domain || rawOrObj.domain || rawOrObj.website_url || rawOrObj.destination_url || '')
+      : (rawOrObj == null ? '' : String(rawOrObj));
+    var s = String(raw || '').trim();
+    if (!s) return '';
+    try {
+      var u = new URL(/^https?:\/\//i.test(s) ? s : ('https://' + s));
+      return u.hostname.toLowerCase().replace(/^www\./, '');
+    } catch (_) {
+      return s.toLowerCase().replace(/^https?:\/\/(?:www\.)?/i, '').split(/[/?#]/)[0].replace(/:\d+$/, '').replace(/^www\./, '');
+    }
+  }
   function formatCompactNum(val, decimals) { return formatNumber(val, { compact: true, decimals: decimals !== undefined ? decimals : 1 }); }
   function formatCeilingMetric(val, options) {
     if (isBlankInput(val)) return EM_DASH;
@@ -387,11 +438,19 @@
     var raw = pinOrHandle.creator_username || (pinOrHandle.creator_summary && pinOrHandle.creator_summary.username) || (pinOrHandle.creative && (pinOrHandle.creative.origin_creator_username || pinOrHandle.creative.pinner_username)) || pinOrHandle.origin_creator_username || pinOrHandle.pinner_username || (pinOrHandle.metadata && pinOrHandle.metadata.pinner && pinOrHandle.metadata.pinner.username) || pinOrHandle.username || '';
     return cleanHandle(raw);
   }
-  function creatorProfileHref(handleOrObj) { var user = resolveCanonicalCreatorHandle(handleOrObj); return user ? ('/creators/@' + encodeURIComponent(user)) : '/creators'; }
+  function creatorProfileHref(handleOrObj, subPath) {
+    var user = resolveCanonicalCreatorHandle(handleOrObj);
+    if (!user) return '/creators';
+    var base = '/creators/@' + encodeURIComponent(user);
+    var sub = String(subPath || '').replace(/^\/+/, '');
+    return sub ? (base + '/' + sub) : base;
+  }
   function externalPinterestProfileUrl(handleOrObj) { var user = resolveCanonicalCreatorHandle(handleOrObj); return user ? ('https://www.pinterest.com/' + encodeURIComponent(user) + '/') : 'https://www.pinterest.com/'; }
 
   var formatterExports = {
-    formatNumber: formatNumber, formatCompactNum: formatCompactNum, formatCeilingMetric: formatCeilingMetric,
+    formatNumber: formatNumber, formatNumberSafe: formatNumberSafe, formatCompactNum: formatCompactNum, formatCeilingMetric: formatCeilingMetric,
+    isAtMetricCap: isAtMetricCap, formatCeilingDelta: formatCeilingDelta, formatUrlPinAgeLabel: formatUrlPinAgeLabel,
+    formatEnrollmentSourceBadge: formatEnrollmentSourceBadge, extractCleanDomain: extractCleanDomain,
     fmtNum: fmtNum, formatNullableCount: formatNullableCount, formatReach: formatReach,
     formatCreatorMetric: formatCreatorMetric, formatKeywordSearchVolume: formatKeywordSearchVolume,
     formatPinTaxVolume: formatPinTaxVolume, formatPinTaxBubbleVol: formatPinTaxBubbleVol, formatPinsPerUrl: formatPinsPerUrl,
@@ -417,7 +476,7 @@
 
   win.PAEFormatters = Object.assign({}, win.PAEFormatters || {}, formatterExports);
   win.PAE = Object.assign({}, win.PAE || {}, formatterExports);
-  var globalFormatterNames = ['formatNumber', 'formatCompactNum', 'formatCeilingMetric', 'formatSignedDelta', 'formatUniversalAge', 'formatAge', 'formatVelocity', 'formatDate'];
+  var globalFormatterNames = ['formatNumber', 'formatNumberSafe', 'formatCompactNum', 'formatCeilingMetric', 'isAtMetricCap', 'formatCeilingDelta', 'formatSignedDelta', 'formatUniversalAge', 'formatAge', 'formatVelocity', 'formatDate'];
   for (var gi = 0; gi < globalFormatterNames.length; gi++) {
     if (!win[globalFormatterNames[gi]]) win[globalFormatterNames[gi]] = formatterExports[globalFormatterNames[gi]];
   }

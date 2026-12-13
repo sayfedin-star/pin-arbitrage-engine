@@ -6,7 +6,7 @@
  * - Natural-key shard ID resolver (`resolveLocalCompetitorId`)
  */
 
-import { runInTx } from '../../db/client.mjs';
+import { jsonbParam, runInTx } from '../../db/client.mjs';
 import { isFatalPgSqlError } from '../../db/retry.mjs';
 import { normalizePinterestUsername } from '../../domain/normalizers.mjs';
 import { redactSecrets } from '../../http/security-and-response.mjs';
@@ -14,27 +14,113 @@ import { redactCreator, redactText } from '../../lib/ci-redaction.mjs';
 import { pruneOrphanCandidateGraphNodes } from '../related-pins/graph-writer.mjs';
 import { reapOrphanedCreatorsAfterUnlink } from '../workspaces/entity-lifecycle.mjs';
 import { workspaceOwnsCreatorSql } from '../workspaces/ownership-sql.mjs';
+import { creatorNotRemoved404Sql } from '../fanout/creator-metrics-due-sql.mjs';
 
 /**
- * Single-strike dead `(0,0)` / `(1,1)` / HTTP `404` creator pruning.
- * - Immediately purges non-watchlisted dead creators (preserving 100% of `universal_master_pins`),
- *   or unlinks only `workspaceId` and reaps `competitor_profiles` iff zero sibling workspaces remain.
- * - Protects ONLY explicit user-watchlisted creators (`workspace_watchlist`, `entity_type = 'creator'`):
- *   stamps `last_synced_at = NOW()`, `updated_at = NOW()`, and `metadata.profile_status`
- *   (`'not_found'` | `'inactive'`) so they never infinite-loop in `last_synced_at IS NULL`.
- * - Preserves unsynced (`last_synced_at IS NULL`) stubs unless `includeUnsynced: true`.
+ * Non-destructive `Removed · 404` business competitor tombstone marker for confirmed HTTP `404` / `410`.
+ * Preserves 100% of `competitor_profiles`, `folder_competitor_items`, `competitor_history_snapshots`,
+ * and `workspace_creator_tracked_pins` while freezing 24h deltas to `0`, stamping `activity_status = 'removed_404'`,
+ * `metadata.profile_status = 'removed_404'`, `metadata.http_status = 404 | 410`, and preserving
+ * the first-seen `metadata.removed_at` timestamp immutably.
+ */
+export async function markCompetitorRemoved404(sql, {
+  competitorIds = null,
+  entries = null,
+  httpStatus = 404,
+  nowIso = new Date().toISOString()
+} = {}) {
+  const emptyRes = { tombstoned_count: 0, tombstoned_ids: [], tombstoned_rows: [] };
+  if (typeof sql !== 'function') return emptyRes;
+
+  const byStatus = new Map();
+  const addId = (rawId, rawStatus) => {
+    const id = Number(rawId);
+    if (!Number.isInteger(id) || id <= 0) return;
+    const st = Number(rawStatus) === 410 ? 410 : 404;
+    if (!byStatus.has(st)) byStatus.set(st, new Set());
+    byStatus.get(st).add(id);
+  };
+  if (Array.isArray(entries)) {
+    for (const entry of entries) addId(entry?.id ?? entry?.competitorId, entry?.httpStatus ?? entry?.status ?? httpStatus);
+  }
+  if (Array.isArray(competitorIds)) {
+    for (const id of competitorIds) addId(id, httpStatus);
+  }
+  if (byStatus.size === 0) return emptyRes;
+
+  const stampIso = typeof nowIso === 'string' && nowIso.trim() ? nowIso.trim() : new Date().toISOString();
+  const tombstonedIds = [];
+  const tombstonedRows = [];
+
+  for (const [statusCode, idSet] of byStatus.entries()) {
+    const sortedIds = [...idSet].sort((a, b) => a - b);
+    const basePatch = { profile_status: 'removed_404', http_status: statusCode };
+    const firstSeenPatch = { removed_at: stampIso };
+    const updated = await sql`
+      UPDATE competitor_profiles AS cp
+      SET
+        activity_status = 'removed_404',
+        delta_reach_24h = 0,
+        delta_views_24h = 0,
+        delta_pins_24h = 0,
+        delta_boards_24h = 0,
+        last_synced_at = NOW(),
+        updated_at = NOW(),
+        metadata = (
+          CASE WHEN jsonb_typeof(cp.metadata) = 'object' THEN cp.metadata ELSE '{}'::jsonb END
+        ) || ${jsonbParam(sql, basePatch)}
+          || CASE
+            WHEN jsonb_typeof(cp.metadata) = 'object'
+              AND COALESCE(NULLIF(BTRIM(cp.metadata->>'removed_at'), ''), '') <> ''
+            THEN '{}'::jsonb
+            ELSE ${jsonbParam(sql, firstSeenPatch)}
+          END
+      WHERE cp.id = ANY(${sortedIds}::int[])
+      RETURNING cp.id, cp.username, cp.metadata->>'removed_at' AS removed_at;
+    `;
+    const rows = Array.isArray(updated) && updated.length > 0
+      ? updated
+      : sortedIds.map((id) => ({ id, username: '', removed_at: stampIso }));
+    for (const r of rows) {
+      const rid = Number(r?.id);
+      if (Number.isInteger(rid) && rid > 0) tombstonedIds.push(rid);
+      tombstonedRows.push({
+        id: rid,
+        username: r?.username || '',
+        http_status: statusCode,
+        removed_at: r?.removed_at || stampIso
+      });
+    }
+  }
+
+  const dedupedIds = [...new Set(tombstonedIds)].sort((a, b) => a - b);
+  return {
+    tombstoned_count: dedupedIds.length,
+    tombstoned_ids: dedupedIds,
+    tombstoned_rows: tombstonedRows
+  };
+}
+
+/**
+ * Single-strike dead `(0,0)` / `(1,1)` shell creator pruning.
+ * - Confirmed `404` / `410` (`deadReason: 'not_found' | 'gone'`) NEVER deletes or unlinks enrolled
+ *   business competitors: delegates to non-destructive `markCompetitorRemoved404`.
+ * - Live `(0,0)` / `(1,1)` dead shells: immediately purges non-watchlisted dead shells while
+ *   strictly protecting `removed_404` tombstones and explicit cross-workspace watchlisted handles.
  */
 export async function pruneDeadZeroOneCreators(sql, {
   competitorIds = null,
   includeUnsynced = false,
   confirmedDead = false,
   deadReason = 'inactive',
+  httpStatus = 404,
   workspaceId = null
 } = {}) {
   const emptyRes = {
     deleted_count: 0, deleted_ids: [], deleted_usernames: [],
     unlinked_count: 0, unlinked_ids: [],
-    deleted_watchlist_count: 0, protected_ids: []
+    deleted_watchlist_count: 0, protected_ids: [],
+    tombstoned_count: 0, tombstoned_ids: []
   };
   if (!sql) return emptyRes;
 
@@ -43,7 +129,23 @@ export async function pruneDeadZeroOneCreators(sql, {
     : null;
   if (Array.isArray(competitorIds) && scopedIds.length === 0) return emptyRes;
   const scopedWid = Number.isInteger(Number(workspaceId)) && Number(workspaceId) > 0 ? Number(workspaceId) : null;
-  const cleanDeadReason = String(deadReason || '').trim().toLowerCase() === 'not_found' ? 'not_found' : 'inactive';
+  const rawReason = String(deadReason || '').trim().toLowerCase();
+  const isNotFoundReason = rawReason === 'not_found' || rawReason === 'gone' || rawReason === 'removed_404';
+  if (isNotFoundReason) {
+    if (!scopedIds || scopedIds.length === 0) return emptyRes;
+    const tombRes = await markCompetitorRemoved404(sql, {
+      competitorIds: scopedIds,
+      httpStatus: (Number(httpStatus) === 410 || rawReason === 'gone') ? 410 : 404
+    });
+    return {
+      ...emptyRes,
+      protected_ids: tombRes.tombstoned_ids,
+      tombstoned_count: tombRes.tombstoned_count,
+      tombstoned_ids: tombRes.tombstoned_ids,
+      removed_404: tombRes.tombstoned_count > 0
+    };
+  }
+  const cleanDeadReason = 'inactive';
 
   let deletedRows = [];
   let unlinkedIds = [];
@@ -51,6 +153,7 @@ export async function pruneDeadZeroOneCreators(sql, {
 
   await runInTx(sql, async (tx) => {
     const wsOwnerPredSql = scopedWid !== null ? workspaceOwnsCreatorSql(tx, scopedWid, 'cp') : tx`TRUE`;
+    const notRemoved404PredSql = creatorNotRemoved404Sql(tx, 'cp');
     const anyWsWatchlistedPredSql = tx`EXISTS (
       SELECT 1 FROM workspace_watchlist ww
       WHERE (
@@ -76,6 +179,7 @@ export async function pruneDeadZeroOneCreators(sql, {
           FROM competitor_profiles cp
           WHERE cp.id = ANY(${scopedIds}::int[])
             AND ${wsOwnerPredSql}
+            AND ${notRemoved404PredSql}
             AND (${includeUnsynced}::boolean = TRUE OR cp.last_synced_at IS NOT NULL)
             AND (
               ${Boolean(confirmedDead)}::boolean = TRUE
@@ -91,6 +195,7 @@ export async function pruneDeadZeroOneCreators(sql, {
             ${anyWsWatchlistedPredSql} AS is_watchlisted
           FROM competitor_profiles cp
           WHERE ${wsOwnerPredSql}
+            AND ${notRemoved404PredSql}
             AND (${includeUnsynced}::boolean = TRUE OR cp.last_synced_at IS NOT NULL)
             AND (
               (COALESCE(cp.monthly_reach, 0) = 0 AND COALESCE(cp.profile_views, 0) = 0)
@@ -202,6 +307,7 @@ export async function pruneDeadZeroOneCreators(sql, {
         deletedRows = await tx`
           DELETE FROM competitor_profiles cp
           WHERE cp.id = ANY(${idsToDelete}::int[])
+            AND ${notRemoved404PredSql}
             AND NOT EXISTS (
               SELECT 1 FROM workspace_watchlist ww
               WHERE (
@@ -234,7 +340,9 @@ export async function pruneDeadZeroOneCreators(sql, {
     unlinked_count: unlinkedIds.length,
     unlinked_ids: unlinkedIds,
     deleted_watchlist_count: 0,
-    protected_ids: protectedIds
+    protected_ids: protectedIds,
+    tombstoned_count: 0,
+    tombstoned_ids: []
   };
 }
 

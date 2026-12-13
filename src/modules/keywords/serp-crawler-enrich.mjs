@@ -17,6 +17,7 @@ import {
 } from '../../core/pinterest/index.mjs';
 import { isTrueIdeaPin } from '../../core/pinterest/pin-formatter-helpers.mjs';
 import { decodeHtmlEntities, extractImageSignature, toSafePrimitiveString } from '../../domain/normalizers.mjs';
+import { extractDomainOfficialUser } from '../../domain/verified-domain-ownership.mjs';
 import { isSyntheticPinTitle, derivePinTitle } from './folders-crossover-helpers.mjs';
 import { calculateDailyVelocity, isRepinHydrationJump } from '../../lib/math.mjs';
 import { MAX_VISUAL_ANNOTATION_TAGS, sanitizeVisualAnnotations } from '../../domain/pin-intelligence.mjs';
@@ -41,6 +42,43 @@ function classifyVelocityTier(vel) {
   if (vel >= 10) return 'trending';
   if (vel > 0) return 'steady';
   return 'stagnant';
+}
+
+function extractSerpAttribution(item) {
+  const fRaw = toFiniteNumOrNull(item.pinner?.follower_count);
+  const pRaw = toFiniteNumOrNull(item.pinner?.pin_count);
+  const pinnerVerified = Boolean(item.pinner?.is_verified_merchant ?? item.pinner?.isVerifiedMerchant);
+  const pinner = item.pinner ? {
+    username: toSafePrimitiveString(item.pinner.username),
+    full_name: decodeHtmlEntities(toSafePrimitiveString(item.pinner.full_name)),
+    follower_count: fRaw !== null ? Math.max(0, fRaw) : null,
+    pin_count: pRaw !== null ? Math.max(0, pRaw) : null,
+    image_small_url: toSafePrimitiveString(item.pinner.image_small_url),
+    ...(pinnerVerified ? { is_verified_merchant: true } : {})
+  } : null;
+  const pickObj = (a, b) => ((a && typeof a === 'object' && !Array.isArray(a)) ? a : ((b && typeof b === 'object' && !Array.isArray(b)) ? b : null));
+  const rawNative = pickObj(item.native_creator, item.nativeCreator);
+  const nativeCreator = rawNative?.username ? {
+    username: toSafePrimitiveString(rawNative.username),
+    full_name: decodeHtmlEntities(toSafePrimitiveString(rawNative.full_name || rawNative.fullName)),
+    image_small_url: toSafePrimitiveString(rawNative.image_small_url || rawNative.imageMediumUrl || rawNative.image_medium_url)
+  } : null;
+  const rawOrigin = pickObj(item.origin_pinner, item.originPinner);
+  const oRaw = toFiniteNumOrNull(rawOrigin?.follower_count ?? rawOrigin?.followerCount);
+  const originPinner = rawOrigin?.username ? {
+    username: toSafePrimitiveString(rawOrigin.username),
+    full_name: decodeHtmlEntities(toSafePrimitiveString(rawOrigin.full_name || rawOrigin.fullName)),
+    follower_count: oRaw !== null ? Math.max(0, oRaw) : null,
+    is_verified_merchant: Boolean(rawOrigin.is_verified_merchant ?? rawOrigin.isVerifiedMerchant)
+  } : null;
+  return {
+    pinner,
+    nativeCreator,
+    originPinner,
+    originCreatorUsername: nativeCreator?.username || originPinner?.username || null,
+    domainOfficialUser: extractDomainOfficialUser(item),
+    creatorIsVerifiedMerchant: Boolean(pinnerVerified || item.creator?.is_verified_merchant)
+  };
 }
 
 export function buildPreparedSerpPins({
@@ -201,17 +239,9 @@ export function buildPreparedSerpPins({
     const origH = toFiniteNumOrNull(item.images?.['736x']?.height ?? item.images?.orig?.height) ?? 354;
     const { aspectRatio, aspectRatioTier } = classifyAspectRatio(origW, origH);
 
-    const parsedFollowersRaw = toFiniteNumOrNull(item.pinner?.follower_count);
-    const parsedPinnerFollowers = parsedFollowersRaw !== null ? Math.max(0, parsedFollowersRaw) : null;
-    const parsedPinCountRaw = toFiniteNumOrNull(item.pinner?.pin_count);
-    const parsedPinnerPinCount = parsedPinCountRaw !== null ? Math.max(0, parsedPinCountRaw) : null;
-    const pinner = item.pinner ? {
-      username: toSafePrimitiveString(item.pinner.username),
-      full_name: decodeHtmlEntities(toSafePrimitiveString(item.pinner.full_name)),
-      follower_count: parsedPinnerFollowers,
-      pin_count: parsedPinnerPinCount,
-      image_small_url: toSafePrimitiveString(item.pinner.image_small_url)
-    } : null;
+    const {
+      pinner, nativeCreator, originPinner, originCreatorUsername, domainOfficialUser, creatorIsVerifiedMerchant
+    } = extractSerpAttribution(item);
 
     const rawCreatedAt = item.created_at || item.createdAt || null;
     const createdAt = (typeof rawCreatedAt === 'string' || typeof rawCreatedAt === 'number' || rawCreatedAt instanceof Date) ? rawCreatedAt : null;
@@ -255,7 +285,13 @@ export function buildPreparedSerpPins({
       pin_id: pinId, rank_position: rank, title: finalTitle, description, alt_text: altText,
       domain, destination_url: destinationUrl, image_url: imageUrl,
       image_signature: extractImageSignature(item, imageUrl),
-      creator_username: pinner?.username || null, pinner_username: pinner?.username || null, board_name: boardName,
+      creator_username: pinner?.username || null, pinner_username: pinner?.username || null,
+      ...(originCreatorUsername ? { origin_creator_username: originCreatorUsername } : {}),
+      ...(nativeCreator ? { native_creator: nativeCreator } : {}),
+      ...(originPinner ? { origin_pinner: originPinner } : {}),
+      ...(domainOfficialUser ? { domain_official_user: domainOfficialUser } : {}),
+      ...(creatorIsVerifiedMerchant ? { creator_is_verified_merchant: true } : {}),
+      board_name: boardName,
       save_count: confirmedSaves, has_explicit_saves: hasExplicitItemSaves, repin_count: confirmedRepins,
       comment_count: confirmedComments, reaction_count: reactionCount, daily_save_velocity: velocity,
       daily_repin_velocity: deltaRepins24h, delta_repins_24h: deltaRepins24h,
@@ -277,6 +313,11 @@ export function buildPreparedSerpPins({
         ),
         breakout_score: Math.round(((confirmedSaves || 0) / Math.max(1, pinAgeDays ?? 7)) * 10),
         pin_age_days: pinAgeDays, pinner, reactions: reactionsObj, reaction_count: reactionCount,
+        ...(nativeCreator ? { native_creator: nativeCreator } : {}),
+        ...(originPinner ? { origin_pinner: originPinner } : {}),
+        ...(originCreatorUsername ? { origin_creator_username: originCreatorUsername } : {}),
+        ...(domainOfficialUser ? { domain_official_user: domainOfficialUser } : {}),
+        ...(creatorIsVerifiedMerchant ? { creator_is_verified_merchant: true } : {}),
         board_name: boardName, alt_text: altText, is_deep_hydrated: false
       }
     });
@@ -426,6 +467,11 @@ export async function enrichSerpPinsWithPidgetsAndHybrid({
               };
             }
             if (!p.creator_username && pData.pinner.username) p.creator_username = pData.pinner.username;
+          }
+          const pidgetOfficial = extractDomainOfficialUser(pData);
+          if (pidgetOfficial && !p.domain_official_user) {
+            p.domain_official_user = pidgetOfficial;
+            if (p.metadata && !p.metadata.domain_official_user) p.metadata.domain_official_user = pidgetOfficial;
           }
           recomputeVelocityAfterEnrich(p, baselineMap, baselineSnapshotDate, false);
         }

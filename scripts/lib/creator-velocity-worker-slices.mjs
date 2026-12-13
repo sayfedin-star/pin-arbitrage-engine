@@ -11,6 +11,7 @@ import { matchesTargetBoard, parseTargetBoardsTokens } from '../../src/domain/bo
 import { syncCompetitorProfile } from '../../src/modules/creators/competitors-crud.mjs';
 import { syncCompetitorBoards, syncCompetitorBoardPins } from '../../src/modules/creators/boards-service.mjs';
 import { syncCompetitorPins } from '../../src/modules/creators/creator-ingest.mjs';
+import { creatorNotRemoved404Sql } from '../../src/modules/fanout/creator-metrics-due-sql.mjs';
 import { Semaphore } from '../../src/utils.mjs';
 import { redactSecrets } from '../../src/http/security-and-response.mjs';
 import {
@@ -62,7 +63,8 @@ export async function resolveAssignedAccountIds(dbSql, cfg) {
       WITH ordered_creators AS (
         SELECT cp.id, (ROW_NUMBER() OVER (ORDER BY cp.id ASC) - 1) AS row_idx
         FROM competitor_profiles cp
-        WHERE EXISTS (
+        WHERE ${creatorNotRemoved404Sql(dbSql, 'cp')}
+          AND EXISTS (
             SELECT 1
             FROM folder_competitor_items fci
             JOIN keyword_folders kf ON kf.id = fci.folder_id
@@ -83,7 +85,8 @@ export async function resolveAssignedAccountIds(dbSql, cfg) {
     WITH ordered_creators AS (
       SELECT cp.id, (ROW_NUMBER() OVER (ORDER BY cp.id ASC) - 1) AS row_idx
       FROM competitor_profiles cp
-      WHERE (
+      WHERE ${creatorNotRemoved404Sql(dbSql, 'cp')}
+        AND (
           EXISTS (
             SELECT 1 FROM workspace_watchlist ww
             LEFT JOIN workspace_settings ws ON ws.workspace_id = ww.workspace_id
@@ -107,6 +110,10 @@ export async function resolveAssignedAccountIds(dbSql, cfg) {
             WHERE (${cfg.workspaceIdInput}::int IS NULL OR wctp.workspace_id = ${cfg.workspaceIdInput})
               AND wctp.competitor_id = cp.id
               AND wctp.is_active = TRUE
+              AND (
+                EXISTS (SELECT 1 FROM folder_competitor_items fci_w WHERE fci_w.workspace_id = wctp.workspace_id AND fci_w.competitor_id = cp.id AND fci_w.is_active = TRUE)
+                OR EXISTS (SELECT 1 FROM workspace_watchlist ww_w WHERE ww_w.workspace_id = wctp.workspace_id AND ww_w.entity_type = 'creator' AND LOWER(ww_w.entity_key) = LOWER(cp.username))
+              )
               AND ${trackedCreatorPinWatchlistGuardSql(dbSql, { wctpAlias: 'wctp', cpAlias: 'cp' })}
           )
         )
@@ -160,6 +167,7 @@ async function runMultiAccountBatchPhase2Slice(dbSql, batchIds, cfg, { signal = 
       INNER JOIN public.universal_master_pins p ON p.pin_id = wctp.pin_id
       WHERE wctp.is_active = TRUE
         AND wctp.competitor_id = ANY(${batchIds}::int[])
+        AND ${creatorNotRemoved404Sql(dbSql, 'cp')}
         AND ${shardModSql(dbSql, 'wctp.pin_id', workerIndex, workerTotal)}
         AND (${cleanWid}::int IS NULL OR wctp.workspace_id = ${cleanWid})
         AND ${trackedCreatorPinWatchlistGuardSql(dbSql, { wctpAlias: 'wctp', cpAlias: 'cp' })}
@@ -263,7 +271,7 @@ export async function runMultiAccountBatchWorker(
       const profileRes = await syncCompetitorProfileFn(dbSql, targetAccount, '', {
         pulseOnly: false, ...(workspaceIdInput ? { workspaceId: workspaceIdInput } : {})
       });
-      if (profileRes?.pruned) { accountsProcessed++; continue; }
+      if (profileRes?.pruned || profileRes?.tombstoned || profileRes?.is_removed_404) { accountsProcessed++; continue; }
     } catch (err) {
       const msg = redactSecrets(redactText(err?.message || String(err), { handles: [targetAccount], env }));
       console.warn(`[MultiBatch] Profile sync warning (${creatorLabel}):`, msg);

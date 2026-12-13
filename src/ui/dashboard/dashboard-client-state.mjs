@@ -88,10 +88,14 @@ export function getDashboardClientStateMembers() {
 
         // Account Studio State
         activeCreator: null,
+        creatorPreviewState: null,
+        previewTrackFolderId: '',
+        isEnrollingPreviewCreator: false,
         activeCreatorTab: 'overview',
         activeCreatorDetail: null,
         activeCreatorSnapshots: [],
         activeCreatorBoards: [],
+        includeCurators: false,
         isCreatorLoading: false,
         isSyncingActiveCreator: false,
         isLoadingBoards: false,
@@ -105,7 +109,7 @@ export function getDashboardClientStateMembers() {
         creatorMoMTargetMonth: '',
         creatorChartMode: 'reach',
         creatorSnapDensity: 'compact',
-        creatorSnapTimeframe: '7',
+        creatorSnapTimeframe: '10',
         creatorSnapPage: 1,
 
         // Account Pins State (All Account Pins <-> Tracked Daily)
@@ -114,6 +118,7 @@ export function getDashboardClientStateMembers() {
         activeCreatorAllPinsTotal: 0,
         activeCreatorCatalogTotal: 0,
         activeCreatorAllPinsPage: 1,
+        activeCreatorAllPinsLimit: 10,
         activeCreatorAllPinsTotalPages: 1,
         activeCreatorAllPinsBoards: [],
         isLoadingAllPins: false,
@@ -121,8 +126,12 @@ export function getDashboardClientStateMembers() {
         activeCreatorTrackedPins: [],
         activeCreatorTrackedPinsTotal: 0,
         activeCreatorTrackedPinsPage: 1,
-        activeCreatorTrackedPinsLimit: 25,
+        activeCreatorTrackedPinsLimit: 10,
         activeCreatorTrackedPinsTotalPages: 1,
+        trackedPinsEnrollmentFilter: 'all',
+        trackedPinsSearch: '',
+        trackedPinsSort: 'velocity_desc',
+        selectedTrackedPinIds: [],
         isLoadingTrackedPins: false,
 
         creatorAllPinSearch: '',
@@ -140,10 +149,11 @@ export function getDashboardClientStateMembers() {
         selectAllFilteredMode: false,
         isBulkTrackingPins: false,
 
-        // Conditional Website Links State
+        // Website Links State (Always visible)
         activeCreatorTopUrls: [],
         creatorTopUrlsTotal: 0,
         creatorTopUrlsPage: 1,
+        creatorTopUrlsLimit: 10,
         creatorTopUrlsTotalPages: 1,
         creatorTopUrlSearch: '',
         creatorTopUrlSort: 'saves_desc',
@@ -156,7 +166,7 @@ export function getDashboardClientStateMembers() {
         creatorBoardSearch: '',
         creatorBoardSort: 'pins_desc',
         creatorBoardPage: 1,
-        creatorBoardPageSize: 20,
+        creatorBoardPageSize: 10,
 
         // Dedicated Board Detail Page State (/:username/:board)
         activeBoardName: null,

@@ -7,6 +7,7 @@
 
 import { decodeHtmlEntities } from '../../domain/normalizers.mjs';
 import { toCanonicalKeywordSlug } from '../../domain/keyword-slug.mjs';
+import { extractDomainOfficialUser } from '../../domain/verified-domain-ownership.mjs';
 import { markWireDecoded } from '../../domain/wire-sanitizer.mjs';
 import {
   decodeSafeDomainUrl,
@@ -33,6 +34,7 @@ export function consolidateDomainPins({ serpPins = [], umpPins = [], kId = null,
   const pinsMap = new Map();
   const keywordMatrixMap = new Map();
   const accountsMap = new Map();
+  const pinOfficialUsers = [];
 
   const registerPin = (row, sourcePillar) => {
     const pid = String(row.pin_id || '').trim();
@@ -70,6 +72,8 @@ export function consolidateDomainPins({ serpPins = [], umpPins = [], kId = null,
     const rowAspectRatio = row.aspect_ratio || row.metadata?.aspect_ratio || '2:3';
     const rowCreatedAt = row.created_at_pinterest || null;
     const rowAgeDays = computePinAgeDays(rowCreatedAt);
+    const rowOfficialUser = extractDomainOfficialUser(row);
+    if (rowOfficialUser) pinOfficialUsers.push(rowOfficialUser);
     const rowUrlGlobalSaves = row.url_global_saves != null && Number(row.url_global_saves) > 0
       ? Number(row.url_global_saves)
       : null;
@@ -85,6 +89,7 @@ export function consolidateDomainPins({ serpPins = [], umpPins = [], kId = null,
         image_url: decodeSafeDomainImageUrl(row.image_url || ''),
         creator_username: cleanUser,
         ...(row.creator_display_name ? { creator_display_name: decodeHtmlEntities(row.creator_display_name) } : {}),
+        ...(rowOfficialUser ? { domain_official_user: rowOfficialUser } : {}),
         board_name: decodedBoardName,
         saves: Number(row.saves || 0),
         raw_saves: row.saves != null ? Number(row.saves) : null,
@@ -162,6 +167,7 @@ export function consolidateDomainPins({ serpPins = [], umpPins = [], kId = null,
       const safeImg = decodeSafeDomainImageUrl(row.image_url || '');
       if (!existing.image_url && safeImg) existing.image_url = safeImg;
       if (!existing.creator_username && cleanUser) existing.creator_username = cleanUser;
+      if (!existing.domain_official_user && rowOfficialUser) existing.domain_official_user = rowOfficialUser;
       if (!existing.creation_method && row.creation_method) existing.creation_method = row.creation_method;
       if (!existing.is_video && row.is_video) existing.is_video = true;
       if (!existing.created_at_pinterest && rowCreatedAt) {
@@ -319,5 +325,5 @@ export function consolidateDomainPins({ serpPins = [], umpPins = [], kId = null,
     }
   }
 
-  return { pinsMap, keywordMatrixMap, accountsMap };
+  return { pinsMap, keywordMatrixMap, accountsMap, pinOfficialUsers };
 }

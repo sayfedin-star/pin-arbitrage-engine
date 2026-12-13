@@ -334,7 +334,7 @@ describe('26. Stage 1 — Quick Peek 50, View B Sync Boards Upgrade & Watchlist 
     assert.equal(app.activeCreatorBoards.length, 0);
     assert.equal(app.activeCreatorAllPinsTotal, 1);
     assert.equal(app.activeCreatorTopUrls.length, 0);
-    assert.equal(app.activeCreatorTab, 'overview');
+    assert.equal(app.activeCreatorTab, 'top_urls', 'Phase 3A 4-tab parity keeps Website Links tab active with empty state when externalUrlsCount === 0');
     assert.equal(app._clientCache.topUrls.size, 0);
     assert.equal(app._clientCache.creators.get('artisan_baker')?.detail?.has_full_sweep, false);
     for (const ep of ['/api/creators/detail?', '/api/creators/all-pins?', '/api/creators/boards?', '/api/creators/top-urls?']) {

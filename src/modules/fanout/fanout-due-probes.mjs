@@ -113,7 +113,12 @@ export async function probeCreatorsDue(sql, { workspaceId, folderId = null } = {
             UNION
             SELECT wctp.competitor_id
             FROM workspace_creator_tracked_pins wctp
+            JOIN competitor_profiles cp_w ON cp_w.id = wctp.competitor_id
             WHERE wctp.workspace_id = ${wid} AND wctp.is_active = TRUE AND (${fid}::int IS NULL OR wctp.source_folder_id = ${fid})
+              AND (
+                EXISTS (SELECT 1 FROM folder_competitor_items fci_w WHERE fci_w.workspace_id = ${wid} AND fci_w.competitor_id = wctp.competitor_id AND fci_w.is_active = TRUE)
+                OR EXISTS (SELECT 1 FROM workspace_watchlist ww_w WHERE ww_w.workspace_id = ${wid} AND ww_w.entity_type = 'creator' AND LOWER(ww_w.entity_key) = LOWER(cp_w.username))
+              )
           ) ws_comp_ids
           JOIN competitor_profiles cp ON cp.id = ws_comp_ids.competitor_id
           CROSS JOIN LATERAL (SELECT LOWER(TRIM(REPLACE(COALESCE(cp.username, ''), '@', ''))) AS username) vh

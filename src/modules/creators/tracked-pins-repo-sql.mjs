@@ -8,6 +8,7 @@
  * visible with `is_deleted: true` and `NULL` live velocity/gains.
  */
 
+import { escapeSqlWildcards } from '../../utils.mjs';
 import { parseStrictPositiveInt } from '../../lib/validators.mjs';
 import { liveMasterPinPredicateSql, isPinTombstoned } from '../../lib/live-pin-sql.mjs';
 import { decodeHtmlEntities, toSafePrimitiveString } from '../../domain/normalizers.mjs';
@@ -19,6 +20,40 @@ import {
 } from '../workspaces/workspace-velocity-sql.mjs';
 
 const PINTEREST_CEILING_VALUE = 10000001;
+const VALID_ENROLLMENT_FILTERS = new Set(['all', 'auto', 'manual']);
+
+export function mapEnrollmentBadge(source) {
+  const clean = toSafePrimitiveString(source).trim().toLowerCase();
+  if (clean === 'manual_filter') return 'Manual +Track';
+  if (clean === 'auto_serp' || clean === 'auto_newborn') return 'Auto Top-20';
+  return 'Manual +Track';
+}
+
+function resolveTrackedOrderClause(sql, sort) {
+  const s = toSafePrimitiveString(sort || 'velocity_desc').trim().toLowerCase();
+  const map = {
+    velocity_desc: 'ws_vel.daily_save_velocity DESC NULLS LAST, t.enrolled_at DESC, t.pin_id ASC',
+    saves_desc: 'ump.save_count DESC NULLS LAST, ws_vel.daily_save_velocity DESC NULLS LAST, t.pin_id ASC',
+    repins_desc: 'ump.repin_count DESC NULLS LAST, ump.save_count DESC NULLS LAST, t.pin_id ASC',
+    gains_7d_desc: 'ump.gains_7d DESC NULLS LAST, ws_vel.daily_save_velocity DESC NULLS LAST, t.pin_id ASC',
+    newest: 't.enrolled_at DESC NULLS LAST, t.pin_id ASC',
+    oldest: 't.enrolled_at ASC NULLS LAST, t.pin_id ASC'
+  };
+  return makeRawFrag(sql, map[s] || map.velocity_desc);
+}
+
+function resolveOuterTrackedOrderClause(sql, sort) {
+  const s = toSafePrimitiveString(sort || 'velocity_desc').trim().toLowerCase();
+  const map = {
+    velocity_desc: 'pt.daily_save_velocity DESC NULLS LAST, pt.enrolled_at DESC, pt.pin_id ASC',
+    saves_desc: 'pt.save_count DESC NULLS LAST, pt.daily_save_velocity DESC NULLS LAST, pt.pin_id ASC',
+    repins_desc: 'pt.repin_count DESC NULLS LAST, pt.save_count DESC NULLS LAST, pt.pin_id ASC',
+    gains_7d_desc: 'gains_7d DESC NULLS LAST, pt.daily_save_velocity DESC NULLS LAST, pt.pin_id ASC',
+    newest: 'pt.enrolled_at DESC NULLS LAST, pt.pin_id ASC',
+    oldest: 'pt.enrolled_at ASC NULLS LAST, pt.pin_id ASC'
+  };
+  return makeRawFrag(sql, map[s] || map.velocity_desc);
+}
 
 const sanitizeTrackedImageUrl = (raw) => sanitizeHttpUrl(toSafePrimitiveString(raw), { allowRelative: false }) || null;
 const sanitizeTrackedDestUrl = (raw) => {
@@ -39,16 +74,31 @@ function makeRawFrag(sql, text) {
  */
 export async function listCreatorTrackedPins(
   sql,
-  { workspaceId = 1, competitorId = null, sourceFolderId = null, limit = 100, offset = 0 } = {}
+  {
+    workspaceId = 1,
+    competitorId = null,
+    sourceFolderId = null,
+    enrollmentFilter = 'all',
+    q = '',
+    sort = 'velocity_desc',
+    limit = 10,
+    offset = 0
+  } = {}
 ) {
   if (!sql) throw new Error('Database client (sql) is required.');
   const wid = resolveWorkspaceId(workspaceId);
   const cid = resolveOptionalPositiveInt(competitorId);
   const fid = resolveOptionalPositiveInt(sourceFolderId);
+  const rawEnrollFilter = toSafePrimitiveString(enrollmentFilter || 'all').trim().toLowerCase();
+  const safeEnrollFilter = VALID_ENROLLMENT_FILTERS.has(rawEnrollFilter) ? rawEnrollFilter : 'all';
+  const cleanSearch = toSafePrimitiveString(q).trim();
+  const searchPattern = cleanSearch ? `%${escapeSqlWildcards(cleanSearch.toLowerCase())}%` : null;
   const parsedLimit = Number(limit);
-  const safeLimit = Number.isFinite(parsedLimit) ? Math.min(500, Math.max(1, Math.floor(parsedLimit))) : 100;
+  const safeLimit = Number.isFinite(parsedLimit) ? Math.min(100, Math.max(1, Math.floor(parsedLimit))) : 10;
   const parsedOffset = Number(offset);
   const safeOffset = Number.isFinite(parsedOffset) ? Math.max(0, Math.floor(parsedOffset)) : 0;
+  const innerOrderFrag = resolveTrackedOrderClause(sql, sort);
+  const outerOrderFrag = resolveOuterTrackedOrderClause(sql, sort);
 
   const anchorsCteSql = buildWorkspacePinAdmissionAnchorsCteSql(sql, {
     wid,
@@ -65,7 +115,7 @@ export async function listCreatorTrackedPins(
   });
   const livePinSql = liveMasterPinPredicateSql(sql, 'ump');
   const saveHyd7dFrag = makeRawFrag(sql, buildSaveHydrationJumpPredSql({
-    curSaves: 's.latest_saves',
+    curSaves: 'COALESCE(s.latest_saves, pt.save_count)',
     prevSaves: 's.base_saves_7d',
     curRepins: 's.latest_repins',
     prevRepins: 's.base_repins_7d',
@@ -78,11 +128,24 @@ export async function listCreatorTrackedPins(
   const [countRows, rows] = await Promise.all([
     sql`
       SELECT COUNT(*)::int AS total
-      FROM public.workspace_creator_tracked_pins
-      WHERE workspace_id = ${wid}
-        AND (${cid}::int IS NULL OR competitor_id = ${cid})
-        AND (${fid}::int IS NULL OR source_folder_id = ${fid})
-        AND is_active = TRUE
+      FROM public.workspace_creator_tracked_pins t
+      JOIN public.universal_master_pins ump ON ump.pin_id = t.pin_id
+      WHERE t.workspace_id = ${wid}
+        AND (${cid}::int IS NULL OR t.competitor_id = ${cid})
+        AND (${fid}::int IS NULL OR t.source_folder_id = ${fid})
+        AND t.is_active = TRUE
+        AND (
+          ${safeEnrollFilter} = 'all'
+          OR (${safeEnrollFilter} = 'manual' AND t.enrollment_source = 'manual_filter')
+          OR (${safeEnrollFilter} = 'auto' AND t.enrollment_source IN ('auto_serp', 'auto_newborn'))
+        )
+        AND (
+          ${searchPattern}::text IS NULL
+          OR LOWER(COALESCE(ump.title, '')) LIKE ${searchPattern} ESCAPE '\\'
+          OR LOWER(COALESCE(ump.clean_domain, '')) LIKE ${searchPattern} ESCAPE '\\'
+          OR LOWER(COALESCE(ump.board_name, '')) LIKE ${searchPattern} ESCAPE '\\'
+          OR t.pin_id LIKE ${searchPattern} ESCAPE '\\'
+        )
     `,
     sql`
       WITH tracked_scope AS MATERIALIZED (
@@ -94,6 +157,11 @@ export async function listCreatorTrackedPins(
           AND (${cid}::int IS NULL OR t.competitor_id = ${cid})
           AND (${fid}::int IS NULL OR t.source_folder_id = ${fid})
           AND t.is_active = TRUE
+          AND (
+            ${safeEnrollFilter} = 'all'
+            OR (${safeEnrollFilter} = 'manual' AND t.enrollment_source = 'manual_filter')
+            OR (${safeEnrollFilter} = 'auto' AND t.enrollment_source IN ('auto_serp', 'auto_newborn'))
+          )
       ),
       ${anchorsCteSql},
       paged_tracked AS (
@@ -119,7 +187,14 @@ export async function listCreatorTrackedPins(
         JOIN public.universal_master_pins ump ON ump.pin_id = t.pin_id
         LEFT JOIN ws_pin_anchors pa ON pa.pin_id = t.pin_id
         ${velocityLateralSql}
-        ORDER BY ws_vel.daily_save_velocity DESC NULLS LAST, t.enrolled_at DESC, t.pin_id ASC
+        WHERE (
+          ${searchPattern}::text IS NULL
+          OR LOWER(COALESCE(ump.title, '')) LIKE ${searchPattern} ESCAPE '\\'
+          OR LOWER(COALESCE(ump.clean_domain, '')) LIKE ${searchPattern} ESCAPE '\\'
+          OR LOWER(COALESCE(ump.board_name, '')) LIKE ${searchPattern} ESCAPE '\\'
+          OR t.pin_id LIKE ${searchPattern} ESCAPE '\\'
+        )
+        ORDER BY ${innerOrderFrag}
         LIMIT ${safeLimit}
         OFFSET ${safeOffset}
       )
@@ -133,14 +208,14 @@ export async function listCreatorTrackedPins(
         pt.is_deleted, pt.deleted_status,
         pt.daily_save_velocity, pt.delta_saves_24h, pt.delta_repins_24h,
         CASE
-          WHEN pt.is_deleted OR COALESCE(ws_span.elapsed_days, 0) < 7 THEN NULL::bigint
+          WHEN pt.is_deleted OR COALESCE(ws_span.elapsed_days, 0) < 6 THEN NULL::bigint
           WHEN COALESCE(pt.save_count, 0) >= ${PINTEREST_CEILING_VALUE}
             OR COALESCE(ws_span.has_ceiling_endpoint, FALSE) = TRUE
             THEN 0::bigint
+          WHEN ws_span.ws_gains_7d IS NOT NULL THEN ws_span.ws_gains_7d
           WHEN pt.first_discovered_at IS NULL
             OR pt.anchor_date > (pt.first_discovered_at AT TIME ZONE 'UTC')::date
-            THEN ws_span.ws_gains_7d
-          WHEN ws_span.ws_gains_7d IS NOT NULL THEN ws_span.ws_gains_7d
+            THEN NULL::bigint
           WHEN pt.raw_gains_7d IS NULL THEN NULL::bigint
           WHEN pt.raw_gains_7d >= ${PINTEREST_CEILING_VALUE}
             OR (pt.save_count IS NOT NULL AND (pt.save_count - pt.raw_gains_7d) >= ${PINTEREST_CEILING_VALUE})
@@ -155,9 +230,9 @@ export async function listCreatorTrackedPins(
           s.elapsed_days,
           s.has_ceiling_endpoint,
           CASE
-            WHEN COALESCE(s.elapsed_days, 0) < 7 OR s.latest_saves IS NULL OR s.base_saves_7d IS NULL OR s.base_date_7d IS NULL THEN NULL::bigint
-            WHEN s.has_ceiling_endpoint OR s.latest_saves >= ${PINTEREST_CEILING_VALUE} OR s.base_saves_7d >= ${PINTEREST_CEILING_VALUE} OR ${saveHyd7dFrag} THEN 0::bigint
-            ELSE GREATEST(0, s.latest_saves - s.base_saves_7d)::bigint
+            WHEN COALESCE(s.elapsed_days, 0) < 6 OR COALESCE(s.latest_saves, pt.save_count) IS NULL OR s.base_saves_7d IS NULL OR s.base_date_7d IS NULL THEN NULL::bigint
+            WHEN s.has_ceiling_endpoint OR COALESCE(s.latest_saves, pt.save_count) >= ${PINTEREST_CEILING_VALUE} OR s.base_saves_7d >= ${PINTEREST_CEILING_VALUE} OR ${saveHyd7dFrag} THEN 0::bigint
+            ELSE GREATEST(0, COALESCE(s.latest_saves, pt.save_count) - s.base_saves_7d)::bigint
           END AS ws_gains_7d
         FROM (
           SELECT
@@ -166,10 +241,10 @@ export async function listCreatorTrackedPins(
             MAX(pdm.recorded_date) AS latest_date,
             (ARRAY_AGG(pdm.save_count ORDER BY pdm.recorded_date DESC))[1] AS latest_saves,
             (ARRAY_AGG(pdm.repin_count ORDER BY pdm.recorded_date DESC))[1] AS latest_repins,
-            (ARRAY_AGG(pdm.save_count ORDER BY pdm.recorded_date DESC) FILTER (WHERE pdm.recorded_date <= (pdm.latest_d - make_interval(days => 7))::date))[1] AS base_saves_7d,
-            (ARRAY_AGG(pdm.recorded_date ORDER BY pdm.recorded_date DESC) FILTER (WHERE pdm.recorded_date <= (pdm.latest_d - make_interval(days => 7))::date))[1] AS base_date_7d,
-            (ARRAY_AGG(pdm.repin_count ORDER BY pdm.recorded_date DESC) FILTER (WHERE pdm.recorded_date <= (pdm.latest_d - make_interval(days => 7))::date))[1] AS base_repins_7d,
-            (ARRAY_AGG(pdm.is_hydrated ORDER BY pdm.recorded_date DESC) FILTER (WHERE pdm.recorded_date <= (pdm.latest_d - make_interval(days => 7))::date))[1] AS base_hyd_7d
+            (ARRAY_AGG(pdm.save_count ORDER BY pdm.recorded_date DESC) FILTER (WHERE pdm.recorded_date <= LEAST((NOW() AT TIME ZONE 'UTC')::date - 6, pdm.latest_d - 6)))[1] AS base_saves_7d,
+            (ARRAY_AGG(pdm.recorded_date ORDER BY pdm.recorded_date DESC) FILTER (WHERE pdm.recorded_date <= LEAST((NOW() AT TIME ZONE 'UTC')::date - 6, pdm.latest_d - 6)))[1] AS base_date_7d,
+            (ARRAY_AGG(pdm.repin_count ORDER BY pdm.recorded_date DESC) FILTER (WHERE pdm.recorded_date <= LEAST((NOW() AT TIME ZONE 'UTC')::date - 6, pdm.latest_d - 6)))[1] AS base_repins_7d,
+            (ARRAY_AGG(pdm.is_hydrated ORDER BY pdm.recorded_date DESC) FILTER (WHERE pdm.recorded_date <= LEAST((NOW() AT TIME ZONE 'UTC')::date - 6, pdm.latest_d - 6)))[1] AS base_hyd_7d
           FROM (
             SELECT
               pdm.recorded_date, pdm.save_count, pdm.repin_count, pdm.is_hydrated,
@@ -184,7 +259,7 @@ export async function listCreatorTrackedPins(
           ) pdm
         ) s
       ) ws_span ON TRUE
-      ORDER BY pt.daily_save_velocity DESC NULLS LAST, pt.enrolled_at DESC, pt.pin_id ASC
+      ORDER BY ${outerOrderFrag}
     `
   ]);
 
@@ -193,7 +268,9 @@ export async function listCreatorTrackedPins(
     const isDeleted = Boolean(row.is_deleted === true || isPinTombstoned(row));
     return {
       ...row,
+      enrollment_badge: mapEnrollmentBadge(row.enrollment_source),
       is_deleted: isDeleted,
+      is_removed_404: isDeleted,
       deleted_status: row.deleted_status || (isDeleted ? 'archived_404' : null),
       creator_display_name: row.creator_display_name ? decodeHtmlEntities(row.creator_display_name) : null,
       title: row.title ? decodeHtmlEntities(row.title) : null,

@@ -140,9 +140,10 @@ export function getDashboardClientPinsMembers() {
             if (this.pinFilterMinVelocity !== '') p.set('min_velocity', String(this.pinFilterMinVelocity));
             if (this.pinFilterLinkState && this.pinFilterLinkState !== 'all') p.set('link_filter', this.pinFilterLinkState);
             if (this.creatorAllPinSort) p.set('sort', this.creatorAllPinSort);
-            p.set('scope', 'official');
+            p.set('scope', this.includeCurators ? 'ecosystem' : 'official');
+            p.set('include_curators', this.includeCurators ? 'true' : 'false');
             p.set('page', this.activeCreatorAllPinsPage || 1);
-            p.set('limit', 25);
+            p.set('limit', String(Math.max(1, Number(this.activeCreatorAllPinsLimit) || 10)));
 
             const res = await (window.apiFetch || fetch)(
               '/api/creators/all-pins?' + p.toString(),
@@ -170,12 +171,41 @@ export function getDashboardClientPinsMembers() {
           }
         },
 
+        isTrackedPinSelected(pinId) {
+          if (!pinId) return false;
+          return Array.isArray(this.selectedTrackedPinIds) && this.selectedTrackedPinIds.includes(String(pinId));
+        },
+
+        toggleTrackedPinSelection(pinId) {
+          if (!pinId) return;
+          const s = String(pinId);
+          const next = Array.isArray(this.selectedTrackedPinIds) ? [...this.selectedTrackedPinIds] : [];
+          const idx = next.indexOf(s);
+          if (idx >= 0) next.splice(idx, 1);
+          else next.push(s);
+          this.selectedTrackedPinIds = next;
+        },
+
+        toggleSelectAllTrackedPins(checked) {
+          if (!checked) { this.selectedTrackedPinIds = []; return; }
+          this.selectedTrackedPinIds = Array.from(new Set((this.activeCreatorTrackedPins || []).map(p => String(p.pin_id || '')).filter(Boolean)));
+        },
+
+        clearSelectedTrackedPins() { this.selectedTrackedPinIds = []; },
+
+        async bulkRemoveSelectedTrackedPins() {
+          if (!Array.isArray(this.selectedTrackedPinIds) || this.selectedTrackedPinIds.length === 0) return;
+          const ids = [...this.selectedTrackedPinIds];
+          await this.removeTrackedPins(ids);
+          this.selectedTrackedPinIds = [];
+        },
+
         async fetchCreatorTrackedPins() {
           if (!this.activeCreator) return;
           const handle = this.cleanHandle(this.activeCreator.username);
           const numericId = this.getNumericCreatorId(this.activeCreator);
           if (!numericId && !handle) return;
-          const limit = Math.max(1, Number(this.activeCreatorTrackedPinsLimit) || 25);
+          const limit = Math.max(1, Number(this.activeCreatorTrackedPinsLimit) || 10);
           const page = Math.max(1, Number(this.activeCreatorTrackedPinsPage) || 1);
           const offset = (page - 1) * limit;
           this.isLoadingTrackedPins = true;
@@ -185,6 +215,13 @@ export function getDashboardClientPinsMembers() {
             if (handle) p.set('username', handle);
             p.set('limit', String(limit));
             p.set('offset', String(offset));
+            if (this.trackedPinsEnrollmentFilter && this.trackedPinsEnrollmentFilter !== 'all') {
+              p.set('enrollment_filter', this.trackedPinsEnrollmentFilter);
+            }
+            if (this.trackedPinsSearch && this.trackedPinsSearch.trim()) {
+              p.set('q', this.trackedPinsSearch.trim());
+            }
+            if (this.trackedPinsSort) p.set('sort', this.trackedPinsSort);
             const res = await (window.apiFetch || fetch)('/api/creators/tracked-pins?' + p.toString());
             if (res.ok) {
               const data = await res.json();
@@ -194,6 +231,7 @@ export function getDashboardClientPinsMembers() {
                 1,
                 Number(data.total_pages || Math.ceil(this.activeCreatorTrackedPinsTotal / limit))
               );
+              this.selectedTrackedPinIds = [];
               if (page > this.activeCreatorTrackedPinsTotalPages && this.activeCreatorTrackedPinsTotal > 0) {
                 this.activeCreatorTrackedPinsPage = this.activeCreatorTrackedPinsTotalPages;
               }
@@ -244,7 +282,7 @@ export function getDashboardClientPinsMembers() {
             );
             const data = await res.json().catch(() => ({}));
             if (res.ok && data.success) {
-              this.showToast('Enrolled ' + formatNumberSafe(data.enrolled_count) + ' pin(s) for daily tracking.', 'success');
+              this.showToast('Enrolled ' + this.formatNumberSafe(data.enrolled_count) + ' pin(s) for daily tracking.', 'success');
               this.clearSelectedCreatorPins();
               await Promise.all([this.fetchCreatorAllPins(), this.fetchCreatorTrackedPins()]);
             } else {
@@ -318,9 +356,10 @@ export function getDashboardClientPinsMembers() {
             if (res.ok && data.success) {
               const drop = new Set(pinIds.map(String));
               this.activeCreatorTrackedPins = this.freezeRows(this.activeCreatorTrackedPins.filter(tp => !drop.has(String(tp.pin_id))));
+              this.selectedTrackedPinIds = (this.selectedTrackedPinIds || []).filter(id => !drop.has(String(id)));
               this.activeCreatorAllPins = this.freezeRows(this.activeCreatorAllPins.map(p => (drop.has(String(p.pin_id)) ? { ...p, is_tracked: false } : p)));
               this.activeCreatorTrackedPinsTotal = Math.max(0, Number(this.activeCreatorTrackedPinsTotal || 0) - Number(data.removed_count || pinIds.length));
-              const lim = Math.max(1, Number(this.activeCreatorTrackedPinsLimit) || 25);
+              const lim = Math.max(1, Number(this.activeCreatorTrackedPinsLimit) || 10);
               this.activeCreatorTrackedPinsTotalPages = Math.max(1, Math.ceil(this.activeCreatorTrackedPinsTotal / lim));
               if (this.activeCreatorTrackedPins.length === 0 && this.activeCreatorTrackedPinsTotal > 0 && this.activeCreatorTrackedPinsPage > 1) {
                 this.activeCreatorTrackedPinsPage = Math.max(1, this.activeCreatorTrackedPinsPage - 1);

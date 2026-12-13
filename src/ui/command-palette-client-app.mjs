@@ -28,7 +28,7 @@ export function getAppSidebarClientScriptCode() {
         }
       }
 
-      function formatCompactNum(val) {
+      function paeCompactMetric(val) {
         var n = Number(val || 0);
         if (!isFinite(n) || n <= 0) return '0';
         return (typeof window !== 'undefined' && window.PAE && typeof window.PAE.formatCeilingMetric === 'function')
@@ -127,7 +127,7 @@ export function getAppSidebarClientScriptCode() {
               if (Array.isArray(res.keywords) && res.keywords.length > 0) {
                 var kwItems = res.keywords.map(function(k) {
                   var hasVol = k.search_volume != null && k.search_volume !== '' && isFinite(Number(k.search_volume));
-                  var volText = hasVol ? (formatCompactNum(Number(k.search_volume)) + ' vol') : '— vol';
+                  var volText = hasVol ? (paeCompactMetric(Number(k.search_volume)) + ' vol') : '— vol';
                   var pins = Number(k.active_pin_count || 0);
                   var kwHref = (typeof window !== 'undefined' && window.PAE && typeof window.PAE.keywordHref === 'function')
                     ? window.PAE.keywordHref(k.slug || k.canonical_keyword || k.keyword || '')
@@ -140,7 +140,7 @@ export function getAppSidebarClientScriptCode() {
               if (Array.isArray(res.creators) && res.creators.length > 0) {
                 var crItems = res.creators.map(function(c) {
                   var audience = Number(c.monthly_reach || 0);
-                  return { uid: 'cr-' + c.id, idx: idx++, kind: 'creator', avatarUrl: c.avatar_url || '', title: decodeText(c.display_name) || ('@' + c.username), subtitle: '@' + c.username + (c.total_pins ? (' · ' + formatCompactNum(c.total_pins) + ' pins') : ''), metric: audience > 0 ? (formatCompactNum(audience) + ' audience') : 'Creator', iconGlyph: '@', iconClass: SLATE_BADGE, url: c.url };
+                  return { uid: 'cr-' + c.id, idx: idx++, kind: 'creator', avatarUrl: c.avatar_url || '', title: decodeText(c.display_name) || ('@' + c.username), subtitle: '@' + c.username + (c.total_pins ? (' · ' + paeCompactMetric(c.total_pins) + ' pins') : ''), metric: audience > 0 ? (paeCompactMetric(audience) + ' audience') : 'Creator', iconGlyph: '@', iconClass: SLATE_BADGE, url: c.url };
                 });
                 sections.push({ key: 'creators', title: 'Creators & Accounts', badge: crItems.length + ' match' + (crItems.length === 1 ? '' : 'es'), items: crItems });
               }
@@ -159,7 +159,7 @@ export function getAppSidebarClientScriptCode() {
                   var subParts = [d.total_pins + ' pins'];
                   if (adBadge) subParts.push(adBadge);
                   if (ageText) subParts.push(ageText);
-                  return { uid: 'dom-' + d.domain, idx: idx++, kind: 'domain', title: d.domain, subtitle: subParts.join(' · '), metric: formatCompactNum(d.total_saves) + ' saves', iconGlyph: 'G', iconClass: SLATE_BADGE, url: d.url };
+                  return { uid: 'dom-' + d.domain, idx: idx++, kind: 'domain', title: d.domain, subtitle: subParts.join(' · '), metric: paeCompactMetric(d.total_saves) + ' saves', iconGlyph: 'G', iconClass: SLATE_BADGE, url: d.url };
                 });
                 sections.push({ key: 'domains', title: 'Domains', badge: domItems.length + ' match' + (domItems.length === 1 ? '' : 'es'), items: domItems });
               }
@@ -169,7 +169,7 @@ export function getAppSidebarClientScriptCode() {
                   var subParts = ['#' + p.pin_id];
                   if (p.domain) subParts.push(p.domain);
                   var vel = Number(p.daily_save_velocity || 0);
-                  var metricText = vel > 0 ? ('+' + vel.toFixed(0) + '/d') : (formatCompactNum(p.save_count) + ' saves');
+                  var metricText = vel > 0 ? ('+' + vel.toFixed(0) + '/d') : (paeCompactMetric(p.save_count) + ' saves');
                   return { uid: 'pin-' + p.pin_id, idx: idx++, kind: 'pin', title: decodeText(p.title) || ('Pin #' + p.pin_id), subtitle: subParts.join(' · '), metric: metricText, iconGlyph: '#', iconClass: SLATE_BADGE, url: p.url };
                 });
                 sections.push({ key: 'pins', title: 'Pins', badge: pinItems.length + ' match' + (pinItems.length === 1 ? '' : 'es'), items: pinItems });

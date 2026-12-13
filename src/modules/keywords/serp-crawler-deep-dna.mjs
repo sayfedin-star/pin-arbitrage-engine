@@ -10,6 +10,7 @@ import { isPinTombstoned, buildCanonicalTombstoneMetadata } from '../../lib/live
 import { fetchPinHybrid } from '../../core/pinterest/index.mjs';
 import { isSyntheticPinTitle } from './folders-crossover-helpers.mjs';
 import { MAX_VISUAL_ANNOTATION_TAGS, sanitizeVisualAnnotations } from '../../domain/pin-intelligence.mjs';
+import { extractDomainOfficialUser } from '../../domain/verified-domain-ownership.mjs';
 import {
   isStage1AnnotationCheckSatisfied,
   buildStage1DeepDnaMetaPatch
@@ -87,6 +88,19 @@ export async function enrichSerpPinsDeepDna({
         if (typeof cached.is_repin === 'boolean') p.metadata.is_repin = cached.is_repin;
         if (cached.root_pin_id) p.metadata.root_pin_id = cached.root_pin_id;
         if (typeof cached.root_age_verified === 'boolean') p.metadata.root_age_verified = cached.root_age_verified;
+        const retainedOfficial = extractDomainOfficialUser(p) || extractDomainOfficialUser(cached);
+        if (retainedOfficial) {
+          p.domain_official_user = retainedOfficial;
+          p.metadata.domain_official_user = retainedOfficial;
+        }
+        if (!p.native_creator && cached.metadata?.native_creator) {
+          p.native_creator = cached.metadata.native_creator;
+          p.metadata.native_creator = cached.metadata.native_creator;
+        }
+        if (!p.origin_pinner && cached.metadata?.origin_pinner) {
+          p.origin_pinner = cached.metadata.origin_pinner;
+          p.metadata.origin_pinner = cached.metadata.origin_pinner;
+        }
       }
     }
     return false;
@@ -207,7 +221,19 @@ export async function enrichSerpPinsDeepDna({
         for (const k of DEEP_DNA_METADATA_KEYS) {
           if (scraped[k]) p.metadata[k] = scraped[k];
         }
-        if (scraped.domain_official_user?.username) p.metadata.domain_official_user = scraped.domain_official_user;
+        const scrapedOfficial = extractDomainOfficialUser(scraped) || extractDomainOfficialUser(p);
+        if (scrapedOfficial) {
+          p.domain_official_user = scrapedOfficial;
+          p.metadata.domain_official_user = scrapedOfficial;
+        }
+        if (scraped.native_creator?.username) {
+          p.native_creator = scraped.native_creator;
+          p.metadata.native_creator = scraped.native_creator;
+        }
+        if (scraped.creator_is_verified_merchant === true || scraped.pinner?.is_verified_merchant === true) {
+          p.creator_is_verified_merchant = true;
+          p.metadata.creator_is_verified_merchant = true;
+        }
         if (scraped.board_pin_count) p.metadata.board_pin_count = Number(scraped.board_pin_count);
         if (Array.isArray(scraped.seo_related_interests) && scraped.seo_related_interests.length > 0) p.metadata.seo_related_interests = scraped.seo_related_interests;
         if (Array.isArray(scraped.category_breadcrumbs) && scraped.category_breadcrumbs.length > 0) p.metadata.category_breadcrumbs = scraped.category_breadcrumbs;

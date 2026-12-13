@@ -9,7 +9,7 @@ import { renderCampaignWorkspaceHeader } from '../campaign-workspace-header.mjs'
 
 export function renderCreatorsLedgerView({ safeFolderId = '' } = {}) {
   return `      <!-- VIEW A: CALM CREATORS RADAR -->
-      <template x-if="!activeCreator">
+      <template x-if="!activeCreator && !creatorPreviewState">
         <div class="space-y-6">
           ${safeFolderId ? renderCampaignWorkspaceHeader({ activeRoom: 'creators', folderId: safeFolderId }) : ''}
 
@@ -169,7 +169,7 @@ export function renderCreatorsLedgerView({ safeFolderId = '' } = {}) {
                     <tr class="hover:bg-slate-50 dark:hover:bg-slate-800/40 transition">
                       <!-- Creator Handle -> Account Studio -->
                       <td class="py-3 px-4 font-sans">
-                        <a :href="'/@' + encodeURIComponent(cleanHandle(c.username))"
+                        <a :href="creatorProfileHref(c.username)"
                            @click="onCreatorLinkClick($event, c)"
                            class="flex items-center gap-3 group min-w-0">
                           <template x-if="safeImg(c.avatar_url)">
@@ -181,10 +181,18 @@ export function renderCreatorsLedgerView({ safeFolderId = '' } = {}) {
                                  x-text="cleanHandle(c.username).slice(0, 1).toUpperCase() || '?'"></div>
                           </template>
                           <div class="min-w-0">
-                            <div class="font-semibold text-slate-900 dark:text-slate-100 group-hover:underline truncate max-w-[220px]"
-                                 x-text="decodeText(c.display_name || cleanHandle(c.username))"></div>
-                            <div class="flex items-center gap-1.5 min-w-0 mt-0.5">
-                              <span class="text-[11px] font-mono tabular-nums text-slate-500 dark:text-slate-400 truncate max-w-[160px]"
+                            <div class="flex items-center gap-1.5 min-w-0">
+                              <span class="font-semibold text-slate-900 dark:text-slate-100 group-hover:underline truncate max-w-[200px]"
+                                    x-text="decodeText(c.display_name || cleanHandle(c.username))"></span>
+                              <template x-if="c.is_removed_404 === true">
+                                <span class="inline-flex items-center px-1.5 py-0.5 rounded text-[10px] font-semibold text-rose-600 dark:text-rose-400 border shrink-0"
+                                      style="background:rgba(225,29,72,.08);border-color:rgba(225,29,72,.35)"
+                                      :title="c.removed_at ? ('Removed ' + formatLocaleDate(c.removed_at)) : 'Account returned 404'"
+                                      x-text="c.removed_at ? ('Removed · 404 · ' + formatLocaleDate(c.removed_at)) : 'Removed · 404'"></span>
+                              </template>
+                            </div>
+                            <div class="flex flex-wrap items-center gap-1.5 min-w-0 mt-0.5">
+                              <span class="text-[11px] font-mono tabular-nums text-slate-500 dark:text-slate-400 truncate max-w-[150px]"
                                     x-text="'@' + cleanHandle(c.username)"></span>
                               <template x-if="isCreatorWatchlisted(c)">
                                 <span class="inline-flex items-center px-1.5 py-0.5 rounded text-[10px] font-semibold bg-slate-900 text-white dark:bg-slate-100 dark:text-slate-900 shrink-0">Watchlisted</span>
@@ -192,39 +200,54 @@ export function renderCreatorsLedgerView({ safeFolderId = '' } = {}) {
                               <template x-if="!isCreatorWatchlisted(c) && (c.discovery_source === 'serp_auto' || c.discovery_source === 'discovered' || c.auto_discovered)">
                                 <span class="inline-flex items-center px-1.5 py-0.5 rounded text-[10px] font-semibold bg-slate-100 text-slate-600 border border-slate-200 dark:bg-slate-800 dark:text-slate-300 dark:border-slate-700 shrink-0">SERP Discovered</span>
                               </template>
+                              <template x-for="camp in (Array.isArray(c.campaigns) ? c.campaigns.slice(0, 2) : [])" :key="'camp-' + (camp.folder_id || camp.name)">
+                                <span class="inline-flex items-center px-1.5 py-0.5 rounded text-[10px] font-medium bg-slate-100 text-slate-700 border border-slate-200 dark:bg-slate-800 dark:text-slate-300 dark:border-slate-700 truncate max-w-[120px]"
+                                      x-text="decodeText(camp.name)"></span>
+                              </template>
+                              <template x-if="Array.isArray(c.campaigns) && c.campaigns.length > 2">
+                                <span class="inline-flex items-center px-1.5 py-0.5 rounded text-[10px] font-mono font-medium bg-slate-100 text-slate-600 border border-slate-200 dark:bg-slate-800 dark:text-slate-300 dark:border-slate-700 shrink-0"
+                                      :title="c.campaigns.map(x => decodeText(x.name)).join(', ')"
+                                      x-text="'+' + (c.campaigns.length - 2)"></span>
+                              </template>
                             </div>
                           </div>
                         </a>
                       </td>
 
-                      <!-- Total audience + 24h Gain -->
+                      <!-- Total audience + 24h Gain / 10M+ Cap -->
                       <td class="py-3 px-3 text-right">
                         <div class="font-semibold text-slate-900 dark:text-slate-100"
                              x-text="formatCeilingMetric(c.monthly_reach)"
-                             :title="Number(c.monthly_reach) === 10000001 ? '10M+ public cap' : ''"></div>
+                             :title="isAtMetricCap(c.monthly_reach, c.at_reach_cap) ? 'At 10M+ public cap' : ''"></div>
                         <div class="mt-0.5">
-                          <template x-if="Number(c.delta_reach_24h ?? c.delta_24h ?? 0) > 0">
+                          <template x-if="isAtMetricCap(c.monthly_reach, c.at_reach_cap)">
+                            <span class="inline-flex items-center px-1.5 py-0.5 rounded text-[10px] font-sans font-semibold bg-amber-50 text-amber-800 border border-amber-200 dark:bg-amber-950/60 dark:text-amber-300 dark:border-amber-800/60">At 10M+ cap</span>
+                          </template>
+                          <template x-if="!isAtMetricCap(c.monthly_reach, c.at_reach_cap) && Number(c.delta_reach_24h ?? c.delta_24h ?? 0) > 0">
                             <span class="inline-flex items-center px-1.5 py-0.5 rounded text-[10px] font-semibold bg-emerald-50 text-emerald-700 dark:bg-emerald-950/60 dark:text-emerald-400"
                                   x-text="'+' + formatNumber(c.delta_reach_24h ?? c.delta_24h) + ' 24h'"></span>
                           </template>
-                          <template x-if="!(Number(c.delta_reach_24h ?? c.delta_24h ?? 0) > 0)">
+                          <template x-if="!isAtMetricCap(c.monthly_reach, c.at_reach_cap) && !(Number(c.delta_reach_24h ?? c.delta_24h ?? 0) > 0)">
                             <span class="text-[10px] text-slate-400"
                                   x-text="formatDelta(c.delta_reach_24h ?? c.delta_24h, ' 24h')"></span>
                           </template>
                         </div>
                       </td>
 
-                      <!-- Impressions + 24h Delta -->
+                      <!-- Impressions + 24h Delta / 10M+ Cap -->
                       <td class="py-3 px-3 text-right">
                         <div class="font-semibold text-slate-700 dark:text-slate-300"
                              x-text="formatCeilingMetric(c.profile_views)"
-                             :title="Number(c.profile_views) === 10000001 ? '10M+ public cap' : ''"></div>
+                             :title="isAtMetricCap(c.profile_views, c.at_views_cap) ? 'At 10M+ public cap' : ''"></div>
                         <div class="mt-0.5">
-                          <template x-if="Number(c.delta_views_24h ?? 0) > 0">
+                          <template x-if="isAtMetricCap(c.profile_views, c.at_views_cap)">
+                            <span class="inline-flex items-center px-1.5 py-0.5 rounded text-[10px] font-sans font-semibold bg-amber-50 text-amber-800 border border-amber-200 dark:bg-amber-950/60 dark:text-amber-300 dark:border-amber-800/60">At 10M+ cap</span>
+                          </template>
+                          <template x-if="!isAtMetricCap(c.profile_views, c.at_views_cap) && Number(c.delta_views_24h ?? 0) > 0">
                             <span class="inline-flex items-center px-1.5 py-0.5 rounded text-[10px] font-semibold bg-emerald-50 text-emerald-700 dark:bg-emerald-950/60 dark:text-emerald-400"
                                   x-text="'+' + formatNumber(c.delta_views_24h) + ' 24h'"></span>
                           </template>
-                          <template x-if="!(Number(c.delta_views_24h ?? 0) > 0)">
+                          <template x-if="!isAtMetricCap(c.profile_views, c.at_views_cap) && !(Number(c.delta_views_24h ?? 0) > 0)">
                             <span class="text-[10px] text-slate-400"
                                   x-text="formatDelta(c.delta_views_24h, ' 24h')"></span>
                           </template>
@@ -235,21 +258,37 @@ export function renderCreatorsLedgerView({ safeFolderId = '' } = {}) {
                       <td class="py-3 px-3 text-right font-semibold text-slate-800 dark:text-slate-200"
                           x-text="formatNumber(c.total_pins)"></td>
 
-                      <!-- Domain -->
+                      <!-- Domain (Zero-404: internal ONLY when has_domain_dossier === true; Verified ONLY when verified_domain === true) -->
                       <td class="py-3 px-3">
-                        <template x-if="extractCreatorDomain(c) && (c.has_domain_dossier === true || isDomainWatchlisted(extractCreatorDomain(c)))">
-                          <a :href="'/domains/' + encodeURIComponent(extractCreatorDomain(c))"
-                             class="text-slate-700 dark:text-slate-300 hover:text-slate-950 dark:hover:text-white hover:underline truncate max-w-[160px] block"
-                             x-text="extractCreatorDomain(c)"></a>
+                        <template x-if="extractCreatorDomain(c) && c.has_domain_dossier === true">
+                          <div class="inline-flex items-center gap-1.5 max-w-[200px]">
+                            <a :href="'/domains/' + encodeURIComponent(extractCreatorDomain(c))"
+                               class="text-slate-700 dark:text-slate-300 hover:text-slate-950 dark:hover:text-white hover:underline truncate"
+                               x-text="extractCreatorDomain(c)"></a>
+                            <template x-if="c.verified_domain === true">
+                              <span class="inline-flex items-center gap-0.5 px-1.5 py-0.5 rounded text-[9px] font-sans font-semibold bg-emerald-50 text-emerald-700 dark:bg-emerald-950/60 dark:text-emerald-400 border border-emerald-200 dark:border-emerald-800/60 shrink-0">
+                                <i data-lucide="check" class="w-2.5 h-2.5" aria-hidden="true"></i>
+                                <span>Verified</span>
+                              </span>
+                            </template>
+                          </div>
                         </template>
-                        <template x-if="extractCreatorDomain(c) && !(c.has_domain_dossier === true || isDomainWatchlisted(extractCreatorDomain(c)))">
-                          <a :href="safeUrl(c.website_url || ('https://' + extractCreatorDomain(c)))"
-                             target="_blank" rel="noopener noreferrer"
-                             class="inline-flex items-center gap-1 text-slate-600 dark:text-slate-400 hover:text-slate-950 dark:hover:text-white hover:underline max-w-[160px]"
-                             :title="'Visit ' + extractCreatorDomain(c) + ' externally'">
-                            <span class="truncate" x-text="extractCreatorDomain(c)"></span>
-                            <i data-lucide="external-link" class="w-2.5 h-2.5 shrink-0" aria-hidden="true"></i>
-                          </a>
+                        <template x-if="extractCreatorDomain(c) && c.has_domain_dossier !== true">
+                          <div class="inline-flex items-center gap-1.5 max-w-[200px]">
+                            <a :href="safeUrl(c.website_url || ('https://' + extractCreatorDomain(c)))"
+                               target="_blank" rel="noopener noreferrer"
+                               class="inline-flex items-center gap-1 text-slate-600 dark:text-slate-400 hover:text-slate-950 dark:hover:text-white hover:underline min-w-0"
+                               :title="'Visit ' + extractCreatorDomain(c) + ' externally'">
+                              <span class="truncate" x-text="extractCreatorDomain(c)"></span>
+                              <i data-lucide="external-link" class="w-2.5 h-2.5 shrink-0" aria-hidden="true"></i>
+                            </a>
+                            <template x-if="c.verified_domain === true">
+                              <span class="inline-flex items-center gap-0.5 px-1.5 py-0.5 rounded text-[9px] font-sans font-semibold bg-emerald-50 text-emerald-700 dark:bg-emerald-950/60 dark:text-emerald-400 border border-emerald-200 dark:border-emerald-800/60 shrink-0">
+                                <i data-lucide="check" class="w-2.5 h-2.5" aria-hidden="true"></i>
+                                <span>Verified</span>
+                              </span>
+                            </template>
+                          </div>
                         </template>
                         <template x-if="!extractCreatorDomain(c)">
                           <span class="text-slate-400">—</span>

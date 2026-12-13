@@ -11,6 +11,7 @@ import { liveMasterPinPredicateSql, isPinTombstoned, buildCanonicalTombstoneMeta
 import { normalizeCanonicalCreationMethod, toSafePrimitiveString } from '../../domain/normalizers.mjs';
 import { MAX_VISUAL_ANNOTATION_TAGS, normalizeExternalDomain } from '../../domain/pin-intelligence.mjs';
 import { extractAuthenticPinTitle, isAiVisionCaptionTitle } from '../../domain/pin-title-engine.mjs';
+import { extractDomainOfficialUser, normalizeDomainOfficialUser } from '../../domain/verified-domain-ownership.mjs';
 import { sanitizeDestinationUrl, sanitizeHttpUrl } from '../../domain/wire-sanitizer.mjs';
 
 const PLACEHOLDER_PIN_TITLE_RE = /^Pin\s+#?\d+$/i;
@@ -99,6 +100,43 @@ function normalizeAnnotationsList(raw) {
   return out;
 }
 
+function normalizeNamedUserPatch(raw) {
+  if (!raw || typeof raw !== 'object' || Array.isArray(raw)) return null;
+  const username = cleanStr(raw.username);
+  if (!username) return null;
+  const fullName = toSafePrimitiveString(raw.full_name ?? raw.fullName ?? '').trim();
+  const followerCount = toNonNegInt(raw.follower_count ?? raw.followerCount);
+  const imageUrl = sanitizeHttpUrl(raw.image_url ?? raw.image_medium_url ?? raw.imageMediumUrl ?? raw.image_small_url ?? '', { allowRelative: false }) || null;
+  return {
+    username,
+    ...(fullName ? { full_name: fullName } : {}),
+    ...(followerCount !== null ? { follower_count: followerCount } : {}),
+    ...(imageUrl ? { image_url: imageUrl } : {}),
+    ...(raw.is_verified_merchant === true || raw.isVerifiedMerchant === true ? { is_verified_merchant: true } : {})
+  };
+}
+
+function buildAttributionMetadataPatch(source = {}, basePatch = {}) {
+  const patch = (basePatch && typeof basePatch === 'object' && !Array.isArray(basePatch)) ? { ...basePatch } : {};
+  const officialUser = extractDomainOfficialUser(source) || normalizeDomainOfficialUser(patch.domain_official_user);
+  if (officialUser) patch.domain_official_user = officialUser;
+  else delete patch.domain_official_user;
+  const pinner = normalizeNamedUserPatch(source.pinner || patch.pinner);
+  if (pinner) patch.pinner = pinner;
+  const nativeCreator = normalizeNamedUserPatch(source.native_creator || source.nativeCreator || patch.native_creator);
+  if (nativeCreator) patch.native_creator = nativeCreator;
+  const originPinner = normalizeNamedUserPatch(source.origin_pinner || source.originPinner || patch.origin_pinner);
+  if (originPinner) patch.origin_pinner = originPinner;
+  const verifiedMerchant = Boolean(
+    source.creator_is_verified_merchant === true ||
+    source.pinner?.is_verified_merchant === true ||
+    source.pinner?.isVerifiedMerchant === true ||
+    patch.creator_is_verified_merchant === true
+  );
+  if (verifiedMerchant) patch.creator_is_verified_merchant = true;
+  return { patch, officialUser, pinner, nativeCreator, originPinner, verifiedMerchant };
+}
+
 export function normalizePinResourceDetails(formatted) {
   if (!formatted || typeof formatted !== 'object') return null;
   const pinId = String(formatted.pin_id || formatted.id || '').trim();
@@ -120,6 +158,7 @@ export function normalizePinResourceDetails(formatted) {
   const annotations = normalizeAnnotationsList(formatted.visual_annotations ?? formatted.annotations ?? formatted.tags);
   const createdIso = toIsoOrNull(formatted.created_at_pinterest || formatted.created_at);
   const creationMethod = normalizeCanonicalCreationMethod(formatted.creation_method || formatted.method || '', { isHydrated: true }) || 'pinterest_platform';
+  const attr = buildAttributionMetadataPatch(formatted, formatted.metadata_patch);
 
   return {
     id: pinId, pin_id: pinId,
@@ -131,6 +170,12 @@ export function normalizePinResourceDetails(formatted) {
     dominant_color: safeHexColor(formatted.dominant_color),
     creator_username: cleanStr(formatted.creator_username), pinner_username: cleanStr(formatted.pinner_username),
     origin_creator_username: cleanStr(formatted.origin_creator_username),
+    ...(attr.pinner ? { pinner: attr.pinner } : {}),
+    ...(attr.nativeCreator ? { native_creator: attr.nativeCreator } : {}),
+    ...(attr.originPinner ? { origin_pinner: attr.originPinner } : {}),
+    domain_official_user: attr.officialUser,
+    creator_is_verified_merchant: attr.verifiedMerchant,
+    metadata_patch: attr.patch,
     board_id: cleanStr(formatted.board_id), board_name: cleanStr(formatted.board_name),
     board_url: sanitizeHttpUrl(formatted.board_url || '', { allowRelative: true, pinterestBase: true }) || null,
     is_video: Boolean(formatted.is_video), is_carousel: Boolean(formatted.is_carousel),
@@ -177,6 +222,18 @@ export async function upsertMasterCatalogNonDestructiveTx(tx, rawRows = [], { dr
     const createdIso = toIsoOrNull(r.created_at_pinterest ?? r.pin_created_at);
     const rawMethod = toSafePrimitiveString(r.creation_method || '').trim();
     const creationMethod = rawMethod ? (normalizeCanonicalCreationMethod(rawMethod, { isHydrated: true }) || 'pinterest_platform') : 'pinterest_platform';
+    const prevRow = dedup.get(pid);
+    const prevPatch = (prevRow?.metadata_patch && typeof prevRow.metadata_patch === 'object') ? prevRow.metadata_patch : {};
+    const incPatch = (r.metadata_patch && typeof r.metadata_patch === 'object' && !Array.isArray(r.metadata_patch)) ? r.metadata_patch : {};
+    const mergedBasePatch = { ...prevPatch };
+    for (const [k, v] of Object.entries(incPatch)) {
+      if (v !== undefined && v !== null && v !== '') mergedBasePatch[k] = v;
+    }
+    const attrPatch = buildAttributionMetadataPatch(r, mergedBasePatch).patch;
+    if (!attrPatch.domain_official_user) {
+      const prevOfficial = normalizeDomainOfficialUser(prevPatch.domain_official_user);
+      if (prevOfficial) attrPatch.domain_official_user = prevOfficial;
+    }
     dedup.set(pid, {
       pin_id: pid, title: safeTitle, description: cleanStr(r.description), visual_annotations: anns,
       save_count: saves, repin_count: repins, comment_count: toNonNegInt(r.comment_count),
@@ -193,7 +250,7 @@ export async function upsertMasterCatalogNonDestructiveTx(tx, rawRows = [], { dr
       is_video: Boolean(r.is_video), is_carousel: Boolean(r.is_carousel),
       is_product: Boolean(r.is_product), is_repin: Boolean(r.is_repin),
       is_hydrated: Boolean(r.is_hydrated || saves !== null || repins !== null || anns.length > 0 || createdIso),
-      metadata_patch: (r.metadata_patch && typeof r.metadata_patch === 'object' && !Array.isArray(r.metadata_patch)) ? r.metadata_patch : {}
+      metadata_patch: attrPatch
     });
   }
   const rows = Array.from(dedup.values()).sort((a, b) => a.pin_id.localeCompare(b.pin_id));
@@ -298,7 +355,8 @@ export async function upsertMasterCatalogNonDestructiveTx(tx, rawRows = [], { dr
            OR (COALESCE(NULLIF(BTRIM(universal_master_pins.creation_method), ''), 'unhydrated_stub') IN ('unhydrated_stub', 'pinterest_platform') AND NULLIF(BTRIM(EXCLUDED.creation_method), '') IS NOT NULL AND EXCLUDED.creation_method NOT IN ('unhydrated_stub', 'pinterest_platform'))
            OR (COALESCE(universal_master_pins.is_hydrated, FALSE) = FALSE AND COALESCE(EXCLUDED.is_hydrated, FALSE) = TRUE)
            OR (NULLIF(EXCLUDED.metadata->>'deep_dna_checked_at', '') IS NOT NULL AND EXCLUDED.metadata->>'deep_dna_checked_at' IS DISTINCT FROM universal_master_pins.metadata->>'deep_dna_checked_at')
-           OR (NULLIF(EXCLUDED.metadata->>'empty_annotation_retried_at', '') IS NOT NULL AND EXCLUDED.metadata->>'empty_annotation_retried_at' IS DISTINCT FROM universal_master_pins.metadata->>'empty_annotation_retried_at'))
+           OR (NULLIF(EXCLUDED.metadata->>'empty_annotation_retried_at', '') IS NOT NULL AND EXCLUDED.metadata->>'empty_annotation_retried_at' IS DISTINCT FROM universal_master_pins.metadata->>'empty_annotation_retried_at')
+           OR (EXCLUDED.metadata->'domain_official_user' IS DISTINCT FROM universal_master_pins.metadata->'domain_official_user' AND EXCLUDED.metadata->'domain_official_user' IS NOT NULL))
         RETURNING 1
       ) SELECT COUNT(*)::int AS cnt FROM upserted;
     `;

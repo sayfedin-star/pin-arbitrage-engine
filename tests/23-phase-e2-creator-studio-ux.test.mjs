@@ -78,9 +78,9 @@ describe('Phase E2: Self-Sufficient Creator Studio View B, Unified Modal & Hygie
     // Zero banned bare symmetric 3-card metric rows in View B headers/ribbons
     assert.equal(/(?<![:-])\bgrid-cols-3\b/.test(dashHtml), false, 'Dashboard SSR must not use banned bare grid-cols-3 symmetric metric rows');
 
-    // Top Action Bar: Show 50 Pins + 4-scope [Crawl] dropdown replacing blind Sync Now
-    assert.ok(dashHtml.includes('Show 50 Pins'), 'View B action bar must render Show 50 Pins button');
-    assert.ok(dashHtml.includes('openCreatorVisualFeed(activeCreator.username)'), 'Show 50 Pins must invoke openCreatorVisualFeed');
+    // Top Action Bar: Quick Peek 50 + streamlined Sync/Upgrade 4-scope crawl menu replacing blind Sync Now
+    assert.ok(dashHtml.includes('Quick Peek 50'), 'View B action bar must render Quick Peek 50 button');
+    assert.ok(dashHtml.includes('openCreatorVisualFeed(activeCreator.username)'), 'Quick Peek 50 must invoke openCreatorVisualFeed');
     assert.ok(dashHtml.includes('Metrics Only (Pulse)'), '[Crawl] menu must expose Metrics Only (Pulse)');
     assert.ok(dashHtml.includes('Full Sweep (All Pins)'), '[Crawl] menu must expose Full Sweep (All Pins)');
     assert.ok(dashHtml.includes('Single Board'), '[Crawl] menu must expose Single Board');
@@ -353,7 +353,7 @@ describe('Phase E2: Self-Sufficient Creator Studio View B, Unified Modal & Hygie
     assert.deepEqual(Array.from(app.selectedBoardIds), [], 'Successful selected_boards crawl must clear selectedBoardIds');
   });
 
-  it('6. Track Daily disables Select All Filtered when has_full_sweep === false and WAI-ARIA tab keyboard nav skips hidden top_urls', async () => {
+  it('6. Track Daily disables Select All Filtered when has_full_sweep === false and WAI-ARIA tab keyboard nav traverses all 4 tabs unconditionally', async () => {
     const { app, requests } = makeDashboardRig({
       fetchImpl: async (url, method) => {
         if (url === '/api/creators/tracked-pins/bulk' && method === 'POST') {
@@ -379,7 +379,7 @@ describe('Phase E2: Self-Sufficient Creator Studio View B, Unified Modal & Hygie
     await app.bulkTrackCreatorPins();
     assert.ok(requests.some((r) => r.url === '/api/creators/tracked-pins/bulk' && r.body?.mode === 'ids'));
 
-    // WAI-ARIA ArrowRight/ArrowLeft/Home/End roving keyboard nav skips hidden top_urls when externalUrlsCount === 0
+    // WAI-ARIA ArrowRight/ArrowLeft/Home/End roving keyboard nav visits all 4 tabs even when externalUrlsCount === 0
     app.creatorTopUrlsTotal = 0;
     app.activeCreatorTab = 'overview';
     let prevented = false;
@@ -388,13 +388,15 @@ describe('Phase E2: Self-Sufficient Creator Studio View B, Unified Modal & Hygie
     assert.equal(prevented, true);
     assert.equal(app.activeCreatorTab, 'all_pins');
     app.onCreatorTabKeydown(mkEvt('ArrowRight'), 'all_pins');
-    assert.equal(app.activeCreatorTab, 'boards', 'ArrowRight from all_pins must skip hidden top_urls when externalUrlsCount === 0');
+    assert.equal(app.activeCreatorTab, 'top_urls', 'ArrowRight from all_pins must keep Website Links (top_urls) visible even when externalUrlsCount === 0');
+    app.onCreatorTabKeydown(mkEvt('ArrowRight'), 'top_urls');
+    assert.equal(app.activeCreatorTab, 'boards');
     app.onCreatorTabKeydown(mkEvt('Home'), 'boards');
     assert.equal(app.activeCreatorTab, 'overview');
     app.onCreatorTabKeydown(mkEvt('End'), 'overview');
     assert.equal(app.activeCreatorTab, 'boards');
 
-    // When externalUrlsCount > 0, ArrowRight lands on top_urls
+    // When externalUrlsCount > 0, ArrowRight still lands cleanly on top_urls
     app.creatorTopUrlsTotal = 5;
     app.activeCreatorTab = 'all_pins';
     app.onCreatorTabKeydown(mkEvt('ArrowRight'), 'all_pins');

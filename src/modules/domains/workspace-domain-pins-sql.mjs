@@ -57,6 +57,7 @@ export function buildWorkspaceAdmittedPinsCtesSql(sql, wid) {
       SELECT fci.competitor_id
       FROM folder_competitor_items fci
       WHERE fci.workspace_id = ${wid}
+        AND fci.is_active = TRUE
       UNION
       SELECT cp.id AS competitor_id
       FROM workspace_watchlist ww

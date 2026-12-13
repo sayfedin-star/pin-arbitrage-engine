@@ -8,12 +8,21 @@
 import { decodeHtmlEntities, isValidCreatorHandle, SQL_BLOCKED_CREATOR_HANDLES } from '../../domain/normalizers.mjs';
 import { normalizeExternalDomain } from '../../domain/pin-intelligence.mjs';
 import { sanitizeHttpUrl, sanitizeDestinationUrl } from '../../domain/wire-sanitizer.mjs';
+import { fetchUserResource } from '../../core/pinterest/creators.mjs';
+import { Semaphore } from '../../utils.mjs';
 import { queryDomainsWithDossierSet } from '../domains/enrichment-scope-sql.mjs';
 import { sanitizeStoredCeilingDelta } from '../creators/competitors-crud.mjs';
 import { normalizeFolderMetadata } from './folders-crossover-helpers.mjs';
 import { invalidateFolderCache } from '../../lib/cache-registry.mjs';
 import { DEFAULT_WORKSPACE_ID, resolveVerifiedFolder, getWorkspaceSettings, parsePositiveWorkspaceId } from '../workspaces/context.mjs';
+import { getWorkspaceDismissedCreatorHandles } from '../workspaces/entity-lifecycle.mjs';
 import { resolveEffectiveAutoTrackSerpCreators, workspaceOwnsCreatorSql } from '../workspaces/ownership-sql.mjs';
+import {
+  CREATOR_NON_BUSINESS_CACHE_KIND,
+  classifyFetchedCreatorProfile,
+  creatorNotRemoved404Sql,
+  upsertCreatorNonBusinessCacheBatch
+} from '../fanout/creator-metrics-due-sql.mjs';
 import {
   buildWorkspacePinAdmissionAnchorsCteSql,
   buildWorkspaceDailyVelocityLateralSql
@@ -98,10 +107,11 @@ export async function listFolderCreatorsWithDiscovery(sql, folderId, { vaultScop
     LEFT JOIN competitor_profiles cp
       ON LOWER(cp.username) = fcs.clean_username
      AND ${workspaceOwnsCreatorSql(sql, wid, 'cp')}
-    LEFT JOIN folder_competitor_items fci ON fci.folder_id = ${fid} AND fci.workspace_id = ${wid} AND fci.competitor_id = cp.id
+    LEFT JOIN folder_competitor_items fci ON fci.folder_id = ${fid} AND fci.workspace_id = ${wid} AND fci.competitor_id = cp.id AND fci.is_active = TRUE
     LEFT JOIN workspace_watchlist ww ON ww.workspace_id = ${wid} AND ww.entity_type = 'creator' AND LOWER(ww.entity_key) = fcs.clean_username
     WHERE cp.id IS NULL
        OR cp.last_synced_at IS NULL
+       OR COALESCE(cp.activity_status, '') = 'removed_404'
        OR (
          (COALESCE(cp.monthly_reach, 0) > 0 OR COALESCE(cp.profile_views, 0) > 0)
          AND NOT (COALESCE(cp.monthly_reach, 0) = 1 AND COALESCE(cp.profile_views, 0) = 1)
@@ -152,8 +162,10 @@ export async function listFolderCreatorsWithDiscovery(sql, folderId, { vaultScop
     LEFT JOIN workspace_watchlist ww ON ww.workspace_id = ${wid} AND ww.entity_type = 'creator' AND LOWER(ww.entity_key) = LOWER(cp.username)
     LEFT JOIN aggregated_creators ac ON ac.clean_username = LOWER(cp.username)
     WHERE fci.folder_id = ${fid} AND fci.workspace_id = ${wid}
+      AND fci.is_active = TRUE
       AND (
         cp.last_synced_at IS NULL
+        OR COALESCE(cp.activity_status, '') = 'removed_404'
         OR (
           (COALESCE(cp.monthly_reach, 0) > 0 OR COALESCE(cp.profile_views, 0) > 0)
           AND NOT (COALESCE(cp.monthly_reach, 0) = 1 AND COALESCE(cp.profile_views, 0) = 1)
@@ -163,7 +175,11 @@ export async function listFolderCreatorsWithDiscovery(sql, folderId, { vaultScop
 
   const existingUsernames = new Set((rows || []).map((r) => (r.username || '').toLowerCase()));
   const filteredRows = [...(rows || []), ...(linkedItems || []).filter((r) => !existingUsernames.has((r.username || '').toLowerCase()))]
-    .filter((r) => isValidCreatorHandle(r?.username) && ((r && r.competitor_id == null && r.last_synced_at == null) || isAliveFolderCreatorRow(r)));
+    .filter((r) => isValidCreatorHandle(r?.username) && (
+      String(r?.activity_status || '').toLowerCase() === 'removed_404' ||
+      (r && r.competitor_id == null && r.last_synced_at == null) ||
+      isAliveFolderCreatorRow(r)
+    ));
   const candidateDomains = Array.from(new Set(
     filteredRows.map((r) => normalizeExternalDomain(sanitizeDestinationUrl(r.website_url) || '')).filter(Boolean)
   ));
@@ -210,7 +226,11 @@ export async function listFolderCreatorsWithDiscovery(sql, folderId, { vaultScop
   };
 }
 
-export async function autoDiscoverFolderCreatorsForKeyword(sql, keywordId, { workspaceId = null } = {}) {
+export async function autoDiscoverFolderCreatorsForKeyword(
+  sql,
+  keywordId,
+  { workspaceId = null, fetchUserResourceFn = fetchUserResource, probeNewCreators = true } = {}
+) {
   const kid = Number(keywordId);
   if (!kid) return { discovered: 0 };
   const cleanWid = parsePositiveWorkspaceId(workspaceId);
@@ -224,6 +244,8 @@ export async function autoDiscoverFolderCreatorsForKeyword(sql, keywordId, { wor
   `;
   if (!folders || folders.length === 0) return { discovered: 0 };
   const wsSettingsCache = new Map();
+  const wsDismissedCache = new Map();
+  const probedOutcomeByHandle = new Map();
   let totalDiscovered = 0;
   for (const folder of folders) {
     const meta = normalizeFolderMetadata(folder.metadata);
@@ -234,7 +256,67 @@ export async function autoDiscoverFolderCreatorsForKeyword(sql, keywordId, { wor
     }
     const autoTrackEnabled = resolveEffectiveAutoTrackSerpCreators(folder, wsSettingsCache.get(folderWid));
     if (!autoTrackEnabled || meta.auto_discover_creators === false || meta.pause_competitors === true || meta.block_fleet === true || meta.block_gha_fleet === true || ['paused', 'archived'].includes(String(meta.status || '').toLowerCase())) continue;
+
+    if (!wsDismissedCache.has(folderWid)) {
+      wsDismissedCache.set(folderWid, await getWorkspaceDismissedCreatorHandles(sql, folderWid));
+    }
+    const dismissedHandles = wsDismissedCache.get(folderWid) || [];
+    const baseExcluded = Array.from(new Set([...BLOCKED_CREATOR_HANDLES, ...dismissedHandles]));
+    const probeBlockedHandles = [];
+
+    if (probeNewCreators && typeof fetchUserResourceFn === 'function') {
+      const candidateRows = await sql`
+        SELECT DISTINCT LOWER(TRIM(BOTH FROM REPLACE(COALESCE(ump.creator_username, ''), '@', ''))) AS username
+        FROM keyword_serp_positions ksp
+        JOIN universal_master_pins ump ON ump.pin_id = ksp.pin_id
+        WHERE ksp.workspace_id = ${folderWid} AND ksp.keyword_id = ${kid} AND ksp.is_displaced IS FALSE
+          AND NOT EXISTS (SELECT 1 FROM keyword_ignored_pins kip WHERE kip.workspace_id = ${folderWid} AND kip.keyword_id = ksp.keyword_id AND kip.pin_id = ksp.pin_id)
+          AND ump.creator_username IS NOT NULL AND BTRIM(ump.creator_username) <> ''
+          AND LOWER(TRIM(BOTH FROM REPLACE(COALESCE(ump.creator_username, ''), '@', ''))) !~ '^(preview_|__system_)'
+          AND LOWER(TRIM(BOTH FROM REPLACE(COALESCE(ump.creator_username, ''), '@', ''))) ~ '^[a-z0-9][a-z0-9._-]{1,49}$'
+          AND NOT (LOWER(TRIM(BOTH FROM REPLACE(COALESCE(ump.creator_username, ''), '@', ''))) = ANY(${baseExcluded}::text[]))
+          AND NOT EXISTS (
+            SELECT 1 FROM competitor_profiles cp_ex
+            WHERE LOWER(cp_ex.username) = LOWER(TRIM(BOTH FROM REPLACE(COALESCE(ump.creator_username, ''), '@', '')))
+          )
+          AND NOT EXISTS (
+            SELECT 1 FROM trends_cache tc_nb
+            WHERE tc_nb.cache_kind = ${CREATOR_NON_BUSINESS_CACHE_KIND}
+              AND tc_nb.country = 'GL'
+              AND tc_nb.filter_key = LOWER(TRIM(BOTH FROM REPLACE(COALESCE(ump.creator_username, ''), '@', '')))
+              AND tc_nb.expires_at > NOW()
+          )
+        ORDER BY username ASC;
+      `;
+      const newHandles = (Array.isArray(candidateRows) ? candidateRows : [])
+        .map((r) => String(r?.username || '').trim().toLowerCase())
+        .filter((h) => h && isValidCreatorHandle(h));
+      const cacheToWrite = [];
+      const sem = new Semaphore(4);
+      await Promise.all(newHandles.map((handle) => sem.run(async () => {
+        let outcome = probedOutcomeByHandle.get(handle);
+        if (!outcome) {
+          try {
+            const res = await fetchUserResourceFn(handle, '');
+            outcome = classifyFetchedCreatorProfile(res, handle);
+          } catch (_) {
+            outcome = { handle, classification: 'transient_error', eligible: false, shouldCache30d: false };
+          }
+          probedOutcomeByHandle.set(handle, outcome);
+        }
+        if (!outcome.eligible) {
+          probeBlockedHandles.push(handle);
+          if (outcome.shouldCache30d) cacheToWrite.push(outcome);
+        }
+      })));
+      if (cacheToWrite.length > 0) {
+        await upsertCreatorNonBusinessCacheBatch(sql, cacheToWrite);
+      }
+    }
+
+    const excludedHandles = Array.from(new Set([...baseExcluded, ...probeBlockedHandles]));
     const customLabel = `SERP Auto • ${folder.name || 'Folder ' + fid}`;
+    const notRemoved404Sql = creatorNotRemoved404Sql(sql, 'cp');
     const linked = await sql`
       WITH ranked_creators AS (
         SELECT DISTINCT LOWER(TRIM(BOTH FROM REPLACE(COALESCE(ump.creator_username, ''), '@', ''))) AS username
@@ -244,7 +326,14 @@ export async function autoDiscoverFolderCreatorsForKeyword(sql, keywordId, { wor
           AND ump.creator_username IS NOT NULL AND BTRIM(ump.creator_username) <> ''
           AND LOWER(TRIM(BOTH FROM REPLACE(COALESCE(ump.creator_username, ''), '@', ''))) !~ '^(preview_|__system_)'
           AND LOWER(TRIM(BOTH FROM REPLACE(COALESCE(ump.creator_username, ''), '@', ''))) ~ '^[a-z0-9][a-z0-9._-]{1,49}$'
-          AND NOT (LOWER(TRIM(BOTH FROM REPLACE(COALESCE(ump.creator_username, ''), '@', ''))) = ANY(${BLOCKED_CREATOR_HANDLES}::text[]))
+          AND NOT (LOWER(TRIM(BOTH FROM REPLACE(COALESCE(ump.creator_username, ''), '@', ''))) = ANY(${excludedHandles}::text[]))
+          AND NOT EXISTS (
+            SELECT 1 FROM trends_cache tc_nb
+            WHERE tc_nb.cache_kind = ${CREATOR_NON_BUSINESS_CACHE_KIND}
+              AND tc_nb.country = 'GL'
+              AND tc_nb.filter_key = LOWER(TRIM(BOTH FROM REPLACE(COALESCE(ump.creator_username, ''), '@', '')))
+              AND tc_nb.expires_at > NOW()
+          )
       ),
       ensured_profiles AS (
         INSERT INTO competitor_profiles (username, display_name, created_at, updated_at)
@@ -265,14 +354,17 @@ export async function autoDiscoverFolderCreatorsForKeyword(sql, keywordId, { wor
         SELECT cp.id, cp.username
         FROM competitor_profiles cp
         JOIN ranked_creators rc ON LOWER(cp.username) = rc.username
-        WHERE cp.last_synced_at IS NULL
-          OR (
-            (COALESCE(cp.monthly_reach, 0) > 0 OR COALESCE(cp.profile_views, 0) > 0)
-            AND NOT (COALESCE(cp.monthly_reach, 0) = 1 AND COALESCE(cp.profile_views, 0) = 1)
+        WHERE ${notRemoved404Sql}
+          AND (
+            cp.last_synced_at IS NULL
+            OR (
+              (COALESCE(cp.monthly_reach, 0) > 0 OR COALESCE(cp.profile_views, 0) > 0)
+              AND NOT (COALESCE(cp.monthly_reach, 0) = 1 AND COALESCE(cp.profile_views, 0) = 1)
+            )
           )
       )
-      INSERT INTO folder_competitor_items (folder_id, workspace_id, competitor_id, tracking_mode, custom_label, source, added_at)
-      SELECT ${fid}, ${folderWid}, atp.id, 'metrics_only', ${customLabel}, 'serp_auto', NOW()
+      INSERT INTO folder_competitor_items (folder_id, workspace_id, competitor_id, tracking_mode, custom_label, is_active, source, added_at)
+      SELECT ${fid}, ${folderWid}, atp.id, 'metrics_only', ${customLabel}, TRUE, 'serp_auto', NOW()
       FROM alive_target_profiles atp
       ORDER BY atp.id ASC
       ON CONFLICT (folder_id, competitor_id) DO NOTHING

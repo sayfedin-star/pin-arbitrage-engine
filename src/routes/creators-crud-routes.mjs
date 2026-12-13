@@ -172,22 +172,42 @@ export async function creatorsCrudRoutesPlugin(app) {
         });
       }
     }
-    const row = await trackCompetitor(sql, {
-      username: cleanUser,
-      display_name: body?.display_name,
-      is_active: body?.is_active,
-      auto_archive_winning: body?.auto_archive_winning,
-      tracking_mode: body?.tracking_mode,
-      sweep_mode: body?.sweep_mode,
-      custom_label: body?.custom_label,
-      notes: body?.notes,
-      workspaceId: numericWid,
-      folderId: validatedFolderId,
-      addToWatchlist,
-      add_to_watchlist: addToWatchlist,
-      is_synced: false,
-      fetchLive: false
-    });
+    let row;
+    try {
+      row = await trackCompetitor(sql, {
+        username: cleanUser,
+        display_name: body?.display_name,
+        is_active: body?.is_active,
+        auto_archive_winning: body?.auto_archive_winning,
+        tracking_mode: body?.tracking_mode,
+        sweep_mode: body?.sweep_mode,
+        custom_label: body?.custom_label,
+        notes: body?.notes,
+        workspaceId: numericWid,
+        folderId: validatedFolderId,
+        addToWatchlist,
+        add_to_watchlist: addToWatchlist,
+        is_synced: false,
+        fetchLive: false
+      });
+    } catch (err) {
+      if (err?.status === 422 || err?.code === 'PERSONAL_ACCOUNT_NOT_ELIGIBLE') {
+        return jsonResponse({
+          success: false,
+          error: err.code || 'PERSONAL_ACCOUNT_NOT_ELIGIBLE',
+          is_personal_account: true,
+          message: redactSecrets(err.message)
+        }, 422);
+      }
+      if (err?.status === 404 || err?.status === 400) {
+        return jsonResponse({
+          success: false,
+          error: err.code || (err.status === 404 ? 'NOT_FOUND' : 'BAD_REQUEST'),
+          message: redactSecrets(err.message)
+        }, err.status);
+      }
+      throw err;
+    }
     await invalidateCreatorsCache(numericWid);
     return jsonResponse({ success: true, competitor: row });
   });

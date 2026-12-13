@@ -3,6 +3,8 @@
  * Single 2-way segmented toggle + compact 2-row Power Filter Bar +
  * Gmail-style `Select All Filtered (N pins)` banner -> `POST /api/creators/tracked-pins/bulk`.
  */
+import { renderCreatorsProfileTrackedPins } from './creators-profile-tracked-pins.mjs';
+
 export function renderCreatorsProfilePins() {
   return `          <!-- TAB 2: ACCOUNT PINS -->
           <div id="creator-panel-all_pins" role="tabpanel" aria-labelledby="creator-tab-all_pins" x-show="activeCreatorTab === 'all_pins'" class="space-y-4">
@@ -34,13 +36,26 @@ export function renderCreatorsProfilePins() {
                   <!-- Workspace Tracking Pool & Mode Pill -->
                   <span class="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-lg bg-slate-100 dark:bg-slate-800 border border-slate-200 dark:border-slate-700 text-[11px] font-mono tabular-nums text-slate-700 dark:text-slate-300">
                     <i data-lucide="activity" class="w-3 h-3 shrink-0" aria-hidden="true"></i>
-                    <span x-text="'Daily Velocity Pool: ' + formatNumber(activeCreatorTrackedPinsTotal || 0) + ' active pins · 24h Pidgets refresh'"></span>
+                    <span x-text="'Daily Velocity Pool: ' + formatNumber(activeCreatorTrackedPinsTotal || 0) + ' active pins · 24h velocity refresh'"></span>
                   </span>
                   <span class="px-2 py-0.5 rounded-md text-[10px] font-semibold border"
                         :class="hasActiveCreatorFullSweep()
                           ? 'bg-slate-100 dark:bg-slate-800 text-slate-700 dark:text-slate-300 border-slate-200 dark:border-slate-700'
                           : 'bg-amber-50 dark:bg-amber-950/40 text-amber-800 dark:text-amber-300 border-amber-200 dark:border-amber-800/60'"
                         x-text="hasActiveCreatorFullSweep() ? 'Full Sweep Catalog' : 'Metrics Only — SERP/Manual Pins Only'"></span>
+                  <template x-if="creatorPinsViewMode === 'all' && hasVerifiedDomains()">
+                    <div class="inline-flex items-center p-0.5 rounded-xl bg-slate-100 dark:bg-slate-950 border border-slate-200 dark:border-slate-800 text-[11px] font-semibold" role="group" aria-label="Account pins attribution scope">
+                      <button type="button" @click="setIncludeCurators(false)"
+                              class="px-2.5 py-1 rounded-lg transition cursor-pointer"
+                              :class="!includeCurators ? 'bg-slate-900 text-white dark:bg-slate-100 dark:text-slate-900' : 'text-slate-600 dark:text-slate-400 hover:text-slate-900 dark:hover:text-slate-100'">
+                        Creator's Own Pins
+                      </button>
+                      <button type="button" @click="setIncludeCurators(true)"
+                              class="px-2.5 py-1 rounded-lg transition cursor-pointer font-mono tabular-nums"
+                              :class="includeCurators ? 'bg-slate-900 text-white dark:bg-slate-100 dark:text-slate-900' : 'text-slate-600 dark:text-slate-400 hover:text-slate-900 dark:hover:text-slate-100'"
+                              x-text="'+ Third-Party Curators (' + formatNumber(curatorDomainPinsCount) + ')'"></button>
+                    </div>
+                  </template>
                 </div>
 
                 <div class="flex items-center gap-2">
@@ -202,7 +217,7 @@ export function renderCreatorsProfilePins() {
                   <button type="button" @click="openCreatorVisualFeed(activeCreator.username)"
                           class="inline-flex h-9 items-center gap-1.5 px-3.5 rounded-xl border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-900 hover:bg-slate-100 dark:hover:bg-slate-800 text-xs font-semibold text-slate-700 dark:text-slate-200 transition cursor-pointer">
                     <i data-lucide="grid-2x2" class="w-3.5 h-3.5" aria-hidden="true"></i>
-                    <span>Show 50 Pins (Pidgets)</span>
+                    <span>Quick Peek 50</span>
                   </button>
                   <button type="button" @click="dispatchCreatorCrawlScope('full_sweep')" :disabled="isSyncingActiveCreator"
                           class="inline-flex h-9 items-center gap-1.5 px-3.5 rounded-xl bg-slate-900 text-white hover:bg-slate-800 dark:bg-slate-100 dark:text-slate-900 dark:hover:bg-white text-xs font-semibold transition disabled:opacity-50 cursor-pointer">
@@ -255,9 +270,15 @@ export function renderCreatorsProfilePins() {
                           </a>
                         </td>
                         <td class="py-2.5 px-4 font-sans max-w-md">
-                          <a :href="getPinActionHref(p)" :target="hasPinDossier(p) ? null : '_blank'" :rel="hasPinDossier(p) ? null : 'noopener noreferrer'" @click="onPinDossierLinkClick($event, p)"
-                             class="font-semibold text-slate-900 dark:text-slate-100 hover:underline line-clamp-2"
-                             x-text="decodeText(p.title || 'Untitled Pin')"></a>
+                          <div class="flex items-start gap-1.5">
+                            <a :href="getPinActionHref(p)" :target="hasPinDossier(p) ? null : '_blank'" :rel="hasPinDossier(p) ? null : 'noopener noreferrer'" @click="onPinDossierLinkClick($event, p)"
+                               class="font-semibold text-slate-900 dark:text-slate-100 hover:underline line-clamp-2"
+                               x-text="decodeText(p.title || 'Untitled Pin')"></a>
+                            <template x-if="p.is_removed_404 === true">
+                              <span class="inline-flex items-center px-1.5 py-0.5 rounded text-[10px] font-semibold text-rose-600 dark:text-rose-400 border shrink-0"
+                                    style="background:rgba(225,29,72,.08);border-color:rgba(225,29,72,.35)">Removed · 404</span>
+                            </template>
+                          </div>
                           <div class="flex items-center gap-2 mt-1 text-[10px] font-mono tabular-nums text-slate-500 dark:text-slate-400 flex-wrap">
                             <span x-text="p.pin_id"></span>
                             <template x-if="p.destination_url">
@@ -309,12 +330,19 @@ export function renderCreatorsProfilePins() {
                 </table>
               </div>
 
-              <!-- Pagination Bar -->
+              <!-- Standardized Pagination Bar (10 | 25 | 50 | 100) -->
               <div x-show="activeCreatorAllPinsTotal > 0"
-                   class="flex items-center justify-between border-t border-slate-200 dark:border-slate-800 px-5 py-3 bg-slate-50 dark:bg-slate-950/60 text-xs text-slate-500 dark:text-slate-400">
+                   class="flex flex-wrap items-center justify-between gap-2 border-t border-slate-200 dark:border-slate-800 px-5 py-3 bg-slate-50 dark:bg-slate-950/60 text-xs text-slate-500 dark:text-slate-400">
                 <span class="font-mono tabular-nums"
-                      x-text="'Showing ' + (((activeCreatorAllPinsPage - 1) * 25) + 1) + '–' + Math.min(activeCreatorAllPinsPage * 25, activeCreatorAllPinsTotal) + ' of ' + formatNumber(activeCreatorAllPinsTotal) + ' pins'"></span>
+                      x-text="'Showing ' + (((activeCreatorAllPinsPage - 1) * activeCreatorAllPinsLimit) + 1) + '–' + Math.min(activeCreatorAllPinsPage * activeCreatorAllPinsLimit, activeCreatorAllPinsTotal) + ' of ' + formatNumber(activeCreatorAllPinsTotal) + ' pins'"></span>
                 <div class="flex items-center gap-2">
+                  <select x-model.number="activeCreatorAllPinsLimit" @change="activeCreatorAllPinsPage = 1; fetchCreatorAllPins()" aria-label="Account pins rows per page"
+                          class="h-7 rounded-lg border border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-900 px-2 text-xs font-semibold text-slate-700 dark:text-slate-300 cursor-pointer">
+                    <option value="10">10 / page</option>
+                    <option value="25">25 / page</option>
+                    <option value="50">50 / page</option>
+                    <option value="100">100 / page</option>
+                  </select>
                   <button type="button" @click="activeCreatorAllPinsPage = Math.max(1, activeCreatorAllPinsPage - 1); fetchCreatorAllPins()" :disabled="activeCreatorAllPinsPage <= 1"
                           class="rounded-lg border border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-900 px-3 py-1 text-xs font-semibold text-slate-700 dark:text-slate-300 disabled:opacity-40 cursor-pointer">Previous</button>
                   <span class="font-mono tabular-nums text-slate-700 dark:text-slate-300" x-text="'Page ' + activeCreatorAllPinsPage + ' / ' + Math.max(1, activeCreatorAllPinsTotalPages)"></span>
@@ -324,95 +352,6 @@ export function renderCreatorsProfilePins() {
               </div>
             </div>
 
-            <!-- TRACKED DAILY PINS TABLE -->
-            <div x-show="creatorPinsViewMode === 'tracked'" class="rounded-2xl border border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-900 overflow-hidden">
-              <div x-show="isLoadingTrackedPins" class="py-12 text-center text-xs text-slate-500 dark:text-slate-400 font-mono">Loading tracked daily pins...</div>
-
-              <div x-show="!isLoadingTrackedPins && activeCreatorTrackedPins.length === 0" class="py-12 px-6 text-center space-y-2">
-                <p class="text-sm font-semibold text-slate-900 dark:text-slate-100">No pins enrolled for daily tracking yet</p>
-                <p class="text-xs text-slate-500 dark:text-slate-400">Filter pins in All Account Pins and enroll them with 1-click daily tracking.</p>
-                <div class="pt-2">
-                  <button type="button" @click="switchAccountPinsMode('all')"
-                          class="px-3.5 py-2 rounded-xl bg-slate-900 text-white hover:bg-slate-800 dark:bg-slate-100 dark:text-slate-900 dark:hover:bg-white text-xs font-semibold transition cursor-pointer">
-                    Browse All Account Pins
-                  </button>
-                </div>
-              </div>
-
-              <div x-show="!isLoadingTrackedPins && activeCreatorTrackedPins.length > 0" class="overflow-x-auto">
-                <table class="w-full text-left text-xs">
-                  <thead class="bg-slate-50 dark:bg-slate-950/60 border-b border-slate-200 dark:border-slate-800 text-[11px] uppercase tracking-wider text-slate-500 dark:text-slate-400 font-semibold">
-                    <tr>
-                      <th class="py-3 px-3 w-14">Pin</th>
-                      <th class="py-3 px-4">Title &amp; Board</th>
-                      <th class="py-3 px-3 text-right">Saves</th>
-                      <th class="py-3 px-3 text-right">Repins</th>
-                      <th class="py-3 px-3 text-right">24h Vel</th>
-                      <th class="py-3 px-3 text-right">7d Gain</th>
-                      <th class="py-3 px-3">Source</th>
-                      <th class="py-3 px-4 text-right">Action</th>
-                    </tr>
-                  </thead>
-                  <tbody class="divide-y divide-slate-100 dark:divide-slate-800/80 font-mono tabular-nums">
-                    <template x-for="tp in activeCreatorTrackedPins" :key="tp.pin_id">
-                      <tr class="hover:bg-slate-50 dark:hover:bg-slate-800/40 transition">
-                        <td class="py-2.5 px-3 w-14">
-                          <a :href="getPinActionHref(tp)" :target="hasPinDossier(tp) ? null : '_blank'" :rel="hasPinDossier(tp) ? null : 'noopener noreferrer'" @click="onPinDossierLinkClick($event, tp)" :aria-label="'Inspect Pin ' + tp.pin_id" class="block w-10 h-14 rounded-lg overflow-hidden border border-slate-200 dark:border-slate-800 bg-slate-100 dark:bg-slate-800 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-slate-500">
-                            <template x-if="safeImg(tp.image_url)">
-                              <img :src="safeImg(tp.image_url)" alt="" loading="lazy" class="w-full h-full object-cover" onerror="if(window.handlePinImgError){window.handlePinImgError(this)}else{this.onerror=null}" />
-                            </template>
-                          </a>
-                        </td>
-                        <td class="py-2.5 px-4 font-sans max-w-md">
-                          <a :href="getPinActionHref(tp)" :target="hasPinDossier(tp) ? null : '_blank'" :rel="hasPinDossier(tp) ? null : 'noopener noreferrer'" @click="onPinDossierLinkClick($event, tp)"
-                             class="font-semibold text-slate-900 dark:text-slate-100 hover:underline line-clamp-2"
-                             x-text="decodeText(tp.title || ('Pin #' + tp.pin_id))"></a>
-                          <div class="text-[11px] text-slate-500 dark:text-slate-400 mt-0.5 truncate" x-text="decodeText(tp.board_name || 'General')"></div>
-                        </td>
-                        <td class="py-2.5 px-3 text-right font-semibold text-slate-900 dark:text-slate-100" x-text="tp.save_count != null ? formatNumber(tp.save_count) : '—'"></td>
-                        <td class="py-2.5 px-3 text-right text-slate-700 dark:text-slate-300" x-text="tp.repin_count != null ? formatNumber(tp.repin_count) : '—'"></td>
-                        <td class="py-2.5 px-3 text-right">
-                          <template x-if="Number(tp.delta_saves_24h ?? tp.daily_save_velocity ?? 0) > 0">
-                            <span class="inline-flex items-center px-1.5 py-0.5 rounded text-[10px] font-semibold bg-emerald-50 text-emerald-700 dark:bg-emerald-950/60 dark:text-emerald-400"
-                                  x-text="formatVelocity(tp.delta_saves_24h ?? tp.daily_save_velocity)"></span>
-                          </template>
-                          <template x-if="!(Number(tp.delta_saves_24h ?? tp.daily_save_velocity ?? 0) > 0)">
-                            <span class="text-slate-500 dark:text-slate-400" x-text="formatVelocity(tp.delta_saves_24h ?? tp.daily_save_velocity)"></span>
-                          </template>
-                        </td>
-                        <td class="py-2.5 px-3 text-right">
-                          <span :class="Number(tp.gains_7d || 0) > 0 ? 'text-emerald-700 dark:text-emerald-400 font-semibold' : 'text-slate-500 dark:text-slate-400'"
-                                x-text="formatDelta(tp.gains_7d)"></span>
-                        </td>
-                        <td class="py-2.5 px-3">
-                          <span class="px-2 py-0.5 rounded-md bg-slate-100 dark:bg-slate-800 text-[10px] text-slate-600 dark:text-slate-300 border border-slate-200 dark:border-slate-700"
-                                x-text="tp.enrollment_source || 'manual_filter'"></span>
-                        </td>
-                        <td class="py-2.5 px-4 text-right font-sans">
-                          <button type="button" @click="removeTrackedPins([tp.pin_id])"
-                                  class="px-2.5 py-1 rounded-lg border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-900 hover:bg-slate-100 dark:hover:bg-slate-800 text-[11px] font-semibold text-slate-600 dark:text-slate-300 transition cursor-pointer focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-slate-500">
-                            Stop Tracking
-                          </button>
-                        </td>
-                      </tr>
-                    </template>
-                  </tbody>
-                </table>
-              </div>
-
-              <!-- Tracked Daily Server Pagination Bar -->
-              <div x-show="!isLoadingTrackedPins && activeCreatorTrackedPinsTotal > 0"
-                   class="flex items-center justify-between border-t border-slate-200 dark:border-slate-800 px-5 py-3 bg-slate-50 dark:bg-slate-950/60 text-xs text-slate-500 dark:text-slate-400">
-                <span class="font-mono tabular-nums"
-                      x-text="'Showing ' + (((activeCreatorTrackedPinsPage - 1) * activeCreatorTrackedPinsLimit) + 1) + '–' + Math.min(activeCreatorTrackedPinsPage * activeCreatorTrackedPinsLimit, activeCreatorTrackedPinsTotal) + ' of ' + formatNumber(activeCreatorTrackedPinsTotal) + ' tracked pins'"></span>
-                <div class="flex items-center gap-2">
-                  <button type="button" @click="activeCreatorTrackedPinsPage = Math.max(1, activeCreatorTrackedPinsPage - 1); fetchCreatorTrackedPins()" :disabled="activeCreatorTrackedPinsPage <= 1"
-                          class="rounded-lg border border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-900 px-3 py-1 text-xs font-semibold text-slate-700 dark:text-slate-300 disabled:opacity-40 cursor-pointer">Previous</button>
-                  <span class="font-mono tabular-nums text-slate-700 dark:text-slate-300" x-text="'Page ' + activeCreatorTrackedPinsPage + ' / ' + Math.max(1, activeCreatorTrackedPinsTotalPages)"></span>
-                  <button type="button" @click="activeCreatorTrackedPinsPage = activeCreatorTrackedPinsPage + 1; fetchCreatorTrackedPins()" :disabled="activeCreatorTrackedPinsPage >= activeCreatorTrackedPinsTotalPages"
-                          class="rounded-lg border border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-900 px-3 py-1 text-xs font-semibold text-slate-700 dark:text-slate-300 disabled:opacity-40 cursor-pointer">Next</button>
-                </div>
-              </div>
-            </div>
+${renderCreatorsProfileTrackedPins()}
           </div>`;
 }

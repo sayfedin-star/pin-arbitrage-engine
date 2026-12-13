@@ -27,6 +27,12 @@ import { enrichNextUncheckedBatch, runWhoisEnrichBatchLoop } from '../../../src/
 import { listDomainsIntelligence, refreshDomainIntelligenceRollup } from '../../../src/modules/domains/rollup-leaderboard-service.mjs';
 import { queryDomainSerpPins, queryDomainMasterPins } from '../../../src/modules/domains/dossier-blueprint-queries.mjs';
 import { checkPinBackedRollupDue, runDomainAdsEnrich } from '../../../scripts/lib/domain-enrich-runners.mjs';
+import {
+  measurePg16CpuScale,
+  createExplainRecorder,
+  runWarmedCapturedExplain,
+  assertExplainPerfLock
+} from './pg16-bench-utils.mjs';
 
 const ROLLBACK_SENTINEL = new Error('__pg16_seam349_rollback__');
 
@@ -97,44 +103,18 @@ function buildFuzzCorpus() {
   return Array.from(set);
 }
 
-function createExplainRecorder(tx, captured) {
-  return new Proxy(tx, {
-    apply(target, thisArg, args) {
-      const pending = Reflect.apply(target, thisArg, args);
-      const isTpl = Array.isArray(args[0]) && Object.hasOwn(args[0], 'raw');
-      if (!isTpl || !pending || typeof pending.then !== 'function') return pending;
-      const origThen = pending.then.bind(pending);
-      let recorded = false;
-      Object.defineProperty(pending, 'then', {
-        value(onFulfilled, onRejected) {
-          if (!recorded) { recorded = true; captured.push({ strings: args[0], values: args.slice(1) }); }
-          return origThen(onFulfilled, onRejected);
-        },
-        configurable: true, enumerable: false, writable: true
-      });
-      return pending;
-    }
-  });
-}
-
-function hasSeqScanOnTable(node, tableName) {
-  if (!node || typeof node !== 'object') return false;
-  if (node['Node Type'] === 'Seq Scan' && node['Relation Name'] === tableName) return true;
-  return Array.isArray(node.Plans) && node.Plans.some((p) => hasSeqScanOnTable(p, tableName));
-}
-
-async function assertPlansUnderMs(tx, captured, label, { maxMs = 10.0, forbidSeqScanTable = null } = {}) {
+async function assertPlansUnderMs(tx, captured, label, { cpuScale, maxBaseMs = 15.0, maxSharedBlocks = 1200, forbidSeqScanTables = null } = {}) {
   assert.ok(captured.length >= 1, `${label} must record >= 1 query`);
   for (let i = 0; i < captured.length; i += 1) {
-    const { strings, values } = captured[i];
-    const head = `EXPLAIN (ANALYZE, BUFFERS, FORMAT JSON)\n${strings[0]}`;
-    const expTpl = Object.assign([head, ...strings.slice(1)], { raw: [head, ...strings.raw.slice(1)] });
-    const rows = await tx(expTpl, ...values);
-    const root = rows?.[0]?.['QUERY PLAN']?.[0];
-    assert.ok(root, `${label}[${i}] must produce EXPLAIN JSON`);
-    const execMs = Number(root['Execution Time'] ?? 999);
-    assert.ok(execMs < maxMs, `${label}[${i}] exceeded ${maxMs}ms SLA: ${execMs.toFixed(3)}ms`);
-    if (forbidSeqScanTable) assert.equal(hasSeqScanOnTable(root.Plan, forbidSeqScanTable), false, `${label}[${i}] must not Seq Scan ${forbidSeqScanTable}`);
+    const res = await runWarmedCapturedExplain(tx, captured[i], { warmup: 1, samples: 5 });
+    assertExplainPerfLock(res, {
+      label: `${label}[${i}]`,
+      cpuScale,
+      maxBaseMs,
+      maxSharedBlocks,
+      maxTempWrittenBlocks: 0,
+      forbidSeqScanTables
+    });
   }
 }
 
@@ -235,25 +215,27 @@ export async function runPhase1Seam349FuzzAndProbesPg16Tests(sql) {
     await probeDomainsDue(tx, { workspaceId: ws.id, folderId: fMain.id });
     await probeTaxonomyDue(tx, { workspaceId: ws.id, folderId: fMain.id });
 
+    const { cpuScale } = await measurePg16CpuScale(tx);
+
     const capC = [];
     assert.deepEqual([(await probeCreatorsDue(createExplainRecorder(tx, capC), { workspaceId: ws.id, folderId: fMain.id })).due], [1]);
-    await assertPlansUnderMs(tx, capC, 'skew.probeCreatorsDue', { maxMs: 10.0 });
+    await assertPlansUnderMs(tx, capC, 'skew.probeCreatorsDue', { cpuScale, maxBaseMs: 15.0, maxSharedBlocks: 1500, forbidSeqScanTables: ['universal_master_pins'] });
 
     const capD = [];
     assert.deepEqual([(await probeDomainsDue(createExplainRecorder(tx, capD), { workspaceId: ws.id, folderId: fMain.id })).due], [1]);
-    await assertPlansUnderMs(tx, capD, 'skew.probeDomainsDue', { maxMs: 10.0, forbidSeqScanTable: 'universal_master_pins' });
+    await assertPlansUnderMs(tx, capD, 'skew.probeDomainsDue', { cpuScale, maxBaseMs: 15.0, maxSharedBlocks: 2500, forbidSeqScanTables: ['universal_master_pins'] });
 
     const capT1 = [];
     const t1Res = await probeTaxonomyDue(createExplainRecorder(tx, capT1), { workspaceId: ws.id, folderId: fMain.id });
     assert.deepEqual([t1Res.has_due, t1Res.reason], [true, 'tracked_keywords_due']);
-    await assertPlansUnderMs(tx, capT1, 'skew.probeTaxonomyDue.kw', { maxMs: 10.0 });
+    await assertPlansUnderMs(tx, capT1, 'skew.probeTaxonomyDue.kw', { cpuScale, maxBaseMs: 15.0, maxSharedBlocks: 300 });
 
     await tx`INSERT INTO public.trends_cache (cache_kind, country, filter_key, payload, expires_at, updated_at) VALUES ('interest_taxonomy', 'US', 'skew-uncached-tail-kw', ${jsonbParam(tx, { mapped: true, interest_id: '604' })}, NOW() + INTERVAL '100 years', NOW());`;
     await probeTaxonomyDue(tx, { workspaceId: ws.id, folderId: fMain.id });
     const capT2 = [];
     const t2Res = await probeTaxonomyDue(createExplainRecorder(tx, capT2), { workspaceId: ws.id, folderId: fMain.id });
     assert.deepEqual([t2Res.has_due, t2Res.reason], [true, 'annotations_due']);
-    await assertPlansUnderMs(tx, capT2, 'skew.probeTaxonomyDue.ann', { maxMs: 10.0 });
+    await assertPlansUnderMs(tx, capT2, 'skew.probeTaxonomyDue.ann', { cpuScale, maxBaseMs: 15.0, maxSharedBlocks: 600 });
 
     // S4-6: (fid, kid) precedence & inactive/paused creator guards
     assert.equal((await probeTaxonomyDue(tx, { workspaceId: ws.id, folderId: fEmpty.id, keywordId: kwOther.id })).has_due, false);

@@ -144,6 +144,7 @@ async function resolveFolderCreatorUnlinkInput(sql, request, { folderId = null, 
       JOIN competitor_profiles cp ON cp.id = fci.competitor_id
       WHERE fci.folder_id = ${folderId}
         AND fci.workspace_id = ${workspaceId}
+        AND fci.is_active = TRUE
         AND LOWER(cp.username) = ${paramUser}
       LIMIT 1;
     `;
@@ -159,6 +160,7 @@ async function resolveFolderCreatorUnlinkInput(sql, request, { folderId = null, 
       JOIN competitor_profiles cp ON cp.id = fci.competitor_id
       WHERE fci.folder_id = ${folderId}
         AND fci.workspace_id = ${workspaceId}
+        AND fci.is_active = TRUE
         AND LOWER(cp.username) = ${userRes.username}
       LIMIT 1;
     `;
@@ -261,7 +263,7 @@ export function registerFolderEntitySubroutes(app, { invalidateFolderCrossCaches
       await invalidateFolderCrossCaches(workspaceId, folderId, { includeCreators: true });
       return jsonResponse({ success: true, linked: result.is_tracked, folder_id: folderId, ...result });
     } catch (err) {
-      return handleScopedHttpError(err, [400, 404, 409]);
+      return handleScopedHttpError(err, [400, 404, 409, 422]);
     }
   });
 
@@ -301,7 +303,7 @@ export function registerFolderEntitySubroutes(app, { invalidateFolderCrossCaches
       await invalidateFolderCrossCaches(workspaceId, own.folderId);
       return jsonResponse({ success: true, pinned, folder_id: own.folderId });
     } catch (err) {
-      return handleScopedHttpError(err, [400, 404, 409]);
+      return handleScopedHttpError(err, [400, 404, 409, 422]);
     }
   });
 
@@ -357,7 +359,7 @@ export function registerFolderEntitySubroutes(app, { invalidateFolderCrossCaches
       });
       return jsonResponse(payload, 200, refresh ? 0 : 15);
     } catch (err) {
-      return handleScopedHttpError(err, [400, 404, 409]);
+      return handleScopedHttpError(err, [400, 404, 409, 422]);
     }
   });
 
@@ -391,7 +393,7 @@ export function registerFolderEntitySubroutes(app, { invalidateFolderCrossCaches
       });
       return jsonResponse(payload, 200, refresh ? 0 : 15);
     } catch (err) {
-      return handleScopedHttpError(err, [400, 404, 409]);
+      return handleScopedHttpError(err, [400, 404, 409, 422]);
     }
   });
 
@@ -418,7 +420,7 @@ export function registerFolderEntitySubroutes(app, { invalidateFolderCrossCaches
       if (res.status === 200) await invalidateFolderCrossCaches(workspaceId, own.folderId);
       return jsonResponse(res.payload, res.status, -1);
     } catch (err) {
-      return handleScopedHttpError(err, [400, 404, 409]);
+      return handleScopedHttpError(err, [400, 404, 409, 422]);
     }
   });
 }

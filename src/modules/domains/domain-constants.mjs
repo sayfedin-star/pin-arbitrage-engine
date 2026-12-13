@@ -22,6 +22,7 @@ import { assertSafeSqlColumn } from '../../lib/sql-guards.mjs';
 
 export const PINTEREST_INTERNAL_DOMAIN_SQL_REGEX = PINTEREST_INTERNAL_REGEX_SOURCE;
 export const PINTEREST_INTERNAL_HOST_RE = new RegExp(PINTEREST_INTERNAL_DOMAIN_SQL_REGEX, 'i');
+export const REGIONAL_SHARED_HOST_SQL_REGEX = '(^|\\.)(amazon|blogspot|ebay|pinterest)\\.[a-z]{2,3}(\\.[a-z]{2})?$';
 export const EXTERNAL_FQDN_SQL_REGEX = EXTERNAL_FQDN_REGEX_SOURCE;
 export const BLOCKED_TLD_SQL_REGEX = BLOCKED_TLD_REGEX_SOURCE;
 export const PLACEHOLDER_DOMAINS_SQL_LIST = PLACEHOLDER_DOMAIN_LIST;

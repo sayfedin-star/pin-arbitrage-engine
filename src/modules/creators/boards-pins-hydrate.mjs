@@ -10,13 +10,15 @@
  */
 
 import { chunkArray } from '../../utils.mjs';
+import { isFatalPgSqlError } from '../../db/retry.mjs';
+import { liveMasterPinPredicateSql } from '../../lib/live-pin-sql.mjs';
 import { fetchPinsBatchFromPidgets } from '../../core/pinterest/index.mjs';
 import {
   redactSecrets,
   checkPinterestCircuitBreaker,
   tripPinterestCircuitBreaker
 } from '../../http/security-and-response.mjs';
-import { qualifyPin } from '../../domain/normalizers.mjs';
+import { decodeStoryPinCreatedAt, qualifyPin } from '../../domain/normalizers.mjs';
 import { cleanPinTitleCandidate, extractAuthenticPinTitle } from '../../domain/pin-title-engine.mjs';
 
 const PIDGETS_HYDRATE_BATCH_SIZE = 50;
@@ -166,8 +168,11 @@ async function hydrateDiscoveredBoardPins(
       ? liveTitleInfo.title
       : (existingTitleInfo.title || liveTitleInfo.title || pin.title || '');
 
+    const resolvedStoryId = pin.story_pin_id || live.story_pin_id || null;
+    const resolvedCreatedAt = pin.created_at_pinterest || live.created_at_pinterest || live.created_at || (resolvedStoryId ? decodeStoryPinCreatedAt(resolvedStoryId) : null) || null;
     return {
       ...pin,
+      story_pin_id: resolvedStoryId,
       title: resolvedTitle,
       title_tier: Math.max(existingTitleInfo.title_tier, liveTitleInfo.title_tier),
       description: pin.description || live.description || '',
@@ -176,14 +181,96 @@ async function hydrateDiscoveredBoardPins(
       image_url: pin.image_url || live.image_url || '',
       image_signature: pin.image_signature || live.image_signature || null,
       creator_username: pin.creator_username || live.creator_username || '',
-      created_at_pinterest: pin.created_at_pinterest || live.created_at_pinterest || null,
+      native_creator: pin.native_creator || live.native_creator || null,
+      domain_official_user: pin.domain_official_user || live.domain_official_user || null,
+      created_at_pinterest: resolvedCreatedAt,
       ...(canApplyLiveSaves ? { save_count: Number(liveSaves), saves: Number(liveSaves), has_explicit_saves: true } : {}),
       ...(canApplyLiveRepins ? { repin_count: Number(liveRepins), repins: Number(liveRepins), has_explicit_repins: true, _repin_source: 'pidgets' } : {}),
+      ...(live.done_count != null && pin.done_count == null ? { done_count: Number(live.done_count) } : {}),
       ...(live.comment_count != null && pin.comment_count == null ? { comment_count: Number(live.comment_count) } : {}),
       is_hydrated: Boolean(pin.is_hydrated || canApplyLiveSaves || (existingSaves !== null && pin.has_explicit_saves !== false && pin.is_hydrated !== false) || live.is_hydrated),
       was_live_scraped: true
     };
   });
+}
+
+/**
+ * Backfills existing live creator/board pins where `repin_count IS NULL` using free
+ * 50-pin zero-cookie batch lookups (`fetchPinsBatchFromPidgets`) so repin totals are
+ * never left `NULL` after board or creator hydration.
+ */
+async function backfillNullRepinCreatorPins(
+  sql,
+  numericId,
+  {
+    boardId = null,
+    cleanUsername = '',
+    limit = 200,
+    signal = null,
+    runHttp = (fn) => fn(),
+    fetchPinsBatchFromPidgetsFn = fetchPinsBatchFromPidgets,
+    upsertCompetitorPinsFn = null
+  } = {}
+) {
+  const compId = Number(numericId);
+  if (typeof sql !== 'function' || !Number.isInteger(compId) || compId <= 0 || signal?.aborted) {
+    return { checked: 0, backfilled: 0 };
+  }
+  if (typeof fetchPinsBatchFromPidgetsFn !== 'function') return { checked: 0, backfilled: 0 };
+  const safeLimit = Math.max(1, Math.min(500, Math.floor(Number(limit) || 200)));
+  const cleanBoardId = boardId ? String(boardId).trim() : null;
+  const liveUmpSql = liveMasterPinPredicateSql(sql, 'ump');
+
+  let nullRows = [];
+  try {
+    nullRows = await sql`
+      SELECT DISTINCT ON (ump.pin_id)
+        ump.pin_id,
+        cbp.board_id,
+        ump.board_name,
+        ump.title,
+        ump.description,
+        ump.destination_url,
+        ump.domain,
+        ump.image_url,
+        ump.creator_username,
+        ump.save_count,
+        ump.repin_count,
+        ump.comment_count,
+        ump.created_at_pinterest,
+        ump.is_hydrated
+      FROM competitor_board_pins cbp
+      JOIN universal_master_pins ump ON ump.pin_id = cbp.pin_id
+      WHERE cbp.competitor_id = ${compId}
+        AND (${cleanBoardId}::text IS NULL OR cbp.board_id = ${cleanBoardId})
+        AND ump.repin_count IS NULL
+        AND ump.pin_id ~ '^[0-9]{10,30}$'
+        AND ${liveUmpSql}
+      ORDER BY ump.pin_id ASC
+      LIMIT ${safeLimit};
+    `;
+  } catch (err) {
+    if (isFatalPgSqlError(err)) throw err;
+    return { checked: 0, backfilled: 0 };
+  }
+
+  const candidates = (Array.isArray(nullRows) ? nullRows : []).filter((r) => /^\d{10,30}$/.test(String(r?.pin_id || '').trim()));
+  if (candidates.length === 0) return { checked: 0, backfilled: 0 };
+
+  const hydrated = await hydrateDiscoveredBoardPins(
+    candidates.map((r) => ({ ...r, has_explicit_repins: false })),
+    { signal, runHttp, fetchPinsBatchFromPidgetsFn }
+  );
+  const resolved = hydrated.filter((p) => p.repin_count !== null && p.repin_count !== undefined && Number.isFinite(Number(p.repin_count)));
+  if (resolved.length > 0 && typeof upsertCompetitorPinsFn === 'function') {
+    await upsertCompetitorPinsFn(sql, compId, resolved, {
+      competitor_id: compId,
+      board_id: cleanBoardId || undefined,
+      creator_username: cleanUsername || undefined,
+      account_username: cleanUsername || undefined
+    });
+  }
+  return { checked: candidates.length, backfilled: resolved.length };
 }
 
 /**
@@ -349,6 +436,17 @@ export async function syncBoardPidgetsAndSectionsStage(
         }
       } catch (_) {}
     }
+  }
+
+  if (numericId && !rateLimited && !signal?.aborted) {
+    await backfillNullRepinCreatorPins(sql, numericId, {
+      boardId: resolvedBoardId,
+      cleanUsername,
+      signal,
+      runHttp,
+      fetchPinsBatchFromPidgetsFn,
+      upsertCompetitorPinsFn
+    });
   }
 
   return {

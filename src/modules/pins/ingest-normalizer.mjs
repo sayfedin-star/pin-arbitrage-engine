@@ -35,6 +35,7 @@ import {
   extractCanonicalUmpFields,
   resolveReactionCount,
   isConfirmedDeletedPin,
+  extractNormalizedDomainOfficialUser,
   extractVisualAnnotations
 } from './ingest-normalizer-fields.mjs';
 
@@ -162,8 +163,10 @@ export function prepareBatchIngestionPayload(pins = [], accountUsernameOrOptions
       const scrubbedMetaFmt = (!isIdea && toSafePrimitiveString(richMeta.format).trim().toUpperCase() === 'IDEA PIN')
         ? resolveCanonicalPinFormat({ ...formatProbe, is_video: isVideo, is_idea_pin: false })
         : null;
+      const normalizedOfficialUser = extractNormalizedDomainOfficialUser(p, richMeta);
       const enrichedMeta = {
         ...richMeta,
+        ...(normalizedOfficialUser ? { domain_official_user: normalizedOfficialUser } : {}),
         ...(p.deep_dna_checked_at && !richMeta.deep_dna_checked_at ? { deep_dna_checked_at: p.deep_dna_checked_at } : {}),
         ...(p.empty_annotation_retried_at && !richMeta.empty_annotation_retried_at ? { empty_annotation_retried_at: p.empty_annotation_retried_at } : {}),
         ...(isDeleted
@@ -179,6 +182,7 @@ export function prepareBatchIngestionPayload(pins = [], accountUsernameOrOptions
         ...(isIdea ? { is_idea_pin: true } : {})
       };
       if (!isIdea) delete enrichedMeta.is_idea_pin;
+      if (!normalizedOfficialUser) delete enrichedMeta.domain_official_user;
 
       masterPinDedupMap.set(pid, {
         pin_id: pid,
@@ -228,9 +232,16 @@ export function prepareBatchIngestionPayload(pins = [], accountUsernameOrOptions
         metadata: enrichedMeta
       });
     } else {
-      mergeDuplicateMasterRow(masterPinDedupMap.get(pid), p, {
+      const existingRow = masterPinDedupMap.get(pid);
+      const prevOfficial = extractNormalizedDomainOfficialUser(existingRow, existingRow?.metadata);
+      mergeDuplicateMasterRow(existingRow, p, {
         pid, destUrl, cleanDomain, domainRaw, cleanAccount, boardId, boardName, boardSlug
       }, DEDUP_HELPERS);
+      if (existingRow?.metadata && typeof existingRow.metadata === 'object') {
+        const mergedOfficial = extractNormalizedDomainOfficialUser(p, existingRow.metadata) || prevOfficial;
+        if (mergedOfficial) existingRow.metadata.domain_official_user = mergedOfficial;
+        else delete existingRow.metadata.domain_official_user;
+      }
     }
 
     const serpWorkspaceId = parsePosInt(p.workspace_id) ?? parsePosInt(options.workspaceId ?? options.workspace_id);

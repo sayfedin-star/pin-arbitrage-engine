@@ -12,11 +12,17 @@
  */
 
 import { parseStrictPositiveInt as parseOptionalWorkspaceId } from '../../lib/validators.mjs';
+import { SHARED_MULTI_TENANT_HOSTS_SQL_ARRAY } from '../../domain/verified-domain-ownership.mjs';
 import {
   PINTEREST_INTERNAL_DOMAIN_SQL_REGEX,
+  REGIONAL_SHARED_HOST_SQL_REGEX,
   canonicalExternalDomainSqlExpr,
   eligibleExternalDomainWhereSql
 } from './domain-constants.mjs';
+import {
+  WS_DOMAIN_OWNERS_CACHE_KIND,
+  WS_DOMAIN_OWNERS_COUNTRY
+} from './domain-official-owners-cache.mjs';
 import {
   sqlFrag,
   execComposedSql,
@@ -248,6 +254,27 @@ export function buildDomainAggregationCtes({
         })}
       `;
 
+  const includeWsOwnerCache = !forRollupRefresh && wid !== null;
+  const wsOwnerCacheCteSql = includeWsOwnerCache
+    ? sqlFrag`,
+    ws_owner_cache AS (
+      SELECT payload->'by_domain' AS by_domain
+      FROM trends_cache
+      WHERE cache_kind = ${WS_DOMAIN_OWNERS_CACHE_KIND}
+        AND country = ${WS_DOMAIN_OWNERS_COUNTRY}
+        AND filter_key = ${String(wid)}
+        AND expires_at > NOW()
+      LIMIT 1
+    )`
+    : sqlFrag``;
+  const officialOwnerSelectSql = includeWsOwnerCache
+    ? sqlFrag`,
+        woc.by_domain -> REGEXP_REPLACE(LOWER(da.domain), '^www\\.', '') AS official_owner_entry`
+    : sqlFrag``;
+  const officialOwnerJoinSql = includeWsOwnerCache
+    ? sqlFrag`LEFT JOIN ws_owner_cache woc ON TRUE`
+    : sqlFrag``;
+
   return sqlFrag`
     WITH raw_occurrences AS MATERIALIZED (
       ${rawOccurrencesSql}
@@ -268,8 +295,17 @@ export function buildDomainAggregationCtes({
         COALESCE(NULLIF(url_slug, '/'), '/') AS url_slug,
         COALESCE(creative_signature, pin_id) AS creative_signature,
         (
-          POSITION(REPLACE(username, '_', '') IN SPLIT_PART(REPLACE(clean_domain, '-', ''), '.', 1)) > 0
-          OR POSITION(SPLIT_PART(REPLACE(clean_domain, '-', ''), '.', 1) IN REPLACE(username, '_', '')) > 0
+          LOWER(clean_domain) <> 'uploaded by user'
+          AND NOT (LOWER(clean_domain) = ANY(${SHARED_MULTI_TENANT_HOSTS_SQL_ARRAY}::text[]))
+          AND NOT EXISTS (
+            SELECT 1 FROM UNNEST(${SHARED_MULTI_TENANT_HOSTS_SQL_ARRAY}::text[]) AS sh(host)
+            WHERE LOWER(clean_domain) LIKE '%.' || sh.host
+          )
+          AND NOT (LOWER(clean_domain) ~* ${REGIONAL_SHARED_HOST_SQL_REGEX})
+          AND (
+            POSITION(REPLACE(username, '_', '') IN SPLIT_PART(REPLACE(clean_domain, '-', ''), '.', 1)) > 0
+            OR POSITION(SPLIT_PART(REPLACE(clean_domain, '-', ''), '.', 1) IN REPLACE(username, '_', '')) > 0
+          )
         ) AS is_brand_account
       FROM raw_occurrences
       ${dedupWhereSql}
@@ -335,7 +371,7 @@ export function buildDomainAggregationCtes({
       GROUP BY dp.clean_domain
       ${havingSql}
       ${zeroPinExplicitSql}
-    ),
+    )${wsOwnerCacheCteSql},
     enriched AS (
       SELECT
         da.*,
@@ -385,9 +421,10 @@ export function buildDomainAggregationCtes({
             )
           )::numeric,
           2
-        ) AS arbitrage_score
+        ) AS arbitrage_score${officialOwnerSelectSql}
       FROM domain_agg da
       LEFT JOIN domain_facts df ON df.domain = da.domain
+      ${officialOwnerJoinSql}
       ${enrichedWhereSql}
     )
   `;

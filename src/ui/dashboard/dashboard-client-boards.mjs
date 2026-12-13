@@ -20,8 +20,9 @@ export function getDashboardClientUrlsBoardsMembers() {
             if (handle) p.set('username', handle);
             if (this.creatorTopUrlSearch) p.set('search', this.creatorTopUrlSearch.trim());
             if (this.creatorTopUrlSort) p.set('sort', this.creatorTopUrlSort);
+            p.set('include_curators', this.includeCurators ? 'true' : 'false');
             p.set('page', this.creatorTopUrlsPage || 1);
-            p.set('limit', 50);
+            p.set('limit', String(Math.max(1, Number(this.creatorTopUrlsLimit) || 10)));
 
             const res = await (window.apiFetch || fetch)('/api/creators/top-urls?' + p.toString(), req.signal ? { signal: req.signal } : {});
             if (!req.isCurrent()) return;
@@ -63,6 +64,7 @@ export function getDashboardClientUrlsBoardsMembers() {
             if (handle) p.set('username', handle);
             p.set('slug', item.clean_slug);
             if (item.domain) p.set('domain', item.domain);
+            p.set('include_curators', this.includeCurators ? 'true' : 'false');
             p.set('limit', 30);
 
             const res = await (window.apiFetch || fetch)('/api/creators/top-urls/pins?' + p.toString());
@@ -98,6 +100,7 @@ export function getDashboardClientUrlsBoardsMembers() {
             if (numericId) p.set('competitor_id', String(numericId));
             if (cleanUser) p.set('username', cleanUser);
             p.set('sort', sort);
+            p.set('limit', '100');
             const res = await (window.apiFetch || fetch)('/api/creators/boards?' + p.toString(), req.signal ? { signal: req.signal } : {});
             if (!req.isCurrent()) return;
             if (res.ok) {
@@ -107,7 +110,7 @@ export function getDashboardClientUrlsBoardsMembers() {
               if (this._clientCache?.boards) this._clientCache.boards.set(cacheKey, boards);
               this.activeCreatorBoards = boards;
               if (this.activeCreator && (this.activeCreator.id === creator.id || this.activeCreator.username === creator.username)) {
-                this.activeCreator.total_boards = Math.max(Number(this.activeCreator.total_boards || 0), boards.length);
+                this.activeCreator.total_boards = Math.max(Number(this.activeCreator.total_boards || 0), Number(data.total || 0), boards.length);
               }
             }
           } catch (e) {
@@ -155,7 +158,7 @@ export function getDashboardClientUrlsBoardsMembers() {
                 await this.fetchCreatorBoards(target, true);
               }
               const count = Number(data.synced_count ?? data.fetched_count ?? this.activeCreatorBoards.length ?? 0);
-              this.showToast('Synced ' + formatNumberSafe(count) + ' public board(s).', 'success');
+              this.showToast('Synced ' + this.formatNumberSafe(count) + ' public board(s).', 'success');
               return true;
             }
             this.showToast(data.message || data.error || 'Could not sync boards.', 'error');
@@ -228,9 +231,9 @@ export function getDashboardClientUrlsBoardsMembers() {
           this.isLoadingBoardPins = true;
 
           if (typeof window !== 'undefined') {
-            window.scrollTo({ top: 0, behavior: 'smooth' });
+            if (typeof window.scrollTo === 'function') window.scrollTo({ top: 0, behavior: 'smooth' });
             if (targetCreator && updateHistory) {
-              const targetPath = '/@' + encodeURIComponent(cleanUser) + '/' + encodeURIComponent(this.normalizeBoardSlug(boardName));
+              const targetPath = this.creatorProfileHref(cleanUser, this.normalizeBoardSlug(boardName));
               if (window.location.pathname !== targetPath) {
                 window.history.pushState({ board: boardName, username: cleanUser }, '', targetPath);
               }
@@ -247,9 +250,10 @@ export function getDashboardClientUrlsBoardsMembers() {
             p.set('board', boardName);
             p.set('limit', 1000);
             const reqOpts = boardReq.signal ? { signal: boardReq.signal } : {};
+            const boardPreviewSuffix = !this.hasActiveCreatorFullSweep(targetCreator) ? '&preview=1' : '';
             const [pinsRes, detailRes] = await Promise.all([
               (window.apiFetch || fetch)('/api/creators/all-pins?' + p.toString(), reqOpts),
-              cleanUser ? (window.apiFetch || fetch)('/api/creators/board-detail?username=' + encodeURIComponent(cleanUser) + '&board=' + encodeURIComponent(boardName), reqOpts) : Promise.resolve(null)
+              cleanUser ? (window.apiFetch || fetch)('/api/creators/board-detail?username=' + encodeURIComponent(cleanUser) + '&board=' + encodeURIComponent(boardName) + boardPreviewSuffix, reqOpts) : Promise.resolve(null)
             ]);
             if (!boardReq.isCurrent()) return;
 
@@ -284,7 +288,7 @@ export function getDashboardClientUrlsBoardsMembers() {
           this.boardPinsPage = 1;
           if (updateHistory && typeof window !== 'undefined') {
             const targetPath = this.activeCreator
-              ? ('/@' + encodeURIComponent(this.cleanHandle(this.activeCreator.username).toLowerCase()))
+              ? this.creatorProfileHref(this.activeCreator.username)
               : '/creators';
             if (window.location.pathname !== targetPath) {
               window.history.pushState({}, '', targetPath);

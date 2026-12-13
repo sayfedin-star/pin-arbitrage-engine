@@ -13,6 +13,7 @@
 import { sanitizeForJsonb } from '../../utils.mjs';
 import { jsonbParam, runInTx } from '../../db/client.mjs';
 import { invalidateWorkspaceCaches } from '../../lib/cache-registry.mjs';
+import { extractDomainOfficialUser } from '../../domain/verified-domain-ownership.mjs';
 import { ingestPinsBatch } from '../pins/repository.mjs';
 import { normalizeCandidateForMasterIngest } from '../keywords/campaign-enrollment.mjs';
 import {
@@ -186,11 +187,13 @@ export async function upsertStagedCandidatesBatch(
       ?? (lowerRootSeedQuery ? (kwIdByLowerQuery.get(lowerRootSeedQuery) ?? null) : null)
       ?? (lowerSeedQuery ? (kwIdByLowerQuery.get(lowerSeedQuery) ?? null) : null);
 
+    const domainOfficialUser = extractDomainOfficialUser(c);
     const metadata = sanitizeForJsonb({
       disqualification_reasons: c.disqualification_reasons || [],
       qualified: c.qualified !== false,
       root_pin_id: c.root_pin_id || c.canonical_pin_id || pid,
       root_age_verified: Boolean(c.is_hydrated && c.root_age_verified === true),
+      ...(domainOfficialUser ? { domain_official_user: domainOfficialUser } : {}),
       ...(lowerRootSeedQuery ? { root_seed_query: lowerRootSeedQuery } : {}),
       ...(derivedPivotQuery ? { pivot_query: derivedPivotQuery } : {}),
       ...(c.metadata?.deep_dna_checked_at || c.deep_dna_checked_at ? { deep_dna_checked_at: c.metadata?.deep_dna_checked_at || c.deep_dna_checked_at } : {}),
@@ -225,6 +228,7 @@ export async function upsertStagedCandidatesBatch(
       ...(masterRecord.metadata || {}),
       newborn_promoted: nextStage === 'promoted',
       newborn_staged: true,
+      ...(domainOfficialUser ? { domain_official_user: domainOfficialUser } : {}),
       ...(c.metadata?.deep_dna_checked_at || c.deep_dna_checked_at ? { deep_dna_checked_at: c.metadata?.deep_dna_checked_at || c.deep_dna_checked_at } : {}),
       ...(c.metadata?.empty_annotation_retried_at || c.empty_annotation_retried_at ? { empty_annotation_retried_at: c.metadata?.empty_annotation_retried_at || c.empty_annotation_retried_at } : {}),
       ...(c.pinner_followers != null ? { pinner_followers: Math.round(Number(c.pinner_followers)) } : {}),
