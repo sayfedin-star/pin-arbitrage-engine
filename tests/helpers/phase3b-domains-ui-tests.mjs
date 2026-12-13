@@ -257,10 +257,43 @@ export async function runPillar3B2Zero404AndCampaignPickerTests() {
   assert.equal(apiCalls.length, 2);
   assert.deepEqual(apiCalls[1].body, { username: 'direct_creator', folder_id: 42, is_active: true, add_to_watchlist: false });
 
-  // Personal account cannot be added to Watchlist
+  // Personal account cannot be added to Watchlist and dynamic markCreatorPersonal hides Surface 4 Watchlist strictly
+  const domHtml = getDomainsPageHtml();
+  assert.ok(domHtml.includes('<template x-if="!isCreatorPersonal(acc.username, acc, \'account\')">'), 'Surface 4 must gate Watchlist strictly on !isCreatorPersonal');
+  assert.ok(domHtml.includes('<template x-if="!isCreatorExternalNav(getVerifiedOfficialOwner(d).username, d, \'owner\')">'), 'Surface 1 must expose Watchlist toggle strictly for enrolled verified owners');
+  app.watchlistCreators = new Set(['dynamic_pers']);
+  const dynAcc = { username: 'dynamic_pers', is_personal_account: false, is_tracked_in_workspace: false };
+  assert.equal(app.isCreatorPersonal('dynamic_pers', dynAcc, 'account'), false);
+  app.markCreatorPersonal('dynamic_pers');
+  assert.equal(app.isCreatorPersonal('dynamic_pers', dynAcc, 'account'), true, 'Dynamic markCreatorPersonal must hide creator Watchlist on Surface 4 even if watchlisted');
   app.markCreatorPersonal('sample_personal');
   await app.toggleWatchlistCreator('sample_personal');
   assert.equal(apiCalls.some((c) => c.url.startsWith('/api/watchlist')), false);
+
+  // Dossier velocity nulls-last & sentinel sorting across pins, articles, and keywords (both velocity & gains_7d tiebreakers)
+  assert.equal(app.compareVelocityDesc(0, null) < 0, true, 'Measured 0 velocity must sort ahead of null');
+  assert.equal(app.compareVelocityDesc(0, -1) < 0, true, 'Measured 0 velocity must sort ahead of negative sentinel');
+  app.dossierData = {
+    summary: { is_organic_vault: false },
+    ranked_pins: [
+      { pin_id: 'p_null', saves: 100, velocity: null, gains_7d: 50 },
+      { pin_id: 'p_sent', saves: 100, velocity: -1, gains_7d: 50 },
+      { pin_id: 'p_zero', saves: 100, velocity: 0, gains_7d: 50 },
+      { pin_id: 'p_pos', saves: 100, velocity: 8, gains_7d: 50 }
+    ],
+    money_urls: [
+      { clean_slug: '/null-art', total_saves: 100, daily_velocity: null, gains_7d: 20, pins: [{ pin_id: '1', velocity: null }] },
+      { clean_slug: '/zero-art', total_saves: 100, daily_velocity: 0, gains_7d: 20, pins: [{ pin_id: '2', velocity: 0 }] }
+    ],
+    keyword_monopoly: [
+      { keyword_id: 1, keyword_name: 'kw-null', total_saves: 100, daily_velocity: null, gains_7d: 10 },
+      { keyword_id: 2, keyword_name: 'kw-zero', total_saves: 100, daily_velocity: 0, gains_7d: 10 }
+    ]
+  };
+  app.dossierSort = 'gains_7d';
+  assert.deepEqual(Array.from(app.filteredDossierPins(), (p) => p.pin_id).slice(0, 2), ['p_pos', 'p_zero']);
+  assert.deepEqual(Array.from(app.filteredDossierArticles(), (a) => a.clean_slug), ['/zero-art', '/null-art']);
+  assert.deepEqual(Array.from(app.filteredDossierKeywords(), (k) => k.keyword_name), ['kw-zero', 'kw-null']);
 
   // Canonical %20-safe keyword links & Cmd+Click preservation
   assert.equal(app.getKeywordHref('boho bedroom lamp'), '/keywords/boho-bedroom-lamp');

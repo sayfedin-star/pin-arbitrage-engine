@@ -146,8 +146,8 @@ export function getDomainsStudioHubPinsKeywordsHtml() {
                           <td class="py-3 px-3 text-right font-mono tabular-nums"
                               :title="'24h: ' + formatSignedDelta(p.delta_saves_24h) + ' | 5d: ' + formatSignedDelta(p.gains_5d) + ' | 7d: ' + formatSignedDelta(p.gains_7d) + ' | 10d: ' + formatSignedDelta(p.gains_10d) + ' | 15d: ' + formatSignedDelta(p.gains_15d)">
                             <div class="inline-flex items-center justify-end px-2 py-0.5 rounded-md text-xs font-bold"
-                                 :class="(p.velocity != null && Number(p.velocity) > 0) ? 'bg-emerald-50 text-emerald-700 dark:bg-emerald-950/60 dark:text-emerald-400' : 'text-slate-500 dark:text-slate-400'"
-                                 x-text="formatVelocity(p.velocity)"></div>
+                                 :class="(normalizeVelocityVal(p.velocity) != null && normalizeVelocityVal(p.velocity) > 0) ? 'bg-emerald-50 text-emerald-700 dark:bg-emerald-950/60 dark:text-emerald-400' : 'text-slate-500 dark:text-slate-400'"
+                                 x-text="formatVelocity(normalizeVelocityVal(p.velocity))"></div>
                             <div class="text-[10px] text-slate-500 dark:text-slate-400 mt-0.5"
                                  x-text="'7d: ' + formatSignedDelta(p.gains_7d) + ' · 15d: ' + formatSignedDelta(p.gains_15d)"></div>
                           </td>`,
@@ -292,8 +292,8 @@ export function getDomainsStudioHubPinsKeywordsHtml() {
 
                               <div class="py-2.5 px-3 text-right font-mono tabular-nums">
                                 <div class="inline-flex items-center justify-end px-2 py-0.5 rounded-md text-xs font-bold"
-                                     :class="(kw.daily_velocity != null && Number(kw.daily_velocity) > 0) ? 'bg-emerald-50 text-emerald-700 dark:bg-emerald-950/60 dark:text-emerald-400' : 'text-slate-500 dark:text-slate-400'"
-                                     x-text="formatVelocity(kw.daily_velocity)"></div>
+                                     :class="(normalizeVelocityVal(kw.daily_velocity) != null && normalizeVelocityVal(kw.daily_velocity) > 0) ? 'bg-emerald-50 text-emerald-700 dark:bg-emerald-950/60 dark:text-emerald-400' : 'text-slate-500 dark:text-slate-400'"
+                                     x-text="formatVelocity(normalizeVelocityVal(kw.daily_velocity))"></div>
                                 <div class="text-[10px] text-slate-500 dark:text-slate-400 mt-0.5" x-text="'7d: ' + formatSignedDelta(kw.gains_7d)"></div>
                               </div>
 
@@ -387,7 +387,7 @@ export function getDomainsStudioHubPinsKeywordsHtml() {
                                             <template x-if="!slot.creator_username"><span>&mdash;</span></template>
                                           </td>
                                           <td class="py-2 px-3 text-right">
-                                            <span class="font-bold" :class="(slot.velocity != null && Number(slot.velocity) > 0) ? 'text-emerald-700 dark:text-emerald-400' : 'text-slate-500 dark:text-slate-400'" x-text="formatVelocity(slot.velocity)"></span>
+                                            <span class="font-bold" :class="(normalizeVelocityVal(slot.velocity) != null && normalizeVelocityVal(slot.velocity) > 0) ? 'text-emerald-700 dark:text-emerald-400' : 'text-slate-500 dark:text-slate-400'" x-text="formatVelocity(normalizeVelocityVal(slot.velocity))"></span>
                                             <span class="text-[10px] text-slate-500 dark:text-slate-400 ml-1" x-text="'(7d ' + formatSignedDelta(slot.gains_7d) + ')'"></span>
                                           </td>
                                           <td class="py-2 px-3 text-right">

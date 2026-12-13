@@ -36,8 +36,8 @@ export function getDomainsStudioSecondaryTabsHtml() {
                           <span class="text-slate-800 dark:text-slate-200 font-semibold" x-text="formatNumber(acc.top10_count || 0) + ' top-10 slots'"></span>
                           <span aria-hidden="true">&middot;</span>
                           <span class="font-semibold"
-                                :class="(acc.daily_velocity != null && Number(acc.daily_velocity) > 0) ? 'text-emerald-700 dark:text-emerald-400' : 'text-slate-500 dark:text-slate-400'"
-                                x-text="formatVelocity(acc.daily_velocity)"></span>
+                                :class="(normalizeVelocityVal(acc.daily_velocity) != null && normalizeVelocityVal(acc.daily_velocity) > 0) ? 'text-emerald-700 dark:text-emerald-400' : 'text-slate-500 dark:text-slate-400'"
+                                x-text="formatVelocity(normalizeVelocityVal(acc.daily_velocity))"></span>
                           <span aria-hidden="true">&middot;</span>
                           <span x-text="'7d: ' + formatSignedDelta(acc.gains_7d)"></span>
                           <template x-if="acc.monthly_reach || acc.total_audience">
@@ -55,7 +55,7 @@ export function getDomainsStudioSecondaryTabsHtml() {
                         <div class="font-bold text-slate-900 dark:text-slate-100 text-sm" x-text="formatNumber(acc.total_saves)"></div>
                         <div class="text-[10px] text-slate-500 dark:text-slate-400">total saves</div>
                       </div>
-                      <template x-if="!acc.is_personal_account || isCreatorWatchlisted(acc.username)">
+                      <template x-if="!isCreatorPersonal(acc.username, acc, 'account')">
                         <button type="button"
                                 @click="toggleWatchlistCreator(acc.username)"
                                 :disabled="Boolean(watchlistBusy['creator:' + normalizeWatchCreator(acc.username)])"

@@ -4,7 +4,16 @@
  */
 
 export function getDomainsClientDossierFilterMembers() {
-  return `        filteredDossierPins() {
+  return `        compareVelocityDesc(rawA, rawB) {
+          const av = this.normalizeVelocityVal(rawA);
+          const bv = this.normalizeVelocityVal(rawB);
+          if (av === null && bv === null) return 0;
+          if (av === null) return 1;
+          if (bv === null) return -1;
+          return bv - av;
+        },
+
+        filteredDossierPins() {
           const ranked = Array.isArray(this.dossierData && this.dossierData.ranked_pins) ? this.dossierData.ranked_pins : [];
           let list = [];
           if (this.dossierStatusFilter === 'active') {
@@ -40,16 +49,9 @@ export function getDomainsClientDossierFilterMembers() {
           if (sort === 'saves') {
             list.sort((a, b) => (Number(b.saves) || 0) - (Number(a.saves) || 0));
           } else if (sort === 'velocity') {
-            list.sort((a, b) => {
-              const av = this.normalizeVelocityVal(a.velocity);
-              const bv = this.normalizeVelocityVal(b.velocity);
-              if (av === null && bv === null) return (Number(b.gains_7d) || 0) - (Number(a.gains_7d) || 0) || (Number(b.saves) || 0) - (Number(a.saves) || 0);
-              if (av === null) return 1;
-              if (bv === null) return -1;
-              return (bv - av) || (Number(b.gains_7d) || 0) - (Number(a.gains_7d) || 0) || (Number(b.saves) || 0) - (Number(a.saves) || 0);
-            });
+            list.sort((a, b) => this.compareVelocityDesc(a.velocity, b.velocity) || (Number(b.gains_7d) || 0) - (Number(a.gains_7d) || 0) || (Number(b.saves) || 0) - (Number(a.saves) || 0));
           } else if (sort === 'gains_7d') {
-            list.sort((a, b) => (Number(b.gains_7d) || 0) - (Number(a.gains_7d) || 0) || (Number(b.velocity) || 0) - (Number(a.velocity) || 0));
+            list.sort((a, b) => (Number(b.gains_7d) || 0) - (Number(a.gains_7d) || 0) || this.compareVelocityDesc(a.velocity, b.velocity));
           } else if (sort === 'age_asc' || sort === 'age_desc') {
             const mult = sort === 'age_asc' ? -1 : 1;
             list.sort((a, b) => {
@@ -145,16 +147,9 @@ export function getDomainsClientDossierFilterMembers() {
           if (sort === 'saves') {
             list.sort((a, b) => (Number(b.total_saves) || 0) - (Number(a.total_saves) || 0));
           } else if (sort === 'velocity') {
-            list.sort((a, b) => {
-              const av = getArtVel(a);
-              const bv = getArtVel(b);
-              if (av === null && bv === null) return getArtG7(b) - getArtG7(a) || (Number(b.total_saves) || 0) - (Number(a.total_saves) || 0);
-              if (av === null) return 1;
-              if (bv === null) return -1;
-              return (bv - av) || getArtG7(b) - getArtG7(a) || (Number(b.total_saves) || 0) - (Number(a.total_saves) || 0);
-            });
+            list.sort((a, b) => this.compareVelocityDesc(getArtVel(a), getArtVel(b)) || getArtG7(b) - getArtG7(a) || (Number(b.total_saves) || 0) - (Number(a.total_saves) || 0));
           } else if (sort === 'gains_7d') {
-            list.sort((a, b) => getArtG7(b) - getArtG7(a) || getArtVel(b) - getArtVel(a));
+            list.sort((a, b) => getArtG7(b) - getArtG7(a) || this.compareVelocityDesc(getArtVel(a), getArtVel(b)));
           } else if (sort === 'multiplier') {
             list.sort((a, b) => (Number(b.pins_count) || 0) - (Number(a.pins_count) || 0));
           } else if (sort === 'rank') {
@@ -241,16 +236,9 @@ export function getDomainsClientDossierFilterMembers() {
           if (sort === 'saves') {
             list.sort((a, b) => (Number(b.total_saves) || 0) - (Number(a.total_saves) || 0));
           } else if (sort === 'velocity') {
-            list.sort((a, b) => {
-              const av = this.normalizeVelocityVal(a.daily_velocity);
-              const bv = this.normalizeVelocityVal(b.daily_velocity);
-              if (av === null && bv === null) return (Number(b.gains_7d) || 0) - (Number(a.gains_7d) || 0) || (Number(b.total_saves) || 0) - (Number(a.total_saves) || 0);
-              if (av === null) return 1;
-              if (bv === null) return -1;
-              return (bv - av) || (Number(b.gains_7d) || 0) - (Number(a.gains_7d) || 0) || (Number(b.total_saves) || 0) - (Number(a.total_saves) || 0);
-            });
+            list.sort((a, b) => this.compareVelocityDesc(a.daily_velocity, b.daily_velocity) || (Number(b.gains_7d) || 0) - (Number(a.gains_7d) || 0) || (Number(b.total_saves) || 0) - (Number(a.total_saves) || 0));
           } else if (sort === 'gains_7d') {
-            list.sort((a, b) => (Number(b.gains_7d) || 0) - (Number(a.gains_7d) || 0) || (Number(b.daily_velocity) || 0) - (Number(a.daily_velocity) || 0));
+            list.sort((a, b) => (Number(b.gains_7d) || 0) - (Number(a.gains_7d) || 0) || this.compareVelocityDesc(a.daily_velocity, b.daily_velocity));
           } else if (sort === 'multiplier') {
             list.sort((a, b) => (Number(b.active_slots) || 0) - (Number(a.active_slots) || 0) || (Number(b.displaced_slots) || 0) - (Number(a.displaced_slots) || 0));
           } else if (sort === 'rank') {

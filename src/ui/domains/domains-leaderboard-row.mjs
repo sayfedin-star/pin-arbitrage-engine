@@ -209,6 +209,15 @@ export function getDomainsLeaderboardRowHtml() {
                                   @click.stop="openCreatorVisualFeed(getVerifiedOfficialOwner(d).username, { domain: d.domain })"
                                   :aria-label="'Quick Peek 50 pins for @' + getVerifiedOfficialOwner(d).username"
                                   class="px-1.5 py-0.2 rounded text-[9.5px] font-sans font-semibold bg-slate-100 hover:bg-slate-200 dark:bg-slate-800 dark:hover:bg-slate-700 text-slate-700 dark:text-slate-200 border border-slate-200 dark:border-slate-700 transition cursor-pointer focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-slate-500">Quick Peek 50</button>
+                          <template x-if="!isCreatorExternalNav(getVerifiedOfficialOwner(d).username, d, 'owner')">
+                            <button type="button"
+                                    @click.stop="toggleWatchlistCreator(getVerifiedOfficialOwner(d).username)"
+                                    :disabled="Boolean(watchlistBusy['creator:' + normalizeWatchCreator(getVerifiedOfficialOwner(d).username)])"
+                                    :aria-pressed="isCreatorWatchlisted(getVerifiedOfficialOwner(d).username)"
+                                    class="px-1.5 py-0.2 rounded text-[9.5px] font-sans font-semibold border transition cursor-pointer disabled:opacity-50 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-slate-500"
+                                    :class="isCreatorWatchlisted(getVerifiedOfficialOwner(d).username) ? 'bg-slate-900 text-white border-slate-900 dark:bg-slate-100 dark:text-slate-900 dark:border-slate-100' : 'bg-white dark:bg-slate-900 text-slate-700 dark:text-slate-200 border-emerald-200 dark:border-emerald-900 hover:bg-slate-100 dark:hover:bg-slate-800'"
+                                    x-text="isCreatorWatchlisted(getVerifiedOfficialOwner(d).username) ? 'Watchlisted' : '+ Watchlist'"></button>
+                          </template>
                           <template x-if="canTrackCreatorInline(getVerifiedOfficialOwner(d).username, d, 'owner')">
                             <button type="button"
                                     @click.stop="handleTrackCreatorClick(getVerifiedOfficialOwner(d).username, { domain: d.domain })"
