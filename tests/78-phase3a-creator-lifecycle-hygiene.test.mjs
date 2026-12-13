@@ -1,0 +1,452 @@
+/**
+ * tests/78-phase3a-creator-lifecycle-hygiene.test.mjs
+ *
+ * Phase 3A WT-2 Creator Lifecycle Hygiene behavioral regression suite (< 460 LOC, 0 node:fs):
+ * - 78.1 HTTP 404/410 recognition, `last_pin_save_time` / `account_type` extraction & classification
+ * - 78.2 Pre-insertion Personal Account & dead-shell gate + 30d GL `trends_cache` + manual 422
+ * - 78.3 Non-destructive `Removed · 404` tombstones, immutable `removed_at`, 200 OK self-healing & sweep exclusion
+ * - 78.4 Multi-workspace soft-unlink, `dismissed_creator_handles` (0 SSR bloat), watchlist retention & active SQL
+ * - 78.5 Creators Directory (`/creators`) badges, verified-domain SSOT, `has_domain_dossier`, ceiling/404 & fast-refresh retirement
+ */
+
+import { describe, it } from 'node:test';
+import assert from 'node:assert/strict';
+
+import { fetchUserResource } from '../src/core/pinterest/creators.mjs';
+import { fetchUserProfileUnauth } from '../src/core/pinterest/creators-ssr.mjs';
+import { CREATOR_NON_BUSINESS_CACHE_KIND, buildCreatorProfileDueWhereSql, classifyFetchedCreatorProfile } from '../src/modules/fanout/creator-metrics-due-sql.mjs';
+import { extractExtraExtractionTargetKeys } from '../src/modules/workspaces/settings-stage1-helpers.mjs';
+import { getWorkspaceSettings, updateWorkspaceSettings } from '../src/modules/workspaces/settings-store.mjs';
+import { workspaceOwnsCreatorSql } from '../src/modules/workspaces/ownership-sql.mjs';
+import { reapOrphanedCreatorsAfterUnlink } from '../src/modules/workspaces/entity-lifecycle.mjs';
+import { markCompetitorRemoved404, pruneDeadZeroOneCreators, syncCompetitorProfile, trackCompetitor, deleteCompetitor, listCompetitors } from '../src/modules/creators/competitors-crud.mjs';
+import * as creatorIngestMod from '../src/modules/creators/creator-ingest.mjs';
+import { autoDiscoverFolderCreatorsForKeyword, linkCreatorToFolder, unlinkCreatorFromFolder } from '../src/modules/keywords/folders-creators.mjs';
+import { listFoldersLite } from '../src/modules/keywords/folders-read.mjs';
+import { queryAutocompleteCreators } from '../src/modules/search/autocomplete-queries.mjs';
+import { runPhase1ABatchPulse } from '../scripts/lib/creator-velocity-phase1a.mjs';
+import { resolveAssignedAccountIds } from '../scripts/lib/creator-velocity-worker-slices.mjs';
+import { queryActiveCreatorsForDispatch } from '../scripts/lib/creator-fleet-helpers.mjs';
+import { TEST_API_KEY, createMockSql, makeTestApp, withMockedGlobalFetch } from './helpers/mock-harness.mjs';
+
+const WORKSPACES = [
+  { id: 1, name: 'WS-A', slug: 'default', icon: 'briefcase', is_default: true, campaign_count: 1 },
+  { id: 2, name: 'WS-B', slug: 'ws-b', icon: 'flame', is_default: false, campaign_count: 1 }
+];
+const WS_HEADERS = (wid = 1) => ({ 'x-api-key': TEST_API_KEY, 'x-workspace-id': String(wid), 'content-type': 'application/json' });
+const unwrapJsonb = (v) => {
+  if (v && typeof v === 'object' && typeof v.value === 'string') return JSON.parse(v.value);
+  if (typeof v === 'string' && (v.trim().startsWith('{') || v.trim().startsWith('['))) return JSON.parse(v);
+  return v;
+};
+
+describe('78.1 HTTP 404/410 Recognition, last_pin_save_time & Classification', () => {
+  it('recognizes HTTP 404 & 410 as confirmed notFound and extracts last_pin_save_time + account_type across XHR & SSR', async () => {
+    await withMockedGlobalFetch(async (url) => {
+      const u = String(url || '');
+      if (u.includes('gone_brand')) return new Response('Gone', { status: 410 });
+      if (u.includes('missing_brand')) return new Response('Not Found', { status: 404 });
+      if (u.includes('UserResource')) {
+        return new Response(JSON.stringify({
+          resource_response: {
+            status: 'success',
+            data: {
+              username: 'active_chef', full_name: 'Active Chef', is_partner: true,
+              profile_reach: 245000, profile_views: 510000, follower_count: 14200, pin_count: 320, board_count: 14,
+              website_url: 'https://activechef.example.com', domain_verified: true,
+              last_pin_save_time: 'Tue, 01 Dec 2026 14:30:00 +0000'
+            }
+          }
+        }), { status: 200, headers: { 'content-type': 'application/json' } });
+      }
+      const ssrHtml = `<script>${JSON.stringify({
+        initialReduxState: {
+          users: {
+            u1: {
+              username: 'casual_pinner', full_name: 'Casual Pinner', is_partner: false,
+              profile_reach: 0, profile_views: 0, follower_count: 38, pin_count: 112, board_count: 7,
+              last_pin_save_time: '2026-11-28T09:15:00Z'
+            }
+          }
+        }
+      })}</script>`;
+      return new Response(ssrHtml, { status: 200, headers: { 'content-type': 'text/html' } });
+    }, async () => {
+      const res410 = await fetchUserResource('gone_brand', '', { circuitBreaker: null });
+      assert.deepEqual([res410.ok, res410.notFound, res410.httpStatus], [false, true, 410]);
+
+      const res404 = await fetchUserProfileUnauth('missing_brand', { circuitBreaker: null });
+      assert.deepEqual([res404.ok, res404.notFound, res404.httpStatus], [false, true, 404]);
+
+      const biz = await fetchUserResource('active_chef', '', { circuitBreaker: null });
+      assert.deepEqual([biz.ok, biz.httpStatus, biz.is_partner, biz.account_type, biz.has_business_reach_metrics, biz.last_pin_save_time], [true, 200, true, 'business', true, '2026-12-01T14:30:00.000Z']);
+
+      const personal = await fetchUserProfileUnauth('casual_pinner', { circuitBreaker: null });
+      assert.deepEqual([personal.ok, personal.account_type, personal.has_business_reach_metrics, personal.last_pin_save_time], [true, 'personal', false, '2026-11-28T09:15:00.000Z']);
+
+      const cPersonal = classifyFetchedCreatorProfile(personal, 'casual_pinner');
+      assert.deepEqual([cPersonal.classification, cPersonal.eligible, cPersonal.shouldCache30d, cPersonal.payload.is_personal_account, cPersonal.payload.total_pins], ['personal', false, true, true, 112]);
+      const cDead = classifyFetchedCreatorProfile({ ok: true, monthly_reach: 0, profile_views: 0, total_pins: 0, total_boards: 0 }, 'dead_00');
+      assert.deepEqual([cDead.classification, cDead.shouldCache30d], ['dead_shell', true]);
+      const cGone = classifyFetchedCreatorProfile(res410, 'gone_brand');
+      assert.deepEqual([cGone.classification, cGone.shouldCache30d, cGone.payload.http_status], ['not_found', true, 410]);
+      const cTransient = classifyFetchedCreatorProfile({ ok: false, status: 429, rate_limited: true }, 'rate_limited_x');
+      assert.deepEqual([cTransient.classification, cTransient.shouldCache30d], ['transient_error', false]);
+      const cBiz = classifyFetchedCreatorProfile(biz, 'active_chef');
+      assert.deepEqual([cBiz.classification, cBiz.eligible], ['business', true]);
+    });
+  });
+});
+
+describe('78.2 Pre-Insertion Personal Account & Dead-Shell Gate + 30-Day trends_cache', () => {
+  it('blocks dismissed/personal/dead/410 handles before DB insert, writes 30d GL trends_cache, skips 429, and rejects manual + Track Creator with 422', async () => {
+    const cacheWrites = [];
+    let finalExcludedHandles = [];
+    const discSql = createMockSql((q, vals) => {
+      if (/INSERT INTO folder_competitor_items/i.test(q)) { finalExcludedHandles = vals.find((v) => Array.isArray(v)) || []; return [{ id: 501 }]; }
+      if (/FROM keyword_folder_items kfi/i.test(q) && /JOIN keyword_folders f/i.test(q)) return [{ id: 10, name: 'Recipes', metadata: {}, workspace_id: 1, auto_track_serp_creators: true }];
+      if (/SELECT extraction_targets->'dismissed_creator_handles'/i.test(q)) return [{ dismissed_creator_handles: ['dismissed_brand'] }];
+      if (/FROM keyword_serp_positions ksp/i.test(q) && /NOT EXISTS \(\s*SELECT 1 FROM competitor_profiles cp_ex/i.test(q)) {
+        assert.ok(vals.some((v) => Array.isArray(v) && v.includes('dismissed_brand')), 'Dismissed handle must be excluded before probing');
+        return [{ username: 'personal_pinner' }, { username: 'dead_shell_00' }, { username: 'gone_410_handle' }, { username: 'transient_429' }, { username: 'healthy_brand' }];
+      }
+      if (/INSERT INTO trends_cache/i.test(q)) {
+        assert.match(q, /INTERVAL '30 days'/i);
+        const [kind, country, rows] = [vals[0], vals[1], unwrapJsonb(vals[2])];
+        for (const r of rows) cacheWrites.push({ kind, country, key: r.filter_key, payload: r.payload });
+        return [];
+      }
+      return [];
+    });
+
+    const probedHandles = [];
+    const discRes = await autoDiscoverFolderCreatorsForKeyword(discSql, 99, {
+      workspaceId: 1,
+      fetchUserResourceFn: async (handle) => {
+        probedHandles.push(handle);
+        if (handle === 'personal_pinner') {
+          return {
+            ok: true, account_type: 'personal', display_name: 'Personal Pinner',
+            avatar_url: 'https://i.pinimg.com/avatars/p1.jpg', website_url: 'https://pinner.example.com',
+            domain_verified: false, is_verified_merchant: false,
+            follower_count: 95, total_pins: 180, total_boards: 6, monthly_reach: 0, profile_views: 0
+          };
+        }
+        if (handle === 'dead_shell_00') return { ok: true, monthly_reach: 0, profile_views: 0, total_pins: 0, total_boards: 0 };
+        if (handle === 'gone_410_handle') return { ok: false, notFound: true, status: 410, httpStatus: 410 };
+        if (handle === 'transient_429') return { ok: false, status: 429, rate_limited: true };
+        return { ok: true, account_type: 'business', monthly_reach: 120000, profile_views: 310000, total_pins: 240, total_boards: 9 };
+      }
+    });
+
+    assert.deepEqual([discRes.discovered, probedHandles.includes('dismissed_brand')], [1, false]);
+    assert.deepEqual(cacheWrites.map((w) => [w.kind, w.country, w.key, w.payload.classification]).sort(), [
+      [CREATOR_NON_BUSINESS_CACHE_KIND, 'GL', 'dead_shell_00', 'dead_shell'],
+      [CREATOR_NON_BUSINESS_CACHE_KIND, 'GL', 'gone_410_handle', 'not_found'],
+      [CREATOR_NON_BUSINESS_CACHE_KIND, 'GL', 'personal_pinner', 'personal']
+    ]);
+    const personalEntry = cacheWrites.find((w) => w.key === 'personal_pinner').payload;
+    assert.deepEqual([personalEntry.is_personal_account, personalEntry.display_name, personalEntry.avatar_url, personalEntry.website_url, personalEntry.total_pins], [true, 'Personal Pinner', 'https://i.pinimg.com/avatars/p1.jpg', 'https://pinner.example.com', 180]);
+    assert.equal(cacheWrites.some((w) => w.key === 'transient_429'), false, 'Transient 429 must NEVER be cached 30d');
+    for (const blocked of ['dismissed_brand', 'personal_pinner', 'dead_shell_00', 'gone_410_handle', 'transient_429']) {
+      assert.equal(finalExcludedHandles.includes(blocked), true, `${blocked} must be blocked from DB insert`);
+    }
+    assert.equal(finalExcludedHandles.includes('healthy_brand'), false);
+
+    // Manual POST /api/creators rejects cached personal account with 422 PERSONAL_ACCOUNT_NOT_ELIGIBLE & 0 DB inserts
+    const cachedPersonalSql = createMockSql((q) => {
+      if (/FROM workspaces w/i.test(q)) return WORKSPACES;
+      if (/FROM trends_cache/i.test(q) && /filter_key = ANY/i.test(q)) return [{ filter_key: 'personal_pinner', payload: personalEntry }];
+      return [];
+    });
+    const app = makeTestApp({ sql: cachedPersonalSql });
+    try {
+      const res422 = await app.inject({ method: 'POST', url: '/api/creators', headers: WS_HEADERS(1), payload: JSON.stringify({ username: 'personal_pinner', add_to_watchlist: true }) });
+      assert.deepEqual([res422.statusCode, res422.json().error], [422, 'PERSONAL_ACCOUNT_NOT_ELIGIBLE']);
+      assert.equal(cachedPersonalSql.calls.some((c) => /INSERT INTO competitor_profiles/i.test(c.sql)), false);
+    } finally {
+      await app.close();
+    }
+
+    // Live trackCompetitor on personal account caches 30d & throws 422 (0 DB inserts)
+    const liveCacheWrites = [];
+    const liveTrackSql = createMockSql((q, vals) => {
+      if (/INSERT INTO trends_cache/i.test(q)) { liveCacheWrites.push(unwrapJsonb(vals[2])); return []; }
+      return [];
+    });
+    await assert.rejects(
+      () => trackCompetitor(liveTrackSql, {
+        username: 'live_personal', fetchLive: true,
+        fetchUserResource: async () => ({ ok: true, account_type: 'personal', total_pins: 55, total_boards: 4, monthly_reach: 0, profile_views: 0 })
+      }),
+      (e) => e.status === 422 && e.code === 'PERSONAL_ACCOUNT_NOT_ELIGIBLE'
+    );
+    assert.deepEqual([liveCacheWrites.length, liveTrackSql.calls.some((c) => /INSERT INTO competitor_profiles/i.test(c.sql))], [1, false]);
+  });
+});
+
+describe('78.3 Non-Destructive Removed · 404 Tombstones, 200 OK Self-Healing & Sweep Exclusion', () => {
+  it('tombstones existing creators on 404/410 with 0 deletes, immutable removed_at, 200 OK self-healing & background sweep exclusion', async () => {
+    const tombstoneCalls = [];
+    const sync410Sql = createMockSql((q, vals) => {
+      if (/FROM competitor_profiles/i.test(q) && /LIMIT 1/i.test(q)) return [{ id: 70, username: 'vanished_brand', monthly_reach: 80000, profile_views: 150000, metadata: {} }];
+      if (/UPDATE competitor_profiles AS cp/i.test(q) && /activity_status\s*=\s*'removed_404'/i.test(q)) {
+        tombstoneCalls.push({ q, base: unwrapJsonb(vals[0]), firstSeen: unwrapJsonb(vals[1]), ids: vals[2] });
+        return [{ id: 70, username: 'vanished_brand', removed_at: '2026-12-13T08:00:00.000Z' }];
+      }
+      return [];
+    });
+    const sync410 = await syncCompetitorProfile(sync410Sql, 'vanished_brand', '', {
+      workspaceId: 1, fetchUserResource: async () => ({ ok: false, notFound: true, status: 410, httpStatus: 410 })
+    });
+    assert.deepEqual([sync410.is_removed_404, sync410.http_status, sync410.deleted, sync410.pruned], [true, 410, false, false]);
+    assert.equal(sync410Sql.calls.some((c) => /^\s*DELETE\b/i.test(c.sql)), false, '404/410 tombstone must execute ZERO deletes');
+    assert.deepEqual(tombstoneCalls[0].base, { profile_status: 'removed_404', http_status: 410 });
+    assert.match(tombstoneCalls[0].q, /COALESCE\(NULLIF\(BTRIM\(cp\.metadata->>'removed_at'\), ''\), ''\) <> ''/i);
+    assert.match(tombstoneCalls[0].q, /delta_reach_24h\s*=\s*0/i);
+
+    // syncCompetitorPins tombstones on 404 activity pins without deleting
+    const pin404Sql = createMockSql((q, vals) => {
+      if (/FROM competitor_profiles/i.test(q)) return [{ id: 71, username: 'pin_gone_brand', monthly_reach: 40000, profile_views: 90000, activity_status: 'active', metadata: {} }];
+      if (/UPDATE competitor_profiles AS cp/i.test(q) && /activity_status\s*=\s*'removed_404'/i.test(q)) return [{ id: 71, username: 'pin_gone_brand', removed_at: unwrapJsonb(vals[1]).removed_at }];
+      return [];
+    });
+    const pinRes = await creatorIngestMod.syncCompetitorPins(pin404Sql, 71, 'pin_gone_brand', { fetchActivityPinsFn: async () => ({ ok: false, status: 404, notFound: true, pins: [] }) });
+    assert.deepEqual([pinRes.is_removed_404, pinRes.deleted, pin404Sql.calls.some((c) => /^\s*DELETE\b/i.test(c.sql))], [true, false, false]);
+
+    // Phase 1A pulse tombstones 404 without routing into dead-shell prune
+    const [phase1aTombIds, phase1aPruneIds] = [[], []];
+    const phase1aSql = createMockSql((q, vals) => {
+      if (/UPDATE competitor_profiles AS cp/i.test(q) && /activity_status\s*=\s*'removed_404'/i.test(q)) {
+        phase1aTombIds.push(...vals[2]);
+        return vals[2].map((id) => ({ id, username: `c_${id}`, removed_at: '2026-12-13T08:00:00.000Z' }));
+      }
+      return [];
+    });
+    const p1a = await runPhase1ABatchPulse(
+      phase1aSql,
+      [{ id: 301, username: 'gone_404', monthly_reach: 50000, profile_views: 90000 }, { id: 302, username: 'dead_00', monthly_reach: 0, profile_views: 0 }],
+      {
+        skipJitter: true,
+        fetchUserResourceFn: async (u) => (u === 'gone_404' ? { ok: false, notFound: true, status: 404, httpStatus: 404 } : { ok: true, monthly_reach: 0, profile_views: 0 }),
+        flushProfilesFn: async () => {},
+        pruneDeadZeroOneCreatorsFn: async (_s, opts) => { phase1aPruneIds.push(...(opts.competitorIds || [])); return { deleted_count: 1, deleted_ids: [302], protected_ids: [] }; }
+      }
+    );
+    assert.deepEqual([phase1aTombIds, phase1aPruneIds, p1a.tombstonedCount], [[301], [302], 1]);
+
+    // Automatic 200 OK self-healing on a removed_404 creator
+    let healedMetaPatch = null;
+    let healedActivityStatus = null;
+    const healSql = createMockSql((q, vals) => {
+      if (/FROM competitor_profiles/i.test(q) && /LIMIT 1/i.test(q)) {
+        return [{ id: 70, username: 'vanished_brand', activity_status: 'removed_404', monthly_reach: 80000, profile_views: 150000, total_pins: 200, total_boards: 8, metadata: { profile_status: 'removed_404', removed_at: '2026-12-10T00:00:00.000Z', http_status: 404 } }];
+      }
+      if (/INSERT INTO competitor_profiles/i.test(q) && /ON CONFLICT/i.test(q)) {
+        healedActivityStatus = vals[19];
+        healedMetaPatch = unwrapJsonb(vals[20]);
+        return [{ id: 70, username: 'vanished_brand', activity_status: 'active', monthly_reach: 95000, profile_views: 175000, metadata: healedMetaPatch }];
+      }
+      return [];
+    });
+    const healed = await syncCompetitorProfile(healSql, 'vanished_brand', '', {
+      workspaceId: 1, skipBoardsMetadata: true,
+      fetchUserResource: async () => ({ ok: true, httpStatus: 200, account_type: 'business', is_partner: true, monthly_reach: 95000, profile_views: 175000, total_pins: 210, total_boards: 8, follower_count: 5000, last_pin_save_time: '2026-12-13T07:00:00.000Z' })
+    });
+    assert.deepEqual([healed.id, healed.activity_status, healedActivityStatus, healedMetaPatch.profile_status, healedMetaPatch.removed_at, healedMetaPatch.http_status, healedMetaPatch.last_pin_save_time], [70, 'active', 'active', 'active', null, 200, '2026-12-13T07:00:00.000Z']);
+    assert.equal(typeof healedMetaPatch.restored_at, 'string');
+    assert.ok(healSql.calls.some((c) => /DELETE FROM trends_cache/i.test(c.sql)));
+
+    // 20h due probes, 20-worker slices, and creator-fleet dispatch exclude removed_404 tombstones
+    const dueSql = createMockSql(() => []);
+    await dueSql`SELECT 1 WHERE ${buildCreatorProfileDueWhereSql(dueSql)};`;
+    assert.match(dueSql.calls[0].sql, /removed_404/i);
+    assert.equal(dueSql.calls[0].values.includes(CREATOR_NON_BUSINESS_CACHE_KIND), true);
+
+    const sliceSql = createMockSql(() => []);
+    await resolveAssignedAccountIds(sliceSql, { workspaceIdInput: 1, workerIndex: 0, workerTotal: 4, hasExplicitAccountIdsEnv: false });
+    assert.ok(sliceSql.calls.some((c) => /removed_404/i.test(c.sql) && /fci\.is_active = TRUE/i.test(c.sql)));
+
+    const dispatchSql = createMockSql(() => []);
+    await queryActiveCreatorsForDispatch(dispatchSql, { workspaceId: 1 });
+    assert.ok(dispatchSql.calls.some((c) => /removed_404/i.test(c.sql) && /fci\.is_active = TRUE/i.test(c.sql)));
+
+    const goneSql = createMockSql((q, vals) => (/UPDATE competitor_profiles AS cp/i.test(q) ? [{ id: 80, username: 'gone80', removed_at: unwrapJsonb(vals[1]).removed_at }] : []));
+    assert.equal((await markCompetitorRemoved404(goneSql, { competitorIds: [80], httpStatus: 410 })).tombstoned_count, 1);
+    const pGone = await pruneDeadZeroOneCreators(goneSql, { competitorIds: [80], deadReason: 'gone' });
+    assert.deepEqual([pGone.deleted_count, pGone.removed_404], [0, true]);
+  });
+});
+
+describe('78.4 Multi-Workspace Soft-Unlink, Dismissal Memory, Zero SSR Bloat & Active Membership', () => {
+  it('preserves dismissed_creator_handles across updateWorkspaceSettings while keeping 0 bytes in GET /api/workspaces/settings', async () => {
+    const extra = extractExtraExtractionTargetKeys({ dismissed_creator_handles: [' @Brand_One ', 'brand_one', 'Brand_Two', 'bad handle!'] });
+    assert.deepEqual(extra.dismissed_creator_handles, ['brand_one', 'brand_two']);
+
+    let storedTargets = { dismissed_creator_handles: ['brand_one', 'brand_two'] };
+    const settingsSql = createMockSql((q, vals) => {
+      if (/FROM workspaces w/i.test(q)) return WORKSPACES;
+      if (/SELECT[\s\S]*FROM workspace_settings/i.test(q)) return [{ workspace_id: 1, max_pin_age_days: 30, min_repin_count: 1500, min_save_count: 0, default_serp_top_n: 25, extraction_targets: storedTargets, pin_graph_rules: {} }];
+      if (/INSERT INTO workspace_settings/i.test(q)) {
+        const extParam = vals.map(unwrapJsonb).find((v) => v && typeof v === 'object' && 'dismissed_creator_handles' in v);
+        assert.deepEqual(extParam?.dismissed_creator_handles, ['brand_one', 'brand_two']);
+        storedTargets = extParam;
+        return [{ workspace_id: 1, max_pin_age_days: 45, min_repin_count: 1500, min_save_count: 0, default_serp_top_n: 25, extraction_targets: storedTargets, pin_graph_rules: {} }];
+      }
+      return [];
+    });
+
+    const updated = await updateWorkspaceSettings(settingsSql, 1, { max_pin_age_days: 45 });
+    const fetched = await getWorkspaceSettings(settingsSql, 1);
+    assert.deepEqual(['dismissed_creator_handles' in (updated.extraction_targets || {}), 'dismissed_creator_handles' in (fetched.extraction_targets || {})], [false, false]);
+
+    const app = makeTestApp({ sql: settingsSql });
+    try {
+      const apiRes = await app.inject({ method: 'GET', url: '/api/workspaces/settings', headers: WS_HEADERS(1) });
+      assert.deepEqual([apiRes.statusCode, apiRes.body.includes('dismissed_creator_handles')], [200, false]);
+    } finally {
+      await app.close();
+    }
+  });
+
+  it('soft-unlinks WS-A while keeping WS-B active, preserves watchlist by default, reaps only at 0 owners, reactivates on + Track Creator, and enforces active SQL predicates', async () => {
+    const state = {
+      creators: [{ id: 90, username: 'shared_brand' }],
+      fci: [{ id: 1, folder_id: 10, workspace_id: 1, competitor_id: 90, is_active: true }, { id: 2, folder_id: 20, workspace_id: 2, competitor_id: 90, is_active: true }],
+      watchlist: [{ id: 1, workspace_id: 1, entity_type: 'creator', entity_key: 'shared_brand' }],
+      wctp: [{ workspace_id: 1, competitor_id: 90, pin_id: '900000000100', is_active: true }, { workspace_id: 2, competitor_id: 90, pin_id: '900000000100', is_active: true }],
+      dismissed: { 1: [], 2: [] }
+    };
+    const sql = createMockSql((q, vals) => {
+      if (/FROM keyword_folders/i.test(q) && /WHERE id =/i.test(q)) return [{ id: Number(vals[0]), workspace_id: Number(vals[1]), name: `F${vals[0]}`, metadata: {} }];
+      if (/WITH target AS/i.test(q) && /FROM competitor_profiles/i.test(q)) {
+        const wid = Number(vals[vals.length - 1]);
+        const activeWids = new Set([...state.fci.filter((x) => x.competitor_id === 90 && x.is_active).map((x) => x.workspace_id), ...state.watchlist.filter((w) => w.entity_key === 'shared_brand').map((w) => w.workspace_id)]);
+        return [{ id: 90, username: 'shared_brand', owned: activeWids.has(wid), other_workspace_count: [...activeWids].filter((w) => w !== wid).length, has_full_sweep: true }];
+      }
+      if (/SELECT (?:id, )?username FROM competitor_profiles/i.test(q)) return state.creators.filter((c) => c.id === 90);
+      if (/UPDATE folder_competitor_items[\s\S]*SET is_active = FALSE/i.test(q)) {
+        const wid = /FROM keyword_folders/i.test(q) ? Number(vals[0]) : Number(vals[1]);
+        const updated = [];
+        for (const x of state.fci) if (x.workspace_id === wid && x.competitor_id === 90 && x.is_active) { x.is_active = false; updated.push({ id: x.id, competitor_id: 90 }); }
+        return updated;
+      }
+      if (/INSERT INTO folder_competitor_items/i.test(q)) {
+        const [fid, wid, cid] = [Number(vals[0]), Number(vals[1]), Number(vals[2])];
+        const row = state.fci.find((x) => x.folder_id === fid && x.competitor_id === cid);
+        if (row) row.is_active = true;
+        else state.fci.push({ id: 99, folder_id: fid, workspace_id: wid, competitor_id: cid, is_active: true });
+        return [{ folder_id: fid, workspace_id: wid, competitor_id: cid, is_active: true }];
+      }
+      if (/DELETE FROM workspace_watchlist/i.test(q)) {
+        const wid = Number(vals[0]);
+        const removed = state.watchlist.filter((w) => w.workspace_id === wid);
+        state.watchlist = state.watchlist.filter((w) => w.workspace_id !== wid);
+        return removed;
+      }
+      if (/AS has_active_folder[\s\S]*AS has_watchlist/i.test(q)) {
+        const wid = Number(vals[0]);
+        return [{ has_active_folder: state.fci.some((x) => x.workspace_id === wid && x.competitor_id === 90 && x.is_active), has_watchlist: state.watchlist.some((w) => w.workspace_id === wid && w.entity_key === 'shared_brand') }];
+      }
+      if (/UPDATE workspace_creator_tracked_pins[\s\S]*SET is_active = FALSE/i.test(q)) {
+        for (const t of state.wctp) if (t.workspace_id === Number(vals[0]) && t.competitor_id === 90) t.is_active = false;
+        return [];
+      }
+      if (/SELECT extraction_targets->'dismissed_creator_handles'/i.test(q)) return [{ dismissed_creator_handles: state.dismissed[Number(vals[0])] || [] }];
+      if (/(?:INSERT INTO|UPDATE) workspace_settings/i.test(q)) {
+        const wid = /INSERT INTO/i.test(q) ? Number(vals[0]) : Number(vals[vals.length - 1]);
+        const patch = vals.map(unwrapJsonb).find((v) => v && typeof v === 'object' && Array.isArray(v.dismissed_creator_handles));
+        if (patch) state.dismissed[wid] = patch.dismissed_creator_handles;
+        return [];
+      }
+      if (/SELECT cp\.id[\s\S]*FROM competitor_profiles cp[\s\S]*NOT EXISTS/i.test(q)) {
+        const hasAny = state.fci.some((x) => x.competitor_id === 90 && x.is_active) || state.watchlist.some((w) => w.entity_key === 'shared_brand') || state.wctp.some((t) => t.competitor_id === 90 && t.is_active);
+        return hasAny ? [] : [{ id: 90 }];
+      }
+      if (/DELETE FROM competitor_profiles WHERE id = ANY/i.test(q)) { state.creators = state.creators.filter((c) => !vals[0].includes(c.id)); return []; }
+      return [];
+    });
+
+    const delA = await deleteCompetitor(sql, 90, { workspaceId: 1 });
+    assert.deepEqual([delA.purged, delA.removed_from_watchlist, state.fci[0].is_active, state.fci[1].is_active, state.watchlist.length, state.creators.length], [false, false, false, true, 1, 1]);
+    assert.deepEqual(state.dismissed[1], ['shared_brand']);
+
+    await linkCreatorToFolder(sql, 10, 90, { workspaceId: 1 });
+    assert.deepEqual([state.fci[0].is_active, state.dismissed[1]], [true, []]);
+
+    await deleteCompetitor(sql, 90, { workspaceId: 1, remove_from_watchlist: true });
+    assert.deepEqual([state.watchlist.length, state.wctp[0].is_active, state.wctp[1].is_active, state.creators.length], [0, false, true, 1]);
+
+    await unlinkCreatorFromFolder(sql, 20, 90, { workspaceId: 2 });
+    assert.deepEqual([state.wctp[1].is_active, state.creators.length], [false, 0]);
+
+    const reapSql = createMockSql(() => []);
+    await reapOrphanedCreatorsAfterUnlink(reapSql, [90], 2);
+    assert.ok(reapSql.calls.some((c) => /fci\.is_active = TRUE/i.test(c.sql) && /wctp\.is_active = TRUE/i.test(c.sql)));
+
+    const ownFrag = String(workspaceOwnsCreatorSql(null, 1, 'cp'));
+    assert.match(ownFrag, /fci_own\.is_active = TRUE/i);
+    assert.match(ownFrag, /wctp_own\.is_active = TRUE/i);
+    assert.match(ownFrag, /fci_w\.is_active = TRUE/i);
+
+    const acSql = createMockSql(() => []);
+    await queryAutocompleteCreators(acSql, { wid: 1, norm: { matchPattern: '%chef%', prefixPattern: 'chef%' }, lim: 10 });
+    assert.match(acSql.calls[0].sql, /fci_own\.is_active = TRUE/i);
+    assert.match(acSql.calls[0].sql, /removed_404/i);
+
+    const flSql = createMockSql(() => []);
+    await listFoldersLite(flSql, { workspaceId: 1 });
+    assert.ok(flSql.calls.some((c) => /fci\.is_active = TRUE/i.test(c.sql)));
+  });
+});
+
+describe('78.5 Creators Directory Completeness & creator-fast-refresh.mjs Retirement', () => {
+  it('returns campaign badges, verified-domain SSOT (@amazon rejected), has_domain_dossier, removed_404 & ceiling flags, and retires creator-fast-refresh', async () => {
+    const dirSql = createMockSql((q) => {
+      if (/FROM competitor_profiles cp/i.test(q)) {
+        return [
+          {
+            id: 1, username: 'amazon', display_name: 'Amazon', website_url: 'https://www.amazon.com',
+            metadata: { domain_verified: true, is_verified_merchant: true },
+            campaigns: [{ folder_id: 10, name: 'Shopping &amp; Deals', tracking_mode: 'metrics_only', source: 'serp_auto' }],
+            monthly_reach: 10000001, delta_reach_24h: 500000, reach_delta_7d: 900000,
+            profile_views: 10000001, delta_views_24h: 200000, views_delta_7d: 300000,
+            total_pins: 5000, total_boards: 40, follower_count: 2000000, activity_status: 'active', is_watchlisted: false
+          },
+          {
+            id: 2, username: 'unverified_blogger', display_name: 'My Blog', website_url: 'https://unverifiedblog.example.com',
+            metadata: { domain_verified: false, is_verified_merchant: false },
+            campaigns: [{ folder_id: 11, name: 'Recipes', tracking_mode: 'full_sweep', source: 'manual' }],
+            monthly_reach: 45000, delta_reach_24h: 1200, profile_views: 90000, delta_views_24h: 2400,
+            total_pins: 180, total_boards: 12, follower_count: 3400, activity_status: 'active', is_watchlisted: true
+          },
+          {
+            id: 3, username: 'verified_kitchen', display_name: 'Verified Kitchen', website_url: 'https://verifiedkitchen.example.com',
+            metadata: { domain_verified: true, is_verified_merchant: false, profile_status: 'removed_404', removed_at: '2026-12-11T10:00:00.000Z' },
+            campaigns: [{ folder_id: 11, name: 'Recipes', tracking_mode: 'metrics_only', source: 'serp_auto' }],
+            monthly_reach: 62000, delta_reach_24h: 0, profile_views: 110000, delta_views_24h: 0,
+            total_pins: 240, total_boards: 9, follower_count: 5100, activity_status: 'removed_404', is_watchlisted: false
+          }
+        ];
+      }
+      if (/cache_kind = 'ws_domain_owners'/i.test(q)) return [{ payload: { by_creator: { verified_kitchen: ['verifiedkitchen.example.com'] } } }];
+      if (/FROM candidates c[\s\S]*JOIN owned o/i.test(q)) return [{ domain: 'verifiedkitchen.example.com' }];
+      return [];
+    });
+
+    const rows = await listCompetitors(dirSql, { workspaceId: 1 });
+    assert.equal(rows.length, 3);
+
+    const amz = rows.find((r) => r.username === 'amazon');
+    assert.deepEqual(amz.campaigns, [{ folder_id: 10, name: 'Shopping & Deals', tracking_mode: 'metrics_only', source: 'serp_auto' }]);
+    assert.deepEqual([amz.verified_domain, amz.is_bio_shared_host, amz.is_verified_merchant, amz.at_reach_cap, amz.at_views_cap, amz.delta_reach_24h, amz.delta_views_24h], [false, true, true, true, true, 0, 0]);
+
+    const unv = rows.find((r) => r.username === 'unverified_blogger');
+    assert.deepEqual([unv.verified_domain, unv.bio_domain, unv.is_bio_domain_verified, unv.has_domain_dossier, unv.is_removed_404], [false, 'unverifiedblog.example.com', false, false, false]);
+
+    const vk = rows.find((r) => r.username === 'verified_kitchen');
+    assert.deepEqual([vk.verified_domain, vk.primary_verified_domain, vk.is_bio_domain_verified, vk.has_domain_dossier, vk.is_removed_404, vk.removed_at], [true, 'verifiedkitchen.example.com', true, true, true, '2026-12-11T10:00:00.000Z']);
+
+    assert.equal('fastRefreshCompetitorArchivedPins' in creatorIngestMod, false, 'creator-ingest must no longer export fastRefreshCompetitorArchivedPins');
+  });
+});

@@ -13,8 +13,14 @@
 
 import { parseStrictPositiveInt } from '../../lib/validators.mjs';
 import { assertSafeTableAlias } from '../../lib/sql-guards.mjs';
-import { runInTx } from '../../db/client.mjs';
-import { DEFAULT_WORKSPACE_ID, parsePositiveWorkspaceId } from './settings-helpers.mjs';
+import { normalizePinterestUsername } from '../../domain/normalizers.mjs';
+import { jsonbParam, runInTx } from '../../db/client.mjs';
+import {
+  DEFAULT_WORKSPACE_ID,
+  MAX_DISMISSED_CREATOR_HANDLES,
+  normalizeDismissedCreatorHandles,
+  parsePositiveWorkspaceId
+} from './settings-helpers.mjs';
 import { clusterSeedHasAnyOwnerSql } from './seed-ownership-sql.mjs';
 import {
   lockTrackedKeywordsForUpdateTx,
@@ -232,6 +238,7 @@ export async function reapOrphanedCreatorsAfterUnlink(tx, actuallyUnlinkedCompet
       AND NOT EXISTS (
         SELECT 1 FROM folder_competitor_items fci
         WHERE fci.competitor_id = cp.id
+          AND fci.is_active = TRUE
       )
       AND NOT EXISTS (
         SELECT 1 FROM workspace_watchlist ww
@@ -241,6 +248,7 @@ export async function reapOrphanedCreatorsAfterUnlink(tx, actuallyUnlinkedCompet
       AND NOT EXISTS (
         SELECT 1 FROM workspace_creator_tracked_pins wctp
         WHERE wctp.competitor_id = cp.id
+          AND wctp.is_active = TRUE
       )
       AND NOT ${creatorReferencedByActiveDiscoverySurfaceSql(tx, 'cp')}
     ORDER BY cp.id ASC;
@@ -248,12 +256,73 @@ export async function reapOrphanedCreatorsAfterUnlink(tx, actuallyUnlinkedCompet
   const orphanIds = normalizePositiveIdArray((orphanRows || []).map((r) => r?.id));
   if (orphanIds.length === 0) return [];
 
+  await tx`DELETE FROM folder_competitor_items WHERE competitor_id = ANY(${orphanIds}::int[]) AND is_active = FALSE;`;
+  await tx`DELETE FROM workspace_creator_tracked_pins WHERE competitor_id = ANY(${orphanIds}::int[]) AND is_active = FALSE;`;
   await tx`DELETE FROM competitor_board_pins WHERE competitor_id = ANY(${orphanIds}::int[]);`;
   await tx`DELETE FROM competitor_boards WHERE competitor_id = ANY(${orphanIds}::int[]);`;
   await tx`DELETE FROM competitor_history_snapshots WHERE competitor_id = ANY(${orphanIds}::int[]);`;
   await tx`DELETE FROM competitor_seed_pins WHERE competitor_id = ANY(${orphanIds}::int[]);`;
   await tx`DELETE FROM competitor_profiles WHERE id = ANY(${orphanIds}::int[]);`;
   return orphanIds;
+}
+
+/**
+ * Reads per-workspace `extraction_targets.dismissed_creator_handles` (normalized lowercase, <= 2000).
+ */
+export async function getWorkspaceDismissedCreatorHandles(sql, workspaceId) {
+  const wid = parseStrictPositiveInt(workspaceId);
+  if (!wid || typeof sql !== 'function') return [];
+  const rows = await sql`
+    SELECT extraction_targets->'dismissed_creator_handles' AS dismissed_creator_handles
+    FROM workspace_settings
+    WHERE workspace_id = ${wid}
+    LIMIT 1;
+  `;
+  return normalizeDismissedCreatorHandles(Array.isArray(rows) ? rows[0]?.dismissed_creator_handles : null, MAX_DISMISSED_CREATOR_HANDLES);
+}
+
+/**
+ * Persists a dismissed creator handle into `workspace_settings.extraction_targets.dismissed_creator_handles`
+ * (normalized lowercase, deduplicated, capped at 2000, zero SSR bootstrap bloat).
+ */
+export async function addWorkspaceDismissedCreatorHandle(sql, workspaceId, username) {
+  const wid = parseStrictPositiveInt(workspaceId);
+  const clean = normalizePinterestUsername(username);
+  if (!wid || !clean || typeof sql !== 'function') return [];
+  const existing = await getWorkspaceDismissedCreatorHandles(sql, wid);
+  const next = normalizeDismissedCreatorHandles([...existing.filter((h) => h !== clean), clean], MAX_DISMISSED_CREATOR_HANDLES);
+  const patch = { dismissed_creator_handles: next };
+  await sql`
+    INSERT INTO workspace_settings (workspace_id, extraction_targets, updated_at)
+    VALUES (${wid}, ${jsonbParam(sql, patch)}, NOW())
+    ON CONFLICT (workspace_id) DO UPDATE SET
+      extraction_targets = (CASE WHEN jsonb_typeof(workspace_settings.extraction_targets) = 'object' THEN workspace_settings.extraction_targets ELSE '{}'::jsonb END)
+        || ${jsonbParam(sql, patch)},
+      updated_at = NOW();
+  `;
+  return next;
+}
+
+/**
+ * Removes a creator handle from `workspace_settings.extraction_targets.dismissed_creator_handles`
+ * when an operator explicitly re-tracks the creator in `workspaceId`.
+ */
+export async function removeWorkspaceDismissedCreatorHandle(sql, workspaceId, username) {
+  const wid = parseStrictPositiveInt(workspaceId);
+  const clean = normalizePinterestUsername(username);
+  if (!wid || !clean || typeof sql !== 'function') return [];
+  const existing = await getWorkspaceDismissedCreatorHandles(sql, wid);
+  if (!existing.includes(clean)) return existing;
+  const next = existing.filter((h) => h !== clean);
+  const patch = { dismissed_creator_handles: next };
+  await sql`
+    UPDATE workspace_settings
+    SET extraction_targets = (CASE WHEN jsonb_typeof(extraction_targets) = 'object' THEN extraction_targets ELSE '{}'::jsonb END)
+          || ${jsonbParam(sql, patch)},
+        updated_at = NOW()
+    WHERE workspace_id = ${wid};
+  `;
+  return next;
 }
 
 /**

@@ -87,7 +87,8 @@ async function queryFoldersSummaryCore(sql, { wid, projectId = null, fid = null 
       JOIN scoped_folders sf ON sf.id = fci.folder_id
       JOIN competitor_profiles cp ON cp.id = fci.competitor_id
       WHERE fci.workspace_id = ${wid}
-        AND (cp.last_synced_at IS NULL OR ((COALESCE(cp.monthly_reach, 0) > 0 OR COALESCE(cp.profile_views, 0) > 0) AND NOT (COALESCE(cp.monthly_reach, 0) = 1 AND COALESCE(cp.profile_views, 0) = 1)))
+        AND fci.is_active = TRUE
+        AND (cp.last_synced_at IS NULL OR COALESCE(cp.activity_status, '') = 'removed_404' OR ((COALESCE(cp.monthly_reach, 0) > 0 OR COALESCE(cp.profile_views, 0) > 0) AND NOT (COALESCE(cp.monthly_reach, 0) = 1 AND COALESCE(cp.profile_views, 0) = 1)))
       GROUP BY fci.folder_id
     ),
     pinned_counts AS (
@@ -168,9 +169,10 @@ async function queryFoldersSummaryCore(sql, { wid, projectId = null, fid = null 
       FROM competitor_profiles cp
       WHERE cp.username IS NOT NULL AND BTRIM(cp.username) <> ''
         AND ${workspaceOwnsCreatorSql(sql, wid, 'cp')}
+        AND COALESCE(cp.activity_status, 'active') <> 'removed_404'
         AND (
           LOWER(TRIM(BOTH FROM REPLACE(COALESCE(cp.username, ''), '@', ''))) IN (SELECT creator_key FROM folder_pins WHERE creator_key <> '')
-          OR cp.id IN (SELECT fci.competitor_id FROM folder_competitor_items fci JOIN scoped_folders sf ON sf.id = fci.folder_id WHERE fci.workspace_id = ${wid})
+          OR cp.id IN (SELECT fci.competitor_id FROM folder_competitor_items fci JOIN scoped_folders sf ON sf.id = fci.folder_id WHERE fci.workspace_id = ${wid} AND fci.is_active = TRUE)
         )
         AND cp.last_synced_at IS NOT NULL
         AND ((COALESCE(cp.monthly_reach, 0) = 0 AND COALESCE(cp.profile_views, 0) = 0) OR (COALESCE(cp.monthly_reach, 0) = 1 AND COALESCE(cp.profile_views, 0) = 1))
@@ -204,7 +206,7 @@ async function queryFoldersSummaryCore(sql, { wid, projectId = null, fid = null 
         FROM folder_competitor_items fci
         JOIN scoped_folders sf ON sf.id = fci.folder_id
         JOIN competitor_profiles cp ON cp.id = fci.competitor_id
-        WHERE fci.workspace_id = ${wid} AND cp.username IS NOT NULL AND cp.username <> ''
+        WHERE fci.workspace_id = ${wid} AND fci.is_active = TRUE AND cp.username IS NOT NULL AND cp.username <> ''
       ) comb
       LEFT JOIN dead_owned_creator_handles dch ON dch.clean_username = comb.clean_username
       GROUP BY comb.folder_id

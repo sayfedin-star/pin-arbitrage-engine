@@ -20,8 +20,9 @@ function formatUtcAnchorDate(rawTs) {
 }
 
 /**
- * Parameterized SQL boolean fragment evaluating TRUE iff `workspaceId` owns the creator aliased
- * by `cpAlias` via `folder_competitor_items`, `workspace_watchlist`, or `workspace_creator_tracked_pins`.
+ * Parameterized SQL boolean fragment evaluating TRUE iff `workspaceId` actively owns the creator
+ * aliased by `cpAlias` via active `folder_competitor_items` (`is_active = TRUE`) or `workspace_watchlist`
+ * (stale `workspace_creator_tracked_pins` without active campaign or watchlist membership never grant ownership).
  */
 export function workspaceOwnsCreatorSql(sql, workspaceId, cpAlias = 'cp') {
   const wid = parsePositiveWorkspaceId(workspaceId) || DEFAULT_WORKSPACE_ID;
@@ -30,16 +31,27 @@ export function workspaceOwnsCreatorSql(sql, workspaceId, cpAlias = 'cp') {
     const idCol = sql.unsafe(`${a}.id`);
     const userCol = sql.unsafe(`${a}.username`);
     return sql`(
-      EXISTS (SELECT 1 FROM folder_competitor_items fci_own JOIN keyword_folders kf_own ON kf_own.id = fci_own.folder_id WHERE fci_own.competitor_id = ${idCol} AND kf_own.workspace_id = ${wid})
+      EXISTS (SELECT 1 FROM folder_competitor_items fci_own JOIN keyword_folders kf_own ON kf_own.id = fci_own.folder_id WHERE fci_own.competitor_id = ${idCol} AND kf_own.workspace_id = ${wid} AND fci_own.is_active = TRUE)
       OR EXISTS (SELECT 1 FROM workspace_watchlist ww_own WHERE ww_own.workspace_id = ${wid} AND ww_own.entity_type = 'creator' AND LOWER(ww_own.entity_key) = LOWER(${userCol}))
-      OR EXISTS (SELECT 1 FROM workspace_creator_tracked_pins wctp_own WHERE wctp_own.workspace_id = ${wid} AND wctp_own.competitor_id = ${idCol})
+      OR EXISTS (
+        SELECT 1 FROM workspace_creator_tracked_pins wctp_own
+        WHERE wctp_own.workspace_id = ${wid} AND wctp_own.competitor_id = ${idCol} AND wctp_own.is_active = TRUE
+          AND (
+            EXISTS (SELECT 1 FROM folder_competitor_items fci_w WHERE fci_w.workspace_id = ${wid} AND fci_w.competitor_id = ${idCol} AND fci_w.is_active = TRUE)
+            OR EXISTS (SELECT 1 FROM workspace_watchlist ww_w WHERE ww_w.workspace_id = ${wid} AND ww_w.entity_type = 'creator' AND LOWER(ww_w.entity_key) = LOWER(${userCol}))
+          )
+      )
     )`;
   }
   const s0 = `(EXISTS (SELECT 1 FROM folder_competitor_items fci_own JOIN keyword_folders kf_own ON kf_own.id = fci_own.folder_id WHERE fci_own.competitor_id = ${a}.id AND kf_own.workspace_id = `;
-  const s1 = `) OR EXISTS (SELECT 1 FROM workspace_watchlist ww_own WHERE ww_own.workspace_id = `;
+  const s1 = ` AND fci_own.is_active = TRUE) OR EXISTS (SELECT 1 FROM workspace_watchlist ww_own WHERE ww_own.workspace_id = `;
   const s2 = ` AND ww_own.entity_type = 'creator' AND LOWER(ww_own.entity_key) = LOWER(${a}.username)) OR EXISTS (SELECT 1 FROM workspace_creator_tracked_pins wctp_own WHERE wctp_own.workspace_id = `;
-  const s3 = ` AND wctp_own.competitor_id = ${a}.id))`;
-  return { __sqlFrag: true, strings: [s0, s1, s2, s3], raw: [s0, s1, s2, s3], args: [wid, wid, wid], toString: () => `${s0}${wid}${s1}${wid}${s2}${wid}${s3}` };
+  const s3 = ` AND wctp_own.competitor_id = ${a}.id AND wctp_own.is_active = TRUE AND (EXISTS (SELECT 1 FROM folder_competitor_items fci_w WHERE fci_w.workspace_id = `;
+  const s4 = ` AND fci_w.competitor_id = ${a}.id AND fci_w.is_active = TRUE) OR EXISTS (SELECT 1 FROM workspace_watchlist ww_w WHERE ww_w.workspace_id = `;
+  const s5 = ` AND ww_w.entity_type = 'creator' AND LOWER(ww_w.entity_key) = LOWER(${a}.username)))))`;
+  const args = [wid, wid, wid, wid, wid];
+  const parts = [s0, s1, s2, s3, s4, s5];
+  return { __sqlFrag: true, strings: parts, raw: parts, args, toString: () => parts.reduce((acc, p, i) => acc + p + (i < args.length ? args[i] : ''), '') };
 }
 
 /**

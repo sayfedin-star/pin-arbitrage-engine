@@ -60,6 +60,10 @@ function buildActiveSurfaceHandlesCteSql(sql, { workspaceId = null, folderId = n
         WHERE wctp.source_folder_id = ${fid}
           AND wctp.is_active = TRUE
           AND (${wid}::int IS NULL OR wctp.workspace_id = ${wid})
+          AND (
+            EXISTS (SELECT 1 FROM folder_competitor_items fci_w WHERE fci_w.workspace_id = wctp.workspace_id AND fci_w.competitor_id = wctp.competitor_id AND fci_w.is_active = TRUE)
+            OR EXISTS (SELECT 1 FROM workspace_watchlist ww_w WHERE ww_w.workspace_id = wctp.workspace_id AND ww_w.entity_type = 'creator' AND LOWER(ww_w.entity_key) = LOWER(cp.username))
+          )
         UNION
         SELECT ww.entity_key
         FROM workspace_watchlist ww
@@ -134,6 +138,10 @@ function buildActiveSurfaceHandlesCteSql(sql, { workspaceId = null, folderId = n
       JOIN competitor_profiles cp ON cp.id = wctp.competitor_id
       WHERE wctp.is_active = TRUE
         AND (${wid}::int IS NULL OR wctp.workspace_id = ${wid})
+        AND (
+          EXISTS (SELECT 1 FROM folder_competitor_items fci_w WHERE fci_w.workspace_id = wctp.workspace_id AND fci_w.competitor_id = wctp.competitor_id AND fci_w.is_active = TRUE)
+          OR EXISTS (SELECT 1 FROM workspace_watchlist ww_w WHERE ww_w.workspace_id = wctp.workspace_id AND ww_w.entity_type = 'creator' AND LOWER(ww_w.entity_key) = LOWER(cp.username))
+        )
       UNION
       SELECT ump.creator_username
       FROM keyword_serp_positions ksp
@@ -247,6 +255,8 @@ export async function loadDueCreatorMetricsTargets(sql, {
       cp.total_boards,
       cp.follower_count,
       cp.following_count,
+      cp.activity_status,
+      cp.metadata,
       cp.last_synced_at
     FROM valid_handles vh
     LEFT JOIN competitor_profiles cp ON LOWER(cp.username) = vh.username

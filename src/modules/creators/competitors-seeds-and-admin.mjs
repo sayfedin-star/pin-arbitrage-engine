@@ -16,7 +16,10 @@ import {
   sanitizeHttpUrl,
   sanitizeWireMetadata
 } from '../../domain/wire-sanitizer.mjs';
-import { parseStrictPositiveInt } from '../workspaces/entity-lifecycle.mjs';
+import {
+  parseStrictPositiveInt,
+  removeWorkspaceDismissedCreatorHandle
+} from '../workspaces/entity-lifecycle.mjs';
 import { workspaceOwnsCreatorSql } from '../workspaces/ownership-sql.mjs';
 import { creatorHasFullSweepModeSql } from './creator-velocity-anchor-sql.mjs';
 import { deleteCompetitorWithGuard } from './competitors-unlink-admin.mjs';
@@ -40,6 +43,7 @@ export function sanitizeCreatorProfileWire(p, { skipDisplayNameDecode = false, s
 }
 
 export {
+  markCompetitorRemoved404,
   pruneDeadZeroOneCreators,
   resolveLocalCompetitorId
 } from './competitors-seeds-repo.mjs';
@@ -112,11 +116,15 @@ export async function assertCompetitorInWorkspace(sql, idOrUsername, workspaceId
     ? await sql`
         WITH target AS (SELECT cp.* FROM competitor_profiles cp WHERE cp.id = ${fallbackId} LIMIT 1),
         creator_workspaces AS (
-          SELECT DISTINCT kf.workspace_id AS wid FROM folder_competitor_items fci JOIN keyword_folders kf ON kf.id = fci.folder_id WHERE fci.competitor_id = COALESCE((SELECT t.id FROM target t LIMIT 1), ${fallbackId}::int)
+          SELECT DISTINCT kf.workspace_id AS wid FROM folder_competitor_items fci JOIN keyword_folders kf ON kf.id = fci.folder_id WHERE fci.competitor_id = COALESCE((SELECT t.id FROM target t LIMIT 1), ${fallbackId}::int) AND fci.is_active = TRUE
           UNION
           SELECT DISTINCT ww.workspace_id AS wid FROM workspace_watchlist ww WHERE ww.entity_type = 'creator' AND LOWER(ww.entity_key) = (SELECT LOWER(t.username) FROM target t LIMIT 1)
           UNION
-          SELECT DISTINCT wctp.workspace_id AS wid FROM workspace_creator_tracked_pins wctp WHERE wctp.competitor_id = COALESCE((SELECT t.id FROM target t LIMIT 1), ${fallbackId}::int)
+          SELECT DISTINCT wctp.workspace_id AS wid FROM workspace_creator_tracked_pins wctp WHERE wctp.competitor_id = COALESCE((SELECT t.id FROM target t LIMIT 1), ${fallbackId}::int) AND wctp.is_active = TRUE
+            AND (
+              EXISTS (SELECT 1 FROM folder_competitor_items fci_w WHERE fci_w.workspace_id = wctp.workspace_id AND fci_w.competitor_id = wctp.competitor_id AND fci_w.is_active = TRUE)
+              OR EXISTS (SELECT 1 FROM workspace_watchlist ww_w WHERE ww_w.workspace_id = wctp.workspace_id AND ww_w.entity_type = 'creator' AND LOWER(ww_w.entity_key) = (SELECT LOWER(t.username) FROM target t LIMIT 1))
+            )
         ),
         ws_agg AS (SELECT BOOL_OR(wid = ${wid}) AS owned, COUNT(*) FILTER (WHERE wid <> ${wid})::int AS other_workspace_count FROM creator_workspaces),
         ws_watch AS (SELECT ww.sweep_mode, ww.is_paused FROM workspace_watchlist ww WHERE ww.workspace_id = ${wid} AND ww.entity_type = 'creator' AND LOWER(ww.entity_key) = (SELECT LOWER(t.username) FROM target t LIMIT 1) LIMIT 1)
@@ -136,11 +144,15 @@ export async function assertCompetitorInWorkspace(sql, idOrUsername, workspaceId
     : await sql`
         WITH target AS (SELECT cp.* FROM competitor_profiles cp WHERE LOWER(cp.username) = ${cleanUser} LIMIT 1),
         creator_workspaces AS (
-          SELECT DISTINCT kf.workspace_id AS wid FROM folder_competitor_items fci JOIN keyword_folders kf ON kf.id = fci.folder_id WHERE fci.competitor_id = (SELECT t.id FROM target t LIMIT 1)
+          SELECT DISTINCT kf.workspace_id AS wid FROM folder_competitor_items fci JOIN keyword_folders kf ON kf.id = fci.folder_id WHERE fci.competitor_id = (SELECT t.id FROM target t LIMIT 1) AND fci.is_active = TRUE
           UNION
           SELECT DISTINCT ww.workspace_id AS wid FROM workspace_watchlist ww WHERE ww.entity_type = 'creator' AND LOWER(ww.entity_key) = ${cleanUser}
           UNION
-          SELECT DISTINCT wctp.workspace_id AS wid FROM workspace_creator_tracked_pins wctp WHERE wctp.competitor_id = (SELECT t.id FROM target t LIMIT 1)
+          SELECT DISTINCT wctp.workspace_id AS wid FROM workspace_creator_tracked_pins wctp WHERE wctp.competitor_id = (SELECT t.id FROM target t LIMIT 1) AND wctp.is_active = TRUE
+            AND (
+              EXISTS (SELECT 1 FROM folder_competitor_items fci_w WHERE fci_w.workspace_id = wctp.workspace_id AND fci_w.competitor_id = wctp.competitor_id AND fci_w.is_active = TRUE)
+              OR EXISTS (SELECT 1 FROM workspace_watchlist ww_w WHERE ww_w.workspace_id = wctp.workspace_id AND ww_w.entity_type = 'creator' AND LOWER(ww_w.entity_key) = ${cleanUser})
+            )
         ),
         ws_agg AS (SELECT BOOL_OR(wid = ${wid}) AS owned, COUNT(*) FILTER (WHERE wid <> ${wid})::int AS other_workspace_count FROM creator_workspaces),
         ws_watch AS (SELECT ww.sweep_mode, ww.is_paused FROM workspace_watchlist ww WHERE ww.workspace_id = ${wid} AND ww.entity_type = 'creator' AND LOWER(ww.entity_key) = ${cleanUser} LIMIT 1)
@@ -366,13 +378,16 @@ export async function enrollCreatorWorkspaceLink(sql, {
   let linkedFolder = false;
   if (fid !== null && cid !== null) {
     await sql`
-      INSERT INTO folder_competitor_items (folder_id, workspace_id, competitor_id, tracking_mode, source, added_at)
-      VALUES (${fid}, ${wid}, ${cid}, ${resolvedSweepMode}, 'manual', NOW())
+      INSERT INTO folder_competitor_items (folder_id, workspace_id, competitor_id, tracking_mode, is_active, source, added_at)
+      VALUES (${fid}, ${wid}, ${cid}, ${resolvedSweepMode}, TRUE, 'manual', NOW())
       ON CONFLICT (folder_id, competitor_id) DO UPDATE SET
         tracking_mode = CASE WHEN ${isExplicitFull} THEN 'full_sweep' ELSE folder_competitor_items.tracking_mode END,
         is_active = TRUE;
     `;
     linkedFolder = true;
+  }
+  if (linkedWatchlist || linkedFolder) {
+    await removeWorkspaceDismissedCreatorHandle(sql, wid, cleanUsername);
   }
   return { linkedWatchlist, linkedFolder, sweepMode: resolvedSweepMode };
 }

@@ -45,7 +45,10 @@ export async function fetchUserProfileUnauth(username, options = {}) {
 
     if (!res.ok) {
       if (res.body && !res.bodyUsed) await res.body.cancel().catch(() => {});
-      return { ok: false, status: res.status, rate_limited: res.status === 429 };
+      if (res.status === 404 || res.status === 410) {
+        return { ok: false, notFound: true, status: res.status, httpStatus: res.status, error: 'user_not_found' };
+      }
+      return { ok: false, status: res.status, httpStatus: res.status, rate_limited: res.status === 429 };
     }
     const html = await res.text();
 
@@ -104,7 +107,7 @@ export async function fetchUserProfileUnauth(username, options = {}) {
     }
 
     if (!userData) {
-      return { ok: false, error: 'user_not_found', status: 404 };
+      return { ok: false, notFound: true, error: 'user_not_found', status: 404, httpStatus: 404 };
     }
 
     const monthlyViews = parseCleanMetric(userData.profile_views ?? userData.monthly_views ?? 0, 0, { preserveCeiling: true, cap: 0 });
@@ -113,9 +116,15 @@ export async function fetchUserProfileUnauth(username, options = {}) {
     const followingCount = parseCleanMetric(userData.following_count ?? 0, 0, { preserveCeiling: true, cap: 0 });
     const pinCount = parseCleanMetric(userData.pin_count ?? userData.total_pins ?? 0, 0, { preserveCeiling: true, cap: 0 });
     const boardCount = parseCleanMetric(userData.board_count ?? userData.total_boards ?? initialBoards.length, 0, { preserveCeiling: true, cap: 0 });
+    const lastPinSaveIso = parseSsrIsoTimestamp(userData.last_pin_save_time) || (typeof userData.last_pin_save_time === 'string' && userData.last_pin_save_time.trim() ? userData.last_pin_save_time.trim() : null);
+    const isPartner = userData.is_partner !== undefined ? Boolean(userData.is_partner) : undefined;
+    const rawAccountType = typeof userData.account_type === 'string' && userData.account_type.trim() ? userData.account_type.trim().toLowerCase() : null;
+    const accountType = rawAccountType || (isPartner === true ? 'business' : (isPartner === false ? 'personal' : undefined));
+    const hasBusinessReach = Boolean(monthlyReach > 0 || monthlyViews > 0);
 
     return {
       ok: true,
+      httpStatus: 200,
       username: cleanUser,
       display_name: decodeHtmlEntities(userData.full_name || cleanUser),
       avatar_url: sanitizeHttpUrl(userData.image_xlarge_url || userData.image_large_url || userData.image_medium_url || '') || null,
@@ -132,11 +141,14 @@ export async function fetchUserProfileUnauth(username, options = {}) {
       board_count: boardCount,
       total_boards: boardCount,
       account_created_at: userData.created_at || null,
-      last_pin_save_time: userData.last_pin_save_time || null,
+      last_pin_save_time: lastPinSaveIso,
       pinterest_id: userData.id ? String(userData.id) : null,
       group_board_count: userData.group_board_count !== undefined ? parseCleanMetric(userData.group_board_count, 0) : undefined,
       domain_verified: userData.domain_verified !== undefined ? Boolean(userData.domain_verified) : undefined,
       is_verified_merchant: userData.is_verified_merchant !== undefined ? Boolean(userData.is_verified_merchant) : undefined,
+      is_partner: isPartner,
+      account_type: accountType,
+      has_business_reach_metrics: hasBusinessReach,
       has_catalog: userData.has_catalog !== undefined ? Boolean(userData.has_catalog) : undefined,
       video_pin_count: userData.video_pin_count !== undefined ? parseCleanMetric(userData.video_pin_count, 0) : undefined,
       story_pin_count: userData.story_pin_count !== undefined ? parseCleanMetric(userData.story_pin_count, 0) : undefined,

@@ -23,9 +23,10 @@ import {
   isDeadZeroOrOneCreator,
   isPinQualified
 } from '../../domain/normalizers.mjs';
-import { pruneDeadZeroOneCreators } from './competitors-seeds-repo.mjs';
-
-export { fastRefreshCompetitorArchivedPins } from './creator-fast-refresh.mjs';
+import {
+  markCompetitorRemoved404,
+  pruneDeadZeroOneCreators
+} from './competitors-seeds-repo.mjs';
 
 function buildFallbackBoardId(competitorId, boardName) {
   const norm = String(boardName || '').trim().toLowerCase();
@@ -218,11 +219,35 @@ export async function syncCompetitorPins(
 
   const safeId = isNaN(numericId) ? -1 : numericId;
   const [profile] = await sql`
-    SELECT id, username, monthly_reach, profile_views, last_synced_at, metadata
+    SELECT id, username, monthly_reach, profile_views, last_synced_at, activity_status, metadata
     FROM competitor_profiles
     WHERE id = ${safeId} OR LOWER(username) = ${cleanUsername}
     LIMIT 1;
   `;
+
+  const profileStatus = String(profile?.metadata?.profile_status || '').trim().toLowerCase();
+  if (
+    profile?.id &&
+    (
+      String(profile?.activity_status || '').trim().toLowerCase() === 'removed_404' ||
+      profileStatus === 'removed_404' ||
+      profileStatus === 'not_found' ||
+      profileStatus === 'gone'
+    )
+  ) {
+    return {
+      ok: true,
+      pruned: false,
+      deleted: false,
+      unlinked_only: false,
+      tombstoned: true,
+      is_removed_404: true,
+      username: cleanUsername,
+      pages_crawled: 0,
+      total_fetched: 0,
+      reason: 'REMOVED_404_TOMBSTONE'
+    };
+  }
 
   if (
     profileTelemetry &&
@@ -324,6 +349,25 @@ export async function syncCompetitorPins(
       ...(signal ? { signal } : {})
     });
     if (!res.ok) {
+      const rawStatus = Number(res.httpStatus ?? res.status ?? 0);
+      if (page === 1 && profile?.id && (res.notFound === true || rawStatus === 404 || rawStatus === 410)) {
+        const httpStatus = rawStatus === 410 ? 410 : 404;
+        const tomb = await markCompetitorRemoved404(sql, { competitorIds: [profile.id], httpStatus });
+        return {
+          ok: true,
+          pruned: false,
+          deleted: false,
+          unlinked_only: false,
+          tombstoned: true,
+          is_removed_404: true,
+          http_status: httpStatus,
+          removed_at: tomb?.tombstoned_rows?.[0]?.removed_at || null,
+          username: cleanUsername,
+          pages_crawled: 0,
+          total_fetched: 0,
+          reason: 'REMOVED_404_TOMBSTONE'
+        };
+      }
       const errMsg = redactSecrets(String(res.error || `Pinterest API returned error ${res.status}`));
       errors.push({ stage: 'created_feed', page, message: errMsg });
       if (page === 1) return { ok: false, error: errMsg, errors };

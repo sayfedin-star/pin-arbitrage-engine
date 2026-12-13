@@ -13,6 +13,7 @@ import {
   watchlistCreatorActivePredicateSql,
   trackedCreatorPinWatchlistGuardSql
 } from '../../src/lib/sql-guards.mjs';
+import { creatorNotRemoved404Sql } from '../../src/modules/fanout/creator-metrics-due-sql.mjs';
 import { redactCreator } from '../../src/lib/ci-redaction.mjs';
 
 export function parseTargetAccountsCsv(rawTargetAccount = '') {
@@ -170,6 +171,7 @@ function buildFullSweepDuePredicateSql(sql, { workspaceId = null, folderId = nul
 export async function queryActiveCreatorsForDispatch(sql, { workspaceId = null, folderId = null } = {}) {
   const cleanFid = Number.isInteger(Number(folderId)) && Number(folderId) > 0 ? Number(folderId) : null;
   const fullSweepDueSql = buildFullSweepDuePredicateSql(sql, { workspaceId, folderId: cleanFid });
+  const notRemoved404Sql = creatorNotRemoved404Sql(sql, 'cp');
   if (cleanFid !== null) {
     return sql`
       SELECT
@@ -178,7 +180,8 @@ export async function queryActiveCreatorsForDispatch(sql, { workspaceId = null, 
         CASE WHEN ${fullSweepDueSql} THEN 'full_sweep' ELSE 'metrics_only' END AS sweep_mode,
         cp.last_synced_at
       FROM competitor_profiles cp
-      WHERE EXISTS (
+      WHERE ${notRemoved404Sql}
+        AND EXISTS (
           SELECT 1
           FROM folder_competitor_items fci
           JOIN keyword_folders kf ON kf.id = fci.folder_id AND kf.workspace_id = fci.workspace_id
@@ -202,7 +205,8 @@ export async function queryActiveCreatorsForDispatch(sql, { workspaceId = null, 
       CASE WHEN ${fullSweepDueSql} THEN 'full_sweep' ELSE 'metrics_only' END AS sweep_mode,
       cp.last_synced_at
     FROM competitor_profiles cp
-    WHERE (
+    WHERE ${notRemoved404Sql}
+      AND (
         EXISTS (
           SELECT 1 FROM workspace_watchlist ww
           LEFT JOIN workspace_settings ws ON ws.workspace_id = ww.workspace_id
@@ -226,6 +230,10 @@ export async function queryActiveCreatorsForDispatch(sql, { workspaceId = null, 
           WHERE (${workspaceId}::int IS NULL OR wctp.workspace_id = ${workspaceId})
             AND wctp.competitor_id = cp.id
             AND wctp.is_active = TRUE
+            AND (
+              EXISTS (SELECT 1 FROM folder_competitor_items fci_w WHERE fci_w.workspace_id = wctp.workspace_id AND fci_w.competitor_id = cp.id AND fci_w.is_active = TRUE)
+              OR EXISTS (SELECT 1 FROM workspace_watchlist ww_w WHERE ww_w.workspace_id = wctp.workspace_id AND ww_w.entity_type = 'creator' AND LOWER(ww_w.entity_key) = LOWER(cp.username))
+            )
             AND ${trackedCreatorPinWatchlistGuardSql(sql, { wctpAlias: 'wctp', cpAlias: 'cp' })}
         )
       )
@@ -346,6 +354,7 @@ export async function resolveOrRegisterTargetCreator(sql, cleanTargetAccount, { 
         FROM folder_competitor_items fci
         JOIN keyword_folders kf ON kf.id = fci.folder_id
         WHERE fci.competitor_id = ${accRow.id}
+          AND fci.is_active = TRUE
           AND (${workspaceId}::int IS NULL OR kf.workspace_id = ${workspaceId});
       `;
       const hasLinkedFolders = Array.isArray(linkedFolders) && linkedFolders.length > 0;

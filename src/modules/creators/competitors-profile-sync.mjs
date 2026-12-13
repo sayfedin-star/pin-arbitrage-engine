@@ -27,13 +27,26 @@ import {
 } from './competitors-profile-sync-helpers.mjs';
 import { persistCompetitorSyncArtifacts } from './competitors-sync-persist.mjs';
 import { syncCompetitorBoardsMetadata } from './boards-metadata-sync.mjs';
+import {
+  classifyFetchedCreatorProfile,
+  lookupCreatorNonBusinessCacheBatch,
+  upsertCreatorNonBusinessCacheBatch,
+  deleteCreatorNonBusinessCacheBatch
+} from '../fanout/creator-metrics-due-sql.mjs';
 import { isFatalPgSqlError } from '../../db/retry.mjs';
 import { redactSecrets } from '../../http/security-and-response.mjs';
 
+function makePersonalAccountRejectionError(cleanUsername) {
+  return Object.assign(
+    new Error(`@${cleanUsername} is a Pinterest Personal Account lacking business reach metrics and cannot be tracked as a business competitor.`),
+    { status: 422, statusCode: 422, code: 'PERSONAL_ACCOUNT_NOT_ELIGIBLE', is_personal_account: true }
+  );
+}
+
 /**
  * Track a new creator handle.
- * When live telemetry is fetched (or provided alongside `is_synced: true`), enforces
- * the immediate (0, 0) / (1, 1) dead-account Ingest Gate and never inserts dead rows.
+ * Enforces the Pre-Insertion Personal Account & Dead-Shell Gate (consulting 30-day `trends_cache`
+ * `'creator_non_business'` and live zero-cookie profile headers when `fetchLive: true`).
  */
 export async function trackCompetitor(
   sql,
@@ -41,36 +54,71 @@ export async function trackCompetitor(
     username, display_name, is_active = undefined, auto_archive_winning = undefined,
     tracking_mode = null, sweep_mode = null, monthly_reach = null, profile_views = null,
     is_synced = false, fetchLive = false, workspaceId = null, folderId = null,
-    addToWatchlist = false, add_to_watchlist = false, forceRefresh = false
+    addToWatchlist = false, add_to_watchlist = false, forceRefresh = false,
+    fetchUserResource: fetchUserOverride = null
   } = {}
 ) {
   const cleanUsername = normalizePinterestUsername(username);
   if (!cleanUsername) throw new Error('Username is required.');
   if (cleanUsername.startsWith('__system_')) throw new Error('Reserved system profile.');
 
-  let evaluatedReach = monthly_reach, evaluatedViews = profile_views, liveNotFound = false;
+  const parsedTrackWid = Number.isInteger(Number(workspaceId)) && Number(workspaceId) > 0 ? Number(workspaceId) : null;
+  const [existing] = await sql`SELECT id, activity_status, metadata FROM competitor_profiles WHERE LOWER(username) = ${cleanUsername} LIMIT 1;`;
+
+  if (!existing?.id && !fetchLive) {
+    const negCacheMap = await lookupCreatorNonBusinessCacheBatch(sql, [cleanUsername]);
+    const cachedNonBiz = negCacheMap.get(cleanUsername);
+    if (cachedNonBiz) {
+      const cls = String(cachedNonBiz.classification || '').toLowerCase();
+      if (cls === 'personal' || cachedNonBiz.is_personal_account === true) {
+        throw makePersonalAccountRejectionError(cleanUsername);
+      }
+      if (cls === 'not_found') {
+        throw Object.assign(new Error(`Competitor @${cleanUsername} does not exist on Pinterest.`), { status: 404, statusCode: 404, code: 'USER_NOT_FOUND_404' });
+      }
+      if (cls === 'dead_shell') {
+        return pruneOrReportDeadCreator(sql, {
+          existingId: null, username: cleanUsername, workspaceId: parsedTrackWid,
+          deadReason: 'inactive', monthlyReach: 0, profileViews: 0
+        });
+      }
+    }
+  }
+
+  let evaluatedReach = monthly_reach, evaluatedViews = profile_views, liveNotFound = false, liveHttpStatus = 404;
   let hasSyncedTelemetry = Boolean(is_synced) && evaluatedReach != null && evaluatedViews != null;
 
   if (fetchLive) {
-    const res = await fetchUserResource(cleanUsername, '');
-    if (res?.ok) {
+    const fetchFn = typeof fetchUserOverride === 'function' ? fetchUserOverride : fetchUserResource;
+    const res = await fetchFn(cleanUsername, '');
+    const classified = classifyFetchedCreatorProfile(res, cleanUsername);
+    if (classified.classification === 'not_found') {
+      liveNotFound = true;
+      liveHttpStatus = classified.httpStatus || 404;
+    } else if (classified.classification === 'personal') {
+      await upsertCreatorNonBusinessCacheBatch(sql, [classified]);
+      throw makePersonalAccountRejectionError(cleanUsername);
+    } else if (classified.classification === 'dead_shell') {
+      if (!existing?.id) await upsertCreatorNonBusinessCacheBatch(sql, [classified]);
+      evaluatedReach = Number(res?.monthly_reach ?? res?.total_audience ?? 0);
+      evaluatedViews = Number(res?.profile_views ?? res?.monthly_views ?? 0);
+      hasSyncedTelemetry = true;
+    } else if (res?.ok) {
       evaluatedReach = Number(res.monthly_reach ?? res.total_audience ?? 0);
       evaluatedViews = Number(res.profile_views ?? res.monthly_views ?? 0);
       hasSyncedTelemetry = true;
       if (!display_name && res.display_name) display_name = res.display_name;
-    } else if (res?.notFound === true || res?.status === 404) {
-      liveNotFound = true;
+      await deleteCreatorNonBusinessCacheBatch(sql, [cleanUsername]);
     }
   }
 
-  const parsedTrackWid = Number.isInteger(Number(workspaceId)) && Number(workspaceId) > 0 ? Number(workspaceId) : null;
   if (liveNotFound || (hasSyncedTelemetry && isDeadZeroOrOneCreator({ monthly_reach: evaluatedReach, profile_views: evaluatedViews, is_synced: true }))) {
-    const [existing] = await sql`SELECT id FROM competitor_profiles WHERE LOWER(username) = ${cleanUsername} LIMIT 1;`;
     return pruneOrReportDeadCreator(sql, {
       existingId: existing?.id || null,
       username: cleanUsername,
       workspaceId: parsedTrackWid,
       deadReason: liveNotFound ? 'not_found' : 'inactive',
+      httpStatus: liveHttpStatus,
       monthlyReach: liveNotFound ? 0 : evaluatedReach,
       profileViews: liveNotFound ? 0 : evaluatedViews
     });
@@ -167,7 +215,7 @@ export async function syncCompetitorProfile(sql, username, cookie = '', options 
     SELECT id,
            avatar_url, display_name, bio, website_url, monthly_reach, profile_views,
            total_pins, total_boards, follower_count, following_count,
-           metadata
+           activity_status, metadata
     FROM competitor_profiles
     WHERE LOWER(username) = ${cleanUsername}
     LIMIT 1;
@@ -187,15 +235,24 @@ export async function syncCompetitorProfile(sql, username, cookie = '', options 
   const fetchUserFn = typeof options.fetchUserResource === 'function' ? options.fetchUserResource : fetchUserResource;
   const res = await fetchUserFn(cleanUsername, formattedCookie);
   if (!res.ok) {
-    if (res.notFound === true || res.status === 404) {
+    const rawStatus = Number(res.httpStatus ?? res.status ?? 0);
+    if (res.notFound === true || rawStatus === 404 || rawStatus === 410) {
+      const httpStatus = rawStatus === 410 ? 410 : 404;
       if (existingProfile?.id) {
         return pruneOrReportDeadCreator(sql, {
           existingId: existingProfile.id,
           username: cleanUsername,
           workspaceId: parsedSyncWid,
-          deadReason: 'not_found'
+          deadReason: 'not_found',
+          httpStatus
         });
       }
+      await upsertCreatorNonBusinessCacheBatch(sql, [{
+        handle: cleanUsername,
+        classification: 'not_found',
+        is_personal_account: false,
+        httpStatus
+      }]);
       throw new Error(`Competitor @${cleanUsername} does not exist or was renamed on Pinterest.`);
     } else if (res.status === 429) {
       throw new Error('Pinterest rate limit reached (HTTP 429). Please wait a moment before syncing again.');
@@ -208,7 +265,36 @@ export async function syncCompetitorProfile(sql, username, cookie = '', options 
   const rawReach = Number(res.monthly_reach ?? res.total_audience ?? 0);
   const rawViews = Number(res.profile_views ?? res.monthly_views ?? 0);
 
-  // Single-strike dead-account gate: protects ONLY explicit user-watchlisted creators.
+  if (!existingProfile?.id) {
+    const classified = classifyFetchedCreatorProfile(res, cleanUsername);
+    if (classified.classification === 'personal') {
+      await upsertCreatorNonBusinessCacheBatch(sql, [classified]);
+      return {
+        pruned: true,
+        deleted: true,
+        unlinked_only: false,
+        is_personal_account: true,
+        classification: 'personal',
+        username: cleanUsername,
+        monthly_reach: rawReach,
+        profile_views: rawViews,
+        reason: 'PERSONAL_ACCOUNT_NOT_ELIGIBLE'
+      };
+    }
+    if (classified.classification === 'dead_shell') {
+      await upsertCreatorNonBusinessCacheBatch(sql, [classified]);
+      return pruneOrReportDeadCreator(sql, {
+        existingId: null,
+        username: cleanUsername,
+        workspaceId: parsedSyncWid,
+        deadReason: 'inactive',
+        monthlyReach: rawReach,
+        profileViews: rawViews
+      });
+    }
+  }
+
+  // Single-strike dead-account gate for live (0,0)/(1,1) shells: protects watchlisted & removed_404 rows.
   if (isDeadZeroOrOneCreator({ monthly_reach: rawReach, profile_views: rawViews, is_synced: true })) {
     return pruneOrReportDeadCreator(sql, {
       existingId: existingProfile?.id || null,
@@ -327,6 +413,7 @@ export async function syncCompetitorProfile(sql, username, cookie = '', options 
         total_pins, pins_delta_7d, delta_pins_24h,
         total_boards, boards_delta_7d, delta_boards_24h,
         activity_status,
+        metadata,
         last_synced_at, created_at, updated_at
     )
     SELECT * FROM upserted
@@ -339,6 +426,7 @@ export async function syncCompetitorProfile(sql, username, cookie = '', options 
       cp.total_pins, cp.pins_delta_7d, cp.delta_pins_24h,
       cp.total_boards, cp.boards_delta_7d, cp.delta_boards_24h,
       cp.activity_status,
+      cp.metadata,
       cp.last_synced_at, cp.created_at, cp.updated_at
     FROM competitor_profiles cp
     WHERE LOWER(cp.username) = LOWER(${cleanUsername})
@@ -346,6 +434,7 @@ export async function syncCompetitorProfile(sql, username, cookie = '', options 
   `;
 
   if (updated) {
+    await deleteCreatorNonBusinessCacheBatch(sql, [cleanUsername]);
     await persistCompetitorSyncArtifacts(sql, {
       updated,
       isPulseOnly,
