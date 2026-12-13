@@ -1,5 +1,5 @@
 /**
- * Campaign Folders Client Mixin — Core Lifecycle, Navigation, CRUD & Utilities (< 350 LOC)
+ * Campaign Folders Client Mixin — Core Lifecycle, 1-Request Boot, Navigation & Actions (< 460 LOC)
  */
 export function getFoldersClientCoreMembers() {
   return `
@@ -14,11 +14,7 @@ export function getFoldersClientCoreMembers() {
         activeFolderId,
         currentRoom: normalizedRoom,
         folderSwitcherOpen: false,
-        isSidebarCollapsed: (() => {
-          try {
-            return typeof localStorage !== 'undefined' ? localStorage.getItem('pae_sidebar_collapsed') === 'true' : false;
-          } catch (_) { return false; }
-        })(),
+        isSidebarCollapsed: (() => { try { return typeof localStorage !== 'undefined' ? localStorage.getItem('pae_sidebar_collapsed') === 'true' : false; } catch (_) { return false; } })(),
         isMobileMenuOpen: false,
         isDark: typeof localStorage !== 'undefined' ? localStorage.getItem('pa_theme') === 'dark' : false,
         foldersList: [],
@@ -29,6 +25,7 @@ export function getFoldersClientCoreMembers() {
         _folderReqSeq: 0,
         _foldersListAbortController: null,
         _activeFolderAbortController: null,
+        _workspaceDefaultsLoaded: false,
         auditDispatching: false,
         newbornHuntDispatching: false,
         openNewFolderModal: false,
@@ -89,6 +86,17 @@ export function getFoldersClientCoreMembers() {
           this.switchRoom(room);
         },
 
+        openTaxonomyPairsTab(ev) {
+          if (ev && (ev.metaKey || ev.ctrlKey || ev.shiftKey || ev.altKey || (ev.button !== undefined && ev.button !== 0))) return;
+          if (ev && typeof ev.preventDefault === 'function') ev.preventDefault();
+          this.taxStudioActiveTab = 'pairs';
+          this.taxStudioPairsMode = 'pairs';
+          this.switchRoom('taxonomy', { query: '?tab=pairs' });
+          if (this.campTaxLoaded && typeof this.taxStudioSetTab === 'function') {
+            this.taxStudioSetTab('pairs');
+          }
+        },
+
         headerTabCls(room) {
           return this.currentRoom === room
             ? 'border-slate-900 dark:border-slate-100 text-slate-900 dark:text-slate-100 bg-white dark:bg-slate-900 font-semibold'
@@ -115,22 +123,52 @@ export function getFoldersClientCoreMembers() {
             const raw = String(new URLSearchParams(rawSearch).get('scope') || '').trim().toLowerCase();
             if (!raw) return '';
             const map = {
-              all: 'all',
-              newborn: 'newborn_only',
-              newborn_only: 'newborn_only',
-              related: 'related_only',
-              related_only: 'related_only',
-              active: 'active_only',
-              active_only: 'active_only',
-              vault: 'vault_only',
-              vault_only: 'vault_only',
-              super: 'super_only',
-              super_only: 'super_only',
-              tracked: 'tracked_only',
-              tracked_only: 'tracked_only'
+              all: 'all', newborn: 'newborn_only', newborn_only: 'newborn_only',
+              related: 'related_only', related_only: 'related_only',
+              active: 'active_only', active_only: 'active_only',
+              vault: 'vault_only', vault_only: 'vault_only',
+              super: 'super_only', super_only: 'super_only',
+              tracked: 'tracked_only', tracked_only: 'tracked_only'
             };
             return map[raw] || '';
           } catch (_) { return ''; }
+        },
+
+        _hydrateFromBootstrapSync() {
+          if (typeof window === 'undefined' || !window.PAE || typeof window.PAE.getBootstrapSlice !== 'function') return;
+          const bootFolders = window.PAE.getBootstrapSlice('folders');
+          if (bootFolders && Array.isArray(bootFolders.folders)) {
+            this.foldersList = bootFolders.folders;
+            if (this.activeFolderId) {
+              const matched = bootFolders.folders.find((f) => String(f.id) === String(this.activeFolderId));
+              if (matched) {
+                this.activeFolder = this.activeFolder ? { ...matched, ...this.activeFolder } : { ...matched };
+                if (matched.pin_graph_seeds_count != null && this.pinGraphSeedsCount === null) {
+                  this.pinGraphSeedsCount = Number(matched.pin_graph_seeds_count);
+                }
+              }
+            }
+          }
+          const bootWs = window.PAE.getBootstrapSlice('workspace_settings');
+          if (bootWs && bootWs.settings && typeof this._applyWorkspaceSettingsDefaults === 'function') {
+            this._applyWorkspaceSettingsDefaults(bootWs.settings);
+          }
+        },
+
+        _applyActiveFolderMetadata(fetched) {
+          if (!fetched || typeof fetched !== 'object') return;
+          this.activeFolder = this.activeFolder ? { ...this.activeFolder, ...fetched } : { ...fetched };
+          if (fetched.promoted_ads_count != null && this.promotedAdsLoaded && !this.promotedAdsFilter?.activeOnly) {
+            this.promotedAdsTotal = Number(fetched.promoted_ads_count);
+          }
+          const taxCount = fetched.taxonomy_terms_count ?? fetched.campaign_total_unique_slugs;
+          if (taxCount != null && Number(taxCount) > 0) {
+            this.campTaxTotalUniqueSlugs = Number(taxCount);
+          }
+          if (fetched.pin_graph_seeds_count != null && !this.pinGraphSeedsLoaded) {
+            this.pinGraphSeedsCount = Number(fetched.pin_graph_seeds_count);
+          }
+          this.syncFolderSettingsFromActive();
         },
 
         switchRoom(room, opts = {}) {
@@ -147,7 +185,8 @@ export function getFoldersClientCoreMembers() {
               : (target === 'taxonomy'
                 ? '/taxonomy'
                 : (target === 'settings' ? '/settings' : ''));
-            const nextPath = '/campaigns/' + encodeURIComponent(this.activeFolderId) + suffix;
+            const queryStr = typeof opts.query === 'string' ? opts.query : '';
+            const nextPath = '/campaigns/' + encodeURIComponent(this.activeFolderId) + suffix + queryStr;
             const currentFull = (window.location?.pathname || '') + (window.location?.search || '');
             if (currentFull !== nextPath) {
               try { window.history.pushState({ room: target }, '', nextPath); } catch (_) {}
@@ -158,8 +197,11 @@ export function getFoldersClientCoreMembers() {
               this.fetchCampaignTaxonomy({ resetPage: false }).catch(() => {});
             } else if (target === 'promoted' && !this.promotedAdsLoaded && !this.promotedAdsLoading) {
               this.loadPromotedAds(true).catch(() => {});
+            } else if (target === 'settings') {
+              if (!this._workspaceDefaultsLoaded) this.fetchWorkspaceSettingsDefaults().catch(() => {});
+              if (!this.activeFolder) this.loadActiveFolder(false).catch(() => {});
             } else if (target === 'crossover' && !this.crossoverData && !this.crossoverLoading) {
-              this.loadActiveFolder(false).catch(() => {});
+              this.fetchCrossoverPage({ refresh: false }).catch(() => {});
             }
           }
           this._refreshIcons();
@@ -174,28 +216,30 @@ export function getFoldersClientCoreMembers() {
                 const path = window.location.pathname || '';
                 const segs = path.split('/').filter(Boolean);
                 if ((segs[0] === 'folders' || segs[0] === 'campaigns') && segs[1]) {
+                  if (String(segs[1]) !== String(this.activeFolderId || '')) {
+                    this.activeFolderId = segs[1];
+                    if (typeof this._resetTaxStudioState === 'function') this._resetTaxStudioState();
+                    this.pinGraphSeeds = [];
+                    this.pinGraphSeedsLoaded = false;
+                    this.pinGraphSeedsCount = null;
+                    this.selectedStudioPinIds = [];
+                  }
                   const subRoute = (segs[2] || '').toLowerCase();
                   if (subRoute === 'settings') {
                     this.currentRoom = 'settings';
+                    if (!this._workspaceDefaultsLoaded) this.fetchWorkspaceSettingsDefaults().catch(() => {});
                   } else if (subRoute === 'promoted-ads' || subRoute === 'promoted') {
                     this.currentRoom = 'promoted';
-                    if (this.activeFolderId && !this.promotedAdsLoading) {
-                      this.loadPromotedAds(false).catch(() => {});
-                    }
+                    if (this.activeFolderId && !this.promotedAdsLoading) this.loadPromotedAds(false).catch(() => {});
                   } else if (subRoute === 'taxonomy') {
                     this.currentRoom = 'taxonomy';
-                    if (this.activeFolderId && !this.campTaxLoading) {
-                      this.fetchCampaignTaxonomy({ resetPage: false }).catch(() => {});
-                    }
+                    if (this.activeFolderId && !this.campTaxLoading) this.fetchCampaignTaxonomy({ resetPage: false }).catch(() => {});
                   } else if (subRoute === 'crossover' || !subRoute) {
                     this.currentRoom = 'crossover';
                     const nextScope = this._resolveUrlScopeFilter();
-                    if (nextScope) {
-                      this.scopeFilter = nextScope;
-                      this.currentPage = 1;
-                    }
-                    if (this.activeFolderId && !this.crossoverData && !this.crossoverLoading) {
-                      this.loadActiveFolder().catch(() => {});
+                    if (nextScope) { this.scopeFilter = nextScope; this.currentPage = 1; }
+                    if (this.activeFolderId && !this.crossoverLoading) {
+                      this.fetchCrossoverPage({ refresh: false }).catch(() => {});
                     }
                   } else if (subRoute === 'keywords' || subRoute === 'creators' || subRoute === 'domains') {
                     this.currentRoom = subRoute;
@@ -206,11 +250,8 @@ export function getFoldersClientCoreMembers() {
             });
           }
 
-          if (this.isDark) {
-            document.documentElement.classList.add('dark');
-          } else {
-            document.documentElement.classList.remove('dark');
-          }
+          if (this.isDark) document.documentElement.classList.add('dark');
+          else document.documentElement.classList.remove('dark');
 
           if (!this.activeFolderId && typeof window !== 'undefined' && window.location?.search) {
             try {
@@ -220,26 +261,36 @@ export function getFoldersClientCoreMembers() {
             } catch (_) {}
           }
 
+          this._hydrateFromBootstrapSync();
+
           if (this.activeFolderId) {
-            await Promise.all([
-              this.fetchWorkspaceSettingsDefaults(),
-              this.loadActiveFolder()
-            ]);
-            this.syncFolderSettingsFromActive();
-            if (this.currentRoom === 'promoted') {
-              await this.loadPromotedAds(true);
-            } else if (this.currentRoom === 'taxonomy') {
-              await this.fetchCampaignTaxonomy({ resetPage: false });
+            if (this.currentRoom === 'crossover') {
+              // One-Request Campaign Overview Boot: single /crossover intelligence request hydrates folder + summary + page 1
+              await this.loadActiveFolder(false);
+            } else {
+              const bootTasks = [this.loadActiveFolder(false)];
+              if (this.currentRoom === 'settings') bootTasks.push(this.fetchWorkspaceSettingsDefaults());
+              await Promise.all(bootTasks);
+              this.syncFolderSettingsFromActive();
+              if (this.currentRoom === 'promoted') {
+                await this.loadPromotedAds(true);
+              } else if (this.currentRoom === 'taxonomy') {
+                await this.fetchCampaignTaxonomy({ resetPage: false });
+              }
             }
-            this.loadFolders().catch(() => {});
           } else {
             await this.loadFolders();
           }
 
           this.$watch('searchQuery', async (val) => {
             this.currentPage = 1;
-            if (val && String(val).includes('pin.it/') && /pin[.]it[/][a-zA-Z0-9_-]+/i.test(String(val).trim())) {
-              await this.resolveShortlinkSearch(String(val).trim());
+            const trimmed = String(val || '').trim();
+            if (trimmed && trimmed.includes('pin.it/') && /pin[.]it[/][a-zA-Z0-9_-]+/i.test(trimmed)) {
+              const resolvedId = await this.resolveShortlinkSearch(trimmed);
+              if (resolvedId) return;
+            }
+            if (this.activeFolderId && this.currentRoom === 'crossover' && this._crossoverBooted) {
+              this.fetchCrossoverPage({ resetPage: true }).catch(() => {});
             }
           });
           this.$watch('currentRoom', () => {
@@ -253,6 +304,11 @@ export function getFoldersClientCoreMembers() {
           this._refreshIcons();
         },
 
+        ensureFoldersListLoaded() {
+          if ((this.foldersList && this.foldersList.length > 0) || this.foldersLoading) return;
+          this.loadFolders(false).catch(() => {});
+        },
+
         async loadFolders(forceRefresh = false) {
           if (forceRefresh === true && typeof window !== 'undefined' && window.PAE && typeof window.PAE.invalidateBootstrap === 'function') {
             window.PAE.invalidateBootstrap();
@@ -262,9 +318,7 @@ export function getFoldersClientCoreMembers() {
             if (bootFolders && Array.isArray(bootFolders.folders)) {
               this.foldersList = bootFolders.folders;
               const matched = this.foldersList.find((f) => String(f.id) === String(this.activeFolderId));
-              if (matched) {
-                this.activeFolder = this.activeFolder ? { ...matched, ...this.activeFolder } : matched;
-              }
+              if (matched) this.activeFolder = this.activeFolder ? { ...matched, ...this.activeFolder } : matched;
               if (!this.foldersList.length && this.activeFolder) this.foldersList = [this.activeFolder];
               this.foldersLoading = false;
               this._refreshIcons();
@@ -288,9 +342,7 @@ export function getFoldersClientCoreMembers() {
               this.foldersList = data.folders || [];
               if (this.activeFolderId) {
                 const matched = this.foldersList.find((f) => String(f.id) === String(this.activeFolderId));
-                if (matched) {
-                  this.activeFolder = this.activeFolder ? { ...matched, ...this.activeFolder } : matched;
-                }
+                if (matched) this.activeFolder = this.activeFolder ? { ...matched, ...this.activeFolder } : matched;
               }
             } else if (!this.activeFolder) {
               this.showToast('Failed to load campaigns', 'error');
@@ -311,6 +363,13 @@ export function getFoldersClientCoreMembers() {
           if (forceRefresh === true && typeof window !== 'undefined' && window.PAE && typeof window.PAE.invalidateBootstrap === 'function') {
             window.PAE.invalidateBootstrap();
           }
+
+          // Campaign Overview boots from 1 primary server-paginated /crossover request (zero eager /tracked-pins, /pin-graph-seeds, or /taxonomy fetches)
+          if (this.currentRoom === 'crossover') {
+            await this.fetchCrossoverPage({ refresh: forceRefresh === true, resetPage: false, notifyRefresh: forceRefresh === true });
+            return;
+          }
+
           if (this._activeFolderAbortController) {
             try { this._activeFolderAbortController.abort(); } catch (_) {}
           }
@@ -325,16 +384,7 @@ export function getFoldersClientCoreMembers() {
             if (folderRes.ok) {
               const data = await folderRes.json().catch(() => ({}));
               if (reqSeq !== this._folderReqSeq || (signal && signal.aborted)) return;
-              const fetched = data.folder || null;
-              this.activeFolder = fetched ? (this.activeFolder ? { ...this.activeFolder, ...fetched } : fetched) : null;
-              if (fetched && fetched.promoted_ads_count != null && this.promotedAdsLoaded && !this.promotedAdsFilter?.activeOnly) {
-                this.promotedAdsTotal = Number(fetched.promoted_ads_count);
-              }
-              const taxCount = fetched?.taxonomy_terms_count ?? fetched?.campaign_total_unique_slugs;
-              if (taxCount != null && Number(taxCount) > 0) {
-                this.campTaxTotalUniqueSlugs = Number(taxCount);
-              }
-              this.syncFolderSettingsFromActive();
+              this._applyActiveFolderMetadata(data.folder || null);
             } else {
               const errData = await folderRes.json().catch(() => ({}));
               this.showToast(errData.message || errData.error || ('Failed to load campaign (HTTP ' + folderRes.status + ')'), 'error');
@@ -345,58 +395,13 @@ export function getFoldersClientCoreMembers() {
             this.showToast('Network error loading campaign', 'error');
           }
 
-          if (this.currentRoom === 'settings' || this.currentRoom === 'promoted' || this.currentRoom === 'taxonomy') {
-            this.crossoverLoading = false;
-            if (forceRefresh === true && this.currentRoom === 'settings') {
-              this.showToast('Campaign settings refreshed', 'success');
-            } else if (forceRefresh === true && this.currentRoom === 'promoted') {
-              await this.loadPromotedAds(true);
-            } else if (forceRefresh === true && this.currentRoom === 'taxonomy') {
-              await this.fetchCampaignTaxonomy({ resetPage: false });
-            }
-            return;
-          }
-
-          this.loadTrackedPinsSummary().catch(() => {});
-          this.loadPinGraphSeeds().catch(() => {});
-
-          this.crossoverLoading = true;
-          try {
-            const crossoverUrl = '/api/folders/' + this.activeFolderId + '/crossover' + (forceRefresh === true ? '?refresh=true' : '');
-            const crossoverRes = await (window.safeApiFetch || fetch)(crossoverUrl, {
-              timeout: 30000,
-              retries: 1,
-              ...(signal ? { signal } : {})
-            });
-            if (reqSeq !== this._folderReqSeq || (signal && signal.aborted)) return;
-            if (crossoverRes.ok) {
-              const cdata = await crossoverRes.json().catch(() => ({}));
-              if (reqSeq !== this._folderReqSeq || (signal && signal.aborted)) return;
-              const rawCross = cdata.crossover || cdata;
-              if (rawCross && typeof rawCross === 'object') {
-                const _fr = (arr) => (typeof window !== 'undefined' && window.PAE && typeof window.PAE.freezeRows === 'function') ? window.PAE.freezeRows(arr) : arr;
-                if (Array.isArray(rawCross.all_pins)) rawCross.all_pins = _fr(rawCross.all_pins);
-                if (Array.isArray(rawCross.super_pins)) rawCross.super_pins = _fr(rawCross.super_pins);
-              }
-              this.crossoverData = rawCross;
-              this.currentPage = 1;
-              this._pinsCacheKey = '';
-              if (forceRefresh === true) {
-                const isCooldownCached = Boolean(cdata.crossover?.cooldown_cached || cdata.cooldown_cached);
-                this.showToast(isCooldownCached ? 'Using recent snapshot (refresh cooldown active)' : 'Workspace refreshed', 'success');
-              }
-            } else {
-              this.showToast('Failed to compute crossover matrix', 'error');
-            }
-          } catch (e) {
-            if ((signal && signal.aborted) || (e && e.name === 'AbortError')) return;
-            if (reqSeq !== this._folderReqSeq) return;
-            this.showToast('Crossover analysis timed out or failed', 'error');
-          } finally {
-            if (reqSeq === this._folderReqSeq && (!signal || !signal.aborted)) {
-              this.crossoverLoading = false;
-              this._refreshIcons();
-            }
+          this.crossoverLoading = false;
+          if (forceRefresh === true && this.currentRoom === 'settings') {
+            this.showToast('Campaign settings refreshed', 'success');
+          } else if (forceRefresh === true && this.currentRoom === 'promoted') {
+            await this.loadPromotedAds(true);
+          } else if (forceRefresh === true && this.currentRoom === 'taxonomy') {
+            await this.fetchCampaignTaxonomy({ resetPage: false, refresh: true });
           }
         },
 
@@ -436,6 +441,10 @@ export function getFoldersClientCoreMembers() {
 
         async triggerNewbornHuntNow() {
           if (!this.activeFolderId || this.newbornHuntDispatching) return;
+          if (this.isCampaignNewbornDisabled(this.activeFolderId)) {
+            this.showToast('Newborn discovery crawl is disabled for this campaign. Enable it in Campaign Settings to run a hunt.', 'warning');
+            return;
+          }
           this.newbornHuntDispatching = true;
           this.showToast('Launching campaign Newborn hunt...', 'info');
           try {

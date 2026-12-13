@@ -24,11 +24,15 @@ export async function pulseRoutesPlugin(app) {
   }, async (request) => {
     const { sql, workspaceId, env, ctx, searchParams } = request.paeApi;
     const folderId = searchParams.get('folder_id') || searchParams.get('folderId') || '';
+    const isTruthy = (val) => {
+      const s = String(val || '').trim().toLowerCase();
+      return s === 'true' || s === '1' || s === 'yes';
+    };
     const forceRefresh =
-      searchParams.get('force_refresh') === 'true' ||
-      searchParams.get('refresh') === 'true' ||
-      searchParams.get('force') === 'true';
-    const minAudience = Number(searchParams.get('min_audience') || searchParams.get('minAudience') || 0);
+      isTruthy(searchParams.get('force_refresh')) ||
+      isTruthy(searchParams.get('refresh')) ||
+      isTruthy(searchParams.get('force'));
+    const bypassCache = isTruthy(searchParams.get('bypass_cache'));
 
     try {
       const pathWindow = parseStrictPulseWindow(request.params?.window).window;
@@ -54,7 +58,7 @@ export async function pulseRoutesPlugin(app) {
         workspaceId,
         window: windowParam,
         forceRefresh,
-        minAudience,
+        bypassCache,
         ctx
       });
       return jsonResponse(payload, 200, 10);

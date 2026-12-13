@@ -208,3 +208,170 @@ export function clusterSeedHasAnyOwnerSql(sql, csAlias = 'cs', pinCol = 'pin_id'
     ? sql.unsafe(raw)
     : { __sqlFrag: true, strings: [raw], raw: [raw], args: [], toString: () => raw };
 }
+
+/**
+ * Emits a SQL CTE unifying explicit manual `campaign_pin_graph_seeds` rows with automatic
+ * crawled `cluster_seeds` rows linked to pins in `foldersCteName`, normalizing any leading
+ * `seed:` prefix and auto-upgrading manual status to `'crawled'` when `cluster_seeds.last_crawled_at` exists.
+ * Columns: `(folder_id, seed_pin_id, is_manual, seed_origin, source_type, status, last_crawled_at, created_at)`.
+ */
+export function buildCampaignUnifiedSeedsCteSql(
+  sql,
+  workspaceId,
+  { foldersCteName = 'scoped_folders', cteName = 'campaign_unified_seeds' } = {}
+) {
+  const wid = parsePositiveWorkspaceId(workspaceId) || DEFAULT_WORKSPACE_ID;
+  const fCte = assertSafeTableAlias(foldersCteName);
+  const outCte = assertSafeTableAlias(cteName);
+  const rawRef = (name) => (typeof sql?.unsafe === 'function'
+    ? sql.unsafe(name)
+    : { __sqlFrag: true, strings: [name], raw: [name], args: [], toString: () => name });
+
+  return sql`
+    ${rawRef(outCte)} AS (
+      WITH _crawled_cs AS MATERIALIZED (
+        SELECT
+          REGEXP_REPLACE(COALESCE(cs.pin_id, ''), '^seed:', '', 'i') AS norm_pin_id,
+          MAX(cs.last_crawled_at) AS last_crawled_at,
+          MIN(cs.created_at) AS created_at
+        FROM cluster_seeds cs
+        WHERE cs.last_crawled_at IS NOT NULL
+        GROUP BY REGEXP_REPLACE(COALESCE(cs.pin_id, ''), '^seed:', '', 'i')
+      ),
+      _manual_seeds AS (
+        SELECT
+          s.folder_id,
+          REGEXP_REPLACE(COALESCE(s.seed_pin_id, ''), '^seed:', '', 'i') AS seed_pin_id,
+          TRUE AS is_manual,
+          'manual'::text AS seed_origin,
+          s.source_type,
+          CASE
+            WHEN s.status = 'crawled' OR ccs.last_crawled_at IS NOT NULL THEN 'crawled'
+            ELSE s.status
+          END AS status,
+          COALESCE(
+            GREATEST(s.last_crawled_at, ccs.last_crawled_at),
+            s.last_crawled_at,
+            ccs.last_crawled_at
+          ) AS last_crawled_at,
+          s.created_at
+        FROM campaign_pin_graph_seeds s
+        JOIN ${rawRef(fCte)} sf ON sf.id = s.folder_id
+        LEFT JOIN _crawled_cs ccs
+          ON ccs.norm_pin_id = REGEXP_REPLACE(COALESCE(s.seed_pin_id, ''), '^seed:', '', 'i')
+        WHERE s.workspace_id = ${wid}
+      ),
+      _auto_seeds AS (
+        SELECT
+          linked.folder_id,
+          ccs.norm_pin_id AS seed_pin_id,
+          FALSE AS is_manual,
+          'automatic'::text AS seed_origin,
+          'auto'::text AS source_type,
+          'crawled'::text AS status,
+          ccs.last_crawled_at,
+          ccs.created_at
+        FROM _crawled_cs ccs
+        JOIN (
+          SELECT kfi.folder_id, ksp.pin_id
+          FROM keyword_folder_items kfi
+          JOIN ${rawRef(fCte)} sf ON sf.id = kfi.folder_id
+          JOIN keyword_serp_positions ksp
+            ON ksp.workspace_id = ${wid}
+           AND ksp.keyword_id = kfi.keyword_id
+          WHERE kfi.workspace_id = ${wid}
+            AND ((ksp.is_displaced = FALSE AND (ksp.rank_position >= 1 OR ksp.guest_rank_position >= 1)) OR ksp.is_displaced = TRUE)
+            AND NOT EXISTS (
+              SELECT 1 FROM keyword_ignored_pins kip
+              WHERE kip.workspace_id = ${wid} AND kip.keyword_id = ksp.keyword_id AND kip.pin_id = ksp.pin_id
+            )
+          UNION
+          SELECT ct.folder_id, ct.pin_id
+          FROM campaign_tracked_pins ct
+          JOIN ${rawRef(fCte)} sf ON sf.id = ct.folder_id
+          WHERE ct.workspace_id = ${wid} AND ct.is_active = TRUE
+          UNION
+          SELECT wnp.folder_id, wnp.pin_id
+          FROM workspace_newborn_pins wnp
+          JOIN ${rawRef(fCte)} sf ON sf.id = wnp.folder_id
+          WHERE wnp.workspace_id = ${wid}
+            AND wnp.folder_id IS NOT NULL
+            AND COALESCE(wnp.stage, '') <> 'discarded'
+            AND NOT COALESCE(
+              jsonb_typeof(wnp.metadata) = 'object'
+              AND jsonb_typeof(wnp.metadata->'dismissed_folder_ids') = 'array'
+              AND ((wnp.metadata->'dismissed_folder_ids') @> jsonb_build_array(sf.id) OR (wnp.metadata->'dismissed_folder_ids') @> jsonb_build_array(sf.id::text)),
+              FALSE
+            )
+          UNION
+          SELECT kfi.folder_id, wnp.pin_id
+          FROM workspace_newborn_pins wnp
+          JOIN keyword_folder_items kfi ON kfi.workspace_id = wnp.workspace_id
+          JOIN ${rawRef(fCte)} sf ON sf.id = kfi.folder_id
+          JOIN tracked_keywords tk ON tk.id = kfi.keyword_id
+          WHERE wnp.workspace_id = ${wid}
+            AND wnp.folder_id IS NULL
+            AND COALESCE(wnp.stage, '') <> 'discarded'
+            AND NOT COALESCE(
+              jsonb_typeof(wnp.metadata) = 'object'
+              AND jsonb_typeof(wnp.metadata->'dismissed_folder_ids') = 'array'
+              AND ((wnp.metadata->'dismissed_folder_ids') @> jsonb_build_array(sf.id) OR (wnp.metadata->'dismissed_folder_ids') @> jsonb_build_array(sf.id::text)),
+              FALSE
+            )
+            AND (
+              (wnp.source_keyword_id IS NOT NULL AND wnp.source_keyword_id = kfi.keyword_id)
+              OR (wnp.seed_query IS NOT NULL AND LOWER(BTRIM(wnp.seed_query)) = LOWER(BTRIM(tk.keyword)))
+              OR (wnp.metadata ? 'root_seed_query' AND LOWER(BTRIM(COALESCE(wnp.metadata->>'root_seed_query', ''))) = LOWER(BTRIM(tk.keyword)))
+            )
+        ) linked ON linked.pin_id = ccs.norm_pin_id
+      )
+      SELECT DISTINCT ON (u.folder_id, u.seed_pin_id)
+        u.folder_id,
+        u.seed_pin_id,
+        u.is_manual,
+        u.seed_origin,
+        u.source_type,
+        u.status,
+        u.last_crawled_at,
+        u.created_at
+      FROM (
+        SELECT * FROM _manual_seeds
+        UNION ALL
+        SELECT * FROM _auto_seeds
+      ) u
+      WHERE u.seed_pin_id <> ''
+      ORDER BY u.folder_id, u.seed_pin_id, u.is_manual DESC, u.last_crawled_at DESC NULLS LAST, u.created_at DESC NULLS LAST
+    )
+  `;
+}
+
+/**
+ * Emits a SQL CTE `(folder_id, pin_graph_seeds_count)` computing the exact deduplicated count
+ * matching `buildCampaignUnifiedSeedsCteSql` 1:1.
+ */
+export function buildCampaignUnifiedSeedCountsCteSql(
+  sql,
+  workspaceId,
+  { foldersCteName = 'scoped_folders', cteName = 'pin_graph_seed_counts' } = {}
+) {
+  const outCte = assertSafeTableAlias(cteName);
+  const rawEntriesCte = `${outCte}_entries`;
+  const entriesSql = buildCampaignUnifiedSeedsCteSql(sql, workspaceId, {
+    foldersCteName,
+    cteName: rawEntriesCte
+  });
+  const rawRef = (name) => (typeof sql?.unsafe === 'function'
+    ? sql.unsafe(name)
+    : { __sqlFrag: true, strings: [name], raw: [name], args: [], toString: () => name });
+
+  return sql`
+    ${entriesSql},
+    ${rawRef(outCte)} AS (
+      SELECT
+        folder_id,
+        COUNT(*)::int AS pin_graph_seeds_count
+      FROM ${rawRef(rawEntriesCte)}
+      GROUP BY folder_id
+    )
+  `;
+}

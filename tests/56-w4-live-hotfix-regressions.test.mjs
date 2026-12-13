@@ -21,7 +21,6 @@ import { listCompetitors } from '../src/modules/creators/competitors-crud.mjs';
 import { getCompetitorDetail } from '../src/modules/creators/creator-detail-service.mjs';
 import { formatWatchlistListItem } from '../src/modules/workspaces/watchlist-formatter.mjs';
 import { buildCreatorSummaryPayload } from '../src/modules/pins/dossier-creator-context.mjs';
-import { buildCreatorBreakouts } from '../src/modules/pulse/pulse-payload-sections.mjs';
 import { evaluateTaxonomyPayload } from '../scripts/verify-live-readonly.mjs';
 import { TEST_API_KEY, createMockSql, makeTestApp } from './helpers/mock-harness.mjs';
 import { assertAlpineTemplateBindings, instantiateStudioWithShell } from './helpers/ui-shell-alpine-audit.mjs';
@@ -36,18 +35,13 @@ const L1_CATEGORIES = [
 
 function buildFatBreadcrumbTaxonomyFixtures(termCount = 2000) {
   const nowIso = '2026-12-11T08:00:00.000Z';
-  const annotationRows = [];
-  const pinMetrics = Array.from({ length: 600 }, (_, i) => ({
-    pin_idx: i + 1,
-    save_count: 250 + ((i * 37) % 12000),
-    ws_vel: Number(((i % 65) * 1.3).toFixed(1)),
-    title_slug: `holiday-baking-recipes-batch-${i}`,
-    tag_slugs: [`fat-interest-term-${i % termCount}`, `fat-interest-term-${(i + 7) % termCount}`]
-  }));
+  const labels = [];
+  const trendsCacheRows = [];
 
   for (let i = 0; i < termCount; i++) {
-    const slug = `fat-interest-term-${i}`;
     const label = `Holiday Gourmet Interest Term ${i}`;
+    const slug = `holiday-gourmet-interest-term-${i}`;
+    labels.push(label);
     const isMapped = i < Math.floor(termCount * 0.86);
     const isStandalone = isMapped && i % 23 === 0;
     const l1 = L1_CATEGORIES[i % L1_CATEGORIES.length];
@@ -64,43 +58,41 @@ function buildFatBreadcrumbTaxonomyFixtures(termCount = 2000) {
         ]
       : (isStandalone ? [{ name: label, url: `https://www.pinterest.com/ideas/${slug}/${940000 + i}/`, id: String(940000 + i) }] : []);
 
-    annotationRows.push({
-      slug,
-      sample_tag: label,
-      pin_count: 2 + (i % 45),
-      pin_idxs: [(i % 600) + 1, ((i + 17) % 600) + 1, ((i + 53) % 600) + 1],
-      kw_count: 1 + (i % 5),
-      organic_serp_pins: 1 + (i % 12),
-      newborn_pins: i % 4,
-      related_pins: i % 6,
-      creators_pins: i % 3 === 0 ? 2 : 0,
-      promoted_ads_pins: i % 9 === 0 ? 1 : 0,
-      total_saves: 1500 + (i * 19),
-      avg_saves: 450 + (i % 900),
-      velocity_sum: Number((((termCount - i) % 180) * 1.4).toFixed(1)),
-      velocity_avg: Number(((i % 25) * 0.8).toFixed(1)),
-      taxonomy_payload: isMapped
-        ? {
-            mapped: true,
-            interest_id: String(940000 + i),
-            name: label,
-            canonical_url: `https://www.pinterest.com/ideas/${slug}/${940000 + i}/`,
-            search_volume: 10000 + ((i * 7919) % 950000),
-            seo_breadcrumb_links: seoBreadcrumbLinks
-          }
-        : (i % 2 === 0 ? { mapped: false, reason: 'http_404' } : null),
-      taxonomy_updated_at: isMapped || i % 2 === 0 ? nowIso : null
-    });
+    if (isMapped || i % 2 === 0) {
+      trendsCacheRows.push({
+        filter_key: slug,
+        payload: isMapped
+          ? {
+              mapped: true,
+              interest_id: String(940000 + i),
+              name: label,
+              canonical_url: `https://www.pinterest.com/ideas/${slug}/${940000 + i}/`,
+              search_volume: 10000 + ((i * 7919) % 950000),
+              seo_breadcrumb_links: seoBreadcrumbLinks
+            }
+          : { mapped: false, reason: 'http_404' },
+        updated_at: nowIso
+      });
+    }
   }
 
-  const pairRows = Array.from({ length: 40 }, (_, i) => ({
-    slug_a: `fat-interest-term-${i}`,
-    slug_b: `fat-interest-term-${i + 50}`,
-    tag_a: `Holiday Gourmet Interest Term ${i}`,
-    tag_b: `Holiday Gourmet Interest Term ${i + 50}`,
-    fa: 14, fb: 12, total_n: 600, pin_count: 6 + (i % 9), kw_count: 2,
-    total_saves: 4200, avg_saves: 700, velocity_sum: 85.4 - i, velocity_avg: 12.1
-  }));
+  // Pack all 2,000 unique fat-breadcrumb tags across 40 pins (up to 100 tags/pin, overlapping so Apriori mines pairs/triplets)
+  const pinRows = Array.from({ length: 40 }, (_, p) => {
+    const chunkStart = (p % 20) * 100;
+    const tags = labels.slice(chunkStart, Math.min(termCount, chunkStart + 100));
+    return {
+      row_kind: 'pin',
+      pin_id: String(860000000000 + p),
+      kw_ids: [23, 24],
+      surfaces: p % 4 === 0 ? ['active_serp', 'related'] : ['active_serp'],
+      is_tombstoned: false,
+      title: `Holiday Baking Recipes Batch ${p}`,
+      domain: `foodsite${p % 10}.example`,
+      save_count: 250 + ((p * 37) % 12000),
+      daily_save_velocity: Number((((p % 35) + 1) * 1.3).toFixed(1)),
+      visual_annotations: tags
+    };
+  });
 
   const expansions = Array.from({ length: 30 }, (_, i) => ({
     id: 500 + i,
@@ -127,7 +119,7 @@ function buildFatBreadcrumbTaxonomyFixtures(termCount = 2000) {
     taxonomy_updated_at: nowIso
   }));
 
-  return { annotationRows, pinMetrics, pairRows, expansions };
+  return { pinRows, trendsCacheRows, expansions };
 }
 
 function countHierarchyNodes(roots) {
@@ -145,16 +137,14 @@ function countHierarchyNodes(roots) {
 describe('56A. P0 Fat-Breadcrumb 2,000-Term Campaign & Keyword Taxonomy Wire Budget (< 125 KiB)', () => {
   it('keeps BOTH Campaign and Keyword Taxonomy responses strictly < 125 KiB with lean category_trees & explorer.rows', async () => {
     invalidateWorkspaceCaches(1);
-    const { annotationRows, pinMetrics, pairRows, expansions } = buildFatBreadcrumbTaxonomyFixtures(2000);
+    const { pinRows, trendsCacheRows, expansions } = buildFatBreadcrumbTaxonomyFixtures(2000);
     const sql = createMockSql((q) => {
       if (/FROM workspaces w/i.test(q)) return [{ id: 1, name: 'WS1', slug: 'ws1', icon: 'briefcase', is_default: true }];
       if (/WITH kw_workspaces AS|BOOL_OR\(wid\s*=/i.test(q)) return [{ owned: true, other_workspace_count: 0 }];
       if (/FROM keyword_folders/i.test(q)) return [{ id: 2, workspace_id: 1, name: 'Christmas Baking', metadata: { taxonomy_last_synced_at: '2026-12-11T08:00:00.000Z' } }];
       if (/FROM workspace_settings/i.test(q)) return [{ execution_mode: 'fleet', extraction_targets: { taxonomy_refresh_days: 7, taxonomy_scope_include_related: true } }];
-      if (/AS organic_serp_count/i.test(q)) return [{ all_count: 600, organic_serp_count: 340, newborn_count: 90, related_count: 110, creators_count: 45, promoted_ads_count: 15, zero_annotation_pins_count: 18, total_unique_slugs: 2000 }];
-      if (/SELECT ep\.pin_idx, ep\.save_count, ep\.ws_vel/i.test(q)) return pinMetrics;
-      if (/FROM agg_tags ag/i.test(q)) return annotationRows;
-      if (/JOIN capped_pt b/i.test(q)) return pairRows;
+      if (/AS row_kind/i.test(q)) return [{ row_kind: 'counts', all_count: 40, active_serp_count: 40, displaced_vault_count: 0, newborn_count: 0, related_count: 10, zero_annotation_pins_count: 0 }, ...pinRows];
+      if (/FROM trends_cache/i.test(q)) return trendsCacheRows;
       if (/FROM keyword_folder_items kfi JOIN tracked_keywords tk/i.test(q)) return [{ keyword_id: 23, term: 'christmas cookies', slug: 'christmas-cookies', search_volume: 500000, interest_id: '999001' }];
       if (/FROM tracked_keywords tk/i.test(q)) return [{ keyword_id: 23, term: 'christmas cookies', canonical_keyword: 'christmas cookies', slug: 'christmas-cookies', search_volume: 500000, interest_id: '999001' }];
       if (/FROM keyword_expansions ke/i.test(q)) return expansions;
@@ -330,15 +320,6 @@ describe('56B. P1 10M+ (10,000,001) Ceiling Spike Delta Suppression & SQL Sort G
 
     const pinCreator = buildCreatorSummaryPayload({ creatorProfile: ceilingCreatorRow });
     assert.deepEqual([pinCreator.delta_reach_24h, pinCreator.delta_views_24h], [0, 0]);
-
-    const { creatorBreakouts } = buildCreatorBreakouts({
-      creatorBreakoutRows: [
-        { ...ceilingCreatorRow, effective_delta_reach_24h: 1_899_719, effective_delta_views_24h: 1_200_000, driver_pins: [] },
-        { ...realGainerRow, effective_delta_reach_24h: 45_000, effective_delta_views_24h: 62_000, driver_pins: [] }
-      ],
-      minAudience: 0
-    });
-    assert.deepEqual(creatorBreakouts.map((c) => c.username), ['genuine_gainer'], 'Pulse creatorBreakouts must suppress 10M+ ceiling spikes');
   });
 });
 

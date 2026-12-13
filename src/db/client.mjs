@@ -125,6 +125,14 @@ export function createSqlClient(dsn, options = {}) {
       : 0;
   }
 
+  const rawJitOpt = options.connection?.jit;
+  const rawJitEnv = typeof process !== 'undefined' ? process.env?.PG_JIT : undefined;
+  const resolvedJit = (rawJitOpt !== undefined && rawJitOpt !== null && String(rawJitOpt).trim() !== '')
+    ? String(rawJitOpt).trim()
+    : ((rawJitEnv !== undefined && rawJitEnv !== null && String(rawJitEnv).trim() !== '')
+      ? String(rawJitEnv).trim()
+      : 'off');
+
   const pgClient = postgres(cleanDsn, {
     max: maxConnections,
     idle_timeout: Number(options.idle_timeout ?? 20),
@@ -134,6 +142,7 @@ export function createSqlClient(dsn, options = {}) {
     onnotice: typeof options.onnotice === 'function' ? options.onnotice : () => {},
     connection: {
       ...(options.connection || {}),
+      jit: resolvedJit,
       application_name: resolvedApplicationName,
       statement_timeout: resolvedStatementTimeoutMs,
       idle_in_transaction_session_timeout: Number(

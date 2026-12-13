@@ -18,6 +18,66 @@ const PLACEHOLDER_PIN_TITLE_SQL_RE = '^Pin[[:space:]]+#?[0-9]+$';
 const AI_VISION_SQL_PREFILTER_RE =
   '(\\m(is|are)[[:space:]]+(shown|pictured|displayed|seen|arranged|placed)\\M|^(this[[:space:]]+is[[:space:]]+)?(an?[[:space:]]+)?(close[- ]?up[[:space:]]+|overhead[[:space:]]+|top[- ]?down[[:space:]]+)?(image|photo|picture|photograph|collage|screenshot|graphic|illustration|drawing|painting|poster|flyer|infographic|banner|sign|card|quote|meme|diagram|chart)[[:space:]]+(of|with|showing|featuring|depicting|containing|that[[:space:]]+says)\\M|^(may[[:space:]]+be|might[[:space:]]+be)[[:space:]]+(an?[[:space:]]+)?image\\M|^image[[:space:]]+may[[:space:]]+contain\\M|^(someone|a[[:space:]]+person|a[[:space:]]+woman|a[[:space:]]+man|a[[:space:]]+girl|a[[:space:]]+boy|a[[:space:]]+child|a[[:space:]]+hand|hands|people)[[:space:]]+(is[[:space:]]+|are[[:space:]]+)?(holding|wearing|standing|sitting|making|pouring|cooking|baking|cutting|eating|drinking|showing|pointing|looking)\\M|^someone[[:space:]]+is\\M|^there[[:space:]]+(is|are)[[:space:]]+(a|an|some|two|three|four|five|several|many)\\M|^(an?[[:space:]]+)?(close[- ]?up|view|shot)[[:space:]]+of\\M|text[[:space:]]+that[[:space:]]+says|words[[:space:]]+that[[:space:]]+say|text[[:space:]]+reading|^(an?[[:space:]]+)?(white|black|pink|blue|green|red|yellow|brown|beige|wooden|marble)[[:space:]]+(background|plate|bowl|cup|glass|mug|jar|table|surface|counter|board)[[:space:]]+with\\M)';
 const SNOWFLAKE_RE = /^\d{10,30}$/;
+const TOMBSTONE_STATUS_SET = new Set(['archived_404', 'deleted_404', 'deleted_410']);
+
+export function resolveCanonicalDeletedStatus(input = {}, { fallback = 'archived_404', prevStatus = null } = {}) {
+  const obj = (input && typeof input === 'object' && !Array.isArray(input)) ? input : {};
+  const meta = (obj.metadata && typeof obj.metadata === 'object' && !Array.isArray(obj.metadata)) ? obj.metadata : {};
+  const extra = (obj.extra_meta && typeof obj.extra_meta === 'object' && !Array.isArray(obj.extra_meta)) ? obj.extra_meta : {};
+  const patch = (obj.metadata_patch && typeof obj.metadata_patch === 'object' && !Array.isArray(obj.metadata_patch)) ? obj.metadata_patch : {};
+  const rawHttp = Number(obj.status ?? obj.http_status ?? obj.statusCode ?? meta.http_status ?? extra.http_status ?? 0);
+  const explicitCandidates = [
+    obj.deleted_status, meta.deleted_status, extra.deleted_status, patch.deleted_status,
+    obj.status, meta.status, extra.status, patch.status
+  ].map((v) => String(v ?? '').trim().toLowerCase());
+  if (rawHttp === 410 || explicitCandidates.includes('deleted_410')) return 'deleted_410';
+  const prevNorm = String(prevStatus ?? '').trim().toLowerCase();
+  if (TOMBSTONE_STATUS_SET.has(prevNorm)) return prevNorm;
+  for (const cand of explicitCandidates) {
+    if (TOMBSTONE_STATUS_SET.has(cand)) return cand;
+  }
+  return TOMBSTONE_STATUS_SET.has(fallback) ? fallback : 'archived_404';
+}
+
+export async function displaceTombstonedSerpPositionsTx(tx, pinIds = []) {
+  if (typeof tx !== 'function') return 0;
+  const cleanIds = Array.from(new Set(
+    (Array.isArray(pinIds) ? pinIds : [pinIds])
+      .map((id) => String(id || '').trim())
+      .filter((id) => SNOWFLAKE_RE.test(id))
+  )).sort((a, b) => a.localeCompare(b));
+  if (cleanIds.length === 0) return 0;
+  if (cleanIds.length === 1) {
+    await tx`
+      UPDATE keyword_serp_positions
+      SET
+        is_displaced = TRUE,
+        last_known_rank = COALESCE(rank_position, last_known_rank),
+        last_known_guest_rank = COALESCE(guest_rank_position, last_known_guest_rank),
+        rank_position = NULL,
+        guest_rank_position = NULL,
+        displaced_date = COALESCE(displaced_date, NOW()),
+        updated_at = NOW()
+      WHERE pin_id = ${cleanIds[0]}
+        AND (is_displaced = FALSE OR rank_position IS NOT NULL OR guest_rank_position IS NOT NULL);
+    `;
+    return 1;
+  }
+  await tx`
+    UPDATE keyword_serp_positions
+    SET
+      is_displaced = TRUE,
+      last_known_rank = COALESCE(rank_position, last_known_rank),
+      last_known_guest_rank = COALESCE(guest_rank_position, last_known_guest_rank),
+      rank_position = NULL,
+      guest_rank_position = NULL,
+      displaced_date = COALESCE(displaced_date, NOW()),
+      updated_at = NOW()
+    WHERE pin_id = ANY(${cleanIds}::text[])
+      AND (is_displaced = FALSE OR rank_position IS NOT NULL OR guest_rank_position IS NOT NULL);
+  `;
+  return cleanIds.length;
+}
 
 const toNonNegInt = (raw) => (raw !== null && raw !== undefined && raw !== '' && Number.isFinite(Number(raw)) && Number(raw) >= 0 ? Math.round(Number(raw)) : null);
 const toIsoOrNull = (raw) => { if (!raw) return null; const d = raw instanceof Date ? raw : new Date(raw); return Number.isNaN(d.getTime()) ? null : d.toISOString(); };
@@ -92,13 +152,21 @@ export async function upsertMasterCatalogNonDestructiveTx(tx, rawRows = [], { dr
   for (const r of (Array.isArray(rawRows) ? rawRows : [])) {
     const pid = String(r?.pin_id || r?.id || r?.candidate_pin_id || '').trim();
     if (!SNOWFLAKE_RE.test(pid)) continue;
-    if (isPinTombstoned(r) || isPinTombstoned(r?.metadata_patch)) {
+    const rawHttp = Number(r?.status ?? r?.http_status ?? r?.statusCode ?? r?.metadata?.http_status ?? 0);
+    if (isPinTombstoned(r) || isPinTombstoned(r?.metadata_patch) || r?.confirmed_deleted === true || rawHttp === 404 || rawHttp === 410) {
+      dedup.delete(pid);
+      const deletedStatus = resolveCanonicalDeletedStatus(r);
       tombstoneById.set(pid, {
         pin_id: pid,
-        meta_patch: buildCanonicalTombstoneMetadata({}, r?.metadata_patch?.deleted_at || r?.deleted_at || new Date().toISOString())
+        meta_patch: buildCanonicalTombstoneMetadata(
+          {},
+          r?.metadata_patch?.deleted_at || r?.metadata?.deleted_at || r?.deleted_at || new Date().toISOString(),
+          { deletedStatus }
+        )
       });
       continue;
     }
+    if (tombstoneById.has(pid)) continue;
     const destUrl = sanitizeDestinationUrl(r.destination_url || r.link || '') || null;
     const cleanDomain = normalizeExternalDomain(r.clean_domain || r.domain || '', { fallbackUrl: destUrl || '' }) || null;
     const rawTitle = toSafePrimitiveString(r.title || '').trim();
@@ -144,12 +212,14 @@ export async function upsertMasterCatalogNonDestructiveTx(tx, rawRows = [], { dr
             || x.meta_patch
             || CASE WHEN jsonb_typeof(ump.metadata) = 'object' AND NULLIF(BTRIM(ump.metadata->>'deleted_at'), '') IS NOT NULL
                  THEN jsonb_build_object('deleted_at', ump.metadata->>'deleted_at') ELSE '{}'::jsonb END,
+          last_scraped_at = NOW(),
           updated_at = NOW()
         FROM jsonb_to_recordset(${jsonbParam(tx, tChunk)}) AS x(pin_id text, meta_patch jsonb)
         WHERE ump.pin_id = x.pin_id
         RETURNING 1
       ) SELECT COUNT(*)::int AS cnt FROM updated;
     `;
+    await displaceTombstonedSerpPositionsTx(tx, tChunk.map((t) => t.pin_id));
     totalUpserted += Number(tRes?.[0]?.cnt || 0);
   }
   for (let i = 0; i < rows.length; i += 250) {

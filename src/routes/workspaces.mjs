@@ -14,7 +14,12 @@ import {
   invalidateEdgeCache,
   invalidateWorkspaceEdgeCache
 } from '../http/security-and-response.mjs';
-import { invalidateFolderCache, invalidateGlobalPulseCache, invalidateWorkspaceCaches } from '../lib/cache-registry.mjs';
+import {
+  invalidateFolderCache,
+  invalidateGlobalPulseCache,
+  invalidateWorkspaceCaches,
+  invalidateWorkspaceSettingsBootstrapCache
+} from '../lib/cache-registry.mjs';
 import { normalizePinterestCookie } from '../utils.mjs';
 import {
   defaultLivePinterestCookieProbe,
@@ -202,8 +207,10 @@ export async function workspacesRoutesPlugin(app) {
       const wsStatus = await saveWorkspaceCookie(sql, workspaceId, rawCookie, { env });
       const hasCookie = Boolean(wsStatus?.has_cookie);
       const guestOnly = Boolean(wsStatus?.guest_only_discovery === true);
+      const numericWid = parsePositiveWorkspaceId(workspaceId) || DEFAULT_WORKSPACE_ID;
       const cookieHealth = wsStatus?.cookie_health || (hasCookie ? 'untested' : 'missing');
-      await invalidateWorkspaceEdgeCache(workspaceId).catch(() => {});
+      invalidateWorkspaceSettingsBootstrapCache(numericWid);
+      await invalidateWorkspaceEdgeCache(numericWid).catch(() => {});
       return jsonResponse({
         success: true,
         workspace_id: workspaceId,
@@ -226,8 +233,10 @@ export async function workspacesRoutesPlugin(app) {
     const { sql, workspaceId } = request.paeApi;
     reply.header('Cache-Control', 'private, no-store, no-cache, must-revalidate');
     const wsStatus = await clearWorkspaceCookie(sql, workspaceId);
+    const numericWid = parsePositiveWorkspaceId(workspaceId) || DEFAULT_WORKSPACE_ID;
     const guestOnly = Boolean(wsStatus?.guest_only_discovery === true);
-    await invalidateWorkspaceEdgeCache(workspaceId).catch(() => {});
+    invalidateWorkspaceSettingsBootstrapCache(numericWid);
+    await invalidateWorkspaceEdgeCache(numericWid).catch(() => {});
     return jsonResponse({
       success: true,
       workspace_id: workspaceId,
@@ -250,8 +259,10 @@ export async function workspacesRoutesPlugin(app) {
     const resolved = await resolveActivePinterestCookie(sql, { workspaceId, env });
     if (resolved?.decryptFailed) {
       const lastError = resolved.errorCode || 'SECRET_DECRYPT_FAILED';
-      const probeSaved = await persistCookieProbeHealth(sql, workspaceId, 'decrypt_failed', lastError);
-      await invalidateEdgeCache(`ws:${workspaceId}:`);
+      const numericWid = parsePositiveWorkspaceId(workspaceId) || DEFAULT_WORKSPACE_ID;
+      const probeSaved = await persistCookieProbeHealth(sql, numericWid, 'decrypt_failed', lastError);
+      invalidateWorkspaceSettingsBootstrapCache(numericWid);
+      await invalidateEdgeCache(`ws:${numericWid}:`);
       return jsonResponse({
         success: true,
         workspace_id: workspaceId,
@@ -268,8 +279,10 @@ export async function workspacesRoutesPlugin(app) {
 
     if (!resolved?.hasCookie) {
       const lastError = 'NO_COOKIE_CONFIGURED';
-      const probeSaved = await persistCookieProbeHealth(sql, workspaceId, 'missing', lastError);
-      await invalidateEdgeCache(`ws:${workspaceId}:`);
+      const numericWid = parsePositiveWorkspaceId(workspaceId) || DEFAULT_WORKSPACE_ID;
+      const probeSaved = await persistCookieProbeHealth(sql, numericWid, 'missing', lastError);
+      invalidateWorkspaceSettingsBootstrapCache(numericWid);
+      await invalidateEdgeCache(`ws:${numericWid}:`);
       return jsonResponse({
         success: true,
         workspace_id: workspaceId,
@@ -306,8 +319,10 @@ export async function workspacesRoutesPlugin(app) {
     const probeSaved = await persistCookieProbeHealth(sql, workspaceId, targetHealth, cookieLastError, {
       preserveHealth: isInconclusive
     });
+    const numericWid = parsePositiveWorkspaceId(workspaceId) || DEFAULT_WORKSPACE_ID;
     const cookieHealth = isInconclusive ? (probeSaved.cookieHealth || 'untested') : targetHealth;
-    await invalidateEdgeCache(`ws:${workspaceId}:`);
+    invalidateWorkspaceSettingsBootstrapCache(numericWid);
+    await invalidateEdgeCache(`ws:${numericWid}:`);
 
     return jsonResponse({
       success: true,

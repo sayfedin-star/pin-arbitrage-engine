@@ -6,6 +6,7 @@
  */
 
 import { runInTx } from '../../db/client.mjs';
+import { invalidateWorkspaceCaches } from '../../lib/cache-registry.mjs';
 import { sanitizeHttpUrl, sanitizeWireMetadata } from '../../domain/wire-sanitizer.mjs';
 import { invalidateWorkspaceEdgeCache } from '../../http/security-and-response.mjs';
 import { assertFolderInWorkspace } from '../workspaces/context.mjs';
@@ -171,7 +172,10 @@ export async function deleteNewbornRun(sql, runId, { workspaceId = 1 } = {}) {
     return { ok: true, deleted_run_id: numericRunId, orphans_pruned: orphansPruned };
   });
 
-  if (result.ok) await invalidateWorkspaceEdgeCache(wid, 'newborn');
+  if (result.ok) {
+    if (result.orphans_pruned > 0) invalidateWorkspaceCaches(wid, { scopes: ['folders', 'newborn'] });
+    await invalidateWorkspaceEdgeCache(wid, ...(result.orphans_pruned > 0 ? ['newborn', 'folders'] : ['newborn']));
+  }
   return result;
 }
 
@@ -231,7 +235,10 @@ export async function deleteNewbornRunsBulk(sql, runIds = [], { workspaceId = 1 
     };
   });
 
-  if (result.ok && result.deleted_runs > 0) await invalidateWorkspaceEdgeCache(wid, 'newborn');
+  if (result.ok && result.deleted_runs > 0) {
+    if (result.orphans_pruned > 0) invalidateWorkspaceCaches(wid, { scopes: ['folders', 'newborn'] });
+    await invalidateWorkspaceEdgeCache(wid, ...(result.orphans_pruned > 0 ? ['newborn', 'folders'] : ['newborn']));
+  }
   return result;
 }
 
@@ -279,6 +286,9 @@ export async function clearFailedAndEmptyNewbornRuns(sql, { workspaceId = 1, fol
     return { ok: true, deleted_runs: runIds.length, deleted_run_ids: runIds, orphans_pruned: orphansPruned };
   });
 
-  if (result.deleted_runs > 0) await invalidateWorkspaceEdgeCache(wid, 'newborn');
+  if (result.deleted_runs > 0) {
+    if (result.orphans_pruned > 0) invalidateWorkspaceCaches(wid, { scopes: ['folders', 'newborn'] });
+    await invalidateWorkspaceEdgeCache(wid, ...(result.orphans_pruned > 0 ? ['newborn', 'folders'] : ['newborn']));
+  }
   return result;
 }

@@ -10,11 +10,8 @@ import {
   validateWorkflowChoiceInputs,
   dispatchGitHubWorkflow
 } from '../../src/http/github-workflow.mjs';
-import {
-  queryViralCreatorPins,
-  queryBreakoutCreators,
-  queryWinnersAndDomains
-} from '../../src/modules/pulse/pulse-queries-creators.mjs';
+import { queryWinnersAndDomains } from '../../src/modules/pulse/pulse-queries-winners.mjs';
+import { querySinglePassBreakoutRadar } from '../../src/modules/pulse/pulse-single-pass-sql.mjs';
 import {
   TEST_API_KEY,
   createMockSql,
@@ -143,46 +140,38 @@ export async function runWatchlistFolderFleetParityTests() {
 }
 
 export async function runPulseCreatorBoundarySanitizerTests() {
-  const viralSql = createMockSql(() => [{
-    pin_id: '1000000001',
-    title: 'Damn Delicious&#174; &amp; Fresh',
-    description: 'Best &quot;Pasta&quot;',
-    alt_text: 'Alt &apos;Text&apos;',
-    board_name: 'Quick &amp; Easy',
-    destination_url: '&#106;avascript:alert(1)',
-    image_url: 'https://i.pinimg.com/736x/ab.jpg'
-  }]);
-  const viralRows = await queryViralCreatorPins(viralSql, null, 1, '24h');
-  assert.equal(viralRows[0].title, 'Damn Delicious® & Fresh');
-  assert.equal(viralRows[0].description, 'Best "Pasta"');
-  assert.equal(viralRows[0].alt_text, "Alt 'Text'");
-  assert.equal(viralRows[0].board_name, 'Quick & Easy');
-  assert.equal(viralRows[0].destination_url, '');
-  assert.equal(viralRows[0].image_url, 'https://i.pinimg.com/736x/ab.jpg');
-
-  const breakoutSql = createMockSql(() => [{
-    id: 7,
-    username: 'chef',
-    display_name: 'Chef &amp; Co&#174;',
-    bio: 'Recipes &amp; Tips',
-    website_url: '&#x6a;avascript:alert(2)',
-    avatar_url: 'https://i.pinimg.com/avatars/chef.jpg',
-    driver_pins: [{
-      pin_id: '1000000002',
-      title: 'Soup &amp; Bread',
-      board_name: 'Fall &amp; Winter',
-      destination_url: 'https://chef.example.com/soup?a=1&amp;b=2',
-      image_url: 'javascript:evil()'
+  const singlePassSql = createMockSql(() => [{
+    total_active_serp_pins: 1,
+    pins_gaining_in_window: 1,
+    winning_pins: [{
+      pin_id: '1000000001',
+      title: 'Damn Delicious&#174; &amp; Fresh',
+      board_name: 'Quick &amp; Easy',
+      destination_url: '&#106;avascript:alert(1)',
+      image_url: 'https://i.pinimg.com/736x/ab.jpg',
+      serp_keywords: [{
+        keyword_id: 5,
+        keyword_text: 'Soup &amp; Bread',
+        keyword_slug: 'soup-bread',
+        folders: [{ folder_id: 1, folder_name: 'Fall &amp; Winter' }]
+      }],
+      tracked_folders: [{ folder_id: 2, folder_name: 'Chef &amp; Co&#174;' }],
+      matched_keyword_text: 'Quick &amp; Easy',
+      save_count: 250,
+      daily_save_velocity: 40,
+      ws_win_gain: 40,
+      is_hydrated: true
     }]
   }]);
-  const breakoutRows = await queryBreakoutCreators(breakoutSql, null, 1);
-  assert.equal(breakoutRows[0].display_name, 'Chef & Co®');
-  assert.equal(breakoutRows[0].bio, 'Recipes & Tips');
-  assert.equal(breakoutRows[0].website_url, '');
-  assert.equal(breakoutRows[0].driver_pins[0].title, 'Soup & Bread');
-  assert.equal(breakoutRows[0].driver_pins[0].board_name, 'Fall & Winter');
-  assert.equal(breakoutRows[0].driver_pins[0].destination_url, 'https://chef.example.com/soup?a=1&b=2');
-  assert.equal(breakoutRows[0].driver_pins[0].image_url, '');
+  const singlePass = await querySinglePassBreakoutRadar(singlePassSql, { wid: 1, folderIdNum: null, windowParam: '24h' });
+  assert.equal(singlePass.winningPins.length, 1);
+  assert.equal(singlePass.winningPins[0].title, 'Damn Delicious® & Fresh');
+  assert.equal(singlePass.winningPins[0].board_name, 'Quick & Easy');
+  assert.equal(singlePass.winningPins[0].destination_url, '');
+  assert.equal(singlePass.winningPins[0].image_url, 'https://i.pinimg.com/736x/ab.jpg');
+  assert.equal(singlePass.winningPins[0].serp_keywords[0].keyword_text, 'Soup & Bread');
+  assert.equal(singlePass.winningPins[0].serp_keywords[0].folders[0].folder_name, 'Fall & Winter');
+  assert.equal(singlePass.winningPins[0].tracked_folders[0].folder_name, 'Chef & Co®');
 
   const winnersSql = createMockSql((q) => {
     if (q.includes('scoped_winner_pins') || q.includes('JOIN universal_master_pins ump')) {

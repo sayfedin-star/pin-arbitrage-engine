@@ -70,6 +70,31 @@ export function getFoldersClientSettingsMembers() {
           return 'SEO Pure';
         },
 
+        _applyWorkspaceSettingsDefaults(ws) {
+          if (!ws || typeof ws !== 'object') return;
+          const wsTopN = Math.min(100, Math.max(5, Number(ws.default_serp_top_n || 25)));
+          const validCadences = [0, 7, 10, 14, 30];
+          const rawCadence = ws.default_newborn_cadence_days;
+          const parsedCadence = (rawCadence !== null && rawCadence !== undefined && rawCadence !== '') ? Number(rawCadence) : 10;
+          const wsCadenceDays = validCadences.includes(parsedCadence) ? parsedCadence : 10;
+          const validTaxDays = [0, 7, 14, 30];
+          const rawTaxDays = ws.default_taxonomy_refresh_days ?? ws.extraction_targets?.taxonomy_refresh_days;
+          const parsedTaxDays = (rawTaxDays !== null && rawTaxDays !== undefined && rawTaxDays !== '') ? Number(rawTaxDays) : 7;
+          const wsTaxRefreshDays = validTaxDays.includes(parsedTaxDays) ? parsedTaxDays : 7;
+          const wsAutoTrack = (ws.auto_track_serp_creators === undefined || ws.auto_track_serp_creators === null)
+            ? true
+            : Boolean(ws.auto_track_serp_creators);
+          const wsPgr = (ws.pin_graph_rules && typeof ws.pin_graph_rules === 'object') ? ws.pin_graph_rules : {};
+          this.workspaceSettingsDefaults = {
+            default_serp_top_n: wsTopN,
+            default_newborn_cadence_days: wsCadenceDays,
+            default_taxonomy_refresh_days: wsTaxRefreshDays,
+            auto_track_serp_creators: wsAutoTrack,
+            pin_graph_rules: this._normalizePinGraphRules(wsPgr, this.workspaceSettingsDefaults.pin_graph_rules)
+          };
+          this._workspaceDefaultsLoaded = true;
+        },
+
         async fetchWorkspaceSettingsDefaults(forceRefresh = false) {
           try {
             let data = (!forceRefresh && typeof window !== 'undefined' && window.PAE && typeof window.PAE.getBootstrapSlice === 'function')
@@ -80,27 +105,7 @@ export function getFoldersClientSettingsMembers() {
               if (!res.ok) return;
               data = await res.json().catch(() => ({}));
             }
-            const ws = data?.settings || {};
-            const wsTopN = Math.min(100, Math.max(5, Number(ws.default_serp_top_n || 25)));
-            const validCadences = [0, 7, 10, 14, 30];
-            const rawCadence = ws.default_newborn_cadence_days;
-            const parsedCadence = (rawCadence !== null && rawCadence !== undefined && rawCadence !== '') ? Number(rawCadence) : 10;
-            const wsCadenceDays = validCadences.includes(parsedCadence) ? parsedCadence : 10;
-            const validTaxDays = [0, 7, 14, 30];
-            const rawTaxDays = ws.default_taxonomy_refresh_days ?? ws.extraction_targets?.taxonomy_refresh_days;
-            const parsedTaxDays = (rawTaxDays !== null && rawTaxDays !== undefined && rawTaxDays !== '') ? Number(rawTaxDays) : 7;
-            const wsTaxRefreshDays = validTaxDays.includes(parsedTaxDays) ? parsedTaxDays : 7;
-            const wsAutoTrack = (ws.auto_track_serp_creators === undefined || ws.auto_track_serp_creators === null)
-              ? true
-              : Boolean(ws.auto_track_serp_creators);
-            const wsPgr = (ws.pin_graph_rules && typeof ws.pin_graph_rules === 'object') ? ws.pin_graph_rules : {};
-            this.workspaceSettingsDefaults = {
-              default_serp_top_n: wsTopN,
-              default_newborn_cadence_days: wsCadenceDays,
-              default_taxonomy_refresh_days: wsTaxRefreshDays,
-              auto_track_serp_creators: wsAutoTrack,
-              pin_graph_rules: this._normalizePinGraphRules(wsPgr, this.workspaceSettingsDefaults.pin_graph_rules)
-            };
+            this._applyWorkspaceSettingsDefaults(data?.settings || {});
           } catch (_) {}
         },
 
@@ -321,6 +326,7 @@ export function getFoldersClientSettingsMembers() {
 
             if (res.ok) {
               const data = await res.json().catch(() => ({}));
+              this.invalidateBootstrap('folders');
               if (data.folder) {
                 this.activeFolder = { ...this.activeFolder, ...data.folder };
                 const fIdx = this.foldersList.findIndex((f) => String(f.id) === String(this.activeFolderId));

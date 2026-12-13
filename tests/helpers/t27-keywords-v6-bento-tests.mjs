@@ -326,7 +326,7 @@ export function runKeywordsV6IntelBentoTests(createRig) {
   assert.deepEqual(Array.from(kw.filteredPins, (p) => p.pin_id), ['1', '2']);
   kw.activeVisualTagPair = null;
 
-  assert.deepEqual(Array.from(kw.taxStudioTabs, (t) => t.key), ['tree', 'top', 'gaps', 'matrix', 'unmapped']);
+  assert.deepEqual(Array.from(kw.taxStudioTabs, (t) => t.key), ['tree', 'top', 'gaps', 'pairs', 'unmapped']);
   assert.equal(kw.taxStudioTabs.some((t) => /color/i.test(t.key) || /color/i.test(t.label)), false);
   assert.ok(intel1.signals.some((s) => s.tag === 'Boho Decor' && s.count === 3));
 

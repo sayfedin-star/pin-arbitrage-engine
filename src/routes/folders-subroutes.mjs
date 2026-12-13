@@ -316,13 +316,16 @@ export function registerFolderEntitySubroutes(app, { invalidateFolderCrossCaches
     return jsonResponse({ success: true, unpinned, folder_id: own.folderId });
   });
 
-  // 9. Campaign 6-Surface Taxonomy & Intelligence Engine: /api/folders/:id/taxonomy*
-  const parseOptionalBool = (v) => {
-    if (v === null || v === undefined || v === '') return null;
+  // 9. Campaign 5-Surface Taxonomy & Intelligence Engine: /api/folders/:id/taxonomy*
+  const parseOptionalBoolStrict = (v, paramName = 'include_related') => {
+    if (v === null || v === undefined || v === '') return { ok: true, value: null };
     const s = String(v).trim().toLowerCase();
-    if (s === 'true' || s === '1') return true;
-    if (s === 'false' || s === '0') return false;
-    return null;
+    if (s === 'true' || s === '1') return { ok: true, value: true };
+    if (s === 'false' || s === '0') return { ok: true, value: false };
+    return {
+      ok: false,
+      response: jsonResponse({ success: false, error: 'BAD_REQUEST', message: `Invalid ${paramName} value "${String(v)}". Expected true or false.` }, 400)
+    };
   };
 
   app.get('/api/folders/:id/taxonomy', async (request) => {
@@ -331,17 +334,23 @@ export function registerFolderEntitySubroutes(app, { invalidateFolderCrossCaches
     if (!own.ok) return own.response;
     const refresh = searchParams.get('refresh') === 'true' || searchParams.get('force') === 'true';
     const includeAll = searchParams.get('include_all') === 'true';
-    const includeRelated = parseOptionalBool(searchParams.get('include_related'));
+    const incRelRes = parseOptionalBoolStrict(searchParams.get('include_related'), 'include_related');
+    if (!incRelRes.ok) return incRelRes.response;
     try {
       const payload = await getCampaignTaxonomyIntelligence(sql, own.folderId, {
         workspaceId,
         surface: searchParams.get('surface') || 'all',
-        includeRelated,
+        includeRelated: incRelRes.value,
         tree: searchParams.get('tree') || '',
         q: searchParams.get('q') || '',
         sort: searchParams.get('sort') || 'velocity',
         page: searchParams.get('page') || 1,
         limit: searchParams.get('limit') || 25,
+        tab: searchParams.get('tab') || '',
+        tabPage: searchParams.get('tab_page') || 1,
+        tabLimit: searchParams.get('tab_limit') || 25,
+        tabSort: searchParams.get('tab_sort') || '',
+        pairsMode: searchParams.get('pairs_mode') || 'pairs',
         refresh,
         includeAll,
         verifiedFolder: own.folderRow
@@ -357,7 +366,8 @@ export function registerFolderEntitySubroutes(app, { invalidateFolderCrossCaches
     const own = await requireOwnedFolder(sql, request.params?.id, workspaceId);
     if (!own.ok) return own.response;
     const refresh = searchParams.get('refresh') === 'true' || searchParams.get('force') === 'true';
-    const includeRelated = parseOptionalBool(searchParams.get('include_related'));
+    const incRelRes = parseOptionalBoolStrict(searchParams.get('include_related'), 'include_related');
+    if (!incRelRes.ok) return incRelRes.response;
     const rawTags = typeof searchParams.getAll === 'function'
       ? searchParams.getAll('tags').flatMap((v) => String(v || '').split(/[|,]+/))
       : String(searchParams.get('tags') || '').split(/[|,]+/);
@@ -365,12 +375,16 @@ export function registerFolderEntitySubroutes(app, { invalidateFolderCrossCaches
       const payload = await getCampaignTaxonomyPins(sql, own.folderId, {
         workspaceId,
         surface: searchParams.get('surface') || 'all',
-        includeRelated,
+        includeRelated: incRelRes.value,
         tags: rawTags.map((s) => s.trim()).filter(Boolean),
         tree: searchParams.get('tree') || '',
+        branch: searchParams.get('branch') || '',
+        standalone: searchParams.get('standalone') || '',
+        term: searchParams.get('term') || '',
         mode: searchParams.get('mode') || 'all',
         page: searchParams.get('page') || 1,
         limit: searchParams.get('limit') || 48,
+        offset: searchParams.get('offset'),
         sort: searchParams.get('sort') || 'velocity',
         refresh,
         verifiedFolder: own.folderRow

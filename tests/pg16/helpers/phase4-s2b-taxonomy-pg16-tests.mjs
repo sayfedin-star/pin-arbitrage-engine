@@ -189,28 +189,29 @@ export async function runPg16Phase4S2bTaxonomyTests(sql) {
     ON CONFLICT (cache_kind, country, filter_key) DO UPDATE SET payload = EXCLUDED.payload, updated_at = NOW();
   `;
 
-  // 1. Real PG16 V6 6-Surface Campaign Taxonomy Intelligence + WS1/WS2 isolation (0 phantom 'tracked' bucket)
+  // 1. Real PG16 Phase 2 5-Surface Topic-Pure Campaign Taxonomy Intelligence + WS1/WS2 isolation (0 phantom 'tracked' bucket)
   const taxAll = await getCampaignTaxonomyIntelligence(sql, f1.id, { workspaceId: 1, surface: 'all' });
   assert.equal(taxAll.success, true);
-  assert.equal(taxAll.surface_counts.all, 5, 'V6 All surface must strictly equal deduplicated union of 5 canonical surfaces (0 phantom tracked bucket)');
-  assert.equal(taxAll.surface_counts.organic_serp, 3, 'Organic SERP must include 2 active + 1 displaced vault without tracked-only search inflation');
+  assert.equal(taxAll.surface_counts.all, 5, 'Phase 2 All surface must strictly equal deduplicated union of 4 topic surfaces (0 phantom tracked bucket)');
+  assert.equal(taxAll.surface_counts.active_serp, 2, 'Active SERP must include only live non-displaced SERP pins without tracked-only search inflation');
+  assert.equal(taxAll.surface_counts.displaced_vault, 1, 'Displaced Vault must include displaced SERP pin');
   assert.equal(taxAll.surface_counts.newborn, 1, 'Newborn surface must include folder_id IS NULL match via source_keyword_id');
   assert.equal(taxAll.surface_counts.related, 1, 'Related surface must include crawled graph seed candidate');
-  assert.equal(taxAll.surface_counts.creators, 0);
-  assert.equal(taxAll.surface_counts.promoted_ads, 0);
+  assert.equal('creators' in taxAll.surface_counts || 'promoted_ads' in taxAll.surface_counts || 'organic_serp' in taxAll.surface_counts, false, 'Retired surfaces must be purged from surface_counts');
   assert.equal(taxAll.explorer.rows.some((r) => r.slug === 'ws2-secret-tag'), false, 'WS1 taxonomy must never leak WS2 pins');
   assert.equal(taxAll.explorer.rows.some((r) => r.slug === 'tracked-search-tag'), false, 'Phantom tracked search bucket must be excluded from V6 Taxonomy Studio');
   assert.equal(new Set(taxAll.explorer.rows.map((r) => r.slug)).size, taxAll.explorer.rows.length, 'explorer.rows must emit strictly unique slugs');
   const spmRow = taxAll.explorer.rows.find((r) => r.slug === 'sheet-pan-meals');
   assert.ok(spmRow && spmRow.search_volume === 280000 && spmRow.category_tree === 'Food > Dinner > Sheet Pan');
-  assert.ok(taxAll.tabs.cross_surface_matrix.pairs.some((p) => p.slugs.includes('sheet-pan-meals') && p.slugs.includes('weeknight-dinner')));
+  assert.ok(taxAll.tabs.pairs_triplets.pairs.some((p) => p.slugs.includes('sheet-pan-meals') && p.slugs.includes('weeknight-dinner')));
 
   const taxNoRel = await getCampaignTaxonomyIntelligence(sql, f1.id, { workspaceId: 1, surface: 'all', includeRelated: false });
   assert.deepEqual([taxNoRel.include_related, taxNoRel.surface_counts.all, taxNoRel.surface_counts.related], [false, 4, 0]);
   assert.equal(taxNoRel.explorer.rows.some((r) => r.slug === 'related-skillet'), false, 'includeRelated=false must exclude Related surface annotations');
 
   for (const [surf, expectedSlugs] of [
-    ['organic_serp', ['healthy-chicken', 'baked-salmon']],
+    ['active_serp', ['healthy-chicken']],
+    ['displaced_vault', ['baked-salmon']],
     ['newborn', ['newborn-dinner']],
     ['related', ['related-skillet']]
   ]) {
@@ -218,9 +219,12 @@ export async function runPg16Phase4S2bTaxonomyTests(sql) {
     for (const expectedSlug of expectedSlugs) {
       assert.ok(sRes.explorer.rows.some((r) => r.slug === expectedSlug), `Surface ${surf} must contain ${expectedSlug}`);
     }
-    if (surf === 'organic_serp') {
-      assert.equal(sRes.explorer.rows.some((r) => r.slug === 'tracked-search-tag'), false, 'Tracked-only search pin must not appear on organic_serp');
+    if (surf === 'active_serp') {
+      assert.equal(sRes.explorer.rows.some((r) => r.slug === 'tracked-search-tag'), false, 'Tracked-only search pin must not appear on active_serp');
     }
+  }
+  for (const retiredSurf of ['organic_serp', 'creators', 'promoted_ads']) {
+    await assert.rejects(() => getCampaignTaxonomyIntelligence(sql, f1.id, { workspaceId: 1, surface: retiredSurf }), (e) => e.status === 400);
   }
   await assert.rejects(() => getCampaignTaxonomyIntelligence(sql, f1.id, { workspaceId: ws2.id }), (e) => e.status === 404);
 

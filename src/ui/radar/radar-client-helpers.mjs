@@ -107,30 +107,43 @@ export function getRadarWatchlistAndFilterMembers() {
 
           pinAuthRank(p) {
             if (!p) return null;
-            if (this._isVaultOnlyPin(p) && this.pulseFeedView === 'vault_surges') return null;
+            if (p.is_displaced === true || this.pulseFeedView === 'vault_surges') return null;
             return this._posRank(p.rank_position);
           },
 
           pinGuestRank(p) {
             if (!p) return null;
-            if (this._isVaultOnlyPin(p) && this.pulseFeedView === 'vault_surges') return null;
+            if (p.is_displaced === true || this.pulseFeedView === 'vault_surges') return null;
             return this._posRank(p.guest_rank_position);
           },
 
-          pinVaultRankLabel(p) {
+          isPinDisplaced(p) {
+            if (!p) return false;
+            return this._isVaultOnlyPin(p) && this.pinAuthRank(p) === null && this.pinGuestRank(p) === null;
+          },
+
+          pinLastKnownRankLabel(p) {
             if (!p) return '';
             var authRank = this.pinAuthRank(p);
             var guestRank = this.pinGuestRank(p);
-            if (this._isVaultOnlyPin(p) && (this.pulseFeedView === 'vault_surges' || (authRank === null && guestRank === null))) {
+            if (authRank !== null || guestRank !== null) return '';
+            if (this._isVaultOnlyPin(p)) {
               var vaultRank = this._posRank(p.last_known_rank);
               if (vaultRank === null) vaultRank = this._posRank(p.best_rank);
               if (vaultRank === null && this.pulseFeedView === 'vault_surges') {
                 vaultRank = this._posRank(p.rank_position) !== null ? this._posRank(p.rank_position) : this._posRank(p.guest_rank_position);
               }
-              return vaultRank !== null ? ('Was #' + vaultRank) : 'Vault';
+              return vaultRank !== null ? ('Was #' + vaultRank) : '';
             }
             var fallback = this._posRank(p.best_rank);
             return fallback !== null ? ('#' + fallback) : '';
+          },
+
+          pinVaultRankLabel(p) {
+            if (!p) return '';
+            var label = this.pinLastKnownRankLabel(p);
+            if (label) return label;
+            return this.isPinDisplaced(p) ? 'Displaced Vault' : '';
           },
 
           pinRankNum(p) {
@@ -224,13 +237,36 @@ export function getRadarWatchlistAndFilterMembers() {
               .replace(/\\bUrl\\b/g, 'URL');
           },
 
+          pinSurgePct(pin) {
+            if (!pin) return null;
+            var explicit = pin.surge_pct !== undefined ? pin.surge_pct : (pin.save_growth_pct !== undefined ? pin.save_growth_pct : pin.growth_pct);
+            if (explicit !== undefined && explicit !== null && explicit !== '') {
+              if (explicit === Infinity || String(explicit).trim().toLowerCase() === 'infinity') return Infinity;
+              var expNum = Number(explicit);
+              if (isFinite(expNum)) return expNum;
+            }
+            var gain = this.pinGain(pin);
+            if (gain === null || gain <= 0) return null;
+            var saves = toFiniteNum(pin.save_count !== undefined ? pin.save_count : pin.saves, NaN);
+            if (!isFinite(saves) || saves <= 0) return null;
+            var baseline = saves - gain;
+            if (baseline <= 0) return Infinity;
+            return Math.round((gain / baseline) * 100);
+          },
+
+          pinSurgePctLabel(pin) {
+            var pct = this.pinSurgePct(pin);
+            if (pct === null) return '';
+            return this.formatTrendDeltaPct(pct);
+          },
+
           pinSurfaceLabel(p) {
             if (!p) return '';
             var s = String(p.discovery_surface || '').trim().toLowerCase();
             if (s === 'newborn') return 'Newborn';
             if (s === 'related') return 'Related';
-            if (s === 'vault') return 'Vault';
-            if (p.is_vault_surge || this.pulseFeedView === 'vault_surges') return 'Vault';
+            if (this.isPinDisplaced(p)) return '';
+            if (s === 'vault') return 'Displaced Vault';
             return '';
           },
 
@@ -346,19 +382,34 @@ export function getRadarWatchlistAndFilterMembers() {
 
           _filterPinList(list) {
             var rows = Array.isArray(list) ? list : [];
-            var q = String(this.searchQuery || '').trim().toLowerCase();
+            var rawQ = String(this.searchQuery || '').trim().toLowerCase();
+            if (!rawQ) return rows;
+            var q = rawQ.replace(/^@+/, '').trim();
             if (!q) return rows;
             var self = this;
             return rows.filter(function(p) {
               var campNames = Array.isArray(p.campaigns)
                 ? p.campaigns.map(function(c) { return (c && c.name) ? self.decodeTitle(c.name) : ''; }).join(' ')
                 : '';
-              var anns = Array.isArray(p.visual_annotations) ? p.visual_annotations.join(' ') : '';
+              var kwNames = Array.isArray(p.keywords)
+                ? p.keywords.map(function(k) {
+                    return k ? (self.decodeTitle(k.keyword_text || k.keyword || '') + ' ' + String(k.keyword_slug || '')) : '';
+                  }).join(' ')
+                : '';
+              var anns = Array.isArray(p.visual_annotations)
+                ? p.visual_annotations.map(function(a) {
+                    return typeof a === 'string' ? a : (a && (a.display || a.name || a.norm) ? String(a.display || a.name || a.norm) : '');
+                  }).join(' ')
+                : '';
+              var creatorHandle = self.cleanHandle(p.creator_username || '');
               var hay = (
                 self.decodeTitle(p.title || '') + ' ' +
                 String(p.clean_domain || p.domain || '') + ' ' +
+                creatorHandle + ' ' +
+                (creatorHandle ? ('@' + creatorHandle) : '') + ' ' +
                 String(p.keyword_text || p.keyword || '') + ' ' +
                 String(p.keyword_slug || '') + ' ' +
+                kwNames + ' ' +
                 campNames + ' ' +
                 String(p.creation_method || '') + ' ' +
                 self.formatCreationMethodLabel(p) + ' ' +
@@ -378,19 +429,5 @@ export function getRadarWatchlistAndFilterMembers() {
 
           get paginatedActivePulsePins() {
             return this._paginateList(this.filteredActivePulsePins);
-          },
-
-          get filteredCreatorBreakouts() {
-            var rows = Array.isArray(this.creatorBreakouts) ? this.creatorBreakouts : [];
-            var q = String(this.searchQuery || '').trim().toLowerCase();
-            if (!q) return rows;
-            return rows.filter(function(c) {
-              var hay = (String(c.username || '') + ' ' + String(c.display_name || '') + ' ' + String(c.website_url || '') + ' ' + String(c.milestone_tier || '')).toLowerCase();
-              return hay.indexOf(q) !== -1;
-            });
-          },
-
-          get paginatedCreatorBreakouts() {
-            return this._paginateList(this.filteredCreatorBreakouts);
           }`;
 }

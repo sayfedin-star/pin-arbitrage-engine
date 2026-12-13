@@ -287,7 +287,7 @@ export function getKeywordsClientStateMembers() {
             if (typeof this._kwTaxPushSharedMatrix === 'function') this._kwTaxPushSharedMatrix();
             else if (typeof this.syncSharedMatrixSelection === 'function') this.syncSharedMatrixSelection();
             if (this.selectedKeyword?.id && this.kwTaxLoadedForKeywordId !== this.selectedKeyword.id && typeof this.fetchKeywordTaxonomy === 'function') {
-              this.fetchKeywordTaxonomy(this.kwTaxSurface || 'all', { silent: true });
+              this.fetchKeywordTaxonomy(this.kwTaxSurface || 'all');
             }
           } else if (norm === 'promoted') {
             if (typeof this.openPromotedTab === 'function') this.openPromotedTab();
@@ -445,9 +445,11 @@ export function getKeywordsClientStateMembers() {
               this.viewModeLevel = 'serp_studio';
               this.loadKeywordBySlugOrText(slug, false, false);
             } else {
+              this._abortKeywordScopedGates(true);
               this.viewModeLevel = 'dashboard';
               this.selectedKeyword = null;
               this.selectedKeywordDetails = null;
+              if (typeof this._resetSerpStudioSelections === 'function') this._resetSerpStudioSelections();
             }
           });
         }`;

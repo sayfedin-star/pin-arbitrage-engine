@@ -406,12 +406,10 @@ describe('26. Stage 1 — P2-1.3a..e UX & Crossover Matrix Polish', () => {
       workspaceId: 1
     });
 
-    const pair = matrix.tag_pairs.find((tp) => tp.raw_tag_a === 'garlic' && tp.raw_tag_b === 'parmesan');
-    assert.ok(pair, 'Expected garlic + parmesan pair from clone-merged creative + distinct creative');
-    assert.equal(pair.joint_count, 2);
+    assert.equal(matrix.tag_pairs, undefined, 'Campaign Overview v10 retires duplicate tag_pairs N-gram mining in favor of Taxonomy Pairs & Triplets');
     for (const pid of ['9501', '9502', '9503']) {
       const row = matrix.all_pins.find((p) => p.pin_id === pid);
-      assert.equal('canonical_tags' in row, false, 'Deflated crossover v9 wire pins must omit canonical_tags');
+      assert.equal('canonical_tags' in row, false, 'Deflated crossover v10 wire pins must omit canonical_tags');
       const lowerVas = (row.visual_annotations || []).map((v) => String(v).toLowerCase());
       assert.ok(lowerVas.includes('garlic') && lowerVas.includes('parmesan'), `Pin ${pid} must inherit cluster-merged visual_annotations`);
     }
@@ -419,7 +417,7 @@ describe('26. Stage 1 — P2-1.3a..e UX & Crossover Matrix Polish', () => {
     const fApp = makeStudioRig('folders', "foldersApp('55', 'crossover')", '/campaigns/55').appInstance;
     fApp.crossoverData = matrix;
     assert.equal(matrix.dominant_colors, undefined, 'dominant_colors must remain purged from crossover matrix');
-    fApp.applyMatrixFilter({ tags: [pair.raw_tag_a, pair.raw_tag_b], label: `${pair.tag_a} + ${pair.tag_b}` }, 'pairs');
+    fApp.applyMatrixFilter({ tags: ['garlic', 'parmesan'], label: 'Garlic + Parmesan' }, 'pairs');
     assert.equal(fApp.filteredPinsList().length, 3, 'Filter Table must return all 3 clone-propagated matching rows');
   });
 });

@@ -15,7 +15,6 @@ import {
 import { mergePinIntoMap } from '../../src/modules/pulse/pulse-normalizers.mjs';
 import {
   formatPinSummary,
-  buildCreatorBreakouts,
   assemblePulsePayload
 } from '../../src/modules/pulse/pulse-payload-builder.mjs';
 import { runKeywordFleetDispatch } from '../../scripts/lib/keyword-fleet-dispatch.mjs';
@@ -118,39 +117,17 @@ export async function runPhase4A2SerpDisplacedXssTests() {
   assert.equal(summary.title, 'Herb & Lemon®');
   assert.equal(summary.board_name, 'Dinner & Sides');
 
-  const cbOut = buildCreatorBreakouts({
-    creatorBreakoutRows: [{
-      id: 1,
-      username: 'chef_x',
-      display_name: 'Chef &amp; Sons&#174;',
-      bio: 'Easy &amp; Tasty',
-      website_url: xssUrl,
-      monthly_reach: 100000,
-      profile_views: 200000,
-      effective_delta_reach_24h: 5000,
-      effective_delta_views_24h: 8000,
-      driver_pins: []
-    }],
-    minAudience: 0,
-    nowMs: Date.now()
-  });
-  assert.equal(cbOut.creatorBreakouts[0].website_url, '');
-  assert.equal(cbOut.creatorBreakouts[0].display_name, 'Chef & Sons®');
-  assert.equal(cbOut.creatorBreakouts[0].bio, 'Easy & Tasty');
-
   const payload = assemblePulsePayload({
-    folderId: 'all', windowParam: '24h', minAudience: 0,
+    folderId: 'all', windowParam: '24h',
     totalActivePinsCount: 1, totalActiveSerpSlots: 1, pinsGainingCount: 1,
     totalSavesVelocity: 10, totalRepinsDelta: 5, freshRocketCount: 0,
-    breakoutCreatorsCount: 0, totalVacuumTop10_24h: 0,
     domainlessViralTotalCount: 0, vaultSurgeTotalCount: 0,
     liveDomainCount: 1,
-    breakoutPinsTop250: [summary], freshRocketPinsTop100: [], vaultSurgePinsFormatted: [],
-    creatorBreakouts: [], winningBoards: [],
-    creationMethodBreakdown: [], dominantColorPalette: [], topArbitrageDomains: []
+    breakoutPinsTop250: [summary], freshRocketPinsTop100: [], vaultSurgePinsFormatted: []
   });
   assert.equal(payload.breakout_pins[0].destination_url, undefined);
   assert.equal(payload.breakout_pins[0].title, 'Herb & Lemon®');
+  assert.equal(payload.creator_breakouts, undefined);
   assert.equal(payload.pinarchive_winners, undefined);
   assert.equal(payload.guided_capsule_crossovers, undefined);
   assert.equal(payload.annotation_crossovers, undefined);

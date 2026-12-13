@@ -220,11 +220,7 @@ export function registerConditionalCacheHook(app) {
     reply.header('Cache-Control', 'private, no-cache');
     reply.removeHeader('pragma');
 
-    if (contentType.toLowerCase().includes('json')) {
-      appendVaryHeader(reply, 'Cookie, x-workspace-id, Accept-Encoding');
-    } else {
-      appendVaryHeader(reply, 'Cookie, Accept-Encoding');
-    }
+    appendVaryHeader(reply, 'Cookie, x-workspace-id, Accept-Encoding');
 
     if (matchesIfNoneMatch(request?.headers?.['if-none-match'], etag)) {
       reply.code(304);

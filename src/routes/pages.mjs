@@ -122,7 +122,10 @@ async function lookupKeywordCanonical(sql, workspaceId, { numericId = null, rawT
  */
 export async function pagesRoutesPlugin(app, options = {}) {
   const env = options.env || {};
-  const pageHtmlHeaders = buildPageHtmlHeaders(Boolean(options.allowDevIframe), { revalidatable: true });
+  const pageHtmlHeaders = {
+    ...buildPageHtmlHeaders(Boolean(options.allowDevIframe), { revalidatable: true }),
+    Vary: 'Cookie, x-workspace-id, Accept-Encoding'
+  };
   const resolveSql = () => {
     const dsn = Object.prototype.hasOwnProperty.call(env, 'DATABASE_URL') ? env.DATABASE_URL : process.env?.DATABASE_URL;
     return env.SQL_CLIENT || (dsn ? getSqlClient(env) : null);

@@ -101,6 +101,8 @@ function extractPulsePinSamples(payload) {
   if (!payload || typeof payload !== 'object') return [];
   const buckets = [
     payload.breakout_pins,
+    payload.fresh_rocket_pins,
+    payload.vault_surge_pins,
     payload.fresh_rockets,
     payload.trending_pins,
     payload.top_movers,

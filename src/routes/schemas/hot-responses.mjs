@@ -418,3 +418,60 @@ export const WATCHLIST_GET_200_SCHEMA = {
     }
   }
 };
+
+export const FOLDER_DETAIL_200_SCHEMA = {
+  type: 'object',
+  additionalProperties: true,
+  properties: {
+    success: { type: 'boolean' },
+    folder: {
+      type: ['object', 'null'],
+      additionalProperties: true,
+      properties: {
+        id: { type: 'integer' },
+        workspace_id: { type: ['integer', 'null'] },
+        name: { type: ['string', 'null'] },
+        description: { type: ['string', 'null'] },
+        color: { type: ['string', 'null'] },
+        icon: { type: ['string', 'null'] },
+        serp_top_n: { type: ['integer', 'null'] },
+        effective_serp_top_n: { type: ['integer', 'null'] },
+        serp_crawl_enabled: { type: ['boolean', 'null'] },
+        newborn_crawl_enabled: { type: ['boolean', 'null'] },
+        newborn_cadence_days: { type: ['integer', 'null'] },
+        effective_newborn_cadence_days: { type: ['integer', 'null'] },
+        newborn_last_hunted_at: { type: ['string', 'null'] },
+        newborn_next_hunt_at: { type: ['string', 'null'] },
+        auto_track_serp_creators: { type: ['boolean', 'null'] },
+        velocity_tracking_enabled: { type: ['boolean', 'null'] },
+        taxonomy_refresh_days: { type: ['integer', 'null'] },
+        effective_taxonomy_refresh_days: { type: ['integer', 'null'] },
+        taxonomy_scope_include_related: { type: ['boolean', 'null'] },
+        effective_taxonomy_scope_include_related: { type: ['boolean', 'null'] },
+        taxonomy_last_synced_at: { type: ['string', 'null'] },
+        taxonomy_terms_count: { type: ['integer', 'null'] },
+        keyword_count: { type: ['integer', 'null'] },
+        item_count: { type: ['integer', 'null'] },
+        creator_count: { type: ['integer', 'null'] },
+        discovered_creator_count: { type: ['integer', 'null'] },
+        pinned_domain_count: { type: ['integer', 'null'] },
+        domain_count: { type: ['integer', 'null'] },
+        pin_count: { type: ['integer', 'null'] },
+        unique_pins_count: { type: ['integer', 'null'] },
+        total_unique_pins: { type: ['integer', 'null'] },
+        active_pins_count: { type: ['integer', 'null'] },
+        vault_pins_count: { type: ['integer', 'null'] },
+        tracked_only_pins_count: { type: ['integer', 'null'] },
+        newborn_inbox_count: { type: ['integer', 'null'] },
+        promoted_ads_count: { type: ['integer', 'null'] },
+        pin_graph_seeds_count: { type: ['integer', 'null'] },
+        pin_graph_rules: { type: ['object', 'null'], additionalProperties: true },
+        metadata: { type: ['object', 'null'], additionalProperties: true },
+        items: {
+          type: ['array', 'null'],
+          items: { type: 'object', additionalProperties: true }
+        }
+      }
+    }
+  }
+};

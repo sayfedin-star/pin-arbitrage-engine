@@ -24,6 +24,7 @@ import {
   getKeywordTaxonomyPins,
   invalidateKeywordTaxonomyCache
 } from '../modules/keywords/keyword-taxonomy-service.mjs';
+import { parseOptionalTaxonomyBool } from '../modules/keywords/taxonomy-sql-shared.mjs';
 import { dispatchOrRunTaxonomySync } from '../../scripts/lib/taxonomy-harvester-core.mjs';
 import {
   listKeywordNewbornPins,
@@ -256,33 +257,43 @@ export async function keywordsSerpRoutesPlugin(app) {
     }
   });
 
-  // 6A. GET /api/keywords/:keywordId/taxonomy (Keyword Studio 6-Surface Taxonomy Engine)
-  const parseOptionalBool = (v) => {
-    if (v === null || v === undefined || v === '') return null;
-    const s = String(v).trim().toLowerCase();
-    if (s === 'true' || s === '1') return true;
-    if (s === 'false' || s === '0') return false;
-    return null;
-  };
-
+  // 6A. GET /api/keywords/:keywordId/taxonomy (Keyword Studio 5-Surface Scoped Taxonomy Engine)
   app.get('/api/keywords/:keywordId/taxonomy', async (request) => {
     const { sql, workspaceId, searchParams } = request.paeApi;
     const keywordId = parseStrictPositiveInt(request.params?.keywordId);
     if (!keywordId) {
       return jsonResponse({ success: false, error: 'BAD_REQUEST', message: 'Valid positive integer keywordId is required.' }, 400, -1);
     }
+    const rawRel = searchParams.get('include_related');
+    const parsedRel = parseOptionalTaxonomyBool(rawRel);
+    if (!parsedRel.valid) {
+      return jsonResponse({ success: false, error: 'BAD_REQUEST', message: `Invalid include_related value "${rawRel}". Allowed: true, false, 1, 0.` }, 400, -1);
+    }
+    const rawFolderId = searchParams.get('folder_id');
+    let folderId = null;
+    if (rawFolderId !== null && String(rawFolderId).trim() !== '') {
+      folderId = parseStrictPositiveInt(rawFolderId);
+      if (!folderId) {
+        return jsonResponse({ success: false, error: 'BAD_REQUEST', message: 'Valid positive integer folder_id is required.' }, 400, -1);
+      }
+    }
     const refresh = searchParams.get('refresh') === 'true' || searchParams.get('force') === 'true';
-    const includeRelated = parseOptionalBool(searchParams.get('include_related'));
     try {
       const payload = await getKeywordTaxonomyIntelligence(sql, keywordId, {
         workspaceId,
+        folderId,
         surface: searchParams.get('surface') || 'all',
-        includeRelated,
+        includeRelated: parsedRel.value,
         tree: searchParams.get('tree') || '',
         q: searchParams.get('q') || '',
         sort: searchParams.get('sort') || 'velocity',
         page: searchParams.get('page') || 1,
         limit: searchParams.get('limit') || 25,
+        tab: searchParams.get('tab') || '',
+        tabPage: searchParams.get('tab_page') || 1,
+        tabLimit: searchParams.get('tab_limit') || 25,
+        tabSort: searchParams.get('tab_sort') || '',
+        pairsMode: searchParams.get('pairs_mode') || 'pairs',
         refresh
       });
       return jsonResponse(payload, 200, refresh ? 0 : 15);
@@ -291,15 +302,27 @@ export async function keywordsSerpRoutesPlugin(app) {
     }
   });
 
-  // 6B. GET /api/keywords/:keywordId/taxonomy/pins (Keyword Studio Paginated Matching Branch/Tag Pins)
+  // 6B. GET /api/keywords/:keywordId/taxonomy/pins (Keyword Studio Paginated Matching Branch/Tag/Tuple Pins)
   app.get('/api/keywords/:keywordId/taxonomy/pins', async (request) => {
     const { sql, workspaceId, searchParams } = request.paeApi;
     const keywordId = parseStrictPositiveInt(request.params?.keywordId);
     if (!keywordId) {
       return jsonResponse({ success: false, error: 'BAD_REQUEST', message: 'Valid positive integer keywordId is required.' }, 400, -1);
     }
+    const rawRel = searchParams.get('include_related');
+    const parsedRel = parseOptionalTaxonomyBool(rawRel);
+    if (!parsedRel.valid) {
+      return jsonResponse({ success: false, error: 'BAD_REQUEST', message: `Invalid include_related value "${rawRel}". Allowed: true, false, 1, 0.` }, 400, -1);
+    }
+    const rawFolderId = searchParams.get('folder_id');
+    let folderId = null;
+    if (rawFolderId !== null && String(rawFolderId).trim() !== '') {
+      folderId = parseStrictPositiveInt(rawFolderId);
+      if (!folderId) {
+        return jsonResponse({ success: false, error: 'BAD_REQUEST', message: 'Valid positive integer folder_id is required.' }, 400, -1);
+      }
+    }
     const refresh = searchParams.get('refresh') === 'true' || searchParams.get('force') === 'true';
-    const includeRelated = parseOptionalBool(searchParams.get('include_related'));
     const rawTags = typeof searchParams.getAll === 'function'
       ? searchParams.getAll('tags').flatMap((v) => String(v || '').split(/[|,]+/))
       : String(searchParams.get('tags') || '').split(/[|,]+/);
@@ -312,8 +335,9 @@ export async function keywordsSerpRoutesPlugin(app) {
     try {
       const payload = await getKeywordTaxonomyPins(sql, keywordId, {
         workspaceId,
+        folderId,
         surface: searchParams.get('surface') || 'all',
-        includeRelated,
+        includeRelated: parsedRel.value,
         branch: searchParams.get('branch') || searchParams.get('tree') || '',
         standalone: searchParams.get('standalone') || '',
         term: searchParams.get('term') || '',

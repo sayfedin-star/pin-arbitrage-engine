@@ -41,10 +41,7 @@ import {
   buildPulseWorkspaceVelocitySql,
   queryKPIs
 } from '../src/modules/pulse/pulse-queries-kpis.mjs';
-import {
-  queryViralCreatorPins,
-  queryBreakoutCreators
-} from '../src/modules/pulse/pulse-queries-creators.mjs';
+import { querySinglePassBreakoutRadar } from '../src/modules/pulse/pulse-single-pass-sql.mjs';
 import { listCompetitors } from '../src/modules/creators/competitors-crud.mjs';
 import { listNewbornCandidates } from '../src/modules/newborn/queries-candidates.mjs';
 import { createMockSql } from './helpers/mock-harness.mjs';
@@ -116,9 +113,9 @@ describe('68. V6 Phase 1 Track 5 — Velocity SSOT, Crossover Parity, Creator <5
     assert.match(winSql, /ARRAY_AGG\(pdm\.save_count\)\s+FILTER\s*\(WHERE\s+pdm\.save_count\s+IS\s+NOT\s+NULL\)\s+AS\s+s_vals[\s\S]*pa\.s_vals\[1\]\s+AS\s+latest_saves/i);
     assert.match(winSql, /pa\.s_vals\[2\]\s+AS\s+prev_saves/i);
     assert.match(winSql, /ARRAY_AGG\(pdm\.repin_count\)\s+FILTER\s*\(WHERE\s+pdm\.repin_count\s+IS\s+NOT\s+NULL\)\s+AS\s+r_vals[\s\S]*pa\.r_vals\[2\]\s+AS\s+prev_repins/i);
-    assert.match(winSql, /pa\.s_dates\[i\]\s*<=\s*\(pa\.s_dates\[1\]\s*-\s*make_interval\(days\s*=>\s*5\)\)::date/i);
+    assert.match(winSql, /pa\.s_dates\[i\]\s*<=\s*\(pa\.s_dates\[1\]\s*-\s*make_interval\(days\s*=>\s*3\)\)::date/i);
     assert.match(winSql, /LEAST\(25000::double\s+precision/i, 'S8-1c: window SQL must cap ws_daily_save_velocity at 25,000');
-    assert.match(winSql, /has_save_ceiling_5d[\s\S]*has_save_ceiling_15d/i, 'S8-12: window SQL must emit per-window ceiling flags');
+    assert.match(winSql, /has_save_ceiling_3d[\s\S]*has_repin_ceiling_3d/i, 'S8-12: window SQL must emit 3d ceiling flags');
     assert.match(winSql, /AS\s+is_tombstoned/i, 'Rule B: window SQL must preserve 404 rows with is_tombstoned');
 
     // S8-1d: missing _first_discovered_at fails CLOSED (isSharedEarlier = true)
@@ -137,7 +134,7 @@ describe('68. V6 Phase 1 Track 5 — Velocity SSOT, Crossover Parity, Creator <5
     assert.equal(missingDiscPin.daily_save_velocity, null, 'S8-1d: null _first_discovered_at without rr must fail CLOSED');
     assert.equal(missingDiscPin.gains_5d, null, 'S8-1d: null _first_discovered_at must zero/null unverified rolling gains');
 
-    // S8-12: baseline-only 10,000,001 drop suppresses gains_5d..15d EVEN when isSharedEarlier === false
+    // S8-12: baseline-only 10,000,001 drop suppresses gains_3d EVEN when isSharedEarlier === false
     const baselineCeilPin = {
       pin_id: '10000000000002',
       save_count: 9995000,
@@ -145,27 +142,21 @@ describe('68. V6 Phase 1 Track 5 — Velocity SSOT, Crossover Parity, Creator <5
       daily_save_velocity: 20,
       effective_velocity: 20,
       delta_saves_24h: 20,
-      gains_5d: 100,
-      gains_7d: 200,
-      gains_10d: 300,
-      gains_15d: 400,
+      gains_3d: 100,
       _ws_anchor_date: '2026-03-01',
       _first_discovered_at: '2026-03-01'
     };
     applyFailClosedPinAnchoring(baselineCeilPin, {
       rr: {
         distinct_save_days: 6, distinct_repin_days: 6, save_span_days: 15, repin_span_days: 15,
-        has_save_ceiling_24h: false, has_save_ceiling_5d: true, has_save_ceiling_7d: true,
-        has_save_ceiling_10d: false, has_save_ceiling_15d: false,
-        ws_gains_5d: 0, ws_gains_7d: 0, ws_gains_10d: 300, ws_gains_15d: 400
+        has_save_ceiling_24h: false, has_save_ceiling_3d: true,
+        ws_gains_3d: 0
       },
       repinWindowDegraded: false,
       todayStr: '2026-04-10',
       safeNum
     });
-    assert.equal(baselineCeilPin.gains_5d, 0, 'S8-12: baseline 10,000,001 ceiling must suppress gains_5d to 0 even when isSharedEarlier=false');
-    assert.equal(baselineCeilPin.gains_7d, 0, 'S8-12: baseline 10,000,001 ceiling must suppress gains_7d to 0');
-    assert.equal(baselineCeilPin.gains_10d, 300);
+    assert.equal(baselineCeilPin.gains_3d, 0, 'S8-12: baseline 10,000,001 ceiling must suppress gains_3d to 0 even when isSharedEarlier=false');
 
     // Rule B: Historical 404 pin stays visible in Crossover catalog with is_deleted=true, save_count intact, and NULL live metrics
     const built = buildNormalizedCatalogPins({
@@ -191,7 +182,7 @@ describe('68. V6 Phase 1 Track 5 — Velocity SSOT, Crossover Parity, Creator <5
     assert.equal(built.allPins[0].save_count, 1450, 'Rule B: historical save_count must be preserved');
     assert.equal(built.allPins[0].daily_save_velocity, null);
     assert.equal(built.allPins[0].delta_saves_24h, null);
-    assert.equal(built.allPins[0].gains_5d, null);
+    assert.equal(built.allPins[0].gains_3d, null);
   });
 
   it('3. S8-3 + Rule B: Pin Dossier anchors 24h deltas & gains_5d..15d, suppresses 10M+ ceilings to 0, and preserves 404 trajectory', () => {
@@ -363,9 +354,10 @@ describe('68. V6 Phase 1 Track 5 — Velocity SSOT, Crossover Parity, Creator <5
     const kpi3dSql = pulseSql.calls[0]?.sql || '';
     assert.match(kpi3dSql, /LAG\(r3\.save_count\)/i, 'S8-8: Pulse 3d must inspect per-step hydration jumps via LAG()');
     assert.match(kpi3dSql, /10000001/, 'S8-8: Pulse 3d must guard >= 10,000,001 ceilings');
-    await queryViralCreatorPins(pulseSql, null, 2, '3d');
-    await queryBreakoutCreators(pulseSql, null, 2);
-    for (const c of pulseSql.calls) {
+    await querySinglePassBreakoutRadar(pulseSql, { wid: 2, folderIdNum: null, windowParam: '3d' });
+    const selectPulseCalls = pulseSql.calls.filter((c) => !/SET LOCAL jit/i.test(c.sql));
+    assert.ok(selectPulseCalls.length >= 2);
+    for (const c of selectPulseCalls) {
       assert.match(c.sql, /archived_404/i, 'S8-8/Rule B: Pulse breakout/KPI queries must exclude tombstoned pins');
     }
 

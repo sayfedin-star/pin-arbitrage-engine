@@ -251,7 +251,6 @@ export async function queryKPIs(sql, folderIdNum = null, wid = 1, windowParam = 
 
   const activeFolderKf = activeCampaignFolderFilterSql(sql, 'kf');
   const activeFolderKfCtp = activeCampaignFolderFilterSql(sql, 'kf_ctp');
-  const activeFolderKfWnp = activeCampaignFolderFilterSql(sql, 'kf_wnp');
   const liveUmpSql = liveMasterPinPredicateSql(sql, 'ump', { hasVelocityColumn: true });
   const vel = buildPulseWorkspaceVelocitySql(sql, {
     wid: safeWid,
@@ -344,29 +343,6 @@ export async function queryKPIs(sql, folderIdNum = null, wid = 1, windowParam = 
     domain_pin_universe AS (
       SELECT pin_id FROM base_serp_and_tracked
       WHERE NOT (SELECT ready FROM rollup_ready)
-      UNION
-      SELECT wnp.pin_id
-      FROM workspace_newborn_pins wnp
-      LEFT JOIN keyword_folders kf_wnp ON kf_wnp.id = wnp.folder_id AND kf_wnp.workspace_id = ${safeWid}
-      WHERE NOT (SELECT ready FROM rollup_ready)
-        AND wnp.workspace_id = ${safeWid}
-        AND wnp.stage <> 'discarded'
-        AND (wnp.folder_id IS NULL OR (kf_wnp.id IS NOT NULL AND ${activeFolderKfWnp}))
-        AND (${safeFid}::int IS NULL OR wnp.folder_id = ${safeFid}::int)
-      UNION
-      SELECT ww.entity_key AS pin_id
-      FROM workspace_watchlist ww
-      WHERE NOT (SELECT ready FROM rollup_ready)
-        AND ${safeFid}::int IS NULL
-        AND ww.workspace_id = ${safeWid}
-        AND ww.entity_type = 'pin'
-      UNION
-      SELECT wctp.pin_id
-      FROM workspace_creator_tracked_pins wctp
-      WHERE NOT (SELECT ready FROM rollup_ready)
-        AND ${safeFid}::int IS NULL
-        AND wctp.workspace_id = ${safeWid}
-        AND wctp.is_active = TRUE
     ),
     canonical_domains AS (
       SELECT DISTINCT

@@ -21,7 +21,7 @@ import { queryCampaignSurfaceCounts, queryCampaignScopedPinMetrics, buildSurface
 import { queryCampaignTaxonomyMatchingPins, formatCampaignTaxonomyPinRow } from '../src/modules/keywords/campaign-taxonomy-pins-sql.mjs';
 import { queryKeywordScopedPinMetrics, queryKeywordSurfaceAnnotations } from '../src/modules/keywords/keyword-taxonomy-sql.mjs';
 import { resolveFullPhraseAndModifierChip } from '../src/modules/keywords/campaign-taxonomy-helpers.mjs';
-import { buildKeywordVisualIntelligenceAndTaxonomy } from '../src/modules/keywords/keyword-visual-intelligence.mjs';
+import { indexAndMineScopedPins } from '../src/modules/keywords/scoped-taxonomy-apriori.mjs';
 import { getKeywordsClientStudioV6Members } from '../src/ui/keywords/keywords-client-studio-v6.mjs';
 import { PAE_SHELL_TEXT } from '../src/ui/shell-asset.mjs';
 import { pinDomainToFolder } from '../src/modules/keywords/folders-pruning.mjs';
@@ -175,28 +175,19 @@ describe('66B. Single-Pass Slugification, Browser Studio Parity & Taxonomy S8-2 
     assert.equal(synced.updated, true, 'taxonomy-service must resolve cached single-pass slug without double-decode');
     assert.equal(taxSvcSql.calls[0].values.includes('caf-233'), true);
 
-    // 3. campaign-taxonomy-helpers + keyword-visual-intelligence single-pass slugification
-    const taxMap = new Map([
-      ['caf-233', { payload: { mapped: true, interest_id: '1', search_volume: 1000, seo_breadcrumbs: ['Food'] }, updated_at: new Date().toISOString() }],
-      ['thermomixtm-recipes', { payload: { mapped: true, interest_id: '2', search_volume: 2000, seo_breadcrumbs: ['Food'] }, updated_at: new Date().toISOString() }]
-    ]);
+    // 3. campaign-taxonomy-helpers + scoped-taxonomy-apriori single-pass slugification
     const chip = resolveFullPhraseAndModifierChip({ term: 'caf&amp;#233;', display_label: 'caf&amp;#233;' }, 'caf-233');
     assert.equal(chip.modifierChip, null, 'Single-pass display_label slug must match caf-233 without bogus modifierChip');
 
-    const vis = buildKeywordVisualIntelligenceAndTaxonomy({
-      keyword: { keyword: 'caf&amp;#233;' },
-      currentPins: [{ pin_id: '100000000001', save_count: 500, daily_save_velocity: 20, visual_annotations: [{ name: 'Thermomix&trade; recipes' }, 12345] }],
-      expansions: [{ id: 1, expanded_term: "men&amp;#39;s fashion" }],
-      taxonomyMap: taxMap
-    });
-    assert.ok(vis.taxonomy_explorer.dictionary_entries['caf-233']);
-    assert.equal(vis.visual_intelligence.top_annotations[0].slug, 'thermomixtm-recipes');
-    assert.equal(vis.expansions[0].slug, 'men-39-s-fashion');
+    const mined = indexAndMineScopedPins([
+      { pin_id: '100000000001', save_count: 500, daily_save_velocity: 20, visual_annotations: [{ name: 'Thermomix&trade; recipes' }, { name: "men&amp;#39;s fashion" }, 12345] }
+    ], { totalScopedPins: 1 });
+    assert.deepEqual(mined.singleTags.map((t) => t.slug), ['thermomixtm-recipes', 'men-39-s-fashion'], 'Single-pass slugifier must ignore numeric primitives and avoid double-decoding');
 
-    // 4. Campaign & Keyword Taxonomy SQL: 0 pae_extract_annotation_tags, 0 cgn_fb.daily_velocity, full_sweep only, live-pin quarantine
+    // 4. Campaign & Keyword Taxonomy SQL: 0 pae_extract_annotation_tags, 0 cgn_fb.daily_velocity, 5 pure surfaces (0 creators/ads/watchlist), live-pin tombstone handling
     const taxSql = createMockSql(() => []);
-    const unionFrag = buildSurfacePinsUnionSql(taxSql, { fid: 5, wid: 1, surface: 'creators' });
-    assert.match(unionFrag.text, /LOWER\(COALESCE\(fci\.tracking_mode, ''\)\) = 'full_sweep'/i, 'S8-2: creators surface must require full_sweep');
+    const unionFrag = buildSurfacePinsUnionSql(taxSql, { fid: 5, wid: 1, surface: 'all' });
+    assert.equal(/folder_competitor_items|keyword_serp_promoted_pins|workspace_watchlist/i.test(unionFrag.text), false, '5-surface union must purge creators, promoted ads & watchlist');
     await queryCampaignSurfaceCounts(taxSql, { fid: 5, wid: 1 });
     await queryCampaignScopedPinMetrics(taxSql, { fid: 5, wid: 1 });
     await queryCampaignTaxonomyMatchingPins(taxSql, { fid: 5, wid: 1, tags: ['men-39-s-fashion'], mode: 'all' });
@@ -206,14 +197,14 @@ describe('66B. Single-Pass Slugification, Browser Studio Parity & Taxonomy S8-2 
     const allTaxSql = taxSql.calls.map((c) => c.sql).join('\n');
     assert.equal(/pae_extract_annotation_tags/i.test(allTaxSql), false);
     assert.equal(/cgn_fb\.daily_velocity/i.test(allTaxSql), false, 'S8-2: must remove cgn_fb.daily_velocity lifetime fallback');
-    assert.match(allTaxSql, /deleted_status/i, 'S2-4: taxonomy SQL must quarantine tombstoned pins');
+    assert.match(allTaxSql, /deleted_status/i, 'S2-4: taxonomy SQL must detect tombstoned pins');
     const pinFmt = formatCampaignTaxonomyPinRow(
-      { pin_id: '77000000000201', title: 'Live', visual_annotations: [{ name: "men&amp;#39;s fashion" }, 12345], surfaces: ['organic_serp'] },
+      { pin_id: '77000000000201', title: 'Live', visual_annotations: [{ name: "men&amp;#39;s fashion" }, 12345], surfaces: ['active_serp'] },
       { fid: 5, matchSlugSet: new Set(['men-39-s-fashion', '12345']), mode: 'all' }
     );
     assert.deepEqual(pinFmt.matching_tags, ["Men&#39;s Fashion"], 'S3-3: formatCampaignTaxonomyPinRow must match raw single-pass slug and ignore numeric primitives');
     const pinFmtDouble = formatCampaignTaxonomyPinRow(
-      { pin_id: '77000000000201', title: 'Live', visual_annotations: [{ name: "men&amp;#39;s fashion" }, 12345], surfaces: ['organic_serp'] },
+      { pin_id: '77000000000201', title: 'Live', visual_annotations: [{ name: "men&amp;#39;s fashion" }, 12345], surfaces: ['active_serp'] },
       { fid: 5, matchSlugSet: new Set(['mens-fashion']), mode: 'all' }
     );
     assert.deepEqual(pinFmtDouble.matching_tags, [], 'S3-3: must not double-decode into mens-fashion');

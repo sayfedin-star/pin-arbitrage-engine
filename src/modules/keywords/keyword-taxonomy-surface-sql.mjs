@@ -1,12 +1,13 @@
 /**
  * src/modules/keywords/keyword-taxonomy-surface-sql.mjs
  *
- * Keyword Studio 6-Surface Pin-Universe Union SQL Builder (`< 180 LOC`, 0 SCCs)
- * extracted from `keyword-taxonomy-sql.mjs`.
+ * Topic-Pure 5-Surface Keyword Taxonomy Pin-Universe Union SQL Builder (`< 160 LOC`, 0 SCCs).
+ * Canonical Surfaces: `all | active_serp | displaced_vault | newborn | related`.
  *
- * Enforces:
- * - `fci.tracking_mode = 'full_sweep'` on `creators` surface (`S8-2`: zero `metrics_only` board leak)
- * - Strict workspace & `include_related` isolation across all 6 surfaces
+ * Completely purges Competitor Creators, Promoted Ads, and Personal Watchlist pins/notes.
+ * Emits the exact same 7-column contract (`pin_id, surface_name, anchor_ts, kw_id,
+ * active_rank_position, active_guest_rank_position, displaced_rank`) as Campaign surface SQL
+ * so ONE shared scoped taxonomy engine powers both scopes.
  */
 
 import { workspaceOwnsCrawledGraphSeedSql } from '../workspaces/seed-ownership-sql.mjs';
@@ -19,9 +20,9 @@ function buildKeywordNewbornWhereSql(sql, { wid, kid, lowerKeyword, linkedQuerie
     ...(cleanKw ? [cleanKw] : []),
     ...(Array.isArray(linkedQueries) ? linkedQueries : []).map((q) => String(q || '').trim().toLowerCase()).filter(Boolean)
   ])).slice(0, 250);
-  if (cleanQueries.length === 0) return sql`wnp.workspace_id = ${wid} AND wnp.stage <> 'discarded' AND wnp.source_keyword_id = ${kid}`;
+  if (cleanQueries.length === 0) return sql`wnp.workspace_id = ${wid} AND COALESCE(wnp.stage, '') <> 'discarded' AND wnp.source_keyword_id = ${kid}`;
   const runProvSql = buildNewbornRunProvenanceExistsSql(sql, wid, { lowerKeywordSql: sql`${cleanKw || cleanQueries[0]}`, keywordIdSql: sql`${kid}`, useRunAliases: true });
-  return sql`wnp.workspace_id = ${wid} AND wnp.stage <> 'discarded' AND ((wnp.source_keyword_id IS NOT NULL AND wnp.source_keyword_id = ${kid}) OR (wnp.seed_query IS NOT NULL AND LOWER(BTRIM(wnp.seed_query)) = ANY(${cleanQueries}::text[])) OR (wnp.metadata ? 'root_seed_query' AND LOWER(BTRIM(COALESCE(wnp.metadata->>'root_seed_query', ''))) = ANY(${cleanQueries}::text[])) OR (wnp.crossover_blueprint ? 'primary_keyword' AND LOWER(BTRIM(COALESCE(wnp.crossover_blueprint->>'primary_keyword', ''))) = ANY(${cleanQueries}::text[])) OR ${runProvSql})`;
+  return sql`wnp.workspace_id = ${wid} AND COALESCE(wnp.stage, '') <> 'discarded' AND ((wnp.source_keyword_id IS NOT NULL AND wnp.source_keyword_id = ${kid}) OR (wnp.seed_query IS NOT NULL AND LOWER(BTRIM(wnp.seed_query)) = ANY(${cleanQueries}::text[])) OR (wnp.metadata ? 'root_seed_query' AND LOWER(BTRIM(COALESCE(wnp.metadata->>'root_seed_query', ''))) = ANY(${cleanQueries}::text[])) OR (wnp.crossover_blueprint ? 'primary_keyword' AND LOWER(BTRIM(COALESCE(wnp.crossover_blueprint->>'primary_keyword', ''))) = ANY(${cleanQueries}::text[])) OR ${runProvSql})`;
 }
 
 function buildCtpKeywordMatchSql(sql, { wid, kid, cleanKw, linkedQueries = [] }) {
@@ -45,15 +46,24 @@ export function buildKeywordSurfacePinsUnionSql(sql, { kid, wid, lowerKeyword, l
   const ctpMatchSql = buildCtpKeywordMatchSql(sql, { wid, kid, cleanKw, linkedQueries });
   const parts = [];
 
-  if (eff === 'all' || eff === 'organic_serp') {
+  if (eff === 'all' || eff === 'active_serp' || eff === 'displaced_vault') {
+    const serpCondSql = eff === 'active_serp'
+      ? sql`(ksp.is_displaced = FALSE AND (ksp.rank_position >= 1 OR ksp.guest_rank_position >= 1))`
+      : sql`(ksp.is_displaced = TRUE OR ksp.rank_position >= 1 OR ksp.guest_rank_position >= 1)`;
     parts.push(sql`
-      SELECT ksp.pin_id, 'organic_serp'::text AS surface_name, ksp.first_seen_at AS anchor_ts,
+      SELECT ksp.pin_id,
+             CASE
+               WHEN ksp.is_displaced = FALSE AND (ksp.rank_position >= 1 OR ksp.guest_rank_position >= 1) THEN 'active_serp'::text
+               ELSE 'displaced_vault'::text
+             END AS surface_name,
+             ksp.first_seen_at AS anchor_ts,
+             ${kid}::int AS kw_id,
              CASE WHEN ksp.is_displaced = FALSE THEN NULLIF(ksp.rank_position, 0) ELSE NULL::int END AS active_rank_position,
              CASE WHEN ksp.is_displaced = FALSE THEN NULLIF(ksp.guest_rank_position, 0) ELSE NULL::int END AS active_guest_rank_position,
-             CASE WHEN ksp.is_displaced = TRUE THEN COALESCE(NULLIF(ksp.last_known_rank, 0), NULLIF(ksp.last_known_guest_rank, 0)) ELSE NULL::int END AS displaced_rank
+             COALESCE(NULLIF(ksp.last_known_rank, 0), NULLIF(ksp.last_known_guest_rank, 0), NULLIF(ksp.rank_position, 0), NULLIF(ksp.guest_rank_position, 0)) AS displaced_rank
       FROM keyword_serp_positions ksp
       WHERE ksp.workspace_id = ${wid} AND ksp.keyword_id = ${kid}
-        AND (ksp.is_displaced = TRUE OR ksp.rank_position >= 1 OR ksp.guest_rank_position >= 1)
+        AND ${serpCondSql}
         AND NOT EXISTS (SELECT 1 FROM keyword_ignored_pins kip WHERE kip.workspace_id = ${wid} AND kip.keyword_id = ${kid} AND kip.pin_id = ksp.pin_id)
     `);
   }
@@ -61,12 +71,12 @@ export function buildKeywordSurfacePinsUnionSql(sql, { kid, wid, lowerKeyword, l
   if (eff === 'all' || eff === 'newborn') {
     const nbWhereSql = buildKeywordNewbornWhereSql(sql, { wid, kid, lowerKeyword, linkedQueries });
     parts.push(sql`
-      SELECT wnp.pin_id, 'newborn'::text AS surface_name, wnp.first_seen_at AS anchor_ts,
+      SELECT wnp.pin_id, 'newborn'::text AS surface_name, wnp.first_seen_at AS anchor_ts, ${kid}::int AS kw_id,
              NULL::int AS active_rank_position, NULL::int AS active_guest_rank_position, NULL::int AS displaced_rank
       FROM workspace_newborn_pins wnp WHERE ${nbWhereSql}
     `);
     parts.push(sql`
-      SELECT ctp.pin_id, 'newborn'::text AS surface_name, ctp.added_at AS anchor_ts,
+      SELECT ctp.pin_id, 'newborn'::text AS surface_name, ctp.added_at AS anchor_ts, ${kid}::int AS kw_id,
              NULL::int AS active_rank_position, NULL::int AS active_guest_rank_position, NULL::int AS displaced_rank
       FROM campaign_tracked_pins ctp
       WHERE ctp.workspace_id = ${wid} AND ctp.is_active = TRUE AND ctp.source_type = 'newborn' AND ${ctpMatchSql}
@@ -124,12 +134,13 @@ export function buildKeywordSurfacePinsUnionSql(sql, { kid, wid, lowerKeyword, l
         )
         SELECT cgn.candidate_pin_id AS pin_id, 'related'::text AS surface_name,
                GREATEST(kw_seeds.seed_anchor_ts, COALESCE(cgn.extracted_at, kw_seeds.seed_anchor_ts)) AS anchor_ts,
+               ${kid}::int AS kw_id,
                NULL::int AS active_rank_position, NULL::int AS active_guest_rank_position, NULL::int AS displaced_rank
         FROM kw_seeds
         JOIN candidate_graph_nodes cgn ON REGEXP_REPLACE(COALESCE(cgn.seed_pin_id, ''), '^seed:', '') = kw_seeds.seed_pin_id
         WHERE ${ownsCrawledSeedSql}
         UNION ALL
-        SELECT ctp.pin_id, 'related'::text AS surface_name, ctp.added_at AS anchor_ts,
+        SELECT ctp.pin_id, 'related'::text AS surface_name, ctp.added_at AS anchor_ts, ${kid}::int AS kw_id,
                NULL::int AS active_rank_position, NULL::int AS active_guest_rank_position, NULL::int AS displaced_rank
         FROM campaign_tracked_pins ctp
         WHERE ctp.workspace_id = ${wid} AND ctp.is_active = TRUE AND ctp.source_type = 'related'
@@ -138,40 +149,8 @@ export function buildKeywordSurfacePinsUnionSql(sql, { kid, wid, lowerKeyword, l
     `);
   }
 
-  if (eff === 'all' || eff === 'creators') {
-    parts.push(sql`
-      SELECT cbp.pin_id, 'creators'::text AS surface_name,
-             GREATEST(fci.added_at, COALESCE(cbp.discovered_at, fci.added_at)) AS anchor_ts,
-             NULL::int AS active_rank_position, NULL::int AS active_guest_rank_position, NULL::int AS displaced_rank
-      FROM keyword_folder_items kfi
-      JOIN folder_competitor_items fci
-        ON fci.folder_id = kfi.folder_id AND fci.workspace_id = ${wid} AND fci.is_active = TRUE
-       AND LOWER(COALESCE(fci.tracking_mode, '')) = 'full_sweep'
-      JOIN competitor_board_pins cbp ON cbp.competitor_id = fci.competitor_id
-      WHERE kfi.workspace_id = ${wid} AND kfi.keyword_id = ${kid}
-    `);
-    parts.push(sql`
-      SELECT wctp.pin_id, 'creators'::text AS surface_name, wctp.enrolled_at AS anchor_ts,
-             NULL::int AS active_rank_position, NULL::int AS active_guest_rank_position, NULL::int AS displaced_rank
-      FROM workspace_creator_tracked_pins wctp
-      WHERE wctp.workspace_id = ${wid} AND wctp.is_active = TRUE
-        AND wctp.source_folder_id IN (
-          SELECT kfi2.folder_id FROM keyword_folder_items kfi2 WHERE kfi2.workspace_id = ${wid} AND kfi2.keyword_id = ${kid}
-        )
-    `);
-  }
-
-  if (eff === 'all' || eff === 'promoted_ads') {
-    parts.push(sql`
-      SELECT kspp.pin_id, 'promoted_ads'::text AS surface_name, kspp.first_seen_at AS anchor_ts,
-             NULL::int AS active_rank_position, NULL::int AS active_guest_rank_position, NULL::int AS displaced_rank
-      FROM keyword_serp_promoted_pins kspp
-      WHERE kspp.workspace_id = ${wid} AND kspp.keyword_id = ${kid} AND kspp.pin_id IS NOT NULL
-    `);
-  }
-
   if (parts.length === 0) {
-    return sql`SELECT NULL::varchar(64) AS pin_id, ${eff}::text AS surface_name, NULL::timestamptz AS anchor_ts, NULL::int AS active_rank_position, NULL::int AS active_guest_rank_position, NULL::int AS displaced_rank WHERE FALSE`;
+    return sql`SELECT NULL::varchar(64) AS pin_id, ${eff}::text AS surface_name, NULL::timestamptz AS anchor_ts, NULL::int AS kw_id, NULL::int AS active_rank_position, NULL::int AS active_guest_rank_position, NULL::int AS displaced_rank WHERE FALSE`;
   }
   return parts.reduce((acc, part) => (acc ? sql`${acc} UNION ALL ${part}` : part), null);
 }

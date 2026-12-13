@@ -196,15 +196,12 @@ export function getNewbornClientTrendsJs() {
         },
 
         formatTrendDeltaPct(val) {
-          if (typeof window !== 'undefined' && window.PAE && typeof window.PAE.formatTrendDeltaPct === 'function') {
-            return window.PAE.formatTrendDeltaPct(val);
-          }
-          if (val === null || val === undefined || val === '') return '—';
-          if (val === Infinity || (typeof val === 'string' && val.trim().toLowerCase() === 'infinity')) return '+10,000%+';
-          const n = Number(val);
-          if (!Number.isFinite(n)) return '—';
-          const rounded = Math.round(n);
-          return rounded === 1000000000 ? '+10,000%+' : ((rounded > 0 ? '+' : '') + rounded.toLocaleString('en-US') + '%');
+          const fmt = (typeof window !== 'undefined' && window.PAEFormatters && typeof window.PAEFormatters.formatTrendDeltaPct === 'function')
+            ? window.PAEFormatters.formatTrendDeltaPct
+            : ((typeof window !== 'undefined' && window.PAE && typeof window.PAE.formatTrendDeltaPct === 'function')
+              ? window.PAE.formatTrendDeltaPct
+              : null);
+          return fmt ? fmt(val) : '—';
         },
 
         async loadTrendsFeed() {

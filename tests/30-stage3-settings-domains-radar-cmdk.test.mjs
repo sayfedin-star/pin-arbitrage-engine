@@ -242,7 +242,8 @@ describe('30. Stage 3 — Pulse Radar Canonical /radar (Retired /pulse -> 404), 
     const byteLen = Buffer.byteLength(html, 'utf8');
     assert.ok(byteLen < 120 * 1024, `radar-ui HTML (${byteLen} B) must remain compact (< 120 KiB, ceiling 300 KiB)`);
     assert.ok(html.includes('Degraded Pulse Telemetry'), 'Radar HTML must include degraded-telemetry banner');
-    assert.ok(html.includes('Breakout Pins') && html.includes('Fresh Rockets') && html.includes('Vault Surges') && html.includes('Creator Breakouts'));
+    assert.ok(html.includes('Breakout Pins') && html.includes('Fresh Rockets') && html.includes('Vault Surges'));
+    assert.equal(html.includes('Creator Breakouts'), false, 'Retired 4th Creator Breakouts tab must be removed from /radar');
     assert.equal(html.includes('Creator Hub'), false, 'Duplicate Creator Hub tab must be deleted from /radar');
     assert.equal(html.includes('Domain Radar'), false, 'Duplicate Domain Radar tab must be deleted from /radar');
     assert.equal(html.includes('>Blueprint<') || html.includes('>Open<'), false, 'Blueprint/Open buttons must be removed from /radar');
@@ -298,8 +299,7 @@ describe('30. Stage 3 — Pulse Radar Canonical /radar (Retired /pulse -> 404), 
         }
       ],
       fresh_rocket_pins: [{ pin_id: '502', title: 'Fresh Rocket Pie', clean_domain: 'fresh.example', domain: 'fresh.example', save_count: 320, daily_save_velocity: 60, delta_saves_24h: 60, pin_age_days: 5, is_fresh_14d: true }],
-      vault_surge_pins: [{ pin_id: '503', title: 'Vault Surge Cake', clean_domain: 'vault.example', domain: 'vault.example', save_count: 1500, daily_save_velocity: 28, delta_saves_24h: 28, is_vault_surge: true }],
-      creator_breakouts: [{ id: 9, username: 'titan_baker', display_name: 'Titan Baker', monthly_reach: 10000001, profile_views: 4200000, effective_delta_reach_24h: 150000, max_pin_velocity: 85, milestone_tier: 'Titan (10M+)' }]
+      vault_surge_pins: [{ pin_id: '503', title: 'Vault Surge Cake', clean_domain: 'vault.example', domain: 'vault.example', save_count: 1500, daily_save_velocity: 28, delta_saves_24h: 28, is_vault_surge: true }]
     };
 
     const fetchedUrls = [];
@@ -361,8 +361,7 @@ describe('30. Stage 3 — Pulse Radar Canonical /radar (Retired /pulse -> 404), 
     app.setPulseFeedView('vault_surges');
     assert.deepEqual(Array.from(app.filteredActivePulsePins, (p) => p.pin_id), ['503']);
     app.setPulseFeedView('creator_breakouts');
-    assert.deepEqual(Array.from(app.filteredCreatorBreakouts, (c) => c.username), ['titan_baker']);
-    assert.equal(app.fmtNum(app.filteredCreatorBreakouts[0].monthly_reach), '10M+');
+    assert.equal(app.pulseFeedView, 'breakouts', 'Retired creator_breakouts view must clamp to breakouts');
 
     await app.setTimeframe('30d');
     assert.equal(app.timeframe, '24h', 'Unsupported timeframes must fall back to 24h');

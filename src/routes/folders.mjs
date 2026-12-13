@@ -38,6 +38,7 @@ import {
   invalidateWorkspaceEdgeCache,
   handleScopedHttpError
 } from '../http/security-and-response.mjs';
+import { API_ERROR_RESPONSES, FOLDER_DETAIL_200_SCHEMA } from './schemas/hot-responses.mjs';
 import { registerFolderEntitySubroutes } from './folders-subroutes.mjs';
 
 async function invalidateFolderCrossCaches(workspaceId, fid = null, { includeCreators = false } = {}) {
@@ -61,7 +62,7 @@ function parseNumericFolderId(rawId) {
 const handleFolderScopedErr = (err) => handleScopedHttpError(err, [400, 404, 409]);
 
 export async function foldersRoutesPlugin(app) {
-  // 1. Visual Crossover on /api/folders/:id/crossover
+  // 1. Server-Paginated Campaign Overview & Crossover (v10) on /api/folders/:id/crossover
   app.get('/api/folders/:id/crossover', async (request) => {
     const { sql, workspaceId, env, ctx, searchParams } = request.paeApi;
     const folderId = parseStrictPositiveInt(request.params?.id);
@@ -71,11 +72,17 @@ export async function foldersRoutesPlugin(app) {
     const refresh = searchParams.get('refresh') === 'true' || searchParams.get('force') === 'true';
     try {
       await assertFolderInWorkspace(sql, folderId, workspaceId);
+      const crossover = await calculateFolderCrossover(sql, folderId, {
+        refresh,
+        env,
+        ctx,
+        workspaceId,
+        searchParams
+      });
+      return jsonResponse({ success: true, crossover }, 200, refresh ? 0 : 30);
     } catch (err) {
       return handleFolderScopedErr(err);
     }
-    const crossover = await calculateFolderCrossover(sql, folderId, { refresh, env, ctx, workspaceId });
-    return jsonResponse({ success: true, crossover }, 200, refresh ? 0 : 30);
   });
 
   // 2. POST /api/folders/:id/dispatch-audit
@@ -321,7 +328,9 @@ export async function foldersRoutesPlugin(app) {
   const STATIC_FOLDER_SUBPATH_ALLOW = { 'by-keyword': 'GET, HEAD' };
   const RETIRED_FOLDER_SUBPATHS = new Set(['items']);
 
-  app.get('/api/folders/:id', async (request) => {
+  app.get('/api/folders/:id', {
+    schema: { response: { 200: FOLDER_DETAIL_200_SCHEMA, ...API_ERROR_RESPONSES } }
+  }, async (request) => {
     const { sql, workspaceId, searchParams } = request.paeApi;
     const rawId = String(request.params?.id || '');
     const lowerId = rawId.toLowerCase();
@@ -386,6 +395,10 @@ export async function foldersRoutesPlugin(app) {
     if (body.reset_taxonomy_refresh_days === true || body.taxonomy_refresh_days === null || body.taxonomy_refresh_days === '') {
       updatePatch.taxonomy_refresh_days = null;
       updatePatch.reset_taxonomy_refresh_days = true;
+    }
+    if (body.reset_taxonomy_scope_include_related === true || body.taxonomy_scope_include_related === null || body.taxonomy_scope_include_related === '') {
+      updatePatch.taxonomy_scope_include_related = null;
+      updatePatch.reset_taxonomy_scope_include_related = true;
     }
     if (body.reset_pin_graph_rules === true) updatePatch.pin_graph_rules = {};
 

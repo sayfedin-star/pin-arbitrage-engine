@@ -17,6 +17,7 @@ import {
   parsePositiveWorkspaceId
 } from '../workspaces/context.mjs';
 import { parseStrictPositiveInt } from '../workspaces/entity-lifecycle.mjs';
+import { buildCampaignUnifiedSeedCountsCteSql } from '../workspaces/seed-ownership-sql.mjs';
 import { normalizePinGraphRulesObject } from './folders-crud-helpers.mjs';
 import {
   queryFoldersListWithCounts,
@@ -32,6 +33,9 @@ function resolveFolderTaxonomyFields(r, meta) {
   }
   const wsExt = parseJsonObject(r?.ws_extraction_targets ?? r?.extraction_targets, { fallback: {}, unwrapDoubleEncoded: true });
   const wsDefaultTaxDays = normalizeTaxonomyRefreshDays(wsExt?.taxonomy_refresh_days, 7);
+  const wsIncludeRelated = wsExt?.taxonomy_scope_include_related !== false;
+  const rawFolderIncRel = meta?.taxonomy_scope_include_related;
+  const folderIncludeRelated = typeof rawFolderIncRel === 'boolean' ? rawFolderIncRel : null;
   const lastSyncedRaw = meta?.taxonomy_last_synced_at;
   const taxonomyLastSyncedAt = (typeof lastSyncedRaw === 'string' && lastSyncedRaw.trim()) ? lastSyncedRaw.trim() : null;
   const rawTaxTotal = meta?.taxonomy_sync_summary?.total;
@@ -41,6 +45,8 @@ function resolveFolderTaxonomyFields(r, meta) {
   return {
     taxonomy_refresh_days: folderTaxDays,
     effective_taxonomy_refresh_days: folderTaxDays !== null ? folderTaxDays : wsDefaultTaxDays,
+    taxonomy_scope_include_related: folderIncludeRelated,
+    effective_taxonomy_scope_include_related: folderIncludeRelated !== null ? folderIncludeRelated : wsIncludeRelated,
     taxonomy_last_synced_at: taxonomyLastSyncedAt,
     taxonomy_terms_count: taxonomyTermsCount
   };
@@ -74,6 +80,7 @@ export function formatFolderRow(r, wid) {
     auto_track_serp_creators: rest.auto_track_serp_creators === null || rest.auto_track_serp_creators === undefined ? null : Boolean(rest.auto_track_serp_creators),
     velocity_tracking_enabled: rest.velocity_tracking_enabled !== false,
     pin_graph_rules: normalizePinGraphRulesObject(rest.pin_graph_rules),
+    pin_graph_seeds_count: Number(rest.pin_graph_seeds_count || 0),
     ...taxFields,
     metadata: meta
   };
@@ -102,7 +109,8 @@ function projectSlimFolderSelector(f) {
     keyword_count: Number(f.keyword_count || 0),
     creator_count: Number(f.creator_count || 0),
     effective_serp_top_n: Number(f.effective_serp_top_n ?? f.serp_top_n ?? 25),
-    newborn_crawl_enabled: f.newborn_crawl_enabled !== false
+    newborn_crawl_enabled: f.newborn_crawl_enabled !== false,
+    pin_graph_seeds_count: Number(f.pin_graph_seeds_count || 0)
   };
 }
 
@@ -111,8 +119,18 @@ export async function listFoldersLite(sql, { projectId = 'default', workspaceId 
   const cleanProject = String(projectId || 'default');
   const cacheKey = `ws:${wid}:sql:${getSqlInstanceTag(sql)}:list:lite:${cleanProject}`;
   const list = await foldersListCache.getOrFetch(cacheKey, async () => {
+    const seedCountsCteSql = buildCampaignUnifiedSeedCountsCteSql(sql, wid, {
+      foldersCteName: 'scoped_folders',
+      cteName: 'seed_counts'
+    });
     const rows = await sql`
-      WITH kw_counts AS (
+      WITH scoped_folders AS (
+        SELECT id
+        FROM keyword_folders
+        WHERE project_id = ${cleanProject}
+          AND workspace_id = ${wid}
+      ),
+      kw_counts AS (
         SELECT kfi.folder_id, COUNT(kfi.keyword_id)::int AS keyword_count
         FROM keyword_folder_items kfi
         WHERE kfi.workspace_id = ${wid}
@@ -121,9 +139,11 @@ export async function listFoldersLite(sql, { projectId = 'default', workspaceId 
       cr_counts AS (
         SELECT fci.folder_id, COUNT(DISTINCT fci.competitor_id)::int AS creator_count
         FROM folder_competitor_items fci
+        JOIN scoped_folders sf ON sf.id = fci.folder_id
         WHERE fci.workspace_id = ${wid}
         GROUP BY fci.folder_id
-      )
+      ),
+      ${seedCountsCteSql}
       SELECT
         f.id, f.name, f.description, f.color, f.icon, f.project_id, f.workspace_id,
         f.serp_top_n,
@@ -138,11 +158,13 @@ export async function listFoldersLite(sql, { projectId = 'default', workspaceId 
         f.pin_graph_rules, f.metadata, f.created_at, f.updated_at,
         COALESCE(kw.keyword_count, 0) AS keyword_count,
         COALESCE(kw.keyword_count, 0) AS item_count,
-        COALESCE(cr.creator_count, 0) AS creator_count
+        COALESCE(cr.creator_count, 0) AS creator_count,
+        COALESCE(pgsc.pin_graph_seeds_count, 0)::int AS pin_graph_seeds_count
       FROM keyword_folders f
       LEFT JOIN workspace_settings ws ON ws.workspace_id = f.workspace_id
       LEFT JOIN kw_counts kw ON kw.folder_id = f.id
       LEFT JOIN cr_counts cr ON cr.folder_id = f.id
+      LEFT JOIN seed_counts pgsc ON pgsc.folder_id = f.id
       WHERE f.project_id = ${cleanProject}
         AND f.workspace_id = ${wid}
       ORDER BY f.updated_at DESC, f.created_at DESC;
@@ -152,7 +174,8 @@ export async function listFoldersLite(sql, { projectId = 'default', workspaceId 
       ...formatFolderRow(r, wid),
       keyword_count: Number(r.keyword_count || 0),
       item_count: Number(r.item_count || r.keyword_count || 0),
-      creator_count: Number(r.creator_count || 0)
+      creator_count: Number(r.creator_count || 0),
+      pin_graph_seeds_count: Number(r.pin_graph_seeds_count || 0)
     }));
   }, { ttlMs: 30_000, forceRefresh: bypassCache });
 
@@ -189,7 +212,8 @@ export async function listFolders(sql, { projectId = 'default', workspaceId = DE
       active_pins_count: Number(r.active_pins_count || 0),
       vault_pins_count: Number(r.vault_pins_count || 0),
       tracked_only_pins_count: Number(r.tracked_only_pins_count || 0),
-      discovered_creator_count: Number(r.discovered_creator_count || 0)
+      discovered_creator_count: Number(r.discovered_creator_count || 0),
+      pin_graph_seeds_count: Number(r.pin_graph_seeds_count || 0)
     }));
   }, { ttlMs: 30_000, forceRefresh: bypassCache });
 
@@ -268,6 +292,7 @@ export async function getFolder(sql, folderId, { workspaceId = DEFAULT_WORKSPACE
       discovered_creator_count: Number(folder.discovered_creator_count || 0),
       newborn_inbox_count: Number(folder.newborn_inbox_count || 0),
       promoted_ads_count: Number(folder.promoted_ads_count || 0),
+      pin_graph_seeds_count: Number(folder.pin_graph_seeds_count || 0),
       item_count: resolvedCount,
       items: safeItems
     };

@@ -20,7 +20,11 @@ import {
 } from '../../src/core/pinterest/index.mjs';
 import { redactSecrets } from '../../src/http/security-and-response.mjs';
 import { isStage1AnnotationCheckSatisfied } from '../../src/modules/workspaces/settings-helpers.mjs';
-import { upsertMasterCatalogNonDestructiveTx } from '../../src/modules/pins/catalog-hydration.mjs';
+import {
+  upsertMasterCatalogNonDestructiveTx,
+  displaceTombstonedSerpPositionsTx,
+  resolveCanonicalDeletedStatus
+} from '../../src/modules/pins/catalog-hydration.mjs';
 import {
   fetchPinDetails,
   isConfirmedDeletedPinResponse,
@@ -142,12 +146,14 @@ export async function enrichCandidatesWithPinMetrics(seedPinId, baseHeaders, can
     const fallbackCandidates = [];
     let pidgetsHits = 0;
 
-    const recordArchived404 = (pinId) => {
+    const recordArchived404 = (pinId, source = null) => {
       const pid = String(pinId || '').trim();
       if (!pid || archived404Map.has(pid)) return;
       archived404Map.set(pid, {
         pin_id: pid,
-        meta_patch: buildCanonicalTombstoneMetadata({}, new Date().toISOString())
+        meta_patch: buildCanonicalTombstoneMetadata({}, new Date().toISOString(), {
+          deletedStatus: resolveCanonicalDeletedStatus(source)
+        })
       });
     };
 
@@ -226,7 +232,7 @@ export async function enrichCandidatesWithPinMetrics(seedPinId, baseHeaders, can
           fallbackCalls++;
           const pinData = await fallbackDetailsFn(candidate.candidate_pin_id, baseHeaders, { signal, dispatcher });
           if (isConfirmedDeletedPinResponse(pinData)) {
-            recordArchived404(candidate.candidate_pin_id);
+            recordArchived404(candidate.candidate_pin_id, pinData);
             return;
           }
           const hasUsefulPinData = Boolean(
@@ -250,7 +256,7 @@ export async function enrichCandidatesWithPinMetrics(seedPinId, baseHeaders, can
           }
         } catch (pinErr) {
           if (isConfirmedDeletedPinResponse(null, pinErr)) {
-            recordArchived404(candidate.candidate_pin_id);
+            recordArchived404(candidate.candidate_pin_id, pinErr);
             return;
           }
           console.warn(`[!] Stage 2 fallback error for candidate ${candidate.candidate_pin_id}: ${redactSecrets(pinErr?.message || String(pinErr))}`);
@@ -347,6 +353,7 @@ export async function enrichCandidatesWithPinMetrics(seedPinId, baseHeaders, can
                    THEN jsonb_build_object('deleted_at', ump.metadata->>'deleted_at')
                  ELSE '{}'::jsonb
                END,
+          last_scraped_at = NOW(),
           updated_at = NOW()
         FROM jsonb_to_recordset(${jsonbParam(dbSql, archived404Patches)}) AS x(pin_id text, meta_patch jsonb)
         WHERE ump.pin_id = x.pin_id
@@ -355,6 +362,11 @@ export async function enrichCandidatesWithPinMetrics(seedPinId, baseHeaders, can
       `.catch((archiveErr) => {
         if (isFatalPgSqlError(archiveErr)) throw archiveErr;
         console.warn(`[!] Stage-2 404 archival metadata update warning: ${redactSecrets(archiveErr?.message || String(archiveErr))}`);
+      });
+
+      await displaceTombstonedSerpPositionsTx(dbSql, archived404PinIds).catch((dispErr) => {
+        if (isFatalPgSqlError(dispErr)) throw dispErr;
+        console.warn(`[!] Stage-2 404 SERP displacement warning: ${redactSecrets(dispErr?.message || String(dispErr))}`);
       });
 
       await dbSql`

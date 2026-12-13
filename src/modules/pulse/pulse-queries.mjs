@@ -4,22 +4,19 @@
  * Encapsulates the canonical PostgreSQL queries powering the Rising Pins Pulse engine (`24h` / `3d`):
  * 1. queryActiveSerp: Active Dual-SERP & Folder Mapping (active items in active campaigns, Wave-1 velocity)
  * 1B. queryCampaignTrackedPins: Promoted Newborn / Related / Search campaign tracked pins (active campaigns)
- * 2. queryVaultAndVacuum: Displaced Vault Surge & 24h SERP Vacuum (save-only)
- * 3-5. Re-exported from `./pulse-queries-creators.mjs` & `./pulse-queries-kpis.mjs`
+ * 2. queryVaultAndVacuum: Displaced Vault Surge & 24h SERP Vacuum (save-only, uncapped)
+ * 3-4. Re-exported from `./pulse-queries-winners.mjs` & `./pulse-queries-kpis.mjs`
  */
 
 import { parseJsonArray } from '../../utils.mjs';
 import { activeCampaignFolderFilterSql } from '../../lib/sql-guards.mjs';
+import { liveMasterPinPredicateSql } from '../../lib/live-pin-sql.mjs';
 import { decodeHtmlEntities, toSafePrimitiveString } from '../../domain/normalizers.mjs';
 import { markWireDecoded, sanitizeDestinationUrl, sanitizeHttpUrl } from '../../domain/wire-sanitizer.mjs';
 import { sqlFrag, execComposedSql } from '../domains/rollup-workspace-scope.mjs';
 import { buildPulseWorkspaceVelocitySql } from './pulse-queries-kpis.mjs';
 
-export {
-  queryViralCreatorPins,
-  queryBreakoutCreators,
-  queryWinnersAndDomains
-} from './pulse-queries-creators.mjs';
+export { queryWinnersAndDomains } from './pulse-queries-winners.mjs';
 
 export { queryKPIs } from './pulse-queries-kpis.mjs';
 
@@ -51,6 +48,7 @@ export async function queryActiveSerp(sql, folderIdNum, workspaceId = 1, windowP
   const activeKf = activeCampaignFolderFilterSql(sql, 'kf');
   const activeKfWs = activeCampaignFolderFilterSql(sql, 'kf_ws');
   const activeKfScope = activeCampaignFolderFilterSql(sql, 'kf_scope');
+  const liveUmpSql = liveMasterPinPredicateSql(sql, 'ump', { hasVelocityColumn: true });
   const vel = buildPulseWorkspaceVelocitySql(sql, {
     wid,
     pinIdsCteName: 'serp_candidates',
@@ -156,12 +154,12 @@ export async function queryActiveSerp(sql, folderIdNum, workspaceId = 1, windowP
     ${vel.joinSql}
     LEFT JOIN kw_folders kwf ON kwf.keyword_id = sc.keyword_id
     WHERE COALESCE(ump.is_repin, FALSE) = FALSE
+      AND ${liveUmpSql}
     ORDER BY
       ${vel.winGainExpr} DESC NULLS LAST,
       COALESCE(sc.rank_position, 999999) ASC,
       COALESCE(sc.guest_rank_position, 999999) ASC,
-      sc.pin_id ASC
-    LIMIT 2500;
+      sc.pin_id ASC;
   `;
   const rows = await execComposedSql(sql, q.strings, ...q.values);
   return (rows || []).map(sanitizePulseQueryPinRow);
@@ -175,6 +173,7 @@ export async function queryCampaignTrackedPins(sql, folderIdNum, workspaceId = 1
   const wid = Number.isInteger(parsedWs) && parsedWs > 0 ? parsedWs : 1;
   const activeKf = activeCampaignFolderFilterSql(sql, 'kf');
   const activeKfM = activeCampaignFolderFilterSql(sql, 'kf_m');
+  const liveUmpSql = liveMasterPinPredicateSql(sql, 'ump', { hasVelocityColumn: true });
   const vel = buildPulseWorkspaceVelocitySql(sql, {
     wid,
     pinIdsCteName: 'tracked_folders',
@@ -247,6 +246,7 @@ export async function queryCampaignTrackedPins(sql, folderIdNum, workspaceId = 1
           JOIN keyword_folders kf_m ON kf_m.id = kfi_m.folder_id
           WHERE kfi_m.workspace_id = ${wid} AND kf_m.workspace_id = ${wid}
             AND kfi_m.keyword_id = tk_m.id AND kfi_m.is_active = TRUE
+            AND (${folderIdNum}::int IS NULL OR kfi_m.folder_id = ${folderIdNum}::int)
             AND ${activeKfM}
         )
       ORDER BY tk_m.id ASC
@@ -254,8 +254,8 @@ export async function queryCampaignTrackedPins(sql, folderIdNum, workspaceId = 1
     ) tk ON TRUE
     ${vel.joinSql}
     WHERE COALESCE(ump.is_repin, FALSE) = FALSE
-    ORDER BY ${vel.winGainExpr} DESC NULLS LAST, ump.save_count DESC NULLS LAST
-    LIMIT 1500;
+      AND ${liveUmpSql}
+    ORDER BY ${vel.winGainExpr} DESC NULLS LAST, ump.save_count DESC NULLS LAST;
   `;
   const rows = await execComposedSql(sql, q.strings, ...q.values);
   return (rows || []).map(sanitizePulseQueryPinRow);
@@ -269,6 +269,7 @@ export async function queryVaultAndVacuum(sql, folderIdNum, _env, wid = 1, windo
   const activeKf = activeCampaignFolderFilterSql(sql, 'kf');
   const activeKfWs = activeCampaignFolderFilterSql(sql, 'kf_ws');
   const activeKfScope = activeCampaignFolderFilterSql(sql, 'kf_scope');
+  const liveUmpSql = liveMasterPinPredicateSql(sql, 'ump', { hasVelocityColumn: true });
   const vel = buildPulseWorkspaceVelocitySql(sql, {
     wid: safeWid,
     pinIdsCteName: 'top_vault',
@@ -354,20 +355,8 @@ export async function queryVaultAndVacuum(sql, folderIdNum, _env, wid = 1, windo
       FROM displaced_base db
       JOIN universal_master_pins ump ON ump.pin_id = db.pin_id
       WHERE COALESCE(ump.is_repin, FALSE) = FALSE
+        AND ${liveUmpSql}
         AND COALESCE(ump.save_count, 0) < 10000001
-        AND (
-          ump.daily_save_velocity > 0
-          OR COALESCE(ump.delta_saves_24h, 0) > 0
-          OR (${vel.window === '3d'}::boolean = TRUE AND COALESCE(ump.gains_5d, 0) > 0)
-        )
-        AND (ump.last_scraped_at >= NOW() - INTERVAL '72 hours' OR ump.updated_at >= NOW() - INTERVAL '72 hours')
-      ORDER BY
-        CASE
-          WHEN ${vel.window === '3d'}::boolean = TRUE THEN GREATEST(COALESCE(ump.gains_5d, 0)::double precision, COALESCE(ump.daily_save_velocity, 0))
-          ELSE COALESCE(ump.daily_save_velocity, 0)
-        END DESC NULLS LAST,
-        ump.save_count DESC NULLS LAST
-      LIMIT 2500
     ),
     ${vel.anchorsCteSql},
     vault_rows AS (
@@ -405,9 +394,9 @@ export async function queryVaultAndVacuum(sql, folderIdNum, _env, wid = 1, windo
       JOIN universal_master_pins ump ON ump.pin_id = tv.pin_id
       ${vel.joinSql}
       LEFT JOIN kw_folders kwf ON kwf.keyword_id = tv.keyword_id
-      WHERE ${vel.winGainExpr} > 0
+      WHERE ump.is_hydrated = TRUE
+        AND ${vel.winGainExpr} > 0
       ORDER BY ${vel.winGainExpr} DESC NULLS LAST, ump.save_count DESC NULLS LAST
-      LIMIT 2500
     )
     SELECT
       COALESCE((SELECT jsonb_agg(row_to_json(va.*)) FROM vacuum_agg va), '[]'::jsonb) AS vacuum_rows,

@@ -15,7 +15,8 @@ import { jsonbParam } from '../../../src/db/client.mjs';
 import { slugifyInterestTerm, interestSlugPgExprSql } from '../../../src/domain/interest-slug.mjs';
 import { PAE_SHELL_TEXT } from '../../../src/ui/shell-asset.mjs';
 import { probeCreatorsDue, probeDomainsDue, probeTaxonomyDue } from '../../../src/modules/fanout/fanout-due-probes.mjs';
-import { isTaxonomyCandidateDue } from '../../../src/modules/fanout/taxonomy-due-policy.mjs';
+import { isTaxonomyCandidateDue, resolveTaxonomyProbePlan, buildTaxonomyProbePinsSql } from '../../../src/modules/fanout/taxonomy-due-policy.mjs';
+import { buildTaxonomyZeroAnnotationDuePinsCteSql } from '../../../src/modules/fanout/fanout-taxonomy-due-sql.mjs';
 import { countDueCreatorMetricsTargets } from '../../../scripts/lib/creator-profile-metrics-queries.mjs';
 import { collectShardedGlobalDueTerms } from '../../../scripts/lib/taxonomy-harvester-queries.mjs';
 import { queryCampaignSurfaceCounts, queryCampaignScopedPinMetrics, queryCampaignSurfaceAnnotations } from '../../../src/modules/keywords/campaign-taxonomy-sql.mjs';
@@ -337,16 +338,38 @@ export async function runPhase1Seam349FuzzAndProbesPg16Tests(sql) {
     await tx`INSERT INTO public.workspace_keywords (workspace_id, keyword_id, is_active) VALUES (${ws1.id}, ${kw.id}, TRUE), (${ws2.id}, ${kw.id}, FALSE);`;
     await tx`INSERT INTO public.keyword_folder_items (folder_id, workspace_id, keyword_id, is_active) VALUES (${f1.id}, ${ws1.id}, ${kw.id}, TRUE), (${f2.id}, ${ws2.id}, ${kw.id}, FALSE);`;
 
+    const pTombEmpty = '996400000000000000';
     const pTomb = '996400000000000001';
-    await tx`INSERT INTO public.universal_master_pins (pin_id, title, creator_username, clean_domain, is_repin, save_count, is_hydrated, visual_annotations, metadata) VALUES (${pTomb}, 'Dead Pin', 'tomb_creator_404', 'tomb-domain-404.com', FALSE, 900, TRUE, ${jsonbParam(tx, ['Tombstone Ann Tag'])}, ${jsonbParam(tx, { is_deleted: true, deleted_status: 'archived_404' })});`;
-    await tx`INSERT INTO public.keyword_serp_positions (workspace_id, keyword_id, pin_id, rank_position, is_displaced) VALUES (${ws1.id}, ${kw.id}, ${pTomb}, 1, FALSE);`;
+    await tx`INSERT INTO public.universal_master_pins (pin_id, title, creator_username, clean_domain, is_repin, save_count, is_hydrated, visual_annotations, metadata) VALUES (${pTombEmpty}, 'Dead Empty Pin', 'tomb_creator_404', 'tomb-domain-404.com', FALSE, 900, TRUE, '[]'::jsonb, ${jsonbParam(tx, { is_deleted: true, deleted_status: 'archived_404' })});`;
+    await tx`INSERT INTO public.keyword_serp_positions (workspace_id, keyword_id, pin_id, rank_position, is_displaced) VALUES (${ws1.id}, ${kw.id}, ${pTombEmpty}, 1, FALSE);`;
     await tx`INSERT INTO public.trends_cache (cache_kind, country, filter_key, payload, expires_at, updated_at) VALUES ('interest_taxonomy', 'US', 's28-shared-kw', ${jsonbParam(tx, { mapped: true, interest_id: '801' })}, NOW() + INTERVAL '100 years', NOW());`;
+    const zPlan = await resolveTaxonomyProbePlan(tx, { wid: ws1.id, fid: f1.id });
+    const zDueCte = buildTaxonomyZeroAnnotationDuePinsCteSql(tx, { scopePinsSql: buildTaxonomyProbePinsSql(tx, { wid: ws1.id, fid: f1.id, plan: zPlan, surface: 'all', dueForScrapeOnly: true }) });
+    const [zCnt] = await tx`WITH ${zDueCte} SELECT COUNT(*)::int AS cnt FROM zero_annotation_due_pins;`;
     assert.deepEqual([
       (await probeCreatorsDue(tx, { workspaceId: ws1.id })).has_due,
       (await probeDomainsDue(tx, { workspaceId: ws1.id })).has_due,
       (await probeTaxonomyDue(tx, { workspaceId: ws1.id })).has_due,
-      (await queryCampaignSurfaceCounts(tx, { fid: f1.id, wid: ws1.id })).all
-    ], [false, false, false, 0]);
+      (await queryCampaignSurfaceCounts(tx, { fid: f1.id, wid: ws1.id })).all,
+      zCnt.cnt
+    ], [false, false, false, 0, 0], 'Unannotated 404 tombstoned pin must be 100% quarantined across creators, domains, taxonomy & 0-ann queues');
+
+    // Pillar 2A annotated 404 tombstone: strictly quarantined from creators/domains/active_serp/0-ann scrape, preserved in displaced_vault & converges cleanly once tag cached
+    await tx`INSERT INTO public.universal_master_pins (pin_id, title, creator_username, clean_domain, is_repin, save_count, is_hydrated, visual_annotations, metadata) VALUES (${pTomb}, 'Dead Annotated Pin', 'tomb_ann_creator_404', 'tomb-ann-domain-404.com', FALSE, 900, TRUE, ${jsonbParam(tx, ['Tombstone Ann Tag'])}, ${jsonbParam(tx, { is_deleted: true, deleted_status: 'archived_404' })});`;
+    await tx`INSERT INTO public.keyword_serp_positions (workspace_id, keyword_id, pin_id, rank_position, is_displaced) VALUES (${ws1.id}, ${kw.id}, ${pTomb}, 2, FALSE);`;
+    const tombCounts = await queryCampaignSurfaceCounts(tx, { fid: f1.id, wid: ws1.id });
+    assert.deepEqual([
+      (await probeCreatorsDue(tx, { workspaceId: ws1.id })).has_due,
+      (await probeDomainsDue(tx, { workspaceId: ws1.id })).has_due,
+      (await probeTaxonomyDue(tx, { workspaceId: ws1.id, surface: 'active_serp' })).has_due,
+      tombCounts.active_serp, tombCounts.displaced_vault, tombCounts.all, tombCounts.zero_annotation_pins_count
+    ], [false, false, false, 0, 1, 1, 0], 'Annotated 404 tombstone quarantined from creators/domains/active_serp/0-ann while preserved in displaced_vault');
+    assert.equal((await probeTaxonomyDue(tx, { workspaceId: ws1.id })).has_due, true, 'Uncached tag on annotated displaced_vault tombstone is eligible once for trends_cache');
+    await tx`INSERT INTO public.trends_cache (cache_kind, country, filter_key, payload, expires_at, updated_at) VALUES ('interest_taxonomy', 'US', 'tombstone-ann-tag', ${jsonbParam(tx, { mapped: false })}, NOW() + INTERVAL '100 years', NOW());`;
+    assert.deepEqual([
+      (await probeTaxonomyDue(tx, { workspaceId: ws1.id })).has_due,
+      (await collectShardedGlobalDueTerms(tx, { mode: 'workspace_sync', workspaceId: ws1.id, triggerSource: 'fanout' })).globalDueCount
+    ], [false, 0], 'Cached/unmapped cooldown tag on annotated tombstone must converge to 0 due (anti-loop)');
 
     // S8-2: cgn_fb.daily_velocity=999 -> NULL & metrics_only board pins isolated
     const [pSeed, pCgn, pBoard] = ['996400000000000002', '996400000000000003', '996400000000000004'];
@@ -354,12 +377,14 @@ export async function runPhase1Seam349FuzzAndProbesPg16Tests(sql) {
     await tx`INSERT INTO public.cluster_seeds (pin_id, label, last_crawled_at) VALUES (${pSeed}, 'S82 Seed', NOW());`;
     await tx`INSERT INTO public.campaign_pin_graph_seeds (folder_id, workspace_id, seed_pin_id, status, last_crawled_at) VALUES (${f1.id}, ${ws1.id}, ${pSeed}, 'crawled', NOW());`;
     await tx`INSERT INTO public.candidate_graph_nodes (seed_pin_id, candidate_pin_id, title, saves, repins, daily_velocity) VALUES (${pSeed}, ${pCgn}, 'Uncat CGN', 500, 50, 999);`;
-    await tx`INSERT INTO public.keyword_serp_positions (workspace_id, keyword_id, pin_id, rank_position, is_displaced) VALUES (${ws1.id}, ${kw.id}, ${pSeed}, 2, FALSE);`;
+    await tx`INSERT INTO public.keyword_serp_positions (workspace_id, keyword_id, pin_id, rank_position, is_displaced) VALUES (${ws1.id}, ${kw.id}, ${pSeed}, 3, FALSE);`;
     const [cpMet] = await tx`INSERT INTO public.competitor_profiles (username) VALUES ('metrics_only_creator') RETURNING id;`;
     await tx`INSERT INTO public.competitor_board_pins (competitor_id, board_id, pin_id, discovered_at) VALUES (${cpMet.id}, 'b1', ${pBoard}, NOW());`;
     await tx`INSERT INTO public.folder_competitor_items (folder_id, workspace_id, competitor_id, is_active, tracking_mode) VALUES (${f1.id}, ${ws1.id}, ${cpMet.id}, TRUE, 'metrics_only');`;
 
-    assert.equal((await queryCampaignSurfaceCounts(tx, { fid: f1.id, wid: ws1.id })).creators, 0);
+    const s82Counts = await queryCampaignSurfaceCounts(tx, { fid: f1.id, wid: ws1.id });
+    assert.equal('creators' in s82Counts, false, 'Phase 2 purges retired creators surface from taxonomy counts');
+    assert.deepEqual([s82Counts.active_serp, s82Counts.displaced_vault, s82Counts.related, s82Counts.all], [1, 1, 1, 3], 'Only topic-pure SERP seed + annotated 404 vault + Related candidate must count (0 competitor_board_pins or unannotated 404 bleed)');
     const cgnRow = (await queryCampaignScopedPinMetrics(tx, { fid: f1.id, wid: ws1.id })).find((r) => r.pin_id === pCgn);
     assert.ok(cgnRow && cgnRow.ws_vel === null, 'S8-2: cgn_fb.daily_velocity must stay null');
     assert.equal((await queryKeywordScopedPinMetrics(tx, { kid: kw.id, wid: ws1.id })).find((r) => r.pin_id === pCgn)?.ws_vel ?? null, null);

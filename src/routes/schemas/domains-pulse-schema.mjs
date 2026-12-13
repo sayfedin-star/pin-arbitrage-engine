@@ -98,8 +98,7 @@ export const PULSE_24H_200_SCHEMA = {
       additionalProperties: true,
       properties: {
         folder_id: { type: ['string', 'integer', 'null'] },
-        window: NULLABLE_STR,
-        min_audience: NULLABLE_NUM
+        window: NULLABLE_STR
       }
     },
     kpis: {
@@ -113,8 +112,8 @@ export const PULSE_24H_200_SCHEMA = {
         total_24h_saves_velocity: NULLABLE_NUM,
         total_window_saves_gain: NULLABLE_NUM,
         total_24h_repins_delta: NULLABLE_NUM,
+        fresh_rocket_pins_30d_count: NULLABLE_INT,
         fresh_rocket_pins_14d_count: NULLABLE_INT,
-        breakout_creators_count: NULLABLE_INT,
         domainless_viral_pins_count: NULLABLE_INT,
         vault_surge_pins_count: NULLABLE_INT,
         active_pins_24h: NULLABLE_INT,
@@ -128,7 +127,6 @@ export const PULSE_24H_200_SCHEMA = {
     breakout_pins: FLEX_OBJ_ARRAY,
     fresh_rocket_pins: FLEX_OBJ_ARRAY,
     vault_surge_pins: FLEX_OBJ_ARRAY,
-    creator_breakouts: FLEX_OBJ_ARRAY,
     payload_budget: FLEX_OBJ
   }
 };

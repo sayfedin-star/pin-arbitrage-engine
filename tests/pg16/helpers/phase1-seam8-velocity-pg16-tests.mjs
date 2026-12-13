@@ -152,9 +152,9 @@ export async function runPhase1Seam8VelocityPg16Tests(sql) {
         (${p.nullLat}, (NOW() AT TIME ZONE 'UTC')::date - 2, TRUE, 200, 30), (${p.nullLat}, (NOW() AT TIME ZONE 'UTC')::date - 1, TRUE, 250, 45),
         (${p.nullLat}, (NOW() AT TIME ZONE 'UTC')::date, TRUE, NULL, NULL), (${p.singleSnap}, (NOW() AT TIME ZONE 'UTC')::date, TRUE, 100, 20),
         (${p.hydJump}, (NOW() AT TIME ZONE 'UTC')::date - 2, FALSE, 0, 5), (${p.hydJump}, (NOW() AT TIME ZONE 'UTC')::date, TRUE, 50000, 405),
-        (${p.baseCeil}, (NOW() AT TIME ZONE 'UTC')::date - 7, TRUE, 10000001, 450), (${p.baseCeil}, (NOW() AT TIME ZONE 'UTC')::date - 5, TRUE, 10000001, 470),
+        (${p.baseCeil}, (NOW() AT TIME ZONE 'UTC')::date - 7, TRUE, 10000001, 450), (${p.baseCeil}, (NOW() AT TIME ZONE 'UTC')::date - 3, TRUE, 10000001, 470),
         (${p.baseCeil}, (NOW() AT TIME ZONE 'UTC')::date - 1, TRUE, 9994985, 495), (${p.baseCeil}, (NOW() AT TIME ZONE 'UTC')::date, TRUE, 9995000, 500),
-        (${p.dead404}, (NOW() AT TIME ZONE 'UTC')::date - 5, TRUE, 1220, 70), (${p.dead404}, (NOW() AT TIME ZONE 'UTC')::date, TRUE, 1400, 85);
+        (${p.dead404}, (NOW() AT TIME ZONE 'UTC')::date - 3, TRUE, 1220, 70), (${p.dead404}, (NOW() AT TIME ZONE 'UTC')::date, TRUE, 1400, 85);
     `;
 
     const aggRows = await queryAggregatedFolderPins(tx, folder.id, ws.id);
@@ -167,13 +167,13 @@ export async function runPhase1Seam8VelocityPg16Tests(sql) {
 
     const winMap = new Map(winRows.map((r) => [r.pin_id, r]));
     assert.deepEqual([Number(winMap.get(p.nullLat).ws_daily_save_velocity), Number(winMap.get(p.nullLat).ws_daily_repin_velocity)], [50, 15]);
-    assert.deepEqual([winMap.get(p.singleSnap).ws_gains_5d, winMap.get(p.singleSnap).repins_5d], [null, null]);
+    assert.deepEqual([winMap.get(p.singleSnap).ws_gains_3d, winMap.get(p.singleSnap).repins_3d], [null, null]);
     assert.deepEqual([Number(winMap.get(p.hydJump).ws_daily_save_velocity), Number(winMap.get(p.hydJump).ws_delta_saves_24h), Number(winMap.get(p.hydJump).ws_daily_repin_velocity)], [0, 0, 0]);
 
     const payload = await calculateFolderCrossover(tx, folder.id, { workspaceId: ws.id, refresh: true });
     const pinsById = new Map((payload.all_pins || []).map((x) => [x.pin_id, x]));
-    assert.deepEqual([pinsById.get(p.baseCeil)?.gains_5d, pinsById.get(p.baseCeil)?.gains_7d], [0, 0], 'S8-12: baseline 10M+ ceiling drop must suppress gains_5d/7d');
-    assert.deepEqual([pinsById.get(p.dead404)?.is_deleted, pinsById.get(p.dead404)?.save_count, pinsById.get(p.dead404)?.daily_save_velocity, pinsById.get(p.dead404)?.gains_5d], [true, 1400, null, null]);
+    assert.equal(pinsById.get(p.baseCeil)?.gains_3d, 0, 'S8-12: baseline 10M+ ceiling drop must suppress gains_3d');
+    assert.deepEqual([pinsById.get(p.dead404)?.is_deleted, pinsById.get(p.dead404)?.save_count, pinsById.get(p.dead404)?.daily_save_velocity, pinsById.get(p.dead404)?.gains_3d], [true, 1400, null, null]);
   });
 
   // 3. S8-3 + Rule B: Pin Dossier on Real PG16

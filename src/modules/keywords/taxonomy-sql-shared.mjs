@@ -1,13 +1,15 @@
 /**
  * src/modules/keywords/taxonomy-sql-shared.mjs
  *
- * Shared Layer-L3 Taxonomy SQL & Pure Formatting Primitives (`< 160 LOC`, 0 SCCs)
- * used by `campaign-taxonomy-sql.mjs`, `keyword-taxonomy-sql.mjs`,
- * `keyword-taxonomy-surface-sql.mjs`, and `campaign-taxonomy-pins-sql.mjs`.
+ * Shared Layer-L3 Taxonomy SQL & Pure Formatting Primitives (`< 200 LOC`, 0 SCCs)
+ * used by the unified scoped taxonomy engine, surface SQL builders, and Pin Inspector SQL.
  *
  * Enforces:
- * - Zero `cgn_fb.daily_velocity` single-snapshot lifetime-rate fallback (`NULL` until >= 2 post-anchor `pdm` snapshots exist)
- * - Single-pass raw JSONB annotation extraction via `rawJsonbAnnotationTermsSql` (ignoring non-string primitives)
+ * - Strictly 5 topic-pure canonical surfaces (`all | active_serp | displaced_vault | newborn | related`)
+ * - Fail-closed validation (HTTP 400 on retired/unknown surfaces & invalid booleans)
+ * - Per-transaction PostgreSQL JIT disable (`SET LOCAL jit = off`) via `runTaxonomyReadTx`
+ * - Zero Watchlist leakage & zero `cgn_fb.daily_velocity` lifetime-rate fallback
+ * - Single-pass raw JSONB annotation extraction via `rawJsonbAnnotationTermsSql`
  */
 
 import { slugifyInterestTerm } from '../../domain/interest-slug.mjs';
@@ -22,17 +24,35 @@ import {
 } from '../workspaces/workspace-velocity-sql.mjs';
 
 export const CANONICAL_TAXONOMY_SURFACES = Object.freeze([
-  'all', 'organic_serp', 'newborn', 'related', 'creators', 'promoted_ads'
+  'all', 'active_serp', 'displaced_vault', 'newborn', 'related'
 ]);
 
-export function normalizeTaxonomySurfaceParam(raw, { allowLegacy = true } = {}) {
-  const clean = String(raw || 'all').trim().toLowerCase() || 'all';
-  if (CANONICAL_TAXONOMY_SURFACES.includes(clean)) return { valid: true, surface: clean, requested: clean };
-  if (!allowLegacy) return { valid: false, surface: null, requested: clean };
-  if (clean === 'active_serp' || clean === 'serp' || clean === 'vault') return { valid: true, surface: 'organic_serp', requested: clean };
-  if (clean === 'promoted' || clean === 'ads') return { valid: true, surface: 'promoted_ads', requested: clean };
-  if (clean === 'keywords_pivots' || clean === 'keywords') return { valid: true, surface: 'all', requested: clean };
+const CANONICAL_SURFACE_SET = new Set(CANONICAL_TAXONOMY_SURFACES);
+
+/**
+ * Strictly validates taxonomy `surface` parameter against the 5 canonical topic-pure surfaces.
+ * Empty/null/undefined defaults to `'all'`; any retired or unknown surface fails closed (`valid: false`).
+ */
+export function normalizeTaxonomySurfaceParam(raw) {
+  if (raw === null || raw === undefined) return { valid: true, surface: 'all', requested: 'all' };
+  const clean = String(raw).trim().toLowerCase();
+  if (!clean) return { valid: true, surface: 'all', requested: 'all' };
+  if (CANONICAL_SURFACE_SET.has(clean)) return { valid: true, surface: clean, requested: clean };
   return { valid: false, surface: null, requested: clean };
+}
+
+/**
+ * Strictly parses an optional boolean query parameter (`true|false|1|0`, empty -> `null`).
+ * Any other non-empty string fails closed (`valid: false`).
+ */
+export function parseOptionalTaxonomyBool(raw) {
+  if (raw === null || raw === undefined || raw === '') return { valid: true, value: null };
+  if (typeof raw === 'boolean') return { valid: true, value: raw };
+  const s = String(raw).trim().toLowerCase();
+  if (!s) return { valid: true, value: null };
+  if (s === 'true' || s === '1') return { valid: true, value: true };
+  if (s === 'false' || s === '0') return { valid: true, value: false };
+  return { valid: false, value: null };
 }
 
 const toIsoOrNull = (val) => {
@@ -44,6 +64,21 @@ const toIsoOrNull = (val) => {
 export function round1(val) {
   const n = Number(val);
   return Number.isFinite(n) ? Math.round(n * 10) / 10 : 0;
+}
+
+/**
+ * Executes a read-only taxonomy DB block with per-transaction `SET LOCAL jit = off`
+ * whenever `sql.begin` is supported (real PG16), preventing LLVM JIT compilation spikes
+ * on multi-CTE queries while remaining 100% transparent to lightweight unit-test mocks.
+ */
+export async function runTaxonomyReadTx(sql, fn) {
+  if (sql && typeof sql.begin === 'function') {
+    return await sql.begin(async (tx) => {
+      await tx`SET LOCAL jit = off;`;
+      return await fn(tx);
+    });
+  }
+  return await fn(sql);
 }
 
 export function buildTaxonomyEntrySummary(slug, payload = null, updatedAt = null) {
@@ -96,13 +131,16 @@ export function buildCandidateGraphFallbackLateralSql(sql, wid) {
   `;
 }
 
-export function buildTaxonomyVelocityCteSql(sql, wid) {
+export function buildTaxonomyVelocityCteSql(sql, wid, { pinIdsAlreadyDistinct = true } = {}) {
   return buildWorkspacePinAdmissionAnchorsCteSql(sql, {
     wid,
     pinIdsCteName: 'scoped_pins',
     pinIdColumn: 'pin_id',
     anchorCteName: 'ws_pin_anchors',
-    includeCrawledGraphSeeds: true
+    includeWatchlistFullSweepCreators: false,
+    includeCampaignFullSweepCreators: false,
+    includeCrawledGraphSeeds: true,
+    pinIdsAlreadyDistinct
   });
 }
 
@@ -121,13 +159,13 @@ export function buildTaxonomyVelocityJoinSql(sql) {
 }
 
 /**
- * Workspace-anchored effective velocity expression (`S8-2`):
- * Strictly `NULL` when no `universal_master_pins` row exists (never falls back to single-snapshot
- * lifetime `cgn_fb.daily_velocity` estimates); delegates to `ws_vel.daily_save_velocity` otherwise.
+ * Workspace-anchored effective velocity expression:
+ * Strictly `NULL` when no `universal_master_pins` row exists or pin is tombstoned
+ * (never falls back to single-snapshot lifetime `cgn_fb.daily_velocity` estimates).
  */
 export function buildEffectiveVelocityExprSql(sql) {
   return sql`CASE
-    WHEN ump.pin_id IS NULL THEN NULL::double precision
+    WHEN ump.pin_id IS NULL OR ws_vel.is_tombstoned THEN NULL::double precision
     ELSE ws_vel.daily_save_velocity
   END`;
 }
@@ -146,4 +184,9 @@ export function leanTaxonomyPayloadSql(sql) {
 export function buildZeroRawAnnotationsPredicateSql(sql, colExpr = 'ump.visual_annotations') {
   const rawAnnTermsSql = rawJsonbAnnotationTermsSql(sql, colExpr);
   return sql`NOT EXISTS (SELECT 1 FROM ${rawAnnTermsSql} AS za WHERE za.term IS NOT NULL AND BTRIM(za.term) <> '')`;
+}
+
+export function buildHasRawAnnotationsPredicateSql(sql, colExpr = 'ump.visual_annotations') {
+  const rawAnnTermsSql = rawJsonbAnnotationTermsSql(sql, colExpr);
+  return sql`EXISTS (SELECT 1 FROM ${rawAnnTermsSql} AS ha WHERE ha.term IS NOT NULL AND BTRIM(ha.term) <> '')`;
 }
