@@ -18,7 +18,7 @@ import { sliceCampaignExplorerRows } from '../src/modules/keywords/campaign-taxo
 import { campaignTaxonomyCache, campaignTaxonomyPinsCache, keywordTaxonomyCache, invalidateFolderCache, invalidateWorkspaceCaches } from '../src/lib/cache-registry.mjs';
 import { getLeanInterestTaxonomyCacheEntries } from '../src/modules/keywords/trends-cache.mjs';
 import { buildFolderCrossoverMatrix } from '../src/modules/keywords/folders-crossover-builders.mjs';
-import { buildKeywordVisualIntelligenceAndTaxonomy, getCampaignTaxonomyIntelligence, getCampaignTaxonomyPins } from '../src/modules/keywords/campaign-taxonomy-service.mjs';
+import { getCampaignTaxonomyIntelligence, getCampaignTaxonomyPins } from '../src/modules/keywords/campaign-taxonomy-service.mjs';
 import { getKeywordTaxonomyIntelligence } from '../src/modules/keywords/keyword-taxonomy-service.mjs';
 import { buildMasterDetailTaxonomyStudioPayload } from '../src/modules/keywords/campaign-taxonomy-studio-payload.mjs';
 import { createFolder } from '../src/modules/keywords/folders-crud.mjs';
@@ -52,11 +52,11 @@ describe('50A. 12-Col Horizontal Capsule Rail, SSR Budget, Micro-Leaf Rollup & L
     const taxBytes = Buffer.byteLength(taxonomyHtml, 'utf8');
     assert.ok(taxBytes < 215 * 1024, `/campaigns/:id/taxonomy HTML (${(taxBytes / 1024).toFixed(2)} KiB) must stay < 215 KiB`);
     assert.equal(overviewHtml.includes('dominant_colors') || taxonomyHtml.includes('dominant_colors'), false);
-    for (const tok of ['id="campaign-taxonomy-studio"', 'Taxonomy Studio', 'Include Related Pins in Scope', 'Sync Now', 'Category Capsules', "taxStudioActiveTab === 'tree'", "taxStudioActiveTab === 'top'", "taxStudioActiveTab === 'gaps'", "taxStudioActiveTab === 'matrix'", "taxStudioActiveTab === 'unmapped'", '0-Annotation Pins', 'Sticky Taxonomy Pin Inspector']) {
+    for (const tok of ['id="campaign-taxonomy-studio"', 'Taxonomy Studio', 'Include Related Pins in Scope', 'Sync Now', 'Category Capsules', "taxStudioActiveTab === 'tree'", "taxStudioActiveTab === 'top'", "taxStudioActiveTab === 'gaps'", "taxStudioActiveTab === 'pairs'", "taxStudioActiveTab === 'unmapped'", '0-Annotation Pins', 'Sticky Taxonomy Pin Inspector']) {
       assert.ok(taxonomyHtml.includes(tok), `Expected SSR HTML to contain ${tok}`);
     }
     const foldersBundle = getClientJsAsset('folders').code;
-    for (const lbl of ['Hierarchy Tree', 'Top Interests', 'Arbitrage Gaps', 'Cross-Surface Matrix', 'Unmapped & Emerging', 'Organic SERP', 'Promoted Ads']) {
+    for (const lbl of ['Hierarchy Tree', 'Top Interests', 'Arbitrage Gaps', 'Pairs & Triplets', 'Unmapped & Emerging', 'Active Search Results', 'Displaced Vault', 'Related Pins']) {
       assert.ok(foldersBundle.includes(lbl), `Expected folders client bundle to include ${lbl}`);
     }
     assert.equal(taxonomyHtml.includes('campTaxTreeMode') || taxonomyHtml.includes('campTaxFlatTreeNodes'), false, '4-col vertical tree sidebar must be removed');
@@ -99,8 +99,7 @@ describe('50A. 12-Col Horizontal Capsule Rail, SSR Budget, Micro-Leaf Rollup & L
     });
     const leanMap = await getLeanInterestTaxonomyCacheEntries(leanSql, ['Choc Chip']);
     assert.ok(leanCaptured[0].includes('jsonb_build_object') && !leanCaptured[0].includes('related_interests') && !leanCaptured[0].includes('ideas_pivots'));
-    const kwTax = buildKeywordVisualIntelligenceAndTaxonomy({ keyword: { keyword: 'cookies' }, currentPins: [{ pin_id: '101', save_count: 100, daily_save_velocity: 10, visual_annotations: ['Choc Chip'] }], taxonomyMap: leanMap });
-    const dict = kwTax.taxonomy_explorer.dictionary_entries['choc-chip'];
+    const dict = buildTaxonomyEntrySummary('choc-chip', leanMap.get('choc-chip')?.payload, leanMap.get('choc-chip')?.updated_at);
     assert.deepEqual([dict.search_volume, 'related_interests' in dict, 'ideas_pivots' in dict], [150000, false, false]);
   });
 });
@@ -119,22 +118,30 @@ describe('50B. Lean SQL, Server TTL Cache, O(1) Paginated Branch Pins & Zero-Rou
           : [];
       }
       if (/FROM workspace_settings/i.test(q)) return [{ execution_mode: 'fleet', extraction_targets: { taxonomy_refresh_days: 7, taxonomy_interactive_sync_limit: 800 } }];
-      if (/AS organic_serp_count/i.test(q)) return [{ all_count: 18, organic_serp_count: 10, newborn_count: 4, related_count: 3, creators_count: 2, promoted_ads_count: 1, zero_annotation_pins_count: 2, total_unique_slugs: 3 }];
-      if (/FROM agg_tags ag/i.test(q)) {
+      if (/AS row_kind/i.test(q)) {
         aggQueries += 1;
         return [
-          { slug: 'sheet-pan-dinner', sample_tag: 'Sheet Pan Dinner', pin_count: 8, kw_count: 3, organic_serp_pins: 5, newborn_pins: 2, related_pins: 1, creators_pins: 0, promoted_ads_pins: 0, total_saves: 8000, avg_saves: 1000, velocity_sum: 95.5, velocity_avg: 11.9, taxonomy_payload: { mapped: true, interest_id: '9001', search_volume: 210000, seo_breadcrumbs: ['Food', 'Dinner', 'Sheet Pan'] }, taxonomy_updated_at: '2026-12-09T02:00:00Z' },
-          { slug: 'bento-lunch', sample_tag: 'Bento Lunch', pin_count: 5, kw_count: 2, organic_serp_pins: 3, newborn_pins: 1, related_pins: 1, creators_pins: 1, promoted_ads_pins: 0, total_saves: 4500, avg_saves: 900, velocity_sum: 42.0, velocity_avg: 8.4, taxonomy_payload: { mapped: true, interest_id: '9002', search_volume: 450000, seo_breadcrumbs: ['Food', 'Lunch', 'Bento'] }, taxonomy_updated_at: '2026-12-09T02:00:00Z' },
-          { slug: 'unmapped-niche', sample_tag: 'Unmapped Niche', pin_count: 2, kw_count: 1, organic_serp_pins: 1, newborn_pins: 1, related_pins: 0, creators_pins: 0, promoted_ads_pins: 0, total_saves: 600, avg_saves: 300, velocity_sum: 12.0, velocity_avg: 6.0, taxonomy_payload: { mapped: false, reason: 'http_404' }, taxonomy_updated_at: '2026-12-09T02:00:00Z' }
+          { row_kind: 'counts', all_count: 18, active_serp_count: 10, displaced_vault_count: 3, newborn_count: 4, related_count: 3, zero_annotation_pins_count: 2, tombstoned_annotated_pins_count: 1 },
+          { row_kind: 'pin', pin_id: '910000000123', kw_ids: [71], surfaces: ['active_serp', 'newborn'], is_tombstoned: false, rank_position: 2, title: 'Sheet Pan &amp; Chicken', image_url: 'https://i.pinimg.com/736x/11/22/33.jpg', domain: 'dinner.example', destination_url: 'https://dinner.example/chicken', save_count: 1400, repin_count: 180, daily_save_velocity: 31.5, created_at_pinterest: '2026-12-01T00:00:00Z', last_scraped_at: '2026-12-09T02:00:00Z', creation_method: 'api', visual_annotations: ['Sheet Pan Dinner', 'Bento Lunch'] },
+          { row_kind: 'pin', pin_id: '910000000124', kw_ids: [71], surfaces: ['active_serp'], is_tombstoned: false, rank_position: 5, title: 'Sheet Pan Veggies', image_url: 'https://i.pinimg.com/736x/11/22/34.jpg', domain: 'veggies.example', destination_url: 'https://veggies.example/pan', save_count: 2200, repin_count: 210, daily_save_velocity: 18.0, created_at_pinterest: '2026-12-05T00:00:00Z', last_scraped_at: '2026-12-09T02:00:00Z', creation_method: 'web', visual_annotations: ['Sheet Pan Dinner', 'Bento Lunch'] },
+          { row_kind: 'pin', pin_id: '910000000125', kw_ids: [71], surfaces: ['displaced_vault'], is_tombstoned: true, displaced_rank: 4, title: 'Archived Niche Pin', domain: 'niche.example', save_count: 600, daily_save_velocity: null, deleted_status: 'archived_404', deleted_at: '2026-12-08T00:00:00Z', visual_annotations: ['Unmapped Niche'] },
+          { row_kind: 'pin', pin_id: '910000000126', kw_ids: [71], surfaces: ['active_serp'], is_tombstoned: false, rank_position: 8, title: 'No Tags Yet', domain: 'plain.example', save_count: 50, daily_save_velocity: 2.0, visual_annotations: [] },
+          { row_kind: 'pin', pin_id: '910000000127', kw_ids: [71], surfaces: ['newborn'], is_tombstoned: false, title: 'No Tags Two', domain: 'plain2.example', save_count: 40, daily_save_velocity: 1.0, visual_annotations: [] }
         ];
       }
-      if (/JOIN capped_pt b/i.test(q)) return [{ slug_a: 'bento-lunch', slug_b: 'sheet-pan-dinner', tag_a: 'Bento Lunch', tag_b: 'Sheet Pan Dinner', fa: 5, fb: 8, total_n: 18, pin_count: 4, total_saves: 4000, avg_saves: 1000, velocity_sum: 64.5, velocity_avg: 16.1 }];
+      if (/FROM trends_cache/i.test(q)) {
+        return [
+          { filter_key: 'sheet-pan-dinner', payload: { mapped: true, interest_id: '9001', search_volume: 210000, seo_breadcrumbs: ['Food', 'Dinner', 'Sheet Pan'] }, updated_at: '2026-12-09T02:00:00Z' },
+          { filter_key: 'bento-lunch', payload: { mapped: true, interest_id: '9002', search_volume: 450000, seo_breadcrumbs: ['Food', 'Lunch', 'Bento'] }, updated_at: '2026-12-09T02:00:00Z' },
+          { filter_key: 'unmapped-niche', payload: { mapped: false, reason: 'http_404' }, updated_at: '2026-12-09T02:00:00Z' }
+        ];
+      }
       if (/FROM keyword_folder_items kfi JOIN tracked_keywords tk/i.test(q)) return [{ keyword_id: 71, term: 'easy sheet pan dinner', slug: 'easy-sheet-pan-dinner', search_volume: 180000, interest_id: '9010', taxonomy_payload: { mapped: true, interest_id: '9010', search_volume: 180000, seo_breadcrumbs: ['Food', 'Dinner', 'Sheet Pan'] }, taxonomy_updated_at: '2026-12-09T02:00:00Z' }];
       if (/FROM keyword_expansions ke/i.test(q)) return [{ id: 91, seed_keyword_id: 71, seed_term: 'easy sheet pan dinner', term: 'healthy sheet pan dinner', display_label: 'Healthy Sheet Pan Dinner', source_type: 'ideas_pivot', search_volume: 95000, interest_id: '9011', slug: 'healthy-sheet-pan-dinner', taxonomy_payload: { mapped: true, interest_id: '9011', search_volume: 95000, seo_breadcrumbs: ['Food', 'Dinner', 'Sheet Pan'] }, taxonomy_updated_at: '2026-12-09T02:00:00Z' }];
       if (/SELECT sp\.pin_id, sp\.best_rank AS rank_position/i.test(q)) {
         return [
-          { pin_id: '910000000123', rank_position: 2, surfaces: ['organic_serp', 'newborn'], title: 'Sheet Pan &amp; Chicken', image_url: 'https://i.pinimg.com/736x/11/22/33.jpg', domain: 'dinner.example', destination_url: 'https://dinner.example/chicken', save_count: 1400, repin_count: 180, daily_save_velocity: 31.5, created_at_pinterest: '2026-12-01T00:00:00Z', visual_annotations: ['Sheet Pan Dinner', 'Bento Lunch'], total_matching: 77 },
-          { pin_id: '910000000124', rank_position: 5, surfaces: ['organic_serp'], title: 'Sheet Pan Veggies', image_url: 'https://i.pinimg.com/736x/11/22/34.jpg', domain: 'veggies.example', destination_url: 'https://veggies.example/pan', save_count: 2200, repin_count: 210, daily_save_velocity: 18.0, created_at_pinterest: '2026-12-05T00:00:00Z', visual_annotations: ['Sheet Pan Dinner'], total_matching: 77 }
+          { pin_id: '910000000123', rank_position: 2, surfaces: ['active_serp', 'newborn'], title: 'Sheet Pan &amp; Chicken', image_url: 'https://i.pinimg.com/736x/11/22/33.jpg', domain: 'dinner.example', destination_url: 'https://dinner.example/chicken', save_count: 1400, repin_count: 180, daily_save_velocity: 31.5, created_at_pinterest: '2026-12-01T00:00:00Z', visual_annotations: ['Sheet Pan Dinner', 'Bento Lunch'], total_matching: 77 },
+          { pin_id: '910000000124', rank_position: 5, surfaces: ['active_serp'], title: 'Sheet Pan Veggies', image_url: 'https://i.pinimg.com/736x/11/22/34.jpg', domain: 'veggies.example', destination_url: 'https://veggies.example/pan', save_count: 2200, repin_count: 210, daily_save_velocity: 18.0, created_at_pinterest: '2026-12-05T00:00:00Z', visual_annotations: ['Sheet Pan Dinner'], total_matching: 77 }
         ];
       }
       return [];
@@ -148,13 +155,15 @@ describe('50B. Lean SQL, Server TTL Cache, O(1) Paginated Branch Pins & Zero-Rou
           const r404 = await app.inject({ method: m, url: u, headers: H(2), ...(m === 'POST' ? { payload: '{}' } : {}) });
           assert.equal(r404.statusCode, 404, `WS2 must get 404 on ${m} ${u}`);
         }
-        assert.equal((await app.inject({ method: 'GET', url: '/api/folders/12/taxonomy?surface=invalid_xyz', headers: H(1) })).statusCode, 400);
+        for (const retired of ['invalid_xyz', 'organic_serp', 'creators', 'promoted_ads']) {
+          assert.equal((await app.inject({ method: 'GET', url: `/api/folders/12/taxonomy?surface=${retired}`, headers: H(1) })).statusCode, 400);
+        }
 
-        for (const surf of ['all', 'organic_serp', 'newborn', 'related', 'creators', 'promoted_ads']) {
+        for (const surf of ['all', 'active_serp', 'displaced_vault', 'newborn', 'related']) {
           const r = await app.inject({ method: 'GET', url: `/api/folders/12/taxonomy?surface=${surf}`, headers: H(1) });
           assert.equal(r.statusCode, 200, `Surface ${surf} failed: ${r.body}`);
           const j = r.json();
-          assert.deepEqual([j.surface, j.dominant_colors, j.explorer.all_rows, Array.isArray(j.category_capsules), Boolean(j.tabs?.hierarchy_tree && j.tabs?.top_interests && j.tabs?.arbitrage_gaps && j.tabs?.cross_surface_matrix && j.tabs?.unmapped_emerging)], [surf, undefined, undefined, true, true]);
+          assert.deepEqual([j.surface, j.dominant_colors, j.explorer.all_rows, Array.isArray(j.category_capsules), Boolean(j.tabs?.hierarchy_tree && j.tabs?.top_interests && j.tabs?.arbitrage_gaps && j.tabs?.pairs_triplets && j.tabs?.unmapped_emerging)], [surf, undefined, undefined, true, true]);
           assert.equal(j.tabs.unmapped_emerging.zero_annotation_pins_count, 2);
         }
 
@@ -167,33 +176,29 @@ describe('50B. Lean SQL, Server TTL Cache, O(1) Paginated Branch Pins & Zero-Rou
         assert.equal(noRelSql.includes("'related'::text AS surface_name"), false, 'include_related=false must omit related surface branch');
 
         const allSqlText = capturedSql.map((c) => c.sql).join('\n');
+        const rawUnionsText = capturedSql.filter((c) => /WITH\s+raw_union AS/i.test(c.sql)).map((c) => c.sql.split(/pin_raw AS/i)[0]).join('\n');
         assert.equal(allSqlText.includes("'tracked'::text AS surface_name"), false, 'Phantom tracked bucket must be completely eliminated');
-        assert.ok(allSqlText.includes('SELECT DISTINCT raw_tag FROM raw_pin_tags'), 'Must pre-deduplicate raw_tag BEFORE regex');
+        assert.equal(rawUnionsText.includes('folder_competitor_items') || rawUnionsText.includes('keyword_serp_promoted_pins') || rawUnionsText.includes('workspace_watchlist'), false, 'Creators, Promoted Ads & Watchlist must be purged from taxonomy pin universe');
         assert.ok(allSqlText.includes('jsonb_build_object'), 'Must project lean taxonomy JSONB');
         assert.equal(/tc\.payload\s+AS\s+taxonomy_payload/i.test(allSqlText), false, 'Must never SELECT raw tc.payload');
         assert.ok(allSqlText.includes('wnp.folder_id IS NULL') && allSqlText.includes('campaign_pin_graph_seeds') && allSqlText.includes('pins_daily_metrics pdm'));
 
-        // Warm cache slicing (0 agg_tags queries) + zero_annotations pins inspector mode
+        // Warm cache slicing (0 universe queries) + warm zero_annotations & tree pins parity (0 SQL queries!)
         const aggWarm = aggQueries;
         const jSorted = (await app.inject({ method: 'GET', url: '/api/folders/12/taxonomy?surface=all&sort=volume&limit=1&page=1', headers: H(1) })).json();
         assert.deepEqual([aggQueries, jSorted.explorer.total, jSorted.explorer.rows[0].slug, jSorted.explorer.all_rows], [aggWarm, 3, 'bento-lunch', undefined]);
         const jZero = (await app.inject({ method: 'GET', url: '/api/folders/12/taxonomy/pins?surface=all&mode=zero_annotations', headers: H(1) })).json();
-        assert.equal(jZero.mode, 'zero_annotations');
-        const zeroSql = capturedSql[capturedSql.length - 1].sql;
-        assert.ok(zeroSql.includes('NOT EXISTS (SELECT 1 FROM') && zeroSql.includes('AS za WHERE za.term IS NOT NULL') && !zeroSql.includes('pae_extract_annotation_tags'), 'zero_annotations mode must filter pins with 0 raw string annotations in SQL');
+        assert.deepEqual([jZero.mode, jZero.total, jZero.pins.length], ['zero_annotations', 2, 2]);
 
-        // O(1) tree slug resolution from warm campaignTaxonomyCache + uncapped COUNT(*) OVER() pagination + sort=age
-        const jBp = (await app.inject({ method: 'GET', url: '/api/folders/12/taxonomy/pins?surface=all&tree=Food%20%3E%20Dinner&page=2&limit=2&sort=age', headers: H(1) })).json();
-        assert.deepEqual([aggQueries, jBp.mode, jBp.total, jBp.page, jBp.limit, jBp.total_pages, jBp.pins.length, jBp.pins[0].title, jBp.pins[0].internal_pin_href], [aggWarm, 'tree', 77, 2, 2, 39, 2, 'Sheet Pan & Chicken', '/pin/910000000123?folder_id=12']);
-        const pinSqlLast = capturedSql.filter((c) => /SELECT sp\.pin_id, sp\.best_rank AS rank_position/i.test(c.sql)).pop();
-        assert.ok(pinSqlLast.sql.includes('COUNT(*) OVER()::int AS total_matching') && pinSqlLast.sql.includes('ump.created_at_pinterest DESC NULLS LAST') && pinSqlLast.sql.includes('OFFSET'));
+        const jBp = (await app.inject({ method: 'GET', url: '/api/folders/12/taxonomy/pins?surface=all&tree=Food%20%3E%20Dinner&page=1&limit=2&sort=age', headers: H(1) })).json();
+        assert.deepEqual([aggQueries, jBp.mode, jBp.total, jBp.page, jBp.limit, jBp.total_pages, jBp.pins.length, jBp.pins[0].title, jBp.pins[0].internal_pin_href], [aggWarm, 'tree', 2, 1, 2, 1, 2, 'Sheet Pan Veggies', '/pin/910000000124?folder_id=12']);
 
         // Warm campaignTaxonomyPinsCache hit + WS1-only folder invalidation + ?refresh=true reload
         campaignTaxonomyCache.set('ws:2:folder:99:tax:all:rel:1', { ws: 2 });
         campaignTaxonomyPinsCache.set('ws:2:folder:99:taxpins:all:rel:1:tree:food:s:velocity:p:1:l:48', { ws: 2 });
         const sqlBeforeHit = capturedSql.length;
-        const jHit = (await app.inject({ method: 'GET', url: '/api/folders/12/taxonomy/pins?surface=all&tree=Food%20%3E%20Dinner&page=2&limit=2&sort=age', headers: H(1) })).json();
-        assert.equal(jHit.total, 77);
+        const jHit = (await app.inject({ method: 'GET', url: '/api/folders/12/taxonomy/pins?surface=all&tree=Food%20%3E%20Dinner&page=1&limit=2&sort=age', headers: H(1) })).json();
+        assert.equal(jHit.total, 2);
         assert.equal(capturedSql.slice(sqlBeforeHit).filter((c) => /SELECT sp\.pin_id/.test(c.sql)).length, 0);
 
         invalidateFolderCache(12, 1);
@@ -222,17 +227,17 @@ describe('50B. Lean SQL, Server TTL Cache, O(1) Paginated Branch Pins & Zero-Rou
     invalidateWorkspaceCaches(1);
     assert.equal(keywordTaxonomyCache.get('ws:1:kw:71:tax:all:rel:1'), undefined, 'invalidateWorkspaceCaches(1) must clear central keywordTaxonomyCache');
 
-    // Hard < 150 KiB payload cap verified programmatically on a 2,000-term synthetic dataset
+    // Hard < 125 KiB wire payload cap verified programmatically on a 2,000-term synthetic dataset
     const stressRows = Array.from({ length: 2000 }, (_, i) => ({
       slug: `niche-term-${i}`, label: `Niche Term ${i}`, pin_count: 2 + (i % 30), search_volume: i < 1500 ? (1000 + i * 50) : null,
       daily_save_velocity: (i % 25) * 1.2, taxonomy_status: i < 1500 ? 'mapped' : 'pending',
-      parent_branch: i < 1500 ? `Cat ${i % 10} > Sub ${i % 4}` : '', is_standalone: false,
-      surface_breakdown: { organic_serp: 2, newborn: 1, related: 1, creators: 0, promoted_ads: 0 }
+      parent_branch: i < 1500 ? `Cat ${i % 10} > Sub ${i % 4}` : '', is_standalone: false
     }));
-    const stressTree = buildUnifiedCategoryTrees(stressRows, { totalScopedPins: 500, maxRoots: 200 });
-    const stressPayload = buildMasterDetailTaxonomyStudioPayload({ baseRows: stressRows, taxonomyHierarchy: stressTree.taxonomy_hierarchy, totalScopedPins: 500, zeroAnnotationPinsCount: 15 });
-    const payloadBytes = Buffer.byteLength(JSON.stringify(stressPayload), 'utf8');
-    assert.ok(payloadBytes < 150 * 1024, `2,000-term Master-Detail payload (${(payloadBytes / 1024).toFixed(1)} KiB) must stay strictly < 150 KiB`);
+    const stressTree = buildUnifiedCategoryTrees(stressRows, { totalScopedPins: 500, maxRoots: 60 });
+    const stressBuilt = buildMasterDetailTaxonomyStudioPayload({ baseRows: stressRows, taxonomyHierarchy: stressTree.taxonomy_hierarchy, totalScopedPins: 500, zeroAnnotationPinsCount: 15 });
+    const wireStress = { category_capsules: stressBuilt.category_capsules, tabs: stressBuilt.tabs };
+    const payloadBytes = Buffer.byteLength(JSON.stringify(wireStress), 'utf8');
+    assert.ok(payloadBytes < 125 * 1024, `2,000-term Master-Detail wire payload (${(payloadBytes / 1024).toFixed(1)} KiB) must stay strictly < 125 KiB`);
 
     // UI VM: Master-Detail Taxonomy Studio WeakMap caching, include_related toggle & lazy Sticky Inspector
     const uiCalls = [];
@@ -248,14 +253,14 @@ describe('50B. Lean SQL, Server TTL Cache, O(1) Paginated Branch Pins & Zero-Rou
         const incRel = !u.includes('include_related=false');
         return okJson({
           success: true, folder_id: 12, surface: 'newborn', include_related: incRel,
-          surface_counts: { all: incRel ? 18 : 13, organic_serp: 10, newborn: 4, related: incRel ? 5 : 0, creators: 1, promoted_ads: 1 },
+          surface_counts: { all: incRel ? 18 : 13, active_serp: 8, displaced_vault: 2, newborn: 4, related: incRel ? 5 : 0 },
           telemetry: { total_pins: 4, total_unique_slugs: 62, mapped_count: 61, unmapped_count: 0, pending_count: 1, due_count: 1, coverage_pct: 98, zero_annotation_pins_count: 3, effective_taxonomy_refresh_days: 14 },
           category_capsules: [{ path: 'Food', name: 'Food', kind: 'branch', term_count: 60, mapped_count: 60, coverage_pct: 100, pin_count: 191, share_pct: 95, velocity_sum: 420 }],
           tabs: {
             hierarchy_tree: { roots: [{ path: 'Food', name: 'Food', depth: 0, term_count: 60, mapped_count: 60, coverage_pct: 100, pin_count: 191, share_pct: 95, velocity_sum: 420, children: [{ path: 'Food > Baking', name: 'Baking', depth: 1, term_count: 30, mapped_count: 30, coverage_pct: 100, pin_count: 77, share_pct: 40, velocity_sum: 210 }] }], standalone: null },
             top_interests: [{ slug: 'cookie-dough', label: 'Cookie Dough', search_volume: 500000, pin_count: 62, share_pct: 32, daily_save_velocity: 120, branch: 'Food > Baking', freshness: 'fresh' }],
             arbitrage_gaps: [{ slug: 'cookie-dough', label: 'Cookie Dough', search_volume: 500000, pin_count: 2, opportunity_score: 94, gap_reason: 'Untracked · Low Saturation', branch: 'Food > Baking' }],
-            cross_surface_matrix: { rows: [{ slug: 'cookie-dough', label: 'Cookie Dough', surfaces: { organic_serp: 2, newborn: 2, related: incRel ? 1 : 0, creators: 0, promoted_ads: 0 }, surface_count: incRel ? 3 : 2, pin_count: 4, daily_save_velocity: 120 }], pairs: [{ key: 'pair:a||b', label: 'Bento + Sheet Pan', slugs: ['bento', 'sheet-pan'], pin_count: 4, daily_save_velocity: 64.5 }] },
+            pairs_triplets: { active_mode: 'pairs', pairs: [{ key: 'pair:bento||sheet-pan', tuple_size: 2, label: 'Bento + Sheet Pan', slugs: ['bento', 'sheet-pan'], tags: ['Bento', 'Sheet Pan'], pin_count: 4, share_pct: 22.2, daily_save_velocity: 64.5, total_saves: 4000, avg_saves: 1000, domain_count: 2, lift: 2.1, anchor_volume: 500000, anchor_volume_source: 'constituent', anchor_volume_label: 'Bento' }], pairs_total: 1, triplets: [], triplets_total: 0 },
             unmapped_emerging: { zero_annotation_pins_count: 3, unmapped_count: 0, pending_count: 1, terms: [{ slug: 'pending-term', label: 'Pending Term', pin_count: 5, daily_save_velocity: 10, taxonomy_status: 'pending' }] }
           }
         });
@@ -367,19 +372,23 @@ describe('50C. Per-Campaign taxonomy_refresh_days Cadence & Fleet/Direct Sync En
     const dedupSql = createMockSql((q) => {
       if (/FROM keyword_folders/i.test(q)) return [{ id: 12, workspace_id: 1, name: 'Dinner Ops', metadata: {} }];
       if (/FROM workspace_settings/i.test(q)) return [{ execution_mode: 'fleet', extraction_targets: { taxonomy_refresh_days: 7 } }];
-      if (/AS organic_serp_count/i.test(q)) return [{ all_count: 3, organic_serp_count: 2, newborn_count: 1, related_count: 0, creators_count: 0, promoted_ads_count: 0, zero_annotation_pins_count: 0, total_unique_slugs: 1 }];
+      if (/AS row_kind/i.test(q)) {
+        return [
+          { row_kind: 'counts', all_count: 3, active_serp_count: 2, displaced_vault_count: 0, newborn_count: 1, related_count: 0, zero_annotation_pins_count: 0 },
+          { row_kind: 'pin', pin_id: '910000000777', surfaces: ['newborn'], title: 'Newborn Pin', save_count: 200, daily_save_velocity: 10, visual_annotations: ['Dinner'] }
+        ];
+      }
       if (/FROM keyword_folder_items kfi JOIN tracked_keywords tk/i.test(q)) return [{ keyword_id: 71, term: 'easy sheet pan dinner', slug: 'easy-sheet-pan-dinner', search_volume: 180000, interest_id: '9010' }];
       if (/FROM keyword_expansions ke/i.test(q)) {
         return [{ id: 91, term: 'healthy sheet pan', display_label: 'Healthy Sheet Pan', source_type: 'ideas_pivot', slug: 'healthy-sheet-pan', search_volume: 95000, interest_id: '9011', idea_url: 'https://www.pinterest.com/ideas/healthy-sheet-pan/9011/' }];
       }
-      if (/SELECT sp\.pin_id, sp\.best_rank AS rank_position/i.test(q)) return [{ pin_id: '910000000777', rank_position: null, surfaces: ['creators'], title: 'Creator Pin', save_count: 200, daily_save_velocity: 10, visual_annotations: ['Dinner'] }];
       return [];
     });
 
     const kp = await getCampaignTaxonomyIntelligence(dedupSql, 12, { workspaceId: 1, surface: 'all' });
-    assert.equal(kp.surface_counts.organic_serp, 2);
+    assert.equal(kp.surface_counts.active_serp, 2);
     assert.ok(kp.tabs.arbitrage_gaps.some((g) => g.slug === 'healthy-sheet-pan'));
-    assert.equal((await getCampaignTaxonomyPins(dedupSql, 12, { workspaceId: 1, surface: 'all', tags: ['Dinner'] })).pins[0].surface_badge, 'Creator');
+    assert.equal((await getCampaignTaxonomyPins(dedupSql, 12, { workspaceId: 1, surface: 'all', tags: ['Dinner'] })).pins[0].surface_badge, 'Newborn');
 
     invalidateFolderCache();
     const pg42Sql = createMockSql((q) => {
@@ -425,7 +434,7 @@ describe('50C. Per-Campaign taxonomy_refresh_days Cadence & Fleet/Direct Sync En
     // P3-2: A11y & microcopy polish on unified Master-Detail Campaign Taxonomy view
     const taxHtml = getCampaignFoldersPageHtml({ activeTab: 'taxonomy', campaignId: 12 });
     assert.ok(taxHtml.includes('role="switch"') && taxHtml.includes(':aria-pressed="taxStudioBranchFilter === cap.path'), 'Switch & capsule buttons must expose ARIA state');
-    assert.ok(taxHtml.includes('Filter terms or branches…') && taxHtml.includes("'Syncing…'"));
+    assert.ok(taxHtml.includes('Filter terms…') && taxHtml.includes("'Syncing…'"));
   });
 
   it('strips ^seed: prefixes in Campaign & Keyword Taxonomy SQL and propagates linkedQueries + primary_keyword in Keyword Taxonomy', async () => {
@@ -435,7 +444,7 @@ describe('50C. Per-Campaign taxonomy_refresh_days Cadence & Fleet/Direct Sync En
       campSqlLog.push(q);
       if (/FROM keyword_folders/i.test(q)) return [{ id: 12, workspace_id: 1, name: 'Dinner Ops', metadata: {} }];
       if (/FROM workspace_settings/i.test(q)) return [{ execution_mode: 'fleet', extraction_targets: { taxonomy_refresh_days: 7 } }];
-      if (/AS organic_serp_count/i.test(q)) return [{ all_count: 1, organic_serp_count: 0, newborn_count: 0, related_count: 1, creators_count: 0, promoted_ads_count: 0, zero_annotation_pins_count: 0, total_unique_slugs: 0 }];
+      if (/AS row_kind/i.test(q)) return [{ row_kind: 'counts', all_count: 1, active_serp_count: 0, displaced_vault_count: 0, newborn_count: 0, related_count: 1, zero_annotation_pins_count: 0 }];
       return [];
     });
     await getCampaignTaxonomyIntelligence(campSql, 12, { workspaceId: 1, surface: 'related', includeRelated: true });
@@ -453,7 +462,7 @@ describe('50C. Per-Campaign taxonomy_refresh_days Cadence & Fleet/Direct Sync En
       if (/FROM tracked_keywords tk/i.test(q)) return [{ keyword_id: 71, term: 'easy sheet pan dinner', canonical_keyword: 'sheet pan dinner', slug: 'easy-sheet-pan-dinner' }];
       if (/FROM keyword_expansions ke/i.test(q)) return [{ id: 91, seed_keyword_id: 71, seed_term: 'easy sheet pan dinner', term: 'quick sheet pan meals', expanded_term: 'quick sheet pan meals', slug: 'quick-sheet-pan-meals' }];
       if (/FROM workspace_settings/i.test(q)) return [{ execution_mode: 'fleet', extraction_targets: { taxonomy_refresh_days: 7 } }];
-      if (/AS organic_serp_count/i.test(q)) return [{ all_count: 2, organic_serp_count: 0, newborn_count: 1, related_count: 1, creators_count: 0, promoted_ads_count: 0, zero_annotation_pins_count: 0, total_unique_slugs: 0 }];
+      if (/AS row_kind/i.test(q)) return [{ row_kind: 'counts', all_count: 2, active_serp_count: 0, displaced_vault_count: 0, newborn_count: 1, related_count: 1, zero_annotation_pins_count: 0 }];
       return [];
     });
     await getKeywordTaxonomyIntelligence(kwSql, 71, { workspaceId: 1, surface: 'all', includeRelated: true });
