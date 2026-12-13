@@ -15,6 +15,7 @@ import { getDomainsClientActionsMembers } from './domains-client-actions.mjs';
 
 export function getDomainsClientAppScript() {
   return `    function domainsApp(initialDomain = '', scopedFolderId = '') {
+      const _vfMixin = window.PAE.createVisualFeedMixin({ toastMethodName: 'showToast' });
       return {
 ${getDomainsClientStateMembers()},
 

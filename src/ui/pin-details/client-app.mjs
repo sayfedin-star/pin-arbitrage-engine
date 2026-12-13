@@ -16,7 +16,7 @@ import { getPinDetailsClientRelatedMembers } from './client-related.mjs';
 
 export function getPinDetailsClientAppScripts() {
   return `    function pinDetailApp(pinId) {
-      return {
+      const app = {
 ${getPinDetailsClientStateMembers()},
 
 ${getPinDetailsClientTelemetryMembers()},
@@ -33,6 +33,20 @@ ${getPinDetailsClientCampaignsMembers()},
 
 ${getPinDetailsClientRelatedMembers()}
       };
+      const origOpenFeed = app.openCreatorVisualFeed;
+      if (typeof origOpenFeed === 'function') {
+        app.openCreatorVisualFeed = async function(username, contextOrOpts) {
+          const clean = typeof this.cleanHandle === 'function' ? this.cleanHandle(username || '') : String(username || '').replace(/^@+/, '').trim();
+          if (clean && typeof this.isHandlePersonalAccount === 'function' && this.isHandlePersonalAccount(clean)) {
+            if (typeof this.showToast === 'function') {
+              this.showToast('@' + clean + ' is a Personal Account and is excluded from 50-pin preview.', 'warning');
+            }
+            return false;
+          }
+          return origOpenFeed.call(this, username, contextOrOpts);
+        };
+      }
+      return app;
     }
 
     if (typeof window !== 'undefined') {

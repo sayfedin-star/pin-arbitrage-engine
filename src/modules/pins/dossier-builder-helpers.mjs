@@ -365,6 +365,7 @@ export function buildDossierRelatedPinsPayload(relatedPinsContext, cleanPinId) {
     seed_status: relatedRaw.seed_status || 'not_seeded',
     last_crawled_at: relatedRaw.last_crawled_at || null,
     total_related_pins: Number(relatedRaw.total_related_pins || 0),
+    filtered_total: Number(relatedRaw.filtered_total ?? relatedRaw.total_related_pins ?? 0),
     fresh_30d_count: Number(relatedRaw.fresh_30d_count ?? relatedRaw.summary?.fresh_30d_count ?? 0),
     launch_url: relatedRaw.launch_url || `/api/pins/${cleanPinId}/related-pins/crawl`,
     summary: relatedRaw.summary || emptyRelated.summary,

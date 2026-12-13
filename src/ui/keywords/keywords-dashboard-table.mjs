@@ -1,8 +1,6 @@
 /**
  * Keywords Dashboard — High-Density Calm Slate Table View & Pagination (< 170 LOC)
  */
-const ICON_BTN = 'inline-flex items-center justify-center w-7 h-7 rounded-lg kw-ico focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-slate-400';
-
 export function getKeywordsDashboardTableHtml() {
   return `      <section id="keywords-dashboard-table" class="rounded-2xl kw-s shadow-xs overflow-hidden">
         <div class="overflow-x-auto">
@@ -20,7 +18,6 @@ export function getKeywordsDashboardTableHtml() {
                 <th x-show="visibleColumns.status" class="py-3 px-3 w-24 text-center">Status</th>
                 <th x-show="visibleColumns.created_at" class="py-3 px-3 w-32">Date Added</th>
                 <th x-show="visibleColumns.last_crawled" class="py-3 px-3 w-32">Last Crawled</th>
-                <th x-show="visibleColumns.actions" class="py-3 px-4 w-32 text-right">Actions</th>
               </tr>
             </thead>
             <tbody class="divide-y kw-d text-xs">
@@ -34,7 +31,6 @@ export function getKeywordsDashboardTableHtml() {
                     <td x-show="visibleColumns.status" class="py-3.5 px-3 text-center"><div class="h-5 w-14 bg-slate-200 dark:bg-slate-800 rounded-full mx-auto"></div></td>
                     <td x-show="visibleColumns.created_at" class="py-3.5 px-3"><div class="h-3 w-16 bg-slate-200 dark:bg-slate-800 rounded"></div></td>
                     <td x-show="visibleColumns.last_crawled" class="py-3.5 px-3"><div class="h-3 w-16 bg-slate-200 dark:bg-slate-800 rounded"></div></td>
-                    <td x-show="visibleColumns.actions" class="py-3.5 px-4 text-right"><div class="h-6 w-20 bg-slate-200 dark:bg-slate-800 rounded-lg ml-auto"></div></td>
                   </tr>
                 </template>
               </template>
@@ -90,16 +86,6 @@ export function getKeywordsDashboardTableHtml() {
                     </td>
                     <td x-show="visibleColumns.created_at" class="py-3 px-3 kw-n text-xs"><span class="font-medium kw-t block" x-text="kw._relativeCreatedAt || formatRelativeTime(kw.created_at)"></span><span class="text-[10px] kw-m block truncate" x-text="kw._formattedCreatedAt || formatLocaleDate(kw.created_at)"></span></td>
                     <td x-show="visibleColumns.last_crawled" class="py-3 px-3 kw-n text-xs"><span class="font-medium kw-t block" x-text="kw._relativeCrawledAt || formatRelativeTime(kw.last_crawled_at)"></span><span class="text-[10px] kw-m block truncate" x-text="kw._formattedCrawledAt || formatLocaleDate(kw.last_crawled_at)"></span></td>
-                    <td x-show="visibleColumns.actions" class="py-3 px-4 text-right" @click.stop>
-                      <div class="flex items-center justify-end gap-1.5">
-                        <button type="button" @click="switchToSerpStudio(kw)" class="px-2.5 py-1 rounded-lg kw-pri text-xs font-semibold inline-flex items-center gap-1 kw-rf"><span>Studio</span><i data-lucide="arrow-right" class="w-3 h-3" aria-hidden="true"></i></button>
-                        <button type="button" @click="rescanKeyword(kw.id, true)" :disabled="syncingKeywordId === kw.id" aria-label="Sync keyword SERP" class="${ICON_BTN}" :title="'Dispatch SERP sync (Top ' + (kw.target_pin_count || appSettings.default_serp_top_n || 25) + ')'"><i data-lucide="refresh-cw" class="w-3.5 h-3.5" :class="syncingKeywordId === kw.id ? 'animate-spin' : ''" aria-hidden="true"></i></button>
-                        <button type="button" @click="activeFolderId ? removeKeywordFromActiveFolder(kw) : deleteKeyword(kw.id)" :aria-label="activeFolderId ? 'Remove keyword from campaign' : 'Delete keyword'" class="${ICON_BTN}">
-                          <span x-show="activeFolderId" class="inline-flex"><i data-lucide="folder-minus" class="w-3.5 h-3.5" aria-hidden="true"></i></span>
-                          <span x-show="!activeFolderId" class="inline-flex"><i data-lucide="trash-2" class="w-3.5 h-3.5" aria-hidden="true"></i></span>
-                        </button>
-                      </div>
-                    </td>
                   </tr>
                 </template>
               </template>
@@ -124,10 +110,10 @@ export function getKeywordsDashboardTableHtml() {
             <div class="flex flex-wrap items-center gap-3 kw-m text-[11px]">
               <span x-text="'Showing ' + dashboardRangeStart + '–' + dashboardRangeEnd + ' of ' + filteredDashboardKeywords.length + ' keywords'"></span>
               <select x-model="dashboardPageSize" @change="dashboardPage = 1" aria-label="Keywords per page" class="px-2 py-0.5 rounded-md kw-s kw-t text-[11px] cursor-pointer kw-rf">
-                <option :value="10">10 / page</option><option :value="25">25 / page</option><option :value="50">50 / page</option><option value="all">All</option>
+                <option :value="10">10 / page</option><option :value="25">25 / page</option><option :value="50">50 / page</option><option :value="100">100 / page</option>
               </select>
             </div>
-            <template x-if="dashboardPageSize !== 'all' && dashboardTotalPages > 1">
+            <template x-if="dashboardTotalPages > 1">
               <div class="flex items-center gap-1">
                 <button type="button" @click="setDashboardPage(effectiveDashboardPage - 1)" :disabled="effectiveDashboardPage <= 1" aria-label="Previous page" class="px-2.5 py-1 rounded-lg kw-btn disabled:opacity-40 kw-rf">Prev</button>
                 <template x-for="(p, pIdx) in dashboardPageNumbers" :key="'p-' + pIdx + '-' + p">

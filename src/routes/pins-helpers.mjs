@@ -138,7 +138,8 @@ export async function executePinAnnotationsRecheckRoute(request, reply) {
       success: false,
       error: 'ANNOTATIONS_RECHECK_FAILED',
       message: redactSecrets(recheck.error || 'Failed to re-check Vision Tags from PinResource.'),
-      pin_id: pinId
+      pin_id: pinId,
+      ...(recheck.confirmed_deleted ? { confirmed_deleted: true, is_deleted: true, deleted_status: recheck.deleted_status } : {})
     }, recheck.status || 502, 0);
   }
 

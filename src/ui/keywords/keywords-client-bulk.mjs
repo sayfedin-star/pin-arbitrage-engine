@@ -188,7 +188,16 @@ export function getKeywordsClientBulkMembers() {
             });
             const data = await res.json().catch(() => ({}));
             if (!res.ok) throw new Error(data?.message || data?.error || ('HTTP ' + res.status));
-            kw.is_active = nextActive;
+            if (!Object.isFrozen(kw)) kw.is_active = nextActive;
+            if (Array.isArray(this.keywords) && this.keywords.length > 0) {
+              this.keywords = this._freezeRows(this.keywords.map(row => (
+                String(row?.id) === String(kw.id) ? { ...row, is_active: nextActive } : row
+              )));
+            }
+            if (this.selectedKeyword && String(this.selectedKeyword.id) === String(kw.id)) {
+              if (!Object.isFrozen(this.selectedKeyword)) this.selectedKeyword.is_active = nextActive;
+              else this.selectedKeyword = this._freezeShallow({ ...this.selectedKeyword, is_active: nextActive });
+            }
             this.showToast(nextActive ? 'Tracking resumed.' : 'Tracking paused.', 'success');
           } catch (err) {
             this.showToast('Status update failed: ' + err.message, 'error');
@@ -208,7 +217,7 @@ export function getKeywordsClientBulkMembers() {
             const res = await (window.apiFetch || fetch)(this.getApiUrl('/api/keywords?id=' + encodeURIComponent(id)), { method: 'DELETE' });
             const data = await res.json().catch(() => ({}));
             if (!res.ok) throw new Error(data?.message || data?.error || ('HTTP ' + res.status));
-            this.keywords = this.keywords.filter(k => k.id !== id);
+            this.keywords = this._freezeRows((this.keywords || []).filter(k => k.id !== id));
             if (this.selectedKeyword?.id === id) this.switchToDashboard();
             this.showToast('Keyword deleted.', 'success');
           } catch (err) {
@@ -222,7 +231,7 @@ export function getKeywordsClientBulkMembers() {
             : null;
           const bootFolders = Array.isArray(boot?.folders) ? boot.folders : (Array.isArray(boot) ? boot : null);
           if (bootFolders !== null) {
-            this.folders = bootFolders;
+            this.folders = this._freezeRows(bootFolders);
             return;
           }
           this.isFoldersLoading = true;
@@ -230,7 +239,7 @@ export function getKeywordsClientBulkMembers() {
             const res = await (window.apiFetch || fetch)(this.getApiUrl('/api/folders?lite=true'));
             if (res.ok) {
               const data = await res.json();
-              this.folders = Array.isArray(data) ? data : (data.folders || []);
+              this.folders = this._freezeRows(Array.isArray(data) ? data : (data.folders || []));
             }
           } catch (err) {
             console.error('fetchFolders error:', err);
@@ -275,7 +284,7 @@ export function getKeywordsClientBulkMembers() {
           const kwId = this.selectedKeyword?.id;
           if (!kwId) {
             this._abortReqGate('kwFolders');
-            this.currentKeywordFolders = [];
+            this.currentKeywordFolders = this._freezeRows([]);
             return;
           }
           const req = this._getReqGate('kwFolders').next();
@@ -286,7 +295,7 @@ export function getKeywordsClientBulkMembers() {
             if (res.ok) {
               const data = await res.json();
               if (!req.isCurrent() || String(this.selectedKeyword?.id) !== String(kwId)) return;
-              this.currentKeywordFolders = Array.isArray(data) ? data : (data.folders || []);
+              this.currentKeywordFolders = this._freezeRows(Array.isArray(data) ? data : (data.folders || []));
             }
           } catch (_) {}
         },

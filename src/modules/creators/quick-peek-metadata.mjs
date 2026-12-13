@@ -17,8 +17,10 @@ import {
 } from '../../domain/normalizers.mjs';
 import { resolveCreatorVerifiedDomains } from '../../domain/verified-domain-ownership.mjs';
 import { sanitizeDestinationUrl, sanitizeHttpUrl, sanitizeWireMetadata } from '../../domain/wire-sanitizer.mjs';
+import { checkPinterestCircuitBreaker } from '../../http/security-and-response.mjs';
 import { DEFAULT_WORKSPACE_ID, parsePositiveWorkspaceId } from '../workspaces/context.mjs';
 import { queryWorkspaceOwnedPinIds } from '../workspaces/ownership-sql.mjs';
+import { classifyFetchedCreatorProfile } from '../fanout/creator-metrics-due-sql.mjs';
 
 const PIN_ID_RE = /^[0-9]{10,30}$/;
 
@@ -68,7 +70,8 @@ export async function resolveQuickPeekCreatorMetadata(sql, {
   widgetUser = null,
   probePublicHeader = false,
   fetchUserResourceFn = fetchUserResource,
-  onWwwRateLimit = null
+  onWwwRateLimit = null,
+  env = null
 } = {}) {
   const handle = normalizePinterestUsername(admission?.username || widgetUser?.username);
   let profileRow = admission?.profileRow || null;
@@ -98,47 +101,50 @@ export async function resolveQuickPeekCreatorMetadata(sql, {
   let probedHeader = null;
   if (!admission?.is_enrolled_competitor && !profileRow && !nonBizCache && probePublicHeader && typeof fetchUserResourceFn === 'function') {
     try {
-      const res = await fetchUserResourceFn(handle, '', { timeoutMs: 4000 });
-      if (res?.rate_limited === true || res?.status === 429 || res?.status === 403) {
-        if (typeof onWwwRateLimit === 'function') await onWwwRateLimit(res);
-      } else if (res?.notFound === true || res?.status === 404 || res?.status === 410) {
-        nonBizCache = { handle, classification: 'not_found', is_personal_account: false, http_status: res.status || 404, cached_at: new Date().toISOString() };
-        await cacheNonBusinessCreator30d(sql, handle, nonBizCache);
-      } else if (res?.ok === true) {
-        probedHeader = res;
-        const hasSignal = Boolean(
-          res.username || res.display_name || res.full_name ||
-          res.pin_count != null || res.total_pins != null ||
-          res.monthly_reach != null || res.profile_views != null ||
-          res.is_partner !== undefined
-        );
-        const reach = Number(res.monthly_reach ?? 0);
-        const views = Number(res.profile_views ?? 0);
-        const pinsCnt = Math.max(Number(res.total_pins ?? res.pin_count ?? 0), Number(widgetUser?.pin_count ?? 0));
-        const boardsCnt = Number(res.total_boards ?? res.board_count ?? 0);
-        const followers = Math.max(Number(res.follower_count ?? 0), Number(widgetUser?.follower_count ?? 0));
-        const isDeadShell = hasSignal && reach <= 0 && views <= 0 && pinsCnt === 0 && boardsCnt === 0;
-        const isPersonal = hasSignal && !isDeadShell && reach <= 0 && views <= 0 && (
-          String(res.account_type || '').toLowerCase() === 'personal' ||
-          res.is_partner === false ||
-          pinsCnt > 0 || followers > 0
-        );
-        if (isPersonal || isDeadShell) {
-          nonBizCache = {
-            handle,
-            classification: isPersonal ? 'personal' : 'dead_shell',
-            is_personal_account: isPersonal,
-            display_name: decodeHtmlEntities(toSafePrimitiveString(res.display_name || res.full_name || handle)),
-            avatar_url: sanitizeHttpUrl(toSafePrimitiveString(res.avatar_url || res.image_small_url || '')) || null,
-            website_url: sanitizeDestinationUrl(toSafePrimitiveString(res.website_url || '')) || null,
-            domain_verified: res.domain_verified === true,
-            is_verified_merchant: Boolean(res.is_verified_merchant),
-            follower_count: followers,
-            total_pins: pinsCnt,
-            total_boards: boardsCnt,
-            cached_at: new Date().toISOString()
-          };
-          await cacheNonBusinessCreator30d(sql, handle, nonBizCache);
+      const cb = await checkPinterestCircuitBreaker(env || {}, 'www');
+      if (!cb?.active) {
+        const res = await fetchUserResourceFn(handle, '', { timeoutMs: 4000 });
+        if (res?.rate_limited === true || res?.status === 429 || res?.status === 403) {
+          if (typeof onWwwRateLimit === 'function') await onWwwRateLimit(res);
+        } else {
+          const mergedRes = (res?.ok === true && widgetUser)
+            ? {
+                ...res,
+                total_pins: Math.max(Number(res.total_pins ?? res.pin_count ?? 0), Number(widgetUser?.pin_count ?? 0)),
+                follower_count: Math.max(Number(res.follower_count ?? 0), Number(widgetUser?.follower_count ?? 0))
+              }
+            : res;
+          const classified = classifyFetchedCreatorProfile(mergedRes, handle);
+          if (classified.classification === 'not_found') {
+            nonBizCache = {
+              handle,
+              classification: 'not_found',
+              is_personal_account: false,
+              http_status: classified.httpStatus || 404,
+              cached_at: new Date().toISOString()
+            };
+            await cacheNonBusinessCreator30d(sql, handle, nonBizCache);
+          } else if (res?.ok === true) {
+            probedHeader = res;
+            if (classified.classification === 'personal' || classified.classification === 'dead_shell') {
+              const isPersonal = classified.classification === 'personal';
+              nonBizCache = {
+                handle,
+                classification: classified.classification,
+                is_personal_account: isPersonal,
+                display_name: decodeHtmlEntities(toSafePrimitiveString(res.display_name || res.full_name || handle)),
+                avatar_url: sanitizeHttpUrl(toSafePrimitiveString(res.avatar_url || res.image_small_url || '')) || null,
+                website_url: sanitizeDestinationUrl(toSafePrimitiveString(res.website_url || '')) || null,
+                domain_verified: res.domain_verified === true,
+                is_verified_merchant: Boolean(res.is_verified_merchant),
+                follower_count: Number(classified.payload?.follower_count ?? 0),
+                total_pins: Number(classified.payload?.total_pins ?? 0),
+                total_boards: Number(classified.payload?.total_boards ?? 0),
+                cached_at: new Date().toISOString()
+              };
+              await cacheNonBusinessCreator30d(sql, handle, nonBizCache);
+            }
+          }
         }
       }
     } catch (err) {
@@ -199,8 +205,8 @@ export async function resolveQuickPeekCreatorMetadata(sql, {
     follower_count: Number(profileRow?.follower_count ?? probedHeader?.follower_count ?? nonBizCache?.follower_count ?? widgetUser?.follower_count ?? 0) || 0,
     total_pins: Number(profileRow?.total_pins ?? probedHeader?.total_pins ?? nonBizCache?.total_pins ?? widgetUser?.pin_count ?? 0) || 0,
     total_boards: Number(profileRow?.total_boards ?? probedHeader?.total_boards ?? nonBizCache?.total_boards ?? 0) || 0,
-    monthly_reach: isPersonalAccount ? null : (profileRow?.monthly_reach != null ? Number(profileRow.monthly_reach) : (probedHeader?.monthly_reach != null ? Number(probedHeader.monthly_reach) : null)),
-    profile_views: isPersonalAccount ? null : (profileRow?.profile_views != null ? Number(profileRow.profile_views) : (probedHeader?.profile_views != null ? Number(probedHeader.profile_views) : null))
+    monthly_reach: isPersonalAccount ? null : (profileRow?.monthly_reach != null ? Number(profileRow.monthly_reach) : ((probedHeader?.monthly_reach ?? probedHeader?.total_audience) != null ? Number(probedHeader.monthly_reach ?? probedHeader.total_audience) : null)),
+    profile_views: isPersonalAccount ? null : (profileRow?.profile_views != null ? Number(profileRow.profile_views) : ((probedHeader?.profile_views ?? probedHeader?.monthly_views) != null ? Number(probedHeader.profile_views ?? probedHeader.monthly_views) : null))
   };
 
   return {

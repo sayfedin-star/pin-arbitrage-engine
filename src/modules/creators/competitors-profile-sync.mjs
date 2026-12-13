@@ -20,6 +20,7 @@ import {
   sanitizeCreatorProfileWire
 } from './competitors-seeds-and-admin.mjs';
 import {
+  makeTransientCreatorVerificationError,
   pruneOrReportDeadCreator,
   resolveCompetitorSyncCookie,
   loadCompetitorHistoryBaselines,
@@ -109,6 +110,8 @@ export async function trackCompetitor(
       hasSyncedTelemetry = true;
       if (!display_name && res.display_name) display_name = res.display_name;
       await deleteCreatorNonBusinessCacheBatch(sql, [cleanUsername]);
+    } else if (!existing?.id && classified.classification === 'transient_error') {
+      throw makeTransientCreatorVerificationError(cleanUsername, classified.httpStatus);
     }
   }
 

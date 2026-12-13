@@ -212,6 +212,7 @@ export async function loadPinRelatedPinsContext(sql, pinId, {
             OR COALESCE(title, '') ILIKE ${likePattern}
             OR COALESCE(domain, '') ILIKE ${likePattern}
             OR COALESCE(ocr_text, '') ILIKE ${likePattern}
+            OR COALESCE(creator_username, '') ILIKE ${likePattern}
             OR candidate_pin_id ILIKE ${likePattern})
       ),
       paged_outgoing AS (

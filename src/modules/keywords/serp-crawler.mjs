@@ -11,7 +11,7 @@ import {
   getWorkspaceSettingsBundle,
   resolveActivePinterestCookie
 } from '../workspaces/context.mjs';
-import { autoDiscoverFolderCreatorsForKeyword } from './folders-crud.mjs';
+import { runPostSerpCreatorAutoDiscovery } from './serp-crawler-creator-gate.mjs';
 import { invalidateGlobalPulseCache } from '../../lib/cache-registry.mjs';
 import { safeWaitUntil, redactSecrets } from '../../http/security-and-response.mjs';
 import { getAppSettings, resolveEffectiveSerpQuota } from './settings.mjs';
@@ -388,7 +388,26 @@ export async function crawlKeywordSERP(sql, keywordId, optionsOrCookie = {}, may
     });
     leaseCommittedInTx = true;
 
-    safeWaitUntil(options?.ctx || null, () => autoDiscoverFolderCreatorsForKeyword(sql, kid, { workspaceId: effectiveWorkspaceId }), `autoDiscoverFolderCreators:${effectiveWorkspaceId}:${kid}`);
+    const runCreatorDiscovery = () => runPostSerpCreatorAutoDiscovery(sql, {
+      keywordId: kid,
+      workspaceId: effectiveWorkspaceId,
+      env: options.env || null,
+      ...(typeof options.fetchUserResourceFn === 'function' ? { fetchUserResourceFn: options.fetchUserResourceFn } : {}),
+      probeNewCreators: options.probeNewCreators !== false,
+      ...(options.creatorGateMaxProbes != null ? { maxProbes: options.creatorGateMaxProbes } : {}),
+      ...(options.creatorGateTimeoutMs != null ? { timeoutMs: options.creatorGateTimeoutMs } : {})
+    });
+    let creatorDiscoveryResult = null;
+    if (options.awaitCreatorDiscovery === true || options.await_creator_discovery === true) {
+      try {
+        creatorDiscoveryResult = await runCreatorDiscovery();
+      } catch (err) {
+        if (isPgProgrammingError(err)) throw err;
+        console.warn(`[serp-crawler] Creator gate discovery warning for ws=${effectiveWorkspaceId} kw=${kid}:`, redactSecrets(err?.message || String(err)));
+      }
+    } else {
+      safeWaitUntil(options?.ctx || null, runCreatorDiscovery, `autoDiscoverFolderCreators:${effectiveWorkspaceId}:${kid}`);
+    }
     safeWaitUntil(options?.ctx || null, () => ensureKeywordTaxonomySynced(sql, { keywordId: kid, keyword: keywordRow.keyword, interestId: keywordRow.interest_id, taxonomyCheckedAt: keywordRow.taxonomy_checked_at, refreshDays: effectiveWsSettings?.default_taxonomy_refresh_days ?? 7, env: options.env || null }), `syncKeywordTaxonomy:${kid}`);
     invalidateGlobalPulseCache(effectiveWorkspaceId, explicitFolderId).catch((err) => {
       console.warn(`[serp-crawler] Pulse cache invalidation warning for ws=${effectiveWorkspaceId}:`, redactSecrets(err?.message || String(err)));
@@ -397,6 +416,7 @@ export async function crawlKeywordSERP(sql, keywordId, optionsOrCookie = {}, may
     return {
       success: true,
       ...(crawlStatus === 'partial' ? { incomplete: true } : {}),
+      ...(creatorDiscoveryResult ? { creator_discovery: creatorDiscoveryResult } : {}),
       mode: authPassSucceeded && guestPassSucceeded ? 'dual' : (authPassSucceeded ? 'auth_only' : 'guest_only'),
       auth_expired: Boolean(authFetchRes?.authExpired),
       keyword: keywordRow.keyword,

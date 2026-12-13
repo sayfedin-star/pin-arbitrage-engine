@@ -81,9 +81,12 @@ export function getPinDetailsClientRelatedMembers() {
             }
             if (seq !== this._relatedLoadSeq || !lastData) return;
             this._relatedServerFiltered = Boolean(cleanQuery || (this.relatedLinkFilter && this.relatedLinkFilter !== 'all'));
-            this.dossier.related_pins.nodes = (typeof window !== 'undefined' && window.PAE && typeof window.PAE.freezeRows === 'function')
-              ? window.PAE.freezeRows(collected)
-              : collected;
+            const prepared = typeof this._prepareRelatedNodes === 'function' ? this._prepareRelatedNodes(collected) : collected;
+            this.dossier.related_pins.nodes = typeof this._freezeLeafRows === 'function'
+              ? this._freezeLeafRows(prepared)
+              : ((typeof window !== 'undefined' && window.PAE && typeof window.PAE.freezeRows === 'function')
+                ? window.PAE.freezeRows(prepared)
+                : prepared);
             if (lastData.summary && typeof lastData.summary === 'object') this.dossier.related_pins.summary = lastData.summary;
             if (lastData.total_related_pins !== undefined) this.dossier.related_pins.total_related_pins = Number(lastData.total_related_pins || 0);
             if (lastData.filtered_total !== undefined) this.dossier.related_pins.filtered_total = Number(lastData.filtered_total || 0);

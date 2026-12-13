@@ -152,6 +152,9 @@ export async function executeIntakeSerpAndFleetDispatch(sql, {
             capsule_mode: capsuleMode,
             skip_top_enrich: options.skip_top_enrich === true,
             force: Boolean(options.force),
+            ...(typeof options.fetchUserResourceFn === 'function' ? { fetchUserResourceFn: options.fetchUserResourceFn } : {}),
+            ...(options.probeNewCreators !== undefined ? { probeNewCreators: options.probeNewCreators } : {}),
+            ...(options.awaitCreatorDiscovery === true || options.await_creator_discovery === true ? { awaitCreatorDiscovery: true } : {}),
             env: options.env || null,
             ctx: options.ctx || null
           });

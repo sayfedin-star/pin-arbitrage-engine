@@ -160,10 +160,10 @@ export function getPinDetailsLeftRailHtml() {
           <template x-if="uniqueTrackedCampaigns.length > 0">
             <div class="flex flex-wrap gap-1.5">
               <template x-for="tc in uniqueTrackedCampaigns" :key="tc.folder_id + '-' + (tc.source_type || 'tracked')">
-                <a :href="'/campaigns/' + tc.folder_id" class="pd-btn pd-btn-m pd-f font-medium">
+                <a :href="'/campaigns/' + tc.folder_id" class="pd-btn pd-btn-m pd-f font-medium max-w-full flex-wrap text-left">
                   <span class="w-1.5 h-1.5 rounded-full bg-slate-500 dark:bg-slate-400 shrink-0"></span>
-                  <span class="truncate max-w-[140px]" x-text="decodeText(tc.folder_name || ('Campaign #' + tc.folder_id))"></span>
-                  <span class="font-mono text-[9.5px] uppercase pd-m" x-text="formatCampaignSourceBadge(tc)"></span>
+                  <span class="break-words" x-text="decodeText(tc.folder_name || ('Campaign #' + tc.folder_id))"></span>
+                  <span class="font-mono text-[9.5px] uppercase pd-m shrink-0" x-text="formatCampaignSourceBadge(tc)"></span>
                 </a>
               </template>
             </div>
@@ -177,9 +177,9 @@ export function getPinDetailsLeftRailHtml() {
               <div class="pd-lbl" x-text="'Dual-SERP Keywords (' + dossier.dual_serp.ranking_keywords.length + ')'"></div>
               <div class="flex flex-wrap gap-1">
                 <template x-for="kw in (dossier?.dual_serp?.ranking_keywords || [])" :key="kw.keyword_id || kw.keyword">
-                  <a :href="buildKeywordHref(kw.keyword)" class="pd-btn pd-btn-m pd-f text-[10.5px] font-normal">
-                    <span class="truncate max-w-[150px]" x-text="decodeText(kw.keyword)"></span>
-                    <span class="font-mono tabular-nums font-semibold pd-i" x-text="formatKeywordRankBadge(kw, true)"></span>
+                  <a :href="buildKeywordHref(kw.keyword)" class="pd-btn pd-btn-m pd-f text-[10.5px] font-normal max-w-full flex-wrap text-left">
+                    <span class="break-words" x-text="decodeText(kw.keyword)"></span>
+                    <span class="font-mono tabular-nums font-semibold pd-i shrink-0" x-text="formatKeywordRankBadge(kw, true)"></span>
                   </a>
                 </template>
               </div>
@@ -189,9 +189,9 @@ export function getPinDetailsLeftRailHtml() {
           <template x-if="dossier?.newborn_context">
             <div class="flex items-center justify-between gap-2 text-[11px] pd-well px-2.5 py-1.5">
               <div class="min-w-0">
-                <div class="font-medium pd-i truncate" x-text="dossier.newborn_context.seed_query ? ('Newborn · ' + decodeText(dossier.newborn_context.seed_query)) : 'Newborn Discovery'"></div>
+                <div class="font-medium pd-i break-words" x-text="dossier.newborn_context.seed_query ? ('Newborn · ' + decodeText(dossier.newborn_context.seed_query)) : 'Newborn Discovery'"></div>
                 <template x-if="dossier.newborn_context.discovery_surface">
-                  <div class="text-[10px] font-mono pd-m truncate" x-text="'Surface: ' + dossier.newborn_context.discovery_surface"></div>
+                  <div class="text-[10px] font-mono pd-m break-words" x-text="'Surface: ' + dossier.newborn_context.discovery_surface"></div>
                 </template>
               </div>
               <span class="pd-pill font-mono uppercase shrink-0" x-text="dossier.newborn_context.stage || 'discovered'"></span>

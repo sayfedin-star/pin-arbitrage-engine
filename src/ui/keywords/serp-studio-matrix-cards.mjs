@@ -50,7 +50,7 @@ export function renderSerpStudioMatrixCards() {
 
                   <div class="space-y-1">
                     <a :href="getPinDossierUrl(pin)" @click.stop class="text-xs font-semibold kw-i hover:underline line-clamp-2 leading-snug block" title="Open Dedicated Pin Intelligence" x-text="decodeText(pin.title || 'Untitled Pin')"></a>
-                    <div class="flex items-center flex-wrap gap-1.5 text-[10px] kw-n"><template x-if="pin.is_deleted||pin.metadata?.is_deleted"><span class="px-1.5 rounded text-[9px] font-semibold kw-rose shrink-0">Removed · 404</span></template>
+                    <div class="flex items-center flex-wrap gap-1.5 text-[10px] kw-n"><a :href="externalPinterestPinUrl(pin.pin_id)" @click.stop target="_blank" rel="noopener noreferrer" class="kw-m hover:underline truncate kw-rf rounded" title="Open on Pinterest" x-text="'#' + pin.pin_id"></a><template x-if="pin.is_deleted||pin.metadata?.is_deleted"><span class="px-1.5 rounded text-[9px] font-semibold kw-rose shrink-0">Removed · 404</span></template>
                       <span class="px-1.5 py-0.2 rounded text-[9px] kw-n border kw-p shrink-0" x-text="formatPinCreationMethod(pin)"></span>
                       <template x-if="formatNewbornAge(pin) || formatPinAge(pin)">
                         <span class="inline-flex items-center gap-0.5 kw-m text-[9px] shrink-0" :title="'Created: ' + formatPinCreated(pin)">
@@ -79,9 +79,6 @@ export function renderSerpStudioMatrixCards() {
                     <div>
                       <span class="kw-m text-[10px]">Saves: </span>
                       <strong class="kw-i" x-text="formatNumber(pin.save_count ?? pin.metadata?.raw_saves)"></strong>
-                      <template x-if="getPaceDelta(pin, 'saves') && getPaceDelta(pin, 'saves') !== '0'">
-                        <span class="text-emerald-700 dark:text-emerald-400 text-[10px] font-semibold ml-1" x-text="getPaceDelta(pin, 'saves')"></span>
-                      </template>
                     </div>
                     <span class="px-2 py-0.5 rounded text-[10px] font-semibold kw-n" :class="pinVelocityBadgeClass(pin)" x-text="formatVelocitySafe(pin.daily_save_velocity, pin)"></span>
                   </div>
@@ -140,7 +137,7 @@ export function renderSerpStudioMatrixFooter() {
               </template>
             </div>
 
-            <template x-if="pinPageSize !== 'all' && pinTotalPages > 1">
+            <template x-if="pinTotalPages > 1">
               <div class="flex items-center gap-1">
                 <button type="button" @click="setPinPage(1)" :disabled="effectivePinPage <= 1" aria-label="First page" class="${PAGE_ICON}"><i data-lucide="chevrons-left" class="w-4 h-4" aria-hidden="true"></i></button>
                 <button type="button" @click="setPinPage(effectivePinPage - 1)" :disabled="effectivePinPage <= 1" aria-label="Previous page" class="${PAGE_ICON}"><i data-lucide="chevron-left" class="w-4 h-4" aria-hidden="true"></i></button>

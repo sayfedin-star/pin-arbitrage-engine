@@ -99,7 +99,7 @@ ${renderIntelPopularPinsRow()}
             </div>
 
             <template x-if="intelDominanceView === 'domains'">
-              <div class="space-y-2">
+              <div class="space-y-2 max-h-96 overflow-y-auto pr-1">
                 <template x-for="dom in serpIntelV6.dominance.topDomains" :key="dom.domain">
                   <div class="${DOM_ROW}">
                     <div class="min-w-0 flex-1 space-y-1">
@@ -122,7 +122,7 @@ ${renderIntelPopularPinsRow()}
             </template>
 
             <template x-if="intelDominanceView === 'creators'">
-              <div class="space-y-2">
+              <div class="space-y-2 max-h-96 overflow-y-auto pr-1">
                 <template x-for="cr in serpIntelV6.dominance.topCreators" :key="cr.key">
                   <div class="${DOM_ROW}">
                     <div class="min-w-0 flex-1 space-y-1">

@@ -76,6 +76,73 @@ export function getDomainsClientCreatorsMembers() {
           return null;
         },
 
+        _findCreatorFlagsInState(cleanLowerHandle) {
+          let rawPersonal = null;
+          let rawTracked = null;
+          const merge = (pers, trk) => {
+            if (rawPersonal == null && pers != null) rawPersonal = pers;
+            if (rawTracked == null && trk != null) rawTracked = trk;
+          };
+          const dd = this.dossierData;
+          if (dd && typeof dd === 'object') {
+            const ownerUser = dd.official_owner_username || (dd.summary && dd.summary.official_owner_username) || '';
+            if (ownerUser && this.cleanHandle(ownerUser).toLowerCase() === cleanLowerHandle) {
+              merge(
+                dd.official_owner_is_personal ?? dd.summary?.official_owner_is_personal ?? null,
+                dd.official_owner_is_tracked ?? dd.summary?.official_owner_is_tracked ?? null
+              );
+            }
+            const dossierAcc = this._findDossierAccount(cleanLowerHandle);
+            if (dossierAcc) merge(dossierAcc.is_personal_account ?? null, dossierAcc.is_tracked_in_workspace ?? null);
+            if (rawPersonal == null && Array.isArray(dd.ranked_pins)) {
+              for (let i = 0; i < dd.ranked_pins.length; i++) {
+                const p = dd.ranked_pins[i];
+                if (p && this.cleanHandle(p.creator_username).toLowerCase() === cleanLowerHandle) {
+                  merge(p.creator_is_personal_account ?? p.is_personal_account ?? null, p.creator_is_tracked_in_workspace ?? p.is_tracked_in_workspace ?? null);
+                  if (rawPersonal != null && rawTracked != null) break;
+                }
+              }
+            }
+            if (rawPersonal == null && Array.isArray(dd.money_urls)) {
+              for (let i = 0; i < dd.money_urls.length && rawPersonal == null; i++) {
+                const pins = dd.money_urls[i] && Array.isArray(dd.money_urls[i].pins) ? dd.money_urls[i].pins : [];
+                for (let j = 0; j < pins.length; j++) {
+                  const p = pins[j];
+                  if (p && this.cleanHandle(p.creator_username).toLowerCase() === cleanLowerHandle) {
+                    merge(p.creator_is_personal_account ?? p.is_personal_account ?? null, p.creator_is_tracked_in_workspace ?? p.is_tracked_in_workspace ?? null);
+                    if (rawPersonal != null) break;
+                  }
+                }
+              }
+            }
+            if (rawPersonal == null && Array.isArray(dd.keyword_monopoly)) {
+              for (let i = 0; i < dd.keyword_monopoly.length && rawPersonal == null; i++) {
+                const slots = dd.keyword_monopoly[i] && Array.isArray(dd.keyword_monopoly[i].slots) ? dd.keyword_monopoly[i].slots : [];
+                for (let j = 0; j < slots.length; j++) {
+                  const s = slots[j];
+                  if (s && this.cleanHandle(s.creator_username).toLowerCase() === cleanLowerHandle) {
+                    merge(s.creator_is_personal_account ?? s.is_personal_account ?? null, s.creator_is_tracked_in_workspace ?? s.is_tracked_in_workspace ?? null);
+                    if (rawPersonal != null) break;
+                  }
+                }
+              }
+            }
+          }
+          if ((rawPersonal == null || rawTracked == null) && Array.isArray(this.domains)) {
+            for (let i = 0; i < this.domains.length; i++) {
+              const row = this.domains[i];
+              if (!row) continue;
+              if (row.official_owner_username && this.cleanHandle(row.official_owner_username).toLowerCase() === cleanLowerHandle) {
+                merge(row.official_owner_is_personal ?? null, row.official_owner_is_tracked ?? null);
+              }
+              const meta = this._findSampleAccountMeta(row, cleanLowerHandle);
+              if (meta) merge(meta.is_personal_account ?? null, meta.is_tracked_in_workspace ?? null);
+              if (rawPersonal != null && rawTracked != null) break;
+            }
+          }
+          return { rawPersonal, rawTracked };
+        },
+
         resolveCreatorLifecycle(username, contextObj = null, mode = 'pin') {
           const key = this.cleanHandle(username).toLowerCase();
           if (!key) return { username: '', is_enrolled: false, is_personal_account: false, can_track: false };
@@ -85,6 +152,13 @@ export function getDomainsClientCreatorsMembers() {
             if (mode === 'owner') {
               rawPersonal = contextObj.official_owner_is_personal ?? contextObj.summary?.official_owner_is_personal ?? null;
               rawTracked = contextObj.official_owner_is_tracked ?? contextObj.summary?.official_owner_is_tracked ?? null;
+              if (rawPersonal == null || rawTracked == null) {
+                const meta = this._findSampleAccountMeta(contextObj, key);
+                if (meta) {
+                  if (rawPersonal == null && meta.is_personal_account != null) rawPersonal = meta.is_personal_account;
+                  if (rawTracked == null && meta.is_tracked_in_workspace != null) rawTracked = meta.is_tracked_in_workspace;
+                }
+              }
             } else if (mode === 'sample') {
               const meta = this._findSampleAccountMeta(contextObj, key);
               if (meta) {
@@ -105,6 +179,11 @@ export function getDomainsClientCreatorsMembers() {
               if (rawPersonal == null && dossierAcc.is_personal_account != null) rawPersonal = dossierAcc.is_personal_account;
               if (rawTracked == null && dossierAcc.is_tracked_in_workspace != null) rawTracked = dossierAcc.is_tracked_in_workspace;
             }
+          }
+          if (!contextObj && (rawPersonal == null || rawTracked == null)) {
+            const stateFlags = this._findCreatorFlagsInState(key);
+            if (rawPersonal == null && stateFlags.rawPersonal != null) rawPersonal = stateFlags.rawPersonal;
+            if (rawTracked == null && stateFlags.rawTracked != null) rawTracked = stateFlags.rawTracked;
           }
           const isPersonal = Boolean((this.personalCreatorsMap && this.personalCreatorsMap[key]) || rawPersonal === true);
           const isEnrolled = !isPersonal && Boolean((this.enrolledCreatorsMap && this.enrolledCreatorsMap[key]) || rawTracked === true);
@@ -151,10 +230,34 @@ export function getDomainsClientCreatorsMembers() {
           this.trackCreatorPickerFolderId = '';
         },
 
+        isPersonalAccountApiRejection(status, data) {
+          if (!data || typeof data !== 'object') return false;
+          if (data.is_personal_account === true) return true;
+          if (String(data.account_classification || '').trim().toLowerCase() === 'personal') return true;
+          const text = [data.code, data.error, data.message].filter(Boolean).join(' ');
+          return /personal/i.test(text) && (Number(status) === 422 || /personal/i.test(String(data.error || data.code || '')));
+        },
+
+        async openCreatorVisualFeed(username, contextOrOpts) {
+          const handle = this.cleanHandle(username).toLowerCase();
+          if (!handle) return false;
+          if (this.isCreatorPersonal(handle)) {
+            this.showToast('Quick Peek 50 is unavailable for Pinterest Personal Accounts.', 'warning');
+            return false;
+          }
+          const result = await _vfMixin.openCreatorVisualFeed.call(this, username, contextOrOpts);
+          if ((this.visualFeedMeta && this.visualFeedMeta.is_personal_account === true) || /personal\s+account|personal_account/i.test(String(this.visualFeedError || ''))) {
+            this.markCreatorPersonal(handle);
+          } else if (this.visualFeedMeta && this.visualFeedMeta.is_enrolled_competitor === true) {
+            this.markCreatorEnrolled(handle);
+          }
+          return result;
+        },
+
         async handleTrackCreatorClick(username, opts = {}) {
           const handle = this.cleanHandle(username).toLowerCase();
           if (!handle) return false;
-          if (this.personalCreatorsMap && this.personalCreatorsMap[handle]) return false;
+          if (this.isCreatorPersonal(handle)) return false;
           if (this.enrolledCreatorsMap && this.enrolledCreatorsMap[handle]) return true;
 
           const activeFid = Number(this.scopedFolderId || this.selectedFolderId || 0);
@@ -188,7 +291,9 @@ export function getDomainsClientCreatorsMembers() {
             return false;
           }
           const ok = await this.enrollCreatorInCampaign(handle, fid);
-          if (ok) this.closeTrackCreatorPicker();
+          if (ok || (this.personalCreatorsMap && this.personalCreatorsMap[handle])) {
+            this.closeTrackCreatorPicker();
+          }
           return ok;
         },
 
@@ -220,7 +325,7 @@ export function getDomainsClientCreatorsMembers() {
               this.showToast('Enrolled @' + handle + ' in campaign.', 'success');
               return true;
             }
-            if (data && (data.is_personal_account === true || /personal/i.test(String(data.error || data.code || '')))) {
+            if (this.isPersonalAccountApiRejection(res.status, data)) {
               this.markCreatorPersonal(handle);
             }
             this.showToast((data && (data.message || data.error)) || ('Could not track creator (HTTP ' + res.status + ')'), 'error');
@@ -237,38 +342,23 @@ export function getDomainsClientCreatorsMembers() {
           }
         },
 
-        markCreatorPersonal(username) {
-          const key = this.cleanHandle(username).toLowerCase();
-          if (!key) return;
-          this.personalCreatorsMap = { ...(this.personalCreatorsMap || {}), [key]: true };
-          if (this.enrolledCreatorsMap && this.enrolledCreatorsMap[key]) {
-            const nextEnrolled = { ...this.enrolledCreatorsMap };
-            delete nextEnrolled[key];
-            this.enrolledCreatorsMap = nextEnrolled;
-          }
-        },
-
-        markCreatorEnrolled(username) {
-          const key = this.cleanHandle(username).toLowerCase();
-          if (!key || (this.personalCreatorsMap && this.personalCreatorsMap[key])) return;
-          this.enrolledCreatorsMap = { ...(this.enrolledCreatorsMap || {}), [key]: true };
-
+        _patchCreatorLifecycleAcrossState(key, isTracked, isPersonal) {
           if (Array.isArray(this.domains) && this.domains.length > 0) {
             let domChanged = false;
             const nextDomains = this.domains.map((row) => {
               if (!row) return row;
               let rowChanged = false;
               let nextRow = row;
-              if (row.official_owner_username && this.cleanHandle(row.official_owner_username).toLowerCase() === key && row.official_owner_is_tracked !== true) {
-                nextRow = { ...nextRow, official_owner_is_tracked: true, official_owner_is_personal: false };
+              if (row.official_owner_username && this.cleanHandle(row.official_owner_username).toLowerCase() === key && (row.official_owner_is_tracked !== isTracked || row.official_owner_is_personal !== isPersonal)) {
+                nextRow = { ...nextRow, official_owner_is_tracked: isTracked, official_owner_is_personal: isPersonal };
                 rowChanged = true;
               }
-              if (Array.isArray(row.sample_accounts_meta) && row.sample_accounts_meta.some((m) => m && this.cleanHandle(m.username).toLowerCase() === key && m.is_tracked_in_workspace !== true)) {
+              if (Array.isArray(row.sample_accounts_meta) && row.sample_accounts_meta.some((m) => m && this.cleanHandle(m.username).toLowerCase() === key && (m.is_tracked_in_workspace !== isTracked || m.is_personal_account !== isPersonal))) {
                 nextRow = {
                   ...nextRow,
                   sample_accounts_meta: row.sample_accounts_meta.map((m) => (
                     m && this.cleanHandle(m.username).toLowerCase() === key
-                      ? { ...m, is_tracked_in_workspace: true, is_personal_account: false }
+                      ? { ...m, is_tracked_in_workspace: isTracked, is_personal_account: isPersonal }
                       : m
                   ))
                 };
@@ -283,23 +373,23 @@ export function getDomainsClientCreatorsMembers() {
           if (this.dossierData && typeof this.dossierData === 'object') {
             const dd = { ...this.dossierData };
             if (dd.official_owner_username && this.cleanHandle(dd.official_owner_username).toLowerCase() === key) {
-              dd.official_owner_is_tracked = true;
-              dd.official_owner_is_personal = false;
+              dd.official_owner_is_tracked = isTracked;
+              dd.official_owner_is_personal = isPersonal;
             }
             if (dd.summary && dd.summary.official_owner_username && this.cleanHandle(dd.summary.official_owner_username).toLowerCase() === key) {
-              dd.summary = { ...dd.summary, official_owner_is_tracked: true, official_owner_is_personal: false };
+              dd.summary = { ...dd.summary, official_owner_is_tracked: isTracked, official_owner_is_personal: isPersonal };
             }
             if (Array.isArray(dd.accounts)) {
               dd.accounts = this.freezeRows(dd.accounts.map((a) => (
                 a && this.cleanHandle(a.username).toLowerCase() === key
-                  ? { ...a, is_tracked_in_workspace: true, is_personal_account: false }
+                  ? { ...a, is_tracked_in_workspace: isTracked, is_personal_account: isPersonal }
                   : a
               )));
             }
             if (Array.isArray(dd.ranked_pins)) {
               dd.ranked_pins = this.freezeRows(dd.ranked_pins.map((p) => (
                 p && this.cleanHandle(p.creator_username).toLowerCase() === key
-                  ? { ...p, creator_is_tracked_in_workspace: true, creator_is_personal_account: false }
+                  ? { ...p, creator_is_tracked_in_workspace: isTracked, creator_is_personal_account: isPersonal }
                   : p
               )));
             }
@@ -311,7 +401,7 @@ export function getDomainsClientCreatorsMembers() {
                   ...u,
                   pins: u.pins.map((p) => (
                     p && this.cleanHandle(p.creator_username).toLowerCase() === key
-                      ? { ...p, creator_is_tracked_in_workspace: true, creator_is_personal_account: false }
+                      ? { ...p, creator_is_tracked_in_workspace: isTracked, creator_is_personal_account: isPersonal }
                       : p
                   ))
                 };
@@ -325,7 +415,7 @@ export function getDomainsClientCreatorsMembers() {
                   ...kw,
                   slots: kw.slots.map((s) => (
                     s && this.cleanHandle(s.creator_username).toLowerCase() === key
-                      ? { ...s, creator_is_tracked_in_workspace: true, creator_is_personal_account: false }
+                      ? { ...s, creator_is_tracked_in_workspace: isTracked, creator_is_personal_account: isPersonal }
                       : s
                   ))
                 };
@@ -333,5 +423,24 @@ export function getDomainsClientCreatorsMembers() {
             }
             this.dossierData = dd;
           }
+        },
+
+        markCreatorPersonal(username) {
+          const key = this.cleanHandle(username).toLowerCase();
+          if (!key) return;
+          this.personalCreatorsMap = { ...(this.personalCreatorsMap || {}), [key]: true };
+          if (this.enrolledCreatorsMap && this.enrolledCreatorsMap[key]) {
+            const nextEnrolled = { ...this.enrolledCreatorsMap };
+            delete nextEnrolled[key];
+            this.enrolledCreatorsMap = nextEnrolled;
+          }
+          this._patchCreatorLifecycleAcrossState(key, false, true);
+        },
+
+        markCreatorEnrolled(username) {
+          const key = this.cleanHandle(username).toLowerCase();
+          if (!key || (this.personalCreatorsMap && this.personalCreatorsMap[key])) return;
+          this.enrolledCreatorsMap = { ...(this.enrolledCreatorsMap || {}), [key]: true };
+          this._patchCreatorLifecycleAcrossState(key, true, false);
         }`;
 }

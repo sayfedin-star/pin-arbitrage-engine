@@ -464,23 +464,25 @@ describe('49C. Popular Pins Cache Healing, Fleet includeCollage:true & Promoted 
     assert.deepEqual(Array.from(kw.serpIntelV6.dominance.topDomains, (d) => [d.domain, d.hasDomainDossier]), [['owned-blog.com', true], ['repin-only.com', false]]);
   });
 
-  it('preserves native new-tab modifier clicks on canonical /keywords/:slug links in Switch Keyword & Omnibar', () => {
+  it('preserves native new-tab modifier clicks on canonical /keywords/:slug links in Switch Keyword and retires omnibar', () => {
     const html = getKeywordsPageHtml('easy-lunch-ideas', '', '2');
-    assert.ok(html.includes('@click="onKeywordLinkClick($event, kw)"') && html.includes('@click="onKeywordLinkClick($event, kw, true)"'));
+    assert.ok(html.includes('@click="onKeywordLinkClick($event, kw)"'));
+    assert.equal(html.includes('omnibarQuery'), false, 'Retired center omnibar must be removed from SERP Studio header');
     assert.equal(html.includes('@click.prevent="navigateToKeyword'), false, 'Must not hijack Cmd/Ctrl/Shift/Alt/middle-click on canonical /keywords/:slug links');
     const kw = createKwRig().appInstance;
     const navigated = [];
     kw.navigateToKeyword = (target) => navigated.push(target.id);
-    kw.isOmnibarDropdownOpen = true;
-    kw.omnibarQuery = 'soup';
+    kw.isKeywordSwitcherOpen = true;
+    kw.keywordSwitcherQuery = 'soup';
     for (const mod of [{ metaKey: true }, { ctrlKey: true }, { shiftKey: true }, { altKey: true }, { button: 1 }]) {
       let prevented = false;
-      kw.onKeywordLinkClick({ ...mod, preventDefault: () => { prevented = true; } }, { id: 55, keyword: 'cozy soup' }, true);
+      kw.onKeywordLinkClick({ ...mod, preventDefault: () => { prevented = true; } }, { id: 55, keyword: 'cozy soup' });
       assert.equal(prevented, false, `Modifier click ${JSON.stringify(mod)} must not call preventDefault`);
     }
     assert.equal(navigated.length, 0);
+    assert.deepEqual([kw.isKeywordSwitcherOpen, kw.keywordSwitcherQuery], [true, 'soup']);
     let leftPrevented = false;
-    kw.onKeywordLinkClick({ button: 0, preventDefault: () => { leftPrevented = true; } }, { id: 55, keyword: 'cozy soup' }, true);
-    assert.deepEqual([leftPrevented, navigated, kw.isOmnibarDropdownOpen, kw.omnibarQuery], [true, [55], false, '']);
+    kw.onKeywordLinkClick({ button: 0, preventDefault: () => { leftPrevented = true; } }, { id: 55, keyword: 'cozy soup' });
+    assert.deepEqual([leftPrevented, navigated, kw.isKeywordSwitcherOpen, kw.keywordSwitcherQuery], [true, [55], false, '']);
   });
 });
