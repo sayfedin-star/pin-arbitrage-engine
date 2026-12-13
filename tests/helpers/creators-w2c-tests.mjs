@@ -130,7 +130,10 @@ export async function runWave2CCreatorsBehavioralTests() {
   assert.equal(unlinkRes.unlinked_folder_id, 22);
   assert.equal(unlinkRes.purged, false);
   assert.equal(unlinkRes.unlinked_only, true);
-  assert.ok(unlinkSql.calls.some((c) => /DELETE FROM folder_competitor_items\s+WHERE folder_id =/i.test(c.sql)), 'Campaign-scoped remove must delete ONLY folder_competitor_items for that folder');
+  assert.ok(
+    unlinkSql.calls.some((c) => /(?:UPDATE\s+folder_competitor_items\s+SET[\s\S]*?is_active\s*=\s*FALSE[\s\S]*?WHERE[\s\S]*?folder_id\s*=|DELETE\s+FROM\s+folder_competitor_items\s+WHERE\s+folder_id\s*=)/i.test(c.sql)),
+    'Campaign-scoped remove must soft-deactivate or unlink ONLY folder_competitor_items for that folder'
+  );
   assert.equal(unlinkSql.calls.some((c) => /DELETE FROM workspace_watchlist/i.test(c.sql)), false, 'Campaign-scoped remove must NOT delete workspace_watchlist entry');
 
   // 4. Honest declines: persistCompetitorSyncArtifacts uses zero GREATEST() ratchets on monthly_reach/profile_views

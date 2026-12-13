@@ -100,6 +100,7 @@ export function getDashboardClientUrlsBoardsMembers() {
             if (numericId) p.set('competitor_id', String(numericId));
             if (cleanUser) p.set('username', cleanUser);
             p.set('sort', sort);
+            p.set('limit', '100');
             const res = await (window.apiFetch || fetch)('/api/creators/boards?' + p.toString(), req.signal ? { signal: req.signal } : {});
             if (!req.isCurrent()) return;
             if (res.ok) {
@@ -109,7 +110,7 @@ export function getDashboardClientUrlsBoardsMembers() {
               if (this._clientCache?.boards) this._clientCache.boards.set(cacheKey, boards);
               this.activeCreatorBoards = boards;
               if (this.activeCreator && (this.activeCreator.id === creator.id || this.activeCreator.username === creator.username)) {
-                this.activeCreator.total_boards = Math.max(Number(this.activeCreator.total_boards || 0), boards.length);
+                this.activeCreator.total_boards = Math.max(Number(this.activeCreator.total_boards || 0), Number(data.total || 0), boards.length);
               }
             }
           } catch (e) {
@@ -249,9 +250,10 @@ export function getDashboardClientUrlsBoardsMembers() {
             p.set('board', boardName);
             p.set('limit', 1000);
             const reqOpts = boardReq.signal ? { signal: boardReq.signal } : {};
+            const boardPreviewSuffix = !this.hasActiveCreatorFullSweep(targetCreator) ? '&preview=1' : '';
             const [pinsRes, detailRes] = await Promise.all([
               (window.apiFetch || fetch)('/api/creators/all-pins?' + p.toString(), reqOpts),
-              cleanUser ? (window.apiFetch || fetch)('/api/creators/board-detail?username=' + encodeURIComponent(cleanUser) + '&board=' + encodeURIComponent(boardName), reqOpts) : Promise.resolve(null)
+              cleanUser ? (window.apiFetch || fetch)('/api/creators/board-detail?username=' + encodeURIComponent(cleanUser) + '&board=' + encodeURIComponent(boardName) + boardPreviewSuffix, reqOpts) : Promise.resolve(null)
             ]);
             if (!boardReq.isCurrent()) return;
 

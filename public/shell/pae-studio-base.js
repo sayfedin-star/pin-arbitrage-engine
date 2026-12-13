@@ -25,19 +25,15 @@
 
   function triggerDownloadAnchor(doc, href, downloadName) {
     var link = doc.createElement('a');
-    link.href = href;
+    link.href = href; link.target = '_blank'; link.rel = 'noopener noreferrer';
     if (downloadName) link.download = downloadName;
-    link.target = '_blank';
-    link.rel = 'noopener noreferrer';
     doc.body.appendChild(link);
     if (typeof link.click === 'function') link.click();
     if (typeof doc.body.removeChild === 'function') doc.body.removeChild(link);
   }
 
   function downloadHdAsset(pinOrUrl, pinIdOrOpts, maybeOpts) {
-    var opts = {};
-    var rawUrl = '';
-    var pinId = '';
+    var opts = {}, rawUrl = '', pinId = '';
     if (pinOrUrl && typeof pinOrUrl === 'object') {
       rawUrl = pinOrUrl.image_hd_url || pinOrUrl.image_large_url || pinOrUrl.image_url || pinOrUrl.url || '';
       pinId = pinOrUrl.pin_id || pinOrUrl.id || '';
@@ -50,26 +46,17 @@
     if (opts.pinId) pinId = opts.pinId;
     var notifyErr = function(msg) { if (opts.notifyOnError && win.PAE && typeof win.PAE.toast === 'function') win.PAE.toast(msg, 'error'); };
     if (!rawUrl) { notifyErr('No image asset URL available for this pin.'); return false; }
-
     var pae = win.PAE || {};
     var safeUrlFn = typeof pae.safeUrl === 'function' ? pae.safeUrl : function() { return '#'; };
     var resolveLossless = typeof pae.resolveLosslessImageUrl === 'function' ? pae.resolveLosslessImageUrl : function() { return ''; };
     var resolveHd = typeof pae.resolveHdImageUrl === 'function' ? pae.resolveHdImageUrl : function() { return ''; };
-    var safeOriginal = safeUrlFn(resolveLossless(rawUrl));
-    var safeHd = safeUrlFn(resolveHd(rawUrl));
+    var safeOriginal = safeUrlFn(resolveLossless(rawUrl)), safeHd = safeUrlFn(resolveHd(rawUrl));
     var targetUrl = isHttpUrl(safeOriginal) ? safeOriginal : (isHttpUrl(safeHd) ? safeHd : '');
     if (!targetUrl) { notifyErr('Asset URL is invalid or unsafe to download.'); return false; }
-
     var doc = getDoc(opts.doc);
     if (!doc || !doc.body || typeof doc.createElement !== 'function') return false;
-    try {
-      triggerDownloadAnchor(doc, targetUrl, 'pin_' + (pinId || 'hd') + '_asset.jpg');
-      return true;
-    } catch (_) {
-      if (isHttpUrl(safeHd)) { triggerDownloadAnchor(doc, safeHd, ''); return true; }
-      notifyErr('Could not trigger HD asset download.');
-      return false;
-    }
+    try { triggerDownloadAnchor(doc, targetUrl, 'pin_' + (pinId || 'hd') + '_asset.jpg'); return true; }
+    catch (_) { if (isHttpUrl(safeHd)) { triggerDownloadAnchor(doc, safeHd, ''); return true; } notifyErr('Could not trigger HD asset download.'); return false; }
   }
 
   function makeRequestGate() {
@@ -90,13 +77,17 @@
     };
   }
 
-  function resolveBootstrapFolder(folderId) {
-    var fid = String(folderId == null ? '' : folderId).trim();
-    if (!fid) return null;
+  function getBootstrapFoldersList() {
     var slice = (win.PAE && typeof win.PAE.getBootstrapSlice === 'function')
       ? win.PAE.getBootstrapSlice('folders')
       : (win.__PAE_SSR_BOOTSTRAP__ && win.__PAE_SSR_BOOTSTRAP__.slices ? win.__PAE_SSR_BOOTSTRAP__.slices.folders : null);
-    var list = slice && Array.isArray(slice.folders) ? slice.folders : [];
+    return Array.isArray(slice) ? slice : (slice && Array.isArray(slice.folders) ? slice.folders : []);
+  }
+
+  function resolveBootstrapFolder(folderId) {
+    var fid = String(folderId == null ? '' : folderId).trim();
+    if (!fid) return null;
+    var list = getBootstrapFoldersList();
     for (var i = 0; i < list.length; i++) { if (list[i] && String(list[i].id) === fid) return list[i]; }
     return null;
   }
@@ -124,21 +115,14 @@
     var cleanId = String(folderId || '').trim();
     if (!cleanId) return false;
     var confirmFn = (win.PAE && typeof win.PAE.confirm === 'function') ? win.PAE.confirm : null;
-    var confirmed = confirmFn ? Boolean(await confirmFn({
-      title: 'Delete Campaign Folder',
-      message: 'Delete this campaign folder? Tracked keywords and pin history will remain intact.',
-      confirmLabel: 'Delete Folder', cancelLabel: 'Keep Folder', destructive: true
-    })) : false;
+    var confirmed = confirmFn ? Boolean(await confirmFn({ title: 'Delete Campaign Folder', message: 'Delete this campaign folder? Tracked keywords and pin history will remain intact.', confirmLabel: 'Delete Folder', cancelLabel: 'Keep Folder', destructive: true })) : false;
     if (!confirmed) return false;
     if (typeof executeFn === 'function') return executeFn(cleanId);
     var fetcher = (win.PAE && typeof win.PAE.safeApiFetch === 'function') ? win.PAE.safeApiFetch : (win.safeApiFetch || fetch);
     var notify = function(msg, kind) { if (win.PAE && typeof win.PAE.toast === 'function') win.PAE.toast(msg, kind); };
     try {
       var res = await fetcher('/api/folders/' + encodeURIComponent(cleanId), { method: 'DELETE' });
-      if (!res || !res.ok) {
-        notify('Failed to delete folder: ' + ((res && res.data && (res.data.message || res.data.error)) || ('HTTP ' + (res ? res.status : 'ERR'))), 'error');
-        return false;
-      }
+      if (!res || !res.ok) { notify('Failed to delete folder: ' + ((res && res.data && (res.data.message || res.data.error)) || ('HTTP ' + (res ? res.status : 'ERR'))), 'error'); return false; }
       invalidateAllClientNavigationCaches();
       notify('Campaign folder deleted.', 'success');
       if (win.location) win.location.href = '/campaigns';
@@ -256,13 +240,26 @@
       return {};
     }
 
+    function resolveAvailFolders(ctx) {
+      var list = (ctx && Array.isArray(ctx.foldersList) && ctx.foldersList.length && ctx.foldersList)
+        || (ctx && Array.isArray(ctx.folders) && ctx.folders.length && ctx.folders)
+        || (ctx && Array.isArray(ctx.campaigns) && ctx.campaigns.length && ctx.campaigns)
+        || (ctx && Array.isArray(ctx.visualFeedFolders) && ctx.visualFeedFolders.length && ctx.visualFeedFolders)
+        || getBootstrapFoldersList();
+      return Array.isArray(list) ? list : [];
+    }
+    function syncTrackFolder(ctx) {
+      var avail = resolveAvailFolders(ctx);
+      var cur = String(ctx.visualFeedTrackFolderId || '').trim();
+      if (cur && avail.some(function(f) { return f && String(f.id) === cur; })) return avail;
+      ctx.visualFeedTrackFolderId = String(ctx.scopedFolderId || ctx.folderFilter || (avail[0] && avail[0].id) || '').trim();
+      return avail;
+    }
+
     async function fetchVisualFeed(ctx, url, fallbackErrorMsg, isBoard) {
       var req = feedGate.next();
-      ctx.visualFeedError = '';
-      ctx.visualFeedPins = [];
-      ctx.visualFeedTrackBusy = {};
-      ctx.isVisualFeedLoading = true;
-      ctx.isVisualFeedModalOpen = true;
+      ctx.visualFeedError = ''; ctx.visualFeedPins = []; ctx.visualFeedTrackBusy = {};
+      ctx.isVisualFeedLoading = true; ctx.isVisualFeedModalOpen = true;
       scheduleStudioIconRefresh(ctx);
       try {
         var apiFetch = getFetcher();
@@ -280,12 +277,11 @@
             seenPinIds.add(pid);
             return true;
           });
-          var isPers = Boolean(data.is_personal_account);
-          var srcUser = data.creator || data.user || null;
+          var isPers = Boolean(data.is_personal_account), srcUser = data.creator || data.user || null;
           if (srcUser || data.is_personal_account !== undefined) {
             ctx.visualFeedUser = Object.assign({}, ctx.visualFeedUser || {}, srcUser || {}, {
               full_name: (srcUser && (srcUser.full_name || srcUser.display_name)) || (ctx.visualFeedUser && ctx.visualFeedUser.full_name) || ('@' + ctx.visualFeedUsername),
-              image_medium_url: (srcUser && (srcUser.image_medium_url || srcUser.avatar_url)) || (ctx.visualFeedUser && ctx.visualFeedUser.image_medium_url) || ''
+              image_medium_url: (srcUser && (srcUser.image_xlarge_url || srcUser.image_medium_url || srcUser.image_small_url || srcUser.avatar_url)) || (ctx.visualFeedUser && ctx.visualFeedUser.image_medium_url) || ''
             }, data.is_personal_account !== undefined ? { is_personal_account: isPers, account_classification: data.account_classification || (isPers ? 'personal' : '') } : {});
           }
           var compId = data.competitor_id || (srcUser && (srcUser.competitor_id || srcUser.id)) || null;
@@ -298,20 +294,30 @@
             can_track_pins: Boolean(!isPers && (data.can_track_pins === true || isEnrolled))
           };
           if (isBoard && data.board && data.board.name) ctx.boardFeedModalTitle = decodeEntityText(data.board.name);
+          var availFolders = syncTrackFolder(ctx);
+          if (ctx.visualFeedMeta.can_track_creator && !availFolders.length && !ctx._visualFeedFoldersFetched) {
+            try {
+              var fRes = await apiFetch('/api/folders', req.signal ? { signal: req.signal } : {});
+              if (req.isCurrent() && fRes && fRes.ok) {
+                ctx._visualFeedFoldersFetched = true;
+                var fData = await readJsonData(fRes);
+                if (req.isCurrent()) {
+                  var fetched = Array.isArray(fData) ? fData : (Array.isArray(fData.folders) ? fData.folders : []);
+                  if (fetched.length) { ctx.visualFeedFolders = fetched; syncTrackFolder(ctx); }
+                }
+              }
+            } catch (_) {}
+          }
           ctx.visualFeedError = '';
         } else {
-          var errMsg = (data && (data.message || data.error)) || fallbackErrorMsg;
-          ctx.visualFeedError = errMsg;
-          notify(ctx, errMsg, 'error');
+          ctx.visualFeedError = (data && (data.message || data.error)) || fallbackErrorMsg;
+          notify(ctx, ctx.visualFeedError, 'error');
         }
       } catch (err) {
         if ((req.signal && req.signal.aborted) || (err && (err.name === 'AbortError' || err.code === 20)) || !req.isCurrent()) return;
-        var netMsg = fallbackErrorMsg.replace(/\.$/, '') + ': ' + ((err && err.message) || 'Network error');
-        ctx.visualFeedError = netMsg;
-        notify(ctx, netMsg, 'error');
-      } finally {
-        if (req.isCurrent()) { ctx.isVisualFeedLoading = false; scheduleStudioIconRefresh(ctx); }
-      }
+        ctx.visualFeedError = fallbackErrorMsg.replace(/\.$/, '') + ': ' + ((err && err.message) || 'Network error');
+        notify(ctx, ctx.visualFeedError, 'error');
+      } finally { if (req.isCurrent()) { ctx.isVisualFeedLoading = false; scheduleStudioIconRefresh(ctx); } }
     }
 
     return {
@@ -319,7 +325,9 @@
       visualFeedUsername: '', visualFeedUser: null, visualFeedPins: [],
       visualFeedDisplayLimit: 50, visualFeedMeta: defaultFeedMeta(),
       visualFeedTrackBusy: {}, isVisualFeedEnrollingCreator: false, boardFeedModalTitle: '',
+      visualFeedTrackFolderId: '', visualFeedFolders: [], _visualFeedFoldersFetched: false,
 
+      getVisualFeedFolders: function() { return resolveAvailFolders(this); },
       getVisualFeedVisiblePins: function() {
         var lim = Number(this.visualFeedDisplayLimit) || 50;
         return Array.isArray(this.visualFeedPins) ? this.visualFeedPins.slice(0, lim) : [];
@@ -411,11 +419,15 @@
       trackCreatorFromVisualFeed: async function() {
         var meta = this.visualFeedMeta || {};
         if (!this.visualFeedUsername || meta.is_personal_account || !meta.can_track_creator || this.isVisualFeedEnrollingCreator) return false;
+        var avail = resolveAvailFolders(this);
+        var fid = Number(this.visualFeedTrackFolderId || this.scopedFolderId || this.folderFilter || (avail[0] && avail[0].id) || 0);
+        if (!Number.isInteger(fid) || fid <= 0) {
+          notify(this, 'Create a campaign first to track business competitors, or use + Watchlist.', 'warning');
+          return false;
+        }
         this.isVisualFeedEnrollingCreator = true;
         try {
-          var body = { username: this.visualFeedUsername, is_active: true, add_to_watchlist: false };
-          var fid = Number(this.scopedFolderId || this.folderFilter || 0);
-          if (Number.isInteger(fid) && fid > 0) body.folder_id = fid;
+          var body = { username: this.visualFeedUsername, folder_id: fid, is_active: true, add_to_watchlist: false };
           var res = await getFetcher()('/api/creators', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(body) });
           var data = await readJsonData(res);
           if (res.ok && data && data.success !== false) {

@@ -81,6 +81,15 @@ export function getDashboardClientCrawlMembers() {
                 is_enrolled_competitor: Boolean(data.is_enrolled_competitor),
                 preview_only: data.preview_only !== false
               };
+              if (this.creatorPreviewState.can_track_creator && !this.getVisualFeedFolders().length && typeof this.loadFolders === 'function') {
+                await this.loadFolders();
+                if (detailReq && !detailReq.isCurrent()) return;
+              }
+              const availFolders = this.getVisualFeedFolders();
+              const curPrevFid = String(this.previewTrackFolderId || '').trim();
+              if (!curPrevFid || !availFolders.some((f) => f && String(f.id) === curPrevFid)) {
+                this.previewTrackFolderId = String(this.scopedFolderId || this.folderFilter || (availFolders[0] && availFolders[0].id) || '').trim();
+              }
               return;
             }
           } catch (err) {
@@ -98,14 +107,19 @@ export function getDashboardClientCrawlMembers() {
           if (!st || st.status !== 'preview' || st.is_personal_account || !st.can_track_creator || this.isEnrollingPreviewCreator) return false;
           const handle = this.cleanHandle(st.username).toLowerCase();
           if (!handle) return false;
+          const availFolders = this.getVisualFeedFolders();
+          const targetFolderId = Number(this.previewTrackFolderId || this.scopedFolderId || this.folderFilter || (availFolders[0] && availFolders[0].id) || 0);
+          if (!Number.isInteger(targetFolderId) || targetFolderId <= 0) {
+            this.showToast('Create a campaign first to track business competitors, or use + Watchlist.', 'warning');
+            return false;
+          }
           this.isEnrollingPreviewCreator = true;
           try {
-            const targetFolderId = Number(this.scopedFolderId || this.folderFilter || 0);
             const body = {
               username: handle,
+              folder_id: targetFolderId,
               is_active: true,
-              add_to_watchlist: false,
-              ...(Number.isInteger(targetFolderId) && targetFolderId > 0 ? { folder_id: targetFolderId } : {})
+              add_to_watchlist: false
             };
             const res = await (window.safeApiFetch || window.apiFetch || fetch)('/api/creators', {
               method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(body)
