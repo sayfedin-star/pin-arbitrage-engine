@@ -20,7 +20,6 @@ import assert from 'node:assert/strict';
 import { resolveLocalCompetitorId } from '../src/modules/creators/competitors-seeds-repo.mjs';
 import { getTopDestinationUrls } from '../src/modules/creators/creator-top-urls.mjs';
 import { getTopDestinationUrlPins } from '../src/modules/creators/creator-top-url-pins.mjs';
-import { fastRefreshCompetitorArchivedPins } from '../src/modules/creators/creator-fast-refresh.mjs';
 import { quickPulseCreator } from '../src/modules/creators/creator-harvest-and-archive.mjs';
 import {
   getTrackedPinsForCreator,
@@ -101,7 +100,6 @@ describe('37. V-P2-1: resolveLocalCompetitorId Hygiene & Primary Caller 503 Outa
 
     await assert.rejects(() => getTopDestinationUrls(outageSql, 15, { workspaceId: 1 }), expect57P01);
     await assert.rejects(() => getTopDestinationUrlPins(outageSql, 15, { workspaceId: 1, slug: '/soup' }), expect57P01);
-    await assert.rejects(() => fastRefreshCompetitorArchivedPins(outageSql, 15), expect57P01);
     await assert.rejects(() => quickPulseCreator(outageSql, 15), expect57P01);
     await assert.rejects(() => getTrackedPinsForCreator(outageSql, { workspaceId: 1, competitorId: 15 }), expect57P01);
     await assert.rejects(() => bulkEnrollTrackedPins(outageSql, { workspaceId: 1, competitorId: 15, mode: 'ids', pinIds: ['900000000001'] }), expect57P01);
@@ -132,10 +130,9 @@ describe('37. V-P2-1: resolveLocalCompetitorId Hygiene & Primary Caller 503 Outa
         assert.equal(res.json().error, 'DB_UNAVAILABLE');
       }
       for (const [payload, errCode, expectStatus, expectErr] of [
-        [{ competitor_id: 15, crawl_mode: 'refresh', execution_mode: 'direct' }, '57P01', 503, 'DB_UNAVAILABLE'],
-        [{ competitor_ids: [15, 16], crawl_mode: 'refresh', execution_mode: 'direct' }, '57P01', 503, 'DB_UNAVAILABLE'],
+        [{ competitor_id: 15, crawl_mode: 'pulse_only', execution_mode: 'direct' }, '57P01', 503, 'DB_UNAVAILABLE'],
         [{ competitor_ids: [15, 16], crawl_mode: 'pulse_only', execution_mode: 'direct' }, '57P01', 503, 'DB_UNAVAILABLE'],
-        [{ competitor_ids: [15, 16], crawl_mode: 'refresh', execution_mode: 'direct' }, '42703', 500, 'REFRESH_FAILED'],
+        [{ competitor_id: 15, crawl_mode: 'pulse_only', execution_mode: 'direct' }, '42703', 500, 'DIRECT_PULSE_FAILED'],
         [{ competitor_ids: [15, 16], crawl_mode: 'pulse_only', execution_mode: 'direct' }, '42703', 500, 'DIRECT_PULSE_FAILED']
       ]) {
         const batchSql = createMockSql((q, vals) => {

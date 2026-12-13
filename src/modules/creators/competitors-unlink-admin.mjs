@@ -10,37 +10,32 @@ import { escapeSqlWildcards } from '../../utils.mjs';
 import { normalizePinterestUsername } from '../../domain/normalizers.mjs';
 import { pruneOrphanCandidateGraphNodes } from '../related-pins/graph-writer.mjs';
 import {
+  addWorkspaceDismissedCreatorHandle,
   parseStrictPositiveInt,
   reapOrphanedCreatorsAfterUnlink
 } from '../workspaces/entity-lifecycle.mjs';
 
+async function checkRemainingWorkspaceMembershipTx(tx, { wid, targetId, targetUsername }) {
+  const [rem] = await tx`
+    SELECT
+      EXISTS (
+        SELECT 1 FROM folder_competitor_items fci
+        WHERE fci.workspace_id = ${wid} AND fci.competitor_id = ${targetId} AND fci.is_active = TRUE
+      ) AS has_active_folder,
+      EXISTS (
+        SELECT 1 FROM workspace_watchlist ww
+        WHERE ww.workspace_id = ${wid} AND ww.entity_type = 'creator'
+          AND (${targetUsername}::text <> '' AND LOWER(ww.entity_key) = ${targetUsername})
+      ) AS has_watchlist;
+  `;
+  return {
+    hasActiveFolder: Boolean(rem?.has_active_folder),
+    hasWatchlist: Boolean(rem?.has_watchlist)
+  };
+}
+
 async function unlinkCompetitorLinksTx(tx, { targetId, targetUsername, wid, removeFromWatchlist = false }) {
   let removedWatchlist = false;
-  if (targetId) {
-    if (wid !== null) {
-      await tx`
-        DELETE FROM folder_competitor_items fci
-        USING keyword_folders kf
-        WHERE fci.folder_id = kf.id AND kf.workspace_id = ${wid} AND fci.competitor_id = ${targetId};
-      `;
-      await tx`DELETE FROM workspace_creator_tracked_pins WHERE workspace_id = ${wid} AND competitor_id = ${targetId};`;
-    } else if (removeFromWatchlist) {
-      await tx`DELETE FROM competitor_board_pins WHERE competitor_id = ${targetId};`;
-      await tx`DELETE FROM competitor_boards WHERE competitor_id = ${targetId};`;
-      await tx`DELETE FROM competitor_history_snapshots WHERE competitor_id = ${targetId};`;
-      await tx`DELETE FROM workspace_creator_tracked_pins WHERE competitor_id = ${targetId};`;
-      await tx`DELETE FROM folder_competitor_items WHERE competitor_id = ${targetId};`;
-    } else {
-      await tx`DELETE FROM workspace_creator_tracked_pins WHERE competitor_id = ${targetId};`;
-      await tx`DELETE FROM folder_competitor_items WHERE competitor_id = ${targetId};`;
-    }
-    const deletedSeeds = wid !== null
-      ? await tx`DELETE FROM competitor_seed_pins WHERE workspace_id = ${wid} AND competitor_id = ${targetId} RETURNING pin_id;`
-      : await tx`DELETE FROM competitor_seed_pins WHERE competitor_id = ${targetId} RETURNING pin_id;`;
-    if (Array.isArray(deletedSeeds) && deletedSeeds.length > 0) {
-      await pruneOrphanCandidateGraphNodes(tx, deletedSeeds.map((r) => r.pin_id));
-    }
-  }
   if (removeFromWatchlist && targetUsername) {
     const boardPrefixPattern = `${escapeSqlWildcards(targetUsername)}/%`;
     const wlDeleted = wid !== null
@@ -70,6 +65,41 @@ async function unlinkCompetitorLinksTx(tx, { targetId, targetUsername, wid, remo
           RETURNING id;
         `;
     removedWatchlist = Array.isArray(wlDeleted) ? wlDeleted.length > 0 : true;
+  }
+
+  if (targetId) {
+    if (wid !== null) {
+      await tx`
+        UPDATE folder_competitor_items fci
+        SET is_active = FALSE
+        FROM keyword_folders kf
+        WHERE fci.folder_id = kf.id AND kf.workspace_id = ${wid} AND fci.competitor_id = ${targetId}
+          AND fci.is_active = TRUE;
+      `;
+      const rem = await checkRemainingWorkspaceMembershipTx(tx, { wid, targetId, targetUsername: targetUsername || '' });
+      if (!rem.hasWatchlist) {
+        await tx`
+          UPDATE workspace_creator_tracked_pins
+          SET is_active = FALSE, updated_at = NOW()
+          WHERE workspace_id = ${wid} AND competitor_id = ${targetId} AND is_active = TRUE;
+        `;
+      }
+    } else if (removeFromWatchlist) {
+      await tx`DELETE FROM competitor_board_pins WHERE competitor_id = ${targetId};`;
+      await tx`DELETE FROM competitor_boards WHERE competitor_id = ${targetId};`;
+      await tx`DELETE FROM competitor_history_snapshots WHERE competitor_id = ${targetId};`;
+      await tx`DELETE FROM workspace_creator_tracked_pins WHERE competitor_id = ${targetId};`;
+      await tx`DELETE FROM folder_competitor_items WHERE competitor_id = ${targetId};`;
+    } else {
+      await tx`DELETE FROM workspace_creator_tracked_pins WHERE competitor_id = ${targetId};`;
+      await tx`DELETE FROM folder_competitor_items WHERE competitor_id = ${targetId};`;
+    }
+    const deletedSeeds = wid !== null
+      ? await tx`DELETE FROM competitor_seed_pins WHERE workspace_id = ${wid} AND competitor_id = ${targetId} RETURNING pin_id;`
+      : await tx`DELETE FROM competitor_seed_pins WHERE competitor_id = ${targetId} RETURNING pin_id;`;
+    if (Array.isArray(deletedSeeds) && deletedSeeds.length > 0) {
+      await pruneOrphanCandidateGraphNodes(tx, deletedSeeds.map((r) => r.pin_id));
+    }
   }
   return { removedWatchlist };
 }
@@ -118,10 +148,31 @@ export async function deleteCompetitorWithGuard(sql, idOrUsername, options = {},
     if (wid !== null && fid !== null) {
       if (targetId) {
         await tx`
-          DELETE FROM folder_competitor_items
-          WHERE folder_id = ${fid} AND workspace_id = ${wid} AND competitor_id = ${targetId};
+          UPDATE folder_competitor_items
+          SET is_active = FALSE
+          WHERE folder_id = ${fid} AND workspace_id = ${wid} AND competitor_id = ${targetId}
+            AND is_active = TRUE;
         `;
         await tx`UPDATE keyword_folders SET updated_at = NOW() WHERE id = ${fid} AND workspace_id = ${wid};`;
+        if (removeFromWatchlist && targetUsername) {
+          const wlDel = await tx`
+            DELETE FROM workspace_watchlist
+            WHERE workspace_id = ${wid} AND entity_type = 'creator' AND LOWER(entity_key) = ${targetUsername}
+            RETURNING id;
+          `;
+          removedFromWatchlist = Array.isArray(wlDel) && wlDel.length > 0;
+        }
+        const rem = await checkRemainingWorkspaceMembershipTx(tx, { wid, targetId, targetUsername: targetUsername || '' });
+        if (!rem.hasActiveFolder) {
+          if (targetUsername) await addWorkspaceDismissedCreatorHandle(tx, wid, targetUsername);
+          if (!rem.hasWatchlist) {
+            await tx`
+              UPDATE workspace_creator_tracked_pins
+              SET is_active = FALSE, updated_at = NOW()
+              WHERE workspace_id = ${wid} AND competitor_id = ${targetId} AND is_active = TRUE;
+            `;
+          }
+        }
         const reaped = await reapOrphanedCreatorsAfterUnlink(tx, [targetId], wid);
         purged = reaped.includes(targetId);
       }
@@ -132,6 +183,7 @@ export async function deleteCompetitorWithGuard(sql, idOrUsername, options = {},
     removedFromWatchlist = Boolean(removeFromWatchlist && unlinkRes?.removedWatchlist);
 
     if (wid !== null) {
+      if (targetUsername) await addWorkspaceDismissedCreatorHandle(tx, wid, targetUsername);
       if (targetId) {
         const reaped = await reapOrphanedCreatorsAfterUnlink(tx, [targetId], wid);
         purged = reaped.includes(targetId);

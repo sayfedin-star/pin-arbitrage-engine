@@ -24,7 +24,6 @@ import { syncCompetitorBoardPins } from '../src/modules/creators/boards-pins-syn
 import { getCompetitorBoards } from '../src/modules/creators/boards-read-and-detail.mjs';
 import { persistCompetitorSyncArtifacts } from '../src/modules/creators/competitors-sync-persist.mjs';
 import { upsertCompetitorPins, syncCompetitorPins } from '../src/modules/creators/creator-ingest.mjs';
-import { fastRefreshCompetitorArchivedPins } from '../src/modules/creators/creator-fast-refresh.mjs';
 import { invalidateEdgeCache } from '../src/http/security-and-response.mjs';
 import { TEST_API_KEY, createMockSql, makeTestApp, withMockedGlobalFetch } from './helpers/mock-harness.mjs';
 import {
@@ -428,7 +427,6 @@ describe('34. P2-07 & P2-08 — Creator Helper Error Hygiene & resolveNumericCom
     const smokeSql = createMockSql((q) => (/FROM competitor_profiles/i.test(q) ? [{ id: 15, username: 'consolidated_chef', website_url: 'https://chef.example.com', has_full_sweep: true }] : []));
     assert.deepEqual((await getTopDestinationUrls(smokeSql, 15, { workspaceId: 2 })).urls, []);
     assert.deepEqual((await getTopDestinationUrlPins(smokeSql, 15, { workspaceId: 2, slug: '/dish' })).pins, []);
-    assert.equal((await fastRefreshCompetitorArchivedPins(smokeSql, 15)).ok, true);
   });
 });
 

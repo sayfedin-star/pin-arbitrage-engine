@@ -133,7 +133,40 @@ export async function runPhase4A7OrphanReapingTests() {
       });
       return removed;
     }
-    // Creator folder unlinks
+    // Creator folder soft-unlinks & hard deletes
+    if (/UPDATE folder_competitor_items[\s\S]*SET is_active = FALSE/i.test(q)) {
+      const fid = Number(vals[0]);
+      const cid = Number(vals[vals.length - 1]);
+      const updated = [];
+      for (const x of state.fci) {
+        if (x.folder_id === fid && x.competitor_id === cid && x.is_active !== false) {
+          x.is_active = false;
+          updated.push({ id: x.id, competitor_id: x.competitor_id });
+        }
+      }
+      return updated;
+    }
+    if (/AS has_active_folder[\s\S]*AS has_watchlist/i.test(q)) {
+      const wid = Number(vals[0]);
+      const cid = Number(vals[1]);
+      const uname = String(vals[3] || '').toLowerCase();
+      const hasActiveFolder = state.fci.some((x) => x.workspace_id === wid && x.competitor_id === cid && x.is_active !== false);
+      const hasWatchlist = Boolean(uname) && state.watchlist.some((w) => w.workspace_id === wid && w.entity_type === 'creator' && w.entity_key === uname);
+      return [{ has_active_folder: hasActiveFolder, has_watchlist: hasWatchlist }];
+    }
+    if (/UPDATE (?:public\.)?workspace_creator_tracked_pins[\s\S]*SET is_active = FALSE/i.test(q)) {
+      const wid = Number(vals[0]);
+      const cid = Number(vals[1]);
+      for (const t of state.wctp) {
+        if (t.workspace_id === wid && t.competitor_id === cid) t.is_active = false;
+      }
+      return [];
+    }
+    if (/DELETE FROM folder_competitor_items WHERE competitor_id = ANY/i.test(q) && /is_active = FALSE/i.test(q)) {
+      const ids = vals[0].map(Number);
+      state.fci = state.fci.filter((x) => !(ids.includes(x.competitor_id) && x.is_active === false));
+      return [];
+    }
     if (/DELETE FROM folder_competitor_items fci\s+USING keyword_folders kf/i.test(q)) {
       const wid = Number(vals[0]);
       const fids = new Set(state.folders.filter((f) => f.workspace_id === wid).map((f) => f.id));
@@ -175,6 +208,11 @@ export async function runPhase4A7OrphanReapingTests() {
       return removed;
     }
     // Creator tracked pins delete
+    if (/DELETE FROM (?:public\.)?workspace_creator_tracked_pins WHERE competitor_id = ANY/i.test(q) && /is_active = FALSE/i.test(q)) {
+      const ids = vals[0].map(Number);
+      state.wctp = state.wctp.filter((t) => !(ids.includes(t.competitor_id) && t.is_active === false));
+      return [];
+    }
     if (/DELETE FROM public\.workspace_creator_tracked_pins|DELETE FROM workspace_creator_tracked_pins/i.test(q)) {
       const wid = Number(vals[0]);
       const removed = [];
@@ -238,9 +276,9 @@ export async function runPhase4A7OrphanReapingTests() {
       const c = cid !== null ? state.creators.find((x) => x.id === cid) : state.creators.find((x) => x.username === uname);
       if (!c) return [{ owned: false, other_workspace_count: 0, has_full_sweep: false }];
       const wids = new Set([
-        ...state.fci.filter((x) => x.competitor_id === c.id).map((x) => x.workspace_id),
+        ...state.fci.filter((x) => x.competitor_id === c.id && x.is_active !== false).map((x) => x.workspace_id),
         ...state.watchlist.filter((w) => w.entity_type === 'creator' && w.entity_key === c.username).map((w) => w.workspace_id),
-        ...state.wctp.filter((t) => t.competitor_id === c.id).map((t) => t.workspace_id)
+        ...state.wctp.filter((t) => t.competitor_id === c.id && t.is_active !== false).map((t) => t.workspace_id)
       ]);
       return [{ id: c.id, username: c.username, owned: wids.has(wid), other_workspace_count: [...wids].filter((w) => w !== wid).length, has_full_sweep: wids.has(wid) }];
     }
@@ -292,9 +330,9 @@ export async function runPhase4A7OrphanReapingTests() {
       const ids = vals[0].map(Number);
       return state.creators.filter((c) => (
         ids.includes(c.id)
-        && !state.fci.some((x) => x.competitor_id === c.id)
+        && !state.fci.some((x) => x.competitor_id === c.id && x.is_active !== false)
         && !state.watchlist.some((w) => w.entity_type === 'creator' && w.entity_key === c.username)
-        && !state.wctp.some((t) => t.competitor_id === c.id)
+        && !state.wctp.some((t) => t.competitor_id === c.id && t.is_active !== false)
       )).map((c) => ({ id: c.id }));
     }
     if (/DELETE FROM competitor_profiles WHERE id = ANY/i.test(q)) {

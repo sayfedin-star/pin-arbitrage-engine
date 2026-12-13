@@ -141,6 +141,7 @@ export async function listFoldersLite(sql, { projectId = 'default', workspaceId 
         FROM folder_competitor_items fci
         JOIN scoped_folders sf ON sf.id = fci.folder_id
         WHERE fci.workspace_id = ${wid}
+          AND fci.is_active = TRUE
         GROUP BY fci.folder_id
       ),
       ${seedCountsCteSql}

@@ -17,7 +17,8 @@ import { formatPin } from './pin-formatter.mjs';
 import { parseCleanMetric, sanitizeDestinationUrl, sanitizeHttpUrl } from './pin-metrics.mjs';
 import {
   fetchUserProfileUnauth,
-  fetchBoardDetailUnauth
+  fetchBoardDetailUnauth,
+  parseSsrIsoTimestamp
 } from './creators-ssr.mjs';
 import {
   fetchBoardSectionsResource,
@@ -73,22 +74,35 @@ export async function fetchUserResource(username, _activeCookie = '', options = 
     if (!res.ok) {
       if (res.body && !res.bodyUsed) await res.body.cancel().catch(() => {});
       if (res.status === 429 || res.status === 403 || res.status >= 500) {
-        return { ok: false, status: res.status, rate_limited: res.status === 429 };
+        return { ok: false, status: res.status, httpStatus: res.status, rate_limited: res.status === 429 };
       }
       const unauthRes = await fetchUserProfileUnauth(cleanUser, { dispatcher, signal: options.signal, timeoutMs, ...breakerOpt });
       if (unauthRes.ok) return unauthRes;
-      if (res.status === 404 || unauthRes.status === 404 || unauthRes.error === 'user_not_found') {
-        return { ok: false, notFound: true, status: 404, error: 'user_not_found' };
+      if (
+        res.status === 404 || res.status === 410 ||
+        unauthRes.status === 404 || unauthRes.status === 410 ||
+        unauthRes.httpStatus === 404 || unauthRes.httpStatus === 410 ||
+        unauthRes.notFound === true || unauthRes.error === 'user_not_found'
+      ) {
+        const httpStatus = (res.status === 410 || unauthRes.status === 410 || unauthRes.httpStatus === 410) ? 410 : 404;
+        return { ok: false, notFound: true, status: httpStatus, httpStatus, error: 'user_not_found' };
       }
-      return { ok: false, status: res.status };
+      return { ok: false, status: res.status, httpStatus: res.status };
     }
 
     const json = await res.json();
+    const rrHttpStatus = Number(json.resource_response?.http_status ?? json.resource_response?.error?.http_status ?? json.resource_response?.code ?? 0);
     if (json.resource_response?.status === 'failure' || json.resource_response?.error) {
       const unauthRes = await fetchUserProfileUnauth(cleanUser, { dispatcher, signal: options.signal, timeoutMs, ...breakerOpt });
       if (unauthRes.ok) return unauthRes;
-      if (unauthRes.status === 404 || unauthRes.error === 'user_not_found') {
-        return { ok: false, notFound: true, status: 404, error: 'user_not_found' };
+      if (
+        rrHttpStatus === 404 || rrHttpStatus === 410 ||
+        unauthRes.status === 404 || unauthRes.status === 410 ||
+        unauthRes.httpStatus === 404 || unauthRes.httpStatus === 410 ||
+        unauthRes.notFound === true || unauthRes.error === 'user_not_found'
+      ) {
+        const httpStatus = (rrHttpStatus === 410 || unauthRes.status === 410 || unauthRes.httpStatus === 410) ? 410 : 404;
+        return { ok: false, notFound: true, status: httpStatus, httpStatus, error: 'user_not_found' };
       }
       const errMsg = json.resource_response?.error?.message || json.resource_response?.message || 'Pinterest resource failure';
       return { ok: false, error: errMsg };
@@ -98,8 +112,13 @@ export async function fetchUserResource(username, _activeCookie = '', options = 
     if (!data) {
       const unauthRes = await fetchUserProfileUnauth(cleanUser, { dispatcher, signal: options.signal, timeoutMs, ...breakerOpt });
       if (unauthRes.ok) return unauthRes;
-      if (unauthRes.status === 404 || unauthRes.error === 'user_not_found') {
-        return { ok: false, notFound: true, status: 404, error: 'user_not_found' };
+      if (
+        unauthRes.status === 404 || unauthRes.status === 410 ||
+        unauthRes.httpStatus === 404 || unauthRes.httpStatus === 410 ||
+        unauthRes.notFound === true || unauthRes.error === 'user_not_found'
+      ) {
+        const httpStatus = (unauthRes.status === 410 || unauthRes.httpStatus === 410) ? 410 : 404;
+        return { ok: false, notFound: true, status: httpStatus, httpStatus, error: 'user_not_found' };
       }
       return { ok: false, error: 'no_data' };
     }
@@ -110,9 +129,15 @@ export async function fetchUserResource(username, _activeCookie = '', options = 
     const followingCount = parseCleanMetric(data.following_count ?? 0, 0, { preserveCeiling: true, cap: 0 });
     const pinCount = parseCleanMetric(data.pin_count ?? data.total_pins ?? 0, 0, { preserveCeiling: true, cap: 0 });
     const boardCount = parseCleanMetric(data.board_count ?? data.total_boards ?? 0, 0, { preserveCeiling: true, cap: 0 });
+    const lastPinSaveIso = parseSsrIsoTimestamp(data.last_pin_save_time) || (typeof data.last_pin_save_time === 'string' && data.last_pin_save_time.trim() ? data.last_pin_save_time.trim() : null);
+    const isPartner = data.is_partner !== undefined ? Boolean(data.is_partner) : undefined;
+    const rawAccountType = typeof data.account_type === 'string' && data.account_type.trim() ? data.account_type.trim().toLowerCase() : null;
+    const accountType = rawAccountType || (isPartner === true ? 'business' : (isPartner === false ? 'personal' : undefined));
+    const hasBusinessReach = Boolean(monthlyReach > 0 || monthlyViews > 0);
 
     return {
       ok: true,
+      httpStatus: 200,
       username: cleanUser,
       display_name: decodeHtmlEntities(data.full_name || cleanUser),
       avatar_url: sanitizeHttpUrl(data.image_xlarge_url || data.image_large_url || data.image_medium_url || '') || null,
@@ -129,11 +154,14 @@ export async function fetchUserResource(username, _activeCookie = '', options = 
       board_count: boardCount,
       total_boards: boardCount,
       account_created_at: data.created_at || null,
-      last_pin_save_time: data.last_pin_save_time || null,
+      last_pin_save_time: lastPinSaveIso,
       pinterest_id: data.id ? String(data.id) : null,
       group_board_count: data.group_board_count !== undefined ? parseCleanMetric(data.group_board_count, 0) : undefined,
       domain_verified: data.domain_verified !== undefined ? Boolean(data.domain_verified) : undefined,
       is_verified_merchant: data.is_verified_merchant !== undefined ? Boolean(data.is_verified_merchant) : undefined,
+      is_partner: isPartner,
+      account_type: accountType,
+      has_business_reach_metrics: hasBusinessReach,
       has_catalog: data.has_catalog !== undefined ? Boolean(data.has_catalog) : undefined,
       video_pin_count: data.video_pin_count !== undefined ? parseCleanMetric(data.video_pin_count, 0) : undefined,
       story_pin_count: data.story_pin_count !== undefined ? parseCleanMetric(data.story_pin_count, 0) : undefined

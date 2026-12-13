@@ -16,7 +16,11 @@ import { sanitizeHttpUrl } from '../../domain/wire-sanitizer.mjs';
 import { DEFAULT_WORKSPACE_ID, resolveActivePinterestCookie } from '../workspaces/context.mjs';
 import { validateNonEmptyDecryptedCookie } from '../workspaces/auth-session-guard.mjs';
 import { decodeOptionalUrl } from './creator-detail-helpers.mjs';
-import { pruneDeadZeroOneCreators } from './competitors-seeds-and-admin.mjs';
+import {
+  markCompetitorRemoved404,
+  pruneDeadZeroOneCreators
+} from './competitors-seeds-and-admin.mjs';
+import { upsertCreatorNonBusinessCacheBatch } from '../fanout/creator-metrics-due-sql.mjs';
 
 function sanitizeOptionalImageUrl(raw) {
   if (!raw || typeof raw !== 'string') return null;
@@ -25,15 +29,60 @@ function sanitizeOptionalImageUrl(raw) {
 
 export async function pruneOrReportDeadCreator(
   sql,
-  { existingId, username, workspaceId, deadReason, monthlyReach = 0, profileViews = 0 }
+  { existingId, username, workspaceId, deadReason, httpStatus = 404, monthlyReach = 0, profileViews = 0 }
 ) {
-  const reasonCode = deadReason === 'not_found' ? 'USER_NOT_FOUND_404' : 'DEAD_ZERO_OR_ONE_CREATOR';
+  const isNotFound = deadReason === 'not_found' || deadReason === 'gone' || deadReason === 'removed_404';
+  const resolvedHttpStatus = Number(httpStatus) === 410 || deadReason === 'gone' ? 410 : 404;
+  if (isNotFound) {
+    if (existingId) {
+      const tombRes = await markCompetitorRemoved404(sql, {
+        competitorIds: [existingId],
+        httpStatus: resolvedHttpStatus
+      });
+      const removedAt = tombRes?.tombstoned_rows?.[0]?.removed_at || new Date().toISOString();
+      return {
+        ok: true,
+        pruned: false,
+        deleted: false,
+        unlinked_only: false,
+        tombstoned: true,
+        is_removed_404: true,
+        activity_status: 'removed_404',
+        removed_at: removedAt,
+        username,
+        status: resolvedHttpStatus,
+        http_status: resolvedHttpStatus,
+        reason: 'REMOVED_404_TOMBSTONE'
+      };
+    }
+    if (username) {
+      await upsertCreatorNonBusinessCacheBatch(sql, [{
+        handle: username,
+        classification: 'not_found',
+        is_personal_account: false,
+        httpStatus: resolvedHttpStatus
+      }]);
+    }
+    return {
+      pruned: true,
+      deleted: true,
+      unlinked_only: false,
+      username,
+      monthly_reach: 0,
+      profile_views: 0,
+      status: resolvedHttpStatus,
+      http_status: resolvedHttpStatus,
+      reason: 'USER_NOT_FOUND_404'
+    };
+  }
+
+  const reasonCode = 'DEAD_ZERO_OR_ONE_CREATOR';
   if (existingId) {
     const pruneRes = await pruneDeadZeroOneCreators(sql, {
       competitorIds: [existingId],
       includeUnsynced: true,
       confirmedDead: true,
-      deadReason,
+      deadReason: 'inactive',
       ...(workspaceId !== null ? { workspaceId } : {})
     });
     const wasPurged = Number(pruneRes?.deleted_count || 0) > 0;
@@ -47,7 +96,6 @@ export async function pruneOrReportDeadCreator(
       username,
       monthly_reach: Number(monthlyReach || 0),
       profile_views: Number(profileViews || 0),
-      ...(deadReason === 'not_found' ? { status: 404 } : {}),
       reason: reasonCode
     };
   }
@@ -58,7 +106,6 @@ export async function pruneOrReportDeadCreator(
     username,
     monthly_reach: Number(monthlyReach || 0),
     profile_views: Number(profileViews || 0),
-    ...(deadReason === 'not_found' ? { status: 404 } : {}),
     reason: reasonCode
   };
 }
@@ -141,7 +188,7 @@ export async function loadCompetitorHistoryBaselines(sql, competitorId) {
 const SYNC_META_KEYS = [
   'account_created_at', 'last_pin_save_time', 'pinterest_id',
   'group_board_count', 'domain_verified', 'is_verified_merchant',
-  'has_catalog', 'video_pin_count', 'story_pin_count'
+  'is_partner', 'has_catalog', 'video_pin_count', 'story_pin_count'
 ];
 
 export function computeCompetitorProfileMetrics({
@@ -199,8 +246,26 @@ export function computeCompetitorProfileMetrics({
     if (res[k] !== undefined && res[k] !== null && res[k] !== '') metaUpdate[k] = res[k];
   }
 
+  const prevMeta = (existingProfile?.metadata && typeof existingProfile.metadata === 'object' && !Array.isArray(existingProfile.metadata))
+    ? existingProfile.metadata
+    : {};
+  const prevProfileStatus = String(prevMeta.profile_status || '').trim().toLowerCase();
+  const wasRemoved404 = (
+    String(existingProfile?.activity_status || '').trim().toLowerCase() === 'removed_404' ||
+    prevProfileStatus === 'removed_404' ||
+    prevProfileStatus === 'not_found' ||
+    prevProfileStatus === 'gone'
+  );
+
   let activityStatus = 'just now';
-  if (res.last_pin_save_time) {
+  if (wasRemoved404) {
+    const nowIso = new Date().toISOString();
+    activityStatus = 'active';
+    metaUpdate.profile_status = 'active';
+    metaUpdate.removed_at = null;
+    metaUpdate.http_status = 200;
+    metaUpdate.restored_at = nowIso;
+  } else if (res.last_pin_save_time) {
     const diffMs = Date.now() - new Date(res.last_pin_save_time).getTime();
     if (!isNaN(diffMs) && diffMs > 0) {
       const diffHours = Math.floor(diffMs / (1000 * 60 * 60));

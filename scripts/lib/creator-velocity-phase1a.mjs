@@ -11,7 +11,10 @@ import {
   isDeadZeroOrOneCreator
 } from '../../src/domain/normalizers.mjs';
 import { sanitizeDestinationUrl } from '../../src/domain/wire-sanitizer.mjs';
-import { pruneDeadZeroOneCreators } from '../../src/modules/creators/competitors-crud.mjs';
+import {
+  markCompetitorRemoved404,
+  pruneDeadZeroOneCreators
+} from '../../src/modules/creators/competitors-crud.mjs';
 import { syncCompetitorBoardsMetadata } from '../../src/modules/creators/boards-metadata-sync.mjs';
 import {
   PINTEREST_CEILING_VALUE,
@@ -38,35 +41,49 @@ export async function purgeDeadCreatorsImmediate(
 ) {
   const emptyRes = {
     deleted_count: 0, deleted_ids: [], deleted_usernames: [],
-    deleted_watchlist_count: 0, protected_ids: []
+    deleted_watchlist_count: 0, protected_ids: [],
+    tombstoned_count: 0, tombstoned_ids: []
   };
   if (!targetSql || !Array.isArray(deadEntries) || deadEntries.length === 0) return emptyRes;
 
-  const idsByReason = new Map();
+  const inactiveIds = new Set();
+  const tombstoneEntries = [];
   for (const item of deadEntries) {
     const id = Number(typeof item === 'object' && item !== null ? item.id : item);
     if (!Number.isInteger(id) || id <= 0) continue;
-    const rawReason = (typeof item === 'object' && item !== null && item.deadReason) ? String(item.deadReason) : deadReason;
-    const reason = rawReason === 'not_found' ? 'not_found' : 'inactive';
-    if (!idsByReason.has(reason)) idsByReason.set(reason, new Set());
-    idsByReason.get(reason).add(id);
+    const rawReason = String((typeof item === 'object' && item !== null && item.deadReason) ? item.deadReason : deadReason).trim().toLowerCase();
+    if (rawReason === 'not_found' || rawReason === 'gone' || rawReason === 'removed_404') {
+      const httpStatus = (Number(item?.httpStatus ?? item?.status) === 410 || rawReason === 'gone') ? 410 : 404;
+      tombstoneEntries.push({ id, httpStatus });
+    } else {
+      inactiveIds.add(id);
+    }
   }
-
-  if (idsByReason.size === 0 || typeof pruneDeadZeroOneCreatorsFn !== 'function') return emptyRes;
 
   const deletedIdsSet = new Set();
   const deletedUsernamesSet = new Set();
   const protectedIdsSet = new Set();
+  const tombstonedIdsSet = new Set();
   let deletedWatchlistCount = 0;
 
   try {
-    for (const [reason, idSet] of idsByReason.entries()) {
-      const competitorIds = [...idSet].sort((a, b) => a - b);
+    if (tombstoneEntries.length > 0) {
+      const tombRes = await markCompetitorRemoved404(targetSql, { entries: tombstoneEntries });
+      for (const tid of (tombRes?.tombstoned_ids || [])) {
+        const n = Number(tid);
+        if (Number.isInteger(n) && n > 0) {
+          tombstonedIdsSet.add(n);
+          protectedIdsSet.add(n);
+        }
+      }
+    }
+    if (inactiveIds.size > 0 && typeof pruneDeadZeroOneCreatorsFn === 'function') {
+      const competitorIds = [...inactiveIds].sort((a, b) => a - b);
       const baseRes = await pruneDeadZeroOneCreatorsFn(targetSql, {
         competitorIds,
         includeUnsynced: true,
         confirmedDead: true,
-        deadReason: reason
+        deadReason: 'inactive'
       });
       for (const id of (baseRes?.deleted_ids || [])) {
         const n = Number(id);
@@ -83,12 +100,15 @@ export async function purgeDeadCreatorsImmediate(
       deletedWatchlistCount += Number(baseRes?.deleted_watchlist_count || 0);
     }
     const deletedIds = [...deletedIdsSet].sort((a, b) => a - b);
+    const tombstonedIds = [...tombstonedIdsSet].sort((a, b) => a - b);
     return {
       deleted_count: deletedIds.length,
       deleted_ids: deletedIds,
       deleted_usernames: [...deletedUsernamesSet].sort(),
       deleted_watchlist_count: deletedWatchlistCount,
-      protected_ids: [...protectedIdsSet].sort((a, b) => a - b)
+      protected_ids: [...protectedIdsSet].sort((a, b) => a - b),
+      tombstoned_count: tombstonedIds.length,
+      tombstoned_ids: tombstonedIds
     };
   } catch (err) {
     console.warn('[Phase 1A] pruneDeadZeroOneCreators delegation warning:', redactSecrets(err?.message || String(err)));
@@ -184,6 +204,8 @@ export async function runPhase1ABatchPulse(
   const pulseFlushSem = new Semaphore(1);
   const deadEntries = [];
   const deadIds = new Set();
+  const tombstone404Entries = [];
+  const tombstonedIds = new Set();
 
   const flushPulseBatch = async (chunk) => {
     if (!chunk || chunk.length === 0) return;
@@ -243,9 +265,11 @@ export async function runPhase1ABatchPulse(
     try {
       const res = await fetchUserResourceFn(cleanUser, '');
       if (!res?.ok) {
-        if (res?.notFound === true || res?.status === 404) {
-          deadEntries.push({ id: Number(acc.id), username: cleanUser, deadReason: 'not_found' });
-          deadIds.add(Number(acc.id));
+        const rawStatus = Number(res?.httpStatus ?? res?.status ?? 0);
+        if (res?.notFound === true || rawStatus === 404 || rawStatus === 410) {
+          const httpStatus = rawStatus === 410 ? 410 : 404;
+          tombstone404Entries.push({ id: Number(acc.id), username: cleanUser, httpStatus });
+          tombstonedIds.add(Number(acc.id));
         }
         return;
       }
@@ -309,12 +333,23 @@ export async function runPhase1ABatchPulse(
       const boardsDelta7d = baseline7d ? (totalBoards - Number(baseline7d.total_boards || 0)) : 0;
 
       const metaUpdate = {};
-      for (const k of ['account_created_at', 'last_pin_save_time', 'pinterest_id', 'group_board_count', 'domain_verified', 'is_verified_merchant', 'has_catalog', 'video_pin_count', 'story_pin_count']) {
+      for (const k of ['account_created_at', 'last_pin_save_time', 'pinterest_id', 'group_board_count', 'domain_verified', 'is_verified_merchant', 'is_partner', 'has_catalog', 'video_pin_count', 'story_pin_count']) {
         if (res[k] !== undefined && res[k] !== null && res[k] !== '') metaUpdate[k] = res[k];
       }
 
+      const prevProfStatus = String(acc?.metadata?.profile_status || '').trim().toLowerCase();
+      const wasRemoved404 = (
+        String(acc?.activity_status || '').trim().toLowerCase() === 'removed_404' ||
+        prevProfStatus === 'removed_404' || prevProfStatus === 'not_found' || prevProfStatus === 'gone'
+      );
       let activityStatus = 'just now';
-      if (res.last_pin_save_time) {
+      if (wasRemoved404) {
+        activityStatus = 'active';
+        metaUpdate.profile_status = 'active';
+        metaUpdate.removed_at = null;
+        metaUpdate.http_status = 200;
+        metaUpdate.restored_at = new Date().toISOString();
+      } else if (res.last_pin_save_time) {
         const diffMs = Date.now() - new Date(res.last_pin_save_time).getTime();
         if (!isNaN(diffMs) && diffMs > 0) {
           const diffHours = Math.floor(diffMs / (1000 * 60 * 60));
@@ -384,6 +419,16 @@ export async function runPhase1ABatchPulse(
     await flushPulseBatch(remaining);
   }
 
+  let tombstonedCount = 0;
+  if (tombstone404Entries.length > 0) {
+    try {
+      const tombRes = await markCompetitorRemoved404(targetSql, { entries: tombstone404Entries });
+      tombstonedCount = Number(tombRes?.tombstoned_count || 0);
+    } catch (tombErr) {
+      console.warn('[!] [Phase 1A] Removed 404 tombstone warning:', redactSecrets(tombErr?.message || String(tombErr)));
+    }
+  }
+
   let prunedCount = 0;
   if (deadEntries.length > 0) {
     try {
@@ -410,6 +455,6 @@ export async function runPhase1ABatchPulse(
     skippedBoardsCount = boardsPass.skippedBoardsCount;
   }
 
-  console.log(`[✓] [Phase 1A] Completed batch pulse for ${accounts.length} creators (flushed=${flushedCount}, boardsMeta=${boardsSyncedCount}, boardsSkipped=${skippedBoardsCount}, pruned=${prunedCount}).`);
-  return { accountsProcessed, flushedCount, deadIds, prunedCount, boardsSyncedCount, skippedBoardsCount };
+  console.log(`[✓] [Phase 1A] Completed batch pulse for ${accounts.length} creators (flushed=${flushedCount}, boardsMeta=${boardsSyncedCount}, boardsSkipped=${skippedBoardsCount}, tombstoned404=${tombstonedCount}, pruned=${prunedCount}).`);
+  return { accountsProcessed, flushedCount, deadIds, tombstonedIds, tombstonedCount, prunedCount, boardsSyncedCount, skippedBoardsCount };
 }

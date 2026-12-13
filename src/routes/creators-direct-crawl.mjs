@@ -1,13 +1,12 @@
 /**
  * src/routes/creators-direct-crawl.mjs
  *
- * Direct-mode creator crawl execution (pulse_only, archived-pins refresh,
- * targeted boards sync, and background full sweep) extracted from `creators-sync-routes.mjs`.
+ * Direct-mode creator crawl execution (pulse_only, targeted boards sync,
+ * and background full sweep) extracted from `creators-sync-routes.mjs`.
  */
 
 import { isTransientPgConnectionError } from '../db/client.mjs';
 import { isFatalPgSqlError } from '../db/retry.mjs';
-import { fastRefreshCompetitorArchivedPins } from '../modules/creators/creator-ingest.mjs';
 import { syncCompetitorProfile } from '../modules/creators/competitors-crud.mjs';
 import { getOrSyncBoardDetail, syncCompetitorBoardPins } from '../modules/creators/boards-service.mjs';
 import { quickPulseCreator, runFullSweepCreator } from '../modules/creators/creator-analytics.mjs';
@@ -91,49 +90,6 @@ export async function executeDirectCreatorCrawl({
         safeWaitUntil(ctx, () => tripPinterestCircuitBreaker(env, `Rate limit in dispatch-crawl pulse: ${err.message}`, 900, errHost), 'tripPinterestCircuitBreaker');
       }
       return apiError('DIRECT_PULSE_FAILED', redactSecrets(err?.message || String(err)), 500);
-    }
-  }
-
-  if (dispatchMode === 'refresh' && !targetBoardsInfo.hasTargetBoards) {
-    const fastRefreshOpts = {
-      ...(body.limit !== undefined ? { limit: body.limit } : {}),
-      ...(body.requireDeepFields !== undefined ? { requireDeepFields: Boolean(body.requireDeepFields) } : {}),
-      env
-    };
-    try {
-      if (targets.length === 1) {
-        const result = await fastRefreshCompetitorArchivedPins(sql, targets[0].id, fastRefreshOpts);
-        if (!result.ok) return apiError('REFRESH_FAILED', result.error || 'Fast refresh failed.', 400, result);
-        await invalidateCreatorsCache(numericWid);
-        schedulePostCrawlFanout({ sql, env, ctx, workspaceId: numericWid, folderId, source: 'creators_direct_refresh', scopes: ['creators', 'pins', 'domains'] });
-        return apiOk({ execution_mode: 'direct', crawl_mode: 'refresh', ...result });
-      }
-      const results = [];
-      let totalRefreshed = 0;
-      for (const t of targets) {
-        try {
-          const r = await fastRefreshCompetitorArchivedPins(sql, t.id, fastRefreshOpts);
-          totalRefreshed += Number(r.refreshed_count || 0);
-          results.push({ id: t.rawId, ...r });
-        } catch (itemErr) {
-          if (isTransientPgConnectionError(itemErr) || isFatalPgSqlError(itemErr)) throw itemErr;
-          results.push({ id: t.rawId, ok: false, error: redactSecrets(itemErr?.message || String(itemErr)) });
-        }
-      }
-      if (results.some((r) => r.ok)) {
-        await invalidateCreatorsCache(numericWid);
-        schedulePostCrawlFanout({ sql, env, ctx, workspaceId: numericWid, folderId, source: 'creators_direct_refresh', scopes: ['creators', 'pins', 'domains'] });
-      }
-      return apiOk({
-        execution_mode: 'direct',
-        crawl_mode: 'refresh',
-        creators_refreshed: results.filter((r) => r.ok).length,
-        total_refreshed: totalRefreshed,
-        results
-      });
-    } catch (err) {
-      if (isTransientPgConnectionError(err)) throw err;
-      return apiError('REFRESH_FAILED', redactSecrets(err?.message || String(err)), 500);
     }
   }
 

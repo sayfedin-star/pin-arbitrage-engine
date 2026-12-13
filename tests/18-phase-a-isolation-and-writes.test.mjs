@@ -47,8 +47,9 @@ const WS_HEADERS = (wid) => ({
 });
 
 describe('18. Phase A Write Collisions (W1-W4), Wired Columns & Guest Deadlock Closure', () => {
-  it('W1: single-strike prunes non-watchlisted dead/404 creators immediately and stamps explicit watchlisted creators with last_synced_at + profile_status', async () => {
+  it('W1: single-strike prunes non-watchlisted live (0,0) dead shells, protects watchlisted, and tombstones 404/410 non-destructively', async () => {
     const statusStamps = [];
+    const tombstones = [];
     const deletedIds = [];
 
     const sql = createMockSql((q, vals) => {
@@ -58,6 +59,14 @@ describe('18. Phase A Write Collisions (W1-W4), Wired Columns & Guest Deadlock C
           { id: 101, username: 'protected_wl', is_watchlisted: true },
           { id: 102, username: 'serp_dead_day1', is_watchlisted: false }
         ];
+      }
+      if (/UPDATE competitor_profiles AS cp/i.test(q) && /activity_status\s*=\s*'removed_404'/i.test(q)) {
+        assert.match(q, /last_synced_at\s*=\s*NOW\(\)/i);
+        assert.match(q, /delta_reach_24h\s*=\s*0/i);
+        assert.match(q, /CASE\s+WHEN\s+jsonb_typeof\(cp\.metadata\)\s*=\s*'object'/i);
+        const basePatch = JSON.parse(String(vals[0]?.value ?? vals[0] ?? '{}'));
+        tombstones.push({ basePatch, ids: vals[2] });
+        return (Array.isArray(vals[2]) ? vals[2] : []).map((id) => ({ id, username: `c_${id}`, removed_at: '2026-12-13T00:00:00.000Z' }));
       }
       if (/UPDATE competitor_profiles AS cp/i.test(q) && /profile_status/i.test(q)) {
         assert.match(q, /last_synced_at\s*=\s*NOW\(\)/i, 'Protected watchlisted creator must be stamped with last_synced_at = NOW()');
@@ -84,9 +93,15 @@ describe('18. Phase A Write Collisions (W1-W4), Wired Columns & Guest Deadlock C
     assert.equal(sql.calls.some((c) => /DELETE FROM universal_master_pins/i.test(c.sql)), false, '100% of universal_master_pins must be preserved');
     assert.deepEqual(statusStamps[0], { reason: 'inactive', ids: [101] });
 
-    const notFoundRes = await pruneDeadZeroOneCreators(sql, { competitorIds: [101], includeUnsynced: true, confirmedDead: true, deadReason: 'not_found' });
-    assert.deepEqual(notFoundRes.protected_ids, [101]);
-    assert.deepEqual(statusStamps[1], { reason: 'not_found', ids: [101] });
+    // Confirmed 404/410 on enrolled business creators is strictly non-destructive (Removed · 404 tombstone, 0 DELETEs)
+    const deletedCountBefore404 = deletedIds.length;
+    const notFoundRes = await pruneDeadZeroOneCreators(sql, { competitorIds: [101, 102], includeUnsynced: true, confirmedDead: true, deadReason: 'not_found' });
+    assert.equal(notFoundRes.deleted_count, 0, 'Confirmed 404 must NEVER delete competitor_profiles');
+    assert.equal(deletedIds.length, deletedCountBefore404);
+    assert.equal(notFoundRes.removed_404, true);
+    assert.deepEqual(notFoundRes.tombstoned_ids, [101, 102]);
+    assert.deepEqual(notFoundRes.protected_ids, [101, 102]);
+    assert.deepEqual(tombstones[0], { basePatch: { profile_status: 'removed_404', http_status: 404 }, ids: [101, 102] });
   });
 
   it('W2, W3 & W4: namespaces phase1_runs, preserves catalog rollups in pulse_only, enforces monotonic GREATEST counters, and wires following_count & newborn_cadence_override_days', async () => {

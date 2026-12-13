@@ -11,6 +11,7 @@
 
 import { liveMasterPinPredicateSql } from '../../lib/live-pin-sql.mjs';
 import { PINTEREST_INTERNAL_DOMAIN_SQL_REGEX } from '../domains/domain-constants.mjs';
+import { workspaceOwnsCreatorSql } from '../workspaces/ownership-sql.mjs';
 
 export { queryAutocompletePins } from './autocomplete-pins-query.mjs';
 
@@ -89,32 +90,13 @@ export async function queryAutocompleteCreators(sql, { wid, norm, lim }) {
       )
       AND (
         cp.last_synced_at IS NULL
+        OR COALESCE(cp.activity_status, '') = 'removed_404'
         OR (
           (COALESCE(cp.monthly_reach, 0) > 0 OR COALESCE(cp.profile_views, 0) > 0)
           AND NOT (COALESCE(cp.monthly_reach, 0) = 1 AND COALESCE(cp.profile_views, 0) = 1)
         )
       )
-      AND (
-        EXISTS (
-          SELECT 1
-          FROM folder_competitor_items fci
-          JOIN keyword_folders kf ON kf.id = fci.folder_id
-          WHERE fci.competitor_id = cp.id AND kf.workspace_id = ${wid}
-        )
-        OR EXISTS (
-          SELECT 1
-          FROM workspace_watchlist ww
-          WHERE ww.workspace_id = ${wid}
-            AND ww.entity_type = 'creator'
-            AND LOWER(ww.entity_key) = LOWER(cp.username)
-        )
-        OR EXISTS (
-          SELECT 1
-          FROM workspace_creator_tracked_pins wctp
-          WHERE wctp.workspace_id = ${wid}
-            AND wctp.competitor_id = cp.id
-        )
-      )
+      AND ${workspaceOwnsCreatorSql(sql, wid, 'cp')}
     ORDER BY
       CASE
         WHEN LOWER(cp.username) = ${norm.creatorLower} THEN 0

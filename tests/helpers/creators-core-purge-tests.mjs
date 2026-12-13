@@ -52,9 +52,9 @@ export async function runDeadCreatorPurgeTests() {
     return [];
   });
 
-  // 1. Single-strike immediate purge of non-watchlisted dead creators + explicit watchlist protection with last_synced_at & profile_status
+  // 1. Single-strike immediate purge of non-watchlisted live (0,0)/(1,1) dead shells + explicit watchlist protection
   const scopedSql = makePruneSql({ includeWatchlisted: true });
-  const scopedRes = await pruneDeadZeroOneCreators(scopedSql, { competitorIds: [88, 89, 90], includeUnsynced: true, deadReason: 'not_found' });
+  const scopedRes = await pruneDeadZeroOneCreators(scopedSql, { competitorIds: [88, 89, 90], includeUnsynced: true, deadReason: 'inactive' });
   assert.equal(scopedRes.deleted_count, 2);
   assert.deepEqual(scopedRes.deleted_usernames, ['dead_zero_bot', 'dead_one_bot']);
   assert.deepEqual(scopedRes.protected_ids, [90]);
@@ -66,14 +66,28 @@ export async function runDeadCreatorPurgeTests() {
   assert.ok(scopedSql.calls.some((c) => /DELETE FROM folder_competitor_items/i.test(c.sql)));
   const protectUpdate = scopedSql.calls.find((c) => /UPDATE competitor_profiles AS cp/i.test(c.sql) && /profile_status/i.test(c.sql));
   assert.ok(protectUpdate && /last_synced_at\s*=\s*NOW\(\)/i.test(protectUpdate.sql), 'Protected watchlisted creator must stamp last_synced_at = NOW() + profile_status');
-  assert.equal(protectUpdate.values[0], 'not_found');
+  assert.equal(protectUpdate.values[0], 'inactive');
 
-  // 2. Unscoped sweep (creator-fleet table-wide pass): protects newly UI-added creators via last_synced_at IS NOT NULL
+  // 1b. Confirmed 404/410 on enrolled business creators is strictly non-destructive (Removed · 404 tombstone, 0 DELETEs)
+  const tombSql = createMockSql((q, vals) => {
+    if (/UPDATE competitor_profiles AS cp/i.test(q) && /activity_status\s*=\s*'removed_404'/i.test(q)) {
+      return (Array.isArray(vals[2]) ? vals[2] : []).map((id) => ({ id, username: `c_${id}`, removed_at: '2026-12-13T00:00:00.000Z' }));
+    }
+    return [];
+  });
+  const tombRes = await pruneDeadZeroOneCreators(tombSql, { competitorIds: [88, 90], includeUnsynced: true, deadReason: 'not_found' });
+  assert.equal(tombRes.deleted_count, 0);
+  assert.equal(tombRes.tombstoned_count, 2);
+  assert.equal(tombRes.removed_404, true);
+  assert.equal(tombSql.calls.some((c) => /^\s*DELETE\b/i.test(c.sql)), false, 'Confirmed 404/410 must NEVER execute DELETE statements');
+
+  // 2. Unscoped sweep (creator-fleet table-wide pass): protects newly UI-added creators via last_synced_at IS NOT NULL and excludes removed_404 tombstones
   const unscopedSql = makePruneSql();
   const unscopedRes = await pruneDeadZeroOneCreators(unscopedSql, {});
   assert.equal(unscopedRes.deleted_count, 2);
   const unscopedSelect = unscopedSql.calls.find((c) => c.sql.includes('FROM competitor_profiles'));
   assert.equal(/last_synced_at IS NOT NULL/i.test(unscopedSelect.sql), true, 'Unscoped sweep must require last_synced_at IS NOT NULL to protect newly UI-added creators');
+  assert.equal(/removed_404/i.test(unscopedSelect.sql), true, 'Unscoped sweep must exclude removed_404 business tombstones');
   assert.equal(/account_type/i.test(unscopedSelect.sql), false);
 }
 
