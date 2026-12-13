@@ -35,6 +35,11 @@ import { listNewbornCandidates } from '../../../src/modules/newborn/queries-cand
 import { buildFolderNewbornOwnershipSql } from '../../../src/modules/newborn/provenance-sql-helpers.mjs';
 import { enrichCandidatesWithPinMetrics } from '../../../scripts/lib/cluster-intel-enrichment.mjs';
 import { recordCampaignRelatedPins } from '../../../scripts/lib/cluster-intel-campaign.mjs';
+import {
+  measurePg16CpuScale,
+  runWarmedExplain,
+  assertExplainPerfLock
+} from './pg16-bench-utils.mjs';
 
 const ROLLBACK_SENTINEL = new Error('__pg16_phase1_vel_wl_rollback__');
 
@@ -47,13 +52,6 @@ async function withRolledBackTx(sql, fn) {
   } catch (err) {
     if (err !== ROLLBACK_SENTINEL) throw err;
   }
-}
-
-function flattenPlanNodes(node, out = []) {
-  if (!node || typeof node !== 'object') return out;
-  out.push(node);
-  if (Array.isArray(node.Plans)) for (const child of node.Plans) flattenPlanNodes(child, out);
-  return out;
 }
 
 async function createTestWorkspace(tx, slug) {
@@ -166,8 +164,9 @@ export async function runPg16Phase1VelocityStage1WatchlistTests(sql) {
       'Unscoped topic-studio velocity must exclude campaign full_sweep off-topic board pin'
     );
 
-    const explainRows = await tx`
-      EXPLAIN (ANALYZE, BUFFERS, FORMAT JSON)
+    const { cpuScale } = await measurePg16CpuScale(tx);
+    const explainRes = await runWarmedExplain(() => tx`
+      EXPLAIN (ANALYZE, BUFFERS, TIMING OFF, FORMAT JSON)
       WITH t_pins AS (SELECT UNNEST(${allIds}::varchar(64)[]) AS pin_id),
       ${anchorsCte}
       SELECT ump.pin_id, ws_vel.daily_save_velocity, ws_vel.daily_repin_velocity, ws_vel.needs_ws_escalation
@@ -175,12 +174,15 @@ export async function runPg16Phase1VelocityStage1WatchlistTests(sql) {
       JOIN public.universal_master_pins ump ON ump.pin_id = tp.pin_id
       LEFT JOIN ws_pin_anchors pa ON pa.pin_id = ump.pin_id
       ${velLat};
-    `;
-    const planRoot = Array.isArray(explainRows?.[0]?.['QUERY PLAN']) ? explainRows[0]['QUERY PLAN'][0] : null;
-    assert.ok(planRoot, '6-surface velocity EXPLAIN must return a JSON plan');
-    const execMs = Number(planRoot['Execution Time'] ?? 999);
-    assert.equal(flattenPlanNodes(planRoot.Plan).some((n) => typeof n['One-Time Filter'] === 'string' && n['One-Time Filter'].length > 0), true);
-    assert.ok(execMs < 5.0, `Expected < 5 ms 6-surface velocity SLA, got ${execMs.toFixed(3)} ms`);
+    `, { warmup: 1, samples: 5 });
+    assertExplainPerfLock(explainRes, {
+      label: 'phase1.sixSurfaceVelocity',
+      cpuScale,
+      maxBaseMs: 3.0,
+      maxSharedBlocks: 200,
+      maxTempWrittenBlocks: 0,
+      requireOneTimeFilter: true
+    });
 
     // Creator Studio (creator-velocity-anchor-sql.mjs + listCompetitorAccountPins) resolves campaign full_sweep velocity
     const [fsFlag] = await tx`SELECT ${creatorHasFullSweepModeSql(tx, ws.id, 'cp')} AS has_fs FROM public.competitor_profiles cp WHERE cp.id = ${compCampSweep.id};`;

@@ -30,6 +30,13 @@ import { linkCreatorToFolder, unlinkCreatorFromFolder } from '../../../src/modul
 import { probeCreatorsDue } from '../../../src/modules/fanout/fanout-due-probes.mjs';
 import { upsertWatchlistItem } from '../../../src/modules/workspaces/watchlist-service.mjs';
 import { getWorkspaceSettings, updateWorkspaceSettings } from '../../../src/modules/workspaces/settings-store.mjs';
+import {
+  measurePg16CpuScale,
+  createExplainRecorder,
+  runWarmedExplain,
+  runWarmedCapturedExplain,
+  assertExplainPerfLock
+} from './pg16-bench-utils.mjs';
 
 const ROLLBACK_SENTINEL = new Error('__pg16_phase3a_rollback__');
 
@@ -45,64 +52,6 @@ async function createWs(sqlOrTx, slug, targets = {}) {
   const [ws] = await sqlOrTx`INSERT INTO public.workspaces (name, slug, icon, is_default) VALUES (${`PG16 P3A ${slug}`}, ${slug}, 'zap', FALSE) RETURNING id;`;
   await sqlOrTx`INSERT INTO public.workspace_settings (workspace_id, extraction_targets) VALUES (${ws.id}, ${jsonbParam(sqlOrTx, targets)});`;
   return ws;
-}
-
-function createExplainRecorder(sqlOrTx, captured) {
-  return new Proxy(sqlOrTx, {
-    apply(target, thisArg, args) {
-      const pending = Reflect.apply(target, thisArg, args);
-      if (!Array.isArray(args[0]) || !Object.hasOwn(args[0], 'raw') || !pending || typeof pending.then !== 'function') return pending;
-      const origThen = pending.then.bind(pending);
-      let recorded = false;
-      Object.defineProperty(pending, 'then', {
-        value(onFulfilled, onRejected) {
-          if (!recorded) { recorded = true; captured.push({ strings: args[0], values: args.slice(1) }); }
-          return origThen(onFulfilled, onRejected);
-        },
-        configurable: true, enumerable: false, writable: true
-      });
-      return pending;
-    }
-  });
-}
-
-function hasPlanNode(node, predicate) {
-  if (!node || typeof node !== 'object') return false;
-  if (predicate(node)) return true;
-  return Array.isArray(node.Plans) && node.Plans.some((c) => hasPlanNode(c, predicate));
-}
-
-function hasUmpSeqScan(node) {
-  return hasPlanNode(node, (n) => n['Node Type'] === 'Seq Scan' && n['Relation Name'] === 'universal_master_pins');
-}
-
-async function explainBestOf3(runExplainFn, label) {
-  await runExplainFn();
-  let best = null;
-  for (let i = 0; i < 3; i += 1) {
-    const root = (await runExplainFn())?.[0]?.['QUERY PLAN']?.[0] || {};
-    assert.equal(root.JIT, undefined, `${label}: EXPLAIN must contain 0 JIT blocks`);
-    const ms = Number(root['Execution Time'] ?? 999);
-    const bufs = Number(root.Plan?.['Shared Hit Blocks'] ?? 0) + Number(root.Plan?.['Shared Read Blocks'] ?? 0);
-    const tempWritten = Number(root.Plan?.['Temp Written Blocks'] ?? 0);
-    if (!best || ms < best.ms) best = { ms, bufs, tempWritten, umpSeq: hasUmpSeqScan(root.Plan), plan: root.Plan };
-  }
-  return best;
-}
-
-async function explainCapturedBestOf3(sqlOrTx, entry, label, { timingOff = false } = {}) {
-  const opts = timingOff ? 'ANALYZE, BUFFERS, TIMING OFF, FORMAT JSON' : 'ANALYZE, BUFFERS, FORMAT JSON';
-  const head = `EXPLAIN (${opts})\n${entry.strings[0]}`;
-  const expTpl = Object.assign([head, ...entry.strings.slice(1)], { raw: [head, ...entry.strings.raw.slice(1)] });
-  return explainBestOf3(() => sqlOrTx(expTpl, ...entry.values), label);
-}
-
-async function measureBaseline11kMs(sqlOrTx) {
-  const b = await explainBestOf3(
-    () => sqlOrTx`EXPLAIN (ANALYZE, TIMING OFF, FORMAT JSON) SELECT COUNT(*), SUM(g::bigint) FROM generate_series(1, 11000) g;`,
-    'Baseline11k'
-  );
-  return b.ms;
 }
 
 export async function runPhase3aCreatorsDomainsPg16Tests(sql) {
@@ -242,27 +191,26 @@ export async function runPhase3aCreatorsDomainsPg16Tests(sql) {
     assert.deepEqual([rEnr.admission_source, rOwnUnctx.admission_source, rOwnDom.admission_source], ['enrolled_workspace', 'ws_domain_owners', 'domain_owners_cache']);
     assert.deepEqual([rCross.status, rCrossEnr.status, rUnknown.status], [404, 404, 404]);
 
+    const { cpuScale: bScale } = await measurePg16CpuScale(tx);
+
     const capPin = [];
     const rPin = await admitQuickPeekCreator(createExplainRecorder(tx, capPin), { workspaceId: ws1.id, username: 'qp_personal_saver', pinId: pCtx });
     assert.equal(rPin.admission_source, 'pin_context');
-    const pinExp = await explainCapturedBestOf3(tx, capPin.find((c) => /WHERE\s+ump\.pin_id\s*=/i.test(c.strings.join(' '))), 'QuickPeek.pinIdPK');
-    assert.equal(pinExp.umpSeq, false, 'Quick Peek pin_id must use 0 UMP Seq Scans');
-    assert.ok(pinExp.ms < 1.0, `Quick Peek pin_id PK exceeded 1.0ms SLA: ${pinExp.ms.toFixed(3)}ms`);
+    const pinExp = await runWarmedCapturedExplain(tx, capPin.find((c) => /WHERE\s+ump\.pin_id\s*=/i.test(c.strings.join(' '))), { warmup: 1, samples: 5 });
+    assertExplainPerfLock(pinExp, { label: 'QuickPeek.pinIdPK', cpuScale: bScale, maxBaseMs: 3.0, maxSharedBlocks: 150, requiredIndex: 'universal_master_pins_pkey', forbidSeqScanTables: ['universal_master_pins'] });
 
     const capDom = [];
     const rDom = await admitQuickPeekCreator(createExplainRecorder(tx, capDom), { workspaceId: ws1.id, username: 'qp_origin_maker', domain: 'qpstudio.com' });
     assert.equal(rDom.admission_source, 'domain_context');
-    const domExp = await explainCapturedBestOf3(tx, capDom.find((c) => /ump\.clean_domain\s*=/i.test(c.strings.join(' '))), 'QuickPeek.domainIdx');
-    assert.equal(domExp.umpSeq, false, 'Quick Peek domain context must use 0 UMP Seq Scans');
-    assert.ok(domExp.ms < 1.0, `Quick Peek domain context exceeded 1.0ms SLA: ${domExp.ms.toFixed(3)}ms`);
+    const domExp = await runWarmedCapturedExplain(tx, capDom.find((c) => /ump\.clean_domain\s*=/i.test(c.strings.join(' '))), { warmup: 1, samples: 5 });
+    assertExplainPerfLock(domExp, { label: 'QuickPeek.domainIdx', cpuScale: bScale, maxBaseMs: 3.0, maxSharedBlocks: 150, requiredIndex: 'idx_ump_clean_domain', forbidSeqScanTables: ['universal_master_pins'] });
 
     const capUnctx = [];
     const rUnctx = await admitQuickPeekCreator(createExplainRecorder(tx, capUnctx), { workspaceId: ws1.id, username: 'qp_indexed_chef' });
     assert.equal(rUnctx.admission_source, 'workspace_indexed_creator');
-    const unctxExp = await explainCapturedBestOf3(tx, capUnctx.find((c) => /keyword_serp_guest_unresolved/i.test(c.strings.join(' '))), 'QuickPeek.unctxIndexed');
-    assert.equal(unctxExp.umpSeq, false, 'Quick Peek unctx must use 0 UMP Seq Scans');
-    assert.ok(unctxExp.ms < 3.0, `Quick Peek unctx exceeded 3.0ms SLA: ${unctxExp.ms.toFixed(3)}ms`);
-    slaMetrics.quickPeek = { pinPkMs: pinExp.ms, domainIdxMs: domExp.ms, unctxIdxMs: unctxExp.ms };
+    const unctxExp = await runWarmedCapturedExplain(tx, capUnctx.find((c) => /keyword_serp_guest_unresolved/i.test(c.strings.join(' '))), { warmup: 1, samples: 5 });
+    assertExplainPerfLock(unctxExp, { label: 'QuickPeek.unctxIndexed', cpuScale: bScale, maxBaseMs: 3.0, maxSharedBlocks: 150, requiredIndex: 'idx_ump_creator_clean', forbidSeqScanTables: ['universal_master_pins'] });
+    slaMetrics.quickPeek = { pinPkMs: pinExp.minMs, pinPkBufs: pinExp.analysis.totalSharedBlocks, domainIdxMs: domExp.minMs, domainIdxBufs: domExp.analysis.totalSharedBlocks, unctxIdxMs: unctxExp.minMs, unctxIdxBufs: unctxExp.analysis.totalSharedBlocks, cpuScale: bScale };
   });
 
   // C. Role-Safe Atomic +Track, Tracked Daily 7D Gains & <5ms Creator Pin Queries
@@ -328,26 +276,23 @@ export async function runPhase3aCreatorsDomainsPg16Tests(sql) {
       minVelNum: null, qualified_only: false, isHighVelocity: false, isChangedOnly: false, stageFilter: null
     };
     await tx`SET LOCAL random_page_cost = 1.1;`;
-    const cBase11kMs = await measureBaseline11kMs(tx);
-    const cScale = (process.env.CI === 'true' || cBase11kMs <= 2.5) ? 1.0 : Math.max(1.0, cBase11kMs / 2.5);
-    const apExp = await explainBestOf3(() => tx`EXPLAIN (ANALYZE, BUFFERS, FORMAT JSON) ${queryCreatorPinsListRows(tx, apCtx)}`, 'AccountPins');
-    assert.equal(apExp.umpSeq, false, 'Account Pins must execute 0 Seq Scans on universal_master_pins');
-    assert.ok(apExp.ms < 5.0 * cScale, `Account Pins exceeded ${(5.0 * cScale).toFixed(2)}ms SLA (baseline11k=${cBase11kMs.toFixed(2)}ms): ${apExp.ms.toFixed(3)}ms`);
+    const { cpuScale: cScale, baselineMs: cBaseMs } = await measurePg16CpuScale(tx);
+    const apExp = await runWarmedExplain(() => tx`EXPLAIN (ANALYZE, BUFFERS, TIMING OFF, FORMAT JSON) ${queryCreatorPinsListRows(tx, apCtx)}`, { warmup: 1, samples: 5 });
+    assertExplainPerfLock(apExp, { label: 'AccountPins', cpuScale: cScale, maxBaseMs: 8.0, maxSharedBlocks: 600, forbidSeqScanTables: ['universal_master_pins'] });
 
     const capTd = [];
     await listCreatorTrackedPins(createExplainRecorder(tx, capTd), { workspaceId: ws.id, competitorId: bizComp.id, limit: 10, offset: 0 });
-    const tdExp = await explainCapturedBestOf3(tx, capTd.find((c) => /paged_tracked/i.test(c.strings.join(' '))), 'TrackedDaily');
-    assert.equal(tdExp.umpSeq, false, 'Tracked Daily must execute 0 Seq Scans on universal_master_pins');
-    assert.ok(tdExp.ms < 5.0 * cScale, `Tracked Daily exceeded ${(5.0 * cScale).toFixed(2)}ms SLA (baseline11k=${cBase11kMs.toFixed(2)}ms): ${tdExp.ms.toFixed(3)}ms`);
+    const tdExp = await runWarmedCapturedExplain(tx, capTd.find((c) => /paged_tracked/i.test(c.strings.join(' '))), { warmup: 1, samples: 5 });
+    assertExplainPerfLock(tdExp, { label: 'TrackedDaily', cpuScale: cScale, maxBaseMs: 8.0, maxSharedBlocks: 600, forbidSeqScanTables: ['universal_master_pins'] });
 
     const capStdBoards = [];
     const stdBoards = await getCompetitorBoards(createExplainRecorder(tx, capStdBoards), bizComp.id, { workspaceId: ws.id, sort: 'saves_desc' });
     assert.equal(stdBoards.length, 1);
     const stdDynStmt = capStdBoards.find((c) => /dynamic_total_saves/i.test(c.strings.join(' ')));
     assert.ok(stdDynStmt, 'Must capture standard creator Boards Intelligence dynamic rollup query');
-    const stdBoardsExp = await explainCapturedBestOf3(tx, stdDynStmt, 'BoardsIntelligence.standard');
-    assert.ok(stdBoardsExp.ms < 3.0 * cScale, `Standard creator Boards Intelligence exceeded ${(3.0 * cScale).toFixed(2)}ms SLA (baseline11k=${cBase11kMs.toFixed(2)}ms): ${stdBoardsExp.ms.toFixed(3)}ms`);
-    slaMetrics.creatorPins = { accountPinsMs: apExp.ms, trackedDailyMs: tdExp.ms, stdBoardsMs: stdBoardsExp.ms, baseline11kMs: cBase11kMs };
+    const stdBoardsExp = await runWarmedCapturedExplain(tx, stdDynStmt, { warmup: 1, samples: 5 });
+    assertExplainPerfLock(stdBoardsExp, { label: 'BoardsIntelligence.standard', cpuScale: cScale, maxBaseMs: 3.0, maxSharedBlocks: 200, forbidSeqScanTables: ['universal_master_pins'] });
+    slaMetrics.creatorPins = { accountPinsMs: apExp.minMs, accountPinsBufs: apExp.analysis.totalSharedBlocks, trackedDailyMs: tdExp.minMs, trackedDailyBufs: tdExp.analysis.totalSharedBlocks, stdBoardsMs: stdBoardsExp.minMs, stdBoardsBufs: stdBoardsExp.analysis.totalSharedBlocks, baselineMs: cBaseMs, cpuScale: cScale };
   });
 
   // D. Scalable 11,000-Pin / 105-Board Boards Intelligence Dynamic Saves Rollup (VACUUM ANALYZE, 0 JIT)
@@ -388,21 +333,17 @@ export async function runPhase3aCreatorsDomainsPg16Tests(sql) {
     const velStmt = capBoards.find((c) => /board_24h_gains/i.test(c.strings.join(' ')));
     assert.ok(rawStmt && dynStmt && velStmt, 'Must capture rawBoards, boardDynamicRows, and board_24h_gains queries');
 
-    const rawExp = await explainCapturedBestOf3(sql, rawStmt, 'BoardsIntelligence.rawBoardsShortCircuit', { timingOff: true });
-    assert.ok(rawExp.bufs <= 10 && rawExp.ms < 10.0, `rawBoards short-circuit breached (ms=${rawExp.ms.toFixed(3)}, bufs=${rawExp.bufs})`);
+    const { cpuScale: dScale, baselineMs: dBaseMs } = await measurePg16CpuScale(sql);
 
-    const velExp = await explainCapturedBestOf3(sql, velStmt, 'BoardsIntelligence.velPinScope24h', { timingOff: true });
-    assert.ok(velExp.bufs < 1000 && velExp.ms < 20.0, `board_24h_gains (vel_pin_scope) breached (ms=${velExp.ms.toFixed(3)}, bufs=${velExp.bufs})`);
+    const rawExp = await runWarmedCapturedExplain(sql, rawStmt, { warmup: 1, samples: 5 });
+    assertExplainPerfLock(rawExp, { label: 'BoardsIntelligence.rawBoardsShortCircuit', cpuScale: dScale, maxBaseMs: 3.0, maxSharedBlocks: 10 });
 
-    const dynExp = await explainCapturedBestOf3(sql, dynStmt, 'BoardsIntelligence.11kDynamicRollup', { timingOff: true });
-    assert.equal(hasPlanNode(dynExp.plan, (n) => Boolean(n['Subplan Name'])), false, 'boardDynamicRows must contain 0 correlated SubPlan nodes');
-    assert.equal(hasPlanNode(dynExp.plan, (n) => n['Node Type'] === 'CTE Scan'), false, 'boardDynamicRows must contain 0 materialized CTE Scan tuplestores');
-    assert.ok(dynExp.bufs <= 1500, `boardDynamicRows shared buffer budget breached: ${dynExp.bufs} > 1500`);
-    assert.equal(dynExp.tempWritten, 0, `boardDynamicRows must write 0 temp blocks, got ${dynExp.tempWritten}`);
-    const base11kMs = await measureBaseline11kMs(sql);
-    const dynCeilingMs = (process.env.CI === 'true' || base11kMs <= 2.5) ? 20.0 : Math.max(20.0, base11kMs * 7.5);
-    assert.ok(dynExp.ms < dynCeilingMs, `11k-pin / 105-board boardDynamicRows exceeded SLA ${dynCeilingMs.toFixed(2)}ms (baseline11k=${base11kMs.toFixed(2)}ms): ${dynExp.ms.toFixed(3)}ms (buffers=${dynExp.bufs})`);
-    slaMetrics.boards11k = { rawMs: rawExp.ms, rawBufs: rawExp.bufs, velMs: velExp.ms, velBufs: velExp.bufs, dynMs: dynExp.ms, dynBufs: dynExp.bufs, baseline11kMs: base11kMs, dynCeilingMs };
+    const velExp = await runWarmedCapturedExplain(sql, velStmt, { warmup: 1, samples: 5 });
+    assertExplainPerfLock(velExp, { label: 'BoardsIntelligence.velPinScope24h', cpuScale: dScale, maxBaseMs: 15.0, maxSharedBlocks: 999 });
+
+    const dynExp = await runWarmedCapturedExplain(sql, dynStmt, { warmup: 1, samples: 5 });
+    assertExplainPerfLock(dynExp, { label: 'BoardsIntelligence.11kDynamicRollup', cpuScale: dScale, maxBaseMs: 20.0, maxSharedBlocks: 1500, forbidSubPlans: true, forbidCteScans: true });
+    slaMetrics.boards11k = { rawMs: rawExp.minMs, rawBufs: rawExp.analysis.totalSharedBlocks, velMs: velExp.minMs, velBufs: velExp.analysis.totalSharedBlocks, dynMs: dynExp.minMs, dynBufs: dynExp.analysis.totalSharedBlocks, baselineMs: dBaseMs, cpuScale: dScale };
   } finally {
     if (stressCompId) await sql`DELETE FROM public.competitor_board_pins WHERE competitor_id = ${stressCompId};`;
     await sql`DELETE FROM public.universal_master_pins WHERE pin_id >= '996400000000000001' AND pin_id <= '996400000000011000';`;

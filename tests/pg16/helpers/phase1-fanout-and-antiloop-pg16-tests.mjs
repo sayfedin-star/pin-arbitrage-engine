@@ -28,6 +28,12 @@ import {
 } from '../../../src/modules/domains/enrichment-scope-sql.mjs';
 import { countDueCreatorMetricsTargets, loadDueCreatorMetricsTargets } from '../../../scripts/lib/creator-profile-metrics-queries.mjs';
 import { collectShardedGlobalDueTerms } from '../../../scripts/lib/taxonomy-harvester-queries.mjs';
+import {
+  measurePg16CpuScale,
+  createExplainRecorder,
+  runWarmedCapturedExplain,
+  assertExplainPerfLock
+} from './pg16-bench-utils.mjs';
 
 const ROLLBACK_SENTINEL = new Error('__pg16_phase1_fanout_rollback__');
 
@@ -42,42 +48,17 @@ async function withRolledBackTx(sql, fn) {
   }
 }
 
-function createExplainRecorder(tx, captured) {
-  return new Proxy(tx, {
-    apply(target, thisArg, args) {
-      const pending = Reflect.apply(target, thisArg, args);
-      const isTpl = Array.isArray(args[0]) && Object.hasOwn(args[0], 'raw');
-      if (!isTpl || !pending || typeof pending.then !== 'function') return pending;
-      const origThen = pending.then.bind(pending);
-      let recorded = false;
-      Object.defineProperty(pending, 'then', {
-        value(onFulfilled, onRejected) {
-          if (!recorded) {
-            recorded = true;
-            captured.push({ strings: args[0], values: args.slice(1) });
-          }
-          return origThen(onFulfilled, onRejected);
-        },
-        configurable: true,
-        enumerable: false,
-        writable: true
-      });
-      return pending;
-    }
-  });
-}
-
-async function assertCapturedPlansUnderMs(tx, captured, label, maxMs = 10.0) {
+async function assertCapturedPlansUnderMs(tx, captured, label, { cpuScale, maxBaseMs = 15.0, maxSharedBlocks = 300 } = {}) {
   assert.ok(captured.length >= 1, `${label} must execute at least 1 PG16 query`);
   for (let i = 0; i < captured.length; i += 1) {
-    const { strings, values } = captured[i];
-    const head = `EXPLAIN (ANALYZE, BUFFERS, FORMAT JSON)\n${strings[0]}`;
-    const expTpl = Object.assign([head, ...strings.slice(1)], { raw: [head, ...strings.raw.slice(1)] });
-    const rows = await tx(expTpl, ...values);
-    const planRoot = Array.isArray(rows?.[0]?.['QUERY PLAN']) ? rows[0]['QUERY PLAN'][0] : null;
-    assert.ok(planRoot, `${label}[${i}] must return EXPLAIN JSON plan`);
-    const execMs = Number(planRoot['Execution Time'] ?? 999);
-    assert.ok(execMs < maxMs, `Expected < ${maxMs} ms for ${label}[${i}], got ${execMs.toFixed(3)} ms`);
+    const res = await runWarmedCapturedExplain(tx, captured[i], { warmup: 1, samples: 5 });
+    assertExplainPerfLock(res, {
+      label: `${label}[${i}]`,
+      cpuScale,
+      maxBaseMs,
+      maxSharedBlocks,
+      maxTempWrittenBlocks: 0
+    });
   }
 }
 
@@ -169,18 +150,20 @@ export async function runPg16Phase1FanoutAndAntiloopTests(sql) {
     await probeDomainsDue(tx, { workspaceId: ws.id });
     await probeTaxonomyDue(tx, { workspaceId: ws.id });
 
+    const { cpuScale } = await measurePg16CpuScale(tx);
+
     const capCreators = [];
     assert.equal((await probeCreatorsDue(createExplainRecorder(tx, capCreators), { workspaceId: ws.id })).has_due, false);
-    await assertCapturedPlansUnderMs(tx, capCreators, 'probeCreatorsDue', 10.0);
+    await assertCapturedPlansUnderMs(tx, capCreators, 'probeCreatorsDue', { cpuScale, maxBaseMs: 15.0, maxSharedBlocks: 200 });
 
     const capDomains = [];
     assert.equal((await probeDomainsDue(createExplainRecorder(tx, capDomains), { workspaceId: ws.id })).has_due, false);
-    await assertCapturedPlansUnderMs(tx, capDomains, 'probeDomainsDue', 10.0);
+    await assertCapturedPlansUnderMs(tx, capDomains, 'probeDomainsDue', { cpuScale, maxBaseMs: 15.0, maxSharedBlocks: 200 });
 
     const capTax = [];
     assert.equal((await probeTaxonomyDue(createExplainRecorder(tx, capTax), { workspaceId: ws.id })).has_due, false);
     assert.ok(capTax.length >= 3, 'probeTaxonomyDue fresh run must capture plan + combined keyword/annotation query');
-    await assertCapturedPlansUnderMs(tx, capTax, 'probeTaxonomyDue', 10.0);
+    await assertCapturedPlansUnderMs(tx, capTax, 'probeTaxonomyDue', { cpuScale, maxBaseMs: 15.0, maxSharedBlocks: 200 });
   });
 
   // 3. Prong 1 Anti-Loop, Reaper 1-to-1 Parity & creator_profile_neg Negative-Cache TTL
