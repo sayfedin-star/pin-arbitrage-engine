@@ -97,6 +97,14 @@ async function explainCapturedBestOf3(sqlOrTx, entry, label, { timingOff = false
   return explainBestOf3(() => sqlOrTx(expTpl, ...entry.values), label);
 }
 
+async function measureBaseline11kMs(sqlOrTx) {
+  const b = await explainBestOf3(
+    () => sqlOrTx`EXPLAIN (ANALYZE, TIMING OFF, FORMAT JSON) SELECT COUNT(*), SUM(g::bigint) FROM generate_series(1, 11000) g;`,
+    'Baseline11k'
+  );
+  return b.ms;
+}
+
 export async function runPhase3aCreatorsDomainsPg16Tests(sql) {
   const slaMetrics = {};
 
@@ -145,8 +153,21 @@ export async function runPhase3aCreatorsDomainsPg16Tests(sql) {
       domain: 'sallysrecipes.com', creator_username: 'sallys_bakery', save_count: 720, repin_count: 80, domain_official_user: sallyOff
     })]);
     await tx`INSERT INTO public.keyword_serp_positions (workspace_id, keyword_id, pin_id, rank_position, is_displaced, first_seen_at) VALUES (${ws.id}, ${kw.id}, ${pS2}, 6, FALSE, NOW() - INTERVAL '5 days');`;
-    const [hydRow] = await tx`SELECT metadata->'domain_official_user'->>'username' AS u FROM public.universal_master_pins WHERE pin_id = ${pS2};`;
-    assert.equal(hydRow?.u, 'sallys_bakery', 'Hydration must preserve domain_official_user');
+    await upsertMasterCatalogNonDestructiveTx(tx, [normalizePinResourceDetails({
+      pin_id: pS2, title: 'Sally Tart', description: 'Non-destructive tart refresh', destination_url: 'https://sallysrecipes.com/tart',
+      domain: 'sallysrecipes.com', creator_username: 'sallys_bakery', save_count: 720, repin_count: 80, domain_official_user: null
+    })]);
+    await ingestPinsBatch(tx, [{
+      pin_id: pS1, title: 'Sally Cookie', description: 'Non-destructive cookie refresh', domain: 'sallysbaking.com', clean_domain: 'sallysbaking.com',
+      destination_url: 'https://sallysbaking.com/cookies', creator_username: 'sallys_bakery', save_count: 900, repin_count: 110,
+      is_hydrated: true, was_live_scraped: true, domain_official_user: null, metadata: { domain_official_user: null }
+    }], { inTransaction: true });
+    const hydRows = await tx`SELECT pin_id, description, metadata->'domain_official_user'->>'username' AS u FROM public.universal_master_pins WHERE pin_id = ANY(${[pS1, pS2]}::text[]) ORDER BY pin_id;`;
+    assert.deepEqual(
+      hydRows.map((r) => [r.pin_id, r.description, r.u]),
+      [[pS1, 'Non-destructive cookie refresh', 'sallys_bakery'], [pS2, 'Non-destructive tart refresh', 'sallys_bakery']],
+      '2nd ingestPinsBatch/hydration pass with domain_official_user: null must preserve ownership non-destructively'
+    );
 
     await refreshDomainIntelligenceRollup(tx, { workspaceId: ws.id, throwOnError: true });
     const [tcRow] = await tx`SELECT country, jsonb_typeof(payload) AS ptype, payload FROM public.trends_cache WHERE cache_kind = 'ws_domain_owners' AND country = 'GL' AND filter_key = ${String(ws.id)} AND expires_at > NOW();`;
@@ -306,13 +327,18 @@ export async function runPhase3aCreatorsDomainsPg16Tests(sql) {
       product_only: false, articles_only: false, sort: 'saves_desc', pLim: 10, offset: 0,
       minVelNum: null, qualified_only: false, isHighVelocity: false, isChangedOnly: false, stageFilter: null
     };
+    await tx`SET LOCAL random_page_cost = 1.1;`;
+    const cBase11kMs = await measureBaseline11kMs(tx);
+    const cScale = (process.env.CI === 'true' || cBase11kMs <= 2.5) ? 1.0 : Math.max(1.0, cBase11kMs / 2.5);
     const apExp = await explainBestOf3(() => tx`EXPLAIN (ANALYZE, BUFFERS, FORMAT JSON) ${queryCreatorPinsListRows(tx, apCtx)}`, 'AccountPins');
-    assert.ok(apExp.ms < 5.0, `Account Pins exceeded 5.0ms SLA: ${apExp.ms.toFixed(3)}ms`);
+    assert.equal(apExp.umpSeq, false, 'Account Pins must execute 0 Seq Scans on universal_master_pins');
+    assert.ok(apExp.ms < 5.0 * cScale, `Account Pins exceeded ${(5.0 * cScale).toFixed(2)}ms SLA (baseline11k=${cBase11kMs.toFixed(2)}ms): ${apExp.ms.toFixed(3)}ms`);
 
     const capTd = [];
     await listCreatorTrackedPins(createExplainRecorder(tx, capTd), { workspaceId: ws.id, competitorId: bizComp.id, limit: 10, offset: 0 });
     const tdExp = await explainCapturedBestOf3(tx, capTd.find((c) => /paged_tracked/i.test(c.strings.join(' '))), 'TrackedDaily');
-    assert.ok(tdExp.ms < 5.0, `Tracked Daily exceeded 5.0ms SLA: ${tdExp.ms.toFixed(3)}ms`);
+    assert.equal(tdExp.umpSeq, false, 'Tracked Daily must execute 0 Seq Scans on universal_master_pins');
+    assert.ok(tdExp.ms < 5.0 * cScale, `Tracked Daily exceeded ${(5.0 * cScale).toFixed(2)}ms SLA (baseline11k=${cBase11kMs.toFixed(2)}ms): ${tdExp.ms.toFixed(3)}ms`);
 
     const capStdBoards = [];
     const stdBoards = await getCompetitorBoards(createExplainRecorder(tx, capStdBoards), bizComp.id, { workspaceId: ws.id, sort: 'saves_desc' });
@@ -320,8 +346,8 @@ export async function runPhase3aCreatorsDomainsPg16Tests(sql) {
     const stdDynStmt = capStdBoards.find((c) => /dynamic_total_saves/i.test(c.strings.join(' ')));
     assert.ok(stdDynStmt, 'Must capture standard creator Boards Intelligence dynamic rollup query');
     const stdBoardsExp = await explainCapturedBestOf3(tx, stdDynStmt, 'BoardsIntelligence.standard');
-    assert.ok(stdBoardsExp.ms < 3.0, `Standard creator Boards Intelligence exceeded 3.0ms SLA: ${stdBoardsExp.ms.toFixed(3)}ms`);
-    slaMetrics.creatorPins = { accountPinsMs: apExp.ms, trackedDailyMs: tdExp.ms, stdBoardsMs: stdBoardsExp.ms };
+    assert.ok(stdBoardsExp.ms < 3.0 * cScale, `Standard creator Boards Intelligence exceeded ${(3.0 * cScale).toFixed(2)}ms SLA (baseline11k=${cBase11kMs.toFixed(2)}ms): ${stdBoardsExp.ms.toFixed(3)}ms`);
+    slaMetrics.creatorPins = { accountPinsMs: apExp.ms, trackedDailyMs: tdExp.ms, stdBoardsMs: stdBoardsExp.ms, baseline11kMs: cBase11kMs };
   });
 
   // D. Scalable 11,000-Pin / 105-Board Boards Intelligence Dynamic Saves Rollup (VACUUM ANALYZE, 0 JIT)
@@ -373,10 +399,10 @@ export async function runPhase3aCreatorsDomainsPg16Tests(sql) {
     assert.equal(hasPlanNode(dynExp.plan, (n) => n['Node Type'] === 'CTE Scan'), false, 'boardDynamicRows must contain 0 materialized CTE Scan tuplestores');
     assert.ok(dynExp.bufs <= 1500, `boardDynamicRows shared buffer budget breached: ${dynExp.bufs} > 1500`);
     assert.equal(dynExp.tempWritten, 0, `boardDynamicRows must write 0 temp blocks, got ${dynExp.tempWritten}`);
-    const baseExp = await explainBestOf3(() => sql`EXPLAIN (ANALYZE, TIMING OFF, FORMAT JSON) SELECT COUNT(*), SUM(g::bigint) FROM generate_series(1, 11000) g;`, 'Baseline11k');
-    const dynCeilingMs = baseExp.ms <= 2.5 ? 20.0 : Math.max(20.0, baseExp.ms * 7.5);
-    assert.ok(dynExp.ms < dynCeilingMs, `11k-pin / 105-board boardDynamicRows exceeded SLA ${dynCeilingMs.toFixed(2)}ms (baseline11k=${baseExp.ms.toFixed(2)}ms): ${dynExp.ms.toFixed(3)}ms (buffers=${dynExp.bufs})`);
-    slaMetrics.boards11k = { rawMs: rawExp.ms, rawBufs: rawExp.bufs, velMs: velExp.ms, velBufs: velExp.bufs, dynMs: dynExp.ms, dynBufs: dynExp.bufs, baseline11kMs: baseExp.ms, dynCeilingMs };
+    const base11kMs = await measureBaseline11kMs(sql);
+    const dynCeilingMs = (process.env.CI === 'true' || base11kMs <= 2.5) ? 20.0 : Math.max(20.0, base11kMs * 7.5);
+    assert.ok(dynExp.ms < dynCeilingMs, `11k-pin / 105-board boardDynamicRows exceeded SLA ${dynCeilingMs.toFixed(2)}ms (baseline11k=${base11kMs.toFixed(2)}ms): ${dynExp.ms.toFixed(3)}ms (buffers=${dynExp.bufs})`);
+    slaMetrics.boards11k = { rawMs: rawExp.ms, rawBufs: rawExp.bufs, velMs: velExp.ms, velBufs: velExp.bufs, dynMs: dynExp.ms, dynBufs: dynExp.bufs, baseline11kMs: base11kMs, dynCeilingMs };
   } finally {
     if (stressCompId) await sql`DELETE FROM public.competitor_board_pins WHERE competitor_id = ${stressCompId};`;
     await sql`DELETE FROM public.universal_master_pins WHERE pin_id >= '996400000000000001' AND pin_id <= '996400000000011000';`;

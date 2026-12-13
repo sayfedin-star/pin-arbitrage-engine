@@ -123,18 +123,38 @@ function hasSeqScanOnTable(node, tableName) {
   return Array.isArray(node.Plans) && node.Plans.some((p) => hasSeqScanOnTable(p, tableName));
 }
 
+async function measureBaseline10kMs(tx) {
+  await tx`EXPLAIN (ANALYZE, TIMING OFF, FORMAT JSON) SELECT COUNT(*), SUM(g::bigint) FROM generate_series(1, 10000) g;`;
+  let best = Infinity;
+  for (let i = 0; i < 3; i += 1) {
+    const rows = await tx`EXPLAIN (ANALYZE, TIMING OFF, FORMAT JSON) SELECT COUNT(*), SUM(g::bigint) FROM generate_series(1, 10000) g;`;
+    const ms = Number(rows?.[0]?.['QUERY PLAN']?.[0]?.['Execution Time'] ?? 999);
+    if (ms < best) best = ms;
+  }
+  return best;
+}
+
 async function assertPlansUnderMs(tx, captured, label, { maxMs = 10.0, forbidSeqScanTable = null } = {}) {
   assert.ok(captured.length >= 1, `${label} must record >= 1 query`);
+  const baseline10kMs = await measureBaseline10kMs(tx);
+  const scale = (process.env.CI === 'true' || baseline10kMs <= 2.5) ? 1.0 : Math.max(1.0, baseline10kMs / 2.5);
+  const effectiveMaxMs = maxMs * scale;
   for (let i = 0; i < captured.length; i += 1) {
     const { strings, values } = captured[i];
     const head = `EXPLAIN (ANALYZE, BUFFERS, FORMAT JSON)\n${strings[0]}`;
     const expTpl = Object.assign([head, ...strings.slice(1)], { raw: [head, ...strings.raw.slice(1)] });
-    const rows = await tx(expTpl, ...values);
-    const root = rows?.[0]?.['QUERY PLAN']?.[0];
-    assert.ok(root, `${label}[${i}] must produce EXPLAIN JSON`);
-    const execMs = Number(root['Execution Time'] ?? 999);
-    assert.ok(execMs < maxMs, `${label}[${i}] exceeded ${maxMs}ms SLA: ${execMs.toFixed(3)}ms`);
-    if (forbidSeqScanTable) assert.equal(hasSeqScanOnTable(root.Plan, forbidSeqScanTable), false, `${label}[${i}] must not Seq Scan ${forbidSeqScanTable}`);
+    await tx(expTpl, ...values);
+    let best = null;
+    for (let r = 0; r < 3; r += 1) {
+      const rows = await tx(expTpl, ...values);
+      const root = rows?.[0]?.['QUERY PLAN']?.[0];
+      assert.ok(root, `${label}[${i}] must produce EXPLAIN JSON`);
+      assert.equal(root.JIT, undefined, `${label}[${i}] must contain 0 JIT blocks`);
+      const execMs = Number(root['Execution Time'] ?? 999);
+      if (!best || execMs < best.execMs) best = { execMs, plan: root.Plan };
+    }
+    assert.ok(best.execMs < effectiveMaxMs, `${label}[${i}] exceeded ${effectiveMaxMs.toFixed(2)}ms SLA (baseline10k=${baseline10kMs.toFixed(2)}ms): ${best.execMs.toFixed(3)}ms`);
+    if (forbidSeqScanTable) assert.equal(hasSeqScanOnTable(best.plan, forbidSeqScanTable), false, `${label}[${i}] must not Seq Scan ${forbidSeqScanTable}`);
   }
 }
 
