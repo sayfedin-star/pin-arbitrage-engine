@@ -71,14 +71,14 @@ export function renderCreatorsProfileOverview() {
                 <div class="bg-slate-50 dark:bg-slate-950 p-3 rounded-xl border border-slate-200 dark:border-slate-800">
                   <div class="text-[10px] text-slate-500 dark:text-slate-400 font-semibold uppercase">Total audience</div>
                   <div class="text-sm font-bold mt-1 font-mono tabular-nums"
-                       :class="creatorMoMStats.reach.diff > 0 ? 'text-emerald-700 dark:text-emerald-400' : 'text-slate-900 dark:text-slate-100'"
-                       x-text="(creatorMoMStats.reach.diff > 0 ? '+' : '') + formatNumber(creatorMoMStats.reach.diff) + ' (' + (creatorMoMStats.reach.pct > 0 ? '+' : '') + creatorMoMStats.reach.pct + '%)'"></div>
+                       :class="creatorMoMStats.reach.atCap ? 'text-amber-700 dark:text-amber-300' : (creatorMoMStats.reach.diff > 0 ? 'text-emerald-700 dark:text-emerald-400' : 'text-slate-900 dark:text-slate-100')"
+                       x-text="creatorMoMStats.reach.atCap ? 'At 10M+ cap' : ((creatorMoMStats.reach.diff > 0 ? '+' : '') + formatNumber(creatorMoMStats.reach.diff) + ' (' + (creatorMoMStats.reach.pct > 0 ? '+' : '') + creatorMoMStats.reach.pct + '%)')"></div>
                 </div>
                 <div class="bg-slate-50 dark:bg-slate-950 p-3 rounded-xl border border-slate-200 dark:border-slate-800">
                   <div class="text-[10px] text-slate-500 dark:text-slate-400 font-semibold uppercase">Impressions</div>
                   <div class="text-sm font-bold mt-1 font-mono tabular-nums"
-                       :class="creatorMoMStats.views.diff > 0 ? 'text-emerald-700 dark:text-emerald-400' : 'text-slate-900 dark:text-slate-100'"
-                       x-text="(creatorMoMStats.views.diff > 0 ? '+' : '') + formatNumber(creatorMoMStats.views.diff) + ' (' + (creatorMoMStats.views.pct > 0 ? '+' : '') + creatorMoMStats.views.pct + '%)'"></div>
+                       :class="creatorMoMStats.views.atCap ? 'text-amber-700 dark:text-amber-300' : (creatorMoMStats.views.diff > 0 ? 'text-emerald-700 dark:text-emerald-400' : 'text-slate-900 dark:text-slate-100')"
+                       x-text="creatorMoMStats.views.atCap ? 'At 10M+ cap' : ((creatorMoMStats.views.diff > 0 ? '+' : '') + formatNumber(creatorMoMStats.views.diff) + ' (' + (creatorMoMStats.views.pct > 0 ? '+' : '') + creatorMoMStats.views.pct + '%)')"></div>
                 </div>
                 <div class="bg-slate-50 dark:bg-slate-950 p-3 rounded-xl border border-slate-200 dark:border-slate-800">
                   <div class="text-[10px] text-slate-500 dark:text-slate-400 font-semibold uppercase">Followers</div>
@@ -189,15 +189,24 @@ export function renderCreatorsProfileOverview() {
                   </div>
                   <div class="space-y-3 text-xs">
                     <div class="flex items-center justify-between border-b border-slate-100 dark:border-slate-800 pb-2.5">
-                      <span class="text-slate-500 dark:text-slate-400">Account Age</span>
+                      <span class="text-slate-500 dark:text-slate-400">Last Pin</span>
                       <span class="font-semibold font-mono tabular-nums text-slate-900 dark:text-slate-100"
-                            x-text="formatAgeDays(activeCreatorDetail?.account_age?.days ?? activeCreatorDetail?.strategy_age?.days)"></span>
+                            x-text="formatLocaleDate(activeCreatorMeta.last_pin_at)"></span>
                     </div>
-                    <div class="flex items-center justify-between border-b border-slate-100 dark:border-slate-800 pb-2.5">
-                      <span class="text-slate-500 dark:text-slate-400">Oldest Board</span>
-                      <span class="font-semibold font-mono tabular-nums text-slate-900 dark:text-slate-100"
-                            x-text="formatAgeDays(activeCreatorDetail?.strategy_age?.days)"></span>
-                    </div>
+                    <template x-if="activeCreatorMeta.oldest_board_at">
+                      <div class="flex items-center justify-between border-b border-slate-100 dark:border-slate-800 pb-2.5">
+                        <span class="text-slate-500 dark:text-slate-400">Oldest Board</span>
+                        <span class="font-semibold font-mono tabular-nums text-slate-900 dark:text-slate-100"
+                              x-text="formatLocaleDate(activeCreatorMeta.oldest_board_at)"></span>
+                      </div>
+                    </template>
+                    <template x-if="!activeCreatorMeta.oldest_board_at">
+                      <div class="flex items-center justify-between border-b border-slate-100 dark:border-slate-800 pb-2.5">
+                        <span class="text-slate-500 dark:text-slate-400">Oldest Indexed Pin</span>
+                        <span class="font-semibold font-mono tabular-nums text-slate-900 dark:text-slate-100"
+                              x-text="activeCreatorMeta.oldest_indexed_pin_at ? formatLocaleDate(activeCreatorMeta.oldest_indexed_pin_at) : '—'"></span>
+                      </div>
+                    </template>
                     <div class="flex items-center justify-between border-b border-slate-100 dark:border-slate-800 pb-2.5">
                       <span class="text-slate-500 dark:text-slate-400">Pinning Cadence</span>
                       <span class="font-semibold font-mono tabular-nums text-slate-900 dark:text-slate-100"
@@ -214,7 +223,7 @@ export function renderCreatorsProfileOverview() {
 
                 <div class="border-t border-slate-100 dark:border-slate-800 pt-3 flex items-center justify-between text-[11px] text-slate-500 dark:text-slate-400 font-mono tabular-nums">
                   <span>First Seen</span>
-                  <span x-text="activeCreatorDetail?.account_age?.created_at || activeCreatorDetail?.strategy_age?.oldest_board_date || '—'"></span>
+                  <span x-text="formatLocaleDate(activeCreatorDetail?.oldest_board_at || activeCreatorDetail?.oldest_indexed_pin_at || activeCreatorDetail?.account_age?.created_at || activeCreatorDetail?.strategy_age?.oldest_board_date)"></span>
                 </div>
               </div>
             </div>
@@ -244,12 +253,12 @@ ${renderCreatorsProfileDomainsCard()}
                     </button>
                   </div>
 
-                  <select x-model="creatorSnapTimeframe" aria-label="Snapshot page size"
+                  <select x-model="creatorSnapTimeframe" @change="creatorSnapPage = 1" aria-label="Snapshot rows per page"
                           class="h-8 rounded-xl border border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-900 px-2.5 text-xs font-semibold text-slate-700 dark:text-slate-300 cursor-pointer">
-                    <option value="7">7 rows</option>
-                    <option value="14">14 rows</option>
-                    <option value="30">30 rows</option>
-                    <option value="all">All rows</option>
+                    <option value="10">10 rows</option>
+                    <option value="25">25 rows</option>
+                    <option value="50">50 rows</option>
+                    <option value="100">100 rows</option>
                   </select>
 
                   <span class="px-2.5 py-1 rounded-lg bg-slate-100 dark:bg-slate-800 text-xs font-mono tabular-nums font-semibold text-slate-700 dark:text-slate-300 border border-slate-200 dark:border-slate-700"
@@ -283,15 +292,25 @@ ${renderCreatorsProfileDomainsCard()}
                             x-text="formatSnapshotDate(s.recorded_date || s.created_at)"></td>
                         <td class="px-4 text-right" :class="creatorSnapDensity === 'comfortable' ? 'py-3.5' : 'py-2'">
                           <span class="font-semibold text-slate-900 dark:text-slate-100" x-text="formatCeilingMetric(s.monthly_reach)"></span>
-                          <span class="ml-1.5 text-[11px]"
-                                :class="Number(s.delta_reach || 0) > 0 ? 'text-emerald-700 dark:text-emerald-400 font-semibold' : 'text-slate-500 dark:text-slate-400'"
-                                x-text="s.delta_reach != null ? ('(' + formatDelta(s.delta_reach) + ')') : ''"></span>
+                          <template x-if="s.reach_at_cap">
+                            <span class="ml-1.5 inline-flex items-center px-1.5 py-0.5 rounded text-[10px] font-sans font-semibold bg-amber-50 text-amber-800 border border-amber-200 dark:bg-amber-950/60 dark:text-amber-300 dark:border-amber-800/60">At 10M+ cap</span>
+                          </template>
+                          <template x-if="!s.reach_at_cap && s.delta_reach != null">
+                            <span class="ml-1.5 text-[11px]"
+                                  :class="Number(s.delta_reach || 0) > 0 ? 'text-emerald-700 dark:text-emerald-400 font-semibold' : 'text-slate-500 dark:text-slate-400'"
+                                  x-text="'(' + formatDelta(s.delta_reach) + ')'"></span>
+                          </template>
                         </td>
                         <td class="px-4 text-right" :class="creatorSnapDensity === 'comfortable' ? 'py-3.5' : 'py-2'">
                           <span class="font-semibold text-slate-900 dark:text-slate-100" x-text="formatCeilingMetric(s.profile_views)"></span>
-                          <span class="ml-1.5 text-[11px]"
-                                :class="Number(s.delta_views || 0) > 0 ? 'text-emerald-700 dark:text-emerald-400 font-semibold' : 'text-slate-500 dark:text-slate-400'"
-                                x-text="s.delta_views != null ? ('(' + formatDelta(s.delta_views) + ')') : ''"></span>
+                          <template x-if="s.views_at_cap">
+                            <span class="ml-1.5 inline-flex items-center px-1.5 py-0.5 rounded text-[10px] font-sans font-semibold bg-amber-50 text-amber-800 border border-amber-200 dark:bg-amber-950/60 dark:text-amber-300 dark:border-amber-800/60">At 10M+ cap</span>
+                          </template>
+                          <template x-if="!s.views_at_cap && s.delta_views != null">
+                            <span class="ml-1.5 text-[11px]"
+                                  :class="Number(s.delta_views || 0) > 0 ? 'text-emerald-700 dark:text-emerald-400 font-semibold' : 'text-slate-500 dark:text-slate-400'"
+                                  x-text="'(' + formatDelta(s.delta_views) + ')'"></span>
+                          </template>
                         </td>
                         <td class="px-4 text-right" :class="creatorSnapDensity === 'comfortable' ? 'py-3.5' : 'py-2'">
                           <span class="font-semibold text-slate-900 dark:text-slate-100" x-text="formatNumber(s.total_pins)"></span>
@@ -311,16 +330,16 @@ ${renderCreatorsProfileDomainsCard()}
                 </table>
               </div>
 
-              <div x-show="activeCreatorSnapshots.length > 0"
+              <div x-show="filteredCreatorSnapshotRows.length > 0"
                    class="flex items-center justify-between border-t border-slate-200 dark:border-slate-800 px-5 py-3 bg-slate-50 dark:bg-slate-950/60 text-xs text-slate-500 dark:text-slate-400">
-                <span class="font-mono tabular-nums" x-text="paginatedCreatorSnapshots.length + ' of ' + activeCreatorSnapshots.length + ' snapshots'"></span>
+                <span class="font-mono tabular-nums" x-text="paginatedCreatorSnapshots.length + ' of ' + filteredCreatorSnapshotRows.length + ' snapshots'"></span>
                 <div class="flex items-center gap-2">
                   <button type="button" @click="creatorSnapPage = Math.max(1, creatorSnapPage - 1)" :disabled="creatorSnapPage <= 1"
                           class="rounded-lg border border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-900 px-3 py-1 text-xs font-semibold text-slate-700 dark:text-slate-300 disabled:opacity-40 cursor-pointer">Previous</button>
                   <span class="font-mono tabular-nums text-slate-700 dark:text-slate-300"
-                        x-text="'Page ' + creatorSnapPage + ' / ' + Math.max(1, Math.ceil(activeCreatorSnapshots.length / (creatorSnapTimeframe === 'all' ? 100 : Number(creatorSnapTimeframe || 7))))"></span>
-                  <button type="button" @click="creatorSnapPage = creatorSnapPage + 1"
-                          :disabled="creatorSnapPage >= Math.ceil(activeCreatorSnapshots.length / (creatorSnapTimeframe === 'all' ? 100 : Number(creatorSnapTimeframe || 7)))"
+                        x-text="'Page ' + creatorSnapPage + ' / ' + creatorSnapshotsTotalPages"></span>
+                  <button type="button" @click="creatorSnapPage = Math.min(creatorSnapshotsTotalPages, creatorSnapPage + 1)"
+                          :disabled="creatorSnapPage >= creatorSnapshotsTotalPages"
                           class="rounded-lg border border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-900 px-3 py-1 text-xs font-semibold text-slate-700 dark:text-slate-300 disabled:opacity-40 cursor-pointer">Next</button>
                 </div>
               </div>

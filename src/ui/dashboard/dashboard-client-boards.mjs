@@ -20,8 +20,9 @@ export function getDashboardClientUrlsBoardsMembers() {
             if (handle) p.set('username', handle);
             if (this.creatorTopUrlSearch) p.set('search', this.creatorTopUrlSearch.trim());
             if (this.creatorTopUrlSort) p.set('sort', this.creatorTopUrlSort);
+            p.set('include_curators', this.includeCurators ? 'true' : 'false');
             p.set('page', this.creatorTopUrlsPage || 1);
-            p.set('limit', 50);
+            p.set('limit', String(Math.max(1, Number(this.creatorTopUrlsLimit) || 10)));
 
             const res = await (window.apiFetch || fetch)('/api/creators/top-urls?' + p.toString(), req.signal ? { signal: req.signal } : {});
             if (!req.isCurrent()) return;
@@ -63,6 +64,7 @@ export function getDashboardClientUrlsBoardsMembers() {
             if (handle) p.set('username', handle);
             p.set('slug', item.clean_slug);
             if (item.domain) p.set('domain', item.domain);
+            p.set('include_curators', this.includeCurators ? 'true' : 'false');
             p.set('limit', 30);
 
             const res = await (window.apiFetch || fetch)('/api/creators/top-urls/pins?' + p.toString());
@@ -155,7 +157,7 @@ export function getDashboardClientUrlsBoardsMembers() {
                 await this.fetchCreatorBoards(target, true);
               }
               const count = Number(data.synced_count ?? data.fetched_count ?? this.activeCreatorBoards.length ?? 0);
-              this.showToast('Synced ' + formatNumberSafe(count) + ' public board(s).', 'success');
+              this.showToast('Synced ' + this.formatNumberSafe(count) + ' public board(s).', 'success');
               return true;
             }
             this.showToast(data.message || data.error || 'Could not sync boards.', 'error');
@@ -228,9 +230,9 @@ export function getDashboardClientUrlsBoardsMembers() {
           this.isLoadingBoardPins = true;
 
           if (typeof window !== 'undefined') {
-            window.scrollTo({ top: 0, behavior: 'smooth' });
+            if (typeof window.scrollTo === 'function') window.scrollTo({ top: 0, behavior: 'smooth' });
             if (targetCreator && updateHistory) {
-              const targetPath = '/@' + encodeURIComponent(cleanUser) + '/' + encodeURIComponent(this.normalizeBoardSlug(boardName));
+              const targetPath = this.creatorProfileHref(cleanUser, this.normalizeBoardSlug(boardName));
               if (window.location.pathname !== targetPath) {
                 window.history.pushState({ board: boardName, username: cleanUser }, '', targetPath);
               }
@@ -284,7 +286,7 @@ export function getDashboardClientUrlsBoardsMembers() {
           this.boardPinsPage = 1;
           if (updateHistory && typeof window !== 'undefined') {
             const targetPath = this.activeCreator
-              ? ('/@' + encodeURIComponent(this.cleanHandle(this.activeCreator.username).toLowerCase()))
+              ? this.creatorProfileHref(this.activeCreator.username)
               : '/creators';
             if (window.location.pathname !== targetPath) {
               window.history.pushState({}, '', targetPath);

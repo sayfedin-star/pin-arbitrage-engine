@@ -1,16 +1,31 @@
 /**
- * Account Studio — Tab 3: Conditional Website Links (`externalUrlsCount > 0`)
+ * Account Studio — Tab 3: Website Links (Always visible across all creators)
  * Bound to `GET /api/creators/top-urls` and inline pin preview `GET /api/creators/top-urls/pins`.
  */
 export function renderCreatorsProfileUrls() {
-  return `          <!-- TAB 3: CONDITIONAL WEBSITE LINKS -->
-          <div id="creator-panel-top_urls" role="tabpanel" aria-labelledby="creator-tab-top_urls" x-show="activeCreatorTab === 'top_urls' && externalUrlsCount > 0" class="space-y-4">
+  return `          <!-- TAB 3: WEBSITE LINKS -->
+          <div id="creator-panel-top_urls" role="tabpanel" aria-labelledby="creator-tab-top_urls" x-show="activeCreatorTab === 'top_urls'" class="space-y-4">
 
             <!-- Toolbar -->
             <div class="rounded-2xl border border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-900 p-4 flex flex-col lg:flex-row lg:items-center justify-between gap-3">
-              <div>
-                <h2 class="text-sm font-semibold text-slate-900 dark:text-slate-100">Website Links Intelligence</h2>
-                <p class="text-xs text-slate-500 dark:text-slate-400">Aggregated external article performance, ranked keywords, and inline driving pins.</p>
+              <div class="flex flex-wrap items-center gap-2.5">
+                <div>
+                  <h2 class="text-sm font-semibold text-slate-900 dark:text-slate-100">Website Links Intelligence</h2>
+                  <p class="text-xs text-slate-500 dark:text-slate-400">Aggregated external article performance, ranked keywords, and inline driving pins.</p>
+                </div>
+                <template x-if="hasVerifiedDomains()">
+                  <div class="inline-flex items-center p-0.5 rounded-xl bg-slate-100 dark:bg-slate-950 border border-slate-200 dark:border-slate-800 text-[11px] font-semibold" role="group" aria-label="Website links attribution scope">
+                    <button type="button" @click="setIncludeCurators(false)"
+                            class="px-2.5 py-1 rounded-lg transition cursor-pointer"
+                            :class="!includeCurators ? 'bg-slate-900 text-white dark:bg-slate-100 dark:text-slate-900' : 'text-slate-600 dark:text-slate-400 hover:text-slate-900 dark:hover:text-slate-100'">
+                      Creator's Own Pins
+                    </button>
+                    <button type="button" @click="setIncludeCurators(true)"
+                            class="px-2.5 py-1 rounded-lg transition cursor-pointer font-mono tabular-nums"
+                            :class="includeCurators ? 'bg-slate-900 text-white dark:bg-slate-100 dark:text-slate-900' : 'text-slate-600 dark:text-slate-400 hover:text-slate-900 dark:hover:text-slate-100'"
+                            x-text="'+ Third-Party Curators (' + formatNumber(curatorDomainPinsCount) + ')'"></button>
+                  </div>
+                </template>
               </div>
 
               <div class="flex flex-wrap items-center gap-2">
@@ -53,7 +68,7 @@ export function renderCreatorsProfileUrls() {
                       <th class="py-3 px-3 text-right">Total Repins</th>
                       <th class="py-3 px-3 text-right">24h Velocity</th>
                       <th class="py-3 px-3">Ranked Keywords</th>
-                      <th class="py-3 px-3 text-right">Pin Age Span</th>
+                      <th class="py-3 px-3 text-right">Pin Age</th>
                       <th class="py-3 px-4 text-right">Actions</th>
                     </tr>
                   </thead>
@@ -122,9 +137,9 @@ export function renderCreatorsProfileUrls() {
                           </template>
                         </td>
 
-                        <!-- Pin Age Span -->
-                        <td class="py-3 px-3 text-right text-slate-600 dark:text-slate-300"
-                            x-text="formatAgeDays(item.age_span_days)"></td>
+                        <!-- Pin Age / Span Label -->
+                        <td class="py-3 px-3 text-right text-slate-600 dark:text-slate-300 whitespace-nowrap"
+                            x-text="formatUrlPinAgeLabel(item)"></td>
 
                         <!-- Actions: + Watchlist Domain + /domains/:domain -->
                         <td class="py-3 px-4 text-right font-sans">
@@ -211,18 +226,43 @@ export function renderCreatorsProfileUrls() {
                 </div>
               </template>
 
-              <!-- Empty State -->
+              <!-- Clean Empty State -->
               <template x-if="!isLoadingTopUrls && activeCreatorTopUrls.length === 0">
-                <div class="py-12 text-center text-slate-500 dark:text-slate-400 text-xs">
-                  No website links match your current search.
+                <div class="py-12 px-6 text-center space-y-2">
+                  <p class="text-sm font-semibold text-slate-900 dark:text-slate-100"
+                     x-text="creatorTopUrlSearch ? 'No website links match your current search' : 'No external website links indexed yet'"></p>
+                  <p class="text-xs text-slate-500 dark:text-slate-400"
+                     x-text="creatorTopUrlSearch ? 'Clear your search filter to see all external URLs.' : (hasActiveCreatorFullSweep() ? 'This creator has no external outbound article URLs in the current pin scope.' : 'Metrics Only mode does not index outbound links. Upgrade to Full Sweep to unlock Website Links analytics.')"></p>
+                  <template x-if="!creatorTopUrlSearch && !hasActiveCreatorFullSweep()">
+                    <div class="pt-2 flex items-center justify-center gap-2">
+                      <button type="button" @click="openCreatorVisualFeed(activeCreator.username)"
+                              class="inline-flex h-9 items-center gap-1.5 px-3.5 rounded-xl border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-900 hover:bg-slate-100 dark:hover:bg-slate-800 text-xs font-semibold text-slate-700 dark:text-slate-200 transition cursor-pointer">
+                        <i data-lucide="grid-2x2" class="w-3.5 h-3.5" aria-hidden="true"></i>
+                        <span>Quick Peek 50</span>
+                      </button>
+                      <button type="button" @click="dispatchCreatorCrawlScope('full_sweep')" :disabled="isSyncingActiveCreator"
+                              class="inline-flex h-9 items-center gap-1.5 px-3.5 rounded-xl bg-slate-900 text-white hover:bg-slate-800 dark:bg-slate-100 dark:text-slate-900 dark:hover:bg-white text-xs font-semibold transition disabled:opacity-50 cursor-pointer">
+                        <i data-lucide="layers" class="w-3.5 h-3.5" aria-hidden="true"></i>
+                        <span>Upgrade to Full Sweep</span>
+                      </button>
+                    </div>
+                  </template>
                 </div>
               </template>
 
-              <!-- Pagination -->
+              <!-- Standardized Pagination (10 | 25 | 50 | 100) -->
               <div x-show="creatorTopUrlsTotal > 0"
-                   class="flex items-center justify-between p-4 border-t border-slate-200 dark:border-slate-800 bg-slate-50 dark:bg-slate-950/60 text-xs text-slate-500 dark:text-slate-400">
-                <span class="font-mono tabular-nums" x-text="'Showing ' + activeCreatorTopUrls.length + ' of ' + formatNumber(creatorTopUrlsTotal) + ' URLs'"></span>
+                   class="flex flex-wrap items-center justify-between gap-2 p-4 border-t border-slate-200 dark:border-slate-800 bg-slate-50 dark:bg-slate-950/60 text-xs text-slate-500 dark:text-slate-400">
+                <span class="font-mono tabular-nums"
+                      x-text="'Showing ' + (((creatorTopUrlsPage - 1) * creatorTopUrlsLimit) + 1) + '–' + Math.min(creatorTopUrlsPage * creatorTopUrlsLimit, creatorTopUrlsTotal) + ' of ' + formatNumber(creatorTopUrlsTotal) + ' URLs'"></span>
                 <div class="flex items-center gap-2">
+                  <select x-model.number="creatorTopUrlsLimit" @change="creatorTopUrlsPage = 1; fetchCreatorTopUrls()" aria-label="Website links rows per page"
+                          class="h-7 rounded-lg border border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-900 px-2 text-xs font-semibold text-slate-700 dark:text-slate-300 cursor-pointer">
+                    <option value="10">10 / page</option>
+                    <option value="25">25 / page</option>
+                    <option value="50">50 / page</option>
+                    <option value="100">100 / page</option>
+                  </select>
                   <button type="button" @click="if (creatorTopUrlsPage > 1) { creatorTopUrlsPage--; fetchCreatorTopUrls(); }" :disabled="creatorTopUrlsPage <= 1"
                           class="px-3 py-1 rounded-lg border border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-900 text-slate-700 dark:text-slate-300 font-semibold disabled:opacity-40 cursor-pointer">Previous</button>
                   <span class="font-mono tabular-nums text-slate-700 dark:text-slate-300" x-text="creatorTopUrlsPage + ' / ' + Math.max(1, creatorTopUrlsTotalPages)"></span>
