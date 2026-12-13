@@ -35,7 +35,7 @@ export function getDomainsClientCreatorsMembers() {
           const prev = String(rowOrAdInfo.previous_ad_network || '').trim().toLowerCase();
           const curr = String(rowOrAdInfo.current_ad_network || rowOrAdInfo.ad_network || '').trim().toLowerCase();
           if (!prev || !curr || prev === curr) return false;
-          const nonResolved = { unchecked: 1, pending: 1, failed: 1, protected: 1, unmonetized: 1, organic_unlinked: 1, none: 1, unknown: 1 };
+          const nonResolved = { unchecked: 1, pending: 1, failed: 1, protected: 1, unmonetized: 1, affiliate_only: 1, organic_unlinked: 1, none: 1, unknown: 1 };
           return !nonResolved[prev] && !nonResolved[curr];
         },
 

@@ -90,8 +90,9 @@ export function getDomainsClientDossierFilterMembers() {
         filteredDossierArticles() {
           const isOrganic = Boolean(this.dossierData && this.dossierData.summary && this.dossierData.summary.is_organic_vault);
           let list = Array.isArray(this.dossierData && this.dossierData.money_urls) ? [...this.dossierData.money_urls] : [];
+          const hasNonRoot = list.some(art => art && art.clean_slug && art.clean_slug !== '/');
           list = list
-            .filter(art => art && (isOrganic || art.is_upload_board || (art.clean_slug && art.clean_slug !== '/')))
+            .filter(art => art && (isOrganic || art.is_upload_board || (art.clean_slug && (!hasNonRoot || art.clean_slug !== '/'))))
             .map(art => {
               const pins = Array.isArray(art.pins) ? art.pins : [];
               return { ...art, pins, pins_count: pins.length };

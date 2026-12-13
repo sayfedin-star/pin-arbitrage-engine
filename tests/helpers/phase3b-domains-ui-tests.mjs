@@ -114,6 +114,8 @@ export function runPillar3B1StructureAndLinklessTests() {
   assert.equal(app.hasValidAdNetworkSwitch({ ad_network: 'mediavine', previous_ad_network: 'mediavine' }), false);
   assert.equal(app.hasValidAdNetworkSwitch({ ad_network: 'protected', previous_ad_network: 'mediavine' }), false);
   assert.equal(app.hasValidAdNetworkSwitch({ ad_network: 'mediavine', previous_ad_network: 'failed' }), false);
+  assert.equal(app.hasValidAdNetworkSwitch({ ad_network: 'mediavine', previous_ad_network: 'affiliate_only' }), false);
+  assert.equal(app.hasValidAdNetworkSwitch({ ad_network: 'affiliate_only', previous_ad_network: 'mediavine' }), false);
   assert.equal(app.hasValidAdNetworkSwitch({ ad_network: 'organic_unlinked', previous_ad_network: 'adsense' }), false);
 
   assert.equal(app.getDomainDossierHref('uploaded by user'), '/domains/uploaded%20by%20user');
@@ -133,6 +135,24 @@ export function runPillar3B1StructureAndLinklessTests() {
   };
   app.dossierSearch = 'cozy';
   assert.deepEqual(Array.from(app.filteredDossierArticles(), (a) => a.board_name), ['Cozy Crafts']);
+
+  // Root-only external domain preserves '/' for 1:1 Header KPI vs By-Article reconciliation, while multi-article drops '/'
+  app.dossierSearch = '';
+  app.dossierData = {
+    summary: { is_organic_vault: false, unique_urls: 1 },
+    money_urls: [
+      { clean_slug: '/', is_upload_board: false, sample_url: 'https://rootonly.com/', total_saves: 500, daily_velocity: 4, pins: [{ pin_id: '21', title: 'Homepage Pin', saves: 500 }] }
+    ]
+  };
+  assert.deepEqual(Array.from(app.filteredDossierArticles(), (a) => a.clean_slug), ['/']);
+  app.dossierData = {
+    summary: { is_organic_vault: false, unique_urls: 1 },
+    money_urls: [
+      { clean_slug: '/', is_upload_board: false, sample_url: 'https://multi.com/', total_saves: 500, daily_velocity: 4, pins: [{ pin_id: '21', title: 'Home', saves: 500 }] },
+      { clean_slug: '/guide', is_upload_board: false, sample_url: 'https://multi.com/guide', total_saves: 900, daily_velocity: 9, pins: [{ pin_id: '22', title: 'Guide', saves: 900 }] }
+    ]
+  };
+  assert.deepEqual(Array.from(app.filteredDossierArticles(), (a) => a.clean_slug), ['/guide']);
 }
 
 export async function runPillar3B2Zero404AndCampaignPickerTests() {
