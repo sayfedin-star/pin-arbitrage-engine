@@ -1,103 +1,55 @@
 /**
  * src/modules/domains/domain-official-owners-cache.mjs
  *
- * Workspace Verified Domain Owner Materialization & `< 0.1 ms` `trends_cache` Store (`< 360 LOC`).
+ * Workspace Verified Domain Owner Materialization, `< 0.1 ms` `trends_cache` Store &
+ * Lazy Cold-Cache Self-Warming (`< 360 LOC`, 0 SCCs).
  *
  * Zero-DDL persistence in `public.trends_cache`:
  * - Composite PK: `(cache_kind = 'ws_domain_owners', country = 'GL', filter_key = String(workspaceId))`
  * - `expires_at = NOW() + INTERVAL '30 days'`
  * - `payload`: `{ by_domain, by_creator, updated_at }`
- *
- * Strictly delegates every ownership decision to `L0` `resolveVerifiedDomainOwner` &
- * `isSharedMultiTenantHost` so shared multi-tenant hosts are NEVER assigned a single owner.
  */
 
 import { jsonbParam } from '../../db/client.mjs';
+import { isFatalPgSqlError } from '../../db/retry.mjs';
 import { parseStrictPositiveInt as parseOptionalWorkspaceId } from '../../lib/validators.mjs';
 import { normalizeExternalDomain } from '../../domain/pin-intelligence-domain.mjs';
-import {
-  isSharedMultiTenantHost,
-  normalizeDomainOfficialUser,
-  resolveVerifiedDomainOwner
-} from '../../domain/verified-domain-ownership.mjs';
+import { isSharedMultiTenantHost } from '../../domain/verified-domain-ownership.mjs';
 import {
   canonicalExternalDomainSql,
   canonicalExternalDomainSqlExpr
 } from './domain-constants.mjs';
 import { sqlFrag } from './rollup-workspace-scope.mjs';
+import { buildWorkspaceAdmittedPinsCtesSql } from './workspace-domain-pins-sql.mjs';
+import {
+  WS_DOMAIN_OWNERS_CACHE_KIND,
+  WS_DOMAIN_OWNERS_COUNTRY,
+  parseJsonObjectSafe,
+  parseJsonArraySafe,
+  normalizeProfileVerifiedCandidate,
+  buildWorkspaceDomainOwnersPayload,
+  resolveDomainOwnerFields,
+  prioritizeSampleAccounts
+} from './domain-official-owners-pure.mjs';
 
-export const WS_DOMAIN_OWNERS_CACHE_KIND = 'ws_domain_owners';
-export const WS_DOMAIN_OWNERS_COUNTRY = 'GL';
+export {
+  WS_DOMAIN_OWNERS_CACHE_KIND,
+  WS_DOMAIN_OWNERS_COUNTRY,
+  buildWorkspaceDomainOwnersPayload,
+  resolveDomainOwnerFields,
+  prioritizeSampleAccounts
+};
 
 const CP_CANON_DOMAIN_FRAG = sqlFrag([canonicalExternalDomainSqlExpr('cp.website_url')]);
-
-function parseJsonObjectSafe(raw) {
-  if (!raw) return null;
-  if (typeof raw === 'object' && !Array.isArray(raw)) return raw;
-  if (typeof raw === 'string') {
-    const trimmed = raw.trim();
-    if (!trimmed || trimmed[0] !== '{') return null;
-    try {
-      const parsed = JSON.parse(trimmed);
-      return parsed && typeof parsed === 'object' && !Array.isArray(parsed) ? parsed : null;
-    } catch (_) {
-      return null;
-    }
-  }
-  return null;
-}
-
-function parseJsonArraySafe(raw) {
-  if (!raw) return [];
-  if (Array.isArray(raw)) return raw;
-  if (typeof raw === 'string') {
-    const trimmed = raw.trim();
-    if (!trimmed || trimmed[0] !== '[') return [];
-    try {
-      const parsed = JSON.parse(trimmed);
-      return Array.isArray(parsed) ? parsed : [];
-    } catch (_) {
-      return [];
-    }
-  }
-  return [];
-}
-
-function normalizeProfileVerifiedCandidate(row) {
-  if (!row || typeof row !== 'object' || Array.isArray(row)) return null;
-  const meta = parseJsonObjectSafe(row.metadata) || {};
-  const domainVerified = row.domain_verified === true
-    || row.domainVerified === true
-    || meta.domain_verified === true
-    || meta.domainVerified === true;
-  if (!domainVerified) return null;
-  const websiteUrl = String(row.website_url ?? row.websiteUrl ?? meta.website_url ?? '').trim();
-  const cleanDom = normalizeExternalDomain(websiteUrl);
-  if (!cleanDom) return null;
-  return {
-    domain: cleanDom,
-    entry: {
-      username: row.username,
-      full_name: row.full_name ?? row.display_name ?? '',
-      follower_count: row.follower_count ?? 0,
-      is_verified_merchant: Boolean(
-        row.is_verified_merchant === true ||
-        row.isVerifiedMerchant === true ||
-        meta.is_verified_merchant === true ||
-        meta.isVerifiedMerchant === true
-      ),
-      website_url: websiteUrl,
-      domain_verified: true
-    }
-  };
-}
+const inflightWarmByWorkspace = new Map();
 
 /**
- * Composable SQL CTE fragment attached inside `refreshSingleWorkspaceRollup`'s single atomic
- * CTE statement to collect pin-level `domain_official_user` and verified `competitor_profiles`
- * signals with zero redundant table scans and zero shared-host literals.
+ * Composable SQL CTE fragment collecting pin-level `domain_official_user` and verified
+ * `competitor_profiles` signals with zero redundant scans and zero shared-host literals.
+ * Supports both rollup refresh (`sourceCteName: 'enriched'`) and dynamic scoped live reads (`'domain_agg'`).
  */
-export function buildRollupOwnerSignalsCtesFrag() {
+export function buildRollupOwnerSignalsCtesFrag({ sourceCteName = 'enriched' } = {}) {
+  const targetCte = sourceCteName === 'domain_agg' ? sqlFrag`domain_agg` : sqlFrag`enriched`;
   return sqlFrag`
     pin_official_agg AS (
       SELECT
@@ -135,174 +87,10 @@ export function buildRollupOwnerSignalsCtesFrag() {
           AND BTRIM(cp.website_url) <> ''
           AND cp.metadata->'domain_verified' = 'true'::jsonb
       ) cp_dom
-      WHERE cp_dom.domain IN (SELECT e2.domain FROM enriched e2)
+      WHERE cp_dom.domain IN (SELECT e2.domain FROM ${targetCte} e2)
       GROUP BY cp_dom.domain
     )
   `;
-}
-
-/**
- * Pure builder producing `{ by_domain, by_creator, updated_at }` for `trends_cache` (`ws_domain_owners`).
- * Every domain is unconditionally evaluated through `resolveVerifiedDomainOwner` so shared multi-tenant
- * hosts (`amazon.com`, `a.co`, `etsy.com`, `linktr.ee`, `myshopify.com`, `blogspot.com`, etc.) are
- * NEVER recorded in `by_domain` or `by_creator`.
- */
-export function buildWorkspaceDomainOwnersPayload({
-  domains = [],
-  pinOfficialRows = [],
-  profileVerifiedRows = [],
-  updatedAt = new Date().toISOString()
-} = {}) {
-  const candidateDomains = new Set();
-  for (const rawDom of (Array.isArray(domains) ? domains : [])) {
-    const clean = normalizeExternalDomain(typeof rawDom === 'string' ? rawDom : String(rawDom || ''));
-    if (clean) candidateDomains.add(clean);
-  }
-
-  const pinOfficialByDomain = new Map();
-  for (const row of (Array.isArray(pinOfficialRows) ? pinOfficialRows : [])) {
-    if (!row || typeof row !== 'object') continue;
-    const clean = normalizeExternalDomain(String(row.domain ?? row.clean_domain ?? ''));
-    if (!clean) continue;
-    const officialObj = parseJsonObjectSafe(row.official_user ?? row.domain_official_user);
-    const normalized = normalizeDomainOfficialUser(officialObj);
-    if (!normalized) continue;
-    candidateDomains.add(clean);
-    if (!pinOfficialByDomain.has(clean)) pinOfficialByDomain.set(clean, []);
-    pinOfficialByDomain.get(clean).push(normalized);
-  }
-
-  const profileByDomain = new Map();
-  for (const row of (Array.isArray(profileVerifiedRows) ? profileVerifiedRows : [])) {
-    const normalized = normalizeProfileVerifiedCandidate(row);
-    if (!normalized) continue;
-    if (!profileByDomain.has(normalized.domain)) profileByDomain.set(normalized.domain, []);
-    profileByDomain.get(normalized.domain).push(normalized.entry);
-  }
-
-  const byDomain = {};
-  const creatorDomainsMap = new Map();
-  const sortedDomains = Array.from(candidateDomains).sort((a, b) => a.localeCompare(b));
-
-  for (const cleanDom of sortedDomains) {
-    const resolved = resolveVerifiedDomainOwner({
-      domain: cleanDom,
-      pinOfficialUsers: pinOfficialByDomain.get(cleanDom) || [],
-      profileVerifiedOwners: profileByDomain.get(cleanDom) || []
-    });
-    if (!resolved.verified || !resolved.username || resolved.isSharedHost) continue;
-    byDomain[cleanDom] = {
-      username: resolved.username,
-      full_name: resolved.full_name || '',
-      follower_count: resolved.follower_count ?? 0,
-      is_verified_merchant: Boolean(resolved.is_verified_merchant),
-      verified: true,
-      source: resolved.source
-    };
-    if (!creatorDomainsMap.has(resolved.username)) {
-      creatorDomainsMap.set(resolved.username, new Set());
-    }
-    creatorDomainsMap.get(resolved.username).add(cleanDom);
-  }
-
-  const byCreator = {};
-  const sortedCreators = Array.from(creatorDomainsMap.keys()).sort((a, b) => a.localeCompare(b));
-  for (const handle of sortedCreators) {
-    byCreator[handle] = Array.from(creatorDomainsMap.get(handle)).sort((a, b) => a.localeCompare(b));
-  }
-
-  return {
-    by_domain: byDomain,
-    by_creator: byCreator,
-    updated_at: updatedAt
-  };
-}
-
-/**
- * Resolves the canonical 5-field official-owner envelope for a leaderboard row or domain dossier.
- * Defense-in-depth: ALWAYS passes through `resolveVerifiedDomainOwner` so shared hosts cannot slip in.
- */
-export function resolveDomainOwnerFields(rawDomain, {
-  cachedOwnerEntry = null,
-  pinOfficialUsers = [],
-  profileVerifiedOwners = []
-} = {}) {
-  const domStr = String(rawDomain || '').trim().toLowerCase();
-  if (!domStr || domStr === 'uploaded by user' || domStr === 'uploaded-by-user' || domStr === 'organic') {
-    return {
-      official_owner_username: null,
-      official_owner_full_name: null,
-      official_owner_verified: false,
-      official_owner_source: 'unverified',
-      is_shared_host: false
-    };
-  }
-
-  const effPinUsers = Array.isArray(pinOfficialUsers) ? [...pinOfficialUsers] : [];
-  const effProfiles = Array.isArray(profileVerifiedOwners) ? [...profileVerifiedOwners] : [];
-  const cachedObj = parseJsonObjectSafe(cachedOwnerEntry);
-  const cachedRejected = Boolean(
-    cachedObj && (
-      cachedObj.source === 'unverified' ||
-      cachedObj.source === 'shared_host_rejected' ||
-      (Object.hasOwn(cachedObj, 'verified') && cachedObj.verified !== true) ||
-      (Object.hasOwn(cachedObj, 'domain_verified') && cachedObj.domain_verified !== true) ||
-      (Object.hasOwn(cachedObj, 'domainVerified') && cachedObj.domainVerified !== true)
-    )
-  );
-  if (cachedObj && cachedObj.username && !cachedRejected) {
-    const normalizedCached = normalizeDomainOfficialUser(cachedObj);
-    if (normalizedCached) {
-      if (cachedObj.source === 'profile_verified') {
-        effProfiles.push(normalizedCached);
-      } else {
-        effPinUsers.push(normalizedCached);
-      }
-    }
-  }
-
-  const resolved = resolveVerifiedDomainOwner({
-    domain: domStr,
-    pinOfficialUsers: effPinUsers,
-    profileVerifiedOwners: effProfiles
-  });
-
-  return {
-    official_owner_username: resolved.username || null,
-    official_owner_full_name: resolved.full_name || null,
-    official_owner_verified: Boolean(resolved.verified),
-    official_owner_source: resolved.source,
-    is_shared_host: Boolean(resolved.isSharedHost)
-  };
-}
-
-/**
- * Ensures `sample_accounts` remains a lowercase string array (<= 5 entries, `chk_dir_sample_accounts_arr`
- * compatible) with the verified non-shared `official_owner_username` strictly prioritized at index `0`.
- */
-export function prioritizeSampleAccounts(sampleAccounts, ownerFields = null) {
-  const seen = new Set();
-  const out = [];
-  const pushHandle = (raw) => {
-    const clean = String(raw || '').trim().replace(/^@+/, '').trim().toLowerCase();
-    if (!clean || clean.startsWith('preview_') || seen.has(clean)) return;
-    seen.add(clean);
-    out.push(clean);
-  };
-
-  if (
-    ownerFields &&
-    ownerFields.official_owner_verified === true &&
-    ownerFields.official_owner_username &&
-    ownerFields.is_shared_host !== true
-  ) {
-    pushHandle(ownerFields.official_owner_username);
-  }
-  for (const item of (Array.isArray(sampleAccounts) ? sampleAccounts : [])) {
-    pushHandle(item);
-    if (out.length >= 5) break;
-  }
-  return out.slice(0, 5);
 }
 
 /**
@@ -429,8 +217,124 @@ export async function persistWorkspaceDomainOwnersTx(execSql, workspaceId, rollu
 }
 
 /**
+ * Lazily self-warms & persists the 30-day workspace `ws_domain_owners` cache on demand
+ * when missing or expired during fast-rollup leaderboard, dynamic scoped live reads, or deep dossier reads.
+ * Deduplicated in-flight per workspace so concurrent cold reads never stampede.
+ */
+export async function warmWorkspaceDomainOwnersCache(sql, workspaceId, {
+  referenceTime = new Date().toISOString()
+} = {}) {
+  const wid = parseOptionalWorkspaceId(workspaceId);
+  const empty = { warmed: false, payload: { by_domain: {}, by_creator: {}, updated_at: referenceTime } };
+  if (typeof sql !== 'function' || !wid) return empty;
+
+  let inflight = inflightWarmByWorkspace.get(wid);
+  if (!inflight) {
+    inflight = (async () => {
+      const admittedCtes = buildWorkspaceAdmittedPinsCtesSql(sql, wid);
+      const cpDomSql = canonicalExternalDomainSql(sql, 'cp.website_url');
+      const umpDomSql = canonicalExternalDomainSql(sql, 'ump.clean_domain');
+      const signalRows = await sql`
+        WITH ${admittedCtes},
+        ws_rollup_domains AS (
+          SELECT DISTINCT REGEXP_REPLACE(LOWER(r.domain), '^www\\.', '') AS domain
+          FROM domain_intelligence_rollup r
+          WHERE r.workspace_id = ${wid}
+            AND r.domain <> 'uploaded by user'
+        ),
+        ws_admitted_ext_pins AS MATERIALIZED (
+          SELECT
+            ${umpDomSql} AS domain,
+            ump.metadata->'domain_official_user' AS official_user
+          FROM ws_admitted_pins wap
+          JOIN universal_master_pins ump ON ump.pin_id = wap.pin_id
+          WHERE COALESCE(ump.is_repin, FALSE) = FALSE
+            AND COALESCE(ump.is_linkless, FALSE) = FALSE
+            AND ump.clean_domain IS NOT NULL
+            AND ump.clean_domain <> ''
+            AND LOWER(ump.clean_domain) <> 'uploaded by user'
+        ),
+        ws_pin_official AS (
+          SELECT
+            domain,
+            jsonb_agg(DISTINCT official_user) AS pin_official_users
+          FROM ws_admitted_ext_pins
+          WHERE domain IS NOT NULL
+            AND domain <> ''
+            AND jsonb_typeof(official_user) = 'object'
+            AND NULLIF(BTRIM(official_user->>'username'), '') IS NOT NULL
+          GROUP BY domain
+        ),
+        ws_all_domains AS (
+          SELECT domain FROM ws_rollup_domains
+          UNION
+          SELECT DISTINCT domain FROM ws_admitted_ext_pins WHERE domain IS NOT NULL AND domain <> ''
+        ),
+        ws_profile_verified AS (
+          SELECT
+            cp_dom.domain,
+            jsonb_agg(
+              jsonb_build_object(
+                'username', cp_dom.username,
+                'display_name', cp_dom.display_name,
+                'website_url', cp_dom.website_url,
+                'follower_count', cp_dom.follower_count,
+                'metadata', cp_dom.metadata
+              )
+            ) AS profile_verified_owners
+          FROM (
+            SELECT
+              ${cpDomSql} AS domain,
+              cp.username,
+              cp.display_name,
+              cp.website_url,
+              cp.follower_count,
+              cp.metadata
+            FROM competitor_profiles cp
+            WHERE cp.website_url IS NOT NULL
+              AND BTRIM(cp.website_url) <> ''
+              AND cp.metadata->'domain_verified' = 'true'::jsonb
+          ) cp_dom
+          WHERE cp_dom.domain IN (SELECT domain FROM ws_all_domains)
+          GROUP BY cp_dom.domain
+        )
+        SELECT
+          d.domain,
+          COALESCE(po.pin_official_users, '[]'::jsonb) AS pin_official_users,
+          COALESCE(pv.profile_verified_owners, '[]'::jsonb) AS profile_verified_owners
+        FROM ws_all_domains d
+        LEFT JOIN ws_pin_official po ON po.domain = d.domain
+        LEFT JOIN ws_profile_verified pv ON pv.domain = d.domain
+        WHERE d.domain IS NOT NULL AND d.domain <> ''
+        ORDER BY d.domain ASC;
+      `;
+
+      const validRows = Array.isArray(signalRows)
+        ? signalRows.filter((r) => String(r?.domain || '').trim() !== '')
+        : [];
+      if (validRows.length === 0) return empty;
+      const payload = typeof sql.begin === 'function'
+        ? await sql.begin((tx) => persistWorkspaceDomainOwnersTx(tx, wid, validRows, { referenceTime }))
+        : await persistWorkspaceDomainOwnersTx(sql, wid, validRows, { referenceTime });
+      return { warmed: true, payload };
+    })().finally(() => {
+      inflightWarmByWorkspace.delete(wid);
+    });
+    inflightWarmByWorkspace.set(wid, inflight);
+  }
+
+  try {
+    return await inflight;
+  } catch (err) {
+    if (isFatalPgSqlError(err)) throw err;
+    return empty;
+  }
+}
+
+/**
  * Fast `< 0.1 ms` PK lookup of `ws_domain_owners` (`trends_cache`) + verified `competitor_profiles`
- * for a single domain dossier. Immediately short-circuits with 0 DB calls on organic/shared hosts.
+ * for a single domain dossier, lazily self-warming & persisting the 30-day cache on cold miss.
+ * Immediately short-circuits with 0 DB calls on organic/shared hosts.
  */
 export async function readDossierDomainOwnerSignals(sql, {
   workspaceId = null,
@@ -447,7 +351,9 @@ export async function readDossierDomainOwnerSignals(sql, {
   const [cacheRows, profileRows] = await Promise.all([
     wid !== null
       ? sql`
-          SELECT payload->'by_domain'->${dom} AS owner_entry
+          SELECT
+            (payload IS NOT NULL) AS cache_hit,
+            payload->'by_domain'->${dom} AS owner_entry
           FROM trends_cache
           WHERE cache_kind = ${WS_DOMAIN_OWNERS_CACHE_KIND}
             AND country = ${WS_DOMAIN_OWNERS_COUNTRY}
@@ -473,7 +379,16 @@ export async function readDossierDomainOwnerSignals(sql, {
     `.catch(catchTimeout('domain_verified_profiles'))
   ]);
 
-  const cachedOwnerEntry = parseJsonObjectSafe(cacheRows?.[0]?.owner_entry ?? null);
+  let cachedOwnerEntry = parseJsonObjectSafe(cacheRows?.[0]?.owner_entry ?? null);
+  const cacheMissed = wid !== null && (!Array.isArray(cacheRows) || cacheRows.length === 0);
+  if (cacheMissed) {
+    const warmed = await warmWorkspaceDomainOwnersCache(sql, wid)
+      .catch(catchTimeout('ws_domain_owners_warm'));
+    if (warmed?.warmed && warmed.payload?.by_domain?.[dom]) {
+      cachedOwnerEntry = parseJsonObjectSafe(warmed.payload.by_domain[dom]);
+    }
+  }
+
   const profileVerifiedOwners = (Array.isArray(profileRows) ? profileRows : [])
     .map((r) => normalizeProfileVerifiedCandidate(r)?.entry)
     .filter(Boolean);

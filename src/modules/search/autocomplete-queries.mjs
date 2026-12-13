@@ -197,7 +197,10 @@ export async function queryAutocompleteDomains(sql, { wid, norm, lim }) {
         COUNT(*)::int AS total_pins,
         COUNT(*) FILTER (WHERE is_active_serp)::int AS active_serp_pins,
         COALESCE(SUM(COALESCE(save_count, 0)), 0)::bigint AS total_saves,
-        ROUND(AVG(COALESCE(daily_save_velocity, 0))::numeric, 2) AS avg_velocity
+        CASE
+          WHEN COUNT(*) FILTER (WHERE daily_save_velocity IS NOT NULL) = 0 THEN NULL::numeric
+          ELSE ROUND(COALESCE(SUM(daily_save_velocity) FILTER (WHERE daily_save_velocity > 0), 0)::numeric, 2)
+        END AS avg_velocity
       FROM (
         SELECT
           dp.pin_id,
@@ -235,7 +238,7 @@ export async function queryAutocompleteDomains(sql, { wid, norm, lim }) {
         r.total_pins,
         r.active_serp_pins,
         r.total_saves,
-        r.avg_velocity
+        CASE WHEN r.avg_velocity < 0 THEN NULL::numeric ELSE r.avg_velocity END AS avg_velocity
       FROM domain_intelligence_rollup r
       WHERE r.workspace_id = ${wid}
         AND r.total_pins > 0

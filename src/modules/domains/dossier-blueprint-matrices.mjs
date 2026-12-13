@@ -1,34 +1,56 @@
 /**
  * src/modules/domains/dossier-blueprint-matrices.mjs
  *
- * Money URL creative multiplier grouping and Keyword Monopoly carpet-bombing matrix
- * builders for Domain Deep Dossiers.
+ * Money URL / Upload Board creative multiplier grouping and Keyword Monopoly carpet-bombing matrix
+ * builders for Domain Deep Dossiers, projecting zero-404 creator status flags across Surfaces 5 & 6.
  */
 
 import { toCanonicalKeywordSlug } from '../../domain/keyword-slug.mjs';
 import { isWireDecoded, markWireDecoded } from '../../domain/wire-sanitizer.mjs';
 import { detectMarketingAngle } from './dossier-blueprint-analytics.mjs';
+import { resolveCreatorStatusFlags } from './domain-creator-status.mjs';
 
-export function buildMoneyUrlsAndFinalizePins({ pinsMap, accountsMap, cleanDomain, isOrganicVault }) {
+export function buildMoneyUrlsAndFinalizePins({
+  pinsMap,
+  accountsMap,
+  cleanDomain,
+  isOrganicVault,
+  creatorStatusMap = null
+}) {
   const urlGroupsMap = new Map();
-  const allPins = Array.from(pinsMap.values()).map((p) => {
+  const rawPins = Array.from(pinsMap.values());
+  const hasNonRootArticleSlug = !isOrganicVault && rawPins.some((p) => p.clean_slug && p.clean_slug !== '/');
+
+  const allPins = rawPins.map((p) => {
+    const creatorStatus = resolveCreatorStatusFlags(p.creator_username, creatorStatusMap);
+    const hasMeasuredVel = p.velocity !== null && p.velocity !== undefined && Number.isFinite(Number(p.velocity));
+    const measuredVel = hasMeasuredVel ? Math.max(0, Number(p.velocity)) : 0;
+
     if (p.creator_username && accountsMap.has(p.creator_username)) {
       const acc = accountsMap.get(p.creator_username);
       acc.pins_count++;
       acc.total_saves += p.saves;
-      acc.daily_velocity += Math.max(0, Number(p.velocity || 0));
+      if (hasMeasuredVel) {
+        acc.measured_velocity_pins = (acc.measured_velocity_pins || 0) + 1;
+        acc.daily_velocity += measuredVel;
+      }
       acc.gains_7d += Number(p.gains_7d || 0);
       if (p.best_rank !== null && p.best_rank <= 10) acc.top10_count++;
     }
 
-    const isRealArticle = isOrganicVault ? Boolean(p.title || p.pin_id) : (p.clean_slug && p.clean_slug !== '/');
+    const isRealArticle = isOrganicVault
+      ? Boolean(p.title || p.pin_id)
+      : (hasNonRootArticleSlug ? Boolean(p.clean_slug && p.clean_slug !== '/') : Boolean(p.clean_slug));
+
     if (isRealArticle) {
-      const slugKey = p.clean_slug;
+      const slugKey = p.clean_slug || (isOrganicVault ? '/direct-uploads' : '/');
       if (!urlGroupsMap.has(slugKey)) {
+        const boardLabel = isOrganicVault ? (p.board_name || 'Direct Uploads') : null;
         urlGroupsMap.set(slugKey, {
           clean_slug: slugKey,
+          ...(isOrganicVault ? { board_name: boardLabel, is_upload_board: true } : { is_upload_board: false }),
           sample_url: isOrganicVault
-            ? `Direct Upload Board: ${p.board_name || 'Personal Pins'}`
+            ? null
             : (p.destination_url || `https://${cleanDomain}${slugKey}`),
           pins_count: 0,
           active_pins_count: 0,
@@ -40,6 +62,7 @@ export function buildMoneyUrlsAndFinalizePins({ pinsMap, accountsMap, cleanDomai
           total_reactions: 0,
           url_global_saves: null,
           daily_velocity: 0,
+          measured_velocity_pins: 0,
           delta_saves_24h: 0,
           delta_repins_24h: 0,
           gains_5d: 0,
@@ -58,14 +81,17 @@ export function buildMoneyUrlsAndFinalizePins({ pinsMap, accountsMap, cleanDomai
       if (p.best_rank !== null) uGroup.active_pins_count++;
       else if (p.is_displaced) uGroup.vault_pins_count++;
       uGroup.total_saves += p.saves;
-      uGroup.total_repins += p.repins;
+      uGroup.total_repins += Number(p.repins || 0);
       uGroup.total_comments += Number(p.comments || 0);
       uGroup.total_shares += Number(p.shares || 0);
       uGroup.total_reactions += Number(p.reactions || 0);
       if (p.url_global_saves && (!uGroup.url_global_saves || p.url_global_saves > uGroup.url_global_saves)) {
         uGroup.url_global_saves = p.url_global_saves;
       }
-      uGroup.daily_velocity += Math.max(0, Number(p.velocity || 0));
+      if (hasMeasuredVel) {
+        uGroup.measured_velocity_pins++;
+        uGroup.daily_velocity += measuredVel;
+      }
       uGroup.delta_saves_24h += Number(p.delta_saves_24h || 0);
       uGroup.delta_repins_24h += Number(p.delta_repins_24h || 0);
       uGroup.gains_5d += Number(p.gains_5d || 0);
@@ -119,6 +145,8 @@ export function buildMoneyUrlsAndFinalizePins({ pinsMap, accountsMap, cleanDomai
           keywords_count: Array.isArray(p.serp_appearances) ? p.serp_appearances.length : 0,
           serp_appearances: p.serp_appearances,
           creator_username: p.creator_username,
+          creator_is_tracked_in_workspace: creatorStatus.is_tracked_in_workspace,
+          creator_is_personal_account: creatorStatus.is_personal_account,
           dominant_color: p.dominant_color,
           created_at_pinterest: p.created_at_pinterest,
           pin_age_days: p.pin_age_days,
@@ -135,7 +163,12 @@ export function buildMoneyUrlsAndFinalizePins({ pinsMap, accountsMap, cleanDomai
       }
     }
 
-    const finalized = { ...p, pillars: Array.from(p.pillars) };
+    const finalized = {
+      ...p,
+      creator_is_tracked_in_workspace: creatorStatus.is_tracked_in_workspace,
+      creator_is_personal_account: creatorStatus.is_personal_account,
+      pillars: Array.from(p.pillars)
+    };
     return isWireDecoded(p) ? markWireDecoded(finalized) : finalized;
   });
 
@@ -156,6 +189,7 @@ export function buildMoneyUrlsAndFinalizePins({ pinsMap, accountsMap, cleanDomai
       const pinAges = u.pins.map((p) => p.pin_age_days).filter((d) => d !== null && Number.isFinite(d));
       return {
         clean_slug: u.clean_slug,
+        ...(u.is_upload_board ? { board_name: u.board_name, is_upload_board: true } : { is_upload_board: false }),
         sample_url: u.sample_url,
         pins_count: u.pins_count,
         active_pins_count: u.active_pins_count,
@@ -166,7 +200,7 @@ export function buildMoneyUrlsAndFinalizePins({ pinsMap, accountsMap, cleanDomai
         total_shares: u.total_shares,
         total_reactions: u.total_reactions,
         url_global_saves: u.url_global_saves,
-        daily_velocity: Number(u.daily_velocity.toFixed(1)),
+        daily_velocity: u.measured_velocity_pins > 0 ? Number(u.daily_velocity.toFixed(1)) : null,
         delta_saves_24h: u.delta_saves_24h,
         delta_repins_24h: u.delta_repins_24h,
         gains_5d: u.gains_5d,
@@ -192,7 +226,7 @@ export function buildMoneyUrlsAndFinalizePins({ pinsMap, accountsMap, cleanDomai
   return { allPins, urlGroupsMap, moneyUrls };
 }
 
-export function buildKeywordMonopolyMatrix(keywordMatrixMap) {
+export function buildKeywordMonopolyMatrix(keywordMatrixMap, { creatorStatusMap = null } = {}) {
   return Array.from(keywordMatrixMap.values())
     .map((k) => {
       const uniqueCount = k.unique_urls.size;
@@ -209,7 +243,15 @@ export function buildKeywordMonopolyMatrix(keywordMatrixMap) {
         strategyLabel = 'Topic Cluster';
       }
 
-      const sortedSlots = k.slots_detail.sort((a, b) => (a.rank_position || 999) - (b.rank_position || 999) || (a.last_known_rank || 999) - (b.last_known_rank || 999) || b.saves - a.saves);
+      const enrichedSlots = k.slots_detail.map((slot) => {
+        const st = resolveCreatorStatusFlags(slot.creator_username, creatorStatusMap);
+        return {
+          ...slot,
+          creator_is_tracked_in_workspace: st.is_tracked_in_workspace,
+          creator_is_personal_account: st.is_personal_account
+        };
+      });
+      const sortedSlots = enrichedSlots.sort((a, b) => (a.rank_position || 999) - (b.rank_position || 999) || (a.last_known_rank || 999) - (b.last_known_rank || 999) || b.saves - a.saves);
       const activeSlotsPool = sortedSlots.filter((s) => !s.is_displaced && s.rank_position != null);
       const candidatePool = activeSlotsPool.length > 0 ? activeSlotsPool : sortedSlots;
       const topSlot = candidatePool.reduce((max, s) => (s.saves > (max?.saves || 0) ? s : max), candidatePool[0] || null);
@@ -235,7 +277,7 @@ export function buildKeywordMonopolyMatrix(keywordMatrixMap) {
         vault_ranks: k.vault_ranks.sort((a, b) => a - b),
         total_saves: k.total_saves,
         active_total_saves: k.active_total_saves,
-        daily_velocity: Number(k.daily_velocity.toFixed(1)),
+        daily_velocity: (k.measured_velocity_pins || 0) > 0 ? Number(k.daily_velocity.toFixed(1)) : null,
         delta_saves_24h: k.delta_saves_24h,
         gains_7d: k.gains_7d,
         newest_pin_date: newestPinDate,
