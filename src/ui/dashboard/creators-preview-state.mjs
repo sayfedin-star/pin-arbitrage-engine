@@ -125,7 +125,7 @@ export function renderCreatorPreviewState() {
                       <div class="rounded-xl overflow-hidden border border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-900 flex flex-col">
                         <div class="relative w-full aspect-[2/3] bg-slate-100 dark:bg-slate-950 overflow-hidden">
                           <img :src="safeImg(resolveHdImageUrl(p.image_hd_url || p.image_large_url || p.image_url))" :alt="decodeText(p.title || 'Pin')" loading="lazy" class="w-full h-full object-cover" @error="window.handlePinImgError && window.handlePinImgError($el)" />
-                          <div class="absolute bottom-0 inset-x-0 bg-gradient-to-t from-slate-950/90 to-transparent p-2 flex items-center justify-between text-[10px] font-mono tabular-nums text-white">
+                          <div class="absolute bottom-0 inset-x-0 bg-gradient-to-t from-slate-950/85 to-transparent p-2 flex items-center justify-between text-[10px] font-mono tabular-nums text-white">
                             <span class="font-semibold" x-text="formatNumber(p.saves ?? p.save_count) + ' saves'"></span>
                             <template x-if="p.created_at_pinterest || p.created_at"><span x-text="formatUniversalAge(p.created_at_pinterest || p.created_at)"></span></template>
                           </div>
@@ -133,7 +133,7 @@ export function renderCreatorPreviewState() {
                         <div class="p-2.5 flex-1 flex flex-col justify-between gap-1.5">
                           <a :href="safeUrl('https://www.pinterest.com/pin/' + encodeURIComponent(p.pin_id || p.id) + '/')" target="_blank" rel="noopener noreferrer" class="text-xs font-semibold text-slate-900 dark:text-slate-100 hover:underline line-clamp-2" x-text="decodeText(p.title || 'Untitled Pin')"></a>
                           <div class="flex items-center justify-between text-[10px] font-mono text-slate-500 dark:text-slate-400">
-                            <span class="truncate max-w-[100px]" x-text="p.domain || 'Pinterest'"></span>
+                            <span class="truncate max-w-[110px]" x-text="p.domain || 'Pinterest'"></span>
                             <template x-if="p.in_workspace_db === true">
                               <a :href="pinDossierHref(p)" class="text-slate-700 dark:text-slate-300 hover:underline font-semibold">Dossier</a>
                             </template>
@@ -152,7 +152,7 @@ export function renderCreatorPreviewState() {
 
           <!-- Status: Not In Workspace (404 on both detail and latest-pins) -->
           <template x-if="creatorPreviewState.status === 'not_found'">
-            <div class="rounded-2xl border border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-900 p-8 sm:p-10 text-center max-w-xl mx-auto space-y-4">
+            <div class="rounded-2xl border border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-900 p-8 text-center max-w-xl mx-auto space-y-4">
               <div class="w-11 h-11 rounded-2xl bg-slate-100 dark:bg-slate-800 border border-slate-200 dark:border-slate-700 text-slate-600 dark:text-slate-300 flex items-center justify-center mx-auto">
                 <i data-lucide="user-x" class="w-5 h-5" aria-hidden="true"></i>
               </div>

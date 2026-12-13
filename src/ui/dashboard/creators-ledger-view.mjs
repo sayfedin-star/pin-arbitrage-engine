@@ -185,7 +185,8 @@ export function renderCreatorsLedgerView({ safeFolderId = '' } = {}) {
                               <span class="font-semibold text-slate-900 dark:text-slate-100 group-hover:underline truncate max-w-[200px]"
                                     x-text="decodeText(c.display_name || cleanHandle(c.username))"></span>
                               <template x-if="c.is_removed_404 === true">
-                                <span class="inline-flex items-center px-1.5 py-0.5 rounded text-[10px] font-semibold bg-rose-50 text-rose-700 border border-rose-200 dark:bg-rose-950/60 dark:text-rose-300 dark:border-rose-800/70 shrink-0"
+                                <span class="inline-flex items-center px-1.5 py-0.5 rounded text-[10px] font-semibold text-rose-600 dark:text-rose-400 border shrink-0"
+                                      style="background:rgba(225,29,72,.08);border-color:rgba(225,29,72,.35)"
                                       :title="c.removed_at ? ('Removed ' + formatLocaleDate(c.removed_at)) : 'Account returned 404'"
                                       x-text="c.removed_at ? ('Removed · 404 · ' + formatLocaleDate(c.removed_at)) : 'Removed · 404'"></span>
                               </template>
