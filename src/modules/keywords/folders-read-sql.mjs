@@ -25,13 +25,14 @@ async function queryFoldersSummaryCore(sql, { wid, projectId = null, fid = null 
   });
   const livePinSql = liveMasterPinPredicateSql(sql, 'ump');
   const notDismissedForFolderSql = sql`
-    NOT (
+    NOT COALESCE(
       jsonb_typeof(wnp.metadata) = 'object'
       AND jsonb_typeof(wnp.metadata->'dismissed_folder_ids') = 'array'
       AND (
         (wnp.metadata->'dismissed_folder_ids') @> jsonb_build_array(sf.id)
         OR (wnp.metadata->'dismissed_folder_ids') @> jsonb_build_array(sf.id::text)
-      )
+      ),
+      FALSE
     )
   `;
   const seedCountsCteSql = buildCampaignUnifiedSeedCountsCteSql(sql, wid, {

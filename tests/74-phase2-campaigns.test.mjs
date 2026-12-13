@@ -454,8 +454,9 @@ describe('74. Pillar 2C — Unified Hydrated Pin Graph Seeds, Header First-Paint
     await querySingleFolderWithCounts(readSql, { fid: 88, wid: 1 });
     for (const c of readSql.calls) {
       const wnpBranches = (c.sql.match(/FROM\s+workspace_newborn_pins\s+wnp/gi) || []).length;
-      const dismissGuards = (c.sql.match(/jsonb_typeof\(wnp\.metadata->'dismissed_folder_ids'\)\s*=\s*'array'/gi) || []).length;
-      assert.ok(wnpBranches >= 4 && dismissGuards === wnpBranches, `Every workspace_newborn_pins branch (${wnpBranches}) must check dismissed_folder_ids (${dismissGuards})`);
+      const dismissGuards = (c.sql.match(/NOT\s+COALESCE\([\s\S]*?jsonb_typeof\(wnp\.metadata->'dismissed_folder_ids'\)\s*=\s*'array'[\s\S]*?,\s*FALSE\s*\)/gi) || []).length;
+      assert.equal(/NOT\s*\(\s*jsonb_typeof\(wnp\.metadata\)/i.test(c.sql), false, 'Must wrap dismissed_folder_ids guard in NOT COALESCE(..., FALSE) for PG 3VL NULL safety');
+      assert.ok(wnpBranches >= 6 && dismissGuards === wnpBranches, `Every workspace_newborn_pins branch (${wnpBranches}) must have 3VL NULL-safe dismissed_folder_ids guard (${dismissGuards})`);
     }
     const pgErr = Object.assign(new Error('column does not exist'), { code: '42703' });
     for (const failRe of [/FROM pins_daily_metrics m/i, /FROM domain_facts/i, /FROM competitor_profiles cp/i]) {

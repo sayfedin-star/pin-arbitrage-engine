@@ -299,23 +299,25 @@ export async function runPhase2FeaturesPg16Tests(sql) {
     await tx`INSERT INTO public.workspace_keywords (workspace_id, keyword_id, is_active) VALUES (${ws.id}, ${kw.id}, TRUE);`;
     await tx`INSERT INTO public.keyword_folder_items (folder_id, workspace_id, keyword_id, is_active) VALUES (${fMain.id}, ${ws.id}, ${kw.id}, TRUE);`;
 
-    // Seed 30 campaign pins so Overview v10 exercises server-side 25-pin default pagination (< 65 KiB)
+    // Seed 31 campaign pins so Overview v10 exercises server-side 25-pin default pagination (< 65 KiB)
     await tx`
       INSERT INTO public.universal_master_pins (pin_id, title, clean_domain, is_repin, save_count, repin_count, is_hydrated, daily_save_velocity, first_discovered_at, last_scraped_at)
       SELECT ('99730000000000' || LPAD(g::text, 4, '0')), 'Oak Dining Pin #' || g, 'oak' || (g % 5) || '.example', FALSE, 500 + (g * 20), 40, TRUE, 10 + (g % 15), NOW() - INTERVAL '10 days', NOW()
-      FROM generate_series(1, 30) AS g;
+      FROM generate_series(1, 31) AS g;
     `;
     await tx`
       INSERT INTO public.keyword_serp_positions (workspace_id, keyword_id, pin_id, rank_position, last_known_rank, is_displaced, first_seen_at)
       SELECT ${ws.id}, ${kw.id}, ('99730000000000' || LPAD(g::text, 4, '0')), g, g, FALSE, NOW() - INTERVAL '8 days'
       FROM generate_series(1, 26) AS g;
     `;
-    const [pActive1, pNbDismiss, pRelDismiss, pSeedQueued, pSeedAuto] = [
-      '997300000000000001', '997300000000000027', '997300000000000028', '997300000000000029', '997300000000000030'
+    const [pActive1, pNbDismiss, pRelDismiss, pSeedQueued, pSeedAuto, pNbOnlySeed] = [
+      '997300000000000001', '997300000000000027', '997300000000000028', '997300000000000029', '997300000000000030', '997300000000000031'
     ];
     await tx`
-      INSERT INTO public.workspace_newborn_pins (workspace_id, pin_id, folder_id, stage, first_seen_at)
-      VALUES (${ws.id}, ${pNbDismiss}, ${fMain.id}, 'discovered', NOW() - INTERVAL '5 days');
+      INSERT INTO public.workspace_newborn_pins (workspace_id, pin_id, folder_id, stage, metadata, first_seen_at)
+      VALUES
+        (${ws.id}, ${pNbDismiss}, ${fMain.id}, 'discovered', '{}'::jsonb, NOW() - INTERVAL '5 days'),
+        (${ws.id}, ${pNbOnlySeed}, ${fMain.id}, 'discovered', '{}'::jsonb, NOW() - INTERVAL '5 days');
     `;
     await tx`
       INSERT INTO public.campaign_tracked_pins (folder_id, workspace_id, pin_id, source_type, is_active, added_at)
@@ -346,7 +348,10 @@ export async function runPhase2FeaturesPg16Tests(sql) {
     `;
     await tx`
       INSERT INTO public.cluster_seeds (pin_id, label, last_crawled_at)
-      VALUES (${pActive1}, 'Manual Crawled Upgrade', NOW() - INTERVAL '1 day'), (${`seed:${pSeedAuto}`}, 'Auto Seed Prefixed', NOW() - INTERVAL '2 days');
+      VALUES
+        (${pActive1}, 'Manual Crawled Upgrade', NOW() - INTERVAL '1 day'),
+        (${`seed:${pSeedAuto}`}, 'Auto Seed Prefixed', NOW() - INTERVAL '2 days'),
+        (${pNbOnlySeed}, 'Auto Seed Newborn Only', NOW() - INTERVAL '2 days');
     `;
     await tx`INSERT INTO public.campaign_tracked_pins (folder_id, workspace_id, pin_id, source_type, is_active) VALUES (${fMain.id}, ${ws.id}, ${pSeedAuto}, 'related', TRUE);`;
 
@@ -358,19 +363,22 @@ export async function runPhase2FeaturesPg16Tests(sql) {
     assert.ok(overviewBytes < 65 * 1024, `Overview v10 default 25-pin payload (${overviewBytes} B) must stay < 65 KiB`);
     assert.equal(overview.summary.competitor_audience_gains['3d'], 24000, 'Authentic 3d competitor audience gain must exclude 7d-only fallback');
 
-    // Unified hydrated Pin Graph Seeds 1:1 parity across all 4 readers
+    // Unified hydrated Pin Graph Seeds 1:1 parity across all 4 readers (including newborn-only metadata='{}' pin for 3VL NULL safety)
     const seeds = await listCampaignPinGraphSeeds(tx, { folderId: fMain.id, workspaceId: ws.id });
-    assert.equal(seeds.length, 3);
+    assert.equal(seeds.length, 4);
+    assert.ok(seeds.some((s) => s.seed_pin_id === pNbOnlySeed && s.is_manual === false), 'Non-dismissed newborn-only pin (metadata={}) must be included as auto seed');
     assert.deepEqual([seeds.find((s) => s.seed_pin_id === pSeedQueued)?.status, seeds.find((s) => s.seed_pin_id === pSeedQueued)?.title], ['queued', 'Oak Dining Pin #29']);
     assert.equal(seeds.find((s) => s.seed_pin_id === pActive1)?.status, 'crawled', 'Crawled manual seed must auto-upgrade status to crawled');
     const autoSeed = seeds.find((s) => s.seed_pin_id === pSeedAuto);
     assert.deepEqual([autoSeed?.is_manual, autoSeed?.can_remove, autoSeed?.status], [false, false, 'crawled']);
     const folderDet = await getFolder(tx, fMain.id, { workspaceId: ws.id, bypassCache: true });
+    assert.deepEqual([folderDet.newborn_inbox_count, folderDet.unique_pins_count], [2, overview.summary.total_unique_pins],
+      'Non-dismissed newborn pins (metadata={}) must be counted in getFolder newborn_inbox_count & unique_pins_count');
     const selectors = await listFolderSelectors(tx, { workspaceId: ws.id });
     const selMain = selectors.find((f) => Number(f.id) === Number(fMain.id));
     assert.deepEqual(
       [folderDet.pin_graph_seeds_count, selMain?.pin_graph_seeds_count, overview.folder.pin_graph_seeds_count, seeds.length],
-      [3, 3, 3, 3],
+      [4, 4, 4, 4],
       'Unified pin_graph_seeds_count must match 1:1 across detail, selector, overview & drawer'
     );
 
@@ -378,9 +386,9 @@ export async function runPhase2FeaturesPg16Tests(sql) {
     const singleGuard = await removeCampaignTrackedPin(tx, { folderId: fMain.id, workspaceId: ws.id, pinId: pActive1 });
     assert.deepEqual([singleGuard.dismissed_count, singleGuard.active_search_skipped_count], [0, 1]);
     const bulkRes = await bulkDismissCampaignTrackedPins(tx, {
-      folderId: fMain.id, workspaceId: ws.id, pinIds: [pActive1, pNbDismiss, pRelDismiss]
+      folderId: fMain.id, workspaceId: ws.id, pinIds: [pActive1, pNbDismiss, pRelDismiss, pNbOnlySeed]
     });
-    assert.deepEqual([bulkRes.dismissed_count, bulkRes.active_search_skipped_count], [2, 1]);
+    assert.deepEqual([bulkRes.dismissed_count, bulkRes.active_search_skipped_count], [3, 1]);
     const [nbAfter] = await tx`SELECT stage, metadata FROM public.workspace_newborn_pins WHERE workspace_id = ${ws.id} AND pin_id = ${pNbDismiss};`;
     assert.equal(nbAfter.stage, 'discovered', 'Campaign dismiss must never globally set stage=discarded');
     assert.ok(Array.isArray(nbAfter.metadata?.dismissed_folder_ids) && nbAfter.metadata.dismissed_folder_ids.includes(fMain.id));
@@ -389,8 +397,10 @@ export async function runPhase2FeaturesPg16Tests(sql) {
     assert.deepEqual([wlStill.cnt, sibStill.is_active], [1, true], 'Campaign dismiss must leave workspace_watchlist and sibling campaigns untouched');
     const folderAfter = await getFolder(tx, fMain.id, { workspaceId: ws.id, bypassCache: true });
     const overviewAfter = await calculateFolderCrossover(tx, fMain.id, { workspaceId: ws.id, refresh: true, window: '3d', page: 1, limit: 25 });
-    assert.deepEqual([folderAfter.newborn_inbox_count, folderAfter.unique_pins_count], [0, overviewAfter.summary.total_unique_pins],
-      'Folder summary counts must exclude folder-scoped dismissed_folder_ids and match /crossover 1:1');
+    const seedsAfter = await listCampaignPinGraphSeeds(tx, { folderId: fMain.id, workspaceId: ws.id });
+    assert.deepEqual([folderAfter.newborn_inbox_count, folderAfter.unique_pins_count, folderAfter.pin_graph_seeds_count, seedsAfter.length],
+      [0, overviewAfter.summary.total_unique_pins, 3, 3],
+      'Folder summary & pin graph seeds must exclude folder-scoped dismissed_folder_ids after dismiss and match /crossover 1:1');
     invalidateWorkspaceCaches(ws.id);
   });
 }

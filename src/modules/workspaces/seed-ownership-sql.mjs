@@ -297,10 +297,11 @@ export function buildCampaignUnifiedSeedsCteSql(
           WHERE wnp.workspace_id = ${wid}
             AND wnp.folder_id IS NOT NULL
             AND COALESCE(wnp.stage, '') <> 'discarded'
-            AND NOT (
+            AND NOT COALESCE(
               jsonb_typeof(wnp.metadata) = 'object'
               AND jsonb_typeof(wnp.metadata->'dismissed_folder_ids') = 'array'
-              AND ((wnp.metadata->'dismissed_folder_ids') @> jsonb_build_array(sf.id) OR (wnp.metadata->'dismissed_folder_ids') @> jsonb_build_array(sf.id::text))
+              AND ((wnp.metadata->'dismissed_folder_ids') @> jsonb_build_array(sf.id) OR (wnp.metadata->'dismissed_folder_ids') @> jsonb_build_array(sf.id::text)),
+              FALSE
             )
           UNION
           SELECT kfi.folder_id, wnp.pin_id
@@ -311,10 +312,11 @@ export function buildCampaignUnifiedSeedsCteSql(
           WHERE wnp.workspace_id = ${wid}
             AND wnp.folder_id IS NULL
             AND COALESCE(wnp.stage, '') <> 'discarded'
-            AND NOT (
+            AND NOT COALESCE(
               jsonb_typeof(wnp.metadata) = 'object'
               AND jsonb_typeof(wnp.metadata->'dismissed_folder_ids') = 'array'
-              AND ((wnp.metadata->'dismissed_folder_ids') @> jsonb_build_array(sf.id) OR (wnp.metadata->'dismissed_folder_ids') @> jsonb_build_array(sf.id::text))
+              AND ((wnp.metadata->'dismissed_folder_ids') @> jsonb_build_array(sf.id) OR (wnp.metadata->'dismissed_folder_ids') @> jsonb_build_array(sf.id::text)),
+              FALSE
             )
             AND (
               (wnp.source_keyword_id IS NOT NULL AND wnp.source_keyword_id = kfi.keyword_id)
