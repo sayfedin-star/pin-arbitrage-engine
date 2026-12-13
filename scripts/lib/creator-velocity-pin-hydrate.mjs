@@ -12,6 +12,7 @@ import {
 } from '../../src/core/pinterest/index.mjs';
 import { MAX_VISUAL_ANNOTATION_TAGS, sanitizeVisualAnnotations } from '../../src/domain/pin-intelligence.mjs';
 import { isPinTombstoned } from '../../src/lib/live-pin-sql.mjs';
+import { resolveCanonicalDeletedStatus } from '../../src/modules/pins/catalog-hydration.mjs';
 import { isStage1AnnotationCheckSatisfied } from '../../src/modules/workspaces/settings-helpers.mjs';
 import { extractAuthenticPinTitle } from '../../src/domain/pin-title-engine.mjs';
 import { CREATOR_PIDGETS_DEDUP_WINDOW_MS } from './creator-velocity-context.mjs';
@@ -102,6 +103,16 @@ export async function prehydrateCreatorCatalogWithPidgets(slicePins, options = {
   return combined;
 }
 
+function toThrownDeletedEnvelope(err) {
+  if (!err || typeof err !== 'object') return null;
+  const st = Number(err.status ?? err.http_status ?? err.statusCode ?? 0);
+  if (err.rate_limited === true || err.is_transient_error === true || st === 429 || (st >= 500 && st <= 599)) return null;
+  if (st === 404 || st === 410 || err.confirmed_deleted === true || isPinTombstoned(err)) {
+    return { ok: false, status: st === 410 ? 410 : 404, confirmed_deleted: true, deleted_status: resolveCanonicalDeletedStatus(err) };
+  }
+  return null;
+}
+
 export async function hydrateCreatorCatalogPinSource(p, ctx) {
   const {
     pidgetsPin, pidgetsSaves, pidgetsHasExplicitRepins, prevSaves,
@@ -112,6 +123,7 @@ export async function hydrateCreatorCatalogPinSource(p, ctx) {
   let actuallyUsedPidgets = initialUsedPidgets;
   let pinResourceChecked = false;
   let isConfirmedDeleted = false;
+  let deletedStatus = null;
   let isRateLimited = false;
   let fresh = null;
   if (actuallyUsedPidgets) {
@@ -121,23 +133,27 @@ export async function hydrateCreatorCatalogPinSource(p, ctx) {
       typeof fetchPinFromPinResourceFn === 'function'
         ? fetchPinFromPinResourceFn(p.pin_id, { returnEnvelope: true })
         : fetchPinFromPinResource(p.pin_id, { returnEnvelope: true })
-    ).catch(() => null);
+    ).catch(toThrownDeletedEnvelope);
     if (rawResourceRes && typeof rawResourceRes === 'object') {
       if ('ok' in rawResourceRes) {
         const resStatus = Number(rawResourceRes.status || 0);
+        const isTransient = Boolean(rawResourceRes.is_transient_error === true || (resStatus >= 500 && resStatus <= 599));
         if (rawResourceRes.rate_limited === true || resStatus === 429) {
           isRateLimited = true;
-        } else if (rawResourceRes.ok === false && (rawResourceRes.confirmed_deleted === true || resStatus === 404 || resStatus === 410 || isPinTombstoned(rawResourceRes))) {
+        } else if (!isTransient && rawResourceRes.ok === false && (rawResourceRes.confirmed_deleted === true || resStatus === 404 || resStatus === 410 || isPinTombstoned(rawResourceRes))) {
           isConfirmedDeleted = true;
+          deletedStatus = resolveCanonicalDeletedStatus(rawResourceRes);
         } else if (rawResourceRes.ok === true && rawResourceRes.pin && typeof rawResourceRes.pin === 'object') {
           pinResourceChecked = true;
           fresh = rawResourceRes.pin;
         }
       } else {
         const rawStatus = Number(rawResourceRes.status || 0);
-        if (isPinTombstoned(rawResourceRes) || rawResourceRes.confirmed_deleted === true || rawStatus === 404 || rawStatus === 410) {
+        const isTransient = Boolean(rawResourceRes.is_transient_error === true || (rawStatus >= 500 && rawStatus <= 599));
+        if (!isTransient && (isPinTombstoned(rawResourceRes) || rawResourceRes.confirmed_deleted === true || rawStatus === 404 || rawStatus === 410)) {
           isConfirmedDeleted = true;
-        } else {
+          deletedStatus = resolveCanonicalDeletedStatus(rawResourceRes);
+        } else if (!isTransient) {
           pinResourceChecked = true;
           fresh = rawResourceRes;
         }
@@ -145,17 +161,25 @@ export async function hydrateCreatorCatalogPinSource(p, ctx) {
     }
   }
   if (isConfirmedDeleted || isRateLimited) {
-    return { fresh: null, actuallyUsedPidgets: false, pinResourceChecked: false, isConfirmedDeleted, isRateLimited };
+    return { fresh: null, actuallyUsedPidgets: false, pinResourceChecked: false, isConfirmedDeleted, deletedStatus, isRateLimited };
   }
   const rawSaves = fresh ? Math.max(0, Number(fresh.saves || fresh.save_count || 0)) : 0;
   const skipHtmlFallback = Boolean(actuallyUsedPidgets && pidgetsHasExplicitRepins && pidgetsSaves === null);
 
   if (!fresh || (!skipHtmlFallback && ((rawSaves === 0 && (prevSaves ?? 0) > 0) || (prevSaves != null && prevSaves > 0 && rawSaves < prevSaves * 0.8)))) {
     actuallyUsedPidgets = false;
-    const fetchRes = await (typeof fetchPinFromPinterestFn === 'function' ? fetchPinFromPinterestFn(p.pin_id, '') : fetchPinFromPinterest(p.pin_id, '')).catch(() => null);
+    const fetchRes = await (typeof fetchPinFromPinterestFn === 'function' ? fetchPinFromPinterestFn(p.pin_id, '') : fetchPinFromPinterest(p.pin_id, '')).catch(toThrownDeletedEnvelope);
     const htmlStatus = Number(fetchRes?.status || 0);
-    if (fetchRes && fetchRes.ok === false && !fetchRes.rate_limited && htmlStatus !== 429 && (fetchRes.confirmed_deleted === true || htmlStatus === 404 || htmlStatus === 410)) {
-      return { fresh: null, actuallyUsedPidgets: false, pinResourceChecked, isConfirmedDeleted: true, isRateLimited: false };
+    const htmlTransient = Boolean(fetchRes?.is_transient_error === true || (htmlStatus >= 500 && htmlStatus <= 599));
+    if (fetchRes && fetchRes.ok === false && !fetchRes.rate_limited && !htmlTransient && htmlStatus !== 429 && (fetchRes.confirmed_deleted === true || htmlStatus === 404 || htmlStatus === 410)) {
+      return {
+        fresh: null,
+        actuallyUsedPidgets: false,
+        pinResourceChecked,
+        isConfirmedDeleted: true,
+        deletedStatus: resolveCanonicalDeletedStatus(fetchRes),
+        isRateLimited: false
+      };
     }
     if (fetchRes?.ok && fetchRes?.pin) {
       if (fresh) {
@@ -185,5 +209,5 @@ export async function hydrateCreatorCatalogPinSource(p, ctx) {
     actuallyUsedPidgets = true;
     fresh = { ...pidgetsPin, visual_annotations: cleanExistingAnnotations };
   }
-  return { fresh, actuallyUsedPidgets, pinResourceChecked, isConfirmedDeleted: false, isRateLimited: false };
+  return { fresh, actuallyUsedPidgets, pinResourceChecked, isConfirmedDeleted: false, deletedStatus: null, isRateLimited: false };
 }

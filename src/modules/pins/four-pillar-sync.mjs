@@ -14,6 +14,7 @@ import { checkPinterestCircuitBreaker } from '../../http/security-and-response.m
 import { reconcileArticleUrlGlobalSaves } from '../../routes/urls-global-saves-guards.mjs';
 import { fetchUniversalPinDossier } from './dossier-reader.mjs';
 import { ingestPinsBatch } from './repository.mjs';
+import { resolveCanonicalDeletedStatus } from './catalog-hydration.mjs';
 import {
   toIsoDateStr,
   prepareFourPillarSyncInput,
@@ -130,16 +131,9 @@ export async function syncPinAcrossAllFourPillars({
     let resolvedDeletedStatus = 'archived_404';
     let resolvedDeletedAt = null;
     if (isConfirmedDeleted) {
-      const rawHttpStatus = Number(scrapedPin?.status ?? scrapedPin?.http_status ?? scrapedPin?.metadata?.http_status ?? 0);
-      const inDelStatus = String(scrapedPin?.deleted_status ?? scrapedPin?.metadata?.deleted_status ?? '').trim().toLowerCase();
-      const inStatus = String(scrapedPin?.status ?? scrapedPin?.metadata?.status ?? '').trim().toLowerCase();
-      const prevDelStatus = String(existingMetaObj?.deleted_status ?? existingMetaObj?.status ?? '').trim().toLowerCase();
-      const validStatuses = new Set(['archived_404', 'deleted_404', 'deleted_410']);
-      resolvedDeletedStatus = (rawHttpStatus === 410 || inDelStatus === 'deleted_410' || inStatus === 'deleted_410')
-        ? 'deleted_410'
-        : (validStatuses.has(prevDelStatus)
-          ? prevDelStatus
-          : (validStatuses.has(inDelStatus) ? inDelStatus : (validStatuses.has(inStatus) ? inStatus : 'archived_404')));
+      resolvedDeletedStatus = resolveCanonicalDeletedStatus(scrapedPin, {
+        prevStatus: existingMetaObj?.deleted_status ?? existingMetaObj?.status
+      });
       const existingDelAt = typeof existingMetaObj?.deleted_at === 'string' && existingMetaObj.deleted_at.trim()
         ? existingMetaObj.deleted_at.trim()
         : '';
@@ -283,7 +277,7 @@ export async function syncPinAcrossAllFourPillars({
   // Reconcile exact outbound URL & article-level Pinterest URL saves (non-fatal, api CB gated)
   const rawOutboundUrl = scrapedPin.link || scrapedPin.destination_url || canonicalUmpFields.destination_url || '';
   const exactOutboundUrl = !canonicalUmpFields.is_linkless ? normalizeExactPinUrlForCount(rawOutboundUrl) : '';
-  if (exactOutboundUrl) {
+  if (!isConfirmedDeleted && exactOutboundUrl) {
     try {
       const apiCb = await checkPinterestCircuitBreaker(env, 'api');
       if (!apiCb?.active) {

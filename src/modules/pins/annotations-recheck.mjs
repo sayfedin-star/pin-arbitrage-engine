@@ -8,12 +8,13 @@
  *   before today's Pidgets cron NEVER inserts a blank `NULL`-metric snapshot row.
  */
 
-import { jsonbParam } from '../../db/client.mjs';
+import { jsonbParam, runInTx } from '../../db/client.mjs';
 import { buildCanonicalTombstoneMetadata } from '../../lib/live-pin-sql.mjs';
 import { fetchPinFromPinResource } from '../../core/pinterest/index.mjs';
 import { MAX_VISUAL_ANNOTATION_TAGS, sanitizeVisualAnnotations } from '../../domain/pin-intelligence.mjs';
 import { buildStage1DeepDnaMetaPatch } from '../workspaces/settings-helpers.mjs';
 import { invalidateWorkspaceCaches } from '../../lib/cache-registry.mjs';
+import { displaceTombstonedSerpPositionsTx } from './catalog-hydration.mjs';
 
 function extractCleanLinkedAnnotations(pin) {
   const rawLinked = Array.isArray(pin?.annotations_with_links) && pin.annotations_with_links.length > 0
@@ -95,43 +96,33 @@ export async function recheckPinAnnotationsZeroCookie({
     if (isConfirmed404 && typeof sql === 'function') {
       const wid = Number.isInteger(Number(workspaceId)) && Number(workspaceId) > 0 ? Number(workspaceId) : 1;
       const deletedPatch = buildCanonicalTombstoneMetadata({}, new Date().toISOString(), { deletedStatus });
-      await sql`
-        UPDATE universal_master_pins
-        SET
-          daily_save_velocity = NULL,
-          daily_repin_velocity = NULL,
-          delta_saves_24h = NULL,
-          delta_repins_24h = NULL,
-          gains_5d = NULL,
-          gains_7d = NULL,
-          gains_10d = NULL,
-          gains_15d = NULL,
-          metadata = (CASE WHEN jsonb_typeof(metadata) = 'object' THEN metadata ELSE '{}'::jsonb END)
-            || ${jsonbParam(sql, deletedPatch)}
-            || jsonb_build_object(
-                 'deleted_at',
-                 COALESCE(
-                   CASE WHEN jsonb_typeof(metadata) = 'object' THEN NULLIF(BTRIM(metadata->>'deleted_at'), '') ELSE NULL END,
-                   to_jsonb(NOW())#>>'{}'
-                 )
-               ),
-          last_scraped_at = NOW(),
-          updated_at = NOW()
-        WHERE pin_id = ${cleanPinId};
-      `;
-      await sql`
-        UPDATE keyword_serp_positions
-        SET
-          is_displaced = TRUE,
-          last_known_rank = COALESCE(rank_position, last_known_rank),
-          last_known_guest_rank = COALESCE(guest_rank_position, last_known_guest_rank),
-          rank_position = NULL,
-          guest_rank_position = NULL,
-          displaced_date = COALESCE(displaced_date, NOW()),
-          updated_at = NOW()
-        WHERE pin_id = ${cleanPinId}
-          AND (is_displaced = FALSE OR rank_position IS NOT NULL OR guest_rank_position IS NOT NULL);
-      `;
+      await runInTx(sql, async (tx) => {
+        await tx`
+          UPDATE universal_master_pins
+          SET
+            daily_save_velocity = NULL,
+            daily_repin_velocity = NULL,
+            delta_saves_24h = NULL,
+            delta_repins_24h = NULL,
+            gains_5d = NULL,
+            gains_7d = NULL,
+            gains_10d = NULL,
+            gains_15d = NULL,
+            metadata = (CASE WHEN jsonb_typeof(metadata) = 'object' THEN metadata ELSE '{}'::jsonb END)
+              || ${jsonbParam(tx, deletedPatch)}
+              || jsonb_build_object(
+                   'deleted_at',
+                   COALESCE(
+                     CASE WHEN jsonb_typeof(metadata) = 'object' THEN NULLIF(BTRIM(metadata->>'deleted_at'), '') ELSE NULL END,
+                     to_char(NOW() AT TIME ZONE 'UTC', 'YYYY-MM-DD"T"HH24:MI:SS.MS"Z"')
+                   )
+                 ),
+            last_scraped_at = NOW(),
+            updated_at = NOW()
+          WHERE pin_id = ${cleanPinId};
+        `;
+        await displaceTombstonedSerpPositionsTx(tx, [cleanPinId]);
+      });
       invalidateWorkspaceCaches(wid, { pinId: cleanPinId });
     }
     return {

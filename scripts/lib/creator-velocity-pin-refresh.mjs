@@ -207,7 +207,7 @@ export async function processCreatorCatalogPin(p, options, collectors) {
     }
   }
 
-  const { fresh, actuallyUsedPidgets, pinResourceChecked, isConfirmedDeleted } = await hydrateCreatorCatalogPinSource(p, {
+  const { fresh, actuallyUsedPidgets, pinResourceChecked, isConfirmedDeleted, deletedStatus } = await hydrateCreatorCatalogPinSource(p, {
     pidgetsPin,
     pidgetsSaves,
     pidgetsHasExplicitRepins,
@@ -219,10 +219,12 @@ export async function processCreatorCatalogPin(p, options, collectors) {
   });
   if (isConfirmedDeleted) {
     const deletedAtIso = new Date(nowMs).toISOString();
+    const resolvedDeletedStatus = deletedStatus || 'archived_404';
+    const tombstoneMeta = buildCanonicalTombstoneMetadata(meta, deletedAtIso, { deletedStatus: resolvedDeletedStatus });
     refreshedPins.push({
       pin_id: String(p.pin_id), saves: null, repins: null, comments: prevComments,
       share_count: Number(p.ump_shares ?? p.share_count ?? 0), velocity: null,
-      delta_saves: null, delta_repins: null, is_deleted: true, was_live_scraped: false
+      delta_saves: null, delta_repins: null, is_deleted: true, deleted_status: tombstoneMeta.deleted_status, was_live_scraped: false
     });
     masterPinsToSync.push({
       pin_id: String(p.pin_id),
@@ -231,16 +233,19 @@ export async function processCreatorCatalogPin(p, options, collectors) {
       creator_username: useUmpFields ? fallbackUsername : (p.account_username || fallbackUsername || ''),
       board_name: p.board_name || '',
       title: p.title || '',
+      domain: useUmpFields ? '' : (p.domain || ''),
+      destination_url: p.destination_url || p.link || '',
+      image_url: p.image_url || '',
       visual_annotations: cleanExistingAnnotations,
       created_at_pinterest: p.created_at_pinterest || null,
       saves: null, repins: null, comments: prevComments, share_count: Number(p.ump_shares ?? p.share_count ?? 0),
       velocity: null, daily_save_velocity: null, delta_saves_24h: null, daily_repin_velocity: null, delta_repins_24h: null,
       gains_5d: null, gains_7d: null, gains_10d: null, gains_15d: null,
-      is_hydrated: false, is_deleted: true, deleted_status: 'archived_404',
-      from_hydration_cache: false, was_live_scraped: false,
-      metadata: buildCanonicalTombstoneMetadata(meta, deletedAtIso)
+      is_hydrated: false, is_deleted: true, deleted_status: tombstoneMeta.deleted_status,
+      from_hydration_cache: false, was_live_scraped: true,
+      metadata: tombstoneMeta
     });
-    return { refreshed: false, usedPidgets: false, fromCache: false, isDeleted: true };
+    return { refreshed: false, usedPidgets: false, fromCache: false, isDeleted: true, deletedStatus: tombstoneMeta.deleted_status };
   }
   if (!fresh) return { refreshed: false, usedPidgets: false, fromCache: false };
 
