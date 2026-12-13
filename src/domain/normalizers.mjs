@@ -2,7 +2,8 @@
  * Domain Pure Normalizers & Qualification Predicates (`src/domain/normalizers.mjs`)
  *
  * Layer-0 pure leaf (zero internal imports) housing cross-domain normalizers:
- * - Single-pass HTML entity decoder (`decodeHtmlEntities`)
+ * - Single-pass HTML entity decoder (`decodeHtmlEntities`, `decodeDoubleEncodedAmpEntities`)
+ * - 64-bit Pinterest Story Pin timestamp decoder (`STORY_PIN_EPOCH_MS`, `decodeStoryPinCreatedAt`)
  * - Canonical Pinterest creation method normalizer (`normalizeCanonicalCreationMethod`)
  * - Pinterest username & reserved path normalization (`normalizePinterestUsername`, `RESERVED_PINTEREST_PATHS`)
  * - Dead zero/one creator predicate (`isDeadZeroOrOneCreator`)
@@ -38,14 +39,21 @@ export function toSafePrimitiveString(value) {
   return '';
 }
 
+const DOUBLE_AMP_ENTITY_RE = /&(?:amp;){2,}(?!(?:amp|lt|gt|quot|apos|#\d+|#x[0-9a-f]+);)/gi;
+
 /**
  * Single-pass, safe HTML entity decoder (never double-decodes `&amp;lt;`).
  * Supports decimal/hex numeric entities with strict Unicode scalar bounds and common named entities.
+ * When `options.collapseDoubleAmp === true`, collapses repeated ampersand-only encodings
+ * (`&amp;amp;`, `&amp;amp;amp;`) to `&amp;` before single-pass decode while strictly refusing to
+ * unwrap dangerous entity lookaheads (`lt;`, `gt;`, `quot;`, `apos;`, numeric entities).
  */
-export function decodeHtmlEntities(value) {
+export function decodeHtmlEntities(value, options) {
   const str = toSafePrimitiveString(value);
   if (!str || !str.includes('&')) return str;
-  return str.replace(/&(?:#(\d+)|#[xX]([0-9a-fA-F]+)|([a-zA-Z]+));/g, (match, dec, hex, named) => {
+  const collapseDoubleAmp = Boolean(options && typeof options === 'object' && options.collapseDoubleAmp === true);
+  const source = collapseDoubleAmp ? str.replace(DOUBLE_AMP_ENTITY_RE, '&amp;') : str;
+  return source.replace(/&(?:#(\d+)|#[xX]([0-9a-fA-F]+)|([a-zA-Z]+));/g, (match, dec, hex, named) => {
     if (dec !== undefined) {
       const cp = Number.parseInt(dec, 10);
       if (Number.isInteger(cp) && cp > 0 && cp <= 0x10FFFF && !(cp >= 0xD800 && cp <= 0xDFFF)) {
@@ -66,6 +74,41 @@ export function decodeHtmlEntities(value) {
     }
     return match;
   });
+}
+
+/**
+ * Convenience helper for URL/query-string and Pidgets/RSS entity decoding where double/triple-encoded
+ * ampersand separators (`&amp;amp;`, `&amp;amp;amp;`) must collapse cleanly to `&` while remaining
+ * strictly immune to `&amp;lt;` / `&amp;gt;` / `&amp;quot;` / `&amp;#...;` multi-decode XSS.
+ */
+export function decodeDoubleEncodedAmpEntities(value) {
+  return decodeHtmlEntities(value, { collapseDoubleAmp: true });
+}
+
+/**
+ * Pinterest 64-bit Story Pin ID epoch (`2023-01-23T00:00:00.000Z`, milliseconds).
+ */
+export const STORY_PIN_EPOCH_MS = 1674432000000n;
+const STORY_PIN_MAX_EPOCH_MS = BigInt(Date.UTC(2100, 0, 1));
+const STORY_PIN_ID_RE = /^\d{10,30}$/;
+
+/**
+ * Decodes the UTC ISO-8601 creation timestamp embedded in a 64-bit Pinterest Story Pin ID:
+ * `ms = (BigInt(storyId) >> 25n) + STORY_PIN_EPOCH_MS`.
+ * Returns `null` on invalid, malformed, out-of-range, or hostile inputs.
+ */
+export function decodeStoryPinCreatedAt(rawStoryId) {
+  if (typeof rawStoryId === 'boolean') return null;
+  const trimmed = toSafePrimitiveString(rawStoryId).trim();
+  if (!STORY_PIN_ID_RE.test(trimmed)) return null;
+  try {
+    const msBig = (BigInt(trimmed) >> 25n) + STORY_PIN_EPOCH_MS;
+    if (msBig < STORY_PIN_EPOCH_MS || msBig > STORY_PIN_MAX_EPOCH_MS) return null;
+    const ms = Number(msBig);
+    return Number.isFinite(ms) ? new Date(ms).toISOString() : null;
+  } catch (_) {
+    return null;
+  }
 }
 
 /**

@@ -3,7 +3,12 @@
  * Pure Layer-0 leaf (imports ONLY `./normalizers.mjs`, zero upward imports).
  */
 
-import { decodeHtmlEntities, normalizePinterestUsername, toSafePrimitiveString } from './normalizers.mjs';
+import {
+  decodeDoubleEncodedAmpEntities,
+  decodeHtmlEntities,
+  normalizePinterestUsername,
+  toSafePrimitiveString
+} from './normalizers.mjs';
 
 const CTRL_CHARS_RE = /[\u0000-\u001F\u007F]/;
 const UNSAFE_URL_CHARS_RE = /["<>\\\s]/;
@@ -51,7 +56,7 @@ function normalizeRawUrlInput(rawUrl) {
   if (!rawUrl || typeof rawUrl !== 'string') return '';
   const trimmed = rawUrl.trim();
   if (!trimmed || CTRL_CHARS_RE.test(trimmed)) return '';
-  const decoded = decodeHtmlEntities(trimmed).trim();
+  const decoded = decodeDoubleEncodedAmpEntities(trimmed).trim();
   if (!decoded || CTRL_CHARS_RE.test(decoded)) return '';
   const cleaned = decoded.replace(/'/g, '%27');
   if (UNSAFE_URL_CHARS_RE.test(cleaned) || cleaned.startsWith('&') || cleaned.includes('&#') || RESIDUAL_ENTITY_RE.test(cleaned) || cleaned.startsWith('/\\')) {
