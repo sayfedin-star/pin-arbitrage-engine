@@ -88,29 +88,65 @@ async function persistPinAuthorizedDomainFacts(sql, cleanDomain, ageInfo, adInfo
     )
     ON CONFLICT (domain) DO UPDATE SET
       domain_created_at = COALESCE(
-        CASE WHEN EXCLUDED.lookup_status = 'resolved' THEN EXCLUDED.domain_created_at ELSE NULL END,
+        CASE
+          WHEN EXCLUDED.lookup_status = 'resolved'
+            AND NOT (
+              EXCLUDED.lookup_source = 'crt_sh'
+              AND domain_facts.domain_created_at IS NOT NULL
+              AND COALESCE(domain_facts.lookup_source, '') NOT IN ('', 'crt_sh')
+            )
+            THEN EXCLUDED.domain_created_at
+          ELSE NULL
+        END,
         domain_facts.domain_created_at
       ),
       updated_at_whois = COALESCE(EXCLUDED.updated_at_whois, domain_facts.updated_at_whois),
       domain_expires_at = COALESCE(EXCLUDED.domain_expires_at, domain_facts.domain_expires_at),
       age_days = COALESCE(
-        CASE WHEN EXCLUDED.lookup_status = 'resolved' THEN EXCLUDED.age_days ELSE NULL END,
+        CASE
+          WHEN EXCLUDED.lookup_status = 'resolved'
+            AND NOT (
+              EXCLUDED.lookup_source = 'crt_sh'
+              AND domain_facts.domain_created_at IS NOT NULL
+              AND COALESCE(domain_facts.lookup_source, '') NOT IN ('', 'crt_sh')
+            )
+            THEN EXCLUDED.age_days
+          ELSE NULL
+        END,
         domain_facts.age_days
       ),
       age_years = COALESCE(
-        CASE WHEN EXCLUDED.lookup_status = 'resolved' THEN EXCLUDED.age_years ELSE NULL END,
+        CASE
+          WHEN EXCLUDED.lookup_status = 'resolved'
+            AND NOT (
+              EXCLUDED.lookup_source = 'crt_sh'
+              AND domain_facts.domain_created_at IS NOT NULL
+              AND COALESCE(domain_facts.lookup_source, '') NOT IN ('', 'crt_sh')
+            )
+            THEN EXCLUDED.age_years
+          ELSE NULL
+        END,
         domain_facts.age_years
       ),
       lookup_source = COALESCE(
-        CASE WHEN EXCLUDED.lookup_status = 'resolved' THEN EXCLUDED.lookup_source ELSE NULL END,
+        CASE
+          WHEN EXCLUDED.lookup_status = 'resolved'
+            AND NOT (
+              EXCLUDED.lookup_source = 'crt_sh'
+              AND domain_facts.domain_created_at IS NOT NULL
+              AND COALESCE(domain_facts.lookup_source, '') NOT IN ('', 'crt_sh')
+            )
+            THEN EXCLUDED.lookup_source
+          ELSE NULL
+        END,
         domain_facts.lookup_source
       ),
       lookup_status = CASE
-        WHEN EXCLUDED.lookup_status = 'resolved' OR domain_facts.lookup_status = 'resolved' OR domain_facts.age_status = 'resolved' OR domain_facts.domain_created_at IS NOT NULL THEN 'resolved'
+        WHEN EXCLUDED.lookup_status = 'resolved' OR domain_facts.lookup_status = 'resolved' OR domain_facts.age_status = 'resolved' OR domain_facts.domain_created_at IS NOT NULL OR domain_facts.age_days IS NOT NULL THEN 'resolved'
         ELSE EXCLUDED.lookup_status
       END,
       age_status = CASE
-        WHEN EXCLUDED.age_status = 'resolved' OR domain_facts.age_status = 'resolved' OR domain_facts.lookup_status = 'resolved' OR domain_facts.domain_created_at IS NOT NULL THEN 'resolved'
+        WHEN EXCLUDED.age_status = 'resolved' OR domain_facts.age_status = 'resolved' OR domain_facts.lookup_status = 'resolved' OR domain_facts.domain_created_at IS NOT NULL OR domain_facts.age_days IS NOT NULL THEN 'resolved'
         ELSE EXCLUDED.age_status
       END,
       whois_checked_at = NOW(),
@@ -180,7 +216,7 @@ async function persistPinAuthorizedDomainFacts(sql, cleanDomain, ageInfo, adInfo
         ELSE COALESCE(EXCLUDED.ad_switched_at, domain_facts.ad_switched_at)
       END,
       ad_network_history = CASE
-        WHEN (
+        WHEN EXCLUDED.ad_network IS NULL OR (
           EXCLUDED.ad_network IN ('failed', 'protected', 'unchecked')
           AND domain_facts.ad_network IS NOT NULL
           AND domain_facts.ad_network NOT IN ('failed', 'protected', 'unchecked')

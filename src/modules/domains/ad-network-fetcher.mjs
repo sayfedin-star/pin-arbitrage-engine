@@ -277,7 +277,7 @@ export async function fetchAndCacheDomainAdNetwork(sql, rawDomain, { forceRefres
           ELSE COALESCE(EXCLUDED.ad_switched_at, domain_facts.ad_switched_at)
         END,
         ad_network_history = CASE
-          WHEN (
+          WHEN EXCLUDED.ad_network IS NULL OR (
             EXCLUDED.ad_network IN ('failed', 'protected', 'unchecked')
             AND domain_facts.ad_network IS NOT NULL
             AND domain_facts.ad_network NOT IN ('failed', 'protected', 'unchecked')

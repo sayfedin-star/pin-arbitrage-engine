@@ -264,20 +264,11 @@ export async function runAdsTxtHtmlImmunityAndNonOverwriteTests() {
 
   // 3. Sacred Non-Overwrite Law: transient 403/429/5xx, timeout, HTML-200, AND 404/410 NEVER overwrite prior resolved display network
   const existingMediavine = {
-    domain: 'prime-publisher.com',
-    current_ad_network: 'mediavine',
-    ad_network: 'mediavine',
-    ad_manager_domain: 'mediavine.com',
-    primary_pub_id: 'pub-999888777',
-    previous_ad_network: null,
-    switched_at: null,
-    ad_switched_at: null,
-    network_history: [],
-    ad_network_history: [],
-    ads_txt_status: 'resolved',
-    raw_header_snippet: 'Mediavine Publisher Network',
-    ads_checked_at: '2025-01-01T00:00:00.000Z',
-    checked_at: '2025-01-01T00:00:00.000Z'
+    domain: 'prime-publisher.com', current_ad_network: 'mediavine', ad_network: 'mediavine',
+    ad_manager_domain: 'mediavine.com', primary_pub_id: 'pub-999888777', previous_ad_network: null,
+    switched_at: null, ad_switched_at: null, network_history: [], ad_network_history: [],
+    ads_txt_status: 'resolved', raw_header_snippet: 'Mediavine Publisher Network',
+    ads_checked_at: '2025-01-01T00:00:00.000Z', checked_at: '2025-01-01T00:00:00.000Z'
   };
   const hostileResponses = [
     { ok: false, status: 'protected', content: '', httpStatus: 403 },
@@ -412,6 +403,9 @@ export async function runFourLayerCooldownCliAndIndexOnlyTests() {
     assert.equal(pinEnrich.statusCode, 200);
     const pinUpsert = routeSql.calls.find((c) => /INSERT INTO domain_facts/i.test(c.sql) && /ad_network_history\s*=\s*CASE/i.test(c.sql) && /domain_created_at\s*=\s*COALESCE/i.test(c.sql));
     assert.ok(pinUpsert, 'Pin-authorized persistPinAuthorizedDomainFacts must enforce both WHOIS null-wipe immunity and ads Sacred Non-Overwrite Law');
+    assert.match(pinUpsert.sql, /ad_network_history\s*=\s*CASE\s+WHEN\s+EXCLUDED\.ad_network\s+IS\s+NULL\s+OR/i, 'Pin-authorized upsert must preserve ad_network_history when EXCLUDED.ad_network IS NULL');
+    assert.match(pinUpsert.sql, /EXCLUDED\.lookup_source\s*=\s*'crt_sh'[\s\S]*domain_facts\.domain_created_at\s+IS\s+NOT\s+NULL/i, 'Pin-authorized upsert must prevent crt_sh from degrading authoritative registrar dates');
+    assert.match(pinUpsert.sql, /domain_facts\.domain_created_at\s+IS\s+NOT\s+NULL\s+OR\s+domain_facts\.age_days\s+IS\s+NOT\s+NULL\s+THEN\s+'resolved'/i, 'Pin-authorized upsert must include age_days IS NOT NULL in resolved status guard');
   } finally {
     _resetManualEnrichCooldownForTest();
     await app.close();
