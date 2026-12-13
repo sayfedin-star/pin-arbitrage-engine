@@ -19,6 +19,10 @@ import {
   normalizeWatchlistMode,
   buildCreatorDetailResponse
 } from './creator-detail-formatters.mjs';
+import {
+  resolveCreatorVerifiedDomainsFromDb,
+  fetchActiveWorkspaceCampaignsForCreator
+} from './creator-verified-domains-sql.mjs';
 
 /**
  * Derives Pinterest's official domain-preview system handle (e.g. `spiceupbites.com` -> `preview_spiceupbites_com`).
@@ -192,6 +196,7 @@ export async function getCompetitorDetail(sql, competitorIdOrUsername, {
   isWatchlisted = undefined,
   isPaused = undefined,
   watchlistMode = undefined,
+  includeCurators = false,
   prefetchedProfile = null
 } = {}) {
   const wid = parsePositiveWorkspaceId(workspaceId ?? workspace_id);
@@ -252,14 +257,15 @@ export async function getCompetitorDetail(sql, competitorIdOrUsername, {
   const normUser = cleanUsername || normalizePinterestUsername(profile.username);
 
   const sanitizedWebsiteUrl = sanitizeCreatorWebsiteUrl(profile.website_url);
-  let initialPrimaryDomain = '';
-  if (sanitizedWebsiteUrl) {
-    try {
-      initialPrimaryDomain = new URL(sanitizedWebsiteUrl).hostname.toLowerCase().replace(/^www\./, '');
-    } catch (_) {
-      initialPrimaryDomain = '';
-    }
-  }
+  const verifiedInfo = await resolveCreatorVerifiedDomainsFromDb(sql, {
+    compId,
+    username: normUser,
+    websiteUrl: sanitizedWebsiteUrl || '',
+    metadata: profile.metadata,
+    wid,
+    effectiveFullSweep
+  });
+  let initialPrimaryDomain = verifiedInfo.primaryVerifiedDomain || verifiedInfo.bioDomain || '';
   if (initialPrimaryDomain && isPinterestInternalDomain(initialPrimaryDomain)) initialPrimaryDomain = '';
 
   const boardsPromise = fetchCreatorBoardsForDetail(sql, {
@@ -280,21 +286,19 @@ export async function getCompetitorDetail(sql, competitorIdOrUsername, {
     compId,
     normUser,
     initialPrimaryDomain,
+    verifiedDomains: verifiedInfo.verifiedDomains,
+    includeCurators: Boolean(includeCurators),
     wid,
     effectiveFullSweep
   });
+  const campaignsPromise = fetchActiveWorkspaceCampaignsForCreator(sql, wid, compId);
 
-  const [rawBoards, snapshots, metricsRow] = await Promise.all([boardsPromise, snapshotsPromise, metricsPromise]);
+  const [rawBoards, snapshots, metricsRow, campaigns] = await Promise.all([
+    boardsPromise, snapshotsPromise, metricsPromise, campaignsPromise
+  ]);
   const aggStats = metricsRow || {};
 
-  let resolvedPrimaryDomain = initialPrimaryDomain;
-  if (!resolvedPrimaryDomain && typeof aggStats.resolved_primary_domain === 'string') {
-    const inferred = aggStats.resolved_primary_domain.trim().toLowerCase().replace(/^www\./, '');
-    if (inferred && !isPinterestInternalDomain(inferred)) {
-      resolvedPrimaryDomain = inferred;
-      profile.website_url = resolvedPrimaryDomain;
-    }
-  }
+  const resolvedPrimaryDomain = verifiedInfo.primaryVerifiedDomain || initialPrimaryDomain || '';
 
   const totalCatalogPins = Number(aggStats.total_catalog_pins || 0);
   const rawList = typeof aggStats.domains_json === 'string'
@@ -302,6 +306,7 @@ export async function getCompetitorDetail(sql, competitorIdOrUsername, {
     : (Array.isArray(aggStats.domains_json) ? aggStats.domains_json : []);
   const candidateDossierDomains = [
     ...(resolvedPrimaryDomain ? [resolvedPrimaryDomain] : []),
+    ...verifiedInfo.verifiedDomains,
     ...rawList.map((d) => d?.domain).filter(Boolean)
   ];
   const dossierDomainSet = (wid && candidateDossierDomains.length > 0)
@@ -309,27 +314,29 @@ export async function getCompetitorDetail(sql, competitorIdOrUsername, {
     : new Set();
   const { domains, linkless_summary: linklessSummary } = formatCreatorDetailDomains({
     rawDomains: rawList,
-    totalCatalogPins,
+    totalCatalogPins: includeCurators ? (totalCatalogPins + Number(aggStats.curator_pins || 0)) : totalCatalogPins,
     linklessPinCount: aggStats.linkless_pin_count,
     primaryDomain: resolvedPrimaryDomain,
+    verifiedDomains: verifiedInfo.verifiedDomains,
     dossierDomainSet
   });
   const isOfficialDomainWatchlisted = Boolean(resolvedPrimaryDomain && (aggStats.is_official_domain_watchlisted || domains.some((d) => d.domain === resolvedPrimaryDomain && d.is_watchlisted)));
   const hasOfficialDomainDossier = Boolean(resolvedPrimaryDomain && (isOfficialDomainWatchlisted || dossierDomainSet.has(resolvedPrimaryDomain) || domains.some((d) => d.domain === resolvedPrimaryDomain && d.has_domain_dossier)));
 
-  const hasEcosystem = Boolean(resolvedPrimaryDomain);
+  const hasVerifiedEcosystem = verifiedInfo.verifiedDomains.length > 0;
   const domainEcosystem = {
-    primary_domain: resolvedPrimaryDomain || null,
+    primary_domain: verifiedInfo.primaryVerifiedDomain || (verifiedInfo.isBioSharedHost ? null : (resolvedPrimaryDomain || null)),
+    verified_domains: verifiedInfo.verifiedDomains,
     official_pins: totalCatalogPins,
     official_saves: Number(aggStats.total_saves || 0),
     official_urls: Number(aggStats.official_urls_count || 0),
     external_pins: Number(aggStats.external_pins_count || 0),
     external_saves: Number(aggStats.external_saves || 0),
-    curator_pins: hasEcosystem ? Number(aggStats.curator_pins || 0) : 0,
-    curator_saves: hasEcosystem ? Number(aggStats.curator_saves || 0) : 0,
-    ecosystem_total_pins: hasEcosystem ? Number(aggStats.ecosystem_total_pins || totalCatalogPins) : totalCatalogPins,
-    ecosystem_total_saves: hasEcosystem ? Number(aggStats.ecosystem_total_saves || aggStats.total_saves || 0) : Number(aggStats.total_saves || 0),
-    ecosystem_unique_urls: hasEcosystem ? Number(aggStats.ecosystem_unique_urls || aggStats.official_urls_count || 0) : Number(aggStats.official_urls_count || 0)
+    curator_pins: hasVerifiedEcosystem ? Number(aggStats.curator_pins || 0) : 0,
+    curator_saves: hasVerifiedEcosystem ? Number(aggStats.curator_saves || 0) : 0,
+    ecosystem_total_pins: hasVerifiedEcosystem ? Number(aggStats.ecosystem_total_pins || totalCatalogPins) : totalCatalogPins,
+    ecosystem_total_saves: hasVerifiedEcosystem ? Number(aggStats.ecosystem_total_saves || aggStats.total_saves || 0) : Number(aggStats.total_saves || 0),
+    ecosystem_unique_urls: hasVerifiedEcosystem ? Number(aggStats.ecosystem_unique_urls || aggStats.official_urls_count || 0) : Number(aggStats.official_urls_count || 0)
   };
 
   return buildCreatorDetailResponse({
@@ -340,6 +347,9 @@ export async function getCompetitorDetail(sql, competitorIdOrUsername, {
     effectiveIsPaused,
     effectiveWatchlistMode,
     resolvedPrimaryDomain,
+    verifiedInfo,
+    campaigns,
+    includeCurators: Boolean(includeCurators),
     isOfficialDomainWatchlisted,
     hasOfficialDomainDossier,
     domains,

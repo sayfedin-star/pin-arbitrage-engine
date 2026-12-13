@@ -12,7 +12,13 @@ import {
   pinterestFetch
 } from './client.mjs';
 import { globalPinterestAimdController } from './aimd-controller.mjs';
-import { decodeHtmlEntities, toSafePrimitiveString } from '../../domain/normalizers.mjs';
+import {
+  decodeHtmlEntities,
+  decodeStoryPinCreatedAt,
+  normalizePinterestUsername,
+  toSafePrimitiveString
+} from '../../domain/normalizers.mjs';
+import { extractDomainOfficialUser } from '../../domain/verified-domain-ownership.mjs';
 import {
   PIDGETS_ZERO_COOKIE_HEADERS,
   extractUsernameFromProfileUrl,
@@ -183,6 +189,26 @@ export async function fetchPinsBatchFromPidgets(pinIds = [], options = {}) {
           const hasNonEmptyRawComments = isNonEmptyMetricRaw(rawComments);
           const comments = hasNonEmptyRawComments ? parseCleanMetric(rawComments, null, { cap: 10_000_000 }) : null;
 
+          const rawDone = pin.aggregated_pin_data?.aggregated_stats?.done ?? pin.aggregated_stats?.done ?? pin.done_count ?? null;
+          const hasNonEmptyRawDone = isNonEmptyMetricRaw(rawDone);
+          const doneCount = hasNonEmptyRawDone ? parseCleanMetric(rawDone, null, { cap: 50_000_000 }) : null;
+
+          const storyPinId = toSafePrimitiveString(pin.story_pin_data_id || pin.story_pin_data?.id).trim() || null;
+          const storyCreatedAt = storyPinId ? decodeStoryPinCreatedAt(storyPinId) : null;
+          const rawCreated = toSafePrimitiveString(pin.created_at || pin.created_at_pinterest).trim();
+          const parsedRawCreated = rawCreated ? (() => { const d = new Date(rawCreated); return Number.isFinite(d.getTime()) ? d.toISOString() : null; })() : null;
+          const createdAt = storyCreatedAt || parsedRawCreated || null;
+
+          const rawNative = pin.native_creator || pin.story_pin_data?.metadata?.native_creator || null;
+          const nativeCreator = (rawNative && typeof rawNative === 'object' && !Array.isArray(rawNative))
+            ? (() => {
+                const u = extractUsernameFromProfileUrl(rawNative.profile_url, rawNative.username) || normalizePinterestUsername(rawNative.username) || '';
+                const fn = decodeHtmlEntities(toSafePrimitiveString(rawNative.full_name || rawNative.display_name)).trim();
+                return (u || fn) ? { username: u, full_name: fn } : null;
+              })()
+            : null;
+          const domainOfficialUser = extractDomainOfficialUser(pin);
+
           const title = decodeHtmlEntities(
             toSafePrimitiveString(pin.title) ||
             toSafePrimitiveString(pin.story_pin_data?.metadata?.pin_title) ||
@@ -190,15 +216,19 @@ export async function fetchPinsBatchFromPidgets(pinIds = [], options = {}) {
           ).trim();
           const description = decodeHtmlEntities(toSafePrimitiveString(pin.description)).trim();
 
-          const link = sanitizeDestinationUrl(toSafePrimitiveString(pin.link) || toSafePrimitiveString(pin.rich_metadata?.url));
+          const link = sanitizeDestinationUrl(
+            toSafePrimitiveString(pin.link) ||
+            toSafePrimitiveString(pin.rich_metadata?.url) ||
+            toSafePrimitiveString(pin.story_pin_data?.metadata?.link)
+          );
           const domain = toSafePrimitiveString(pin.domain).trim() || (link ? normalizeDomain('', link) : '') || '';
 
-          const rawStandardImageUrl = decodeHtmlEntities(
+          const rawStandardImageUrl =
             toSafePrimitiveString(pin.images?.['736x']?.url) ||
             toSafePrimitiveString(pin.story_pin_data?.pages?.[0]?.image?.images?.['736x']?.url) ||
+            toSafePrimitiveString(pin.story_pin_data?.pages?.[0]?.image?.images?.originals?.url) ||
             toSafePrimitiveString(pin.images?.['564x']?.url) ||
-            toSafePrimitiveString(pin.images?.['236x']?.url)
-          );
+            toSafePrimitiveString(pin.images?.['236x']?.url);
           const standardImageUrl = sanitizeHttpUrl(rawStandardImageUrl);
           const hdImageUrl = standardImageUrl
             ? standardImageUrl.replace(/\/(236x|474x|564x|736x)\//, '/1200x/')
@@ -234,12 +264,16 @@ export async function fetchPinsBatchFromPidgets(pinIds = [], options = {}) {
           resultsMap.set(idStr, {
             pin_id: idStr,
             id: idStr,
+            story_pin_id: storyPinId,
+            created_at: createdAt,
+            created_at_pinterest: createdAt,
             saves,
             save_count: saves,
             has_explicit_saves: hasExplicitSaves,
             repins,
             repin_count: repins,
             has_explicit_repins: repins !== null,
+            done_count: doneCount,
             _repin_source: 'pidgets',
             comments,
             comment_count: comments,
@@ -252,9 +286,11 @@ export async function fetchPinsBatchFromPidgets(pinIds = [], options = {}) {
             image_url: standardImageUrl,
             image_hd_url: hdImageUrl,
             images: pin.images || {},
-            creator_username: resolvedPinnerUsername,
+            creator_username: resolvedPinnerUsername || nativeCreator?.username || '',
             pinner,
             creator: pinner,
+            native_creator: nativeCreator,
+            domain_official_user: domainOfficialUser,
             board,
             is_missing: false,
             is_transient_error: false

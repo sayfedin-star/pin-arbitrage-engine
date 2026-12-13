@@ -15,9 +15,13 @@ import { liveMasterPinPredicateSql } from '../../lib/live-pin-sql.mjs';
 import { PINTEREST_INTERNAL_DOMAIN_SQL_REGEX } from '../domains/domain-constants.mjs';
 import { buildCreatorFolderScopeFilterSql } from './creator-detail-helpers.mjs';
 import { buildCreatorPinVelocityGateCtesSql } from './creator-velocity-anchor-sql.mjs';
+import {
+  buildWsNonBoardVisiblePinIdsSubquerySql,
+  buildWsNonCatalogVisiblePinIdsSql,
+  buildCreatorIdentityMatchSql
+} from './creator-verified-domains-sql.mjs';
 
 const SNOWFLAKE_PIN_PRED = "ump.pin_id >= '0' AND ump.pin_id < ':'";
-const CLEAN_CREATOR_EXPR = "LOWER(TRIM(BOTH FROM REPLACE(COALESCE(ump.creator_username, ''), '@', '')))";
 const SMALL_TARGET_PAGE_MAX = 100;
 const PRODUCT_HEURISTIC_EXPR = `(COALESCE(ump_out.is_product, false) OR COALESCE(ump_out.clean_domain ILIKE '%etsy%' OR ump_out.clean_domain ILIKE '%shopify%' OR ump_out.clean_domain ILIKE '%amazon%' OR ump_out.destination_url ILIKE '%/listing/%' OR ump_out.destination_url ILIKE '%/product/%' OR ump_out.destination_url ILIKE '%/item/%' OR ump_out.destination_url ILIKE '%gumroad.com%', false))`;
 
@@ -47,64 +51,11 @@ function resolveAnyOrderSql(sql, sort) {
   return resolveNonVelocityOrderSql(sql, sort);
 }
 
-function buildWsNonBoardVisiblePinIdsSubquerySql(sql, wid) {
-  return sql`
-    SELECT ksp_v.pin_id FROM keyword_serp_positions ksp_v
-    WHERE ksp_v.workspace_id = ${wid}
-      AND NOT EXISTS (SELECT 1 FROM keyword_ignored_pins kip_v WHERE kip_v.workspace_id = ${wid} AND kip_v.keyword_id = ksp_v.keyword_id AND kip_v.pin_id = ksp_v.pin_id)
-    UNION
-    SELECT ctp_v.pin_id FROM campaign_tracked_pins ctp_v WHERE ctp_v.workspace_id = ${wid} AND ctp_v.is_active = TRUE
-    UNION
-    SELECT wnp_v.pin_id FROM workspace_newborn_pins wnp_v WHERE wnp_v.workspace_id = ${wid} AND wnp_v.stage <> 'discarded'
-    UNION
-    SELECT ww_v.entity_key AS pin_id FROM workspace_watchlist ww_v WHERE ww_v.workspace_id = ${wid} AND ww_v.entity_type = 'pin'
-    UNION
-    SELECT wctp_v.pin_id FROM workspace_creator_tracked_pins wctp_v WHERE wctp_v.workspace_id = ${wid} AND wctp_v.is_active = TRUE
-    UNION
-    SELECT kspp_v.pin_id FROM keyword_serp_promoted_pins kspp_v WHERE kspp_v.workspace_id = ${wid} AND kspp_v.is_active_latest = TRUE AND kspp_v.pin_id IS NOT NULL
-  `;
-}
-
-/**
- * Workspace-visible pin ids; under `full_sweep`, pre-filters out catalog (`competitor_board_pins`)
- * pins BEFORE the `universal_master_pins` join (`OFFSET 0` fence). Without `full_sweep` the cbp
- * branch is empty, so the anti-join is omitted entirely (provably the same row set).
- */
-function buildWsNonCatalogVisiblePinIdsSql(sql, { wid, numericId, fullSweep }) {
-  const wsVisSql = buildWsNonBoardVisiblePinIdsSubquerySql(sql, wid);
-  if (!fullSweep) return wsVisSql;
-  return sql`
-    SELECT wv.pin_id FROM (${wsVisSql}) wv
-    WHERE NOT EXISTS (SELECT 1 FROM competitor_board_pins cbp_skip WHERE cbp_skip.competitor_id = ${numericId} AND cbp_skip.pin_id = wv.pin_id)
-  `;
-}
-
-const hasText = (v) => v !== null && v !== undefined && String(v) !== '';
-
-/**
- * Creator identity predicate built in JS: empty `normCreatorUser`/`primaryDomain`/`brandPreviewAlias`
- * branches (`$x <> ''` = FALSE) are omitted instead of emitted, so the planner sees a plain
- * `idx_ump_creator_clean` / `clean_domain` predicate (BitmapOr-able). Values stay bound parameters.
- */
-function buildCreatorIdentityMatchSql(sql, { normCreatorUser, primaryDomain, brandPreviewAlias }) {
-  const creatorExpr = makeRawFrag(sql, CLEAN_CREATOR_EXPR);
-  const userSql = hasText(normCreatorUser) ? sql`${creatorExpr} = ${normCreatorUser}` : null;
-  const aliasSql = hasText(brandPreviewAlias) ? sql` OR ${creatorExpr} = ${brandPreviewAlias}` : sql``;
-  const domainSql = hasText(primaryDomain)
-    ? sql`(ump.clean_domain IS NOT NULL AND ump.clean_domain <> '' AND ump.clean_domain = ${primaryDomain}
-      AND (${creatorExpr} IN ('', 'uploaded by user', 'uploaded by pinner', 'anonymous', 'community_curator')${aliasSql}))`
-    : null;
-  if (userSql && domainSql) return sql`((${userSql}) OR ${domainSql})`;
-  if (userSql) return sql`(${userSql})`;
-  if (domainSql) return sql`(${domainSql})`;
-  return makeRawFrag(sql, 'FALSE');
-}
-
 const ANNOTATIONS_OUT_SQL = "CASE WHEN jsonb_typeof(ump_out.visual_annotations) = 'array' THEN ump_out.visual_annotations ELSE '[]'::jsonb END AS annotations";
 
 function buildNarrowFastQuerySql(sql, ctx) {
   const {
-    wid, numericId, effectiveFullSweep, normCreatorUser, primaryDomain, brandPreviewAlias,
+    wid, numericId, effectiveFullSweep, normCreatorUser, verifiedDomains = [], brandPreviewAliases = [],
     cleanUsername, safeFolderId, ranked_only, minSavesNum, maxSavesNum, minRepinsNum,
     maxRepinsNum, minAgeDaysNum, maxAgeDaysNum, cleanBoardId, sort, pLim, offset
   } = ctx;
@@ -115,7 +66,7 @@ function buildNarrowFastQuerySql(sql, ctx) {
   const orderFrag = resolveNonVelocityOrderSql(sql, sort);
   const fullSweep = effectiveFullSweep === true;
   const wsVisSql = buildWsNonCatalogVisiblePinIdsSql(sql, { wid, numericId, fullSweep });
-  const idMatchSql = buildCreatorIdentityMatchSql(sql, { normCreatorUser, primaryDomain, brandPreviewAlias });
+  const idMatchSql = buildCreatorIdentityMatchSql(sql, { normCreatorUser, verifiedDomains, brandPreviewAliases });
   const folderScopeFilterSql = buildCreatorFolderScopeFilterSql(sql, {
     folderId: safeFolderId, wid, numericId, pinIdExpr: 'e.pin_id', clause: 'AND', includeCreatorTracked: true
   });
@@ -274,7 +225,7 @@ function buildNarrowFastQuerySql(sql, ctx) {
 
 function buildWideFilteredQuerySql(sql, ctx, needsPreLimitVelocity) {
   const {
-    wid, numericId, effectiveFullSweep, normCreatorUser, primaryDomain, brandPreviewAlias,
+    wid, numericId, effectiveFullSweep, normCreatorUser, verifiedDomains = [], brandPreviewAliases = [],
     activeScope, cleanUsername, safeFolderId, ranked_only, minSavesNum, maxSavesNum,
     minRepinsNum, maxRepinsNum, minAgeDaysNum, maxAgeDaysNum, activeLinkState, searchPattern,
     cleanBoardId, boardPattern, cleanBoardSlug, product_only, articles_only, sort, pLim, offset,
@@ -284,9 +235,12 @@ function buildWideFilteredQuerySql(sql, ctx, needsPreLimitVelocity) {
   const liveUmpSql = liveMasterPinPredicateSql(sql, 'ump');
   const annotationsOutFrag = makeRawFrag(sql, ANNOTATIONS_OUT_SQL);
   const fullSweep = effectiveFullSweep === true;
+  const hasVerifiedDomains = Array.isArray(verifiedDomains) && verifiedDomains.length > 0;
+  const safeVerifiedDomains = hasVerifiedDomains ? verifiedDomains : [];
+  const safeAliases = Array.isArray(brandPreviewAliases) ? brandPreviewAliases : [];
   const wsVisSql = buildWsNonBoardVisiblePinIdsSubquerySql(sql, wid);
   const wsNonCatalogSql = buildWsNonCatalogVisiblePinIdsSql(sql, { wid, numericId, fullSweep });
-  const idMatchSql = buildCreatorIdentityMatchSql(sql, { normCreatorUser, primaryDomain, brandPreviewAlias });
+  const idMatchSql = buildCreatorIdentityMatchSql(sql, { normCreatorUser, verifiedDomains: safeVerifiedDomains, brandPreviewAliases: safeAliases });
   const folderScopeFilterSql = buildCreatorFolderScopeFilterSql(sql, {
     folderId: safeFolderId, wid, numericId, pinIdExpr: 'e.pin_id', clause: 'AND', includeCreatorTracked: true
   });
@@ -365,8 +319,8 @@ function buildWideFilteredQuerySql(sql, ctx, needsPreLimitVelocity) {
       FROM direct_pins dp
       WHERE ${activeScope} <> 'curators'
         AND (${activeScope} IN ('official', 'all')
-          OR (${activeScope} IN ('domain_only', 'ecosystem') AND (${primaryDomain} = '' OR LOWER(BTRIM(COALESCE(dp.clean_domain, ''))) IN ('', 'uploaded by user', 'uploaded-by-user', 'organic', ${primaryDomain}) OR (LOWER(BTRIM(COALESCE(dp.clean_domain, ''))) ~* ${PINTEREST_INTERNAL_DOMAIN_SQL_REGEX})))
-          OR (${activeScope} = 'external' AND ${primaryDomain} <> '' AND LOWER(BTRIM(COALESCE(dp.clean_domain, ''))) NOT IN ('', 'uploaded by user', 'uploaded-by-user', 'organic', ${primaryDomain}) AND NOT (LOWER(BTRIM(COALESCE(dp.clean_domain, ''))) ~* ${PINTEREST_INTERNAL_DOMAIN_SQL_REGEX})))
+          OR (${activeScope} IN ('domain_only', 'ecosystem') AND (${hasVerifiedDomains} = FALSE OR LOWER(BTRIM(COALESCE(dp.clean_domain, ''))) IN ('', 'uploaded by user', 'uploaded-by-user', 'organic') OR LOWER(BTRIM(COALESCE(dp.clean_domain, ''))) = ANY(${safeVerifiedDomains}::text[]) OR (LOWER(BTRIM(COALESCE(dp.clean_domain, ''))) ~* ${PINTEREST_INTERNAL_DOMAIN_SQL_REGEX})))
+          OR (${activeScope} = 'external' AND ${hasVerifiedDomains} = TRUE AND LOWER(BTRIM(COALESCE(dp.clean_domain, ''))) NOT IN ('', 'uploaded by user', 'uploaded-by-user', 'organic') AND NOT (LOWER(BTRIM(COALESCE(dp.clean_domain, ''))) = ANY(${safeVerifiedDomains}::text[])) AND NOT (LOWER(BTRIM(COALESCE(dp.clean_domain, ''))) ~* ${PINTEREST_INTERNAL_DOMAIN_SQL_REGEX})))
       UNION ALL
       SELECT
         ${numericId}::int AS competitor_id, NULL::text AS board_id, ump.pin_id,
@@ -382,9 +336,10 @@ function buildWideFilteredQuerySql(sql, ctx, needsPreLimitVelocity) {
         (COALESCE(ump.is_product, false) OR COALESCE(ump.clean_domain ILIKE '%etsy%' OR ump.clean_domain ILIKE '%shopify%' OR ump.clean_domain ILIKE '%amazon%' OR ump.destination_url ILIKE '%/listing/%' OR ump.destination_url ILIKE '%/product/%' OR ump.destination_url ILIKE '%/item/%' OR ump.destination_url ILIKE '%gumroad.com%', false)) AS is_product
       FROM universal_master_pins ump
       JOIN (${wsVisSql}) ws_cur ON ws_cur.pin_id = ump.pin_id
-      WHERE ${activeScope} IN ('ecosystem', 'curators', 'all') AND ${primaryDomain} <> '' AND ${snowflakeFrag}
-        AND ump.clean_domain IS NOT NULL AND ump.clean_domain <> '' AND ump.clean_domain = ${primaryDomain}
-        AND LOWER(TRIM(BOTH FROM REPLACE(COALESCE(ump.creator_username, ''), '@', ''))) NOT IN ('', 'uploaded by user', 'uploaded by pinner', 'anonymous', 'community_curator', ${normCreatorUser}, ${brandPreviewAlias})
+      WHERE ${activeScope} IN ('ecosystem', 'curators', 'all') AND ${hasVerifiedDomains} = TRUE AND ${snowflakeFrag}
+        AND ump.clean_domain IS NOT NULL AND ump.clean_domain <> '' AND ump.clean_domain = ANY(${safeVerifiedDomains}::text[])
+        AND LOWER(TRIM(BOTH FROM REPLACE(COALESCE(ump.creator_username, ''), '@', ''))) NOT IN ('', 'uploaded by user', 'uploaded by pinner', 'anonymous', 'community_curator', ${normCreatorUser})
+        AND NOT (LOWER(TRIM(BOTH FROM REPLACE(COALESCE(ump.creator_username, ''), '@', ''))) = ANY(${safeAliases}::text[]))
         AND NOT EXISTS (SELECT 1 FROM direct_pins dp_ex WHERE dp_ex.pin_id = ump.pin_id)
     ),`;
 

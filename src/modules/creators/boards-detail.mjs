@@ -30,10 +30,11 @@ export async function getOrSyncBoardDetail(sql, username, boardNameOrSlug, optio
 
   const forceRefresh = options?.forceRefresh === true || options?.refresh === true;
   const readOnly = options?.readOnly === true;
+  const isZeroCookiePreview = options?.preview === true || options?.zeroCookiePreview === true;
   const allowScrape = !readOnly && (options?.allowScrape === true || forceRefresh);
   const wid = parsePositiveWorkspaceId(options?.workspaceId ?? options?.workspace_id);
 
-  if (options?.hasFullSweep === false) {
+  if (options?.hasFullSweep === false && !isZeroCookiePreview) {
     const err = new Error('Full Sweep mode is required to access scraped board details.');
     err.status = 403;
     err.statusCode = 403;
@@ -52,7 +53,7 @@ export async function getOrSyncBoardDetail(sql, username, boardNameOrSlug, optio
     hasFullSweep = Boolean(c?.has_full_sweep);
   }
 
-  if (wid !== null && !hasFullSweep) {
+  if (wid !== null && !hasFullSweep && !isZeroCookiePreview) {
     const err = new Error('Full Sweep mode is required to access scraped board details.');
     err.status = 403;
     err.statusCode = 403;
@@ -86,6 +87,7 @@ export async function getOrSyncBoardDetail(sql, username, boardNameOrSlug, optio
     Array.isArray(existingBoard?.board_vase) && existingBoard.board_vase.length > 0 ? existingBoard.board_vase : existingMeta.board_vase
   );
 
+  const exposeSweptMetrics = !isZeroCookiePreview || hasFullSweep;
   const formatExisting = () => ({
     board_id: existingBoard.board_id,
     name: decodeHtmlEntities(toSafePrimitiveString(existingBoard.name) || rawBoard),
@@ -93,12 +95,12 @@ export async function getOrSyncBoardDetail(sql, username, boardNameOrSlug, optio
     pin_count: Number(existingBoard.pin_count || 0),
     follower_count: Number(existingBoard.follower_count || 0),
     section_count: Number(existingBoard.section_count ?? existingMeta.section_count ?? 0),
-    total_saves: toNullableNum(existingBoard.total_saves),
-    total_repins: toNullableNum(existingBoard.total_repins),
-    saves_gain_last_sweep: toNullableNum(existingBoard.saves_gain_last_sweep),
-    repins_gain_last_sweep: toNullableNum(existingBoard.repins_gain_last_sweep),
-    pins_gain_last_sweep: toNullableNum(existingBoard.pins_gain_last_sweep),
-    last_swept_at: existingBoard.last_swept_at || null,
+    total_saves: exposeSweptMetrics ? toNullableNum(existingBoard.total_saves) : null,
+    total_repins: exposeSweptMetrics ? toNullableNum(existingBoard.total_repins) : null,
+    saves_gain_last_sweep: exposeSweptMetrics ? toNullableNum(existingBoard.saves_gain_last_sweep) : null,
+    repins_gain_last_sweep: exposeSweptMetrics ? toNullableNum(existingBoard.repins_gain_last_sweep) : null,
+    pins_gain_last_sweep: exposeSweptMetrics ? toNullableNum(existingBoard.pins_gain_last_sweep) : null,
+    last_swept_at: exposeSweptMetrics ? (existingBoard.last_swept_at || null) : null,
     image_cover_url: sanitizeBoardCoverUrl(existingBoard.image_cover_url) || sanitizeBoardCoverUrl(existingMeta.image_cover_url) || sanitizeBoardCoverUrl(existingMeta.cover_url),
     description: decodeHtmlEntities(toSafePrimitiveString(existingBoard.description) || toSafePrimitiveString(existingMeta.description)),
     board_vase: existingVase,

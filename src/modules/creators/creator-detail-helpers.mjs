@@ -61,28 +61,29 @@ export function healMonotonicSnapshots(snapshots, profile) {
 
 export function computeCreatorDetailSummary({ profile, profileMeta, boards, snapshots, aggStats }) {
   const formatDate = (ms) => new Date(ms).toLocaleDateString('en-US', { year: 'numeric', month: 'short', day: 'numeric' });
+  const toIsoOrNull = (ms) => (Number.isFinite(ms) ? new Date(ms).toISOString() : null);
   let strategyAgeDays = 0;
   let oldestBoardDateStr = 'No boards yet';
   const oldestBoard = boards.reduce((oldest, b) => {
-    const dTime = safeDateMs(b.board_created_at || b.created_at || b.last_pinned_at);
+    const dTime = safeDateMs(b.board_created_at);
     if (!Number.isFinite(dTime)) return oldest;
     return !oldest || dTime < oldest.time ? { time: dTime } : oldest;
   }, null);
+  const oldestBoardAt = oldestBoard?.time ? toIsoOrNull(oldestBoard.time) : null;
+  const earliestDatedPinMs = safeDateMs(aggStats.earliest_dated_pin_at ?? aggStats.earliest_pin_at);
+  const oldestIndexedPinAt = Number.isFinite(earliestDatedPinMs) ? toIsoOrNull(earliestDatedPinMs) : null;
+
   if (oldestBoard?.time) {
     strategyAgeDays = Math.max(0, Math.floor((Date.now() - oldestBoard.time) / 86_400_000));
     oldestBoardDateStr = formatDate(oldestBoard.time);
-  } else if (aggStats.earliest_pin_at) {
-    const oTime = safeDateMs(aggStats.earliest_pin_at);
-    if (Number.isFinite(oTime)) {
-      strategyAgeDays = Math.max(0, Math.floor((Date.now() - oTime) / 86_400_000));
-      oldestBoardDateStr = formatDate(oTime);
-    }
+  } else if (Number.isFinite(earliestDatedPinMs)) {
+    strategyAgeDays = Math.max(0, Math.floor((Date.now() - earliestDatedPinMs) / 86_400_000));
   }
 
   let accountAgeDays = strategyAgeDays;
-  let accountCreatedDateStr = oldestBoardDateStr;
+  let accountCreatedDateStr = oldestBoardAt ? oldestBoardDateStr : (oldestIndexedPinAt ? formatDate(earliestDatedPinMs) : 'No boards yet');
   const metaCreatedMs = safeDateMs(profileMeta?.account_created_at);
-  const earliestPinMs = safeDateMs(aggStats.earliest_pin_at);
+  const earliestPinMs = safeDateMs(aggStats.earliest_dated_pin_at ?? aggStats.earliest_pin_at);
   const profileCreatedMs = safeDateMs(profile.created_at);
   if (Number.isFinite(metaCreatedMs)) {
     accountAgeDays = Math.max(0, Math.floor((Date.now() - metaCreatedMs) / 86_400_000));
@@ -165,12 +166,19 @@ export function computeCreatorDetailSummary({ profile, profileMeta, boards, snap
     if (latestWithViews) resolvedProfileViews = Number(latestWithViews.profile_views);
   }
 
-  const latestPinDateStr = aggStats.latest_pin_at
-    ? formatDate(Date.parse(String(aggStats.latest_pin_at)))
+  const metaLastPinSaveMs = safeDateMs(profileMeta?.last_pin_save_time);
+  const indexedLatestPinMs = safeDateMs(aggStats.latest_pin_at);
+  const bestLastPinMs = Number.isFinite(metaLastPinSaveMs) && Number.isFinite(indexedLatestPinMs)
+    ? Math.max(metaLastPinSaveMs, indexedLatestPinMs)
+    : (Number.isFinite(metaLastPinSaveMs) ? metaLastPinSaveMs : (Number.isFinite(indexedLatestPinMs) ? indexedLatestPinMs : NaN));
+  const lastPinAt = Number.isFinite(bestLastPinMs) ? toIsoOrNull(bestLastPinMs) : null;
+  const latestPinDateStr = Number.isFinite(bestLastPinMs)
+    ? formatDate(bestLastPinMs)
     : (profile.last_synced_at ? formatDate(Date.parse(String(profile.last_synced_at))) : '—');
 
   return {
     accountAgeDays, accountCreatedDateStr, strategyAgeDays, oldestBoardDateStr,
+    oldestBoardAt, oldestIndexedPinAt, lastPinAt,
     deltas, pinningVelocity, pinsAdded, daysSpan, pacingEstimate,
     winningPinsCount, totalCatalog, winningHitRatePct, pinsPerWinner,
     deltaSaves24h, deltaRepins24h, resolvedMonthlyReach, resolvedProfileViews, latestPinDateStr
@@ -196,7 +204,7 @@ export function buildCreatorFolderScopeFilterSql(sql, {
     : sql``;
   return sql`
     ${sql.unsafe(keyword)} (
-      EXISTS (SELECT 1 FROM folder_competitor_items fci_f WHERE fci_f.folder_id = ${folderId} AND fci_f.workspace_id = ${wid} AND fci_f.competitor_id = ${numericId})
+      EXISTS (SELECT 1 FROM folder_competitor_items fci_f WHERE fci_f.folder_id = ${folderId} AND fci_f.workspace_id = ${wid} AND fci_f.competitor_id = ${numericId} AND fci_f.is_active = TRUE)
       OR EXISTS (SELECT 1 FROM campaign_tracked_pins ctp_f WHERE ctp_f.workspace_id = ${wid} AND ctp_f.folder_id = ${folderId} AND ctp_f.pin_id = ${sql.unsafe(safePinCol)} AND ctp_f.is_active = TRUE)
       OR EXISTS (
         SELECT 1 FROM keyword_serp_positions ksp_f

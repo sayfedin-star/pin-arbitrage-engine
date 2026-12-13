@@ -8,8 +8,10 @@
 
 import { liveMasterPinPredicateSql } from '../../lib/live-pin-sql.mjs';
 import { PINTEREST_INTERNAL_DOMAIN_SQL_REGEX, isPinterestInternalDomain } from '../domains/domain-constants.mjs';
+import { isSharedMultiTenantHost } from '../../domain/verified-domain-ownership.mjs';
 import { workspaceOwnsVisiblePinSql } from '../workspaces/pin-admission-sql.mjs';
 import { buildCreatorPinVelocityGateCtesSql } from './creator-velocity-anchor-sql.mjs';
+import { deriveBrandPreviewAliasForDomain } from './creator-verified-domains-sql.mjs';
 
 function toFiniteNumber(val, fallback = 0) {
   if (val === null || val === undefined || val === '') return fallback;
@@ -34,6 +36,7 @@ export function formatCreatorDetailDomains({
   totalCatalogPins = 0,
   linklessPinCount = 0,
   primaryDomain = '',
+  verifiedDomains = [],
   dossierDomainSet = null
 } = {}) {
   let parsed = rawDomains;
@@ -42,6 +45,11 @@ export function formatCreatorDetailDomains({
   }
   const totalPins = Math.max(0, Math.trunc(toFiniteNumber(totalCatalogPins, 0)));
   const cleanPrimary = String(primaryDomain || '').trim().toLowerCase().replace(/^www\./, '');
+  const verifiedSet = new Set(
+    (Array.isArray(verifiedDomains) ? verifiedDomains : [])
+      .map((d) => String(d || '').trim().toLowerCase().replace(/^www\./, ''))
+      .filter((d) => d && !isSharedMultiTenantHost(d))
+  );
   const list = Array.isArray(parsed) ? parsed : [];
 
   const domains = [];
@@ -58,6 +66,7 @@ export function formatCreatorDetailDomains({
     domains.push({
       domain: dom,
       is_primary: Boolean(item.is_primary === true || (cleanPrimary && dom === cleanPrimary)),
+      is_verified_domain: verifiedSet.has(dom),
       pin_count: pinCount,
       share_pct: sharePct,
       total_saves: Math.max(0, Math.trunc(toFiniteNumber(item.total_saves, 0))),
@@ -99,6 +108,8 @@ export async function queryCreatorDetailMetricsAndDomains(sql, {
   compId,
   normUser,
   initialPrimaryDomain = '',
+  verifiedDomains = undefined,
+  includeCurators = false,
   wid = null,
   effectiveFullSweep = false
 }) {
@@ -106,6 +117,14 @@ export async function queryCreatorDetailMetricsAndDomains(sql, {
   const cleanInitialPrimary = (initialPrimaryDomain && !isPinterestInternalDomain(initialPrimaryDomain))
     ? String(initialPrimaryDomain).trim().toLowerCase().replace(/^www\./, '')
     : '';
+  const effectiveVerifiedDomains = Array.isArray(verifiedDomains)
+    ? verifiedDomains
+        .map((d) => String(d || '').trim().toLowerCase().replace(/^www\./, ''))
+        .filter((d) => d && !isPinterestInternalDomain(d) && !isSharedMultiTenantHost(d))
+    : (cleanInitialPrimary && !isSharedMultiTenantHost(cleanInitialPrimary) ? [cleanInitialPrimary] : []);
+  const hasVerifiedDomains = effectiveVerifiedDomains.length > 0;
+  const verifiedAliases = effectiveVerifiedDomains.map((d) => deriveBrandPreviewAliasForDomain(d)).filter(Boolean);
+  const expandCuratorsInDomains = Boolean(includeCurators && hasVerifiedDomains);
   const hasWid = wid !== null && Number.isInteger(Number(wid)) && Number(wid) > 0;
   const watchWid = hasWid ? Number(wid) : 0;
   const velocityGateCtesSql = buildCreatorPinVelocityGateCtesSql(sql, {
@@ -143,17 +162,7 @@ export async function queryCreatorDetailMetricsAndDomains(sql, {
     inferred_primary AS (
       SELECT
         COALESCE(
-          NULLIF(${cleanInitialPrimary}::text, ''),
-          (
-            SELECT REGEXP_REPLACE(LOWER(BTRIM(clean_domain)), '^www\\.', '')
-            FROM base_direct_pins
-            WHERE COALESCE(clean_domain, '') <> ''
-              AND POSITION('.' IN clean_domain) > 0
-              AND NOT (REGEXP_REPLACE(LOWER(BTRIM(clean_domain)), '^www\\.', '') ~* ${PINTEREST_INTERNAL_DOMAIN_SQL_REGEX})
-            GROUP BY REGEXP_REPLACE(LOWER(BTRIM(clean_domain)), '^www\\.', '')
-            ORDER BY COUNT(*) DESC, SUM(COALESCE(save_count, 0)) DESC
-            LIMIT 1
-          ),
+          NULLIF(${effectiveVerifiedDomains[0] || cleanInitialPrimary}::text, ''),
           ''
         ) AS primary_domain
     ),
@@ -161,7 +170,7 @@ export async function queryCreatorDetailMetricsAndDomains(sql, {
       SELECT
         ip.primary_domain,
         CASE
-          WHEN ip.primary_domain <> '' AND POSITION('.' IN ip.primary_domain) > 0
+          WHEN ${hasVerifiedDomains} = TRUE AND ip.primary_domain <> '' AND POSITION('.' IN ip.primary_domain) > 0
             THEN 'preview_' || TRIM(BOTH '_' FROM REGEXP_REPLACE(ip.primary_domain, '[^a-z0-9]+', '_', 'g'))
           ELSE ''
         END AS brand_preview_alias
@@ -181,15 +190,16 @@ export async function queryCreatorDetailMetricsAndDomains(sql, {
           ump.first_discovered_at, ump.clean_domain, ump.is_linkless, (NOT ${liveUmpSql}) AS is_deleted, 1 AS dp_pri
         FROM resolved_alias ra
         JOIN universal_master_pins ump
-          ON ump.clean_domain = ra.primary_domain
+          ON ump.clean_domain = ANY(${effectiveVerifiedDomains}::text[])
          AND ump.clean_domain IS NOT NULL
          AND ump.clean_domain <> ''
-        WHERE ra.primary_domain <> ''
+        WHERE CARDINALITY(${effectiveVerifiedDomains}::text[]) > 0
           AND ump.pin_id ~ '^[0-9]{10,30}$'
           AND ${scopePinFilterSql}
           AND (
             LOWER(TRIM(BOTH FROM REPLACE(COALESCE(ump.creator_username, ''), '@', ''))) IN ('', 'uploaded by user', 'uploaded by pinner', 'anonymous', 'community_curator')
             OR (ra.brand_preview_alias <> '' AND LOWER(TRIM(BOTH FROM REPLACE(COALESCE(ump.creator_username, ''), '@', ''))) = ra.brand_preview_alias)
+            OR LOWER(TRIM(BOTH FROM REPLACE(COALESCE(ump.creator_username, ''), '@', ''))) = ANY(${verifiedAliases}::text[])
           )
       ) merged_dp
       ORDER BY pin_id, dp_pri ASC
@@ -224,8 +234,9 @@ export async function queryCreatorDetailMetricsAndDomains(sql, {
         dp.is_deleted,
         REGEXP_REPLACE(LOWER(BTRIM(COALESCE(dp.clean_domain, ''))), '^www\\.', '') AS norm_dom,
         (
-          ra.primary_domain = ''
+          (${hasVerifiedDomains} = FALSE AND ra.primary_domain = '')
           OR LOWER(BTRIM(COALESCE(dp.clean_domain, ''))) IN ('', 'uploaded by user', 'uploaded-by-user', 'organic', ra.primary_domain)
+          OR (${hasVerifiedDomains} = TRUE AND REGEXP_REPLACE(LOWER(BTRIM(COALESCE(dp.clean_domain, ''))), '^www\\.', '') = ANY(${effectiveVerifiedDomains}::text[]))
           OR (REGEXP_REPLACE(LOWER(BTRIM(COALESCE(dp.clean_domain, ''))), '^www\\.', '') ~* ${PINTEREST_INTERNAL_DOMAIN_SQL_REGEX})
         ) AS is_official_domain,
         (
@@ -257,6 +268,7 @@ export async function queryCreatorDetailMetricsAndDomains(sql, {
         COALESCE(SUM(COALESCE(delta_repins_24h, 0)), 0)::numeric AS live_delta_repins_24h,
         COUNT(*) FILTER (WHERE delta_repins_24h IS NOT NULL)::int AS pins_with_delta_repins,
         MIN(COALESCE(created_at_pinterest, first_discovered_at)) AS earliest_pin_at,
+        MIN(created_at_pinterest) AS earliest_dated_pin_at,
         MAX(COALESCE(created_at_pinterest, first_discovered_at)) AS latest_pin_at,
         COUNT(*) FILTER (WHERE created_at_pinterest >= NOW() - INTERVAL '30 days')::int AS pins_last_30d,
         COUNT(*) FILTER (WHERE created_at_pinterest IS NOT NULL)::int AS dated_pins_count,
@@ -271,6 +283,47 @@ export async function queryCreatorDetailMetricsAndDomains(sql, {
         END)::int AS official_urls_count,
         GREATEST(1.0, EXTRACT(EPOCH FROM (MAX(created_at_pinterest) - MIN(created_at_pinterest))) / 86400.0) AS span_days
       FROM classified_cp
+    ),
+    curator_domain_pins AS MATERIALIZED (
+      SELECT
+        ump.pin_id,
+        REGEXP_REPLACE(LOWER(BTRIM(COALESCE(ump.clean_domain, ''))), '^www\\.', '') AS norm_dom,
+        COALESCE(ump.save_count, 0)::bigint AS save_count,
+        ump.destination_url,
+        CASE
+          WHEN COALESCE(ump.save_count, 0) >= 10000001 THEN 0::double precision
+          ELSE ump.daily_save_velocity
+        END AS daily_save_velocity,
+        CASE
+          WHEN COALESCE(ump.save_count, 0) >= 10000001 THEN 0::bigint
+          ELSE ump.delta_saves_24h
+        END AS delta_saves_24h
+      FROM resolved_alias ra
+      JOIN universal_master_pins ump
+        ON ump.clean_domain = ANY(${effectiveVerifiedDomains}::text[])
+       AND ump.clean_domain IS NOT NULL
+       AND ump.clean_domain <> ''
+      WHERE CARDINALITY(${effectiveVerifiedDomains}::text[]) > 0
+        AND ump.pin_id ~ '^[0-9]{10,30}$'
+        AND ${scopePinFilterSql}
+        AND LOWER(TRIM(BOTH FROM REPLACE(COALESCE(ump.creator_username, ''), '@', ''))) NOT IN ('', 'uploaded by user', 'uploaded by pinner', 'anonymous', 'community_curator', ${normUser}, ra.brand_preview_alias)
+        AND NOT (LOWER(TRIM(BOTH FROM REPLACE(COALESCE(ump.creator_username, ''), '@', ''))) = ANY(${verifiedAliases}::text[]))
+        AND NOT EXISTS (SELECT 1 FROM direct_pins dp_ex WHERE dp_ex.pin_id = ump.pin_id)
+    ),
+    domain_rows_src AS (
+      SELECT c.norm_dom, c.save_count, c.daily_save_velocity, c.delta_saves_24h
+      FROM classified_cp c
+      WHERE c.is_linkless_pin = FALSE
+        AND c.norm_dom <> ''
+        AND POSITION('.' IN c.norm_dom) > 0
+        AND NOT (c.norm_dom ~* ${PINTEREST_INTERNAL_DOMAIN_SQL_REGEX})
+      UNION ALL
+      SELECT cur.norm_dom, cur.save_count, cur.daily_save_velocity, cur.delta_saves_24h
+      FROM curator_domain_pins cur
+      WHERE cur.norm_dom <> ''
+        AND ${expandCuratorsInDomains} = TRUE
+        AND POSITION('.' IN cur.norm_dom) > 0
+        AND NOT (cur.norm_dom ~* ${PINTEREST_INTERNAL_DOMAIN_SQL_REGEX})
     ),
     domain_breakdown AS (
       SELECT
@@ -289,12 +342,8 @@ export async function queryCreatorDetailMetricsAndDomains(sql, {
           )
           ELSE FALSE
         END AS is_watchlisted
-      FROM classified_cp c
+      FROM domain_rows_src c
       CROSS JOIN resolved_alias ra
-      WHERE c.is_linkless_pin = FALSE
-        AND c.norm_dom <> ''
-        AND POSITION('.' IN c.norm_dom) > 0
-        AND NOT (c.norm_dom ~* ${PINTEREST_INTERNAL_DOMAIN_SQL_REGEX})
       GROUP BY c.norm_dom, ra.primary_domain
     ),
     eco_combined AS (
@@ -308,31 +357,21 @@ export async function queryCreatorDetailMetricsAndDomains(sql, {
         END AS slug,
         'official'::text AS src
       FROM classified_cp c
-      CROSS JOIN resolved_alias ra
       WHERE c.is_linkless_pin = FALSE
         AND c.norm_dom <> ''
         AND POSITION('.' IN c.norm_dom) > 0
         AND NOT (c.norm_dom ~* ${PINTEREST_INTERNAL_DOMAIN_SQL_REGEX})
       UNION ALL
       SELECT
-        ump.pin_id,
-        COALESCE(ump.save_count, 0)::bigint AS saves,
+        cur.pin_id,
+        cur.save_count AS saves,
         CASE
-          WHEN NULLIF(NULLIF(REGEXP_REPLACE(REGEXP_REPLACE(REGEXP_REPLACE(LOWER(TRIM(COALESCE(ump.destination_url, ''))), '^https?://(www\\.)?[^/]+', ''), '[?#].*$', ''), '/+$', ''), ''), '/') IS NOT NULL
-          THEN ra.primary_domain || ':' || REGEXP_REPLACE(REGEXP_REPLACE(REGEXP_REPLACE(LOWER(TRIM(COALESCE(ump.destination_url, ''))), '^https?://(www\\.)?[^/]+', ''), '[?#].*$', ''), '/+$', '')
+          WHEN NULLIF(NULLIF(REGEXP_REPLACE(REGEXP_REPLACE(REGEXP_REPLACE(LOWER(TRIM(COALESCE(cur.destination_url, ''))), '^https?://(www\\.)?[^/]+', ''), '[?#].*$', ''), '/+$', ''), ''), '/') IS NOT NULL
+          THEN cur.norm_dom || ':' || REGEXP_REPLACE(REGEXP_REPLACE(REGEXP_REPLACE(LOWER(TRIM(COALESCE(cur.destination_url, ''))), '^https?://(www\\.)?[^/]+', ''), '[?#].*$', ''), '/+$', '')
           ELSE NULL
         END AS slug,
         'curator'::text AS src
-      FROM resolved_alias ra
-      JOIN universal_master_pins ump
-        ON ump.clean_domain = ra.primary_domain
-       AND ump.clean_domain IS NOT NULL
-       AND ump.clean_domain <> ''
-      WHERE ra.primary_domain <> ''
-        AND ump.pin_id ~ '^[0-9]{10,30}$'
-        AND ${scopePinFilterSql}
-        AND LOWER(TRIM(BOTH FROM REPLACE(COALESCE(ump.creator_username, ''), '@', ''))) NOT IN ('', 'uploaded by user', 'uploaded by pinner', 'anonymous', 'community_curator', ${normUser}, ra.brand_preview_alias)
-        AND NOT EXISTS (SELECT 1 FROM direct_pins dp_ex WHERE dp_ex.pin_id = ump.pin_id)
+      FROM curator_domain_pins cur
     ),
     eco_agg AS (
       SELECT

@@ -7,19 +7,16 @@
  */
 
 import { escapeSqlWildcards } from '../../utils.mjs';
-import { isFatalPgSqlError } from '../../db/retry.mjs';
-import { redactSecrets } from '../../http/security-and-response.mjs';
 import { isPinterestInternalDomain } from '../domains/domain-constants.mjs';
 import { normalizePinterestUsername } from '../../domain/normalizers.mjs';
-import { deriveBrandPreviewAlias } from './creator-detail-service.mjs';
 import {
   computePinStage,
   sanitizeExternalPinUrl,
   fetchCreatorPinsFacetsAndTotals,
   formatCreatorPinsListPayload
 } from './creator-pins-totals.mjs';
-import { resolveCreatorPrimaryDomain } from './creator-top-url-pins.mjs';
 import { creatorHasFullSweepModeSql } from './creator-velocity-anchor-sql.mjs';
+import { resolveCreatorVerifiedDomainsFromDb } from './creator-verified-domains-sql.mjs';
 import { queryCreatorPinsListRows } from './creator-pins-list-sql.mjs';
 
 export { computePinStage };
@@ -44,41 +41,49 @@ async function resolveCreatorTargetForPinsList(sql, competitorIdOrUsername, { us
   const rawCompArg = String(competitorIdOrUsername ?? '').trim().replace(/^serp_/i, '');
   let numericId = /^\d+$/.test(rawCompArg) ? parseInt(rawCompArg, 10) : NaN;
   let primaryDomain = '';
+  let websiteUrl = '';
+  let metadata = {};
   let resolvedFullSweep = typeof hasFullSweep === 'boolean' ? hasFullSweep : null;
 
   if (prefetchedProfile && typeof prefetchedProfile === 'object' && prefetchedProfile.id != null) {
     const ownedHandle = normalizePinterestUsername(prefetchedProfile.username);
     if (cleanUsername && ownedHandle && cleanUsername !== ownedHandle) {
-      return { numericId: null, cleanUsername: null, primaryDomain: '', effectiveFullSweep: false };
+      return { numericId: null, cleanUsername: null, primaryDomain: '', websiteUrl: '', metadata: {}, effectiveFullSweep: false };
     }
     numericId = Number(prefetchedProfile.id);
     cleanUsername = prefetchedProfile.username;
+    websiteUrl = sanitizeExternalPinUrl(prefetchedProfile.website_url) || '';
     primaryDomain = extractDomainFromSafeWebsiteUrl(prefetchedProfile.website_url);
+    metadata = prefetchedProfile.metadata || {};
     if (resolvedFullSweep === null) resolvedFullSweep = Boolean(prefetchedProfile.has_full_sweep);
   } else if (!isNaN(numericId) && numericId > 0) {
-    const profRows = await sql`SELECT cp.id, cp.username, cp.website_url, ${creatorHasFullSweepModeSql(sql, wid, 'cp')} AS has_full_sweep FROM competitor_profiles cp WHERE cp.id = ${numericId} LIMIT 1;`;
+    const profRows = await sql`SELECT cp.id, cp.username, cp.website_url, cp.metadata, ${creatorHasFullSweepModeSql(sql, wid, 'cp')} AS has_full_sweep FROM competitor_profiles cp WHERE cp.id = ${numericId} LIMIT 1;`;
     const c = Array.isArray(profRows) ? profRows[0] : null;
     if (c && (!cleanUsername || normalizePinterestUsername(c.username) === cleanUsername)) {
       cleanUsername = c.username;
+      websiteUrl = sanitizeExternalPinUrl(c.website_url) || '';
       primaryDomain = extractDomainFromSafeWebsiteUrl(c.website_url);
+      metadata = c.metadata || {};
       if (resolvedFullSweep === null) resolvedFullSweep = Boolean(c.has_full_sweep);
     } else { numericId = null; }
   } else {
     if (!cleanUsername) cleanUsername = normalizePinterestUsername(rawCompArg);
     numericId = null;
     if (cleanUsername) {
-      const profRows = await sql`SELECT cp.id, cp.username, cp.website_url, ${creatorHasFullSweepModeSql(sql, wid, 'cp')} AS has_full_sweep FROM competitor_profiles cp WHERE LOWER(cp.username) = ${cleanUsername} LIMIT 1;`;
+      const profRows = await sql`SELECT cp.id, cp.username, cp.website_url, cp.metadata, ${creatorHasFullSweepModeSql(sql, wid, 'cp')} AS has_full_sweep FROM competitor_profiles cp WHERE LOWER(cp.username) = ${cleanUsername} LIMIT 1;`;
       const c = Array.isArray(profRows) ? profRows[0] : null;
       if (c) {
         numericId = c.id;
         cleanUsername = c.username;
+        websiteUrl = sanitizeExternalPinUrl(c.website_url) || '';
         primaryDomain = extractDomainFromSafeWebsiteUrl(c.website_url);
+        metadata = c.metadata || {};
         if (resolvedFullSweep === null) resolvedFullSweep = Boolean(c.has_full_sweep);
       }
     }
   }
   if (primaryDomain && isPinterestInternalDomain(primaryDomain)) primaryDomain = '';
-  return { numericId, cleanUsername, primaryDomain, effectiveFullSweep: Boolean(resolvedFullSweep) };
+  return { numericId, cleanUsername, primaryDomain, websiteUrl, metadata, effectiveFullSweep: Boolean(resolvedFullSweep) };
 }
 
 export async function listCompetitorAccountPins(sql, competitorIdOrUsername, opts = {}) {
@@ -86,9 +91,10 @@ export async function listCompetitorAccountPins(sql, competitorIdOrUsername, opt
     username = '', search = '', q = '', board = '', board_id = '',
     min_saves = '', max_saves = '', min_repins = '', max_repins = '',
     min_age_days = '', max_age_days = '', min_velocity = '', min_velocity_24h = '',
-    link_filter = 'all', link_state = '', sort = 'saves_desc', page = 1, limit = 50,
+    link_filter = 'all', link_state = '', sort = 'saves_desc', page = 1, limit = 10,
     qualified_only = false, product_only = false, articles_only = false, ranked_only = false,
     stage = '', high_velocity = false, changed_only = false, scope = 'official',
+    include_curators = false,
     workspaceId = null, workspace_id = null, folderId = null, folder_id = null,
     hasFullSweep = undefined, prefetchedProfile = null
   } = opts;
@@ -98,26 +104,25 @@ export async function listCompetitorAccountPins(sql, competitorIdOrUsername, opt
   const safeFolderId = (rawFid != null && String(rawFid).trim() !== '' && Number.isInteger(Number(rawFid)) && Number(rawFid) > 0) ? Number(rawFid) : null;
 
   const target = await resolveCreatorTargetForPinsList(sql, competitorIdOrUsername, { username, wid, hasFullSweep, prefetchedProfile });
-  const { numericId, cleanUsername, effectiveFullSweep } = target;
-  let { primaryDomain } = target;
-  if (!numericId) return { pins: [], total: 0, qualified_total: 0, page: 1, limit, total_pages: 0, boards: [] };
+  const { numericId, cleanUsername, websiteUrl, metadata, effectiveFullSweep } = target;
+  if (!numericId) return { pins: [], total: 0, qualified_total: 0, page: 1, limit: Math.max(1, Math.min(parseInt(limit, 10) || 10, 100)), total_pages: 0, boards: [] };
 
   const normCreatorUser = normalizePinterestUsername(cleanUsername || '');
-
-  if (!primaryDomain) {
-    try {
-      const { primaryDomain: inferred } = await resolveCreatorPrimaryDomain(sql, numericId, {
-        workspaceId: wid, hasFullSweep: effectiveFullSweep, preloadedProfile: { username: cleanUsername || '', website_url: '' }
-      });
-      if (inferred) primaryDomain = inferred;
-    } catch (domErr) {
-      if (isFatalPgSqlError(domErr)) throw domErr;
-      console.warn('[listCompetitorAccountPins] Primary domain inference warning:', redactSecrets(domErr?.message || String(domErr)));
-    }
-  }
+  const verifiedInfo = await resolveCreatorVerifiedDomainsFromDb(sql, {
+    compId: numericId,
+    username: normCreatorUser,
+    websiteUrl,
+    metadata,
+    wid,
+    effectiveFullSweep
+  });
+  const verifiedDomains = verifiedInfo.verifiedDomains;
+  const brandPreviewAliases = verifiedInfo.brandPreviewAliases;
+  const primaryDomain = verifiedInfo.primaryVerifiedDomain || '';
+  const wantCurators = include_curators === true || include_curators === 'true';
 
   const pNum = Math.max(1, parseInt(page, 10) || 1);
-  const pLim = Math.max(1, Math.min(parseInt(limit, 10) || 50, 1000));
+  const pLim = Math.max(1, Math.min(parseInt(limit, 10) || 10, 100));
   const offset = (pNum - 1) * pLim;
   const minSavesNum = parseOptNum(min_saves, { int: true, min: 0 });
   const maxSavesNum = parseOptNum(max_saves, { int: true, min: 0 });
@@ -137,13 +142,19 @@ export async function listCompetitorAccountPins(sql, competitorIdOrUsername, opt
   const stageFilter = (stage && typeof stage === 'string' && stage.trim()) ? stage.trim().toUpperCase() : null;
   const isHighVelocity = Boolean(high_velocity);
   const isChangedOnly = Boolean(changed_only);
-  const activeScope = (scope === 'ecosystem' || scope === 'curators' || scope === 'external' || scope === 'domain_only') && primaryDomain
-    ? scope : (scope === 'all' ? 'all' : 'official');
-  const restrictToPrimaryDomain = activeScope === 'domain_only' && Boolean(primaryDomain);
-  const brandPreviewAlias = deriveBrandPreviewAlias(primaryDomain);
+  const hasVerifiedDomains = verifiedDomains.length > 0;
+  let activeScope = 'official';
+  if (scope === 'curators') {
+    activeScope = 'curators';
+  } else if ((scope === 'ecosystem' || scope === 'external' || scope === 'domain_only') && hasVerifiedDomains) {
+    activeScope = scope;
+  } else if (scope === 'all' || (wantCurators && hasVerifiedDomains)) {
+    activeScope = 'all';
+  }
+  const restrictToPrimaryDomain = activeScope === 'domain_only' && hasVerifiedDomains;
 
   const rowsPromise = queryCreatorPinsListRows(sql, {
-    wid, numericId, effectiveFullSweep, normCreatorUser, primaryDomain, brandPreviewAlias,
+    wid, numericId, effectiveFullSweep, normCreatorUser, primaryDomain, verifiedDomains, brandPreviewAliases,
     activeScope, cleanUsername, safeFolderId, ranked_only, minSavesNum, maxSavesNum,
     minRepinsNum, maxRepinsNum, minAgeDaysNum, maxAgeDaysNum, activeLinkState,
     searchPattern, cleanBoardId, boardPattern, cleanBoardSlug, product_only, articles_only,
@@ -153,11 +164,16 @@ export async function listCompetitorAccountPins(sql, competitorIdOrUsername, opt
   const [rows, { boardsRows, unfilteredRow, curatorRow }] = await Promise.all([
     rowsPromise,
     fetchCreatorPinsFacetsAndTotals(sql, {
-      numericId, normCreatorUser, primaryDomain, brandPreviewAlias, restrictToPrimaryDomain, wid, hasFullSweep: effectiveFullSweep, folderId: safeFolderId
+      numericId, normCreatorUser, primaryDomain, verifiedDomains, brandPreviewAliases,
+      restrictToPrimaryDomain, wid, hasFullSweep: effectiveFullSweep, folderId: safeFolderId
     })
   ]);
 
-  const payload = formatCreatorPinsListPayload({ rows, boardsRows, unfilteredRow, curatorRow, cleanUsername, primaryDomain, activeScope, pNum, pLim });
+  const payload = formatCreatorPinsListPayload({
+    rows, boardsRows, unfilteredRow, curatorRow, cleanUsername,
+    primaryDomain, verifiedDomains, includeCurators: Boolean(wantCurators && hasVerifiedDomains),
+    activeScope, pNum, pLim
+  });
   payload.pins = payload.pins.map((p) => {
     const rawRvel = p.daily_repin_velocity;
     const rvelNum = (rawRvel !== null && rawRvel !== undefined && rawRvel !== '') ? Number(rawRvel) : NaN;

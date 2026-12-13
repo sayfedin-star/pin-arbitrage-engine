@@ -161,7 +161,7 @@ export async function executePinAnnotationsRecheckRoute(request, reply) {
 /**
  * Fetches live telemetry for `POST /api/pins/:pin_id/sync`.
  * Supports strict canonical modes:
- * - `'repins'`: zero-cookie Pidgets repin hydration
+ * - `'repins'`: zero-cookie public repin hydration
  * - `'quick'`: single-shot PinResource/get without SSR HTML fallback
  * - `'deep'` (default): PinResource/get primary with SSR HTML fallback
  * Propagates upstream HTTP 429 & circuit-breaker `retry_after` honestly.
@@ -182,7 +182,7 @@ export async function resolveLivePinForSync(pinId, { mode = 'deep' } = {}) {
           status: 429,
           rate_limited: true,
           retry_after: Math.max(1, Number(pPin?.retryAfter ?? pPin?.retry_after) || 60),
-          error: 'Pinterest Pidgets API rate limited (HTTP 429).'
+          error: 'Pinterest public preview rate limited (HTTP 429).'
         };
       }
       if (!pPin || pPin.is_missing || pPin.is_transient_error) {
@@ -191,8 +191,8 @@ export async function resolveLivePinForSync(pinId, { mode = 'deep' } = {}) {
           status: pPin?.is_missing ? 404 : 502,
           rate_limited: false,
           error: pPin?.is_missing
-            ? 'Pin not returned by Pinterest Pidgets API.'
-            : 'Failed to fetch repin telemetry from Pinterest Pidgets API.'
+            ? 'Pin not returned by Pinterest public preview.'
+            : 'Failed to fetch repin telemetry from Pinterest public preview.'
         };
       }
       return {
@@ -213,7 +213,7 @@ export async function resolveLivePinForSync(pinId, { mode = 'deep' } = {}) {
         status: isRateLimited ? 429 : 502,
         rate_limited: isRateLimited,
         ...(isRateLimited ? { retry_after: Math.max(1, Number(pidgetsErr?.remainingSeconds ?? pidgetsErr?.retryAfter ?? pidgetsErr?.retry_after) || 60) } : {}),
-        error: pidgetsErr?.message || 'Pidgets sync error.'
+        error: String(pidgetsErr?.message || 'Repin sync failed.').replace(/\bPidgets\b/gi, 'public preview')
       };
     }
   }

@@ -97,6 +97,9 @@ export function buildCreatorDetailResponse({
   effectiveIsPaused,
   effectiveWatchlistMode,
   resolvedPrimaryDomain,
+  verifiedInfo = null,
+  campaigns = [],
+  includeCurators = false,
   isOfficialDomainWatchlisted,
   hasOfficialDomainDossier,
   domains,
@@ -121,6 +124,23 @@ export function buildCreatorDetailResponse({
   const resolvedIsWatchlisted = typeof effectiveIsWatchlisted === 'boolean'
     ? effectiveIsWatchlisted
     : (effectiveWatchlistMode !== 'not_watched');
+  const verifiedDomains = Array.isArray(verifiedInfo?.verifiedDomains) ? verifiedInfo.verifiedDomains : [];
+  const primaryVerifiedDomain = verifiedInfo?.primaryVerifiedDomain || null;
+  const bioDomain = verifiedInfo?.bioDomain || (decodedWebsiteUrl ? decodedWebsiteUrl.replace(/^https?:\/\//, '').replace(/\/.*$/, '').toLowerCase().replace(/^www\./, '') : null);
+  const isBioDomainVerified = Boolean(verifiedInfo?.isBioDomainVerified);
+  const isBioSharedHost = Boolean(verifiedInfo?.isBioSharedHost);
+  const isVerifiedMerchant = Boolean(verifiedInfo?.isVerifiedMerchant ?? safeProfileMeta?.is_verified_merchant);
+  const isVerifiedDomain = verifiedDomains.length > 0;
+  const isRemoved404 = Boolean(
+    profile.activity_status === 'removed_404' ||
+    ['removed_404', 'not_found', 'gone'].includes(String(safeProfileMeta?.profile_status || '').toLowerCase())
+  );
+  const removedAt = isRemoved404 ? (safeProfileMeta?.removed_at || safeProfileMeta?.unavailable_since || null) : null;
+  const atReachCap = Number(summary.resolvedMonthlyReach || 0) >= PINTEREST_CEILING_VALUE;
+  const atViewsCap = Number(summary.resolvedProfileViews || 0) >= PINTEREST_CEILING_VALUE;
+  const indexedPublicPinsCount = Number(summary.totalCatalog || 0);
+  const curatorDomainPinsCount = Number(domainEcosystem?.curator_pins || 0);
+  const activeCampaigns = Array.isArray(campaigns) ? campaigns : [];
 
   return {
     has_full_sweep: effectiveFullSweep,
@@ -128,11 +148,32 @@ export function buildCreatorDetailResponse({
     is_watchlisted: resolvedIsWatchlisted,
     is_paused: effectiveIsPaused,
     watchlist_mode: effectiveWatchlistMode,
+    include_curators: Boolean(includeCurators),
+    campaigns: activeCampaigns,
+    verified_domain: isVerifiedDomain,
+    verified_domains: verifiedDomains,
+    primary_verified_domain: primaryVerifiedDomain,
+    bio_domain: bioDomain,
+    is_bio_domain_verified: isBioDomainVerified,
+    is_bio_shared_host: isBioSharedHost,
+    is_verified_merchant: isVerifiedMerchant,
+    has_domain_dossier: Boolean(hasOfficialDomainDossier),
+    is_removed_404: isRemoved404,
+    removed_at: removedAt,
+    at_reach_cap: atReachCap,
+    at_views_cap: atViewsCap,
+    total_pins: Number(profile.total_pins || (effectiveFullSweep ? summary.totalCatalog : 0) || 0),
+    indexed_public_pins_count: indexedPublicPinsCount,
+    curator_domain_pins_count: curatorDomainPinsCount,
+    last_pin_at: summary.lastPinAt,
+    oldest_board_at: summary.oldestBoardAt,
+    oldest_indexed_pin_at: summary.oldestIndexedPinAt,
     profile: {
       ...profile,
       id: toNullableInt(profile.id),
       is_watchlisted: resolvedIsWatchlisted,
       has_full_sweep: effectiveFullSweep,
+      campaigns: activeCampaigns,
       metadata: safeProfileMeta,
       display_name: profile.display_name ? decodeHtmlEntities(profile.display_name) : profile.username,
       ...(profile.custom_label !== undefined ? { custom_label: profile.custom_label != null ? decodeHtmlEntities(profile.custom_label) : profile.custom_label } : {}),
@@ -146,25 +187,48 @@ export function buildCreatorDetailResponse({
       profile_views: summary.resolvedProfileViews,
       delta_views_24h: sanitizeStoredCeilingDelta(summary.resolvedProfileViews, profile.delta_views_24h),
       views_delta_7d: sanitizeStoredCeilingDelta(summary.resolvedProfileViews, profile.views_delta_7d),
+      at_reach_cap: atReachCap,
+      at_views_cap: atViewsCap,
       follower_count: Number(profile.follower_count || 0),
       following_count: Number(profile.following_count || 0),
       total_pins: Number(profile.total_pins || (effectiveFullSweep ? summary.totalCatalog : 0) || 0),
+      indexed_public_pins_count: indexedPublicPinsCount,
       total_boards: Math.max(Number(profile.total_boards || 0), boards.length),
       boards_baseline_indexed_at: profile.boards_baseline_indexed_at || null,
       boards_last_synced_at: profile.boards_last_synced_at || null,
-      website_domain: resolvedPrimaryDomain || (decodedWebsiteUrl ? decodedWebsiteUrl.replace(/^https?:\/\//, '').replace(/\/.*$/, '') : ''),
-      verified_domain: Boolean(resolvedPrimaryDomain || decodedWebsiteUrl),
+      website_domain: primaryVerifiedDomain || bioDomain || resolvedPrimaryDomain || '',
+      verified_domain: isVerifiedDomain,
+      verified_domains: verifiedDomains,
+      primary_verified_domain: primaryVerifiedDomain,
+      bio_domain: bioDomain,
+      is_bio_domain_verified: isBioDomainVerified,
+      is_bio_shared_host: isBioSharedHost,
+      is_verified_merchant: isVerifiedMerchant,
       is_official_domain_watchlisted: isOfficialDomainWatchlisted,
       has_official_domain_dossier: hasOfficialDomainDossier,
+      has_domain_dossier: Boolean(hasOfficialDomainDossier),
+      is_removed_404: isRemoved404,
+      removed_at: removedAt,
+      curator_domain_pins_count: curatorDomainPinsCount,
       notes: profile.bio ? decodeHtmlEntities(profile.bio) : (safeProfileMeta?.notes || 'No internal notes set for this competitor.'),
-      last_pin_date: summary.latestPinDateStr
+      last_pin_at: summary.lastPinAt,
+      last_pin_date: summary.latestPinDateStr,
+      oldest_board_at: summary.oldestBoardAt,
+      oldest_indexed_pin_at: summary.oldestIndexedPinAt
     },
     domains,
     linkless_summary: linklessSummary,
     domain_ecosystem: domainEcosystem,
-    top_urls_count: Math.max(Number(domainEcosystem.ecosystem_unique_urls || 0), Number(domainEcosystem.official_urls || 0)),
+    top_urls_count: includeCurators
+      ? Math.max(Number(domainEcosystem.ecosystem_unique_urls || 0), Number(domainEcosystem.official_urls || 0))
+      : Number(domainEcosystem.official_urls || 0),
     account_age: { days: summary.accountAgeDays, created_at: summary.accountCreatedDateStr },
-    strategy_age: { days: summary.strategyAgeDays, oldest_board_date: summary.oldestBoardDateStr },
+    strategy_age: {
+      days: summary.strategyAgeDays,
+      oldest_board_date: summary.oldestBoardDateStr,
+      oldest_board_at: summary.oldestBoardAt,
+      oldest_indexed_pin_at: summary.oldestIndexedPinAt
+    },
     engagement: {
       total_saves: effectiveFullSweep ? Number(aggStats.total_saves || 0) : null,
       total_repins: effectiveFullSweep ? Number(aggStats.total_repins || 0) : null,
