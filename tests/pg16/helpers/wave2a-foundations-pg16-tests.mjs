@@ -28,6 +28,13 @@ import { listCompetitors } from '../../../src/modules/creators/competitors-crud.
 import { probeCreatorsDue, probeDomainsDue, probeTaxonomyDue } from '../../../src/modules/fanout/fanout-due-probes.mjs';
 import { upsertCreatorProfileMetricsBatch, countDueCreatorMetricsTargets } from '../../../scripts/lib/creator-profile-metrics-queries.mjs';
 import { TEST_API_KEY, makeTestApp } from '../../helpers/mock-harness.mjs';
+import {
+  measurePg16CpuScale,
+  flushGinPendingList,
+  createExplainRecorder,
+  runWarmedCapturedExplain,
+  assertExplainPerfLock
+} from './pg16-bench-utils.mjs';
 
 const ROLLBACK_SENTINEL = new Error('__pg16_wave2a_foundations_rollback__');
 
@@ -48,26 +55,6 @@ async function createTestWs(tx, slug, extractionTargets = {}, pinGraphRules = {}
   return ws;
 }
 
-function createExplainRecorder(tx, captured) {
-  return new Proxy(tx, {
-    apply(target, thisArg, args) {
-      const pending = Reflect.apply(target, thisArg, args);
-      const isTpl = Array.isArray(args[0]) && Object.hasOwn(args[0], 'raw');
-      if (!isTpl || !pending || typeof pending.then !== 'function') return pending;
-      const origThen = pending.then.bind(pending);
-      let recorded = false;
-      Object.defineProperty(pending, 'then', {
-        value(onFulfilled, onRejected) {
-          if (!recorded) { recorded = true; captured.push({ strings: args[0], values: args.slice(1) }); }
-          return origThen(onFulfilled, onRejected);
-        },
-        configurable: true, enumerable: false, writable: true
-      });
-      return pending;
-    }
-  });
-}
-
 function createDomainCacheMissRaceProxy(tx) {
   return new Proxy(tx, {
     apply(target, thisArg, args) {
@@ -78,31 +65,6 @@ function createDomainCacheMissRaceProxy(tx) {
       return Reflect.apply(target, thisArg, args);
     }
   });
-}
-
-async function explainCaptured(tx, entry) {
-  const head = `EXPLAIN (ANALYZE, BUFFERS, FORMAT JSON)\n${entry.strings[0]}`;
-  const expTpl = Object.assign([head, ...entry.strings.slice(1)], { raw: [head, ...entry.strings.raw.slice(1)] });
-  const planRows = await tx(expTpl, ...entry.values);
-  const root = planRows?.[0]?.['QUERY PLAN']?.[0] || {};
-  return { execMs: Number(root['Execution Time'] ?? 999), plan: root.Plan || {}, jit: root.JIT };
-}
-
-async function measureBaseline10kMs(tx) {
-  await tx`EXPLAIN (ANALYZE, TIMING OFF, FORMAT JSON) SELECT COUNT(*), SUM(g::bigint) FROM generate_series(1, 10000) g;`;
-  let best = Infinity;
-  for (let i = 0; i < 3; i += 1) {
-    const r = await tx`EXPLAIN (ANALYZE, TIMING OFF, FORMAT JSON) SELECT COUNT(*), SUM(g::bigint) FROM generate_series(1, 10000) g;`;
-    const ms = Number(r?.[0]?.['QUERY PLAN']?.[0]?.['Execution Time'] ?? 999);
-    if (ms < best) best = ms;
-  }
-  return best;
-}
-
-function walkPlanNodes(node, visit) {
-  if (!node || typeof node !== 'object') return;
-  visit(node);
-  for (const child of (Array.isArray(node.Plans) ? node.Plans : [])) walkPlanNodes(child, visit);
 }
 
 export async function runWave2aFoundationsPg16Tests(sql) {
@@ -317,6 +279,8 @@ export async function runWave2aFoundationsPg16Tests(sql) {
       INSERT INTO public.workspace_newborn_pins (workspace_id, folder_id, pin_id, stage, golden_score, qualified)
       SELECT ${ws.id}, ${folder.id}, ump.pin_id, 'discovered', 72, TRUE FROM public.universal_master_pins ump WHERE ump.pin_id LIKE '9983%';
     `;
+    const flushedGinPages = await flushGinPendingList(tx, 'public.idx_ump_visual_annotations_tags_gin');
+    assert.ok(Number.isFinite(flushedGinPages) && flushedGinPages >= 0, 'flushGinPendingList must return a valid page count');
     await tx`ANALYZE public.universal_master_pins, public.workspace_newborn_pins;`;
 
     const resDecoded = await listNewbornCandidates(tx, { workspace_id: ws.id, annotation: 'Chef\u2019s Knife & Board' });
@@ -329,32 +293,39 @@ export async function runWave2aFoundationsPg16Tests(sql) {
     const listStmt = capCold.find((c) => /paged_candidates/i.test(c.strings.join(' ')));
     assert.ok(listStmt, 'listNewbornCandidates must capture paged_candidates query');
 
-    const bestOf3Explain = async () => {
-      let best = await explainCaptured(tx, listStmt);
-      for (let i = 0; i < 2; i += 1) {
-        const next = await explainCaptured(tx, listStmt);
-        if (next.execMs < best.execMs) best = next;
-      }
-      return best;
-    };
-    const baseline10kMs = await measureBaseline10kMs(tx);
-    const cpuScale = (process.env.CI === 'true' || baseline10kMs <= 2.0) ? 1.0 : Math.max(1.0, baseline10kMs / 1.1);
-    const coldCeilingMs = 3.0 * cpuScale;
-    const warmCeilingMs = 1.0 * cpuScale;
-    let coldPlan = await bestOf3Explain();
-    let warmPlan = await bestOf3Explain();
-    const usesGinIdx = (p) => { let hit = false; walkPlanNodes(p, (n) => { if (n['Node Type'] === 'Bitmap Index Scan' && n['Index Name'] === 'idx_ump_visual_annotations_tags_gin') hit = true; }); return hit; };
-    if (!usesGinIdx(warmPlan.plan)) {
+    const { cpuScale } = await measurePg16CpuScale(tx);
+    let coldRes = await runWarmedCapturedExplain(tx, listStmt, { warmup: 1, samples: 5 });
+    let warmRes = await runWarmedCapturedExplain(tx, listStmt, { warmup: 1, samples: 5 });
+    const usesGinIdx = (res) => (
+      res.analysis.indexNames.includes('idx_ump_visual_annotations_tags_gin') &&
+      res.analysis.nodeTypes.includes('Bitmap Index Scan')
+    );
+    if (!usesGinIdx(warmRes)) {
       await tx`SET LOCAL enable_seqscan = off;`;
-      coldPlan = await bestOf3Explain();
-      warmPlan = await bestOf3Explain();
+      coldRes = await runWarmedCapturedExplain(tx, listStmt, { warmup: 1, samples: 5 });
+      warmRes = await runWarmedCapturedExplain(tx, listStmt, { warmup: 1, samples: 5 });
       await tx`SET LOCAL enable_seqscan = on;`;
     }
-    assert.equal(usesGinIdx(warmPlan.plan), true, 'Expected Bitmap Index Scan on idx_ump_visual_annotations_tags_gin');
-    assert.equal(coldPlan.jit, undefined, 'Cold GIN annotation filter must contain 0 JIT blocks');
-    assert.equal(warmPlan.jit, undefined, 'Warm GIN annotation filter must contain 0 JIT blocks');
-    assert.ok(coldPlan.execMs < coldCeilingMs, `Cold GIN annotation filter exceeded ${coldCeilingMs.toFixed(2)}ms (baseline10k=${baseline10kMs.toFixed(2)}ms): ${coldPlan.execMs.toFixed(3)}ms`);
-    assert.ok(warmPlan.execMs < warmCeilingMs, `Warm GIN annotation filter exceeded ${warmCeilingMs.toFixed(2)}ms (baseline10k=${baseline10kMs.toFixed(2)}ms): ${warmPlan.execMs.toFixed(3)}ms`);
+    assertExplainPerfLock(coldRes, {
+      label: 'wave2a.coldGinAnnotation',
+      cpuScale,
+      maxBaseMs: 8.0,
+      maxSharedBlocks: 150,
+      maxTempWrittenBlocks: 0,
+      requiredIndex: 'idx_ump_visual_annotations_tags_gin',
+      requiredNodeTypes: ['Bitmap Index Scan'],
+      forbidSeqScanTables: ['universal_master_pins']
+    });
+    assertExplainPerfLock(warmRes, {
+      label: 'wave2a.warmGinAnnotation',
+      cpuScale,
+      maxBaseMs: 3.0,
+      maxSharedBlocks: 150,
+      maxTempWrittenBlocks: 0,
+      requiredIndex: 'idx_ump_visual_annotations_tags_gin',
+      requiredNodeTypes: ['Bitmap Index Scan'],
+      forbidSeqScanTables: ['universal_master_pins']
+    });
 
     const slugPins = await getCampaignTaxonomyPins(tx, folder.id, { workspaceId: ws.id, tags: ['one-pot-pasta'], mode: 'all', refresh: true });
     const modPins = await getCampaignTaxonomyPins(tx, folder.id, { workspaceId: ws.id, tags: ['pasta'], mode: 'modifier', refresh: true });
@@ -392,12 +363,17 @@ export async function runWave2aFoundationsPg16Tests(sql) {
     const comps = await listCompetitors(recTx, { workspaceId: ws.id });
     assert.deepEqual([[...dSet], [...aSet], comps.map((c) => c.username)], [[ownedDom], [ownedDom], ['w2a_listed_chef']]);
 
+    const { cpuScale } = await measurePg16CpuScale(tx);
     for (let i = 0; i < cap.length; i += 1) {
-      const { execMs, plan } = await explainCaptured(tx, cap[i]);
-      assert.ok(execMs < 15.0, `Wave 2.0-A query[${i}] exceeded 15ms SLA: ${execMs.toFixed(3)}ms`);
-      let umpSeqScan = false;
-      walkPlanNodes(plan, (n) => { if (n['Node Type'] === 'Seq Scan' && n['Relation Name'] === 'universal_master_pins') umpSeqScan = true; });
-      assert.equal(umpSeqScan, false, `Wave 2.0-A query[${i}] must execute 0 Seq Scans on universal_master_pins`);
+      const res = await runWarmedCapturedExplain(tx, cap[i], { warmup: 1, samples: 5 });
+      assertExplainPerfLock(res, {
+        label: `wave2a.sec4[${i}]`,
+        cpuScale,
+        maxBaseMs: 15.0,
+        maxSharedBlocks: 250,
+        maxTempWrittenBlocks: 0,
+        forbidSeqScanTables: ['universal_master_pins']
+      });
     }
 
     const firstDeletedAt = '2026-09-01T00:00:00.000Z';

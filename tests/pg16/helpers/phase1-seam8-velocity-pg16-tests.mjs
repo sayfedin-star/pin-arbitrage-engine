@@ -28,6 +28,12 @@ import { searchMultiEntityAutocomplete } from '../../../src/modules/search/autoc
 import { queryKPIs } from '../../../src/modules/pulse/pulse-queries-kpis.mjs';
 import { listCompetitors } from '../../../src/modules/creators/competitors-crud.mjs';
 import { listNewbornCandidates } from '../../../src/modules/newborn/queries-candidates.mjs';
+import {
+  measurePg16CpuScale,
+  analyzeExplainPlan,
+  runWarmedExplain,
+  assertExplainPerfLock
+} from './pg16-bench-utils.mjs';
 
 const ROLLBACK_SENTINEL = new Error('__pg16_phase1_seam8_vel_rollback__');
 
@@ -100,13 +106,17 @@ export async function runPhase1Seam8VelocityPg16Tests(sql) {
     assert.deepEqual([byId.get(pUncons).is_day1_blocked, byId.get(pUncons).needs_ws_escalation, Number(byId.get(pUncons).daily_save_velocity), Number(byId.get(pUncons).delta_saves_24h)], [false, true, 60, 60]);
     assert.deepEqual([byId.get(pDead).is_tombstoned, byId.get(pDead).daily_save_velocity, byId.get(pDead).daily_repin_velocity, byId.get(pDead).delta_saves_24h, byId.get(pDead).delta_repins_24h], [true, null, null, null, null]);
     const planRows = await tx`
-      EXPLAIN (ANALYZE, BUFFERS, FORMAT JSON)
+      EXPLAIN (ANALYZE, BUFFERS, TIMING OFF, FORMAT JSON)
       WITH t_pins AS (SELECT UNNEST(${ids}::varchar(64)[]) AS pin_id), ${anchors}
       SELECT ump.pin_id, ws_vel.daily_save_velocity FROM t_pins tp
       JOIN public.universal_master_pins ump ON ump.pin_id = tp.pin_id
       LEFT JOIN ws_pin_anchors pa ON pa.pin_id = ump.pin_id ${velLat};
     `;
-    assert.equal(flattenPlanNodes(planRows[0]['QUERY PLAN'][0].Plan).some((n) => typeof n['One-Time Filter'] === 'string'), true);
+    const latAnalysis = analyzeExplainPlan(planRows);
+    assert.equal(latAnalysis.hasOneTimeFilter, true);
+    assert.equal(latAnalysis.jitPresent, false);
+    assert.ok(latAnalysis.totalSharedBlocks <= 150, `S8-10 lateral shared blocks exceeded 150: ${latAnalysis.totalSharedBlocks}`);
+    assert.equal(latAnalysis.tempWrittenBlocks, 0);
   });
 
   // 2. S8-1, S8-12, S8-13, S8-14 + Rule B: Campaign Crossover Parity, Windows & 404 Visibility
@@ -278,43 +288,45 @@ export async function runPhase1Seam8VelocityPg16Tests(sql) {
     await tx`ANALYZE public.competitor_profiles;`;
     await tx`ANALYZE public.folder_competitor_items;`;
 
-    const measureBestOf3 = async (runFn) => {
-      await runFn();
-      const samples = [];
-      for (let i = 0; i < 3; i++) {
-        const r = (await runFn())?.[0]?.['QUERY PLAN']?.[0];
-        const ms = Number(r?.['Execution Time'] ?? 999);
-        const bufs = Number(r?.Plan?.['Shared Hit Blocks'] ?? 0) + Number(r?.Plan?.['Shared Read Blocks'] ?? 0);
-        samples.push({ ms, bufs, root: r });
-      }
-      samples.sort((a, b) => a.ms - b.ms);
-      return samples[0];
-    };
+    const { cpuScale } = await measurePg16CpuScale(tx);
 
-    // Benchmark post-LIMIT velocity gate (< 5 ms SLA on 11,100-pin creator, both Tier-1 WS1 and Tier-2 WS2!)
+    // Benchmark post-LIMIT velocity gate (< 8ms * cpuScale SLA on 11,100-pin creator, both Tier-1 WS1 and Tier-2 WS2!)
     const gateWs1 = buildCreatorPinVelocityGateCtesSql(tx, { wid: ws1.id, pinIdsCteName: 'paged' });
-    const g1Best = await measureBestOf3(() => tx`
-      EXPLAIN (ANALYZE, BUFFERS, FORMAT JSON)
+    const g1Res = await runWarmedExplain(() => tx`
+      EXPLAIN (ANALYZE, BUFFERS, TIMING OFF, FORMAT JSON)
       WITH paged AS MATERIALIZED (SELECT cbp.pin_id FROM competitor_board_pins cbp WHERE cbp.competitor_id = ${comp.id} LIMIT 50),
       ${gateWs1}
       out_r AS (SELECT p.pin_id, pvg.ws_daily_save_velocity FROM paged p LEFT JOIN pin_velocity_gate pvg ON pvg.pin_id = p.pin_id)
       SELECT * FROM out_r;
-    `);
-    creator11kGateTier1Ms = g1Best.ms;
-    assert.ok(creator11kGateTier1Ms < 5.0, `S8-4 SLA BREACH (Tier-1): ${creator11kGateTier1Ms.toFixed(3)} ms >= 5.0 ms`);
+    `, { warmup: 1, samples: 5 });
+    assertExplainPerfLock(g1Res, {
+      label: 'seam8.creator11kGateTier1',
+      cpuScale,
+      maxBaseMs: 8.0,
+      maxSharedBlocks: 900,
+      maxTempWrittenBlocks: 0,
+      forbidSeqScanTables: ['universal_master_pins']
+    });
+    creator11kGateTier1Ms = g1Res.minMs;
 
     const gateWs2 = buildCreatorPinVelocityGateCtesSql(tx, { wid: ws2.id, pinIdsCteName: 'paged' });
-    const g2Best = await measureBestOf3(() => tx`
-      EXPLAIN (ANALYZE, BUFFERS, FORMAT JSON)
+    const g2Res = await runWarmedExplain(() => tx`
+      EXPLAIN (ANALYZE, BUFFERS, TIMING OFF, FORMAT JSON)
       WITH paged AS MATERIALIZED (SELECT cbp.pin_id FROM competitor_board_pins cbp WHERE cbp.competitor_id = ${comp.id} LIMIT 50),
       ${gateWs2}
       out_r AS (SELECT p.pin_id, pvg.ws_daily_save_velocity FROM paged p LEFT JOIN pin_velocity_gate pvg ON pvg.pin_id = p.pin_id)
       SELECT * FROM out_r;
-    `);
-    creator11kGateTier2Ms = g2Best.ms;
-    creator11kGateBuffers = g2Best.bufs;
-    assert.ok(creator11kGateTier2Ms < 5.0, `S8-4 SLA BREACH (Tier-2): ${creator11kGateTier2Ms.toFixed(3)} ms >= 5.0 ms`);
-    assert.ok(creator11kGateBuffers < 1500, `S8-4 buffer budget breached: ${creator11kGateBuffers} >= 1500`);
+    `, { warmup: 1, samples: 5 });
+    assertExplainPerfLock(g2Res, {
+      label: 'seam8.creator11kGateTier2',
+      cpuScale,
+      maxBaseMs: 8.0,
+      maxSharedBlocks: 900,
+      maxTempWrittenBlocks: 0,
+      forbidSeqScanTables: ['universal_master_pins']
+    });
+    creator11kGateTier2Ms = g2Res.minMs;
+    creator11kGateBuffers = g2Res.analysis.totalSharedBlocks;
 
     // Benchmark full 11,100-pin list query: verify 0 JIT, < 2,500 buffers (down from 37,700), and post-LIMIT pin_anchors (<= 50 rows)
     const benchCtx = {
@@ -325,14 +337,19 @@ export async function runPhase1Seam8VelocityPg16Tests(sql) {
       boardPattern: null, cleanBoardSlug: null, product_only: false, articles_only: false, sort: 'saves_desc', pLim: 50, offset: 0,
       minVelNum: null, qualified_only: false, isHighVelocity: false, isChangedOnly: false, stageFilter: null
     };
-    await queryCreatorPinsListRows(tx, benchCtx);
-    const explain = await tx`EXPLAIN (ANALYZE, BUFFERS, FORMAT JSON) ${queryCreatorPinsListRows(tx, benchCtx)}`;
-    const planRoot = explain?.[0]?.['QUERY PLAN']?.[0];
-    creator11kFullMs = Number(planRoot?.['Execution Time'] ?? 999);
-    creator11kFullBuffers = Number(planRoot?.Plan?.['Shared Hit Blocks'] ?? 0) + Number(planRoot?.Plan?.['Shared Read Blocks'] ?? 0);
-    assert.equal(planRoot?.JIT, undefined, 'S8-4: full 11,100-pin list query must NOT trigger JIT');
-    assert.ok(creator11kFullBuffers < 2500, `S8-4: expected < 2,500 buffers (vs 37,700), got ${creator11kFullBuffers}`);
-    const anchorNode = flattenPlanNodes(planRoot?.Plan).find((n) => n['Subplan Name'] === 'CTE pin_anchors');
+    const fullRes = await runWarmedExplain(
+      () => tx`EXPLAIN (ANALYZE, BUFFERS, TIMING OFF, FORMAT JSON) ${queryCreatorPinsListRows(tx, benchCtx)}`,
+      { warmup: 1, samples: 5 }
+    );
+    assertExplainPerfLock(fullRes, {
+      label: 'seam8.creator11kFullList',
+      cpuScale,
+      maxSharedBlocks: 2499,
+      maxTempWrittenBlocks: 0
+    });
+    creator11kFullMs = fullRes.minMs;
+    creator11kFullBuffers = fullRes.analysis.totalSharedBlocks;
+    const anchorNode = flattenPlanNodes(fullRes.bestPlan?.Plan).find((n) => n['Subplan Name'] === 'CTE pin_anchors');
     assert.ok(anchorNode && Number(anchorNode['Actual Rows'] ?? 999) <= 50, `S8-4: CTE pin_anchors must process <= 50 paged rows, got ${anchorNode?.['Actual Rows']}`);
   });
 

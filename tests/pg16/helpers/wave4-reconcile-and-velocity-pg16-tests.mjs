@@ -2,7 +2,7 @@
  * tests/pg16/helpers/wave4-reconcile-and-velocity-pg16-tests.mjs
  *
  * Real PostgreSQL 16 Integration Suite for Wave 3/4 Velocity Planner Deliverable (< 150 LOC):
- *  - `< 5 ms` `workspace-velocity-sql.mjs` `One-Time Filter` planner proof (`EXPLAIN (ANALYZE, BUFFERS, FORMAT JSON)`),
+ *  - Warmed `TIMING OFF` `workspace-velocity-sql.mjs` `One-Time Filter` planner proof (`EXPLAIN (ANALYZE, BUFFERS, TIMING OFF, FORMAT JSON)`),
  *    Day-1 NULL guard, Day-2 real multi-day velocity, and `0%` cross-workspace bleed.
  */
 
@@ -12,15 +12,11 @@ import {
   buildWorkspacePinAdmissionAnchorsCteSql,
   buildWorkspaceDailyVelocityLateralSql
 } from '../../../src/modules/workspaces/workspace-velocity-sql.mjs';
-
-function flattenPlanNodes(node, out = []) {
-  if (!node || typeof node !== 'object') return out;
-  out.push(node);
-  if (Array.isArray(node.Plans)) {
-    for (const child of node.Plans) flattenPlanNodes(child, out);
-  }
-  return out;
-}
+import {
+  measurePg16CpuScale,
+  runWarmedExplain,
+  assertExplainPerfLock
+} from './pg16-bench-utils.mjs';
 
 export async function runPg16VelocityPlannerAndWave4ReconcileTests(sql) {
   // ---------------------------------------------------------------------------
@@ -98,8 +94,9 @@ export async function runPg16VelocityPlannerAndWave4ReconcileTests(sql) {
   const anchorsCteWs1 = buildWorkspacePinAdmissionAnchorsCteSql(sql, { wid: 1, pinIdsCteName: 't_pins' });
   const velLat = buildWorkspaceDailyVelocityLateralSql(sql, { pinIdExpr: 'ump.pin_id', umpAlias: 'ump', anchorDateCol: 'pa.anchor_date', lateralAlias: 'ws_vel' });
 
-  const explainRows = await sql`
-    EXPLAIN (ANALYZE, BUFFERS, FORMAT JSON)
+  const { cpuScale } = await measurePg16CpuScale(sql);
+  const explainRes = await runWarmedExplain(() => sql`
+    EXPLAIN (ANALYZE, BUFFERS, TIMING OFF, FORMAT JSON)
     WITH t_pins AS (SELECT ${pinFast}::varchar(64) AS pin_id),
     ${anchorsCteWs1}
     SELECT ump.pin_id, ws_vel.daily_save_velocity, ws_vel.needs_ws_escalation
@@ -107,14 +104,15 @@ export async function runPg16VelocityPlannerAndWave4ReconcileTests(sql) {
     JOIN public.universal_master_pins ump ON ump.pin_id = tp.pin_id
     LEFT JOIN ws_pin_anchors pa ON pa.pin_id = ump.pin_id
     ${velLat};
-  `;
-  const planRoot = Array.isArray(explainRows?.[0]?.['QUERY PLAN']) ? explainRows[0]['QUERY PLAN'][0] : null;
-  assert.ok(planRoot, 'EXPLAIN (ANALYZE, BUFFERS, FORMAT JSON) must return a query plan');
-  const execMs = Number(planRoot['Execution Time'] ?? 999);
-  const allNodes = flattenPlanNodes(planRoot.Plan);
-  const hasOneTimeFilter = allNodes.some((n) => typeof n['One-Time Filter'] === 'string' && n['One-Time Filter'].length > 0);
-  assert.equal(hasOneTimeFilter, true, 'workspace-velocity-sql.mjs plan must contain PG16 One-Time Filter gate');
-  assert.ok(execMs < 5.0, `Expected < 5 ms workspace-velocity-sql.mjs planner execution, got ${execMs.toFixed(3)} ms`);
+  `, { warmup: 1, samples: 5 });
+  assertExplainPerfLock(explainRes, {
+    label: 'wave4.workspaceVelocitySql',
+    cpuScale,
+    maxBaseMs: 3.0,
+    maxSharedBlocks: 150,
+    maxTempWrittenBlocks: 0,
+    requireOneTimeFilter: true
+  });
 
   // Verify WS2 Day-1 guard blocks pre-admission velocity (0% cross-workspace bleed) while WS1 sees 35
   const anchorsCteWs2 = buildWorkspacePinAdmissionAnchorsCteSql(sql, { wid: ws2.id, pinIdsCteName: 't_pins' });

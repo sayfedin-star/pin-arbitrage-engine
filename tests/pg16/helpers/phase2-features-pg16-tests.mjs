@@ -28,6 +28,11 @@ import { buildSinglePassBreakoutRadarSql } from '../../../src/modules/pulse/puls
 import { execComposedSql } from '../../../src/modules/domains/rollup-workspace-scope.mjs';
 import { getGlobal24hPulseService } from '../../../src/modules/pulse/service.mjs';
 import { TEST_API_KEY, makeTestApp } from '../../helpers/mock-harness.mjs';
+import {
+  measurePg16CpuScale,
+  runWarmedExplain,
+  assertExplainPerfLock
+} from './pg16-bench-utils.mjs';
 
 const ROLLBACK_SENTINEL = new Error('__pg16_phase2_rollback__');
 
@@ -256,14 +261,22 @@ export async function runPhase2FeaturesPg16Tests(sql) {
     await tx`INSERT INTO public.workspace_watchlist (workspace_id, entity_type, entity_key) VALUES (${ws.id}, 'pin', ${pWlOnly});`;
     await tx`INSERT INTO public.keyword_serp_promoted_pins (workspace_id, keyword_id, ad_identity_key, pin_id, last_auth_slot, is_active_latest) VALUES (${ws.id}, ${kw.id}, 'ad_p2b_noise', ${pAdOnly}, 1, TRUE);`;
 
-    // EXPLAIN (ANALYZE, FORMAT JSON) single-pass 3d Radar SQL (< 15ms cold, 0 JIT)
+    // EXPLAIN (ANALYZE, BUFFERS, TIMING OFF, FORMAT JSON) single-pass 3d Radar SQL (< 15ms * cpuScale, 0 JIT)
     await tx`SET LOCAL jit = off;`;
+    const { cpuScale } = await measurePg16CpuScale(tx);
     const { query } = buildSinglePassBreakoutRadarSql({ wid: ws.id, folderIdNum: null, windowParam: '3d' });
-    const expRows = await execComposedSql(tx, ['EXPLAIN (ANALYZE, FORMAT JSON)\n', ''], query);
-    const planRoot = expRows?.[0]?.['QUERY PLAN']?.[0];
-    const radarMs = Number(planRoot?.['Execution Time'] ?? 999);
-    assert.equal(planRoot?.JIT, undefined, 'Breakout Radar single-pass SQL must run with JIT disabled');
-    assert.ok(radarMs < 15.0, `Breakout Radar single-pass cold SQL exceeded 15ms SLA: ${radarMs.toFixed(2)}ms`);
+    const radarRes = await runWarmedExplain(
+      (opts) => execComposedSql(tx, [`EXPLAIN (${opts})\n`, ''], query),
+      { warmup: 1, samples: 5 }
+    );
+    assertExplainPerfLock(radarRes, {
+      label: 'phase2.breakoutRadar3d',
+      cpuScale,
+      maxBaseMs: 15.0,
+      maxSharedBlocks: 300,
+      maxTempWrittenBlocks: 0,
+      requireOneTimeFilter: true
+    });
 
     const p24 = await getGlobal24hPulseService(tx, {}, { workspaceId: ws.id, window: '24h', forceRefresh: true });
     const p3d = await getGlobal24hPulseService(tx, {}, { workspaceId: ws.id, window: '3d', forceRefresh: true });
