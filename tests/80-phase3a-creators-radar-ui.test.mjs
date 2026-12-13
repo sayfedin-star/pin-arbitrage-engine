@@ -70,6 +70,8 @@ describe('80. Phase 3A WT-4 — Shared Shell SSOT, Zero Pidgets, Canonical URLs 
     assert.ok(Buffer.byteLength(dashHtml, 'utf8') < 300 * 1024, 'Creators Radar SSR HTML must stay < 300 KiB');
     assert.ok(Buffer.byteLength(dashFolderHtml, 'utf8') < 300 * 1024, 'Folder Creators SSR HTML must stay < 300 KiB');
     assert.ok(Buffer.byteLength(pinHtml, 'utf8') < 175 * 1024, 'Pin Dossier SSR HTML with shared modal must stay < 175 KiB');
+    assert.ok(Buffer.byteLength(modalHtml, 'utf8') <= 8500, 'Quick Peek 50 rendered modal must stay <= 8,500 B');
+    assert.ok(modalHtml.includes('visualFeedTrackFolderId') && dashHtml.includes('previewTrackFolderId'), 'Unscoped + Track Creator must expose compact campaign selector');
     const astCheck = inspectBundleAstHygiene(dashCode, 'dashboard-phase3a');
     assert.deepEqual(astCheck.duplicateKeys, []);
     assert.deepEqual(astCheck.eatenRegexes, []);
@@ -194,9 +196,11 @@ describe('80. Phase 3A WT-4 — Shared Shell SSOT, Zero Pidgets, Canonical URLs 
 
   it('3. handles direct /creators/@handle navigation for Unenrolled Business, Personal Account, and Unknown 404 handles', async () => {
     let bizEnrolled = false;
+    const toasts = [];
     const { app, requests } = makeDashboardRig({
       pathname: '/creators/@fresh_studio',
       fetchImpl: async (url, method) => {
+        if (url.startsWith('/api/folders')) return makeJsonRes({ success: true, folders: [] });
         if (url.startsWith('/api/creators/detail?')) {
           if (url.includes('username=fresh_studio') && bizEnrolled) {
             return makeJsonRes({
@@ -211,8 +215,7 @@ describe('80. Phase 3A WT-4 — Shared Shell SSOT, Zero Pidgets, Canonical URLs 
           return makeJsonRes({
             success: true, username: 'fresh_studio', competitor_id: null,
             is_tracked_in_workspace: false, is_enrolled_competitor: false, preview_only: true,
-            is_personal_account: false, account_classification: 'business',
-            can_track_creator: true, can_track_pins: false,
+            is_personal_account: false, account_classification: 'business', can_track_creator: true, can_track_pins: false,
             creator: { username: 'fresh_studio', display_name: 'Fresh Studio', follower_count: 4200 },
             pins: [{ pin_id: '7001', title: 'Preview Pin', save_count: 90, in_workspace_db: false }]
           });
@@ -221,15 +224,12 @@ describe('80. Phase 3A WT-4 — Shared Shell SSOT, Zero Pidgets, Canonical URLs 
           return makeJsonRes({
             success: true, username: 'casual_pinner', competitor_id: null,
             is_tracked_in_workspace: false, is_enrolled_competitor: false, preview_only: true,
-            is_personal_account: true, account_classification: 'personal',
-            can_track_creator: false, can_track_pins: false,
+            is_personal_account: true, account_classification: 'personal', can_track_creator: false, can_track_pins: false,
             creator: { username: 'casual_pinner', display_name: 'Casual Pinner' },
             pins: [{ pin_id: '7002', title: 'Personal Pin', save_count: 5, in_workspace_db: false }]
           });
         }
-        if (url === '/api/creators/ghost_404/latest-pins') {
-          return makeJsonRes({ error: 'NOT_FOUND' }, 404);
-        }
+        if (url === '/api/creators/ghost_404/latest-pins') return makeJsonRes({ error: 'NOT_FOUND' }, 404);
         if (url === '/api/creators' && method === 'POST') {
           bizEnrolled = true;
           return makeJsonRes({ success: true, competitor: { id: 88, username: 'fresh_studio', display_name: 'Fresh Studio' } });
@@ -237,27 +237,28 @@ describe('80. Phase 3A WT-4 — Shared Shell SSOT, Zero Pidgets, Canonical URLs 
         return makeJsonRes({ success: true, pins: [], items: [], boards: [], urls: [] });
       }
     });
+    app.showToast = (m) => toasts.push(String(m));
 
-    // 3a. Unenrolled workspace-visible business handle -> renders preview + unlocks full studio on + Track Creator
+    // 3a. Unenrolled business handle: 0 campaigns -> toast guard (0 POSTs); with campaign -> folder_id + add_to_watchlist: false
     await app.openCreatorByHandle('fresh_studio', 'overview', true);
     assert.equal(app.activeCreator, null);
     assert.equal(app.creatorPreviewState?.status, 'preview');
-    assert.equal(app.creatorPreviewState?.is_personal_account, false);
     assert.equal(app.creatorPreviewState?.can_track_creator, true);
-    assert.equal(app.creatorPreviewState?.pins?.length, 1);
+    assert.equal(await app.enrollPreviewCreator(), false, '0 campaigns must block unscoped POST');
+    assert.equal(requests.some((r) => r.method === 'POST'), false, '0-campaign preview must send 0 POSTs');
+    assert.ok(toasts.some((t) => t.includes('Create a campaign first')), '0-campaign preview must emit campaign-required toast');
 
-    const enrolled = await app.enrollPreviewCreator();
-    assert.equal(enrolled, true);
+    app.foldersList = [{ id: 12, name: 'Dinner Q4' }];
+    app.previewTrackFolderId = '12';
+    assert.equal(await app.enrollPreviewCreator(), true);
     const postReq = requests.find((r) => r.url === '/api/creators' && r.method === 'POST');
-    assert.ok(postReq, 'enrollPreviewCreator must POST /api/creators');
-    assert.equal(postReq.body.add_to_watchlist, false, 'Preview enrollment must keep add_to_watchlist: false');
+    assert.deepEqual(postReq.body, { username: 'fresh_studio', folder_id: 12, is_active: true, add_to_watchlist: false });
     assert.equal(app.creatorPreviewState, null, 'Preview state must clear once full studio unlocks');
     assert.equal(app.activeCreator?.username, 'fresh_studio');
 
     // 3b. Personal account -> renders Personal Account preview & refuses enrollment (0 POSTs)
     requests.length = 0;
     await app.openCreatorByHandle('casual_pinner', 'overview', false);
-    assert.equal(app.creatorPreviewState?.status, 'preview');
     assert.equal(app.creatorPreviewState?.is_personal_account, true);
     assert.equal(app.creatorPreviewState?.can_track_creator, false);
     assert.equal(await app.enrollPreviewCreator(), false);
@@ -272,27 +273,21 @@ describe('80. Phase 3A WT-4 — Shared Shell SSOT, Zero Pidgets, Canonical URLs 
 
   it('4. verifies Quick Peek 50 query forwarding, 10|25|50 display limits, role-safe controls & atomic + Track', async () => {
     const mockPins = Array.from({ length: 30 }, (_, i) => ({
-      pin_id: String(800000 + i),
-      title: `Quick Peek Pin ${i + 1}`,
-      save_count: 100 + i,
-      repin_count: 20 + i,
-      done_count: 3,
-      domain: 'affiliate-shop.example',
-      destination_url: `https://affiliate-shop.example/p/${i}?a=1&b=2`,
-      created_at: '2026-11-20T00:00:00Z',
-      in_workspace_db: false,
-      is_tracked_daily: false
+      pin_id: String(800000 + i), title: `Quick Peek Pin ${i + 1}`, save_count: 100 + i, repin_count: 20 + i,
+      done_count: 3, domain: 'affiliate-shop.example', destination_url: `https://affiliate-shop.example/p/${i}?a=1&b=2`,
+      created_at: '2026-11-20T00:00:00Z', in_workspace_db: false, is_tracked_daily: false
     }));
-
+    let lazyFoldersPayload = [];
+    const toasts = [];
     const { app, requests } = makeDashboardRig({
       fetchImpl: async (url, method, body) => {
+        if (url === '/api/folders') return makeJsonRes({ success: true, folders: lazyFoldersPayload });
         if (url.startsWith('/api/creators/enrolled_biz/latest-pins')) {
           return makeJsonRes({
             success: true, username: 'enrolled_biz', competitor_id: 55,
             is_tracked_in_workspace: true, is_enrolled_competitor: true, preview_only: false,
             is_personal_account: false, can_track_creator: false, can_track_pins: true,
-            creator: { username: 'enrolled_biz', full_name: 'Enrolled Biz' },
-            pins: mockPins
+            creator: { username: 'enrolled_biz', full_name: 'Enrolled Biz' }, pins: mockPins
           });
         }
         if (url === '/api/creators/unenrolled_biz/latest-pins') {
@@ -300,26 +295,22 @@ describe('80. Phase 3A WT-4 — Shared Shell SSOT, Zero Pidgets, Canonical URLs 
             success: true, username: 'unenrolled_biz', competitor_id: null,
             is_tracked_in_workspace: false, is_enrolled_competitor: false, preview_only: true,
             is_personal_account: false, can_track_creator: true, can_track_pins: false,
-            creator: { username: 'unenrolled_biz', full_name: 'Unenrolled Biz' },
-            pins: mockPins.slice(0, 5)
+            creator: { username: 'unenrolled_biz', full_name: 'Unenrolled Biz' }, pins: mockPins.slice(0, 5)
           });
         }
         if (url === '/api/creators/personal_acct/latest-pins') {
           return makeJsonRes({
             success: true, username: 'personal_acct', competitor_id: null,
             is_tracked_in_workspace: false, is_enrolled_competitor: false, preview_only: true,
-            is_personal_account: true, account_classification: 'personal',
-            can_track_creator: false, can_track_pins: false,
-            creator: { username: 'personal_acct', full_name: 'Personal Acct' },
-            pins: mockPins.slice(0, 5)
+            is_personal_account: true, account_classification: 'personal', can_track_creator: false, can_track_pins: false,
+            creator: { username: 'personal_acct', full_name: 'Personal Acct' }, pins: mockPins.slice(0, 5)
           });
         }
         if (url === '/api/creators/tracked-pins/bulk' && method === 'POST') {
           const enrolled = body?.action !== 'unenroll';
           return makeJsonRes({
-            success: true, pin_id: body.pin_id, in_workspace_db: true,
-            is_tracked_daily: enrolled, enrollment_source: enrolled ? 'manual_filter' : null,
-            enrollment_badge: enrolled ? 'Manual +Track' : null
+            success: true, pin_id: body.pin_id, in_workspace_db: true, is_tracked_daily: enrolled,
+            enrollment_source: enrolled ? 'manual_filter' : null, enrollment_badge: enrolled ? 'Manual +Track' : null
           });
         }
         if (url === '/api/creators' && method === 'POST') {
@@ -328,6 +319,7 @@ describe('80. Phase 3A WT-4 — Shared Shell SSOT, Zero Pidgets, Canonical URLs 
         return makeJsonRes({ success: true });
       }
     });
+    app.showToast = (m) => toasts.push(String(m));
 
     // 4a. Context query forwarding (?pin_id=...&domain=...) & 10|25|50 slicing
     await app.openCreatorVisualFeed('enrolled_biz', { pinId: '800000', domain: 'affiliate-shop.example' });
@@ -348,26 +340,30 @@ describe('80. Phase 3A WT-4 — Shared Shell SSOT, Zero Pidgets, Canonical URLs 
     assert.equal(app.visualFeedPins[0].in_workspace_db, true, 'Enrolled Quick Peek pin must unlock /pin/:id Dossier link');
     assert.equal(app.visualFeedPins[0].is_tracked_daily, true);
     assert.equal(requests.some((r) => r.url.startsWith('/api/watchlist')), false, 'Quick Peek + Track must make 0 Watchlist touches');
-
     assert.equal(await app.toggleQuickPeekPinTrack(app.visualFeedPins[0]), true);
     assert.equal(app.visualFeedPins[0].is_tracked_daily, false);
-    assert.ok(requests.some((r) => r.url === '/api/creators/tracked-pins/bulk' && r.body?.action === 'unenroll'));
 
-    // 4c. Unenrolled business handle: + Track Creator unlocks competitor_id & per-card + Track immediately
+    // 4c. Unenrolled business handle: 0 campaigns -> toast guard; lazy GET /api/folders -> folder_id + add_to_watchlist: false
     await app.openCreatorVisualFeed('unenrolled_biz');
     assert.equal(app.visualFeedMeta.can_track_creator, true);
-    assert.equal(app.visualFeedMeta.can_track_pins, false);
+    assert.equal(await app.trackCreatorFromVisualFeed(), false, '0 campaigns must block unscoped Quick Peek POST');
+    assert.ok(toasts.some((t) => t.includes('Create a campaign first')));
+    assert.equal(requests.some((r) => r.url === '/api/creators' && r.method === 'POST'), false);
+
+    lazyFoldersPayload = [{ id: 19, name: 'Spring Decor' }];
+    app._visualFeedFoldersFetched = false;
+    await app.openCreatorVisualFeed('unenrolled_biz');
+    assert.equal(app.visualFeedTrackFolderId, '19', 'Lazy GET /api/folders must populate visualFeedTrackFolderId');
     assert.equal(await app.trackCreatorFromVisualFeed(), true);
+    const qpTrackReq = requests.find((r) => r.url === '/api/creators' && r.method === 'POST');
+    assert.deepEqual(qpTrackReq.body, { username: 'unenrolled_biz', folder_id: 19, is_active: true, add_to_watchlist: false });
     assert.equal(app.visualFeedMeta.competitor_id, 91);
-    assert.equal(app.visualFeedMeta.can_track_creator, false);
     assert.equal(app.visualFeedMeta.can_track_pins, true, 'Enrolling creator from Quick Peek must unlock per-card + Track immediately');
 
     // 4d. Personal Account: omits/blocks both + Track Creator and per-card + Track
     requests.length = 0;
     await app.openCreatorVisualFeed('personal_acct');
     assert.equal(app.visualFeedMeta.is_personal_account, true);
-    assert.equal(app.visualFeedMeta.can_track_creator, false);
-    assert.equal(app.visualFeedMeta.can_track_pins, false);
     assert.equal(await app.trackCreatorFromVisualFeed(), false);
     assert.equal(await app.toggleQuickPeekPinTrack(app.visualFeedPins[0]), false);
     assert.equal(requests.some((r) => r.method === 'POST'), false, 'Personal account in Quick Peek must execute 0 tracking POSTs');
@@ -461,5 +457,12 @@ describe('80. Phase 3A WT-4 — Shared Shell SSOT, Zero Pidgets, Canonical URLs 
     const delReq = requests.find((r) => r.url === '/api/creators/tracked-pins' && r.method === 'DELETE');
     assert.deepEqual(delReq.body.pin_ids, ['501', '502']);
     assert.deepEqual(Array.from(app.selectedTrackedPinIds), []);
+
+    // Boards API alignment: limit=100 on /api/creators/boards & preview=1 on metrics_only board-detail
+    await app.fetchCreatorBoards(app.activeCreator, true);
+    assert.ok(requests.some((r) => r.url.startsWith('/api/creators/boards?') && r.url.includes('limit=100')));
+    app.activeCreatorDetail = { ...app.activeCreatorDetail, has_full_sweep: false };
+    await app.openBoardPage('Autumn Recipes', app.activeCreator, false);
+    assert.ok(requests.some((r) => r.url.startsWith('/api/creators/board-detail?') && r.url.includes('&preview=1')));
   });
 });

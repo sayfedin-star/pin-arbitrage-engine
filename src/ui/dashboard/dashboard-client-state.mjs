@@ -89,6 +89,7 @@ export function getDashboardClientStateMembers() {
         // Account Studio State
         activeCreator: null,
         creatorPreviewState: null,
+        previewTrackFolderId: '',
         isEnrollingPreviewCreator: false,
         activeCreatorTab: 'overview',
         activeCreatorDetail: null,

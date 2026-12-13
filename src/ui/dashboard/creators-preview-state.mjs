@@ -33,11 +33,21 @@ export function renderCreatorPreviewState() {
               </a>
 
               <template x-if="creatorPreviewState.status === 'preview' && !creatorPreviewState.is_personal_account && creatorPreviewState.can_track_creator">
-                <button type="button" @click="enrollPreviewCreator()" :disabled="isEnrollingPreviewCreator"
-                        class="inline-flex h-9 items-center justify-center gap-1.5 rounded-xl bg-slate-900 text-white hover:bg-slate-800 dark:bg-slate-100 dark:text-slate-900 dark:hover:bg-white px-4 text-xs font-semibold transition disabled:opacity-50 cursor-pointer focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-slate-500">
-                  <i data-lucide="user-plus" class="w-3.5 h-3.5" aria-hidden="true"></i>
-                  <span x-text="isEnrollingPreviewCreator ? 'Enrolling...' : '+ Track Creator'">+ Track Creator</span>
-                </button>
+                <div class="inline-flex items-center gap-1.5 flex-wrap">
+                  <template x-if="getVisualFeedFolders().length > 0">
+                    <select x-model="previewTrackFolderId" aria-label="Target campaign"
+                            class="h-9 rounded-xl border border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-900 px-2.5 text-xs font-medium text-slate-700 dark:text-slate-200 max-w-[180px] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-slate-500">
+                      <template x-for="f in getVisualFeedFolders()" :key="'prev-f-' + f.id">
+                        <option :value="String(f.id)" x-text="decodeText(f.name || ('Campaign #' + f.id))"></option>
+                      </template>
+                    </select>
+                  </template>
+                  <button type="button" @click="enrollPreviewCreator()" :disabled="isEnrollingPreviewCreator"
+                          class="inline-flex h-9 items-center justify-center gap-1.5 rounded-xl bg-slate-900 text-white hover:bg-slate-800 dark:bg-slate-100 dark:text-slate-900 dark:hover:bg-white px-4 text-xs font-semibold transition disabled:opacity-50 cursor-pointer focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-slate-500">
+                    <i data-lucide="user-plus" class="w-3.5 h-3.5" aria-hidden="true"></i>
+                    <span x-text="isEnrollingPreviewCreator ? 'Enrolling...' : '+ Track Creator'">+ Track Creator</span>
+                  </button>
+                </div>
               </template>
             </div>
           </div>
