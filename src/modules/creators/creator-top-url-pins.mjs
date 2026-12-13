@@ -132,7 +132,7 @@ export async function getTopDestinationUrlPins(sql, competitorId, {
           (${activeScope} <> 'curators' AND (
             (${effectiveFullSweep} = TRUE AND cbp.competitor_id = ${numericId})
             OR (${cleanUsername} <> '' AND LOWER(TRIM(BOTH FROM REPLACE(COALESCE(ump.creator_username, ''), '@', ''))) = ${cleanUsername} AND ${visiblePinFilterSql})
-            OR (${hasVerifiedDomains} = TRUE AND ump.clean_domain = ANY(${verifiedDomains}::text[]) AND ${visiblePinFilterSql}
+            OR (${hasVerifiedDomains} = TRUE AND ump.clean_domain IS NOT NULL AND ump.clean_domain <> '' AND ump.clean_domain = ANY(${verifiedDomains}::text[]) AND ${visiblePinFilterSql}
               AND (LOWER(TRIM(BOTH FROM REPLACE(COALESCE(ump.creator_username, ''), '@', ''))) IN ('', 'uploaded by user', 'uploaded by pinner', 'anonymous', 'community_curator')
                 OR LOWER(TRIM(BOTH FROM REPLACE(COALESCE(ump.creator_username, ''), '@', ''))) = ANY(${brandPreviewAliases}::text[])))
           ))

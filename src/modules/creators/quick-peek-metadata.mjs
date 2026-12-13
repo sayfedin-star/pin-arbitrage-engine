@@ -67,7 +67,8 @@ export async function resolveQuickPeekCreatorMetadata(sql, {
   admission,
   widgetUser = null,
   probePublicHeader = false,
-  fetchUserResourceFn = fetchUserResource
+  fetchUserResourceFn = fetchUserResource,
+  onWwwRateLimit = null
 } = {}) {
   const handle = normalizePinterestUsername(admission?.username || widgetUser?.username);
   let profileRow = admission?.profileRow || null;
@@ -97,8 +98,10 @@ export async function resolveQuickPeekCreatorMetadata(sql, {
   let probedHeader = null;
   if (!admission?.is_enrolled_competitor && !profileRow && !nonBizCache && probePublicHeader && typeof fetchUserResourceFn === 'function') {
     try {
-      const res = await fetchUserResourceFn(handle, { timeoutMs: 4000 });
-      if (res?.notFound === true || res?.status === 404 || res?.status === 410) {
+      const res = await fetchUserResourceFn(handle, '', { timeoutMs: 4000 });
+      if (res?.rate_limited === true || res?.status === 429 || res?.status === 403) {
+        if (typeof onWwwRateLimit === 'function') await onWwwRateLimit(res);
+      } else if (res?.notFound === true || res?.status === 404 || res?.status === 410) {
         nonBizCache = { handle, classification: 'not_found', is_personal_account: false, http_status: res.status || 404, cached_at: new Date().toISOString() };
         await cacheNonBusinessCreator30d(sql, handle, nonBizCache);
       } else if (res?.ok === true) {
@@ -138,7 +141,8 @@ export async function resolveQuickPeekCreatorMetadata(sql, {
           await cacheNonBusinessCreator30d(sql, handle, nonBizCache);
         }
       }
-    } catch (_) {
+    } catch (err) {
+      if (isFatalPgSqlError(err)) throw err;
       // Optional header probe degrades gracefully to widget summary
     }
   }

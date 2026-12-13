@@ -73,7 +73,11 @@ function boardUrlBelongsToCreator(boardUrl, creatorHandle) {
 function verifyPinBelongsToCreator(pinObj, { creatorHandle, creatorBoardIds, verifiedDomainSet }) {
   if (!pinObj || typeof pinObj !== 'object' || !creatorHandle) return false;
   const meta = parseMetaObj(pinObj.metadata);
-  const official = extractDomainOfficialUser({ ...pinObj, metadata: meta });
+  const pinDomain = normalizeExternalDomain(
+    toSafePrimitiveString(pinObj.clean_domain || pinObj.domain || pinObj.destination_url || pinObj.link)
+  );
+  const isIndependentDomain = Boolean(pinDomain && !isSharedMultiTenantHost(pinDomain));
+  const official = isIndependentDomain ? extractDomainOfficialUser({ ...pinObj, metadata: meta }) : null;
   const handleCandidates = [
     pinObj.creator_username,
     pinObj.pinner_username,
@@ -84,7 +88,7 @@ function verifyPinBelongsToCreator(pinObj, { creatorHandle, creatorBoardIds, ver
     meta?.pinner?.username,
     meta?.native_creator?.username,
     meta?.origin_pinner?.username,
-    official?.username
+    ...(official?.username ? [official.username] : [])
   ];
   for (const h of handleCandidates) {
     if (normalizePinterestUsername(h) === creatorHandle) return true;
@@ -93,10 +97,7 @@ function verifyPinBelongsToCreator(pinObj, { creatorHandle, creatorBoardIds, ver
   if (pinBoardId && creatorBoardIds.has(pinBoardId)) return true;
   if (boardUrlBelongsToCreator(pinObj.board_url || pinObj.board?.url, creatorHandle)) return true;
 
-  const pinDomain = normalizeExternalDomain(
-    toSafePrimitiveString(pinObj.clean_domain || pinObj.domain || pinObj.destination_url || pinObj.link)
-  );
-  if (pinDomain && !isSharedMultiTenantHost(pinDomain) && verifiedDomainSet.has(pinDomain)) {
+  if (isIndependentDomain && verifiedDomainSet.has(pinDomain)) {
     return true;
   }
   return false;

@@ -146,9 +146,11 @@ export async function listCompetitorAccountPins(sql, competitorIdOrUsername, opt
   let activeScope = 'official';
   if (scope === 'curators') {
     activeScope = 'curators';
+  } else if (wantCurators && hasVerifiedDomains && (!scope || scope === 'official' || scope === 'ecosystem' || scope === 'all')) {
+    activeScope = 'all';
   } else if ((scope === 'ecosystem' || scope === 'external' || scope === 'domain_only') && hasVerifiedDomains) {
     activeScope = scope;
-  } else if (scope === 'all' || (wantCurators && hasVerifiedDomains)) {
+  } else if (scope === 'all') {
     activeScope = 'all';
   }
   const restrictToPrimaryDomain = activeScope === 'domain_only' && hasVerifiedDomains;

@@ -65,6 +65,7 @@ export function computeCreatorDetailSummary({ profile, profileMeta, boards, snap
   let strategyAgeDays = 0;
   let oldestBoardDateStr = 'No boards yet';
   const oldestBoard = boards.reduce((oldest, b) => {
+    if (b?.board_id === null || String(b?.board_id || '').startsWith('cb-')) return oldest;
     const dTime = safeDateMs(b.board_created_at);
     if (!Number.isFinite(dTime)) return oldest;
     return !oldest || dTime < oldest.time ? { time: dTime } : oldest;

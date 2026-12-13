@@ -166,7 +166,7 @@ async function fetchCreatorBoardsForDetail(sql, { compId, normUser, fallbackUser
     SELECT COALESCE(NULLIF(TRIM(ump.board_name), ''), 'General') AS name, COUNT(*)::int AS pin_count,
       0::int AS follower_count, COALESCE(SUM(COALESCE(ump.save_count, 0)), 0)::bigint AS total_saves,
       COALESCE(SUM(COALESCE(ump.repin_count, 0)), 0)::bigint AS total_repins,
-      MAX(ump.created_at_pinterest) AS last_pinned_at, MIN(ump.created_at_pinterest) AS board_created_at
+      MAX(ump.created_at_pinterest) AS last_pinned_at, NULL::timestamptz AS board_created_at
     FROM competitor_board_pins cbp JOIN universal_master_pins ump ON ump.pin_id = cbp.pin_id
     WHERE cbp.competitor_id = ${compId} AND ump.board_name IS NOT NULL AND TRIM(ump.board_name) <> ''
     GROUP BY name ORDER BY pin_count DESC NULLS LAST;
@@ -177,7 +177,7 @@ async function fetchCreatorBoardsForDetail(sql, { compId, normUser, fallbackUser
     pin_count: b.pin_count, follower_count: 0, section_count: 0,
     total_saves: Number(b.total_saves || 0), total_repins: Number(b.total_repins || 0),
     saves_gain_last_sweep: 0, repins_gain_last_sweep: 0, pins_gain_last_sweep: 0,
-    last_pinned_at: b.last_pinned_at, board_created_at: b.board_created_at, created_at: b.board_created_at, metadata: {}
+    last_pinned_at: b.last_pinned_at, board_created_at: null, created_at: null, metadata: {}
   }));
 }
 

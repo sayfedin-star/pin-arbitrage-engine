@@ -248,7 +248,7 @@ export async function loadPinMasterAndDomainSummary(sql, cleanPinId, effectiveWa
         AND (
           (
             dom_owner_prof.metadata->'domain_verified' = 'true'::jsonb
-            AND LOWER(REGEXP_REPLACE(REGEXP_REPLACE(COALESCE(dom_owner_prof.website_url, ''), '^https?://(www\.)?', '', 'i'), '/.*$', '')) = ph.clean_domain_lower
+            AND LOWER(REGEXP_REPLACE(REGEXP_REPLACE(REGEXP_REPLACE(COALESCE(dom_owner_prof.website_url, ''), '^https?://', '', 'i'), '^www\\.', '', 'i'), '[/?#:].*$', '')) = ph.clean_domain_lower
           )
           OR (
             jsonb_typeof(dom_owner_prof.metadata->'claimed_domains') = 'array'
@@ -270,7 +270,16 @@ export async function loadPinMasterAndDomainSummary(sql, cleanPinId, effectiveWa
       SELECT
         NULLIF(LOWER(TRIM(BOTH FROM REPLACE(COALESCE(
           NULLIF(BTRIM(pr.metadata->'domain_official_user'->>'username'), ''),
-          NULLIF(BTRIM(CASE WHEN ph.clean_domain_lower IS NOT NULL THEN tc_wdo.payload->'by_domain'->ph.clean_domain_lower->>'username' ELSE NULL END), ''),
+          NULLIF(BTRIM(CASE
+            WHEN ph.clean_domain_lower IS NOT NULL
+             AND jsonb_typeof(tc_wdo.payload->'by_domain'->ph.clean_domain_lower) = 'object'
+             AND COALESCE(tc_wdo.payload->'by_domain'->ph.clean_domain_lower->>'source', '') NOT IN ('unverified', 'shared_host_rejected')
+             AND COALESCE(tc_wdo.payload->'by_domain'->ph.clean_domain_lower->'verified', 'true'::jsonb) = 'true'::jsonb
+             AND COALESCE(tc_wdo.payload->'by_domain'->ph.clean_domain_lower->'domain_verified', 'true'::jsonb) = 'true'::jsonb
+             AND COALESCE(tc_wdo.payload->'by_domain'->ph.clean_domain_lower->'domainVerified', 'true'::jsonb) = 'true'::jsonb
+            THEN tc_wdo.payload->'by_domain'->ph.clean_domain_lower->>'username'
+            ELSE NULL
+          END), ''),
           NULLIF(BTRIM(cp_do.username), ''),
           ''
         ), '@', ''))), '') AS handle
@@ -357,21 +366,13 @@ export function buildDomainSummaryPayload({ pin = null, masterRecord = null, saf
         null
       );
 
-  const dualAttr = computeDualAttributionPayload({ pin, masterRecord, candidateDomain });
-
   if (explicitLinkless || !candidateDomain) {
     return {
       is_linkless: true,
       clean_domain: null,
       display_label: 'Uploaded by user',
-      is_shared_host: false,
       is_watchlisted: false,
       has_domain_dossier: false,
-      saved_by_username: dualAttr.saved_by_username,
-      saved_by_is_personal: dualAttr.saved_by_is_personal,
-      saved_by_is_tracked: dualAttr.saved_by_is_tracked,
-      official_domain_owner: null,
-      has_distinct_official_domain_owner: false,
       total_pins: null,
       active_serp_pins: null,
       catalog_only_pins: null,
@@ -381,6 +382,8 @@ export function buildDomainSummaryPayload({ pin = null, masterRecord = null, saf
       facts: null
     };
   }
+
+  const dualAttr = computeDualAttributionPayload({ pin, masterRecord, candidateDomain });
 
   const hasFacts = Boolean(
     pin?.df_domain != null ||

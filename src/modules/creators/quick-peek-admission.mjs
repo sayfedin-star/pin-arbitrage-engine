@@ -42,10 +42,20 @@ function parseMetaObject(raw) {
   return {};
 }
 
+function isVerifiedCachedOwnerEntry(entry) {
+  if (!entry || typeof entry !== 'object' || Array.isArray(entry)) return false;
+  if (entry.verified === false || entry.domain_verified === false || entry.domainVerified === false) return false;
+  if (entry.source === 'unverified' || entry.source === 'shared_host_rejected') return false;
+  if (Object.prototype.hasOwnProperty.call(entry, 'verified') && entry.verified !== true) return false;
+  return Boolean(normalizePinterestUsername(entry.username));
+}
+
 function pinRowAttributesHandle(row, cleanHandle) {
   if (!row || !cleanHandle) return false;
   const meta = parseMetaObject(row.metadata);
-  const official = extractDomainOfficialUser({ ...row, metadata: meta });
+  const rowDomain = normalizeExternalDomain(toSafePrimitiveString(row.clean_domain || row.domain || row.destination_url));
+  const allowOfficialUser = !rowDomain || !isSharedMultiTenantHost(rowDomain);
+  const official = allowOfficialUser ? extractDomainOfficialUser({ ...row, metadata: meta }) : null;
   const candidates = [
     row.creator_username,
     row.pinner_username,
@@ -53,12 +63,10 @@ function pinRowAttributesHandle(row, cleanHandle) {
     row.meta_pinner,
     row.meta_native,
     row.meta_origin,
-    row.meta_official,
     meta?.pinner?.username,
     meta?.native_creator?.username,
     meta?.origin_pinner?.username,
-    meta?.domain_official_user?.username,
-    official?.username
+    ...(allowOfficialUser ? [row.meta_official, meta?.domain_official_user?.username, official?.username] : [])
   ];
   for (const c of candidates) {
     if (normalizePinterestUsername(c) === cleanHandle) return true;
@@ -178,12 +186,7 @@ async function step2CheckPinContext(sql, wid, cleanHandle, cleanPinId, getWsDoma
   if (pinDomain && !isSharedMultiTenantHost(pinDomain)) {
     const ownersCache = await getWsDomainOwners();
     const cachedEntry = ownersCache?.by_domain?.[pinDomain];
-    const cachedOwner = (
-      cachedEntry &&
-      cachedEntry.verified !== false &&
-      cachedEntry.source !== 'unverified' &&
-      cachedEntry.source !== 'shared_host_rejected'
-    ) ? normalizePinterestUsername(cachedEntry.username) : '';
+    const cachedOwner = isVerifiedCachedOwnerEntry(cachedEntry) ? normalizePinterestUsername(cachedEntry.username) : '';
     if (cachedOwner === cleanHandle) {
       return { admitted: true, admission_source: 'pin_context_domain_owner' };
     }
@@ -196,21 +199,20 @@ async function step2CheckPinContext(sql, wid, cleanHandle, cleanPinId, getWsDoma
 
 async function step3CheckDomainContext(sql, wid, cleanHandle, cleanDomain, getWsDomainOwners) {
   if (!cleanDomain) return null;
-  const ownersCache = await getWsDomainOwners();
-  const cachedEntry = ownersCache?.by_domain?.[cleanDomain];
-  const byDomUser = (
-    cachedEntry &&
-    cachedEntry.verified !== false &&
-    cachedEntry.source !== 'unverified' &&
-    cachedEntry.source !== 'shared_host_rejected'
-  ) ? normalizePinterestUsername(cachedEntry.username) : '';
-  const byCreatorDoms = Array.isArray(ownersCache?.by_creator?.[cleanHandle]) ? ownersCache.by_creator[cleanHandle] : [];
-  if (byDomUser === cleanHandle || byCreatorDoms.includes(cleanDomain)) {
-    return { admitted: true, admission_source: 'domain_owners_cache' };
+  const isShared = isSharedMultiTenantHost(cleanDomain);
+  if (!isShared) {
+    const ownersCache = await getWsDomainOwners();
+    const cachedEntry = ownersCache?.by_domain?.[cleanDomain];
+    const byDomUser = isVerifiedCachedOwnerEntry(cachedEntry) ? normalizePinterestUsername(cachedEntry.username) : '';
+    const byCreatorDoms = Array.isArray(ownersCache?.by_creator?.[cleanHandle]) ? ownersCache.by_creator[cleanHandle] : [];
+    if (byDomUser === cleanHandle || byCreatorDoms.includes(cleanDomain)) {
+      return { admitted: true, admission_source: 'domain_owners_cache' };
+    }
   }
 
   const domainPinRows = await sql`
     SELECT
+      ump.clean_domain,
       ump.creator_username,
       ump.pinner_username,
       ump.origin_creator_username,
@@ -219,7 +221,9 @@ async function step3CheckDomainContext(sql, wid, cleanHandle, cleanDomain, getWs
       ump.metadata->'origin_pinner'->>'username' AS meta_origin,
       ump.metadata->'domain_official_user'->>'username' AS meta_official
     FROM universal_master_pins ump
-    WHERE ump.clean_domain = ${cleanDomain}
+    WHERE ump.clean_domain IS NOT NULL
+      AND ump.clean_domain <> ''
+      AND ump.clean_domain = ${cleanDomain}
       AND ${workspaceOwnsVisiblePinSql(sql, wid, 'ump')}
     LIMIT 25;
   `;
@@ -229,7 +233,7 @@ async function step3CheckDomainContext(sql, wid, cleanHandle, cleanDomain, getWs
     }
   }
 
-  if (!isSharedMultiTenantHost(cleanDomain)) {
+  if (!isShared) {
     const domVisRows = await sql`
       SELECT (
         EXISTS (SELECT 1 FROM domain_intelligence_rollup dir WHERE dir.workspace_id = ${wid} AND dir.domain = ${cleanDomain})
@@ -322,7 +326,11 @@ export async function admitQuickPeekCreator(sql, {
 
   // 4. Materialized workspace domain-to-official-creator cache PK lookup
   const ownersCache = await getWsDomainOwners();
-  const claimedList = Array.isArray(ownersCache?.by_creator?.[cleanHandle]) ? ownersCache.by_creator[cleanHandle] : [];
+  const rawClaimedList = Array.isArray(ownersCache?.by_creator?.[cleanHandle]) ? ownersCache.by_creator[cleanHandle] : [];
+  const claimedList = rawClaimedList.filter((d) => {
+    const norm = normalizeExternalDomain(toSafePrimitiveString(d));
+    return Boolean(norm && !isSharedMultiTenantHost(norm));
+  });
   if (claimedList.length > 0) {
     return {
       admitted: true,

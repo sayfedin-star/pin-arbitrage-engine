@@ -1,14 +1,8 @@
 /**
  * tests/79-phase3a-quick-peek-tabs-boards.test.mjs
- *
- * Phase 3A WT-3 Behavioral Verification Suite (< 500 LOC):
- * 79.1 64-Bit Story Clock, RSS + Widget Union, Zero-Cookie Headers & Null-Repin Backfill
- * 79.2 Sub-3ms Quick Peek 50 Indexed Admission Gate & Role-Aware Preview Metadata
- * 79.3 Role-Safe Atomic `+ Track` (`mode: 'quick_peek_pin'`, 0 Watchlist, Personal Rejection)
- * 79.4 Bidirectional Verified Domains (`1 -> N`), `@amazon` Law, 4-Tab Parity & Overview Honesty
- * 79.5 `Website Links` Single-Pin Age, `Tracked Daily` 7D Gain Revival & 10|25|50|100 Pagination
- * 79.6 Scalable `(competitor_id, board_id)` Board Rollups & Zero-Cookie Board Preview Unlock
- * 79.7 `/pin/:id` Dual-Attribution Backend, `"Pidgets"` Purge & Exact 177/149 Route Lock
+ * Phase 3A WT-3 Verification: Story clock/RSS/Pidgets, Quick Peek 50 admission & atomic +Track,
+ * Verified Domains (1->N & @amazon), 4-tab parity, Tracked Daily 7D gains, board rollups,
+ * /pin/:id dual attribution, "Pidgets" purge & 177/149 route lock.
  */
 
 import { describe, it } from 'node:test';
@@ -162,6 +156,16 @@ describe('79.2 Sub-3ms Quick Peek 50 Admission Gate & Role-Aware Preview Metadat
     assert.equal(denied.admitted, false);
     assert.equal(denied.status, 404);
 
+    // Reject shared-host domain_official_user & unverified ws_domain_owners cache + verify partial-index predicate
+    const sharedAdmSql = createMockSql((q) => {
+      if (q.includes('WHERE ump.pin_id =')) return [{ pin_id: '300000000099', creator_username: 'shopper', clean_domain: 'amazon.com', metadata: { domain_official_user: { username: 'amazon' } } }];
+      if (q.includes("cache_kind = 'ws_domain_owners'")) return [{ payload: { by_domain: { 'indieblog.com': { username: 'imposter', verified: false }, 'amazon.com': { username: 'amazon', verified: true } }, by_creator: { amazon: ['amazon.com'] } } }];
+      return [];
+    });
+    assert.equal((await admitQuickPeekCreator(sharedAdmSql, { workspaceId: 1, username: 'amazon', pinId: '300000000099', domain: 'amazon.com' })).admitted, false);
+    assert.equal((await admitQuickPeekCreator(sharedAdmSql, { workspaceId: 1, username: 'imposter', domain: 'indieblog.com' })).admitted, false);
+    assert.ok(sharedAdmSql.calls.some((c) => c.sql.includes('ump.clean_domain IS NOT NULL') && c.sql.includes("ump.clean_domain <> ''")));
+
     // End-to-end HTTP GET /api/creators/:username/latest-pins with Day-0 pin_id + cross-workspace 404
     const httpQpSql = createMockSql((q, vals) => {
       if (q.includes('FROM workspaces w')) return [{ id: 1, name: 'WS1', slug: 'ws1', is_default: true }, { id: 2, name: 'WS2', slug: 'ws2', is_default: false }];
@@ -202,16 +206,34 @@ describe('79.2 Sub-3ms Quick Peek 50 Admission Gate & Role-Aware Preview Metadat
       if (q.includes('FROM workspace_creator_tracked_pins')) return [{ pin_id: '400000000001', enrollment_source: 'manual_filter' }];
       return [];
     });
+    let probeArgs = null;
     const meta = await resolveQuickPeekCreatorMetadata(sql, {
       admission: { username: 'sarah_personal', is_tracked_in_workspace: false, is_enrolled_competitor: false },
       probePublicHeader: true,
-      fetchUserResourceFn: async () => ({ ok: true, display_name: 'Sarah Home', monthly_reach: 0, profile_views: 0, total_pins: 120, total_boards: 8, follower_count: 95, is_partner: false })
+      fetchUserResourceFn: async (...args) => { probeArgs = args; return { ok: true, display_name: 'Sarah Home', monthly_reach: 0, profile_views: 0, total_pins: 120, total_boards: 8, follower_count: 95, is_partner: false }; }
     });
-    assert.equal(meta.is_personal_account, true);
-    assert.equal(meta.account_classification, 'personal');
-    assert.equal(meta.can_track_creator, false);
-    assert.equal(meta.can_track_pins, false);
-    assert.equal(meta.creator.monthly_reach, null);
+    assert.equal(probeArgs[1], '', 'fetchUserResource must pass empty cookie as 2nd arg and options as 3rd arg');
+    assert.equal(probeArgs[2]?.timeoutMs, 4000);
+    let wwwTripped = false;
+    await resolveQuickPeekCreatorMetadata(createMockSql(() => []), {
+      admission: { username: 'rl_user', is_tracked_in_workspace: false, is_enrolled_competitor: false },
+      probePublicHeader: true,
+      fetchUserResourceFn: async () => ({ ok: false, status: 429, rate_limited: true }),
+      onWwwRateLimit: () => { wwwTripped = true; }
+    });
+    assert.equal(wwwTripped, true);
+    await assert.rejects(
+      () => resolveQuickPeekCreatorMetadata(createMockSql((q) => { if (q.includes('INSERT INTO trends_cache')) throw Object.assign(new Error('bad col'), { code: '42703' }); return []; }), {
+        admission: { username: 'pg_fail', is_tracked_in_workspace: false, is_enrolled_competitor: false },
+        probePublicHeader: true,
+        fetchUserResourceFn: async () => ({ notFound: true, status: 404 })
+      }),
+      (err) => err.code === '42703'
+    );
+    assert.deepEqual(
+      { p: meta.is_personal_account, c: meta.account_classification, tc: meta.can_track_creator, tp: meta.can_track_pins, r: meta.creator.monthly_reach },
+      { p: true, c: 'personal', tc: false, tp: false, r: null }
+    );
     assert.ok(cacheWrites[0]?.sql.includes("'creator_non_business'") && cacheWrites[0]?.sql.includes("'GL'"));
 
     const pins = await annotateQuickPeekPins(sql, [
@@ -220,10 +242,7 @@ describe('79.2 Sub-3ms Quick Peek 50 Admission Gate & Role-Aware Preview Metadat
       { pin_id: '400000000003', created_at: null }
     ], { workspaceId: 1, competitorId: 12, limit: 2 });
     assert.equal(pins.length, 2);
-    assert.equal(pins[0].in_workspace_db, true);
-    assert.equal(pins[0].is_tracked_daily, true);
-    assert.equal(pins[0].enrollment_source, 'manual_filter');
-    assert.equal(pins[1].created_at, '2025-06-15T00:00:00.000Z');
+    assert.deepEqual({ db: pins[0].in_workspace_db, tr: pins[0].is_tracked_daily, src: pins[0].enrollment_source, d2: pins[1].created_at }, { db: true, tr: true, src: 'manual_filter', d2: '2025-06-15T00:00:00.000Z' });
   });
 });
 
@@ -238,13 +257,11 @@ describe('79.3 Role-Safe Atomic + Track (POST /api/creators/tracked-pins/bulk mo
       workspaceId: 1, competitorId: 33, pinId: '500000000001', action: 'enroll',
       fetchPinsBatchFromPidgetsFn: async () => new Map([['500000000001', { pin_id: '500000000001', creator_username: 'bakery_biz', pinner_username: 'bakery_biz', title: 'Sourdough', save_count: 420, repin_count: 64, domain: 'bakerybiz.com', destination_url: 'https://bakerybiz.com/sourdough' }]])
     });
-    assert.equal(out.enrolled_count, 1);
-    assert.equal(out.in_workspace_db, true);
-    assert.equal(out.is_tracked_daily, true);
-    assert.equal(out.enrollment_source, 'manual_filter');
-    assert.equal(out.enrollment_badge, 'Manual +Track');
-    assert.ok(sql.calls.some((c) => c.sql.includes('INSERT INTO public.universal_master_pins')));
-    assert.ok(sql.calls.some((c) => c.sql.includes('INSERT INTO public.pins_daily_metrics')));
+    assert.deepEqual(
+      { n: out.enrolled_count, db: out.in_workspace_db, tr: out.is_tracked_daily, src: out.enrollment_source, b: out.enrollment_badge },
+      { n: 1, db: true, tr: true, src: 'manual_filter', b: 'Manual +Track' }
+    );
+    assert.ok(sql.calls.some((c) => c.sql.includes('INSERT INTO public.universal_master_pins')) && sql.calls.some((c) => c.sql.includes('INSERT INTO public.pins_daily_metrics')));
     assert.ok(sql.calls.some((c) => c.sql.includes('INSERT INTO public.workspace_creator_tracked_pins') && c.sql.includes("'manual_filter'")));
     assert.equal(sql.calls.some((c) => /INSERT INTO .*workspace_watchlist/i.test(c.sql)), false);
 
@@ -252,6 +269,16 @@ describe('79.3 Role-Safe Atomic + Track (POST /api/creators/tracked-pins/bulk mo
       () => handleQuickPeekPinTrack(sql, {
         workspaceId: 1, competitorId: 33, pinId: '500000000002', action: 'enroll',
         fetchPinsBatchFromPidgetsFn: async () => new Map([['500000000002', { pin_id: '500000000002', creator_username: 'stranger', domain: 'other.com', save_count: 5 }]])
+      }),
+      (err) => err.status === 403 && err.code === 'PIN_CREATOR_MISMATCH'
+    );
+
+    // Reject shared-host affiliate pin claiming domain_official_user = @amazon on amazon.com
+    const amzTrackSql = createMockSql((q) => (q.includes('is_active_in_ws') ? [{ id: 35, username: 'amazon', website_url: 'https://www.amazon.com', metadata: { domain_verified: true }, is_active_in_ws: true }] : []));
+    await assert.rejects(
+      () => handleQuickPeekPinTrack(amzTrackSql, {
+        workspaceId: 1, competitorId: 35, pinId: '500000000004', action: 'enroll',
+        fetchPinsBatchFromPidgetsFn: async () => new Map([['500000000004', { pin_id: '500000000004', creator_username: 'random_shopper', domain: 'amazon.com', link: 'https://www.amazon.com/dp/B01', domain_official_user: { username: 'amazon' }, save_count: 20 }]])
       }),
       (err) => err.status === 403 && err.code === 'PIN_CREATOR_MISMATCH'
     );
@@ -277,24 +304,20 @@ describe('79.4 Verified Domains (1 -> N), @amazon Law, 4-Tab Parity & Overview H
       }
       if (q.includes('FROM folder_competitor_items fci')) return [{ folder_id: 7, folder_name: 'Retail Watch', tracking_mode: 'full_sweep' }];
       if (q.includes('WITH base_direct_pins AS MATERIALIZED')) return [{ total_catalog_pins: 694, total_saves: 50000, total_repins: 12000, curator_pins: 9999, latest_pin_at: '2026-01-15T00:00:00.000Z', earliest_dated_pin_at: '2022-05-01T00:00:00.000Z', domains_json: [] }];
-      if (q.includes('FROM competitor_boards cb')) return [{ id: 1, board_id: 'b_amz', name: 'Deals', pin_count: 50, board_created_at: null }];
+      if (q.includes('FROM competitor_boards cb')) return [{ id: 1, board_id: 'cb-synth', name: 'Deals', pin_count: 50, board_created_at: '2021-01-01T00:00:00.000Z' }];
       return [];
     });
     const detail = await getCompetitorDetail(amzSql, 'amazon', { workspaceId: 1 });
-    assert.equal(detail.verified_domain, false);
-    assert.deepEqual(detail.verified_domains, []);
-    assert.equal(detail.is_verified_merchant, true);
-    assert.equal(detail.curator_domain_pins_count, 0);
-    assert.equal(detail.total_pins, 738);
-    assert.equal(detail.indexed_public_pins_count, 694);
-    assert.equal(detail.last_pin_at, '2026-02-10T10:00:00.000Z');
-    assert.equal(detail.oldest_board_at, null);
-    assert.equal(detail.oldest_indexed_pin_at, '2022-05-01T00:00:00.000Z');
-    assert.equal(detail.at_reach_cap, true);
-    assert.equal(detail.at_views_cap, true);
-    assert.equal(detail.is_removed_404, true);
-    assert.equal(detail.removed_at, '2026-03-01T00:00:00.000Z');
-    assert.equal(detail.campaigns.length, 1);
+    assert.deepEqual({
+      vd: detail.verified_domain, vds: detail.verified_domains, vm: detail.is_verified_merchant,
+      cur: detail.curator_domain_pins_count, tp: detail.total_pins, ip: detail.indexed_public_pins_count,
+      lp: detail.last_pin_at, ob: detail.oldest_board_at, op: detail.oldest_indexed_pin_at,
+      rc: detail.at_reach_cap, vc: detail.at_views_cap, r404: detail.is_removed_404, ra: detail.removed_at, cl: detail.campaigns.length
+    }, {
+      vd: false, vds: [], vm: true, cur: 0, tp: 738, ip: 694,
+      lp: '2026-02-10T10:00:00.000Z', ob: null, op: '2022-05-01T00:00:00.000Z',
+      rc: true, vc: true, r404: true, ra: '2026-03-01T00:00:00.000Z', cl: 1
+    });
 
     const pinsSql = createMockSql((q) => {
       if (q.includes('FROM competitor_profiles cp')) return [{ id: 90, username: 'amazon', website_url: 'https://www.amazon.com/', metadata: { domain_verified: true, is_verified_merchant: true }, has_full_sweep: true }];
@@ -317,6 +340,9 @@ describe('79.4 Verified Domains (1 -> N), @amazon Law, 4-Tab Parity & Overview H
     assert.equal(dDefault.top_urls_count, 15);
     const dCurators = await getCompetitorDetail(multiSql, 'multi_chef', { workspaceId: 1, includeCurators: true });
     assert.equal(dCurators.top_urls_count, 22);
+    const ecoPinSql = createMockSql((q) => (q.includes('FROM competitor_profiles cp') ? [{ id: 91, username: 'multi_chef', website_url: 'https://chefblog1.com/', metadata: { domain_verified: true }, has_full_sweep: true }] : []));
+    const ecoPins = await listCompetitorAccountPins(ecoPinSql, 91, { workspaceId: 1, hasFullSweep: true, scope: 'ecosystem', include_curators: true });
+    assert.equal(ecoPins.scope, 'all', 'WT-4 scope=ecosystem&include_curators=true must resolve activeScope=all for 1:1 parity');
   });
 });
 
@@ -411,26 +437,28 @@ describe('79.7 /pin/:id Dual Attribution, "Pidgets" Route Purge & Exact 177/149 
         }]
       : []));
     const dossier = await fetchUniversalPinDossier({ sql: dualSql, pinId: '700000000001', workspaceId: 1 });
-    assert.equal(dossier.domain_summary.saved_by_username, 'sarah_personal');
-    assert.equal(dossier.domain_summary.saved_by_is_personal, true);
-    assert.equal(dossier.domain_summary.saved_by_is_tracked, false);
-    assert.equal(dossier.domain_summary.official_domain_owner?.username, 'tasteofhome');
-    assert.equal(dossier.domain_summary.official_domain_owner?.is_tracked_in_workspace, true);
-    assert.equal(dossier.domain_summary.has_distinct_official_domain_owner, true);
-    assert.equal(dossier.creator_summary.saved_by_username, 'sarah_personal');
-    assert.equal(dossier.creator_summary.saved_by_is_personal, true);
-    assert.equal(dossier.creator_summary.official_domain_owner?.username, 'tasteofhome');
-    assert.equal(dossier.creator_summary.has_distinct_official_domain_owner, true);
-    assert.equal('account_type' in dossier.creator_summary, false);
+    assert.deepEqual({
+      ds: dossier.domain_summary.saved_by_username, dp: dossier.domain_summary.saved_by_is_personal, dt: dossier.domain_summary.saved_by_is_tracked,
+      du: dossier.domain_summary.official_domain_owner?.username, dut: dossier.domain_summary.official_domain_owner?.is_tracked_in_workspace, dd: dossier.domain_summary.has_distinct_official_domain_owner,
+      cs: dossier.creator_summary.saved_by_username, cp: dossier.creator_summary.saved_by_is_personal,
+      cu: dossier.creator_summary.official_domain_owner?.username, cd: dossier.creator_summary.has_distinct_official_domain_owner,
+      hasAt: 'account_type' in dossier.creator_summary
+    }, { ds: 'sarah_personal', dp: true, dt: false, du: 'tasteofhome', dut: true, dd: true, cs: 'sarah_personal', cp: true, cu: 'tasteofhome', cd: true, hasAt: false });
+    const dossierQ = dualSql.calls.find((c) => c.sql.includes('dom_owner_prof'))?.sql || '';
+    assert.ok(dossierQ.includes("'^www\\.'") && dossierQ.includes("NOT IN ('unverified', 'shared_host_rejected')"));
+
+    const linklessSql = createMockSql((q) => (q.includes('FROM universal_master_pins') && q.includes('first_discovered_pillar')
+      ? [{ pin_id: '700000000003', pinner_username: 'sarah_personal', is_linkless: true, clean_domain: null, domain: '' }]
+      : []));
+    const linklessDossier = await fetchUniversalPinDossier({ sql: linklessSql, pinId: '700000000003', workspaceId: 1 });
+    assert.equal(Object.keys(linklessDossier.domain_summary).length, 12);
+    assert.equal(linklessDossier.creator_summary.saved_by_username, 'sarah_personal');
 
     const sharedSql = createMockSql((q) => (q.includes('FROM universal_master_pins') && q.includes('first_discovered_pillar')
       ? [{ pin_id: '700000000002', pinner_username: 'affiliate_cur', clean_domain: 'amazon.com', is_linkless: false, metadata: { domain_official_user: { username: 'amazon', full_name: 'Amazon', follower_count: 2000000, is_verified_merchant: true } } }]
       : []));
     const sharedDossier = await fetchUniversalPinDossier({ sql: sharedSql, pinId: '700000000002', workspaceId: 1 });
-    assert.equal(sharedDossier.domain_summary.is_shared_host, true);
-    assert.equal(sharedDossier.domain_summary.official_domain_owner, null);
-    assert.equal(sharedDossier.creator_summary.official_domain_owner, null);
-    assert.equal(sharedDossier.domain_summary.has_distinct_official_domain_owner, false);
+    assert.deepEqual({ sh: sharedDossier.domain_summary.is_shared_host, do: sharedDossier.domain_summary.official_domain_owner, co: sharedDossier.creator_summary.official_domain_owner, d: sharedDossier.domain_summary.has_distinct_official_domain_owner }, { sh: true, do: null, co: null, d: false });
 
     const missingSync = await withStubbedFetch(async () => new Response(JSON.stringify({ data: [] }), { status: 200 }), () => resolveLivePinForSync('700000000099', { mode: 'repins' }));
     assert.equal(missingSync.ok, false);

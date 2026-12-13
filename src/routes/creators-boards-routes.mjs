@@ -370,7 +370,8 @@ export async function creatorsBoardsRoutesPlugin(app) {
         resolveQuickPeekCreatorMetadata(sql, {
           admission,
           widgetUser: safeUser,
-          probePublicHeader: !admission.is_enrolled_competitor && !wwwCb?.active
+          probePublicHeader: !admission.is_enrolled_competitor && !wwwCb?.active,
+          onWwwRateLimit: (r) => tripPinterestCircuitBreaker(env, `HTTP ${r?.status || 429} UserResource in /api/creators/:username/latest-pins`, 900, 'www').catch(() => {})
         }),
         annotateQuickPeekPins(sql, res.pins, {
           workspaceId: numericWid,
