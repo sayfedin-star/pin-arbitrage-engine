@@ -26,7 +26,7 @@ export function getDomainsClientDossierMembers() {
           this.dossierLoading = true;
           this.dossierData = null;
           this.dossierTab = 'hub';
-          this.dossierHubMode = this.isOrganicDomain(domain) ? 'pins' : 'articles';
+          this.dossierHubMode = 'articles';
           this.dossierSelectedKeyword = '';
           this.dossierShowAllKeywordsStrip = false;
           this.dossierExpandedArticles = {};
@@ -68,6 +68,9 @@ export function getDomainsClientDossierMembers() {
               if (Array.isArray(data.money_urls)) data.money_urls = this.freezeRows(data.money_urls);
             }
             this.dossierData = data;
+            if (this.isOrganicDomain(domain) && (!Array.isArray(data && data.money_urls) || data.money_urls.length === 0)) {
+              this.dossierHubMode = 'pins';
+            }
             this._hydrateDossierGlobalSaves(reqSeq, signal);
           } catch (err) {
             if ((signal && signal.aborted) || (err && err.name === 'AbortError')) return;

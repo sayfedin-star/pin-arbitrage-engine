@@ -95,7 +95,7 @@ export function getDomainsStudioHubArticlesHtml() {
                   <div class="min-w-[980px] text-left text-xs">
                     <div class="grid grid-cols-[40px_minmax(280px,1fr)_78px_124px_165px_94px_92px_106px] items-center bg-slate-50 dark:bg-slate-950/60 border-b border-slate-200 dark:border-slate-800 text-slate-500 dark:text-slate-400 font-mono tabular-nums text-[10.5px] font-bold uppercase tracking-wider">
                       <div class="py-3 px-2.5 text-center" aria-label="Expand article pins"></div>
-                      <div class="py-3 px-3">Article Slug, Intents &amp; Keywords</div>
+                      <div class="py-3 px-3" x-text="dossierData?.summary?.is_organic_vault ? 'Upload Board, Intents &amp; Keywords' : 'Article Slug, Intents &amp; Keywords'">Article Slug, Intents &amp; Keywords</div>
                       <div class="py-3 px-3 text-right">Pins</div>
                       <div class="py-3 px-3 text-right">Total Daily Velocity</div>
                       <div class="py-3 px-3 text-right">Saves &amp; Engagement</div>
@@ -122,7 +122,7 @@ export function getDomainsStudioHubArticlesHtml() {
                                 <div class="flex items-center gap-2 flex-wrap">
                                   <button type="button" @click="toggleArticleExpand(art.clean_slug)"
                                           class="text-sm font-bold font-mono tabular-nums text-slate-900 dark:text-slate-100 hover:underline truncate max-w-md text-left cursor-pointer"
-                                          x-text="art.clean_slug === '/' ? 'Root Domain (/)' : art.clean_slug"></button>
+                                          x-text="(art.is_upload_board || dossierData?.summary?.is_organic_vault) ? (art.board_name || (art.clean_slug === '/' ? 'Direct Uploads' : art.clean_slug)) : (art.clean_slug === '/' ? 'Root Domain (/)' : art.clean_slug)"></button>
                                   <template x-if="art.is_vulnerable">
                                     <span class="inline-flex items-center gap-1 px-1.5 py-0.5 rounded text-[9px] font-bold font-mono tabular-nums bg-slate-900 text-white dark:bg-slate-100 dark:text-slate-900">
                                       <span>Vulnerable</span>
@@ -192,20 +192,29 @@ export function getDomainsStudioHubArticlesHtml() {
                               </div>
 
                               <div class="py-3 px-3 text-right flex items-center justify-end gap-1.5">
-                                <button type="button" @click="copyToClipboard(art.sample_url || art.clean_slug, 'Copied article URL')"
-                                        class="inline-flex items-center justify-center w-7 h-7 rounded-lg border border-slate-200 dark:border-slate-800 text-slate-600 hover:text-slate-900 dark:text-slate-300 dark:hover:text-slate-100 hover:bg-slate-100 dark:hover:bg-slate-800 transition-colors cursor-pointer shrink-0 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-slate-500"
-                                        title="Copy URL"
-                                        aria-label="Copy article URL">
-                                  <i data-lucide="clipboard-list" class="w-3.5 h-3.5" aria-hidden="true"></i>
-                                </button>
-                                <a :href="safeUrl(art.sample_url)"
-                                   target="_blank"
-                                   rel="noopener noreferrer"
-                                   class="inline-flex items-center justify-center w-7 h-7 rounded-lg border border-slate-200 dark:border-slate-800 text-slate-600 hover:text-slate-900 dark:text-slate-300 dark:hover:text-slate-100 hover:bg-slate-100 dark:hover:bg-slate-800 transition-colors shrink-0 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-slate-500"
-                                   title="Visit article URL"
-                                   aria-label="Visit article URL">
-                                  <i data-lucide="arrow-up-right" class="w-3.5 h-3.5" aria-hidden="true"></i>
-                                </a>
+                                <template x-if="!dossierData?.summary?.is_organic_vault && !art.is_upload_board && art.sample_url">
+                                  <div class="flex items-center justify-end gap-1.5">
+                                    <button type="button" @click="copyToClipboard(art.sample_url || art.clean_slug, 'Copied article URL')"
+                                            class="inline-flex items-center justify-center w-7 h-7 rounded-lg border border-slate-200 dark:border-slate-800 text-slate-600 hover:text-slate-900 dark:text-slate-300 dark:hover:text-slate-100 hover:bg-slate-100 dark:hover:bg-slate-800 transition-colors cursor-pointer shrink-0 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-slate-500"
+                                            title="Copy URL"
+                                            aria-label="Copy article URL">
+                                      <i data-lucide="clipboard-list" class="w-3.5 h-3.5" aria-hidden="true"></i>
+                                    </button>
+                                    <a :href="safeUrl(art.sample_url)"
+                                       target="_blank"
+                                       rel="noopener noreferrer"
+                                       class="inline-flex items-center justify-center w-7 h-7 rounded-lg border border-slate-200 dark:border-slate-800 text-slate-600 hover:text-slate-900 dark:text-slate-300 dark:hover:text-slate-100 hover:bg-slate-100 dark:hover:bg-slate-800 transition-colors shrink-0 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-slate-500"
+                                       title="Visit article URL"
+                                       aria-label="Visit article URL">
+                                      <i data-lucide="arrow-up-right" class="w-3.5 h-3.5" aria-hidden="true"></i>
+                                    </a>
+                                  </div>
+                                </template>
+                                <template x-if="dossierData?.summary?.is_organic_vault || art.is_upload_board || !art.sample_url">
+                                  <button type="button" @click="toggleArticleExpand(art.clean_slug)"
+                                          class="px-2 py-1 rounded-lg border border-slate-200 dark:border-slate-800 text-[10px] font-mono font-semibold text-slate-600 dark:text-slate-300 hover:bg-slate-100 dark:hover:bg-slate-800 transition cursor-pointer focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-slate-500"
+                                          x-text="dossierExpandedArticles[art.clean_slug] ? 'Hide' : 'Pins'"></button>
+                                </template>
                               </div>
                             </div>
 
@@ -282,7 +291,29 @@ export function getDomainsStudioHubArticlesHtml() {
                                           </td>
                                           <td class="py-2.5 px-3 font-mono tabular-nums text-[11px]">
                                             <template x-if="p.creator_username">
-                                              <a :href="getCreatorHref(p.creator_username)" class="text-slate-800 dark:text-slate-200 hover:underline truncate max-w-[120px] block" x-text="'@' + p.creator_username"></a>
+                                              <div class="flex flex-col gap-1 min-w-[120px]">
+                                                <div class="flex items-center gap-1 flex-wrap">
+                                                  <a :href="getCreatorNavHref(p.creator_username, p, 'pin')"
+                                                     :target="isCreatorExternalNav(p.creator_username, p, 'pin') ? '_blank' : null"
+                                                     :rel="isCreatorExternalNav(p.creator_username, p, 'pin') ? 'noopener noreferrer' : null"
+                                                     class="text-slate-800 dark:text-slate-200 hover:underline truncate max-w-[120px] block"
+                                                     x-text="'@' + p.creator_username"></a>
+                                                  <template x-if="isCreatorPersonal(p.creator_username, p, 'pin')">
+                                                    <span class="px-1.5 py-0.2 rounded text-[9px] font-sans font-semibold bg-slate-100 dark:bg-slate-800 text-slate-600 dark:text-slate-300 border border-slate-200 dark:border-slate-700">Personal Account</span>
+                                                  </template>
+                                                </div>
+                                                <div class="flex items-center gap-1 flex-wrap">
+                                                  <button type="button"
+                                                          @click="openCreatorVisualFeed(p.creator_username, { domain: dossierDomain, pinId: p.pin_id })"
+                                                          class="px-1.5 py-0.2 rounded text-[9.5px] font-sans font-semibold bg-slate-100 hover:bg-slate-200 dark:bg-slate-800 dark:hover:bg-slate-700 text-slate-700 dark:text-slate-200 border border-slate-200 dark:border-slate-700 transition cursor-pointer focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-slate-500">Quick Peek 50</button>
+                                                  <template x-if="canTrackCreatorInline(p.creator_username, p, 'pin')">
+                                                    <button type="button"
+                                                            @click="handleTrackCreatorClick(p.creator_username, { domain: dossierDomain, pinId: p.pin_id })"
+                                                            :disabled="Boolean(trackCreatorBusy[cleanHandle(p.creator_username).toLowerCase()])"
+                                                            class="px-1.5 py-0.2 rounded text-[9.5px] font-sans font-semibold bg-slate-900 text-white dark:bg-slate-100 dark:text-slate-900 hover:opacity-90 transition cursor-pointer disabled:opacity-50 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-slate-500">+ Track Creator</button>
+                                                  </template>
+                                                </div>
+                                              </div>
                                             </template>
                                             <template x-if="!p.creator_username"><span class="text-slate-400">&mdash;</span></template>
                                           </td>

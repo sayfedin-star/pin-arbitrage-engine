@@ -10,6 +10,7 @@ import { getDomainsClientLeaderboardMembers } from './domains-client-leaderboard
 import { getDomainsClientEnrichmentMembers } from './domains-client-enrichment.mjs';
 import { getDomainsClientDossierMembers } from './domains-client-dossier.mjs';
 import { getDomainsClientDossierFilterMembers } from './domains-client-dossier-filters.mjs';
+import { getDomainsClientCreatorsMembers } from './domains-client-creators.mjs';
 import { getDomainsClientActionsMembers } from './domains-client-actions.mjs';
 
 export function getDomainsClientAppScript() {
@@ -24,6 +25,8 @@ ${getDomainsClientEnrichmentMembers()},
 ${getDomainsClientDossierMembers()},
 
 ${getDomainsClientDossierFilterMembers()},
+
+${getDomainsClientCreatorsMembers()},
 
 ${getDomainsClientActionsMembers()}
       };

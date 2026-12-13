@@ -40,14 +40,15 @@ export function getDomainsClientStateMembers() {
           total_domains: 0,
           top5_monopoly_pct: 0,
           baby_giants_count: 0,
-          multi_account_count: 0,
           avg_pins_per_url: null
         },
         folders: [],
+        _foldersLoadedOnce: false,
         totalDomains: 0,
         currentPage: 1,
         totalPages: 1,
         limit: 50,
+        exportingCsv: false,
 
         // Filters
         searchQuery: '',
@@ -58,9 +59,20 @@ export function getDomainsClientStateMembers() {
         ageFilter: 'all',
         rankFilter: 'all',
         savesFilter: 'all',
+        velocityFilter: 'all',
         sizeFilter: 'all',
         logicMode: 'and',
         sortBy: 'visibility',
+
+        // Zero-404 Creator Lifecycle & Campaign Picker State
+        enrolledCreatorsMap: {},
+        personalCreatorsMap: {},
+        trackCreatorBusy: {},
+        trackCreatorPickerOpen: false,
+        trackCreatorPickerHandle: '',
+        trackCreatorPickerDomain: '',
+        trackCreatorPickerFolderId: '',
+        trackCreatorSubmitting: false,
 
         // Deep Dossier Studio State (/domains/:domain)
         isDossierOpen: Boolean(initialDomain),
@@ -145,9 +157,27 @@ export function getDomainsClientStateMembers() {
               if (folderParam && !this.selectedFolderId) {
                 this.selectedFolderId = String(folderParam);
               }
-              const typeParam = (urlParams.get('type') || '').toLowerCase();
+              const typeParam = (urlParams.get('type') || urlParams.get('domain_type') || '').toLowerCase();
               if (typeParam === 'external' || typeParam === 'linkless') {
                 this.domainTypeFilter = typeParam;
+              }
+              const rawSaves = (urlParams.get('saves_filter') || '').toLowerCase();
+              const rawVel = (urlParams.get('velocity_filter') || urlParams.get('daily_velocity') || urlParams.get('daily_velocity_filter') || '').toLowerCase();
+              const normVel = (tok) => {
+                if (tok === 'vel_5' || tok === 'ge_5') return 'vel_5';
+                if (tok === 'vel_20' || tok === 'ge_20') return 'vel_20';
+                if (tok === 'vel_50' || tok === 'ge_50') return 'vel_50';
+                if (tok === 'vel_100' || tok === 'ge_100') return 'vel_100';
+                return '';
+              };
+              const explicitVel = normVel(rawVel);
+              if (explicitVel) {
+                this.velocityFilter = explicitVel;
+              } else if (rawSaves === 'vel_5' || rawSaves === 'vel_20') {
+                this.velocityFilter = rawSaves;
+              }
+              if (rawSaves && rawSaves !== 'all' && rawSaves !== 'vel_5' && rawSaves !== 'vel_20') {
+                this.savesFilter = rawSaves;
               }
             } catch (_) {}
           }
@@ -169,6 +199,14 @@ export function getDomainsClientStateMembers() {
           this.$watch('selectedFolderId', (val) => { if (!this.scopedFolderId) this.fetchPinnedDomains(val); });
           this.$watch('dossierTab', () => { this._refreshIcons(); });
           this.$watch('dossierHubMode', () => { this._refreshIcons(); });
+          this.$watch('visualFeedMeta', (meta) => {
+            if (!meta || !this.visualFeedUsername) return;
+            if (meta.is_personal_account === true) {
+              this.markCreatorPersonal(this.visualFeedUsername);
+            } else if (meta.is_enrolled_competitor === true) {
+              this.markCreatorEnrolled(this.visualFeedUsername);
+            }
+          });
           const resetDossierPages = () => { this.dossierPinsPage = 1; this.dossierArticlesPage = 1; };
           for (const key of ['dossierSelectedKeyword', 'dossierSearch', 'dossierSort', 'dossierStatusFilter']) {
             this.$watch(key, resetDossierPages);
@@ -266,7 +304,11 @@ export function getDomainsClientStateMembers() {
             username,
             full_name: this.decodeHtmlEntities(rowOrDossier.official_owner_full_name || rowOrDossier.summary?.official_owner_full_name || ''),
             source: String(rowOrDossier.official_owner_source || rowOrDossier.summary?.official_owner_source || 'verified'),
-            is_personal_account: Boolean(rowOrDossier.official_owner_is_personal || rowOrDossier.summary?.official_owner_is_personal)
+            is_personal_account: Boolean(
+              rowOrDossier.official_owner_is_personal ||
+              rowOrDossier.summary?.official_owner_is_personal ||
+              (this.personalCreatorsMap && this.personalCreatorsMap[username.toLowerCase()])
+            )
           };
         },
 
@@ -293,6 +335,6 @@ export function getDomainsClientStateMembers() {
         getDossierAccountRoleLabel(acc) {
           if (this.isSharedHostDomain(this.dossierData || this.dossierDomain)) return 'Contributing Creator';
           if (this.isDossierAccountVerifiedOwner(acc)) return 'Verified Owner · Claimed';
-          return (acc && acc.role === 'PRIMARY_BRAND') ? 'Primary Brand' : 'Contributing Creator';
+          return 'Contributing Creator';
         }`;
 }

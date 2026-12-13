@@ -9,6 +9,7 @@ import { getDomainsStudioHeaderHtml } from './domains-studio-header.mjs';
 import { getDomainsStudioHubArticlesHtml } from './domains-studio-hub-articles.mjs';
 import { getDomainsStudioHubPinsKeywordsHtml } from './domains-studio-hub-pins-keywords.mjs';
 import { getDomainsStudioSecondaryTabsHtml } from './domains-studio-tabs.mjs';
+import { renderDomainsTrackCreatorModal } from './domains-track-creator-modal.mjs';
 import { renderCreatorVisualFeedModal } from '../shared/creator-visual-feed-modal.mjs';
 import { renderClientJsScriptTag, renderPageBootstrapScript } from '../client-assets.mjs';
 import { renderSharedDocumentHead, compactHtmlFragment } from '../shared-head.mjs';
@@ -41,7 +42,7 @@ ${renderSharedDocumentHead({
 <body x-cloak
       class="bg-slate-50 dark:bg-slate-950 text-slate-900 dark:text-slate-100 min-h-screen antialiased flex flex-col font-sans transition-colors duration-150"
       x-data="domainsApp('${safeInitialDomain}'${safeFolderId ? `, '${safeFolderId}'` : ''})"
-      @keydown.escape.window="if (isDossierOpen) closeDossier();">
+      @keydown.escape.window="if (trackCreatorPickerOpen) closeTrackCreatorPicker(); else if (isVisualFeedModalOpen) closeVisualFeedModal(); else if (isDossierOpen) closeDossier();">
 
   ${renderAppSidebar({ activeNav: safeFolderId ? 'campaigns' : 'domains', refreshHandler: 'refreshDomains()' })}
 
@@ -90,6 +91,8 @@ ${renderSharedDocumentHead({
     ${compactHtmlFragment(getDomainsStudioViewHtml({ hasInitialDomain }))}
 
   </main>
+
+  ${compactHtmlFragment(renderDomainsTrackCreatorModal())}
 
   ${compactHtmlFragment(renderCreatorVisualFeedModal())}
 

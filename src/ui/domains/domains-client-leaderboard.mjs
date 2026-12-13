@@ -7,6 +7,7 @@ export function getDomainsClientLeaderboardMembers() {
   return `        async fetchFolders() {
           const applyFolders = (list) => {
             this.folders = Array.isArray(list) ? list : [];
+            this._foldersLoadedOnce = true;
             if (this.scopedFolderId) {
               this.selectedFolderId = String(this.scopedFolderId);
               const matched = this.folders.find(f => String(f.id) === String(this.scopedFolderId));
@@ -125,10 +126,14 @@ export function getDomainsClientLeaderboardMembers() {
         async toggleWatchlistCreator(username) {
           const key = this.normalizeWatchCreator(username);
           if (!key) return;
+          const alreadyWatched = this.watchlistCreators.has(key);
+          if (!alreadyWatched && this.personalCreatorsMap && this.personalCreatorsMap[key]) {
+            this.showToast('Personal accounts cannot be added to Watchlist.', 'warning');
+            return;
+          }
           const busyKey = 'creator:' + key;
           if (this.watchlistBusy[busyKey]) return;
           this.watchlistBusy = { ...this.watchlistBusy, [busyKey]: true };
-          const alreadyWatched = this.watchlistCreators.has(key);
           try {
             const fetchFn = window.safeApiFetch || fetch;
             const res = alreadyWatched
@@ -187,6 +192,31 @@ export function getDomainsClientLeaderboardMembers() {
           this.loadDomains(true);
         },
 
+        buildDomainQueryParams({ page = null, limit = null, forceRefresh = false } = {}) {
+          const params = new URLSearchParams({
+            page: String(page != null ? page : this.currentPage),
+            limit: String(limit != null ? limit : this.limit),
+            sort: this.sortBy,
+            pillar: this.selectedPillar
+          });
+          if (forceRefresh) {
+            params.set('refresh', 'true');
+            params.set('_t', Date.now().toString());
+          }
+          const trimmedSearch = (this.searchQuery || '').trim();
+          if (trimmedSearch) params.set('search', trimmedSearch);
+          if (this.domainTypeFilter && this.domainTypeFilter !== 'all') params.set('domain_type', this.domainTypeFilter);
+          if (this.selectedFolderId) params.set('folder_id', this.selectedFolderId);
+          if (this.selectedAdNetwork && this.selectedAdNetwork !== 'all') params.set('ad_network', this.selectedAdNetwork);
+          if (this.ageFilter && this.ageFilter !== 'all') params.set('age_filter', this.ageFilter);
+          if (this.rankFilter && this.rankFilter !== 'all') params.set('rank_filter', this.rankFilter);
+          if (this.savesFilter && this.savesFilter !== 'all') params.set('saves_filter', this.savesFilter);
+          if (this.velocityFilter && this.velocityFilter !== 'all') params.set('velocity_filter', this.velocityFilter);
+          if (this.sizeFilter && this.sizeFilter !== 'all') params.set('size_filter', this.sizeFilter);
+          if (this.logicMode) params.set('logic_mode', this.logicMode);
+          return params;
+        },
+
         async loadDomains(resetPage = false, forceRefresh = false) {
           if (resetPage) this.currentPage = 1;
           this.loading = true;
@@ -199,49 +229,10 @@ export function getDomainsClientLeaderboardMembers() {
           const signal = this._loadDomainsAbortController.signal;
           const reqSeq = ++this._loadReqSeq;
 
-          const params = new URLSearchParams({
-            page: String(this.currentPage),
-            limit: String(this.limit),
-            sort: this.sortBy,
-            pillar: this.selectedPillar
-          });
-
-          if (forceRefresh) {
-            if (typeof window !== 'undefined' && window.PAE && typeof window.PAE.invalidateBootstrap === 'function') {
-              window.PAE.invalidateBootstrap();
-            }
-            params.set('refresh', 'true');
-            params.set('_t', Date.now().toString());
+          if (forceRefresh && typeof window !== 'undefined' && window.PAE && typeof window.PAE.invalidateBootstrap === 'function') {
+            window.PAE.invalidateBootstrap();
           }
-
-          const trimmedSearch = (this.searchQuery || '').trim();
-          if (trimmedSearch) {
-            params.set('search', trimmedSearch);
-          }
-          if (this.domainTypeFilter && this.domainTypeFilter !== 'all') {
-            params.set('domain_type', this.domainTypeFilter);
-          }
-          if (this.selectedFolderId) {
-            params.set('folder_id', this.selectedFolderId);
-          }
-          if (this.selectedAdNetwork && this.selectedAdNetwork !== 'all') {
-            params.set('ad_network', this.selectedAdNetwork);
-          }
-          if (this.ageFilter && this.ageFilter !== 'all') {
-            params.set('age_filter', this.ageFilter);
-          }
-          if (this.rankFilter && this.rankFilter !== 'all') {
-            params.set('rank_filter', this.rankFilter);
-          }
-          if (this.savesFilter && this.savesFilter !== 'all') {
-            params.set('saves_filter', this.savesFilter);
-          }
-          if (this.sizeFilter && this.sizeFilter !== 'all') {
-            params.set('size_filter', this.sizeFilter);
-          }
-          if (this.logicMode) {
-            params.set('logic_mode', this.logicMode);
-          }
+          const params = this.buildDomainQueryParams({ page: this.currentPage, limit: this.limit, forceRefresh });
 
           try {
             const fetchFn = window.safeApiFetch || fetch;
@@ -317,6 +308,7 @@ export function getDomainsClientLeaderboardMembers() {
             this.ageFilter !== 'all' ||
             this.rankFilter !== 'all' ||
             this.savesFilter !== 'all' ||
+            this.velocityFilter !== 'all' ||
             this.sizeFilter !== 'all' ||
             this.selectedAdNetwork !== 'all' ||
             this.selectedPillar !== 'all' ||
@@ -352,6 +344,7 @@ export function getDomainsClientLeaderboardMembers() {
           this.ageFilter = 'all';
           this.rankFilter = 'all';
           this.savesFilter = 'all';
+          this.velocityFilter = 'all';
           this.sizeFilter = 'all';
           this.logicMode = 'and';
           this.sortBy = 'visibility';
@@ -385,7 +378,7 @@ export function getDomainsClientLeaderboardMembers() {
         },
 
         async togglePinDomain(domain) {
-          if (!domain) return;
+          if (!domain || this.isOrganicDomain(domain)) return;
           const cleanDomain = domain.toLowerCase().trim();
           const targetFolderId = this.scopedFolderId || this.selectedFolderId;
           if (!targetFolderId) {

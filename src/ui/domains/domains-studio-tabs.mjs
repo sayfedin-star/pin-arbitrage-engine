@@ -11,22 +11,22 @@ export function getDomainsStudioSecondaryTabsHtml() {
                   <div class="flex items-center justify-between gap-3 flex-wrap">
                     <div class="flex items-center gap-3.5 min-w-0">
                       <div class="w-10 h-10 rounded-xl flex items-center justify-center font-bold font-mono tabular-nums text-sm shrink-0 border"
-                           :class="isDossierAccountVerifiedOwner(acc) ? 'bg-emerald-50 text-emerald-700 border-emerald-200 dark:bg-emerald-950/60 dark:text-emerald-400 dark:border-emerald-900' : ((!isSharedHostDomain(dossierData || dossierDomain) && acc.role === 'PRIMARY_BRAND') ? 'bg-slate-900 text-white border-slate-900 dark:bg-slate-100 dark:text-slate-900 dark:border-slate-100' : 'bg-slate-100 dark:bg-slate-800 text-slate-700 dark:text-slate-300 border-slate-200 dark:border-slate-700')">
-                        <span x-show="isDossierAccountVerifiedOwner(acc) || (!isSharedHostDomain(dossierData || dossierDomain) && acc.role === 'PRIMARY_BRAND')" class="inline-flex"><i data-lucide="crown" class="w-4 h-4" aria-hidden="true"></i></span>
-                        <span x-show="!isDossierAccountVerifiedOwner(acc) && (isSharedHostDomain(dossierData || dossierDomain) || acc.role !== 'PRIMARY_BRAND')">@</span>
+                           :class="isDossierAccountVerifiedOwner(acc) ? 'bg-emerald-50 text-emerald-700 border-emerald-200 dark:bg-emerald-950/60 dark:text-emerald-400 dark:border-emerald-900' : 'bg-slate-100 dark:bg-slate-800 text-slate-700 dark:text-slate-300 border-slate-200 dark:border-slate-700'">
+                        <span x-show="isDossierAccountVerifiedOwner(acc)" class="inline-flex"><i data-lucide="crown" class="w-4 h-4" aria-hidden="true"></i></span>
+                        <span x-show="!isDossierAccountVerifiedOwner(acc)">@</span>
                       </div>
                       <div class="flex flex-col min-w-0">
                         <div class="flex items-center gap-2 flex-wrap">
-                          <a :href="acc.is_personal_account ? externalPinterestProfileUrl(acc.username) : getCreatorHref(acc.username)"
-                             :target="acc.is_personal_account ? '_blank' : null"
-                             :rel="acc.is_personal_account ? 'noopener noreferrer' : null"
+                          <a :href="getCreatorNavHref(acc.username, acc, 'account')"
+                             :target="isCreatorExternalNav(acc.username, acc, 'account') ? '_blank' : null"
+                             :rel="isCreatorExternalNav(acc.username, acc, 'account') ? 'noopener noreferrer' : null"
                              class="text-sm font-bold font-mono tabular-nums text-slate-900 dark:text-slate-100 hover:underline truncate"
                              x-text="'@' + acc.username"></a>
                           <span class="inline-flex items-center gap-1 text-[10px] font-mono tabular-nums px-2 py-0.5 rounded-full font-semibold border"
-                                :class="isDossierAccountVerifiedOwner(acc) ? 'bg-emerald-50 text-emerald-700 border-emerald-200 dark:bg-emerald-950/60 dark:text-emerald-400 dark:border-emerald-900' : ((!isSharedHostDomain(dossierData || dossierDomain) && acc.role === 'PRIMARY_BRAND') ? 'bg-slate-900 text-white border-slate-900 dark:bg-slate-100 dark:text-slate-900 dark:border-slate-100' : 'bg-slate-100 dark:bg-slate-800 text-slate-700 dark:text-slate-300 border-slate-200 dark:border-slate-700')">
+                                :class="isDossierAccountVerifiedOwner(acc) ? 'bg-emerald-50 text-emerald-700 border-emerald-200 dark:bg-emerald-950/60 dark:text-emerald-400 dark:border-emerald-900' : 'bg-slate-100 dark:bg-slate-800 text-slate-700 dark:text-slate-300 border-slate-200 dark:border-slate-700'">
                             <span x-text="getDossierAccountRoleLabel(acc)"></span>
                           </span>
-                          <template x-if="acc.is_personal_account">
+                          <template x-if="isCreatorPersonal(acc.username, acc, 'account')">
                             <span class="inline-flex items-center text-[10px] font-sans font-semibold px-2 py-0.5 rounded-full bg-slate-100 dark:bg-slate-800 text-slate-700 dark:text-slate-300 border border-slate-200 dark:border-slate-700">Personal Account</span>
                           </template>
                         </div>
@@ -67,19 +67,27 @@ export function getDomainsStudioSecondaryTabsHtml() {
                           <span x-text="isCreatorWatchlisted(acc.username) ? 'Watchlisted' : 'Watchlist'"></span>
                         </button>
                       </template>
+                      <template x-if="canTrackCreatorInline(acc.username, acc, 'account')">
+                        <button type="button"
+                                @click="handleTrackCreatorClick(acc.username, { domain: dossierDomain })"
+                                :disabled="Boolean(trackCreatorBusy[cleanHandle(acc.username).toLowerCase()])"
+                                class="px-3 py-1.5 rounded-xl bg-slate-900 hover:bg-slate-800 text-white dark:bg-slate-100 dark:text-slate-900 dark:hover:bg-white text-xs font-semibold transition inline-flex items-center gap-1 cursor-pointer disabled:opacity-50 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-slate-500">
+                          <span x-text="trackCreatorBusy[cleanHandle(acc.username).toLowerCase()] ? 'Tracking...' : '+ Track Creator'">+ Track Creator</span>
+                        </button>
+                      </template>
                       <button type="button"
                               @click="openCreatorVisualFeed(acc.username, { domain: dossierDomain })"
                               class="px-3 py-1.5 rounded-xl bg-slate-50 hover:bg-slate-100 dark:bg-slate-800 dark:hover:bg-slate-700 text-slate-800 dark:text-slate-200 border border-slate-200 dark:border-slate-700 text-xs font-semibold transition inline-flex items-center gap-1 cursor-pointer focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-slate-500">
                         <span>Quick Peek 50</span>
                       </button>
-                      <template x-if="!acc.is_personal_account">
+                      <template x-if="!isCreatorExternalNav(acc.username, acc, 'account')">
                         <a :href="getCreatorHref(acc.username)"
                            class="px-3 py-1.5 rounded-xl bg-slate-100 hover:bg-slate-200 dark:bg-slate-800 dark:hover:bg-slate-700 text-slate-800 dark:text-slate-200 border border-slate-200 dark:border-slate-700 text-xs font-semibold transition font-mono tabular-nums inline-flex items-center gap-1">
                           <span>Profile</span>
                           <i data-lucide="arrow-up-right" class="w-3 h-3" aria-hidden="true"></i>
                         </a>
                       </template>
-                      <template x-if="acc.is_personal_account">
+                      <template x-if="isCreatorExternalNav(acc.username, acc, 'account')">
                         <a :href="externalPinterestProfileUrl(acc.username)" target="_blank" rel="noopener noreferrer"
                            class="px-3 py-1.5 rounded-xl bg-slate-100 hover:bg-slate-200 dark:bg-slate-800 dark:hover:bg-slate-700 text-slate-800 dark:text-slate-200 border border-slate-200 dark:border-slate-700 text-xs font-semibold transition font-mono tabular-nums inline-flex items-center gap-1">
                           <span>Pinterest</span>
