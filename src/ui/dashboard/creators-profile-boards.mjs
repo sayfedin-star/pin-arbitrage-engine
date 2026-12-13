@@ -78,7 +78,7 @@ export function renderCreatorsProfileBoards() {
                   <button type="button" @click="openCreatorVisualFeed(activeCreator.username)"
                           class="inline-flex h-9 items-center gap-1.5 px-3.5 rounded-xl border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-900 hover:bg-slate-100 dark:hover:bg-slate-800 text-xs font-semibold text-slate-700 dark:text-slate-200 transition cursor-pointer focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-slate-500">
                     <i data-lucide="grid-2x2" class="w-3.5 h-3.5" aria-hidden="true"></i>
-                    <span>Show 50 Pins (Pidgets)</span>
+                    <span>Quick Peek 50</span>
                   </button>
                   <button type="button" @click="dispatchCreatorCrawlScope('full_sweep')" :disabled="isSyncingActiveCreator"
                           class="inline-flex h-9 items-center gap-1.5 px-3.5 rounded-xl bg-slate-900 text-white hover:bg-slate-800 dark:bg-slate-100 dark:text-slate-900 dark:hover:bg-white text-xs font-semibold transition disabled:opacity-50 cursor-pointer focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-slate-500">
@@ -254,18 +254,25 @@ export function renderCreatorsProfileBoards() {
                 </table>
               </div>
 
-              <!-- Pagination -->
+              <!-- Standardized Pagination (10 | 25 | 50 | 100) -->
               <div x-show="!isLoadingBoards && filteredCreatorBoards.length > 0"
-                   class="flex items-center justify-between border-t border-slate-200 dark:border-slate-800 px-5 py-3 bg-slate-50 dark:bg-slate-950/60 text-xs text-slate-500 dark:text-slate-400">
+                   class="flex flex-wrap items-center justify-between gap-2 border-t border-slate-200 dark:border-slate-800 px-5 py-3 bg-slate-50 dark:bg-slate-950/60 text-xs text-slate-500 dark:text-slate-400">
                 <span class="font-mono tabular-nums"
-                      x-text="'Showing ' + ((creatorBoardPage - 1) * (creatorBoardPageSize || 20) + 1) + '–' + Math.min(creatorBoardPage * (creatorBoardPageSize || 20), filteredCreatorBoards.length) + ' of ' + filteredCreatorBoards.length + ' boards'"></span>
+                      x-text="'Showing ' + ((creatorBoardPage - 1) * (creatorBoardPageSize || 10) + 1) + '–' + Math.min(creatorBoardPage * (creatorBoardPageSize || 10), filteredCreatorBoards.length) + ' of ' + filteredCreatorBoards.length + ' boards'"></span>
                 <div class="flex items-center gap-2">
+                  <select x-model.number="creatorBoardPageSize" @change="creatorBoardPage = 1" aria-label="Boards rows per page"
+                          class="h-7 rounded-lg border border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-900 px-2 text-xs font-semibold text-slate-700 dark:text-slate-300 cursor-pointer">
+                    <option value="10">10 / page</option>
+                    <option value="25">25 / page</option>
+                    <option value="50">50 / page</option>
+                    <option value="100">100 / page</option>
+                  </select>
                   <button type="button" @click="creatorBoardPage = Math.max(1, creatorBoardPage - 1)" :disabled="creatorBoardPage <= 1"
                           class="rounded-lg border border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-900 px-3 py-1 text-xs font-semibold text-slate-700 dark:text-slate-300 disabled:opacity-40 cursor-pointer">Previous</button>
                   <span class="font-mono tabular-nums text-slate-700 dark:text-slate-300"
-                        x-text="'Page ' + creatorBoardPage + ' / ' + Math.max(1, Math.ceil(filteredCreatorBoards.length / (creatorBoardPageSize || 20)))"></span>
-                  <button type="button" @click="creatorBoardPage = creatorBoardPage + 1"
-                          :disabled="creatorBoardPage >= Math.ceil(filteredCreatorBoards.length / (creatorBoardPageSize || 20))"
+                        x-text="'Page ' + creatorBoardPage + ' / ' + creatorBoardsTotalPages"></span>
+                  <button type="button" @click="creatorBoardPage = Math.min(creatorBoardsTotalPages, creatorBoardPage + 1)"
+                          :disabled="creatorBoardPage >= creatorBoardsTotalPages"
                           class="rounded-lg border border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-900 px-3 py-1 text-xs font-semibold text-slate-700 dark:text-slate-300 disabled:opacity-40 cursor-pointer">Next</button>
                 </div>
               </div>

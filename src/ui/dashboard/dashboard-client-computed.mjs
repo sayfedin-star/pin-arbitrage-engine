@@ -17,6 +17,50 @@ export function getDashboardClientComputedMembers() {
           );
         },
 
+        get activeCreatorVerifiedDomains() {
+          const list = this.activeCreatorDetail?.verified_domains || this.activeCreatorDetail?.profile?.verified_domains || this.activeCreator?.verified_domains || [];
+          return Array.isArray(list) ? list.filter(Boolean) : [];
+        },
+
+        get activeCreatorMeta() {
+          const d = this.activeCreatorDetail || {};
+          const p = d.profile || {};
+          const c = this.activeCreator || {};
+          const dom = d.primary_verified_domain || p.primary_verified_domain || p.website_domain || d.bio_domain || p.bio_domain || '';
+          const isSharedOnly = (d.is_bio_shared_host === true || p.is_bio_shared_host === true) && !d.primary_verified_domain && !p.primary_verified_domain;
+          return {
+            domain: dom,
+            website_url: p.website_url || d.website_url || c.website_url || (dom ? ('https://' + dom) : ''),
+            verified_domain: (d.verified_domain === true || p.verified_domain === true || c.verified_domain === true) && !isSharedOnly,
+            is_verified_merchant: d.is_verified_merchant === true || p.is_verified_merchant === true || c.is_verified_merchant === true,
+            is_removed_404: d.is_removed_404 === true || p.is_removed_404 === true || c.is_removed_404 === true,
+            removed_at: d.removed_at || p.removed_at || c.removed_at || null,
+            at_reach_cap: d.at_reach_cap === true || p.at_reach_cap === true || c.at_reach_cap === true,
+            at_views_cap: d.at_views_cap === true || p.at_views_cap === true || c.at_views_cap === true,
+            last_pin_at: d.last_pin_at || p.last_pin_at || p.last_pin_date || null,
+            oldest_board_at: d.oldest_board_at || p.oldest_board_at || null,
+            oldest_indexed_pin_at: d.oldest_indexed_pin_at || p.oldest_indexed_pin_at || null,
+            campaigns: Array.isArray(d.campaigns) ? d.campaigns : (Array.isArray(p.campaigns) ? p.campaigns : (Array.isArray(c.campaigns) ? c.campaigns : []))
+          };
+        },
+
+        get curatorDomainPinsCount() {
+          return Number(this.activeCreatorDetail?.curator_domain_pins_count ?? this.activeCreatorDetail?.profile?.curator_domain_pins_count ?? 0);
+        },
+
+        get creatorPinCoverageLabel() {
+          const profileTotal = Number(this.activeCreatorDetail?.total_pins ?? this.activeCreatorDetail?.profile?.total_pins ?? this.activeCreator?.total_pins ?? 0);
+          const indexedRaw = this.activeCreatorDetail?.indexed_public_pins_count ?? this.activeCreatorDetail?.profile?.indexed_public_pins_count ?? this.activeCreatorCatalogTotal;
+          const indexedCount = Number(indexedRaw || 0);
+          if (this.hasActiveCreatorFullSweep() || indexedCount > 0) {
+            if (profileTotal > 0 && indexedCount > 0 && profileTotal !== indexedCount) {
+              return this.formatNumber(profileTotal) + ' profile total · ' + this.formatNumber(indexedCount) + ' unique public pins indexed';
+            }
+            if (indexedCount > 0) return this.formatNumber(indexedCount) + ' unique public pins indexed';
+          }
+          return 'Profile total';
+        },
+
         get filteredCompetitors() {
           let list = this.competitors || [];
           if (this.competitorFilter === 'surges') {
@@ -175,12 +219,14 @@ export function getDashboardClientComputedMembers() {
           const aggA = getMonthAgg(baseMonth);
           const aggB = getMonthAgg(targetMonth);
           const calc = (key) => {
-            if (!aggA || !aggB) return { diff: 0, pct: 0 };
+            if (!aggA || !aggB) return { diff: 0, pct: 0, atCap: false };
             const vA = aggA[key] || 0;
             const vB = aggB[key] || 0;
+            const atCap = (key === 'reach' || key === 'views') && (this.isAtMetricCap(vA) || this.isAtMetricCap(vB));
+            if (atCap) return { diff: 0, pct: 0, atCap: true };
             const diff = vB - vA;
             const pct = vA > 0 ? Number(((diff / vA) * 100).toFixed(1)) : 0;
-            return { diff, pct };
+            return { diff, pct, atCap: false };
           };
           return { reach: calc('reach'), views: calc('views'), followers: calc('followers'), pins: calc('pins') };
         },
@@ -189,16 +235,20 @@ export function getDashboardClientComputedMembers() {
           const list = [...(this.activeCreatorSnapshots || [])].sort((a, b) => new Date(a.recorded_date || a.created_at || 0) - new Date(b.recorded_date || b.created_at || 0));
           return list.map((s, idx) => {
             const prev = idx > 0 ? list[idx - 1] : null;
+            const reachCap = this.isAtMetricCap(s.monthly_reach, s.at_reach_cap) || Boolean(prev && this.isAtMetricCap(prev.monthly_reach, prev.at_reach_cap));
+            const viewsCap = this.isAtMetricCap(s.profile_views, s.at_views_cap) || Boolean(prev && this.isAtMetricCap(prev.profile_views, prev.at_views_cap));
             return {
               ...s,
+              reach_at_cap: reachCap,
+              views_at_cap: viewsCap,
               delta_pins: prev ? (Number(s.total_pins || 0) - Number(prev.total_pins || 0)) : null,
-              delta_reach: prev ? (Number(s.monthly_reach || 0) - Number(prev.monthly_reach || 0)) : null,
-              delta_views: prev ? (Number(s.profile_views || 0) - Number(prev.profile_views || 0)) : null
+              delta_reach: (prev && !reachCap) ? (Number(s.monthly_reach || 0) - Number(prev.monthly_reach || 0)) : null,
+              delta_views: (prev && !viewsCap) ? (Number(s.profile_views || 0) - Number(prev.profile_views || 0)) : null
             };
           });
         },
 
-        get paginatedCreatorSnapshots() {
+        get filteredCreatorSnapshotRows() {
           let list = [...this.creatorSnapshotsWithDeltas];
           if (this.creatorSelectedMonth !== 'all') {
             list = list.filter(s => {
@@ -206,10 +256,19 @@ export function getDashboardClientComputedMembers() {
               return (d.getFullYear() + '-' + String(d.getMonth() + 1).padStart(2, '0')) === this.creatorSelectedMonth;
             });
           }
-          list.reverse();
-          if (this.creatorSnapTimeframe === 'all') return list;
-          const sz = Number(this.creatorSnapTimeframe) || 7;
-          const start = (this.creatorSnapPage - 1) * sz;
+          return list.reverse();
+        },
+
+        get creatorSnapshotsTotalPages() {
+          const sz = Math.max(1, Number(this.creatorSnapTimeframe) || 10);
+          return Math.max(1, Math.ceil((this.filteredCreatorSnapshotRows.length || 0) / sz));
+        },
+
+        get paginatedCreatorSnapshots() {
+          const list = this.filteredCreatorSnapshotRows;
+          const sz = Math.max(1, Number(this.creatorSnapTimeframe) || 10);
+          const page = Math.min(Math.max(1, Number(this.creatorSnapPage) || 1), this.creatorSnapshotsTotalPages);
+          const start = (page - 1) * sz;
           return list.slice(start, start + sz);
         },
 
@@ -220,9 +279,11 @@ export function getDashboardClientComputedMembers() {
           }
           const latest = slice[0];
           const earliest = slice[slice.length - 1];
+          const reachAtCap = this.isAtMetricCap(latest.monthly_reach, latest.at_reach_cap) || this.isAtMetricCap(earliest.monthly_reach, earliest.at_reach_cap);
+          const viewsAtCap = this.isAtMetricCap(latest.profile_views, latest.at_views_cap) || this.isAtMetricCap(earliest.profile_views, earliest.at_views_cap);
           return {
-            reach: this.formatDelta(Number(latest.monthly_reach || 0) - Number(earliest.monthly_reach || 0)),
-            views: this.formatDelta(Number(latest.profile_views || 0) - Number(earliest.profile_views || 0)),
+            reach: reachAtCap ? 'At 10M+ cap' : this.formatDelta(Number(latest.monthly_reach || 0) - Number(earliest.monthly_reach || 0)),
+            views: viewsAtCap ? 'At 10M+ cap' : this.formatDelta(Number(latest.profile_views || 0) - Number(earliest.profile_views || 0)),
             pins: this.formatDelta(Number(latest.total_pins || 0) - Number(earliest.total_pins || 0))
           };
         },
@@ -333,10 +394,16 @@ export function getDashboardClientComputedMembers() {
           return list;
         },
 
+        get creatorBoardsTotalPages() {
+          const sz = Math.max(1, Number(this.creatorBoardPageSize) || 10);
+          return Math.max(1, Math.ceil((this.filteredCreatorBoards.length || 0) / sz));
+        },
+
         get paginatedCreatorBoards() {
           const list = this.filteredCreatorBoards;
-          const sz = this.creatorBoardPageSize || 20;
-          const start = (this.creatorBoardPage - 1) * sz;
+          const sz = Math.max(1, Number(this.creatorBoardPageSize) || 10);
+          const page = Math.min(Math.max(1, Number(this.creatorBoardPage) || 1), this.creatorBoardsTotalPages);
+          const start = (page - 1) * sz;
           return list.slice(start, start + sz);
         },
 

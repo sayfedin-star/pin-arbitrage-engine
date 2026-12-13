@@ -4,6 +4,7 @@
  * View B: Self-Contained Account Studio (Overview, Account Pins, Conditional Website Links, Boards Intelligence)
  */
 import { renderCreatorsLedgerView } from './creators-ledger-view.mjs';
+import { renderCreatorPreviewState } from './creators-preview-state.mjs';
 import { renderCreatorsProfileOverview } from './creators-profile-overview.mjs';
 import { renderCreatorsProfilePins } from './creators-profile-pins.mjs';
 import { renderCreatorsProfileUrls } from './creators-profile-urls.mjs';
@@ -15,6 +16,8 @@ export function getDashboardCreatorsHtml({ safeFolderId = '' } = {}) {
     <div x-show="currentTab === 'creators_archive'" x-cloak class="space-y-6">
 
 ${renderCreatorsLedgerView({ safeFolderId })}
+
+${renderCreatorPreviewState()}
 
       <!-- VIEW B: SELF-CONTAINED ACCOUNT STUDIO -->
       <template x-if="activeCreator">
@@ -29,60 +32,65 @@ ${renderCreatorsLedgerView({ safeFolderId })}
             </button>
 
             <div class="flex items-center gap-2 flex-wrap self-start sm:self-auto">
-              <!-- Watchlist Toggle + Mode Selector (Full Sweep vs Metrics Only) -->
-              <div class="inline-flex items-center rounded-xl border border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-900 p-0.5">
-                <button type="button" @click="toggleCreatorWatchlist(activeCreator)"
-                        class="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg text-xs font-semibold transition cursor-pointer focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-slate-500"
-                        :class="isCreatorWatchlisted(activeCreator.username)
-                          ? 'bg-slate-900 text-white dark:bg-slate-100 dark:text-slate-900'
-                          : 'text-slate-700 dark:text-slate-300 hover:bg-slate-100 dark:hover:bg-slate-800'">
-                  <span x-show="isCreatorWatchlisted(activeCreator.username)" class="inline-flex items-center gap-1">
-                    <i data-lucide="check" class="w-3.5 h-3.5" aria-hidden="true"></i>
-                    <span>Watchlisted</span>
-                  </span>
-                  <span x-show="!isCreatorWatchlisted(activeCreator.username)" class="inline-flex items-center gap-1">
-                    <i data-lucide="plus" class="w-3.5 h-3.5" aria-hidden="true"></i>
-                    <span>Watchlist</span>
-                  </span>
-                </button>
-                <template x-if="isCreatorWatchlisted(activeCreator.username)">
-                  <select :value="getCreatorWatchlistItem(activeCreator.username)?.sweep_mode || 'metrics_only'"
-                          @change="setActiveCreatorWatchlistMode($event.target.value)"
-                          aria-label="Watchlist sweep mode"
-                          class="h-8 pl-2 pr-2.5 bg-transparent text-xs font-semibold text-slate-700 dark:text-slate-300 focus:outline-none cursor-pointer border-l border-slate-200 dark:border-slate-800 ml-0.5">
-                    <option value="metrics_only">Metrics Only</option>
-                    <option value="full_sweep">Full Sweep</option>
-                  </select>
-                </template>
-              </div>
+              <!-- Personal Watchlist Bookmark Toggle (Strictly Isolated) -->
+              <button type="button" @click="toggleCreatorWatchlist(activeCreator)"
+                      class="inline-flex h-9 items-center gap-1.5 px-3 rounded-xl text-xs font-semibold transition cursor-pointer focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-slate-500"
+                      :class="isCreatorWatchlisted(activeCreator.username)
+                        ? 'bg-slate-900 text-white dark:bg-slate-100 dark:text-slate-900'
+                        : 'border border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-900 text-slate-700 dark:text-slate-300 hover:bg-slate-50 dark:hover:bg-slate-800'">
+                <span x-show="isCreatorWatchlisted(activeCreator.username)" class="inline-flex items-center gap-1">
+                  <i data-lucide="check" class="w-3.5 h-3.5" aria-hidden="true"></i>
+                  <span>Watchlisted</span>
+                </span>
+                <span x-show="!isCreatorWatchlisted(activeCreator.username)" class="inline-flex items-center gap-1">
+                  <i data-lucide="plus" class="w-3.5 h-3.5" aria-hidden="true"></i>
+                  <span>Watchlist</span>
+                </span>
+              </button>
 
-              <!-- Show 50 Pins (Live Pidgets Preview) -->
+              <!-- Quick Peek 50 -->
               <button type="button" @click="openCreatorVisualFeed(activeCreator.username)"
                       class="inline-flex h-9 items-center justify-center gap-1.5 rounded-xl border border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-900 px-3 text-xs font-semibold text-slate-700 dark:text-slate-300 hover:bg-slate-50 dark:hover:bg-slate-800 transition cursor-pointer focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-slate-500">
                 <i data-lucide="grid-2x2" class="w-3.5 h-3.5" aria-hidden="true"></i>
-                <span>Show 50 Pins</span>
+                <span>Quick Peek 50</span>
               </button>
 
-              <!-- View on Pinterest -->
-              <a :href="'https://www.pinterest.com/' + encodeURIComponent(cleanHandle(activeCreator.username)) + '/'"
+              <!-- Pinterest External Profile Link -->
+              <a :href="externalPinterestProfileUrl(activeCreator.username)"
                  target="_blank" rel="noopener noreferrer"
                  class="inline-flex h-9 items-center justify-center gap-1.5 rounded-xl border border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-900 px-3 text-xs font-semibold text-slate-700 dark:text-slate-300 hover:bg-slate-50 dark:hover:bg-slate-800 transition focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-slate-500">
-                <span>View on Pinterest</span>
+                <span>Pinterest</span>
                 <i data-lucide="external-link" class="w-3.5 h-3.5" aria-hidden="true"></i>
               </a>
 
-              <!-- Unified 4-Scope [Crawl] Dropdown -->
-              <div class="relative" @keydown.escape.window="crawlMenuOpen = false">
-                <button type="button" @click="crawlMenuOpen = !crawlMenuOpen" :disabled="isSyncingActiveCreator"
-                        aria-haspopup="menu" :aria-expanded="crawlMenuOpen ? 'true' : 'false'"
-                        class="inline-flex h-9 items-center justify-center gap-1.5 rounded-xl bg-slate-900 text-white hover:bg-slate-800 dark:bg-slate-100 dark:text-slate-900 dark:hover:bg-white px-4 text-xs font-semibold transition disabled:opacity-50 cursor-pointer focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-slate-500">
-                  <i data-lucide="refresh-cw" class="w-3.5 h-3.5" :class="isSyncingActiveCreator ? 'animate-spin' : ''" aria-hidden="true"></i>
-                  <span x-text="isSyncingActiveCreator ? 'Crawling...' : 'Crawl'">Crawl</span>
-                  <i data-lucide="chevron-down" class="w-3.5 h-3.5" aria-hidden="true"></i>
-                </button>
+              <!-- Primary Crawl Control: Upgrade to Full Sweep (Metrics Only) or Unified Sync (Full Sweep) -->
+              <div class="relative inline-flex items-center" @keydown.escape.window="crawlMenuOpen = false">
+                <template x-if="!hasActiveCreatorFullSweep()">
+                  <div class="inline-flex items-center rounded-xl bg-slate-900 text-white dark:bg-slate-100 dark:text-slate-900 overflow-hidden">
+                    <button type="button" @click="dispatchCreatorCrawlScope('full_sweep')" :disabled="isSyncingActiveCreator"
+                            class="inline-flex h-9 items-center gap-1.5 px-3.5 text-xs font-semibold hover:bg-slate-800 dark:hover:bg-white transition disabled:opacity-50 cursor-pointer focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-slate-500">
+                      <i data-lucide="layers" class="w-3.5 h-3.5" :class="isSyncingActiveCreator ? 'animate-spin' : ''" aria-hidden="true"></i>
+                      <span x-text="isSyncingActiveCreator ? 'Upgrading...' : 'Upgrade to Full Sweep'">Upgrade to Full Sweep</span>
+                    </button>
+                    <button type="button" @click="crawlMenuOpen = !crawlMenuOpen" :disabled="isSyncingActiveCreator"
+                            aria-haspopup="menu" :aria-expanded="crawlMenuOpen ? 'true' : 'false'" aria-label="More sync options"
+                            class="inline-flex h-9 items-center px-2 border-l border-white/15 dark:border-slate-900/15 hover:bg-slate-800 dark:hover:bg-white transition disabled:opacity-50 cursor-pointer focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-slate-500">
+                      <i data-lucide="chevron-down" class="w-3.5 h-3.5" aria-hidden="true"></i>
+                    </button>
+                  </div>
+                </template>
+                <template x-if="hasActiveCreatorFullSweep()">
+                  <button type="button" @click="crawlMenuOpen = !crawlMenuOpen" :disabled="isSyncingActiveCreator"
+                          aria-haspopup="menu" :aria-expanded="crawlMenuOpen ? 'true' : 'false'"
+                          class="inline-flex h-9 items-center justify-center gap-1.5 rounded-xl bg-slate-900 text-white hover:bg-slate-800 dark:bg-slate-100 dark:text-slate-900 dark:hover:bg-white px-4 text-xs font-semibold transition disabled:opacity-50 cursor-pointer focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-slate-500">
+                    <i data-lucide="refresh-cw" class="w-3.5 h-3.5" :class="isSyncingActiveCreator ? 'animate-spin' : ''" aria-hidden="true"></i>
+                    <span x-text="isSyncingActiveCreator ? 'Syncing...' : 'Sync'">Sync</span>
+                    <i data-lucide="chevron-down" class="w-3.5 h-3.5" aria-hidden="true"></i>
+                  </button>
+                </template>
 
                 <div x-show="crawlMenuOpen" x-cloak @click.away="crawlMenuOpen = false" role="menu" aria-label="Creator crawl scopes"
-                     class="absolute right-0 mt-2 w-72 rounded-2xl border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-900 shadow-xl p-1.5 z-40 space-y-0.5">
+                     class="absolute right-0 top-full mt-2 w-72 rounded-2xl border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-900 shadow-xl p-1.5 z-40 space-y-0.5">
                   <button type="button" role="menuitem" @click="dispatchCreatorCrawlScope('metrics_only')"
                           class="w-full text-left px-3 py-2 rounded-xl hover:bg-slate-100 dark:hover:bg-slate-800 transition cursor-pointer">
                     <div class="text-xs font-semibold text-slate-900 dark:text-slate-100">Metrics Only (Pulse)</div>
@@ -125,25 +133,35 @@ ${renderCreatorsLedgerView({ safeFolderId })}
                        x-text="cleanHandle(activeCreator.username).slice(0, 1).toUpperCase() || '?'"></div>
                 </template>
 
-                <div class="space-y-1 min-w-0">
+                <div class="space-y-1.5 min-w-0">
                   <div class="flex flex-wrap items-center gap-2">
                     <h1 class="text-xl sm:text-2xl font-bold tracking-tight text-slate-900 dark:text-slate-100 truncate"
                         x-text="decodeText(activeCreator.display_name || cleanHandle(activeCreator.username))"></h1>
-                    <template x-if="activeCreatorDetail?.profile?.website_domain && hasOfficialDomainInStudio()">
-                      <a :href="'/domains/' + encodeURIComponent(activeCreatorDetail.profile.website_domain)"
+                    <template x-if="activeCreatorMeta.is_removed_404">
+                      <span class="inline-flex items-center px-2 py-0.5 rounded-md text-[11px] font-semibold bg-rose-50 text-rose-700 border border-rose-200 dark:bg-rose-950/60 dark:text-rose-300 dark:border-rose-800/70"
+                            x-text="activeCreatorMeta.removed_at ? ('Removed · 404 · ' + formatLocaleDate(activeCreatorMeta.removed_at)) : 'Removed · 404'"></span>
+                    </template>
+                    <template x-if="activeCreatorMeta.is_verified_merchant">
+                      <span class="inline-flex items-center gap-1 rounded-md bg-slate-900 text-white dark:bg-slate-100 dark:text-slate-900 px-2 py-0.5 text-[10px] font-semibold">
+                        <i data-lucide="badge-check" class="w-3 h-3" aria-hidden="true"></i>
+                        <span>Verified Merchant</span>
+                      </span>
+                    </template>
+                    <template x-if="activeCreatorMeta.domain && hasOfficialDomainInStudio()">
+                      <a :href="'/domains/' + encodeURIComponent(activeCreatorMeta.domain)"
                          class="inline-flex items-center gap-1 rounded-lg bg-slate-100 dark:bg-slate-800 px-2.5 py-0.5 text-[11px] font-mono tabular-nums font-medium text-slate-700 dark:text-slate-300 border border-slate-200 dark:border-slate-700 hover:bg-slate-200 dark:hover:bg-slate-700 transition">
                         <i data-lucide="globe" class="w-3 h-3 shrink-0" aria-hidden="true"></i>
-                        <span x-text="activeCreatorDetail.profile.website_domain"></span>
-                        <span x-show="activeCreatorDetail.profile.verified_domain" class="text-slate-500 dark:text-slate-400">· Verified</span>
+                        <span x-text="activeCreatorMeta.domain"></span>
+                        <span x-show="activeCreatorMeta.verified_domain" class="text-emerald-700 dark:text-emerald-400 font-semibold">· Verified</span>
                       </a>
                     </template>
-                    <template x-if="activeCreatorDetail?.profile?.website_domain && !hasOfficialDomainInStudio()">
-                      <a :href="safeUrl(activeCreatorDetail?.profile?.website_url || ('https://' + activeCreatorDetail.profile.website_domain))"
+                    <template x-if="activeCreatorMeta.domain && !hasOfficialDomainInStudio()">
+                      <a :href="safeUrl(activeCreatorMeta.website_url)"
                          target="_blank" rel="noopener noreferrer"
                          class="inline-flex items-center gap-1 rounded-lg bg-slate-100 dark:bg-slate-800 px-2.5 py-0.5 text-[11px] font-mono tabular-nums font-medium text-slate-700 dark:text-slate-300 border border-slate-200 dark:border-slate-700 hover:bg-slate-200 dark:hover:bg-slate-700 transition">
                         <i data-lucide="globe" class="w-3 h-3 shrink-0" aria-hidden="true"></i>
-                        <span x-text="activeCreatorDetail.profile.website_domain"></span>
-                        <span x-show="activeCreatorDetail.profile.verified_domain" class="text-slate-500 dark:text-slate-400">· Verified</span>
+                        <span x-text="activeCreatorMeta.domain"></span>
+                        <span x-show="activeCreatorMeta.verified_domain" class="text-emerald-700 dark:text-emerald-400 font-semibold">· Verified</span>
                         <i data-lucide="external-link" class="w-2.5 h-2.5 shrink-0" aria-hidden="true"></i>
                       </a>
                     </template>
@@ -152,9 +170,13 @@ ${renderCreatorsLedgerView({ safeFolderId })}
                   <div class="flex flex-wrap items-center gap-2 text-xs text-slate-500 dark:text-slate-400 font-mono tabular-nums">
                     <span class="text-slate-700 dark:text-slate-300" x-text="'@' + cleanHandle(activeCreator.username)"></span>
                     <span>·</span>
-                    <span x-text="'Last Pin: ' + (activeCreatorDetail?.profile?.last_pin_date || '—')"></span>
+                    <span x-text="'Last Pin: ' + formatLocaleDate(activeCreatorMeta.last_pin_at)"></span>
                     <span>·</span>
                     <span x-text="(activeCreatorBoards.length || activeCreator.total_boards || 0) + ' boards'"></span>
+                    <template x-for="camp in activeCreatorMeta.campaigns.slice(0, 3)" :key="'hdr-camp-' + (camp.folder_id || camp.name)">
+                      <span class="inline-flex items-center px-1.5 py-0.5 rounded font-sans text-[10px] font-medium bg-slate-100 dark:bg-slate-800 text-slate-700 dark:text-slate-300 border border-slate-200 dark:border-slate-700"
+                            x-text="decodeText(camp.name)"></span>
+                    </template>
                   </div>
 
                   <template x-if="activeCreatorDetail?.profile?.bio">
@@ -169,11 +191,14 @@ ${renderCreatorsLedgerView({ safeFolderId })}
           <!-- 7-Cell Bento Telemetry Ribbon (Account Reach + Catalog Totals) -->
           <div class="rounded-2xl border border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-900 overflow-hidden">
             <div class="grid grid-cols-2 lg:grid-cols-5 divide-y lg:divide-y-0 lg:divide-x divide-slate-200 dark:divide-slate-800">
-              <!-- Cell 1: Total audience (+24h) -->
+              <!-- Cell 1: Total audience (+24h / 10M+ cap) -->
               <div class="p-4 sm:p-5 flex flex-col justify-between gap-2">
                 <div class="flex items-center justify-between gap-2">
                   <span class="text-[11px] uppercase tracking-wider text-slate-500 dark:text-slate-400 font-semibold">Total audience</span>
-                  <template x-if="Number(activeCreator.delta_reach_24h ?? activeCreatorDetail?.deltas?.reach?.change ?? 0) > 0">
+                  <template x-if="isAtMetricCap(activeCreator.monthly_reach, activeCreatorMeta.at_reach_cap)">
+                    <span class="rounded-md px-1.5 py-0.5 text-[10px] font-semibold bg-amber-50 text-amber-800 border border-amber-200 dark:bg-amber-950/60 dark:text-amber-300 dark:border-amber-800/60">At 10M+ cap</span>
+                  </template>
+                  <template x-if="!isAtMetricCap(activeCreator.monthly_reach, activeCreatorMeta.at_reach_cap) && Number(activeCreator.delta_reach_24h ?? activeCreatorDetail?.deltas?.reach?.change ?? 0) > 0">
                     <span class="rounded-md px-1.5 py-0.5 text-[10px] font-semibold font-mono tabular-nums bg-emerald-50 text-emerald-700 dark:bg-emerald-950/60 dark:text-emerald-400"
                           x-text="'+' + formatNumber(activeCreator.delta_reach_24h ?? activeCreatorDetail?.deltas?.reach?.change) + ' 24h'"></span>
                   </template>
@@ -182,15 +207,18 @@ ${renderCreatorsLedgerView({ safeFolderId })}
                   <div class="text-xl sm:text-2xl font-bold tracking-tight text-slate-900 dark:text-slate-100 font-mono tabular-nums"
                        x-text="formatCeilingMetric(activeCreator.monthly_reach)"></div>
                   <div class="mt-0.5 text-[11px] font-mono tabular-nums text-slate-500 dark:text-slate-400"
-                       x-text="formatDelta(activeCreator.delta_reach_24h ?? activeCreatorDetail?.deltas?.reach?.change, ' vs prev')"></div>
+                       x-text="formatCeilingDelta(activeCreator.delta_reach_24h ?? activeCreatorDetail?.deltas?.reach?.change, activeCreator.monthly_reach, { suffix: ' vs prev', atCap: activeCreatorMeta.at_reach_cap })"></div>
                 </div>
               </div>
 
-              <!-- Cell 2: Impressions -->
+              <!-- Cell 2: Impressions (+24h / 10M+ cap) -->
               <div class="p-4 sm:p-5 flex flex-col justify-between gap-2">
                 <div class="flex items-center justify-between gap-2">
                   <span class="text-[11px] uppercase tracking-wider text-slate-500 dark:text-slate-400 font-semibold">Impressions</span>
-                  <template x-if="Number(activeCreator.delta_views_24h ?? activeCreatorDetail?.deltas?.views?.change ?? 0) > 0">
+                  <template x-if="isAtMetricCap(activeCreator.profile_views, activeCreatorMeta.at_views_cap)">
+                    <span class="rounded-md px-1.5 py-0.5 text-[10px] font-semibold bg-amber-50 text-amber-800 border border-amber-200 dark:bg-amber-950/60 dark:text-amber-300 dark:border-amber-800/60">At 10M+ cap</span>
+                  </template>
+                  <template x-if="!isAtMetricCap(activeCreator.profile_views, activeCreatorMeta.at_views_cap) && Number(activeCreator.delta_views_24h ?? activeCreatorDetail?.deltas?.views?.change ?? 0) > 0">
                     <span class="rounded-md px-1.5 py-0.5 text-[10px] font-semibold font-mono tabular-nums bg-emerald-50 text-emerald-700 dark:bg-emerald-950/60 dark:text-emerald-400"
                           x-text="'+' + formatNumber(activeCreator.delta_views_24h ?? activeCreatorDetail?.deltas?.views?.change) + ' 24h'"></span>
                   </template>
@@ -199,7 +227,7 @@ ${renderCreatorsLedgerView({ safeFolderId })}
                   <div class="text-xl sm:text-2xl font-bold tracking-tight text-slate-900 dark:text-slate-100 font-mono tabular-nums"
                        x-text="formatCeilingMetric(activeCreator.profile_views)"></div>
                   <div class="mt-0.5 text-[11px] font-mono tabular-nums text-slate-500 dark:text-slate-400"
-                       x-text="formatDelta(activeCreator.delta_views_24h ?? activeCreatorDetail?.deltas?.views?.change, ' vs prev')"></div>
+                       x-text="formatCeilingDelta(activeCreator.delta_views_24h ?? activeCreatorDetail?.deltas?.views?.change, activeCreator.profile_views, { suffix: ' vs prev', atCap: activeCreatorMeta.at_views_cap })"></div>
                 </div>
               </div>
 
@@ -214,14 +242,14 @@ ${renderCreatorsLedgerView({ safeFolderId })}
                 </div>
               </div>
 
-              <!-- Cell 4: Total catalog pins -->
+              <!-- Cell 4: Total catalog pins (honest profile total vs unique public pins indexed) -->
               <div class="p-4 sm:p-5 flex flex-col justify-between gap-2">
                 <span class="text-[11px] uppercase tracking-wider text-slate-500 dark:text-slate-400 font-semibold">Total catalog pins</span>
                 <div>
                   <div class="text-xl sm:text-2xl font-bold tracking-tight text-slate-900 dark:text-slate-100 font-mono tabular-nums"
-                       x-text="formatNumber(activeCreator.total_pins || (hasActiveCreatorFullSweep() ? activeCreatorCatalogTotal : 0) || 0)"></div>
+                       x-text="formatNumber(activeCreatorDetail?.total_pins ?? activeCreator.total_pins ?? (hasActiveCreatorFullSweep() ? activeCreatorCatalogTotal : 0) ?? 0)"></div>
                   <div class="mt-0.5 text-[11px] font-mono tabular-nums text-slate-500 dark:text-slate-400"
-                       x-text="hasActiveCreatorFullSweep() ? (formatNumber(activeCreatorCatalogTotal || 0) + ' indexed') : 'Profile total'"></div>
+                       x-text="creatorPinCoverageLabel"></div>
                 </div>
               </div>
 
@@ -304,7 +332,7 @@ ${renderCreatorsLedgerView({ safeFolderId })}
 
               <button type="button" id="creator-tab-top_urls" role="tab" aria-controls="creator-panel-top_urls"
                       :aria-selected="activeCreatorTab === 'top_urls' ? 'true' : 'false'" :tabindex="activeCreatorTab === 'top_urls' ? 0 : -1"
-                      x-show="externalUrlsCount > 0" @click="switchCreatorTab('top_urls')" @keydown="onCreatorTabKeydown($event, 'top_urls')"
+                      @click="switchCreatorTab('top_urls')" @keydown="onCreatorTabKeydown($event, 'top_urls')"
                       class="flex items-center gap-2 px-3.5 py-2 text-xs font-semibold rounded-lg transition cursor-pointer whitespace-nowrap focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-slate-500"
                       :class="activeCreatorTab === 'top_urls' ? 'bg-slate-900 text-white dark:bg-slate-100 dark:text-slate-900' : 'text-slate-600 dark:text-slate-400 hover:text-slate-900 dark:hover:text-slate-100'">
                 <i data-lucide="link" class="w-3.5 h-3.5" aria-hidden="true"></i>

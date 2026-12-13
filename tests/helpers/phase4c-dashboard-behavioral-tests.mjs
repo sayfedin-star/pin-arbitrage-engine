@@ -41,7 +41,8 @@ export async function runPhase4CDashboardBehavioralTests() {
   assert.equal(/\bMy Accounts\b/i.test(combinedDash), false, 'dashboard must purge legacy My Accounts filter');
   assert.equal(/GHA 20-Runner/i.test(combinedDash), false, 'dashboard must purge legacy GHA 20-Runner modal');
   assert.ok(dashHtml.includes('All Creators') && dashHtml.includes('24h Surges') && dashHtml.includes('Watchlisted'), 'Calm Creators Radar must render all 3 monochrome filters');
-  assert.ok(dashHtml.includes('externalUrlsCount'), 'Account Studio must conditionally gate Website Links on externalUrlsCount');
+  assert.ok(dashHtml.includes('id="creator-tab-top_urls"') && dashHtml.includes('externalUrlsCount'), 'Account Studio must always render Website Links tab with externalUrlsCount badge');
+  assert.equal(dashHtml.includes('x-show="externalUrlsCount > 0"'), false, 'Phase 3A: Website Links tab must never hide via x-show="externalUrlsCount > 0"');
 
   // 2. Live VM instantiation & Alpine Proxy binding audit
   const requests = [];
@@ -169,10 +170,10 @@ export async function runPhase4CDashboardBehavioralTests() {
   assert.equal(rig.win.PAE.formatVelocity(0.04), '0/d', 'PAE.formatVelocity(0.04) must render 0/d');
   assert.equal(rig.win.PAE.formatVelocity('   '), '—', 'PAE.formatVelocity whitespace must render em-dash');
 
-  // 5. Account Studio: Watchlist toggle + mode switch, Boards Intelligence, conditional Website Links, Power Filter bulk tracking (filter + ids)
+  // 5. Account Studio: Watchlist toggle + mode switch, Boards Intelligence, always-visible Website Links, Power Filter bulk tracking (filter + ids)
   app.activeCreator = { id: 2, username: 'rocket_baker', total_boards: 0 };
   app.activeCreatorDetail = { top_urls_count: 0 };
-  assert.equal(app.externalUrlsCount, 0, 'Website Links tab must stay hidden when externalUrlsCount === 0');
+  assert.equal(app.externalUrlsCount, 0, 'Website Links badge reports 0 when externalUrlsCount === 0 while tab remains visible');
 
   await app.toggleCreatorWatchlist('rocket_baker');
   assert.equal(app.isCreatorWatchlisted('rocket_baker'), true);

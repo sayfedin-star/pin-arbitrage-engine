@@ -86,6 +86,19 @@ export function getDashboardClientRouterMembers() {
             const handle = second.replace(/^@+/, '').trim();
             if (handle) {
               const thirdLower = third.toLowerCase();
+              if (thirdLower && !CREATOR_SUB_TABS[thirdLower]) {
+                const decodedThird = _safeDecode(third);
+                this.openCreatorByHandle(handle, 'overview', false).then(() => {
+                  if (!this.activeCreator) return;
+                  const targetSlug = this.normalizeBoardSlug(decodedThird);
+                  const matchBoard = (this.activeCreatorBoards || []).find(b =>
+                    this.normalizeBoardSlug(b.name) === targetSlug ||
+                    (b.name || '').toLowerCase() === decodedThird.replace(/-/g, ' ').toLowerCase()
+                  ) || { name: decodedThird.replace(/-/g, ' ') };
+                  this.openBoardPage(matchBoard, this.activeCreator, false);
+                });
+                return;
+              }
               const tab = thirdLower && CREATOR_SUB_TABS[thirdLower] ? CREATOR_SUB_TABS[thirdLower] : 'overview';
               if (thirdLower === 'tracked-pins') this.creatorPinsViewMode = 'tracked';
               this.openCreatorByHandle(handle, tab, false);
@@ -180,6 +193,9 @@ export function getDashboardClientRouterMembers() {
           const handle = this.cleanHandle(creator.username).toLowerCase();
           if (!handle) return;
 
+          this.creatorPreviewState = null;
+          this.isEnrollingPreviewCreator = false;
+          this.includeCurators = false;
           this.activeCreatorTab = tab || 'overview';
           this.currentTab = 'creators_archive';
           this.activeBoardName = null;
@@ -204,6 +220,10 @@ export function getDashboardClientRouterMembers() {
           this.activeCreatorAllPinsPage = 1;
           this.activeCreatorTrackedPinsPage = 1;
           this.activeCreatorTrackedPinsTotalPages = 1;
+          this.trackedPinsEnrollmentFilter = 'all';
+          this.trackedPinsSearch = '';
+          this.trackedPinsSort = 'velocity_desc';
+          this.selectedTrackedPinIds = [];
           this.selectedCreatorPinIds = [];
           this.selectAllFilteredMode = false;
           this.selectedBoardIds = [];
@@ -237,12 +257,11 @@ export function getDashboardClientRouterMembers() {
           }
 
           if (typeof window !== 'undefined') {
-            window.scrollTo({ top: 0, behavior: 'smooth' });
+            if (typeof window.scrollTo === 'function') window.scrollTo({ top: 0, behavior: 'smooth' });
             if (updateHistory) {
-              let targetPath = '/@' + encodeURIComponent(handle);
-              if (this.activeCreatorTab === 'top_urls') targetPath += '/links';
-              else if (this.activeCreatorTab === 'all_pins') targetPath += '/all-pins';
-              else if (this.activeCreatorTab === 'boards') targetPath += '/boards';
+              const subSeg = this.activeCreatorTab === 'top_urls' ? 'links'
+                : (this.activeCreatorTab === 'all_pins' ? 'all-pins' : (this.activeCreatorTab === 'boards' ? 'boards' : ''));
+              const targetPath = this.creatorProfileHref(handle, subSeg);
               if (window.location.pathname !== targetPath) {
                 window.history.pushState({ creator: handle, tab: this.activeCreatorTab }, '', targetPath);
               }
@@ -255,6 +274,7 @@ export function getDashboardClientRouterMembers() {
           const detailParams = new URLSearchParams();
           detailParams.set('username', handle);
           if (numericId) detailParams.set('id', String(numericId));
+          detailParams.set('include_curators', this.includeCurators ? 'true' : 'false');
 
           try {
             const detailRes = await (window.apiFetch || fetch)(
@@ -264,14 +284,19 @@ export function getDashboardClientRouterMembers() {
             if (!detailReq.isCurrent()) return;
 
             if (!detailRes.ok) {
-              this.closeCreatorProfile(false);
-              this.showToast('Creator profile @' + handle + ' is not tracked yet.', 'warning');
+              if (detailRes.status === 404) {
+                await this._probeUnenrolledCreatorPreview(handle, detailReq);
+                return;
+              }
+              this.activeCreator = null;
+              this.creatorPreviewState = { status: 'not_found', username: handle, message: 'Could not load profile @' + handle + ' right now.' };
               return;
             }
 
             const freshDetail = await detailRes.json();
             if (!detailReq.isCurrent()) return;
 
+            this.creatorPreviewState = null;
             this.activeCreatorDetail = freshDetail;
             if (typeof this._hydrateDomainWatchlistFromDetail === 'function') this._hydrateDomainWatchlistFromDetail(freshDetail);
             this.activeCreatorSnapshots = this.freezeRows(freshDetail.snapshots || []);
@@ -284,12 +309,8 @@ export function getDashboardClientRouterMembers() {
               this._clientCache.creators.set(handle, { detail: freshDetail, cachedAt: Date.now() });
             }
 
-            if (this.activeCreatorTab === 'top_urls' && this.externalUrlsCount <= 0) {
-              this.activeCreatorTab = 'overview';
-            }
-
             const fetches = [this.fetchCreatorAllPins(), this.fetchCreatorTrackedPins()];
-            if (this.activeCreatorTab === 'top_urls' && this.externalUrlsCount > 0) {
+            if (this.activeCreatorTab === 'top_urls') {
               fetches.push(this.fetchCreatorTopUrls());
             } else if (this.activeCreatorTab === 'boards') {
               fetches.push(this.fetchCreatorBoards(this.activeCreator, true));
@@ -319,15 +340,13 @@ export function getDashboardClientRouterMembers() {
 
         switchCreatorTab(tab) {
           this._abortGates('creator_pins', 'creator_urls', 'creator_boards');
-          const nextTab = (tab === 'top_urls' && this.externalUrlsCount <= 0) ? 'overview' : tab;
+          const nextTab = tab || 'overview';
           this.activeCreatorTab = nextTab;
 
           if (this.activeCreator) {
             const cleanU = this.cleanHandle(this.activeCreator.username).toLowerCase();
-            let targetPath = '/@' + encodeURIComponent(cleanU);
-            if (nextTab === 'top_urls') targetPath += '/links';
-            else if (nextTab === 'all_pins') targetPath += '/all-pins';
-            else if (nextTab === 'boards') targetPath += '/boards';
+            const subSeg = nextTab === 'top_urls' ? 'links' : (nextTab === 'all_pins' ? 'all-pins' : (nextTab === 'boards' ? 'boards' : ''));
+            const targetPath = this.creatorProfileHref(cleanU, subSeg);
             if (typeof window !== 'undefined' && window.location.pathname !== targetPath) {
               window.history.pushState({ creator: cleanU, tab: nextTab }, '', targetPath);
             }
@@ -345,12 +364,16 @@ export function getDashboardClientRouterMembers() {
 
         closeCreatorProfile(updateHistory = true) {
           this.activeCreator = null;
+          this.creatorPreviewState = null;
+          this.isEnrollingPreviewCreator = false;
+          this.includeCurators = false;
           this.activeCreatorDetail = null;
           this.activeCreatorAllPins = [];
           this.activeCreatorTrackedPins = [];
           this.activeCreatorTrackedPinsTotal = 0;
           this.activeCreatorTrackedPinsPage = 1;
           this.activeCreatorTrackedPinsTotalPages = 1;
+          this.selectedTrackedPinIds = [];
           this.activeCreatorBoards = [];
           this.activeCreatorSnapshots = [];
           this.activeCreatorTopUrls = [];

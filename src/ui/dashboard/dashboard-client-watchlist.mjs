@@ -26,15 +26,7 @@ export function getDashboardClientWatchlistMembers() {
 
         extractCreatorDomain(c) {
           if (!c) return '';
-          if (c.website_domain) return String(c.website_domain).trim();
-          const raw = String(c.website_url || '').trim();
-          if (!raw) return '';
-          try {
-            const u = new URL(raw.startsWith('http') ? raw : ('https://' + raw));
-            return u.hostname.replace(/^www\\./i, '');
-          } catch (_) {
-            return raw.replace(/^https?:\\/\\/(?:www\\.)?/i, '').replace(/\\/.*$/, '');
-          }
+          return this.extractCleanDomain(c);
         },
 
         isCreatorWatchlisted(creatorOrUsername) {
@@ -209,9 +201,6 @@ export function getDashboardClientWatchlistMembers() {
           if (typeof this.fetchCreatorBoards === 'function') fetches.push(this.fetchCreatorBoards(this.activeCreator, true));
           if (typeof this.fetchCreatorTopUrls === 'function') fetches.push(this.fetchCreatorTopUrls());
           if (fetches.length > 0) await Promise.allSettled(fetches);
-          if (this.activeCreatorTab === 'top_urls' && this.externalUrlsCount <= 0) {
-            this.activeCreatorTab = 'overview';
-          }
         },
 
         async toggleCreatorWatchlist(creator) {
