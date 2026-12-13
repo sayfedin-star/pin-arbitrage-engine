@@ -302,17 +302,20 @@ export function getDomainsStudioHubArticlesHtml() {
                                                     <span class="px-1.5 py-0.2 rounded text-[9px] font-sans font-semibold bg-slate-100 dark:bg-slate-800 text-slate-600 dark:text-slate-300 border border-slate-200 dark:border-slate-700">Personal Account</span>
                                                   </template>
                                                 </div>
-                                                <div class="flex items-center gap-1 flex-wrap">
-                                                  <button type="button"
-                                                          @click="openCreatorVisualFeed(p.creator_username, { domain: dossierDomain, pinId: p.pin_id })"
-                                                          class="px-1.5 py-0.2 rounded text-[9.5px] font-sans font-semibold bg-slate-100 hover:bg-slate-200 dark:bg-slate-800 dark:hover:bg-slate-700 text-slate-700 dark:text-slate-200 border border-slate-200 dark:border-slate-700 transition cursor-pointer focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-slate-500">Quick Peek 50</button>
-                                                  <template x-if="canTrackCreatorInline(p.creator_username, p, 'pin')">
+                                                <template x-if="!isCreatorPersonal(p.creator_username, p, 'pin')">
+                                                  <div class="flex items-center gap-1 flex-wrap">
                                                     <button type="button"
-                                                            @click="handleTrackCreatorClick(p.creator_username, { domain: dossierDomain, pinId: p.pin_id })"
-                                                            :disabled="Boolean(trackCreatorBusy[cleanHandle(p.creator_username).toLowerCase()])"
-                                                            class="px-1.5 py-0.2 rounded text-[9.5px] font-sans font-semibold bg-slate-900 text-white dark:bg-slate-100 dark:text-slate-900 hover:opacity-90 transition cursor-pointer disabled:opacity-50 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-slate-500">+ Track Creator</button>
-                                                  </template>
-                                                </div>
+                                                            @click="openCreatorVisualFeed(p.creator_username, { domain: dossierDomain, pinId: p.pin_id })"
+                                                            :aria-label="'Quick Peek 50 pins for @' + p.creator_username"
+                                                            class="px-1.5 py-0.2 rounded text-[9.5px] font-sans font-semibold bg-slate-100 hover:bg-slate-200 dark:bg-slate-800 dark:hover:bg-slate-700 text-slate-700 dark:text-slate-200 border border-slate-200 dark:border-slate-700 transition cursor-pointer focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-slate-500">Quick Peek 50</button>
+                                                    <template x-if="canTrackCreatorInline(p.creator_username, p, 'pin')">
+                                                      <button type="button"
+                                                              @click="handleTrackCreatorClick(p.creator_username, { domain: dossierDomain, pinId: p.pin_id })"
+                                                              :disabled="Boolean(trackCreatorBusy[cleanHandle(p.creator_username).toLowerCase()])"
+                                                              class="px-1.5 py-0.2 rounded text-[9.5px] font-sans font-semibold bg-slate-900 text-white dark:bg-slate-100 dark:text-slate-900 hover:opacity-90 transition cursor-pointer disabled:opacity-50 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-slate-500">+ Track Creator</button>
+                                                    </template>
+                                                  </div>
+                                                </template>
                                               </div>
                                             </template>
                                             <template x-if="!p.creator_username"><span class="text-slate-400">&mdash;</span></template>

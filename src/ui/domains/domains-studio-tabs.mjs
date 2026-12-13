@@ -75,11 +75,14 @@ export function getDomainsStudioSecondaryTabsHtml() {
                           <span x-text="trackCreatorBusy[cleanHandle(acc.username).toLowerCase()] ? 'Tracking...' : '+ Track Creator'">+ Track Creator</span>
                         </button>
                       </template>
-                      <button type="button"
-                              @click="openCreatorVisualFeed(acc.username, { domain: dossierDomain })"
-                              class="px-3 py-1.5 rounded-xl bg-slate-50 hover:bg-slate-100 dark:bg-slate-800 dark:hover:bg-slate-700 text-slate-800 dark:text-slate-200 border border-slate-200 dark:border-slate-700 text-xs font-semibold transition inline-flex items-center gap-1 cursor-pointer focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-slate-500">
-                        <span>Quick Peek 50</span>
-                      </button>
+                      <template x-if="!isCreatorPersonal(acc.username, acc, 'account')">
+                        <button type="button"
+                                @click="openCreatorVisualFeed(acc.username, { domain: dossierDomain })"
+                                :aria-label="'Quick Peek 50 pins for @' + acc.username"
+                                class="px-3 py-1.5 rounded-xl bg-slate-50 hover:bg-slate-100 dark:bg-slate-800 dark:hover:bg-slate-700 text-slate-800 dark:text-slate-200 border border-slate-200 dark:border-slate-700 text-xs font-semibold transition inline-flex items-center gap-1 cursor-pointer focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-slate-500">
+                          <span>Quick Peek 50</span>
+                        </button>
+                      </template>
                       <template x-if="!isCreatorExternalNav(acc.username, acc, 'account')">
                         <a :href="getCreatorHref(acc.username)"
                            class="px-3 py-1.5 rounded-xl bg-slate-100 hover:bg-slate-200 dark:bg-slate-800 dark:hover:bg-slate-700 text-slate-800 dark:text-slate-200 border border-slate-200 dark:border-slate-700 text-xs font-semibold transition font-mono tabular-nums inline-flex items-center gap-1">

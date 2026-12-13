@@ -127,7 +127,7 @@ export function getDomainsClientLeaderboardMembers() {
           const key = this.normalizeWatchCreator(username);
           if (!key) return;
           const alreadyWatched = this.watchlistCreators.has(key);
-          if (!alreadyWatched && this.personalCreatorsMap && this.personalCreatorsMap[key]) {
+          if (!alreadyWatched && this.isCreatorPersonal(key)) {
             this.showToast('Personal accounts cannot be added to Watchlist.', 'warning');
             return;
           }
@@ -153,6 +153,9 @@ export function getDomainsClientLeaderboardMembers() {
                 });
             if (!res.ok) {
               const errData = await res.json().catch(() => ({}));
+              if (!alreadyWatched && this.isPersonalAccountApiRejection(res.status, errData)) {
+                this.markCreatorPersonal(key);
+              }
               throw new Error(errData.error || errData.message || ('HTTP ' + res.status));
             }
             const next = new Set(this.watchlistCreators);

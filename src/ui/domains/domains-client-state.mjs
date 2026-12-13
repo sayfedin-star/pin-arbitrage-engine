@@ -12,7 +12,7 @@ export function getDomainsClientStateMembers() {
           defaultColorFallback: '#64748b',
           decodeMethodNames: ['decodeHtmlEntities']
         }),
-        ...window.PAE.createVisualFeedMixin({ toastMethodName: 'showToast' }),
+        ..._vfMixin,
         _sharedMultiTenantHosts: new Set(${SHARED_HOSTS_JSON}),
         scopedFolderId: scopedFolderId || '',
         activeFolder: null,

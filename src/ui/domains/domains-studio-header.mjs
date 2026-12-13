@@ -185,10 +185,13 @@ export function getDomainsStudioHeaderHtml() {
                 <template x-if="isCreatorPersonal(getVerifiedOfficialOwner(dossierData).username, dossierData, 'owner')">
                   <span class="px-1.5 py-0.5 rounded bg-slate-100 dark:bg-slate-800 text-slate-700 dark:text-slate-300 border border-slate-200 dark:border-slate-700 text-[10px] font-sans font-semibold">Personal Account</span>
                 </template>
-                <button type="button"
-                        @click="openCreatorVisualFeed(getVerifiedOfficialOwner(dossierData).username, { domain: dossierDomain })"
-                        class="px-1.5 py-0.5 rounded bg-white dark:bg-slate-900 text-slate-700 dark:text-slate-200 border border-emerald-200 dark:border-emerald-900 text-[10px] font-sans font-semibold hover:bg-slate-100 dark:hover:bg-slate-800 transition cursor-pointer focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-slate-500">Quick Peek 50</button>
-                <template x-if="!isCreatorExternalNav(getVerifiedOfficialOwner(dossierData).username, dossierData, 'owner')">
+                <template x-if="!isCreatorPersonal(getVerifiedOfficialOwner(dossierData).username, dossierData, 'owner')">
+                  <button type="button"
+                          @click="openCreatorVisualFeed(getVerifiedOfficialOwner(dossierData).username, { domain: dossierDomain })"
+                          :aria-label="'Quick Peek 50 pins for @' + getVerifiedOfficialOwner(dossierData).username"
+                          class="px-1.5 py-0.5 rounded bg-white dark:bg-slate-900 text-slate-700 dark:text-slate-200 border border-emerald-200 dark:border-emerald-900 text-[10px] font-sans font-semibold hover:bg-slate-100 dark:hover:bg-slate-800 transition cursor-pointer focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-slate-500">Quick Peek 50</button>
+                </template>
+                <template x-if="!isCreatorPersonal(getVerifiedOfficialOwner(dossierData).username, dossierData, 'owner')">
                   <button type="button"
                           @click="toggleWatchlistCreator(getVerifiedOfficialOwner(dossierData).username)"
                           :disabled="Boolean(watchlistBusy['creator:' + normalizeWatchCreator(getVerifiedOfficialOwner(dossierData).username)])"

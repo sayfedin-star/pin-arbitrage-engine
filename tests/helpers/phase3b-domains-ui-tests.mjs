@@ -280,7 +280,8 @@ export async function runPillar3B2Zero404AndCampaignPickerTests() {
   // Personal account cannot be added to Watchlist and dynamic markCreatorPersonal hides Surface 4 Watchlist strictly
   const domHtml = getDomainsPageHtml();
   assert.ok(domHtml.includes('<template x-if="!isCreatorPersonal(acc.username, acc, \'account\')">'), 'Surface 4 must gate Watchlist strictly on !isCreatorPersonal');
-  assert.ok(domHtml.includes('<template x-if="!isCreatorExternalNav(getVerifiedOfficialOwner(d).username, d, \'owner\')">'), 'Surface 1 must expose Watchlist toggle strictly for enrolled verified owners');
+  assert.ok(domHtml.includes('<template x-if="!isCreatorPersonal(getVerifiedOfficialOwner(d).username, d, \'owner\')">'), 'Surface 1 must gate official owner Watchlist and Quick Peek 50 strictly on !isCreatorPersonal');
+  assert.ok(domHtml.includes('<template x-if="!isCreatorPersonal(getVerifiedOfficialOwner(dossierData).username, dossierData, \'owner\')">'), 'Surface 3 must gate official owner Watchlist and Quick Peek 50 strictly on !isCreatorPersonal');
   app.watchlistCreators = new Set(['dynamic_pers']);
   const dynAcc = { username: 'dynamic_pers', is_personal_account: false, is_tracked_in_workspace: false };
   assert.equal(app.isCreatorPersonal('dynamic_pers', dynAcc, 'account'), false);
