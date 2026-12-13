@@ -28,6 +28,24 @@ import { schedulePostCrawlFanout } from '../modules/fanout/post-crawl-fanout.mjs
 
 const safeOptNum = (v, fb) => ((typeof v === 'number' || typeof v === 'string') && v !== '' && Number.isFinite(Number(v)) ? Number(v) : fb);
 
+function isPidgetsHostAlias(host) {
+  const norm = String(host || '').trim().toLowerCase();
+  return norm === 'pidgets' || norm === 'widgets' || norm === 'widgets.pinterest.com';
+}
+
+function shouldTripDirectCrawlErrorBreaker(err) {
+  const status = Number(err?.status);
+  const msg = String(err?.message || '');
+  const isRateLimit = status === 429 || err?.rate_limited === true || msg.includes('429');
+  const isForbidden = status === 403 || msg.includes('403');
+  if (!isRateLimit && !isForbidden) return { trip: false, host: 'www' };
+  const rawHost = String(err?.host || 'www').trim().toLowerCase() || 'www';
+  if (isPidgetsHostAlias(rawHost)) {
+    return { trip: isRateLimit, host: 'pidgets' };
+  }
+  return { trip: true, host: rawHost };
+}
+
 export async function executeDirectCreatorCrawl({
   sql, env, ctx, reply, body, numericWid, folderId = null, dispatchMode, targetBoardsInfo, resolvedTargets
 }) {
@@ -85,12 +103,9 @@ export async function executeDirectCreatorCrawl({
       return apiOk({ execution_mode: 'direct', crawl_mode: 'pulse_only', results });
     } catch (err) {
       if (isTransientPgConnectionError(err)) throw err;
-      if (err?.message && (err.message.includes('429') || err.message.includes('403'))) {
-        const errHost = err?.host || 'www';
-        const isPidgetsHost = errHost === 'pidgets' || errHost === 'widgets';
-        if (!isPidgetsHost || err.message.includes('429')) {
-          safeWaitUntil(ctx, () => tripPinterestCircuitBreaker(env, `Rate limit in dispatch-crawl pulse: ${err.message}`, 900, errHost), 'tripPinterestCircuitBreaker');
-        }
+      const tripInfo = shouldTripDirectCrawlErrorBreaker(err);
+      if (tripInfo.trip) {
+        safeWaitUntil(ctx, () => tripPinterestCircuitBreaker(env, `Rate limit in dispatch-crawl pulse: ${err.message}`, 900, tripInfo.host), 'tripPinterestCircuitBreaker');
       }
       return apiError('DIRECT_PULSE_FAILED', redactSecrets(err?.message || String(err)), 500);
     }
@@ -165,15 +180,16 @@ export async function executeDirectCreatorCrawl({
           ...(pinSyncRes?.stopped_reason ? { stopped_reason: pinSyncRes.stopped_reason } : {})
         });
         if (pinSyncRes?.rate_limited || pinSyncRes?.stopped_reason === 'rate_limited') {
-          const rlHost = pinSyncRes?.rate_limited_host || 'www';
-          const isPidgetsIsolated403 = (rlHost === 'pidgets' || rlHost === 'widgets') && Number(pinSyncRes?.status) === 403;
+          const rawRlHost = pinSyncRes?.rate_limited_host || 'www';
+          const isPidgetsRlHost = isPidgetsHostAlias(rawRlHost);
+          const isPidgetsIsolated403 = isPidgetsRlHost && Number(pinSyncRes?.status) === 403;
           if (!isPidgetsIsolated403) {
             rateLimited = true;
             await tripPinterestCircuitBreaker(
               env,
               `Rate limit in direct board crawl (@${primary.username}): ${redactSecrets(pinSyncRes?.error || 'HTTP 429/403')}`,
               900,
-              rlHost
+              isPidgetsRlHost ? 'pidgets' : rawRlHost
             ).catch(() => {});
             break;
           }
@@ -214,12 +230,9 @@ export async function executeDirectCreatorCrawl({
       await invalidateCreatorsCache(numericWid);
       schedulePostCrawlFanout({ sql, env, ctx, workspaceId: numericWid, folderId, source: 'creators_direct_full_sweep', scopes: ['creators', 'pins', 'domains', 'folders'] });
     } catch (err) {
-      if (err?.message && (err.message.includes('429') || err.message.includes('403'))) {
-        const errHost = err?.host || 'www';
-        const isPidgetsHost = errHost === 'pidgets' || errHost === 'widgets';
-        if (!isPidgetsHost || err.message.includes('429')) {
-          await tripPinterestCircuitBreaker(env, `Rate limit in direct dispatch-crawl: ${err.message}`, 900, errHost).catch(() => {});
-        }
+      const tripInfo = shouldTripDirectCrawlErrorBreaker(err);
+      if (tripInfo.trip) {
+        await tripPinterestCircuitBreaker(env, `Rate limit in direct dispatch-crawl: ${err.message}`, 900, tripInfo.host).catch(() => {});
       }
     }
   }, 'creatorFullSweep');

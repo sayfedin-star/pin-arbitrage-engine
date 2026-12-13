@@ -113,10 +113,11 @@ export async function runLayer1Pidgets403IsolationTests() {
     }
   });
   aimd.recordFailure('widgets', 403);
-  aimd.recordFailure('widgets', 403);
-  assert.equal(aimd.getLimit('widgets'), 8, 'widgets AIMD must not throttle on 403');
-  aimd.recordFailure('widgets', 429);
-  assert.equal(aimd.getLimit('widgets'), 4, 'widgets AIMD must halve on 429');
+  aimd.recordFailure('pidgets', 403);
+  aimd.recordFailure('widgets.pinterest.com', 403);
+  assert.deepEqual([aimd.getLimit('widgets'), aimd.getLimit('www')], [8, 6], 'widgets/pidgets 403 must leave both widgets and www unchanged');
+  aimd.recordFailure('pidgets', 429);
+  assert.deepEqual([aimd.getLimit('widgets'), aimd.getLimit('www')], [4, 6], 'pidgets 429 must halve widgets without touching www');
   aimd.recordFailure('widgets', 503);
   assert.equal(aimd.getLimit('widgets'), 2, 'widgets AIMD must halve on 503');
   aimd.recordFailure('widgets', 'timeout');
@@ -389,23 +390,18 @@ export async function runLayer3BoardHarvester403Tests() {
     env, usePidgets: true, useBoardFeed: false,
     fetchBoardPinsPidgetsFn: async () => ({ ok: false, status: 403, rate_limited: false, error: 'HTTP 403', pins: [] }),
     fetchBoardRssPubDatesFn: async () => ({ ok: true, status: 200, pubDatesByPinId: new Map() }),
-    fetchBoardSectionsFn: async () => ({ ok: true, sections: [] }),
-    fetchSectionPinsPidgetsFn: async () => ({ ok: true, pins: [] }),
-    fetchPinsBatchFromPidgetsFn: async () => new Map()
+    fetchBoardSectionsFn: async () => ({ ok: true, sections: [] }), fetchSectionPinsPidgetsFn: async () => ({ ok: true, pins: [] }), fetchPinsBatchFromPidgetsFn: async () => new Map()
   });
   assert.deepEqual([singleRes.ok, singleRes.rate_limited, singleRes.pidgets_skipped_403, singleRes.board_stats], [true, false, true, null]);
 
   const fanoutRes = await syncAllCompetitorBoardPins(syncSql, 77, 'chef_stage', {
     env, syncBoardsFirst: false, usePidgets: true, useBoardFeed: false,
     fetchBoardPinsPidgetsFn: async (_u, slug) => (
-      slug === 'locked'
-        ? { ok: false, status: 403, rate_limited: false, error: 'HTTP 403', pins: [] }
+      slug === 'locked' ? { ok: false, status: 403, rate_limited: false, error: 'HTTP 403', pins: [] }
         : { ok: true, status: 200, pins: [{ pin_id: '200000000002', title: 'Open Pin', save_count: 300, repin_count: 40 }] }
     ),
     fetchBoardRssPubDatesFn: async () => ({ ok: true, status: 200, pubDatesByPinId: new Map() }),
-    fetchBoardSectionsFn: async () => ({ ok: true, sections: [] }),
-    fetchSectionPinsPidgetsFn: async () => ({ ok: true, pins: [] }),
-    fetchPinsBatchFromPidgetsFn: async () => new Map()
+    fetchBoardSectionsFn: async () => ({ ok: true, sections: [] }), fetchSectionPinsPidgetsFn: async () => ({ ok: true, pins: [] }), fetchPinsBatchFromPidgetsFn: async () => new Map()
   });
   assert.deepEqual([fanoutRes.ok, fanoutRes.boards_crawled, fanoutRes.total_pins_ingested, fanoutRes.stopped_reason], [true, 2, 1, null]);
   assert.equal(await isBreakerOpen(env, 'pidgets'), false);
@@ -416,6 +412,20 @@ export async function runLayer3BoardHarvester403Tests() {
   });
   assert.deepEqual([feed403.rate_limited, feed403.rate_limited_host], [true, 'www']);
   assert.equal(await isBreakerOpen(env, 'www'), true);
+  await resetAllTransportState(env);
+
+  // 3e. Exception catch path in syncAllCompetitorBoardPins: widgets.pinterest.com 403 stays CLOSED; 429 without '429' in message trips 'pidgets'
+  const catchOpts = (fetchBoardFeedFn) => ({
+    env, syncBoardsFirst: false, usePidgets: false, useBoardFeed: true, maxPagesPerBoard: 1, concurrency: 1, fetchBoardFeedFn
+  });
+  await syncAllCompetitorBoardPins(syncSql, 77, 'chef_stage', catchOpts(async () => {
+    throw Object.assign(new Error('HTTP 403'), { status: 403, host: 'widgets.pinterest.com' });
+  }));
+  assert.equal(await isBreakerOpen(env, 'pidgets'), false, 'widgets.pinterest.com 403 exception must not trip pidgets breaker');
+  await syncAllCompetitorBoardPins(syncSql, 77, 'chef_stage', catchOpts(async () => {
+    throw Object.assign(new Error('Too Many Requests'), { status: 429, host: 'widgets.pinterest.com', rate_limited: true });
+  }));
+  assert.equal(await isBreakerOpen(env, 'pidgets'), true, 'widgets.pinterest.com 429 exception without literal 429 in message must trip pidgets breaker');
   await resetAllTransportState(env);
 }
 

@@ -20,6 +20,7 @@ const DEFAULT_HOST_PROFILES = Object.freeze({
 });
 
 const HOST_ALIASES = Object.freeze({
+  pidgets: 'widgets.pinterest.com',
   widgets: 'widgets.pinterest.com',
   'widgets.pinterest.com': 'widgets.pinterest.com',
   www: 'www.pinterest.com',
