@@ -298,9 +298,15 @@ export function sliceCampaignExplorerRows(baseRows, {
     return explorer;
   }
 
+  const hasSpace = cleanQ.includes(' ');
   const filtered = rows.filter((row) => {
     if (cleanTree && !matchesTaxonomyBranch(resolveRowTaxonomyBranch(row), cleanTree, { isStandalone: row.is_standalone })) return false;
-    return !cleanQ || `${row.label} ${row.slug} ${row.category_tree} ${row.source_type}`.toLowerCase().includes(cleanQ);
+    if (!cleanQ) return true;
+    if (row.slug && row.slug.includes(cleanQ)) return true;
+    if (row.label && row.label.toLowerCase().includes(cleanQ)) return true;
+    if (row.category_tree && row.category_tree.toLowerCase().includes(cleanQ)) return true;
+    if (row.source_type && row.source_type.toLowerCase().includes(cleanQ)) return true;
+    return hasSpace && `${row.label} ${row.slug} ${row.category_tree} ${row.source_type}`.toLowerCase().includes(cleanQ);
   }).sort((a, b) => {
     if (safeSort === 'volume') return ((b.search_volume ?? -1) - (a.search_volume ?? -1)) || cmpVel(a, b);
     if (safeSort === 'pins' || safeSort === 'pin_count') return (b.pin_count - a.pin_count) || cmpVel(a, b);

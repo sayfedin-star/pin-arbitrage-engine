@@ -174,6 +174,19 @@ function projectCompactWireRows(rows) {
     : r));
 }
 
+function matchesRowSearch(r, cleanQ, hasSpace) {
+  if (r.slug && r.slug.includes(cleanQ)) return true;
+  if (r.label && r.label.toLowerCase().includes(cleanQ)) return true;
+  if (Array.isArray(r.slugs)) {
+    for (let i = 0; i < r.slugs.length; i++) if (r.slugs[i].includes(cleanQ)) return true;
+  }
+  if (r.branch && r.branch.toLowerCase().includes(cleanQ)) return true;
+  if (r.gap_reason && r.gap_reason.toLowerCase().includes(cleanQ)) return true;
+  if (!hasSpace) return false;
+  const hay = `${r.label || ''} ${r.slug || ''} ${Array.isArray(r.slugs) ? r.slugs.join(' ') : ''} ${r.branch || ''} ${r.gap_reason || ''}`.toLowerCase();
+  return hay.includes(cleanQ);
+}
+
 function paginateRows(rows, { tree = '', q = '', sort = 'velocity', page = 1, limit = DEFAULT_TAB_PAGE_LIMIT, sortKind = 'interest', allowBranch = true } = {}) {
   const safeLimit = Math.max(1, Math.min(MAX_TAB_PAGE_LIMIT, Number.parseInt(limit, 10) || DEFAULT_TAB_PAGE_LIMIT));
   const safePage = Math.max(1, Number.parseInt(page, 10) || 1);
@@ -183,14 +196,14 @@ function paginateRows(rows, { tree = '', q = '', sort = 'velocity', page = 1, li
 
   let list = Array.isArray(rows) ? rows : [];
   if ((cleanTree && cleanTree !== '__unmapped_emerging__') || cleanQ) {
+    const hasSpace = cleanQ.includes(' ');
     list = list.filter((r) => {
       if (cleanTree && cleanTree !== '__unmapped_emerging__') {
         const b = r.branch || resolveRowTaxonomyBranch(r);
         if (!matchesTaxonomyBranch(b, cleanTree, { isStandalone: r.is_standalone })) return false;
       }
       if (!cleanQ) return true;
-      const hay = `${r.label || ''} ${r.slug || ''} ${Array.isArray(r.slugs) ? r.slugs.join(' ') : ''} ${r.branch || ''} ${r.gap_reason || ''}`.toLowerCase();
-      return hay.includes(cleanQ);
+      return matchesRowSearch(r, cleanQ, hasSpace);
     });
   }
 

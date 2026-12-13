@@ -16,6 +16,7 @@ const COMBINING_MARKS_RE = /[\u0300-\u036f]+/g;
 const APOSTROPHE_MODIFIERS_RE = /['\u2019\u2018\u201B\u02BC`\u00B4]+/g;
 const NON_ALNUM_RUN_RE = /[^a-z0-9]+/g;
 const EDGE_HYPHENS_RE = /^-+|-+$/g;
+const SLUG_ASCII_BUF = typeof Buffer !== 'undefined' ? Buffer.allocUnsafe(512) : null;
 
 const FORBIDDEN_SQL_EXPR_RE = /[;\\$\r\n\0]|--|\/\*|\*\/|::\s*jsonb\b/i;
 const SAFE_SQL_EXPR_RE = /^[a-zA-Z0-9_.\s()'":,->]+$/;
@@ -35,6 +36,37 @@ const SINGLE_PASS_ENTITY_RE = '(&(?:#[0-9]+|#[xX][0-9a-fA-F]+|[a-zA-Z]+);)|([^&]
  * @returns {string}
  */
 export function slugifyInterestTerm(raw) {
+  if (typeof raw === 'string' && SLUG_ASCII_BUF !== null) {
+    const len = raw.length;
+    if (len === 0) return '';
+    if (len <= 512) {
+      let w = 0;
+      let pendingDash = false;
+      let allClean = true;
+      let asciiOnly = true;
+      for (let i = 0; i < len; i++) {
+        const c = raw.charCodeAt(i);
+        if (c >= 128 || c === 38) { asciiOnly = false; break; }
+        if (c === 39 || c === 96) { allClean = false; continue; }
+        if ((c >= 97 && c <= 122) || (c >= 48 && c <= 57)) {
+          if (pendingDash) { if (w > 0) SLUG_ASCII_BUF[w++] = 45; pendingDash = false; }
+          SLUG_ASCII_BUF[w++] = c;
+        } else if (c >= 65 && c <= 90) {
+          allClean = false;
+          if (pendingDash) { if (w > 0) SLUG_ASCII_BUF[w++] = 45; pendingDash = false; }
+          SLUG_ASCII_BUF[w++] = c + 32;
+        } else {
+          if (c !== 45 || pendingDash || w === 0) allClean = false;
+          pendingDash = true;
+        }
+      }
+      if (asciiOnly) {
+        if (pendingDash) allClean = false;
+        if (allClean) return raw;
+        return w === 0 ? '' : SLUG_ASCII_BUF.toString('latin1', 0, w);
+      }
+    }
+  }
   const decoded = decodeHtmlEntities(raw);
   if (!decoded) return '';
   return decoded

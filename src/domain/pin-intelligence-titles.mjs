@@ -26,6 +26,7 @@ const ANNOTATION_STOPWORDS = new Set([
 ]);
 
 const ANNOTATION_TAG_CACHE = new Map();
+const TITLE_ASCII_BUF = typeof Buffer !== 'undefined' ? Buffer.allocUnsafe(512) : null;
 
 export const CORRUPTED_OBJECT_STRING_RE = /^\[object\s+[^\]]+\]$/i;
 export const MAX_VISUAL_ANNOTATION_TAGS = 100;
@@ -78,6 +79,28 @@ export function normalizeAnnotationTag(rawTag, { lemmatize = false } = {}) {
 
 export function formatTagTitleCase(tag) {
   if (!tag || typeof tag !== 'string') return '';
+  const len = tag.length;
+  if (TITLE_ASCII_BUF !== null && len <= 512) {
+    let w = 0;
+    let inWord = false;
+    let asciiOnly = true;
+    for (let i = 0; i < len; i++) {
+      const c = tag.charCodeAt(i);
+      if (c >= 128) { asciiOnly = false; break; }
+      if (c === 32 || c === 9 || c === 10 || c === 13 || c === 12 || c === 11) {
+        inWord = false;
+        continue;
+      }
+      if (!inWord) {
+        if (w > 0) TITLE_ASCII_BUF[w++] = 32;
+        TITLE_ASCII_BUF[w++] = (c >= 97 && c <= 122) ? (c - 32) : c;
+        inWord = true;
+      } else {
+        TITLE_ASCII_BUF[w++] = (c >= 65 && c <= 90) ? (c + 32) : c;
+      }
+    }
+    if (asciiOnly) return w === 0 ? '' : TITLE_ASCII_BUF.toString('latin1', 0, w);
+  }
   return tag
     .trim()
     .split(/\s+/)

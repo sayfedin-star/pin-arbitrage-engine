@@ -213,23 +213,30 @@ describe('73C. 100-Tag Apriori Mining, Lexical Dedup & Cold/Warm Latency Budgets
         };
       });
     };
-    // Warm V8 JIT across 2 small passes, then measure cold mine on fresh 1,000-pin & 120-pin datasets
-    indexAndMineScopedPins(makePins(120, 25, 200), { totalScopedPins: 120, includeKwCount: true });
-    indexAndMineScopedPins(makePins(120, 25, 200), { totalScopedPins: 120, includeKwCount: true });
+    // One lightweight V8 JIT warm-up pass, then measure best-of-3 isolated cold-mine runs
+    const bestOf3Ms = (fn) => {
+      let best = Infinity;
+      let last;
+      for (let i = 0; i < 3; i++) {
+        invalidateFolderCache();
+        const t0 = performance.now();
+        last = fn();
+        const dt = performance.now() - t0;
+        if (dt < best) best = dt;
+      }
+      return { bestMs: best, result: last };
+    };
     const camp1000 = makePins(1000, 30, 1200);
     const kw120 = makePins(120, 35, 450);
+    indexAndMineScopedPins(makePins(120, 25, 200), { totalScopedPins: 120, includeKwCount: true });
 
-    const tc0 = performance.now();
-    const rCamp = indexAndMineScopedPins(camp1000, { totalScopedPins: 1000, includeKwCount: true });
-    const campMs = performance.now() - tc0;
-    const tk0 = performance.now();
-    const rKw = indexAndMineScopedPins(kw120, { totalScopedPins: 120, includeKwCount: false });
-    const kwMs = performance.now() - tk0;
+    const { bestMs: campMs, result: rCamp } = bestOf3Ms(() => indexAndMineScopedPins(camp1000, { totalScopedPins: 1000, includeKwCount: true }));
+    const { bestMs: kwMs, result: rKw } = bestOf3Ms(() => indexAndMineScopedPins(kw120, { totalScopedPins: 120, includeKwCount: false }));
     assert.ok(rCamp.rawPairs.length > 0 && rCamp.rawTriplets.length > 0 && rKw.rawPairs.length > 0);
-    assert.ok(campMs < 150, `1,000-pin Apriori mine took ${campMs.toFixed(1)}ms`);
-    assert.ok(kwMs < 50, `120-pin single-keyword Apriori mine took ${kwMs.toFixed(1)}ms`);
+    assert.ok(campMs < 35, `1,000-pin Apriori mine best-of-3 took ${campMs.toFixed(1)}ms (ceiling < 35ms)`);
+    assert.ok(kwMs < 15, `120-pin single-keyword Apriori mine best-of-3 took ${kwMs.toFixed(1)}ms (ceiling < 15ms)`);
 
-    // Warm server-cached slicing (< 2ms, 0 extra DB queries)
+    // Warm server-cached slicing (< 2ms best-of-3, 0 extra DB queries)
     invalidateFolderCache();
     let uniCalls = 0;
     const warmSql = makeTxAwareMockSql((q) => {
@@ -243,13 +250,18 @@ describe('73C. 100-Tag Apriori Mining, Lexical Dedup & Cold/Warm Latency Budgets
     });
     await getCampaignTaxonomyIntelligence(warmSql, 33, { workspaceId: 1, surface: 'all', refresh: true });
     assert.equal(uniCalls, 1);
-    const tw0 = performance.now();
-    const warmSlice = await getCampaignTaxonomyIntelligence(warmSql, 33, {
-      workspaceId: 1, surface: 'all', tab: 'pairs', pairsMode: 'triplets', tabSort: 'lift', tabPage: 1, tabLimit: 40, q: 'interest'
-    });
-    const warmMs = performance.now() - tw0;
+    const warmOpts = { workspaceId: 1, surface: 'all', tab: 'pairs', pairsMode: 'triplets', tabSort: 'lift', tabPage: 1, tabLimit: 40, q: 'interest' };
+    await getCampaignTaxonomyIntelligence(warmSql, 33, warmOpts);
+    let warmMs = Infinity;
+    let warmSlice = null;
+    for (let i = 0; i < 3; i++) {
+      const tw0 = performance.now();
+      warmSlice = await getCampaignTaxonomyIntelligence(warmSql, 33, warmOpts);
+      const dt = performance.now() - tw0;
+      if (dt < warmMs) warmMs = dt;
+    }
     assert.equal(uniCalls, 1, 'Warm tab/search/sort/page slice must run 0 extra universe DB queries');
-    assert.ok(warmMs < 15, `Warm cached slice took ${warmMs.toFixed(2)}ms`);
+    assert.ok(warmMs < 2, `Warm cached slice best-of-3 took ${warmMs.toFixed(2)}ms (ceiling < 2ms)`);
     assert.equal(warmSlice.tabs.pairs_triplets.active_mode, 'triplets');
     invalidateFolderCache();
   });
