@@ -55,6 +55,9 @@ export async function recheckPinAnnotationsZeroCookie({
   if (!/^\d{10,30}$/.test(cleanPinId)) {
     return { ok: false, status: 400, error: 'Numeric pin ID (10-30 digits) is required for PinResource annotation re-check.' };
   }
+  if (typeof sql !== 'function') {
+    return { ok: false, status: 503, error: 'Database connection is required for PinResource annotation re-check.' };
+  }
 
   let envRes;
   try {
@@ -77,6 +80,16 @@ export async function recheckPinAnnotationsZeroCookie({
       rate_limited: true,
       retry_after: Math.max(1, Number(envRes?.retryAfter ?? envRes?.retry_after) || 60),
       error: envRes?.error || 'Pinterest PinResource rate limited (HTTP 429).'
+    };
+  }
+
+  const envRawStatus = Number(envRes?.status ?? 0);
+  if (envRes?.is_transient_error === true || envRawStatus >= 500) {
+    return {
+      ok: false,
+      status: envRawStatus >= 500 ? envRawStatus : 502,
+      rate_limited: false,
+      error: envRes?.error || 'Transient Pinterest PinResource upstream error.'
     };
   }
 

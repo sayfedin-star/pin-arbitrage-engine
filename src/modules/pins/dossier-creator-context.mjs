@@ -2,7 +2,8 @@
  * src/modules/pins/dossier-creator-context.mjs
  *
  * Extracted Pin Dossier Dual-SERP ranking projector (`dual_serp.ranking_keywords[]`)
- * and Canonical Creator Summary builder (`creator_summary`) locked to `#19 §6` / `#20` (`< 175 LOC`).
+ * and Canonical Creator Summary builder (`creator_summary`) locked to `#19 §6` / `#20`.
+ * Pure dual-attribution & tombstone primitives live in `./dossier-attribution-helpers.mjs`.
  */
 
 import { toNullableNumber as toNullableNum, toNullableInt } from '../../lib/validators.mjs';
@@ -20,6 +21,17 @@ import {
   decodeSafeOptionalUrl,
   decodeSafeOptionalImageUrl
 } from './dossier-normalizers.mjs';
+import {
+  parseDualAttrJsonObj,
+  detectIsPersonalSignal,
+  resolveCreatorTombstoneStatus,
+  pickFirstTombstone,
+  buildOfficialDomainOwnerObject,
+  buildOriginCreatorObject,
+  computeDualAttributionPayload
+} from './dossier-attribution-helpers.mjs';
+
+export { computeDualAttributionPayload };
 
 export function pickFirstPositiveRank(...candidates) {
   for (const raw of candidates) {
@@ -78,186 +90,126 @@ export function buildRankingKeywordsFromSerp(hubSerpRows = [], kwMap = new Map()
     });
 }
 
-export function parseDualAttrJsonObj(raw) {
-  if (!raw) return null;
-  if (typeof raw === 'object' && !Array.isArray(raw)) return raw;
-  if (typeof raw === 'string') {
-    try {
-      const parsed = JSON.parse(raw);
-      return (parsed && typeof parsed === 'object' && !Array.isArray(parsed)) ? parsed : null;
-    } catch (_) {
-      return null;
-    }
-  }
-  return null;
+function resolveMatchedOriginCreator({
+  originCreatorUsername,
+  savedByUsername,
+  dual,
+  creatorProfile,
+  profileIsValid,
+  profileHandle,
+  snapMeta
+}) {
+  if (!originCreatorUsername || originCreatorUsername === savedByUsername) return null;
+  const originProfileRaw = parseDualAttrJsonObj(creatorProfile?.origin_creator_profile);
+  const originProfileHandle = normalizePinterestUsername(originProfileRaw?.username) || null;
+  const matchedOriginProfile = (originProfileRaw && originProfileRaw.id != null && originProfileHandle === originCreatorUsername)
+    ? originProfileRaw
+    : ((profileIsValid && profileHandle === originCreatorUsername) ? creatorProfile : null);
+
+  const preOrigin = (dual?.origin_creator && normalizePinterestUsername(dual.origin_creator.username) === originCreatorUsername)
+    ? dual.origin_creator
+    : null;
+  const nativeMeta = parseDualAttrJsonObj(snapMeta?.native_creator);
+  const originPinnerMeta = parseDualAttrJsonObj(snapMeta?.origin_pinner);
+  const originMeta = (nativeMeta && (!nativeMeta.username || normalizePinterestUsername(nativeMeta.username) === originCreatorUsername))
+    ? nativeMeta
+    : ((originPinnerMeta && (!originPinnerMeta.username || normalizePinterestUsername(originPinnerMeta.username) === originCreatorUsername)) ? originPinnerMeta : null);
+
+  const isPersonal = preOrigin && typeof preOrigin.is_personal_account === 'boolean'
+    ? preOrigin.is_personal_account
+    : detectIsPersonalSignal(null, originMeta, { allowPinnerMeta: false });
+  const isTracked = Boolean(!isPersonal && (preOrigin?.is_tracked_in_workspace || Boolean(matchedOriginProfile)));
+  const tombstone = isPersonal
+    ? { is_removed_404: false, removed_at: null }
+    : pickFirstTombstone(matchedOriginProfile, preOrigin);
+  const metaName = originMeta?.full_name ? decodeWireTextOnce(originMeta.full_name, isWireDecoded(originMeta)) : null;
+  const displayName = matchedOriginProfile?.display_name
+    ? decodeHtmlEntities(matchedOriginProfile.display_name)
+    : (preOrigin?.display_name || metaName || null);
+  const avatarUrl = matchedOriginProfile?.avatar_url
+    || preOrigin?.avatar_url
+    || originMeta?.image_url
+    || originMeta?.image_medium_url
+    || originMeta?.image_small_url
+    || null;
+  const followerCount = matchedOriginProfile?.follower_count != null
+    ? matchedOriginProfile.follower_count
+    : (preOrigin?.follower_count != null ? preOrigin.follower_count : (originMeta?.follower_count ?? null));
+  const isVerifiedMerchant = Boolean(
+    matchedOriginProfile?.metadata?.is_verified_merchant ||
+    preOrigin?.is_verified_merchant ||
+    originMeta?.is_verified_merchant
+  );
+
+  return buildOriginCreatorObject({
+    username: originCreatorUsername,
+    display_name: displayName,
+    avatar_url: avatarUrl,
+    follower_count: followerCount,
+    is_verified_merchant: isVerifiedMerchant,
+    is_tracked_in_workspace: isTracked,
+    is_personal_account: isPersonal,
+    is_removed_404: tombstone.is_removed_404,
+    removed_at: tombstone.removed_at
+  });
 }
 
-function detectIsPersonalSignal(nonBizPayload, metaObj = null) {
-  const nb = parseDualAttrJsonObj(nonBizPayload);
-  if (nb) {
-    if (nb.is_personal_account === true) return true;
-    const cls = String(nb.classification || '').trim().toLowerCase();
-    if (cls === 'personal' || cls === 'non_business') return true;
-    if (nb.is_personal_account === false) return false;
-  }
-  if (metaObj && typeof metaObj === 'object' && !Array.isArray(metaObj)) {
-    if (metaObj.is_personal_account === true || metaObj.is_non_business === true) return true;
-    const pinnerObj = (metaObj.pinner && typeof metaObj.pinner === 'object' && !Array.isArray(metaObj.pinner)) ? metaObj.pinner : null;
-    if (pinnerObj && (pinnerObj.is_personal_account === true || pinnerObj.is_business_account === false)) return true;
-    const cls = String(metaObj.account_classification || metaObj.classification || '').trim().toLowerCase();
-    if (cls === 'personal' || cls === 'non_business') return true;
-  }
-  return false;
-}
-
-/**
- * Resolves unified dual attribution (`saved_by_*` vs `official_domain_owner`) across
- * `universal_master_pins`, `trends_cache` (`creator_non_business`, `ws_domain_owners`),
- * and verified `competitor_profiles`. Rejects shared multi-tenant hosts unconditionally.
- */
-export function computeDualAttributionPayload({ pin = null, masterRecord = null, candidateDomain = null } = {}) {
-  const pinMeta = parseDualAttrJsonObj(pin?.metadata) || {};
-  const masterMeta = parseDualAttrJsonObj(masterRecord?.metadata) || {};
-  const mergedMeta = { ...pinMeta, ...masterMeta };
-  const precomputed = parseDualAttrJsonObj(pin?._dual_attribution) ||
-    parseDualAttrJsonObj(masterRecord?._dual_attribution) ||
-    parseDualAttrJsonObj(mergedMeta._dual_attribution) ||
-    null;
-
-  const savedByUsername = (precomputed && Object.prototype.hasOwnProperty.call(precomputed, 'saved_by_username'))
-    ? (normalizePinterestUsername(precomputed.saved_by_username) || null)
-    : (
-        normalizePinterestUsername(pin?.pinner_username) ||
-        normalizePinterestUsername(masterRecord?.pinner_username) ||
-        normalizePinterestUsername(mergedMeta?.pinner?.username) ||
-        normalizePinterestUsername(pin?.origin_creator_username) ||
-        normalizePinterestUsername(masterRecord?.origin_creator_username) ||
-        normalizePinterestUsername(mergedMeta?.native_creator?.username) ||
-        normalizePinterestUsername(mergedMeta?.origin_pinner?.username) ||
-        normalizePinterestUsername(pin?.creator_username) ||
-        normalizePinterestUsername(masterRecord?.creator_username) ||
-        null
-      );
-
-  const originCreatorUsername = (precomputed && Object.prototype.hasOwnProperty.call(precomputed, 'origin_creator_username'))
-    ? (normalizePinterestUsername(precomputed.origin_creator_username) || null)
-    : (
-        normalizePinterestUsername(pin?.origin_creator_username) ||
-        normalizePinterestUsername(masterRecord?.origin_creator_username) ||
-        normalizePinterestUsername(mergedMeta?.native_creator?.username) ||
-        normalizePinterestUsername(mergedMeta?.origin_pinner?.username) ||
-        null
-      );
-
-  const savedByIsPersonal = (precomputed && typeof precomputed.saved_by_is_personal === 'boolean')
-    ? precomputed.saved_by_is_personal
-    : detectIsPersonalSignal(pin?.saved_by_non_biz_payload, mergedMeta);
-
-  const savedByIsTracked = (precomputed && typeof precomputed.saved_by_is_tracked === 'boolean')
-    ? precomputed.saved_by_is_tracked
-    : Boolean(pin?.saved_by_is_tracked);
-
-  const isSharedHost = Boolean(candidateDomain && isSharedMultiTenantHost(candidateDomain));
-  let officialDomainOwner = null;
-
-  if (candidateDomain && !isSharedHost) {
-    const pinOfficialUsers = [];
-    for (const src of [extractDomainOfficialUser(pin), extractDomainOfficialUser(masterRecord), extractDomainOfficialUser({ metadata: mergedMeta })]) {
-      if (src) pinOfficialUsers.push(src);
-    }
-    const wsOwnerObj = parseDualAttrJsonObj(pin?.ws_domain_owner_json);
-    const isVerifiedWsOwner = Boolean(
-      wsOwnerObj?.username &&
-      wsOwnerObj.verified !== false &&
-      wsOwnerObj.domain_verified !== false &&
-      wsOwnerObj.domainVerified !== false &&
-      wsOwnerObj.source !== 'unverified' &&
-      wsOwnerObj.source !== 'shared_host_rejected' &&
-      (!Object.prototype.hasOwnProperty.call(wsOwnerObj, 'verified') || wsOwnerObj.verified === true)
-    );
-    if (isVerifiedWsOwner) pinOfficialUsers.push(wsOwnerObj);
-    if (precomputed?.official_domain_owner?.username) pinOfficialUsers.push(precomputed.official_domain_owner);
-
-    const profileVerifiedOwners = [];
-    if (pin?.verified_domain_owner_username) {
-      const ownerMeta = parseDualAttrJsonObj(pin.verified_domain_owner_metadata) || {};
-      profileVerifiedOwners.push({
-        username: pin.verified_domain_owner_username,
-        full_name: pin.verified_domain_owner_full_name || '',
-        follower_count: pin.verified_domain_owner_follower_count ?? 0,
-        is_verified_merchant: Boolean(ownerMeta.is_verified_merchant),
-        domain_verified: true,
-        website_url: candidateDomain
-      });
-    }
-
-    const resolvedOwner = resolveVerifiedDomainOwner({
-      domain: candidateDomain,
-      profileVerifiedOwners,
-      pinOfficialUsers
-    });
-
-    if (resolvedOwner.verified && resolvedOwner.username) {
-      const ooHandleFromSql = normalizePinterestUsername(pin?.official_owner_handle);
-      const matchesSqlOfficial = Boolean(ooHandleFromSql && ooHandleFromSql === resolvedOwner.username);
-      const preOwner = precomputed?.official_domain_owner;
-      const matchesPre = Boolean(preOwner && normalizePinterestUsername(preOwner.username) === resolvedOwner.username);
-
-      const isTrackedInWs = (matchesPre && typeof preOwner.is_tracked_in_workspace === 'boolean')
-        ? preOwner.is_tracked_in_workspace
-        : (matchesSqlOfficial && typeof pin?.official_owner_is_tracked === 'boolean')
-            ? pin.official_owner_is_tracked
-            : (savedByUsername && resolvedOwner.username === savedByUsername ? savedByIsTracked : false);
-
-      const isPersonalAcct = (matchesPre && typeof preOwner.is_personal_account === 'boolean')
-        ? preOwner.is_personal_account
-        : (matchesSqlOfficial && pin?.official_owner_non_biz_payload)
-            ? detectIsPersonalSignal(pin.official_owner_non_biz_payload, null)
-            : (savedByUsername && resolvedOwner.username === savedByUsername ? savedByIsPersonal : false);
-
-      officialDomainOwner = {
-        username: resolvedOwner.username,
-        full_name: resolvedOwner.full_name || '',
-        follower_count: resolvedOwner.follower_count ?? 0,
-        is_verified_merchant: Boolean(resolvedOwner.is_verified_merchant),
-        is_tracked_in_workspace: Boolean(isTrackedInWs),
-        is_personal_account: Boolean(isPersonalAcct)
-      };
-    }
-  }
-
-  return {
-    clean_domain: candidateDomain || null,
-    is_shared_host: isSharedHost,
-    saved_by_username: savedByUsername,
-    saved_by_is_personal: savedByIsPersonal,
-    saved_by_is_tracked: savedByIsTracked,
-    origin_creator_username: originCreatorUsername,
-    official_domain_owner: officialDomainOwner,
-    has_distinct_official_domain_owner: Boolean(
-      officialDomainOwner?.username && officialDomainOwner.username !== savedByUsername
-    )
-  };
-}
-
-function resolveCreatorSummaryDualAttribution({ creatorProfile, safeUsername, isOwned, snapMeta }) {
-  const dual = parseDualAttrJsonObj(snapMeta?._dual_attribution);
+function resolveCreatorSummaryDualAttribution({
+  creatorProfile,
+  creatorUsername,
+  snapMeta,
+  dualAttribution
+}) {
+  const dual = dualAttribution || parseDualAttrJsonObj(snapMeta?._dual_attribution);
+  const profileIsValid = Boolean(creatorProfile && creatorProfile.id != null);
   const profileHandle = normalizePinterestUsername(creatorProfile?.username) || null;
+  const originProfileRaw = parseDualAttrJsonObj(creatorProfile?.origin_creator_profile);
+  const originProfileHandle = normalizePinterestUsername(originProfileRaw?.username) || null;
+
   const originCreatorUsername = (dual && Object.prototype.hasOwnProperty.call(dual, 'origin_creator_username'))
     ? (normalizePinterestUsername(dual.origin_creator_username) || null)
     : (normalizePinterestUsername(snapMeta?.native_creator?.username || snapMeta?.origin_pinner?.username || '') || null);
 
   const savedByUsername = (dual && Object.prototype.hasOwnProperty.call(dual, 'saved_by_username'))
     ? (normalizePinterestUsername(dual.saved_by_username) || null)
-    : (normalizePinterestUsername(snapMeta?.pinner?.username) || originCreatorUsername || safeUsername || null);
+    : (
+        normalizePinterestUsername(snapMeta?.pinner?.username) ||
+        normalizePinterestUsername(creatorUsername) ||
+        originCreatorUsername ||
+        profileHandle ||
+        null
+      );
 
-  const profileMatchesSaver = Boolean(isOwned && savedByUsername && profileHandle === savedByUsername);
+  const profileMatchesSaver = Boolean(profileIsValid && savedByUsername && profileHandle === savedByUsername);
   const savedByIsPersonal = (dual && typeof dual.saved_by_is_personal === 'boolean')
     ? dual.saved_by_is_personal
     : Boolean(detectIsPersonalSignal(null, snapMeta) || (profileMatchesSaver && creatorProfile?.metadata?.is_personal_account === true));
-  const savedByIsTracked = (dual && typeof dual.saved_by_is_tracked === 'boolean')
-    ? (dual.saved_by_is_tracked || profileMatchesSaver)
-    : profileMatchesSaver;
+  const saverProfile = (profileMatchesSaver && !savedByIsPersonal) ? creatorProfile : null;
+  const savedByIsTracked = Boolean(
+    !savedByIsPersonal && (
+      (dual && typeof dual.saved_by_is_tracked === 'boolean' && dual.saved_by_is_tracked) ||
+      Boolean(saverProfile)
+    )
+  );
+
+  const saverTombstone = savedByIsPersonal
+    ? { is_removed_404: false, removed_at: null }
+    : pickFirstTombstone(
+        saverProfile,
+        dual?.saved_by_is_removed_404 === true
+          ? { is_removed_404: true, removed_at: dual.saved_by_removed_at }
+          : null
+      );
+
+  const originCreator = resolveMatchedOriginCreator({
+    originCreatorUsername,
+    savedByUsername,
+    dual,
+    creatorProfile,
+    profileIsValid,
+    profileHandle,
+    snapMeta
+  });
 
   let officialDomainOwner = null;
   if (dual && Object.prototype.hasOwnProperty.call(dual, 'official_domain_owner')) {
@@ -266,14 +218,26 @@ function resolveCreatorSummaryDualAttribution({ creatorProfile, safeUsername, is
     if (pre && typeof pre === 'object' && pre.username && !(dualDomain && isSharedMultiTenantHost(dualDomain))) {
       const ownerHandle = normalizePinterestUsername(pre.username);
       if (ownerHandle) {
-        officialDomainOwner = {
+        const matchesCreatorProf = Boolean(profileIsValid && profileHandle === ownerHandle);
+        const matchesOriginProf = Boolean(originProfileRaw && originProfileRaw.id != null && originProfileHandle === ownerHandle);
+        const ownerIsPersonal = Boolean(pre.is_personal_account);
+        const ownerTomb = ownerIsPersonal
+          ? { is_removed_404: false, removed_at: null }
+          : pickFirstTombstone(
+              matchesCreatorProf ? creatorProfile : null,
+              matchesOriginProf ? originProfileRaw : null,
+              pre
+            );
+        officialDomainOwner = buildOfficialDomainOwnerObject({
           username: ownerHandle,
           full_name: String(pre.full_name || '').trim(),
           follower_count: Math.max(0, Number(pre.follower_count) || 0),
           is_verified_merchant: Boolean(pre.is_verified_merchant),
-          is_tracked_in_workspace: Boolean(pre.is_tracked_in_workspace || (isOwned && profileHandle === ownerHandle)),
-          is_personal_account: Boolean(pre.is_personal_account)
-        };
+          is_tracked_in_workspace: Boolean(pre.is_tracked_in_workspace || pre.is_tracked || matchesCreatorProf || matchesOriginProf),
+          is_personal_account: ownerIsPersonal,
+          is_removed_404: ownerTomb.is_removed_404,
+          removed_at: ownerTomb.removed_at
+        });
       }
     }
   } else {
@@ -282,53 +246,90 @@ function resolveCreatorSummaryDualAttribution({ creatorProfile, safeUsername, is
     if (rawPinOfficial && !(candDomain && isSharedMultiTenantHost(candDomain)) && snapMeta?.is_shared_host !== true) {
       const verified = candDomain ? resolveVerifiedDomainOwner({ domain: candDomain, pinOfficialUsers: [rawPinOfficial] }) : { ...rawPinOfficial, verified: true };
       if (verified.verified && verified.username) {
-        officialDomainOwner = {
-          username: verified.username,
+        const ownerHandle = verified.username;
+        const matchesCreatorProf = Boolean(profileIsValid && profileHandle === ownerHandle);
+        const matchesOriginProf = Boolean(originProfileRaw && originProfileRaw.id != null && originProfileHandle === ownerHandle);
+        const ownerTomb = pickFirstTombstone(
+          matchesCreatorProf ? creatorProfile : null,
+          matchesOriginProf ? originProfileRaw : null
+        );
+        officialDomainOwner = buildOfficialDomainOwnerObject({
+          username: ownerHandle,
           full_name: verified.full_name || '',
           follower_count: verified.follower_count ?? 0,
           is_verified_merchant: Boolean(verified.is_verified_merchant),
-          is_tracked_in_workspace: Boolean(isOwned && profileHandle === verified.username),
-          is_personal_account: false
-        };
+          is_tracked_in_workspace: Boolean(matchesCreatorProf || matchesOriginProf),
+          is_personal_account: false,
+          is_removed_404: ownerTomb.is_removed_404,
+          removed_at: ownerTomb.removed_at
+        });
       }
     }
   }
 
   return {
-    saved_by_username: savedByUsername,
-    saved_by_is_personal: savedByIsPersonal,
-    saved_by_is_tracked: savedByIsTracked,
-    origin_creator_username: originCreatorUsername,
-    official_domain_owner: officialDomainOwner,
-    has_distinct_official_domain_owner: Boolean(officialDomainOwner?.username && officialDomainOwner.username !== savedByUsername)
+    saverProfile,
+    saverTombstone,
+    dualAttr: {
+      saved_by_username: savedByUsername,
+      saved_by_is_personal: savedByIsPersonal,
+      saved_by_is_tracked: savedByIsTracked,
+      origin_creator_username: originCreatorUsername,
+      has_distinct_origin_creator: Boolean(originCreator),
+      origin_creator: originCreator,
+      official_domain_owner: officialDomainOwner,
+      has_distinct_official_domain_owner: Boolean(officialDomainOwner?.username && officialDomainOwner.username !== savedByUsername),
+      is_removed_404: saverTombstone.is_removed_404,
+      removed_at: saverTombstone.removed_at
+    }
   };
 }
 
 /**
- * Builds canonical `#19 §6` / `#20` `creator_summary`.
- * Enforces strict tenant isolation: ALL telemetry/DB fields are `null` when `!is_owned`.
+ * Builds canonical `#19 §6` / `#20` `creator_summary` strictly scoped to `saved_by_username`.
+ * Commercial profile metrics & identity fields bind ONLY when `competitor_profiles.username`
+ * matches `saved_by_username` (and `!saved_by_is_personal`), eliminating all identity bleed.
  */
 export function buildCreatorSummaryPayload({
   creatorProfile = null,
   creatorUsername = '',
-  snapMeta = {}
+  snapMeta = {},
+  dualAttribution = null
 } = {}) {
-  const isOwned = Boolean(creatorProfile && creatorProfile.id != null);
-  const safeUsername = normalizePinterestUsername(creatorProfile?.username || creatorUsername) || null;
-  const dualAttr = resolveCreatorSummaryDualAttribution({ creatorProfile, safeUsername, isOwned, snapMeta });
+  const { saverProfile, dualAttr } = resolveCreatorSummaryDualAttribution({
+    creatorProfile,
+    creatorUsername,
+    snapMeta,
+    dualAttribution
+  });
+  const isOwned = Boolean(saverProfile);
+  const safeUsername = dualAttr.saved_by_username || null;
+  const pinnerMeta = parseDualAttrJsonObj(snapMeta?.pinner);
+  const originPinnerMeta = parseDualAttrJsonObj(snapMeta?.origin_pinner);
+  const nativeMeta = parseDualAttrJsonObj(snapMeta?.native_creator);
+  const pinnerHandle = normalizePinterestUsername(pinnerMeta?.username) || null;
+  const originMetaHandle = normalizePinterestUsername(originPinnerMeta?.username || nativeMeta?.username) || null;
+  const pinnerMatchesSaver = Boolean(pinnerMeta && (!safeUsername || !pinnerHandle || pinnerHandle === safeUsername));
+  const originMatchesSaver = Boolean(safeUsername && originMetaHandle && originMetaHandle === safeUsername);
+
   const fallbackDisplayName = (
-    (snapMeta.pinner?.full_name ? decodeWireTextOnce(snapMeta.pinner.full_name, isWireDecoded(snapMeta.pinner)) : null) ||
-    (snapMeta.origin_pinner?.full_name ? decodeWireTextOnce(snapMeta.origin_pinner.full_name, isWireDecoded(snapMeta.origin_pinner)) : null) ||
+    (pinnerMatchesSaver && pinnerMeta?.full_name ? decodeWireTextOnce(pinnerMeta.full_name, isWireDecoded(pinnerMeta)) : null) ||
+    (originMatchesSaver && originPinnerMeta?.full_name ? decodeWireTextOnce(originPinnerMeta.full_name, isWireDecoded(originPinnerMeta)) : null) ||
+    (originMatchesSaver && nativeMeta?.full_name ? decodeWireTextOnce(nativeMeta.full_name, isWireDecoded(nativeMeta)) : null) ||
     null
   );
   const fallbackAvatar = decodeSafeOptionalImageUrl(
-    snapMeta.pinner?.image_small_url || snapMeta.origin_pinner?.image_small_url || ''
+    (pinnerMatchesSaver ? (pinnerMeta?.image_small_url || pinnerMeta?.image_url || pinnerMeta?.image_medium_url || '') : '') ||
+    (originMatchesSaver ? (originPinnerMeta?.image_small_url || originPinnerMeta?.image_url || nativeMeta?.image_small_url || nativeMeta?.image_url || '') : '')
   );
   const profileUrl = safeUsername ? `https://www.pinterest.com/${safeUsername}/` : null;
-  const isVerifiedMerchant = Boolean(
-    snapMeta.creator_is_verified_merchant ||
-    creatorProfile?.metadata?.is_verified_merchant
-  );
+  const isVerifiedMerchant = dualAttr.saved_by_is_personal
+    ? false
+    : Boolean(
+        saverProfile?.metadata?.is_verified_merchant ||
+        (pinnerMatchesSaver && pinnerMeta?.is_verified_merchant) ||
+        (!dualAttr.has_distinct_origin_creator && snapMeta?.creator_is_verified_merchant)
+      );
 
   if (!isOwned) {
     return {
@@ -366,52 +367,55 @@ export function buildCreatorSummaryPayload({
     };
   }
 
-  const safeWebsiteUrl = decodeSafeOptionalUrl(creatorProfile.website_url || '');
+  const safeWebsiteUrl = decodeSafeOptionalUrl(saverProfile.website_url || '');
   const websiteDomain = safeWebsiteUrl
     ? (normalizeCleanDomain(safeWebsiteUrl, { strictFqdn: true, excludeInternal: true }) || null)
     : null;
-  const isWatchlisted = Boolean(creatorProfile.is_watchlisted);
-  const rawWlStatus = String(creatorProfile.watchlist_status || '').trim().toLowerCase();
+  const isWatchlisted = Boolean(saverProfile.is_watchlisted);
+  const rawWlStatus = String(saverProfile.watchlist_status || '').trim().toLowerCase();
   const watchlistStatus = !isWatchlisted
     ? 'not_watched'
     : (rawWlStatus === 'full_sweep' ? 'full_sweep' : 'metrics_only');
 
-  const totalAudience = toNullableNum(creatorProfile.monthly_reach);
-  const impressions = toNullableNum(creatorProfile.profile_views);
-  const rawDeltaReach = toNullableNum(creatorProfile.delta_reach_24h);
-  const rawDeltaViews = toNullableNum(creatorProfile.delta_views_24h);
+  const totalAudience = toNullableNum(saverProfile.monthly_reach);
+  const impressions = toNullableNum(saverProfile.profile_views);
+  const rawDeltaReach = toNullableNum(saverProfile.delta_reach_24h);
+  const rawDeltaViews = toNullableNum(saverProfile.delta_views_24h);
+  const saverTombstone = resolveCreatorTombstoneStatus(saverProfile);
 
   return {
-    competitor_id: Number(creatorProfile.id),
+    competitor_id: Number(saverProfile.id),
     username: safeUsername,
-    display_name: creatorProfile.display_name ? decodeHtmlEntities(creatorProfile.display_name) : fallbackDisplayName,
+    display_name: saverProfile.display_name ? decodeHtmlEntities(saverProfile.display_name) : fallbackDisplayName,
     profile_url: profileUrl,
-    avatar_url: decodeSafeOptionalImageUrl(creatorProfile.avatar_url) || fallbackAvatar,
+    avatar_url: decodeSafeOptionalImageUrl(saverProfile.avatar_url) || fallbackAvatar,
     website_url: safeWebsiteUrl,
     website_domain: websiteDomain,
-    bio: creatorProfile.bio ? decodeHtmlEntities(creatorProfile.bio) : null,
+    bio: saverProfile.bio ? decodeHtmlEntities(saverProfile.bio) : null,
     is_verified_merchant: isVerifiedMerchant,
     is_owned: true,
     ...dualAttr,
+    is_removed_404: saverTombstone.is_removed_404 || dualAttr.is_removed_404,
+    removed_at: saverTombstone.removed_at || dualAttr.removed_at,
     watchlist_status: watchlistStatus,
     is_watchlisted: isWatchlisted,
-    is_paused: Boolean(creatorProfile.is_paused),
-    is_creator_tracked_pin: Boolean(creatorProfile.is_creator_tracked_pin),
+    is_paused: Boolean(saverProfile.is_paused),
+    is_creator_tracked_pin: Boolean(saverProfile.is_creator_tracked_pin),
     total_audience: totalAudience,
     impressions,
-    follower_count: toNullableInt(creatorProfile.follower_count),
-    following_count: toNullableInt(creatorProfile.following_count),
-    total_pins: toNullableInt(creatorProfile.total_pins),
-    total_boards: toNullableInt(creatorProfile.total_boards),
-    workspace_held_pins: toNullableInt(creatorProfile.workspace_held_pins),
-    workspace_tracked_pins: toNullableInt(creatorProfile.workspace_tracked_pins),
+    follower_count: toNullableInt(saverProfile.follower_count),
+    following_count: toNullableInt(saverProfile.following_count),
+    total_pins: toNullableInt(saverProfile.total_pins),
+    total_boards: toNullableInt(saverProfile.total_boards),
+    workspace_held_pins: toNullableInt(saverProfile.workspace_held_pins),
+    workspace_tracked_pins: toNullableInt(saverProfile.workspace_tracked_pins),
     delta_reach_24h: rawDeltaReach !== null ? sanitizeStoredCeilingDelta(totalAudience, rawDeltaReach) : null,
     delta_views_24h: rawDeltaViews !== null ? sanitizeStoredCeilingDelta(impressions, rawDeltaViews) : null,
-    delta_followers_24h: toNullableInt(creatorProfile.delta_followers_24h),
-    delta_pins_24h: toNullableInt(creatorProfile.delta_pins_24h),
-    delta_boards_24h: toNullableInt(creatorProfile.delta_boards_24h),
-    pin_saves_velocity_24h: toNullableNum(creatorProfile.pin_saves_velocity_24h),
-    pin_saves_gained_24h: toNullableNum(creatorProfile.pin_saves_gained_24h),
-    last_synced_at: repoSafeIsoDate(creatorProfile.last_synced_at)
+    delta_followers_24h: toNullableInt(saverProfile.delta_followers_24h),
+    delta_pins_24h: toNullableInt(saverProfile.delta_pins_24h),
+    delta_boards_24h: toNullableInt(saverProfile.delta_boards_24h),
+    pin_saves_velocity_24h: toNullableNum(saverProfile.pin_saves_velocity_24h),
+    pin_saves_gained_24h: toNullableNum(saverProfile.pin_saves_gained_24h),
+    last_synced_at: repoSafeIsoDate(saverProfile.last_synced_at)
   };
 }

@@ -1,26 +1,28 @@
 /**
  * src/modules/pins/dossier-domain-summary.mjs
  *
- * Layer-3 Pin Dossier Master + Watchlist + Domain Intelligence CTE Loader (`< 160 LOC`).
- * Collapses `universal_master_pins` (including `url_global_saves`, `pinner_username`,
- * `origin_creator_username`, `board_id`, `board_url`, `board_order_modified_at`,
- * `clean_domain`, `is_linkless`, `is_hydrated`, `is_carousel`, `has_ai_disclosure`,
- * `upload_provenance`, `root_pin_id`, `root_age_verified`), pin/domain `workspace_watchlist`,
- * `domain_intelligence_rollup`, and `domain_facts` into ONE fail-closed SQL roundtrip.
+ * Layer-3 Pin Dossier Master + Watchlist + Domain Intelligence + Dual Attribution
+ * & Business Creator Tombstone CTE Loader.
+ * Collapses `universal_master_pins`, `workspace_watchlist`, `trends_cache`,
+ * `competitor_profiles` availability, `domain_intelligence_rollup`, and `domain_facts`
+ * into ONE fail-closed SQL roundtrip.
  */
 
-import { toNullableNumber as toNullableNum, toNullableInt } from '../../lib/validators.mjs';
 import { interestSlugPgExprSql } from '../../domain/interest-slug.mjs';
 import { normalizeCleanDomain } from '../../domain/pin-intelligence.mjs';
-import { normalizeRollupVelocity } from '../domains/domain-velocity-sentinel.mjs';
-import { repoSafeIsoDate } from './dossier-normalizers.mjs';
-import { computeDualAttributionPayload, parseDualAttrJsonObj } from './dossier-creator-context.mjs';
+import {
+  buildDomainSummaryPayload,
+  computeDualAttributionPayload,
+  parseDualAttrJsonObj
+} from './dossier-attribution-helpers.mjs';
+
+export { buildDomainSummaryPayload };
 
 /**
  * Single-CTE fail-closed loader returning `{ pin, watchlistRow }`.
- * All domain rollup (`dir_*`) and `domain_facts` (`df_*`) columns live on `pin`
- * alongside `domain_is_watchlisted`, preserving compatibility with mock SQL fixtures
- * that return bare `universal_master_pins` rows.
+ * All domain rollup (`dir_*`), `domain_facts` (`df_*`), and attribution/tombstone
+ * columns live on `pin`, preserving compatibility with mock SQL fixtures that return
+ * bare `universal_master_pins` rows.
  */
 export async function loadPinMasterAndDomainSummary(sql, cleanPinId, effectiveWatchlistWid, captureDbErr) {
   const annotationTermSql = sql`CASE
@@ -68,6 +70,12 @@ export async function loadPinMasterAndDomainSummary(sql, cleanPinId, effectiveWa
           NULLIF(BTRIM(pr.creator_username), ''),
           ''
         ), '@', ''))), '') AS saved_by_handle,
+        NULLIF(LOWER(TRIM(BOTH FROM REPLACE(COALESCE(
+          NULLIF(BTRIM(pr.origin_creator_username), ''),
+          NULLIF(BTRIM(pr.metadata->'native_creator'->>'username'), ''),
+          NULLIF(BTRIM(pr.metadata->'origin_pinner'->>'username'), ''),
+          ''
+        ), '@', ''))), '') AS origin_creator_handle,
         CASE
           WHEN pr.is_linkless = FALSE AND pr.clean_domain IS NOT NULL THEN LOWER(BTRIM(pr.clean_domain))
           ELSE NULL
@@ -78,6 +86,8 @@ export async function loadPinMasterAndDomainSummary(sql, cleanPinId, effectiveWa
       pr.*,
       (SELECT pin_watchlist_item_id FROM pin_wl) AS pin_watchlist_item_id,
       tc_sb.payload AS saved_by_non_biz_payload,
+      cp_sb.activity_status AS saved_by_activity_status,
+      cp_sb.metadata AS saved_by_profile_metadata,
       CASE
         WHEN ph.saved_by_handle IS NOT NULL THEN (
           EXISTS (
@@ -98,6 +108,29 @@ export async function loadPinMasterAndDomainSummary(sql, cleanPinId, effectiveWa
         )
         ELSE FALSE
       END AS saved_by_is_tracked,
+      tc_oc.payload AS origin_creator_non_biz_payload,
+      cp_oc.activity_status AS origin_creator_activity_status,
+      cp_oc.metadata AS origin_creator_profile_metadata,
+      CASE
+        WHEN ph.origin_creator_handle IS NOT NULL AND ph.origin_creator_handle IS DISTINCT FROM ph.saved_by_handle THEN (
+          EXISTS (
+            SELECT 1
+            FROM folder_competitor_items fci_oc
+            JOIN competitor_profiles oc_prof ON oc_prof.id = fci_oc.competitor_id
+            WHERE fci_oc.workspace_id = ${effectiveWatchlistWid}
+              AND fci_oc.is_active = TRUE
+              AND LOWER(oc_prof.username) = ph.origin_creator_handle
+          )
+          OR EXISTS (
+            SELECT 1
+            FROM workspace_watchlist ww_oc
+            WHERE ww_oc.workspace_id = ${effectiveWatchlistWid}
+              AND ww_oc.entity_type = 'creator'
+              AND LOWER(ww_oc.entity_key) = ph.origin_creator_handle
+          )
+        )
+        ELSE FALSE
+      END AS origin_creator_is_tracked,
       CASE
         WHEN ph.clean_domain_lower IS NOT NULL THEN tc_wdo.payload->'by_domain'->ph.clean_domain_lower
         ELSE NULL
@@ -105,9 +138,12 @@ export async function loadPinMasterAndDomainSummary(sql, cleanPinId, effectiveWa
       cp_do.username AS verified_domain_owner_username,
       cp_do.display_name AS verified_domain_owner_full_name,
       cp_do.follower_count AS verified_domain_owner_follower_count,
+      cp_do.activity_status AS verified_domain_owner_activity_status,
       cp_do.metadata AS verified_domain_owner_metadata,
       oo_h.handle AS official_owner_handle,
       tc_oo.payload AS official_owner_non_biz_payload,
+      cp_oo.activity_status AS official_owner_activity_status,
+      cp_oo.metadata AS official_owner_profile_metadata,
       CASE
         WHEN oo_h.handle IS NOT NULL THEN (
           EXISTS (
@@ -232,6 +268,20 @@ export async function loadPinMasterAndDomainSummary(sql, cleanPinId, effectiveWa
      AND ph.saved_by_handle IS NOT NULL
      AND tc_sb.filter_key = ph.saved_by_handle
      AND tc_sb.expires_at > NOW()
+    LEFT JOIN public.competitor_profiles cp_sb
+      ON ph.saved_by_handle IS NOT NULL
+     AND LOWER(cp_sb.username) = ph.saved_by_handle
+    LEFT JOIN trends_cache tc_oc
+      ON tc_oc.cache_kind = 'creator_non_business'
+     AND tc_oc.country = 'GL'
+     AND ph.origin_creator_handle IS NOT NULL
+     AND ph.origin_creator_handle IS DISTINCT FROM ph.saved_by_handle
+     AND tc_oc.filter_key = ph.origin_creator_handle
+     AND tc_oc.expires_at > NOW()
+    LEFT JOIN public.competitor_profiles cp_oc
+      ON ph.origin_creator_handle IS NOT NULL
+     AND ph.origin_creator_handle IS DISTINCT FROM ph.saved_by_handle
+     AND LOWER(cp_oc.username) = ph.origin_creator_handle
     LEFT JOIN trends_cache tc_wdo
       ON tc_wdo.cache_kind = 'ws_domain_owners'
      AND tc_wdo.country = 'GL'
@@ -243,6 +293,7 @@ export async function loadPinMasterAndDomainSummary(sql, cleanPinId, effectiveWa
         dom_owner_prof.username,
         dom_owner_prof.display_name,
         dom_owner_prof.follower_count,
+        dom_owner_prof.activity_status,
         dom_owner_prof.metadata
       FROM competitor_profiles dom_owner_prof
       WHERE ph.clean_domain_lower IS NOT NULL
@@ -291,6 +342,9 @@ export async function loadPinMasterAndDomainSummary(sql, cleanPinId, effectiveWa
      AND oo_h.handle IS NOT NULL
      AND tc_oo.filter_key = oo_h.handle
      AND tc_oo.expires_at > NOW()
+    LEFT JOIN public.competitor_profiles cp_oo
+      ON oo_h.handle IS NOT NULL
+     AND LOWER(cp_oo.username) = oo_h.handle
     LEFT JOIN domain_intelligence_rollup dir
       ON dir.workspace_id = ${effectiveWatchlistWid}
      AND pr.is_linkless = FALSE
@@ -348,92 +402,4 @@ export async function loadPinMasterAndDomainSummary(sql, cleanPinId, effectiveWa
   const watchlistItemId = row?.pin_watchlist_item_id != null ? Number(row.pin_watchlist_item_id) : null;
   const watchlistRow = Number.isFinite(watchlistItemId) ? { id: watchlistItemId } : null;
   return { pin, watchlistRow };
-}
-
-/**
- * Pure `domain_summary` builder locked to `#19 §6` / `#14 §7`.
- * Authoritatively nullifies rollup & WHOIS/ads telemetry when `is_linkless === true`.
- */
-export function buildDomainSummaryPayload({ pin = null, masterRecord = null, safeCreativeDestUrl = '' } = {}) {
-  const explicitLinkless = pin?.is_linkless === true || (pin?.is_linkless !== false && masterRecord?.is_linkless === true);
-  const candidateDomain = explicitLinkless
-    ? null
-    : (
-        normalizeCleanDomain(pin?.clean_domain || '', { strictFqdn: true, excludeInternal: true }) ||
-        normalizeCleanDomain(masterRecord?.clean_domain || '', { strictFqdn: true, excludeInternal: true }) ||
-        normalizeCleanDomain(pin?.domain || '', { strictFqdn: true, excludeInternal: true }) ||
-        normalizeCleanDomain(masterRecord?.domain || '', { strictFqdn: true, excludeInternal: true }) ||
-        normalizeCleanDomain(safeCreativeDestUrl || '', { strictFqdn: true, excludeInternal: true }) ||
-        null
-      );
-
-  if (explicitLinkless || !candidateDomain) {
-    return {
-      is_linkless: true,
-      clean_domain: null,
-      display_label: 'Uploaded by user',
-      is_watchlisted: false,
-      has_domain_dossier: false,
-      total_pins: null,
-      active_serp_pins: null,
-      catalog_only_pins: null,
-      daily_saves_velocity: null,
-      avg_velocity: null,
-      refreshed_at: null,
-      facts: null
-    };
-  }
-
-  const dualAttr = computeDualAttributionPayload({ pin, masterRecord, candidateDomain });
-
-  const hasFacts = Boolean(
-    pin?.df_domain != null ||
-    pin?.df_age_days != null ||
-    pin?.df_age_years != null ||
-    pin?.df_ad_network != null ||
-    pin?.df_lookup_status != null ||
-    pin?.df_ads_txt_status != null ||
-    pin?.df_domain_created_at != null
-  );
-
-  const facts = hasFacts
-    ? {
-        age_days: toNullableInt(pin.df_age_days),
-        age_years: toNullableNum(pin.df_age_years),
-        age_status: pin.df_age_status || null,
-        domain_created_at: repoSafeIsoDate(pin.df_domain_created_at),
-        domain_expires_at: repoSafeIsoDate(pin.df_domain_expires_at),
-        lookup_source: pin.df_lookup_source || null,
-        lookup_status: pin.df_lookup_status || null,
-        ad_network: pin.df_ad_network || null,
-        ad_manager_domain: pin.df_ad_manager_domain || null,
-        primary_pub_id: pin.df_primary_pub_id || null,
-        ads_txt_status: pin.df_ads_txt_status || null
-      }
-    : null;
-
-  const hasDomainDossier = (pin?.has_domain_dossier !== undefined && pin?.has_domain_dossier !== null)
-    ? Boolean(pin.has_domain_dossier)
-    : Boolean(Number(pin?.dir_total_pins || 0) > 0 || pin?.domain_is_watchlisted);
-
-  return {
-    is_linkless: false,
-    clean_domain: candidateDomain,
-    display_label: candidateDomain,
-    is_shared_host: dualAttr.is_shared_host,
-    is_watchlisted: Boolean(pin?.domain_is_watchlisted),
-    has_domain_dossier: hasDomainDossier,
-    saved_by_username: dualAttr.saved_by_username,
-    saved_by_is_personal: dualAttr.saved_by_is_personal,
-    saved_by_is_tracked: dualAttr.saved_by_is_tracked,
-    official_domain_owner: dualAttr.official_domain_owner,
-    has_distinct_official_domain_owner: dualAttr.has_distinct_official_domain_owner,
-    total_pins: toNullableInt(pin?.dir_total_pins),
-    active_serp_pins: toNullableInt(pin?.dir_active_serp_pins),
-    catalog_only_pins: toNullableInt(pin?.dir_catalog_only_pins),
-    daily_saves_velocity: normalizeRollupVelocity(pin?.dir_daily_saves_velocity),
-    avg_velocity: normalizeRollupVelocity(pin?.dir_avg_velocity),
-    refreshed_at: repoSafeIsoDate(pin?.dir_refreshed_at),
-    facts
-  };
 }

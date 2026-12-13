@@ -1,10 +1,14 @@
 /**
  * src/modules/pins/dossier-provenance-creator.mjs
  *
- * Extracted fail-closed creator summary SQL loader for `/pin/:id` (`< 180 LOC`).
+ * Extracted fail-closed creator summary SQL loader for `/pin/:id` (`< 220 LOC`).
  * Re-exported via `src/modules/pins/dossier-provenance-queries.mjs`.
  *
  * Guarantees:
+ * - Prioritizes `Saved by` (`pinner_username`) before distinct `origin_creator_username`
+ *   and never falls back to `domain_official_user` (eliminating cross-role identity bleed)
+ * - Projects `cp.activity_status` and optional workspace-owned distinct `origin_creator_profile`
+ *   in the exact same single SQL roundtrip
  * - Recognizes both Personal Watchlist `full_sweep` AND active campaign
  *   `folder_competitor_items.tracking_mode = 'full_sweep'` via `creatorHasFullSweepModeSql`
  * - Anchors creator card pin velocity strictly via `workspace-velocity-sql.mjs`
@@ -25,6 +29,7 @@ import { creatorHasFullSweepModeSql } from '../creators/creator-velocity-anchor-
 export async function loadPinCreatorProfileRow(sql, cleanPinId, cleanWid, effectiveWatchlistWid, captureDbErr = null) {
   const fullSweepSql = cleanWid !== null ? creatorHasFullSweepModeSql(sql, cleanWid, 'cp') : sql`TRUE`;
   const ownsCreatorSql = cleanWid !== null ? workspaceOwnsCreatorSql(sql, cleanWid, 'cp') : sql`TRUE`;
+  const ownsOriginCreatorSql = cleanWid !== null ? workspaceOwnsCreatorSql(sql, cleanWid, 'cp_oc') : sql`TRUE`;
   const scopePinFilterSql = cleanWid !== null ? workspaceOwnsVisiblePinSql(sql, cleanWid, 'ump_c') : sql`TRUE`;
   const ownsPassiveSeedSql = workspaceOwnsCrawledGraphSeedSql(sql, effectiveWatchlistWid, 'cgn_pc.seed_pin_id');
 
@@ -32,6 +37,7 @@ export async function loadPinCreatorProfileRow(sql, cleanPinId, cleanWid, effect
     WITH matched_creator AS (
       SELECT
         cp.id, cp.username, cp.display_name, cp.avatar_url, cp.website_url, cp.bio,
+        cp.activity_status,
         (ww_c.id IS NOT NULL) AS is_watchlisted,
         COALESCE(ww_c.is_paused, FALSE) AS is_paused,
         CASE
@@ -84,6 +90,16 @@ export async function loadPinCreatorProfileRow(sql, cleanPinId, cleanWid, effect
       FROM competitor_profiles cp
       JOIN (
         SELECT COALESCE(
+          NULLIF(TRIM(BOTH FROM REPLACE(COALESCE(pinner_username, ''), '@', '')), ''),
+          NULLIF(TRIM(BOTH FROM REPLACE(COALESCE(metadata->'pinner'->>'username', ''), '@', '')), ''),
+          NULLIF(TRIM(BOTH FROM REPLACE(COALESCE(origin_creator_username, ''), '@', '')), ''),
+          NULLIF(TRIM(BOTH FROM REPLACE(COALESCE(metadata->'native_creator'->>'username', ''), '@', '')), ''),
+          NULLIF(TRIM(BOTH FROM REPLACE(COALESCE(metadata->'origin_pinner'->>'username', ''), '@', '')), ''),
+          NULLIF(TRIM(BOTH FROM REPLACE(COALESCE(creator_username, ''), '@', '')), '')
+        ) AS username, 1 AS priority
+        FROM public.universal_master_pins WHERE pin_id = ${cleanPinId}
+        UNION ALL
+        SELECT COALESCE(
           NULLIF(TRIM(BOTH FROM REPLACE(COALESCE(origin_creator_username, ''), '@', '')), ''),
           NULLIF(TRIM(BOTH FROM REPLACE(COALESCE(metadata->'native_creator'->>'username', ''), '@', '')), ''),
           NULLIF(TRIM(BOTH FROM REPLACE(COALESCE(metadata->'origin_pinner'->>'username', ''), '@', '')), ''),
@@ -91,14 +107,6 @@ export async function loadPinCreatorProfileRow(sql, cleanPinId, cleanWid, effect
             THEN NULLIF(TRIM(BOTH FROM REPLACE(COALESCE(creator_username, ''), '@', '')), '')
             ELSE NULL
           END
-        ) AS username, 1 AS priority
-        FROM public.universal_master_pins WHERE pin_id = ${cleanPinId}
-        UNION ALL
-        SELECT COALESCE(
-          NULLIF(TRIM(BOTH FROM REPLACE(COALESCE(pinner_username, ''), '@', '')), ''),
-          NULLIF(TRIM(BOTH FROM REPLACE(COALESCE(metadata->'pinner'->>'username', ''), '@', '')), ''),
-          NULLIF(TRIM(BOTH FROM REPLACE(COALESCE(creator_username, ''), '@', '')), ''),
-          NULLIF(TRIM(BOTH FROM REPLACE(COALESCE(metadata->'domain_official_user'->>'username', ''), '@', '')), '')
         ) AS username, 2 AS priority
         FROM public.universal_master_pins WHERE pin_id = ${cleanPinId}
         UNION ALL
@@ -159,6 +167,7 @@ export async function loadPinCreatorProfileRow(sql, cleanPinId, cleanWid, effect
     )
     SELECT
       mc.id, mc.username, mc.display_name, mc.avatar_url, mc.website_url, mc.bio,
+      mc.activity_status,
       mc.is_watchlisted, mc.is_paused, mc.watchlist_status,
       mc.monthly_reach, mc.delta_reach_24h, mc.profile_views, mc.delta_views_24h,
       mc.total_pins, mc.delta_pins_24h, mc.total_boards, mc.delta_boards_24h,
@@ -167,9 +176,33 @@ export async function loadPinCreatorProfileRow(sql, cleanPinId, cleanWid, effect
       COALESCE(wcp.workspace_held_pins, 0)::int AS workspace_held_pins,
       COALESCE(wcp.pin_saves_velocity_24h, 0)::double precision AS pin_saves_velocity_24h,
       COALESCE(wcp.pin_saves_gained_24h, 0)::bigint AS pin_saves_gained_24h,
-      mc.last_synced_at, mc.metadata
+      mc.last_synced_at, mc.metadata,
+      ocp.profile_json AS origin_creator_profile
     FROM matched_creator mc
-    LEFT JOIN ws_creator_pins wcp ON TRUE;
+    LEFT JOIN ws_creator_pins wcp ON TRUE
+    LEFT JOIN LATERAL (
+      SELECT jsonb_build_object(
+        'id', cp_oc.id,
+        'username', cp_oc.username,
+        'display_name', cp_oc.display_name,
+        'avatar_url', cp_oc.avatar_url,
+        'follower_count', cp_oc.follower_count,
+        'activity_status', cp_oc.activity_status,
+        'metadata', cp_oc.metadata
+      ) AS profile_json
+      FROM public.universal_master_pins ump_oc
+      JOIN public.competitor_profiles cp_oc
+        ON LOWER(cp_oc.username) = LOWER(TRIM(BOTH FROM REPLACE(COALESCE(
+          NULLIF(BTRIM(ump_oc.origin_creator_username), ''),
+          NULLIF(BTRIM(ump_oc.metadata->'native_creator'->>'username'), ''),
+          NULLIF(BTRIM(ump_oc.metadata->'origin_pinner'->>'username'), ''),
+          ''
+        ), '@', '')))
+      WHERE ump_oc.pin_id = ${cleanPinId}
+        AND LOWER(cp_oc.username) <> LOWER(mc.username)
+        AND ${ownsOriginCreatorSql}
+      LIMIT 1
+    ) ocp ON TRUE;
   `.catch((err) => {
     if (typeof captureDbErr === 'function') captureDbErr(err);
     return [];

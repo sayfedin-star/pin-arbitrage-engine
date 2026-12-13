@@ -125,7 +125,7 @@ export function registerPinMutationRoutes(app) {
         return jsonResponse({
           success: false,
           error: 'BAD_REQUEST',
-          message: "Invalid sync mode. Expected 'quick', 'repins', or 'deep'."
+          message: "Invalid sync mode. Expected 'quick', 'repins', 'deep', or 'annotations'."
         }, 400);
       }
       const cleanMode = rawModeInput.trim().toLowerCase();
