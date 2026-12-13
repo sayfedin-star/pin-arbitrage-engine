@@ -175,59 +175,64 @@ export function getPinDetailsLedgerAndRankingsHtml() {
                             <span class="pd-m font-mono text-[11px]" x-text="(day.ranking_keywords || []).length + ' keywords indexed'"></span>
                           </div>
 
-                          <div class="rounded-xl border pd-div bg-white dark:bg-slate-900 overflow-hidden">
-                            <table class="w-full text-left text-xs">
-                              <thead>
-                                <tr class="border-b pd-div bg-slate-50 dark:bg-slate-950/60 pd-m font-mono text-[10px] uppercase tracking-wider">
-                                  <th class="py-2 px-3">Keyword</th>
-                                  <th class="py-2 px-3">Rank</th>
-                                  <th class="py-2 px-3">SERP Tier</th>
-                                  <th class="py-2 px-3 text-center">24h Movement</th>
-                                  <th class="py-2 px-3 text-right">Remove</th>
-                                </tr>
-                              </thead>
-                              <tbody class="divide-y divide-slate-100 dark:divide-slate-800">
-                                <template x-for="kw in filteredKeywordsForDay(day)" :key="kw.keyword">
-                                  <tr class="hover:bg-slate-50 dark:hover:bg-slate-800/60 transition">
-                                    <td class="py-2 px-3 font-medium pd-i">
-                                      <a :href="buildKeywordHref(kw.keyword)" class="hover:underline" x-text="decodeText(kw.keyword)"></a>
-                                    </td>
-                                    <td class="py-2 px-3 font-mono tabular-nums font-semibold pd-i">
-                                      <span x-text="formatKeywordRankBadge(kw, true)"></span>
-                                    </td>
-                                    <td class="py-2 px-3">
-                                      <span class="px-2 py-0.5 rounded-md text-[10px] font-semibold uppercase tracking-wider" :class="getKeywordTierClass(kw)" x-text="getKeywordTierLabel(kw)"></span>
-                                    </td>
-                                    <td class="py-2 px-3 text-center font-mono tabular-nums text-[11px]">
-                                      <template x-if="keywordRankMovement(getDayRowKey(day), kw).status === 'up'">
-                                        <span class="inline-flex items-center gap-1 px-1.5 py-0.5 rounded bg-emerald-50 text-emerald-700 dark:bg-emerald-950/60 dark:text-emerald-400 font-semibold" x-text="'+' + keywordRankMovement(getDayRowKey(day), kw).delta + ' spots'"></span>
-                                      </template>
-                                      <template x-if="keywordRankMovement(getDayRowKey(day), kw).status === 'down'">
-                                        <span class="inline-flex items-center gap-1 pd-m font-semibold" x-text="'-' + keywordRankMovement(getDayRowKey(day), kw).delta + ' spots'"></span>
-                                      </template>
-                                      <template x-if="keywordRankMovement(getDayRowKey(day), kw).status === 'steady'">
-                                        <span class="pd-m">0 (Stable)</span>
-                                      </template>
-                                      <template x-if="keywordRankMovement(getDayRowKey(day), kw).status === 'new'">
-                                        <span class="pd-pill">New</span>
-                                      </template>
-                                    </td>
-                                    <td class="py-2 px-3 text-right">
-                                      <button
-                                        type="button"
-                                        @click="requestDeleteSerpBadge(kw, day.snapshot_date)"
-                                        class="p-1 rounded pd-m transition cursor-pointer"
-                                        aria-label="Remove keyword ranking"
-                                        title="Remove keyword ranking"
-                                      >
-                                        <svg class="w-3.5 h-3.5 pd-ic" aria-hidden="true"><use href="#pd-x"/></svg>
-                                      </button>
-                                    </td>
+                          <template x-if="filteredKeywordsForDay(day).length > 0">
+                            <div class="rounded-xl border pd-div bg-white dark:bg-slate-900 overflow-hidden">
+                              <table class="w-full text-left text-xs">
+                                <thead>
+                                  <tr class="border-b pd-div bg-slate-50 dark:bg-slate-950/60 pd-m font-mono text-[10px] uppercase tracking-wider">
+                                    <th class="py-2 px-3">Keyword</th>
+                                    <th class="py-2 px-3">Rank</th>
+                                    <th class="py-2 px-3">SERP Tier</th>
+                                    <th class="py-2 px-3 text-center">24h Movement</th>
+                                    <th class="py-2 px-3 text-right">Remove</th>
                                   </tr>
-                                </template>
-                              </tbody>
-                            </table>
-                          </div>
+                                </thead>
+                                <tbody class="divide-y divide-slate-100 dark:divide-slate-800">
+                                  <template x-for="kw in filteredKeywordsForDay(day)" :key="kw.keyword">
+                                    <tr class="hover:bg-slate-50 dark:hover:bg-slate-800/60 transition">
+                                      <td class="py-2 px-3 font-medium pd-i">
+                                        <a :href="buildKeywordHref(kw.keyword)" class="hover:underline" x-text="decodeText(kw.keyword)"></a>
+                                      </td>
+                                      <td class="py-2 px-3 font-mono tabular-nums font-semibold pd-i">
+                                        <span x-text="formatKeywordRankBadge(kw, true)"></span>
+                                      </td>
+                                      <td class="py-2 px-3">
+                                        <span class="px-2 py-0.5 rounded-md text-[10px] font-semibold uppercase tracking-wider" :class="getKeywordTierClass(kw)" x-text="getKeywordTierLabel(kw)"></span>
+                                      </td>
+                                      <td class="py-2 px-3 text-center font-mono tabular-nums text-[11px]">
+                                        <template x-if="keywordRankMovement(getDayRowKey(day), kw).status === 'up'">
+                                          <span class="inline-flex items-center gap-1 px-1.5 py-0.5 rounded bg-emerald-50 text-emerald-700 dark:bg-emerald-950/60 dark:text-emerald-400 font-semibold" x-text="'+' + keywordRankMovement(getDayRowKey(day), kw).delta + ' spots'"></span>
+                                        </template>
+                                        <template x-if="keywordRankMovement(getDayRowKey(day), kw).status === 'down'">
+                                          <span class="inline-flex items-center gap-1 pd-m font-semibold" x-text="'-' + keywordRankMovement(getDayRowKey(day), kw).delta + ' spots'"></span>
+                                        </template>
+                                        <template x-if="keywordRankMovement(getDayRowKey(day), kw).status === 'steady'">
+                                          <span class="pd-m">0 (Stable)</span>
+                                        </template>
+                                        <template x-if="keywordRankMovement(getDayRowKey(day), kw).status === 'new'">
+                                          <span class="pd-pill">New</span>
+                                        </template>
+                                      </td>
+                                      <td class="py-2 px-3 text-right">
+                                        <button
+                                          type="button"
+                                          @click="requestDeleteSerpBadge(kw, day.snapshot_date)"
+                                          class="p-1 rounded pd-m transition cursor-pointer"
+                                          aria-label="Remove keyword ranking"
+                                          title="Remove keyword ranking"
+                                        >
+                                          <svg class="w-3.5 h-3.5 pd-ic" aria-hidden="true"><use href="#pd-x"/></svg>
+                                        </button>
+                                      </td>
+                                    </tr>
+                                  </template>
+                                </tbody>
+                              </table>
+                            </div>
+                          </template>
+                          <template x-if="filteredKeywordsForDay(day).length === 0">
+                            <div data-testid="ledger-day-zero-keywords" class="rounded-xl border border-dashed pd-div bg-white dark:bg-slate-900 px-3 py-2 text-[11px] pd-m">No indexed SERP keywords recorded for this snapshot.</div>
+                          </template>
                         </div>
                       </td>
                     </tr>

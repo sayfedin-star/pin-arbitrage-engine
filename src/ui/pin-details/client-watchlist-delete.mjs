@@ -62,57 +62,99 @@ export function getPinDetailsClientWatchlistDeleteMembers() {
         },
 
         async toggleCreatorWatchlist(username) {
-          const cleanUser = String(username || this.getCreatorUsername() || '').replace(/^@+/, '').trim();
-          if (!cleanUser || this.isCreatorWatchlistBusy) return;
-          this.isCreatorWatchlistBusy = true;
+          const cleanUser = this.cleanHandle(username || this.getSavedByUsername() || this.getCreatorUsername() || '');
+          const key = cleanUser.toLowerCase();
+          if (!cleanUser || this.isHandleWatchlistBusy(cleanUser)) return false;
+          const saver = this.getSavedByUsername().toLowerCase();
+          const isPrimary = !saver || key === saver;
+          const currentlyWatchlisted = isPrimary ? Boolean(this.isCreatorWatchlisted) : this.isHandleWatchlisted(cleanUser);
+          if (isPrimary) this.isCreatorWatchlistBusy = true;
+          this.creatorWatchlistBusyMap = { ...(this.creatorWatchlistBusyMap || {}), [key]: true };
           try {
             const fetcher = typeof window !== 'undefined' ? (window.safeApiFetch || fetch) : fetch;
-            if (this.isCreatorWatchlisted) {
+            if (currentlyWatchlisted) {
               const res = await fetcher('/api/watchlist?entity_type=creator&entity_key=' + encodeURIComponent(cleanUser), {
                 method: 'DELETE',
                 headers: { Accept: 'application/json' }
               });
               const data = await res.json().catch(() => ({}));
               if (res.ok && data?.success !== false) {
-                this.isCreatorWatchlisted = false;
-                if (this.dossier?.creator_summary) {
-                  this.dossier.creator_summary.is_watchlisted = false;
-                  this.dossier.creator_summary.watchlist_status = 'not_watched';
+                this.watchlistedCreatorsMap = { ...(this.watchlistedCreatorsMap || {}), [key]: false };
+                if (isPrimary) {
+                  this.isCreatorWatchlisted = false;
+                  if (this.dossier?.creator_summary && !Object.isFrozen(this.dossier.creator_summary)) {
+                    this.dossier.creator_summary.is_watchlisted = false;
+                    this.dossier.creator_summary.watchlist_status = 'not_watched';
+                  }
+                }
+                const cs = this.dossier?.creator_summary;
+                const ds = this.dossier?.domain_summary;
+                if (cs?.origin_creator && this.cleanHandle(cs.origin_creator.username || '').toLowerCase() === key && !Object.isFrozen(cs)) {
+                  cs.origin_creator = { ...cs.origin_creator, is_watchlisted: false };
+                }
+                if (cs?.official_domain_owner && this.cleanHandle(cs.official_domain_owner.username || '').toLowerCase() === key && !Object.isFrozen(cs)) {
+                  cs.official_domain_owner = { ...cs.official_domain_owner, is_watchlisted: false };
+                }
+                if (ds?.official_domain_owner && this.cleanHandle(ds.official_domain_owner.username || '').toLowerCase() === key && !Object.isFrozen(ds)) {
+                  ds.official_domain_owner = { ...ds.official_domain_owner, is_watchlisted: false };
                 }
                 this.showToast('@' + cleanUser + ' removed from Watchlist');
-                await this.loadDossier(true, true);
-              } else {
-                this.showToast(data?.error || 'Could not remove creator from Watchlist', 'error');
+                if (this.dossier && isPrimary) await this.loadDossier(true, true);
+                return true;
               }
-            } else {
-              const res = await fetcher('/api/watchlist', {
-                method: 'POST',
-                headers: { 'Content-Type': 'application/json', Accept: 'application/json' },
-                body: JSON.stringify({
-                  entity_type: 'creator',
-                  entity_key: cleanUser,
-                  sweep_mode: 'metrics_only'
-                })
-              });
-              const data = await res.json().catch(() => ({}));
-              if (res.ok && data?.success !== false) {
+              this.showToast(data?.message || data?.error || 'Could not remove creator from Watchlist', 'error');
+              return false;
+            }
+            const res = await fetcher('/api/watchlist', {
+              method: 'POST',
+              headers: { 'Content-Type': 'application/json', Accept: 'application/json' },
+              body: JSON.stringify({
+                entity_type: 'creator',
+                entity_key: cleanUser,
+                sweep_mode: 'metrics_only'
+              })
+            });
+            const data = await res.json().catch(() => ({}));
+            if (res.ok && data?.success !== false) {
+              this.watchlistedCreatorsMap = { ...(this.watchlistedCreatorsMap || {}), [key]: true };
+              const savedMode = data?.item?.sweep_mode || (this.dossier?.creator_summary?.watchlist_status === 'full_sweep' ? 'full_sweep' : 'metrics_only');
+              if (isPrimary) {
                 this.isCreatorWatchlisted = true;
-                const savedMode = data?.item?.sweep_mode || (this.dossier?.creator_summary?.watchlist_status === 'full_sweep' ? 'full_sweep' : 'metrics_only');
-                if (this.dossier?.creator_summary) {
-                  this.dossier.creator_summary.is_owned = true;
+                if (this.dossier?.creator_summary && !Object.isFrozen(this.dossier.creator_summary)) {
                   this.dossier.creator_summary.is_watchlisted = true;
                   this.dossier.creator_summary.watchlist_status = savedMode;
                 }
-                this.showToast('@' + cleanUser + ' added to Watchlist');
-                await this.loadDossier(true, true);
-              } else {
-                this.showToast(data?.error || 'Could not add creator to Watchlist', 'error');
               }
+              const cs = this.dossier?.creator_summary;
+              const ds = this.dossier?.domain_summary;
+              if (cs?.origin_creator && this.cleanHandle(cs.origin_creator.username || '').toLowerCase() === key && !Object.isFrozen(cs)) {
+                cs.origin_creator = { ...cs.origin_creator, is_watchlisted: true };
+              }
+              if (cs?.official_domain_owner && this.cleanHandle(cs.official_domain_owner.username || '').toLowerCase() === key && !Object.isFrozen(cs)) {
+                cs.official_domain_owner = { ...cs.official_domain_owner, is_watchlisted: true };
+              }
+              if (ds?.official_domain_owner && this.cleanHandle(ds.official_domain_owner.username || '').toLowerCase() === key && !Object.isFrozen(ds)) {
+                ds.official_domain_owner = { ...ds.official_domain_owner, is_watchlisted: true };
+              }
+              this.showToast('@' + cleanUser + ' added to Watchlist');
+              if (this.dossier && isPrimary) await this.loadDossier(true, true);
+              return true;
             }
+            if (this._isPersonalAccount422Response(res, data)) {
+              this.markHandlePersonalAccount(cleanUser);
+              this.showToast(data?.message || data?.error || ('@' + cleanUser + ' is a Personal Account.'), 'error');
+              return false;
+            }
+            this.showToast(data?.message || data?.error || 'Could not add creator to Watchlist', 'error');
+            return false;
           } catch (err) {
             this.showToast('Watchlist error: ' + err.message, 'error');
+            return false;
           } finally {
-            this.isCreatorWatchlistBusy = false;
+            if (isPrimary) this.isCreatorWatchlistBusy = false;
+            const nextBusy = { ...(this.creatorWatchlistBusyMap || {}) };
+            delete nextBusy[key];
+            this.creatorWatchlistBusyMap = nextBusy;
           }
         },
 

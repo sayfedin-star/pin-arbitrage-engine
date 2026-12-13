@@ -7,7 +7,7 @@ import { getPinDetailsLeftRailHtml } from './view-left-rail.mjs';
 import { getPinDetailsOverviewHtml } from './view-overview.mjs';
 import { getPinDetailsLedgerAndRankingsHtml } from './view-ledger-rankings.mjs';
 import { getPinDetailsIntelligenceHtml } from './view-intelligence.mjs';
-import { getPinDetailsRelatedPinsHtml, getPinDetailsCampaignModalHtml } from './view-related-pins.mjs';
+import { getPinDetailsRelatedPinsHtml, getPinDetailsCampaignModalHtml, getPinDetailsTrackCreatorModalHtml } from './view-related-pins.mjs';
 import { renderCreatorVisualFeedModal } from '../shared/creator-visual-feed-modal.mjs';
 import { renderClientJsScriptTag, renderPageBootstrapScript } from '../client-assets.mjs';
 import { escapeHtml, renderSharedDocumentHead, compactHtmlFragment } from '../shared-head.mjs';
@@ -60,10 +60,15 @@ function getPinDetailsStyles() {
     .pd-btn:hover{background:var(--surface-secondary)}
     .pd-btn-m{background:var(--surface-secondary)}
     .pd-btn-m:hover{background:var(--surface-hover)}
+    .pd-pri{background:#0f172a;color:#fff;border-color:#0f172a}.pd-pri:hover{background:#1e293b}
+    .dark .pd-pri{background:#f1f5f9;color:#0f172a;border-color:#f1f5f9}.dark .pd-pri:hover{background:#fff}
     .pd-pill{display:inline-flex;align-items:center;gap:.25rem;padding:.125rem .45rem;border-radius:.375rem;font-size:10px;font-weight:600;border:1px solid var(--border-subtle);background:var(--surface-secondary);color:var(--text-secondary)}
     .pd-ok{background:#ecfdf5;color:#047857;border-color:#a7f3d0}.dark .pd-ok{background:rgba(2,44,34,.6);color:#34d399;border-color:#065f46}
+    .pd-em{border-radius:.75rem;border:1px solid #a7f3d0;background:#ecfdf5}.dark .pd-em{border-color:#064e3b;background:rgba(2,44,34,.6)}
+    .pd-pos{color:#047857;font-weight:600}.dark .pd-pos{color:#34d399}
     .pd-card{border-radius:1rem;border:1px solid var(--border-subtle);background:var(--surface-card);box-shadow:var(--card-shadow)}
     .pd-well{border-radius:.75rem;border:1px solid var(--border-subtle);background:var(--surface-secondary)}
+    .pd-in{border:1px solid var(--border-subtle);background:var(--surface-secondary);color:var(--text-primary);border-radius:.75rem}
     .pd-lbl{font-size:10px;font-weight:600;text-transform:uppercase;letter-spacing:.05em;color:var(--text-secondary)}
     .pd-m{color:var(--text-secondary)}.pd-i{color:var(--text-primary)}
     .pd-div{border-color:var(--border-subtle)}
@@ -298,6 +303,7 @@ function getPinDetailsBodyHtml(safePinId) {
   </main>
 
   ${getPinDetailsCampaignModalHtml()}
+  ${getPinDetailsTrackCreatorModalHtml()}
   ${renderCreatorVisualFeedModal()}
   `;
 }

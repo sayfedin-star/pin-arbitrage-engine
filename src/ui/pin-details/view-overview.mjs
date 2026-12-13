@@ -137,7 +137,7 @@ export function getPinDetailsOverviewHtml() {
             <div class="flex items-center gap-2 flex-wrap">
               <span class="text-[10px] font-semibold uppercase tracking-wider text-slate-500 dark:text-slate-400">Vision Tags</span>
               <span class="inline-flex items-center px-1.5 py-0.5 rounded-md text-[10px] font-mono tabular-nums bg-slate-100 dark:bg-slate-800 border border-slate-200 dark:border-slate-700 text-slate-700 dark:text-slate-300" x-text="pinTaxTreeFilter ? (visibleLiveTags().length + ' / ' + activeLiveTags().length) : activeLiveTags().length"></span>
-              <span class="text-[10.5px] font-mono tabular-nums text-slate-500 dark:text-slate-400" x-text="dossier?.creative?.deep_dna_checked_at ? ('Stage-1 checked ' + formatShortDate(dossier.creative.deep_dna_checked_at)) : 'Stage-1 not checked yet'"></span>
+              <span data-testid="pin-vision-stage1-status" class="text-[10.5px] font-mono tabular-nums text-slate-500 dark:text-slate-400" x-text="formatVisionTagsStage1Status()"></span>
             </div>
             <div class="flex items-center gap-1.5 flex-wrap">
               <button
@@ -202,7 +202,7 @@ export function getPinDetailsOverviewHtml() {
                   <span class="text-[11px] font-medium text-slate-500 dark:text-slate-400">Total Search Volume</span>
                   <span class="font-mono tabular-nums font-bold text-sm text-slate-900 dark:text-slate-100" x-text="formatNumber(pinTaxFilteredIntelVolume())"></span>
                   <span class="text-slate-400 dark:text-slate-600" aria-hidden="true">·</span>
-                  <span class="font-mono tabular-nums text-[11px] text-slate-500 dark:text-slate-400" x-text="pinTaxTreeFilter ? (filteredAnnotationsIntelRows().length + ' in branch') : ((annotationsIntelData?.checked_count || 0) + ' checked' + (annotationsIntelData?.capped ? ' (top 15)' : ''))"></span>
+                  <span class="font-mono tabular-nums text-[11px] text-slate-500 dark:text-slate-400" x-text="formatAnnotationsIntelSummary()"></span>
                 </div>
                 <div class="flex items-center gap-1.5 shrink-0">
                   <button type="button" @click="copyAllAnnotations()" class="px-2.5 py-1 rounded-lg border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-800 hover:bg-slate-100 dark:hover:bg-slate-700 text-slate-700 dark:text-slate-200 text-[11px] font-medium cursor-pointer">Copy All</button>

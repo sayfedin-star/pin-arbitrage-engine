@@ -3,22 +3,47 @@
  * (`src/ui/pin-details/client-actions.mjs`, <= 340 LOC)
  */
 
+import { getPinDetailsClientFreezeMembers } from './client-freeze.mjs';
+
 export function getPinDetailsClientActionsMembers() {
   return `        isSyncingRepins: false,
         isEnrichingDomain: false,
         isRecheckingAnnotations: false,
 
+${getPinDetailsClientFreezeMembers()},
+
         _applyDossierData(data) {
           this._relatedHydrateSeq = (this._relatedHydrateSeq || 0) + 1;
-          const freezeRows = (typeof window !== 'undefined' && window.PAE && typeof window.PAE.freezeRows === 'function')
-            ? window.PAE.freezeRows
-            : null;
-          if (freezeRows && data) {
+          const nextPinKey = String(data?.pin_id || this.pinId || '');
+          if (this._lastAppliedPinId && this._lastAppliedPinId !== nextPinKey) {
+            this.detectedPersonalHandles = {};
+            this.enrolledCreatorsMap = {};
+            this.watchlistedCreatorsMap = {};
+            this.creatorWatchlistBusyMap = {};
+          }
+          this._lastAppliedPinId = nextPinKey;
+          if (data) {
+            if (data.creative && typeof data.creative === 'object') {
+              const liveRaw = Array.isArray(data.creative.visual_annotations_detailed) && data.creative.visual_annotations_detailed.length > 0
+                ? data.creative.visual_annotations_detailed.filter((t) => t && t.is_live !== false)
+                : (Array.isArray(data.creative.visual_annotations) ? data.creative.visual_annotations : []);
+              const liveNames = this._extractTagNames(liveRaw);
+              data.creative._live_tags_count = liveNames.length;
+              data.creative._live_tags_preview = this._freezeLeafRows(liveNames.slice(0, 12));
+              data.creative._live_tags_extra_count = Math.max(0, liveNames.length - 12);
+              data.creative._has_live_tags = liveNames.length > 0;
+              if (Array.isArray(data.creative.visual_annotations_detailed)) {
+                data.creative.visual_annotations_detailed = this._freezeLeafRows(data.creative.visual_annotations_detailed);
+              }
+            }
             if (Array.isArray(data?.trajectory?.daily_rows)) {
-              data.trajectory.daily_rows = freezeRows(data.trajectory.daily_rows);
+              data.trajectory.daily_rows = this._freezeLeafRows(this._prepareDailyRows(data.trajectory.daily_rows));
+            }
+            if (Array.isArray(data?.dual_serp?.ranking_keywords)) {
+              data.dual_serp.ranking_keywords = this._freezeLeafRows(data.dual_serp.ranking_keywords);
             }
             if (Array.isArray(data?.related_pins?.nodes)) {
-              data.related_pins.nodes = freezeRows(data.related_pins.nodes);
+              data.related_pins.nodes = this._freezeLeafRows(this._prepareRelatedNodes(data.related_pins.nodes));
             }
           }
           this.dossier = data;
@@ -28,6 +53,14 @@ export function getPinDetailsClientActionsMembers() {
           this.watchlistItemId = data?.watchlist?.item_id ?? null;
           this.isCreatorWatchlisted = Boolean(data?.creator_summary?.is_watchlisted);
           this.isDomainWatchlisted = Boolean(data?.domain_summary?.is_watchlisted);
+          const nextWlMap = { ...(this.watchlistedCreatorsMap || {}) };
+          for (const sub of [data?.creator_summary?.origin_creator, data?.creator_summary?.official_domain_owner, data?.domain_summary?.official_domain_owner]) {
+            if (sub && typeof sub === 'object' && sub.username && typeof sub.is_watchlisted === 'boolean') {
+              const sk = this.cleanHandle(sub.username).toLowerCase();
+              if (sk) nextWlMap[sk] = sub.is_watchlisted;
+            }
+          }
+          this.watchlistedCreatorsMap = nextWlMap;
           this.trackedCampaigns = Array.isArray(data?.campaigns) ? data.campaigns : [];
           this.rebuildDateMapCache();
           if (typeof this.rebuildPinTaxonomyStore === 'function') {
@@ -286,6 +319,7 @@ export function getPinDetailsClientActionsMembers() {
               } else {
                 if (this.dossier?.creative) {
                   if (data.checked_at) this.dossier.creative.deep_dna_checked_at = data.checked_at;
+                  if (data.empty_annotation_retried_at) this.dossier.creative.empty_annotation_retried_at = data.empty_annotation_retried_at;
                   if (Array.isArray(data.visual_annotations) && data.visual_annotations.length > 0) {
                     this.dossier.creative.visual_annotations = data.visual_annotations;
                   }
@@ -305,6 +339,32 @@ export function getPinDetailsClientActionsMembers() {
           } finally {
             this.isRecheckingAnnotations = false;
           }
+        },
+
+        formatVisionTagsStage1Status() {
+          const cr = this.dossier?.creative;
+          const checkedAt = cr?.deep_dna_checked_at || null;
+          const retriedAt = cr?.empty_annotation_retried_at || null;
+          if (!checkedAt) return 'Stage-1 not checked yet';
+          const base = 'Stage-1 checked ' + this.formatShortDate(checkedAt);
+          if (this.activeLiveTags().length > 0) return base;
+          if (retriedAt) return base + ' · 7d retry completed ' + this.formatShortDate(retriedAt);
+          const checkedMs = Date.parse(String(checkedAt));
+          if (Number.isFinite(checkedMs)) {
+            const ageDays = Math.floor((Date.now() - checkedMs) / 86400000);
+            if (ageDays >= 7) return base + ' · 7d retry eligible';
+            const daysLeft = Math.max(1, 7 - ageDays);
+            return base + ' · 7d retry in ' + daysLeft + 'd';
+          }
+          return base + ' · 7d retry scheduled';
+        },
+
+        formatAnnotationsIntelSummary() {
+          if (this.pinTaxTreeFilter) return this.filteredAnnotationsIntelRows().length + ' in branch';
+          const d = this.annotationsIntelData || {};
+          const checked = Number(d.checked_count || 0);
+          const cap = Number(d.cap || checked || 100);
+          return checked + ' checked' + (d.capped ? (' (top ' + cap + ')') : '');
         },
 
         activeLiveTags() {
@@ -342,8 +402,8 @@ export function getPinDetailsClientActionsMembers() {
             const res = await fetcher('/api/pins/' + encodeURIComponent(this.pinId) + '/annotations-intel' + qs, fetchOpts);
             const data = await res.json().catch(() => ({}));
             if (res.ok && data?.success) {
-              if (Array.isArray(data.annotations) && typeof window !== 'undefined' && window.PAE && typeof window.PAE.freezeRows === 'function') {
-                data.annotations = window.PAE.freezeRows(data.annotations);
+              if (Array.isArray(data.annotations)) {
+                data.annotations = this._freezeLeafRows(this._prepareAnnotationIntelRows(data.annotations));
               }
               this.annotationsIntelData = data;
               this.annotationsIntelPinId = this.pinId;

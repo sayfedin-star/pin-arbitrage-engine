@@ -109,6 +109,15 @@ ${getPinDetailsClientTaxonomyMembers()},
         originDomain: '',
         originReturnUrl: '',
         detectedPersonalHandles: {},
+        enrolledCreatorsMap: {},
+        watchlistedCreatorsMap: {},
+        creatorWatchlistBusyMap: {},
+        trackCreatorModalOpen: false,
+        trackCreatorHandle: '',
+        trackCreatorDomain: '',
+        trackCreatorFolderId: '',
+        trackCreatorMode: 'metrics_only',
+        trackCreatorSubmitting: false,
         _pendingQuickPeekHandle: '',
 
         initTheme() {
@@ -234,7 +243,9 @@ ${getPinDetailsClientTaxonomyMembers()},
           if (this._pendingQuickPeekHandle && typeof this.openCreatorVisualFeed === 'function') {
             const qpHandle = this._pendingQuickPeekHandle;
             this._pendingQuickPeekHandle = '';
-            this.openCreatorVisualFeed(qpHandle, { pinId: this.pinId, domain: this.getPinDomain() });
+            if (!this.isHandlePersonalAccount(qpHandle)) {
+              this.openCreatorVisualFeed(qpHandle, { pinId: this.pinId, domain: this.getPinDomain() });
+            }
           }
         },
 
@@ -432,9 +443,9 @@ ${getPinDetailsClientTaxonomyMembers()},
 
         _finalizeBreadcrumbContext() {
           if (!this._hasOriginContext()) {
-            const creatorSummary = this.dossier?.creator_summary;
-            if (creatorSummary?.is_owned && creatorSummary?.username && !this.isSavedByPersonalAccount()) {
-              this.originCreator = String(creatorSummary.username).replace(/^@+/, '').trim();
+            const saver = this.getSavedByUsername();
+            if (saver && this.isSavedByTracked() && !this.isSavedByPersonalAccount()) {
+              this.originCreator = saver;
               this.originBoard = this.originBoard || this.dossier?.creative?.board_name || '';
               this.originSource = 'creator';
             }
