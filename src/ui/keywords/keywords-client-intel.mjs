@@ -142,7 +142,7 @@ export function getKeywordsClientIntelMembers() {
               creatorMap.set(creatorKey, cur);
             }
 
-            const tags = this.getPinVisualTags(pin).slice(0, 14);
+            const tags = this.getPinVisualTags(pin).slice(0, 100);
             const seenPinTag = new Set();
             for (const t of tags) {
               const lk = t.toLowerCase();
@@ -209,6 +209,11 @@ export function getKeywordsClientIntelMembers() {
             .sort((a, b) => ((b.daily_save_velocity ?? -Infinity) - (a.daily_save_velocity ?? -Infinity)) || (b.pin_count - a.pin_count))
             .slice(0, 40);
 
+          const frozenDomains = this._freezeRows(allDomains);
+          const frozenCreators = this._freezeRows(allCreators);
+          const frozenSignals = this._freezeRows(signals);
+          const frozenModifiers = this._freezeRows(intentModifiers);
+
           return {
             total,
             freshness: {
@@ -248,15 +253,16 @@ export function getKeywordsClientIntelMembers() {
               linklessPct: pctOf(linklessCount)
             },
             dominance: {
-              allDomains,
-              topDomains: allDomains.slice(0, 6),
-              topCreators: allCreators.slice(0, 6),
-              uniqueDomains: allDomains.length,
-              repeatedDomains: allDomains.filter(d => d.pinCount > 1).length,
-              uniqueCreators: allCreators.length
+              allDomains: frozenDomains,
+              allCreators: frozenCreators,
+              topDomains: frozenDomains,
+              topCreators: frozenCreators,
+              uniqueDomains: frozenDomains.length,
+              repeatedDomains: frozenDomains.filter(d => d.pinCount > 1).length,
+              uniqueCreators: frozenCreators.length
             },
-            signals,
-            intentModifiers
+            signals: frozenSignals,
+            intentModifiers: frozenModifiers
           };
         },
 
@@ -330,8 +336,8 @@ export function getKeywordsClientIntelMembers() {
             if (res.ok) {
               const data = await res.json();
               if (reqId !== this._dossierReqCounter) return;
-              if (data && data.success !== false && Array.isArray(data?.trajectory?.daily_rows) && typeof window !== 'undefined' && window.PAE && typeof window.PAE.freezeRows === 'function') {
-                data.trajectory.daily_rows = window.PAE.freezeRows(data.trajectory.daily_rows);
+              if (data && data.success !== false && Array.isArray(data?.trajectory?.daily_rows)) {
+                data.trajectory.daily_rows = this._freezeRows(data.trajectory.daily_rows);
               }
               this.dossierData = (data && data.success !== false) ? data : null;
               if (this.dossierData && !this.dossierData?.domain_summary?.is_linkless && this.dossierData?.creative?.destination_url && this.dossierData.creative.url_global_saves == null) {
@@ -395,8 +401,29 @@ export function getKeywordsClientIntelMembers() {
               if (!req.isCurrent()) return;
               if (targetPinId !== null && String(this.activeInspectorPin?.pin_id ?? '') !== targetPinId) return;
               if (data?.success && data.global_saves !== undefined) {
-                if (this.dossierData?.creative) this.dossierData.creative.url_global_saves = Number(data.global_saves);
-                if (this.activeInspectorPin) this.activeInspectorPin.url_global_saves = Number(data.global_saves);
+                const globalSaves = Number(data.global_saves);
+                if (this.dossierData?.creative) {
+                  if (!Object.isFrozen(this.dossierData.creative)) {
+                    this.dossierData.creative.url_global_saves = globalSaves;
+                  } else {
+                    this.dossierData = {
+                      ...this.dossierData,
+                      creative: this._freezeShallow({ ...this.dossierData.creative, url_global_saves: globalSaves })
+                    };
+                  }
+                }
+                if (this.activeInspectorPin) {
+                  const activePin = this.activeInspectorPin;
+                  const activePinId = String(activePin.pin_id ?? '');
+                  if (!Object.isFrozen(activePin)) {
+                    activePin.url_global_saves = globalSaves;
+                  } else {
+                    this.activeInspectorPin = this._freezeShallow({ ...activePin, url_global_saves: globalSaves });
+                  }
+                  if (activePinId && typeof this._patchCachedPinById === 'function') {
+                    this._patchCachedPinById(activePinId, { url_global_saves: globalSaves });
+                  }
+                }
               }
             }
           } catch (_) {}

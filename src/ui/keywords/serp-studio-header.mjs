@@ -1,5 +1,5 @@
 /**
- * SERP Studio — Header, Clickable Taxonomy Breadcrumb, Momentum Badges, Omnibar & Inline SERP Movement
+ * SERP Studio — Header, Clickable Taxonomy Breadcrumb, Momentum Badges & Inline SERP Movement
  */
 const HDR_ICON = 'inline-flex items-center justify-center w-8 h-8 rounded-xl kw-btn focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-slate-400';
 const HDR_BTN = 'px-3.5 py-2 rounded-xl text-xs font-semibold kw-btn inline-flex items-center gap-1.5 kw-rf';
@@ -158,54 +158,6 @@ export function renderSerpStudioHeader() {
           <a :href="'https://www.pinterest.com/search/pins/?q=' + encodeURIComponent(selectedKeyword?.keyword || activeKeywordQuery || '')" target="_blank" rel="noopener noreferrer" aria-label="Open keyword on Pinterest" class="${HDR_ICON}" title="Open on Pinterest">
             <i data-lucide="external-link" class="w-4 h-4" aria-hidden="true"></i>
           </a>
-        </div>
-      </div>
-
-      <!-- Center Omnibar -->
-      <div class="relative pt-3 border-t kw-b">
-        <div class="flex flex-col sm:flex-row items-stretch sm:items-center gap-2">
-          <div class="relative flex-1">
-            <i data-lucide="search" class="w-4 h-4 kw-m absolute left-3.5 top-1/2 -translate-y-1/2 pointer-events-none" aria-hidden="true"></i>
-            <input type="text" x-model="omnibarQuery" aria-label="Switch to tracked keyword or search new query"
-                   @input.debounce.300ms="onOmnibarInput()" @keydown.enter="submitOmnibarKeyword()" @focus="isOmnibarDropdownOpen = true"
-                   placeholder="Switch to tracked keyword or enter a new query..."
-                   class="w-full pl-10 pr-10 py-2.5 rounded-xl kw-inp text-sm font-medium placeholder:text-slate-400 kw-rf">
-            <div x-show="isTypeaheadLoading" class="absolute right-3.5 top-1/2 -translate-y-1/2">
-              <i data-lucide="loader-2" class="w-4 h-4 kw-m animate-spin" aria-hidden="true"></i>
-            </div>
-          </div>
-          <button type="button" @click="submitOmnibarKeyword()" :disabled="!omnibarQuery.trim()" class="px-4 py-2.5 rounded-xl text-xs font-semibold kw-pri inline-flex items-center justify-center gap-2 shrink-0 disabled:opacity-50 kw-rf">
-            <i data-lucide="arrow-right" class="w-3.5 h-3.5" aria-hidden="true"></i>
-            <span>Load / Track</span>
-          </button>
-        </div>
-
-        <div x-show="isOmnibarDropdownOpen && (omnibarTrackedMatches.length > 0 || typeaheadSuggestions.length > 0)" x-cloak @click.away="isOmnibarDropdownOpen = false"
-             class="absolute left-0 right-0 top-full mt-2 z-50 kw-s rounded-2xl shadow-xl p-2.5 space-y-2 max-h-96 overflow-y-auto">
-          <template x-if="omnibarTrackedMatches.length > 0">
-            <div class="space-y-1">
-              <div class="px-2.5 py-1 text-[10px] font-semibold uppercase tracking-wider kw-m kw-n flex items-center justify-between"><span>Tracked Keywords</span><span x-text="omnibarTrackedMatches.length + ' total'"></span></div>
-              <template x-for="kw in omnibarTrackedMatches" :key="kw.id">
-                <a :href="getCanonicalKeywordHref(kw)" @click="onKeywordLinkClick($event, kw, true)"
-                   class="px-2.5 py-2 rounded-xl text-xs font-medium kw-i hover:bg-slate-100 dark:hover:bg-slate-800 cursor-pointer flex items-center justify-between transition kw-rf">
-                  <div class="flex items-center gap-2 min-w-0"><i data-lucide="check-circle" class="w-3.5 h-3.5 kw-m shrink-0" aria-hidden="true"></i><span class="capitalize truncate" x-text="decodeText(kw.keyword)"></span></div>
-                  <span class="text-[10px] kw-m kw-n shrink-0" x-text="getKeywordTotalPins(kw) + ' pins'"></span>
-                </a>
-              </template>
-            </div>
-          </template>
-          <template x-if="typeaheadSuggestions.length > 0">
-            <div class="space-y-1 pt-1 border-t kw-b">
-              <div class="px-2.5 py-1 text-[10px] font-semibold uppercase tracking-wider kw-m kw-n flex items-center justify-between"><span>Pinterest Autocomplete</span><span>+ Track</span></div>
-              <template x-for="sug in typeaheadSuggestions" :key="sug">
-                <div @click="trackNewKeyword(sug); isOmnibarDropdownOpen = false; omnibarQuery = '';" tabindex="0" role="button" @keydown.enter.prevent="trackNewKeyword(sug); isOmnibarDropdownOpen = false; omnibarQuery = '';" @keydown.space.prevent="trackNewKeyword(sug); isOmnibarDropdownOpen = false; omnibarQuery = '';"
-                     class="px-2.5 py-2 rounded-xl text-xs font-medium kw-t hover:bg-slate-100 dark:hover:bg-slate-800 cursor-pointer flex items-center justify-between transition kw-rf">
-                  <div class="flex items-center gap-2"><i data-lucide="trending-up" class="w-3.5 h-3.5 kw-m" aria-hidden="true"></i><span class="capitalize" x-text="decodeText(sug)"></span></div>
-                  <span class="text-[10px] kw-m kw-n" x-text="'+ Top ' + (appSettings.default_serp_top_n || 25)"></span>
-                </div>
-              </template>
-            </div>
-          </template>
         </div>
       </div>
 

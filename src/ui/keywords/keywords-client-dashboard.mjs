@@ -7,13 +7,6 @@ export function getKeywordsClientDashboardMembers() {
           return (this.folders || []).find(f => Number(f.id) === Number(this.activeFolderId)) || null;
         },
 
-        get omnibarTrackedMatches() {
-          const list = Array.isArray(this.keywords) ? this.keywords : [];
-          const q = (this.omnibarQuery || '').trim().toLowerCase();
-          if (!q) return list;
-          return list.filter(k => String(k.keyword || '').toLowerCase().includes(q));
-        },
-
         get switchKeywordMatches() {
           const list = Array.isArray(this.keywords) ? this.keywords : [];
           const q = (this.keywordSwitcherQuery || '').trim().toLowerCase();
@@ -63,10 +56,14 @@ export function getKeywordsClientDashboardMembers() {
           return list;
         },
 
+        get effectiveDashboardPageSize() {
+          const n = Number(this.dashboardPageSize);
+          return (Number.isFinite(n) && n > 0) ? Math.min(100, Math.max(10, Math.floor(n))) : 25;
+        },
+
         get dashboardTotalPages() {
           const total = this.filteredDashboardKeywords.length;
-          if (this.dashboardPageSize === 'all' || !Number(this.dashboardPageSize)) return 1;
-          return Math.max(1, Math.ceil(total / Number(this.dashboardPageSize)));
+          return Math.max(1, Math.ceil(total / this.effectiveDashboardPageSize));
         },
 
         get effectiveDashboardPage() {
@@ -75,8 +72,7 @@ export function getKeywordsClientDashboardMembers() {
 
         get paginatedDashboardKeywords() {
           const list = this.filteredDashboardKeywords;
-          if (this.dashboardPageSize === 'all') return list;
-          const size = Math.max(1, Number(this.dashboardPageSize) || 25);
+          const size = this.effectiveDashboardPageSize;
           const start = (this.effectiveDashboardPage - 1) * size;
           return list.slice(start, start + size);
         },
@@ -84,17 +80,13 @@ export function getKeywordsClientDashboardMembers() {
         get dashboardRangeStart() {
           const total = this.filteredDashboardKeywords.length;
           if (total === 0) return 0;
-          if (this.dashboardPageSize === 'all') return 1;
-          const size = Math.max(1, Number(this.dashboardPageSize) || 25);
-          return ((this.effectiveDashboardPage - 1) * size) + 1;
+          return ((this.effectiveDashboardPage - 1) * this.effectiveDashboardPageSize) + 1;
         },
 
         get dashboardRangeEnd() {
           const total = this.filteredDashboardKeywords.length;
           if (total === 0) return 0;
-          if (this.dashboardPageSize === 'all') return total;
-          const size = Math.max(1, Number(this.dashboardPageSize) || 25);
-          return Math.min(this.effectiveDashboardPage * size, total);
+          return Math.min(this.effectiveDashboardPage * this.effectiveDashboardPageSize, total);
         },
 
         get dashboardPageNumbers() {
@@ -159,12 +151,12 @@ export function getKeywordsClientDashboardMembers() {
         },
 
         resetColumns() {
-          this.visibleColumns = { preview: true, keyword: true, total_pins: true, status: true, created_at: true, last_crawled: true, actions: true };
+          this.visibleColumns = { preview: true, keyword: true, total_pins: true, status: true, created_at: true, last_crawled: true };
           try { localStorage.removeItem('pae_kw_visible_cols_v6'); } catch (_) {}
         },
 
         get activeVisibleColumnCount() {
-          return Object.values(this.visibleColumns || {}).filter(Boolean).length;
+          return 1 + Object.values(this.visibleColumns || {}).filter(Boolean).length;
         },
 
         get activeKeywordsCount() {
@@ -236,7 +228,7 @@ export function getKeywordsClientDashboardMembers() {
             if (!res.ok) throw new Error('HTTP ' + res.status);
             const data = await res.json();
             const rows = Array.isArray(data) ? data : (data.keywords || data.data || []);
-            this.keywords = rows.map(k => this.normalizeKeyword(k));
+            this.keywords = this._freezeRows(rows.map(k => this.normalizeKeyword(k)));
           } catch (err) {
             console.error('fetchKeywords error:', err);
             this.showToast('Failed to load keywords: ' + err.message, 'error');

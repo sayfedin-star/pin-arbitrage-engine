@@ -34,7 +34,7 @@ export function getKeywordsClientIntakeMembers() {
 
         openIntakeModal(prefill = '') {
           this._abortPendingIntakeExpansionPreview();
-          this.intakeExpansionCandidates = [];
+          this.intakeExpansionCandidates = typeof this._freezeRows === 'function' ? this._freezeRows([]) : [];
           this.intakeExpansionSourceTab = 'all';
           if (prefill) {
             this.intakeForm.keywordsText = String(prefill).trim();
@@ -174,7 +174,7 @@ export function getKeywordsClientIntakeMembers() {
             }
 
             if (isStale()) return;
-            this.intakeExpansionCandidates = items;
+            this.intakeExpansionCandidates = typeof this._freezeRows === 'function' ? this._freezeRows(items) : items;
             this.showToast('Loaded ' + items.length + ' expansion suggestions across 4 sources.', 'success');
           } catch (err) {
             if ((err && err.name === 'AbortError') || isStale()) return;
@@ -254,7 +254,8 @@ export function getKeywordsClientIntakeMembers() {
             });
             if (!res.ok) throw new Error('HTTP ' + res.status);
             if (routingStatus === 'dismissed') {
-              this.intakeExpansionCandidates = this.intakeExpansionCandidates.filter(c => !expansionIds.includes(c.id));
+              const kept = this.intakeExpansionCandidates.filter(c => !expansionIds.includes(c.id));
+              this.intakeExpansionCandidates = typeof this._freezeRows === 'function' ? this._freezeRows(kept) : kept;
             }
             this.showToast('Expansion routing updated.', 'success');
           } catch (err) {
@@ -316,7 +317,7 @@ export function getKeywordsClientIntakeMembers() {
 
             this.isIntakeModalOpen = false;
             this.intakeForm.keywordsText = '';
-            this.intakeExpansionCandidates = [];
+            this.intakeExpansionCandidates = typeof this._freezeRows === 'function' ? this._freezeRows([]) : [];
             this.intakeExpansionSourceTab = 'all';
             if (notes.length > 0) {
               this.showToast('Registered ' + keywords.length + ' keyword(s) with notes: ' + notes.join('; '), 'warning');

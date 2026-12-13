@@ -132,7 +132,7 @@ export function renderSerpStudioMatrixTab() {
                       <div class="space-y-1">
                         <a :href="getPinDossierUrl(pin)" @click.stop class="font-semibold kw-i hover:underline line-clamp-2 block" x-text="decodeText(pin.title || 'Untitled Pin')"></a>
                         <div class="flex items-center flex-wrap gap-1.5 text-[10px] kw-m kw-n">
-                          <a :href="getPinDossierUrl(pin)" @click.stop class="hover:underline truncate" x-text="'ID: ' + pin.pin_id"></a>
+                          <a :href="externalPinterestPinUrl(pin.pin_id)" @click.stop target="_blank" rel="noopener noreferrer" class="hover:underline truncate kw-rf rounded" title="Open on Pinterest" x-text="'#' + pin.pin_id"></a>
                           <template x-if="pin.is_newborn"><span class="px-1.5 py-0.2 rounded text-[9px] font-semibold kw-em shrink-0">NEWBORN</span></template><template x-if="pin.is_deleted||pin.metadata?.is_deleted"><span class="px-1.5 rounded text-[9px] font-semibold kw-rose shrink-0">Removed · 404</span></template>
                           <template x-if="pin.is_related || pin.surface === 'related' || pin.source === 'related'">
                             <span class="px-1.5 py-0.2 rounded text-[9px] font-semibold kw-p shrink-0">Related</span>
@@ -216,18 +216,12 @@ export function renderSerpStudioMatrixTab() {
                       <span class="text-xs kw-t truncate max-w-[130px] block" :title="decodeText(pin.board_name || pin.metadata?.board_name || 'General Board')" x-text="decodeText(pin.board_name || pin.metadata?.board_name || '—')"></span>
                     </td>`,
                     savesHtml: `
-                    <td x-show="serpVisibleColumns.saves" class="py-3 px-3 space-y-0.5 kw-n">
+                    <td x-show="serpVisibleColumns.saves" class="py-3 px-3 kw-n">
                       <div class="font-semibold kw-i" x-text="formatNumber(pin.save_count ?? pin.metadata?.raw_saves)"></div>
-                      <template x-if="getPaceDelta(pin, 'saves') && getPaceDelta(pin, 'saves') !== '0'">
-                        <span class="text-[10px] font-semibold text-emerald-700 dark:text-emerald-400 block" x-text="getPaceDelta(pin, 'saves')"></span>
-                      </template>
                     </td>`,
                     repinsHtml: `
-                    <td x-show="serpVisibleColumns.repins" class="py-3 px-3 space-y-0.5 kw-n">
+                    <td x-show="serpVisibleColumns.repins" class="py-3 px-3 kw-n">
                       <div class="font-semibold kw-t" x-text="formatNumber(pin.repin_count ?? pin.metadata?.repin_count)"></div>
-                      <template x-if="getPaceDelta(pin, 'repins') && getPaceDelta(pin, 'repins') !== '0'">
-                        <span class="text-[10px] font-semibold text-emerald-700 dark:text-emerald-400 block" x-text="getPaceDelta(pin, 'repins')"></span>
-                      </template>
                     </td>`,
                     extraCellsAfterRepins: `
                     <td x-show="serpVisibleColumns.comments" class="py-3 px-2 kw-n kw-m" x-text="pin.comment_count ?? '—'"></td>
@@ -377,10 +371,10 @@ function renderSerpStudioToolbar() {
             <option value="age">Sort: Newest First</option>
           </select>
           <select x-model="pinPageSize" @change="pinPage = 1" aria-label="Pins per page" class="${SEL_CLS} kw-n">
+            <option :value="10">10 / page</option>
             <option :value="25">25 / page</option>
             <option :value="50">50 / page</option>
             <option :value="100">100 / page</option>
-            <option value="all">All Pins</option>
           </select>
         </div>
       </div>

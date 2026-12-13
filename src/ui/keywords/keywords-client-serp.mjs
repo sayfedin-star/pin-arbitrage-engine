@@ -6,7 +6,8 @@ import { getKeywordsClientSerpFilterMembers } from './keywords-client-serp-filte
 
 export function getKeywordsClientSerpMembers() {
   return `        _resetSerpStudioSelections() {
-          this.currentKeywordFolders = []; this.displacedPins = []; this.totalDisplacedCountServer = 0; this.displacedOffset = 0;
+          const fr = (a) => (typeof this._freezeRows === 'function' ? this._freezeRows(a) : a);
+          this.currentKeywordFolders = fr([]); this.displacedPins = fr([]); this.totalDisplacedCountServer = 0; this.displacedOffset = 0;
           this.selectedPinIds = []; this.activeVisualTagFilter = ''; this.activeVisualTagPair = null;
           this.activeDomainFilter = ''; this.activeCreatorFilter = ''; this.trendsData = null; this.relatedInterestsData = null;
           this._resetPromotedState(); this._resetNewbornState();
@@ -28,11 +29,12 @@ export function getKeywordsClientSerpMembers() {
           this.viewModeLevel = 'serp_studio';
           this.selectKeyword(kw, true);
         },
-        onKeywordLinkClick(ev, kw, closeOmnibar = false) {
+        onKeywordLinkClick(ev, kw) {
           if (!kw) return;
           if (ev && (ev.metaKey || ev.ctrlKey || ev.shiftKey || ev.altKey || (ev.button !== undefined && ev.button !== 0))) return;
           if (ev && typeof ev.preventDefault === 'function') ev.preventDefault();
-          if (closeOmnibar) { this.isOmnibarDropdownOpen = false; this.omnibarQuery = ''; }
+          this.isKeywordSwitcherOpen = false;
+          this.keywordSwitcherQuery = '';
           this.navigateToKeyword(kw);
         },
         setSerpScope(rawScope) {
@@ -111,7 +113,8 @@ export function getKeywordsClientSerpMembers() {
           } else {
             if (existingReq && !existingReq.isCurrent()) return;
             this.selectedKeyword = { id: null, keyword: normalized };
-            this.selectedKeywordDetails = { current_pins: [], displaced_pins: [], guides: [], stats: {} };
+            const fr = (a) => (typeof this._freezeRows === 'function' ? this._freezeRows(a) : a);
+            this.selectedKeywordDetails = { current_pins: fr([]), displaced_pins: fr([]), guides: [], stats: {} };
             this._recomputePinScopes();
             this.isDetailsLoading = false;
             this.fetchTrends(normalized, false);
@@ -154,8 +157,17 @@ export function getKeywordsClientSerpMembers() {
                 data = await res.json();
                 if (!req.isCurrent()) return;
               }
+              const fr = (a) => (typeof this._freezeRows === 'function' ? this._freezeRows(a) : a);
               const taxUpdatedAt = data?.taxonomy_updated_at || data?.keyword?.taxonomy_checked_at || null;
-              this.selectedKeywordDetails = data ? { ...data, taxonomy_updated_at: taxUpdatedAt } : {};
+              const rawCurrent = Array.isArray(data?.current_pins) ? data.current_pins : [];
+              const normCurrent = fr(rawCurrent.map(p => this._normalizePinRecord(p)));
+              const normUnresolved = Array.isArray(data?.unresolved_guest_pins) ? fr(data.unresolved_guest_pins) : null;
+              this.selectedKeywordDetails = data ? {
+                ...data,
+                current_pins: normCurrent,
+                ...(normUnresolved ? { unresolved_guest_pins: normUnresolved } : {}),
+                taxonomy_updated_at: taxUpdatedAt
+              } : {};
               delete this.selectedKeywordDetails.taxonomy_explorer;
               delete this.selectedKeywordDetails.visual_intelligence;
               if (taxUpdatedAt && this.taxStudioTelemetry && !this.taxStudioTelemetry.last_updated_at) {
@@ -163,17 +175,16 @@ export function getKeywordsClientSerpMembers() {
               }
               if (data?.keyword) this.selectedKeyword = { ...kw, ...data.keyword };
               const resolvedKwId = this.selectedKeyword?.id || kw.id;
-              const freezeRows = (typeof window !== 'undefined' && window.PAE && typeof window.PAE.freezeRows === 'function') ? window.PAE.freezeRows : (arr) => arr;
               const dropped = Array.isArray(data?.dropped_out_pins)
                 ? data.dropped_out_pins
                 : (Array.isArray(data?.displaced_pins) ? data.displaced_pins : []);
               if (dropped.length > 0) {
-                this.displacedPins = freezeRows(dropped.map(p => ({ ...p, is_displaced: true })));
+                this.displacedPins = fr(dropped.map(p => this._normalizePinRecord(p, { is_displaced: true })));
                 this.displacedOffset = this.displacedPins.length;
               }
               this.totalDisplacedCountServer = Number(data?.total_displaced_count ?? data?.displaced_count ?? this.displacedPins.length);
               if (Array.isArray(data?.promoted_pins)) {
-                this.promotedPins = freezeRows(data.promoted_pins);
+                this.promotedPins = fr(data.promoted_pins);
                 this.promotedTotal = Number(data?.promoted_count ?? data.promoted_pins.length);
                 this.promotedActiveCount = Number(data?.dual_serp_stats?.promoted_active_count ?? data.promoted_pins.filter(r => r.is_active_latest).length);
               } else if (data?.promoted_count != null || data?.dual_serp_stats?.promoted_total_count != null) {
@@ -183,7 +194,7 @@ export function getKeywordsClientSerpMembers() {
 
               // Eager Newborn hydration from SERP payload (eliminates initial-load Newborn 0 lag)
               if (Array.isArray(data?.newborn_pins)) {
-                this.newbornPins = data.newborn_pins;
+                this.newbornPins = fr(data.newborn_pins.map(p => this._normalizePinRecord(p)));
                 this.newbornTotal = Number(data?.newborn_count ?? data.newborn_pins.length);
                 const sc = data?.newborn_stage_counts || {};
                 this.newbornStageCounts = {
@@ -265,14 +276,14 @@ export function getKeywordsClientSerpMembers() {
             if (!res.ok) throw new Error('HTTP ' + res.status);
             const data = await res.json();
             if (!req.isCurrent() || String(this.selectedKeyword?.id) !== String(id)) return;
+            const fr = (a) => (typeof this._freezeRows === 'function' ? this._freezeRows(a) : a);
             const batch = Array.isArray(data?.pins) ? data.pins : (Array.isArray(data?.displaced_pins) ? data.displaced_pins : []);
-            const marked = batch.map(p => ({ ...p, is_displaced: true }));
-            const freezeRows = (typeof window !== 'undefined' && window.PAE && typeof window.PAE.freezeRows === 'function') ? window.PAE.freezeRows : (arr) => arr;
+            const marked = batch.map(p => this._normalizePinRecord(p, { is_displaced: true }));
             if (append) {
               const seen = new Set(this.displacedPins.map(p => String(p.pin_id)));
-              this.displacedPins = freezeRows([...this.displacedPins, ...marked.filter(p => !seen.has(String(p.pin_id)))]);
+              this.displacedPins = fr([...this.displacedPins, ...marked.filter(p => !seen.has(String(p.pin_id)))]);
             } else {
-              this.displacedPins = freezeRows(marked);
+              this.displacedPins = fr(marked);
             }
             this.displacedOffset = this.displacedPins.length;
             this.totalDisplacedCountServer = Number(data?.total ?? data?.total_count ?? Math.max(this.totalDisplacedCountServer, this.displacedPins.length));

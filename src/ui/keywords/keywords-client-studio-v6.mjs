@@ -322,7 +322,7 @@ export function getKeywordsClientStudioV6Members() {
         },
 
         _resetPromotedState() {
-          this.promotedPins = [];
+          this.promotedPins = this._freezeRows([]);
           this.promotedTotal = 0;
           this.promotedActiveCount = 0;
           this.promotedLoadedForKeywordId = null;
@@ -357,9 +357,7 @@ export function getKeywordsClientStudioV6Members() {
             if (!req.isCurrent() || String(this.selectedKeyword?.id) !== String(kwId)) return;
             if (!res.ok) throw new Error(data?.message || data?.error || ('HTTP ' + res.status));
             const rows = Array.isArray(data?.promoted_pins) ? data.promoted_pins : [];
-            this.promotedPins = (typeof window !== 'undefined' && window.PAE && typeof window.PAE.freezeRows === 'function')
-              ? window.PAE.freezeRows(rows)
-              : rows;
+            this.promotedPins = this._freezeRows(rows);
             if (!wasActiveOnly) this.promotedTotal = Number(data?.total ?? rows.length);
             this.promotedActiveCount = Number(data?.active_count ?? rows.filter(r => r.is_active_latest).length);
             this.promotedLoadedForKeywordId = kwId;

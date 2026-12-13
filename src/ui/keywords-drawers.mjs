@@ -145,7 +145,9 @@ export function getKeywordDrawersAndModalsHtml() {
             </div>
           </div>
 
-          ${pinInspectorSeoAltBlock}
+          <template x-if="shouldShowInspectorSeoAlt()">
+            ${pinInspectorSeoAltBlock}
+          </template>
 
           ${pinInspectorDescBlock}
 
