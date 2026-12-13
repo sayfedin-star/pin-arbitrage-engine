@@ -390,13 +390,17 @@ describe('79.6 Scalable (competitor_id, board_id) Board Rollups & Zero-Cookie Pr
     const sql = createMockSql((q) => {
       if (q.includes('FROM competitor_profiles') && q.includes('WHERE id =')) return [{ id: 80, username: 'board_chef' }];
       if (q.includes('FROM competitor_boards cb')) return [{ id: 1, competitor_id: 80, board_id: 'ext_b1', name: 'Dinner Ideas', url: '/board_chef/dinner-ideas/', pin_count: 200, total_saves: 0, total_repins: 0, last_swept_at: null }];
-      if (q.includes('board_24h_gains')) return [{ board_id: 'ext_b1', indexed_pin_count: 185, dynamic_total_saves: 45200, dynamic_total_repins: 6400, repin_hydrated_count: 185, gain_24h: 320 }];
+      if (q.includes('dynamic_total_saves')) return [{ board_id: 'ext_b1', indexed_pin_count: 185, dynamic_total_saves: 45200, dynamic_total_repins: 6400, repin_hydrated_count: 185 }];
+      if (q.includes('board_24h_gains')) return [{ board_id: 'ext_b1', gain_24h: 320 }];
       return [];
     });
     const boards = await getCompetitorBoards(sql, 80, { workspaceId: 1, hasFullSweep: true, sort: 'saves_desc' });
-    assert.equal(boards[0].indexed_pin_count, 185);
-    assert.equal(boards[0].total_saves, 45200);
-    assert.equal(boards[0].total_repins, 6400);
+    assert.deepEqual({ i: boards[0].indexed_pin_count, s: boards[0].total_saves, r: boards[0].total_repins, g: boards[0].gain_24h }, { i: 185, s: 45200, r: 6400, g: 320 });
+    const dynQ = sql.calls.find((c) => c.sql.includes('dynamic_total_saves'))?.sql || '';
+    const gainQ = sql.calls.find((c) => c.sql.includes('board_24h_gains'))?.sql || '';
+    const rawQ = sql.calls.find((c) => c.sql.includes('board_rollup'))?.sql || '';
+    assert.equal(dynQ.includes('MATERIALIZED'), false, 'Dynamic board rollup must stream without MATERIALIZED tuplestore copy');
+    assert.ok(gainQ.includes('vel_pin_scope') && rawQ.includes('NOT EXISTS (SELECT 1 FROM competitor_boards'));
 
     const routeSql = createMockSql((q) => {
       if (q.includes('FROM workspaces w')) return [{ id: 1, name: 'WS1', slug: 'ws1', is_default: true }];
