@@ -12,6 +12,7 @@ import { decodeHtmlEntities, normalizePinterestUsername, toSafePrimitiveString }
 import { sanitizeHttpUrl, decodeWireBoardVase } from '../../domain/wire-sanitizer.mjs';
 import { resolveLocalCompetitorId } from './competitors-crud.mjs';
 import { parsePositiveWorkspaceId } from '../workspaces/context.mjs';
+import { workspaceOwnsVisiblePinSql } from '../workspaces/pin-admission-sql.mjs';
 import { computeBoardAgeDays } from './creator-detail-helpers.mjs';
 import { buildCreatorPinVelocityGateCtesSql, creatorHasFullSweepModeSql } from './creator-velocity-anchor-sql.mjs';
 
@@ -198,8 +199,9 @@ export async function getCompetitorBoards(sql, competitorId, {
 
   const rawBoardVelGateSql = effectiveFullSweep ? buildCreatorPinVelocityGateCtesSql(sql, { wid, pinIdsCteName: 'board_pin_scope' }) : null;
   const board24hVelGateSql = effectiveFullSweep ? buildCreatorPinVelocityGateCtesSql(sql, { wid, pinIdsCteName: 'board_pin_scope' }) : null;
+  const wsVisibleUmpSql = !effectiveFullSweep && wid !== null ? workspaceOwnsVisiblePinSql(sql, wid, 'ump') : sql`TRUE`;
 
-  const [storedBoards, rawBoards, board24hRows] = await Promise.all([
+  const [storedBoards, rawBoards, board24hRows, wsMetricsBoardRows] = await Promise.all([
     sql`
       WITH deduped AS (
         SELECT DISTINCT ON (LOWER(TRIM(cb.name))) cb.*
@@ -252,7 +254,7 @@ export async function getCompetitorBoards(sql, competitorId, {
     effectiveFullSweep
       ? sql`
           WITH board_pin_scope AS MATERIALIZED (
-            SELECT cbp.board_id, cbp.pin_id, ump.save_count, ump.delta_saves_24h, ump.daily_save_velocity
+            SELECT cbp.board_id, cbp.pin_id, ump.save_count, ump.repin_count, ump.delta_saves_24h, ump.daily_save_velocity
             FROM competitor_board_pins cbp
             JOIN universal_master_pins ump ON ump.pin_id = cbp.pin_id
             WHERE cbp.competitor_id = ${numericId}
@@ -261,6 +263,10 @@ export async function getCompetitorBoards(sql, competitorId, {
           board_24h_gains AS (
             SELECT
               cbp.board_id,
+              COUNT(*)::int AS indexed_pin_count,
+              COALESCE(SUM(COALESCE(cbp.save_count, 0)), 0)::bigint AS dynamic_total_saves,
+              COALESCE(SUM(COALESCE(cbp.repin_count, 0)), 0)::bigint AS dynamic_total_repins,
+              COUNT(*) FILTER (WHERE cbp.repin_count IS NOT NULL)::int AS repin_hydrated_count,
               COALESCE(SUM(CASE
                 WHEN pvg.pin_id IS NOT NULL AND NOT COALESCE(pvg.has_save_ceiling, FALSE) AND COALESCE(cbp.save_count, 0) < 10000001
                   THEN COALESCE(cbp.delta_saves_24h, cbp.daily_save_velocity, 0)
@@ -270,15 +276,50 @@ export async function getCompetitorBoards(sql, competitorId, {
             LEFT JOIN pin_velocity_gate pvg ON pvg.pin_id = cbp.pin_id
             GROUP BY cbp.board_id
           )
-          SELECT board_id, gain_24h
+          SELECT board_id, indexed_pin_count, dynamic_total_saves, dynamic_total_repins, repin_hydrated_count, gain_24h
           FROM board_24h_gains;
         `
+      : Promise.resolve([]),
+    (!effectiveFullSweep && cleanUser && wid !== null)
+      ? sql`
+          SELECT
+            ump.board_id,
+            COUNT(*)::int AS indexed_pin_count,
+            COALESCE(SUM(COALESCE(ump.save_count, 0)), 0)::bigint AS ws_total_saves,
+            COALESCE(SUM(COALESCE(ump.repin_count, 0)), 0)::bigint AS ws_total_repins,
+            COUNT(*) FILTER (WHERE ump.repin_count IS NOT NULL)::int AS repin_hydrated_count
+          FROM universal_master_pins ump
+          WHERE LOWER(TRIM(BOTH FROM REPLACE(COALESCE(ump.creator_username, '')::text, '@', ''))) = ${cleanUser}
+            AND ump.board_id IS NOT NULL
+            AND ump.board_id <> ''
+            AND ${wsVisibleUmpSql}
+          GROUP BY ump.board_id;
+        `.catch((err) => { if (isFatalPgSqlError(err)) throw err; return []; })
       : Promise.resolve([])
   ]);
 
-  const gain24hByBoardId = new Map();
+  const boardRollupByBoardId = new Map();
   for (const r of (Array.isArray(board24hRows) ? board24hRows : [])) {
-    if (r?.board_id) gain24hByBoardId.set(String(r.board_id), Math.round(Number(r.gain_24h || 0)));
+    if (r?.board_id) {
+      boardRollupByBoardId.set(String(r.board_id), {
+        indexed_pin_count: Number(r.indexed_pin_count || 0),
+        dynamic_total_saves: r.dynamic_total_saves != null ? Number(r.dynamic_total_saves) : null,
+        dynamic_total_repins: r.dynamic_total_repins != null ? Number(r.dynamic_total_repins) : null,
+        repin_hydrated_count: Number(r.repin_hydrated_count || 0),
+        gain_24h: Math.round(Number(r.gain_24h || 0))
+      });
+    }
+  }
+  const wsBoardRollupByBoardId = new Map();
+  for (const r of (Array.isArray(wsMetricsBoardRows) ? wsMetricsBoardRows : [])) {
+    if (r?.board_id && Number(r.indexed_pin_count || 0) > 0) {
+      wsBoardRollupByBoardId.set(String(r.board_id), {
+        indexed_pin_count: Number(r.indexed_pin_count || 0),
+        ws_total_saves: Number(r.ws_total_saves || 0),
+        ws_total_repins: Number(r.ws_total_repins || 0),
+        repin_hydrated_count: Number(r.repin_hydrated_count || 0)
+      });
+    }
   }
 
   let boards = Array.isArray(storedBoards) ? [...storedBoards] : [];
@@ -335,12 +376,32 @@ export async function getCompetitorBoards(sql, competitorId, {
   boards = Array.from(uniqueBoardMap.values()).map((b) => {
     const meta = (typeof b.metadata === 'object' && b.metadata !== null) ? b.metadata : {};
     const boardCreatedAt = b.board_created_at || null;
-    const rawGain24h = b.gain_24h !== undefined ? Math.round(Number(b.gain_24h || 0)) : (gain24hByBoardId.get(toSafePrimitiveString(b.board_id)) ?? 0);
+    const extBoardId = toSafePrimitiveString(b.board_id);
+    const dynamicRollup = boardRollupByBoardId.get(extBoardId) || null;
+    const wsRollup = wsBoardRollupByBoardId.get(extBoardId) || null;
+    const rawGain24h = b.gain_24h !== undefined ? Math.round(Number(b.gain_24h || 0)) : (dynamicRollup?.gain_24h ?? 0);
     const exposeSwept = effectiveFullSweep === true;
     const rawTotalSaves = toNullableMetric(b.total_saves);
     const rawTotalRepins = toNullableMetric(b.total_repins);
-    const hasBoardSweepData = exposeSwept && Boolean(b.last_swept_at || (rawTotalSaves !== null && rawTotalSaves > 0) || (rawTotalRepins !== null && rawTotalRepins > 0));
+    const dynamicIndexed = dynamicRollup?.indexed_pin_count || 0;
+    const hasBoardSweepData = exposeSwept && Boolean(b.last_swept_at || dynamicIndexed > 0 || (rawTotalSaves !== null && rawTotalSaves > 0) || (rawTotalRepins !== null && rawTotalRepins > 0));
+
+    let effectiveSaves = null;
+    let effectiveRepins = null;
+    if (hasBoardSweepData) {
+      effectiveSaves = dynamicIndexed > 0 && dynamicRollup?.dynamic_total_saves !== null
+        ? Math.max(dynamicRollup.dynamic_total_saves, rawTotalSaves ?? 0)
+        : rawTotalSaves;
+      effectiveRepins = (dynamicRollup?.repin_hydrated_count || 0) > 0 && dynamicRollup?.dynamic_total_repins !== null
+        ? Math.max(dynamicRollup.dynamic_total_repins, rawTotalRepins ?? 0)
+        : rawTotalRepins;
+    } else if (!exposeSwept && wsRollup && wsRollup.indexed_pin_count > 0) {
+      effectiveSaves = wsRollup.ws_total_saves;
+      effectiveRepins = wsRollup.repin_hydrated_count > 0 ? wsRollup.ws_total_repins : null;
+    }
+
     const gain24h = hasBoardSweepData ? rawGain24h : null;
+    const indexedPinCount = exposeSwept ? dynamicIndexed : (wsRollup?.indexed_pin_count || 0);
     return {
       id: b.id, competitor_id: b.competitor_id, board_id: b.board_id,
       name: b.name || '',
@@ -350,7 +411,9 @@ export async function getCompetitorBoards(sql, competitorId, {
       created_at: b.created_at || boardCreatedAt, updated_at: b.updated_at || null,
       last_pinned_at: b.last_pinned_at || null,
       prev_last_pinned_at: b.prev_last_pinned_at || null,
-      pin_count: Number(b.pin_count || 0), follower_count: Number(b.follower_count || 0),
+      pin_count: Number(b.pin_count || 0),
+      indexed_pin_count: indexedPinCount,
+      follower_count: Number(b.follower_count || 0),
       section_count: Number(b.section_count ?? meta.section_count ?? 0),
       prev_pin_count: toNullableMetric(b.prev_pin_count),
       pin_count_delta: toNullableMetric(b.pin_count_delta),
@@ -359,8 +422,8 @@ export async function getCompetitorBoards(sql, competitorId, {
       first_indexed_at: b.first_indexed_at || null,
       is_new_board: Boolean(b.is_new_board),
       last_metadata_synced_at: b.last_metadata_synced_at || null,
-      total_saves: hasBoardSweepData ? rawTotalSaves : null,
-      total_repins: hasBoardSweepData ? rawTotalRepins : null,
+      total_saves: effectiveSaves,
+      total_repins: effectiveRepins,
       saves_gain_last_sweep: hasBoardSweepData ? toNullableMetric(b.saves_gain_last_sweep) : null,
       repins_gain_last_sweep: hasBoardSweepData ? toNullableMetric(b.repins_gain_last_sweep) : null,
       pins_gain_last_sweep: hasBoardSweepData ? toNullableMetric(b.pins_gain_last_sweep) : null,

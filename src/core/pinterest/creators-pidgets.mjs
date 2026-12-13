@@ -7,12 +7,17 @@
  */
 
 import {
-  PINTEREST_PAGE_HEADERS,
   getDefaultDispatcher,
   globalPidgetsCircuitBreaker,
   pinterestFetch
 } from './client.mjs';
-import { decodeHtmlEntities } from '../../domain/normalizers.mjs';
+import {
+  decodeHtmlEntities,
+  decodeStoryPinCreatedAt,
+  normalizePinterestUsername,
+  toSafePrimitiveString
+} from '../../domain/normalizers.mjs';
+import { extractDomainOfficialUser } from '../../domain/verified-domain-ownership.mjs';
 import { extractAuthenticPinTitle } from '../../domain/pin-title-engine.mjs';
 import {
   PIDGETS_ZERO_COOKIE_HEADERS,
@@ -50,6 +55,39 @@ export function normalizeBoardVase(rawVase, { decodeText = true } = {}) {
   }).filter((v) => v.text.length > 0);
 }
 
+function parseOptionalNonNegInt(raw) {
+  if (raw === null || raw === undefined || raw === '' || typeof raw === 'boolean' || Array.isArray(raw)) return null;
+  const n = Number(raw);
+  return Number.isFinite(n) && n >= 0 ? Math.trunc(n) : null;
+}
+
+function normalizeNativeCreator(rawPin) {
+  const nc = rawPin?.native_creator || rawPin?.story_pin_data?.metadata?.native_creator || null;
+  if (!nc || typeof nc !== 'object' || Array.isArray(nc)) return null;
+  const username = extractUsernameFromProfileUrl(nc.profile_url, nc.username) || normalizePinterestUsername(nc.username) || '';
+  const fullName = decodeHtmlEntities(toSafePrimitiveString(nc.full_name || nc.display_name)).trim();
+  if (!username && !fullName) return null;
+  return { username, full_name: fullName };
+}
+
+function extractStoryCoverImageUrl(p) {
+  const firstPage = Array.isArray(p?.story_pin_data?.pages) ? p.story_pin_data.pages[0] : null;
+  const firstBlock = Array.isArray(firstPage?.blocks) ? firstPage.blocks[0] : null;
+  return (
+    toSafePrimitiveString(p?.images?.['736x']?.url) ||
+    toSafePrimitiveString(firstPage?.image?.images?.['736x']?.url) ||
+    toSafePrimitiveString(firstPage?.image?.images?.originals?.url) ||
+    toSafePrimitiveString(firstBlock?.image?.images?.['736x']?.url) ||
+    toSafePrimitiveString(firstBlock?.image?.images?.originals?.url) ||
+    toSafePrimitiveString(p?.images?.['564x']?.url) ||
+    toSafePrimitiveString(firstPage?.image?.images?.['564x']?.url) ||
+    toSafePrimitiveString(p?.images?.['237x']?.url) ||
+    toSafePrimitiveString(p?.images?.['236x']?.url) ||
+    toSafePrimitiveString(firstPage?.image?.images?.['236x']?.url) ||
+    ''
+  );
+}
+
 function formatPidgetsWidgetPin(p, fallbackUsername = '', rssData = null, boardCtx = null) {
   if (!p || !p.id) return null;
   const pinId = String(p.id).trim();
@@ -58,33 +96,36 @@ function formatPidgetsWidgetPin(p, fallbackUsername = '', rssData = null, boardC
   const pubDatesMap = rssData instanceof Map ? rssData : (rssData?.pubDatesByPinId || null);
   const titlesMap = rssData instanceof Map ? null : (rssData?.titlesByPinId || null);
 
-  const rawStandardImg = decodeHtmlEntities(
-    p.images?.['736x']?.url || p.images?.['564x']?.url || p.images?.['237x']?.url || p.images?.['236x']?.url || ''
-  );
-  const standardImg = sanitizeHttpUrl(rawStandardImg);
+  const storyPinId = toSafePrimitiveString(p.story_pin_data_id || p.story_pin_data?.id).trim() || null;
+  const standardImg = sanitizeHttpUrl(extractStoryCoverImageUrl(p));
   const hdImg = standardImg ? standardImg.replace(/\/(236x|237x|474x|564x|736x)\//, '/1200x/') : '';
-  const link = sanitizeDestinationUrl(p.link || p.rich_metadata?.url || '');
-  const domain = p.domain || (link ? normalizeDomain('', link) : '') || '';
+  const rawLink = toSafePrimitiveString(p.link || p.rich_metadata?.url || p.story_pin_data?.metadata?.link || '');
+  const link = sanitizeDestinationUrl(rawLink);
+  const domain = toSafePrimitiveString(p.domain).trim() || (link ? normalizeDomain('', link) : '') || '';
 
   const rawSaves = p.aggregated_pin_data?.aggregated_stats?.saves ?? p.aggregated_stats?.saves ?? p.save_count ?? null;
-  const saveNum = (rawSaves !== null && rawSaves !== undefined && rawSaves !== '') ? Number(rawSaves) : NaN;
-  const saves = Number.isFinite(saveNum) ? Math.max(0, saveNum) : null;
+  const saves = parseOptionalNonNegInt(rawSaves);
+  const repins = parseOptionalNonNegInt(p.repin_count ?? p.repins ?? null);
+  const doneCount = parseOptionalNonNegInt(p.aggregated_pin_data?.aggregated_stats?.done ?? p.aggregated_stats?.done ?? p.done_count ?? null);
+  const commentCount = parseOptionalNonNegInt(p.comment_count ?? p.aggregated_pin_data?.comment_count ?? null);
 
-  const rawRepins = p.repin_count ?? p.repins ?? null;
-  const repinNum = (rawRepins !== null && rawRepins !== undefined && rawRepins !== '') ? Number(rawRepins) : NaN;
-  const repins = Number.isFinite(repinNum) ? Math.max(0, repinNum) : null;
-
-  const createdAt = (pubDatesMap && pubDatesMap.get(pinId)) || parseIsoTimestamp(p.created_at || p.created_at_pinterest) || null;
+  const rssPubDate = (pubDatesMap && pubDatesMap.get(pinId)) || null;
+  const storyCreatedAt = storyPinId ? decodeStoryPinCreatedAt(storyPinId) : null;
+  const createdAt = rssPubDate || storyCreatedAt || parseIsoTimestamp(p.created_at || p.created_at_pinterest) || null;
   const rssTitle = (titlesMap && titlesMap.get(pinId)) || '';
-  const resolvedUser = extractUsernameFromProfileUrl(p.pinner?.profile_url, p.pinner?.username) || fallbackUsername || '';
-  const description = decodeHtmlEntities(p.description || '').trim();
+  const nativeCreator = normalizeNativeCreator(p);
+  const domainOfficialUser = extractDomainOfficialUser(p);
+  const resolvedUser = extractUsernameFromProfileUrl(p.pinner?.profile_url, p.pinner?.username) || nativeCreator?.username || fallbackUsername || '';
+  const description = decodeHtmlEntities(toSafePrimitiveString(p.description)).trim();
+  const storyTitle = toSafePrimitiveString(p.story_pin_data?.metadata?.pin_title || p.story_pin_data?.title || '');
   const titleInfo = extractAuthenticPinTitle(
-    { ...p, pin_id: pinId, rss_title: rssTitle, destination_url: link, link },
+    { ...p, title: p.title || storyTitle, pin_id: pinId, rss_title: rssTitle, destination_url: link, link },
     { allowSlugFallback: true, allowTagFallback: false, decodeEntities: true }
   );
 
   return {
     pin_id: pinId,
+    story_pin_id: storyPinId,
     title: titleInfo.title || '',
     title_tier: titleInfo.title_tier,
     rss_title: rssTitle || null,
@@ -99,6 +140,8 @@ function formatPidgetsWidgetPin(p, fallbackUsername = '', rssData = null, boardC
     repin_count: repins,
     repins,
     has_explicit_repins: repins !== null,
+    done_count: doneCount,
+    comment_count: commentCount,
     image_url: standardImg,
     image_hd_url: hdImg,
     dominant_color: sanitizeHexColor(p.dominant_color || p.dominantColor, '#888888'),
@@ -106,6 +149,8 @@ function formatPidgetsWidgetPin(p, fallbackUsername = '', rssData = null, boardC
     created_at_pinterest: createdAt,
     creator_username: resolvedUser || null,
     pinner_username: resolvedUser || null,
+    native_creator: nativeCreator,
+    domain_official_user: domainOfficialUser,
     board_id: String(p.board?.id || boardCtx?.board_id || '').trim() || null,
     board_name: decodeHtmlEntities(p.board?.name || boardCtx?.name || '').trim(),
     is_video: Boolean(p.is_video || p.isVideo || p.video_status || p.videos?.video_list || p.videos === true)
@@ -140,7 +185,7 @@ export async function fetchCreatorLatestPinsPidgets(username, options = {}) {
 
   const pidgetsPromise = pinterestFetch(pidgetsUrl, {
     zone: 'ZERO_COOKIE',
-    headers: { ...PINTEREST_PAGE_HEADERS },
+    headers: { ...PIDGETS_ZERO_COOKIE_HEADERS },
     timeoutMs,
     signal: options.signal,
     circuitBreaker: pidgetsBreaker,

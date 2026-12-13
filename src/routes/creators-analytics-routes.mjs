@@ -65,6 +65,7 @@ export async function creatorsAnalyticsRoutesPlugin(app) {
       const hasFullSweep = v.owned?.hasFullSweep === true;
       const isPaused = v.owned?.isPaused === true;
       const watchlistMode = v.owned?.watchlistMode || (hasFullSweep ? 'full_sweep' : 'not_watched');
+      const includeCurators = searchParams.get('include_curators') === 'true';
       const bypass = searchParams.get('bypass_cache') === '1' || searchParams.get('refresh') === 'true' || searchParams.has('_t');
       const cacheKey = buildCanonicalCacheKey('creators:detail', {
         workspace_id: numericWid,
@@ -72,7 +73,8 @@ export async function creatorsAnalyticsRoutesPlugin(app) {
         username: v.username,
         has_full_sweep: hasFullSweep,
         is_paused: isPaused,
-        watchlist_mode: watchlistMode
+        watchlist_mode: watchlistMode,
+        include_curators: includeCurators
       });
       const detailData = await getCreatorCachedOrFetch(cacheKey, async () => {
         const detail = await getCompetitorDetail(sql, v.target, {
@@ -81,6 +83,7 @@ export async function creatorsAnalyticsRoutesPlugin(app) {
           hasFullSweep,
           isPaused,
           watchlistMode,
+          includeCurators,
           prefetchedProfile: v.owned?.profile || null
         });
         return { success: true, ...detail };
@@ -103,6 +106,7 @@ export async function creatorsAnalyticsRoutesPlugin(app) {
     if (!v.ok) return v.response;
     try {
       const hasFullSweep = v.owned?.hasFullSweep === true;
+      const includeCurators = searchParams.get('include_curators') === 'true';
       const cacheParams = {
         ...parseCreatorAllPinsQueryParams(searchParams, {
           workspaceId: numericWid,
@@ -110,6 +114,8 @@ export async function creatorsAnalyticsRoutesPlugin(app) {
           username: v.username,
           folderId: folderCheck.folderId
         }),
+        limit: clampLimit(searchParams.get('limit'), 10, 100),
+        include_curators: includeCurators,
         hasFullSweep,
         has_full_sweep: hasFullSweep
       };
@@ -137,18 +143,20 @@ export async function creatorsAnalyticsRoutesPlugin(app) {
     if (!v.ok) return v.response;
     try {
       const hasFullSweep = v.owned?.hasFullSweep === true;
+      const includeCurators = searchParams.get('include_curators') === 'true';
       const cacheParams = {
         workspace_id: numericWid,
         workspaceId: numericWid,
         hasFullSweep,
         has_full_sweep: hasFullSweep,
         id: v.target,
-        limit: clampLimit(searchParams.get('limit'), 50, 1000),
+        limit: clampLimit(searchParams.get('limit'), 10, 100),
         page: Number(searchParams.get('page') || 1),
         search: searchParams.get('search') || '',
         sort: searchParams.get('sort') || 'saves_desc',
         filter_type: searchParams.get('filter_type') || 'all',
-        scope: searchParams.get('scope') || 'ecosystem'
+        scope: searchParams.get('scope') || '',
+        include_curators: includeCurators
       };
       const cacheKey = buildCanonicalCacheKey('creators:top-urls', cacheParams);
       const bypass = searchParams.get('bypass_cache') === '1' || searchParams.get('refresh') === 'true' || searchParams.has('_t');
@@ -173,6 +181,7 @@ export async function creatorsAnalyticsRoutesPlugin(app) {
     if (!slug && !url) return jsonResponse({ error: 'slug or url is required' }, 400);
     try {
       const hasFullSweep = v.owned?.hasFullSweep === true;
+      const includeCurators = searchParams.get('include_curators') === 'true';
       const cacheParams = {
         workspace_id: numericWid,
         workspaceId: numericWid,
@@ -182,8 +191,9 @@ export async function creatorsAnalyticsRoutesPlugin(app) {
         slug,
         url,
         domain: searchParams.get('domain') || '',
-        scope: searchParams.get('scope') || 'ecosystem',
-        limit: clampLimit(searchParams.get('limit'), 50, 200),
+        scope: searchParams.get('scope') || '',
+        include_curators: includeCurators,
+        limit: clampLimit(searchParams.get('limit'), 10, 100),
         offset: Math.max(0, parseInt(searchParams.get('offset'), 10) || 0)
       };
       const cacheKey = buildCanonicalCacheKey('creators:top-urls:pins', cacheParams);
@@ -208,12 +218,15 @@ export async function creatorsAnalyticsRoutesPlugin(app) {
     const resTarget = resolveCreatorTarget(null, searchParams);
     if (!resTarget.ok) return jsonResponse(resTarget.payload, resTarget.status);
     const { competitorId, username, target } = resTarget;
-    const limit = clampLimit(searchParams.get('limit'), 100, 500);
+    const limit = clampLimit(searchParams.get('limit'), 10, 100);
     const hasExplicitOffset = searchParams.has('offset');
     const rawPage = parseInt(searchParams.get('page'), 10);
     const offset = hasExplicitOffset
       ? Math.max(0, parseInt(searchParams.get('offset'), 10) || 0)
       : (Number.isInteger(rawPage) && rawPage > 1 ? (rawPage - 1) * limit : 0);
+    const enrollmentFilter = searchParams.get('enrollment_filter') || 'all';
+    const q = searchParams.get('q') || searchParams.get('search') || '';
+    const sort = searchParams.get('sort') || 'velocity_desc';
     let canonicalCompId = competitorId || null;
     let canonicalUser = username;
     if (target !== '') {
@@ -228,6 +241,9 @@ export async function creatorsAnalyticsRoutesPlugin(app) {
         competitorId: canonicalCompId,
         username: canonicalUser,
         sourceFolderId: folderCheck.folderId,
+        enrollmentFilter,
+        q,
+        sort,
         limit,
         offset
       });
@@ -249,8 +265,8 @@ export async function creatorsAnalyticsRoutesPlugin(app) {
     const sourceFolderId = folderCheck.folderId;
 
     try {
-      if (body.mode !== undefined && body.mode !== null && typeof body.mode !== 'string') return jsonResponse({ error: 'mode must be "ids" or "filter".' }, 400);
-      if (hasNonPrimPin(body.pin_ids) || hasNonPrimPin(body.pinIds)) return jsonResponse({ error: 'Valid pin_ids are required' }, 400);
+      if (body.mode !== undefined && body.mode !== null && typeof body.mode !== 'string') return jsonResponse({ error: 'mode must be "ids", "filter", or "quick_peek_pin".' }, 400);
+      if (hasNonPrimPin(body.pin_id) || hasNonPrimPin(body.pin_ids) || hasNonPrimPin(body.pinIds)) return jsonResponse({ error: 'Valid pin_ids are required' }, 400);
       const mode = (body.mode !== undefined ? toSafePrimitiveString(body.mode) : ((Array.isArray(body.pin_ids) || Array.isArray(body.pinIds)) ? 'ids' : 'filter')).trim().toLowerCase();
       const filters = (body.filters && typeof body.filters === 'object') ? body.filters : {
         min_age_days: body.min_age_days, max_age_days: body.max_age_days,
@@ -262,14 +278,22 @@ export async function creatorsAnalyticsRoutesPlugin(app) {
       };
       const result = await bulkEnrollTrackedPins(sql, {
         workspaceId: numericWid, competitorId: v.owned?.id || null, username: v.username,
-        mode, pinIds: body.pin_ids || body.pinIds || [], filters,
+        mode,
+        pinId: body.pin_id ?? body.pinId ?? '',
+        pinIds: body.pin_ids || body.pinIds || [],
+        action: body.action || 'enroll',
+        filters,
         enrollmentSource: toSafePrimitiveString(body.enrollment_source) || 'manual_filter', sourceFolderId
       });
       await invalidateCreatorsCache(numericWid);
       return jsonResponse({ success: true, workspace_id: numericWid, ...result }, 200, 0);
     } catch (err) {
       if (isTransientPgConnectionError(err)) throw err;
-      return jsonResponse({ success: false, error: redactSecrets(err?.message || String(err)) }, err.status || 500);
+      return jsonResponse({
+        success: false,
+        ...(err?.code ? { code: err.code } : {}),
+        error: redactSecrets(err?.message || String(err))
+      }, err.status || err.statusCode || 500);
     }
   });
 

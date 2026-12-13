@@ -31,7 +31,7 @@ export function sanitizeExternalPinUrl(raw) {
 }
 
 export function formatCreatorPinsListPayload({
-  rows, boardsRows, unfilteredRow, curatorRow, cleanUsername, primaryDomain, activeScope, pNum, pLim
+  rows, boardsRows, unfilteredRow, curatorRow, cleanUsername, primaryDomain, verifiedDomains = [], includeCurators = false, activeScope, pNum, pLim
 }) {
   const now = Date.now();
   const safeRows = Array.isArray(rows) ? rows : [];
@@ -98,7 +98,10 @@ export function formatCreatorPinsListPayload({
     total,
     scope_total: isCuratorScope ? curator_pins_total : (isEcosystemScope ? ecosystem_catalog_total : catalog_total),
     catalog_total, external_pins_total: Number(unfilteredRow?.external_pins_total || 0),
-    curator_pins_total, ecosystem_catalog_total, primary_domain: primaryDomain || null, scope: activeScope,
+    curator_pins_total, ecosystem_catalog_total, primary_domain: primaryDomain || null,
+    verified_domains: Array.isArray(verifiedDomains) ? verifiedDomains : [],
+    include_curators: Boolean(includeCurators),
+    scope: activeScope,
     qualified_total: isCuratorScope ? curatorQualified : (isEcosystemScope ? (officialQualified + curatorQualified) : officialQualified),
     ranked_total: isCuratorScope ? curatorRanked : (isEcosystemScope ? (officialRanked + curatorRanked) : officialRanked),
     active_serp_total: isCuratorScope ? curatorActiveSerp : (isEcosystemScope ? (officialActiveSerp + curatorActiveSerp) : officialActiveSerp),
@@ -112,14 +115,20 @@ export function formatCreatorPinsListPayload({
 export async function fetchCreatorPinsFacetsAndTotals(sql, {
   numericId,
   normCreatorUser,
-  primaryDomain,
-  brandPreviewAlias,
+  primaryDomain = '',
+  verifiedDomains = [],
+  brandPreviewAliases = [],
   restrictToPrimaryDomain,
   wid,
   hasFullSweep = false,
   folderId = null
 }) {
   const effectiveFullSweep = Boolean(hasFullSweep);
+  const safeVerifiedDomains = Array.isArray(verifiedDomains) && verifiedDomains.length > 0
+    ? verifiedDomains
+    : (primaryDomain ? [primaryDomain] : []);
+  const hasVerifiedDomains = Array.isArray(verifiedDomains) ? verifiedDomains.length > 0 : Boolean(primaryDomain);
+  const safeAliases = Array.isArray(brandPreviewAliases) ? brandPreviewAliases : [];
   const safeFolderId = (folderId !== null && folderId !== undefined && Number.isInteger(Number(folderId)) && Number(folderId) > 0)
     ? Number(folderId)
     : null;
@@ -152,13 +161,13 @@ export async function fetchCreatorPinsFacetsAndTotals(sql, {
           AND (
             (${normCreatorUser} <> '' AND LOWER(TRIM(BOTH FROM REPLACE(COALESCE(ump.creator_username, ''), '@', ''))) = ${normCreatorUser})
             OR (
-              ${primaryDomain} <> ''
+              ${hasVerifiedDomains} = TRUE
               AND ump.clean_domain IS NOT NULL
               AND ump.clean_domain <> ''
-              AND ump.clean_domain = ${primaryDomain}
+              AND ump.clean_domain = ANY(${safeVerifiedDomains}::text[])
               AND (
                 LOWER(TRIM(BOTH FROM REPLACE(COALESCE(ump.creator_username, ''), '@', ''))) IN ('', 'uploaded by user', 'uploaded by pinner', 'anonymous', 'community_curator')
-                OR (${brandPreviewAlias} <> '' AND LOWER(TRIM(BOTH FROM REPLACE(COALESCE(ump.creator_username, ''), '@', ''))) = ${brandPreviewAlias})
+                OR LOWER(TRIM(BOTH FROM REPLACE(COALESCE(ump.creator_username, ''), '@', ''))) = ANY(${safeAliases}::text[])
               )
             )
           )
@@ -170,13 +179,14 @@ export async function fetchCreatorPinsFacetsAndTotals(sql, {
       SELECT ump.pin_id, ump.save_count,
         CASE WHEN ump.save_count >= 10000001 OR (ump.save_count IS NOT NULL AND (ump.save_count - COALESCE(ump.delta_saves_24h, ROUND(ump.daily_save_velocity::numeric)::bigint, 0)) >= 10000001) THEN 0::double precision ELSE ump.daily_save_velocity END AS ump_vel
       FROM universal_master_pins ump
-      WHERE ${primaryDomain} <> ''
+      WHERE ${hasVerifiedDomains} = TRUE
         AND ump.pin_id ~ '^[0-9]{10,30}$'
         AND ump.clean_domain IS NOT NULL
         AND ump.clean_domain <> ''
-        AND ump.clean_domain = ${primaryDomain}
+        AND ump.clean_domain = ANY(${safeVerifiedDomains}::text[])
         AND ${visibleUmpSql}
-        AND LOWER(TRIM(BOTH FROM REPLACE(COALESCE(ump.creator_username, ''), '@', ''))) NOT IN ('', 'uploaded by user', 'uploaded by pinner', 'anonymous', 'community_curator', ${normCreatorUser}, ${brandPreviewAlias})
+        AND LOWER(TRIM(BOTH FROM REPLACE(COALESCE(ump.creator_username, ''), '@', ''))) NOT IN ('', 'uploaded by user', 'uploaded by pinner', 'anonymous', 'community_curator', ${normCreatorUser})
+        AND NOT (LOWER(TRIM(BOTH FROM REPLACE(COALESCE(ump.creator_username, ''), '@', ''))) = ANY(${safeAliases}::text[]))
         AND NOT EXISTS (SELECT 1 FROM direct_pins dp_ex WHERE dp_ex.pin_id = ump.pin_id)
         ${folderCuratorFilterSql}
     ),
@@ -207,7 +217,8 @@ export async function fetchCreatorPinsFacetsAndTotals(sql, {
       WHERE dp.board_name IS NOT NULL AND TRIM(dp.board_name) <> ''
         AND (
           ${restrictToPrimaryDomain} = FALSE
-          OR LOWER(BTRIM(COALESCE(dp.clean_domain, ''))) IN ('', 'uploaded by user', 'uploaded-by-user', 'organic', ${primaryDomain})
+          OR LOWER(BTRIM(COALESCE(dp.clean_domain, ''))) IN ('', 'uploaded by user', 'uploaded-by-user', 'organic')
+          OR LOWER(BTRIM(COALESCE(dp.clean_domain, ''))) = ANY(${safeVerifiedDomains}::text[])
           OR (LOWER(BTRIM(COALESCE(dp.clean_domain, ''))) ~* ${PINTEREST_INTERNAL_DOMAIN_SQL_REGEX})
         )
       GROUP BY COALESCE(NULLIF(TRIM(dp.board_name), ''), 'General')
@@ -220,8 +231,9 @@ export async function fetchCreatorPinsFacetsAndTotals(sql, {
         ksp.has_any_serp,
         ksp.has_active_serp,
         (
-          ${primaryDomain} = ''
-          OR LOWER(BTRIM(COALESCE(dp.clean_domain, ''))) IN ('', 'uploaded by user', 'uploaded-by-user', 'organic', ${primaryDomain})
+          ${hasVerifiedDomains} = FALSE
+          OR LOWER(BTRIM(COALESCE(dp.clean_domain, ''))) IN ('', 'uploaded by user', 'uploaded-by-user', 'organic')
+          OR LOWER(BTRIM(COALESCE(dp.clean_domain, ''))) = ANY(${safeVerifiedDomains}::text[])
           OR (LOWER(BTRIM(COALESCE(dp.clean_domain, ''))) ~* ${PINTEREST_INTERNAL_DOMAIN_SQL_REGEX})
         ) AS is_official_domain
       FROM direct_pins dp

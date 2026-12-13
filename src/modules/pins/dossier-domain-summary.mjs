@@ -13,6 +13,7 @@ import { toNullableNumber as toNullableNum, toNullableInt } from '../../lib/vali
 import { interestSlugPgExprSql } from '../../domain/interest-slug.mjs';
 import { normalizeCleanDomain } from '../../domain/pin-intelligence.mjs';
 import { repoSafeIsoDate } from './dossier-normalizers.mjs';
+import { computeDualAttributionPayload, parseDualAttrJsonObj } from './dossier-creator-context.mjs';
 
 /**
  * Single-CTE fail-closed loader returning `{ pin, watchlistRow }`.
@@ -54,10 +55,78 @@ export async function loadPinMasterAndDomainSummary(sql, cleanPinId, effectiveWa
         AND entity_type = 'pin'
         AND LOWER(entity_key) = LOWER(${cleanPinId})
       LIMIT 1
+    ),
+    pin_handles AS (
+      SELECT
+        NULLIF(LOWER(TRIM(BOTH FROM REPLACE(COALESCE(
+          NULLIF(BTRIM(pr.pinner_username), ''),
+          NULLIF(BTRIM(pr.metadata->'pinner'->>'username'), ''),
+          NULLIF(BTRIM(pr.origin_creator_username), ''),
+          NULLIF(BTRIM(pr.metadata->'native_creator'->>'username'), ''),
+          NULLIF(BTRIM(pr.metadata->'origin_pinner'->>'username'), ''),
+          NULLIF(BTRIM(pr.creator_username), ''),
+          ''
+        ), '@', ''))), '') AS saved_by_handle,
+        CASE
+          WHEN pr.is_linkless = FALSE AND pr.clean_domain IS NOT NULL THEN LOWER(BTRIM(pr.clean_domain))
+          ELSE NULL
+        END AS clean_domain_lower
+      FROM pin_row pr
     )
     SELECT
       pr.*,
       (SELECT pin_watchlist_item_id FROM pin_wl) AS pin_watchlist_item_id,
+      tc_sb.payload AS saved_by_non_biz_payload,
+      CASE
+        WHEN ph.saved_by_handle IS NOT NULL THEN (
+          EXISTS (
+            SELECT 1
+            FROM folder_competitor_items fci_sb
+            JOIN competitor_profiles sb_prof ON sb_prof.id = fci_sb.competitor_id
+            WHERE fci_sb.workspace_id = ${effectiveWatchlistWid}
+              AND fci_sb.is_active = TRUE
+              AND LOWER(sb_prof.username) = ph.saved_by_handle
+          )
+          OR EXISTS (
+            SELECT 1
+            FROM workspace_watchlist ww_sb
+            WHERE ww_sb.workspace_id = ${effectiveWatchlistWid}
+              AND ww_sb.entity_type = 'creator'
+              AND LOWER(ww_sb.entity_key) = ph.saved_by_handle
+          )
+        )
+        ELSE FALSE
+      END AS saved_by_is_tracked,
+      CASE
+        WHEN ph.clean_domain_lower IS NOT NULL THEN tc_wdo.payload->'by_domain'->ph.clean_domain_lower
+        ELSE NULL
+      END AS ws_domain_owner_json,
+      cp_do.username AS verified_domain_owner_username,
+      cp_do.display_name AS verified_domain_owner_full_name,
+      cp_do.follower_count AS verified_domain_owner_follower_count,
+      cp_do.metadata AS verified_domain_owner_metadata,
+      oo_h.handle AS official_owner_handle,
+      tc_oo.payload AS official_owner_non_biz_payload,
+      CASE
+        WHEN oo_h.handle IS NOT NULL THEN (
+          EXISTS (
+            SELECT 1
+            FROM folder_competitor_items fci_oo
+            JOIN competitor_profiles oo_prof ON oo_prof.id = fci_oo.competitor_id
+            WHERE fci_oo.workspace_id = ${effectiveWatchlistWid}
+              AND fci_oo.is_active = TRUE
+              AND LOWER(oo_prof.username) = oo_h.handle
+          )
+          OR EXISTS (
+            SELECT 1
+            FROM workspace_watchlist ww_oo
+            WHERE ww_oo.workspace_id = ${effectiveWatchlistWid}
+              AND ww_oo.entity_type = 'creator'
+              AND LOWER(ww_oo.entity_key) = oo_h.handle
+          )
+        )
+        ELSE FALSE
+      END AS official_owner_is_tracked,
       CASE
         WHEN pr.is_linkless = FALSE AND pr.clean_domain IS NOT NULL THEN EXISTS (
           SELECT 1 FROM workspace_watchlist ww_d
@@ -155,6 +224,72 @@ export async function loadPinMasterAndDomainSummary(sql, cleanPinId, effectiveWa
       df.ads_txt_status AS df_ads_txt_status
     FROM (SELECT 1) AS _anchor
     LEFT JOIN pin_row pr ON TRUE
+    LEFT JOIN pin_handles ph ON TRUE
+    LEFT JOIN trends_cache tc_sb
+      ON tc_sb.cache_kind = 'creator_non_business'
+     AND tc_sb.country = 'GL'
+     AND ph.saved_by_handle IS NOT NULL
+     AND tc_sb.filter_key = ph.saved_by_handle
+     AND tc_sb.expires_at > NOW()
+    LEFT JOIN trends_cache tc_wdo
+      ON tc_wdo.cache_kind = 'ws_domain_owners'
+     AND tc_wdo.country = 'GL'
+     AND tc_wdo.filter_key = ${String(effectiveWatchlistWid)}
+     AND tc_wdo.expires_at > NOW()
+    LEFT JOIN LATERAL (
+      SELECT
+        dom_owner_prof.id,
+        dom_owner_prof.username,
+        dom_owner_prof.display_name,
+        dom_owner_prof.follower_count,
+        dom_owner_prof.metadata
+      FROM competitor_profiles dom_owner_prof
+      WHERE ph.clean_domain_lower IS NOT NULL
+        AND (
+          (
+            dom_owner_prof.metadata->'domain_verified' = 'true'::jsonb
+            AND LOWER(REGEXP_REPLACE(REGEXP_REPLACE(REGEXP_REPLACE(COALESCE(dom_owner_prof.website_url, ''), '^https?://', '', 'i'), '^www\\.', '', 'i'), '[/?#:].*$', '')) = ph.clean_domain_lower
+          )
+          OR (
+            jsonb_typeof(dom_owner_prof.metadata->'claimed_domains') = 'array'
+            AND (dom_owner_prof.metadata->'claimed_domains') ? ph.clean_domain_lower
+          )
+        )
+      ORDER BY
+        EXISTS (
+          SELECT 1 FROM folder_competitor_items fci_do
+          WHERE fci_do.workspace_id = ${effectiveWatchlistWid}
+            AND fci_do.competitor_id = dom_owner_prof.id
+            AND fci_do.is_active = TRUE
+        ) DESC,
+        dom_owner_prof.follower_count DESC NULLS LAST,
+        dom_owner_prof.id ASC
+      LIMIT 1
+    ) cp_do ON TRUE
+    LEFT JOIN LATERAL (
+      SELECT
+        NULLIF(LOWER(TRIM(BOTH FROM REPLACE(COALESCE(
+          NULLIF(BTRIM(pr.metadata->'domain_official_user'->>'username'), ''),
+          NULLIF(BTRIM(CASE
+            WHEN ph.clean_domain_lower IS NOT NULL
+             AND jsonb_typeof(tc_wdo.payload->'by_domain'->ph.clean_domain_lower) = 'object'
+             AND COALESCE(tc_wdo.payload->'by_domain'->ph.clean_domain_lower->>'source', '') NOT IN ('unverified', 'shared_host_rejected')
+             AND COALESCE(tc_wdo.payload->'by_domain'->ph.clean_domain_lower->'verified', 'true'::jsonb) = 'true'::jsonb
+             AND COALESCE(tc_wdo.payload->'by_domain'->ph.clean_domain_lower->'domain_verified', 'true'::jsonb) = 'true'::jsonb
+             AND COALESCE(tc_wdo.payload->'by_domain'->ph.clean_domain_lower->'domainVerified', 'true'::jsonb) = 'true'::jsonb
+            THEN tc_wdo.payload->'by_domain'->ph.clean_domain_lower->>'username'
+            ELSE NULL
+          END), ''),
+          NULLIF(BTRIM(cp_do.username), ''),
+          ''
+        ), '@', ''))), '') AS handle
+    ) oo_h ON TRUE
+    LEFT JOIN trends_cache tc_oo
+      ON tc_oo.cache_kind = 'creator_non_business'
+     AND tc_oo.country = 'GL'
+     AND oo_h.handle IS NOT NULL
+     AND tc_oo.filter_key = oo_h.handle
+     AND tc_oo.expires_at > NOW()
     LEFT JOIN domain_intelligence_rollup dir
       ON dir.workspace_id = ${effectiveWatchlistWid}
      AND pr.is_linkless = FALSE
@@ -195,6 +330,20 @@ export async function loadPinMasterAndDomainSummary(sql, cleanPinId, effectiveWa
 
   const row = Array.isArray(rows) ? (rows[0] || null) : null;
   const pin = row && row.pin_id ? row : null;
+  if (pin) {
+    const candidateDomain = pin.is_linkless === true
+      ? null
+      : (
+          normalizeCleanDomain(pin.clean_domain || '', { strictFqdn: true, excludeInternal: true }) ||
+          normalizeCleanDomain(pin.domain || '', { strictFqdn: true, excludeInternal: true }) ||
+          normalizeCleanDomain(pin.destination_url || '', { strictFqdn: true, excludeInternal: true }) ||
+          null
+        );
+    const dualAttr = computeDualAttributionPayload({ pin, masterRecord: null, candidateDomain });
+    pin._dual_attribution = dualAttr;
+    const existingMeta = parseDualAttrJsonObj(pin.metadata) || {};
+    pin.metadata = { ...existingMeta, _dual_attribution: dualAttr };
+  }
   const watchlistItemId = row?.pin_watchlist_item_id != null ? Number(row.pin_watchlist_item_id) : null;
   const watchlistRow = Number.isFinite(watchlistItemId) ? { id: watchlistItemId } : null;
   return { pin, watchlistRow };
@@ -234,6 +383,8 @@ export function buildDomainSummaryPayload({ pin = null, masterRecord = null, saf
     };
   }
 
+  const dualAttr = computeDualAttributionPayload({ pin, masterRecord, candidateDomain });
+
   const hasFacts = Boolean(
     pin?.df_domain != null ||
     pin?.df_age_days != null ||
@@ -268,8 +419,14 @@ export function buildDomainSummaryPayload({ pin = null, masterRecord = null, saf
     is_linkless: false,
     clean_domain: candidateDomain,
     display_label: candidateDomain,
+    is_shared_host: dualAttr.is_shared_host,
     is_watchlisted: Boolean(pin?.domain_is_watchlisted),
     has_domain_dossier: hasDomainDossier,
+    saved_by_username: dualAttr.saved_by_username,
+    saved_by_is_personal: dualAttr.saved_by_is_personal,
+    saved_by_is_tracked: dualAttr.saved_by_is_tracked,
+    official_domain_owner: dualAttr.official_domain_owner,
+    has_distinct_official_domain_owner: dualAttr.has_distinct_official_domain_owner,
     total_pins: toNullableInt(pin?.dir_total_pins),
     active_serp_pins: toNullableInt(pin?.dir_active_serp_pins),
     catalog_only_pins: toNullableInt(pin?.dir_catalog_only_pins),

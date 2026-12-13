@@ -19,6 +19,7 @@ import {
   removeCreatorTrackedPins,
   listCreatorTrackedPins
 } from './tracked-pins-repo.mjs';
+import { handleQuickPeekPinTrack } from './quick-peek-track.mjs';
 
 const VALID_ENROLLMENT_SOURCES = new Set(['manual_filter', 'auto_serp', 'auto_newborn']);
 
@@ -61,7 +62,17 @@ async function resolveCreatorTarget(sql, { competitorId = null, username = '' } 
  */
 export async function getTrackedPinsForCreator(
   sql,
-  { workspaceId = 1, competitorId = null, username = '', sourceFolderId = null, limit = 100, offset = 0 } = {}
+  {
+    workspaceId = 1,
+    competitorId = null,
+    username = '',
+    sourceFolderId = null,
+    enrollmentFilter = 'all',
+    q = '',
+    sort = 'velocity_desc',
+    limit = 10,
+    offset = 0
+  } = {}
 ) {
   const wid = parseWorkspaceId(workspaceId);
   const folderId = parseOptionalNumber(sourceFolderId, { min: 1, integer: true });
@@ -69,7 +80,7 @@ export async function getTrackedPinsForCreator(
   if (competitorId !== null && competitorId !== undefined && toSafePrimitiveString(competitorId).trim() !== '' || toSafePrimitiveString(username).trim() !== '') {
     const resolved = await resolveCreatorTarget(sql, { competitorId, username });
     if (!resolved.competitorId) {
-      return { items: [], total: 0, limit: Number(limit) || 100, offset: Number(offset) || 0, page: 1, total_pages: 1 };
+      return { items: [], total: 0, limit: Math.min(100, Math.max(1, Number(limit) || 10)), offset: Number(offset) || 0, page: 1, total_pages: 1 };
     }
     targetCompId = resolved.competitorId;
   }
@@ -77,6 +88,9 @@ export async function getTrackedPinsForCreator(
     workspaceId: wid,
     competitorId: targetCompId,
     sourceFolderId: folderId,
+    enrollmentFilter,
+    q,
+    sort,
     limit,
     offset
   });
@@ -94,22 +108,25 @@ export async function bulkEnrollTrackedPins(
     competitorId = null,
     username = '',
     mode = 'ids',
+    pinId = '',
     pinIds = [],
+    action = 'enroll',
     filters = {},
     enrollmentSource = 'manual_filter',
-    sourceFolderId = null
+    sourceFolderId = null,
+    fetchPinsBatchFromPidgetsFn = undefined
   } = {}
 ) {
   if (!sql) throw new Error('Database client (sql) is required.');
   const wid = parseWorkspaceId(workspaceId);
   if (mode !== undefined && mode !== null && typeof mode !== 'string') {
-    const err = new Error('mode must be "ids" or "filter".');
+    const err = new Error('mode must be "ids", "filter", or "quick_peek_pin".');
     err.status = 400;
     throw err;
   }
   const cleanMode = toSafePrimitiveString(mode || 'ids').trim().toLowerCase();
-  if (cleanMode !== 'ids' && cleanMode !== 'filter') {
-    const err = new Error('mode must be "ids" or "filter".');
+  if (cleanMode !== 'ids' && cleanMode !== 'filter' && cleanMode !== 'quick_peek_pin') {
+    const err = new Error('mode must be "ids", "filter", or "quick_peek_pin".');
     err.status = 400;
     throw err;
   }
@@ -124,6 +141,18 @@ export async function bulkEnrollTrackedPins(
   const cleanSource = toSafePrimitiveString(enrollmentSource).trim().toLowerCase();
   const source = VALID_ENROLLMENT_SOURCES.has(cleanSource) ? cleanSource : 'manual_filter';
   const folderId = parseOptionalNumber(sourceFolderId, { min: 1, integer: true });
+
+  if (cleanMode === 'quick_peek_pin') {
+    const resolvedPinId = toSafePrimitiveString(pinId || (Array.isArray(pinIds) ? pinIds[0] : '')).trim();
+    return await handleQuickPeekPinTrack(sql, {
+      workspaceId: wid,
+      competitorId: target.competitorId,
+      pinId: resolvedPinId,
+      action,
+      sourceFolderId: folderId,
+      ...(typeof fetchPinsBatchFromPidgetsFn === 'function' ? { fetchPinsBatchFromPidgetsFn } : {})
+    });
+  }
 
   if (cleanMode === 'ids') {
     if (Array.isArray(pinIds) && pinIds.some((p) => typeof p !== 'string' && typeof p !== 'number')) {

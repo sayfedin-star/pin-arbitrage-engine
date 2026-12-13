@@ -35,6 +35,24 @@ function unwrapCdata(raw) {
   return String(raw || '').replace(/<!\[CDATA\[([\s\S]*?)\]\]>/i, '$1').trim();
 }
 
+const RSS_PIN_ID_RE = /(?:\/(?:pin|story)\/(?:[^/\s<"']*--)?|[?&]pin_id=)(\d{10,30})(?:[/?"'<#\s&]|$)/i;
+
+function extractPinIdFromRssItem(itemXml) {
+  const guidTag = itemXml.match(/<guid\b[^>]*>([\s\S]*?)<\/guid>/i);
+  if (guidTag?.[1]) {
+    const cleanGuid = unwrapCdata(guidTag[1]);
+    const gm = cleanGuid.match(RSS_PIN_ID_RE);
+    if (gm?.[1]) return String(gm[1]);
+  }
+  const linkTag = itemXml.match(/<link\b[^>]*>([\s\S]*?)<\/link>/i);
+  if (linkTag?.[1]) {
+    const cleanLink = unwrapCdata(linkTag[1]);
+    const lm = cleanLink.match(RSS_PIN_ID_RE);
+    if (lm?.[1]) return String(lm[1]);
+  }
+  return null;
+}
+
 export function parseRssItemsXml(rssXml) {
   const pubDatesByPinId = new Map();
   const titlesByPinId = new Map();
@@ -46,11 +64,8 @@ export function parseRssItemsXml(rssXml) {
   let itemMatch;
   while ((itemMatch = itemRegex.exec(rssXml)) !== null) {
     const itemXml = itemMatch[0];
-    const guidMatch =
-      itemXml.match(/<guid\b[^>]*>[\s\S]*?\/pin\/(\d{10,30})\/?[\s\S]*?<\/guid>/i) ||
-      itemXml.match(/<link\b[^>]*>[\s\S]*?\/pin\/(\d{10,30})\/?[\s\S]*?<\/link>/i);
-    if (!guidMatch || !guidMatch[1]) continue;
-    const pinId = String(guidMatch[1]);
+    const pinId = extractPinIdFromRssItem(itemXml);
+    if (!pinId) continue;
 
     const pubDateMatch = itemXml.match(/<pubDate\b[^>]*>([\s\S]*?)<\/pubDate>/i);
     if (pubDateMatch?.[1]) {
