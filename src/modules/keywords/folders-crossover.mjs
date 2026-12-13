@@ -1,8 +1,9 @@
 /**
- * Keyword Folders Crossover Matrix & Title/Tag Synthesis Engine
+ * Keyword Folders Crossover Matrix & Server-Paginated Overview Engine (v10)
  * Extracted from src/modules/keywords/folders-service.mjs
  */
 
+import { decodeHtmlEntities } from '../../domain/normalizers.mjs';
 import {
   CROSSOVER_TTL_MS,
   crossoverCache,
@@ -10,26 +11,29 @@ import {
   buildFolderCacheKey
 } from '../../lib/cache-registry.mjs';
 import { parsePositiveWorkspaceId } from '../workspaces/context.mjs';
+import { isPgProgrammingError } from './trends-cache.mjs';
 import { formatFolderRow } from './folders-read.mjs';
-import { buildFolderCrossoverMatrix } from './folders-crossover-builders.mjs';
+import {
+  CROSSOVER_SCHEMA_VERSION,
+  buildFolderCrossoverMatrix
+} from './folders-crossover-builders.mjs';
 import {
   queryAggregatedFolderPins,
-  queryAnchoredPinWindowMetrics
+  queryAnchoredPinWindowMetrics,
+  queryFolderOverviewAuxCounts
 } from './folders-crossover-sql.mjs';
-
-const CROSSOVER_SCHEMA_VERSION = 9;
+import {
+  parseCrossoverQueryOptions,
+  sliceFolderCrossoverResponse
+} from './folders-crossover-query.mjs';
 
 /**
- * Deep Algorithmic Crossover Matrix Engine
- * Calculates multi-dimensional overlaps across all keywords in a folder:
- * 1. Multi-Ranking Super-Pins (pins occupying rank positions in >= 2 keywords across Active + Vault)
- * 2. Universal Tag Bridges, Server SSOT 2-Tag Pairs & 3-Tag Triplets (Apriori minSup = 2)
- * 3. Shared Guided Pivots (Search & pin-graph capsules that act as semantic connectors)
- * 4. Creator & Domain Monopoly Index (who owns authority across this niche)
- * 5. Composite 52-Week Seasonality Wave & Optimal Launch Calendar (when trends exist)
- * 6. Fast edge caching (10m TTL) with ?refresh=true bypass, 15s cooldown notice, and inflight coalescing
+ * Server-Paginated Campaign Overview Intelligence Engine (v10, < 65 KiB wire lock).
+ * Caches the computed base campaign pin & summary snapshot under `ws:${wid}:folder:${fid}`
+ * and serves warm window/filter/sort/page switches in < 2ms with atomic exact+prefix eviction.
  */
-export async function calculateFolderCrossover(sql, folderId, { refresh = false, workspaceId = null } = {}) {
+export async function calculateFolderCrossover(sql, folderId, options = {}) {
+  const { refresh = false, workspaceId = null, searchParams = null } = options || {};
   const fid = Number(folderId);
   if (!Number.isInteger(fid) || fid <= 0) {
     const err = new Error('Invalid folder ID');
@@ -44,7 +48,11 @@ export async function calculateFolderCrossover(sql, folderId, { refresh = false,
     throw err;
   }
 
+  // Upfront strict query & window validation (rejects retired 5d/7d/10d/15d/30d with HTTP 400)
+  const queryOpts = parseCrossoverQueryOptions(searchParams || options);
+
   const key = buildFolderCacheKey(fid, parsedWid);
+  const viewKey = `${key}:v10:${queryOpts.cacheSuffix}`;
   let effectiveRefresh = Boolean(refresh);
   let cooldownServed = false;
 
@@ -56,9 +64,17 @@ export async function calculateFolderCrossover(sql, folderId, { refresh = false,
   }
 
   if (!effectiveRefresh) {
-    const cached = crossoverCache.get(key);
-    if (cached && cached._crossover_schema_v === CROSSOVER_SCHEMA_VERSION) {
-      return cooldownServed ? { ...cached, cooldown_cached: true } : cached;
+    const cachedView = crossoverCache.get(viewKey);
+    if (cachedView && cachedView._crossover_schema_v === CROSSOVER_SCHEMA_VERSION) {
+      return cooldownServed ? { ...cachedView, cooldown_cached: true } : cachedView;
+    }
+    const cachedBase = crossoverCache.get(key);
+    if (cachedBase && cachedBase._crossover_schema_v === CROSSOVER_SCHEMA_VERSION) {
+      const sliced = sliceFolderCrossoverResponse(cachedBase, queryOpts);
+      if (cachedBase.degraded !== true) {
+        crossoverCache.set(viewKey, sliced, CROSSOVER_TTL_MS);
+      }
+      return cooldownServed ? { ...sliced, cooldown_cached: true } : sliced;
     }
   }
 
@@ -66,8 +82,9 @@ export async function calculateFolderCrossover(sql, folderId, { refresh = false,
     folderForceRefreshCooldown.set(key, Date.now());
   }
 
+  let baseSnapshot;
   try {
-    return await crossoverCache.getOrFetch(
+    baseSnapshot = await crossoverCache.getOrFetch(
       key,
       async () => await _executeFolderCrossover(sql, fid, parsedWid),
       {
@@ -82,12 +99,22 @@ export async function calculateFolderCrossover(sql, folderId, { refresh = false,
     }
     throw err;
   }
+
+  const sliced = sliceFolderCrossoverResponse(baseSnapshot, queryOpts);
+  if (baseSnapshot && baseSnapshot.degraded !== true) {
+    crossoverCache.set(viewKey, sliced, CROSSOVER_TTL_MS);
+  }
+  return cooldownServed ? { ...sliced, cooldown_cached: true } : sliced;
 }
 
 async function _executeFolderCrossover(sql, fid, wid) {
   // 1. Fetch Folder & Member Keywords (strictly scoped to caller's workspace)
   const [folder] = await sql`
-    SELECT kf.*, ws.extraction_targets AS ws_extraction_targets
+    SELECT
+      kf.*,
+      COALESCE(kf.serp_top_n, ws.default_serp_top_n, 25)::int AS effective_serp_top_n,
+      COALESCE(kf.newborn_cadence_days, ws.default_newborn_cadence_days, 10)::int AS effective_newborn_cadence_days,
+      ws.extraction_targets AS ws_extraction_targets
     FROM keyword_folders kf
     LEFT JOIN workspace_settings ws ON ws.workspace_id = kf.workspace_id
     WHERE kf.id = ${fid}
@@ -101,28 +128,50 @@ async function _executeFolderCrossover(sql, fid, wid) {
   }
   const safeFolder = formatFolderRow(folder, wid);
 
-  const folderKeywords = await sql`
-    SELECT
-      tk.id,
-      tk.keyword,
-      tk.category,
-      COALESCE(i.serp_top_n, kf_kw.serp_top_n, ws_kw.default_serp_top_n, 25)::int AS target_pin_count,
-      wk.top_pin_id,
-      wk.top_pin_title,
-      wk.top_pin_image,
-      wk.last_crawled_at,
-      COALESCE(wk.metadata, tk.metadata, '{}'::jsonb) AS metadata
-    FROM keyword_folder_items i
-    JOIN keyword_folders kf_kw ON kf_kw.id = i.folder_id
-    LEFT JOIN workspace_settings ws_kw ON ws_kw.workspace_id = kf_kw.workspace_id
-    JOIN tracked_keywords tk ON tk.id = i.keyword_id
-    LEFT JOIN workspace_keywords wk ON wk.workspace_id = ${wid} AND wk.keyword_id = tk.id
-    WHERE i.folder_id = ${fid}
-      AND i.workspace_id = ${wid}
-    ORDER BY tk.keyword ASC;
-  `;
+  const [folderKeywords, auxCounts] = await Promise.all([
+    sql`
+      SELECT
+        tk.id,
+        tk.keyword,
+        tk.category,
+        COALESCE(i.serp_top_n, kf_kw.serp_top_n, ws_kw.default_serp_top_n, 25)::int AS target_pin_count,
+        wk.top_pin_id,
+        wk.top_pin_title,
+        wk.top_pin_image,
+        wk.last_crawled_at,
+        COALESCE(wk.metadata, tk.metadata, '{}'::jsonb) AS metadata
+      FROM keyword_folder_items i
+      JOIN keyword_folders kf_kw ON kf_kw.id = i.folder_id
+      LEFT JOIN workspace_settings ws_kw ON ws_kw.workspace_id = kf_kw.workspace_id
+      JOIN tracked_keywords tk ON tk.id = i.keyword_id
+      LEFT JOIN workspace_keywords wk ON wk.workspace_id = ${wid} AND wk.keyword_id = tk.id
+      WHERE i.folder_id = ${fid}
+        AND i.workspace_id = ${wid}
+      ORDER BY tk.keyword ASC;
+    `,
+    queryFolderOverviewAuxCounts(sql, fid, wid).catch((err) => {
+      if (isPgProgrammingError(err)) throw err;
+      console.warn(`[calculateFolderCrossover] Aux counts warning for folder ${fid}:`, err?.message || err);
+      return { pin_graph_seeds_count: 0, promoted_ads_count: 0, pinned_domain_count: 0, creator_count: 0 };
+    })
+  ]);
 
-  const totalKeywords = folderKeywords.length;
+  const safeKeywords = Array.isArray(folderKeywords) ? folderKeywords : [];
+  const totalKeywords = safeKeywords.length;
+  const folderWithHeader = {
+    ...safeFolder,
+    keyword_count: totalKeywords,
+    item_count: totalKeywords,
+    creator_count: auxCounts.creator_count,
+    pinned_domain_count: auxCounts.pinned_domain_count,
+    promoted_ads_count: auxCounts.promoted_ads_count,
+    pin_graph_seeds_count: auxCounts.pin_graph_seeds_count,
+    items: safeKeywords.map((k) => ({
+      id: Number(k.id),
+      keyword_id: Number(k.id),
+      keyword: decodeHtmlEntities(String(k.keyword || ''))
+    }))
+  };
 
   let activeTrackedPinsCount = 0;
   if (totalKeywords === 0) {
@@ -142,30 +191,49 @@ async function _executeFolderCrossover(sql, fid, wid) {
   if (totalKeywords === 0 && activeTrackedPinsCount === 0) {
     return {
       _crossover_schema_v: CROSSOVER_SCHEMA_VERSION,
-      folder: safeFolder,
+      folder: {
+        ...folderWithHeader,
+        domain_count: 0,
+        discovered_creator_count: auxCounts.creator_count,
+        unique_pins_count: 0,
+        total_unique_pins: 0,
+        pin_count: 0
+      },
       summary: {
         total_keywords: 0,
         total_unique_pins: 0,
+        unique_creative_pins_count: 0,
         active_pins_count: 0,
+        active_serp_slots_count: 0,
         vault_pins_count: 0,
         tracked_only_pins_count: 0,
         super_pins_count: 0,
         newborn_pins_count: 0,
-        creator_pins_count: 0,
         related_pins_count: 0,
         tracked_pins_count: 0,
         vacuum_pins_count: 0,
         breakout_baby_domains_count: 0,
+        rockets_count: 0,
+        surging_24h_count: 0,
         universal_tags_count: 0,
-        tag_pairs_count: 0,
-        tag_triplets_count: 0,
         monopoly_domain_count: 0,
-        competitor_audience_gains: { '24h': 0, '7d': 0, 'all': 0, matched_creators_count: 0 }
+        monopoly_creator_count: 0,
+        pin_graph_seeds_count: auxCounts.pin_graph_seeds_count,
+        avg_daily_velocity: null,
+        scope_counts: {
+          all: 0, active_only: 0, vault_only: 0, tracked_only: 0,
+          super_only: 0, newborn_only: 0, related_only: 0
+        },
+        keyword_counts: [],
+        competitor_audience_gains: { '24h': 0, '3d': null, 'all': 0, matched_creators_count: 0, matched_3d_creators_count: 0 },
+        multi_window_gains: {
+          '24h': { saves: null, repins: null, saves_coverage: 0, repins_coverage: 0 },
+          '3d': { saves: null, repins: null, saves_coverage: 0, repins_coverage: 0 },
+          'all': { saves: 0, repins: 0, saves_coverage: 0, repins_coverage: 0 }
+        }
       },
-      super_pins: [],
       all_pins: [],
-      tag_pairs: [],
-      tag_triplets: [],
+      has_super_pins: false,
       top_creators: [],
       seasonality: {
         status: 'insufficient_data',
@@ -179,7 +247,6 @@ async function _executeFolderCrossover(sql, fid, wid) {
   }
 
   // 2. Query aggregated pins and anchored post-anchor metrics in parallel
-  // [INVARIANT: TARGETED-JSONB-PROJECTION]
   let repinWindowDegraded = false;
   let [pinRows, repinWindowRows] = await Promise.all([
     queryAggregatedFolderPins(sql, fid, wid),
@@ -195,14 +262,15 @@ async function _executeFolderCrossover(sql, fid, wid) {
 
   const matrix = await buildFolderCrossoverMatrix({
     sql,
-    folder: safeFolder,
-    folderKeywords,
+    folder: folderWithHeader,
+    folderKeywords: safeKeywords,
     totalKeywords,
     pinRows,
     displacedRows: [],
     repinWindowRows,
     repinWindowDegraded,
-    workspaceId: wid
+    workspaceId: wid,
+    pinGraphSeedsCount: auxCounts.pin_graph_seeds_count
   });
   if (repinWindowDegraded && matrix && typeof matrix === 'object') {
     matrix.degraded = true;

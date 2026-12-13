@@ -142,12 +142,14 @@ export async function runFolderCrossoverAccountingParityTests() {
   const safeNum = (v, fb = 0) => (Number.isFinite(Number(v)) ? Number(v) : fb);
   const gains = extractAuthenticRowGains({
     delta_saves_24h: 35,
+    gains_3d: 95,
     gains_5d: 140,
     gains_7d: 210,
     gains_10d: 260,
     gains_15d: 320
   }, safeNum);
   assert.equal(gains.gains_24h, 35);
+  assert.equal(gains.gains_3d, 95);
   assert.equal(gains.gains_7d, 210);
 
   assert.equal(isAliveFolderCreatorRow({ monthly_reach: 12000, profile_views: 50000 }), true);
@@ -196,10 +198,16 @@ export async function runFolderCrossoverAccountingParityTests() {
     pulseAnalyticsPromise: Promise.resolve({ trendsLoaded: 0, trendsResults: [] })
   });
 
-  assert.equal(matrix._crossover_schema_v, 9);
+  assert.equal(matrix._crossover_schema_v, 10);
+  assert.equal(matrix.tag_pairs, undefined, 'Retired duplicate tag_pairs must be omitted in v10');
+  assert.equal(matrix.tag_triplets, undefined, 'Retired duplicate tag_triplets must be omitted in v10');
   assert.equal(matrix.summary.active_pins_count, 20);
   assert.equal(matrix.summary.vault_pins_count, 0);
   assert.equal(matrix.summary.tracked_only_pins_count, 23);
+  assert.equal(matrix.summary.scope_counts.active_only, 20);
+  assert.equal(matrix.summary.scope_counts.tracked_only, 23);
+  assert.equal(matrix.summary.competitor_audience_gains['3d'], null);
+  assert.ok(matrix.summary.multi_window_gains['3d']);
   assert.equal(
     matrix.summary.active_pins_count + matrix.summary.vault_pins_count + matrix.summary.tracked_only_pins_count,
     matrix.summary.total_unique_pins

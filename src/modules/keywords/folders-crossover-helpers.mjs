@@ -164,6 +164,7 @@ export function extractAuthenticRowGains(row, safeNum) {
   const raw24h = row?.gains_24h ?? row?.delta_saves_24h;
   const curSaves = parseNullableNum(row?.save_count ?? row?.metadata?.raw_saves);
   return {
+    gains_3d: suppressCeilingMetric(safeNum(row.gains_3d, null), curSaves),
     gains_5d: suppressCeilingMetric(safeNum(row.gains_5d, null), curSaves),
     gains_7d: suppressCeilingMetric(safeNum(row.gains_7d, null), curSaves),
     gains_10d: suppressCeilingMetric(safeNum(row.gains_10d, null), curSaves),
@@ -225,7 +226,7 @@ export function applyFailClosedPinAnchoring(p, { rr, repinWindowDegraded, todayS
     nullRepins24h();
   };
   const nullAllRolling = () => {
-    for (const w of [5, 7, 10, 15]) {
+    for (const w of [3, 5, 7, 10, 15]) {
       p[`gains_${w}d`] = null;
       p[`repins_gains_${w}d`] = null;
     }
@@ -253,11 +254,15 @@ export function applyFailClosedPinAnchoring(p, { rr, repinWindowDegraded, todayS
       p.daily_repin_velocity = safeNum(rr.ws_daily_repin_velocity, null);
       p.delta_repins_24h = safeNum(rr.ws_delta_repins_24h, null);
     }
-    for (const w of [5, 7, 10, 15]) {
+    for (const w of [3]) {
       const saveElig = (elapsedDays === null || elapsedDays >= w) && saveSpan !== null && saveSpan >= w;
       const repinElig = (elapsedDays === null || elapsedDays >= w) && repinSpan !== null && repinSpan >= w;
       p[`gains_${w}d`] = saveElig ? safeNum(rr[`ws_gains_${w}d`], null) : null;
       p[`repins_gains_${w}d`] = repinElig ? safeNum(rr[`repins_${w}d`], null) : null;
+    }
+    for (const w of [5, 7, 10, 15]) {
+      p[`gains_${w}d`] = null;
+      p[`repins_gains_${w}d`] = null;
     }
   } else {
     if (saveDays !== null && saveDays < 2) {
@@ -273,7 +278,7 @@ export function applyFailClosedPinAnchoring(p, { rr, repinWindowDegraded, todayS
       if (p.daily_repin_velocity != null) p.daily_repin_velocity = 0;
       if (p.delta_repins_24h != null) p.delta_repins_24h = 0;
     }
-    for (const w of [5, 7, 10, 15]) {
+    for (const w of [3]) {
       const saveBlocked = (elapsedDays !== null && elapsedDays < w) || (saveSpan !== null && saveSpan < w);
       const repinBlocked = (elapsedDays !== null && elapsedDays < w) || (repinSpan !== null && repinSpan < w);
       if (saveBlocked) {
@@ -300,9 +305,9 @@ export function applyFailClosedPinAnchoring(p, { rr, repinWindowDegraded, todayS
   p.delta_saves_24h = suppressCeilingMetric(p.delta_saves_24h, curSaves);
   p.daily_repin_velocity = suppressCeilingMetric(p.daily_repin_velocity, curRepins);
   p.delta_repins_24h = suppressCeilingMetric(p.delta_repins_24h, curRepins);
-  for (const w of [5, 7, 10, 15]) {
-    p[`gains_${w}d`] = suppressCeilingMetric(p[`gains_${w}d`], curSaves);
-    p[`repins_gains_${w}d`] = suppressCeilingMetric(p[`repins_gains_${w}d`], curRepins);
+  for (const w of [3, 5, 7, 10, 15]) {
+    if (p[`gains_${w}d`] !== undefined) p[`gains_${w}d`] = suppressCeilingMetric(p[`gains_${w}d`], curSaves);
+    if (p[`repins_gains_${w}d`] !== undefined) p[`repins_gains_${w}d`] = suppressCeilingMetric(p[`repins_gains_${w}d`], curRepins);
   }
 
   p.velocity_source = (p.daily_save_velocity != null && p.daily_save_velocity > 0)

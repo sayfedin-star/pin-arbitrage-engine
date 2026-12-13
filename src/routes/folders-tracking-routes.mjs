@@ -16,6 +16,7 @@ import {
   addCampaignPinGraphSeeds,
   removeCampaignPinGraphSeed
 } from '../modules/workspaces/tracking.mjs';
+import { bulkDismissCampaignTrackedPins } from '../modules/workspaces/campaign-tracking-service.mjs';
 import { listFolderPromotedPins } from '../modules/keywords/serp-promoted-store.mjs';
 import { triggerManualFolderNewbornHunt } from '../modules/newborn/rehunt-scheduler.mjs';
 import { launchManualRelatedSeedDeep } from '../modules/related-pins/seed-deep-dispatch.mjs';
@@ -118,6 +119,35 @@ export function registerFolderTrackingSubroutes(app, {
     return jsonResponse({ success: true, ...result });
   });
 
+  // Exact +1 dedicated POST route for atomic bulk tracked-pin dismissal (up to 500 pin IDs, active-search guarded)
+  app.post('/api/folders/:id/tracked-pins/dismiss', async (request) => {
+    const { sql, workspaceId } = request.paeApi;
+    const own = await requireOwnedFolder(sql, request.params?.id, workspaceId);
+    if (!own.ok) return own.response;
+    const body = await request.json().catch(() => ({}));
+    if (isBadPrimScalar(body.source_type) || isBadPrimScalar(body.source)) {
+      return jsonResponse({ success: false, error: 'BAD_REQUEST', message: 'Invalid source_type value.' }, 400);
+    }
+    const rawPinIds = body.pin_ids !== undefined ? body.pin_ids : body.pinIds;
+    const sourceType = body.source_type ?? body.source ?? null;
+    let result;
+    try {
+      result = await bulkDismissCampaignTrackedPins(sql, {
+        folderId: own.folderId,
+        workspaceId,
+        pinIds: rawPinIds,
+        sourceType,
+        verifiedFolder: own.folderRow
+      });
+    } catch (err) {
+      return handleScopedHttpError(err, [400, 404, 409]);
+    }
+    if (result.dismissed_count > 0) {
+      await bustFolderTrackingCaches(workspaceId, own.folderId);
+    }
+    return jsonResponse({ success: true, ...result });
+  });
+
   app.delete('/api/folders/:id/tracked-pins/:pinId', async (request) => {
     const { sql, workspaceId, searchParams } = request.paeApi;
     const own = await requireOwnedFolder(sql, request.params?.id, workspaceId);
@@ -132,7 +162,9 @@ export function registerFolderTrackingSubroutes(app, {
       sourceType,
       verifiedFolder: own.folderRow
     });
-    await bustFolderTrackingCaches(workspaceId, own.folderId);
+    if (result.dismissed_count > 0 || result.removed > 0) {
+      await bustFolderTrackingCaches(workspaceId, own.folderId);
+    }
     return jsonResponse({ success: true, ...result });
   });
 
@@ -159,7 +191,14 @@ export function registerFolderTrackingSubroutes(app, {
     if (!own.ok) return own.response;
     const status = searchParams.get('status') || null;
     const seeds = await listCampaignPinGraphSeeds(sql, { folderId: own.folderId, workspaceId, status, verifiedFolder: own.folderRow });
-    return jsonResponse({ success: true, folder_id: own.folderId, workspace_id: workspaceId, seeds }, 200, 15);
+    return jsonResponse({
+      success: true,
+      folder_id: own.folderId,
+      workspace_id: workspaceId,
+      total: seeds.length,
+      pin_graph_seeds_count: seeds.length,
+      seeds
+    }, 200, 15);
   });
 
   app.post('/api/folders/:id/pin-graph-seeds', async (request) => {

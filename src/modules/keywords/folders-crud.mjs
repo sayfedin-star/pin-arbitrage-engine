@@ -7,7 +7,7 @@
  */
 
 import { createHttpError } from '../../http/security-and-response.mjs';
-import { invalidateFolderCache } from '../../lib/cache-registry.mjs';
+import { invalidateFolderCache, invalidateWorkspaceCaches } from '../../lib/cache-registry.mjs';
 import { jsonbParam, runInTx, runInSavepoint } from '../../db/client.mjs';
 import { decodeHtmlEntities } from '../../domain/normalizers.mjs';
 import { sanitizeWireMetadata } from '../../domain/wire-sanitizer.mjs';
@@ -29,6 +29,7 @@ import {
   sanitizeFolderPinGraphRules,
   parseNullableCampaignSwitch,
   parseNullableTaxonomyRefreshDays,
+  parseNullableTaxonomyIncludeRelated,
   sanitizeFolderMetadataPatch
 } from './folders-crud-helpers.mjs';
 import { formatFolderRow, listFoldersLite, listFolders, getFolder } from './folders-read.mjs';
@@ -77,7 +78,8 @@ export async function createFolder(sql, {
   name, description = '', color = '#ec4899', icon = 'folder', projectId = 'default',
   workspaceId = DEFAULT_WORKSPACE_ID, serp_top_n = null,
   serp_crawl_enabled = true, newborn_crawl_enabled = true, velocity_tracking_enabled = true,
-  newborn_cadence_days = null, taxonomy_refresh_days = undefined, auto_track_serp_creators = undefined,
+  newborn_cadence_days = null, taxonomy_refresh_days = undefined, taxonomy_scope_include_related = undefined,
+  auto_track_serp_creators = undefined,
   pin_graph_rules = {}, status = 'active', metadata = {}
 }) {
   if (typeof name !== 'string' || !name.trim()) throw createHttpError(400, 'Folder name is required.');
@@ -115,12 +117,19 @@ export async function createFolder(sql, {
   const statusStr = String(status ?? 'active').trim().toLowerCase();
   const cleanStatus = validStatuses.includes(statusStr) ? statusStr : 'active';
   const parsedTaxRefresh = parseNullableTaxonomyRefreshDays(taxonomy_refresh_days);
+  const parsedTaxIncRel = parseNullableTaxonomyIncludeRelated(taxonomy_scope_include_related);
   const cleanMetadata = { ...sanitizeFolderMetadataPatch(metadata), status: cleanStatus };
   if (parsedTaxRefresh.provided) {
     if (parsedTaxRefresh.value === null) delete cleanMetadata.taxonomy_refresh_days;
     else cleanMetadata.taxonomy_refresh_days = parsedTaxRefresh.value;
   } else if (cleanMetadata.taxonomy_refresh_days === null) {
     delete cleanMetadata.taxonomy_refresh_days;
+  }
+  if (parsedTaxIncRel.provided) {
+    if (parsedTaxIncRel.value === null) delete cleanMetadata.taxonomy_scope_include_related;
+    else cleanMetadata.taxonomy_scope_include_related = parsedTaxIncRel.value;
+  } else if (cleanMetadata.taxonomy_scope_include_related === null) {
+    delete cleanMetadata.taxonomy_scope_include_related;
   }
 
   const effectiveDays = cleanNewbornCrawl
@@ -161,6 +170,7 @@ export async function updateFolder(sql, folderId, {
   name, description, color, icon, status, serp_top_n,
   serp_crawl_enabled, newborn_crawl_enabled, velocity_tracking_enabled,
   newborn_cadence_days, taxonomy_refresh_days, reset_taxonomy_refresh_days = false,
+  taxonomy_scope_include_related, reset_taxonomy_scope_include_related = false,
   auto_track_serp_creators,
   pin_graph_rules, workspaceId = DEFAULT_WORKSPACE_ID, metadata
 }) {
@@ -204,9 +214,14 @@ export async function updateFolder(sql, folderId, {
 
   let cleanMetadata = metadata !== undefined ? sanitizeFolderMetadataPatch(metadata) : null;
   let stripTaxonomyRefreshKey = Boolean(reset_taxonomy_refresh_days);
+  let stripTaxonomyIncRelKey = Boolean(reset_taxonomy_scope_include_related);
   if (cleanMetadata && Object.prototype.hasOwnProperty.call(cleanMetadata, 'taxonomy_refresh_days') && cleanMetadata.taxonomy_refresh_days === null) {
     stripTaxonomyRefreshKey = true;
     delete cleanMetadata.taxonomy_refresh_days;
+  }
+  if (cleanMetadata && Object.prototype.hasOwnProperty.call(cleanMetadata, 'taxonomy_scope_include_related') && cleanMetadata.taxonomy_scope_include_related === null) {
+    stripTaxonomyIncRelKey = true;
+    delete cleanMetadata.taxonomy_scope_include_related;
   }
   const parsedTaxRefresh = parseNullableTaxonomyRefreshDays(taxonomy_refresh_days);
   if (parsedTaxRefresh.provided) {
@@ -218,6 +233,16 @@ export async function updateFolder(sql, folderId, {
       cleanMetadata = { ...(cleanMetadata || {}), taxonomy_refresh_days: parsedTaxRefresh.value };
     }
   }
+  const parsedTaxIncRel = parseNullableTaxonomyIncludeRelated(taxonomy_scope_include_related);
+  if (parsedTaxIncRel.provided) {
+    if (parsedTaxIncRel.value === null) {
+      stripTaxonomyIncRelKey = true;
+      if (cleanMetadata) delete cleanMetadata.taxonomy_scope_include_related;
+    } else {
+      stripTaxonomyIncRelKey = false;
+      cleanMetadata = { ...(cleanMetadata || {}), taxonomy_scope_include_related: parsedTaxIncRel.value };
+    }
+  }
   if (status !== undefined) {
     const validStatuses = ['active', 'archived', 'paused', 'completed'];
     const normalizedStatus = typeof status === 'string' ? status.trim().toLowerCase() : '';
@@ -226,7 +251,7 @@ export async function updateFolder(sql, folderId, {
     }
     cleanMetadata = { ...(cleanMetadata || {}), status: normalizedStatus };
   }
-  const hasMetadataMutation = cleanMetadata !== null || stripTaxonomyRefreshKey;
+  const hasMetadataMutation = cleanMetadata !== null || stripTaxonomyRefreshKey || stripTaxonomyIncRelKey;
 
   const [updated] = await sql`
     UPDATE keyword_folders
@@ -248,6 +273,12 @@ export async function updateFolder(sql, folderId, {
       metadata = CASE
         WHEN ${hasMetadataMutation} THEN (
           CASE
+            WHEN ${stripTaxonomyIncRelKey} THEN (
+              CASE
+                WHEN ${stripTaxonomyRefreshKey} THEN (CASE WHEN jsonb_typeof(metadata) = 'object' THEN metadata ELSE '{}'::jsonb END) - 'taxonomy_refresh_days'
+                ELSE (CASE WHEN jsonb_typeof(metadata) = 'object' THEN metadata ELSE '{}'::jsonb END)
+              END
+            ) - 'taxonomy_scope_include_related'
             WHEN ${stripTaxonomyRefreshKey} THEN (CASE WHEN jsonb_typeof(metadata) = 'object' THEN metadata ELSE '{}'::jsonb END) - 'taxonomy_refresh_days'
             ELSE (CASE WHEN jsonb_typeof(metadata) = 'object' THEN metadata ELSE '{}'::jsonb END)
           END
@@ -271,6 +302,7 @@ export async function updateFolder(sql, folderId, {
   }
 
   invalidateFolderCache(fid, wid);
+  invalidateWorkspaceCaches(wid, { folderId: fid, scopes: ['folders', 'taxonomy'] });
   if (!updated) return null;
   const fullFolder = await getFolder(sql, fid, { workspaceId: wid });
   return fullFolder || formatFolderRow(updated, wid);

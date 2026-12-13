@@ -1,23 +1,23 @@
 /**
  * tests/21-phase-d-campaign-matrix.test.mjs
  *
- * Pure behavioral regression & contract test suite for V6 Phase D:
- * 1. Apriori monotonicity cliff (`N = 101, 141, 501, 1000`) + 8-tag/35-cohort downward-closure backfill (`missing === 0`)
- * 2. Word-boundary padded containment (6 mid-word pairs preserved; phrase containment suppressed symmetrically)
- * 3. Frequency-priority long tags, `newborn_seed_query`, honest `keywords_count: 0`, velocity clamping, clone/cohort anti-flood
- * 4. Client-server lemmatizer/capsule/raw-chip/Filter-Table-count parity, WAI-ARIA tablist & `cooldown_cached` via Alpine VM
- * 5. Fail-closed Day-1, shared-pin, degraded, `wnp.first_seen_at`, non-shared elapsed window, zero `?? 1` & scoped `folderTrendsCache`
- * 6. `_crossover_schema_v === 9`, deflated crossover contract, canonical `'Standard Image'`/`'Uploaded by user'` hygiene & 4-file SERP Studio sync
- * 7. `N = 2000` latency scale guard (`< 150ms`) & deterministic tie-breaking
+ * Pure behavioral regression & contract test suite for Campaign Overview Matrix (v10):
+ * 1. Clone dedup, retired duplicate N-gram omission, server-side query slicing (< 65 KiB wire lock) & 3d window validation
+ * 2. Fail-closed Day-1, shared-pin, degraded, `wnp.first_seen_at`, non-shared elapsed window, zero `?? 1` & scoped `folderTrendsCache`
+ * 3. `_crossover_schema_v === 10`, deflated crossover contract, canonical `'Standard Image'`/`'Uploaded by user'` hygiene & 4-file SERP Studio sync
+ * 4. Client-server clickable visual-tag chip filtering, Taxonomy Pairs & Triplets callout, WAI-ARIA tablist & `cooldown_cached` via Alpine VM
  * Zero filesystem reads (`node:fs` strictly absent).
  */
 
 import { describe, it } from 'node:test';
 import assert from 'node:assert/strict';
 
-import { buildTagPairsAndTriplets } from '../src/modules/keywords/folders-crossover-ngrams.mjs';
 import { buildFolderCrossoverMatrix } from '../src/modules/keywords/folders-crossover-builders.mjs';
 import { calculateFolderCrossover } from '../src/modules/keywords/folders-crossover.mjs';
+import {
+  parseCrossoverQueryOptions,
+  sliceFolderCrossoverResponse
+} from '../src/modules/keywords/folders-crossover-query.mjs';
 import { queryAnchoredPinWindowMetrics } from '../src/modules/keywords/folders-crossover-sql.mjs';
 import { buildPreparedSerpPins } from '../src/modules/keywords/serp-crawler-enrich.mjs';
 import { calculateKeywordIntelligenceSummary } from '../src/modules/keywords/analytics.mjs';
@@ -41,113 +41,8 @@ const WORKSPACES_FIXTURE = [
 ];
 const WS_HEADERS = (wid = 1) => ({ 'x-api-key': TEST_API_KEY, 'x-workspace-id': String(wid), 'content-type': 'application/json' });
 
-function makeTagMap(pins) {
-  const map = new Map();
-  for (const p of pins) {
-    const vel = Math.max(0, Number(p.effective_velocity ?? p.daily_save_velocity ?? 0) || 0);
-    for (const t of (p._canonical_tags || [])) {
-      const rec = map.get(t) || { tag: t, display_name: t, pin_count: 0, velocity_gain: 0 };
-      rec.pin_count += 1;
-      rec.velocity_gain += vel;
-      map.set(t, rec);
-    }
-  }
-  return map;
-}
-
-function countMissingConstituentPairs(tagPairs, tagTriplets) {
-  const pairSet = new Set(tagPairs.map((p) => `${p.raw_tag_a}|||${p.raw_tag_b}`));
-  let missing = 0;
-  for (const tr of tagTriplets) {
-    const [a, b, c] = tr.raw_tags;
-    for (const k of [`${a}|||${b}`, `${a}|||${c}`, `${b}|||${c}`]) {
-      if (!pairSet.has(k)) missing += 1;
-    }
-  }
-  return missing;
-}
-
-describe('21. Phase D — Server SSOT N-Gram Miner (Apriori, Lift3, Closure, Boundaries & Scale)', () => {
-  it('eliminates the N > 100 / N > 500 Apriori cliff across N=101, 141, 501, 1000 and guarantees downward-closure backfill on the 8-tag + 35-cohort counterexample', () => {
-    for (const N of [101, 141, 501, 1000]) {
-      const pins = [
-        { pin_id: '1', effective_velocity: 180, save_count: 12000, rankings: [{ keyword: 'crockpot dinner' }], _canonical_tags: ['crockpot dish', 'slow cooker stew', 'cheesy bake'] },
-        { pin_id: '2', effective_velocity: 158, save_count: 11873, rankings: [{ keyword: 'crockpot dinner' }], _canonical_tags: ['crockpot dish', 'slow cooker stew', 'cheesy bake'] }
-      ];
-      for (let i = 3; i <= N; i++) {
-        pins.push({ pin_id: String(i), effective_velocity: 1, save_count: 50, rankings: [{ keyword: 'dinner' }], _canonical_tags: [`unique tag alpha ${i}`, `unique tag beta ${i}`] });
-      }
-      const { tagPairs, tagTriplets } = buildTagPairsAndTriplets({ uniqueCreativePins: pins, tagMap: makeTagMap(pins) });
-      assert.equal(tagTriplets.length, 1, `N=${N} must emit the 2-pin triplet`);
-      assert.ok(tagPairs.length >= 3, `N=${N} must NEVER collapse to Pairs (0)`);
-      assert.equal(countMissingConstituentPairs(tagPairs, tagTriplets), 0, `N=${N} must have 0 missing constituent pairs`);
-      for (const p of tagPairs) assert.ok(p.joint_count >= tagTriplets[0].joint_count && p.joint_count >= 2);
-    }
-
-    const pins = [];
-    const eightTags = ['t0 alpha', 't1 beta', 't2 gamma', 't3 delta', 't4 epsilon', 't5 zeta', 't6 eta', 't7 theta'];
-    pins.push({ pin_id: 'c0_1', effective_velocity: 100, save_count: 500, rankings: [{ keyword: 'kw0' }], _canonical_tags: eightTags });
-    pins.push({ pin_id: 'c0_2', effective_velocity: 100, save_count: 500, rankings: [{ keyword: 'kw0' }], _canonical_tags: eightTags });
-    for (let b = 0; b < 5; b++) {
-      for (let k = 0; k < 4; k++) {
-        pins.push({ pin_id: `bg_${b}_${k}`, effective_velocity: 1, save_count: 10, rankings: [], _canonical_tags: [eightTags[b], `filler_${b}_${k}`] });
-      }
-    }
-    for (let c = 1; c <= 35; c++) {
-      const cohortTags = [`coh${c} taga`, `coh${c} tagb`, `coh${c} tagc`, `coh${c} tagd`, `coh${c} tage`];
-      pins.push({ pin_id: `c${c}_1`, effective_velocity: 50 + c, save_count: 300, rankings: [{ keyword: `kw${c}` }], _canonical_tags: cohortTags });
-      pins.push({ pin_id: `c${c}_2`, effective_velocity: 50 + c, save_count: 300, rankings: [{ keyword: `kw${c}` }], _canonical_tags: cohortTags });
-    }
-    const { tagPairs, tagTriplets } = buildTagPairsAndTriplets({ uniqueCreativePins: pins, tagMap: makeTagMap(pins) });
-    assert.equal(tagTriplets.length, 60);
-    assert.equal(countMissingConstituentPairs(tagPairs, tagTriplets), 0, 'Unconditional backfill must guarantee 0 missing constituent pairs');
-    const c0Triplets = tagTriplets.filter((t) => t.raw_tags[0].startsWith('t'));
-    assert.ok(c0Triplets.length >= 1 && c0Triplets.length <= 3, 'Cohort C0 must be capped <= 3 triplets');
-    assert.deepEqual(c0Triplets[0].raw_tags, ['t5 zeta', 't6 eta', 't7 theta'], 'Smoothed 3-way lift must rank rarest high-synergy triplet first');
-    assert.ok(c0Triplets[0].lift > 10);
-  });
-
-  it('enforces word-boundary padded containment (preserving all 6 mid-word pairs while symmetrically suppressing phrase containment)', () => {
-    for (const [a, b] of [['potato', 'pot'], ['crockpot', 'pot'], ['pancake', 'pan'], ['pierogi', 'pie'], ['party', 'art'], ['cardigan', 'car']]) {
-      const pins = [
-        { pin_id: `${a}_1`, effective_velocity: 10, save_count: 100, rankings: [], _canonical_tags: [a, b] },
-        { pin_id: `${a}_2`, effective_velocity: 12, save_count: 120, rankings: [], _canonical_tags: [a, b] }
-      ];
-      const { tagPairs } = buildTagPairsAndTriplets({ uniqueCreativePins: pins, tagMap: makeTagMap(pins) });
-      assert.equal(tagPairs.length, 1, `Word-boundary guard must preserve distinct pair (${a}, ${b})`);
-    }
-
-    const phrasePins = [
-      { pin_id: 's1', effective_velocity: 20, save_count: 200, rankings: [], _canonical_tags: ['beef stew', 'crockpot', 'stew', 'balsamic carrot', 'balsamic carrot recipe'] },
-      { pin_id: 's2', effective_velocity: 25, save_count: 250, rankings: [], _canonical_tags: ['beef stew', 'crockpot', 'stew', 'balsamic carrot', 'balsamic carrot recipe'] }
-    ];
-    const { tagPairs, tagTriplets } = buildTagPairsAndTriplets({ uniqueCreativePins: phrasePins, tagMap: makeTagMap(phrasePins) });
-    const pairKeys = new Set(tagPairs.map((p) => `${p.raw_tag_a}|||${p.raw_tag_b}`));
-    assert.equal(pairKeys.has('beef stew|||stew'), false);
-    assert.equal(pairKeys.has('balsamic carrot|||balsamic carrot recipe'), false);
-    assert.equal(pairKeys.has('beef stew|||crockpot'), true);
-    assert.equal(pairKeys.has('crockpot|||stew'), true);
-    assert.equal(tagTriplets.some((tr) => tr.raw_tags.includes('beef stew') && tr.raw_tags.includes('stew')), false);
-  });
-
-  it('preserves frequency-priority long tags, newborn_seed_query, honest 0 keywords, velocity clamping, clone dedup, and N=2000 < 150ms latency', async () => {
-    const longTagA = 'slow cooker creamy tuscan garlic parmesan chicken pasta';
-    const longTagB = 'baked cheesy broccoli cheddar rice casserole potluck';
-    const longTagC = 'weeknight family style crispy lemon herb roasted potato';
-    const uniqueNoise = (prefix) => Array.from({ length: 9 }, (_, i) => `${prefix} singleton tag ${i}`);
-    const pins = [
-      { pin_id: '10', effective_velocity: -50, save_count: 100, rankings: [], newborn_seed_query: 'cozy soup', _canonical_tags: [...uniqueNoise('p1'), longTagA, longTagB, longTagC] },
-      { pin_id: '11', effective_velocity: Number.NaN, save_count: 200, rankings: [], newborn_seed_query: null, _canonical_tags: [...uniqueNoise('p2'), longTagA, longTagB, longTagC] },
-      { pin_id: '12', effective_velocity: 5, save_count: 50, rankings: [], newborn_seed_query: null, _canonical_tags: ['silent tracked alpha', 'silent tracked beta'] },
-      { pin_id: '13', effective_velocity: 7, save_count: 60, rankings: [], newborn_seed_query: null, _canonical_tags: ['silent tracked alpha', 'silent tracked beta'] }
-    ];
-    const { tagPairs, tagTriplets } = buildTagPairsAndTriplets({ uniqueCreativePins: pins, tagMap: makeTagMap(pins) });
-    const longTriplet = tagTriplets.find((t) => t.raw_tags.includes(longTagA) && t.raw_tags.includes(longTagB) && t.raw_tags.includes(longTagC));
-    assert.ok(longTriplet, 'Shared long tags at index >= 9 and 36..65 chars must survive');
-    assert.deepEqual(longTriplet.keywords, ['cozy soup']);
-    assert.equal(longTriplet.total_velocity, 0);
-    assert.equal(tagPairs.find((p) => p.raw_tag_a === 'silent tracked alpha')?.keywords_count, 0);
-
+describe('21. Phase D — Deflated v10 Overview Matrix, Clone Dedup & Server Query Slicing', () => {
+  it('deduplicates creative clones, omits retired tag_pairs/tag_triplets, enforces strict 24h/3d/all windows, and stays < 65 KiB on 200-pin slices', async () => {
     const cloneMatrix = await buildFolderCrossoverMatrix({
       sql: createMockSql(() => []),
       folder: { id: 1, workspace_id: 1, name: 'Casseroles', created_at: '2026-10-01T00:00:00Z' },
@@ -157,34 +52,45 @@ describe('21. Phase D — Server SSOT N-Gram Miner (Apriori, Lift3, Closure, Bou
         { pin_id: '9001', title: "Dolly Parton's 5-Ingredient Casserole", domain: 'theferventmama.com', image_url: 'https://i.pinimg.com/736x/aa/bb/cc/clone_aaa11111.jpg', save_count: 800, daily_save_velocity: 70, visual_annotations: ['Crockpot Dish', 'Bake Casserole', 'Potluck Supper'], rankings: [{ keyword_id: 1, keyword: 'casserole', rank_position: 1, is_displaced: false }] },
         { pin_id: '9002', title: "Dolly Parton's 5-Ingredient Casserole", domain: 'theferventmama.com', image_url: 'https://i.pinimg.com/736x/dd/ee/ff/clone_bbb22222.jpg', save_count: 734, daily_save_velocity: 64, visual_annotations: ['Crockpot Dish', 'Bake Casserole', 'Potluck Supper'], rankings: [{ keyword_id: 1, keyword: 'casserole', rank_position: 2, is_displaced: false }] }
       ],
-      displacedRows: [], capsuleRows: [], repinWindowRows: [], workspaceId: 1
+      displacedRows: [], repinWindowRows: [], workspaceId: 1
     });
+    assert.equal(cloneMatrix._crossover_schema_v, 10);
     assert.equal(cloneMatrix.summary.unique_creative_pins_count, 1);
-    assert.equal(cloneMatrix.tag_pairs.length, 0);
-    assert.equal(cloneMatrix.tag_triplets.length, 0);
+    assert.equal('tag_pairs' in cloneMatrix, false, 'v10 matrix must omit retired tag_pairs');
+    assert.equal('tag_triplets' in cloneMatrix, false, 'v10 matrix must omit retired tag_triplets');
 
-    // N = 2000 latency scale guard (< 150ms) + determinism
-    const vocab = Array.from({ length: 60 }, (_, i) => `topic_${String(i).padStart(2, '0')} style`);
-    const scalePins = Array.from({ length: 2000 }, (_, i) => {
-      const base = (i % 20) * 3;
-      return {
-        pin_id: String(i + 1),
-        effective_velocity: i % 17,
-        save_count: i * 10,
-        rankings: [{ keyword: `kw${i % 5}` }],
-        _canonical_tags: Array.from(new Set([vocab[base % 60], vocab[(base + 1) % 60], vocab[(base + 2) % 60], vocab[(i * 7) % 60], vocab[(i * 11 + 3) % 60]]))
-      };
+    for (const retired of ['5d', '7d', '10d', '15d', '30d']) {
+      assert.throws(() => parseCrossoverQueryOptions({ window: retired }), (err) => err?.status === 400);
+    }
+
+    const scalePinRows = Array.from({ length: 200 }, (_, i) => ({
+      pin_id: String(800000000000 + i),
+      title: `Casserole Idea ${i + 1}`,
+      domain: `site-${i % 10}.com`,
+      image_url: `https://i.pinimg.com/736x/aa/bb/cc/scale_${i}.jpg`,
+      save_count: 100 + i * 5,
+      daily_save_velocity: i % 40,
+      gains_3d: (i % 40) * 3,
+      visual_annotations: Array.from({ length: 30 }, (_, t) => `Tag Annotation ${t} Topic ${i % 5}`),
+      rankings: [{ keyword_id: 1, keyword: 'casserole', rank_position: (i % 50) + 1, is_displaced: i >= 120 }]
+    }));
+    const fullSnapshot = await buildFolderCrossoverMatrix({
+      sql: createMockSql(() => []),
+      folder: { id: 1, workspace_id: 1, name: 'Casseroles', created_at: '2026-10-01T00:00:00Z' },
+      folderKeywords: [{ id: 1, keyword: 'casserole' }],
+      totalKeywords: 1,
+      pinRows: scalePinRows,
+      displacedRows: [], repinWindowRows: [], workspaceId: 1
     });
-    const scaleMap = makeTagMap(scalePins);
-    const run1 = buildTagPairsAndTriplets({ uniqueCreativePins: scalePins, tagMap: scaleMap });
     const t0 = performance.now();
-    const run2 = buildTagPairsAndTriplets({ uniqueCreativePins: scalePins, tagMap: scaleMap });
-    const elapsedMs = performance.now() - t0;
-    assert.ok(elapsedMs < 500, `N=2000 miner took ${elapsedMs.toFixed(1)}ms (parallel-safe ceiling 500ms)`);
-    assert.ok(run1.tagTriplets.length > 0 && run1.tagTriplets.length <= 60);
-    assert.ok(run1.tagPairs.length <= 280, `Bounded pair ceiling (100 + 3*60), got ${run1.tagPairs.length}`);
-    assert.equal(countMissingConstituentPairs(run1.tagPairs, run1.tagTriplets), 0);
-    assert.deepEqual(run1, run2);
+    const page1 = sliceFolderCrossoverResponse(fullSnapshot, parseCrossoverQueryOptions({ page: 1, page_size: 25, window: '3d', sort: 'velocity_desc' }));
+    const sliceMs = performance.now() - t0;
+    const wireBytes = Buffer.byteLength(JSON.stringify({ success: true, crossover: page1 }), 'utf8');
+    assert.equal(page1.all_pins.length, 25);
+    assert.equal(page1.pagination.total, 200);
+    assert.equal(page1.pagination.total_pages, 8);
+    assert.ok(wireBytes < 65 * 1024, `Default 25-pin v10 slice (${wireBytes} B) must stay strictly < 65 KiB`);
+    assert.ok(sliceMs < 50, `Warm slice must be fast (took ${sliceMs.toFixed(2)}ms)`);
   });
 });
 
@@ -196,28 +102,28 @@ describe('21. Phase D — Fail-Closed Anchoring, Isolation & Cache Registry Scop
         pin_id: '5001', title: 'Shared Day-1 Pin', domain: 'blog-a.com', save_count: 5000, repin_count: 600,
         first_discovered_at: '2026-11-22T00:00:00Z', pin_first_seen_at: '2026-12-07T01:00:00Z', ws_anchor_date: '2026-12-07',
         daily_save_velocity: 300, daily_repin_velocity: 40, delta_saves_24h: 310, delta_repins_24h: 45,
-        gains_5d: 1000, gains_7d: 1500, gains_10d: 2000, gains_15d: 3000,
+        gains_3d: 600,
         rankings: [{ keyword_id: 1, keyword: 'pasta', rank_position: 1, is_displaced: false }]
       },
       {
         pin_id: '5002', title: 'Shared Day-3 Pin', domain: 'blog-b.com', save_count: 4200, repin_count: 400,
         first_discovered_at: '2026-11-22T00:00:00Z', pin_first_seen_at: '2026-12-05T02:00:00Z', ws_anchor_date: '2026-12-05',
         daily_save_velocity: 300, daily_repin_velocity: 50, delta_saves_24h: 300, delta_repins_24h: 50,
-        gains_5d: 900, gains_7d: 1400, gains_10d: 1900, gains_15d: 2500,
+        gains_3d: 550,
         rankings: [{ keyword_id: 1, keyword: 'pasta', rank_position: 2, is_displaced: false }]
       },
       {
         pin_id: '5003', title: 'Non-Shared Day-4 Pin', domain: 'blog-c.com', save_count: 800, repin_count: 90,
         first_discovered_at: '2026-12-04T00:00:00Z', pin_first_seen_at: '2026-12-04T00:00:00Z', ws_anchor_date: '2026-12-04',
         daily_save_velocity: 22, daily_repin_velocity: 4, delta_saves_24h: 22, delta_repins_24h: 4,
-        gains_5d: 110, gains_7d: 140, gains_10d: 180, gains_15d: 220,
+        gains_3d: 75,
         rankings: [{ keyword_id: 1, keyword: 'pasta', rank_position: 3, is_displaced: false }]
       }
     ];
     const anchoredMetrics = [
-      { pin_id: '5001', distinct_post_anchor_days: 1, post_anchor_span_days: 0, ws_daily_save_velocity: null, ws_delta_saves_24h: null, repins_5d: 50 },
-      { pin_id: '5002', distinct_post_anchor_days: 2, post_anchor_span_days: 2, ws_daily_save_velocity: 14.5, ws_delta_saves_24h: 15, ws_daily_repin_velocity: 3, ws_delta_repins_24h: 3, ws_gains_5d: 999, repins_5d: 88, repins_7d: 99 },
-      { pin_id: '5003', distinct_post_anchor_days: 3, post_anchor_span_days: 3, repins_5d: 25, repins_7d: 30 }
+      { pin_id: '5001', distinct_post_anchor_days: 1, post_anchor_span_days: 0, ws_daily_save_velocity: null, ws_delta_saves_24h: null, repins_3d: 50 },
+      { pin_id: '5002', distinct_post_anchor_days: 2, post_anchor_span_days: 2, ws_daily_save_velocity: 14.5, ws_delta_saves_24h: 15, ws_daily_repin_velocity: 3, ws_delta_repins_24h: 3, ws_gains_3d: 999, repins_3d: 88 },
+      { pin_id: '5003', distinct_post_anchor_days: 4, post_anchor_span_days: 3, ws_gains_3d: 75, repins_3d: 18 }
     ];
 
     const okMatrix = await buildFolderCrossoverMatrix({
@@ -225,22 +131,22 @@ describe('21. Phase D — Fail-Closed Anchoring, Isolation & Cache Registry Scop
       folder: { id: 9, workspace_id: 2, name: 'WS2 Pasta', created_at: '2026-12-01T00:00:00Z' },
       folderKeywords: [{ id: 1, keyword: 'pasta' }],
       totalKeywords: 1,
-      pinRows: basePins, displacedRows: [], capsuleRows: [], repinWindowRows: anchoredMetrics,
+      pinRows: basePins, displacedRows: [], repinWindowRows: anchoredMetrics,
       repinWindowDegraded: false, todayUtcDate: today, workspaceId: 2
     });
     const p1 = okMatrix.all_pins.find((p) => p.pin_id === '5001');
     const p2 = okMatrix.all_pins.find((p) => p.pin_id === '5002');
     const p3 = okMatrix.all_pins.find((p) => p.pin_id === '5003');
-    for (const f of ['daily_save_velocity', 'effective_velocity', 'daily_repin_velocity', 'delta_saves_24h', 'delta_repins_24h', 'gains_5d', 'gains_7d', 'gains_10d', 'gains_15d', 'repins_gains_5d', 'repins_gains_7d', 'repins_gains_10d', 'repins_gains_15d']) {
+    for (const f of ['daily_save_velocity', 'effective_velocity', 'daily_repin_velocity', 'delta_saves_24h', 'delta_repins_24h', 'gains_3d', 'repins_gains_3d']) {
       assert.equal(p1[f], null, `Day-1 shared pin field ${f} must be strictly null`);
     }
     assert.equal(p2.daily_save_velocity, 14.5);
     assert.equal(p2.delta_saves_24h, 15);
-    assert.equal(p2.gains_5d, null);
-    assert.equal(p2.repins_gains_5d, null);
+    assert.equal(p2.gains_3d, null, 'Day-3 shared pin with span=2 (< 3) must keep gains_3d null');
+    assert.equal(p2.repins_gains_3d, null);
     assert.equal(p3.daily_save_velocity, 22);
-    assert.equal(p3.gains_5d, null);
-    assert.equal(p3.repins_gains_5d, null);
+    assert.equal(p3.gains_3d, 75);
+    assert.equal(p3.repins_gains_3d, 18);
 
     // Degraded query on shared pin must fail closed (NULL), NEVER raw ump=300
     const degMatrix = await buildFolderCrossoverMatrix({
@@ -248,20 +154,20 @@ describe('21. Phase D — Fail-Closed Anchoring, Isolation & Cache Registry Scop
       folder: { id: 9, workspace_id: 2, name: 'WS2 Pasta', created_at: '2026-12-01T00:00:00Z' },
       folderKeywords: [{ id: 1, keyword: 'pasta' }],
       totalKeywords: 1,
-      pinRows: [basePins[1]], displacedRows: [], capsuleRows: [], repinWindowRows: [],
+      pinRows: [basePins[1]], displacedRows: [], repinWindowRows: [],
       repinWindowDegraded: true, todayUtcDate: today, workspaceId: 2
     });
     assert.equal(degMatrix.degraded, true);
     assert.equal(degMatrix.all_pins[0].daily_save_velocity, null);
-    assert.equal(degMatrix.all_pins[0].gains_7d, null);
+    assert.equal(degMatrix.all_pins[0].gains_3d, null);
 
     // Zero ?? 1 WS1 fallback
     await assert.rejects(
-      () => buildFolderCrossoverMatrix({ sql: createMockSql(() => []), folder: { id: 9, name: 'No WS' }, folderKeywords: [], totalKeywords: 0, pinRows: [], displacedRows: [], capsuleRows: [], repinWindowRows: [] }),
+      () => buildFolderCrossoverMatrix({ sql: createMockSql(() => []), folder: { id: 9, name: 'No WS' }, folderKeywords: [], totalKeywords: 0, pinRows: [], displacedRows: [], repinWindowRows: [] }),
       (err) => err?.status === 400
     );
 
-    // Tracked-only (0 keywords) queries pin_graph_capsule & marks degraded on domain_facts error (never cached)
+    // Tracked-only (0 keywords) marks degraded on domain_facts error (never cached)
     const calls = [];
     const trackedOnlySql = createMockSql((q) => {
       calls.push(q);
@@ -275,10 +181,10 @@ describe('21. Phase D — Fail-Closed Anchoring, Isolation & Cache Registry Scop
     });
     invalidateFolderCache(33, 2);
     const trackedRes = await calculateFolderCrossover(trackedOnlySql, 33, { workspaceId: 2, refresh: true });
-    assert.equal(trackedRes._crossover_schema_v, 9);
+    assert.equal(trackedRes._crossover_schema_v, 10);
     assert.equal(trackedRes.degraded, true, 'DB enrichment error must mark payload degraded=true');
     assert.equal(crossoverCache.get(buildFolderCacheKey(33, 2)), undefined, 'Degraded payload must NEVER be cached');
-    assert.equal(calls.some((q) => /FROM keyword_expansions ke/i.test(q)), false, 'Wave 2.0-A must omit dead queryFolderCapsules SQL query');
+    assert.equal(calls.some((q) => /FROM keyword_expansions ke/i.test(q)), false, 'Must omit dead queryFolderCapsules SQL query');
     assert.ok(calls.some((q) => /ump\.is_video,\s*ump\.is_carousel,\s*ump\.is_product,\s*ump\.is_linkless/i.test(q)));
 
     // Scoped folderTrendsCache invalidation
@@ -293,7 +199,7 @@ describe('21. Phase D — Fail-Closed Anchoring, Isolation & Cache Registry Scop
 });
 
 describe('21. Phase D — VM Client-Server Parity, Format/Linkless Hygiene & SERP Studio Sync', () => {
-  it('verifies lemmatizer/capsule/raw-chip/Filter-Table-count parity, Alpine bindings, WAI-ARIA tablist, and cooldown_cached toast', async () => {
+  it('verifies v10 schema contract, Taxonomy Pairs callout, Alpine bindings, WAI-ARIA tablist, clickable visual-tag filtering, and cooldown_cached toast', async () => {
     const matrix = await buildFolderCrossoverMatrix({
       sql: createMockSql(() => []),
       folder: { id: 42, workspace_id: 1, name: 'Dinner Ideas', created_at: '2026-10-01T00:00:00Z' },
@@ -306,25 +212,23 @@ describe('21. Phase D — VM Client-Server Parity, Format/Linkless Hygiene & SER
         { pin_id: '8004', title: 'Uploaded Linkless Dinner', domain: '', is_linkless: true, image_url: 'https://i.pinimg.com/736x/aa/bb/cc/img_linkless44.jpg', save_count: 250, daily_save_velocity: 5, creation_method: 'PIN_SCHEDULING', format: 'ORGANIC PIN', visual_annotations: ['Crockpot Meals'], rankings: [{ keyword_id: 1, keyword: 'crockpot dinner', rank_position: 4, is_displaced: false }] }
       ],
       displacedRows: [],
-      capsuleRows: [{ id: 1, keyword_id: 1, term: 'garlic potatoes', display_label: 'Garlic Potatoes', score: 0.9, dominant_color: '#3b82f6', display_order: 1, keyword_text: 'crockpot dinner' }],
       repinWindowRows: [],
       workspaceId: 1
     });
 
-    assert.equal(matrix._crossover_schema_v, 9);
+    assert.equal(matrix._crossover_schema_v, 10);
     assert.equal(matrix.dominant_colors, undefined, 'dominant_colors must be purged from crossover payload');
-    for (const removedKey of ['tag_bridges', 'guided_pivots', 'topic_cluster_blueprint', 'pulse_analytics']) {
-      assert.equal(removedKey in matrix, false, `Deflated crossover v9 must omit ${removedKey}`);
+    for (const removedKey of ['tag_pairs', 'tag_triplets', 'tag_bridges', 'guided_pivots', 'topic_cluster_blueprint', 'pulse_analytics']) {
+      assert.equal(removedKey in matrix, false, `Deflated crossover v10 must omit ${removedKey}`);
     }
-    for (const keptKey of ['tag_pairs', 'tag_triplets', 'summary', 'super_pins', 'all_pins', 'top_creators', 'seasonality']) {
-      assert.equal(keptKey in matrix, true, `Crossover v9 must preserve ${keptKey}`);
+    for (const keptKey of ['folder', 'summary', 'all_pins', 'top_creators', 'seasonality']) {
+      assert.equal(keptKey in matrix, true, `Crossover v10 must preserve ${keptKey}`);
     }
     for (const pin of matrix.all_pins) {
-      for (const removedPinKey of ['raw_title', 'canonical_tags', 'bridge_tags', '_raw_title', '_canonical_tags']) {
-        assert.equal(removedPinKey in pin, false, `Crossover v9 wire pin must omit ${removedPinKey}`);
+      for (const removedPinKey of ['raw_title', 'canonical_tags', 'bridge_tags', '_raw_title', '_canonical_tags', 'gains_5d', 'gains_7d', 'gains_10d', 'gains_15d']) {
+        assert.equal(removedPinKey in pin, false, `Crossover v10 wire pin must omit ${removedPinKey}`);
       }
     }
-    assert.ok(matrix.tag_pairs.length >= 3 && matrix.tag_triplets.length >= 1);
     assert.equal(matrix.all_pins.find((p) => p.pin_id === '8001').format, 'Standard Image');
     assert.equal(matrix.all_pins.find((p) => p.pin_id === '8002').format, 'Video Pin');
     assert.equal(matrix.all_pins.find((p) => p.pin_id === '8004').format, 'Standard Image');
@@ -333,6 +237,9 @@ describe('21. Phase D — VM Client-Server Parity, Format/Linkless Hygiene & SER
     const html = getCampaignFoldersPageHtml('42', 'crossover');
     assert.ok(html.includes('role="tablist"') && html.includes('role="tab"') && html.includes(':aria-selected') && html.includes('focus-visible:ring-2'));
     assert.ok(html.includes("onHeaderTabClick($event, 'taxonomy')") && html.includes('formatPinCreationMethod('));
+    assert.ok(html.includes('/taxonomy?tab=pairs'), 'Campaign Overview must deep-link to Taxonomy Pairs & Triplets tab');
+    assert.ok(html.includes('24h &amp; 3d windows'), 'Stale 7d copy must be updated to 24h & 3d windows');
+    assert.equal(html.includes('24h &amp; 7d'), false, 'Stale 24h & 7d copy must be absent');
     assert.equal(html.includes("sp.format || 'Standard Image'"), false, 'Campaign pin row must omit Standard Image pill clutter');
     assert.equal(html.includes('sp.aspect_ratio'), false, 'Campaign pin row must omit aspect_ratio pill clutter');
     assert.equal(html.includes('dominant_colors'), false);
@@ -346,8 +253,11 @@ describe('21. Phase D — VM Client-Server Parity, Format/Linkless Hygiene & SER
       factoryExpr: "foldersApp('42', 'crossover')",
       pathname: '/campaigns/42',
       fetchImpl: async (url) => {
-        if (String(url).includes('/crossover')) {
-          return new Response(JSON.stringify({ success: true, crossover: { ...matrix, cooldown_cached: true } }), { status: 200, headers: { 'content-type': 'application/json' } });
+        const u = String(url);
+        if (u.includes('/crossover')) {
+          const qs = u.includes('?') ? new URLSearchParams(u.slice(u.indexOf('?') + 1)) : new URLSearchParams();
+          const sliced = sliceFolderCrossoverResponse(matrix, parseCrossoverQueryOptions(qs));
+          return new Response(JSON.stringify({ success: true, crossover: { ...sliced, cooldown_cached: qs.get('refresh') === 'true' } }), { status: 200, headers: { 'content-type': 'application/json' } });
         }
         return new Response(JSON.stringify({ success: true, folder: matrix.folder, items: [], seeds: [] }), { status: 200, headers: { 'content-type': 'application/json' } });
       }
@@ -358,34 +268,17 @@ describe('21. Phase D — VM Client-Server Parity, Format/Linkless Hygiene & SER
     await app.loadActiveFolder(true);
     assert.ok(toasts.some((t) => /cooldown/i.test(t.msg)), 'loadActiveFolder(true) must detect cdata.crossover.cooldown_cached');
 
-    for (const rawAnchor of ['crockpot potato dinner', 'chocolate chip cookie', 'garlic chive sauce']) {
-      app.applyMatrixFilter({ tag: rawAnchor, raw_tag: rawAnchor }, 'anchors');
-      assert.equal(app.filteredPinsList().length, 3, `Filter Table must match all 3 rows via visual_annotations for ${rawAnchor}`);
-      app.clearMatrixFilter();
-    }
-
-    // Direct pinMatchesMatrixItem verification on visual_annotations without canonical_tags
-    const topPair = matrix.tag_pairs[0];
-    const pairTags = Array.isArray(topPair.raw_tags) && topPair.raw_tags.length ? topPair.raw_tags : [topPair.raw_tag_a || topPair.tag_a, topPair.raw_tag_b || topPair.tag_b];
+    // Direct pinMatchesMatrixItem & server tag chip filter verification
     assert.equal(app.pinMatchesMatrixItem({ visual_annotations: ['Garlic Potatoes', 'Chives'] }, { term: 'garlic potato' }, 'guided'), true);
     assert.equal(app.pinMatchesMatrixItem({ visual_annotations: ['Easy Crockpot Potatoes For Dinner'] }, { raw_tag: 'crockpot potato dinner' }, 'anchors'), true);
-    assert.equal(app.pinMatchesMatrixItem({ visual_annotations: pairTags }, topPair, 'pairs'), true);
-    assert.equal(app.pinMatchesMatrixItem({ visual_annotations: ['Unrelated Salad'] }, topPair, 'pairs'), false);
 
-    app.applyMatrixFilter({ term: 'garlic potato', label: 'Garlic Potatoes' }, 'guided');
-    assert.equal(app.filteredPinsList().length, 3);
-    app.clearMatrixFilter();
-
-    app.applyMatrixFilter(matrix.tag_pairs[0], 'pairs');
-    assert.equal(app.filteredPinsList().length, 3);
-    app.clearMatrixFilter();
-
-    // Table-row raw chip click compatibility
     app.applyMatrixFilter({ tag: 'Easy Crockpot Potatoes For Dinner', raw_tag: 'Easy Crockpot Potatoes For Dinner' }, 'anchors');
-    assert.equal(app.filteredPinsList().length, 3);
+    await app.fetchCrossoverPage({ resetPage: true });
+    assert.equal(app.totalFilteredPins(), 3);
     app.clearMatrixFilter();
+    await app.fetchCrossoverPage({ resetPage: true });
+    assert.equal(app.totalFilteredPins(), 4);
 
-    // Alpine directive audit (run after behavioral checks so handler probe mutations don't skew filter state)
     assertAlpineTemplateBindings({
       html,
       appInstance: app,
@@ -410,10 +303,10 @@ describe('21. Phase D — VM Client-Server Parity, Format/Linkless Hygiene & SER
       const okRes = await app.inject({ method: 'GET', url: '/api/folders/12/crossover?refresh=true', headers: WS_HEADERS(1) });
       assert.equal(okRes.statusCode, 200);
       const emptyCross = okRes.json().crossover;
-      assert.equal(emptyCross._crossover_schema_v, 9);
-      assert.ok(Array.isArray(emptyCross.tag_pairs) && Array.isArray(emptyCross.tag_triplets));
-      for (const removedKey of ['tag_bridges', 'guided_pivots', 'topic_cluster_blueprint', 'pulse_analytics']) {
-        assert.equal(removedKey in emptyCross, false, `Empty-folder crossover v9 must omit ${removedKey}`);
+      assert.equal(emptyCross._crossover_schema_v, 10);
+      assert.ok(emptyCross.pagination && emptyCross.pagination.page === 1 && emptyCross.pagination.page_size === 25);
+      for (const removedKey of ['tag_pairs', 'tag_triplets', 'tag_bridges', 'guided_pivots', 'topic_cluster_blueprint', 'pulse_analytics']) {
+        assert.equal(removedKey in emptyCross, false, `Empty-folder crossover v10 must omit ${removedKey}`);
       }
 
       const retiredRes = await app.inject({ method: 'GET', url: '/api/folders/12/raw-visual-crossover', headers: WS_HEADERS(1) });

@@ -243,8 +243,7 @@ export function buildNormalizedCatalogPins({
         crawled_at: row.crawled_at, pin_age_days: pinAgeDays, folder_age_days: folderAgeDays,
         delta_saves_24h: delta24h, delta_repins_24h: rowDeltaRepins24h,
         daily_repin_velocity: safeNum(row.daily_repin_velocity, null),
-        gains_5d: rowGains.gains_5d, gains_7d: rowGains.gains_7d, gains_10d: rowGains.gains_10d, gains_15d: rowGains.gains_15d,
-        repins_gains_5d: null, repins_gains_7d: null, repins_gains_10d: null, repins_gains_15d: null,
+        gains_3d: rowGains.gains_3d, repins_gains_3d: null,
         is_tracked_pin: rowIsTrackedPin, tracked_sources: rowTrackedSources, is_newborn_tracked: rowIsNewbornTracked,
         newborn_seed_query: rowNewbornSeedQuery, creator_source_ref: rowCreatorSourceRef, related_source_ref: rowRelatedSourceRef,
         rankings: []
@@ -312,10 +311,7 @@ export function buildNormalizedCatalogPins({
       if (rowFirstDiscoveredAt && !existingPin._first_discovered_at) {
         existingPin._first_discovered_at = rowFirstDiscoveredAt;
       }
-      if (rowGains.gains_5d != null && (existingPin.gains_5d == null || rowGains.gains_5d > existingPin.gains_5d)) existingPin.gains_5d = rowGains.gains_5d;
-      if (rowGains.gains_7d != null && (existingPin.gains_7d == null || rowGains.gains_7d > existingPin.gains_7d)) existingPin.gains_7d = rowGains.gains_7d;
-      if (rowGains.gains_10d != null && (existingPin.gains_10d == null || rowGains.gains_10d > existingPin.gains_10d)) existingPin.gains_10d = rowGains.gains_10d;
-      if (rowGains.gains_15d != null && (existingPin.gains_15d == null || rowGains.gains_15d > existingPin.gains_15d)) existingPin.gains_15d = rowGains.gains_15d;
+      if (rowGains.gains_3d != null && (existingPin.gains_3d == null || rowGains.gains_3d > existingPin.gains_3d)) existingPin.gains_3d = rowGains.gains_3d;
 
       if (!existingPin.created_at_pinterest && row.created_at_pinterest) {
         existingPin.created_at_pinterest = row.created_at_pinterest;
@@ -359,8 +355,11 @@ export function buildNormalizedCatalogPins({
   const safeTotalKeywords = Math.max(1, Number(totalKeywords) || 0);
   const todayStr = parseUtcDateStr(todayUtcDate) || new Date(nowMs).toISOString().slice(0, 10);
   for (const p of allPins) {
-    p.has_active_rank = p.rankings.some((r) => !r.is_displaced);
-    p.has_vault_rank = p.rankings.some((r) => r.is_displaced);
+    if (p.is_deleted === true && p.rankings.length > 0) {
+      for (const rk of p.rankings) rk.is_displaced = true;
+    }
+    p.has_active_rank = !p.is_deleted && p.rankings.some((r) => !r.is_displaced);
+    p.has_vault_rank = p.rankings.some((r) => r.is_displaced) || (Boolean(p.is_deleted) && p.rankings.length > 0);
     const provenanceSources = [];
     if (p.has_active_rank) provenanceSources.push('organic_serp');
     if (p.has_vault_rank) provenanceSources.push('vault');
@@ -390,6 +389,18 @@ export function buildNormalizedCatalogPins({
     }
     const rr = hasPerPinRepins ? repinByPinMap.get(p.pin_id) : null;
     applyFailClosedPinAnchoring(p, { rr, repinWindowDegraded, todayStr, safeNum });
+    if (p.is_deleted === true) {
+      if (p.rankings.length > 0) {
+        for (const rk of p.rankings) rk.is_displaced = true;
+      }
+      p.has_active_rank = false;
+      p.has_vault_rank = p.rankings.length > 0;
+      p.can_remove_tracked = Boolean(p.is_tracked_pin || p.is_newborn_tracked || (p.tracked_sources && p.tracked_sources.length > 0));
+    }
+    for (const w of [5, 7, 10, 15]) {
+      delete p[`gains_${w}d`];
+      delete p[`repins_gains_${w}d`];
+    }
     if (!p.aspect_ratio) p.aspect_ratio = '2:3';
     if (!p.title || isSyntheticPinTitle(p.title)) {
       const pinKw = p.rankings[0]?.keyword || primaryKeyword;

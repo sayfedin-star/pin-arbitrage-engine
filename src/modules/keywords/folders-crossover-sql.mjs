@@ -15,6 +15,7 @@ import {
   buildNewbornRunProvenanceExistsSql,
   buildNotDismissedInFolderSql
 } from '../newborn/provenance-sql-helpers.mjs';
+import { buildCampaignUnifiedSeedCountsCteSql } from '../workspaces/seed-ownership-sql.mjs';
 
 export { queryAnchoredPinWindowMetrics } from './folders-crossover-window-sql.mjs';
 
@@ -212,38 +213,6 @@ export async function queryAggregatedFolderPins(sql, fid, wid) {
       ws_vel.is_day1_blocked,
       (NOT ${livePinSql}) AS is_deleted,
       CASE WHEN jsonb_typeof(ump.metadata) = 'object' THEN ump.metadata->>'deleted_status' ELSE NULL END AS deleted_status,
-      CASE
-        WHEN NOT ${livePinSql} OR ump.gains_5d IS NULL THEN NULL::bigint
-        WHEN COALESCE(ump.save_count, 0) >= 10000001
-          OR ump.gains_5d >= 10000001
-          OR (ump.save_count IS NOT NULL AND (ump.save_count - ump.gains_5d) >= 10000001)
-          THEN 0::bigint
-        ELSE ump.gains_5d
-      END AS gains_5d,
-      CASE
-        WHEN NOT ${livePinSql} OR ump.gains_7d IS NULL THEN NULL::bigint
-        WHEN COALESCE(ump.save_count, 0) >= 10000001
-          OR ump.gains_7d >= 10000001
-          OR (ump.save_count IS NOT NULL AND (ump.save_count - ump.gains_7d) >= 10000001)
-          THEN 0::bigint
-        ELSE ump.gains_7d
-      END AS gains_7d,
-      CASE
-        WHEN NOT ${livePinSql} OR ump.gains_10d IS NULL THEN NULL::bigint
-        WHEN COALESCE(ump.save_count, 0) >= 10000001
-          OR ump.gains_10d >= 10000001
-          OR (ump.save_count IS NOT NULL AND (ump.save_count - ump.gains_10d) >= 10000001)
-          THEN 0::bigint
-        ELSE ump.gains_10d
-      END AS gains_10d,
-      CASE
-        WHEN NOT ${livePinSql} OR ump.gains_15d IS NULL THEN NULL::bigint
-        WHEN COALESCE(ump.save_count, 0) >= 10000001
-          OR ump.gains_15d >= 10000001
-          OR (ump.save_count IS NOT NULL AND (ump.save_count - ump.gains_15d) >= 10000001)
-          THEN 0::bigint
-        ELSE ump.gains_15d
-      END AS gains_15d,
       ump.created_at_pinterest,
       (ump.metadata->>'aspect_ratio') AS aspect_ratio,
       (ump.metadata->>'format') AS format,
@@ -256,4 +225,51 @@ export async function queryAggregatedFolderPins(sql, fid, wid) {
     WHERE COALESCE(ump.is_repin, FALSE) = FALSE
     ORDER BY ws_vel.daily_save_velocity DESC NULLS LAST, ump.save_count DESC NULLS LAST;
   `;
+}
+
+/**
+ * Lightweight single-query campaign header auxiliary counters (unified Pin Graph Seeds count,
+ * Promoted Ads count, linked alive creators count, pinned domains count) so Campaign Overview
+ * boots cleanly from 1 primary intelligence request.
+ */
+export async function queryFolderOverviewAuxCounts(sql, fid, wid) {
+  const seedCountsCteSql = buildCampaignUnifiedSeedCountsCteSql(sql, wid, {
+    foldersCteName: 'scoped_folders',
+    cteName: 'seed_counts'
+  });
+  const rows = await sql`
+    WITH scoped_folders AS (
+      SELECT ${fid}::int AS id
+    ),
+    ${seedCountsCteSql}
+    SELECT
+      COALESCE((SELECT sc.pin_graph_seeds_count FROM seed_counts sc WHERE sc.folder_id = ${fid} LIMIT 1), 0)::int AS pin_graph_seeds_count,
+      COALESCE((
+        SELECT COUNT(*)::int
+        FROM keyword_folder_items kfi
+        JOIN keyword_serp_promoted_pins kspp
+          ON kspp.workspace_id = kfi.workspace_id
+         AND kspp.keyword_id = kfi.keyword_id
+        WHERE kfi.folder_id = ${fid} AND kfi.workspace_id = ${wid}
+      ), 0)::int AS promoted_ads_count,
+      COALESCE((
+        SELECT COUNT(fpd.id)::int
+        FROM folder_pinned_domains fpd
+        WHERE fpd.folder_id = ${fid} AND fpd.workspace_id = ${wid}
+      ), 0)::int AS pinned_domain_count,
+      COALESCE((
+        SELECT COUNT(fci.competitor_id)::int
+        FROM folder_competitor_items fci
+        JOIN competitor_profiles cp ON cp.id = fci.competitor_id
+        WHERE fci.folder_id = ${fid} AND fci.workspace_id = ${wid}
+          AND (cp.last_synced_at IS NULL OR ((COALESCE(cp.monthly_reach, 0) > 0 OR COALESCE(cp.profile_views, 0) > 0) AND NOT (COALESCE(cp.monthly_reach, 0) = 1 AND COALESCE(cp.profile_views, 0) = 1)))
+      ), 0)::int AS creator_count;
+  `;
+  const row = Array.isArray(rows) ? rows[0] : null;
+  return {
+    pin_graph_seeds_count: Number(row?.pin_graph_seeds_count || 0),
+    promoted_ads_count: Number(row?.promoted_ads_count || 0),
+    pinned_domain_count: Number(row?.pinned_domain_count || 0),
+    creator_count: Number(row?.creator_count || 0)
+  };
 }

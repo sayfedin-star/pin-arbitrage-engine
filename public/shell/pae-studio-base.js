@@ -111,6 +111,91 @@
     };
   }
 
+  function resolveBootstrapFolder(folderId) {
+    var fid = String(folderId == null ? '' : folderId).trim();
+    if (!fid) return null;
+    var slice = null;
+    if (win.PAE && typeof win.PAE.getBootstrapSlice === 'function') {
+      slice = win.PAE.getBootstrapSlice('folders');
+    } else if (win.__PAE_SSR_BOOTSTRAP__ && win.__PAE_SSR_BOOTSTRAP__.slices) {
+      slice = win.__PAE_SSR_BOOTSTRAP__.slices.folders || null;
+    }
+    var list = slice && Array.isArray(slice.folders) ? slice.folders : [];
+    for (var i = 0; i < list.length; i++) {
+      if (list[i] && String(list[i].id) === fid) return list[i];
+    }
+    return null;
+  }
+
+  function isCampaignNewbornDisabled(folderId, activeFolder, foldersList) {
+    var fid = String(folderId == null ? '' : folderId).trim();
+    if (activeFolder && typeof activeFolder === 'object') {
+      if ((!fid || String(activeFolder.id || '') === fid) && typeof activeFolder.newborn_crawl_enabled === 'boolean') {
+        return activeFolder.newborn_crawl_enabled === false;
+      }
+    }
+    if (fid && Array.isArray(foldersList)) {
+      for (var i = 0; i < foldersList.length; i++) {
+        var f = foldersList[i];
+        if (f && String(f.id) === fid && typeof f.newborn_crawl_enabled === 'boolean') {
+          return f.newborn_crawl_enabled === false;
+        }
+      }
+    }
+    var bootFolder = resolveBootstrapFolder(fid);
+    if (bootFolder && typeof bootFolder.newborn_crawl_enabled === 'boolean') {
+      return bootFolder.newborn_crawl_enabled === false;
+    }
+    return false;
+  }
+
+  function invalidateAllClientNavigationCaches() {
+    if (win.PAE && typeof win.PAE.invalidateBootstrap === 'function') {
+      try { win.PAE.invalidateBootstrap(); } catch (_) {}
+    }
+    if (win.PAE && typeof win.PAE.clearPrefetchState === 'function') {
+      try { win.PAE.clearPrefetchState(); } catch (_) {}
+    }
+  }
+
+  async function confirmDeleteFolderWithInvalidation(folderId, executeFn) {
+    var cleanId = String(folderId || '').trim();
+    if (!cleanId) return false;
+    var confirmFn = (win.PAE && typeof win.PAE.confirm === 'function') ? win.PAE.confirm : null;
+    var confirmed = confirmFn
+      ? Boolean(await confirmFn({
+        title: 'Delete Campaign Folder',
+        message: 'Delete this campaign folder? Tracked keywords and pin history will remain intact.',
+        confirmLabel: 'Delete Folder',
+        cancelLabel: 'Keep Folder',
+        destructive: true
+      }))
+      : false;
+    if (!confirmed) return false;
+    if (typeof executeFn === 'function') {
+      return executeFn(cleanId);
+    }
+    var fetcher = (win.PAE && typeof win.PAE.safeApiFetch === 'function') ? win.PAE.safeApiFetch : (win.safeApiFetch || fetch);
+    var notify = function(msg, kind) {
+      if (win.PAE && typeof win.PAE.toast === 'function') win.PAE.toast(msg, kind);
+    };
+    try {
+      var res = await fetcher('/api/folders/' + encodeURIComponent(cleanId), { method: 'DELETE' });
+      if (!res || !res.ok) {
+        var msg = (res && res.data && (res.data.message || res.data.error)) || ('HTTP ' + (res ? res.status : 'ERR'));
+        notify('Failed to delete folder: ' + msg, 'error');
+        return false;
+      }
+      invalidateAllClientNavigationCaches();
+      notify('Campaign folder deleted.', 'success');
+      if (win.location) win.location.href = '/campaigns';
+      return true;
+    } catch (err) {
+      notify('Network error deleting folder: ' + (err && err.message ? err.message : 'Unknown error'), 'error');
+      return false;
+    }
+  }
+
   function createStudioBaseMethods(options) {
     var opts = options && typeof options === 'object' ? options : {};
     var defaultColorFallback = typeof opts.defaultColorFallback === 'string' && opts.defaultColorFallback.trim() ? opts.defaultColorFallback.trim() : '#cbd5e1';
@@ -228,6 +313,13 @@
       freezeShallow: function(obj) { return (win.PAE && typeof win.PAE.freezeShallow === 'function') ? win.PAE.freezeShallow(obj) : obj; },
       getBootstrapSlice: paeCall('getBootstrapSlice', null),
       invalidateBootstrap: function(slice) { if (win.PAE && typeof win.PAE.invalidateBootstrap === 'function') win.PAE.invalidateBootstrap(slice); },
+      isCampaignNewbornDisabled: function(folderId) {
+        var fid = (folderId !== undefined && folderId !== null && folderId !== '')
+          ? folderId
+          : (this ? (this.activeFolderId || this.scopedFolderId || (this.activeFolder && this.activeFolder.id) || '') : '');
+        var list = this ? (this.foldersList || this.folders || this.allFolders || null) : null;
+        return isCampaignNewbornDisabled(fid, this ? this.activeFolder : null, list);
+      },
       toast: toastFn,
       decodeText: decodeEntityText
     };
@@ -364,7 +456,10 @@
   var studioBaseExports = {
     createStudioBaseMethods: createStudioBaseMethods,
     createVisualFeedMixin: createVisualFeedMixin,
-    downloadHdAsset: downloadHdAsset
+    downloadHdAsset: downloadHdAsset,
+    resolveBootstrapFolder: resolveBootstrapFolder,
+    isCampaignNewbornDisabled: isCampaignNewbornDisabled,
+    confirmDeleteFolder: confirmDeleteFolderWithInvalidation
   };
 
   win.PAE = Object.assign({}, win.PAE || {}, studioBaseExports);

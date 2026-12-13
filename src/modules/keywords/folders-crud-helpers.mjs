@@ -173,11 +173,28 @@ export function parseNullableTaxonomyRefreshDays(raw) {
   return { provided: true, value: n };
 }
 
+export function parseNullableTaxonomyIncludeRelated(raw) {
+  if (raw === undefined) return { provided: false, value: null };
+  if (raw === null || raw === '') return { provided: true, value: null };
+  if (typeof raw === 'boolean') return { provided: true, value: raw };
+  if (typeof raw === 'string') {
+    const s = raw.trim().toLowerCase();
+    if (s === '') return { provided: true, value: null };
+    if (s === 'true' || s === '1') return { provided: true, value: true };
+    if (s === 'false' || s === '0') return { provided: true, value: false };
+  }
+  throw createHttpError(400, 'taxonomy_scope_include_related must be a boolean or null.');
+}
+
 export function sanitizeFolderMetadataPatch(rawMeta) {
   const clean = { ...normalizeFolderMetadata(rawMeta) };
   if (Object.prototype.hasOwnProperty.call(clean, 'taxonomy_refresh_days')) {
     const parsedTax = parseNullableTaxonomyRefreshDays(clean.taxonomy_refresh_days);
     clean.taxonomy_refresh_days = parsedTax.value;
+  }
+  if (Object.prototype.hasOwnProperty.call(clean, 'taxonomy_scope_include_related')) {
+    const parsedIncRel = parseNullableTaxonomyIncludeRelated(clean.taxonomy_scope_include_related);
+    clean.taxonomy_scope_include_related = parsedIncRel.value;
   }
   if (clean.status !== undefined && clean.status !== null && String(clean.status).trim() !== '') {
     const normalizedStatus = String(clean.status).trim().toLowerCase();

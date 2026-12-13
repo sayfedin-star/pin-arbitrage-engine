@@ -37,7 +37,7 @@ export function getFoldersSettingsViewHtml() {
               <label for="room5-folder-desc" class="text-[10px] font-mono uppercase tracking-wider text-slate-500 dark:text-slate-400">Description</label>
               <input id="room5-folder-desc" type="text" x-model="folderSettings.description" placeholder="Campaign focus and target niche" class="w-full mt-1 px-3 py-2 rounded-xl border border-slate-200 dark:border-slate-800 bg-slate-50 dark:bg-slate-950 text-xs text-slate-900 dark:text-slate-100 focus:outline-none focus:border-slate-400">
             </div>
-            <div class="flex items-end justify-between gap-3">
+            <div class="flex items-end">
               <div>
                 <span class="text-[10px] font-mono uppercase tracking-wider text-slate-500 dark:text-slate-400 block">Accent Swatch</span>
                 <div class="flex items-center gap-1.5 mt-2">
@@ -46,9 +46,6 @@ export function getFoldersSettingsViewHtml() {
                   </template>
                 </div>
               </div>
-              <button type="button" @click="confirmDeleteFolder(activeFolderId)" class="px-3 py-2 rounded-xl border border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-950 hover:bg-slate-100 dark:hover:bg-slate-800 text-xs font-medium text-slate-700 dark:text-slate-300 cursor-pointer shrink-0">
-                Delete Campaign
-              </button>
             </div>
           </div>
 
@@ -157,18 +154,10 @@ export function getFoldersSettingsViewHtml() {
                     <option value="14">14d — Every 14 days</option>
                     <option value="30">30d — Every 30 days</option>
                   </select>
-                  <div class="flex items-center justify-between flex-wrap gap-2 pt-0.5">
-                    <div class="text-[10px] font-mono tabular-nums text-slate-500 dark:text-slate-400 flex items-center gap-2 flex-wrap">
-                      <span x-text="'Last hunted: ' + formatScheduleTimestamp(activeFolder?.newborn_last_hunted_at, 'Not yet')"></span>
-                      <span>&middot;</span>
-                      <span x-text="'Next scheduled: ' + (folderSettings.newborn_crawl_enabled && getEffectiveNewbornCadenceDays() > 0 ? formatScheduleTimestamp(activeFolder?.newborn_next_hunt_at, 'Pending') : 'Manual only')"></span>
-                    </div>
-                    <button type="button" @click="triggerNewbornHuntNow()" :disabled="newbornHuntDispatching || !folderSettings.newborn_crawl_enabled"
-                            class="px-2.5 py-1 rounded-lg border border-slate-200 dark:border-slate-800 bg-white hover:bg-slate-100 dark:bg-slate-900 dark:hover:bg-slate-800 text-[11px] font-semibold text-slate-800 dark:text-slate-200 disabled:opacity-40 disabled:cursor-not-allowed transition-colors inline-flex items-center gap-1.5 cursor-pointer focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-slate-400">
-                      <span x-show="!newbornHuntDispatching" class="inline-flex"><i data-lucide="radar" class="w-3 h-3" aria-hidden="true"></i></span>
-                      <span x-show="newbornHuntDispatching" class="inline-flex"><i data-lucide="loader-2" class="w-3 h-3 animate-spin" aria-hidden="true"></i></span>
-                      <span x-text="newbornHuntDispatching ? 'Hunting...' : 'Hunt Newborn Now'"></span>
-                    </button>
+                  <div class="text-[10px] font-mono tabular-nums text-slate-500 dark:text-slate-400 flex items-center gap-2 flex-wrap pt-0.5">
+                    <span x-text="'Last hunted: ' + formatScheduleTimestamp(activeFolder?.newborn_last_hunted_at, 'Not yet')"></span>
+                    <span>&middot;</span>
+                    <span x-text="'Next scheduled: ' + (folderSettings.newborn_crawl_enabled && getEffectiveNewbornCadenceDays() > 0 ? formatScheduleTimestamp(activeFolder?.newborn_next_hunt_at, 'Pending') : 'Manual only')"></span>
                   </div>
                 </div>
               </div>

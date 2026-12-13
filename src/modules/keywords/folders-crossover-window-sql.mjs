@@ -2,7 +2,7 @@
  * src/modules/keywords/folders-crossover-window-sql.mjs
  *
  * Extracted workspace-anchored rolling window SQL leaf from `folders-crossover-sql.mjs`
- * (`< 260 LOC`, 0 SCCs) computing 24h velocity & 5d..15d rolling-gain metrics with:
+ * (`< 260 LOC`, 0 SCCs) computing 24h velocity & 3d rolling-gain metrics with:
  * - 1-to-1 pin-set parity (`is_repin = FALSE`, `crossover_blueprint ? 'primary_keyword'`, `notDismissed`)
  * - Independent per-metric `[1]`/`[2]` non-null indexing (immune to NULL on latest date)
  * - True pre-window baseline date checks (`base_metric_date <= latest_metric_date - make_interval(days => W)`)
@@ -23,7 +23,7 @@ import {
 
 const DAILY_CAP = 25000;
 const CEIL = 10000001;
-const WINDOWS = [5, 7, 10, 15];
+const WINDOWS = [3];
 
 function makeRawFrag(sql, text) {
   if (sql && typeof sql.unsafe === 'function') return sql.unsafe(text);
@@ -305,7 +305,7 @@ export async function queryAnchoredPinWindowMetrics(sql, fid, wid) {
           FROM pins_daily_metrics m
           WHERE NOT fp.is_tombstoned
             AND m.pin_id = fp.pin_id
-            AND m.recorded_date >= GREATEST(((NOW() AT TIME ZONE 'UTC')::date - 45), COALESCE(fp.ws_anchor_date, DATE '1970-01-01'))
+            AND m.recorded_date >= GREATEST(((NOW() AT TIME ZONE 'UTC')::date - 30), COALESCE(fp.ws_anchor_date, DATE '1970-01-01'))
           ORDER BY m.recorded_date DESC
           OFFSET 0
         ) pdm
