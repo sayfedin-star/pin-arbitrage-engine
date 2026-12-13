@@ -383,7 +383,7 @@ export function sliceMasterDetailTaxonomyStudioTabs(studioFull, {
 
   const topSlice = paginateRows(studioFull.fullTopInterests, { tree, q, sort: sortFor('top', 'velocity'), page: pageFor('top'), limit: safeLim, sortKind: 'interest' });
   const gapsSlice = paginateRows(studioFull.fullArbitrageGaps, { tree, q, sort: sortFor('gaps', 'score'), page: pageFor('gaps'), limit: safeLim, sortKind: 'gap' });
-  const pairsTabKey = cleanTab === 'pairs' && cleanPairsMode === 'pairs' ? 'pairs' : (cleanTab === 'pairs' ? '' : cleanTab);
+  const pairsTabKey = cleanTab === 'pairs' && cleanPairsMode === 'pairs' ? 'pairs' : '';
   const tripletsTabKey = cleanTab === 'triplets' || (cleanTab === 'pairs' && cleanPairsMode === 'triplets') ? cleanTab : '';
   const pairsSlice = paginateRows(studioFull.fullPairs, { tree, q, sort: sortFor(pairsTabKey || '__none__', 'velocity'), page: pageFor(pairsTabKey || '__none__'), limit: safeLim, sortKind: 'tuple' });
   const tripletsSlice = paginateRows(studioFull.fullTriplets, { tree, q, sort: sortFor(tripletsTabKey || '__none__', 'velocity'), page: pageFor(tripletsTabKey || '__none__'), limit: safeLim, sortKind: 'tuple' });

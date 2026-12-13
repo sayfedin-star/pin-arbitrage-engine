@@ -36,6 +36,56 @@ export async function runPhase4A9SingleDecodeE2eTests() {
         metadata: { notes: DOUBLE_ENCODED_RAW }
       }];
     }
+    if (/base_serp_and_tracked AS MATERIALIZED/i.test(q)) {
+      return [{
+        total_active_serp_pins: 1,
+        total_active_serp_slots: 1,
+        active_pins_24h: 1,
+        pins_gaining_in_window: 1,
+        total_window_saves_gain: 45,
+        total_24h_saves_velocity: 45,
+        total_24h_repins_delta: 0,
+        fresh_rocket_pins_30d_count: 0,
+        fresh_rocket_pins_14d_count: 0,
+        vault_surge_pins_count: 0,
+        domainless_viral_pins_count: 0,
+        active_domains_24h: 1,
+        active_creators_24h: 1,
+        avg_velocity_24h: 45,
+        max_velocity_24h: 45,
+        total_delta_saves_24h: 45,
+        winning_pins: [{
+          pin_id: '900000000905',
+          title: DOUBLE_ENCODED_RAW,
+          board_name: DOUBLE_ENCODED_RAW,
+          description: DOUBLE_ENCODED_RAW,
+          alt_text: DOUBLE_ENCODED_RAW,
+          domain: 'shop.example.com',
+          clean_domain: 'shop.example.com',
+          destination_url: 'https://shop.example.com/p1',
+          image_url: 'https://i.pinimg.com/736x/p1.jpg',
+          creator_username: 'chef',
+          save_count: 900,
+          repin_count: 100,
+          is_hydrated: true,
+          daily_save_velocity: 45,
+          delta_saves_24h: 45,
+          ws_win_gain: 45,
+          has_active_serp: true,
+          is_vault_only: false,
+          visual_annotations: [DOUBLE_ENCODED_RAW],
+          serp_keywords: [{
+            keyword_id: 50,
+            keyword_text: DOUBLE_ENCODED_RAW,
+            keyword_slug: 'double-encoded',
+            keyword_category: 'General',
+            rank_position: 1,
+            is_displaced: false,
+            folders: [{ folder_id: 10, folder_name: DOUBLE_ENCODED_RAW, folder_color: '#111' }]
+          }]
+        }]
+      }];
+    }
     if (/FROM keyword_folders/i.test(q)) return [{ id: 10, workspace_id: 1, name: DOUBLE_ENCODED_RAW, metadata: {} }];
 
     // 1. Pin Dossier + Keyword Pin Dossier

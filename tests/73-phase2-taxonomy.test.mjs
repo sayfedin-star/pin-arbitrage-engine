@@ -350,6 +350,24 @@ describe('73E. < 125 KiB 2,000-Term Fat-Breadcrumb Lock, Net <= 0 HTML Delta, UI
     const kwBytes = Buffer.byteLength(JSON.stringify(kwStress), 'utf8');
     assert.ok(campBytes < 128000, `2,000-term fat-breadcrumb Campaign wire payload (${campBytes} B) must stay < 128,000 B`);
     assert.ok(kwBytes < 128000, `2,000-term fat-breadcrumb Keyword wire payload (${kwBytes} B) must stay < 128,000 B`);
+
+    // Cross-pillar HTTP seam lock: folders-subroutes -> campaign-taxonomy-service forwards tab_page/tab_limit/tab_sort/pairs_mode & prevents cross-tab bleed
+    const seamApp = makeTestApp({ sql: stressSql });
+    try {
+      const tripRes = await seamApp.inject({ method: 'GET', url: '/api/folders/55/taxonomy?surface=all&tab=pairs&pairs_mode=triplets&tab_page=1&tab_limit=2&tab_sort=saves', headers: H(1) });
+      assert.equal(tripRes.statusCode, 200);
+      const tripJson = tripRes.json();
+      assert.equal(tripJson.tabs.pairs_triplets.active_mode, 'triplets', 'Campaign route must forward pairs_mode=triplets');
+      assert.equal(tripJson.tabs.pairs_triplets.triplets_limit, 2, 'Campaign route must forward tab_limit=2');
+      assert.equal(tripJson.tabs.pagination.triplets.sort, 'saves', 'Campaign route must forward tab_sort=saves');
+      const topRes = await seamApp.inject({ method: 'GET', url: '/api/folders/55/taxonomy?surface=all&tab=top&tab_page=2&tab_limit=2&tab_sort=saves', headers: H(1) });
+      assert.equal(topRes.statusCode, 200);
+      const topJson = topRes.json();
+      assert.equal(topJson.tabs.pagination.top_interests.page, 2, 'tab=top must paginate top_interests to page 2');
+      assert.equal(topJson.tabs.pagination.pairs.page, 1, 'tab=top must not bleed tab_page into pairs');
+    } finally {
+      await seamApp.close();
+    }
     invalidateKeywordTaxonomyCache(1, 88);
     invalidateFolderCache(55, 1);
 
@@ -383,6 +401,9 @@ describe('73E. < 125 KiB 2,000-Term Fat-Breadcrumb Lock, Net <= 0 HTML Delta, UI
     await fv.taxStudioToggleIncludeRelated();
     const folderPatch = campFetches.find((c) => c.method === 'PATCH' && c.url.includes('/api/folders/12'));
     assert.ok(folderPatch && folderPatch.body.taxonomy_scope_include_related === false && folderPatch.body.metadata?.taxonomy_scope_include_related === false);
+    fv.currentRoom = 'crossover';
+    fv.openTaxonomyPairsTab();
+    assert.deepEqual([fv.currentRoom, fv.taxStudioActiveTab, fv.taxStudioPairsMode], ['taxonomy', 'pairs', 'pairs'], 'Warm openTaxonomyPairsTab must switch cleanly to pairs');
     assertAlpineTemplateBindings({ html: campTaxHtml, appInstance: fv, win: fRig.win, doc: fRig.doc, storage: fRig.storage, extraScopes: [fRig.wsSwitcherApp, fRig.cmdPaletteApp], label: 'phase2-campaign-tax' });
 
     // 4. Keyword Studio Silent-Fetch Elimination + Global Keyword Include-Related PATCH /api/workspaces/settings + Cache Invalidation

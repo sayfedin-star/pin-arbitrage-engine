@@ -152,7 +152,7 @@ describe('55.2 — Pillar 2: Campaign Header Declutter, Stable campTaxTotalUniqu
     assert.ok(Buffer.byteLength(folderHtml, 'utf8') < 215 * 1024);
 
     // Repin exclusion in campaign surface count SQL
-    const sql = createMockSql(() => [{ all_count: 100, organic_serp_count: 50, newborn_count: 20, related_count: 20, creators_count: 5, promoted_ads_count: 5, zero_annotation_pins_count: 0 }]);
+    const sql = createMockSql(() => [{ all_count: 100, active_serp_count: 50, displaced_vault_count: 10, newborn_count: 20, related_count: 20, zero_annotation_pins_count: 0 }]);
     const counts = await queryCampaignSurfaceCounts(sql, { fid: 12, wid: 1 });
     assert.equal(counts.all, 100);
     assert.ok(sql.calls.some((c) => /COALESCE\(ump\.is_repin,\s*FALSE\)\s*=\s*FALSE/i.test(c.sql)));
@@ -163,10 +163,10 @@ describe('55.2 — Pillar 2: Campaign Header Declutter, Stable campTaxTotalUniqu
       const isNewborn = u.includes('surface=newborn');
       return okJson({
         success: true, folder_id: 12, surface: isNewborn ? 'newborn' : 'all', include_related: true,
-        surface_counts: { all: 100, organic_serp: 50, newborn: 20, related: 20, creators: 5, promoted_ads: 5 },
+        surface_counts: { all: 100, active_serp: 50, displaced_vault: 10, newborn: 20, related: 20 },
         telemetry: { total_unique_slugs: isNewborn ? 42 : 2514, campaign_total_unique_slugs: 2514, mapped_count: isNewborn ? 40 : 2000, unmapped_count: 2, pending_count: 0 },
         category_capsules: [],
-        tabs: { hierarchy_tree: { roots: [], standalone: null }, top_interests: [], arbitrage_gaps: [], cross_surface_matrix: { rows: [], pairs: [] }, unmapped_emerging: { terms: [], zero_annotation_pins_count: 0 } }
+        tabs: { hierarchy_tree: { roots: [], standalone: null }, top_interests: [], arbitrage_gaps: [], pairs_triplets: { active_mode: 'pairs', pairs: [], triplets: [], pairs_total: 0, triplets_total: 0 }, unmapped_emerging: { terms: [], zero_annotation_pins_count: 0 } }
       });
     });
     const vm = rig.appInstance;
@@ -231,14 +231,14 @@ describe('55.3 — Pillar 3: Unified Taxonomy Studio, Full-Phrase Modifiers, 0-O
       if (String(url).includes('/taxonomy/pins')) return okJson({ success: true, total: 1, pins: [samplePin] });
       return okJson({
         success: true, folder_id: 12, surface: 'all', include_related: true,
-        surface_counts: { all: 5, organic_serp: 2, newborn: 1, related: 1, creators: 1, promoted_ads: 0 },
+        surface_counts: { all: 5, active_serp: 2, displaced_vault: 1, newborn: 1, related: 1 },
         telemetry: { total_unique_slugs: 5, campaign_total_unique_slugs: 5, mapped_count: 5, unmapped_count: 0, pending_count: 0 },
         category_capsules: [],
         tabs: {
           hierarchy_tree: { roots: [], standalone: null },
           top_interests: [{ slug: 'sheet-pan-chicken-dinner', label: 'Sheet Pan Chicken Dinner', track_term: 'sheet pan chicken dinner', branch: 'Food > Dinner', pin_count: 4, daily_save_velocity: 18 }],
           arbitrage_gaps: [],
-          cross_surface_matrix: { rows: [], pairs: [{ key: 'pair:a||b', label: 'Dinner + Crockpot', slugs: ['dinner', 'crockpot'], pin_count: 4 }] },
+          pairs_triplets: { active_mode: 'pairs', pairs: [{ key: 'pair:a||b', label: 'Dinner + Crockpot', slugs: ['dinner', 'crockpot'], pin_count: 4 }], triplets: [], pairs_total: 1, triplets_total: 0 },
           unmapped_emerging: { terms: [], zero_annotation_pins_count: 0 }
         }
       });
@@ -247,7 +247,7 @@ describe('55.3 — Pillar 3: Unified Taxonomy Studio, Full-Phrase Modifiers, 0-O
     await cvm.taxStudioLoad('all');
     await cvm.taxStudioTrackTerm(cvm.taxStudioTopInterests[0].track_term);
     assert.deepEqual(campPosts[0].keywords, ['sheet pan chicken dinner']);
-    cvm.taxStudioInspectPair(cvm.taxStudioMatrixPairs[0]);
+    cvm.taxStudioInspectPair(cvm.taxStudioPairsList[0]);
     await new Promise((r) => setTimeout(r, 15));
     assert.equal(cvm.taxStudioInspector.active, true);
     assert.equal(cvm.taxStudioPins.length, 1);
@@ -263,14 +263,14 @@ describe('55.3 — Pillar 3: Unified Taxonomy Studio, Full-Phrase Modifiers, 0-O
       if (String(url).includes('/taxonomy/pins')) return okJson({ success: true, total: 1, pins: [samplePin] });
       return okJson({
         success: true, keyword_id: 55, surface: 'all', include_related: true,
-        surface_counts: { all: 4, organic_serp: 2, newborn: 1, related: 1, creators: 0, promoted_ads: 0 },
+        surface_counts: { all: 4, active_serp: 2, displaced_vault: 0, newborn: 1, related: 1 },
         telemetry: { total_unique_slugs: 1, mapped_count: 1, unmapped_count: 0, pending_count: 0 },
         category_capsules: [],
         tabs: {
           hierarchy_tree: { roots: [], standalone: null },
           top_interests: [{ slug: 'sheet-pan-chicken-dinner', label: 'Sheet Pan Chicken Dinner', track_term: 'sheet pan chicken dinner', pin_count: 3, daily_save_velocity: 14 }],
           arbitrage_gaps: [],
-          cross_surface_matrix: { rows: [], pairs: [] },
+          pairs_triplets: { active_mode: 'pairs', pairs: [], triplets: [], pairs_total: 0, triplets_total: 0 },
           unmapped_emerging: { terms: [], zero_annotation_pins_count: 0 }
         }
       });

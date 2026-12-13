@@ -10,6 +10,7 @@
  */
 
 import { requestContextStorage } from '../../http/security-and-response.mjs';
+import { isWireDecoded, markWireDecoded } from '../../domain/wire-sanitizer.mjs';
 import { DEFAULT_WORKSPACE_ID } from '../workspaces/context.mjs';
 import {
   pulseMemoryCache,
@@ -42,11 +43,12 @@ function collectDeduplicatedFolders(row) {
     const fid = Number(f.folder_id ?? f.id);
     if (!Number.isInteger(fid) || fid <= 0 || seen.has(fid)) return;
     seen.add(fid);
-    out.push({
+    const item = {
       folder_id: fid,
       folder_name: f.folder_name ?? f.name ?? '',
       ...(f.folder_color ? { folder_color: f.folder_color } : {})
-    });
+    };
+    out.push(isWireDecoded(f) ? markWireDecoded(item) : item);
   };
   if (Array.isArray(row.serp_keywords)) {
     for (const kw of row.serp_keywords) {
@@ -76,7 +78,7 @@ function normalizeRowKeywords(row, isVaultOnly) {
     if (!Number.isInteger(kid) || kid <= 0 || seen.has(kid)) return;
     seen.add(kid);
     const displaced = Boolean(raw.is_displaced || isVaultOnly);
-    out.push({
+    const kwObj = {
       keyword_id: kid,
       keyword_text: String(raw.keyword_text || ''),
       keyword_slug: String(raw.keyword_slug || ''),
@@ -87,7 +89,8 @@ function normalizeRowKeywords(row, isVaultOnly) {
       guest_rank_position: displaced ? null : posRank(raw.guest_rank_position),
       prev_guest_rank_position: displaced ? null : posRank(raw.prev_guest_rank_position),
       last_known_rank: posRank(raw.last_known_rank)
-    });
+    };
+    out.push((isWireDecoded(raw) || isWireDecoded(row)) ? markWireDecoded(kwObj) : kwObj);
   };
 
   if (Array.isArray(row.serp_keywords)) {
@@ -217,7 +220,7 @@ function normalizeSinglePassWinningPins(rawRows, windowParam, nowMs) {
     const cleanCreator = String(row.creator_username || '').replace(/^@+/, '').trim().toLowerCase();
     if (cleanCreator) activeCreators.add(cleanCreator);
 
-    normalized.push({
+    const normRow = {
       ...row,
       pin_id: String(row.pin_id),
       save_count: saveCount,
@@ -251,7 +254,8 @@ function normalizeSinglePassWinningPins(rawRows, windowParam, nowMs) {
       keyword_id: primaryKw?.keyword_id ?? null,
       keyword_text: primaryKw?.keyword_text ?? '',
       keyword_slug: primaryKw?.keyword_slug ?? ''
-    });
+    };
+    normalized.push(isWireDecoded(row) ? markWireDecoded(normRow) : normRow);
   }
 
   normalized.sort(makeActivePinSortComparator(windowParam));

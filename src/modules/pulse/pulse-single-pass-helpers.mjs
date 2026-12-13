@@ -83,6 +83,21 @@ function sanitizeFolderList(rawFolders) {
     : f));
 }
 
+function sanitizeVisualAnnotations(rawAnns) {
+  return parseJsonArray(rawAnns).map((a) => {
+    if (typeof a === 'string') return decodeHtmlEntities(a);
+    if (a && typeof a === 'object') {
+      return markWireDecoded({
+        ...a,
+        ...(a.display != null ? { display: decodeHtmlEntities(a.display) } : {}),
+        ...(a.name != null ? { name: decodeHtmlEntities(a.name) } : {}),
+        ...(a.norm != null ? { norm: decodeHtmlEntities(a.norm) } : {})
+      });
+    }
+    return a;
+  });
+}
+
 export function sanitizeWinningPinRow(row) {
   if (!row || typeof row !== 'object') return row;
   const serpKeywords = parseJsonArray(row.serp_keywords).map((kw) => (kw && typeof kw === 'object'
@@ -99,6 +114,7 @@ export function sanitizeWinningPinRow(row) {
     ...(row.keyword_text != null ? { keyword_text: decodeHtmlEntities(row.keyword_text) } : {}),
     ...(row.matched_keyword_text != null ? { matched_keyword_text: decodeHtmlEntities(row.matched_keyword_text) } : {}),
     ...(directFolders.length > 0 ? { folders: directFolders } : {}),
+    ...(row.visual_annotations !== undefined ? { visual_annotations: sanitizeVisualAnnotations(row.visual_annotations) } : {}),
     serp_keywords: serpKeywords,
     tracked_folders: trackedFolders,
     title: row.title != null ? decodeHtmlEntities(row.title) : '',

@@ -58,11 +58,11 @@ describe('54.1 — Pillar 1: Non-Reactive Unified Taxonomy Studio Engine, Honest
       search_volume: i === 0 ? null : (i === 2499 ? null : (3000 - i) * 10),
       pin_count: (i % 12) + 1, share_pct: 5, daily_save_velocity: (i % 40) + 1
     }));
-    const bigMatrix = Array.from({ length: 1200 }, (_, i) => ({
-      slug: `mx-${i}`, label: `Interest ${i}`,
+    const bigPairs = Array.from({ length: 1200 }, (_, i) => ({
+      key: `pair:a-${i}||b-${i}`, label: `Interest A ${i} + Interest B ${i}`,
+      slugs: [`a-${i}`, `b-${i}`], tuple_size: 2,
       branch: i % 2 === 0 ? 'Food > Baking' : 'Home > Decor',
-      surface_count: 2, pin_count: (i % 9) + 1, daily_save_velocity: i % 50,
-      surfaces: { organic_serp: 2, newborn: 1, related: 0, creators: 0, promoted_ads: 0 }
+      pin_count: (i % 9) + 2, velocity_avg: i % 50, daily_save_velocity: i % 50
     }));
 
     const httpUrls = [];
@@ -71,7 +71,7 @@ describe('54.1 — Pillar 1: Non-Reactive Unified Taxonomy Studio Engine, Honest
       if (String(url).includes('/taxonomy/pins')) return okJson({ success: true, total: 1, pins: [{ pin_id: '900000001001', title: 'Baking Hit' }] });
       return okJson({
         success: true, folder_id: 2, surface: 'all', include_related: true,
-        surface_counts: { all: 2500, organic_serp: 1500, newborn: 200, related: 400, creators: 250, promoted_ads: 150 },
+        surface_counts: { all: 2500, active_serp: 1500, displaced_vault: 400, newborn: 200, related: 400 },
         telemetry: { total_pins: 2500, total_unique_slugs: 2500, campaign_total_unique_slugs: 2500, mapped_count: 2499, unmapped_count: 1, pending_count: 0, due_count: 0, coverage_pct: 99 },
         category_capsules: [
           { path: 'Food', name: 'Food', pin_count: 900, share_pct: 36, velocity_sum: 240, kind: 'branch' },
@@ -91,7 +91,7 @@ describe('54.1 — Pillar 1: Non-Reactive Unified Taxonomy Studio Engine, Honest
           },
           top_interests: bigTop,
           arbitrage_gaps: [],
-          cross_surface_matrix: { rows: bigMatrix, pairs: [] },
+          pairs_triplets: { active_mode: 'pairs', pairs: bigPairs, triplets: [], pairs_total: bigPairs.length, triplets_total: 0 },
           unmapped_emerging: { terms: [{ slug: 'term-2499', label: 'Term 2499', pin_count: 1 }], zero_annotation_pins_count: 0 }
         }
       });
@@ -110,16 +110,17 @@ describe('54.1 — Pillar 1: Non-Reactive Unified Taxonomy Studio Engine, Honest
     assert.equal(vm.taxStudioFormatPinVel({ is_day1_blocked: true, daily_save_velocity: null }), 'Day 1');
     assert.ok(vm.taxStudioCapsules.some((c) => c.name === 'Unmapped'));
     assert.equal(vm.taxStudioFilteredTop.length, 2500);
-    assert.equal(vm.taxStudioFilteredMatrix.length, 1200);
+    assert.equal(vm.taxStudioActiveTuples.length, 1200);
 
-    // Fast branch drill-down across Alpine x-for mergeProxies rebinding (0 extra /taxonomy HTTP calls)
+    // Fast branch drill-down across Alpine x-for mergeProxies rebinding (client-cached after initial server-sliced capsule fetch)
     const xForProxy = new Proxy(Object.create(vm), {});
     const foodCap = vm.taxStudioCapsules.find((c) => c.name === 'Food');
     vm.taxStudioSelectCapsule.call(xForProxy, foodCap);
-    assert.equal(xForProxy.taxStudioFilteredMatrix.length, 600);
+    assert.equal(xForProxy.taxStudioActiveTuples.length, 600);
     vm.taxStudioSelectCapsule(foodCap);
-    assert.equal(vm.taxStudioFilteredMatrix.length, 600);
+    assert.equal(vm.taxStudioActiveTuples.length, 600);
     vm.taxStudioClearBranchFilter();
+    const afterFirstSliceCount = taxHttpCount();
     const t0 = performance.now();
     for (let i = 0; i < 6; i++) {
       vm.taxStudioBranchFilter = 'Food';
@@ -128,7 +129,7 @@ describe('54.1 — Pillar 1: Non-Reactive Unified Taxonomy Studio Engine, Honest
     }
     const avgMs = (performance.now() - t0) / 12;
     assert.ok(avgMs < 50, `Expected < 50ms per taxonomy filter cycle on 2,500 rows, got ${avgMs.toFixed(2)}ms`);
-    assert.equal(taxHttpCount(), 1, 'Zero extra /taxonomy HTTP requests on drill-down');
+    assert.equal(taxHttpCount(), afterFirstSliceCount, 'Repeated branch toggles must hit client cache with 0 extra HTTP requests');
 
     // Unified 5,000-term sync defaults, /settings clamp (50..5000), and keyword_sync >500-term capacity
     assert.equal(DEFAULT_WORKSPACE_SETTINGS.taxonomy_interactive_sync_limit, 5000);
@@ -333,8 +334,8 @@ describe('54.4 — Pillar 4 & Pillar 5: Minimalist Metadata, Keyword 6-Surface S
       if (/FROM tracked_keywords/i.test(q)) {
         return [{ id: 55, keyword: 'easy lunch ideas', canonical_keyword: 'easy-lunch-ideas', slug: 'easy-lunch-ideas' }];
       }
-      if (/SELECT[\s\S]*all_count/i.test(q) || /COUNT\(\*\)::int AS all_count/i.test(q)) {
-        return [{ all_count: 10, organic_serp_count: 4, newborn_count: 2, related_count: 3, creators_count: 1, promoted_ads_count: 0, zero_annotation_pins_count: 0 }];
+      if (/AS row_kind/i.test(q) || /SELECT[\s\S]*all_count/i.test(q) || /COUNT\(\*\)::int AS all_count/i.test(q)) {
+        return [{ row_kind: 'counts', all_count: 10, active_serp_count: 4, displaced_vault_count: 1, newborn_count: 2, related_count: 3, zero_annotation_pins_count: 0 }];
       }
       return [];
     });
@@ -344,31 +345,34 @@ describe('54.4 — Pillar 4 & Pillar 5: Minimalist Metadata, Keyword 6-Surface S
       assert.equal(ws2Denied.statusCode, 404, 'Cross-workspace keyword taxonomy access must fail closed with 404');
       const ws1BadSurf = await app.inject({ method: 'GET', url: '/api/keywords/55/taxonomy?surface=bogus', headers: H(1) });
       assert.equal(ws1BadSurf.statusCode, 400);
+      const ws1RetiredSurf = await app.inject({ method: 'GET', url: '/api/keywords/55/taxonomy?surface=creators', headers: H(1) });
+      assert.equal(ws1RetiredSurf.statusCode, 400, 'Retired creators surface must return 400');
       const ws1Ok = await app.inject({ method: 'GET', url: '/api/keywords/55/taxonomy?surface=related', headers: H(1) });
       assert.equal(ws1Ok.statusCode, 200, ws1Ok.body);
       const body = ws1Ok.json();
       assert.equal(body.success, true);
       assert.equal(body.surface, 'related');
-      for (const k of ['all', 'creators', 'newborn', 'organic_serp', 'promoted_ads', 'related']) {
+      for (const k of ['all', 'active_serp', 'displaced_vault', 'newborn', 'related']) {
         assert.ok(Object.prototype.hasOwnProperty.call(body.surface_counts, k), `Missing canonical surface_counts key "${k}"`);
       }
+      assert.equal('creators' in body.surface_counts || 'promoted_ads' in body.surface_counts, false, 'Retired surfaces must be purged from surface_counts');
     } finally {
       await app.close();
     }
 
-    // Keyword Studio VM 6-surface switcher + zero-clutter creation method helper
+    // Keyword Studio VM 5-surface switcher + zero-clutter creation method helper
     const kwRig = makeRig('keywords', 'keywordStudio()', '/keywords/easy-lunch-ideas', async (url) => {
       const s = new URL(`http://localhost${url}`).searchParams.get('surface') || 'all';
       return okJson({
         success: true, keyword_id: 55, surface: s, include_related: true,
-        surface_counts: { all: 12, organic_serp: 4, newborn: 2, related: 3, creators: 2, promoted_ads: 1 },
-        telemetry: { total_pins: 12, total_unique_slugs: 2, mapped_count: 1, unmapped_count: 1, pending_count: 0 },
+        surface_counts: { all: 10, active_serp: 4, displaced_vault: 1, newborn: 2, related: 3 },
+        telemetry: { total_pins: 10, total_unique_slugs: 2, mapped_count: 1, unmapped_count: 1, pending_count: 0 },
         category_capsules: [],
         tabs: {
           hierarchy_tree: { roots: [], standalone: null },
           top_interests: [{ slug: 'bento-lunch', label: 'Bento Lunch', branch: 'Food > Lunch', pin_count: 3, daily_save_velocity: 22 }],
           arbitrage_gaps: [],
-          cross_surface_matrix: { rows: [], pairs: [] },
+          pairs_triplets: { active_mode: 'pairs', pairs: [], triplets: [], pairs_total: 0, triplets_total: 0 },
           unmapped_emerging: { terms: [{ slug: 'unmapped-tag', label: 'Unmapped Tag', pin_count: 1 }], zero_annotation_pins_count: 0 }
         },
         last_updated_at: '2026-12-10T00:00:00Z'
@@ -432,16 +436,15 @@ describe('54.5 — Pillar 6: Workspace Radar Rising Pins Studio 10-Row Paginatio
     const pulseBytes = Buffer.byteLength(JSON.stringify(budgeted), 'utf8');
     assert.ok(pulseBytes < 900 * 1024, `500-pin Pulse payload (${(pulseBytes / 1024).toFixed(1)} KiB) must stay < 900 KiB`);
 
-    // Radar VM 10-row pagination across ALL 4 Rising Pins views + page resets
+    // Radar VM 10-row pagination across ALL 3 pure Rising Pins views + page resets
     const rig = makeRig('radar', 'window.radarApp()', '/radar');
     const rvm = rig.appInstance;
     assert.equal(rvm.pageSize, 10);
     rvm.pulsePins = raw500.slice(0, 25);
     rvm.freshRocketPins = raw500.slice(25, 48);
     rvm.vaultSurgePins = raw500.slice(48, 63);
-    rvm.creatorBreakouts = Array.from({ length: 16 }, (_, i) => ({ username: `chef${i}`, display_name: `Chef ${i}`, monthly_views: 100000 + i }));
 
-    // 1. Breakout Pins, 2. Fresh Rockets, 3. Vault Surges, 4. Creator Breakouts
+    // 1. Breakout Pins, 2. Fresh Rockets, 3. Vault Surges (Creator Breakouts retired in Phase 2)
     assert.equal(rvm.paginatedActivePulsePins.length, 10);
     rvm.currentPage = 2;
     assert.equal(rvm.paginatedActivePulsePins[0].pin_id, raw500[10].pin_id);
@@ -451,7 +454,7 @@ describe('54.5 — Pillar 6: Workspace Radar Rising Pins Studio 10-Row Paginatio
     rvm.setPulseFeedView('vault_surges');
     assert.equal(rvm.paginatedActivePulsePins.length, 10);
     rvm.setPulseFeedView('creator_breakouts');
-    assert.equal(rvm.paginatedCreatorBreakouts.length, 10);
+    assert.equal(rvm.pulseFeedView, 'breakouts', 'Retired creator_breakouts tab must fall back to breakouts');
     // Rich pin row formatters
     assert.equal(rvm.pinKeywordSlug(raw500[0]), 'easy-dinner-ideas');
     assert.equal(rvm.pinKeywordHref(raw500[0]), '/keywords/easy-dinner-ideas');

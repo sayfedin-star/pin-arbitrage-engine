@@ -453,13 +453,29 @@
     };
   }
 
+  async function runCampaignHeaderAction(state, kind, fid, nbDisabled, toastFn) {
+    if (!fid || !state) return;
+    var isHunt = kind === 'hunt';
+    var toast = function(m, t) { if (typeof toastFn === 'function') toastFn(m, t); else if (win.PAE && typeof win.PAE.toast === 'function') win.PAE.toast(m, t); };
+    if (isHunt && nbDisabled) { toast('Newborn discovery crawl is disabled for this campaign. Enable it in Campaign Settings to run a hunt.', 'warning'); return; }
+    if ((isHunt && state.hdrHunting) || (!isHunt && state.hdrAuditing)) return;
+    if (isHunt) state.hdrHunting = true; else state.hdrAuditing = true;
+    try {
+      var res = await (win.safeApiFetch || win.apiFetch || fetch)('/api/folders/' + encodeURIComponent(fid) + (isHunt ? '/newborn-hunt' : '/dispatch-audit'), { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: '{}' });
+      var d = await res.json().catch(function() { return {}; });
+      if (res.ok || res.status === 202) toast(d.message || (isHunt ? 'Newborn hunt queued for this campaign' : 'Fleet audit dispatched for this campaign'), 'success');
+      else toast(d.message || d.error || ('Request failed (HTTP ' + res.status + ')'), res.status === 409 ? 'warning' : 'error');
+    } catch (e) { toast('Network error: ' + (e && e.message || e), 'error'); } finally { if (isHunt) state.hdrHunting = false; else state.hdrAuditing = false; }
+  }
+
   var studioBaseExports = {
     createStudioBaseMethods: createStudioBaseMethods,
     createVisualFeedMixin: createVisualFeedMixin,
     downloadHdAsset: downloadHdAsset,
     resolveBootstrapFolder: resolveBootstrapFolder,
     isCampaignNewbornDisabled: isCampaignNewbornDisabled,
-    confirmDeleteFolder: confirmDeleteFolderWithInvalidation
+    confirmDeleteFolder: confirmDeleteFolderWithInvalidation,
+    runCampaignHeaderAction: runCampaignHeaderAction
   };
 
   win.PAE = Object.assign({}, win.PAE || {}, studioBaseExports);

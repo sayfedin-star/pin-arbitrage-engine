@@ -365,14 +365,15 @@ export async function runWave2bTierIsolationAndRetiredAliasTests() {
   try {
     await app.ready();
 
-    // 1. Exact mounted route counts: 176 non-HEAD total (148 JSON API, 21 SSR HTML, 7 Static)
+    // 1. Exact mounted route counts: 177 non-HEAD total (149 JSON API, 21 SSR HTML, 7 Static)
     // Note: GET /api/health is registered before app.addHook('onRoute'), so include it explicitly & verify live 200
     const allNonHead = new Set([...mountedNonHead, 'GET /api/health']);
     const apiRoutes = [...allNonHead].filter((r) => r.includes(' /api/'));
     const staticRoutes = [...allNonHead].filter((r) => /^GET (?:\/pae-shell\.js|\/vendor\/|\/assets\/js\/|\/favicon\.|\/robots\.txt)/.test(r));
     const ssrRoutes = [...allNonHead].filter((r) => !r.includes(' /api/') && !staticRoutes.includes(r));
-    assert.equal(allNonHead.size, 176, `Expected 176 total non-HEAD routes, got ${allNonHead.size}`);
-    assert.equal(apiRoutes.length, 148, `Expected 148 JSON API routes, got ${apiRoutes.length}`);
+    assert.ok(allNonHead.has('POST /api/folders/:id/tracked-pins/dismiss'), 'Phase 2C bulk dismiss route must be mounted');
+    assert.equal(allNonHead.size, 177, `Expected 177 total non-HEAD routes, got ${allNonHead.size}`);
+    assert.equal(apiRoutes.length, 149, `Expected 149 JSON API routes, got ${apiRoutes.length}`);
     assert.equal(ssrRoutes.length, 21, `Expected 21 SSR HTML routes, got ${ssrRoutes.length}`);
     assert.equal(staticRoutes.length, 7, `Expected 7 Static routes, got ${staticRoutes.length}`);
 

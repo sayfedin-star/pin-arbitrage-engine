@@ -11,8 +11,12 @@ import { getScopedTaxonomyIntelligence, getScopedTaxonomyPins } from './scoped-t
 
 export async function getCampaignTaxonomyIntelligence(sql, folderId, {
   workspaceId = DEFAULT_WORKSPACE_ID, surface = 'all', includeRelated = null, tree = '', q = '',
-  sort = 'velocity', page = 1, limit = 25, tab = '', tabPage = 1, tabLimit = 40, tabSort = '',
-  pairsMode = 'pairs', refresh = false, includeAll = false, verifiedFolder = null
+  sort = 'velocity', page = 1, limit = 25, tab = '',
+  tabPage = undefined, tab_page = undefined,
+  tabLimit = undefined, tab_limit = undefined,
+  tabSort = undefined, tab_sort = undefined,
+  pairsMode = undefined, pairs_mode = undefined,
+  refresh = false, includeAll = false, verifiedFolder = null
 } = {}) {
   return await getScopedTaxonomyIntelligence(sql, {
     scope: 'campaign',
@@ -26,10 +30,10 @@ export async function getCampaignTaxonomyIntelligence(sql, folderId, {
     page,
     limit,
     tab,
-    tabPage,
-    tabLimit,
-    tabSort,
-    pairsMode,
+    tabPage: tabPage ?? tab_page ?? 1,
+    tabLimit: tabLimit ?? tab_limit ?? 40,
+    tabSort: tabSort ?? tab_sort ?? '',
+    pairsMode: pairsMode ?? pairs_mode ?? 'pairs',
     refresh,
     includeAll,
     verifiedFolder
@@ -37,8 +41,9 @@ export async function getCampaignTaxonomyIntelligence(sql, folderId, {
 }
 
 export async function getCampaignTaxonomyPins(sql, folderId, {
-  workspaceId = DEFAULT_WORKSPACE_ID, surface = 'all', includeRelated = null, tags = [], tree = '', mode = 'all',
-  page = 1, limit = 48, sort = 'velocity', refresh = false, verifiedFolder = null
+  workspaceId = DEFAULT_WORKSPACE_ID, surface = 'all', includeRelated = null, tags = [], tree = '', branch = '',
+  standalone = false, term = '', mode = 'all', page = 1, limit = 48, offset = null, sort = 'velocity',
+  refresh = false, verifiedFolder = null
 } = {}) {
   return await getScopedTaxonomyPins(sql, {
     scope: 'campaign',
@@ -48,9 +53,13 @@ export async function getCampaignTaxonomyPins(sql, folderId, {
     includeRelated,
     tags,
     tree,
+    branch,
+    standalone,
+    term,
     mode,
     page,
     limit,
+    offset,
     sort,
     refresh,
     verifiedFolder

@@ -131,17 +131,17 @@ describe('24. Stage 1 — P0-1.1b Post-Crawl Seed Gating & Unhydrated Stubs', ()
       if (/WITH visible_links/i.test(q)) return [{ owned: true, anchor_ts: '2026-12-06T00:00:00.000Z' }];
       if (/WITH visible_pins/i.test(q)) return [{ pin_id: '900000000111' }];
       if (/WITH caller_links AS/i.test(q)) return [{ owned: true, other_workspace_count: 0 }];
-      if (/FROM campaign_pin_graph_seeds s/i.test(q)) {
+      if (/FROM seed_rows s/i.test(q)) {
         return [
           {
-            folder_id: 20, workspace_id: 2, seed_pin_id: '900000000111', source_type: 'manual',
-            status: 'queued', last_crawled_at: '2026-12-01T00:00:00.000Z', created_at: '2026-12-06T00:00:00.000Z',
-            title: 'WS1 Secret Title', image_url: 'https://i.pinimg.com/secret.jpg',
-            domain: 'ws1-secret.example', save_count: 9999, repin_count: 555, daily_save_velocity: 88
+            folder_id: 20, workspace_id: 2, seed_pin_id: '900000000111', is_manual: true, seed_origin: 'manual',
+            source_type: 'manual', status: 'queued', last_crawled_at: null, created_at: '2026-12-06T00:00:00.000Z',
+            title: 'Queued &amp; Hydrated Seed', image_url: 'https://i.pinimg.com/queued.jpg',
+            domain: 'queued.example', save_count: 9999, repin_count: 555, daily_save_velocity: 88
           },
           {
-            folder_id: 20, workspace_id: 2, seed_pin_id: '900000000222', source_type: 'manual',
-            status: 'crawled', last_crawled_at: '2026-12-06T02:00:00.000Z', created_at: '2026-12-06T00:00:00.000Z',
+            folder_id: 20, workspace_id: 2, seed_pin_id: '900000000222', is_manual: true, seed_origin: 'manual',
+            source_type: 'manual', status: 'crawled', last_crawled_at: '2026-12-06T02:00:00.000Z', created_at: '2026-12-06T00:00:00.000Z',
             title: 'Crawled &amp; Safe', image_url: 'https://i.pinimg.com/ok.jpg',
             domain: 'safe.example', save_count: 400, repin_count: 50, daily_save_velocity: 12
           }
@@ -167,12 +167,14 @@ describe('24. Stage 1 — P0-1.1b Post-Crawl Seed Gating & Unhydrated Stubs', ()
     assert.match(otherSection, /JOIN campaign_pin_graph_seeds cpgs ON cpgs\.seed_pin_id = cgn\.seed_pin_id[\s\S]*cpgs\.status = 'crawled'/i);
 
     const listed = await listCampaignPinGraphSeeds(sql, { folderId: 20, workspaceId: 2 });
-    assert.match(sql.calls.find((c) => /FROM campaign_pin_graph_seeds s/i.test(c.sql)).sql, /LEFT JOIN universal_master_pins ump[\s\S]*s\.status = 'crawled'/i);
+    const seedQuerySql = sql.calls.find((c) => /FROM seed_rows s/i.test(c.sql)).sql;
+    assert.match(seedQuerySql, /LEFT JOIN universal_master_pins ump\s+ON ump\.pin_id = s\.seed_pin_id/i);
+    assert.match(seedQuerySql, /FROM unified_seeds u/i);
 
-    const queuedStub = listed.find((s) => s.seed_pin_id === '900000000111');
+    const queuedSeed = listed.find((s) => s.seed_pin_id === '900000000111');
     assert.deepEqual(
-      [queuedStub.title, queuedStub.image_url, queuedStub.domain, queuedStub.save_count, queuedStub.repin_count, queuedStub.daily_save_velocity, queuedStub.last_crawled_at],
-      ['', null, '', null, null, null, null]
+      [queuedSeed.status, queuedSeed.title, queuedSeed.image_url, queuedSeed.domain, queuedSeed.save_count, queuedSeed.repin_count, queuedSeed.daily_save_velocity, queuedSeed.last_crawled_at, queuedSeed.is_manual, queuedSeed.can_remove],
+      ['queued', 'Queued & Hydrated Seed', 'https://i.pinimg.com/queued.jpg', 'queued.example', 9999, 555, 88, null, true, true]
     );
     const crawledSeed = listed.find((s) => s.seed_pin_id === '900000000222');
     assert.equal(crawledSeed.title, 'Crawled & Safe');

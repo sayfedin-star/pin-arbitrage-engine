@@ -359,7 +359,9 @@ export async function runPhase1Seam349FuzzAndProbesPg16Tests(sql) {
     await tx`INSERT INTO public.competitor_board_pins (competitor_id, board_id, pin_id, discovered_at) VALUES (${cpMet.id}, 'b1', ${pBoard}, NOW());`;
     await tx`INSERT INTO public.folder_competitor_items (folder_id, workspace_id, competitor_id, is_active, tracking_mode) VALUES (${f1.id}, ${ws1.id}, ${cpMet.id}, TRUE, 'metrics_only');`;
 
-    assert.equal((await queryCampaignSurfaceCounts(tx, { fid: f1.id, wid: ws1.id })).creators, 0);
+    const s82Counts = await queryCampaignSurfaceCounts(tx, { fid: f1.id, wid: ws1.id });
+    assert.equal('creators' in s82Counts, false, 'Phase 2 purges retired creators surface from taxonomy counts');
+    assert.equal(s82Counts.all, 2, 'Only topic-pure SERP seed + Related candidate must count (0 competitor_board_pins bleed)');
     const cgnRow = (await queryCampaignScopedPinMetrics(tx, { fid: f1.id, wid: ws1.id })).find((r) => r.pin_id === pCgn);
     assert.ok(cgnRow && cgnRow.ws_vel === null, 'S8-2: cgn_fb.daily_velocity must stay null');
     assert.equal((await queryKeywordScopedPinMetrics(tx, { kid: kw.id, wid: ws1.id })).find((r) => r.pin_id === pCgn)?.ws_vel ?? null, null);

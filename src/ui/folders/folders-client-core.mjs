@@ -90,9 +90,10 @@ export function getFoldersClientCoreMembers() {
           if (ev && (ev.metaKey || ev.ctrlKey || ev.shiftKey || ev.altKey || (ev.button !== undefined && ev.button !== 0))) return;
           if (ev && typeof ev.preventDefault === 'function') ev.preventDefault();
           this.taxStudioActiveTab = 'pairs';
+          this.taxStudioPairsMode = 'pairs';
           this.switchRoom('taxonomy', { query: '?tab=pairs' });
-          if (this.campTaxLoaded && typeof this.setTaxStudioTab === 'function') {
-            this.setTaxStudioTab('pairs');
+          if (this.campTaxLoaded && typeof this.taxStudioSetTab === 'function') {
+            this.taxStudioSetTab('pairs');
           }
         },
 
