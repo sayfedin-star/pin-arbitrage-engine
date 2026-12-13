@@ -70,7 +70,6 @@ export async function unlinkCreatorFromFolder(sql, folderId, competitorId, { wor
     `;
     await tx`UPDATE keyword_folders SET updated_at = NOW() WHERE id = ${numericFolder} AND workspace_id = ${wid};`;
     if (Array.isArray(updated) && updated.length > 0) {
-      await tx`UPDATE competitor_profiles SET source_folder_id = NULL WHERE id = ${numericComp} AND source_folder_id = ${numericFolder};`;
       const [prof] = await tx`SELECT username FROM competitor_profiles WHERE id = ${numericComp} LIMIT 1;`;
       const cleanUser = normalizePinterestUsername(prof?.username || '');
       const [rem] = await tx`

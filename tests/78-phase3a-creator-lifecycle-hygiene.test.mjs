@@ -23,6 +23,11 @@ import { markCompetitorRemoved404, pruneDeadZeroOneCreators, syncCompetitorProfi
 import * as creatorIngestMod from '../src/modules/creators/creator-ingest.mjs';
 import { autoDiscoverFolderCreatorsForKeyword, linkCreatorToFolder, unlinkCreatorFromFolder } from '../src/modules/keywords/folders-creators.mjs';
 import { listFoldersLite } from '../src/modules/keywords/folders-read.mjs';
+import { queryFolderOverviewAuxCounts } from '../src/modules/keywords/folders-crossover-sql.mjs';
+import { queryWatchlistCampaignMaps } from '../src/modules/workspaces/watchlist-formatter.mjs';
+import { upsertWatchlistItem } from '../src/modules/workspaces/watchlist-service.mjs';
+import { buildWorkspaceAdmittedPinsCtesSql } from '../src/modules/domains/workspace-domain-pins-sql.mjs';
+import { assertFullSweepOrUpgrade } from '../src/routes/creators-dispatch-helpers.mjs';
 import { queryAutocompleteCreators } from '../src/modules/search/autocomplete-queries.mjs';
 import { runPhase1ABatchPulse } from '../scripts/lib/creator-velocity-phase1a.mjs';
 import { resolveAssignedAccountIds } from '../scripts/lib/creator-velocity-worker-slices.mjs';
@@ -379,6 +384,7 @@ describe('78.4 Multi-Workspace Soft-Unlink, Dismissal Memory, Zero SSR Bloat & A
 
     await unlinkCreatorFromFolder(sql, 20, 90, { workspaceId: 2 });
     assert.deepEqual([state.wctp[1].is_active, state.creators.length], [false, 0]);
+    assert.equal(sql.calls.some((c) => /source_folder_id/i.test(c.sql)), false, 'unlinkCreatorFromFolder must never reference retired competitor_profiles.source_folder_id');
 
     const reapSql = createMockSql(() => []);
     await reapOrphanedCreatorsAfterUnlink(reapSql, [90], 2);
@@ -394,9 +400,34 @@ describe('78.4 Multi-Workspace Soft-Unlink, Dismissal Memory, Zero SSR Bloat & A
     assert.match(acSql.calls[0].sql, /fci_own\.is_active = TRUE/i);
     assert.match(acSql.calls[0].sql, /removed_404/i);
 
-    const flSql = createMockSql(() => []);
+    const [flSql, wlFmtSql, auxSql, domPinSql, upgSql] = Array.from({ length: 5 }, () => createMockSql(() => []));
     await listFoldersLite(flSql, { workspaceId: 1 });
     assert.ok(flSql.calls.some((c) => /fci\.is_active = TRUE/i.test(c.sql)));
+    await queryWatchlistCampaignMaps(wlFmtSql, 1, [{ entity_type: 'creator', entity_key: 'shared_brand' }]);
+    assert.ok(wlFmtSql.calls.some((c) => /FROM folder_competitor_items fci/i.test(c.sql) && /fci\.is_active = TRUE/i.test(c.sql)));
+    await queryFolderOverviewAuxCounts(auxSql, 10, 1);
+    assert.ok(auxSql.calls.some((c) => /fci\.is_active = TRUE/i.test(c.sql) && /removed_404/i.test(c.sql)));
+    await domPinSql`WITH ${buildWorkspaceAdmittedPinsCtesSql(domPinSql, 1)} SELECT 1;`;
+    assert.match(domPinSql.calls[0].sql, /ws_owned_creators AS \([\s\S]*fci\.is_active = TRUE/i);
+    await assertFullSweepOrUpgrade(upgSql, {
+      ownedTargets: [{ id: 90, username: 'c_id', hasFullSweep: false, isWatchlisted: false }, { id: null, username: 'c_uname', hasFullSweep: false, isWatchlisted: false }],
+      body: { upgrade_to_full_sweep: true }, workspaceId: 1, crawlMode: 'sharded_boards', dryRun: false
+    });
+    assert.ok(upgSql.calls.some((c) => /UPDATE folder_competitor_items\b/i.test(c.sql) && /AND is_active = TRUE/i.test(c.sql)));
+    assert.ok(upgSql.calls.some((c) => /UPDATE folder_competitor_items fci/i.test(c.sql) && /fci\.is_active = TRUE/i.test(c.sql)));
+
+    // Watchlist upsert blocks cached Personal Accounts (422) & not_found (404) with 0 DB inserts
+    const wlGuardSql = createMockSql((q, vals) => {
+      if (/FROM trends_cache/i.test(q) && /filter_key = ANY/i.test(q)) {
+        const key = (vals[2] || [])[0];
+        if (key === 'personal_wl') return [{ filter_key: 'personal_wl', payload: { classification: 'personal', is_personal_account: true } }];
+        if (key === 'gone_wl') return [{ filter_key: 'gone_wl', payload: { classification: 'not_found', is_personal_account: false } }];
+      }
+      return [];
+    });
+    await assert.rejects(() => upsertWatchlistItem(wlGuardSql, { workspaceId: 1, entityType: 'creator', entityKey: 'personal_wl' }), (e) => e.status === 422 && e.code === 'PERSONAL_ACCOUNT_NOT_ELIGIBLE');
+    await assert.rejects(() => upsertWatchlistItem(wlGuardSql, { workspaceId: 1, entityType: 'creator', entityKey: 'gone_wl' }), (e) => e.status === 404 && e.code === 'CREATOR_NOT_FOUND');
+    assert.equal(wlGuardSql.calls.some((c) => /INSERT INTO (?:workspace_watchlist|competitor_profiles)/i.test(c.sql)), false);
   });
 });
 

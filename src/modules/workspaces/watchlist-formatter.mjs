@@ -107,6 +107,7 @@ export async function queryWatchlistCampaignMaps(sql, wid, rawRows = []) {
           JOIN competitor_profiles cp ON cp.id = fci.competitor_id
           JOIN keyword_folders kf ON kf.id = fci.folder_id AND kf.workspace_id = fci.workspace_id
           WHERE fci.workspace_id = ${wid}
+            AND fci.is_active = TRUE
             AND LOWER(LTRIM(BTRIM(cp.username), '@')) = ANY(${uniqCreators}::text[])
           ORDER BY creator_key ASC, kf.id ASC;
         `

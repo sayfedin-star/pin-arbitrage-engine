@@ -256,10 +256,10 @@ export async function assertFullSweepOrUpgrade(sql, {
         } else if (fid === null && sortedCampIds.length > 0) {
           await tx`
             UPDATE folder_competitor_items
-            SET tracking_mode = 'full_sweep',
-                is_active = TRUE
+            SET tracking_mode = 'full_sweep'
             WHERE workspace_id = ${wid}
-              AND competitor_id = ANY(${sortedCampIds}::int[]);
+              AND competitor_id = ANY(${sortedCampIds}::int[])
+              AND is_active = TRUE;
           `;
         }
 
@@ -272,6 +272,7 @@ export async function assertFullSweepOrUpgrade(sql, {
             WHERE fci.competitor_id = cp.id
               AND fci.workspace_id = ${wid}
               AND (${fid}::int IS NULL OR fci.folder_id = ${fid})
+              AND (${fid}::int IS NOT NULL OR fci.is_active = TRUE)
               AND LOWER(cp.username) = ANY(${sortedCampUsers}::text[]);
           `;
         }
