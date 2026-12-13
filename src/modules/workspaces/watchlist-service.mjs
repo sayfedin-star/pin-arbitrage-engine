@@ -27,6 +27,7 @@ import {
   assertPinAdmissibleInWorkspace,
   assertDomainAdmissibleInWorkspace
 } from './pin-admission-sql.mjs';
+import { lookupCreatorNonBusinessCacheBatch } from '../fanout/creator-metrics-due-sql.mjs';
 import { formatWatchlistMutationRow } from './watchlist-formatter.mjs';
 
 export { listWatchlist } from './watchlist-queries.mjs';
@@ -88,6 +89,25 @@ export async function upsertWatchlistItem(sql, {
     await assertPinAdmissibleInWorkspace(sql, cleanKey, wid, { throwOnMissing: true });
   } else if (cleanType === 'domain') {
     await assertDomainAdmissibleInWorkspace(sql, cleanKey, wid);
+  } else if (cleanType === 'creator') {
+    const nonBizMap = await lookupCreatorNonBusinessCacheBatch(sql, [cleanKey]);
+    const cached = nonBizMap.get(cleanKey);
+    if (cached) {
+      const cls = String(cached.classification || '').trim().toLowerCase();
+      if (cls === 'personal' || cached.is_personal_account === true) {
+        throw Object.assign(
+          new Error(`@${cleanKey} is a Pinterest Personal Account lacking business reach metrics and cannot be watchlisted.`),
+          { status: 422, statusCode: 422, code: 'PERSONAL_ACCOUNT_NOT_ELIGIBLE' }
+        );
+      }
+      if (cls === 'dead_shell' || cls === 'not_found') {
+        const status = cls === 'not_found' ? 404 : 422;
+        throw Object.assign(
+          new Error(`@${cleanKey} is not an active Pinterest business account (${cls}) and cannot be watchlisted.`),
+          { status, statusCode: status, code: cls === 'not_found' ? 'CREATOR_NOT_FOUND' : 'CREATOR_NOT_ELIGIBLE' }
+        );
+      }
+    }
   }
 
   const rawMode = sweepMode !== undefined ? sweepMode : creatorTrackingMode;
