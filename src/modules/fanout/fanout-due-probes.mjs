@@ -5,7 +5,7 @@
  * with strict 1-to-1 predicate parity against the 3 zero-cookie operational fan-out prongs:
  *   - Prong 1 (`creators`): Shares `buildCreatorProfileDueWhereSql` (20h refresh, 60m attempt
  *     cooldown, `'creator_profile_neg'` negative cache), enforces live-pin quarantine & excludes `candidate_graph_nodes`
- *   - Prong 2 (`domains`): Reuses `buildWhoisDueWhereFrag` and `buildAdsDueWhereFrag({ retryFailedDays: 14 })`,
+ *   - Prong 2 (`domains`): Reuses `buildWhoisDueWhereFrag` and `buildAdsDueWhereFrag` (unified 24h failed/shielded cooldown, 14d resolved refresh),
  *     materialized `surface_pins`, canonical external FQDN+IDN parity, live-pin quarantine & pin-backed rollup freshness
  *   - Prong 3 (`taxonomy`): Shares `resolveTaxonomyScopePolicy`, unified `(fid, kid)` precedence,
  *     single-pass raw JSONB annotations -> `interestSlugPgExprSql`, uncached-first priority,
@@ -165,7 +165,7 @@ export async function probeDomainsDue(sql, { workspaceId, folderId = null } = {}
 
   const surfacePinsFrag = buildDomainSurfacePinsFrag(wid, fid);
   const whoisDueFrag = buildWhoisDueWhereFrag({ forceRefresh: false });
-  const adsDueFrag = buildAdsDueWhereFrag({ forceRefresh: false, retryFailedDays: 14 });
+  const adsDueFrag = buildAdsDueWhereFrag({ forceRefresh: false });
   const queryFrag = sqlFrag`
     SELECT EXISTS (
       SELECT 1 FROM (
@@ -194,7 +194,7 @@ export async function probeDomainsDue(sql, { workspaceId, folderId = null } = {}
         UNION ALL
         SELECT 1 WHERE EXISTS (
           WITH ws_ignored AS MATERIALIZED (SELECT kip.keyword_id, kip.pin_id FROM keyword_ignored_pins kip WHERE kip.workspace_id = ${wid}),
-               ws_dir AS MATERIALIZED (SELECT dir.domain, dir.refreshed_at FROM domain_intelligence_rollup dir WHERE dir.workspace_id = ${wid}),
+               ws_dir AS MATERIALIZED (SELECT dir.domain, dir.refreshed_at FROM domain_intelligence_rollup dir WHERE dir.workspace_id = ${wid} AND dir.domain <> 'uploaded by user'),
                surface_pins AS MATERIALIZED (SELECT sp.pin_id FROM (${surfacePinsFrag}) sp)
           SELECT 1
           FROM surface_pins sp

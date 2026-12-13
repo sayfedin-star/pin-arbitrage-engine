@@ -134,7 +134,7 @@ export async function checkPinBackedRollupDue(sql, { workspaceId = null, folderI
       SELECT 1
       FROM ext_domains ed
       LEFT JOIN domain_intelligence_rollup dir
-        ON dir.workspace_id = ed.workspace_id AND dir.domain = ed.domain
+        ON dir.workspace_id = ed.workspace_id AND dir.domain = ed.domain AND dir.domain <> 'uploaded by user'
       WHERE ed.has_pin = TRUE
         AND ${ELIGIBLE_ED_DOMAIN_FRAG}
         AND (dir.domain IS NULL OR dir.refreshed_at < NOW() - INTERVAL '60 minutes')
@@ -228,7 +228,7 @@ export async function runDomainAdsEnrich(sql, {
   }
 
   const scopeCte = buildWorkspaceExternalDomainsCteSql(workspaceId, { folderId });
-  const adsWhere = buildAdsDueWhereFrag({ forceRefresh, retryFailedDays: 14, workerIndex, workerTotal });
+  const adsWhere = buildAdsDueWhereFrag({ forceRefresh, workerIndex, workerTotal });
 
   let processedCount = 0;
   let batchCount = 0;
@@ -249,7 +249,7 @@ export async function runDomainAdsEnrich(sql, {
       LEFT JOIN domain_facts df ON df.domain = sed.domain
       WHERE (
         ${excludeArr.length === 0} = TRUE
-        OR NOT (LOWER(BTRIM(sed.domain)) = ANY(${excludeArr}::text[]))
+        OR NOT (sed.domain = ANY(${excludeArr}::text[]))
       )
       AND (${adsWhere})
       ORDER BY sed.visibility_score DESC, sed.total_saves DESC
@@ -286,7 +286,7 @@ export async function runDomainAdsEnrich(sql, {
       const chunkResults = await Promise.all(
         chunk.map(async (domain) => {
           try {
-            return await fetchAdNetworkFn(sql, domain, { forceRefresh, workspaceId });
+            return await fetchAdNetworkFn(sql, domain, { forceRefresh, throwOnDbError: true, workspaceId });
           } catch (err) {
             if (err?.isDbError || isFatalPgSqlError(err)) throw err;
             console.warn(
