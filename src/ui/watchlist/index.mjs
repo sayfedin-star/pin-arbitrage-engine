@@ -40,7 +40,7 @@ ${renderSharedDocumentHead({
 
 ${renderAppSidebar({
   activeNav: 'watchlist',
-  refreshHandler: 'loadWatchlist()',
+  refreshHandler: 'loadWatchlist(true)',
   refreshLoadingExpr: 'isLoading'
 })}
 

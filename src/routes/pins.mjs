@@ -19,6 +19,8 @@ import { parseStrictPositiveInt } from '../modules/workspaces/entity-lifecycle.m
 import { assertKeywordInWorkspace } from '../modules/keywords/service.mjs';
 import { API_ERROR_RESPONSES } from './schemas/hot-responses.mjs';
 import { PIN_DOSSIER_200_SCHEMA } from './schemas/pin-dossier-schema.mjs';
+import { pinDossierCache } from '../lib/cache-registry.mjs';
+import { hasForceRefreshQuery } from '../http/conditional-cache.mjs';
 import {
   apiOk,
   apiError,
@@ -29,6 +31,19 @@ import {
 import { registerPinRelatedRoutes } from './pins-related-routes.mjs';
 import { registerPinMutationRoutes } from './pins-mutation-routes.mjs';
 import { schedulePostCrawlFanout } from '../modules/fanout/post-crawl-fanout.mjs';
+
+const sqlInstanceTags = new WeakMap();
+let nextSqlInstanceTag = 1;
+
+function getSqlInstanceTag(sql) {
+  if (!sql || (typeof sql !== 'function' && typeof sql !== 'object')) return 0;
+  let tag = sqlInstanceTags.get(sql);
+  if (!tag) {
+    tag = nextSqlInstanceTag++;
+    sqlInstanceTags.set(sql, tag);
+  }
+  return tag;
+}
 
 export async function pinsRoutesPlugin(app) {
   registerPinRelatedRoutes(app);
@@ -63,7 +78,7 @@ export async function pinsRoutesPlugin(app) {
 
   // 2B. GET /api/pins/:pin_id/annotations-intel
   app.get('/api/pins/:pin_id/annotations-intel', async (request) => {
-    const { sql, workspaceId, env, ctx, searchParams } = request.paeApi;
+    const { sql, workspaceId, env, ctx } = request.paeApi;
     const pinId = String(request.params?.pin_id || '');
     const effectiveWid = Number.isInteger(Number(workspaceId)) && Number(workspaceId) > 0 ? Number(workspaceId) : 1;
     if (!pinId || !isValidPinId(pinId)) {
@@ -82,33 +97,43 @@ export async function pinsRoutesPlugin(app) {
       throw ownErr;
     }
     try {
-      const force = searchParams.get('refresh') === 'true' || searchParams.get('force') === 'true';
-      const result = await fetchPinAnnotationsIntel({
-        sql,
-        pinId,
-        workspaceId: effectiveWid,
-        force,
-        concurrency: 4,
-        maxItems: MAX_VISUAL_ANNOTATION_TAGS,
-        overallTimeoutMs: 10500,
-        perRequestTimeoutMs: 3500,
-        env,
-        ...(typeof env?.FETCH_INTEREST_VOLUME === 'function' ? { fetchInterestFn: env.FETCH_INTEREST_VOLUME } : {})
-      });
+      const force = hasForceRefreshQuery(request);
+      const cacheKey = `ws:${effectiveWid}:ann-intel:${pinId}:sql:${getSqlInstanceTag(sql)}`;
+      const fetchAnnotations = async () => {
+        const fresh = await fetchPinAnnotationsIntel({
+          sql,
+          pinId,
+          workspaceId: effectiveWid,
+          force,
+          concurrency: 4,
+          maxItems: MAX_VISUAL_ANNOTATION_TAGS,
+          overallTimeoutMs: 10500,
+          perRequestTimeoutMs: 3500,
+          env,
+          ...(typeof env?.FETCH_INTEREST_VOLUME === 'function' ? { fetchInterestFn: env.FETCH_INTEREST_VOLUME } : {})
+        });
+        if (fresh?.found && (force || Number(fresh.payload?.fetched_live || fresh.payload?.fresh_fetched || 0) > 0)) {
+          schedulePostCrawlFanout({
+            sql,
+            env,
+            ctx,
+            workspaceId: effectiveWid,
+            source: 'pin_annotations_intel',
+            scopes: ['pins', 'taxonomy']
+          });
+        }
+        return fresh;
+      };
+      const result = force
+        ? await fetchAnnotations()
+        : await pinDossierCache.getOrFetch(cacheKey, fetchAnnotations, {
+            ttlMs: 30_000,
+            shouldCache: (val) => Boolean(val && val.found && val.payload && val.payload.success !== false)
+          });
       if (!result.found) {
         return jsonResponse({ success: false, error: 'NOT_FOUND', message: `Pin not found for pin_id: ${pinId}`, pin_id: pinId }, 404, 0);
       }
-      if (force || Number(result.payload?.fetched_live || result.payload?.fresh_fetched || 0) > 0) {
-        schedulePostCrawlFanout({
-          sql,
-          env,
-          ctx,
-          workspaceId: effectiveWid,
-          source: 'pin_annotations_intel',
-          scopes: ['pins', 'taxonomy']
-        });
-      }
-      return jsonResponse(result.payload, 200, 0);
+      return jsonResponse(result.payload, 200, force ? 0 : 15);
     } catch (err) {
       return jsonResponse({ success: false, error: 'ANNOTATIONS_INTEL_ERROR', message: redactSecrets(err.message), pin_id: pinId }, 500, 0);
     }
@@ -198,7 +223,7 @@ export async function pinsRoutesPlugin(app) {
           message: dossier?.message || (isUnavailable ? 'Pin database is temporarily unavailable. Please retry.' : `Pin dossier not found for pin_id: ${pinId}`)
         }, isUnavailable ? 503 : 404);
       }
-      return jsonResponse(dossier, 200, 0);
+      return jsonResponse(dossier, 200, bypassCache ? 0 : 15);
     } catch (err) {
       return jsonResponse({ success: false, error: 'INTERNAL_ERROR', message: redactSecrets(err.message), pin_id: pinId }, 500);
     }

@@ -5,7 +5,7 @@
  *
  * Unified Fast Offline Static Verifier (Zero DB, Zero Network):
  * 1. Parses 100% of `.mjs` files across `src/`, `scripts/`, `workers/`, and `tests/` via Acorn.
- * 2. Compiles inline `<script>` blocks across all 8 SSR UI page renderers via `new vm.Script`.
+ * 2. Compiles inline `<script>` blocks across all 10 SSR UI page renderers via `new vm.Script`.
  * 3. Verifies balanced `<main>` / `<div>` DOM tags, Campaign Folders Room hierarchy, and
  *    Alpine.js `<template x-if>` single-root element nesting across all SSR views.
  */
@@ -245,21 +245,26 @@ function validateClassicScript(code, filename) {
 function validateShellAssets(rootDir) {
   let checkedCount = 0;
   const paeShellPath = path.join(rootDir, 'public', 'pae-shell.js');
-  if (fs.existsSync(paeShellPath)) {
-    validateClassicScript(fs.readFileSync(paeShellPath, 'utf8'), 'public/pae-shell.js');
-    checkedCount++;
+  if (!fs.existsSync(paeShellPath)) {
+    throw new Error('FAIL [shell-asset]: Missing public/pae-shell.js.');
   }
+  validateClassicScript(fs.readFileSync(paeShellPath, 'utf8'), 'public/pae-shell.js');
+  checkedCount++;
+
   const shellDir = path.join(rootDir, 'public', 'shell');
-  if (fs.existsSync(shellDir)) {
-    const shellFiles = fs.readdirSync(shellDir, { withFileTypes: true })
-      .filter((entry) => entry.isFile() && entry.name.endsWith('.js'))
-      .map((entry) => entry.name)
-      .sort();
-    for (const fileName of shellFiles) {
-      const fullPath = path.join(shellDir, fileName);
-      validateClassicScript(fs.readFileSync(fullPath, 'utf8'), `public/shell/${fileName}`);
-      checkedCount++;
-    }
+  const shellFiles = fs.existsSync(shellDir)
+    ? fs.readdirSync(shellDir, { withFileTypes: true })
+        .filter((entry) => entry.isFile() && entry.name.endsWith('.js'))
+        .map((entry) => entry.name)
+        .sort()
+    : [];
+  if (shellFiles.length !== 6) {
+    throw new Error(`FAIL [shell-asset]: Expected 6 public/shell/*.js modules (got ${shellFiles.length}).`);
+  }
+  for (const fileName of shellFiles) {
+    const fullPath = path.join(shellDir, fileName);
+    validateClassicScript(fs.readFileSync(fullPath, 'utf8'), `public/shell/${fileName}`);
+    checkedCount++;
   }
   if (typeof PAE_SHELL_TEXT !== 'string' || PAE_SHELL_TEXT.trim().length === 0) {
     throw new Error('FAIL [shell-asset]: Concatenated PAE_SHELL_TEXT is empty.');
@@ -347,9 +352,8 @@ export function runSyntaxAndTemplateChecks(rootDir = process.cwd()) {
   // 1B. Validate syntax of all extracted content-hashed client JS assets via vm.Script + Acorn
   const clientAssetCount = validateExtractedClientJsAssets();
 
-  // 2. Render all 10 SSR UI page renderers (17 variants including folder-scoped, taxonomy, settings & inbox views) with zero DB/network
+  // 2. Render all 10 SSR UI page renderers (16 active variants including folder-scoped, taxonomy & settings views) with zero DB/network
   const foldersSettingsHtml = getCampaignFoldersPageHtml('test_folder_123', 'settings');
-  const foldersInboxHtml = getCampaignFoldersPageHtml('test_folder_123', 'inbox');
   const foldersTaxonomyHtml = getCampaignFoldersPageHtml('test_folder_123', 'taxonomy');
   const ssrPages = [
     ['dashboard-ui', getDashboardHtml('test_folder_123')],
@@ -357,7 +361,6 @@ export function runSyntaxAndTemplateChecks(rootDir = process.cwd()) {
     ['keywords-ui (folder-scoped)', getKeywordsPageHtml('', '', 'test_folder_123')],
     ['pin-details-ui', getPinDetailPageHtml('1098245059167667976')],
     ['campaign-folders-ui', getCampaignFoldersPageHtml()],
-    ['campaign-folders-ui (inbox)', foldersInboxHtml],
     ['campaign-folders-ui (taxonomy)', foldersTaxonomyHtml],
     ['campaign-folders-ui (settings)', foldersSettingsHtml],
     ['domains-ui', getDomainsPageHtml('example.com')],
@@ -383,9 +386,8 @@ export function runSyntaxAndTemplateChecks(rootDir = process.cwd()) {
     totalXIfTemplates += verifyAlpineTemplateXIfSingleRoot(tree, label);
   }
 
-  // 4. Verify Campaign Folders Room 1 / Room 5 / VIEW A / VIEW B sibling & ancestor hierarchy (settings, inbox & taxonomy views)
+  // 4. Verify Campaign Folders Room 1 / Room 5 / VIEW A / VIEW B sibling & ancestor hierarchy (settings & taxonomy views)
   verifyCampaignFoldersHierarchy(foldersSettingsHtml, 'campaign-folders-ui (settings)');
-  verifyCampaignFoldersHierarchy(foldersInboxHtml, 'campaign-folders-ui (inbox)');
   verifyCampaignFoldersHierarchy(foldersTaxonomyHtml, 'campaign-folders-ui (taxonomy)');
 
   // 5. Verify GitHub Workflow Zero-Secret Vault Isolation & Dual-Mode VPS/InstaBox Hygiene

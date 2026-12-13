@@ -12,6 +12,19 @@ export function getPinDetailsClientRelatedTrackMembers() {
 
         async ensureRelatedCampaignFoldersLoaded() {
           if (this.relatedCampaignOptionsLoaded || (Array.isArray(this.v4CampaignFolders) && this.v4CampaignFolders.length > 0)) return;
+          if (typeof this._fetchCampaignFoldersLite === 'function') {
+            try { await this._fetchCampaignFoldersLite(); } catch (_) {}
+            return;
+          }
+          const boot = (typeof window !== 'undefined' && window.PAE && typeof window.PAE.getBootstrapSlice === 'function')
+            ? window.PAE.getBootstrapSlice('folders')
+            : null;
+          const bootFolders = Array.isArray(boot?.folders) ? boot.folders : (Array.isArray(boot) ? boot : null);
+          if (bootFolders !== null) {
+            this.v4CampaignFolders = bootFolders;
+            this.relatedCampaignOptionsLoaded = true;
+            return;
+          }
           this.relatedCampaignOptionsLoaded = true;
           try {
             const fetcher = typeof window !== 'undefined' ? (window.safeApiFetch || fetch) : fetch;
@@ -46,24 +59,46 @@ export function getPinDetailsClientRelatedTrackMembers() {
           return null;
         },
 
-        _applyRelatedTrackResultToNode(node, data) {
-          if (!node) return;
-          node.is_tracked = true;
-          node.has_dossier = true;
+        _buildTrackedRelatedNode(node, data) {
+          if (!node) return node;
           const enrolled = Array.isArray(data?.enrolled_campaigns) && data.enrolled_campaigns.length > 0
             ? data.enrolled_campaigns
             : (data?.folder_id ? [{ folder_id: Number(data.folder_id), name: String(data.folder_name || ('Campaign #' + data.folder_id)) }] : []);
-          node.is_watchlisted = typeof data?.is_watchlisted === 'boolean'
+          const isWatchlisted = typeof data?.is_watchlisted === 'boolean'
             ? data.is_watchlisted
             : Boolean(data?.destination === 'watchlist');
+          let trackedCampaigns = Array.isArray(node.tracked_campaigns) ? node.tracked_campaigns : [];
           if (enrolled.length > 0) {
-            const map = new Map((Array.isArray(node.tracked_campaigns) ? node.tracked_campaigns : []).map((c) => [Number(c.folder_id), c]));
+            const map = new Map(trackedCampaigns.map((c) => [Number(c.folder_id), c]));
             for (const ec of enrolled) {
               const fid = Number(ec?.folder_id);
               if (Number.isInteger(fid) && fid > 0) map.set(fid, { folder_id: fid, name: String(ec.name || ('Campaign #' + fid)) });
             }
-            node.tracked_campaigns = Array.from(map.values());
+            trackedCampaigns = Array.from(map.values());
           }
+          const updated = {
+            ...node,
+            is_tracked: true,
+            has_dossier: true,
+            is_watchlisted: isWatchlisted,
+            tracked_campaigns: trackedCampaigns
+          };
+          return (typeof window !== 'undefined' && window.PAE && typeof window.PAE.freezeShallow === 'function')
+            ? window.PAE.freezeShallow(updated)
+            : updated;
+        },
+
+        _applyRelatedTrackResultToNode(nodeOrIdSet, data) {
+          const idSet = nodeOrIdSet instanceof Set
+            ? nodeOrIdSet
+            : new Set([typeof nodeOrIdSet === 'string' ? nodeOrIdSet : this.getRelatedNodeId(nodeOrIdSet)].filter(Boolean));
+          if (!idSet.size || !this.dossier?.related_pins || !Array.isArray(this.dossier.related_pins.nodes)) return;
+          const nextNodes = this.dossier.related_pins.nodes.map((n) => (
+            idSet.has(this.getRelatedNodeId(n)) ? this._buildTrackedRelatedNode(n, data) : n
+          ));
+          this.dossier.related_pins.nodes = (typeof window !== 'undefined' && window.PAE && typeof window.PAE.freezeRows === 'function')
+            ? window.PAE.freezeRows(nextNodes)
+            : nextNodes;
         },
 
         getRelatedNodeTrackedBadge(node) {
@@ -111,7 +146,10 @@ export function getPinDetailsClientRelatedTrackMembers() {
                 added.push(n);
               }
               if (added.length > 0) {
-                this.dossier.related_pins.nodes = [...(this.dossier.related_pins.nodes || []), ...added];
+                const merged = [...(this.dossier.related_pins.nodes || []), ...added];
+                this.dossier.related_pins.nodes = (typeof window !== 'undefined' && window.PAE && typeof window.PAE.freezeRows === 'function')
+                  ? window.PAE.freezeRows(merged)
+                  : merged;
               }
               offset += batch.length;
               if (batch.length < 500) break;
@@ -142,12 +180,13 @@ export function getPinDetailsClientRelatedTrackMembers() {
             });
             const data = await res.json().catch(() => ({}));
             if (res.ok && data?.success !== false) {
-              if (typeof this._applyRelatedTrackResultToNode === 'function') {
-                this._applyRelatedTrackResultToNode(node, data);
-              } else {
-                node.is_tracked = true;
-                node.has_dossier = true;
-                node.is_watchlisted = Boolean(data?.is_watchlisted || data?.destination === 'watchlist');
+              const updatedNode = this._buildTrackedRelatedNode(node, data);
+              this._applyRelatedTrackResultToNode(new Set([cid]), data);
+              if (node && typeof node === 'object' && !Object.isFrozen(node)) {
+                node.is_tracked = updatedNode.is_tracked;
+                node.has_dossier = updatedNode.has_dossier;
+                node.is_watchlisted = updatedNode.is_watchlisted;
+                if (updatedNode.tracked_campaigns) node.tracked_campaigns = updatedNode.tracked_campaigns;
               }
               if (this.dossier?.related_pins?.summary && typeof this.dossier.related_pins.summary === 'object') {
                 const allNodes = typeof this.getAllRelatedNodes === 'function' ? this.getAllRelatedNodes() : [];
@@ -272,9 +311,10 @@ export function getPinDetailsClientRelatedTrackMembers() {
               }
             }
             if (enrolledIds.size > 0) {
-              for (const n of nodes) { if (enrolledIds.has(this.getRelatedNodeId(n))) this._applyRelatedTrackResultToNode(n, lastData); }
+              this._applyRelatedTrackResultToNode(enrolledIds, lastData);
+              const updatedNodes = this.getAllRelatedNodes();
               if (this.dossier?.related_pins?.summary && typeof this.dossier.related_pins.summary === 'object') {
-                this.dossier.related_pins.summary.tracked_count = nodes.filter((n) => this.isRelatedNodeTracked(n)).length;
+                this.dossier.related_pins.summary.tracked_count = updatedNodes.filter((n) => this.isRelatedNodeTracked(n)).length;
               }
               this.relatedSelectedIds = (this.relatedSelectedIds || []).filter((id) => !enrolledIds.has(id));
               if (!hadError) {

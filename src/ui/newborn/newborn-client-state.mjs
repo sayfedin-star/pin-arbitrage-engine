@@ -135,9 +135,7 @@ ${getNewbornClientDefaultsJs()}
         },
 
         async loadSettingsAndCatalogs() {
-          try {
-            const wsRes = await this.apiJson('/api/workspaces/settings').catch(() => null);
-            const wsData = wsRes?.data || null;
+          const applySettingsPayload = (wsData) => {
             const ws = wsData?.settings || null;
             if (ws) {
               this.workspaceSettings = ws;
@@ -179,6 +177,17 @@ ${getNewbornClientDefaultsJs()}
                 this.supportedCountries = wsData.supported_countries;
               }
             }
+          };
+          const boot = (typeof window !== 'undefined' && window.PAE && typeof window.PAE.getBootstrapSlice === 'function')
+            ? window.PAE.getBootstrapSlice('workspace_settings')
+            : null;
+          if (boot && typeof boot === 'object') {
+            applySettingsPayload(boot);
+            return;
+          }
+          try {
+            const wsRes = await this.apiJson('/api/workspaces/settings').catch(() => null);
+            applySettingsPayload(wsRes?.data || null);
           } catch (err) {
             if (typeof console !== 'undefined' && typeof console.warn === 'function') {
               console.warn('[Discovery Studio] Failed loading workspace settings:', err?.message || err);
@@ -270,9 +279,13 @@ ${getNewbornClientDefaultsJs()}
           }
         },
 
-        async refreshWorkspace() {
+        async refreshWorkspace(force = true) {
+          if (force !== false && typeof window !== 'undefined' && window.PAE && typeof window.PAE.invalidateBootstrap === 'function') {
+            window.PAE.invalidateBootstrap();
+          }
           await Promise.all([
             this.loadSettingsAndCatalogs(),
+            this.loadFoldersList(),
             this.loadOverviewAndRuns(),
             this.loadCandidates(false)
           ]);

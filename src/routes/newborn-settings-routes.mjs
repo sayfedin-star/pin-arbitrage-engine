@@ -73,7 +73,7 @@ export async function newbornSettingsRoutesPlugin(app) {
       }),
       15_000
     );
-    return jsonResponse({ success: true, ...feed }, 200, -1);
+    return jsonResponse({ success: true, ...feed }, 200, 15);
   });
 
   // 1B. POST /api/newborn/launchpad (live refresh against trends.pinterest.com — isolated 'trends' breaker)

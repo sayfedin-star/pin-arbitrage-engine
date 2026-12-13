@@ -13,8 +13,11 @@ import { precompressStaticBuffer } from '../http/compression.mjs';
 
 const SHELL_MODULE_PATHS = [
   fileURLToPath(new URL('../../public/shell/pae-sanitize.js', import.meta.url)),
+  fileURLToPath(new URL('../../public/shell/pae-formatters.js', import.meta.url)),
   fileURLToPath(new URL('../../public/pae-shell.js', import.meta.url)),
   fileURLToPath(new URL('../../public/shell/pae-feedback.js', import.meta.url)),
+  fileURLToPath(new URL('../../public/shell/pae-table-mixin.js', import.meta.url)),
+  fileURLToPath(new URL('../../public/shell/pae-dom-runtime.js', import.meta.url)),
   fileURLToPath(new URL('../../public/shell/pae-studio-base.js', import.meta.url))
 ];
 

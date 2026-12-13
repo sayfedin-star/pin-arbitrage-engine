@@ -15,6 +15,8 @@ const WS_PREFIX_RE = /^ws:([1-9]\d*):(.*)$/;
 export function mapEdgePrefixToRegistryScopes(prefix) {
   const clean = String(prefix || '').replace(/^ws:\d+:/, '').trim().toLowerCase();
   if (!clean) return null;
+  if (clean.startsWith('workspaces:settings')) return ['workspace_settings'];
+  if (clean.startsWith('workspaces')) return ['workspaces', 'workspace_settings'];
   if (clean.startsWith('domains')) return ['domains'];
   if (clean.startsWith('creators') || clean.startsWith('pinarchive')) return ['creators'];
   if (clean.startsWith('search:autocomplete') || clean.startsWith('search')) return ['search'];
@@ -39,6 +41,7 @@ function resolveEdgeKeyEpochScopes(key) {
   if (scopes.has('pins')) { scopes.add('taxonomy'); scopes.add('watchlist'); scopes.add('domains'); scopes.add('creators'); }
   if (scopes.has('creators')) scopes.add('watchlist');
   if (scopes.has('pulse')) { scopes.add('newborn'); scopes.add('domains'); }
+  if (scopes.has('newborn')) { scopes.add('workspace_settings'); scopes.add('folders'); }
   if (scopes.has('trends')) scopes.add('taxonomy');
   return Array.from(scopes);
 }

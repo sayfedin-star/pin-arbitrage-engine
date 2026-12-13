@@ -5,6 +5,7 @@
  */
 
 import { jsonbParam } from '../../db/client.mjs';
+import { invalidateWorkspaceCaches } from '../../lib/cache-registry.mjs';
 import {
   DEFAULT_WORKSPACE_ID,
   DEFAULT_WORKSPACE_SETTINGS,
@@ -422,6 +423,7 @@ export async function updateWorkspaceSettings(sql, workspaceId, patch = {}) {
       cookie_health, cookie_checked_at, cookie_last_error, updated_at;
   `;
 
+  invalidateWorkspaceCaches(wid, { scopes: ['workspace_settings', 'folders'] });
   return projectWorkspaceSettingsRow(saved, wid, {
     max_pin_age_days: maxPinAgeDays, min_repin_count: minRepinCount, min_save_count: minSaveCount,
     default_serp_top_n: defaultSerpTopN, auto_track_serp_creators: autoTrackSerpCreators,

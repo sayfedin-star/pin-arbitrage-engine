@@ -143,7 +143,7 @@ describe('20. Phase C — Creator Studio API, Isolation & Latest-Pins Previews',
     assert.ok(trackedCalls.length >= 2 && trackedCalls.every((c) => c.sql.includes('source_folder_id =') && c.values.includes(12)), 'tracked-pins must filter by source_folder_id');
   });
 
-  it('separates www vs pidgets CBs on latest-pins, unlocks zero-cookie board latest-pins in metrics_only, and mounts exact 181 total / 151 /api/* routes', async () => {
+  it('separates www vs pidgets CBs on latest-pins, unlocks zero-cookie board latest-pins in metrics_only, and mounts exact 176 total / 148 /api/* routes', async () => {
     const sql = createMockSql((q, vals) => {
       if (/FROM workspaces w/i.test(q)) return WORKSPACES_FIXTURE;
       if (/creator_workspaces/i.test(q)) {
@@ -177,25 +177,29 @@ describe('20. Phase C — Creator Studio API, Isolation & Latest-Pins Previews',
     resetPinterestCircuitBreaker();
     try {
       await app.ready();
-      // Route count check: 177 total / 147 /api/* (-8 Wave 2.0-A retired endpoints)
+      // Route count check: 176 total non-HEAD / 148 /api/* (onRoute after makeTestApp sees 175 + 1 pre-registered GET /api/health)
       const apiRoutes = [...mountedRoutes].filter((k) => k.includes(' /api/'));
       for (const r of [
         'GET /api/creators/:username/boards/:boardId/latest-pins', 'POST /api/domains/enrich',
         'POST /api/pins/:pin_id/related-pins/track', 'POST /api/pins/:pin_id/related-pins/track-batch',
-        'GET /api/keywords/:keywordId/newborn', 'POST /api/keywords/:keywordId/newborn/extract', 'GET /pulse',
+        'GET /api/keywords/:keywordId/newborn', 'POST /api/keywords/:keywordId/newborn/extract',
+        'GET /radar', 'GET /pin/:pin_id',
         'GET /api/folders/:id/taxonomy', 'GET /api/folders/:id/taxonomy/pins', 'POST /api/cache/post-crawl-fanout',
         'POST /api/folders/:id/taxonomy/sync', 'POST /api/keywords/:keywordId/taxonomy/sync',
         'GET /api/keywords/:keywordId/taxonomy', 'GET /api/keywords/:keywordId/taxonomy/pins'
       ]) assert.ok(mountedRoutes.has(r), `Missing route: ${r}`);
       for (const retired of [
+        'GET /pulse', 'GET /pins/:pin_id', 'GET /campaigns/:folderId/inbox',
         'GET /api/domains/blueprint',
         'GET /api/creators/related-pins/seeds', 'POST /api/creators/related-pins/seeds', 'DELETE /api/creators/related-pins/seeds',
         'GET /api/creators/related-pins/intersections', 'POST /api/creators/related-pins/dispatch-workflow',
         'POST /api/folders/:id/tracked-pins/sync-top-n',
         'GET /api/newborn/settings', 'PATCH /api/newborn/settings'
       ]) assert.equal(mountedRoutes.has(retired), false, `Retired ${retired} must be removed`);
-      assert.equal(mountedRoutes.size, 177, `Expected exact 177 mounted non-HEAD routes (Wave 2.0-A), got ${mountedRoutes.size}`);
-      assert.equal(apiRoutes.length, 147, `Expected exact 147 mounted /api/* routes (Wave 2.0-A), got ${apiRoutes.length}`);
+      const healthRes = await app.inject({ method: 'GET', url: '/api/health', headers: WS_HEADERS(1) });
+      assert.equal(healthRes.statusCode, 200, 'Pre-registered GET /api/health must return 200');
+      assert.equal(mountedRoutes.size + 1, 176, `Expected exact 176 mounted non-HEAD routes (Wave 2.0-B), got ${mountedRoutes.size + 1}`);
+      assert.equal(apiRoutes.length + 1, 148, `Expected exact 148 mounted /api/* routes (Wave 2.0-B), got ${apiRoutes.length + 1}`);
 
       // A. Board latest-pins happy path (full_sweep + metrics_only + group-board owner URL parsing + pin_id dedup)
       const boardFetchUrls = [];

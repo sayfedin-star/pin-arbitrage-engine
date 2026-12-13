@@ -25,6 +25,7 @@ window.watchlistApp = function watchlistApp() {
       defaultColorFallback: '#64748b',
       decodeMethodNames: ['decodeTitle'],
       refreshIconsMethodName: 'refreshIcons',
+      compactVelocityPill: true,
       onToggleTheme() { this.refreshIcons(); }
     }),
     ...window.PAE.createVisualFeedMixin({ toastMethodName: 'showToast' }),
@@ -99,15 +100,6 @@ window.watchlistApp = function watchlistApp() {
         : fetch(url, opts);
     },
 
-    fmtNum(n) {
-      if (n === null || n === undefined || n === '') return '—';
-      const v = Number(n);
-      if (!Number.isFinite(v)) return '—';
-      if (Math.abs(v) >= 1_000_000) return (v / 1_000_000).toFixed(1).replace(/\\.0$/, '') + 'M';
-      if (Math.abs(v) >= 1_000) return (v / 1_000).toFixed(1).replace(/\\.0$/, '') + 'K';
-      return Math.round(v).toLocaleString('en-US');
-    },
-
     isFullSweep(item) {
       if (!item) return false;
       const mode = String(item.sweep_mode || item.creator_tracking_mode || '').toLowerCase();
@@ -120,10 +112,6 @@ window.watchlistApp = function watchlistApp() {
       if (raw === null || raw === undefined || raw === '') return null;
       const n = Number(raw);
       return Number.isFinite(n) ? Math.round(n) : null;
-    },
-
-    formatSignedGrowth(val) {
-      return window.PAE.formatSignedDelta(val, { compact: true });
     },
 
     formatNextSweep(item) {
@@ -167,10 +155,6 @@ window.watchlistApp = function watchlistApp() {
         if (Number.isFinite(v)) return Math.round(v);
       }
       return null;
-    },
-
-    formatVelocityPill(v) {
-      return window.PAE.formatSignedDelta(v, { suffix: '/d', compact: true });
     },
 
     isSavedPinInFolder(item, folderId) {
@@ -254,7 +238,10 @@ window.watchlistApp = function watchlistApp() {
       }
     },
 
-    async loadWatchlist() {
+    async loadWatchlist(forceRefresh = false) {
+      if (forceRefresh && typeof window !== 'undefined' && window.PAE && typeof window.PAE.invalidateBootstrap === 'function') {
+        window.PAE.invalidateBootstrap();
+      }
       this.isLoading = true;
       this.errorMessage = '';
       try {

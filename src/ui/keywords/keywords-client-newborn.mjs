@@ -277,11 +277,16 @@ export function getKeywordsClientNewbornMembers() {
             const res = await (window.apiFetch || fetch)(url, opts);
             const data = await res.json().catch(() => ({}));
             if (!res.ok) throw new Error(data?.message || data?.error || ('HTTP ' + res.status));
-            pin.is_watchlisted = !wasWatchlisted;
-            if (this.newbornSummary && typeof this.newbornSummary.watchlisted_count === 'number') {
-              this.newbornSummary.watchlisted_count = Math.max(0, this.newbornSummary.watchlisted_count + (pin.is_watchlisted ? 1 : -1));
+            const nextWatch = !wasWatchlisted;
+            if (!Object.isFrozen(pin)) pin.is_watchlisted = nextWatch;
+            if (Array.isArray(this.newbornPins) && this.newbornPins.length > 0) {
+              this.newbornPins = this.newbornPins.map(p => (String(p.pin_id) === pid ? (p === pin ? p : { ...p, is_watchlisted: nextWatch }) : p));
             }
-            this.showToast(pin.is_watchlisted ? 'Added pin to watchlist.' : 'Removed pin from watchlist.', 'success');
+            if (typeof this._recomputePinScopes === 'function') this._recomputePinScopes();
+            if (this.newbornSummary && typeof this.newbornSummary.watchlisted_count === 'number') {
+              this.newbornSummary.watchlisted_count = Math.max(0, this.newbornSummary.watchlisted_count + (nextWatch ? 1 : -1));
+            }
+            this.showToast(nextWatch ? 'Added pin to watchlist.' : 'Removed pin from watchlist.', 'success');
           } catch (err) {
             this.showToast('Watchlist update failed: ' + err.message, 'error');
           } finally {
@@ -302,7 +307,7 @@ export function getKeywordsClientNewbornMembers() {
         formatNewbornAge(pin) {
           const raw = pin?.pin_age_days ?? pin?.age_days;
           if (raw !== null && raw !== undefined && raw !== '' && Number.isFinite(Number(raw))) {
-            return this.formatAge(Number(raw));
+            return this.formatAge(Number(raw), { months: true });
           }
           return this.formatPinAge(pin) || '';
         },

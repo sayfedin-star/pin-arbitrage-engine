@@ -7,6 +7,7 @@
 
 import { decodeHtmlEntities } from '../../domain/normalizers.mjs';
 import { sanitizeHttpUrl } from '../../domain/wire-sanitizer.mjs';
+import { foldersListCache, folderDetailCache } from '../../lib/cache-registry.mjs';
 import { parseJsonObject } from '../../utils.mjs';
 import { normalizeFolderMetadata } from './folders-crossover-helpers.mjs';
 import {
@@ -78,62 +79,121 @@ export function formatFolderRow(r, wid) {
   };
 }
 
-export async function listFoldersLite(sql, { projectId = 'default', workspaceId = DEFAULT_WORKSPACE_ID } = {}) {
-  const wid = parsePositiveWorkspaceId(workspaceId) || DEFAULT_WORKSPACE_ID;
-  const rows = await sql`
-    WITH kw_counts AS (
-      SELECT kfi.folder_id, COUNT(kfi.keyword_id)::int AS keyword_count
-      FROM keyword_folder_items kfi
-      WHERE kfi.workspace_id = ${wid}
-      GROUP BY kfi.folder_id
-    )
-    SELECT
-      f.id, f.name, f.description, f.color, f.icon, f.project_id, f.workspace_id,
-      f.serp_top_n,
-      ws.extraction_targets AS ws_extraction_targets,
-      COALESCE(f.serp_top_n, ws.default_serp_top_n, 25)::int AS effective_serp_top_n,
-      COALESCE(f.serp_crawl_enabled, TRUE) AS serp_crawl_enabled,
-      COALESCE(f.newborn_crawl_enabled, TRUE) AS newborn_crawl_enabled,
-      f.newborn_cadence_days,
-      COALESCE(f.newborn_cadence_days, ws.default_newborn_cadence_days, 10)::int AS effective_newborn_cadence_days,
-      f.newborn_last_hunted_at, f.newborn_next_hunt_at, f.auto_track_serp_creators,
-      COALESCE(f.velocity_tracking_enabled, TRUE) AS velocity_tracking_enabled,
-      f.pin_graph_rules, f.metadata, f.created_at, f.updated_at,
-      COALESCE(kw.keyword_count, 0) AS keyword_count,
-      COALESCE(kw.keyword_count, 0) AS item_count
-    FROM keyword_folders f
-    LEFT JOIN workspace_settings ws ON ws.workspace_id = f.workspace_id
-    LEFT JOIN kw_counts kw ON kw.folder_id = f.id
-    WHERE f.project_id = ${projectId}
-      AND f.workspace_id = ${wid}
-    ORDER BY f.updated_at DESC, f.created_at DESC;
-  `;
+const sqlInstanceTags = new WeakMap();
+let nextSqlInstanceTag = 1;
 
-  return (rows || []).map((r) => ({
-    ...formatFolderRow(r, wid),
-    keyword_count: Number(r.keyword_count || 0),
-    item_count: Number(r.item_count || r.keyword_count || 0)
-  }));
+function getSqlInstanceTag(sql) {
+  if (!sql || (typeof sql !== 'function' && typeof sql !== 'object')) return 0;
+  let tag = sqlInstanceTags.get(sql);
+  if (!tag) {
+    tag = nextSqlInstanceTag++;
+    sqlInstanceTags.set(sql, tag);
+  }
+  return tag;
 }
 
-export async function listFolders(sql, { projectId = 'default', workspaceId = DEFAULT_WORKSPACE_ID } = {}) {
-  const wid = parsePositiveWorkspaceId(workspaceId) || DEFAULT_WORKSPACE_ID;
-  const rows = await queryFoldersListWithCounts(sql, { projectId, wid });
+function projectSlimFolderSelector(f) {
+  if (!f || typeof f !== 'object') return null;
+  return {
+    id: Number(f.id),
+    name: String(f.name || ''),
+    color: String(f.color || '#ec4899'),
+    icon: String(f.icon || 'folder'),
+    keyword_count: Number(f.keyword_count || 0),
+    creator_count: Number(f.creator_count || 0),
+    effective_serp_top_n: Number(f.effective_serp_top_n ?? f.serp_top_n ?? 25),
+    newborn_crawl_enabled: f.newborn_crawl_enabled !== false
+  };
+}
 
-  return (rows || []).map((r) => ({
-    ...formatFolderRow(r, wid),
-    keyword_count: Number(r.keyword_count || 0),
-    creator_count: Number(r.creator_count || 0),
-    pinned_domain_count: Number(r.pinned_domain_count || 0),
-    domain_count: Number(r.domain_count || 0),
-    pin_count: Number(r.pin_count || r.unique_pins_count || 0),
-    unique_pins_count: Number(r.unique_pins_count || r.pin_count || 0),
-    total_unique_pins: Number(r.total_unique_pins || r.pin_count || 0),
-    active_pins_count: Number(r.active_pins_count || 0),
-    vault_pins_count: Number(r.vault_pins_count || 0),
-    tracked_only_pins_count: Number(r.tracked_only_pins_count || 0),
-    discovered_creator_count: Number(r.discovered_creator_count || 0)
-  }));
+export async function listFoldersLite(sql, { projectId = 'default', workspaceId = DEFAULT_WORKSPACE_ID, bypassCache = false } = {}) {
+  const wid = parsePositiveWorkspaceId(workspaceId) || DEFAULT_WORKSPACE_ID;
+  const cleanProject = String(projectId || 'default');
+  const cacheKey = `ws:${wid}:sql:${getSqlInstanceTag(sql)}:list:lite:${cleanProject}`;
+  const list = await foldersListCache.getOrFetch(cacheKey, async () => {
+    const rows = await sql`
+      WITH kw_counts AS (
+        SELECT kfi.folder_id, COUNT(kfi.keyword_id)::int AS keyword_count
+        FROM keyword_folder_items kfi
+        WHERE kfi.workspace_id = ${wid}
+        GROUP BY kfi.folder_id
+      ),
+      cr_counts AS (
+        SELECT fci.folder_id, COUNT(DISTINCT fci.competitor_id)::int AS creator_count
+        FROM folder_competitor_items fci
+        WHERE fci.workspace_id = ${wid}
+        GROUP BY fci.folder_id
+      )
+      SELECT
+        f.id, f.name, f.description, f.color, f.icon, f.project_id, f.workspace_id,
+        f.serp_top_n,
+        ws.extraction_targets AS ws_extraction_targets,
+        COALESCE(f.serp_top_n, ws.default_serp_top_n, 25)::int AS effective_serp_top_n,
+        COALESCE(f.serp_crawl_enabled, TRUE) AS serp_crawl_enabled,
+        COALESCE(f.newborn_crawl_enabled, TRUE) AS newborn_crawl_enabled,
+        f.newborn_cadence_days,
+        COALESCE(f.newborn_cadence_days, ws.default_newborn_cadence_days, 10)::int AS effective_newborn_cadence_days,
+        f.newborn_last_hunted_at, f.newborn_next_hunt_at, f.auto_track_serp_creators,
+        COALESCE(f.velocity_tracking_enabled, TRUE) AS velocity_tracking_enabled,
+        f.pin_graph_rules, f.metadata, f.created_at, f.updated_at,
+        COALESCE(kw.keyword_count, 0) AS keyword_count,
+        COALESCE(kw.keyword_count, 0) AS item_count,
+        COALESCE(cr.creator_count, 0) AS creator_count
+      FROM keyword_folders f
+      LEFT JOIN workspace_settings ws ON ws.workspace_id = f.workspace_id
+      LEFT JOIN kw_counts kw ON kw.folder_id = f.id
+      LEFT JOIN cr_counts cr ON cr.folder_id = f.id
+      WHERE f.project_id = ${cleanProject}
+        AND f.workspace_id = ${wid}
+      ORDER BY f.updated_at DESC, f.created_at DESC;
+    `;
+
+    return (rows || []).map((r) => ({
+      ...formatFolderRow(r, wid),
+      keyword_count: Number(r.keyword_count || 0),
+      item_count: Number(r.item_count || r.keyword_count || 0),
+      creator_count: Number(r.creator_count || 0)
+    }));
+  }, { ttlMs: 30_000, forceRefresh: bypassCache });
+
+  return Array.isArray(list) ? list.map((f) => ({ ...f })) : [];
+}
+
+export async function listFolderSelectors(sql, { projectId = 'default', workspaceId = DEFAULT_WORKSPACE_ID, bypassCache = false } = {}) {
+  const wid = parsePositiveWorkspaceId(workspaceId) || DEFAULT_WORKSPACE_ID;
+  const cleanProject = String(projectId || 'default');
+  const cacheKey = `ws:${wid}:sql:${getSqlInstanceTag(sql)}:list:selector:${cleanProject}`;
+  const list = await foldersListCache.getOrFetch(cacheKey, async () => {
+    const lite = await listFoldersLite(sql, { projectId: cleanProject, workspaceId: wid, bypassCache });
+    return lite.map(projectSlimFolderSelector).filter(Boolean);
+  }, { ttlMs: 30_000, forceRefresh: bypassCache });
+
+  return Array.isArray(list) ? list.map((f) => ({ ...f })) : [];
+}
+
+export async function listFolders(sql, { projectId = 'default', workspaceId = DEFAULT_WORKSPACE_ID, bypassCache = false } = {}) {
+  const wid = parsePositiveWorkspaceId(workspaceId) || DEFAULT_WORKSPACE_ID;
+  const cleanProject = String(projectId || 'default');
+  const cacheKey = `ws:${wid}:sql:${getSqlInstanceTag(sql)}:list:full:${cleanProject}`;
+  const list = await foldersListCache.getOrFetch(cacheKey, async () => {
+    const rows = await queryFoldersListWithCounts(sql, { projectId: cleanProject, wid });
+    return (rows || []).map((r) => ({
+      ...formatFolderRow(r, wid),
+      keyword_count: Number(r.keyword_count || 0),
+      creator_count: Number(r.creator_count || 0),
+      pinned_domain_count: Number(r.pinned_domain_count || 0),
+      domain_count: Number(r.domain_count || 0),
+      pin_count: Number(r.pin_count || r.unique_pins_count || 0),
+      unique_pins_count: Number(r.unique_pins_count || r.pin_count || 0),
+      total_unique_pins: Number(r.total_unique_pins || r.pin_count || 0),
+      active_pins_count: Number(r.active_pins_count || 0),
+      vault_pins_count: Number(r.vault_pins_count || 0),
+      tracked_only_pins_count: Number(r.tracked_only_pins_count || 0),
+      discovered_creator_count: Number(r.discovered_creator_count || 0)
+    }));
+  }, { ttlMs: 30_000, forceRefresh: bypassCache });
+
+  return Array.isArray(list) ? list.map((f) => ({ ...f })) : [];
 }
 
 async function queryFolderItems(sql, { fid, wid }) {
@@ -169,44 +229,53 @@ async function queryFolderItems(sql, { fid, wid }) {
   `;
 }
 
-export async function getFolder(sql, folderId, { workspaceId = DEFAULT_WORKSPACE_ID } = {}) {
+export async function getFolder(sql, folderId, { workspaceId = DEFAULT_WORKSPACE_ID, bypassCache = false } = {}) {
   const fid = parseStrictPositiveInt(folderId);
   if (!fid) return null;
   const wid = parsePositiveWorkspaceId(workspaceId) || DEFAULT_WORKSPACE_ID;
+  const cacheKey = `ws:${wid}:folder:${fid}:sql:${getSqlInstanceTag(sql)}`;
 
-  const [folder, items] = await Promise.all([
-    querySingleFolderWithCounts(sql, { fid, wid }),
-    queryFolderItems(sql, { fid, wid })
-  ]);
-  if (!folder) return null;
+  const cached = await folderDetailCache.getOrFetch(cacheKey, async () => {
+    const [folder, items] = await Promise.all([
+      querySingleFolderWithCounts(sql, { fid, wid }),
+      queryFolderItems(sql, { fid, wid })
+    ]);
+    if (!folder) return null;
 
-  const safeItems = Array.isArray(items)
-    ? items.map((item) => ({
-        ...item,
-        keyword: item?.keyword != null ? decodeHtmlEntities(String(item.keyword)) : item?.keyword,
-        category: item?.category != null ? decodeHtmlEntities(String(item.category)) : item?.category,
-        notes: item?.notes != null ? decodeHtmlEntities(String(item.notes)) : item?.notes,
-        top_pin_title: item?.top_pin_title != null ? decodeHtmlEntities(String(item.top_pin_title)) : item?.top_pin_title,
-        top_pin_image: item?.top_pin_image ? (sanitizeHttpUrl(String(item.top_pin_image)) || '') : item?.top_pin_image
-      }))
-    : [];
-  const resolvedCount = Array.isArray(items) ? safeItems.length : Number(folder.keyword_count ?? folder.item_count ?? 0);
+    const safeItems = Array.isArray(items)
+      ? items.map((item) => ({
+          ...item,
+          keyword: item?.keyword != null ? decodeHtmlEntities(String(item.keyword)) : item?.keyword,
+          category: item?.category != null ? decodeHtmlEntities(String(item.category)) : item?.category,
+          notes: item?.notes != null ? decodeHtmlEntities(String(item.notes)) : item?.notes,
+          top_pin_title: item?.top_pin_title != null ? decodeHtmlEntities(String(item.top_pin_title)) : item?.top_pin_title,
+          top_pin_image: item?.top_pin_image ? (sanitizeHttpUrl(String(item.top_pin_image)) || '') : item?.top_pin_image
+        }))
+      : [];
+    const resolvedCount = Array.isArray(items) ? safeItems.length : Number(folder.keyword_count ?? folder.item_count ?? 0);
+    return {
+      ...formatFolderRow(folder, wid),
+      keyword_count: resolvedCount,
+      creator_count: Number(folder.creator_count || 0),
+      pinned_domain_count: Number(folder.pinned_domain_count || 0),
+      domain_count: Number(folder.domain_count || 0),
+      pin_count: Number(folder.pin_count || folder.unique_pins_count || 0),
+      unique_pins_count: Number(folder.unique_pins_count || folder.pin_count || 0),
+      total_unique_pins: Number(folder.total_unique_pins || folder.pin_count || 0),
+      active_pins_count: Number(folder.active_pins_count || 0),
+      vault_pins_count: Number(folder.vault_pins_count || 0),
+      tracked_only_pins_count: Number(folder.tracked_only_pins_count || 0),
+      discovered_creator_count: Number(folder.discovered_creator_count || 0),
+      newborn_inbox_count: Number(folder.newborn_inbox_count || 0),
+      promoted_ads_count: Number(folder.promoted_ads_count || 0),
+      item_count: resolvedCount,
+      items: safeItems
+    };
+  }, { ttlMs: 20_000, forceRefresh: bypassCache, shouldCache: (val) => Boolean(val) });
+
+  if (!cached) return null;
   return {
-    ...formatFolderRow(folder, wid),
-    keyword_count: resolvedCount,
-    creator_count: Number(folder.creator_count || 0),
-    pinned_domain_count: Number(folder.pinned_domain_count || 0),
-    domain_count: Number(folder.domain_count || 0),
-    pin_count: Number(folder.pin_count || folder.unique_pins_count || 0),
-    unique_pins_count: Number(folder.unique_pins_count || folder.pin_count || 0),
-    total_unique_pins: Number(folder.total_unique_pins || folder.pin_count || 0),
-    active_pins_count: Number(folder.active_pins_count || 0),
-    vault_pins_count: Number(folder.vault_pins_count || 0),
-    tracked_only_pins_count: Number(folder.tracked_only_pins_count || 0),
-    discovered_creator_count: Number(folder.discovered_creator_count || 0),
-    newborn_inbox_count: Number(folder.newborn_inbox_count || 0),
-    promoted_ads_count: Number(folder.promoted_ads_count || 0),
-    item_count: resolvedCount,
-    items: safeItems
+    ...cached,
+    items: Array.isArray(cached.items) ? cached.items.map((it) => ({ ...it })) : []
   };
 }

@@ -81,7 +81,9 @@ export function getPinDetailsClientRelatedMembers() {
             }
             if (seq !== this._relatedLoadSeq || !lastData) return;
             this._relatedServerFiltered = Boolean(cleanQuery || (this.relatedLinkFilter && this.relatedLinkFilter !== 'all'));
-            this.dossier.related_pins.nodes = collected;
+            this.dossier.related_pins.nodes = (typeof window !== 'undefined' && window.PAE && typeof window.PAE.freezeRows === 'function')
+              ? window.PAE.freezeRows(collected)
+              : collected;
             if (lastData.summary && typeof lastData.summary === 'object') this.dossier.related_pins.summary = lastData.summary;
             if (lastData.total_related_pins !== undefined) this.dossier.related_pins.total_related_pins = Number(lastData.total_related_pins || 0);
             if (lastData.filtered_total !== undefined) this.dossier.related_pins.filtered_total = Number(lastData.filtered_total || 0);
@@ -142,17 +144,6 @@ export function getPinDetailsClientRelatedMembers() {
         getRelatedNodeVelocity(node) {
           if (!node || node.is_day1_baseline) return null;
           return this._parseRelatedNum(node.daily_save_velocity);
-        },
-
-        formatRelatedVelocity(val) {
-          const num = this._parseRelatedNum(val);
-          if (num === null) return '—';
-          const abs = Math.abs(num);
-          const isInt = Math.abs(abs - Math.round(abs)) < 0.05;
-          const rounded = isInt ? Math.round(abs) : Number(abs.toFixed(1));
-          if (rounded === 0) return '0/d';
-          const fmt = isInt ? this.formatNumber(rounded) : rounded.toLocaleString('en-US', { minimumFractionDigits: 1, maximumFractionDigits: 1 });
-          return (num > 0 ? '+' : '-') + fmt + '/d';
         },
 
         getRelatedNodeDistinctOcr(node) {

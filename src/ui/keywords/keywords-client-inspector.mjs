@@ -72,25 +72,6 @@ export function getKeywordsClientInspectorMembers() {
           this.copyToClipboard(formula, 'Copied SEO title formula.');
         },
 
-        formatDate(d) {
-          if (!d) return '—';
-          const dt = new Date(d);
-          if (Number.isNaN(dt.getTime())) return '—';
-          return dt.toLocaleDateString('en-US', { month: 'short', day: 'numeric', year: 'numeric' });
-        },
-
-        formatRelativeTime(d) {
-          if (!d) return 'Never';
-          const dt = new Date(d);
-          if (Number.isNaN(dt.getTime())) return '—';
-          const diffMin = Math.floor((Date.now() - dt.getTime()) / 60000);
-          if (diffMin < 1) return 'Just now';
-          if (diffMin < 60) return diffMin + 'm ago';
-          const hrs = Math.floor(diffMin / 60);
-          if (hrs < 24) return hrs + 'h ago';
-          return Math.floor(hrs / 24) + 'd ago';
-        },
-
         getCanonicalPinFormat(pin, style = 'upper') {
           if (typeof window !== 'undefined' && window.PAE && typeof window.PAE.resolvePinFormat === 'function') {
             return window.PAE.resolvePinFormat(pin, { style });
@@ -130,7 +111,7 @@ export function getKeywordsClientInspectorMembers() {
         },
 
         formatPinCreated(pin) {
-          return this.formatDate(this.getPinCreatedDate(pin));
+          return this.formatLocaleDate(this.getPinCreatedDate(pin));
         },
 
         formatPinAge(pin) {
@@ -138,16 +119,7 @@ export function getKeywordsClientInspectorMembers() {
           if (!d) return '';
           const ms = Date.now() - new Date(d).getTime();
           if (!Number.isFinite(ms) || ms < 0) return '';
-          const days = Math.floor(ms / 86400000);
-          return this.formatAge(days);
-        },
-
-        formatAge(days) {
-          if (days === null || days === undefined || !Number.isFinite(Number(days))) return '—';
-          const d = Math.max(0, Math.floor(Number(days)));
-          if (d < 30) return d + 'd';
-          if (d < 365) return Math.floor(d / 30) + 'mo';
-          return (d / 365).toFixed(1) + 'y';
+          return this.formatAge(Math.floor(ms / 86400000), { months: true });
         },
 
         generateSparklinePath(points, width = 80, height = 20) {
@@ -213,20 +185,5 @@ export function getKeywordsClientInspectorMembers() {
           this._cachedTrajectoryKey = key;
           this._cachedTrajectoryVal = this.getTrajectoryDualSvg(rows, 600, 180);
           return this._cachedTrajectoryVal;
-        },
-
-        formatVelocitySafe(val, pin = null) {
-          if (val === null || val === undefined || (typeof val === 'string' && val.trim() === '')) {
-            return pin?.is_day1_blocked ? 'Day 1' : '—';
-          }
-          if (typeof window !== 'undefined' && window.PAE && typeof window.PAE.formatVelocity === 'function') {
-            return window.PAE.formatVelocity(val);
-          }
-          const n = Number(val);
-          if (!Number.isFinite(n)) return '—';
-          const abs = Math.abs(n);
-          const disp = Number.isInteger(n) ? Math.round(abs) : Number(abs.toFixed(1));
-          if (disp === 0) return '0/d';
-          return (n > 0 ? '+' : '-') + (Number.isInteger(n) ? String(disp) : disp.toFixed(1)) + '/d';
         }`;
 }

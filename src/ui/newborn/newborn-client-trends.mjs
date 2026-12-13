@@ -196,13 +196,15 @@ export function getNewbornClientTrendsJs() {
         },
 
         formatTrendDeltaPct(val) {
+          if (typeof window !== 'undefined' && window.PAE && typeof window.PAE.formatTrendDeltaPct === 'function') {
+            return window.PAE.formatTrendDeltaPct(val);
+          }
           if (val === null || val === undefined || val === '') return '—';
           if (val === Infinity || (typeof val === 'string' && val.trim().toLowerCase() === 'infinity')) return '+10,000%+';
           const n = Number(val);
           if (!Number.isFinite(n)) return '—';
           const rounded = Math.round(n);
-          if (rounded === 1000000000) return '+10,000%+';
-          return (rounded > 0 ? '+' : '') + rounded.toLocaleString('en-US') + '%';
+          return rounded === 1000000000 ? '+10,000%+' : ((rounded > 0 ? '+' : '') + rounded.toLocaleString('en-US') + '%');
         },
 
         async loadTrendsFeed() {
@@ -225,7 +227,10 @@ export function getNewbornClientTrendsJs() {
               signal: this._nextAbortSignal('trendsFeed')
             });
             if (seq !== this._trendsFeedSeq) return;
-            this.trendsFeedItems = Array.isArray(data?.trends) ? data.trends : [];
+            const rawTrends = Array.isArray(data?.trends) ? data.trends : [];
+            this.trendsFeedItems = (typeof window !== 'undefined' && window.PAE && typeof window.PAE.freezeRows === 'function')
+              ? window.PAE.freezeRows(rawTrends)
+              : rawTrends;
             this.trendsFeedLoaded = true;
             this.trendsFeedCacheInsufficient = Boolean(data?.cache_insufficient === true || this.trendsFeedItems.length === 0);
             this.trendsPage = 1;
@@ -258,7 +263,10 @@ export function getNewbornClientTrendsJs() {
                 folder_id: this.scopedFolderId ? Number(this.scopedFolderId) : undefined
               })
             });
-            this.trendsFeedItems = Array.isArray(data?.trends) ? data.trends : [];
+            const rawTrends = Array.isArray(data?.trends) ? data.trends : [];
+            this.trendsFeedItems = (typeof window !== 'undefined' && window.PAE && typeof window.PAE.freezeRows === 'function')
+              ? window.PAE.freezeRows(rawTrends)
+              : rawTrends;
             this.trendsFeedLoaded = true;
             this.trendsFeedCacheInsufficient = Boolean(data?.cache_insufficient === true);
             this.trendsPage = 1;

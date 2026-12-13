@@ -28,12 +28,19 @@ export function getNewbornClientClusterJs() {
           } catch (_) {}
         },
 
+        _setActiveCluster(cluster) {
+          if (cluster && typeof cluster === 'object' && Array.isArray(cluster.keywords) && typeof window !== 'undefined' && window.PAE && typeof window.PAE.freezeRows === 'function') {
+            cluster = { ...cluster, keywords: window.PAE.freezeRows(cluster.keywords) };
+          }
+          this.activeCluster = cluster;
+        },
+
         async openSavedCluster(clusterId) {
           if (!clusterId) return;
           try {
             const { data } = await this.apiJson('/api/newborn/clusters/' + encodeURIComponent(clusterId));
             if (data?.cluster) {
-              this.activeCluster = data.cluster;
+              this._setActiveCluster(data.cluster);
               this.selectedClusterKeywords = [];
               this.clusterPage = 1;
               this.clusterForm.seed_keyword = data.cluster.seed_keyword || this.clusterForm.seed_keyword;
@@ -63,7 +70,7 @@ export function getNewbornClientClusterJs() {
               })
             });
             if (data?.cluster) {
-              this.activeCluster = data.cluster;
+              this._setActiveCluster(data.cluster);
               this.selectedClusterKeywords = [];
               this.clusterPage = 1;
               if (data.cluster.idea_page?.found) this.ideaPageInfo = data.cluster.idea_page;
@@ -111,7 +118,7 @@ export function getNewbornClientClusterJs() {
                 batch_limit: Math.max(10, pending.length)
               })
             });
-            if (data?.cluster) this.activeCluster = data.cluster;
+            if (data?.cluster) this._setActiveCluster(data.cluster);
             this.toast('Enriched volume for ' + pending.length + ' page keyword(s)', 'success');
           } catch (err) {
             this.toast('Page enrichment failed: ' + err.message, 'error');
@@ -139,7 +146,7 @@ export function getNewbornClientClusterJs() {
                 body: JSON.stringify({ cluster_id: this.activeCluster.id, batch_limit: 40 })
               });
               if (data?.cluster) {
-                this.activeCluster = data.cluster;
+                this._setActiveCluster(data.cluster);
                 this.enrichProgressDone = Number(data.cluster.enriched_count || this.enrichProgressDone);
               }
               if (data?.cluster?.rate_limited || this.getClusterPendingVolumeCount() >= pendingBefore) break;
@@ -160,7 +167,7 @@ export function getNewbornClientClusterJs() {
               method: 'POST',
               body: JSON.stringify({ cluster_id: this.activeCluster.id, retry_keywords: [keyword], batch_limit: 5 })
             });
-            if (data?.cluster) this.activeCluster = data.cluster;
+            if (data?.cluster) this._setActiveCluster(data.cluster);
           } catch (err) {
             this.toast('Volume retry failed: ' + err.message, 'error');
           }
@@ -174,7 +181,7 @@ export function getNewbornClientClusterJs() {
               method: 'POST',
               body: JSON.stringify({ cluster_id: this.activeCluster.id, retry_errors: true, batch_limit: 40 })
             });
-            if (data?.cluster) this.activeCluster = data.cluster;
+            if (data?.cluster) this._setActiveCluster(data.cluster);
             this.toast('Retried failed volume lookups', 'success');
           } catch (err) {
             this.toast('Retry failed: ' + err.message, 'error');

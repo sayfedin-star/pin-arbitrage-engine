@@ -201,13 +201,6 @@ export function getDomainsClientStateMembers() {
           }
         },
 
-        formatPinsPerUrl(val, suffix = 'x') {
-          if (val === null || val === undefined || (typeof val === 'string' && val.trim() === '')) return '—';
-          const n = Number(val);
-          if (!Number.isFinite(n) || n <= 0) return '—';
-          return n + suffix;
-        },
-
         isOrganicDomain(domain) {
           const s = String(domain || '').trim().toLowerCase();
           return s === 'uploaded by user' || s === 'uploaded-by-user' || s === 'organic';
@@ -233,33 +226,5 @@ export function getDomainsClientStateMembers() {
         capitalize(str) {
           if (!str) return '';
           return str.charAt(0).toUpperCase() + str.slice(1);
-        },
-
-        formatDomainAge(days) {
-          return this.formatAgeDays(days);
-        },
-
-        formatAgeDays(days) {
-          if (days == null || days === '' || !Number.isFinite(Number(days))) return '—';
-          return this.formatUniversalAge(Math.max(0, Math.floor(Number(days))));
-        },
-
-        formatAgeRange(minDays, maxDays, newestIso = null, oldestIso = null) {
-          let lo = minDays != null && Number.isFinite(Number(minDays)) ? Number(minDays) : null;
-          let hi = maxDays != null && Number.isFinite(Number(maxDays)) ? Number(maxDays) : null;
-          if (lo === null && newestIso) {
-            const t = new Date(newestIso).getTime();
-            if (isFinite(t)) lo = Math.max(0, Math.floor((Date.now() - t) / 86400000));
-          }
-          if (hi === null && oldestIso) {
-            const t = new Date(oldestIso).getTime();
-            if (isFinite(t)) hi = Math.max(0, Math.floor((Date.now() - t) / 86400000));
-          }
-          if (lo === null && hi === null) return '—';
-          if (lo === null) lo = hi;
-          if (hi === null) hi = lo;
-          if (lo > hi) [lo, hi] = [hi, lo];
-          if (lo === hi) return this.formatAgeDays(lo);
-          return this.formatAgeDays(lo) + '–' + this.formatAgeDays(hi);
         }`;
 }

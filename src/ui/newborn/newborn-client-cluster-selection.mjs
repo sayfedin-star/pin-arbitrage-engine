@@ -14,31 +14,27 @@ export function getNewbornClientClusterSelectionJs() {
         getClusterTotalPages() {
           const total = this.getFilteredClusterKeywords().length;
           const size = Math.max(1, Number(this.clusterPageSize) || 10);
-          return Math.max(1, Math.ceil(total / size));
+          return typeof this.paeTotalPages === 'function' ? this.paeTotalPages(total, size) : Math.max(1, Math.ceil(total / size));
         },
 
         getSafeClusterPage() {
           const totalPages = this.getClusterTotalPages();
-          const current = Math.max(1, Math.floor(Number(this.clusterPage) || 1));
-          return Math.min(current, totalPages);
+          return typeof this.paeClampPage === 'function' ? this.paeClampPage(this.clusterPage, totalPages) : Math.min(Math.max(1, Math.floor(Number(this.clusterPage) || 1)), totalPages);
         },
 
         getPaginatedClusterKeywords() {
           const filtered = this.getFilteredClusterKeywords();
           const size = Math.max(1, Number(this.clusterPageSize) || 10);
-          const page = Math.min(Math.max(1, Math.floor(Number(this.clusterPage) || 1)), Math.max(1, Math.ceil(filtered.length / size)));
-          const start = (page - 1) * size;
-          return filtered.slice(start, start + size);
+          return typeof this.paeSlicePage === 'function' ? this.paeSlicePage(filtered, this.clusterPage, size) : filtered.slice((this.getSafeClusterPage() - 1) * size, this.getSafeClusterPage() * size);
         },
 
         getClusterPageRangeText() {
           const total = this.getFilteredClusterKeywords().length;
-          if (total === 0) return 'Showing 0 of 0';
           const size = Math.max(1, Number(this.clusterPageSize) || 10);
-          const page = this.getSafeClusterPage();
-          const start = (page - 1) * size + 1;
-          const end = Math.min(total, start + size - 1);
-          return 'Showing ' + start + '–' + end + ' of ' + total;
+          if (typeof this.paeFormatPageRange === 'function') return this.paeFormatPageRange(total, this.clusterPage, size);
+          if (total === 0) return 'Showing 0 of 0';
+          const start = (this.getSafeClusterPage() - 1) * size + 1;
+          return 'Showing ' + start + '–' + Math.min(total, start + size - 1) + ' of ' + total;
         },
 
         setClusterPage(nextPage) {

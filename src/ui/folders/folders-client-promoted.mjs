@@ -36,7 +36,7 @@ export function getFoldersClientPromotedMembers() {
             const data = await res.json().catch(() => ({}));
             if (res.ok && data.success !== false) {
               const items = Array.isArray(data.promoted_pins) ? data.promoted_pins : [];
-              this.promotedAds = items;
+              this.promotedAds = (typeof window !== 'undefined' && window.PAE && typeof window.PAE.freezeRows === 'function') ? window.PAE.freezeRows(items) : items;
               this.promotedAdsLoaded = true;
               const activeCount = data.active_count != null
                 ? Number(data.active_count)
@@ -144,17 +144,6 @@ export function getFoldersClientPromotedMembers() {
           this.promotedAdsFilter = { q: '', domain: 'all', keyword: 'all', activeOnly: false, sort: 'seen_desc' };
           if (wasActiveOnly) {
             this.loadPromotedAds(true);
-          }
-        },
-
-        formatPromotedDate(iso) {
-          if (!iso) return '—';
-          const ms = Date.parse(iso);
-          if (!Number.isFinite(ms)) return '—';
-          try {
-            return new Date(ms).toLocaleDateString(undefined, { month: 'short', day: 'numeric' });
-          } catch (_) {
-            return this.formatDate(iso);
           }
         }`;
 }

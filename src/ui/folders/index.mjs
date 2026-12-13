@@ -38,7 +38,6 @@ export function getCampaignFoldersPageHtml(folderId = '', initialRoom = '') {
     : (cleanRoom === 'taxonomy'
       ? 'taxonomy'
       : ((cleanRoom === 'promoted' || cleanRoom === 'promoted-ads') ? 'promoted' : 'crossover'));
-  const initialScope = cleanRoom === 'inbox' ? 'newborn_only' : '';
 
   const pageTitle = activeRoom === 'settings'
     ? 'Campaign Settings & Pruning | Pin Arbitrage Engine'
@@ -48,9 +47,7 @@ export function getCampaignFoldersPageHtml(folderId = '', initialRoom = '') {
         ? 'Campaign Promoted Ads | Pin Arbitrage Engine'
         : 'Campaigns & Crossover Studio | Pin Arbitrage Engine'));
 
-  const initRoomArg = cleanRoom === 'inbox'
-    ? `, 'inbox'`
-    : (activeRoom !== 'crossover' ? `, '${activeRoom}'` : '');
+  const initRoomArg = activeRoom !== 'crossover' ? `, '${activeRoom}'` : '';
 
   return `<!DOCTYPE html>
 <html lang="en">
@@ -63,7 +60,7 @@ ${renderSharedDocumentHead({
 </head>
 <body x-cloak class="bg-slate-50 dark:bg-slate-950 text-slate-900 dark:text-slate-100 min-h-screen antialiased flex flex-col font-sans transition-colors duration-150" x-data="foldersApp('${safeFolderId}'${initRoomArg})">
 
-  ${renderAppSidebar({ activeNav: 'folders', refreshHandler: "activeFolderId ? (currentRoom === 'promoted' ? loadPromotedAds(true) : (currentRoom === 'taxonomy' ? fetchCampaignTaxonomy({ resetPage: false }) : loadActiveFolder(true))) : loadFolders()" })}
+  ${renderAppSidebar({ activeNav: 'folders', refreshHandler: "activeFolderId ? (currentRoom === 'promoted' ? (invalidateBootstrap(), loadPromotedAds(true)) : (currentRoom === 'taxonomy' ? (invalidateBootstrap(), fetchCampaignTaxonomy({ resetPage: false, refresh: true })) : loadActiveFolder(true))) : loadFolders(true)" })}
 
   <!-- Main View (Offset for Unified Desktop Sidebar) -->
   <main id="main-content" class="flex-1 min-h-screen p-4 sm:p-6 lg:p-8 space-y-6 max-w-full overflow-x-hidden transition-all duration-300 ease-in-out" :class="isSidebarCollapsed ? 'md:!ml-20' : 'md:ml-64 lg:ml-72'">
@@ -109,7 +106,7 @@ ${renderSharedDocumentHead({
 
   ${compactHtmlFragment(getFoldersModalsHtml())}
 
-${renderPageBootstrapScript({ folderId: safeFolderId, initialRoom: activeRoom, ...(initialScope ? { initialScope } : {}) })}
+${renderPageBootstrapScript({ folderId: safeFolderId, initialRoom: activeRoom })}
 ${renderClientJsScriptTag('folders')}
 </body>
 </html>`;

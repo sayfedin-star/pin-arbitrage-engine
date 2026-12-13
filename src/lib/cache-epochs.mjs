@@ -9,7 +9,7 @@
 import { parseStrictPositiveInt } from './validators.mjs';
 
 export const CANONICAL_CACHE_SCOPES = Object.freeze([
-  'folders', 'keywords', 'pins', 'domains', 'creators', 'pulse',
+  'workspaces', 'workspace_settings', 'folders', 'keywords', 'pins', 'domains', 'creators', 'pulse',
   'newborn', 'watchlist', 'taxonomy', 'search', 'trends', 'typeahead', 'visual_lens', 'url_saves'
 ]);
 const MAX_TRACKED_WORKSPACES = 500;

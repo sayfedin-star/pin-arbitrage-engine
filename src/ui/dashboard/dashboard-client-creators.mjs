@@ -27,7 +27,7 @@ export function getDashboardClientCreatorsMembers() {
               const data = await res.json();
               if (!req.isCurrent()) return;
               this.competitorsOverview = data.overview || { tracked_profiles: 0, combined_reach: 0, total_audience: 0, pins_tracked: 0 };
-              this.competitors = data.competitors || [];
+              this.competitors = this.freezeRows(data.competitors || []);
               if (typeof this.loadWatchlistStatus === 'function') this.loadWatchlistStatus();
               if (requestedLimit >= 5000) this._competitorsFullyLoaded = true;
             } else {
@@ -43,11 +43,16 @@ export function getDashboardClientCreatorsMembers() {
           }
         },
 
-        async loadFolders() {
+        async loadFolders(forceRefresh = false) {
           try {
-            const res = await (window.safeApiFetch || fetch)('/api/folders');
-            if (!res.ok) return;
-            const data = await res.json();
+            let data = (!forceRefresh && typeof window !== 'undefined' && window.PAE && typeof window.PAE.getBootstrapSlice === 'function')
+              ? window.PAE.getBootstrapSlice('folders')
+              : null;
+            if (!data || !Array.isArray(data.folders)) {
+              const res = await (window.safeApiFetch || fetch)('/api/folders?lite=true');
+              if (!res.ok) return;
+              data = await res.json();
+            }
             this.foldersList = data.folders || [];
             if (this.scopedFolderId) {
               const matched = this.foldersList.find(f => String(f.id) === String(this.scopedFolderId)) || null;
@@ -86,7 +91,7 @@ export function getDashboardClientCreatorsMembers() {
                 this.folderCreatorMap[fid] = linkedIds;
                 this.scopedFolderCreatorIds = linkedIds;
                 this.folderCompetitorTotalsData = data.totals || null;
-                this.competitors = allList;
+                this.competitors = this.freezeRows(allList);
                 if (typeof this.loadWatchlistStatus === 'function') this.loadWatchlistStatus();
               }
             } catch (_) {
@@ -109,7 +114,7 @@ export function getDashboardClientCreatorsMembers() {
             await this.loadFolderCreators(this.folderFilter);
           } else {
             this.folderCompetitorTotalsData = null;
-            await this.fetchCompetitors(true);
+            await this.fetchCompetitors(false);
           }
         },
 
@@ -202,7 +207,7 @@ export function getDashboardClientCreatorsMembers() {
             });
             if (!confirmed) return;
             const prev = [...(this.competitors || [])];
-            this.competitors = this.competitors.filter(c => this.getCreatorSelectionKey(c) !== key);
+            this.competitors = this.freezeRows(this.competitors.filter(c => this.getCreatorSelectionKey(c) !== key));
             try {
               const seg = numericId ? String(numericId) : cleanUsername;
               const res = await (window.apiFetch || fetch)('/api/folders/' + encodeURIComponent(activeFolderId) + '/creators/' + encodeURIComponent(seg), { method: 'DELETE' });
@@ -255,7 +260,7 @@ export function getDashboardClientCreatorsMembers() {
           const removeFromWatchlist = this.removeCreatorAlsoFromWatchlist === true;
           this.isRemovingCreator = true;
           const prev = [...(this.competitors || [])];
-          this.competitors = this.competitors.filter(c => this.getCreatorSelectionKey(c) !== key);
+          this.competitors = this.freezeRows(this.competitors.filter(c => this.getCreatorSelectionKey(c) !== key));
           try {
             const res = await (window.apiFetch || fetch)('/api/creators?id=' + encodeURIComponent(numericId), {
               method: 'DELETE',
@@ -310,7 +315,7 @@ export function getDashboardClientCreatorsMembers() {
               this.showToast(err.message || err.error || 'Could not delete snapshot.', 'error');
               return;
             }
-            this.activeCreatorSnapshots = this.activeCreatorSnapshots.filter(s => String(s.id) !== String(snapshotId));
+            this.activeCreatorSnapshots = this.freezeRows(this.activeCreatorSnapshots.filter(s => String(s.id) !== String(snapshotId)));
             this.showToast('Snapshot deleted.', 'success');
           } catch (e) {
             this.showToast('Network error: ' + e.message, 'error');
@@ -413,21 +418,11 @@ export function getDashboardClientCreatorsMembers() {
             this.extractCreatorDomain(c)
           ]);
           const fname = 'creators_radar_' + new Date().toISOString().slice(0, 10) + '.csv';
-          if (typeof window !== 'undefined' && window.PAE && typeof window.PAE.downloadCsv === 'function') {
+          if (typeof this.paeExportCsv === 'function') {
+            this.paeExportCsv(fname, rows, { headers });
+          } else if (typeof window !== 'undefined' && window.PAE && typeof window.PAE.downloadCsv === 'function') {
             window.PAE.downloadCsv(fname, rows, { headers });
-            this.showToast('Exported ' + rows.length + ' creators to CSV.', 'success');
-            return;
           }
-          const csvLines = [headers.map(h => this.sanitizeCsvCell(h)).join(',')];
-          for (const r of rows) csvLines.push(r.map(v => this.sanitizeCsvCell(v)).join(','));
-          const blob = new Blob([csvLines.join(String.fromCharCode(10))], { type: 'text/csv;charset=utf-8;' });
-          const url = URL.createObjectURL(blob);
-          const link = document.createElement('a');
-          link.setAttribute('href', url);
-          link.setAttribute('download', fname);
-          document.body.appendChild(link);
-          link.click();
-          document.body.removeChild(link);
-          URL.revokeObjectURL(url);
+          this.showToast('Exported ' + rows.length + ' creators to CSV.', 'success');
         }`;
 }

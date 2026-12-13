@@ -28,7 +28,7 @@ export function getDashboardClientUrlsBoardsMembers() {
             if (res.ok) {
               const data = await res.json();
               if (!req.isCurrent()) return;
-              this.activeCreatorTopUrls = data.urls || [];
+              this.activeCreatorTopUrls = this.freezeRows(data.urls || []);
               this.creatorTopUrlsTotal = Number(data.total || 0);
               this.creatorTopUrlsPage = data.page || 1;
               this.creatorTopUrlsTotalPages = data.total_pages || 1;
@@ -39,7 +39,7 @@ export function getDashboardClientUrlsBoardsMembers() {
           } finally {
             if (req.isCurrent()) {
               this.isLoadingTopUrls = false;
-              this.$nextTick(() => { if (typeof window !== 'undefined' && window.lucide) window.lucide.createIcons(); });
+              this._refreshIcons();
             }
           }
         },
@@ -68,7 +68,7 @@ export function getDashboardClientUrlsBoardsMembers() {
             const res = await (window.apiFetch || fetch)('/api/creators/top-urls/pins?' + p.toString());
             if (res.ok) {
               const data = await res.json();
-              this.expandedUrlPins = Array.isArray(data.pins) ? data.pins : [];
+              this.expandedUrlPins = this.freezeRows(Array.isArray(data.pins) ? data.pins : []);
             } else {
               this.showToast('Could not load driving pins for this URL.', 'error');
             }
@@ -76,7 +76,7 @@ export function getDashboardClientUrlsBoardsMembers() {
             this.showToast('Network error loading URL pins: ' + e.message, 'error');
           } finally {
             this.isLoadingUrlPins = false;
-            this.$nextTick(() => { if (typeof window !== 'undefined' && window.lucide) window.lucide.createIcons(); });
+            this._refreshIcons();
           }
         },
 
@@ -103,7 +103,7 @@ export function getDashboardClientUrlsBoardsMembers() {
             if (res.ok) {
               const data = await res.json();
               if (!req.isCurrent()) return;
-              const boards = data.boards || [];
+              const boards = this.freezeRows(data.boards || []);
               if (this._clientCache?.boards) this._clientCache.boards.set(cacheKey, boards);
               this.activeCreatorBoards = boards;
               if (this.activeCreator && (this.activeCreator.id === creator.id || this.activeCreator.username === creator.username)) {
@@ -116,7 +116,7 @@ export function getDashboardClientUrlsBoardsMembers() {
           } finally {
             if (req.isCurrent()) {
               this.isLoadingBoards = false;
-              this.$nextTick(() => { if (typeof window !== 'undefined' && window.lucide) window.lucide.createIcons(); });
+              this._refreshIcons();
             }
           }
         },
@@ -147,7 +147,7 @@ export function getDashboardClientUrlsBoardsMembers() {
             if (res.ok && data.success !== false) {
               this._clientCache?.boards?.clear();
               if (Array.isArray(data.boards)) {
-                this.activeCreatorBoards = data.boards;
+                this.activeCreatorBoards = this.freezeRows(data.boards);
                 if (this.activeCreator && (this.activeCreator.id === target.id || this.activeCreator.username === target.username)) {
                   this.activeCreator.total_boards = Math.max(Number(this.activeCreator.total_boards || 0), data.boards.length);
                 }
@@ -165,7 +165,7 @@ export function getDashboardClientUrlsBoardsMembers() {
             return false;
           } finally {
             this.isSyncingBoards = false;
-            this.$nextTick(() => { if (typeof window !== 'undefined' && window.lucide) window.lucide.createIcons(); });
+            this._refreshIcons();
           }
         },
 
@@ -190,7 +190,7 @@ export function getDashboardClientUrlsBoardsMembers() {
           this.boardSectionsList = [];
           this.isLoadingBoardSections = true;
           this.isBoardSectionsModalOpen = true;
-          this.$nextTick(() => { if (typeof window !== 'undefined' && window.lucide) window.lucide.createIcons(); });
+          this._refreshIcons();
           try {
             const p = new URLSearchParams();
             if (cleanUser) p.set('username', cleanUser);
@@ -207,7 +207,7 @@ export function getDashboardClientUrlsBoardsMembers() {
             this.showToast('Network error loading board sections: ' + err.message, 'error');
           } finally {
             this.isLoadingBoardSections = false;
-            this.$nextTick(() => { if (typeof window !== 'undefined' && window.lucide) window.lucide.createIcons(); });
+            this._refreshIcons();
           }
         },
 
@@ -262,7 +262,7 @@ export function getDashboardClientUrlsBoardsMembers() {
             }
             if (pinsRes && pinsRes.ok) {
               const data = await pinsRes.json();
-              this.boardPins = data.pins || [];
+              this.boardPins = this.freezeRows(data.pins || []);
               this.boardPinsTotal = data.total || this.boardPins.length;
             }
           } catch (err) {
@@ -271,7 +271,7 @@ export function getDashboardClientUrlsBoardsMembers() {
           } finally {
             if (boardReq.isCurrent()) {
               this.isLoadingBoardPins = false;
-              this.$nextTick(() => { if (typeof window !== 'undefined' && window.lucide) window.lucide.createIcons(); });
+              this._refreshIcons();
             }
           }
         },
@@ -290,6 +290,6 @@ export function getDashboardClientUrlsBoardsMembers() {
               window.history.pushState({}, '', targetPath);
             }
           }
-          this.$nextTick(() => { if (typeof window !== 'undefined' && window.lucide) window.lucide.createIcons(); });
+          this._refreshIcons();
         }`;
 }

@@ -68,6 +68,12 @@ export async function runFastifySsrAndAssetHttpTests() {
       ['GET', '/keywords/assets'],
       ['GET', '/folders/42/pulse'],
       ['GET', '/campaigns/42/pulse'],
+      ['GET', '/campaigns/42/inbox'],
+      ['POST', '/campaigns/42/inbox'],
+      ['GET', '/pulse'],
+      ['POST', '/pulse'],
+      ['GET', '/pins/900000001234'],
+      ['POST', '/pins/900000001234'],
       ['GET', '/accounts'],
       ['GET', '/newborn'],
       ['GET', '/admin']
@@ -77,9 +83,9 @@ export async function runFastifySsrAndAssetHttpTests() {
     }
 
     const phase4bAndCoreSsr = [
-      '/domains/example.com', '/radar', '/pulse', '/creators',
+      '/domains/example.com', '/radar', '/pin/900000001234', '/creators',
       '/keywords', '/keywords/high-protein-dinner', '/campaigns', '/campaigns/42',
-      '/campaigns/42/settings', '/discover', '/discover/trends', '/settings'
+      '/campaigns/42?scope=newborn', '/campaigns/42/settings', '/discover', '/discover/trends', '/settings'
     ];
     for (const ssrUrl of phase4bAndCoreSsr) {
       const res = await app.inject({ method: 'GET', url: ssrUrl, headers: authHeaders });
@@ -90,17 +96,19 @@ export async function runFastifySsrAndAssetHttpTests() {
       assert.equal(csp.includes('unpkg.com'), false, `CSP on ${ssrUrl} must omit unpkg.com`);
       assert.match(csp, /connect-src\s+'self'\s+https:\/\/cloudflareinsights\.com\s+https:\/\/static\.cloudflareinsights\.com(?:\s*;|$)/, `CSP on ${ssrUrl} must enforce connect-src 'self' + Cloudflare RUM`);
       assert.equal((res.body.match(/aria-label="Toggle Sidebar"/g) || []).length, 1, `SSR ${ssrUrl} must render strictly ONE desktop sidebar toggle`);
-      if (ssrUrl === '/radar' || ssrUrl === '/pulse') assert.match(res.body, /\/assets\/js\/radar\.js\?v=/);
+      if (ssrUrl === '/radar') assert.match(res.body, /\/assets\/js\/radar\.js\?v=/);
       if (ssrUrl === '/keywords/high-protein-dinner') assert.ok(res.body.includes('window.__INITIAL_KEYWORD_SLUG__ = "high-protein-dinner";'));
       if (ssrUrl === '/settings') {
         assert.equal(/<body[^>]*x-data="settingsApp\(\)"[^>]*x-init="init\(\)"/.test(res.body), false, '/settings <body> must not double-invoke init()');
       }
     }
 
-    // Legacy /campaigns/:id/inbox -> 302 /campaigns/:id?scope=newborn (preserving query params)
-    const inboxRedir = await app.inject({ method: 'GET', url: '/campaigns/42/inbox?sort=vel', headers: authHeaders });
-    assert.equal(inboxRedir.statusCode, 302);
-    assert.equal(inboxRedir.headers.location, '/campaigns/42?sort=vel&scope=newborn');
+    // Retired /campaigns/:id/inbox returns 404 (no-store); canonical /campaigns/:id?scope=newborn returns 200
+    const inboxRetired = await app.inject({ method: 'GET', url: '/campaigns/42/inbox?sort=vel', headers: authHeaders });
+    assert.equal(inboxRetired.statusCode, 404);
+    assert.match(String(inboxRetired.headers['cache-control'] || ''), /no-store/i);
+    const canonNewborn = await app.inject({ method: 'GET', url: '/campaigns/42?sort=vel&scope=newborn', headers: authHeaders });
+    assert.equal(canonNewborn.statusCode, 200);
 
     // Legacy /keywords query & non-canonical slug redirects preserve unrelated query params
     const legacyQ = await app.inject({ method: 'GET', url: '/keywords?q=High+Protein+Dinner&tab=matrix&folder_id=42', headers: authHeaders });
@@ -265,7 +273,7 @@ export async function runStaticAndDagGateTests() {
   const staticRes = await runSyntaxAndTemplateChecks(process.cwd());
   assert.ok(staticRes && staticRes.mjsCount >= 160);
   assert.equal(staticRes.clientAssetCount, 10);
-  assert.equal(staticRes.ssrViews, 17, 'Expected strictly 17 SSR views including campaign taxonomy, inbox, and login page');
+  assert.equal(staticRes.ssrViews, 16, 'Expected strictly 16 active SSR views including campaign taxonomy, settings, and login page');
 
   const allSsrViews = [
     ['dashboard-ui', getDashboardHtml('test_folder_123')],
@@ -273,7 +281,6 @@ export async function runStaticAndDagGateTests() {
     ['keywords-ui (folder-scoped)', getKeywordsPageHtml('', '', 'test_folder_123')],
     ['pin-details-ui', getPinDetailPageHtml('1098245059167667976')],
     ['campaign-folders-ui', getCampaignFoldersPageHtml()],
-    ['campaign-folders-ui (inbox)', getCampaignFoldersPageHtml('test_folder_123', 'inbox')],
     ['campaign-folders-ui (taxonomy)', getCampaignFoldersPageHtml('test_folder_123', 'taxonomy')],
     ['campaign-folders-ui (settings)', getCampaignFoldersPageHtml('test_folder_123', 'settings')],
     ['domains-ui', getDomainsPageHtml('example.com')],
@@ -286,7 +293,7 @@ export async function runStaticAndDagGateTests() {
     ['settings-ui', getSettingsPageHtml()],
     ['login-ui', getLoginPageHtml()]
   ];
-  assert.equal(allSsrViews.length, 17);
+  assert.equal(allSsrViews.length, 16);
   for (const [label, html] of allSsrViews) {
     assert.equal(typeof html, 'string');
     assert.ok(html.length > 100, `Rendered SSR view ${label} must be non-empty`);

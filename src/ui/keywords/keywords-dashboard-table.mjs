@@ -88,8 +88,8 @@ export function getKeywordsDashboardTableHtml() {
                         <span x-text="kw.is_active !== false ? 'Active' : 'Paused'"></span>
                       </button>
                     </td>
-                    <td x-show="visibleColumns.created_at" class="py-3 px-3 kw-n text-xs"><span class="font-medium kw-t block" x-text="kw._relativeCreatedAt || formatRelativeTime(kw.created_at)"></span><span class="text-[10px] kw-m block truncate" x-text="kw._formattedCreatedAt || formatDate(kw.created_at)"></span></td>
-                    <td x-show="visibleColumns.last_crawled" class="py-3 px-3 kw-n text-xs"><span class="font-medium kw-t block" x-text="kw._relativeCrawledAt || formatRelativeTime(kw.last_crawled_at)"></span><span class="text-[10px] kw-m block truncate" x-text="kw._formattedCrawledAt || formatDate(kw.last_crawled_at)"></span></td>
+                    <td x-show="visibleColumns.created_at" class="py-3 px-3 kw-n text-xs"><span class="font-medium kw-t block" x-text="kw._relativeCreatedAt || formatRelativeTime(kw.created_at)"></span><span class="text-[10px] kw-m block truncate" x-text="kw._formattedCreatedAt || formatLocaleDate(kw.created_at)"></span></td>
+                    <td x-show="visibleColumns.last_crawled" class="py-3 px-3 kw-n text-xs"><span class="font-medium kw-t block" x-text="kw._relativeCrawledAt || formatRelativeTime(kw.last_crawled_at)"></span><span class="text-[10px] kw-m block truncate" x-text="kw._formattedCrawledAt || formatLocaleDate(kw.last_crawled_at)"></span></td>
                     <td x-show="visibleColumns.actions" class="py-3 px-4 text-right" @click.stop>
                       <div class="flex items-center justify-end gap-1.5">
                         <button type="button" @click="switchToSerpStudio(kw)" class="px-2.5 py-1 rounded-lg kw-pri text-xs font-semibold inline-flex items-center gap-1 kw-rf"><span>Studio</span><i data-lucide="arrow-right" class="w-3 h-3" aria-hidden="true"></i></button>

@@ -333,38 +333,44 @@ export function getKeywordsClientStateMembers() {
         },
 
         async fetchSettings() {
+          const applySettings = (data) => {
+            const s = data?.settings || (data && typeof data === 'object' && !Array.isArray(data) ? data : null);
+            if (!data || data.success === false || !s) return;
+            const defaultTopN = Number(s.default_serp_top_n || 25);
+            this.appSettings = {
+              ...this.appSettings,
+              ...s,
+              default_serp_top_n: Math.min(100, Math.max(5, defaultTopN || 25)),
+              pin_graph_rules: {
+                ...(this.appSettings.pin_graph_rules || {}),
+                ...(s.pin_graph_rules || {})
+              }
+            };
+            this.intakeForm.serp_top_n = this.appSettings.default_serp_top_n;
+            this.intakeForm.enable_related_pins = Boolean(this.appSettings.pin_graph_rules?.auto_trigger_enabled === true);
+            if (s.default_country) this.intakeForm.country = String(s.default_country).toUpperCase();
+            if (s.extraction_targets && typeof s.extraction_targets === 'object') {
+              const et = s.extraction_targets;
+              this.intakeForm.surfaces = {
+                search: et.search?.enabled !== false,
+                idea_page: et.idea_page?.enabled !== false,
+                boards: et.boards?.enabled !== false,
+                related_pins: Boolean(et.related_pins?.enabled ?? et.related?.enabled),
+                home_feed: Boolean(et.home_feed?.enabled)
+              };
+            }
+            this.fleetDispatchMaxPins = this.appSettings.default_serp_top_n;
+          };
+          const boot = (typeof window !== 'undefined' && window.PAE && typeof window.PAE.getBootstrapSlice === 'function')
+            ? window.PAE.getBootstrapSlice('workspace_settings')
+            : null;
+          if (boot && typeof boot === 'object') {
+            applySettings(boot);
+            return;
+          }
           try {
             const res = await (window.apiFetch || fetch)(this.getApiUrl('/api/workspaces/settings'));
-            if (res.ok) {
-              const data = await res.json();
-              const s = data.settings || {};
-              if (data.success && s) {
-                const defaultTopN = Number(s.default_serp_top_n || 25);
-                this.appSettings = {
-                  ...this.appSettings,
-                  ...s,
-                  default_serp_top_n: Math.min(100, Math.max(5, defaultTopN || 25)),
-                  pin_graph_rules: {
-                    ...(this.appSettings.pin_graph_rules || {}),
-                    ...(s.pin_graph_rules || {})
-                  }
-                };
-                this.intakeForm.serp_top_n = this.appSettings.default_serp_top_n;
-                this.intakeForm.enable_related_pins = Boolean(this.appSettings.pin_graph_rules?.auto_trigger_enabled === true);
-                if (s.default_country) this.intakeForm.country = String(s.default_country).toUpperCase();
-                if (s.extraction_targets && typeof s.extraction_targets === 'object') {
-                  const et = s.extraction_targets;
-                  this.intakeForm.surfaces = {
-                    search: et.search?.enabled !== false,
-                    idea_page: et.idea_page?.enabled !== false,
-                    boards: et.boards?.enabled !== false,
-                    related_pins: Boolean(et.related_pins?.enabled ?? et.related?.enabled),
-                    home_feed: Boolean(et.home_feed?.enabled)
-                  };
-                }
-                this.fleetDispatchMaxPins = this.appSettings.default_serp_top_n;
-              }
-            }
+            if (res.ok) applySettings(await res.json());
           } catch (e) {
             console.error('Failed to fetch settings:', e);
           }

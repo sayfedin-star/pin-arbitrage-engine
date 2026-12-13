@@ -51,40 +51,6 @@ export function getPinDetailsClientTelemetryMembers() {
           return raw.replace(/_/g, ' ').replace(/\\b\\w/g, (c) => c.toUpperCase());
         },
 
-        formatStrictUniversalAge() {
-          const raw = this.dossier?.creative?.created_at_pinterest;
-          if (!raw) return '—';
-          const t = new Date(raw).getTime();
-          if (isNaN(t)) return '—';
-          const diffDays = Math.max(0, Math.floor((Date.now() - t) / 86400000));
-          if (diffDays >= 365) return (diffDays / 365).toFixed(1) + 'y';
-          return diffDays + 'd';
-        },
-
-        formatPublishedUtc(raw) {
-          const src = raw !== undefined ? raw : this.dossier?.creative?.created_at_pinterest;
-          if (!src) return '—';
-          const d = new Date(src);
-          if (isNaN(d.getTime())) return '—';
-          const yyyy = String(d.getUTCFullYear()).padStart(4, '0');
-          const mm = String(d.getUTCMonth() + 1).padStart(2, '0');
-          const dd = String(d.getUTCDate()).padStart(2, '0');
-          const hh = String(d.getUTCHours()).padStart(2, '0');
-          const mi = String(d.getUTCMinutes()).padStart(2, '0');
-          return yyyy + '-' + mm + '-' + dd + ' ' + hh + ':' + mi + ' UTC';
-        },
-
-        formatShortDate(raw) {
-          if (!raw) return '—';
-          const d = new Date(raw);
-          if (isNaN(d.getTime())) return '—';
-          return d.toISOString().slice(0, 10);
-        },
-
-        async downloadHdAsset(url, pinId) {
-          return window.PAE.downloadHdAsset(url, { pinId, notifyOnError: true });
-        },
-
         computeViralityRatio() {
           const globalSaves = Number(this.dossier?.creative?.url_global_saves ?? 0);
           const pinSaves = Math.max(1, Number(this.dossier?.creative?.save_count ?? 0));
@@ -102,33 +68,27 @@ export function getPinDetailsClientTelemetryMembers() {
         },
 
         getOriginCreatorUsername() {
-          const raw = this.dossier?.creative?.origin_creator_username || '';
-          return String(raw).replace(/^@+/, '').trim();
+          return this.cleanHandle(this.dossier?.creative?.origin_creator_username || '');
         },
 
         getCuratorUsername() {
-          const raw = this.dossier?.creative?.pinner_username || '';
-          return String(raw).replace(/^@+/, '').trim();
+          return this.cleanHandle(this.dossier?.creative?.pinner_username || '');
         },
 
         getCreatorProfileUrlFor(handle) {
-          const user = String(handle || '').replace(/^@+/, '').trim();
-          return user ? ('/creators/@' + encodeURIComponent(user)) : '/creators';
+          return this.creatorProfileHref(handle);
         },
 
         getCreatorUsername() {
-          const raw = this.dossier?.creator_summary?.username || this.dossier?.creative?.origin_creator_username || this.dossier?.creative?.pinner_username || '';
-          return String(raw).replace(/^@+/, '').trim();
+          return this.resolveCanonicalCreatorHandle(this.dossier);
         },
 
         getCreatorProfileUrl() {
-          const user = this.getCreatorUsername();
-          return user ? ('/creators/@' + encodeURIComponent(user)) : '/creators';
+          return this.creatorProfileHref(this.getCreatorUsername());
         },
 
         getCreatorPinterestProfileUrl() {
-          const user = this.getCreatorUsername();
-          return user ? ('https://www.pinterest.com/' + encodeURIComponent(user) + '/') : 'https://www.pinterest.com/';
+          return this.externalPinterestProfileUrl(this.getCreatorUsername());
         },
 
         getPinDomain() {
@@ -181,26 +141,6 @@ export function getPinDetailsClientTelemetryMembers() {
           if (status === 'full_sweep') return 'Full Sweep';
           if (status === 'metrics_only') return 'Metrics Only';
           return 'Not Watched';
-        },
-
-        formatCreatorMetric(val) {
-          return window.PAE.formatCeilingMetric(val);
-        },
-
-        formatSignedDelta(val, suffix = '') {
-          return window.PAE.formatSignedDelta(val, { suffix, round: false });
-        },
-
-        formatDomainAge(facts) {
-          if (!facts) return '—';
-          if (facts.age_years != null && Number.isFinite(Number(facts.age_years))) {
-            const yr = Number(facts.age_years).toFixed(1) + ' yrs';
-            return facts.domain_created_at ? (yr + ' (' + String(facts.domain_created_at).slice(0, 4) + ')') : yr;
-          }
-          if (facts.age_days != null && Number.isFinite(Number(facts.age_days))) {
-            return this.formatNumber(facts.age_days) + ' days';
-          }
-          return facts.age_status || 'unchecked';
         },
 
         getDominantCategoryTrees() {
@@ -277,14 +217,6 @@ export function getPinDetailsClientTelemetryMembers() {
           if (this.isSingleDayBaseline()) return false;
           const delta = this.computeTrue24hWindowDelta();
           return delta !== null && Number.isFinite(delta) && delta > 0;
-        },
-
-        formatLive24hVelocity() {
-          const val = this.getLive24hVelocityNum();
-          if (val === null || !Number.isFinite(val)) return '—';
-          if (val === 0) return '0/d';
-          const fmt = Number.isInteger(val) ? val : val.toFixed(1);
-          return (val > 0 ? ('+' + fmt) : String(fmt)) + '/d';
         },
 
         formatLifetimeVelocityCaption() {
@@ -386,8 +318,7 @@ export function getPinDetailsClientTelemetryMembers() {
         getCanonicalPinHref() {
           const cid = this.canonicalPinId();
           if (!cid) return '#';
-          if (this.canonicalHasDossier()) return '/pin/' + encodeURIComponent(cid);
-          return 'https://www.pinterest.com/pin/' + encodeURIComponent(cid) + '/';
+          return this.canonicalHasDossier() ? this.pinDossierHref(cid) : this.externalPinterestPinUrl(cid);
         },
 
         formatOriginPinner() {

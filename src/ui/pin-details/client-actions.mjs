@@ -10,6 +10,17 @@ export function getPinDetailsClientActionsMembers() {
 
         _applyDossierData(data) {
           this._relatedHydrateSeq = (this._relatedHydrateSeq || 0) + 1;
+          const freezeRows = (typeof window !== 'undefined' && window.PAE && typeof window.PAE.freezeRows === 'function')
+            ? window.PAE.freezeRows
+            : null;
+          if (freezeRows && data) {
+            if (Array.isArray(data?.trajectory?.daily_rows)) {
+              data.trajectory.daily_rows = freezeRows(data.trajectory.daily_rows);
+            }
+            if (Array.isArray(data?.related_pins?.nodes)) {
+              data.related_pins.nodes = freezeRows(data.related_pins.nodes);
+            }
+          }
           this.dossier = data;
           this.errorMessage = '';
           this.isDbBusy = false;
@@ -37,11 +48,6 @@ export function getPinDetailsClientActionsMembers() {
           if (relTotal > relLoaded && relLoaded > 0) {
             this.hydrateRemainingRelatedPins(this.pinId);
           }
-          if (typeof this.$nextTick === 'function') {
-            this.$nextTick(() => {
-              if (typeof window !== 'undefined' && window.lucide) window.lucide.createIcons();
-            });
-          }
         },
 
         async loadDossier(forceRefresh = false, silent = false) {
@@ -66,20 +72,28 @@ export function getPinDetailsClientActionsMembers() {
           try {
             const fetcher = typeof window !== 'undefined' ? (window.safeApiFetch || fetch) : fetch;
             if (!fetcher) return;
+            const isForce = forceRefresh === true;
+            if (isForce) {
+              if (typeof window !== 'undefined' && window.PAE && typeof window.PAE.invalidateBootstrap === 'function') {
+                window.PAE.invalidateBootstrap();
+              }
+              this.relatedCampaignOptionsLoaded = false;
+            }
             const params = [];
             if (this.originKeywordId) params.push('keyword_id=' + encodeURIComponent(String(this.originKeywordId)));
-            if (forceRefresh) params.push('refresh=true');
-            params.push('_ts=' + Date.now());
-            const qs = '?' + params.join('&');
+            if (isForce) {
+              params.push('refresh=true');
+              params.push('_ts=' + Date.now());
+            }
+            const qs = params.length > 0 ? ('?' + params.join('&')) : '';
             const timeoutSig = (typeof AbortSignal !== 'undefined' && typeof AbortSignal.timeout === 'function') ? AbortSignal.timeout(12000) : undefined;
             const combinedSig = (req.signal && timeoutSig && typeof AbortSignal !== 'undefined' && typeof AbortSignal.any === 'function')
               ? AbortSignal.any([req.signal, timeoutSig])
               : (req.signal || timeoutSig);
-            const res = await fetcher('/api/pins/' + encodeURIComponent(requestPinId) + qs, {
-              cache: 'no-store',
-              headers: { 'Cache-Control': 'no-cache', 'Pragma': 'no-cache' },
-              signal: combinedSig
-            });
+            const fetchOpts = isForce
+              ? { cache: 'no-store', headers: { 'Cache-Control': 'no-cache', 'Pragma': 'no-cache' }, signal: combinedSig }
+              : { signal: combinedSig };
+            const res = await fetcher('/api/pins/' + encodeURIComponent(requestPinId) + qs, fetchOpts);
             if (!req.isCurrent() || requestPinId !== this.pinId) return;
             if (res.ok) {
               const data = await res.json().catch(() => null);
@@ -122,11 +136,6 @@ export function getPinDetailsClientActionsMembers() {
           } finally {
             if (!silent) this.loading = false;
             this.isSilentRefreshing = false;
-            if (typeof this.$nextTick === 'function') {
-              this.$nextTick(() => {
-                if (typeof window !== 'undefined' && window.lucide) window.lucide.createIcons();
-              });
-            }
           }
         },
 
@@ -321,14 +330,21 @@ export function getPinDetailsClientActionsMembers() {
           try {
             const fetcher = typeof window !== 'undefined' ? (window.safeApiFetch || fetch) : fetch;
             if (!fetcher) return;
-            const qs = forceRefresh ? ('?refresh=true&_ts=' + Date.now()) : '';
-            const res = await fetcher('/api/pins/' + encodeURIComponent(this.pinId) + '/annotations-intel' + qs, {
-              cache: 'no-store',
-              headers: { 'Cache-Control': 'no-cache', 'Pragma': 'no-cache' },
-              signal: (typeof AbortSignal !== 'undefined' && typeof AbortSignal.timeout === 'function') ? AbortSignal.timeout(20000) : undefined
-            });
+            const isForce = forceRefresh === true;
+            if (isForce && typeof window !== 'undefined' && window.PAE && typeof window.PAE.invalidateBootstrap === 'function') {
+              window.PAE.invalidateBootstrap();
+            }
+            const qs = isForce ? ('?refresh=true&_ts=' + Date.now()) : '';
+            const timeoutSig = (typeof AbortSignal !== 'undefined' && typeof AbortSignal.timeout === 'function') ? AbortSignal.timeout(20000) : undefined;
+            const fetchOpts = isForce
+              ? { cache: 'no-store', headers: { 'Cache-Control': 'no-cache', 'Pragma': 'no-cache' }, signal: timeoutSig }
+              : { signal: timeoutSig };
+            const res = await fetcher('/api/pins/' + encodeURIComponent(this.pinId) + '/annotations-intel' + qs, fetchOpts);
             const data = await res.json().catch(() => ({}));
             if (res.ok && data?.success) {
+              if (Array.isArray(data.annotations) && typeof window !== 'undefined' && window.PAE && typeof window.PAE.freezeRows === 'function') {
+                data.annotations = window.PAE.freezeRows(data.annotations);
+              }
               this.annotationsIntelData = data;
               this.annotationsIntelPinId = this.pinId;
             } else {

@@ -92,7 +92,7 @@ export async function creatorsCrudRoutesPlugin(app) {
         forceRefresh: canForceRefresh && bypass
       });
 
-      return jsonResponse({ success: true, ...data }, 200, 0);
+      return jsonResponse({ success: true, ...data }, 200, bypass ? 0 : 10);
     } catch (err) {
       console.error('[Creators Error]', err.message);
       return jsonResponse({

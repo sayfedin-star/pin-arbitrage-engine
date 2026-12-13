@@ -5,28 +5,42 @@
 
 export function getDomainsClientEnrichmentMembers() {
   return `        _applyAgeRecordToRow(r) {
-          const target = this.domains.find(d => d.domain === r.domain);
-          if (!target) return false;
-          target.age_years = r.age_years;
-          target.age_days = r.age_days;
-          target.domain_created_at = r.domain_created_at || r.registered_at || null;
-          target.domain_expires_at = r.domain_expires_at || r.expires_at || null;
-          target.age_status = r.age_status || r.lookup_status;
-          target.lookup_source = r.lookup_source;
-          return true;
+          let found = false;
+          const next = (Array.isArray(this.domains) ? this.domains : []).map((d) => {
+            if (!d || d.domain !== r.domain) return d;
+            found = true;
+            return {
+              ...d,
+              age_years: r.age_years,
+              age_days: r.age_days,
+              domain_created_at: r.domain_created_at || r.registered_at || null,
+              domain_expires_at: r.domain_expires_at || r.expires_at || null,
+              age_status: r.age_status || r.lookup_status,
+              lookup_source: r.lookup_source
+            };
+          });
+          if (found) this.domains = this.freezeRows(next);
+          return found;
         },
 
         _applyAdRecordToRow(r) {
-          const target = this.domains.find(d => d.domain === r.domain);
-          if (!target) return false;
-          target.ad_network = r.current_ad_network || r.ad_network;
-          target.ad_manager_domain = r.ad_manager_domain;
-          target.primary_pub_id = r.primary_pub_id;
-          target.previous_ad_network = r.previous_ad_network;
-          target.ad_switched_at = r.switched_at || r.ad_switched_at;
-          target.ads_txt_status = r.ads_txt_status;
-          target.ad_network_history = r.network_history || r.ad_network_history;
-          return true;
+          let found = false;
+          const next = (Array.isArray(this.domains) ? this.domains : []).map((d) => {
+            if (!d || d.domain !== r.domain) return d;
+            found = true;
+            return {
+              ...d,
+              ad_network: r.current_ad_network || r.ad_network,
+              ad_manager_domain: r.ad_manager_domain,
+              primary_pub_id: r.primary_pub_id,
+              previous_ad_network: r.previous_ad_network,
+              ad_switched_at: r.switched_at || r.ad_switched_at,
+              ads_txt_status: r.ads_txt_status,
+              ad_network_history: r.network_history || r.ad_network_history
+            };
+          });
+          if (found) this.domains = this.freezeRows(next);
+          return found;
         },
 
         async enrichAge(domain, force = false) {

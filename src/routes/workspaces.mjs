@@ -65,8 +65,9 @@ export async function workspacesRoutesPlugin(app) {
       }
     }
   }, async (request) => {
-    const { sql, workspaceId } = request.paeApi;
-    const workspaces = await listWorkspaces(sql);
+    const { sql, workspaceId, searchParams } = request.paeApi;
+    const bypassCache = searchParams.get('refresh') === 'true' || searchParams.get('force') === 'true' || searchParams.get('bypass_cache') === '1';
+    const workspaces = await listWorkspaces(sql, { bypassCache });
     const activeId = workspaces.some((w) => w.id === workspaceId)
       ? workspaceId
       : (workspaces[0]?.id || DEFAULT_WORKSPACE_ID);
@@ -74,7 +75,7 @@ export async function workspacesRoutesPlugin(app) {
       success: true,
       active_workspace_id: activeId,
       workspaces
-    });
+    }, 200, 15);
   });
 
   // 1B. POST /api/workspaces
@@ -348,7 +349,7 @@ export async function workspacesRoutesPlugin(app) {
     if (resolved.response) return resolved.response;
     const ws = await getWorkspaceById(sql, resolved.id);
     if (!ws) return jsonResponse({ success: false, error: 'NOT_FOUND', message: `Workspace ${resolved.id} not found.` }, 404);
-    return jsonResponse({ success: true, workspace: ws });
+    return jsonResponse({ success: true, workspace: ws }, 200, 15);
   });
 
   app.patch('/api/workspaces/:id', async (request) => {

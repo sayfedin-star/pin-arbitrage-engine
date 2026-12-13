@@ -70,11 +70,16 @@ export function getFoldersClientSettingsMembers() {
           return 'SEO Pure';
         },
 
-        async fetchWorkspaceSettingsDefaults() {
+        async fetchWorkspaceSettingsDefaults(forceRefresh = false) {
           try {
-            const res = await (window.safeApiFetch || fetch)('/api/workspaces/settings');
-            if (!res.ok) return;
-            const data = await res.json().catch(() => ({}));
+            let data = (!forceRefresh && typeof window !== 'undefined' && window.PAE && typeof window.PAE.getBootstrapSlice === 'function')
+              ? window.PAE.getBootstrapSlice('workspace_settings')
+              : null;
+            if (!data || data.success === false || !data.settings) {
+              const res = await (window.safeApiFetch || fetch)('/api/workspaces/settings');
+              if (!res.ok) return;
+              data = await res.json().catch(() => ({}));
+            }
             const ws = data?.settings || {};
             const wsTopN = Math.min(100, Math.max(5, Number(ws.default_serp_top_n || 25)));
             const validCadences = [0, 7, 10, 14, 30];
@@ -177,17 +182,6 @@ export function getFoldersClientSettingsMembers() {
 
         resetTaxonomyRefreshToWorkspace() {
           this.folderSettings.taxonomy_refresh_mode = '';
-        },
-
-        formatScheduleTimestamp(iso, emptyLabel = 'Never') {
-          if (!iso) return emptyLabel;
-          const ms = Date.parse(iso);
-          if (!Number.isFinite(ms)) return emptyLabel;
-          try {
-            return new Date(ms).toLocaleDateString(undefined, { month: 'short', day: 'numeric', year: 'numeric' });
-          } catch (_) {
-            return String(iso).slice(0, 10);
-          }
         },
 
         setAutoTrackSerpCreatorsMode(mode) {

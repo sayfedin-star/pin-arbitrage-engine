@@ -30,7 +30,10 @@ export function getNewbornClientResultsJs() {
           try {
             const params = this._buildCandidatesQuery();
             const { data } = await this.apiJson('/api/newborn/candidates?' + params.toString(), { signal });
-            this.candidates = Array.isArray(data?.candidates) ? data.candidates : [];
+            const rawCandidates = Array.isArray(data?.candidates) ? data.candidates : [];
+            this.candidates = (typeof window !== 'undefined' && window.PAE && typeof window.PAE.freezeRows === 'function')
+              ? window.PAE.freezeRows(rawCandidates)
+              : rawCandidates;
             this.candidatesTotal = Number(data?.total ?? this.candidates.length);
           } catch (err) {
             if (err && err.name !== 'AbortError') {
@@ -104,11 +107,11 @@ export function getNewbornClientResultsJs() {
         },
 
         togglePinSelection(pinId) {
-          if (this.selectedPinIds.includes(pinId)) {
-            this.selectedPinIds = this.selectedPinIds.filter((id) => id !== pinId);
-          } else {
-            this.selectedPinIds = [...this.selectedPinIds, pinId];
-          }
+          this.selectedPinIds = typeof this.paeToggleSelectId === 'function'
+            ? this.paeToggleSelectId(this.selectedPinIds, pinId)
+            : (this.selectedPinIds.includes(pinId)
+              ? this.selectedPinIds.filter((id) => id !== pinId)
+              : [...this.selectedPinIds, pinId]);
         },
 
         toggleSelectAllPins(checked) {
@@ -223,15 +226,26 @@ export function getNewbornClientResultsJs() {
         },
 
         async loadFoldersList() {
-          try {
-            const { data } = await this.apiJson('/api/folders');
-            this.foldersList = Array.isArray(data?.folders) ? data.folders : [];
+          const applyFolders = (list) => {
+            this.foldersList = Array.isArray(list) ? list : [];
             if (this.scopedFolderId) {
               this.activeFolder = this.foldersList.find((f) => String(f.id) === String(this.scopedFolderId)) || null;
             }
             if (!this.targetCampaignFolderId && this.foldersList.length > 0) {
               this.targetCampaignFolderId = String(this.foldersList[0].id);
             }
+          };
+          const boot = (typeof window !== 'undefined' && window.PAE && typeof window.PAE.getBootstrapSlice === 'function')
+            ? window.PAE.getBootstrapSlice('folders')
+            : null;
+          const bootFolders = Array.isArray(boot?.folders) ? boot.folders : (Array.isArray(boot) ? boot : null);
+          if (bootFolders !== null) {
+            applyFolders(bootFolders);
+            return;
+          }
+          try {
+            const { data } = await this.apiJson('/api/folders?lite=true');
+            applyFolders(Array.isArray(data?.folders) ? data.folders : []);
           } catch (_) {}
         },
 
@@ -309,7 +323,10 @@ export function getNewbornClientResultsJs() {
               save_count: p.save_count ?? '',
               pin_url: 'https://www.pinterest.com/pin/' + p.pin_id + '/'
             }));
-            if (typeof window !== 'undefined' && window.PAE && typeof window.PAE.downloadCsv === 'function') {
+            if (typeof this.paeExportCsv === 'function') {
+              this.paeExportCsv('discovery-golden-pins.csv', rows);
+              this.toast('Exported ' + rows.length + ' pins to CSV', 'success');
+            } else if (typeof window !== 'undefined' && window.PAE && typeof window.PAE.downloadCsv === 'function') {
               window.PAE.downloadCsv('discovery-golden-pins.csv', rows);
               this.toast('Exported ' + rows.length + ' pins to CSV', 'success');
             }

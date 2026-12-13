@@ -86,7 +86,7 @@ export function renderSerpStudioPromotedTab() {
                     </div>
                   </template>
                   <div class="flex items-center justify-between gap-2 pt-1 border-t kw-b text-[10px] kw-n kw-m">
-                    <span x-text="'Seen ' + (ad.ad_seen_count || 1) + 'd · ' + formatDate(ad.last_seen_at)"></span>
+                    <span x-text="'Seen ' + (ad.ad_seen_count || 1) + 'd · ' + formatLocaleDate(ad.last_seen_at)"></span>
                     <div class="flex items-center gap-1.5 shrink-0">
                       <template x-if="promotedAdHasDossier(ad)">
                         <a :href="promotedAdInternalHref(ad)" class="inline-flex items-center gap-0.5 kw-i font-semibold hover:underline kw-rf rounded" title="Open Pin Dossier"><span>Dossier</span><i data-lucide="arrow-up-right" class="w-3 h-3" aria-hidden="true"></i></a>

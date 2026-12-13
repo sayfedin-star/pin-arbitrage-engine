@@ -7,6 +7,7 @@
  */
 
 import { createHttpError } from '../http/security-and-response.mjs';
+import { workspaceSettingsBootstrapCache } from '../lib/cache-registry.mjs';
 import { normalizeWatchlistPinsRelatedLimit } from '../modules/workspaces/settings-helpers.mjs';
 import {
   DEFAULT_WORKSPACE_ID, VALID_WATCHLIST_SWEEP_INTERVALS, VALID_NEWBORN_CADENCE_DAYS,
@@ -27,6 +28,18 @@ import {
 const isPlainObj = (v) => Boolean(v && typeof v === 'object' && !Array.isArray(v));
 const hasOwn = (o, k) => Boolean(o && Object.prototype.hasOwnProperty.call(o, k));
 const toIsoOrStr = (v) => (v instanceof Date ? v.toISOString() : (v !== null && v !== undefined && v !== '' ? String(v) : null));
+
+const sqlInstanceTags = new WeakMap();
+let nextSqlInstanceTag = 1;
+function getSqlInstanceTag(sql) {
+  if (!sql || (typeof sql !== 'function' && typeof sql !== 'object')) return 0;
+  let tag = sqlInstanceTags.get(sql);
+  if (!tag) {
+    tag = nextSqlInstanceTag++;
+    sqlInstanceTags.set(sql, tag);
+  }
+  return tag;
+}
 
 function sanitizeCookieStatusWire(raw, wsSettings = null) {
   const hasCookie = Boolean(raw?.has_cookie);
@@ -136,4 +149,25 @@ export async function buildEnrichedWorkspaceSettingsResponse(sql, workspaceId, {
     valid_related_pin_engine_modes: VALID_RELATED_PIN_ENGINE_MODES, valid_default_capsule_modes: VALID_DEFAULT_CAPSULE_MODES,
     valid_empty_annotation_retry_days: VALID_EMPTY_ANNOTATION_RETRY_DAYS, settings
   };
+}
+
+/**
+ * Cache-backed SSR bootstrap reader for canonical workspace settings (0 SQL on warm hits).
+ * Evicted deterministically on settings/cookie/workspace mutations via `workspaceSettingsBootstrapCache`.
+ */
+export async function getCachedWorkspaceSettingsBootstrap(
+  sql,
+  workspaceId,
+  { env = process.env, bypassCache = false } = {}
+) {
+  const numericWid = parsePositiveWorkspaceId(workspaceId) || DEFAULT_WORKSPACE_ID;
+  if (!sql || typeof sql !== 'function') {
+    return await buildEnrichedWorkspaceSettingsResponse(null, numericWid, { env });
+  }
+  const cacheKey = `ws:${numericWid}:sql:${getSqlInstanceTag(sql)}:settings`;
+  return await workspaceSettingsBootstrapCache.getOrFetch(
+    cacheKey,
+    () => buildEnrichedWorkspaceSettingsResponse(sql, numericWid, { env }),
+    { ttlMs: 15_000, forceRefresh: bypassCache }
+  );
 }

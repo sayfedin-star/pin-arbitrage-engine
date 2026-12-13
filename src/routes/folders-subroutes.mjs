@@ -284,7 +284,7 @@ export function registerFolderEntitySubroutes(app, { invalidateFolderCrossCaches
     const own = await requireOwnedFolder(sql, request.params?.id, workspaceId);
     if (!own.ok) return own.response;
     const domains = await listFolderPinnedDomains(sql, own.folderId, { workspaceId, verifiedFolder: own.folderRow });
-    return jsonResponse({ success: true, domains, pinned_domains: domains, folder_id: own.folderId });
+    return jsonResponse({ success: true, domains, pinned_domains: domains, folder_id: own.folderId }, 200, 15);
   });
 
   app.post('/api/folders/:id/domains', async (request) => {

@@ -141,7 +141,7 @@ export function renderPinRowTemplate({
               <span>/pin</span>
               <svg class="w-2.5 h-2.5" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" aria-hidden="true"><path d="M7 17L17 7M17 7H7M17 7V17"/></svg>
             </a>
-            <a :href="'https://www.pinterest.com/pin/' + ${idExpr} + '/'"
+            <a :href="window.PAE?.externalPinterestPinUrl?.(${idExpr}) || ('https://www.pinterest.com/pin/' + ${idExpr} + '/')"
                target="_blank"
                rel="noopener noreferrer"
                aria-label="View on Pinterest"
@@ -218,7 +218,7 @@ export function renderPinRowTemplate({
         <div class="text-slate-800 dark:text-slate-200 font-mono truncate max-w-[130px] text-xs"
              x-text="${p}.domain || 'Uploaded by user'"></div>
         <div class="text-[10px] text-slate-500 dark:text-slate-400 truncate max-w-[130px] font-mono tabular-nums"
-             x-text="${p}.creator_username ? '@' + ${p}.creator_username : (${p}.metadata?.pinner?.username ? '@' + ${p}.metadata.pinner.username : 'unknown')"></div>
+             x-text="(_h => _h ? '@' + _h : 'unknown')(window.PAE?.resolveCanonicalCreatorHandle?.(${p}) || ${p}.creator_username || '')"></div>
       </td>`) : ''}
 
       ${boardPosition === 'afterDomain' ? boardCell : ''}

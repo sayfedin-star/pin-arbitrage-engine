@@ -17,7 +17,7 @@ export function getFoldersClientPinsMembers() {
         pinGraphExpanded: false,
         manualPinGraphSeedInput: '',
         queueingPinGraphSeeds: false,
-        scopeFilter: initialScopeFromRoute || 'all',
+        scopeFilter: 'all',
         sortBy: 'velocity_desc',
         currentPage: 1,
         pageSize: 10,
@@ -102,10 +102,6 @@ export function getFoldersClientPinsMembers() {
           if (win === 'all') { const v = this._toSignedInt(sp.repin_count); return v !== null ? Math.max(0, v) : null; }
           if (win === '24h') return this._toSignedInt(sp.delta_repins_24h ?? sp.daily_repin_velocity);
           return this._toSignedInt(sp['repins_gains_' + win]);
-        },
-
-        formatVelocityPill(val) {
-          return window.PAE.formatSignedDelta(val, { suffix: '/d' });
         },
 
         formatPinWindowPrimary(sp) {
@@ -230,9 +226,10 @@ export function getFoldersClientPinsMembers() {
                     });
                   }
                 }
-                this.crossoverData.all_pins = nextPins;
+                const _fr = (arr) => (typeof window !== 'undefined' && window.PAE && typeof window.PAE.freezeRows === 'function') ? window.PAE.freezeRows(arr) : arr;
+                this.crossoverData.all_pins = _fr(nextPins);
                 if (Array.isArray(this.crossoverData.super_pins)) {
-                  this.crossoverData.super_pins = this.crossoverData.super_pins.filter((p) => String(p.pin_id) !== targetId || Boolean(p.has_active_rank || p.has_vault_rank));
+                  this.crossoverData.super_pins = _fr(this.crossoverData.super_pins.filter((p) => String(p.pin_id) !== targetId || Boolean(p.has_active_rank || p.has_vault_rank)));
                 }
                 if (this.crossoverData.summary && typeof this.crossoverData.summary === 'object') {
                   this.crossoverData.summary = {

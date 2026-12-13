@@ -17,7 +17,7 @@ export function getPinDetailsLeftRailHtml() {
           </div>
 
           <div class="absolute top-2.5 right-2.5 z-20 flex items-center gap-1.5">
-            <button type="button" @click="downloadHdAsset(dossier?.creative?.image_url, pinId)" aria-label="Download HD image" title="Download HD image" class="${cornerBtnCls}">
+            <button type="button" @click="downloadHdAsset(dossier?.creative?.image_url, { pinId, notifyOnError: true })" aria-label="Download HD image" title="Download HD image" class="${cornerBtnCls}">
               <i data-lucide="download" class="w-3.5 h-3.5" aria-hidden="true"></i>
             </button>
             <div class="relative" @mouseenter="openTechSpecsPopover()" @mouseleave="closeTechSpecsPopoverIfNotPinned()" @keydown.escape="closeTechSpecsPopover()" @click.outside="closeTechSpecsPopover()">

@@ -217,9 +217,17 @@ export function getKeywordsClientBulkMembers() {
         },
 
         async fetchFolders() {
+          const boot = (typeof window !== 'undefined' && window.PAE && typeof window.PAE.getBootstrapSlice === 'function')
+            ? window.PAE.getBootstrapSlice('folders')
+            : null;
+          const bootFolders = Array.isArray(boot?.folders) ? boot.folders : (Array.isArray(boot) ? boot : null);
+          if (bootFolders !== null) {
+            this.folders = bootFolders;
+            return;
+          }
           this.isFoldersLoading = true;
           try {
-            const res = await (window.apiFetch || fetch)(this.getApiUrl('/api/folders'));
+            const res = await (window.apiFetch || fetch)(this.getApiUrl('/api/folders?lite=true'));
             if (res.ok) {
               const data = await res.json();
               this.folders = Array.isArray(data) ? data : (data.folders || []);

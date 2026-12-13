@@ -88,6 +88,7 @@ ${getPinDetailsClientTaxonomyMembers()},
         v4CampaignActionBusy: false,
         v4CampaignFolders: [],
         v4SelectedFolderId: '',
+        _campaignFoldersPromise: null,
         trackedCampaigns: [],
         annotationsIntelOpen: false,
         annotationsIntelLoading: false,
@@ -116,16 +117,6 @@ ${getPinDetailsClientTaxonomyMembers()},
           if (typeof document !== 'undefined' && document.documentElement && document.documentElement.classList) {
             document.documentElement.classList.toggle('dark', this.isDark);
           }
-        },
-
-        formatNumber(n) {
-          if (typeof window !== 'undefined' && window.PAEFormatters && typeof window.PAEFormatters.formatNumber === 'function') {
-            return window.PAEFormatters.formatNumber(n);
-          }
-          if (n === null || n === undefined || (typeof n === 'string' && n.trim() === '')) return '—';
-          const num = Number(n);
-          if (!Number.isFinite(num)) return '—';
-          return num.toLocaleString('en-US');
         },
 
         copyText(text, label = 'Text') {
@@ -174,34 +165,28 @@ ${getPinDetailsClientTaxonomyMembers()},
         },
 
         buildKeywordHref(term) {
-          const clean = String(term || '').trim();
-          if (!clean) return '/keywords';
-          if (typeof window !== 'undefined' && window.PAE && typeof window.PAE.keywordHref === 'function') {
-            return window.PAE.keywordHref(clean);
-          }
-          const slug = clean.toLowerCase().replace(/[^a-z0-9]+/g, '-').replace(/^-+|-+$/g, '');
-          return slug ? ('/keywords/' + encodeURIComponent(slug)) : '/keywords';
+          return window.PAE.keywordHref(term);
         },
 
         getBackUrl() {
           const safeReturn = this.sanitizeReturnUrl(this.originReturnUrl);
           if (safeReturn) return safeReturn;
-          if (this.originSource === 'newborn') return this.originFolderId ? ('/campaigns/' + encodeURIComponent(this.originFolderId) + '/discover') : '/discover';
-          if (this.originSource === 'pulse') return this.originFolderId ? ('/radar?folder_id=' + encodeURIComponent(this.originFolderId)) : '/radar';
+          if (this.originSource === 'discover') return this.originFolderId ? ('/campaigns/' + encodeURIComponent(this.originFolderId) + '/discover') : '/discover';
+          if (this.originSource === 'radar') return this.originFolderId ? ('/radar?folder_id=' + encodeURIComponent(this.originFolderId)) : '/radar';
           if (this.originSource === 'folder' && this.originFolderId) return '/campaigns/' + encodeURIComponent(this.originFolderId);
           if (this.originSource === 'domain' && this.originDomain) {
             return this.dossier?.domain_summary?.has_domain_dossier === false ? '/domains' : ('/domains/' + encodeURIComponent(this.originDomain));
           }
           if (this.originSource === 'creator' && this.originCreator) {
-            return '/creators/@' + encodeURIComponent(String(this.originCreator).replace(/^@+/, '').trim());
+            return this.creatorProfileHref(this.originCreator);
           }
           if (this.originKeyword) return this.buildKeywordHref(this.originKeyword);
           return '/keywords';
         },
 
         getBackButtonLabel() {
-          if (this.originSource === 'newborn') return 'Discovery';
-          if (this.originSource === 'pulse') return 'Radar';
+          if (this.originSource === 'discover') return 'Discovery';
+          if (this.originSource === 'radar') return 'Radar';
           if (this.originSource === 'folder') {
             return this.originFolderName || (this.originFolderId ? ('Campaign #' + this.originFolderId) : 'Campaigns');
           }
@@ -212,8 +197,8 @@ ${getPinDetailsClientTaxonomyMembers()},
         },
 
         getBackButtonTitle() {
-          if (this.originSource === 'newborn') return 'Back to Discovery';
-          if (this.originSource === 'pulse') return 'Back to Radar';
+          if (this.originSource === 'discover') return 'Back to Discovery';
+          if (this.originSource === 'radar') return 'Back to Radar';
           if (this.originSource === 'folder') return 'Back to ' + (this.originFolderName || ('Campaign #' + this.originFolderId));
           if (this.originSource === 'domain' && this.originDomain) return 'Back to ' + this.originDomain;
           if (this.isCreatorContext() && this.originCreator) return 'Back to @' + this.originCreator;
@@ -224,8 +209,11 @@ ${getPinDetailsClientTaxonomyMembers()},
         async init() {
           this.initTheme();
           this._refreshIcons();
-          if (typeof setTimeout === 'function') {
-            setTimeout(() => { window.PAE.refreshLucideIcons(); }, 300);
+          const bootFolders = this.getBootstrapSlice('folders');
+          const hydratedFolders = Array.isArray(bootFolders?.folders) ? bootFolders.folders : (Array.isArray(bootFolders) ? bootFolders : null);
+          if (hydratedFolders !== null) {
+            this.v4CampaignFolders = hydratedFolders;
+            this.relatedCampaignOptionsLoaded = true;
           }
           this._hydrateBreadcrumbContext();
           if (!this.pinId) {
@@ -250,7 +238,7 @@ ${getPinDetailsClientTaxonomyMembers()},
           const safeReturnParam = this.sanitizeReturnUrl(params.get('return_url') || '');
 
           const ctx = {
-            source: (sourceParam === 'newborn' || sourceParam === 'pulse') ? sourceParam : '',
+            source: (sourceParam === 'discover' || sourceParam === 'radar') ? sourceParam : '',
             creator: '',
             board: '',
             keyword: '',
@@ -339,14 +327,14 @@ ${getPinDetailsClientTaxonomyMembers()},
               domain: '',
               returnUrl: p + refUrl.search
             };
-            if (p.startsWith('/discover') || p.startsWith('/newborn')) {
-              ctx.source = 'newborn';
+            if (p.startsWith('/discover')) {
+              ctx.source = 'discover';
               ctx.folderId = refUrl.searchParams.get('id') || refUrl.searchParams.get('folder_id') || null;
-            } else if (p.startsWith('/radar') || p.startsWith('/pulse')) {
-              ctx.source = 'pulse';
+            } else if (p.startsWith('/radar')) {
+              ctx.source = 'radar';
               ctx.folderId = refUrl.searchParams.get('id') || refUrl.searchParams.get('folder_id') || null;
-            } else if (p.startsWith('/campaigns') || p.startsWith('/folders')) {
-              ctx.source = (segs[2] === 'discover' || segs[2] === 'newborn') ? 'newborn' : 'folder';
+            } else if (p.startsWith('/campaigns')) {
+              ctx.source = segs[2] === 'discover' ? 'discover' : 'folder';
               ctx.folderId = segs[1] || refUrl.searchParams.get('folder_id') || null;
             } else if (p.startsWith('/domains')) {
               ctx.source = 'domain';

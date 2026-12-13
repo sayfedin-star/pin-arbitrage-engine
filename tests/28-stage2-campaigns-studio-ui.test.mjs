@@ -63,7 +63,7 @@ describe('28. Stage 2 Campaign Studio — SSR Budget, Route Alias, Hygiene & Alp
     const variants = [
       ['campaign-folders-ui (hub)', getCampaignFoldersPageHtml()],
       ['campaign-folders-ui (crossover)', getCampaignFoldersPageHtml('42', 'crossover')],
-      ['campaign-folders-ui (inbox)', getCampaignFoldersPageHtml('42', 'inbox')],
+      ['campaign-folders-ui (taxonomy)', getCampaignFoldersPageHtml('42', 'taxonomy')],
       ['campaign-folders-ui (promoted)', getCampaignFoldersPageHtml('42', 'promoted')],
       ['campaign-folders-ui (settings)', getCampaignFoldersPageHtml('42', 'settings')]
     ];
@@ -202,8 +202,8 @@ describe('28. Stage 2 Campaign Studio — Promoted Ads Tab & Safe Outbound Rende
   });
 });
 
-describe('28. Stage 2 Campaign Studio — Retired Inbox ?scope=newborn Parity, Lightweight Badges & Atomic Dismiss', () => {
-  it('honors ?scope=newborn & legacy inbox room on Overview, uses lightweight taxonomy count (0 background /taxonomy fetch), and hides Remove on active organic SERP pins', async () => {
+describe('28. Stage 2 Campaign Studio — Canonical ?scope=newborn Parity, Lightweight Badges & Atomic Dismiss', () => {
+  it('honors canonical ?scope=newborn on Overview, uses lightweight taxonomy count (0 background /taxonomy fetch), and hides Remove on active organic SERP pins', async () => {
     const reqUrls = [];
     const sharedFetch = async (url, opts = {}) => {
       const u = String(url);
@@ -239,9 +239,9 @@ describe('28. Stage 2 Campaign Studio — Retired Inbox ?scope=newborn Parity, L
     assert.equal(nbApp.currentRoom, 'crossover');
     assert.equal(nbApp.scopeFilter, 'newborn_only', '?scope=newborn must activate newborn_only filter on Campaign Overview');
 
-    const legacyInboxRig = createCampaignRig({ room: 'inbox', pathname: '/campaigns/42/inbox', fetchImpl: sharedFetch });
-    assert.equal(legacyInboxRig.appInstance.currentRoom, 'crossover', 'Legacy inbox room must normalize to crossover Overview');
-    assert.equal(legacyInboxRig.appInstance.scopeFilter, 'newborn_only');
+    const defaultOverviewRig = createCampaignRig({ room: 'crossover', pathname: '/campaigns/42', fetchImpl: sharedFetch });
+    assert.equal(defaultOverviewRig.appInstance.currentRoom, 'crossover', 'Default Overview room must boot in crossover');
+    assert.equal(defaultOverviewRig.appInstance.scopeFilter, 'all', 'Bare Overview without ?scope=newborn must default to all scope');
 
     assert.equal(nbApp.canRemoveCampaignPin({ pin_id: '101', has_active_rank: true, is_tracked_pin: true, is_newborn_tracked: true }), false, 'Active organic SERP pins must hide Remove action');
     assert.equal(nbApp.canRemoveCampaignPin({ pin_id: '102', has_active_rank: false, is_newborn_tracked: true }), true, 'Newborn pins must keep atomic 1-click Remove/Dismiss');
@@ -351,8 +351,8 @@ describe('28. Stage 2 Campaign Studio — Manual Hunt Newborn Now Trigger', () =
     const postCalls = [];
     const toasts = [];
     const rig = createCampaignRig({
-      room: 'inbox',
-      pathname: '/campaigns/42/inbox',
+      room: 'crossover',
+      pathname: '/campaigns/42?scope=newborn',
       fetchImpl: async (url, opts = {}) => {
         const u = String(url);
         const method = String(opts.method || 'GET').toUpperCase();

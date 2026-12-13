@@ -261,6 +261,8 @@ export async function runLiveVerifierEmptyAndPopulatedTests() {
     assert.equal(emptyReport.allPassed, true, `Empty V5 DB verifier failed checks: ${JSON.stringify(failedEmpty)}`);
     assert.ok(emptyReport.checks.some((c) => c.name.includes('/vendor/*') && c.pass));
     assert.ok(emptyReport.checks.some((c) => c.name.includes('GET /campaigns HTML') && c.pass));
+    assert.ok(emptyReport.checks.some((c) => c.name.includes('retired SSR aliases') && c.pass));
+    assert.ok(emptyReport.checks.some((c) => c.name.includes('?scope=newborn') && c.pass));
     assert.ok(emptyReport.checks.some((c) => c.name.includes('GET /creators HTML') && c.pass));
     assert.ok(emptyReport.checks.some((c) => c.name.includes('Empty Fresh DB WS1') && c.pass));
   } finally {

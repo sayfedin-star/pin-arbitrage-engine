@@ -67,21 +67,34 @@ ${getSettingsClientFormHelpersJs()},
         }
       } catch (_) {}
 
-      await this.loadAll();
+      await this.loadAll(false);
       this._refreshIcons();
     },
 
-    async loadAll() {
+    async loadAll(forceRefresh = false) {
       this.isLoading = true;
       this.errorMessage = '';
+      if (forceRefresh && typeof window !== 'undefined' && window.PAE && typeof window.PAE.invalidateBootstrap === 'function') {
+        window.PAE.invalidateBootstrap();
+      }
       try {
-        const [settingsRes, cookieRes, wsRes] = await Promise.all([
-          reqFetch('/api/workspaces/settings', { headers: { Accept: 'application/json' } }),
+        const bootSettings = !forceRefresh && typeof window !== 'undefined' && window.PAE && typeof window.PAE.getBootstrapSlice === 'function'
+          ? window.PAE.getBootstrapSlice('workspace_settings')
+          : null;
+        const hasBootSettings = Boolean(bootSettings && bootSettings.success !== false && bootSettings.settings && typeof bootSettings.settings === 'object');
+        const settingsPromise = hasBootSettings
+          ? Promise.resolve({ ok: true, _bootData: bootSettings })
+          : reqFetch('/api/workspaces/settings', { headers: { Accept: 'application/json' } });
+
+        const [settingsRes, cookieRes, wData] = await Promise.all([
+          settingsPromise,
           reqFetch('/api/workspaces/cookie', { headers: { Accept: 'application/json' } }),
-          reqFetch('/api/workspaces', { headers: { Accept: 'application/json' } }).catch(() => null)
+          this._loadWorkspacesSlice(forceRefresh)
         ]);
 
-        const sData = await settingsRes.json().catch(() => ({}));
+        const sData = settingsRes && settingsRes._bootData
+          ? settingsRes._bootData
+          : await settingsRes.json().catch(() => ({}));
         if (!settingsRes.ok || sData.success === false) {
           throw new Error(sData.message || sData.error || 'Failed to load workspace settings');
         }
@@ -111,9 +124,8 @@ ${getSettingsClientFormHelpersJs()},
           );
         }
 
-        if (wsRes && wsRes.ok) {
-          const wData = await wsRes.json().catch(() => ({}));
-          this.workspaces = Array.isArray(wData.workspaces) ? wData.workspaces : [];
+        if (wData && Array.isArray(wData.workspaces)) {
+          this.workspaces = wData.workspaces;
           if (wData.active_workspace_id) {
             this.workspaceId = Number(wData.active_workspace_id);
           }

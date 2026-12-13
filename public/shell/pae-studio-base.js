@@ -1,9 +1,10 @@
 /**
- * Pin Arbitrage Engine — Shared Studio Alpine Base Mixin, Safe Lucide Observer & Visual Feed Mixin
+ * Pin Arbitrage Engine — Shared Studio Alpine Base Mixin & Visual Feed Mixin
  * (`public/shell/pae-studio-base.js`)
  *
- * Standalone browser script concatenated into `/pae-shell.js` by `src/ui/shell-asset.mjs` (< 450 LOC).
- * Pure browser JS (`0` Node imports) enforcing DESIGN.md §6 and Safeguard 1 O(delta) Lucide hydration.
+ * Standalone browser script concatenated last into `/pae-shell.js` by `src/ui/shell-asset.mjs`.
+ * Pure browser JS (`0` Node imports) wiring canonical formatters, table helpers, row freezing,
+ * bootstrap accessors, and visual feed helpers onto every Alpine studio instance.
  */
 (function initPaeStudioBase(globalScope) {
   'use strict';
@@ -11,133 +12,10 @@
   var win = typeof globalScope !== 'undefined' ? globalScope : (typeof window !== 'undefined' ? window : null);
   if (!win) return;
 
-  var isHydrating = false, scheduledHydration = false, observerAttached = false, needsFullIconScan = false;
-  var pendingIconNodes = [];
-  var MAX_SCOPED_ICONS = 128;
-  var SKIP_SUBTREE_TAGS = { svg: 1, path: 1, circle: 1, line: 1, rect: 1, polyline: 1, polygon: 1, g: 1, defs: 1, br: 1, hr: 1, img: 1, input: 1, option: 1, script: 1, style: 1 };
-
   function getDoc(overrideDoc) { return overrideDoc || (win && win.document) || (typeof document !== 'undefined' ? document : null); }
 
-  function isUnhydratedIconEl(el) {
-    if (!el) return false;
-    if (!(el.nodeType === 1 || (el.nodeType === undefined && typeof el.tagName === 'string'))) return false;
-    if (String(el.tagName || '').toLowerCase() === 'svg') return false;
-    if (typeof el.hasAttribute === 'function') return el.hasAttribute('data-lucide') && (typeof el.getAttribute !== 'function' || Boolean(el.getAttribute('data-lucide')));
-    return typeof el.getAttribute === 'function' ? Boolean(el.getAttribute('data-lucide')) : false;
-  }
-
-  function enqueueIconNode(el) {
-    if (needsFullIconScan || !el) return;
-    if (pendingIconNodes.length >= MAX_SCOPED_ICONS) { needsFullIconScan = true; pendingIconNodes.length = 0; return; }
-    pendingIconNodes.push(el);
-  }
-
-  function hydratePendingLucideIcons(forceFullScan) {
-    scheduledHydration = false;
-    var doFull = Boolean(forceFullScan) || needsFullIconScan;
-    var queued = pendingIconNodes.length ? pendingIconNodes.slice() : [];
-    pendingIconNodes.length = 0;
-    needsFullIconScan = false;
-    if (isHydrating || !win.lucide || typeof win.lucide.createIcons !== 'function') return 0;
-    var doc = getDoc();
-    if (!doc || typeof doc.querySelectorAll !== 'function') {
-      isHydrating = true;
-      try { win.lucide.createIcons(); } finally { isHydrating = false; }
-      return 1;
-    }
-    var pending = doFull ? doc.querySelectorAll('[data-lucide]:not(svg)') : queued;
-    if (!pending || pending.length === 0) return 0;
-    var marked = [], seen = typeof Set === 'function' ? new Set() : null;
-    isHydrating = true;
-    try {
-      for (var i = 0; i < pending.length; i++) {
-        var el = pending[i];
-        if (!el || el.isConnected === false || !isUnhydratedIconEl(el) || typeof el.getAttribute !== 'function' || typeof el.setAttribute !== 'function') continue;
-        if (seen) { if (seen.has(el)) continue; seen.add(el); }
-        var iconName = el.getAttribute('data-lucide');
-        if (!iconName) continue;
-        el.setAttribute('data-pae-lucide', iconName);
-        marked.push(el);
-      }
-      if (marked.length === 0) return 0;
-      if (win.lucide.icons) win.lucide.createIcons({ nameAttr: 'data-pae-lucide', icons: win.lucide.icons });
-      else win.lucide.createIcons();
-      for (var k = 0; k < marked.length; k++) if (marked[k] && typeof marked[k].removeAttribute === 'function') marked[k].removeAttribute('data-pae-lucide');
-      if (doFull) {
-        var leftovers = doc.querySelectorAll('[data-pae-lucide]');
-        for (var j = 0; leftovers && j < leftovers.length; j++) if (leftovers[j] && typeof leftovers[j].removeAttribute === 'function') leftovers[j].removeAttribute('data-pae-lucide');
-      }
-      return marked.length;
-    } finally { isHydrating = false; }
-  }
-
-  function scheduleLucideHydration(fullScan) {
-    if (fullScan) needsFullIconScan = true;
-    if (scheduledHydration) return;
-    scheduledHydration = true;
-    var run = function() { hydratePendingLucideIcons(false); };
-    if (typeof win.requestAnimationFrame === 'function') win.requestAnimationFrame(run);
-    else if (typeof requestAnimationFrame === 'function') requestAnimationFrame(run);
-    else if (typeof queueMicrotask === 'function') queueMicrotask(run);
-    else Promise.resolve().then(run);
-  }
-
-  function refreshIcons(immediate) { if (immediate === true) return hydratePendingLucideIcons(true); scheduleLucideHydration(true); return 0; }
-  function refreshLucideIcons(immediate) { return refreshIcons(immediate); }
-
-  function hasPendingIconMutation(mutations) {
-    if (!Array.isArray(mutations) || mutations.length === 0) return false;
-    var found = false;
-    for (var i = 0; i < mutations.length; i++) {
-      var m = mutations[i];
-      if (!m || m.type === 'characterData') continue;
-      if (m.type === 'attributes') {
-        if ((!m.attributeName || m.attributeName === 'data-lucide') && isUnhydratedIconEl(m.target)) { enqueueIconNode(m.target); found = true; }
-        continue;
-      }
-      var added = m.addedNodes;
-      for (var j = 0; added && j < added.length; j++) {
-        var node = added[j];
-        if (!node || (node.nodeType !== undefined && node.nodeType !== 1)) continue;
-        var tag = String(node.tagName || '').toLowerCase();
-        if (!tag || SKIP_SUBTREE_TAGS[tag]) continue;
-        if (isUnhydratedIconEl(node)) { enqueueIconNode(node); found = true; continue; }
-        if (typeof node.childElementCount === 'number' && node.childElementCount === 0) continue;
-        if (typeof node.querySelectorAll === 'function') {
-          var hits = node.querySelectorAll('[data-lucide]:not(svg)');
-          for (var h = 0; hits && h < hits.length; h++) { enqueueIconNode(hits[h]); found = true; }
-        } else if (typeof node.querySelector === 'function') {
-          var hit = node.querySelector('[data-lucide]:not(svg)');
-          if (hit) { enqueueIconNode(hit); found = true; }
-        }
-      }
-    }
-    return found;
-  }
-
-  function installLucideMutationObserver() {
-    if (observerAttached) return;
-    var ObserverCtor = typeof MutationObserver === 'function' ? MutationObserver : (win && typeof win.MutationObserver === 'function' ? win.MutationObserver : null);
-    var doc = getDoc();
-    if (!ObserverCtor || !doc || typeof doc.querySelectorAll !== 'function') return;
-    function attachToBody() {
-      if (observerAttached || !doc.body) return;
-      observerAttached = true;
-      var observer = new ObserverCtor(function(mutations) { if (!isHydrating && hasPendingIconMutation(mutations)) scheduleLucideHydration(false); });
-      observer.observe(doc.body, { childList: true, subtree: true, attributes: true, attributeFilter: ['data-lucide'] });
-      scheduleLucideHydration(true);
-    }
-    if (doc.body) attachToBody();
-    else if (typeof doc.addEventListener === 'function') doc.addEventListener('DOMContentLoaded', attachToBody, { once: true });
-    if (typeof doc.addEventListener === 'function') doc.addEventListener('alpine:initialized', function() { scheduleLucideHydration(true); }, { once: true });
-    if (typeof win.addEventListener === 'function') win.addEventListener('load', function() { scheduleLucideHydration(true); }, { once: true });
-  }
-
   function scheduleStudioIconRefresh(ctx) {
-    if (observerAttached && !needsFullIconScan && pendingIconNodes.length === 0) return;
-    var trigger = function() { scheduleLucideHydration(!observerAttached); };
-    if (ctx && typeof ctx.$nextTick === 'function') ctx.$nextTick(trigger);
-    else trigger();
+    if (win.PAE && typeof win.PAE.scheduleIconRefresh === 'function') win.PAE.scheduleIconRefresh(ctx);
   }
 
   function isHttpUrl(url) {
@@ -243,11 +121,14 @@
     var confirmMethodName = typeof opts.confirmMethodName === 'string' && opts.confirmMethodName ? opts.confirmMethodName : 'confirmAction';
     var refreshIconsMethodName = typeof opts.refreshIconsMethodName === 'string' && opts.refreshIconsMethodName ? opts.refreshIconsMethodName : '_refreshIcons';
     var decodeMethodNames = Array.isArray(opts.decodeMethodNames) && opts.decodeMethodNames.length > 0 ? opts.decodeMethodNames : ['decodeText'];
+    var compactVelocityPill = Boolean(opts.compactVelocityPill);
     var toastFn = function(msg, type) {
       if (win.PAE && typeof win.PAE.toast === 'function') win.PAE.toast(String(msg || ''), type || defaultToastType);
     };
 
-    var methods = {
+    var tableMixin = (win.PAE && typeof win.PAE.createTableMixin === 'function') ? win.PAE.createTableMixin() : {};
+
+    var baseMethods = {
       toggleTheme: function() {
         var nextDark = (win.PAE && typeof win.PAE.toggleTheme === 'function') ? Boolean(win.PAE.toggleTheme()) : !this.isDark;
         this.isDark = nextDark;
@@ -266,21 +147,75 @@
       safeImg: paeCall('safeImageUrl', ''),
       safeDecodeUri: paeCall('safeDecodeUri', ''),
       keywordHref: paeCall('keywordHref', '/keywords'),
+      pinDossierHref: paeCall('pinDossierHref', '#'),
+      externalPinterestPinUrl: paeCall('externalPinterestPinUrl', '#'),
+      externalPinterestSearchUrl: paeCall('externalPinterestSearchUrl', 'https://www.pinterest.com/'),
+      externalPinterestProfileUrl: paeCall('externalPinterestProfileUrl', 'https://www.pinterest.com/'),
+      creatorProfileHref: paeCall('creatorProfileHref', '/creators'),
+      cleanHandle: paeCall('cleanHandle', ''),
+      resolveCanonicalCreatorHandle: paeCall('resolveCanonicalCreatorHandle', ''),
       sanitizeCsvCell: paeCall('sanitizeCsvCell', '""'),
-      formatNumber: paeCall('formatNumber', '—'),
+      formatNumber: paeCall('formatNumber', '\u2014'),
       fmtNum: function(val, fmtOpts) {
-        return (win.PAE && typeof win.PAE.formatCeilingMetric === 'function') ? win.PAE.formatCeilingMetric(val, fmtOpts || { compact: true }) : '—';
+        return (win.PAE && typeof win.PAE.formatCeilingMetric === 'function') ? win.PAE.formatCeilingMetric(val, fmtOpts || { compact: true }) : '\u2014';
       },
       formatCompactNum: function(val, decimals) {
         if (win.PAE && typeof win.PAE.formatCompactNum === 'function') return win.PAE.formatCompactNum(val, decimals);
-        return (win.PAE && typeof win.PAE.formatNumber === 'function') ? win.PAE.formatNumber(val, { compact: true, decimals: decimals }) : '—';
+        return (win.PAE && typeof win.PAE.formatNumber === 'function') ? win.PAE.formatNumber(val, { compact: true, decimals: decimals }) : '\u2014';
       },
-      formatCeilingMetric: paeCall('formatCeilingMetric', '—'),
-      formatSignedDelta: paeCall('formatSignedDelta', '—'),
-      formatUniversalAge: paeCall('formatUniversalAge', '—'),
-      formatAge: paeCall('formatAge', '—'),
-      formatVelocity: paeCall('formatVelocity', '—'),
-      formatDate: paeCall('formatDate', '—'),
+      formatCeilingMetric: paeCall('formatCeilingMetric', '\u2014'),
+      formatNullableCount: paeCall('formatNullableCount', '\u2014'),
+      formatReach: paeCall('formatReach', '\u2014'),
+      formatCreatorMetric: paeCall('formatCreatorMetric', '\u2014'),
+      formatKeywordSearchVolume: paeCall('formatKeywordSearchVolume', '\u2014'),
+      formatPinTaxVolume: paeCall('formatPinTaxVolume', '\u2014'),
+      formatPinTaxBubbleVol: paeCall('formatPinTaxBubbleVol', '\u2014'),
+      formatPinsPerUrl: paeCall('formatPinsPerUrl', '\u2014'),
+      formatSignedDelta: paeCall('formatSignedDelta', '\u2014'),
+      formatSignedPct: paeCall('formatSignedPct', '\u2014'),
+      formatTrendDeltaPct: paeCall('formatTrendDeltaPct', '\u2014'),
+      formatSignedGrowth: paeCall('formatSignedGrowth', '\u2014'),
+      fmtSigned: paeCall('fmtSigned', '\u2014'),
+      formatDelta: paeCall('formatDelta', '\u2014'),
+      formatVelocity: paeCall('formatVelocity', '\u2014'),
+      formatVelocityPill: function(val, pillOpts) {
+        var resolved = pillOpts || (compactVelocityPill ? { compact: true } : undefined);
+        return (win.PAE && typeof win.PAE.formatVelocityPill === 'function') ? win.PAE.formatVelocityPill(val, resolved) : '\u2014';
+      },
+      formatVelocitySafe: paeCall('formatVelocitySafe', '\u2014'),
+      formatLive24hVelocity: function(val) {
+        var src = val !== undefined ? val : (this && typeof this.getLive24hVelocityNum === 'function' ? this.getLive24hVelocityNum() : null);
+        return (win.PAE && typeof win.PAE.formatLive24hVelocity === 'function') ? win.PAE.formatLive24hVelocity(src) : '\u2014';
+      },
+      formatRelatedVelocity: paeCall('formatRelatedVelocity', '\u2014'),
+      formatUniversalAge: paeCall('formatUniversalAge', '\u2014'),
+      formatStrictUniversalAge: function(raw) {
+        var src = raw !== undefined ? raw : (this && this.dossier && this.dossier.creative ? this.dossier.creative.created_at_pinterest : null);
+        return (win.PAE && typeof win.PAE.formatStrictUniversalAge === 'function') ? win.PAE.formatStrictUniversalAge(src) : '\u2014';
+      },
+      formatAge: paeCall('formatAge', '\u2014'),
+      formatDomainAge: paeCall('formatDomainAge', '\u2014'),
+      formatAgeDays: paeCall('formatAgeDays', '\u2014'),
+      formatAgeRange: paeCall('formatAgeRange', '\u2014'),
+      computePinAgeDays: paeCall('computePinAgeDays', null),
+      formatRootAge: paeCall('formatRootAge', '\u2014'),
+      formatPinAgeLabel: paeCall('formatPinAgeLabel', '\u2014'),
+      getPinAgeBadgeFromDays: paeCall('getPinAgeBadgeFromDays', null),
+      getPinAgeBadge: paeCall('getPinAgeBadge', null),
+      formatDate: paeCall('formatDate', '\u2014'),
+      formatShortDate: paeCall('formatShortDate', '\u2014'),
+      formatUtcDateOnly: paeCall('formatUtcDateOnly', ''),
+      formatLocaleDate: paeCall('formatLocaleDate', '\u2014'),
+      formatSnapshotDate: paeCall('formatSnapshotDate', '\u2014'),
+      formatPublishedUtc: function(raw) {
+        var src = raw !== undefined ? raw : (this && this.dossier && this.dossier.creative ? this.dossier.creative.created_at_pinterest : null);
+        return (win.PAE && typeof win.PAE.formatPublishedUtc === 'function') ? win.PAE.formatPublishedUtc(src) : '\u2014';
+      },
+      formatShortTimestamp: paeCall('formatShortTimestamp', '\u2014'),
+      formatRelativeTime: paeCall('formatRelativeTime', 'Never'),
+      formatCookieCheckedAt: paeCall('formatCookieCheckedAt', '\u2014'),
+      formatPromotedDate: paeCall('formatPromotedDate', '\u2014'),
+      formatScheduleTimestamp: paeCall('formatScheduleTimestamp', 'Never'),
       formatPinMethod: paeCall('formatPinMethod', 'Standard'),
       getPinMethodBadgeClass: paeCall('getPinMethodBadgeClass', ''),
       resolvePinImageUrl: paeCall('resolvePinImageUrl', ''),
@@ -289,10 +224,15 @@
       handlePinImgError: function(img) { if (win.PAE && typeof win.PAE.handlePinImgError === 'function') win.PAE.handlePinImgError(img); },
       downloadHdAsset: downloadHdAsset,
       createRequestGate: makeRequestGate,
+      freezeRows: paeCall('freezeRows', []),
+      freezeShallow: function(obj) { return (win.PAE && typeof win.PAE.freezeShallow === 'function') ? win.PAE.freezeShallow(obj) : obj; },
+      getBootstrapSlice: paeCall('getBootstrapSlice', null),
+      invalidateBootstrap: function(slice) { if (win.PAE && typeof win.PAE.invalidateBootstrap === 'function') win.PAE.invalidateBootstrap(slice); },
       toast: toastFn,
       decodeText: decodeEntityText
     };
 
+    var methods = Object.assign({}, tableMixin, baseMethods);
     methods[toastMethodName] = toastFn;
     methods[confirmMethodName] = async function(messageOrOpts, extraOpts) {
       return (win.PAE && typeof win.PAE.confirm === 'function') ? Boolean(await win.PAE.confirm(messageOrOpts, extraOpts)) : false;
@@ -421,13 +361,11 @@
     };
   }
 
-  win.PAE = Object.assign({}, win.PAE || {}, {
+  var studioBaseExports = {
     createStudioBaseMethods: createStudioBaseMethods,
     createVisualFeedMixin: createVisualFeedMixin,
-    downloadHdAsset: downloadHdAsset,
-    refreshIcons: refreshIcons,
-    refreshLucideIcons: refreshLucideIcons
-  });
+    downloadHdAsset: downloadHdAsset
+  };
 
-  installLucideMutationObserver();
+  win.PAE = Object.assign({}, win.PAE || {}, studioBaseExports);
 })(typeof globalThis !== 'undefined' ? globalThis : (typeof window !== 'undefined' ? window : this));

@@ -78,7 +78,7 @@ export function renderSerpStudioHeader() {
               <template x-if="selectedKeyword?.last_crawled_at">
                 <span class="text-[11px] kw-m kw-n inline-flex items-center gap-1">
                   <i data-lucide="clock" class="w-3 h-3" aria-hidden="true"></i>
-                  <span x-text="'Crawled ' + formatDate(selectedKeyword.last_crawled_at)"></span>
+                  <span x-text="'Crawled ' + formatLocaleDate(selectedKeyword.last_crawled_at)"></span>
                 </span>
               </template>
             </div>

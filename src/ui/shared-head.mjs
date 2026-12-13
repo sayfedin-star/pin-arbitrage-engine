@@ -7,6 +7,7 @@
 
 import { PAE_SHELL_VERSION } from './shell-asset.mjs';
 import { getVendorAssetUrl } from './vendor-assets.mjs';
+import { serializeSafeJsonForInlineScript } from './client-assets.mjs';
 import { requestContextStorage } from '../http/security-and-response.mjs';
 
 const DEFAULT_FONTS_HREF = 'https://fonts.googleapis.com/css2?family=Geist:wght@300;400;500;600;700;800;900&family=JetBrains+Mono:wght@400;500;600;700&display=swap';
@@ -49,17 +50,25 @@ export function renderSharedDocumentHead({
   fontsHref = DEFAULT_FONTS_HREF,
   includeThemeScript = true,
   syncLightClass = false,
+  includeBootstrap = true,
   extraStyleCss = '',
   extraHeadHtml = '',
   workspaceId = null,
   csrfToken = null
 } = {}) {
-  const rawWid = workspaceId ?? requestContextStorage?.getStore?.()?.workspaceId ?? 1;
+  const store = requestContextStorage?.getStore?.();
+  const rawWid = workspaceId ?? store?.workspaceId ?? 1;
   const activeWid = Number.isInteger(Number(rawWid)) && Number(rawWid) > 0 ? Number(rawWid) : 1;
   const rawCsrf = csrfToken !== null && csrfToken !== undefined
     ? String(csrfToken)
-    : String(requestContextStorage?.getStore?.()?.csrfToken || '');
+    : String(store?.csrfToken || '');
   const safeCsrf = escapeHtml(rawCsrf);
+  const bootstrapPayload = includeBootstrap !== false && store?.ssrBootstrap && typeof store.ssrBootstrap === 'object'
+    ? store.ssrBootstrap
+    : null;
+  const bootstrapScript = bootstrapPayload
+    ? `\n  <script>window.__PAE_SSR_BOOTSTRAP__=${serializeSafeJsonForInlineScript(bootstrapPayload)};</script>`
+    : '';
   const referrerMeta = referrerPolicy
     ? `\n  <meta name="referrer" content="${referrerPolicy}">`
     : '';
@@ -108,7 +117,7 @@ export function renderSharedDocumentHead({
   <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
   <link href="${fontsHref}" rel="stylesheet">${themeScript}
   <link rel="stylesheet" href="${getVendorAssetUrl('tailwind.css')}">${sharedStyles}
-  <script>window.__PAE_ACTIVE_WORKSPACE_ID__=${activeWid};</script>
+  <script>window.__PAE_ACTIVE_WORKSPACE_ID__=${activeWid};</script>${bootstrapScript}
   <script src="/pae-shell.js?v=${PAE_SHELL_VERSION}"></script>${extraHeadHtml ? `\n${extraHeadHtml}` : ''}
   <script defer src="${getVendorAssetUrl('lucide.min.js')}"></script>
   <script defer src="${getVendorAssetUrl('alpine.min.js')}"></script>`;

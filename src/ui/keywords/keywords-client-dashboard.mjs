@@ -22,14 +22,7 @@ export function getKeywordsClientDashboardMembers() {
         },
 
         getCanonicalKeywordHref(kw) {
-          const rawText = typeof kw === 'string' ? kw : String(kw?.keyword || '');
-          const text = this.decodeText(rawText).trim();
-          if (!text) return '/keywords';
-          if (typeof window !== 'undefined' && window.PAE && typeof window.PAE.keywordHref === 'function') {
-            return window.PAE.keywordHref(text);
-          }
-          const slug = text.toLowerCase().replace(/[^a-z0-9]+/g, '-').replace(/^-+|-+$/g, '');
-          return slug ? ('/keywords/' + encodeURIComponent(slug)) : '/keywords';
+          return this.keywordHref(kw);
         },
 
         get filteredDashboardKeywords() {
@@ -220,13 +213,6 @@ export function getKeywordsClientDashboardMembers() {
           return 'Next cycle in ' + hrs + 'h ' + mins + 'm UTC';
         },
 
-        formatKeywordSearchVolume(kw) {
-          const raw = kw?.search_volume;
-          if (raw === null || raw === undefined || raw === '') return '—';
-          const n = Number(raw);
-          return Number.isFinite(n) && n >= 0 ? this.formatNumber(Math.round(n)) : '—';
-        },
-
         getActiveSerpPercentage(kw) {
           const total = this.getKeywordTotalPins(kw);
           if (!total) return 0;
@@ -237,12 +223,16 @@ export function getKeywordsClientDashboardMembers() {
         async fetchKeywords(forceRefresh = false) {
           this.isKeywordsLoading = true;
           try {
+            const isForce = forceRefresh === true;
+            if (isForce && typeof window !== 'undefined' && window.PAE && typeof window.PAE.invalidateBootstrap === 'function') {
+              window.PAE.invalidateBootstrap();
+            }
             const qs = new URLSearchParams();
             if (this.activeFolderId) qs.set('folder_id', String(this.activeFolderId));
-            if (forceRefresh) qs.set('refresh', 'true');
+            if (isForce) qs.set('refresh', 'true');
             const suffix = qs.toString() ? ('?' + qs.toString()) : '';
             const url = this.getApiUrl('/api/keywords' + suffix);
-            const res = await (window.apiFetch || fetch)(url);
+            const res = await (window.apiFetch || fetch)(url, isForce ? { cache: 'no-store' } : undefined);
             if (!res.ok) throw new Error('HTTP ' + res.status);
             const data = await res.json();
             const rows = Array.isArray(data) ? data : (data.keywords || data.data || []);
@@ -256,6 +246,9 @@ export function getKeywordsClientDashboardMembers() {
         },
 
         async refreshWorkspace(force = true) {
+          if (force && typeof window !== 'undefined' && window.PAE && typeof window.PAE.invalidateBootstrap === 'function') {
+            window.PAE.invalidateBootstrap();
+          }
           await Promise.all([this.fetchKeywords(force), this.fetchFolders()]);
           if (this.viewModeLevel === 'serp_studio' && this.selectedKeyword) {
             await this.selectKeyword(this.selectedKeyword, false);

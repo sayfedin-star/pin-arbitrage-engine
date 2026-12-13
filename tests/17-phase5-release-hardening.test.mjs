@@ -2,8 +2,8 @@
  * tests/17-phase5-release-hardening.test.mjs
  *
  * Phase 5 V5 Release Hardening regression suite:
- *   (a) `POST /campaigns/:folderId/inbox` -> 405 (`Allow: GET, HEAD, OPTIONS`), invalid room -> 404,
- *       and HTTP 415 maps to `UNSUPPORTED_MEDIA_TYPE`
+ *   (a) `POST /campaigns/:folderId/keywords` -> 405 (`Allow: GET, HEAD, OPTIONS`), retired aliases
+ *       (`/campaigns/:id/inbox`, `/pulse`, `/pins/:id`) & invalid room -> 404, and HTTP 415 -> `UNSUPPORTED_MEDIA_TYPE`
  *   (b) `/vendor/*` local assets return 200 with immutable cache headers, weak ETags, `Vary: Accept-Encoding`,
  *       304, `HEAD` parity, real Brotli & Gzip decompression parity, AuthGate boundaries, all 10 SSR pages
  *       emit 0 third-party CDN tags & 0 `tailwind.config`, and `verifyVendorTailwindCoverage()` passes
@@ -64,7 +64,7 @@ import {
 import { runCommit8AuditClosureTests } from './helpers/t17-commit8-audit-closure-tests.mjs';
 
 describe('17. Phase 5 Release Hardening — HTTP 405/415, Vendored UI Assets, CSP, CI Redaction & Universal Hygiene Gate', () => {
-  it('(a) returns 405 with Allow: GET, HEAD, OPTIONS on POST /campaigns/:folderId/inbox, 404 on bogus room, and 415 UNSUPPORTED_MEDIA_TYPE', async () => {
+  it('(a) returns 405 with Allow: GET, HEAD, OPTIONS on POST /campaigns/:folderId/keywords, 404 on retired aliases & bogus room, and 415 UNSUPPORTED_MEDIA_TYPE', async () => {
     let capturedCode = null;
     let capturedPayload = null;
     const mockReply = {
@@ -82,14 +82,26 @@ describe('17. Phase 5 Release Hardening — HTTP 405/415, Vendored UI Assets, CS
     const app = makeTestApp();
     const authHeaders = { 'x-api-key': TEST_API_KEY };
     try {
-      const inboxPost = await app.inject({
+      const activeRoomPost = await app.inject({
         method: 'POST',
-        url: '/campaigns/42/inbox',
+        url: '/campaigns/42/keywords',
         headers: authHeaders
       });
-      assert.equal(inboxPost.statusCode, 405, 'POST /campaigns/42/inbox must return 405 Method Not Allowed');
-      assert.equal(inboxPost.headers.allow, 'GET, HEAD, OPTIONS');
-      assert.equal(inboxPost.json().error, 'METHOD_NOT_ALLOWED');
+      assert.equal(activeRoomPost.statusCode, 405, 'POST /campaigns/42/keywords must return 405 Method Not Allowed');
+      assert.equal(activeRoomPost.headers.allow, 'GET, HEAD, OPTIONS');
+      assert.equal(activeRoomPost.json().error, 'METHOD_NOT_ALLOWED');
+      assert.match(String(activeRoomPost.headers['cache-control'] || ''), /no-store/i);
+
+      for (const [method, url] of [
+        ['GET', '/campaigns/42/inbox'],
+        ['POST', '/campaigns/42/inbox'],
+        ['GET', '/pulse'],
+        ['GET', '/pins/900000001234']
+      ]) {
+        const retiredRes = await app.inject({ method, url, headers: authHeaders });
+        assert.equal(retiredRes.statusCode, 404, `Retired SSR alias ${method} ${url} must return 404`);
+        assert.match(String(retiredRes.headers['cache-control'] || ''), /no-store/i);
+      }
 
       const bogusRoom = await app.inject({
         method: 'POST',

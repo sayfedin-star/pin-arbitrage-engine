@@ -48,7 +48,7 @@ export async function runPhase4BBehavioralAndAlpineAudits() {
   // 1. V5 Calm Slate HTML hygiene across ALL Phase 4B SSR views
   const kwHtml = getKeywordsPageHtml('', '', '42');
   const fldOverviewHtml = getCampaignFoldersPageHtml('42', 'crossover');
-  const fldInboxHtml = getCampaignFoldersPageHtml('42', 'inbox');
+  const fldTaxonomyHtml = getCampaignFoldersPageHtml('42', 'taxonomy');
   const fldSettingsHtml = getCampaignFoldersPageHtml('42', 'settings');
   const nbHtml = getNewbornPageHtml('42', 'trends');
   const nbLegacyRoomHtml = getNewbornPageHtml('', 'rookies');
@@ -58,7 +58,7 @@ export async function runPhase4BBehavioralAndAlpineAudits() {
     ['keywords-ui', getKeywordsPageHtml()],
     ['keywords-ui (folder-scoped)', kwHtml],
     ['campaign-folders-ui (overview)', fldOverviewHtml],
-    ['campaign-folders-ui (inbox)', fldInboxHtml],
+    ['campaign-folders-ui (taxonomy)', fldTaxonomyHtml],
     ['campaign-folders-ui (settings)', fldSettingsHtml],
     ['newborn-ui (discover)', nbHtml],
     ['newborn-ui (legacy fallback)', nbLegacyRoomHtml],
@@ -173,14 +173,14 @@ export async function runPhase4BBehavioralAndAlpineAudits() {
   await kwRig.appInstance.rescanKeyword(101, true);
   assert.equal(kwRig.appInstance.syncingKeywordId, null, '503 GITHUB_TOKEN_MISSING must clear syncingKeywordId cleanly');
 
-  // 4. Campaign Folders: Alpine Proxy audit + Newborn Inbox filter promote/discard + 3-Switch Room 5
+  // 4. Campaign Folders: Alpine Proxy audit + canonical ?scope=newborn Overview + 3-Switch Room 5
   const fldRequests = [];
   const fldRig = instantiateStudioWithShell({
     shellCode: PAE_SHELL_TEXT,
     cmdCode,
     studioCode: getClientJsAsset('folders').code,
-    factoryExpr: "foldersApp('42', 'inbox')",
-    pathname: '/campaigns/42/inbox',
+    factoryExpr: "foldersApp('42', 'crossover')",
+    pathname: '/campaigns/42?scope=newborn',
     fetchImpl: async (url, opts = {}) => {
       const u = String(url);
       const method = String(opts.method || 'GET').toUpperCase();
@@ -208,7 +208,7 @@ export async function runPhase4BBehavioralAndAlpineAudits() {
   });
   for (const [label, html] of [
     ['campaign-folders-ui (overview)', fldOverviewHtml],
-    ['campaign-folders-ui (inbox)', fldInboxHtml],
+    ['campaign-folders-ui (taxonomy)', fldTaxonomyHtml],
     ['campaign-folders-ui (settings)', fldSettingsHtml]
   ]) {
     assertAlpineTemplateBindings({

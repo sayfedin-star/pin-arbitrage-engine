@@ -231,7 +231,7 @@ export async function creatorsAnalyticsRoutesPlugin(app) {
         limit,
         offset
       });
-      return jsonResponse({ success: true, workspace_id: numericWid, ...result }, 200, 0);
+      return jsonResponse({ success: true, workspace_id: numericWid, ...result }, 200, 15);
     } catch (err) {
       if (isTransientPgConnectionError(err)) throw err;
       return jsonResponse({ success: false, error: redactSecrets(err?.message || String(err)) }, err.status || 500);

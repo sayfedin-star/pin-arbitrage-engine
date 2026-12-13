@@ -5,16 +5,27 @@
 
 export function getDomainsClientLeaderboardMembers() {
   return `        async fetchFolders() {
+          const applyFolders = (list) => {
+            this.folders = Array.isArray(list) ? list : [];
+            if (this.scopedFolderId) {
+              this.selectedFolderId = String(this.scopedFolderId);
+              const matched = this.folders.find(f => String(f.id) === String(this.scopedFolderId));
+              if (matched) this.activeFolder = this.activeFolder ? { ...matched, ...this.activeFolder } : matched;
+            }
+          };
+          const boot = (typeof window !== 'undefined' && window.PAE && typeof window.PAE.getBootstrapSlice === 'function')
+            ? window.PAE.getBootstrapSlice('folders')
+            : null;
+          const bootFolders = Array.isArray(boot?.folders) ? boot.folders : (Array.isArray(boot) ? boot : null);
+          if (bootFolders !== null) {
+            applyFolders(bootFolders);
+            return;
+          }
           try {
-            const res = await (window.safeApiFetch || fetch)('/api/folders');
+            const res = await (window.safeApiFetch || fetch)('/api/folders?lite=true');
             if (res.ok) {
               const data = await res.json();
-              this.folders = Array.isArray(data.folders) ? data.folders : (Array.isArray(data) ? data : []);
-              if (this.scopedFolderId) {
-                this.selectedFolderId = String(this.scopedFolderId);
-                const matched = this.folders.find(f => String(f.id) === String(this.scopedFolderId));
-                if (matched) this.activeFolder = this.activeFolder ? { ...matched, ...this.activeFolder } : matched;
-              }
+              applyFolders(Array.isArray(data.folders) ? data.folders : (Array.isArray(data) ? data : []));
             }
           } catch (_) {}
         },
@@ -196,6 +207,9 @@ export function getDomainsClientLeaderboardMembers() {
           });
 
           if (forceRefresh) {
+            if (typeof window !== 'undefined' && window.PAE && typeof window.PAE.invalidateBootstrap === 'function') {
+              window.PAE.invalidateBootstrap();
+            }
             params.set('refresh', 'true');
             params.set('_t', Date.now().toString());
           }
@@ -244,7 +258,7 @@ export function getDomainsClientLeaderboardMembers() {
             if (data.success === false) throw new Error(data.error || 'Server error');
 
             const rawDomains = Array.isArray(data.domains) ? data.domains : [];
-            this.domains = rawDomains;
+            this.domains = this.freezeRows(rawDomains);
             this.overview = data.overview || this.overview;
             this.totalDomains = data.total ?? (data.overview ? data.overview.total_domains : 0) ?? 0;
             this.totalPages = data.total_pages || Math.max(1, Math.ceil(this.totalDomains / this.limit));
@@ -264,6 +278,7 @@ export function getDomainsClientLeaderboardMembers() {
         async refreshDomains() {
           if (this.refreshingRollup) return;
           this.refreshingRollup = true;
+          this.invalidateBootstrap();
           this.showToast('Refreshing domain intelligence from latest rankings...', 'info');
           try {
             const fetchFn = window.safeApiFetch || fetch;

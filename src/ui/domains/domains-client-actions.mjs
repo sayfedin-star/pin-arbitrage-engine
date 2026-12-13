@@ -56,24 +56,7 @@ export function getDomainsClientActionsMembers() {
             'accounts_count'
           ];
           const filename = 'domain_intelligence_' + new Date().toISOString().slice(0, 10) + '.csv';
-          if (typeof window !== 'undefined' && window.PAE && typeof window.PAE.downloadCsv === 'function') {
-            window.PAE.downloadCsv(filename, rows, { headers, columns: headers });
-            this.showToast('Exported domains CSV', 'success');
-            return;
-          }
-          const csvContent = [
-            headers.map(h => this.sanitizeCsvCell(h)).join(','),
-            ...rows.map(d => headers.map(h => this.sanitizeCsvCell(d[h])).join(','))
-          ].join('\\r\\n');
-          const blob = new Blob([csvContent], { type: 'text/csv;charset=utf-8;' });
-          const url = URL.createObjectURL(blob);
-          const a = document.createElement('a');
-          a.href = url;
-          a.download = filename;
-          document.body.appendChild(a);
-          a.click();
-          document.body.removeChild(a);
-          URL.revokeObjectURL(url);
+          this.paeExportCsv(filename, rows, { headers, columns: headers });
           this.showToast('Exported domains CSV', 'success');
         }`;
 }

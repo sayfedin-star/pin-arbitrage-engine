@@ -189,17 +189,6 @@ export function getSettingsClientFormHelpersJs() {
         seed_dedup_days: Number(pg.seed_dedup_days ?? 14),
         engine_mode: VALID_ENGINE_MODES.includes(rawEngineMode) ? rawEngineMode : 'seo_pure'
       };
-    },
-
-    formatCookieCheckedAt(iso) {
-      if (!iso) return '—';
-      try {
-        const dt = new Date(iso);
-        if (Number.isNaN(dt.getTime())) return String(iso);
-        return dt.toLocaleString();
-      } catch (_) {
-        return String(iso);
-      }
     }
   `;
 }

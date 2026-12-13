@@ -69,7 +69,7 @@ export async function keywordsExpansionRoutesPlugin(app) {
     const { searchParams } = request.paeApi;
     const q = searchParams.get('q') || searchParams.get('term') || '';
     const result = await fetchKeywordTypeahead(q);
-    return jsonResponse(result);
+    return jsonResponse(result, 200, 30);
   });
 
   // 1B. GET /api/keywords/expansions & POST /api/keywords/expansions/route
@@ -105,7 +105,7 @@ export async function keywordsExpansionRoutesPlugin(app) {
       offset
     });
     const list = Array.isArray(items) ? items : [];
-    return jsonResponse({ success: true, expansions: list, items: list, count: list.length });
+    return jsonResponse({ success: true, expansions: list, items: list, count: list.length }, 200, 15);
   });
 
   app.post('/api/keywords/expansions/route', async (request, reply) => {
@@ -324,7 +324,7 @@ export async function keywordsExpansionRoutesPlugin(app) {
         }
       }
     }
-    return jsonResponse(result, result.success ? 200 : 400);
+    return jsonResponse(result, result.success ? 200 : 400, (result.success && !force) ? 30 : 0);
   });
 
   // 3C. GET /api/keywords/trends/popular-pins (Zero-Cookie term_images 736x collage)
@@ -341,7 +341,7 @@ export async function keywordsExpansionRoutesPlugin(app) {
       workspaceId,
       env
     });
-    return jsonResponse(result, result.success ? 200 : 400);
+    return jsonResponse(result, result.success ? 200 : 400, (result.success && !force) ? 30 : 0);
   });
 
   // 4. GET /api/keywords/related-interests
@@ -357,7 +357,7 @@ export async function keywordsExpansionRoutesPlugin(app) {
     }
     try {
       const result = await fetchKeywordRelatedInterests(q, mode);
-      return jsonResponse(result);
+      return jsonResponse(result, 200, 30);
     } catch (err) {
       return jsonResponse({
         success: false,

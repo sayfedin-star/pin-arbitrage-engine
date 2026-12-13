@@ -13,7 +13,7 @@ import {
 } from './security-and-response.mjs';
 
 const HTTP_METHOD_ORDER = ['GET', 'HEAD', 'POST', 'PUT', 'PATCH', 'DELETE', 'OPTIONS'];
-const ALLOWED_CAMPAIGN_ROOMS = new Set(['keywords', 'creators', 'domains', 'settings', 'discover', 'newborn', 'inbox', 'taxonomy', 'promoted-ads', 'promoted']);
+const ALLOWED_CAMPAIGN_ROOMS = new Set(['keywords', 'creators', 'domains', 'settings', 'discover', 'newborn', 'taxonomy', 'promoted-ads', 'promoted']);
 const BAD_URL_HTML = '<!DOCTYPE html><html lang="en"><head><meta charset="UTF-8"><title>400 Bad Request</title></head><body><h1>400 Bad Request</h1><p>Malformed percent-encoding in request URL.</p></body></html>';
 const RETIRED_FOLDER_ID_SLUGS = new Set(['items']);
 const RETIRED_NEWBORN_RUN_ID_SLUGS = new Set(['clear-empty', 'bulk-delete']);
@@ -95,14 +95,16 @@ export function registerServerErrorHandler(app) {
         return reply
           .code(400)
           .header('Content-Type', 'text/html; charset=utf-8')
-          .header('Cache-Control', 'no-cache, no-store, must-revalidate')
+          .header('Cache-Control', 'private, no-store, no-cache, must-revalidate')
+          .header('Pragma', 'no-cache')
           .header('X-Content-Type-Options', 'nosniff')
           .send(BAD_URL_HTML);
       }
       return reply
         .code(400)
         .header('Content-Type', 'application/json; charset=utf-8')
-        .header('Cache-Control', 'no-cache, no-store, must-revalidate')
+        .header('Cache-Control', 'private, no-store, no-cache, must-revalidate')
+        .header('Pragma', 'no-cache')
         .send({
           success: false,
           error: 'BAD_REQUEST',
@@ -114,6 +116,8 @@ export function registerServerErrorHandler(app) {
       return reply
         .code(503)
         .header('Content-Type', 'application/json; charset=utf-8')
+        .header('Cache-Control', 'private, no-store, no-cache, must-revalidate')
+        .header('Pragma', 'no-cache')
         .header('Retry-After', '3')
         .send({
           success: false,
@@ -136,6 +140,8 @@ export function registerServerErrorHandler(app) {
     return reply
       .code(status)
       .header('Content-Type', 'application/json; charset=utf-8')
+      .header('Cache-Control', 'private, no-store, no-cache, must-revalidate')
+      .header('Pragma', 'no-cache')
       .send({
         success: false,
         error: errorCode,
@@ -227,7 +233,8 @@ export function registerRouteMethodTracker(app) {
         return reply
           .code(404)
           .header('Content-Type', 'text/plain; charset=utf-8')
-          .header('Cache-Control', 'no-cache, no-store, must-revalidate')
+          .header('Cache-Control', 'private, no-store, no-cache, must-revalidate')
+          .header('Pragma', 'no-cache')
           .header('X-Content-Type-Options', 'nosniff')
           .send('Page Not Found');
       });

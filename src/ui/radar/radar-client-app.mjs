@@ -106,10 +106,6 @@ export function getRadarClientAppScript() {
             return this.loadAll();
           },
 
-          fmtSigned(n) {
-            return this.formatSignedDelta(n, { compact: true });
-          },
-
           isOrganicDomain(dom) {
             var d = String(dom || '').trim().toLowerCase();
             return !d || d === 'uploaded by user' || d === 'uploaded-by-user' || d === 'uploaded by pinner' || d === 'organic' || /\\s/.test(d);
@@ -207,7 +203,10 @@ export function getRadarClientAppScript() {
             }
           },
 
-          async loadAll() {
+          async loadAll(forceRefresh) {
+            if (forceRefresh === true && typeof window !== 'undefined' && window.PAE && typeof window.PAE.invalidateBootstrap === 'function') {
+              window.PAE.invalidateBootstrap();
+            }
             this.isLoading = true;
             this.errorMessage = '';
             try {
@@ -247,10 +246,13 @@ export function getRadarClientAppScript() {
               var rows = Array.isArray(data.breakout_pins)
                 ? data.breakout_pins
                 : (Array.isArray(data.pins) ? data.pins : (Array.isArray(data.data) ? data.data : []));
-              this.pulsePins = rows.slice();
-              this.freshRocketPins = Array.isArray(data.fresh_rocket_pins) ? data.fresh_rocket_pins.slice() : [];
-              this.vaultSurgePins = Array.isArray(data.vault_surge_pins) ? data.vault_surge_pins.slice() : [];
-              this.creatorBreakouts = Array.isArray(data.creator_breakouts) ? data.creator_breakouts.slice() : [];
+              var freeze = (typeof window !== 'undefined' && window.PAE && typeof window.PAE.freezeRows === 'function')
+                ? window.PAE.freezeRows
+                : function(arr) { return Array.isArray(arr) ? arr.slice() : []; };
+              this.pulsePins = freeze(rows);
+              this.freshRocketPins = freeze(Array.isArray(data.fresh_rocket_pins) ? data.fresh_rocket_pins : []);
+              this.vaultSurgePins = freeze(Array.isArray(data.vault_surge_pins) ? data.vault_surge_pins : []);
+              this.creatorBreakouts = freeze(Array.isArray(data.creator_breakouts) ? data.creator_breakouts : []);
               this.expandedAnnotations = {};
               this.expandedCampaigns = {};
               var gainSum = 0;

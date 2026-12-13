@@ -129,7 +129,9 @@ export function getKeywordsClientIntelMembers() {
               domMap.set(cleanDom, cur);
             }
 
-            const rawHandle = String(pin?.creator_username || pin?.metadata?.pinner?.username || '').replace(/^@+/, '').trim();
+            const rawHandle = (typeof this.resolveCanonicalCreatorHandle === 'function')
+              ? this.resolveCanonicalCreatorHandle(pin)
+              : String(pin?.creator_username || pin?.metadata?.pinner?.username || '').replace(/^@+/, '').trim();
             const rawDisplay = this.decodeText(pin?.metadata?.pinner?.full_name || '').trim();
             const creatorKey = (rawHandle || rawDisplay).toLowerCase();
             if (creatorKey) {
@@ -328,6 +330,9 @@ export function getKeywordsClientIntelMembers() {
             if (res.ok) {
               const data = await res.json();
               if (reqId !== this._dossierReqCounter) return;
+              if (data && data.success !== false && Array.isArray(data?.trajectory?.daily_rows) && typeof window !== 'undefined' && window.PAE && typeof window.PAE.freezeRows === 'function') {
+                data.trajectory.daily_rows = window.PAE.freezeRows(data.trajectory.daily_rows);
+              }
               this.dossierData = (data && data.success !== false) ? data : null;
               if (this.dossierData && !this.dossierData?.domain_summary?.is_linkless && this.dossierData?.creative?.destination_url && this.dossierData.creative.url_global_saves == null) {
                 this.hydratePinUrlGlobalSaves(this.dossierData.creative.destination_url, pinId);

@@ -1,8 +1,8 @@
 /**
- * Pin Arbitrage Engine — Shared Formatters, L0-Parity Entity Decoder & Pin Image Ladder
+ * Pin Arbitrage Engine — L0-Parity Entity Decoder, Sanitizers, Pin Format & Image Ladder
  * (`public/shell/pae-sanitize.js`)
  *
- * Standalone browser script concatenated into `/pae-shell.js` by `src/ui/shell-asset.mjs`.
+ * Standalone browser script concatenated first into `/pae-shell.js` by `src/ui/shell-asset.mjs`.
  */
 (function initPaeSanitize(globalScope) {
   'use strict';
@@ -144,95 +144,6 @@
     return '"' + str.replace(/"/g, '""') + '"';
   }
 
-  function formatNumber(val, options) {
-    if (val === null || val === undefined || val === '') return '—';
-    if (typeof val === 'string' && val.trim() === '') return '—';
-    if (typeof val === 'object' && val !== null) {
-      val = val.saves != null ? val.saves : (val.count != null ? val.count : (val.value != null ? val.value : (val.number != null ? val.number : null)));
-      if (val === null || val === undefined || (typeof val === 'string' && val.trim() === '')) return '—';
-    }
-    var num = Number(val);
-    if (!Number.isFinite(num)) return '—';
-    var isCompact = options === true || Boolean(options && options.compact);
-    if (isCompact) {
-      var abs = Math.abs(num);
-      var sign = num < 0 ? '-' : '';
-      var dec = (options && typeof options === 'object' && options.decimals !== undefined) ? options.decimals : 1;
-      if (abs >= 1000000000) return sign + (abs / 1000000000).toFixed(dec).replace(/\.0+$/, '') + 'B';
-      if (abs >= 1000000) return sign + (abs / 1000000).toFixed(dec).replace(/\.0+$/, '') + 'M';
-      if (abs >= 1000) return sign + (abs / 1000).toFixed(dec).replace(/\.0+$/, '') + 'K';
-      var compRounded = Math.round(abs);
-      if (compRounded === 0) return '0';
-      return sign + compRounded.toLocaleString('en-US');
-    }
-    var rounded = Math.round(num) || 0;
-    return rounded.toLocaleString('en-US');
-  }
-
-  function formatCompactNum(val, decimals) {
-    return formatNumber(val, { compact: true, decimals: decimals !== undefined ? decimals : 1 });
-  }
-
-  function formatCeilingMetric(val, options) {
-    if (val === null || val === undefined || val === '') return '—';
-    if (typeof val === 'string' && val.trim() === '') return '—';
-    var num = Number(val);
-    if (!Number.isFinite(num)) return '—';
-    if (num >= 10000001) return '10M+';
-    var opts = options || {};
-    return formatNumber(num, opts.compact ? { compact: true, decimals: opts.decimals } : undefined);
-  }
-
-  function formatSignedDelta(val, options) {
-    if (val === null || val === undefined || val === '') return '—';
-    if (typeof val === 'string' && val.trim() === '') return '—';
-    var num = Number(val);
-    if (!Number.isFinite(num)) return '—';
-    var opts = options || {};
-    var suffix = typeof opts.suffix === 'string' ? opts.suffix : '';
-    var compact = Boolean(opts.compact);
-    var shouldRound = opts.round !== false;
-    var absVal = shouldRound ? Math.round(Math.abs(num)) : Math.abs(num);
-    if (absVal === 0) return '0' + suffix;
-    var formatted = compact
-      ? formatNumber(absVal, { compact: true })
-      : (shouldRound ? formatNumber(absVal) : absVal.toLocaleString('en-US'));
-    return (num > 0 ? '+' : '-') + formatted + suffix;
-  }
-
-  function formatUniversalAge(daysOrDate) {
-    if (daysOrDate === null || daysOrDate === undefined || daysOrDate === '') return '—';
-    var days = null;
-    if (typeof daysOrDate === 'number') {
-      days = daysOrDate;
-    } else if (typeof daysOrDate === 'string' && /^-?\d+(\.\d+)?$/.test(daysOrDate.trim())) {
-      days = Number(daysOrDate);
-    } else {
-      var t = new Date(daysOrDate).getTime();
-      if (!Number.isNaN(t)) {
-        days = Math.max(0, Math.floor((Date.now() - t) / 86400000));
-      }
-    }
-    if (days === null || !Number.isFinite(days)) return '—';
-    if (days < 0) days = 0;
-    if (days >= 365) return (days / 365.25).toFixed(1) + 'y';
-    return Math.round(days) + 'd';
-  }
-
-  function formatVelocity(vel, suffix) {
-    var sfx = suffix || '/d';
-    if (vel === null || vel === undefined || vel === '') return '—';
-    if (typeof vel === 'string' && vel.trim() === '') return '—';
-    var num = Number(vel);
-    if (!Number.isFinite(num)) return '—';
-    var abs = Math.abs(num);
-    var isInt = Number.isInteger(num);
-    var disp = isInt ? Math.round(abs) : Number(abs.toFixed(1));
-    if (disp === 0) return '0' + sfx;
-    var fmt = isInt ? String(disp) : disp.toFixed(1);
-    return (num > 0 ? '+' : '-') + fmt + sfx;
-  }
-
   var INTERNAL_DOMAIN_RE = /^(?:uploaded by user|uploaded by pinner|uploaded-by-user|organic|none|null|undefined|unknown|n\/a|localhost|(?:[a-z0-9-]+\.)*(?:pinterest\.(?:[a-z.]+|xn--[a-z0-9-]{1,58}[a-z0-9])|pinimg\.(?:[a-z.]+|xn--[a-z0-9-]{1,58}[a-z0-9])|pin\.it|local|internal|lan|home|corp|test|example|invalid|arpa|onion|localhost))$/i;
   var FQDN_RE = /^(?:[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?\.)+(?:[a-z]{2,63}|xn--[a-z0-9-]{1,58}[a-z0-9])$/;
 
@@ -340,17 +251,6 @@
     return 'bg-slate-100 dark:bg-slate-800 text-slate-700 dark:text-slate-300 border-slate-200 dark:border-slate-700';
   }
 
-  function formatDate(date) {
-    if (!date) return '—';
-    try {
-      var d = new Date(date);
-      if (Number.isNaN(d.getTime())) return String(date).slice(0, 10);
-      return d.toISOString().slice(0, 10);
-    } catch (_) {
-      return String(date).slice(0, 10);
-    }
-  }
-
   var SVG_PLACEHOLDER = 'data:image/svg+xml;utf8,<svg xmlns=%22http://www.w3.org/2000/svg%22 width=%2260%22 height=%2290%22 viewBox=%220 0 60 90%22><rect width=%2260%22 height=%2290%22 rx=%224%22 fill=%22%231e293b%22/><text x=%2250%25%22 y=%2250%25%22 dominant-baseline=%22middle%22 text-anchor=%22middle%22 fill=%22%2394a3b8%22 font-family=%22monospace%22 font-size=%2210%22>PIN</text></svg>';
   var PIN_IMG_LADDER_DOWN = ['/originals/', '/1200x/', '/736x/', '/564x/', '/474x/', '/236x/'];
   var PIN_IMG_LADDER_UP = ['/236x/', '/474x/', '/736x/', '/originals/'];
@@ -419,7 +319,7 @@
     img.src = SVG_PLACEHOLDER;
   }
 
-  var sharedFormatters = {
+  var sanitizeExports = {
     escapeHtml: escapeHtml,
     decodeHtmlEntities: decodeHtmlEntities,
     slugifyInterestTerm: slugifyInterestTerm,
@@ -427,23 +327,15 @@
     safeImageUrl: safeImageUrl,
     safeColor: safeColor,
     sanitizeCsvCell: sanitizeCsvCell,
-    formatNumber: formatNumber,
-    formatCompactNum: formatCompactNum,
-    formatCeilingMetric: formatCeilingMetric,
-    formatSignedDelta: formatSignedDelta,
-    formatUniversalAge: formatUniversalAge,
-    formatAge: formatUniversalAge,
-    formatVelocity: formatVelocity,
     isTrueIdeaPin: isTrueIdeaPin,
     hasValidVideoSignal: hasValidVideoSignal,
     resolvePinFormat: resolvePinFormat,
     formatPinMethod: formatPinMethod,
-    getPinMethodBadgeClass: getPinMethodBadgeClass,
-    formatDate: formatDate
+    getPinMethodBadgeClass: getPinMethodBadgeClass
   };
 
-  win.PAEFormatters = Object.assign({}, win.PAEFormatters || {}, sharedFormatters);
-  win.PAE = Object.assign({}, win.PAE || {}, sharedFormatters, {
+  win.PAEFormatters = Object.assign({}, win.PAEFormatters || {}, sanitizeExports);
+  win.PAE = Object.assign({}, win.PAE || {}, sanitizeExports, {
     resolvePinImageUrl: resolvePinImageUrl,
     resolveHdImageUrl: resolveHdImageUrl,
     resolveLosslessImageUrl: resolveLosslessImageUrl,
@@ -457,18 +349,10 @@
   if (!win.escapeHtml) win.escapeHtml = escapeHtml;
   if (!win.safeColor) win.safeColor = safeColor;
   if (!win.sanitizeCsvCell) win.sanitizeCsvCell = sanitizeCsvCell;
-  if (!win.formatNumber) win.formatNumber = formatNumber;
-  if (!win.formatCompactNum) win.formatCompactNum = formatCompactNum;
-  if (!win.formatCeilingMetric) win.formatCeilingMetric = formatCeilingMetric;
-  if (!win.formatSignedDelta) win.formatSignedDelta = formatSignedDelta;
-  if (!win.formatUniversalAge) win.formatUniversalAge = formatUniversalAge;
-  if (!win.formatAge) win.formatAge = formatUniversalAge;
-  if (!win.formatVelocity) win.formatVelocity = formatVelocity;
   if (!win.isTrueIdeaPin) win.isTrueIdeaPin = isTrueIdeaPin;
   if (!win.resolvePinFormat) win.resolvePinFormat = resolvePinFormat;
   if (!win.formatPinMethod) win.formatPinMethod = formatPinMethod;
   if (!win.getPinMethodBadgeClass) win.getPinMethodBadgeClass = getPinMethodBadgeClass;
-  if (!win.formatDate) win.formatDate = formatDate;
   if (!win.resolvePinImageUrl) win.resolvePinImageUrl = resolvePinImageUrl;
   if (!win.resolveHdImageUrl) win.resolveHdImageUrl = resolveHdImageUrl;
   if (!win.resolveLosslessImageUrl) win.resolveLosslessImageUrl = resolveLosslessImageUrl;

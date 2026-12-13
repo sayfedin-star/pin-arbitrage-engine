@@ -46,7 +46,7 @@ ${renderIntelPopularPinsRow()}
                 </div>
                 <span class="px-2.5 py-1 rounded-xl kw-s text-[11px] font-semibold kw-i" x-text="selectedKeywordDetails?.intelligence?.opportunity?.badge || 'Awaiting Verdict'"></span>
               </div>
-              <span class="text-[11px] kw-m" x-text="'Median Age: ' + (serpIntelV6.freshness.medianAgeDays != null ? formatAge(serpIntelV6.freshness.medianAgeDays) : '—')"></span>
+              <span class="text-[11px] kw-m" x-text="'Median Age: ' + (serpIntelV6.freshness.medianAgeDays != null ? formatAge(serpIntelV6.freshness.medianAgeDays, { months: true }) : '—')"></span>
             </div>
 
             <div class="space-y-2">

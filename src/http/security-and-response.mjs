@@ -9,6 +9,7 @@ import { AsyncLocalStorage } from 'node:async_hooks';
 import { RESERVED_KEYWORD_ROUTE_SEGMENTS } from '../domain/keyword-slug.mjs';
 import { createEdgeCachePrimitives } from './edge-cache.mjs';
 import { appendVaryHeader } from './compression.mjs';
+import { hasForceRefreshQuery, isStrictNoStorePath } from './conditional-cache.mjs';
 import {
   checkPinterestCircuitBreaker,
   tripPinterestCircuitBreaker,
@@ -221,8 +222,27 @@ function sendJsonResponse(reply, data, status = 200, cacheSeconds = 0, customCor
     customCors && Object.keys(customCors).some(k => k.toLowerCase() === 'cache-control')
   );
   if (!hasExplicitCacheControl) {
-    reply.header('Cache-Control', 'private, no-store, no-cache, must-revalidate');
-    if (cacheSeconds <= 0) {
+    const req = store?.request;
+    const reqMethod = String(req?.method || 'GET').toUpperCase();
+    const isDegraded = Boolean(
+      responsePayload &&
+      typeof responsePayload === 'object' &&
+      (responsePayload.degraded || responsePayload._degraded || responsePayload.is_degraded)
+    );
+    const isRevalidatableGet = Boolean(
+      status === 200 &&
+      (reqMethod === 'GET' || reqMethod === 'HEAD') &&
+      cacheSeconds > 0 &&
+      !isDegraded &&
+      !isStrictNoStorePath(req) &&
+      !hasForceRefreshQuery(req)
+    );
+    if (isRevalidatableGet) {
+      appendVaryHeader(reply, 'x-workspace-id');
+      reply.header('Cache-Control', 'private, no-cache');
+      reply.removeHeader('pragma');
+    } else {
+      reply.header('Cache-Control', 'private, no-store, no-cache, must-revalidate');
       reply.header('Pragma', 'no-cache');
     }
   }
@@ -286,6 +306,8 @@ function sendMethodNotAllowedResponse(reply, allow, customCors = null) {
       appendVaryHeader(reply, 'Origin');
     }
   }
+  reply.header('Cache-Control', 'private, no-store, no-cache, must-revalidate');
+  reply.header('Pragma', 'no-cache');
   reply.header('X-Content-Type-Options', 'nosniff');
   reply.header('X-Frame-Options', 'DENY');
   reply.header('Referrer-Policy', 'strict-origin-when-cross-origin');
@@ -342,16 +364,20 @@ export function handleScopedHttpError(err, allowedStatuses = [400, 404]) {
 /**
  * Builds canonical operator HTML page response headers, relaxing frame-ancestors only when `allowDevIframe` is true.
  */
-export function buildPageHtmlHeaders(allowDevIframe = false) {
-  if (!allowDevIframe) return HTML_HEADERS;
-  const headers = {
-    ...HTML_HEADERS,
-    'Content-Security-Policy': HTML_HEADERS['Content-Security-Policy'].replace(
+export function buildPageHtmlHeaders(allowDevIframe = false, { revalidatable = false } = {}) {
+  if (!allowDevIframe && !revalidatable) return HTML_HEADERS;
+  const headers = { ...HTML_HEADERS };
+  if (revalidatable) {
+    headers['Cache-Control'] = 'private, no-cache';
+    headers['Vary'] = 'Cookie, Accept-Encoding';
+  }
+  if (allowDevIframe) {
+    headers['Content-Security-Policy'] = HTML_HEADERS['Content-Security-Policy'].replace(
       "frame-ancestors 'none';",
       'frame-ancestors *;'
-    )
-  };
-  delete headers['X-Frame-Options'];
+    );
+    delete headers['X-Frame-Options'];
+  }
   return headers;
 }
 

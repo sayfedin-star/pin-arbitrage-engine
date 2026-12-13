@@ -20,6 +20,7 @@ import {
 } from '../modules/newborn/cluster-builder.mjs';
 import { promoteNewbornCandidates } from '../modules/newborn/promotions.mjs';
 import { runModularKeywordIntake } from '../modules/keywords/intake-orchestrator.mjs';
+import { hasForceRefreshQuery } from '../http/conditional-cache.mjs';
 import {
   jsonResponse,
   methodNotAllowedResponse,
@@ -36,8 +37,21 @@ import {
   handleNewbornRouteError
 } from './newborn-helpers.mjs';
 
+const sqlInstanceTags = new WeakMap();
+let nextSqlInstanceTag = 1;
+
+function getSqlInstanceTag(sql) {
+  if (!sql || (typeof sql !== 'function' && typeof sql !== 'object')) return 0;
+  let tag = sqlInstanceTags.get(sql);
+  if (!tag) {
+    tag = nextSqlInstanceTag++;
+    sqlInstanceTags.set(sql, tag);
+  }
+  return tag;
+}
+
 export async function newbornCandidatesRoutesPlugin(app) {
-  // 1. GET /api/newborn/overview — strictly no-store
+  // 1. GET /api/newborn/overview
   app.get('/api/newborn/overview', async (request) => {
     const { sql, workspaceId, env, searchParams } = request.paeApi;
     const ownership = await validateNewbornQueryOwnership(sql, searchParams, workspaceId);
@@ -45,8 +59,19 @@ export async function newbornCandidatesRoutesPlugin(app) {
       return jsonResponse({ success: false, error: ownership.error, message: ownership.message }, ownership.status, -1);
     }
     const folderId = searchParams.get('folder_id') || null;
-    const payload = await getNewbornOverview(sql, env, { workspaceId, folderId });
-    return jsonResponse(payload, 200, -1);
+    const forceRefresh = hasForceRefreshQuery(request);
+    const cacheKey = buildCanonicalCacheKey(`ws:${workspaceId}:newborn:overview`, {
+      folder_id: folderId || '',
+      sql_tag: getSqlInstanceTag(sql)
+    });
+    const payload = await getCachedOrFetch(
+      cacheKey,
+      () => getNewbornOverview(sql, env, { workspaceId, folderId }),
+      10_000,
+      30_000,
+      { forceRefresh }
+    );
+    return jsonResponse(payload, 200, forceRefresh ? 0 : 10);
   });
 
   // 2. GET /api/newborn/candidates
@@ -90,7 +115,7 @@ export async function newbornCandidatesRoutesPlugin(app) {
     const data = bypassCache
       ? await listNewbornCandidates(sql, filters)
       : await getCachedOrFetch(cacheKey, () => listNewbornCandidates(sql, filters), 10_000);
-    return jsonResponse({ success: true, ...data }, 200, bypassCache ? -1 : 10);
+    return jsonResponse({ success: true, ...data }, 200, 10);
   });
 
   const hasBadPinIds = (raw) => {
@@ -109,7 +134,7 @@ export async function newbornCandidatesRoutesPlugin(app) {
     const limit = clampLimit(searchParams.get('limit'), 50, 500);
     const offset = Math.max(0, parseInt(searchParams.get('offset') || '0', 10) || 0);
     const data = await listNewbornDailyCatch(sql, { workspaceId, folderId, limit, offset });
-    return jsonResponse({ success: true, ...data }, 200, -1);
+    return jsonResponse({ success: true, ...data }, 200, 15);
   });
 
   // 2B. POST /api/newborn/candidates/stage
@@ -122,6 +147,8 @@ export async function newbornCandidatesRoutesPlugin(app) {
     }
     try {
       const result = await updateNewbornCandidateStage(sql, rawPins, body.stage, { workspaceId });
+      const effectiveWid = Number.isInteger(Number(workspaceId)) && Number(workspaceId) > 0 ? Number(workspaceId) : 1;
+      await invalidateEdgeCache(`ws:${effectiveWid}:newborn`, `ws:${effectiveWid}:folders`).catch(() => {});
       return jsonResponse({ success: true, ...result }, 200, -1);
     } catch (err) {
       return await handleNewbornRouteError(err, env);
@@ -191,6 +218,8 @@ export async function newbornCandidatesRoutesPlugin(app) {
     }
     try {
       const result = await updateNewbornCandidateStage(sql, [pinId], body.stage, { workspaceId });
+      const effectiveWid = Number.isInteger(Number(workspaceId)) && Number(workspaceId) > 0 ? Number(workspaceId) : 1;
+      await invalidateEdgeCache(`ws:${effectiveWid}:newborn`, `ws:${effectiveWid}:folders`).catch(() => {});
       return jsonResponse({ success: true, ...result }, 200, -1);
     } catch (err) {
       return await handleNewbornRouteError(err, env);
@@ -208,6 +237,8 @@ export async function newbornCandidatesRoutesPlugin(app) {
       return jsonResponse({ success: false, error: ownership.error, message: ownership.message }, ownership.status, -1);
     }
     const result = await deleteNewbornCandidate(sql, [pinId], { workspaceId });
+    const effectiveWid = Number.isInteger(Number(workspaceId)) && Number(workspaceId) > 0 ? Number(workspaceId) : 1;
+    await invalidateEdgeCache(`ws:${effectiveWid}:newborn`, `ws:${effectiveWid}:folders`).catch(() => {});
     return jsonResponse({ success: true, ...result }, 200, -1);
   });
 
@@ -329,7 +360,7 @@ export async function newbornCandidatesRoutesPlugin(app) {
     const limit = clampLimit(searchParams.get('limit'), 20, 100);
     const folderId = searchParams.get('folder_id') || null;
     const clusters = await listNewbornKeywordClusters(sql, { limit, workspaceId, folderId });
-    return jsonResponse({ success: true, clusters }, 200, -1);
+    return jsonResponse({ success: true, clusters }, 200, 15);
   });
 
   // 5B. GET /api/newborn/clusters/:id
@@ -356,6 +387,6 @@ export async function newbornCandidatesRoutesPlugin(app) {
         message: `Keyword cluster #${clusterId} not found.`
       }, 404, -1);
     }
-    return jsonResponse({ success: true, cluster }, 200, -1);
+    return jsonResponse({ success: true, cluster }, 200, 15);
   });
 }

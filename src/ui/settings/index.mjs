@@ -28,7 +28,7 @@ ${renderSharedDocumentHead({
 
 ${renderAppSidebar({
   activeNav: 'settings',
-  refreshHandler: 'loadAll()',
+  refreshHandler: 'loadAll(true)',
   refreshLoadingExpr: 'isLoading'
 })}
 

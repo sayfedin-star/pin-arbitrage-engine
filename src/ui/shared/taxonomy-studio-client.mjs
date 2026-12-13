@@ -120,15 +120,14 @@ export function getTaxonomyStudioClientMembers({ context = 'campaign' } = {}) {
         },
 
         taxStudioFormatVel(v) {
-          if (v === null || v === undefined || v === '' || !Number.isFinite(Number(v))) return '—';
-          const n = Number(v);
-          if (n <= 0) return '0/d';
-          return '+' + (n >= 100 ? Math.round(n).toLocaleString('en-US') : (Math.round(n * 10) / 10)) + '/d';
+          if (typeof window !== 'undefined' && window.PAE && typeof window.PAE.formatRelatedVelocity === 'function') return window.PAE.formatRelatedVelocity(v);
+          return (v === null || v === undefined || v === '' || !Number.isFinite(Number(v))) ? '—' : (Number(v) <= 0 ? '0/d' : ('+' + (Math.round(Number(v) * 10) / 10) + '/d'));
         },
 
         taxStudioFormatPinVel(pin) {
-          if (pin?.is_day1_blocked || pin?.daily_save_velocity === null || pin?.daily_save_velocity === undefined) return 'Day 1';
-          return this.taxStudioFormatVel(pin.daily_save_velocity);
+          if (pin?.is_day1_blocked) return 'Day 1';
+          if (typeof window !== 'undefined' && window.PAE && typeof window.PAE.formatVelocitySafe === 'function') return window.PAE.formatVelocitySafe(pin?.daily_save_velocity, { is_day1_blocked: true, day1Label: 'Day 1' });
+          return pin?.daily_save_velocity == null ? 'Day 1' : this.taxStudioFormatVel(pin.daily_save_velocity);
         },
 
         taxStudioSurfaceBtnCls(key) {
@@ -156,11 +155,12 @@ ${getTaxonomyStudioInspectorClientMembers()},
           const tabs = data.tabs && typeof data.tabs === 'object' ? data.tabs : {};
           this.taxStudioTreeRoots = Array.isArray(tabs.hierarchy_tree?.roots) ? tabs.hierarchy_tree.roots : [];
           this.taxStudioTreeStandalone = tabs.hierarchy_tree?.standalone || null;
-          this.taxStudioTopInterests = Array.isArray(tabs.top_interests) ? tabs.top_interests : [];
-          this.taxStudioArbitrageGaps = Array.isArray(tabs.arbitrage_gaps) ? tabs.arbitrage_gaps : [];
-          this.taxStudioMatrixRows = Array.isArray(tabs.cross_surface_matrix?.rows) ? tabs.cross_surface_matrix.rows : [];
+          const _fr = (rows) => (typeof window !== 'undefined' && window.PAE && typeof window.PAE.freezeRows === 'function') ? window.PAE.freezeRows(rows) : (Array.isArray(rows) ? rows : []);
+          this.taxStudioTopInterests = _fr(Array.isArray(tabs.top_interests) ? tabs.top_interests : []);
+          this.taxStudioArbitrageGaps = _fr(Array.isArray(tabs.arbitrage_gaps) ? tabs.arbitrage_gaps : []);
+          this.taxStudioMatrixRows = _fr(Array.isArray(tabs.cross_surface_matrix?.rows) ? tabs.cross_surface_matrix.rows : []);
           this.taxStudioMatrixPairs = Array.isArray(tabs.cross_surface_matrix?.pairs) ? tabs.cross_surface_matrix.pairs : [];
-          this.taxStudioUnmappedTerms = Array.isArray(tabs.unmapped_emerging?.terms) ? tabs.unmapped_emerging.terms : [];
+          this.taxStudioUnmappedTerms = _fr(Array.isArray(tabs.unmapped_emerging?.terms) ? tabs.unmapped_emerging.terms : []);
           this.taxStudioZeroAnnotationCount = Number(tabs.unmapped_emerging?.zero_annotation_pins_count ?? data.telemetry?.zero_annotation_pins_count ?? 0);
           this.taxStudioLoaded = true;
           this.campTaxLoaded = true;

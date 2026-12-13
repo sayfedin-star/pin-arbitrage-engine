@@ -41,7 +41,7 @@ export function registerNewbornClusterRoutes(app, { dispatchHuntExecution }) {
         term: q.slice(0, 120), idea_url: null, internal_search_count: 0, formatted_volume: '0',
         weekly_change: null, monthly_change: null, yearly_change: null,
         seo_breadcrumbs: [], related_interests: [], ideas_pivots: []
-      }, 200, -1);
+      }, 200, 30);
     }
     const country = normalizeTrendCountry(searchParams.get('country'), { defaultCountry: 'US' });
     if (!country) {
@@ -56,7 +56,7 @@ export function registerNewbornClusterRoutes(app, { dispatchHuntExecution }) {
       workspaceId,
       folderId
     });
-    return jsonResponse({ success: true, ...result }, 200, -1);
+    return jsonResponse({ success: true, ...result }, 200, 30);
   });
 
   // 3A. POST /api/newborn/cluster/build

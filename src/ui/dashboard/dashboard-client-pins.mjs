@@ -152,7 +152,7 @@ export function getDashboardClientPinsMembers() {
             if (res.ok) {
               const data = await res.json();
               if (!req.isCurrent()) return;
-              this.activeCreatorAllPins = data.pins || [];
+              this.activeCreatorAllPins = this.freezeRows(data.pins || []);
               this.activeCreatorAllPinsTotal = data.total || 0;
               this.activeCreatorCatalogTotal = data.catalog_total ?? data.total ?? 0;
               this.activeCreatorAllPinsPage = data.page || 1;
@@ -165,7 +165,7 @@ export function getDashboardClientPinsMembers() {
           } finally {
             if (req.isCurrent()) {
               this.isLoadingAllPins = false;
-              this.$nextTick(() => { if (typeof window !== 'undefined' && window.lucide) window.lucide.createIcons(); });
+              this._refreshIcons();
             }
           }
         },
@@ -188,7 +188,7 @@ export function getDashboardClientPinsMembers() {
             const res = await (window.apiFetch || fetch)('/api/creators/tracked-pins?' + p.toString());
             if (res.ok) {
               const data = await res.json();
-              this.activeCreatorTrackedPins = Array.isArray(data.items) ? data.items : [];
+              this.activeCreatorTrackedPins = this.freezeRows(Array.isArray(data.items) ? data.items : []);
               this.activeCreatorTrackedPinsTotal = Number(data.total ?? this.activeCreatorTrackedPins.length);
               this.activeCreatorTrackedPinsTotalPages = Math.max(
                 1,
@@ -202,7 +202,7 @@ export function getDashboardClientPinsMembers() {
             console.error('fetchCreatorTrackedPins error:', e);
           } finally {
             this.isLoadingTrackedPins = false;
-            this.$nextTick(() => { if (typeof window !== 'undefined' && window.lucide) window.lucide.createIcons(); });
+            this._refreshIcons();
           }
         },
 
@@ -282,7 +282,10 @@ export function getDashboardClientPinsMembers() {
             );
             const data = await res.json().catch(() => ({}));
             if (res.ok && data.success) {
-              pin.is_tracked = true;
+              if (!Object.isFrozen(pin)) pin.is_tracked = true;
+              this.activeCreatorAllPins = this.freezeRows(
+                (this.activeCreatorAllPins || []).map(p => (String(p.pin_id) === pinId ? { ...p, is_tracked: true } : p))
+              );
               this.activeCreatorTrackedPinsTotal = Number(this.activeCreatorTrackedPinsTotal || 0) + (data.enrolled_count > 0 ? 1 : 0);
               this.showToast('Pin enrolled for daily tracking.', 'success');
               this.fetchCreatorTrackedPins();
@@ -314,8 +317,8 @@ export function getDashboardClientPinsMembers() {
             const data = await res.json().catch(() => ({}));
             if (res.ok && data.success) {
               const drop = new Set(pinIds.map(String));
-              this.activeCreatorTrackedPins = this.activeCreatorTrackedPins.filter(tp => !drop.has(String(tp.pin_id)));
-              this.activeCreatorAllPins = this.activeCreatorAllPins.map(p => (drop.has(String(p.pin_id)) ? { ...p, is_tracked: false } : p));
+              this.activeCreatorTrackedPins = this.freezeRows(this.activeCreatorTrackedPins.filter(tp => !drop.has(String(tp.pin_id))));
+              this.activeCreatorAllPins = this.freezeRows(this.activeCreatorAllPins.map(p => (drop.has(String(p.pin_id)) ? { ...p, is_tracked: false } : p)));
               this.activeCreatorTrackedPinsTotal = Math.max(0, Number(this.activeCreatorTrackedPinsTotal || 0) - Number(data.removed_count || pinIds.length));
               const lim = Math.max(1, Number(this.activeCreatorTrackedPinsLimit) || 25);
               this.activeCreatorTrackedPinsTotalPages = Math.max(1, Math.ceil(this.activeCreatorTrackedPinsTotal / lim));
@@ -361,7 +364,7 @@ export function getDashboardClientPinsMembers() {
               this.activeCreatorTrackedPinsTotal = 0;
               this.activeCreatorTrackedPinsPage = 1;
               this.activeCreatorTrackedPinsTotalPages = 1;
-              this.activeCreatorAllPins = this.activeCreatorAllPins.map(p => ({ ...p, is_tracked: false }));
+              this.activeCreatorAllPins = this.freezeRows(this.activeCreatorAllPins.map(p => ({ ...p, is_tracked: false })));
               this.showToast('Cleared all tracked daily pins.', 'info');
             } else {
               this.showToast(data.error || 'Could not clear tracked pins.', 'error');

@@ -71,10 +71,6 @@ export function getRadarWatchlistAndFilterMembers() {
             }
           },
 
-          cleanHandle(username) {
-            return String(username || '').replace(/^@+/, '').trim();
-          },
-
           pinKeywordLabel(p) {
             if (!p) return '';
             var firstKw = Array.isArray(p.keywords) && p.keywords.length > 0 ? p.keywords[0] : null;
@@ -95,11 +91,7 @@ export function getRadarWatchlistAndFilterMembers() {
 
           pinKeywordHref(p) {
             var slug = this.pinKeywordSlug(p);
-            if (!slug) return '/keywords';
-            if (typeof window !== 'undefined' && window.PAE && typeof window.PAE.keywordHref === 'function') {
-              return window.PAE.keywordHref(slug);
-            }
-            return '/keywords/' + encodeURIComponent(slug);
+            return slug ? (typeof this.keywordHref === 'function' ? this.keywordHref(slug) : ('/keywords/' + encodeURIComponent(slug))) : '/keywords';
           },
 
           _posRank(raw) {
@@ -197,15 +189,6 @@ export function getRadarWatchlistAndFilterMembers() {
             if (!raw || this.isOrganicDomain(raw)) return '';
             if (/(^|\\.)(pinterest\\.[a-z.]+|pinimg\\.[a-z.]+|pin\\.it)$/i.test(raw)) return '';
             return raw;
-          },
-
-          formatPinAgeLabel(p) {
-            if (!p) return '—';
-            if (p.pin_age_days !== null && p.pin_age_days !== undefined && p.pin_age_days !== '') {
-              return this.formatUniversalAge(Number(p.pin_age_days));
-            }
-            if (p.created_at_pinterest) return this.formatUniversalAge(p.created_at_pinterest);
-            return '—';
           },
 
           formatCreationMethodLabel(p) {

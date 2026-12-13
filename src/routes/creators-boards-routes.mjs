@@ -356,7 +356,7 @@ export async function creatorsBoardsRoutesPlugin(app) {
           user: safeUser,
           pins: safePins,
           count: safePins.length
-        });
+        }, 200, 30);
       }
       const failStatus = res?.status === 429 ? 429 : 502;
       return apiError(
@@ -435,7 +435,7 @@ export async function creatorsBoardsRoutesPlugin(app) {
           board: safeBoard,
           pins: safePins,
           count: safePins.length
-        });
+        }, 200, 30);
       }
       const failStatus = res?.status === 429 ? 429 : 502;
       return apiError(

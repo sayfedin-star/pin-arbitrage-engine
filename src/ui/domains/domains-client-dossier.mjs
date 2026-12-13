@@ -48,14 +48,25 @@ export function getDomainsClientDossierMembers() {
           }
 
           try {
+            if (forceRefresh) this.invalidateBootstrap();
             const activeFid = this.scopedFolderId || this.selectedFolderId || '';
             const folderParam = activeFid ? '&folder_id=' + encodeURIComponent(activeFid) : '';
             const apiUrl = '/api/domains/dossier?domain=' + encodeURIComponent(domain) + folderParam + (forceRefresh ? '&refresh=true' : '');
-            const res = await (window.safeApiFetch || fetch)(apiUrl, { timeout: 28000, ...(signal ? { signal } : {}) });
+            const res = await (window.safeApiFetch || fetch)(apiUrl, {
+              timeout: 28000,
+              ...(forceRefresh ? { cache: 'no-store' } : {}),
+              ...(signal ? { signal } : {})
+            });
             if (reqSeq !== this._dossierReqSeq || (signal && signal.aborted)) return;
             if (!res.ok) throw new Error('HTTP ' + res.status);
             const data = await res.json();
             if (reqSeq !== this._dossierReqSeq || (signal && signal.aborted)) return;
+            if (data && typeof data === 'object') {
+              if (Array.isArray(data.ranked_pins)) data.ranked_pins = this.freezeRows(data.ranked_pins);
+              if (Array.isArray(data.accounts)) data.accounts = this.freezeRows(data.accounts);
+              if (Array.isArray(data.keyword_monopoly)) data.keyword_monopoly = this.freezeRows(data.keyword_monopoly);
+              if (Array.isArray(data.money_urls)) data.money_urls = this.freezeRows(data.money_urls);
+            }
             this.dossierData = data;
             this._hydrateDossierGlobalSaves(reqSeq, signal);
           } catch (err) {
@@ -104,17 +115,21 @@ export function getDomainsClientDossierMembers() {
                   }
                 }
               }
-              if (reqSeq !== this._dossierReqSeq) return;
-              for (const art of ((this.dossierData && this.dossierData.money_urls) || [])) {
-                const rawSample = art.sample_url ? this.decodeHtmlEntities(art.sample_url).trim() : '';
-                if (!rawSample) continue;
+              if (reqSeq !== this._dossierReqSeq || !this.dossierData || !Array.isArray(this.dossierData.money_urls)) return;
+              let changed = false;
+              const nextUrls = this.dossierData.money_urls.map((art) => {
+                const rawSample = art && art.sample_url ? this.decodeHtmlEntities(art.sample_url).trim() : '';
+                if (!rawSample) return art;
                 const normSample = rawSample.replace(/\\/+$/, '');
                 const normSampleNoQuery = rawSample.replace(/[?#].*$/, '').replace(/\\/+$/, '');
                 const matchedSaves = countMap.has(rawSample)
                   ? countMap.get(rawSample)
                   : (countMap.has(normSample) ? countMap.get(normSample) : countMap.get(normSampleNoQuery));
-                if (matchedSaves !== undefined) art.url_global_saves = matchedSaves;
-              }
+                if (matchedSaves === undefined || art.url_global_saves === matchedSaves) return art;
+                changed = true;
+                return { ...art, url_global_saves: matchedSaves };
+              });
+              if (changed) this.dossierData.money_urls = this.freezeRows(nextUrls);
             } catch (_) {}
           })();
         },
@@ -126,24 +141,31 @@ export function getDomainsClientDossierMembers() {
           }
           const domainToSync = this.dossierDomain;
           if (domainToSync && this.dossierData && Array.isArray(this.domains) && this.domains.length > 0) {
-            const target = this.domains.find(d => d.domain === domainToSync);
-            if (target) {
-              const ai = this.dossierData.age_info;
-              if (ai) {
-                if (ai.age_days != null) target.age_days = ai.age_days;
-                if (ai.age_years != null) target.age_years = ai.age_years;
-                if (ai.created_date || ai.registered_at) target.domain_created_at = ai.created_date || ai.registered_at;
-                const nextAgeStatus = ai.age_status || ai.lookup_status;
-                if (nextAgeStatus && nextAgeStatus !== 'pending' && nextAgeStatus !== 'organic_vault') {
-                  target.age_status = nextAgeStatus;
+            const ai = this.dossierData.age_info;
+            const ad = this.dossierData.ad_info;
+            if (ai || ad) {
+              let updated = false;
+              const nextDomains = this.domains.map((d) => {
+                if (!d || d.domain !== domainToSync) return d;
+                updated = true;
+                const patch = { ...d };
+                if (ai) {
+                  if (ai.age_days != null) patch.age_days = ai.age_days;
+                  if (ai.age_years != null) patch.age_years = ai.age_years;
+                  if (ai.created_date || ai.registered_at) patch.domain_created_at = ai.created_date || ai.registered_at;
+                  const nextAgeStatus = ai.age_status || ai.lookup_status;
+                  if (nextAgeStatus && nextAgeStatus !== 'pending' && nextAgeStatus !== 'organic_vault') {
+                    patch.age_status = nextAgeStatus;
+                  }
                 }
-              }
-              const ad = this.dossierData.ad_info;
-              if (ad) {
-                if (ad.current_ad_network || ad.ad_network) target.ad_network = ad.current_ad_network || ad.ad_network;
-                if (ad.ad_manager_domain) target.ad_manager_domain = ad.ad_manager_domain;
-                if (ad.previous_ad_network) target.previous_ad_network = ad.previous_ad_network;
-              }
+                if (ad) {
+                  if (ad.current_ad_network || ad.ad_network) patch.ad_network = ad.current_ad_network || ad.ad_network;
+                  if (ad.ad_manager_domain) patch.ad_manager_domain = ad.ad_manager_domain;
+                  if (ad.previous_ad_network) patch.previous_ad_network = ad.previous_ad_network;
+                }
+                return patch;
+              });
+              if (updated) this.domains = this.freezeRows(nextDomains);
             }
           }
           this.isDossierOpen = false;
@@ -265,16 +287,11 @@ export function getDomainsClientDossierMembers() {
         },
 
         getKeywordHref(slugOrTerm) {
-          if (typeof window !== 'undefined' && window.PAE && typeof window.PAE.keywordHref === 'function') {
-            return window.PAE.keywordHref(slugOrTerm);
-          }
-          const clean = String(slugOrTerm || '').trim().toLowerCase().replace(/[^a-z0-9]+/g, '-').replace(/^-+|-+$/g, '');
-          return clean ? ('/keywords/' + encodeURIComponent(clean)) : '/keywords';
+          return this.keywordHref(slugOrTerm);
         },
 
         getCreatorHref(username) {
-          const clean = String(username || '').replace(/^@+/, '').trim();
-          return clean ? this.safeUrl('/creators/@' + encodeURIComponent(clean)) : '/creators';
+          return this.creatorProfileHref(username);
         },
 
         getPinInspectUrl(pinId) {
@@ -282,28 +299,6 @@ export function getDomainsClientDossierMembers() {
           const fid = this.scopedFolderId ? encodeURIComponent(this.scopedFolderId) : '';
           const ret = encodeURIComponent(fid ? ('/campaigns/' + fid + '/domains/' + dom) : ('/domains/' + dom));
           return this.safeUrl('/pin/' + encodeURIComponent(String(pinId || '')) + '?domain=' + dom + (fid ? '&folder_id=' + fid : '') + '&return_url=' + ret);
-        },
-
-        getPinAgeBadgeFromDays(days, dateStr = null) {
-          if (days != null && Number.isFinite(Number(days))) {
-            const diffDays = Math.max(0, Math.floor(Number(days)));
-            const dateNote = dateStr ? ' (' + String(dateStr).slice(0, 10) + ')' : '';
-            const label = diffDays >= 365 ? this.formatAgeDays(diffDays) : (diffDays + 'd');
-            return {
-              label,
-              title: 'Created ' + diffDays + ' days ago' + dateNote,
-              class: 'bg-slate-100 text-slate-700 dark:bg-slate-800 dark:text-slate-300 border border-slate-200 dark:border-slate-700'
-            };
-          }
-          return this.getPinAgeBadge(dateStr);
-        },
-
-        getPinAgeBadge(dateStr) {
-          if (!dateStr) return null;
-          const d = new Date(dateStr);
-          if (isNaN(d.getTime())) return null;
-          const diffDays = Math.max(0, Math.floor((Date.now() - d.getTime()) / 86400000));
-          return this.getPinAgeBadgeFromDays(diffDays, dateStr);
         },
 
         filterToArticle(urlOrSlug) {

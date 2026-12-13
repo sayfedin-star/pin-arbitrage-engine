@@ -28,7 +28,7 @@ export function getDashboardClientRouterMembers() {
           this.$watch('competitorPageSize', () => { this.competitorPage = 1; });
           this.$watch('competitorSort', () => {
             this.competitorPage = 1;
-            this.$nextTick(() => { if (typeof window !== 'undefined' && window.lucide) window.lucide.createIcons(); });
+            this._refreshIcons();
           });
 
           this.loadFolders();
@@ -40,10 +40,8 @@ export function getDashboardClientRouterMembers() {
             });
           }
 
-          this.refreshAll().catch((err) => console.error('refreshAll error:', err));
-          this.$nextTick(() => {
-            if (typeof window !== 'undefined' && window.lucide) window.lucide.createIcons();
-          });
+          this.refreshAll(false).catch((err) => console.error('refreshAll error:', err));
+          this._refreshIcons();
         },
 
         _hydrateRouteFromLocation(pathname, searchStr = '', isPopstate = false) {
@@ -156,7 +154,10 @@ export function getDashboardClientRouterMembers() {
           }
         },
 
-        async refreshAll() {
+        async refreshAll(forceRefresh = true) {
+          if (forceRefresh === true && typeof window !== 'undefined' && window.PAE && typeof window.PAE.invalidateBootstrap === 'function') {
+            window.PAE.invalidateBootstrap();
+          }
           this.isLoading = true;
           try {
             if (this.scopedFolderId) {
@@ -164,15 +165,13 @@ export function getDashboardClientRouterMembers() {
             } else if (this.folderFilter) {
               await this.loadFolderCreators(this.folderFilter);
             } else {
-              await this.fetchCompetitors();
+              await this.fetchCompetitors(forceRefresh === true);
             }
             await this.loadWatchlistStatus();
           } finally {
             this.isLoading = false;
             this.isOverviewLoaded = true;
-            this.$nextTick(() => {
-              if (typeof window !== 'undefined' && window.lucide) window.lucide.createIcons();
-            });
+            this._refreshIcons();
           }
         },
 
@@ -219,8 +218,8 @@ export function getDashboardClientRouterMembers() {
             this.activeCreator = { ...creator, ...(cached.detail.profile || {}) };
             this.activeCreatorDetail = cached.detail;
             if (typeof this._hydrateDomainWatchlistFromDetail === 'function') this._hydrateDomainWatchlistFromDetail(cached.detail);
-            this.activeCreatorSnapshots = cached.detail.snapshots || [];
-            this.activeCreatorBoards = cached.detail.boards || [];
+            this.activeCreatorSnapshots = this.freezeRows(cached.detail.snapshots || []);
+            this.activeCreatorBoards = this.freezeRows(cached.detail.boards || []);
             this.creatorTopUrlsTotal = Number(cached.detail.top_urls_count ?? cached.detail.domain_ecosystem?.ecosystem_unique_urls ?? 0);
             this.isCreatorLoading = false;
           } else {
@@ -275,8 +274,8 @@ export function getDashboardClientRouterMembers() {
 
             this.activeCreatorDetail = freshDetail;
             if (typeof this._hydrateDomainWatchlistFromDetail === 'function') this._hydrateDomainWatchlistFromDetail(freshDetail);
-            this.activeCreatorSnapshots = freshDetail.snapshots || [];
-            this.activeCreatorBoards = freshDetail.boards || [];
+            this.activeCreatorSnapshots = this.freezeRows(freshDetail.snapshots || []);
+            this.activeCreatorBoards = this.freezeRows(freshDetail.boards || []);
             this.creatorTopUrlsTotal = Number(freshDetail.top_urls_count ?? freshDetail.domain_ecosystem?.ecosystem_unique_urls ?? 0);
             if (freshDetail.profile) {
               this.activeCreator = { ...this.activeCreator, ...freshDetail.profile };
@@ -302,7 +301,7 @@ export function getDashboardClientRouterMembers() {
           } finally {
             if (detailReq.isCurrent()) {
               this.isCreatorLoading = false;
-              this.$nextTick(() => { if (typeof window !== 'undefined' && window.lucide) window.lucide.createIcons(); });
+              this._refreshIcons();
             }
           }
         },
@@ -341,7 +340,7 @@ export function getDashboardClientRouterMembers() {
               this.fetchCreatorBoards(this.activeCreator, false);
             }
           }
-          this.$nextTick(() => { if (typeof window !== 'undefined' && window.lucide) window.lucide.createIcons(); });
+          this._refreshIcons();
         },
 
         closeCreatorProfile(updateHistory = true) {
@@ -369,7 +368,7 @@ export function getDashboardClientRouterMembers() {
               window.history.pushState({}, '', target);
             }
           }
-          this.$nextTick(() => { if (typeof window !== 'undefined' && window.lucide) window.lucide.createIcons(); });
+          this._refreshIcons();
         },
 
         hasPinDossier(pin) {

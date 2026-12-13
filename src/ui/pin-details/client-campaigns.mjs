@@ -4,23 +4,50 @@
  */
 
 export function getPinDetailsClientCampaignsMembers() {
-  return `        async openV4CampaignModal() {
+  return `        async _fetchCampaignFoldersLite() {
+          const boot = (typeof window !== 'undefined' && window.PAE && typeof window.PAE.getBootstrapSlice === 'function')
+            ? window.PAE.getBootstrapSlice('folders')
+            : null;
+          const bootFolders = Array.isArray(boot?.folders) ? boot.folders : (Array.isArray(boot) ? boot : null);
+          if (bootFolders !== null) {
+            this.v4CampaignFolders = bootFolders;
+            this.relatedCampaignOptionsLoaded = true;
+            return { ok: true, folders: bootFolders };
+          }
+          if (this._campaignFoldersPromise) return this._campaignFoldersPromise;
+          const fetcher = typeof window !== 'undefined' ? (window.safeApiFetch || fetch) : fetch;
+          if (!fetcher) return { ok: false, folders: [] };
+          this._campaignFoldersPromise = (async () => {
+            try {
+              const res = await fetcher('/api/folders?lite=true', { headers: { Accept: 'application/json' } });
+              const data = await res.json().catch(() => ({}));
+              if (res && res.ok) {
+                const folders = Array.isArray(data?.folders) ? data.folders : [];
+                this.v4CampaignFolders = folders;
+                this.relatedCampaignOptionsLoaded = true;
+                return { ok: true, folders };
+              }
+              return { ok: false, error: data?.error || 'Failed to load campaigns list', folders: [] };
+            } finally {
+              this._campaignFoldersPromise = null;
+            }
+          })();
+          return this._campaignFoldersPromise;
+        },
+
+        async openV4CampaignModal() {
           this.v4CampaignModalOpen = true;
           if (!this.v4SelectedFolderId && this.originFolderId) {
             this.v4SelectedFolderId = String(this.originFolderId);
           }
           try {
-            const fetcher = typeof window !== 'undefined' ? (window.safeApiFetch || fetch) : fetch;
-            const res = await fetcher('/api/folders?lite=true', { headers: { Accept: 'application/json' } });
-            if (res.ok) {
-              const data = await res.json().catch(() => ({}));
-              this.v4CampaignFolders = Array.isArray(data.folders) ? data.folders : [];
+            const result = await this._fetchCampaignFoldersLite();
+            if (result.ok) {
               if (!this.v4SelectedFolderId && this.v4CampaignFolders.length > 0) {
                 this.v4SelectedFolderId = String(this.v4CampaignFolders[0].id);
               }
-            } else {
-              const errData = await res.json().catch(() => ({}));
-              this.showToast(errData?.error || 'Failed to load campaigns list', 'error');
+            } else if (result.error) {
+              this.showToast(result.error, 'error');
             }
           } catch (err) {
             if (!err || err.name !== 'AbortError') {

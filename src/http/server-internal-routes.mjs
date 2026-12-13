@@ -8,6 +8,7 @@ import { getPoolStats } from '../db/client.mjs';
 import { getWorkspaceCacheRegistryStats } from '../lib/cache-registry.mjs';
 import { isLoopbackIp } from '../lib/validators.mjs';
 import { HEALTH_RESPONSE_200_SCHEMA, API_ERROR_RESPONSES } from '../routes/schemas/hot-responses.mjs';
+import { appendVaryHeader } from './compression.mjs';
 import { redactSecrets } from './security-and-response.mjs';
 
 let cachedGitCommitSha = null;
@@ -121,10 +122,12 @@ export function registerInternalServerRoutes(app, { env, taskQueue, getServerSql
         unauthPayload.active_http_requests = activeHttpRequests;
         unauthPayload.seconds_since_last_request = secondsSinceLastRequest;
       }
+      appendVaryHeader(reply, 'Cookie, Authorization, x-api-key');
       return reply
         .code(isHealthy ? 200 : 503)
         .header('Content-Type', 'application/json')
-        .header('Cache-Control', 'no-store, no-cache, must-revalidate')
+        .header('Cache-Control', 'private, no-store, no-cache, must-revalidate')
+        .header('Pragma', 'no-cache')
         .send(unauthPayload);
     }
 
@@ -158,10 +161,12 @@ export function registerInternalServerRoutes(app, { env, taskQueue, getServerSql
       payload.message = 'Database connection unavailable.';
     }
 
+    appendVaryHeader(reply, 'Cookie, Authorization, x-api-key');
     return reply
       .code(isHealthy ? 200 : 503)
       .header('Content-Type', 'application/json')
-      .header('Cache-Control', 'no-store, no-cache, must-revalidate')
+      .header('Cache-Control', 'private, no-store, no-cache, must-revalidate')
+      .header('Pragma', 'no-cache')
       .send(payload);
   });
 }

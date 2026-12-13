@@ -146,7 +146,7 @@ function getPinDetailsBodyHtml(safePinId) {
             </template>
           </div>
         </template>
-        <template x-if="!isCreatorContext() && originSource === 'pulse'">
+        <template x-if="!isCreatorContext() && originSource === 'radar'">
           <div class="flex items-center gap-1.5 truncate">
             <span class="text-slate-400 dark:text-slate-600">/</span>
             <a :href="sanitizeReturnUrl(originReturnUrl) || '/radar'" class="text-slate-700 dark:text-slate-300 hover:underline font-medium truncate">Radar</a>
@@ -158,7 +158,7 @@ function getPinDetailsBodyHtml(safePinId) {
             </template>
           </div>
         </template>
-        <template x-if="!isCreatorContext() && originSource === 'newborn'">
+        <template x-if="!isCreatorContext() && originSource === 'discover'">
           <div class="flex items-center gap-1.5 truncate">
             <span class="text-slate-400 dark:text-slate-600">/</span>
             <a :href="sanitizeReturnUrl(originReturnUrl) || '/discover'" class="text-slate-700 dark:text-slate-300 hover:underline font-medium truncate">Discovery</a>
@@ -170,7 +170,7 @@ function getPinDetailsBodyHtml(safePinId) {
             </template>
           </div>
         </template>
-        <template x-if="!isCreatorContext() && originSource !== 'folder' && originSource !== 'domain' && originSource !== 'pulse' && originSource !== 'newborn'">
+        <template x-if="!isCreatorContext() && originSource !== 'folder' && originSource !== 'domain' && originSource !== 'radar' && originSource !== 'discover'">
           <div class="flex items-center gap-1.5 truncate">
             <span class="text-slate-400 dark:text-slate-600">/</span>
             <a href="/keywords" class="text-slate-500 dark:text-slate-400 hover:text-slate-900 dark:hover:text-white">Keywords</a>

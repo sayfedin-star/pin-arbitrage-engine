@@ -140,41 +140,6 @@ export function getNewbornClientFormattersJs() {
           return 'Scanning selected Pinterest surfaces...';
         },
 
-        computePinAgeDays(iso) {
-          if (!iso) return null;
-          const t = new Date(iso).getTime();
-          if (!Number.isFinite(t)) return null;
-          const days = (Date.now() - t) / 86400000;
-          return days >= 0 ? Math.max(0.05, Number(days.toFixed(1))) : null;
-        },
-
-        formatRootAge(ageDays) {
-          if (ageDays === null || ageDays === undefined || ageDays === '') return '—';
-          const n = Number(ageDays);
-          if (!Number.isFinite(n) || n < 0) return '—';
-          if (n < 1) return Math.max(1, Math.round(n * 24)) + 'h';
-          if (n >= 365) return (n / 365).toFixed(1) + 'y';
-          return Math.round(n) + 'd';
-        },
-
-        formatUtcDateOnly(iso) {
-          if (!iso) return '';
-          try {
-            const d = new Date(iso);
-            return Number.isNaN(d.getTime()) ? '' : d.toISOString().slice(0, 10);
-          } catch (_) {
-            return '';
-          }
-        },
-
-        formatNullableCount(val) {
-          return this.formatNumber(val);
-        },
-
-        formatReach(val) {
-          return this.fmtNum(val);
-        },
-
         formatBoardUrl(rawUrl) {
           const str = String(rawUrl || '').replace(/[\\u0000-\\u001F\\u007F]/g, '').trim().replace(/'/g, '%27');
           if (!str || /["<>]/.test(str)) return '';
@@ -197,18 +162,6 @@ export function getNewbornClientFormattersJs() {
           return 'https://www.pinterest.com' + cleanPath;
         },
 
-        formatShortTimestamp(iso) {
-          if (!iso) return '—';
-          try {
-            const d = new Date(iso);
-            if (Number.isNaN(d.getTime())) return '—';
-            return d.toLocaleDateString(undefined, { month: 'short', day: 'numeric' }) + ' ' +
-              d.toLocaleTimeString(undefined, { hour: '2-digit', minute: '2-digit' });
-          } catch (_) {
-            return '—';
-          }
-        },
-
         parseFilterTerms(raw) {
           return String(raw || '')
             .split(',')
@@ -217,20 +170,14 @@ export function getNewbornClientFormattersJs() {
         },
 
         buildKeywordHref(rawTerm) {
-          const clean = this.decodeText(rawTerm || '').trim();
-          if (!clean) return '/keywords';
-          if (typeof window !== 'undefined' && window.PAE && typeof window.PAE.keywordHref === 'function') {
-            return window.PAE.keywordHref(clean);
-          }
-          const slug = clean.toLowerCase().replace(/[^a-z0-9]+/g, '-').replace(/^-+|-+$/g, '');
-          return slug ? ('/keywords/' + encodeURIComponent(slug)) : '/keywords';
+          return window.PAE.keywordHref(this.decodeText(rawTerm || '').trim());
         },
 
         buildPinDetailsHref(pinId) {
           const returnUrl = this.scopedFolderId
             ? ('/campaigns/' + encodeURIComponent(this.scopedFolderId) + '/discover')
             : '/discover';
-          const params = new URLSearchParams({ source: 'newborn', return_url: returnUrl });
+          const params = new URLSearchParams({ source: 'discover', return_url: returnUrl });
           if (this.scopedFolderId) params.set('folder_id', this.scopedFolderId);
           return '/pin/' + encodeURIComponent(pinId) + '?' + params.toString();
         }

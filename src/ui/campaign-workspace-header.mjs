@@ -89,7 +89,6 @@ const CAMPAIGN_TABS = [
 function normalizeHeaderRoom(activeRoom) {
   const r = String(activeRoom || 'crossover').trim().toLowerCase();
   if (r === 'promoted-ads' || r === 'promoted') return 'promoted';
-  if (r === 'pulse' || r === '24h' || r === 'inbox') return 'crossover';
   return r || 'crossover';
 }
 
@@ -124,7 +123,7 @@ function renderTabHtml(tab, { isSpa, activeKey, folderIdExpr, cleanFolderId, has
 }
 
 export function renderCampaignWorkspaceHeader({
-  activeRoom = 'crossover', // 'crossover' | 'promoted' | 'keywords' | 'taxonomy' | 'creators' | 'domains' | 'newborn' | 'settings' | 'pulse' | '24h'
+  activeRoom = 'crossover', // 'crossover' | 'promoted' | 'keywords' | 'taxonomy' | 'creators' | 'domains' | 'newborn' | 'settings'
   folderId = '',
   folder = null,
   mode = 'ssr' // 'ssr' | 'spa'
@@ -150,7 +149,6 @@ export function renderCampaignWorkspaceHeader({
   const isCreators = activeKey === 'creators';
   const isDomains = activeKey === 'domains';
   const isNewborn = activeKey === 'newborn';
-  const isPulse = activeRoom === 'pulse' || activeRoom === '24h';
   const isSettings = activeKey === 'settings';
 
   const hasStaticId = Boolean(cleanFolderIdRaw);
@@ -175,7 +173,7 @@ export function renderCampaignWorkspaceHeader({
                 : (isSettings ? "'/settings'" : "''")))))));
 
   const refreshClickExpr = isSpa
-    ? "currentRoom === 'promoted' ? loadPromotedAds(true) : (currentRoom === 'taxonomy' ? fetchCampaignTaxonomy({ resetPage: false }) : loadActiveFolder(true))"
+    ? "currentRoom === 'promoted' ? (invalidateBootstrap(), loadPromotedAds(true)) : (currentRoom === 'taxonomy' ? (invalidateBootstrap(), fetchCampaignTaxonomy({ resetPage: false, refresh: true })) : loadActiveFolder(true))"
     : (isPromoted
       ? "typeof loadPromotedAds === 'function' ? loadPromotedAds(true) : window.location.reload()"
       : isTaxonomy
@@ -188,9 +186,7 @@ export function renderCampaignWorkspaceHeader({
               ? "typeof refreshAll === 'function' ? refreshAll() : window.location.reload()"
               : isDomains
                 ? "typeof refreshDomains === 'function' ? refreshDomains() : window.location.reload()"
-                : isPulse
-                  ? "typeof refreshPulse === 'function' ? refreshPulse(true) : window.location.reload()"
-                  : "typeof loadActiveFolder === 'function' ? loadActiveFolder(true) : (typeof runCrossoverAnalysis === 'function' ? runCrossoverAnalysis(true) : (typeof loadFolders === 'function' ? loadFolders() : window.location.reload()))");
+                : "typeof loadActiveFolder === 'function' ? loadActiveFolder(true) : (typeof runCrossoverAnalysis === 'function' ? runCrossoverAnalysis(true) : (typeof loadFolders === 'function' ? loadFolders() : window.location.reload()))");
 
   const campaignActionsHtml = isSpa
     ? `<button type="button" @click="triggerNewbornHuntNow()" :disabled="newbornHuntDispatching || activeFolder?.newborn_crawl_enabled === false" class="px-3 py-1.5 rounded-xl border border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-950 hover:bg-slate-50 dark:hover:bg-slate-800 text-xs font-semibold text-slate-800 dark:text-slate-200 disabled:opacity-50 disabled:cursor-not-allowed transition-colors inline-flex items-center gap-1.5 cursor-pointer focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-slate-400" title="Launch an immediate Newborn discovery hunt for active campaign keywords">
@@ -273,7 +269,7 @@ export function renderCampaignWorkspaceHeader({
                   <a href="/campaigns" class="text-slate-900 dark:text-slate-100 hover:underline font-semibold">All Campaigns</a>
                 </div>
                 <template x-for="f in (typeof foldersList!=='undefined'&&foldersList?.length?foldersList:(typeof folders!=='undefined'&&folders?.length?folders:(typeof allFolders!=='undefined'&&allFolders||[])))" :key="f.id">
-                  <a :href="${isPulse ? "'/radar?folder_id=' + encodeURIComponent(f.id)" : `'/campaigns/' + f.id + (${switcherSuffix})`}"
+                  <a :href="'/campaigns/' + f.id + (${switcherSuffix})"
                      class="px-3 py-1.5 hover:bg-slate-50 dark:hover:bg-slate-800 flex items-center justify-between text-slate-700 dark:text-slate-200 transition-colors cursor-pointer"
                      :class="(f.id == '${jsCleanFolderId}') ? 'bg-slate-100 dark:bg-slate-800 text-slate-900 dark:text-white font-semibold' : ''">
                     <div class="flex items-center gap-2 truncate">

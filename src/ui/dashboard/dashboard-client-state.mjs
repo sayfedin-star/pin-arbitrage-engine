@@ -194,10 +194,6 @@ export function getDashboardClientStateMembers() {
           return Boolean((signal && signal.aborted) || (err && (err.name === 'AbortError' || err.code === 20)));
         },
 
-        cleanHandle(raw) {
-          return String(raw || '').replace(/^@+/, '').trim();
-        },
-
         getNumericCreatorId(creatorOrRaw) {
           if (creatorOrRaw === null || creatorOrRaw === undefined) return null;
           const raw = (typeof creatorOrRaw === 'object')
@@ -234,35 +230,7 @@ export function getDashboardClientStateMembers() {
           this.openPinPage(pin);
         },
 
-        getKeywordHref(kwOrObj) {
-          const isObj = Boolean(kwOrObj && typeof kwOrObj === 'object');
-          const raw = isObj ? (kwOrObj.keyword_slug || kwOrObj.canonical_keyword || kwOrObj.keyword || kwOrObj.active_keyword || '') : String(kwOrObj || '');
-          const clean = String(raw || '').trim();
-          if (!clean) return '/keywords';
-          if (typeof window !== 'undefined' && window.PAE && typeof window.PAE.keywordHref === 'function') {
-            return window.PAE.keywordHref(clean);
-          }
-          const slug = clean.toLowerCase().replace(/[^a-z0-9]+/g, '-').replace(/^-+|-+$/g, '');
-          return slug ? ('/keywords/' + encodeURIComponent(slug)) : '/keywords';
-        },
-
-        formatDelta(val, suffix = '') {
-          return this.formatSignedDelta(val, { suffix });
-        },
-
-        formatAgeDays(days) {
-          if (days === null || days === undefined || days === '') return '—';
-          const n = Number(days);
-          if (!Number.isFinite(n) || n < 0) return '—';
-          return this.formatUniversalAge(n);
-        },
-
-        formatSnapshotDate(dateStr) {
-          if (!dateStr) return '—';
-          const d = new Date(dateStr);
-          if (Number.isNaN(d.getTime())) return '—';
-          return d.toLocaleDateString('en-US', { month: 'short', day: 'numeric', year: 'numeric' });
-        },
+        getKeywordHref(kwOrObj) { return this.keywordHref(kwOrObj); },
 
         _handleFleetResponse(res, data, actionLabel) {
           if (res.status === 202 || data?.accepted || data?.queued || data?.dispatched) {

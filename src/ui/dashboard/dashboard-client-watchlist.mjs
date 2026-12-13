@@ -139,11 +139,15 @@ export function getDashboardClientWatchlistMembers() {
         _patchCompetitorWatchlistRow(cleanHandleKey, patch) {
           const clean = this.cleanHandle(cleanHandleKey).toLowerCase();
           if (!clean || !Array.isArray(this.competitors)) return;
-          for (const row of this.competitors) {
+          let changed = false;
+          const next = this.competitors.map((row) => {
             if (row && this.cleanHandle(row.username).toLowerCase() === clean) {
-              Object.assign(row, patch);
+              changed = true;
+              return { ...row, ...patch };
             }
-          }
+            return row;
+          });
+          if (changed) this.competitors = this.freezeRows(next);
         },
 
         async _syncActiveCreatorAfterWatchlistChange(cleanHandleKey, { hasFullSweep = false, watchlistMode = null } = {}) {
@@ -185,8 +189,8 @@ export function getDashboardClientWatchlistMembers() {
                 const effFullSweep = typeof freshDetail.has_full_sweep === 'boolean' ? freshDetail.has_full_sweep : Boolean(hasFullSweep);
                 const effMode = freshDetail.watchlist_mode !== undefined ? freshDetail.watchlist_mode : watchlistMode;
                 this.activeCreatorDetail = { ...freshDetail, has_full_sweep: effFullSweep, watchlist_mode: effMode };
-                if (Array.isArray(freshDetail.snapshots)) this.activeCreatorSnapshots = freshDetail.snapshots;
-                if (Array.isArray(freshDetail.boards)) this.activeCreatorBoards = freshDetail.boards;
+                if (Array.isArray(freshDetail.snapshots)) this.activeCreatorSnapshots = this.freezeRows(freshDetail.snapshots);
+                if (Array.isArray(freshDetail.boards)) this.activeCreatorBoards = this.freezeRows(freshDetail.boards);
                 this.creatorTopUrlsTotal = Number(freshDetail.top_urls_count ?? freshDetail.domain_ecosystem?.ecosystem_unique_urls ?? 0);
                 if (freshDetail.profile) {
                   this.activeCreator = { ...this.activeCreator, ...freshDetail.profile, has_full_sweep: effFullSweep };
@@ -226,7 +230,7 @@ export function getDashboardClientWatchlistMembers() {
                 const next = { ...this.watchlistedCreators };
                 delete next[clean];
                 this.watchlistedCreators = next;
-                if (creator && typeof creator === 'object') creator.is_watchlisted = false;
+                if (creator && typeof creator === 'object' && !Object.isFrozen(creator)) creator.is_watchlisted = false;
                 this._patchCompetitorWatchlistRow(clean, { is_watchlisted: false, watchlist_id: null, watchlist_sweep_mode: null, watchlist_is_paused: false });
                 const keepCampaignFullSweep = Boolean(this.activeCreatorDetail?.campaign_full_sweep === true);
                 await this._syncActiveCreatorAfterWatchlistChange(clean, {
@@ -251,7 +255,7 @@ export function getDashboardClientWatchlistMembers() {
                   ...this.watchlistedCreators,
                   [clean]: { id: data.item?.id || null, sweep_mode: nextMode, is_paused: nextPaused }
                 };
-                if (creator && typeof creator === 'object') creator.is_watchlisted = true;
+                if (creator && typeof creator === 'object' && !Object.isFrozen(creator)) creator.is_watchlisted = true;
                 this._patchCompetitorWatchlistRow(clean, {
                   is_watchlisted: true,
                   watchlist_id: data.item?.id || null,
@@ -334,31 +338,48 @@ export function getDashboardClientWatchlistMembers() {
           );
           const syncDetailDomains = (flag, dossierFlag) => {
             if (Array.isArray(this.activeCreatorDetail?.domains)) {
-              for (const d of this.activeCreatorDetail.domains) {
-                if (String(d?.domain || '').trim().toLowerCase().replace(/^www\\./, '') === dom) {
-                  d.is_watchlisted = flag;
-                  if (typeof dossierFlag === 'boolean') d.has_domain_dossier = dossierFlag;
-                }
-              }
+              this.activeCreatorDetail = {
+                ...this.activeCreatorDetail,
+                domains: this.activeCreatorDetail.domains.map((d) => (
+                  String(d?.domain || '').trim().toLowerCase().replace(/^www\\./, '') === dom
+                    ? { ...d, is_watchlisted: flag, ...(typeof dossierFlag === 'boolean' ? { has_domain_dossier: dossierFlag } : {}) }
+                    : d
+                ))
+              };
             }
             const profDom = String(this.activeCreatorDetail?.profile?.website_domain || '').trim().toLowerCase().replace(/^www\\./, '');
             if (profDom && profDom === dom && this.activeCreatorDetail?.profile) {
-              this.activeCreatorDetail.profile.is_official_domain_watchlisted = flag;
-              if (typeof dossierFlag === 'boolean') this.activeCreatorDetail.profile.has_official_domain_dossier = dossierFlag;
+              this.activeCreatorDetail = {
+                ...this.activeCreatorDetail,
+                profile: {
+                  ...this.activeCreatorDetail.profile,
+                  is_official_domain_watchlisted: flag,
+                  ...(typeof dossierFlag === 'boolean' ? { has_official_domain_dossier: dossierFlag } : {})
+                }
+              };
             }
             if (Array.isArray(this.activeCreatorTopUrls)) {
-              for (const u of this.activeCreatorTopUrls) {
+              let urlsChanged = false;
+              const nextUrls = this.activeCreatorTopUrls.map((u) => {
                 if (String(u?.domain || '').trim().toLowerCase().replace(/^www\\./, '') === dom) {
-                  u.is_domain_watchlisted = flag;
-                  if (typeof dossierFlag === 'boolean') u.has_domain_dossier = dossierFlag;
+                  urlsChanged = true;
+                  return { ...u, is_domain_watchlisted: flag, ...(typeof dossierFlag === 'boolean' ? { has_domain_dossier: dossierFlag } : {}) };
                 }
-              }
+                return u;
+              });
+              if (urlsChanged) this.activeCreatorTopUrls = this.freezeRows(nextUrls);
             }
-            if (Array.isArray(this.competitors) && typeof this.extractCreatorDomain === 'function') {
-              for (const c of this.competitors) {
+            if (Array.isArray(this.competitors) && typeof this.extractCreatorDomain === 'function' && typeof dossierFlag === 'boolean') {
+              let compsChanged = false;
+              const nextComps = this.competitors.map((c) => {
                 const cDom = String(this.extractCreatorDomain(c) || '').trim().toLowerCase().replace(/^www\\./, '');
-                if (cDom && cDom === dom && typeof dossierFlag === 'boolean') c.has_domain_dossier = dossierFlag;
-              }
+                if (cDom && cDom === dom) {
+                  compsChanged = true;
+                  return { ...c, has_domain_dossier: dossierFlag };
+                }
+                return c;
+              });
+              if (compsChanged) this.competitors = this.freezeRows(nextComps);
             }
           };
           const activeHandle = this.activeCreator ? this.cleanHandle(this.activeCreator.username).toLowerCase() : '';
@@ -373,7 +394,7 @@ export function getDashboardClientWatchlistMembers() {
                 const next = { ...this.watchlistedDomains };
                 delete next[dom];
                 this.watchlistedDomains = next;
-                if (typeof item === 'object' && item) {
+                if (typeof item === 'object' && item && !Object.isFrozen(item)) {
                   item.is_domain_watchlisted = false;
                   item.is_watchlisted = false;
                   item.has_domain_dossier = false;
@@ -409,7 +430,7 @@ export function getDashboardClientWatchlistMembers() {
               const data = await res.json().catch(() => ({}));
               if (res.ok && data.success) {
                 this.watchlistedDomains = { ...this.watchlistedDomains, [dom]: { id: data.item?.id || null } };
-                if (typeof item === 'object' && item) {
+                if (typeof item === 'object' && item && !Object.isFrozen(item)) {
                   item.is_domain_watchlisted = true;
                   item.is_watchlisted = true;
                   item.has_domain_dossier = true;

@@ -19,7 +19,6 @@ export function getFoldersClientAppScript() {
         : (rawRoom === 'taxonomy'
           ? 'taxonomy'
           : ((rawRoom === 'promoted' || rawRoom === 'promoted-ads') ? 'promoted' : 'crossover'));
-      const initialScopeFromRoute = rawRoom === 'inbox' ? 'newborn_only' : '';
       return {
 ${getFoldersClientCoreMembers()},
 
@@ -38,11 +37,5 @@ ${getFoldersClientSettingsMembers()}
     if (typeof window !== 'undefined') {
       window.foldersApp = foldersApp;
     }
-
-    document.addEventListener('DOMContentLoaded', () => {
-      if (typeof window !== 'undefined' && window.PAE && typeof window.PAE.refreshLucideIcons === 'function') {
-        window.PAE.refreshLucideIcons();
-      }
-    });
 `;
 }

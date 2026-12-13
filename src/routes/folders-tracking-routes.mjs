@@ -78,7 +78,7 @@ export function registerFolderTrackingSubroutes(app, {
       source_counts: summary.source_counts,
       tracked_pins: summary.items,
       items: summary.items
-    });
+    }, 200, 15);
   });
 
   app.post('/api/folders/:id/tracked-pins', async (request) => {
@@ -159,7 +159,7 @@ export function registerFolderTrackingSubroutes(app, {
     if (!own.ok) return own.response;
     const status = searchParams.get('status') || null;
     const seeds = await listCampaignPinGraphSeeds(sql, { folderId: own.folderId, workspaceId, status, verifiedFolder: own.folderRow });
-    return jsonResponse({ success: true, folder_id: own.folderId, workspace_id: workspaceId, seeds });
+    return jsonResponse({ success: true, folder_id: own.folderId, workspace_id: workspaceId, seeds }, 200, 15);
   });
 
   app.post('/api/folders/:id/pin-graph-seeds', async (request) => {

@@ -14,7 +14,8 @@ import { sanitizeWireMetadata } from '../../domain/wire-sanitizer.mjs';
 import {
   DEFAULT_WORKSPACE_ID,
   resolveVerifiedFolder,
-  parsePositiveWorkspaceId
+  parsePositiveWorkspaceId,
+  invalidateWorkspaceCache
 } from '../workspaces/context.mjs';
 import {
   parseStrictPositiveInt,
@@ -151,6 +152,8 @@ export async function createFolder(sql, {
       .catch((err) => { if (isPgProgrammingError(err)) throw err; return []; });
     if (wsRows?.[0]?.extraction_targets !== undefined) created.ws_extraction_targets = wsRows[0].extraction_targets;
   }
+  invalidateFolderCache(created.id, wid);
+  invalidateWorkspaceCache(sql);
   return formatFolderRow(created, wid);
 }
 
@@ -331,6 +334,7 @@ export async function deleteFolder(sql, folderId, { workspaceId = DEFAULT_WORKSP
   });
 
   invalidateFolderCache(numericId, wid);
+  invalidateWorkspaceCache(sql);
   return deleted;
 }
 

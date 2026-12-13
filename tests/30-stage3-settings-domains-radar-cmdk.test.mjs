@@ -6,8 +6,8 @@
  *    `default_newborn_cadence_days = 10`, `related_pins.enabled = false`, `0` Named Rule Profiles UI)
  * 2. Domains Leaderboard & Dossier (`null` `pins_per_url` -> `'—'`, `catalog_only_pins` / `catalog_pins[]`,
  *    100% external website visibility)
- * 3. Pulse Radar (`/pulse` HTTP 200 parity, `10M+` ceiling, `daily_saves_velocity`,
- *    `overview.total_pins`, `degraded: true` banner, multi-section feed switcher)
+ * 3. Pulse Radar (retired `/pulse` -> HTTP 404, canonical `/radar` & `/api/pulse/24h` -> HTTP 200,
+ *    `10M+` ceiling, `daily_saves_velocity`, `overview.total_pins`, `degraded: true` banner, multi-section feed switcher)
  * 4. `Cmd+K` Global Search (`entities.pins[]`, `search_volume` with zero `avg_daily_velocity`,
  *    `10M+` ceiling, pins hint copy)
  */
@@ -21,7 +21,7 @@ import { getSettingsPageHtml } from '../src/ui/settings/index.mjs';
 import { getDomainsPageHtml } from '../src/ui/domains/index.mjs';
 import { getRadarPageHtml } from '../src/ui/radar/index.mjs';
 import { renderCommandPaletteModalHtml } from '../src/ui/app-sidebar-palette-modal.mjs';
-import { TEST_API_KEY, makeTestApp } from './helpers/mock-harness.mjs';
+import { TEST_API_KEY, createMockSql, makeTestApp } from './helpers/mock-harness.mjs';
 import {
   assertAlpineTemplateBindings,
   instantiateStudioWithShell
@@ -236,8 +236,8 @@ describe('30. Stage 3 — Domains null pins_per_url, Discovery-Only Cleanup & Ex
   });
 });
 
-describe('30. Stage 3 — Pulse Radar /pulse Parity, 10M+ Ceiling, Degraded Banner & Single-Call Rising Pins Studio', () => {
-  it('serves HTTP 200 Radar HTML on /pulse, keeps radar-ui compact (< 120 KiB), restricts windows to 24h/3d, fires 1 initial API call, enforces save-only gains + Dual-SERP badges + canonical keyword links, and switches feed views', async () => {
+describe('30. Stage 3 — Pulse Radar Canonical /radar (Retired /pulse -> 404), 10M+ Ceiling, Degraded Banner & Single-Call Rising Pins Studio', () => {
+  it('returns 404 on retired /pulse while serving 200 on /radar & /api/pulse/24h, keeps radar-ui compact (< 120 KiB), restricts windows to 24h/3d, fires 1 initial API call, enforces save-only gains + Dual-SERP badges + canonical keyword links, and switches feed views', async () => {
     const html = getRadarPageHtml('pulse', '42');
     const byteLen = Buffer.byteLength(html, 'utf8');
     assert.ok(byteLen < 120 * 1024, `radar-ui HTML (${byteLen} B) must remain compact (< 120 KiB, ceiling 300 KiB)`);
@@ -250,12 +250,19 @@ describe('30. Stage 3 — Pulse Radar /pulse Parity, 10M+ Ceiling, Degraded Bann
       assert.equal(html.includes(retiredWin), false, `Retired window ${retiredWin} must not exist in /radar HTML`);
     }
 
-    const httpApp = makeTestApp();
+    const httpApp = makeTestApp({ sql: createMockSql(() => []) });
     try {
       const pulseRes = await httpApp.inject({ method: 'GET', url: '/pulse', headers: { 'x-api-key': TEST_API_KEY } });
-      assert.equal(pulseRes.statusCode, 200, 'GET /pulse must return HTTP 200');
-      assert.match(String(pulseRes.headers['content-type'] || ''), /text\/html/i);
-      assert.match(pulseRes.body, /\/assets\/js\/radar\.js\?v=/);
+      assert.equal(pulseRes.statusCode, 404, 'Retired SSR alias GET /pulse must return HTTP 404');
+      assert.match(String(pulseRes.headers['cache-control'] || ''), /no-store/i);
+
+      const radarRes = await httpApp.inject({ method: 'GET', url: '/radar', headers: { 'x-api-key': TEST_API_KEY } });
+      assert.equal(radarRes.statusCode, 200, 'Canonical GET /radar must return HTTP 200');
+      assert.match(String(radarRes.headers['content-type'] || ''), /text\/html/i);
+      assert.match(radarRes.body, /\/assets\/js\/radar\.js\?v=/);
+
+      const pulseApiRes = await httpApp.inject({ method: 'GET', url: '/api/pulse/24h', headers: { 'x-api-key': TEST_API_KEY } });
+      assert.equal(pulseApiRes.statusCode, 200, 'Canonical GET /api/pulse/24h must remain HTTP 200');
     } finally {
       await httpApp.close();
     }
@@ -301,7 +308,7 @@ describe('30. Stage 3 — Pulse Radar /pulse Parity, 10M+ Ceiling, Degraded Bann
       cmdCode: getClientJsAsset('command-palette').code,
       studioCode: getClientJsAsset('radar').code,
       factoryExpr: 'window.radarApp()',
-      pathname: '/pulse',
+      pathname: '/radar',
       pageData: { initialTab: 'pulse', folderId: '' },
       fetchImpl: async (url) => {
         const u = String(url);
@@ -316,7 +323,7 @@ describe('30. Stage 3 — Pulse Radar /pulse Parity, 10M+ Ceiling, Degraded Bann
       cmdCode: getClientJsAsset('command-palette').code,
       studioCode: getClientJsAsset('radar').code,
       factoryExpr: 'window.radarApp()',
-      pathname: '/pulse',
+      pathname: '/radar',
       pageData: { initialTab: 'pulse', folderId: '' }
     });
     assertAlpineTemplateBindings({

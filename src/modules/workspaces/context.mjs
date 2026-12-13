@@ -7,7 +7,13 @@
  * - Re-exports pure settings helpers & encrypted cookie vault operations
  */
 
-import { invalidateFolderCache, invalidateGlobalPulseCache, invalidateWorkspaceCaches } from '../../lib/cache-registry.mjs';
+import {
+  workspacesListCache,
+  bumpWorkspaceScopeEpoch,
+  invalidateFolderCache,
+  invalidateGlobalPulseCache,
+  invalidateWorkspaceCaches
+} from '../../lib/cache-registry.mjs';
 import { jsonbParam, runInTx } from '../../db/client.mjs';
 import {
   assertFolderInWorkspace,
@@ -161,64 +167,83 @@ export function slugifyWorkspaceName(name) {
   return base || 'workspace';
 }
 
+const sqlClientTags = new WeakMap();
+let nextSqlClientTag = 1;
+
+function getSqlClientTag(sql) {
+  if (!sql || (typeof sql !== 'function' && typeof sql !== 'object')) return 0;
+  let tag = sqlClientTags.get(sql);
+  if (!tag) {
+    tag = nextSqlClientTag++;
+    sqlClientTags.set(sql, tag);
+  }
+  return tag;
+}
+
 /**
  * Lists all workspaces ordered with the default workspace first.
  */
-export async function listWorkspaces(sql, { ownerUserId = null } = {}) {
+export async function listWorkspaces(sql, { ownerUserId = null, bypassCache = false } = {}) {
   if (!sql || typeof sql !== 'function') {
     return [{ ...DEFAULT_WORKSPACE_ROW, campaign_count: 0 }];
   }
 
-  const rows = ownerUserId !== null && ownerUserId !== undefined
-    ? await sql`
-        SELECT
-          w.id,
-          w.name,
-          w.slug,
-          w.icon,
-          w.is_default,
-          w.owner_user_id,
-          w.created_at,
-          w.updated_at,
-          COALESCE(fc.cnt, 0)::int AS campaign_count
-        FROM workspaces w
-        LEFT JOIN (
-          SELECT workspace_id, COUNT(*)::int AS cnt
-          FROM keyword_folders
-          GROUP BY workspace_id
-        ) fc ON fc.workspace_id = w.id
-        WHERE w.owner_user_id = ${Number(ownerUserId)}
-        ORDER BY w.is_default DESC, w.id ASC;
-      `
-    : await sql`
-        SELECT
-          w.id,
-          w.name,
-          w.slug,
-          w.icon,
-          w.is_default,
-          w.owner_user_id,
-          w.created_at,
-          w.updated_at,
-          COALESCE(fc.cnt, 0)::int AS campaign_count
-        FROM workspaces w
-        LEFT JOIN (
-          SELECT workspace_id, COUNT(*)::int AS cnt
-          FROM keyword_folders
-          GROUP BY workspace_id
-        ) fc ON fc.workspace_id = w.id
-        ORDER BY w.is_default DESC, w.id ASC;
-      `;
+  const ownerKey = ownerUserId !== null && ownerUserId !== undefined ? String(Number(ownerUserId)) : 'all';
+  const cacheKey = `sql:${getSqlClientTag(sql)}:owner:${ownerKey}`;
+  const list = await workspacesListCache.getOrFetch(cacheKey, async () => {
+    const rows = ownerUserId !== null && ownerUserId !== undefined
+      ? await sql`
+          SELECT
+            w.id,
+            w.name,
+            w.slug,
+            w.icon,
+            w.is_default,
+            w.owner_user_id,
+            w.created_at,
+            w.updated_at,
+            COALESCE(fc.cnt, 0)::int AS campaign_count
+          FROM workspaces w
+          LEFT JOIN (
+            SELECT workspace_id, COUNT(*)::int AS cnt
+            FROM keyword_folders
+            GROUP BY workspace_id
+          ) fc ON fc.workspace_id = w.id
+          WHERE w.owner_user_id = ${Number(ownerUserId)}
+          ORDER BY w.is_default DESC, w.id ASC;
+        `
+      : await sql`
+          SELECT
+            w.id,
+            w.name,
+            w.slug,
+            w.icon,
+            w.is_default,
+            w.owner_user_id,
+            w.created_at,
+            w.updated_at,
+            COALESCE(fc.cnt, 0)::int AS campaign_count
+          FROM workspaces w
+          LEFT JOIN (
+            SELECT workspace_id, COUNT(*)::int AS cnt
+            FROM keyword_folders
+            GROUP BY workspace_id
+          ) fc ON fc.workspace_id = w.id
+          ORDER BY w.is_default DESC, w.id ASC;
+        `;
 
-  if (!Array.isArray(rows) || rows.length === 0) {
-    return [{ ...DEFAULT_WORKSPACE_ROW, campaign_count: 0 }];
-  }
-  return rows.map((r) => ({
-    ...r,
-    id: Number(r.id),
-    is_default: Boolean(r.is_default),
-    campaign_count: Number(r.campaign_count || 0)
-  }));
+    if (!Array.isArray(rows) || rows.length === 0) {
+      return [{ ...DEFAULT_WORKSPACE_ROW, campaign_count: 0 }];
+    }
+    return rows.map((r) => ({
+      ...r,
+      id: Number(r.id),
+      is_default: Boolean(r.is_default),
+      campaign_count: Number(r.campaign_count || 0)
+    }));
+  }, { ttlMs: 30_000, forceRefresh: bypassCache });
+
+  return Array.isArray(list) ? list.map((w) => ({ ...w })) : [{ ...DEFAULT_WORKSPACE_ROW, campaign_count: 0 }];
 }
 
 /**
@@ -262,6 +287,8 @@ export function invalidateWorkspaceCache(sql = null) {
   if (sql && typeof sql === 'function') {
     _validWorkspaceCacheBySql.delete(sql);
   }
+  workspacesListCache.invalidate('');
+  bumpWorkspaceScopeEpoch(null, ['workspaces']);
 }
 
 /**
@@ -283,7 +310,7 @@ export async function resolveActiveWorkspaceId(sql, request, searchParams = null
   }
 
   const gen = _workspaceCacheGen;
-  const all = await listWorkspaces(sql, { ownerUserId });
+  const all = await listWorkspaces(sql, { ownerUserId, bypassCache });
   const ids = new Set((Array.isArray(all) ? all : []).map((w) => Number(w.id)).filter((id) => Number.isInteger(id) && id > 0));
   const fallbackId = all?.[0]?.id ? Number(all[0].id) : DEFAULT_WORKSPACE_ID;
 
@@ -380,6 +407,7 @@ export async function updateWorkspace(sql, workspaceId, { name, icon } = {}, { o
 
   const updated = rows?.[0];
   if (!updated) return null;
+  invalidateWorkspaceCache(sql);
   return { ...updated, id: Number(updated.id), is_default: Boolean(updated.is_default) };
 }
 

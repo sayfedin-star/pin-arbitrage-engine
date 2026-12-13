@@ -219,13 +219,33 @@ export async function runLiveReadOnlyVerification(env = process.env, { fetchImpl
     `HTTP ${campaignsIndex.status}, ${campaignsIndexCheck.kib}, forbidden=${campaignsIndexCheck.foundForbidden.join(',') || 'none'}, missing=${campaignsIndexCheck.missingRequired.join(',') || 'none'}`
   );
 
-  const inboxTargetId = targetFolderId ?? 1;
-  const inboxRedirect = await get(`/campaigns/${inboxTargetId}/inbox`, { redirect: 'manual' });
-  const expectedInboxLoc = `/campaigns/${inboxTargetId}?scope=newborn`;
+  const scopeTargetId = targetFolderId ?? 1;
+  const retiredSsrAliasPaths = [`/campaigns/${scopeTargetId}/inbox`, '/pulse', '/pins/123456789012'];
+  const retiredAliasDetails = [];
+  let retiredAliasesOk = true;
+  for (const aliasPath of retiredSsrAliasPaths) {
+    const aliasRes = await get(aliasPath, { redirect: 'manual' });
+    if (aliasRes.status !== 404) retiredAliasesOk = false;
+    retiredAliasDetails.push(`${aliasPath}:HTTP${aliasRes.status}`);
+  }
   addCheck(
-    `GET /campaigns/${inboxTargetId}/inbox (302 -> ?scope=newborn)`,
-    inboxRedirect.status === 302 && inboxRedirect.location === expectedInboxLoc,
-    `HTTP ${inboxRedirect.status}, Location=${inboxRedirect.location || 'none'} (expected ${expectedInboxLoc})`
+    'GET retired SSR aliases (/pulse, /pins/:id, /campaigns/:id/inbox -> 404)',
+    retiredAliasesOk,
+    retiredAliasDetails.join(', ')
+  );
+
+  const canonicalNewbornScope = await get(`/campaigns/${scopeTargetId}?scope=newborn`);
+  const canonicalNewbornCheck = evaluateHtmlBudgetsAndSymbols({
+    path: `/campaigns/${scopeTargetId}?scope=newborn`,
+    html: canonicalNewbornScope.text,
+    maxBytes: BYTE_BUDGETS.foldersHtmlMaxBytes,
+    forbiddenSymbols: DEAD_SYMBOLS.folders,
+    requiredSubstrings: ['Inherited from /settings']
+  });
+  addCheck(
+    `GET /campaigns/${scopeTargetId}?scope=newborn (Canonical 200 OK)`,
+    canonicalNewbornScope.status === 200 && canonicalNewbornCheck.pass,
+    `HTTP ${canonicalNewbornScope.status}, ${canonicalNewbornCheck.kib}, forbidden=${canonicalNewbornCheck.foundForbidden.join(',') || 'none'}`
   );
 
   if (targetFolderId !== null) {

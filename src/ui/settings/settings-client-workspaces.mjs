@@ -7,6 +7,18 @@
 
 export function getSettingsProfilesAndWorkspacesJs() {
   return `
+    async _loadWorkspacesSlice(forceRefresh = false) {
+      if (!forceRefresh && typeof window !== 'undefined' && window.PAE && typeof window.PAE.getBootstrapSlice === 'function') {
+        const bootWs = window.PAE.getBootstrapSlice('workspaces');
+        if (bootWs && Array.isArray(bootWs.workspaces) && bootWs.workspaces.length > 0) {
+          return bootWs;
+        }
+      }
+      const wsRes = await reqFetch('/api/workspaces', { headers: { Accept: 'application/json' } }).catch(() => null);
+      if (!wsRes || !wsRes.ok) return null;
+      return await wsRes.json().catch(() => ({}));
+    },
+
     clearWorkspaceClientCaches() {
       const sweep = (store) => {
         if (!store || typeof store.length !== 'number') return;
@@ -44,7 +56,10 @@ export function getSettingsProfilesAndWorkspacesJs() {
           throw new Error(data.message || data.error || 'Failed to create workspace');
         }
         this.newWorkspaceName = '';
-        await this.loadAll();
+        if (typeof window !== 'undefined' && window.PAE && typeof window.PAE.invalidateBootstrap === 'function') {
+          window.PAE.invalidateBootstrap('workspaces');
+        }
+        await this.loadAll(true);
         this._notifyWorkspacesChanged();
         this.notify('Workspace created', 'success');
       } catch (err) {
@@ -76,7 +91,10 @@ export function getSettingsProfilesAndWorkspacesJs() {
         }
         this.editingWorkspaceId = null;
         this.editingWorkspaceName = '';
-        await this.loadAll();
+        if (typeof window !== 'undefined' && window.PAE && typeof window.PAE.invalidateBootstrap === 'function') {
+          window.PAE.invalidateBootstrap('workspaces');
+        }
+        await this.loadAll(true);
         this._notifyWorkspacesChanged();
         this.notify('Workspace renamed', 'success');
       } catch (err) {
@@ -101,13 +119,18 @@ export function getSettingsProfilesAndWorkspacesJs() {
           throw new Error(data.message || data.error || 'Failed to switch workspace');
         }
         this.workspaceId = id;
-        if (typeof window !== 'undefined') window.__PAE_ACTIVE_WORKSPACE_ID__ = id;
+        if (typeof window !== 'undefined') {
+          window.__PAE_ACTIVE_WORKSPACE_ID__ = id;
+          if (window.PAE && typeof window.PAE.notifyWorkspaceSwitch === 'function') {
+            window.PAE.notifyWorkspaceSwitch(id);
+          }
+        }
         this.clearWorkspaceClientCaches();
         this.notify('Switched active workspace', 'success');
         if (typeof window !== 'undefined' && window.location && typeof window.location.reload === 'function') {
           window.location.reload();
         } else {
-          await this.loadAll();
+          await this.loadAll(true);
         }
       } catch (err) {
         this.notify(err.message || 'Could not switch workspace', 'error');
@@ -140,7 +163,12 @@ export function getSettingsProfilesAndWorkspacesJs() {
         if (deletedActive) {
           const nextId = Number(data?.active_workspace_id || 1);
           this.workspaceId = nextId;
-          if (typeof window !== 'undefined') window.__PAE_ACTIVE_WORKSPACE_ID__ = nextId;
+          if (typeof window !== 'undefined') {
+            window.__PAE_ACTIVE_WORKSPACE_ID__ = nextId;
+            if (window.PAE && typeof window.PAE.notifyWorkspaceSwitch === 'function') {
+              window.PAE.notifyWorkspaceSwitch(nextId);
+            }
+          }
           this.clearWorkspaceClientCaches();
           this.notify('Workspace deleted', 'success');
           if (typeof window !== 'undefined' && window.location && typeof window.location.reload === 'function') {
@@ -148,7 +176,10 @@ export function getSettingsProfilesAndWorkspacesJs() {
             return;
           }
         }
-        await this.loadAll();
+        if (typeof window !== 'undefined' && window.PAE && typeof window.PAE.invalidateBootstrap === 'function') {
+          window.PAE.invalidateBootstrap('workspaces');
+        }
+        await this.loadAll(true);
         this._notifyWorkspacesChanged();
         this.notify('Workspace deleted', 'success');
       } catch (err) {

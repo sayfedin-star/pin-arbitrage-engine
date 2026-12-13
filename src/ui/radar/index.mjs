@@ -29,7 +29,7 @@ ${renderSharedDocumentHead({
 
 ${renderAppSidebar({
   activeNav: 'radar',
-  refreshHandler: 'loadAll()',
+  refreshHandler: 'loadAll(true)',
   refreshLoadingExpr: 'isLoading'
 })}
 

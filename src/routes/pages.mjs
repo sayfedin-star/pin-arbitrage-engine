@@ -3,7 +3,7 @@
  *
  * Serves `/pae-shell.js`, `/vendor/:assetFile`, `/assets/js/:assetFile` with weak SHA-256 ETags
  * and registers canonical V6 SSR HTML studios, canonical `/keywords/:slug` 302 redirects,
- * `/campaigns/:id/inbox` -> `/campaigns/:id?scope=newborn` 302 redirects, and safe URI decoding.
+ * byte-bounded inline SSR bootstrap hydration, and safe URI decoding.
  */
 
 import { getSqlClient, isTransientPgConnectionError } from '../db/client.mjs';
@@ -22,6 +22,8 @@ import {
   jsonResponse,
   requestContextStorage
 } from '../http/security-and-response.mjs';
+import { matchesIfNoneMatch } from '../http/conditional-cache.mjs';
+import { resolveAndAttachSsrBootstrap } from './ssr-bootstrap.mjs';
 import { PAE_SHELL_BUF, PAE_SHELL_ETAG, PAE_SHELL_VERSION } from '../ui/shell-asset.mjs';
 import { getClientJsAsset } from '../ui/client-assets.mjs';
 import { getVendorAsset } from '../ui/vendor-assets.mjs';
@@ -31,19 +33,8 @@ const FAVICON_SVG = '<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 32 32"
 const STATIC_ASSET_REGEX = /\.(?:ico|png|jpe?g|gif|svg|webp|css|js|map|woff2?|ttf|xml|txt|json)$/i;
 const VALID_HANDLE_RE = /^@?[a-z0-9._-]{1,64}$/i;
 const VALID_BOARD_RE = /^[a-z0-9._~%-]{1,120}$/i;
-const VALID_FOLDER_ID_RE = /^[a-z0-9_-]{1,64}$/i;
 const NUMERIC_ID_RE = /^[1-9]\d{0,14}$/;
-const NO_STORE_CACHE = 'private, no-cache, no-store, must-revalidate';
-
-function etagMatches(rawIfNoneMatch, targetEtag) {
-  if (!rawIfNoneMatch || !targetEtag) return false;
-  const stripWeak = (val) => val.trim().replace(/^W\//i, '');
-  const target = stripWeak(targetEtag);
-  return String(rawIfNoneMatch).split(',').some((c) => {
-    const clean = c.trim();
-    return clean === '*' || stripWeak(clean) === target;
-  });
-}
+const NO_STORE_CACHE = 'private, no-store, no-cache, must-revalidate';
 
 function sendHeaders(reply, headers) {
   for (const [k, v] of Object.entries(headers)) reply.header(k, v);
@@ -53,7 +44,8 @@ function sendPlainError(reply, status, text) {
   return reply
     .code(status)
     .header('Content-Type', 'text/plain; charset=utf-8')
-    .header('Cache-Control', 'no-cache, no-store, must-revalidate')
+    .header('Cache-Control', NO_STORE_CACHE)
+    .header('Pragma', 'no-cache')
     .header('X-Content-Type-Options', 'nosniff')
     .send(text);
 }
@@ -62,7 +54,7 @@ function sendSafeRedirect(reply, targetPath) {
   const safe = typeof targetPath === 'string' && targetPath.startsWith('/') && !targetPath.startsWith('//') && !/[\r\n\0]/.test(targetPath)
     ? targetPath
     : '/keywords';
-  return reply.code(302).header('Location', safe).header('Cache-Control', NO_STORE_CACHE).header('X-Content-Type-Options', 'nosniff').send('');
+  return reply.code(302).header('Location', safe).header('Cache-Control', NO_STORE_CACHE).header('Pragma', 'no-cache').header('X-Content-Type-Options', 'nosniff').send('');
 }
 
 function decodeRouteSegment(request, segIndex, paramKey) {
@@ -130,7 +122,7 @@ async function lookupKeywordCanonical(sql, workspaceId, { numericId = null, rawT
  */
 export async function pagesRoutesPlugin(app, options = {}) {
   const env = options.env || {};
-  const pageHtmlHeaders = buildPageHtmlHeaders(Boolean(options.allowDevIframe));
+  const pageHtmlHeaders = buildPageHtmlHeaders(Boolean(options.allowDevIframe), { revalidatable: true });
   const resolveSql = () => {
     const dsn = Object.prototype.hasOwnProperty.call(env, 'DATABASE_URL') ? env.DATABASE_URL : process.env?.DATABASE_URL;
     return env.SQL_CLIENT || (dsn ? getSqlClient(env) : null);
@@ -139,9 +131,9 @@ export async function pagesRoutesPlugin(app, options = {}) {
   const sendNotFound = (reply, text = 'Page Not Found') => sendPlainError(reply, 404, text);
   const sendBadRequest = (reply, text = 'Bad Request: Malformed URL encoding') => sendPlainError(reply, 400, text);
 
-  async function sendHtmlPage(request, reply, renderFn) {
+  async function sendHtmlPage(request, reply, renderFn, routeKind = 'radar') {
+    await resolveAndAttachSsrBootstrap({ sql: resolveSql(), request, env, routeKind });
     sendHeaders(reply, pageHtmlHeaders);
-    if ((request.method || 'GET').toUpperCase() === 'HEAD') return reply.code(200).send('');
     return reply.code(200).send(await renderFn());
   }
 
@@ -154,7 +146,7 @@ export async function pagesRoutesPlugin(app, options = {}) {
       'X-Content-Type-Options': 'nosniff',
       'Vary': 'Accept-Encoding'
     });
-    if (etagMatches(request.headers?.['if-none-match'] || '', etag)) return reply.code(304).send('');
+    if (matchesIfNoneMatch(request.headers?.['if-none-match'] || '', etag)) return reply.code(304).send('');
     return reply.code(200).send(buf);
   }
 
@@ -196,15 +188,14 @@ export async function pagesRoutesPlugin(app, options = {}) {
   const renderRadar = async (req, rep) => sendHtmlPage(req, rep, async () => {
     const { getRadarPageHtml } = await import('../ui/radar/index.mjs');
     return getRadarPageHtml(String(req.query?.tab || 'pulse'), String(req.query?.folder_id || ''));
-  });
+  }, 'radar');
   app.get('/', renderRadar);
   app.get('/radar', renderRadar);
-  app.get('/pulse', renderRadar);
 
   app.get('/discover', async (req, rep) => sendHtmlPage(req, rep, async () => {
     const { getNewbornPageHtml } = await import('../ui/newborn/index.mjs');
     return getNewbornPageHtml('', '');
-  }));
+  }, 'discover'));
 
   app.get('/discover/:subRoom', async (req, rep) => {
     const sub = decodeRouteSegment(req, 1, 'subRoom');
@@ -214,23 +205,23 @@ export async function pagesRoutesPlugin(app, options = {}) {
     return sendHtmlPage(req, rep, async () => {
       const { getNewbornPageHtml } = await import('../ui/newborn/index.mjs');
       return getNewbornPageHtml('', subRoom);
-    });
+    }, 'discover');
   });
 
   app.get('/watchlist', async (req, rep) => sendHtmlPage(req, rep, async () => {
     const { getWatchlistPageHtml } = await import('../ui/watchlist/index.mjs');
     return getWatchlistPageHtml(String(req.query?.tab || 'creators'));
-  }));
+  }, 'watchlist'));
 
   app.get('/settings', async (req, rep) => sendHtmlPage(req, rep, async () => {
     const { getSettingsPageHtml } = await import('../ui/settings/index.mjs');
     return getSettingsPageHtml();
-  }));
+  }, 'settings'));
 
   app.get('/creators', async (req, rep) => sendHtmlPage(req, rep, async () => {
     const { getDashboardHtml } = await import('../ui/dashboard/index.mjs');
     return getDashboardHtml();
-  }));
+  }, 'creators'));
 
   app.get('/creators/:username', async (req, rep) => {
     const u = decodeRouteSegment(req, 1, 'username');
@@ -241,7 +232,7 @@ export async function pagesRoutesPlugin(app, options = {}) {
     return sendHtmlPage(req, rep, async () => {
       const { getDashboardHtml } = await import('../ui/dashboard/index.mjs');
       return getDashboardHtml();
-    });
+    }, 'creators');
   });
 
   app.get('/creators/:username/:tab', async (req, rep) => {
@@ -255,7 +246,7 @@ export async function pagesRoutesPlugin(app, options = {}) {
     return sendHtmlPage(req, rep, async () => {
       const { getDashboardHtml } = await import('../ui/dashboard/index.mjs');
       return getDashboardHtml();
-    });
+    }, 'creators');
   });
 
   // 4. Pin Intelligence
@@ -269,16 +260,15 @@ export async function pagesRoutesPlugin(app, options = {}) {
     return sendHtmlPage(req, rep, async () => {
       const { getPinDetailPageHtml } = await import('../ui/pin-details/index.mjs');
       return getPinDetailPageHtml(cleanPinId);
-    });
+    }, 'pin_detail');
   };
   app.get('/pin/:pin_id', renderPinDetail);
-  app.get('/pins/:pin_id', renderPinDetail);
 
   // 5. Campaign Workspace Rooms (/campaigns, /campaigns/:folderId, /campaigns/:folderId/:room)
   app.get('/campaigns', async (req, rep) => sendHtmlPage(req, rep, async () => {
     const { getCampaignFoldersPageHtml } = await import('../ui/folders/index.mjs');
     return getCampaignFoldersPageHtml('');
-  }));
+  }, 'campaigns_hub'));
 
   app.get('/campaigns/:folderId', async (req, rep) => {
     const f = decodeRouteSegment(req, 1, 'folderId');
@@ -288,7 +278,7 @@ export async function pagesRoutesPlugin(app, options = {}) {
     return sendHtmlPage(req, rep, async () => {
       const { getCampaignFoldersPageHtml } = await import('../ui/folders/index.mjs');
       return getCampaignFoldersPageHtml(folderId);
-    });
+    }, 'campaign_detail');
   });
 
   app.get('/campaigns/:folderId/:room', async (req, rep) => {
@@ -299,22 +289,15 @@ export async function pagesRoutesPlugin(app, options = {}) {
     const room = r.value.trim().toLowerCase();
     if (!folderId || STATIC_ASSET_REGEX.test(folderId)) return sendNotFound(rep, 'Asset Not Found');
 
-    if (room === 'inbox') {
-      if (!VALID_FOLDER_ID_RE.test(folderId)) return sendNotFound(rep);
-      const parsedQ = parseRawQueryParams(req, ['scope']);
-      if (!parsedQ.ok) return sendBadRequest(rep);
-      parsedQ.params.set('scope', 'newborn');
-      return sendSafeRedirect(rep, `/campaigns/${encodeURIComponent(folderId)}?${parsedQ.params.toString()}`);
-    }
-    if (room === 'keywords') return sendHtmlPage(req, rep, async () => (await import('../ui/keywords/index.mjs')).getKeywordsPageHtml('', '', folderId));
-    if (room === 'creators') return sendHtmlPage(req, rep, async () => (await import('../ui/dashboard/index.mjs')).getDashboardHtml(folderId));
-    if (room === 'domains') return sendHtmlPage(req, rep, async () => (await import('../ui/domains/index.mjs')).getDomainsPageHtml('', folderId));
+    if (room === 'keywords') return sendHtmlPage(req, rep, async () => (await import('../ui/keywords/index.mjs')).getKeywordsPageHtml('', '', folderId), 'campaign_keywords');
+    if (room === 'creators') return sendHtmlPage(req, rep, async () => (await import('../ui/dashboard/index.mjs')).getDashboardHtml(folderId), 'creators');
+    if (room === 'domains') return sendHtmlPage(req, rep, async () => (await import('../ui/domains/index.mjs')).getDomainsPageHtml('', folderId), 'domains');
     if (room === 'promoted-ads' || room === 'promoted' || room === 'taxonomy' || room === 'settings') {
       const activeRoom = room === 'promoted-ads' ? 'promoted' : room;
-      return sendHtmlPage(req, rep, async () => (await import('../ui/folders/index.mjs')).getCampaignFoldersPageHtml(folderId, activeRoom));
+      return sendHtmlPage(req, rep, async () => (await import('../ui/folders/index.mjs')).getCampaignFoldersPageHtml(folderId, activeRoom), 'campaign_detail');
     }
     if (room === 'discover' || room === 'newborn') {
-      return sendHtmlPage(req, rep, async () => (await import('../ui/newborn/index.mjs')).getNewbornPageHtml(folderId, ''));
+      return sendHtmlPage(req, rep, async () => (await import('../ui/newborn/index.mjs')).getNewbornPageHtml(folderId, ''), 'campaign_discover');
     }
     return sendNotFound(rep);
   });
@@ -323,16 +306,16 @@ export async function pagesRoutesPlugin(app, options = {}) {
     const f = decodeRouteSegment(req, 1, 'folderId');
     const d = decodeRouteSegment(req, 3, 'domain');
     if (!f.ok || !d.ok) return sendBadRequest(rep);
-    return sendHtmlPage(req, rep, async () => (await import('../ui/domains/index.mjs')).getDomainsPageHtml(d.value.trim(), f.value.trim()));
+    return sendHtmlPage(req, rep, async () => (await import('../ui/domains/index.mjs')).getDomainsPageHtml(d.value.trim(), f.value.trim()), 'domains');
   });
 
   // 6. Domains & Canonical Keywords Studios
-  app.get('/domains', async (req, rep) => sendHtmlPage(req, rep, async () => (await import('../ui/domains/index.mjs')).getDomainsPageHtml('')));
+  app.get('/domains', async (req, rep) => sendHtmlPage(req, rep, async () => (await import('../ui/domains/index.mjs')).getDomainsPageHtml(''), 'domains'));
 
   app.get('/domains/:domain', async (req, rep) => {
     const d = decodeRouteSegment(req, 1, 'domain');
     if (!d.ok) return sendBadRequest(rep);
-    return sendHtmlPage(req, rep, async () => (await import('../ui/domains/index.mjs')).getDomainsPageHtml(d.value.trim()));
+    return sendHtmlPage(req, rep, async () => (await import('../ui/domains/index.mjs')).getDomainsPageHtml(d.value.trim()), 'domains');
   });
 
   app.get('/keywords', async (req, rep) => {
@@ -358,10 +341,10 @@ export async function pagesRoutesPlugin(app, options = {}) {
       if (targetSlug && !isReservedKeywordRouteSegment(targetSlug)) {
         return sendSafeRedirect(rep, buildCanonicalKeywordUrl(targetSlug, parsedQ.params));
       }
-      return sendHtmlPage(req, rep, async () => (await import('../ui/keywords/index.mjs')).getKeywordsPageHtml(targetSlug || rawTerm));
+      return sendHtmlPage(req, rep, async () => (await import('../ui/keywords/index.mjs')).getKeywordsPageHtml(targetSlug || rawTerm), 'keywords');
     }
 
-    return sendHtmlPage(req, rep, async () => (await import('../ui/keywords/index.mjs')).getKeywordsPageHtml(''));
+    return sendHtmlPage(req, rep, async () => (await import('../ui/keywords/index.mjs')).getKeywordsPageHtml(''), 'keywords');
   });
 
   app.get('/keywords/:slug', async (req, rep) => {
@@ -384,7 +367,7 @@ export async function pagesRoutesPlugin(app, options = {}) {
           if (target && target !== rawSlug && !isReservedKeywordRouteSegment(target)) {
             return sendSafeRedirect(rep, buildCanonicalKeywordUrl(target, parsedQ.params));
           }
-          if (target) return sendHtmlPage(req, rep, async () => (await import('../ui/keywords/index.mjs')).getKeywordsPageHtml(target));
+          if (target) return sendHtmlPage(req, rep, async () => (await import('../ui/keywords/index.mjs')).getKeywordsPageHtml(target), 'keywords');
         }
         const byLiteral = await lookupKeywordCanonical(sql, wid, { rawTerm: rawSlug, computedSlug: rawSlug });
         if (!byLiteral) return sendNotFound(rep, 'Keyword Not Found');
@@ -398,7 +381,7 @@ export async function pagesRoutesPlugin(app, options = {}) {
     if (canonicalSlug && canonicalSlug !== rawSlug && !isReservedKeywordRouteSegment(canonicalSlug)) {
       return sendSafeRedirect(rep, buildCanonicalKeywordUrl(canonicalSlug, parsedQ.params));
     }
-    return sendHtmlPage(req, rep, async () => (await import('../ui/keywords/index.mjs')).getKeywordsPageHtml(canonicalSlug || rawSlug));
+    return sendHtmlPage(req, rep, async () => (await import('../ui/keywords/index.mjs')).getKeywordsPageHtml(canonicalSlug || rawSlug), 'keywords');
   });
 
   // 7. Creator Handle & Board Views (strictly excluding reserved system slugs & static assets)
@@ -410,7 +393,7 @@ export async function pagesRoutesPlugin(app, options = {}) {
     if (lower === 'api') return jsonResponse({ success: false, error: 'NOT_FOUND', message: 'API endpoint not found.' }, 404, 0, null, rep);
     if (STATIC_ASSET_REGEX.test(`/${username}`)) return sendNotFound(rep, 'Asset Not Found');
     if (!username || RESERVED_KEYWORD_SLUGS.has(lower) || !VALID_HANDLE_RE.test(username)) return sendNotFound(rep);
-    return sendHtmlPage(req, rep, async () => (await import('../ui/dashboard/index.mjs')).getDashboardHtml());
+    return sendHtmlPage(req, rep, async () => (await import('../ui/dashboard/index.mjs')).getDashboardHtml(), 'creators');
   });
 
   app.get('/:username/:boardSlug', async (req, rep) => {
@@ -425,6 +408,6 @@ export async function pagesRoutesPlugin(app, options = {}) {
     if (!username || !boardSlug || RESERVED_KEYWORD_SLUGS.has(lower) || !VALID_HANDLE_RE.test(username) || !VALID_BOARD_RE.test(boardSlug)) {
       return sendNotFound(rep);
     }
-    return sendHtmlPage(req, rep, async () => (await import('../ui/dashboard/index.mjs')).getDashboardHtml());
+    return sendHtmlPage(req, rep, async () => (await import('../ui/dashboard/index.mjs')).getDashboardHtml(), 'creators');
   });
 }

@@ -52,20 +52,6 @@ export function getPinDetailsClientTaxonomyMembers() {
           return (st === 'unmapped' || st === 'not_found') ? 'unmapped' : 'pending';
         },
 
-        formatPinTaxVolume(vol, status, hasMapping = false) {
-          const num = this._pinTaxParseVol(vol);
-          if (num !== null) return this.formatNumber(num);
-          const st = this.pinTaxResolveStatus(vol, status, hasMapping);
-          return st === 'mapped' ? '—' : (st === 'unmapped' ? 'Unmapped' : 'Pending');
-        },
-
-        formatPinTaxBubbleVol(cap) {
-          if (!cap) return '—';
-          if (cap.is_needs_sync) return cap.status_label || 'Pending';
-          const num = this._pinTaxParseVol(cap.max_search_volume);
-          return num !== null ? (this.formatNumber(num) + ' vol') : this.formatPinTaxVolume(null, cap.taxonomy_status || 'mapped', true);
-        },
-
         formatPinTaxTagCount(count) {
           const n = Math.max(0, Math.round(Number(count || 0)));
           return n === 1 ? '1 tag' : (this.formatNumber(n) + ' tags');

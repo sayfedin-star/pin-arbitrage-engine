@@ -8,16 +8,12 @@
 export function getNewbornClientTableHelpersJs() {
   return `
         buildPaginationItems(currentPage, totalPages) {
+          if (typeof window !== 'undefined' && window.PAE && window.PAE.Table && typeof window.PAE.Table.paeBuildPaginationItems === 'function') {
+            return window.PAE.Table.paeBuildPaginationItems(currentPage, totalPages);
+          }
           const total = Math.max(1, Math.floor(Number(totalPages) || 1));
           const cur = Math.max(1, Math.min(total, Math.floor(Number(currentPage) || 1)));
-          if (total <= 7) {
-            return Array.from({ length: total }, (_, i) => ({
-              key: 'p-' + (i + 1),
-              page: i + 1,
-              label: String(i + 1),
-              isEllipsis: false
-            }));
-          }
+          if (total <= 7) return Array.from({ length: total }, (_, i) => ({ key: 'p-' + (i + 1), page: i + 1, label: String(i + 1), isEllipsis: false }));
           const tokens = [1];
           const start = Math.max(2, cur - 1);
           const end = Math.min(total - 1, cur + 1);
@@ -31,11 +27,17 @@ export function getNewbornClientTableHelpersJs() {
         },
 
         getSortIndicator(activeCol, activeDir, col) {
+          if (typeof window !== 'undefined' && window.PAE && window.PAE.Table && typeof window.PAE.Table.paeGetSortIndicator === 'function') {
+            return window.PAE.Table.paeGetSortIndicator(activeCol, activeDir, col);
+          }
           if (activeCol !== col) return '⇅';
           return activeDir === 'asc' ? '↑' : '↓';
         },
 
         getAriaSort(activeCol, activeDir, col) {
+          if (typeof window !== 'undefined' && window.PAE && window.PAE.Table && typeof window.PAE.Table.paeGetAriaSort === 'function') {
+            return window.PAE.Table.paeGetAriaSort(activeCol, activeDir, col);
+          }
           if (activeCol !== col) return 'none';
           return activeDir === 'asc' ? 'ascending' : 'descending';
         },
@@ -57,15 +59,16 @@ export function getNewbornClientTableHelpersJs() {
         },
 
         toggleTrendsSort(col) {
-          if (!col || col === 'default') {
-            this.trendsSortBy = 'default';
-            this.trendsSortDir = 'desc';
-          } else if (this.trendsSortBy === col) {
-            this.trendsSortDir = this.trendsSortDir === 'asc' ? 'desc' : 'asc';
-          } else {
-            this.trendsSortBy = col;
-            this.trendsSortDir = col === 'keyword' ? 'asc' : 'desc';
+          if (typeof window !== 'undefined' && window.PAE && window.PAE.Table && typeof window.PAE.Table.paeToggleSort === 'function') {
+            const next = window.PAE.Table.paeToggleSort(this.trendsSortBy, this.trendsSortDir, col, { defaultCol: 'default', defaultDir: 'desc', ascDefaultCols: ['keyword'] });
+            this.trendsSortBy = next.sortBy;
+            this.trendsSortDir = next.sortDir;
+            this.trendsPage = 1;
+            return;
           }
+          if (!col || col === 'default') { this.trendsSortBy = 'default'; this.trendsSortDir = 'desc'; }
+          else if (this.trendsSortBy === col) { this.trendsSortDir = this.trendsSortDir === 'asc' ? 'desc' : 'asc'; }
+          else { this.trendsSortBy = col; this.trendsSortDir = col === 'keyword' ? 'asc' : 'desc'; }
           this.trendsPage = 1;
         },
 
@@ -166,32 +169,27 @@ export function getNewbornClientTableHelpersJs() {
 
         getTrendsTotalPages() {
           const total = this.getSortedTrendsFeedItems().length;
-          const size = Math.max(1, Number(this.trendsPageSize) || 10);
-          return Math.max(1, Math.ceil(total / size));
+          return typeof this.paeTotalPages === 'function' ? this.paeTotalPages(total, this.trendsPageSize || 10) : Math.max(1, Math.ceil(total / Math.max(1, Number(this.trendsPageSize) || 10)));
         },
 
         getSafeTrendsPage() {
           const totalPages = this.getTrendsTotalPages();
-          const current = Math.max(1, Math.floor(Number(this.trendsPage) || 1));
-          return Math.min(current, totalPages);
+          return typeof this.paeClampPage === 'function' ? this.paeClampPage(this.trendsPage, totalPages) : Math.min(Math.max(1, Math.floor(Number(this.trendsPage) || 1)), totalPages);
         },
 
         getPaginatedTrendsFeedItems() {
           const sorted = this.getSortedTrendsFeedItems();
           const size = Math.max(1, Number(this.trendsPageSize) || 10);
-          const page = Math.min(Math.max(1, Math.floor(Number(this.trendsPage) || 1)), Math.max(1, Math.ceil(sorted.length / size)));
-          const start = (page - 1) * size;
-          return sorted.slice(start, start + size);
+          return typeof this.paeSlicePage === 'function' ? this.paeSlicePage(sorted, this.trendsPage, size) : sorted.slice((this.getSafeTrendsPage() - 1) * size, this.getSafeTrendsPage() * size);
         },
 
         getTrendsPageRangeText() {
           const total = this.getSortedTrendsFeedItems().length;
-          if (total === 0) return 'Showing 0 of 0';
           const size = Math.max(1, Number(this.trendsPageSize) || 10);
-          const page = this.getSafeTrendsPage();
-          const start = (page - 1) * size + 1;
-          const end = Math.min(total, start + size - 1);
-          return 'Showing ' + start + '–' + end + ' of ' + total;
+          if (typeof this.paeFormatPageRange === 'function') return this.paeFormatPageRange(total, this.trendsPage, size);
+          if (total === 0) return 'Showing 0 of 0';
+          const start = (this.getSafeTrendsPage() - 1) * size + 1;
+          return 'Showing ' + start + '–' + Math.min(total, start + size - 1) + ' of ' + total;
         },
 
         setTrendsPage(nextPage) {

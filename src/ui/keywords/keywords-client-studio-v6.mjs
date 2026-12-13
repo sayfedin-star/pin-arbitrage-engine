@@ -24,19 +24,13 @@ export function getKeywordsClientStudioV6Members() {
         },
 
         hasSignedPct(val) {
+          if (val === Infinity || (typeof val === 'string' && val.trim().toLowerCase() === 'infinity')) return true;
           return val !== null && val !== undefined && val !== '' && Number.isFinite(Number(val));
-        },
-
-        formatSignedPct(val) {
-          if (!this.hasSignedPct(val)) return '—';
-          const n = Math.round(Number(val));
-          if (n > 0) return '+' + n + '%';
-          if (n < 0) return n + '%';
-          return '0%';
         },
 
         signedPctBadgeClass(val) {
           if (!this.hasSignedPct(val)) return 'kw-p';
+          if (val === Infinity || (typeof val === 'string' && val.trim().toLowerCase() === 'infinity')) return 'kw-em';
           const n = Number(val);
           if (n > 0) return 'kw-em';
           if (n < 0) return 'kw-rose';
@@ -363,7 +357,9 @@ export function getKeywordsClientStudioV6Members() {
             if (!req.isCurrent() || String(this.selectedKeyword?.id) !== String(kwId)) return;
             if (!res.ok) throw new Error(data?.message || data?.error || ('HTTP ' + res.status));
             const rows = Array.isArray(data?.promoted_pins) ? data.promoted_pins : [];
-            this.promotedPins = rows;
+            this.promotedPins = (typeof window !== 'undefined' && window.PAE && typeof window.PAE.freezeRows === 'function')
+              ? window.PAE.freezeRows(rows)
+              : rows;
             if (!wasActiveOnly) this.promotedTotal = Number(data?.total ?? rows.length);
             this.promotedActiveCount = Number(data?.active_count ?? rows.filter(r => r.is_active_latest).length);
             this.promotedLoadedForKeywordId = kwId;

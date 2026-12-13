@@ -285,11 +285,16 @@ export function getWatchlistClientActionsJs() {
       }
     },
 
-    async loadWatchlistPinSettings() {
+    async loadWatchlistPinSettings(forceRefresh = false) {
       try {
-        const res = await this._reqFetch('/api/workspaces/settings', { headers: { Accept: 'application/json' } });
-        const data = await res.json().catch(() => ({}));
-        if (!res.ok || !data || data.success === false) return;
+        let data = (!forceRefresh && typeof window !== 'undefined' && window.PAE && typeof window.PAE.getBootstrapSlice === 'function')
+          ? window.PAE.getBootstrapSlice('workspace_settings')
+          : null;
+        if (!data || data.success === false) {
+          const res = await this._reqFetch('/api/workspaces/settings', { headers: { Accept: 'application/json' } });
+          data = await res.json().catch(() => ({}));
+          if (!res.ok || !data || data.success === false) return;
+        }
         const s = (data.settings && typeof data.settings === 'object') ? data.settings : data;
         const enabled = typeof data.watchlist_pins_auto_related_enabled === 'boolean'
           ? data.watchlist_pins_auto_related_enabled

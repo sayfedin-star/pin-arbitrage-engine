@@ -207,7 +207,7 @@ export function runPhase4CBundleAndSsrHygieneAudits() {
     ['keywords-ui (folder-scoped)', getKeywordsPageHtml('', '', 'test_folder_123')],
     ['pin-details-ui', getPinDetailPageHtml('1098245059167667976')],
     ['campaign-folders-ui', getCampaignFoldersPageHtml()],
-    ['campaign-folders-ui (inbox)', getCampaignFoldersPageHtml('test_folder_123', 'inbox')],
+    ['campaign-folders-ui (taxonomy)', getCampaignFoldersPageHtml('test_folder_123', 'taxonomy')],
     ['campaign-folders-ui (settings)', getCampaignFoldersPageHtml('test_folder_123', 'settings')],
     ['domains-ui', getDomainsPageHtml('example.com')],
     ['newborn-ui', getNewbornPageHtml()],
@@ -219,6 +219,7 @@ export function runPhase4CBundleAndSsrHygieneAudits() {
     ['settings-ui', getSettingsPageHtml()],
     ['login-ui', getLoginPageHtml()]
   ];
+  assert.equal(allSsrViews.length, 16, 'Expected strictly 16 active rendered SSR views');
   assertPhase4BV5HtmlHygiene(allSsrViews);
   for (const [label, html] of allSsrViews) {
     assert.equal(/#070d18\b/i.test(html), false, `[${label}] must contain 0 off-palette #070d18 hex references`);

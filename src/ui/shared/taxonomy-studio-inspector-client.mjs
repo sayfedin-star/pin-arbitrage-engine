@@ -184,7 +184,8 @@ export function getTaxonomyStudioInspectorClientMembers() {
             if (seq !== this._taxStudioPinsSeq) return;
             const data = await res.json().catch(() => ({}));
             if (res.ok && data.success !== false) {
-              const pins = Array.isArray(data.pins) ? data.pins : [];
+              const rawPins = Array.isArray(data.pins) ? data.pins : [];
+              const pins = (typeof window !== 'undefined' && window.PAE && typeof window.PAE.freezeRows === 'function') ? window.PAE.freezeRows(rawPins) : rawPins;
               const total = Number(data.total ?? pins.length);
               store.pins.set(fullUrl, { pins, total });
               this.taxStudioPins = pins;

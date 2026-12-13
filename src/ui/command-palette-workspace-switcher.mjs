@@ -11,6 +11,45 @@ export function getWorkspaceSwitcherAndBootstrapJs() {
     (function() {
       var _sharedWorkspacesPromise = null;
       var _sharedWorkspacesData = null;
+      var _switcherInstances = [];
+
+      function applyWorkspacesPayload(inst, data) {
+        if (!inst || !data || !Array.isArray(data.workspaces) || data.workspaces.length === 0) return;
+        inst.workspaces = data.workspaces;
+        inst.activeWorkspaceId = Number(data.active_workspace_id || data.workspaces[0].id || 1);
+        if (typeof window !== 'undefined') {
+          window.__PAE_ACTIVE_WORKSPACE_ID__ = inst.activeWorkspaceId;
+        }
+      }
+
+      function fetchSharedWorkspaces(forceNetwork) {
+        if (!forceNetwork && !_sharedWorkspacesData && typeof window !== 'undefined' && window.PAE && typeof window.PAE.getBootstrapSlice === 'function') {
+          var bootSlice = window.PAE.getBootstrapSlice('workspaces');
+          if (bootSlice && Array.isArray(bootSlice.workspaces) && bootSlice.workspaces.length > 0) {
+            _sharedWorkspacesData = bootSlice;
+            return Promise.resolve(_sharedWorkspacesData);
+          }
+        }
+        if (!forceNetwork && _sharedWorkspacesData) return Promise.resolve(_sharedWorkspacesData);
+        if (forceNetwork) {
+          _sharedWorkspacesData = null;
+          _sharedWorkspacesPromise = null;
+        }
+        if (!_sharedWorkspacesPromise) {
+          var apiFetch = window.safeApiFetch || fetch;
+          _sharedWorkspacesPromise = apiFetch('/api/workspaces', { credentials: 'same-origin' })
+            .then(function(res) { return res && res.ok ? res.json() : null; })
+            .then(function(payload) {
+              if (payload && Array.isArray(payload.workspaces) && payload.workspaces.length > 0) {
+                _sharedWorkspacesData = payload;
+              }
+              return _sharedWorkspacesData;
+            })
+            .catch(function() { return null; })
+            .finally(function() { _sharedWorkspacesPromise = null; });
+        }
+        return _sharedWorkspacesPromise;
+      }
 
       if (typeof window !== 'undefined' && typeof window.paeWorkspaceSwitcher !== 'function') {
         window.paeWorkspaceSwitcher = function paeWorkspaceSwitcher() {
@@ -25,30 +64,16 @@ export function getWorkspaceSwitcherAndBootstrapJs() {
 
             init: async function() {
               try {
-                if (!_sharedWorkspacesData) {
-                  if (!_sharedWorkspacesPromise) {
-                    var apiFetch = window.safeApiFetch || fetch;
-                    _sharedWorkspacesPromise = apiFetch('/api/workspaces', { credentials: 'same-origin' })
-                      .then(function(res) { return res && res.ok ? res.json() : null; })
-                      .then(function(payload) {
-                        if (payload && Array.isArray(payload.workspaces) && payload.workspaces.length > 0) {
-                          _sharedWorkspacesData = payload;
-                        }
-                        return _sharedWorkspacesData;
-                      })
-                      .catch(function() { return null; })
-                      .finally(function() { _sharedWorkspacesPromise = null; });
-                  }
-                  await _sharedWorkspacesPromise;
-                }
-                var data = _sharedWorkspacesData;
-                if (data && Array.isArray(data.workspaces) && data.workspaces.length > 0) {
-                  this.workspaces = data.workspaces;
-                  this.activeWorkspaceId = Number(data.active_workspace_id || data.workspaces[0].id || 1);
-                  if (typeof window !== 'undefined') {
-                    window.__PAE_ACTIVE_WORKSPACE_ID__ = this.activeWorkspaceId;
-                  }
-                }
+                if (_switcherInstances.indexOf(this) === -1) _switcherInstances.push(this);
+                var data = await fetchSharedWorkspaces(false);
+                applyWorkspacesPayload(this, data);
+              } catch (_) {}
+            },
+
+            refreshWorkspaces: async function() {
+              try {
+                var data = await fetchSharedWorkspaces(true);
+                applyWorkspacesPayload(this, data);
               } catch (_) {}
             },
 
@@ -82,8 +107,12 @@ export function getWorkspaceSwitcherAndBootstrapJs() {
                 }
                 this.activeWorkspaceId = targetId;
                 this.open = false;
+                _sharedWorkspacesData = null;
                 if (typeof window !== 'undefined') {
                   window.__PAE_ACTIVE_WORKSPACE_ID__ = targetId;
+                  if (window.PAE && typeof window.PAE.notifyWorkspaceSwitch === 'function') {
+                    window.PAE.notifyWorkspaceSwitch(targetId);
+                  }
                 }
                 try {
                   if (typeof sessionStorage !== 'undefined' && sessionStorage) {
@@ -152,6 +181,10 @@ export function getWorkspaceSwitcherAndBootstrapJs() {
                   return;
                 }
                 this.workspaces.push(data.workspace);
+                _sharedWorkspacesData = null;
+                if (typeof window !== 'undefined' && window.PAE && typeof window.PAE.invalidateBootstrap === 'function') {
+                  window.PAE.invalidateBootstrap('workspaces');
+                }
                 this.newWorkspaceName = '';
                 this.creating = false;
                 await this.switchWorkspace(data.workspace.id);
@@ -166,6 +199,21 @@ export function getWorkspaceSwitcherAndBootstrapJs() {
       }
 
       if (typeof window !== 'undefined') {
+        if (!window.__paeWorkspacesChangedBound && typeof window.addEventListener === 'function') {
+          window.__paeWorkspacesChangedBound = true;
+          window.addEventListener('pae:workspaces-changed', function() {
+            _sharedWorkspacesData = null;
+            _sharedWorkspacesPromise = null;
+            if (window.PAE && typeof window.PAE.invalidateBootstrap === 'function') {
+              window.PAE.invalidateBootstrap('workspaces');
+            }
+            for (var idx = 0; idx < _switcherInstances.length; idx++) {
+              if (_switcherInstances[idx] && typeof _switcherInstances[idx].refreshWorkspaces === 'function') {
+                _switcherInstances[idx].refreshWorkspaces();
+              }
+            }
+          });
+        }
         if (window.__paeSidebarBootstrapped) {
           if (window.PAE && typeof window.PAE.refreshIcons === 'function') window.PAE.refreshIcons();
           return;

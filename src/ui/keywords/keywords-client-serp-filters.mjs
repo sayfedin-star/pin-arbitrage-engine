@@ -154,10 +154,15 @@ export function getKeywordsClientSerpFilterMembers() {
             const targetDom = this.activeDomainFilter.trim().toLowerCase().replace(/^www\\./, '');
             list = list.filter(p => String(p.clean_domain || p.domain || '').trim().toLowerCase().replace(/^www\\./, '') === targetDom);
           }
+          const resolveHandle = (p) => (typeof this.resolveCanonicalCreatorHandle === 'function'
+            ? this.resolveCanonicalCreatorHandle(p)
+            : (typeof window !== 'undefined' && window.PAE && typeof window.PAE.resolveCanonicalCreatorHandle === 'function'
+              ? window.PAE.resolveCanonicalCreatorHandle(p)
+              : String(p?.creator_username || p?.metadata?.pinner?.username || '').replace(/^@+/, '').trim()));
           if (this.activeCreatorFilter) {
             const targetCreator = this.decodeText(this.activeCreatorFilter).replace(/^@+/, '').trim().toLowerCase();
             list = list.filter(p => {
-              const u = String(p.creator_username || p.metadata?.pinner?.username || '').replace(/^@+/, '').trim().toLowerCase();
+              const u = resolveHandle(p).toLowerCase();
               const fn = this.decodeText(p.metadata?.pinner?.full_name || '').trim().toLowerCase();
               return (u && u === targetCreator) || (fn && fn === targetCreator);
             });
@@ -187,7 +192,8 @@ export function getKeywordsClientSerpFilterMembers() {
             list = list.filter(p => String(p.title || '').toLowerCase().includes(q)
               || String(p.clean_domain || p.domain || '').toLowerCase().includes(q)
               || String(p.board_name || p.metadata?.board_name || '').toLowerCase().includes(q)
-              || String(p.creator_username || p.metadata?.pinner?.full_name || '').toLowerCase().includes(q)
+              || resolveHandle(p).toLowerCase().includes(q)
+              || String(p.metadata?.pinner?.full_name || '').toLowerCase().includes(q)
               || String(p.pin_id || '').includes(q));
           }
 

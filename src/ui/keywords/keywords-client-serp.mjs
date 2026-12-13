@@ -163,16 +163,17 @@ export function getKeywordsClientSerpMembers() {
               }
               if (data?.keyword) this.selectedKeyword = { ...kw, ...data.keyword };
               const resolvedKwId = this.selectedKeyword?.id || kw.id;
+              const freezeRows = (typeof window !== 'undefined' && window.PAE && typeof window.PAE.freezeRows === 'function') ? window.PAE.freezeRows : (arr) => arr;
               const dropped = Array.isArray(data?.dropped_out_pins)
                 ? data.dropped_out_pins
                 : (Array.isArray(data?.displaced_pins) ? data.displaced_pins : []);
               if (dropped.length > 0) {
-                this.displacedPins = dropped.map(p => ({ ...p, is_displaced: true }));
+                this.displacedPins = freezeRows(dropped.map(p => ({ ...p, is_displaced: true })));
                 this.displacedOffset = this.displacedPins.length;
               }
               this.totalDisplacedCountServer = Number(data?.total_displaced_count ?? data?.displaced_count ?? this.displacedPins.length);
               if (Array.isArray(data?.promoted_pins)) {
-                this.promotedPins = data.promoted_pins;
+                this.promotedPins = freezeRows(data.promoted_pins);
                 this.promotedTotal = Number(data?.promoted_count ?? data.promoted_pins.length);
                 this.promotedActiveCount = Number(data?.dual_serp_stats?.promoted_active_count ?? data.promoted_pins.filter(r => r.is_active_latest).length);
               } else if (data?.promoted_count != null || data?.dual_serp_stats?.promoted_total_count != null) {
@@ -269,11 +270,12 @@ export function getKeywordsClientSerpMembers() {
             if (!req.isCurrent() || String(this.selectedKeyword?.id) !== String(id)) return;
             const batch = Array.isArray(data?.pins) ? data.pins : (Array.isArray(data?.displaced_pins) ? data.displaced_pins : []);
             const marked = batch.map(p => ({ ...p, is_displaced: true }));
+            const freezeRows = (typeof window !== 'undefined' && window.PAE && typeof window.PAE.freezeRows === 'function') ? window.PAE.freezeRows : (arr) => arr;
             if (append) {
               const seen = new Set(this.displacedPins.map(p => String(p.pin_id)));
-              this.displacedPins = [...this.displacedPins, ...marked.filter(p => !seen.has(String(p.pin_id)))];
+              this.displacedPins = freezeRows([...this.displacedPins, ...marked.filter(p => !seen.has(String(p.pin_id)))]);
             } else {
-              this.displacedPins = marked;
+              this.displacedPins = freezeRows(marked);
             }
             this.displacedOffset = this.displacedPins.length;
             this.totalDisplacedCountServer = Number(data?.total ?? data?.total_count ?? Math.max(this.totalDisplacedCountServer, this.displacedPins.length));

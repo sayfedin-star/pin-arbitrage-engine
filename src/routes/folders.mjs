@@ -174,7 +174,7 @@ export async function foldersRoutesPlugin(app) {
       return handleFolderScopedErr(err);
     }
     const folders = await getFoldersForKeyword(sql, kwId, { workspaceId });
-    return jsonResponse({ success: true, folders });
+    return jsonResponse({ success: true, folders }, 200, 15);
   });
 
   app.post('/api/folders/:id/items', async (request, reply) => {
@@ -278,9 +278,10 @@ export async function foldersRoutesPlugin(app) {
         message: 'Campaign folder temporarily unavailable while database is waking up. Retry in 3 seconds.'
       }, 503, 0, { 'Retry-After': '3' });
     }
+    const refreshFolder = searchParams.get('refresh') === 'true' || searchParams.get('force') === 'true' || searchParams.get('bypass_cache') === '1';
     let folder = null;
     try {
-      folder = await getFolder(sql, folderId, { workspaceId });
+      folder = await getFolder(sql, folderId, { workspaceId, bypassCache: refreshFolder });
     } catch (err) {
       console.warn('[Folders Fallback] getFolder failed:', err.message);
       return jsonResponse({
@@ -288,7 +289,6 @@ export async function foldersRoutesPlugin(app) {
         message: 'Campaign folder temporarily unavailable while database is waking up. Retry in 3 seconds.'
       }, 503, 0, { 'Retry-After': '3' });
     }
-    const refreshFolder = searchParams.get('refresh') === 'true' || searchParams.get('force') === 'true';
     if (!folder) return jsonResponse({ error: 'Folder not found' }, 404);
     return jsonResponse({ success: true, folder }, 200, refreshFolder ? 0 : 15);
   }
@@ -303,11 +303,12 @@ export async function foldersRoutesPlugin(app) {
     }
     const projectId = searchParams.get('project_id') || 'default';
     const isLite = searchParams.get('lite') === 'true';
+    const bypassCache = searchParams.get('refresh') === 'true' || searchParams.get('force') === 'true' || searchParams.get('bypass_cache') === '1';
     try {
       const folders = isLite
-        ? await listFoldersLite(sql, { projectId, workspaceId })
-        : await listFolders(sql, { projectId, workspaceId });
-      return jsonResponse({ success: true, workspace_id: workspaceId, folders: Array.isArray(folders) ? folders : [] }, 200, 10);
+        ? await listFoldersLite(sql, { projectId, workspaceId, bypassCache })
+        : await listFolders(sql, { projectId, workspaceId, bypassCache });
+      return jsonResponse({ success: true, workspace_id: workspaceId, folders: Array.isArray(folders) ? folders : [] }, 200, bypassCache ? 0 : 10);
     } catch (err) {
       console.warn('[Folders Fallback] listFolders failed:', err.message);
       return jsonResponse({

@@ -38,7 +38,7 @@ export async function newbornRunsRoutesPlugin(app) {
     const limit = clampLimit(searchParams.get('limit'), 30, 100);
     const folderId = searchParams.get('folder_id') || null;
     const runs = await listNewbornRuns(sql, { limit, folderId, workspaceId });
-    return jsonResponse({ success: true, runs }, 200, -1);
+    return jsonResponse({ success: true, runs }, 200, 5);
   });
 
   app.delete('/api/newborn/runs', async (request) => {
@@ -98,7 +98,7 @@ export async function newbornRunsRoutesPlugin(app) {
     const lite = searchParams.get('lite') === '1' || searchParams.get('lite') === 'true';
     const run = await getNewbornRunById(sql, runId, { lite, workspaceId });
     if (!run) return jsonResponse({ success: false, error: 'NOT_FOUND', message: `Newborn run #${runId} not found.` }, 404, -1);
-    return jsonResponse({ success: true, run: sanitizeNewbornRunRow(run) }, 200, -1);
+    return jsonResponse({ success: true, run: sanitizeNewbornRunRow(run) }, 200, 5);
   });
 
   app.delete('/api/newborn/runs/:id', async (request) => {

@@ -28,6 +28,7 @@ import {
   registerDefaultBackgroundQueue,
   drainRegisteredQueues
 } from './http/security-and-response.mjs';
+import { registerConditionalCacheHook } from './http/conditional-cache.mjs';
 import { registerCompressionHook } from './http/compression.mjs';
 import { registerServerErrorHandler, registerRouteMethodTracker } from './http/server-routing-errors.mjs';
 import { registerInternalServerRoutes } from './http/server-internal-routes.mjs';
@@ -215,6 +216,7 @@ export function createFastifyApp(customEnv = {}) {
     return payload;
   });
 
+  registerConditionalCacheHook(app);
   registerCompressionHook(app);
 
   const routeTracker = registerRouteMethodTracker(app);

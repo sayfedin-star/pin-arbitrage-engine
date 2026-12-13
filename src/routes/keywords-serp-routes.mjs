@@ -214,7 +214,7 @@ export async function keywordsSerpRoutesPlugin(app) {
         limit: searchParams.get('limit'),
         offset: searchParams.get('offset')
       });
-      return jsonResponse(result, 200, -1);
+      return jsonResponse(result, 200, 15);
     } catch (err) {
       return handleScopedKeywordError(err);
     }
