@@ -21,6 +21,7 @@ import {
 import { isValidPinId } from '../../http/security-and-response.mjs';
 import { decodeHtmlEntities } from '../../domain/normalizers.mjs';
 import { MAX_VISUAL_ANNOTATION_TAGS } from '../../domain/pin-intelligence.mjs';
+import { extractDomainOfficialUser } from '../../domain/verified-domain-ownership.mjs';
 import { extractPwsInitialProps } from './cookie-router.mjs';
 import {
   extractUsernameFromProfileUrl,
@@ -143,6 +144,7 @@ export async function pretriageCandidatesWithPidgets(
         const standardImg = p.images?.['736x']?.url || p.images?.['564x']?.url || p.images?.['236x']?.url || '';
         const originPinRaw = String(p.origin_pin?.id ?? p.originPin?.id ?? '').trim();
         const originPinId = isValidPinId(originPinRaw) ? originPinRaw : null;
+        const domainOfficialUser = extractDomainOfficialUser(p);
 
         enrichmentMap.set(pid, {
           pin_id: pid,
@@ -155,6 +157,7 @@ export async function pretriageCandidatesWithPidgets(
           destination_url: destUrl,
           clean_domain: isLinkless ? null : dom,
           is_linkless: isLinkless,
+          domain_official_user: domainOfficialUser,
           pinner_username: pinnerUsername || null,
           pinner_full_name: decodeHtmlEntities(safeString(p.pinner?.full_name || '')) || null,
           pinner_followers: pinnerFollowers,
@@ -299,6 +302,9 @@ export async function hydratePinZeroCookie(
             normalized.clean_domain = rootPin.clean_domain;
             normalized.is_linkless = rootPin.is_linkless;
           }
+          if (!normalized.domain_official_user && rootPin.domain_official_user) {
+            normalized.domain_official_user = rootPin.domain_official_user;
+          }
           if (!normalized.origin_creator_username && (rootPin.origin_creator_username || rootPin.pinner_username)) {
             normalized.origin_creator_username = rootPin.origin_creator_username || rootPin.pinner_username;
             normalized.origin_creator_full_name = rootPin.origin_creator_full_name || rootPin.pinner_full_name || normalized.origin_creator_full_name;
@@ -408,7 +414,8 @@ export async function hydrateUserZeroCookie(username, router, { signal = null } 
       pin_count: pinCount,
       board_count: boardCount,
       account_created_at: accountCreatedAt,
-      is_verified_merchant: Boolean(data.is_verified_merchant)
+      domain_verified: Boolean(data.domain_verified ?? data.domainVerified ?? data.website_verified ?? false),
+      is_verified_merchant: Boolean(data.is_verified_merchant ?? data.isVerifiedMerchant ?? false)
     }
   };
 }

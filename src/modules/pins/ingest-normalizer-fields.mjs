@@ -16,6 +16,7 @@ import {
   deriveIsLinkless
 } from '../../domain/normalizers.mjs';
 import { sanitizeDestinationUrl, sanitizeHttpUrl } from '../../domain/wire-sanitizer.mjs';
+import { extractDomainOfficialUser, normalizeDomainOfficialUser } from '../../domain/verified-domain-ownership.mjs';
 import { extractCanonicalNumericPinId } from '../../core/pinterest/pin-formatter.mjs';
 
 export function parseStrictNonNegMetric(raw, explicitFlag) {
@@ -224,6 +225,13 @@ export function isConfirmedDeletedPin(p = {}, richMeta = {}) {
     isPinTombstoned(p) ||
     isPinTombstoned(richMeta)
   );
+}
+
+export function extractNormalizedDomainOfficialUser(p = {}, richMeta = {}) {
+  return extractDomainOfficialUser(p)
+    || extractDomainOfficialUser(richMeta)
+    || normalizeDomainOfficialUser(richMeta?.domain_official_user)
+    || null;
 }
 
 export function extractVisualAnnotations(p) {

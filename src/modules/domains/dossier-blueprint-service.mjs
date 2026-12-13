@@ -5,8 +5,13 @@
  */
 
 import { normalizeExternalDomain } from '../../domain/pin-intelligence.mjs';
+import { isSharedMultiTenantHost } from '../../domain/verified-domain-ownership.mjs';
 import { markWireDecoded } from '../../domain/wire-sanitizer.mjs';
 import { isPinterestInternalDomain } from './domain-constants.mjs';
+import {
+  resolveDomainOwnerFields,
+  readDossierDomainOwnerSignals
+} from './domain-official-owners-cache.mjs';
 import { fetchAndCacheDomainAdNetwork } from './ad-network-service.mjs';
 import { fetchAndCacheDomainAge } from './whois-age-service.mjs';
 import {
@@ -82,10 +87,13 @@ export async function getDomainDeepDossier(sql, rawDomain, { folderId = null, ke
             })
           ]).then(([ageInfo, adInfo]) => ({ ageInfo, adInfo })));
 
-  const [rollupBundle, serpPins, umpPins] = await Promise.all([
+  const [rollupBundle, serpPins, umpPins, ownerSignals] = await Promise.all([
     rollupPromise,
     queryDomainSerpPins(sql, { cleanDomain, isOrganicVault, fId, kId, wid, guardQueryTimeout }),
-    queryDomainMasterPins(sql, { cleanDomain, isOrganicVault, fId, kId, wid, guardQueryTimeout })
+    queryDomainMasterPins(sql, { cleanDomain, isOrganicVault, fId, kId, wid, guardQueryTimeout }),
+    isOrganicVault
+      ? Promise.resolve({ cachedOwnerEntry: null, profileVerifiedOwners: [] })
+      : readDossierDomainOwnerSignals(sql, { workspaceId: wid, cleanDomain, guardQueryTimeout })
   ]);
 
   const { ageInfo, adInfo } = rollupBundle || {};
@@ -93,8 +101,19 @@ export async function getDomainDeepDossier(sql, rawDomain, { folderId = null, ke
   const {
     pinsMap,
     keywordMatrixMap,
-    accountsMap
+    accountsMap,
+    pinOfficialUsers
   } = consolidateDomainPins({ serpPins, umpPins, kId, isOrganicVault });
+
+  const officialOwner = resolveDomainOwnerFields(cleanDomain, {
+    cachedOwnerEntry: ownerSignals?.cachedOwnerEntry || null,
+    pinOfficialUsers,
+    profileVerifiedOwners: ownerSignals?.profileVerifiedOwners || []
+  });
+  const isSharedHost = !isOrganicVault && (officialOwner.is_shared_host || isSharedMultiTenantHost(cleanDomain));
+  const verifiedOwnerHandle = (!isSharedHost && !isOrganicVault && officialOwner.official_owner_verified && officialOwner.official_owner_username)
+    ? officialOwner.official_owner_username
+    : null;
 
   const { allPins, moneyUrls } = buildMoneyUrlsAndFinalizePins({
     pinsMap,
@@ -131,19 +150,39 @@ export async function getDomainDeepDossier(sql, rawDomain, { folderId = null, ke
   }
 
   const accountsList = Array.from(accountsMap.values()).map((acc) => {
-    const isBrand = acc.username === brandRoot ||
-      acc.username.includes(brandRoot) ||
-      (brandRoot.length > 3 && brandRoot.includes(acc.username)) ||
-      (acc.pins_count / Math.max(1, allPins.length)) >= 0.4;
+    const isOfficialOwner = Boolean(verifiedOwnerHandle && acc.username === verifiedOwnerHandle);
+    let role = 'SATELLITE_CREATOR';
+    let roleLabel = 'Contributing Creator';
+    let ownershipRole = 'SATELLITE_CREATOR';
+    if (isOfficialOwner) {
+      role = 'PRIMARY_BRAND';
+      roleLabel = 'Official Domain Owner';
+      ownershipRole = 'OFFICIAL_OWNER';
+    } else if (!isSharedHost && !isOrganicVault && !verifiedOwnerHandle) {
+      const isHeuristicBrand = acc.username === brandRoot ||
+        (brandRoot.length >= 3 && acc.username.includes(brandRoot)) ||
+        (brandRoot.length > 3 && brandRoot.includes(acc.username)) ||
+        (acc.pins_count / Math.max(1, allPins.length)) >= 0.4;
+      if (isHeuristicBrand) {
+        role = 'PRIMARY_BRAND';
+        roleLabel = 'Primary Brand Account';
+        ownershipRole = 'PRIMARY_BRAND';
+      }
+    }
     const sisterDomains = crossMap.get(acc.username) || [];
     return {
       ...acc,
       daily_velocity: Number((acc.daily_velocity || 0).toFixed(1)),
-      role: isBrand ? 'PRIMARY_BRAND' : 'SATELLITE_CREATOR',
-      role_label: isBrand ? 'Primary Brand Account' : 'Contributing Creator',
+      role,
+      role_label: roleLabel,
+      is_official_owner: isOfficialOwner,
+      ownership_role: ownershipRole,
       sister_domains: sisterDomains
     };
-  }).sort((a, b) => (b.role === 'PRIMARY_BRAND' ? 1 : 0) - (a.role === 'PRIMARY_BRAND' ? 1 : 0) || b.total_saves - a.total_saves);
+  }).sort((a, b) => (
+    (b.is_official_owner ? 2 : (b.role === 'PRIMARY_BRAND' ? 1 : 0)) -
+    (a.is_official_owner ? 2 : (a.role === 'PRIMARY_BRAND' ? 1 : 0))
+  ) || b.total_saves - a.total_saves);
 
   const visualDna = buildVisualDnaProfile(combinedDomainPins);
 
@@ -189,6 +228,11 @@ export async function getDomainDeepDossier(sql, rawDomain, { folderId = null, ke
   return markWireDecoded({
     success: true,
     domain: cleanDomain,
+    official_owner_username: officialOwner.official_owner_username,
+    official_owner_full_name: officialOwner.official_owner_full_name,
+    official_owner_verified: officialOwner.official_owner_verified,
+    official_owner_source: officialOwner.official_owner_source,
+    is_shared_host: isSharedHost,
     age_info: ageInfo,
     ad_info: adInfo,
     needs_age_enrichment: Boolean(ageInfo?.needs_enrichment || ageInfo?.lookup_status === 'pending'),
@@ -239,7 +283,12 @@ export async function getDomainDeepDossier(sql, rawDomain, { folderId = null, ke
       vulnerable_pins_count: allPins.filter((p) => p.is_vulnerable).length,
       decaying_monopoly_count: keywordMonopoly.filter((k) => k.is_decaying_monopoly).length,
       sister_domains_count: new Set(crossFootprintRows.filter((r) => !isPinterestInternalDomain(r.cross_domain)).map((r) => r.cross_domain)).size,
-      is_organic_vault: isOrganicVault
+      is_organic_vault: isOrganicVault,
+      official_owner_username: officialOwner.official_owner_username,
+      official_owner_full_name: officialOwner.official_owner_full_name,
+      official_owner_verified: officialOwner.official_owner_verified,
+      official_owner_source: officialOwner.official_owner_source,
+      is_shared_host: isSharedHost
     },
     ranked_pins: unifiedRankedPins,
     catalog_pins: [],

@@ -416,6 +416,10 @@ export async function ingestPinsBatch(sql, pins = [], accountUsernameOrOptions =
               AND EXCLUDED.metadata->'annotations_with_links' IS DISTINCT FROM universal_master_pins.metadata->'annotations_with_links')
           OR (NULLIF(EXCLUDED.metadata->>'repin_backfill_checked_at', '') IS NOT NULL
               AND EXCLUDED.metadata->>'repin_backfill_checked_at' IS DISTINCT FROM universal_master_pins.metadata->>'repin_backfill_checked_at')
+          OR (EXCLUDED.metadata->'domain_official_user' IS NOT NULL
+              AND jsonb_typeof(EXCLUDED.metadata->'domain_official_user') = 'object'
+              AND (universal_master_pins.metadata->'domain_official_user' IS NULL
+                   OR EXCLUDED.metadata->'domain_official_user' IS DISTINCT FROM universal_master_pins.metadata->'domain_official_user'))
           )
         ) OR (
           EXCLUDED.last_scraped_at IS NOT NULL

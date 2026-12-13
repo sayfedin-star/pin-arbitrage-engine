@@ -20,6 +20,7 @@ import {
 } from '../../domain/normalizers.mjs';
 import { isTrueIdeaPin, hasValidVideoSignal } from '../../domain/pin-format.mjs';
 import { extractAuthenticPinTitle, isAiVisionCaptionTitle } from '../../domain/pin-title-engine.mjs';
+import { extractDomainOfficialUser } from '../../domain/verified-domain-ownership.mjs';
 import { isCommercialOrAdPin } from '../keywords/ad-filter.mjs';
 import {
   extractUsernameFromProfileUrl,
@@ -242,6 +243,8 @@ export function normalizeSurfaceCandidatePin(rawPin, context = {}) {
     { allowSlugFallback: true, allowTagFallback: false, decodeEntities: true }
   );
 
+  const domainOfficialUser = formatted?.domain_official_user || extractDomainOfficialUser(rawPin);
+
   return {
     pin_id: rawId,
     origin_pin_id: originPinId,
@@ -266,6 +269,7 @@ export function normalizeSurfaceCandidatePin(rawPin, context = {}) {
     destination_url: destinationUrl || null,
     clean_domain: cleanDomain,
     is_linkless: isLinkless,
+    domain_official_user: domainOfficialUser,
     pinner_username: pinnerUsername || null,
     pinner_full_name: pinnerFullName || null,
     pinner_followers: pinnerFollowers,

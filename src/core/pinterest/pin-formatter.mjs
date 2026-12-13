@@ -11,6 +11,7 @@
 import { isCommercialOrAdPin } from '../../domain/ad-classifier.mjs';
 import { toSafePrimitiveString, extractImageSignature } from '../../domain/normalizers.mjs';
 import { extractAuthenticPinTitle } from '../../domain/pin-title-engine.mjs';
+import { extractDomainOfficialUser } from '../../domain/verified-domain-ownership.mjs';
 import { isPinTombstoned } from '../../lib/live-pin-sql.mjs';
 import {
   sanitizeDestinationUrl,
@@ -300,15 +301,7 @@ export function formatPin(pin) {
       image_url: sanitizeHttpUrl(pin.originPinner?.imageMediumUrl || pin.originPinner?.image_medium_url || pin.originPinner?.imageSmallUrl || '') || null,
       is_verified_merchant: Boolean(pin.originPinner?.isVerifiedMerchant || pin.originPinner?.is_verified_merchant)
     } : null,
-    domain_official_user: (pin.linkDomain?.officialUser || pin.link_domain?.official_user) ? {
-      username: safeString(pin.linkDomain?.officialUser?.username || pin.link_domain?.official_user?.username || ''),
-      full_name: cleanDecodedText(pin.linkDomain?.officialUser?.fullName || pin.link_domain?.official_user?.full_name || ''),
-      follower_count: parseCleanMetric(pin.linkDomain?.officialUser?.followerCount || pin.link_domain?.official_user?.follower_count || 0, 0, { preserveCeiling: true }),
-      is_verified_merchant: Boolean(
-        pin.linkDomain?.officialUser?.isVerifiedMerchant ||
-        pin.link_domain?.official_user?.is_verified_merchant
-      )
-    } : null,
+    domain_official_user: extractDomainOfficialUser(pin),
     creator_is_verified_merchant: Boolean(pin.pinner?.is_verified_merchant || pin.pinner?.isVerifiedMerchant || pin.creator?.is_verified_merchant || false),
     board_pin_count: parseCleanMetric(pin.board?.pin_count || pin.board?.pinCount || 0),
     board_order_modified_at: pin.board?.board_order_modified_at || pin.board?.boardOrderModifiedAt || null,

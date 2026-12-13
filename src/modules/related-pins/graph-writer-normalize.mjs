@@ -9,6 +9,7 @@ import { toNullableNumber } from '../../lib/validators.mjs';
 import { normalizeExternalDomain } from '../../domain/pin-intelligence.mjs';
 import { extractAuthenticPinTitle, isAiVisionCaptionTitle } from '../../domain/pin-title-engine.mjs';
 import { toSafePrimitiveString } from '../../domain/normalizers.mjs';
+import { extractDomainOfficialUser } from '../../domain/verified-domain-ownership.mjs';
 import { decodeWireTextOnce, isWireDecoded, markWireDecoded } from '../../domain/wire-sanitizer.mjs';
 import { sanitizeDestinationUrl } from '../../core/pinterest/pins.mjs';
 
@@ -59,13 +60,15 @@ export function extractCreatorAndLinkMeta(rawPin, { rawText = false } = {}) {
   const rawDomain = typeof rawDomainVal === 'string' ? rawDomainVal.trim() : '';
   const cleanDomain = normalizeExternalDomain(rawDomain, { fallbackUrl: destinationUrl }) || null;
   const domain = (cleanDomain || '').slice(0, 255);
+  const domainOfficialUser = extractDomainOfficialUser(pin);
 
   const out = {
     creator_username: creatorUsername,
     creator_name: creatorName,
     destination_url: destinationUrl,
     clean_domain: cleanDomain,
-    domain
+    domain,
+    domain_official_user: domainOfficialUser
   };
   return rawText === true ? out : markWireDecoded(out);
 }
@@ -151,7 +154,8 @@ export function normalizeCandidateGraphEdge(edge, { defaultSeedPinId = '', rawTe
       : 'DIRECT_MATCH',
     is_video: Boolean(edge.is_video),
     creator_username: creatorUsername,
-    creator_name: creatorName
+    creator_name: creatorName,
+    domain_official_user: extractDomainOfficialUser(edge)
   };
   return rawText === true ? normalized : markWireDecoded(normalized);
 }
@@ -195,6 +199,7 @@ export function deduplicateAndSortCandidateEdges(edges, options = {}) {
       destination_url: primary.destination_url || secondary.destination_url,
       creator_username: primary.creator_username || secondary.creator_username,
       creator_name: primary.creator_name || secondary.creator_name,
+      domain_official_user: primary.domain_official_user || secondary.domain_official_user || null,
       ocr_text: suppressDuplicateOrAiOcr(primary.ocr_text || secondary.ocr_text || '', bestTitle),
       saves: primary.saves !== null ? primary.saves : secondary.saves,
       repins: primary.repins !== null && secondary.repins !== null

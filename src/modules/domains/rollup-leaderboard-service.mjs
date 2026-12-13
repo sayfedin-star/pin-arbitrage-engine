@@ -22,6 +22,12 @@ import {
 } from './rollup-sql-builders.mjs';
 import { parseStrictPositiveInt as parseOptionalWorkspaceId } from '../../lib/validators.mjs';
 import { buildModularFilterAndSortSql, formatDomainsLeaderboardResponse } from './rollup-filter-format.mjs';
+import {
+  WS_DOMAIN_OWNERS_CACHE_KIND,
+  WS_DOMAIN_OWNERS_COUNTRY,
+  buildRollupOwnerSignalsCtesFrag,
+  persistWorkspaceDomainOwnersTx
+} from './domain-official-owners-cache.mjs';
 
 export { buildDomainAggregationCtes };
 
@@ -98,8 +104,10 @@ async function refreshSingleWorkspaceRollup(sql, wid, referenceTime) {
     forRollupRefresh: true
   });
 
+  const ownerSignalsCtes = buildRollupOwnerSignalsCtesFrag();
   const upsertTail = sqlFrag`
-    , upserted AS (
+    , ${ownerSignalsCtes},
+    upserted AS (
       INSERT INTO domain_intelligence_rollup (
         workspace_id, domain, total_pins, catalog_only_pins, unique_urls, pins_per_url,
         active_serp_pins, top3_pins, top10_pins, rank_11_50_pins, displaced_pins,
@@ -176,8 +184,21 @@ async function refreshSingleWorkspaceRollup(sql, wid, referenceTime) {
           )
         )
       RETURNING dir.domain
+    ),
+    pruned_owners AS (
+      DELETE FROM trends_cache tc
+      WHERE tc.cache_kind = ${WS_DOMAIN_OWNERS_CACHE_KIND}
+        AND tc.country = ${WS_DOMAIN_OWNERS_COUNTRY}
+        AND tc.filter_key = ${String(wid)}
+        AND NOT EXISTS (SELECT 1 FROM enriched)
     )
-    SELECT e.domain FROM enriched e;
+    SELECT
+      e.domain,
+      COALESCE(po.pin_official_users, '[]'::jsonb) AS pin_official_users,
+      COALESCE(pv.profile_verified_owners, '[]'::jsonb) AS profile_verified_owners
+    FROM enriched e
+    LEFT JOIN pin_official_agg po ON po.domain = e.domain
+    LEFT JOIN profile_verified_agg pv ON pv.domain = e.domain;
   `;
 
   const runScoped = async (timeoutMs, fn) => {
@@ -198,10 +219,13 @@ async function refreshSingleWorkspaceRollup(sql, wid, referenceTime) {
 
   return await runScoped(120000, async (execSql) => {
     const liveRows = await execComposedSql(execSql, ['', ' ', ''], aggCtes, upsertTail);
-    const liveDomains = Array.isArray(liveRows)
-      ? liveRows.map((r) => String(r.domain || '').trim().toLowerCase()).filter(Boolean)
+    const validRows = Array.isArray(liveRows)
+      ? liveRows.filter((r) => String(r?.domain || '').trim() !== '')
       : [];
-    return { count: liveDomains.length, skipped: false, completed: true };
+    if (validRows.length > 0) {
+      await persistWorkspaceDomainOwnersTx(execSql, wid, validRows, { referenceTime });
+    }
+    return { count: validRows.length, skipped: false, completed: true };
   });
 }
 
@@ -349,9 +373,19 @@ export async function listDomainsIntelligenceFast(sql, options = {}) {
             AND NOT (POSITION('pin' IN LOWER(r.domain)) > 0 AND REGEXP_REPLACE(LOWER(r.domain), '^www\\.', '') ~* ${PINTEREST_INTERNAL_DOMAIN_SQL_REGEX})
           ${zeroPinRollupUnionSql}
         ),
+        ws_owner_cache AS (
+          SELECT payload->'by_domain' AS by_domain
+          FROM trends_cache
+          WHERE cache_kind = ${WS_DOMAIN_OWNERS_CACHE_KIND}
+            AND country = ${WS_DOMAIN_OWNERS_COUNTRY}
+            AND filter_key = ${String(wid)}
+            AND expires_at > NOW()
+          LIMIT 1
+        ),
         rollup_src AS (
           SELECT
             r.*,
+            woc.by_domain -> REGEXP_REPLACE(LOWER(r.domain), '^www\\.', '') AS official_owner_entry,
             df.domain_created_at,
             df.domain_expires_at,
             CASE
@@ -383,6 +417,7 @@ export async function listDomainsIntelligenceFast(sql, options = {}) {
             END AS ads_txt_status
           FROM rollup_union r
           LEFT JOIN domain_facts df ON df.domain = r.domain
+          LEFT JOIN ws_owner_cache woc ON TRUE
           WHERE ${buildDomainAdWhereSql({
             adNetwork,
             alias: 'r'

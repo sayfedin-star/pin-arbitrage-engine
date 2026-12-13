@@ -7,6 +7,10 @@
 
 import { toNullableNumber } from '../../lib/validators.mjs';
 import { sqlFrag } from './rollup-sql-builders.mjs';
+import {
+  resolveDomainOwnerFields,
+  prioritizeSampleAccounts
+} from './domain-official-owners-cache.mjs';
 
 export function buildModularFilterAndSortSql({
   sourceCteName,
@@ -171,6 +175,10 @@ export function formatDomainsLeaderboardResponse(rows, { page, limit, includeCat
     domains: dataRows.map((r) => {
       const isLinkless = String(r.domain || '').trim().toLowerCase() === 'uploaded by user';
       const velocityVal = toNullableNumber(r.daily_saves_velocity ?? r.avg_velocity);
+      const ownerFields = resolveDomainOwnerFields(r.domain, {
+        cachedOwnerEntry: r.official_owner_entry ?? r.domain_official_user ?? null
+      });
+      const sampleAccounts = prioritizeSampleAccounts(r.sample_accounts, ownerFields);
       return {
         domain: r.domain,
         total_pins: Number(r.total_pins || 0),
@@ -191,7 +199,12 @@ export function formatDomainsLeaderboardResponse(rows, { page, limit, includeCat
         daily_saves_velocity: velocityVal ?? 0,
         avg_velocity: velocityVal,
         accounts_count: Number(r.accounts_count || 0),
-        sample_accounts: Array.isArray(r.sample_accounts) ? r.sample_accounts : [],
+        sample_accounts: sampleAccounts,
+        official_owner_username: ownerFields.official_owner_username,
+        official_owner_full_name: ownerFields.official_owner_full_name,
+        official_owner_verified: ownerFields.official_owner_verified,
+        official_owner_source: ownerFields.official_owner_source,
+        is_shared_host: ownerFields.is_shared_host,
         domain_created_at: r.domain_created_at || null,
         domain_expires_at: r.domain_expires_at || null,
         age_days: r.age_days != null ? Number(r.age_days) : null,
