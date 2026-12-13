@@ -1,6 +1,6 @@
 /**
  * Pin Details Client App — Related Pins V6 Composable Filters, Server Sorting/Pagination,
- * Zero-Cookie Pidgets Hydration, Multi-Select & Campaign vs Watchlist Bulk Track
+ * Zero-Cookie Public Preview Hydration, Multi-Select & Campaign vs Watchlist Bulk Track
  * (`src/ui/pin-details/client-related.mjs`, < 440 LOC)
  */
 
@@ -107,11 +107,11 @@ export function getPinDetailsClientRelatedMembers() {
             });
             const data = await res.json().catch(() => ({}));
             if (res.ok && data?.success !== false) {
-              this.showToast('Hydrated ' + this.formatNumber(data.hydrated_count || 0) + ' related pins via Pidgets.');
+              this.showToast('Hydrated ' + this.formatNumber(data.hydrated_count || 0) + ' related pins.');
               await this.loadRelatedPinsServerPage(this.relatedPage);
             } else if (res.status === 429) {
               const waitHint = data?.retry_after ? (' Retry in ' + data.retry_after + 's.') : '';
-              this.showToast(data?.message || ('Pidgets rate limit active.' + waitHint), 'error');
+              this.showToast(data?.message || ('Public preview rate limit active.' + waitHint), 'error');
             } else {
               this.showToast(data?.message || data?.error || ('Hydration failed (HTTP ' + res.status + ')'), 'error');
             }

@@ -56,7 +56,18 @@ function getPinDetailsStyles() {
     .dark .pd-tab-on{background:#1e293b;color:#f1f5f9;border-color:#334155}
     .pd-tab-off{color:#475569}.pd-tab-off:hover{color:#0f172a}
     .dark .pd-tab-off{color:#94a3b8}.dark .pd-tab-off:hover{color:#e2e8f0}
-    @media (prefers-reduced-motion:reduce){.pd-ic,.pd-chip,.pd-tab{transition:none}}
+    .pd-btn{display:inline-flex;align-items:center;gap:.25rem;padding:.25rem .625rem;border-radius:.5rem;font-size:11px;font-weight:600;border:1px solid var(--border-subtle);background:var(--surface-card);color:var(--text-primary);cursor:pointer;transition:background .15s}
+    .pd-btn:hover{background:var(--surface-secondary)}
+    .pd-btn-m{background:var(--surface-secondary)}
+    .pd-btn-m:hover{background:var(--surface-hover)}
+    .pd-pill{display:inline-flex;align-items:center;gap:.25rem;padding:.125rem .45rem;border-radius:.375rem;font-size:10px;font-weight:600;border:1px solid var(--border-subtle);background:var(--surface-secondary);color:var(--text-secondary)}
+    .pd-ok{background:#ecfdf5;color:#047857;border-color:#a7f3d0}.dark .pd-ok{background:rgba(2,44,34,.6);color:#34d399;border-color:#065f46}
+    .pd-card{border-radius:1rem;border:1px solid var(--border-subtle);background:var(--surface-card);box-shadow:var(--card-shadow)}
+    .pd-well{border-radius:.75rem;border:1px solid var(--border-subtle);background:var(--surface-secondary)}
+    .pd-lbl{font-size:10px;font-weight:600;text-transform:uppercase;letter-spacing:.05em;color:var(--text-secondary)}
+    .pd-m{color:var(--text-secondary)}.pd-i{color:var(--text-primary)}
+    .pd-div{border-color:var(--border-subtle)}
+    @media (prefers-reduced-motion:reduce){.pd-ic,.pd-chip,.pd-tab,.pd-btn{transition:none}}
   </style>
   `;
 }
@@ -107,7 +118,7 @@ function getPinDetailsBodyHtml(safePinId) {
             <span class="text-slate-400 dark:text-slate-600">/</span>
             <a href="/creators" class="text-slate-500 dark:text-slate-400 hover:text-slate-900 dark:hover:text-white">Creators</a>
             <span class="text-slate-400 dark:text-slate-600">/</span>
-            <a :href="'/creators/@' + encodeURIComponent(originCreator)" class="text-slate-900 dark:text-slate-100 hover:underline font-mono font-medium truncate" x-text="'@' + originCreator"></a>
+            <a :href="canOpenCreatorStudioFor(originCreator) ? getCreatorProfileUrlFor(originCreator) : externalPinterestProfileUrl(originCreator)" :target="canOpenCreatorStudioFor(originCreator) ? null : '_blank'" :rel="canOpenCreatorStudioFor(originCreator) ? null : 'noopener noreferrer'" class="text-slate-900 dark:text-slate-100 hover:underline font-mono font-medium truncate" x-text="'@' + originCreator"></a>
             <template x-if="originBoard">
               <span class="flex items-center gap-1.5 truncate">
                 <span class="text-slate-400 dark:text-slate-600">/</span>

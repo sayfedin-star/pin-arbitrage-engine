@@ -9,6 +9,7 @@ import { getDomainsStudioHeaderHtml } from './domains-studio-header.mjs';
 import { getDomainsStudioHubArticlesHtml } from './domains-studio-hub-articles.mjs';
 import { getDomainsStudioHubPinsKeywordsHtml } from './domains-studio-hub-pins-keywords.mjs';
 import { getDomainsStudioSecondaryTabsHtml } from './domains-studio-tabs.mjs';
+import { renderCreatorVisualFeedModal } from '../shared/creator-visual-feed-modal.mjs';
 import { renderClientJsScriptTag, renderPageBootstrapScript } from '../client-assets.mjs';
 import { renderSharedDocumentHead, compactHtmlFragment } from '../shared-head.mjs';
 
@@ -89,6 +90,8 @@ ${renderSharedDocumentHead({
     ${compactHtmlFragment(getDomainsStudioViewHtml({ hasInitialDomain }))}
 
   </main>
+
+  ${compactHtmlFragment(renderCreatorVisualFeedModal())}
 
 ${renderPageBootstrapScript({ initialDomain: safeInitialDomain, folderId: safeFolderId })}
 ${renderClientJsScriptTag('domains')}

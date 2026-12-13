@@ -200,7 +200,7 @@ export function getPinDetailsClientActionsMembers() {
         async triggerRefreshRepins() {
           if (this.isSyncingRepins || this.isSyncing || !this.pinId) return;
           this.isSyncingRepins = true;
-          this.showToast('Refreshing repins via Pidgets...');
+          this.showToast('Refreshing repins...');
           try {
             const fetcher = typeof window !== 'undefined' ? (window.safeApiFetch || fetch) : fetch;
             const res = await fetcher('/api/pins/' + encodeURIComponent(this.pinId) + '/sync', {
@@ -223,7 +223,7 @@ export function getPinDetailsClientActionsMembers() {
               this.showToast('Pin #' + this.pinId + ' refreshed (' + repLabel + ').');
             } else if (res.status === 429) {
               const waitHint = data?.retry_after ? (' Retry in ' + data.retry_after + 's.') : '';
-              this.showToast(data?.message || ('Pidgets rate limit active.' + waitHint), 'error');
+              this.showToast(data?.message || ('Public preview rate limit active.' + waitHint), 'error');
             } else {
               this.showToast(data?.message || data?.error || ('Repin refresh failed (HTTP ' + res.status + ')'), 'error');
             }

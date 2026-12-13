@@ -7,6 +7,7 @@
 import {
   renderPinDossierDrawer,
   renderPinDossierHeader,
+  renderPinDossierAttribution,
   renderPinDossierTextBlock,
   renderPinDossierKpiGrid
 } from './pin-dossier-drawer.mjs';
@@ -124,26 +125,7 @@ export function getKeywordDrawersAndModalsHtml() {
 
             <h3 class="text-base sm:text-lg font-bold kw-i leading-snug" x-text="decodeText(dossierData?.creative?.title || activeInspectorPin?.title || 'Untitled Pin')"></h3>
 
-            <div class="flex flex-wrap items-center justify-between text-xs kw-m gap-2 pt-1 kw-n">
-              <div class="flex flex-wrap items-center gap-2">
-                <template x-if="dossierData?.creator_summary?.avatar_url || activeInspectorPin?.metadata?.pinner?.image_small_url">
-                  <img :src="safeUrl(dossierData?.creator_summary?.avatar_url || activeInspectorPin?.metadata?.pinner?.image_small_url || '')" alt="" class="w-5 h-5 rounded-full object-cover">
-                </template>
-                <span class="font-semibold kw-t" x-text="decodeText(dossierData?.creator_summary?.display_name || activeInspectorPin?.metadata?.pinner?.full_name || ('@' + (dossierData?.creator_summary?.username || activeInspectorPin?.creator_username || 'creator')))"></span>
-                <template x-if="dossierData?.creator_summary?.follower_count != null || activeInspectorPin?.metadata?.pinner?.follower_count">
-                  <span class="px-1.5 py-0.5 rounded text-[10px] kw-p" x-text="formatNumber(dossierData?.creator_summary?.follower_count ?? activeInspectorPin?.metadata?.pinner?.follower_count) + ' followers'"></span>
-                </template>
-                <template x-if="dossierData?.creative?.board_name || activeInspectorPin?.metadata?.board_name || activeInspectorPin?.board_name">
-                  <span>in <span class="font-semibold kw-t" x-text="decodeText(dossierData?.creative?.board_name || activeInspectorPin?.metadata?.board_name || activeInspectorPin?.board_name)"></span></span>
-                </template>
-              </div>
-              <template x-if="dossierData?.domain_summary?.is_linkless"><span class="px-2 py-0.5 rounded-md kw-p text-[11px]">Uploaded by user</span></template>
-              <template x-if="!dossierData?.domain_summary?.is_linkless && (dossierData?.domain_summary?.display_label || activeInspectorPin?.domain)">
-                <a :href="safeUrl(dossierData?.creative?.destination_url || activeInspectorPin?.destination_url)" target="_blank" rel="noopener noreferrer" class="kw-t hover:underline inline-flex items-center gap-1 kw-rf rounded">
-                  <i data-lucide="globe" class="w-3 h-3" aria-hidden="true"></i><span x-text="dossierData?.domain_summary?.display_label || activeInspectorPin?.domain"></span>
-                </a>
-              </template>
-            </div>
+            ${renderPinDossierAttribution({ dossierExpr: 'dossierData', pinExpr: 'activeInspectorPin' })}
 
             <div class="flex flex-wrap items-center gap-2 pt-2 border-t kw-b kw-n text-xs">
               <div class="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-lg border text-[11px] font-semibold" :class="getPinMethodBadgeClass(activeInspectorPin)">

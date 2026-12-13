@@ -13,7 +13,7 @@ export function getPinDetailsRelatedPinsHtml() {
   return `
         <!-- TAB 4: RELATED PINS V6 WORKBENCH -->
         <div id="pin-panel-related" role="tabpanel" aria-labelledby="pin-tab-related" x-show="activeTab === 'related'" class="space-y-4">
-          <!-- Header: Seed Status, Pidgets Hydrate & Launch Related Fleet -->
+          <!-- Header: Seed Status, Metric Hydrate & Launch Related Fleet -->
           <div class="p-4 rounded-2xl border border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-900 flex flex-col sm:flex-row sm:items-center justify-between gap-3 text-xs shadow-xs">
             <div class="flex items-center gap-2.5 flex-wrap">
               <span class="text-slate-500 dark:text-slate-400 font-medium">Seed Status:</span>
@@ -28,7 +28,7 @@ export function getPinDetailsRelatedPinsHtml() {
             </div>
             <div class="flex items-center gap-2 flex-wrap shrink-0">
               <template x-if="getRelatedSummary().total_extracted > 0">
-                <button type="button" @click="hydrateRelatedPinsPidgets()" :disabled="relatedHydratingPidgets || isLaunchingRelatedFleet" data-testid="related-hydrate-pidgets-btn" class="inline-flex h-9 items-center justify-center gap-1.5 px-3 rounded-xl border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-800 hover:bg-slate-100 dark:hover:bg-slate-700 text-slate-700 dark:text-slate-200 text-xs font-semibold transition cursor-pointer disabled:opacity-50 pd-f" title="Hydrate visible related pins via zero-cookie Pidgets">
+                <button type="button" @click="hydrateRelatedPinsPidgets()" :disabled="relatedHydratingPidgets || isLaunchingRelatedFleet" data-testid="related-hydrate-metrics-btn" class="inline-flex h-9 items-center justify-center gap-1.5 px-3 rounded-xl border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-800 hover:bg-slate-100 dark:hover:bg-slate-700 text-slate-700 dark:text-slate-200 text-xs font-semibold transition cursor-pointer disabled:opacity-50 pd-f" title="Hydrate visible related pins">
                   <svg class="w-3.5 h-3.5 shrink-0 pd-ic" :class="relatedHydratingPidgets ? 'animate-spin' : ''" aria-hidden="true"><use href="#pd-refresh"/></svg>
                   <span x-text="relatedHydratingPidgets ? 'Hydrating...' : 'Hydrate Metrics'"></span>
                 </button>
