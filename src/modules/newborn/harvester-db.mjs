@@ -12,6 +12,7 @@
 
 import { sanitizeForJsonb } from '../../utils.mjs';
 import { jsonbParam, runInTx } from '../../db/client.mjs';
+import { invalidateWorkspaceCaches } from '../../lib/cache-registry.mjs';
 import { ingestPinsBatch } from '../pins/repository.mjs';
 import { normalizeCandidateForMasterIngest } from '../keywords/campaign-enrollment.mjs';
 import {
@@ -397,6 +398,13 @@ export async function upsertStagedCandidatesBatch(
       `;
     }
   });
+
+  if (enrichedRows.length > 0) {
+    invalidateWorkspaceCaches(wid, {
+      ...(numericFolderId !== null ? { folderId: numericFolderId } : {}),
+      scopes: ['folders', 'newborn']
+    });
+  }
 
   return {
     upserted: enrichedRows.length,

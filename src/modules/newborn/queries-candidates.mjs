@@ -13,6 +13,7 @@ import {
   normalizeAnnotationTagForGin,
   visualAnnotationHasTagGinSql
 } from '../../lib/live-pin-sql.mjs';
+import { invalidateWorkspaceCaches } from '../../lib/cache-registry.mjs';
 import { invalidateEdgeCache, isValidPinId } from '../../http/security-and-response.mjs';
 import { assertFolderInWorkspace } from '../workspaces/context.mjs';
 import { parseStrictPositiveInt } from '../workspaces/entity-lifecycle.mjs';
@@ -337,7 +338,8 @@ export async function updateNewbornCandidateStage(sql, pinIds, nextStage, { work
     return rows || [];
   });
 
-  await invalidateEdgeCache(`ws:${wid}:newborn`);
+  invalidateWorkspaceCaches(wid, { scopes: ['folders', 'newborn'] });
+  await invalidateEdgeCache(`ws:${wid}:newborn`, `ws:${wid}:folders`);
   return {
     updated: Array.isArray(updated) ? updated.length : 0,
     pin_ids: (updated || []).map((r) => r.pin_id),
@@ -361,6 +363,7 @@ export async function deleteNewbornCandidate(sql, pinIds, { workspaceId = 1 } = 
       AND pin_id = ANY(${cleanIds}::text[])
     RETURNING pin_id;
   `;
-  await invalidateEdgeCache(`ws:${wid}:newborn`);
+  invalidateWorkspaceCaches(wid, { scopes: ['folders', 'newborn'] });
+  await invalidateEdgeCache(`ws:${wid}:newborn`, `ws:${wid}:folders`);
   return { deleted: Array.isArray(res) ? res.length : 0 };
 }

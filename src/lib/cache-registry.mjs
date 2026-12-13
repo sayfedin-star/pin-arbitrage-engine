@@ -133,15 +133,23 @@ const PULSE_MEMORY_TTL_MS = 120_000;
 const PULSE_FORCE_REFRESH_COOLDOWN_MS = 15_000;
 const MB = 1024 * 1024;
 
+function makeFolderKeyScopeResolver(baseScopes) {
+  return (key) => {
+    const m = /^ws:\d+:folder:(\d+)(?::|$)/.exec(String(key || ''));
+    if (m) return ['folders_ws', 'newborn_ws', `folder_f_${m[1]}`, ...baseScopes];
+    return ['folders', 'folders_ws', 'newborn', 'newborn_ws', ...baseScopes];
+  };
+}
+
 const reg = (name, cfg, opts) => registerWorkspaceCache(name, new TtlSingleflightCache(cfg), opts);
 
-export const crossoverCache = reg('crossoverCache', { maxEntries: 50, maxBytes: 32 * MB, defaultTtlMs: CROSSOVER_TTL_MS }, { scope: 'folders', epochScopes: ['folders', 'newborn', 'domains'], workspaceScoped: true, folderScoped: true });
-export const campaignTaxonomyCache = reg('campaignTaxonomyCache', { maxEntries: 60, maxBytes: 24 * MB, defaultTtlMs: CAMPAIGN_TAXONOMY_TTL_MS }, { scope: 'folders', workspaceScoped: true, folderScoped: true });
-export const campaignTaxonomyPinsCache = reg('campaignTaxonomyPinsCache', { maxEntries: 120, maxBytes: 16 * MB, defaultTtlMs: CAMPAIGN_TAXONOMY_TTL_MS }, { scope: 'folders', workspaceScoped: true, folderScoped: true });
+export const crossoverCache = reg('crossoverCache', { maxEntries: 50, maxBytes: 32 * MB, defaultTtlMs: CROSSOVER_TTL_MS }, { scope: 'folders', epochScopes: ['folders', 'newborn', 'domains'], scopeResolver: makeFolderKeyScopeResolver(['domains']), workspaceScoped: true, folderScoped: true });
+export const campaignTaxonomyCache = reg('campaignTaxonomyCache', { maxEntries: 60, maxBytes: 24 * MB, defaultTtlMs: CAMPAIGN_TAXONOMY_TTL_MS }, { scope: 'folders', scopeResolver: makeFolderKeyScopeResolver(['taxonomy']), workspaceScoped: true, folderScoped: true });
+export const campaignTaxonomyPinsCache = reg('campaignTaxonomyPinsCache', { maxEntries: 120, maxBytes: 16 * MB, defaultTtlMs: CAMPAIGN_TAXONOMY_TTL_MS }, { scope: 'folders', scopeResolver: makeFolderKeyScopeResolver(['taxonomy']), workspaceScoped: true, folderScoped: true });
 export const keywordTaxonomyCache = reg('keywordTaxonomyCache', { maxEntries: 60, maxBytes: 16 * MB, defaultTtlMs: KEYWORD_TAXONOMY_TTL_MS }, { scope: 'keywords', workspaceScoped: true, keywordScoped: true });
 export const keywordTaxonomyPinsCache = reg('keywordTaxonomyPinsCache', { maxEntries: 120, maxBytes: 12 * MB, defaultTtlMs: KEYWORD_TAXONOMY_TTL_MS }, { scope: 'keywords', workspaceScoped: true, keywordScoped: true });
 export const folderTrendsCache = reg('folderTrendsCache', { maxEntries: 100, maxBytes: 16 * MB, defaultTtlMs: 60 * 60 * 1000 }, { scope: 'trends', workspaceScoped: false });
-export const folderForceRefreshCooldown = reg('folderForceRefreshCooldown', { maxEntries: 200, defaultTtlMs: FOLDER_FORCE_REFRESH_COOLDOWN_MS }, { scope: 'folders', workspaceScoped: true, folderScoped: true });
+export const folderForceRefreshCooldown = reg('folderForceRefreshCooldown', { maxEntries: 200, defaultTtlMs: FOLDER_FORCE_REFRESH_COOLDOWN_MS }, { scope: 'folders', scopeResolver: makeFolderKeyScopeResolver([]), workspaceScoped: true, folderScoped: true });
 export const trendsCache = reg('trendsCache', { maxEntries: 300, defaultTtlMs: 60 * 60 * 1000 }, { scope: 'trends', workspaceScoped: false });
 export const relatedInterestsCache = reg('relatedInterestsCache', { maxEntries: 200, defaultTtlMs: 2 * 60 * 60 * 1000 }, { scope: 'trends', workspaceScoped: false });
 export const typeaheadCache = reg('typeaheadCache', { maxEntries: 500, defaultTtlMs: 15 * 60 * 1000 }, { scope: 'typeahead', workspaceScoped: false });
@@ -163,7 +171,7 @@ export const searchAutocompleteCache = reg('searchAutocompleteCache', { maxEntri
 export const workspacesListCache = reg('workspacesListCache', { maxEntries: 50, maxBytes: 2 * MB, defaultTtlMs: 30 * 1000 }, { scope: 'workspaces', workspaceScoped: false });
 export const workspaceSettingsBootstrapCache = reg('workspaceSettingsBootstrapCache', { maxEntries: 100, maxBytes: 8 * MB, defaultTtlMs: 15 * 1000 }, { scope: 'workspace_settings', epochScopes: ['workspace_settings'], workspaceScoped: true });
 export const foldersListCache = reg('foldersListCache', { maxEntries: 200, maxBytes: 16 * MB, defaultTtlMs: 30 * 1000 }, { scope: 'folders', epochScopes: ['folders', 'newborn', 'domains', 'keywords', 'creators', 'watchlist', 'pins', 'taxonomy'], workspaceScoped: true, folderScoped: false });
-export const folderDetailCache = reg('folderDetailCache', { maxEntries: 250, maxBytes: 24 * MB, defaultTtlMs: 20 * 1000 }, { scope: 'folders', epochScopes: ['folders', 'newborn', 'domains', 'keywords', 'creators', 'watchlist', 'pins', 'taxonomy'], workspaceScoped: true, folderScoped: true });
+export const folderDetailCache = reg('folderDetailCache', { maxEntries: 250, maxBytes: 24 * MB, defaultTtlMs: 20 * 1000 }, { scope: 'folders', epochScopes: ['folders', 'newborn', 'domains', 'keywords', 'creators', 'watchlist', 'pins', 'taxonomy'], scopeResolver: makeFolderKeyScopeResolver(['domains', 'keywords', 'creators', 'watchlist', 'pins', 'taxonomy']), workspaceScoped: true, folderScoped: true });
 
 // ============================================================================
 // 3. Deterministic Workspace-Scoped & Entity-Scoped Invalidation
@@ -215,11 +223,15 @@ function evictWorkspaceEntry(entry, { wid, fid, kid, pid }) {
 
   if (fid !== null && kid === null && pid === null) {
     if (name === 'crossoverCache' || name === 'folderForceRefreshCooldown') {
-      cache.delete?.(`${wsPrefix}folder:${fid}`);
+      const exactKey = `${wsPrefix}folder:${fid}`;
+      cache.delete?.(exactKey);
+      cache.invalidate?.(`${exactKey}:`);
       return;
     }
     if (name === 'campaignTaxonomyCache' || name === 'campaignTaxonomyPinsCache' || name === 'folderDetailCache') {
-      cache.invalidate?.(`${wsPrefix}folder:${fid}:`);
+      const exactKey = `${wsPrefix}folder:${fid}`;
+      cache.delete?.(exactKey);
+      cache.invalidate?.(`${exactKey}:`);
       return;
     }
     if (scope === 'pulse') {
@@ -327,6 +339,14 @@ export function invalidateWorkspaceCaches(
       epochScopes.add('pulse_ws');
     }
   }
+  if (epochScopes && (epochScopes.has('folders') || epochScopes.has('newborn'))) {
+    if (fid !== null && kid === null && pid === null) {
+      epochScopes.add(`folder_f_${fid}`);
+    } else {
+      if (epochScopes.has('folders')) epochScopes.add('folders_ws');
+      if (epochScopes.has('newborn')) epochScopes.add('newborn_ws');
+    }
+  }
 
   bumpWorkspaceScopeEpoch(wid, epochScopes);
   if (scopeSet && epochScopes && !hasCanonicalRequestedScope && unmatchedEntries.length > 0) {
@@ -363,10 +383,17 @@ export function buildFolderCacheKey(folderId, workspaceId = null) {
 function evictScopedFolderKey(scopedKey) {
   const taxPrefix = `${scopedKey}:`;
   crossoverCache.delete(scopedKey);
+  crossoverCache.invalidate(taxPrefix);
   folderForceRefreshCooldown.delete(scopedKey);
+  folderForceRefreshCooldown.invalidate(taxPrefix);
   campaignTaxonomyCache.invalidate(taxPrefix);
   campaignTaxonomyPinsCache.invalidate(taxPrefix);
+  folderDetailCache.delete(scopedKey);
   folderDetailCache.invalidate(taxPrefix);
+}
+
+export function invalidateWorkspaceSettingsBootstrapCache(workspaceId = null) {
+  return invalidateWorkspaceCaches(workspaceId, { scopes: ['workspace_settings'] });
 }
 
 export function invalidateFolderCache(folderId = null, workspaceId = null) {
@@ -376,13 +403,13 @@ export function invalidateFolderCache(folderId = null, workspaceId = null) {
     if (parsedWs !== null) {
       evictScopedFolderKey(buildFolderCacheKey(fid, parsedWs));
       evictWorkspacePrefix(foldersListCache, parsedWs);
-      bumpWorkspaceScopeEpoch(parsedWs, ['folders']);
+      bumpWorkspaceScopeEpoch(parsedWs, ['folders', `folder_f_${fid}`]);
     } else {
       const storeWs = getContextWorkspaceId();
       if (storeWs !== null) evictScopedFolderKey(buildFolderCacheKey(fid, storeWs));
       const suffix = `:folder:${fid}`;
       const taxMid = `:folder:${fid}:`;
-      const matchesFolder = (k) => k === String(fid) || (typeof k === 'string' && k.endsWith(suffix));
+      const matchesFolder = (k) => k === String(fid) || (typeof k === 'string' && (k.endsWith(suffix) || k.includes(taxMid)));
       const matchesTaxFolder = (k) => typeof k === 'string' && k.includes(taxMid);
       crossoverCache.deleteKeysMatching(matchesFolder);
       folderForceRefreshCooldown.deleteKeysMatching(matchesFolder);
@@ -391,18 +418,17 @@ export function invalidateFolderCache(folderId = null, workspaceId = null) {
       folderDetailCache.deleteKeysMatching(matchesTaxFolder);
       if (storeWs !== null) evictWorkspacePrefix(foldersListCache, storeWs);
       else foldersListCache.invalidate();
-      bumpWorkspaceScopeEpoch(null, ['folders']);
+      bumpWorkspaceScopeEpoch(null, ['folders', `folder_f_${fid}`]);
     }
   } else if (parsedWs !== null) {
     const wsPrefix = `ws:${parsedWs}:folder:`;
-    const matchesWs = (k) => typeof k === 'string' && k.startsWith(wsPrefix);
-    crossoverCache.deleteKeysMatching(matchesWs);
-    folderForceRefreshCooldown.deleteKeysMatching(matchesWs);
+    crossoverCache.invalidate(wsPrefix);
+    folderForceRefreshCooldown.invalidate(wsPrefix);
     campaignTaxonomyCache.invalidate(wsPrefix);
     campaignTaxonomyPinsCache.invalidate(wsPrefix);
     folderDetailCache.invalidate(wsPrefix);
     evictWorkspacePrefix(foldersListCache, parsedWs);
-    bumpWorkspaceScopeEpoch(parsedWs, ['folders']);
+    bumpWorkspaceScopeEpoch(parsedWs, ['folders', 'folders_ws']);
   } else {
     crossoverCache.invalidate();
     folderForceRefreshCooldown.invalidate();
@@ -411,7 +437,7 @@ export function invalidateFolderCache(folderId = null, workspaceId = null) {
     campaignTaxonomyPinsCache.invalidate();
     folderDetailCache.invalidate();
     foldersListCache.invalidate();
-    bumpWorkspaceScopeEpoch(null, ['folders', 'trends']);
+    bumpWorkspaceScopeEpoch(null, ['folders', 'folders_ws', 'trends']);
   }
 }
 

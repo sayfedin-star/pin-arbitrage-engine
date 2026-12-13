@@ -23,6 +23,7 @@ import {
 } from '../../src/modules/newborn/surface-trends.mjs';
 import { buildNewbornKeywordCluster } from '../../src/modules/newborn/cluster-builder.mjs';
 import { listNewbornCandidates } from '../../src/modules/newborn/queries-candidates.mjs';
+import { PAE_SHELL_TEXT } from '../../src/ui/shell-asset.mjs';
 import { getNewbornPageHtml } from '../../src/ui/newborn/index.mjs';
 import { getNewbornClientStateJs } from '../../src/ui/newborn/newborn-client-state.mjs';
 import { getNewbornClientBasketJs } from '../../src/ui/newborn/newborn-client-basket.mjs';
@@ -49,8 +50,11 @@ export async function runWave2BDiscoverTrendsAndClusterTests() {
   const flatZero = computeTrendsCurveChanges([0, 0]);
   assert.equal(flatZero.weekly_change, 0);
 
-  // VM behavioral assertion for client formatTrendDeltaPct: exact finite >=10,000% vs sentinel '+10,000%+'
-  const trendsMethods = vm.runInNewContext(`({ ${getNewbornClientTrendsJs()} })`, {});
+  // VM behavioral assertion for client formatTrendDeltaPct delegating to shared PAEFormatters: exact finite >=10,000% vs sentinel '+10,000%+'
+  const trendsSandbox = { window: {} };
+  trendsSandbox.globalThis = trendsSandbox.window;
+  vm.runInNewContext(PAE_SHELL_TEXT, trendsSandbox);
+  const trendsMethods = vm.runInNewContext(`({ ${getNewbornClientTrendsJs()} })`, trendsSandbox);
   assert.equal(trendsMethods.formatTrendDeltaPct(28400), '+28,400%', 'real +28,400% breakout must render verbatim');
   assert.equal(trendsMethods.formatTrendDeltaPct(10000), '+10,000%', 'real finite +10,000% must render without + suffix');
   assert.equal(trendsMethods.formatTrendDeltaPct(ZERO_BASELINE_GROWTH_SENTINEL), '+10,000%+', 'zero-baseline sentinel must render +10,000%+');
@@ -123,7 +127,8 @@ export async function runWave2BDiscoverTrendsAndClusterTests() {
   assert.equal(html.includes('id="discover-floating-dock"'), false, 'duplicate bottom floating dock must be deleted');
   assert.equal(html.includes('Background Workflow Dispatch'), false, 'retired Modes tab workflow dispatch must be deleted');
   assert.equal(html.includes('Watchlist-Poll'), false, 'retired Watchlist-Poll mode must be deleted');
-  assert.ok(clientJs.includes('+10,000%+'), 'client trends formatter must render zero-baseline sentinel as +10,000%+');
+  assert.ok(PAE_SHELL_TEXT.includes('+10,000%+'), 'shared shell formatter must render zero-baseline sentinel as +10,000%+');
+  assert.equal(getNewbornClientTrendsJs().includes('1000000000'), false, 'Discovery Studio trends client must delegate zero-baseline formatting to shared shell helper');
   assert.ok(clientJs.includes('extractNewbornPins: true'), 'Extract Newborn Pins must default ON');
   assert.ok(clientJs.includes('run_expansion: !alreadyExpandedInCluster'), 'already-expanded cluster keywords must skip redundant 4-source expansion');
   assert.ok(html.includes('openSingleKeywordCampaignModal') && clientJs.includes('campaignModalFromBasket'), 'per-row + Campaign quick-add must be decoupled from multi-select Basket');

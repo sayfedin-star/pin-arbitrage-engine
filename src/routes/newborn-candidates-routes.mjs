@@ -20,6 +20,7 @@ import {
 } from '../modules/newborn/cluster-builder.mjs';
 import { promoteNewbornCandidates } from '../modules/newborn/promotions.mjs';
 import { runModularKeywordIntake } from '../modules/keywords/intake-orchestrator.mjs';
+import { invalidateWorkspaceCaches } from '../lib/cache-registry.mjs';
 import { hasForceRefreshQuery } from '../http/conditional-cache.mjs';
 import {
   jsonResponse,
@@ -148,6 +149,7 @@ export async function newbornCandidatesRoutesPlugin(app) {
     try {
       const result = await updateNewbornCandidateStage(sql, rawPins, body.stage, { workspaceId });
       const effectiveWid = Number.isInteger(Number(workspaceId)) && Number(workspaceId) > 0 ? Number(workspaceId) : 1;
+      invalidateWorkspaceCaches(effectiveWid, { scopes: ['folders', 'newborn'] });
       await invalidateEdgeCache(`ws:${effectiveWid}:newborn`, `ws:${effectiveWid}:folders`).catch(() => {});
       return jsonResponse({ success: true, ...result }, 200, -1);
     } catch (err) {
@@ -219,6 +221,7 @@ export async function newbornCandidatesRoutesPlugin(app) {
     try {
       const result = await updateNewbornCandidateStage(sql, [pinId], body.stage, { workspaceId });
       const effectiveWid = Number.isInteger(Number(workspaceId)) && Number(workspaceId) > 0 ? Number(workspaceId) : 1;
+      invalidateWorkspaceCaches(effectiveWid, { scopes: ['folders', 'newborn'] });
       await invalidateEdgeCache(`ws:${effectiveWid}:newborn`, `ws:${effectiveWid}:folders`).catch(() => {});
       return jsonResponse({ success: true, ...result }, 200, -1);
     } catch (err) {
@@ -238,6 +241,7 @@ export async function newbornCandidatesRoutesPlugin(app) {
     }
     const result = await deleteNewbornCandidate(sql, [pinId], { workspaceId });
     const effectiveWid = Number.isInteger(Number(workspaceId)) && Number(workspaceId) > 0 ? Number(workspaceId) : 1;
+    invalidateWorkspaceCaches(effectiveWid, { scopes: ['folders', 'newborn'] });
     await invalidateEdgeCache(`ws:${effectiveWid}:newborn`, `ws:${effectiveWid}:folders`).catch(() => {});
     return jsonResponse({ success: true, ...result }, 200, -1);
   });

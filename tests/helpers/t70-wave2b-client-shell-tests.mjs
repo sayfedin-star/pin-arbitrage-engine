@@ -338,7 +338,11 @@ export async function runWave2bShellSentinelFreezeAndPrefetchTests() {
   const kwRig = instantiateStudioWithShell({ shellCode: PAE_SHELL_TEXT, cmdCode, studioCode: getClientJsAsset('keywords').code, factoryExpr: 'keywordStudio()', pathname: '/keywords' });
   const nbRig = instantiateStudioWithShell({ shellCode: PAE_SHELL_TEXT, cmdCode, studioCode: getClientJsAsset('newborn').code, factoryExpr: "newbornStudioApp('', 'trends')", pathname: '/discover' });
   const rdRig = instantiateStudioWithShell({ shellCode: PAE_SHELL_TEXT, cmdCode, studioCode: getClientJsAsset('radar').code, factoryExpr: 'window.radarApp()', pathname: '/radar', pageData: { initialTab: 'pulse', folderId: '' } });
-  const standaloneNb = vm.runInNewContext(`({ ${getNewbornClientTrendsJs()} })`, {});
+  const standaloneNbSandbox = { window: {} };
+  standaloneNbSandbox.globalThis = standaloneNbSandbox.window;
+  vm.runInNewContext(PAE_SHELL_TEXT, standaloneNbSandbox);
+  const standaloneNb = vm.runInNewContext(`({ ${getNewbornClientTrendsJs()} })`, standaloneNbSandbox);
+  assert.equal(getNewbornClientTrendsJs().includes('1000000000'), false, 'newborn-client-trends must delegate zero-baseline sentinel to shared PAEFormatters');
 
   const F = kwRig.win.PAEFormatters;
   for (const sentinel of [1000000000, Infinity, 'Infinity']) {

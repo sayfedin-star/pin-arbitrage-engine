@@ -110,6 +110,8 @@ function projectFoldersSlice(rawSelectors) {
   for (const f of rawSelectors) {
     const id = Number(f?.id);
     if (!Number.isInteger(id) || id <= 0) continue;
+    const rawSeedsCount = Number(f.pin_graph_seeds_count);
+    const pinGraphSeedsCount = Number.isFinite(rawSeedsCount) && rawSeedsCount > 0 ? Math.floor(rawSeedsCount) : 0;
     folders.push({
       id,
       name: String(f.name || ''),
@@ -117,6 +119,7 @@ function projectFoldersSlice(rawSelectors) {
       icon: String(f.icon || 'folder'),
       keyword_count: Number(f.keyword_count || 0),
       creator_count: Number(f.creator_count || 0),
+      pin_graph_seeds_count: pinGraphSeedsCount,
       effective_serp_top_n: Number(f.effective_serp_top_n ?? 25),
       newborn_crawl_enabled: f.newborn_crawl_enabled !== false
     });
@@ -139,7 +142,8 @@ export async function resolveAndAttachSsrBootstrap({
   sql = null,
   request = null,
   env = process.env,
-  routeKind = 'radar'
+  routeKind = 'radar',
+  listFolderSelectorsFn = listFolderSelectors
 } = {}) {
   const store = requestContextStorage?.getStore?.();
   if (store) store.ssrBootstrap = null;
@@ -188,7 +192,7 @@ export async function resolveAndAttachSsrBootstrap({
     policy.folders && hasSql
       ? (async () => {
           try {
-            return await listFolderSelectors(sql, { workspaceId: activeWid });
+            return await listFolderSelectorsFn(sql, { workspaceId: activeWid });
           } catch (_) {
             return null;
           }
