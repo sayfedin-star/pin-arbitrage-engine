@@ -316,7 +316,7 @@ export async function queryPinnedDomainSet(sql, numericWid, validatedFolderId) {
 
 export function buildEmptyDomainsResponse({ page, limit, workspaceId, workspaceScoped, pinnedScoped = false }) {
   return {
-    overview: { total_domains: 0, top5_monopoly_pct: 0, baby_giants_count: 0, multi_account_count: 0, avg_pins_per_url: 0 },
+    overview: { total_domains: 0, top5_monopoly_pct: 0, baby_giants_count: 0, multi_account_count: 0, avg_pins_per_url: null },
     domains: [],
     missing_age_domains: [],
     missing_ad_domains: [],

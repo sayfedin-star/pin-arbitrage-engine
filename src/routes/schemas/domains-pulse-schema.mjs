@@ -66,10 +66,25 @@ export const DOMAINS_LIST_200_SCHEMA = {
           avg_velocity: NULLABLE_NUM,
           accounts_count: NULLABLE_INT,
           sample_accounts: { type: ['array', 'null'], items: { type: 'string' } },
+          sample_accounts_meta: {
+            type: ['array', 'null'],
+            items: {
+              type: 'object',
+              additionalProperties: true,
+              properties: {
+                username: { type: 'string' },
+                is_tracked_in_workspace: NULLABLE_BOOL,
+                is_personal_account: NULLABLE_BOOL,
+                is_official_owner: NULLABLE_BOOL
+              }
+            }
+          },
           official_owner_username: NULLABLE_STR,
           official_owner_full_name: NULLABLE_STR,
           official_owner_verified: NULLABLE_BOOL,
           official_owner_source: NULLABLE_STR,
+          official_owner_is_tracked: NULLABLE_BOOL,
+          official_owner_is_personal: NULLABLE_BOOL,
           is_shared_host: NULLABLE_BOOL,
           domain_created_at: NULLABLE_STR,
           domain_expires_at: NULLABLE_STR,

@@ -15,6 +15,7 @@ import { isPinTombstoned } from '../../lib/live-pin-sql.mjs';
 import { decodeHtmlEntities } from '../../domain/normalizers.mjs';
 import { toCanonicalKeywordSlug, buildCanonicalKeywordUrl } from '../../domain/keyword-slug.mjs';
 import { sanitizeHttpUrl } from '../../domain/wire-sanitizer.mjs';
+import { normalizeRollupVelocity } from '../domains/domain-velocity-sentinel.mjs';
 import { searchAutocompleteCache } from '../../lib/cache-registry.mjs';
 import {
   queryAutocompleteKeywords,
@@ -211,7 +212,7 @@ export async function searchMultiEntityAutocomplete(sql, {
         total_pins: Number(r.total_pins || 0),
         active_serp_pins: Number(r.active_serp_pins || 0),
         total_saves: Number(r.total_saves || 0),
-        avg_velocity: (r.avg_velocity !== null && r.avg_velocity !== undefined && String(r.avg_velocity).trim() !== '' && Number.isFinite(Number(r.avg_velocity))) ? Number(r.avg_velocity) : null,
+        avg_velocity: normalizeRollupVelocity(r.avg_velocity),
         ad_network: r.ad_network || 'unchecked',
         age_years: r.age_years != null ? Number(r.age_years) : null,
         url: `/domains/${encodeURIComponent(String(r.domain))}`

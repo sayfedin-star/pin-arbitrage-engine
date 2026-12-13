@@ -106,7 +106,7 @@ export async function listWatchlist(sql, { workspaceId = DEFAULT_WORKSPACE_ID, e
         END AS pin_related_count,
         dir.total_pins AS domain_total_pins,
         dir.total_saves AS domain_total_saves,
-        dir.daily_saves_velocity AS domain_daily_saves_velocity,
+        CASE WHEN dir.daily_saves_velocity < 0 THEN NULL::numeric ELSE dir.daily_saves_velocity END AS domain_daily_saves_velocity,
         df.ad_network AS domain_ad_network,
         df.age_years AS domain_age_years
       FROM workspace_watchlist w

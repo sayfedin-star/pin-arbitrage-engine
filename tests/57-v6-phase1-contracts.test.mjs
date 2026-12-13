@@ -348,9 +348,9 @@ describe('57. V6 Phase 1 Wave 1.0 & Wave 1.2 Shared Contracts', () => {
     assert.equal(probeSql.calls[0].sql.includes('candidate_graph_nodes'), false, 'Prong 1 probe must exclude candidate_graph_nodes');
     assert.match(probeSql.calls[0].sql, /profile_metrics_attempted_at[\s\S]*60 minutes[\s\S]*make_interval\(hours/i);
     assert.equal(probeSql.calls[0].sql.includes("INTERVAL '6 hours'"), false, 'Prong 1 probe must not use mismatched 6h window');
-    assert.match(probeSql.calls[1].sql, /whois_checked_at[\s\S]*60 minutes[\s\S]*ads_checked_at[\s\S]*60 minutes/i);
-    assert.equal(probeSql.calls[1].sql.includes("INTERVAL '7 days'"), false, 'Prong 2 probe must use 14d retryFailedDays parity');
-    assert.equal(probeSql.calls[1].values.includes(14), true, 'Prong 2 probe must bind retryFailedDays=14');
+    assert.match(probeSql.calls[1].sql, /whois_checked_at[\s\S]*24 hours[\s\S]*ads_checked_at[\s\S]*24 hours/i);
+    assert.equal(probeSql.calls[1].sql.includes("INTERVAL '7 days'"), false, 'Prong 2 probe must not use legacy 7d ads retry window');
+    assert.equal(probeSql.calls[1].sql.includes("INTERVAL '14 days'"), true, 'Prong 2 probe must keep 14d resolved ads.txt refresh cycle');
     const taxSqlCalls = probeSql.calls.slice(2).map((c) => c.sql).join('\n');
     assert.match(taxSqlCalls, /ELSE s\.eff_days END\)::double precision \* 77760\.0[\s\S]*FROM ann_slugs a/i);
 

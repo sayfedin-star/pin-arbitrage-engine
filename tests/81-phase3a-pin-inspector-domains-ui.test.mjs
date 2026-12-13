@@ -367,8 +367,8 @@ describe('81.4 — Domain Intelligence UI Verified Official Owner, Shared-Host H
     assert.ok(domHtml.includes('openCreatorVisualFeed(getVerifiedOfficialOwner(dossierData).username, { domain: dossierDomain })'));
     assert.ok(domHtml.includes('openCreatorVisualFeed(acc.username, { domain: dossierDomain })'));
     assert.ok(
-      domHtml.includes('<template x-if="!acc.is_personal_account || isCreatorWatchlisted(acc.username)">'),
-      'Domain Studio Creators tab must gate + Watchlist button on non-personal accounts'
+      domHtml.includes('<template x-if="!isCreatorPersonal(acc.username, acc, \'account\')">'),
+      'Domain Studio Creators tab must gate + Watchlist button strictly on non-personal accounts'
     );
 
     const rig = makeRig('domains', 'domainsApp()', '/domains');

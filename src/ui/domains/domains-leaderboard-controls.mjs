@@ -1,11 +1,11 @@
 /**
- * Domain Radar Leaderboard Controls — Executive KPI Strip & 2-Tier Filter Bar
+ * Domain Radar Leaderboard Controls — 4-Card Executive KPI Strip & 2-Tier Filter Bar
  * (`src/ui/domains/domains-leaderboard-controls.mjs`)
  */
 
 export function getDomainsLeaderboardControlsHtml() {
-  return `    <!-- TOP 5 EXECUTIVE KPI CARDS -->
-    <div class="grid grid-cols-2 sm:grid-cols-3 lg:grid-cols-5 gap-3.5">
+  return `    <!-- TOP 4 EXECUTIVE KPI CARDS -->
+    <div class="grid grid-cols-2 lg:grid-cols-4 gap-3.5">
       <!-- 1. Total Ranked Domains -->
       <div @click="resetFilters()" role="button" tabindex="0"
            @keydown.enter.prevent="resetFilters()" @keydown.space.prevent="resetFilters()"
@@ -20,7 +20,7 @@ export function getDomainsLeaderboardControlsHtml() {
         <span class="text-[11px] text-slate-500 dark:text-slate-400">Indexed domains (click to reset)</span>
       </div>
 
-      <!-- 2. Top-5 SERP Monopoly -->
+      <!-- 2. Top-5 SERP Share -->
       <div class="bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-2xl p-4 flex flex-col gap-1 shadow-xs">
         <div class="flex items-center justify-between text-slate-500 dark:text-slate-400">
           <span class="text-[10px] font-mono tabular-nums uppercase tracking-wider font-semibold">Top-5 Share</span>
@@ -46,21 +46,7 @@ export function getDomainsLeaderboardControlsHtml() {
         <span class="text-[11px] text-slate-500 dark:text-slate-400">&lt; 2y with Top 10 or 1k+ saves</span>
       </div>
 
-      <!-- 4. Multi-Account Networks -->
-      <div @click="sizeFilter = (sizeFilter === 'multi_acct' ? 'all' : 'multi_acct'); applyModularFilter()" role="button" tabindex="0"
-           @keydown.enter.prevent="sizeFilter = (sizeFilter === 'multi_acct' ? 'all' : 'multi_acct'); applyModularFilter()"
-           @keydown.space.prevent="sizeFilter = (sizeFilter === 'multi_acct' ? 'all' : 'multi_acct'); applyModularFilter()"
-           class="bg-white dark:bg-slate-900 border rounded-2xl p-4 flex flex-col gap-1 shadow-xs cursor-pointer transition hover:border-slate-400 dark:hover:border-slate-600 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-slate-500"
-           :class="sizeFilter === 'multi_acct' ? 'border-slate-900 dark:border-slate-100 ring-1 ring-slate-900/15 dark:ring-slate-100/20' : 'border-slate-200 dark:border-slate-800'">
-        <div class="flex items-center justify-between text-slate-500 dark:text-slate-400">
-          <span class="text-[10px] font-mono tabular-nums uppercase tracking-wider font-semibold">Multi-Account</span>
-          <i data-lucide="git-fork" class="w-3.5 h-3.5 text-slate-500 dark:text-slate-400 shrink-0" aria-hidden="true"></i>
-        </div>
-        <span class="text-2xl font-bold font-mono tabular-nums text-slate-900 dark:text-slate-100" x-text="formatNumber(overview.multi_account_count)">0</span>
-        <span class="text-[11px] text-slate-500 dark:text-slate-400">2+ creators driving traffic</span>
-      </div>
-
-      <!-- 5. Avg Pin-to-URL Multiplier -->
+      <!-- 4. Avg Pin-to-URL Multiplier -->
       <div @click="sizeFilter = (sizeFilter === 'mult_ge_3' ? 'all' : 'mult_ge_3'); applyModularFilter()" role="button" tabindex="0"
            @keydown.enter.prevent="sizeFilter = (sizeFilter === 'mult_ge_3' ? 'all' : 'mult_ge_3'); applyModularFilter()"
            @keydown.space.prevent="sizeFilter = (sizeFilter === 'mult_ge_3' ? 'all' : 'mult_ge_3'); applyModularFilter()"
@@ -135,7 +121,7 @@ export function getDomainsLeaderboardControlsHtml() {
                     class="px-3 py-1.5 rounded-xl border border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-900 hover:bg-slate-50 dark:hover:bg-slate-800 text-xs font-semibold text-slate-700 dark:text-slate-200 transition inline-flex items-center gap-1.5 shadow-2xs cursor-pointer focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-slate-500">
               <span>Actions</span>
               <i data-lucide="chevron-down" class="w-3.5 h-3.5 transition-transform duration-150" :class="actionsOpen ? 'rotate-180' : ''" aria-hidden="true"></i>
-              <template x-if="globalEnriching || globalAdsEnriching || batchEnriching || batchAdsEnriching">
+              <template x-if="globalEnriching || globalAdsEnriching || batchEnriching || batchAdsEnriching || exportingCsv">
                 <span class="w-2 h-2 rounded-full bg-slate-900 dark:bg-slate-100 animate-pulse" aria-hidden="true"></span>
               </template>
             </button>
@@ -173,21 +159,24 @@ export function getDomainsLeaderboardControlsHtml() {
               </button>
               <div class="h-px bg-slate-100 dark:bg-slate-800 my-1"></div>
               <button type="button" @click="downloadDomainsCsv(); actionsOpen = false"
-                      class="px-3.5 py-2 text-left hover:bg-slate-50 dark:hover:bg-slate-800 text-slate-700 dark:text-slate-300 transition flex items-center justify-between cursor-pointer">
-                <span>Export CSV</span>
-                <span class="text-[10px] text-slate-400 font-mono tabular-nums">.csv</span>
+                      :disabled="exportingCsv"
+                      class="px-3.5 py-2 text-left hover:bg-slate-50 dark:hover:bg-slate-800 text-slate-700 dark:text-slate-300 disabled:opacity-40 transition flex items-center justify-between cursor-pointer">
+                <span x-text="exportingCsv ? 'Exporting CSV...' : 'Export CSV'">Export CSV</span>
+                <span x-show="exportingCsv" class="inline-flex"><i data-lucide="loader-2" class="w-3 h-3 animate-spin" aria-hidden="true"></i></span>
+                <span x-show="!exportingCsv" class="text-[10px] text-slate-400 font-mono tabular-nums">.csv</span>
               </button>
             </div>
           </div>
         </div>
       </div>
 
-      <!-- Tier 2: Attribute Selects & Logic Toggle -->
-      <div class="grid grid-cols-2 sm:grid-cols-3 gap-2 pt-2 border-t border-slate-100 dark:border-slate-800 items-center" :class="scopedFolderId ? 'lg:grid-cols-6' : 'lg:grid-cols-7'">
+      <!-- Tier 2: Attribute Selects (Independent Saves & Daily Velocity) & Logic Toggle -->
+      <div class="grid grid-cols-2 sm:grid-cols-4 gap-2 pt-2 border-t border-slate-100 dark:border-slate-800 items-center" :class="scopedFolderId ? 'lg:grid-cols-7' : 'lg:grid-cols-4'">
         <div>
           <select x-model="selectedAdNetwork" aria-label="Filter by ad network"
                   @change="loadDomains(true)"
-                  class="w-full bg-slate-50 dark:bg-slate-950 border border-slate-200 dark:border-slate-800 rounded-lg px-2 py-1.5 text-xs text-slate-900 dark:text-slate-100 focus:outline-none focus:ring-2 focus:ring-slate-500 font-medium cursor-pointer">
+                  class="w-full bg-slate-50 dark:bg-slate-950 border border-slate-200 dark:border-slate-800 rounded-lg px-2 py-1.5 text-xs text-slate-900 dark:text-slate-100 focus:outline-none focus:ring-2 focus:ring-slate-500 font-medium cursor-pointer"
+                  :class="selectedAdNetwork !== 'all' ? 'border-slate-900 dark:border-slate-100' : ''">
             <option value="all">All Ad Networks</option>
             <option value="raptive">Raptive</option>
             <option value="mediavine">Mediavine</option>
@@ -205,7 +194,8 @@ export function getDomainsLeaderboardControlsHtml() {
           <div>
             <select x-model="selectedFolderId" aria-label="Filter by campaign folder"
                     @change="loadDomains(true)"
-                    class="w-full bg-slate-50 dark:bg-slate-950 border border-slate-200 dark:border-slate-800 rounded-lg px-2 py-1.5 text-xs text-slate-900 dark:text-slate-100 focus:outline-none focus:ring-2 focus:ring-slate-500 font-medium cursor-pointer">
+                    class="w-full bg-slate-50 dark:bg-slate-950 border border-slate-200 dark:border-slate-800 rounded-lg px-2 py-1.5 text-xs text-slate-900 dark:text-slate-100 focus:outline-none focus:ring-2 focus:ring-slate-500 font-medium cursor-pointer"
+                    :class="selectedFolderId ? 'border-slate-900 dark:border-slate-100' : ''">
               <option value="">All Folders</option>
               <template x-for="f in folders" :key="f.id">
                 <option :value="String(f.id)" :selected="String(f.id) === String(selectedFolderId)" x-text="f.name + ' (' + (f.item_count || f.keyword_count || 0) + ')'"></option>
@@ -247,7 +237,7 @@ export function getDomainsLeaderboardControlsHtml() {
         </div>
 
         <div>
-          <select x-model="savesFilter" aria-label="Filter by saves or velocity"
+          <select x-model="savesFilter" aria-label="Filter by cumulative saves"
                   @change="applyModularFilter()"
                   class="w-full bg-slate-50 dark:bg-slate-950 border border-slate-200 dark:border-slate-800 rounded-lg px-2 py-1.5 text-xs text-slate-900 dark:text-slate-100 focus:outline-none focus:ring-2 focus:ring-slate-500 font-medium cursor-pointer"
                   :class="savesFilter !== 'all' ? 'border-slate-900 dark:border-slate-100' : ''">
@@ -257,8 +247,19 @@ export function getDomainsLeaderboardControlsHtml() {
             <option value="ge_5k">5k+ saves</option>
             <option value="ge_10k">10k+ saves</option>
             <option value="ge_50k">50k+ saves</option>
-            <option value="vel_5">Total Daily Velocity +5/d+</option>
-            <option value="vel_20">Total Daily Velocity +20/d+</option>
+          </select>
+        </div>
+
+        <div>
+          <select x-model="velocityFilter" aria-label="Filter by daily velocity"
+                  @change="applyModularFilter()"
+                  class="w-full bg-slate-50 dark:bg-slate-950 border border-slate-200 dark:border-slate-800 rounded-lg px-2 py-1.5 text-xs text-slate-900 dark:text-slate-100 focus:outline-none focus:ring-2 focus:ring-slate-500 font-medium cursor-pointer"
+                  :class="velocityFilter !== 'all' ? 'border-slate-900 dark:border-slate-100' : ''">
+            <option value="all">Any Daily Velocity</option>
+            <option value="vel_5">+5/d+</option>
+            <option value="vel_20">+20/d+</option>
+            <option value="vel_50">+50/d+</option>
+            <option value="vel_100">+100/d+</option>
           </select>
         </div>
 
@@ -267,7 +268,6 @@ export function getDomainsLeaderboardControlsHtml() {
                   @change="loadDomains(true)"
                   class="w-full bg-slate-50 dark:bg-slate-950 border border-slate-200 dark:border-slate-800 rounded-lg px-2 py-1.5 text-xs text-slate-900 dark:text-slate-100 focus:outline-none focus:ring-2 focus:ring-slate-500 font-mono tabular-nums cursor-pointer">
             <option value="visibility">Sort: Visibility</option>
-            <option value="arbitrage_score">Sort: Opportunity Score</option>
             <option value="age_asc">Sort: Youngest</option>
             <option value="pins_count">Sort: Pins</option>
             <option value="saves">Sort: Saves</option>

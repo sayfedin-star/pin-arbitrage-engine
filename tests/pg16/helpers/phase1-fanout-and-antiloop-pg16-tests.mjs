@@ -5,7 +5,7 @@
  *  1. Sacred Schema Lock (36 public base tables, 0 matviews, 4 functions, 3 triggers)
  *  2. Warmed <10ms EXPLAIN (ANALYZE, BUFFERS, FORMAT JSON) on all 3 fan-out due-probes
  *  3. Prong 1 Anti-Loop & Reaper 1-to-1 Parity + trends_cache creator_profile_neg TTL
- *  4. Prong 2 60-Minute Cooldown Parity (probeDomainsDue vs domain-enrich scope SQL)
+ *  4. Prong 2 Unified 24-Hour Failed/Shielded Cooldown & 14-Day Resolved Refresh Parity (probeDomainsDue vs domain-enrich scope SQL)
  *  5. Prong 3 Fan-Out triggerSource='fanout' Parity (60d/30d, [0.90,1.10] jitter, 0=manual, 30d vs 7d)
  */
 
@@ -88,7 +88,7 @@ async function createTestWorkspace(tx, slug, extractionTargets = {}) {
 async function countDomainEnrichDue(tx, wid, { folderId = null, forceRefresh = false } = {}) {
   const scopeCte = buildWorkspaceExternalDomainsCteSql(wid, { folderId });
   const wWhere = buildWhoisDueWhereFrag({ forceRefresh });
-  const aWhere = buildAdsDueWhereFrag({ forceRefresh, retryFailedDays: 14 });
+  const aWhere = buildAdsDueWhereFrag({ forceRefresh });
   const [wRow] = await execComposedSql(tx, ['', ' ', ''], scopeCte, sqlFrag`SELECT COUNT(*)::int AS cnt FROM scoped_external_domains sed LEFT JOIN domain_facts df ON df.domain = sed.domain WHERE ${wWhere};`);
   const [aRow] = await execComposedSql(tx, ['', ' ', ''], scopeCte, sqlFrag`SELECT COUNT(*)::int AS cnt FROM scoped_external_domains sed LEFT JOIN domain_facts df ON df.domain = sed.domain WHERE ${aWhere};`);
   return { whoisDue: Number(wRow?.cnt || 0), adsDue: Number(aRow?.cnt || 0) };
@@ -231,7 +231,7 @@ export async function runPg16Phase1FanoutAndAntiloopTests(sql) {
     assert.deepEqual([(await probeCreatorsDue(tx, { workspaceId: ws.id })).has_due, await countDueCreatorMetricsTargets(tx, { workspaceId: ws.id })], [true, 1]);
   });
 
-  // 4. Prong 2 60-Minute Cooldown Parity (probeDomainsDue vs domain-enrich scope SQL)
+  // 4. Prong 2 Unified 24-Hour Failed/Shielded Cooldown & 14-Day Resolved Refresh Parity
   await withRolledBackTx(sql, async (tx) => {
     const ws = await createTestWorkspace(tx, 'pg16-p1-prong2-ws');
     const [kw] = await tx`INSERT INTO public.tracked_keywords (keyword, canonical_keyword) VALUES ('prong2 cooldown kw', 'prong2-cooldown-kw') RETURNING id;`;
@@ -247,38 +247,51 @@ export async function runPg16Phase1FanoutAndAntiloopTests(sql) {
     await tx`
       INSERT INTO public.domain_facts (domain, ad_network, ads_txt_status, lookup_status, age_status, age_days, domain_created_at, whois_checked_at, ads_checked_at, updated_at)
       VALUES
-        ('p2-whois-failed.com', 'mediavine', 'verified', 'failed', 'failed', NULL, NULL, NOW() - INTERVAL '15 minutes', NOW() - INTERVAL '15 minutes', NOW()),
-        ('p2-whois-shielded.com', 'protected', 'protected', 'pending', 'unchecked', NULL, NULL, NOW() - INTERVAL '25 minutes', NOW() - INTERVAL '25 minutes', NOW()),
-        ('p2-ads-failed.com', 'failed', 'failed', 'resolved', 'resolved', 800, NOW() - INTERVAL '800 days', NOW() - INTERVAL '20 minutes', NOW() - INTERVAL '20 minutes', NOW());
+        ('p2-whois-failed.com', 'mediavine', 'verified', 'failed', 'failed', NULL, NULL, NOW() - INTERVAL '12 hours', NOW() - INTERVAL '12 hours', NOW()),
+        ('p2-whois-shielded.com', 'protected', 'protected', 'pending', 'unchecked', NULL, NULL, NOW() - INTERVAL '18 hours', NOW() - INTERVAL '18 hours', NOW()),
+        ('p2-ads-failed.com', 'failed', 'failed', 'resolved', 'resolved', 800, NOW() - INTERVAL '800 days', NOW() - INTERVAL '12 hours', NOW() - INTERVAL '12 hours', NOW());
     `;
 
     assert.deepEqual(await probeDomainsDue(tx, { workspaceId: ws.id }), { due: 0, has_due: false, reason: 'fresh' });
     assert.deepEqual(await countDomainEnrichDue(tx, ws.id), { whoisDue: 0, adsDue: 0 });
 
-    await tx`UPDATE public.domain_facts SET whois_checked_at = NOW() - INTERVAL '65 minutes' WHERE domain = 'p2-whois-shielded.com';`;
+    // WHOIS failed & pending stay fresh at 23h and flip due at 25h (unified 24h cooldown)
+    await tx`UPDATE public.domain_facts SET whois_checked_at = NOW() - INTERVAL '23 hours' WHERE domain IN ('p2-whois-failed.com', 'p2-whois-shielded.com');`;
+    assert.equal((await probeDomainsDue(tx, { workspaceId: ws.id })).has_due, false);
+    assert.deepEqual(await countDomainEnrichDue(tx, ws.id), { whoisDue: 0, adsDue: 0 });
+
+    await tx`UPDATE public.domain_facts SET whois_checked_at = NOW() - INTERVAL '25 hours', updated_at = NOW() - INTERVAL '25 hours' WHERE domain = 'p2-whois-failed.com';`;
     assert.equal((await probeDomainsDue(tx, { workspaceId: ws.id })).has_due, true);
     assert.deepEqual(await countDomainEnrichDue(tx, ws.id), { whoisDue: 1, adsDue: 0 });
 
-    await tx`UPDATE public.domain_facts SET whois_checked_at = NOW() WHERE domain = 'p2-whois-shielded.com';`;
-    await tx`UPDATE public.domain_facts SET ads_checked_at = NOW() - INTERVAL '10 days', updated_at = NOW() - INTERVAL '10 days' WHERE domain = 'p2-ads-failed.com';`;
+    await tx`UPDATE public.domain_facts SET whois_checked_at = NOW(), updated_at = NOW() WHERE domain = 'p2-whois-failed.com';`;
+
+    // Ads failed stays fresh at 23h and flips due at 25h (unified 24h cooldown)
+    await tx`UPDATE public.domain_facts SET ads_checked_at = NOW() - INTERVAL '23 hours', updated_at = NOW() - INTERVAL '23 hours' WHERE domain = 'p2-ads-failed.com';`;
     assert.equal((await probeDomainsDue(tx, { workspaceId: ws.id })).has_due, false);
     assert.deepEqual(await countDomainEnrichDue(tx, ws.id), { whoisDue: 0, adsDue: 0 });
 
-    await tx`UPDATE public.domain_facts SET ads_checked_at = NOW() - INTERVAL '15 days', updated_at = NOW() - INTERVAL '15 days' WHERE domain = 'p2-ads-failed.com';`;
+    await tx`UPDATE public.domain_facts SET ads_checked_at = NOW() - INTERVAL '25 hours', updated_at = NOW() - INTERVAL '25 hours' WHERE domain = 'p2-ads-failed.com';`;
     assert.equal((await probeDomainsDue(tx, { workspaceId: ws.id })).has_due, true);
     assert.deepEqual(await countDomainEnrichDue(tx, ws.id), { whoisDue: 0, adsDue: 1 });
 
-    // P2-17: ad_network='protected' ads_checked_at cooldown parity (within 60m -> 0, 10d < 14d -> 0, 15d -> 1)
+    // Ads protected (WAF/HTML shielded) stays fresh at 23h and flips due at 25h (unified 24h cooldown)
     await tx`UPDATE public.domain_facts SET ads_checked_at = NOW(), updated_at = NOW() WHERE domain = 'p2-ads-failed.com';`;
-    await tx`UPDATE public.domain_facts SET ads_checked_at = NOW() - INTERVAL '25 minutes', updated_at = NOW() - INTERVAL '25 minutes' WHERE domain = 'p2-whois-shielded.com';`;
+    await tx`UPDATE public.domain_facts SET ads_checked_at = NOW() - INTERVAL '23 hours', updated_at = NOW() - INTERVAL '23 hours' WHERE domain = 'p2-whois-shielded.com';`;
     assert.equal((await probeDomainsDue(tx, { workspaceId: ws.id })).has_due, false);
     assert.deepEqual(await countDomainEnrichDue(tx, ws.id), { whoisDue: 0, adsDue: 0 });
 
-    await tx`UPDATE public.domain_facts SET ads_checked_at = NOW() - INTERVAL '10 days', updated_at = NOW() - INTERVAL '10 days' WHERE domain = 'p2-whois-shielded.com';`;
+    await tx`UPDATE public.domain_facts SET ads_checked_at = NOW() - INTERVAL '25 hours', updated_at = NOW() - INTERVAL '25 hours' WHERE domain = 'p2-whois-shielded.com';`;
+    assert.equal((await probeDomainsDue(tx, { workspaceId: ws.id })).has_due, true);
+    assert.deepEqual(await countDomainEnrichDue(tx, ws.id), { whoisDue: 0, adsDue: 1 });
+
+    // Resolved ads network keeps 14-day refresh cycle (10d -> fresh, 15d -> due)
+    await tx`UPDATE public.domain_facts SET ads_checked_at = NOW(), updated_at = NOW() WHERE domain = 'p2-whois-shielded.com';`;
+    await tx`UPDATE public.domain_facts SET ads_checked_at = NOW() - INTERVAL '10 days', updated_at = NOW() - INTERVAL '10 days' WHERE domain = 'p2-whois-failed.com';`;
     assert.equal((await probeDomainsDue(tx, { workspaceId: ws.id })).has_due, false);
     assert.deepEqual(await countDomainEnrichDue(tx, ws.id), { whoisDue: 0, adsDue: 0 });
 
-    await tx`UPDATE public.domain_facts SET ads_checked_at = NOW() - INTERVAL '15 days', updated_at = NOW() - INTERVAL '15 days' WHERE domain = 'p2-whois-shielded.com';`;
+    await tx`UPDATE public.domain_facts SET ads_checked_at = NOW() - INTERVAL '15 days', updated_at = NOW() - INTERVAL '15 days' WHERE domain = 'p2-whois-failed.com';`;
     assert.equal((await probeDomainsDue(tx, { workspaceId: ws.id })).has_due, true);
     assert.deepEqual(await countDomainEnrichDue(tx, ws.id), { whoisDue: 0, adsDue: 1 });
   });

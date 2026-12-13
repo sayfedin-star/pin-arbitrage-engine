@@ -80,15 +80,15 @@ export async function getDatabaseEnrichmentStats(sql, { workspaceId = null, thro
           FROM domain_intelligence_rollup r
           LEFT JOIN domain_facts df ON df.domain = r.domain
           WHERE r.workspace_id = ${wid}
-            AND LOWER(r.domain) <> 'uploaded by user'
-            AND NOT (REGEXP_REPLACE(LOWER(r.domain), '^www\\.', '') ~* ${PINTEREST_INTERNAL_DOMAIN_SQL_REGEX});
+            AND r.domain <> 'uploaded by user'
+            AND NOT (POSITION('pin' IN r.domain) > 0 AND r.domain ~* ${PINTEREST_INTERNAL_DOMAIN_SQL_REGEX});
         `
       : await sql`
           WITH distinct_rollup AS (
             SELECT DISTINCT domain
             FROM domain_intelligence_rollup
-            WHERE LOWER(domain) <> 'uploaded by user'
-              AND NOT (REGEXP_REPLACE(LOWER(domain), '^www\\.', '') ~* ${PINTEREST_INTERNAL_DOMAIN_SQL_REGEX})
+            WHERE domain <> 'uploaded by user'
+              AND NOT (POSITION('pin' IN domain) > 0 AND domain ~* ${PINTEREST_INTERNAL_DOMAIN_SQL_REGEX})
           )
           SELECT
             COUNT(*)::int AS total_domains,
@@ -217,7 +217,7 @@ async function hasWhoisDueDomains(sql, {
 /**
  * Fail-closed WHOIS batch loop used by `scripts/domain-enrich.mjs`:
  * - Propagates DB errors fail-closed (never treats DB error stats as `0` unchecked domains)
- * - Gates early exit on actual WHOIS due rows (`buildWhoisDueWhereFrag`) so 30d+ `'failed'` retries execute
+ * - Gates early exit on actual WHOIS due rows (`buildWhoisDueWhereFrag`) so 24h+ `'failed'` retries execute
  * - Accumulates `enriched` / `resolved` / `failed` counters BEFORE checking loop termination
  *   so final and single-batch runs (`<= batchSize` domains) report exact totals.
  */

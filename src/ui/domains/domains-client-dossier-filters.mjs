@@ -4,7 +4,16 @@
  */
 
 export function getDomainsClientDossierFilterMembers() {
-  return `        filteredDossierPins() {
+  return `        compareVelocityDesc(rawA, rawB) {
+          const av = this.normalizeVelocityVal(rawA);
+          const bv = this.normalizeVelocityVal(rawB);
+          if (av === null && bv === null) return 0;
+          if (av === null) return 1;
+          if (bv === null) return -1;
+          return bv - av;
+        },
+
+        filteredDossierPins() {
           const ranked = Array.isArray(this.dossierData && this.dossierData.ranked_pins) ? this.dossierData.ranked_pins : [];
           let list = [];
           if (this.dossierStatusFilter === 'active') {
@@ -40,9 +49,9 @@ export function getDomainsClientDossierFilterMembers() {
           if (sort === 'saves') {
             list.sort((a, b) => (Number(b.saves) || 0) - (Number(a.saves) || 0));
           } else if (sort === 'velocity') {
-            list.sort((a, b) => (Number(b.velocity) || 0) - (Number(a.velocity) || 0) || (Number(b.gains_7d) || 0) - (Number(a.gains_7d) || 0) || (Number(b.saves) || 0) - (Number(a.saves) || 0));
+            list.sort((a, b) => this.compareVelocityDesc(a.velocity, b.velocity) || (Number(b.gains_7d) || 0) - (Number(a.gains_7d) || 0) || (Number(b.saves) || 0) - (Number(a.saves) || 0));
           } else if (sort === 'gains_7d') {
-            list.sort((a, b) => (Number(b.gains_7d) || 0) - (Number(a.gains_7d) || 0) || (Number(b.velocity) || 0) - (Number(a.velocity) || 0));
+            list.sort((a, b) => (Number(b.gains_7d) || 0) - (Number(a.gains_7d) || 0) || this.compareVelocityDesc(a.velocity, b.velocity));
           } else if (sort === 'age_asc' || sort === 'age_desc') {
             const mult = sort === 'age_asc' ? -1 : 1;
             list.sort((a, b) => {
@@ -79,9 +88,11 @@ export function getDomainsClientDossierFilterMembers() {
         },
 
         filteredDossierArticles() {
+          const isOrganic = Boolean(this.dossierData && this.dossierData.summary && this.dossierData.summary.is_organic_vault);
           let list = Array.isArray(this.dossierData && this.dossierData.money_urls) ? [...this.dossierData.money_urls] : [];
+          const hasNonRoot = list.some(art => art && art.clean_slug && art.clean_slug !== '/');
           list = list
-            .filter(art => art.clean_slug && art.clean_slug !== '/')
+            .filter(art => art && (isOrganic || art.is_upload_board || (art.clean_slug && (!hasNonRoot || art.clean_slug !== '/'))))
             .map(art => {
               const pins = Array.isArray(art.pins) ? art.pins : [];
               return { ...art, pins, pins_count: pins.length };
@@ -108,6 +119,7 @@ export function getDomainsClientDossierFilterMembers() {
             list = list.filter(art => {
               const kws = art.keywords || art.target_keywords || [];
               return (art.clean_slug && art.clean_slug.toLowerCase().includes(q)) ||
+                (art.board_name && art.board_name.toLowerCase().includes(q)) ||
                 (art.sample_url && art.sample_url.toLowerCase().includes(q)) ||
                 (Array.isArray(art.angles_targeted) && art.angles_targeted.some(ang => ang.toLowerCase().includes(q))) ||
                 (Array.isArray(kws) && kws.some(kw => kw && kw.toLowerCase().includes(q))) ||
@@ -125,16 +137,20 @@ export function getDomainsClientDossierFilterMembers() {
             if (!times.length) return null;
             return newest ? Math.max(...times) : Math.min(...times);
           };
-          const getArtVel = (art) => (art.daily_velocity != null ? Number(art.daily_velocity) || 0 : (art.pins || []).reduce((acc, p) => acc + Math.max(0, Number(p.velocity || 0)), 0));
+          const getArtVel = (art) => {
+            if (art.daily_velocity !== undefined) return this.normalizeVelocityVal(art.daily_velocity);
+            const measured = (art.pins || []).map(p => this.normalizeVelocityVal(p.velocity)).filter(v => v !== null);
+            return measured.length > 0 ? measured.reduce((acc, v) => acc + v, 0) : null;
+          };
           const getArtG7 = (art) => (art.gains_7d != null ? Number(art.gains_7d) || 0 : (art.pins || []).reduce((acc, p) => acc + Number(p.gains_7d || 0), 0));
 
           const sort = this.dossierSort || 'saves';
           if (sort === 'saves') {
             list.sort((a, b) => (Number(b.total_saves) || 0) - (Number(a.total_saves) || 0));
           } else if (sort === 'velocity') {
-            list.sort((a, b) => getArtVel(b) - getArtVel(a) || getArtG7(b) - getArtG7(a) || (Number(b.total_saves) || 0) - (Number(a.total_saves) || 0));
+            list.sort((a, b) => this.compareVelocityDesc(getArtVel(a), getArtVel(b)) || getArtG7(b) - getArtG7(a) || (Number(b.total_saves) || 0) - (Number(a.total_saves) || 0));
           } else if (sort === 'gains_7d') {
-            list.sort((a, b) => getArtG7(b) - getArtG7(a) || getArtVel(b) - getArtVel(a));
+            list.sort((a, b) => getArtG7(b) - getArtG7(a) || this.compareVelocityDesc(getArtVel(a), getArtVel(b)));
           } else if (sort === 'multiplier') {
             list.sort((a, b) => (Number(b.pins_count) || 0) - (Number(a.pins_count) || 0));
           } else if (sort === 'rank') {
@@ -221,9 +237,9 @@ export function getDomainsClientDossierFilterMembers() {
           if (sort === 'saves') {
             list.sort((a, b) => (Number(b.total_saves) || 0) - (Number(a.total_saves) || 0));
           } else if (sort === 'velocity') {
-            list.sort((a, b) => (Number(b.daily_velocity) || 0) - (Number(a.daily_velocity) || 0) || (Number(b.gains_7d) || 0) - (Number(a.gains_7d) || 0) || (Number(b.total_saves) || 0) - (Number(a.total_saves) || 0));
+            list.sort((a, b) => this.compareVelocityDesc(a.daily_velocity, b.daily_velocity) || (Number(b.gains_7d) || 0) - (Number(a.gains_7d) || 0) || (Number(b.total_saves) || 0) - (Number(a.total_saves) || 0));
           } else if (sort === 'gains_7d') {
-            list.sort((a, b) => (Number(b.gains_7d) || 0) - (Number(a.gains_7d) || 0) || (Number(b.daily_velocity) || 0) - (Number(a.daily_velocity) || 0));
+            list.sort((a, b) => (Number(b.gains_7d) || 0) - (Number(a.gains_7d) || 0) || this.compareVelocityDesc(a.daily_velocity, b.daily_velocity));
           } else if (sort === 'multiplier') {
             list.sort((a, b) => (Number(b.active_slots) || 0) - (Number(a.active_slots) || 0) || (Number(b.displaced_slots) || 0) - (Number(a.displaced_slots) || 0));
           } else if (sort === 'rank') {

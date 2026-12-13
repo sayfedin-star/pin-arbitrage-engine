@@ -86,7 +86,51 @@ export function escapeSqlLike(str) {
   return escapeSqlWildcards(str.trim().toLowerCase());
 }
 
+const LINKLESS_DOMAIN_TOKENS = new Set([
+  'uploaded by user',
+  'uploaded by pinner',
+  'uploaded-by-user',
+  'organic'
+]);
+
+function isLinklessDomainToken(raw) {
+  if (typeof raw !== 'string') return false;
+  return LINKLESS_DOMAIN_TOKENS.has(raw.trim().toLowerCase());
+}
+
+function parseValidRegDateIso(raw, { minYear = 1985, nowMs = Date.now() } = {}) {
+  if (!raw) return null;
+  const parsed = new Date(typeof raw === 'string' ? raw.trim() : raw);
+  const ts = parsed.getTime();
+  if (!Number.isFinite(ts) || parsed.getUTCFullYear() < minYear || ts > nowMs + 86400000) {
+    return null;
+  }
+  return parsed.toISOString();
+}
+
+function parseOptionalDateIso(raw) {
+  if (!raw) return null;
+  const parsed = new Date(typeof raw === 'string' ? raw.trim() : raw);
+  return Number.isFinite(parsed.getTime()) ? parsed.toISOString() : null;
+}
+
+function extractRdapEventDates(events) {
+  const list = Array.isArray(events) ? events : [];
+  const findByAction = (actions) => list.find((e) => actions.includes(String(e?.eventAction || '').trim().toLowerCase()));
+  const regEvent = findByAction(['registration', 'created']);
+  const updEvent = findByAction(['last changed', 'last update']);
+  const expEvent = findByAction(['expiration']);
+  return {
+    createdAt: regEvent?.eventDate || null,
+    updatedAt: updEvent?.eventDate || null,
+    expiresAt: expEvent?.eventDate || null
+  };
+}
+
 const WHOIS_SERVERS = {
+  com: 'whois.verisign-grs.com',
+  net: 'whois.verisign-grs.com',
+  org: 'whois.pir.org',
   me: 'whois.nic.me',
   co: 'whois.nic.co',
   io: 'whois.nic.io',
@@ -95,6 +139,9 @@ const WHOIS_SERVERS = {
   uk: 'whois.nic.uk',
   de: 'whois.denic.de',
   fr: 'whois.nic.fr',
+  au: 'whois.auda.org.au',
+  nl: 'whois.domain-registry.nl',
+  eu: 'whois.eu',
   app: 'whois.nic.google',
   dev: 'whois.nic.google'
 };
@@ -105,7 +152,7 @@ const WHOIS_SERVERS = {
  */
 export async function queryWhoisSocket(cleanDomain, socketOpts = {}) {
   try {
-    if (!cleanDomain || typeof net.createConnection !== 'function') return null;
+    if (!cleanDomain || isLinklessDomainToken(cleanDomain) || typeof net.createConnection !== 'function') return null;
 
     const tld = cleanDomain.split('.').pop().toLowerCase();
     if (!/^[a-z]{2,24}$/.test(tld)) return null;
@@ -179,6 +226,7 @@ export async function queryWhoisSocket(cleanDomain, socketOpts = {}) {
  */
 export async function queryWhoisHttpsRdap(cleanDomain, { fetchImpl = safeExternalFetch } = {}) {
   try {
+    if (!cleanDomain || isLinklessDomainToken(cleanDomain)) return null;
     const res = await fetchImpl(`https://rdap.org/domain/${encodeURIComponent(cleanDomain)}`, {
       headers: {
         'Accept': 'application/rdap+json, application/json',
@@ -194,18 +242,7 @@ export async function queryWhoisHttpsRdap(cleanDomain, { fetchImpl = safeExterna
     const data = await readBoundedJsonResponse(res, 512 * 1024);
     if (!data) return null;
 
-    let createdAt = null;
-    let updatedAt = null;
-    let expiresAt = null;
-
-    if (Array.isArray(data.events)) {
-      const regEvent = data.events.find(e => e.eventAction === 'registration' || e.eventAction === 'created');
-      const updEvent = data.events.find(e => e.eventAction === 'last changed' || e.eventAction === 'last update');
-      const expEvent = data.events.find(e => e.eventAction === 'expiration');
-      if (regEvent?.eventDate) createdAt = regEvent.eventDate;
-      if (updEvent?.eventDate) updatedAt = updEvent.eventDate;
-      if (expEvent?.eventDate) expiresAt = expEvent.eventDate;
-    }
+    const { createdAt, updatedAt, expiresAt } = extractRdapEventDates(data.events);
 
     return {
       createdAt,
@@ -219,24 +256,37 @@ export async function queryWhoisHttpsRdap(cleanDomain, { fetchImpl = safeExterna
 }
 
 /**
- * Multi-tier registration date resolver (Authoritative Registry RDAP -> Socket WHOIS / HTTPS RDAP -> Domainee -> crt.sh).
+ * Multi-tier registration date resolver:
+ * Tier 1: SSRF-guarded HTTPS RDAP primary (authoritative registry RDAP -> rdap.org HTTPS RDAP)
+ * Tier 2: SSRF-guarded port-43 TLD Socket WHOIS fallback
+ * Tier 3: Fallback multi-TLD gateway (api.domainee.dev)
+ * Tier 4: Bounded 2 MiB Certificate Transparency (crt.sh) earliest-cert lower-bound fallback ONLY
+ *         when registrar dates are unavailable/redacted.
  */
-export async function resolveDomainRegistrationDates(cleanDomain, { fetchImpl = safeExternalFetch, skipSocketWhois = false } = {}) {
+export async function resolveDomainRegistrationDates(
+  cleanDomain,
+  { fetchImpl = safeExternalFetch, queryWhoisSocketFn = queryWhoisSocket, skipSocketWhois = false } = {}
+) {
+  if (!cleanDomain || isLinklessDomainToken(cleanDomain)) {
+    return { created: null, updated: null, expires: null, ageDays: null, ageYears: null, source: null };
+  }
+
   let created = null;
   let updated = null;
   let expires = null;
   let ageDays = null;
   let ageYears = null;
-  let source = 'domainee';
+  let source = null;
 
-  const tld = cleanDomain.split('.').pop();
+  const tld = cleanDomain.split('.').pop().toLowerCase();
 
-  // Tier 1: Direct Authoritative Registry RDAP (Sub-second latency, zero Cloudflare blocking)
+  // Tier 1a: Direct Authoritative Registry HTTPS RDAP (sub-second latency, zero Cloudflare blocking)
   let directRdapUrl = null;
   if (tld === 'com') directRdapUrl = `https://rdap.verisign.com/com/v1/domain/${encodeURIComponent(cleanDomain)}`;
   else if (tld === 'net') directRdapUrl = `https://rdap.verisign.com/net/v1/domain/${encodeURIComponent(cleanDomain)}`;
   else if (tld === 'org') directRdapUrl = `https://rdap.publicinterestregistry.org/rdap/domain/${encodeURIComponent(cleanDomain)}`;
   else if (['info', 'pro', 'mobi', 'live', 'life'].includes(tld)) directRdapUrl = `https://rdap.identitydigital.services/rdap/domain/${encodeURIComponent(cleanDomain)}`;
+  else if (['app', 'dev', 'page', 'how', 'day'].includes(tld)) directRdapUrl = `https://pubapi.registry.google/rdap/domain/${encodeURIComponent(cleanDomain)}`;
 
   if (directRdapUrl) {
     try {
@@ -250,56 +300,56 @@ export async function resolveDomainRegistrationDates(cleanDomain, { fetchImpl = 
       });
       if (rdapRes.ok) {
         const rdap = await readBoundedJsonResponse(rdapRes, 512 * 1024);
-        const events = Array.isArray(rdap?.events) ? rdap.events : [];
-        const regEvent = events.find(e => e.eventAction === 'registration');
-        const updEvent = events.find(e => e.eventAction === 'last changed');
-        const expEvent = events.find(e => e.eventAction === 'expiration');
-        if (regEvent?.eventDate) {
-          created = regEvent.eventDate;
-          updated = updEvent?.eventDate || null;
-          expires = expEvent?.eventDate || null;
-          source = (tld === 'com' || tld === 'net') ? 'verisign' : (tld === 'org' ? 'pir' : 'identity_digital');
+        const dates = extractRdapEventDates(rdap?.events);
+        const validCreated = parseValidRegDateIso(dates.createdAt);
+        if (validCreated) {
+          created = validCreated;
+          updated = parseOptionalDateIso(dates.updatedAt);
+          expires = parseOptionalDateIso(dates.expiresAt);
+          source = (tld === 'com' || tld === 'net')
+            ? 'verisign'
+            : (tld === 'org' ? 'pir' : (['app', 'dev', 'page', 'how', 'day'].includes(tld) ? 'google_rdap' : 'identity_digital'));
         }
-      } else if (rdapRes.body) {
+      } else if (rdapRes.body && !rdapRes.bodyUsed) {
         await rdapRes.body.cancel().catch(() => {});
       }
     } catch (_) {}
   }
 
-  // Tier 2: Direct Socket WHOIS or HTTPS RDAP for ccTLDs (.me, .co, .io, .ai, etc.)
+  // Tier 1b: SSRF-guarded HTTPS RDAP Primary Bootstrap (rdap.org) for ccTLDs / unmapped registries / direct fallback
+  if (!created) {
+    try {
+      const rdap = await queryWhoisHttpsRdap(cleanDomain, { fetchImpl });
+      const validCreated = parseValidRegDateIso(rdap?.createdAt);
+      if (validCreated) {
+        created = validCreated;
+        updated = parseOptionalDateIso(rdap?.updatedAt);
+        expires = parseOptionalDateIso(rdap?.expiresAt);
+        source = 'https_rdap';
+      }
+    } catch (_) {}
+  }
+
+  // Tier 2: SSRF-guarded Direct Port-43 TLD Socket WHOIS fallback
   if (!created && !skipSocketWhois) {
     try {
-      const whoisRaw = await queryWhoisSocket(cleanDomain);
+      const whoisRaw = await queryWhoisSocketFn(cleanDomain);
       if (whoisRaw) {
-        const regMatch = whoisRaw.match(/(?:Creation Date|Created On|Registration Time|Registered on|registered):\s*([^\r\n]+)/i);
-        const updMatch = whoisRaw.match(/(?:Updated Date|Last Updated On|Last Modified):\s*([^\r\n]+)/i);
-        const expMatch = whoisRaw.match(/(?:Registry Expiry Date|Registrar Registration Expiration Date|Expiration Date|Expires on):\s*([^\r\n]+)/i);
-        if (regMatch?.[1]) {
-          const parsed = new Date(regMatch[1].trim());
-          if (!isNaN(parsed.getTime())) {
-            created = parsed.toISOString();
-            updated = (updMatch?.[1] && !isNaN(new Date(updMatch[1].trim()).getTime())) ? new Date(updMatch[1].trim()).toISOString() : null;
-            expires = (expMatch?.[1] && !isNaN(new Date(expMatch[1].trim()).getTime())) ? new Date(expMatch[1].trim()).toISOString() : null;
-            source = 'whois_socket';
-          }
-        }
-      }
-      if (!created) {
-        const rdap = await queryWhoisHttpsRdap(cleanDomain);
-        if (rdap?.createdAt) {
-          const parsed = new Date(rdap.createdAt);
-          if (!isNaN(parsed.getTime())) {
-            created = parsed.toISOString();
-            updated = (rdap.updatedAt && !isNaN(new Date(rdap.updatedAt).getTime())) ? new Date(rdap.updatedAt).toISOString() : null;
-            expires = (rdap.expiresAt && !isNaN(new Date(rdap.expiresAt).getTime())) ? new Date(rdap.expiresAt).toISOString() : null;
-            source = 'https_rdap';
-          }
+        const regMatch = whoisRaw.match(/(?:^|\n)\s*(?:Creation Date|Created On|Registration Time|Registered on|Domain Registration Date|registered|created):\s*([^\r\n]+)/i);
+        const updMatch = whoisRaw.match(/(?:^|\n)\s*(?:Updated Date|Last Updated On|Last Modified|Last Updated|Changed):\s*([^\r\n]+)/i);
+        const expMatch = whoisRaw.match(/(?:^|\n)\s*(?:Registry Expiry Date|Registrar Registration Expiration Date|Expiration Date|Expiry Date|Expires on|Renewal Date|paid-till):\s*([^\r\n]+)/i);
+        const validCreated = parseValidRegDateIso(regMatch?.[1]);
+        if (validCreated) {
+          created = validCreated;
+          updated = parseOptionalDateIso(updMatch?.[1]);
+          expires = parseOptionalDateIso(expMatch?.[1]);
+          source = 'whois_socket';
         }
       }
     } catch (_) {}
   }
 
-  // Tier 3: Primary Multi-TLD Resolver Gateway (api.domainee.dev)
+  // Tier 3: Fallback Multi-TLD Resolver Gateway (api.domainee.dev)
   if (!created) {
     try {
       const apiUrl = `https://api.domainee.dev/v1/tools/domain-age-checker?domain=${encodeURIComponent(`http://${cleanDomain}/`)}`;
@@ -315,21 +365,23 @@ export async function resolveDomainRegistrationDates(cleanDomain, { fetchImpl = 
       if (res.ok) {
         const payload = await readBoundedJsonResponse(res, 512 * 1024);
         const d = payload?.data || payload;
-        if (payload?.ok !== false && d?.created) {
-          created = d.created;
-          updated = d.updated || null;
-          expires = d.expires || null;
+        const validCreated = payload?.ok !== false ? parseValidRegDateIso(d?.created) : null;
+        if (validCreated) {
+          created = validCreated;
+          updated = parseOptionalDateIso(d.updated);
+          expires = parseOptionalDateIso(d.expires);
           ageDays = Number(d.ageDays) > 0 ? Math.round(Number(d.ageDays)) : null;
           ageYears = Number(d.ageYears) > 0 ? Number(Number(d.ageYears).toFixed(2)) : null;
           source = 'domainee';
         }
-      } else if (res.body) {
+      } else if (res.body && !res.bodyUsed) {
         await res.body.cancel().catch(() => {});
       }
     } catch (_) {}
   }
 
-  // Tier 4: Certificate Transparency Logs (crt.sh) - Crucial for privacy-protected domains
+  // Tier 4: Bounded 2 MiB Certificate Transparency Logs (crt.sh) earliest-certificate lower-bound fallback
+  // ONLY invoked when registrar dates across Tiers 1-3 are unavailable or redacted.
   if (!created) {
     let crtRes;
     try {
@@ -357,7 +409,7 @@ export async function resolveDomainRegistrationDates(cleanDomain, { fetchImpl = 
             source = 'crt_sh';
           }
         }
-      } else if (crtRes.body) {
+      } else if (crtRes.body && !crtRes.bodyUsed) {
         await crtRes.body.cancel().catch(() => {});
       }
     } catch (crtErr) {

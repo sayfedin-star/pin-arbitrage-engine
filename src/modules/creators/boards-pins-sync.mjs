@@ -28,6 +28,7 @@ import {
 } from './boards-read-and-detail.mjs';
 import {
   isRateLimitOrForbidden,
+  isPidgetsRateLimited,
   readHostBreakerSafe,
   tripBreakerSafe,
   hydrateAndPersistBoardPins,
@@ -99,6 +100,8 @@ export async function syncCompetitorBoardPins(
   let circuitBreakerHost = null;
   let rssDegraded = Boolean(rssState?.disabled);
   let pubDatesMap = new Map();
+  let pidgetsForbiddenSkipped = false;
+  let sectionsSkippedForbidden = 0;
   const sharedRssState = rssState || { disabled: false };
 
   // Stage 1: Zero-cookie Pidgets board pins + isolated RSS <pubDate> + Sections
@@ -127,6 +130,8 @@ export async function syncCompetitorBoardPins(
       truncatedByBudget = stage1.truncatedByBudget;
       rssDegraded = Boolean(rssDegraded || stage1.rssDegraded);
       pubDatesMap = stage1.pubDatesMap;
+      pidgetsForbiddenSkipped = Boolean(stage1.pidgetsForbiddenSkipped);
+      sectionsSkippedForbidden = Number(stage1.sectionsSkippedForbidden || 0);
     }
   }
 
@@ -222,7 +227,11 @@ export async function syncCompetitorBoardPins(
   }
 
   let boardStats = null;
-  if (numericId && resolvedBoardId && !truncatedByBudget && !rateLimited && !signal?.aborted && (totalFetched > 0 || Number(board?.pin_count || 0) === 0)) {
+  if (
+    numericId && resolvedBoardId && !truncatedByBudget && !rateLimited && !signal?.aborted &&
+    !(pidgetsForbiddenSkipped && totalFetched === 0) &&
+    (totalFetched > 0 || Number(board?.pin_count || 0) === 0)
+  ) {
     try {
       boardStats = await recomputeBoardTotalsAndGains(sql, numericId, resolvedBoardId);
     } catch (statsErr) {
@@ -238,6 +247,8 @@ export async function syncCompetitorBoardPins(
     ...(rateLimitedHost ? { rate_limited_host: rateLimitedHost } : {}),
     ...(circuitBreakerHost ? { circuit_breaker_host: circuitBreakerHost } : {}),
     ...(rssDegraded ? { rss_degraded: true } : {}),
+    ...(pidgetsForbiddenSkipped ? { pidgets_skipped_403: true } : {}),
+    ...(sectionsSkippedForbidden > 0 ? { sections_skipped_403: sectionsSkippedForbidden } : {}),
     truncated_by_budget: truncatedByBudget, stopped_reason: stoppedReason, board_stats: boardStats
   };
 }
@@ -399,10 +410,14 @@ export async function syncAllCompetitorBoardPins(
       errors.push({ stage: 'board_feed', board_id: bId, board_name: bName, message: safeMsg });
       if (err?.code === 'CIRCUIT_BREAKER_OPEN') {
         truncatedByBudget = true; stoppedReason = 'circuit_breaker_open'; abortFanout = true;
-      } else if (isRateLimitOrForbidden(err?.status, err?.message)) {
-        const errHost = err?.host || 'www';
-        await tripBreakerSafe(env, `Board sync exception (@${cleanUsername}): ${safeMsg}`, 900, errHost, 'syncAllCompetitorBoardPins');
-        truncatedByBudget = true; stoppedReason = 'rate_limited'; abortFanout = true;
+      } else if (isRateLimitOrForbidden(err?.status, err?.message) || err?.rate_limited === true) {
+        const rawHost = String(err?.host || 'www').trim().toLowerCase() || 'www';
+        const isPidgetsHost = rawHost === 'pidgets' || rawHost === 'widgets' || rawHost === 'widgets.pinterest.com';
+        const isIsolatedPidgets403 = isPidgetsHost && !isPidgetsRateLimited(err?.status, err?.message, err?.rate_limited);
+        if (!isIsolatedPidgets403) {
+          await tripBreakerSafe(env, `Board sync exception (@${cleanUsername}): ${safeMsg}`, 900, isPidgetsHost ? 'pidgets' : rawHost, 'syncAllCompetitorBoardPins');
+          truncatedByBudget = true; stoppedReason = 'rate_limited'; abortFanout = true;
+        }
       }
     }
   })));

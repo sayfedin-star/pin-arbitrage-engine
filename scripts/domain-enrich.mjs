@@ -58,13 +58,24 @@ function computeDomainShardCount(dueCount) {
   return Math.min(MAX_DOMAIN_SHARDS, Math.max(1, Math.ceil(n / 45)));
 }
 
+function parseScopedIdArg(rawValue, label) {
+  if (rawValue === undefined || rawValue === null) return null;
+  const trimmed = String(rawValue).trim();
+  if (!trimmed || trimmed.toLowerCase() === 'all') return null;
+  const parsed = parseStrictPositiveInt(trimmed);
+  if (parsed === null) {
+    throw new Error(`Invalid ${label}="${rawValue}" for domain-enrich.mjs. Expected "all" or a positive integer.`);
+  }
+  return parsed;
+}
+
 /**
  * Parses and validates `--mode=full|all|whois|ads|ads_txt|rollup` plus `--plan`, `--skip-rollup`,
  * `--batch`, `--concurrency`, `--max`/`--max-limit`, `--force`/`--force-refresh`,
  * `--workspace-id`, `--folder-id`, `--worker-index`/`--shard-index`, `--worker-total`/`--shard-total`,
- * and `--trigger-source`.
+ * and `--trigger-source`. Fails closed if an explicit workspace or folder ID is malformed.
  */
-function parseDomainEnrichArgs(argv = process.argv.slice(2), env = process.env) {
+export function parseDomainEnrichArgs(argv = process.argv.slice(2), env = process.env) {
   const { flags } = parseCliFlags(argv, {
     booleanFlags: ['plan', 'skip-rollup', 'force', 'force-refresh']
   });
@@ -81,10 +92,14 @@ function parseDomainEnrichArgs(argv = process.argv.slice(2), env = process.env) 
   const parsedConcurrency = flags.concurrency !== undefined ? parseInt(String(flags.concurrency), 10) : NaN;
   const rawMax = flags['max-limit'] ?? flags.max_limit ?? flags.max ?? env?.MAX_LIMIT;
   const parsedMax = rawMax !== undefined && String(rawMax).trim() !== '' ? parseInt(String(rawMax), 10) : NaN;
-  const workspaceId = parseStrictPositiveInt(
-    flags['workspace-id'] ?? flags.workspace_id ?? env?.WORKSPACE_ID ?? env?.ENRICH_WORKSPACE_ID
+  const workspaceId = parseScopedIdArg(
+    flags['workspace-id'] ?? flags.workspace_id ?? env?.WORKSPACE_ID ?? env?.ENRICH_WORKSPACE_ID,
+    '--workspace-id'
   );
-  const folderId = parseStrictPositiveInt(flags['folder-id'] ?? flags.folder_id ?? env?.FOLDER_ID);
+  const folderId = parseScopedIdArg(
+    flags['folder-id'] ?? flags.folder_id ?? env?.FOLDER_ID,
+    '--folder-id'
+  );
   const forceRefresh = parseBoolArg(flags['force-refresh'] ?? flags.force_refresh ?? flags.force ?? env?.FORCE_REFRESH);
   const skipRollup = parseBoolArg(flags['skip-rollup'] ?? flags.skip_rollup ?? env?.SKIP_ROLLUP);
   const triggerSource = String(flags['trigger-source'] ?? flags.trigger_source ?? env?.TRIGGER_SOURCE ?? 'manual').trim().toLowerCase() || 'manual';
@@ -114,10 +129,10 @@ function parseDomainEnrichArgs(argv = process.argv.slice(2), env = process.env) 
 }
 
 /**
- * Stage 0 Planner (`--plan`): counts due WHOIS & ads.txt domains under the exact 60-minute
- * cooldown and emits 0..4 shards to `GITHUB_OUTPUT`.
+ * Stage 0 Planner (`--plan`): counts due WHOIS & ads.txt domains under the unified 24-hour
+ * failed/shielded cooldown and emits 0..4 shards to `GITHUB_OUTPUT`.
  */
-async function runDomainEnrichPlan(sql, parsed) {
+export async function runDomainEnrichPlan(sql, parsed) {
   let whoisDue = 0;
   let adsDue = 0;
   const scopeCte = parsed.mode !== 'rollup'
@@ -137,7 +152,7 @@ async function runDomainEnrichPlan(sql, parsed) {
       whoisDue = Number(wRow?.cnt || 0);
     }
     if (parsed.mode === 'ads' || parsed.mode === 'all') {
-      const aWhere = buildAdsDueWhereFrag({ forceRefresh: parsed.forceRefresh, retryFailedDays: 14 });
+      const aWhere = buildAdsDueWhereFrag({ forceRefresh: parsed.forceRefresh });
       const aTail = sqlFrag`
         SELECT COUNT(*)::int AS cnt
         FROM scoped_external_domains sed

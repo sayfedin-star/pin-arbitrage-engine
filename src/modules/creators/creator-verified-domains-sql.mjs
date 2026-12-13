@@ -13,6 +13,7 @@ import {
   toSafePrimitiveString
 } from '../../domain/normalizers.mjs';
 import {
+  SHARED_MULTI_TENANT_HOSTS_SQL_ARRAY,
   isSharedMultiTenantHost,
   resolveCreatorVerifiedDomains
 } from '../../domain/verified-domain-ownership.mjs';
@@ -71,12 +72,23 @@ export async function resolveCreatorVerifiedDomainsFromDb(sql, {
   const numericCompId = Number.isInteger(Number(compId)) && Number(compId) > 0 ? Number(compId) : null;
   const meta = parseMetaObj(metadata);
   const metadataClaimed = Array.isArray(meta.claimed_domains) ? meta.claimed_domains : [];
+  const preResolved = resolveCreatorVerifiedDomains({
+    username: cleanUsername,
+    websiteUrl: toSafePrimitiveString(websiteUrl),
+    domainVerified: meta.domain_verified === true,
+    isVerifiedMerchant: Boolean(meta.is_verified_merchant),
+    metadataClaimedDomains: metadataClaimed
+  });
+  const alreadyKnownDomains = preResolved.verifiedDomains;
 
   let cachedDomains = [];
   let pinClaimedDomains = [];
 
   if (typeof sql === 'function' && cleanUsername) {
-    const scopePinFilterSql = safeWid !== null ? workspaceOwnsVisiblePinSql(sql, safeWid, 'ump') : sql`TRUE`;
+    const scopePinFilterForUnnestSql = safeWid !== null ? workspaceOwnsVisiblePinSql(sql, safeWid, 'u') : sql`TRUE`;
+    const isUnscoped = safeWid === null;
+    const useBoardSweep = Boolean(effectiveFullSweep && numericCompId);
+    const boardCompId = numericCompId || 0;
     try {
       const [cacheRows, pinClaimRows] = await Promise.all([
         safeWid !== null
@@ -91,28 +103,84 @@ export async function resolveCreatorVerifiedDomainsFromDb(sql, {
             `
           : Promise.resolve([]),
         sql`
-          SELECT DISTINCT claimed_domain
-          FROM (
-            SELECT ump.clean_domain AS claimed_domain
+          WITH board_pin_ids AS MATERIALIZED (
+            SELECT DISTINCT cbp.pin_id
             FROM competitor_board_pins cbp
-            JOIN universal_master_pins ump ON ump.pin_id = cbp.pin_id
-            WHERE ${Boolean(effectiveFullSweep && numericCompId)} = TRUE
-              AND cbp.competitor_id = ${numericCompId || 0}
-              AND ump.clean_domain IS NOT NULL
-              AND ump.clean_domain <> ''
-              AND jsonb_typeof(ump.metadata) = 'object'
-              AND LOWER(TRIM(BOTH FROM REPLACE(COALESCE(ump.metadata->'domain_official_user'->>'username', ''), '@', ''))) = ${cleanUsername}
-            UNION
-            SELECT ump.clean_domain AS claimed_domain
+            WHERE ${useBoardSweep} = TRUE
+              AND cbp.competitor_id = ${boardCompId}
+          ),
+          creator_pins AS MATERIALIZED (
+            SELECT
+              ump.pin_id,
+              REGEXP_REPLACE(LOWER(BTRIM(COALESCE(ump.clean_domain, ''))), '^www\\.', '') AS norm_domain,
+              CASE
+                WHEN ump.clean_domain IS NOT NULL
+                  AND ump.clean_domain <> ''
+                  AND NOT (REGEXP_REPLACE(LOWER(BTRIM(ump.clean_domain)), '^www\\.', '') = ANY(${SHARED_MULTI_TENANT_HOSTS_SQL_ARRAY}::text[]))
+                  AND NOT (REGEXP_REPLACE(LOWER(BTRIM(ump.clean_domain)), '^www\\.', '') = ANY(${alreadyKnownDomains}::text[]))
+                  AND jsonb_typeof(ump.metadata) = 'object'
+                  AND (ump.metadata ? 'domain_official_user')
+                THEN LOWER(TRIM(BOTH FROM REPLACE(COALESCE(ump.metadata->'domain_official_user'->>'username', ''), '@', '')))
+                ELSE ''
+              END AS official_user
             FROM universal_master_pins ump
             WHERE LOWER(TRIM(BOTH FROM REPLACE(COALESCE(ump.creator_username, '')::text, '@', ''))) = ${cleanUsername}
-              AND ${scopePinFilterSql}
+          ),
+          creator_board_claimed AS MATERIALIZED (
+            SELECT DISTINCT cp.norm_domain AS claimed_domain
+            FROM creator_pins cp
+            JOIN board_pin_ids bp ON bp.pin_id = cp.pin_id
+            WHERE cp.norm_domain <> ''
+              AND cp.official_user = ${cleanUsername}
+          ),
+          board_only_pin_ids AS MATERIALIZED (
+            SELECT bp.pin_id
+            FROM board_pin_ids bp
+            WHERE NOT EXISTS (SELECT 1 FROM creator_pins cp WHERE cp.pin_id = bp.pin_id)
+          ),
+          board_only_claimed AS (
+            SELECT DISTINCT REGEXP_REPLACE(LOWER(BTRIM(ump.clean_domain)), '^www\\.', '') AS claimed_domain
+            FROM universal_master_pins ump
+            WHERE EXISTS (SELECT 1 FROM board_only_pin_ids)
+              AND ump.pin_id = ANY(ARRAY(SELECT pin_id FROM board_only_pin_ids))
               AND ump.clean_domain IS NOT NULL
               AND ump.clean_domain <> ''
+              AND NOT (REGEXP_REPLACE(LOWER(BTRIM(ump.clean_domain)), '^www\\.', '') = ANY(${SHARED_MULTI_TENANT_HOSTS_SQL_ARRAY}::text[]))
+              AND NOT (REGEXP_REPLACE(LOWER(BTRIM(ump.clean_domain)), '^www\\.', '') = ANY(${alreadyKnownDomains}::text[]))
+              AND NOT EXISTS (
+                SELECT 1 FROM creator_board_claimed cbc
+                WHERE cbc.claimed_domain = REGEXP_REPLACE(LOWER(BTRIM(ump.clean_domain)), '^www\\.', '')
+              )
               AND jsonb_typeof(ump.metadata) = 'object'
+              AND (ump.metadata ? 'domain_official_user')
               AND LOWER(TRIM(BOTH FROM REPLACE(COALESCE(ump.metadata->'domain_official_user'->>'username', ''), '@', ''))) = ${cleanUsername}
-          ) c
-          WHERE claimed_domain IS NOT NULL AND claimed_domain <> ''
+          ),
+          extra_creator_domains AS (
+            SELECT
+              cp.norm_domain AS claimed_domain,
+              ARRAY_AGG(cp.pin_id) AS pin_ids
+            FROM creator_pins cp
+            WHERE cp.norm_domain <> ''
+              AND cp.official_user = ${cleanUsername}
+              AND NOT EXISTS (SELECT 1 FROM creator_board_claimed cbc WHERE cbc.claimed_domain = cp.norm_domain)
+              AND NOT EXISTS (SELECT 1 FROM board_pin_ids bp WHERE bp.pin_id = cp.pin_id)
+            GROUP BY cp.norm_domain
+          ),
+          extra_creator_claimed AS (
+            SELECT ecd.claimed_domain
+            FROM extra_creator_domains ecd
+            WHERE ${isUnscoped} = TRUE
+               OR EXISTS (
+                 SELECT 1
+                 FROM UNNEST(ecd.pin_ids) AS u(pin_id)
+                 WHERE ${scopePinFilterForUnnestSql}
+               )
+          )
+          SELECT claimed_domain FROM creator_board_claimed
+          UNION
+          SELECT claimed_domain FROM board_only_claimed
+          UNION
+          SELECT claimed_domain FROM extra_creator_claimed
           LIMIT 50;
         `
       ]);

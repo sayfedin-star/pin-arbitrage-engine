@@ -43,58 +43,13 @@ import {
   getCreatorCachedOrFetch,
   guardDirectModeCircuitBreaker,
   invalidateCreatorsCache,
+  paginateBoardsList,
+  resolveBoardTargetFromRow,
   resolveCreatorTarget,
   resolveExplicitNonEmptyString
 } from './creators-route-helpers.mjs';
 
 const VALID_BOARD_SORTS = new Set(['growing_7d', 'saves_desc', 'repins_desc', 'age_asc', 'pins_desc']);
-
-function resolveBoardTargetFromRow(boardRow, fallbackUsername = '', querySlug = '') {
-  let boardOwner = '';
-  let boardSlug = '';
-  const rawUrl = String(boardRow?.url || '').trim();
-  if (rawUrl) {
-    const pathPart = /^https?:\/\//i.test(rawUrl)
-      ? (() => { try { return new URL(rawUrl).pathname; } catch (_) { return ''; } })()
-      : rawUrl.split(/[?#]/)[0];
-    const parts = pathPart.split('/').filter(Boolean);
-    if (parts.length >= 2) {
-      boardOwner = normalizePinterestUsername(parts[0]);
-      boardSlug = parts[1];
-    } else if (parts.length === 1 && !/^https?:/i.test(rawUrl)) {
-      boardSlug = parts[0];
-    }
-  }
-  if (!boardOwner) {
-    let meta = boardRow?.metadata;
-    if (typeof meta === 'string') { try { meta = JSON.parse(meta); } catch (_) { meta = null; } }
-    boardOwner = normalizePinterestUsername(meta?.owner_username || '') || normalizePinterestUsername(fallbackUsername) || String(fallbackUsername || '').trim().toLowerCase();
-  }
-  if (!boardSlug) {
-    const explicit = String(querySlug || '').trim().split(/[?#]/)[0];
-    const parts = explicit ? explicit.split('/').filter(Boolean) : [];
-    if (parts.length >= 2) boardSlug = parts[1];
-    else if (parts.length === 1) boardSlug = parts[0];
-  }
-  if (!boardSlug) {
-    const name = decodeHtmlEntities(String(boardRow?.name || '')).trim().toLowerCase();
-    boardSlug = name ? name.replace(/[^\p{L}\p{N}]+/gu, '-').replace(/^-+|-+$/g, '') : '';
-  }
-  return { boardOwner, boardSlug };
-}
-
-function paginateBoards(allBoards, page = 1, limit = 10) {
-  const list = Array.isArray(allBoards) ? allBoards : [];
-  const total = list.length;
-  const start = (page - 1) * limit;
-  return {
-    boards: list.slice(start, start + limit),
-    total,
-    page,
-    limit,
-    total_pages: Math.max(1, Math.ceil(total / limit))
-  };
-}
 
 export async function creatorsBoardsRoutesPlugin(app) {
   // 1. GET /api/creators/boards (tenant-guarded)
@@ -134,7 +89,7 @@ export async function creatorsBoardsRoutesPlugin(app) {
           workspaceId: numericWid,
           hasFullSweep
         });
-        return { success: true, sort, ...paginateBoards(allBoards, page, limit) };
+        return { success: true, sort, ...paginateBoardsList(allBoards, page, limit) };
       }, { ttlMs: 30000, staleMs: 60000, forceRefresh: bypass });
       return jsonResponse(boardsData, 200, 30);
     } catch (err) {
@@ -357,7 +312,7 @@ export async function creatorsBoardsRoutesPlugin(app) {
       const res = await fetchCreatorLatestPinsPidgets(resolvedUsername, {
         skipRss: Boolean(wwwCb?.active)
       });
-      if (res?.status === 429 || res?.status === 403) {
+      if (res?.status === 429) {
         await tripPinterestCircuitBreaker(env, `HTTP ${res.status} in /api/creators/:username/latest-pins`, 900, 'pidgets').catch(() => {});
       }
       if (res?.rss_status === 429 || res?.rss_status === 403) {
@@ -445,7 +400,7 @@ export async function creatorsBoardsRoutesPlugin(app) {
         return apiError('BAD_REQUEST', 'Board slug could not be resolved for preview', 400);
       }
       const res = await fetchBoardPinsPidgets(boardOwner, boardSlug);
-      if (res?.status === 429 || res?.status === 403) {
+      if (res?.status === 429) {
         await tripPinterestCircuitBreaker(env, `HTTP ${res.status} in /api/creators/:username/boards/:boardId/latest-pins`, 900, 'pidgets').catch(() => {});
       }
       const safePidgetsBoard = res.board && typeof res.board === 'object'

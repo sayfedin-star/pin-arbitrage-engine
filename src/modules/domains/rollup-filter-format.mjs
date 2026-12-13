@@ -8,26 +8,45 @@
 import { toNullableNumber } from '../../lib/validators.mjs';
 import { sqlFrag } from './rollup-sql-builders.mjs';
 import {
+  normalizeRollupVelocity,
+  normalizeSavesAndVelocityFilters,
+  sanitizeAuthenticAdSwitch
+} from './domain-velocity-sentinel.mjs';
+import { resolveCreatorStatusFlags } from './domain-creator-status.mjs';
+import { parseJsonArraySafe } from './domain-official-owners-pure.mjs';
+import {
   resolveDomainOwnerFields,
   prioritizeSampleAccounts
 } from './domain-official-owners-cache.mjs';
 
 export function buildModularFilterAndSortSql({
   sourceCteName,
-  ageFilter,
-  rankFilter,
-  savesFilter,
-  sizeFilter,
-  logicMode,
-  sortBy,
-  limit,
-  offset
+  ageFilter = 'all',
+  rankFilter = 'all',
+  savesFilter = 'all',
+  velocityFilter = 'all',
+  sizeFilter = 'all',
+  logicMode = 'and',
+  sortBy = 'visibility',
+  limit = 50,
+  offset = 0
 }) {
   const srcSql = sourceCteName === 'rollup_src' ? sqlFrag`rollup_src` : sqlFrag`enriched`;
+  const {
+    savesFilter: effSavesFilter,
+    velocityFilter: effVelocityFilter
+  } = normalizeSavesAndVelocityFilters(savesFilter, velocityFilter);
+
   return sqlFrag`
     modular_evaluated AS (
       SELECT
         s.*,
+        CASE
+          WHEN COALESCE(s.daily_saves_velocity, s.avg_velocity) IS NULL
+            OR COALESCE(s.daily_saves_velocity, s.avg_velocity) < 0
+            THEN NULL::numeric
+          ELSE COALESCE(s.daily_saves_velocity, s.avg_velocity)::numeric
+        END AS norm_velocity,
         CASE
           WHEN ${ageFilter} = 'le_0_5' THEN (s.age_years IS NOT NULL AND s.age_years <= 0.5)
           WHEN ${ageFilter} = 'le_1' THEN (s.age_years IS NOT NULL AND s.age_years <= 1.0)
@@ -50,17 +69,34 @@ export function buildModularFilterAndSortSql({
           ELSE TRUE
         END AS rank_match,
         CASE
-          WHEN ${savesFilter} = 'ge_500' THEN (s.total_saves >= 500)
-          WHEN ${savesFilter} = 'ge_1k' THEN (s.total_saves >= 1000)
-          WHEN ${savesFilter} = 'ge_5k' THEN (s.total_saves >= 5000)
-          WHEN ${savesFilter} = 'ge_10k' THEN (s.total_saves >= 10000)
-          WHEN ${savesFilter} = 'ge_50k' THEN (s.total_saves >= 50000)
-          WHEN ${savesFilter} = 'ge_100k' THEN (s.total_saves >= 100000)
-          WHEN ${savesFilter} = 'ge_500k' THEN (s.total_saves >= 500000)
-          WHEN ${savesFilter} = 'vel_5' THEN (s.avg_velocity >= 5.0)
-          WHEN ${savesFilter} = 'vel_20' THEN (s.avg_velocity >= 20.0)
+          WHEN ${effSavesFilter} = 'ge_500' THEN (s.total_saves >= 500)
+          WHEN ${effSavesFilter} = 'ge_1k' THEN (s.total_saves >= 1000)
+          WHEN ${effSavesFilter} = 'ge_5k' THEN (s.total_saves >= 5000)
+          WHEN ${effSavesFilter} = 'ge_10k' THEN (s.total_saves >= 10000)
+          WHEN ${effSavesFilter} = 'ge_50k' THEN (s.total_saves >= 50000)
+          WHEN ${effSavesFilter} = 'ge_100k' THEN (s.total_saves >= 100000)
+          WHEN ${effSavesFilter} = 'ge_500k' THEN (s.total_saves >= 500000)
           ELSE TRUE
         END AS saves_match,
+        CASE
+          WHEN ${effVelocityFilter} = 'vel_5' THEN (
+            COALESCE(s.daily_saves_velocity, s.avg_velocity) IS NOT NULL
+            AND COALESCE(s.daily_saves_velocity, s.avg_velocity) >= 5.0
+          )
+          WHEN ${effVelocityFilter} = 'vel_20' THEN (
+            COALESCE(s.daily_saves_velocity, s.avg_velocity) IS NOT NULL
+            AND COALESCE(s.daily_saves_velocity, s.avg_velocity) >= 20.0
+          )
+          WHEN ${effVelocityFilter} = 'vel_50' THEN (
+            COALESCE(s.daily_saves_velocity, s.avg_velocity) IS NOT NULL
+            AND COALESCE(s.daily_saves_velocity, s.avg_velocity) >= 50.0
+          )
+          WHEN ${effVelocityFilter} = 'vel_100' THEN (
+            COALESCE(s.daily_saves_velocity, s.avg_velocity) IS NOT NULL
+            AND COALESCE(s.daily_saves_velocity, s.avg_velocity) >= 100.0
+          )
+          ELSE TRUE
+        END AS velocity_match,
         CASE
           WHEN ${sizeFilter} = 'pins_le_25' THEN (s.total_pins <= 25)
           WHEN ${sizeFilter} = 'pins_le_100' THEN (s.total_pins <= 100)
@@ -88,13 +124,20 @@ export function buildModularFilterAndSortSql({
       FROM modular_evaluated
       WHERE (
         CASE
-          WHEN ${logicMode} = 'or' AND (${ageFilter} <> 'all' OR ${rankFilter} <> 'all' OR ${savesFilter} <> 'all' OR ${sizeFilter} <> 'all') THEN (
+          WHEN ${logicMode} = 'or' AND (
+            ${ageFilter} <> 'all'
+            OR ${rankFilter} <> 'all'
+            OR ${effSavesFilter} <> 'all'
+            OR ${effVelocityFilter} <> 'all'
+            OR ${sizeFilter} <> 'all'
+          ) THEN (
             (${ageFilter} <> 'all' AND age_match)
             OR (${rankFilter} <> 'all' AND rank_match)
-            OR (${savesFilter} <> 'all' AND saves_match)
+            OR (${effSavesFilter} <> 'all' AND saves_match)
+            OR (${effVelocityFilter} <> 'all' AND velocity_match)
             OR (${sizeFilter} <> 'all' AND size_match)
           )
-          ELSE (age_match AND rank_match AND saves_match AND size_match)
+          ELSE (age_match AND rank_match AND saves_match AND velocity_match AND size_match)
         END
       )
     ),
@@ -119,7 +162,7 @@ export function buildModularFilterAndSortSql({
         CASE WHEN ${sortBy} = 'pins_count' THEN total_pins END DESC NULLS LAST,
         CASE WHEN ${sortBy} = 'avg_rank' THEN avg_rank END ASC NULLS LAST,
         CASE WHEN ${sortBy} = 'saves' THEN total_saves END DESC NULLS LAST,
-        CASE WHEN ${sortBy} = 'velocity' THEN avg_velocity END DESC NULLS LAST,
+        CASE WHEN ${sortBy} = 'velocity' THEN norm_velocity END DESC NULLS LAST,
         CASE WHEN ${sortBy} = 'age_asc' THEN age_days END ASC NULLS LAST,
         CASE WHEN ${sortBy} = 'age_desc' THEN age_days END DESC NULLS LAST,
         CASE WHEN ${sortBy} = 'arbitrage_score' THEN arbitrage_score END DESC NULLS LAST,
@@ -142,7 +185,13 @@ export function buildModularFilterAndSortSql({
   `;
 }
 
-export function formatDomainsLeaderboardResponse(rows, { page, limit, includeCatalogOnly = true, cached = undefined } = {}) {
+export function formatDomainsLeaderboardResponse(rows, {
+  page,
+  limit,
+  includeCatalogOnly = true,
+  cached = undefined,
+  creatorStatusMap = null
+} = {}) {
   const safeRows = Array.isArray(rows) ? rows : [];
   const dataRows = safeRows.filter((r) => r && r.domain != null && String(r.domain).trim() !== '');
   const externalDataRows = dataRows.filter((r) => String(r.domain || '').trim().toLowerCase() !== 'uploaded by user');
@@ -163,22 +212,56 @@ export function formatDomainsLeaderboardResponse(rows, { page, limit, includeCat
   const globalAvgMultiplier = statsRow?.global_avg_multiplier != null
     ? Number(statsRow.global_avg_multiplier)
     : null;
+  const passiveMultiAccountCount = Number(
+    statsRow?.multi_account_domains_count ?? statsRow?.multi_account_count ?? statsRow?.multiAccountDomains ?? 0
+  );
 
   const payload = {
     overview: {
       total_domains: externalRankedTotal,
       top5_monopoly_pct: top5MonopolyPct,
       baby_giants_count: Number(statsRow?.baby_giants_count || 0),
-      multi_account_count: Number(statsRow?.multi_account_domains_count || 0),
-      avg_pins_per_url: globalAvgMultiplier != null ? globalAvgMultiplier : 0
+      multi_account_count: Number.isFinite(passiveMultiAccountCount) ? passiveMultiAccountCount : 0,
+      avg_pins_per_url: globalAvgMultiplier != null && Number.isFinite(globalAvgMultiplier) ? globalAvgMultiplier : null
     },
     domains: dataRows.map((r) => {
       const isLinkless = String(r.domain || '').trim().toLowerCase() === 'uploaded by user';
-      const velocityVal = toNullableNumber(r.daily_saves_velocity ?? r.avg_velocity);
+      const rawVelocity = r.norm_velocity !== undefined
+        ? r.norm_velocity
+        : (r.daily_saves_velocity ?? r.avg_velocity);
+      const velocityVal = normalizeRollupVelocity(rawVelocity);
       const ownerFields = resolveDomainOwnerFields(r.domain, {
-        cachedOwnerEntry: r.official_owner_entry ?? r.domain_official_user ?? null
+        cachedOwnerEntry: r.official_owner_entry ?? r.domain_official_user ?? null,
+        pinOfficialUsers: parseJsonArraySafe(r.pin_official_users),
+        profileVerifiedOwners: parseJsonArraySafe(r.profile_verified_owners)
       });
       const sampleAccounts = prioritizeSampleAccounts(r.sample_accounts, ownerFields);
+      const hasVerifiedOwner = Boolean(
+        !isLinkless &&
+        !ownerFields.is_shared_host &&
+        ownerFields.official_owner_verified &&
+        ownerFields.official_owner_username
+      );
+      const ownerStatus = hasVerifiedOwner
+        ? resolveCreatorStatusFlags(ownerFields.official_owner_username, creatorStatusMap, {
+            explicitTracked: r.official_owner_is_tracked,
+            explicitPersonal: r.official_owner_is_personal
+          })
+        : { is_tracked_in_workspace: null, is_personal_account: null };
+      const sampleAccountsMeta = sampleAccounts.map((handle) => {
+        const st = resolveCreatorStatusFlags(handle, creatorStatusMap);
+        return {
+          username: handle,
+          is_tracked_in_workspace: st.is_tracked_in_workspace,
+          is_personal_account: st.is_personal_account,
+          is_official_owner: Boolean(hasVerifiedOwner && ownerFields.official_owner_username === handle)
+        };
+      });
+      const effectiveAdNetwork = isLinkless ? 'organic_unlinked' : (r.ad_network || 'unchecked');
+      const adSwitch = isLinkless
+        ? { previous_ad_network: null, ad_switched_at: null }
+        : sanitizeAuthenticAdSwitch(effectiveAdNetwork, r.previous_ad_network, r.ad_switched_at);
+
       return {
         domain: r.domain,
         total_pins: Number(r.total_pins || 0),
@@ -196,27 +279,30 @@ export function formatDomainsLeaderboardResponse(rows, { page, limit, includeCat
         total_saves: Number(r.total_saves || 0),
         avg_saves: Number(r.avg_saves || 0),
         total_repins: Number(r.total_repins || 0),
-        daily_saves_velocity: velocityVal ?? 0,
+        daily_saves_velocity: velocityVal,
         avg_velocity: velocityVal,
         accounts_count: Number(r.accounts_count || 0),
         sample_accounts: sampleAccounts,
+        sample_accounts_meta: sampleAccountsMeta,
         official_owner_username: ownerFields.official_owner_username,
         official_owner_full_name: ownerFields.official_owner_full_name,
         official_owner_verified: ownerFields.official_owner_verified,
         official_owner_source: ownerFields.official_owner_source,
+        official_owner_is_tracked: ownerStatus.is_tracked_in_workspace,
+        official_owner_is_personal: ownerStatus.is_personal_account,
         is_shared_host: ownerFields.is_shared_host,
-        domain_created_at: r.domain_created_at || null,
-        domain_expires_at: r.domain_expires_at || null,
-        age_days: r.age_days != null ? Number(r.age_days) : null,
-        age_years: r.age_years != null ? Number(r.age_years) : null,
+        domain_created_at: isLinkless ? null : (r.domain_created_at || null),
+        domain_expires_at: isLinkless ? null : (r.domain_expires_at || null),
+        age_days: isLinkless ? null : (r.age_days != null ? Number(r.age_days) : null),
+        age_years: isLinkless ? null : (r.age_years != null ? Number(r.age_years) : null),
         age_status: isLinkless ? 'organic_unlinked' : (r.age_status || 'unchecked'),
-        ad_network: isLinkless ? 'organic_unlinked' : (r.ad_network || 'unchecked'),
-        ad_manager_domain: r.ad_manager_domain || null,
-        primary_pub_id: r.primary_pub_id || null,
-        previous_ad_network: r.previous_ad_network || null,
-        ad_switched_at: r.ad_switched_at || null,
-        ad_network_history: Array.isArray(r.ad_network_history) ? r.ad_network_history : [],
-        ads_txt_status: r.ads_txt_status || 'pending',
+        ad_network: effectiveAdNetwork,
+        ad_manager_domain: isLinkless ? null : (r.ad_manager_domain || null),
+        primary_pub_id: isLinkless ? null : (r.primary_pub_id || null),
+        previous_ad_network: adSwitch.previous_ad_network,
+        ad_switched_at: adSwitch.ad_switched_at,
+        ad_network_history: isLinkless ? [] : (Array.isArray(r.ad_network_history) ? r.ad_network_history : []),
+        ads_txt_status: isLinkless ? 'organic_unlinked' : (r.ads_txt_status || 'pending'),
         decay_rate_pct: Number(r.decay_rate_pct || 0),
         arbitrage_score: Number(r.arbitrage_score || 0)
       };

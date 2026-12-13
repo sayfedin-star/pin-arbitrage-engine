@@ -8,6 +8,7 @@
  * - Cross-domain P2P Sybil footprint query excluding ONLY Pinterest internal hosts
  */
 
+import { TRACKED_CREATOR_PIN_WATCHLIST_GUARD_SQL } from '../../lib/sql-guards.mjs';
 import { LIVE_MASTER_PIN_PREDICATE_SQL, liveMasterPinPredicateSql } from '../../lib/live-pin-sql.mjs';
 import { PINTEREST_INTERNAL_DOMAIN_SQL_REGEX } from './domain-constants.mjs';
 import {
@@ -22,6 +23,7 @@ import {
 export { fetchDomainRollupFastPath } from './dossier-facts-enrich.mjs';
 
 const LIVE_UMP_FRAG = sqlFrag([LIVE_MASTER_PIN_PREDICATE_SQL('ump')]);
+const WCTP_WATCHLIST_GUARD_FRAG = sqlFrag([TRACKED_CREATOR_PIN_WATCHLIST_GUARD_SQL({ wctpAlias: 'wctp', cpAlias: 'cp' })]);
 
 function buildDossierUmpColumnsSql(anchorExpr, activeSurfaceExpr) {
   const gains5dExpr = buildWorkspaceDeltaMetricExprSql(anchorExpr, sqlFrag`ump.gains_5d`, 5);
@@ -64,11 +66,12 @@ function buildDossierUmpColumnsSql(anchorExpr, activeSurfaceExpr) {
 }
 
 function buildDomainMatchWhereSql(cleanDomain, isOrganicVault) {
+  const wwwDomain = `www.${cleanDomain}`;
   return sqlFrag`
     COALESCE(ump.is_repin, FALSE) = FALSE
     AND ${LIVE_UMP_FRAG}
     AND (
-      (NOT ${isOrganicVault}::boolean AND ump.clean_domain IS NOT NULL AND ump.clean_domain <> '' AND ump.clean_domain = ${cleanDomain})
+      (NOT ${isOrganicVault}::boolean AND ump.clean_domain IS NOT NULL AND ump.clean_domain <> '' AND ump.clean_domain IN (${cleanDomain}, ${wwwDomain}))
       OR (${isOrganicVault}::boolean AND ump.clean_domain IS NULL AND COALESCE(ump.is_linkless, FALSE) = TRUE AND COALESCE(ump.is_hydrated, FALSE) = TRUE)
     )
   `;
@@ -216,7 +219,8 @@ export async function queryDomainMasterPins(sql, { cleanDomain, isOrganicVault, 
           UNION ALL
           SELECT wctp.pin_id, TRUE AS is_active_surface, wctp.enrolled_at AS entry_ts
           FROM workspace_creator_tracked_pins wctp
-          WHERE wctp.workspace_id = ${wid} AND wctp.is_active = TRUE
+          JOIN competitor_profiles cp ON cp.id = wctp.competitor_id
+          WHERE wctp.workspace_id = ${wid} AND wctp.is_active = TRUE AND ${WCTP_WATCHLIST_GUARD_FRAG}
           UNION ALL
           SELECT ksp_ws.pin_id, TRUE AS is_active_surface, ksp_ws.first_seen_at AS entry_ts
           FROM keyword_serp_positions ksp_ws

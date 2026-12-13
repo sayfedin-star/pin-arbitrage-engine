@@ -73,23 +73,26 @@ function makeMinimalDomSandbox() {
 }
 
 export async function runStage2Round2RegressionTests() {
-  // P0-1: Rollup refresh SQL MUST coalesce avg_velocity to 0 for NOT NULL domain_intelligence_rollup.avg_velocity
+  // P0-1 (Phase 3B-3): Rollup refresh SQL encodes unmeasured Day-1 velocity as negative sentinel (-1)
+  // for NOT NULL domain_intelligence_rollup.avg_velocity while storing 0 only when >=1 pin is measured
   const flattenFrag = async (frag) => {
     const capSql = createMockSql(() => []);
     await execComposedSql(capSql, ['', ''], frag);
     return capSql.calls[0]?.sql || '';
   };
   const rollupSqlStr = await flattenFrag(buildDomainAggregationCtes({ referenceTime: '2026-12-04T00:00:00.000Z', forRollupRefresh: true }));
-  assert.match(rollupSqlStr, /SUM\(dp\.velocity\) FILTER \(WHERE dp\.velocity > 0\)\s*,\s*0\s*\),\s*2\)\s*AS avg_velocity/i);
+  assert.match(rollupSqlStr, /COUNT\(\*\)\s+FILTER\s*\(WHERE dp\.velocity IS NOT NULL\)\s*=\s*0\s+THEN\s+-1::numeric/i);
+  assert.match(rollupSqlStr, /SUM\(dp\.velocity\) FILTER \(WHERE dp\.velocity > 0\)\s*,\s*0\s*\),\s*2\)\s*END AS avg_velocity/i);
 
   const liveSqlStr = await flattenFrag(buildDomainAggregationCtes({ referenceTime: '2026-12-04T00:00:00.000Z', forRollupRefresh: false }));
+  assert.match(liveSqlStr, /COUNT\(\*\)\s+FILTER\s*\(WHERE dp\.velocity IS NOT NULL\)\s*=\s*0\s+THEN\s+NULL::numeric/i);
   assert.match(liveSqlStr, /SUM\(dp\.velocity\) FILTER \(WHERE dp\.velocity > 0\)/i);
 
   const rollupMockSql = createMockSql(() => []);
   const refreshRes = await refreshDomainIntelligenceRollup(rollupMockSql);
   assert.equal(refreshRes.success, true);
   const insertCall = rollupMockSql.calls.find((c) => c.sql.includes('INSERT INTO domain_intelligence_rollup'));
-  assert.ok(insertCall && insertCall.sql.includes('COALESCE(e.avg_velocity, 0)'), 'Rollup INSERT must coalesce e.avg_velocity to 0');
+  assert.ok(insertCall && insertCall.sql.includes('COALESCE(e.avg_velocity, -1::numeric)'), 'Rollup INSERT must encode NULL e.avg_velocity as -1 sentinel');
 
   // P1-1: creator-top-urls raw_pins CTE must NOT coalesce NULL velocity to 0
   const topUrlSql = createMockSql((q) => {

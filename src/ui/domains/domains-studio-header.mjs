@@ -166,7 +166,7 @@ export function getDomainsStudioHeaderHtml() {
               </span>
             </template>
 
-            <template x-if="dossierData?.ad_info?.previous_ad_network">
+            <template x-if="hasValidAdNetworkSwitch(dossierData?.ad_info)">
               <span class="px-2.5 py-1 rounded-lg bg-slate-100 dark:bg-slate-800 text-slate-700 dark:text-slate-300 border border-slate-200 dark:border-slate-700 font-semibold inline-flex items-center gap-1"
                     :title="'Migrated from ' + dossierData.ad_info.previous_ad_network + ' to ' + (dossierData.ad_info.current_ad_network || '')">
                 <span x-text="'Ex-' + capitalize(dossierData.ad_info.previous_ad_network)"></span>
@@ -175,16 +175,34 @@ export function getDomainsStudioHeaderHtml() {
             </template>
 
             <template x-if="hasVerifiedOfficialOwner(dossierData)">
-              <span data-testid="dossier-verified-owner" class="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-lg bg-emerald-50 text-emerald-700 border border-emerald-200 dark:bg-emerald-950/60 dark:text-emerald-400 dark:border-emerald-900 font-semibold">
-                <span>Verified Owner · Claimed</span>
-                <a :href="getVerifiedOfficialOwner(dossierData).is_personal_account ? externalPinterestProfileUrl(getVerifiedOfficialOwner(dossierData).username) : getCreatorHref(getVerifiedOfficialOwner(dossierData).username)"
-                   :target="getVerifiedOfficialOwner(dossierData).is_personal_account ? '_blank' : null"
-                   :rel="getVerifiedOfficialOwner(dossierData).is_personal_account ? 'noopener noreferrer' : null"
+              <span data-testid="dossier-verified-owner" class="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-lg bg-emerald-50 text-emerald-700 border border-emerald-200 dark:bg-emerald-950/60 dark:text-emerald-400 dark:border-emerald-900 font-semibold flex-wrap">
+                <span>Verified Owner &middot; Claimed</span>
+                <a :href="getCreatorNavHref(getVerifiedOfficialOwner(dossierData).username, dossierData, 'owner')"
+                   :target="isCreatorExternalNav(getVerifiedOfficialOwner(dossierData).username, dossierData, 'owner') ? '_blank' : null"
+                   :rel="isCreatorExternalNav(getVerifiedOfficialOwner(dossierData).username, dossierData, 'owner') ? 'noopener noreferrer' : null"
                    class="underline font-bold"
                    x-text="'@' + getVerifiedOfficialOwner(dossierData).username"></a>
+                <template x-if="isCreatorPersonal(getVerifiedOfficialOwner(dossierData).username, dossierData, 'owner')">
+                  <span class="px-1.5 py-0.5 rounded bg-slate-100 dark:bg-slate-800 text-slate-700 dark:text-slate-300 border border-slate-200 dark:border-slate-700 text-[10px] font-sans font-semibold">Personal Account</span>
+                </template>
                 <button type="button"
                         @click="openCreatorVisualFeed(getVerifiedOfficialOwner(dossierData).username, { domain: dossierDomain })"
                         class="px-1.5 py-0.5 rounded bg-white dark:bg-slate-900 text-slate-700 dark:text-slate-200 border border-emerald-200 dark:border-emerald-900 text-[10px] font-sans font-semibold hover:bg-slate-100 dark:hover:bg-slate-800 transition cursor-pointer focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-slate-500">Quick Peek 50</button>
+                <template x-if="!isCreatorExternalNav(getVerifiedOfficialOwner(dossierData).username, dossierData, 'owner')">
+                  <button type="button"
+                          @click="toggleWatchlistCreator(getVerifiedOfficialOwner(dossierData).username)"
+                          :disabled="Boolean(watchlistBusy['creator:' + normalizeWatchCreator(getVerifiedOfficialOwner(dossierData).username)])"
+                          :aria-pressed="isCreatorWatchlisted(getVerifiedOfficialOwner(dossierData).username)"
+                          class="px-1.5 py-0.5 rounded border text-[10px] font-sans font-semibold transition cursor-pointer disabled:opacity-50 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-slate-500"
+                          :class="isCreatorWatchlisted(getVerifiedOfficialOwner(dossierData).username) ? 'bg-slate-900 text-white border-slate-900 dark:bg-slate-100 dark:text-slate-900 dark:border-slate-100' : 'bg-white dark:bg-slate-900 text-slate-700 dark:text-slate-200 border-emerald-200 dark:border-emerald-900 hover:bg-slate-100 dark:hover:bg-slate-800'"
+                          x-text="isCreatorWatchlisted(getVerifiedOfficialOwner(dossierData).username) ? 'Watchlisted' : '+ Watchlist'"></button>
+                </template>
+                <template x-if="canTrackCreatorInline(getVerifiedOfficialOwner(dossierData).username, dossierData, 'owner')">
+                  <button type="button"
+                          @click="handleTrackCreatorClick(getVerifiedOfficialOwner(dossierData).username, { domain: dossierDomain })"
+                          :disabled="Boolean(trackCreatorBusy[cleanHandle(getVerifiedOfficialOwner(dossierData).username).toLowerCase()])"
+                          class="px-1.5 py-0.5 rounded bg-slate-900 text-white dark:bg-slate-100 dark:text-slate-900 text-[10px] font-sans font-semibold hover:opacity-90 transition cursor-pointer disabled:opacity-50 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-slate-500">+ Track Creator</button>
+                </template>
               </span>
             </template>
 
@@ -210,8 +228,8 @@ export function getDomainsStudioHeaderHtml() {
             <i data-lucide="trending-up" class="w-3 h-3 shrink-0" aria-hidden="true"></i><span>Total Daily Velocity</span>
           </div>
           <div class="text-2xl font-bold"
-               :class="Number((dossierData?.summary?.total_daily_velocity ?? dossierData?.summary?.avg_velocity) ?? 0) > 0 ? 'text-emerald-700 dark:text-emerald-400' : 'text-slate-900 dark:text-slate-100'"
-               x-text="formatVelocity(dossierData?.summary?.total_daily_velocity ?? dossierData?.summary?.avg_velocity)"></div>
+               :class="(getDossierTotalDailyVelocity() != null && getDossierTotalDailyVelocity() > 0) ? 'text-emerald-700 dark:text-emerald-400' : 'text-slate-900 dark:text-slate-100'"
+               x-text="formatVelocity(getDossierTotalDailyVelocity())"></div>
           <div class="text-[11px] text-slate-500 dark:text-slate-400 truncate max-w-full"
                x-text="formatSignedDelta(dossierData?.summary?.total_gains_7d) + ' (7d) · ' + formatSignedDelta(dossierData?.summary?.total_delta_saves_24h) + ' (24h)'"></div>
         </button>
@@ -239,7 +257,7 @@ export function getDomainsStudioHeaderHtml() {
                 title="View SERP & Content Hub grouped By Article">
           <div class="text-[10px] text-slate-500 dark:text-slate-400 uppercase tracking-wider" x-text="dossierData?.summary?.is_organic_vault ? 'Upload Boards' : 'Top Articles'"></div>
           <div class="text-2xl font-bold text-slate-900 dark:text-slate-100"
-               x-text="dossierData?.summary?.is_organic_vault ? formatNumber(dossierData?.money_urls?.length || 0) : formatNumber(dossierData?.summary?.unique_urls ?? dossierData?.money_urls?.length ?? 0)"></div>
+               x-text="dossierData?.summary?.is_organic_vault ? formatNumber(dossierData?.summary?.upload_boards_count ?? dossierData?.money_urls?.length ?? 0) : formatNumber(dossierData?.summary?.unique_urls ?? dossierData?.money_urls?.length ?? 0)"></div>
           <div class="text-[11px] text-slate-500 dark:text-slate-400 truncate max-w-full"
                :title="dossierData?.summary?.pins_per_url == null ? 'Uploaded by user — no organic linked URLs' : (dossierData.summary.pins_per_url + 'x pins per URL')"
                x-text="dossierData?.summary?.is_organic_vault ? ('Niche board groups · ' + formatPinsPerUrl(dossierData?.summary?.pins_per_url, 'x')) : ((dossierData?.summary?.active_unique_urls_count || 0) + ' Active · ' + (dossierData?.summary?.vault_unique_urls_count || 0) + ' Vault · ' + formatPinsPerUrl(dossierData?.summary?.pins_per_url, 'x'))"></div>
@@ -334,12 +352,14 @@ export function getDomainsStudioHeaderHtml() {
             </template>
           </div>
 
-          <button type="button" @click="copyAllArticleUrls()"
-                  class="px-2.5 py-1.5 rounded-lg border border-slate-200 dark:border-slate-800 bg-slate-50 dark:bg-slate-950 hover:bg-slate-100 dark:hover:bg-slate-800 text-xs font-mono tabular-nums font-semibold text-slate-700 dark:text-slate-300 transition inline-flex items-center gap-1 cursor-pointer"
-                  title="Copy all discovered article URLs">
-            <i data-lucide="clipboard-list" class="w-3.5 h-3.5 shrink-0" aria-hidden="true"></i>
-            <span>Copy URLs</span>
-          </button>
+          <template x-if="!dossierData?.summary?.is_organic_vault">
+            <button type="button" @click="copyAllArticleUrls()"
+                    class="px-2.5 py-1.5 rounded-lg border border-slate-200 dark:border-slate-800 bg-slate-50 dark:bg-slate-950 hover:bg-slate-100 dark:hover:bg-slate-800 text-xs font-mono tabular-nums font-semibold text-slate-700 dark:text-slate-300 transition inline-flex items-center gap-1 cursor-pointer"
+                    title="Copy all discovered article URLs">
+              <i data-lucide="clipboard-list" class="w-3.5 h-3.5 shrink-0" aria-hidden="true"></i>
+              <span>Copy URLs</span>
+            </button>
+          </template>
           <button type="button" @click="copyAllKeywords()"
                   class="px-2.5 py-1.5 rounded-lg border border-slate-200 dark:border-slate-800 bg-slate-50 dark:bg-slate-950 hover:bg-slate-100 dark:hover:bg-slate-800 text-xs font-mono tabular-nums font-semibold text-slate-700 dark:text-slate-300 transition inline-flex items-center gap-1 cursor-pointer"
                   title="Copy all ranked keywords">

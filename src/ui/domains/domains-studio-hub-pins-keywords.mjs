@@ -113,7 +113,30 @@ export function getDomainsStudioHubPinsKeywordsHtml() {
                           domainHtml: `
                           <td class="py-3 px-3 font-mono tabular-nums text-xs">
                             <template x-if="p.creator_username">
-                              <a :href="getCreatorHref(p.creator_username)" class="text-slate-800 dark:text-slate-200 hover:underline truncate max-w-[140px] block" :title="'Inspect creator @' + p.creator_username" x-text="'@' + p.creator_username"></a>
+                              <div class="flex flex-col gap-1 min-w-[120px]">
+                                <div class="flex items-center gap-1 flex-wrap">
+                                  <a :href="getCreatorNavHref(p.creator_username, p, 'pin')"
+                                     :target="isCreatorExternalNav(p.creator_username, p, 'pin') ? '_blank' : null"
+                                     :rel="isCreatorExternalNav(p.creator_username, p, 'pin') ? 'noopener noreferrer' : null"
+                                     class="text-slate-800 dark:text-slate-200 hover:underline truncate max-w-[130px] block"
+                                     :title="'Creator @' + p.creator_username"
+                                     x-text="'@' + p.creator_username"></a>
+                                  <template x-if="isCreatorPersonal(p.creator_username, p, 'pin')">
+                                    <span class="px-1.5 py-0.2 rounded text-[9px] font-sans font-semibold bg-slate-100 dark:bg-slate-800 text-slate-600 dark:text-slate-300 border border-slate-200 dark:border-slate-700">Personal Account</span>
+                                  </template>
+                                </div>
+                                <div class="flex items-center gap-1 flex-wrap">
+                                  <button type="button"
+                                          @click="openCreatorVisualFeed(p.creator_username, { domain: dossierDomain, pinId: p.pin_id })"
+                                          class="px-1.5 py-0.2 rounded text-[9.5px] font-sans font-semibold bg-slate-100 hover:bg-slate-200 dark:bg-slate-800 dark:hover:bg-slate-700 text-slate-700 dark:text-slate-200 border border-slate-200 dark:border-slate-700 transition cursor-pointer focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-slate-500">Quick Peek 50</button>
+                                  <template x-if="canTrackCreatorInline(p.creator_username, p, 'pin')">
+                                    <button type="button"
+                                            @click="handleTrackCreatorClick(p.creator_username, { domain: dossierDomain, pinId: p.pin_id })"
+                                            :disabled="Boolean(trackCreatorBusy[cleanHandle(p.creator_username).toLowerCase()])"
+                                            class="px-1.5 py-0.2 rounded text-[9.5px] font-sans font-semibold bg-slate-900 text-white dark:bg-slate-100 dark:text-slate-900 hover:opacity-90 transition cursor-pointer disabled:opacity-50 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-slate-500">+ Track Creator</button>
+                                  </template>
+                                </div>
+                              </div>
                             </template>
                             <template x-if="!p.creator_username">
                               <span class="text-slate-400">Unknown</span>
@@ -123,8 +146,8 @@ export function getDomainsStudioHubPinsKeywordsHtml() {
                           <td class="py-3 px-3 text-right font-mono tabular-nums"
                               :title="'24h: ' + formatSignedDelta(p.delta_saves_24h) + ' | 5d: ' + formatSignedDelta(p.gains_5d) + ' | 7d: ' + formatSignedDelta(p.gains_7d) + ' | 10d: ' + formatSignedDelta(p.gains_10d) + ' | 15d: ' + formatSignedDelta(p.gains_15d)">
                             <div class="inline-flex items-center justify-end px-2 py-0.5 rounded-md text-xs font-bold"
-                                 :class="(p.velocity != null && Number(p.velocity) > 0) ? 'bg-emerald-50 text-emerald-700 dark:bg-emerald-950/60 dark:text-emerald-400' : 'text-slate-500 dark:text-slate-400'"
-                                 x-text="formatVelocity(p.velocity)"></div>
+                                 :class="(normalizeVelocityVal(p.velocity) != null && normalizeVelocityVal(p.velocity) > 0) ? 'bg-emerald-50 text-emerald-700 dark:bg-emerald-950/60 dark:text-emerald-400' : 'text-slate-500 dark:text-slate-400'"
+                                 x-text="formatVelocity(normalizeVelocityVal(p.velocity))"></div>
                             <div class="text-[10px] text-slate-500 dark:text-slate-400 mt-0.5"
                                  x-text="'7d: ' + formatSignedDelta(p.gains_7d) + ' · 15d: ' + formatSignedDelta(p.gains_15d)"></div>
                           </td>`,
@@ -269,8 +292,8 @@ export function getDomainsStudioHubPinsKeywordsHtml() {
 
                               <div class="py-2.5 px-3 text-right font-mono tabular-nums">
                                 <div class="inline-flex items-center justify-end px-2 py-0.5 rounded-md text-xs font-bold"
-                                     :class="(kw.daily_velocity != null && Number(kw.daily_velocity) > 0) ? 'bg-emerald-50 text-emerald-700 dark:bg-emerald-950/60 dark:text-emerald-400' : 'text-slate-500 dark:text-slate-400'"
-                                     x-text="formatVelocity(kw.daily_velocity)"></div>
+                                     :class="(normalizeVelocityVal(kw.daily_velocity) != null && normalizeVelocityVal(kw.daily_velocity) > 0) ? 'bg-emerald-50 text-emerald-700 dark:bg-emerald-950/60 dark:text-emerald-400' : 'text-slate-500 dark:text-slate-400'"
+                                     x-text="formatVelocity(normalizeVelocityVal(kw.daily_velocity))"></div>
                                 <div class="text-[10px] text-slate-500 dark:text-slate-400 mt-0.5" x-text="'7d: ' + formatSignedDelta(kw.gains_7d)"></div>
                               </div>
 
@@ -337,12 +360,34 @@ export function getDomainsStudioHubPinsKeywordsHtml() {
                                           </td>
                                           <td class="py-2 px-3 text-[11px] text-slate-700 dark:text-slate-300">
                                             <template x-if="slot.creator_username">
-                                              <a :href="getCreatorHref(slot.creator_username)" class="hover:underline" x-text="'@' + slot.creator_username"></a>
+                                              <div class="flex flex-col gap-1 min-w-[120px]">
+                                                <div class="flex items-center gap-1 flex-wrap">
+                                                  <a :href="getCreatorNavHref(slot.creator_username, slot, 'pin')"
+                                                     :target="isCreatorExternalNav(slot.creator_username, slot, 'pin') ? '_blank' : null"
+                                                     :rel="isCreatorExternalNav(slot.creator_username, slot, 'pin') ? 'noopener noreferrer' : null"
+                                                     class="hover:underline truncate max-w-[120px] block"
+                                                     x-text="'@' + slot.creator_username"></a>
+                                                  <template x-if="isCreatorPersonal(slot.creator_username, slot, 'pin')">
+                                                    <span class="px-1.5 py-0.2 rounded text-[9px] font-sans font-semibold bg-slate-100 dark:bg-slate-800 text-slate-600 dark:text-slate-300 border border-slate-200 dark:border-slate-700">Personal Account</span>
+                                                  </template>
+                                                </div>
+                                                <div class="flex items-center gap-1 flex-wrap">
+                                                  <button type="button"
+                                                          @click="openCreatorVisualFeed(slot.creator_username, { domain: dossierDomain, pinId: slot.pin_id })"
+                                                          class="px-1.5 py-0.2 rounded text-[9.5px] font-sans font-semibold bg-slate-100 hover:bg-slate-200 dark:bg-slate-800 dark:hover:bg-slate-700 text-slate-700 dark:text-slate-200 border border-slate-200 dark:border-slate-700 transition cursor-pointer focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-slate-500">Quick Peek 50</button>
+                                                  <template x-if="canTrackCreatorInline(slot.creator_username, slot, 'pin')">
+                                                    <button type="button"
+                                                            @click="handleTrackCreatorClick(slot.creator_username, { domain: dossierDomain, pinId: slot.pin_id })"
+                                                            :disabled="Boolean(trackCreatorBusy[cleanHandle(slot.creator_username).toLowerCase()])"
+                                                            class="px-1.5 py-0.2 rounded text-[9.5px] font-sans font-semibold bg-slate-900 text-white dark:bg-slate-100 dark:text-slate-900 hover:opacity-90 transition cursor-pointer disabled:opacity-50 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-slate-500">+ Track Creator</button>
+                                                  </template>
+                                                </div>
+                                              </div>
                                             </template>
                                             <template x-if="!slot.creator_username"><span>&mdash;</span></template>
                                           </td>
                                           <td class="py-2 px-3 text-right">
-                                            <span class="font-bold" :class="(slot.velocity != null && Number(slot.velocity) > 0) ? 'text-emerald-700 dark:text-emerald-400' : 'text-slate-500 dark:text-slate-400'" x-text="formatVelocity(slot.velocity)"></span>
+                                            <span class="font-bold" :class="(normalizeVelocityVal(slot.velocity) != null && normalizeVelocityVal(slot.velocity) > 0) ? 'text-emerald-700 dark:text-emerald-400' : 'text-slate-500 dark:text-slate-400'" x-text="formatVelocity(normalizeVelocityVal(slot.velocity))"></span>
                                             <span class="text-[10px] text-slate-500 dark:text-slate-400 ml-1" x-text="'(7d ' + formatSignedDelta(slot.gains_7d) + ')'"></span>
                                           </td>
                                           <td class="py-2 px-3 text-right">

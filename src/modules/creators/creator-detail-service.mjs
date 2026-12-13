@@ -304,11 +304,11 @@ export async function getCompetitorDetail(sql, competitorIdOrUsername, {
   const rawList = typeof aggStats.domains_json === 'string'
     ? (() => { try { return JSON.parse(aggStats.domains_json); } catch (_) { return []; } })()
     : (Array.isArray(aggStats.domains_json) ? aggStats.domains_json : []);
-  const candidateDossierDomains = [
+  const candidateDossierDomains = Array.from(new Set([
     ...(resolvedPrimaryDomain ? [resolvedPrimaryDomain] : []),
     ...verifiedInfo.verifiedDomains,
     ...rawList.map((d) => d?.domain).filter(Boolean)
-  ];
+  ].map((d) => String(d || '').trim().toLowerCase().replace(/^www\./, '')).filter((d) => d && d.includes('.') && !isPinterestInternalDomain(d))));
   const dossierDomainSet = (wid && candidateDossierDomains.length > 0)
     ? await queryDomainsWithDossierSet(sql, wid, candidateDossierDomains)
     : new Set();

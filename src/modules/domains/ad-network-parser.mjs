@@ -6,7 +6,80 @@
  * Extracted from src/modules/domains/ad-network-service.mjs.
  */
 
-const VALID_MANAGER_DOMAIN_RE = /^[a-z0-9.-]{3,120}$/i;
+const VALID_MANAGER_DOMAIN_RE = /^(?:[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?\.)+[a-z]{2,63}$/i;
+const VALID_GOOGLE_PUB_ID_RE = /^pub-[a-z0-9]+$/i;
+const HTML_STRUCTURAL_RE = /<(?:!doctype\s+html|html|head|body|script|noscript|title|meta|div|iframe|style|link)(?=[\s/>])|<\/(?:html|head|body|script|title|div)\s*>/i;
+const WAF_CHALLENGE_TEXT_RE = /\b(?:just a moment|attention required|checking your browser|cf-browser-verification|cf_chl_opt|enable javascript and cookies|access denied|ddos-guard|sucuri website firewall|incapsula incident|datadome|perimeterx|verify you are human|bot protection|challenge-platform|ray id:)\b/i;
+const ADS_TXT_SELLER_LINE_RE = /^[a-z0-9.-]+\.[a-z]{2,63}\s*,\s*[^\s,#]+\s*,\s*(?:direct|reseller)(?:\s*,|\s*$)/im;
+
+const MANAGED_PARTNER_ALIASES = [
+  ['journeymv.com', 'journeymv.com'],
+  ['mediavine.com', 'mediavine.com'],
+  ['cafemedia.com', 'cafemedia.com'],
+  ['raptive.com', 'cafemedia.com'],
+  ['adthrive.com', 'cafemedia.com'],
+  ['ezoic.com', 'ezoic.com'],
+  ['ezoic.ai', 'ezoic.com'],
+  ['ezoic.net', 'ezoic.com'],
+  ['monumetric.com', 'monumetric.com'],
+  ['thebloggernetwork.com', 'monumetric.com'],
+  ['shemedia.com', 'shemedia.com'],
+  ['freestar.com', 'freestar.com'],
+  ['freestar.io', 'freestar.com'],
+  ['playwire.com', 'playwire.com'],
+  ['intergi.com', 'playwire.com'],
+  ['snigel.com', 'snigel.com'],
+  ['snigelweb.com', 'snigel.com'],
+  ['hbagency.it', 'hbagency.it'],
+  ['hbagency.com', 'hbagency.it']
+];
+
+function canonicalizeManagedPartnerHost(rawHost) {
+  const host = String(rawHost || '').trim().toLowerCase().replace(/\.+$/, '');
+  if (!host) return '';
+  for (const [needle, canonical] of MANAGED_PARTNER_ALIASES) {
+    if (host === needle || host.endsWith(`.${needle}`)) return canonical;
+  }
+  return host;
+}
+
+/**
+ * Returns true if a response snippet looks like a WAF/bot challenge interstitial
+ * (used on HTTP 404/410 responses where standard non-challenged 404 HTML is allowed).
+ */
+export function isWafChallengeSnippet(rawText) {
+  if (!rawText || typeof rawText !== 'string') return false;
+  const sample = rawText.replace(/^\uFEFF/, '').slice(0, 16384);
+  if (WAF_CHALLENGE_TEXT_RE.test(sample)) return true;
+  const lower = sample.toLowerCase();
+  if (lower.includes('cloudflare') && /\b(?:challenge|blocked|denied|captcha|firewall|ray id|error 10\d\d|security check)\b/i.test(lower)) {
+    return true;
+  }
+  return false;
+}
+
+/**
+ * Returns true if a 2xx response body is an HTML document, SPA catch-all shell,
+ * XML wrapper, or WAF/challenge interstitial rather than authentic plain-text ads.txt.
+ */
+export function isHtmlOrChallengeBody(rawText) {
+  if (!rawText || typeof rawText !== 'string') return false;
+  const stripped = rawText.replace(/^\uFEFF/, '').trimStart();
+  if (!stripped) return false;
+  const sample = stripped.slice(0, 16384);
+  if (HTML_STRUCTURAL_RE.test(sample) || /^<\?xml\b/i.test(sample)) {
+    return true;
+  }
+  const uncommentedSample = sample
+    .split('\n')
+    .map((l) => l.split('#')[0].trim())
+    .filter(Boolean)
+    .join('\n');
+  if (!ADS_TXT_SELLER_LINE_RE.test(uncommentedSample) && isWafChallengeSnippet(uncommentedSample)) {
+    return true;
+  }
+  return false;
+}
 
 export const KNOWN_AD_NETWORKS = {
   RAPTIVE: 'raptive',
@@ -23,7 +96,8 @@ export const KNOWN_AD_NETWORKS = {
   AFFILIATE_ONLY: 'affiliate_only',
   ORGANIC_UNLINKED: 'organic_unlinked',
   PROTECTED: 'protected',
-  FAILED: 'failed'
+  FAILED: 'failed',
+  UNCHECKED: 'unchecked'
 };
 
 export const AD_NETWORK_DISPLAY_CONFIG = {
@@ -132,7 +206,16 @@ export function parseAdsTxtContent(rawText) {
     };
   }
 
-  const lines = rawText.split('\n');
+  if (isHtmlOrChallengeBody(rawText)) {
+    return {
+      network: KNOWN_AD_NETWORKS.PROTECTED,
+      manager_domain: null,
+      primary_pub_id: null,
+      raw_header_snippet: 'HTML / Challenge Interstitial Detected'
+    };
+  }
+
+  const lines = rawText.replace(/^\uFEFF/, '').split('\n');
   const cleanLines = [];
   let headerSnippet = '';
 
@@ -145,7 +228,7 @@ export function parseAdsTxtContent(rawText) {
 
   const managerDomainsFound = new Set();
   const directPubIds = [];
-  let hasAdSense = false;
+  let hasDirectAdSense = false;
 
   for (const line of lines) {
     // Strip inline `#` comments BEFORE matching ad network signatures so commented-out entries never false-positive
@@ -153,12 +236,18 @@ export function parseAdsTxtContent(rawText) {
     if (!uncommented) continue;
     const lower = uncommented.toLowerCase();
 
-    // Check managerdomain= parameter (IAB Tech Lab standard) with strict domain validation
-    if (lower.startsWith('managerdomain=')) {
-      const mDom = lower.slice('managerdomain='.length).trim().split(',')[0]?.trim();
-      if (mDom && VALID_MANAGER_DOMAIN_RE.test(mDom) && mDom.includes('.')) {
-        managerDomainsFound.add(mDom);
+    // Check managerdomain= parameter (IAB Tech Lab standard) with strict FQDN validation
+    const mgrMatch = lower.match(/^managerdomain\s*=\s*(.+)$/);
+    if (mgrMatch) {
+      const mDom = mgrMatch[1].trim().split(',')[0]?.trim().replace(/\.+$/, '');
+      if (mDom && mDom.length <= 120 && VALID_MANAGER_DOMAIN_RE.test(mDom)) {
+        managerDomainsFound.add(canonicalizeManagedPartnerHost(mDom));
       }
+      continue;
+    }
+
+    // Ignore non-manager IAB directives (ownerdomain, contact, subdomain, inventorypartnerdomain)
+    if (/^(?:ownerdomain|contact|subdomain|inventorypartnerdomain)\s*=/i.test(lower)) {
       continue;
     }
 
@@ -171,7 +260,7 @@ export function parseAdsTxtContent(rawText) {
     if (lower.includes('cafemedia.com') || lower.includes('raptive.com') || lower.includes('adthrive.com')) {
       managerDomainsFound.add('cafemedia.com');
     }
-    if (lower.includes('ezoic.com')) {
+    if (lower.includes('ezoic.com') || lower.includes('ezoic.ai') || lower.includes('ezoic.net')) {
       managerDomainsFound.add('ezoic.com');
     }
     if (lower.includes('thebloggernetwork.com') || lower.includes('monumetric.com')) {
@@ -195,16 +284,14 @@ export function parseAdsTxtContent(rawText) {
 
     cleanLines.push(uncommented);
     const parts = uncommented.split(',').map(p => p.trim());
-    if (parts.length >= 2) {
+    if (parts.length >= 3) {
       const exchange = parts[0].toLowerCase();
       const pubId = parts[1];
       const rel = parts[2]?.toUpperCase();
 
-      if (exchange === 'google.com' && pubId.startsWith('pub-')) {
-        hasAdSense = true;
-        if (rel === 'DIRECT') {
-          directPubIds.push(pubId);
-        }
+      if (exchange === 'google.com' && VALID_GOOGLE_PUB_ID_RE.test(pubId) && rel === 'DIRECT') {
+        hasDirectAdSense = true;
+        directPubIds.push(pubId);
       }
     }
   }
@@ -322,7 +409,7 @@ export function parseAdsTxtContent(rawText) {
   }
 
   // 12. Standalone AdSense (Has DIRECT google.com pub-id without third-party managers)
-  if (hasAdSense && directPubIds.length > 0) {
+  if (hasDirectAdSense && directPubIds.length > 0) {
     return {
       network: KNOWN_AD_NETWORKS.ADSENSE,
       manager_domain: 'google.com',

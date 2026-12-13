@@ -370,6 +370,14 @@ export function getDomainsClientEnrichmentMembers() {
           const status = (adInfo && adInfo.ads_txt_status) || 'pending';
           const snippet = (adInfo && adInfo.raw_header_snippet) || '';
           const netLabel = this.getAdNetworkBadgeText(net);
+          if (net === 'organic_unlinked' || status === 'organic_unlinked') {
+            return {
+              label: 'Organic / Linkless',
+              title: 'Direct organic uploads with no outbound website',
+              class: this.getAdNetworkBadgeClasses('organic_unlinked'),
+              dotClass: 'text-slate-400 dark:text-slate-500'
+            };
+          }
           if (['resolved', 'valid'].includes(status)) {
             return {
               label: netLabel + ' · ads.txt valid',
