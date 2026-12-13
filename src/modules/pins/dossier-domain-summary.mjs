@@ -12,6 +12,7 @@
 import { toNullableNumber as toNullableNum, toNullableInt } from '../../lib/validators.mjs';
 import { interestSlugPgExprSql } from '../../domain/interest-slug.mjs';
 import { normalizeCleanDomain } from '../../domain/pin-intelligence.mjs';
+import { normalizeRollupVelocity } from '../domains/domain-velocity-sentinel.mjs';
 import { repoSafeIsoDate } from './dossier-normalizers.mjs';
 import { computeDualAttributionPayload, parseDualAttrJsonObj } from './dossier-creator-context.mjs';
 
@@ -207,8 +208,8 @@ export async function loadPinMasterAndDomainSummary(sql, cleanPinId, effectiveWa
       dir.total_pins AS dir_total_pins,
       dir.active_serp_pins AS dir_active_serp_pins,
       dir.catalog_only_pins AS dir_catalog_only_pins,
-      dir.daily_saves_velocity AS dir_daily_saves_velocity,
-      dir.avg_velocity AS dir_avg_velocity,
+      CASE WHEN dir.daily_saves_velocity < 0 THEN NULL::numeric ELSE dir.daily_saves_velocity END AS dir_daily_saves_velocity,
+      CASE WHEN dir.avg_velocity < 0 THEN NULL::numeric ELSE dir.avg_velocity END AS dir_avg_velocity,
       dir.refreshed_at AS dir_refreshed_at,
       df.domain AS df_domain,
       df.age_days AS df_age_days,
@@ -430,8 +431,8 @@ export function buildDomainSummaryPayload({ pin = null, masterRecord = null, saf
     total_pins: toNullableInt(pin?.dir_total_pins),
     active_serp_pins: toNullableInt(pin?.dir_active_serp_pins),
     catalog_only_pins: toNullableInt(pin?.dir_catalog_only_pins),
-    daily_saves_velocity: toNullableNum(pin?.dir_daily_saves_velocity),
-    avg_velocity: toNullableNum(pin?.dir_avg_velocity),
+    daily_saves_velocity: normalizeRollupVelocity(pin?.dir_daily_saves_velocity),
+    avg_velocity: normalizeRollupVelocity(pin?.dir_avg_velocity),
     refreshed_at: repoSafeIsoDate(pin?.dir_refreshed_at),
     facts
   };

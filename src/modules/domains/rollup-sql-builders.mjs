@@ -4,24 +4,28 @@
  * SSOT Domain Aggregation CTE Builder (`buildDomainAggregationCtes`) over
  * workspace-scoped pins (`rollup-workspace-scope.mjs`) and shared `domain_facts (domain)`.
  *
- * Key V6 invariants:
+ * Key V6 Phase 3B invariants:
  * - Zero `COALESCE(NULLIF(ranked, 0), total)` SERP-cliff collapse (`F-37`)
  * - `avg_saves` computed strictly over hydrated pins (`is_hydrated = TRUE`)
  * - `uploaded by user` (linkless) has `unique_urls = 0`, `pins_per_url = NULL` (`F-46`)
  * - Excludes ONLY Pinterest internal hosts (`pinterest.*`, `pinimg.*`, `pin.it`)
+ * - Zero handle-substring brand-guessing heuristics in `sample_accounts` (strictly cumulative saves DESC;
+ *   verified official owner prioritized deterministically via Layer-0 ownership)
+ * - Zero-DDL velocity sentinel (`-1` during rollup materialization, `NULL` on live reads) whenever
+ *   zero discovered pins have measured post-anchor velocity; `0` ONLY when >=1 pin measured summing to `0`
+ * - Dynamic scoped live reads evaluate pin-level `domain_official_user` + verified `competitor_profiles` directly
  */
 
 import { parseStrictPositiveInt as parseOptionalWorkspaceId } from '../../lib/validators.mjs';
-import { SHARED_MULTI_TENANT_HOSTS_SQL_ARRAY } from '../../domain/verified-domain-ownership.mjs';
 import {
   PINTEREST_INTERNAL_DOMAIN_SQL_REGEX,
-  REGIONAL_SHARED_HOST_SQL_REGEX,
   canonicalExternalDomainSqlExpr,
   eligibleExternalDomainWhereSql
 } from './domain-constants.mjs';
 import {
   WS_DOMAIN_OWNERS_CACHE_KIND,
-  WS_DOMAIN_OWNERS_COUNTRY
+  WS_DOMAIN_OWNERS_COUNTRY,
+  buildRollupOwnerSignalsCtesFrag
 } from './domain-official-owners-cache.mjs';
 import {
   sqlFrag,
@@ -40,6 +44,7 @@ const ELIGIBLE_WP_DOMAIN_FRAG = sqlFrag([eligibleExternalDomainWhereSql('wp.doma
  * Single Source of Truth (SSOT) ad-network WHERE predicate fragment shared by
  * BOTH the live CTE path (`buildDomainAggregationCtes`, alias `da`) and the rollup fast-path
  * (`listDomainsIntelligenceFast`, alias `r`).
+ * Authentic `switched` matches ONLY transitions between two distinct resolved ad networks.
  */
 export function buildDomainAdWhereSql({
   adNetwork = 'all',
@@ -49,7 +54,16 @@ export function buildDomainAdWhereSql({
   return sqlFrag`
     (
       ${adNetwork} = 'all'
-      OR (${adNetwork} = 'switched' AND df.ad_switched_at IS NOT NULL)
+      OR (
+        ${adNetwork} = 'switched'
+        AND LOWER(${a}.domain) <> 'uploaded by user'
+        AND df.ad_switched_at IS NOT NULL
+        AND df.previous_ad_network IS NOT NULL
+        AND df.ad_network IS NOT NULL
+        AND LOWER(df.previous_ad_network) <> LOWER(df.ad_network)
+        AND LOWER(df.previous_ad_network) NOT IN ('', 'unchecked', 'pending', 'failed', 'protected', 'organic_unlinked', 'unmonetized', 'unknown', 'none', 'error')
+        AND LOWER(df.ad_network) NOT IN ('', 'unchecked', 'pending', 'failed', 'protected', 'organic_unlinked', 'unmonetized', 'unknown', 'none', 'error')
+      )
       OR (${adNetwork} = 'unchecked' AND LOWER(${a}.domain) <> 'uploaded by user' AND (df.ad_network IS NULL OR df.ad_network = 'unchecked'))
       OR (LOWER(${a}.domain) <> 'uploaded by user' AND df.ad_network = ${adNetwork})
     )
@@ -58,9 +72,8 @@ export function buildDomainAdWhereSql({
 
 /**
  * Builds an optional `UNION ALL` fragment projecting explicitly watchlisted (`workspace_watchlist`)
- * and pinned (`folder_pinned_domains`) domains with 0 discovered pins as fresh zero-count rows.
- * Used strictly on read queries (`!forRollupRefresh` and `minPins <= 1`) so pruned stale rollup
- * rows never vanish while never polluting `domain_intelligence_rollup`.
+ * and pinned (`folder_pinned_domains`) domains with 0 discovered pins as fresh zero-count rows
+ * (with `NULL` unmeasured velocity — never fake `0`).
  */
 export function buildZeroPinExplicitDomainsUnionSql({
   wid,
@@ -116,8 +129,8 @@ export function buildZeroPinExplicitDomainsUnionSql({
         0::bigint AS total_saves,
         0::numeric AS avg_saves,
         0::bigint AS total_repins,
-        0::numeric AS daily_saves_velocity,
-        0::numeric AS avg_velocity,
+        NULL::numeric AS daily_saves_velocity,
+        NULL::numeric AS avg_velocity,
         0::int AS accounts_count,
         '[]'::jsonb AS sample_accounts,
         0::numeric AS decay_rate_pct,
@@ -156,8 +169,8 @@ export function buildZeroPinExplicitDomainsUnionSql({
       0::bigint AS total_saves,
       0::numeric AS avg_saves,
       0::bigint AS total_repins,
-      0::numeric AS daily_saves_velocity,
-      0::numeric AS avg_velocity,
+      NULL::numeric AS daily_saves_velocity,
+      NULL::numeric AS avg_velocity,
       0::int AS accounts_count,
       ARRAY[]::text[] AS sample_accounts
     FROM (
@@ -175,8 +188,9 @@ export function buildZeroPinExplicitDomainsUnionSql({
 }
 
 /**
- * Shared SSOT Domain Aggregation CTE Builder (`raw_occurrences`, `deduped_pins`, `domain_agg`, `enriched`)
- * used by both `listDomainsIntelligence` and `refreshDomainIntelligenceRollup`.
+ * Shared SSOT Domain Aggregation CTE Builder (`raw_occurrences`, `deduped_pins`,
+ * `domain_sample_accounts`, `domain_agg`, `enriched`) used by both
+ * `listDomainsIntelligence` and `refreshDomainIntelligenceRollup`.
  */
 export function buildDomainAggregationCtes({
   fId = null,
@@ -213,8 +227,6 @@ export function buildDomainAggregationCtes({
     pillar: forRollupRefresh ? 'all' : pillar
   });
 
-  // Every Pinterest-internal alternative contains a literal `pin`, so the pure-C POSITION guard
-  // only skips rows the case-insensitive regex could never match.
   const dedupWhereSql = forRollupRefresh
     ? sqlFrag`
         WHERE clean_domain IS NOT NULL
@@ -254,7 +266,15 @@ export function buildDomainAggregationCtes({
         })}
       `;
 
+  const unmeasuredVelSql = forRollupRefresh ? sqlFrag`-1::numeric` : sqlFrag`NULL::numeric`;
+  const includeDynamicOwnerSignals = !forRollupRefresh;
   const includeWsOwnerCache = !forRollupRefresh && wid !== null;
+
+  const dynamicOwnerCtesSql = includeDynamicOwnerSignals
+    ? sqlFrag`,
+    ${buildRollupOwnerSignalsCtesFrag({ sourceCteName: 'domain_agg' })}`
+    : sqlFrag``;
+
   const wsOwnerCacheCteSql = includeWsOwnerCache
     ? sqlFrag`,
     ws_owner_cache AS (
@@ -267,10 +287,25 @@ export function buildDomainAggregationCtes({
       LIMIT 1
     )`
     : sqlFrag``;
+
+  const dynamicOwnerSelectSql = includeDynamicOwnerSignals
+    ? sqlFrag`,
+        COALESCE(po.pin_official_users, '[]'::jsonb) AS pin_official_users,
+        COALESCE(pv.profile_verified_owners, '[]'::jsonb) AS profile_verified_owners`
+    : sqlFrag``;
+
+  const dynamicOwnerJoinSql = includeDynamicOwnerSignals
+    ? sqlFrag`
+      LEFT JOIN pin_official_agg po ON po.domain = da.domain
+      LEFT JOIN profile_verified_agg pv ON pv.domain = da.domain`
+    : sqlFrag``;
+
   const officialOwnerSelectSql = includeWsOwnerCache
     ? sqlFrag`,
-        woc.by_domain -> REGEXP_REPLACE(LOWER(da.domain), '^www\\.', '') AS official_owner_entry`
+        woc.by_domain -> REGEXP_REPLACE(LOWER(da.domain), '^www\\.', '') AS official_owner_entry,
+        (woc.by_domain IS NOT NULL) AS owner_cache_warm`
     : sqlFrag``;
+
   const officialOwnerJoinSql = includeWsOwnerCache
     ? sqlFrag`LEFT JOIN ws_owner_cache woc ON TRUE`
     : sqlFrag``;
@@ -293,22 +328,27 @@ export function buildDomainAggregationCtes({
         velocity::numeric AS velocity,
         NULLIF(username, '') AS username,
         COALESCE(NULLIF(url_slug, '/'), '/') AS url_slug,
-        COALESCE(creative_signature, pin_id) AS creative_signature,
-        (
-          LOWER(clean_domain) <> 'uploaded by user'
-          AND NOT (LOWER(clean_domain) = ANY(${SHARED_MULTI_TENANT_HOSTS_SQL_ARRAY}::text[]))
-          AND NOT EXISTS (
-            SELECT 1 FROM UNNEST(${SHARED_MULTI_TENANT_HOSTS_SQL_ARRAY}::text[]) AS sh(host)
-            WHERE LOWER(clean_domain) LIKE '%.' || sh.host
-          )
-          AND NOT (LOWER(clean_domain) ~* ${REGIONAL_SHARED_HOST_SQL_REGEX})
-          AND (
-            POSITION(REPLACE(username, '_', '') IN SPLIT_PART(REPLACE(clean_domain, '-', ''), '.', 1)) > 0
-            OR POSITION(SPLIT_PART(REPLACE(clean_domain, '-', ''), '.', 1) IN REPLACE(username, '_', '')) > 0
-          )
-        ) AS is_brand_account
+        COALESCE(creative_signature, pin_id) AS creative_signature
       FROM raw_occurrences
       ${dedupWhereSql}
+    ),
+    domain_sample_accounts AS (
+      SELECT
+        ranked_accts.domain,
+        (ARRAY_AGG(ranked_accts.username ORDER BY ranked_accts.acct_saves DESC, ranked_accts.acct_pins DESC, ranked_accts.username ASC))[1:5] AS sample_accounts
+      FROM (
+        SELECT
+          dp.clean_domain AS domain,
+          dp.username,
+          COALESCE(SUM(dp.saves), 0)::bigint AS acct_saves,
+          COUNT(*)::int AS acct_pins
+        FROM deduped_pins dp
+        WHERE dp.username IS NOT NULL
+          AND dp.username <> ''
+          AND dp.username NOT LIKE 'preview\\_%' ESCAPE '\\'
+        GROUP BY dp.clean_domain, dp.username
+      ) ranked_accts
+      GROUP BY ranked_accts.domain
     ),
     domain_agg AS (
       SELECT
@@ -345,33 +385,22 @@ export function buildDomainAggregationCtes({
         COALESCE(SUM(dp.saves), 0)::bigint AS total_saves,
         ROUND(COALESCE(AVG(dp.saves) FILTER (WHERE dp.is_hydrated = TRUE AND dp.saves IS NOT NULL), 0), 1) AS avg_saves,
         COALESCE(SUM(dp.repins), 0)::bigint AS total_repins,
-        ROUND(COALESCE(SUM(dp.velocity) FILTER (WHERE dp.velocity > 0), 0), 2) AS daily_saves_velocity,
-        ROUND(COALESCE(SUM(dp.velocity) FILTER (WHERE dp.velocity > 0), 0), 2) AS avg_velocity,
+        CASE
+          WHEN COUNT(*) FILTER (WHERE dp.velocity IS NOT NULL) = 0 THEN ${unmeasuredVelSql}
+          ELSE ROUND(COALESCE(SUM(dp.velocity) FILTER (WHERE dp.velocity > 0), 0), 2)
+        END AS daily_saves_velocity,
+        CASE
+          WHEN COUNT(*) FILTER (WHERE dp.velocity IS NOT NULL) = 0 THEN ${unmeasuredVelSql}
+          ELSE ROUND(COALESCE(SUM(dp.velocity) FILTER (WHERE dp.velocity > 0), 0), 2)
+        END AS avg_velocity,
         COUNT(DISTINCT dp.username) FILTER (WHERE dp.username IS NOT NULL AND dp.username <> '')::int AS accounts_count,
-        (
-          ARRAY_REMOVE(
-            ARRAY[
-              MIN(dp.username) FILTER (
-                WHERE dp.username IS NOT NULL AND dp.username <> ''
-                  AND dp.username NOT LIKE 'preview\\_%' ESCAPE '\\'
-                  AND dp.is_brand_account
-              )
-            ],
-            NULL
-          ) || COALESCE(
-            (ARRAY_AGG(DISTINCT dp.username) FILTER (
-              WHERE dp.username IS NOT NULL AND dp.username <> ''
-                AND dp.username NOT LIKE 'preview\\_%' ESCAPE '\\'
-                AND NOT dp.is_brand_account
-            ))[1:5],
-            ARRAY[]::text[]
-          )
-        )[1:5] AS sample_accounts
+        COALESCE(dsa.sample_accounts, ARRAY[]::text[]) AS sample_accounts
       FROM deduped_pins dp
-      GROUP BY dp.clean_domain
+      LEFT JOIN domain_sample_accounts dsa ON dsa.domain = dp.clean_domain
+      GROUP BY dp.clean_domain, dsa.sample_accounts
       ${havingSql}
       ${zeroPinExplicitSql}
-    )${wsOwnerCacheCteSql},
+    )${dynamicOwnerCtesSql}${wsOwnerCacheCteSql},
     enriched AS (
       SELECT
         da.*,
@@ -421,9 +450,10 @@ export function buildDomainAggregationCtes({
             )
           )::numeric,
           2
-        ) AS arbitrage_score${officialOwnerSelectSql}
+        ) AS arbitrage_score${dynamicOwnerSelectSql}${officialOwnerSelectSql}
       FROM domain_agg da
       LEFT JOIN domain_facts df ON df.domain = da.domain
+      ${dynamicOwnerJoinSql}
       ${officialOwnerJoinSql}
       ${enrichedWhereSql}
     )

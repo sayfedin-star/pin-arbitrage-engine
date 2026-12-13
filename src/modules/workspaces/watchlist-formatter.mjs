@@ -14,6 +14,7 @@ import { toNullableNumber as parseOptionalNum } from '../../lib/validators.mjs';
 import { sanitizeStoredCeilingDelta } from '../../core/pinterest/pin-metrics.mjs';
 import { decodeHtmlEntities } from '../../domain/normalizers.mjs';
 import { sanitizeHttpUrl, sanitizeWireMetadata } from '../../domain/wire-sanitizer.mjs';
+import { normalizeRollupVelocity } from '../domains/domain-velocity-sentinel.mjs';
 import { normalizeWatchlistSweepMode } from './context.mjs';
 
 function appendCampaign(map, key, entry) {
@@ -326,7 +327,7 @@ export function formatWatchlistListItem(r, wid, { campaignsByPin, campaignsByCre
       has_domain_dossier: true,
       domain_total_pins: parseOptionalNum(r.domain_total_pins),
       domain_total_saves: parseOptionalNum(r.domain_total_saves),
-      domain_daily_saves_velocity: parseOptionalNum(r.domain_daily_saves_velocity),
+      domain_daily_saves_velocity: normalizeRollupVelocity(r.domain_daily_saves_velocity),
       domain_ad_network: r.domain_ad_network || null,
       domain_age_years: parseOptionalNum(r.domain_age_years),
       display_label: entityKey

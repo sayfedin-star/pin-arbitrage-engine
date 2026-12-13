@@ -16,6 +16,7 @@ import {
   unpackVisualAnnotations,
   computePinAgeDays
 } from './dossier-blueprint-analytics.mjs';
+import { normalizeRollupVelocity } from './domain-velocity-sentinel.mjs';
 
 function bestPositiveRank(authRank, guestRank) {
   const a = authRank != null && Number(authRank) > 0 ? Number(authRank) : null;
@@ -56,6 +57,7 @@ export function consolidateDomainPins({ serpPins = [], umpPins = [], kId = null,
         pins_count: 0,
         total_saves: 0,
         daily_velocity: 0,
+        measured_velocity_pins: 0,
         gains_7d: 0,
         top10_count: 0
       });
@@ -99,7 +101,7 @@ export function consolidateDomainPins({ serpPins = [], umpPins = [], kId = null,
         shares: Number(row.shares || 0),
         reactions: Number(row.reactions || 0),
         url_global_saves: rowUrlGlobalSaves,
-        velocity: toNullableFiniteNum(row.velocity),
+        velocity: normalizeRollupVelocity(row.velocity),
         repin_velocity: toNullableFiniteNum(row.repin_velocity),
         delta_saves_24h: Number(row.delta_saves_24h || 0),
         delta_repins_24h: Number(row.delta_repins_24h || 0),
@@ -133,7 +135,7 @@ export function consolidateDomainPins({ serpPins = [], umpPins = [], kId = null,
         if (row.is_hydrated) existing.is_hydrated = true;
         if (row.repins != null && Number(row.repins) > 0) existing.repins = Number(row.repins);
         else if (existing.repins == null && row.repins != null) existing.repins = Number(row.repins);
-        const rowVel = toNullableFiniteNum(row.velocity);
+        const rowVel = normalizeRollupVelocity(row.velocity);
         if (rowVel !== null && (existing.velocity === null || rowVel > existing.velocity)) existing.velocity = rowVel;
         const rowRepinVel = toNullableFiniteNum(row.repin_velocity);
         if (rowRepinVel !== null && (existing.repin_velocity === null || rowRepinVel > existing.repin_velocity)) existing.repin_velocity = rowRepinVel;
@@ -150,7 +152,7 @@ export function consolidateDomainPins({ serpPins = [], umpPins = [], kId = null,
         if (!existing.saves && Number(row.saves || 0) > 0) existing.saves = Number(row.saves);
         if (existing.repins == null && row.repins != null) existing.repins = Number(row.repins);
         else if (!existing.repins && Number(row.repins || 0) > 0) existing.repins = Number(row.repins);
-        const rowVel = toNullableFiniteNum(row.velocity);
+        const rowVel = normalizeRollupVelocity(row.velocity);
         if (rowVel !== null && (existing.velocity === null || (existing.velocity === 0 && rowVel > 0) || rowVel > existing.velocity)) existing.velocity = rowVel;
         if (!existing.gains_7d && Number(row.gains_7d || 0) !== 0) existing.gains_7d = Number(row.gains_7d);
       }
@@ -190,9 +192,12 @@ export function consolidateDomainPins({ serpPins = [], umpPins = [], kId = null,
 
     if ((sourcePillar === 'serp' || sourcePillar === 'displaced') && row.keyword_id) {
       const pEntry = pinsMap.get(pid);
-      const authRank = !row.is_displaced && row.rank_position != null && Number(row.rank_position) > 0 ? Number(row.rank_position) : null;
-      const guestRank = !row.is_displaced && row.guest_rank_position != null && Number(row.guest_rank_position) > 0 ? Number(row.guest_rank_position) : null;
-      const activeRank = !row.is_displaced ? bestPositiveRank(row.rank_position, row.guest_rank_position) : null;
+      const rawAuthRank = row.rank_position != null && Number(row.rank_position) > 0 ? Number(row.rank_position) : null;
+      const rawGuestRank = row.guest_rank_position != null && Number(row.guest_rank_position) > 0 ? Number(row.guest_rank_position) : null;
+      const activeRank = bestPositiveRank(rawAuthRank, rawGuestRank);
+      const effectiveDisplaced = Boolean(row.is_displaced) && activeRank === null;
+      const authRank = effectiveDisplaced ? null : rawAuthRank;
+      const guestRank = effectiveDisplaced ? null : rawGuestRank;
       const prevRank = bestPositiveRank(row.prev_rank_position, row.prev_guest_rank_position);
       const lastKnown = bestPositiveRank(row.last_known_rank, row.last_known_guest_rank);
       const rankDelta = (prevRank != null && activeRank != null) ? (prevRank - activeRank) : null;
@@ -204,15 +209,16 @@ export function consolidateDomainPins({ serpPins = [], umpPins = [], kId = null,
         pEntry.is_displaced = false;
       }
       if (lastKnown !== null && (pEntry.best_vault_rank === null || lastKnown < pEntry.best_vault_rank)) pEntry.best_vault_rank = lastKnown;
-      if (row.is_displaced && pEntry.best_rank === null) pEntry.is_displaced = true;
+      if (effectiveDisplaced && pEntry.best_rank === null) pEntry.is_displaced = true;
       if (row.first_seen_at && (!pEntry.first_seen_at || new Date(row.first_seen_at).getTime() < new Date(pEntry.first_seen_at).getTime())) {
         pEntry.first_seen_at = row.first_seen_at;
       }
 
+      const rowVel = normalizeRollupVelocity(row.velocity);
       let vulnScore = 0;
       if (activeRank !== null && activeRank <= 10) {
         const s = Number(row.saves || 0);
-        const v = Number(row.velocity || 0);
+        const v = rowVel ?? 0;
         if (s >= 10000 && v <= 1.0) vulnScore = 95;
         else if (s >= 5000 && v <= 2.0) vulnScore = 88;
         else if (s >= 3000 && v <= 3.0) vulnScore = 78;
@@ -233,9 +239,9 @@ export function consolidateDomainPins({ serpPins = [], umpPins = [], kId = null,
         prev_rank_position: prevRank,
         rank_delta: rankDelta,
         last_known_rank: lastKnown,
-        is_displaced: Boolean(row.is_displaced),
+        is_displaced: effectiveDisplaced,
         first_seen_at: row.first_seen_at || null,
-        displaced_date: row.displaced_date || null,
+        displaced_date: effectiveDisplaced ? (row.displaced_date || null) : null,
         vacuum_opportunity_score: row.vacuum_opportunity_score != null ? Number(row.vacuum_opportunity_score) : null
       });
 
@@ -254,6 +260,7 @@ export function consolidateDomainPins({ serpPins = [], umpPins = [], kId = null,
           total_saves: 0,
           active_total_saves: 0,
           daily_velocity: 0,
+          measured_velocity_pins: 0,
           delta_saves_24h: 0,
           gains_7d: 0,
           pin_ids_seen: new Set(),
@@ -267,7 +274,10 @@ export function consolidateDomainPins({ serpPins = [], umpPins = [], kId = null,
       if (activeRank !== null) kwEntry.active_total_saves += Number(row.saves || 0);
       if (!kwEntry.pin_ids_seen.has(pid)) {
         kwEntry.pin_ids_seen.add(pid);
-        kwEntry.daily_velocity += Math.max(0, Number(row.velocity || 0));
+        if (rowVel !== null) {
+          kwEntry.measured_velocity_pins++;
+          kwEntry.daily_velocity += Math.max(0, rowVel);
+        }
         kwEntry.delta_saves_24h += Number(row.delta_saves_24h || 0);
         kwEntry.gains_7d += Number(row.gains_7d || 0);
       }
@@ -282,10 +292,10 @@ export function consolidateDomainPins({ serpPins = [], umpPins = [], kId = null,
         prev_rank_position: prevRank,
         rank_delta: rankDelta,
         last_known_rank: lastKnown,
-        is_displaced: Boolean(row.is_displaced),
+        is_displaced: effectiveDisplaced,
         saves: Number(row.saves || 0),
         repins: row.repins != null ? Number(row.repins) : null,
-        velocity: toNullableFiniteNum(row.velocity),
+        velocity: rowVel,
         delta_saves_24h: Number(row.delta_saves_24h || 0),
         gains_7d: Number(row.gains_7d || 0),
         created_at_pinterest: pEntry.created_at_pinterest,

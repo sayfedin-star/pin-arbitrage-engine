@@ -11,6 +11,7 @@ import { invalidateFolderCache } from '../../lib/cache-registry.mjs';
 import { decodeHtmlEntities } from '../../domain/normalizers.mjs';
 import { normalizeExternalDomain } from '../../domain/pin-intelligence.mjs';
 import { canonicalExternalDomainSql } from '../domains/domain-constants.mjs';
+import { normalizeRollupVelocity } from '../domains/domain-velocity-sentinel.mjs';
 import { sanitizeHttpUrl } from '../../domain/wire-sanitizer.mjs';
 import { ignoreAndRemoveSerpPin } from './displaced-and-tombstones.mjs';
 import {
@@ -88,7 +89,8 @@ export async function listFolderPinnedDomains(sql, folderId, { workspaceId = nul
   const rows = await sql`
     SELECT
       fpd.id, fpd.folder_id, fpd.domain, fpd.notes, fpd.pinned_at,
-      r.total_pins, r.total_saves, r.avg_velocity,
+      r.total_pins, r.total_saves,
+      CASE WHEN r.avg_velocity < 0 THEN NULL::numeric ELSE r.avg_velocity END AS avg_velocity,
       df.ad_network, df.age_years, df.age_status
     FROM folder_pinned_domains fpd
     LEFT JOIN domain_intelligence_rollup r
@@ -100,7 +102,11 @@ export async function listFolderPinnedDomains(sql, folderId, { workspaceId = nul
   `;
   return (Array.isArray(rows) ? rows : []).map((row) => (
     row && typeof row === 'object'
-      ? { ...row, notes: row.notes != null ? decodeHtmlEntities(row.notes) : row.notes }
+      ? {
+          ...row,
+          avg_velocity: normalizeRollupVelocity(row.avg_velocity),
+          notes: row.notes != null ? decodeHtmlEntities(row.notes) : row.notes
+        }
       : row
   ));
 }

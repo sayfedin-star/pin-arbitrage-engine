@@ -187,13 +187,15 @@ export function buildWorkspaceScopedRawOccurrencesSql({ wid, fId = null, kId = n
         ksp.pin_id,
         ksp.keyword_id,
         MIN(CASE
-          WHEN ksp.is_displaced = FALSE THEN LEAST(NULLIF(ksp.rank_position, 0), NULLIF(ksp.guest_rank_position, 0))
+          WHEN ksp.is_displaced = FALSE OR ksp.rank_position >= 1 OR ksp.guest_rank_position >= 1
+            THEN LEAST(NULLIF(ksp.rank_position, 0), NULLIF(ksp.guest_rank_position, 0))
           ELSE NULL
         END) AS active_rank,
         (
-          BOOL_OR(COALESCE(ksp.is_displaced, FALSE))
+          BOOL_OR(COALESCE(ksp.is_displaced, FALSE) AND COALESCE(ksp.rank_position, 0) < 1 AND COALESCE(ksp.guest_rank_position, 0) < 1)
           AND MIN(CASE
-            WHEN ksp.is_displaced = FALSE THEN LEAST(NULLIF(ksp.rank_position, 0), NULLIF(ksp.guest_rank_position, 0))
+            WHEN ksp.is_displaced = FALSE OR ksp.rank_position >= 1 OR ksp.guest_rank_position >= 1
+              THEN LEAST(NULLIF(ksp.rank_position, 0), NULLIF(ksp.guest_rank_position, 0))
             ELSE NULL
           END) IS NULL
         ) AS is_displaced,
@@ -239,10 +241,11 @@ export function buildWorkspaceScopedRawOccurrencesSql({ wid, fId = null, kId = n
         SELECT
           ksp.pin_id,
           CASE
-            WHEN ksp.is_displaced = FALSE THEN LEAST(NULLIF(ksp.rank_position, 0), NULLIF(ksp.guest_rank_position, 0))
+            WHEN ksp.is_displaced = FALSE OR ksp.rank_position >= 1 OR ksp.guest_rank_position >= 1
+              THEN LEAST(NULLIF(ksp.rank_position, 0), NULLIF(ksp.guest_rank_position, 0))
             ELSE NULL
           END AS active_rank,
-          COALESCE(ksp.is_displaced, FALSE) AS is_displaced,
+          (COALESCE(ksp.is_displaced, FALSE) AND COALESCE(ksp.rank_position, 0) < 1 AND COALESCE(ksp.guest_rank_position, 0) < 1) AS is_displaced,
           TRUE AS is_serp_ranked,
           FALSE AS is_tracked,
           ksp.first_seen_at AS entry_ts
@@ -314,10 +317,11 @@ export function buildWorkspaceScopedRawOccurrencesSql({ wid, fId = null, kId = n
       SELECT
         ksp.pin_id,
         CASE
-          WHEN ksp.is_displaced = FALSE THEN LEAST(NULLIF(ksp.rank_position, 0), NULLIF(ksp.guest_rank_position, 0))
+          WHEN ksp.is_displaced = FALSE OR ksp.rank_position >= 1 OR ksp.guest_rank_position >= 1
+            THEN LEAST(NULLIF(ksp.rank_position, 0), NULLIF(ksp.guest_rank_position, 0))
           ELSE NULL
         END AS active_rank,
-        COALESCE(ksp.is_displaced, FALSE) AS is_displaced,
+        (COALESCE(ksp.is_displaced, FALSE) AND COALESCE(ksp.rank_position, 0) < 1 AND COALESCE(ksp.guest_rank_position, 0) < 1) AS is_displaced,
         TRUE AS is_serp_ranked,
         FALSE AS is_tracked,
         ksp.first_seen_at AS entry_ts

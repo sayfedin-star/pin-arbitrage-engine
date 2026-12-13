@@ -9,6 +9,7 @@
 import { normalizeExternalDomain } from '../domain/pin-intelligence.mjs';
 import { domainIntelligenceCache } from '../lib/cache-registry.mjs';
 import { normalizeDomainType } from '../modules/domains/rollup-workspace-scope.mjs';
+import { normalizeSavesAndVelocityFilters } from '../modules/domains/domain-velocity-sentinel.mjs';
 import {
   listDomainsIntelligenceFast,
   refreshDomainIntelligenceRollup
@@ -85,6 +86,10 @@ export async function domainsRoutesPlugin(app) {
 
       const pinnedOnly = searchParams.get('pinned_only') === 'true' || searchParams.get('pinned_only') === '1';
       const domainType = normalizeDomainType(searchParams.get('domain_type') || searchParams.get('type') || 'all');
+      const { savesFilter, velocityFilter } = normalizeSavesAndVelocityFilters(
+        searchParams.get('saves_filter') || 'all',
+        searchParams.get('velocity_filter') || searchParams.get('daily_velocity') || searchParams.get('daily_velocity_filter') || 'all'
+      );
 
       const cacheParams = {
         workspaceId: numericWid,
@@ -98,13 +103,14 @@ export async function domainsRoutesPlugin(app) {
         adNetwork: searchParams.get('ad_network') || 'all',
         ageFilter: searchParams.get('age_filter') || 'all',
         rankFilter: searchParams.get('rank_filter') || 'all',
-        savesFilter: searchParams.get('saves_filter') || 'all',
+        savesFilter,
+        velocityFilter,
         sizeFilter: searchParams.get('size_filter') || 'all',
         logicMode: searchParams.get('logic_mode') || 'and',
         minPins: Number(searchParams.get('min_pins') || 1),
         sortBy: searchParams.get('sort') || 'visibility',
         page: Math.max(1, Number(searchParams.get('page') || 1)),
-        limit: clampLimit(searchParams.get('limit'), 50, 200)
+        limit: clampLimit(searchParams.get('limit'), 50, 10000)
       };
       const queryParams = { ...cacheParams, workspaceId: numericWid, allowBackgroundRefresh: false };
       const cacheKey = buildCanonicalCacheKey('domains:leaderboard', cacheParams);
@@ -142,7 +148,8 @@ export async function domainsRoutesPlugin(app) {
         };
       };
 
-      const data = isForceRefresh
+      const bypassCacheForLargeExport = cacheParams.limit > 200;
+      const data = (isForceRefresh || bypassCacheForLargeExport)
         ? await fetchDomains()
         : await domainIntelligenceCache.getOrFetch(cacheKey, fetchDomains, {
             ttlMs: SIX_HOURS_MS,
@@ -151,7 +158,7 @@ export async function domainsRoutesPlugin(app) {
             shouldCache: (val) => Boolean(val && val.success !== false && !val.degraded)
           });
 
-      return jsonResponse({ success: true, ...data }, 200, 15);
+      return jsonResponse({ success: true, ...data }, 200, bypassCacheForLargeExport ? 0 : 15);
     } catch (err) {
       return jsonResponse({ success: false, error: redactSecrets(err.message) }, getErrorStatus(err, 500));
     }

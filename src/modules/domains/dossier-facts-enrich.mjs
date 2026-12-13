@@ -9,6 +9,7 @@ import { isFatalPgSqlError } from '../../db/retry.mjs';
 import { redactSecrets } from '../../http/security-and-response.mjs';
 import { DOMAIN_RETRY_COOLDOWN_MS } from './enrichment-scope-sql.mjs';
 import { normalizeMonetizationRecord } from './ad-network-service.mjs';
+import { sanitizeAuthenticAdSwitch } from './domain-velocity-sentinel.mjs';
 
 /**
  * Single-query PK lookup on shared `domain_facts (domain)` when fastPath=true.
@@ -33,16 +34,17 @@ export async function fetchDomainRollupFastPath(sql, cleanDomain) {
     const normalized = normalizeMonetizationRecord(existingRow);
     const adNet = existingRow?.current_ad_network || existingRow?.ad_network || 'unchecked';
     const adsCheckedAt = existingRow?.ads_checked_at || existingRow?.checked_at || null;
-    const switchedAt = existingRow?.switched_at || existingRow?.ad_switched_at || null;
+    const rawSwitchedAt = existingRow?.switched_at || existingRow?.ad_switched_at || null;
+    const adSwitch = sanitizeAuthenticAdSwitch(adNet, existingRow?.previous_ad_network, rawSwitchedAt);
     return {
       domain: cleanDomain,
       current_ad_network: adNet,
       ad_network: adNet,
       ad_manager_domain: existingRow?.ad_manager_domain || null,
       primary_pub_id: existingRow?.primary_pub_id || null,
-      previous_ad_network: existingRow?.previous_ad_network || null,
-      switched_at: switchedAt,
-      ad_switched_at: switchedAt,
+      previous_ad_network: adSwitch.previous_ad_network,
+      switched_at: adSwitch.ad_switched_at,
+      ad_switched_at: adSwitch.ad_switched_at,
       network_history: normalized?.network_history || [],
       ad_network_history: normalized?.ad_network_history || [],
       ads_txt_status: 'pending',
@@ -128,7 +130,14 @@ export async function fetchDomainRollupFastPath(sql, cleanDomain) {
     const isAdFresh = adsElapsedMs < DOMAIN_RETRY_COOLDOWN_MS || (
       currentAdNet !== 'unchecked' &&
       currentAdNet !== 'failed' &&
+      currentAdNet !== 'protected' &&
       adsElapsedMs < (14 * 86400000)
+    );
+
+    const adSwitch = sanitizeAuthenticAdSwitch(
+      row.ad_network || currentAdNet,
+      row.previous_ad_network,
+      row.ad_switched_at || row.switched_at
     );
 
     const adInfo = isAdFresh
@@ -138,9 +147,9 @@ export async function fetchDomainRollupFastPath(sql, cleanDomain) {
           ad_network: row.ad_network || currentAdNet,
           ad_manager_domain: row.ad_manager_domain,
           primary_pub_id: row.primary_pub_id,
-          previous_ad_network: row.previous_ad_network,
-          switched_at: row.switched_at,
-          ad_switched_at: row.ad_switched_at,
+          previous_ad_network: adSwitch.previous_ad_network,
+          switched_at: adSwitch.ad_switched_at,
+          ad_switched_at: adSwitch.ad_switched_at,
           network_history: row.network_history,
           ad_network_history: row.ad_network_history,
           ads_txt_status: row.ads_txt_status,
