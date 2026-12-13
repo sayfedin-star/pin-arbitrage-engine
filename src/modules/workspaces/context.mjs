@@ -7,6 +7,7 @@
  * - Re-exports pure settings helpers & encrypted cookie vault operations
  */
 
+import { randomBytes } from 'node:crypto';
 import {
   workspacesListCache,
   bumpWorkspaceScopeEpoch,
@@ -22,8 +23,10 @@ import {
 } from './entity-lifecycle.mjs';
 import {
   DEFAULT_WORKSPACE_ID,
+  DEFAULT_WORKSPACE_SETTINGS,
   WORKSPACE_COOKIE_NAME,
   parsePositiveWorkspaceId,
+  buildDefaultExtractionTargetsForDb,
   normalizePinGraphRules
 } from './settings-helpers.mjs';
 
@@ -348,7 +351,9 @@ export async function createWorkspace(sql, { name, icon = 'briefcase', ownerUser
   if (icon !== undefined && icon !== null && typeof icon !== 'string') throw badWorkspaceReq('Workspace icon must be a string.');
   const cleanIcon = String(icon || 'briefcase').trim().slice(0, 64) || 'briefcase';
   const baseSlug = slugifyWorkspaceName(cleanName);
-  const uniqueSlug = `${baseSlug}-${Date.now().toString(36).slice(-4)}`;
+  const uniqueSlug = `${baseSlug}-${Date.now().toString(36).slice(-4)}${randomBytes(2).toString('hex')}`;
+  const defaultExtractionTargets = buildDefaultExtractionTargetsForDb();
+  const defaultPinGraphRules = normalizePinGraphRules();
 
   const created = await runInTx(sql, async (tx) => {
     const [row] = await tx`
@@ -359,8 +364,23 @@ export async function createWorkspace(sql, { name, icon = 'briefcase', ownerUser
 
     if (row?.id) {
       await tx`
-        INSERT INTO workspace_settings (workspace_id, pin_graph_rules)
-        VALUES (${row.id}, ${jsonbParam(tx, normalizePinGraphRules())})
+        INSERT INTO workspace_settings (
+          workspace_id, max_pin_age_days, min_repin_count, min_save_count, default_serp_top_n,
+          auto_track_serp_creators, guest_only_discovery, default_newborn_cadence_days,
+          watchlist_daily_metrics_enabled, watchlist_full_sweep_enabled, watchlist_sweep_interval_days,
+          watchlist_pins_auto_related_enabled, watchlist_pins_related_limit,
+          execution_mode, cookie_health, extraction_targets, pin_graph_rules, updated_at
+        ) VALUES (
+          ${row.id}, ${DEFAULT_WORKSPACE_SETTINGS.max_pin_age_days}, ${DEFAULT_WORKSPACE_SETTINGS.min_repin_count},
+          ${DEFAULT_WORKSPACE_SETTINGS.min_save_count}, ${DEFAULT_WORKSPACE_SETTINGS.default_serp_top_n},
+          ${DEFAULT_WORKSPACE_SETTINGS.auto_track_serp_creators}, ${DEFAULT_WORKSPACE_SETTINGS.guest_only_discovery},
+          ${DEFAULT_WORKSPACE_SETTINGS.default_newborn_cadence_days},
+          ${DEFAULT_WORKSPACE_SETTINGS.watchlist_daily_metrics_enabled}, ${DEFAULT_WORKSPACE_SETTINGS.watchlist_full_sweep_enabled},
+          ${DEFAULT_WORKSPACE_SETTINGS.watchlist_sweep_interval_days},
+          ${DEFAULT_WORKSPACE_SETTINGS.watchlist_pins_auto_related_enabled}, ${DEFAULT_WORKSPACE_SETTINGS.watchlist_pins_related_limit},
+          ${DEFAULT_WORKSPACE_SETTINGS.execution_mode}, ${DEFAULT_WORKSPACE_SETTINGS.cookie_health},
+          ${jsonbParam(tx, defaultExtractionTargets)}, ${jsonbParam(tx, defaultPinGraphRules)}, NOW()
+        )
         ON CONFLICT (workspace_id) DO NOTHING;
       `;
     }

@@ -36,6 +36,7 @@ import { runWave2aFoundationsPg16Tests } from './helpers/wave2a-foundations-pg16
 import { runPhase2FeaturesPg16Tests } from './helpers/phase2-features-pg16-tests.mjs';
 import { runPhase3aCreatorsDomainsPg16Tests } from './helpers/phase3a-creators-domains-pg16-tests.mjs';
 import { runPhase3bDomainIntelligencePg16Tests } from './helpers/phase3b-domain-intelligence-pg16-tests.mjs';
+import { runPhase4FreshWorkspacePg16Tests } from './helpers/phase4-fresh-workspace-pg16-tests.mjs';
 
 const DATABASE_URL = String(process.env.DATABASE_URL || '').trim();
 const REQUIRE_PG16 = process.env.PAE_REQUIRE_PG16 === '1';
@@ -137,5 +138,9 @@ describe('PG16 Real-Database Integration (001_clean_schema & Behavioral Invarian
 
   it('proves Phase 3B (Pillars 3B-1..3B-5): external-only KPIs & linkless board dossier, cold ws_domain_owners self-warm & zero-404 DOMAINS_LIST_200_SCHEMA, -1 velocity sentinel across all 5 readers & 10k export, WHOIS/ads.txt resilience & 24h cooldowns, and Index-Only / cold creator EXPLAIN SLAs on real PG16', async () => {
     await runPhase3bDomainIntelligencePg16Tests(sql);
+  });
+
+  it('proves Phase 4 (Pillars 4-1.4 & 4-4.1): Zero-Cookie SERP Creator Gate-Before-Insert, transactional fresh-workspace defaults, 5-keyword Guest/Dual-SERP cold-start acceptance, cold-cache self-warming, 0% bleed & <5ms EXPLAIN locks on real PG16', async () => {
+    await runPhase4FreshWorkspacePg16Tests(sql);
   });
 });
