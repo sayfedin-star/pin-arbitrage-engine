@@ -1,7 +1,7 @@
 /**
  * Campaign Taxonomy Studio Room View (/campaigns/:folderId/taxonomy) (< 20 LOC)
- * Mounts the shared Unified Master-Detail Taxonomy Studio (1 Header, 6 Surfaces,
- * Untruncated Capsule Rail, 5 Master Tabs, 1 Sticky Right-Pane Pin Inspector).
+ * Mounts the shared Unified Master-Detail Taxonomy Studio (1 Header, 5 Pure Surfaces,
+ * Category Capsule Rail, 5 Master Tabs incl. Pairs & Triplets, Sticky Pin Inspector).
  */
 import { compactHtmlFragment } from '../shared-head.mjs';
 import { renderTaxonomyStudioHtml } from '../shared/taxonomy-studio-view.mjs';

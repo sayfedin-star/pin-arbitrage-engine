@@ -1,9 +1,9 @@
 /**
  * src/modules/keywords/campaign-taxonomy-helpers.mjs
  *
- * Pure helpers for Keyword Studio Visual Intelligence + Campaign Taxonomy Explorer
- * in-memory filtering, sorting, slicing, matrix pair formatting, and lean wire projections
- * (`< 340 LOC`, 0 SCCs; `buildKeywordVisualIntelligenceAndTaxonomy` split to `./keyword-visual-intelligence.mjs`).
+ * Pure shared helpers for Unified Scoped Taxonomy Studio (`< 300 LOC`, 0 SCCs):
+ * lexical token-subset deduplication, honest provenance resolution, peak constituent
+ * taxonomy fallback, phrase pin-metric matching, and lean wire / explorer slicing.
  */
 
 import { formatTagTitleCase } from '../../domain/pin-intelligence.mjs';
@@ -19,68 +19,13 @@ const IDEAS_URL_RE = /^https:\/\/(?:[a-z0-9-]+\.)?pinterest\.(?:com|co\.[a-z]{2}
 const PLACEHOLDER_DOMAINS = new Set(['uploaded by user', 'uploaded-by-user', 'uploaded by pinner', 'organic', 'none', 'null', 'undefined', 'unknown', 'n/a', 'localhost']);
 const PINTEREST_HOST_RE = /(?:^|\.)(?:pinterest\.[a-z.]+|pinimg\.[a-z.]+|pin\.it)$/i;
 
-export const round1OrNull = (val) => { const n = toNullableNumber(val); return n === null ? null : round1(n); };
 export const cmpVel = (a, b) => (b.daily_save_velocity ?? -1) - (a.daily_save_velocity ?? -1);
 
 export function parseWsTargetsObj(raw) {
   if (typeof raw === 'string') {
-    try { const p = JSON.parse(raw); return p && typeof p === 'object' ? p : {}; } catch (_) { return {}; }
+    try { const p = JSON.parse(raw); return p && typeof p === 'object' && !Array.isArray(p) ? p : {}; } catch (_) { return {}; }
   }
-  return raw && typeof raw === 'object' ? raw : {};
-}
-
-export function collectTaxonomyPinProjections(scopedPinMetrics, fallbackZeroAnnCount = 0) {
-  const pinMetricsByKey = new Map();
-  const pinProjections = [];
-  let hasPinProjections = false;
-  let scopedZeroAnnotationPins = 0;
-  const rows = Array.isArray(scopedPinMetrics) ? scopedPinMetrics : [];
-  for (const pm of rows) {
-    const idx = Number(pm?.pin_idx);
-    const saves = toNullableNumber(pm?.save_count);
-    const vel = toNullableNumber(pm?.ws_vel);
-    if (Number.isInteger(idx) && idx > 0) pinMetricsByKey.set(idx, { saves, vel });
-    const tagSlugs = Array.isArray(pm?.tag_slugs) ? pm.tag_slugs.map((s) => toSafePrimitiveString(s || '').trim()).filter(Boolean) : [];
-    if (tagSlugs.length === 0) scopedZeroAnnotationPins += 1;
-    if (pm && (pm.title_slug !== undefined || Array.isArray(pm.tag_slugs))) {
-      hasPinProjections = true;
-      pinProjections.push({
-        pin_idx: Number.isInteger(idx) && idx > 0 ? idx : 0,
-        title_slug: toSafePrimitiveString(pm.title_slug || '').trim(),
-        tag_slugs: tagSlugs,
-        saves,
-        vel
-      });
-    }
-  }
-  return {
-    pinMetricsByKey,
-    pinProjections,
-    hasPinProjections,
-    zeroAnnotationPinsCount: rows.length > 0 ? scopedZeroAnnotationPins : Number(fallbackZeroAnnCount || 0)
-  };
-}
-
-export function formatTaxonomyMatrixPairRow(p, taxSummaryBySlug, { includeKwCount = false } = {}) {
-  const rawA = toSafePrimitiveString(p.tag_a || p.slug_a || '').trim();
-  const rawB = toSafePrimitiveString(p.tag_b || p.slug_b || '').trim();
-  const combSlug = slugifyInterestTerm(`${rawA} ${rawB}`);
-  const tagA = formatTagTitleCase(decodeHtmlEntities(rawA));
-  const tagB = formatTagTitleCase(decodeHtmlEntities(rawB));
-  const directTax = taxSummaryBySlug.get(combSlug);
-  const tax = (directTax && directTax.taxonomy_status === 'mapped')
-    ? { ...directTax, is_peak_tag_taxonomy: false, peak_tag_label: null }
-    : pickBestConstituentTaxonomy([p.slug_a, p.slug_b], taxSummaryBySlug, [tagA, tagB]);
-  const velAvg = toNullableNumber(p.velocity_avg);
-  return {
-    key: `pair:${p.slug_a}||${p.slug_b}`, label: `${tagA} + ${tagB}`, slug: combSlug || p.slug_a,
-    tag_a: tagA, tag_b: tagB, tags: [tagA, tagB], slugs: [p.slug_a, p.slug_b], pin_count: Number(p.pin_count || 0),
-    ...(includeKwCount ? { kw_count: Number(p.kw_count || 0) } : {}),
-    lift: Math.round((((Number(p.pin_count) + 1) * (Number(p.total_n || 1) + 4)) / ((Number(p.fa || 1) + 2) * (Number(p.fb || 1) + 2))) * 100) / 100,
-    avg_saves: toNullableNumber(p.avg_saves), total_saves: Number(p.total_saves || 0),
-    daily_save_velocity: round1OrNull(p.velocity_sum), avg_daily_velocity: velAvg,
-    ...formatTaxFields(tax), is_peak_tag_taxonomy: Boolean(tax.is_peak_tag_taxonomy), peak_tag_label: tax.peak_tag_label || null
-  };
+  return raw && typeof raw === 'object' && !Array.isArray(raw) ? raw : {};
 }
 
 export function resolveDomainRowTaxonomySummary(slug, baseTax = null, domainRow = null) {
@@ -138,19 +83,20 @@ export function sanitizeFallbackDomain(rawDomain) {
 
 export function resolveTaxonomyPinProvenance(r) {
   const surfaces = Array.isArray(r?.surfaces) ? r.surfaces : [];
-  const isOrganic = surfaces.includes('organic_serp') || surfaces.includes('active_serp') || surfaces.includes('serp');
-  const isVault = surfaces.includes('vault');
+  const isTombstoned = Boolean(r?.is_tombstoned || r?.is_deleted);
+  const isActiveSerp = !isTombstoned && surfaces.includes('active_serp');
+  const isVault = surfaces.includes('displaced_vault') || surfaces.includes('vault') || (isTombstoned && surfaces.includes('active_serp'));
   const isNewborn = surfaces.includes('newborn');
   const isRelated = surfaces.includes('related');
-  const isCreator = surfaces.includes('creators');
-  const isPromoted = surfaces.includes('promoted_ads');
   const rawAuth = toNullableNumber(r?.active_rank_position ?? r?.rank_position);
   const rawGuest = toNullableNumber(r?.active_guest_rank_position ?? r?.guest_rank_position);
   const rawDisplaced = toNullableNumber(r?.displaced_rank);
-  const allowActiveRank = isOrganic || (!isVault && !isNewborn && !isRelated && !isCreator && !isPromoted && surfaces.length === 0);
+  const allowActiveRank = !isTombstoned && (isActiveSerp || (!isVault && !isNewborn && !isRelated && surfaces.length === 0));
   const activeAuthRank = allowActiveRank && rawAuth !== null && rawAuth > 0 ? Math.trunc(rawAuth) : null;
   const activeGuestRank = allowActiveRank && rawGuest !== null && rawGuest > 0 ? Math.trunc(rawGuest) : null;
-  const displacedRank = (isVault || isOrganic) && activeAuthRank === null && activeGuestRank === null && rawDisplaced !== null && rawDisplaced > 0 ? Math.trunc(rawDisplaced) : null;
+  const displacedRank = isVault && activeAuthRank === null && activeGuestRank === null && rawDisplaced !== null && rawDisplaced > 0
+    ? Math.trunc(rawDisplaced)
+    : null;
 
   let surfaceBadge;
   if (activeAuthRank !== null && activeGuestRank !== null && activeAuthRank !== activeGuestRank) {
@@ -161,20 +107,16 @@ export function resolveTaxonomyPinProvenance(r) {
     surfaceBadge = `Guest #${activeGuestRank}`;
   } else if (displacedRank !== null) {
     surfaceBadge = `Vault · Was #${displacedRank}`;
-  } else if (isOrganic) {
-    surfaceBadge = 'Organic SERP';
+  } else if (isActiveSerp) {
+    surfaceBadge = 'Active Search';
   } else if (isVault) {
-    surfaceBadge = 'Vault';
+    surfaceBadge = 'Displaced Vault';
   } else if (isNewborn) {
     surfaceBadge = 'Newborn';
   } else if (isRelated) {
     surfaceBadge = 'Related';
-  } else if (isCreator) {
-    surfaceBadge = 'Creator';
-  } else if (isPromoted) {
-    surfaceBadge = 'Promoted Ad';
   } else {
-    surfaceBadge = 'Organic SERP';
+    surfaceBadge = 'Active Search';
   }
   return {
     surfaces,
@@ -202,10 +144,10 @@ export function resolveFullPhraseAndModifierChip(raw, slug) {
 export function computePhrasePinMetrics(phraseSlug, pinProjections) {
   const s = String(phraseSlug || '').trim();
   if (!s || !Array.isArray(pinProjections) || pinProjections.length === 0) {
-    return { pin_count: 0, total_saves: 0, avg_saves: null, daily_save_velocity: null, avg_velocity: null, pin_idxs: [] };
+    return { pin_count: 0, tombstoned_count: 0, total_saves: 0, avg_saves: null, daily_save_velocity: null, avg_velocity: null, pin_idxs: [] };
   }
   const needle = `-${s}-`;
-  let pinCount = 0; let totalSaves = 0; let savesN = 0; let velSum = 0; let velN = 0;
+  let pinCount = 0; let tombCount = 0; let totalSaves = 0; let savesN = 0; let velSum = 0; let velN = 0;
   const pinIdxs = [];
   for (let i = 0; i < pinProjections.length; i++) {
     const p = pinProjections[i];
@@ -218,14 +160,16 @@ export function computePhrasePinMetrics(phraseSlug, pinProjections) {
     }
     if (!hit) continue;
     pinCount += 1;
+    if (p.is_tombstoned) tombCount += 1;
     if (p.pin_idx > 0) pinIdxs.push(p.pin_idx);
     if (p.saves !== null) { totalSaves += p.saves; savesN += 1; }
-    if (p.vel !== null) { velSum += Math.max(0, p.vel); velN += 1; }
+    if (!p.is_tombstoned && p.vel !== null) { velSum += Math.max(0, p.vel); velN += 1; }
   }
   const velSumRounded = velN > 0 ? round1(velSum) : null;
   const velAvgRounded = velN > 0 ? round1(velSum / velN) : null;
   return {
     pin_count: pinCount,
+    tombstoned_count: tombCount,
     total_saves: Math.round(totalSaves),
     avg_saves: savesN > 0 ? Math.round(totalSaves / savesN) : null,
     daily_save_velocity: velSumRounded,
@@ -234,15 +178,40 @@ export function computePhrasePinMetrics(phraseSlug, pinProjections) {
   };
 }
 
+/**
+ * Lexical token-substring deduplication: returns true whenever any tag's normalized
+ * hyphen-delimited token sequence (or token set) is identical to or a strict subset
+ * of another tag in the tuple (e.g. `['dinner', 'easy-dinner']` or `['easy-dinner', 'easy-chicken-dinner']`).
+ */
 export function isRedundantSubstringTagCombo(slugs) {
   const clean = (Array.isArray(slugs) ? slugs : []).map((s) => String(s || '').trim()).filter(Boolean);
-  for (let i = 0; i < clean.length; i++) {
+  const len = clean.length;
+  if (len < 2) return false;
+  let tokenSets = null;
+  for (let i = 0; i < len; i++) {
     const a = clean[i];
     const needle = `-${a}-`;
-    for (let j = 0; j < clean.length; j++) {
+    for (let j = 0; j < len; j++) {
       if (i === j) continue;
       const b = clean[j];
       if (a === b || `-${b}-`.includes(needle)) return true;
+    }
+  }
+  for (let i = 0; i < len; i++) {
+    const a = clean[i];
+    if (!a.includes('-')) continue;
+    if (!tokenSets) tokenSets = clean.map((s) => new Set(s.split('-').filter(Boolean)));
+    const setA = tokenSets[i];
+    if (setA.size === 0) continue;
+    for (let j = 0; j < len; j++) {
+      if (i === j) continue;
+      const setB = tokenSets[j];
+      if (setA.size > setB.size) continue;
+      let allIn = true;
+      for (const tok of setA) {
+        if (!setB.has(tok)) { allIn = false; break; }
+      }
+      if (allIn) return true;
     }
   }
   return false;
@@ -297,6 +266,7 @@ export function toLeanWireCategoryTree(t) {
 }
 
 export function toLeanExplorerRow(r) {
+  const tomb = Number(r.tombstoned_count || 0);
   return {
     key: r.key,
     slug: r.slug,
@@ -306,12 +276,13 @@ export function toLeanExplorerRow(r) {
     search_volume: r.search_volume ?? null,
     category_tree: r.category_tree || '',
     pin_count: Number(r.pin_count || 0),
-    daily_save_velocity: r.daily_save_velocity ?? null
+    daily_save_velocity: r.daily_save_velocity ?? null,
+    ...(tomb > 0 ? { tombstoned_count: tomb } : {})
   };
 }
 
 export function sliceCampaignExplorerRows(baseRows, {
-  tree = '', q = '', sort = 'velocity', page = 1, limit = 25, includeAll = true, leanRows = null
+  tree = '', q = '', sort = 'velocity', page = 1, limit = 25, includeAll = false, leanRows = null
 } = {}) {
   const safeSort = VALID_EXPLORER_SORTS.has(String(sort || '').trim().toLowerCase()) ? String(sort).trim().toLowerCase() : 'velocity';
   const safePage = Math.max(1, Number.parseInt(page, 10) || 1);
@@ -319,14 +290,22 @@ export function sliceCampaignExplorerRows(baseRows, {
   const cleanTree = normalizeTreeParam(tree);
   const cleanQ = decodeHtmlEntities(toSafePrimitiveString(q)).trim().toLowerCase();
 
-  const filtered = (Array.isArray(baseRows) ? baseRows : []).filter((row) => {
+  const rows = Array.isArray(baseRows) ? baseRows : [];
+  if (!cleanTree && !cleanQ && safeSort === 'velocity' && Array.isArray(leanRows) && leanRows.length === rows.length) {
+    const start = (safePage - 1) * safeLimit;
+    const explorer = { total: leanRows.length, page: safePage, limit: safeLimit, rows: leanRows.slice(start, start + safeLimit) };
+    if (includeAll === true) explorer.all_rows = leanRows;
+    return explorer;
+  }
+
+  const filtered = rows.filter((row) => {
     if (cleanTree && !matchesTaxonomyBranch(resolveRowTaxonomyBranch(row), cleanTree, { isStandalone: row.is_standalone })) return false;
     return !cleanQ || `${row.label} ${row.slug} ${row.category_tree} ${row.source_type}`.toLowerCase().includes(cleanQ);
   }).sort((a, b) => {
     if (safeSort === 'volume') return ((b.search_volume ?? -1) - (a.search_volume ?? -1)) || cmpVel(a, b);
     if (safeSort === 'pins' || safeSort === 'pin_count') return (b.pin_count - a.pin_count) || cmpVel(a, b);
     if (safeSort === 'saves') return ((b.avg_saves ?? -1) - (a.avg_saves ?? -1)) || cmpVel(a, b);
-    if (safeSort === 'keywords' || safeSort === 'keyword_overlap') return (b.kw_count - a.kw_count) || cmpVel(a, b);
+    if (safeSort === 'keywords' || safeSort === 'keyword_overlap') return ((b.kw_count || 0) - (a.kw_count || 0)) || cmpVel(a, b);
     return cmpVel(a, b) || (b.pin_count - a.pin_count) || ((b.search_volume ?? -1) - (a.search_volume ?? -1));
   });
 
@@ -336,7 +315,7 @@ export function sliceCampaignExplorerRows(baseRows, {
     limit: safeLimit,
     rows: filtered.slice((safePage - 1) * safeLimit, safePage * safeLimit).map(toLeanExplorerRow)
   };
-  if (includeAll !== false) {
+  if (includeAll === true) {
     explorer.all_rows = Array.isArray(leanRows) ? leanRows : baseRows.map(toLeanExplorerRow);
   }
   return explorer;

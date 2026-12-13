@@ -86,18 +86,20 @@ describe('52A. Choice 1A Standalone Isolation & Choice 2A Self-Leaf Folding / Se
       if (/FROM workspaces w/i.test(q)) return TWO_WS;
       if (/FROM keyword_folders/i.test(q)) return [{ id: 12, workspace_id: 1, name: 'Lunch Ops', metadata: {} }];
       if (/FROM workspace_settings/i.test(q)) return [{ extraction_targets: { taxonomy_refresh_days: 7, taxonomy_unmapped_retry_days: 30 } }];
-      if (/AS active_serp_count/i.test(q)) return [{ all_count: 2, active_serp_count: 2, vault_count: 0, newborn_count: 0, related_count: 0, keywords_pivots_count: 0 }];
-      if (/SELECT ep\.pin_idx, ep\.save_count, ep\.ws_vel/i.test(q)) return [{ pin_idx: 1, save_count: 400, ws_vel: null }, { pin_idx: 2, save_count: 700, ws_vel: 18.5 }];
-      if (/FROM agg_tags ag/i.test(q)) {
+      if (/AS row_kind/i.test(q)) {
         return [
-          { slug: 'wrap-recipes', sample_tag: 'Wrap Recipes', pin_count: 1, pin_idxs: [1], kw_count: 1, total_saves: 400, avg_saves: 400, velocity_sum: null, velocity_avg: null, taxonomy_payload: { mapped: true, interest_id: '92001', search_volume: 120000, seo_breadcrumbs: ['Food', 'Meal Planning', 'Lunch', 'Wrap Recipes'] }, taxonomy_updated_at: new Date().toISOString() },
-          { slug: 'chicken-wraps', sample_tag: 'Chicken Wraps', pin_count: 1, pin_idxs: [1], kw_count: 1, total_saves: 400, avg_saves: 400, velocity_sum: null, velocity_avg: null, taxonomy_payload: { mapped: true, interest_id: '92002', search_volume: 95000, seo_breadcrumbs: ['Food', 'Meal Planning', 'Lunch', 'Chicken Wraps'] }, taxonomy_updated_at: new Date().toISOString() },
-          { slug: 'solo-idea', sample_tag: 'Solo Idea', pin_count: 1, pin_idxs: [2], kw_count: 1, total_saves: 700, avg_saves: 700, velocity_sum: 18.5, velocity_avg: 18.5, taxonomy_payload: { mapped: true, interest_id: '92099', search_volume: 65000, seo_breadcrumbs: ['Solo Idea'] }, taxonomy_updated_at: new Date().toISOString() },
-          { slug: 'unmapped-retry-ok', sample_tag: 'Unmapped Retry Ok', pin_count: 1, pin_idxs: [1], kw_count: 0, total_saves: 400, avg_saves: 400, velocity_sum: null, velocity_avg: null, taxonomy_payload: { mapped: false, reason: 'http_404' }, taxonomy_updated_at: fifteenDaysAgo }
+          { row_kind: 'counts', all_count: 2, active_serp_count: 2, displaced_vault_count: 0, newborn_count: 0, related_count: 0, zero_annotation_pins_count: 0 },
+          { row_kind: 'pin', pin_id: '910000000801', kw_ids: [1], surfaces: ['active_serp'], is_tombstoned: false, rank_position: 1, title: 'High Protein Chicken Wrap', image_url: 'https://i.pinimg.com/736x/aa/bb/cc.jpg', domain: 'wraps.example', destination_url: 'https://wraps.example/1', save_count: 400, repin_count: 50, daily_save_velocity: null, visual_annotations: ['Wrap Recipes', 'Chicken Wraps', 'Unmapped Retry Ok'] },
+          { row_kind: 'pin', pin_id: '910000000802', kw_ids: [1], surfaces: ['active_serp'], is_tombstoned: false, rank_position: 2, title: 'Solo Idea Wrap', image_url: 'https://i.pinimg.com/736x/aa/bb/cd.jpg', domain: 'solo.example', destination_url: 'https://solo.example/2', save_count: 700, repin_count: 80, daily_save_velocity: 18.5, visual_annotations: ['Solo Idea'] }
         ];
       }
-      if (/SELECT sp\.pin_id, sp\.best_rank AS rank_position/i.test(q)) {
-        return [{ pin_id: '910000000801', rank_position: 1, surfaces: ['active_serp'], title: 'High Protein Chicken Wrap', image_url: 'https://i.pinimg.com/736x/aa/bb/cc.jpg', domain: 'wraps.example', destination_url: 'https://wraps.example/1', save_count: 400, repin_count: 50, daily_save_velocity: null, visual_annotations: ['Wrap Recipes', 'Chicken Wraps', 'Solo Idea'] }];
+      if (/FROM trends_cache/i.test(q)) {
+        return [
+          { filter_key: 'wrap-recipes', payload: { mapped: true, interest_id: '92001', search_volume: 120000, seo_breadcrumbs: ['Food', 'Meal Planning', 'Lunch', 'Wrap Recipes'] }, updated_at: new Date().toISOString() },
+          { filter_key: 'chicken-wraps', payload: { mapped: true, interest_id: '92002', search_volume: 95000, seo_breadcrumbs: ['Food', 'Meal Planning', 'Lunch', 'Chicken Wraps'] }, updated_at: new Date().toISOString() },
+          { filter_key: 'solo-idea', payload: { mapped: true, interest_id: '92099', search_volume: 65000, seo_breadcrumbs: ['Solo Idea'] }, updated_at: new Date().toISOString() },
+          { filter_key: 'unmapped-retry-ok', payload: { mapped: false, reason: 'http_404' }, updated_at: fifteenDaysAgo }
+        ];
       }
       return [];
     });
@@ -169,10 +171,10 @@ describe('52A. Choice 1A Standalone Isolation & Choice 2A Self-Leaf Folding / Se
     assert.deepEqual([kw.serpIntelV6.total, kw.serpIntelV6.benchmarks.p1Floor, kw.taxStudioFormatVel(null), kw.taxStudioFormatPinVel({ is_day1_blocked: true })], [1, 1000, '—', 'Day 1']);
     kw.taxStudioApplyPayload({
       surface: 'all', include_related: true,
-      surface_counts: { all: 3, organic_serp: 2, newborn: 1, related: 0, creators: 0, promoted_ads: 0 },
+      surface_counts: { all: 3, active_serp: 2, displaced_vault: 0, newborn: 1, related: 0 },
       telemetry: { total_pins: 3, total_unique_slugs: 2, mapped_count: 2, due_count: 0, coverage_pct: 100 },
       category_capsules: [{ path: 'Food', name: 'Food', kind: 'branch', term_count: 2, mapped_count: 2, coverage_pct: 100, pin_count: 3, share_pct: 100, velocity_sum: 30 }],
-      tabs: { hierarchy_tree: { roots: [{ path: 'Food', name: 'Food', depth: 0, term_count: 2, mapped_count: 2, coverage_pct: 100, pin_count: 3, share_pct: 100, children: [{ path: 'Food > Lunch', name: 'Lunch', depth: 1, term_count: 2, mapped_count: 2, coverage_pct: 100, pin_count: 3, share_pct: 100 }] }], standalone: null }, top_interests: [], arbitrage_gaps: [], cross_surface_matrix: { rows: [], pairs: [] }, unmapped_emerging: { zero_annotation_pins_count: 0, unmapped_count: 0, pending_count: 0, terms: [] } }
+      tabs: { hierarchy_tree: { roots: [{ path: 'Food', name: 'Food', depth: 0, term_count: 2, mapped_count: 2, coverage_pct: 100, pin_count: 3, share_pct: 100, children: [{ path: 'Food > Lunch', name: 'Lunch', depth: 1, term_count: 2, mapped_count: 2, coverage_pct: 100, pin_count: 3, share_pct: 100 }] }], standalone: null }, top_interests: [], arbitrage_gaps: [], pairs_triplets: { active_mode: 'pairs', pairs: [], pairs_total: 0, triplets: [], triplets_total: 0 }, unmapped_emerging: { zero_annotation_pins_count: 0, unmapped_count: 0, pending_count: 0, terms: [] } }
     });
     assert.equal(kw.taxStudioCapsules[0].name, 'Food');
     kw.taxStudioInspectBranch({ path: 'Food > Lunch', name: 'Lunch' });
