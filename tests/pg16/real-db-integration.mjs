@@ -35,6 +35,7 @@ import { runPhase1Seam8VelocityPg16Tests } from './helpers/phase1-seam8-velocity
 import { runWave2aFoundationsPg16Tests } from './helpers/wave2a-foundations-pg16-tests.mjs';
 import { runPhase2FeaturesPg16Tests } from './helpers/phase2-features-pg16-tests.mjs';
 import { runPhase3aCreatorsDomainsPg16Tests } from './helpers/phase3a-creators-domains-pg16-tests.mjs';
+import { runPhase3bDomainIntelligencePg16Tests } from './helpers/phase3b-domain-intelligence-pg16-tests.mjs';
 
 const DATABASE_URL = String(process.env.DATABASE_URL || '').trim();
 const REQUIRE_PG16 = process.env.PAE_REQUIRE_PG16 === '1';
@@ -132,5 +133,9 @@ describe('PG16 Real-Database Integration (001_clean_schema & Behavioral Invarian
 
   it('proves Phase 3A (Pillars 3A-1..3A-6): verified 1->N domains & @amazon guard, <1ms/<3ms Quick Peek 50 admission, atomic +Track & 7D Tracked Daily (<5ms), 11k-pin/105-board dynamic rollup, and Creator Lifecycle Hygiene on real PG16', async () => {
     await runPhase3aCreatorsDomainsPg16Tests(sql);
+  });
+
+  it('proves Phase 3B (Pillars 3B-1..3B-5): external-only KPIs & linkless board dossier, cold ws_domain_owners self-warm & zero-404 DOMAINS_LIST_200_SCHEMA, -1 velocity sentinel across all 5 readers & 10k export, WHOIS/ads.txt resilience & 24h cooldowns, and Index-Only / cold creator EXPLAIN SLAs on real PG16', async () => {
+    await runPhase3bDomainIntelligencePg16Tests(sql);
   });
 });
