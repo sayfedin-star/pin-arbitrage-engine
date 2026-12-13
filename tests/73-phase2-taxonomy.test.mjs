@@ -322,23 +322,31 @@ describe('73D. 1:1 Pin Inspector Parity (Warm & Cold Fallback), All 100 Tags, Cr
 describe('73E. < 125 KiB 2,000-Term Fat-Breadcrumb Lock, Net <= 0 HTML Delta, UI Persistence & 0 Silent Fetches', () => {
   it('enforces < 125 KiB wire lock, negative HTML delta (< 245 KiB), URL ?tab=triplets, Include-Related persistence & 0 silent taxonomy fetches', async () => {
     invalidateWorkspaceCaches(1);
-    // 1. 2,000-term fat-breadcrumb stress test (< 125 KiB / 128,000 B UTF-8) on BOTH Campaign & Keyword endpoints
+    // 1. Dense 2,000-term overlapping stress test (>=40 pairs, >=40 triplets, >=40 unmapped, 4-level & 12-level fat breadcrumbs)
     const fatTags = Array.from({ length: 2000 }, (_, i) => `Ultra Long Descriptive Niche Interest Tag ${i}`);
-    const stressPins = Array.from({ length: 20 }, (_, p) => ({
+    const stressPins = Array.from({ length: 25 }, (_, p) => ({
       row_kind: 'pin', pin_id: String(850000000000 + p), kw_ids: [1, 2], surfaces: ['active_serp'], is_tombstoned: false,
       title: `Stress Pin ${p}`, domain: `site${p}.example`, save_count: 500 + p, daily_save_velocity: 10 + p,
-      visual_annotations: fatTags.slice(p * 100, (p + 1) * 100)
+      visual_annotations: p < 20
+        ? [...Array.from({ length: 20 }, (_, j) => fatTags[(p * 2 + j) % 45]), ...fatTags.slice(50 + p * 80, 50 + (p + 1) * 80)]
+        : [...Array.from({ length: 30 }, (_, j) => fatTags[(p * 3 + j) % 45]), ...fatTags.slice(1650 + (p - 20) * 70, 1650 + (p - 19) * 70)]
     }));
+    let breadcrumbDepth = 4;
     const stressSql = makeTxAwareMockSql((q) => {
       if (/WITH kw_workspaces AS|BOOL_OR\(wid\s*=/i.test(q)) return [{ owned: true, other_workspace_count: 0 }];
       if (/FROM keyword_folders/i.test(q)) return [{ id: 55, workspace_id: 1, name: 'Stress Camp', metadata: {} }];
       if (/FROM workspace_settings/i.test(q)) return [{ execution_mode: 'fleet', extraction_targets: {} }];
       if (/FROM tracked_keywords tk/i.test(q)) return [{ keyword_id: 88, term: 'stress niche', slug: 'stress-niche' }];
-      if (/AS row_kind/i.test(q)) return [{ row_kind: 'counts', all_count: 20, active_serp_count: 20, displaced_vault_count: 0, newborn_count: 0, related_count: 0, zero_annotation_pins_count: 0 }, ...stressPins];
+      if (/AS row_kind/i.test(q)) return [{ row_kind: 'counts', all_count: 25, active_serp_count: 25, displaced_vault_count: 0, newborn_count: 0, related_count: 0, zero_annotation_pins_count: 0 }, ...stressPins];
       if (/FROM trends_cache/i.test(q)) {
-        return fatTags.map((t, i) => ({
+        return fatTags.slice(0, 1940).map((t, i) => ({
           filter_key: t.toLowerCase().replace(/\s+/g, '-'),
-          payload: { mapped: true, interest_id: String(900000 + i), search_volume: 1000 + i * 25, seo_breadcrumbs: [`Mega Root Category ${i % 15}`, `Sub Vertical Department ${i % 8}`, `Deep Micro Segment ${i % 5}`, t] },
+          payload: {
+            mapped: true, interest_id: String(900000 + i), search_volume: 1000 + i * 25,
+            seo_breadcrumbs: breadcrumbDepth > 4
+              ? Array.from({ length: breadcrumbDepth }, (_, d) => `Ultra Deep Taxonomy Segment Level ${d} Vertical ${(i + d) % 15}`)
+              : [`Mega Root Category ${i % 15}`, `Sub Vertical Department ${i % 8}`, `Deep Micro Segment ${i % 5}`, t]
+          },
           updated_at: '2026-12-10T00:00:00Z'
         }));
       }
@@ -346,10 +354,16 @@ describe('73E. < 125 KiB 2,000-Term Fat-Breadcrumb Lock, Net <= 0 HTML Delta, UI
     });
     const campStress = await getCampaignTaxonomyIntelligence(stressSql, 55, { workspaceId: 1, surface: 'all', refresh: true });
     const kwStress = await getKeywordTaxonomyIntelligence(stressSql, 88, { workspaceId: 1, surface: 'all', refresh: true });
-    const campBytes = Buffer.byteLength(JSON.stringify(campStress), 'utf8');
-    const kwBytes = Buffer.byteLength(JSON.stringify(kwStress), 'utf8');
-    assert.ok(campBytes < 128000, `2,000-term fat-breadcrumb Campaign wire payload (${campBytes} B) must stay < 128,000 B`);
-    assert.ok(kwBytes < 128000, `2,000-term fat-breadcrumb Keyword wire payload (${kwBytes} B) must stay < 128,000 B`);
+    assert.ok(campStress.tabs.pairs_triplets.pairs_total >= 40 && campStress.tabs.pairs_triplets.triplets_total >= 40 && campStress.tabs.unmapped_emerging.total >= 40, 'Dense stress fixture must populate >=40 pairs, >=40 triplets & >=40 unmapped');
+    assert.ok(Buffer.byteLength(JSON.stringify(campStress), 'utf8') < 128000, 'Dense 4-level Campaign wire payload must stay < 128,000 B');
+    assert.ok(Buffer.byteLength(JSON.stringify(kwStress), 'utf8') < 128000, 'Dense 4-level Keyword wire payload must stay < 128,000 B');
+    breadcrumbDepth = 12;
+    const campDeep = await getCampaignTaxonomyIntelligence(stressSql, 55, { workspaceId: 1, surface: 'all', tab: 'pairs', tabLimit: 40, refresh: true });
+    const kwDeep = await getKeywordTaxonomyIntelligence(stressSql, 88, { workspaceId: 1, surface: 'all', tab: 'top', tabLimit: 40, refresh: true });
+    assert.ok(Buffer.byteLength(JSON.stringify(campDeep), 'utf8') < 128000, 'Extreme 12-level Campaign wire payload (tabLimit=40) must stay < 128,000 B');
+    assert.ok(Buffer.byteLength(JSON.stringify(kwDeep), 'utf8') < 128000, 'Extreme 12-level Keyword wire payload (tabLimit=40) must stay < 128,000 B');
+    assert.equal(campDeep.tabs.pairs_triplets.pairs.length, 40, 'Active tab rows must remain preserved under 12-level budget lock');
+    breadcrumbDepth = 4;
 
     // Cross-pillar HTTP seam lock: folders-subroutes -> campaign-taxonomy-service forwards tab_page/tab_limit/tab_sort/pairs_mode & prevents cross-tab bleed
     const seamApp = makeTestApp({ sql: stressSql });

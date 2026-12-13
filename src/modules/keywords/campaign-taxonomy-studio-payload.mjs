@@ -2,7 +2,7 @@
  * src/modules/keywords/campaign-taxonomy-studio-payload.mjs
  *
  * Unified Master-Detail Taxonomy Studio Payload Builder & Server-Cached Tab Slicer
- * (`< 340 LOC`, `< 125 KiB` hard UTF-8 wire lock including 2,000-term fat-breadcrumb stress).
+ * (`< 485 LOC`, `< 125 KiB` hard UTF-8 wire lock including 2,000-term fat-breadcrumb stress).
  *
  * Replaces retired Cross-Surface Matrix with first-class "Pairs & Triplets" primary tab
  * (2-Tag Pairs & 3-Tag Triplets mined across all up to 100 tags/pin) and routes Category
@@ -16,7 +16,18 @@ import { toNullableNumber } from '../../lib/validators.mjs';
 import { isInterestTaxonomyFresh } from './trends-cache.mjs';
 import { cmpVel, normalizeTreeParam } from './campaign-taxonomy-helpers.mjs';
 
+const DEFAULT_TAB_PAGE_LIMIT = 25;
 const MAX_TAB_PAGE_LIMIT = 40;
+const TAXONOMY_WIRE_BUDGET_BYTES = 124 * 1024;
+
+function compactWireBranch(raw, maxSegs = 3, maxChars = 96) {
+  const s = String(raw || '').trim();
+  if (!s) return '';
+  const parts = s.split(/\s*>\s*/).filter(Boolean);
+  let out = parts.length > maxSegs ? parts.slice(0, maxSegs).join(' > ') : parts.join(' > ');
+  if (out.length > maxChars) out = `${out.slice(0, maxChars - 1).trimEnd()}…`;
+  return out;
+}
 
 function resolveRowFreshness(row, { refreshDays = 7, unmappedRetryDays = 30 } = {}) {
   if (!row.taxonomy_updated_at) return row.taxonomy_status === 'mapped' ? 'fresh' : 'pending';
@@ -92,34 +103,22 @@ function buildBoundedHierarchyRoots(rawRoots, {
 }
 
 function buildCategoryCapsules({ taxonomyHierarchy, unmappedRows, pinMetricsByKey, totalScopedPins }) {
-  const capsules = [];
-  for (const root of (Array.isArray(taxonomyHierarchy?.roots) ? taxonomyHierarchy.roots : [])) {
-    capsules.push({
-      path: root.path,
-      name: root.name,
-      kind: 'branch',
-      term_count: Number(root.annotation_count || 0),
-      pin_count: Number(root.pin_count || 0),
-      share_pct: Number(root.share_pct || 0),
-      ...(root.velocity_sum != null ? { velocity_sum: root.velocity_sum } : {})
-    });
-  }
+  const capsules = (Array.isArray(taxonomyHierarchy?.roots) ? taxonomyHierarchy.roots : []).map((root) => ({
+    path: root.path, name: root.name, kind: 'branch',
+    term_count: Number(root.annotation_count || 0), pin_count: Number(root.pin_count || 0), share_pct: Number(root.share_pct || 0),
+    ...(root.velocity_sum != null ? { velocity_sum: root.velocity_sum } : {})
+  }));
   const st = taxonomyHierarchy?.standalone;
   if (st && Number(st.annotation_count || 0) > 0) {
     capsules.push({
-      path: STANDALONE_TREE_KEY,
-      name: 'Standalone',
-      kind: 'standalone',
-      term_count: Number(st.annotation_count || 0),
-      pin_count: Number(st.pin_count || 0),
-      share_pct: Number(st.share_pct || 0),
+      path: STANDALONE_TREE_KEY, name: 'Standalone', kind: 'standalone',
+      term_count: Number(st.annotation_count || 0), pin_count: Number(st.pin_count || 0), share_pct: Number(st.share_pct || 0),
       ...(st.velocity_sum != null ? { velocity_sum: st.velocity_sum } : {})
     });
   }
   if (Array.isArray(unmappedRows) && unmappedRows.length > 0) {
     const pinSet = new Set();
-    let usePinMap = false;
-    let fallbackPins = 0;
+    let usePinMap = false; let fallbackPins = 0; let velSum = 0; let velN = 0;
     for (const r of unmappedRows) {
       if (pinMetricsByKey instanceof Map && Array.isArray(r.pin_keys) && r.pin_keys.length > 0) {
         usePinMap = true;
@@ -127,7 +126,6 @@ function buildCategoryCapsules({ taxonomyHierarchy, unmappedRows, pinMetricsByKe
       }
       fallbackPins += Number(r.pin_count || 0);
     }
-    let velSum = 0; let velN = 0;
     if (usePinMap) {
       for (const pk of pinSet) {
         const m = pinMetricsByKey.get(pk);
@@ -137,12 +135,8 @@ function buildCategoryCapsules({ taxonomyHierarchy, unmappedRows, pinMetricsByKe
     const pinCount = usePinMap ? pinSet.size : fallbackPins;
     const sharePct = totalScopedPins > 0 ? Math.round((pinCount / totalScopedPins) * 1000) / 10 : 0;
     capsules.push({
-      path: '__unmapped_emerging__',
-      name: 'Unmapped & Emerging',
-      kind: 'unmapped',
-      term_count: unmappedRows.length,
-      pin_count: pinCount,
-      share_pct: sharePct,
+      path: '__unmapped_emerging__', name: 'Unmapped & Emerging', kind: 'unmapped',
+      term_count: unmappedRows.length, pin_count: pinCount, share_pct: sharePct,
       ...(velN > 0 ? { velocity_sum: Math.round(velSum * 10) / 10 } : {})
     });
   }
@@ -158,32 +152,30 @@ function optionalTrackTerm(r) {
 function toWireTupleRow(p) {
   const tomb = Number(p.tombstoned_count || 0);
   const kwc = Number(p.kw_count || 0);
+  const avSrc = p.anchor_volume_source || 'none';
   return {
-    key: p.key,
-    tuple_size: Number(p.tuple_size || (Array.isArray(p.slugs) ? p.slugs.length : 2)),
-    label: p.label,
-    tags: p.tags,
-    slugs: p.slugs,
-    pin_count: Number(p.pin_count || 0),
-    share_pct: Number(p.share_pct || 0),
+    key: p.key, tuple_size: Number(p.tuple_size || (Array.isArray(p.slugs) ? p.slugs.length : 2)),
+    label: p.label, slugs: p.slugs, pin_count: Number(p.pin_count || 0), share_pct: Number(p.share_pct || 0),
     ...(tomb > 0 ? { tombstoned_count: tomb } : {}),
     ...(p.daily_save_velocity != null ? { daily_save_velocity: p.daily_save_velocity } : {}),
     ...(p.velocity_avg != null ? { velocity_avg: p.velocity_avg } : {}),
-    total_saves: Number(p.total_saves || 0),
-    ...(p.avg_saves != null ? { avg_saves: p.avg_saves } : {}),
-    domain_count: Number(p.domain_count || 0),
-    ...(kwc > 0 ? { kw_count: kwc } : {}),
-    lift: Number(p.lift || 0),
+    total_saves: Number(p.total_saves || 0), ...(p.avg_saves != null ? { avg_saves: p.avg_saves } : {}),
+    domain_count: Number(p.domain_count || 0), ...(kwc > 0 ? { kw_count: kwc } : {}), lift: Number(p.lift || 0),
     ...(p.anchor_volume != null ? { anchor_volume: p.anchor_volume } : {}),
-    anchor_volume_source: p.anchor_volume_source || 'none',
+    ...(avSrc !== 'none' ? { anchor_volume_source: avSrc } : {}),
     ...(p.anchor_volume_label ? { anchor_volume_label: p.anchor_volume_label } : {}),
-    ...(p.branch ? { branch: p.branch } : {}),
-    ...(p.is_standalone ? { is_standalone: true } : {})
+    ...(p.branch ? { branch: p.branch } : {}), ...(p.is_standalone ? { is_standalone: true } : {})
   };
 }
 
-function paginateRows(rows, { tree = '', q = '', sort = 'velocity', page = 1, limit = 40, sortKind = 'interest', allowBranch = true } = {}) {
-  const safeLimit = Math.max(1, Math.min(MAX_TAB_PAGE_LIMIT, Number.parseInt(limit, 10) || MAX_TAB_PAGE_LIMIT));
+function projectCompactWireRows(rows) {
+  return rows.map((r) => (r?.branch && (r.branch.length > 96 || (r.branch.match(/>/g) || []).length >= 3)
+    ? { ...r, branch: compactWireBranch(r.branch) }
+    : r));
+}
+
+function paginateRows(rows, { tree = '', q = '', sort = 'velocity', page = 1, limit = DEFAULT_TAB_PAGE_LIMIT, sortKind = 'interest', allowBranch = true } = {}) {
+  const safeLimit = Math.max(1, Math.min(MAX_TAB_PAGE_LIMIT, Number.parseInt(limit, 10) || DEFAULT_TAB_PAGE_LIMIT));
   const safePage = Math.max(1, Number.parseInt(page, 10) || 1);
   const cleanTree = allowBranch ? normalizeTreeParam(tree) : '';
   const cleanQ = decodeHtmlEntities(toSafePrimitiveString(q)).trim().toLowerCase();
@@ -371,36 +363,40 @@ export function buildMasterDetailTaxonomyStudioPayload({
  * `unmapped_emerging`) in `< 1ms` directly from the cached `studioFull` snapshot.
  */
 export function sliceMasterDetailTaxonomyStudioTabs(studioFull, {
-  tree = '', q = '', tab = '', tabPage = 1, tabLimit = 40, tabSort = '', pairsMode = 'pairs'
+  tree = '', q = '', tab = '', tabPage = 1, tabLimit = DEFAULT_TAB_PAGE_LIMIT, tabSort = '', pairsMode = 'pairs'
 } = {}) {
   const cleanTab = String(tab || '').trim().toLowerCase();
   const cleanPairsMode = String(pairsMode || 'pairs').trim().toLowerCase() === 'triplets' ? 'triplets' : 'pairs';
-  const safeLim = Math.max(1, Math.min(MAX_TAB_PAGE_LIMIT, Number.parseInt(tabLimit, 10) || MAX_TAB_PAGE_LIMIT));
+  const safeLim = Math.max(1, Math.min(MAX_TAB_PAGE_LIMIT, Number.parseInt(tabLimit, 10) || DEFAULT_TAB_PAGE_LIMIT));
   const safePage = Math.max(1, Number.parseInt(tabPage, 10) || 1);
+  const inactiveLim = Math.min(safeLim, 15);
 
   const pageFor = (t) => (cleanTab === t ? safePage : 1);
   const sortFor = (t, def) => (cleanTab === t && tabSort ? tabSort : def);
+  const limFor = (t) => (!cleanTab || cleanTab === t ? safeLim : inactiveLim);
 
-  const topSlice = paginateRows(studioFull.fullTopInterests, { tree, q, sort: sortFor('top', 'velocity'), page: pageFor('top'), limit: safeLim, sortKind: 'interest' });
-  const gapsSlice = paginateRows(studioFull.fullArbitrageGaps, { tree, q, sort: sortFor('gaps', 'score'), page: pageFor('gaps'), limit: safeLim, sortKind: 'gap' });
+  const topSlice = paginateRows(studioFull.fullTopInterests, { tree, q, sort: sortFor('top', 'velocity'), page: pageFor('top'), limit: limFor('top'), sortKind: 'interest' });
+  const gapsSlice = paginateRows(studioFull.fullArbitrageGaps, { tree, q, sort: sortFor('gaps', 'score'), page: pageFor('gaps'), limit: limFor('gaps'), sortKind: 'gap' });
   const pairsTabKey = cleanTab === 'pairs' && cleanPairsMode === 'pairs' ? 'pairs' : '';
   const tripletsTabKey = cleanTab === 'triplets' || (cleanTab === 'pairs' && cleanPairsMode === 'triplets') ? cleanTab : '';
-  const pairsSlice = paginateRows(studioFull.fullPairs, { tree, q, sort: sortFor(pairsTabKey || '__none__', 'velocity'), page: pageFor(pairsTabKey || '__none__'), limit: safeLim, sortKind: 'tuple' });
-  const tripletsSlice = paginateRows(studioFull.fullTriplets, { tree, q, sort: sortFor(tripletsTabKey || '__none__', 'velocity'), page: pageFor(tripletsTabKey || '__none__'), limit: safeLim, sortKind: 'tuple' });
-  const unmappedSlice = paginateRows(studioFull.fullUnmappedTerms, { tree: '', q, sort: sortFor('unmapped', 'velocity'), page: pageFor('unmapped'), limit: safeLim, sortKind: 'interest', allowBranch: false });
+  const pairsLim = cleanPairsMode === 'pairs' && (!cleanTab || cleanTab === 'pairs') ? safeLim : inactiveLim;
+  const tripletsLim = (cleanTab === 'triplets' || (cleanTab === 'pairs' && cleanPairsMode === 'triplets')) ? safeLim : inactiveLim;
+  const pairsSlice = paginateRows(studioFull.fullPairs, { tree, q, sort: sortFor(pairsTabKey || '__none__', 'velocity'), page: pageFor(pairsTabKey || '__none__'), limit: pairsLim, sortKind: 'tuple' });
+  const tripletsSlice = paginateRows(studioFull.fullTriplets, { tree, q, sort: sortFor(tripletsTabKey || '__none__', 'velocity'), page: pageFor(tripletsTabKey || '__none__'), limit: tripletsLim, sortKind: 'tuple' });
+  const unmappedSlice = paginateRows(studioFull.fullUnmappedTerms, { tree: '', q, sort: sortFor('unmapped', 'velocity'), page: pageFor('unmapped'), limit: limFor('unmapped'), sortKind: 'interest', allowBranch: false });
 
   return {
     hierarchy_tree: studioFull.hierarchy_tree,
-    top_interests: topSlice.rows,
-    arbitrage_gaps: gapsSlice.rows,
+    top_interests: projectCompactWireRows(topSlice.rows),
+    arbitrage_gaps: projectCompactWireRows(gapsSlice.rows),
     pairs_triplets: {
       active_mode: cleanPairsMode,
-      pairs: pairsSlice.rows,
+      pairs: projectCompactWireRows(pairsSlice.rows),
       pairs_total: pairsSlice.total,
       pairs_page: pairsSlice.page,
       pairs_limit: pairsSlice.limit,
       pairs_total_pages: pairsSlice.total_pages,
-      triplets: tripletsSlice.rows,
+      triplets: projectCompactWireRows(tripletsSlice.rows),
       triplets_total: tripletsSlice.total,
       triplets_page: tripletsSlice.page,
       triplets_limit: tripletsSlice.limit,
@@ -424,4 +420,40 @@ export function sliceMasterDetailTaxonomyStudioTabs(studioFull, {
       unmapped_emerging: { total: unmappedSlice.total, page: unmappedSlice.page, limit: unmappedSlice.limit, total_pages: unmappedSlice.total_pages, sort: unmappedSlice.sort }
     }
   };
+}
+
+/**
+ * Deterministic `< 125 KiB` UTF-8 wire-budget enforcer preserving pagination totals & active tab rows.
+ */
+export function enforceTaxonomyWireBudget(payload, { tab = '', pairsMode = 'pairs' } = {}) {
+  if (!payload || typeof payload !== 'object') return payload;
+  const over = () => Buffer.byteLength(JSON.stringify(payload), 'utf8') > TAXONOMY_WIRE_BUDGET_BYTES;
+  if (!over()) return payload;
+  const cleanTab = String(tab || '').trim().toLowerCase();
+  const isTriplets = cleanTab === 'triplets' || (cleanTab === 'pairs' && String(pairsMode || '').toLowerCase() === 'triplets');
+  const compactTreeField = (arr) => arr.map((item) => (item?.category_tree && item.category_tree.length > 96
+    ? { ...item, category_tree: compactWireBranch(item.category_tree, 3, 96) } : item));
+  if (Array.isArray(payload.category_trees)) payload.category_trees = compactTreeField(payload.category_trees);
+  if (Array.isArray(payload.explorer?.rows)) payload.explorer = { ...payload.explorer, rows: compactTreeField(payload.explorer.rows) };
+  const t = payload.tabs;
+  for (const cap of [10, 5, 0]) {
+    if (!over()) return payload;
+    if (!t) break;
+    if (cleanTab !== 'gaps' && Array.isArray(t.arbitrage_gaps) && t.arbitrage_gaps.length > cap) t.arbitrage_gaps = t.arbitrage_gaps.slice(0, cap);
+    if (cleanTab !== 'unmapped' && Array.isArray(t.unmapped_emerging?.terms) && t.unmapped_emerging.terms.length > cap) t.unmapped_emerging.terms = t.unmapped_emerging.terms.slice(0, cap);
+    if (!isTriplets && Array.isArray(t.pairs_triplets?.triplets) && t.pairs_triplets.triplets.length > cap) t.pairs_triplets.triplets = t.pairs_triplets.triplets.slice(0, cap);
+    if ((cleanTab !== 'pairs' || isTriplets) && Array.isArray(t.pairs_triplets?.pairs) && t.pairs_triplets.pairs.length > cap) t.pairs_triplets.pairs = t.pairs_triplets.pairs.slice(0, cap);
+    if (cleanTab !== 'top' && Array.isArray(t.top_interests) && t.top_interests.length > cap) t.top_interests = t.top_interests.slice(0, cap);
+  }
+  if (over() && Array.isArray(payload.category_trees) && payload.category_trees.length > 25) payload.category_trees = payload.category_trees.slice(0, 25);
+  if (over() && Array.isArray(t?.hierarchy_tree?.roots)) {
+    t.hierarchy_tree = {
+      ...t.hierarchy_tree,
+      roots: t.hierarchy_tree.roots.slice(0, 25).map((r) => ({ ...r, ...(Array.isArray(r.children) ? { children: r.children.slice(0, 4).map((c) => ({ ...c, children: [] })) } : {}) }))
+    };
+  }
+  if (over() && Array.isArray(t?.hierarchy_tree?.roots)) {
+    t.hierarchy_tree = { ...t.hierarchy_tree, roots: t.hierarchy_tree.roots.slice(0, 20).map(({ children: _c, ...r }) => r) };
+  }
+  return payload;
 }

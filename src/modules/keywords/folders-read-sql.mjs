@@ -24,6 +24,16 @@ async function queryFoldersSummaryCore(sql, { wid, projectId = null, fid = null 
     useRunAliases: false
   });
   const livePinSql = liveMasterPinPredicateSql(sql, 'ump');
+  const notDismissedForFolderSql = sql`
+    NOT (
+      jsonb_typeof(wnp.metadata) = 'object'
+      AND jsonb_typeof(wnp.metadata->'dismissed_folder_ids') = 'array'
+      AND (
+        (wnp.metadata->'dismissed_folder_ids') @> jsonb_build_array(sf.id)
+        OR (wnp.metadata->'dismissed_folder_ids') @> jsonb_build_array(sf.id::text)
+      )
+    )
+  `;
   const seedCountsCteSql = buildCampaignUnifiedSeedCountsCteSql(sql, wid, {
     foldersCteName: 'scoped_folders',
     cteName: 'seed_counts'
@@ -107,7 +117,7 @@ async function queryFoldersSummaryCore(sql, { wid, projectId = null, fid = null 
       UNION ALL
       SELECT wnp.folder_id, wnp.pin_id, 'tracked' AS item_source
       FROM workspace_newborn_pins wnp JOIN scoped_folders sf ON sf.id = wnp.folder_id
-      WHERE wnp.workspace_id = ${wid} AND wnp.folder_id IS NOT NULL AND wnp.stage <> 'discarded'
+      WHERE wnp.workspace_id = ${wid} AND wnp.folder_id IS NOT NULL AND wnp.stage <> 'discarded' AND ${notDismissedForFolderSql}
       UNION ALL
       SELECT kfi.folder_id, wnp.pin_id, 'tracked' AS item_source
       FROM workspace_newborn_pins wnp
@@ -117,6 +127,7 @@ async function queryFoldersSummaryCore(sql, { wid, projectId = null, fid = null 
       WHERE wnp.workspace_id = ${wid}
         AND wnp.folder_id IS NULL
         AND wnp.stage <> 'discarded'
+        AND ${notDismissedForFolderSql}
         AND (
           (wnp.source_keyword_id IS NOT NULL AND wnp.source_keyword_id = kfi.keyword_id)
           OR (wnp.seed_query IS NOT NULL AND LOWER(BTRIM(wnp.seed_query)) = LOWER(BTRIM(tk.keyword)))
@@ -216,6 +227,7 @@ async function queryFoldersSummaryCore(sql, { wid, projectId = null, fid = null 
         JOIN scoped_folders sf ON sf.id = wnp.folder_id
         WHERE wnp.workspace_id = ${wid}
           AND wnp.stage = 'discovered'
+          AND ${notDismissedForFolderSql}
         UNION ALL
         SELECT kfi.folder_id, wnp.pin_id
         FROM workspace_newborn_pins wnp
@@ -225,6 +237,7 @@ async function queryFoldersSummaryCore(sql, { wid, projectId = null, fid = null 
         WHERE wnp.workspace_id = ${wid}
           AND wnp.folder_id IS NULL
           AND wnp.stage = 'discovered'
+          AND ${notDismissedForFolderSql}
           AND (
             (wnp.source_keyword_id IS NOT NULL AND wnp.source_keyword_id = kfi.keyword_id)
             OR (wnp.seed_query IS NOT NULL AND LOWER(BTRIM(wnp.seed_query)) = LOWER(BTRIM(tk.keyword)))

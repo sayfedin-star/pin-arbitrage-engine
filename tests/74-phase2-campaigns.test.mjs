@@ -15,6 +15,8 @@ import { describe, it } from 'node:test';
 import assert from 'node:assert/strict';
 
 import { buildFolderCrossoverMatrix } from '../src/modules/keywords/folders-crossover-builders.mjs';
+import { calculateFolderCrossover } from '../src/modules/keywords/folders-crossover.mjs';
+import { queryFoldersListWithCounts, querySingleFolderWithCounts } from '../src/modules/keywords/folders-read-sql.mjs';
 import {
   parseCrossoverQueryOptions,
   sliceFolderCrossoverResponse
@@ -444,5 +446,29 @@ describe('74. Pillar 2C — Unified Hydrated Pin Graph Seeds, Header First-Paint
     await win.PAE.confirmDeleteFolder('88');
     assert.equal(events.indexOf('invalidateBootstrap') >= 0 && events.indexOf('invalidateBootstrap') < events.indexOf('redirect:/campaigns'), true,
       'Shared PAE.confirmDeleteFolder must invalidate bootstrap BEFORE navigating to /campaigns');
+  });
+
+  it('excludes folder-scoped dismissed_folder_ids across all 4 newborn SQL branches and rethrows PG 42703 programming errors in crossover', async () => {
+    const readSql = createMockSql(() => []);
+    await queryFoldersListWithCounts(readSql, { projectId: 1, wid: 1 });
+    await querySingleFolderWithCounts(readSql, { fid: 88, wid: 1 });
+    for (const c of readSql.calls) {
+      const wnpBranches = (c.sql.match(/FROM\s+workspace_newborn_pins\s+wnp/gi) || []).length;
+      const dismissGuards = (c.sql.match(/jsonb_typeof\(wnp\.metadata->'dismissed_folder_ids'\)\s*=\s*'array'/gi) || []).length;
+      assert.ok(wnpBranches >= 4 && dismissGuards === wnpBranches, `Every workspace_newborn_pins branch (${wnpBranches}) must check dismissed_folder_ids (${dismissGuards})`);
+    }
+    const pgErr = Object.assign(new Error('column does not exist'), { code: '42703' });
+    for (const failRe of [/FROM pins_daily_metrics m/i, /FROM domain_facts/i, /FROM competitor_profiles cp/i]) {
+      invalidateFolderCache(89, 1);
+      const badSql = createMockSql((q) => {
+        if (failRe.test(q)) throw pgErr;
+        if (/FROM combined_pins cp/i.test(q)) return [{ pin_id: '700000000099', title: 'P', domain: 'example.com', creator_username: 'chef1', save_count: 10, rankings: [{ keyword_id: 1, keyword: 'decor', rank_position: 1, is_displaced: false }] }];
+        if (/AS pin_graph_seeds_count/i.test(q)) return [{ pin_graph_seeds_count: 0, promoted_ads_count: 0, pinned_domain_count: 0, creator_count: 1 }];
+        if (/FROM keyword_folder_items i/i.test(q)) return [{ id: 1, keyword: 'decor' }];
+        if (/FROM keyword_folders kf/i.test(q)) return [{ id: 89, workspace_id: 1, name: 'Err Camp', metadata: {} }];
+        return [];
+      });
+      await assert.rejects(() => calculateFolderCrossover(badSql, 89, { workspaceId: 1, refresh: true }), { code: '42703' });
+    }
   });
 });

@@ -387,6 +387,10 @@ export async function runPhase2FeaturesPg16Tests(sql) {
     const [wlStill] = await tx`SELECT COUNT(*)::int AS cnt FROM public.workspace_watchlist WHERE workspace_id = ${ws.id} AND entity_key = ${pNbDismiss};`;
     const [sibStill] = await tx`SELECT is_active FROM public.campaign_tracked_pins WHERE folder_id = ${fSib.id} AND workspace_id = ${ws.id} AND pin_id = ${pRelDismiss};`;
     assert.deepEqual([wlStill.cnt, sibStill.is_active], [1, true], 'Campaign dismiss must leave workspace_watchlist and sibling campaigns untouched');
+    const folderAfter = await getFolder(tx, fMain.id, { workspaceId: ws.id, bypassCache: true });
+    const overviewAfter = await calculateFolderCrossover(tx, fMain.id, { workspaceId: ws.id, refresh: true, window: '3d', page: 1, limit: 25 });
+    assert.deepEqual([folderAfter.newborn_inbox_count, folderAfter.unique_pins_count], [0, overviewAfter.summary.total_unique_pins],
+      'Folder summary counts must exclude folder-scoped dismissed_folder_ids and match /crossover 1:1');
     invalidateWorkspaceCaches(ws.id);
   });
 }

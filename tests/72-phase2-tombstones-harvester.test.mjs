@@ -28,6 +28,7 @@ import { ignoreAndRemoveSerpPin, getKeywordDisplacedPins } from '../src/modules/
 import { formatDisplacedPinRow } from '../src/modules/keywords/displaced-helpers.mjs';
 import { flushToUnifiedPostgres } from '../scripts/lib/keyword-velocity-flush.mjs';
 import { enrichCandidatesWithPinMetrics } from '../scripts/lib/cluster-intel-enrichment.mjs';
+import { fetchPinDetails } from '../scripts/lib/cluster-intel-enrichment-helpers.mjs';
 import { hydrateCreatorCatalogPinSource } from '../scripts/lib/creator-velocity-pin-hydrate.mjs';
 import { processCreatorCatalogPin } from '../scripts/lib/creator-velocity-pin-refresh.mjs';
 import {
@@ -210,17 +211,21 @@ describe('72A. Unified HTTP 404/410 Pin Tombstone Persistence Law across All Ser
     assert.match(flushTombUpd, /archived_404/i);
     assert.ok(flushSql.calls.some((c) => /UPDATE\s+keyword_serp_positions[\s\S]*is_displaced\s*=\s*TRUE/i.test(c.sql)));
 
-    // B. cluster-intel-enrichment stamps last_scraped_at = NOW(), displaces SERP, and prunes candidate_graph_nodes
+    // B. cluster-intel-enrichment stamps last_scraped_at = NOW(), displaces SERP, distinguishes 404 vs 410, and prunes candidate_graph_nodes
+    const det410Env = await fetchPinDetails('720000000011', null, { fetchPinFromPinResource: async () => ({ ok: false, status: 410, confirmed_deleted: true }) });
+    const det410Err = await fetchPinDetails('720000000011', null, { fetchPinFromPinResource: async () => { throw Object.assign(new Error('Gone'), { status: 410 }); } });
+    assert.deepEqual([det410Env.deleted_status, det410Err.deleted_status], ['deleted_410', 'deleted_410']);
     const enrichSql = createMockSql(() => []);
     const enrichRes = await enrichCandidatesWithPinMetrics('720000000019', {}, [{ candidate_pin_id: '720000000011', title: '' }], {
       sql: enrichSql,
       fetchPinsBatchFromPidgets: async () => new Map(),
-      fetchPinDetails: async () => ({ notFound: true, status: 404, confirmed_deleted: true, is_deleted: true, deleted_status: 'archived_404' })
+      fetchPinDetails: async () => ({ notFound: true, status: 410, confirmed_deleted: true, is_deleted: true, deleted_status: 'deleted_410' })
     });
     assert.equal(enrichRes.archived404, 1);
-    const enrichUpd = enrichSql.calls.find((c) => /UPDATE\s+universal_master_pins\s+ump/i.test(c.sql))?.sql || '';
-    assertAllEightVelocitiesNulled(enrichUpd, 'cluster-intel-enrichment 404');
-    assert.match(enrichUpd, /last_scraped_at\s*=\s*NOW\(\)/i);
+    const enrichUpdCall = enrichSql.calls.find((c) => /UPDATE\s+universal_master_pins\s+ump/i.test(c.sql));
+    assertAllEightVelocitiesNulled(enrichUpdCall.sql, 'cluster-intel-enrichment 410');
+    assert.match(enrichUpdCall.sql, /last_scraped_at\s*=\s*NOW\(\)/i);
+    assert.equal(unwrapJsonParam(enrichUpdCall.values[0])[0].meta_patch.deleted_status, 'deleted_410');
     assert.ok(enrichSql.calls.some((c) => /UPDATE\s+keyword_serp_positions[\s\S]*is_displaced\s*=\s*TRUE/i.test(c.sql)));
     assert.ok(enrichSql.calls.some((c) => /DELETE\s+FROM\s+candidate_graph_nodes/i.test(c.sql)));
 

@@ -29,7 +29,7 @@ import {
   queryScopedTaxonomyMatchingPins,
   formatScopedTaxonomyPinCard
 } from './scoped-taxonomy-sql.mjs';
-import { sliceMasterDetailTaxonomyStudioTabs } from './campaign-taxonomy-studio-payload.mjs';
+import { sliceMasterDetailTaxonomyStudioTabs, enforceTaxonomyWireBudget } from './campaign-taxonomy-studio-payload.mjs';
 import {
   buildScopedBaseCacheKey,
   resolveScopedTaxonomyConfig,
@@ -162,7 +162,7 @@ function matchPinsFromCachedIndex(baseState, { queryTags, queryMode, isZeroAnnMo
 export async function getScopedTaxonomyIntelligence(sql, {
   scope = 'campaign', folderId = null, keywordId = null, workspaceId = DEFAULT_WORKSPACE_ID,
   surface = 'all', includeRelated = null, tree = '', q = '', sort = 'velocity', page = 1, limit = 25,
-  tab = '', tabPage = 1, tabLimit = 40, tabSort = '', pairsMode = 'pairs',
+  tab = '', tabPage = 1, tabLimit = 25, tabSort = '', pairsMode = 'pairs',
   refresh = false, includeAll = false, verifiedFolder = null
 } = {}) {
   const { isCamp, wid, fid, kid, folderRow } = await resolveScopeTarget(sql, { scope, folderId, keywordId, workspaceId, verifiedFolder });
@@ -187,7 +187,7 @@ export async function getScopedTaxonomyIntelligence(sql, {
     tree, q, tab, tabPage, tabLimit, tabSort, pairsMode
   });
 
-  return {
+  const wirePayload = {
     success: true,
     ...(isCamp ? { folder_id: fid } : { keyword_id: kid }),
     workspace_id: wid,
@@ -203,6 +203,7 @@ export async function getScopedTaxonomyIntelligence(sql, {
     explorer,
     ...(isCamp ? {} : { last_updated_at: baseState.last_updated_at })
   };
+  return (isCamp && includeAll === true) ? wirePayload : enforceTaxonomyWireBudget(wirePayload, { tab, pairsMode });
 }
 
 export async function getScopedTaxonomyPins(sql, {

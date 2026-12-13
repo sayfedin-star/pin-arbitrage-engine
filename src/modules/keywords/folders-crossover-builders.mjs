@@ -12,6 +12,7 @@
 import { decodeHtmlEntities } from '../../domain/normalizers.mjs';
 import { parsePositiveWorkspaceId } from '../workspaces/context.mjs';
 import { sanitizeStoredCeilingDelta } from '../../core/pinterest/pin-metrics.mjs';
+import { isPgProgrammingError } from './trends-cache.mjs';
 import { cleanExternalDomain, STOPWORDS } from './folders-crossover-helpers.mjs';
 import { buildNormalizedCatalogPins } from './folders-crossover-pins.mjs';
 import { buildSeasonalityWave } from './folders-crossover-pivots.mjs';
@@ -141,6 +142,7 @@ export async function buildFolderCrossoverMatrix({
           FROM domain_facts
           WHERE domain = ANY(${domainNames})
         `.catch((err) => {
+          if (isPgProgrammingError(err)) throw err;
           degraded = true;
           console.warn('[folders-crossover] Optional domain facts enrichment warning:', err?.message || err);
           return [];
@@ -195,6 +197,7 @@ export async function buildFolderCrossoverMatrix({
           ) chs_3d ON TRUE
           WHERE LOWER(cp.username) = ANY(${creatorUsernames})
         `.catch((err) => {
+          if (isPgProgrammingError(err)) throw err;
           degraded = true;
           console.warn('[folders-crossover] Optional creator profile enrichment warning:', err?.message || err);
           return [];

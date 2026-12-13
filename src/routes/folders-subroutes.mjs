@@ -348,7 +348,7 @@ export function registerFolderEntitySubroutes(app, { invalidateFolderCrossCaches
         limit: searchParams.get('limit') || 25,
         tab: searchParams.get('tab') || '',
         tabPage: searchParams.get('tab_page') || 1,
-        tabLimit: searchParams.get('tab_limit') || 40,
+        tabLimit: searchParams.get('tab_limit') || 25,
         tabSort: searchParams.get('tab_sort') || '',
         pairsMode: searchParams.get('pairs_mode') || 'pairs',
         refresh,

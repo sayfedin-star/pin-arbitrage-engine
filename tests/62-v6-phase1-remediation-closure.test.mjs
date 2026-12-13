@@ -294,7 +294,7 @@ describe('62. V6 Phase 1 Remediation Closure (Offline Behavioral Locks)', () => 
     const archRows = JSON.parse(archCall.values[0]);
     assert.deepEqual(archRows.map((r) => [r.pin_id, r.meta_patch.is_deleted, r.meta_patch.deleted_status]), [
       ['500000000003', true, 'archived_404'],
-      ['500000000004', true, 'archived_404']
+      ['500000000004', true, 'deleted_410']
     ]);
     const pruneCall = enrichSql.calls.find((c) => /DELETE\s+FROM\s+candidate_graph_nodes/i.test(c.sql));
     assert.ok(pruneCall, 'S2-1: confirmed 404/410 candidates must prune dead edges from candidate_graph_nodes');

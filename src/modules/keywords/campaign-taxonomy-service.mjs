@@ -31,7 +31,7 @@ export async function getCampaignTaxonomyIntelligence(sql, folderId, {
     limit,
     tab,
     tabPage: tabPage ?? tab_page ?? 1,
-    tabLimit: tabLimit ?? tab_limit ?? 40,
+    tabLimit: tabLimit ?? tab_limit ?? 25,
     tabSort: tabSort ?? tab_sort ?? '',
     pairsMode: pairsMode ?? pairs_mode ?? 'pairs',
     refresh,

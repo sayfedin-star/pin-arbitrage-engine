@@ -84,7 +84,7 @@ export async function fetchPinDetails(pinId, _baseHeaders, options = {}) {
         status: deadStatus,
         confirmed_deleted: true,
         is_deleted: true,
-        deleted_status: 'archived_404',
+        deleted_status: deadStatus === 410 ? 'deleted_410' : 'archived_404',
         pin_resource_checked: true
       };
     }
@@ -106,7 +106,7 @@ export async function fetchPinDetails(pinId, _baseHeaders, options = {}) {
         status: deadStatus,
         confirmed_deleted: true,
         is_deleted: true,
-        deleted_status: 'archived_404',
+        deleted_status: deadStatus === 410 ? 'deleted_410' : 'archived_404',
         pin_resource_checked: true
       };
     }

@@ -22,7 +22,8 @@ import { redactSecrets } from '../../src/http/security-and-response.mjs';
 import { isStage1AnnotationCheckSatisfied } from '../../src/modules/workspaces/settings-helpers.mjs';
 import {
   upsertMasterCatalogNonDestructiveTx,
-  displaceTombstonedSerpPositionsTx
+  displaceTombstonedSerpPositionsTx,
+  resolveCanonicalDeletedStatus
 } from '../../src/modules/pins/catalog-hydration.mjs';
 import {
   fetchPinDetails,
@@ -145,12 +146,14 @@ export async function enrichCandidatesWithPinMetrics(seedPinId, baseHeaders, can
     const fallbackCandidates = [];
     let pidgetsHits = 0;
 
-    const recordArchived404 = (pinId) => {
+    const recordArchived404 = (pinId, source = null) => {
       const pid = String(pinId || '').trim();
       if (!pid || archived404Map.has(pid)) return;
       archived404Map.set(pid, {
         pin_id: pid,
-        meta_patch: buildCanonicalTombstoneMetadata({}, new Date().toISOString())
+        meta_patch: buildCanonicalTombstoneMetadata({}, new Date().toISOString(), {
+          deletedStatus: resolveCanonicalDeletedStatus(source)
+        })
       });
     };
 
@@ -229,7 +232,7 @@ export async function enrichCandidatesWithPinMetrics(seedPinId, baseHeaders, can
           fallbackCalls++;
           const pinData = await fallbackDetailsFn(candidate.candidate_pin_id, baseHeaders, { signal, dispatcher });
           if (isConfirmedDeletedPinResponse(pinData)) {
-            recordArchived404(candidate.candidate_pin_id);
+            recordArchived404(candidate.candidate_pin_id, pinData);
             return;
           }
           const hasUsefulPinData = Boolean(
@@ -253,7 +256,7 @@ export async function enrichCandidatesWithPinMetrics(seedPinId, baseHeaders, can
           }
         } catch (pinErr) {
           if (isConfirmedDeletedPinResponse(null, pinErr)) {
-            recordArchived404(candidate.candidate_pin_id);
+            recordArchived404(candidate.candidate_pin_id, pinErr);
             return;
           }
           console.warn(`[!] Stage 2 fallback error for candidate ${candidate.candidate_pin_id}: ${redactSecrets(pinErr?.message || String(pinErr))}`);

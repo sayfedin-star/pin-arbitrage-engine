@@ -22,7 +22,7 @@ export function invalidateKeywordTaxonomyCache(workspaceId = null, keywordId = n
 export async function getKeywordTaxonomyIntelligence(sql, keywordId, {
   workspaceId = DEFAULT_WORKSPACE_ID, folderId = null, verifiedFolder = null,
   surface = 'all', includeRelated = null, tree = '', q = '',
-  sort = 'velocity', page = 1, limit = 25, tab = '', tabPage = 1, tabLimit = 40, tabSort = '',
+  sort = 'velocity', page = 1, limit = 25, tab = '', tabPage = 1, tabLimit = 25, tabSort = '',
   pairsMode = 'pairs', refresh = false
 } = {}) {
   return await getScopedTaxonomyIntelligence(sql, {

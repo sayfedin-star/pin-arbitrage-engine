@@ -31,7 +31,7 @@ export function getTaxonomyStudioClientMembers({ context = 'campaign' } = {}) {
         taxStudioPairsMode: 'pairs',
         taxStudioPairsSort: 'velocity',
         taxStudioTabPage: 1,
-        taxStudioTabLimit: 40,
+        taxStudioTabLimit: 25,
         taxStudioTabSort: '',
         taxStudioBranchFilter: '',
         taxStudioSearch: '',
@@ -50,11 +50,11 @@ export function getTaxonomyStudioClientMembers({ context = 'campaign' } = {}) {
         taxStudioUnmappedTerms: [],
         taxStudioZeroAnnotationCount: 0,
         taxStudioPagination: {
-          top_interests: { total: 0, page: 1, limit: 40, total_pages: 1, sort: 'velocity' },
-          arbitrage_gaps: { total: 0, page: 1, limit: 40, total_pages: 1, sort: 'score' },
-          pairs: { total: 0, page: 1, limit: 40, total_pages: 1, sort: 'velocity' },
-          triplets: { total: 0, page: 1, limit: 40, total_pages: 1, sort: 'velocity' },
-          unmapped_emerging: { total: 0, page: 1, limit: 40, total_pages: 1, sort: 'velocity' }
+          top_interests: { total: 0, page: 1, limit: 25, total_pages: 1, sort: 'velocity' },
+          arbitrage_gaps: { total: 0, page: 1, limit: 25, total_pages: 1, sort: 'score' },
+          pairs: { total: 0, page: 1, limit: 25, total_pages: 1, sort: 'velocity' },
+          triplets: { total: 0, page: 1, limit: 25, total_pages: 1, sort: 'velocity' },
+          unmapped_emerging: { total: 0, page: 1, limit: 25, total_pages: 1, sort: 'velocity' }
         },
         taxStudioLoading: false,
         taxStudioLoaded: false,
@@ -194,11 +194,11 @@ ${getTaxonomyStudioInspectorClientMembers()},
           this.taxStudioZeroAnnotationCount = Number(tabs.unmapped_emerging?.zero_annotation_pins_count ?? data.telemetry?.zero_annotation_pins_count ?? 0);
           const pg = tabs.pagination && typeof tabs.pagination === 'object' ? tabs.pagination : {};
           this.taxStudioPagination = {
-            top_interests: pg.top_interests || { total: this.taxStudioTopInterests.length, page: 1, limit: 40, total_pages: 1, sort: 'velocity' },
-            arbitrage_gaps: pg.arbitrage_gaps || { total: this.taxStudioArbitrageGaps.length, page: 1, limit: 40, total_pages: 1, sort: 'score' },
-            pairs: pg.pairs || { total: this.taxStudioPairsTotal, page: 1, limit: 40, total_pages: 1, sort: 'velocity' },
-            triplets: pg.triplets || { total: this.taxStudioTripletsTotal, page: 1, limit: 40, total_pages: 1, sort: 'velocity' },
-            unmapped_emerging: pg.unmapped_emerging || { total: this.taxStudioUnmappedTerms.length, page: 1, limit: 40, total_pages: 1, sort: 'velocity' }
+            top_interests: pg.top_interests || { total: this.taxStudioTopInterests.length, page: 1, limit: 25, total_pages: 1, sort: 'velocity' },
+            arbitrage_gaps: pg.arbitrage_gaps || { total: this.taxStudioArbitrageGaps.length, page: 1, limit: 25, total_pages: 1, sort: 'score' },
+            pairs: pg.pairs || { total: this.taxStudioPairsTotal, page: 1, limit: 25, total_pages: 1, sort: 'velocity' },
+            triplets: pg.triplets || { total: this.taxStudioTripletsTotal, page: 1, limit: 25, total_pages: 1, sort: 'velocity' },
+            unmapped_emerging: pg.unmapped_emerging || { total: this.taxStudioUnmappedTerms.length, page: 1, limit: 25, total_pages: 1, sort: 'velocity' }
           };
           this.taxStudioLoaded = true;
           this.campTaxLoaded = true;
@@ -218,7 +218,7 @@ ${getTaxonomyStudioInspectorClientMembers()},
           const tab = String(this.taxStudioActiveTab || 'tree');
           const pMode = this.taxStudioPairsMode === 'triplets' ? 'triplets' : 'pairs';
           const tPage = Math.max(1, Number(this.taxStudioTabPage || 1));
-          const tLim = Math.max(1, Math.min(40, Number(this.taxStudioTabLimit || 40)));
+          const tLim = Math.max(1, Math.min(40, Number(this.taxStudioTabLimit || 25)));
           const tSort = tab === 'pairs' ? (this.taxStudioPairsSort || 'velocity') : String(this.taxStudioTabSort || '');
           const folderScope = this.taxStudioContext === 'keyword' && this.activeFolderId ? String(this.activeFolderId) : '';
           const cacheKey = [basePath, surf, sendRel ? ('rel:' + (incRel ? 1 : 0)) : 'rel:auto', folderScope, tree, q, tab, pMode, tPage, tLim, tSort].join('|');
