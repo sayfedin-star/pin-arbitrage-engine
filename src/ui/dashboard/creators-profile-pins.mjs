@@ -275,7 +275,8 @@ export function renderCreatorsProfilePins() {
                                class="font-semibold text-slate-900 dark:text-slate-100 hover:underline line-clamp-2"
                                x-text="decodeText(p.title || 'Untitled Pin')"></a>
                             <template x-if="p.is_removed_404 === true">
-                              <span class="inline-flex items-center px-1.5 py-0.5 rounded text-[10px] font-semibold bg-rose-50 text-rose-700 border border-rose-200 dark:bg-rose-950/60 dark:text-rose-300 dark:border-rose-800/70 shrink-0">Removed · 404</span>
+                              <span class="inline-flex items-center px-1.5 py-0.5 rounded text-[10px] font-semibold text-rose-600 dark:text-rose-400 border shrink-0"
+                                    style="background:rgba(225,29,72,.08);border-color:rgba(225,29,72,.35)">Removed · 404</span>
                             </template>
                           </div>
                           <div class="flex items-center gap-2 mt-1 text-[10px] font-mono tabular-nums text-slate-500 dark:text-slate-400 flex-wrap">

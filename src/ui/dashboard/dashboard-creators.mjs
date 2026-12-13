@@ -74,7 +74,7 @@ ${renderCreatorPreviewState()}
                     </button>
                     <button type="button" @click="crawlMenuOpen = !crawlMenuOpen" :disabled="isSyncingActiveCreator"
                             aria-haspopup="menu" :aria-expanded="crawlMenuOpen ? 'true' : 'false'" aria-label="More sync options"
-                            class="inline-flex h-9 items-center px-2 border-l border-white/15 dark:border-slate-900/15 hover:bg-slate-800 dark:hover:bg-white transition disabled:opacity-50 cursor-pointer focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-slate-500">
+                            class="inline-flex h-9 items-center px-2 border-l border-slate-700 dark:border-slate-200 hover:bg-slate-800 dark:hover:bg-white transition disabled:opacity-50 cursor-pointer focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-slate-500">
                       <i data-lucide="chevron-down" class="w-3.5 h-3.5" aria-hidden="true"></i>
                     </button>
                   </div>
@@ -138,7 +138,8 @@ ${renderCreatorPreviewState()}
                     <h1 class="text-xl sm:text-2xl font-bold tracking-tight text-slate-900 dark:text-slate-100 truncate"
                         x-text="decodeText(activeCreator.display_name || cleanHandle(activeCreator.username))"></h1>
                     <template x-if="activeCreatorMeta.is_removed_404">
-                      <span class="inline-flex items-center px-2 py-0.5 rounded-md text-[11px] font-semibold bg-rose-50 text-rose-700 border border-rose-200 dark:bg-rose-950/60 dark:text-rose-300 dark:border-rose-800/70"
+                      <span class="inline-flex items-center px-2 py-0.5 rounded-md text-[11px] font-semibold text-rose-600 dark:text-rose-400 border"
+                            style="background:rgba(225,29,72,.08);border-color:rgba(225,29,72,.35)"
                             x-text="activeCreatorMeta.removed_at ? ('Removed · 404 · ' + formatLocaleDate(activeCreatorMeta.removed_at)) : 'Removed · 404'"></span>
                     </template>
                     <template x-if="activeCreatorMeta.is_verified_merchant">

@@ -21,7 +21,7 @@ export function renderCreatorVisualFeedModal(_opts = {}) {
               <h3 class="font-semibold text-sm truncate" x-text="decodeText(visualFeedUser?.full_name||('@'+visualFeedUsername))"></h3>
               <span class="px-2 py-0.5 rounded text-[10px] font-mono bg-slate-100 dark:bg-slate-800" x-text="boardFeedModalTitle?'Board Peek 50':'Quick Peek 50'"></span>
               <template x-if="visualFeedMeta?.is_personal_account">
-                <span class="px-2 py-0.5 rounded text-[10px] font-semibold bg-amber-100 dark:bg-amber-900/50 text-amber-800 dark:text-amber-200">Personal Account</span>
+                <span class="px-2 py-0.5 rounded text-[10px] font-semibold bg-amber-50 dark:bg-amber-950/60 text-amber-800 dark:text-amber-300">Personal Account</span>
               </template>
               <template x-if="boardFeedModalTitle">
                 <span class="px-2 py-0.5 rounded text-[10px] font-semibold bg-slate-200/80 dark:bg-slate-800 truncate max-w-[180px]" x-text="boardFeedModalTitle"></span>
@@ -57,7 +57,7 @@ export function renderCreatorVisualFeedModal(_opts = {}) {
         <div x-show="isVisualFeedLoading" class="grid grid-cols-2 sm:grid-cols-3 lg:grid-cols-5 gap-3 animate-pulse">
           <template x-for="i in 10" :key="i"><div class="rounded-xl bg-slate-200 dark:bg-slate-800 aspect-[2/3]"></div></template>
         </div>
-        <div x-show="!isVisualFeedLoading && visualFeedError" class="text-center py-10 text-rose-500 text-xs" x-text="visualFeedError"></div>
+        <div x-show="!isVisualFeedLoading && visualFeedError" class="text-center py-10 text-rose-600 dark:text-rose-400 text-xs" x-text="visualFeedError"></div>
         <div x-show="!isVisualFeedLoading && !visualFeedError && !visualFeedPins.length" class="text-center py-10 text-slate-500 text-xs">No recent pins returned for this preview.</div>
 
         <div x-show="!isVisualFeedLoading && visualFeedPins.length" class="grid grid-cols-2 sm:grid-cols-3 lg:grid-cols-5 gap-3">
@@ -65,17 +65,17 @@ export function renderCreatorVisualFeedModal(_opts = {}) {
             <div class="rounded-xl overflow-hidden border border-slate-200 dark:border-slate-800 flex flex-col">
               <div class="relative aspect-[2/3] bg-slate-100 dark:bg-slate-950">
                 <img :src="safeImg(resolveHdImageUrl(p.image_hd_url||p.image_large_url||p.image_url))" :alt="decodeText(p.title || 'Pin')" class="w-full h-full object-cover" loading="lazy" @error="window.handlePinImgError?.($el)" />
-                <div class="absolute bottom-0 inset-x-0 bg-gradient-to-t from-slate-950/90 to-transparent p-2 flex items-center gap-1.5 text-[10px] font-mono tabular-nums text-white">
+                <div class="absolute bottom-0 inset-x-0 bg-gradient-to-t from-slate-950/85 to-transparent p-2 flex items-center gap-1.5 text-[10px] font-mono tabular-nums text-white">
                   <span class="font-semibold" title="Saves" x-text="formatNumber(p.saves??p.save_count)"></span>
                   <template x-if="(p.repins??p.repin_count)>0"><span title="Repins" x-text="'R '+formatCompactNum(p.repins??p.repin_count)"></span></template>
                   <template x-if="p.done_count>0"><span title="Done" x-text="'D '+formatCompactNum(p.done_count)"></span></template>
                   <template x-if="p.created_at_pinterest || p.created_at"><span class="ml-auto shrink-0" x-text="formatUniversalAge(p.created_at_pinterest || p.created_at)"></span></template>
                 </div>
               </div>
-              <div class="p-2 flex-1 flex flex-col gap-1">
+              <div class="p-2 flex-1 flex flex-col justify-between gap-1">
                 <a :href="safeUrl('https://www.pinterest.com/pin/' + encodeURIComponent(p.id || p.pin_id) + '/')" target="_blank" rel="noopener noreferrer" class="text-xs font-semibold hover:underline line-clamp-2" x-text="decodeText(p.title||'Untitled Pin')"></a>
                 <template x-if="p.destination_url"><a :href="safeUrl(p.destination_url)" target="_blank" rel="noopener noreferrer" class="truncate text-[10px] font-mono text-slate-500 hover:underline" x-text="p.domain||extractCleanDomain(p.destination_url)"></a></template>
-                <div class="flex items-center gap-1 pt-1 mt-auto text-[10px] font-mono text-slate-500">
+                <div class="flex items-center gap-1 pt-1 text-[10px] font-mono text-slate-500">
                   <template x-if="!visualFeedMeta?.is_personal_account && visualFeedMeta?.can_track_pins">
                     <button type="button" @click="toggleQuickPeekPinTrack(p)" :disabled="visualFeedTrackBusy[p.pin_id||p.id]" class="px-1.5 py-0.5 rounded font-sans font-semibold cursor-pointer disabled:opacity-50" :class="p.is_tracked_daily?'bg-slate-900 text-white dark:bg-slate-100 dark:text-slate-900':'border border-slate-200 dark:border-slate-700'" x-text="p.is_tracked_daily?'Tracked':'+ Track'"></button>
                   </template>
