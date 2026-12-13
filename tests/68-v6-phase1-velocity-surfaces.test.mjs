@@ -41,10 +41,7 @@ import {
   buildPulseWorkspaceVelocitySql,
   queryKPIs
 } from '../src/modules/pulse/pulse-queries-kpis.mjs';
-import {
-  queryViralCreatorPins,
-  queryBreakoutCreators
-} from '../src/modules/pulse/pulse-queries-creators.mjs';
+import { querySinglePassBreakoutRadar } from '../src/modules/pulse/pulse-single-pass-sql.mjs';
 import { listCompetitors } from '../src/modules/creators/competitors-crud.mjs';
 import { listNewbornCandidates } from '../src/modules/newborn/queries-candidates.mjs';
 import { createMockSql } from './helpers/mock-harness.mjs';
@@ -363,9 +360,10 @@ describe('68. V6 Phase 1 Track 5 — Velocity SSOT, Crossover Parity, Creator <5
     const kpi3dSql = pulseSql.calls[0]?.sql || '';
     assert.match(kpi3dSql, /LAG\(r3\.save_count\)/i, 'S8-8: Pulse 3d must inspect per-step hydration jumps via LAG()');
     assert.match(kpi3dSql, /10000001/, 'S8-8: Pulse 3d must guard >= 10,000,001 ceilings');
-    await queryViralCreatorPins(pulseSql, null, 2, '3d');
-    await queryBreakoutCreators(pulseSql, null, 2);
-    for (const c of pulseSql.calls) {
+    await querySinglePassBreakoutRadar(pulseSql, { wid: 2, folderIdNum: null, windowParam: '3d' });
+    const selectPulseCalls = pulseSql.calls.filter((c) => !/SET LOCAL jit/i.test(c.sql));
+    assert.ok(selectPulseCalls.length >= 2);
+    for (const c of selectPulseCalls) {
       assert.match(c.sql, /archived_404/i, 'S8-8/Rule B: Pulse breakout/KPI queries must exclude tombstoned pins');
     }
 

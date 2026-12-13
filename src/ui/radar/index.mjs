@@ -92,14 +92,14 @@ ${renderAppSidebar({
           <div class="mt-1 text-xs text-slate-500 dark:text-slate-400 font-mono tabular-nums" x-text="'Save-only velocity (' + timeframe + ')'">Save-only velocity (24h)</div>
         </div>
         <div class="bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-2xl p-4 shadow-2xs">
-          <div class="text-[11px] font-mono uppercase tracking-wider text-slate-500 dark:text-slate-400">Fresh Rockets (14d)</div>
+          <div class="text-[11px] font-mono uppercase tracking-wider text-slate-500 dark:text-slate-400">Fresh Rockets (30d)</div>
           <div class="mt-1.5 text-2xl font-bold font-mono tabular-nums text-slate-900 dark:text-slate-100" x-text="fmtNum(pulseSummary.fresh_rockets)">0</div>
           <div class="mt-1 text-xs text-slate-500 dark:text-slate-400 font-mono tabular-nums" x-text="fmtNum(pulseSummary.vault_surges) + ' vault surges'">0 vault surges</div>
         </div>
         <div class="bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-2xl p-4 shadow-2xs">
           <div class="text-[11px] font-mono uppercase tracking-wider text-slate-500 dark:text-slate-400">Active Domains</div>
           <div class="mt-1.5 text-2xl font-bold font-mono tabular-nums text-slate-900 dark:text-slate-100" x-text="fmtNum(pulseSummary.active_domains)">0</div>
-          <div class="mt-1 text-xs text-slate-500 dark:text-slate-400 font-mono tabular-nums" x-text="fmtNum(pulseSummary.breakout_creators) + ' breakout creators'">0 breakout creators</div>
+          <div class="mt-1 text-xs text-slate-500 dark:text-slate-400 font-mono tabular-nums" x-text="fmtNum(pulseSummary.domainless_viral) + ' linkless rising'">0 linkless rising</div>
         </div>
       </div>
 

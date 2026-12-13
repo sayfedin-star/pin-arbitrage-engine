@@ -22,6 +22,7 @@ import {
   queryVaultAndVacuum
 } from '../../src/modules/pulse/pulse-queries.mjs';
 import { queryWinnersAndDomains } from '../../src/modules/pulse/pulse-queries-winners.mjs';
+import { querySinglePassBreakoutRadar } from '../../src/modules/pulse/pulse-single-pass-sql.mjs';
 import {
   makeActivePinSortComparator,
   mergePinIntoMap
@@ -184,30 +185,38 @@ export async function runWave2CRadarBehavioralTests() {
   const nullSaveWire = formatPinSummary(nullSaveMap.get('109'));
   assert.equal(nullSaveWire.save_count, null, 'Wire summary must preserve null save_count on unhydrated pins');
 
-  // 3. #34 Fixes #4 & #5: Pulse SQL consumes Wave-1 velocity, excludes standalone workspace_keywords/watchlist discovery, & preserves 3d vault surges
+  // 3. Uncapped single-pass Pulse SQL: SET LOCAL jit = off, Wave-1 velocity, 0 LIMIT 2500, 0 24h pre-filter on 3d vault surges, 100% Personal Watchlist isolation
   const sqlSpy = createMockSql(() => []);
+  await querySinglePassBreakoutRadar(sqlSpy, { wid: 2, folderIdNum: null, windowParam: '3d' });
   await queryKPIs(sqlSpy, null, 2, '3d');
   await queryActiveSerp(sqlSpy, null, 2, '3d');
   await queryCampaignTrackedPins(sqlSpy, null, 2, '3d');
   await queryVaultAndVacuum(sqlSpy, null, {}, 2, '3d');
   await queryWinnersAndDomains(sqlSpy, 2, null, '3d');
-  assert.ok(sqlSpy.calls.length >= 5);
-  for (const call of sqlSpy.calls) {
+  assert.ok(sqlSpy.calls.some((c) => /SET LOCAL jit\s*=\s*off/i.test(c.sql)), 'Single-pass Radar SQL must disable PG JIT');
+  const selectCalls = sqlSpy.calls.filter((c) => !/SET LOCAL jit/i.test(c.sql));
+  assert.ok(selectCalls.length >= 6);
+  for (const call of selectCalls) {
     assert.match(call.sql, /ws_vel\.daily_save_velocity/i, 'Pulse SQL must consume Wave-1 ws_vel.daily_save_velocity');
-    const beforeAnchor = call.sql.split('pa AS (')[0];
-    assert.equal(/FROM\s+workspace_keywords\b/i.test(beforeAnchor), false, 'Pulse candidate selection must exclude standalone workspace_keywords');
+    assert.equal(/LIMIT\s+2500\b/i.test(call.sql), false, 'Pulse SQL must eliminate the legacy 2,500-row candidate pre-truncation cap');
+    assert.equal(/\bworkspace_watchlist\b/i.test(call.sql.split('pa AS (')[0]), false, 'Pulse candidate selection must isolate Personal Watchlist 100%');
+    assert.equal(/\bcompetitor_board_pins\b/i.test(call.sql.split('pa AS (')[0]), false, 'Pulse candidate selection must exclude unattached creator catalog pins');
   }
-  const winnersSql = sqlSpy.calls[sqlSpy.calls.length - 1].sql;
-  const winnersBeforeAnchor = winnersSql.split('pa AS (')[0];
-  assert.equal(/FROM\s+workspace_watchlist\b/i.test(winnersBeforeAnchor), false, 'Pulse winners candidate selection must exclude standalone workspace_watchlist pins');
-  const vaultCall = sqlSpy.calls.find((c) => /top_vault\s+AS\s+MATERIALIZED/i.test(c.sql));
+  const singlePassSqlText = selectCalls[0].sql;
+  assert.equal(/\bworkspace_watchlist\b/i.test(singlePassSqlText), false, 'Single-pass Radar SQL must have 0 workspace_watchlist references');
+  assert.equal(/\bkeyword_serp_promoted_pins\b/i.test(singlePassSqlText), false, 'Single-pass Radar SQL must exclude promoted-only ads');
+  assert.equal(/\bcompetitor_board_pins\b|\bworkspace_creator_tracked_pins\b|\bcompetitor_profiles\b/i.test(singlePassSqlText), false, 'Single-pass Radar SQL must exclude creator catalog & breakout tables');
+  const vaultCall = selectCalls.find((c) => /top_vault\s+AS\s+MATERIALIZED/i.test(c.sql));
   assert.ok(vaultCall, 'queryVaultAndVacuum must emit top_vault CTE');
-  assert.match(vaultCall.sql, /COALESCE\(ump\.gains_5d,\s*0\)\s*>\s*0/i, '3d top_vault pre-filter must include gains_5d > 0');
+  assert.equal(/ump\.daily_save_velocity\s*>\s*0/i.test(vaultCall.sql), false, '3d top_vault must NOT apply global positive-24h-velocity pre-filter');
 
-  // 4. SSR HTML & Alpine VM: single initial API call, zero duplicate tabs, Auth #N / Guest #N, zero Blueprint/Open, Saves never falls back to repin_count
+  // 4. SSR HTML & Alpine VM: single initial API call, pure 3 tabs (0 Creator Breakouts), Auth #N / Guest #N + Displaced Vault, @creator search, Saves never falls back to repin_count
   const radarHtml = getRadarPageHtml('pulse', '');
   assert.equal(radarHtml.includes('Creator Hub'), false);
   assert.equal(radarHtml.includes('Domain Radar'), false);
+  assert.equal(radarHtml.includes('Creator Breakouts'), false, '4th Creator Breakouts tab must be retired');
+  assert.ok(radarHtml.includes('Fresh Rockets (30d)'), 'Fresh Rockets KPI must reflect 30-day window');
+  assert.ok(radarHtml.includes('Displaced Vault'), 'Radar must render explicit Displaced Vault indicator');
   assert.equal(radarHtml.includes('p.save_count ?? p.repin_count'), false, 'Radar Saves column must NEVER fall back to repin_count');
   assert.ok(radarHtml.includes('fmtNum(p.save_count ?? p.saves)'), 'Radar Saves column must render save_count ?? saves only');
   assert.ok(radarHtml.includes('Auth #'), 'Radar must render distinct Auth #N SERP rank badge');
@@ -223,7 +232,7 @@ export async function runWave2CRadarBehavioralTests() {
     pageData: { initialTab: 'pulse', folderId: '' },
     fetchImpl: async (url) => {
       urls.push(String(url));
-      return okJson({ success: true, window: '24h', kpis: {}, breakout_pins: [], fresh_rocket_pins: [], vault_surge_pins: [], creator_breakouts: [] });
+      return okJson({ success: true, window: '24h', kpis: {}, breakout_pins: [], fresh_rocket_pins: [], vault_surge_pins: [] });
     }
   });
   await rig.appInstance.init();

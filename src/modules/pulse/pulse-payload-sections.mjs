@@ -1,13 +1,12 @@
 /**
- * Global 24-Hour Algorithmic Pulse Pin Summaries, Breakout Feeds & Creator Breakouts (`< 500 LOC`)
+ * Global 24-Hour Algorithmic Pulse Pin Summaries & 3-Lens Breakout Feeds (`< 350 LOC`)
  * Extracted from src/modules/pulse/pulse-payload-builder.mjs
  *
  * Pure module depending only on domain/pin-intelligence.mjs, domain/normalizers.mjs,
- * core/pinterest/pins.mjs, and ./pulse-normalizers.mjs.
+ * domain/keyword-slug.mjs, domain/wire-sanitizer.mjs, and ./pulse-normalizers.mjs.
  */
 
 import { toSafePrimitiveString } from '../../domain/normalizers.mjs';
-import { sanitizeStoredCeilingDelta } from '../../core/pinterest/pin-metrics.mjs';
 import { toCanonicalKeywordSlug } from '../../domain/keyword-slug.mjs';
 import { isAggregatedClusterPin } from '../../domain/pin-intelligence.mjs';
 import { PINTEREST_INTERNAL_HOST_RE } from '../domains/domain-constants.mjs';
@@ -217,7 +216,8 @@ export function formatPinSummary(p) {
     }) ? { is_aggregated_cluster: true } : {}),
     ...(effective24hGain !== dailyVel ? { effective_24h_gain: effective24hGain } : {}),
     ...(pinAgeDays != null ? { pin_age_days: pinAgeDays } : {}),
-    ...(p.is_fresh_14d ? { is_fresh_14d: true } : {}),
+    ...(p.is_fresh_30d || (pinAgeDays != null && pinAgeDays <= 30) ? { is_fresh_30d: true } : {}),
+    ...(p.is_fresh_14d || (pinAgeDays != null && pinAgeDays <= 14) ? { is_fresh_14d: true } : {}),
     ...(isDomainless ? { is_domainless_viral: true } : {}),
     creation_method: creationMethod,
     ...(kwId !== null ? { keyword_id: kwId } : {}),
@@ -238,29 +238,36 @@ export function formatPinSummary(p) {
 }
 
 /**
- * Partitions sorted active pins into Breakout Pins (top 250), Fresh Rockets (14d),
- * and Vault Surges, while counting domainless viral and vault surge totals for KPIs.
+ * Partitions sorted active pins into the 3 pure rising-pin lenses:
+ * Breakout Pins (top 250), Fresh Rockets <= 30d (top 100), and Vault Surges (top 150),
+ * strictly requiring positive save gains in the active window.
  */
-export function buildBreakoutAndSurgeFeeds({ allActivePins, paPinsList }) {
+export function buildBreakoutAndSurgeFeeds({ allActivePins, paPinsList = [], windowParam = '24h' }) {
   const seenBreakoutIds = new Set();
   const seenCreativeKeys = new Set();
   const breakoutPinsTop250 = [];
 
   const hydratedPins = [];
-  const day1ActivePins = [];
   const freshRocketCandidates = [];
   const seenFreshRocketKeys = new Set();
   const vaultSurgeCandidates = [];
+  const seenVaultKeys = new Set();
   let domainlessViralTotalCount = 0;
   let vaultSurgeTotalCount = 0;
+  const is3d = String(windowParam || '24h').toLowerCase() === '3d';
 
-  const pinHasPositiveSaveGain = (p) => Boolean(
-    p && (
+  const pinHasPositiveSaveGain = (p) => {
+    if (!p) return false;
+    if (is3d) {
+      const g3 = p.window_saves_gain !== undefined ? p.window_saves_gain : p.gains_3d;
+      return g3 != null && g3 > 0;
+    }
+    return Boolean(
       (p.effective_24h_gain != null && p.effective_24h_gain > 0) ||
       (p.daily_save_velocity != null && p.daily_save_velocity > 0) ||
       (p.window_saves_gain != null && p.window_saves_gain > 0)
-    )
-  );
+    );
+  };
 
   for (let i = 0; i < allActivePins.length; i++) {
     const p = allActivePins[i];
@@ -268,29 +275,31 @@ export function buildBreakoutAndSurgeFeeds({ allActivePins, paPinsList }) {
     const hasGain = pinHasPositiveSaveGain(p);
     if (p.is_hydrated_int === 1 && hasGain && hydratedPins.length < 500) {
       hydratedPins.push(p);
-    } else if (
-      p.is_hydrated_int === 1 &&
-      p.is_day1 === true &&
-      p.sources &&
-      (p.sources.includes('active_serp') || p.sources.includes('campaign_tracked')) &&
-      day1ActivePins.length < 250
-    ) {
-      day1ActivePins.push(p);
     }
-    if (freshRocketCandidates.length < 100 && p.is_fresh_14d && hasGain) {
+    const isFresh30 = Boolean(p.is_fresh_30d || (p.pin_age_days != null && p.pin_age_days <= 30));
+    if (p.is_hydrated_int === 1 && freshRocketCandidates.length < 100 && isFresh30 && hasGain) {
       const cKey = getCanonicalCreativeKey(p);
       if (!cKey || !seenFreshRocketKeys.has(cKey)) {
         if (cKey) seenFreshRocketKeys.add(cKey);
         freshRocketCandidates.push(p);
       }
     }
-    if (p.is_domainless_viral && (hasGain || (p.save_count || 0) >= 100)) {
+    if (p.is_domainless_viral && hasGain) {
       domainlessViralTotalCount++;
     }
-    if (p.sources && p.sources.includes('vault_surge') && hasGain) {
+    const isVaultOnly = Boolean(
+      p.is_vault_only === true ||
+      (p.sources && p.sources.includes('vault_surge') && !p.sources.includes('active_serp')) ||
+      (p.is_displaced === true && (!p.sources || !p.sources.includes('active_serp')))
+    );
+    if (p.is_hydrated_int === 1 && isVaultOnly && hasGain) {
       vaultSurgeTotalCount++;
       if (vaultSurgeCandidates.length < 150) {
-        vaultSurgeCandidates.push(p);
+        const vKey = getCanonicalCreativeKey(p);
+        if (!vKey || !seenVaultKeys.has(vKey)) {
+          if (vKey) seenVaultKeys.add(vKey);
+          vaultSurgeCandidates.push(p);
+        }
       }
     }
   }
@@ -315,15 +324,6 @@ export function buildBreakoutAndSurgeFeeds({ allActivePins, paPinsList }) {
       breakoutPinsTop250.push(formatPinSummary(p));
     }
   }
-  for (let i = 0; i < day1ActivePins.length; i++) {
-    if (breakoutPinsTop250.length >= 250) break;
-    const p = day1ActivePins[i];
-    const cKey = getCanonicalCreativeKey(p);
-    if (seenBreakoutIds.has(p.pin_id) || (cKey && seenCreativeKeys.has(cKey))) continue;
-    seenBreakoutIds.add(p.pin_id);
-    if (cKey) seenCreativeKeys.add(cKey);
-    breakoutPinsTop250.push(formatPinSummary(p));
-  }
 
   const freshRocketPinsTop100 = freshRocketCandidates.slice(0, 100).map(formatPinSummary);
   const vaultSurgePinsFormatted = vaultSurgeCandidates.slice(0, 150).map(formatPinSummary);
@@ -334,127 +334,5 @@ export function buildBreakoutAndSurgeFeeds({ allActivePins, paPinsList }) {
     vaultSurgePinsFormatted,
     domainlessViralTotalCount,
     vaultSurgeTotalCount
-  };
-}
-
-/**
- * Section 5: Creator Breakouts (Strictly positive growth only + 1-to-1 KPI parity, zero synthetic velocity)
- */
-export function buildCreatorBreakouts({ creatorBreakoutRows, minAudience }) {
-  const safePositive = (v) => {
-    const n = Number(v);
-    return Number.isFinite(n) && n > 0 ? n : 0;
-  };
-  const creatorBreakouts = (Array.isArray(creatorBreakoutRows) ? creatorBreakoutRows : [])
-    .filter(cp => {
-      const reach = Number(cp.monthly_reach || 0);
-      const views = Number(cp.profile_views || 0);
-      if (!Number.isFinite(reach) || !Number.isFinite(views) || reach < 0 || views < 0) return false;
-      if (minAudience > 0 && reach < minAudience) return false;
-      const deltaReach = sanitizeStoredCeilingDelta(reach, cp.effective_delta_reach_24h || cp.delta_reach_24h || 0);
-      const deltaViews = sanitizeStoredCeilingDelta(views, cp.effective_delta_views_24h || cp.delta_views_24h || 0);
-      const driverPins = Array.isArray(cp.driver_pins) ? cp.driver_pins : [];
-      const maxPinVel = driverPins.reduce(
-        (max, dp) => Math.max(max, safePositive(dp?.daily_save_velocity), safePositive(dp?.delta_saves_24h)),
-        0
-      );
-
-      if (!Number.isFinite(deltaReach) || !Number.isFinite(deltaViews)) return false;
-      if (deltaReach < 0 || deltaViews < 0) {
-        if (deltaReach <= 0 && deltaViews <= 0) return false;
-      }
-      if (deltaReach <= 0 && deltaViews <= 0 && maxPinVel <= 0) return false;
-      return true;
-    })
-    .map(cp => {
-      const reach = Number(cp.monthly_reach || 0);
-      const views = Number(cp.profile_views || 0);
-      const deltaReach = sanitizeStoredCeilingDelta(reach, cp.effective_delta_reach_24h || cp.delta_reach_24h || 0);
-      const deltaViews = sanitizeStoredCeilingDelta(views, cp.effective_delta_views_24h || cp.delta_views_24h || 0);
-      const reach7d = sanitizeStoredCeilingDelta(reach, cp.effective_reach_delta_7d || cp.reach_delta_7d || 0);
-      const views7d = sanitizeStoredCeilingDelta(views, cp.effective_views_delta_7d || cp.views_delta_7d || 0);
-      const totalPins = Number(cp.total_pins || 0);
-      const followers = Number(cp.follower_count || 0);
-
-      // Strictly authentic workspace-anchored velocity only (zero synthetic `saves / ageDays` fallback)
-      const mappedDriverPins = (Array.isArray(cp.driver_pins) ? cp.driver_pins : [])
-        .filter(dp => dp && dp.image_url && typeof dp.image_url === 'string' && dp.image_url.trim().length > 0)
-        .map(dp => {
-          const saves = Number(dp.save_count || 0);
-          const vel = safePositive(dp.daily_save_velocity);
-          const dSaves = safePositive(dp.delta_saves_24h);
-          const dpDecoded = isWireDecoded(dp);
-          return {
-            ...dp,
-            ...(dp.title != null ? { title: decodeWireTextOnce(dp.title, dpDecoded) } : {}),
-            ...(dp.board_name != null ? { board_name: decodeWireTextOnce(dp.board_name, dpDecoded) } : {}),
-            image_url: dpDecoded ? toSafePrimitiveString(dp.image_url) : (sanitizeHttpUrl(toSafePrimitiveString(dp.image_url), { allowRelative: false }) || ''),
-            ...(dp.destination_url != null ? { destination_url: dpDecoded ? toSafePrimitiveString(dp.destination_url) : (sanitizeDestinationUrl(toSafePrimitiveString(dp.destination_url)) || '') } : {}),
-            dossier_url: '/pin/' + encodeURIComponent(dp.pin_id),
-            daily_save_velocity: vel > 0 ? vel : dSaves,
-            delta_saves_24h: dSaves > 0 ? dSaves : vel,
-            save_count: saves,
-            repin_count: dp.repin_count != null ? Number(dp.repin_count) : null
-          };
-        });
-      const positiveDriverPins = mappedDriverPins.filter(dp => dp.daily_save_velocity > 0 || dp.delta_saves_24h > 0);
-      const rawDriverPins = positiveDriverPins.length > 0 ? positiveDriverPins : mappedDriverPins;
-
-      const maxPinVel = rawDriverPins.reduce((max, dp) => Math.max(max, dp.daily_save_velocity || dp.delta_saves_24h || 0), 0);
-      const audiencePerPin = totalPins > 0 ? Math.round(reach / totalPins) : 0;
-
-      const isDavidBreakout = totalPins > 0 && totalPins <= 250 && reach <= 500000 && (deltaReach >= 1000 || deltaViews >= 5000 || maxPinVel >= 20);
-
-      let milestoneTier = 'Emerging';
-      if (reach >= 10_000_000) milestoneTier = 'Titan (10M+)';
-      else if (reach >= 1_000_000) milestoneTier = 'Whale (1M+)';
-      else if (reach >= 250_000) milestoneTier = 'Established (250K+)';
-      else if (reach >= 50_000) milestoneTier = 'Growth (50K+)';
-
-      const cpDecoded = isWireDecoded(cp);
-      return {
-        id: cp.id,
-        username: cp.username,
-        display_name: decodeWireTextOnce(cp.display_name || cp.username || '', cpDecoded),
-        avatar_url: cpDecoded ? toSafePrimitiveString(cp.avatar_url) : (sanitizeHttpUrl(toSafePrimitiveString(cp.avatar_url), { allowRelative: false }) || ''),
-        bio: decodeWireTextOnce(cp.bio || '', cpDecoded).slice(0, 120),
-        website_url: cpDecoded ? toSafePrimitiveString(cp.website_url) : (sanitizeDestinationUrl(toSafePrimitiveString(cp.website_url)) || ''),
-        monthly_reach: reach,
-        profile_views: views,
-        total_pins: totalPins,
-        total_boards: Number(cp.total_boards || 0),
-        follower_count: followers,
-        effective_delta_reach_24h: deltaReach,
-        effective_delta_views_24h: deltaViews,
-        reach_delta_7d: reach7d,
-        views_delta_7d: views7d,
-        delta_pins_24h: Number(cp.delta_pins_24h || 0),
-        last_synced_at: cp.last_synced_at,
-        audience_per_pin: audiencePerPin,
-        is_david_breakout: isDavidBreakout,
-        is_david_account: isDavidBreakout,
-        milestone_tier: milestoneTier,
-        max_pin_velocity: maxPinVel,
-        driver_pins: rawDriverPins
-      };
-    })
-    .sort((a, b) => {
-      const aReach = a.effective_delta_reach_24h;
-      const bReach = b.effective_delta_reach_24h;
-      if (bReach !== aReach) return bReach - aReach;
-      const aReach7d = a.reach_delta_7d;
-      const bReach7d = b.reach_delta_7d;
-      if (bReach7d !== aReach7d) return bReach7d - aReach7d;
-      if (b.max_pin_velocity !== a.max_pin_velocity) return b.max_pin_velocity - a.max_pin_velocity;
-      const aGain = Math.max(a.effective_delta_reach_24h, a.effective_delta_views_24h);
-      const bGain = Math.max(b.effective_delta_reach_24h, b.effective_delta_views_24h);
-      if (bGain !== aGain) return bGain - aGain;
-      return b.monthly_reach - a.monthly_reach;
-    })
-    .slice(0, 20);
-
-  return {
-    creatorBreakouts,
-    breakoutCreatorsCount: creatorBreakouts.length
   };
 }

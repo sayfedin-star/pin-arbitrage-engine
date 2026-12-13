@@ -68,7 +68,6 @@ export function getRadarClientAppScript() {
           pulsePins: [],
           freshRocketPins: [],
           vaultSurgePins: [],
-          creatorBreakouts: [],
           pulseSummary: {
             total_pins: 0,
             total_gain: 0,
@@ -76,7 +75,7 @@ export function getRadarClientAppScript() {
             fresh_rockets: 0,
             vault_surges: 0,
             active_domains: 0,
-            breakout_creators: 0
+            domainless_viral: 0
           },
           watchlistKeys: {},
           _hasInitialized: false,
@@ -138,7 +137,7 @@ export function getRadarClientAppScript() {
           },
 
           setPulseFeedView(view) {
-            var valid = ['breakouts', 'fresh_rockets', 'vault_surges', 'creator_breakouts'];
+            var valid = ['breakouts', 'fresh_rockets', 'vault_surges'];
             var next = valid.indexOf(String(view || '')) !== -1 ? String(view) : 'breakouts';
             if (this.pulseFeedView === next) return;
             this.pulseFeedView = next;
@@ -210,7 +209,7 @@ export function getRadarClientAppScript() {
             this.isLoading = true;
             this.errorMessage = '';
             try {
-              await this.loadPulse();
+              await this.loadPulse(forceRefresh === true);
             } catch (err) {
               this.errorMessage = String((err && err.message) || 'Failed to load rising pins radar');
             } finally {
@@ -219,14 +218,17 @@ export function getRadarClientAppScript() {
             }
           },
 
-          async loadPulse() {
+          async loadPulse(forceRefresh) {
             var req = pulseGate.next();
             this.isPulseDegraded = false;
             this.errors.pulse = '';
             try {
               var reqFn = (typeof window !== 'undefined' && typeof window.apiFetch === 'function') ? window.apiFetch : fetch;
               var win = this.timeframe === '3d' ? '3d' : '24h';
-              var url = '/api/pulse/' + encodeURIComponent(win) + (this.scopedFolderId ? ('?folder_id=' + encodeURIComponent(this.scopedFolderId)) : '');
+              var params = [];
+              if (this.scopedFolderId) params.push('folder_id=' + encodeURIComponent(this.scopedFolderId));
+              if (forceRefresh === true) params.push('refresh=true');
+              var url = '/api/pulse/' + encodeURIComponent(win) + (params.length ? ('?' + params.join('&')) : '');
               var opts = { credentials: 'same-origin' };
               if (req.signal) opts.signal = req.signal;
               var res = await reqFn(url, opts);
@@ -252,7 +254,6 @@ export function getRadarClientAppScript() {
               this.pulsePins = freeze(rows);
               this.freshRocketPins = freeze(Array.isArray(data.fresh_rocket_pins) ? data.fresh_rocket_pins : []);
               this.vaultSurgePins = freeze(Array.isArray(data.vault_surge_pins) ? data.vault_surge_pins : []);
-              this.creatorBreakouts = freeze(Array.isArray(data.creator_breakouts) ? data.creator_breakouts : []);
               this.expandedAnnotations = {};
               this.expandedCampaigns = {};
               var gainSum = 0;
@@ -280,10 +281,10 @@ export function getRadarClientAppScript() {
                   ? firstFiniteNum([kpis.total_window_saves_gain, fallbackGainSum], null)
                   : firstFiniteNum([kpis.total_24h_saves_velocity, fallbackGainSum], null),
                 hot_pins: firstFiniteNum([kpis.pins_gaining_24h_count, hotCount], 0),
-                fresh_rockets: firstFiniteNum([kpis.fresh_rocket_pins_14d_count, this.freshRocketPins.length], 0),
+                fresh_rockets: firstFiniteNum([kpis.fresh_rocket_pins_30d_count, kpis.fresh_rocket_pins_14d_count, this.freshRocketPins.length], 0),
                 vault_surges: firstFiniteNum([kpis.vault_surge_pins_count, this.vaultSurgePins.length], 0),
                 active_domains: firstFiniteNum([kpis.active_domains_24h], 0),
-                breakout_creators: firstFiniteNum([kpis.breakout_creators_count, this.creatorBreakouts.length], 0)
+                domainless_viral: firstFiniteNum([kpis.domainless_viral_pins_count], 0)
               };
             } catch (err) {
               if (err && err.name === 'AbortError') return;

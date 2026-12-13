@@ -46,11 +46,6 @@ export function enforcePulsePayloadByteBudget(payload, maxBytes = PULSE_MAX_PAYL
   stripVerbosePinFields(payload.breakout_pins);
   stripVerbosePinFields(payload.fresh_rocket_pins);
   stripVerbosePinFields(payload.vault_surge_pins);
-  if (Array.isArray(payload.creator_breakouts)) {
-    for (const cb of payload.creator_breakouts) {
-      if (Array.isArray(cb?.driver_pins)) stripVerbosePinFields(cb.driver_pins);
-    }
-  }
   if (measureBytes() < limit) {
     return payload;
   }
@@ -58,7 +53,6 @@ export function enforcePulsePayloadByteBudget(payload, maxBytes = PULSE_MAX_PAYL
   const trimTargets = [
     () => [payload, 'vault_surge_pins'],
     () => [payload, 'fresh_rocket_pins'],
-    () => [payload, 'creator_breakouts'],
     () => [payload, 'breakout_pins']
   ];
 
@@ -76,10 +70,6 @@ export function enforcePulsePayloadByteBudget(payload, maxBytes = PULSE_MAX_PAYL
       }
     }
     if (!trimmedAny) break;
-  }
-
-  if (payload.kpis && Array.isArray(payload.creator_breakouts)) {
-    payload.kpis.breakout_creators_count = payload.creator_breakouts.length;
   }
 
   return payload;

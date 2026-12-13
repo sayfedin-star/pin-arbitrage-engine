@@ -6,6 +6,7 @@
  */
 
 import { activeCampaignFolderFilterSql } from '../../lib/sql-guards.mjs';
+import { liveMasterPinPredicateSql } from '../../lib/live-pin-sql.mjs';
 import { decodeHtmlEntities } from '../../domain/normalizers.mjs';
 import { markWireDecoded, sanitizeDestinationUrl, sanitizeHttpUrl } from '../../domain/wire-sanitizer.mjs';
 import { sqlFrag, execComposedSql } from '../domains/rollup-workspace-scope.mjs';
@@ -26,6 +27,7 @@ export async function queryWinnersAndDomains(sql, wid = 1, folderIdNum = null, w
     : null;
   const activeKfWs = activeCampaignFolderFilterSql(sql, 'kf_ws');
   const activeKfCtp = activeCampaignFolderFilterSql(sql, 'kf_ctp');
+  const liveUmpSql = liveMasterPinPredicateSql(sql, 'ump', { hasVelocityColumn: true });
   const vel = buildPulseWorkspaceVelocitySql(sql, {
     wid: safeWid,
     pinIdsCteName: 'scoped_winner_pins',
@@ -94,6 +96,7 @@ export async function queryWinnersAndDomains(sql, wid = 1, folderIdNum = null, w
     JOIN universal_master_pins ump ON ump.pin_id = wp.pin_id
     ${vel.joinSql}
     WHERE COALESCE(ump.is_repin, FALSE) = FALSE
+      AND ${liveUmpSql}
       AND ump.is_hydrated = TRUE
       AND ${vel.winGainExpr} > 0
     ORDER BY ${vel.winGainExpr} DESC NULLS LAST, ump.save_count DESC NULLS LAST

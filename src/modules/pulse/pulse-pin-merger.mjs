@@ -183,11 +183,7 @@ export function mergeAndScorePulsePins({
 
     let windowSavesGain = effectiveSaves24h;
     if (windowParam === '3d') {
-      if (p.gains_3d !== null) {
-        windowSavesGain = effectiveSaves24h !== null ? Math.max(p.gains_3d, effectiveSaves24h) : p.gains_3d;
-      } else {
-        windowSavesGain = effectiveSaves24h;
-      }
+      windowSavesGain = p.gains_3d;
     }
     p.window_saves_gain = windowSavesGain;
     p.is_day1 = Boolean(p.is_day1_blocked && effectiveSaves24h === null && windowSavesGain === null);
@@ -252,17 +248,19 @@ export function mergeAndScorePulsePins({
       }
     }
 
-    const hasSaveGain = Boolean(
-      (effective24hGain !== null && effective24hGain > 0) ||
-      (p.daily_save_velocity !== null && p.daily_save_velocity > 0) ||
-      (windowSavesGain !== null && windowSavesGain > 0)
-    );
+    const hasSaveGain = windowParam === '3d'
+      ? Boolean(windowSavesGain !== null && windowSavesGain > 0)
+      : Boolean(
+          (effective24hGain !== null && effective24hGain > 0) ||
+          (p.daily_save_velocity !== null && p.daily_save_velocity > 0) ||
+          (windowSavesGain !== null && windowSavesGain > 0)
+        );
     if (p.is_hydrated && hasSaveGain) {
       const gainForTotals = windowParam === '3d' ? (windowSavesGain ?? 0) : (effectiveSaves24h ?? 0);
       totalSavesVelocity += gainForTotals;
       totalRepinsDelta += Math.max(0, p.delta_repins_24h ?? 0);
       pinsGainingCount++;
-      if (isFresh14d) freshRocketCount++;
+      if (isFresh30d) freshRocketCount++;
     }
 
     const cleanAnnotations = p.cleanAnnotations;
