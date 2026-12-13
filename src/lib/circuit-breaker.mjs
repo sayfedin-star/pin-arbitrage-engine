@@ -229,8 +229,12 @@ export class CircuitBreaker {
     );
     const numericStatus = isNumericStatus ? Number(statusOrReason) : 0;
 
-    // HTTP 401/412/404 are cookie/missing signals, never IP-ban failures
-    if (numericStatus === 401 || numericStatus === 412 || numericStatus === 404) {
+    const hostLower = String(this.host || '').trim().toLowerCase();
+    const isPidgetsHost = hostLower === 'pidgets' || hostLower === 'widgets' || hostLower === 'widgets.pinterest.com';
+
+    // HTTP 401/412/404 are cookie/missing signals, never IP-ban failures;
+    // isolated HTTP 403 on the public-widget Pidgets host signals a restricted resource, never a host IP ban.
+    if (numericStatus === 401 || numericStatus === 412 || numericStatus === 404 || (numericStatus === 403 && isPidgetsHost)) {
       this.releaseProbe();
       return;
     }

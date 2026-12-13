@@ -216,8 +216,9 @@ export async function fetchCreatorLatestPinsPidgets(username, options = {}) {
     const errMsg = pidgetsResult.status === 'rejected'
       ? (pidgetsResult.reason?.message || 'pidgets_failed')
       : `HTTP ${pidgetsStatus || 0}`;
+    const isRateLimited = pidgetsStatus === 429 || (pidgetsResult.status === 'rejected' && pidgetsResult.reason?.code === 'CIRCUIT_BREAKER_OPEN');
     return {
-      ok: false, error: errMsg, status: pidgetsStatus || 0, rss_status: rssStatus || 0,
+      ok: false, error: errMsg, status: pidgetsStatus || 0, rate_limited: isRateLimited, rss_status: rssStatus || 0,
       breaker_host: 'pidgets', user: null, pins: [], count: 0
     };
   }

@@ -87,7 +87,10 @@ export async function executeDirectCreatorCrawl({
       if (isTransientPgConnectionError(err)) throw err;
       if (err?.message && (err.message.includes('429') || err.message.includes('403'))) {
         const errHost = err?.host || 'www';
-        safeWaitUntil(ctx, () => tripPinterestCircuitBreaker(env, `Rate limit in dispatch-crawl pulse: ${err.message}`, 900, errHost), 'tripPinterestCircuitBreaker');
+        const isPidgetsHost = errHost === 'pidgets' || errHost === 'widgets';
+        if (!isPidgetsHost || err.message.includes('429')) {
+          safeWaitUntil(ctx, () => tripPinterestCircuitBreaker(env, `Rate limit in dispatch-crawl pulse: ${err.message}`, 900, errHost), 'tripPinterestCircuitBreaker');
+        }
       }
       return apiError('DIRECT_PULSE_FAILED', redactSecrets(err?.message || String(err)), 500);
     }
@@ -162,15 +165,18 @@ export async function executeDirectCreatorCrawl({
           ...(pinSyncRes?.stopped_reason ? { stopped_reason: pinSyncRes.stopped_reason } : {})
         });
         if (pinSyncRes?.rate_limited || pinSyncRes?.stopped_reason === 'rate_limited') {
-          rateLimited = true;
           const rlHost = pinSyncRes?.rate_limited_host || 'www';
-          await tripPinterestCircuitBreaker(
-            env,
-            `Rate limit in direct board crawl (@${primary.username}): ${redactSecrets(pinSyncRes?.error || 'HTTP 429/403')}`,
-            900,
-            rlHost
-          ).catch(() => {});
-          break;
+          const isPidgetsIsolated403 = (rlHost === 'pidgets' || rlHost === 'widgets') && Number(pinSyncRes?.status) === 403;
+          if (!isPidgetsIsolated403) {
+            rateLimited = true;
+            await tripPinterestCircuitBreaker(
+              env,
+              `Rate limit in direct board crawl (@${primary.username}): ${redactSecrets(pinSyncRes?.error || 'HTTP 429/403')}`,
+              900,
+              rlHost
+            ).catch(() => {});
+            break;
+          }
         }
       }
 
@@ -210,7 +216,10 @@ export async function executeDirectCreatorCrawl({
     } catch (err) {
       if (err?.message && (err.message.includes('429') || err.message.includes('403'))) {
         const errHost = err?.host || 'www';
-        await tripPinterestCircuitBreaker(env, `Rate limit in direct dispatch-crawl: ${err.message}`, 900, errHost).catch(() => {});
+        const isPidgetsHost = errHost === 'pidgets' || errHost === 'widgets';
+        if (!isPidgetsHost || err.message.includes('429')) {
+          await tripPinterestCircuitBreaker(env, `Rate limit in direct dispatch-crawl: ${err.message}`, 900, errHost).catch(() => {});
+        }
       }
     }
   }, 'creatorFullSweep');
