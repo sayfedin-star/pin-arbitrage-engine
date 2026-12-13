@@ -233,11 +233,12 @@ export function prepareBatchIngestionPayload(pins = [], accountUsernameOrOptions
       });
     } else {
       const existingRow = masterPinDedupMap.get(pid);
+      const prevOfficial = extractNormalizedDomainOfficialUser(existingRow, existingRow?.metadata);
       mergeDuplicateMasterRow(existingRow, p, {
         pid, destUrl, cleanDomain, domainRaw, cleanAccount, boardId, boardName, boardSlug
       }, DEDUP_HELPERS);
       if (existingRow?.metadata && typeof existingRow.metadata === 'object') {
-        const mergedOfficial = extractNormalizedDomainOfficialUser(p, existingRow.metadata);
+        const mergedOfficial = extractNormalizedDomainOfficialUser(p, existingRow.metadata) || prevOfficial;
         if (mergedOfficial) existingRow.metadata.domain_official_user = mergedOfficial;
         else delete existingRow.metadata.domain_official_user;
       }

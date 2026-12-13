@@ -414,8 +414,8 @@ export async function hydrateUserZeroCookie(username, router, { signal = null } 
       pin_count: pinCount,
       board_count: boardCount,
       account_created_at: accountCreatedAt,
-      domain_verified: Boolean(data.domain_verified ?? data.domainVerified ?? data.website_verified ?? false),
-      is_verified_merchant: Boolean(data.is_verified_merchant ?? data.isVerifiedMerchant ?? false)
+      domain_verified: (data.domain_verified ?? data.domainVerified ?? data.website_verified) === true,
+      is_verified_merchant: (data.is_verified_merchant ?? data.isVerifiedMerchant) === true
     }
   };
 }

@@ -222,7 +222,18 @@ export async function upsertMasterCatalogNonDestructiveTx(tx, rawRows = [], { dr
     const createdIso = toIsoOrNull(r.created_at_pinterest ?? r.pin_created_at);
     const rawMethod = toSafePrimitiveString(r.creation_method || '').trim();
     const creationMethod = rawMethod ? (normalizeCanonicalCreationMethod(rawMethod, { isHydrated: true }) || 'pinterest_platform') : 'pinterest_platform';
-    const attrPatch = buildAttributionMetadataPatch(r, r.metadata_patch).patch;
+    const prevRow = dedup.get(pid);
+    const prevPatch = (prevRow?.metadata_patch && typeof prevRow.metadata_patch === 'object') ? prevRow.metadata_patch : {};
+    const incPatch = (r.metadata_patch && typeof r.metadata_patch === 'object' && !Array.isArray(r.metadata_patch)) ? r.metadata_patch : {};
+    const mergedBasePatch = { ...prevPatch };
+    for (const [k, v] of Object.entries(incPatch)) {
+      if (v !== undefined && v !== null && v !== '') mergedBasePatch[k] = v;
+    }
+    const attrPatch = buildAttributionMetadataPatch(r, mergedBasePatch).patch;
+    if (!attrPatch.domain_official_user) {
+      const prevOfficial = normalizeDomainOfficialUser(prevPatch.domain_official_user);
+      if (prevOfficial) attrPatch.domain_official_user = prevOfficial;
+    }
     dedup.set(pid, {
       pin_id: pid, title: safeTitle, description: cleanStr(r.description), visual_annotations: anns,
       save_count: saves, repin_count: repins, comment_count: toNonNegInt(r.comment_count),

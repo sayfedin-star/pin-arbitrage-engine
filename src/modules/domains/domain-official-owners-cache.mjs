@@ -69,8 +69,7 @@ function normalizeProfileVerifiedCandidate(row) {
   const domainVerified = row.domain_verified === true
     || row.domainVerified === true
     || meta.domain_verified === true
-    || meta.domainVerified === true
-    || String(meta.domain_verified ?? '').toLowerCase() === 'true';
+    || meta.domainVerified === true;
   if (!domainVerified) return null;
   const websiteUrl = String(row.website_url ?? row.websiteUrl ?? meta.website_url ?? '').trim();
   const cleanDom = normalizeExternalDomain(websiteUrl);
@@ -83,8 +82,9 @@ function normalizeProfileVerifiedCandidate(row) {
       follower_count: row.follower_count ?? 0,
       is_verified_merchant: Boolean(
         row.is_verified_merchant === true ||
+        row.isVerifiedMerchant === true ||
         meta.is_verified_merchant === true ||
-        String(meta.is_verified_merchant ?? '').toLowerCase() === 'true'
+        meta.isVerifiedMerchant === true
       ),
       website_url: websiteUrl,
       domain_verified: true
@@ -102,7 +102,7 @@ export function buildRollupOwnerSignalsCtesFrag() {
     pin_official_agg AS (
       SELECT
         dp.clean_domain AS domain,
-        jsonb_agg(ump.metadata->'domain_official_user') AS pin_official_users
+        jsonb_agg(DISTINCT ump.metadata->'domain_official_user') AS pin_official_users
       FROM deduped_pins dp
       JOIN universal_master_pins ump ON ump.pin_id = dp.pin_id
       WHERE LOWER(dp.clean_domain) <> 'uploaded by user'
@@ -133,7 +133,7 @@ export function buildRollupOwnerSignalsCtesFrag() {
         FROM competitor_profiles cp
         WHERE cp.website_url IS NOT NULL
           AND BTRIM(cp.website_url) <> ''
-          AND LOWER(COALESCE(cp.metadata->>'domain_verified', 'false')) = 'true'
+          AND cp.metadata->'domain_verified' = 'true'::jsonb
       ) cp_dom
       WHERE cp_dom.domain IN (SELECT e2.domain FROM enriched e2)
       GROUP BY cp_dom.domain
@@ -241,7 +241,16 @@ export function resolveDomainOwnerFields(rawDomain, {
   const effPinUsers = Array.isArray(pinOfficialUsers) ? [...pinOfficialUsers] : [];
   const effProfiles = Array.isArray(profileVerifiedOwners) ? [...profileVerifiedOwners] : [];
   const cachedObj = parseJsonObjectSafe(cachedOwnerEntry);
-  if (cachedObj && cachedObj.username) {
+  const cachedRejected = Boolean(
+    cachedObj && (
+      cachedObj.source === 'unverified' ||
+      cachedObj.source === 'shared_host_rejected' ||
+      (Object.hasOwn(cachedObj, 'verified') && cachedObj.verified !== true) ||
+      (Object.hasOwn(cachedObj, 'domain_verified') && cachedObj.domain_verified !== true) ||
+      (Object.hasOwn(cachedObj, 'domainVerified') && cachedObj.domainVerified !== true)
+    )
+  );
+  if (cachedObj && cachedObj.username && !cachedRejected) {
     const normalizedCached = normalizeDomainOfficialUser(cachedObj);
     if (normalizedCached) {
       if (cachedObj.source === 'profile_verified') {
@@ -457,7 +466,7 @@ export async function readDossierDomainOwnerSignals(sql, {
       FROM competitor_profiles cp
       WHERE cp.website_url IS NOT NULL
         AND BTRIM(cp.website_url) <> ''
-        AND LOWER(COALESCE(cp.metadata->>'domain_verified', 'false')) = 'true'
+        AND cp.metadata->'domain_verified' = 'true'::jsonb
         AND ${canonicalExternalDomainSql(sql, 'cp.website_url')} = ${dom}
       ORDER BY cp.follower_count DESC NULLS LAST, cp.id ASC
       LIMIT 5;

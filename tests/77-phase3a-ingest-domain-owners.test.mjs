@@ -165,7 +165,11 @@ describe('77.2 Catalog Pin Detail Hydration Non-Destructive Official-Owner Persi
     assert.equal(details.metadata_patch.creator_is_verified_merchant, true);
 
     const mockTx = createMockSql(() => [{ cnt: 1 }]);
-    assert.equal(await upsertMasterCatalogNonDestructiveTx(mockTx, [details]), 1);
+    // Same-batch partial Row 2 without domain_official_user must NOT wipe Row 1's attribution metadata_patch
+    assert.equal(await upsertMasterCatalogNonDestructiveTx(mockTx, [
+      details,
+      { pin_id: '77200000000001', title: 'Homemade Cinnamon Rolls', domain_official_user: null, metadata_patch: { domain_official_user: null } }
+    ]), 1);
     const upsertCall = mockTx.calls.find((c) => c.sql.includes('INSERT INTO universal_master_pins'));
     assert.match(
       upsertCall.sql,
@@ -173,6 +177,9 @@ describe('77.2 Catalog Pin Detail Hydration Non-Destructive Official-Owner Persi
     );
     const rowsArg = upsertCall.values.map(unwrapJsonParam).find((v) => Array.isArray(v) && v[0]?.pin_id === '77200000000001');
     assert.deepEqual(rowsArg[0].metadata_patch.domain_official_user, SALLY_OWNER);
+    assert.equal(rowsArg[0].metadata_patch.pinner.username, 'saver_acct');
+    assert.equal(rowsArg[0].metadata_patch.native_creator.username, 'sallysbaking');
+    assert.equal(rowsArg[0].metadata_patch.creator_is_verified_merchant, true);
   });
 });
 
@@ -222,6 +229,17 @@ describe('77.3 Newborn, Campaign Enrollment, Related Pins & UserResource domain_
     assert.equal(userRes.user.domain_verified, true);
     assert.equal(userRes.user.is_verified_merchant, false);
 
+    // String 'false'/'true' must NOT coerce to boolean true in hydrateUserZeroCookie
+    const stringFlagRes = await hydrateUserZeroCookie('string_flag_user', {
+      requestJson: async () => ({
+        ok: true,
+        status: 200,
+        data: { resource_response: { data: { username: 'string_flag_user', full_name: 'Str', domain_verified: 'false', is_verified_merchant: 'true' } } }
+      })
+    });
+    assert.equal(stringFlagRes.user.domain_verified, false);
+    assert.equal(stringFlagRes.user.is_verified_merchant, false);
+
     const relMeta = extractCreatorAndLinkMeta({
       pinner: { username: '@curator', full_name: 'Curator' },
       link: 'https://minimalistbaker.com/brownies/',
@@ -243,6 +261,7 @@ describe('77.4 Master Batch Ingest Normalization & Cooldown-Bypassing ON CONFLIC
     const prepared = prepareBatchIngestionPayload([
       { pin_id: '77400000000001', title: 'Air Fryer Salmon', domain: 'recipetineats.com', destination_url: 'https://recipetineats.com/salmon/', save_count: 300 },
       { pin_id: '77400000000001', title: 'Air Fryer Salmon', domain: 'recipetineats.com', destination_url: 'https://recipetineats.com/salmon/', save_count: 300, link_domain: { official_user: { username: '@RecipeTinEats', full_name: 'Nagi &amp; Team', follower_count: 410000 } } },
+      { pin_id: '77400000000001', title: 'Air Fryer Salmon', domain: 'recipetineats.com', save_count: 300, metadata: { domain_official_user: { username: 'pin' } } },
       { pin_id: '77400000000002', title: 'Amazon Gadget', domain: 'amazon.com', destination_url: 'https://www.amazon.com/dp/B09XYZ', save_count: 500, link_domain: { official_user: AMAZON_OWNER } },
       { pin_id: '77400000000003', title: 'Invalid Owner Pin', domain: 'cleanblog.com', save_count: 100, metadata: { domain_official_user: { username: 'pin' } } }
     ]);
@@ -283,12 +302,14 @@ describe('77.5 Workspace ws_domain_owners 1->N Materialization, Shared-Host Reje
       ],
       profileVerifiedRows: [
         { username: 'minimalistbaker', display_name: 'Minimalist Baker', website_url: 'https://www.minimalistbaker.com/', follower_count: 820000, metadata: { domain_verified: true, is_verified_merchant: true } },
+        { username: 'string_bool_imposter', display_name: 'Imposter', website_url: 'https://stringbool.example/', follower_count: 900000, metadata: { domain_verified: 'true' } },
         { username: 'amazon', display_name: 'Amazon', website_url: 'https://www.amazon.com/', follower_count: 5000000, metadata: { domain_verified: true, is_verified_merchant: true } },
         { username: 'etsy_seller', display_name: 'Etsy Seller', website_url: 'https://www.etsy.com/shop/test', follower_count: 12000, metadata: { domain_verified: true } }
       ],
       updatedAt: '2026-12-13T08:00:00.000Z'
     });
     assert.deepEqual(Object.keys(purePayload.by_domain).sort(), ['minimalistbaker.com', 'sallysbakingaddiction.com', 'sallyscookies.com']);
+    assert.equal(purePayload.by_domain['stringbool.example'], undefined, 'String domain_verified="true" must be rejected');
     assert.deepEqual(purePayload.by_creator, { minimalistbaker: ['minimalistbaker.com'], sallysbaking: ['sallysbakingaddiction.com', 'sallyscookies.com'] });
     assert.equal(purePayload.by_domain['sallysbakingaddiction.com'].source, 'pin_official_user');
     assert.equal(purePayload.by_domain['minimalistbaker.com'].source, 'profile_verified');
@@ -320,7 +341,8 @@ describe('77.5 Workspace ws_domain_owners 1->N Materialization, Shared-Host Reje
     assert.equal(refreshOut.success, true);
     assert.equal(refreshOut.count, 4);
     const rollupCall = refreshSql.calls.find((c) => c.sql.includes('INSERT INTO domain_intelligence_rollup'));
-    assert.ok(rollupCall.sql.includes("ump.metadata->'domain_official_user'") && rollupCall.sql.includes('FROM competitor_profiles cp'));
+    assert.ok(rollupCall.sql.includes("jsonb_agg(DISTINCT ump.metadata->'domain_official_user')"), 'pin_official_agg must deduplicate with DISTINCT');
+    assert.ok(rollupCall.sql.includes("cp.metadata->'domain_verified' = 'true'::jsonb"), 'profile_verified_agg must enforce strict JSONB boolean true');
     assert.ok(rollupCall.sql.includes('pruned_owners AS (') && rollupCall.sql.includes('DELETE FROM trends_cache'));
 
     const cacheCall = refreshSql.calls.find((c) => c.sql.includes('INSERT INTO trends_cache'));
@@ -351,6 +373,20 @@ describe('77.6 Leaderboard Schema Compliance & Domain Dossier Shared-Host Role C
       official_owner_source: 'shared_host_rejected',
       is_shared_host: true
     });
+    for (const badCached of [
+      { username: 'imposter', verified: false, source: 'unverified' },
+      { username: 'imposter', verified: 'true', source: 'pin_official_user' },
+      { username: 'imposter', domain_verified: false },
+      { username: 'imposter', source: 'shared_host_rejected' }
+    ]) {
+      assert.deepEqual(resolveDomainOwnerFields('independentblog.com', { cachedOwnerEntry: badCached }), {
+        official_owner_username: null,
+        official_owner_full_name: null,
+        official_owner_verified: false,
+        official_owner_source: 'unverified',
+        is_shared_host: false
+      });
+    }
     assert.deepEqual(prioritizeSampleAccounts(['curator_b', 'sallysbaking', 'curator_a'], { official_owner_username: 'sallysbaking', official_owner_verified: true, is_shared_host: false }), ['sallysbaking', 'curator_b', 'curator_a']);
 
     const mockRows = [
