@@ -76,16 +76,21 @@ export function getPinDetailsClientRelatedTrackMembers() {
             }
             trackedCampaigns = Array.from(map.values());
           }
+          const base = typeof this._prepareRelatedNodeForFreeze === 'function'
+            ? this._prepareRelatedNodeForFreeze(node)
+            : { ...node };
           const updated = {
-            ...node,
+            ...base,
             is_tracked: true,
             has_dossier: true,
             is_watchlisted: isWatchlisted,
             tracked_campaigns: trackedCampaigns
           };
-          return (typeof window !== 'undefined' && window.PAE && typeof window.PAE.freezeShallow === 'function')
-            ? window.PAE.freezeShallow(updated)
-            : updated;
+          return typeof this._freezeLeafRow === 'function'
+            ? this._freezeLeafRow(updated)
+            : ((typeof window !== 'undefined' && window.PAE && typeof window.PAE.freezeShallow === 'function')
+              ? window.PAE.freezeShallow(updated)
+              : updated);
         },
 
         _applyRelatedTrackResultToNode(nodeOrIdSet, data) {
@@ -146,10 +151,13 @@ export function getPinDetailsClientRelatedTrackMembers() {
                 added.push(n);
               }
               if (added.length > 0) {
-                const merged = [...(this.dossier.related_pins.nodes || []), ...added];
-                this.dossier.related_pins.nodes = (typeof window !== 'undefined' && window.PAE && typeof window.PAE.freezeRows === 'function')
-                  ? window.PAE.freezeRows(merged)
-                  : merged;
+                const prepAdded = typeof this._prepareRelatedNodes === 'function' ? this._prepareRelatedNodes(added) : added;
+                const merged = [...(this.dossier.related_pins.nodes || []), ...prepAdded];
+                this.dossier.related_pins.nodes = typeof this._freezeLeafRows === 'function'
+                  ? this._freezeLeafRows(merged)
+                  : ((typeof window !== 'undefined' && window.PAE && typeof window.PAE.freezeRows === 'function')
+                    ? window.PAE.freezeRows(merged)
+                    : merged);
               }
               offset += batch.length;
               if (batch.length < 500) break;

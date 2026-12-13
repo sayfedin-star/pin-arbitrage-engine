@@ -293,70 +293,83 @@ export function getPinDetailsCampaignModalHtml() {
   return `
   <!-- Campaign Membership & Related Pin Graph Seed Modal -->
   <div x-show="v4CampaignModalOpen" @keydown.escape.window="v4CampaignModalOpen = false" class="fixed inset-0 z-50 bg-slate-950/60 backdrop-blur-xs flex items-center justify-center p-4" x-cloak>
-    <div role="dialog" aria-modal="true" aria-labelledby="pin-campaign-modal-title" @click.away="v4CampaignModalOpen = false" class="bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-2xl max-w-md w-full p-5 shadow-2xl space-y-4">
+    <div role="dialog" aria-modal="true" aria-labelledby="pin-campaign-modal-title" @click.away="v4CampaignModalOpen = false" class="pd-card max-w-md w-full p-5 shadow-2xl space-y-4">
       <div class="flex items-center justify-between">
         <div class="flex items-center gap-2">
-          <i data-lucide="folder-kanban" class="w-4 h-4 text-slate-600 dark:text-slate-300" aria-hidden="true"></i>
-          <h3 id="pin-campaign-modal-title" class="text-sm font-semibold text-slate-900 dark:text-slate-100">Campaign Membership</h3>
+          <i data-lucide="folder-kanban" class="w-4 h-4 pd-m" aria-hidden="true"></i>
+          <h3 id="pin-campaign-modal-title" class="text-sm font-semibold pd-i">Campaign Membership</h3>
         </div>
-        <button type="button" @click="v4CampaignModalOpen = false" class="p-1 rounded-lg text-slate-500 hover:text-slate-800 dark:text-slate-400 dark:hover:text-white cursor-pointer pd-f" aria-label="Close Campaign Modal">
-          <svg class="w-4 h-4 pd-ic" aria-hidden="true"><use href="#pd-x"/></svg>
-        </button>
+        <button type="button" @click="v4CampaignModalOpen = false" class="p-1 rounded-lg pd-m cursor-pointer pd-f" aria-label="Close Campaign Modal"><svg class="w-4 h-4 pd-ic" aria-hidden="true"><use href="#pd-x"/></svg></button>
       </div>
-
       <div class="space-y-2">
-        <div class="flex items-center justify-between">
-          <span class="text-[10px] font-mono uppercase tracking-wider text-slate-500 dark:text-slate-400">Workspace Campaigns</span>
-          <span class="text-[10px] font-mono text-slate-600 dark:text-slate-300" x-text="uniqueTrackedCampaigns.length + ' assigned'"></span>
-        </div>
+        <div class="flex items-center justify-between"><span class="pd-lbl font-mono">Workspace Campaigns</span><span class="text-[10px] font-mono pd-m" x-text="uniqueTrackedCampaigns.length + ' assigned'"></span></div>
         <template x-if="v4CampaignFolders.length > 0">
           <div class="space-y-1.5 max-h-56 overflow-y-auto pr-0.5">
             <template x-for="f in v4CampaignFolders" :key="f.id">
-              <div class="flex items-center justify-between gap-2 px-3 py-2 rounded-xl border transition" :class="isFolderAssigned(f.id) ? 'border-slate-400 dark:border-slate-600 bg-slate-100/80 dark:bg-slate-800' : 'border-slate-200 dark:border-slate-800 bg-slate-50 dark:bg-slate-950/60'">
+              <div class="flex items-center justify-between gap-2 px-3 py-2 rounded-xl border transition" :class="isFolderAssigned(f.id) ? 'border-slate-400 dark:border-slate-600 bg-slate-100/80 dark:bg-slate-800' : 'pd-div pd-well'">
                 <div class="flex items-center gap-2 min-w-0">
-                  <span class="w-4 h-4 rounded flex items-center justify-center border shrink-0" :class="isFolderAssigned(f.id) ? 'bg-slate-900 border-slate-900 text-white dark:bg-slate-100 dark:border-slate-100 dark:text-slate-900' : 'bg-white dark:bg-slate-900 border-slate-300 dark:border-slate-700'">
-                    <svg x-show="isFolderAssigned(f.id)" class="w-3 h-3 pd-ic" aria-hidden="true"><use href="#pd-check"/></svg>
-                  </span>
-                  <a :href="'/campaigns/' + f.id" class="text-xs font-semibold text-slate-900 dark:text-slate-100 hover:underline truncate" x-text="decodeText(f.name || ('Campaign #' + f.id))"></a>
-                  <template x-if="getFolderMembership(f.id)">
-                    <span class="px-1.5 py-0.5 rounded text-[9px] font-mono uppercase border shrink-0 bg-white dark:bg-slate-900 border-slate-200 dark:border-slate-700 text-slate-600 dark:text-slate-300" x-text="formatCampaignSourceBadge(getFolderMembership(f.id))"></span>
-                  </template>
+                  <span class="w-4 h-4 rounded flex items-center justify-center border shrink-0" :class="isFolderAssigned(f.id) ? 'pd-pri' : 'pd-div'"><svg x-show="isFolderAssigned(f.id)" class="w-3 h-3 pd-ic" aria-hidden="true"><use href="#pd-check"/></svg></span>
+                  <a :href="'/campaigns/' + f.id" class="text-xs font-semibold pd-i hover:underline truncate" x-text="decodeText(f.name || ('Campaign #' + f.id))"></a>
+                  <template x-if="getFolderMembership(f.id)"><span class="pd-pill font-mono uppercase shrink-0" x-text="formatCampaignSourceBadge(getFolderMembership(f.id))"></span></template>
                 </div>
                 <div class="shrink-0 flex items-center gap-1.5">
-                  <template x-if="isFolderAssigned(f.id) && getFolderMembership(f.id)?.can_remove !== false">
-                    <button type="button" @click="removePinFromCampaign(f.id, getFolderMembership(f.id)?.source_type || null)" :disabled="v4CampaignActionBusy" class="px-2 py-1 rounded-lg text-[11px] font-semibold text-slate-700 dark:text-slate-300 hover:bg-slate-200 dark:hover:bg-slate-700 border border-slate-200 dark:border-slate-700 transition cursor-pointer disabled:opacity-40">Remove</button>
-                  </template>
-                  <template x-if="!isFolderAssigned(f.id)">
-                    <button type="button" @click="addPinToSpecificCampaign(f.id)" :disabled="v4CampaignActionBusy" class="px-2.5 py-1 rounded-lg text-[11px] font-semibold bg-slate-900 hover:bg-slate-800 text-white dark:bg-slate-100 dark:text-slate-900 dark:hover:bg-white transition cursor-pointer disabled:opacity-40">+ Add</button>
-                  </template>
+                  <template x-if="isFolderAssigned(f.id) && getFolderMembership(f.id)?.can_remove !== false"><button type="button" @click="removePinFromCampaign(f.id, getFolderMembership(f.id)?.source_type || null)" :disabled="v4CampaignActionBusy" class="pd-btn pd-btn-m pd-f disabled:opacity-40">Remove</button></template>
+                  <template x-if="!isFolderAssigned(f.id)"><button type="button" @click="addPinToSpecificCampaign(f.id)" :disabled="v4CampaignActionBusy" class="pd-btn pd-pri pd-f disabled:opacity-40">+ Add</button></template>
                 </div>
               </div>
             </template>
           </div>
         </template>
-        <template x-if="v4CampaignFolders.length === 0">
-          <div class="text-xs text-slate-500 dark:text-slate-400 py-3 text-center border border-dashed border-slate-200 dark:border-slate-800 rounded-xl">No workspace campaigns found yet.</div>
-        </template>
+        <template x-if="v4CampaignFolders.length === 0"><div class="text-xs pd-m py-3 text-center border border-dashed pd-div rounded-xl">No workspace campaigns found yet.</div></template>
       </div>
-
       <div class="space-y-1.5">
-        <label for="pin-seed-target-campaign" class="text-[10px] font-mono uppercase tracking-wider text-slate-500 dark:text-slate-400">Seed Target Campaign</label>
-        <select id="pin-seed-target-campaign" x-model="v4SelectedFolderId" class="w-full px-3 py-2 rounded-xl border border-slate-200 dark:border-slate-700 bg-slate-50 dark:bg-slate-800 text-xs text-slate-900 dark:text-slate-100">
+        <label for="pin-seed-target-campaign" class="pd-lbl font-mono">Seed Target Campaign</label>
+        <select id="pin-seed-target-campaign" x-model="v4SelectedFolderId" class="w-full px-3 py-2 pd-in text-xs">
           <option value="">Select a campaign...</option>
-          <template x-for="f in v4CampaignFolders" :key="f.id">
-            <option :value="String(f.id)" x-text="formatCampaignSelectOption(f)"></option>
-          </template>
+          <template x-for="f in v4CampaignFolders" :key="f.id"><option :value="String(f.id)" x-text="formatCampaignSelectOption(f)"></option></template>
         </select>
       </div>
-
-      <div class="pt-3 border-t border-slate-200 dark:border-slate-800 flex items-center justify-between gap-2">
-        <div class="text-[11px] text-slate-500 dark:text-slate-400 leading-tight">Queue this pin as a related graph crawl seed in the selected campaign.</div>
-        <button type="button" @click="queuePinAsGraphSeed()" :disabled="!v4SelectedFolderId || v4CampaignActionBusy" class="px-3 py-1.5 rounded-lg border border-slate-200 dark:border-slate-700 bg-slate-50 dark:bg-slate-800 hover:bg-slate-100 dark:hover:bg-slate-700 text-slate-800 dark:text-slate-100 text-[11px] font-semibold cursor-pointer disabled:opacity-40 inline-flex items-center gap-1.5 shrink-0 transition">
-          <i data-lucide="git-branch" class="w-3 h-3" aria-hidden="true"></i>
-          <span>Queue Graph Seed</span>
-        </button>
+      <div class="pt-3 border-t pd-div flex items-center justify-between gap-2">
+        <div class="text-[11px] pd-m leading-tight">Queue this pin as a related graph crawl seed in the selected campaign.</div>
+        <button type="button" @click="queuePinAsGraphSeed()" :disabled="!v4SelectedFolderId || v4CampaignActionBusy" class="pd-btn pd-btn-m px-3 py-1.5 pd-f shrink-0 disabled:opacity-40"><i data-lucide="git-branch" class="w-3 h-3" aria-hidden="true"></i><span>Queue Graph Seed</span></button>
       </div>
     </div>
-  </div>
-  `;
+  </div>`;
+}
+
+export function getPinDetailsTrackCreatorModalHtml() {
+  return `
+  <!-- Compact + Track Creator Campaign & Tracking-Mode Dialog -->
+  <div data-testid="pin-track-creator-modal" x-show="trackCreatorModalOpen" @keydown.escape.window="if (trackCreatorModalOpen) closeTrackCreatorModal()" @click="closeTrackCreatorModal()" class="fixed inset-0 z-50 bg-slate-950/60 backdrop-blur-xs flex items-center justify-center p-4" x-cloak>
+    <div role="dialog" aria-modal="true" aria-labelledby="pin-track-creator-title" @click.stop class="pd-card max-w-sm w-full p-5 shadow-2xl space-y-4">
+      <div class="flex items-start justify-between gap-3">
+        <div class="min-w-0">
+          <h3 id="pin-track-creator-title" class="text-sm font-semibold pd-i">Track Creator in Campaign</h3>
+          <p class="text-xs font-mono pd-m truncate mt-0.5" x-text="'@' + trackCreatorHandle + (trackCreatorDomain ? (' · ' + trackCreatorDomain) : '')"></p>
+        </div>
+        <button type="button" @click="closeTrackCreatorModal()" aria-label="Close Track Creator dialog" class="p-1 rounded-lg pd-m cursor-pointer pd-f"><svg class="w-4 h-4 pd-ic" aria-hidden="true"><use href="#pd-x"/></svg></button>
+      </div>
+      <div class="space-y-3 text-xs">
+        <div class="space-y-1">
+          <label for="pin-track-creator-folder" class="pd-lbl block">Target Campaign</label>
+          <select id="pin-track-creator-folder" x-model="trackCreatorFolderId" class="w-full h-9 px-3 pd-in text-xs pd-f cursor-pointer">
+            <option value="">Select a campaign...</option>
+            <template x-for="f in v4CampaignFolders" :key="'tc-f-' + f.id"><option :value="String(f.id)" x-text="decodeText(f.name || ('Campaign #' + f.id))"></option></template>
+          </select>
+        </div>
+        <div class="space-y-1">
+          <label for="pin-track-creator-mode" class="pd-lbl block">Tracking Mode</label>
+          <select id="pin-track-creator-mode" x-model="trackCreatorMode" class="w-full h-9 px-3 pd-in text-xs pd-f cursor-pointer">
+            <option value="metrics_only">Metrics Only (Daily profile stats)</option>
+            <option value="full_sweep">Full Sweep (Profile, boards &amp; pin catalog)</option>
+          </select>
+        </div>
+        <p class="text-[11px] pd-m">Enrolls this business creator in the selected campaign without adding to Personal Watchlist.</p>
+      </div>
+      <div class="flex items-center justify-end gap-2 pt-1">
+        <button type="button" @click="closeTrackCreatorModal()" :disabled="trackCreatorSubmitting" class="pd-btn pd-btn-m px-3 py-1.5 pd-f disabled:opacity-50">Cancel</button>
+        <button type="button" @click="confirmTrackCreatorModal()" :disabled="trackCreatorSubmitting || !trackCreatorFolderId" class="pd-btn pd-pri px-3 py-1.5 pd-f disabled:opacity-50" x-text="trackCreatorSubmitting ? 'Tracking...' : '+ Track Creator'"></button>
+      </div>
+    </div>
+  </div>`;
 }

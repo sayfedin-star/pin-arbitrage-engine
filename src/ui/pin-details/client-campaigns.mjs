@@ -235,5 +235,84 @@ export function getPinDetailsClientCampaignsMembers() {
           } finally {
             this.v4CampaignActionBusy = false;
           }
+        },
+
+        async openTrackCreatorModal(username, opts = {}) {
+          const handle = this.cleanHandle(username || '');
+          if (!handle) return false;
+          if (this.isHandlePersonalAccount(handle)) {
+            this.showToast('@' + handle + ' is a Personal Account and cannot be tracked as a business creator.', 'warning');
+            return false;
+          }
+          if (this.canOpenCreatorStudioFor(handle)) return true;
+          this.trackCreatorHandle = handle;
+          this.trackCreatorDomain = String((opts && opts.domain) || this.getPinDomain() || '').trim();
+          this.trackCreatorMode = 'metrics_only';
+          this.trackCreatorModalOpen = true;
+          const defaultFid = this.originFolderId || this.uniqueTrackedCampaigns?.[0]?.folder_id || '';
+          if (defaultFid) this.trackCreatorFolderId = String(defaultFid);
+          if (!Array.isArray(this.v4CampaignFolders) || this.v4CampaignFolders.length === 0) {
+            try { await this._fetchCampaignFoldersLite(); } catch (_) {}
+          }
+          const folders = Array.isArray(this.v4CampaignFolders) ? this.v4CampaignFolders : [];
+          if (folders.length > 0 && !folders.some((f) => String(f.id) === String(this.trackCreatorFolderId))) {
+            this.trackCreatorFolderId = String(folders[0].id);
+          }
+          this._refreshIcons();
+          return true;
+        },
+
+        closeTrackCreatorModal() {
+          this.trackCreatorModalOpen = false;
+          this.trackCreatorHandle = '';
+          this.trackCreatorDomain = '';
+          this.trackCreatorSubmitting = false;
+        },
+
+        async confirmTrackCreatorModal() {
+          const handle = this.cleanHandle(this.trackCreatorHandle || '');
+          const fid = Number(this.trackCreatorFolderId || 0);
+          const mode = this.trackCreatorMode === 'full_sweep' ? 'full_sweep' : 'metrics_only';
+          if (!handle || this.trackCreatorSubmitting) return false;
+          if (!Number.isInteger(fid) || fid <= 0) {
+            this.showToast('Select a target campaign before tracking this creator.', 'warning');
+            return false;
+          }
+          this.trackCreatorSubmitting = true;
+          try {
+            const fetcher = typeof window !== 'undefined' ? (window.safeApiFetch || fetch) : fetch;
+            const res = await fetcher('/api/creators', {
+              method: 'POST',
+              headers: { 'Content-Type': 'application/json', Accept: 'application/json' },
+              body: JSON.stringify({
+                username: handle,
+                folder_id: fid,
+                tracking_mode: mode,
+                sweep_mode: mode,
+                is_active: true,
+                add_to_watchlist: false
+              })
+            });
+            const data = await res.json().catch(() => ({}));
+            if (res.ok && data?.success !== false) {
+              this.markHandleEnrolled(handle);
+              this.showToast('Enrolled @' + handle + ' in campaign.');
+              this.closeTrackCreatorModal();
+              return true;
+            }
+            if (this._isPersonalAccount422Response(res, data)) {
+              this.markHandlePersonalAccount(handle);
+              this.showToast(data?.message || ('@' + handle + ' is a Personal Account and cannot be tracked.'), 'error');
+              this.closeTrackCreatorModal();
+              return false;
+            }
+            this.showToast(data?.message || data?.error || ('Could not track creator (HTTP ' + res.status + ')'), 'error');
+            return false;
+          } catch (err) {
+            this.showToast('Track creator error: ' + err.message, 'error');
+            return false;
+          } finally {
+            this.trackCreatorSubmitting = false;
+          }
         }`;
 }

@@ -177,7 +177,9 @@ describe('81.2 — Pin Inspector Dual Attribution, Personal Account Badge & Day-
       is_tracked_in_workspace: false,
       is_personal_account: false
     });
-    assert.equal(vmApp.canOpenCreatorStudioFor('sallysbaking'), true);
+    assert.equal(vmApp.canOpenCreatorStudioFor('sallysbaking'), false, 'Unenrolled business official owner must route to external Pinterest until tracked in workspace');
+    vmApp.markHandleEnrolled('sallysbaking');
+    assert.equal(vmApp.canOpenCreatorStudioFor('sallysbaking'), true, 'Enrolled business official owner must unlock internal Creator Studio link');
 
     // B. Graceful fallback to raw pin.metadata.domain_official_user on independent domain
     vmApp._applyDossierData({
@@ -249,7 +251,9 @@ describe('81.2 — Pin Inspector Dual Attribution, Personal Account Badge & Day-
       domain_summary: { is_linkless: true }
     });
     assert.equal(vmApp.isSavedByPersonalAccount(), false);
-    assert.equal(vmApp.canOpenCreatorStudioFor('dynamic_personal_user'), true);
+    assert.equal(vmApp.canOpenCreatorStudioFor('dynamic_personal_user'), false, 'Unenrolled business saver must NOT receive internal /creators/@ link');
+    vmApp.markHandleEnrolled('dynamic_personal_user');
+    assert.equal(vmApp.canOpenCreatorStudioFor('dynamic_personal_user'), true, 'Enrolled business saver unlocks internal /creators/@ link');
 
     vmApp.visualFeedUsername = 'dynamic_personal_user';
     vmApp.visualFeedUser = { username: 'dynamic_personal_user', is_personal_account: true };

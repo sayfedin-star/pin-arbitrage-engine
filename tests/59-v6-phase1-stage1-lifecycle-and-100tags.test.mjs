@@ -235,7 +235,7 @@ describe('59. V6 Phase 1C (Stage-1 Lifecycle, 404/Null Guards, 7d Cooldowns, 100
     assert.equal(dossier.creative.empty_annotation_retried_at, day8Iso);
   });
 
-  it('4. enforces MAX_VISUAL_ANNOTATION_TAGS=100 (110 -> 100) across all pipelines while preserving SSR .slice(0, 8)', () => {
+  it('4. enforces MAX_VISUAL_ANNOTATION_TAGS=100 (110 -> 100) across all pipelines and renders untruncated SSR SEO lists', () => {
     assert.deepEqual([MAX_VISUAL_ANNOTATION_TAGS, MAX_ANNOTATIONS_CAP], [100, 100]);
     const tags110 = Array.from({ length: 110 }, (_, i) => `Style Tag ${String(i + 1).padStart(3, '0')}`);
     const linked110 = tags110.map((name, i) => ({ name, idea_id: String(900000 + i), url: `https://www.pinterest.com/ideas/tag-${i + 1}/${900000 + i}/` }));
@@ -277,12 +277,13 @@ describe('59. V6 Phase 1C (Stage-1 Lifecycle, 404/Null Guards, 7d Cooldowns, 100
     const carryoverPin = buildCachedCarryoverRecord({ pin_id: '400000000001', visual_annotations: tags110, metadata: {} }, null, { save_count: 60, repin_count: 10, comment_count: 0, share_count: 0 });
     assert.deepEqual([pidgetsPin.visual_annotations.length, carryoverPin.visual_annotations.length], [100, 100]);
 
-    // Pin Dossier SSR view strictly preserves .slice(0, 8) badge display untouched for Phase 4
+    // Phase 4 removed legacy .slice(0, 8) badge truncation on related_interests & visual_objects
     const intelHtml = getPinDetailsIntelligenceHtml();
     const pageHtml = getPinDetailPageHtml('400000000001');
-    assert.ok(intelHtml.includes('(dossier?.seo?.related_interests || []).slice(0, 8)'));
-    assert.ok(intelHtml.includes('(dossier?.seo?.visual_objects || []).slice(0, 8)'));
-    assert.ok(pageHtml.includes('.slice(0, 8)'));
+    assert.ok(intelHtml.includes('dossier?.seo?.related_interests || []'));
+    assert.ok(intelHtml.includes('dossier?.seo?.visual_objects || []'));
+    assert.equal(intelHtml.includes('.slice(0, 8)'), false, 'Pin Dossier SEO section must not cap related_interests or visual_objects at 8');
+    assert.equal(pageHtml.includes('.slice(0, 8)'), false, 'Pin Dossier SSR page must not contain legacy .slice(0, 8) truncation');
   });
 
   it('5. enforces 10,000,000 / 1..3,650 Settings SSOT bounds on canonical GET/PATCH /api/workspaces/settings without clobbering or secret leakage', async () => {
