@@ -55,16 +55,18 @@ export function getDomainsStudioSecondaryTabsHtml() {
                         <div class="font-bold text-slate-900 dark:text-slate-100 text-sm" x-text="formatNumber(acc.total_saves)"></div>
                         <div class="text-[10px] text-slate-500 dark:text-slate-400">total saves</div>
                       </div>
-                      <button type="button"
-                              @click="toggleWatchlistCreator(acc.username)"
-                              :disabled="Boolean(watchlistBusy['creator:' + normalizeWatchCreator(acc.username)])"
-                              :aria-pressed="isCreatorWatchlisted(acc.username)"
-                              class="px-3 py-1.5 rounded-xl text-xs font-semibold transition inline-flex items-center gap-1.5 font-mono tabular-nums cursor-pointer disabled:opacity-50 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-slate-500"
-                              :class="isCreatorWatchlisted(acc.username) ? 'bg-slate-900 text-white hover:bg-slate-800 dark:bg-slate-100 dark:text-slate-900 dark:hover:bg-white' : 'bg-white dark:bg-slate-950 hover:bg-slate-100 dark:hover:bg-slate-800 text-slate-800 dark:text-slate-200 border border-slate-300 dark:border-slate-700'">
-                        <span x-show="isCreatorWatchlisted(acc.username)" class="inline-flex items-center"><i data-lucide="check" class="w-3.5 h-3.5 shrink-0" aria-hidden="true"></i></span>
-                        <span x-show="!isCreatorWatchlisted(acc.username)" class="inline-flex items-center"><i data-lucide="plus" class="w-3.5 h-3.5 shrink-0" aria-hidden="true"></i></span>
-                        <span x-text="isCreatorWatchlisted(acc.username) ? 'Watchlisted' : 'Watchlist'"></span>
-                      </button>
+                      <template x-if="!acc.is_personal_account || isCreatorWatchlisted(acc.username)">
+                        <button type="button"
+                                @click="toggleWatchlistCreator(acc.username)"
+                                :disabled="Boolean(watchlistBusy['creator:' + normalizeWatchCreator(acc.username)])"
+                                :aria-pressed="isCreatorWatchlisted(acc.username)"
+                                class="px-3 py-1.5 rounded-xl text-xs font-semibold transition inline-flex items-center gap-1.5 font-mono tabular-nums cursor-pointer disabled:opacity-50 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-slate-500"
+                                :class="isCreatorWatchlisted(acc.username) ? 'bg-slate-900 text-white hover:bg-slate-800 dark:bg-slate-100 dark:text-slate-900 dark:hover:bg-white' : 'bg-white dark:bg-slate-950 hover:bg-slate-100 dark:hover:bg-slate-800 text-slate-800 dark:text-slate-200 border border-slate-300 dark:border-slate-700'">
+                          <span x-show="isCreatorWatchlisted(acc.username)" class="inline-flex items-center"><i data-lucide="check" class="w-3.5 h-3.5 shrink-0" aria-hidden="true"></i></span>
+                          <span x-show="!isCreatorWatchlisted(acc.username)" class="inline-flex items-center"><i data-lucide="plus" class="w-3.5 h-3.5 shrink-0" aria-hidden="true"></i></span>
+                          <span x-text="isCreatorWatchlisted(acc.username) ? 'Watchlisted' : 'Watchlist'"></span>
+                        </button>
+                      </template>
                       <button type="button"
                               @click="openCreatorVisualFeed(acc.username, { domain: dossierDomain })"
                               class="px-3 py-1.5 rounded-xl bg-slate-50 hover:bg-slate-100 dark:bg-slate-800 dark:hover:bg-slate-700 text-slate-800 dark:text-slate-200 border border-slate-200 dark:border-slate-700 text-xs font-semibold transition inline-flex items-center gap-1 cursor-pointer focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-slate-500">

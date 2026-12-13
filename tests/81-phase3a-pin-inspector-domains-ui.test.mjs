@@ -23,6 +23,7 @@ import { getDomainsClientAppScript } from '../src/ui/domains/domains-client-app.
 import { getKeywordsPageHtml } from '../src/ui/keywords/index.mjs';
 import { getKeywordDrawersAndModalsHtml } from '../src/ui/keywords-drawers.mjs';
 import { renderPinDossierAttribution } from '../src/ui/pin-dossier-drawer.mjs';
+import { SHARED_MULTI_TENANT_HOSTS_SQL_ARRAY } from '../src/domain/verified-domain-ownership.mjs';
 import {
   assertAlpineTemplateBindings,
   assertPhase4BV5HtmlHygiene,
@@ -46,15 +47,19 @@ describe('81.1 — Strict SSR Byte Budgets (< 175 KiB /pin/:id), Hygiene & Alpin
     const pinHtml = getPinDetailPageHtml('900000001234');
     const pinBytes = Buffer.byteLength(pinHtml, 'utf8');
     assert.ok(pinBytes < 175 * 1024, `/pin/:id SSR HTML (${(pinBytes / 1024).toFixed(2)} KiB) must stay strictly < 175 KiB`);
+    assert.ok(pinBytes <= 172000, `/pin/:id bare SSR HTML (${pinBytes} B) must keep >= 7 KiB headroom for 35-campaign bootstrap + shared modal`);
 
     const domHtml = getDomainsPageHtml();
     const domDossierHtml = getDomainsPageHtml('sallysbakingaddiction.com');
     const domBytes = Buffer.byteLength(domHtml, 'utf8');
     assert.ok(domBytes < 240 * 1024, `/domains SSR HTML (${(domBytes / 1024).toFixed(2)} KiB) must stay strictly < 240 KiB`);
 
-    const kwHtml = getKeywordsPageHtml('', '', '1');
+    const kwGlobalBytes = Buffer.byteLength(getKeywordsPageHtml(''), 'utf8');
+    const kwHtml = getKeywordsPageHtml('', '12', { id: 12, name: 'Dinner Q4' });
     const kwBytes = Buffer.byteLength(kwHtml, 'utf8');
-    assert.ok(kwBytes < 245 * 1024, `/campaigns/1/keywords SSR HTML (${(kwBytes / 1024).toFixed(2)} KiB) must stay strictly < 245 KiB`);
+    assert.ok(kwGlobalBytes <= 228176, `/keywords global SSR HTML (${kwGlobalBytes} B) must satisfy tests/73 <= 228,176 B cap`);
+    assert.ok(kwBytes <= 244196, `/campaigns/12/keywords SSR HTML (${kwBytes} B) must satisfy tests/73 <= 244,196 B cap`);
+    assert.ok(kwBytes + 3584 < 250880, `/campaigns/12/keywords SSR HTML + 3.5 KiB bootstrap (${kwBytes + 3584} B) must stay < 245 KiB`);
 
     assertPhase4BV5HtmlHygiene([
       ['pin-details', pinHtml],
@@ -323,7 +328,7 @@ describe('81.3 — Pin Preview Drawers (pin-dossier-drawer.mjs & keywords-drawer
     assert.equal(rawFallbackAttr.ho, true);
     assert.equal(rawFallbackAttr.ow.username, 'indie_owner');
 
-    for (const sharedHost of ['amazon.com', 'etsy.com', 'linktr.ee', 'amzn.to']) {
+    for (const sharedHost of [...SHARED_MULTI_TENANT_HOSTS_SQL_ARRAY, 'www.amazon.co.uk', 'shop.myshopify.com']) {
       const sharedAttr = drawerScope._attr(null, {
         pin_id: '777003',
         pinner_username: 'affiliate_cur',
@@ -332,6 +337,9 @@ describe('81.3 — Pin Preview Drawers (pin-dossier-drawer.mjs & keywords-drawer
       });
       assert.equal(sharedAttr.ow, null, `Drawer must suppress official_domain_owner on shared host ${sharedHost}`);
       assert.equal(sharedAttr.ho, false);
+    }
+    for (const indepHost of ['sallysbakingaddiction.com', 'notetsy.com', 'etsy.com.evil.org']) {
+      assert.equal(drawerScope._isSh(indepHost, null), false, `Drawer must not misclassify independent domain ${indepHost} as shared host`);
     }
 
     // Verify Quick Peek 50 click handler calls openCreatorVisualFeed(handle, { pinId, domain }) when available
@@ -358,6 +366,10 @@ describe('81.4 — Domain Intelligence UI Verified Official Owner, Shared-Host H
     assert.ok(domHtml.includes('openCreatorVisualFeed(getVerifiedOfficialOwner(d).username, { domain: d.domain })'));
     assert.ok(domHtml.includes('openCreatorVisualFeed(getVerifiedOfficialOwner(dossierData).username, { domain: dossierDomain })'));
     assert.ok(domHtml.includes('openCreatorVisualFeed(acc.username, { domain: dossierDomain })'));
+    assert.ok(
+      domHtml.includes('<template x-if="!acc.is_personal_account || isCreatorWatchlisted(acc.username)">'),
+      'Domain Studio Creators tab must gate + Watchlist button on non-personal accounts'
+    );
 
     const rig = makeRig('domains', 'domainsApp()', '/domains');
     const app = rig.appInstance;
