@@ -12,6 +12,7 @@ import { normalizeCanonicalCreationMethod } from '../../domain/normalizers.mjs';
 import { buildStage1DeepDnaMetaPatch } from '../workspaces/settings-helpers.mjs';
 import { extractCanonicalUmpFields, safeParseIsoTimestamp } from './ingest-normalizer.mjs';
 import { isConfirmedDeletedPin } from './ingest-normalizer-fields.mjs';
+import { resolveCanonicalDeletedStatus } from './catalog-hydration.mjs';
 
 export function toIsoDateStr(val) {
   if (!val) return null;
@@ -104,7 +105,7 @@ function buildSyncMetadataPayload(
   Object.assign(metaToStore, stage1Patch);
   if (isConfirmedDeleted) {
     metaToStore.is_deleted = true;
-    metaToStore.deleted_status = 'archived_404';
+    metaToStore.deleted_status = resolveCanonicalDeletedStatus(scrapedPin);
     metaToStore.deleted_at = safeParseIsoTimestamp(scrapedPin.deleted_at || scrapedPin.metadata?.deleted_at) || nowIso;
   }
 

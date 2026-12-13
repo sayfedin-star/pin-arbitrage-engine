@@ -34,6 +34,7 @@ import {
   buildCreatorProfileDueWhereSql
 } from './creator-metrics-due-sql.mjs';
 import {
+  normalizeTaxonomySurface,
   resolveTaxonomyProbePlan,
   buildTaxonomyProbePinsSql
 } from './taxonomy-due-policy.mjs';
@@ -207,14 +208,22 @@ export async function probeDomainsDue(sql, { workspaceId, folderId = null } = {}
   return { due: hasDue ? 1 : 0, has_due: hasDue, reason: hasDue ? 'domains_due' : 'fresh' };
 }
 
-/** Prong 3 (`taxonomy-harvester.yml`) non-starving <10ms indexed due-probe with exact slug-jitter parity. */
-export async function probeTaxonomyDue(sql, { workspaceId, folderId = null, keywordId = null } = {}) {
+/** Prong 3 (`taxonomy-harvester.yml`) non-starving <10ms indexed due-probe with topic-pure 5-surface & slug-jitter parity. */
+export async function probeTaxonomyDue(sql, { workspaceId, folderId = null, keywordId = null, surface = 'all', includeRelated = undefined } = {}) {
   const wid = parsePosInt(workspaceId);
   const fid = parsePosInt(folderId);
   const kid = parsePosInt(keywordId);
   if (typeof sql !== 'function' || wid === null) return { due: 0, has_due: false, reason: 'invalid_scope' };
+  const normSurf = normalizeTaxonomySurface(surface);
+  if (!normSurf.valid) return { due: 0, has_due: false, reason: 'invalid_surface' };
+  const effSurface = normSurf.surface;
 
-  const plan = await resolveTaxonomyProbePlan(sql, { wid, fid, kid });
+  const plan = await resolveTaxonomyProbePlan(sql, {
+    wid,
+    fid,
+    kid,
+    explicitIncludeRelated: typeof includeRelated === 'boolean' ? includeRelated : undefined
+  });
   if (!plan.active) return { due: 0, has_due: false, reason: plan.reason };
 
   const nowMs = Date.now();
@@ -268,12 +277,12 @@ export async function probeTaxonomyDue(sql, { workspaceId, folderId = null, keyw
   const kwDue = findFirstDueTaxonomyRow(kwRows, plan, nowMs, 'kw');
   if (kwDue) return kwDue;
 
-  // Branch 2: Pin visual annotations evaluated independently with presence-gated lean scoped_pins (zero JIT, <10ms)
-  const scopePinsSql = buildTaxonomyProbePinsSql(sql, { wid, fid, kid, plan });
+  // Branch 2: Pin visual annotations evaluated independently with presence-gated topic-pure 5-surface scoped_pins (zero JIT, <10ms)
+  const scopePinsSql = buildTaxonomyProbePinsSql(sql, { wid, fid, kid, plan, surface: effSurface });
   const annScopeKeys = Array.from(plan.scopeAnnDaysMap.keys());
   const annScopeDays = Array.from(plan.scopeAnnDaysMap.values());
   const runAnnProbe = async (sampleLimit = null) => {
-    const annSlugsCtesSql = buildTaxonomyAnnSlugsCtesSql(sql, { scopePinsSql, annScopeKeys, annScopeDays, plan, tagSlugSql, sampleLimit });
+    const annSlugsCtesSql = buildTaxonomyAnnSlugsCtesSql(sql, { scopePinsSql, annScopeKeys, annScopeDays, plan, tagSlugSql, sampleLimit, surface: effSurface });
     return sql`
       WITH ${annSlugsCtesSql},
       uncached_ann AS MATERIALIZED (

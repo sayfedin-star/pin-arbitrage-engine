@@ -235,6 +235,7 @@ export async function getKeywordDisplacedPins(sql, keywordId, options = {}) {
         COALESCE(NULLIF(ump.dominant_color, ''), '#888888') AS dominant_color,
         ump.created_at_pinterest,
         COALESCE(NULLIF(ump.creation_method, ''), 'pinterest_platform') AS creation_method,
+        ump.last_scraped_at,
         COALESCE(ump.metadata, '{}'::jsonb) AS metadata,
         ksp.updated_at AS created_at
       FROM displaced_ksp ksp

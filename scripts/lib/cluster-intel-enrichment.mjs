@@ -20,7 +20,10 @@ import {
 } from '../../src/core/pinterest/index.mjs';
 import { redactSecrets } from '../../src/http/security-and-response.mjs';
 import { isStage1AnnotationCheckSatisfied } from '../../src/modules/workspaces/settings-helpers.mjs';
-import { upsertMasterCatalogNonDestructiveTx } from '../../src/modules/pins/catalog-hydration.mjs';
+import {
+  upsertMasterCatalogNonDestructiveTx,
+  displaceTombstonedSerpPositionsTx
+} from '../../src/modules/pins/catalog-hydration.mjs';
 import {
   fetchPinDetails,
   isConfirmedDeletedPinResponse,
@@ -347,6 +350,7 @@ export async function enrichCandidatesWithPinMetrics(seedPinId, baseHeaders, can
                    THEN jsonb_build_object('deleted_at', ump.metadata->>'deleted_at')
                  ELSE '{}'::jsonb
                END,
+          last_scraped_at = NOW(),
           updated_at = NOW()
         FROM jsonb_to_recordset(${jsonbParam(dbSql, archived404Patches)}) AS x(pin_id text, meta_patch jsonb)
         WHERE ump.pin_id = x.pin_id
@@ -355,6 +359,11 @@ export async function enrichCandidatesWithPinMetrics(seedPinId, baseHeaders, can
       `.catch((archiveErr) => {
         if (isFatalPgSqlError(archiveErr)) throw archiveErr;
         console.warn(`[!] Stage-2 404 archival metadata update warning: ${redactSecrets(archiveErr?.message || String(archiveErr))}`);
+      });
+
+      await displaceTombstonedSerpPositionsTx(dbSql, archived404PinIds).catch((dispErr) => {
+        if (isFatalPgSqlError(dispErr)) throw dispErr;
+        console.warn(`[!] Stage-2 404 SERP displacement warning: ${redactSecrets(dispErr?.message || String(dispErr))}`);
       });
 
       await dbSql`
