@@ -6,7 +6,6 @@
  * Extracted from src/modules/domains/ad-network-service.mjs.
  */
 
-import { safeExternalFetch, SsrfBlockedError } from '../../lib/net-guard.mjs';
 import { redactSecrets } from '../../http/security-and-response.mjs';
 import { redactDomain, redactText } from '../../lib/ci-redaction.mjs';
 import { jsonbParam } from '../../db/client.mjs';
@@ -20,84 +19,9 @@ import {
   parseAdsTxtContent,
   normalizeMonetizationRecord
 } from './ad-network-parser.mjs';
+import { fetchAdsTxt } from './ad-network-http.mjs';
 
-/**
- * Fetches ads.txt from target domain using streaming reader with 128KB limit,
- * 6000ms timeout, and socket-level DNS-pinned SSRF protection (`safeExternalFetch`).
- */
-export async function fetchAdsTxt(cleanDomain, { fetchImpl = safeExternalFetch } = {}) {
-  if (!cleanDomain) return { ok: false, status: 'failed', content: '' };
-
-  const targetUrl = `https://${cleanDomain}/ads.txt`;
-  const headers = {
-    'User-Agent': 'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/122.0.0.0 Safari/537.36',
-    'Accept': 'text/plain, text/html;q=0.9, */*;q=0.8',
-    'Accept-Language': 'en-US,en;q=0.9',
-    'Cache-Control': 'no-cache'
-  };
-
-  try {
-    const res = await fetchImpl(targetUrl, {
-      headers,
-      timeoutMs: 6000,
-      maxRedirects: 5
-    });
-
-    if (res.status === 403) {
-      try { if (res.body && !res.bodyUsed) await res.body.cancel(); } catch (_) {}
-      return { ok: false, status: 'protected', content: '', httpStatus: 403 };
-    }
-
-    if (res.status === 404) {
-      try { if (res.body && !res.bodyUsed) await res.body.cancel(); } catch (_) {}
-      return { ok: true, status: 'not_found', content: '', httpStatus: 404 };
-    }
-
-    if (!res.ok) {
-      try { if (res.body && !res.bodyUsed) await res.body.cancel(); } catch (_) {}
-      return { ok: false, status: 'failed', content: '', httpStatus: res.status };
-    }
-
-    // Stream up to 128KB to prevent memory exhaustion on giant files
-    const reader = res.body?.getReader();
-    if (!reader) {
-      const text = await res.text();
-      return { ok: true, status: 'resolved', content: text.slice(0, 131072), httpStatus: res.status };
-    }
-
-    let chunks = '';
-    const decoder = new TextDecoder('utf-8');
-    let totalBytes = 0;
-
-    while (totalBytes < 131072) {
-      const { done, value } = await reader.read();
-      if (done) break;
-      totalBytes += value.length;
-      chunks += decoder.decode(value, { stream: true });
-    }
-    chunks += decoder.decode();
-    await reader.cancel().catch(() => {});
-
-    // Check if response is actually HTML error page rather than ads.txt
-    const lowerTrimmed = chunks.trim().toLowerCase();
-    if (lowerTrimmed.startsWith('<!doctype html') || lowerTrimmed.startsWith('<html')) {
-      if (lowerTrimmed.includes('access denied') || lowerTrimmed.includes('cloudflare') || lowerTrimmed.includes('challenge')) {
-        return { ok: false, status: 'protected', content: '', httpStatus: 403 };
-      }
-      return { ok: true, status: 'not_found', content: '', httpStatus: 404 };
-    }
-
-    return { ok: true, status: 'resolved', content: chunks, httpStatus: res.status };
-  } catch (err) {
-    if (err instanceof SsrfBlockedError || err?.code === 'SSRF_BLOCKED') {
-      return { ok: false, status: 'failed', content: '', error: `Blocked unsafe target: ${err.message}` };
-    }
-    if (err.name === 'TimeoutError' || err.name === 'AbortError') {
-      return { ok: false, status: 'failed', content: '', error: 'Timeout after 6000ms' };
-    }
-    return { ok: false, status: 'failed', content: '', error: err.message };
-  }
-}
+export { fetchAdsTxt };
 
 /**
  * Fetches, detects network, tracks transitions, and caches results into Unified PostgreSQL.
@@ -145,7 +69,7 @@ export async function fetchAndCacheDomainAdNetwork(sql, rawDomain, { forceRefres
     }
   }
 
-  // Return cached result if fresh and not forced (exact 60m cooldown on recent/failed/unchecked attempts, 14d on resolved/protected; anchored to PostgreSQL NOW())
+  // Return cached result if fresh and not forced (unified 24h retry cooldown on unchecked/failed/protected, 14d refresh cycle on resolved; anchored to PostgreSQL NOW())
   if (!forceRefresh && existing) {
     const net = existing.current_ad_network || 'unchecked';
     const checkedTs = existing.ads_checked_at || existing.checked_at || (
@@ -161,7 +85,7 @@ export async function fetchAndCacheDomainAdNetwork(sql, rawDomain, { forceRefres
       ? (pgElapsedSecs * 1000)
       : (Number.isFinite(checkedMs) ? (refNowMs - checkedMs) : Infinity);
     const inRecentCooldown = elapsedMs < DOMAIN_RETRY_COOLDOWN_MS;
-    const isResolvedFresh = net !== 'unchecked' && net !== 'failed' && elapsedMs < (14 * 86400000);
+    const isResolvedFresh = net !== 'unchecked' && net !== 'failed' && net !== 'protected' && elapsedMs < (14 * 86400000);
     if (inRecentCooldown || isResolvedFresh) {
       return {
         ...normalizeMonetizationRecord(existing),
@@ -207,19 +131,22 @@ export async function fetchAndCacheDomainAdNetwork(sql, rawDomain, { forceRefres
 
   if (fetchRes.status === 'protected') {
     detectedNetwork = KNOWN_AD_NETWORKS.PROTECTED;
-    headerSnippet = 'Cloudflare Bot Shield / Protected';
+    headerSnippet = 'WAF / HTML Interstitial Shielded';
   } else if (fetchRes.status === 'not_found') {
     detectedNetwork = KNOWN_AD_NETWORKS.AFFILIATE_ONLY;
-    headerSnippet = 'No ads.txt found (HTTP 404)';
+    headerSnippet = fetchRes.httpStatus === 410 ? 'No ads.txt found (HTTP 410)' : 'No ads.txt found (HTTP 404)';
   } else if (fetchRes.status === 'resolved') {
     const parsed = parseAdsTxtContent(fetchRes.content);
     detectedNetwork = parsed.network;
     managerDomain = parsed.manager_domain;
     primaryPubId = parsed.primary_pub_id;
     headerSnippet = parsed.raw_header_snippet;
+    if (detectedNetwork === KNOWN_AD_NETWORKS.PROTECTED) {
+      adsTxtStatus = 'protected';
+    }
   }
 
-  // 3. Historical Switch Tracking Logic
+  // 3. Sacred Non-Overwrite Law & Authentic Switch Tracking
   let prevNetwork = existing?.previous_ad_network || null;
   let switchedAt = existing?.switched_at || null;
   let networkHistory = [];
@@ -233,11 +160,26 @@ export async function fetchAndCacheDomainAdNetwork(sql, rawDomain, { forceRefres
   }
 
   const oldNetwork = existing?.current_ad_network;
-  const isMeaningfulOld = oldNetwork && oldNetwork !== 'unchecked' && oldNetwork !== 'failed' && oldNetwork !== 'protected';
-  const isMeaningfulNew = detectedNetwork !== 'unchecked' && detectedNetwork !== 'failed' && detectedNetwork !== 'protected';
+  const isMeaningfulOld = Boolean(oldNetwork && oldNetwork !== 'unchecked' && oldNetwork !== 'failed' && oldNetwork !== 'protected');
+  const hasPriorDisplayNetwork = Boolean(
+    isMeaningfulOld &&
+    oldNetwork !== KNOWN_AD_NETWORKS.AFFILIATE_ONLY &&
+    oldNetwork !== KNOWN_AD_NETWORKS.ORGANIC_UNLINKED
+  );
+  const isTransientOrProtected = (
+    detectedNetwork === KNOWN_AD_NETWORKS.FAILED ||
+    detectedNetwork === KNOWN_AD_NETWORKS.PROTECTED ||
+    detectedNetwork === KNOWN_AD_NETWORKS.UNCHECKED
+  );
+  const isDetectedDisplayNetwork = Boolean(
+    !isTransientOrProtected &&
+    detectedNetwork !== KNOWN_AD_NETWORKS.AFFILIATE_ONLY &&
+    detectedNetwork !== KNOWN_AD_NETWORKS.ORGANIC_UNLINKED
+  );
+  const isNotFoundOverPriorDisplay = fetchRes.status === 'not_found' && hasPriorDisplayNetwork;
+  const preserveExisting = (isTransientOrProtected && isMeaningfulOld) || isNotFoundOverPriorDisplay;
 
-  // If a valid transition occurred (e.g. was 'ezoic' and is now 'journey' or 'mediavine')
-  if (isMeaningfulOld && isMeaningfulNew && oldNetwork !== detectedNetwork) {
+  if (!preserveExisting && hasPriorDisplayNetwork && isDetectedDisplayNetwork && oldNetwork !== detectedNetwork) {
     prevNetwork = oldNetwork;
     switchedAt = new Date().toISOString();
     networkHistory.push({
@@ -249,94 +191,151 @@ export async function fetchAndCacheDomainAdNetwork(sql, rawDomain, { forceRefres
     });
   }
 
-  // If new fetch failed or hit Cloudflare/bot protection, preserve previously resolved network
-  const isTransientOrProtected = (
-    detectedNetwork === KNOWN_AD_NETWORKS.FAILED ||
-    detectedNetwork === KNOWN_AD_NETWORKS.PROTECTED ||
-    detectedNetwork === KNOWN_AD_NETWORKS.UNCHECKED
-  );
-  const finalNetwork = (isTransientOrProtected && isMeaningfulOld)
-    ? oldNetwork
-    : detectedNetwork;
-  const finalAdsTxtStatus = (isTransientOrProtected && isMeaningfulOld && existing?.ads_txt_status)
-    ? existing.ads_txt_status
-    : adsTxtStatus;
+  const finalNetwork = preserveExisting ? oldNetwork : detectedNetwork;
+  const finalManagerDomain = preserveExisting ? (existing?.ad_manager_domain ?? null) : managerDomain;
+  const finalPrimaryPubId = preserveExisting ? (existing?.primary_pub_id ?? null) : primaryPubId;
+  const finalAdsTxtStatus = preserveExisting ? (existing?.ads_txt_status || adsTxtStatus) : adsTxtStatus;
+  const finalHeaderSnippet = preserveExisting ? (existing?.raw_header_snippet ?? null) : headerSnippet;
 
   try {
     const [saved] = await sql`
       ${domainFactsEligibleCteSql(sql, cleanDomain, { workspaceId })}
       INSERT INTO domain_facts (
-        domain,
-        ad_network,
-        ad_manager_domain,
-        primary_pub_id,
-        previous_ad_network,
-        ad_switched_at,
-        ad_network_history,
-        ads_txt_status,
-        raw_header_snippet,
-        ads_checked_at,
-        updated_at
+        domain, ad_network, ad_manager_domain, primary_pub_id,
+        previous_ad_network, ad_switched_at, ad_network_history,
+        ads_txt_status, raw_header_snippet, ads_checked_at, updated_at
       )
       SELECT
-        ${cleanDomain},
-        ${finalNetwork},
-        ${managerDomain},
-        ${primaryPubId},
-        ${prevNetwork},
-        ${switchedAt},
-        ${jsonbParam(sql, networkHistory)},
-        ${finalAdsTxtStatus},
-        ${headerSnippet},
-        NOW(),
-        NOW()
+        ${cleanDomain}, ${finalNetwork}, ${finalManagerDomain}, ${finalPrimaryPubId},
+        ${prevNetwork}, ${switchedAt}, ${jsonbParam(sql, networkHistory)},
+        ${finalAdsTxtStatus}, ${finalHeaderSnippet}, NOW(), NOW()
       FROM eligible
       ON CONFLICT (domain) DO UPDATE SET
         ad_network = CASE
-          WHEN EXCLUDED.ad_network IN ('failed', 'protected', 'unchecked')
+          WHEN (
+            EXCLUDED.ad_network IN ('failed', 'protected', 'unchecked')
             AND domain_facts.ad_network IS NOT NULL
             AND domain_facts.ad_network NOT IN ('failed', 'protected', 'unchecked')
-            THEN domain_facts.ad_network
+          ) OR (
+            EXCLUDED.ad_network = 'affiliate_only'
+            AND EXCLUDED.ads_txt_status = 'not_found'
+            AND domain_facts.ad_network IS NOT NULL
+            AND domain_facts.ad_network NOT IN ('failed', 'protected', 'unchecked', 'affiliate_only', 'organic_unlinked')
+          ) THEN domain_facts.ad_network
           ELSE EXCLUDED.ad_network
         END,
-        ad_manager_domain = COALESCE(EXCLUDED.ad_manager_domain, domain_facts.ad_manager_domain),
-        primary_pub_id = COALESCE(EXCLUDED.primary_pub_id, domain_facts.primary_pub_id),
-        previous_ad_network = COALESCE(EXCLUDED.previous_ad_network, domain_facts.previous_ad_network),
-        ad_switched_at = COALESCE(EXCLUDED.ad_switched_at, domain_facts.ad_switched_at),
-        ad_network_history = EXCLUDED.ad_network_history,
-        ads_txt_status = CASE
-          WHEN EXCLUDED.ads_txt_status IN ('failed', 'protected', 'pending')
+        ad_manager_domain = CASE
+          WHEN (
+            EXCLUDED.ad_network IN ('failed', 'protected', 'unchecked')
             AND domain_facts.ad_network IS NOT NULL
             AND domain_facts.ad_network NOT IN ('failed', 'protected', 'unchecked')
-            THEN COALESCE(domain_facts.ads_txt_status, EXCLUDED.ads_txt_status)
+          ) OR (
+            EXCLUDED.ad_network = 'affiliate_only'
+            AND EXCLUDED.ads_txt_status = 'not_found'
+            AND domain_facts.ad_network IS NOT NULL
+            AND domain_facts.ad_network NOT IN ('failed', 'protected', 'unchecked', 'affiliate_only', 'organic_unlinked')
+          ) THEN domain_facts.ad_manager_domain
+          ELSE COALESCE(EXCLUDED.ad_manager_domain, domain_facts.ad_manager_domain)
+        END,
+        primary_pub_id = CASE
+          WHEN (
+            EXCLUDED.ad_network IN ('failed', 'protected', 'unchecked')
+            AND domain_facts.ad_network IS NOT NULL
+            AND domain_facts.ad_network NOT IN ('failed', 'protected', 'unchecked')
+          ) OR (
+            EXCLUDED.ad_network = 'affiliate_only'
+            AND EXCLUDED.ads_txt_status = 'not_found'
+            AND domain_facts.ad_network IS NOT NULL
+            AND domain_facts.ad_network NOT IN ('failed', 'protected', 'unchecked', 'affiliate_only', 'organic_unlinked')
+          ) THEN domain_facts.primary_pub_id
+          ELSE COALESCE(EXCLUDED.primary_pub_id, domain_facts.primary_pub_id)
+        END,
+        previous_ad_network = CASE
+          WHEN (
+            EXCLUDED.ad_network IN ('failed', 'protected', 'unchecked')
+            AND domain_facts.ad_network IS NOT NULL
+            AND domain_facts.ad_network NOT IN ('failed', 'protected', 'unchecked')
+          ) OR (
+            EXCLUDED.ad_network = 'affiliate_only'
+            AND EXCLUDED.ads_txt_status = 'not_found'
+            AND domain_facts.ad_network IS NOT NULL
+            AND domain_facts.ad_network NOT IN ('failed', 'protected', 'unchecked', 'affiliate_only', 'organic_unlinked')
+          ) THEN domain_facts.previous_ad_network
+          ELSE COALESCE(EXCLUDED.previous_ad_network, domain_facts.previous_ad_network)
+        END,
+        ad_switched_at = CASE
+          WHEN (
+            EXCLUDED.ad_network IN ('failed', 'protected', 'unchecked')
+            AND domain_facts.ad_network IS NOT NULL
+            AND domain_facts.ad_network NOT IN ('failed', 'protected', 'unchecked')
+          ) OR (
+            EXCLUDED.ad_network = 'affiliate_only'
+            AND EXCLUDED.ads_txt_status = 'not_found'
+            AND domain_facts.ad_network IS NOT NULL
+            AND domain_facts.ad_network NOT IN ('failed', 'protected', 'unchecked', 'affiliate_only', 'organic_unlinked')
+          ) THEN domain_facts.ad_switched_at
+          ELSE COALESCE(EXCLUDED.ad_switched_at, domain_facts.ad_switched_at)
+        END,
+        ad_network_history = CASE
+          WHEN (
+            EXCLUDED.ad_network IN ('failed', 'protected', 'unchecked')
+            AND domain_facts.ad_network IS NOT NULL
+            AND domain_facts.ad_network NOT IN ('failed', 'protected', 'unchecked')
+          ) OR (
+            EXCLUDED.ad_network = 'affiliate_only'
+            AND EXCLUDED.ads_txt_status = 'not_found'
+            AND domain_facts.ad_network IS NOT NULL
+            AND domain_facts.ad_network NOT IN ('failed', 'protected', 'unchecked', 'affiliate_only', 'organic_unlinked')
+          ) THEN domain_facts.ad_network_history
+          ELSE EXCLUDED.ad_network_history
+        END,
+        ads_txt_status = CASE
+          WHEN (
+            EXCLUDED.ads_txt_status IN ('failed', 'protected', 'pending')
+            AND domain_facts.ad_network IS NOT NULL
+            AND domain_facts.ad_network NOT IN ('failed', 'protected', 'unchecked')
+          ) OR (
+            EXCLUDED.ad_network = 'affiliate_only'
+            AND EXCLUDED.ads_txt_status = 'not_found'
+            AND domain_facts.ad_network IS NOT NULL
+            AND domain_facts.ad_network NOT IN ('failed', 'protected', 'unchecked', 'affiliate_only', 'organic_unlinked')
+          ) THEN COALESCE(domain_facts.ads_txt_status, EXCLUDED.ads_txt_status)
           ELSE EXCLUDED.ads_txt_status
         END,
-        raw_header_snippet = COALESCE(EXCLUDED.raw_header_snippet, domain_facts.raw_header_snippet),
+        raw_header_snippet = CASE
+          WHEN (
+            EXCLUDED.ad_network IN ('failed', 'protected', 'unchecked')
+            AND domain_facts.ad_network IS NOT NULL
+            AND domain_facts.ad_network NOT IN ('failed', 'protected', 'unchecked')
+          ) OR (
+            EXCLUDED.ad_network = 'affiliate_only'
+            AND EXCLUDED.ads_txt_status = 'not_found'
+            AND domain_facts.ad_network IS NOT NULL
+            AND domain_facts.ad_network NOT IN ('failed', 'protected', 'unchecked', 'affiliate_only', 'organic_unlinked')
+          ) THEN domain_facts.raw_header_snippet
+          ELSE COALESCE(EXCLUDED.raw_header_snippet, domain_facts.raw_header_snippet)
+        END,
         ads_checked_at = NOW(),
         updated_at = NOW()
       WHERE ${Boolean(forceRefresh)} = TRUE
         OR domain_facts.ads_checked_at IS NULL
         OR domain_facts.ads_checked_at <= NOW() - INTERVAL '2 minutes'
-        OR (CASE
-          WHEN EXCLUDED.ad_network IN ('failed', 'protected', 'unchecked')
-            AND domain_facts.ad_network IS NOT NULL
-            AND domain_facts.ad_network NOT IN ('failed', 'protected', 'unchecked')
-            THEN domain_facts.ad_network
-          ELSE EXCLUDED.ad_network
-        END) IS DISTINCT FROM domain_facts.ad_network
-        OR COALESCE(EXCLUDED.ad_manager_domain, domain_facts.ad_manager_domain) IS DISTINCT FROM domain_facts.ad_manager_domain
-        OR COALESCE(EXCLUDED.primary_pub_id, domain_facts.primary_pub_id) IS DISTINCT FROM domain_facts.primary_pub_id
-        OR COALESCE(EXCLUDED.previous_ad_network, domain_facts.previous_ad_network) IS DISTINCT FROM domain_facts.previous_ad_network
-        OR COALESCE(EXCLUDED.ad_switched_at, domain_facts.ad_switched_at) IS DISTINCT FROM domain_facts.ad_switched_at
-        OR EXCLUDED.ad_network_history IS DISTINCT FROM domain_facts.ad_network_history
-        OR (CASE
-          WHEN EXCLUDED.ads_txt_status IN ('failed', 'protected', 'pending')
-            AND domain_facts.ad_network IS NOT NULL
-            AND domain_facts.ad_network NOT IN ('failed', 'protected', 'unchecked')
-            THEN COALESCE(domain_facts.ads_txt_status, EXCLUDED.ads_txt_status)
-          ELSE EXCLUDED.ads_txt_status
-        END) IS DISTINCT FROM domain_facts.ads_txt_status
-        OR COALESCE(EXCLUDED.raw_header_snippet, domain_facts.raw_header_snippet) IS DISTINCT FROM domain_facts.raw_header_snippet
+        OR (
+          NOT (
+            (EXCLUDED.ad_network IN ('failed', 'protected', 'unchecked') AND domain_facts.ad_network IS NOT NULL AND domain_facts.ad_network NOT IN ('failed', 'protected', 'unchecked'))
+            OR (EXCLUDED.ad_network = 'affiliate_only' AND EXCLUDED.ads_txt_status = 'not_found' AND domain_facts.ad_network IS NOT NULL AND domain_facts.ad_network NOT IN ('failed', 'protected', 'unchecked', 'affiliate_only', 'organic_unlinked'))
+          )
+          AND (
+            EXCLUDED.ad_network IS DISTINCT FROM domain_facts.ad_network
+            OR COALESCE(EXCLUDED.ad_manager_domain, domain_facts.ad_manager_domain) IS DISTINCT FROM domain_facts.ad_manager_domain
+            OR COALESCE(EXCLUDED.primary_pub_id, domain_facts.primary_pub_id) IS DISTINCT FROM domain_facts.primary_pub_id
+            OR COALESCE(EXCLUDED.previous_ad_network, domain_facts.previous_ad_network) IS DISTINCT FROM domain_facts.previous_ad_network
+            OR COALESCE(EXCLUDED.ad_switched_at, domain_facts.ad_switched_at) IS DISTINCT FROM domain_facts.ad_switched_at
+            OR EXCLUDED.ad_network_history IS DISTINCT FROM domain_facts.ad_network_history
+            OR EXCLUDED.ads_txt_status IS DISTINCT FROM domain_facts.ads_txt_status
+            OR COALESCE(EXCLUDED.raw_header_snippet, domain_facts.raw_header_snippet) IS DISTINCT FROM domain_facts.raw_header_snippet
+          )
+        )
       RETURNING
         domain,
         ad_network AS current_ad_network,
@@ -361,13 +360,13 @@ export async function fetchAndCacheDomainAdNetwork(sql, rawDomain, { forceRefres
     return normalizeMonetizationRecord({
       domain: cleanDomain,
       current_ad_network: finalNetwork,
-      ad_manager_domain: managerDomain ?? existing?.ad_manager_domain ?? null,
-      primary_pub_id: primaryPubId ?? existing?.primary_pub_id ?? null,
+      ad_manager_domain: finalManagerDomain ?? existing?.ad_manager_domain ?? null,
+      primary_pub_id: finalPrimaryPubId ?? existing?.primary_pub_id ?? null,
       previous_ad_network: prevNetwork,
       switched_at: switchedAt,
       network_history: networkHistory,
       ads_txt_status: finalAdsTxtStatus,
-      raw_header_snippet: headerSnippet ?? existing?.raw_header_snippet ?? null,
+      raw_header_snippet: finalHeaderSnippet ?? existing?.raw_header_snippet ?? null,
       checked_at: existing?.ads_checked_at || new Date().toISOString()
     });
   } catch (dbWriteErr) {
@@ -380,13 +379,13 @@ export async function fetchAndCacheDomainAdNetwork(sql, rawDomain, { forceRefres
     return normalizeMonetizationRecord({
       domain: cleanDomain,
       current_ad_network: finalNetwork,
-      ad_manager_domain: managerDomain ?? existing?.ad_manager_domain ?? null,
-      primary_pub_id: primaryPubId ?? existing?.primary_pub_id ?? null,
+      ad_manager_domain: finalManagerDomain ?? existing?.ad_manager_domain ?? null,
+      primary_pub_id: finalPrimaryPubId ?? existing?.primary_pub_id ?? null,
       previous_ad_network: prevNetwork,
       switched_at: switchedAt,
       network_history: networkHistory,
       ads_txt_status: finalAdsTxtStatus,
-      raw_header_snippet: headerSnippet ?? existing?.raw_header_snippet ?? null,
+      raw_header_snippet: finalHeaderSnippet ?? existing?.raw_header_snippet ?? null,
       checked_at: existing?.ads_checked_at || new Date().toISOString()
     });
   }

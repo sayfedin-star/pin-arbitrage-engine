@@ -77,7 +77,7 @@ export async function runNextUncheckedDomainBatchCore(sql, scopeCte, {
     LEFT JOIN domain_facts df ON df.domain = sed.domain
     WHERE (
       ${normalizedExcludes.length === 0} = TRUE
-      OR NOT (LOWER(BTRIM(sed.domain)) = ANY(${normalizedExcludes}::text[]))
+      OR NOT (sed.domain = ANY(${normalizedExcludes}::text[]))
     )
     AND (${stalenessWhereFrag})
     ORDER BY sed.visibility_score DESC, sed.total_saves DESC

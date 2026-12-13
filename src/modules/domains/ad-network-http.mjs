@@ -1,0 +1,166 @@
+/**
+ * src/modules/domains/ad-network-http.mjs
+ *
+ * Leaf SSRF-guarded streaming ads.txt HTTP fetcher (`< 180 LOC`, 0 SCCs) with
+ * WAF mitigation header detection, 403/429/503/HTML-200 interstitial immunity,
+ * clean 404/410 challenge verification, and linkless-bucket bypass.
+ */
+
+import { safeExternalFetch, SsrfBlockedError } from '../../lib/net-guard.mjs';
+import {
+  KNOWN_AD_NETWORKS,
+  isHtmlOrChallengeBody,
+  isWafChallengeSnippet
+} from './ad-network-parser.mjs';
+
+const LINKLESS_DOMAIN_TOKENS = new Set([
+  'uploaded by user',
+  'uploaded by pinner',
+  'uploaded-by-user',
+  'organic'
+]);
+
+const SHIELDED_HTTP_STATUSES = new Set([403, 429, 503]);
+
+const WAF_PRESENCE_HEADERS = [
+  'cf-mitigated',
+  'cf-chl-out',
+  'cf-chl-bypass',
+  'x-sucuri-block',
+  'x-amzn-waf-action',
+  'x-vercel-mitigated',
+  'x-denied-reason',
+  'x-dd-b',
+  'x-datadome-protected',
+  'x-px-blocked',
+  'x-perimeterx-blocked',
+  'x-firewall-block',
+  'x-bot-block'
+];
+
+function getHeaderValue(headers, name) {
+  if (!headers) return '';
+  if (typeof headers.get === 'function') {
+    return String(headers.get(name) || '').trim();
+  }
+  const lower = name.toLowerCase();
+  for (const [k, v] of Object.entries(headers)) {
+    if (String(k).toLowerCase() === lower) return String(v || '').trim();
+  }
+  return '';
+}
+
+function hasWafMitigationHeaders(headers) {
+  if (!headers) return false;
+  for (const h of WAF_PRESENCE_HEADERS) {
+    if (getHeaderValue(headers, h)) return true;
+  }
+  const dd = getHeaderValue(headers, 'x-datadome').toLowerCase();
+  if (dd && /protected|blocked|challenge/.test(dd)) return true;
+  const wafAct = `${getHeaderValue(headers, 'x-waf-action')} ${getHeaderValue(headers, 'x-waf-status')}`.toLowerCase();
+  if (wafAct.trim() && /block|challenge|captcha|deny|mitigat/.test(wafAct)) return true;
+  return false;
+}
+
+function isHtmlContentType(headers) {
+  const ct = getHeaderValue(headers, 'content-type').toLowerCase();
+  return ct.includes('text/html') || ct.includes('application/xhtml+xml');
+}
+
+async function cancelBodyQuietly(res) {
+  try {
+    if (res?.body && !res.bodyUsed && typeof res.body.cancel === 'function') {
+      await res.body.cancel();
+    }
+  } catch (_) {}
+}
+
+async function readBoundedTextStream(res, maxBytes = 131072) {
+  const reader = res?.body?.getReader?.();
+  if (!reader) {
+    const text = typeof res?.text === 'function' ? await res.text() : '';
+    return String(text || '').slice(0, maxBytes);
+  }
+  let chunks = '';
+  const decoder = new TextDecoder('utf-8');
+  let totalBytes = 0;
+  try {
+    while (totalBytes < maxBytes) {
+      const { done, value } = await reader.read();
+      if (done) break;
+      if (!value) continue;
+      totalBytes += value.byteLength ?? value.length;
+      chunks += decoder.decode(value, { stream: true });
+    }
+    chunks += decoder.decode();
+    await reader.cancel().catch(() => {});
+    return chunks.slice(0, maxBytes);
+  } finally {
+    reader.releaseLock?.();
+  }
+}
+
+/**
+ * Fetches ads.txt from target domain using streaming reader with 128KB limit,
+ * 6000ms timeout, 200-HTML/WAF interstitial immunity, and socket-level DNS-pinned SSRF protection.
+ */
+export async function fetchAdsTxt(cleanDomain, { fetchImpl = safeExternalFetch } = {}) {
+  if (!cleanDomain) return { ok: false, status: 'failed', content: '' };
+  if (LINKLESS_DOMAIN_TOKENS.has(String(cleanDomain).trim().toLowerCase())) {
+    return { ok: false, status: KNOWN_AD_NETWORKS.ORGANIC_UNLINKED, content: '', skipped: true };
+  }
+
+  const targetUrl = `https://${cleanDomain}/ads.txt`;
+  const headers = {
+    'User-Agent': 'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/122.0.0.0 Safari/537.36',
+    'Accept': 'text/plain, text/html;q=0.9, */*;q=0.8',
+    'Accept-Language': 'en-US,en;q=0.9',
+    'Cache-Control': 'no-cache'
+  };
+
+  try {
+    const res = await fetchImpl(targetUrl, {
+      headers,
+      timeoutMs: 6000,
+      maxRedirects: 5
+    });
+
+    if (hasWafMitigationHeaders(res.headers) || SHIELDED_HTTP_STATUSES.has(res.status)) {
+      await cancelBodyQuietly(res);
+      return { ok: false, status: 'protected', content: '', httpStatus: res.status };
+    }
+
+    if (res.status === 404 || res.status === 410) {
+      const probeSnippet = await readBoundedTextStream(res, 16384);
+      if (isWafChallengeSnippet(probeSnippet)) {
+        return { ok: false, status: 'protected', content: '', httpStatus: res.status };
+      }
+      return { ok: true, status: 'not_found', content: '', httpStatus: res.status };
+    }
+
+    if (!res.ok) {
+      await cancelBodyQuietly(res);
+      return { ok: false, status: 'failed', content: '', httpStatus: res.status };
+    }
+
+    if (isHtmlContentType(res.headers)) {
+      await cancelBodyQuietly(res);
+      return { ok: false, status: 'protected', content: '', httpStatus: res.status };
+    }
+
+    const chunks = await readBoundedTextStream(res, 131072);
+    if (isHtmlOrChallengeBody(chunks)) {
+      return { ok: false, status: 'protected', content: '', httpStatus: res.status };
+    }
+
+    return { ok: true, status: 'resolved', content: chunks, httpStatus: res.status };
+  } catch (err) {
+    if (err instanceof SsrfBlockedError || err?.code === 'SSRF_BLOCKED') {
+      return { ok: false, status: 'failed', content: '', error: `Blocked unsafe target: ${err.message}` };
+    }
+    if (err.name === 'TimeoutError' || err.name === 'AbortError') {
+      return { ok: false, status: 'failed', content: '', error: 'Timeout after 6000ms' };
+    }
+    return { ok: false, status: 'failed', content: '', error: err.message };
+  }
+}
