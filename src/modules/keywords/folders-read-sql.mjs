@@ -7,6 +7,8 @@
  */
 
 import { workspaceOwnsCreatorSql } from '../workspaces/ownership-sql.mjs';
+import { buildCampaignUnifiedSeedCountsCteSql } from '../workspaces/seed-ownership-sql.mjs';
+import { liveMasterPinPredicateSql } from '../../lib/live-pin-sql.mjs';
 import { PINTEREST_INTERNAL_DOMAIN_SQL_REGEX } from '../domains/domain-constants.mjs';
 import { buildNewbornRunProvenanceExistsSql } from '../newborn/provenance-sql-helpers.mjs';
 
@@ -20,6 +22,11 @@ async function queryFoldersSummaryCore(sql, { wid, projectId = null, fid = null 
     lowerKeywordSql: sql`LOWER(BTRIM(tk.keyword))`,
     keywordIdSql: sql`kfi.keyword_id`,
     useRunAliases: false
+  });
+  const livePinSql = liveMasterPinPredicateSql(sql, 'ump');
+  const seedCountsCteSql = buildCampaignUnifiedSeedCountsCteSql(sql, wid, {
+    foldersCteName: 'scoped_folders',
+    cteName: 'seed_counts'
   });
 
   const selectHeadSql = isSingle
@@ -39,9 +46,11 @@ async function queryFoldersSummaryCore(sql, { wid, projectId = null, fid = null 
 
   const selectTailSql = isSingle
     ? sql`COALESCE(ic.newborn_inbox_count, 0)::int AS newborn_inbox_count,
-      COALESCE(pc_ads.promoted_ads_count, 0)::int AS promoted_ads_count`
+      COALESCE(pc_ads.promoted_ads_count, 0)::int AS promoted_ads_count,
+      COALESCE(pgsc.pin_graph_seeds_count, 0)::int AS pin_graph_seeds_count`
     : sql`COALESCE(ic.newborn_inbox_count, 0)::int AS newborn_inbox_count,
       COALESCE(pc_ads.promoted_ads_count, 0)::int AS promoted_ads_count,
+      COALESCE(pgsc.pin_graph_seeds_count, 0)::int AS pin_graph_seeds_count,
       COALESCE((
         SELECT json_agg(json_build_object('id', tk.id, 'keyword', tk.keyword))
         FROM keyword_folder_items kfi JOIN tracked_keywords tk ON tk.id = kfi.keyword_id
@@ -129,8 +138,8 @@ async function queryFoldersSummaryCore(sql, { wid, projectId = null, fid = null 
       SELECT
         dfp.folder_id,
         dfp.pin_id,
-        dfp.has_active,
-        dfp.has_vault,
+        (dfp.has_active AND ${livePinSql}) AS has_active,
+        (dfp.has_vault OR (dfp.has_active AND NOT ${livePinSql})) AS has_vault,
         dfp.has_tracked,
         CASE
           WHEN ump.clean_domain IS NOT NULL AND ump.clean_domain <> '' THEN LOWER(TRIM(ump.clean_domain))
@@ -234,7 +243,8 @@ async function queryFoldersSummaryCore(sql, { wid, projectId = null, fid = null 
        AND kspp.keyword_id = kfi.keyword_id
       WHERE ${isSingle ? sql`kfi.folder_id = ${fid} AND kfi.workspace_id = ${wid}` : sql`kfi.workspace_id = ${wid}`}
       GROUP BY kfi.folder_id
-    )
+    ),
+    ${seedCountsCteSql}
     SELECT
       ${selectHeadSql},
       COALESCE(kw.keyword_count, 0) AS keyword_count,
@@ -257,6 +267,7 @@ async function queryFoldersSummaryCore(sql, { wid, projectId = null, fid = null 
     LEFT JOIN combined_summary cs ON cs.folder_id = f.id
     LEFT JOIN inbox_counts ic ON ic.folder_id = f.id
     LEFT JOIN promoted_counts pc_ads ON pc_ads.folder_id = f.id
+    LEFT JOIN seed_counts pgsc ON pgsc.folder_id = f.id
     ${outerClauseSql};
   `;
 }

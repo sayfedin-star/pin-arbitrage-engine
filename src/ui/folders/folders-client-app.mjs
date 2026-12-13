@@ -7,6 +7,7 @@
 import { getFoldersClientCoreMembers } from './folders-client-core.mjs';
 import { getFoldersClientHelperMembers } from './folders-client-helpers.mjs';
 import { getFoldersClientPinsMembers } from './folders-client-pins.mjs';
+import { getFoldersClientDismissMembers } from './folders-client-dismiss.mjs';
 import { getTaxonomyStudioClientMembers } from '../shared/taxonomy-studio-client.mjs';
 import { getFoldersClientPromotedMembers } from './folders-client-promoted.mjs';
 import { getFoldersClientSettingsMembers } from './folders-client-settings.mjs';
@@ -25,6 +26,8 @@ ${getFoldersClientCoreMembers()},
 ${getFoldersClientHelperMembers()},
 
 ${getFoldersClientPinsMembers()},
+
+${getFoldersClientDismissMembers()},
 
 ${getTaxonomyStudioClientMembers({ context: 'campaign' })},
 

@@ -1,5 +1,5 @@
 /**
- * Campaign Folders Client App — Campaign CRUD, Shortlink & Visual Feed Mixin
+ * Campaign Folders Client App — CRUD, Pin Graph Seeds, Shortlink & Visual Feed Mixin (< 320 LOC)
  * Inherits `formatNumber`, `formatUniversalAge`, and visual feed handlers from `window.PAE`.
  */
 export function getFoldersClientHelperMembers() {
@@ -20,6 +20,7 @@ export function getFoldersClientHelperMembers() {
             });
             if (res.ok) {
               const data = await res.json().catch(() => ({}));
+              this.invalidateBootstrap();
               this.openNewFolderModal = false;
               this.newFolderName = '';
               this.newFolderDesc = '';
@@ -48,6 +49,10 @@ export function getFoldersClientHelperMembers() {
           try {
             const res = await (window.safeApiFetch || fetch)('/api/folders/' + id, { method: 'DELETE' });
             if (res.ok) {
+              this.invalidateBootstrap();
+              if (typeof window !== 'undefined' && window.PAE && typeof window.PAE.clearPrefetchState === 'function') {
+                window.PAE.clearPrefetchState();
+              }
               this.foldersList = this.foldersList.filter((f) => String(f.id) !== String(id));
               this.deleteModalFolderId = null;
               this.showToast('Campaign deleted', 'success');
@@ -64,16 +69,155 @@ export function getFoldersClientHelperMembers() {
         },
 
         async resolveShortlinkSearch(url) {
-          if (!url) return;
+          if (!url) return null;
           try {
-            const res = await window.apiFetch('/api/pins/resolve-shortlink?url=' + encodeURIComponent(url), { timeout: 8000 });
-            if (!res.ok) return;
+            const res = await (window.apiFetch || fetch)('/api/pins/resolve-shortlink?url=' + encodeURIComponent(url), { timeout: 8000 });
+            if (!res.ok) return null;
             const data = await res.json().catch(() => ({}));
             if (data?.success && data.pin_id) {
               this.searchQuery = String(data.pin_id);
               this.showToast('Resolved pin.it shortlink to Pin #' + data.pin_id, 'success');
+              return String(data.pin_id);
             }
           } catch (_) {}
+          return null;
+        },
+
+        getPinGraphSeedsBadgeCount() {
+          if (this.pinGraphSeedsLoaded) return (this.pinGraphSeeds || []).length;
+          if (this.pinGraphSeedsCount !== null && this.pinGraphSeedsCount !== undefined) return Number(this.pinGraphSeedsCount);
+          if (this.crossoverData?.summary?.pin_graph_seeds_count != null) return Number(this.crossoverData.summary.pin_graph_seeds_count);
+          if (this.activeFolder?.pin_graph_seeds_count != null) return Number(this.activeFolder.pin_graph_seeds_count);
+          const boot = (typeof window !== 'undefined' && window.PAE && typeof window.PAE.resolveBootstrapFolder === 'function')
+            ? window.PAE.resolveBootstrapFolder(this.activeFolderId)
+            : null;
+          if (boot && boot.pin_graph_seeds_count != null) return Number(boot.pin_graph_seeds_count);
+          return (this.pinGraphSeeds || []).length;
+        },
+
+        togglePinGraphSeedsDrawer() {
+          this.pinGraphExpanded = !this.pinGraphExpanded;
+          if (this.pinGraphExpanded) this.loadPinGraphSeeds();
+          this._refreshIcons();
+        },
+
+        _syncPinGraphSeedsCount(nextCount) {
+          const clean = Math.max(0, Number(nextCount || 0));
+          this.pinGraphSeedsCount = clean;
+          if (this.activeFolder && typeof this.activeFolder === 'object') {
+            this.activeFolder = { ...this.activeFolder, pin_graph_seeds_count: clean };
+          }
+          if (this.crossoverData?.summary && typeof this.crossoverData.summary === 'object') {
+            this.crossoverData = {
+              ...this.crossoverData,
+              summary: { ...this.crossoverData.summary, pin_graph_seeds_count: clean }
+            };
+          }
+        },
+
+        async loadPinGraphSeeds() {
+          if (!this.activeFolderId) return;
+          this.pinGraphSeedsLoading = true;
+          try {
+            const res = await (window.safeApiFetch || fetch)('/api/folders/' + this.activeFolderId + '/pin-graph-seeds');
+            if (res.ok) {
+              const data = await res.json().catch(() => ({}));
+              const list = Array.isArray(data.seeds) ? data.seeds : [];
+              this.pinGraphSeeds = list;
+              this.pinGraphSeedsLoaded = true;
+              this._syncPinGraphSeedsCount(data.pin_graph_seeds_count ?? data.total ?? list.length);
+            }
+          } catch (_) {} finally {
+            this.pinGraphSeedsLoading = false;
+            this._refreshIcons();
+          }
+        },
+
+        async queueSelectedForRelatedPins(pinIdsOverride = null) {
+          if (!this.activeFolderId || this.queueingPinGraphSeeds) return;
+          const pinIds = Array.isArray(pinIdsOverride) && pinIdsOverride.length ? pinIdsOverride : this.selectedStudioPinIds;
+          if (!pinIds.length) {
+            this.showToast('Select at least one pin first', 'warning');
+            return;
+          }
+          this.queueingPinGraphSeeds = true;
+          try {
+            const res = await (window.safeApiFetch || fetch)('/api/folders/' + this.activeFolderId + '/pin-graph-seeds', {
+              method: 'POST',
+              headers: { 'Content-Type': 'application/json' },
+              body: JSON.stringify({ pin_ids: pinIds, depth: 1, dispatch_now: true })
+            });
+            const data = await res.json().catch(() => ({}));
+            if (res.ok && data.success) {
+              const count = data.added || pinIds.length;
+              const skipped = Number(data.dispatch?.skipped_fresh_count || 0);
+              const dispatched = Number(data.dispatch?.dispatched_count ?? (data.dispatch?.dispatched ? count : 0));
+              const msg = skipped > 0 && dispatched === 0
+                ? (data.dispatch?.message || ('All ' + skipped + ' seed pin(s) were already crawled within 14 days'))
+                : (data.dispatch?.dispatched
+                  ? ('Dispatched Related Pins crawl for ' + dispatched + ' seed pin(s)' + (skipped > 0 ? (' (' + skipped + ' fresh skipped)') : ''))
+                  : ('Queued ' + count + ' seed pin(s) for Related Pins'));
+              this.showToast(msg, skipped > 0 && dispatched === 0 ? 'info' : 'success');
+              this.selectedStudioPinIds = [];
+              this.invalidateBootstrap('folders');
+              await this.loadPinGraphSeeds();
+            } else {
+              this.showToast(data.message || data.error || 'Failed to launch Related Pins crawl', 'error');
+            }
+          } catch (err) {
+            this.showToast('Network error: ' + err.message, 'error');
+          } finally {
+            this.queueingPinGraphSeeds = false;
+          }
+        },
+
+        async queueManualPinGraphSeeds() {
+          const raw = String(this.manualPinGraphSeedInput || '').trim();
+          if (!raw) {
+            this.showToast('Paste at least one Pin ID or URL', 'warning');
+            return;
+          }
+          const ids = Array.from(new Set(raw.split(/[\\s,]+/).map((p) => (String(p).match(/\\d{10,30}/) || [''])[0]).filter(Boolean)));
+          if (!ids.length) {
+            this.showToast('No valid Pin IDs found', 'warning');
+            return;
+          }
+          await this.queueSelectedForRelatedPins(ids);
+          this.manualPinGraphSeedInput = '';
+        },
+
+        async removePinGraphSeed(pinId) {
+          if (!this.activeFolderId || !pinId) return;
+          try {
+            const res = await (window.safeApiFetch || fetch)('/api/folders/' + this.activeFolderId + '/pin-graph-seeds/' + encodeURIComponent(pinId), { method: 'DELETE' });
+            if (res.ok) {
+              this.showToast('Removed seed Pin #' + pinId, 'info');
+              this.invalidateBootstrap('folders');
+              await this.loadPinGraphSeeds();
+            }
+          } catch (err) {
+            this.showToast('Network error: ' + err.message, 'error');
+          }
+        },
+
+        async sendCreatorToWatchlist(username, displayLabel = '') {
+          const clean = String(username || '').replace(/^@+/, '').trim();
+          if (!clean) return;
+          try {
+            const res = await (window.safeApiFetch || fetch)('/api/watchlist', {
+              method: 'POST',
+              headers: { 'Content-Type': 'application/json' },
+              body: JSON.stringify({ entity_type: 'creator', entity_key: clean, notes: String(displayLabel || clean).trim(), sweep_mode: 'metrics_only', ...(this.activeFolderId ? { added_from_folder_id: Number(this.activeFolderId) } : {}) })
+            });
+            const data = await res.json().catch(() => ({}));
+            if (res.ok && data.success) {
+              this.showToast('Added @' + clean + ' to Watchlist', 'success');
+            } else {
+              this.showToast(data.error || 'Failed to add creator to Watchlist', 'error');
+            }
+          } catch (err) {
+            this.showToast('Watchlist error: ' + err.message, 'error');
+          }
         },
 
         scrollToSection(id) {
@@ -91,8 +235,12 @@ export function getFoldersClientHelperMembers() {
         windowDeltaCls(val, allowAll = true) { if (val === null || val === undefined) return 'text-slate-500 dark:text-slate-400'; return ((!allowAll || this.selectedTimeWindow !== 'all') && Number(val) > 0) ? 'text-emerald-700 dark:text-emerald-400' : 'text-slate-900 dark:text-slate-100'; },
         pinHref(pinId) { const fid = this.activeFolder?.id || this.activeFolderId || ''; return '/pin/' + encodeURIComponent(String(pinId || '')) + (fid ? ('?folder_id=' + encodeURIComponent(String(fid))) : ''); },
         vaLabel(va) { return (typeof va === 'object' && va !== null) ? String(va.name || va.tag || va.label || va.term || '') : String(va || ''); },
+
         scopePinCount(key) {
-          const s = this.crossoverData?.summary || {}; const pins = this.crossoverData?.all_pins || [];
+          const s = this.crossoverData?.summary || {};
+          const sc = s.scope_counts || {};
+          if (sc[key] !== undefined && sc[key] !== null) return this.formatNumber(sc[key]);
+          const pins = this.crossoverData?.all_pins || [];
           const pick = (sv, fn) => this.formatNumber(sv ?? pins.filter(fn).length);
           if (key === 'all') return this.formatNumber(s.total_unique_pins ?? pins.length);
           if (key === 'active_only') return pick(s.active_pins_count, (p) => p.has_active_rank);
@@ -103,6 +251,7 @@ export function getFoldersClientHelperMembers() {
           if (key === 'related_only') return pick(s.related_pins_count, (p) => (p.tracked_sources || []).includes('related'));
           return '0';
         },
+
         applyMatrixFilter(item, tabOverride = 'anchors') {
           if (!item) return;
           const tab = String(tabOverride || 'anchors');
@@ -111,9 +260,23 @@ export function getFoldersClientHelperMembers() {
           const tags = Array.isArray(item.tags) && item.tags.length ? item.tags : (pairTags.length ? pairTags : (tagText ? [tagText] : []));
           const badgeMap = { pairs: '2-Tag Pair', triplets: '3-Tag Triplet', bridges: 'Visual Bridge', modifiers: 'Intent Modifier' };
           this.activeMatrixFilter = { type: tab, badge: badgeMap[tab] || 'Visual Tag', label: tagText || tags.join(' + '), item: { ...item, tags, tag: tags[0] || tagText, term: tagText } };
-          this.currentPage = 1; this._pinsCacheKey = ''; this.scrollToSection('pins-table-section');
+          this.currentPage = 1;
+          this._pinsCacheKey = '';
+          this.scrollToSection('pins-table-section');
+          if (this.activeFolderId && this.currentRoom === 'crossover' && this._crossoverBooted) {
+            this.fetchCrossoverPage({ resetPage: true }).catch(() => {});
+          }
         },
-        clearMatrixFilter() { this.activeMatrixFilter = null; this.currentPage = 1; this._pinsCacheKey = ''; },
+
+        clearMatrixFilter() {
+          this.activeMatrixFilter = null;
+          this.currentPage = 1;
+          this._pinsCacheKey = '';
+          if (this.activeFolderId && this.currentRoom === 'crossover' && this._crossoverBooted) {
+            this.fetchCrossoverPage({ resetPage: true }).catch(() => {});
+          }
+        },
+
         pinMatchesMatrixItem(pin, item, tabOverride = 'anchors') {
           if (!pin || !item) return false;
           const norm = (v) => String(v || '').toLowerCase().replace(/[^a-z0-9 ]/g, ' ').replace(/  +/g, ' ').trim();

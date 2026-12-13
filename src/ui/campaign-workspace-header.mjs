@@ -13,6 +13,26 @@
  */
 
 import { escapeHtml, compactHtmlFragment } from './shared-head.mjs';
+import { requestContextStorage } from '../http/security-and-response.mjs';
+
+const HUNT_ENABLED_TITLE = 'Launch an immediate Newborn discovery hunt for active campaign keywords';
+const HUNT_DISABLED_TITLE = 'Newborn discovery crawl is disabled for this campaign. Enable it in Campaign Settings to run a hunt.';
+
+function resolveSsrNewbornDisabled(folder, folderIdStr) {
+  if (folder && typeof folder === 'object' && typeof folder.newborn_crawl_enabled === 'boolean') {
+    return folder.newborn_crawl_enabled === false;
+  }
+  const fid = String(folderIdStr || '').trim();
+  if (!fid) return false;
+  const bootFolders = requestContextStorage?.getStore?.()?.ssrBootstrap?.slices?.folders?.folders;
+  if (Array.isArray(bootFolders)) {
+    const matched = bootFolders.find((item) => item && String(item.id) === fid);
+    if (matched && typeof matched.newborn_crawl_enabled === 'boolean') {
+      return matched.newborn_crawl_enabled === false;
+    }
+  }
+  return false;
+}
 
 const escapeAttrJs = (str) => String(str ?? '')
   .replace(/\\/g, '\\\\')
@@ -152,9 +172,15 @@ export function renderCampaignWorkspaceHeader({
   const isSettings = activeKey === 'settings';
 
   const hasStaticId = Boolean(cleanFolderIdRaw);
+  const ssrNewbornDisabled = resolveSsrNewbornDisabled(folder, cleanFolderIdRaw);
+  const ssrHuntDisabledAttr = ssrNewbornDisabled ? ' disabled' : '';
+  const ssrHuntStaticTitle = escapeHtml(ssrNewbornDisabled ? HUNT_DISABLED_TITLE : HUNT_ENABLED_TITLE);
+  const jsHuntEnabledTitle = escapeAttrJs(HUNT_ENABLED_TITLE);
+  const jsHuntDisabledTitle = escapeAttrJs(HUNT_DISABLED_TITLE);
   const folderIdExpr = isSpa
     ? `(activeFolderId||'${jsCleanFolderId}')`
     : (hasStaticId ? `'${jsCleanFolderId}'` : `(typeof activeFolderId!=='undefined'&&activeFolderId||typeof scopedFolderId!=='undefined'&&scopedFolderId||'')`);
+  const ssrNewbornDisabledExpr = `(typeof isCampaignNewbornDisabled==='function'?isCampaignNewbornDisabled(${folderIdExpr}):(window.PAE?.isCampaignNewbornDisabled?window.PAE.isCampaignNewbornDisabled(${folderIdExpr},typeof activeFolder!=='undefined'?activeFolder:null,typeof foldersList!=='undefined'?foldersList:(typeof folders!=='undefined'?folders:(typeof allFolders!=='undefined'?allFolders:null))):(typeof activeFolder!=='undefined'&&activeFolder?.newborn_crawl_enabled===false)))`;
 
   const switcherSuffix = isSpa
     ? "(currentRoom === 'promoted' ? '/promoted-ads' : (currentRoom === 'taxonomy' ? '/taxonomy' : (currentRoom === 'settings' ? '/settings' : '')))"
@@ -189,7 +215,7 @@ export function renderCampaignWorkspaceHeader({
                 : "typeof loadActiveFolder === 'function' ? loadActiveFolder(true) : (typeof runCrossoverAnalysis === 'function' ? runCrossoverAnalysis(true) : (typeof loadFolders === 'function' ? loadFolders() : window.location.reload()))");
 
   const campaignActionsHtml = isSpa
-    ? `<button type="button" @click="triggerNewbornHuntNow()" :disabled="newbornHuntDispatching || activeFolder?.newborn_crawl_enabled === false" class="px-3 py-1.5 rounded-xl border border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-950 hover:bg-slate-50 dark:hover:bg-slate-800 text-xs font-semibold text-slate-800 dark:text-slate-200 disabled:opacity-50 disabled:cursor-not-allowed transition-colors inline-flex items-center gap-1.5 cursor-pointer focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-slate-400" title="Launch an immediate Newborn discovery hunt for active campaign keywords">
+    ? `<button type="button" @click="triggerNewbornHuntNow()"${ssrHuntDisabledAttr} :disabled="newbornHuntDispatching || isCampaignNewbornDisabled(${folderIdExpr})" class="px-3 py-1.5 rounded-xl border border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-950 hover:bg-slate-50 dark:hover:bg-slate-800 text-xs font-semibold text-slate-800 dark:text-slate-200 disabled:opacity-50 disabled:cursor-not-allowed transition-colors inline-flex items-center gap-1.5 cursor-pointer focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-slate-400" title="${ssrHuntStaticTitle}" :title="isCampaignNewbornDisabled(${folderIdExpr}) ? '${jsHuntDisabledTitle}' : '${jsHuntEnabledTitle}'">
           <span x-show="!newbornHuntDispatching" class="inline-flex"><i data-lucide="radar" class="w-3.5 h-3.5 text-slate-500 shrink-0" aria-hidden="true"></i></span>
           <span x-show="newbornHuntDispatching" class="inline-flex"><i data-lucide="loader-2" class="w-3.5 h-3.5 animate-spin text-slate-500 shrink-0" aria-hidden="true"></i></span>
           <span x-text="newbornHuntDispatching ? 'Hunting...' : 'Hunt Newborn Now'">Hunt Newborn Now</span>
@@ -199,8 +225,8 @@ export function renderCampaignWorkspaceHeader({
           <span x-show="auditDispatching" class="inline-flex"><i data-lucide="loader-2" class="w-3.5 h-3.5 animate-spin shrink-0" aria-hidden="true"></i></span>
           <span x-text="auditDispatching ? 'Dispatching...' : 'Run Fleet Audit'">Run Fleet Audit</span>
         </button>`
-    : `<div class="inline-flex items-center gap-2" x-data="{ hdrHunting: false, hdrAuditing: false, async runHdrAction(kind, fid) { if (!fid) return; const isHunt = kind === 'hunt'; if ((isHunt && this.hdrHunting) || (!isHunt && this.hdrAuditing)) return; if (isHunt) this.hdrHunting = true; else this.hdrAuditing = true; const toast = (m, t) => { if (typeof showToast === 'function') showToast(m, t); else if (window.PAE?.showToast) window.PAE.showToast(m, t); }; try { const url = '/api/folders/' + encodeURIComponent(fid) + (isHunt ? '/newborn-hunt' : '/dispatch-audit'); const res = await (window.safeApiFetch || window.apiFetch || fetch)(url, { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({}) }); const d = await res.json().catch(() => ({})); if (res.ok || res.status === 202) { toast(d.message || (isHunt ? 'Newborn hunt queued for this campaign' : 'Fleet audit dispatched for this campaign'), 'success'); } else { toast(d.message || d.error || ('Request failed (HTTP ' + res.status + ')'), res.status === 409 ? 'warning' : 'error'); } } catch (e) { toast('Network error: ' + e.message, 'error'); } finally { if (isHunt) this.hdrHunting = false; else this.hdrAuditing = false; } } }">
-          <button type="button" @click="runHdrAction('hunt', ${folderIdExpr})" :disabled="hdrHunting || (typeof activeFolder!=='undefined'&&activeFolder?.newborn_crawl_enabled===false)" class="px-3 py-1.5 rounded-xl border border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-950 hover:bg-slate-50 dark:hover:bg-slate-800 text-xs font-semibold text-slate-800 dark:text-slate-200 disabled:opacity-50 disabled:cursor-not-allowed transition-colors inline-flex items-center gap-1.5 cursor-pointer focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-slate-400" title="Launch an immediate Newborn discovery hunt for active campaign keywords">
+    : `<div class="inline-flex items-center gap-2" x-data="{ hdrHunting: false, hdrAuditing: false, async runHdrAction(kind, fid) { if (!fid) return; const isHunt = kind === 'hunt'; const toast = (m, t) => { if (typeof showToast === 'function') showToast(m, t); else if (window.PAE?.showToast) window.PAE.showToast(m, t); }; if (isHunt && ${ssrNewbornDisabledExpr}) { toast('${jsHuntDisabledTitle}', 'warning'); return; } if ((isHunt && this.hdrHunting) || (!isHunt && this.hdrAuditing)) return; if (isHunt) this.hdrHunting = true; else this.hdrAuditing = true; try { const url = '/api/folders/' + encodeURIComponent(fid) + (isHunt ? '/newborn-hunt' : '/dispatch-audit'); const res = await (window.safeApiFetch || window.apiFetch || fetch)(url, { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({}) }); const d = await res.json().catch(() => ({})); if (res.ok || res.status === 202) { toast(d.message || (isHunt ? 'Newborn hunt queued for this campaign' : 'Fleet audit dispatched for this campaign'), 'success'); } else { toast(d.message || d.error || ('Request failed (HTTP ' + res.status + ')'), res.status === 409 ? 'warning' : 'error'); } } catch (e) { toast('Network error: ' + e.message, 'error'); } finally { if (isHunt) this.hdrHunting = false; else this.hdrAuditing = false; } } }">
+          <button type="button" @click="runHdrAction('hunt', ${folderIdExpr})"${ssrHuntDisabledAttr} :disabled="hdrHunting || ${ssrNewbornDisabledExpr}" class="px-3 py-1.5 rounded-xl border border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-950 hover:bg-slate-50 dark:hover:bg-slate-800 text-xs font-semibold text-slate-800 dark:text-slate-200 disabled:opacity-50 disabled:cursor-not-allowed transition-colors inline-flex items-center gap-1.5 cursor-pointer focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-slate-400" title="${ssrHuntStaticTitle}" :title="${ssrNewbornDisabledExpr} ? '${jsHuntDisabledTitle}' : '${jsHuntEnabledTitle}'">
             <span x-show="!hdrHunting" class="inline-flex"><i data-lucide="radar" class="w-3.5 h-3.5 text-slate-500 shrink-0" aria-hidden="true"></i></span>
             <span x-show="hdrHunting" class="inline-flex"><i data-lucide="loader-2" class="w-3.5 h-3.5 animate-spin text-slate-500 shrink-0" aria-hidden="true"></i></span>
             <span x-text="hdrHunting ? 'Hunting...' : 'Hunt Newborn Now'">Hunt Newborn Now</span>
@@ -255,7 +281,7 @@ export function renderCampaignWorkspaceHeader({
 
             <!-- Quick Campaign Switcher Dropdown -->
             <div class="relative inline-block ml-1" x-data="{ folderSwitcherOpen: false }" @click.away="folderSwitcherOpen = false">
-              <button @click="folderSwitcherOpen = !folderSwitcherOpen"
+              <button @click="folderSwitcherOpen = !folderSwitcherOpen; if (folderSwitcherOpen && typeof ensureFoldersListLoaded === 'function') ensureFoldersListLoaded()"
                       type="button"
                       aria-label="Switch campaign workspace"
                       class="px-2 py-0.5 rounded-md border border-slate-200 dark:border-slate-700 bg-slate-50 hover:bg-slate-100 dark:bg-slate-800 dark:hover:bg-slate-700 text-[10px] font-mono tabular-nums text-slate-700 dark:text-slate-300 flex items-center gap-1 transition-colors cursor-pointer">

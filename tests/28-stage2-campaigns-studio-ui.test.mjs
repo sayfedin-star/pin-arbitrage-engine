@@ -18,6 +18,7 @@ import assert from 'node:assert/strict';
 import { PAE_SHELL_TEXT } from '../src/ui/shell-asset.mjs';
 import { getClientJsAsset } from '../src/ui/client-assets.mjs';
 import { getCampaignFoldersPageHtml } from '../src/ui/folders/index.mjs';
+import { getFoldersSettingsViewHtml } from '../src/ui/folders/folders-settings-view.mjs';
 import { BYTE_BUDGETS, byteLengthUtf8 } from '../scripts/lib/verify-live-evaluators.mjs';
 import { TEST_API_KEY, createMockSql, makeTestApp } from './helpers/mock-harness.mjs';
 import { removeCampaignTrackedPin } from '../src/modules/workspaces/campaign-tracking-service.mjs';
@@ -90,6 +91,10 @@ describe('28. Stage 2 Campaign Studio — SSR Budget, Route Alias, Hygiene & Alp
     assert.ok(promotedHtml.includes('Auto-Track SERP Creators'));
     assert.ok(promotedHtml.includes('Hunt Newborn Now'));
     assert.ok(promotedHtml.includes('Run Fleet Audit'));
+    const settingsHtml = getFoldersSettingsViewHtml();
+    assert.equal((promotedHtml.match(/triggerNewbornHuntNow\(/g) || []).length, 1, 'Duplicate Hunt Newborn Now button inside Settings must be removed');
+    assert.equal(settingsHtml.includes('confirmDeleteFolder'), false, 'Duplicate Delete Campaign button inside Settings must be removed');
+    assert.equal(settingsHtml.includes('triggerNewbornHuntNow'), false, 'Duplicate Hunt Newborn Now button inside Settings must be removed');
     assert.equal(promotedHtml.includes('copyPinBlueprint'), false, 'Blueprint button must be retired across Campaigns UI');
     assert.equal(promotedHtml.includes('syncTopNSerpPins'), false, 'Organic SERP Top-N cloning button must be retired');
 
@@ -209,27 +214,48 @@ describe('28. Stage 2 Campaign Studio — Canonical ?scope=newborn Parity, Light
       const u = String(url);
       const method = String(opts.method || 'GET').toUpperCase();
       reqUrls.push(`${method} ${u}`);
-      if (u === '/api/folders/42') return makeJsonRes({ success: true, folder: { id: 42, name: 'Campaign 42', promoted_ads_count: 6, taxonomy_terms_count: 145 } });
-      if (u.includes('/api/folders?lite=true')) return makeJsonRes({ success: true, folders: [{ id: 42, name: 'Campaign 42' }] });
+      if (u === '/api/folders/42') return makeJsonRes({ success: true, folder: { id: 42, name: 'Campaign 42', promoted_ads_count: 6, taxonomy_terms_count: 145, pin_graph_seeds_count: 4 } });
+      if (u.includes('/api/folders?lite=true')) return makeJsonRes({ success: true, folders: [{ id: 42, name: 'Campaign 42', pin_graph_seeds_count: 4 }] });
       if (u.includes('/api/folders/42/promoted-ads')) return makeJsonRes({ success: true, total: 6, active_count: 3, unique_advertisers: 2, keywords_with_ads: 2, promoted_pins: [] });
-      if (u.includes('/crossover')) return makeJsonRes({ success: true, crossover: { summary: { total_unique_pins: 10 }, all_pins: [] } });
+      if (u.includes('/crossover')) {
+        return makeJsonRes({
+          success: true,
+          crossover: {
+            _crossover_schema_v: 10,
+            folder: { id: 42, name: 'Campaign 42', promoted_ads_count: 6, taxonomy_terms_count: 145, pin_graph_seeds_count: 4 },
+            summary: { total_unique_pins: 10, pin_graph_seeds_count: 4 },
+            pagination: { page: 1, page_size: 25, total: 10, total_filtered: 10, total_pages: 1, has_prev: false, has_next: false },
+            all_pins: []
+          }
+        });
+      }
       return makeJsonRes({ success: true, settings: { default_serp_top_n: 25, default_newborn_cadence_days: 10, auto_track_serp_creators: true } });
     };
 
+    const overviewReqUrls = [];
     for (const [room, pathname] of [
       ['settings', '/campaigns/42/settings'],
       ['crossover', '/campaigns/42'],
       ['promoted', '/campaigns/42/promoted-ads']
     ]) {
+      const startLen = reqUrls.length;
       const rig = createCampaignRig({ room, pathname, fetchImpl: sharedFetch });
       const app = rig.appInstance;
       app.$watch = () => {};
       await app.init();
+      if (room === 'crossover') {
+        overviewReqUrls.push(...reqUrls.slice(startLen));
+        assert.equal(app.getPinGraphSeedsBadgeCount(), 4, 'Collapsed Pin Graph Seeds badge must display unified count before drawer opens');
+      }
       await app.loadFolders();
       const html = getCampaignFoldersPageHtml('42', room);
       assert.equal(evalHeaderBadgeExpr(html, '/promoted-ads', app), '6', `[${room}] Promoted Ads badge must display 6`);
       assert.equal(evalHeaderBadgeExpr(html, '/taxonomy', app), '145', `[${room}] Taxonomy badge must display lightweight 145`);
     }
+    assert.equal(overviewReqUrls.length, 1, `Campaign Overview boot must execute exactly 1 request (got ${JSON.stringify(overviewReqUrls)})`);
+    assert.ok(overviewReqUrls[0].includes('/api/folders/42/crossover'), 'Single Overview boot request must be /crossover');
+    assert.equal(reqUrls.some((r) => r.includes('/api/folders/42/tracked-pins')), false, 'Overview boot must NOT fire eager /tracked-pins request');
+    assert.equal(reqUrls.some((r) => r.includes('/api/folders/42/pin-graph-seeds')), false, 'Overview boot must NOT fire eager /pin-graph-seeds request');
     assert.equal(reqUrls.some((r) => r.includes('/api/folders/42/taxonomy')), false, 'Overview/Settings/Promoted boot must NEVER fire background /taxonomy request');
 
     const nbRig = createCampaignRig({ room: 'crossover', pathname: '/campaigns/42?scope=newborn', fetchImpl: sharedFetch });

@@ -25,7 +25,10 @@ import {
 import { runModularKeywordIntake } from '../keywords/intake-orchestrator.mjs';
 import { ingestPinsBatch } from '../pins/repository.mjs';
 
-export { removeCampaignTrackedPin } from './campaign-tracking-dismiss.mjs';
+export {
+  removeCampaignTrackedPin,
+  bulkDismissCampaignTrackedPins
+} from './campaign-tracking-dismiss.mjs';
 export {
   listCampaignTrackedPins,
   getCampaignTrackedPinsSummary

@@ -1,11 +1,26 @@
 /**
- * Campaign Tracked Pin Removal & Dismiss Memory (`src/modules/workspaces/campaign-tracking-dismiss.mjs`)
+ * Campaign Tracked Pin Removal & Atomic Bulk Dismiss (`src/modules/workspaces/campaign-tracking-dismiss.mjs`)
  *
- * Extracted from `campaign-tracking-service.mjs` (re-exported via `removeCampaignTrackedPin`).
+ * Extracted from `campaign-tracking-service.mjs` (re-exported via `removeCampaignTrackedPin`
+ * and `bulkDismissCampaignTrackedPins`).
+ *
+ * Enforces:
+ * - Server-side active-search guard on BOTH single-pin and bulk dismissal: live non-displaced
+ *   organic search-ranked pins in the campaign are safely skipped without failing the batch.
+ * - Up to 500 pin IDs per atomic, deterministic-order DB transaction (`runInTx`).
+ * - Folder-scoped `dismissed_folder_ids` JSONB recording via `jsonbParam(tx, ...)` without
+ *   globally setting `stage = 'discarded'` or touching `workspace_watchlist` or other campaigns.
+ * - Atomic folder, crossover, taxonomy, and pulse cache eviction.
  */
 
 import { runInTx, jsonbParam } from '../../db/client.mjs';
-import { invalidateFolderCache, invalidateGlobalPulseCache, invalidateWorkspaceCaches } from '../../lib/cache-registry.mjs';
+import { createHttpError } from '../../http/security-and-response.mjs';
+import { liveMasterPinPredicateSql } from '../../lib/live-pin-sql.mjs';
+import {
+  invalidateFolderCache,
+  invalidateGlobalPulseCache,
+  invalidateWorkspaceCaches
+} from '../../lib/cache-registry.mjs';
 import {
   DEFAULT_WORKSPACE_ID,
   VALID_TRACKING_SOURCES,
@@ -14,41 +29,96 @@ import {
 } from './context.mjs';
 import { buildFolderNewbornOwnershipSql } from '../newborn/provenance-sql-helpers.mjs';
 
-/**
- * Atomically removes / dismisses a tracked pin from a single Campaign (`folderId`) WITHOUT
- * globally discarding `workspace_newborn_pins.stage`:
- * - Deactivates matching `campaign_tracked_pins` rows (`is_active = FALSE`) for `(workspace_id, folder_id, pin_id)`.
- * - Appends `folderId` into `workspace_newborn_pins.metadata.dismissed_folder_ids` JSONB array via
- *   `jsonbParam(tx, ...)` (OID-3802 binding, `0` raw `::jsonb` casts) while leaving `stage` untouched so
- *   the pin remains visible at the unscoped workspace level and in other campaigns.
- * - Never writes to `workspace_watchlist`.
- */
-export async function removeCampaignTrackedPin(sql, { folderId, workspaceId, pinId, sourceType = null, verifiedFolder = null } = {}) {
+const MAX_BULK_DISMISS_PIN_IDS = 500;
+const VALID_NUMERIC_PIN_RE = /^[0-9]{10,30}$/;
+
+function normalizeOptionalSourceType(raw) {
+  if (raw === undefined || raw === null || raw === '') return null;
+  const clean = String(raw).trim().toLowerCase();
+  if (!clean) return null;
+  if (!VALID_TRACKING_SOURCES.includes(clean)) {
+    throw createHttpError(400, `Invalid source_type "${String(raw)}". Allowed values: ${VALID_TRACKING_SOURCES.join(', ')}.`, {
+      code: 'BAD_REQUEST'
+    });
+  }
+  return clean;
+}
+
+async function queryActiveSearchCampaignPinIdsTx(tx, { fid, wid, sortedPinIds }) {
+  if (!sortedPinIds.length) return new Set();
+  const livePinSql = liveMasterPinPredicateSql(tx, 'ump');
+  const rows = await tx`
+    SELECT DISTINCT ksp.pin_id
+    FROM keyword_serp_positions ksp
+    JOIN keyword_folder_items fi
+      ON fi.keyword_id = ksp.keyword_id
+     AND fi.workspace_id = ksp.workspace_id
+    JOIN universal_master_pins ump
+      ON ump.pin_id = ksp.pin_id
+    WHERE fi.folder_id = ${fid}
+      AND fi.workspace_id = ${wid}
+      AND ksp.workspace_id = ${wid}
+      AND ksp.pin_id = ANY(${sortedPinIds}::text[])
+      AND ksp.is_displaced = FALSE
+      AND (
+        (ksp.rank_position IS NOT NULL AND ksp.rank_position >= 1)
+        OR (ksp.guest_rank_position IS NOT NULL AND ksp.guest_rank_position >= 1)
+      )
+      AND ${livePinSql}
+      AND NOT EXISTS (
+        SELECT 1 FROM keyword_ignored_pins kip
+        WHERE kip.workspace_id = ${wid}
+          AND kip.keyword_id = ksp.keyword_id
+          AND kip.pin_id = ksp.pin_id
+      )
+    ORDER BY ksp.pin_id ASC;
+  `;
+  const activeSet = new Set();
+  for (const r of (Array.isArray(rows) ? rows : [])) {
+    const pid = String(r?.pin_id || '').trim();
+    if (pid) activeSet.add(pid);
+  }
+  return activeSet;
+}
+
+async function executeAtomicCampaignDismiss(sql, {
+  folderId,
+  workspaceId,
+  sortedPinIds,
+  cleanSource,
+  verifiedFolder
+}) {
   await resolveVerifiedFolder(sql, folderId, workspaceId, verifiedFolder);
   const fid = Number(folderId);
   const wid = parsePositiveWorkspaceId(workspaceId) || DEFAULT_WORKSPACE_ID;
-  const cleanPinId = String(pinId || '').trim();
-  const cleanSource = sourceType && VALID_TRACKING_SOURCES.includes(String(sourceType).toLowerCase())
-    ? String(sourceType).toLowerCase()
-    : null;
   const dismissedIso = new Date().toISOString();
 
-  let deactivated = [];
-  let folderDismissedCount = 0;
+  let skippedActiveSearchIds = [];
+  let deactivatedRows = [];
+  let folderDismissedPinIds = [];
 
   await runInTx(sql, async (tx) => {
-    deactivated = await tx`
+    const activeSearchSet = await queryActiveSearchCampaignPinIdsTx(tx, { fid, wid, sortedPinIds });
+    skippedActiveSearchIds = sortedPinIds.filter((pid) => activeSearchSet.has(pid));
+    const eligiblePinIds = sortedPinIds.filter((pid) => !activeSearchSet.has(pid));
+
+    if (eligiblePinIds.length === 0) return;
+
+    const rawDeactivated = await tx`
       UPDATE campaign_tracked_pins
       SET is_active = FALSE
       WHERE folder_id = ${fid}
         AND workspace_id = ${wid}
-        AND pin_id = ${cleanPinId}
+        AND pin_id = ANY(${eligiblePinIds}::text[])
         AND is_active = TRUE
         AND (${cleanSource}::text IS NULL OR source_type = ${cleanSource})
       RETURNING pin_id, source_type;
     `;
+    deactivatedRows = Array.isArray(rawDeactivated) ? rawDeactivated : [];
+    const deactivatedPinIds = Array.from(
+      new Set(deactivatedRows.map((r) => String(r?.pin_id || '').trim()).filter(Boolean))
+    ).sort((a, b) => a.localeCompare(b));
 
-    const hasDeactivated = Array.isArray(deactivated) && deactivated.length > 0;
     const dismissMetaPatch = { dismissed_at: dismissedIso, dismissed_from_folder_id: fid };
     const fidArrParam = jsonbParam(tx, [fid]);
     const nbOwnSql = buildFolderNewbornOwnershipSql(tx, wid, fid, { includeDismissed: true });
@@ -72,25 +142,127 @@ export async function removeCampaignTrackedPin(sql, { folderId, workspaceId, pin
           ),
           updated_at = NOW()
       WHERE wnp.workspace_id = ${wid}
-        AND wnp.pin_id = ${cleanPinId}
-        AND (${hasDeactivated}::boolean = TRUE OR (${nbOwnSql}))
+        AND wnp.pin_id = ANY(${eligiblePinIds}::text[])
+        AND (
+          wnp.pin_id = ANY(${deactivatedPinIds}::text[])
+          OR (${nbOwnSql})
+        )
       RETURNING wnp.pin_id;
     `;
-    folderDismissedCount += Array.isArray(nbUpdated) ? nbUpdated.length : 0;
+    folderDismissedPinIds = Array.from(
+      new Set((Array.isArray(nbUpdated) ? nbUpdated : []).map((r) => String(r?.pin_id || '').trim()).filter(Boolean))
+    ).sort((a, b) => a.localeCompare(b));
   });
 
-  invalidateFolderCache(fid, wid);
-  invalidateWorkspaceCaches(wid);
-  await invalidateGlobalPulseCache(wid, fid).catch(() => {});
-  const deactivatedRows = Array.isArray(deactivated) ? deactivated : [];
-  const removedCount = deactivatedRows.length > 0 ? deactivatedRows.length : (folderDismissedCount > 0 ? 1 : 0);
+  const dismissedSet = new Set([
+    ...deactivatedRows.map((r) => String(r?.pin_id || '').trim()).filter(Boolean),
+    ...folderDismissedPinIds
+  ]);
+  const dismissedPinIds = sortedPinIds.filter((pid) => dismissedSet.has(pid));
+  const skippedSet = new Set(skippedActiveSearchIds);
+  const notTrackedPinIds = sortedPinIds.filter((pid) => !dismissedSet.has(pid) && !skippedSet.has(pid));
+  const deactivatedSources = Array.from(new Set(deactivatedRows.map((r) => r.source_type).filter(Boolean)));
+
+  if (dismissedPinIds.length > 0) {
+    invalidateFolderCache(fid, wid);
+    invalidateWorkspaceCaches(wid, { folderId: fid, scopes: ['folders', 'taxonomy', 'newborn'] });
+    await invalidateGlobalPulseCache(wid, fid).catch(() => {});
+  }
+
   return {
-    removed: removedCount,
-    deactivated_sources: deactivatedRows.map((r) => r.source_type).filter(Boolean),
+    folder_id: fid,
+    workspace_id: wid,
+    requested_count: sortedPinIds.length,
+    dismissed_count: dismissedPinIds.length,
+    removed: deactivatedRows.length > 0 ? deactivatedRows.length : dismissedPinIds.length,
+    dismissed_pin_ids: dismissedPinIds,
+    skipped_active_search_count: skippedActiveSearchIds.length,
+    skipped_active_search_pin_ids: skippedActiveSearchIds,
+    active_search_skipped_count: skippedActiveSearchIds.length,
+    active_search_skipped_pin_ids: skippedActiveSearchIds,
+    not_tracked_count: notTrackedPinIds.length,
+    deactivated_sources: deactivatedSources,
     dismissed_folder_id: fid,
-    folder_scoped_dismiss: folderDismissedCount > 0,
+    folder_scoped_dismiss: folderDismissedPinIds.length > 0,
     discarded_newborn: false,
-    pin_id: cleanPinId,
     preserved_folder_id: fid
   };
+}
+
+/**
+ * Atomically removes / dismisses a single tracked/newborn pin from a Campaign (`folderId`)
+ * with server-side active-search protection and zero global discard / watchlist side effects.
+ */
+export async function removeCampaignTrackedPin(sql, {
+  folderId,
+  workspaceId,
+  pinId,
+  sourceType = null,
+  verifiedFolder = null
+} = {}) {
+  const cleanPinId = String(pinId || '').trim();
+  if (!cleanPinId) {
+    throw createHttpError(400, 'pin_id is required.', { code: 'BAD_REQUEST' });
+  }
+  const cleanSource = sourceType && VALID_TRACKING_SOURCES.includes(String(sourceType).toLowerCase())
+    ? String(sourceType).toLowerCase()
+    : null;
+
+  const result = await executeAtomicCampaignDismiss(sql, {
+    folderId,
+    workspaceId,
+    sortedPinIds: [cleanPinId],
+    cleanSource,
+    verifiedFolder
+  });
+
+  return {
+    ...result,
+    pin_id: cleanPinId,
+    active_search_skipped: result.skipped_active_search_count > 0
+  };
+}
+
+/**
+ * Atomically bulk-dismisses up to 500 tracked/newborn/related/displaced pins from a Campaign
+ * in one deterministic-order transaction, safely skipping live active-search pins.
+ */
+export async function bulkDismissCampaignTrackedPins(sql, {
+  folderId,
+  workspaceId,
+  pinIds = [],
+  sourceType = null,
+  verifiedFolder = null
+} = {}) {
+  if (!Array.isArray(pinIds) || pinIds.length === 0) {
+    throw createHttpError(400, 'pin_ids must be a non-empty array of numeric pin IDs.', { code: 'BAD_REQUEST' });
+  }
+  if (pinIds.length > MAX_BULK_DISMISS_PIN_IDS) {
+    throw createHttpError(400, `Bulk dismissal accepts at most ${MAX_BULK_DISMISS_PIN_IDS} pin IDs per request.`, {
+      code: 'BAD_REQUEST'
+    });
+  }
+
+  const normalized = [];
+  for (const raw of pinIds) {
+    if (typeof raw !== 'string' && typeof raw !== 'number') {
+      throw createHttpError(400, 'Each entry in pin_ids must be a valid numeric pin ID (10-30 digits).', { code: 'BAD_REQUEST' });
+    }
+    const clean = String(raw).trim();
+    if (!VALID_NUMERIC_PIN_RE.test(clean)) {
+      throw createHttpError(400, `Invalid pin_id "${clean}". Expected a 10-30 digit numeric pin ID.`, { code: 'BAD_REQUEST' });
+    }
+    normalized.push(clean);
+  }
+
+  const sortedPinIds = Array.from(new Set(normalized)).sort((a, b) => a.localeCompare(b));
+  const cleanSource = normalizeOptionalSourceType(sourceType);
+
+  return await executeAtomicCampaignDismiss(sql, {
+    folderId,
+    workspaceId,
+    sortedPinIds,
+    cleanSource,
+    verifiedFolder
+  });
 }
