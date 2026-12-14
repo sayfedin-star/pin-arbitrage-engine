@@ -15,11 +15,9 @@ export function getPinDetailsClientStateMembers() {
         ...window.PAE.createVisualFeedMixin({ toastMethodName: 'showToast' }),
 ${getPinDetailsClientTaxonomyMembers()},
         pinId,
-        isSidebarCollapsed: (() => {
-          try {
-            return typeof localStorage !== 'undefined' ? localStorage.getItem('pae_sidebar_collapsed') === 'true' : false;
-          } catch (_) { return false; }
-        })(),
+        ...(typeof window !== 'undefined' && window.PAE && typeof window.PAE.readStudioShellState === 'function'
+          ? window.PAE.readStudioShellState()
+          : { isDark: false, isSidebarCollapsed: false }),
         isMobileMenuOpen: false,
         loading: true,
         isDbBusy: false,
@@ -28,15 +26,18 @@ ${getPinDetailsClientTaxonomyMembers()},
         dossier: null,
         activeTab: (() => {
           try {
-            if (typeof window !== 'undefined' && window.location && window.location.search) {
-              const rawTab = String(new URLSearchParams(window.location.search).get('tab') || '').trim().toLowerCase();
-              const aliases = { intelligence: 'intelligence', ledger: 'ledger', snapshots: 'ledger', rankings: 'rankings', serp: 'rankings', related: 'related', related_pins: 'related' };
-              if (aliases[rawTab]) return aliases[rawTab];
-            }
-          } catch (_) {}
-          return 'intelligence';
+            const raw = (typeof window !== 'undefined' && window.location && window.location.search)
+              ? String(new URLSearchParams(window.location.search).get('tab') || '').trim().toLowerCase()
+              : '';
+            const aliases = { intelligence: 'intelligence', ledger: 'ledger', snapshots: 'ledger', rankings: 'rankings', serp: 'rankings', related: 'related', related_pins: 'related' };
+            return aliases[raw] || 'intelligence';
+          } catch (_) { return 'intelligence'; }
         })(),
         tabOrder: ['intelligence', 'ledger', 'rankings', 'related'],
+        _resolveTabAlias(raw) {
+          const aliases = { intelligence: 'intelligence', ledger: 'ledger', snapshots: 'ledger', rankings: 'rankings', serp: 'rankings', related: 'related', related_pins: 'related' };
+          return aliases[String(raw || '').trim().toLowerCase()] || '';
+        },
         onTabKeydown(event, idx) {
           if (!event || !Array.isArray(this.tabOrder) || !this.tabOrder.length) return;
           const k = event.key;
@@ -56,7 +57,6 @@ ${getPinDetailsClientTaxonomyMembers()},
         },
         chartTimeframe: '7d',
         chartMetric: 'saves',
-        isDark: (typeof localStorage !== 'undefined') ? localStorage.getItem('pa_theme') === 'dark' : false,
         hoveredChartPoint: null,
         techSpecsOpen: false,
         techSpecsPinned: false,
@@ -208,13 +208,7 @@ ${getPinDetailsClientTaxonomyMembers()},
         },
 
         getBackButtonTitle() {
-          if (this.originSource === 'discover') return 'Back to Discovery';
-          if (this.originSource === 'radar') return 'Back to Radar';
-          if (this.originSource === 'folder') return 'Back to ' + (this.originFolderName || ('Campaign #' + this.originFolderId));
-          if (this.originSource === 'domain' && this.originDomain) return 'Back to ' + this.originDomain;
-          if (this.isCreatorContext() && this.originCreator) return 'Back to @' + this.originCreator;
-          if (this.originKeyword) return 'Back to ' + this.originKeyword;
-          return 'Back to Keywords';
+          return 'Back to ' + this.getBackButtonLabel();
         },
 
         async init() {
@@ -264,15 +258,8 @@ ${getPinDetailsClientTaxonomyMembers()},
 
           const ctx = {
             source: (sourceParam === 'discover' || sourceParam === 'radar') ? sourceParam : '',
-            creator: '',
-            board: '',
-            keyword: '',
-            keywordId: null,
-            folderId: null,
-            folderName: '',
-            domain: '',
-            returnUrl: safeReturnParam,
-            fromUrl: true
+            creator: '', board: '', keyword: '', keywordId: null,
+            folderId: null, folderName: '', domain: '', returnUrl: safeReturnParam, fromUrl: true
           };
           if (creatorParam) {
             ctx.creator = creatorParam.replace(/^@+/, '').trim();
@@ -342,15 +329,8 @@ ${getPinDetailsClientTaxonomyMembers()},
             const segs = p.split('/').filter(Boolean);
             const reserved = new Set(['keywords', 'discover', 'campaigns', 'domains', 'api', 'pin', 'radar', 'creators', 'watchlist', 'settings']);
             const ctx = {
-              source: '',
-              creator: '',
-              board: '',
-              keyword: '',
-              keywordId: null,
-              folderId: null,
-              folderName: '',
-              domain: '',
-              returnUrl: p + refUrl.search
+              source: '', creator: '', board: '', keyword: '', keywordId: null,
+              folderId: null, folderName: '', domain: '', returnUrl: p + refUrl.search
             };
             if (p.startsWith('/discover')) {
               ctx.source = 'discover';
@@ -384,10 +364,10 @@ ${getPinDetailsClientTaxonomyMembers()},
         _hydrateBreadcrumbContext() {
           if (typeof window !== 'undefined' && window.location && window.location.search) {
             try {
-              const rawTab = String(new URLSearchParams(window.location.search).get('tab') || '').trim().toLowerCase();
-              const aliases = { intelligence: 'intelligence', ledger: 'ledger', snapshots: 'ledger', rankings: 'rankings', serp: 'rankings', related: 'related', related_pins: 'related' };
-              if (aliases[rawTab]) this.activeTab = aliases[rawTab];
-              const qpParam = this.cleanHandle(new URLSearchParams(window.location.search).get('quick_peek') || '');
+              const sp = new URLSearchParams(window.location.search);
+              const mappedTab = this._resolveTabAlias(sp.get('tab'));
+              if (mappedTab) this.activeTab = mappedTab;
+              const qpParam = this.cleanHandle(sp.get('quick_peek') || '');
               if (qpParam) this._pendingQuickPeekHandle = qpParam;
             } catch (_) {}
           }

@@ -7,6 +7,7 @@
  */
 
 import { isFatalPgSqlError } from '../../db/retry.mjs';
+import { makeRawSqlFragment as makeRawFrag } from '../../lib/sql-guards.mjs';
 import {
   decodeHtmlEntities,
   normalizePinterestUsername,
@@ -21,11 +22,6 @@ import { parsePositiveWorkspaceId } from '../workspaces/context.mjs';
 import { workspaceOwnsVisiblePinSql } from '../workspaces/pin-admission-sql.mjs';
 
 const CLEAN_CREATOR_EXPR = "LOWER(TRIM(BOTH FROM REPLACE(COALESCE(ump.creator_username, ''), '@', '')))";
-
-function makeRawFrag(sql, text) {
-  if (sql && typeof sql.unsafe === 'function') return sql.unsafe(text);
-  return { __sqlFrag: true, strings: [text], raw: [text], args: [], toString: () => text };
-}
 
 function parseMetaObj(raw) {
   if (!raw) return {};

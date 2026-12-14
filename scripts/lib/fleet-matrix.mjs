@@ -1,17 +1,97 @@
 /**
  * scripts/lib/fleet-matrix.mjs
  *
- * Deterministic modulo partition, dynamic shard sizing, GitHub Actions output/summary,
- * terminal progress bar, and CLI flag parsing helpers for `scripts/lib/fleet-runner.mjs`.
+ * Shared pure leaf primitives for operational scripts & distributed fleets:
+ * - Plain-object, timestamp coercion, numeric rounding/clamping, boolean/CSV parsers
+ * - Deterministic modulo partition, dynamic shard sizing & bounded matrix serialization
+ * - GitHub Actions outputs, step summaries, Markdown tables & fleet stage CLI parsing
  */
 
 import crypto from 'node:crypto';
 import fs from 'node:fs';
+import { toTimestampMs, toIsoOrNull, roundTo } from '../../src/utils.mjs';
+
+export { toTimestampMs, toIsoOrNull, roundTo };
 
 export const DEFAULT_FLEET_WORKER_TOTAL = 20;
 const COMPACT_MATRIX_ITEM_THRESHOLD = 40;
 export const COMPACT_MATRIX_BYTE_THRESHOLD = 220 * 1024;
 const GITHUB_OUTPUT_MATRIX_MAX_BYTES = 256 * 1024;
+
+export function isPlainObject(val) {
+  return Boolean(val && typeof val === 'object' && !Array.isArray(val));
+}
+
+export function formatUtcTimestamp(val, { timeOnly = false, fallback = 'Pending' } = {}) {
+  const iso = toIsoOrNull(val);
+  if (!iso) return fallback;
+  return timeOnly ? `${iso.slice(11, 16)} UTC` : `${iso.replace('T', ' ').slice(0, 16)} UTC`;
+}
+
+export function clampInt(val, fallback, min = null, max = null) {
+  const parsed = parseInt(String(val ?? '').trim(), 10);
+  if (!Number.isFinite(parsed)) return fallback;
+  let out = parsed;
+  if (min !== null && out < min) out = min;
+  if (max !== null && out > max) out = max;
+  return out;
+}
+
+export function toPositiveIntOrNull(val) {
+  if (val === undefined || val === null || val === '') return null;
+  const n = Number(val);
+  return Number.isSafeInteger(n) && n > 0 ? n : null;
+}
+
+export function parseBoolFlag(val, fallback = false) {
+  if (val === undefined || val === null || val === '') return fallback;
+  if (typeof val === 'boolean') return val;
+  const lower = String(val).trim().toLowerCase();
+  if (lower === 'true' || lower === '1' || lower === 'yes' || lower === 'on') return true;
+  if (lower === 'false' || lower === '0' || lower === 'no' || lower === 'off') return false;
+  return fallback;
+}
+
+export function splitCsv(raw, { lower = false, unique = false } = {}) {
+  if (!raw) return [];
+  const items = (Array.isArray(raw) ? raw : String(raw).split(','))
+    .map((s) => {
+      const trimmed = String(s || '').trim();
+      return lower ? trimmed.toLowerCase() : trimmed;
+    })
+    .filter(Boolean);
+  return unique ? Array.from(new Set(items)) : items;
+}
+
+export function parseCsvPositiveInts(raw) {
+  return splitCsv(raw)
+    .map((s) => Number.parseInt(s, 10))
+    .filter((n) => Number.isInteger(n) && n > 0);
+}
+
+export function isWildcardTarget(raw) {
+  const clean = String(raw || '').trim().toLowerCase();
+  return !clean || clean === 'all' || clean === 'cron' || clean === '*';
+}
+
+export function resolveFleetRunToken(env = process.env) {
+  return String(
+    env?.CRAWL_RUN_ID ||
+    (env?.GITHUB_RUN_ID ? `${env.GITHUB_RUN_ID}_${env.GITHUB_RUN_ATTEMPT || '1'}` : null) ||
+    `bucket_${Math.floor(Date.now() / 600000)}`
+  );
+}
+
+export function formatLocaleNumber(num) {
+  const val = Number(num);
+  return Number.isFinite(val) ? val.toLocaleString() : '0';
+}
+
+export function formatSignedDelta(val) {
+  const num = Number(val);
+  if (!Number.isFinite(num) || num === 0) return '—';
+  return num > 0 ? `+${num.toLocaleString()}` : num.toLocaleString();
+}
 
 /**
  * Determines whether a Stage-0 fleet dispatch should emit a compact matrix payload
@@ -48,6 +128,14 @@ export function serializeFleetMatrixJson(
   return { matrixJson, bytes };
 }
 
+function parseBoundedPartitionInt(rawVal, name, min, max) {
+  const parsed = Number(rawVal);
+  if (!Number.isInteger(parsed) || parsed < min || parsed > max) {
+    throw new RangeError(`Invalid ${name} "${rawVal}": must be an integer in [${min}, ${max}].`);
+  }
+  return parsed;
+}
+
 /**
  * Validates and resolves 20-worker modulo slice coordinates (`workerIndex`, `workerTotal`, `workerSlot`).
  * Supports both `WORKER_INDEX`/`WORKER_TOTAL` (0-based) and `SHARD_NUMBER`/`SHARD_TOTAL` (1-based).
@@ -68,34 +156,19 @@ export function resolveWorkerPartition(options = {}) {
 
   let workerIndex = 0;
   let hasExplicitIndex = false;
+  const hasVal = (v) => v !== undefined && v !== null && String(v).trim() !== '';
 
-  if (options.workerIndex !== undefined && options.workerIndex !== null && String(options.workerIndex).trim() !== '') {
-    const parsedIdx = Number(options.workerIndex);
-    if (!Number.isInteger(parsedIdx) || parsedIdx < 0 || parsedIdx >= workerTotal) {
-      throw new RangeError(`Invalid workerIndex "${options.workerIndex}": must be an integer in [0, ${workerTotal - 1}].`);
-    }
-    workerIndex = parsedIdx;
+  if (hasVal(options.workerIndex)) {
+    workerIndex = parseBoundedPartitionInt(options.workerIndex, 'workerIndex', 0, workerTotal - 1);
     hasExplicitIndex = true;
-  } else if (env.SHARD_NUMBER !== undefined && String(env.SHARD_NUMBER).trim() !== '') {
-    const parsedShardNum = Number(env.SHARD_NUMBER);
-    if (!Number.isInteger(parsedShardNum) || parsedShardNum < 1 || parsedShardNum > workerTotal) {
-      throw new RangeError(`Invalid SHARD_NUMBER "${env.SHARD_NUMBER}": must be an integer in [1, ${workerTotal}].`);
-    }
-    workerIndex = parsedShardNum - 1;
+  } else if (hasVal(env.SHARD_NUMBER)) {
+    workerIndex = parseBoundedPartitionInt(env.SHARD_NUMBER, 'SHARD_NUMBER', 1, workerTotal) - 1;
     hasExplicitIndex = true;
-  } else if (env.WORKER_INDEX !== undefined && String(env.WORKER_INDEX).trim() !== '') {
-    const parsedIdx = Number(env.WORKER_INDEX);
-    if (!Number.isInteger(parsedIdx) || parsedIdx < 0 || parsedIdx >= workerTotal) {
-      throw new RangeError(`Invalid WORKER_INDEX "${env.WORKER_INDEX}": must be an integer in [0, ${workerTotal - 1}].`);
-    }
-    workerIndex = parsedIdx;
+  } else if (hasVal(env.WORKER_INDEX)) {
+    workerIndex = parseBoundedPartitionInt(env.WORKER_INDEX, 'WORKER_INDEX', 0, workerTotal - 1);
     hasExplicitIndex = true;
-  } else if (env.SHARD_INDEX !== undefined && String(env.SHARD_INDEX).trim() !== '') {
-    const parsedIdx = Number(env.SHARD_INDEX);
-    if (!Number.isInteger(parsedIdx) || parsedIdx < 0 || parsedIdx >= workerTotal) {
-      throw new RangeError(`Invalid SHARD_INDEX "${env.SHARD_INDEX}": must be an integer in [0, ${workerTotal - 1}].`);
-    }
-    workerIndex = parsedIdx;
+  } else if (hasVal(env.SHARD_INDEX)) {
+    workerIndex = parseBoundedPartitionInt(env.SHARD_INDEX, 'SHARD_INDEX', 0, workerTotal - 1);
     hasExplicitIndex = true;
   }
 

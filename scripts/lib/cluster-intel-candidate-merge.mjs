@@ -6,7 +6,7 @@
  */
 
 import { isFatalPgSqlError } from '../../src/db/retry.mjs';
-import { normalizeCleanDomain } from '../../src/domain/pin-intelligence.mjs';
+import { normalizeCleanDomain } from '../../src/domain/pin-intelligence-domain.mjs';
 import { sanitizeDestinationUrl } from '../../src/domain/wire-sanitizer.mjs';
 import { redactSecrets } from '../../src/http/security-and-response.mjs';
 import { liveMasterPinPredicateSql } from '../../src/lib/live-pin-sql.mjs';
@@ -209,7 +209,7 @@ export async function reloadPostEnrichmentCandidates(sql, {
         ump.is_linkless,
         COALESCE(ump.created_at_pinterest, cgn.pin_created_at) AS pin_created_at,
         CASE WHEN COALESCE(ump.created_at_pinterest, cgn.pin_created_at) IS NOT NULL THEN cgn.age_days ELSE NULL END AS age_days,
-        (NOT ${liveMasterPinPredicateSql(sql, 'ump', { hasVelocityColumn: true })}) AS is_archived_404
+        (NOT ${liveMasterPinPredicateSql(sql, 'ump')}) AS is_archived_404
       FROM candidate_graph_nodes cgn
       LEFT JOIN universal_master_pins ump ON ump.pin_id = cgn.candidate_pin_id
       WHERE cgn.seed_pin_id = ${pinId}
@@ -271,7 +271,7 @@ export async function loadShardedCandidatesForSeed(sql, {
     FROM candidate_graph_nodes cgn
     LEFT JOIN universal_master_pins ump ON ump.pin_id = cgn.candidate_pin_id
     WHERE cgn.seed_pin_id = ${pinId}
-      AND ${liveMasterPinPredicateSql(sql, 'ump', { hasVelocityColumn: true })}
+      AND ${liveMasterPinPredicateSql(sql, 'ump')}
       ${hasShard ? sql`AND ${shardModSql(sql, 'cgn.candidate_pin_id', Number(workerIndex), Number(workerTotal))}` : sql``}
     ORDER BY cgn.candidate_pin_id ASC;
   `;

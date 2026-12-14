@@ -13,14 +13,17 @@
  * - Normalized slug-based cold-cache Pin Inspector SQL (0 hyphenated GIN display-label bugs)
  */
 
-import { formatTagTitleCase } from '../../domain/pin-intelligence.mjs';
+import { toIsoOrNull } from '../../utils.mjs';
+import { formatTagTitleCase } from '../../domain/pin-intelligence-titles.mjs';
 import { interestSlugPgExprSql, slugifyInterestTerm } from '../../domain/interest-slug.mjs';
 import { decodeHtmlEntities, toSafePrimitiveString } from '../../domain/normalizers.mjs';
 import { sanitizeDestinationUrl, sanitizeHttpUrl } from '../../domain/wire-sanitizer.mjs';
 import { toNullableNumber } from '../../lib/validators.mjs';
 import { liveMasterPinPredicateSql, rawJsonbAnnotationTermsSql } from '../../lib/live-pin-sql.mjs';
-import { buildSurfacePinsUnionSql } from './campaign-taxonomy-surface-sql.mjs';
-import { buildKeywordSurfacePinsUnionSql } from './keyword-taxonomy-surface-sql.mjs';
+import {
+  buildSurfacePinsUnionSql,
+  buildKeywordSurfacePinsUnionSql
+} from './campaign-taxonomy-surface-sql.mjs';
 import {
   normalizeTaxonomySurfaceParam,
   runTaxonomyReadTx,
@@ -54,12 +57,6 @@ function buildUnionForScope(sql, opts, surfaceOverride = 'all') {
   return buildSurfacePinsUnionSql(sql, {
     fid: opts.fid, wid: opts.wid, surface: surfaceOverride, includeRelated: opts.includeRelated !== false
   });
-}
-
-function toIsoOrNull(val) {
-  if (!val) return null;
-  const d = val instanceof Date ? val : new Date(val);
-  return Number.isNaN(d.getTime()) ? null : d.toISOString();
 }
 
 function buildClassifiedPinsCtesSql(sql, { unionSql, includeKwIds = true }) {
@@ -97,6 +94,35 @@ function buildClassifiedPinsCtesSql(sql, { unionSql, includeKwIds = true }) {
   `;
 }
 
+function buildSurfacesArrayExprSql(sql) {
+  return sql`ARRAY_REMOVE(ARRAY[
+    CASE WHEN cp.in_active_serp THEN 'active_serp'::text ELSE NULL END,
+    CASE WHEN cp.in_displaced_vault THEN 'displaced_vault'::text ELSE NULL END,
+    CASE WHEN cp.in_newborn THEN 'newborn'::text ELSE NULL END,
+    CASE WHEN cp.in_related THEN 'related'::text ELSE NULL END
+  ], NULL)`;
+}
+
+function buildScopedPinUmpFieldsSql(sql, velExprSql) {
+  return sql`
+    COALESCE(ump.title, cgn_fb.title) AS title, COALESCE(ump.image_url, cgn_fb.image_url) AS image_url,
+    COALESCE(ump.clean_domain, cgn_fb.domain, '') AS domain,
+    COALESCE(ump.destination_url, cgn_fb.destination_url) AS destination_url,
+    COALESCE(ump.save_count, cgn_fb.saves) AS save_count,
+    COALESCE(ump.repin_count, cgn_fb.repins) AS repin_count,
+    COALESCE(ump.created_at_pinterest, cgn_fb.pin_created_at) AS created_at_pinterest,
+    ump.last_scraped_at, ump.updated_at,
+    COALESCE(ump.creator_username, cgn_fb.creator_username) AS creator_username,
+    COALESCE(ump.is_video, cgn_fb.is_video, FALSE) AS is_video,
+    COALESCE(ump.is_product, cgn_fb.is_product, FALSE) AS is_product,
+    ump.creation_method,
+    CASE WHEN sp.is_tombstoned THEN NULL::double precision ELSE ${velExprSql} END AS daily_save_velocity,
+    CASE WHEN sp.is_tombstoned THEN FALSE ELSE COALESCE(ws_vel.is_day1_blocked, FALSE) END AS is_day1_blocked,
+    CASE WHEN sp.is_tombstoned THEN LOWER(BTRIM(COALESCE(NULLIF(ump.metadata->>'deleted_status', ''), NULLIF(ump.metadata->>'status', ''), 'archived_404'))) ELSE NULL::text END AS deleted_status,
+    CASE WHEN sp.is_tombstoned THEN NULLIF(BTRIM(COALESCE(ump.metadata->>'deleted_at', '')), '') ELSE NULL::text END AS deleted_at,
+    COALESCE(ump.visual_annotations, '[]'::jsonb) AS visual_annotations`;
+}
+
 /**
  * Single-pass scoped pin universe + exact 5-surface counts query under `SET LOCAL jit = off`.
  */
@@ -112,7 +138,8 @@ export async function queryScopedTaxonomyUniverse(sql, {
   const cgnFbSql = buildCandidateGraphFallbackLateralSql(sql, wid);
   const velCteSql = buildTaxonomyVelocityCteSql(sql, wid, { pinIdsAlreadyDistinct: true });
   const velJoinSql = buildTaxonomyVelocityJoinSql(sql);
-  const velExprSql = buildEffectiveVelocityExprSql(sql);
+  const pinFieldsSql = buildScopedPinUmpFieldsSql(sql, buildEffectiveVelocityExprSql(sql));
+  const surfacesExprSql = buildSurfacesArrayExprSql(sql);
 
   const rows = await runTaxonomyReadTx(sql, async (tx) => await tx`
     WITH ${classifiedSql},
@@ -132,12 +159,7 @@ export async function queryScopedTaxonomyUniverse(sql, {
              CASE WHEN cp.in_active_serp THEN cp.raw_auth_rank ELSE NULL::int END AS rank_position,
              CASE WHEN cp.in_active_serp THEN cp.raw_guest_rank ELSE NULL::int END AS guest_rank_position,
              CASE WHEN cp.in_displaced_vault AND NOT cp.in_active_serp THEN cp.raw_displaced_rank ELSE NULL::int END AS displaced_rank,
-             ARRAY_REMOVE(ARRAY[
-               CASE WHEN cp.in_active_serp THEN 'active_serp'::text ELSE NULL END,
-               CASE WHEN cp.in_displaced_vault THEN 'displaced_vault'::text ELSE NULL END,
-               CASE WHEN cp.in_newborn THEN 'newborn'::text ELSE NULL END,
-               CASE WHEN cp.in_related THEN 'related'::text ELSE NULL END
-             ], NULL) AS surfaces
+             ${surfacesExprSql} AS surfaces
       FROM classified_pins cp WHERE ${activeFilterSql}
     ),
     ${velCteSql}
@@ -159,22 +181,7 @@ export async function queryScopedTaxonomyUniverse(sql, {
            NULL::int, NULL::int, NULL::int, NULL::int, NULL::int, NULL::int, NULL::int,
            sp.pin_id, sp.kw_ids, sp.surfaces, sp.is_tombstoned, sp.has_annotations,
            sp.rank_position, sp.guest_rank_position, sp.displaced_rank,
-           COALESCE(ump.title, cgn_fb.title) AS title, COALESCE(ump.image_url, cgn_fb.image_url) AS image_url,
-           COALESCE(ump.clean_domain, cgn_fb.domain, '') AS domain,
-           COALESCE(ump.destination_url, cgn_fb.destination_url) AS destination_url,
-           COALESCE(ump.save_count, cgn_fb.saves) AS save_count,
-           COALESCE(ump.repin_count, cgn_fb.repins) AS repin_count,
-           COALESCE(ump.created_at_pinterest, cgn_fb.pin_created_at) AS created_at_pinterest,
-           ump.last_scraped_at, ump.updated_at,
-           COALESCE(ump.creator_username, cgn_fb.creator_username) AS creator_username,
-           COALESCE(ump.is_video, cgn_fb.is_video, FALSE) AS is_video,
-           COALESCE(ump.is_product, cgn_fb.is_product, FALSE) AS is_product,
-           ump.creation_method,
-           CASE WHEN sp.is_tombstoned THEN NULL::double precision ELSE ${velExprSql} END AS daily_save_velocity,
-           CASE WHEN sp.is_tombstoned THEN FALSE ELSE COALESCE(ws_vel.is_day1_blocked, FALSE) END AS is_day1_blocked,
-           CASE WHEN sp.is_tombstoned THEN LOWER(BTRIM(COALESCE(NULLIF(ump.metadata->>'deleted_status', ''), NULLIF(ump.metadata->>'status', ''), 'archived_404'))) ELSE NULL::text END AS deleted_status,
-           CASE WHEN sp.is_tombstoned THEN NULLIF(BTRIM(COALESCE(ump.metadata->>'deleted_at', '')), '') ELSE NULL::text END AS deleted_at,
-           COALESCE(ump.visual_annotations, '[]'::jsonb) AS visual_annotations
+           ${pinFieldsSql}
     FROM scoped_pins sp
     LEFT JOIN universal_master_pins ump ON ump.pin_id = sp.pin_id
     ${cgnFbSql}
@@ -207,16 +214,26 @@ export async function queryScopedKeywordsAndPivots(sql, { scope = 'campaign', fi
   const kwSlugSql = interestSlugPgExprSql(sql, 'tk.keyword');
   const expSlugSql = interestSlugPgExprSql(sql, 'ke.expanded_term');
   const leanPayloadSql = leanTaxonomyPayloadSql(sql);
+  const expScopeCondSql = scope === 'keyword'
+    ? sql`ke.seed_keyword_id = ${kid}`
+    : sql`(ke.folder_id = ${fid} OR ke.seed_keyword_id IN (SELECT kfi.keyword_id FROM keyword_folder_items kfi WHERE kfi.folder_id = ${fid} AND kfi.workspace_id = ${wid}))`;
+  const expPromise = sql`
+    SELECT ke.id, ke.seed_keyword_id, ke.seed_term, ke.expanded_term AS term, ke.expanded_term,
+           NULLIF(BTRIM(ke.display_label), '') AS display_label,
+           ke.source_type, ke.search_volume, ke.interest_id, ke.idea_url, ke.has_taxonomy, ke.expansion_score, ke.routing_status,
+           ${expSlugSql} AS slug, ${leanPayloadSql} AS taxonomy_payload, tc.updated_at AS taxonomy_updated_at
+    FROM keyword_expansions ke
+    LEFT JOIN trends_cache tc ON tc.cache_kind = 'interest_taxonomy' AND tc.country = 'US' AND tc.filter_key = ${expSlugSql}
+    WHERE ke.workspace_id = ${wid} AND ke.routing_status <> 'dismissed' AND ${expScopeCondSql}
+    ORDER BY ke.expansion_score DESC, ke.search_volume DESC NULLS LAST, ke.id DESC LIMIT 400;
+  `;
 
   if (scope === 'keyword') {
     const [seedRows, expRows] = await Promise.all([
       sql`SELECT tk.id AS keyword_id, tk.keyword AS term, tk.canonical_keyword, ${kwSlugSql} AS slug, tk.search_volume, tk.interest_id, tk.seo_breadcrumbs, tk.taxonomy_checked_at, ${leanPayloadSql} AS taxonomy_payload, tc.updated_at AS taxonomy_updated_at
           FROM tracked_keywords tk LEFT JOIN trends_cache tc ON tc.cache_kind = 'interest_taxonomy' AND tc.country = 'US' AND tc.filter_key = ${kwSlugSql}
           WHERE tk.id = ${kid} LIMIT 1;`,
-      sql`SELECT ke.id, ke.seed_keyword_id, ke.seed_term, ke.expanded_term AS term, ke.expanded_term, NULLIF(BTRIM(ke.display_label), '') AS display_label, ke.source_type, ke.search_volume, ke.interest_id, ke.idea_url, ke.has_taxonomy, ke.expansion_score, ke.routing_status, ${expSlugSql} AS slug, ${leanPayloadSql} AS taxonomy_payload, tc.updated_at AS taxonomy_updated_at
-          FROM keyword_expansions ke LEFT JOIN trends_cache tc ON tc.cache_kind = 'interest_taxonomy' AND tc.country = 'US' AND tc.filter_key = ${expSlugSql}
-          WHERE ke.workspace_id = ${wid} AND ke.seed_keyword_id = ${kid} AND ke.routing_status <> 'dismissed'
-          ORDER BY ke.expansion_score DESC, ke.search_volume DESC NULLS LAST, ke.id DESC LIMIT 400;`
+      expPromise
     ]);
     return { seed: Array.isArray(seedRows) ? (seedRows[0] || null) : null, keywords: [], expansions: Array.isArray(expRows) ? expRows : [] };
   }
@@ -230,17 +247,7 @@ export async function queryScopedKeywordsAndPivots(sql, { scope = 'campaign', fi
       WHERE kfi.folder_id = ${fid} AND kfi.workspace_id = ${wid}
       ORDER BY tk.search_volume DESC NULLS LAST, tk.keyword ASC;
     `,
-    sql`
-      SELECT ke.id, ke.seed_keyword_id, ke.seed_term, ke.expanded_term AS term, ke.expanded_term,
-             NULLIF(BTRIM(ke.display_label), '') AS display_label,
-             ke.source_type, ke.search_volume, ke.interest_id, ke.idea_url, ke.has_taxonomy, ke.expansion_score, ke.routing_status,
-             ${expSlugSql} AS slug, ${leanPayloadSql} AS taxonomy_payload, tc.updated_at AS taxonomy_updated_at
-      FROM keyword_expansions ke
-      LEFT JOIN trends_cache tc ON tc.cache_kind = 'interest_taxonomy' AND tc.country = 'US' AND tc.filter_key = ${expSlugSql}
-      WHERE ke.workspace_id = ${wid} AND ke.routing_status <> 'dismissed'
-        AND (ke.folder_id = ${fid} OR ke.seed_keyword_id IN (SELECT kfi.keyword_id FROM keyword_folder_items kfi WHERE kfi.folder_id = ${fid} AND kfi.workspace_id = ${wid}))
-      ORDER BY ke.expansion_score DESC, ke.search_volume DESC NULLS LAST, ke.id DESC LIMIT 400;
-    `
+    expPromise
   ]);
   return { seed: null, keywords: Array.isArray(kwRows) ? kwRows : [], expansions: Array.isArray(expRows) ? expRows : [] };
 }
@@ -299,6 +306,9 @@ export async function queryScopedTaxonomyMatchingPins(sql, {
       ? sql`COALESCE(ump.created_at_pinterest, cgn_fb.pin_created_at) DESC NULLS LAST, ump.created_at_pinterest DESC NULLS LAST, daily_save_velocity DESC NULLS LAST, sp.pin_id ASC`
       : sql`daily_save_velocity DESC NULLS LAST, COALESCE(ump.save_count, cgn_fb.saves) DESC NULLS LAST, sp.pin_id ASC`);
 
+  const pinFieldsSql = buildScopedPinUmpFieldsSql(sql, velExprSql);
+  const surfacesExprSql = buildSurfacesArrayExprSql(sql);
+
   return await runTaxonomyReadTx(sql, async (tx) => await tx`
     WITH ${classifiedSql},
     scoped_pins AS (
@@ -306,30 +316,12 @@ export async function queryScopedTaxonomyMatchingPins(sql, {
              CASE WHEN cp.in_active_serp THEN cp.raw_auth_rank ELSE NULL::int END AS best_rank,
              CASE WHEN cp.in_active_serp THEN cp.raw_guest_rank ELSE NULL::int END AS guest_rank_position,
              CASE WHEN cp.in_displaced_vault AND NOT cp.in_active_serp THEN cp.raw_displaced_rank ELSE NULL::int END AS displaced_rank,
-             ARRAY_REMOVE(ARRAY[
-               CASE WHEN cp.in_active_serp THEN 'active_serp'::text ELSE NULL END,
-               CASE WHEN cp.in_displaced_vault THEN 'displaced_vault'::text ELSE NULL END,
-               CASE WHEN cp.in_newborn THEN 'newborn'::text ELSE NULL END,
-               CASE WHEN cp.in_related THEN 'related'::text ELSE NULL END
-             ], NULL) AS surfaces
+             ${surfacesExprSql} AS surfaces
       FROM classified_pins cp WHERE ${activeFilterSql}
     ),
     ${velCteSql}
     SELECT sp.pin_id, sp.best_rank AS rank_position, sp.guest_rank_position, sp.displaced_rank, sp.surfaces, sp.is_tombstoned,
-           COALESCE(ump.title, cgn_fb.title) AS title, COALESCE(ump.image_url, cgn_fb.image_url) AS image_url,
-           COALESCE(ump.clean_domain, cgn_fb.domain, '') AS domain,
-           COALESCE(ump.destination_url, cgn_fb.destination_url) AS destination_url,
-           COALESCE(ump.save_count, cgn_fb.saves) AS save_count, COALESCE(ump.repin_count, cgn_fb.repins) AS repin_count,
-           COALESCE(ump.created_at_pinterest, cgn_fb.pin_created_at) AS created_at_pinterest,
-           ump.last_scraped_at, ump.updated_at,
-           COALESCE(ump.creator_username, cgn_fb.creator_username) AS creator_username,
-           COALESCE(ump.is_video, cgn_fb.is_video, FALSE) AS is_video, COALESCE(ump.is_product, cgn_fb.is_product, FALSE) AS is_product,
-           ump.creation_method,
-           CASE WHEN sp.is_tombstoned THEN NULL::double precision ELSE ${velExprSql} END AS daily_save_velocity,
-           CASE WHEN sp.is_tombstoned THEN FALSE ELSE COALESCE(ws_vel.is_day1_blocked, FALSE) END AS is_day1_blocked,
-           CASE WHEN sp.is_tombstoned THEN LOWER(BTRIM(COALESCE(NULLIF(ump.metadata->>'deleted_status', ''), NULLIF(ump.metadata->>'status', ''), 'archived_404'))) ELSE NULL::text END AS deleted_status,
-           CASE WHEN sp.is_tombstoned THEN NULLIF(BTRIM(COALESCE(ump.metadata->>'deleted_at', '')), '') ELSE NULL::text END AS deleted_at,
-           COALESCE(ump.visual_annotations, '[]'::jsonb) AS visual_annotations,
+           ${pinFieldsSql},
            COUNT(*) OVER()::int AS total_matching
     FROM scoped_pins sp
     LEFT JOIN universal_master_pins ump ON ump.pin_id = sp.pin_id

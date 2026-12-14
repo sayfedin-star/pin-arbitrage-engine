@@ -3,6 +3,8 @@
  * (`src/ui/pin-details/view-ledger-rankings.mjs`, <= 345 LOC)
  */
 
+import { renderPdIcon } from '../shared/svg-icons.mjs';
+
 export function getPinDetailsLedgerAndRankingsHtml() {
   return `
         <!-- TAB 2: SNAPSHOT LOG -->
@@ -75,7 +77,7 @@ export function getPinDetailsLedgerAndRankingsHtml() {
                           :aria-label="'Toggle keyword details for ' + day.snapshot_date"
                           class="p-1 rounded pd-m cursor-pointer"
                         >
-                          <svg class="w-4 h-4 transition-transform duration-200 pd-ic" :class="isDayExpanded(getDayRowKey(day)) ? 'rotate-90 pd-i' : ''" aria-hidden="true"><use href="#pd-chev-r"/></svg>
+                          ${renderPdIcon('chev-r', 'w-4 h-4 transition-transform duration-200', ':class="isDayExpanded(getDayRowKey(day)) ? \'rotate-90 pd-i\' : \'\'"')}
                         </button>
                       </td>
 
@@ -161,7 +163,7 @@ export function getPinDetailsLedgerAndRankingsHtml() {
                           aria-label="Remove snapshot row"
                           title="Remove this snapshot row"
                         >
-                          <svg class="w-3.5 h-3.5 pd-ic" aria-hidden="true"><use href="#pd-trash"/></svg>
+                          ${renderPdIcon('trash', 'w-3.5 h-3.5')}
                         </button>
                       </td>
                     </tr>
@@ -221,7 +223,7 @@ export function getPinDetailsLedgerAndRankingsHtml() {
                                           aria-label="Remove keyword ranking"
                                           title="Remove keyword ranking"
                                         >
-                                          <svg class="w-3.5 h-3.5 pd-ic" aria-hidden="true"><use href="#pd-x"/></svg>
+                                          ${renderPdIcon('x', 'w-3.5 h-3.5')}
                                         </button>
                                       </td>
                                     </tr>

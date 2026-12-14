@@ -8,15 +8,15 @@
  * - 1 Sticky Right-Pane Pin Inspector (1:1 ALL-SLUGS parity, up to 100 tags, Creation Method, Removed · 404, Last Synced)
  */
 import { compactHtmlFragment } from '../shared-head.mjs';
+import { renderSvgIcon } from './svg-icons.mjs';
 
 const F = 'kw-rf';
 const CARD = 'kw-s rounded-2xl shadow-xs';
 const INP = 'rounded-lg kw-s kw-i text-xs';
-const S0 = 'viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" aria-hidden="true"';
-const SVG_SYNC = `<svg class="w-3.5 h-3.5 shrink-0" :class="taxStudioSyncing ? 'animate-spin' : ''" ${S0}><path d="M21 12a9 9 0 0 0-9-9 9.75 9.75 0 0 0-6.74 2.74L3 8"/><path d="M3 3v5h5"/><path d="M3 12a9 9 0 0 0 9 9 9.75 9.75 0 0 0 6.74-2.74L21 16"/><path d="M16 16h5v5"/></svg>`;
-const SVG_CHEV = `<svg class="w-3 h-3 shrink-0 transition-transform" ${S0}><path d="m9 18 6-6-6-6"/></svg>`;
-const SVG_IMG = `<svg class="w-4 h-4 kw-m" ${S0}><rect width="18" height="18" x="3" y="3" rx="2"/><circle cx="9" cy="9" r="2"/><path d="m21 15-3.1-3.1a2 2 0 0 0-2.8 0L6 21"/></svg>`;
-const SVG_SEARCH = `<svg class="w-3.5 h-3.5 kw-m absolute left-2.5 top-2 pointer-events-none" ${S0}><circle cx="11" cy="11" r="8"/><path d="m21 21-4.3-4.3"/></svg>`;
+const SVG_SYNC = renderSvgIcon('sync', { className: 'w-3.5 h-3.5 shrink-0', attrs: `:class="taxStudioSyncing ? 'animate-spin' : ''"` });
+const SVG_CHEV = renderSvgIcon('chev-r', { className: 'w-3 h-3 shrink-0 transition-transform' });
+const SVG_IMG = renderSvgIcon('image', { className: 'w-4 h-4 kw-m' });
+const SVG_SEARCH = renderSvgIcon('search', { className: 'w-3.5 h-3.5 kw-m absolute left-2.5 top-2 pointer-events-none' });
 const TH = 'px-3 py-2';
 const THR = 'px-2.5 py-2 text-right';
 const TDR = 'px-2.5 py-2 text-right kw-n whitespace-nowrap';

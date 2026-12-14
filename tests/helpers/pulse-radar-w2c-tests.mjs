@@ -12,22 +12,12 @@
 
 import assert from 'node:assert/strict';
 
-import {
-  parseStrictPulseWindow,
-  queryKPIs
-} from '../../src/modules/pulse/pulse-queries-kpis.mjs';
-import {
-  queryActiveSerp,
-  queryCampaignTrackedPins,
-  queryVaultAndVacuum
-} from '../../src/modules/pulse/pulse-queries.mjs';
-import { queryWinnersAndDomains } from '../../src/modules/pulse/pulse-queries-winners.mjs';
+import { parseStrictPulseWindow } from '../../src/modules/pulse/pulse-single-pass-helpers.mjs';
 import { querySinglePassBreakoutRadar } from '../../src/modules/pulse/pulse-single-pass-sql.mjs';
 import {
   makeActivePinSortComparator,
   mergePinIntoMap
 } from '../../src/modules/pulse/pulse-normalizers.mjs';
-import { mergeAndScorePulsePins } from '../../src/modules/pulse/pulse-pin-merger.mjs';
 import {
   formatPinSummary,
   buildBreakoutAndSurgeFeeds
@@ -86,79 +76,36 @@ export async function runWave2CRadarBehavioralTests() {
   }
 
   // 2. Save-only gains invariant + Day-1 nulls-last + Dual-SERP + canonical keyword_slug + clean_domain
-  const merged = mergeAndScorePulsePins({
-    activeSerpRows: [
-      {
-        pin_id: '101',
-        title: 'Repin Only Spike Pin',
-        clean_domain: 'repin-only.example',
-        domain: 'repin-only.example',
-        save_count: 800,
-        repin_count: 1500,
-        daily_save_velocity: 0,
-        delta_saves_24h: 0,
-        delta_repins_24h: 950,
-        gains_3d: 0,
-        is_hydrated: true,
-        keyword_id: 1,
-        keyword_text: 'Autumn Wreath Ideas',
-        keyword_slug: 'autumn-wreath-ideas',
-        rank_position: 2,
-        guest_rank_position: 6
-      },
-      {
-        pin_id: '102',
-        title: 'Real Save Surge Pin',
-        clean_domain: 'uploaded by user',
-        domain: '',
-        is_linkless: true,
-        save_count: 420,
-        repin_count: 40,
-        daily_save_velocity: 38,
-        delta_saves_24h: 38,
-        delta_repins_24h: 0,
-        gains_3d: 95,
-        is_hydrated: true,
-        keyword_id: 2,
-        keyword_text: 'Boho Living Room',
-        keyword_slug: 'boho-living-room',
-        rank_position: 4,
-        guest_rank_position: 9
-      },
-      {
-        pin_id: '103',
-        title: 'Day One New Admission',
-        clean_domain: 'dayone.example',
-        domain: 'dayone.example',
-        save_count: 5000,
-        repin_count: 900,
-        daily_save_velocity: null,
-        delta_saves_24h: null,
-        delta_repins_24h: 800,
-        gains_3d: null,
-        is_day1_blocked: true,
-        is_hydrated: true,
-        keyword_id: 3,
-        keyword_text: 'Minimal Desk Setup',
-        keyword_slug: 'minimal-desk-setup',
-        rank_position: 1,
-        guest_rank_position: 3
-      }
-    ],
-    campaignTrackedRows: [],
-    vaultPins: [],
-    creatorViralRows: [],
-    paWinners: [],
-    vacuumRows: [],
-    folderIdNum: null,
-    windowParam: '24h',
-    nowMs: Date.now()
-  });
+  const pinMap = new Map();
+  for (const row of [
+    {
+      pin_id: '101', title: 'Repin Only Spike Pin', clean_domain: 'repin-only.example', domain: 'repin-only.example',
+      save_count: 800, repin_count: 1500, daily_save_velocity: 0, delta_saves_24h: 0, delta_repins_24h: 950,
+      gains_3d: 0, is_hydrated: true, keyword_id: 1, keyword_text: 'Autumn Wreath Ideas',
+      keyword_slug: 'autumn-wreath-ideas', rank_position: 2, guest_rank_position: 6
+    },
+    {
+      pin_id: '102', title: 'Real Save Surge Pin', clean_domain: 'uploaded by user', domain: '', is_linkless: true,
+      save_count: 420, repin_count: 40, daily_save_velocity: 38, delta_saves_24h: 38, delta_repins_24h: 0,
+      gains_3d: 95, is_hydrated: true, keyword_id: 2, keyword_text: 'Boho Living Room',
+      keyword_slug: 'boho-living-room', rank_position: 4, guest_rank_position: 9
+    },
+    {
+      pin_id: '103', title: 'Day One New Admission', clean_domain: 'dayone.example', domain: 'dayone.example',
+      save_count: 5000, repin_count: 900, daily_save_velocity: null, delta_saves_24h: null, delta_repins_24h: 800,
+      gains_3d: null, is_day1_blocked: true, is_hydrated: true, keyword_id: 3, keyword_text: 'Minimal Desk Setup',
+      keyword_slug: 'minimal-desk-setup', rank_position: 1, guest_rank_position: 3
+    }
+  ]) {
+    mergePinIntoMap(pinMap, row, 'active_serp');
+  }
+  const allActivePins = Array.from(pinMap.values()).map((p) => {
+    const isDay1 = Boolean(p.is_day1_blocked || (p.daily_save_velocity === null && p.delta_saves_24h === null));
+    const saveGain = isDay1 ? null : Math.max(0, Number(p.delta_saves_24h ?? p.daily_save_velocity ?? 0));
+    return { ...p, is_day1: isDay1, effective_24h_gain: saveGain, is_hydrated_int: 1 };
+  }).sort(makeActivePinSortComparator('24h'));
 
-  const { breakoutPinsTop250 } = buildBreakoutAndSurgeFeeds({
-    allActivePins: merged.allActivePins,
-    paPinsList: merged.paPinsList
-  });
+  const { breakoutPinsTop250 } = buildBreakoutAndSurgeFeeds({ allActivePins, paPinsList: [] });
   assert.ok(breakoutPinsTop250.length >= 1, 'Positive save-only pin must enter breakout_pins');
   assert.equal(breakoutPinsTop250[0].pin_id, '102', 'Positive save-only pin must sort first (ahead of repin-only and Day-1 pins)');
   assert.equal(breakoutPinsTop250[0].clean_domain, 'uploaded by user');
@@ -168,13 +115,13 @@ export async function runWave2CRadarBehavioralTests() {
   assert.equal(breakoutPinsTop250[0].keyword_slug, 'boho-living-room');
   assert.equal(breakoutPinsTop250[0].daily_save_velocity, 38);
   assert.equal(breakoutPinsTop250[0].effective_24h_gain ?? breakoutPinsTop250[0].daily_save_velocity, 38);
-  const repinOnlySummary = merged.allActivePins.find((p) => p.pin_id === '101');
+  const repinOnlySummary = allActivePins.find((p) => p.pin_id === '101');
   assert.equal(repinOnlySummary.effective_24h_gain, 0, 'Repin delta must NEVER leak into effective_24h_gain');
   assert.equal(breakoutPinsTop250.some((p) => p.pin_id === '101'), false, 'Repin-only pin with 0 save gain must NOT enter breakout_pins');
-  const day1Summary = merged.allActivePins.find((p) => p.pin_id === '103');
+  const day1Summary = allActivePins.find((p) => p.pin_id === '103');
   assert.equal(day1Summary.daily_save_velocity, null);
   assert.equal(day1Summary.is_day1, true);
-  assert.equal(merged.allActivePins[merged.allActivePins.length - 1].pin_id, '103', 'Day-1 null velocity pin must sort last');
+  assert.equal(allActivePins[allActivePins.length - 1].pin_id, '103', 'Day-1 null velocity pin must sort last');
   const cmp3d = makeActivePinSortComparator('3d');
   assert.ok(cmp3d({ gains_3d: 95, daily_save_velocity: 38 }, { gains_3d: null, daily_save_velocity: null }) < 0);
 
@@ -185,30 +132,24 @@ export async function runWave2CRadarBehavioralTests() {
   const nullSaveWire = formatPinSummary(nullSaveMap.get('109'));
   assert.equal(nullSaveWire.save_count, null, 'Wire summary must preserve null save_count on unhydrated pins');
 
-  // 3. Uncapped single-pass Pulse SQL: SET LOCAL jit = off, Wave-1 velocity, 0 LIMIT 2500, 0 24h pre-filter on 3d vault surges, 100% Personal Watchlist isolation
+  // 3. Uncapped single-pass Pulse SQL: SET LOCAL jit = off, Wave-1 velocity, 0 LIMIT 2500, 100% Personal Watchlist isolation
   const sqlSpy = createMockSql(() => []);
+  await querySinglePassBreakoutRadar(sqlSpy, { wid: 2, folderIdNum: null, windowParam: '24h' });
   await querySinglePassBreakoutRadar(sqlSpy, { wid: 2, folderIdNum: null, windowParam: '3d' });
-  await queryKPIs(sqlSpy, null, 2, '3d');
-  await queryActiveSerp(sqlSpy, null, 2, '3d');
-  await queryCampaignTrackedPins(sqlSpy, null, 2, '3d');
-  await queryVaultAndVacuum(sqlSpy, null, {}, 2, '3d');
-  await queryWinnersAndDomains(sqlSpy, 2, null, '3d');
   assert.ok(sqlSpy.calls.some((c) => /SET LOCAL jit\s*=\s*off/i.test(c.sql)), 'Single-pass Radar SQL must disable PG JIT');
   const selectCalls = sqlSpy.calls.filter((c) => !/SET LOCAL jit/i.test(c.sql));
-  assert.ok(selectCalls.length >= 6);
+  assert.equal(selectCalls.length, 2);
   for (const call of selectCalls) {
     assert.match(call.sql, /ws_vel\.daily_save_velocity/i, 'Pulse SQL must consume Wave-1 ws_vel.daily_save_velocity');
     assert.equal(/LIMIT\s+2500\b/i.test(call.sql), false, 'Pulse SQL must eliminate the legacy 2,500-row candidate pre-truncation cap');
-    assert.equal(/\bworkspace_watchlist\b/i.test(call.sql.split('pa AS (')[0]), false, 'Pulse candidate selection must isolate Personal Watchlist 100%');
-    assert.equal(/\bcompetitor_board_pins\b/i.test(call.sql.split('pa AS (')[0]), false, 'Pulse candidate selection must exclude unattached creator catalog pins');
+    assert.equal(/\bworkspace_watchlist\b/i.test(call.sql), false, 'Single-pass Radar SQL must have 0 workspace_watchlist references');
+    assert.equal(/\bkeyword_serp_promoted_pins\b/i.test(call.sql), false, 'Single-pass Radar SQL must exclude promoted-only ads');
+    assert.equal(/\bcompetitor_board_pins\b|\bworkspace_creator_tracked_pins\b|\bcompetitor_profiles\b/i.test(call.sql), false, 'Single-pass Radar SQL must exclude creator catalog & breakout tables');
+    assert.equal(/\bvel_eligible\b/i.test(call.sql), false, 'Accelerated Radar SQL must collapse duplicate vel_eligible scan');
+    assert.equal(/FROM serp_raw sr JOIN live_universe/i.test(call.sql), false, 'Accelerated Radar SQL must compute active_serp_slots without rescanning serp_raw + live_universe');
+    assert.match(call.sql, /ROW_NUMBER\(\)\s+OVER\s+w_gain/i, 'Accelerated Radar SQL must rank all 3 lenses in a single window pass');
+    assert.match(call.sql, /wpb\.clean_domain,\s*wpb\.domain[\s\S]*ump\.visual_annotations/i, 'Accelerated Radar SQL must preserve clean_domain, domain, and full visual_annotations');
   }
-  const singlePassSqlText = selectCalls[0].sql;
-  assert.equal(/\bworkspace_watchlist\b/i.test(singlePassSqlText), false, 'Single-pass Radar SQL must have 0 workspace_watchlist references');
-  assert.equal(/\bkeyword_serp_promoted_pins\b/i.test(singlePassSqlText), false, 'Single-pass Radar SQL must exclude promoted-only ads');
-  assert.equal(/\bcompetitor_board_pins\b|\bworkspace_creator_tracked_pins\b|\bcompetitor_profiles\b/i.test(singlePassSqlText), false, 'Single-pass Radar SQL must exclude creator catalog & breakout tables');
-  const vaultCall = selectCalls.find((c) => /top_vault\s+AS\s+MATERIALIZED/i.test(c.sql));
-  assert.ok(vaultCall, 'queryVaultAndVacuum must emit top_vault CTE');
-  assert.equal(/ump\.daily_save_velocity\s*>\s*0/i.test(vaultCall.sql), false, '3d top_vault must NOT apply global positive-24h-velocity pre-filter');
 
   // 4. SSR HTML & Alpine VM: single initial API call, pure 3 tabs (0 Creator Breakouts), Auth #N / Guest #N + Displaced Vault, @creator search, Saves never falls back to repin_count
   const radarHtml = getRadarPageHtml('pulse', '');

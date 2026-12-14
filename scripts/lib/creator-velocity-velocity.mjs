@@ -5,7 +5,7 @@
  * 7-day empty-annotation cooldowns, and normalized 24h velocity calculation for Creator Fleet.
  */
 
-import { calculateDailyVelocity } from '../../src/lib/math.mjs';
+import { calculateDailyVelocity } from '../../src/lib/math-scoring.mjs';
 import { liveMasterPinPredicateSql } from '../../src/lib/live-pin-sql.mjs';
 import {
   normalizeEmptyAnnotationRetryEnabled,

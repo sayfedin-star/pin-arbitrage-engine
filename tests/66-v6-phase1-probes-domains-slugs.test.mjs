@@ -17,9 +17,8 @@ import { buildTaxonomyProbePinsSql } from '../src/modules/fanout/taxonomy-due-po
 import { countDueCreatorMetricsTargets, loadDueCreatorMetricsTargets } from '../scripts/lib/creator-profile-metrics-queries.mjs';
 import { collectShardedGlobalDueTerms } from '../scripts/lib/taxonomy-harvester-queries.mjs';
 import { ensureKeywordTaxonomySynced } from '../src/modules/keywords/taxonomy-service.mjs';
-import { queryCampaignSurfaceCounts, queryCampaignScopedPinMetrics, buildSurfacePinsUnionSql } from '../src/modules/keywords/campaign-taxonomy-sql.mjs';
-import { queryCampaignTaxonomyMatchingPins, formatCampaignTaxonomyPinRow } from '../src/modules/keywords/campaign-taxonomy-pins-sql.mjs';
-import { queryKeywordScopedPinMetrics, queryKeywordSurfaceAnnotations } from '../src/modules/keywords/keyword-taxonomy-sql.mjs';
+import { buildSurfacePinsUnionSql } from '../src/modules/keywords/campaign-taxonomy-surface-sql.mjs';
+import { queryScopedTaxonomyUniverse, queryScopedTaxonomyMatchingPins, formatScopedTaxonomyPinCard } from '../src/modules/keywords/scoped-taxonomy-sql.mjs';
 import { resolveFullPhraseAndModifierChip } from '../src/modules/keywords/campaign-taxonomy-helpers.mjs';
 import { indexAndMineScopedPins } from '../src/modules/keywords/scoped-taxonomy-apriori.mjs';
 import { getKeywordsClientStudioV6Members } from '../src/ui/keywords/keywords-client-studio-v6.mjs';
@@ -188,22 +187,20 @@ describe('66B. Single-Pass Slugification, Browser Studio Parity & Taxonomy S8-2 
     const taxSql = createMockSql(() => []);
     const unionFrag = buildSurfacePinsUnionSql(taxSql, { fid: 5, wid: 1, surface: 'all' });
     assert.equal(/folder_competitor_items|keyword_serp_promoted_pins|workspace_watchlist/i.test(unionFrag.text), false, '5-surface union must purge creators, promoted ads & watchlist');
-    await queryCampaignSurfaceCounts(taxSql, { fid: 5, wid: 1 });
-    await queryCampaignScopedPinMetrics(taxSql, { fid: 5, wid: 1 });
-    await queryCampaignTaxonomyMatchingPins(taxSql, { fid: 5, wid: 1, tags: ['men-39-s-fashion'], mode: 'all' });
-    await queryCampaignTaxonomyMatchingPins(taxSql, { fid: 5, wid: 1, mode: 'zero_annotations' });
-    await queryKeywordScopedPinMetrics(taxSql, { kid: 9, wid: 1 });
-    await queryKeywordSurfaceAnnotations(taxSql, { kid: 9, wid: 1 });
+    await queryScopedTaxonomyUniverse(taxSql, { scope: 'campaign', fid: 5, wid: 1, surface: 'all' });
+    await queryScopedTaxonomyMatchingPins(taxSql, { scope: 'campaign', fid: 5, wid: 1, tags: ['men-39-s-fashion'], mode: 'all' });
+    await queryScopedTaxonomyMatchingPins(taxSql, { scope: 'campaign', fid: 5, wid: 1, mode: 'zero_annotations' });
+    await queryScopedTaxonomyUniverse(taxSql, { scope: 'keyword', kid: 9, wid: 1, surface: 'all' });
     const allTaxSql = taxSql.calls.map((c) => c.sql).join('\n');
     assert.equal(/pae_extract_annotation_tags/i.test(allTaxSql), false);
     assert.equal(/cgn_fb\.daily_velocity/i.test(allTaxSql), false, 'S8-2: must remove cgn_fb.daily_velocity lifetime fallback');
     assert.match(allTaxSql, /deleted_status/i, 'S2-4: taxonomy SQL must detect tombstoned pins');
-    const pinFmt = formatCampaignTaxonomyPinRow(
+    const pinFmt = formatScopedTaxonomyPinCard(
       { pin_id: '77000000000201', title: 'Live', visual_annotations: [{ name: "men&amp;#39;s fashion" }, 12345], surfaces: ['active_serp'] },
       { fid: 5, matchSlugSet: new Set(['men-39-s-fashion', '12345']), mode: 'all' }
     );
-    assert.deepEqual(pinFmt.matching_tags, ["Men&#39;s Fashion"], 'S3-3: formatCampaignTaxonomyPinRow must match raw single-pass slug and ignore numeric primitives');
-    const pinFmtDouble = formatCampaignTaxonomyPinRow(
+    assert.deepEqual(pinFmt.matching_tags, ["Men&#39;s Fashion"], 'S3-3: formatScopedTaxonomyPinCard must match raw single-pass slug and ignore numeric primitives');
+    const pinFmtDouble = formatScopedTaxonomyPinCard(
       { pin_id: '77000000000201', title: 'Live', visual_annotations: [{ name: "men&amp;#39;s fashion" }, 12345], surfaces: ['active_serp'] },
       { fid: 5, matchSlugSet: new Set(['mens-fashion']), mode: 'all' }
     );

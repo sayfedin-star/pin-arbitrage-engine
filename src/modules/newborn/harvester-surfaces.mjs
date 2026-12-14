@@ -61,6 +61,13 @@ export async function runDiscoverySurfacePaths({
   const surfacesCfg = settings.discovery.surfaces;
   let discoveryHalted = false;
   const guestE1Queue = [];
+  const ingestPinsWithRoot = (pins, rawRoot) => {
+    const rootQ = String(rawRoot || '').trim().toLowerCase();
+    for (const p of (pins || [])) {
+      if (p && typeof p === 'object' && rootQ && !p.root_seed_query) p.root_seed_query = rootQ;
+      ingestCandidate(p);
+    }
+  };
 
   try {
     const shouldResolveRunIdeaPage = cleanSeeds.length > 0 && !signal?.aborted &&
@@ -156,11 +163,7 @@ export async function runDiscoverySurfacePaths({
             }
           });
           funnel.pages_scrolled += Math.max(0, Number(serpRes.pages_fetched || 0) - serpPagesReported);
-          const rootQ = String(q || '').trim().toLowerCase();
-          for (const p of (serpRes.pins || [])) {
-            if (p && typeof p === 'object' && rootQ && !p.root_seed_query) p.root_seed_query = rootQ;
-            ingestCandidate(p);
-          }
+          ingestPinsWithRoot(serpRes.pins, q);
           const discoveredGuides = serpRes.ranked_guides || serpRes.capsules || [];
           for (const cap of discoveredGuides) {
             if (cap?.term) discoveredCapsules.add(`${q} ${cap.term}`.trim().toLowerCase());
@@ -221,22 +224,23 @@ export async function runDiscoverySurfacePaths({
         if (boardsToExpand.length === 0 || signal?.aborted || discoveryHalted) return;
 
         const boardSem = new Semaphore(5);
-        if (surfacesCfg.board_feed?.enabled === true) {
+        const runBoardFeedBatch = async (feedOpts) => {
           surfacesExecuted.push('board_feed');
           await Promise.all(boardsToExpand.map((board) => boardSem.run(async () => {
             if (signal?.aborted || discoveryHalted) return;
-            const bfRes = await harvestBoardFeedSurface(router, board, {
-              maxPages: surfacesCfg.board_feed.max_pages, pageSize: surfacesCfg.board_feed.page_size || 250,
-              targetPins: surfacesCfg.board_feed.target_pins_per_board ?? null, signal
-            });
+            const bfRes = await harvestBoardFeedSurface(router, board, { ...feedOpts, signal });
             funnel.boards_scanned++;
             funnel.pages_scrolled += Number(bfRes.pages_fetched || 0);
-            const bRoot = String(board?.seed_query || '').trim().toLowerCase();
-            for (const p of (bfRes.pins || [])) {
-              if (p && typeof p === 'object' && bRoot && !p.root_seed_query) p.root_seed_query = bRoot;
-              ingestCandidate(p);
-            }
+            ingestPinsWithRoot(bfRes.pins, board?.seed_query);
           })));
+        };
+
+        if (surfacesCfg.board_feed?.enabled === true) {
+          await runBoardFeedBatch({
+            maxPages: surfacesCfg.board_feed.max_pages,
+            pageSize: surfacesCfg.board_feed.page_size || 250,
+            targetPins: surfacesCfg.board_feed.target_pins_per_board ?? null
+          });
         }
 
         if (surfacesCfg.board_more_ideas?.enabled && !signal?.aborted && !discoveryHalted) {
@@ -253,29 +257,15 @@ export async function runDiscoverySurfacePaths({
               });
               if (!surfacesCfg.board_feed?.enabled) funnel.boards_scanned++;
               funnel.pages_scrolled += Number(bmiRes.pages_fetched || 0);
-              const bRoot = String(board?.seed_query || '').trim().toLowerCase();
-              for (const p of (bmiRes.pins || [])) {
-                if (p && typeof p === 'object' && bRoot && !p.root_seed_query) p.root_seed_query = bRoot;
-                ingestCandidate(p);
-              }
+              ingestPinsWithRoot(bmiRes.pins, board?.seed_query);
               if (bmiRes.skipped_auth_only) authSkippedMoreIdeas = true;
             })));
           } else if (!surfacesCfg.board_feed?.enabled) {
-            surfacesExecuted.push('board_feed');
-            await Promise.all(boardsToExpand.map((board) => boardSem.run(async () => {
-              if (signal?.aborted || discoveryHalted) return;
-              const bfRes = await harvestBoardFeedSurface(router, board, {
-                maxPages: Math.max(1, Math.min(20, Math.ceil(moreIdeasTargetPins / 100) + 1)), pageSize: 250,
-                targetPins: moreIdeasTargetPins, signal
-              });
-              funnel.boards_scanned++;
-              funnel.pages_scrolled += Number(bfRes.pages_fetched || 0);
-              const bRoot = String(board?.seed_query || '').trim().toLowerCase();
-              for (const p of (bfRes.pins || [])) {
-                if (p && typeof p === 'object' && bRoot && !p.root_seed_query) p.root_seed_query = bRoot;
-                ingestCandidate(p);
-              }
-            })));
+            await runBoardFeedBatch({
+              maxPages: Math.max(1, Math.min(20, Math.ceil(moreIdeasTargetPins / 100) + 1)),
+              pageSize: 250,
+              targetPins: moreIdeasTargetPins
+            });
           }
         }
       }));

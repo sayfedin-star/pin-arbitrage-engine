@@ -1,105 +1,249 @@
 /**
  * tests/helpers/t05-phase4a1-switches-egress-tests.mjs
  *
- * Suite 05: Phase 4A.1 P1-2/P1-3 legacy source_type coercion, 3-switch gates, and Zero-VPS-Egress tests.
+ * Suite 05: Phase 4A.1 forensic remediations — XSS URL rejection, NULL age & Headers guards,
+ * legacy source_type coercion, 3-switch gates, and Zero-VPS-Egress intake dispatch.
  */
 
 import assert from 'node:assert/strict';
+import { formatCapsuleTerm } from '../../src/modules/keywords/expansion-engine.mjs';
+import { planSeedDedupAndReuse } from '../../src/modules/related-pins/rule-evaluator.mjs';
+import {
+  normalizeHeadersToPlainObject,
+  stripAllCookiesFromHeaders,
+  resolveUrlCookieZone
+} from '../../src/modules/newborn/cookie-router.mjs';
+import { buildPreparedSerpPins } from '../../src/modules/keywords/serp-crawler-enrich.mjs';
+import { stageSerpNewbornDualCapture } from '../../src/modules/keywords/serp-crawler-post.mjs';
+import { markCampaignPinGraphSeedStatus } from '../../scripts/lib/cluster-intel-campaign.mjs';
+import { detectEngineProvenance } from '../../scripts/lib/cluster-intel-scoring.mjs';
+import {
+  extractCreatorAndLinkMeta,
+  normalizeCandidateGraphEdge,
+  upsertCandidateGraphEdges
+} from '../../src/modules/related-pins/graph-writer.mjs';
+import { buildFolderCrossoverMatrix } from '../../src/modules/keywords/folders-crossover-builders.mjs';
+import { sanitizePopularPinsList } from '../../src/modules/keywords/trends-popular-pins.mjs';
 import { runModularKeywordIntake } from '../../src/modules/keywords/intake-orchestrator.mjs';
 import { runKeywordFleetDispatch } from '../../scripts/lib/keyword-fleet-dispatch.mjs';
 import { runGlobalKeywordSweepMode } from '../../scripts/lib/keyword-velocity-mode-a.mjs';
 import {
   clearInterestVolumeCaches,
-  fetchPinterestTrends
+  fetchPinterestTrends,
+  fetchPinterestTrendsPopularPins
 } from '../../src/modules/keywords/trends-service.mjs';
-import {
-  TEST_API_KEY,
-  createMockSql,
-  makeTestApp,
-  withMockedGlobalFetch
-} from './mock-harness.mjs';
+import { createMockSql, withMockedGlobalFetch } from './mock-harness.mjs';
+import { GH_ENV, wsHeaders, jsonRes, withApp } from './t05-quotas-crossover-tests.mjs';
+
+export async function runPhase4A1XssUrlRejectionTests() {
+  const xssUrl = '&#106;avascript:alert(1)';
+  const xssMixed = '&#x6A;avascript:alert(2)';
+
+  // 1. serp-crawler-enrich: post-decode XSS link rejected, pinner.full_name decoded, omitted follower_count stays null
+  const serpPrepared = buildPreparedSerpPins({
+    rawResults: [{
+      id: '920000000001', type: 'pin', title: 'Tom &amp; Jerry Pasta&#174;',
+      link: xssUrl, domain: 'example.com', repin_count: 85,
+      aggregated_pin_data: { aggregated_stats: { saves: 420 } },
+      pinner: { username: 'chef_alpha', full_name: 'Chef &amp; Co&#174;' }
+    }],
+    keywordText: 'pasta', targetCount: 10,
+    excludeBoardsAndSuggestions: true, excludePromoted: true, excludeIgnoredPins: true,
+    ignoredPinSet: new Set(), existingDisplacedMap: new Map(), immediateMap: new Map(),
+    baselineMap: new Map(), baselineSnapshotDate: null,
+    globalSavesMap: new Map(), globalRepinsMap: new Map()
+  });
+  assert.equal(serpPrepared.preparedPins.length, 1);
+  assert.equal(serpPrepared.preparedPins[0].destination_url, '', 'SERP enrich must strip entity-encoded javascript: URL post-decode');
+  assert.equal(serpPrepared.preparedPins[0].metadata.pinner.full_name, 'Chef & Co®');
+  assert.equal(serpPrepared.preparedPins[0].metadata.pinner.follower_count, null, 'Omitted pinner.follower_count must remain null, not 0');
+
+  // 2. serp-crawler-post: omitted follower_count -> outlier_ratio = null and golden_score clamped 0..100
+  const postCalls = [];
+  const postSql = createMockSql((q, vals) => {
+    postCalls.push({ sql: q, vals });
+    return /INSERT INTO workspace_newborn_pins/i.test(q) ? [{ pin_id: '920000000001' }] : [];
+  });
+  const postRes = await stageSerpNewbornDualCapture(postSql, {
+    workspaceId: 1, folderId: 33, keywordId: 701, keywordText: 'pasta',
+    pins: [{
+      pin_id: '920000000001', save_count: 999999, repin_count: 50000,
+      created_at_pinterest: new Date(Date.now() - 2 * 86_400_000).toISOString(),
+      metadata: { pinner: { follower_count: null } }
+    }],
+    appSettings: { max_pin_age_days: 30, min_repin_count: 20, min_save_count: 0 }
+  });
+  assert.equal(postRes.staged_count, 1);
+  const wnpCall = postCalls.find((c) => /INSERT INTO workspace_newborn_pins/i.test(c.sql));
+  assert.ok(wnpCall, 'Expected workspace_newborn_pins upsert');
+  const parsedPayload = (() => {
+    for (const v of wnpCall.vals) {
+      if (Array.isArray(v) && v[0]?.pin_id === '920000000001') return v[0];
+      if (v && typeof v === 'object' && Array.isArray(v.value) && v.value[0]?.pin_id === '920000000001') return v.value[0];
+      if (typeof v === 'string' && v.includes('920000000001')) {
+        try { const arr = JSON.parse(v); if (Array.isArray(arr) && arr[0]?.pin_id === '920000000001') return arr[0]; } catch (_) {}
+      }
+    }
+    return null;
+  })();
+  assert.ok(parsedPayload || JSON.stringify(wnpCall.vals).includes('920000000001'));
+  if (parsedPayload) {
+    assert.equal(parsedPayload.outlier_ratio, null, 'Null follower_count must yield outlier_ratio = null');
+    assert.ok(parsedPayload.golden_score >= 0 && parsedPayload.golden_score <= 100);
+  }
+
+  // 3. related-pins/graph-writer: post-decode XSS rejection + decoded text + NULL age_days (P1-6)
+  const meta = extractCreatorAndLinkMeta({ link: xssUrl, pinner: { username: '@TestChef', full_name: 'Baker &amp; Sons&#174;' } });
+  assert.deepEqual([meta.destination_url, meta.creator_name], ['', 'Baker & Sons®']);
+
+  const normEdge = normalizeCandidateGraphEdge({
+    seed_pin_id: '910000000001', candidate_pin_id: '920000000002',
+    title: 'Pasta &amp; Basil&#174;', creator_name: 'Chef &amp; Co', ocr_text: 'Fresh &amp; Fast',
+    destination_url: xssMixed, age_days: null
+  });
+  assert.deepEqual(
+    [normEdge.destination_url, normEdge.title, normEdge.creator_name, normEdge.ocr_text, normEdge.age_days],
+    ['', 'Pasta & Basil®', 'Chef & Co', 'Fresh & Fast', null]
+  );
+
+  const gwSql = createMockSql(() => []);
+  await upsertCandidateGraphEdges(gwSql, [normEdge], { mode: 'deep' });
+  const gwInsert = gwSql.calls.find((c) => /INSERT INTO candidate_graph_nodes/i.test(c.sql));
+  assert.ok(gwInsert, 'Expected candidate_graph_nodes upsert');
+  assert.equal(/COALESCE\(\s*x\.age_days\s*,\s*180\s*\)/i.test(gwInsert.sql), false, 'P1-6: must NEVER coerce NULL age_days to 180');
+
+  // 4. trends-service popular pins: Zero-Cookie term_images 736x collage + XSS rejection & 1x title decode
+  const popularOut = await withMockedGlobalFetch(
+    async (url) => jsonRes(String(url).includes('trends.pinterest.com/term_images')
+      ? { 'creamy pasta': [xssUrl, 'https://evil.example.com/bad.jpg', 'https://i.pinimg.com/236x/aa/bb/cc/p1.jpg'] }
+      : {}),
+    () => fetchPinterestTrendsPopularPins(null, 'creamy pasta', 'US', true)
+  );
+  assert.deepEqual([popularOut.success, popularOut.source, popularOut.popular_pins.length], [true, 'trends_collage', 1]);
+  assert.deepEqual(
+    [popularOut.popular_pins[0].pin_id, popularOut.popular_pins[0].image_url, popularOut.popular_pins[0].link],
+    ['', 'https://i.pinimg.com/736x/aa/bb/cc/p1.jpg', 'https://www.pinterest.com/search/pins/?q=creamy%20pasta']
+  );
+
+  const sanList = sanitizePopularPinsList([
+    { title: 'Crispy &amp; Creamy&#174;', link: xssUrl, image_url: 'https://i.pinimg.com/236x/aa/bb/cc/p1.jpg' },
+    { title: 'Blocked XSS Img', link: 'https://example.com', image_url: xssUrl }
+  ]);
+  assert.equal(sanList.length, 1);
+  assert.deepEqual(
+    [sanList[0].title, sanList[0].pin_id, sanList[0].image_url, sanList[0].link],
+    ['Crispy & Creamy®', '', 'https://i.pinimg.com/736x/aa/bb/cc/p1.jpg', 'https://www.pinterest.com/search/pins/?q=Crispy%20%26%20Creamy%C2%AE']
+  );
+
+  // 5. folders-crossover-pins: post-decode XSS rejection on BOTH initial insert and merge branch
+  const matrix = await buildFolderCrossoverMatrix({
+    sql: createMockSql(() => []),
+    folder: { id: 1, name: 'XSS Test', workspace_id: 1 },
+    folderKeywords: [{ id: 10, keyword: 'pasta' }, { id: 11, keyword: 'noodles' }],
+    totalKeywords: 2,
+    pinRows: [
+      { pin_id: '920000000010', keyword_id: 10, keyword_text: 'pasta', rank_position: 1, title: 'Safe &amp; Clean', destination_url: xssUrl, save_count: 100, repin_count: 20 },
+      { pin_id: '920000000010', keyword_id: 11, keyword_text: 'noodles', rank_position: 2, title: 'Safe &amp; Clean', destination_url: xssMixed, save_count: 110, repin_count: 25 }
+    ],
+    displacedRows: [], capsuleRows: [], repinWindowRows: [], workspaceId: 1
+  });
+  const superPin = matrix.super_pins.find((p) => p.pin_id === '920000000010');
+  assert.ok(superPin);
+  assert.equal(superPin.destination_url, '', 'Crossover pin builder must reject entity-encoded XSS URL in both initial and merge branches');
+}
+
+export async function runPhase4A1NullAgeAndHeadersTests() {
+  // P1-6: planSeedDedupAndReuse SQL guards age_days on verified pin_created_at / created_at_pinterest
+  const reuseSql = createMockSql((q) => {
+    if (/WITH seed_history/i.test(q)) return [{ pin_id: '111111111111', last_crawled_at: '2026-11-10T00:00:00.000Z' }];
+    if (/FROM candidate_graph_nodes/i.test(q)) {
+      return [{ candidate_pin_id: '900000000010', seed_pin_id: '111111111111', saves: 500, repins: 300, pin_created_at: null, age_days: null, domain: 'blog.com', is_linkless: false }];
+    }
+    return [];
+  });
+  const reusePlan = await planSeedDedupAndReuse(reuseSql, {
+    workspaceId: 1, folderId: 7, seedPins: [{ pin_id: '111111111111' }],
+    rules: { max_pin_age_days: 30, min_saves: 100, min_repins: 100, match_mode: 'any', seed_dedup_days: 14 }
+  });
+  const cgnSelect = reuseSql.calls.find((c) => /FROM candidate_graph_nodes cgn\b/i.test(c.sql));
+  assert.ok(cgnSelect && /CASE\s+WHEN\s+COALESCE\(ump\.created_at_pinterest,\s*cgn\.pin_created_at\)\s+IS\s+NOT\s+NULL\s+THEN\s+cgn\.age_days\s+ELSE\s+NULL\s+END/i.test(cgnSelect.sql));
+  assert.equal(reusePlan.qualified_reused_pin_ids.length, 0, 'Unverified NULL-age candidate must NOT pass max_pin_age_days > 0');
+  assert.equal(detectEngineProvenance({}, null, 100, 0, 0), 'P2P_TWO_TOWER', 'Default null ageDays must not trigger FRESH_COLD_START');
+
+  // P2-1: Headers instance normalization + stripAllCookiesFromHeaders + strict ZERO_COOKIE URL routing
+  const hObj = normalizeHeadersToPlainObject(new Headers({ 'X-Custom': 'yes', Cookie: 'a=b', 'X-CSRFToken': 'tok' }));
+  assert.deepEqual([hObj['x-custom'], hObj.cookie], ['yes', 'a=b']);
+  const stripped = stripAllCookiesFromHeaders(new Headers({ 'X-Custom': 'keep', Cookie: '_pinterest_sess=x', 'X-CSRFToken': 'csrf1' }));
+  assert.deepEqual([stripped['x-custom'], stripped.cookie, stripped['x-csrftoken']], ['keep', undefined, undefined]);
+
+  for (const [url, hint] of [
+    ['https://www.pinterest.com/resource/BoardFeedResource/get/?data=%7B%22options%22%3A%7B%22add_vase%22%3Atrue%7D%7D', 'board_more_ideas'],
+    ['https://www.pinterest.com/resource/InterestResource/get/?data=%7B%7D', 'related_modules'],
+    ['https://trends.pinterest.com/metrics/?terms=pasta', 'related_modules'],
+    ['https://www.pinterest.com/pin/123456789012/', 'related_modules']
+  ]) {
+    const resolved = resolveUrlCookieZone(url, hint);
+    assert.deepEqual([resolved.zone, resolved.strictZeroCookie], ['zero_cookie', true], `${url} (${hint}) must route to zero_cookie`);
+  }
+
+  // P2-4: Whole-word boundary deduplication + Unicode preservation in formatCapsuleTerm
+  assert.equal(formatCapsuleTerm('spring', { display: 'ring' }, 'smart_compound'), 'spring ring');
+  assert.equal(formatCapsuleTerm('men', { display: 'apartment' }, 'smart_compound'), 'men apartment');
+  assert.equal(formatCapsuleTerm('café', { display: 'latte' }, 'smart_compound'), 'café latte');
+
+  // P2-5: markCampaignPinGraphSeedStatus preserves original last_crawled_at on <14d reuse
+  const tsSql = createMockSql(() => []);
+  await markCampaignPinGraphSeedStatus(tsSql, {
+    folderId: 7, seedPinId: '111111111111', status: 'crawled',
+    lastCrawledAt: '2026-11-10T00:00:00.000Z', preserveExistingTimestamp: true
+  });
+  const tsUpdate = tsSql.calls.find((c) => /UPDATE campaign_pin_graph_seeds/i.test(c.sql));
+  assert.ok(tsUpdate && /COALESCE\(/i.test(tsUpdate.sql) && tsUpdate.values.includes('2026-11-10T00:00:00.000Z'));
+}
 
 export async function runPhase4A1SwitchesAndEgressTests() {
   // 1. Route tests: POST /api/folders/:id/tracked-pins (creator -> search), dispatch-audit 3-switch gate, dispatch-workflow fail-closed
   const dispatchedPayloads = [];
+  const velOnlyFolder = {
+    id: 42, name: 'Vel Only Campaign', workspace_id: 1,
+    serp_top_n: 20, serp_crawl_enabled: false, newborn_crawl_enabled: true, velocity_tracking_enabled: true,
+    pin_graph_rules: {}, metadata: {}
+  };
   const routeSql = createMockSql((q) => {
-    if (q.includes('WITH visible_links')) {
-      return [{ owned: true, anchor_ts: '2026-12-01T00:00:00.000Z' }];
-    }
-    if (/FROM keyword_folders/i.test(q)) {
-      if (q.includes('WHERE id =')) {
-        return [{
-          id: 42, name: 'Vel Only Campaign', workspace_id: 1,
-          serp_top_n: 20, serp_crawl_enabled: false, newborn_crawl_enabled: true, velocity_tracking_enabled: true,
-          pin_graph_rules: {}, metadata: {}
-        }];
-      }
-      return [{
-        id: 42, name: 'Vel Only Campaign', workspace_id: 1,
-        serp_top_n: 20, serp_crawl_enabled: false, newborn_crawl_enabled: true, velocity_tracking_enabled: true,
-        pin_graph_rules: {}, metadata: {}
-      }];
-    }
-    if (/INSERT INTO campaign_tracked_pins/i.test(q)) {
-      return [{ pin_id: '930000000001', source_type: 'search' }];
-    }
+    if (q.includes('WITH visible_links')) return [{ owned: true, anchor_ts: '2026-12-01T00:00:00.000Z' }];
+    if (/FROM keyword_folders/i.test(q)) return [velOnlyFolder];
+    if (/INSERT INTO campaign_tracked_pins/i.test(q)) return [{ pin_id: '930000000001', source_type: 'search' }];
     return [];
   });
 
-  const app = makeTestApp({
-    sql: routeSql,
-    env: { GITHUB_TOKEN: 'ghp_test_token', GITHUB_REPOSITORY: 'owner/repo' }
-  });
-  try {
-    // P1-2: legacy source_type: 'creator' coerced to 'search' at HTTP route boundary
+  await withApp({ sql: routeSql, env: GH_ENV }, async (app) => {
     const tpRes = await app.inject({
-      method: 'POST',
-      url: '/api/folders/42/tracked-pins',
-      headers: { 'x-api-key': TEST_API_KEY, 'x-workspace-id': '1', 'content-type': 'application/json' },
-      payload: JSON.stringify({ pin_ids: ['930000000001'], source_type: 'creator' })
+      method: 'POST', url: '/api/folders/42/tracked-pins',
+      headers: wsHeaders(1), payload: JSON.stringify({ pin_ids: ['930000000001'], source_type: 'creator' })
     });
     assert.equal(tpRes.statusCode, 200, `Expected 200 for legacy creator coercion, got ${tpRes.statusCode}: ${tpRes.body}`);
     const ctpInsert = routeSql.calls.find((c) => /INSERT INTO campaign_tracked_pins/i.test(c.sql));
     assert.ok(ctpInsert && ctpInsert.values.includes('search'), 'Legacy creator source_type must coerce to canonical search');
 
-    // P1-3: dispatch-audit allows serp_crawl_enabled=false when velocity_tracking_enabled=true and forces enable_serp_harvest='false'
     const auditRes = await withMockedGlobalFetch(
       async (url, init) => {
         dispatchedPayloads.push({ url: String(url), body: JSON.parse(String(init?.body || '{}')) });
         return new Response(null, { status: 204 });
       },
-      () => app.inject({
-        method: 'POST',
-        url: '/api/folders/42/dispatch-audit',
-        headers: { 'x-api-key': TEST_API_KEY, 'x-workspace-id': '1', 'content-type': 'application/json' },
-        payload: JSON.stringify({})
-      })
+      () => app.inject({ method: 'POST', url: '/api/folders/42/dispatch-audit', headers: wsHeaders(1), payload: '{}' })
     );
-    assert.equal(auditRes.statusCode, 200, `Velocity-only campaign must allow dispatch-audit, got ${auditRes.statusCode}: ${auditRes.body}`);
-    assert.equal(dispatchedPayloads[0]?.body?.inputs?.enable_serp_harvest, 'false', 'SERP-disabled campaign must forward enable_serp_harvest="false"');
-  } finally {
-    await app.close();
-  }
+    assert.equal(auditRes.statusCode, 200);
+    assert.equal(dispatchedPayloads[0]?.body?.inputs?.enable_serp_harvest, 'false');
+  });
 
   // dispatch-audit returns 409 when BOTH serp_crawl_enabled=false AND velocity_tracking_enabled=false
-  const bothDisabledSql = createMockSql((q) => {
-    if (/FROM keyword_folders/i.test(q)) {
-      return [{
-        id: 43, name: 'Disabled Campaign', workspace_id: 1,
-        serp_top_n: 20, serp_crawl_enabled: false, newborn_crawl_enabled: false, velocity_tracking_enabled: false,
-        pin_graph_rules: {}, metadata: {}
-      }];
-    }
-    return [];
-  });
-  const appDisabled = makeTestApp({ sql: bothDisabledSql, env: { GITHUB_TOKEN: 'ghp_test_token', GITHUB_REPOSITORY: 'owner/repo' } });
-  try {
-    const blockedAudit = await appDisabled.inject({
-      method: 'POST',
-      url: '/api/folders/43/dispatch-audit',
-      headers: { 'x-api-key': TEST_API_KEY, 'x-workspace-id': '1', 'content-type': 'application/json' },
-      payload: JSON.stringify({})
-    });
+  const bothDisabledSql = createMockSql((q) => (
+    /FROM keyword_folders/i.test(q)
+      ? [{ id: 43, name: 'Disabled Campaign', workspace_id: 1, serp_top_n: 20, serp_crawl_enabled: false, newborn_crawl_enabled: false, velocity_tracking_enabled: false, pin_graph_rules: {}, metadata: {} }]
+      : []
+  ));
+  await withApp({ sql: bothDisabledSql, env: GH_ENV }, async (appDisabled) => {
+    const blockedAudit = await appDisabled.inject({ method: 'POST', url: '/api/folders/43/dispatch-audit', headers: wsHeaders(1), payload: '{}' });
     assert.equal(blockedAudit.statusCode, 409);
 
     // dispatch-workflow fails closed (500) on SQL error instead of silently swallowing with .catch(() => [])
@@ -107,21 +251,14 @@ export async function runPhase4A1SwitchesAndEgressTests() {
       if (/FROM tracked_keywords/i.test(q)) throw new Error('simulated DB disconnect');
       return [];
     });
-    const appFailClosed = makeTestApp({ sql: failingSql, env: { GITHUB_TOKEN: 'ghp_test_token', GITHUB_REPOSITORY: 'owner/repo' } });
-    try {
+    await withApp({ sql: failingSql, env: GH_ENV }, async (appFailClosed) => {
       const failRes = await appFailClosed.inject({
-        method: 'POST',
-        url: '/api/keywords/dispatch-workflow',
-        headers: { 'x-api-key': TEST_API_KEY, 'x-workspace-id': '1', 'content-type': 'application/json' },
-        payload: JSON.stringify({ target_keyword: 'fail closed test' })
+        method: 'POST', url: '/api/keywords/dispatch-workflow',
+        headers: wsHeaders(1), payload: JSON.stringify({ target_keyword: 'fail closed test' })
       });
       assert.equal(failRes.statusCode, 500, 'dispatch-workflow must fail closed on DB error instead of dispatching unfiltered');
-    } finally {
-      await appFailClosed.close();
-    }
-  } finally {
-    await appDisabled.close();
-  }
+    });
+  });
 
   // 2. keyword-fleet-dispatch emits distinct serp_keyword_ids vs velocity_keyword_ids in keyword_sweep
   const fleetSql = createMockSql((q) => {
@@ -141,48 +278,33 @@ export async function runPhase4A1SwitchesAndEgressTests() {
   const fleetRes = await runKeywordFleetDispatch({ sql: fleetSql, env: { WORKSPACE_ID: '1' } });
   assert.equal(fleetRes.mode, 'keyword_sweep');
   assert.ok(fleetRes.matrixTasks.length > 0);
-  assert.ok(fleetSql.calls.some((c) => /serp_crawl_enabled/i.test(c.sql)), 'Dispatcher must invoke activeSerpCampaignFilterSql');
-  assert.ok(fleetSql.calls.some((c) => /velocity_tracking_enabled/i.test(c.sql)), 'Dispatcher must invoke activeVelocityCampaignFilterSql');
+  assert.ok(fleetSql.calls.some((c) => /serp_crawl_enabled/i.test(c.sql)));
+  assert.ok(fleetSql.calls.some((c) => /velocity_tracking_enabled/i.test(c.sql)));
   const allSerpAssigned = fleetRes.matrixTasks.flatMap((t) => String(t.serp_keyword_ids || '').split(',').filter(Boolean));
-  assert.deepEqual(allSerpAssigned, ['101'], 'Only SERP-active keywords may appear in serp_keyword_ids');
-  assert.equal(fleetRes.matrixTasks[0].velocity_keyword_ids, '101,202', 'Velocity-active keywords (including SERP-disabled) must appear in velocity_keyword_ids');
-  assert.equal(fleetRes.matrixTasks[0].all_keyword_ids, '101,202');
+  assert.deepEqual(allSerpAssigned, ['101']);
+  assert.deepEqual([fleetRes.matrixTasks[0].velocity_keyword_ids, fleetRes.matrixTasks[0].all_keyword_ids], ['101,202', '101,202']);
 
-  // 3. keyword-velocity-mode-a queries activeSerpCampaignFilterSql for SERP and activeVelocityCampaignFilterSql for velocity independently
+  // 3. keyword-velocity-mode-a queries activeSerpCampaignFilterSql & activeVelocityCampaignFilterSql independently
   const modeASql = createMockSql(() => []);
   await runGlobalKeywordSweepMode({
     sql: modeASql,
     cfg: {
-      workerIndex: 0,
-      workerTotal: 1,
-      hasExplicitKeywordIdsEnv: false,
-      hasExplicitAllKeywordIdsEnv: false,
-      targetKeyword: '',
-      keywordIdInput: null,
-      keywordIdsInput: [],
-      serpKeywordIdsInput: [],
-      allKeywordIdsInput: [],
-      velocityKeywordIdsInput: [],
-      workspaceIdInput: 1,
-      crawlScope: 'all_pins',
-      cookie: '',
-      stepSummaryPath: null,
-      explicitMaxSerpPins: null,
-      maxCatalogInspect: 0,
-      enableSerpHarvest: true
+      workerIndex: 0, workerTotal: 1, hasExplicitKeywordIdsEnv: false, hasExplicitAllKeywordIdsEnv: false,
+      targetKeyword: '', keywordIdInput: null, keywordIdsInput: [], serpKeywordIdsInput: [],
+      allKeywordIdsInput: [], velocityKeywordIdsInput: [], workspaceIdInput: 1,
+      crawlScope: 'all_pins', cookie: '', stepSummaryPath: null,
+      explicitMaxSerpPins: null, maxCatalogInspect: 0, enableSerpHarvest: true
     }
   });
-  assert.ok(modeASql.calls.some((c) => /serp_crawl_enabled/i.test(c.sql)), 'Phase 1A must gate on activeSerpCampaignFilterSql');
-  assert.ok(modeASql.calls.some((c) => /velocity_tracking_enabled/i.test(c.sql)), 'Phase 1B must gate on activeVelocityCampaignFilterSql');
+  assert.ok(modeASql.calls.some((c) => /serp_crawl_enabled/i.test(c.sql)));
+  assert.ok(modeASql.calls.some((c) => /velocity_tracking_enabled/i.test(c.sql)));
 
-  // 4. Zero-VPS-Egress + P2-4: runModularKeywordIntake dispatches GHA fleet when GITHUB_TOKEN is set (zero direct Pinterest SERP calls) and counts trends_upserted + seo_related_objects
+  // 4. Zero-VPS-Egress + P2-4: runModularKeywordIntake dispatches GHA fleet when GITHUB_TOKEN is set and counts direct upserts
   const intakeSql = createMockSql((q) => {
     if (/FROM keyword_folders/i.test(q)) {
       return [{ id: 33, name: 'Fleet Campaign', workspace_id: 1, serp_top_n: 20, serp_crawl_enabled: true, newborn_crawl_enabled: true, velocity_tracking_enabled: true, pin_graph_rules: {}, metadata: {} }];
     }
-    if (/FROM workspace_settings/i.test(q)) {
-      return [{ workspace_id: 1, default_serp_top_n: 20, execution_mode: 'fleet', pin_graph_rules: {} }];
-    }
+    if (/FROM workspace_settings/i.test(q)) return [{ workspace_id: 1, default_serp_top_n: 20, execution_mode: 'fleet', pin_graph_rules: {} }];
     if (/INSERT INTO tracked_keywords/i.test(q)) return [{ id: 801, keyword: 'matcha bowl', category: 'Food', target_pin_count: 20 }];
     if (/INSERT INTO keyword_folder_items/i.test(q)) return [{ keyword_id: 801 }];
     if (/INSERT INTO keyword_expansions/i.test(q)) return [{ id: 1, expanded_term: 'matcha bowl recipe' }];
@@ -195,86 +317,60 @@ export async function runPhase4A1SwitchesAndEgressTests() {
     async (url) => {
       const u = String(url);
       fetchUrls.push(u);
-      if (u.includes('api.github.com/repos/owner/repo/actions/workflows/')) {
-        return new Response(null, { status: 204 });
-      }
-      return new Response(JSON.stringify({ resource_response: { data: { items: [] } } }), { status: 200, headers: { 'content-type': 'application/json' } });
+      return u.includes('api.github.com/repos/owner/repo/actions/workflows/')
+        ? new Response(null, { status: 204 })
+        : jsonRes({ resource_response: { data: { items: [] } } });
     },
     () => runModularKeywordIntake(intakeSql, {
-      workspaceId: 1,
-      folderId: 33,
-      keywords: ['matcha bowl'],
+      workspaceId: 1, folderId: 33, keywords: ['matcha bowl'],
       run_expansion: { typeahead: false, interest: true, trends: true },
-      run_serp: true,
-      run_newborn: true,
-      env: { GITHUB_TOKEN: 'ghp_test_token', GITHUB_REPOSITORY: 'owner/repo' }
+      run_serp: true, run_newborn: true, env: GH_ENV
     })
   );
-  assert.equal(intakeFleetOut.execution_mode, 'fleet');
-  assert.equal(intakeFleetOut.expansions_summary.dispatched, true, 'Fleet intake must dispatch expansion via GHA');
-  assert.equal(intakeFleetOut.serp_results[0]?.dispatched, true, 'SERP intake must dispatch GHA workflow instead of scraping from VPS');
-  assert.equal(intakeFleetOut.newborn_run?.ok, true, 'Newborn intake must dispatch GHA workflow instead of scraping from VPS');
-  assert.equal(intakeFleetOut.newborn_run?.execution_mode, 'fleet');
-  assert.equal(intakeFleetOut.newborn_run?.workflow, 'newborn-hunter.yml');
-  assert.equal(fetchUrls.length > 0 && fetchUrls.every((u) => u.includes('api.github.com')), true, `Zero VPS-to-Pinterest HTTP calls allowed in fleet mode, got: ${fetchUrls.join(', ')}`);
+  assert.deepEqual(
+    [intakeFleetOut.execution_mode, intakeFleetOut.expansions_summary.dispatched, intakeFleetOut.serp_results[0]?.dispatched, intakeFleetOut.newborn_run?.ok, intakeFleetOut.newborn_run?.execution_mode, intakeFleetOut.newborn_run?.workflow],
+    ['fleet', true, true, true, 'fleet', 'newborn-hunter.yml']
+  );
+  assert.equal(fetchUrls.length > 0 && fetchUrls.every((u) => u.includes('api.github.com')), true);
 
-  // Explicit execution_mode: 'direct' executes in-process expansion & counts interest + trends upserts
   clearInterestVolumeCaches();
   const intakeDirectOut = await withMockedGlobalFetch(
     async (url) => {
       const u = String(url);
       if (u.includes('InterestResource')) {
-        return new Response(JSON.stringify({
+        return jsonRes({
           resource_response: {
-            data: {
-              id: '555',
-              name: 'Matcha Bowl',
-              internal_search_count: 20000,
-              seo_related_interests: [{ name: 'Matcha Bowl Ceramic', url_name: 'matcha-bowl-ceramic', id: '556' }],
-              ideas_klp_pivots: []
-            }
+            data: { id: '555', name: 'Matcha Bowl', internal_search_count: 20000, seo_related_interests: [{ name: 'Matcha Bowl Ceramic', url_name: 'matcha-bowl-ceramic', id: '556' }], ideas_klp_pivots: [] }
           }
-        }), { status: 200, headers: { 'content-type': 'application/json' } });
+        });
       }
       if (u.includes('trends.pinterest.com')) {
-        return new Response(JSON.stringify([
+        return jsonRes([
           { term: 'matcha bowl', counts: [65, 80], hasPrediction: false },
           { term: 'iced matcha bowl', counts: [70, 92], hasPrediction: true }
-        ]), { status: 200, headers: { 'content-type': 'application/json' } });
+        ]);
       }
-      return new Response(JSON.stringify({ resource_response: { data: { items: [] } } }), { status: 200, headers: { 'content-type': 'application/json' } });
+      return jsonRes({ resource_response: { data: { items: [] } } });
     },
     () => runModularKeywordIntake(intakeSql, {
-      workspaceId: 1,
-      folderId: 33,
-      keywords: ['matcha bowl'],
-      execution_mode: 'direct',
-      run_expansion: { typeahead: false, interest: true, trends: true },
-      run_serp: false,
-      run_newborn: false
+      workspaceId: 1, folderId: 33, keywords: ['matcha bowl'],
+      execution_mode: 'direct', run_expansion: { typeahead: false, interest: true, trends: true },
+      run_serp: false, run_newborn: false
     })
   );
   assert.equal(intakeDirectOut.execution_mode, 'direct');
-  assert.ok(intakeDirectOut.expansions_summary.interest_upserted >= 1, 'Interest seo_related_objects must be persisted in direct mode');
-  assert.ok(intakeDirectOut.expansions_summary.trends_upserted >= 1, 'Trends related expansions must be counted in direct mode');
+  assert.ok(intakeDirectOut.expansions_summary.interest_upserted >= 1);
+  assert.ok(intakeDirectOut.expansions_summary.trends_upserted >= 1);
   assert.equal(
     intakeDirectOut.expansions_summary.total_upserted,
-    intakeDirectOut.expansions_summary.typeahead_upserted +
-      intakeDirectOut.expansions_summary.interest_upserted +
-      intakeDirectOut.expansions_summary.trends_upserted
+    intakeDirectOut.expansions_summary.typeahead_upserted + intakeDirectOut.expansions_summary.interest_upserted + intakeDirectOut.expansions_summary.trends_upserted
   );
 
   // Direct fetchPinterestTrends return contract includes numeric expansions_upserted
   const trDirect = await withMockedGlobalFetch(
-    async (url) => {
-      if (String(url).includes('trends.pinterest.com')) {
-        return new Response(JSON.stringify([
-          { term: 'sourdough loaf', counts: [60, 70], hasPrediction: false },
-          { term: 'sourdough boule', counts: [75, 85], hasPrediction: true }
-        ]), { status: 200, headers: { 'content-type': 'application/json' } });
-      }
-      return new Response(JSON.stringify({ resource_response: { data: null } }), { status: 200, headers: { 'content-type': 'application/json' } });
-    },
+    async (url) => jsonRes(String(url).includes('trends.pinterest.com')
+      ? [{ term: 'sourdough loaf', counts: [60, 70], hasPrediction: false }, { term: 'sourdough boule', counts: [75, 85], hasPrediction: true }]
+      : { resource_response: { data: null } }),
     () => fetchPinterestTrends('sourdough loaf', 'US', true, { sql: intakeSql, workspaceId: 1 })
   );
   assert.equal(trDirect.success, true);

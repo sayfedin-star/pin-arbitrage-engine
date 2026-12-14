@@ -40,6 +40,8 @@ const FPD_CANON_DOMAIN_FRAG = sqlFrag([canonicalExternalDomainSqlExpr('fpd.domai
 const WW_CANON_DOMAIN_FRAG = sqlFrag([canonicalExternalDomainSqlExpr('ww.entity_key')]);
 const ELIGIBLE_WP_DOMAIN_FRAG = sqlFrag([eligibleExternalDomainWhereSql('wp.domain')]);
 
+const INVALID_AD_SWITCH_STATUSES_SQL = sqlFrag`('', 'unchecked', 'pending', 'failed', 'protected', 'organic_unlinked', 'unmonetized', 'affiliate_only', 'unknown', 'none', 'error')`;
+
 /**
  * Single Source of Truth (SSOT) ad-network WHERE predicate fragment shared by
  * BOTH the live CTE path (`buildDomainAggregationCtes`, alias `da`) and the rollup fast-path
@@ -61,8 +63,8 @@ export function buildDomainAdWhereSql({
         AND df.previous_ad_network IS NOT NULL
         AND df.ad_network IS NOT NULL
         AND LOWER(df.previous_ad_network) <> LOWER(df.ad_network)
-        AND LOWER(df.previous_ad_network) NOT IN ('', 'unchecked', 'pending', 'failed', 'protected', 'organic_unlinked', 'unmonetized', 'affiliate_only', 'unknown', 'none', 'error')
-        AND LOWER(df.ad_network) NOT IN ('', 'unchecked', 'pending', 'failed', 'protected', 'organic_unlinked', 'unmonetized', 'affiliate_only', 'unknown', 'none', 'error')
+        AND LOWER(df.previous_ad_network) NOT IN ${INVALID_AD_SWITCH_STATUSES_SQL}
+        AND LOWER(df.ad_network) NOT IN ${INVALID_AD_SWITCH_STATUSES_SQL}
       )
       OR (${adNetwork} = 'unchecked' AND LOWER(${a}.domain) <> 'uploaded by user' AND (df.ad_network IS NULL OR df.ad_network = 'unchecked'))
       OR (LOWER(${a}.domain) <> 'uploaded by user' AND df.ad_network = ${adNetwork})
@@ -108,82 +110,33 @@ export function buildZeroPinExplicitDomainsUnionSql({
         WHERE fpd.workspace_id = ${wid} AND fpd.domain IS NOT NULL
       `;
 
-  if (mode === 'rollup') {
-    return sqlFrag`
-      UNION ALL
-      SELECT
-        ${wid}::int AS workspace_id,
-        wp.domain,
-        0::int AS total_pins,
-        0::int AS catalog_only_pins,
-        0::int AS unique_urls,
-        NULL::numeric AS pins_per_url,
-        0::int AS active_serp_pins,
-        0::int AS top3_pins,
-        0::int AS top10_pins,
-        0::int AS rank_11_50_pins,
-        0::int AS displaced_pins,
-        NULL::int AS best_rank,
-        NULL::numeric AS avg_rank,
-        0::numeric AS visibility_score,
-        0::bigint AS total_saves,
-        0::numeric AS avg_saves,
-        0::bigint AS total_repins,
-        NULL::numeric AS daily_saves_velocity,
-        NULL::numeric AS avg_velocity,
-        0::int AS accounts_count,
-        '[]'::jsonb AS sample_accounts,
-        0::numeric AS decay_rate_pct,
-        0::numeric AS arbitrage_score
-      FROM (
-        ${explicitSourceSql}
-      ) wp
-      WHERE ${ELIGIBLE_WP_DOMAIN_FRAG}
-        AND NOT (POSITION('pin' IN LOWER(wp.domain)) > 0 AND wp.domain ~* ${PINTEREST_INTERNAL_DOMAIN_SQL_REGEX})
-        AND (${searchPattern}::text IS NULL OR wp.domain LIKE LOWER(${searchPattern}) ESCAPE '\\')
-        ${allowedFilterSql}
-        AND NOT EXISTS (
-          SELECT 1 FROM domain_intelligence_rollup dir
-          WHERE dir.workspace_id = ${wid}
-            AND REGEXP_REPLACE(LOWER(dir.domain), '^www\\.', '') = wp.domain
-        )
-    `;
-  }
+  const isRollup = mode === 'rollup';
+  const headColsSql = isRollup
+    ? sqlFrag`${wid}::int AS workspace_id, wp.domain,`
+    : sqlFrag`wp.domain AS domain,`;
+  const tailColsSql = isRollup
+    ? sqlFrag`'[]'::jsonb AS sample_accounts, 0::numeric AS decay_rate_pct, 0::numeric AS arbitrage_score`
+    : sqlFrag`ARRAY[]::text[] AS sample_accounts`;
+  const notExistsSql = isRollup
+    ? sqlFrag`NOT EXISTS (SELECT 1 FROM domain_intelligence_rollup dir WHERE dir.workspace_id = ${wid} AND REGEXP_REPLACE(LOWER(dir.domain), '^www\\.', '') = wp.domain)`
+    : sqlFrag`NOT EXISTS (SELECT 1 FROM deduped_pins dp2 WHERE REGEXP_REPLACE(LOWER(dp2.clean_domain), '^www\\.', '') = wp.domain)`;
 
   return sqlFrag`
     UNION ALL
     SELECT
-      wp.domain AS domain,
-      0::int AS total_pins,
-      0::int AS catalog_only_pins,
-      0::int AS unique_urls,
-      NULL::numeric AS pins_per_url,
-      0::int AS active_serp_pins,
-      0::int AS top3_pins,
-      0::int AS top10_pins,
-      0::int AS rank_11_50_pins,
-      0::int AS displaced_pins,
-      NULL::int AS best_rank,
-      NULL::numeric AS avg_rank,
-      0::numeric AS visibility_score,
-      0::bigint AS total_saves,
-      0::numeric AS avg_saves,
-      0::bigint AS total_repins,
-      NULL::numeric AS daily_saves_velocity,
-      NULL::numeric AS avg_velocity,
-      0::int AS accounts_count,
-      ARRAY[]::text[] AS sample_accounts
-    FROM (
-      ${explicitSourceSql}
-    ) wp
+      ${headColsSql}
+      0::int AS total_pins, 0::int AS catalog_only_pins, 0::int AS unique_urls, NULL::numeric AS pins_per_url,
+      0::int AS active_serp_pins, 0::int AS top3_pins, 0::int AS top10_pins, 0::int AS rank_11_50_pins, 0::int AS displaced_pins,
+      NULL::int AS best_rank, NULL::numeric AS avg_rank, 0::numeric AS visibility_score,
+      0::bigint AS total_saves, 0::numeric AS avg_saves, 0::bigint AS total_repins,
+      NULL::numeric AS daily_saves_velocity, NULL::numeric AS avg_velocity, 0::int AS accounts_count,
+      ${tailColsSql}
+    FROM (${explicitSourceSql}) wp
     WHERE ${ELIGIBLE_WP_DOMAIN_FRAG}
       AND NOT (POSITION('pin' IN LOWER(wp.domain)) > 0 AND wp.domain ~* ${PINTEREST_INTERNAL_DOMAIN_SQL_REGEX})
       AND (${searchPattern}::text IS NULL OR wp.domain LIKE LOWER(${searchPattern}) ESCAPE '\\')
       ${allowedFilterSql}
-      AND NOT EXISTS (
-        SELECT 1 FROM deduped_pins dp2
-        WHERE REGEXP_REPLACE(LOWER(dp2.clean_domain), '^www\\.', '') = wp.domain
-      )
+      AND ${notExistsSql}
   `;
 }
 
@@ -227,20 +180,19 @@ export function buildDomainAggregationCtes({
     pillar: forRollupRefresh ? 'all' : pillar
   });
 
-  const dedupWhereSql = forRollupRefresh
-    ? sqlFrag`
-        WHERE clean_domain IS NOT NULL
-          AND clean_domain <> ''
-          AND NOT (POSITION('pin' IN LOWER(clean_domain)) > 0 AND REGEXP_REPLACE(LOWER(clean_domain), '^www\\.', '') ~* ${PINTEREST_INTERNAL_DOMAIN_SQL_REGEX})
-      `
+  const liveDedupFiltersSql = forRollupRefresh
+    ? sqlFrag``
     : sqlFrag`
-        WHERE clean_domain IS NOT NULL
-          AND clean_domain <> ''
-          AND NOT (POSITION('pin' IN LOWER(clean_domain)) > 0 AND REGEXP_REPLACE(LOWER(clean_domain), '^www\\.', '') ~* ${PINTEREST_INTERNAL_DOMAIN_SQL_REGEX})
-          AND (${searchPattern}::text IS NULL OR LOWER(clean_domain) LIKE LOWER(${searchPattern}) ESCAPE '\\')
-          ${domainTypeFilterSql}
-          ${allowedDomainsFilterSql}
+        AND (${searchPattern}::text IS NULL OR LOWER(clean_domain) LIKE LOWER(${searchPattern}) ESCAPE '\\')
+        ${domainTypeFilterSql}
+        ${allowedDomainsFilterSql}
       `;
+  const dedupWhereSql = sqlFrag`
+    WHERE clean_domain IS NOT NULL
+      AND clean_domain <> ''
+      AND NOT (POSITION('pin' IN LOWER(clean_domain)) > 0 AND REGEXP_REPLACE(LOWER(clean_domain), '^www\\.', '') ~* ${PINTEREST_INTERNAL_DOMAIN_SQL_REGEX})
+      ${liveDedupFiltersSql}
+  `;
 
   const havingSql = forRollupRefresh
     ? sqlFrag``

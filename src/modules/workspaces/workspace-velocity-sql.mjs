@@ -23,14 +23,13 @@
  *   restricted to `/pin/:id` (`candidate_graph_nodes`, `competitor_seed_pins`, passive creator/SERP rows).
  */
 
-import { assertSafeTableAlias } from '../../lib/sql-guards.mjs';
+import { assertSafeTableAlias, makeRawSqlFragment as rawVelocitySql } from '../../lib/sql-guards.mjs';
 import { parsePositiveWorkspaceId } from './settings-helpers.mjs';
 import { workspaceOwnsCrawledGraphSeedSql } from './seed-ownership-sql.mjs';
 import {
   buildWorkspaceDailyVelocityLateralSql,
   buildSaveHydrationJumpPredSql,
-  buildRepinHydrationJumpPredSql,
-  rawVelocitySql
+  buildRepinHydrationJumpPredSql
 } from './workspace-velocity-lateral-sql.mjs';
 
 export {
@@ -102,14 +101,11 @@ export function buildWorkspacePinAdmissionAnchorsCteSql(
         SELECT
           cbp_va.pin_id,
           GREATEST(wl_cva.created_at, COALESCE(cbp_va.discovered_at, wl_cva.created_at)) AS anchor_ts
-        FROM _tp tp_cva
-        JOIN LATERAL (
-          SELECT cbp_va.pin_id, cbp_va.competitor_id, cbp_va.discovered_at
-          FROM competitor_board_pins cbp_va
-          WHERE cbp_va.pin_id = tp_cva.pin_id
-          OFFSET 0
-        ) cbp_va ON TRUE
-        JOIN _wl_fs wl_cva ON wl_cva.competitor_id = cbp_va.competitor_id
+        FROM _wl_fs wl_cva
+        JOIN competitor_board_pins cbp_va
+          ON cbp_va.competitor_id = wl_cva.competitor_id
+        JOIN _tp tp_cva
+          ON tp_cva.pin_id = cbp_va.pin_id
         WHERE EXISTS (SELECT 1 FROM _wl_fs)
       `
     : rawVelocitySql(sql, '');
@@ -120,14 +116,11 @@ export function buildWorkspacePinAdmissionAnchorsCteSql(
         SELECT
           cbp_fci.pin_id,
           GREATEST(fs_fci.added_at, COALESCE(cbp_fci.discovered_at, fs_fci.added_at)) AS anchor_ts
-        FROM _tp tp_fci
-        JOIN LATERAL (
-          SELECT cbp_fci.pin_id, cbp_fci.competitor_id, cbp_fci.discovered_at
-          FROM competitor_board_pins cbp_fci
-          WHERE cbp_fci.pin_id = tp_fci.pin_id
-          OFFSET 0
-        ) cbp_fci ON TRUE
-        JOIN _fci_fs fs_fci ON fs_fci.competitor_id = cbp_fci.competitor_id
+        FROM _fci_fs fs_fci
+        JOIN competitor_board_pins cbp_fci
+          ON cbp_fci.competitor_id = fs_fci.competitor_id
+        JOIN _tp tp_fci
+          ON tp_fci.pin_id = cbp_fci.pin_id
         WHERE EXISTS (SELECT 1 FROM _fci_fs)
       `
     : rawVelocitySql(sql, '');

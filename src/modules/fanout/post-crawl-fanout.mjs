@@ -96,28 +96,26 @@ function flushAffectedCachesSync({ workspaceId, folderId, keywordId, scopes }) {
   return getCacheEpochSnapshot(workspaceId);
 }
 
+function collectPosIds(rows, col, target = new Set()) {
+  if (rows && typeof rows[Symbol.iterator] === 'function') {
+    for (const row of rows) {
+      const id = parsePosInt(row?.[col]);
+      if (id !== null) target.add(id);
+    }
+  }
+  return target;
+}
+
 async function resolveFanoutWorkspaceIds({ sql, workspaceId, folderId, keywordId }) {
   const explicit = parsePosInt(workspaceId);
   if (explicit !== null) return [explicit];
   if (typeof sql !== 'function') return [];
   const resolved = new Set();
   if (folderId !== null) {
-    const rows = await sql`SELECT workspace_id FROM keyword_folders WHERE id = ${folderId} LIMIT 1;`;
-    if (rows && typeof rows[Symbol.iterator] === 'function') {
-      for (const row of rows) {
-        const wid = parsePosInt(row?.workspace_id);
-        if (wid !== null) resolved.add(wid);
-      }
-    }
+    collectPosIds(await sql`SELECT workspace_id FROM keyword_folders WHERE id = ${folderId} LIMIT 1;`, 'workspace_id', resolved);
   }
   if (keywordId !== null) {
-    const rows = await sql`SELECT DISTINCT workspace_id FROM workspace_keywords WHERE keyword_id = ${keywordId} ORDER BY workspace_id ASC;`;
-    if (rows && typeof rows[Symbol.iterator] === 'function') {
-      for (const row of rows) {
-        const wid = parsePosInt(row?.workspace_id);
-        if (wid !== null) resolved.add(wid);
-      }
-    }
+    collectPosIds(await sql`SELECT DISTINCT workspace_id FROM workspace_keywords WHERE keyword_id = ${keywordId} ORDER BY workspace_id ASC;`, 'workspace_id', resolved);
   }
   return Array.from(resolved).sort((a, b) => a - b);
 }
@@ -125,14 +123,7 @@ async function resolveFanoutWorkspaceIds({ sql, workspaceId, folderId, keywordId
 async function resolveAllActiveWorkspaceIds(sql) {
   if (typeof sql !== 'function') return [];
   try {
-    const rows = await sql`SELECT id FROM workspaces ORDER BY id ASC LIMIT 50;`;
-    if (!rows || typeof rows[Symbol.iterator] !== 'function') return [];
-    const wids = [];
-    for (const r of rows) {
-      const wid = parsePosInt(r?.id);
-      if (wid !== null) wids.push(wid);
-    }
-    return wids;
+    return Array.from(collectPosIds(await sql`SELECT id FROM workspaces ORDER BY id ASC LIMIT 50;`, 'id'));
   } catch (err) {
     if (isFatalPgSqlError(err)) throw err;
     return [];
@@ -147,6 +138,11 @@ async function runWorkspaceProngFanout({
   const outcomes = {};
   const pendingProngs = [];
 
+  const buildCoalescedOutcome = (def, retryAfterMs) => ({
+    dispatched: false, coalesced: true, due: null,
+    retry_after_ms: Math.max(0, retryAfterMs), workflow: def.workflowFile
+  });
+
   for (const def of PRONG_DEFS) {
     if (def.selfSources.has(sourceLower)) {
       outcomes[def.key] = { dispatched: false, skipped: 'self_source', due: 0, workflow: def.workflowFile };
@@ -159,13 +155,7 @@ async function runWorkspaceProngFanout({
     const allTs = scopeKey !== wsAllKey ? fanoutBurstWindow.get(wsAllKey) : undefined;
     const lastTs = (allTs !== undefined && (scopeTs === undefined || allTs > scopeTs)) ? allTs : scopeTs;
     if (lastTs !== undefined && (checkNowMs - lastTs) < coalesceWindowMs) {
-      outcomes[def.key] = {
-        dispatched: false,
-        coalesced: true,
-        due: null,
-        retry_after_ms: Math.max(0, coalesceWindowMs - (checkNowMs - lastTs)),
-        workflow: def.workflowFile
-      };
+      outcomes[def.key] = buildCoalescedOutcome(def, coalesceWindowMs - (checkNowMs - lastTs));
       continue;
     }
 
@@ -247,69 +237,13 @@ async function runWorkspaceProngFanout({
     }
     if (leaderOutcome?.dispatched) {
       const elapsed = Math.max(0, getNowMs() - (flight.stampedAtMs ?? getNowMs()));
-      outcomes[def.key] = {
-        dispatched: false,
-        coalesced: true,
-        due: null,
-        retry_after_ms: Math.max(0, coalesceWindowMs - elapsed),
-        workflow: def.workflowFile
-      };
+      outcomes[def.key] = buildCoalescedOutcome(def, coalesceWindowMs - elapsed);
       return;
     }
     outcomes[def.key] = { ...leaderOutcome, dispatched: false, coalesced: true };
   }));
 
   return outcomes;
-}
-
-export async function notifyPostCrawlFanoutHttp({
-  appPublicUrl, apiSecretKey, workspaceId = null, folderId = null, keywordId = null,
-  source = 'crawler', scopes = null, fetchImpl = fetch, timeoutMs = 15000
-} = {}) {
-  const base = String(appPublicUrl || '').trim().replace(/\/+$/, '');
-  const secret = String(apiSecretKey || '').trim();
-  if (!base || !secret || typeof fetchImpl !== 'function') {
-    return { ok: false, status: 0, body: null, skipped: true };
-  }
-  let targetUrl = '';
-  try {
-    const parsed = new URL(base);
-    if (parsed.protocol !== 'http:' && parsed.protocol !== 'https:') {
-      return { ok: false, status: 0, body: null, skipped: true };
-    }
-    targetUrl = `${base}${POST_CRAWL_FANOUT_PATH}`;
-  } catch (_) {
-    return { ok: false, status: 0, body: null, skipped: true };
-  }
-
-  const payload = {
-    workspace_id: parsePosInt(workspaceId),
-    folder_id: parsePosInt(folderId),
-    keyword_id: parsePosInt(keywordId),
-    source: String(source || 'crawler').trim() || 'crawler',
-    scopes: normalizeFanoutScopes(scopes)
-  };
-  const ms = Number.isFinite(Number(timeoutMs)) && Number(timeoutMs) > 0 ? Math.trunc(Number(timeoutMs)) : 15000;
-  const controller = new AbortController();
-  const timer = setTimeout(() => controller.abort(), ms);
-  timer?.unref?.();
-
-  try {
-    const res = await fetchImpl(targetUrl, {
-      method: 'POST',
-      headers: { 'Content-Type': 'application/json', Accept: 'application/json', 'x-api-key': secret },
-      body: JSON.stringify(payload),
-      signal: controller.signal
-    });
-    let body = null;
-    if (res && typeof res.json === 'function') body = await res.json().catch(() => null);
-    else if (res && typeof res.text === 'function') body = await res.text().catch(() => null);
-    return { ok: Boolean(res?.ok), status: Number(res?.status) || 0, body, skipped: false };
-  } catch (err) {
-    return { ok: false, status: 0, body: { error: redactSecrets(err?.message || String(err)) }, skipped: false };
-  } finally {
-    clearTimeout(timer);
-  }
 }
 
 export async function executePostCrawlFanout({
@@ -327,72 +261,43 @@ export async function executePostCrawlFanout({
   const effCoalesce = Number.isFinite(Number(coalesceWindowMs)) && Number(coalesceWindowMs) >= 0
     ? Number(coalesceWindowMs)
     : FANOUT_COALESCE_WINDOW_MS;
+  const runProngs = (wid, targetFid = fid, targetKid = kid) => runWorkspaceProngFanout({
+    sql, env, wid, fid: targetFid, kid: targetKid, cleanSource, nowFn,
+    coalesceWindowMs: effCoalesce, dispatchWorkflowFn, probes
+  });
+  const buildResult = ({ flushed = true, skipped = hasSql ? null : 'db_unavailable', wid = null, wids = [], targetFid = fid, targetKid = kid, epochs = null, dispatched = {} }) => ({
+    success: true, flushed, due_probes_skipped: skipped, workspace_id: wid, workspace_ids: wids,
+    folder_id: targetFid, keyword_id: targetKid, source: cleanSource, epochs, dispatched
+  });
 
   if (explicitWid === null && fid === null && kid === null) {
     const epochs = flushAffectedCachesSync({ workspaceId: null, folderId: null, keywordId: null, scopes: normScopes });
-    if (!hasSql) {
-      return {
-        success: true, flushed: true, due_probes_skipped: 'db_unavailable',
-        workspace_id: null, workspace_ids: [], folder_id: null, keyword_id: null,
-        source: cleanSource, epochs, dispatched: {}
-      };
-    }
+    if (!hasSql) return buildResult({ targetFid: null, targetKid: null, epochs });
     const activeWids = await resolveAllActiveWorkspaceIds(sql);
     const dispatchedByWs = {};
-    for (const wid of activeWids) {
-      dispatchedByWs[wid] = await runWorkspaceProngFanout({
-        sql, env, wid, fid: null, kid: null, cleanSource, nowFn,
-        coalesceWindowMs: effCoalesce, dispatchWorkflowFn, probes
-      });
-    }
-    return {
-      success: true, flushed: true, due_probes_skipped: null,
-      workspace_id: null, workspace_ids: activeWids, folder_id: null, keyword_id: null,
-      source: cleanSource, epochs, dispatched: dispatchedByWs
-    };
+    for (const wid of activeWids) dispatchedByWs[wid] = await runProngs(wid, null, null);
+    return buildResult({ wids: activeWids, targetFid: null, targetKid: null, epochs, dispatched: dispatchedByWs });
   }
 
   const wids = await resolveFanoutWorkspaceIds({ sql, workspaceId: explicitWid, folderId: fid, keywordId: kid });
   if (wids.length === 0) {
-    return {
-      success: true, flushed: false, due_probes_skipped: hasSql ? 'workspace_unresolved' : 'db_unavailable',
-      workspace_id: null, workspace_ids: [], folder_id: fid, keyword_id: kid,
-      source: cleanSource, epochs: null, dispatched: {}
-    };
+    return buildResult({ flushed: false, skipped: hasSql ? 'workspace_unresolved' : 'db_unavailable' });
   }
 
   if (wids.length === 1) {
     const wid = wids[0];
     const epochs = flushAffectedCachesSync({ workspaceId: wid, folderId: fid, keywordId: kid, scopes: normScopes });
-    const dispatched = hasSql
-      ? await runWorkspaceProngFanout({
-        sql, env, wid, fid, kid, cleanSource, nowFn,
-        coalesceWindowMs: effCoalesce, dispatchWorkflowFn, probes
-      })
-      : {};
-    return {
-      success: true, flushed: true, due_probes_skipped: hasSql ? null : 'db_unavailable',
-      workspace_id: wid, workspace_ids: [wid], folder_id: fid, keyword_id: kid,
-      source: cleanSource, epochs, dispatched
-    };
+    const dispatched = hasSql ? await runProngs(wid) : {};
+    return buildResult({ wid, wids: [wid], epochs, dispatched });
   }
 
   const epochsByWorkspace = {};
   const dispatchedByWorkspace = {};
   for (const wid of wids) {
     epochsByWorkspace[wid] = flushAffectedCachesSync({ workspaceId: wid, folderId: fid, keywordId: kid, scopes: normScopes });
-    if (hasSql) {
-      dispatchedByWorkspace[wid] = await runWorkspaceProngFanout({
-        sql, env, wid, fid, kid, cleanSource, nowFn,
-        coalesceWindowMs: effCoalesce, dispatchWorkflowFn, probes
-      });
-    }
+    if (hasSql) dispatchedByWorkspace[wid] = await runProngs(wid);
   }
-  return {
-    success: true, flushed: true, due_probes_skipped: hasSql ? null : 'db_unavailable',
-    workspace_id: null, workspace_ids: wids, folder_id: fid, keyword_id: kid,
-    source: cleanSource, epochs: epochsByWorkspace, dispatched: dispatchedByWorkspace
-  };
+  return buildResult({ wids, epochs: epochsByWorkspace, dispatched: dispatchedByWorkspace });
 }
 
 export function schedulePostCrawlFanout({

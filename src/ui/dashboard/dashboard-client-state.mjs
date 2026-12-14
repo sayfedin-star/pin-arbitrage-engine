@@ -22,20 +22,9 @@ export function getDashboardClientStateMembers() {
           pins: new Map()
         },
 
-        isDark: (() => {
-          try {
-            return typeof localStorage !== 'undefined'
-              ? localStorage.getItem('pa_theme') === 'dark'
-              : false;
-          } catch (_) { return false; }
-        })(),
-        isSidebarCollapsed: (() => {
-          try {
-            return typeof localStorage !== 'undefined'
-              ? localStorage.getItem('pae_sidebar_collapsed') === 'true'
-              : false;
-          } catch (_) { return false; }
-        })(),
+        ...(typeof window !== 'undefined' && window.PAE && typeof window.PAE.readStudioShellState === 'function'
+          ? window.PAE.readStudioShellState()
+          : { isDark: false, isSidebarCollapsed: false }),
         isMobileMenuOpen: false,
         isLoading: false,
         isOverviewLoaded: false,

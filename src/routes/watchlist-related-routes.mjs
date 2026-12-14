@@ -1,7 +1,7 @@
 /**
  * src/routes/watchlist-related-routes.mjs
  *
- * Watchlist Pins Related Extraction Routes (`< 220 LOC`, EXACTLY +2 `/api/*` routes):
+ * Watchlist Pins Related Extraction Routes (EXACTLY +2 `/api/*` routes):
  * 1. `POST /api/watchlist/pins/extract-related` (single `pin_id` or bulk active Watchlist Pins;
  *    Zero-VPS-Egress default `fleet` via `related-pins-crawler.yml` `mode: 'watchlist_pins'`, or `direct`)
  * 2. `POST /api/watchlist/pins/scheduled-related/trigger` (server-PAT endpoint for Step 9 of
@@ -9,21 +9,31 @@
  */
 
 import { jsonbParam } from '../db/client.mjs';
-import { isBrowserSessionRequest } from '../http/auth-gate.mjs';
-import { redactSecrets, jsonResponse, isValidPinId, checkPinterestCircuitBreaker, invalidateWorkspaceEdgeCache } from '../http/security-and-response.mjs';
+import {
+  redactSecrets,
+  jsonResponse,
+  isValidPinId,
+  checkPinterestCircuitBreaker,
+  invalidateWorkspaceEdgeCache
+} from '../http/security-and-response.mjs';
 import { invalidateWorkspaceCaches } from '../lib/cache-registry.mjs';
 import { isTrueIdeaPin, hasValidVideoSignal } from '../domain/pin-format.mjs';
 import { extractCanonicalNumericPinId } from '../core/pinterest/index.mjs';
-import { DEFAULT_WORKSPACE_ID, getWorkspaceSettingsBundle, normalizeRelatedPinEngineMode } from '../modules/workspaces/context.mjs';
+import { getWorkspaceSettingsBundle, normalizeRelatedPinEngineMode } from '../modules/workspaces/context.mjs';
 import { normalizeWatchlistPinsRelatedLimit } from '../modules/workspaces/settings-helpers.mjs';
-import { parseStrictPositiveInt } from '../modules/workspaces/entity-lifecycle.mjs';
 import { fetchLiveRelatedPinsPreview } from '../modules/keywords/visual-lens-live.mjs';
 import { extractCreatorAndLinkMeta, upsertCandidateGraphEdges } from '../modules/related-pins/graph-writer.mjs';
-import {
-  launchWatchlistPinsRelatedFleet,
-  drainStrandedCampaignGraphSeeds
-} from '../modules/related-pins/seed-deep-dispatch.mjs';
+import { launchWatchlistPinsRelatedFleet, drainStrandedCampaignGraphSeeds } from '../modules/related-pins/seed-deep-dispatch.mjs';
 import { schedulePostCrawlFanout } from '../modules/fanout/post-crawl-fanout.mjs';
+import {
+  guardMachineOnlyRoute,
+  parseOptionalPositiveIntField,
+  parseStrictPinIdList,
+  resolveEffectiveWorkspaceId,
+  sendRateLimitedResponse
+} from './route-helpers.mjs';
+
+const NO_STORE_HEADER = 'private, no-store, no-cache, must-revalidate';
 
 function buildDirectCandidateEdge(seedPinId, raw) {
   const candidatePinId = extractCanonicalNumericPinId(raw);
@@ -51,16 +61,10 @@ function parseExplicitPinIds(body) {
   const raw = Array.isArray(rawList)
     ? rawList
     : (single !== undefined && single !== null && String(single).trim() !== '' ? [single] : null);
-  if (raw === null) return { explicit: false, pinIds: [] };
-  if (raw.length === 0) return { explicit: true, invalid: true, pinIds: [] };
-  const out = [];
-  for (const entry of raw) {
-    if (typeof entry !== 'string' && typeof entry !== 'number') return { explicit: true, invalid: true, pinIds: [] };
-    const clean = String(entry).trim();
-    if (!isValidPinId(clean)) return { explicit: true, invalid: true, pinIds: [] };
-    out.push(clean);
-  }
-  return { explicit: true, invalid: false, pinIds: Array.from(new Set(out)).sort((a, b) => a.localeCompare(b)).slice(0, 50) };
+  if (raw === null) return { explicit: false, invalid: false, pinIds: [] };
+  const parsed = parseStrictPinIdList(raw, { max: Number.MAX_SAFE_INTEGER });
+  if (!parsed.ok) return { explicit: true, invalid: true, pinIds: [] };
+  return { explicit: true, invalid: false, pinIds: parsed.pinIds.slice(0, 50) };
 }
 
 async function fetchWatchlistRelatedDirect(directPins, { cookie = '', engineMode = 'seo_pure' } = {}) {
@@ -72,39 +76,20 @@ async function fetchWatchlistRelatedDirect(directPins, { cookie = '', engineMode
   for (const seedPinId of directPins) {
     const preview = await fetchLiveRelatedPinsPreview(seedPinId, { cookie, engineMode });
     const edges = (preview?.items || []).map((item) => buildDirectCandidateEdge(seedPinId, item)).filter(Boolean);
-    const cleanPreview = Boolean(
-      preview &&
-      !preview.error &&
-      !preview.rateLimited &&
-      preview.sourceMode !== 'related_pin_feed_auth_required'
-    );
-    if (edges.length > 0) {
-      allEdges.push(...edges);
-    }
-    if (edges.length > 0 || cleanPreview) {
-      succeededSeeds.push({ pin_id: seedPinId, label: `Watchlist Pin ${seedPinId}` });
-    }
+    const cleanPreview = Boolean(preview && !preview.error && !preview.rateLimited && preview.sourceMode !== 'related_pin_feed_auth_required');
+    if (edges.length > 0) allEdges.push(...edges);
+    if (edges.length > 0 || cleanPreview) succeededSeeds.push({ pin_id: seedPinId, label: `Watchlist Pin ${seedPinId}` });
     totalDiscovered += edges.length;
-    results.push({
-      seed_pin_id: seedPinId,
-      discovered: edges.length,
-      staged: 0,
-      source_mode: preview?.sourceMode || engineMode
-    });
+    results.push({ seed_pin_id: seedPinId, discovered: edges.length, staged: 0, source_mode: preview?.sourceMode || engineMode });
   }
-
   return { allEdges, succeededSeeds, totalDiscovered, results };
 }
 
 async function upsertWatchlistSeedPinsBatch(sql, workspaceId, sortedSeedIds, { status = 'crawled' } = {}) {
-  if (!workspaceId || !Array.isArray(sortedSeedIds) || sortedSeedIds.length === 0 || status !== 'crawled') {
-    return 0;
-  }
+  if (!workspaceId || !Array.isArray(sortedSeedIds) || sortedSeedIds.length === 0 || status !== 'crawled') return 0;
   const rows = await sql`
     WITH target_pins AS (
-      SELECT p.pin_id
-      FROM UNNEST(${sortedSeedIds}::text[]) AS p(pin_id)
-      ORDER BY p.pin_id ASC
+      SELECT p.pin_id FROM UNNEST(${sortedSeedIds}::text[]) AS p(pin_id) ORDER BY p.pin_id ASC
     )
     UPDATE workspace_watchlist SET last_swept_at = NOW(), updated_at = NOW()
     FROM target_pins tp
@@ -120,16 +105,15 @@ export function registerWatchlistRelatedRoutes(app) {
   // 1. POST /api/watchlist/pins/extract-related
   app.post('/api/watchlist/pins/extract-related', async (request, reply) => {
     const { sql, workspaceId, env, ctx } = request.paeApi;
-    reply.header('Cache-Control', 'private, no-store, no-cache, must-revalidate');
+    reply.header('Cache-Control', NO_STORE_HEADER);
     if (!sql) return jsonResponse({ success: false, error: 'Database unavailable' }, 503, -1);
 
-    const wid = parseStrictPositiveInt(workspaceId) || DEFAULT_WORKSPACE_ID;
+    const wid = resolveEffectiveWorkspaceId(workspaceId);
     const body = await request.json().catch(() => ({}));
     const rawExec = typeof body?.execution_mode === 'string' ? body.execution_mode.trim().toLowerCase() : '';
     if (rawExec && rawExec !== 'fleet' && rawExec !== 'direct') {
       return jsonResponse({ success: false, error: 'BAD_REQUEST', message: 'Invalid execution_mode. Allowed values: fleet, direct' }, 400, -1);
     }
-
     const parsed = parseExplicitPinIds(body);
     if (parsed.invalid) {
       return jsonResponse({ success: false, error: 'BAD_REQUEST', message: 'Provide valid numeric pin_id values (10-30 digits).' }, 400, -1);
@@ -165,9 +149,13 @@ export function registerWatchlistRelatedRoutes(app) {
       }
 
       if (execMode === 'fleet') {
-        const maxPages = body?.max_pages ?? body?.maxPages ?? wsSettings?.pin_graph_rules?.max_pages ?? 20;
-        const forceRecrawl = Boolean(body?.force_recrawl ?? body?.forceRecrawl ?? body?.force);
-        const fleetRes = await launchWatchlistPinsRelatedFleet(sql, { workspaceId: wid, pinIds: targetPinIds, maxPages, forceRecrawl, env });
+        const fleetRes = await launchWatchlistPinsRelatedFleet(sql, {
+          workspaceId: wid,
+          pinIds: targetPinIds,
+          maxPages: body?.max_pages ?? body?.maxPages ?? wsSettings?.pin_graph_rules?.max_pages ?? 20,
+          forceRecrawl: Boolean(body?.force_recrawl ?? body?.forceRecrawl ?? body?.force),
+          env
+        });
         if (!fleetRes.ok) {
           return jsonResponse({ success: false, error: fleetRes.error || 'DISPATCH_FAILED', message: fleetRes.message }, fleetRes.status || 502, -1);
         }
@@ -176,26 +164,23 @@ export function registerWatchlistRelatedRoutes(app) {
 
       const cb = await checkPinterestCircuitBreaker(env, 'www');
       if (cb?.active) {
-        reply.header('Retry-After', String(cb.remaining_seconds));
-        reply.header('X-Circuit-Breaker', 'OPEN');
-        return jsonResponse({ success: false, error: 'PINTEREST_RATE_LIMITED', message: `Pinterest circuit breaker active (${cb.remaining_seconds}s).`, retry_after: cb.remaining_seconds }, 429, -1);
+        return sendRateLimitedResponse(reply, cb, {
+          message: `Pinterest circuit breaker active (${cb.remaining_seconds}s).`,
+          cacheSeconds: -1
+        });
       }
 
       const fullBundle = wantDirectHint ? bundle : await getWorkspaceSettingsBundle(sql, wid, { includeCookieEnc: true, env });
       const engineMode = normalizeRelatedPinEngineMode(wsSettings?.pin_graph_rules?.engine_mode, 'seo_pure');
-      const cookie = fullBundle?.resolvedCookie?.rawCookie || '';
       const directPins = targetPinIds.slice(0, 10);
       const { allEdges, succeededSeeds, totalDiscovered, results } = await fetchWatchlistRelatedDirect(directPins, {
-        cookie,
+        cookie: fullBundle?.resolvedCookie?.rawCookie || '',
         engineMode
       });
 
-      if (allEdges.length > 0) {
-        await upsertCandidateGraphEdges(sql, allEdges, { mode: 'quick' });
-      }
+      if (allEdges.length > 0) await upsertCandidateGraphEdges(sql, allEdges, { mode: 'quick' });
       if (succeededSeeds.length > 0) {
         const sortedSeedRows = [...succeededSeeds].sort((a, b) => a.pin_id.localeCompare(b.pin_id));
-        const sortedSeedIds = sortedSeedRows.map((s) => s.pin_id);
         await sql`
           INSERT INTO cluster_seeds (pin_id, label, is_competitor, velocity, last_crawled_at)
           SELECT r.pin_id, r.label, FALSE, 0, NOW()
@@ -203,19 +188,12 @@ export function registerWatchlistRelatedRoutes(app) {
           ORDER BY r.pin_id ASC
           ON CONFLICT (pin_id) DO UPDATE SET last_crawled_at = NOW();
         `;
-        await upsertWatchlistSeedPinsBatch(sql, wid, sortedSeedIds, { status: 'crawled' });
+        await upsertWatchlistSeedPinsBatch(sql, wid, sortedSeedRows.map((s) => s.pin_id), { status: 'crawled' });
       }
 
       invalidateWorkspaceCaches(wid);
       await invalidateWorkspaceEdgeCache(wid).catch(() => {});
-      schedulePostCrawlFanout({
-        sql,
-        env,
-        ctx,
-        workspaceId: wid,
-        source: 'watchlist_direct_related',
-        scopes: ['watchlist', 'pins', 'newborn']
-      });
+      schedulePostCrawlFanout({ sql, env, ctx, workspaceId: wid, source: 'watchlist_direct_related', scopes: ['watchlist', 'pins', 'newborn'] });
       return jsonResponse({
         success: true, dispatched: false, execution_mode: 'direct', mode: 'watchlist_pins',
         workspace_id: wid, seed_pin_ids: directPins, seed_count: directPins.length,
@@ -228,24 +206,18 @@ export function registerWatchlistRelatedRoutes(app) {
 
   // 2. POST /api/watchlist/pins/scheduled-related/trigger
   app.post('/api/watchlist/pins/scheduled-related/trigger', async (request, reply) => {
-    reply.header('Cache-Control', 'private, no-store, no-cache, must-revalidate');
-    if (request.authMode !== 'api_key' || isBrowserSessionRequest(request)) {
-      return jsonResponse({
-        success: false,
-        error: 'FORBIDDEN',
-        message: 'POST /api/watchlist/pins/scheduled-related/trigger requires API-key authentication and cannot be called from a browser session.'
-      }, 403, -1);
-    }
+    reply.header('Cache-Control', NO_STORE_HEADER);
+    const guardErr = guardMachineOnlyRoute(request, '/api/watchlist/pins/scheduled-related/trigger');
+    if (guardErr) return guardErr;
     const { sql, env } = request.paeApi;
     if (!sql) return jsonResponse({ success: false, error: 'Database unavailable' }, 503, -1);
 
     const body = await request.json().catch(() => ({}));
-    const rawFilterWid = body?.workspace_id ?? body?.workspaceId ?? null;
-    let filterWid = null;
-    if (rawFilterWid !== null && rawFilterWid !== undefined && String(rawFilterWid).trim() !== '' && String(rawFilterWid).trim().toLowerCase() !== 'all') {
-      filterWid = parseStrictPositiveInt(rawFilterWid);
-      if (!filterWid) return jsonResponse({ success: false, error: 'BAD_REQUEST', message: 'Valid positive integer workspace_id (or "all") is required.' }, 400, -1);
+    const widCheck = parseOptionalPositiveIntField(body?.workspace_id ?? body?.workspaceId ?? null, 'workspace_id', { allowAll: true });
+    if (!widCheck.ok) {
+      return jsonResponse({ success: false, error: 'BAD_REQUEST', message: 'Valid positive integer workspace_id (or "all") is required.' }, 400, -1);
     }
+    const filterWid = widCheck.value;
     const dryRun = Boolean(body?.dry_run === true || body?.dryRun === true);
 
     try {
@@ -280,11 +252,10 @@ export function registerWatchlistRelatedRoutes(app) {
         else errors.push({ workspace_id: wsWid, status: res.status || 502, error: res.error || 'DISPATCH_FAILED', message: res.message });
       }
 
-      const staleMinutes = body?.stale_minutes ?? body?.staleMinutes ?? 15;
       const strandedDrain = await drainStrandedCampaignGraphSeeds(sql, {
         workspaceId: filterWid,
         dryRun,
-        staleMinutes,
+        staleMinutes: body?.stale_minutes ?? body?.staleMinutes ?? 15,
         limitPerWorkspace: 25,
         env
       });

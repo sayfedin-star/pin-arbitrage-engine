@@ -6,13 +6,28 @@
  */
 
 import { fetchPinFromPinResource } from '../../src/core/pinterest/index.mjs';
-import { normalizeExternalDomain } from '../../src/domain/pin-intelligence.mjs';
+import { normalizeExternalDomain } from '../../src/domain/pin-intelligence-domain.mjs';
 import { isPinTombstoned } from '../../src/lib/live-pin-sql.mjs';
 import { extractAuthenticPinTitle, isAiVisionCaptionTitle } from '../../src/domain/pin-title-engine.mjs';
 import { sanitizeDestinationUrl } from '../../src/domain/wire-sanitizer.mjs';
 import { redactSecrets } from '../../src/http/security-and-response.mjs';
 import { buildStage1DeepDnaMetaPatch } from '../../src/modules/workspaces/settings-helpers.mjs';
 import { normalizePinResourceDetails } from '../../src/modules/pins/catalog-hydration.mjs';
+import { resolveCanonicalDeletedStatus } from '../../src/modules/pins/tombstone.mjs';
+import { isPlainObject, roundTo, toTimestampMs } from './fleet-matrix.mjs';
+
+function buildConfirmedDeletedPinResult(pinId, rawOrErr) {
+  const deletedStatus = resolveCanonicalDeletedStatus(rawOrErr);
+  return {
+    pin_id: String(pinId),
+    notFound: true,
+    status: deletedStatus === 'deleted_410' ? 410 : 404,
+    confirmed_deleted: true,
+    is_deleted: true,
+    deleted_status: deletedStatus,
+    pin_resource_checked: true
+  };
+}
 
 function resolveEnrichedTitle(candidate, enriched) {
   const existingEval = extractAuthenticPinTitle(
@@ -77,16 +92,7 @@ export async function fetchPinDetails(pinId, _baseHeaders, options = {}) {
       ...(options.signal ? { signal: options.signal } : {})
     });
     if (isConfirmedDeletedPinResponse(rawRes)) {
-      const deadStatus = Number(rawRes?.status ?? rawRes?.http_status ?? rawRes?.statusCode) === 410 ? 410 : 404;
-      return {
-        pin_id: String(pinId),
-        notFound: true,
-        status: deadStatus,
-        confirmed_deleted: true,
-        is_deleted: true,
-        deleted_status: deadStatus === 410 ? 'deleted_410' : 'archived_404',
-        pin_resource_checked: true
-      };
+      return buildConfirmedDeletedPinResult(pinId, rawRes);
     }
     const formatted = (rawRes && typeof rawRes === 'object' && 'ok' in rawRes)
       ? (rawRes.ok === true ? (rawRes.pin || rawRes.data || null) : null)
@@ -99,16 +105,7 @@ export async function fetchPinDetails(pinId, _baseHeaders, options = {}) {
     }
   } catch (err) {
     if (isConfirmedDeletedPinResponse(null, err)) {
-      const deadStatus = Number(err?.status ?? err?.http_status ?? err?.statusCode) === 410 ? 410 : 404;
-      return {
-        pin_id: String(pinId),
-        notFound: true,
-        status: deadStatus,
-        confirmed_deleted: true,
-        is_deleted: true,
-        deleted_status: deadStatus === 410 ? 'deleted_410' : 'archived_404',
-        pin_resource_checked: true
-      };
+      return buildConfirmedDeletedPinResult(pinId, err);
     }
     console.warn(`[!] fetchPinDetails(${pinId}) warning: ${redactSecrets(err?.message || String(err))}`);
   }
@@ -141,28 +138,22 @@ export function buildEnrichedCandidateRecords({
     ? Number(savesVal)
     : (candidate.saves !== null && candidate.saves !== undefined && Number.isFinite(Number(candidate.saves)) ? Number(candidate.saves) : null);
   const saveRate = (currentSaves !== null && currentSaves > 0 && repins !== null)
-    ? Number(((repins / currentSaves) * 100).toFixed(2))
+    ? roundTo((repins / currentSaves) * 100, 2)
     : 0.00;
   const rawCreatedAt = candidate.pin_created_at || sourceObj?.pin_created_at || sourceObj?.created_at_pinterest || sourceObj?.created_at || null;
-  let resolvedCreatedAt = null;
-  let createdMs = NaN;
-  if (rawCreatedAt) {
-    const parsedMs = rawCreatedAt instanceof Date ? rawCreatedAt.getTime() : Date.parse(String(rawCreatedAt));
-    if (Number.isFinite(parsedMs) && parsedMs > 0) {
-      createdMs = parsedMs;
-      resolvedCreatedAt = new Date(parsedMs).toISOString();
-    }
-  }
+  const parsedMs = toTimestampMs(rawCreatedAt);
+  const createdMs = (Number.isFinite(parsedMs) && parsedMs > 0) ? parsedMs : NaN;
+  const resolvedCreatedAt = Number.isFinite(createdMs) ? new Date(createdMs).toISOString() : null;
   const hasVerifiedAge = !('pin_created_at' in candidate) || Boolean(resolvedCreatedAt);
   let explicitAgeDays = (hasVerifiedAge && candidate.age_days !== null && candidate.age_days !== undefined && Number.isFinite(Number(candidate.age_days)) && Number(candidate.age_days) > 0)
-    ? Number(Number(candidate.age_days).toFixed(2))
+    ? roundTo(candidate.age_days, 2)
     : null;
   if (explicitAgeDays === null && Number.isFinite(createdMs)) {
-    explicitAgeDays = Math.max(0.05, Number(((Date.now() - createdMs) / 86_400_000).toFixed(2)));
+    explicitAgeDays = Math.max(0.05, roundTo((Date.now() - createdMs) / 86_400_000, 2));
   }
   const velocityAgeDays = explicitAgeDays !== null ? Math.max(1, explicitAgeDays) : null;
   const updatedVelocity = (currentSaves !== null && currentSaves > 0 && velocityAgeDays !== null)
-    ? Math.min(1000.0, Number((currentSaves / velocityAgeDays).toFixed(2)) || Number(candidate.daily_velocity || 0))
+    ? Math.min(1000.0, roundTo(currentSaves / velocityAgeDays, 2) || Number(candidate.daily_velocity || 0))
     : Number(candidate.daily_velocity || 0);
   const healedTitle = resolveEnrichedTitle(candidate, sourceObj);
   const destinationUrl = sanitizeDestinationUrl(sourceObj?.destination_url || sourceObj?.link || candidate.destination_url || '') || '';
@@ -218,7 +209,7 @@ export function buildEnrichedCandidateRecords({
 
   let stage1Patch = null;
   if (isStage1Verified) {
-    const umpMeta = candidate.ump_metadata && typeof candidate.ump_metadata === 'object' ? candidate.ump_metadata : {};
+    const umpMeta = isPlainObject(candidate.ump_metadata) ? candidate.ump_metadata : {};
     const patch = buildStage1DeepDnaMetaPatch({
       pinResourceChecked: true,
       hadAnnotations: anns.length > 0,

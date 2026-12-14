@@ -85,15 +85,6 @@ export function resolveRuntimeEnvMode(env = null) {
   };
 }
 
-function getRequestHeader(request, name) {
-  if (!request?.headers) return '';
-  if (typeof request.headers.get === 'function') return String(request.headers.get(name) ?? '');
-  const lower = String(name).toLowerCase();
-  const raw = request.headers[lower] ?? request.headers[name];
-  if (Array.isArray(raw)) return raw.join(', ');
-  return raw !== undefined && raw !== null ? String(raw) : '';
-}
-
 function readRequestHeaderNormalized(request, name, arrayJoiner = ', ') {
   const headers = request?.headers;
   if (!headers) return '';
@@ -118,6 +109,8 @@ function readRequestHeaderNormalized(request, name, arrayJoiner = ', ') {
   }
   return '';
 }
+
+const getRequestHeader = (request, name) => readRequestHeaderNormalized(request, name, ', ');
 
 /**
  * Canonical origin browser-session detector shared by machine-only routes.
@@ -396,23 +389,14 @@ export function verifyCookieCsrf(request, env = {}) {
     const originFull = parsedOrigin.origin.toLowerCase();
     const rawHostHeader = getRequestHeader(request, 'host').trim();
     const reqProto = request?.protocol === 'https' ? 'https:' : 'http:';
-
+    const candidateHost = rawHostHeader || (request?.fullUrl ? extractAuthorityFromUrl(request.fullUrl) : '');
     let normalizedReqHost = '';
-    if (rawHostHeader) {
-      const hostCheck = sanitizeRequestHost(rawHostHeader);
+    if (candidateHost) {
+      const hostCheck = sanitizeRequestHost(candidateHost);
       if (!hostCheck.valid) {
         return { ok: false, status: 403, error: 'CSRF_REJECTED', reason: 'Malformed Host header.' };
       }
       normalizedReqHost = normalizeHostDefaultPort(hostCheck.host, reqProto);
-    } else if (request?.fullUrl) {
-      const candidateHost = extractAuthorityFromUrl(request.fullUrl);
-      if (candidateHost) {
-        const hostCheck = sanitizeRequestHost(candidateHost);
-        if (!hostCheck.valid) {
-          return { ok: false, status: 403, error: 'CSRF_REJECTED', reason: 'Malformed Host header.' };
-        }
-        normalizedReqHost = normalizeHostDefaultPort(hostCheck.host, reqProto);
-      }
     }
 
     const allowedOrigins = String(env?.ALLOWED_ORIGINS || '')

@@ -9,6 +9,7 @@
 
 import { decodeHtmlEntities } from '../../domain/normalizers.mjs';
 import { sanitizeHttpUrl } from '../../domain/wire-sanitizer.mjs';
+import { makeRawSqlFragment as makeRawFrag } from '../../lib/sql-guards.mjs';
 import { isPinTombstoned } from '../../lib/live-pin-sql.mjs';
 import {
   DEFAULT_WORKSPACE_ID,
@@ -40,11 +41,6 @@ const CEIL = 10000001;
 const ROLLING_WINDOWS = [5, 7, 10, 15];
 
 const sanitizeCampaignWireUrl = (raw) => (raw ? (sanitizeHttpUrl(String(raw), { allowRelative: false }) || null) : null);
-
-function makeRawFrag(sql, text) {
-  if (sql && typeof sql.unsafe === 'function') return sql.unsafe(text);
-  return { __sqlFrag: true, strings: [text], raw: [text], args: [], toString: () => text };
-}
 
 function buildCampaignWindowLateralSql(sql) {
   const aggCols = ROLLING_WINDOWS.map((w) => `
@@ -118,6 +114,21 @@ function buildCampaignGainSelectSql(sql) {
   return makeRawFrag(sql, parts.join(',\n'));
 }
 
+function buildActiveCampaignTrackedFromWhereSql(sql, { fid, wid }) {
+  const notDismissedSql = buildNotDismissedInFolderSql(sql, fid, 'wnp');
+  return sql`
+    FROM campaign_tracked_pins ctp
+    LEFT JOIN universal_master_pins ump_f ON ump_f.pin_id = ctp.pin_id
+    LEFT JOIN workspace_newborn_pins wnp
+      ON wnp.workspace_id = ctp.workspace_id
+     AND wnp.pin_id = ctp.pin_id
+    WHERE ctp.folder_id = ${fid}
+      AND ctp.workspace_id = ${wid}
+      AND ctp.is_active = TRUE
+      AND COALESCE(ump_f.is_repin, FALSE) = FALSE
+      AND (wnp.pin_id IS NULL OR ${notDismissedSql})`;
+}
+
 /**
  * Lists tracked pins for a Campaign, enriched with live `universal_master_pins` metrics and decoded HTML entities.
  */
@@ -132,83 +143,41 @@ export async function listCampaignTrackedPins(sql, { folderId, workspaceId, sour
   const off = Math.max(0, Number(offset) || 0);
 
   const anchorsCteSql = buildWorkspacePinAdmissionAnchorsCteSql(sql, {
-    wid,
-    pinIdsCteName: 'paged_ctp',
-    pinIdColumn: 'pin_id',
-    anchorCteName: 'ws_pin_anchors',
-    smallTargetSet: lim <= 100
+    wid, pinIdsCteName: 'paged_ctp', pinIdColumn: 'pin_id', anchorCteName: 'ws_pin_anchors', smallTargetSet: lim <= 100
   });
   const velLateralSql = buildWorkspaceDailyVelocityLateralSql(sql, {
-    pinIdExpr: 'p.pin_id',
-    umpAlias: 'p',
-    anchorDateCol: 'resolved_anchor.anchor_date',
-    lateralAlias: 'ws_vel'
+    pinIdExpr: 'p.pin_id', umpAlias: 'p', anchorDateCol: 'resolved_anchor.anchor_date', lateralAlias: 'ws_vel'
   });
   const wsSpanLateralSql = buildCampaignWindowLateralSql(sql);
   const gainsSelectSql = buildCampaignGainSelectSql(sql);
-
-  const notDismissedSql = buildNotDismissedInFolderSql(sql, fid, 'wnp');
+  const baseFromWhereSql = buildActiveCampaignTrackedFromWhereSql(sql, { fid, wid });
   const rows = await sql`
     WITH paged_ctp AS (
       SELECT
-        ctp.folder_id,
-        ctp.workspace_id,
-        ctp.pin_id,
-        ctp.source_type,
-        ctp.source_ref,
-        COALESCE(
-          NULLIF(TRIM(ctp.seed_query), ''),
-          NULLIF(TRIM(wnp.seed_query), '')
-        ) AS seed_query,
-        ctp.is_active,
-        ctp.added_at,
+        ctp.folder_id, ctp.workspace_id, ctp.pin_id, ctp.source_type, ctp.source_ref,
+        COALESCE(NULLIF(TRIM(ctp.seed_query), ''), NULLIF(TRIM(wnp.seed_query), '')) AS seed_query,
+        ctp.is_active, ctp.added_at,
         (LEAST(ctp.added_at, COALESCE(wnp.first_seen_at, ctp.added_at)) AT TIME ZONE 'UTC')::date AS anchor_date,
         ump_f.title, ump_f.board_name, ump_f.image_url, ump_f.clean_domain, ump_f.domain,
         ump_f.destination_url, ump_f.creator_username, ump_f.save_count, ump_f.repin_count,
         ump_f.metadata, ump_f.created_at_pinterest, ump_f.last_scraped_at, ump_f.first_discovered_at,
         ump_f.delta_saves_24h, ump_f.delta_repins_24h, ump_f.daily_save_velocity, ump_f.daily_repin_velocity,
         ump_f.gains_5d, ump_f.gains_7d, ump_f.gains_10d, ump_f.gains_15d
-      FROM campaign_tracked_pins ctp
-      LEFT JOIN universal_master_pins ump_f ON ump_f.pin_id = ctp.pin_id
-      LEFT JOIN workspace_newborn_pins wnp
-        ON wnp.workspace_id = ctp.workspace_id
-       AND wnp.pin_id = ctp.pin_id
-      WHERE ctp.folder_id = ${fid}
-        AND ctp.workspace_id = ${wid}
-        AND ctp.is_active = TRUE
-        AND COALESCE(ump_f.is_repin, FALSE) = FALSE
-        AND (wnp.pin_id IS NULL OR ${notDismissedSql})
+      ${baseFromWhereSql}
         AND (${cleanSource}::text IS NULL OR ctp.source_type = ${cleanSource})
       ORDER BY ctp.added_at DESC
       LIMIT ${lim} OFFSET ${off}
     ),
     ${anchorsCteSql}
     SELECT
-      p.folder_id,
-      p.workspace_id,
-      p.pin_id,
-      p.source_type,
-      p.source_ref,
-      p.seed_query,
-      p.is_active,
-      p.added_at,
-      p.title,
-      p.board_name,
-      p.image_url,
-      COALESCE(p.clean_domain, p.domain, '') AS domain,
-      p.destination_url,
-      p.creator_username,
-      p.save_count,
-      p.repin_count,
+      p.folder_id, p.workspace_id, p.pin_id, p.source_type, p.source_ref, p.seed_query, p.is_active, p.added_at,
+      p.title, p.board_name, p.image_url, COALESCE(p.clean_domain, p.domain, '') AS domain,
+      p.destination_url, p.creator_username, p.save_count, p.repin_count,
       ws_vel.is_tombstoned AS is_deleted,
       CASE WHEN ws_vel.is_tombstoned AND jsonb_typeof(p.metadata) = 'object' THEN p.metadata->>'deleted_status' ELSE NULL END AS deleted_status,
-      ws_vel.daily_save_velocity,
-      ws_vel.daily_repin_velocity,
-      ws_vel.delta_saves_24h,
-      ws_vel.delta_repins_24h,
+      ws_vel.daily_save_velocity, ws_vel.daily_repin_velocity, ws_vel.delta_saves_24h, ws_vel.delta_repins_24h,
       ${gainsSelectSql},
-      p.created_at_pinterest,
-      p.last_scraped_at
+      p.created_at_pinterest, p.last_scraped_at
     FROM paged_ctp p
     LEFT JOIN ws_pin_anchors pa ON pa.pin_id = p.pin_id
     LEFT JOIN LATERAL (SELECT COALESCE(pa.anchor_date, p.anchor_date) AS anchor_date) resolved_anchor ON TRUE
@@ -220,18 +189,17 @@ export async function listCampaignTrackedPins(sql, { folderId, workspaceId, sour
   const toOptNum = (v) => (v !== null && v !== undefined && v !== '' && Number.isFinite(Number(v)) ? Number(v) : null);
   return (Array.isArray(rows) ? rows : []).map((r) => {
     const isDeleted = Boolean(r.is_deleted === true || isPinTombstoned(r));
+    const liveNum = (v) => (isDeleted ? null : toOptNum(v));
     return {
       ...r,
       is_deleted: isDeleted,
       deleted_status: r.deleted_status || (isDeleted ? 'archived_404' : null),
-      daily_save_velocity: isDeleted ? null : toOptNum(r.daily_save_velocity),
-      daily_repin_velocity: isDeleted ? null : toOptNum(r.daily_repin_velocity),
-      delta_saves_24h: isDeleted ? null : toOptNum(r.delta_saves_24h),
-      delta_repins_24h: isDeleted ? null : toOptNum(r.delta_repins_24h),
-      gains_5d: isDeleted ? null : toOptNum(r.gains_5d),
-      gains_7d: isDeleted ? null : toOptNum(r.gains_7d),
-      gains_10d: isDeleted ? null : toOptNum(r.gains_10d),
-      gains_15d: isDeleted ? null : toOptNum(r.gains_15d),
+      daily_save_velocity: liveNum(r.daily_save_velocity),
+      daily_repin_velocity: liveNum(r.daily_repin_velocity),
+      delta_saves_24h: liveNum(r.delta_saves_24h),
+      delta_repins_24h: liveNum(r.delta_repins_24h),
+      gains_5d: liveNum(r.gains_5d), gains_7d: liveNum(r.gains_7d),
+      gains_10d: liveNum(r.gains_10d), gains_15d: liveNum(r.gains_15d),
       title: decodeHtmlEntities(r.title || ''),
       board_name: decodeHtmlEntities(r.board_name || ''),
       image_url: sanitizeCampaignWireUrl(r.image_url),
@@ -248,21 +216,12 @@ export async function getCampaignTrackedPinsSummary(sql, { folderId, workspaceId
   const fid = Number(folderId);
   const wid = parsePositiveWorkspaceId(workspaceId) || DEFAULT_WORKSPACE_ID;
 
-  const notDismissedSummarySql = buildNotDismissedInFolderSql(sql, fid, 'wnp');
+  const baseFromWhereSql = buildActiveCampaignTrackedFromWhereSql(sql, { fid, wid });
   const [items, countRows, effectiveSerpTopN] = await Promise.all([
     listCampaignTrackedPins(sql, { folderId: fid, workspaceId: wid, sourceType, limit, offset, verifiedFolder: folder }),
     sql`
       SELECT ctp.source_type AS source_type, COUNT(*)::int AS cnt
-      FROM campaign_tracked_pins ctp
-      LEFT JOIN universal_master_pins ump_f ON ump_f.pin_id = ctp.pin_id
-      LEFT JOIN workspace_newborn_pins wnp
-        ON wnp.workspace_id = ctp.workspace_id
-       AND wnp.pin_id = ctp.pin_id
-      WHERE ctp.folder_id = ${fid}
-        AND ctp.workspace_id = ${wid}
-        AND ctp.is_active = TRUE
-        AND COALESCE(ump_f.is_repin, FALSE) = FALSE
-        AND (wnp.pin_id IS NULL OR ${notDismissedSummarySql})
+      ${baseFromWhereSql}
       GROUP BY source_type;
     `,
     resolveEffectiveCampaignSerpTopN(sql, folder, wid)

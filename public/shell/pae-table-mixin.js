@@ -276,9 +276,113 @@
     };
   }
 
+  function getApiFetcher() {
+    if (typeof win.apiFetch === 'function') return win.apiFetch;
+    if (win.PAE && typeof win.PAE.safeApiFetch === 'function') return win.PAE.safeApiFetch;
+    if (typeof win.safeApiFetch === 'function') return win.safeApiFetch;
+    return typeof fetch === 'function' ? fetch : null;
+  }
+
+  function readStudioShellState() {
+    var isDark = false;
+    var isSidebarCollapsed = false;
+    try {
+      if (win.localStorage && typeof win.localStorage.getItem === 'function') {
+        isDark = win.localStorage.getItem('pa_theme') === 'dark';
+        isSidebarCollapsed = win.localStorage.getItem('pae_sidebar_collapsed') === 'true';
+      } else {
+        var doc = (win && win.document) || (typeof document !== 'undefined' ? document : null);
+        isDark = Boolean(doc && doc.documentElement && doc.documentElement.classList && doc.documentElement.classList.contains('dark'));
+      }
+    } catch (_) {}
+    return { isDark: isDark, isSidebarCollapsed: isSidebarCollapsed, isMobileMenuOpen: false };
+  }
+
+  function buildQueryUrl(basePath, params, opts) {
+    var skipAll = Boolean(opts && opts.skipAll);
+    var parts = [];
+    if (params && typeof params === 'object') {
+      var keys = Object.keys(params);
+      for (var i = 0; i < keys.length; i++) {
+        var k = keys[i];
+        var v = params[k];
+        if (v === undefined || v === null || v === '') continue;
+        var s = String(v).trim();
+        if (!s || (skipAll && s === 'all')) continue;
+        parts.push(encodeURIComponent(k) + '=' + encodeURIComponent(s));
+      }
+    }
+    var qs = parts.join('&');
+    var base = String(basePath || '');
+    return qs ? (base + (base.indexOf('?') !== -1 ? '&' : '?') + qs) : base;
+  }
+
+  async function apiJson(url, opts) {
+    var fetcher = getApiFetcher();
+    if (!fetcher) return { ok: false, status: 0, data: {}, error: 'Fetch API unavailable.', aborted: false };
+    var reqOpts = opts && typeof opts === 'object' ? Object.assign({}, opts) : {};
+    if (reqOpts.json !== undefined) {
+      reqOpts.headers = Object.assign({ 'Content-Type': 'application/json' }, reqOpts.headers || {});
+      reqOpts.body = JSON.stringify(reqOpts.json);
+      delete reqOpts.json;
+    }
+    try {
+      var res = await fetcher(url, reqOpts);
+      var data = {};
+      if (res && res.data && typeof res.data === 'object') data = res.data;
+      else if (res && typeof res.json === 'function') {
+        try { data = await res.json(); } catch (_) { data = {}; }
+      }
+      var ok = Boolean(res && res.ok && data && data.success !== false);
+      var errMsg = ok ? '' : ((data && (data.message || data.error)) || ('HTTP ' + (res ? res.status : 'ERR')));
+      return { ok: ok, status: res ? Number(res.status || 0) : 0, data: data || {}, error: errMsg, aborted: false };
+    } catch (err) {
+      var aborted = Boolean((reqOpts.signal && reqOpts.signal.aborted) || (err && (err.name === 'AbortError' || err.code === 20)));
+      return { ok: false, status: 0, data: {}, error: aborted ? '' : ((err && err.message) || 'Network error'), aborted: aborted };
+    }
+  }
+
+  function isOrganicDomain(dom) {
+    var d = String(dom || '').trim().toLowerCase();
+    return !d || d === 'uploaded by user' || d === 'uploaded-by-user' || d === 'uploaded by pinner' || d === 'organic' || /\s/.test(d);
+  }
+
+  async function copyToClipboard(text, label, notifyFn) {
+    var val = String(text == null ? '' : text);
+    if (!val) return false;
+    var notify = typeof notifyFn === 'function' ? notifyFn : function(m, t) { if (win.PAE && typeof win.PAE.toast === 'function') win.PAE.toast(m, t); };
+    try {
+      if (win.navigator && win.navigator.clipboard && typeof win.navigator.clipboard.writeText === 'function') {
+        await win.navigator.clipboard.writeText(val);
+        if (label !== false) notify((label ? (label + ' copied.') : 'Copied to clipboard.'), 'success');
+        return true;
+      }
+    } catch (_) {}
+    if (label !== false) notify('Could not copy to clipboard.', 'error');
+    return false;
+  }
+
+  function paginateStudioList(rows, optsOrPage, maybePageSize) {
+    var cfg = optsOrPage && typeof optsOrPage === 'object'
+      ? optsOrPage
+      : { page: optsOrPage, pageSize: maybePageSize };
+    var list = Array.isArray(rows) ? rows : [];
+    var filtered = typeof cfg.predicate === 'function' ? list.filter(cfg.predicate) : list;
+    if (typeof cfg.compare === 'function') filtered = filtered.slice().sort(cfg.compare);
+    var res = paePaginateRows(filtered, cfg.page || 1, cfg.pageSize || 10);
+    res.rangeText = paeFormatPageRange(res.total, res.page, res.pageSize);
+    return res;
+  }
+
   var tableExports = {
     Table: tableApi,
-    createTableMixin: createTableMixin
+    createTableMixin: createTableMixin,
+    readStudioShellState: readStudioShellState,
+    buildQueryUrl: buildQueryUrl,
+    apiJson: apiJson,
+    isOrganicDomain: isOrganicDomain,
+    copyToClipboard: copyToClipboard,
+    paginateStudioList: paginateStudioList
   };
 
   win.PAE = Object.assign({}, win.PAE || {}, tableExports);

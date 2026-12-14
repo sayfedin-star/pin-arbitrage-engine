@@ -1,37 +1,27 @@
 /**
  * tests/helpers/t05-phase4a4-lifecycle-switch-tests.mjs
  *
- * Suite 05: Phase 4A.4 P1-2/P2-4 multi-workspace keyword isolation and P2-1a cross-workspace target_keyword closure.
+ * Suite 05: Phase 4A.4 closure — multi-workspace keyword lifecycle, cross-workspace switch/dispatch
+ * isolation, Stage 2 scoped consolidation, and Fleet intake metadata/pause fidelity.
  */
 
 import assert from 'node:assert/strict';
-import { addKeyword } from '../../src/modules/keywords/service.mjs';
-import {
-  slimSerpPinMetadata,
-  getKeywordDisplacedPins
-} from '../../src/modules/keywords/displaced-and-tombstones.mjs';
+import { addKeyword } from '../../src/modules/keywords/settings.mjs';
+import { slimSerpPinMetadata, getKeywordDisplacedPins } from '../../src/modules/keywords/displaced-and-tombstones.mjs';
 import { listKeywords } from '../../src/modules/keywords/serp-dossier-service.mjs';
 import { listFolderCreatorsWithDiscovery } from '../../src/modules/keywords/folders-creators.mjs';
+import { runModularKeywordIntake } from '../../src/modules/keywords/intake-orchestrator.mjs';
+import { clearInterestVolumeCaches } from '../../src/modules/keywords/trends-service.mjs';
+import { runKeywordFleetConsolidate } from '../../scripts/keyword-fleet.mjs';
 import { runKeywordFleetDispatch } from '../../scripts/lib/keyword-fleet-dispatch.mjs';
-import {
-  resolveKeywordCampaignSwitches
-} from '../../scripts/lib/keyword-fleet-dispatch-queries.mjs';
-import {
-  TEST_API_KEY,
-  createMockSql,
-  makeTestApp,
-  withMockedGlobalFetch
-} from './mock-harness.mjs';
+import { resolveKeywordCampaignSwitches, resolveStage0ExpansionConfig } from '../../scripts/lib/keyword-fleet-dispatch-queries.mjs';
+import { createMockSql, withMockedGlobalFetch } from './mock-harness.mjs';
+import { TWO_WS, GH_ENV, wsHeaders, jsonRes, withApp } from './t05-quotas-crossover-tests.mjs';
 
 export async function runPhase4A4WorkspaceLifecycleTests() {
-  const wsRows = [
-    { id: 1, name: 'Default', slug: 'default', icon: 'briefcase', is_default: true, campaign_count: 1 },
-    { id: 2, name: 'WS2', slug: 'ws-2', icon: 'flame', is_default: false, campaign_count: 1 }
-  ];
-
   // 1. WS2 brand-new keyword with explicit folder_id -> links to folder 202; foreign folder_id -> 404 BEFORE any write
   const ws2NewSql = createMockSql((q, vals) => {
-    if (/FROM workspaces w/i.test(q)) return wsRows;
+    if (/FROM workspaces w/i.test(q)) return TWO_WS;
     if (/FROM keyword_folders/i.test(q) && /WHERE id =/i.test(q)) {
       const [fid, wid] = vals;
       return (Number(fid) === 202 && Number(wid) === 2) ? [{ id: 202, name: 'WS2 Folder', workspace_id: 2, metadata: {} }] : [];
@@ -41,62 +31,35 @@ export async function runPhase4A4WorkspaceLifecycleTests() {
     if (/INSERT INTO newborn_runs/i.test(q)) return [{ id: 911 }];
     return [];
   });
-  const ws2App = makeTestApp({ sql: ws2NewSql, env: { GITHUB_TOKEN: 'ghp_tok', GITHUB_REPOSITORY: 'owner/repo' } });
-  try {
-    const okCreate = await withMockedGlobalFetch(
-      async () => new Response(null, { status: 204 }),
-      () => ws2App.inject({
-        method: 'POST', url: '/api/keywords',
-        headers: { 'x-api-key': TEST_API_KEY, 'x-workspace-id': '2', 'content-type': 'application/json' },
-        payload: JSON.stringify({ keyword: 'ws2 brand new', folder_id: 202 })
-      })
-    );
+  await withApp({ sql: ws2NewSql, env: GH_ENV }, async (ws2App) => {
+    const postKw = (payload) => ws2App.inject({ method: 'POST', url: '/api/keywords', headers: wsHeaders(2), payload: JSON.stringify(payload) });
+    const okCreate = await withMockedGlobalFetch(async () => new Response(null, { status: 204 }), () => postKw({ keyword: 'ws2 brand new', folder_id: 202 }));
     assert.equal(okCreate.statusCode, 200);
     assert.equal(okCreate.json().keyword.id, 910);
     assert.ok(ws2NewSql.calls.some((c) => /INSERT INTO keyword_folder_items/i.test(c.sql) && c.values.includes(202) && c.values.some((v) => Array.isArray(v) ? v.includes(910) : v === 910)));
 
     const preForeignCount = ws2NewSql.calls.filter((c) => /INSERT INTO tracked_keywords|UPDATE tracked_keywords/i.test(c.sql)).length;
-    const foreign404 = await ws2App.inject({
-      method: 'POST', url: '/api/keywords',
-      headers: { 'x-api-key': TEST_API_KEY, 'x-workspace-id': '2', 'content-type': 'application/json' },
-      payload: JSON.stringify({ keyword: 'should fail foreign', folder_id: 101 })
-    });
-    assert.equal(foreign404.statusCode, 404);
+    assert.equal((await postKw({ keyword: 'should fail foreign', folder_id: 101 })).statusCode, 404);
     assert.equal(ws2NewSql.calls.filter((c) => /INSERT INTO tracked_keywords|UPDATE tracked_keywords/i.test(c.sql)).length, preForeignCount, 'Foreign folder_id must perform 0 tracked_keywords writes');
-
-    const empty400 = await ws2App.inject({
-      method: 'POST', url: '/api/keywords',
-      headers: { 'x-api-key': TEST_API_KEY, 'x-workspace-id': '2', 'content-type': 'application/json' },
-      payload: JSON.stringify({ keyword: '   ' })
-    });
-    assert.equal(empty400.statusCode, 400);
-  } finally {
-    await ws2App.close();
-  }
+    assert.equal((await postKw({ keyword: '   ' })).statusCode, 400);
+  });
 
   // 2. V6 symmetric workspace_keywords: WS2 with 0 folders succeeds on POST /api/keywords by registering into workspace_keywords
   const ws2NoFolderSql = createMockSql((q) => {
-    if (/FROM workspaces w/i.test(q)) return wsRows;
+    if (/FROM workspaces w/i.test(q)) return TWO_WS;
     if (/INSERT INTO tracked_keywords/i.test(q)) return [{ id: 502, keyword: 'orphan ws2 kw', canonical_keyword: 'orphan-ws2-kw', category: 'General' }];
     if (/INSERT INTO newborn_runs/i.test(q)) return [{ id: 503 }];
     return [];
   });
-  const ws2NoFolderApp = makeTestApp({ sql: ws2NoFolderSql, env: { GITHUB_TOKEN: 'ghp_tok', GITHUB_REPOSITORY: 'owner/repo' } });
-  try {
+  await withApp({ sql: ws2NoFolderSql, env: GH_ENV }, async (app) => {
     const noFolder200 = await withMockedGlobalFetch(
       async () => new Response(null, { status: 204 }),
-      () => ws2NoFolderApp.inject({
-        method: 'POST', url: '/api/keywords',
-        headers: { 'x-api-key': TEST_API_KEY, 'x-workspace-id': '2', 'content-type': 'application/json' },
-        payload: JSON.stringify({ keyword: 'orphan ws2 kw' })
-      })
+      () => app.inject({ method: 'POST', url: '/api/keywords', headers: wsHeaders(2), payload: JSON.stringify({ keyword: 'orphan ws2 kw' }) })
     );
     assert.equal(noFolder200.statusCode, 200);
     assert.equal(noFolder200.json().folder_id, null, 'POST /api/keywords without folder_id must stay ungrouped (0 oldest-folder auto-link)');
     assert.ok(ws2NoFolderSql.calls.some((c) => /INSERT INTO workspace_keywords/i.test(c.sql) && c.values.includes(2)));
-  } finally {
-    await ws2NoFolderApp.close();
-  }
+  });
 
   // 3. Existing WS1 keyword added by WS2 -> 0 tracked_keywords mutations, strips private fields, links workspace_keywords & WS2 folder_items
   const collisionSql = createMockSql((q) => {
@@ -104,23 +67,18 @@ export async function runPhase4A4WorkspaceLifecycleTests() {
     if (/SELECT id, keyword, canonical_keyword, category\s+FROM tracked_keywords/i.test(q)) {
       return [{
         id: 501, keyword: 'ws1 paused soup', canonical_keyword: 'ws1-paused-soup', category: 'Food',
-        target_pin_count: 25, inspection_mode: 'top_pins',
-        is_active: false, top_pin_title: 'WS1 Secret Top Pin', top_pin_image: 'https://secret.example/top.jpg',
-        avg_daily_velocity: 88
+        target_pin_count: 25, inspection_mode: 'top_pins', is_active: false,
+        top_pin_title: 'WS1 Secret Top Pin', top_pin_image: 'https://secret.example/top.jpg', avg_daily_velocity: 88
       }];
     }
     return [];
   });
-  const collided = await addKeyword(collisionSql, {
-    keyword: 'WS1 Paused Soup',
-    target_pin_count: 60,
-    inspection_mode: 'full_catalog',
-    workspaceId: 2
-  }, { workspaceId: 2, requireWorkspaceOwnership: true, autoLinkDefaultFolder: true });
-  assert.equal(collided.id, 501);
-  assert.equal(collided.top_pin_title, undefined, 'Shared keyword response must omit private top_pin_title');
-  assert.equal(collided.top_pin_image, undefined, 'Shared keyword response must omit private top_pin_image');
-  assert.equal(collided.avg_daily_velocity, undefined, 'Shared keyword response must omit private avg_daily_velocity');
+  const collided = await addKeyword(
+    collisionSql,
+    { keyword: 'WS1 Paused Soup', target_pin_count: 60, inspection_mode: 'full_catalog', workspaceId: 2 },
+    { workspaceId: 2, requireWorkspaceOwnership: true, autoLinkDefaultFolder: true }
+  );
+  assert.deepEqual([collided.id, collided.top_pin_title, collided.top_pin_image, collided.avg_daily_velocity], [501, undefined, undefined, undefined]);
   assert.equal(collisionSql.calls.some((c) => /INSERT INTO tracked_keywords|UPDATE tracked_keywords/i.test(c.sql)), false, 'Cross-tenant collision must perform 0 tracked_keywords writes');
   assert.ok(collisionSql.calls.some((c) => /INSERT INTO workspace_keywords/i.test(c.sql) && c.values.includes(2) && c.values.includes(501)));
   assert.ok(collisionSql.calls.some((c) => /INSERT INTO keyword_folder_items/i.test(c.sql) && c.values.includes(205) && c.values.includes(501) && c.values.includes(60)));
@@ -128,9 +86,7 @@ export async function runPhase4A4WorkspaceLifecycleTests() {
   // 4. WS1 ungrouped visibility + XSS wire URL sanitization across listKeywords, getKeywordDisplacedPins, getFolderCreators, status & delete
   const xss = '&#106;avascript:alert(1)';
   const ws1ReadSql = createMockSql((q) => {
-    if (/WITH paged_keywords/i.test(q)) {
-      return [{ id: 77, keyword: 'ws1 ungrouped', top_pin_title: 'Pie &amp; Tart', top_pin_image: xss, folders: [] }];
-    }
+    if (/WITH paged_keywords/i.test(q)) return [{ id: 77, keyword: 'ws1 ungrouped', top_pin_title: 'Pie &amp; Tart', top_pin_image: xss, folders: [] }];
     if (/other_workspace_count/i.test(q)) return [{ owned: true, other_workspace_count: 0 }];
     if (/FROM keyword_serp_positions ksp/i.test(q)) {
       return [{
@@ -145,102 +101,61 @@ export async function runPhase4A4WorkspaceLifecycleTests() {
     return [];
   });
   const kwList = await listKeywords(ws1ReadSql, { workspaceId: 1 });
-  assert.equal(kwList[0].top_pin_title, 'Pie & Tart');
-  assert.equal(kwList[0].top_pin_image, '');
+  assert.deepEqual([kwList[0].top_pin_title, kwList[0].top_pin_image], ['Pie & Tart', '']);
   assert.ok(ws1ReadSql.calls.some((c) => /workspace_keywords/i.test(c.sql) && c.values.includes(1)));
 
   const slimXss = slimSerpPinMetadata({ pinner: { username: 'x', full_name: 'Chef &amp; Co', image_small_url: 'javascript:alert(1)' } });
-  assert.equal(slimXss.pinner.image_small_url, undefined);
-  assert.equal(slimXss.pinner.full_name, 'Chef & Co');
-  const slimSafe = slimSerpPinMetadata({ pinner: { username: 'x', image_small_url: 'https://i.pinimg.com/75x75/avatar.jpg' } });
-  assert.equal(slimSafe.pinner.image_small_url, 'https://i.pinimg.com/75x75/avatar.jpg');
+  assert.deepEqual([slimXss.pinner.image_small_url, slimXss.pinner.full_name], [undefined, 'Chef & Co']);
+  assert.equal(slimSerpPinMetadata({ pinner: { username: 'x', image_small_url: 'https://i.pinimg.com/75x75/avatar.jpg' } }).pinner.image_small_url, 'https://i.pinimg.com/75x75/avatar.jpg');
 
   const dispXss = await getKeywordDisplacedPins(ws1ReadSql, 77, { workspaceId: 1 });
-  assert.equal(dispXss.pins[0].image_url, '');
-  assert.equal(dispXss.pins[0].metadata?.pinner?.image_small_url, undefined);
+  assert.deepEqual([dispXss.pins[0].image_url, dispXss.pins[0].metadata?.pinner?.image_small_url], ['', undefined]);
 
   const fc = await listFolderCreatorsWithDiscovery(ws1ReadSql, 10, { workspaceId: 1 });
-  assert.equal(fc.all_creators[0].avatar_url, null);
-  assert.equal(fc.all_creators[0].display_name, 'Chef & Co');
+  assert.deepEqual([fc.all_creators[0].avatar_url, fc.all_creators[0].display_name], [null, 'Chef & Co']);
 
   // Standalone workspace_keywords status toggle & delete succeed cleanly in V6
   const ungroupedSql = createMockSql((q) => {
-    if (/FROM workspaces w/i.test(q)) return wsRows;
+    if (/FROM workspaces w/i.test(q)) return TWO_WS;
     if (/other_workspace_count/i.test(q)) return [{ owned: true, other_workspace_count: 0 }];
     if (/SELECT tk\.id FROM tracked_keywords tk/i.test(q) || /SELECT DISTINCT tk\.id/i.test(q)) return [{ id: 77 }];
     if (/INSERT INTO workspace_keywords|UPDATE workspace_keywords/i.test(q)) return [{ keyword_id: 77, is_active: false }];
     if (/FROM tracked_keywords\b/i.test(q)) return [{ id: 77, keyword: 'solo', canonical_keyword: 'solo', category: 'General', is_active: false }];
     return [];
   });
-  const ungroupedApp = makeTestApp({ sql: ungroupedSql });
-  try {
-    const stRes = await ungroupedApp.inject({
-      method: 'POST', url: '/api/keywords/status',
-      headers: { 'x-api-key': TEST_API_KEY, 'x-workspace-id': '1', 'content-type': 'application/json' },
-      payload: JSON.stringify({ id: 77, is_active: false })
-    });
-    assert.equal(stRes.statusCode, 200);
-    const delRes = await ungroupedApp.inject({
-      method: 'DELETE', url: '/api/keywords?id=77',
-      headers: { 'x-api-key': TEST_API_KEY, 'x-workspace-id': '1' }
-    });
+  await withApp({ sql: ungroupedSql }, async (app) => {
+    assert.equal((await app.inject({ method: 'POST', url: '/api/keywords/status', headers: wsHeaders(1), payload: JSON.stringify({ id: 77, is_active: false }) })).statusCode, 200);
+    const delRes = await app.inject({ method: 'DELETE', url: '/api/keywords?id=77', headers: wsHeaders(1) });
     assert.equal(delRes.statusCode, 200);
     assert.ok(Array.isArray(delRes.json().purged_ids));
-  } finally {
-    await ungroupedApp.close();
-  }
+  });
 }
 
 export async function runPhase4A4CrossWorkspaceSwitchTests() {
-  const wsRows = [
-    { id: 1, name: 'Default', slug: 'default', icon: 'briefcase', is_default: true, campaign_count: 1 },
-    { id: 2, name: 'WS2', slug: 'ws-2', icon: 'flame', is_default: false, campaign_count: 1 }
-  ];
   let dispatches = 0;
   const crossSql = createMockSql((q, vals) => {
-    if (/FROM workspaces w/i.test(q)) return wsRows;
+    if (/FROM workspaces w/i.test(q)) return TWO_WS;
     if (/FROM workspace_settings/i.test(q)) return [{ workspace_id: 2, default_serp_top_n: 20 }];
     if (/FROM tracked_keywords tk/i.test(q) && /LOWER\(tk\.keyword\) = ANY/i.test(q)) {
       if (vals.includes(2)) return [];
       return [{ kw: 'ws1 ff secret', workspace_id: 1, metadata: {}, serp_crawl_enabled: false, velocity_tracking_enabled: false }];
     }
-    if (/linked_count/i.test(q)) {
-      return [{ linked_count: 0, total_linked_count: 1, has_active_serp: false, has_active_velocity: false }];
-    }
+    if (/linked_count/i.test(q)) return [{ linked_count: 0, total_linked_count: 1, has_active_serp: false, has_active_velocity: false }];
     return [];
   });
 
-  const app = makeTestApp({ sql: crossSql, env: { GITHUB_TOKEN: 'ghp_tok', GITHUB_REPOSITORY: 'owner/repo' } });
-  try {
+  await withApp({ sql: crossSql, env: GH_ENV }, async (app) => {
     const r404 = await withMockedGlobalFetch(
-      async () => {
-        dispatches += 1;
-        return new Response(null, { status: 204 });
-      },
-      () => app.inject({
-        method: 'POST', url: '/api/keywords/dispatch-workflow',
-        headers: { 'x-api-key': TEST_API_KEY, 'x-workspace-id': '2', 'content-type': 'application/json' },
-        payload: JSON.stringify({ target_keyword: 'ws1 ff secret' })
-      })
+      async () => { dispatches += 1; return new Response(null, { status: 204 }); },
+      () => app.inject({ method: 'POST', url: '/api/keywords/dispatch-workflow', headers: wsHeaders(2), payload: JSON.stringify({ target_keyword: 'ws1 ff secret' }) })
     );
-    assert.equal(r404.statusCode, 404);
-    assert.equal(r404.json().error, 'NOT_FOUND');
-    assert.equal(dispatches, 0);
-  } finally {
-    await app.close();
-  }
-
-  const sw = await resolveKeywordCampaignSwitches(crossSql, 'ws1 ff secret', 2);
-  assert.deepEqual(sw, { serpAllowed: false, velocityAllowed: false, blocked: true, foreignBlocked: true });
-
-  const stage0Blocked = await runKeywordFleetDispatch({
-    sql: crossSql,
-    env: { TARGET_KEYWORD: 'ws1 ff secret', WORKSPACE_ID: '2' }
+    assert.deepEqual([r404.statusCode, r404.json().error, dispatches], [404, 'NOT_FOUND', 0]);
   });
-  assert.equal(stage0Blocked.taskCount, 0);
-  assert.equal(stage0Blocked.blocked, true);
-  assert.equal(stage0Blocked.foreignBlocked, true);
-  assert.equal(stage0Blocked.expansionSummary, null);
+
+  assert.deepEqual(await resolveKeywordCampaignSwitches(crossSql, 'ws1 ff secret', 2), { serpAllowed: false, velocityAllowed: false, blocked: true, foreignBlocked: true });
+
+  const stage0Blocked = await runKeywordFleetDispatch({ sql: crossSql, env: { TARGET_KEYWORD: 'ws1 ff secret', WORKSPACE_ID: '2' } });
+  assert.deepEqual([stage0Blocked.taskCount, stage0Blocked.blocked, stage0Blocked.foreignBlocked, stage0Blocked.expansionSummary], [0, true, true, null]);
   assert.equal(crossSql.calls.some((c) => /UPDATE tracked_keywords/i.test(c.sql) || /INSERT INTO tracked_keywords/i.test(c.sql)), false, 'WS2 must perform 0 tracked_keywords reactivations on foreign keyword');
 
   // Mode C emits all_serp_keyword_ids across all 20 matrix tasks
@@ -259,7 +174,136 @@ export async function runPhase4A4CrossWorkspaceSwitchTests() {
     return [];
   });
   const modeCOut = await runKeywordFleetDispatch({ sql: modeCSql, env: { FOLDER_ID: '13', WORKSPACE_ID: '2', RUN_KEYWORD_EXPANSION: 'false' } });
-  assert.equal(modeCOut.taskCount, 20);
-  assert.equal(modeCOut.matrixTasks[0].all_serp_keyword_ids, '701,702');
-  assert.equal(modeCOut.matrixTasks[19].all_serp_keyword_ids, '701,702');
+  assert.deepEqual([modeCOut.taskCount, modeCOut.matrixTasks[0].all_serp_keyword_ids, modeCOut.matrixTasks[19].all_serp_keyword_ids], [20, '701,702', '701,702']);
+}
+
+export async function runPhase4A4Stage2ConsolidationTests() {
+  // 1. Global broadcast scoped to WS2 with comma TARGET_KEYWORD & keyword_ignored_pins exclusion
+  const globalSql = createMockSql((q) => {
+    if (/SELECT tk\.id AS keyword_id, ump\.daily_save_velocity/i.test(q)) return [{ keyword_id: 21, daily_save_velocity: 14 }];
+    if (/COUNT\(DISTINCT ksp\.pin_id\)::int as total_inspected_pins/i.test(q)) {
+      return [{ id: 21, keyword: 'ws2 matcha', category: 'Food', target_pin_count: 20, avg_daily_velocity: 14, total_inspected_pins: 10 }];
+    }
+    return [];
+  });
+  const gOut = await runKeywordFleetConsolidate({ sql: globalSql, env: { MODE: 'keyword_sweep', WORKSPACE_ID: '2', TARGET_KEYWORD: 'ws2 matcha, ws2 tea' } });
+  assert.equal(gOut.skipped, false);
+  const velQ = globalSql.calls.find((c) => /SELECT tk\.id AS keyword_id, ump\.daily_save_velocity/i.test(c.sql));
+  const sumQ = globalSql.calls.find((c) => /COUNT\(DISTINCT ksp\.pin_id\)::int AS total_inspected_pins/i.test(c.sql));
+  assert.ok(sumQ && /ksp\.workspace_id =/i.test(sumQ.sql) && /keyword_ignored_pins/i.test(sumQ.sql) && /LOWER\(tk\.keyword\) = ANY/i.test(sumQ.sql) && sumQ.values.includes(2));
+  if (velQ) assert.ok(/ksp\.workspace_id =/i.test(velQ.sql) && /keyword_ignored_pins/i.test(velQ.sql) && velQ.values.includes(2));
+
+  // 2. Single-keyword pin_partition scoped to WS2 & excludes keyword_ignored_pins across all 4 pin queries
+  const singleSql = createMockSql((q) => {
+    if (/FROM tracked_keywords tk/i.test(q)) return [{ id: 22, keyword: 'ws2 single', category: 'Food', target_pin_count: 20 }];
+    if (/total_active_saves/i.test(q)) return [{ active_count: 1, total_active_saves: 400, total_active_repins: 50 }];
+    if (/SELECT ump\.daily_save_velocity/i.test(q)) return [{ daily_save_velocity: 10 }];
+    if (/displaced_vault/i.test(q)) return [{ displaced_vault: 0 }];
+    if (/ORDER BY ksp\.rank_position/i.test(q)) return [{ pin_id: '810000000009', title: 'WS2 Pin', save_count: 400, daily_save_velocity: 10, visual_annotations: [] }];
+    return [];
+  });
+  const sOut = await runKeywordFleetConsolidate({ sql: singleSql, env: { MODE: 'pin_partition', TARGET_KEYWORD: 'ws2 single', WORKSPACE_ID: '2' } });
+  assert.equal(sOut.skipped, false);
+  const singleKwLookup = singleSql.calls.find((c) => /FROM tracked_keywords tk/i.test(c.sql));
+  assert.ok(singleKwLookup && /workspace_keywords|keyword_folder_items/i.test(singleKwLookup.sql) && singleKwLookup.values.includes(2));
+  assert.equal(singleSql.calls.filter((c) => /keyword_ignored_pins/i.test(c.sql) && c.values.includes(2)).length, 4);
+
+  // 3. Folder cluster skips when folder belongs to WS1 while WORKSPACE_ID='2'
+  const foreignFolderSql = createMockSql((q) => (/FROM keyword_folders WHERE id =/i.test(q) ? [{ id: 14, name: 'WS1 Folder', description: '', workspace_id: 1 }] : []));
+  const fOut = await runKeywordFleetConsolidate({ sql: foreignFolderSql, env: { MODE: 'folder_pin_partition', FOLDER_ID: '14', WORKSPACE_ID: '2' } });
+  assert.equal(fOut.skipped, true);
+  assert.equal(foreignFolderSql.calls.some((c) => /UPDATE tracked_keywords|UPDATE keyword_folders/i.test(c.sql)), false);
+}
+
+export async function runPhase4A4FleetIntakeFidelityTests() {
+  // 1. Fleet intake with country='GB', run_expansion=false, run_serp=true stamps intake_ws_2 into tracked_keywords.metadata
+  let stampedMetadata = null;
+  const intakeSql = createMockSql((q, vals) => {
+    if (/FROM keyword_folders WHERE workspace_id =/i.test(q)) return [{ id: 202 }];
+    if (/FROM keyword_folders/i.test(q)) {
+      return [{ id: 202, name: 'WS2 UK', workspace_id: 2, serp_top_n: 20, serp_crawl_enabled: true, newborn_crawl_enabled: true, velocity_tracking_enabled: true, pin_graph_rules: {}, metadata: {} }];
+    }
+    if (/FROM workspace_settings/i.test(q)) return [{ workspace_id: 2, default_serp_top_n: 20, execution_mode: 'fleet', pin_graph_rules: {} }];
+    if (/INSERT INTO tracked_keywords/i.test(q)) return [{ id: 851, keyword: 'uk tea set', category: 'General', target_pin_count: 20 }];
+    if (/INSERT INTO keyword_folder_items/i.test(q)) return [{ keyword_id: 851 }];
+    if (/UPDATE tracked_keywords/i.test(q) && /jsonb_typeof\(metadata\)/i.test(q)) {
+      const rawVal = vals[0]?.__jsonb ? vals[0].value : vals[0];
+      stampedMetadata = typeof rawVal === 'string' ? JSON.parse(rawVal) : rawVal;
+    }
+    return [];
+  });
+  const intakeOut = await withMockedGlobalFetch(
+    async () => new Response(null, { status: 204 }),
+    () => runModularKeywordIntake(intakeSql, { workspaceId: 2, keywords: ['uk tea set'], country: 'GB', run_expansion: false, run_serp: true, env: GH_ENV })
+  );
+  assert.equal(intakeOut.folder_id, null, 'V6 WS2 intake without folder_id keeps standalone workspace_keywords without auto-attaching random folder');
+  assert.deepEqual(stampedMetadata, { intake_ws_2: { country: 'GB', run_expansion: false } });
+
+  // 2. Stage 0 reads intake_ws_2 -> skips expansion when run_expansion=false; runs with country='GB' when run_expansion=true
+  assert.deepEqual(resolveStage0ExpansionConfig({}, [{ metadata: { intake_ws_2: { country: 'GB', run_expansion: false } } }], 2), { shouldRun: false, country: 'GB' });
+  assert.deepEqual(resolveStage0ExpansionConfig({}, [{ metadata: { intake_ws_2: { country: 'GB', run_expansion: true } } }], 2), { shouldRun: true, country: 'GB' });
+
+  const makeStage0Sql = (runExpansion) => createMockSql((q) => {
+    if (/FROM workspace_settings/i.test(q)) return [{ workspace_id: 2, default_serp_top_n: 20 }];
+    if (/linked_count/i.test(q)) return [{ linked_count: 1, total_linked_count: 1, has_active_serp: true, has_active_velocity: true }];
+    if (/FROM tracked_keywords WHERE LOWER/i.test(q)) {
+      return [{ id: 851, keyword: 'uk tea set', category: 'General', target_pin_count: 20, is_active: true, metadata: { intake_ws_2: { country: 'GB', run_expansion: runExpansion } } }];
+    }
+    return [];
+  });
+  const stage0SkipOut = await runKeywordFleetDispatch({ sql: makeStage0Sql(false), env: { TARGET_KEYWORD: 'uk tea set', WORKSPACE_ID: '2' } });
+  assert.equal(stage0SkipOut.expansionSummary, null, 'Stage 0 must skip expansion when intake_ws_2.run_expansion === false');
+
+  const seenStage0HttpUrls = [];
+  const seenTrendsUrls = [];
+  const stage0GbSql = makeStage0Sql(true);
+  clearInterestVolumeCaches();
+  const stage0GbOut = await withMockedGlobalFetch(
+    async (url) => { seenStage0HttpUrls.push(String(url)); return jsonRes({ resource_response: { data: { items: [] } } }); },
+    () => runKeywordFleetDispatch({ sql: stage0GbSql, env: { TARGET_KEYWORD: 'uk tea set', WORKSPACE_ID: '2' } })
+  );
+  assert.equal(seenStage0HttpUrls.length, 0, `Stage 0 must perform 0 Pinterest HTTP calls, got: ${seenStage0HttpUrls.join(', ')}`);
+  assert.deepEqual(
+    [stage0GbOut.expansionSummary?.enabled, stage0GbOut.expansionSummary?.deferred_to_stage1, stage0GbOut.matrixTasks[0]?.run_expansion, stage0GbOut.matrixTasks[0]?.expansion_country, stage0GbOut.matrixTasks[0]?.expansion_keyword_ids],
+    [true, true, true, 'GB', '851']
+  );
+
+  const { runStage1ExpansionSlice } = await import('../../scripts/lib/keyword-fleet-expansion.mjs');
+  await withMockedGlobalFetch(
+    async (url) => {
+      const u = String(url);
+      if (u.includes('trends.pinterest.com')) {
+        seenTrendsUrls.push(u);
+        return jsonRes([{ term: 'uk tea set', counts: [40, 80], hasPrediction: false }]);
+      }
+      return jsonRes({ resource_response: { data: { items: [] } } });
+    },
+    () => runStage1ExpansionSlice(stage0GbSql, {
+      expansionKeywords: [{ id: 851, keyword: 'uk tea set', metadata: { intake_ws_2: { country: 'GB', run_expansion: true } } }],
+      workspaceId: 2,
+      country: stage0GbOut.matrixTasks[0].expansion_country
+    })
+  );
+  assert.ok(seenTrendsUrls.some((u) => /country=GB/i.test(u)), `Stage 1 Trends must forward GB country from intake_ws_2, got: ${seenTrendsUrls.join(', ')}`);
+
+  // 3. Metadata-paused folder skips fleet dispatch cleanly across expansion, SERP & Newborn (0 GHA calls)
+  let pausedDispatches = 0;
+  const pausedIntakeSql = createMockSql((q) => {
+    if (/FROM keyword_folders/i.test(q)) {
+      return [{ id: 203, name: 'WS2 Paused', workspace_id: 2, serp_top_n: 20, serp_crawl_enabled: true, newborn_crawl_enabled: true, velocity_tracking_enabled: true, pin_graph_rules: {}, metadata: { pause_crawlers: true } }];
+    }
+    if (/FROM workspace_settings/i.test(q)) return [{ workspace_id: 2, default_serp_top_n: 20, execution_mode: 'fleet', pin_graph_rules: {} }];
+    if (/INSERT INTO tracked_keywords/i.test(q)) return [{ id: 852, keyword: 'paused matcha', category: 'General', target_pin_count: 20 }];
+    if (/INSERT INTO keyword_folder_items/i.test(q)) return [{ keyword_id: 852 }];
+    return [];
+  });
+  const pausedOut = await withMockedGlobalFetch(
+    async () => { pausedDispatches += 1; return new Response(null, { status: 204 }); },
+    () => runModularKeywordIntake(pausedIntakeSql, { workspaceId: 2, folderId: 203, keywords: ['paused matcha'], run_expansion: true, run_serp: true, run_newborn: true, env: GH_ENV })
+  );
+  assert.equal(pausedDispatches, 0, 'Metadata-paused folder must emit 0 GHA dispatches');
+  assert.deepEqual(
+    [pausedOut.expansions_summary.dispatched, pausedOut.expansions_summary.skipped, pausedOut.expansions_summary.reason, pausedOut.serp_results[0]?.skipped, pausedOut.serp_results[0]?.reason, pausedOut.newborn_run?.skipped, pausedOut.newborn_run?.reason],
+    [false, true, 'FOLDER_CRAWLING_PAUSED', true, 'FOLDER_CRAWLING_PAUSED', true, 'FOLDER_CRAWLING_PAUSED']
+  );
 }

@@ -9,7 +9,7 @@
  * - Preserves `GREATEST(COALESCE(total_boards, 0), fetchedCount)` floor on `competitor_profiles`
  */
 
-import { chunkArray } from '../../utils.mjs';
+import { chunkArray, toIsoOrNull } from '../../utils.mjs';
 import { runInTx, jsonbParam } from '../../db/client.mjs';
 import { fetchBoardsResource } from '../../core/pinterest/creators-boards.mjs';
 import { normalizePinterestUsername, decodeHtmlEntities } from '../../domain/normalizers.mjs';
@@ -17,12 +17,6 @@ import { sanitizeDestinationUrl, sanitizeHttpUrl, decodeWireBoardVase } from '..
 
 const BASELINE_MAX_PAGES = 20;
 const DELTA_MAX_PAGES = 4;
-
-const toIsoOrNull = (val) => {
-  if (!val) return null;
-  const d = new Date(val);
-  return Number.isNaN(d.getTime()) ? null : d.toISOString();
-};
 
 const toNonNegInt = (val) => (Number.isFinite(Number(val)) ? Math.max(0, Math.trunc(Number(val))) : 0);
 

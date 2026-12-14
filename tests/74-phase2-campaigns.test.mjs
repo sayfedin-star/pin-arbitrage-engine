@@ -39,10 +39,20 @@ const WORKSPACES_FIXTURE = [
   { id: 1, name: 'Default Workspace', slug: 'default', icon: 'briefcase', is_default: true, campaign_count: 1 }
 ];
 const WS_HEADERS = { 'x-api-key': TEST_API_KEY, 'x-workspace-id': '1', 'content-type': 'application/json' };
-const makeJsonRes = (body, status = 200) => new Response(JSON.stringify(body), {
-  status,
-  headers: { 'content-type': 'application/json' }
-});
+const makeJsonRes = (body, status = 200) => new Response(JSON.stringify(body), { status, headers: { 'content-type': 'application/json' } });
+
+async function withApp(sql, fn) {
+  const app = makeTestApp({ sql });
+  try { return await fn(app); } finally { await app.close(); }
+}
+
+function bootFoldersStudio(folderId, fetchImpl) {
+  return instantiateStudioWithShell({
+    shellCode: PAE_SHELL_TEXT, cmdCode: getClientJsAsset('command-palette').code,
+    studioCode: getClientJsAsset('folders').code,
+    factoryExpr: `foldersApp('${folderId}', 'crossover')`, pathname: `/campaigns/${folderId}`, fetchImpl
+  });
+}
 
 describe('74. Pillar 2C — Server-Paginated Overview v10 (< 65 KiB), Weak ETag 304 & Retired Window 400s', () => {
   it('enforces < 65 KiB default 25-pin payload under 220-pin stress, serves Weak ETag 304, warms switches with 0 DB hits, and returns 400 on retired windows', async () => {
@@ -79,64 +89,48 @@ describe('74. Pillar 2C — Server-Paginated Overview v10 (< 65 KiB), Weak ETag 
     });
 
     invalidateFolderCache(74, 1);
-    const app = makeTestApp({ sql });
     try {
-      const res1 = await app.inject({ method: 'GET', url: '/api/folders/74/crossover', headers: WS_HEADERS });
-      assert.equal(res1.statusCode, 200);
-      const wireBytes = Buffer.byteLength(res1.body, 'utf8');
-      assert.ok(wireBytes < 65 * 1024, `25-pin page (${wireBytes} B) must stay strictly < 65 KiB`);
-      const body1 = res1.json().crossover;
-      assert.equal(body1._crossover_schema_v, 10);
-      assert.equal(body1.all_pins.length, 25);
-      assert.equal(body1.pagination.total, 220);
-      assert.equal(body1.pagination.total_pages, 9);
-      assert.equal(body1.summary.pin_graph_seeds_count, 7);
-      assert.equal(body1.folder.pin_graph_seeds_count, 7);
-      assert.equal('tag_pairs' in body1, false);
-      assert.equal('tag_triplets' in body1, false);
-      assert.equal('super_pins' in body1, false);
-      assert.equal(baseDbLoads, 1);
+      await withApp(sql, async (app) => {
+        const res1 = await app.inject({ method: 'GET', url: '/api/folders/74/crossover', headers: WS_HEADERS });
+        assert.equal(res1.statusCode, 200);
+        const wireBytes = Buffer.byteLength(res1.body, 'utf8');
+        assert.ok(wireBytes < 65 * 1024, `25-pin page (${wireBytes} B) must stay strictly < 65 KiB`);
+        const body1 = res1.json().crossover;
+        assert.deepEqual(
+          [body1._crossover_schema_v, body1.all_pins.length, body1.pagination.total, body1.pagination.total_pages, body1.summary.pin_graph_seeds_count, body1.folder.pin_graph_seeds_count, baseDbLoads],
+          [10, 25, 220, 9, 7, 7, 1]
+        );
+        for (const retired of ['tag_pairs', 'tag_triplets', 'super_pins']) assert.equal(retired in body1, false);
 
-      const etag = res1.headers.etag;
-      assert.ok(etag && String(etag).startsWith('W/"'), 'Must emit deterministic Weak ETag');
-      const res304 = await app.inject({
-        method: 'GET',
-        url: '/api/folders/74/crossover',
-        headers: { ...WS_HEADERS, 'if-none-match': etag }
+        const etag = res1.headers.etag;
+        assert.ok(etag && String(etag).startsWith('W/"'), 'Must emit deterministic Weak ETag');
+        const res304 = await app.inject({ method: 'GET', url: '/api/folders/74/crossover', headers: { ...WS_HEADERS, 'if-none-match': etag } });
+        assert.equal(res304.statusCode, 304, 'Matching Weak ETag must return 304');
+
+        // Warm window/sort/page switch must use cached base snapshot with 0 DB hits (1 warmup + best-of-5)
+        const warmPage2Req = { method: 'GET', url: '/api/folders/74/crossover?page=2&page_size=25&window=3d&sort=saves_desc', headers: WS_HEADERS };
+        const warmRefRes = await app.inject(warmPage2Req);
+        assert.deepEqual([warmRefRes.statusCode, warmRefRes.json().crossover.pagination.page, baseDbLoads], [200, 2, 1]);
+        let warmMs = Infinity;
+        let resPage2 = warmRefRes;
+        for (let i = 0; i < 5; i++) {
+          const t0 = performance.now();
+          resPage2 = await app.inject(warmPage2Req);
+          const dt = performance.now() - t0;
+          if (dt < warmMs) warmMs = dt;
+          assert.equal(resPage2.statusCode, 200);
+          assert.equal(resPage2.body, warmRefRes.body, 'Warm cached page switch must return identical deterministic payload');
+        }
+        assert.deepEqual([resPage2.json().crossover.pagination.page, baseDbLoads], [2, 1]);
+        assert.ok(warmMs < 150, `Warm inject switch best-of-5 took ${warmMs.toFixed(1)}ms (ceiling < 150ms)`);
+
+        for (const badWin of ['5d', '7d', '10d', '15d', '30d', 'invalid']) {
+          const badRes = await app.inject({ method: 'GET', url: `/api/folders/74/crossover?window=${badWin}`, headers: WS_HEADERS });
+          assert.equal(badRes.statusCode, 400, `Retired/invalid window=${badWin} must return HTTP 400`);
+        }
       });
-      assert.equal(res304.statusCode, 304, 'Matching Weak ETag must return 304');
-
-      // Warm window/sort/page switch must use cached base snapshot with 0 DB hits (1 warmup + best-of-5)
-      const warmPage2Req = {
-        method: 'GET',
-        url: '/api/folders/74/crossover?page=2&page_size=25&window=3d&sort=saves_desc',
-        headers: WS_HEADERS
-      };
-      const warmRefRes = await app.inject(warmPage2Req);
-      assert.equal(warmRefRes.statusCode, 200);
-      assert.equal(warmRefRes.json().crossover.pagination.page, 2);
-      assert.equal(baseDbLoads, 1, 'Warm window/sort/page switch must NOT re-query DB');
-      let warmMs = Infinity;
-      let resPage2 = warmRefRes;
-      for (let i = 0; i < 5; i++) {
-        const t0 = performance.now();
-        resPage2 = await app.inject(warmPage2Req);
-        const dt = performance.now() - t0;
-        if (dt < warmMs) warmMs = dt;
-        assert.equal(resPage2.statusCode, 200);
-        assert.equal(resPage2.body, warmRefRes.body, 'Warm cached page switch must return identical deterministic payload');
-      }
-      assert.equal(resPage2.json().crossover.pagination.page, 2);
-      assert.equal(baseDbLoads, 1, 'Warm window/sort/page switch must NOT re-query DB');
-      assert.ok(warmMs < 150, `Warm inject switch best-of-5 took ${warmMs.toFixed(1)}ms (ceiling < 150ms)`);
-
-      for (const badWin of ['5d', '7d', '10d', '15d', '30d', 'invalid']) {
-        const badRes = await app.inject({ method: 'GET', url: `/api/folders/74/crossover?window=${badWin}`, headers: WS_HEADERS });
-        assert.equal(badRes.statusCode, 400, `Retired/invalid window=${badWin} must return HTTP 400`);
-      }
     } finally {
       invalidateFolderCache(74, 1);
-      await app.close();
     }
   });
 });
@@ -191,49 +185,39 @@ describe('74. Pillar 2C — Authentic 3d Competitor Reach, Tombstone Vault Parit
       }
     ];
 
-    const no3dMatrix = await buildFolderCrossoverMatrix({
-      sql: sqlNo3d, folder: { id: 1, workspace_id: 1, name: 'Keto', created_at: '2026-10-01T00:00:00Z' },
+    const baseMatArgs = {
+      folder: { id: 1, workspace_id: 1, name: 'Keto', created_at: '2026-10-01T00:00:00Z' },
       folderKeywords: [{ id: 1, keyword: 'keto dinner' }, { id: 2, keyword: 'easy dinner' }],
       totalKeywords: 2, pinRows: fixturePins, displacedRows: [], repinWindowRows: [], workspaceId: 1
-    });
+    };
+    const no3dMatrix = await buildFolderCrossoverMatrix({ sql: sqlNo3d, ...baseMatArgs });
     assert.equal(no3dMatrix.summary.competitor_audience_gains['3d'], null, 'Missing 3d snapshot must yield null, NEVER lifetime monthly_reach');
 
-    const mat = await buildFolderCrossoverMatrix({
-      sql: sqlWith3d, folder: { id: 1, workspace_id: 1, name: 'Keto', created_at: '2026-10-01T00:00:00Z' },
-      folderKeywords: [{ id: 1, keyword: 'keto dinner' }, { id: 2, keyword: 'easy dinner' }],
-      totalKeywords: 2, pinRows: fixturePins, displacedRows: [], repinWindowRows: [], workspaceId: 1
-    });
-    assert.equal(mat.summary.competitor_audience_gains['3d'], 8000, 'Authentic 3d audience delta must equal 500000 - 492000');
-    assert.equal(mat.summary.competitor_audience_gains['24h'], 1200);
-    assert.equal(mat.summary.scope_counts.active_only, 1, 'Tombstoned 404 pin must be excluded from active_only');
-    assert.equal(mat.summary.scope_counts.vault_only, 1, 'Tombstoned 404 pin must route to Displaced Vault');
-    assert.equal(mat.summary.scope_counts.tracked_only, 2);
-    assert.equal(mat.summary.scope_counts.super_only, 1);
-    assert.equal(mat.summary.scope_counts.newborn_only, 1);
-    assert.equal(mat.summary.scope_counts.related_only, 1);
+    const mat = await buildFolderCrossoverMatrix({ sql: sqlWith3d, ...baseMatArgs });
+    assert.deepEqual([mat.summary.competitor_audience_gains['3d'], mat.summary.competitor_audience_gains['24h']], [8000, 1200]);
+    const sc = mat.summary.scope_counts;
+    assert.deepEqual([sc.active_only, sc.vault_only, sc.tracked_only, sc.super_only, sc.newborn_only, sc.related_only], [1, 1, 2, 1, 1, 1]);
 
-    const activeSlice = sliceFolderCrossoverResponse(mat, parseCrossoverQueryOptions({ scope: 'active_only' }));
-    assert.deepEqual(activeSlice.all_pins.map((p) => p.pin_id), ['100000000001']);
-    const vaultSlice = sliceFolderCrossoverResponse(mat, parseCrossoverQueryOptions({ scope: 'vault_only' }));
+    const sliceMat = (opts) => sliceFolderCrossoverResponse(mat, parseCrossoverQueryOptions(opts));
+    assert.deepEqual(sliceMat({ scope: 'active_only' }).all_pins.map((p) => p.pin_id), ['100000000001']);
+    const vaultSlice = sliceMat({ scope: 'vault_only' });
     assert.deepEqual(vaultSlice.all_pins.map((p) => p.pin_id), ['100000000002']);
     assert.equal(vaultSlice.all_pins[0].rankings[0].is_displaced, true);
 
     // Dynamic keyword scope must match BOTH ranked pins AND newborn pins by newborn_seed_query
-    const kwSlice = sliceFolderCrossoverResponse(mat, parseCrossoverQueryOptions({ scope: 'easy dinner' }));
-    assert.deepEqual(kwSlice.all_pins.map((p) => p.pin_id).sort(), ['100000000001', '100000000003']);
+    assert.deepEqual(sliceMat({ scope: 'easy dinner' }).all_pins.map((p) => p.pin_id).sort(), ['100000000001', '100000000003']);
 
     // Combinable signals, tag, entity & all 10 sort modes
-    assert.deepEqual(sliceFolderCrossoverResponse(mat, parseCrossoverQueryOptions({ tag: 'high protein' })).all_pins.map((p) => p.pin_id), ['100000000003']);
-    assert.deepEqual(sliceFolderCrossoverResponse(mat, parseCrossoverQueryOptions({ domain: 'youngblog.com' })).all_pins.map((p) => p.pin_id), ['100000000001']);
-    assert.deepEqual(sliceFolderCrossoverResponse(mat, parseCrossoverQueryOptions({ creator: 'chefalpha', linkless: 'true' })).all_pins.map((p) => p.pin_id), ['100000000003']);
-    assert.deepEqual(sliceFolderCrossoverResponse(mat, parseCrossoverQueryOptions({ surging_24h: 'true', fresh: 'true', young_domains: 'true' })).all_pins.map((p) => p.pin_id), ['100000000001']);
+    assert.deepEqual(sliceMat({ tag: 'high protein' }).all_pins.map((p) => p.pin_id), ['100000000003']);
+    assert.deepEqual(sliceMat({ domain: 'youngblog.com' }).all_pins.map((p) => p.pin_id), ['100000000001']);
+    assert.deepEqual(sliceMat({ creator: 'chefalpha', linkless: 'true' }).all_pins.map((p) => p.pin_id), ['100000000003']);
+    assert.deepEqual(sliceMat({ surging_24h: 'true', fresh: 'true', young_domains: 'true' }).all_pins.map((p) => p.pin_id), ['100000000001']);
 
     for (const sortMode of ['velocity_desc', 'repins_24h_desc', 'saves_desc', 'saves_asc', 'pin_age_asc', 'pin_age_desc', 'folder_age_desc', 'rank_asc', 'overlap_desc', 'title_asc']) {
-      const sorted = sliceFolderCrossoverResponse(mat, parseCrossoverQueryOptions({ sort: sortMode }));
-      assert.equal(sorted.all_pins.length, 4, `Sort mode ${sortMode} must return full 4 pins`);
+      assert.equal(sliceMat({ sort: sortMode }).all_pins.length, 4, `Sort mode ${sortMode} must return full 4 pins`);
     }
-    assert.equal(sliceFolderCrossoverResponse(mat, parseCrossoverQueryOptions({ sort: 'saves_asc' })).all_pins[0].pin_id, '100000000004');
-    assert.equal(sliceFolderCrossoverResponse(mat, parseCrossoverQueryOptions({ sort: 'title_asc' })).all_pins[0].pin_id, '100000000001');
+    assert.equal(sliceMat({ sort: 'saves_asc' }).all_pins[0].pin_id, '100000000004');
+    assert.equal(sliceMat({ sort: 'title_asc' }).all_pins[0].pin_id, '100000000001');
   });
 });
 
@@ -250,72 +234,46 @@ describe('74. Pillar 2C — Exact +1 Route Bulk Dismiss, Active-Search Guard & C
       return [];
     });
 
-    const app = makeTestApp({ sql });
-    try {
-      const emptyRes = await app.inject({ method: 'POST', url: '/api/folders/55/tracked-pins/dismiss', headers: WS_HEADERS, payload: { pin_ids: [] } });
-      assert.equal(emptyRes.statusCode, 400);
-
-      const tooManyIds = Array.from({ length: 501 }, (_, i) => String(500000000000 + i));
-      const capRes = await app.inject({ method: 'POST', url: '/api/folders/55/tracked-pins/dismiss', headers: WS_HEADERS, payload: { pin_ids: tooManyIds } });
-      assert.equal(capRes.statusCode, 400);
+    await withApp(sql, async (app) => {
+      const postDismiss = (pin_ids) => app.inject({ method: 'POST', url: '/api/folders/55/tracked-pins/dismiss', headers: WS_HEADERS, payload: { pin_ids } });
+      assert.equal((await postDismiss([])).statusCode, 400);
+      assert.equal((await postDismiss(Array.from({ length: 501 }, (_, i) => String(500000000000 + i)))).statusCode, 400);
 
       crossoverCache.set(buildFolderCacheKey(55, 1), { _crossover_schema_v: 10 }, 60_000);
-      const bulkRes = await app.inject({
-        method: 'POST',
-        url: '/api/folders/55/tracked-pins/dismiss',
-        headers: WS_HEADERS,
-        payload: { pin_ids: ['333333333333', '111111111111', '222222222222'] }
-      });
+      const bulkRes = await postDismiss(['333333333333', '111111111111', '222222222222']);
       assert.equal(bulkRes.statusCode, 200);
       const data = bulkRes.json();
-      assert.equal(data.success, true);
-      assert.equal(data.dismissed_count, 2);
-      assert.equal(data.active_search_skipped_count, 1);
+      assert.deepEqual([data.success, data.dismissed_count, data.active_search_skipped_count], [true, 2, 1]);
       assert.deepEqual(data.active_search_skipped_pin_ids, ['111111111111']);
       assert.deepEqual(data.dismissed_pin_ids, ['222222222222', '333333333333']);
       assert.equal(crossoverCache.get(buildFolderCacheKey(55, 1)), undefined, 'Bulk dismiss must evict folder cache');
       assert.equal(queries.some((q) => /workspace_watchlist|stage\s*=\s*'discarded'/i.test(q)), false, 'Must NEVER touch watchlist or globally discard');
-    } finally {
-      await app.close();
-    }
+    });
 
     // Single DELETE must also skip active-search pin cleanly
     const singleSkip = await removeCampaignTrackedPin(sql, { folderId: 55, workspaceId: 1, pinId: '111111111111' });
-    assert.equal(singleSkip.dismissed_count, 0);
-    assert.equal(singleSkip.active_search_skipped_count, 1);
+    assert.deepEqual([singleSkip.dismissed_count, singleSkip.active_search_skipped_count], [0, 1]);
 
     // Direct bulk helper call check (1 active-search skipped, 1 eligible dismissed)
     const directRes = await bulkDismissCampaignTrackedPins(sql, { folderId: 55, workspaceId: 1, pinIds: ['111111111111', '222222222222'] });
-    assert.equal(directRes.active_search_skipped_count, 1);
-    assert.equal(directRes.dismissed_count, 1);
+    assert.deepEqual([directRes.active_search_skipped_count, directRes.dismissed_count], [1, 1]);
 
     // Client auto-step-back & non-mutation of frozen rows
     const fetchedUrls = [];
-    const rig = instantiateStudioWithShell({
-      shellCode: PAE_SHELL_TEXT,
-      cmdCode: getClientJsAsset('command-palette').code,
-      studioCode: getClientJsAsset('folders').code,
-      factoryExpr: "foldersApp('55', 'crossover')",
-      pathname: '/campaigns/55',
-      fetchImpl: async (url, opts = {}) => {
-        const u = String(url);
-        fetchedUrls.push(`${opts.method || 'GET'} ${u}`);
-        if (u.includes('/tracked-pins/dismiss')) {
-          return makeJsonRes({
-            success: true, dismissed_count: 1, dismissed_pin_ids: ['222222222222'],
-            active_search_skipped_count: 1, active_search_skipped_pin_ids: ['111111111111']
-          });
-        }
-        return makeJsonRes({
-          success: true,
-          crossover: {
-            _crossover_schema_v: 10,
-            summary: { total_unique_pins: 25 },
-            pagination: { page: 1, page_size: 25, total: 25, total_filtered: 25, total_pages: 1, has_prev: false, has_next: false },
-            all_pins: [{ pin_id: '111111111111', title: 'Page 1 Pin' }]
-          }
-        });
+    const rig = bootFoldersStudio('55', async (url, opts = {}) => {
+      const u = String(url);
+      fetchedUrls.push(`${opts.method || 'GET'} ${u}`);
+      if (u.includes('/tracked-pins/dismiss')) {
+        return makeJsonRes({ success: true, dismissed_count: 1, dismissed_pin_ids: ['222222222222'], active_search_skipped_count: 1, active_search_skipped_pin_ids: ['111111111111'] });
       }
+      return makeJsonRes({
+        success: true,
+        crossover: {
+          _crossover_schema_v: 10, summary: { total_unique_pins: 25 },
+          pagination: { page: 1, page_size: 25, total: 25, total_filtered: 25, total_pages: 1, has_prev: false, has_next: false },
+          all_pins: [{ pin_id: '111111111111', title: 'Page 1 Pin' }]
+        }
+      });
     });
     const ui = rig.appInstance;
     const toasts = [];
@@ -372,50 +330,30 @@ describe('74. Pillar 2C — Unified Hydrated Pin Graph Seeds, Header First-Paint
     });
 
     const seeds = await listCampaignPinGraphSeeds(sql, { folderId: 88, workspaceId: 1 });
-    assert.equal(seeds.length, 3);
-    assert.equal(seeds[0].title, 'Queued Manual Seed With Full Metadata', 'Queued manual seed must still hydrate full master-pin metadata');
-    assert.equal(seeds[0].save_count, 1450);
-    assert.equal(seeds[0].daily_save_velocity, 28);
-    assert.equal(seeds[0].can_remove, true);
-    assert.equal(seeds[1].status, 'crawled', 'Manual seed confirmed in cluster_seeds must report crawled');
-    assert.equal(seeds[2].is_manual, false);
-    assert.equal(seeds[2].can_remove, false, 'Automatic crawled seeds must not allow manual deletion');
+    assert.deepEqual([seeds.length, seeds[0].title, seeds[0].save_count, seeds[0].daily_save_velocity, seeds[0].can_remove], [3, 'Queued Manual Seed With Full Metadata', 1450, 28, true]);
+    assert.deepEqual([seeds[1].status, seeds[2].is_manual, seeds[2].can_remove], ['crawled', false, false]);
 
     // Verify Fastify FOLDER_DETAIL_200_SCHEMA preserves pin_graph_seeds_count & newborn_crawl_enabled
-    const app = makeTestApp({ sql });
-    try {
+    await withApp(sql, async (app) => {
       const detailRes = await app.inject({ method: 'GET', url: '/api/folders/88', headers: WS_HEADERS });
       assert.equal(detailRes.statusCode, 200);
-      assert.equal(detailRes.json().folder.pin_graph_seeds_count, 3, 'FOLDER_DETAIL_200_SCHEMA must not strip pin_graph_seeds_count');
-      assert.equal(detailRes.json().folder.newborn_crawl_enabled, false);
-
+      assert.deepEqual([detailRes.json().folder.pin_graph_seeds_count, detailRes.json().folder.newborn_crawl_enabled], [3, false]);
       // Verify Campaign Taxonomy strict boolean validation (400 on invalid include_related)
-      const badTaxRes = await app.inject({ method: 'GET', url: '/api/folders/88/taxonomy?include_related=maybe', headers: WS_HEADERS });
-      assert.equal(badTaxRes.statusCode, 400);
-    } finally {
-      await app.close();
-    }
+      assert.equal((await app.inject({ method: 'GET', url: '/api/folders/88/taxonomy?include_related=maybe', headers: WS_HEADERS })).statusCode, 400);
+    });
   });
 
   it('renders Hunt Newborn Now disabled at SSR first paint across all 6 sub-pages and invalidates client bootstrap before /campaigns redirect on delete', async () => {
     const bootStore = {
       workspaceId: 1,
       ssrBootstrap: {
-        v: 1,
-        workspace_id: 1,
+        v: 1, workspace_id: 1,
         slices: { folders: { folders: [{ id: 88, name: 'Disabled Newborn Camp', newborn_crawl_enabled: false, pin_graph_seeds_count: 5 }] } }
       }
     };
 
     requestContextStorage.run(bootStore, () => {
-      for (const [room, mode] of [
-        ['crossover', 'spa'],
-        ['taxonomy', 'spa'],
-        ['keywords', 'ssr'],
-        ['newborn', 'ssr'],
-        ['creators', 'ssr'],
-        ['domains', 'ssr']
-      ]) {
+      for (const [room, mode] of [['crossover', 'spa'], ['taxonomy', 'spa'], ['keywords', 'ssr'], ['newborn', 'ssr'], ['creators', 'ssr'], ['domains', 'ssr']]) {
         const html = renderCampaignWorkspaceHeader({ activeRoom: room, folderId: '88', mode });
         assert.match(html, /disabled[\s\S]*?Hunt Newborn Now/i, `[${room}/${mode}] Hunt Newborn Now must emit literal disabled attribute at SSR first paint`);
         assert.ok(html.includes('Newborn discovery crawl is disabled for this campaign'), `[${room}/${mode}] Must expose clear disabled guidance`);
@@ -424,14 +362,7 @@ describe('74. Pillar 2C — Unified Hydrated Pin Graph Seeds, Header First-Paint
 
     // Verify both SPA executeDeleteFolder and shared window.PAE.confirmDeleteFolder invalidate bootstrap BEFORE redirect
     const events = [];
-    const rig = instantiateStudioWithShell({
-      shellCode: PAE_SHELL_TEXT,
-      cmdCode: getClientJsAsset('command-palette').code,
-      studioCode: getClientJsAsset('folders').code,
-      factoryExpr: "foldersApp('88', 'crossover')",
-      pathname: '/campaigns/88',
-      fetchImpl: async () => makeJsonRes({ success: true })
-    });
+    const rig = bootFoldersStudio('88', async () => makeJsonRes({ success: true }));
     const win = rig.win;
     win.__PAE_SSR_BOOTSTRAP__ = structuredClone(bootStore.ssrBootstrap);
     const origInvalidate = win.PAE.invalidateBootstrap;
@@ -459,7 +390,7 @@ describe('74. Pillar 2C — Unified Hydrated Pin Graph Seeds, Header First-Paint
       'Shared PAE.confirmDeleteFolder must invalidate bootstrap BEFORE navigating to /campaigns');
   });
 
-  it('excludes folder-scoped dismissed_folder_ids across all 4 newborn SQL branches and rethrows PG 42703 programming errors in crossover', async () => {
+  it('collapses triple pin-source scans with TOAST-safe live predicate, excludes dismissed_folder_ids, and rethrows PG 42703 in crossover', async () => {
     const readSql = createMockSql(() => []);
     await queryFoldersListWithCounts(readSql, { projectId: 1, wid: 1 });
     await querySingleFolderWithCounts(readSql, { fid: 88, wid: 1 });
@@ -467,7 +398,11 @@ describe('74. Pillar 2C — Unified Hydrated Pin Graph Seeds, Header First-Paint
       const wnpBranches = (c.sql.match(/FROM\s+workspace_newborn_pins\s+wnp/gi) || []).length;
       const dismissGuards = (c.sql.match(/NOT\s+COALESCE\([\s\S]*?jsonb_typeof\(wnp\.metadata->'dismissed_folder_ids'\)\s*=\s*'array'[\s\S]*?,\s*FALSE\s*\)/gi) || []).length;
       assert.equal(/NOT\s*\(\s*jsonb_typeof\(wnp\.metadata\)/i.test(c.sql), false, 'Must wrap dismissed_folder_ids guard in NOT COALESCE(..., FALSE) for PG 3VL NULL safety');
-      assert.ok(wnpBranches >= 6 && dismissGuards === wnpBranches, `Every workspace_newborn_pins branch (${wnpBranches}) must have 3VL NULL-safe dismissed_folder_ids guard (${dismissGuards})`);
+      assert.equal(wnpBranches, 2, `Triple scan must collapse to single 2-branch workspace_newborn_pins pass (got ${wnpBranches})`);
+      assert.equal(dismissGuards, wnpBranches, `Every workspace_newborn_pins branch (${wnpBranches}) must have 3VL NULL-safe dismissed_folder_ids guard (${dismissGuards})`);
+      assert.equal((c.sql.match(/JOIN\s+keyword_serp_positions\s+ksp/gi) || []).length, 1, 'Must scan keyword_serp_positions once');
+      assert.equal((c.sql.match(/FROM\s+campaign_tracked_pins\s+ctp/gi) || []).length, 1, 'Must scan campaign_tracked_pins once');
+      assert.match(c.sql, /pg_column_size\(ump\.metadata\)\s*>\s*1024/i, 'Must include TOAST-safe live-pin fast path');
     }
     const pgErr = Object.assign(new Error('column does not exist'), { code: '42703' });
     for (const failRe of [/FROM pins_daily_metrics m/i, /FROM domain_facts/i, /FROM competitor_profiles cp/i]) {

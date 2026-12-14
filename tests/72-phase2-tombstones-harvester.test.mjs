@@ -39,8 +39,7 @@ import {
   buildTaxonomyProbePinsSql
 } from '../src/modules/fanout/taxonomy-due-policy.mjs';
 import {
-  buildTaxonomyAnnSlugsCtesSql,
-  buildTaxonomyZeroAnnotationDuePinsCteSql
+  buildTaxonomyAnnSlugsCtesSql
 } from '../src/modules/fanout/fanout-taxonomy-due-sql.mjs';
 import { probeTaxonomyDue } from '../src/modules/fanout/fanout-due-probes.mjs';
 import {
@@ -205,10 +204,11 @@ describe('72A. Unified HTTP 404/410 Pin Tombstone Persistence Law across All Ser
       { pin_id: '720000000010', keyword_id: 9, status: 410, confirmed_deleted: true, deleted_status: 'deleted_410' }
     ], { id: 9, workspace_id: 1 }, null, { sql: flushSql });
     assert.equal(flushSql.calls.some((c) => /INSERT\s+INTO\s+pins_daily_metrics/i.test(c.sql)), false);
-    const flushTombUpd = flushSql.calls.find((c) => /UPDATE\s+universal_master_pins\s+ump/i.test(c.sql))?.sql || '';
+    const flushTombCall = flushSql.calls.find((c) => /UPDATE\s+universal_master_pins\s+ump/i.test(c.sql));
+    const flushTombUpd = flushTombCall?.sql || '';
     assertAllEightVelocitiesNulled(flushTombUpd, 'keyword-velocity-flush stampDeletedPinsTx');
     assert.match(flushTombUpd, /last_scraped_at\s*=\s*NOW\(\)/i);
-    assert.match(flushTombUpd, /archived_404/i);
+    assert.equal(unwrapJsonParam(flushTombCall.values[0])[0].meta_patch.deleted_status, 'deleted_410');
     assert.ok(flushSql.calls.some((c) => /UPDATE\s+keyword_serp_positions[\s\S]*is_displaced\s*=\s*TRUE/i.test(c.sql)));
 
     // B. cluster-intel-enrichment stamps last_scraped_at = NOW(), displaces SERP, distinguishes 404 vs 410, and prunes candidate_graph_nodes
@@ -433,15 +433,5 @@ describe('72B. Topic-Pure 5-Surface Taxonomy Due-Pin Policies & Background Harve
       return s`WITH ${cte} SELECT * FROM ann_slugs`;
     });
     assert.equal(/ump\.is_repin\s+IS\s+NOT\s+TRUE\s+AND\s+\(ump\.metadata\s+IS\s+NULL/i.test(annVaultCte), false);
-
-    const zeroAnnDueSql = await renderSqlFrag((s) => {
-      const cte = buildTaxonomyZeroAnnotationDuePinsCteSql(s, { scopePinsSql: scopePinsFrag });
-      return s`WITH ${cte} SELECT pin_id FROM zero_annotation_due_pins`;
-    });
-    assert.match(zeroAnnDueSql, /zero_annotation_due_pins/i);
-    assert.match(zeroAnnDueSql, /archived_404/i);
-    assert.match(zeroAnnDueSql, /deleted_410/i);
-    assert.match(zeroAnnDueSql, /NOT\s+EXISTS/i);
-    assertPureTopicSql(zeroAnnDueSql, 'buildTaxonomyZeroAnnotationDuePinsCteSql');
   });
 });

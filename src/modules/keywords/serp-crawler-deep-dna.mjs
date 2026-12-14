@@ -9,7 +9,10 @@ import { Semaphore } from '../../utils.mjs';
 import { isPinTombstoned, buildCanonicalTombstoneMetadata } from '../../lib/live-pin-sql.mjs';
 import { fetchPinHybrid } from '../../core/pinterest/index.mjs';
 import { isSyntheticPinTitle } from './folders-crossover-helpers.mjs';
-import { MAX_VISUAL_ANNOTATION_TAGS, sanitizeVisualAnnotations } from '../../domain/pin-intelligence.mjs';
+import {
+  MAX_VISUAL_ANNOTATION_TAGS,
+  sanitizeVisualAnnotations
+} from '../../domain/pin-intelligence-titles.mjs';
 import { extractDomainOfficialUser } from '../../domain/verified-domain-ownership.mjs';
 import {
   isStage1AnnotationCheckSatisfied,

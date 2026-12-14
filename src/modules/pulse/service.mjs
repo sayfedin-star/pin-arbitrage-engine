@@ -16,7 +16,7 @@ import {
   pulseMemoryCache,
   pulseForceRefreshCooldown
 } from '../../lib/cache-registry.mjs';
-import { parseStrictPulseWindow } from './pulse-queries-kpis.mjs';
+import { parseStrictPulseWindow } from './pulse-single-pass-helpers.mjs';
 import { querySinglePassBreakoutRadar } from './pulse-single-pass-sql.mjs';
 import {
   fastParseIsoDateMs,

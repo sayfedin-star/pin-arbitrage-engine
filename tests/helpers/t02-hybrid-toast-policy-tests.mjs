@@ -19,11 +19,13 @@ import {
 import {
   normalizeCleanDomain,
   normalizeExternalDomain,
-  normalizeWordLemma,
-  sanitizeVisualAnnotations,
+  normalizeWordLemma
+} from '../../src/domain/pin-intelligence-domain.mjs';
+import { sanitizeVisualAnnotations } from '../../src/domain/pin-intelligence-titles.mjs';
+import {
   buildRichPinMetadataPayload,
   shouldSkipFreshPinEnrichment
-} from '../../src/domain/pin-intelligence.mjs';
+} from '../../src/domain/pin-intelligence-meta.mjs';
 import {
   PINTEREST_INTERNAL_DOMAIN_SQL_REGEX,
   isPinterestInternalDomain

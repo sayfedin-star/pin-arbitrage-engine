@@ -5,23 +5,21 @@
  * HTTP outcome classification, and carryover/sync record builders.
  */
 
-import { MAX_VISUAL_ANNOTATION_TAGS, sanitizeVisualAnnotations } from '../../src/domain/pin-intelligence.mjs';
+import {
+  MAX_VISUAL_ANNOTATION_TAGS,
+  sanitizeVisualAnnotations
+} from '../../src/domain/pin-intelligence-titles.mjs';
 import {
   isPinTombstoned,
   buildCanonicalTombstoneMetadata
 } from '../../src/lib/live-pin-sql.mjs';
 import { isStage1AnnotationCheckSatisfied } from '../../src/modules/workspaces/settings-helpers.mjs';
+import { clampInt, isPlainObject, toPositiveIntOrNull, toTimestampMs } from './fleet-matrix.mjs';
 
 const PIDGETS_DEDUP_WINDOW_MS = 10 * 60 * 1000; // 10-minute dedup window for Pidgets fast telemetry
 
 export function parseIntEnv(rawVal, fallback, min = null, max = null) {
-  if (rawVal === undefined || rawVal === null || String(rawVal).trim() === '') return fallback;
-  const parsed = Number.parseInt(String(rawVal).trim(), 10);
-  if (!Number.isFinite(parsed)) return fallback;
-  let bounded = parsed;
-  if (min !== null) bounded = Math.max(min, bounded);
-  if (max !== null) bounded = Math.min(max, bounded);
-  return bounded;
+  return clampInt(rawVal, fallback, min, max);
 }
 
 function resolveForceRefreshFlag(options = {}) {
@@ -117,7 +115,7 @@ export function evaluateHydrationGuard(pin, currentUtcTimestamp = Date.now(), op
     return { shouldFetch: true, lane: 'deep', shouldFetchDeep: true, reason: 'missing_structural_dna', reuseTelemetry: null };
   }
 
-  const lastScrapedMs = lastScrapedTs ? new Date(lastScrapedTs).getTime() : NaN;
+  const lastScrapedMs = toTimestampMs(lastScrapedTs);
   const elapsedMs = Number.isFinite(lastScrapedMs) ? (currentUtcTimestamp - lastScrapedMs) : Infinity;
 
   if (!isForce && Number.isFinite(lastScrapedMs) && elapsedMs >= 0 && elapsedMs < dedupWindowMs) {
@@ -169,11 +167,9 @@ export function canSatisfyPinFromPidgets(pin, pidgetsPin, currentUtcTimestamp = 
 }
 
 export function resolvePinKeywordId(pin, kw = null) {
-  const direct = Number(pin?.keyword_id);
-  if (Number.isInteger(direct) && direct > 0) return direct;
-  if (kw?.is_synthetic_context) return null;
-  const ctxId = Number(kw?.id);
-  return Number.isInteger(ctxId) && ctxId > 0 ? ctxId : null;
+  const direct = toPositiveIntOrNull(pin?.keyword_id);
+  if (direct !== null) return direct;
+  return kw?.is_synthetic_context ? null : toPositiveIntOrNull(kw?.id);
 }
 
 export function classifyInspectPinOutcome(res, err = null) {
@@ -333,9 +329,9 @@ export function buildUnifiedSyncList(candidatePins, enrichedPins, defaultKeyword
     const enriched = enrichedMap.get(pid);
     if (!enriched && isPinConfirmedDeleted(cp)) continue;
     if (enriched && isPinConfirmedDeleted(enriched)) {
-      const deletedMeta = (enriched.extra_meta && typeof enriched.extra_meta === 'object')
+      const deletedMeta = isPlainObject(enriched.extra_meta)
         ? enriched.extra_meta
-        : ((enriched.metadata && typeof enriched.metadata === 'object') ? enriched.metadata : {});
+        : (isPlainObject(enriched.metadata) ? enriched.metadata : {});
       const deletedAt = deletedMeta.deleted_at || new Date().toISOString();
       const tombMeta = buildCanonicalTombstoneMetadata(
         deletedMeta,

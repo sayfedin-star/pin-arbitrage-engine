@@ -8,7 +8,7 @@
 
 import { createHttpError } from '../../http/security-and-response.mjs';
 import { normalizePinterestUsername, decodeHtmlEntities, isValidCreatorHandle } from '../../domain/normalizers.mjs';
-import { normalizeExternalDomain } from '../../domain/pin-intelligence.mjs';
+import { normalizeExternalDomain } from '../../domain/pin-intelligence-domain.mjs';
 import { sanitizeHttpUrl, sanitizeDestinationUrl } from '../../domain/wire-sanitizer.mjs';
 import { runInTx } from '../../db/client.mjs';
 import { invalidateFolderCache } from '../../lib/cache-registry.mjs';

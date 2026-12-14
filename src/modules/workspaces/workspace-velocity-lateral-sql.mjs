@@ -15,24 +15,11 @@
  * - Canonical multi-stage hydration-jump Rules 1-5 & `10,000,001` (`10M+`) both-endpoint suppression.
  */
 
-import { assertSafeSqlColumn, assertSafeTableAlias } from '../../lib/sql-guards.mjs';
+import { assertSafeSqlColumn, assertSafeTableAlias, makeRawSqlFragment as rawVelocitySql } from '../../lib/sql-guards.mjs';
 import { LIVE_MASTER_PIN_PREDICATE_SQL } from '../../lib/live-pin-sql.mjs';
 
 const DAILY_VELOCITY_CAP = 25000;
 const PINTEREST_CEILING_VALUE = 10000001;
-
-export function rawVelocitySql(sql, text) {
-  if (sql && typeof sql.unsafe === 'function') {
-    return sql.unsafe(text);
-  }
-  return {
-    __sqlFrag: true,
-    strings: [text],
-    raw: [text],
-    args: [],
-    toString: () => text
-  };
-}
 
 /**
  * Canonical PostgreSQL boolean predicate for save multi-stage hydration jumps (Rules 1-5).
@@ -124,7 +111,7 @@ export function buildWorkspaceDailyVelocityLateralSql(
   const ceil = PINTEREST_CEILING_VALUE;
   const isTombstonedSql = knownLive
     ? 'FALSE'
-    : `(NOT ${LIVE_MASTER_PIN_PREDICATE_SQL(ump, { hasVelocityColumn: true })})`;
+    : `(NOT ${LIVE_MASTER_PIN_PREDICATE_SQL(ump)})`;
 
   const saveHydrationPred = buildSaveHydrationJumpPredSql({
     curSaves: 'ws_save_lat.cur_saves',
@@ -264,7 +251,6 @@ export function buildWorkspaceDailyVelocityLateralSql(
               OR (${ump}.daily_save_velocity IS NULL AND ${ump}.daily_repin_velocity IS NULL AND ${ump}.delta_saves_24h IS NULL AND ${ump}.delta_repins_24h IS NULL)
             )
           ) AS needs_ws_escalation
-        OFFSET 0
       ) ws_gate
       LEFT JOIN LATERAL (
         SELECT
@@ -286,7 +272,6 @@ export function buildWorkspaceDailyVelocityLateralSql(
           ORDER BY pdm.recorded_date DESC
           LIMIT 2
         ) t_s
-        OFFSET 0
       ) ws_save_lat ON TRUE
       LEFT JOIN LATERAL (
         SELECT
@@ -308,9 +293,7 @@ export function buildWorkspaceDailyVelocityLateralSql(
           ORDER BY pdm.recorded_date DESC
           LIMIT 2
         ) t_r
-        OFFSET 0
       ) ws_repin_lat ON TRUE
-      OFFSET 0
     ) ws_eval
   ) ${lat} ON TRUE`;
 

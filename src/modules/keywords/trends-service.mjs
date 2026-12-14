@@ -45,6 +45,23 @@ function resolveSafeTrendCountry(country, fallback = 'US') {
   return normalizeTrendCountry(country, { defaultCountry: fallback }) || fallback;
 }
 
+async function readSettledJson(settled) {
+  if (settled?.status !== 'fulfilled' || !settled.value) return null;
+  if (settled.value.ok) {
+    try { return await settled.value.json(); } catch (_) { return null; }
+  }
+  if (settled.value.body) await settled.value.body.cancel().catch(() => {});
+  return null;
+}
+
+function logNonFatalPg(label, fallback = undefined) {
+  return (err) => {
+    if (isPgProgrammingError(err)) throw err;
+    console.warn(`[trends-service] ${label}:`, redactSecrets(err?.message || String(err)));
+    return fallback;
+  };
+}
+
 function sanitizeTrendsPayload(payload) {
   if (!payload || typeof payload !== 'object') return payload;
   const out = sanitizeWireMetadata(payload);
@@ -193,15 +210,8 @@ export async function fetchPinterestTrends(term, country = 'US', force = false, 
           cachedPayload = { ...cachedPayload, collage_images: healedImages };
           if (!skipCacheWrite && !readOnly) {
             await setTrendsCacheEntry(sql, {
-              cacheKind: 'term_trends',
-              country: safeCountry,
-              filterKey: cleanTerm,
-              payload: cachedPayload,
-              ttlSeconds: 21600
-            }).catch((err) => {
-              if (isPgProgrammingError(err)) throw err;
-              console.warn('[trends-service] trends_cache collage heal failed:', redactSecrets(err?.message || String(err)));
-            });
+              cacheKind: 'term_trends', country: safeCountry, filterKey: cleanTerm, payload: cachedPayload, ttlSeconds: 21600
+            }).catch(logNonFatalPg('trends_cache collage heal failed'));
           }
         }
       }
@@ -238,40 +248,24 @@ export async function fetchPinterestTrends(term, country = 'US', force = false, 
 
         let primaryCounts = [];
         let matchedTerm = cleanTerm;
-        if (prefixRes.status === 'fulfilled') {
-          if (prefixRes.value.ok) {
-            try {
-              const prefixData = await prefixRes.value.json();
-              if (Array.isArray(prefixData) && prefixData.length > 0) {
-                const exact = prefixData.find((p) => p.term?.toLowerCase() === cleanTerm) || prefixData[0];
-                primaryCounts = Array.isArray(exact.counts) ? exact.counts : [];
-                matchedTerm = exact.term || cleanTerm;
-              }
-            } catch (_) {}
-          } else if (prefixRes.value.body) {
-            await prefixRes.value.body.cancel().catch(() => {});
-          }
+        const prefixData = await readSettledJson(prefixRes);
+        if (Array.isArray(prefixData) && prefixData.length > 0) {
+          const exact = prefixData.find((p) => p.term?.toLowerCase() === cleanTerm) || prefixData[0];
+          primaryCounts = Array.isArray(exact.counts) ? exact.counts : [];
+          matchedTerm = exact.term || cleanTerm;
         }
 
         let relatedTrends = [];
-        if (relatedRes.status === 'fulfilled') {
-          if (relatedRes.value.ok) {
-            try {
-              const relatedData = await relatedRes.value.json();
-              if (Array.isArray(relatedData)) {
-                relatedTrends = relatedData.map((r) => ({
-                  term: r.term,
-                  counts: Array.isArray(r.counts) ? r.counts : [],
-                  hasPrediction: Boolean(r.hasPrediction)
-                }));
-                if (primaryCounts.length === 0) {
-                  const exactInRelated = relatedData.find((r) => r.term?.toLowerCase() === cleanTerm);
-                  if (exactInRelated && Array.isArray(exactInRelated.counts)) primaryCounts = exactInRelated.counts;
-                }
-              }
-            } catch (_) {}
-          } else if (relatedRes.value.body) {
-            await relatedRes.value.body.cancel().catch(() => {});
+        const relatedData = await readSettledJson(relatedRes);
+        if (Array.isArray(relatedData)) {
+          relatedTrends = relatedData.map((r) => ({
+            term: r.term,
+            counts: Array.isArray(r.counts) ? r.counts : [],
+            hasPrediction: Boolean(r.hasPrediction)
+          }));
+          if (primaryCounts.length === 0) {
+            const exactInRelated = relatedData.find((r) => r.term?.toLowerCase() === cleanTerm);
+            if (exactInRelated && Array.isArray(exactInRelated.counts)) primaryCounts = exactInRelated.counts;
           }
         }
 
@@ -288,26 +282,18 @@ export async function fetchPinterestTrends(term, country = 'US', force = false, 
         const interestInfo = interestData.status === 'fulfilled' ? interestData.value : null;
         const exactSearchCount = interestInfo?.internal_search_count || 0;
         let demographics = null;
-        if (demoRes.status === 'fulfilled') {
-          if (demoRes.value.ok) {
-            try {
-              const demoJson = await demoRes.value.json();
-              const termDist = demoJson?.term_distributions?.[cleanTerm] || demoJson?.term_distributions?.[matchedTerm];
-              if (termDist && (termDist.age_distribution || termDist.gender_distribution)) {
-                const ageDist = termDist.age_distribution || {};
-                const genderDist = termDist.gender_distribution || {};
-                const parsePct = (val) => Math.round(Number(val || 0) * 100);
-                const fmt = (pct) => (pct < 5 && pct > 0 ? '<5%' : `${pct}%`);
-                const [fPct, mPct, uPct] = [parsePct(genderDist.female), parsePct(genderDist.male), parsePct(genderDist.unspecified)];
-                demographics = {
-                  gender: { female_pct: fPct, female_display: fmt(fPct), male_pct: mPct, male_display: fmt(mPct), unspecified_pct: uPct, unspecified_display: fmt(uPct) },
-                  age: ['18-24', '25-34', '35-44', '45-49', '50-54', '55-64', '65+'].map((group) => ({ group, pct: parsePct(ageDist[group]), display_pct: fmt(parsePct(ageDist[group])) }))
-                };
-              }
-            } catch (_) {}
-          } else if (demoRes.value.body) {
-            await demoRes.value.body.cancel().catch(() => {});
-          }
+        const demoJson = await readSettledJson(demoRes);
+        const termDist = demoJson?.term_distributions?.[cleanTerm] || demoJson?.term_distributions?.[matchedTerm];
+        if (termDist && (termDist.age_distribution || termDist.gender_distribution)) {
+          const ageDist = termDist.age_distribution || {};
+          const genderDist = termDist.gender_distribution || {};
+          const parsePct = (val) => Math.round(Number(val || 0) * 100);
+          const fmt = (pct) => (pct < 5 && pct > 0 ? '<5%' : `${pct}%`);
+          const [fPct, mPct, uPct] = [parsePct(genderDist.female), parsePct(genderDist.male), parsePct(genderDist.unspecified)];
+          demographics = {
+            gender: { female_pct: fPct, female_display: fmt(fPct), male_pct: mPct, male_display: fmt(mPct), unspecified_pct: uPct, unspecified_display: fmt(uPct) },
+            age: ['18-24', '25-34', '35-44', '45-49', '50-54', '55-64', '65+'].map((group) => ({ group, pct: parsePct(ageDist[group]), display_pct: fmt(parsePct(ageDist[group])) }))
+          };
         }
 
         const hasAnyTrendData = Boolean(
@@ -350,15 +336,8 @@ export async function fetchPinterestTrends(term, country = 'US', force = false, 
   if (sql && value.degraded !== true) {
     if (!skipCacheWrite) {
       await setTrendsCacheEntry(sql, {
-        cacheKind: 'term_trends',
-        country: safeCountry,
-        filterKey: cleanTerm,
-        payload: value,
-        ttlSeconds: 21600
-      }).catch((err) => {
-        if (isPgProgrammingError(err)) throw err;
-        console.warn('[trends-service] trends_cache write failed:', redactSecrets(err?.message || String(err)));
-      });
+        cacheKind: 'term_trends', country: safeCountry, filterKey: cleanTerm, payload: value, ttlSeconds: 21600
+      }).catch(logNonFatalPg('trends_cache write failed'));
     }
 
     const syncedVol = Math.round(Number(value.exact_volume || 0));
@@ -403,11 +382,7 @@ export async function fetchPinterestTrends(term, country = 'US', force = false, 
         })),
         sourceType: 'trends_related',
         country: safeCountry
-      }).catch((err) => {
-        if (isPgProgrammingError(err)) throw err;
-        console.warn('[trends-service] persistTrendsExpansions failed:', redactSecrets(err?.message || String(err)));
-        return { upserted_count: 0 };
-      });
+      }).catch(logNonFatalPg('persistTrendsExpansions failed', { upserted_count: 0 }));
       trendsExpansionsUpserted += Number(trUp?.upserted_count || 0);
     }
 
@@ -423,11 +398,7 @@ export async function fetchPinterestTrends(term, country = 'US', force = false, 
         relatedInterests: interestObjects,
         ideasPivots: (value.ideas_pivots || []).map((p) => ({ name: p.full_name || p.label, id: p.id, url: p.url })),
         country: safeCountry
-      }).catch((err) => {
-        if (isPgProgrammingError(err)) throw err;
-        console.warn('[trends-service] persistInterestExpansions failed:', redactSecrets(err?.message || String(err)));
-        return { upserted_count: 0 };
-      });
+      }).catch(logNonFatalPg('persistInterestExpansions failed', { upserted_count: 0 }));
       trendsExpansionsUpserted += Number(intUp?.upserted_count || 0);
     }
   }

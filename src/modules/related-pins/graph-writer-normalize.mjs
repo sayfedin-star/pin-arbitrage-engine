@@ -6,7 +6,7 @@
  */
 
 import { toNullableNumber } from '../../lib/validators.mjs';
-import { normalizeExternalDomain } from '../../domain/pin-intelligence.mjs';
+import { normalizeExternalDomain } from '../../domain/pin-intelligence-domain.mjs';
 import { extractAuthenticPinTitle, isAiVisionCaptionTitle } from '../../domain/pin-title-engine.mjs';
 import { toSafePrimitiveString } from '../../domain/normalizers.mjs';
 import { extractDomainOfficialUser } from '../../domain/verified-domain-ownership.mjs';

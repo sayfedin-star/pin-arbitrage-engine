@@ -16,11 +16,98 @@ import {
   lockTrackedKeywordsForUpdateTx,
   reapUnreferencedTrackedKeywordsTx
 } from '../workspaces/tracked-keyword-reaper.mjs';
-import {
-  normalizePositiveIds,
-  stripTrackedKeywordBatchMetaTx,
-  restoreTrackedKeywordBatchMetaTx
-} from './intake-rollback-metadata.mjs';
+
+export function normalizePositiveIds(arr) {
+  return Array.from(new Set(
+    (Array.isArray(arr) ? arr : [])
+      .map((id) => Number(id))
+      .filter((id) => Number.isInteger(id) && id > 0)
+  )).sort((a, b) => a - b);
+}
+
+function buildTrackedMetaStripBranchSql(tx, { metaColSql, wsMetaKey, cleanBatchId }) {
+  return tx`
+    WHEN jsonb_typeof(${metaColSql}->${wsMetaKey}) = 'object'
+      AND jsonb_typeof(${metaColSql}->${wsMetaKey}->'batches') = 'object'
+      AND (${metaColSql}->${wsMetaKey}->'batches') ? ${cleanBatchId}::text
+    THEN CASE
+      WHEN (${metaColSql}->${wsMetaKey}->>'intake_batch_id') = ${cleanBatchId}::text THEN
+        jsonb_set(
+          ${metaColSql} #- ARRAY[${wsMetaKey}, 'batches', ${cleanBatchId}::text],
+          ARRAY[${wsMetaKey}],
+          ((${metaColSql} #- ARRAY[${wsMetaKey}, 'batches', ${cleanBatchId}::text])->${wsMetaKey})
+            || COALESCE(
+              (
+                SELECT jsonb_build_object(
+                  'intake_batch_id', e.key,
+                  'country', COALESCE(e.value->'country', ${metaColSql}->${wsMetaKey}->'country'),
+                  'run_expansion', COALESCE(e.value->'run_expansion', ${metaColSql}->${wsMetaKey}->'run_expansion')
+                )
+                FROM jsonb_each((${metaColSql}->${wsMetaKey}->'batches') - ${cleanBatchId}::text) AS e(key, value)
+                WHERE jsonb_typeof(e.value) = 'object'
+                ORDER BY (e.value->>'created_at') DESC NULLS LAST, e.key DESC
+                LIMIT 1
+              ),
+              '{}'::jsonb
+            ),
+          true
+        )
+      ELSE ${metaColSql} #- ARRAY[${wsMetaKey}, 'batches', ${cleanBatchId}::text]
+    END
+  `;
+}
+
+export async function stripTrackedKeywordBatchMetaTx(tx, { wsMetaKey, cleanBatchId, keywordIds }) {
+  if (!cleanBatchId || !Array.isArray(keywordIds) || keywordIds.length === 0) return;
+  const stripBranchSql = buildTrackedMetaStripBranchSql(tx, { metaColSql: tx`metadata`, wsMetaKey, cleanBatchId });
+  await tx`
+    UPDATE tracked_keywords
+    SET metadata = CASE
+          WHEN jsonb_typeof(metadata->${wsMetaKey}) = 'object'
+            AND (CASE WHEN jsonb_typeof(metadata->${wsMetaKey}->'batches') = 'object'
+              THEN (metadata->${wsMetaKey}->'batches') - ${cleanBatchId}::text ELSE '{}'::jsonb END) = '{}'::jsonb
+            AND (COALESCE(metadata->${wsMetaKey}->>'intake_batch_id', '') = ''
+              OR (metadata->${wsMetaKey}->>'intake_batch_id') = ${cleanBatchId}::text)
+          THEN metadata - ${wsMetaKey}
+          ${stripBranchSql}
+          ELSE metadata
+        END,
+        updated_at = NOW()
+    WHERE id = ANY(${keywordIds}::int[])
+      AND jsonb_typeof(metadata) = 'object'
+      AND metadata ? ${wsMetaKey};
+  `;
+}
+
+async function restoreTrackedKeywordBatchMetaTx(tx, { wsMetaKey, cleanBatchId, withPriorTkMeta }) {
+  if (!cleanBatchId || !Array.isArray(withPriorTkMeta) || withPriorTkMeta.length === 0) return;
+  const stripBranchSql = buildTrackedMetaStripBranchSql(tx, { metaColSql: tx`tk.metadata`, wsMetaKey, cleanBatchId });
+  await tx`
+    UPDATE tracked_keywords AS tk
+    SET metadata = CASE
+          WHEN jsonb_typeof(tk.metadata->${wsMetaKey}) = 'object'
+            AND (tk.metadata->${wsMetaKey}->>'intake_batch_id') = ${cleanBatchId}::text
+            AND NOT EXISTS (
+              SELECT 1
+              FROM jsonb_object_keys(
+                CASE WHEN jsonb_typeof(tk.metadata->${wsMetaKey}->'batches') = 'object'
+                  THEN (tk.metadata->${wsMetaKey}->'batches') - ${cleanBatchId}::text
+                  ELSE '{}'::jsonb END
+              ) AS b(k)
+              WHERE NOT (COALESCE(x.prior_batch_keys, '[]'::jsonb) ? b.k)
+            )
+          THEN jsonb_set(tk.metadata, ARRAY[${wsMetaKey}], x.prior_ws_meta, true)
+          ${stripBranchSql}
+          ELSE tk.metadata
+        END,
+        updated_at = NOW()
+    FROM jsonb_to_recordset(${jsonbParam(tx, withPriorTkMeta)})
+      AS x(id int, prior_ws_meta jsonb, prior_batch_keys jsonb)
+    WHERE tk.id = x.id
+      AND jsonb_typeof(tk.metadata) = 'object'
+      AND tk.metadata ? ${wsMetaKey};
+  `;
+}
 
 function extractBatchKeys(metaObj, nestedKey = 'intake_batches') {
   const obj = (metaObj && typeof metaObj === 'object' && !Array.isArray(metaObj)) ? metaObj[nestedKey] : null;
@@ -147,6 +234,25 @@ export async function rollbackSurgicalIntakeBatch(sql, {
         `;
       }
 
+      const hasOtherIntakeBatchSql = tx`(
+        jsonb_typeof(wk.metadata) = 'object'
+        AND (
+          (jsonb_typeof(wk.metadata->'intake_batches') = 'object'
+            AND EXISTS (
+              SELECT 1 FROM jsonb_object_keys(wk.metadata->'intake_batches') AS b(k)
+              WHERE (${d.cleanBatchId}::text IS NULL OR b.k <> ${d.cleanBatchId}::text)
+            ))
+          OR (COALESCE(wk.metadata->>'intake_batch_id', '') <> ''
+            AND (${d.cleanBatchId}::text IS NULL OR wk.metadata->>'intake_batch_id' <> ${d.cleanBatchId}::text))
+        )
+      )`;
+      const noChildKeywordDataSql = (wsCol, kwCol) => tx`
+        NOT EXISTS (SELECT 1 FROM keyword_serp_positions ksp WHERE ksp.workspace_id = ${wsCol} AND ksp.keyword_id = ${kwCol})
+        AND NOT EXISTS (SELECT 1 FROM keyword_serp_guest_unresolved ksgu WHERE ksgu.workspace_id = ${wsCol} AND ksgu.keyword_id = ${kwCol})
+        AND NOT EXISTS (SELECT 1 FROM keyword_serp_promoted_pins kspp WHERE kspp.workspace_id = ${wsCol} AND kspp.keyword_id = ${kwCol})
+        AND NOT EXISTS (SELECT 1 FROM workspace_newborn_pins wnp WHERE wnp.workspace_id = ${wsCol} AND wnp.source_keyword_id = ${kwCol})
+      `;
+
       if (d.targetFolderId !== null && d.newKfiIds.length > 0) {
         await tx`
           DELETE FROM keyword_folder_items kfi
@@ -156,26 +262,9 @@ export async function rollbackSurgicalIntakeBatch(sql, {
             AND NOT EXISTS (
               SELECT 1 FROM workspace_keywords wk
               WHERE wk.workspace_id = kfi.workspace_id AND wk.keyword_id = kfi.keyword_id
-                AND (
-                  wk.last_crawled_at IS NOT NULL
-                  OR (
-                    jsonb_typeof(wk.metadata) = 'object'
-                    AND (
-                      (jsonb_typeof(wk.metadata->'intake_batches') = 'object'
-                        AND EXISTS (
-                          SELECT 1 FROM jsonb_object_keys(wk.metadata->'intake_batches') AS b(k)
-                          WHERE (${d.cleanBatchId}::text IS NULL OR b.k <> ${d.cleanBatchId}::text)
-                        ))
-                      OR (COALESCE(wk.metadata->>'intake_batch_id', '') <> ''
-                        AND (${d.cleanBatchId}::text IS NULL OR wk.metadata->>'intake_batch_id' <> ${d.cleanBatchId}::text))
-                    )
-                  )
-                )
+                AND (wk.last_crawled_at IS NOT NULL OR ${hasOtherIntakeBatchSql})
             )
-            AND NOT EXISTS (SELECT 1 FROM keyword_serp_positions ksp WHERE ksp.workspace_id = kfi.workspace_id AND ksp.keyword_id = kfi.keyword_id)
-            AND NOT EXISTS (SELECT 1 FROM keyword_serp_guest_unresolved ksgu WHERE ksgu.workspace_id = kfi.workspace_id AND ksgu.keyword_id = kfi.keyword_id)
-            AND NOT EXISTS (SELECT 1 FROM keyword_serp_promoted_pins kspp WHERE kspp.workspace_id = kfi.workspace_id AND kspp.keyword_id = kfi.keyword_id)
-            AND NOT EXISTS (SELECT 1 FROM workspace_newborn_pins wnp WHERE wnp.workspace_id = kfi.workspace_id AND wnp.source_keyword_id = kfi.keyword_id);
+            AND ${noChildKeywordDataSql(tx`kfi.workspace_id`, tx`kfi.keyword_id`)};
         `;
       }
 
@@ -201,23 +290,9 @@ export async function rollbackSurgicalIntakeBatch(sql, {
           WHERE wk.workspace_id = ${d.wid}
             AND wk.keyword_id = ANY(${d.newWkIds}::int[])
             AND wk.last_crawled_at IS NULL
-            AND NOT (
-              jsonb_typeof(wk.metadata) = 'object'
-              AND (
-                (jsonb_typeof(wk.metadata->'intake_batches') = 'object'
-                  AND EXISTS (
-                    SELECT 1 FROM jsonb_object_keys(wk.metadata->'intake_batches') AS b(k)
-                    WHERE (${d.cleanBatchId}::text IS NULL OR b.k <> ${d.cleanBatchId}::text)
-                  ))
-                OR (COALESCE(wk.metadata->>'intake_batch_id', '') <> ''
-                  AND (${d.cleanBatchId}::text IS NULL OR wk.metadata->>'intake_batch_id' <> ${d.cleanBatchId}::text))
-              )
-            )
+            AND NOT ${hasOtherIntakeBatchSql}
             AND NOT EXISTS (SELECT 1 FROM keyword_folder_items kfi WHERE kfi.workspace_id = wk.workspace_id AND kfi.keyword_id = wk.keyword_id)
-            AND NOT EXISTS (SELECT 1 FROM keyword_serp_positions ksp WHERE ksp.workspace_id = wk.workspace_id AND ksp.keyword_id = wk.keyword_id)
-            AND NOT EXISTS (SELECT 1 FROM keyword_serp_guest_unresolved ksgu WHERE ksgu.workspace_id = wk.workspace_id AND ksgu.keyword_id = wk.keyword_id)
-            AND NOT EXISTS (SELECT 1 FROM keyword_serp_promoted_pins kspp WHERE kspp.workspace_id = wk.workspace_id AND kspp.keyword_id = wk.keyword_id)
-            AND NOT EXISTS (SELECT 1 FROM workspace_newborn_pins wnp WHERE wnp.workspace_id = wk.workspace_id AND wnp.source_keyword_id = wk.keyword_id);
+            AND ${noChildKeywordDataSql(tx`wk.workspace_id`, tx`wk.keyword_id`)};
         `;
       }
 

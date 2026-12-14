@@ -24,7 +24,10 @@ import {
   runPg16TxSavepointAndLockTests
 } from './helpers/jsonb-tx-lock-tests.mjs';
 import { runPg16Phase4S2bTaxonomyTests } from './helpers/phase4-s2b-taxonomy-pg16-tests.mjs';
-import { runPg16VelocityPlannerAndWave4ReconcileTests } from './helpers/wave4-reconcile-and-velocity-pg16-tests.mjs';
+import {
+  runPg16VelocityPlannerAndWave4ReconcileTests,
+  runPg16Gate11InvariantsAndColdBenchTests
+} from './helpers/wave4-reconcile-and-velocity-pg16-tests.mjs';
 import { runPg16Phase1FanoutAndAntiloopTests } from './helpers/phase1-fanout-and-antiloop-pg16-tests.mjs';
 import { runPg16Phase1VelocityStage1WatchlistTests } from './helpers/phase1-velocity-stage1-watchlist-pg16-tests.mjs';
 import { runPhase1RemediationClosurePg16Tests } from './helpers/phase1-remediation-closure-pg16-tests.mjs';
@@ -142,5 +145,9 @@ describe('PG16 Real-Database Integration (001_clean_schema & Behavioral Invarian
 
   it('proves Phase 4 (Pillars 4-1.4 & 4-4.1): Zero-Cookie SERP Creator Gate-Before-Insert, transactional fresh-workspace defaults, 5-keyword Guest/Dual-SERP cold-start acceptance, cold-cache self-warming, 0% bleed & <5ms EXPLAIN locks on real PG16', async () => {
     await runPhase4FreshWorkspacePg16Tests(sql);
+  });
+
+  it('proves Gate 11 (a/b/c): tombstoned snapshot reconciliation, Day-1 creator domain NULL velocity, and <15ms/<10ms cold PG16 EXPLAIN locks across folders, Radar 24h/3d, and direct-join workspace velocity', async () => {
+    await runPg16Gate11InvariantsAndColdBenchTests(sql);
   });
 });

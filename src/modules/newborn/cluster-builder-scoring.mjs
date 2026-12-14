@@ -5,7 +5,7 @@
  * lookup target resolution, and deterministic cluster entry merging/scoring (`< 500 LOC`).
  */
 
-import { normalizeWordLemma } from '../../domain/pin-intelligence.mjs';
+import { normalizeWordLemma } from '../../domain/pin-intelligence-domain.mjs';
 import { toSafePrimitiveString } from '../../domain/normalizers.mjs';
 import { decodeWireTextOnce, isWireDecoded, markWireDecoded } from '../../domain/wire-sanitizer.mjs';
 import { slugifyInterestTerm } from '../keywords/trends-service.mjs';

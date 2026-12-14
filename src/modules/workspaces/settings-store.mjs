@@ -1,7 +1,7 @@
 /**
  * Workspace Settings Persistence Store (`src/modules/workspaces/settings-store.mjs`)
  *
- * Layer-3 module handling DB reads and validated upserts for `workspace_settings` (< 400 LOC).
+ * Layer-3 module handling DB reads and validated upserts for `workspace_settings` (< 340 LOC).
  */
 
 import { jsonbParam } from '../../db/client.mjs';
@@ -39,6 +39,31 @@ import {
 } from './cookie-vault.mjs';
 
 const VALID_EXECUTION_MODES = new Set(['auto', 'direct', 'fleet']);
+
+/**
+ * Single source of truth for the 10 taxonomy/annotation/capsule fields stored inside
+ * `workspace_settings.extraction_targets` and projected onto top-level settings rows.
+ */
+const EXT_TARGET_FIELD_SPECS = [
+  { outKey: 'default_taxonomy_refresh_days', extKey: 'taxonomy_refresh_days', def: 7, norm: normalizeTaxonomyRefreshDays },
+  { outKey: 'taxonomy_annotation_cooldown_days', extKey: 'taxonomy_annotation_cooldown_days', def: 60, norm: normalizeTaxonomyAnnotationCooldownDays },
+  { outKey: 'taxonomy_unmapped_retry_days', extKey: 'taxonomy_unmapped_retry_days', def: 30, norm: normalizeTaxonomyUnmappedRetryDays },
+  { outKey: 'taxonomy_daily_harvest_limit', extKey: 'taxonomy_daily_harvest_limit', def: 1500, norm: normalizeTaxonomyDailyHarvestLimit },
+  { outKey: 'taxonomy_interactive_sync_limit', extKey: 'taxonomy_interactive_sync_limit', def: 5000, norm: normalizeTaxonomyInteractiveSyncLimit },
+  { outKey: 'taxonomy_min_annotation_pins', extKey: 'taxonomy_min_annotation_pins', def: 1, norm: normalizeTaxonomyMinAnnotationPins },
+  { outKey: 'taxonomy_scope_include_related', extKey: 'taxonomy_scope_include_related', def: true, norm: normalizeTaxonomyScopeIncludeRelated, allowNull: true },
+  { outKey: 'empty_annotation_retry_enabled', extKey: 'empty_annotation_retry_enabled', def: true, norm: normalizeEmptyAnnotationRetryEnabled, allowNull: true },
+  { outKey: 'empty_annotation_retry_days', extKey: 'empty_annotation_retry_days', def: 7, norm: normalizeEmptyAnnotationRetryDays },
+  { outKey: 'default_capsule_mode', extKey: 'default_capsule_mode', def: 'smart_compound', norm: normalizeDefaultCapsuleMode }
+];
+
+function resolveExtTargetFields(getter, fallback, opts) {
+  const out = {};
+  for (const spec of EXT_TARGET_FIELD_SPECS) {
+    out[spec.outKey] = spec.norm(getter(spec), fallback[spec.outKey] ?? spec.def, opts);
+  }
+  return out;
+}
 
 function buildDefaultWorkspaceSettings(wid, { includeCookieDefaults = true } = {}) {
   const pinGraphRules = normalizePinGraphRules();
@@ -80,8 +105,9 @@ function parseJsonObjectSafe(raw) {
   return {};
 }
 
-function clampProjectedInt(val, fallback, min, max) {
+function clampInt(val, fallback, min, max, { requireNumericOrString = false } = {}) {
   if (val === undefined || val === null || val === '' || typeof val === 'boolean') return fallback;
+  if (requireNumericOrString && typeof val !== 'number' && typeof val !== 'string') return fallback;
   const n = Math.round(Number(val));
   return Number.isFinite(n) ? Math.min(max, Math.max(min, n)) : fallback;
 }
@@ -97,59 +123,31 @@ function projectWorkspaceSettingsRow(row, wid, fallback = null) {
     row.has_cookie ?? (typeof row.pinterest_cookie_enc === 'string' && row.pinterest_cookie_enc.length > 0)
   );
   const rawExtTargets = parseJsonObjectSafe(row.extraction_targets);
-  const pickExt = (extKey, rowKey = extKey) => (
-    rawExtTargets[extKey] !== undefined && rawExtTargets[extKey] !== null ? rawExtTargets[extKey] : row[rowKey]
-  );
-  const defaultTaxonomyRefreshDays = normalizeTaxonomyRefreshDays(pickExt('taxonomy_refresh_days', 'default_taxonomy_refresh_days'), fb.default_taxonomy_refresh_days ?? 7);
-  const taxonomyAnnotationCooldownDays = normalizeTaxonomyAnnotationCooldownDays(pickExt('taxonomy_annotation_cooldown_days'), fb.taxonomy_annotation_cooldown_days ?? 60);
-  const taxonomyUnmappedRetryDays = normalizeTaxonomyUnmappedRetryDays(pickExt('taxonomy_unmapped_retry_days'), fb.taxonomy_unmapped_retry_days ?? 30);
-  const taxonomyDailyHarvestLimit = normalizeTaxonomyDailyHarvestLimit(pickExt('taxonomy_daily_harvest_limit'), fb.taxonomy_daily_harvest_limit ?? 1500);
-  const taxonomyInteractiveSyncLimit = normalizeTaxonomyInteractiveSyncLimit(pickExt('taxonomy_interactive_sync_limit'), fb.taxonomy_interactive_sync_limit ?? 5000);
-  const taxonomyMinAnnotationPins = normalizeTaxonomyMinAnnotationPins(pickExt('taxonomy_min_annotation_pins'), fb.taxonomy_min_annotation_pins ?? 1);
-  const taxonomyScopeIncludeRelated = normalizeTaxonomyScopeIncludeRelated(
-    rawExtTargets.taxonomy_scope_include_related !== undefined ? rawExtTargets.taxonomy_scope_include_related : row.taxonomy_scope_include_related,
-    fb.taxonomy_scope_include_related ?? true
-  );
-  const emptyAnnotationRetryEnabled = normalizeEmptyAnnotationRetryEnabled(
-    rawExtTargets.empty_annotation_retry_enabled !== undefined ? rawExtTargets.empty_annotation_retry_enabled : row.empty_annotation_retry_enabled,
-    fb.empty_annotation_retry_enabled ?? true
-  );
-  const emptyAnnotationRetryDays = normalizeEmptyAnnotationRetryDays(
-    pickExt('empty_annotation_retry_days'),
-    fb.empty_annotation_retry_days ?? 7
-  );
-  const defaultCapsuleMode = normalizeDefaultCapsuleMode(
-    pickExt('default_capsule_mode'),
-    fb.default_capsule_mode ?? 'smart_compound'
+  const extFields = resolveExtTargetFields(
+    (s) => (rawExtTargets[s.extKey] !== undefined && (s.allowNull || rawExtTargets[s.extKey] !== null)
+      ? rawExtTargets[s.extKey]
+      : row[s.outKey]),
+    fb
   );
   const pinGraphRules = normalizePinGraphRules(row.pin_graph_rules, fb.pin_graph_rules);
   const pickBool = (key, def) => (typeof row[key] === 'boolean' ? row[key] : Boolean(fb[key] ?? def));
   return {
     ...DEFAULT_WORKSPACE_SETTINGS,
     workspace_id: Number(row.workspace_id ?? wid),
-    max_pin_age_days: clampProjectedInt(row.max_pin_age_days, fb.max_pin_age_days ?? 30, 1, 3650),
-    min_repin_count: clampProjectedInt(row.min_repin_count, fb.min_repin_count ?? 1500, 0, 10_000_000),
-    min_save_count: clampProjectedInt(row.min_save_count, fb.min_save_count ?? 0, 0, 10_000_000),
-    default_serp_top_n: clampProjectedInt(row.default_serp_top_n, fb.default_serp_top_n ?? 25, 5, 100),
+    max_pin_age_days: clampInt(row.max_pin_age_days, fb.max_pin_age_days ?? 30, 1, 3650),
+    min_repin_count: clampInt(row.min_repin_count, fb.min_repin_count ?? 1500, 0, 10_000_000),
+    min_save_count: clampInt(row.min_save_count, fb.min_save_count ?? 0, 0, 10_000_000),
+    default_serp_top_n: clampInt(row.default_serp_top_n, fb.default_serp_top_n ?? 25, 5, 100),
     auto_track_serp_creators: pickBool('auto_track_serp_creators', true),
     guest_only_discovery: pickBool('guest_only_discovery', false),
     default_newborn_cadence_days: normalizeNewbornCadenceDays(row.default_newborn_cadence_days, fb.default_newborn_cadence_days ?? 10),
-    default_taxonomy_refresh_days: defaultTaxonomyRefreshDays,
-    taxonomy_annotation_cooldown_days: taxonomyAnnotationCooldownDays,
-    taxonomy_unmapped_retry_days: taxonomyUnmappedRetryDays,
-    taxonomy_daily_harvest_limit: taxonomyDailyHarvestLimit,
-    taxonomy_interactive_sync_limit: taxonomyInteractiveSyncLimit,
-    taxonomy_min_annotation_pins: taxonomyMinAnnotationPins,
-    taxonomy_scope_include_related: taxonomyScopeIncludeRelated,
-    empty_annotation_retry_enabled: emptyAnnotationRetryEnabled,
-    empty_annotation_retry_days: emptyAnnotationRetryDays,
+    ...extFields,
     watchlist_daily_metrics_enabled: pickBool('watchlist_daily_metrics_enabled', true),
     watchlist_full_sweep_enabled: pickBool('watchlist_full_sweep_enabled', true),
     watchlist_sweep_interval_days: normalizeWatchlistSweepInterval(row.watchlist_sweep_interval_days, fb.watchlist_sweep_interval_days ?? 7),
     watchlist_pins_auto_related_enabled: pickBool('watchlist_pins_auto_related_enabled', false),
     watchlist_pins_related_limit: normalizeWatchlistPinsRelatedLimit(row.watchlist_pins_related_limit, fb.watchlist_pins_related_limit ?? 30),
     execution_mode: normalizeExecutionMode(row.execution_mode, fb.execution_mode),
-    default_capsule_mode: defaultCapsuleMode,
     extraction_targets: normalizeExtractionTargets(rawExtTargets, fb.extraction_targets),
     pin_graph_rules: pinGraphRules,
     related_pins_status: buildRelatedPinsStatus(pinGraphRules),
@@ -263,12 +261,7 @@ export async function updateWorkspaceSettings(sql, workspaceId, patch = {}) {
     : null;
   const current = projectWorkspaceSettingsRow(rawExistingRow, wid);
   const rawExistingExt = parseJsonObjectSafe(rawExistingRow?.extraction_targets);
-
-  const clamp = (val, fallback, min, max) => {
-    if (val === undefined || val === null || val === '' || (typeof val !== 'number' && typeof val !== 'string')) return fallback;
-    const n = Math.round(Number(val));
-    return Number.isFinite(n) ? Math.min(max, Math.max(min, n)) : fallback;
-  };
+  const clamp = (val, fallback, min, max) => clampInt(val, fallback, min, max, { requireNumericOrString: true });
 
   const maxPinAgeDays = clamp(patch.max_pin_age_days ?? patch.keyword_settings?.breakout_max_pin_age_days, current.max_pin_age_days, 1, 3650);
   const minRepinCount = clamp(patch.min_repin_count, current.min_repin_count, 0, 10_000_000);
@@ -297,71 +290,15 @@ export async function updateWorkspaceSettings(sql, workspaceId, patch = {}) {
   }
   const extractionTargets = normalizeExtractionTargets(patch.extraction_targets, current.extraction_targets);
   const patchExt = (patch.extraction_targets && typeof patch.extraction_targets === 'object') ? patch.extraction_targets : null;
-  const pickIncoming = (topKey, extKey = topKey) => (patch[topKey] !== undefined ? patch[topKey] : patchExt?.[extKey]);
-  const defaultTaxonomyRefreshDays = normalizeTaxonomyRefreshDays(
-    pickIncoming('default_taxonomy_refresh_days', 'taxonomy_refresh_days'),
-    current.default_taxonomy_refresh_days ?? 7,
+  const extFields = resolveExtTargetFields(
+    (s) => (patch[s.outKey] !== undefined ? patch[s.outKey] : patchExt?.[s.extKey]),
+    current,
     { strict: true }
   );
-  const taxonomyAnnotationCooldownDays = normalizeTaxonomyAnnotationCooldownDays(
-    pickIncoming('taxonomy_annotation_cooldown_days'),
-    current.taxonomy_annotation_cooldown_days ?? 60,
-    { strict: true }
-  );
-  const taxonomyUnmappedRetryDays = normalizeTaxonomyUnmappedRetryDays(
-    pickIncoming('taxonomy_unmapped_retry_days'),
-    current.taxonomy_unmapped_retry_days ?? 30,
-    { strict: true }
-  );
-  const taxonomyDailyHarvestLimit = normalizeTaxonomyDailyHarvestLimit(
-    pickIncoming('taxonomy_daily_harvest_limit'),
-    current.taxonomy_daily_harvest_limit ?? 1500,
-    { strict: true }
-  );
-  const taxonomyInteractiveSyncLimit = normalizeTaxonomyInteractiveSyncLimit(
-    pickIncoming('taxonomy_interactive_sync_limit'),
-    current.taxonomy_interactive_sync_limit ?? 5000,
-    { strict: true }
-  );
-  const taxonomyMinAnnotationPins = normalizeTaxonomyMinAnnotationPins(
-    pickIncoming('taxonomy_min_annotation_pins'),
-    current.taxonomy_min_annotation_pins ?? 1,
-    { strict: true }
-  );
-  const taxonomyScopeIncludeRelated = normalizeTaxonomyScopeIncludeRelated(
-    pickIncoming('taxonomy_scope_include_related'),
-    current.taxonomy_scope_include_related ?? true,
-    { strict: true }
-  );
-  const emptyAnnotationRetryEnabled = normalizeEmptyAnnotationRetryEnabled(
-    pickIncoming('empty_annotation_retry_enabled'),
-    current.empty_annotation_retry_enabled ?? true,
-    { strict: true }
-  );
-  const emptyAnnotationRetryDays = normalizeEmptyAnnotationRetryDays(
-    pickIncoming('empty_annotation_retry_days'),
-    current.empty_annotation_retry_days ?? 7,
-    { strict: true }
-  );
-  const defaultCapsuleMode = normalizeDefaultCapsuleMode(
-    pickIncoming('default_capsule_mode'),
-    current.default_capsule_mode ?? 'smart_compound',
-    { strict: true }
-  );
-  const extraExistingExt = extractExtraExtractionTargetKeys(rawExistingExt);
   const extractionTargetsForDb = {
-    ...extraExistingExt,
+    ...extractExtraExtractionTargetKeys(rawExistingExt),
     ...extractionTargets,
-    default_capsule_mode: defaultCapsuleMode,
-    taxonomy_refresh_days: defaultTaxonomyRefreshDays,
-    taxonomy_annotation_cooldown_days: taxonomyAnnotationCooldownDays,
-    taxonomy_unmapped_retry_days: taxonomyUnmappedRetryDays,
-    taxonomy_daily_harvest_limit: taxonomyDailyHarvestLimit,
-    taxonomy_interactive_sync_limit: taxonomyInteractiveSyncLimit,
-    taxonomy_min_annotation_pins: taxonomyMinAnnotationPins,
-    taxonomy_scope_include_related: taxonomyScopeIncludeRelated,
-    empty_annotation_retry_enabled: emptyAnnotationRetryEnabled,
-    empty_annotation_retry_days: emptyAnnotationRetryDays
+    ...Object.fromEntries(EXT_TARGET_FIELD_SPECS.map((s) => [s.extKey, extFields[s.outKey]]))
   };
   const incomingPinGraphPatch = (patch.pin_graph_rules && typeof patch.pin_graph_rules === 'object' && !Array.isArray(patch.pin_graph_rules))
     ? {
@@ -373,12 +310,7 @@ export async function updateWorkspaceSettings(sql, workspaceId, patch = {}) {
     : (patch.pin_graph_max_pages !== undefined ? { max_pages: patch.pin_graph_max_pages } : undefined);
   const pinGraphRules = normalizePinGraphRules(incomingPinGraphPatch, current.pin_graph_rules);
   const syncedNewbornJson = syncNewbornSettingsJsonFromWorkspace(rawExistingRow?.newborn_settings, {
-    maxPinAgeDays,
-    minRepinCount,
-    minSaveCount,
-    guestOnlyDiscovery,
-    extractionTargets,
-    engineMode: pinGraphRules.engine_mode
+    maxPinAgeDays, minRepinCount, minSaveCount, guestOnlyDiscovery, extractionTargets, engineMode: pinGraphRules.engine_mode
   });
 
   const [saved] = await sql`
@@ -428,21 +360,12 @@ export async function updateWorkspaceSettings(sql, workspaceId, patch = {}) {
     max_pin_age_days: maxPinAgeDays, min_repin_count: minRepinCount, min_save_count: minSaveCount,
     default_serp_top_n: defaultSerpTopN, auto_track_serp_creators: autoTrackSerpCreators,
     guest_only_discovery: guestOnlyDiscovery, default_newborn_cadence_days: defaultNewbornCadenceDays,
-    default_taxonomy_refresh_days: defaultTaxonomyRefreshDays,
-    taxonomy_annotation_cooldown_days: taxonomyAnnotationCooldownDays,
-    taxonomy_unmapped_retry_days: taxonomyUnmappedRetryDays,
-    taxonomy_daily_harvest_limit: taxonomyDailyHarvestLimit,
-    taxonomy_interactive_sync_limit: taxonomyInteractiveSyncLimit,
-    taxonomy_min_annotation_pins: taxonomyMinAnnotationPins,
-    taxonomy_scope_include_related: taxonomyScopeIncludeRelated,
-    empty_annotation_retry_enabled: emptyAnnotationRetryEnabled,
-    empty_annotation_retry_days: emptyAnnotationRetryDays,
+    ...extFields,
     watchlist_daily_metrics_enabled: watchlistDailyMetricsEnabled,
     watchlist_full_sweep_enabled: watchlistFullSweepEnabled,
     watchlist_sweep_interval_days: watchlistSweepIntervalDays,
     watchlist_pins_auto_related_enabled: watchlistPinsAutoRelatedEnabled,
     watchlist_pins_related_limit: watchlistPinsRelatedLimit,
-    execution_mode: executionMode, default_capsule_mode: defaultCapsuleMode,
-    extraction_targets: extractionTargets, pin_graph_rules: pinGraphRules
+    execution_mode: executionMode, extraction_targets: extractionTargets, pin_graph_rules: pinGraphRules
   });
 }

@@ -22,7 +22,7 @@ import {
   listCampaignTrackedPins,
   getCampaignTrackedPinsSummary,
   removeCampaignTrackedPin
-} from '../../src/modules/workspaces/tracking.mjs';
+} from '../../src/modules/workspaces/campaign-tracking-service.mjs';
 import { TEST_API_KEY, createMockSql, makeTestApp, withMockedGlobalFetch } from './mock-harness.mjs';
 
 export async function runPhase4AConstantsAndNormalizationTests() {

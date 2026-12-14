@@ -15,7 +15,10 @@ import {
   runSecretCryptoRotationTests,
   runSecretCryptoFailClosedTests,
   runSsrfBlockedLiteralsTests,
-  runSsrfPinnedFetchTests
+  runSsrfPinnedFetchTests,
+  runWorkflowChoiceEnumGuardTests,
+  runWatchlistFolderFleetParityTests,
+  runPulseCreatorBoundarySanitizerTests
 } from './helpers/t01-crypto-ssrf-tests.mjs';
 import {
   runFailClosedAuthAndRedactionTests,
@@ -39,11 +42,6 @@ import {
   runMigrationReservedSessionTests,
   runMigrationCliAndBaselineTests
 } from './helpers/t01-migration-runner-tests.mjs';
-import {
-  runWorkflowChoiceEnumGuardTests,
-  runWatchlistFolderFleetParityTests,
-  runPulseCreatorBoundarySanitizerTests
-} from './helpers/t01-phase4a3-workflow-pulse-tests.mjs';
 
 describe('01. Strict AES-256-GCM Secret Crypto (Zero Plaintext Fallbacks)', () => {
   it('encrypts and decrypts with AAD binding and supports zero-downtime key rotation', () => {

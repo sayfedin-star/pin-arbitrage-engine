@@ -11,6 +11,7 @@ import { getPinDetailsRelatedPinsHtml, getPinDetailsCampaignModalHtml, getPinDet
 import { renderCreatorVisualFeedModal } from '../shared/creator-visual-feed-modal.mjs';
 import { renderClientJsScriptTag, renderPageBootstrapScript } from '../client-assets.mjs';
 import { escapeHtml, renderSharedDocumentHead, compactHtmlFragment } from '../shared-head.mjs';
+import { renderPdIcon, renderPinDetailsSvgSprite } from '../shared/svg-icons.mjs';
 
 export function getPinDetailPageHtml(pinId = '') {
   const safePinId = String(pinId || '').trim().replace(/[^a-zA-Z0-9_-]/g, '').slice(0, 128);
@@ -77,34 +78,8 @@ function getPinDetailsStyles() {
   `;
 }
 
-function getPinDetailsSvgSpriteHtml() {
-  return `<svg class="hidden" aria-hidden="true"><defs>
-    <symbol id="pd-arrow-left" viewBox="0 0 24 24"><path d="m12 19-7-7 7-7"/><path d="M19 12H5"/></symbol>
-    <symbol id="pd-spin" viewBox="0 0 24 24"><path d="M21 12a9 9 0 1 1-6.219-8.56"/></symbol>
-    <symbol id="pd-shield" viewBox="0 0 24 24"><path d="M12 22s8-4 8-10V5l-8-3-8 3v7c0 6 8 10 8 10z"/><path d="m9 12 2 2 4-4"/></symbol>
-    <symbol id="pd-repeat" viewBox="0 0 24 24"><path d="m17 2 4 4-4 4"/><path d="M3 11v-1a4 4 0 0 1 4-4h14"/><path d="m7 22-4-4 4-4"/><path d="M21 13v1a4 4 0 0 1-4 4H3"/></symbol>
-    <symbol id="pd-link" viewBox="0 0 24 24"><path d="M10 13a5 5 0 0 0 7.54.54l3-3a5 5 0 0 0-7.07-7.07l-1.72 1.71"/><path d="M14 11a5 5 0 0 0-7.54-.54l-3 3a5 5 0 0 0 7.07 7.07l1.71-1.71"/></symbol>
-    <symbol id="pd-unlink" viewBox="0 0 24 24"><path d="M18.84 12.25 20.56 10.53a5 5 0 0 0-7.07-7.07l-1.72 1.71"/><path d="M5.17 11.75 3.45 13.47a5 5 0 0 0 7.07 7.07l1.71-1.71"/><line x1="2" y1="2" x2="22" y2="22"/></symbol>
-    <symbol id="pd-globe" viewBox="0 0 24 24"><circle cx="12" cy="12" r="10"/><path d="M12 2a14.5 14.5 0 0 0 0 20 14.5 14.5 0 0 0 0-20"/><path d="M2 12h20"/></symbol>
-    <symbol id="pd-ban" viewBox="0 0 24 24"><circle cx="12" cy="12" r="10"/><line x1="4.93" y1="4.93" x2="19.07" y2="19.07"/></symbol>
-    <symbol id="pd-chev-r" viewBox="0 0 24 24"><path d="m9 18 6-6-6-6"/></symbol>
-    <symbol id="pd-chev-d" viewBox="0 0 24 24"><path d="m6 9 6 6 6-6"/></symbol>
-    <symbol id="pd-ext" viewBox="0 0 24 24"><path d="M7 17 17 7"/><path d="M7 7h10v10"/></symbol>
-    <symbol id="pd-chart" viewBox="0 0 24 24"><path d="M3 3v18h18"/><path d="m19 9-5 5-4-4-3 3"/></symbol>
-    <symbol id="pd-copy" viewBox="0 0 24 24"><rect width="14" height="14" x="8" y="8" rx="2" ry="2"/><path d="M4 16c-1.1 0-2-.9-2-2V4c0-1.1.9-2 2-2h10c1.1 0 2 .9 2 2"/></symbol>
-    <symbol id="pd-check" viewBox="0 0 24 24"><path d="M20 6 9 17l-5-5"/></symbol>
-    <symbol id="pd-bookmark" viewBox="0 0 24 24"><path d="m19 21-7-4-7 4V5a2 2 0 0 1 2-2h10a2 2 0 0 1 2 2v16z"/></symbol>
-    <symbol id="pd-trash" viewBox="0 0 24 24"><path d="M3 6h18"/><path d="M19 6v14c0 1-1 2-2 2H7c-1 0-2-1-2-2V6"/><path d="M8 6V4c0-1 1-2 2-2h4c1 0 2 1 2 2v2"/></symbol>
-    <symbol id="pd-folder" viewBox="0 0 24 24"><path d="M20 20a2 2 0 0 0 2-2V8a2 2 0 0 0-2-2h-7.9a2 2 0 0 1-1.69-.9L9.6 3.9A2 2 0 0 0 7.93 3H4a2 2 0 0 0-2 2v13a2 2 0 0 0 2 2Z"/></symbol>
-    <symbol id="pd-x" viewBox="0 0 24 24"><path d="M18 6 6 18"/><path d="m6 6 12 12"/></symbol>
-    <symbol id="pd-plus" viewBox="0 0 24 24"><path d="M5 12h14"/><path d="M12 5v14"/></symbol>
-    <symbol id="pd-grid" viewBox="0 0 24 24"><rect width="7" height="7" x="3" y="3" rx="1"/><rect width="7" height="7" x="14" y="3" rx="1"/><rect width="7" height="7" x="14" y="14" rx="1"/><rect width="7" height="7" x="3" y="14" rx="1"/></symbol>
-    <symbol id="pd-refresh" viewBox="0 0 24 24"><path d="M21 12a9 9 0 1 1-9-9c2.52 0 4.93 1 6.74 2.74L21 8"/><path d="M21 3v5h-5"/></symbol>
-  </defs></svg>`;
-}
-
 function getPinDetailsBodyHtml(safePinId) {
-  const headerBtnCls = 'inline-flex h-9 items-center gap-1.5 px-3 rounded-xl border border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-900 hover:bg-slate-100 dark:hover:bg-slate-800 text-xs font-semibold text-slate-700 dark:text-slate-200 transition shadow-2xs shrink-0 pd-f';
+  const headerBtnCls = 'pae-btn h-9 px-3 rounded-xl font-semibold shadow-2xs shrink-0';
 
   const customHeaderLeftHtml = `
       <a
@@ -112,18 +87,18 @@ function getPinDetailsBodyHtml(safePinId) {
         class="${headerBtnCls}"
         :title="getBackButtonTitle()"
       >
-        <svg class="w-3.5 h-3.5 text-slate-400 shrink-0 pd-ic" aria-hidden="true"><use href="#pd-arrow-left"/></svg>
+        ${renderPdIcon('arrow-left', 'w-3.5 h-3.5 text-slate-400 shrink-0')}
         <span class="truncate max-w-[120px] sm:max-w-[160px]" x-text="getBackButtonLabel()">Back</span>
       </a>
 
       <!-- Breadcrumbs Trail -->
-      <nav aria-label="Breadcrumb" class="hidden lg:flex items-center gap-1.5 text-xs text-slate-500 dark:text-slate-400 min-w-0 overflow-hidden">
+      <nav aria-label="Breadcrumb" class="hidden lg:flex items-center gap-1.5 text-xs pae-muted min-w-0 overflow-hidden">
         <template x-if="isCreatorContext()">
           <div class="flex items-center gap-1.5 truncate">
             <span class="text-slate-400 dark:text-slate-600">/</span>
-            <a href="/creators" class="text-slate-500 dark:text-slate-400 hover:text-slate-900 dark:hover:text-white">Creators</a>
+            <a href="/creators" class="pae-muted hover:text-slate-900 dark:hover:text-white">Creators</a>
             <span class="text-slate-400 dark:text-slate-600">/</span>
-            <a :href="canOpenCreatorStudioFor(originCreator) ? getCreatorProfileUrlFor(originCreator) : externalPinterestProfileUrl(originCreator)" :target="canOpenCreatorStudioFor(originCreator) ? null : '_blank'" :rel="canOpenCreatorStudioFor(originCreator) ? null : 'noopener noreferrer'" class="text-slate-900 dark:text-slate-100 hover:underline font-mono font-medium truncate" x-text="'@' + originCreator"></a>
+            <a :href="canOpenCreatorStudioFor(originCreator) ? getCreatorProfileUrlFor(originCreator) : externalPinterestProfileUrl(originCreator)" :target="canOpenCreatorStudioFor(originCreator) ? null : '_blank'" :rel="canOpenCreatorStudioFor(originCreator) ? null : 'noopener noreferrer'" class="pae-text hover:underline font-mono font-medium truncate" x-text="'@' + originCreator"></a>
             <template x-if="originBoard">
               <span class="flex items-center gap-1.5 truncate">
                 <span class="text-slate-400 dark:text-slate-600">/</span>
@@ -135,11 +110,11 @@ function getPinDetailsBodyHtml(safePinId) {
         <template x-if="!isCreatorContext() && originSource === 'folder'">
           <div class="flex items-center gap-1.5 truncate">
             <span class="text-slate-400 dark:text-slate-600">/</span>
-            <a href="/campaigns" class="text-slate-500 dark:text-slate-400 hover:text-slate-900 dark:hover:text-white">Campaigns</a>
+            <a href="/campaigns" class="pae-muted hover:text-slate-900 dark:hover:text-white">Campaigns</a>
             <template x-if="originFolderId">
               <span class="flex items-center gap-1.5 truncate">
                 <span class="text-slate-400 dark:text-slate-600">/</span>
-                <a :href="'/campaigns/' + encodeURIComponent(originFolderId)" class="text-slate-900 dark:text-slate-100 hover:underline truncate" x-text="originFolderName || ('Campaign #' + originFolderId)"></a>
+                <a :href="'/campaigns/' + encodeURIComponent(originFolderId)" class="pae-text hover:underline truncate" x-text="originFolderName || ('Campaign #' + originFolderId)"></a>
               </span>
             </template>
           </div>
@@ -147,17 +122,11 @@ function getPinDetailsBodyHtml(safePinId) {
         <template x-if="!isCreatorContext() && originSource === 'domain'">
           <div class="flex items-center gap-1.5 truncate">
             <span class="text-slate-400 dark:text-slate-600">/</span>
-            <a href="/domains" class="text-slate-500 dark:text-slate-400 hover:text-slate-900 dark:hover:text-white">Domains</a>
+            <a href="/domains" class="pae-muted hover:text-slate-900 dark:hover:text-white">Domains</a>
             <template x-if="originDomain">
               <span class="flex items-center gap-1.5 truncate">
                 <span class="text-slate-400 dark:text-slate-600">/</span>
-                <a
-                  :href="getDomainHrefFor(originDomain)"
-                  :target="hasDomainDossierFor(originDomain) ? null : '_blank'"
-                  :rel="hasDomainDossierFor(originDomain) ? null : 'noopener noreferrer'"
-                  class="font-mono text-slate-900 dark:text-slate-100 hover:underline truncate"
-                  x-text="originDomain"
-                ></a>
+                <a :href="getDomainHrefFor(originDomain)" :target="hasDomainDossierFor(originDomain) ? null : '_blank'" :rel="hasDomainDossierFor(originDomain) ? null : 'noopener noreferrer'" class="font-mono pae-text hover:underline truncate" x-text="originDomain"></a>
               </span>
             </template>
           </div>
@@ -169,7 +138,7 @@ function getPinDetailsBodyHtml(safePinId) {
             <template x-if="originFolderId">
               <span class="flex items-center gap-1.5 truncate">
                 <span class="text-slate-400 dark:text-slate-600">/</span>
-                <a :href="'/radar?folder_id=' + encodeURIComponent(originFolderId)" class="text-slate-900 dark:text-slate-100 hover:underline truncate" x-text="originFolderName || ('Campaign #' + originFolderId)"></a>
+                <a :href="'/radar?folder_id=' + encodeURIComponent(originFolderId)" class="pae-text hover:underline truncate" x-text="originFolderName || ('Campaign #' + originFolderId)"></a>
               </span>
             </template>
           </div>
@@ -181,7 +150,7 @@ function getPinDetailsBodyHtml(safePinId) {
             <template x-if="originFolderId">
               <span class="flex items-center gap-1.5 truncate">
                 <span class="text-slate-400 dark:text-slate-600">/</span>
-                <a :href="'/campaigns/' + encodeURIComponent(originFolderId) + '/discover'" class="text-slate-900 dark:text-slate-100 hover:underline truncate" x-text="originFolderName || ('Campaign #' + originFolderId)"></a>
+                <a :href="'/campaigns/' + encodeURIComponent(originFolderId) + '/discover'" class="pae-text hover:underline truncate" x-text="originFolderName || ('Campaign #' + originFolderId)"></a>
               </span>
             </template>
           </div>
@@ -189,31 +158,31 @@ function getPinDetailsBodyHtml(safePinId) {
         <template x-if="!isCreatorContext() && originSource !== 'folder' && originSource !== 'domain' && originSource !== 'radar' && originSource !== 'discover'">
           <div class="flex items-center gap-1.5 truncate">
             <span class="text-slate-400 dark:text-slate-600">/</span>
-            <a href="/keywords" class="text-slate-500 dark:text-slate-400 hover:text-slate-900 dark:hover:text-white">Keywords</a>
+            <a href="/keywords" class="pae-muted hover:text-slate-900 dark:hover:text-white">Keywords</a>
             <template x-if="originKeyword">
               <span class="flex items-center gap-1.5 truncate">
                 <span class="text-slate-400 dark:text-slate-600">/</span>
-                <a :href="buildKeywordHref(originKeyword)" class="text-slate-900 dark:text-slate-100 hover:underline font-medium truncate" x-text="decodeText(originKeyword)"></a>
+                <a :href="buildKeywordHref(originKeyword)" class="pae-text hover:underline font-medium truncate" x-text="decodeText(originKeyword)"></a>
               </span>
             </template>
           </div>
         </template>
         <span class="text-slate-400 dark:text-slate-600 shrink-0">/</span>
-        <span class="font-mono tabular-nums text-slate-900 dark:text-slate-100 font-semibold truncate max-w-[130px] xl:max-w-[180px]" :title="'#' + pinId">#<span x-text="pinId">${safePinId}</span></span>
+        <span class="pae-num pae-text font-semibold truncate max-w-[130px] xl:max-w-[180px]" :title="'#' + pinId">#<span x-text="pinId">${safePinId}</span></span>
       </nav>`;
 
   const customHeaderRightHtml = `
       <!-- Silent Refresh Pill -->
       <template x-if="isSilentRefreshing">
-        <div class="inline-flex h-9 items-center gap-1.5 px-3 rounded-xl text-[11px] text-slate-600 dark:text-slate-300 bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 shadow-2xs">
-          <svg class="w-3.5 h-3.5 animate-spin text-slate-500 pd-ic" aria-hidden="true"><use href="#pd-spin"/></svg>
+        <div class="pae-surface inline-flex h-9 items-center gap-1.5 px-3 rounded-xl text-[11px] text-slate-600 dark:text-slate-300 shadow-2xs">
+          ${renderPdIcon('spin', 'w-3.5 h-3.5 animate-spin text-slate-500')}
           <span class="hidden sm:inline">Refreshing...</span>
         </div>
       </template>`;
 
   return `
 <body x-cloak class="bg-slate-50 text-slate-900 dark:bg-slate-950 dark:text-slate-100 min-h-screen antialiased flex flex-col font-sans transition-colors duration-150" x-data="pinDetailApp('${safePinId}')">
-  ${getPinDetailsSvgSpriteHtml()}
+  ${renderPinDetailsSvgSprite()}
 
   ${renderAppSidebar({
     activeNav: 'keywords',
@@ -228,33 +197,27 @@ function getPinDetailsBodyHtml(safePinId) {
     <div x-show="loading && !dossier" class="flex-1 flex items-center justify-center p-12" x-cloak>
       <div class="flex flex-col items-center gap-3 max-w-sm text-center">
         <div class="w-9 h-9 border-2 border-slate-900 dark:border-slate-100 border-t-transparent rounded-full animate-spin"></div>
-        <div class="text-sm font-semibold text-slate-900 dark:text-slate-100">Loading Pin Dossier...</div>
-        <div class="text-xs text-slate-500 dark:text-slate-400 font-mono tabular-nums">Resolving telemetry and historical snapshots</div>
+        <div class="text-sm font-semibold pae-text">Loading Pin Dossier...</div>
+        <div class="text-xs pae-muted pae-num">Resolving telemetry and historical snapshots</div>
       </div>
     </div>
 
     <!-- Error State -->
     <div x-show="!loading && (!dossier || !dossier.success)" class="flex-1 flex items-center justify-center p-8" x-cloak>
-      <div class="bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-2xl max-w-md w-full p-8 text-center flex flex-col items-center gap-4 shadow-lg">
-        <div class="w-12 h-12 rounded-full flex items-center justify-center border border-slate-200 dark:border-slate-700 bg-slate-100 dark:bg-slate-800 text-slate-700 dark:text-slate-300">
+      <div class="pae-card max-w-md w-full p-8 text-center flex flex-col items-center gap-4 shadow-lg">
+        <div class="pae-badge w-12 h-12 p-0 rounded-full justify-center">
           <span x-show="isDbBusy" class="inline-flex"><i data-lucide="hourglass" class="w-5 h-5" aria-hidden="true"></i></span>
           <span x-show="!isDbBusy" class="inline-flex"><i data-lucide="alert-circle" class="w-5 h-5" aria-hidden="true"></i></span>
         </div>
         <div>
-          <h2 class="text-base font-semibold text-slate-900 dark:text-slate-100" x-text="isDbBusy ? 'Database Busy' : 'Pin Telemetry Unavailable'"></h2>
-          <p class="text-xs text-slate-500 dark:text-slate-400 mt-1 leading-relaxed" x-text="errorMessage || (isDbBusy ? 'The database is temporarily busy. Please retry shortly.' : 'Pin #' + pinId + ' is offline, not yet synced, or unavailable in this workspace.')"></p>
+          <h2 class="text-base font-semibold pae-text" x-text="isDbBusy ? 'Database Busy' : 'Pin Telemetry Unavailable'"></h2>
+          <p class="text-xs pae-muted mt-1 leading-relaxed" x-text="errorMessage || (isDbBusy ? 'The database is temporarily busy. Please retry shortly.' : 'Pin #' + pinId + ' is offline, not yet synced, or unavailable in this workspace.')"></p>
         </div>
         <div class="flex items-center gap-3 pt-2">
-          <button
-            type="button"
-            @click="loadDossier(true)"
-            class="px-4 py-2 rounded-lg bg-slate-900 text-white hover:bg-slate-800 dark:bg-slate-100 dark:text-slate-900 dark:hover:bg-white text-xs font-semibold transition inline-flex items-center gap-1.5 cursor-pointer"
-          >
+          <button type="button" @click="loadDossier(true)" class="pae-btn-pri px-4 py-2 rounded-lg">
             <span x-text="isDbBusy ? 'Retry' : 'Refresh Pin'"></span>
           </button>
-          <a href="/keywords" class="px-4 py-2 rounded-lg border border-slate-200 dark:border-slate-700 bg-slate-50 dark:bg-slate-800 hover:bg-slate-100 dark:hover:bg-slate-700 text-slate-700 dark:text-slate-200 text-xs font-medium transition">
-            Return to Keywords
-          </a>
+          <a href="/keywords" class="pae-btn px-4 py-2 rounded-lg">Return to Keywords</a>
         </div>
       </div>
     </div>

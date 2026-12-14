@@ -16,6 +16,22 @@ import {
 
 const NATURAL_BASE_SEARCH_PAGE_SIZE = 25;
 
+function buildPinterestResourceUrl(resourceName, sourceUrl, opts) {
+  return `https://www.pinterest.com/resource/${resourceName}/get/?source_url=${encodeURIComponent(sourceUrl)}&data=${encodeURIComponent(JSON.stringify({ options: opts, context: {} }))}`;
+}
+
+function buildPidgetsBoardPinsUrl(ownerUsername, boardSlug) {
+  return `https://widgets.pinterest.com/v3/pidgets/boards/${encodeURIComponent(ownerUsername)}/${encodeURIComponent(boardSlug)}/pins/`;
+}
+
+function ingestNormalizedBoardPins(pinsMap, list, ctx, pinTarget = null) {
+  for (const raw of list) {
+    if (pinTarget !== null && pinsMap.size >= pinTarget) break;
+    const norm = normalizeSurfaceCandidatePin(raw, ctx);
+    if (norm) pinsMap.set(norm.pin_id, mergeCandidatePinRecords(pinsMap.get(norm.pin_id), norm));
+  }
+}
+
 /**
  * SURFACE 4: Fresh Boards Search (`BaseSearchResource/get`, `scope: "boards"`, strict zero-cookie!).
  */
@@ -47,13 +63,8 @@ export async function harvestFreshBoardsSurface(
   for (let page = 1; page <= maxP; page++) {
     if (signal?.aborted) break;
     const opts = { query: cleanQuery, scope: 'boards', page_size: NATURAL_BASE_SEARCH_PAGE_SIZE, ...(bookmark ? { bookmarks: [bookmark] } : {}) };
-    const url = `https://www.pinterest.com/resource/BaseSearchResource/get/?source_url=${encodeURIComponent(sourceUrl)}&data=${encodeURIComponent(JSON.stringify({ options: opts, context: {} }))}`;
-
-    const res = await router.requestJson(url, {
-      endpointKey: 'search_boards',
-      sourceUrl,
-      handler: 'www/search/boards.js',
-      signal
+    const res = await router.requestJson(buildPinterestResourceUrl('BaseSearchResource', sourceUrl, opts), {
+      endpointKey: 'search_boards', sourceUrl, handler: 'www/search/boards.js', signal
     });
 
     if (!res.ok || !res.data) break;
@@ -151,21 +162,12 @@ export async function harvestBoardFeedSurface(
       if (signal?.aborted) break;
       if (pinTarget !== null && pinsMap.size >= pinTarget) break;
       const opts = {
-        board_id: boardId,
-        board_url: parsedPath.clean_path,
-        field_set_key: 'grid_item',
-        filter_section_pins: true,
-        sort: 'default',
-        page_size: pSize,
+        board_id: boardId, board_url: parsedPath.clean_path, field_set_key: 'grid_item',
+        filter_section_pins: true, sort: 'default', page_size: pSize,
         ...(bookmark ? { bookmarks: [bookmark] } : {})
       };
-      const url = `https://www.pinterest.com/resource/BoardFeedResource/get/?source_url=${encodeURIComponent(parsedPath.clean_path)}&data=${encodeURIComponent(JSON.stringify({ options: opts, context: {} }))}`;
-
-      const res = await router.requestJson(url, {
-        endpointKey: 'board_feed',
-        sourceUrl: parsedPath.clean_path,
-        handler: 'www/[username]/[slug].js',
-        signal
+      const res = await router.requestJson(buildPinterestResourceUrl('BoardFeedResource', parsedPath.clean_path, opts), {
+        endpointKey: 'board_feed', sourceUrl: parsedPath.clean_path, handler: 'www/[username]/[slug].js', signal
       });
 
       if (!res.ok || !res.data) break;
@@ -173,25 +175,13 @@ export async function harvestBoardFeedSurface(
 
       const rr = res.data?.resource_response?.data || res.data?.data || [];
       const list = Array.isArray(rr) ? rr : (rr.items || rr.pins || rr.results || []);
-      if (list.length === 0) {
-        consecutiveEmptyPages++;
-      } else {
-        consecutiveEmptyPages = 0;
-      }
-      for (const raw of list) {
-        if (pinTarget !== null && pinsMap.size >= pinTarget) break;
-        const norm = normalizeSurfaceCandidatePin(raw, {
-          surface: 'board_feed',
-          seed_query: board.seed_query || board.name || null,
-          board_id: boardId,
-          board_name: board.name || null,
-          board_url: board.url || parsedPath.clean_path,
-          board_pin_count: board.pin_count ?? null,
-          board_follower_count: board.follower_count ?? null,
-          board_order_modified_at: board.board_order_modified_at || null
-        });
-        if (norm) pinsMap.set(norm.pin_id, mergeCandidatePinRecords(pinsMap.get(norm.pin_id), norm));
-      }
+      consecutiveEmptyPages = list.length === 0 ? consecutiveEmptyPages + 1 : 0;
+      ingestNormalizedBoardPins(pinsMap, list, {
+        surface: 'board_feed', seed_query: board.seed_query || board.name || null,
+        board_id: boardId, board_name: board.name || null, board_url: board.url || parsedPath.clean_path,
+        board_pin_count: board.pin_count ?? null, board_follower_count: board.follower_count ?? null,
+        board_order_modified_at: board.board_order_modified_at || null
+      }, pinTarget);
 
       if (pinTarget !== null && pinsMap.size >= pinTarget) break;
       if (consecutiveEmptyPages >= 2) break;
@@ -202,33 +192,24 @@ export async function harvestBoardFeedSurface(
   }
 
   if (pinsMap.size === 0 && !signal?.aborted && parsedPath.owner_username && parsedPath.board_slug) {
-    const pidgetsBoardUrl = `https://widgets.pinterest.com/v3/pidgets/boards/${encodeURIComponent(parsedPath.owner_username)}/${encodeURIComponent(parsedPath.board_slug)}/pins/`;
-    const pidRes = await router.requestJson(pidgetsBoardUrl, {
-      endpointKey: 'pidgets',
-      referer: 'https://www.pinterest.com/',
-      signal
+    const pidRes = await router.requestJson(buildPidgetsBoardPinsUrl(parsedPath.owner_username, parsedPath.board_slug), {
+      endpointKey: 'pidgets', referer: 'https://www.pinterest.com/', signal
     });
 
     if (pidRes.ok && pidRes.data) {
       usedPidgetsFallback = true;
       pagesFetched++;
-      const rawPins = pidRes.data?.data?.pins || [];
       const rawBoard = pidRes.data?.data?.board || {};
-      for (const raw of rawPins) {
-        const norm = normalizeSurfaceCandidatePin(raw, {
-          surface: 'board_feed',
-          seed_query: board.seed_query || board.name || rawBoard.name || null,
-          board_id: boardId || rawBoard.id || null,
-          board_name: board.name || rawBoard.name || null,
-          board_url: board.url || rawBoard.url || parsedPath.clean_path,
-          discovery_board_name: board.name || rawBoard.name || null,
-          discovery_board_url: board.url || rawBoard.url || parsedPath.clean_path,
-          board_pin_count: board.pin_count ?? rawBoard.pin_count ?? null,
-          board_follower_count: board.follower_count ?? rawBoard.follower_count ?? null,
-          board_order_modified_at: board.board_order_modified_at || null
-        });
-        if (norm) pinsMap.set(norm.pin_id, mergeCandidatePinRecords(pinsMap.get(norm.pin_id), norm));
-      }
+      const boardName = board.name || rawBoard.name || null;
+      const boardUrl = board.url || rawBoard.url || parsedPath.clean_path;
+      ingestNormalizedBoardPins(pinsMap, pidRes.data?.data?.pins || [], {
+        surface: 'board_feed', seed_query: board.seed_query || boardName,
+        board_id: boardId || rawBoard.id || null, board_name: boardName, board_url: boardUrl,
+        discovery_board_name: boardName, discovery_board_url: boardUrl,
+        board_pin_count: board.pin_count ?? rawBoard.pin_count ?? null,
+        board_follower_count: board.follower_count ?? rawBoard.follower_count ?? null,
+        board_order_modified_at: board.board_order_modified_at || null
+      });
     }
   }
 
@@ -258,12 +239,8 @@ export async function harvestBoardMoreIdeasSurface(
   let resolvedBoardName = board.name || null;
   if (!boardId && !signal?.aborted) {
     const metaOpts = { username: parsedPath.owner_username, slug: parsedPath.board_slug, field_set_key: 'detailed' };
-    const metaUrl = `https://www.pinterest.com/resource/BoardResource/get/?source_url=${encodeURIComponent(parsedPath.clean_path)}&data=${encodeURIComponent(JSON.stringify({ options: metaOpts, context: {} }))}`;
-    const metaRes = await router.requestJson(metaUrl, {
-      endpointKey: 'board_feed',
-      sourceUrl: parsedPath.clean_path,
-      handler: 'www/[username]/[slug].js',
-      signal
+    const metaRes = await router.requestJson(buildPinterestResourceUrl('BoardResource', parsedPath.clean_path, metaOpts), {
+      endpointKey: 'board_feed', sourceUrl: parsedPath.clean_path, handler: 'www/[username]/[slug].js', signal
     }).catch(() => ({ ok: false }));
     const metaData = metaRes?.data?.resource_response?.data || metaRes?.data?.data || null;
     if (metaData && (metaData.id || metaData.entity_id)) {
@@ -271,11 +248,8 @@ export async function harvestBoardMoreIdeasSurface(
       if (metaData.name && !resolvedBoardName) resolvedBoardName = String(metaData.name).trim();
     }
     if (!boardId && !signal?.aborted) {
-      const pidMetaUrl = `https://widgets.pinterest.com/v3/pidgets/boards/${encodeURIComponent(parsedPath.owner_username)}/${encodeURIComponent(parsedPath.board_slug)}/pins/`;
-      const pidMeta = await router.requestJson(pidMetaUrl, {
-        endpointKey: 'pidgets',
-        referer: 'https://www.pinterest.com/',
-        signal
+      const pidMeta = await router.requestJson(buildPidgetsBoardPinsUrl(parsedPath.owner_username, parsedPath.board_slug), {
+        endpointKey: 'pidgets', referer: 'https://www.pinterest.com/', signal
       }).catch(() => ({ ok: false }));
       const rawBoard = pidMeta?.data?.data?.board || null;
       if (rawBoard?.id) {
@@ -309,79 +283,38 @@ export async function harvestBoardMoreIdeasSurface(
     return [];
   };
 
-  const ingestList = (list) => {
-    for (const raw of list) {
-      if (pinTarget !== null && pinsMap.size >= pinTarget) break;
-      const norm = normalizeSurfaceCandidatePin(raw, {
-        surface: 'board_more_ideas',
-        seed_query: board.seed_query || resolvedBoardName || null,
-        board_id: boardId,
-        board_name: resolvedBoardName || null,
-        board_url: board.url || parsedPath.clean_path,
-        discovery_board_name: resolvedBoardName || null,
-        discovery_board_url: board.url || parsedPath.clean_path,
-        board_pin_count: board.pin_count ?? null,
-        board_follower_count: board.follower_count ?? null,
-        board_order_modified_at: board.board_order_modified_at || null
-      });
-      if (norm) pinsMap.set(norm.pin_id, mergeCandidatePinRecords(pinsMap.get(norm.pin_id), norm));
-    }
+  const moreIdeasCtx = {
+    surface: 'board_more_ideas', seed_query: board.seed_query || resolvedBoardName || null,
+    board_id: boardId, board_name: resolvedBoardName || null, board_url: board.url || parsedPath.clean_path,
+    discovery_board_name: resolvedBoardName || null, discovery_board_url: board.url || parsedPath.clean_path,
+    board_pin_count: board.pin_count ?? null, board_follower_count: board.follower_count ?? null,
+    board_order_modified_at: board.board_order_modified_at || null
   };
-
-  const buildPrimaryUrl = (bm) => {
-    const opts = { id: boardId, board_id: boardId, type: 'board', page_size: pSize, ...(bm ? { bookmarks: [bm] } : {}) };
-    return `https://www.pinterest.com/resource/BoardContentRecommendationResource/get/?source_url=${encodeURIComponent(moreIdeasSourceUrl)}&data=${encodeURIComponent(JSON.stringify({ options: opts, context: {} }))}`;
-  };
-
-  const buildLegacyUrl = (bm) => {
-    const opts = {
-      board_id: boardId,
-      board_url: parsedPath.clean_path,
-      current_page: 'board_more_ideas',
-      add_vase: true,
-      field_set_key: 'grid_item',
-      page_size: pSize,
-      ...(bm ? { bookmarks: [bm] } : {})
-    };
-    return `https://www.pinterest.com/resource/BoardFeedResource/get/?source_url=${encodeURIComponent(moreIdeasSourceUrl)}&data=${encodeURIComponent(JSON.stringify({ options: opts, context: {} }))}`;
-  };
+  const moreIdeasReqOpts = { endpointKey: 'board_more_ideas', sourceUrl: moreIdeasSourceUrl, handler: 'www/[username]/[slug]/more_ideas.js', signal };
+  const buildPrimaryUrl = (bm) => buildPinterestResourceUrl('BoardContentRecommendationResource', moreIdeasSourceUrl, {
+    id: boardId, board_id: boardId, type: 'board', page_size: pSize, ...(bm ? { bookmarks: [bm] } : {})
+  });
+  const buildLegacyUrl = (bm) => buildPinterestResourceUrl('BoardFeedResource', moreIdeasSourceUrl, {
+    board_id: boardId, board_url: parsedPath.clean_path, current_page: 'board_more_ideas',
+    add_vase: true, field_set_key: 'grid_item', page_size: pSize, ...(bm ? { bookmarks: [bm] } : {})
+  });
 
   for (let page = 1; page <= maxP; page++) {
-    if (signal?.aborted) break;
-    if (pinTarget !== null && pinsMap.size >= pinTarget) break;
-
-    const url = useLegacyFallback ? buildLegacyUrl(bookmark) : buildPrimaryUrl(bookmark);
-    let res = await router.requestJson(url, {
-      endpointKey: 'board_more_ideas',
-      sourceUrl: moreIdeasSourceUrl,
-      handler: 'www/[username]/[slug]/more_ideas.js',
-      signal
-    });
-
-    if (res.skippedAuthOnly || res.authRequiredFallback) {
-      skippedAuthOnly = true;
-      break;
-    }
+    if (signal?.aborted || (pinTarget !== null && pinsMap.size >= pinTarget)) break;
+    let res = await router.requestJson(useLegacyFallback ? buildLegacyUrl(bookmark) : buildPrimaryUrl(bookmark), moreIdeasReqOpts);
+    if (res.skippedAuthOnly || res.authRequiredFallback) { skippedAuthOnly = true; break; }
 
     let list = res.ok && res.data ? extractMoreIdeasList(res.data) : [];
     if (page === 1 && !useLegacyFallback && !signal?.aborted && ((!res.ok && (res.status === 404 || res.status === 400)) || (res.ok && list.length === 0))) {
       useLegacyFallback = true;
-      res = await router.requestJson(buildLegacyUrl(null), {
-        endpointKey: 'board_more_ideas',
-        sourceUrl: moreIdeasSourceUrl,
-        handler: 'www/[username]/[slug]/more_ideas.js',
-        signal
-      });
-      if (res.skippedAuthOnly || res.authRequiredFallback) {
-        skippedAuthOnly = true;
-        break;
-      }
+      res = await router.requestJson(buildLegacyUrl(null), moreIdeasReqOpts);
+      if (res.skippedAuthOnly || res.authRequiredFallback) { skippedAuthOnly = true; break; }
       list = res.ok && res.data ? extractMoreIdeasList(res.data) : [];
     }
 
     if (!res.ok || !res.data) break;
     pagesFetched++;
-    ingestList(list);
+    ingestNormalizedBoardPins(pinsMap, list, moreIdeasCtx, pinTarget);
 
     if (pinTarget !== null && pinsMap.size >= pinTarget) break;
     bookmark = extractBookmark(res.data);

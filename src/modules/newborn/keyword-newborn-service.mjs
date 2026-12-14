@@ -1,7 +1,7 @@
 /**
  * src/modules/newborn/keyword-newborn-service.mjs
  *
- * Standalone & Campaign Keyword Newborn Read + Zero-VPS-Egress Extract Service (`< 320 LOC`).
+ * Standalone & Campaign Keyword Newborn Read + Zero-VPS-Egress Extract Service (`< 390 LOC`).
  * Uses Migration 004 partial-index `BitmapOr` predicate (`idx_wnp_ws_source_kw_seen` +
  * `idx_wnp_ws_seed_query_lower_seen`), UTC day windows, workspace-safe velocity, and null-honest medians.
  */
@@ -26,6 +26,14 @@ const DAY_MS = 86_400_000;
 const VALID_WINDOWS = new Set(['today', 'yesterday', '7d', 'all']);
 const VALID_STAGES = new Set(['all', 'discovered', 'watchlist', 'promoted', 'discarded']);
 const VALID_SORTS = new Set(['recent', 'saves', 'repins', 'velocity', 'fresh', 'golden_score']);
+
+function parseEnumParam(raw, fallback, allowedSet, label) {
+  const effective = (raw === null || raw === undefined || raw === '') ? fallback : raw;
+  if (typeof effective !== 'string' || !allowedSet.has(effective.trim().toLowerCase())) {
+    throw createHttpError(400, `Invalid ${label} "${effective}". Allowed values: ${Array.from(allowedSet).join(', ')}.`, { code: 'BAD_REQUEST' });
+  }
+  return effective.trim().toLowerCase();
+}
 
 export function resolveKeywordNewbornUtcWindow(windowParam = 'all', nowMs = Date.now()) {
   let norm = 'all';
@@ -54,10 +62,11 @@ export function resolveKeywordNewbornUtcWindow(windowParam = 'all', nowMs = Date
 
 function buildKeywordNewbornOrderBySql(sql, sort, { aliasWnp = 'wnp', aliasUmp = 'ump', velocityExprSql = null } = {}) {
   const isOuter = aliasWnp === 'wnp' && aliasUmp === 'wnp';
-  if (sort === 'saves') return isOuter ? sql`ORDER BY wnp.save_count DESC NULLS LAST, wnp.first_seen_at DESC NULLS LAST, wnp.pin_id ASC` : sql`ORDER BY ump.save_count DESC NULLS LAST, wnp.first_seen_at DESC NULLS LAST, wnp.pin_id ASC`;
-  if (sort === 'repins') return isOuter ? sql`ORDER BY wnp.repin_count DESC NULLS LAST, wnp.first_seen_at DESC NULLS LAST, wnp.pin_id ASC` : sql`ORDER BY ump.repin_count DESC NULLS LAST, wnp.first_seen_at DESC NULLS LAST, wnp.pin_id ASC`;
-  if (sort === 'velocity') return velocityExprSql ? sql`ORDER BY ${velocityExprSql} DESC NULLS LAST, wnp.first_seen_at DESC NULLS LAST, wnp.pin_id ASC` : sql`ORDER BY ws_vel.daily_save_velocity DESC NULLS LAST, wnp.first_seen_at DESC NULLS LAST, wnp.pin_id ASC`;
-  if (sort === 'fresh') return isOuter ? sql`ORDER BY wnp.created_at_pinterest DESC NULLS LAST, wnp.first_seen_at DESC NULLS LAST, wnp.pin_id ASC` : sql`ORDER BY ump.created_at_pinterest DESC NULLS LAST, wnp.first_seen_at DESC NULLS LAST, wnp.pin_id ASC`;
+  const metricPrefix = isOuter ? sql`wnp` : sql`ump`;
+  if (sort === 'saves') return sql`ORDER BY ${metricPrefix}.save_count DESC NULLS LAST, wnp.first_seen_at DESC NULLS LAST, wnp.pin_id ASC`;
+  if (sort === 'repins') return sql`ORDER BY ${metricPrefix}.repin_count DESC NULLS LAST, wnp.first_seen_at DESC NULLS LAST, wnp.pin_id ASC`;
+  if (sort === 'velocity') return sql`ORDER BY ${velocityExprSql || sql`ws_vel.daily_save_velocity`} DESC NULLS LAST, wnp.first_seen_at DESC NULLS LAST, wnp.pin_id ASC`;
+  if (sort === 'fresh') return sql`ORDER BY ${metricPrefix}.created_at_pinterest DESC NULLS LAST, wnp.first_seen_at DESC NULLS LAST, wnp.pin_id ASC`;
   if (sort === 'golden_score') return sql`ORDER BY wnp.golden_score DESC NULLS LAST, wnp.first_seen_at DESC NULLS LAST, wnp.pin_id ASC`;
   return sql`ORDER BY wnp.first_seen_at DESC NULLS LAST, wnp.golden_score DESC NULLS LAST, wnp.pin_id ASC`;
 }
@@ -101,33 +110,22 @@ async function loadLinkedKeywordSeedQueries(sql, { wid, kid, rawKeyword }) {
     const rows = await sql`
       SELECT LOWER(BTRIM(term)) AS term
       FROM (
-        SELECT tk.canonical_keyword AS term
-        FROM tracked_keywords tk
+        SELECT tk.canonical_keyword AS term FROM tracked_keywords tk
         WHERE tk.id = ${kid} AND tk.canonical_keyword IS NOT NULL AND BTRIM(tk.canonical_keyword) <> ''
         UNION
-        SELECT ke.expanded_term AS term
-        FROM keyword_expansions ke
-        WHERE ke.workspace_id = ${wid}
-          AND ke.seed_keyword_id = ${kid}
-          AND ke.routing_status <> 'dismissed'
-          AND ke.expanded_term IS NOT NULL
-          AND BTRIM(ke.expanded_term) <> ''
+        SELECT ke.expanded_term AS term FROM keyword_expansions ke
+        WHERE ke.workspace_id = ${wid} AND ke.seed_keyword_id = ${kid} AND ke.routing_status <> 'dismissed'
+          AND ke.expanded_term IS NOT NULL AND BTRIM(ke.expanded_term) <> ''
         UNION
-        SELECT ke.seed_term AS term
-        FROM keyword_expansions ke
-        WHERE ke.workspace_id = ${wid}
-          AND ke.seed_keyword_id = ${kid}
-          AND ke.seed_term IS NOT NULL
-          AND BTRIM(ke.seed_term) <> ''
+        SELECT ke.seed_term AS term FROM keyword_expansions ke
+        WHERE ke.workspace_id = ${wid} AND ke.seed_keyword_id = ${kid}
+          AND ke.seed_term IS NOT NULL AND BTRIM(ke.seed_term) <> ''
         UNION
-        SELECT nr_s.q AS term
-        FROM newborn_runs nr
+        SELECT nr_s.q AS term FROM newborn_runs nr
         CROSS JOIN LATERAL jsonb_array_elements_text(
           CASE WHEN jsonb_typeof(nr.seed_queries) = 'array' THEN nr.seed_queries ELSE '[]'::jsonb END
         ) AS nr_s(q)
-        WHERE nr.workspace_id = ${wid}
-          AND nr.config_snapshot->>'source_keyword_id' = ${String(kid)}
-          AND BTRIM(nr_s.q) <> ''
+        WHERE nr.workspace_id = ${wid} AND nr.config_snapshot->>'source_keyword_id' = ${String(kid)} AND BTRIM(nr_s.q) <> ''
       ) linked_terms
       LIMIT 250;
     `;
@@ -160,16 +158,8 @@ function formatKeywordNewbornPin(row, nowMs) {
 export async function listKeywordNewbornPins(sql, options = {}) {
   const nowMs = Number.isFinite(Number(options.nowMs)) ? Number(options.nowMs) : Date.now();
   const win = resolveKeywordNewbornUtcWindow(options.window, nowMs);
-  const rawStage = options.stage === null || options.stage === undefined || options.stage === '' ? 'all' : options.stage;
-  if (typeof rawStage !== 'string' || !VALID_STAGES.has(rawStage.trim().toLowerCase())) {
-    throw createHttpError(400, `Invalid stage "${rawStage}". Allowed values: all, discovered, watchlist, promoted, discarded.`, { code: 'BAD_REQUEST' });
-  }
-  const stage = rawStage.trim().toLowerCase();
-  const rawSort = options.sort === null || options.sort === undefined || options.sort === '' ? 'recent' : options.sort;
-  if (typeof rawSort !== 'string' || !VALID_SORTS.has(rawSort.trim().toLowerCase())) {
-    throw createHttpError(400, `Invalid sort "${rawSort}". Allowed values: recent, saves, repins, velocity, fresh, golden_score.`, { code: 'BAD_REQUEST' });
-  }
-  const sort = rawSort.trim().toLowerCase();
+  const stage = parseEnumParam(options.stage, 'all', VALID_STAGES, 'stage');
+  const sort = parseEnumParam(options.sort, 'recent', VALID_SORTS, 'sort');
   const limit = Math.min(300, Math.max(1, Number(options.limit) || 100));
   const offset = Math.max(0, Number.parseInt(options.offset, 10) || 0);
 
@@ -186,91 +176,62 @@ export async function listKeywordNewbornPins(sql, options = {}) {
   const windowCondSql = (win.startIso !== null && win.endIso !== null)
     ? sql`(wnp.first_seen_at >= ${win.startIso}::timestamptz AND wnp.first_seen_at < ${win.endIso}::timestamptz)`
     : (win.startIso !== null ? sql`wnp.first_seen_at >= ${win.startIso}::timestamptz` : sql`TRUE`);
+
   const listAnchorsCteSql = buildWorkspacePinAdmissionAnchorsCteSql(sql, {
-    wid,
-    pinIdsCteName: sort === 'velocity' ? 'matched_wnp' : 'paged_wnp',
-    pinIdColumn: 'pin_id',
-    anchorCteName: 'ws_pin_anchors'
-  });
-  const listVelLateralSql = buildWorkspaceDailyVelocityLateralSql(sql, {
-    pinIdExpr: 'wnp.pin_id',
-    umpAlias: 'ump',
-    anchorDateCol: 'resolved_anchor.anchor_date',
-    lateralAlias: 'ws_vel'
+    wid, pinIdsCteName: sort === 'velocity' ? 'matched_wnp' : 'paged_wnp', pinIdColumn: 'pin_id', anchorCteName: 'ws_pin_anchors'
   });
   const aggAnchorsCteSql = buildWorkspacePinAdmissionAnchorsCteSql(sql, {
-    wid,
-    pinIdsCteName: 'agg_wnp',
-    pinIdColumn: 'pin_id',
-    anchorCteName: 'ws_pin_anchors'
+    wid, pinIdsCteName: 'agg_wnp', pinIdColumn: 'pin_id', anchorCteName: 'ws_pin_anchors'
   });
-  const aggVelLateralSql = buildWorkspaceDailyVelocityLateralSql(sql, {
-    pinIdExpr: 'wnp.pin_id',
-    umpAlias: 'ump',
-    anchorDateCol: 'resolved_anchor.anchor_date',
-    lateralAlias: 'ws_vel'
+  const velLateralSql = buildWorkspaceDailyVelocityLateralSql(sql, {
+    pinIdExpr: 'wnp.pin_id', umpAlias: 'ump', anchorDateCol: 'resolved_anchor.anchor_date', lateralAlias: 'ws_vel'
   });
+  const wnpColsSql = sql`
+    wnp.workspace_id, wnp.pin_id, wnp.stage, wnp.qualified, wnp.folder_id, wnp.source_keyword_id,
+    wnp.first_surface, wnp.discovered_surfaces, wnp.seed_query, wnp.discovery_board_name, wnp.discovery_board_url,
+    wnp.golden_score, wnp.is_golden_pin, wnp.is_rookie_outlier, wnp.outlier_ratio,
+    wnp.consecutive_qualifying_days, wnp.promoted_destinations, wnp.watchlist_added_at, wnp.promoted_at,
+    wnp.first_seen_at, wnp.last_seen_at, wnp.metadata`;
+  const umpColsSql = sql`
+    ump.title, ump.description, ump.image_url, ump.dominant_color, ump.destination_url, ump.domain,
+    ump.clean_domain, ump.is_linkless, ump.is_video, ump.is_product, ump.is_repin, ump.upload_provenance,
+    ump.creation_method AS raw_creation_method, ump.created_at_pinterest,
+    ump.save_count, ump.repin_count, ump.comment_count, ump.share_count,
+    ump.visual_annotations, ump.creator_username, ump.pinner_username, ump.origin_creator_username,
+    COALESCE(NULLIF(wnp.metadata->>'effective_creator_username', ''), ump.origin_creator_username, ump.pinner_username, ump.creator_username) AS effective_creator_username,
+    ump.board_id, COALESCE(wnp.discovery_board_name, ump.board_name) AS board_name, COALESCE(wnp.discovery_board_url, ump.board_url) AS board_url,
+    CASE WHEN ump.created_at_pinterest IS NOT NULL
+      THEN GREATEST(0.05, ROUND((EXTRACT(EPOCH FROM (NOW() - ump.created_at_pinterest)) / 86400.0)::numeric, 1))::double precision
+      ELSE NULL END AS age_days`;
+  const sharedJoinsSql = sql`
+    JOIN universal_master_pins ump ON ump.pin_id = wnp.pin_id
+    LEFT JOIN workspace_watchlist ww ON ww.workspace_id = ${wid} AND ww.entity_type = 'pin' AND ww.entity_key = wnp.pin_id
+    LEFT JOIN ws_pin_anchors pa ON pa.pin_id = wnp.pin_id
+    LEFT JOIN LATERAL (SELECT COALESCE(pa.anchor_date, (wnp.first_seen_at AT TIME ZONE 'UTC')::date) AS anchor_date) resolved_anchor ON TRUE
+    ${velLateralSql}`;
+
   const orderBySql = buildKeywordNewbornOrderBySql(sql, sort);
   const outerOrderBySql = buildKeywordNewbornOrderBySql(sql, sort, { aliasWnp: 'wnp', aliasUmp: 'wnp' });
   const listQueryPromise = sort === 'velocity'
     ? sql`
         WITH matched_wnp AS (
-          SELECT
-            wnp.workspace_id, wnp.pin_id, wnp.stage, wnp.qualified, wnp.folder_id, wnp.source_keyword_id,
-            wnp.first_surface, wnp.discovered_surfaces, wnp.seed_query, wnp.discovery_board_name, wnp.discovery_board_url,
-            wnp.golden_score, wnp.is_golden_pin, wnp.is_rookie_outlier, wnp.outlier_ratio,
-            wnp.consecutive_qualifying_days, wnp.promoted_destinations, wnp.watchlist_added_at, wnp.promoted_at,
-            wnp.first_seen_at, wnp.last_seen_at, wnp.metadata
+          SELECT ${wnpColsSql}
           FROM workspace_newborn_pins wnp
           WHERE ${kwMatchSql} AND ${stageCondSql} AND ${windowCondSql}
         ),
         ${listAnchorsCteSql}
-        SELECT
-          wnp.workspace_id, wnp.pin_id, wnp.stage, wnp.qualified, wnp.folder_id, wnp.source_keyword_id,
-          wnp.first_surface, wnp.discovered_surfaces, wnp.seed_query, wnp.discovery_board_name, wnp.discovery_board_url,
-          wnp.golden_score, wnp.is_golden_pin, wnp.is_rookie_outlier, wnp.outlier_ratio,
-          wnp.consecutive_qualifying_days, wnp.promoted_destinations, wnp.watchlist_added_at, wnp.promoted_at,
-          wnp.first_seen_at, wnp.last_seen_at, wnp.metadata,
-          ump.title, ump.description, ump.image_url, ump.dominant_color, ump.destination_url, ump.domain,
-          ump.clean_domain, ump.is_linkless, ump.is_video, ump.is_product, ump.is_repin, ump.upload_provenance,
-          ump.creation_method AS raw_creation_method, ump.created_at_pinterest,
-          ump.save_count, ump.repin_count, ump.comment_count, ump.share_count,
+        SELECT ${wnpColsSql}, ${umpColsSql},
           ws_vel.daily_save_velocity, ws_vel.daily_repin_velocity,
           ws_vel.delta_saves_24h, ws_vel.delta_repins_24h, ws_vel.is_day1_blocked,
-          ump.visual_annotations, ump.creator_username, ump.pinner_username, ump.origin_creator_username,
-          COALESCE(NULLIF(wnp.metadata->>'effective_creator_username', ''), ump.origin_creator_username, ump.pinner_username, ump.creator_username) AS effective_creator_username,
-          ump.board_id, COALESCE(wnp.discovery_board_name, ump.board_name) AS board_name, COALESCE(wnp.discovery_board_url, ump.board_url) AS board_url,
-          CASE WHEN ump.created_at_pinterest IS NOT NULL
-            THEN GREATEST(0.05, ROUND((EXTRACT(EPOCH FROM (NOW() - ump.created_at_pinterest)) / 86400.0)::numeric, 1))::double precision
-            ELSE NULL END AS age_days,
           (ww.entity_key IS NOT NULL) AS is_watchlisted
         FROM matched_wnp wnp
-        JOIN universal_master_pins ump ON ump.pin_id = wnp.pin_id
-        LEFT JOIN workspace_watchlist ww ON ww.workspace_id = ${wid} AND ww.entity_type = 'pin' AND ww.entity_key = wnp.pin_id
-        LEFT JOIN ws_pin_anchors pa ON pa.pin_id = wnp.pin_id
-        LEFT JOIN LATERAL (SELECT COALESCE(pa.anchor_date, (wnp.first_seen_at AT TIME ZONE 'UTC')::date) AS anchor_date) resolved_anchor ON TRUE
-        ${listVelLateralSql}
+        ${sharedJoinsSql}
         ${orderBySql}
         LIMIT ${limit} OFFSET ${offset};
       `
     : sql`
         WITH paged_wnp AS (
-          SELECT
-            wnp.workspace_id, wnp.pin_id, wnp.stage, wnp.qualified, wnp.folder_id, wnp.source_keyword_id,
-            wnp.first_surface, wnp.discovered_surfaces, wnp.seed_query, wnp.discovery_board_name, wnp.discovery_board_url,
-            wnp.golden_score, wnp.is_golden_pin, wnp.is_rookie_outlier, wnp.outlier_ratio,
-            wnp.consecutive_qualifying_days, wnp.promoted_destinations, wnp.watchlist_added_at, wnp.promoted_at,
-            wnp.first_seen_at, wnp.last_seen_at, wnp.metadata,
-            ump.title, ump.description, ump.image_url, ump.dominant_color, ump.destination_url, ump.domain,
-            ump.clean_domain, ump.is_linkless, ump.is_video, ump.is_product, ump.is_repin, ump.upload_provenance,
-            ump.creation_method AS raw_creation_method, ump.created_at_pinterest,
-            ump.save_count, ump.repin_count, ump.comment_count, ump.share_count,
-            ump.visual_annotations, ump.creator_username, ump.pinner_username, ump.origin_creator_username,
-            COALESCE(NULLIF(wnp.metadata->>'effective_creator_username', ''), ump.origin_creator_username, ump.pinner_username, ump.creator_username) AS effective_creator_username,
-            ump.board_id, COALESCE(wnp.discovery_board_name, ump.board_name) AS board_name, COALESCE(wnp.discovery_board_url, ump.board_url) AS board_url,
-            CASE WHEN ump.created_at_pinterest IS NOT NULL
-              THEN GREATEST(0.05, ROUND((EXTRACT(EPOCH FROM (NOW() - ump.created_at_pinterest)) / 86400.0)::numeric, 1))::double precision
-              ELSE NULL END AS age_days
+          SELECT ${wnpColsSql}, ${umpColsSql}
           FROM workspace_newborn_pins wnp
           JOIN universal_master_pins ump ON ump.pin_id = wnp.pin_id
           WHERE ${kwMatchSql} AND ${stageCondSql} AND ${windowCondSql}
@@ -278,12 +239,7 @@ export async function listKeywordNewbornPins(sql, options = {}) {
           LIMIT ${limit} OFFSET ${offset}
         ),
         ${listAnchorsCteSql}
-        SELECT
-          wnp.workspace_id, wnp.pin_id, wnp.stage, wnp.qualified, wnp.folder_id, wnp.source_keyword_id,
-          wnp.first_surface, wnp.discovered_surfaces, wnp.seed_query, wnp.discovery_board_name, wnp.discovery_board_url,
-          wnp.golden_score, wnp.is_golden_pin, wnp.is_rookie_outlier, wnp.outlier_ratio,
-          wnp.consecutive_qualifying_days, wnp.promoted_destinations, wnp.watchlist_added_at, wnp.promoted_at,
-          wnp.first_seen_at, wnp.last_seen_at, wnp.metadata,
+        SELECT ${wnpColsSql},
           wnp.title, wnp.description, wnp.image_url, wnp.dominant_color, wnp.destination_url, wnp.domain,
           wnp.clean_domain, wnp.is_linkless, wnp.is_video, wnp.is_product, wnp.is_repin, wnp.upload_provenance,
           wnp.raw_creation_method, wnp.created_at_pinterest,
@@ -294,11 +250,7 @@ export async function listKeywordNewbornPins(sql, options = {}) {
           wnp.effective_creator_username, wnp.board_id, wnp.board_name, wnp.board_url, wnp.age_days,
           (ww.entity_key IS NOT NULL) AS is_watchlisted
         FROM paged_wnp wnp
-        JOIN universal_master_pins ump ON ump.pin_id = wnp.pin_id
-        LEFT JOIN workspace_watchlist ww ON ww.workspace_id = ${wid} AND ww.entity_type = 'pin' AND ww.entity_key = wnp.pin_id
-        LEFT JOIN ws_pin_anchors pa ON pa.pin_id = wnp.pin_id
-        LEFT JOIN LATERAL (SELECT COALESCE(pa.anchor_date, (wnp.first_seen_at AT TIME ZONE 'UTC')::date) AS anchor_date) resolved_anchor ON TRUE
-        ${listVelLateralSql}
+        ${sharedJoinsSql}
         ${outerOrderBySql};
       `;
 
@@ -328,11 +280,7 @@ export async function listKeywordNewbornPins(sql, options = {}) {
         COUNT(*) FILTER (WHERE ${stageCondSql} AND ${windowCondSql} AND ww.entity_key IS NOT NULL)::int AS watchlisted_count,
         COUNT(*) FILTER (WHERE ${stageCondSql} AND ${windowCondSql} AND wnp.stage = 'promoted')::int AS promoted_count
       FROM agg_wnp wnp
-      JOIN universal_master_pins ump ON ump.pin_id = wnp.pin_id
-      LEFT JOIN workspace_watchlist ww ON ww.workspace_id = ${wid} AND ww.entity_type = 'pin' AND ww.entity_key = wnp.pin_id
-      LEFT JOIN ws_pin_anchors pa ON pa.pin_id = wnp.pin_id
-      LEFT JOIN LATERAL (SELECT COALESCE(pa.anchor_date, (wnp.first_seen_at AT TIME ZONE 'UTC')::date) AS anchor_date) resolved_anchor ON TRUE
-      ${aggVelLateralSql};
+      ${sharedJoinsSql};
     `
   ]);
 
@@ -375,7 +323,6 @@ export async function extractKeywordNewbornPins(sql, options = {}) {
     throw createHttpError(400, 'Request body must be a JSON object.', { code: 'BAD_REQUEST' });
   }
   const body = options.body || {};
-
   const kid = parseStrictPositiveInt(options.keywordId ?? options.keyword_id);
   if (kid === null) throw createHttpError(400, 'Valid positive integer keywordId is required.', { code: 'BAD_REQUEST' });
   const wid = parseStrictPositiveInt(options.workspaceId ?? options.workspace_id);
@@ -409,11 +356,7 @@ export async function extractKeywordNewbornPins(sql, options = {}) {
   const { rawKeyword } = await loadOwnedKeyword(sql, kid, wid);
   const cleanKeyword = rawKeyword.trim().toLowerCase();
   if (!cleanKeyword) throw createHttpError(400, 'Keyword text is empty.', { code: 'BAD_REQUEST' });
-
-  let folderRow = null;
-  if (folderId !== null) {
-    folderRow = await resolveVerifiedFolder(sql, folderId, wid);
-  }
+  const folderRow = folderId !== null ? await resolveVerifiedFolder(sql, folderId, wid) : null;
 
   // 3. Strict 409 campaign pause / disabled check
   if (folderRow && isNewbornFolderPaused(folderRow)) {
@@ -437,14 +380,17 @@ export async function extractKeywordNewbornPins(sql, options = {}) {
     return { status: preflight.status || 400, payload: { success: false, error: preflight.error, message: preflight.message, guest_dead_surfaces: preflight.guest_dead_surfaces || [] } };
   }
 
-  const effectiveMode = requestedMode || (() => {
-    const wsMode = typeof wsSettings?.execution_mode === 'string' ? (wsSettings.execution_mode.trim().toLowerCase() || 'fleet') : 'fleet';
-    return wsMode === 'direct' ? 'direct' : 'fleet';
-  })();
-
+  const wsMode = typeof wsSettings?.execution_mode === 'string' ? (wsSettings.execution_mode.trim().toLowerCase() || 'fleet') : 'fleet';
+  const effectiveMode = requestedMode || (wsMode === 'direct' ? 'direct' : 'fleet');
   const preflightMeta = preflight.warnings.length > 0 ? { preflight_warnings: preflight.warnings, stripped_surfaces: preflight.stripped_surfaces } : {};
   const decodedKeyword = decodeHtmlEntities(rawKeyword);
-  const sanitizeRunPayload = (res) => (res.run ? { ...res, run: sanitizeNewbornRunRow(res.run) } : res);
+  const wrapQueued = (mode, res) => ({
+    status: 202,
+    payload: {
+      success: true, ok: true, queued: true, execution_mode: mode, keyword_id: kid, keyword: decodedKeyword,
+      ...preflightMeta, ...(res.run ? { ...res, run: sanitizeNewbornRunRow(res.run) } : res)
+    }
+  });
 
   if (effectiveMode === 'fleet') {
     const fleetRes = await createFleetBackedNewbornRun(sql, {
@@ -458,7 +404,7 @@ export async function extractKeywordNewbornPins(sql, options = {}) {
         payload: { success: false, error: fleetRes.error || (fleetRes.missingToken ? 'GITHUB_TOKEN_MISSING' : 'DISPATCH_FAILED'), message: fleetRes.message || 'Failed to dispatch Fleet Newborn extraction.' }
       };
     }
-    return { status: 202, payload: { success: true, ok: true, queued: true, execution_mode: 'fleet', keyword_id: kid, keyword: decodedKeyword, ...preflightMeta, ...sanitizeRunPayload(fleetRes) } };
+    return wrapQueued('fleet', fleetRes);
   }
 
   const cb = await checkPinterestCircuitBreaker(env);
@@ -472,5 +418,5 @@ export async function extractKeywordNewbornPins(sql, options = {}) {
     env, ctx: options.ctx || null, wsSettings, resolvedCookie: bundle?.resolvedCookie || null,
     preloadedRow: bundle ? bundle.newbornSettings : undefined, verifiedFolder: folderRow
   });
-  return { status: 202, payload: { success: true, ok: true, queued: true, execution_mode: 'direct', keyword_id: kid, keyword: decodedKeyword, ...preflightMeta, ...sanitizeRunPayload(queued) } };
+  return wrapQueued('direct', queued);
 }

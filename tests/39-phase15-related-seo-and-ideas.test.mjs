@@ -18,10 +18,7 @@ import {
   resolveUrlCookieZone,
   NewbornCookieRouter
 } from '../src/modules/newborn/cookie-router.mjs';
-import {
-  harvestIdeasHubSurface,
-  harvestIdeasLikeThisQuery
-} from '../src/modules/newborn/surface-ideas-smart.mjs';
+import { harvestIdeasHubSurface } from '../src/modules/newborn/surface-ideas-smart.mjs';
 import {
   planNewbornFleetShards,
   resolveShardAssignmentForWorker
@@ -318,8 +315,11 @@ describe('39. Phase 1.5 Part 1 — Selectable RelatedPinFeed Engine & Smart Anti
         return okJson({ resource_response: { data: { results: [makePin('700000000002', 'P2 recovered')] }, bookmark: '-end-' } });
       }
     });
-    const streakRes = await harvestIdeasLikeThisQuery(streakRouter, 'meal prep', { targetPins: 50 });
-    assert.equal(streakRes.collected, 2);
+    const streakRes = await harvestIdeasHubSurface(streakRouter, 'meal prep', {
+      targetPins: 50,
+      preResolvedInterest: { found: true, id: '555', key: 'meal prep', display_name: 'Meal Prep', url_name: 'meal-prep' }
+    });
+    assert.equal(streakRes.pins.length, 2);
 
     // Multi-dimensional Fleet slicer propagates `covered_search_queries` to Idea Page shards
     const plan = planNewbornFleetShards({

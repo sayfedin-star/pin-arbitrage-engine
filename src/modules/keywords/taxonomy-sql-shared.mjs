@@ -12,6 +12,7 @@
  * - Single-pass raw JSONB annotation extraction via `rawJsonbAnnotationTermsSql`
  */
 
+import { toIsoOrNull, roundTo } from '../../utils.mjs';
 import { slugifyInterestTerm } from '../../domain/interest-slug.mjs';
 import { toSafePrimitiveString } from '../../domain/normalizers.mjs';
 import { classifyInterestHierarchy, normalizeTaxonomyBreadcrumbLinks } from '../../domain/taxonomy-tree.mjs';
@@ -55,15 +56,8 @@ export function parseOptionalTaxonomyBool(raw) {
   return { valid: false, value: null };
 }
 
-const toIsoOrNull = (val) => {
-  if (!val) return null;
-  const d = val instanceof Date ? val : new Date(val);
-  return Number.isNaN(d.getTime()) ? null : d.toISOString();
-};
-
 export function round1(val) {
-  const n = Number(val);
-  return Number.isFinite(n) ? Math.round(n * 10) / 10 : 0;
+  return roundTo(val, 1, 0);
 }
 
 /**

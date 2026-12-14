@@ -6,7 +6,10 @@
  */
 
 import { Semaphore, sleepAbortable } from '../../utils.mjs';
-import { jsonbParam } from '../../db/client.mjs';
+import {
+  resolveCanonicalDeletedStatus,
+  tombstoneMasterPins
+} from '../pins/tombstone.mjs';
 import {
   isStage1AnnotationCheckSatisfied,
   buildStage1DeepDnaMetaPatch
@@ -93,7 +96,10 @@ export async function runPinHydrationBatch(
       if (!hyd.ok && (hyd.confirmed_deleted === true || hyd.status === 404 || hyd.status === 410)) {
         const existingCand = candidateMap.get(cand.pin_id) || cand;
         const deletedAt = new Date(nowMs).toISOString();
-        const delPatch = { is_deleted: true, deleted_status: 'archived_404', deleted_at: deletedAt };
+        const deletedStatus = resolveCanonicalDeletedStatus(hyd, {
+          prevStatus: existingCand?.metadata?.deleted_status || null
+        });
+        const delPatch = { is_deleted: true, deleted_status: deletedStatus, deleted_at: deletedAt };
         const existingDeletedAt = typeof existingCand?.metadata?.deleted_at === 'string' && existingCand.metadata.deleted_at.trim()
           ? existingCand.metadata.deleted_at.trim()
           : '';
@@ -117,27 +123,11 @@ export async function runPinHydrationBatch(
           }
         });
         if (ctx.sql && typeof ctx.sql === 'function') {
-          await ctx.sql`
-            UPDATE universal_master_pins
-            SET
-              daily_save_velocity = NULL,
-              daily_repin_velocity = NULL,
-              delta_saves_24h = NULL,
-              delta_repins_24h = NULL,
-              gains_5d = NULL,
-              gains_7d = NULL,
-              gains_10d = NULL,
-              gains_15d = NULL,
-              metadata = (CASE WHEN jsonb_typeof(metadata) = 'object' THEN metadata ELSE '{}'::jsonb END)
-                || ${jsonbParam(ctx.sql, delPatch)}
-                || CASE
-                     WHEN jsonb_typeof(metadata) = 'object' AND NULLIF(BTRIM(metadata->>'deleted_at'), '') IS NOT NULL
-                       THEN jsonb_build_object('deleted_at', metadata->>'deleted_at')
-                     ELSE '{}'::jsonb
-                   END,
-              updated_at = NOW()
-            WHERE pin_id = ${cand.pin_id};
-          `.catch(() => {});
+          await tombstoneMasterPins(
+            ctx.sql,
+            { pin_id: cand.pin_id, status: hyd.status, deleted_status: deletedStatus, deleted_at: deletedAt },
+            { deletedAt, displaceSerp: true }
+          ).catch(() => {});
         }
         hydratedDone++;
         funnel.hydrated_pins++;

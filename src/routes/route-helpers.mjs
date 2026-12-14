@@ -1,0 +1,316 @@
+/**
+ * src/routes/route-helpers.mjs
+ *
+ * Shared Layer-5 route guards, workspace-context resolution, parameter parsing,
+ * pagination, circuit-breaker, and error-envelope helpers across `src/routes/**`.
+ */
+
+import { isBrowserSessionRequest } from '../http/auth-gate.mjs';
+import {
+  clampLimit,
+  handleScopedHttpError,
+  isValidPinId,
+  jsonResponse,
+  redactSecrets,
+  sendPinterestCircuitBreakerResponse
+} from '../http/security-and-response.mjs';
+import { parseStrictPositiveInt } from '../lib/validators.mjs';
+import { getSqlInstanceTag } from '../lib/sql-guards.mjs';
+import {
+  DEFAULT_WORKSPACE_ID,
+  getWorkspaceSettings,
+  normalizeTaxonomyInteractiveSyncLimit
+} from '../modules/workspaces/context.mjs';
+import { assertPinVisibleWithAnchor } from '../modules/workspaces/ownership-sql.mjs';
+
+export const isPlainObj = (v) => Boolean(v && typeof v === 'object' && !Array.isArray(v));
+export const hasOwn = (obj, key) => Boolean(obj && typeof obj === 'object' && Object.prototype.hasOwnProperty.call(obj, key));
+export const primStr = (v) => (typeof v === 'string' || typeof v === 'number' ? String(v) : '');
+export const safeNum = (v, fb) => ((typeof v === 'number' || typeof v === 'string') && v !== '' && Number.isFinite(Number(v)) ? Number(v) : fb);
+
+export function resolveEffectiveWorkspaceId(workspaceId) {
+  const n = Number(workspaceId);
+  return Number.isInteger(n) && n > 0 ? n : DEFAULT_WORKSPACE_ID;
+}
+
+export { getSqlInstanceTag };
+
+export function isAuthenticatedRequest(request) {
+  const mode = request?.authMode;
+  return mode === 'api_key' || mode === 'session' || mode === 'dev_bypass';
+}
+
+/**
+ * Unified machine-only route guard backed by `isBrowserSessionRequest` from `src/http/auth-gate.mjs`.
+ * Returns an HTTP 403 `FORBIDDEN` response if rejected, or `null` when clean machine API-key auth passes.
+ */
+export function guardMachineOnlyRoute(request, endpointPath) {
+  if (request.authMode !== 'api_key' || isBrowserSessionRequest(request)) {
+    return jsonResponse({
+      success: false,
+      error: 'FORBIDDEN',
+      message: `POST ${endpointPath} requires API-key authentication and cannot be called from a browser session.`
+    }, 403, -1);
+  }
+  return null;
+}
+
+export function isTruthyQueryVal(val) {
+  const s = String(val || '').trim().toLowerCase();
+  return s === 'true' || s === '1' || s === 'yes';
+}
+
+export function isBypassCacheQuery(searchParams, { includeTimestamp = false } = {}) {
+  if (!searchParams) return false;
+  return (
+    searchParams.get('refresh') === 'true'
+    || searchParams.get('force') === 'true'
+    || searchParams.get('bypass_cache') === '1'
+    || (includeTimestamp && Boolean(searchParams.has?.('_t')))
+  );
+}
+
+export function parsePaginationParams(searchParams, { defaultLimit = 50, maxLimit = 500 } = {}) {
+  const limit = clampLimit(searchParams?.get?.('limit'), defaultLimit, maxLimit);
+  const hasOffset = Boolean(searchParams?.has?.('offset'));
+  const rawPage = parseInt(searchParams?.get?.('page'), 10);
+  const page = Number.isInteger(rawPage) && rawPage >= 1 ? rawPage : 1;
+  const offset = hasOffset
+    ? Math.max(0, parseInt(searchParams.get('offset') || '0', 10) || 0)
+    : (page > 1 ? (page - 1) * limit : 0);
+  return { limit, offset, page };
+}
+
+/**
+ * Presence-aware collector across body/additionalSources and URLSearchParams aliases.
+ */
+export function collectAliasValues(body, searchParams, keys, { additionalSources = [] } = {}) {
+  const sources = [body, ...(Array.isArray(additionalSources) ? additionalSources : [])].filter(isPlainObj);
+  const values = [];
+  for (const src of sources) {
+    for (const k of keys) {
+      if (hasOwn(src, k) && src[k] !== undefined) values.push(src[k]);
+    }
+  }
+  if (searchParams) {
+    for (const k of keys) {
+      if (!searchParams?.has?.(k)) continue;
+      const vals = typeof searchParams.getAll === 'function' ? searchParams.getAll(k) : [searchParams.get(k)];
+      for (const v of vals) values.push(v);
+    }
+  }
+  return values;
+}
+
+/**
+ * Presence-aware strict positive integer resolution across body + query aliases.
+ * Any explicitly supplied key with `''`, whitespace, `null`, non-positive, malformed,
+ * or conflicting values returns `{ ok: false, status: 400, payload }`.
+ */
+export function resolveExplicitStrictId(body, searchParams, keys, paramLabel = 'id', { additionalSources = [] } = {}) {
+  const rawValues = collectAliasValues(body, searchParams, keys, { additionalSources });
+  if (rawValues.length === 0) return { ok: true, present: false, id: null };
+  let resolvedId = null;
+  for (const raw of rawValues) {
+    const pid = parseStrictPositiveInt(raw);
+    if (pid === null) {
+      return {
+        ok: false,
+        status: 400,
+        payload: { success: false, error: 'BAD_REQUEST', message: `Valid positive integer ${paramLabel} is required.` }
+      };
+    }
+    if (resolvedId !== null && resolvedId !== pid) {
+      return {
+        ok: false,
+        status: 400,
+        payload: { success: false, error: 'BAD_REQUEST', message: `Conflicting ${paramLabel} values supplied.` }
+      };
+    }
+    resolvedId = pid;
+  }
+  return { ok: true, present: true, id: resolvedId };
+}
+
+export function parseOptionalPositiveIntField(raw, fieldName, { allowAll = false } = {}) {
+  if (raw === undefined || raw === null) return { ok: true, value: null, explicit: false, isAll: false };
+  if (typeof raw === 'string') {
+    const trimmed = raw.trim();
+    if (!trimmed) return { ok: true, value: null, explicit: false, isAll: false };
+    if (allowAll && trimmed.toLowerCase() === 'all') return { ok: true, value: null, explicit: true, isAll: true };
+  }
+  const parsed = parseStrictPositiveInt(raw);
+  if (!parsed) {
+    return {
+      ok: false,
+      message: allowAll
+        ? `Valid positive integer ${fieldName} or "all" is required.`
+        : `Valid positive integer ${fieldName} is required.`
+    };
+  }
+  return { ok: true, value: parsed, explicit: true, isAll: false };
+}
+
+export function rejectForbiddenClientCookie(body, {
+  message = 'Raw cookies cannot be passed in request payloads. Configure cookies in Workspace Settings.',
+  allowEmpty = false
+} = {}) {
+  if (!isPlainObj(body) || !hasOwn(body, 'cookie')) return null;
+  if (allowEmpty && (body.cookie === undefined || body.cookie === null || (typeof body.cookie === 'string' && body.cookie.trim() === ''))) {
+    return null;
+  }
+  return jsonResponse({ success: false, error: 'CLIENT_COOKIE_FORBIDDEN', message }, 400);
+}
+
+export function hasNonPrimitivePinList(raw) {
+  if (raw === undefined || raw === null) return false;
+  const arr = Array.isArray(raw) ? raw : [raw];
+  return arr.some((id) => typeof id !== 'string' && typeof id !== 'number');
+}
+
+export function validatePinIdParam(rawPinId, {
+  cacheSeconds = 0,
+  message = 'Pin ID must be a valid identifier (numeric Snowflake, 10-30 digits)'
+} = {}) {
+  const pinId = String(rawPinId || '').trim();
+  if (!pinId || !isValidPinId(pinId)) {
+    return {
+      ok: false,
+      response: jsonResponse({ success: false, error: 'INVALID_PIN_ID', message }, 400, cacheSeconds)
+    };
+  }
+  return { ok: true, pinId };
+}
+
+export async function assertPinVisibleOrError(sql, pinId, workspaceId, { cacheSeconds = 0 } = {}) {
+  try {
+    const visibility = await assertPinVisibleWithAnchor(sql, pinId, workspaceId);
+    return { ok: true, visibility };
+  } catch (err) {
+    if (err?.status === 404 || err?.status === 400) {
+      return {
+        ok: false,
+        response: jsonResponse({
+          success: false,
+          error: err.status === 404 ? 'NOT_FOUND' : 'BAD_REQUEST',
+          message: redactSecrets(err.message)
+        }, err.status, cacheSeconds)
+      };
+    }
+    throw err;
+  }
+}
+
+export async function resolveOptionalScopedId(raw, fieldName, assertFn, sql, workspaceId, { errorStatuses = [400, 404] } = {}) {
+  if (raw === null || raw === undefined || (typeof raw === 'string' && raw.trim() === '')) {
+    return { ok: true, id: null };
+  }
+  const parsed = parseStrictPositiveInt(raw);
+  if (!parsed) {
+    return {
+      ok: false,
+      response: jsonResponse({ success: false, error: 'BAD_REQUEST', message: `Valid positive integer ${fieldName} is required` }, 400)
+    };
+  }
+  try {
+    await assertFn(sql, parsed, workspaceId);
+  } catch (err) {
+    return { ok: false, response: handleScopedHttpError(err, errorStatuses) };
+  }
+  return { ok: true, id: parsed };
+}
+
+export function parseStrictPinIdList(rawList, { max = 250, min = 1 } = {}) {
+  if (!Array.isArray(rawList) || rawList.length < min || rawList.length > max) {
+    return { ok: false, pinIds: [] };
+  }
+  for (const id of rawList) {
+    if ((typeof id !== 'string' && typeof id !== 'number') || !isValidPinId(String(id).trim())) {
+      return { ok: false, pinIds: [] };
+    }
+  }
+  return {
+    ok: true,
+    pinIds: Array.from(new Set(rawList.map((id) => String(id).trim()))).sort((a, b) => a.localeCompare(b))
+  };
+}
+
+export function parseOptionalStrictBoolQuery(rawVal, paramName = 'include_related') {
+  if (rawVal === null || rawVal === undefined || rawVal === '') return { ok: true, value: null };
+  const s = String(rawVal).trim().toLowerCase();
+  if (s === 'true' || s === '1') return { ok: true, value: true };
+  if (s === 'false' || s === '0') return { ok: true, value: false };
+  return {
+    ok: false,
+    response: jsonResponse({
+      success: false,
+      error: 'BAD_REQUEST',
+      message: `Invalid ${paramName} value "${String(rawVal)}". Expected true or false.`
+    }, 400, -1)
+  };
+}
+
+export function sendDbUnavailableDegraded(message) {
+  return jsonResponse({
+    success: false,
+    error: 'DB_UNAVAILABLE',
+    degraded: true,
+    message
+  }, 503, 0, { 'Retry-After': '3' });
+}
+
+export function sendRateLimitedResponse(reply, cb, { message = null, extra = null, cacheSeconds = 0 } = {}) {
+  const retryAfter = Math.max(1, Number(cb?.remaining_seconds ?? cb?.retry_after) || 60);
+  if (reply && typeof reply.header === 'function') {
+    reply.header('Retry-After', String(retryAfter));
+    reply.header('X-Circuit-Breaker', 'OPEN');
+  }
+  return jsonResponse({
+    success: false,
+    error: 'PINTEREST_RATE_LIMITED',
+    message: message || `Pinterest rate-limit circuit breaker is active. Operations cooling down for ${retryAfter}s.`,
+    retry_after: retryAfter,
+    ...(cb?.reason ? { reason: cb.reason } : {}),
+    ...(cb?.host ? { host: cb.host } : {}),
+    ...(extra || {})
+  }, 429, cacheSeconds);
+}
+
+/**
+ * Shared interactive taxonomy sync execution for both campaign (`/api/folders/:id/taxonomy/sync`)
+ * and keyword (`/api/keywords/:keywordId/taxonomy/sync`) routes.
+ */
+export async function executeTaxonomySyncRoute(request, reply, {
+  mode,
+  folderId = null,
+  keywordId = null,
+  dispatchOrRunTaxonomySyncFn,
+  onSuccess = null,
+  onError
+}) {
+  const { sql, workspaceId, env } = request.paeApi;
+  const body = await request.json().catch(() => ({}));
+  try {
+    const wsSettings = await getWorkspaceSettings(sql, workspaceId);
+    const interactiveCap = normalizeTaxonomyInteractiveSyncLimit(wsSettings?.taxonomy_interactive_sync_limit, 5000);
+    const effectiveBody = (isPlainObj(body) && body.max_terms === undefined && body.maxTerms === undefined)
+      ? { ...body, max_terms: interactiveCap }
+      : body;
+    const res = await dispatchOrRunTaxonomySyncFn(sql, {
+      mode,
+      workspaceId,
+      ...(folderId !== null ? { folderId } : {}),
+      ...(keywordId !== null ? { keywordId } : {}),
+      body: effectiveBody,
+      env,
+      directMaxTermsCap: interactiveCap
+    });
+    if (res.circuitBreaker) return sendPinterestCircuitBreakerResponse(res.circuitBreaker, reply);
+    if (res.status === 200 && typeof onSuccess === 'function') {
+      await onSuccess();
+    }
+    return jsonResponse(res.payload, res.status, -1);
+  } catch (err) {
+    return onError(err);
+  }
+}

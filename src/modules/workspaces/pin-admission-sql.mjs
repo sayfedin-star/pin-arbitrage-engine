@@ -8,7 +8,7 @@
  */
 
 import { assertSafeTableAlias } from '../../lib/sql-guards.mjs';
-import { normalizeExternalDomain } from '../../domain/pin-intelligence.mjs';
+import { normalizeExternalDomain } from '../../domain/pin-intelligence-domain.mjs';
 import { createHttpError } from '../../http/security-and-response.mjs';
 import { DEFAULT_WORKSPACE_ID, parsePositiveWorkspaceId } from './settings-helpers.mjs';
 import {

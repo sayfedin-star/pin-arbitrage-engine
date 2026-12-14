@@ -106,11 +106,8 @@ jobs:
           key: ${{ runner.os }}-node22-nm-${{ hashFiles('package-lock.json', 'scripts/patch-postgres.mjs') }}
 
       - name: 3. Install dependencies & verify postgres patch
-        run: |
-          if [ "${{ steps.nm-cache.outputs.cache-hit }}" != "true" ]; then
-            npm ci --prefer-offline --no-audit --no-fund || npm install --no-audit --no-fund
-          fi
-          node scripts/patch-postgres.mjs
+        if: steps.nm-cache.outputs.cache-hit != 'true'
+        run: npm ci --prefer-offline --no-audit --no-fund || npm install --no-audit --no-fund
 
       - name: 3b. Wake InstaBox VM & Ensure Pinned cloudflared Binary (Managed Tunnel)
         uses: ./.github/actions/setup-instabox-db
@@ -213,7 +210,6 @@ jobs:
           if [ "${{ steps.nm-cache.outputs.cache-hit }}" != "true" ]; then
             npm ci --prefer-offline --no-audit --no-fund || npm install --no-audit --no-fund
           fi
-          node scripts/patch-postgres.mjs
           if [ "${CF_TUNNEL_ENABLED}" = "true" ] && ! command -v cloudflared >/dev/null 2>&1; then
             CACHE_BIN="${HOME}/.cache/cloudflared/cloudflared-linux-amd64"
             if [ -x "${CACHE_BIN}" ]; then
@@ -312,7 +308,6 @@ jobs:
           if [ "${{ steps.nm-cache.outputs.cache-hit }}" != "true" ]; then
             npm ci --prefer-offline --no-audit --no-fund || npm install --no-audit --no-fund
           fi
-          node scripts/patch-postgres.mjs
           if [ "${CF_TUNNEL_ENABLED}" = "true" ] && ! command -v cloudflared >/dev/null 2>&1; then
             CACHE_BIN="${HOME}/.cache/cloudflared/cloudflared-linux-amd64"
             if [ -x "${CACHE_BIN}" ]; then

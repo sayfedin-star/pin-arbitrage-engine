@@ -15,13 +15,12 @@ import { jsonbParam } from '../../../src/db/client.mjs';
 import { slugifyInterestTerm, interestSlugPgExprSql } from '../../../src/domain/interest-slug.mjs';
 import { PAE_SHELL_TEXT } from '../../../src/ui/shell-asset.mjs';
 import { probeCreatorsDue, probeDomainsDue, probeTaxonomyDue } from '../../../src/modules/fanout/fanout-due-probes.mjs';
-import { isTaxonomyCandidateDue, resolveTaxonomyProbePlan, buildTaxonomyProbePinsSql } from '../../../src/modules/fanout/taxonomy-due-policy.mjs';
-import { buildTaxonomyZeroAnnotationDuePinsCteSql } from '../../../src/modules/fanout/fanout-taxonomy-due-sql.mjs';
+import { isTaxonomyCandidateDue } from '../../../src/modules/fanout/taxonomy-due-policy.mjs';
 import { countDueCreatorMetricsTargets } from '../../../scripts/lib/creator-profile-metrics-queries.mjs';
 import { collectShardedGlobalDueTerms } from '../../../scripts/lib/taxonomy-harvester-queries.mjs';
-import { queryCampaignSurfaceCounts, queryCampaignScopedPinMetrics, queryCampaignSurfaceAnnotations } from '../../../src/modules/keywords/campaign-taxonomy-sql.mjs';
+import { queryScopedTaxonomyUniverse } from '../../../src/modules/keywords/scoped-taxonomy-sql.mjs';
+import { indexAndMineScopedPins } from '../../../src/modules/keywords/scoped-taxonomy-apriori.mjs';
 import { getCampaignTaxonomyIntelligence, getCampaignTaxonomyPins } from '../../../src/modules/keywords/campaign-taxonomy-service.mjs';
-import { queryKeywordScopedPinMetrics, queryKeywordSurfaceAnnotations } from '../../../src/modules/keywords/keyword-taxonomy-sql.mjs';
 import { domainFactsEligibleCteSql } from '../../../src/modules/domains/enrichment-scope-sql.mjs';
 import { enrichNextUncheckedBatch, runWhoisEnrichBatchLoop } from '../../../src/modules/domains/whois-age-service.mjs';
 import { listDomainsIntelligence, refreshDomainIntelligenceRollup } from '../../../src/modules/domains/rollup-leaderboard-service.mjs';
@@ -152,9 +151,11 @@ export async function runPhase1Seam349FuzzAndProbesPg16Tests(sql) {
     }
     assert.deepEqual(await probeTaxonomyDue(tx, { workspaceId: ws.id }), { due: 0, has_due: false, reason: 'fresh' });
     assert.equal((await collectShardedGlobalDueTerms(tx, { mode: 'workspace_sync', workspaceId: ws.id, triggerSource: 'fanout' })).globalDueCount, 0);
-    assert.equal((await queryCampaignSurfaceCounts(tx, { fid: folder.id, wid: ws.id })).zero_annotation_pins_count, 1);
-    assert.deepEqual((await queryCampaignSurfaceAnnotations(tx, { fid: folder.id, wid: ws.id })).map((r) => r.slug), ['men-39-s-fashion']);
-    assert.deepEqual((await queryKeywordSurfaceAnnotations(tx, { kid: kw1.id, wid: ws.id })).map((r) => r.slug), ['men-39-s-fashion']);
+    const campUni = await queryScopedTaxonomyUniverse(tx, { scope: 'campaign', fid: folder.id, wid: ws.id, surface: 'all' });
+    const kwUni = await queryScopedTaxonomyUniverse(tx, { scope: 'keyword', kid: kw1.id, wid: ws.id, surface: 'all' });
+    assert.equal(campUni.surfaceCounts.zero_annotation_pins_count, 1);
+    assert.deepEqual(indexAndMineScopedPins(campUni.pinRows, { totalScopedPins: campUni.surfaceCounts.all, includeKwCount: true }).singleTags.map((r) => r.slug), ['men-39-s-fashion']);
+    assert.deepEqual(indexAndMineScopedPins(kwUni.pinRows, { totalScopedPins: kwUni.surfaceCounts.all, includeKwCount: false }).singleTags.map((r) => r.slug), ['men-39-s-fashion']);
 
     // Defect #1 lock (S3-3 + S2-4 Rule C): Campaign Taxonomy pins click-through & zero_annotations tombstone exclusion
     const pinDead = '996100000000000003';
@@ -325,21 +326,19 @@ export async function runPhase1Seam349FuzzAndProbesPg16Tests(sql) {
     await tx`INSERT INTO public.universal_master_pins (pin_id, title, creator_username, clean_domain, is_repin, save_count, is_hydrated, visual_annotations, metadata) VALUES (${pTombEmpty}, 'Dead Empty Pin', 'tomb_creator_404', 'tomb-domain-404.com', FALSE, 900, TRUE, '[]'::jsonb, ${jsonbParam(tx, { is_deleted: true, deleted_status: 'archived_404' })});`;
     await tx`INSERT INTO public.keyword_serp_positions (workspace_id, keyword_id, pin_id, rank_position, is_displaced) VALUES (${ws1.id}, ${kw.id}, ${pTombEmpty}, 1, FALSE);`;
     await tx`INSERT INTO public.trends_cache (cache_kind, country, filter_key, payload, expires_at, updated_at) VALUES ('interest_taxonomy', 'US', 's28-shared-kw', ${jsonbParam(tx, { mapped: true, interest_id: '801' })}, NOW() + INTERVAL '100 years', NOW());`;
-    const zPlan = await resolveTaxonomyProbePlan(tx, { wid: ws1.id, fid: f1.id });
-    const zDueCte = buildTaxonomyZeroAnnotationDuePinsCteSql(tx, { scopePinsSql: buildTaxonomyProbePinsSql(tx, { wid: ws1.id, fid: f1.id, plan: zPlan, surface: 'all', dueForScrapeOnly: true }) });
-    const [zCnt] = await tx`WITH ${zDueCte} SELECT COUNT(*)::int AS cnt FROM zero_annotation_due_pins;`;
+    const emptyCounts = (await queryScopedTaxonomyUniverse(tx, { scope: 'campaign', fid: f1.id, wid: ws1.id, surface: 'all' })).surfaceCounts;
     assert.deepEqual([
       (await probeCreatorsDue(tx, { workspaceId: ws1.id })).has_due,
       (await probeDomainsDue(tx, { workspaceId: ws1.id })).has_due,
       (await probeTaxonomyDue(tx, { workspaceId: ws1.id })).has_due,
-      (await queryCampaignSurfaceCounts(tx, { fid: f1.id, wid: ws1.id })).all,
-      zCnt.cnt
+      emptyCounts.all,
+      emptyCounts.zero_annotation_pins_count
     ], [false, false, false, 0, 0], 'Unannotated 404 tombstoned pin must be 100% quarantined across creators, domains, taxonomy & 0-ann queues');
 
     // Pillar 2A annotated 404 tombstone: strictly quarantined from creators/domains/active_serp/0-ann scrape, preserved in displaced_vault & converges cleanly once tag cached
     await tx`INSERT INTO public.universal_master_pins (pin_id, title, creator_username, clean_domain, is_repin, save_count, is_hydrated, visual_annotations, metadata) VALUES (${pTomb}, 'Dead Annotated Pin', 'tomb_ann_creator_404', 'tomb-ann-domain-404.com', FALSE, 900, TRUE, ${jsonbParam(tx, ['Tombstone Ann Tag'])}, ${jsonbParam(tx, { is_deleted: true, deleted_status: 'archived_404' })});`;
     await tx`INSERT INTO public.keyword_serp_positions (workspace_id, keyword_id, pin_id, rank_position, is_displaced) VALUES (${ws1.id}, ${kw.id}, ${pTomb}, 2, FALSE);`;
-    const tombCounts = await queryCampaignSurfaceCounts(tx, { fid: f1.id, wid: ws1.id });
+    const tombCounts = (await queryScopedTaxonomyUniverse(tx, { scope: 'campaign', fid: f1.id, wid: ws1.id, surface: 'all' })).surfaceCounts;
     assert.deepEqual([
       (await probeCreatorsDue(tx, { workspaceId: ws1.id })).has_due,
       (await probeDomainsDue(tx, { workspaceId: ws1.id })).has_due,
@@ -364,12 +363,14 @@ export async function runPhase1Seam349FuzzAndProbesPg16Tests(sql) {
     await tx`INSERT INTO public.competitor_board_pins (competitor_id, board_id, pin_id, discovered_at) VALUES (${cpMet.id}, 'b1', ${pBoard}, NOW());`;
     await tx`INSERT INTO public.folder_competitor_items (folder_id, workspace_id, competitor_id, is_active, tracking_mode) VALUES (${f1.id}, ${ws1.id}, ${cpMet.id}, TRUE, 'metrics_only');`;
 
-    const s82Counts = await queryCampaignSurfaceCounts(tx, { fid: f1.id, wid: ws1.id });
+    const s82CampUni = await queryScopedTaxonomyUniverse(tx, { scope: 'campaign', fid: f1.id, wid: ws1.id, surface: 'all' });
+    const s82Counts = s82CampUni.surfaceCounts;
     assert.equal('creators' in s82Counts, false, 'Phase 2 purges retired creators surface from taxonomy counts');
     assert.deepEqual([s82Counts.active_serp, s82Counts.displaced_vault, s82Counts.related, s82Counts.all], [1, 1, 1, 3], 'Only topic-pure SERP seed + annotated 404 vault + Related candidate must count (0 competitor_board_pins or unannotated 404 bleed)');
-    const cgnRow = (await queryCampaignScopedPinMetrics(tx, { fid: f1.id, wid: ws1.id })).find((r) => r.pin_id === pCgn);
-    assert.ok(cgnRow && cgnRow.ws_vel === null, 'S8-2: cgn_fb.daily_velocity must stay null');
-    assert.equal((await queryKeywordScopedPinMetrics(tx, { kid: kw.id, wid: ws1.id })).find((r) => r.pin_id === pCgn)?.ws_vel ?? null, null);
+    const cgnRow = s82CampUni.pinRows.find((r) => r.pin_id === pCgn);
+    assert.ok(cgnRow && (cgnRow.ws_vel ?? null) === null, 'S8-2: cgn_fb.daily_velocity must stay null');
+    const s82KwUni = await queryScopedTaxonomyUniverse(tx, { scope: 'keyword', kid: kw.id, wid: ws1.id, surface: 'all' });
+    assert.equal(s82KwUni.pinRows.find((r) => r.pin_id === pCgn)?.ws_vel ?? null, null);
 
     // S8-5 & S8-14: paused keyword retains +40/d, Day-1 NULL, post-anchor gains_5d=160 (no WS1 leak), 10M+ ceiling=0, dismissed_folder_ids excluded
     const [pShared, pDay1, pCeil, pDism] = ['996400000000000005', '996400000000000006', '996400000000000007', '996400000000000008'];

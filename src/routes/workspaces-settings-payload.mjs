@@ -1,7 +1,7 @@
 /**
  * src/routes/workspaces-settings-payload.mjs
  *
- * Layer-5 Workspace Settings Payload Enricher & Partial-Patch Normalizer (`< 180 LOC`).
+ * Layer-5 Workspace Settings Payload Enricher & Partial-Patch Normalizer.
  * Unifies Discovery Studio catalogs, schedule evaluation, and strictly non-secret
  * `cookie_status` onto canonical `GET / PATCH /api/workspaces/settings`.
  */
@@ -24,22 +24,9 @@ import {
   SUPPORTED_TREND_TYPES, SUPPORTED_TREND_COUNTRIES,
   getNewbornSettings, evaluateAutomationSchedule, getNewbornCookieStatus
 } from '../modules/newborn/settings.mjs';
+import { getSqlInstanceTag, hasOwn, isPlainObj } from './route-helpers.mjs';
 
-const isPlainObj = (v) => Boolean(v && typeof v === 'object' && !Array.isArray(v));
-const hasOwn = (o, k) => Boolean(o && Object.prototype.hasOwnProperty.call(o, k));
 const toIsoOrStr = (v) => (v instanceof Date ? v.toISOString() : (v !== null && v !== undefined && v !== '' ? String(v) : null));
-
-const sqlInstanceTags = new WeakMap();
-let nextSqlInstanceTag = 1;
-function getSqlInstanceTag(sql) {
-  if (!sql || (typeof sql !== 'function' && typeof sql !== 'object')) return 0;
-  let tag = sqlInstanceTags.get(sql);
-  if (!tag) {
-    tag = nextSqlInstanceTag++;
-    sqlInstanceTags.set(sql, tag);
-  }
-  return tag;
-}
 
 function sanitizeCookieStatusWire(raw, wsSettings = null) {
   const hasCookie = Boolean(raw?.has_cookie);
@@ -153,20 +140,12 @@ export async function buildEnrichedWorkspaceSettingsResponse(sql, workspaceId, {
 
 /**
  * Cache-backed SSR bootstrap reader for canonical workspace settings (0 SQL on warm hits).
- * Evicted deterministically on settings/cookie/workspace mutations via `workspaceSettingsBootstrapCache`.
  */
-export async function getCachedWorkspaceSettingsBootstrap(
-  sql,
-  workspaceId,
-  { env = process.env, bypassCache = false } = {}
-) {
+export async function getCachedWorkspaceSettingsBootstrap(sql, workspaceId, { env = process.env, bypassCache = false } = {}) {
   const numericWid = parsePositiveWorkspaceId(workspaceId) || DEFAULT_WORKSPACE_ID;
-  if (!sql || typeof sql !== 'function') {
-    return await buildEnrichedWorkspaceSettingsResponse(null, numericWid, { env });
-  }
-  const cacheKey = `ws:${numericWid}:sql:${getSqlInstanceTag(sql)}:settings`;
+  if (!sql || typeof sql !== 'function') return await buildEnrichedWorkspaceSettingsResponse(null, numericWid, { env });
   return await workspaceSettingsBootstrapCache.getOrFetch(
-    cacheKey,
+    `ws:${numericWid}:sql:${getSqlInstanceTag(sql)}:settings`,
     () => buildEnrichedWorkspaceSettingsResponse(sql, numericWid, { env }),
     { ttlMs: 15_000, forceRefresh: bypassCache }
   );

@@ -11,7 +11,9 @@ import { redactSecrets } from '../../src/http/security-and-response.mjs';
 import { liveMasterPinPredicateSql } from '../../src/lib/live-pin-sql.mjs';
 import { shardModSql } from '../../src/lib/sql-guards.mjs';
 import { getWorkspaceSettingsBundle } from '../../src/modules/workspaces/context.mjs';
+import { clampInt, parseBoolFlag, toPositiveIntOrNull } from './fleet-matrix.mjs';
 import {
+  parseCliFlags,
   resolveDynamicFleetWorkerCount,
   writeGitHubOutput
 } from './fleet-runner.mjs';
@@ -38,14 +40,8 @@ import {
 const VALID_CLUSTER_JOBS = new Set(['plan-crawl', 'crawl', 'plan-enrich', 'enrich', 'finalize', 'all']);
 
 export function parseClusterJobMode(argv = process.argv, env = process.env) {
-  const args = Array.isArray(argv) ? argv : [];
-  const eq = args.find((a) => String(a).startsWith('--job='));
-  const idx = args.indexOf('--job');
-  const raw = String(
-    (eq ? eq.slice('--job='.length) : (idx !== -1 && args[idx + 1] ? args[idx + 1] : '')) ||
-    env?.RELATED_JOB ||
-    'all'
-  ).trim().toLowerCase();
+  const { flags } = parseCliFlags(Array.isArray(argv) ? argv : []);
+  const raw = String(flags.job || env?.RELATED_JOB || 'all').trim().toLowerCase();
   return VALID_CLUSTER_JOBS.has(raw) ? raw : 'all';
 }
 
@@ -72,7 +68,7 @@ async function resolveSeedsQueue({
   rawIdsAll, shardIdx, shardTot, buildTargetPinSeeds,
   applySeedSharding = true, runStartedAt = null, includeRecentlyCrawled = false
 }) {
-  const effectiveShardTot = (shardTot !== null && !isNaN(shardTot) && shardTot > 0) ? shardTot : 20;
+  const effectiveShardTot = (shardTot !== null && !Number.isNaN(shardTot) && shardTot > 0) ? shardTot : 20;
   const effShardIdx = applySeedSharding ? shardIdx : null;
 
   let rawIds = rawIdsAll;
@@ -82,10 +78,8 @@ async function resolveSeedsQueue({
   }
 
   if (rawIds.length > 0) {
-    const chunkSize = 25;
-    for (let i = 0; i < rawIds.length; i += chunkSize) {
-      const chunk = rawIds.slice(i, i + chunkSize);
-      await Promise.all(chunk.map((cleanId) => sqlWithRetry(() => sql`
+    for (let i = 0; i < rawIds.length; i += 25) {
+      await Promise.all(rawIds.slice(i, i + 25).map((cleanId) => sqlWithRetry(() => sql`
         INSERT INTO cluster_seeds (pin_id, label, is_competitor, velocity)
         VALUES (${cleanId}, 'Target Pin Override', false, 0)
         ON CONFLICT (pin_id) DO NOTHING;
@@ -167,9 +161,7 @@ async function resolveSeedsQueue({
 }
 
 async function loadCachedWorkspaceSettings(sql, workspaceId, cache) {
-  const wid = Number.isSafeInteger(Number(workspaceId)) && Number(workspaceId) > 0
-    ? Number(workspaceId)
-    : null;
+  const wid = toPositiveIntOrNull(workspaceId);
   if (wid === null) return null;
   if (!cache.has(wid)) {
     const bundle = await getWorkspaceSettingsBundle(sql, wid, { includeCookieEnc: false }).catch((err) => {
@@ -185,36 +177,25 @@ async function runJob2EnrichAndStage({
   sql, signal, dispatcher, targetSeeds, shardIdx, shardTot,
   workspaceFilterId, folderFilterId, enrichCandidatesWithPinMetrics
 }) {
-  const workerTotal = (shardTot !== null && !isNaN(shardTot) && shardTot > 0) ? shardTot : 1;
-  const workerIndex = (shardIdx !== null && !isNaN(shardIdx) && shardIdx >= 0) ? shardIdx : 0;
+  const workerTotal = (shardTot !== null && !Number.isNaN(shardTot) && shardTot > 0) ? shardTot : 1;
+  const workerIndex = (shardIdx !== null && !Number.isNaN(shardIdx) && shardIdx >= 0) ? shardIdx : 0;
   const wsSettingsCache = new Map();
   let failureCount = 0;
 
   for (const seed of targetSeeds) {
     if (signal?.aborted) break;
     const firstLinkWid = Array.isArray(seed.campaign_links)
-      ? seed.campaign_links.map((l) => Number(l?.workspace_id)).find((id) => Number.isSafeInteger(id) && id > 0) ?? null
+      ? seed.campaign_links.map((l) => toPositiveIntOrNull(l?.workspace_id)).find((id) => id !== null) ?? null
       : null;
-    const wid = workspaceFilterId
-      ?? (Number.isSafeInteger(Number(seed.workspace_id)) && Number(seed.workspace_id) > 0 ? Number(seed.workspace_id) : null)
-      ?? firstLinkWid;
+    const wid = workspaceFilterId ?? toPositiveIntOrNull(seed.workspace_id) ?? firstLinkWid;
     const wsSettings = await loadCachedWorkspaceSettings(sql, wid, wsSettingsCache);
-
     await enrichCandidatesWithPinMetrics(seed.pin_id, DEFAULT_GUEST_HEADERS, null, {
-      sql,
-      signal,
-      dispatcher,
-      workerIndex,
-      workerTotal,
+      sql, signal, dispatcher, workerIndex, workerTotal,
       emptyAnnotationRetryEnabled: wsSettings?.empty_annotation_retry_enabled ?? true,
       emptyAnnotationRetryDays: wsSettings?.empty_annotation_retry_days ?? 7
     });
 
-    const shardCandidates = await loadShardedCandidatesForSeed(sql, {
-      pinId: seed.pin_id,
-      workerIndex,
-      workerTotal
-    });
+    const shardCandidates = await loadShardedCandidatesForSeed(sql, { pinId: seed.pin_id, workerIndex, workerTotal });
     if (shardCandidates.length === 0) continue;
 
     failureCount += await finalizeCrawledSeedStaging(sql, {
@@ -224,16 +205,11 @@ async function runJob2EnrichAndStage({
         candidates: shardCandidates,
         workspacePinGraphRules: wsSettings?.pin_graph_rules || seed.workspace_pin_graph_rules || null,
         aborted: Boolean(signal?.aborted),
-        authFailed: false,
-        rateLimited: false,
-        failed: false
+        authFailed: false, rateLimited: false, failed: false
       },
       activeLinks: Array.isArray(seed.campaign_links) ? seed.campaign_links : [],
-      workspaceFilterId,
-      folderFilterId,
-      markCampaignPinGraphSeedStatus,
-      recordCampaignRelatedPins,
-      markSeedLinkFailed,
+      workspaceFilterId, folderFilterId,
+      markCampaignPinGraphSeedStatus, recordCampaignRelatedPins, markSeedLinkFailed,
       deferStatusMutation: true
     });
   }
@@ -247,15 +223,8 @@ async function runJob2EnrichAndStage({
  * Supports `--job=plan-crawl | crawl | plan-enrich | enrich | finalize | all` (default `'all'`).
  */
 export async function runClusterIntelligenceMain({
-  getSql,
-  sql,
-  noRetrySql,
-  sqlWithRetry,
-  signal = null,
-  dispatcher = null,
-  enrichCandidatesWithPinMetrics,
-  buildTargetPinSeeds,
-  jobMode = parseClusterJobMode()
+  getSql, sql, noRetrySql, sqlWithRetry, signal = null, dispatcher = null,
+  enrichCandidatesWithPinMetrics, buildTargetPinSeeds, jobMode = parseClusterJobMode()
 }) {
   console.log('=============================================================');
   console.log(`  Pinterest Algorithmic Arbitrage Engine (P2P · job=${jobMode})  `);
@@ -266,36 +235,43 @@ export async function runClusterIntelligenceMain({
   const workspaceFilterId = parseOptionalWorkspaceIdEnv(process.env.WORKSPACE_ID);
   const folderFilterId = parseOptionalWorkspaceIdEnv(process.env.FOLDER_ID);
   const crawlMode = String(process.env.CRAWL_MODE || 'seed_deep').trim().toLowerCase();
-  const forceRecrawl = ['true', '1'].includes(String(process.env.FORCE_RECRAWL || '').trim().toLowerCase());
+  const forceRecrawl = parseBoolFlag(process.env.FORCE_RECRAWL, false);
   const runStartedAt = String(process.env.RUN_STARTED_AT || '').trim() || null;
   const { shardIdx, shardTot } = parseShardConfig();
   const rawIdsAll = parseTargetPinIdsInput();
 
+  const resolveQueue = (overrides = {}) => resolveSeedsQueue({
+    sql, sqlWithRetry, crawlMode, workspaceFilterId, folderFilterId, rawIdsAll,
+    shardIdx: null, shardTot: null, buildTargetPinSeeds,
+    applySeedSharding: false, runStartedAt, includeRecentlyCrawled: true,
+    ...overrides
+  });
+
+  const emitShardPlan = async (flagKey, countKey, shardsKey, count, maxWorkers, effectivePinWorkload, extra = null) => {
+    const shardCount = count > 0
+      ? resolveDynamicFleetWorkerCount({ itemCount: count, effectivePinWorkload, maxWorkers, env: { ...process.env, DYNAMIC_SHARD_SIZING: 'true' } })
+      : 0;
+    await writeGitHubOutput(flagKey, count > 0 ? 'true' : 'false');
+    await writeGitHubOutput(countKey, String(shardCount));
+    await writeGitHubOutput(shardsKey, JSON.stringify(Array.from({ length: shardCount }, (_, i) => i + 1)));
+    if (extra) {
+      for (const [k, v] of Object.entries(extra)) await writeGitHubOutput(k, String(v));
+    }
+    return shardCount;
+  };
+
   if (jobMode === 'plan-crawl') {
     const nowIso = new Date().toISOString();
-    const { seeds } = await resolveSeedsQueue({
-      sql, sqlWithRetry, crawlMode, workspaceFilterId, folderFilterId,
-      rawIdsAll, shardIdx: null, shardTot: null, buildTargetPinSeeds, applySeedSharding: false
-    });
+    const { seeds } = await resolveQueue({ includeRecentlyCrawled: false, runStartedAt: null });
     const seedCount = seeds.length;
-    const maxPages = Math.max(1, Math.min(200, Number(process.env.MAX_PAGES) || 60));
-    const shardCount = seedCount > 0
-      ? resolveDynamicFleetWorkerCount({ itemCount: seedCount, effectivePinWorkload: seedCount * maxPages * 25, maxWorkers: Math.min(20, seedCount), env: { ...process.env, DYNAMIC_SHARD_SIZING: 'true' } })
-      : 0;
-    await writeGitHubOutput('has_seeds', seedCount > 0 ? 'true' : 'false');
-    await writeGitHubOutput('shard_count', String(shardCount));
-    await writeGitHubOutput('shards', JSON.stringify(Array.from({ length: shardCount }, (_, i) => i + 1)));
-    await writeGitHubOutput('run_started_at', nowIso);
+    const maxPages = clampInt(process.env.MAX_PAGES, 60, 1, 200);
+    const shardCount = await emitShardPlan('has_seeds', 'shard_count', 'shards', seedCount, Math.min(20, seedCount), seedCount * maxPages * 25, { run_started_at: nowIso });
     console.log(`[plan-crawl] seeds=${seedCount}, shards=${shardCount}, run_started_at=${nowIso}`);
     return { seedCount, shardCount, runStartedAt: nowIso };
   }
 
   if (jobMode === 'plan-enrich') {
-    const { seeds } = await resolveSeedsQueue({
-      sql, sqlWithRetry, crawlMode, workspaceFilterId, folderFilterId,
-      rawIdsAll, shardIdx: null, shardTot: null, buildTargetPinSeeds,
-      applySeedSharding: false, runStartedAt, includeRecentlyCrawled: true
-    });
+    const { seeds } = await resolveQueue();
     const seedIds = Array.from(new Set(seeds.map((s) => String(s.pin_id || '').trim()).filter(Boolean)));
     const rows = seedIds.length > 0
       ? await sqlWithRetry(() => sql`
@@ -303,26 +279,22 @@ export async function runClusterIntelligenceMain({
           FROM candidate_graph_nodes cgn
           LEFT JOIN universal_master_pins ump ON ump.pin_id = cgn.candidate_pin_id
           WHERE cgn.seed_pin_id = ANY(${seedIds}::text[])
-            AND ${liveMasterPinPredicateSql(sql, 'ump', { hasVelocityColumn: true })};
+            AND ${liveMasterPinPredicateSql(sql, 'ump')};
         `)
       : [];
     const candidateCount = Number(rows?.[0]?.cnt || 0);
-    const enrichShardCount = candidateCount > 0
-      ? resolveDynamicFleetWorkerCount({ itemCount: candidateCount, effectivePinWorkload: candidateCount, maxWorkers: 20, env: { ...process.env, DYNAMIC_SHARD_SIZING: 'true' } })
-      : 0;
-    await writeGitHubOutput('has_candidates', candidateCount > 0 ? 'true' : 'false');
-    await writeGitHubOutput('enrich_shard_count', String(enrichShardCount));
-    await writeGitHubOutput('enrich_shards', JSON.stringify(Array.from({ length: enrichShardCount }, (_, i) => i + 1)));
+    const enrichShardCount = await emitShardPlan('has_candidates', 'enrich_shard_count', 'enrich_shards', candidateCount, 20, candidateCount);
     console.log(`[plan-enrich] seeds=${seedIds.length}, candidates=${candidateCount}, enrich_shards=${enrichShardCount}`);
     return { seedCount: seedIds.length, candidateCount, enrichShardCount };
   }
 
-  if (jobMode === 'enrich') {
-    const { seeds } = await resolveSeedsQueue({
-      sql, sqlWithRetry, crawlMode, workspaceFilterId, folderFilterId,
-      rawIdsAll, shardIdx: null, shardTot: null, buildTargetPinSeeds,
-      applySeedSharding: false, runStartedAt, includeRecentlyCrawled: true
-    });
+  if (jobMode === 'enrich' || jobMode === 'finalize') {
+    const { seeds } = await resolveQueue();
+    if (jobMode === 'finalize') {
+      await finalizeRelatedSeedStatuses(sql, { seeds, workspaceFilterId, markCampaignPinGraphSeedStatus });
+      console.log(`[finalize] Finalized status for ${seeds.length} seed(s).`);
+      return;
+    }
     if (seeds.length === 0) {
       console.log('[enrich] No target seeds to enrich/stage. Exiting cleanly.');
       return;
@@ -335,20 +307,8 @@ export async function runClusterIntelligenceMain({
     return;
   }
 
-  if (jobMode === 'finalize') {
-    const { seeds } = await resolveSeedsQueue({
-      sql, sqlWithRetry, crawlMode, workspaceFilterId, folderFilterId,
-      rawIdsAll, shardIdx: null, shardTot: null, buildTargetPinSeeds,
-      applySeedSharding: false, runStartedAt, includeRecentlyCrawled: true
-    });
-    await finalizeRelatedSeedStatuses(sql, { seeds, workspaceFilterId, markCampaignPinGraphSeedStatus });
-    console.log(`[finalize] Finalized status for ${seeds.length} seed(s).`);
-    return;
-  }
-
-  const { seeds: seedsToProcess, emptyForShard, effectiveShardTot } = await resolveSeedsQueue({
-    sql, sqlWithRetry, crawlMode, workspaceFilterId, folderFilterId,
-    rawIdsAll, shardIdx, shardTot, buildTargetPinSeeds, applySeedSharding: true
+  const { seeds: seedsToProcess, emptyForShard, effectiveShardTot } = await resolveQueue({
+    shardIdx, shardTot, applySeedSharding: true, includeRecentlyCrawled: false, runStartedAt: null
   });
   if (emptyForShard) {
     console.log(`[+] Shard ${(shardIdx ?? 0) + 1}/${effectiveShardTot}: No seeds assigned. Exiting cleanly.`);
@@ -373,7 +333,7 @@ export async function runClusterIntelligenceMain({
           INNER JOIN cluster_seeds cs ON cs.pin_id = cgn.seed_pin_id
           LEFT JOIN universal_master_pins ump ON ump.pin_id = cgn.candidate_pin_id
           WHERE (cgn.repins IS NULL OR cgn.saves IS NULL)
-            AND ${liveMasterPinPredicateSql(sql, 'ump', { hasVelocityColumn: true })}
+            AND ${liveMasterPinPredicateSql(sql, 'ump')}
             AND (${shardIdx}::int IS NULL OR ${shardModSql(sql, 'cgn.seed_pin_id', shardIdx ?? 0, effectiveShardTot)})
           GROUP BY cgn.seed_pin_id
           ORDER BY COUNT(*) DESC, cgn.seed_pin_id ASC;
@@ -381,13 +341,10 @@ export async function runClusterIntelligenceMain({
         const wsSettingsCache = new Map();
         for (const row of (seedsNeedingEnrichment || [])) {
           if (signal?.aborted) break;
-          const wid = workspaceFilterId
-            ?? (Number.isSafeInteger(Number(row.workspace_id)) && Number(row.workspace_id) > 0 ? Number(row.workspace_id) : null);
+          const wid = workspaceFilterId ?? toPositiveIntOrNull(row.workspace_id);
           const wsSettings = await loadCachedWorkspaceSettings(sql, wid, wsSettingsCache);
           await enrichCandidatesWithPinMetrics(row.seed_pin_id, DEFAULT_GUEST_HEADERS, null, {
-            sql,
-            signal,
-            dispatcher,
+            sql, signal, dispatcher,
             emptyAnnotationRetryEnabled: wsSettings?.empty_annotation_retry_enabled ?? true,
             emptyAnnotationRetryDays: wsSettings?.empty_annotation_retry_days ?? 7
           });
@@ -415,10 +372,8 @@ export async function runClusterIntelligenceMain({
     try {
       const [leaseRow] = await sqlWithRetry(() => sql`
         UPDATE cluster_seeds
-        SET crawl_lease_token = gen_random_uuid(),
-            crawl_lease_until = NOW() + INTERVAL '15 minutes'
-        WHERE pin_id = ${seed.pin_id}
-          AND (crawl_lease_until IS NULL OR crawl_lease_until < NOW())
+        SET crawl_lease_token = gen_random_uuid(), crawl_lease_until = NOW() + INTERVAL '15 minutes'
+        WHERE pin_id = ${seed.pin_id} AND (crawl_lease_until IS NULL OR crawl_lease_until < NOW())
         RETURNING crawl_lease_token;
       `);
       leaseToken = leaseRow?.crawl_lease_token || null;
@@ -445,11 +400,9 @@ export async function runClusterIntelligenceMain({
 
     try {
       const crawlRes = await crawlSeed(sql, { ...seed, campaign_links: activeLinks }, {
-        signal, dispatcher, sqlWithRetry, noRetrySql, authStateByWorkspace,
-        skipEnrich: jobMode === 'crawl'
+        signal, dispatcher, sqlWithRetry, noRetrySql, authStateByWorkspace, skipEnrich: jobMode === 'crawl'
       });
-      const wasAborted = Boolean(signal?.aborted);
-      if (wasAborted && (!crawlRes || crawlRes.totalCandidates === 0)) continue;
+      if (signal?.aborted && (!crawlRes || crawlRes.totalCandidates === 0)) continue;
       if (jobMode === 'crawl') {
         if (crawlRes?.cleanCompletion && crawlRes.totalCandidates === 0) {
           for (const link of activeLinks) {

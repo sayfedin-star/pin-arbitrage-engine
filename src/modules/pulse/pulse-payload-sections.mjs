@@ -8,7 +8,7 @@
 
 import { toSafePrimitiveString } from '../../domain/normalizers.mjs';
 import { toCanonicalKeywordSlug } from '../../domain/keyword-slug.mjs';
-import { isAggregatedClusterPin } from '../../domain/pin-intelligence.mjs';
+import { isAggregatedClusterPin } from '../../domain/pin-intelligence-meta.mjs';
 import { PINTEREST_INTERNAL_HOST_RE } from '../domains/domain-constants.mjs';
 import {
   decodeWireTextOnce,

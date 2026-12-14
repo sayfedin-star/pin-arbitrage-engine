@@ -6,7 +6,7 @@
  * taxonomy fallback, phrase pin-metric matching, and lean wire / explorer slicing.
  */
 
-import { formatTagTitleCase } from '../../domain/pin-intelligence.mjs';
+import { formatTagTitleCase } from '../../domain/pin-intelligence-titles.mjs';
 import { slugifyInterestTerm } from '../../domain/interest-slug.mjs';
 import { decodeHtmlEntities, toSafePrimitiveString } from '../../domain/normalizers.mjs';
 import { STANDALONE_TREE_KEY, matchesTaxonomyBranch, resolveRowTaxonomyBranch, normalizeTaxonomyBreadcrumbLinks } from '../../domain/taxonomy-tree.mjs';
@@ -176,63 +176,6 @@ export function computePhrasePinMetrics(phraseSlug, pinProjections) {
     avg_velocity: velAvgRounded,
     pin_idxs: pinIdxs
   };
-}
-
-/**
- * Lexical token-substring deduplication: returns true whenever any tag's normalized
- * hyphen-delimited token sequence (or token set) is identical to or a strict subset
- * of another tag in the tuple (e.g. `['dinner', 'easy-dinner']` or `['easy-dinner', 'easy-chicken-dinner']`).
- */
-export function isRedundantSubstringTagCombo(slugs) {
-  const clean = (Array.isArray(slugs) ? slugs : []).map((s) => String(s || '').trim()).filter(Boolean);
-  const len = clean.length;
-  if (len < 2) return false;
-  let tokenSets = null;
-  for (let i = 0; i < len; i++) {
-    const a = clean[i];
-    const needle = `-${a}-`;
-    for (let j = 0; j < len; j++) {
-      if (i === j) continue;
-      const b = clean[j];
-      if (a === b || `-${b}-`.includes(needle)) return true;
-    }
-  }
-  for (let i = 0; i < len; i++) {
-    const a = clean[i];
-    if (!a.includes('-')) continue;
-    if (!tokenSets) tokenSets = clean.map((s) => new Set(s.split('-').filter(Boolean)));
-    const setA = tokenSets[i];
-    if (setA.size === 0) continue;
-    for (let j = 0; j < len; j++) {
-      if (i === j) continue;
-      const setB = tokenSets[j];
-      if (setA.size > setB.size) continue;
-      let allIn = true;
-      for (const tok of setA) {
-        if (!setB.has(tok)) { allIn = false; break; }
-      }
-      if (allIn) return true;
-    }
-  }
-  return false;
-}
-
-export function selectCampaignBridges(formattedAnnRows, limit = 60) {
-  const multiPin = (Array.isArray(formattedAnnRows) ? formattedAnnRows : []).filter((r) => Number(r?.pin_count || 0) >= 2);
-  const crossKw = multiPin
-    .filter((r) => Number(r?.kw_count || 0) >= 2)
-    .sort((a, b) => (Number(b.kw_count || 0) - Number(a.kw_count || 0)) || cmpVel(a, b) || (Number(b.pin_count || 0) - Number(a.pin_count || 0)) || (Number(b.total_saves || 0) - Number(a.total_saves || 0)));
-  const anchors = multiPin
-    .filter((r) => Number(r?.kw_count || 0) < 2)
-    .sort((a, b) => cmpVel(a, b) || (Number(b.pin_count || 0) - Number(a.pin_count || 0)) || (Number(b.total_saves || 0) - Number(a.total_saves || 0)));
-  return [...crossKw, ...anchors].slice(0, limit);
-}
-
-export function selectKeywordBridges(formattedAnnRows, limit = 60) {
-  return (Array.isArray(formattedAnnRows) ? formattedAnnRows : [])
-    .filter((r) => Number(r?.pin_count || 0) >= 2)
-    .sort((a, b) => cmpVel(a, b) || (Number(b.pin_count || 0) - Number(a.pin_count || 0)) || (Number(b.total_saves || 0) - Number(a.total_saves || 0)))
-    .slice(0, limit);
 }
 
 export function pickBestConstituentTaxonomy(slugs, taxSummaryMap, labels = []) {

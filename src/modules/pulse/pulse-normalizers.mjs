@@ -9,7 +9,7 @@ import { toSafePrimitiveString } from '../../domain/normalizers.mjs';
 import {
   isSyntheticGarbageTitle,
   CORRUPTED_OBJECT_STRING_RE
-} from '../../domain/pin-intelligence.mjs';
+} from '../../domain/pin-intelligence-titles.mjs';
 import {
   decodeWireTextOnce,
   isWireDecoded,
@@ -134,20 +134,12 @@ function syncPinRankSummary(p) {
     : ((p.guest_rank_position != null && p.prev_guest_rank_position != null) ? (p.prev_guest_rank_position - p.guest_rank_position) : null);
 }
 
-/**
- * Inline fast numeric validator (Anti-NaN Shield, Rule 3)
- */
-export const fastNum = (v) => {
+const fastNum = (v) => {
   if (typeof v === 'number') return (v === v && v !== Infinity && v !== -Infinity) ? v : 0;
   if (!v) return 0;
   const n = +v;
   return (n === n && n !== Infinity && n !== -Infinity) ? n : 0;
 };
-
-/**
- * Static module-level comparators for high-frequency sorting (zero closure allocation)
- */
-export const SKELETON_REPIN_MIN_THRESHOLD = 15;
 
 const compareNullableDesc = (aVal, bVal) => {
   const aNull = aVal === null || aVal === undefined || !Number.isFinite(aVal);
@@ -158,7 +150,7 @@ const compareNullableDesc = (aVal, bVal) => {
   return bVal - aVal;
 };
 
-export const activePinSortComparator = (a, b) => {
+const activePinSortComparator = (a, b) => {
   const hydDiff = (b?.is_hydrated_int ?? 1) - (a?.is_hydrated_int ?? 1);
   if (hydDiff !== 0) return hydDiff;
   const gainDiff = compareNullableDesc(a?.effective_24h_gain ?? a?.daily_save_velocity, b?.effective_24h_gain ?? b?.daily_save_velocity);

@@ -12,6 +12,43 @@
 
 const SAFE_ALIAS_RE = /^[a-zA-Z_][a-zA-Z0-9_]*$/;
 const SAFE_COL_RE = /^[a-zA-Z_][a-zA-Z0-9_.]*$/;
+const SQL_INSTANCE_TAGS = new WeakMap();
+let nextSqlInstanceTag = 1;
+
+/**
+ * Assigns a stable monotonic per-process tag to any SQL client handle (live pool or test mock)
+ * without retaining strong references (`WeakMap`), isolating in-memory caches across clients.
+ */
+export function getSqlInstanceTag(sql) {
+  if (!sql || (typeof sql !== 'function' && typeof sql !== 'object')) return 0;
+  let tag = SQL_INSTANCE_TAGS.get(sql);
+  if (!tag) {
+    tag = nextSqlInstanceTag++;
+    SQL_INSTANCE_TAGS.set(sql, tag);
+  }
+  return tag;
+}
+
+/**
+ * Dual-shape zero-parameter raw SQL fragment wrapper compatible with live `postgres.js`
+ * (`sql.unsafe(rawSql)`) as well as offline mock SQL harnesses and `sql-readonly.mjs`.
+ */
+export function makeRawSqlFragment(sql, rawSql) {
+  const text = String(rawSql ?? '');
+  if (sql && typeof sql.unsafe === 'function') {
+    return sql.unsafe(text);
+  }
+  return {
+    __sqlFrag: true,
+    __isSqlFragment: true,
+    text,
+    values: [],
+    strings: [text],
+    raw: [text],
+    args: [],
+    toString: () => text
+  };
+}
 
 export function assertSafeTableAlias(alias = 'kf') {
   const clean = String(alias || '').trim();
@@ -131,37 +168,24 @@ export function ACTIVE_VELOCITY_CAMPAIGN_FILTER_SQL(alias = 'kf') {
   return `(${ACTIVE_CAMPAIGN_FOLDER_FILTER_SQL(a)} AND COALESCE(${a}.velocity_tracking_enabled, TRUE) = TRUE)`;
 }
 
-function makeRawFragment(sql, rawSql) {
-  if (sql && typeof sql.unsafe === 'function') {
-    return sql.unsafe(rawSql);
-  }
-  return {
-    __sqlFrag: true,
-    strings: [rawSql],
-    raw: [rawSql],
-    args: [],
-    toString: () => rawSql
-  };
-}
-
 export function activeCampaignFolderFilterSql(sql, alias = 'kf') {
-  return makeRawFragment(sql, ACTIVE_CAMPAIGN_FOLDER_FILTER_SQL(alias));
+  return makeRawSqlFragment(sql, ACTIVE_CAMPAIGN_FOLDER_FILTER_SQL(alias));
 }
 
 export function activeCreatorFolderFilterSql(sql, alias = 'kf') {
-  return makeRawFragment(sql, ACTIVE_CREATOR_FOLDER_FILTER_SQL(alias));
+  return makeRawSqlFragment(sql, ACTIVE_CREATOR_FOLDER_FILTER_SQL(alias));
 }
 
 export function activeSerpCampaignFilterSql(sql, alias = 'kf') {
-  return makeRawFragment(sql, ACTIVE_SERP_CAMPAIGN_FILTER_SQL(alias));
+  return makeRawSqlFragment(sql, ACTIVE_SERP_CAMPAIGN_FILTER_SQL(alias));
 }
 
 export function activeNewbornCampaignFilterSql(sql, alias = 'kf') {
-  return makeRawFragment(sql, ACTIVE_NEWBORN_CAMPAIGN_FILTER_SQL(alias));
+  return makeRawSqlFragment(sql, ACTIVE_NEWBORN_CAMPAIGN_FILTER_SQL(alias));
 }
 
 export function activeVelocityCampaignFilterSql(sql, alias = 'kf') {
-  return makeRawFragment(sql, ACTIVE_VELOCITY_CAMPAIGN_FILTER_SQL(alias));
+  return makeRawSqlFragment(sql, ACTIVE_VELOCITY_CAMPAIGN_FILTER_SQL(alias));
 }
 
 /**
@@ -172,7 +196,7 @@ export function activeVelocityCampaignFilterSql(sql, alias = 'kf') {
 export function watchlistCreatorActivePredicateSql(sql, { wwAlias = 'ww', wsAlias = 'ws' } = {}) {
   const ww = assertSafeTableAlias(wwAlias);
   const ws = assertSafeTableAlias(wsAlias);
-  return makeRawFragment(
+  return makeRawSqlFragment(
     sql,
     `(
       COALESCE(${ws}.watchlist_daily_metrics_enabled, TRUE) = TRUE
@@ -230,7 +254,7 @@ export function TRACKED_CREATOR_PIN_WATCHLIST_GUARD_SQL({ wctpAlias = 'wctp', cp
 }
 
 export function trackedCreatorPinWatchlistGuardSql(sql, { wctpAlias = 'wctp', cpAlias = 'cp' } = {}) {
-  return makeRawFragment(sql, TRACKED_CREATOR_PIN_WATCHLIST_GUARD_SQL({ wctpAlias, cpAlias }));
+  return makeRawSqlFragment(sql, TRACKED_CREATOR_PIN_WATCHLIST_GUARD_SQL({ wctpAlias, cpAlias }));
 }
 
 export function activeScopedKeywordWhereSql(
@@ -238,7 +262,7 @@ export function activeScopedKeywordWhereSql(
   { workspaceId = null, filterSqlFn = activeCampaignFolderFilterSql, keywordAlias = 'tk' } = {}
 ) {
   const a = assertSafeTableAlias(keywordAlias);
-  const kwIdCol = makeRawFragment(sql, `${a}.id`);
+  const kwIdCol = makeRawSqlFragment(sql, `${a}.id`);
   const campaignFilter = filterSqlFn(sql, 'kf');
   if (workspaceId !== null && workspaceId !== undefined) {
     return sql`(
@@ -257,33 +281,6 @@ export function activeScopedKeywordWhereSql(
         AND NOT EXISTS (SELECT 1 FROM keyword_folder_items kfi_u JOIN keyword_folders kf_u ON kf_u.id = kfi_u.folder_id WHERE kfi_u.keyword_id = ${kwIdCol} AND kf_u.workspace_id = wk_u.workspace_id)
     )
   )`;
-}
-
-export function serpWorkspaceVelocityLateralSql(
-  sql,
-  { kspAlias = 'ksp', umpAlias = 'ump', lateralAlias = 'ws_vel', includeCalculatedAlias = false } = {}
-) {
-  const ksp = assertSafeTableAlias(kspAlias);
-  const ump = assertSafeTableAlias(umpAlias);
-  const lat = assertSafeTableAlias(lateralAlias);
-  const saveVelCase = `CASE WHEN (${ksp}.first_seen_at AT TIME ZONE 'UTC')::date >= (NOW() AT TIME ZONE 'UTC')::date THEN NULL WHEN (${ump}.first_discovered_at AT TIME ZONE 'UTC')::date < (${ksp}.first_seen_at AT TIME ZONE 'UTC')::date THEN ${lat}.daily_save_velocity ELSE ${ump}.daily_save_velocity END`;
-  const repinVelCase = `CASE WHEN (${ksp}.first_seen_at AT TIME ZONE 'UTC')::date >= (NOW() AT TIME ZONE 'UTC')::date THEN NULL WHEN (${ump}.first_discovered_at AT TIME ZONE 'UTC')::date < (${ksp}.first_seen_at AT TIME ZONE 'UTC')::date THEN ${lat}.daily_repin_velocity ELSE ${ump}.daily_repin_velocity END`;
-  const selectParts = [
-    `${saveVelCase} AS daily_save_velocity`,
-    ...(includeCalculatedAlias ? [`${saveVelCase} AS calculated_velocity`] : []),
-    `${repinVelCase} AS daily_repin_velocity`
-  ];
-  const lateralSql = `LEFT JOIN LATERAL (
-    SELECT
-      CASE WHEN COUNT(*) >= 2 AND MAX(pdm.recorded_date) > MIN(pdm.recorded_date) THEN (ARRAY_AGG(pdm.daily_save_velocity ORDER BY pdm.recorded_date DESC))[1] ELSE NULL END AS daily_save_velocity,
-      CASE WHEN COUNT(*) >= 2 AND MAX(pdm.recorded_date) > MIN(pdm.recorded_date) THEN (ARRAY_AGG(pdm.daily_repin_velocity ORDER BY pdm.recorded_date DESC))[1] ELSE NULL END AS daily_repin_velocity
-    FROM pins_daily_metrics pdm
-    WHERE (${ump}.first_discovered_at AT TIME ZONE 'UTC')::date < (${ksp}.first_seen_at AT TIME ZONE 'UTC')::date
-      AND (${ksp}.first_seen_at AT TIME ZONE 'UTC')::date < (NOW() AT TIME ZONE 'UTC')::date
-      AND pdm.pin_id = ${ksp}.pin_id
-      AND pdm.recorded_date >= (${ksp}.first_seen_at AT TIME ZONE 'UTC')::date
-  ) ${lat} ON TRUE`;
-  return { selectColsSql: makeRawFragment(sql, selectParts.join(',\n        ')), joinLateralSql: makeRawFragment(sql, lateralSql) };
 }
 
 /**
@@ -307,17 +304,17 @@ export function shardModSql(sql, colExpr, workerIndex, workerTotal) {
     : NaN;
 
   if (hasExplicitIndex && (!Number.isFinite(parsedIdx) || !Number.isInteger(parsedIdx) || parsedIdx < 0)) {
-    return makeRawFragment(sql, 'FALSE');
+    return makeRawSqlFragment(sql, 'FALSE');
   }
 
   const wIdx = hasExplicitIndex ? parsedIdx : 0;
 
   if (wTotal <= 1) {
-    return wIdx === 0 ? makeRawFragment(sql, 'TRUE') : makeRawFragment(sql, 'FALSE');
+    return wIdx === 0 ? makeRawSqlFragment(sql, 'TRUE') : makeRawSqlFragment(sql, 'FALSE');
   }
 
   if (wIdx >= wTotal) {
-    return makeRawFragment(sql, 'FALSE');
+    return makeRawSqlFragment(sql, 'FALSE');
   }
 
   if (wTotal === 20) {
@@ -341,7 +338,7 @@ export function shardModSql(sql, colExpr, workerIndex, workerTotal) {
       if ((b % wTotal) === wIdx) buckets.push(b);
     }
     if (buckets.length === 0) {
-      return makeRawFragment(sql, 'FALSE');
+      return makeRawSqlFragment(sql, 'FALSE');
     }
     if (typeof sql === 'function' && typeof sql.unsafe === 'function') {
       return sql`((ABS(hashtext(${sql.unsafe(cleanCol)}::text)::bigint) % 20) = ANY(${buckets}::bigint[]))`;

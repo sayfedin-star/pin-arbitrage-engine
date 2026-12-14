@@ -91,11 +91,8 @@ jobs:
           key: ${{ runner.os }}-node22-nm-${{ hashFiles('package-lock.json', 'scripts/patch-postgres.mjs') }}
 
       - name: 3. Install dependencies & verify postgres patch
-        run: |
-          if [ "${{ steps.nm-cache.outputs.cache-hit }}" != "true" ]; then
-            npm ci --prefer-offline --no-audit --no-fund || npm install --no-audit --no-fund
-          fi
-          node scripts/patch-postgres.mjs
+        if: steps.nm-cache.outputs.cache-hit != 'true'
+        run: npm ci --prefer-offline --no-audit --no-fund || npm install --no-audit --no-fund
 
       - name: 3b. Setup InstaBox DB Tunnel (410m Guard + Cloudflare Access Headers)
         uses: ./.github/actions/setup-instabox-db
@@ -170,11 +167,8 @@ jobs:
           key: ${{ runner.os }}-node22-nm-${{ hashFiles('package-lock.json', 'scripts/patch-postgres.mjs') }}
 
       - name: 3. Install dependencies & verify postgres patch
-        run: |
-          if [ "${{ steps.nm-cache.outputs.cache-hit }}" != "true" ]; then
-            npm ci --prefer-offline --no-audit --no-fund || npm install --no-audit --no-fund
-          fi
-          node scripts/patch-postgres.mjs
+        if: steps.nm-cache.outputs.cache-hit != 'true'
+        run: npm ci --prefer-offline --no-audit --no-fund || npm install --no-audit --no-fund
 
       - name: 3b. Setup InstaBox DB Tunnel
         uses: ./.github/actions/setup-instabox-db
@@ -250,11 +244,8 @@ jobs:
           key: ${{ runner.os }}-node22-nm-${{ hashFiles('package-lock.json', 'scripts/patch-postgres.mjs') }}
 
       - name: 3. Install dependencies & verify postgres patch
-        run: |
-          if [ "${{ steps.nm-cache.outputs.cache-hit }}" != "true" ]; then
-            npm ci --prefer-offline --no-audit --no-fund || npm install --no-audit --no-fund
-          fi
-          node scripts/patch-postgres.mjs
+        if: steps.nm-cache.outputs.cache-hit != 'true'
+        run: npm ci --prefer-offline --no-audit --no-fund || npm install --no-audit --no-fund
 
       - name: 3b. Setup InstaBox DB Tunnel
         uses: ./.github/actions/setup-instabox-db

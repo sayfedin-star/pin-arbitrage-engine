@@ -16,16 +16,13 @@ import {
   isStatementTimeoutError
 } from '../../src/db/client.mjs';
 import { ingestPinsBatch } from '../../src/modules/pins/repository.mjs';
-import {
-  displaceTombstonedSerpPositionsTx,
-  resolveCanonicalDeletedStatus
-} from '../../src/modules/pins/catalog-hydration.mjs';
-import { calculateRollingGainsFromSnapshots } from '../../src/lib/math.mjs';
+import { tombstoneMasterPins } from '../../src/modules/pins/tombstone.mjs';
+import { calculateRollingGainsFromSnapshots } from '../../src/lib/math-rolling-gains.mjs';
 import {
   MAX_VISUAL_ANNOTATION_TAGS,
-  buildRichPinMetadataPayload,
   sanitizeVisualAnnotations
-} from '../../src/domain/pin-intelligence.mjs';
+} from '../../src/domain/pin-intelligence-titles.mjs';
+import { buildRichPinMetadataPayload } from '../../src/domain/pin-intelligence-meta.mjs';
 import { isPinConfirmedDeleted } from './keyword-velocity-guard.mjs';
 
 let defaultSqlHandle = null;
@@ -146,51 +143,8 @@ function isFlushPinConfirmedDeleted(sp) {
 
 async function stampDeletedPinsTx(tx, deletedSlice) {
   if (!Array.isArray(deletedSlice) || deletedSlice.length === 0) return 0;
-  const byId = new Map();
-  for (const sp of deletedSlice) {
-    const pid = String(sp?.pin_id || '').trim();
-    if (!/^\d{10,30}$/.test(pid) || byId.has(pid)) continue;
-    const meta = (sp.extra_meta && typeof sp.extra_meta === 'object') ? sp.extra_meta : (sp.metadata || {});
-    byId.set(pid, {
-      pin_id: pid,
-      deleted_status: resolveCanonicalDeletedStatus(sp),
-      deleted_at: String(meta.deleted_at || sp.deleted_at || new Date().toISOString())
-    });
-  }
-  const deletedRows = Array.from(byId.values()).sort((a, b) => a.pin_id.localeCompare(b.pin_id));
-  if (deletedRows.length === 0) return 0;
-  await tx`
-    UPDATE universal_master_pins ump
-    SET
-      daily_save_velocity = NULL,
-      daily_repin_velocity = NULL,
-      delta_saves_24h = NULL,
-      delta_repins_24h = NULL,
-      gains_5d = NULL,
-      gains_7d = NULL,
-      gains_10d = NULL,
-      gains_15d = NULL,
-      metadata = (CASE WHEN jsonb_typeof(ump.metadata) = 'object' THEN ump.metadata ELSE '{}'::jsonb END)
-        || jsonb_build_object(
-          'is_deleted', true,
-          'deleted_status', COALESCE(NULLIF(BTRIM(u.deleted_status), ''), 'archived_404'),
-          'deleted_at', COALESCE(
-            CASE WHEN jsonb_typeof(ump.metadata) = 'object' THEN NULLIF(BTRIM(ump.metadata->>'deleted_at'), '') ELSE NULL END,
-            NULLIF(BTRIM(u.deleted_at), ''),
-            to_char(NOW() AT TIME ZONE 'UTC', 'YYYY-MM-DD"T"HH24:MI:SS.MS"Z"')
-          )
-        ),
-      last_scraped_at = NOW(),
-      updated_at = NOW()
-    FROM jsonb_to_recordset(${jsonbParam(tx, deletedRows)}) AS u(
-      pin_id text,
-      deleted_status text,
-      deleted_at text
-    )
-    WHERE ump.pin_id = u.pin_id;
-  `;
-  await displaceTombstonedSerpPositionsTx(tx, deletedRows.map((r) => r.pin_id));
-  return deletedRows.length;
+  const res = await tombstoneMasterPins(tx, deletedSlice, { inTransaction: true, displaceSerp: true });
+  return res.pinIds.length;
 }
 
 async function flushSingleChunk(activeSql, batchSlice, { kw, signal, todayUtcIso, workspaceId }) {

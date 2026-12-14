@@ -7,9 +7,9 @@
 
 import { describe, it } from 'node:test';
 
-import { runPhase4A7OwnershipGuardsTests } from './helpers/t11-ownership-guards-tests.mjs';
 import { runPhase4A7OrphanReapingTests } from './helpers/t11-orphan-reaping-tests.mjs';
 import {
+  runPhase4A7OwnershipGuardsTests,
   runPhase4A7WireSanitizerInvariantsTests,
   runPhase4A7OutboundWireSweepTests,
   runPhase4A7BoardMatcherTests

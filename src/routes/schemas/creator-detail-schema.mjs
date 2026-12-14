@@ -1,252 +1,133 @@
 /**
  * src/routes/schemas/creator-detail-schema.mjs
  *
- * Layer-5a zero-import `fast-json-stringify` JSON Response Schema for `GET /api/creators/detail`.
+ * Layer-5a `fast-json-stringify` JSON Response Schema for `GET /api/creators/detail`.
  * Strictly enforces `additionalProperties: true` and nullable union types on every object/nested object.
  */
 
-const NULLABLE_STR = { type: ['string', 'null'] };
-const NULLABLE_NUM = { type: ['number', 'null'] };
-const NULLABLE_INT = { type: ['integer', 'null'] };
-const NULLABLE_BOOL = { type: ['boolean', 'null'] };
+import {
+  BOOL,
+  STR,
+  NULLABLE_STR,
+  NULLABLE_NUM,
+  NULLABLE_INT,
+  NULLABLE_BOOL,
+  NULLABLE_STR_ARRAY,
+  FLEX_OBJ,
+  FLEX_OBJ_ARRAY,
+  propsOf,
+  openObject,
+  openArrayOf
+} from './shared-primitives.mjs';
 
-const DELTA_PAIR_SCHEMA = {
-  type: ['object', 'null'],
-  additionalProperties: true,
-  properties: {
-    change: NULLABLE_NUM,
-    percent: NULLABLE_NUM
-  }
-};
+const DELTA_PAIR_SCHEMA = openObject({
+  change: NULLABLE_NUM,
+  percent: NULLABLE_NUM
+}, { nullable: true });
 
-export const CREATOR_DETAIL_200_SCHEMA = {
-  type: 'object',
-  additionalProperties: true,
-  properties: {
-    success: { type: 'boolean' },
-    has_full_sweep: { type: 'boolean' },
-    campaign_full_sweep: NULLABLE_BOOL,
-    is_watchlisted: NULLABLE_BOOL,
-    is_paused: NULLABLE_BOOL,
-    watchlist_mode: NULLABLE_STR,
-    include_curators: NULLABLE_BOOL,
-    campaigns: { type: ['array', 'null'], items: { type: 'object', additionalProperties: true } },
-    verified_domain: NULLABLE_BOOL,
-    verified_domains: { type: ['array', 'null'], items: { type: 'string' } },
-    primary_verified_domain: NULLABLE_STR,
-    bio_domain: NULLABLE_STR,
-    is_bio_domain_verified: NULLABLE_BOOL,
-    is_bio_shared_host: NULLABLE_BOOL,
-    is_verified_merchant: NULLABLE_BOOL,
-    has_domain_dossier: NULLABLE_BOOL,
-    is_removed_404: NULLABLE_BOOL,
-    removed_at: NULLABLE_STR,
-    at_reach_cap: NULLABLE_BOOL,
-    at_views_cap: NULLABLE_BOOL,
-    total_pins: NULLABLE_INT,
-    indexed_public_pins_count: NULLABLE_INT,
-    curator_domain_pins_count: NULLABLE_INT,
-    last_pin_at: NULLABLE_STR,
-    oldest_board_at: NULLABLE_STR,
-    oldest_indexed_pin_at: NULLABLE_STR,
-    top_urls_count: NULLABLE_INT,
-    profile: {
-      type: ['object', 'null'],
-      additionalProperties: true,
-      properties: {
-        id: NULLABLE_INT,
-        username: NULLABLE_STR,
-        handle: NULLABLE_STR,
-        display_name: NULLABLE_STR,
-        avatar_url: NULLABLE_STR,
-        bio: NULLABLE_STR,
-        website_url: NULLABLE_STR,
-        website_domain: NULLABLE_STR,
-        verified_domain: NULLABLE_BOOL,
-        verified_domains: { type: ['array', 'null'], items: { type: 'string' } },
-        primary_verified_domain: NULLABLE_STR,
-        bio_domain: NULLABLE_STR,
-        is_bio_domain_verified: NULLABLE_BOOL,
-        is_bio_shared_host: NULLABLE_BOOL,
-        is_verified_merchant: NULLABLE_BOOL,
-        is_official_domain_watchlisted: NULLABLE_BOOL,
-        has_official_domain_dossier: NULLABLE_BOOL,
-        has_domain_dossier: NULLABLE_BOOL,
-        is_removed_404: NULLABLE_BOOL,
-        removed_at: NULLABLE_STR,
-        at_reach_cap: NULLABLE_BOOL,
-        at_views_cap: NULLABLE_BOOL,
-        campaigns: { type: ['array', 'null'], items: { type: 'object', additionalProperties: true } },
-        monthly_reach: NULLABLE_NUM,
-        profile_views: NULLABLE_NUM,
-        follower_count: NULLABLE_INT,
-        following_count: NULLABLE_INT,
-        total_pins: NULLABLE_INT,
-        indexed_public_pins_count: NULLABLE_INT,
-        curator_domain_pins_count: NULLABLE_INT,
-        total_boards: NULLABLE_INT,
-        boards_baseline_indexed_at: NULLABLE_STR,
-        boards_last_synced_at: NULLABLE_STR,
-        notes: NULLABLE_STR,
-        last_pin_at: NULLABLE_STR,
-        last_pin_date: NULLABLE_STR,
-        oldest_board_at: NULLABLE_STR,
-        oldest_indexed_pin_at: NULLABLE_STR,
-        last_synced_at: NULLABLE_STR,
-        created_at: NULLABLE_STR,
-        updated_at: NULLABLE_STR,
-        metadata: { type: ['object', 'null'], additionalProperties: true }
-      }
-    },
-    domains: {
-      type: ['array', 'null'],
-      items: {
-        type: 'object',
-        additionalProperties: true,
-        properties: {
-          domain: { type: 'string' },
-          is_primary: NULLABLE_BOOL,
-          is_verified_domain: NULLABLE_BOOL,
-          pin_count: NULLABLE_INT,
-          share_pct: NULLABLE_NUM,
-          total_saves: NULLABLE_INT,
-          daily_saves_velocity: NULLABLE_NUM,
-          delta_saves_24h: NULLABLE_NUM,
-          is_watchlisted: NULLABLE_BOOL,
-          has_domain_dossier: NULLABLE_BOOL
-        }
-      }
-    },
-    linkless_summary: {
-      type: ['object', 'null'],
-      additionalProperties: true,
-      properties: {
-        pin_count: NULLABLE_INT,
-        share_pct: NULLABLE_NUM
-      }
-    },
-    domain_ecosystem: {
-      type: ['object', 'null'],
-      additionalProperties: true,
-      properties: {
-        primary_domain: NULLABLE_STR,
-        official_pins: NULLABLE_INT,
-        official_saves: NULLABLE_INT,
-        official_urls: NULLABLE_INT,
-        external_pins: NULLABLE_INT,
-        external_saves: NULLABLE_INT,
-        curator_pins: NULLABLE_INT,
-        curator_saves: NULLABLE_INT,
-        ecosystem_total_pins: NULLABLE_INT,
-        ecosystem_total_saves: NULLABLE_INT,
-        ecosystem_unique_urls: NULLABLE_INT
-      }
-    },
-    account_age: {
-      type: ['object', 'null'],
-      additionalProperties: true,
-      properties: { days: NULLABLE_INT, created_at: NULLABLE_STR }
-    },
-    strategy_age: {
-      type: ['object', 'null'],
-      additionalProperties: true,
-      properties: {
-        days: NULLABLE_INT,
-        oldest_board_date: NULLABLE_STR,
-        oldest_board_at: NULLABLE_STR,
-        oldest_indexed_pin_at: NULLABLE_STR
-      }
-    },
-    engagement: {
-      type: ['object', 'null'],
-      additionalProperties: true,
-      properties: {
-        total_saves: NULLABLE_INT,
-        total_repins: NULLABLE_INT,
-        total_catalog_saves: NULLABLE_INT,
-        total_catalog_repins: NULLABLE_INT,
-        total_shares: NULLABLE_INT,
-        delta_saves_24h: NULLABLE_NUM,
-        delta_repins_24h: NULLABLE_NUM
-      }
-    },
-    pinning_velocity: {
-      type: ['object', 'null'],
-      additionalProperties: true,
-      properties: {
-        pins_per_day: NULLABLE_STR,
-        pins_added: NULLABLE_INT,
-        days_span: NULLABLE_INT,
-        pacing_estimate: NULLABLE_INT,
-        winning_pins_count: NULLABLE_INT,
-        winning_hit_rate_pct: NULLABLE_NUM,
-        pins_per_winner: NULLABLE_NUM
-      }
-    },
-    deltas: {
-      type: ['object', 'null'],
-      additionalProperties: true,
-      properties: {
-        reach: DELTA_PAIR_SCHEMA,
-        views: DELTA_PAIR_SCHEMA,
-        followers: DELTA_PAIR_SCHEMA,
-        pins: DELTA_PAIR_SCHEMA
-      }
-    },
-    snapshots: {
-      type: ['array', 'null'],
-      items: {
-        type: 'object',
-        additionalProperties: true,
-        properties: {
-          id: NULLABLE_INT,
-          competitor_id: NULLABLE_INT,
-          monthly_reach: NULLABLE_NUM,
-          profile_views: NULLABLE_NUM,
-          follower_count: NULLABLE_INT,
-          total_pins: NULLABLE_INT,
-          total_boards: NULLABLE_INT,
-          recorded_date: NULLABLE_STR,
-          metadata: { type: ['object', 'null'], additionalProperties: true },
-          created_at: NULLABLE_STR
-        }
-      }
-    },
-    boards: {
-      type: ['array', 'null'],
-      items: {
-        type: 'object',
-        additionalProperties: true,
-        properties: {
-          id: NULLABLE_INT,
-          board_id: NULLABLE_STR,
-          name: NULLABLE_STR,
-          url: NULLABLE_STR,
-          image_cover_url: NULLABLE_STR,
-          board_vase: { type: ['array', 'null'], items: { type: 'object', additionalProperties: true } },
-          pin_count: NULLABLE_INT,
-          follower_count: NULLABLE_INT,
-          section_count: NULLABLE_INT,
-          prev_pin_count: NULLABLE_INT,
-          pin_count_delta: NULLABLE_INT,
-          follower_count_delta: NULLABLE_INT,
-          section_count_delta: NULLABLE_INT,
-          prev_last_pinned_at: NULLABLE_STR,
-          first_indexed_at: NULLABLE_STR,
-          is_new_board: NULLABLE_BOOL,
-          last_metadata_synced_at: NULLABLE_STR,
-          total_saves: NULLABLE_INT,
-          total_repins: NULLABLE_INT,
-          saves_gain_last_sweep: NULLABLE_INT,
-          repins_gain_last_sweep: NULLABLE_INT,
-          pins_gain_last_sweep: NULLABLE_INT,
-          last_swept_at: NULLABLE_STR,
-          last_pinned_at: NULLABLE_STR,
-          board_created_at: NULLABLE_STR,
-          board_age_days: NULLABLE_INT,
-          created_at: NULLABLE_STR
-        }
-      }
-    }
-  }
-};
+const SHARED_CREATOR_FLAG_PROPS = propsOf(NULLABLE_BOOL, [
+  'verified_domain', 'is_bio_domain_verified', 'is_bio_shared_host',
+  'is_verified_merchant', 'has_domain_dossier', 'is_removed_404',
+  'at_reach_cap', 'at_views_cap'
+]);
+
+const SHARED_CREATOR_DOMAIN_STR_PROPS = propsOf(NULLABLE_STR, [
+  'primary_verified_domain', 'bio_domain', 'removed_at',
+  'last_pin_at', 'oldest_board_at', 'oldest_indexed_pin_at'
+]);
+
+const SHARED_CREATOR_COUNT_PROPS = propsOf(NULLABLE_INT, [
+  'total_pins', 'indexed_public_pins_count', 'curator_domain_pins_count'
+]);
+
+export const CREATOR_DETAIL_200_SCHEMA = openObject({
+  success: BOOL,
+  has_full_sweep: BOOL,
+  ...propsOf(NULLABLE_BOOL, ['campaign_full_sweep', 'is_watchlisted', 'is_paused', 'include_curators']),
+  watchlist_mode: NULLABLE_STR,
+  campaigns: FLEX_OBJ_ARRAY,
+  verified_domains: NULLABLE_STR_ARRAY,
+  ...SHARED_CREATOR_FLAG_PROPS,
+  ...SHARED_CREATOR_DOMAIN_STR_PROPS,
+  ...SHARED_CREATOR_COUNT_PROPS,
+  top_urls_count: NULLABLE_INT,
+  profile: openObject({
+    id: NULLABLE_INT,
+    ...propsOf(NULLABLE_STR, [
+      'username', 'handle', 'display_name', 'avatar_url', 'bio', 'website_url', 'website_domain',
+      'boards_baseline_indexed_at', 'boards_last_synced_at', 'notes', 'last_pin_date',
+      'last_synced_at', 'created_at', 'updated_at'
+    ]),
+    ...SHARED_CREATOR_FLAG_PROPS,
+    ...SHARED_CREATOR_DOMAIN_STR_PROPS,
+    ...SHARED_CREATOR_COUNT_PROPS,
+    verified_domains: NULLABLE_STR_ARRAY,
+    ...propsOf(NULLABLE_BOOL, ['is_official_domain_watchlisted', 'has_official_domain_dossier']),
+    campaigns: FLEX_OBJ_ARRAY,
+    ...propsOf(NULLABLE_NUM, ['monthly_reach', 'profile_views']),
+    ...propsOf(NULLABLE_INT, ['follower_count', 'following_count', 'total_boards']),
+    metadata: FLEX_OBJ
+  }, { nullable: true }),
+  domains: openArrayOf({
+    domain: STR,
+    ...propsOf(NULLABLE_BOOL, ['is_primary', 'is_verified_domain', 'is_watchlisted', 'has_domain_dossier']),
+    ...propsOf(NULLABLE_INT, ['pin_count', 'total_saves']),
+    ...propsOf(NULLABLE_NUM, ['share_pct', 'daily_saves_velocity', 'delta_saves_24h'])
+  }, { nullable: true }),
+  linkless_summary: openObject({
+    pin_count: NULLABLE_INT,
+    share_pct: NULLABLE_NUM
+  }, { nullable: true }),
+  domain_ecosystem: openObject({
+    primary_domain: NULLABLE_STR,
+    ...propsOf(NULLABLE_INT, [
+      'official_pins', 'official_saves', 'official_urls',
+      'external_pins', 'external_saves', 'curator_pins', 'curator_saves',
+      'ecosystem_total_pins', 'ecosystem_total_saves', 'ecosystem_unique_urls'
+    ])
+  }, { nullable: true }),
+  account_age: openObject({
+    days: NULLABLE_INT,
+    created_at: NULLABLE_STR
+  }, { nullable: true }),
+  strategy_age: openObject({
+    days: NULLABLE_INT,
+    ...propsOf(NULLABLE_STR, ['oldest_board_date', 'oldest_board_at', 'oldest_indexed_pin_at'])
+  }, { nullable: true }),
+  engagement: openObject({
+    ...propsOf(NULLABLE_INT, ['total_saves', 'total_repins', 'total_catalog_saves', 'total_catalog_repins', 'total_shares']),
+    ...propsOf(NULLABLE_NUM, ['delta_saves_24h', 'delta_repins_24h'])
+  }, { nullable: true }),
+  pinning_velocity: openObject({
+    pins_per_day: NULLABLE_STR,
+    ...propsOf(NULLABLE_INT, ['pins_added', 'days_span', 'pacing_estimate', 'winning_pins_count']),
+    ...propsOf(NULLABLE_NUM, ['winning_hit_rate_pct', 'pins_per_winner'])
+  }, { nullable: true }),
+  deltas: openObject({
+    reach: DELTA_PAIR_SCHEMA,
+    views: DELTA_PAIR_SCHEMA,
+    followers: DELTA_PAIR_SCHEMA,
+    pins: DELTA_PAIR_SCHEMA
+  }, { nullable: true }),
+  snapshots: openArrayOf({
+    ...propsOf(NULLABLE_INT, ['id', 'competitor_id', 'follower_count', 'total_pins', 'total_boards']),
+    ...propsOf(NULLABLE_NUM, ['monthly_reach', 'profile_views']),
+    ...propsOf(NULLABLE_STR, ['recorded_date', 'created_at']),
+    metadata: FLEX_OBJ
+  }, { nullable: true }),
+  boards: openArrayOf({
+    ...propsOf(NULLABLE_INT, [
+      'id', 'pin_count', 'follower_count', 'section_count', 'prev_pin_count',
+      'pin_count_delta', 'follower_count_delta', 'section_count_delta',
+      'total_saves', 'total_repins', 'saves_gain_last_sweep',
+      'repins_gain_last_sweep', 'pins_gain_last_sweep', 'board_age_days'
+    ]),
+    ...propsOf(NULLABLE_STR, [
+      'board_id', 'name', 'url', 'image_cover_url', 'prev_last_pinned_at',
+      'first_indexed_at', 'last_metadata_synced_at', 'last_swept_at',
+      'last_pinned_at', 'board_created_at', 'created_at'
+    ]),
+    board_vase: FLEX_OBJ_ARRAY,
+    is_new_board: NULLABLE_BOOL
+  }, { nullable: true })
+});

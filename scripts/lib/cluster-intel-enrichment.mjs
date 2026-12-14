@@ -10,8 +10,7 @@ import { isFatalPgSqlError } from '../../src/db/retry.mjs';
 import { shardModSql } from '../../src/lib/sql-guards.mjs';
 import {
   liveMasterPinPredicateSql,
-  isPinTombstoned,
-  buildCanonicalTombstoneMetadata
+  isPinTombstoned
 } from '../../src/lib/live-pin-sql.mjs';
 import {
   sleep,
@@ -20,11 +19,11 @@ import {
 } from '../../src/core/pinterest/index.mjs';
 import { redactSecrets } from '../../src/http/security-and-response.mjs';
 import { isStage1AnnotationCheckSatisfied } from '../../src/modules/workspaces/settings-helpers.mjs';
+import { upsertMasterCatalogNonDestructiveTx } from '../../src/modules/pins/catalog-hydration.mjs';
 import {
-  upsertMasterCatalogNonDestructiveTx,
-  displaceTombstonedSerpPositionsTx,
+  tombstoneMasterPins,
   resolveCanonicalDeletedStatus
-} from '../../src/modules/pins/catalog-hydration.mjs';
+} from '../../src/modules/pins/tombstone.mjs';
 import {
   fetchPinDetails,
   isConfirmedDeletedPinResponse,
@@ -151,9 +150,7 @@ export async function enrichCandidatesWithPinMetrics(seedPinId, baseHeaders, can
       if (!pid || archived404Map.has(pid)) return;
       archived404Map.set(pid, {
         pin_id: pid,
-        meta_patch: buildCanonicalTombstoneMetadata({}, new Date().toISOString(), {
-          deletedStatus: resolveCanonicalDeletedStatus(source)
-        })
+        deleted_status: resolveCanonicalDeletedStatus(source)
       });
     };
 
@@ -330,43 +327,14 @@ export async function enrichCandidatesWithPinMetrics(seedPinId, baseHeaders, can
       }
     }
 
-    const archived404Patches = Array.from(archived404Map.values()).sort((a, b) => a.pin_id.localeCompare(b.pin_id));
-    const archived404PinIds = archived404Patches.map((p) => p.pin_id);
-    if (archived404Patches.length > 0 && dbSql) {
+    const archived404Entries = Array.from(archived404Map.values()).sort((a, b) => a.pin_id.localeCompare(b.pin_id));
+    const archived404PinIds = archived404Entries.map((p) => p.pin_id);
+    if (archived404Entries.length > 0 && dbSql) {
       // Rule A (S2-1): Stamp tombstone + clear live velocities ONLY on already-cataloged UMP rows
       // (never mint ghost 0-save is_linkless stubs for uncataloged graph candidates), then prune dead edges.
-      await dbSql`
-        UPDATE universal_master_pins ump
-        SET
-          daily_save_velocity = NULL,
-          daily_repin_velocity = NULL,
-          delta_saves_24h = NULL,
-          delta_repins_24h = NULL,
-          gains_5d = NULL,
-          gains_7d = NULL,
-          gains_10d = NULL,
-          gains_15d = NULL,
-          metadata = (CASE WHEN jsonb_typeof(ump.metadata) = 'object' THEN ump.metadata ELSE '{}'::jsonb END)
-            || x.meta_patch
-            || CASE
-                 WHEN jsonb_typeof(ump.metadata) = 'object' AND NULLIF(BTRIM(ump.metadata->>'deleted_at'), '') IS NOT NULL
-                   THEN jsonb_build_object('deleted_at', ump.metadata->>'deleted_at')
-                 ELSE '{}'::jsonb
-               END,
-          last_scraped_at = NOW(),
-          updated_at = NOW()
-        FROM jsonb_to_recordset(${jsonbParam(dbSql, archived404Patches)}) AS x(pin_id text, meta_patch jsonb)
-        WHERE ump.pin_id = x.pin_id
-          AND x.pin_id ~ '^[0-9]{10,30}$'
-          AND jsonb_typeof(COALESCE(x.meta_patch, '{}'::jsonb)) = 'object';
-      `.catch((archiveErr) => {
+      await tombstoneMasterPins(dbSql, archived404Entries, { displaceSerp: true }).catch((archiveErr) => {
         if (isFatalPgSqlError(archiveErr)) throw archiveErr;
-        console.warn(`[!] Stage-2 404 archival metadata update warning: ${redactSecrets(archiveErr?.message || String(archiveErr))}`);
-      });
-
-      await displaceTombstonedSerpPositionsTx(dbSql, archived404PinIds).catch((dispErr) => {
-        if (isFatalPgSqlError(dispErr)) throw dispErr;
-        console.warn(`[!] Stage-2 404 SERP displacement warning: ${redactSecrets(dispErr?.message || String(dispErr))}`);
+        console.warn(`[!] Stage-2 404 archival tombstone warning: ${redactSecrets(archiveErr?.message || String(archiveErr))}`);
       });
 
       await dbSql`
@@ -379,7 +347,7 @@ export async function enrichCandidatesWithPinMetrics(seedPinId, baseHeaders, can
     }
 
     console.log(`[+] Successfully enriched ${enrichedBatch.length}/${candidatesNeedingEnrichment.length} candidates with authentic Pinterest repin counts.`);
-    return { total: candidatesNeedingEnrichment.length, pidgetsHits, fallbackCalls, enriched: enrichedBatch.length, catalogUpserted, archived404: archived404Patches.length, archived404PinIds, enrichedRows: enrichedBatch };
+    return { total: candidatesNeedingEnrichment.length, pidgetsHits, fallbackCalls, enriched: enrichedBatch.length, catalogUpserted, archived404: archived404Entries.length, archived404PinIds, enrichedRows: enrichedBatch };
   } catch (err) {
     if (isFatalPgSqlError(err)) throw err;
     const safeErrMsg = redactSecrets(err?.message || String(err));

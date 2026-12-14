@@ -17,7 +17,8 @@ import assert from 'node:assert/strict';
 import { createMockSql, makeTestApp, TEST_API_KEY } from './helpers/mock-harness.mjs';
 import { resolveExternalCleanDomain } from '../src/modules/pins/ingest-normalizer-fields.mjs';
 import { prepareBatchIngestionPayload } from '../src/modules/pins/ingest-normalizer.mjs';
-import { calculateRollingGainsFromSnapshots, isRepinHydrationJump } from '../src/lib/math.mjs';
+import { calculateRollingGainsFromSnapshots } from '../src/lib/math-rolling-gains.mjs';
+import { isRepinHydrationJump } from '../src/lib/math-hydration.mjs';
 import { buildCreatorPhase2FreshnessClause } from '../scripts/lib/creator-velocity-velocity.mjs';
 import { processCreatorCatalogPin } from '../scripts/lib/creator-velocity-pin-refresh.mjs';
 import {

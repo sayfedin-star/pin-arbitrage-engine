@@ -23,6 +23,10 @@ export {
   slimSerpPinMetadata
 };
 
+function statusError(status, message) {
+  return Object.assign(new Error(message), { status });
+}
+
 /**
  * Fail-closed ownership guard verifying that `keywordId` belongs to `workspaceId` via either
  * `keyword_folder_items` (grouped in a workspace folder) OR `workspace_keywords` (ungrouped).
@@ -31,21 +35,9 @@ export {
 export async function assertKeywordInWorkspace(sql, keywordId, workspaceId) {
   const kid = parseStrictPositiveInt(keywordId);
   const wid = parseStrictPositiveInt(workspaceId);
-  if (kid === null) {
-    const err = new Error('Valid numeric keyword ID is required.');
-    err.status = 400;
-    throw err;
-  }
-  if (wid === null) {
-    const err = new Error('Valid numeric workspace ID is required.');
-    err.status = 400;
-    throw err;
-  }
-  if (!sql || typeof sql !== 'function') {
-    const err = new Error(`Keyword ${kid} not found in workspace ${wid}.`);
-    err.status = 404;
-    throw err;
-  }
+  if (kid === null) throw statusError(400, 'Valid numeric keyword ID is required.');
+  if (wid === null) throw statusError(400, 'Valid numeric workspace ID is required.');
+  if (!sql || typeof sql !== 'function') throw statusError(404, `Keyword ${kid} not found in workspace ${wid}.`);
   const rows = await sql`
     WITH kw_workspaces AS (
       SELECT DISTINCT kf.workspace_id AS wid
@@ -63,19 +55,9 @@ export async function assertKeywordInWorkspace(sql, keywordId, workspaceId) {
     FROM kw_workspaces;
   `;
   const row = Array.isArray(rows) ? rows[0] : null;
-  const owned = row && 'owned' in row
-    ? Boolean(row.owned)
-    : Boolean(row && (row.keyword_id || row.id));
-  if (!owned) {
-    const err = new Error(`Keyword ${kid} not found in workspace ${wid}.`);
-    err.status = 404;
-    throw err;
-  }
-  return {
-    keyword_id: kid,
-    owned: true,
-    otherWorkspaceCount: Number(row?.other_workspace_count || 0)
-  };
+  const owned = row && 'owned' in row ? Boolean(row.owned) : Boolean(row && (row.keyword_id || row.id));
+  if (!owned) throw statusError(404, `Keyword ${kid} not found in workspace ${wid}.`);
+  return { keyword_id: kid, owned: true, otherWorkspaceCount: Number(row?.other_workspace_count || 0) };
 }
 
 /**
@@ -84,50 +66,29 @@ export async function assertKeywordInWorkspace(sql, keywordId, workspaceId) {
  */
 export async function assertKeywordsInWorkspace(sql, keywordIds = [], workspaceId) {
   const wid = parseStrictPositiveInt(workspaceId);
-  if (wid === null) {
-    const err = new Error('Valid numeric workspace ID is required.');
-    err.status = 400;
-    throw err;
-  }
+  if (wid === null) throw statusError(400, 'Valid numeric workspace ID is required.');
   if (!Array.isArray(keywordIds) || keywordIds.length === 0) return [];
-  const normalizedIds = [];
-  for (const rawId of keywordIds) {
+  const normalizedIds = keywordIds.map((rawId) => {
     const kid = parseStrictPositiveInt(rawId);
-    if (kid === null) {
-      const err = new Error('Valid numeric keyword ID is required.');
-      err.status = 400;
-      throw err;
-    }
-    normalizedIds.push(kid);
-  }
-  if (normalizedIds.length === 1) {
-    return [await assertKeywordInWorkspace(sql, normalizedIds[0], wid)];
-  }
-  if (!sql || typeof sql !== 'function') {
-    const err = new Error(`Keyword ${normalizedIds[0]} not found in workspace ${wid}.`);
-    err.status = 404;
-    throw err;
-  }
+    if (kid === null) throw statusError(400, 'Valid numeric keyword ID is required.');
+    return kid;
+  });
+  if (normalizedIds.length === 1) return [await assertKeywordInWorkspace(sql, normalizedIds[0], wid)];
+  if (!sql || typeof sql !== 'function') throw statusError(404, `Keyword ${normalizedIds[0]} not found in workspace ${wid}.`);
   const uniqueIds = Array.from(new Set(normalizedIds));
   const rows = await sql`
     SELECT DISTINCT kfi.keyword_id
     FROM keyword_folder_items kfi
     JOIN keyword_folders kf ON kf.id = kfi.folder_id
-    WHERE kf.workspace_id = ${wid}
-      AND kfi.keyword_id = ANY(${uniqueIds}::int[])
+    WHERE kf.workspace_id = ${wid} AND kfi.keyword_id = ANY(${uniqueIds}::int[])
     UNION
     SELECT DISTINCT wk.keyword_id
     FROM workspace_keywords wk
-    WHERE wk.workspace_id = ${wid}
-      AND wk.keyword_id = ANY(${uniqueIds}::int[]);
+    WHERE wk.workspace_id = ${wid} AND wk.keyword_id = ANY(${uniqueIds}::int[]);
   `;
   const ownedSet = new Set((Array.isArray(rows) ? rows : []).map((r) => Number(r?.keyword_id)).filter((n) => n > 0));
   for (const kid of normalizedIds) {
-    if (!ownedSet.has(kid)) {
-      const err = new Error(`Keyword ${kid} not found in workspace ${wid}.`);
-      err.status = 404;
-      throw err;
-    }
+    if (!ownedSet.has(kid)) throw statusError(404, `Keyword ${kid} not found in workspace ${wid}.`);
   }
   return normalizedIds.map((kid) => ({ keyword_id: kid, owned: true }));
 }
@@ -339,9 +300,9 @@ export async function ignoreAndRemoveSerpPin(sql, {
   const wid = (Number.isInteger(Number(workspaceId)) && Number(workspaceId) > 0) ? Number(workspaceId) : 1;
   const execInTx = (fn) => (inTransaction ? fn(sql) : runInTx(sql, fn));
 
-  if (normalizedPairs.length === 1) {
-    const [{ keyword_id: kid, pin_id: pid, ignored_reason: ignReason }] = normalizedPairs;
-    const deletedRows = await execInTx(async (tx) => {
+  const deletedRows = await execInTx(async (tx) => {
+    if (normalizedPairs.length === 1) {
+      const [{ keyword_id: kid, pin_id: pid, ignored_reason: ignReason }] = normalizedPairs;
       await tx`
         INSERT INTO keyword_ignored_pins (workspace_id, keyword_id, pin_id, ignored_reason, ignored_at)
         VALUES (${wid}, ${kid}, ${pid}, ${ignReason}, NOW())
@@ -349,61 +310,33 @@ export async function ignoreAndRemoveSerpPin(sql, {
           ignored_reason = EXCLUDED.ignored_reason,
           ignored_at = NOW();
       `;
-
       return await tx`
         DELETE FROM keyword_serp_positions
         WHERE workspace_id = ${wid} AND keyword_id = ${kid} AND pin_id = ${pid}
         RETURNING keyword_id, pin_id;
       `;
-    });
-
-    return {
-      deletedCount: Array.isArray(deletedRows) ? deletedRows.length : 0,
-      deletedPinIds: Array.from(new Set(
-        (Array.isArray(deletedRows) ? deletedRows : [])
-          .map((r) => String(r?.pin_id || '').trim())
-          .filter(Boolean)
-      )),
-      pairs: normalizedPairs
-    };
-  }
-
-  const deletedRows = await execInTx(async (tx) => {
+    }
     await tx`
       INSERT INTO keyword_ignored_pins (workspace_id, keyword_id, pin_id, ignored_reason, ignored_at)
       SELECT ${wid}, x.keyword_id, x.pin_id, x.ignored_reason, NOW()
-      FROM jsonb_to_recordset(${jsonbParam(tx, normalizedPairs)}) AS x(
-        keyword_id int,
-        pin_id text,
-        ignored_reason text
-      )
+      FROM jsonb_to_recordset(${jsonbParam(tx, normalizedPairs)}) AS x(keyword_id int, pin_id text, ignored_reason text)
       ORDER BY x.keyword_id ASC, x.pin_id ASC
       ON CONFLICT (workspace_id, keyword_id, pin_id) DO UPDATE SET
         ignored_reason = EXCLUDED.ignored_reason,
         ignored_at = NOW();
     `;
-
     return await tx`
       DELETE FROM keyword_serp_positions ksp
-      USING jsonb_to_recordset(${jsonbParam(tx, normalizedPairs)}) AS x(
-        keyword_id int,
-        pin_id text,
-        ignored_reason text
-      )
-      WHERE ksp.workspace_id = ${wid}
-        AND ksp.keyword_id = x.keyword_id
-        AND ksp.pin_id = x.pin_id
+      USING jsonb_to_recordset(${jsonbParam(tx, normalizedPairs)}) AS x(keyword_id int, pin_id text, ignored_reason text)
+      WHERE ksp.workspace_id = ${wid} AND ksp.keyword_id = x.keyword_id AND ksp.pin_id = x.pin_id
       RETURNING ksp.keyword_id, ksp.pin_id;
     `;
   });
 
+  const safeDeleted = Array.isArray(deletedRows) ? deletedRows : [];
   return {
-    deletedCount: Array.isArray(deletedRows) ? deletedRows.length : 0,
-    deletedPinIds: Array.from(new Set(
-      (Array.isArray(deletedRows) ? deletedRows : [])
-        .map((r) => String(r?.pin_id || '').trim())
-        .filter(Boolean)
-    )),
+    deletedCount: safeDeleted.length,
+    deletedPinIds: Array.from(new Set(safeDeleted.map((r) => String(r?.pin_id || '').trim()).filter(Boolean))),
     pairs: normalizedPairs
   };
 }

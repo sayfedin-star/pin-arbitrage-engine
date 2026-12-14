@@ -9,6 +9,7 @@
  *   swallowing real PostgreSQL errors.
  */
 
+import { toTimestampMs as parseTsMs } from '../../utils.mjs';
 import { parseStrictPositiveInt } from '../../lib/validators.mjs';
 import { redactSecrets } from '../../http/security-and-response.mjs';
 
@@ -24,26 +25,16 @@ const CONTROL_CHAR_RE = /[\r\n\0]/;
  * non-empty, free of header-injection control characters, and contains a non-empty token.
  */
 export function validateNonEmptyDecryptedCookie(cookieInput) {
+  const fail = (reason) => ({ ok: false, reason, rawCookie: '' });
   if (cookieInput && typeof cookieInput === 'object') {
-    if (cookieInput.decryptFailed === true) {
-      return { ok: false, reason: 'decrypt_failed', rawCookie: '' };
-    }
-    const inner = cookieInput.rawCookie ?? cookieInput.formattedCookie ?? '';
-    return validateNonEmptyDecryptedCookie(inner);
+    if (cookieInput.decryptFailed === true) return fail('decrypt_failed');
+    return validateNonEmptyDecryptedCookie(cookieInput.rawCookie ?? cookieInput.formattedCookie ?? '');
   }
-  if (typeof cookieInput !== 'string') {
-    return { ok: false, reason: 'empty_cookie', rawCookie: '' };
-  }
+  if (typeof cookieInput !== 'string') return fail('empty_cookie');
   const trimmed = cookieInput.trim();
-  if (!trimmed) {
-    return { ok: false, reason: 'empty_cookie', rawCookie: '' };
-  }
-  if (CONTROL_CHAR_RE.test(trimmed)) {
-    return { ok: false, reason: 'invalid_cookie_chars', rawCookie: '' };
-  }
-  if (ENCRYPTED_COOKIE_PREFIX_RE.test(trimmed)) {
-    return { ok: false, reason: 'encrypted_cookie_not_decrypted', rawCookie: '' };
-  }
+  if (!trimmed) return fail('empty_cookie');
+  if (CONTROL_CHAR_RE.test(trimmed)) return fail('invalid_cookie_chars');
+  if (ENCRYPTED_COOKIE_PREFIX_RE.test(trimmed)) return fail('encrypted_cookie_not_decrypted');
   if (trimmed.includes('=')) {
     const parts = trimmed.split(';').map((p) => p.trim()).filter(Boolean);
     let hasSessKey = false;
@@ -60,14 +51,9 @@ export function validateNonEmptyDecryptedCookie(cookieInput) {
       }
       if (val.length > 10) hasAnySubstantialToken = true;
     }
-    if (hasSessKey && !hasValidSessValue) {
-      return { ok: false, reason: 'empty_session_token', rawCookie: '' };
-    }
-    if (!hasAnySubstantialToken) {
-      return { ok: false, reason: 'empty_session_token', rawCookie: '' };
-    }
+    if ((hasSessKey && !hasValidSessValue) || !hasAnySubstantialToken) return fail('empty_session_token');
   } else if (trimmed.length <= 10) {
-    return { ok: false, reason: 'cookie_too_short', rawCookie: '' };
+    return fail('cookie_too_short');
   }
   return { ok: true, reason: 'valid', rawCookie: trimmed };
 }
@@ -85,13 +71,8 @@ function isPgProgrammingError(err) {
 }
 
 function toTimestampMs(raw) {
-  if (!raw) return 0;
-  if (raw instanceof Date) {
-    const ms = raw.getTime();
-    return Number.isFinite(ms) ? ms : 0;
-  }
-  const ms = Date.parse(String(raw));
-  return Number.isFinite(ms) ? ms : 0;
+  const ms = parseTsMs(raw);
+  return Number.isFinite(ms) && ms > 0 ? ms : 0;
 }
 
 function toIsoOrNull(raw) {
@@ -123,45 +104,38 @@ function normalizeOwnerId(ownerId) {
   return `pae-auth-${runId}-w${worker}-p${process.pid}`.slice(0, 96);
 }
 
+function handleAuthMutationError(err, wid, label, baseResult) {
+  if (isMissingAuthGuardColumnError(err)) return { ...baseResult, degraded: true, missingColumns: true };
+  if (isPgProgrammingError(err)) throw err;
+  console.warn(`[auth-session-guard] ${label} failed for ws=${wid}:`, redactSecrets(err?.message || String(err)));
+  return { ...baseResult, transient: true };
+}
+
 function formatGuardStateRow(wid, row, nowMs) {
   if (!row || typeof row !== 'object') {
     return {
-      workspaceId: wid,
-      rowFound: false,
-      cookieHealth: null,
-      leaseOwner: null,
-      leaseUntil: null,
-      leaseActive: false,
-      cooldownUntil: null,
-      cooldownActive: false,
-      cooldownRemainingSec: 0,
-      dailyDate: null,
-      dailyRequests: 0,
-      degraded: false
+      workspaceId: wid, rowFound: false, cookieHealth: null, leaseOwner: null, leaseUntil: null,
+      leaseActive: false, cooldownUntil: null, cooldownActive: false, cooldownRemainingSec: 0,
+      dailyDate: null, dailyRequests: 0, degraded: false
     };
   }
   const leaseUntilMs = toTimestampMs(row.auth_lease_until);
   const cooldownUntilMs = toTimestampMs(row.auth_cooldown_until);
   const dailyDateStr = toDateStrOrNull(row.auth_daily_date);
-  const todayUtc = new Date(nowMs).toISOString().slice(0, 10);
-  const isTodayUtc = dailyDateStr === todayUtc;
+  const isTodayUtc = dailyDateStr === new Date(nowMs).toISOString().slice(0, 10);
   const rawDaily = Number(row.auth_daily_requests);
   const dailyRequests = isTodayUtc && Number.isFinite(rawDaily) && rawDaily > 0 ? Math.floor(rawDaily) : 0;
-  const cookieHealth = row.cookie_health ? String(row.cookie_health).trim().toLowerCase() : null;
 
   return {
-    workspaceId: wid,
-    rowFound: true,
-    cookieHealth,
+    workspaceId: wid, rowFound: true,
+    cookieHealth: row.cookie_health ? String(row.cookie_health).trim().toLowerCase() : null,
     leaseOwner: row.auth_lease_owner ? String(row.auth_lease_owner) : null,
     leaseUntil: toIsoOrNull(row.auth_lease_until),
     leaseActive: Boolean(row.auth_lease_owner && leaseUntilMs > nowMs),
     cooldownUntil: toIsoOrNull(row.auth_cooldown_until),
     cooldownActive: Boolean(cooldownUntilMs > nowMs),
     cooldownRemainingSec: cooldownUntilMs > nowMs ? Math.ceil((cooldownUntilMs - nowMs) / 1000) : 0,
-    dailyDate: dailyDateStr,
-    dailyRequests,
-    degraded: false
+    dailyDate: dailyDateStr, dailyRequests, degraded: false
   };
 }
 
@@ -283,33 +257,12 @@ export async function acquireWorkspaceAuthLease(
     }
 
     const state = await getWorkspaceAuthGuardState(sql, wid, { nowMs });
-    if (!state.rowFound) {
-      return { acquired: true, degraded: true, reason: 'no_settings_row', ownerId: safeOwner, state };
-    }
-    if (state.cookieHealth && UNHEALTHY_COOKIE_STATES.has(state.cookieHealth)) {
-      return { acquired: false, reason: 'cookie_unhealthy', cookieHealth: state.cookieHealth, ownerId: safeOwner, state };
-    }
-    if (state.cooldownActive) {
-      return { acquired: false, reason: 'cooldown_active', cooldownUntil: state.cooldownUntil, ownerId: safeOwner, state };
-    }
-    if (state.dailyRequests >= safeMaxDaily) {
-      return {
-        acquired: false,
-        reason: 'daily_budget_exhausted',
-        dailyRequests: state.dailyRequests,
-        maxDailyRequests: safeMaxDaily,
-        ownerId: safeOwner,
-        state
-      };
-    }
-    return {
-      acquired: false,
-      reason: 'lease_busy',
-      leaseOwner: state.leaseOwner,
-      leaseUntil: state.leaseUntil,
-      ownerId: safeOwner,
-      state
-    };
+    if (!state.rowFound) return { acquired: true, degraded: true, reason: 'no_settings_row', ownerId: safeOwner, state };
+    const deny = (reason, extra = {}) => ({ acquired: false, reason, ownerId: safeOwner, state, ...extra });
+    if (state.cookieHealth && UNHEALTHY_COOKIE_STATES.has(state.cookieHealth)) return deny('cookie_unhealthy', { cookieHealth: state.cookieHealth });
+    if (state.cooldownActive) return deny('cooldown_active', { cooldownUntil: state.cooldownUntil });
+    if (state.dailyRequests >= safeMaxDaily) return deny('daily_budget_exhausted', { dailyRequests: state.dailyRequests, maxDailyRequests: safeMaxDaily });
+    return deny('lease_busy', { leaseOwner: state.leaseOwner, leaseUntil: state.leaseUntil });
   } catch (err) {
     if (isMissingAuthGuardColumnError(err)) {
       return { acquired: true, degraded: true, missingColumns: true, reason: 'missing_columns', ownerId: safeOwner };
@@ -340,12 +293,7 @@ export async function releaseWorkspaceAuthLease(sql, workspaceId, ownerId) {
     `;
     return { released: Array.isArray(rows) && rows.length > 0 };
   } catch (err) {
-    if (isMissingAuthGuardColumnError(err)) {
-      return { released: false, degraded: true, missingColumns: true };
-    }
-    if (isPgProgrammingError(err)) throw err;
-    console.warn(`[auth-session-guard] Lease release failed for ws=${wid}:`, redactSecrets(err?.message || String(err)));
-    return { released: false, transient: true };
+    return handleAuthMutationError(err, wid, 'Lease release', { released: false });
   }
 }
 
@@ -355,9 +303,7 @@ export async function releaseWorkspaceAuthLease(sql, workspaceId, ownerId) {
 export async function recordWorkspaceAuthRequest(sql, workspaceId, { count = 1 } = {}) {
   const wid = parseStrictPositiveInt(workspaceId);
   const safeCount = clampInt(count, 1, 1, 1000);
-  if (!wid || typeof sql !== 'function') {
-    return { ok: false, skipped: true };
-  }
+  if (!wid || typeof sql !== 'function') return { ok: false, skipped: true };
   try {
     const rows = await sql`
       UPDATE workspace_settings
@@ -373,18 +319,9 @@ export async function recordWorkspaceAuthRequest(sql, workspaceId, { count = 1 }
       RETURNING auth_daily_date, auth_daily_requests;
     `;
     const row = Array.isArray(rows) && rows[0] ? rows[0] : null;
-    return {
-      ok: true,
-      dailyDate: toDateStrOrNull(row?.auth_daily_date),
-      dailyRequests: Number(row?.auth_daily_requests || safeCount)
-    };
+    return { ok: true, dailyDate: toDateStrOrNull(row?.auth_daily_date), dailyRequests: Number(row?.auth_daily_requests || safeCount) };
   } catch (err) {
-    if (isMissingAuthGuardColumnError(err)) {
-      return { ok: false, degraded: true, missingColumns: true };
-    }
-    if (isPgProgrammingError(err)) throw err;
-    console.warn(`[auth-session-guard] Daily counter update failed for ws=${wid}:`, redactSecrets(err?.message || String(err)));
-    return { ok: false, transient: true };
+    return handleAuthMutationError(err, wid, 'Daily counter update', { ok: false });
   }
 }
 
@@ -398,9 +335,7 @@ export async function recordWorkspaceAuthCooldown(
   { status = 429, retryAfterSec = DEFAULT_COOLDOWN_SEC, reason = '' } = {}
 ) {
   const wid = parseStrictPositiveInt(workspaceId);
-  if (!wid || typeof sql !== 'function') {
-    return { ok: false, skipped: true };
-  }
+  if (!wid || typeof sql !== 'function') return { ok: false, skipped: true };
   const safeSec = clampInt(retryAfterSec, DEFAULT_COOLDOWN_SEC, 15, 3600);
   const safeStatus = clampInt(status, 429, 400, 599);
   const safeReason = redactSecrets(String(reason || `HTTP_${safeStatus}_AUTH_COOLDOWN`)).slice(0, 128);
@@ -420,18 +355,10 @@ export async function recordWorkspaceAuthCooldown(
     `;
     const row = Array.isArray(rows) && rows[0] ? rows[0] : null;
     return {
-      ok: true,
-      status: safeStatus,
-      retryAfterSec: safeSec,
-      reason: safeReason,
+      ok: true, status: safeStatus, retryAfterSec: safeSec, reason: safeReason,
       cooldownUntil: toIsoOrNull(row?.auth_cooldown_until) || new Date(Date.now() + safeSec * 1000).toISOString()
     };
   } catch (err) {
-    if (isMissingAuthGuardColumnError(err)) {
-      return { ok: false, degraded: true, missingColumns: true };
-    }
-    if (isPgProgrammingError(err)) throw err;
-    console.warn(`[auth-session-guard] Cooldown update failed for ws=${wid}:`, redactSecrets(err?.message || String(err)));
-    return { ok: false, transient: true };
+    return handleAuthMutationError(err, wid, 'Cooldown update', { ok: false });
   }
 }

@@ -10,8 +10,7 @@
 import assert from 'node:assert/strict';
 
 import { deleteWorkspace } from '../../src/modules/workspaces/context.mjs';
-import { createMockSql, makeTestApp } from './mock-harness.mjs';
-import { WS_HEADERS } from './t11-ownership-guards-tests.mjs';
+import { createMockSql, makeTestApp, makeWsHeaders as WS_HEADERS } from './mock-harness.mjs';
 
 export async function runPhase4A7OrphanReapingTests() {
   const state = {

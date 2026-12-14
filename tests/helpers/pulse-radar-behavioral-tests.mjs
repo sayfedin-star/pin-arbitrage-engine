@@ -12,12 +12,11 @@ import { getGlobal24hPulseService } from '../../src/modules/pulse/service.mjs';
 import { invalidateGlobalPulseCache, pulseMemoryCache } from '../../src/lib/cache-registry.mjs';
 import {
   safeNullableNum,
-  activePinSortComparator,
   fastParseIsoDateMs,
   makeActivePinSortComparator,
   mergePinIntoMap
 } from '../../src/modules/pulse/pulse-normalizers.mjs';
-import { queryActiveSerp, queryKPIs } from '../../src/modules/pulse/pulse-queries.mjs';
+import { querySinglePassBreakoutRadar } from '../../src/modules/pulse/pulse-single-pass-sql.mjs';
 import {
   formatPinSummary,
   assemblePulsePayload,
@@ -36,7 +35,7 @@ export async function runPulseServiceAndNormalizerTests() {
   const sorted = [
     { pin_id: '1', daily_save_velocity: 5, save_count: 100 },
     { pin_id: '2', daily_save_velocity: 40, save_count: 500 }
-  ].sort(activePinSortComparator);
+  ].sort(makeActivePinSortComparator('24h'));
   assert.equal(sorted[0].pin_id, '2');
 
   const sorted7d = [
@@ -51,14 +50,12 @@ export async function runPulseServiceAndNormalizerTests() {
   assert.equal(Boolean(extSummary.is_domainless_viral), false);
   assert.equal(extSummary.destination_url, 'https://youtube.com/a');
 
-  const kpiSql = createMockSql(() => [{ active_pins_24h: 1, active_domains_24h: 1, active_creators_24h: 1, avg_velocity_24h: 1, max_velocity_24h: 1, total_delta_saves_24h: 1 }]);
-  await queryKPIs(kpiSql, 13, 1);
-  assert.ok(kpiSql.calls[0].sql.includes("THEN 'uploaded by user'"));
-  assert.equal(kpiSql.calls[0].sql.includes("'Uploaded by user'"), false);
-
-  const serpSql = createMockSql(() => []);
-  await queryActiveSerp(serpSql, null, 1);
-  assert.ok(serpSql.calls.some((c) => /ump\.is_hydrated/i.test(c.sql)));
+  const radarSql = createMockSql(() => []);
+  await querySinglePassBreakoutRadar(radarSql, { wid: 1, folderIdNum: 13, windowParam: '24h' });
+  const radarCall = radarSql.calls.find((c) => !/SET LOCAL jit/i.test(c.sql));
+  assert.ok(radarCall.sql.includes("THEN 'uploaded by user'"));
+  assert.equal(radarCall.sql.includes("'Uploaded by user'"), false);
+  assert.ok(/ump\.is_hydrated/i.test(radarCall.sql));
 
   const pinMap = new Map();
   mergePinIntoMap(pinMap, { pin_id: '100000000002', save_count: 0, is_hydrated: true }, 'active_serp');

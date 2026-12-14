@@ -14,7 +14,7 @@ import {
   normalizeNewbornSettings,
   evaluateAutomationSchedule,
   getNewbornSettings,
-  updateNewbornSettings
+  stampAutomationRunTimestamp
 } from '../../src/modules/newborn/settings.mjs';
 import * as intelligenceMod from '../../src/modules/newborn/intelligence.mjs';
 import {
@@ -69,9 +69,19 @@ import {
   computeEstimatedPinBudget,
   resolveExecutionMode
 } from '../../src/routes/newborn-helpers.mjs';
-import { createMockSql, createMockFetchRouter } from './mock-harness.mjs';
+import { TEST_API_KEY, createMockSql, createMockFetchRouter, makeTestApp } from './mock-harness.mjs';
 
 export const RETIRED_TABLE_RE = /\b(newborn_candidates|newborn_rookie_accounts|newborn_daily_anchors|app_settings|keyword_guided_capsules|seed_guided_search_capsules)\b/i;
+export const TWO_WS = [
+  { id: 1, name: 'Default', slug: 'default', icon: 'briefcase', is_default: true, campaign_count: 0 },
+  { id: 2, name: 'WS2', slug: 'ws-2', icon: 'flame', is_default: false, campaign_count: 0 }
+];
+export const GH_ENV = { GITHUB_TOKEN: 'ghp_tok', GITHUB_REPOSITORY: 'owner/repo' };
+export const wsHeaders = (wid = 2) => ({ 'x-api-key': TEST_API_KEY, 'x-workspace-id': String(wid), 'content-type': 'application/json' });
+export async function withApp(opts, fn) {
+  const app = makeTestApp(opts);
+  try { return await fn(app); } finally { await app.close(); }
+}
 
 export async function runNewbornSettingsAndScoringTests() {
   // 1. Default surface states: Search, Idea Page, Boards, Related Pins ON; Home Feed OFF
@@ -124,7 +134,7 @@ export async function runNewbornSettingsAndScoringTests() {
   const loaded = await getNewbornSettings(settingsSql, { workspaceId: 2 });
   assert.equal(loaded.qualification.max_age_days, 14);
   assert.equal(loaded.qualification.min_repin_count, 35);
-  await updateNewbornSettings(settingsSql, { qualification: { max_age_days: 21 } }, { workspaceId: 2 });
+  await stampAutomationRunTimestamp(settingsSql, 'discovery', '2026-05-01T12:00:00Z', { workspaceId: 2 });
   assert.ok(settingsSql.calls.some((c) => /INSERT INTO workspace_settings/i.test(c.sql) && c.values.includes(2)));
   assert.equal(settingsSql.calls.some((c) => RETIRED_TABLE_RE.test(c.sql)), false);
 

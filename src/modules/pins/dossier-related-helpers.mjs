@@ -7,7 +7,7 @@
 import { parseJsonArray } from '../../utils.mjs';
 import { toNullableNumber as toNullableNum } from '../../lib/validators.mjs';
 import { decodeHtmlEntities } from '../../domain/normalizers.mjs';
-import { normalizeCleanDomain } from '../../domain/pin-intelligence.mjs';
+import { normalizeCleanDomain } from '../../domain/pin-intelligence-domain.mjs';
 import { isAiVisionCaptionTitle } from '../../domain/pin-title-engine.mjs';
 import { sanitizeDestinationUrl, sanitizeHttpUrl } from '../../domain/wire-sanitizer.mjs';
 

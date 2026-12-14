@@ -1,11 +1,139 @@
 /**
  * Keywords Dashboard View (src/ui/keywords/keywords-dashboard-view.mjs)
- * Calm Slate Monochrome header, telemetry strip, filters, table & modular intake modal.
+ * Calm Slate Monochrome header, telemetry strip, filters, table & pagination.
  */
-import { getKeywordsDashboardTableHtml } from './keywords-dashboard-table.mjs';
 
 const SEC_BTN = 'px-3 py-1.5 rounded-lg text-xs font-medium kw-btn inline-flex items-center gap-1.5 kw-rf';
 const FILTER_SEL = 'px-2.5 py-1.5 rounded-lg kw-inp kw-t text-xs cursor-pointer kw-rf';
+
+function renderKeywordsDashboardTableHtml() {
+  return `      <section id="keywords-dashboard-table" class="rounded-2xl kw-s shadow-xs overflow-hidden">
+        <div class="overflow-x-auto">
+          <table class="w-full text-left border-collapse">
+            <thead>
+              <tr class="table-sticky-header kw-w border-b kw-b text-[11px] font-semibold uppercase tracking-wider kw-m kw-n">
+                <th class="py-3 px-3.5 w-10 text-center">
+                  <input type="checkbox" aria-label="Select all visible keywords" @click="toggleSelectAllDashboardKeywords()"
+                         :checked="paginatedDashboardKeywords.length > 0 && paginatedDashboardKeywords.every(k => isDashboardKeywordSelected(k.id))"
+                         class="w-3.5 h-3.5 rounded text-slate-900 border-slate-300 dark:border-slate-700 cursor-pointer">
+                </th>
+                <th x-show="visibleColumns.preview" class="py-3 px-3 w-14">Preview</th>
+                <th x-show="visibleColumns.keyword" class="py-3 px-4 min-w-[240px]">Keyword &amp; Campaigns</th>
+                <th x-show="visibleColumns.total_pins" class="py-3 px-3 w-36">SERP Breakdown</th>
+                <th x-show="visibleColumns.status" class="py-3 px-3 w-24 text-center">Status</th>
+                <th x-show="visibleColumns.created_at" class="py-3 px-3 w-32">Date Added</th>
+                <th x-show="visibleColumns.last_crawled" class="py-3 px-3 w-32">Last Crawled</th>
+              </tr>
+            </thead>
+            <tbody class="divide-y kw-d text-xs">
+              <template x-if="isKeywordsLoading">
+                <template x-for="i in [1, 2, 3, 4, 5]" :key="i">
+                  <tr class="animate-pulse">
+                    <td class="py-3.5 px-3.5 text-center"><div class="w-3.5 h-3.5 bg-slate-200 dark:bg-slate-800 rounded mx-auto"></div></td>
+                    <td x-show="visibleColumns.preview" class="py-3.5 px-3"><div class="w-10 h-14 bg-slate-200 dark:bg-slate-800 rounded-lg"></div></td>
+                    <td x-show="visibleColumns.keyword" class="py-3.5 px-4"><div class="h-3.5 w-36 bg-slate-200 dark:bg-slate-800 rounded"></div></td>
+                    <td x-show="visibleColumns.total_pins" class="py-3.5 px-3"><div class="h-4 w-24 bg-slate-200 dark:bg-slate-800 rounded"></div></td>
+                    <td x-show="visibleColumns.status" class="py-3.5 px-3 text-center"><div class="h-5 w-14 bg-slate-200 dark:bg-slate-800 rounded-full mx-auto"></div></td>
+                    <td x-show="visibleColumns.created_at" class="py-3.5 px-3"><div class="h-3 w-16 bg-slate-200 dark:bg-slate-800 rounded"></div></td>
+                    <td x-show="visibleColumns.last_crawled" class="py-3.5 px-3"><div class="h-3 w-16 bg-slate-200 dark:bg-slate-800 rounded"></div></td>
+                  </tr>
+                </template>
+              </template>
+
+              <template x-if="!isKeywordsLoading">
+                <template x-for="kw in paginatedDashboardKeywords" :key="kw.id">
+                  <tr class="hover:bg-slate-50 dark:hover:bg-slate-800/40 transition-colors group cursor-pointer" tabindex="0"
+                      :class="isDashboardKeywordSelected(kw.id) ? 'bg-slate-100/80 dark:bg-slate-800/60' : ''"
+                      @click="switchToSerpStudio(kw)" @keydown.enter.prevent="switchToSerpStudio(kw)">
+                    <td class="py-3 px-3.5 text-center" @click.stop>
+                      <input type="checkbox" :aria-label="'Select keyword ' + kw.keyword" :checked="isDashboardKeywordSelected(kw.id)" @click="toggleDashboardKeywordSelection(kw.id)" class="w-3.5 h-3.5 rounded text-slate-900 border-slate-300 dark:border-slate-700 cursor-pointer">
+                    </td>
+                    <td x-show="visibleColumns.preview" class="py-3 px-3">
+                      <div class="w-10 h-14 rounded-lg overflow-hidden kw-p relative" @mouseenter="openHoverPreview(kw.top_pin_image, kw.top_pin_title || kw.keyword, decodeText(kw.keyword), $event)" @mouseleave="closeHoverPreview()">
+                        <template x-if="kw.top_pin_image"><img :src="safeUrl(kw.top_pin_image)" alt="" class="w-full h-full object-cover" onerror="window.handlePinImgError&&window.handlePinImgError(this)"></template>
+                        <template x-if="!kw.top_pin_image"><div class="w-full h-full flex items-center justify-center"><i data-lucide="image" class="w-3.5 h-3.5 kw-m" aria-hidden="true"></i></div></template>
+                      </div>
+                    </td>
+                    <td x-show="visibleColumns.keyword" class="py-3 px-4 min-w-[240px]">
+                      <div class="space-y-1">
+                        <span class="font-semibold kw-i group-hover:underline text-sm capitalize block leading-snug" x-text="decodeText(kw.keyword)"></span>
+                        <div class="flex flex-wrap items-center gap-1.5">
+                          <span class="px-1.5 py-0.5 rounded text-[10px] kw-n font-medium kw-p" x-text="decodeText(kw.category || 'General')"></span>
+                          <span class="px-1.5 py-0.5 rounded text-[10px] kw-n font-medium kw-w kw-m" x-text="'Vol: ' + formatKeywordSearchVolume(kw)"></span>
+                          <template x-for="f in getKeywordFolders(kw)" :key="f.id">
+                            <button type="button" @click.stop="activeFolderId ? (String(f.id) !== String(activeFolderId) ? (window.location.href = '/campaigns/' + encodeURIComponent(f.id) + '/keywords') : null) : filterByFolder(f.id)"
+                                    class="px-1.5 py-0.5 rounded text-[10px] font-medium kw-n kw-w kw-t hover:bg-slate-100 dark:hover:bg-slate-800 inline-flex items-center gap-1 cursor-pointer kw-rf">
+                              <i data-lucide="folder" class="w-2.5 h-2.5 kw-m shrink-0" aria-hidden="true"></i>
+                              <span class="max-w-[110px] truncate" x-text="decodeText(f.name)"></span>
+                            </button>
+                          </template>
+                          <template x-if="getKeywordFolders(kw).length === 0">
+                            <button type="button" @click.stop="openQuickFolderModal(kw)" class="px-1.5 py-0.5 rounded text-[10px] kw-n kw-m hover:text-slate-900 dark:hover:text-slate-100 border border-dashed border-slate-300 dark:border-slate-700 inline-flex items-center gap-1 cursor-pointer kw-rf">
+                              <i data-lucide="folder-plus" class="w-2.5 h-2.5" aria-hidden="true"></i><span>Assign</span>
+                            </button>
+                          </template>
+                        </div>
+                      </div>
+                    </td>
+                    <td x-show="visibleColumns.total_pins" class="py-3 px-3 kw-n">
+                      <div class="space-y-1.5 min-w-[120px]">
+                        <div class="flex items-center justify-between text-[11px]">
+                          <div class="flex items-center gap-1"><span class="font-semibold kw-i" x-text="(kw.active_pins_count ?? 0) + ' Act'"></span><span class="kw-m">&middot;</span><span class="kw-m" x-text="(kw.displaced_pins_count || 0) + ' Vault'"></span></div>
+                          <span class="text-[10px] kw-m" x-text="formatNumber(getKeywordTotalPins(kw))"></span>
+                        </div>
+                        <div class="w-full h-1.5 bg-slate-200 dark:bg-slate-800 rounded-full overflow-hidden flex"><div class="bg-slate-900 dark:bg-slate-100 h-full" :style="{ width: getActiveSerpPercentage(kw) + '%' }"></div></div>
+                      </div>
+                    </td>
+                    <td x-show="visibleColumns.status" class="py-3 px-3 text-center" @click.stop>
+                      <button type="button" @click="toggleKeywordStatus(kw)" class="inline-flex items-center gap-1.5 px-2 py-0.5 rounded-full text-[11px] kw-n font-medium cursor-pointer kw-rf" :class="kw.is_active !== false ? 'kw-pri' : 'kw-p'">
+                        <span x-text="kw.is_active !== false ? 'Active' : 'Paused'"></span>
+                      </button>
+                    </td>
+                    <td x-show="visibleColumns.created_at" class="py-3 px-3 kw-n text-xs"><span class="font-medium kw-t block" x-text="kw._relativeCreatedAt || formatRelativeTime(kw.created_at)"></span><span class="text-[10px] kw-m block truncate" x-text="kw._formattedCreatedAt || formatLocaleDate(kw.created_at)"></span></td>
+                    <td x-show="visibleColumns.last_crawled" class="py-3 px-3 kw-n text-xs"><span class="font-medium kw-t block" x-text="kw._relativeCrawledAt || formatRelativeTime(kw.last_crawled_at)"></span><span class="text-[10px] kw-m block truncate" x-text="kw._formattedCrawledAt || formatLocaleDate(kw.last_crawled_at)"></span></td>
+                  </tr>
+                </template>
+              </template>
+
+              <template x-if="!isKeywordsLoading && (!filteredDashboardKeywords || filteredDashboardKeywords.length === 0)">
+                <tr>
+                  <td :colspan="activeVisibleColumnCount" class="py-14 text-center">
+                    <div class="max-w-md mx-auto space-y-3 p-4">
+                      <h3 class="text-sm font-semibold kw-i">No Tracked Keywords Found</h3>
+                      <p class="text-xs kw-m">Launch Keyword Intake to expand seeds across 4 sources and track SERP rankings or newborn discoveries.</p>
+                      <button type="button" @click="openIntakeModal()" class="px-4 py-2 rounded-xl kw-pri text-xs font-semibold kw-rf">Add Keywords</button>
+                    </div>
+                  </td>
+                </tr>
+              </template>
+            </tbody>
+          </table>
+        </div>
+
+        <template x-if="!isKeywordsLoading && filteredDashboardKeywords && filteredDashboardKeywords.length > 0">
+          <div class="px-4 py-3 border-t kw-b kw-w flex flex-col sm:flex-row items-center justify-between gap-3 text-xs kw-n">
+            <div class="flex flex-wrap items-center gap-3 kw-m text-[11px]">
+              <span x-text="'Showing ' + dashboardRangeStart + '–' + dashboardRangeEnd + ' of ' + filteredDashboardKeywords.length + ' keywords'"></span>
+              <select x-model="dashboardPageSize" @change="dashboardPage = 1" aria-label="Keywords per page" class="px-2 py-0.5 rounded-md kw-s kw-t text-[11px] cursor-pointer kw-rf">
+                <option :value="10">10 / page</option><option :value="25">25 / page</option><option :value="50">50 / page</option><option :value="100">100 / page</option>
+              </select>
+            </div>
+            <template x-if="dashboardTotalPages > 1">
+              <div class="flex items-center gap-1">
+                <button type="button" @click="setDashboardPage(effectiveDashboardPage - 1)" :disabled="effectiveDashboardPage <= 1" aria-label="Previous page" class="px-2.5 py-1 rounded-lg kw-btn disabled:opacity-40 kw-rf">Prev</button>
+                <template x-for="(p, pIdx) in dashboardPageNumbers" :key="'p-' + pIdx + '-' + p">
+                  <div>
+                    <span x-show="p === '...'" class="px-1.5 kw-m">...</span>
+                    <button x-show="p !== '...'" type="button" @click="setDashboardPage(p)" class="min-w-7 h-7 px-1.5 rounded-md text-xs font-medium cursor-pointer kw-rf" :class="pageBtnClass(effectiveDashboardPage === p)" x-text="p"></button>
+                  </div>
+                </template>
+                <button type="button" @click="setDashboardPage(effectiveDashboardPage + 1)" :disabled="effectiveDashboardPage >= dashboardTotalPages" aria-label="Next page" class="px-2.5 py-1 rounded-lg kw-btn disabled:opacity-40 kw-rf">Next</button>
+              </div>
+            </template>
+          </div>
+        </template>
+      </section>`;
+}
 
 export function getKeywordsDashboardViewHtml() {
   return `    <div x-show="viewModeLevel === 'dashboard'" x-cloak class="space-y-6">
@@ -114,7 +242,7 @@ export function getKeywordsDashboardViewHtml() {
         </div>
       </section>
 
-${getKeywordsDashboardTableHtml()}
+${renderKeywordsDashboardTableHtml()}
 
     </div>`;
 }

@@ -143,129 +143,87 @@ export async function fetchNewbornCandidateAccounts(sql, pinIds, { routerOptions
   const masterBatch = [];
   const wnpUpdates = [];
 
+  const pickRoundedMetric = (incoming, fallback) => (incoming != null ? Math.round(Number(incoming)) : (fallback ?? null));
+
   for (const row of workingRows) {
     const uname = row._resolved_username;
     const u = uname ? userMap.get(uname) : null;
     const hydratedAnnotations = Array.isArray(row.visual_annotations) ? sanitizeWireAnnotations(row.visual_annotations) : [];
     const hydratedShareCount = row.share_count != null ? Math.round(Number(row.share_count)) : null;
 
-    if (!u) {
-      const rescored = row._newly_hydrated ? scoreNewbornCandidate(row, settings, { nowMs }) : row;
-      const resolvedProv = row._newly_hydrated
-        ? (rescored.upload_provenance || classifyPinProvenance(row)?.upload_provenance || row.upload_provenance || null)
-        : (row.upload_provenance || null);
-
-      if (row._newly_hydrated) {
-        masterBatch.push(normalizeCandidateForMasterIngest({
-          ...row,
-          ...rescored,
-          pin_id: String(row.pin_id),
-          upload_provenance: resolvedProv,
-          board_name: row.pin_board_name || row.board_name || null,
-          board_url: formatPinterestBoardUrl(row.pin_board_url || row.board_url || '')
-        }));
-        wnpUpdates.push({
-          pin_id: String(row.pin_id),
-          is_rookie_outlier: Boolean(rescored.is_rookie_outlier),
-          outlier_ratio: rescored.outlier_ratio != null ? Number(rescored.outlier_ratio) : null,
-          golden_score: rescored.golden_score != null ? Number(rescored.golden_score) : null,
-          is_golden_pin: Boolean(rescored.is_golden_pin),
-          qualified: Boolean(rescored.qualified),
-          metadata: sanitizeForJsonb({
-            effective_creator_username: uname || row.effective_creator_username || null,
-            effective_creator_followers: row.effective_creator_followers ?? null,
-            creator_monthly_reach: row.creator_monthly_reach ?? null,
-            creator_profile_views: row.creator_profile_views ?? null,
-            creator_pin_count: row.creator_pin_count ?? null
-          })
-        });
-      }
-
-      results.push({
-        pin_id: String(row.pin_id),
-        username: uname || null,
-        fetched: false,
-        effective_creator_followers: row.effective_creator_followers ?? null,
-        creator_monthly_reach: row.creator_monthly_reach ?? null,
-        creator_profile_views: row.creator_profile_views ?? null,
-        creator_pin_count: row.creator_pin_count ?? null,
-        golden_score: rescored.golden_score ?? null,
-        is_golden_pin: Boolean(rescored.is_golden_pin),
-        qualified: Boolean(rescored.qualified),
-        title: row.title ? decodeHtmlEntities(String(row.title)) : null,
-        board_name: row.board_name ? decodeHtmlEntities(String(row.board_name)) : null,
-        share_count: hydratedShareCount,
-        raw_creation_method: row.raw_creation_method || null,
-        upload_provenance: resolvedProv,
-        is_repin: Boolean(row.is_repin),
-        is_hydrated: Boolean(row.is_hydrated),
-        visual_annotations: hydratedAnnotations
-      });
-      continue;
-    }
-
-    const enriched = {
+    const target = u ? {
       ...row,
       effective_creator_username: u.username || uname,
-      effective_creator_followers: u.follower_count != null ? Math.round(Number(u.follower_count)) : (row.effective_creator_followers ?? null),
-      creator_monthly_reach: u.monthly_reach != null ? Math.round(Number(u.monthly_reach)) : (row.creator_monthly_reach ?? null),
-      creator_profile_views: u.profile_views != null ? Math.round(Number(u.profile_views)) : (row.creator_profile_views ?? null),
-      creator_pin_count: u.pin_count != null ? Math.round(Number(u.pin_count)) : (row.creator_pin_count ?? null),
-      pinner_pin_count: u.pin_count != null ? Math.round(Number(u.pin_count)) : (row.creator_pin_count ?? null)
-    };
-    const rescored = scoreNewbornCandidate(enriched, settings, { nowMs });
-    const resolvedUploadProvenance = rescored.upload_provenance || enriched.upload_provenance || null;
+      effective_creator_followers: pickRoundedMetric(u.follower_count, row.effective_creator_followers),
+      creator_monthly_reach: pickRoundedMetric(u.monthly_reach, row.creator_monthly_reach),
+      creator_profile_views: pickRoundedMetric(u.profile_views, row.creator_profile_views),
+      creator_pin_count: pickRoundedMetric(u.pin_count, row.creator_pin_count),
+      pinner_pin_count: pickRoundedMetric(u.pin_count, row.creator_pin_count)
+    } : row;
 
-    masterBatch.push(normalizeCandidateForMasterIngest({
-      ...enriched,
-      ...rescored,
-      pin_id: String(row.pin_id),
-      upload_provenance: resolvedUploadProvenance,
-      board_name: enriched.pin_board_name || enriched.board_name || null,
-      board_url: formatPinterestBoardUrl(enriched.pin_board_url || enriched.board_url || '')
-    }));
+    const shouldPersist = Boolean(u || row._newly_hydrated);
+    const rescored = shouldPersist ? scoreNewbornCandidate(target, settings, { nowMs }) : target;
+    const resolvedProv = u
+      ? (rescored.upload_provenance || target.upload_provenance || null)
+      : (row._newly_hydrated
+        ? (rescored.upload_provenance || classifyPinProvenance(row)?.upload_provenance || row.upload_provenance || null)
+        : (row.upload_provenance || null));
 
-    wnpUpdates.push({
-      pin_id: String(row.pin_id),
-      is_rookie_outlier: Boolean(rescored.is_rookie_outlier),
-      outlier_ratio: rescored.outlier_ratio != null ? Number(rescored.outlier_ratio) : null,
-      golden_score: rescored.golden_score != null ? Number(rescored.golden_score) : null,
-      is_golden_pin: Boolean(rescored.is_golden_pin),
-      qualified: Boolean(rescored.qualified),
-      metadata: sanitizeForJsonb({
-        effective_creator_username: enriched.effective_creator_username,
-        effective_creator_followers: enriched.effective_creator_followers,
-        creator_monthly_reach: enriched.creator_monthly_reach,
-        creator_profile_views: enriched.creator_profile_views,
-        creator_pin_count: enriched.creator_pin_count,
-        pinner_pin_count: enriched.pinner_pin_count
-      })
-    });
+    if (shouldPersist) {
+      masterBatch.push(normalizeCandidateForMasterIngest({
+        ...target,
+        ...rescored,
+        pin_id: String(row.pin_id),
+        upload_provenance: resolvedProv,
+        board_name: target.pin_board_name || target.board_name || null,
+        board_url: formatPinterestBoardUrl(target.pin_board_url || target.board_url || '')
+      }));
+      wnpUpdates.push({
+        pin_id: String(row.pin_id),
+        is_rookie_outlier: Boolean(rescored.is_rookie_outlier),
+        outlier_ratio: rescored.outlier_ratio != null ? Number(rescored.outlier_ratio) : null,
+        golden_score: rescored.golden_score != null ? Number(rescored.golden_score) : null,
+        is_golden_pin: Boolean(rescored.is_golden_pin),
+        qualified: Boolean(rescored.qualified),
+        metadata: sanitizeForJsonb({
+          effective_creator_username: u ? target.effective_creator_username : (uname || row.effective_creator_username || null),
+          effective_creator_followers: target.effective_creator_followers ?? null,
+          creator_monthly_reach: target.creator_monthly_reach ?? null,
+          creator_profile_views: target.creator_profile_views ?? null,
+          creator_pin_count: target.creator_pin_count ?? null,
+          ...(u ? { pinner_pin_count: target.pinner_pin_count } : {})
+        })
+      });
+    }
 
     results.push({
       pin_id: String(row.pin_id),
-      username: enriched.effective_creator_username,
-      display_name: u.display_name ? decodeHtmlEntities(String(u.display_name)) : null,
-      avatar_url: sanitizeNewbornOptionalUrl(u.avatar_url),
-      website_url: sanitizeNewbornOptionalUrl(u.website_url),
-      fetched: true,
-      effective_creator_followers: enriched.effective_creator_followers,
-      creator_monthly_reach: enriched.creator_monthly_reach,
-      creator_profile_views: enriched.creator_profile_views,
-      creator_pin_count: enriched.creator_pin_count,
-      board_count: u.board_count ?? null,
-      is_rookie_outlier: Boolean(rescored.is_rookie_outlier),
-      outlier_ratio: rescored.outlier_ratio ?? null,
+      username: u ? target.effective_creator_username : (uname || null),
+      ...(u ? {
+        display_name: u.display_name ? decodeHtmlEntities(String(u.display_name)) : null,
+        avatar_url: sanitizeNewbornOptionalUrl(u.avatar_url),
+        website_url: sanitizeNewbornOptionalUrl(u.website_url)
+      } : {}),
+      fetched: Boolean(u),
+      effective_creator_followers: target.effective_creator_followers ?? null,
+      creator_monthly_reach: target.creator_monthly_reach ?? null,
+      creator_profile_views: target.creator_profile_views ?? null,
+      creator_pin_count: target.creator_pin_count ?? null,
+      ...(u ? {
+        board_count: u.board_count ?? null,
+        is_rookie_outlier: Boolean(rescored.is_rookie_outlier),
+        outlier_ratio: rescored.outlier_ratio ?? null
+      } : {}),
       golden_score: rescored.golden_score ?? null,
       is_golden_pin: Boolean(rescored.is_golden_pin),
       qualified: Boolean(rescored.qualified),
-      title: enriched.title ? decodeHtmlEntities(String(enriched.title)) : null,
-      board_name: enriched.board_name ? decodeHtmlEntities(String(enriched.board_name)) : null,
+      title: target.title ? decodeHtmlEntities(String(target.title)) : null,
+      board_name: target.board_name ? decodeHtmlEntities(String(target.board_name)) : null,
       share_count: hydratedShareCount,
-      raw_creation_method: enriched.raw_creation_method || null,
-      upload_provenance: resolvedUploadProvenance,
-      is_repin: Boolean(enriched.is_repin),
-      is_hydrated: Boolean(enriched.is_hydrated),
+      raw_creation_method: target.raw_creation_method || null,
+      upload_provenance: resolvedProv,
+      is_repin: Boolean(target.is_repin),
+      is_hydrated: Boolean(target.is_hydrated),
       visual_annotations: hydratedAnnotations
     });
   }

@@ -4,13 +4,6 @@
  *
  * Pre-resolves `window.__PAE_SSR_BOOTSTRAP__` asynchronously inside `src/routes/pages.mjs`
  * BEFORE invoking synchronous HTML renderers (`renderSharedDocumentHead` remains 100% sync).
- *
- * Guarantees:
- * - Authenticated studio routes only (never `/login` or unauthenticated responses)
- * - Zero secrets (`pinterest_cookie_enc`, `rawCookie`, `cookie`, `newborn_settings` strictly omitted)
- * - Warm cache-backed reads (0 uncached SQL queries on warm SSR hits)
- * - Fail-open on null/partial-mock/failing DB (never throws or blocks SSR 200)
- * - Strict inline byte cap (`<= 3,584 B` default/tight pages; `<= 7,168 B` on `/discover*`)
  */
 
 import { requestContextStorage } from '../http/security-and-response.mjs';
@@ -23,13 +16,11 @@ import {
 import { listFolderSelectors } from '../modules/keywords/folders-read.mjs';
 import { getCachedWorkspaceSettingsBootstrap } from './workspaces-settings-payload.mjs';
 import { serializeSafeJsonForInlineScript } from '../ui/client-assets.mjs';
+import { isAuthenticatedRequest, isPlainObj } from './route-helpers.mjs';
 
 const DEFAULT_INLINE_CAP_BYTES = 3584; // 3.5 KiB strict ceiling for tight-budget pages
 const DISCOVER_INLINE_CAP_BYTES = 7168; // 7.0 KiB ceiling for /discover* (26-43 KiB headroom)
-const SCRIPT_TAG_OVERHEAD_BYTES = Buffer.byteLength(
-  '\n  <script>window.__PAE_SSR_BOOTSTRAP__=;</script>',
-  'utf8'
-);
+const SCRIPT_TAG_OVERHEAD_BYTES = Buffer.byteLength('\n  <script>window.__PAE_SSR_BOOTSTRAP__=;</script>', 'utf8');
 
 const ROUTE_SLICE_POLICY = Object.freeze({
   radar: { settings: false, discoverCatalogs: false, folders: false, capBytes: DEFAULT_INLINE_CAP_BYTES },
@@ -46,9 +37,8 @@ const ROUTE_SLICE_POLICY = Object.freeze({
   domains: { settings: false, discoverCatalogs: false, folders: true, capBytes: DEFAULT_INLINE_CAP_BYTES }
 });
 
-function measureBootstrapBytes(payload) {
-  return SCRIPT_TAG_OVERHEAD_BYTES + Buffer.byteLength(serializeSafeJsonForInlineScript(payload), 'utf8');
-}
+const measureBootstrapBytes = (payload) => SCRIPT_TAG_OVERHEAD_BYTES + Buffer.byteLength(serializeSafeJsonForInlineScript(payload), 'utf8');
+const safeResolve = async (fn) => { try { return await fn(); } catch (_) { return null; } };
 
 function projectCompactWorkspaces(rawList, activeWid) {
   if (!Array.isArray(rawList) || rawList.length === 0) return null;
@@ -67,18 +57,12 @@ function projectCompactWorkspaces(rawList, activeWid) {
   }
   if (workspaces.length === 0) return null;
   const effectiveActiveId = workspaces.some((w) => w.id === activeWid) ? activeWid : workspaces[0].id;
-  return {
-    success: true,
-    active_workspace_id: effectiveActiveId,
-    workspaces
-  };
+  return { success: true, active_workspace_id: effectiveActiveId, workspaces };
 }
 
 function projectSettingsSlice(enriched, { includeDiscoverCatalogs = false } = {}) {
   if (!enriched || typeof enriched !== 'object') return null;
-  const rawSettings = (enriched.settings && typeof enriched.settings === 'object' && !Array.isArray(enriched.settings))
-    ? { ...enriched.settings }
-    : {};
+  const rawSettings = isPlainObj(enriched.settings) ? { ...enriched.settings } : {};
   delete rawSettings.pinterest_cookie_enc;
   delete rawSettings.rawCookie;
   delete rawSettings.cookie;
@@ -94,13 +78,11 @@ function projectSettingsSlice(enriched, { includeDiscoverCatalogs = false } = {}
     watchlist_pins_related_limit: enriched.watchlist_pins_related_limit,
     settings: rawSettings
   };
-
   if (includeDiscoverCatalogs) {
     if (enriched.cookie_status) slice.cookie_status = enriched.cookie_status;
     if (Array.isArray(enriched.l1_interests_catalog)) slice.l1_interests_catalog = enriched.l1_interests_catalog;
     if (Array.isArray(enriched.supported_countries)) slice.supported_countries = enriched.supported_countries;
   }
-
   return slice;
 }
 
@@ -111,7 +93,6 @@ function projectFoldersSlice(rawSelectors) {
     const id = Number(f?.id);
     if (!Number.isInteger(id) || id <= 0) continue;
     const rawSeedsCount = Number(f.pin_graph_seeds_count);
-    const pinGraphSeedsCount = Number.isFinite(rawSeedsCount) && rawSeedsCount > 0 ? Math.floor(rawSeedsCount) : 0;
     folders.push({
       id,
       name: String(f.name || ''),
@@ -119,18 +100,12 @@ function projectFoldersSlice(rawSelectors) {
       icon: String(f.icon || 'folder'),
       keyword_count: Number(f.keyword_count || 0),
       creator_count: Number(f.creator_count || 0),
-      pin_graph_seeds_count: pinGraphSeedsCount,
+      pin_graph_seeds_count: Number.isFinite(rawSeedsCount) && rawSeedsCount > 0 ? Math.floor(rawSeedsCount) : 0,
       effective_serp_top_n: Number(f.effective_serp_top_n ?? 25),
       newborn_crawl_enabled: f.newborn_crawl_enabled !== false
     });
   }
   return { success: true, folders };
-}
-
-function getSearchParamsFromRequest(request) {
-  const rawUrl = String(request?.url || '/');
-  const qIdx = rawUrl.indexOf('?');
-  return new URLSearchParams(qIdx === -1 ? '' : rawUrl.slice(qIdx + 1));
 }
 
 /**
@@ -147,20 +122,19 @@ export async function resolveAndAttachSsrBootstrap({
 } = {}) {
   const store = requestContextStorage?.getStore?.();
   if (store) store.ssrBootstrap = null;
+  if (!isAuthenticatedRequest(request)) return null;
 
-  const authMode = request?.authMode;
-  const isAuthenticated = authMode === 'api_key' || authMode === 'session' || authMode === 'dev_bypass';
-  if (!isAuthenticated) return null;
-
-  const rawPath = String(request?.url || '/').split('?')[0].toLowerCase();
-  if (rawPath === '/login') return null;
+  const rawUrl = String(request?.url || '/');
+  const qIdx = rawUrl.indexOf('?');
+  if ((qIdx === -1 ? rawUrl : rawUrl.slice(0, qIdx)).toLowerCase() === '/login') return null;
 
   const policy = ROUTE_SLICE_POLICY[routeKind] || ROUTE_SLICE_POLICY.radar;
-  const searchParams = getSearchParamsFromRequest(request);
+  const searchParams = new URLSearchParams(qIdx === -1 ? '' : rawUrl.slice(qIdx + 1));
   const fallbackWid = parseWorkspaceIdFromRequest(request, searchParams);
+  const hasSql = Boolean(sql && typeof sql === 'function');
 
   let activeWid = fallbackWid;
-  if (sql && typeof sql === 'function') {
+  if (hasSql) {
     try {
       activeWid = await resolveActiveWorkspaceId(sql, request, searchParams);
     } catch (_) {
@@ -170,47 +144,17 @@ export async function resolveAndAttachSsrBootstrap({
   if (!Number.isInteger(activeWid) || activeWid <= 0) activeWid = DEFAULT_WORKSPACE_ID;
   if (store) store.workspaceId = activeWid;
 
-  const hasSql = Boolean(sql && typeof sql === 'function');
-
   const [workspacesRaw, settingsRaw, foldersRaw] = await Promise.all([
-    (async () => {
-      try {
-        return await listWorkspaces(hasSql ? sql : null);
-      } catch (_) {
-        return null;
-      }
-    })(),
-    policy.settings
-      ? (async () => {
-          try {
-            return await getCachedWorkspaceSettingsBootstrap(hasSql ? sql : null, activeWid, { env });
-          } catch (_) {
-            return null;
-          }
-        })()
-      : Promise.resolve(null),
-    policy.folders && hasSql
-      ? (async () => {
-          try {
-            return await listFolderSelectorsFn(sql, { workspaceId: activeWid });
-          } catch (_) {
-            return null;
-          }
-        })()
-      : Promise.resolve(null)
+    safeResolve(() => listWorkspaces(hasSql ? sql : null)),
+    policy.settings ? safeResolve(() => getCachedWorkspaceSettingsBootstrap(hasSql ? sql : null, activeWid, { env })) : Promise.resolve(null),
+    policy.folders && hasSql ? safeResolve(() => listFolderSelectorsFn(sql, { workspaceId: activeWid })) : Promise.resolve(null)
   ]);
 
   const payload = { v: 1, workspace_id: activeWid, slices: {} };
-  const capBytes = policy.capBytes;
-
   const tryAddSlice = (sliceName, sliceVal) => {
     if (!sliceVal) return false;
-    const candidate = {
-      v: 1,
-      workspace_id: activeWid,
-      slices: { ...payload.slices, [sliceName]: sliceVal }
-    };
-    if (measureBootstrapBytes(candidate) <= capBytes) {
+    const candidate = { v: 1, workspace_id: activeWid, slices: { ...payload.slices, [sliceName]: sliceVal } };
+    if (measureBootstrapBytes(candidate) <= policy.capBytes) {
       payload.slices[sliceName] = sliceVal;
       return true;
     }
@@ -221,9 +165,7 @@ export async function resolveAndAttachSsrBootstrap({
   if (policy.settings && settingsRaw) {
     tryAddSlice('workspace_settings', projectSettingsSlice(settingsRaw, { includeDiscoverCatalogs: policy.discoverCatalogs }));
   }
-  if (policy.folders && foldersRaw) {
-    tryAddSlice('folders', projectFoldersSlice(foldersRaw));
-  }
+  if (policy.folders && foldersRaw) tryAddSlice('folders', projectFoldersSlice(foldersRaw));
 
   if (Object.keys(payload.slices).length === 0) return null;
   if (store) store.ssrBootstrap = payload;

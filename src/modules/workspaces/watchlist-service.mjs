@@ -9,7 +9,7 @@
  */
 
 import { runInTx } from '../../db/client.mjs';
-import { normalizeExternalDomain } from '../../domain/pin-intelligence.mjs';
+import { normalizeExternalDomain } from '../../domain/pin-intelligence-domain.mjs';
 import {
   decodeHtmlEntities,
   isValidCreatorHandle,
@@ -66,6 +66,16 @@ export function normalizeWatchlistEntityKey(entityType, rawKey) {
   return '';
 }
 
+function parseWatchlistEntityInput(entityType, entityKey) {
+  const cleanType = typeof entityType === 'string' ? entityType.trim().toLowerCase() : '';
+  if (!VALID_WATCHLIST_TYPES.includes(cleanType)) {
+    throw badWatchReq(`Invalid entity_type. Allowed values: ${VALID_WATCHLIST_TYPES.join(', ')}`);
+  }
+  const cleanKey = normalizeWatchlistEntityKey(cleanType, entityKey);
+  if (!cleanKey) throw badWatchReq(`Invalid entity_key for ${cleanType}.`);
+  return { cleanType, cleanKey };
+}
+
 export async function upsertWatchlistItem(sql, {
   workspaceId = DEFAULT_WORKSPACE_ID,
   entityType,
@@ -77,13 +87,7 @@ export async function upsertWatchlistItem(sql, {
   addedFromFolderId = null
 } = {}) {
   const wid = parsePositiveWorkspaceId(workspaceId) || DEFAULT_WORKSPACE_ID;
-  const cleanType = typeof entityType === 'string' ? entityType.trim().toLowerCase() : '';
-  if (!VALID_WATCHLIST_TYPES.includes(cleanType)) {
-    throw badWatchReq(`Invalid entity_type. Allowed values: ${VALID_WATCHLIST_TYPES.join(', ')}`);
-  }
-
-  const cleanKey = normalizeWatchlistEntityKey(cleanType, entityKey);
-  if (!cleanKey) throw badWatchReq(`Invalid entity_key for ${cleanType}.`);
+  const { cleanType, cleanKey } = parseWatchlistEntityInput(entityType, entityKey);
 
   if (cleanType === 'pin') {
     await assertPinAdmissibleInWorkspace(sql, cleanKey, wid, { throwOnMissing: true });
@@ -228,11 +232,7 @@ export async function updateWatchlistItem(sql, {
     RETURNING w.*, prior.prev_sweep_mode, prior.prev_is_paused;
   `;
 
-  if (!updated) {
-    const err = new Error(`Watchlist item #${itemId} not found in active workspace.`);
-    err.status = 404;
-    throw err;
-  }
+  if (!updated) throw badWatchReq(`Watchlist item #${itemId} not found in active workspace.`, 404);
 
   const prevMode = updated.prev_sweep_mode ?? null;
   const prevPaused = Boolean(updated.prev_is_paused);
@@ -303,13 +303,7 @@ export async function removeWatchlistItem(sql, { workspaceId = DEFAULT_WORKSPACE
 
 export async function removeWatchlistItemByEntity(sql, { workspaceId = DEFAULT_WORKSPACE_ID, entityType, entityKey } = {}) {
   const wid = parsePositiveWorkspaceId(workspaceId) || DEFAULT_WORKSPACE_ID;
-  const cleanType = typeof entityType === 'string' ? entityType.trim().toLowerCase() : '';
-  if (!VALID_WATCHLIST_TYPES.includes(cleanType)) {
-    throw badWatchReq(`Invalid entity_type. Allowed values: ${VALID_WATCHLIST_TYPES.join(', ')}`);
-  }
-
-  const cleanKey = normalizeWatchlistEntityKey(cleanType, entityKey);
-  if (!cleanKey) throw badWatchReq(`Invalid entity_key for ${cleanType}.`);
+  const { cleanType, cleanKey } = parseWatchlistEntityInput(entityType, entityKey);
 
   const deleted = await runInTx(sql, async (tx) => {
     const [deletedRow] = await tx`

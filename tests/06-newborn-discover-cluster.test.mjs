@@ -27,14 +27,14 @@ import {
 } from './helpers/t06-router-and-phase4a1-tests.mjs';
 import {
   runNewbornPhase4A2FleetDefaultTests,
-  runNewbornPhase4A3FolderGateTests
+  runNewbornPhase4A3FolderGateTests,
+  runNewbornMetadataPausedFolderTests
 } from './helpers/t06-phase4a2-4a3-tests.mjs';
 import {
-  runNewbornMetadataPausedFolderTests,
-  runNewbornPhase4A5WireSanitizerTests
-} from './helpers/t06-paused-and-phase4a5-tests.mjs';
-import { runNewbornPhase4A6SanitizerAndPromoteTests } from './helpers/t06-phase4a6-wire-tests.mjs';
-import { runWave2BDiscoverTrendsAndClusterTests } from './helpers/t06-wave2b-discover-trends-tests.mjs';
+  runNewbornPhase4A5WireSanitizerTests,
+  runNewbornPhase4A6SanitizerAndPromoteTests,
+  runWave2BDiscoverTrendsAndClusterTests
+} from './helpers/t06-wave2b-discover-trends-tests.mjs';
 
 describe('06. Newborn Settings, Surface Deadlock Fix, Qualification & Outlier Ratio', () => {
   it('enforces deadlock-free default surfaces, workspace_settings persistence, schedule evaluation, outlier_ratio formula, and rookie removal', async () => {

@@ -10,8 +10,10 @@ import assert from 'node:assert/strict';
 import vm from 'node:vm';
 
 import {
-  MAX_VISUAL_ANNOTATION_TAGS, sanitizeVisualAnnotations, buildRichPinMetadataPayload
-} from '../src/domain/pin-intelligence.mjs';
+  MAX_VISUAL_ANNOTATION_TAGS,
+  sanitizeVisualAnnotations
+} from '../src/domain/pin-intelligence-titles.mjs';
+import { buildRichPinMetadataPayload } from '../src/domain/pin-intelligence-meta.mjs';
 import {
   slimVisualObjects, slimAnnotationsWithLinks, slimSeoRelatedInterests
 } from '../src/domain/pin-intelligence-slim.mjs';
@@ -138,7 +140,7 @@ describe('59. V6 Phase 1C (Stage-1 Lifecycle, 404/Null Guards, 7d Cooldowns, 100
 
     const flushSql = createMockSql(() => []);
     await flushToUnifiedPostgres(syncList, null, null, { sql: flushSql, workspaceId: 1 });
-    assert.ok(flushSql.calls.some((c) => /UPDATE\s+universal_master_pins[\s\S]*archived_404/i.test(c.sql)));
+    assert.ok(flushSql.calls.some((c) => /UPDATE\s+universal_master_pins/i.test(c.sql) && /archived_404/i.test(`${c.sql} ${JSON.stringify(c.values)}`)));
     assert.equal(flushSql.calls.filter((c) => /INSERT\s+INTO\s+pins_daily_metrics/i.test(c.sql)).length, 0, '0 carry-forward daily metric rows for 404/410 pins');
 
     // Creator catalog refresh skips archived_404 pins cleanly

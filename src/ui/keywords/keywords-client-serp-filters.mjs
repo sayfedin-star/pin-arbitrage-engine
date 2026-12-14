@@ -1,7 +1,8 @@
 /**
- * Keywords Client App — SERP Pin Formatting, Scope Deduplication & Filtering (< 230 LOC)
- * Extracted helper imported by `src/ui/keywords/keywords-client-serp.mjs`.
+ * Keywords Client App — SERP Pin Formatting, Scope Deduplication, Filtering,
+ * Visual Lens, Downloads & SVG Trajectory Helpers (<= 430 LOC)
  */
+
 export function getKeywordsClientSerpFilterMembers() {
   return `        formatPinCreationMethod(pin) {
           if (!pin || typeof pin !== 'object') return 'Pinterest Platform';
@@ -19,8 +20,7 @@ export function getKeywordsClientSerpFilterMembers() {
           if (!pin) return [];
           if (Array.isArray(pin._cachedVisualTags)) return pin._cachedVisualTags;
           const raw = pin.visual_annotations || pin.metadata?.visual_annotations || pin.annotations || pin.metadata?.annotations || [];
-          const out = [];
-          const seen = new Set();
+          const out = []; const seen = new Set();
           for (const item of (Array.isArray(raw) ? raw : [])) {
             const clean = String(typeof item === 'string' ? item : (item?.name || item?.label || item?.tag || '')).trim();
             if (!clean) continue;
@@ -34,9 +34,7 @@ export function getKeywordsClientSerpFilterMembers() {
         _normalizePinRecord(pin, overrides = null) {
           if (!pin || typeof pin !== 'object') return pin;
           const base = overrides ? { ...pin, ...overrides } : { ...pin };
-          if (base.visual_annotations || base.metadata?.visual_annotations || base.annotations || base.metadata?.annotations) {
-            delete base._cachedVisualTags;
-          }
+          if (base.visual_annotations || base.metadata?.visual_annotations || base.annotations || base.metadata?.annotations) delete base._cachedVisualTags;
           const tags = this.getPinVisualTags(base).slice(0, 100);
           base._cachedVisualTags = Object.freeze(tags);
           base._hasVisualTags = tags.length > 0;
@@ -62,9 +60,7 @@ export function getKeywordsClientSerpFilterMembers() {
           if (!targetId || !patch || typeof patch !== 'object') return;
           if (this.selectedKeywordDetails && Array.isArray(this.selectedKeywordDetails.current_pins)) {
             const nextCur = this._patchPinArrayImmutable(this.selectedKeywordDetails.current_pins, targetId, patch);
-            if (nextCur !== this.selectedKeywordDetails.current_pins) {
-              this.selectedKeywordDetails.current_pins = nextCur;
-            }
+            if (nextCur !== this.selectedKeywordDetails.current_pins) this.selectedKeywordDetails.current_pins = nextCur;
           }
           this.displacedPins = this._patchPinArrayImmutable(this.displacedPins, targetId, patch);
           this.newbornPins = this._patchPinArrayImmutable(this.newbornPins, targetId, patch);
@@ -73,16 +69,13 @@ export function getKeywordsClientSerpFilterMembers() {
           this._cachedNewbornScopedPins = this._patchPinArrayImmutable(this._cachedNewbornScopedPins, targetId, patch);
         },
 
-        rebuildPinCaches() {
-          return this._recomputePinScopes();
-        },
+        rebuildPinCaches() { return this._recomputePinScopes(); },
 
         _recomputePinScopes() {
           const activeRaw = Array.isArray(this.selectedKeywordDetails?.current_pins) ? this.selectedKeywordDetails.current_pins : [];
           const activeIds = new Set(activeRaw.map(p => String(p.pin_id)));
           const vaultRaw = (this.displacedPins || []).filter(p => !activeIds.has(String(p.pin_id)));
           const vaultIds = new Set(vaultRaw.map(p => String(p.pin_id)));
-
           const nbById = new Map();
           for (const np of (Array.isArray(this.newbornPins) ? this.newbornPins : [])) {
             const pid = String(np?.pin_id || '').trim();
@@ -90,8 +83,7 @@ export function getKeywordsClientSerpFilterMembers() {
           }
 
           const tagNewbornMeta = (p, isDisplaced) => {
-            const pid = String(p.pin_id);
-            const nb = nbById.get(pid);
+            const nb = nbById.get(String(p.pin_id));
             const overrides = { is_displaced: isDisplaced, is_newborn: Boolean(nb), is_newborn_only: false };
             if (nb) {
               overrides.newborn_stage = nb.stage || 'discovered'; overrides.stage = nb.stage || 'discovered';
@@ -108,11 +100,10 @@ export function getKeywordsClientSerpFilterMembers() {
           const organicActive = activeRaw.map(p => tagNewbornMeta(p, false));
           const organicVault = vaultRaw.map(p => tagNewbornMeta(p, true));
           const organicCombined = [...organicActive, ...organicVault];
-
           const newbornOnly = [];
           for (const [pid, nb] of nbById.entries()) {
             if (activeIds.has(pid) || vaultIds.has(pid)) continue;
-            const nbPin = this._normalizePinRecord(nb, {
+            newbornOnly.push(this._normalizePinRecord(nb, {
               pin_id: pid, is_displaced: false, is_newborn: true, is_newborn_only: true,
               rank_position: null, guest_rank_position: null, serp_presence: 'newborn',
               newborn_stage: nb.stage || 'discovered', stage: nb.stage || 'discovered',
@@ -121,22 +112,15 @@ export function getKeywordsClientSerpFilterMembers() {
               daily_save_velocity: nb.daily_save_velocity ?? nb.save_per_day ?? null,
               domain: nb.clean_domain || nb.domain || '', clean_domain: nb.clean_domain || nb.domain || '',
               created_at_pinterest: nb.created_at_pinterest || nb.pin_created_at || null
-            });
-            newbornOnly.push(nbPin);
+            }));
           }
 
           const combined = [...organicCombined, ...newbornOnly];
           const newbornScoped = [...organicActive.filter(p => p.is_newborn), ...organicVault.filter(p => p.is_newborn), ...newbornOnly];
-
           const freq = {};
           for (const pin of combined) {
-            const tags = this.getPinVisualTags(pin);
-            for (const t of tags) {
-              const k = t.toLowerCase();
-              freq[k] = (freq[k] || 0) + 1;
-            }
+            for (const t of this.getPinVisualTags(pin)) { const k = t.toLowerCase(); freq[k] = (freq[k] || 0) + 1; }
           }
-
           const fr = (a) => (typeof this._freezeRows === 'function' ? this._freezeRows(a) : a);
           this._cachedOrganicCombinedPins = fr(organicCombined);
           this._cachedCombinedPins = fr(combined);
@@ -164,14 +148,10 @@ export function getKeywordsClientSerpFilterMembers() {
           else if (scope === 'guest_only') list = this.organicCombinedPins.filter(p => !p.is_displaced && this.getPinPresence(p) === 'guest_only');
           else if (scope === 'newborn') {
             list = [...this.newbornScopedPins];
-            const maxDaysMap = { '7d': 7, '14d': 14, '30d': 30, '60d': 60, '90d': 90 };
-            const maxDays = maxDaysMap[this.newbornAgeWindow] || null;
+            const maxDays = ({ '7d': 7, '14d': 14, '30d': 30, '60d': 60, '90d': 90 })[this.newbornAgeWindow] || null;
             if (maxDays !== null) {
               const nowMs = Date.now();
-              list = list.filter(p => {
-                const age = this._pinLiveAgeDays(p, nowMs);
-                return age !== null && age <= maxDays;
-              });
+              list = list.filter(p => { const age = this._pinLiveAgeDays(p, nowMs); return age !== null && age <= maxDays; });
             }
             if (this.newbornStageFilter === 'discovered') list = list.filter(p => !this.isNewbornPinTracked(p));
             else if (this.newbornStageFilter === 'tracked') list = list.filter(p => this.isNewbornPinTracked(p));
@@ -183,12 +163,8 @@ export function getKeywordsClientSerpFilterMembers() {
             list = list.filter(p => this.getPinVisualTags(p).some(t => t.toLowerCase() === target));
           }
           if (this.activeVisualTagPair?.tagA && this.activeVisualTagPair?.tagB) {
-            const reqTags = [this.activeVisualTagPair.tagA, this.activeVisualTagPair.tagB, ...(this.activeVisualTagPair.extraTags || [])]
-              .map(t => String(t || '').toLowerCase()).filter(Boolean);
-            list = list.filter(p => {
-              const lowers = this.getPinVisualTags(p).map(t => t.toLowerCase());
-              return reqTags.every(rt => lowers.includes(rt));
-            });
+            const reqTags = [this.activeVisualTagPair.tagA, this.activeVisualTagPair.tagB, ...(this.activeVisualTagPair.extraTags || [])].map(t => String(t || '').toLowerCase()).filter(Boolean);
+            list = list.filter(p => { const lowers = this.getPinVisualTags(p).map(t => t.toLowerCase()); return reqTags.every(rt => lowers.includes(rt)); });
           }
           if (this.activeDomainFilter) {
             const targetDom = this.activeDomainFilter.trim().toLowerCase().replace(/^www\\./, '');
@@ -219,9 +195,7 @@ export function getKeywordsClientSerpFilterMembers() {
                 const dom = String(p?.clean_domain || p?.domain || '').trim().toLowerCase();
                 const hasRealDom = Boolean(dom && dom !== 'uploaded by user' && dom !== 'uploaded-by-user' && dom !== 'organic' && dom !== 'pin.it' && !dom.endsWith('pinterest.com'));
                 const hasUrl = /^https?:\\/\\//i.test(String(p?.destination_url || p?.link || '').trim());
-                if (p?.is_linkless === false || hasRealDom || hasUrl) {
-                  return (p?.is_video || p?.metadata?.is_video || p?.videos || p?.metadata?.videos) ? 'VIDEO PIN' : 'STANDARD IMAGE';
-                }
+                if (p?.is_linkless === false || hasRealDom || hasUrl) return (p?.is_video || p?.metadata?.is_video || p?.videos || p?.metadata?.videos) ? 'VIDEO PIN' : 'STANDARD IMAGE';
               }
               return fmt;
             };
@@ -253,5 +227,161 @@ export function getKeywordsClientSerpFilterMembers() {
             return authTie !== 0 ? authTie : (Number(a.guest_rank_position ?? 9999) - Number(b.guest_rank_position ?? 9999));
           });
           return list;
+        }`;
+}
+
+export function getKeywordsClientInspectorMembers() {
+  return `        async openVisualLens(pin, refresh = false) {
+          if (!pin?.pin_id) return;
+          const req = this._getReqGate('visualLens').next();
+          this.visualLensPin = pin;
+          if (!refresh) this.visualLensResults = this._freezeRows([]);
+          this.visualLensError = '';
+          this.relatedGraphLaunchStatus = '';
+          const basePinUrl = '/api/pins/' + encodeURIComponent(pin.pin_id) + '/related-pins';
+          this.visualLensMeta = { source_mode: '', related_graph_count: 0, cached: false, seed_deep_launch_url: basePinUrl + '/crawl', related_pins_url: basePinUrl };
+          this.isVisualLensModalOpen = true;
+          this.isVisualLensLoading = true;
+          try {
+            const qs = 'pin_id=' + encodeURIComponent(pin.pin_id) + (refresh ? '&refresh=true' : '');
+            const res = await (window.apiFetch || fetch)(this.getApiUrl('/api/keywords/visual-search?' + qs), req.signal ? { signal: req.signal } : undefined);
+            if (!req.isCurrent()) return;
+            const data = await res.json().catch(() => ({}));
+            if (!req.isCurrent()) return;
+            if (!res.ok) throw new Error(data.error || data.message || ('HTTP ' + res.status));
+            this.visualLensResults = this._freezeRows(data.matches || data.results || data.pins || []);
+            if (data.seed_pin && typeof data.seed_pin === 'object') this.visualLensPin = { ...pin, ...data.seed_pin };
+            this.visualLensMeta = {
+              source_mode: data.source_mode || '', related_graph_count: Number(data.related_graph_count || 0), cached: Boolean(data.cached),
+              seed_deep_launch_url: data.seed_deep_launch_url || (basePinUrl + '/crawl'), related_pins_url: data.related_pins_url || basePinUrl
+            };
+          } catch (err) {
+            if ((err && err.name === 'AbortError') || !req.isCurrent()) return;
+            this.visualLensError = err.message || 'Visual similarity scan failed.';
+          } finally {
+            if (req.isCurrent()) this.isVisualLensLoading = false;
+          }
+        },
+
+        closeVisualLens() {
+          this._abortReqGate('visualLens');
+          this.isVisualLensLoading = false;
+          this.isVisualLensModalOpen = false;
+        },
+
+        _normalizeInspectorCopy(raw) {
+          return raw == null ? '' : this.decodeText(String(raw)).replace(/\\s+/g, ' ').trim().toLowerCase();
+        },
+
+        shouldShowInspectorSeoAlt(pinOverride = null, dossierOverride = null) {
+          const pin = pinOverride || this.activeInspectorPin;
+          const cr = (dossierOverride || this.dossierData)?.creative;
+          const altNorm = this._normalizeInspectorCopy(cr?.alt_text || pin?.seo_alt_text || '');
+          if (!altNorm) return true;
+          const descNorm = this._normalizeInspectorCopy(cr?.description || pin?.description || pin?.metadata?.description || '');
+          return !descNorm || altNorm !== descNorm;
+        },
+
+        getPinDossierUrl(pin) {
+          if (!pin?.pin_id) return '#';
+          const base = '/pin/' + encodeURIComponent(pin.pin_id);
+          return this.selectedKeyword?.id ? (base + '?keyword_id=' + encodeURIComponent(this.selectedKeyword.id)) : base;
+        },
+
+        copyToClipboard(text, msg = 'Copied to clipboard') {
+          const clean = String(text || '').trim();
+          if (clean) window.PAE.copyText(clean, { toast: true, successMessage: msg, errorMessage: 'Copy failed' });
+        },
+
+        copySEOFormula() {
+          const kw = this.selectedKeyword?.keyword || this.activeKeywordQuery || '';
+          const guides = (this.selectedKeywordDetails?.guides || []).slice(0, 6).map(g => g.display_label || g.term).filter(Boolean);
+          this.copyToClipboard(guides.length ? (kw + ' | ' + guides.join(', ')) : kw, 'Copied SEO title formula.');
+        },
+
+        getCanonicalPinFormat(pin, style = 'upper') {
+          if (typeof window !== 'undefined' && window.PAE && typeof window.PAE.resolvePinFormat === 'function') {
+            return window.PAE.resolvePinFormat(pin, { style });
+          }
+          const isTitle = style === 'title';
+          if (pin?.is_video === true) return isTitle ? 'Video Pin' : 'VIDEO PIN';
+          if (pin?.is_product === true) return isTitle ? 'Product Pin' : 'PRODUCT PIN';
+          if (pin?.is_carousel === true) return isTitle ? 'Carousel' : 'CAROUSEL';
+          return isTitle ? 'Standard Image' : 'STANDARD IMAGE';
+        },
+
+        getNonStandardFormatBadge(pin) {
+          const label = this.getCanonicalPinFormat(pin, 'title');
+          return label && label !== 'Standard Image' ? label : '';
+        },
+
+        getPinMethod(pin) {
+          const raw = String(pin?.creation_method || pin?.method || pin?.metadata?.creation_method || pin?.metadata?.method || 'uploaded').toLowerCase();
+          if ((raw === 'idea_pin' || raw === 'story_pin') && typeof window !== 'undefined' && window.PAE && typeof window.PAE.isTrueIdeaPin === 'function' && !window.PAE.isTrueIdeaPin(pin)) {
+            return pin?.is_video ? 'video' : 'pinterest_platform';
+          }
+          return raw;
+        },
+
+        formatPinMethodLabel(pin) {
+          const m = this.getPinMethod(pin);
+          if (m.includes('carousel')) return 'Carousel';
+          if (m.includes('video')) return 'Video Pin';
+          if (m === 'idea_pin' || m === 'story_pin') return 'Idea Pin';
+          if (m.includes('scraped') || m.includes('bookmark')) return 'Web Saved';
+          if (m.includes('api')) return 'Scheduled API';
+          return 'Direct Upload';
+        },
+
+        getPinCreatedDate(pin) {
+          return pin?.created_at_pinterest || pin?.pin_created_at || pin?.created_at || pin?.metadata?.created_at_pinterest || pin?.metadata?.created_at || null;
+        },
+        formatPinCreated(pin) { return this.formatLocaleDate(this.getPinCreatedDate(pin)); },
+        formatPinAge(pin) {
+          const d = this.getPinCreatedDate(pin);
+          if (!d) return '';
+          const ms = Date.now() - new Date(d).getTime();
+          return (Number.isFinite(ms) && ms >= 0) ? this.formatAge(Math.floor(ms / 86400000), { months: true }) : '';
+        },
+
+        generateSparklinePath(points, width = 80, height = 20) {
+          if (!Array.isArray(points) || points.length < 2) return '';
+          const nums = points.map(Number).filter(Number.isFinite);
+          if (nums.length < 2) return '';
+          const min = Math.min(...nums);
+          const span = Math.max(1, Math.max(...nums) - min);
+          return nums.map((v, i) => (i === 0 ? 'M' : 'L') + ((i / (nums.length - 1)) * width).toFixed(1) + ',' + (height - ((v - min) / span) * (height - 4) - 2).toFixed(1)).join(' ');
+        },
+
+        getTrendsAreaPath(points, width = 800, height = 180) {
+          if (!Array.isArray(points) || points.length < 2) return { line: '', area: '' };
+          const nums = points.map(p => { const n = Number((p !== null && typeof p === 'object') ? (p.value ?? p.count ?? 0) : p); return Number.isFinite(n) ? Math.max(0, n) : 0; });
+          const max = Math.max(100, ...nums);
+          const line = nums.map((v, i) => (i === 0 ? 'M' : 'L') + Number(((i / (nums.length - 1)) * width).toFixed(1)) + ',' + Number((height - (v / max) * (height - 16) - 8).toFixed(1))).join(' ');
+          return { line, area: line + ' L' + width + ',' + height + ' L0,' + height + ' Z' };
+        },
+
+        getTrajectoryDualSvg(snapshots, width = 600, height = 180) {
+          if (!Array.isArray(snapshots) || snapshots.length < 2) return { savesLine: '', savesArea: '', repinsLine: '', savesMax: 0, repinsMax: 0 };
+          const toNum = (v) => { const n = Number(v); return Number.isFinite(n) ? Math.max(0, n) : 0; };
+          const saves = snapshots.map(s => toNum(s?.save_count ?? s?.saves ?? 0));
+          const repins = snapshots.map(s => toNum(s?.repin_count ?? s?.repins ?? 0));
+          const savesMax = Math.max(1, ...saves);
+          const repinsMax = Math.max(1, ...repins);
+          const mk = (vals, maxVal) => vals.map((v, i) => (i === 0 ? 'M' : 'L') + ((i / (vals.length - 1)) * width).toFixed(1) + ',' + (height - ((v / maxVal) * (height - 16)) - 8).toFixed(1)).join(' ');
+          const savesLine = mk(saves, savesMax);
+          return { savesLine, savesArea: savesLine + ' L' + width + ',' + height + ' L0,' + height + ' Z', repinsLine: mk(repins, repinsMax), savesMax, repinsMax };
+        },
+
+        get cachedTrajectorySvg() {
+          const rows = this.visibleTrajectoryRows();
+          const len = rows.length;
+          const first = len ? rows[0] : null;
+          const last = len ? rows[len - 1] : null;
+          const key = this.trajectoryRange + '|' + len + '|' + (first?.snapshot_date || '') + ':' + (first?.save_count ?? '') + ':' + (first?.repin_count ?? '') + '|' + (last?.snapshot_date || '') + ':' + (last?.save_count ?? '') + ':' + (last?.repin_count ?? '');
+          if (this._cachedTrajectoryKey === key && this._cachedTrajectoryVal) return this._cachedTrajectoryVal;
+          this._cachedTrajectoryKey = key;
+          this._cachedTrajectoryVal = this.getTrajectoryDualSvg(rows, 600, 180);
+          return this._cachedTrajectoryVal;
         }`;
 }

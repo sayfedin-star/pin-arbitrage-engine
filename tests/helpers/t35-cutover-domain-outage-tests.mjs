@@ -37,7 +37,7 @@ import {
   queryFoldersListWithCounts,
   querySingleFolderWithCounts
 } from '../../src/modules/keywords/folders-read-sql.mjs';
-import { queryKPIs } from '../../src/modules/pulse/pulse-queries-kpis.mjs';
+import { querySinglePassBreakoutRadar } from '../../src/modules/pulse/pulse-single-pass-sql.mjs';
 import { computePulseActiveCoverage } from '../../src/modules/pulse/pulse-payload-builder.mjs';
 import { queryAutocompleteDomains } from '../../src/modules/search/autocomplete-queries.mjs';
 import { buildAuthSignatureDictionary } from '../../src/modules/keywords/serp-guest-resolver.mjs';
@@ -237,9 +237,9 @@ export async function runCanonicalRegexSsotTests() {
   const sql = createMockSql(() => []);
   await queryFoldersListWithCounts(sql, { projectId: 'default', wid: 1 });
   await querySingleFolderWithCounts(sql, { fid: 1, wid: 1 });
-  await queryKPIs(sql, null, 1, '24h');
+  await querySinglePassBreakoutRadar(sql, { wid: 1, folderIdNum: null, windowParam: '24h' });
   await queryAutocompleteDomains(sql, { wid: 1, norm: { matchPattern: '%a%', prefixPattern: 'a%' }, lim: 10 });
-  for (const call of sql.calls) {
+  for (const call of sql.calls.filter((c) => !/SET LOCAL jit/i.test(c.sql))) {
     assert.ok(call.values.includes(PINTEREST_INTERNAL_DOMAIN_SQL_REGEX), 'Query must bind canonical PINTEREST_INTERNAL_DOMAIN_SQL_REGEX');
   }
 }

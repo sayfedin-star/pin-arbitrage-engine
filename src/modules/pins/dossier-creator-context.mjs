@@ -9,7 +9,7 @@
 import { toNullableNumber as toNullableNum, toNullableInt } from '../../lib/validators.mjs';
 import { sanitizeStoredCeilingDelta } from '../../core/pinterest/pin-metrics.mjs';
 import { decodeHtmlEntities, normalizePinterestUsername } from '../../domain/normalizers.mjs';
-import { normalizeCleanDomain } from '../../domain/pin-intelligence.mjs';
+import { normalizeCleanDomain } from '../../domain/pin-intelligence-domain.mjs';
 import {
   extractDomainOfficialUser,
   isSharedMultiTenantHost,

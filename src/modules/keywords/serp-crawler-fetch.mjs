@@ -12,7 +12,7 @@ import {
 } from '../../core/pinterest/index.mjs';
 import { parseRetryAfterSeconds } from '../../core/pinterest/client-transport.mjs';
 import { extractImageSignature, toSafePrimitiveString } from '../../domain/normalizers.mjs';
-import { isCommercialOrAdPin, extractPromotedPinRecord } from './ad-filter.mjs';
+import { isCommercialOrAdPin, extractPromotedPinRecord } from './displaced-helpers.mjs';
 import { extractRankedGuidesFromSearchResponse } from './expansion-engine.mjs';
 
 const serpAuth412Counts = new Map();

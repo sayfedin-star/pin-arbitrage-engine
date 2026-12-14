@@ -10,7 +10,6 @@ import { parseJsonObject } from '../../utils.mjs';
 import { jsonbParam } from '../../db/client.mjs';
 import {
   DEFAULT_WORKSPACE_ID,
-  assertFolderInWorkspace,
   computeWorkspaceZoneRoutingMode,
   normalizeExtractionTargets,
   normalizePinGraphRules,
@@ -41,39 +40,6 @@ export {
   evaluateAutomationSchedule
 };
 
-async function assertSettingsDestinationFoldersInWorkspace(sql, {
-  workspaceId = 1,
-  folderId = null,
-  rawFolderId = undefined,
-  automation = null,
-  rawAutomation = null
-} = {}) {
-  const wid = cleanNullablePositiveInt(workspaceId, 1) || 1;
-  const rawCandidates = [
-    rawFolderId,
-    rawAutomation?.pin_promotion_rules?.destinations?.promote_to_campaign_folder_id
-  ];
-  for (const raw of rawCandidates) {
-    if (raw === undefined || raw === null || raw === '') continue;
-    const n = cleanNullablePositiveInt(raw, null);
-    if (n === null) {
-      const err = new Error('Valid positive integer folder_id is required.');
-      err.status = 400;
-      throw err;
-    }
-  }
-  const folderIds = new Set();
-  const addFid = (v) => {
-    const n = cleanNullablePositiveInt(v, null);
-    if (n !== null) folderIds.add(n);
-  };
-  addFid(folderId);
-  addFid(automation?.pin_promotion_rules?.destinations?.promote_to_campaign_folder_id);
-  for (const fid of folderIds) {
-    await assertFolderInWorkspace(sql, fid, wid);
-  }
-}
-
 function buildSurfacePatchFromWorkspaceExtractionTargets(rawExtTargets) {
   if (!rawExtTargets || typeof rawExtTargets !== 'object' || Array.isArray(rawExtTargets) || Object.keys(rawExtTargets).length === 0) {
     return null;
@@ -94,31 +60,6 @@ function buildSurfacePatchFromWorkspaceExtractionTargets(rawExtTargets) {
     home_feed: { enabled: ext.home_feed.enabled, target_pins: homePins, max_pages: Math.max(1, Math.min(50, Math.ceil(homePins / 50))) },
     related_pin_snowball: { enabled: ext.related_pins.enabled, target_pins: relPins, max_pages: Math.max(1, Math.min(80, Math.ceil(relPins / 25))) }
   };
-}
-
-function buildWorkspaceExtractionTargetsPatchFromNewborn(normalized, existingRawExt = null) {
-  const s = normalized?.discovery?.surfaces || {};
-  const preservedExtras = {};
-  if (existingRawExt && typeof existingRawExt === 'object' && !Array.isArray(existingRawExt)) {
-    for (const [k, v] of Object.entries(existingRawExt)) {
-      if (k === '__proto__' || k === 'constructor' || k === 'prototype') continue;
-      if (!['search', 'boards', 'idea_page', 'home_feed', 'related_pins'].includes(k)) {
-        preservedExtras[k] = v;
-      }
-    }
-  }
-  const canonical = normalizeExtractionTargets({
-    search: { enabled: s.pin_serp_capsules?.enabled !== false, target_pins: s.pin_serp_capsules?.target_pins ?? 500 },
-    boards: {
-      enabled: s.fresh_boards?.enabled !== false,
-      max_boards: s.fresh_boards?.max_boards ?? 10,
-      target_pins_per_board: s.fresh_boards?.target_pins_per_board ?? s.board_more_ideas?.target_pins_per_board ?? 100
-    },
-    idea_page: { enabled: s.ideas_feeds?.enabled !== false, target_pins: s.ideas_feeds?.target_pins ?? 250 },
-    home_feed: { enabled: s.home_feed?.enabled === true, target_pins: s.home_feed?.target_pins ?? 250 },
-    related_pins: { enabled: s.related_pin_snowball?.enabled === true, target_pins: s.related_pin_snowball?.target_pins ?? 300 }
-  });
-  return { ...preservedExtras, ...canonical };
 }
 
 async function selectRawWorkspaceSettingsRow(sql, wid) {
@@ -172,84 +113,6 @@ export async function getNewbornSettings(sql, { workspaceId = 1, preloadedRow = 
   const wid = cleanNullablePositiveInt(workspaceId, 1) || 1;
   const row = await selectRawWorkspaceSettingsRow(sql, wid);
   return deriveNewbornSettingsFromRow(row);
-}
-
-/**
- * Replaces / updates workspace-scoped Newborn Engine settings, writing through to `workspace_settings` SSOT columns.
- */
-export async function updateNewbornSettings(sql, incomingSettings = {}, { workspaceId = 1 } = {}) {
-  if (!sql || typeof sql !== 'function') {
-    throw new Error('Database client (sql) is required to persist Newborn settings.');
-  }
-  const wid = cleanNullablePositiveInt(workspaceId, 1) || 1;
-  const rawRow = await selectRawWorkspaceSettingsRow(sql, wid);
-  const current = deriveNewbornSettingsFromRow(rawRow);
-  const preserveRunTimestamps = {
-    last_discovery_run_at: incomingSettings?.automation?.schedule?.last_discovery_run_at !== undefined
-      ? incomingSettings.automation.schedule.last_discovery_run_at
-      : current.automation?.schedule?.last_discovery_run_at,
-    last_watchlist_poll_at: incomingSettings?.automation?.schedule?.last_watchlist_poll_at !== undefined
-      ? incomingSettings.automation.schedule.last_watchlist_poll_at
-      : current.automation?.schedule?.last_watchlist_poll_at
-  };
-  const normalized = normalizeNewbornSettings(
-    {
-      ...incomingSettings,
-      automation: {
-        ...(incomingSettings?.automation || {}),
-        schedule: {
-          ...preserveRunTimestamps,
-          ...(incomingSettings?.automation?.schedule || {})
-        }
-      }
-    },
-    DEFAULT_NEWBORN_SETTINGS
-  );
-
-  await assertSettingsDestinationFoldersInWorkspace(sql, {
-    workspaceId: wid,
-    automation: normalized.automation,
-    rawAutomation: incomingSettings?.automation || null
-  });
-
-  const existingRawExt = parseJsonObject(rawRow?.extraction_targets, { fallback: {} });
-  const existingRawPg = parseJsonObject(rawRow?.pin_graph_rules, { fallback: {} });
-  const syncedExtTargets = buildWorkspaceExtractionTargetsPatchFromNewborn(normalized, existingRawExt);
-  const syncedPinGraphRules = normalizePinGraphRules(
-    { engine_mode: normalized.discovery.related_engine_mode },
-    existingRawPg
-  );
-  const [saved] = await sql`
-    INSERT INTO workspace_settings (
-      workspace_id, max_pin_age_days, min_repin_count, min_save_count,
-      guest_only_discovery, extraction_targets, pin_graph_rules, newborn_settings, updated_at
-    )
-    VALUES (
-      ${wid}, ${normalized.qualification.max_age_days}, ${normalized.qualification.min_repin_count},
-      ${normalized.qualification.min_save_count}, ${Boolean(normalized.discovery.guest_only_discovery)},
-      ${jsonbParam(sql, syncedExtTargets)}, ${jsonbParam(sql, syncedPinGraphRules)}, ${jsonbParam(sql, normalized)}, NOW()
-    )
-    ON CONFLICT (workspace_id) DO UPDATE SET
-      max_pin_age_days = EXCLUDED.max_pin_age_days,
-      min_repin_count = EXCLUDED.min_repin_count,
-      min_save_count = EXCLUDED.min_save_count,
-      guest_only_discovery = EXCLUDED.guest_only_discovery,
-      extraction_targets = COALESCE(workspace_settings.extraction_targets, '{}'::jsonb) || EXCLUDED.extraction_targets,
-      pin_graph_rules = jsonb_set(
-        COALESCE(workspace_settings.pin_graph_rules, EXCLUDED.pin_graph_rules),
-        '{engine_mode}',
-        to_jsonb(${normalized.discovery.related_engine_mode}::text),
-        true
-      ),
-      newborn_settings = EXCLUDED.newborn_settings,
-      updated_at = NOW()
-    RETURNING updated_at;
-  `;
-
-  return {
-    ...normalized,
-    updated_at: saved?.updated_at ? new Date(saved.updated_at).toISOString() : new Date().toISOString()
-  };
 }
 
 /**

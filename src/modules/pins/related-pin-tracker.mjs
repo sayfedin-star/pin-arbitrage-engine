@@ -14,7 +14,7 @@
 import { jsonbParam, runInTx } from '../../db/client.mjs';
 import { invalidateWorkspaceCaches } from '../../lib/cache-registry.mjs';
 import { fetchPinsBatchFromPidgets } from '../../core/pinterest/index.mjs';
-import { normalizeCleanDomain } from '../../domain/pin-intelligence.mjs';
+import { normalizeCleanDomain } from '../../domain/pin-intelligence-domain.mjs';
 import { sanitizeDestinationUrl } from '../../domain/wire-sanitizer.mjs';
 import { checkPinterestCircuitBreaker } from '../../http/security-and-response.mjs';
 import { parsePositiveWorkspaceId, resolveVerifiedFolder } from '../workspaces/context.mjs';
@@ -357,31 +357,4 @@ export async function trackRelatedPinCandidatesBatch({
       dossier_url: `/pin/${encodeURIComponent(singleId)}`
     } : {})
   };
-}
-
-export async function trackRelatedPinCandidate({
-  sql,
-  seedPinId,
-  candidatePinId,
-  folderId = null,
-  watchlistOnly = false,
-  addToWatchlist = false,
-  add_to_watchlist = false,
-  workspaceId,
-  env = null,
-  hydratePinFn = null
-} = {}) {
-  return trackRelatedPinCandidatesBatch({
-    sql,
-    seedPinId,
-    candidatePinIds: [candidatePinId],
-    folderId,
-    watchlistOnly,
-    addToWatchlist,
-    add_to_watchlist,
-    workspaceId,
-    env,
-    singleMode: true,
-    hydratePinFn
-  });
 }

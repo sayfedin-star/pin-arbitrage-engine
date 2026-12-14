@@ -12,19 +12,19 @@ import { describe, it } from 'node:test';
 import {
   runIngestBatchSnowflakeDedupeTests,
   runIngestCreatorHubFilterTests,
-  runIngestCanonicalUmpHydrationTests
-} from './helpers/t04-ingest-core-tests.mjs';
-import {
+  runIngestCanonicalUmpHydrationTests,
   runNormalizeCandidateForMasterTests,
   runIdeaUrlAndAnnotationSlugTests,
   runInternalIngestAuthTests
-} from './helpers/t04-ingest-candidate-norm-tests.mjs';
+} from './helpers/t04-ingest-core-tests.mjs';
 import {
   runUniversalDossierSynthesisTests,
   runDossierWorkspaceDeleteGuardsTests
 } from './helpers/t04-dossier-isolation-tests.mjs';
-import { runPinSyncPrimaryResourceTests } from './helpers/t04-pin-sync-primary-tests.mjs';
-import { runPhase4A5PinXssSanitizationTests } from './helpers/t04-phase4a5-xss-tests.mjs';
+import {
+  runPinSyncPrimaryResourceTests,
+  runPhase4A5PinXssSanitizationTests
+} from './helpers/t04-phase4a5-xss-tests.mjs';
 import { runWave2BPinDossierAndRelatedTests } from './helpers/t04-wave2b-pin-dossier-tests.mjs';
 
 describe('04. Unified Pin Repository (ingestPinsBatch SSOT)', () => {

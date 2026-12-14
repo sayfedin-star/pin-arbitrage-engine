@@ -30,6 +30,16 @@ import {
 
 const NATURAL_IPSF_PAGE_SIZE = 25;
 const MAX_IDEA_AUTO_PIVOTS = 6;
+const IDEAS_HANDLER = 'www/ideas/[interest_url_name]/[interest_id].js';
+
+function buildIdeaResourceUrl(resourceName, sourceUrl, opts) {
+  return `https://www.pinterest.com/resource/${resourceName}/get/?source_url=${encodeURIComponent(sourceUrl)}&data=${encodeURIComponent(JSON.stringify({ options: opts, context: {} }))}`;
+}
+
+function extractIdeaPinList(data) {
+  const rr = data?.resource_response?.data || data?.data || [];
+  return Array.isArray(rr) ? rr : (rr.results || rr.items || rr.pins || []);
+}
 
 function normalizeQueryKey(raw) {
   return String(raw || '').trim().replace(/\s+/g, ' ').toLowerCase();
@@ -82,7 +92,7 @@ function selectDistinctPivotQueries(interestData, { coveredSet, seedKeys, maxPiv
  * strict `page_size: 25`, `gated` omitted). Tolerates transient low-new duplicate bands by
  * stopping only on `zeroNewStreak >= 2`, `-end-`, bookmark loop, or reaching `targetPins`.
  */
-export async function harvestIdeasLikeThisQuery(
+async function harvestIdeasLikeThisQuery(
   router,
   query,
   {
@@ -121,31 +131,18 @@ export async function harvestIdeasLikeThisQuery(
     if ((localCollected + guestE1Collected) >= pinTarget) break;
 
     const opts = {
-      query: cleanQuery,
-      scope: 'pins',
-      rs: 'ipsf',
-      appliedProductFilters: '---',
-      auto_correction_disabled: false,
-      filter_genai: false,
-      page_size: NATURAL_IPSF_PAGE_SIZE,
-      source_url: cleanSourceUrl,
-      ...(bookmark ? { bookmarks: [bookmark] } : {})
+      query: cleanQuery, scope: 'pins', rs: 'ipsf', appliedProductFilters: '---',
+      auto_correction_disabled: false, filter_genai: false, page_size: NATURAL_IPSF_PAGE_SIZE,
+      source_url: cleanSourceUrl, ...(bookmark ? { bookmarks: [bookmark] } : {})
     };
-    const url = `https://www.pinterest.com/resource/BaseSearchResource/get/?source_url=${encodeURIComponent(cleanSourceUrl)}&data=${encodeURIComponent(JSON.stringify({ options: opts, context: {} }))}`;
-
-    const res = await router.requestJson(url, {
-      endpointKey: 'search_pins',
-      sourceUrl: cleanSourceUrl,
-      handler: 'www/ideas/[interest_url_name]/[interest_id].js',
-      signal
+    const res = await router.requestJson(buildIdeaResourceUrl('BaseSearchResource', cleanSourceUrl, opts), {
+      endpointKey: 'search_pins', sourceUrl: cleanSourceUrl, handler: IDEAS_HANDLER, signal
     });
 
     if (!res.ok || !res.data) break;
     pagesFetched++;
 
-    const resourceResponse = res.data?.resource_response || res.data || {};
-    const rr = resourceResponse.data || res.data?.data || {};
-    const rawItems = Array.isArray(rr) ? rr : (rr.results || rr.items || rr.pins || []);
+    const rawItems = extractIdeaPinList(res.data);
 
     let newOnPage = 0;
     for (const item of rawItems) {
@@ -220,17 +217,10 @@ async function resolveInterestMetadata(router, cleanTerm, slug, preResolvedInter
     };
   }
 
-  const interestDataParam = encodeURIComponent(JSON.stringify({
-    options: { interest: slug, field_set_key: 'ideas_hub' },
-    context: {}
-  }));
-  const interestUrl = `https://www.pinterest.com/resource/InterestResource/get/?source_url=${encodeURIComponent(`/ideas/${slug}/`)}&data=${interestDataParam}`;
-  const interestRes = await router.requestJson(interestUrl, {
-    endpointKey: 'interest_resource',
-    sourceUrl: `/ideas/${slug}/`,
-    handler: 'www/ideas/[interest_url_name]/[interest_id].js',
-    signal
-  });
+  const interestRes = await router.requestJson(
+    buildIdeaResourceUrl('InterestResource', `/ideas/${slug}/`, { interest: slug, field_set_key: 'ideas_hub' }),
+    { endpointKey: 'interest_resource', sourceUrl: `/ideas/${slug}/`, handler: IDEAS_HANDLER, signal }
+  );
 
   const data = interestRes.data?.resource_response?.data || interestRes.data?.data || null;
   const interestId = safeString(data?.id || '').trim();
@@ -369,37 +359,21 @@ export async function harvestIdeasHubSurface(
 
   // Fallback to ungated BestPinsFeedAltResource (gated strictly omitted) only if no pins/guest-e1 resolved
   if (pinsMap.size === 0 && localGuestE1Items.length === 0 && !signal?.aborted) {
-    const opts = {
-      interest_id: interest.id,
-      interest: urlName,
-      url_name: urlName,
-      field_set_key: 'grid_item',
-      page_size: 25
-    };
-    const feedUrl = `https://www.pinterest.com/resource/BestPinsFeedAltResource/get/?source_url=${encodeURIComponent(ideasSourceUrl)}&data=${encodeURIComponent(JSON.stringify({ options: opts, context: {} }))}`;
-    const feedRes = await router.requestJson(feedUrl, {
-      endpointKey: 'best_pins_ideas',
-      sourceUrl: ideasSourceUrl,
-      handler: 'www/ideas/[interest_url_name]/[interest_id].js',
-      signal
+    const opts = { interest_id: interest.id, interest: urlName, url_name: urlName, field_set_key: 'grid_item', page_size: 25 };
+    const feedRes = await router.requestJson(buildIdeaResourceUrl('BestPinsFeedAltResource', ideasSourceUrl, opts), {
+      endpointKey: 'best_pins_ideas', sourceUrl: ideasSourceUrl, handler: IDEAS_HANDLER, signal
     });
     if (feedRes.ok && feedRes.data) {
       pagesFetched++;
-      const rr = feedRes.data?.resource_response?.data || feedRes.data?.data || [];
-      const list = Array.isArray(rr) ? rr : (rr.results || rr.items || rr.pins || []);
-      for (const raw of list) {
-        if (!raw || typeof raw !== 'object') continue;
-        if (raw.is_promoted || raw.promoter) continue;
+      for (const raw of extractIdeaPinList(feedRes.data)) {
+        if (!raw || typeof raw !== 'object' || raw.is_promoted || raw.promoter) continue;
         const rawId = String(raw.id ?? raw.pin_id ?? '').trim();
         if (rawId.startsWith('e1_')) {
           localGuestE1Items.push({ rawPin: raw, surface: 'ideas_feeds', seed_query: canonicalDisplayName });
           continue;
         }
         if (rawId && !isValidPinId(rawId)) continue;
-        const norm = normalizeSurfaceCandidatePin(raw, {
-          surface: 'ideas_feeds',
-          seed_query: canonicalDisplayName
-        });
+        const norm = normalizeSurfaceCandidatePin(raw, { surface: 'ideas_feeds', seed_query: canonicalDisplayName });
         if (norm) pinsMap.set(norm.pin_id, mergeCandidatePinRecords(pinsMap.get(norm.pin_id), norm));
       }
     }
@@ -407,22 +381,14 @@ export async function harvestIdeasHubSurface(
 
   if (pinsMap.size === 0 && localGuestE1Items.length === 0 && !signal?.aborted) {
     const htmlRes = await router.requestJson(`https://www.pinterest.com${ideasSourceUrl}`, {
-      endpointKey: 'ssr_page_zero_cookie',
-      isDocumentHtml: true,
-      referer: 'https://www.pinterest.com/',
-      signal
+      endpointKey: 'ssr_page_zero_cookie', isDocumentHtml: true, referer: 'https://www.pinterest.com/', signal
     });
     if (htmlRes.ok && typeof htmlRes.data === 'string') {
       usedSsrFallback = true;
       pagesFetched++;
-      const props = extractPwsInitialProps(htmlRes.data);
-      const ssrPins = collectPinsFromSsrTree(props, pinTarget);
-      for (const sp of ssrPins) {
+      for (const sp of collectPinsFromSsrTree(extractPwsInitialProps(htmlRes.data), pinTarget)) {
         if (pinsMap.size >= pinTarget) break;
-        const norm = normalizeSurfaceCandidatePin(sp, {
-          surface: 'ideas_feeds',
-          seed_query: canonicalDisplayName
-        });
+        const norm = normalizeSurfaceCandidatePin(sp, { surface: 'ideas_feeds', seed_query: canonicalDisplayName });
         if (norm) pinsMap.set(norm.pin_id, mergeCandidatePinRecords(pinsMap.get(norm.pin_id), norm));
       }
     }

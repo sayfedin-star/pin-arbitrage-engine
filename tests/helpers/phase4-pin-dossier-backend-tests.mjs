@@ -11,7 +11,7 @@ import assert from 'node:assert/strict';
 
 import { buildUnifiedDossier } from '../../src/modules/pins/dossier-builder.mjs';
 import { buildCreatorSummaryPayload } from '../../src/modules/pins/dossier-creator-context.mjs';
-import { loadPinCreatorProfileRow } from '../../src/modules/pins/dossier-provenance-creator.mjs';
+import { loadPinCreatorProfileRow } from '../../src/modules/pins/dossier-provenance-queries.mjs';
 import { TEST_API_KEY, createMockSql, makeTestApp } from './mock-harness.mjs';
 
 export const WORKSPACES_FIXTURE = [

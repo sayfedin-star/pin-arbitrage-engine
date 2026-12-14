@@ -1,10 +1,9 @@
 /**
  * src/ui/newborn/newborn-client-cluster.mjs
  *
- * Tab 2 (4-Source Cluster Builder) + Smart Compound / Raw Capsule formatting + Basket & Campaign Save.
+ * Tab 2 (4-Source Cluster Builder), Smart Compound / Raw Capsule formatting,
+ * cluster pagination, bulk selection, and Basket/Campaign integration.
  */
-
-import { getNewbornClientClusterSelectionJs } from './newborn-client-cluster-selection.mjs';
 
 export function getNewbornClientClusterJs() {
   return `
@@ -33,6 +32,15 @@ export function getNewbornClientClusterJs() {
             cluster = { ...cluster, keywords: window.PAE.freezeRows(cluster.keywords) };
           }
           this.activeCluster = cluster;
+        },
+
+        async _postClusterEnrich(payload) {
+          const { data } = await this.apiJson('/api/newborn/cluster/enrich', {
+            method: 'POST',
+            body: JSON.stringify({ cluster_id: this.activeCluster.id, ...payload })
+          });
+          if (data?.cluster) this._setActiveCluster(data.cluster);
+          return data;
         },
 
         async openSavedCluster(clusterId) {
@@ -110,15 +118,7 @@ export function getNewbornClientClusterJs() {
           }
           this.isEnrichingClusterPage = true;
           try {
-            const { data } = await this.apiJson('/api/newborn/cluster/enrich', {
-              method: 'POST',
-              body: JSON.stringify({
-                cluster_id: this.activeCluster.id,
-                retry_keywords: pending,
-                batch_limit: Math.max(10, pending.length)
-              })
-            });
-            if (data?.cluster) this._setActiveCluster(data.cluster);
+            await this._postClusterEnrich({ retry_keywords: pending, batch_limit: Math.max(10, pending.length) });
             this.toast('Enriched volume for ' + pending.length + ' page keyword(s)', 'success');
           } catch (err) {
             this.toast('Page enrichment failed: ' + err.message, 'error');
@@ -141,12 +141,8 @@ export function getNewbornClientClusterJs() {
             while (!this.enrichStopRequested) {
               const pendingBefore = this.getClusterPendingVolumeCount();
               if (pendingBefore <= 0) break;
-              const { data } = await this.apiJson('/api/newborn/cluster/enrich', {
-                method: 'POST',
-                body: JSON.stringify({ cluster_id: this.activeCluster.id, batch_limit: 40 })
-              });
+              const data = await this._postClusterEnrich({ batch_limit: 40 });
               if (data?.cluster) {
-                this._setActiveCluster(data.cluster);
                 this.enrichProgressDone = Number(data.cluster.enriched_count || this.enrichProgressDone);
               }
               if (data?.cluster?.rate_limited || this.getClusterPendingVolumeCount() >= pendingBefore) break;
@@ -163,11 +159,7 @@ export function getNewbornClientClusterJs() {
         async retryClusterVolume(keyword) {
           if (!this.activeCluster?.id || !keyword) return;
           try {
-            const { data } = await this.apiJson('/api/newborn/cluster/enrich', {
-              method: 'POST',
-              body: JSON.stringify({ cluster_id: this.activeCluster.id, retry_keywords: [keyword], batch_limit: 5 })
-            });
-            if (data?.cluster) this._setActiveCluster(data.cluster);
+            await this._postClusterEnrich({ retry_keywords: [keyword], batch_limit: 5 });
           } catch (err) {
             this.toast('Volume retry failed: ' + err.message, 'error');
           }
@@ -177,11 +169,7 @@ export function getNewbornClientClusterJs() {
           if (!this.activeCluster?.id || this.isEnrichingCluster) return;
           this.isEnrichingCluster = true;
           try {
-            const { data } = await this.apiJson('/api/newborn/cluster/enrich', {
-              method: 'POST',
-              body: JSON.stringify({ cluster_id: this.activeCluster.id, retry_errors: true, batch_limit: 40 })
-            });
-            if (data?.cluster) this._setActiveCluster(data.cluster);
+            await this._postClusterEnrich({ retry_errors: true, batch_limit: 40 });
             this.toast('Retried failed volume lookups', 'success');
           } catch (err) {
             this.toast('Retry failed: ' + err.message, 'error');
@@ -200,19 +188,21 @@ export function getNewbornClientClusterJs() {
           });
         },
 
+        _matchesClusterSource(kw, group) {
+          if (group === 'search_bubbles') return this.isSearchBubbleKeyword(kw);
+          const srcs = Array.isArray(kw?.sources) ? kw.sources : (kw?.source ? [kw.source] : []);
+          if (group === 'trends') return srcs.some((s) => String(s).includes('trend'));
+          if (group === 'typeahead') return srcs.some((s) => String(s).includes('typeahead'));
+          if (group === 'idea_page') return srcs.some((s) => String(s).includes('idea') || String(s).includes('related'));
+          return true;
+        },
+
         countClusterBySource(group) {
           const list = Array.isArray(this.activeCluster?.keywords) ? this.activeCluster.keywords : [];
-          if (group === 'search_bubbles') {
-            if (list.length === 0) return Math.max(0, Number(this.activeCluster?.metadata?.search_bubbles_found || 0));
-            return list.filter((k) => this.isSearchBubbleKeyword(k)).length;
+          if (group === 'search_bubbles' && list.length === 0) {
+            return Math.max(0, Number(this.activeCluster?.metadata?.search_bubbles_found || 0));
           }
-          return list.filter((k) => {
-            const srcs = Array.isArray(k.sources) ? k.sources : (k.source ? [k.source] : []);
-            if (group === 'trends') return srcs.some((s) => String(s).includes('trend'));
-            if (group === 'typeahead') return srcs.some((s) => String(s).includes('typeahead'));
-            if (group === 'idea_page') return srcs.some((s) => String(s).includes('idea') || String(s).includes('related'));
-            return true;
-          }).length;
+          return list.filter((k) => this._matchesClusterSource(k, group)).length;
         },
 
         getClusterRowSourceBadges(kw) {
@@ -232,10 +222,8 @@ export function getNewbornClientClusterJs() {
           if (!decoded || this.capsuleMode !== 'raw_capsule') return decoded;
           const seed = this.decodeText(this.activeCluster?.seed_keyword || '').trim().toLowerCase();
           if (!seed || decoded.toLowerCase() === seed) return decoded;
-          const lower = decoded.toLowerCase();
-          if (lower.startsWith(seed) && decoded.length > seed.length && decoded.charAt(seed.length).trim() === '') {
-            const stripped = decoded.slice(seed.length).trim();
-            return stripped || decoded;
+          if (decoded.toLowerCase().startsWith(seed) && decoded.length > seed.length && decoded.charAt(seed.length).trim() === '') {
+            return decoded.slice(seed.length).trim() || decoded;
           }
           return decoded;
         },
@@ -253,27 +241,21 @@ export function getNewbornClientClusterJs() {
           this.clusterFilterPopover = this.clusterFilterPopover === kind ? '' : kind;
         },
 
-        addClusterIncludeTerms() {
-          const parsed = this.parseFilterTerms(this.clusterIncludeDraft);
-          this.clusterIncludeDraft = '';
+        _addClusterFilterTerms(listKey, draftKey) {
+          const parsed = this.parseFilterTerms(this[draftKey]);
+          this[draftKey] = '';
           this.clusterFilterPopover = '';
           if (parsed.length === 0) return;
-          this.clusterIncludeTerms = Array.from(new Set([...this.clusterIncludeTerms, ...parsed]));
+          this[listKey] = Array.from(new Set([...this[listKey], ...parsed]));
           this.clusterPage = 1;
         },
+
+        addClusterIncludeTerms() { this._addClusterFilterTerms('clusterIncludeTerms', 'clusterIncludeDraft'); },
+        addClusterExcludeTerms() { this._addClusterFilterTerms('clusterExcludeTerms', 'clusterExcludeDraft'); },
 
         removeClusterIncludeTerm(term) {
           const target = String(term || '').trim().toLowerCase();
           this.clusterIncludeTerms = this.clusterIncludeTerms.filter((t) => t !== target);
-          this.clusterPage = 1;
-        },
-
-        addClusterExcludeTerms() {
-          const parsed = this.parseFilterTerms(this.clusterExcludeDraft);
-          this.clusterExcludeDraft = '';
-          this.clusterFilterPopover = '';
-          if (parsed.length === 0) return;
-          this.clusterExcludeTerms = Array.from(new Set([...this.clusterExcludeTerms, ...parsed]));
           this.clusterPage = 1;
         },
 
@@ -284,12 +266,7 @@ export function getNewbornClientClusterJs() {
         },
 
         resetClusterFilters() {
-          this.clusterFilters.q = '';
-          this.clusterFilters.source = 'all';
-          this.clusterFilters.taxonomyOnly = false;
-          this.clusterFilters.minVolume = 0;
-          this.clusterFilters.sort = 'score';
-          this.clusterFilters.sortDir = 'desc';
+          Object.assign(this.clusterFilters, { q: '', source: 'all', taxonomyOnly: false, minVolume: 0, sort: 'score', sortDir: 'desc' });
           this.clusterIncludeTerms = [];
           this.clusterExcludeTerms = [];
           this.clusterIncludeDraft = '';
@@ -329,13 +306,7 @@ export function getNewbornClientClusterJs() {
             if (exc.length > 0 && exc.some((tok) => kwLower.includes(tok))) return false;
             if (this.clusterFilters.taxonomyOnly && !kw.has_taxonomy) return false;
             if (minVol > 0 && Number(kw.volume || 0) < minVol) return false;
-            if (this.clusterFilters.source !== 'all') {
-              const srcs = Array.isArray(kw.sources) ? kw.sources : (kw.source ? [kw.source] : []);
-              if (this.clusterFilters.source === 'trends' && !srcs.some((s) => String(s).includes('trend'))) return false;
-              if (this.clusterFilters.source === 'typeahead' && !srcs.some((s) => String(s).includes('typeahead'))) return false;
-              if (this.clusterFilters.source === 'idea_page' && !srcs.some((s) => String(s).includes('idea') || String(s).includes('related'))) return false;
-              if (this.clusterFilters.source === 'search_bubbles' && !this.isSearchBubbleKeyword(kw)) return false;
-            }
+            if (this.clusterFilters.source !== 'all' && !this._matchesClusterSource(kw, this.clusterFilters.source)) return false;
             return true;
           });
           const sort = this.clusterFilters.sort || 'score';
@@ -346,24 +317,105 @@ export function getNewbornClientClusterJs() {
               return String(a.keyword || '').toLowerCase().localeCompare(String(b.keyword || '').toLowerCase()) * mult;
             }
             if (sort === 'taxonomy') {
-              const ta = a.has_taxonomy ? 1 : 0;
-              const tb = b.has_taxonomy ? 1 : 0;
-              if (ta !== tb) return (ta - tb) * mult;
-              return (Number(b.volume || 0) - Number(a.volume || 0));
+              const diff = (a.has_taxonomy ? 1 : 0) - (b.has_taxonomy ? 1 : 0);
+              return diff !== 0 ? diff * mult : (Number(b.volume || 0) - Number(a.volume || 0));
             }
-            let va = null;
-            let vb = null;
-            if (sort === 'volume') { va = numOrNull(a.volume); vb = numOrNull(b.volume); }
-            else if (sort === 'weekly') { va = numOrNull(a.weekly_change); vb = numOrNull(b.weekly_change); }
-            else if (sort === 'monthly') { va = numOrNull(a.monthly_change); vb = numOrNull(b.monthly_change); }
-            else if (sort === 'yearly') { va = numOrNull(a.yearly_change); vb = numOrNull(b.yearly_change); }
-            else { va = Number(a.cluster_score || a.score || 0); vb = Number(b.cluster_score || b.score || 0); }
+            const fieldMap = { volume: 'volume', weekly: 'weekly_change', monthly: 'monthly_change', yearly: 'yearly_change' };
+            const va = fieldMap[sort] ? numOrNull(a[fieldMap[sort]]) : Number(a.cluster_score || a.score || 0);
+            const vb = fieldMap[sort] ? numOrNull(b[fieldMap[sort]]) : Number(b.cluster_score || b.score || 0);
             if (va === null && vb === null) return 0;
             if (va === null) return 1;
             if (vb === null) return -1;
             return (va - vb) * mult;
           });
         },
-${getNewbornClientClusterSelectionJs()}
+
+        resetClusterPage() { this.clusterPage = 1; },
+
+        _clusterPageMeta() {
+          const items = this.getFilteredClusterKeywords();
+          const size = Math.max(1, Number(this.clusterPageSize) || 10);
+          if (typeof this.paePaginateList === 'function') return this.paePaginateList(items, this.clusterPage, size);
+          const total = items.length;
+          const totalPages = Math.max(1, Math.ceil(total / size));
+          const page = Math.min(Math.max(1, Math.floor(Number(this.clusterPage) || 1)), totalPages);
+          const start = total === 0 ? 0 : (page - 1) * size + 1;
+          const end = Math.min(total, page * size);
+          return {
+            total,
+            totalPages,
+            page,
+            items: items.slice((page - 1) * size, page * size),
+            rangeText: total === 0 ? 'Showing 0 of 0' : ('Showing ' + start + '–' + end + ' of ' + total)
+          };
+        },
+
+        getClusterTotalPages() { return this._clusterPageMeta().totalPages; },
+        getSafeClusterPage() { return this._clusterPageMeta().page; },
+        getPaginatedClusterKeywords() { return this._clusterPageMeta().items; },
+        getClusterPageRangeText() { return this._clusterPageMeta().rangeText; },
+        setClusterPage(nextPage) { this.clusterPage = Math.max(1, Math.min(this.getClusterTotalPages(), Math.floor(Number(nextPage) || 1))); },
+        prevClusterPage() { this.setClusterPage(this.getSafeClusterPage() - 1); },
+        nextClusterPage() { this.setClusterPage(this.getSafeClusterPage() + 1); },
+
+        setClusterPageSize(nextSize) {
+          const n = Number(nextSize);
+          this.clusterPageSize = (n === 10 || n === 25 || n === 50 || n === 100) ? n : 10;
+          this.clusterPage = 1;
+        },
+
+        areAllCurrentPageClusterKeywordsSelected() {
+          const pageItems = this.getPaginatedClusterKeywords();
+          return pageItems.length > 0 && pageItems.every((k) => this.selectedClusterKeywords.includes(k.keyword));
+        },
+
+        toggleSelectCurrentClusterPage() {
+          const pageKeywords = this.getPaginatedClusterKeywords().map((k) => k.keyword);
+          if (pageKeywords.length === 0) return;
+          if (this.areAllCurrentPageClusterKeywordsSelected()) {
+            const pageSet = new Set(pageKeywords.map((k) => String(k).toLowerCase()));
+            this.selectedClusterKeywords = this.selectedClusterKeywords.filter((k) => !pageSet.has(String(k).toLowerCase()));
+            this.clusterBasket = this.clusterBasket.filter((k) => !pageSet.has(String(k).toLowerCase()));
+            return;
+          }
+          this.selectedClusterKeywords = Array.from(new Set([...this.selectedClusterKeywords, ...pageKeywords]));
+          this.addKeywordsToBasket(pageKeywords);
+        },
+
+        toggleClusterKeyword(term) {
+          if (!term) return;
+          if (this.selectedClusterKeywords.includes(term)) {
+            this.selectedClusterKeywords = this.selectedClusterKeywords.filter((k) => k !== term);
+            this.removeFromBasket(term);
+          } else {
+            this.selectedClusterKeywords = [...this.selectedClusterKeywords, term];
+            this.addKeywordsToBasket([term]);
+          }
+        },
+
+        selectTopClusterKeywords(n = 5) {
+          const picked = this.getFilteredClusterKeywords().slice(0, n).map((k) => k.keyword);
+          this.selectedClusterKeywords = picked;
+          this.addKeywordsToBasket(picked);
+        },
+
+        selectAllClusterKeywords() {
+          const picked = this.getFilteredClusterKeywords().map((k) => k.keyword);
+          this.selectedClusterKeywords = picked;
+          this.addKeywordsToBasket(picked);
+        },
+
+        clearClusterSelection() {
+          const prev = new Set(this.selectedClusterKeywords.map((k) => String(k).toLowerCase()));
+          this.selectedClusterKeywords = [];
+          this.clusterBasket = this.clusterBasket.filter((k) => !prev.has(String(k).toLowerCase()));
+        },
+
+        async huntSingleClusterKeyword(term) {
+          const clean = this.decodeText(term || '').trim();
+          if (!clean) return;
+          this.huntInput = clean;
+          await this.runFocusedHunt(clean);
+        },
   `;
 }

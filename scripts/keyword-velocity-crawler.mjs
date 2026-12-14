@@ -15,11 +15,9 @@ import { setDefaultDispatcher } from '../src/core/pinterest/index.mjs';
 import { DEEP_DNA_RECHECK_WINDOW_MS } from '../src/domain/pin-intelligence-meta.mjs';
 import { validateIntakeBatchId } from '../src/modules/keywords/intake-helpers.mjs';
 import { redactSecrets } from '../src/http/security-and-response.mjs';
-import {
-  runFleetLifecycle,
-  resolveWorkerPartition
-} from './lib/fleet-runner.mjs';
 import { redactKeyword, redactText } from '../src/lib/ci-redaction.mjs';
+import { parseBoolFlag, parseCsvPositiveInts } from './lib/fleet-matrix.mjs';
+import { runFleetLifecycle, resolveWorkerPartition } from './lib/fleet-runner.mjs';
 import {
   parseIntEnv,
   hasCompleteStructuralDna,
@@ -60,17 +58,16 @@ const isMainModule = Boolean(process.argv[1] && (
 function readWorkerRuntimeConfig() {
   const mode = (process.env.MODE || 'keyword_sweep').toLowerCase().trim();
   const { workerIndex, workerTotal } = resolveWorkerPartition();
-  const compactMatrix = ['true', '1'].includes(String(process.env.COMPACT_MATRIX || '').trim().toLowerCase());
-  const parseCsvIds = (raw) => (raw || '').split(',').map((s) => Number.parseInt(s.trim(), 10)).filter((n) => Number.isInteger(n) && n > 0);
-  const keywordIdsInput = parseCsvIds(process.env.KEYWORD_IDS);
-  const serpKeywordIdsInput = process.env.SERP_KEYWORD_IDS !== undefined ? parseCsvIds(process.env.SERP_KEYWORD_IDS) : keywordIdsInput;
-  const allKeywordIdsInput = parseCsvIds(process.env.ALL_KEYWORD_IDS);
-  const allSerpKeywordIdsInput = parseCsvIds(process.env.ALL_SERP_KEYWORD_IDS);
-  const velocityKeywordIdsInput = process.env.VELOCITY_KEYWORD_IDS !== undefined ? parseCsvIds(process.env.VELOCITY_KEYWORD_IDS) : allKeywordIdsInput;
-  const expansionKeywordIdsInput = parseCsvIds(process.env.EXPANSION_KEYWORD_IDS);
-  const scopedKeywordIdsInput = parseCsvIds(process.env.SCOPED_KEYWORD_IDS);
-  const targetKeywordIdsInput = parseCsvIds(process.env.TARGET_KEYWORD_IDS);
-  const runExpansion = ['true', '1'].includes(String(process.env.RUN_KEYWORD_EXPANSION || '').trim().toLowerCase());
+  const compactMatrix = parseBoolFlag(process.env.COMPACT_MATRIX, false);
+  const keywordIdsInput = parseCsvPositiveInts(process.env.KEYWORD_IDS);
+  const serpKeywordIdsInput = process.env.SERP_KEYWORD_IDS !== undefined ? parseCsvPositiveInts(process.env.SERP_KEYWORD_IDS) : keywordIdsInput;
+  const allKeywordIdsInput = parseCsvPositiveInts(process.env.ALL_KEYWORD_IDS);
+  const allSerpKeywordIdsInput = parseCsvPositiveInts(process.env.ALL_SERP_KEYWORD_IDS);
+  const velocityKeywordIdsInput = process.env.VELOCITY_KEYWORD_IDS !== undefined ? parseCsvPositiveInts(process.env.VELOCITY_KEYWORD_IDS) : allKeywordIdsInput;
+  const expansionKeywordIdsInput = parseCsvPositiveInts(process.env.EXPANSION_KEYWORD_IDS);
+  const scopedKeywordIdsInput = parseCsvPositiveInts(process.env.SCOPED_KEYWORD_IDS);
+  const targetKeywordIdsInput = parseCsvPositiveInts(process.env.TARGET_KEYWORD_IDS);
+  const runExpansion = parseBoolFlag(process.env.RUN_KEYWORD_EXPANSION, false);
   const expansionCountry = String(process.env.EXPANSION_COUNTRY || process.env.TREND_COUNTRY || 'US').trim().toUpperCase() || 'US';
 
   const hasExplicitKeywordIdsEnv = compactMatrix
@@ -95,55 +92,28 @@ function readWorkerRuntimeConfig() {
     ? parseIntEnv(rawWorkspaceEnv, null, 1)
     : null;
   const batchCheck = validateIntakeBatchId(process.env.INTAKE_BATCH_ID || '', parsedWorkspaceId);
-  if (!batchCheck.ok) {
-    throw new RangeError(batchCheck.message);
-  }
+  if (!batchCheck.ok) throw new RangeError(batchCheck.message);
   const intakeBatchId = batchCheck.batchId;
   const workspaceIdInput = parsedWorkspaceId ?? batchCheck.batchWorkspaceId;
-  const cookie = null;
-  const stepSummaryPath = process.env.GITHUB_STEP_SUMMARY || null;
   const envSerpPins = process.env.MAX_SERP_PINS?.trim() || process.env.MAX_PINS?.trim();
   const explicitMaxSerpPins = parseIntEnv(envSerpPins, null, 5, 2000);
   const maxCatalogInspect = parseIntEnv(process.env.MAX_CATALOG_INSPECT, 0, 0);
-  const envHarvest = process.env.ENABLE_SERP_HARVEST?.trim();
-  const enableSerpHarvest = (envHarvest !== undefined && envHarvest !== '')
-    ? (envHarvest === 'true' || envHarvest === '1')
-    : true;
-  const scopedKeywordsEnv = ['true', '1'].includes(String(process.env.SCOPED_KEYWORDS || '').trim().toLowerCase())
+  const enableSerpHarvest = parseBoolFlag(process.env.ENABLE_SERP_HARVEST, true);
+  const scopedKeywordsEnv = parseBoolFlag(process.env.SCOPED_KEYWORDS, false)
     || scopedKeywordIdsInput.length > 0
     || targetKeywordIdsInput.length > 0;
 
   return {
-    mode,
-    compactMatrix,
-    workerIndex,
-    workerTotal,
-    hasExplicitKeywordIdsEnv,
-    hasExplicitAllKeywordIdsEnv,
-    hasExplicitAllSerpKeywordIdsEnv,
-    hasExplicitExpansionIdsEnv,
-    runExpansion,
-    expansionKeywordIdsInput,
-    expansionCountry,
-    scopedKeywordsEnv,
-    scopedKeywordIdsInput,
-    targetKeywordIdsInput,
-    rawTargetKeyword,
-    targetKeyword,
-    keywordIdInput,
-    keywordIdsInput,
-    serpKeywordIdsInput,
-    allKeywordIdsInput,
-    allSerpKeywordIdsInput,
-    velocityKeywordIdsInput,
-    folderIdInput,
-    workspaceIdInput,
-    intakeBatchId,
-    cookie,
-    stepSummaryPath,
-    explicitMaxSerpPins,
-    maxCatalogInspect,
-    enableSerpHarvest
+    mode, compactMatrix, workerIndex, workerTotal,
+    hasExplicitKeywordIdsEnv, hasExplicitAllKeywordIdsEnv, hasExplicitAllSerpKeywordIdsEnv, hasExplicitExpansionIdsEnv,
+    runExpansion, expansionKeywordIdsInput, expansionCountry,
+    scopedKeywordsEnv, scopedKeywordIdsInput, targetKeywordIdsInput,
+    rawTargetKeyword, targetKeyword, keywordIdInput,
+    keywordIdsInput, serpKeywordIdsInput, allKeywordIdsInput, allSerpKeywordIdsInput, velocityKeywordIdsInput,
+    folderIdInput, workspaceIdInput, intakeBatchId,
+    cookie: null,
+    stepSummaryPath: process.env.GITHUB_STEP_SUMMARY || null,
+    explicitMaxSerpPins, maxCatalogInspect, enableSerpHarvest
   };
 }
 
@@ -187,18 +157,12 @@ async function run({ sql: dbSql, signal = null } = {}) {
       cfg.keywordIdsInput = mySerpSlice;
       cfg.hasExplicitKeywordIdsEnv = true;
     }
-    if (batchRes.batchRows.length > 0) {
-      cfg.scopedKeywordsEnv = true;
-    }
+    if (batchRes.batchRows.length > 0) cfg.scopedKeywordsEnv = true;
   }
 
   try {
-    if (cfg.mode === 'folder_pin_partition') {
-      return await runFolderPinPartitionMode({ sql: dbSql, signal, cfg });
-    }
-    if (cfg.mode === 'pin_partition') {
-      return await runSingleKeywordPartitionMode({ sql: dbSql, signal, cfg });
-    }
+    if (cfg.mode === 'folder_pin_partition') return await runFolderPinPartitionMode({ sql: dbSql, signal, cfg });
+    if (cfg.mode === 'pin_partition') return await runSingleKeywordPartitionMode({ sql: dbSql, signal, cfg });
     return await runGlobalKeywordSweepMode({ sql: dbSql, signal, cfg });
   } finally {
     setDefaultFlushSql(null);

@@ -77,11 +77,8 @@ jobs:
           path: node_modules
           key: ${{ runner.os }}-node22-nm-${{ hashFiles('package-lock.json', 'scripts/patch-postgres.mjs') }}
       - name: Install dependencies & verify postgres patch
-        run: |
-          if [ "${{ steps.nm-cache.outputs.cache-hit }}" != "true" ]; then
-            npm ci --prefer-offline --no-audit --no-fund || npm install --no-audit --no-fund
-          fi
-          node scripts/patch-postgres.mjs
+        if: steps.nm-cache.outputs.cache-hit != 'true'
+        run: npm ci --prefer-offline --no-audit --no-fund || npm install --no-audit --no-fund
       - uses: ./.github/actions/setup-instabox-db
         with:
           instabox-api-key: ${{ secrets.INSTABOX_API_KEY }}
@@ -136,11 +133,8 @@ jobs:
           path: node_modules
           key: ${{ runner.os }}-node22-nm-${{ hashFiles('package-lock.json', 'scripts/patch-postgres.mjs') }}
       - name: Install dependencies & verify postgres patch
-        run: |
-          if [ "${{ steps.nm-cache.outputs.cache-hit }}" != "true" ]; then
-            npm ci --prefer-offline --no-audit --no-fund || npm install --no-audit --no-fund
-          fi
-          node scripts/patch-postgres.mjs
+        if: steps.nm-cache.outputs.cache-hit != 'true'
+        run: npm ci --prefer-offline --no-audit --no-fund || npm install --no-audit --no-fund
       - uses: ./.github/actions/setup-instabox-db
         with:
           instabox-api-key: ${{ secrets.INSTABOX_API_KEY }}
@@ -199,11 +193,8 @@ jobs:
           path: node_modules
           key: ${{ runner.os }}-node22-nm-${{ hashFiles('package-lock.json', 'scripts/patch-postgres.mjs') }}
       - name: Install dependencies & verify postgres patch
-        run: |
-          if [ "${{ steps.nm-cache.outputs.cache-hit }}" != "true" ]; then
-            npm ci --prefer-offline --no-audit --no-fund || npm install --no-audit --no-fund
-          fi
-          node scripts/patch-postgres.mjs
+        if: steps.nm-cache.outputs.cache-hit != 'true'
+        run: npm ci --prefer-offline --no-audit --no-fund || npm install --no-audit --no-fund
       - uses: ./.github/actions/setup-instabox-db
         with:
           instabox-api-key: ${{ secrets.INSTABOX_API_KEY }}
@@ -259,11 +250,8 @@ jobs:
           path: node_modules
           key: ${{ runner.os }}-node22-nm-${{ hashFiles('package-lock.json', 'scripts/patch-postgres.mjs') }}
       - name: Install dependencies & verify postgres patch
-        run: |
-          if [ "${{ steps.nm-cache.outputs.cache-hit }}" != "true" ]; then
-            npm ci --prefer-offline --no-audit --no-fund || npm install --no-audit --no-fund
-          fi
-          node scripts/patch-postgres.mjs
+        if: steps.nm-cache.outputs.cache-hit != 'true'
+        run: npm ci --prefer-offline --no-audit --no-fund || npm install --no-audit --no-fund
       - uses: ./.github/actions/setup-instabox-db
         with:
           instabox-api-key: ${{ secrets.INSTABOX_API_KEY }}
@@ -314,11 +302,8 @@ jobs:
           path: node_modules
           key: ${{ runner.os }}-node22-nm-${{ hashFiles('package-lock.json', 'scripts/patch-postgres.mjs') }}
       - name: Install dependencies & verify postgres patch
-        run: |
-          if [ "${{ steps.nm-cache.outputs.cache-hit }}" != "true" ]; then
-            npm ci --prefer-offline --no-audit --no-fund || npm install --no-audit --no-fund
-          fi
-          node scripts/patch-postgres.mjs
+        if: steps.nm-cache.outputs.cache-hit != 'true'
+        run: npm ci --prefer-offline --no-audit --no-fund || npm install --no-audit --no-fund
       - uses: ./.github/actions/setup-instabox-db
         with:
           instabox-api-key: ${{ secrets.INSTABOX_API_KEY }}

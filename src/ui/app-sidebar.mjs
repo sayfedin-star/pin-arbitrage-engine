@@ -13,21 +13,21 @@ import { compactHtmlFragment } from './shared-head.mjs';
 
 function renderWorkspaceSwitcherHtml() {
   return `
-        <div x-data="paeWorkspaceSwitcher()" x-init="init()" class="relative pb-3 border-b border-slate-200 dark:border-slate-800">
+        <div x-data="paeWorkspaceSwitcher()" x-init="init()" class="relative pb-3 border-b pae-border">
           <button
             type="button"
             @click="(isSidebarCollapsed && !isMobileMenuOpen) ? (toggleSidebar(), open = true) : (open = !open)"
             :aria-expanded="open ? 'true' : 'false'"
             :title="'Workspace: ' + activeWorkspaceName()"
             aria-label="Switch Active Workspace"
-            class="w-full flex items-center justify-between px-2.5 py-2 rounded-xl text-xs font-semibold bg-slate-50 dark:bg-slate-800/80 border border-slate-200 dark:border-slate-700 text-slate-800 dark:text-slate-100 hover:bg-slate-100 dark:hover:bg-slate-800 transition cursor-pointer focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-slate-500"
+            class="pae-btn w-full justify-between px-2.5 py-2 font-semibold bg-slate-50 dark:bg-slate-800/80 border-slate-200 dark:border-slate-700 text-slate-800 dark:text-slate-100"
             :class="(isSidebarCollapsed && !isMobileMenuOpen) ? '!w-10 !h-10 !mx-auto !justify-center !p-0' : ''">
             <div class="flex items-center space-x-2 min-w-0" :class="(isSidebarCollapsed && !isMobileMenuOpen) ? '!space-x-0 justify-center' : ''">
               <span class="w-6 h-6 rounded-lg bg-slate-200/80 dark:bg-slate-700 text-slate-700 dark:text-slate-200 flex items-center justify-center shrink-0">
                 <i data-lucide="layers" class="w-3.5 h-3.5" aria-hidden="true"></i>
               </span>
               <div x-show="isMobileMenuOpen || !isSidebarCollapsed" class="min-w-0 text-left">
-                <div class="text-[9px] font-mono uppercase tracking-wider text-slate-500 dark:text-slate-400 leading-none mb-0.5">Workspace</div>
+                <div class="text-[9px] pae-num uppercase tracking-wider pae-muted leading-none mb-0.5">Workspace</div>
                 <div class="truncate text-xs font-semibold leading-tight" x-text="activeWorkspaceName()">Default Workspace</div>
               </div>
             </div>
@@ -37,7 +37,7 @@ function renderWorkspaceSwitcherHtml() {
             x-show="open && (isMobileMenuOpen || !isSidebarCollapsed)"
             x-cloak
             @click.outside="open = false"
-            class="absolute left-0 right-0 mt-1.5 z-50 p-1.5 rounded-xl bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 shadow-xl space-y-1">
+            class="pae-surface absolute left-0 right-0 mt-1.5 z-50 p-1.5 rounded-xl shadow-xl space-y-1">
             <template x-for="ws in workspaces" :key="ws.id">
               <button
                 type="button"
@@ -45,10 +45,10 @@ function renderWorkspaceSwitcherHtml() {
                 class="w-full flex items-center justify-between px-2.5 py-1.5 rounded-lg text-xs transition cursor-pointer"
                 :class="ws.id === activeWorkspaceId ? 'bg-slate-900 text-white dark:bg-slate-100 dark:text-slate-900 font-semibold' : 'text-slate-700 dark:text-slate-300 hover:bg-slate-100 dark:hover:bg-slate-800'">
                 <span class="truncate" x-text="ws.name"></span>
-                <span class="text-[10px] font-mono tabular-nums opacity-75" x-text="ws.campaign_count || 0"></span>
+                <span class="text-[10px] pae-num opacity-75" x-text="ws.campaign_count || 0"></span>
               </button>
             </template>
-            <div class="pt-1 mt-1 border-t border-slate-200 dark:border-slate-800">
+            <div class="pt-1 mt-1 border-t pae-border">
               <form x-show="creating" @submit.prevent="createNewWorkspace()" class="flex items-center space-x-1">
                 <input
                   type="text"
@@ -56,8 +56,8 @@ function renderWorkspaceSwitcherHtml() {
                   placeholder="e.g. Home Decor"
                   aria-label="New Workspace Name"
                   maxlength="80"
-                  class="flex-1 min-w-0 px-2 py-1 text-xs rounded-lg bg-slate-50 dark:bg-slate-950 border border-slate-200 dark:border-slate-700 text-slate-900 dark:text-slate-100 focus:outline-none focus:ring-2 focus:ring-slate-500" />
-                <button type="submit" :disabled="saving" class="px-2 py-1 text-[11px] font-semibold rounded-lg bg-slate-900 text-white hover:bg-slate-800 dark:bg-slate-100 dark:text-slate-900 dark:hover:bg-white cursor-pointer">Add</button>
+                  class="pae-input flex-1 min-w-0 px-2 py-1 rounded-lg bg-slate-50 dark:bg-slate-950" />
+                <button type="submit" :disabled="saving" class="pae-btn-pri px-2 py-1 text-[11px] rounded-lg">Add</button>
               </form>
               <button
                 type="button"
@@ -86,13 +86,12 @@ function renderAppTopbar({
   const disabledRefreshAttr = effectiveLoadingExpr ? ` :disabled="${effectiveLoadingExpr}"` : '';
   const hasCustomHeader = Boolean(customHeaderLeftHtml || customHeaderRightHtml);
   const hasRefreshHandler = Boolean(String(refreshHandler || '').trim());
-  const iconBtnBaseCls = 'h-9 w-9 items-center justify-center rounded-xl border border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-900 hover:bg-slate-100 dark:hover:bg-slate-800 text-slate-600 dark:text-slate-300 hover:text-slate-900 dark:hover:text-slate-100 transition active:scale-95 shadow-2xs focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-slate-500 cursor-pointer';
-  const iconBtnCls = `inline-flex ${iconBtnBaseCls}`;
+  const iconBtnCls = 'pae-icon-btn h-9 w-9 active:scale-95 shadow-2xs';
 
   if (hasCustomHeader) {
     return `
   <header
-    class="flex sticky top-0 z-30 transition-all duration-300 ease-in-out border-b border-slate-200 dark:border-slate-800 bg-white/95 dark:bg-slate-950/95 backdrop-blur-xl px-4 lg:px-6 py-2.5 items-center justify-between gap-3 shadow-xs md:ml-64 lg:ml-72"
+    class="flex sticky top-0 z-30 transition-all duration-300 ease-in-out border-b pae-border bg-white/95 dark:bg-slate-950/95 backdrop-blur-xl px-4 lg:px-6 py-2.5 items-center justify-between gap-3 shadow-xs md:ml-64 lg:ml-72"
     :class="isSidebarCollapsed ? 'md:!ml-20' : 'md:ml-64 lg:ml-72'">
 
     <div class="flex items-center gap-2.5 min-w-0">
@@ -126,8 +125,8 @@ function renderAppTopbar({
         class="${iconBtnCls}"
         :title="${darkExpr} ? 'Switch to Light Mode' : 'Switch to Dark Mode'"
         aria-label="Toggle color theme">
-        <span x-show="!${darkExpr}" class="inline-flex items-center justify-center"><i data-lucide="moon" class="w-4 h-4" aria-hidden="true"></i></span>
-        <span x-show="${darkExpr}" class="inline-flex items-center justify-center"><i data-lucide="sun" class="w-4 h-4" aria-hidden="true"></i></span>
+        <span x-show="!${darkExpr}" class="inline-flex"><i data-lucide="moon" class="w-4 h-4" aria-hidden="true"></i></span>
+        <span x-show="${darkExpr}" class="inline-flex"><i data-lucide="sun" class="w-4 h-4" aria-hidden="true"></i></span>
       </button>
 
       ${hasRefreshHandler ? `<button
@@ -144,21 +143,21 @@ function renderAppTopbar({
 
   return `
   <header
-    class="hidden md:flex sticky top-0 z-30 transition-all duration-300 ease-in-out border-b border-slate-200 dark:border-slate-800 bg-white/95 dark:bg-slate-950/95 backdrop-blur-xl px-4 lg:px-6 py-2.5 items-center justify-between gap-4 shadow-xs md:ml-64 lg:ml-72"
+    class="hidden md:flex sticky top-0 z-30 transition-all duration-300 ease-in-out border-b pae-border bg-white/95 dark:bg-slate-950/95 backdrop-blur-xl px-4 lg:px-6 py-2.5 items-center justify-between gap-4 shadow-xs md:ml-64 lg:ml-72"
     :class="isSidebarCollapsed ? '!ml-20' : 'md:ml-64 lg:ml-72'">
 
     <div class="flex items-center gap-3 min-w-0">
       <button
         type="button"
         @click="window.dispatchEvent(new CustomEvent('pae:open-command-palette'))"
-        class="flex items-center justify-between gap-3 px-3.5 py-1.5 text-xs text-slate-500 dark:text-slate-400 bg-slate-50 hover:bg-slate-100 dark:bg-slate-900 dark:hover:bg-slate-800 border border-slate-200 dark:border-slate-800 rounded-xl transition-all w-56 md:w-64 lg:w-80 group shadow-2xs focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-slate-500 text-left cursor-pointer"
+        class="pae-btn justify-between gap-3 px-3.5 py-1.5 pae-muted bg-slate-50 dark:bg-slate-900 w-56 md:w-64 lg:w-80 group shadow-2xs text-left"
         title="Search or Jump to Studio (Cmd+K)">
         <div class="flex items-center gap-2 truncate">
           <i data-lucide="search" class="w-3.5 h-3.5 text-slate-400 dark:text-slate-500 group-hover:text-slate-900 dark:group-hover:text-slate-100 transition-colors shrink-0" aria-hidden="true"></i>
-          <span class="truncate text-slate-500 dark:text-slate-400">Quick search pins, creators...</span>
+          <span class="truncate pae-muted">Quick search pins, creators...</span>
         </div>
         <div class="flex items-center gap-1 font-mono text-[10px] shrink-0">
-          <kbd class="px-1.5 py-0.5 rounded bg-white dark:bg-slate-950 text-slate-500 dark:text-slate-400 border border-slate-200 dark:border-slate-700 shadow-2xs font-semibold">Cmd+K</kbd>
+          <kbd class="pae-surface px-1.5 py-0.5 rounded pae-muted shadow-2xs font-semibold">Cmd+K</kbd>
         </div>
       </button>
     </div>
@@ -170,8 +169,8 @@ function renderAppTopbar({
         class="${iconBtnCls}"
         :title="${darkExpr} ? 'Switch to Light Mode' : 'Switch to Dark Mode'"
         aria-label="Toggle color theme">
-        <span x-show="!${darkExpr}" class="inline-flex items-center justify-center"><i data-lucide="moon" class="w-4 h-4" aria-hidden="true"></i></span>
-        <span x-show="${darkExpr}" class="inline-flex items-center justify-center"><i data-lucide="sun" class="w-4 h-4" aria-hidden="true"></i></span>
+        <span x-show="!${darkExpr}" class="inline-flex"><i data-lucide="moon" class="w-4 h-4" aria-hidden="true"></i></span>
+        <span x-show="${darkExpr}" class="inline-flex"><i data-lucide="sun" class="w-4 h-4" aria-hidden="true"></i></span>
       </button>
 
       ${hasRefreshHandler ? `<button
@@ -210,8 +209,7 @@ export function renderAppSidebar({
     return 'radar';
   })();
 
-  const inactiveClass = 'text-slate-600 dark:text-slate-400 hover:bg-slate-100 dark:hover:bg-slate-800/80 hover:text-slate-900 dark:hover:text-slate-100 border border-transparent font-medium';
-  const activeClass = 'bg-slate-900 text-white font-semibold border border-slate-900 shadow-xs dark:bg-slate-100 dark:text-slate-900 dark:border-slate-100';
+  const activeClass = ' bg-slate-900 text-white font-semibold border-slate-900 shadow-xs dark:bg-slate-100 dark:text-slate-900 dark:border-slate-100';
   const iconActive = 'text-white dark:text-slate-900';
   const iconInactive = 'text-slate-400 dark:text-slate-500';
 
@@ -236,7 +234,7 @@ export function renderAppSidebar({
             href="${item.href}"
             data-nav-key="${item.key}"${item.active ? ' aria-current="page"' : ''}
             @click="isMobileMenuOpen = false"
-            class="relative flex items-center w-full justify-between px-3 py-2 rounded-xl text-xs transition focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-slate-500 ${item.active ? activeClass : inactiveClass}"
+            class="pae-nav-link${item.active ? activeClass : ''}"
             :class="(isSidebarCollapsed && !isMobileMenuOpen) ? '!w-10 !h-10 !justify-center !p-0' : ''"
             title="${item.label}">
             <div class="flex items-center space-x-2.5" :class="(isSidebarCollapsed && !isMobileMenuOpen) ? '!space-x-0 justify-center' : ''">
@@ -249,23 +247,23 @@ export function renderAppSidebar({
         <button
           type="button"
           @click="window.dispatchEvent(new CustomEvent('pae:open-command-palette')); isMobileMenuOpen = false"
-          class="flex items-center rounded-xl border border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-900 hover:bg-slate-100 dark:hover:bg-slate-800 text-slate-700 dark:text-slate-300 hover:text-slate-900 dark:hover:text-slate-100 transition active:scale-95 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-slate-500 cursor-pointer w-full justify-between px-3 py-2 text-xs font-medium"
+          class="pae-btn w-full justify-between px-3 py-2 active:scale-95"
           :class="(isSidebarCollapsed && !isMobileMenuOpen) ? '!w-10 !h-10 !p-0 !justify-center mx-auto' : ''"
           title="Quick Jump &amp; Search (Cmd+K)">
           <span class="flex items-center truncate space-x-2" :class="(isSidebarCollapsed && !isMobileMenuOpen) ? '!space-x-0 justify-center' : ''">
             <i data-lucide="command" class="w-3.5 h-3.5 shrink-0 text-slate-400 dark:text-slate-500" aria-hidden="true"></i>
             <span x-show="isMobileMenuOpen || !isSidebarCollapsed" class="truncate text-[11px]">Quick Search</span>
           </span>
-          <kbd x-show="isMobileMenuOpen || !isSidebarCollapsed" class="px-1.5 py-0.5 rounded bg-slate-100 dark:bg-slate-950 text-[10px] font-mono text-slate-500 dark:text-slate-400 border border-slate-200 dark:border-slate-700">Cmd+K</kbd>
+          <kbd x-show="isMobileMenuOpen || !isSidebarCollapsed" class="pae-badge rounded px-1.5 py-0.5 text-[10px] font-mono">Cmd+K</kbd>
         </button>`;
 
-  const mobBtnCls = 'inline-flex h-9 w-9 items-center justify-center rounded-xl border border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-900 text-slate-600 dark:text-slate-300 hover:bg-slate-100 dark:hover:bg-slate-800 transition focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-slate-500 cursor-pointer';
+  const mobBtnCls = 'pae-icon-btn h-9 w-9';
 
   const html = `
   <a href="#main-content" class="sr-only focus:not-sr-only focus:fixed focus:top-3 focus:left-3 focus:z-[100] focus:px-4 focus:py-2 focus:rounded-xl focus:bg-slate-900 focus:text-white dark:focus:bg-slate-100 dark:focus:text-slate-900 focus:text-xs focus:font-semibold focus:shadow-lg">Skip to main content</a>
 
   ${hasCustomHeader ? '' : `<!-- Mobile Top Header -->
-  <header class="md:hidden border-b border-slate-200 dark:border-slate-800 bg-white/95 dark:bg-slate-950/95 backdrop-blur-xl sticky top-0 z-40 px-4 py-2.5 flex items-center justify-between shadow-xs">
+  <header class="md:hidden border-b pae-border bg-white/95 dark:bg-slate-950/95 backdrop-blur-xl sticky top-0 z-40 px-4 py-2.5 flex items-center justify-between shadow-xs">
     <div class="flex items-center space-x-2.5">
       <button type="button" @click="isMobileMenuOpen = !isMobileMenuOpen" aria-label="Toggle Navigation Menu" class="${mobBtnCls}" title="Toggle Navigation Menu">
         <i data-lucide="menu" class="w-5 h-5" aria-hidden="true"></i>
@@ -274,7 +272,7 @@ export function renderAppSidebar({
         <div class="h-8 w-8 rounded-lg bg-slate-900 dark:bg-slate-100 flex items-center justify-center text-white dark:text-slate-900 shadow-xs">
           <i data-lucide="cpu" class="w-4 h-4" aria-hidden="true"></i>
         </div>
-        <span class="font-bold text-sm tracking-tight text-slate-900 dark:text-slate-100">Pin Arbitrage</span>
+        <span class="font-bold text-sm tracking-tight pae-text">Pin Arbitrage</span>
       </a>
     </div>
     <div class="flex items-center space-x-1.5">
@@ -282,8 +280,8 @@ export function renderAppSidebar({
         <i data-lucide="search" class="w-4 h-4" aria-hidden="true"></i>
       </button>
       <button type="button" @click="toggleTheme()" aria-label="Toggle Theme" class="${mobBtnCls}" :title="${darkExpr} ? 'Light Mode' : 'Dark Mode'">
-        <span x-show="!${darkExpr}" class="inline-flex items-center justify-center"><i data-lucide="moon" class="w-4 h-4" aria-hidden="true"></i></span>
-        <span x-show="${darkExpr}" class="inline-flex items-center justify-center"><i data-lucide="sun" class="w-4 h-4" aria-hidden="true"></i></span>
+        <span x-show="!${darkExpr}" class="inline-flex"><i data-lucide="moon" class="w-4 h-4" aria-hidden="true"></i></span>
+        <span x-show="${darkExpr}" class="inline-flex"><i data-lucide="sun" class="w-4 h-4" aria-hidden="true"></i></span>
       </button>
       ${hasRefreshHandler ? `<button type="button" @click="${refreshHandler}"${disabledRefreshAttr} aria-label="Refresh Data" class="${mobBtnCls}" title="Refresh Data">
         <i data-lucide="rotate-cw"${loadingSpinAttr} class="w-4 h-4" aria-hidden="true"></i>
@@ -295,14 +293,14 @@ export function renderAppSidebar({
   <div
     x-show="isMobileMenuOpen"
     x-cloak
-    class="fixed inset-0 z-40 md:hidden bg-slate-950/60 backdrop-blur-xs transition-opacity"
+    class="pae-backdrop z-40 md:hidden transition-opacity"
     @click="isMobileMenuOpen = false"
     @keydown.escape.window="isMobileMenuOpen = false"></div>
 
   <!-- Unified Responsive Sidebar (Desktop Permanent + Mobile Slide-Over) -->
   <aside
     aria-label="Navigation Menu"
-    class="fixed inset-y-0 left-0 z-50 md:z-40 bg-white dark:bg-slate-900 border-r border-slate-200 dark:border-slate-800 flex-col justify-between shadow-2xl md:shadow-xs overflow-y-auto overflow-x-hidden transition-all duration-300 ease-in-out"
+    class="fixed inset-y-0 left-0 z-50 md:z-40 bg-white dark:bg-slate-900 border-r pae-border flex-col justify-between shadow-2xl md:shadow-xs overflow-y-auto overflow-x-hidden transition-all duration-300 ease-in-out"
     :class="isMobileMenuOpen ? 'flex w-72' : (isSidebarCollapsed ? 'hidden md:flex !w-20' : 'hidden md:flex w-64 lg:w-72')">
 
     <div class="p-4 lg:p-5 space-y-4 transition-all duration-300" :class="(isSidebarCollapsed && !isMobileMenuOpen) ? '!p-3 space-y-4' : 'p-4 lg:p-5 space-y-4'">
@@ -312,8 +310,8 @@ export function renderAppSidebar({
             <i data-lucide="cpu" class="w-5 h-5" aria-hidden="true"></i>
           </div>
           <div x-show="isMobileMenuOpen || !isSidebarCollapsed" x-transition.opacity.duration.200ms class="overflow-hidden whitespace-nowrap">
-            <span class="font-bold text-sm lg:text-base tracking-tight text-slate-900 dark:text-slate-100 truncate block">Pin Arbitrage</span>
-            <span class="text-[10px] font-mono text-slate-500 dark:text-slate-400">Intelligence Studio</span>
+            <span class="font-bold text-sm lg:text-base tracking-tight pae-text truncate block">Pin Arbitrage</span>
+            <span class="text-[10px] font-mono pae-muted">Intelligence Studio</span>
           </div>
         </a>
 
@@ -333,8 +331,8 @@ export function renderAppSidebar({
           :title="isSidebarCollapsed ? 'Expand Sidebar (Ctrl+B)' : 'Collapse Sidebar (Ctrl+B)'"
           :aria-expanded="(!isSidebarCollapsed).toString()"
           aria-label="Toggle Sidebar">
-          <span x-show="!isSidebarCollapsed" class="inline-flex items-center justify-center"><i data-lucide="chevrons-left" class="w-4 h-4" aria-hidden="true"></i></span>
-          <span x-show="isSidebarCollapsed" x-cloak class="inline-flex items-center justify-center"><i data-lucide="chevrons-right" class="w-4 h-4" aria-hidden="true"></i></span>
+          <span x-show="!isSidebarCollapsed" class="inline-flex"><i data-lucide="chevrons-left" class="w-4 h-4" aria-hidden="true"></i></span>
+          <span x-show="isSidebarCollapsed" x-cloak class="inline-flex"><i data-lucide="chevrons-right" class="w-4 h-4" aria-hidden="true"></i></span>
         </button>
       </div>
 
@@ -345,16 +343,16 @@ export function renderAppSidebar({
       </nav>
     </div>
 
-    <div class="p-4 space-y-3 border-t border-slate-200 dark:border-slate-800 bg-slate-50/70 dark:bg-slate-950/60 transition-all duration-300" :class="(isSidebarCollapsed && !isMobileMenuOpen) ? '!p-3 !space-y-2' : 'p-4 space-y-3'">
+    <div class="p-4 space-y-3 border-t pae-border bg-slate-50/70 dark:bg-slate-950/60 transition-all duration-300" :class="(isSidebarCollapsed && !isMobileMenuOpen) ? '!p-3 !space-y-2' : 'p-4 space-y-3'">
       ${renderFooterShortcut()}
       ${!showTopbar ? `
       <div :class="(isSidebarCollapsed && !isMobileMenuOpen) ? 'flex flex-col space-y-2 items-center' : 'flex items-center justify-between pt-1'">
-        <button type="button" @click="toggleTheme()" class="flex items-center justify-center rounded-xl border border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-900 text-slate-700 dark:text-slate-300 hover:text-slate-900 dark:hover:text-slate-100 text-xs font-medium hover:bg-slate-100 dark:hover:bg-slate-800 transition active:scale-95 shadow-xs focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-slate-500 cursor-pointer" :class="(isSidebarCollapsed && !isMobileMenuOpen) ? 'w-10 h-10 p-0' : 'flex-1 mr-2 space-x-2 py-2 px-3'" title="Switch Theme" aria-label="Toggle theme">
-          <span x-show="!${darkExpr}" class="inline-flex items-center justify-center"><i data-lucide="moon" class="w-3.5 h-3.5" aria-hidden="true"></i></span>
-          <span x-show="${darkExpr}" class="inline-flex items-center justify-center"><i data-lucide="sun" class="w-3.5 h-3.5" aria-hidden="true"></i></span>
+        <button type="button" @click="toggleTheme()" class="pae-btn active:scale-95 shadow-xs" :class="(isSidebarCollapsed && !isMobileMenuOpen) ? 'w-10 h-10 p-0' : 'flex-1 mr-2 space-x-2 py-2 px-3'" title="Switch Theme" aria-label="Toggle theme">
+          <span x-show="!${darkExpr}" class="inline-flex"><i data-lucide="moon" class="w-3.5 h-3.5" aria-hidden="true"></i></span>
+          <span x-show="${darkExpr}" class="inline-flex"><i data-lucide="sun" class="w-3.5 h-3.5" aria-hidden="true"></i></span>
           <span x-show="isMobileMenuOpen || !isSidebarCollapsed" x-text="${darkExpr} ? 'Light' : 'Dark'"></span>
         </button>
-        ${hasRefreshHandler ? `<button type="button" @click="${refreshHandler}"${disabledRefreshAttr} class="flex items-center justify-center rounded-xl border border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-900 hover:bg-slate-100 dark:hover:bg-slate-800 text-slate-600 dark:text-slate-300 hover:text-slate-900 dark:hover:text-slate-100 transition active:scale-95 shadow-xs focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-slate-500 cursor-pointer" :class="(isSidebarCollapsed && !isMobileMenuOpen) ? 'w-10 h-10 p-0' : 'p-2'" title="Refresh Data" aria-label="Refresh Data">
+        ${hasRefreshHandler ? `<button type="button" @click="${refreshHandler}"${disabledRefreshAttr} class="pae-icon-btn active:scale-95 shadow-xs" :class="(isSidebarCollapsed && !isMobileMenuOpen) ? 'w-10 h-10 p-0' : 'p-2'" title="Refresh Data" aria-label="Refresh Data">
           <i data-lucide="rotate-cw"${loadingSpinAttr} class="w-4 h-4" aria-hidden="true"></i>
         </button>` : ''}
       </div>` : ''}

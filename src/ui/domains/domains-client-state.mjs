@@ -22,17 +22,9 @@ export function getDomainsClientStateMembers() {
         watchlistCreators: new Set(),
         watchlistBusy: {},
         watchlistLoaded: false,
-        isSidebarCollapsed: (() => {
-          try {
-            return typeof localStorage !== 'undefined' ? localStorage.getItem('pae_sidebar_collapsed') === 'true' : false;
-          } catch (_) { return false; }
-        })(),
-        isMobileMenuOpen: false,
-        isDark: (() => {
-          try {
-            return typeof localStorage !== 'undefined' ? localStorage.getItem('pa_theme') === 'dark' : false;
-          } catch (_) { return false; }
-        })(),
+        ...(window.PAE && typeof window.PAE.readStudioShellState === 'function'
+          ? window.PAE.readStudioShellState()
+          : { isSidebarCollapsed: false, isMobileMenuOpen: false, isDark: false }),
         loading: false,
         refreshingRollup: false,
         domains: [],

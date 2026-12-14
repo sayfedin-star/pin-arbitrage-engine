@@ -2,12 +2,13 @@
  * scripts/lib/keyword-fleet-gains.mjs
  *
  * Keyset-paginated rolling window save/repin gains batch refresher (5d/7d/10d/15d)
- * for `scripts/keyword-fleet.mjs`.
+ * and consumed/expired intake metadata pruner for `scripts/keyword-fleet.mjs`.
  */
 
 import { jsonbParam } from '../../src/db/client.mjs';
-import { calculateRollingGainsFromSnapshots } from '../../src/lib/math.mjs';
+import { calculateRollingGainsFromSnapshots } from '../../src/lib/math-rolling-gains.mjs';
 import { toNullableNumber } from '../../src/lib/validators.mjs';
+import { clampInt, toPositiveIntOrNull } from './fleet-matrix.mjs';
 
 /**
  * Recomputes rolling save gains (5d, 7d, 10d, 15d) from pins_daily_metrics
@@ -16,7 +17,7 @@ import { toNullableNumber } from '../../src/lib/validators.mjs';
  */
 export async function refreshRollingWindowGainsBatch(sql, { pageSize = 2000, nowUtc: injectedNowUtc = null } = {}) {
   const nowUtc = injectedNowUtc ? new Date(injectedNowUtc) : new Date();
-  const safePageSize = Math.max(1, Math.min(10000, Math.floor(Number(pageSize) || 2000)));
+  const safePageSize = clampInt(pageSize, 2000, 1, 10000);
   const normalizeIntGain = (val) => {
     const num = toNullableNumber(val);
     return num === null ? null : Math.round(num);
@@ -147,4 +148,190 @@ export async function refreshRollingWindowGainsBatch(sql, { pageSize = 2000, now
   }
 
   return totalUpdated;
+}
+
+/**
+ * Prunes consumed `intake_batch_id` / `intake_batches` entries from `workspace_keywords.metadata`
+ * and stale/expired `intake_ws_<wid>` keys from `tracked_keywords.metadata`.
+ */
+export async function pruneConsumedAndExpiredIntakeMetadata(sql, {
+  intakeBatchId = '',
+  workspaceId = null,
+  isGlobalSweep = false,
+  ttlDays = 7
+} = {}) {
+  const summary = { wk_pruned: 0, tk_pruned: 0 };
+  if (!sql || typeof sql !== 'function') return summary;
+  const cleanBatchId = String(intakeBatchId || '').trim();
+  const wid = toPositiveIntOrNull(workspaceId);
+  const safeTtlDays = clampInt(ttlDays, 7, 1, 90);
+
+  if (cleanBatchId && wid !== null) {
+    const wkUpdated = await sql`
+      WITH target_rows AS (
+        SELECT wk.workspace_id, wk.keyword_id, wk.metadata
+        FROM workspace_keywords wk
+        WHERE wk.workspace_id = ${wid}
+          AND (
+            wk.metadata->>'intake_batch_id' = ${cleanBatchId}
+            OR (jsonb_typeof(wk.metadata->'intake_batches') = 'object' AND wk.metadata->'intake_batches' ? ${cleanBatchId})
+          )
+      ),
+      recomputed AS (
+        SELECT
+          tr.workspace_id,
+          tr.keyword_id,
+          COALESCE(
+            (
+              SELECT jsonb_object_agg(e.key, e.value)
+              FROM jsonb_each(
+                CASE WHEN jsonb_typeof(tr.metadata->'intake_batches') = 'object' THEN tr.metadata->'intake_batches' ELSE '{}'::jsonb END
+              ) AS e(key, value)
+              WHERE e.key <> ${cleanBatchId}
+                AND (
+                  NOT (e.value->>'created_at' ~ '^[0-9]{4}-[0-9]{2}-[0-9]{2}T')
+                  OR (e.value->>'created_at')::timestamptz >= NOW() - (${safeTtlDays}::int * INTERVAL '1 day')
+                )
+            ),
+            '{}'::jsonb
+          ) AS remaining_batches
+        FROM target_rows tr
+      )
+      UPDATE workspace_keywords wk
+      SET
+        metadata = CASE
+          WHEN r.remaining_batches = '{}'::jsonb AND wk.metadata->>'intake_batch_id' = ${cleanBatchId}
+            THEN (wk.metadata - 'intake_batches') - 'intake_batch_id'
+          WHEN r.remaining_batches = '{}'::jsonb
+            THEN wk.metadata - 'intake_batches'
+          WHEN wk.metadata->>'intake_batch_id' = ${cleanBatchId}
+            THEN jsonb_set(wk.metadata - 'intake_batch_id', '{intake_batches}', r.remaining_batches, true)
+          ELSE
+            jsonb_set(wk.metadata, '{intake_batches}', r.remaining_batches, true)
+        END,
+        updated_at = NOW()
+      FROM recomputed r
+      WHERE wk.workspace_id = r.workspace_id
+        AND wk.keyword_id = r.keyword_id
+      RETURNING wk.keyword_id, (r.remaining_batches = '{}'::jsonb) AS batches_empty;
+    `;
+    summary.wk_pruned += Array.isArray(wkUpdated) ? wkUpdated.length : 0;
+
+    const emptyKwIds = Array.from(new Set(
+      (wkUpdated || [])
+        .filter((r) => r?.batches_empty === true)
+        .map((r) => toPositiveIntOrNull(r.keyword_id))
+        .filter((n) => n !== null)
+    ));
+    if (emptyKwIds.length > 0) {
+      const widKey = `intake_ws_${wid}`;
+      const tkUpdated = await sql`
+        UPDATE tracked_keywords
+        SET metadata = metadata - ${widKey}, updated_at = NOW()
+        WHERE id = ANY(${emptyKwIds}::int[])
+          AND jsonb_typeof(metadata) = 'object'
+          AND metadata ? ${widKey}
+        RETURNING id;
+      `;
+      summary.tk_pruned += Array.isArray(tkUpdated) ? tkUpdated.length : 0;
+    }
+  }
+
+  if (isGlobalSweep) {
+    const expiredWk = await sql`
+      WITH stale_wk AS (
+        SELECT wk.workspace_id, wk.keyword_id, wk.metadata
+        FROM workspace_keywords wk
+        WHERE jsonb_typeof(wk.metadata) = 'object'
+          AND (
+            (jsonb_typeof(wk.metadata->'intake_batches') = 'object' AND wk.metadata->'intake_batches' <> '{}'::jsonb)
+            OR (wk.metadata ? 'intake_batch_id' AND wk.updated_at < NOW() - (${safeTtlDays}::int * INTERVAL '1 day'))
+          )
+        LIMIT 5000
+      ),
+      recomputed AS (
+        SELECT
+          sw.workspace_id,
+          sw.keyword_id,
+          sw.metadata->>'intake_batch_id' AS current_batch_id,
+          COALESCE(
+            (
+              SELECT jsonb_object_agg(e.key, e.value)
+              FROM jsonb_each(
+                CASE WHEN jsonb_typeof(sw.metadata->'intake_batches') = 'object' THEN sw.metadata->'intake_batches' ELSE '{}'::jsonb END
+              ) AS e(key, value)
+              WHERE e.value->>'created_at' ~ '^[0-9]{4}-[0-9]{2}-[0-9]{2}T'
+                AND (e.value->>'created_at')::timestamptz >= NOW() - (${safeTtlDays}::int * INTERVAL '1 day')
+            ),
+            '{}'::jsonb
+          ) AS remaining_batches
+        FROM stale_wk sw
+      )
+      UPDATE workspace_keywords wk
+      SET
+        metadata = CASE
+          WHEN r.remaining_batches = '{}'::jsonb
+            THEN (wk.metadata - 'intake_batches') - 'intake_batch_id'
+          WHEN r.current_batch_id IS NOT NULL AND NOT (r.remaining_batches ? r.current_batch_id)
+            THEN jsonb_set(wk.metadata - 'intake_batch_id', '{intake_batches}', r.remaining_batches, true)
+          ELSE
+            jsonb_set(wk.metadata, '{intake_batches}', r.remaining_batches, true)
+        END,
+        updated_at = NOW()
+      FROM recomputed r
+      WHERE wk.workspace_id = r.workspace_id
+        AND wk.keyword_id = r.keyword_id
+        AND (
+          r.remaining_batches <> COALESCE(CASE WHEN jsonb_typeof(wk.metadata->'intake_batches') = 'object' THEN wk.metadata->'intake_batches' ELSE '{}'::jsonb END, '{}'::jsonb)
+          OR (r.remaining_batches = '{}'::jsonb AND (wk.metadata ? 'intake_batches' OR wk.metadata ? 'intake_batch_id'))
+        )
+      RETURNING wk.workspace_id, wk.keyword_id;
+    `;
+    summary.wk_pruned += Array.isArray(expiredWk) ? expiredWk.length : 0;
+
+    const expiredTk = await sql`
+      WITH stale_tk AS (
+        SELECT tk.id, tk.metadata
+        FROM tracked_keywords tk
+        WHERE jsonb_typeof(tk.metadata) = 'object'
+          AND tk.updated_at < NOW() - (${safeTtlDays}::int * INTERVAL '1 day')
+          AND EXISTS (
+            SELECT 1 FROM jsonb_object_keys(tk.metadata) AS k
+            WHERE k ~ '^intake_ws_[1-9][0-9]*$'
+          )
+        LIMIT 5000
+      ),
+      pruned_tk AS (
+        SELECT
+          st.id,
+          COALESCE(
+            (
+              SELECT jsonb_object_agg(e.key, e.value)
+              FROM jsonb_each(st.metadata) AS e(key, value)
+              WHERE NOT (
+                e.key ~ '^intake_ws_[1-9][0-9]*$'
+                AND NOT EXISTS (
+                  SELECT 1 FROM workspace_keywords wk
+                  WHERE wk.keyword_id = st.id
+                    AND wk.workspace_id = SUBSTRING(e.key FROM '^intake_ws_([0-9]+)$')::int
+                    AND jsonb_typeof(wk.metadata->'intake_batches') = 'object'
+                    AND wk.metadata->'intake_batches' <> '{}'::jsonb
+                )
+              )
+            ),
+            '{}'::jsonb
+          ) AS cleaned_metadata
+        FROM stale_tk st
+      )
+      UPDATE tracked_keywords tk
+      SET metadata = pt.cleaned_metadata, updated_at = NOW()
+      FROM pruned_tk pt
+      WHERE tk.id = pt.id
+        AND tk.metadata IS DISTINCT FROM pt.cleaned_metadata
+      RETURNING tk.id;
+    `;
+    summary.tk_pruned += Array.isArray(expiredTk) ? expiredTk.length : 0;
+  }
+
+  return summary;
 }

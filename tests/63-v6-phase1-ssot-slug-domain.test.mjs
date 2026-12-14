@@ -97,6 +97,9 @@ describe('63A. Live-Pin Tombstone & Raw JSONB Annotation SSOT (src/lib/live-pin-
     assert.ok(rawDefault.includes("NOT IN ('archived_404', 'deleted_404', 'deleted_410')"));
     assert.ok(rawDefault.includes("LOWER(BTRIM(COALESCE(ump.metadata->>'deleted_status', ''))) NOT IN ('archived_404', 'deleted_404', 'deleted_410')"));
     assert.ok(rawDefault.includes("LOWER(BTRIM(COALESCE(ump.metadata->>'status', ''))) NOT IN ('archived_404', 'deleted_404', 'deleted_410')"));
+    assert.ok(rawDefault.includes('pg_column_size(ump.metadata) > 1024 AND ump.daily_save_velocity IS NOT NULL'), 'Default predicate enables velocity TOAST skip');
+    const rawWriteGuard = LIVE_MASTER_PIN_PREDICATE_SQL('ump', { hasVelocityColumn: false });
+    assert.equal(rawWriteGuard.includes('pg_column_size(ump.metadata) > 1024'), false, 'Explicit hasVelocityColumn=false disables TOAST skip for write guards');
     assert.ok(rawCustom.includes('p2.metadata->>\'deleted_status\'') && rawCustom.includes('p2.metadata->>\'status\''));
 
     const liveFrag = liveMasterPinPredicateSql(mockSql, 'ump');

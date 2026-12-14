@@ -25,15 +25,17 @@ import {
   runRoutesIdorAndRetirementsTests,
   runWatchlistSweepModeTests
 } from './helpers/creators-routes-idor-tests.mjs';
-import { runPhase4A1GuardsTests } from './helpers/creators-phase4a1-tests.mjs';
-import { runPhase4A2GuardsTests } from './helpers/creators-phase4a2-tests.mjs';
+import {
+  runPhase4A1GuardsTests,
+  runPhase4A2GuardsTests
+} from './helpers/creators-phase4a1-tests.mjs';
 import { runPhase4A3GuardsTests } from './helpers/creators-phase4a3-tests.mjs';
 import { runPhase4A4GuardsTests } from './helpers/creators-phase4a4-tests.mjs';
 import {
   runPhase4A5GuardsTests,
-  runPhase4A6BulkAndAutoDiscoverTests
+  runPhase4A6BulkAndAutoDiscoverTests,
+  runPhase4A6WireSweepTests
 } from './helpers/creators-phase4a5-and-bulk-tests.mjs';
-import { runPhase4A6WireSweepTests } from './helpers/creators-phase4a6-wire-tests.mjs';
 import { runWave2CCreatorsBehavioralTests } from './helpers/creators-w2c-tests.mjs';
 
 describe('07. Immediate 0/0 & 1/1 Purge, Ingest Gate, Metadata Guards & Core Helpers', () => {

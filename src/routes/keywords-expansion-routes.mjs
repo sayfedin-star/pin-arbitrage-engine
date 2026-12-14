@@ -1,24 +1,16 @@
 /**
  * src/routes/keywords-expansion-routes.mjs
  *
- * Native Fastify Route Plugin for Keyword Expansion, Autocomplete, Trends, Related Interests & Fleet Dispatch:
- * - GET /api/keywords/typeahead
- * - GET /api/search/autocomplete
- * - GET /api/keywords/trends
- * - POST /api/keywords/trends/refresh
- * - GET /api/keywords/trends/popular-pins
- * - GET /api/keywords/related-interests
- * - POST /api/keywords/dispatch-workflow
- * (Retired `/api/keywords/autocomplete` omitted.)
+ * Native Fastify Route Plugin for Keyword Expansion, Autocomplete, Trends,
+ * Related Interests & Fleet Workflow Dispatch.
  */
 
-import { assertKeywordInWorkspace, fetchKeywordTypeahead } from '../modules/keywords/service.mjs';
-import {
-  listKeywordExpansions,
-  routeKeywordExpansions
-} from '../modules/keywords/expansion-engine.mjs';
+import { assertKeywordInWorkspace } from '../modules/keywords/displaced-and-tombstones.mjs';
+import { fetchKeywordTypeahead } from '../modules/keywords/typeahead.mjs';
+import { listKeywordExpansions, routeKeywordExpansions } from '../modules/keywords/expansion-engine.mjs';
 import { runModularKeywordIntake } from '../modules/keywords/intake-orchestrator.mjs';
-import { MAX_INTAKE_KEYWORDS } from '../modules/keywords/intake-helpers.mjs';
+import { MAX_INTAKE_KEYWORDS, validateIntakeBatchId } from '../modules/keywords/intake-helpers.mjs';
+import { normalizeFolderMetadata } from '../modules/keywords/folders-crossover-helpers.mjs';
 import {
   normalizeTrendCountry,
   fetchPinterestTrends,
@@ -31,9 +23,10 @@ import {
   invalidateGlobalPulseCache,
   invalidateWorkspaceCaches
 } from '../lib/cache-registry.mjs';
+import { isCampaignFolderMetadataPaused } from '../lib/sql-guards.mjs';
 import { assertFolderInWorkspace } from '../modules/workspaces/context.mjs';
 import { parseStrictPositiveInt, parseStrictPositiveIntList } from '../modules/workspaces/entity-lifecycle.mjs';
-import { registerKeywordsDispatchWorkflowRoute } from './keywords-dispatch-route.mjs';
+import { dispatchGitHubWorkflow, parseStrictWorkflowBoolean } from '../http/github-workflow.mjs';
 import {
   searchMultiEntityAutocomplete,
   normalizeAutocompleteQuery,
@@ -51,29 +44,45 @@ import {
   handleScopedHttpError,
   redactSecrets
 } from '../http/security-and-response.mjs';
+import {
+  parsePaginationParams,
+  primStr,
+  rejectForbiddenClientCookie,
+  resolveEffectiveWorkspaceId,
+  resolveOptionalScopedId,
+  sendRateLimitedResponse
+} from './route-helpers.mjs';
 
-async function resolveOptionalScopedId(raw, fieldName, assertFn, sql, workspaceId) {
-  if (raw === null || raw === undefined || (typeof raw === 'string' && raw.trim() === '')) {
-    return { ok: true, id: null };
+const INVALID_COUNTRY_MSG = 'Invalid country code. Must be a 2-letter ISO-3166 alpha-2 code (e.g. US).';
+const EXPANSION_ACTION_MAP = {
+  discard: 'dismissed', dismiss: 'dismissed', dismissed: 'dismissed',
+  newborn: 'queued_newborn', queued_newborn: 'queued_newborn',
+  track: 'tracked_keyword', tracked_keyword: 'tracked_keyword', suggested: 'suggested'
+};
+const INTAKE_OPTION_KEYS = [
+  'country', 'execution_mode', 'run_expansion', 'run_serp', 'run_newborn',
+  'extract_newborn_pins', 'serp_top_n', 'enable_related_pins', 'surfaces',
+  'capsule_mode', 'force'
+];
+
+async function hydrateTrendsCollageFallback(sql, result, term, country, force, { workspaceId, env }) {
+  if (!result?.success || !sql || !term || (Array.isArray(result.collage_images) && result.collage_images.length > 0)) return;
+  const popResult = await fetchPinterestTrendsPopularPins(sql, term, country, force, { workspaceId, env });
+  if (!popResult?.success) return;
+  if (Array.isArray(popResult.popular_pins) && popResult.popular_pins.length > 0) {
+    result.popular_pins = popResult.popular_pins;
+    result.effective_popular_pins = popResult.effective_popular_pins || popResult.popular_pins;
   }
-  const parsed = parseStrictPositiveInt(raw);
-  if (!parsed) {
-    return { ok: false, response: jsonResponse({ success: false, error: 'BAD_REQUEST', message: `Valid positive integer ${fieldName} is required` }, 400) };
+  if (Array.isArray(popResult.collage_images) && popResult.collage_images.length > 0) {
+    result.collage_images = popResult.collage_images;
   }
-  try {
-    await assertFn(sql, parsed, workspaceId);
-  } catch (err) {
-    return { ok: false, response: handleScopedHttpError(err) };
-  }
-  return { ok: true, id: parsed };
 }
 
 export async function keywordsExpansionRoutesPlugin(app) {
   // 1. GET /api/keywords/typeahead
   app.get('/api/keywords/typeahead', async (request) => {
     const { searchParams } = request.paeApi;
-    const q = searchParams.get('q') || searchParams.get('term') || '';
-    const result = await fetchKeywordTypeahead(q);
+    const result = await fetchKeywordTypeahead(searchParams.get('q') || searchParams.get('term') || '');
     return jsonResponse(result, 200, 30);
   });
 
@@ -84,28 +93,18 @@ export async function keywordsExpansionRoutesPlugin(app) {
     if (!fRes.ok) return fRes.response;
     const sRes = await resolveOptionalScopedId(searchParams.get('seed_keyword_id'), 'seed_keyword_id', assertKeywordInWorkspace, sql, workspaceId);
     if (!sRes.ok) return sRes.response;
-    const sourceType = searchParams.get('source_type') || null;
     const rawSourceTypes = searchParams.get('source_types') || '';
-    const sourceTypes = rawSourceTypes
-      ? rawSourceTypes.split(',').map((s) => s.trim()).filter(Boolean)
-      : null;
-    const rawClusterId = searchParams.get('cluster_id');
-    const clusterId = rawClusterId ? parseStrictPositiveInt(rawClusterId) : null;
-    const seedPinId = searchParams.get('seed_pin_id') || null;
-    const routingStatus = searchParams.get('routing_status') || searchParams.get('status') || null;
-    const seedTerm = searchParams.get('seed_term') || searchParams.get('q') || null;
-    const limit = clampLimit(searchParams.get('limit'), 100, 500);
-    const offset = Math.max(0, parseInt(searchParams.get('offset'), 10) || 0);
+    const { limit, offset } = parsePaginationParams(searchParams, { defaultLimit: 100, maxLimit: 500 });
     const items = await listKeywordExpansions(sql, {
       workspaceId,
       folderId: fRes.id,
       seedKeywordId: sRes.id,
-      clusterId,
-      seedPinId,
-      sourceType,
-      sourceTypes,
-      routingStatus,
-      seedTerm,
+      clusterId: searchParams.get('cluster_id') ? parseStrictPositiveInt(searchParams.get('cluster_id')) : null,
+      seedPinId: searchParams.get('seed_pin_id') || null,
+      sourceType: searchParams.get('source_type') || null,
+      sourceTypes: rawSourceTypes ? rawSourceTypes.split(',').map((s) => s.trim()).filter(Boolean) : null,
+      routingStatus: searchParams.get('routing_status') || searchParams.get('status') || null,
+      seedTerm: searchParams.get('seed_term') || searchParams.get('q') || null,
       limit,
       offset
     });
@@ -116,67 +115,39 @@ export async function keywordsExpansionRoutesPlugin(app) {
   app.post('/api/keywords/expansions/route', async (request, reply) => {
     const { sql, workspaceId, env, ctx } = request.paeApi;
     const body = await request.json().catch(() => ({}));
-    if (body && typeof body === 'object' && !Array.isArray(body) && Object.prototype.hasOwnProperty.call(body, 'cookie')) {
-      return jsonResponse({
-        success: false, error: 'CLIENT_COOKIE_FORBIDDEN',
-        message: 'Raw cookies cannot be passed in request payloads. Configure cookies in Workspace Settings.'
-      }, 400);
-    }
+    const cookieErr = rejectForbiddenClientCookie(body);
+    if (cookieErr) return cookieErr;
     const fRes = await resolveOptionalScopedId(body.folder_id ?? null, 'folder_id', assertFolderInWorkspace, sql, workspaceId);
     if (!fRes.ok) return fRes.response;
-    const folderId = fRes.id;
     const rawExpIds = body.expansion_ids !== undefined ? body.expansion_ids : body.ids;
     if (Array.isArray(rawExpIds) && rawExpIds.length > MAX_INTAKE_KEYWORDS) {
-      return jsonResponse({
-        success: false, error: 'BAD_REQUEST',
-        message: `Routing expansions is limited to at most ${MAX_INTAKE_KEYWORDS} items per request.`
-      }, 400);
+      return jsonResponse({ success: false, error: 'BAD_REQUEST', message: `Routing expansions is limited to at most ${MAX_INTAKE_KEYWORDS} items per request.` }, 400);
     }
     const parsedExp = parseStrictPositiveIntList(rawExpIds);
     if (!parsedExp.ok) {
       return jsonResponse({ success: false, error: 'BAD_REQUEST', message: 'Valid non-empty array of positive integer expansion_ids is required' }, 400);
     }
-    const expansionIds = parsedExp.ids;
     const rawActionVal = body.routing_status ?? body.action ?? 'tracked_keyword';
     if (typeof rawActionVal !== 'string') return jsonResponse({ success: false, error: 'BAD_REQUEST', message: 'Invalid routing_status.' }, 400);
-    const rawAction = rawActionVal.trim().toLowerCase();
-    const actionMap = {
-      discard: 'dismissed', dismiss: 'dismissed', dismissed: 'dismissed',
-      newborn: 'queued_newborn', queued_newborn: 'queued_newborn',
-      track: 'tracked_keyword', tracked_keyword: 'tracked_keyword', suggested: 'suggested'
-    };
-    const routingStatus = actionMap[rawAction] || 'tracked_keyword';
+    const routingStatus = EXPANSION_ACTION_MAP[rawActionVal.trim().toLowerCase()] || 'tracked_keyword';
     const kwRes = await resolveOptionalScopedId(body.tracked_keyword_id, 'tracked_keyword_id', assertKeywordInWorkspace, sql, workspaceId);
     if (!kwRes.ok) return kwRes.response;
-    const trackedKeywordId = kwRes.id;
-    const intakeOptions = routingStatus === 'tracked_keyword'
-      ? {
-          ...(body.country !== undefined ? { country: body.country } : {}),
-          ...(body.execution_mode !== undefined ? { execution_mode: body.execution_mode } : {}),
-          ...(body.run_expansion !== undefined ? { run_expansion: body.run_expansion } : {}),
-          ...(body.run_serp !== undefined ? { run_serp: body.run_serp } : {}),
-          ...(body.run_newborn !== undefined ? { run_newborn: body.run_newborn } : {}),
-          ...(body.extract_newborn_pins !== undefined ? { extract_newborn_pins: body.extract_newborn_pins } : {}),
-          ...(body.serp_top_n !== undefined ? { serp_top_n: body.serp_top_n } : {}),
-          ...(body.enable_related_pins !== undefined ? { enable_related_pins: body.enable_related_pins } : {}),
-          ...(body.surfaces !== undefined ? { surfaces: body.surfaces } : {}),
-          ...(body.capsule_mode !== undefined ? { capsule_mode: body.capsule_mode } : {}),
-          ...(body.force !== undefined ? { force: body.force } : {})
-        }
-      : null;
+
+    let intakeOptions = null;
+    if (routingStatus === 'tracked_keyword') {
+      intakeOptions = {};
+      for (const k of INTAKE_OPTION_KEYS) {
+        if (body[k] !== undefined) intakeOptions[k] = body[k];
+      }
+    }
     try {
       const result = await routeKeywordExpansions(sql, {
-        workspaceId,
-        folderId,
-        expansionIds,
-        routingStatus,
-        trackedKeywordId,
-        env,
-        ctx,
+        workspaceId, folderId: fRes.id, expansionIds: parsedExp.ids, routingStatus, trackedKeywordId: kwRes.id,
+        env, ctx,
         runKeywordIntakeFn: routingStatus === 'tracked_keyword' ? runModularKeywordIntake : null,
         intakeOptions
       });
-      const effectiveFolderId = result?.folder_id ?? folderId;
+      const effectiveFolderId = result?.folder_id ?? fRes.id;
       await invalidateWorkspaceEdgeCache(workspaceId, 'keywords', 'folders');
       invalidateFolderCache(effectiveFolderId, workspaceId);
       invalidateGlobalPulseCache(workspaceId, effectiveFolderId).catch(() => {});
@@ -184,14 +155,11 @@ export async function keywordsExpansionRoutesPlugin(app) {
     } catch (err) {
       if (err?.partial_dispatch === true) {
         await invalidateWorkspaceEdgeCache(workspaceId, 'keywords', 'folders');
-        invalidateFolderCache(folderId, workspaceId);
-        invalidateGlobalPulseCache(workspaceId, folderId).catch(() => {});
+        invalidateFolderCache(fRes.id, workspaceId);
+        invalidateGlobalPulseCache(workspaceId, fRes.id).catch(() => {});
       }
       if ((err?.status ?? err?.statusCode) === 429 && err?.code === 'PINTEREST_RATE_LIMITED') {
-        return sendPinterestCircuitBreakerResponse({
-          remaining_seconds: err.retryAfter,
-          reason: err.reason
-        }, reply);
+        return sendPinterestCircuitBreakerResponse({ remaining_seconds: err.retryAfter, reason: err.reason }, reply);
       }
       return handleScopedHttpError(err, [400, 404, 409, 502, 503]);
     }
@@ -207,35 +175,22 @@ export async function keywordsExpansionRoutesPlugin(app) {
     const norm = normalizeAutocompleteQuery(q);
 
     if (norm.tooShort) {
-      const emptyRes = await searchMultiEntityAutocomplete(null, { query: q, limit: lim });
-      return jsonResponse(emptyRes, 200, 15);
+      return jsonResponse(await searchMultiEntityAutocomplete(null, { query: q, limit: lim }), 200, 15);
     }
-
     try {
       const cacheKey = buildCanonicalCacheKey('search:autocomplete', {
-        workspace_id: workspaceId,
-        q: norm.lower,
-        limit: lim,
-        types: typesParam || 'all',
-        projectId
+        workspace_id: workspaceId, q: norm.lower, limit: lim, types: typesParam || 'all', projectId
       });
       const payload = await getCachedOrFetch(cacheKey, () => searchMultiEntityAutocomplete(sql, {
-        query: q,
-        limit: lim,
-        types: typesParam || null,
-        projectId,
-        workspaceId
+        query: q, limit: lim, types: typesParam || null, projectId, workspaceId
       }), 15000, 45000);
       return jsonResponse(payload, 200, 15);
     } catch (_) {
       return jsonResponse({
-        success: true,
-        source: 'empty_fallback',
-        query: norm.raw,
+        success: true, source: 'empty_fallback', query: norm.raw,
         counts: { keywords: 0, creators: 0, folders: 0, domains: 0, pins: 0, total: 0 },
         entities: { keywords: [], creators: [], folders: [], domains: [], pins: [] },
-        results: [],
-        degraded: true
+        results: [], degraded: true
       }, 200, 0);
     }
   });
@@ -243,111 +198,58 @@ export async function keywordsExpansionRoutesPlugin(app) {
   // 3A. POST /api/keywords/trends/refresh
   app.post('/api/keywords/trends/refresh', async (request, reply) => {
     const { sql, workspaceId, env, searchParams } = request.paeApi;
-    let body = {};
-    try { body = await request.json(); } catch (_) {}
+    const body = await request.json().catch(() => ({}));
     const rawTerm = body.term ?? body.keyword ?? body.q ?? searchParams.get('term') ?? searchParams.get('q');
     if (rawTerm !== undefined && rawTerm !== null && typeof rawTerm !== 'string') {
       return jsonResponse({ success: false, error: 'BAD_REQUEST', message: 'term must be a string.' }, 400);
     }
     const term = String(rawTerm || '').trim();
-    const rawCountry = body.country ?? searchParams.get('country');
-    const country = normalizeTrendCountry(rawCountry, { defaultCountry: 'US' });
-    if (!country) {
-      return jsonResponse({ success: false, error: 'BAD_REQUEST', message: 'Invalid country code. Must be a 2-letter ISO-3166 alpha-2 code (e.g. US).' }, 400);
-    }
+    const country = normalizeTrendCountry(body.country ?? searchParams.get('country'), { defaultCountry: 'US' });
+    if (!country) return jsonResponse({ success: false, error: 'BAD_REQUEST', message: INVALID_COUNTRY_MSG }, 400);
     if (!term) return jsonResponse({ error: 'term is required' }, 400);
 
-    const rawFid = body.folder_id !== undefined
-      ? body.folder_id
-      : (body.folderId !== undefined ? body.folderId : (searchParams.get('folder_id') ?? searchParams.get('folderId')));
+    const rawFid = body.folder_id !== undefined ? body.folder_id : (body.folderId !== undefined ? body.folderId : (searchParams.get('folder_id') ?? searchParams.get('folderId')));
     const fRes = await resolveOptionalScopedId(rawFid, 'folder_id', assertFolderInWorkspace, sql, workspaceId);
     if (!fRes.ok) return fRes.response;
-    const folderId = fRes.id;
-    const rawKwId = body.keyword_id !== undefined
-      ? body.keyword_id
-      : (body.keywordId !== undefined ? body.keywordId : (searchParams.get('keyword_id') ?? searchParams.get('keywordId')));
+    const rawKwId = body.keyword_id !== undefined ? body.keyword_id : (body.keywordId !== undefined ? body.keywordId : (searchParams.get('keyword_id') ?? searchParams.get('keywordId')));
     const kwRes = await resolveOptionalScopedId(rawKwId, 'keyword_id', assertKeywordInWorkspace, sql, workspaceId);
     if (!kwRes.ok) return kwRes.response;
-    const seedKeywordId = kwRes.id;
+
     const cb = await checkPinterestCircuitBreaker(env, 'trends');
-    if (cb?.active) {
-      if (reply && typeof reply.header === 'function') {
-        reply.header('Retry-After', String(cb.remaining_seconds));
-        reply.header('X-Circuit-Breaker', 'OPEN');
-      }
-      return jsonResponse({ success: false, error: 'PINTEREST_RATE_LIMITED', message: `Pinterest rate-limit circuit breaker is active. Operations cooling down for ${cb.remaining_seconds}s.`, retry_after: cb.remaining_seconds, reason: cb.reason, ...(cb.host ? { host: cb.host } : {}) }, 429);
-    }
-    const result = await fetchPinterestTrends(term, country, true, { sql, workspaceId, folderId, seedKeywordId, env });
-    if (result && result.success && sql && term && (!Array.isArray(result.collage_images) || result.collage_images.length === 0)) {
-      const popResult = await fetchPinterestTrendsPopularPins(sql, term, country, true, { workspaceId, env });
-      if (popResult?.success) {
-        if (Array.isArray(popResult.popular_pins) && popResult.popular_pins.length > 0) {
-          result.popular_pins = popResult.popular_pins;
-          result.effective_popular_pins = popResult.effective_popular_pins || popResult.popular_pins;
-        }
-        if (Array.isArray(popResult.collage_images) && popResult.collage_images.length > 0) {
-          result.collage_images = popResult.collage_images;
-        }
-      }
-    }
-    if (result && result.success) {
-      invalidateWorkspaceCaches(workspaceId, { folderId, scopes: ['trends', 'taxonomy'] });
+    if (cb?.active) return sendRateLimitedResponse(reply, cb);
+
+    const result = await fetchPinterestTrends(term, country, true, { sql, workspaceId, folderId: fRes.id, seedKeywordId: kwRes.id, env });
+    await hydrateTrendsCollageFallback(sql, result, term, country, true, { workspaceId, env });
+    if (result?.success) {
+      invalidateWorkspaceCaches(workspaceId, { folderId: fRes.id, scopes: ['trends', 'taxonomy'] });
       await invalidateWorkspaceEdgeCache(workspaceId, 'trends', 'taxonomy').catch(() => {});
       cacheFolderTrends(term, result, workspaceId);
     }
     return jsonResponse(result, result.success ? 200 : 400);
   });
 
-  // 3B. GET /api/keywords/trends (reads & caches trends_cache; never mutates domain tables on GET)
+  // 3B. GET /api/keywords/trends
   app.get('/api/keywords/trends', async (request) => {
     const { sql, workspaceId, env, searchParams } = request.paeApi;
     const term = searchParams.get('term') || searchParams.get('q') || searchParams.get('keyword') || '';
     const country = normalizeTrendCountry(searchParams.get('country'), { defaultCountry: 'US' });
-    if (!country) {
-      return jsonResponse({ success: false, error: 'BAD_REQUEST', message: 'Invalid country code. Must be a 2-letter ISO-3166 alpha-2 code (e.g. US).' }, 400);
-    }
+    if (!country) return jsonResponse({ success: false, error: 'BAD_REQUEST', message: INVALID_COUNTRY_MSG }, 400);
     const force = searchParams.get('force') === 'true' || searchParams.get('refresh') === 'true';
-    const result = await fetchPinterestTrends(term, country, force, {
-      sql,
-      workspaceId,
-      persistExpansions: false,
-      env
-    });
-    if (result && result.success && sql && term && (!Array.isArray(result.collage_images) || result.collage_images.length === 0)) {
-      const popResult = await fetchPinterestTrendsPopularPins(sql, term, country, force, {
-        workspaceId,
-        env
-      });
-      if (popResult?.success) {
-        if (Array.isArray(popResult.popular_pins) && popResult.popular_pins.length > 0) {
-          result.popular_pins = popResult.popular_pins;
-          result.effective_popular_pins = popResult.effective_popular_pins || popResult.popular_pins;
-        }
-        if (Array.isArray(popResult.collage_images) && popResult.collage_images.length > 0) {
-          result.collage_images = popResult.collage_images;
-        }
-      }
-    }
-    if (result && result.success) {
-      cacheFolderTrends(term, result, workspaceId);
-    }
+    const result = await fetchPinterestTrends(term, country, force, { sql, workspaceId, persistExpansions: false, env });
+    await hydrateTrendsCollageFallback(sql, result, term, country, force, { workspaceId, env });
+    if (result?.success) cacheFolderTrends(term, result, workspaceId);
     return jsonResponse(result, result.success ? 200 : 400, (result.success && !force) ? 30 : 0);
   });
 
-  // 3C. GET /api/keywords/trends/popular-pins (Zero-Cookie term_images 736x collage)
+  // 3C. GET /api/keywords/trends/popular-pins
   app.get('/api/keywords/trends/popular-pins', async (request) => {
     const { sql, workspaceId, env, searchParams } = request.paeApi;
     const term = searchParams.get('term') || searchParams.get('q') || searchParams.get('keyword') || '';
     const country = normalizeTrendCountry(searchParams.get('country'), { defaultCountry: 'US' });
-    if (!country) {
-      return jsonResponse({ success: false, error: 'BAD_REQUEST', message: 'Invalid country code. Must be a 2-letter ISO-3166 alpha-2 code (e.g. US).' }, 400);
-    }
+    if (!country) return jsonResponse({ success: false, error: 'BAD_REQUEST', message: INVALID_COUNTRY_MSG }, 400);
     const force = searchParams.get('force') === 'true' || searchParams.get('refresh') === 'true';
     if (!term) return jsonResponse({ error: 'term is required' }, 400);
-    const result = await fetchPinterestTrendsPopularPins(sql, term, country, force, {
-      workspaceId,
-      env
-    });
+    const result = await fetchPinterestTrendsPopularPins(sql, term, country, force, { workspaceId, env });
     return jsonResponse(result, result.success ? 200 : 400, (result.success && !force) ? 30 : 0);
   });
 
@@ -363,17 +265,136 @@ export async function keywordsExpansionRoutesPlugin(app) {
       return jsonResponse({ success: false, error: 'Query term must be at least 2 characters' }, 400);
     }
     try {
-      const result = await fetchKeywordRelatedInterests(q, mode);
-      return jsonResponse(result, 200, 30);
+      return jsonResponse(await fetchKeywordRelatedInterests(q, mode), 200, 30);
     } catch (err) {
-      return jsonResponse({
-        success: false,
-        error: 'INTERNAL_ERROR',
-        message: redactSecrets(err.message)
-      }, 500);
+      return jsonResponse({ success: false, error: 'INTERNAL_ERROR', message: redactSecrets(err.message) }, 500);
     }
   });
 
-  // 5. POST /api/keywords/dispatch-workflow
-  registerKeywordsDispatchWorkflowRoute(app);
+  // 5. POST /api/keywords/dispatch-workflow (symmetric WS1 === WSN keyword ownership)
+  app.post('/api/keywords/dispatch-workflow', async (request) => {
+    const { sql, workspaceId, env } = request.paeApi;
+    const body = await request.json().catch(() => ({}));
+    const rawTargetKw = body.target_keyword ?? body.keyword;
+    if (rawTargetKw !== undefined && rawTargetKw !== null && typeof rawTargetKw !== 'string') {
+      return jsonResponse({ success: false, error: 'BAD_REQUEST', message: 'target_keyword must be a string.' }, 400);
+    }
+    const targetKw = rawTargetKw || '';
+    if (body.folder_id !== undefined && body.folder_id !== null && typeof body.folder_id !== 'string' && typeof body.folder_id !== 'number') {
+      return jsonResponse({ success: false, error: 'BAD_REQUEST', message: 'Valid positive integer folder_id is required' }, 400);
+    }
+    const folderIdInput = primStr(body.folder_id).trim();
+    const numericWid = resolveEffectiveWorkspaceId(workspaceId);
+    const batchCheck = validateIntakeBatchId(body.intake_batch_id, numericWid);
+    if (!batchCheck.ok) return jsonResponse({ success: false, error: batchCheck.code || 'BAD_REQUEST', message: batchCheck.message }, 400);
+
+    let explicitSerpHarvest = null;
+    if (body.enable_serp_harvest !== undefined && body.enable_serp_harvest !== null && body.enable_serp_harvest !== '') {
+      const parsedSerp = parseStrictWorkflowBoolean(body.enable_serp_harvest);
+      if (!parsedSerp.ok) return jsonResponse({ success: false, error: 'BAD_REQUEST', message: 'Invalid enable_serp_harvest: must be a boolean (true/false/1/0).' }, 400);
+      explicitSerpHarvest = parsedSerp.value === 'true';
+    }
+    let resolvedSerpEnabled = explicitSerpHarvest !== null ? explicitSerpHarvest : true;
+
+    if (folderIdInput) {
+      const parsedFolder = parseStrictPositiveInt(folderIdInput);
+      if (!parsedFolder) return jsonResponse({ success: false, error: 'BAD_REQUEST', message: 'Valid positive integer folder_id is required' }, 400);
+      let folderRow;
+      try {
+        folderRow = await assertFolderInWorkspace(sql, parsedFolder, workspaceId);
+      } catch (err) {
+        return handleScopedHttpError(err);
+      }
+      const folderMeta = normalizeFolderMetadata(folderRow?.metadata);
+      const requestedSerpHarvest = explicitSerpHarvest !== null ? explicitSerpHarvest : (folderMeta.enable_serp_harvest !== undefined ? Boolean(folderMeta.enable_serp_harvest) : true);
+      const effectiveSerpEnabled = folderRow?.serp_crawl_enabled !== false && requestedSerpHarvest;
+      if (isCampaignFolderMetadataPaused(folderMeta) || (!effectiveSerpEnabled && folderRow?.velocity_tracking_enabled === false)) {
+        return jsonResponse({
+          success: false, error: 'FOLDER_CRAWLING_PAUSED',
+          message: 'Crawling is paused or fleet ingestion is blocked for this campaign. Update Settings & Pruning to resume.'
+        }, 409);
+      }
+      resolvedSerpEnabled = effectiveSerpEnabled;
+    } else if (String(targetKw || '').trim()) {
+      const targetKwList = [...new Set(
+        String(targetKw).split(',').map((s) => s.trim().toLowerCase()).filter((s) => Boolean(s) && s !== 'all' && s !== 'cron' && s !== '*')
+      )];
+      const requestedSerpHarvest = explicitSerpHarvest !== null ? explicitSerpHarvest : true;
+      if (targetKwList.length > 0) {
+        const [linkedRows, wsKwRows] = await Promise.all([
+          sql`
+            SELECT LOWER(tk.keyword) AS kw, kf.metadata, COALESCE(kfi.is_active, TRUE) AS item_active,
+              COALESCE(kf.serp_crawl_enabled, TRUE) AS serp_crawl_enabled,
+              COALESCE(kf.velocity_tracking_enabled, TRUE) AS velocity_tracking_enabled
+            FROM tracked_keywords tk
+            JOIN keyword_folder_items kfi ON kfi.keyword_id = tk.id
+            JOIN keyword_folders kf ON kf.id = kfi.folder_id
+            WHERE LOWER(tk.keyword) = ANY(${targetKwList}) AND kfi.workspace_id = ${numericWid} AND kf.workspace_id = ${numericWid};
+          `,
+          sql`
+            SELECT LOWER(tk.keyword) AS kw, COALESCE(wk.is_active, TRUE) AS is_active
+            FROM workspace_keywords wk JOIN tracked_keywords tk ON tk.id = wk.keyword_id
+            WHERE wk.workspace_id = ${numericWid} AND LOWER(tk.keyword) = ANY(${targetKwList});
+          `
+        ]);
+        const callerByKw = new Map();
+        for (const row of (Array.isArray(linkedRows) ? linkedRows : [])) {
+          const key = String(row?.kw || '').trim().toLowerCase();
+          if (!key) continue;
+          if (!callerByKw.has(key)) callerByKw.set(key, []);
+          const paused = isCampaignFolderMetadataPaused(normalizeFolderMetadata(row.metadata)) || row.item_active === false;
+          callerByKw.get(key).push({
+            serpCrawlEnabled: !paused && row.serp_crawl_enabled !== false && requestedSerpHarvest,
+            velocityTrackingEnabled: !paused && row.velocity_tracking_enabled !== false
+          });
+        }
+        const wsKwActiveByKw = new Map();
+        for (const row of (Array.isArray(wsKwRows) ? wsKwRows : [])) {
+          const key = String(row?.kw || '').trim().toLowerCase();
+          if (key) wsKwActiveByKw.set(key, row.is_active !== false);
+        }
+        const ownedTargets = targetKwList.filter((kw) => callerByKw.has(kw) || wsKwActiveByKw.has(kw));
+        if (ownedTargets.length === 0) {
+          return jsonResponse({ success: false, error: 'NOT_FOUND', message: 'Target keyword not found in current workspace.' }, 404);
+        }
+        const hasAnyCrawlable = ownedTargets.some((kw) => {
+          const entries = callerByKw.get(kw);
+          return entries?.length ? entries.some((e) => e.serpCrawlEnabled || e.velocityTrackingEnabled) : wsKwActiveByKw.get(kw) === true;
+        });
+        if (!hasAnyCrawlable) {
+          return jsonResponse({
+            success: false, error: 'FOLDER_CRAWLING_PAUSED',
+            message: 'Crawling is paused or fleet ingestion is blocked for all campaigns linked to the target keyword(s). Update Settings & Pruning to resume.'
+          }, 409);
+        }
+        resolvedSerpEnabled = ownedTargets.some((kw) => {
+          const entries = callerByKw.get(kw);
+          return entries?.length ? entries.some((e) => e.serpCrawlEnabled) : (wsKwActiveByKw.get(kw) === true && requestedSerpHarvest);
+        });
+      }
+    }
+
+    const maxPinsInput = primStr(body.max_pins).trim();
+    const inputs = {
+      target_keyword: targetKw,
+      intake_batch_id: batchCheck.batchId,
+      folder_id: folderIdInput,
+      workspace_id: String(numericWid),
+      max_pins: maxPinsInput,
+      max_serp_pins: primStr(body.max_serp_pins).trim() || maxPinsInput,
+      max_catalog_inspect: primStr(body.max_catalog_inspect).trim() || '0',
+      enable_serp_harvest: resolvedSerpEnabled ? 'true' : 'false'
+    };
+    for (const boolField of ['force_refresh', 'force_deep_refresh']) {
+      if (body[boolField] !== undefined && body[boolField] !== null && body[boolField] !== '') {
+        const parsed = parseStrictWorkflowBoolean(body[boolField]);
+        if (!parsed.ok) return jsonResponse({ success: false, error: 'BAD_REQUEST', message: `Invalid ${boolField}: must be a boolean (true/false/1/0).` }, 400);
+        inputs[boolField] = parsed.value;
+      }
+    }
+
+    const dRes = await dispatchGitHubWorkflow(env, { workflowFile: 'keyword-intelligence-velocity.yml', allowPat: true, timeoutMs: 8000, inputs });
+    if (!dRes.ok) return jsonResponse({ success: false, error: dRes.missingToken ? 'GITHUB_TOKEN_MISSING' : dRes.error, message: dRes.error }, dRes.missingToken ? 503 : (dRes.status || 502));
+    return jsonResponse({ success: true, message: 'Workflow dispatched successfully' });
+  });
 }

@@ -12,8 +12,9 @@ import { liveMasterPinPredicateSql, isPinTombstoned } from '../../lib/live-pin-s
 import { prepareBatchIngestionPayload } from './ingest-normalizer.mjs';
 import {
   displaceTombstonedSerpPositionsTx,
-  resolveCanonicalDeletedStatus
-} from './catalog-hydration.mjs';
+  applyLiveTombstoneOverrides,
+  tombstoneStripKeysSql
+} from './tombstone.mjs';
 import {
   buildPinIngestVelocityCtesSql,
   buildUpsertDailyMetricsCteSql
@@ -49,33 +50,7 @@ export async function ingestPinsBatch(sql, pins = [], accountUsernameOrOptions =
   }
 
   const isLiveSync = Boolean(options.isLiveSync);
-  const liveTombstoneOverrides = new Map();
-  for (const p of pins) {
-    if (!p || typeof p !== 'object' || Array.isArray(p)) continue;
-    const rawHttp = Number(p.status ?? p.http_status ?? p.metadata?.http_status ?? 0);
-    if (!isPinTombstoned(p) && p.confirmed_deleted !== true && rawHttp !== 404 && rawHttp !== 410) continue;
-    const rawId = String(p.pin_id ?? p.id ?? '').trim();
-    if (!/^[0-9]{10,30}$/.test(rawId)) continue;
-    const isCached = Boolean(p.from_hydration_cache === true || p.scrape_failed === true || p.fromCache === true);
-    const liveScraped = !isCached;
-    const delStatus = resolveCanonicalDeletedStatus(p);
-    const prev = liveTombstoneOverrides.get(rawId);
-    liveTombstoneOverrides.set(rawId, {
-      wasLiveScraped: Boolean(prev?.wasLiveScraped || liveScraped),
-      deletedStatus: delStatus !== 'archived_404' ? delStatus : (prev?.deletedStatus || delStatus)
-    });
-  }
-  for (const r of rows) {
-    if (isPinTombstoned(r)) {
-      const ov = liveTombstoneOverrides.get(r.pin_id);
-      if (ov?.wasLiveScraped || !r.is_cached_carryover) r.was_live_scraped = true;
-      if (ov?.deletedStatus && r.metadata && typeof r.metadata === 'object') {
-        r.metadata.deleted_status = ov.deletedStatus;
-      }
-    } else if (isLiveSync && !r.is_cached_carryover) {
-      r.was_live_scraped = true;
-    }
-  }
+  applyLiveTombstoneOverrides(pins, rows, { isLiveSync });
 
   const executeAtomicBatch = async (tx) => {
     const res = rows.length > 0 ? await tx`
@@ -248,10 +223,16 @@ export async function ingestPinsBatch(sql, pins = [], accountUsernameOrOptions =
           root_age_verified = (universal_master_pins.root_age_verified OR COALESCE(EXCLUDED.root_age_verified, FALSE)),
           metadata = CASE
             WHEN COALESCE(EXCLUDED.metadata->>'is_deleted', 'false') = 'true' THEN
-              (CASE WHEN jsonb_typeof(universal_master_pins.metadata) = 'object' THEN universal_master_pins.metadata ELSE '{}'::jsonb END)
+              ((CASE WHEN jsonb_typeof(universal_master_pins.metadata) = 'object' THEN universal_master_pins.metadata ELSE '{}'::jsonb END)
+                - ${tombstoneStripKeysSql(tx)})
               || jsonb_build_object(
                 'is_deleted', true,
-                'deleted_status', COALESCE(NULLIF(BTRIM(EXCLUDED.metadata->>'deleted_status'), ''), 'archived_404'),
+                'deleted_status', CASE
+                  WHEN jsonb_typeof(universal_master_pins.metadata) = 'object'
+                    AND LOWER(BTRIM(COALESCE(universal_master_pins.metadata->>'deleted_status', ''))) = 'deleted_410'
+                  THEN 'deleted_410'
+                  ELSE COALESCE(NULLIF(BTRIM(EXCLUDED.metadata->>'deleted_status'), ''), 'archived_404')
+                END,
                 'deleted_at', COALESCE(
                   CASE WHEN jsonb_typeof(universal_master_pins.metadata) = 'object' THEN NULLIF(BTRIM(universal_master_pins.metadata->>'deleted_at'), '') ELSE NULL END,
                   NULLIF(BTRIM(EXCLUDED.metadata->>'deleted_at'), ''),
@@ -339,15 +320,11 @@ export async function ingestPinsBatch(sql, pins = [], accountUsernameOrOptions =
         WHERE (
           COALESCE(EXCLUDED.metadata->>'is_deleted', 'false') = 'true'
           AND (
-            ${liveMasterPinPredicateSql(tx, 'universal_master_pins')}
-            OR universal_master_pins.daily_save_velocity IS NOT NULL
-            OR universal_master_pins.daily_repin_velocity IS NOT NULL
-            OR universal_master_pins.delta_saves_24h IS NOT NULL
-            OR universal_master_pins.delta_repins_24h IS NOT NULL
-            OR universal_master_pins.gains_5d IS NOT NULL
-            OR universal_master_pins.gains_7d IS NOT NULL
-            OR universal_master_pins.gains_10d IS NOT NULL
-            OR universal_master_pins.gains_15d IS NOT NULL
+            ${liveMasterPinPredicateSql(tx, 'universal_master_pins', { hasVelocityColumn: false })}
+            OR universal_master_pins.daily_save_velocity IS NOT NULL OR universal_master_pins.daily_repin_velocity IS NOT NULL
+            OR universal_master_pins.delta_saves_24h IS NOT NULL OR universal_master_pins.delta_repins_24h IS NOT NULL
+            OR universal_master_pins.gains_5d IS NOT NULL OR universal_master_pins.gains_7d IS NOT NULL
+            OR universal_master_pins.gains_10d IS NOT NULL OR universal_master_pins.gains_15d IS NOT NULL
             OR COALESCE(universal_master_pins.metadata->>'is_deleted', 'false') <> 'true'
             OR COALESCE(universal_master_pins.metadata->>'deleted_status', '') IS DISTINCT FROM COALESCE(EXCLUDED.metadata->>'deleted_status', 'archived_404')
             OR NULLIF(BTRIM(COALESCE(universal_master_pins.metadata->>'deleted_at', '')), '') IS NULL
@@ -356,7 +333,7 @@ export async function ingestPinsBatch(sql, pins = [], accountUsernameOrOptions =
         ) OR (
           COALESCE(EXCLUDED.metadata->>'is_deleted', 'false') <> 'true'
           AND (
-            (EXCLUDED.last_scraped_at IS NOT NULL AND NOT ${liveMasterPinPredicateSql(tx, 'universal_master_pins')})
+            (EXCLUDED.last_scraped_at IS NOT NULL AND NOT ${liveMasterPinPredicateSql(tx, 'universal_master_pins', { hasVelocityColumn: false })})
           OR (NULLIF(EXCLUDED.title, '') IS NOT NULL AND EXCLUDED.title IS DISTINCT FROM universal_master_pins.title)
           OR (NULLIF(EXCLUDED.clean_domain, '') IS NOT NULL AND EXCLUDED.clean_domain IS DISTINCT FROM universal_master_pins.clean_domain)
           OR (NULLIF(EXCLUDED.destination_url, '') IS NOT NULL AND EXCLUDED.destination_url IS DISTINCT FROM universal_master_pins.destination_url)
@@ -400,34 +377,18 @@ export async function ingestPinsBatch(sql, pins = [], accountUsernameOrOptions =
           OR (EXCLUDED.gains_10d IS NOT NULL AND EXCLUDED.gains_10d IS DISTINCT FROM universal_master_pins.gains_10d)
           OR (EXCLUDED.gains_15d IS NOT NULL AND EXCLUDED.gains_15d IS DISTINCT FROM universal_master_pins.gains_15d)
           OR (EXCLUDED.is_hydrated = TRUE AND universal_master_pins.is_hydrated = FALSE)
-          OR (jsonb_typeof(EXCLUDED.visual_annotations) = 'array' AND jsonb_array_length(EXCLUDED.visual_annotations) > 0
-              AND EXCLUDED.visual_annotations IS DISTINCT FROM universal_master_pins.visual_annotations)
-          OR (EXCLUDED.created_at_pinterest IS NOT NULL
-              AND EXCLUDED.created_at_pinterest IS DISTINCT FROM universal_master_pins.created_at_pinterest)
-          OR (NULLIF(TRIM(EXCLUDED.creation_method), '') IS NOT NULL
-              AND LOWER(TRIM(EXCLUDED.creation_method)) NOT IN ('pinterest_platform', 'unhydrated_stub')
-              AND EXCLUDED.creation_method IS DISTINCT FROM universal_master_pins.creation_method)
-          OR (NULLIF(EXCLUDED.metadata->>'deep_dna_checked_at', '') IS NOT NULL
-              AND EXCLUDED.metadata->>'deep_dna_checked_at' IS DISTINCT FROM universal_master_pins.metadata->>'deep_dna_checked_at')
-          OR (NULLIF(EXCLUDED.metadata->>'empty_annotation_retried_at', '') IS NOT NULL
-              AND EXCLUDED.metadata->>'empty_annotation_retried_at' IS DISTINCT FROM universal_master_pins.metadata->>'empty_annotation_retried_at')
-          OR (jsonb_typeof(EXCLUDED.metadata->'annotations_with_links') = 'array'
-              AND jsonb_array_length(EXCLUDED.metadata->'annotations_with_links') > 0
-              AND EXCLUDED.metadata->'annotations_with_links' IS DISTINCT FROM universal_master_pins.metadata->'annotations_with_links')
-          OR (NULLIF(EXCLUDED.metadata->>'repin_backfill_checked_at', '') IS NOT NULL
-              AND EXCLUDED.metadata->>'repin_backfill_checked_at' IS DISTINCT FROM universal_master_pins.metadata->>'repin_backfill_checked_at')
-          OR (EXCLUDED.metadata->'domain_official_user' IS NOT NULL
-              AND jsonb_typeof(EXCLUDED.metadata->'domain_official_user') = 'object'
-              AND (universal_master_pins.metadata->'domain_official_user' IS NULL
-                   OR EXCLUDED.metadata->'domain_official_user' IS DISTINCT FROM universal_master_pins.metadata->'domain_official_user'))
+          OR (jsonb_typeof(EXCLUDED.visual_annotations) = 'array' AND jsonb_array_length(EXCLUDED.visual_annotations) > 0 AND EXCLUDED.visual_annotations IS DISTINCT FROM universal_master_pins.visual_annotations)
+          OR (EXCLUDED.created_at_pinterest IS NOT NULL AND EXCLUDED.created_at_pinterest IS DISTINCT FROM universal_master_pins.created_at_pinterest)
+          OR (NULLIF(TRIM(EXCLUDED.creation_method), '') IS NOT NULL AND LOWER(TRIM(EXCLUDED.creation_method)) NOT IN ('pinterest_platform', 'unhydrated_stub') AND EXCLUDED.creation_method IS DISTINCT FROM universal_master_pins.creation_method)
+          OR (NULLIF(EXCLUDED.metadata->>'deep_dna_checked_at', '') IS NOT NULL AND EXCLUDED.metadata->>'deep_dna_checked_at' IS DISTINCT FROM universal_master_pins.metadata->>'deep_dna_checked_at')
+          OR (NULLIF(EXCLUDED.metadata->>'empty_annotation_retried_at', '') IS NOT NULL AND EXCLUDED.metadata->>'empty_annotation_retried_at' IS DISTINCT FROM universal_master_pins.metadata->>'empty_annotation_retried_at')
+          OR (jsonb_typeof(EXCLUDED.metadata->'annotations_with_links') = 'array' AND jsonb_array_length(EXCLUDED.metadata->'annotations_with_links') > 0 AND EXCLUDED.metadata->'annotations_with_links' IS DISTINCT FROM universal_master_pins.metadata->'annotations_with_links')
+          OR (NULLIF(EXCLUDED.metadata->>'repin_backfill_checked_at', '') IS NOT NULL AND EXCLUDED.metadata->>'repin_backfill_checked_at' IS DISTINCT FROM universal_master_pins.metadata->>'repin_backfill_checked_at')
+          OR (EXCLUDED.metadata->'domain_official_user' IS NOT NULL AND jsonb_typeof(EXCLUDED.metadata->'domain_official_user') = 'object' AND (universal_master_pins.metadata->'domain_official_user' IS NULL OR EXCLUDED.metadata->'domain_official_user' IS DISTINCT FROM universal_master_pins.metadata->'domain_official_user'))
           )
         ) OR (
           EXCLUDED.last_scraped_at IS NOT NULL
-          AND (
-            ${isLiveSync} = TRUE
-            OR universal_master_pins.last_scraped_at IS NULL
-            OR universal_master_pins.last_scraped_at <= NOW() - INTERVAL '15 minutes'
-          )
+          AND (${isLiveSync} = TRUE OR universal_master_pins.last_scraped_at IS NULL OR universal_master_pins.last_scraped_at <= NOW() - INTERVAL '15 minutes')
         )
         RETURNING pin_id, (xmax = 0) AS is_insert
       ),

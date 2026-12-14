@@ -278,3 +278,31 @@ export function sleepAbortable(ms, signal = null, abortMessage = 'The operation 
   });
 }
 
+/**
+ * Parses a Date, numeric epoch ms, or date/ISO string into epoch milliseconds (or `NaN`).
+ */
+export function toTimestampMs(val) {
+  if (val === null || val === undefined || val === '') return NaN;
+  if (val instanceof Date) return val.getTime();
+  if (typeof val === 'number') return Number.isFinite(val) ? val : NaN;
+  return Date.parse(String(val));
+}
+
+/**
+ * Coerces a Date, epoch ms, or date string into an ISO-8601 UTC string, or `null` when invalid.
+ */
+export function toIsoOrNull(val) {
+  const ms = toTimestampMs(val);
+  return Number.isFinite(ms) ? new Date(ms).toISOString() : null;
+}
+
+/**
+ * Null-safe finite decimal rounding helper returning `fallback` for non-finite inputs.
+ */
+export function roundTo(val, decimals = 2, fallback = 0) {
+  const n = Number(val);
+  if (!Number.isFinite(n)) return fallback;
+  return Number(n.toFixed(decimals));
+}
+
+

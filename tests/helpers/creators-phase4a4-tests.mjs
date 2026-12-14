@@ -11,9 +11,9 @@ import assert from 'node:assert/strict';
 
 import {
   getTopDestinationUrls,
-  getTopDestinationUrlPins,
-  listCompetitorAccountPins
-} from '../../src/modules/creators/creator-analytics.mjs';
+  getTopDestinationUrlPins
+} from '../../src/modules/creators/creator-harvest-and-archive.mjs';
+import { listCompetitorAccountPins } from '../../src/modules/creators/creator-pins-list.mjs';
 import {
   TEST_API_KEY,
   createMockSql,

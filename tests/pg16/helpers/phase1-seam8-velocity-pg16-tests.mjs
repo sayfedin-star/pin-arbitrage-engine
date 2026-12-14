@@ -25,7 +25,7 @@ import { queryCreatorDetailMetricsAndDomains } from '../../../src/modules/creato
 import { listCampaignTrackedPins } from '../../../src/modules/workspaces/campaign-tracking-queries.mjs';
 import { listCreatorTrackedPins } from '../../../src/modules/creators/tracked-pins-repo-sql.mjs';
 import { searchMultiEntityAutocomplete } from '../../../src/modules/search/autocomplete-service.mjs';
-import { queryKPIs } from '../../../src/modules/pulse/pulse-queries-kpis.mjs';
+import { querySinglePassBreakoutRadar } from '../../../src/modules/pulse/pulse-single-pass-sql.mjs';
 import { listCompetitors } from '../../../src/modules/creators/competitors-crud.mjs';
 import { listNewbornCandidates } from '../../../src/modules/newborn/queries-candidates.mjs';
 import {
@@ -422,7 +422,7 @@ export async function runPhase1Seam8VelocityPg16Tests(sql) {
     assert.equal(ac.entities.pins.find((x) => x.pin_id === p.day1)?.daily_save_velocity, null);
     assert.deepEqual([ac.entities.pins.find((x) => x.pin_id === p.dead)?.is_deleted, ac.entities.pins.find((x) => x.pin_id === p.dead)?.daily_save_velocity], [true, null]);
 
-    const kpi3d = await queryKPIs(tx, folder.id, ws2.id, '3d');
+    const { kpis: kpi3d } = await querySinglePassBreakoutRadar(tx, { wid: ws2.id, folderIdNum: folder.id, windowParam: '3d' });
     assert.equal(kpi3d.pins_gaining_in_window, 1);
     assert.ok(kpi3d.total_delta_saves_24h < 1000);
     const ceilComp = (await listCompetitors(tx, { workspaceId: ws2.id, sort: 'delta_reach_desc' })).find((c) => c.username === 's8_ceil_creator');

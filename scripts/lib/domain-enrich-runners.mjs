@@ -11,7 +11,7 @@ import {
   getDatabaseMonetizationStats,
   AD_NETWORK_DISPLAY_CONFIG
 } from '../../src/modules/domains/ad-network-service.mjs';
-import { normalizeExternalDomain } from '../../src/domain/pin-intelligence.mjs';
+import { normalizeExternalDomain } from '../../src/domain/pin-intelligence-domain.mjs';
 import { parseStrictPositiveInt } from '../../src/lib/validators.mjs';
 import { TRACKED_CREATOR_PIN_WATCHLIST_GUARD_SQL } from '../../src/lib/sql-guards.mjs';
 import { LIVE_MASTER_PIN_PREDICATE_SQL } from '../../src/lib/live-pin-sql.mjs';

@@ -7,9 +7,9 @@
 
 import {
   MAX_VISUAL_ANNOTATION_TAGS,
-  normalizeExternalDomain,
   sanitizeVisualAnnotations
-} from '../../domain/pin-intelligence.mjs';
+} from '../../domain/pin-intelligence-titles.mjs';
+import { normalizeExternalDomain } from '../../domain/pin-intelligence-domain.mjs';
 import { isPinTombstoned } from '../../lib/live-pin-sql.mjs';
 import {
   toSafePrimitiveString,

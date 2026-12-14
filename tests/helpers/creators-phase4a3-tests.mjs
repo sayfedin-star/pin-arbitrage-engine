@@ -104,11 +104,6 @@ export async function runPhase4A3GuardsTests() {
     if (q.includes('SELECT DISTINCT wctp.competitor_id') && q.includes('WHERE wctp.workspace_id =')) {
       return Number(vals[0]) === 2 ? [{ competitor_id: 99, handle: 'shared_handle' }] : [];
     }
-    if (q.includes('FROM competitor_profiles') && q.includes('total_profiles')) {
-      const wid = Number(vals[0]);
-      const count = wid === 2 ? 2 : 2;
-      return [{ total_profiles: count, active_count: count, paused_count: 0, total_audience: 170000, total_impressions: 315000, combined_reach: 170000, total_pins_tracked: 95 }];
-    }
     if (q.includes('FROM competitor_profiles') && q.includes('ORDER BY')) {
       return profiles;
     }

@@ -5,13 +5,11 @@
  * extracted from `src/modules/pins/snapshot-service.mjs` (`< 240 LOC`).
  */
 
-import {
-  detectHydrationJump,
-  isRepinHydrationJump,
-  calculateDailyVelocity,
-  calculateRollingGainsFromSnapshots
-} from '../../lib/math.mjs';
+import { detectHydrationJump, isRepinHydrationJump } from '../../lib/math-hydration.mjs';
+import { calculateDailyVelocity } from '../../lib/math-scoring.mjs';
+import { calculateRollingGainsFromSnapshots } from '../../lib/math-rolling-gains.mjs';
 import { jsonbParam } from '../../db/client.mjs';
+import { isPinTombstoned, liveMasterPinPredicateSql } from '../../lib/live-pin-sql.mjs';
 
 // Record deleted date in universal_master_pins (UPDATE only — never insert ghost UMP rows)
 export async function recordDeletedSnapshotTombstone({ sql, pinId, targetDate }) {
@@ -209,20 +207,46 @@ export async function reconcilePinMetricsAfterSnapshotDelete({ sql, pinId }) {
     }))
   );
 
+  // Evaluate full tombstone status on `universal_master_pins.metadata` with the velocity
+  // fast-path skip explicitly disabled (`hasVelocityColumn: false`) so deleting a snapshot
+  // never resurrects non-null velocities or rolling gains onto a tombstoned master pin.
+  const umpStatusRows = await sql`
+    SELECT
+      (NOT ${liveMasterPinPredicateSql(sql, 'ump', { hasVelocityColumn: false })}) AS is_tombstoned,
+      ump.metadata
+    FROM universal_master_pins ump
+    WHERE ump.pin_id = ${pinId}
+    LIMIT 1;
+  `;
+  const umpStatus = Array.isArray(umpStatusRows) ? (umpStatusRows[0] || null) : null;
+  const pinIsTombstoned = Boolean(
+    umpStatus?.is_tombstoned === true ||
+    isPinTombstoned(umpStatus?.metadata)
+  );
+
+  const persistedSaveVel = pinIsTombstoned ? null : latestSaveVel;
+  const persistedRepinVel = pinIsTombstoned ? null : latestRepinVel;
+  const persistedDeltaSaves = pinIsTombstoned ? null : latestDeltaSaves;
+  const persistedDeltaRepins = pinIsTombstoned ? null : latestDeltaRepins;
+  const persistedGains5d = pinIsTombstoned ? null : rolling.gains_5d;
+  const persistedGains7d = pinIsTombstoned ? null : rolling.gains_7d;
+  const persistedGains10d = pinIsTombstoned ? null : rolling.gains_10d;
+  const persistedGains15d = pinIsTombstoned ? null : rolling.gains_15d;
+
   await sql`
     UPDATE universal_master_pins
     SET
       is_hydrated = CASE WHEN ${latestSaves}::bigint IS NULL THEN FALSE ELSE is_hydrated END,
       save_count = ${latestSaves},
       repin_count = ${latestRepins},
-      daily_save_velocity = ${latestSaveVel},
-      daily_repin_velocity = ${latestRepinVel},
-      delta_saves_24h = ${latestDeltaSaves},
-      delta_repins_24h = ${latestDeltaRepins},
-      gains_5d = ${rolling.gains_5d},
-      gains_7d = ${rolling.gains_7d},
-      gains_10d = ${rolling.gains_10d},
-      gains_15d = ${rolling.gains_15d},
+      daily_save_velocity = ${persistedSaveVel},
+      daily_repin_velocity = ${persistedRepinVel},
+      delta_saves_24h = ${persistedDeltaSaves},
+      delta_repins_24h = ${persistedDeltaRepins},
+      gains_5d = ${persistedGains5d},
+      gains_7d = ${persistedGains7d},
+      gains_10d = ${persistedGains10d},
+      gains_15d = ${persistedGains15d},
       updated_at = NOW()
     WHERE pin_id = ${pinId};
   `;

@@ -7,7 +7,7 @@
  *   `workspace_newborn_pins` and BEFORE `newborn_run_candidates`.
  * - Resolves and stamps `source_keyword_id` via `workspace_keywords JOIN tracked_keywords`
  *   matching `LOWER(BTRIM(tk.keyword))` so both direct and fleet runs populate `source_keyword_id`.
- * - Delegates target synchronization & streak/outlier math to `./harvester-settings-sync.mjs`.
+ * - Delegates pre-hydration, target synchronization & streak/outlier math to `./harvester-prehydrate.mjs`.
  */
 
 import { sanitizeForJsonb } from '../../utils.mjs';
@@ -25,7 +25,7 @@ import {
   computeNextConsecutiveDays,
   resolveCandidateOutlierRatio,
   applyWorkspaceExtractionTargetsToSettings
-} from './harvester-settings-sync.mjs';
+} from './harvester-prehydrate.mjs';
 
 export {
   filterKnownAndDiscardedCandidates,

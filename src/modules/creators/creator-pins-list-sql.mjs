@@ -11,6 +11,7 @@
  * - Preserves cataloged `404` creator pins with `is_deleted: true` and `NULL` live velocity.
  */
 
+import { makeRawSqlFragment as makeRawFrag } from '../../lib/sql-guards.mjs';
 import { liveMasterPinPredicateSql } from '../../lib/live-pin-sql.mjs';
 import { PINTEREST_INTERNAL_DOMAIN_SQL_REGEX } from '../domains/domain-constants.mjs';
 import { buildCreatorFolderScopeFilterSql } from './creator-detail-helpers.mjs';
@@ -23,12 +24,35 @@ import {
 
 const SNOWFLAKE_PIN_PRED = "ump.pin_id >= '0' AND ump.pin_id < ':'";
 const SMALL_TARGET_PAGE_MAX = 100;
-const PRODUCT_HEURISTIC_EXPR = `(COALESCE(ump_out.is_product, false) OR COALESCE(ump_out.clean_domain ILIKE '%etsy%' OR ump_out.clean_domain ILIKE '%shopify%' OR ump_out.clean_domain ILIKE '%amazon%' OR ump_out.destination_url ILIKE '%/listing/%' OR ump_out.destination_url ILIKE '%/product/%' OR ump_out.destination_url ILIKE '%/item/%' OR ump_out.destination_url ILIKE '%gumroad.com%', false))`;
+const buildProductHeuristicSql = (alias) =>
+  `(COALESCE(${alias}.is_product, false) OR COALESCE(${alias}.clean_domain ILIKE '%etsy%' OR ${alias}.clean_domain ILIKE '%shopify%' OR ${alias}.clean_domain ILIKE '%amazon%' OR ${alias}.destination_url ILIKE '%/listing/%' OR ${alias}.destination_url ILIKE '%/product/%' OR ${alias}.destination_url ILIKE '%/item/%' OR ${alias}.destination_url ILIKE '%gumroad.com%', false))`;
 
-function makeRawFrag(sql, text) {
-  if (sql && typeof sql.unsafe === 'function') return sql.unsafe(text);
-  return { __sqlFrag: true, strings: [text], raw: [text], args: [], toString: () => text };
+function buildRankedOnlyFilterSql(sql, wid, rankedOnly) {
+  return sql`AND (${rankedOnly} = FALSE OR EXISTS (
+    SELECT 1 FROM keyword_serp_positions ksp_r
+    WHERE ksp_r.workspace_id = ${wid} AND ksp_r.pin_id = e.pin_id
+      AND (ksp_r.rank_position IS NOT NULL OR ksp_r.guest_rank_position IS NOT NULL OR ksp_r.last_known_rank IS NOT NULL OR ksp_r.last_known_guest_rank IS NOT NULL)
+      AND NOT EXISTS (SELECT 1 FROM keyword_ignored_pins kip_r WHERE kip_r.workspace_id = ${wid} AND kip_r.keyword_id = ksp_r.keyword_id AND kip_r.pin_id = ksp_r.pin_id)
+  ))`;
 }
+
+function buildPageSerpLateralSql(sql, wid) {
+  return sql`LEFT JOIN LATERAL (
+    SELECT ksp_sub.rank_position, ksp_sub.guest_rank_position, k.keyword AS active_keyword, k.canonical_keyword AS active_keyword_slug, ksp_sub.last_known_rank, ksp_sub.last_known_guest_rank, ksp_sub.is_displaced
+    FROM keyword_serp_positions ksp_sub LEFT JOIN tracked_keywords k ON k.id = ksp_sub.keyword_id
+    WHERE p.pin_id IS NOT NULL AND ksp_sub.workspace_id = ${wid} AND ksp_sub.pin_id = p.pin_id
+      AND NOT EXISTS (SELECT 1 FROM keyword_ignored_pins kip WHERE kip.workspace_id = ${wid} AND kip.keyword_id = ksp_sub.keyword_id AND kip.pin_id = ksp_sub.pin_id)
+    ORDER BY ksp_sub.is_displaced ASC, COALESCE(ksp_sub.rank_position, ksp_sub.guest_rank_position) ASC NULLS LAST, COALESCE(ksp_sub.last_known_rank, ksp_sub.last_known_guest_rank) ASC NULLS LAST
+    LIMIT 1
+  ) ksp ON p.pin_id IS NOT NULL`;
+}
+
+const SERP_SUMMARY_COLS_SQL = `(ksp.rank_position IS NOT NULL OR ksp.guest_rank_position IS NOT NULL OR ksp.last_known_rank IS NOT NULL OR ksp.last_known_guest_rank IS NOT NULL) AS is_ranked,
+      ((ksp.rank_position IS NOT NULL OR ksp.guest_rank_position IS NOT NULL OR ksp.last_known_rank IS NOT NULL OR ksp.last_known_guest_rank IS NOT NULL) AND ksp.is_displaced = FALSE) AS is_active_serp,
+      ((ksp.rank_position IS NOT NULL OR ksp.guest_rank_position IS NOT NULL OR ksp.last_known_rank IS NOT NULL OR ksp.last_known_guest_rank IS NOT NULL) AND ksp.is_displaced = TRUE) AS is_vault_serp,
+      COALESCE(ksp.rank_position, ksp.guest_rank_position, ksp.last_known_rank, ksp.last_known_guest_rank) AS rank_position,
+      CASE WHEN ksp.is_displaced = FALSE THEN COALESCE(ksp.rank_position, ksp.guest_rank_position) ELSE NULL END AS active_serp_rank,
+      ksp.active_keyword, ksp.active_keyword_slug`;
 
 function resolveNonVelocityOrderSql(sql, sort) {
   const map = {
@@ -60,7 +84,8 @@ function buildNarrowFastQuerySql(sql, ctx) {
     maxRepinsNum, minAgeDaysNum, maxAgeDaysNum, cleanBoardId, sort, pLim, offset
   } = ctx;
   const snowflakeFrag = makeRawFrag(sql, SNOWFLAKE_PIN_PRED);
-  const productFrag = makeRawFrag(sql, PRODUCT_HEURISTIC_EXPR);
+  const productFrag = makeRawFrag(sql, buildProductHeuristicSql('ump_out'));
+  const serpSummaryColsFrag = makeRawFrag(sql, SERP_SUMMARY_COLS_SQL);
   const annotationsOutFrag = makeRawFrag(sql, ANNOTATIONS_OUT_SQL);
   const liveUmpOutSql = liveMasterPinPredicateSql(sql, 'ump_out');
   const orderFrag = resolveNonVelocityOrderSql(sql, sort);
@@ -79,12 +104,7 @@ function buildNarrowFastQuerySql(sql, ctx) {
   );
   const narrowFilterSql = hasNarrowFilter ? sql`
     WHERE 1 = 1 ${folderScopeFilterSql}
-      AND (${ranked_only} = FALSE OR EXISTS (
-        SELECT 1 FROM keyword_serp_positions ksp_r
-        WHERE ksp_r.workspace_id = ${wid} AND ksp_r.pin_id = e.pin_id
-          AND (ksp_r.rank_position IS NOT NULL OR ksp_r.guest_rank_position IS NOT NULL OR ksp_r.last_known_rank IS NOT NULL OR ksp_r.last_known_guest_rank IS NOT NULL)
-          AND NOT EXISTS (SELECT 1 FROM keyword_ignored_pins kip_r WHERE kip_r.workspace_id = ${wid} AND kip_r.keyword_id = ksp_r.keyword_id AND kip_r.pin_id = ksp_r.pin_id)
-      ))
+      ${buildRankedOnlyFilterSql(sql, wid, ranked_only)}
       AND (${minSavesNum}::bigint IS NULL OR e.save_count >= ${minSavesNum}::bigint)
       AND (${maxSavesNum}::bigint IS NULL OR e.save_count <= ${maxSavesNum}::bigint)
       AND (${minRepinsNum}::bigint IS NULL OR (e.repin_count IS NOT NULL AND e.repin_count >= ${minRepinsNum}::bigint))
@@ -117,12 +137,9 @@ function buildNarrowFastQuerySql(sql, ctx) {
   // Without full_sweep, no catalog pins exist in the page (cbp branch omitted) => cbp_b is always NULL.
   const cbpBoardJoinSql = fullSweep ? sql`
     LEFT JOIN LATERAL (
-      SELECT cbp_s.board_id FROM (
-        SELECT cbp_i.board_id FROM competitor_board_pins cbp_i
-        WHERE p.pin_id IS NOT NULL AND p.board_id IS NULL AND cbp_i.competitor_id = ${numericId} AND cbp_i.pin_id = p.pin_id
-        OFFSET 0
-      ) cbp_s
-      ORDER BY cbp_s.board_id ASC LIMIT 1
+      SELECT cbp_i.board_id FROM competitor_board_pins cbp_i
+      WHERE p.pin_id IS NOT NULL AND p.board_id IS NULL AND cbp_i.competitor_id = ${numericId} AND cbp_i.pin_id = p.pin_id
+      ORDER BY cbp_i.board_id ASC LIMIT 1
     ) cbp_b ON TRUE` : sql``;
   const boardIdExpr = makeRawFrag(sql, fullSweep ? 'COALESCE(p.board_id, cbp_b.board_id)' : 'p.board_id');
 
@@ -192,12 +209,7 @@ function buildNarrowFastQuerySql(sql, ctx) {
       (NOT ${liveUmpOutSql}) AS is_deleted,
       CASE WHEN jsonb_typeof(ump_out.metadata) = 'object' THEN ump_out.metadata->>'deleted_status' ELSE NULL END AS deleted_status,
       p._page_ord, ft.full_count,
-      (ksp.rank_position IS NOT NULL OR ksp.guest_rank_position IS NOT NULL OR ksp.last_known_rank IS NOT NULL OR ksp.last_known_guest_rank IS NOT NULL) AS is_ranked,
-      ((ksp.rank_position IS NOT NULL OR ksp.guest_rank_position IS NOT NULL OR ksp.last_known_rank IS NOT NULL OR ksp.last_known_guest_rank IS NOT NULL) AND ksp.is_displaced = FALSE) AS is_active_serp,
-      ((ksp.rank_position IS NOT NULL OR ksp.guest_rank_position IS NOT NULL OR ksp.last_known_rank IS NOT NULL OR ksp.last_known_guest_rank IS NOT NULL) AND ksp.is_displaced = TRUE) AS is_vault_serp,
-      COALESCE(ksp.rank_position, ksp.guest_rank_position, ksp.last_known_rank, ksp.last_known_guest_rank) AS rank_position,
-      CASE WHEN ksp.is_displaced = FALSE THEN COALESCE(ksp.rank_position, ksp.guest_rank_position) ELSE NULL END AS active_serp_rank,
-      ksp.active_keyword, ksp.active_keyword_slug,
+      ${serpSummaryColsFrag},
       (p.pin_id IS NOT NULL AND EXISTS (
         SELECT 1 FROM public.workspace_creator_tracked_pins wctp
         WHERE wctp.workspace_id = ${wid} AND wctp.competitor_id = ${numericId} AND wctp.pin_id = p.pin_id AND wctp.is_active = TRUE
@@ -211,14 +223,7 @@ function buildNarrowFastQuerySql(sql, ctx) {
       WHERE ${boardIdExpr} IS NOT NULL AND b_out.competitor_id = ${numericId} AND b_out.board_id = ${boardIdExpr}
       LIMIT 1
     ) cb_out ON TRUE
-    LEFT JOIN LATERAL (
-      SELECT ksp_sub.rank_position, ksp_sub.guest_rank_position, k.keyword AS active_keyword, k.canonical_keyword AS active_keyword_slug, ksp_sub.last_known_rank, ksp_sub.last_known_guest_rank, ksp_sub.is_displaced
-      FROM keyword_serp_positions ksp_sub LEFT JOIN tracked_keywords k ON k.id = ksp_sub.keyword_id
-      WHERE p.pin_id IS NOT NULL AND ksp_sub.workspace_id = ${wid} AND ksp_sub.pin_id = p.pin_id
-        AND NOT EXISTS (SELECT 1 FROM keyword_ignored_pins kip WHERE kip.workspace_id = ${wid} AND kip.keyword_id = ksp_sub.keyword_id AND kip.pin_id = ksp_sub.pin_id)
-      ORDER BY ksp_sub.is_displaced ASC, COALESCE(ksp_sub.rank_position, ksp_sub.guest_rank_position) ASC NULLS LAST, COALESCE(ksp_sub.last_known_rank, ksp_sub.last_known_guest_rank) ASC NULLS LAST
-      LIMIT 1
-    ) ksp ON p.pin_id IS NOT NULL
+    ${buildPageSerpLateralSql(sql, wid)}
     ORDER BY p._page_ord ASC NULLS LAST;
   `;
 }
@@ -232,6 +237,9 @@ function buildWideFilteredQuerySql(sql, ctx, needsPreLimitVelocity) {
     minVelNum, qualified_only, isHighVelocity, isChangedOnly, stageFilter
   } = ctx;
   const snowflakeFrag = makeRawFrag(sql, SNOWFLAKE_PIN_PRED);
+  const dpProductFrag = makeRawFrag(sql, buildProductHeuristicSql('dp'));
+  const umpProductFrag = makeRawFrag(sql, buildProductHeuristicSql('ump'));
+  const serpSummaryColsFrag = makeRawFrag(sql, SERP_SUMMARY_COLS_SQL);
   const liveUmpSql = liveMasterPinPredicateSql(sql, 'ump');
   const annotationsOutFrag = makeRawFrag(sql, ANNOTATIONS_OUT_SQL);
   const fullSweep = effectiveFullSweep === true;
@@ -252,12 +260,7 @@ function buildWideFilteredQuerySql(sql, ctx, needsPreLimitVelocity) {
 
   const baseFilterSql = sql`
     WHERE 1 = 1 ${folderScopeFilterSql}
-      AND (${ranked_only} = FALSE OR EXISTS (
-        SELECT 1 FROM keyword_serp_positions ksp_r
-        WHERE ksp_r.workspace_id = ${wid} AND ksp_r.pin_id = e.pin_id
-          AND (ksp_r.rank_position IS NOT NULL OR ksp_r.guest_rank_position IS NOT NULL OR ksp_r.last_known_rank IS NOT NULL OR ksp_r.last_known_guest_rank IS NOT NULL)
-          AND NOT EXISTS (SELECT 1 FROM keyword_ignored_pins kip_r WHERE kip_r.workspace_id = ${wid} AND kip_r.keyword_id = ksp_r.keyword_id AND kip_r.pin_id = ksp_r.pin_id)
-      ))
+      ${buildRankedOnlyFilterSql(sql, wid, ranked_only)}
       AND (${minSavesNum}::bigint IS NULL OR e.save_count >= ${minSavesNum}::bigint)
       AND (${maxSavesNum}::bigint IS NULL OR e.save_count <= ${maxSavesNum}::bigint)
       AND (${minRepinsNum}::bigint IS NULL OR (e.repin_count IS NOT NULL AND e.repin_count >= ${minRepinsNum}::bigint))
@@ -315,7 +318,7 @@ function buildWideFilteredQuerySql(sql, ctx, needsPreLimitVelocity) {
         COALESCE(dp.save_count, 0)::bigint AS save_count, dp.repin_count::bigint AS repin_count,
         COALESCE(dp.comment_count, 0)::int AS comment_count, COALESCE(dp.is_linkless, FALSE) AS is_linkless,
         dp.created_at_pinterest, dp.first_discovered_at AS first_seen_at, dp.is_deleted, dp.deleted_status,
-        (COALESCE(dp.is_product, false) OR COALESCE(dp.clean_domain ILIKE '%etsy%' OR dp.clean_domain ILIKE '%shopify%' OR dp.clean_domain ILIKE '%amazon%' OR dp.destination_url ILIKE '%/listing/%' OR dp.destination_url ILIKE '%/product/%' OR dp.destination_url ILIKE '%/item/%' OR dp.destination_url ILIKE '%gumroad.com%', false)) AS is_product
+        ${dpProductFrag} AS is_product
       FROM direct_pins dp
       WHERE ${activeScope} <> 'curators'
         AND (${activeScope} IN ('official', 'all')
@@ -333,7 +336,7 @@ function buildWideFilteredQuerySql(sql, ctx, needsPreLimitVelocity) {
         ump.created_at_pinterest, ump.first_discovered_at AS first_seen_at,
         (NOT ${liveUmpSql}) AS is_deleted,
         CASE WHEN jsonb_typeof(ump.metadata) = 'object' THEN ump.metadata->>'deleted_status' ELSE NULL END AS deleted_status,
-        (COALESCE(ump.is_product, false) OR COALESCE(ump.clean_domain ILIKE '%etsy%' OR ump.clean_domain ILIKE '%shopify%' OR ump.clean_domain ILIKE '%amazon%' OR ump.destination_url ILIKE '%/listing/%' OR ump.destination_url ILIKE '%/product/%' OR ump.destination_url ILIKE '%/item/%' OR ump.destination_url ILIKE '%gumroad.com%', false)) AS is_product
+        ${umpProductFrag} AS is_product
       FROM universal_master_pins ump
       JOIN (${wsVisSql}) ws_cur ON ws_cur.pin_id = ump.pin_id
       WHERE ${activeScope} IN ('ecosystem', 'curators', 'all') AND ${hasVerifiedDomains} = TRUE AND ${snowflakeFrag}
@@ -399,12 +402,7 @@ function buildWideFilteredQuerySql(sql, ctx, needsPreLimitVelocity) {
       '{}'::jsonb AS reactions, COALESCE(ump_out.alt_text, '') AS alt_text,
       p.created_at_pinterest, p.first_seen_at, ump_out.updated_at AS last_seen_at,
       p.is_product, p.is_qualified, p.is_deleted, p.deleted_status, p._page_ord, ft.full_count,
-      (ksp.rank_position IS NOT NULL OR ksp.guest_rank_position IS NOT NULL OR ksp.last_known_rank IS NOT NULL OR ksp.last_known_guest_rank IS NOT NULL) AS is_ranked,
-      ((ksp.rank_position IS NOT NULL OR ksp.guest_rank_position IS NOT NULL OR ksp.last_known_rank IS NOT NULL OR ksp.last_known_guest_rank IS NOT NULL) AND ksp.is_displaced = FALSE) AS is_active_serp,
-      ((ksp.rank_position IS NOT NULL OR ksp.guest_rank_position IS NOT NULL OR ksp.last_known_rank IS NOT NULL OR ksp.last_known_guest_rank IS NOT NULL) AND ksp.is_displaced = TRUE) AS is_vault_serp,
-      COALESCE(ksp.rank_position, ksp.guest_rank_position, ksp.last_known_rank, ksp.last_known_guest_rank) AS rank_position,
-      CASE WHEN ksp.is_displaced = FALSE THEN COALESCE(ksp.rank_position, ksp.guest_rank_position) ELSE NULL END AS active_serp_rank,
-      ksp.active_keyword, ksp.active_keyword_slug,
+      ${serpSummaryColsFrag},
       (p.pin_id IS NOT NULL AND EXISTS (
         SELECT 1 FROM public.workspace_creator_tracked_pins wctp
         WHERE wctp.workspace_id = ${wid} AND wctp.competitor_id = ${numericId} AND wctp.pin_id = p.pin_id AND wctp.is_active = TRUE
@@ -412,14 +410,7 @@ function buildWideFilteredQuerySql(sql, ctx, needsPreLimitVelocity) {
     FROM filtered_total ft
     LEFT JOIN ${pagedRef} p ON TRUE
     LEFT JOIN universal_master_pins ump_out ON ump_out.pin_id = p.pin_id
-    LEFT JOIN LATERAL (
-      SELECT ksp_sub.rank_position, ksp_sub.guest_rank_position, k.keyword AS active_keyword, k.canonical_keyword AS active_keyword_slug, ksp_sub.last_known_rank, ksp_sub.last_known_guest_rank, ksp_sub.is_displaced
-      FROM keyword_serp_positions ksp_sub LEFT JOIN tracked_keywords k ON k.id = ksp_sub.keyword_id
-      WHERE p.pin_id IS NOT NULL AND ksp_sub.workspace_id = ${wid} AND ksp_sub.pin_id = p.pin_id
-        AND NOT EXISTS (SELECT 1 FROM keyword_ignored_pins kip WHERE kip.workspace_id = ${wid} AND kip.keyword_id = ksp_sub.keyword_id AND kip.pin_id = ksp_sub.pin_id)
-      ORDER BY ksp_sub.is_displaced ASC, COALESCE(ksp_sub.rank_position, ksp_sub.guest_rank_position) ASC NULLS LAST, COALESCE(ksp_sub.last_known_rank, ksp_sub.last_known_guest_rank) ASC NULLS LAST
-      LIMIT 1
-    ) ksp ON p.pin_id IS NOT NULL
+    ${buildPageSerpLateralSql(sql, wid)}
     ORDER BY p._page_ord ASC NULLS LAST;
   `;
 }

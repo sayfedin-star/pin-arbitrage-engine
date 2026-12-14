@@ -10,6 +10,7 @@
  */
 
 import { decodeHtmlEntities } from './normalizers.mjs';
+import { makeRawSqlFragment } from '../lib/sql-guards.mjs';
 
 const ACUTE_ACCENT_RE = /\u00B4+/g;
 const COMBINING_MARKS_RE = /[\u0300-\u036f]+/g;
@@ -161,18 +162,5 @@ export function interestSlugPgExprSql(sql, columnOrExprSql) {
 
   const expr = assertSafeSqlColumnOrExpr(columnOrExprSql);
   const rawSql = buildInterestSlugCaseRawSql(expr);
-
-  if (sql && typeof sql.unsafe === 'function') {
-    return sql.unsafe(rawSql);
-  }
-  return {
-    __sqlFrag: true,
-    __isSqlFragment: true,
-    text: rawSql,
-    values: [],
-    strings: [rawSql],
-    raw: [rawSql],
-    args: [],
-    toString: () => rawSql
-  };
+  return makeRawSqlFragment(sql, rawSql);
 }

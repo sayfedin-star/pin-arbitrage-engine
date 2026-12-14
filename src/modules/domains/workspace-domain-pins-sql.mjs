@@ -7,28 +7,12 @@
  * so workspace domain eligibility & dossier checks never scan unowned master catalog rows.
  */
 
-import { assertSafeTableAlias } from '../../lib/sql-guards.mjs';
+import { assertSafeTableAlias, makeRawSqlFragment as makeRawFragment } from '../../lib/sql-guards.mjs';
 import { liveMasterPinPredicateSql } from '../../lib/live-pin-sql.mjs';
 import {
   canonicalExternalDomainSql,
   eligibleExternalDomainSql
 } from './domain-constants.mjs';
-
-function makeRawFragment(sql, rawSql) {
-  if (sql && typeof sql.unsafe === 'function') {
-    return sql.unsafe(rawSql);
-  }
-  return {
-    __sqlFrag: true,
-    __isSqlFragment: true,
-    text: rawSql,
-    values: [],
-    strings: [rawSql],
-    raw: [rawSql],
-    args: [],
-    toString: () => rawSql
-  };
-}
 
 function normalizedAdmittedPinDomainSql(sql, umpAlias = 'ump') {
   const a = assertSafeTableAlias(umpAlias);
@@ -106,13 +90,14 @@ export function buildWorkspaceAdmittedPinsCtesSql(sql, wid) {
 export function buildWorkspaceOwnedExternalDomainsUnionSql(sql, wid) {
   const canonWwSql = canonicalExternalDomainSql(sql, 'ww.entity_key');
   const canonFpdSql = canonicalExternalDomainSql(sql, 'fpd.domain');
-  const livePinSql = liveMasterPinPredicateSql(sql, 'ump', { hasVelocityColumn: true });
+  const livePinSql = liveMasterPinPredicateSql(sql, 'ump');
   const normPinDomSql = normalizedAdmittedPinDomainSql(sql, 'ump');
   const eligibleDomSql = eligibleExternalDomainSql(sql, 'ed.domain');
 
   return sql`
     SELECT ed.domain
     FROM workspace_watchlist ww
+    -- Protective OFFSET 0 fence: prevents PostgreSQL from pushing regex evaluation below joins or duplicating canonical domain scalar subqueries.
     CROSS JOIN LATERAL (SELECT (${canonWwSql}) AS domain OFFSET 0) ed
     WHERE ww.workspace_id = ${wid} AND ww.entity_type = 'domain' AND ww.entity_key IS NOT NULL
       AND ${eligibleDomSql}
@@ -120,6 +105,7 @@ export function buildWorkspaceOwnedExternalDomainsUnionSql(sql, wid) {
     SELECT ed.domain
     FROM folder_pinned_domains fpd
     JOIN keyword_folders kf ON kf.id = fpd.folder_id
+    -- Protective OFFSET 0 fence: prevents PostgreSQL from pushing regex evaluation below joins or duplicating canonical domain scalar subqueries.
     CROSS JOIN LATERAL (SELECT (${canonFpdSql}) AS domain OFFSET 0) ed
     WHERE kf.workspace_id = ${wid} AND fpd.domain IS NOT NULL
       AND ${eligibleDomSql}
@@ -134,6 +120,7 @@ export function buildWorkspaceOwnedExternalDomainsUnionSql(sql, wid) {
         AND COALESCE(ump.is_linkless, FALSE) = FALSE
         AND ${livePinSql}
         AND COALESCE(ump.clean_domain, ump.domain, '') <> ''
+      -- Protective OFFSET 0 fence: prevents PostgreSQL from pushing regex normalization below DISTINCT aggregation or duplicating scalar subqueries.
       OFFSET 0
     ) ed
     WHERE ${eligibleDomSql}`;

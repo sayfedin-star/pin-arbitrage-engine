@@ -159,10 +159,47 @@ export async function runUniversalDossierSynthesisTests() {
     if (q.includes('WITH caller_links AS')) return [{ owned: true, other_workspace_count: 0 }];
     return [{ recorded_date: '2026-01-01', save_count: 200, repin_count: 40 }];
   });
-  await recordDeletedSnapshotTombstone(tombSql, '444555666777888', '2026-01-02');
-  await reconcilePinMetricsAfterSnapshotDelete(tombSql, '444555666777888');
+  await recordDeletedSnapshotTombstone({ sql: tombSql, pinId: '444555666777888', targetDate: '2026-01-02' });
+  await reconcilePinMetricsAfterSnapshotDelete({ sql: tombSql, pinId: '444555666777888' });
   const delOut = await deletePinSnapshotByTarget({ sql: tombSql, pinId: '444555666777888', workspaceId: 1, rawTarget: '2026-01-02' });
   assert.ok(delOut);
+
+  // Tombstoned snapshot reconciliation: evaluates full metadata without velocity fast-path skip,
+  // keeps ALL 8 live velocity/gain columns strictly NULL while reconciling counts and preserving linked annotations.
+  const deadRecSql = createMockSql((q) => {
+    if (/FROM\s+pins_daily_metrics/i.test(q)) {
+      return [
+        { recorded_date: '2026-12-09', is_hydrated: true, save_count: 100, repin_count: 20, created_at_pinterest: '2026-01-01T00:00:00.000Z' },
+        { recorded_date: '2026-12-10', is_hydrated: true, save_count: 150, repin_count: 35, created_at_pinterest: '2026-01-01T00:00:00.000Z' }
+      ];
+    }
+    if (/FROM\s+universal_master_pins\s+ump/i.test(q)) {
+      return [{
+        is_tombstoned: true,
+        metadata: {
+          is_deleted: true,
+          deleted_status: 'archived_404',
+          deleted_at: '2026-12-11T00:00:00.000Z',
+          annotations_with_links: [{ name: 'Ceramic Mug', idea_id: '777', url: '/ideas/ceramic-mug/777/' }]
+        }
+      }];
+    }
+    return [];
+  });
+  await reconcilePinMetricsAfterSnapshotDelete({ sql: deadRecSql, pinId: '444555666777889' });
+  const statusProbeCall = deadRecSql.calls.find((c) => /FROM\s+universal_master_pins\s+ump/i.test(c.sql));
+  assert.ok(statusProbeCall, 'snapshot-reconcile must inspect full master-pin tombstone metadata before writing');
+  assert.equal(/pg_column_size\([^)]+\)\s*>\s*1024/i.test(statusProbeCall.sql), false, 'snapshot-reconcile must disable velocity fast-path skip (hasVelocityColumn: false)');
+  const deadUmpUpd = deadRecSql.calls.find((c) => /UPDATE\s+universal_master_pins/i.test(c.sql));
+  assert.ok(deadUmpUpd, 'snapshot-reconcile must still reconcile historical save_count/repin_count on tombstoned pin');
+  assert.equal(deadUmpUpd.values[1], 150, 'historical save_count must still reconcile to 150');
+  assert.equal(deadUmpUpd.values[2], 35, 'historical repin_count must still reconcile to 35');
+  assert.deepEqual(
+    deadUmpUpd.values.slice(3, 11),
+    [null, null, null, null, null, null, null, null],
+    'tombstoned snapshot reconciliation must keep all 8 velocity & rolling gain columns strictly NULL'
+  );
+  assert.equal(/\bmetadata\s*=/i.test(deadUmpUpd.sql), false, 'snapshot-reconcile UPDATE must not mutate metadata or strip annotations_with_links');
 }
 
 export async function runDossierWorkspaceDeleteGuardsTests() {

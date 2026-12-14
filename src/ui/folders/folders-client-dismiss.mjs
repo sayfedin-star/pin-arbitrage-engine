@@ -1,9 +1,13 @@
 /**
- * Campaign Folders Client Mixin — Pin Row Formatters, Tag Popover & Atomic Single/Bulk Dismissal (< 200 LOC)
+ * Campaign Folders Client Mixin — Pin Row Formatters, Tag Popover,
+ * Atomic Single/Bulk Dismissal & Promoted Ads Archive Controller
  */
 export function getFoldersClientDismissMembers() {
   return `
         isLinklessVacuumDomain(domainStr) {
+          if (typeof window !== 'undefined' && window.PAE && typeof window.PAE.isOrganicDomain === 'function') {
+            return window.PAE.isOrganicDomain(domainStr);
+          }
           const d = String(domainStr || '').trim().toLowerCase();
           return !d || d === 'uploaded by user' || d === 'uploaded-by-user' || d === 'organic';
         },
@@ -17,14 +21,11 @@ export function getFoldersClientDismissMembers() {
           const summaryKws = Array.isArray(this.crossoverData?.summary?.keyword_counts) ? this.crossoverData.summary.keyword_counts : [];
           for (const item of summaryKws) {
             const kw = String(item?.keyword || '').trim();
-            if (!kw) continue;
-            map.set(kw.toLowerCase(), { keyword: kw, pin_count: item.pin_count != null ? Number(item.pin_count) : null });
+            if (kw) map.set(kw.toLowerCase(), { keyword: kw, pin_count: item.pin_count != null ? Number(item.pin_count) : null });
           }
-          const folderItems = Array.isArray(this.activeFolder?.items) ? this.activeFolder.items : [];
-          for (const item of folderItems) {
+          for (const item of (Array.isArray(this.activeFolder?.items) ? this.activeFolder.items : [])) {
             const kw = String(item?.keyword || '').trim();
-            if (!kw) continue;
-            if (!map.has(kw.toLowerCase())) map.set(kw.toLowerCase(), { keyword: kw, pin_count: null });
+            if (kw && !map.has(kw.toLowerCase())) map.set(kw.toLowerCase(), { keyword: kw, pin_count: null });
           }
           return Array.from(map.values()).sort((a, b) => a.keyword.localeCompare(b.keyword));
         },
@@ -83,38 +84,24 @@ export function getFoldersClientDismissMembers() {
         async dismissSelectedCampaignPins() {
           if (!this.activeFolderId || this.dismissingSelectedPins) return;
           const pinIds = Array.from(new Set((this.selectedStudioPinIds || []).map((id) => String(id || '').trim()).filter(Boolean)));
-          if (!pinIds.length) {
-            this.showToast('Select at least one pin to dismiss', 'warning');
-            return;
-          }
+          if (!pinIds.length) { this.showToast('Select at least one pin to dismiss', 'warning'); return; }
           this.dismissingSelectedPins = true;
           try {
-            const res = await (window.safeApiFetch || fetch)('/api/folders/' + encodeURIComponent(this.activeFolderId) + '/tracked-pins/dismiss', {
-              method: 'POST',
-              headers: { 'Content-Type': 'application/json' },
-              body: JSON.stringify({ pin_ids: pinIds.slice(0, 500) })
+            const res = await this._apiJson('/api/folders/' + encodeURIComponent(this.activeFolderId) + '/tracked-pins/dismiss', {
+              method: 'POST', json: { pin_ids: pinIds.slice(0, 500) }
             });
-            const data = await res.json().catch(() => ({}));
-            if (!res.ok || data.success === false) {
-              this.showToast(data?.message || data?.error || 'Failed to dismiss selected pins', 'error');
-              return;
-            }
+            if (!res.ok) { this.showToast(res.error || 'Failed to dismiss selected pins', 'error'); return; }
+            const data = res.data || {};
             const dismissedIds = new Set((Array.isArray(data.dismissed_pin_ids) ? data.dismissed_pin_ids : []).map(String));
             const dismissedCount = Number(data.dismissed_count ?? dismissedIds.size);
             const skippedCount = Number(data.active_search_skipped_count ?? data.skipped_active_search_count ?? 0);
             this.selectedStudioPinIds = this.selectedStudioPinIds.filter((id) => !dismissedIds.has(String(id)));
-            if (dismissedCount > 0 && skippedCount > 0) {
-              this.showToast('Dismissed ' + dismissedCount + ' pin(s); skipped ' + skippedCount + ' active search-ranked pin(s) until displaced.', 'warning');
-            } else if (dismissedCount > 0) {
-              this.showToast('Dismissed ' + dismissedCount + ' pin(s) from campaign', 'success');
-            } else if (skippedCount > 0) {
-              this.showToast('Skipped ' + skippedCount + ' active search-ranked pin(s) — live search pins cannot be dismissed until displaced.', 'warning');
-            } else {
-              this.showToast('No eligible tracked pins were dismissed', 'info');
-            }
+            if (dismissedCount > 0 && skippedCount > 0) this.showToast('Dismissed ' + dismissedCount + ' pin(s); skipped ' + skippedCount + ' active search-ranked pin(s) until displaced.', 'warning');
+            else if (dismissedCount > 0) this.showToast('Dismissed ' + dismissedCount + ' pin(s) from campaign', 'success');
+            else if (skippedCount > 0) this.showToast('Skipped ' + skippedCount + ' active search-ranked pin(s) — live search pins cannot be dismissed until displaced.', 'warning');
+            else this.showToast('No eligible tracked pins were dismissed', 'info');
             if (dismissedCount > 0 && this.activeFolderId) {
-              const pageWasEmptied = (this.crossoverData?.all_pins || []).length <= dismissedCount && this.currentPage > 1;
-              if (pageWasEmptied) this.currentPage = Math.max(1, this.currentPage - 1);
+              if ((this.crossoverData?.all_pins || []).length <= dismissedCount && this.currentPage > 1) this.currentPage = Math.max(1, this.currentPage - 1);
               await this.fetchCrossoverPage({ refresh: false, autoStepBack: true });
             }
           } catch (err) {
@@ -130,22 +117,15 @@ export function getFoldersClientDismissMembers() {
           const targetId = String(pinId);
           try {
             const qs = sourceType ? ('?source_type=' + encodeURIComponent(sourceType)) : '';
-            const res = await (window.safeApiFetch || fetch)('/api/folders/' + this.activeFolderId + '/tracked-pins/' + encodeURIComponent(targetId) + qs, { method: 'DELETE' });
-            const data = await res.json().catch(() => ({}));
-            if (!res.ok) {
-              this.showToast(data?.message || data?.error || 'Failed to dismiss pin', 'error');
-              return;
-            }
+            const res = await this._apiJson('/api/folders/' + this.activeFolderId + '/tracked-pins/' + encodeURIComponent(targetId) + qs, { method: 'DELETE' });
+            const data = res.data || {};
+            if (!res.ok && res.status >= 400) { this.showToast(res.error || 'Failed to dismiss pin', 'error'); return; }
             const skippedActive = Number(data?.active_search_skipped_count ?? data?.skipped_active_search_count ?? 0) > 0 && Number(data?.dismissed_count ?? data?.removed ?? 0) === 0;
-            if (skippedActive) {
-              this.showToast('Pin #' + targetId + ' is ranking in active search and cannot be dismissed until displaced.', 'warning');
-              return;
-            }
+            if (skippedActive) { this.showToast('Pin #' + targetId + ' is ranking in active search and cannot be dismissed until displaced.', 'warning'); return; }
             this.selectedStudioPinIds = this.selectedStudioPinIds.filter((id) => String(id) !== targetId);
             this.showToast('Dismissed Pin #' + targetId + ' from campaign', 'info');
             if (this._crossoverServerPaginated) {
-              const pageWasEmptied = (this.crossoverData?.all_pins || []).length <= 1 && this.currentPage > 1;
-              if (pageWasEmptied) this.currentPage = Math.max(1, this.currentPage - 1);
+              if ((this.crossoverData?.all_pins || []).length <= 1 && this.currentPage > 1) this.currentPage = Math.max(1, this.currentPage - 1);
               await this.fetchCrossoverPage({ refresh: false, autoStepBack: true });
               return;
             }
@@ -177,5 +157,113 @@ export function getFoldersClientDismissMembers() {
           } catch (err) {
             this.showToast('Failed to dismiss pin: ' + err.message, 'error');
           }
+        }`;
+}
+
+export function getFoldersClientPromotedMembers() {
+  return `
+        promotedAds: [],
+        promotedAdsLoaded: false,
+        promotedAdsLoading: false,
+        promotedAdsTotal: null,
+        promotedAdsActiveCount: null,
+        promotedAdsUniqueAdvertisers: 0,
+        promotedAdsKeywordsWithAds: 0,
+        promotedAdsFilter: { q: '', domain: 'all', keyword: 'all', activeOnly: false, sort: 'seen_desc' },
+
+        async loadPromotedAds(forceReload = false) {
+          if (!this.activeFolderId || (this.promotedAdsLoading && !forceReload)) return;
+          this.promotedAdsLoading = true;
+          try {
+            const url = this._buildUrl('/api/folders/' + encodeURIComponent(this.activeFolderId) + '/promoted-ads', {
+              limit: 200, active_only: this.promotedAdsFilter.activeOnly ? 'true' : ''
+            });
+            const res = await this._apiJson(url);
+            if (res.ok) {
+              const data = res.data || {};
+              const items = Array.isArray(data.promoted_pins) ? data.promoted_pins : [];
+              this.promotedAds = (typeof window !== 'undefined' && window.PAE && typeof window.PAE.freezeRows === 'function') ? window.PAE.freezeRows(items) : items;
+              this.promotedAdsLoaded = true;
+              this.promotedAdsActiveCount = data.active_count != null ? Number(data.active_count) : items.filter((p) => Boolean(p.is_active_latest)).length;
+              this.promotedAdsUniqueAdvertisers = Number(data.unique_advertisers ?? 0);
+              this.promotedAdsKeywordsWithAds = Number(data.keywords_with_ads ?? 0);
+              if (!this.promotedAdsFilter.activeOnly) {
+                const totalCount = data.total != null ? Number(data.total) : items.length;
+                this.promotedAdsTotal = totalCount;
+                if (this.activeFolder) this.activeFolder = { ...this.activeFolder, promoted_ads_count: totalCount };
+              }
+            } else {
+              this.showToast(res.error || 'Failed to load promoted ads', 'error');
+            }
+          } catch (err) {
+            this.showToast('Network error loading promoted ads: ' + err.message, 'error');
+          } finally {
+            this.promotedAdsLoading = false;
+            this._refreshIcons();
+          }
+        },
+
+        getPromotedDomainOptions() {
+          const set = new Set();
+          for (const ad of (this.promotedAds || [])) {
+            const d = String(ad?.clean_domain || ad?.domain || '').trim().toLowerCase();
+            if (d) set.add(d);
+          }
+          return Array.from(set).sort((a, b) => a.localeCompare(b));
+        },
+
+        getPromotedKeywordOptions() {
+          const set = new Set();
+          for (const ad of (this.promotedAds || [])) {
+            const kw = String(ad?.keyword || '').trim();
+            if (kw) set.add(kw);
+          }
+          return Array.from(set).sort((a, b) => a.localeCompare(b));
+        },
+
+        getFilteredPromotedAds() {
+          const f = this.promotedAdsFilter || {};
+          const q = String(f.q || '').trim().toLowerCase();
+          const domain = String(f.domain || 'all').trim().toLowerCase();
+          const keyword = String(f.keyword || 'all').trim().toLowerCase();
+          const activeOnly = Boolean(f.activeOnly);
+          const sort = String(f.sort || 'seen_desc');
+
+          const filtered = (this.promotedAds || []).filter((ad) => {
+            if (!ad) return false;
+            if (activeOnly && !ad.is_active_latest) return false;
+            if (domain && domain !== 'all' && String(ad.clean_domain || ad.domain || '').trim().toLowerCase() !== domain) return false;
+            if (keyword && keyword !== 'all' && String(ad.keyword || '').trim().toLowerCase() !== keyword) return false;
+            if (q) {
+              const hay = [ad.title, ad.keyword, ad.advertiser_name, ad.promoter_username, ad.clean_domain, ad.domain, ad.pin_id, ad.ad_identity_key, ad.ad_match_reason]
+                .map((v) => String(v || '').toLowerCase()).join(' ');
+              if (!hay.includes(q)) return false;
+            }
+            return true;
+          });
+
+          return filtered.slice().sort((a, b) => {
+            if (sort === 'slot_asc') {
+              const sa = a.best_slot != null ? Number(a.best_slot) : 9999;
+              const sb = b.best_slot != null ? Number(b.best_slot) : 9999;
+              return (sa !== sb) ? (sa - sb) : (Number(b.ad_seen_count || 0) - Number(a.ad_seen_count || 0));
+            }
+            if (sort === 'recent_desc') {
+              const ta = a.last_seen_at ? Date.parse(a.last_seen_at) : 0;
+              const tb = b.last_seen_at ? Date.parse(b.last_seen_at) : 0;
+              return (tb !== ta) ? (tb - ta) : (Number(b.ad_seen_count || 0) - Number(a.ad_seen_count || 0));
+            }
+            const actDiff = (b.is_active_latest ? 1 : 0) - (a.is_active_latest ? 1 : 0);
+            if (actDiff !== 0) return actDiff;
+            const seenDiff = Number(b.ad_seen_count || 0) - Number(a.ad_seen_count || 0);
+            if (seenDiff !== 0) return seenDiff;
+            return (a.best_slot != null ? Number(a.best_slot) : 9999) - (b.best_slot != null ? Number(b.best_slot) : 9999);
+          });
+        },
+
+        resetPromotedFilters() {
+          const wasActiveOnly = Boolean(this.promotedAdsFilter?.activeOnly);
+          this.promotedAdsFilter = { q: '', domain: 'all', keyword: 'all', activeOnly: false, sort: 'seen_desc' };
+          if (wasActiveOnly) this.loadPromotedAds(true);
         }`;
 }

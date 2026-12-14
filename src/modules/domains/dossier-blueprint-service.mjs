@@ -11,7 +11,7 @@
  * - Authentic resolved-to-resolved `Ex-<Network>` guard on monetization info
  */
 
-import { normalizeExternalDomain } from '../../domain/pin-intelligence.mjs';
+import { normalizeExternalDomain } from '../../domain/pin-intelligence-domain.mjs';
 import { isSharedMultiTenantHost } from '../../domain/verified-domain-ownership.mjs';
 import { markWireDecoded } from '../../domain/wire-sanitizer.mjs';
 import { isPinterestInternalDomain } from './domain-constants.mjs';
@@ -22,14 +22,10 @@ import {
 import {
   loadWorkspaceCreatorStatuses,
   resolveCreatorStatusFlags
-} from './domain-creator-status.mjs';
+} from './domain-official-owners-pure.mjs';
 import { sanitizeAuthenticAdSwitch } from './domain-velocity-sentinel.mjs';
 import { fetchAndCacheDomainAdNetwork } from './ad-network-service.mjs';
 import { fetchAndCacheDomainAge } from './whois-age-service.mjs';
-import {
-  detectMarketingAngle,
-  buildVisualDnaProfile
-} from './dossier-blueprint-analytics.mjs';
 import {
   fetchDomainRollupFastPath,
   queryDomainSerpPins,
@@ -38,6 +34,8 @@ import {
 } from './dossier-blueprint-queries.mjs';
 import { consolidateDomainPins } from './dossier-blueprint-aggregators.mjs';
 import {
+  detectMarketingAngle,
+  buildVisualDnaProfile,
   buildMoneyUrlsAndFinalizePins,
   buildKeywordMonopolyMatrix
 } from './dossier-blueprint-matrices.mjs';

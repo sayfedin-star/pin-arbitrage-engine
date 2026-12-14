@@ -21,11 +21,10 @@ import {
   queryAutocompleteDomains,
   queryAutocompletePins
 } from '../src/modules/search/autocomplete-queries.mjs';
-import { queryKPIs } from '../src/modules/pulse/pulse-queries-kpis.mjs';
+import { querySinglePassBreakoutRadar } from '../src/modules/pulse/pulse-single-pass-sql.mjs';
 import { queryFoldersListWithCounts, querySingleFolderWithCounts } from '../src/modules/keywords/folders-read-sql.mjs';
 import { listCampaignTrackedPins } from '../src/modules/workspaces/campaign-tracking-service.mjs';
 import { listFolderCreatorsWithDiscovery, autoDiscoverFolderCreatorsForKeyword } from '../src/modules/keywords/folders-creators-discovery.mjs';
-import { serpWorkspaceVelocityLateralSql } from '../src/lib/sql-guards.mjs';
 import { listKeywordNewbornPins } from '../src/modules/newborn/keyword-newborn-service.mjs';
 import { listCompetitors } from '../src/modules/creators/competitors-crud.mjs';
 import { listWatchlist } from '../src/modules/workspaces/watchlist-service.mjs';
@@ -109,15 +108,13 @@ describe('45.2 Hot UI SQL Acceleration Contracts (Q12, Q1a, Q2, Q3b/c, Q4, Q6a, 
     assert.match(q12cNum.sql, /EXISTS \([\s\S]*competitor_board_pins cbp/i);
   });
 
-  it('Q1a Pulse KPIs & Q2 Folders Summary preserve semantics while pruning duplicate work', async () => {
+  it('Q1a Single-Pass Pulse Radar & Q2 Folders Summary preserve semantics while pruning duplicate work', async () => {
     const sql = createMockSql(() => [{ active_domains_24h: 4 }]);
-    await queryKPIs(sql, null, 1, '24h');
-    const q1a = sql.calls[0];
-    assert.match(q1a.sql, /WITH rollup_ready AS/i);
-    assert.match(q1a.sql, /WHEN \(SELECT ready FROM rollup_ready\) THEN/i);
+    await querySinglePassBreakoutRadar(sql, { wid: 1, folderIdNum: null, windowParam: '24h' });
+    const q1a = sql.calls.find((c) => !/SET LOCAL jit/i.test(c.sql));
+    assert.match(q1a.sql, /base_serp_and_tracked AS MATERIALIZED/i);
     assert.match(q1a.sql, /ws_vel\.daily_save_velocity/i);
-    const domainUniverseBlock = q1a.sql.match(/domain_pin_universe AS \([\s\S]*?canonical_domains AS/i)?.[0] || '';
-    assert.doesNotMatch(domainUniverseBlock, /competitor_board_pins|fci\.folder_id/i, 'Q1a domain_pin_universe must stay discovery-only (no competitor_board_pins scan)');
+    assert.doesNotMatch(q1a.sql, /competitor_board_pins|fci\.folder_id/i, 'Q1a single-pass pulse must stay discovery-only (no competitor_board_pins scan)');
     assert.ok(q1a.sql.includes("THEN 'uploaded by user'"));
     assert.ok(q1a.values.includes(PINTEREST_INTERNAL_DOMAIN_SQL_REGEX));
 
@@ -153,12 +150,6 @@ describe('45.2 Hot UI SQL Acceleration Contracts (Q12, Q1a, Q2, Q3b/c, Q4, Q6a, 
     await autoDiscoverFolderCreatorsForKeyword(q3cSql, 9, { workspaceId: 1 });
     const q3cMain = q3cSql.calls.find((c) => /FROM folder_creators_serp fcs/i.test(c.sql)).sql;
     assert.match(q3cMain, /ON LOWER\(cp\.username\) = fcs\.clean_username/i);
-
-    // Q4
-    const q4 = serpWorkspaceVelocityLateralSql(null);
-    const q4Text = String(q4.joinLateralSql);
-    assert.match(q4Text, /WHERE \(ump\.first_discovered_at AT TIME ZONE 'UTC'\)::date < \(ksp\.first_seen_at AT TIME ZONE 'UTC'\)::date/i);
-    assert.match(q4Text, /\) ws_vel ON TRUE$/i);
 
     // Q6a
     const q6Sql = createMockSql((q) => {

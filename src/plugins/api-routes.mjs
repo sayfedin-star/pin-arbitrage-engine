@@ -3,8 +3,8 @@
  *
  * Native Fastify v5 Radix-Tree API Plugin.
  * Encapsulates an API-scoped `preHandler` hook (circuit breaker, DB availability gate,
- * active workspace resolution, `request.paeApi` population) and registers all 17 native
- * domain route plugins plus `POST /api/cache/invalidate`.
+ * active workspace resolution, `request.paeApi` population) and registers all native
+ * domain route plugins plus `POST /api/cache/invalidate` & `POST /api/cache/post-crawl-fanout`.
  */
 
 import { getSqlClient } from '../db/client.mjs';
@@ -22,28 +22,33 @@ import {
   inMemoryRunProgressCache,
   activeRunAbortControllers
 } from '../modules/newborn/run-queue-state.mjs';
-import { normalizeRawUrlPathForRouter } from '../lib/validators.mjs';
+import { POST_CRAWL_FANOUT_PATH, executePostCrawlFanout } from '../modules/fanout/post-crawl-fanout.mjs';
+import { normalizeRawUrlPathForRouter, parseStrictPositiveInt } from '../lib/validators.mjs';
+import { isBrowserSessionRequest } from '../http/auth-gate.mjs';
+import { buildCircuitBreakerErrorPayload } from '../http/circuit-breaker-guard.mjs';
 import { sanitizeParsedJsonBody } from '../http/json-body-sanitizer.mjs';
-import { parseStrictPositiveInt } from '../modules/workspaces/entity-lifecycle.mjs';
 import {
   requestContextStorage,
   checkPinterestCircuitBreaker,
   getCorsHeaders,
   jsonResponse,
   apiError,
+  redactSecrets,
   invalidateEdgeCache,
   invalidateWorkspaceEdgeCache
 } from '../http/security-and-response.mjs';
+import {
+  guardMachineOnlyRoute,
+  parseOptionalPositiveIntField
+} from '../routes/route-helpers.mjs';
 
 import { NEWBORN_CRAWLER_PATHS } from '../routes/newborn-helpers.mjs';
 import { workspacesRoutesPlugin } from '../routes/workspaces.mjs';
 import { watchlistRoutesPlugin } from '../routes/watchlist.mjs';
-import { pulseRoutesPlugin } from '../routes/pulse.mjs';
 import { domainsRoutesPlugin } from '../routes/domains.mjs';
 import { foldersRoutesPlugin } from '../routes/folders.mjs';
 import { pinsRoutesPlugin } from '../routes/pins.mjs';
 import { urlGlobalSavesRoutesPlugin } from '../routes/urls-global-saves.mjs';
-import { newbornSettingsRoutesPlugin } from '../routes/newborn-settings-routes.mjs';
 import { newbornCandidatesRoutesPlugin } from '../routes/newborn-candidates-routes.mjs';
 import { newbornRunsRoutesPlugin } from '../routes/newborn-runs-routes.mjs';
 import { creatorsCrudRoutesPlugin } from '../routes/creators-crud-routes.mjs';
@@ -53,7 +58,6 @@ import { creatorsAnalyticsRoutesPlugin } from '../routes/creators-analytics-rout
 import { keywordsCrudRoutesPlugin } from '../routes/keywords-crud-routes.mjs';
 import { keywordsSerpRoutesPlugin } from '../routes/keywords-serp-routes.mjs';
 import { keywordsExpansionRoutesPlugin } from '../routes/keywords-expansion-routes.mjs';
-import { registerPostCrawlFanoutRoute } from '../routes/post-crawl-fanout-route.mjs';
 
 const CANONICAL_SCOPE_SET = new Set(CANONICAL_CACHE_SCOPES);
 const GLOBAL_WILDCARD_SCOPES = new Set(['global', 'all', 'all_folders', '*']);
@@ -122,6 +126,18 @@ function isNonDbApiRoute(method, pathname) {
   );
 }
 
+function parseOptionalFanoutScopes(raw) {
+  if (raw === undefined || raw === null) return { ok: true, value: null };
+  if (typeof raw === 'string') return { ok: true, value: raw };
+  if (Array.isArray(raw)) {
+    for (const item of raw) {
+      if (typeof item !== 'string') return { ok: false, message: 'scopes array entries must be strings.' };
+    }
+    return { ok: true, value: raw };
+  }
+  return { ok: false, message: 'scopes must be a string or array of strings.' };
+}
+
 /**
  * Registers all native Fastify v5 domain API route plugins under an encapsulated
  * `preHandler` hook that populates `request.paeApi`.
@@ -146,7 +162,7 @@ export async function apiRoutesPlugin(app, options = {}) {
       : process.env?.DATABASE_URL;
     const sql = env?.SQL_CLIENT || (effectiveDsn ? getSqlClient(env, { connection: { jit: 'off' } }) : null);
 
-    // 2. Pinterest Rate-Limit Circuit Breaker Gate (direct-egress proxy/crawler endpoints only; fleet-routable & validated direct routes gate internally)
+    // 2. Mutating JSON Body Sanitization & Host-Accurate Circuit Breaker Gate
     const isMutatingMethod = method === 'POST' || method === 'DELETE' || method === 'PUT' || method === 'PATCH';
     if (isMutatingMethod && request.body !== undefined && !request._paeJsonParsed) {
       const ct = String(request.headers?.['content-type'] || '').toLowerCase();
@@ -173,6 +189,7 @@ export async function apiRoutesPlugin(app, options = {}) {
       request.body = sanitizeParsedJsonBody(candidate);
       request._paeJsonParsed = true;
     }
+
     const isProxyGet = isPinterestOutboundProxyGet(method, pathname);
     const isCrawlerEndpoint =
       (NEWBORN_CRAWLER_PATHS.has(pathname) && !FLEET_ROUTABLE_NEWBORN_PATHS.has(pathname)) ||
@@ -181,26 +198,13 @@ export async function apiRoutesPlugin(app, options = {}) {
       isProxyGet;
 
     if (isCrawlerEndpoint && (isMutatingMethod || isProxyGet)) {
-      const cbHost = resolveOutboundCircuitBreakerHost(pathname);
-      const cb = await checkPinterestCircuitBreaker(env, cbHost);
+      const cb = await checkPinterestCircuitBreaker(env, resolveOutboundCircuitBreakerHost(pathname));
       if (cb?.active) {
-        const requestOrigin = request.headers?.origin || request.headers?.Origin || null;
-        const dynamicCors = getCorsHeaders(requestOrigin, env);
-        reply.code(429);
-        reply.header('Content-Type', 'application/json; charset=utf-8');
-        reply.header('Retry-After', String(cb.remaining_seconds));
-        reply.header('X-Circuit-Breaker', 'OPEN');
-        for (const [k, v] of Object.entries(dynamicCors)) {
-          reply.header(k, v);
-        }
-        return reply.send({
-          success: false,
-          error: 'PINTEREST_RATE_LIMITED',
-          message: `Pinterest rate-limit circuit breaker is active. Operations cooling down for ${cb.remaining_seconds}s.`,
-          retry_after: cb.remaining_seconds,
-          reason: cb.reason,
-          ...(cb.host ? { host: cb.host } : {})
-        });
+        const dynamicCors = getCorsHeaders(request.headers?.origin || request.headers?.Origin || null, env);
+        const { body: cbBody, headers: cbHeaders } = buildCircuitBreakerErrorPayload(cb);
+        reply.code(429).header('Content-Type', 'application/json; charset=utf-8');
+        for (const [k, v] of Object.entries({ ...cbHeaders, ...dynamicCors })) reply.header(k, v);
+        return reply.send(cbBody);
       }
     }
 
@@ -228,13 +232,7 @@ export async function apiRoutesPlugin(app, options = {}) {
       outerStore.ctx = effectiveCtx;
     }
 
-    request.paeApi = {
-      sql,
-      workspaceId,
-      env,
-      ctx: effectiveCtx,
-      searchParams
-    };
+    request.paeApi = { sql, workspaceId, env, ctx: effectiveCtx, searchParams };
   });
 
   // Authenticated Cache Invalidation Endpoint (atomic multi-scope + machine all-workspaces sentinel + gated resets)
@@ -252,35 +250,15 @@ export async function apiRoutesPlugin(app, options = {}) {
     if (body?.event !== undefined && body?.event !== null && typeof body.event !== 'string') {
       return jsonResponse({ success: false, error: 'BAD_REQUEST', message: 'event must be a string.' }, 400, -1);
     }
-    const rawBodyWid = body?.workspace_id;
-    const hasBodyWid = rawBodyWid !== undefined && rawBodyWid !== null && (typeof rawBodyWid !== 'string' || rawBodyWid.trim() !== '');
-    let bodyWorkspaceId = null;
-    let isAllWorkspacesSentinel = false;
-    if (hasBodyWid) {
-      if (typeof rawBodyWid === 'string' && rawBodyWid.trim().toLowerCase() === 'all') {
-        isAllWorkspacesSentinel = true;
-      } else {
-        bodyWorkspaceId = parseStrictPositiveInt(rawBodyWid);
-        if (!bodyWorkspaceId) {
-          return jsonResponse({ success: false, error: 'BAD_REQUEST', message: 'Valid positive integer workspace_id or "all" is required.' }, 400, -1);
-        }
-      }
-    } else if (searchParams?.has?.('workspace_id') && String(searchParams.get('workspace_id') || '').trim().toLowerCase() === 'all') {
-      isAllWorkspacesSentinel = true;
-    }
 
-    const rawCookieHeader = Array.isArray(request.headers?.cookie)
-      ? request.headers.cookie.join('; ')
-      : String(request.headers?.cookie || '');
-    const rawEdgeAuth = Array.isArray(request.headers?.['x-pae-edge-auth'])
-      ? request.headers['x-pae-edge-auth'].join(',')
-      : String(request.headers?.['x-pae-edge-auth'] || '');
-    const isBrowserSessionCaller = (
-      request.authMode === 'session'
-      || request.paeAuthMode === 'session'
-      || rawEdgeAuth.split(',').some((p) => p.trim().toLowerCase() === 'cookie')
-      || /(?:^|;)\s*(?:pae_shield_auth|pae_session)=/i.test(rawCookieHeader)
+    const wsCheck = parseOptionalPositiveIntField(body?.workspace_id, 'workspace_id', { allowAll: true });
+    if (!wsCheck.ok) return jsonResponse({ success: false, error: 'BAD_REQUEST', message: wsCheck.message }, 400, -1);
+    const bodyWorkspaceId = wsCheck.value;
+    const isAllWorkspacesSentinel = wsCheck.isAll || (
+      !wsCheck.explicit && searchParams?.has?.('workspace_id') && String(searchParams.get('workspace_id') || '').trim().toLowerCase() === 'all'
     );
+
+    const isBrowserSessionCaller = isBrowserSessionRequest(request);
     if (isBrowserSessionCaller && (isAllWorkspacesSentinel || (bodyWorkspaceId !== null && bodyWorkspaceId !== workspaceId))) {
       return jsonResponse({
         success: false,
@@ -289,6 +267,9 @@ export async function apiRoutesPlugin(app, options = {}) {
       }, 403, -1);
     }
 
+    const rawCookieHeader = Array.isArray(request.headers?.cookie)
+      ? request.headers.cookie.join('; ')
+      : String(request.headers?.cookie || '');
     const targetWorkspaceId = isBrowserSessionCaller ? workspaceId : (bodyWorkspaceId || workspaceId);
     const hasExplicitNumericWorkspace = !isAllWorkspacesSentinel && Boolean(
       bodyWorkspaceId !== null
@@ -296,14 +277,10 @@ export async function apiRoutesPlugin(app, options = {}) {
       || /(?:^|;\s*)pae_workspace_id=\d+/i.test(rawCookieHeader)
       || (searchParams?.has?.('workspace_id') && String(searchParams.get('workspace_id') || '').trim().toLowerCase() !== 'all')
     );
-    const rawFid = body?.folder_id ?? searchParams?.get('folder_id') ?? null;
-    let folderId = null;
-    if (rawFid !== null && rawFid !== undefined && rawFid !== '') {
-      folderId = parseStrictPositiveInt(rawFid);
-      if (!folderId) {
-        return jsonResponse({ success: false, error: 'BAD_REQUEST', message: 'Valid positive integer folder_id is required.' }, 400, -1);
-      }
-    }
+
+    const fidCheck = parseOptionalPositiveIntField(body?.folder_id ?? searchParams?.get('folder_id') ?? null, 'folder_id');
+    if (!fidCheck.ok) return jsonResponse({ success: false, error: 'BAD_REQUEST', message: fidCheck.message }, 400, -1);
+    const folderId = fidCheck.value;
 
     const requestedScopes = [];
     const pushScopeToken = (raw) => {
@@ -352,17 +329,14 @@ export async function apiRoutesPlugin(app, options = {}) {
 
     const expandedSet = new Set([...effectiveScopes, ...(regRes?.expanded_scopes || [])]);
     const regEvictedSet = new Set(regRes?.evicted_caches || []);
-    const intersectsSettings = !isSpecificScope || hasWorkspaceWildcard || expandedSet.has('workspace_settings') || expandedSet.has('settings');
-    const intersectsWorkspaces = !isSpecificScope || hasWorkspaceWildcard || expandedSet.has('workspaces');
-    const intersectsNewborn = !isSpecificScope || expandedSet.has('newborn');
-
-    if (intersectsSettings && !regEvictedSet.has('workspaceSettingsBootstrapCache')) {
+    if ((!isSpecificScope || hasWorkspaceWildcard || expandedSet.has('workspace_settings') || expandedSet.has('settings'))
+      && !regEvictedSet.has('workspaceSettingsBootstrapCache')) {
       invalidateWorkspaceSettingsBootstrapCache(isGlobal ? null : targetWorkspaceId);
     }
-    if (intersectsWorkspaces) {
+    if (!isSpecificScope || hasWorkspaceWildcard || expandedSet.has('workspaces')) {
       invalidateWorkspaceCache();
     }
-    if (intersectsNewborn) {
+    if (!isSpecificScope || expandedSet.has('newborn')) {
       for (const [runId, entry] of inMemoryRunProgressCache.entries()) {
         if (activeRunAbortControllers.has(runId)) continue;
         if (isGlobal || Number(entry?.workspace_id) === Number(targetWorkspaceId)) {
@@ -378,7 +352,6 @@ export async function apiRoutesPlugin(app, options = {}) {
           : (effectiveScopes.length === 1
               ? effectiveScopes[0]
               : (effectiveScopes.length > 1 ? effectiveScopes.join(',') : (hasWorkspaceWildcard ? 'workspace' : 'all'))));
-    const responseScopes = isSpecificScope ? effectiveScopes : [effectiveScope];
 
     return jsonResponse({
       success: true,
@@ -386,25 +359,64 @@ export async function apiRoutesPlugin(app, options = {}) {
       invalidated_all_workspaces: isGlobal,
       epoch: String(Date.now()),
       scope: effectiveScope,
-      scopes: responseScopes,
+      scopes: isSpecificScope ? effectiveScopes : [effectiveScope],
       workspace_id: isGlobal && isAllWorkspacesSentinel ? 'all' : targetWorkspaceId,
       ...(folderId ? { folder_id: folderId } : {}),
       event: body?.event || 'manual'
     });
   });
 
-  // Machine-Authenticated 3-Pronged Post-Crawl Fan-Out Endpoint (+1 Route -> 185 / 155)
-  registerPostCrawlFanoutRoute(app);
+  // Machine-Authenticated 3-Pronged Post-Crawl Fan-Out Endpoint
+  app.post(POST_CRAWL_FANOUT_PATH, async (request) => {
+    const blocked = guardMachineOnlyRoute(request, POST_CRAWL_FANOUT_PATH);
+    if (blocked) return blocked;
 
-  // Register all 17 native radix-tree domain API route plugins
+    const { sql, workspaceId, env, searchParams } = request.paeApi;
+    const body = await request.json().catch(() => ({}));
+
+    const wsCheck = parseOptionalPositiveIntField(body?.workspace_id, 'workspace_id', { allowAll: true });
+    if (!wsCheck.ok) return jsonResponse({ success: false, error: 'BAD_REQUEST', message: wsCheck.message }, 400, -1);
+    const fidCheck = parseOptionalPositiveIntField(body?.folder_id, 'folder_id');
+    if (!fidCheck.ok) return jsonResponse({ success: false, error: 'BAD_REQUEST', message: fidCheck.message }, 400, -1);
+    const kidCheck = parseOptionalPositiveIntField(body?.keyword_id, 'keyword_id');
+    if (!kidCheck.ok) return jsonResponse({ success: false, error: 'BAD_REQUEST', message: kidCheck.message }, 400, -1);
+
+    if (body?.source !== undefined && body?.source !== null && typeof body.source !== 'string') {
+      return jsonResponse({ success: false, error: 'BAD_REQUEST', message: 'source must be a string.' }, 400, -1);
+    }
+    const scopesCheck = parseOptionalFanoutScopes(body?.scopes);
+    if (!scopesCheck.ok) return jsonResponse({ success: false, error: 'BAD_REQUEST', message: scopesCheck.message }, 400, -1);
+
+    const hasExplicitHeaderOrQueryWs = Boolean(request.headers?.['x-workspace-id'] || searchParams?.has?.('workspace_id'));
+    let effectiveWorkspaceId = wsCheck.value;
+    if (!wsCheck.explicit && fidCheck.value === null && kidCheck.value === null && hasExplicitHeaderOrQueryWs) {
+      effectiveWorkspaceId = parseStrictPositiveInt(workspaceId);
+    }
+
+    try {
+      const result = await executePostCrawlFanout({
+        sql, env, workspaceId: effectiveWorkspaceId, folderId: fidCheck.value, keywordId: kidCheck.value,
+        source: typeof body?.source === 'string' ? body.source : 'crawler',
+        scopes: scopesCheck.value
+      });
+      return jsonResponse(result, 200, -1);
+    } catch (err) {
+      return jsonResponse({
+        success: false,
+        error: err?.code || 'FANOUT_FAILED',
+        message: redactSecrets(err?.message || 'Post-crawl fan-out failed.')
+      }, err?.status || 500, -1);
+    }
+  });
+
+  // Register native radix-tree domain API route plugins (pulse is registered inside domainsRoutesPlugin;
+  // newborn launchpad + cluster routes are registered inside newbornRunsRoutesPlugin)
   app.register(workspacesRoutesPlugin);
   app.register(watchlistRoutesPlugin);
-  app.register(pulseRoutesPlugin);
   app.register(domainsRoutesPlugin);
   app.register(foldersRoutesPlugin);
   app.register(pinsRoutesPlugin);
   app.register(urlGlobalSavesRoutesPlugin);
-  app.register(newbornSettingsRoutesPlugin);
   app.register(newbornCandidatesRoutesPlugin);
   app.register(newbornRunsRoutesPlugin);
   app.register(creatorsCrudRoutesPlugin);
