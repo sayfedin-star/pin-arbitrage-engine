@@ -116,6 +116,20 @@ export function normalizeWatchlistSweepMode(raw) {
   throw Object.assign(new Error(`Invalid sweep_mode '${clean}'. Allowed values: ${VALID_WATCHLIST_SWEEP_MODES.join(', ')}`), { status: 400, statusCode: 400 });
 }
 
+function snapToNearestCandidate(n, candidates) {
+  if (candidates.includes(n)) return n;
+  let closest = candidates[0];
+  let bestDist = Math.abs(n - closest);
+  for (const candidate of candidates) {
+    const dist = Math.abs(n - candidate);
+    if (dist < bestDist) {
+      bestDist = dist;
+      closest = candidate;
+    }
+  }
+  return closest;
+}
+
 /**
  * Clamps/validates `watchlist_sweep_interval_days` against `[7, 14, 21, 30]` (default `7`).
  */
@@ -125,19 +139,7 @@ export function normalizeWatchlistSweepInterval(raw, fallback = 7) {
     ? Math.round(parsedFallback)
     : 7;
   const parsed = parseStrictFiniteNumber(raw);
-  if (parsed === null) return safeFallback;
-  const n = Math.round(parsed);
-  if (VALID_WATCHLIST_SWEEP_INTERVALS.includes(n)) return n;
-  let closest = VALID_WATCHLIST_SWEEP_INTERVALS[0];
-  let bestDist = Math.abs(n - closest);
-  for (const candidate of VALID_WATCHLIST_SWEEP_INTERVALS) {
-    const dist = Math.abs(n - candidate);
-    if (dist < bestDist) {
-      bestDist = dist;
-      closest = candidate;
-    }
-  }
-  return closest;
+  return parsed === null ? safeFallback : snapToNearestCandidate(Math.round(parsed), VALID_WATCHLIST_SWEEP_INTERVALS);
 }
 
 /**
@@ -163,19 +165,7 @@ export function normalizeNewbornCadenceDays(raw, fallback = 10, { allowNull = fa
   const parsed = parseStrictFiniteNumber(raw);
   if (parsed === null || parsed < 0) return safeFallback;
   if (parsed === 0) return 0;
-  const n = Math.round(parsed);
-  const periodicCandidates = VALID_NEWBORN_CADENCE_DAYS.filter((d) => d > 0);
-  if (periodicCandidates.includes(n)) return n;
-  let closest = periodicCandidates[0];
-  let bestDist = Math.abs(n - closest);
-  for (const candidate of periodicCandidates) {
-    const dist = Math.abs(n - candidate);
-    if (dist < bestDist) {
-      bestDist = dist;
-      closest = candidate;
-    }
-  }
-  return closest;
+  return snapToNearestCandidate(Math.round(parsed), VALID_NEWBORN_CADENCE_DAYS.filter((d) => d > 0));
 }
 
 function normalizeBoundedStrictInt(raw, fallback, min, max, fieldName, { strict = false } = {}) {

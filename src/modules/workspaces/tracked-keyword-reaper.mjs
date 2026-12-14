@@ -43,6 +43,19 @@ export async function lockTrackedKeywordsForUpdateTx(tx, candidateKeywordIds) {
   return sortedIds;
 }
 
+function buildNoFkRefsSql(tx, idRefSql) {
+  return tx`
+      AND NOT EXISTS (SELECT 1 FROM workspace_keywords wk WHERE wk.keyword_id = ${idRefSql})
+      AND NOT EXISTS (SELECT 1 FROM keyword_folder_items kfi WHERE kfi.keyword_id = ${idRefSql})
+      AND NOT EXISTS (SELECT 1 FROM keyword_serp_positions ksp WHERE ksp.keyword_id = ${idRefSql})
+      AND NOT EXISTS (SELECT 1 FROM keyword_serp_guest_unresolved ksgu WHERE ksgu.keyword_id = ${idRefSql})
+      AND NOT EXISTS (SELECT 1 FROM keyword_serp_promoted_pins kspp WHERE kspp.keyword_id = ${idRefSql})
+      AND NOT EXISTS (SELECT 1 FROM keyword_ignored_pins kip WHERE kip.keyword_id = ${idRefSql})
+      AND NOT EXISTS (SELECT 1 FROM workspace_newborn_pins wnp WHERE wnp.source_keyword_id = ${idRefSql})
+      AND NOT EXISTS (SELECT 1 FROM keyword_expansions ke WHERE ke.seed_keyword_id = ${idRefSql})
+      AND NOT EXISTS (SELECT 1 FROM keyword_expansions ke WHERE ke.tracked_keyword_id = ${idRefSql})`;
+}
+
 /**
  * Selects candidate `tracked_keywords` IDs that have ZERO referencing rows across ALL 9
  * foreign-key tables referencing `tracked_keywords(id)`. Caller must hold `FOR UPDATE`.
@@ -55,15 +68,7 @@ export async function findUnreferencedTrackedKeywordIdsTx(tx, candidateKeywordId
     SELECT tk.id
     FROM tracked_keywords tk
     WHERE tk.id = ANY(${sortedIds}::int[])
-      AND NOT EXISTS (SELECT 1 FROM workspace_keywords wk WHERE wk.keyword_id = tk.id)
-      AND NOT EXISTS (SELECT 1 FROM keyword_folder_items kfi WHERE kfi.keyword_id = tk.id)
-      AND NOT EXISTS (SELECT 1 FROM keyword_serp_positions ksp WHERE ksp.keyword_id = tk.id)
-      AND NOT EXISTS (SELECT 1 FROM keyword_serp_guest_unresolved ksgu WHERE ksgu.keyword_id = tk.id)
-      AND NOT EXISTS (SELECT 1 FROM keyword_serp_promoted_pins kspp WHERE kspp.keyword_id = tk.id)
-      AND NOT EXISTS (SELECT 1 FROM keyword_ignored_pins kip WHERE kip.keyword_id = tk.id)
-      AND NOT EXISTS (SELECT 1 FROM workspace_newborn_pins wnp WHERE wnp.source_keyword_id = tk.id)
-      AND NOT EXISTS (SELECT 1 FROM keyword_expansions ke WHERE ke.seed_keyword_id = tk.id)
-      AND NOT EXISTS (SELECT 1 FROM keyword_expansions ke WHERE ke.tracked_keyword_id = tk.id)
+      ${buildNoFkRefsSql(tx, tx`tk.id`)}
     ORDER BY tk.id ASC;
   `;
   return normalizeSortedKeywordIds((rows || []).map((r) => r?.id));
@@ -89,29 +94,13 @@ export async function reapUnreferencedTrackedKeywordsTx(
   const deletedRows = useUnaliasedDelete
     ? await tx`
         DELETE FROM tracked_keywords WHERE id = ANY(${sortedIds}::int[])
-          AND NOT EXISTS (SELECT 1 FROM workspace_keywords wk WHERE wk.keyword_id = tracked_keywords.id)
-          AND NOT EXISTS (SELECT 1 FROM keyword_folder_items kfi WHERE kfi.keyword_id = tracked_keywords.id)
-          AND NOT EXISTS (SELECT 1 FROM keyword_serp_positions ksp WHERE ksp.keyword_id = tracked_keywords.id)
-          AND NOT EXISTS (SELECT 1 FROM keyword_serp_guest_unresolved ksgu WHERE ksgu.keyword_id = tracked_keywords.id)
-          AND NOT EXISTS (SELECT 1 FROM keyword_serp_promoted_pins kspp WHERE kspp.keyword_id = tracked_keywords.id)
-          AND NOT EXISTS (SELECT 1 FROM keyword_ignored_pins kip WHERE kip.keyword_id = tracked_keywords.id)
-          AND NOT EXISTS (SELECT 1 FROM workspace_newborn_pins wnp WHERE wnp.source_keyword_id = tracked_keywords.id)
-          AND NOT EXISTS (SELECT 1 FROM keyword_expansions ke WHERE ke.seed_keyword_id = tracked_keywords.id)
-          AND NOT EXISTS (SELECT 1 FROM keyword_expansions ke WHERE ke.tracked_keyword_id = tracked_keywords.id)
+          ${buildNoFkRefsSql(tx, tx`tracked_keywords.id`)}
         RETURNING id;
       `
     : await tx`
         DELETE FROM tracked_keywords tk
         WHERE tk.id = ANY(${sortedIds}::int[])
-          AND NOT EXISTS (SELECT 1 FROM workspace_keywords wk WHERE wk.keyword_id = tk.id)
-          AND NOT EXISTS (SELECT 1 FROM keyword_folder_items kfi WHERE kfi.keyword_id = tk.id)
-          AND NOT EXISTS (SELECT 1 FROM keyword_serp_positions ksp WHERE ksp.keyword_id = tk.id)
-          AND NOT EXISTS (SELECT 1 FROM keyword_serp_guest_unresolved ksgu WHERE ksgu.keyword_id = tk.id)
-          AND NOT EXISTS (SELECT 1 FROM keyword_serp_promoted_pins kspp WHERE kspp.keyword_id = tk.id)
-          AND NOT EXISTS (SELECT 1 FROM keyword_ignored_pins kip WHERE kip.keyword_id = tk.id)
-          AND NOT EXISTS (SELECT 1 FROM workspace_newborn_pins wnp WHERE wnp.source_keyword_id = tk.id)
-          AND NOT EXISTS (SELECT 1 FROM keyword_expansions ke WHERE ke.seed_keyword_id = tk.id)
-          AND NOT EXISTS (SELECT 1 FROM keyword_expansions ke WHERE ke.tracked_keyword_id = tk.id)
+          ${buildNoFkRefsSql(tx, tx`tk.id`)}
         RETURNING tk.id;
       `;
   return normalizeSortedKeywordIds((deletedRows || []).map((r) => r?.id));

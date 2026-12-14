@@ -16,13 +16,49 @@
 import { assertSafeSqlColumn, assertSafeTableAlias } from '../../lib/sql-guards.mjs';
 import { DEFAULT_WORKSPACE_ID, parsePositiveWorkspaceId } from './settings-helpers.mjs';
 
+function rawSqlRef(sql, expr) {
+  return (typeof sql === 'function' && typeof sql.unsafe === 'function')
+    ? sql.unsafe(expr)
+    : { __sqlFrag: true, strings: [expr], raw: [expr], args: [], toString: () => expr };
+}
+
+export function buildSqlOrFrag(sql, buildTagged) {
+  if (typeof sql === 'function' && typeof sql.unsafe === 'function') {
+    return buildTagged(sql, (raw) => sql.unsafe(raw));
+  }
+  const strings = [];
+  const args = [];
+  const fakeSql = (parts, ...vals) => {
+    let cur = parts[0] || '';
+    for (let i = 0; i < vals.length; i++) {
+      const v = vals[i];
+      if (v && typeof v === 'object' && v.__rawExpr) {
+        cur += v.raw + (parts[i + 1] || '');
+      } else {
+        strings.push(cur);
+        args.push(v);
+        cur = parts[i + 1] || '';
+      }
+    }
+    strings.push(cur);
+    return {
+      __sqlFrag: true,
+      strings,
+      raw: strings,
+      args,
+      toString: () => strings.reduce((acc, p, i) => acc + p + (i < args.length ? args[i] : ''), '')
+    };
+  };
+  return buildTagged(fakeSql, (raw) => ({ __rawExpr: true, raw }));
+}
+
 export function workspaceOwnsCrawledGraphSeedSql(sql, workspaceId, seedPinExpr = 'cgn.seed_pin_id') {
   const wid = parsePositiveWorkspaceId(workspaceId) || DEFAULT_WORKSPACE_ID;
   const col = assertSafeSqlColumn(seedPinExpr);
   const cleanExpr = `REGEXP_REPLACE(COALESCE(${col}, ''), '^seed:', '')`;
-  if (typeof sql === 'function' && typeof sql.unsafe === 'function') {
-    const c = sql.unsafe(cleanExpr);
-    return sql`(
+  return buildSqlOrFrag(sql, (t, raw) => {
+    const c = raw(cleanExpr);
+    return t`(
       EXISTS (SELECT 1 FROM campaign_pin_graph_seeds cpgs WHERE cpgs.workspace_id = ${wid} AND cpgs.seed_pin_id IN (${c}, 'seed:' || ${c}) AND cpgs.status = 'crawled')
       OR EXISTS (SELECT 1 FROM competitor_seed_pins csp WHERE csp.workspace_id = ${wid} AND csp.pin_id = ${c} AND csp.last_crawled_at IS NOT NULL)
       OR EXISTS (SELECT 1 FROM workspace_watchlist ww_g WHERE ww_g.workspace_id = ${wid} AND ww_g.entity_type = 'pin' AND ww_g.entity_key = ${c} AND ww_g.last_swept_at IS NOT NULL)
@@ -46,25 +82,7 @@ export function workspaceOwnsCrawledGraphSeedSql(sql, workspaceId, seedPinExpr =
         )
       )
     )`;
-  }
-  const s = [
-    `(EXISTS (SELECT 1 FROM campaign_pin_graph_seeds cpgs WHERE cpgs.workspace_id = `,
-    ` AND cpgs.seed_pin_id IN (${cleanExpr}, 'seed:' || ${cleanExpr}) AND cpgs.status = 'crawled') OR EXISTS (SELECT 1 FROM competitor_seed_pins csp WHERE csp.workspace_id = `,
-    ` AND csp.pin_id = ${cleanExpr} AND csp.last_crawled_at IS NOT NULL) OR EXISTS (SELECT 1 FROM workspace_watchlist ww_g WHERE ww_g.workspace_id = `,
-    ` AND ww_g.entity_type = 'pin' AND ww_g.entity_key = ${cleanExpr} AND ww_g.last_swept_at IS NOT NULL) OR (EXISTS (SELECT 1 FROM cluster_seeds cs_g WHERE cs_g.pin_id = ${cleanExpr} AND cs_g.last_crawled_at IS NOT NULL) AND (EXISTS (SELECT 1 FROM keyword_serp_positions ksp_g WHERE ksp_g.workspace_id = `,
-    ` AND ksp_g.pin_id = ${cleanExpr} AND NOT EXISTS (SELECT 1 FROM keyword_ignored_pins kip_g WHERE kip_g.workspace_id = `,
-    ` AND kip_g.keyword_id = ksp_g.keyword_id AND kip_g.pin_id = ksp_g.pin_id) AND (EXISTS (SELECT 1 FROM workspace_keywords wk_g WHERE wk_g.workspace_id = `,
-    ` AND wk_g.keyword_id = ksp_g.keyword_id) OR EXISTS (SELECT 1 FROM keyword_folder_items kfi_g JOIN keyword_folders kf_g ON kf_g.id = kfi_g.folder_id WHERE kfi_g.keyword_id = ksp_g.keyword_id AND kfi_g.workspace_id = `,
-    ` AND kf_g.workspace_id = `,
-    `))) OR EXISTS (SELECT 1 FROM workspace_newborn_pins wnp_g WHERE wnp_g.workspace_id = `,
-    ` AND wnp_g.pin_id = ${cleanExpr} AND wnp_g.stage <> 'discarded') OR EXISTS (SELECT 1 FROM campaign_tracked_pins ctp_g WHERE ctp_g.workspace_id = `,
-    ` AND ctp_g.pin_id = ${cleanExpr} AND ctp_g.is_active = TRUE) OR EXISTS (SELECT 1 FROM campaign_pin_graph_seeds cpgs_own WHERE cpgs_own.workspace_id = `,
-    ` AND cpgs_own.seed_pin_id IN (${cleanExpr}, 'seed:' || ${cleanExpr})) OR EXISTS (SELECT 1 FROM workspace_watchlist ww_own WHERE ww_own.workspace_id = `,
-    ` AND ww_own.entity_type = 'pin' AND LOWER(ww_own.entity_key) = LOWER(${cleanExpr}) AND ww_own.is_paused = FALSE) OR EXISTS (SELECT 1 FROM competitor_seed_pins csp_own WHERE csp_own.workspace_id = `,
-    ` AND csp_own.pin_id = ${cleanExpr}))))`
-  ];
-  const args = [wid, wid, wid, wid, wid, wid, wid, wid, wid, wid, wid, wid, wid];
-  return { __sqlFrag: true, strings: s, raw: s, args, toString: () => s.reduce((acc, p, i) => acc + p + (i < args.length ? args[i] : ''), '') };
+  });
 }
 
 export function workspaceCrawledGraphCandidateLinksSql(sql, workspaceId, cleanPinId, { includeAnchorTs = false } = {}) {
@@ -204,9 +222,7 @@ export function clusterSeedHasAnyOwnerSql(sql, csAlias = 'cs', pinCol = 'pin_id'
     OR EXISTS (SELECT 1 FROM competitor_seed_pins csp WHERE csp.pin_id = ${col})
     OR EXISTS (SELECT 1 FROM workspace_watchlist ww WHERE ww.entity_type = 'pin' AND ww.entity_key = ${col} AND ww.last_swept_at IS NOT NULL)
     OR EXISTS (SELECT 1 FROM workspace_watchlist ww_a WHERE ww_a.entity_type = 'pin' AND LOWER(ww_a.entity_key) = LOWER(${col}) AND (ww_a.is_paused = FALSE OR ww_a.last_swept_at IS NOT NULL)))`;
-  return (typeof sql === 'function' && typeof sql.unsafe === 'function')
-    ? sql.unsafe(raw)
-    : { __sqlFrag: true, strings: [raw], raw: [raw], args: [], toString: () => raw };
+  return rawSqlRef(sql, raw);
 }
 
 /**
@@ -221,14 +237,17 @@ export function buildCampaignUnifiedSeedsCteSql(
   { foldersCteName = 'scoped_folders', cteName = 'campaign_unified_seeds' } = {}
 ) {
   const wid = parsePositiveWorkspaceId(workspaceId) || DEFAULT_WORKSPACE_ID;
-  const fCte = assertSafeTableAlias(foldersCteName);
-  const outCte = assertSafeTableAlias(cteName);
-  const rawRef = (name) => (typeof sql?.unsafe === 'function'
-    ? sql.unsafe(name)
-    : { __sqlFrag: true, strings: [name], raw: [name], args: [], toString: () => name });
+  const fCteRef = rawSqlRef(sql, assertSafeTableAlias(foldersCteName));
+  const outCteRef = rawSqlRef(sql, assertSafeTableAlias(cteName));
+  const notDismissedInScopedFolderSql = sql`NOT COALESCE(
+    jsonb_typeof(wnp.metadata) = 'object'
+    AND jsonb_typeof(wnp.metadata->'dismissed_folder_ids') = 'array'
+    AND ((wnp.metadata->'dismissed_folder_ids') @> jsonb_build_array(sf.id) OR (wnp.metadata->'dismissed_folder_ids') @> jsonb_build_array(sf.id::text)),
+    FALSE
+  )`;
 
   return sql`
-    ${rawRef(outCte)} AS (
+    ${outCteRef} AS (
       WITH _crawled_cs AS MATERIALIZED (
         SELECT
           REGEXP_REPLACE(COALESCE(cs.pin_id, ''), '^seed:', '', 'i') AS norm_pin_id,
@@ -245,18 +264,11 @@ export function buildCampaignUnifiedSeedsCteSql(
           TRUE AS is_manual,
           'manual'::text AS seed_origin,
           s.source_type,
-          CASE
-            WHEN s.status = 'crawled' OR ccs.last_crawled_at IS NOT NULL THEN 'crawled'
-            ELSE s.status
-          END AS status,
-          COALESCE(
-            GREATEST(s.last_crawled_at, ccs.last_crawled_at),
-            s.last_crawled_at,
-            ccs.last_crawled_at
-          ) AS last_crawled_at,
+          CASE WHEN s.status = 'crawled' OR ccs.last_crawled_at IS NOT NULL THEN 'crawled' ELSE s.status END AS status,
+          COALESCE(GREATEST(s.last_crawled_at, ccs.last_crawled_at), s.last_crawled_at, ccs.last_crawled_at) AS last_crawled_at,
           s.created_at
         FROM campaign_pin_graph_seeds s
-        JOIN ${rawRef(fCte)} sf ON sf.id = s.folder_id
+        JOIN ${fCteRef} sf ON sf.id = s.folder_id
         LEFT JOIN _crawled_cs ccs
           ON ccs.norm_pin_id = REGEXP_REPLACE(COALESCE(s.seed_pin_id, ''), '^seed:', '', 'i')
         WHERE s.workspace_id = ${wid}
@@ -275,10 +287,8 @@ export function buildCampaignUnifiedSeedsCteSql(
         JOIN (
           SELECT kfi.folder_id, ksp.pin_id
           FROM keyword_folder_items kfi
-          JOIN ${rawRef(fCte)} sf ON sf.id = kfi.folder_id
-          JOIN keyword_serp_positions ksp
-            ON ksp.workspace_id = ${wid}
-           AND ksp.keyword_id = kfi.keyword_id
+          JOIN ${fCteRef} sf ON sf.id = kfi.folder_id
+          JOIN keyword_serp_positions ksp ON ksp.workspace_id = ${wid} AND ksp.keyword_id = kfi.keyword_id
           WHERE kfi.workspace_id = ${wid}
             AND ((ksp.is_displaced = FALSE AND (ksp.rank_position >= 1 OR ksp.guest_rank_position >= 1)) OR ksp.is_displaced = TRUE)
             AND NOT EXISTS (
@@ -288,36 +298,26 @@ export function buildCampaignUnifiedSeedsCteSql(
           UNION
           SELECT ct.folder_id, ct.pin_id
           FROM campaign_tracked_pins ct
-          JOIN ${rawRef(fCte)} sf ON sf.id = ct.folder_id
+          JOIN ${fCteRef} sf ON sf.id = ct.folder_id
           WHERE ct.workspace_id = ${wid} AND ct.is_active = TRUE
           UNION
           SELECT wnp.folder_id, wnp.pin_id
           FROM workspace_newborn_pins wnp
-          JOIN ${rawRef(fCte)} sf ON sf.id = wnp.folder_id
+          JOIN ${fCteRef} sf ON sf.id = wnp.folder_id
           WHERE wnp.workspace_id = ${wid}
             AND wnp.folder_id IS NOT NULL
             AND COALESCE(wnp.stage, '') <> 'discarded'
-            AND NOT COALESCE(
-              jsonb_typeof(wnp.metadata) = 'object'
-              AND jsonb_typeof(wnp.metadata->'dismissed_folder_ids') = 'array'
-              AND ((wnp.metadata->'dismissed_folder_ids') @> jsonb_build_array(sf.id) OR (wnp.metadata->'dismissed_folder_ids') @> jsonb_build_array(sf.id::text)),
-              FALSE
-            )
+            AND ${notDismissedInScopedFolderSql}
           UNION
           SELECT kfi.folder_id, wnp.pin_id
           FROM workspace_newborn_pins wnp
           JOIN keyword_folder_items kfi ON kfi.workspace_id = wnp.workspace_id
-          JOIN ${rawRef(fCte)} sf ON sf.id = kfi.folder_id
+          JOIN ${fCteRef} sf ON sf.id = kfi.folder_id
           JOIN tracked_keywords tk ON tk.id = kfi.keyword_id
           WHERE wnp.workspace_id = ${wid}
             AND wnp.folder_id IS NULL
             AND COALESCE(wnp.stage, '') <> 'discarded'
-            AND NOT COALESCE(
-              jsonb_typeof(wnp.metadata) = 'object'
-              AND jsonb_typeof(wnp.metadata->'dismissed_folder_ids') = 'array'
-              AND ((wnp.metadata->'dismissed_folder_ids') @> jsonb_build_array(sf.id) OR (wnp.metadata->'dismissed_folder_ids') @> jsonb_build_array(sf.id::text)),
-              FALSE
-            )
+            AND ${notDismissedInScopedFolderSql}
             AND (
               (wnp.source_keyword_id IS NOT NULL AND wnp.source_keyword_id = kfi.keyword_id)
               OR (wnp.seed_query IS NOT NULL AND LOWER(BTRIM(wnp.seed_query)) = LOWER(BTRIM(tk.keyword)))
@@ -326,19 +326,8 @@ export function buildCampaignUnifiedSeedsCteSql(
         ) linked ON linked.pin_id = ccs.norm_pin_id
       )
       SELECT DISTINCT ON (u.folder_id, u.seed_pin_id)
-        u.folder_id,
-        u.seed_pin_id,
-        u.is_manual,
-        u.seed_origin,
-        u.source_type,
-        u.status,
-        u.last_crawled_at,
-        u.created_at
-      FROM (
-        SELECT * FROM _manual_seeds
-        UNION ALL
-        SELECT * FROM _auto_seeds
-      ) u
+        u.folder_id, u.seed_pin_id, u.is_manual, u.seed_origin, u.source_type, u.status, u.last_crawled_at, u.created_at
+      FROM (SELECT * FROM _manual_seeds UNION ALL SELECT * FROM _auto_seeds) u
       WHERE u.seed_pin_id <> ''
       ORDER BY u.folder_id, u.seed_pin_id, u.is_manual DESC, u.last_crawled_at DESC NULLS LAST, u.created_at DESC NULLS LAST
     )
@@ -360,17 +349,12 @@ export function buildCampaignUnifiedSeedCountsCteSql(
     foldersCteName,
     cteName: rawEntriesCte
   });
-  const rawRef = (name) => (typeof sql?.unsafe === 'function'
-    ? sql.unsafe(name)
-    : { __sqlFrag: true, strings: [name], raw: [name], args: [], toString: () => name });
 
   return sql`
     ${entriesSql},
-    ${rawRef(outCte)} AS (
-      SELECT
-        folder_id,
-        COUNT(*)::int AS pin_graph_seeds_count
-      FROM ${rawRef(rawEntriesCte)}
+    ${rawSqlRef(sql, outCte)} AS (
+      SELECT folder_id, COUNT(*)::int AS pin_graph_seeds_count
+      FROM ${rawSqlRef(sql, rawEntriesCte)}
       GROUP BY folder_id
     )
   `;

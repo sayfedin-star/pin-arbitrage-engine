@@ -71,25 +71,10 @@ function buildLaunchpadBucketKey({
   return extras.length > 0 ? `${base}|${extras.join('&')}` : base;
 }
 
-/**
- * Pure read-only Trends & Zero-Query Launchpad feed (`GET /api/newborn/launchpad`).
- * Reads from `trends_cache` + `workspace_newborn_pins`. Safe even when `sql` is null / offline.
- */
-export async function getNewbornLaunchpadFeed(sql, {
-  country = null,
-  trendType = 'growing',
-  l1Interest = 'all',
-  moments = '',
-  age = '',
-  gender = '',
-  includeTerms = '',
-  excludeTerms = '',
-  limit = 50,
-  workspaceId = 1
-} = {}) {
-  const wid = Number.isInteger(Number(workspaceId)) && Number(workspaceId) > 0 ? Number(workspaceId) : 1;
-  const bundle = await getWorkspaceSettingsBundle(sql, wid, { includeNewborn: true });
-  const settings = await getNewbornSettings(sql, { workspaceId: wid, preloadedRow: bundle.newbornSettings });
+function resolveLaunchpadQueryParams({
+  country = null, trendType = 'growing', l1Interest = 'all',
+  moments = '', age = '', gender = '', includeTerms = '', excludeTerms = '', limit = 50
+}, settings) {
   const resolvedCountry = /^[A-Z]{2}$/.test(String(country || '').toUpperCase())
     ? String(country).toUpperCase()
     : (settings.discovery?.country || 'US');
@@ -98,19 +83,29 @@ export async function getNewbornLaunchpadFeed(sql, {
     : 'growing';
   const resolvedInterest = String(l1Interest || settings.discovery?.default_l1_interest || 'all').toLowerCase();
   const resolvedLimit = Math.max(5, Math.min(100, Number(limit) || 50));
-
+  const filters = {
+    moments: String(moments || '').trim(),
+    age: String(age || '').trim(),
+    gender: String(gender || '').trim(),
+    include_terms: String(includeTerms || '').trim(),
+    exclude_terms: String(excludeTerms || '').trim()
+  };
   const bucketKey = buildLaunchpadBucketKey({
-    country: resolvedCountry,
-    trendType: resolvedType,
-    l1Interest: resolvedInterest,
-    moments,
-    age,
-    gender,
-    includeTerms,
-    excludeTerms
+    country: resolvedCountry, trendType: resolvedType, l1Interest: resolvedInterest,
+    moments, age, gender, includeTerms, excludeTerms
   });
-  const filterKey = `ws:${wid}|${bucketKey}`;
-  const zqFilterKey = `ws:${wid}`;
+  return { resolvedCountry, resolvedType, resolvedInterest, resolvedLimit, filters, bucketKey };
+}
+
+/**
+ * Pure read-only Trends & Zero-Query Launchpad feed (`GET /api/newborn/launchpad`).
+ * Reads from `trends_cache` + `workspace_newborn_pins`. Safe even when `sql` is null / offline.
+ */
+export async function getNewbornLaunchpadFeed(sql, options = {}) {
+  const wid = Number.isInteger(Number(options.workspaceId)) && Number(options.workspaceId) > 0 ? Number(options.workspaceId) : 1;
+  const bundle = await getWorkspaceSettingsBundle(sql, wid, { includeNewborn: true });
+  const settings = await getNewbornSettings(sql, { workspaceId: wid, preloadedRow: bundle.newbornSettings });
+  const { resolvedCountry, resolvedType, resolvedInterest, resolvedLimit, filters, bucketKey } = resolveLaunchpadQueryParams(options, settings);
 
   let bucket = null;
   let zeroQueryPayload = null;
@@ -119,8 +114,8 @@ export async function getNewbornLaunchpadFeed(sql, {
 
   if (sql && typeof sql === 'function') {
     const [trendsEntry, zqEntry, seedRows] = await Promise.all([
-      getTrendsCacheEntry(sql, { cacheKind: LAUNCHPAD_TRENDS_CACHE_KIND, country: resolvedCountry, filterKey }),
-      getTrendsCacheEntry(sql, { cacheKind: LAUNCHPAD_ZERO_QUERY_CACHE_KIND, country: resolvedCountry, filterKey: zqFilterKey }),
+      getTrendsCacheEntry(sql, { cacheKind: LAUNCHPAD_TRENDS_CACHE_KIND, country: resolvedCountry, filterKey: `ws:${wid}|${bucketKey}` }),
+      getTrendsCacheEntry(sql, { cacheKind: LAUNCHPAD_ZERO_QUERY_CACHE_KIND, country: resolvedCountry, filterKey: `ws:${wid}` }),
       sql`
         SELECT seed_query, COUNT(*)::int AS pin_count, MAX(golden_score)::double precision AS max_score
         FROM workspace_newborn_pins
@@ -145,25 +140,14 @@ export async function getNewbornLaunchpadFeed(sql, {
   }
 
   const rawTrends = Array.isArray(bucket?.trends) ? bucket.trends : [];
-  const slicedTrends = rawTrends.slice(0, resolvedLimit).map(sanitizeLaunchpadTrendItem);
   const fetchedLimit = Number(bucket?.fetched_limit || 0);
-  const cacheInsufficient = !bucket || (fetchedLimit < resolvedLimit && rawTrends.length < resolvedLimit);
 
   return {
-    country: resolvedCountry,
-    trend_type: resolvedType,
-    l1_interest: resolvedInterest,
-    limit: resolvedLimit,
+    country: resolvedCountry, trend_type: resolvedType, l1_interest: resolvedInterest, limit: resolvedLimit,
     cached_total: rawTrends.length,
-    cache_insufficient: cacheInsufficient,
-    filters: {
-      moments: String(moments || '').trim(),
-      age: String(age || '').trim(),
-      gender: String(gender || '').trim(),
-      include_terms: String(includeTerms || '').trim(),
-      exclude_terms: String(excludeTerms || '').trim()
-    },
-    trends: slicedTrends,
+    cache_insufficient: !bucket || (fetchedLimit < resolvedLimit && rawTrends.length < resolvedLimit),
+    filters,
+    trends: rawTrends.slice(0, resolvedLimit).map(sanitizeLaunchpadTrendItem),
     popular_terms: Array.isArray(zeroQueryPayload?.popular_terms) ? zeroQueryPayload.popular_terms : [],
     ideas_for_you_terms: Array.isArray(zeroQueryPayload?.ideas_for_you_terms) ? zeroQueryPayload.ideas_for_you_terms : [],
     zero_query_used_guest_fallback: Boolean(zeroQueryPayload?.used_guest_fallback),
@@ -182,49 +166,23 @@ export async function getNewbornLaunchpadFeed(sql, {
  */
 export async function refreshNewbornLaunchpadFeed(sql, options = {}) {
   const {
-    country = null,
-    trendType = 'growing',
-    l1Interest = 'all',
-    moments = '',
-    age = '',
-    gender = '',
-    includeTerms = '',
-    excludeTerms = '',
-    limit = 50,
-    workspaceId = null,
-    folderId = null,
-    routerOptions = {},
-    env = null,
-    harvestTrendsFn = harvestGrowingTrendsSurface,
-    harvestZeroQueryFn = harvestZeroQueryPopularSurface
+    workspaceId = null, folderId = null, routerOptions = {}, env = null,
+    harvestTrendsFn = harvestGrowingTrendsSurface, harvestZeroQueryFn = harvestZeroQueryPopularSurface
   } = options;
 
   const wid = Number.isInteger(Number(workspaceId)) && Number(workspaceId) > 0 ? Number(workspaceId) : 1;
   const fid = Number.isInteger(Number(folderId)) && Number(folderId) > 0 ? Number(folderId) : null;
   const bundle = await getWorkspaceSettingsBundle(sql, wid, {
-    includeNewborn: true,
-    includeCookieEnc: true,
-    env: env || routerOptions.env || {}
+    includeNewborn: true, includeCookieEnc: true, env: env || routerOptions.env || {}
   });
   const settings = await getNewbornSettings(sql, { workspaceId: wid, preloadedRow: bundle.newbornSettings });
   const wsSettings = sql && typeof sql === 'function' ? bundle.wsSettings : null;
-
-  const resolvedCountry = /^[A-Z]{2}$/.test(String(country || '').toUpperCase())
-    ? String(country).toUpperCase()
-    : (settings.discovery?.country || 'US');
-  const resolvedType = SUPPORTED_TREND_TYPES.includes(String(trendType || '').toLowerCase())
-    ? String(trendType).toLowerCase()
-    : 'growing';
-  const resolvedInterest = String(l1Interest || settings.discovery?.default_l1_interest || 'all').toLowerCase();
-  const resolvedLimit = Math.max(5, Math.min(100, Number(limit) || 50));
+  const { resolvedCountry, resolvedType, resolvedInterest, resolvedLimit, filters, bucketKey } = resolveLaunchpadQueryParams(options, settings);
 
   const guestOnly = wsSettings?.guest_only_discovery === true;
   const resolvedCookie = guestOnly
     ? { rawCookie: '', source: 'guest_only_mode' }
-    : await resolveNewbornRawCookie(sql, env || routerOptions.env || {}, {
-        workspaceId: wid,
-        resolvedCookie: bundle.resolvedCookie
-      });
+    : await resolveNewbornRawCookie(sql, env || routerOptions.env || {}, { workspaceId: wid, resolvedCookie: bundle.resolvedCookie });
   const router = new NewbornCookieRouter({
     ...routerOptions,
     rawCookie: guestOnly ? '' : resolvedCookie.rawCookie,
@@ -234,18 +192,10 @@ export async function refreshNewbornLaunchpadFeed(sql, options = {}) {
   const fetchLimit = 100;
   const [trendsRes, zeroQueryRes] = await Promise.all([
     harvestTrendsFn(router, {
-      sql,
-      country: resolvedCountry,
-      trendType: resolvedType,
-      l1Interest: resolvedInterest,
-      limit: fetchLimit,
-      moments: String(moments || '').trim(),
-      age: String(age || '').trim(),
-      gender: String(gender || '').trim(),
-      includeTerms: String(includeTerms || '').trim(),
-      excludeTerms: String(excludeTerms || '').trim(),
-      fetch90dForecast: true,
-      skipCache: true
+      sql, country: resolvedCountry, trendType: resolvedType, l1Interest: resolvedInterest, limit: fetchLimit,
+      moments: filters.moments, age: filters.age, gender: filters.gender,
+      includeTerms: filters.include_terms, excludeTerms: filters.exclude_terms,
+      fetch90dForecast: true, skipCache: true
     }),
     harvestZeroQueryFn(router, { country: resolvedCountry })
   ]);
@@ -254,63 +204,32 @@ export async function refreshNewbornLaunchpadFeed(sql, options = {}) {
   const popularTerms = zeroQueryRes.popular_terms || zeroQueryRes.terms || [];
   const ideasForYouTerms = zeroQueryRes.ideas_for_you_terms || [];
   const nowIso = new Date().toISOString();
-  const bucketKey = buildLaunchpadBucketKey({
-    country: resolvedCountry,
-    trendType: resolvedType,
-    l1Interest: resolvedInterest,
-    moments,
-    age,
-    gender,
-    includeTerms,
-    excludeTerms
-  });
 
   if (sql && typeof sql === 'function') {
     const trendSourceType = `trends_${resolvedType}`;
     const zqCombined = Array.from(new Set([...popularTerms, ...ideasForYouTerms]));
     await Promise.all([
       setTrendsCacheEntry(sql, {
-        cacheKind: LAUNCHPAD_TRENDS_CACHE_KIND,
-        country: resolvedCountry,
-        filterKey: `ws:${wid}|${bucketKey}`,
-        payload: {
-          trends: allTrends,
-          fetched_limit: fetchLimit,
-          fetched_at: nowIso
-        },
-        ttlSeconds: LAUNCHPAD_TTL_SECONDS
+        cacheKind: LAUNCHPAD_TRENDS_CACHE_KIND, country: resolvedCountry, filterKey: `ws:${wid}|${bucketKey}`,
+        payload: { trends: allTrends, fetched_limit: fetchLimit, fetched_at: nowIso }, ttlSeconds: LAUNCHPAD_TTL_SECONDS
       }),
       setTrendsCacheEntry(sql, {
-        cacheKind: LAUNCHPAD_ZERO_QUERY_CACHE_KIND,
-        country: resolvedCountry,
-        filterKey: `ws:${wid}`,
-        payload: {
-          popular_terms: popularTerms,
-          ideas_for_you_terms: ideasForYouTerms,
-          used_guest_fallback: Boolean(zeroQueryRes.used_guest_fallback),
-          fetched_at: nowIso
-        },
+        cacheKind: LAUNCHPAD_ZERO_QUERY_CACHE_KIND, country: resolvedCountry, filterKey: `ws:${wid}`,
+        payload: { popular_terms: popularTerms, ideas_for_you_terms: ideasForYouTerms, used_guest_fallback: Boolean(zeroQueryRes.used_guest_fallback), fetched_at: nowIso },
         ttlSeconds: LAUNCHPAD_TTL_SECONDS
       }),
       allTrends.length > 0
         ? persistTrendsExpansions(sql, {
-            workspaceId: wid,
-            folderId: fid,
-            seedTerm: String(includeTerms || '').trim() || resolvedInterest || 'pinterest_trends',
-            items: allTrends,
-            sourceType: trendSourceType,
-            country: resolvedCountry,
+            workspaceId: wid, folderId: fid,
+            seedTerm: filters.include_terms || resolvedInterest || 'pinterest_trends',
+            items: allTrends, sourceType: trendSourceType, country: resolvedCountry,
             l1Interest: resolvedInterest !== 'all' ? resolvedInterest : null
           }).catch(handleExpansionPersistError(trendSourceType))
         : Promise.resolve(),
       zqCombined.length > 0
         ? persistTypeaheadExpansions(sql, {
-            workspaceId: wid,
-            folderId: fid,
-            seedTerm: `zero_query_${resolvedCountry.toLowerCase()}`,
-            suggestions: zqCombined,
-            sourceType: 'zero_query',
-            country: resolvedCountry
+            workspaceId: wid, folderId: fid, seedTerm: `zero_query_${resolvedCountry.toLowerCase()}`,
+            suggestions: zqCombined, sourceType: 'zero_query', country: resolvedCountry
           }).catch(handleExpansionPersistError('zero_query'))
         : Promise.resolve()
     ]);
@@ -320,26 +239,13 @@ export async function refreshNewbornLaunchpadFeed(sql, options = {}) {
 
   return {
     ok: Boolean(trendsRes.ok || zeroQueryRes.ok),
-    country: resolvedCountry,
-    trend_type: resolvedType,
-    l1_interest: resolvedInterest,
-    limit: resolvedLimit,
-    cached_total: allTrends.length,
-    cache_insufficient: false,
-    filters: {
-      moments: String(moments || '').trim(),
-      age: String(age || '').trim(),
-      gender: String(gender || '').trim(),
-      include_terms: String(includeTerms || '').trim(),
-      exclude_terms: String(excludeTerms || '').trim()
-    },
+    country: resolvedCountry, trend_type: resolvedType, l1_interest: resolvedInterest, limit: resolvedLimit,
+    cached_total: allTrends.length, cache_insufficient: false, filters,
     trends: allTrends.slice(0, resolvedLimit).map(sanitizeLaunchpadTrendItem),
-    popular_terms: popularTerms,
-    ideas_for_you_terms: ideasForYouTerms,
+    popular_terms: popularTerms, ideas_for_you_terms: ideasForYouTerms,
     zero_query_used_guest_fallback: Boolean(zeroQueryRes.used_guest_fallback),
     related_pins_status: buildRelatedPinsStatus(wsSettings?.pin_graph_rules),
-    router_telemetry: router.getRedactedTelemetry(),
-    cached_at: nowIso
+    router_telemetry: router.getRedactedTelemetry(), cached_at: nowIso
   };
 }
 

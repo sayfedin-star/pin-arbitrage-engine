@@ -17,15 +17,16 @@ import { calculateKeywordIntelligenceSummary } from './analytics.mjs';
 import { assertKeywordInWorkspace, getKeywordDisplacedPins, slimSerpPinMetadata } from './displaced-and-tombstones.mjs';
 import { sanitizeExpansionRow } from './expansion-mappers.mjs';
 import { isPgProgrammingError } from './trends-cache.mjs';
-import { sanitizeKeywordSummaryRow, listKeywords } from './serp-dossier-list.mjs';
-import { listKeywordPromotedPins } from './serp-promoted-store.mjs';
-import { buildCanonicalTaxonomyChain } from './taxonomy-service.mjs';
 import {
+  sanitizeKeywordSummaryRow,
+  listKeywords,
   sanitizeSerpReadRow,
   stampPinDomainDossierFlags,
   enrichKeywordExpansionsLean,
   computeSerpCoreAnchors
-} from './serp-dossier-helpers.mjs';
+} from './serp-dossier-list.mjs';
+import { listKeywordPromotedPins } from './serp-promoted-store.mjs';
+import { buildCanonicalTaxonomyChain } from './taxonomy-service.mjs';
 
 export { listKeywords, listKeywordPromotedPins };
 export { fetchVisualSearchLens } from './serp-visual-lens.mjs';

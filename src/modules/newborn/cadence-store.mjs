@@ -1,7 +1,7 @@
 /**
  * src/modules/newborn/cadence-store.mjs
  *
- * Layer-4a Newborn Periodic Re-Hunt Cadence Persistence (`< 450 LOC`).
+ * Layer-4a Newborn Periodic Re-Hunt Cadence Persistence (`< 380 LOC`).
  * Manages `keyword_folders.{newborn_last_hunted_at, newborn_next_hunt_at}` and
  * `keyword_folder_items.{newborn_last_hunted_at, newborn_next_hunt_at, newborn_empty_cycles}`
  * with 2-empty-cycle automatic relaxation to `30d` and `0 = Once` support.
@@ -11,6 +11,8 @@
 import { jsonbParam } from '../../db/client.mjs';
 import { DEFAULT_WORKSPACE_ID, parsePositiveWorkspaceId } from '../workspaces/context.mjs';
 import { computeNextNewbornRehuntAt, parseNullableNewbornCadenceDays } from './settings-schedule.mjs';
+
+const parseOptPositiveInt = (val) => (Number.isInteger(Number(val)) && Number(val) > 0 ? Number(val) : null);
 
 function sortItemScheduleRows(rows) {
   const deduped = new Map();
@@ -44,6 +46,71 @@ async function bulkUpdateItemNextHuntAt(db, wid, rawRows) {
   return sortedRows.length;
 }
 
+async function recomputeAndUpdateFolderSchedules(db, wid, sortedFolderIds, { nowIso = null, hasNetNew = false, nowMs = Date.now(), fallbackEmptyFolder = false } = {}) {
+  if (sortedFolderIds.length === 0) return 0;
+  const aggRows = await db`
+    SELECT kf.id AS folder_id, kf.newborn_crawl_enabled, kf.newborn_cadence_days,
+           ws.default_newborn_cadence_days, MIN(kfi.newborn_next_hunt_at) AS min_next_hunt_at,
+           COUNT(kfi.id)::int AS active_items_count
+    FROM keyword_folders kf
+    LEFT JOIN workspace_settings ws ON ws.workspace_id = kf.workspace_id
+    LEFT JOIN keyword_folder_items kfi
+      ON kfi.folder_id = kf.id AND kfi.workspace_id = kf.workspace_id AND kfi.is_active = TRUE
+    WHERE kf.id = ANY(${sortedFolderIds}::int[]) AND kf.workspace_id = ${wid}
+    GROUP BY kf.id, kf.newborn_crawl_enabled, kf.newborn_cadence_days, ws.default_newborn_cadence_days
+    ORDER BY kf.id ASC;
+  `;
+
+  const sortedUpdates = [];
+  for (const agg of (Array.isArray(aggRows) ? aggRows : [])) {
+    const targetFid = parseOptPositiveInt(agg.folder_id ?? sortedFolderIds[0]);
+    if (!targetFid) continue;
+    let nextHuntIso = null;
+    if (agg.newborn_crawl_enabled !== false) {
+      if (agg.min_next_hunt_at) {
+        nextHuntIso = new Date(agg.min_next_hunt_at).toISOString();
+      } else if (fallbackEmptyFolder && Number(agg.active_items_count || 0) === 0) {
+        const folderBase = agg.newborn_cadence_days ?? agg.default_newborn_cadence_days ?? 10;
+        nextHuntIso = computeNextNewbornRehuntAt({
+          cadenceDays: folderBase, emptyCycles: hasNetNew ? 0 : 1, fromDate: new Date(nowMs)
+        });
+      }
+    }
+    sortedUpdates.push(nowIso
+      ? { folder_id: targetFid, last_hunted_at: nowIso, next_hunt_at: nextHuntIso }
+      : { folder_id: targetFid, next_hunt_at: nextHuntIso });
+  }
+  sortedUpdates.sort((a, b) => a.folder_id - b.folder_id);
+  if (sortedUpdates.length === 0) return 0;
+
+  if (nowIso) {
+    await db`
+      WITH folder_updates AS (
+        SELECT r.folder_id, r.last_hunted_at::timestamptz AS last_hunted_at, r.next_hunt_at::timestamptz AS next_hunt_at
+        FROM jsonb_to_recordset(${jsonbParam(db, sortedUpdates)}) AS r(folder_id int, last_hunted_at text, next_hunt_at text)
+        ORDER BY r.folder_id ASC
+      )
+      UPDATE keyword_folders kf
+      SET newborn_last_hunted_at = fu.last_hunted_at, newborn_next_hunt_at = fu.next_hunt_at, updated_at = NOW()
+      FROM folder_updates fu
+      WHERE kf.id = fu.folder_id AND kf.workspace_id = ${wid};
+    `;
+  } else {
+    await db`
+      WITH folder_updates AS (
+        SELECT r.folder_id, r.next_hunt_at::timestamptz AS next_hunt_at
+        FROM jsonb_to_recordset(${jsonbParam(db, sortedUpdates)}) AS r(folder_id int, next_hunt_at text)
+        ORDER BY r.folder_id ASC
+      )
+      UPDATE keyword_folders kf
+      SET newborn_next_hunt_at = fu.next_hunt_at, updated_at = NOW()
+      FROM folder_updates fu
+      WHERE kf.id = fu.folder_id AND kf.workspace_id = ${wid};
+    `;
+  }
+  return sortedUpdates.length;
+}
+
 /**
  * Resolves the effective Newborn cadence (days) for a campaign folder (`0 | 7 | 10 | 14 | 30`).
  */
@@ -54,7 +121,7 @@ export async function resolveEffectiveFolderCadenceDays(db, {
 } = {}) {
   if (explicitCadenceDays !== undefined && explicitCadenceDays !== null) return Number(explicitCadenceDays);
   const wid = parsePositiveWorkspaceId(workspaceId) || DEFAULT_WORKSPACE_ID;
-  const fid = Number.isInteger(Number(folderId)) && Number(folderId) > 0 ? Number(folderId) : null;
+  const fid = parseOptPositiveInt(folderId);
   if (!db || typeof db !== 'function') return 10;
 
   if (fid !== null) {
@@ -73,9 +140,7 @@ export async function resolveEffectiveFolderCadenceDays(db, {
     return 10;
   }
 
-  const wsRows = await db`
-    SELECT default_newborn_cadence_days FROM workspace_settings WHERE workspace_id = ${wid} LIMIT 1;
-  `;
+  const wsRows = await db`SELECT default_newborn_cadence_days FROM workspace_settings WHERE workspace_id = ${wid} LIMIT 1;`;
   const wsDefault = wsRows?.[0]?.default_newborn_cadence_days;
   return (wsDefault !== null && wsDefault !== undefined) ? Number(wsDefault) : 10;
 }
@@ -91,10 +156,9 @@ export async function initializeFolderKeywordNewbornScheduleTx(db, {
   cadenceDays = undefined,
   nowMs = Date.now()
 } = {}) {
-  if (!db || typeof db !== 'function') return { updated_items: 0, next_hunt_at: null };
   const wid = parsePositiveWorkspaceId(workspaceId) || DEFAULT_WORKSPACE_ID;
-  const fid = Number.isInteger(Number(folderId)) && Number(folderId) > 0 ? Number(folderId) : null;
-  if (!fid) return { updated_items: 0, next_hunt_at: null };
+  const fid = parseOptPositiveInt(folderId);
+  if (!db || typeof db !== 'function' || !fid) return { updated_items: 0, next_hunt_at: null };
 
   const cleanKids = Array.from(new Set(
     (Array.isArray(keywordIds) ? keywordIds : [keywordIds]).map(Number).filter((n) => Number.isInteger(n) && n > 0)
@@ -143,10 +207,9 @@ export async function syncFolderNewbornScheduleOnUpdate(db, {
   newbornCadenceDays = null,
   nowMs = Date.now()
 } = {}) {
-  if (!db || typeof db !== 'function') return null;
   const wid = parsePositiveWorkspaceId(workspaceId) || DEFAULT_WORKSPACE_ID;
-  const fid = Number.isInteger(Number(folderId)) && Number(folderId) > 0 ? Number(folderId) : null;
-  if (!fid) return null;
+  const fid = parseOptPositiveInt(folderId);
+  if (!db || typeof db !== 'function' || !fid) return null;
 
   if (newbornCrawlEnabled === false) {
     await db`UPDATE keyword_folders SET newborn_next_hunt_at = NULL, updated_at = NOW() WHERE id = ${fid} AND workspace_id = ${wid};`;
@@ -189,15 +252,9 @@ export async function syncFolderNewbornScheduleOnUpdate(db, {
 
   await bulkUpdateItemNextHuntAt(db, wid, rawUpdates);
 
-  const folderFallbackIso = computeNextNewbornRehuntAt({
-    cadenceDays: effectiveDays, emptyCycles: 0, fromDate: new Date(nowMs)
-  });
+  const folderFallbackIso = computeNextNewbornRehuntAt({ cadenceDays: effectiveDays, emptyCycles: 0, fromDate: new Date(nowMs) });
   const folderNextIso = earliestNextMs !== null ? new Date(earliestNextMs).toISOString() : folderFallbackIso;
-  await db`
-    UPDATE keyword_folders
-    SET newborn_next_hunt_at = ${folderNextIso}::timestamptz
-    WHERE id = ${fid} AND workspace_id = ${wid};
-  `;
+  await db`UPDATE keyword_folders SET newborn_next_hunt_at = ${folderNextIso}::timestamptz WHERE id = ${fid} AND workspace_id = ${wid};`;
   return { effective_cadence_days: effectiveDays, next_hunt_at: folderNextIso };
 }
 
@@ -213,7 +270,7 @@ export async function advanceNewbornCadenceAfterRun(sql, {
 } = {}) {
   if (!sql || typeof sql !== 'function') return { updated_items: 0, updated_folders: 0 };
   const wid = parsePositiveWorkspaceId(workspaceId) || DEFAULT_WORKSPACE_ID;
-  const fid = Number.isInteger(Number(folderId)) && Number(folderId) > 0 ? Number(folderId) : null;
+  const fid = parseOptPositiveInt(folderId);
   const cleanQueries = Array.from(new Set(
     (Array.isArray(seedQueries) ? seedQueries : []).map((q) => String(q || '').trim().toLowerCase()).filter(Boolean)
   ));
@@ -221,29 +278,22 @@ export async function advanceNewbornCadenceAfterRun(sql, {
 
   const nowIso = new Date(nowMs).toISOString();
   const hasNetNew = Number(netNewPinsCount || 0) > 0;
+  const queryJoinSql = cleanQueries.length > 0 ? sql`JOIN tracked_keywords tk ON tk.id = kfi.keyword_id` : sql``;
+  const scopeWhereSql = cleanQueries.length > 0
+    ? sql`AND (${fid}::int IS NULL OR kfi.folder_id = ${fid}) AND LOWER(tk.keyword) = ANY(${cleanQueries}::text[])`
+    : sql`AND kfi.folder_id = ${fid}`;
 
-  const targetItems = cleanQueries.length > 0
-    ? await sql`
-        SELECT kfi.id, kfi.folder_id, kfi.keyword_id, kfi.newborn_empty_cycles, kfi.newborn_cadence_override_days,
-               kf.newborn_cadence_days, kf.newborn_crawl_enabled, ws.default_newborn_cadence_days
-        FROM keyword_folder_items kfi
-        JOIN keyword_folders kf ON kf.id = kfi.folder_id AND kf.workspace_id = kfi.workspace_id
-        JOIN tracked_keywords tk ON tk.id = kfi.keyword_id
-        LEFT JOIN workspace_settings ws ON ws.workspace_id = kfi.workspace_id
-        WHERE kfi.workspace_id = ${wid} AND kfi.is_active = TRUE
-          AND (${fid}::int IS NULL OR kfi.folder_id = ${fid})
-          AND LOWER(tk.keyword) = ANY(${cleanQueries}::text[])
-        ORDER BY kfi.folder_id ASC, kfi.keyword_id ASC;
-      `
-    : await sql`
-        SELECT kfi.id, kfi.folder_id, kfi.keyword_id, kfi.newborn_empty_cycles, kfi.newborn_cadence_override_days,
-               kf.newborn_cadence_days, kf.newborn_crawl_enabled, ws.default_newborn_cadence_days
-        FROM keyword_folder_items kfi
-        JOIN keyword_folders kf ON kf.id = kfi.folder_id AND kf.workspace_id = kfi.workspace_id
-        LEFT JOIN workspace_settings ws ON ws.workspace_id = kfi.workspace_id
-        WHERE kfi.workspace_id = ${wid} AND kfi.folder_id = ${fid} AND kfi.is_active = TRUE
-        ORDER BY kfi.folder_id ASC, kfi.keyword_id ASC;
-      `;
+  const targetItems = await sql`
+    SELECT kfi.id, kfi.folder_id, kfi.keyword_id, kfi.newborn_empty_cycles, kfi.newborn_cadence_override_days,
+           kf.newborn_cadence_days, kf.newborn_crawl_enabled, ws.default_newborn_cadence_days
+    FROM keyword_folder_items kfi
+    JOIN keyword_folders kf ON kf.id = kfi.folder_id AND kf.workspace_id = kfi.workspace_id
+    ${queryJoinSql}
+    LEFT JOIN workspace_settings ws ON ws.workspace_id = kfi.workspace_id
+    WHERE kfi.workspace_id = ${wid} AND kfi.is_active = TRUE
+      ${scopeWhereSql}
+    ORDER BY kfi.folder_id ASC, kfi.keyword_id ASC;
+  `;
 
   const touchedFolderIds = new Set();
   if (fid !== null) touchedFolderIds.add(fid);
@@ -257,12 +307,8 @@ export async function advanceNewbornCadenceAfterRun(sql, {
       : computeNextNewbornRehuntAt({ cadenceDays: baseCadence, emptyCycles: nextEmptyCycles, fromDate: new Date(nowMs) });
     const rowFid = Number(row.folder_id || fid || 0);
     rawItemUpdates.push({
-      id: Number(row.id || 0),
-      folder_id: rowFid,
-      keyword_id: Number(row.keyword_id || 0),
-      last_hunted_at: nowIso,
-      empty_cycles: nextEmptyCycles,
-      next_hunt_at: nextHuntAt
+      id: Number(row.id || 0), folder_id: rowFid, keyword_id: Number(row.keyword_id || 0),
+      last_hunted_at: nowIso, empty_cycles: nextEmptyCycles, next_hunt_at: nextHuntAt
     });
     if (rowFid > 0) touchedFolderIds.add(rowFid);
   }
@@ -293,60 +339,9 @@ export async function advanceNewbornCadenceAfterRun(sql, {
   }
 
   const sortedFolderIds = Array.from(touchedFolderIds).filter((id) => Number.isInteger(id) && id > 0).sort((a, b) => a - b);
-  let updatedFolders = 0;
-  if (sortedFolderIds.length > 0) {
-    const aggRows = await sql`
-      SELECT kf.id AS folder_id, kf.newborn_crawl_enabled, kf.newborn_cadence_days,
-             ws.default_newborn_cadence_days, MIN(kfi.newborn_next_hunt_at) AS min_next_hunt_at,
-             COUNT(kfi.id)::int AS active_items_count
-      FROM keyword_folders kf
-      LEFT JOIN workspace_settings ws ON ws.workspace_id = kf.workspace_id
-      LEFT JOIN keyword_folder_items kfi
-        ON kfi.folder_id = kf.id AND kfi.workspace_id = kf.workspace_id AND kfi.is_active = TRUE
-      WHERE kf.id = ANY(${sortedFolderIds}::int[]) AND kf.workspace_id = ${wid}
-      GROUP BY kf.id, kf.newborn_crawl_enabled, kf.newborn_cadence_days, ws.default_newborn_cadence_days
-      ORDER BY kf.id ASC;
-    `;
-
-    const sortedFolderUpdates = [];
-    for (const agg of (Array.isArray(aggRows) ? aggRows : [])) {
-      const targetFid = Number(agg.folder_id || sortedFolderIds[0]);
-      if (!Number.isInteger(targetFid) || targetFid <= 0) continue;
-      let folderNextIso = null;
-      if (agg.newborn_crawl_enabled !== false) {
-        if (agg.min_next_hunt_at) {
-          folderNextIso = new Date(agg.min_next_hunt_at).toISOString();
-        } else if (Number(agg.active_items_count || 0) === 0) {
-          const folderBase = agg.newborn_cadence_days ?? agg.default_newborn_cadence_days ?? 10;
-          folderNextIso = computeNextNewbornRehuntAt({
-            cadenceDays: folderBase, emptyCycles: hasNetNew ? 0 : 1, fromDate: new Date(nowMs)
-          });
-        }
-      }
-      sortedFolderUpdates.push({ folder_id: targetFid, last_hunted_at: nowIso, next_hunt_at: folderNextIso });
-    }
-    sortedFolderUpdates.sort((a, b) => a.folder_id - b.folder_id);
-
-    if (sortedFolderUpdates.length > 0) {
-      await sql`
-        WITH folder_updates AS (
-          SELECT r.folder_id, r.last_hunted_at::timestamptz AS last_hunted_at, r.next_hunt_at::timestamptz AS next_hunt_at
-          FROM jsonb_to_recordset(${jsonbParam(sql, sortedFolderUpdates)}) AS r(
-            folder_id int, last_hunted_at text, next_hunt_at text
-          )
-          ORDER BY r.folder_id ASC
-        )
-        UPDATE keyword_folders kf
-        SET newborn_last_hunted_at = fu.last_hunted_at,
-            newborn_next_hunt_at = fu.next_hunt_at,
-            updated_at = NOW()
-        FROM folder_updates fu
-        WHERE kf.id = fu.folder_id AND kf.workspace_id = ${wid};
-      `;
-      updatedFolders = sortedFolderUpdates.length;
-    }
-  }
-
+  const updatedFolders = await recomputeAndUpdateFolderSchedules(sql, wid, sortedFolderIds, {
+    nowIso, hasNetNew, nowMs, fallbackEmptyFolder: true
+  });
   return { updated_items: updatedItems, updated_folders: updatedFolders, has_net_new_pins: hasNetNew };
 }
 
@@ -362,8 +357,8 @@ export async function updateKeywordNewbornCadenceOverride(db, {
   nowMs = Date.now()
 } = {}) {
   const wid = parsePositiveWorkspaceId(workspaceId) || DEFAULT_WORKSPACE_ID;
-  const kid = Number.isInteger(Number(keywordId)) && Number(keywordId) > 0 ? Number(keywordId) : null;
-  const fid = Number.isInteger(Number(folderId)) && Number(folderId) > 0 ? Number(folderId) : null;
+  const kid = parseOptPositiveInt(keywordId);
+  const fid = parseOptPositiveInt(folderId);
   const parsed = parseNullableNewbornCadenceDays(cadenceDays, 'newborn_cadence_override_days');
   const nextOverride = parsed.provided ? parsed.value : null;
   if (!db || typeof db !== 'function' || !kid) {
@@ -388,7 +383,7 @@ export async function updateKeywordNewbornCadenceOverride(db, {
 
   const updatedRows = Array.isArray(rows) ? rows : [];
   const sortedFolderIds = Array.from(new Set(
-    updatedRows.map((r) => Number(r.folder_id)).filter((n) => Number.isInteger(n) && n > 0)
+    updatedRows.map((r) => parseOptPositiveInt(r.folder_id)).filter(Boolean)
   )).sort((a, b) => a - b);
 
   const folderCadenceMap = new Map();
@@ -401,14 +396,9 @@ export async function updateKeywordNewbornCadenceOverride(db, {
       ORDER BY kf.id ASC;
     `;
     for (const fr of (Array.isArray(folderRows) ? folderRows : [])) {
-      const fIdNum = Number(fr.folder_id);
-      if (!Number.isInteger(fIdNum) || fIdNum <= 0) continue;
-      const eff = fr.newborn_cadence_days !== null && fr.newborn_cadence_days !== undefined
-        ? Number(fr.newborn_cadence_days)
-        : (fr.default_newborn_cadence_days !== null && fr.default_newborn_cadence_days !== undefined
-          ? Number(fr.default_newborn_cadence_days)
-          : 10);
-      folderCadenceMap.set(fIdNum, eff);
+      const fIdNum = parseOptPositiveInt(fr.folder_id);
+      if (!fIdNum) continue;
+      folderCadenceMap.set(fIdNum, Number(fr.newborn_cadence_days ?? fr.default_newborn_cadence_days ?? 10));
     }
   }
 
@@ -427,44 +417,6 @@ export async function updateKeywordNewbornCadenceOverride(db, {
   });
 
   await bulkUpdateItemNextHuntAt(db, wid, rawItemUpdates);
-
-  if (sortedFolderIds.length > 0) {
-    const aggRows = await db`
-      SELECT kf.id AS folder_id, kf.newborn_crawl_enabled, MIN(kfi.newborn_next_hunt_at) AS min_next_hunt_at
-      FROM keyword_folders kf
-      LEFT JOIN keyword_folder_items kfi
-        ON kfi.folder_id = kf.id AND kfi.workspace_id = kf.workspace_id AND kfi.is_active = TRUE
-      WHERE kf.id = ANY(${sortedFolderIds}::int[]) AND kf.workspace_id = ${wid}
-      GROUP BY kf.id, kf.newborn_crawl_enabled
-      ORDER BY kf.id ASC;
-    `;
-    const sortedFolderUpdates = [];
-    for (const agg of (Array.isArray(aggRows) ? aggRows : [])) {
-      const targetFid = Number(agg.folder_id || sortedFolderIds[0]);
-      if (!Number.isInteger(targetFid) || targetFid <= 0) continue;
-      sortedFolderUpdates.push({
-        folder_id: targetFid,
-        next_hunt_at: agg.newborn_crawl_enabled !== false && agg.min_next_hunt_at
-          ? new Date(agg.min_next_hunt_at).toISOString()
-          : null
-      });
-    }
-    sortedFolderUpdates.sort((a, b) => a.folder_id - b.folder_id);
-
-    if (sortedFolderUpdates.length > 0) {
-      await db`
-        WITH folder_updates AS (
-          SELECT r.folder_id, r.next_hunt_at::timestamptz AS next_hunt_at
-          FROM jsonb_to_recordset(${jsonbParam(db, sortedFolderUpdates)}) AS r(folder_id int, next_hunt_at text)
-          ORDER BY r.folder_id ASC
-        )
-        UPDATE keyword_folders kf
-        SET newborn_next_hunt_at = fu.next_hunt_at, updated_at = NOW()
-        FROM folder_updates fu
-        WHERE kf.id = fu.folder_id AND kf.workspace_id = ${wid};
-      `;
-    }
-  }
-
+  await recomputeAndUpdateFolderSchedules(db, wid, sortedFolderIds, { nowMs });
   return { updated_items: updatedRows.length, newborn_cadence_override_days: nextOverride };
 }

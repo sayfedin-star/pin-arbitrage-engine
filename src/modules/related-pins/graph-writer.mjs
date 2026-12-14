@@ -52,6 +52,64 @@ function buildTitleQualityConflictSql(sql) {
   END`;
 }
 
+function joinFragments(sql, parts, sepSql) {
+  let acc = parts[0];
+  for (let i = 1; i < parts.length; i += 1) acc = sql`${acc}${sepSql}${parts[i]}`;
+  return acc;
+}
+
+function buildConflictUpdateClauses(sql, isDeep) {
+  const maxMetric = (col) => sql`CASE
+    WHEN candidate_graph_nodes.${col} IS NULL AND EXCLUDED.${col} IS NULL THEN NULL
+    ELSE GREATEST(COALESCE(candidate_graph_nodes.${col}, 0), COALESCE(EXCLUDED.${col}, 0))
+  END`;
+  const saveRateExpr = () => sql`CASE
+    WHEN GREATEST(COALESCE(candidate_graph_nodes.repins, 0), COALESCE(EXCLUDED.repins, 0)) > 0
+      AND GREATEST(COALESCE(candidate_graph_nodes.saves, 0), COALESCE(EXCLUDED.saves, 0)) > 0
+      THEN ROUND((GREATEST(COALESCE(candidate_graph_nodes.repins, 0), COALESCE(EXCLUDED.repins, 0))::numeric / GREATEST(COALESCE(candidate_graph_nodes.saves, 0), COALESCE(EXCLUDED.saves, 0))::numeric) * 100, 2)
+    ELSE COALESCE(EXCLUDED.save_rate, candidate_graph_nodes.save_rate)
+  END`;
+  const ocrExpr = () => sql`CASE
+    WHEN NULLIF(BTRIM(COALESCE(EXCLUDED.ocr_text, '')), '') IS NOT NULL THEN EXCLUDED.ocr_text
+    WHEN LOWER(BTRIM(COALESCE(candidate_graph_nodes.ocr_text, ''))) ~ ${AI_VISION_SQL_RE} THEN ''
+    ELSE candidate_graph_nodes.ocr_text
+  END`;
+  const nnText = (col) => () => sql`COALESCE(NULLIF(EXCLUDED.${col}, ''), candidate_graph_nodes.${col})`;
+  const orBool = (col) => () => sql`COALESCE(candidate_graph_nodes.${col}, FALSE) OR COALESCE(EXCLUDED.${col}, FALSE)`;
+  const coal = (col) => () => sql`COALESCE(EXCLUDED.${col}, candidate_graph_nodes.${col})`;
+
+  const entries = [
+    [sql`title`, () => buildTitleQualityConflictSql(sql), true],
+    [sql`dominant_color`, () => sql`COALESCE(NULLIF(NULLIF(EXCLUDED.dominant_color, ''), '#888888'), candidate_graph_nodes.dominant_color)`, true],
+    [sql`saves`, () => maxMetric(sql`saves`), true],
+    [sql`repins`, () => maxMetric(sql`repins`), true],
+    [sql`save_rate`, saveRateExpr, isDeep],
+    [sql`domain`, nnText(sql`domain`), true],
+    [sql`destination_url`, nnText(sql`destination_url`), true],
+    [sql`is_product`, orBool(sql`is_product`), true],
+    [sql`pin_created_at`, coal(sql`pin_created_at`), true],
+    [sql`age_days`, coal(sql`age_days`), true],
+    [sql`provenance_engine`, nnText(sql`provenance_engine`), true],
+    [sql`image_url`, nnText(sql`image_url`), true],
+    [sql`creator_username`, nnText(sql`creator_username`), true],
+    [sql`creator_name`, nnText(sql`creator_name`), true]
+  ];
+  if (isDeep) {
+    entries.push(
+      [sql`aspect_ratio`, coal(sql`aspect_ratio`), true],
+      [sql`ocr_text`, ocrExpr, true],
+      [sql`daily_velocity`, () => sql`COALESCE(EXCLUDED.daily_velocity, candidate_graph_nodes.daily_velocity, 0)`, true],
+      [sql`individual_prod_score`, () => sql`EXCLUDED.individual_prod_score`, true],
+      [sql`recgpt_transition_score`, () => sql`EXCLUDED.recgpt_transition_score`, true],
+      [sql`sequence_role`, nnText(sql`sequence_role`), true],
+      [sql`is_video`, orBool(sql`is_video`), true]
+    );
+  }
+  const setSql = joinFragments(sql, entries.filter(([, , inSet]) => inSet).map(([col, exprFn]) => sql`${col} = ${exprFn()}`), sql`,\n          `);
+  const whereSql = joinFragments(sql, entries.map(([col, exprFn]) => sql`(${exprFn()}) IS DISTINCT FROM candidate_graph_nodes.${col}`), sql`\n          OR `);
+  return { setSql, whereSql };
+}
+
 /**
  * Batch upsert unified directed edges into `candidate_graph_nodes` (`quick` & `deep` modes).
  * Preserves PG16 HOT updates by never mutating indexed `extracted_at` on conflict and suppressing
@@ -70,213 +128,54 @@ export async function upsertCandidateGraphEdges(sql, edges, {
   const execQuery = typeof queryWrapper === 'function' ? queryWrapper : (fn) => fn();
   const safeChunkSize = Math.max(1, Number(chunkSize) || 50);
   const chunks = chunkArray(prepared, safeChunkSize);
+  const isDeep = mode === 'deep';
 
   for (const chunk of chunks) {
-    const titleMergeSql = buildTitleQualityConflictSql(sql);
-    const titleCheckSql = buildTitleQualityConflictSql(sql);
-    if (mode === 'deep') {
-      await execQuery(() => sql`
-        INSERT INTO candidate_graph_nodes (
-          seed_pin_id, candidate_pin_id, title, dominant_color, aspect_ratio,
-          saves, repins, save_rate, domain, destination_url,
-          is_product, ocr_text, extracted_at,
-          pin_created_at, age_days, daily_velocity, provenance_engine,
-          individual_prod_score, recgpt_transition_score, sequence_role,
-          image_url, is_video,
-          creator_username, creator_name
-        )
-        SELECT
-          x.seed_pin_id,
-          x.candidate_pin_id,
-          x.title,
-          COALESCE(NULLIF(x.dominant_color, ''), '#888888'),
+    const { setSql, whereSql } = buildConflictUpdateClauses(sql, isDeep);
+    const deepColsSql = isDeep
+      ? sql`, aspect_ratio, save_rate, ocr_text, daily_velocity, individual_prod_score, recgpt_transition_score, sequence_role, is_video`
+      : sql``;
+    const deepValsSql = isDeep
+      ? sql`,
           COALESCE(x.aspect_ratio, 0.56),
-          x.saves,
-          x.repins,
-          CASE
-            WHEN COALESCE(x.repins, 0) > 0 AND COALESCE(x.saves, 0) > 0
-              THEN ROUND((x.repins::numeric / x.saves::numeric) * 100, 2)
-            ELSE COALESCE(x.save_rate, 0)
-          END,
-          x.domain,
-          NULLIF(x.destination_url, ''),
-          COALESCE(x.is_product, FALSE),
+          CASE WHEN COALESCE(x.repins, 0) > 0 AND COALESCE(x.saves, 0) > 0 THEN ROUND((x.repins::numeric / x.saves::numeric) * 100, 2) ELSE COALESCE(x.save_rate, 0) END,
           x.ocr_text,
-          NOW(),
-          NULLIF(TRIM(COALESCE(x.pin_created_at, '')), '')::timestamptz,
-          x.age_days,
           COALESCE(x.daily_velocity, 0),
-          COALESCE(NULLIF(x.provenance_engine, ''), 'P2P_TWO_TOWER'),
           COALESCE(x.individual_prod_score, 0),
           COALESCE(x.recgpt_transition_score, 0),
           COALESCE(NULLIF(x.sequence_role, ''), 'DIRECT_MATCH'),
-          x.image_url,
-          COALESCE(x.is_video, FALSE),
-          NULLIF(x.creator_username, ''),
-          NULLIF(x.creator_name, '')
-        FROM (
-          SELECT * FROM jsonb_to_recordset(${jsonbParam(sql, chunk)}) AS raw(
-            seed_pin_id varchar, candidate_pin_id varchar, title text, dominant_color varchar,
-            aspect_ratio numeric, saves bigint, repins bigint, save_rate numeric, domain text,
-            destination_url text, is_product boolean, ocr_text text, pin_created_at text,
-            age_days numeric, daily_velocity numeric, provenance_engine varchar,
-            individual_prod_score numeric, recgpt_transition_score numeric, sequence_role varchar,
-            image_url text, is_video boolean, creator_username varchar, creator_name varchar
-          ) ORDER BY raw.seed_pin_id ASC, raw.candidate_pin_id ASC
-        ) x
-        ON CONFLICT (seed_pin_id, candidate_pin_id) DO UPDATE SET
-          title = ${titleMergeSql},
-          dominant_color = COALESCE(NULLIF(NULLIF(EXCLUDED.dominant_color, ''), '#888888'), candidate_graph_nodes.dominant_color),
-          aspect_ratio = COALESCE(EXCLUDED.aspect_ratio, candidate_graph_nodes.aspect_ratio),
-          saves = CASE
-            WHEN candidate_graph_nodes.saves IS NULL AND EXCLUDED.saves IS NULL THEN NULL
-            ELSE GREATEST(COALESCE(candidate_graph_nodes.saves, 0), COALESCE(EXCLUDED.saves, 0))
-          END,
-          repins = CASE
-            WHEN candidate_graph_nodes.repins IS NULL AND EXCLUDED.repins IS NULL THEN NULL
-            ELSE GREATEST(COALESCE(candidate_graph_nodes.repins, 0), COALESCE(EXCLUDED.repins, 0))
-          END,
-          save_rate = CASE
-            WHEN GREATEST(COALESCE(candidate_graph_nodes.repins, 0), COALESCE(EXCLUDED.repins, 0)) > 0
-              AND GREATEST(COALESCE(candidate_graph_nodes.saves, 0), COALESCE(EXCLUDED.saves, 0)) > 0
-              THEN ROUND((GREATEST(COALESCE(candidate_graph_nodes.repins, 0), COALESCE(EXCLUDED.repins, 0))::numeric / GREATEST(COALESCE(candidate_graph_nodes.saves, 0), COALESCE(EXCLUDED.saves, 0))::numeric) * 100, 2)
-            ELSE COALESCE(EXCLUDED.save_rate, candidate_graph_nodes.save_rate)
-          END,
-          domain = COALESCE(NULLIF(EXCLUDED.domain, ''), candidate_graph_nodes.domain),
-          destination_url = COALESCE(NULLIF(EXCLUDED.destination_url, ''), candidate_graph_nodes.destination_url),
-          is_product = COALESCE(candidate_graph_nodes.is_product, FALSE) OR COALESCE(EXCLUDED.is_product, FALSE),
-          ocr_text = CASE
-            WHEN NULLIF(BTRIM(COALESCE(EXCLUDED.ocr_text, '')), '') IS NOT NULL THEN EXCLUDED.ocr_text
-            WHEN LOWER(BTRIM(COALESCE(candidate_graph_nodes.ocr_text, ''))) ~ ${AI_VISION_SQL_RE} THEN ''
-            ELSE candidate_graph_nodes.ocr_text
-          END,
-          pin_created_at = COALESCE(EXCLUDED.pin_created_at, candidate_graph_nodes.pin_created_at),
-          age_days = COALESCE(EXCLUDED.age_days, candidate_graph_nodes.age_days),
-          daily_velocity = COALESCE(EXCLUDED.daily_velocity, candidate_graph_nodes.daily_velocity, 0),
-          provenance_engine = COALESCE(NULLIF(EXCLUDED.provenance_engine, ''), candidate_graph_nodes.provenance_engine),
-          individual_prod_score = EXCLUDED.individual_prod_score,
-          recgpt_transition_score = EXCLUDED.recgpt_transition_score,
-          sequence_role = COALESCE(NULLIF(EXCLUDED.sequence_role, ''), candidate_graph_nodes.sequence_role),
-          image_url = COALESCE(NULLIF(EXCLUDED.image_url, ''), candidate_graph_nodes.image_url),
-          is_video = COALESCE(candidate_graph_nodes.is_video, FALSE) OR COALESCE(EXCLUDED.is_video, FALSE),
-          creator_username = COALESCE(NULLIF(EXCLUDED.creator_username, ''), candidate_graph_nodes.creator_username),
-          creator_name = COALESCE(NULLIF(EXCLUDED.creator_name, ''), candidate_graph_nodes.creator_name)
-        WHERE
-          (${titleCheckSql}) IS DISTINCT FROM candidate_graph_nodes.title
-          OR COALESCE(NULLIF(NULLIF(EXCLUDED.dominant_color, ''), '#888888'), candidate_graph_nodes.dominant_color) IS DISTINCT FROM candidate_graph_nodes.dominant_color
-          OR COALESCE(EXCLUDED.aspect_ratio, candidate_graph_nodes.aspect_ratio) IS DISTINCT FROM candidate_graph_nodes.aspect_ratio
-          OR (CASE WHEN candidate_graph_nodes.saves IS NULL AND EXCLUDED.saves IS NULL THEN NULL ELSE GREATEST(COALESCE(candidate_graph_nodes.saves, 0), COALESCE(EXCLUDED.saves, 0)) END) IS DISTINCT FROM candidate_graph_nodes.saves
-          OR (CASE WHEN candidate_graph_nodes.repins IS NULL AND EXCLUDED.repins IS NULL THEN NULL ELSE GREATEST(COALESCE(candidate_graph_nodes.repins, 0), COALESCE(EXCLUDED.repins, 0)) END) IS DISTINCT FROM candidate_graph_nodes.repins
-          OR (CASE
-            WHEN GREATEST(COALESCE(candidate_graph_nodes.repins, 0), COALESCE(EXCLUDED.repins, 0)) > 0
-              AND GREATEST(COALESCE(candidate_graph_nodes.saves, 0), COALESCE(EXCLUDED.saves, 0)) > 0
-              THEN ROUND((GREATEST(COALESCE(candidate_graph_nodes.repins, 0), COALESCE(EXCLUDED.repins, 0))::numeric / GREATEST(COALESCE(candidate_graph_nodes.saves, 0), COALESCE(EXCLUDED.saves, 0))::numeric) * 100, 2)
-            ELSE COALESCE(EXCLUDED.save_rate, candidate_graph_nodes.save_rate)
-          END) IS DISTINCT FROM candidate_graph_nodes.save_rate
-          OR COALESCE(NULLIF(EXCLUDED.domain, ''), candidate_graph_nodes.domain) IS DISTINCT FROM candidate_graph_nodes.domain
-          OR COALESCE(NULLIF(EXCLUDED.destination_url, ''), candidate_graph_nodes.destination_url) IS DISTINCT FROM candidate_graph_nodes.destination_url
-          OR (COALESCE(candidate_graph_nodes.is_product, FALSE) OR COALESCE(EXCLUDED.is_product, FALSE)) IS DISTINCT FROM candidate_graph_nodes.is_product
-          OR (CASE WHEN NULLIF(BTRIM(COALESCE(EXCLUDED.ocr_text, '')), '') IS NOT NULL THEN EXCLUDED.ocr_text WHEN LOWER(BTRIM(COALESCE(candidate_graph_nodes.ocr_text, ''))) ~ ${AI_VISION_SQL_RE} THEN '' ELSE candidate_graph_nodes.ocr_text END) IS DISTINCT FROM candidate_graph_nodes.ocr_text
-          OR COALESCE(EXCLUDED.pin_created_at, candidate_graph_nodes.pin_created_at) IS DISTINCT FROM candidate_graph_nodes.pin_created_at
-          OR COALESCE(EXCLUDED.age_days, candidate_graph_nodes.age_days) IS DISTINCT FROM candidate_graph_nodes.age_days
-          OR COALESCE(EXCLUDED.daily_velocity, candidate_graph_nodes.daily_velocity, 0) IS DISTINCT FROM candidate_graph_nodes.daily_velocity
-          OR COALESCE(NULLIF(EXCLUDED.provenance_engine, ''), candidate_graph_nodes.provenance_engine) IS DISTINCT FROM candidate_graph_nodes.provenance_engine
-          OR EXCLUDED.individual_prod_score IS DISTINCT FROM candidate_graph_nodes.individual_prod_score
-          OR EXCLUDED.recgpt_transition_score IS DISTINCT FROM candidate_graph_nodes.recgpt_transition_score
-          OR COALESCE(NULLIF(EXCLUDED.sequence_role, ''), candidate_graph_nodes.sequence_role) IS DISTINCT FROM candidate_graph_nodes.sequence_role
-          OR COALESCE(NULLIF(EXCLUDED.image_url, ''), candidate_graph_nodes.image_url) IS DISTINCT FROM candidate_graph_nodes.image_url
-          OR (COALESCE(candidate_graph_nodes.is_video, FALSE) OR COALESCE(EXCLUDED.is_video, FALSE)) IS DISTINCT FROM candidate_graph_nodes.is_video
-          OR COALESCE(NULLIF(EXCLUDED.creator_username, ''), candidate_graph_nodes.creator_username) IS DISTINCT FROM candidate_graph_nodes.creator_username
-          OR COALESCE(NULLIF(EXCLUDED.creator_name, ''), candidate_graph_nodes.creator_name) IS DISTINCT FROM candidate_graph_nodes.creator_name;
-      `);
-    } else {
-      await execQuery(() => sql`
-        INSERT INTO candidate_graph_nodes (
-          seed_pin_id, candidate_pin_id, title, image_url, dominant_color,
-          saves, repins, domain, destination_url, is_product,
-          pin_created_at, age_days,
-          creator_username, creator_name, provenance_engine, extracted_at
-        )
-        SELECT
-          x.seed_pin_id,
-          x.candidate_pin_id,
-          x.title,
-          x.image_url,
-          COALESCE(NULLIF(x.dominant_color, ''), '#888888'),
-          x.saves,
-          x.repins,
-          x.domain,
-          NULLIF(x.destination_url, ''),
-          COALESCE(x.is_product, FALSE),
-          NULLIF(TRIM(COALESCE(x.pin_created_at, '')), '')::timestamptz,
-          x.age_days,
-          NULLIF(x.creator_username, ''),
-          NULLIF(x.creator_name, ''),
-          COALESCE(NULLIF(x.provenance_engine, ''), 'P2P_TWO_TOWER'),
-          NOW()
-        FROM (
-          SELECT *
-          FROM jsonb_to_recordset(${jsonbParam(sql, chunk)}) AS raw(
-            seed_pin_id varchar,
-            candidate_pin_id varchar,
-            title text,
-            image_url text,
-            dominant_color varchar,
-            saves bigint,
-            repins bigint,
-            domain text,
-            destination_url text,
-            is_product boolean,
-            pin_created_at text,
-            age_days numeric,
-            creator_username varchar,
-            creator_name varchar,
-            provenance_engine varchar
-          )
-          ORDER BY raw.seed_pin_id ASC, raw.candidate_pin_id ASC
-        ) x
-        ON CONFLICT (seed_pin_id, candidate_pin_id) DO UPDATE SET
-          title = ${titleMergeSql},
-          image_url = COALESCE(NULLIF(EXCLUDED.image_url, ''), candidate_graph_nodes.image_url),
-          dominant_color = COALESCE(NULLIF(NULLIF(EXCLUDED.dominant_color, ''), '#888888'), candidate_graph_nodes.dominant_color),
-          saves = CASE
-            WHEN candidate_graph_nodes.saves IS NULL AND EXCLUDED.saves IS NULL THEN NULL
-            ELSE GREATEST(COALESCE(candidate_graph_nodes.saves, 0), COALESCE(EXCLUDED.saves, 0))
-          END,
-          repins = CASE
-            WHEN candidate_graph_nodes.repins IS NULL AND EXCLUDED.repins IS NULL THEN NULL
-            ELSE GREATEST(COALESCE(candidate_graph_nodes.repins, 0), COALESCE(EXCLUDED.repins, 0))
-          END,
-          domain = COALESCE(NULLIF(EXCLUDED.domain, ''), candidate_graph_nodes.domain),
-          destination_url = COALESCE(NULLIF(EXCLUDED.destination_url, ''), candidate_graph_nodes.destination_url),
-          is_product = COALESCE(candidate_graph_nodes.is_product, FALSE) OR COALESCE(EXCLUDED.is_product, FALSE),
-          pin_created_at = COALESCE(EXCLUDED.pin_created_at, candidate_graph_nodes.pin_created_at),
-          age_days = COALESCE(EXCLUDED.age_days, candidate_graph_nodes.age_days),
-          provenance_engine = COALESCE(NULLIF(EXCLUDED.provenance_engine, ''), candidate_graph_nodes.provenance_engine),
-          creator_username = COALESCE(NULLIF(EXCLUDED.creator_username, ''), candidate_graph_nodes.creator_username),
-          creator_name = COALESCE(NULLIF(EXCLUDED.creator_name, ''), candidate_graph_nodes.creator_name)
-        WHERE
-          (${titleCheckSql}) IS DISTINCT FROM candidate_graph_nodes.title
-          OR COALESCE(NULLIF(EXCLUDED.image_url, ''), candidate_graph_nodes.image_url) IS DISTINCT FROM candidate_graph_nodes.image_url
-          OR COALESCE(NULLIF(NULLIF(EXCLUDED.dominant_color, ''), '#888888'), candidate_graph_nodes.dominant_color) IS DISTINCT FROM candidate_graph_nodes.dominant_color
-          OR (CASE WHEN candidate_graph_nodes.saves IS NULL AND EXCLUDED.saves IS NULL THEN NULL ELSE GREATEST(COALESCE(candidate_graph_nodes.saves, 0), COALESCE(EXCLUDED.saves, 0)) END) IS DISTINCT FROM candidate_graph_nodes.saves
-          OR (CASE WHEN candidate_graph_nodes.repins IS NULL AND EXCLUDED.repins IS NULL THEN NULL ELSE GREATEST(COALESCE(candidate_graph_nodes.repins, 0), COALESCE(EXCLUDED.repins, 0)) END) IS DISTINCT FROM candidate_graph_nodes.repins
-          OR (CASE
-            WHEN GREATEST(COALESCE(candidate_graph_nodes.repins, 0), COALESCE(EXCLUDED.repins, 0)) > 0
-              AND GREATEST(COALESCE(candidate_graph_nodes.saves, 0), COALESCE(EXCLUDED.saves, 0)) > 0
-              THEN ROUND((GREATEST(COALESCE(candidate_graph_nodes.repins, 0), COALESCE(EXCLUDED.repins, 0))::numeric / GREATEST(COALESCE(candidate_graph_nodes.saves, 0), COALESCE(EXCLUDED.saves, 0))::numeric) * 100, 2)
-            ELSE COALESCE(EXCLUDED.save_rate, candidate_graph_nodes.save_rate)
-          END) IS DISTINCT FROM candidate_graph_nodes.save_rate
-          OR COALESCE(NULLIF(EXCLUDED.domain, ''), candidate_graph_nodes.domain) IS DISTINCT FROM candidate_graph_nodes.domain
-          OR COALESCE(NULLIF(EXCLUDED.destination_url, ''), candidate_graph_nodes.destination_url) IS DISTINCT FROM candidate_graph_nodes.destination_url
-          OR (COALESCE(candidate_graph_nodes.is_product, FALSE) OR COALESCE(EXCLUDED.is_product, FALSE)) IS DISTINCT FROM candidate_graph_nodes.is_product
-          OR COALESCE(EXCLUDED.pin_created_at, candidate_graph_nodes.pin_created_at) IS DISTINCT FROM candidate_graph_nodes.pin_created_at
-          OR COALESCE(EXCLUDED.age_days, candidate_graph_nodes.age_days) IS DISTINCT FROM candidate_graph_nodes.age_days
-          OR COALESCE(NULLIF(EXCLUDED.provenance_engine, ''), candidate_graph_nodes.provenance_engine) IS DISTINCT FROM candidate_graph_nodes.provenance_engine
-          OR COALESCE(NULLIF(EXCLUDED.creator_username, ''), candidate_graph_nodes.creator_username) IS DISTINCT FROM candidate_graph_nodes.creator_username
-          OR COALESCE(NULLIF(EXCLUDED.creator_name, ''), candidate_graph_nodes.creator_name) IS DISTINCT FROM candidate_graph_nodes.creator_name;
-      `);
-    }
+          COALESCE(x.is_video, FALSE)`
+      : sql``;
+    const deepTypesSql = isDeep
+      ? sql`, aspect_ratio numeric, save_rate numeric, ocr_text text, daily_velocity numeric, individual_prod_score numeric, recgpt_transition_score numeric, sequence_role varchar, is_video boolean`
+      : sql``;
+
+    await execQuery(() => sql`
+      INSERT INTO candidate_graph_nodes (
+        seed_pin_id, candidate_pin_id, title, image_url, dominant_color,
+        saves, repins, domain, destination_url, is_product,
+        pin_created_at, age_days, creator_username, creator_name, provenance_engine, extracted_at${deepColsSql}
+      )
+      SELECT
+        x.seed_pin_id, x.candidate_pin_id, x.title, x.image_url,
+        COALESCE(NULLIF(x.dominant_color, ''), '#888888'),
+        x.saves, x.repins, x.domain, NULLIF(x.destination_url, ''),
+        COALESCE(x.is_product, FALSE),
+        NULLIF(TRIM(COALESCE(x.pin_created_at, '')), '')::timestamptz,
+        x.age_days, NULLIF(x.creator_username, ''), NULLIF(x.creator_name, ''),
+        COALESCE(NULLIF(x.provenance_engine, ''), 'P2P_TWO_TOWER'), NOW()${deepValsSql}
+      FROM (
+        SELECT * FROM jsonb_to_recordset(${jsonbParam(sql, chunk)}) AS raw(
+          seed_pin_id varchar, candidate_pin_id varchar, title text, image_url text, dominant_color varchar,
+          saves bigint, repins bigint, domain text, destination_url text, is_product boolean,
+          pin_created_at text, age_days numeric, creator_username varchar, creator_name varchar, provenance_engine varchar${deepTypesSql}
+        ) ORDER BY raw.seed_pin_id ASC, raw.candidate_pin_id ASC
+      ) x
+      ON CONFLICT (seed_pin_id, candidate_pin_id) DO UPDATE SET
+        ${setSql}
+      WHERE
+        ${whereSql};
+    `);
   }
 
   return { upsertedCount: prepared.length, batches: chunks.length };

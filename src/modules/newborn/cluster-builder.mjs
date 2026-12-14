@@ -24,8 +24,9 @@ import { parseStrictPositiveInt } from '../workspaces/entity-lifecycle.mjs';
 import {
   sanitizeNewbornClusterWireRow,
   listNewbornKeywordClusters,
-  getNewbornKeywordClusterById
-} from './cluster-wire-helpers.mjs';
+  getNewbornKeywordClusterById,
+  enrichClusterRemainingVolumes
+} from './cluster-builder-phase2.mjs';
 import {
   TREND_TABS,
   normalizeClusterTerm,
@@ -40,7 +41,6 @@ import {
   enrichKeywordsInterestVolumes,
   persistClusterExpansions
 } from './cluster-builder-enrichment.mjs';
-import { enrichClusterRemainingVolumes } from './cluster-builder-phase2.mjs';
 
 export {
   normalizeClusterTerm,

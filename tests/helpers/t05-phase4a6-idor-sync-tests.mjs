@@ -1,32 +1,36 @@
 /**
  * tests/helpers/t05-phase4a6-idor-sync-tests.mjs
  *
- * Suite 05: Phase 4A.6 P1-1 folder items IDOR, P1-2 WS1 adoption/slug match, and P3-1 implicit sync pause & expansion siblings.
+ * Suite 05: Phase 4A.6 closure — folder items IDOR, WS1 adoption/slug match, implicit sync pause,
+ * expansion siblings, and canonical protocol-relative & control-char wire-JSON URL sanitization sweep.
  */
 
 import assert from 'node:assert/strict';
 import { addKeyword } from '../../src/modules/keywords/settings.mjs';
 import { ensureFolderKeywordsLinkedTx } from '../../src/modules/keywords/campaign-enrollment.mjs';
+import { listKeywordExpansions } from '../../src/modules/keywords/expansion-engine.mjs';
+import { sanitizeHttpUrl } from '../../src/domain/wire-sanitizer.mjs';
+import { getKeywordDisplacedPins } from '../../src/modules/keywords/displaced-and-tombstones.mjs';
+import { listKeywords, getKeywordSERPComparison, fetchVisualSearchLens } from '../../src/modules/keywords/serp-dossier-service.mjs';
+import { fetchUniversalPinDossier } from '../../src/modules/pins/dossier-reader.mjs';
+import { buildFolderCrossoverMatrix } from '../../src/modules/keywords/folders-crossover-builders.mjs';
+import { getFolder, pruneFolderPins } from '../../src/modules/keywords/folders-crud.mjs';
 import {
-  TEST_API_KEY,
-  createMockSql,
-  makeTestApp,
-  withMockedGlobalFetch
-} from './mock-harness.mjs';
+  clearInterestVolumeCaches,
+  fetchPinterestTrendsPopularPins,
+  fetchPinterestTrends,
+  fetchKeywordRelatedInterests
+} from '../../src/modules/keywords/trends-service.mjs';
+import { createMockSql, withMockedGlobalFetch } from './mock-harness.mjs';
+import { TWO_WS, wsHeaders, jsonRes, withApp } from './t05-quotas-crossover-tests.mjs';
 
 export async function runPhase4A6FolderItemsIdorTests() {
-  const wsRows = [
-    { id: 1, name: 'Default', slug: 'default', icon: 'briefcase', is_default: true, campaign_count: 1 },
-    { id: 2, name: 'WS2', slug: 'ws-2', icon: 'flame', is_default: false, campaign_count: 1 }
-  ];
   let kfiInsertCount = 0;
   const idorSql = createMockSql((q, vals) => {
-    if (/FROM workspaces w/i.test(q)) return wsRows;
+    if (/FROM workspaces w/i.test(q)) return TWO_WS;
     if (/FROM keyword_folders/i.test(q)) return [{ id: 21, name: 'WS2 Folder', workspace_id: 2, metadata: {} }];
     if (/WITH kw_workspaces AS|BOOL_OR\(wid\s*=/i.test(q)) {
-      const kid = Number(vals[0]);
-      // kid=501 owned by WS1 only; kid=502 owned by WS2
-      return kid === 502 ? [{ owned: true, other_workspace_count: 0 }] : [{ owned: false, other_workspace_count: 1 }];
+      return Number(vals[0]) === 502 ? [{ owned: true, other_workspace_count: 0 }] : [{ owned: false, other_workspace_count: 1 }];
     }
     if (/INSERT INTO keyword_folder_items/i.test(q)) {
       kfiInsertCount += 1;
@@ -34,27 +38,21 @@ export async function runPhase4A6FolderItemsIdorTests() {
     }
     return [];
   });
-  const app = makeTestApp({ sql: idorSql });
-  try {
-    const ws2Headers = { 'x-api-key': TEST_API_KEY, 'x-workspace-id': '2', 'content-type': 'application/json' };
-    // Retired POST /api/folders/items is no longer mounted (returns 404 NOT_FOUND)
-    assert.equal((await app.inject({ method: 'POST', url: '/api/folders/items', headers: ws2Headers, payload: JSON.stringify({ folder_id: 21, keyword_id: 501 }) })).statusCode, 404);
-    // Foreign single keyword_id -> 404 on canonical /api/folders/:id/items
-    assert.equal((await app.inject({ method: 'POST', url: '/api/folders/21/items', headers: ws2Headers, payload: JSON.stringify({ keyword_id: 501 }) })).statusCode, 404);
-    // Mixed batch containing 1 foreign ID -> 404
-    assert.equal((await app.inject({ method: 'POST', url: '/api/folders/21/items', headers: ws2Headers, payload: JSON.stringify({ keyword_ids: [502, 501] }) })).statusCode, 404);
-    // Invalid non-positive keyword_id -> 400
-    assert.equal((await app.inject({ method: 'POST', url: '/api/folders/21/items', headers: ws2Headers, payload: JSON.stringify({ keyword_id: -5 }) })).statusCode, 400);
-    assert.equal((await app.inject({ method: 'POST', url: '/api/folders/21/items', headers: ws2Headers, payload: JSON.stringify({ keyword_ids: ['abc'] }) })).statusCode, 400);
+  await withApp({ sql: idorSql }, async (app) => {
+    const post = (url, payload) => app.inject({ method: 'POST', url, headers: wsHeaders(2), payload: JSON.stringify(payload) });
+    // Retired POST /api/folders/items (404), foreign single/mixed IDs (404), invalid IDs (400)
+    assert.equal((await post('/api/folders/items', { folder_id: 21, keyword_id: 501 })).statusCode, 404);
+    assert.equal((await post('/api/folders/21/items', { keyword_id: 501 })).statusCode, 404);
+    assert.equal((await post('/api/folders/21/items', { keyword_ids: [502, 501] })).statusCode, 404);
+    assert.equal((await post('/api/folders/21/items', { keyword_id: -5 })).statusCode, 400);
+    assert.equal((await post('/api/folders/21/items', { keyword_ids: ['abc'] })).statusCode, 400);
     assert.equal(kfiInsertCount, 0, 'Rejected IDOR/invalid requests must perform 0 keyword_folder_items writes');
 
     // Owned keyword_id & keyword_ids -> 200
-    assert.equal((await app.inject({ method: 'POST', url: '/api/folders/21/items', headers: ws2Headers, payload: JSON.stringify({ keyword_id: 502 }) })).statusCode, 200);
-    assert.equal((await app.inject({ method: 'POST', url: '/api/folders/21/items', headers: ws2Headers, payload: JSON.stringify({ keyword_ids: [502] }) })).statusCode, 200);
+    assert.equal((await post('/api/folders/21/items', { keyword_id: 502 })).statusCode, 200);
+    assert.equal((await post('/api/folders/21/items', { keyword_ids: [502] })).statusCode, 200);
     assert.equal(kfiInsertCount, 2);
-  } finally {
-    await app.close();
-  }
+  });
 }
 
 export async function runPhase4A6Ws1AdoptionSlugTests() {
@@ -62,15 +60,8 @@ export async function runPhase4A6Ws1AdoptionSlugTests() {
   const ops = [];
   const enrollSql = createMockSql((q, vals) => {
     if (/SELECT id, keyword\s+FROM tracked_keywords/i.test(q)) return [{ id: 601, keyword: 'autumn pie' }];
-    if (/INSERT INTO workspace_keywords/i.test(q)) {
-      ops.push(`ws_${vals[0]}_kw_${vals[1]}`);
-      return [];
-    }
-    if (/INSERT INTO keyword_folder_items/i.test(q)) {
-      const kid = vals.length >= 3 ? vals[2] : vals[1];
-      ops.push(`link_fid_${vals[0]}_kw_${kid}`);
-      return [];
-    }
+    if (/INSERT INTO workspace_keywords/i.test(q)) { ops.push(`ws_${vals[0]}_kw_${vals[1]}`); return []; }
+    if (/INSERT INTO keyword_folder_items/i.test(q)) { ops.push(`link_fid_${vals[0]}_kw_${vals.length >= 3 ? vals[2] : vals[1]}`); return []; }
     return [];
   });
   const linked = await ensureFolderKeywordsLinkedTx(enrollSql, { folderId: 21, workspaceId: 2, keywords: ['autumn pie'] });
@@ -82,30 +73,23 @@ export async function runPhase4A6Ws1AdoptionSlugTests() {
     if (/SELECT id, keyword, canonical_keyword, category\s+FROM tracked_keywords/i.test(q)) {
       return [{
         id: 602, keyword: 'ws2 secret cake', canonical_keyword: 'ws2-secret-cake', category: 'Food', is_active: true,
-        target_pin_count: 25, inspection_mode: 'top_pins',
-        top_pin_title: 'WS2 Private Top', avg_daily_velocity: 77
+        target_pin_count: 25, inspection_mode: 'top_pins', top_pin_title: 'WS2 Private Top', avg_daily_velocity: 77
       }];
     }
     if (/SELECT id FROM keyword_folders WHERE workspace_id =/i.test(q)) return [{ id: 10 }];
     return [];
   });
   const adopted = await addKeyword(ws1AdoptSql, { keyword: 'ws2-secret-cake', workspaceId: 1 }, { workspaceId: 1, autoLinkDefaultFolder: true });
-  assert.equal(adopted.id, 602);
-  assert.equal(adopted.top_pin_title, undefined);
-  assert.equal(adopted.avg_daily_velocity, undefined);
+  assert.deepEqual([adopted.id, adopted.top_pin_title, adopted.avg_daily_velocity], [602, undefined, undefined]);
   assert.ok(ws1AdoptSql.calls.some((c) => /canonical_keyword =/i.test(c.sql)));
   assert.ok(ws1AdoptSql.calls.some((c) => /INSERT INTO workspace_keywords/i.test(c.sql) && c.values.includes(1) && c.values.includes(602)));
   assert.ok(ws1AdoptSql.calls.some((c) => /INSERT INTO keyword_folder_items/i.test(c.sql) && c.values.includes(10) && c.values.includes(602)));
 }
 
 export async function runPhase4A6ImplicitSyncAndExpansionTests() {
-  const wsRows = [
-    { id: 1, name: 'Default', slug: 'default', icon: 'briefcase', is_default: true, campaign_count: 2 },
-    { id: 2, name: 'WS2', slug: 'ws-2', icon: 'flame', is_default: false, campaign_count: 1 }
-  ];
   let linkedFoldersResponse = [{ id: 31, serp_crawl_enabled: false, metadata: {} }];
   const syncImplicitSql = createMockSql((q, vals) => {
-    if (/FROM workspaces w/i.test(q)) return wsRows;
+    if (/FROM workspaces w/i.test(q)) return TWO_WS;
     if (/WITH kw_workspaces AS|BOOL_OR\(wid\s*=/i.test(q)) {
       return Number(vals[0]) === 801 ? [{ owned: true, other_workspace_count: 0 }] : [{ owned: false, other_workspace_count: 1 }];
     }
@@ -113,12 +97,8 @@ export async function runPhase4A6ImplicitSyncAndExpansionTests() {
     if (/popular_pins/i.test(q)) {
       return [{
         popular_pins: [{
-          title: 'Pop &amp; Trend',
-          image_url: 'java&#x09;script:alert(1)',
-          destination_url: '//evil.example.com/x',
-          board_url: '/chef/ok-board/',
-          url: '/api/admin',
-          link: '&#106;avascript:alert(2)'
+          title: 'Pop &amp; Trend', image_url: 'java&#x09;script:alert(1)', destination_url: '//evil.example.com/x',
+          board_url: '/chef/ok-board/', url: '/api/admin', link: '&#106;avascript:alert(2)'
         }]
       }];
     }
@@ -126,69 +106,224 @@ export async function runPhase4A6ImplicitSyncAndExpansionTests() {
     return [];
   });
 
-  const app = makeTestApp({ sql: syncImplicitSql, env: { GITHUB_TOKEN: 'ghp_tok', GITHUB_REPOSITORY: 'owner/repo' } });
   let outbound = 0;
-  try {
+  await withApp({ sql: syncImplicitSql, env: { GITHUB_TOKEN: 'ghp_tok', GITHUB_REPOSITORY: 'owner/repo' } }, async (app) => {
     await withMockedGlobalFetch(
       async (url) => {
         const u = String(url);
         if (u.includes('trends.pinterest.com/term_images')) {
-          return new Response(JSON.stringify({
-            autumn: [
-              'java&#x09;script:alert(1)',
-              '//evil.example.com/x',
-              '&#106;avascript:alert(2)',
-              '//i.pinimg.com/236x/ok/autumn.jpg'
-            ]
-          }), { status: 200, headers: { 'content-type': 'application/json' } });
+          return jsonRes({ autumn: ['java&#x09;script:alert(1)', '//evil.example.com/x', '&#106;avascript:alert(2)', '//i.pinimg.com/236x/ok/autumn.jpg'] });
         }
-        if (u.includes('trends.pinterest.com')) {
-          return new Response(JSON.stringify([{ term: 'autumn', counts: [50, 80], hasPrediction: false }]), { status: 200, headers: { 'content-type': 'application/json' } });
-        }
+        if (u.includes('trends.pinterest.com')) return jsonRes([{ term: 'autumn', counts: [50, 80], hasPrediction: false }]);
         outbound += 1;
         return new Response(null, { status: 204 });
       },
       async () => {
-        const h1 = { 'x-api-key': TEST_API_KEY, 'x-workspace-id': '1', 'content-type': 'application/json' };
+        const post1 = (url, payload) => app.inject({ method: 'POST', url, headers: wsHeaders(1), payload: JSON.stringify(payload) });
         // Implicit folder with serp_crawl_enabled=false -> 409 in both fleet & direct
         for (const execution_mode of ['fleet', 'direct']) {
-          const r = await app.inject({ method: 'POST', url: '/api/keywords/sync', headers: h1, payload: JSON.stringify({ keyword_id: 801, execution_mode }) });
-          assert.equal(r.statusCode, 409);
-          assert.equal(r.json().error, 'CAMPAIGN_SERP_CRAWL_DISABLED');
+          const r = await post1('/api/keywords/sync', { keyword_id: 801, execution_mode });
+          assert.deepEqual([r.statusCode, r.json().error], [409, 'CAMPAIGN_SERP_CRAWL_DISABLED']);
         }
-        // Implicit folder with metadata pause -> 409 FOLDER_CRAWLING_PAUSED
+        // Implicit folder with metadata pause -> 409 FOLDER_CRAWLING_PAUSED; force: true -> 202
         linkedFoldersResponse = [{ id: 32, serp_crawl_enabled: true, metadata: { pause_crawlers: true } }];
-        const rMeta = await app.inject({ method: 'POST', url: '/api/keywords/sync', headers: h1, payload: JSON.stringify({ keyword_id: 801, execution_mode: 'fleet' }) });
-        assert.equal(rMeta.statusCode, 409);
-        assert.equal(rMeta.json().error, 'FOLDER_CRAWLING_PAUSED');
-        assert.equal(outbound, 0);
-
-        // force: true bypasses -> 202
-        const rForce = await app.inject({ method: 'POST', url: '/api/keywords/sync', headers: h1, payload: JSON.stringify({ keyword_id: 801, execution_mode: 'fleet', force: true }) });
-        assert.equal(rForce.statusCode, 202);
+        const rMeta = await post1('/api/keywords/sync', { keyword_id: 801, execution_mode: 'fleet' });
+        assert.deepEqual([rMeta.statusCode, rMeta.json().error, outbound], [409, 'FOLDER_CRAWLING_PAUSED', 0]);
+        assert.equal((await post1('/api/keywords/sync', { keyword_id: 801, execution_mode: 'fleet', force: true })).statusCode, 202);
         assert.equal(outbound, 1);
 
         // POST /api/keywords/expansions/route rejects foreign tracked_keyword_id (404) and invalid (400)
-        const rExp404 = await app.inject({ method: 'POST', url: '/api/keywords/expansions/route', headers: h1, payload: JSON.stringify({ expansion_ids: [1], tracked_keyword_id: 999 }) });
-        assert.equal(rExp404.statusCode, 404);
-        const rExp400 = await app.inject({ method: 'POST', url: '/api/keywords/expansions/route', headers: h1, payload: JSON.stringify({ expansion_ids: [1], tracked_keyword_id: 'bad' }) });
-        assert.equal(rExp400.statusCode, 400);
+        assert.equal((await post1('/api/keywords/expansions/route', { expansion_ids: [1], tracked_keyword_id: 999 })).statusCode, 404);
+        assert.equal((await post1('/api/keywords/expansions/route', { expansion_ids: [1], tracked_keyword_id: 'bad' })).statusCode, 400);
 
         // GET /api/keywords/trends sanitizes term_images collage into 736x i.pinimg.com popular_pins & never reads wk.popular_pins
-        const rTrends = await app.inject({ method: 'GET', url: '/api/keywords/trends?term=autumn', headers: { 'x-api-key': TEST_API_KEY, 'x-workspace-id': '1' } });
+        const rTrends = await app.inject({ method: 'GET', url: '/api/keywords/trends?term=autumn', headers: wsHeaders(1) });
         assert.equal(rTrends.statusCode, 200);
         const trendsBody = rTrends.json();
         assert.equal(/javascript:|evil\.example\.com/i.test(JSON.stringify(trendsBody)), false);
         const pop = trendsBody.popular_pins?.[0];
         assert.ok(pop);
-        assert.equal(pop.pin_id, '');
-        assert.equal(pop.source, 'trends_collage');
-        assert.equal(pop.image_url, 'https://i.pinimg.com/736x/ok/autumn.jpg');
-        assert.equal(pop.link, 'https://www.pinterest.com/search/pins/?q=autumn');
+        assert.deepEqual([pop.pin_id, pop.source, pop.image_url, pop.link], ['', 'trends_collage', 'https://i.pinimg.com/736x/ok/autumn.jpg', 'https://www.pinterest.com/search/pins/?q=autumn']);
         assert.equal(syncImplicitSql.calls.some((c) => /popular_pins/i.test(c.sql)), false, 'Trends route must not read legacy workspace_keywords.popular_pins');
       }
     );
-  } finally {
-    await app.close();
+  });
+}
+
+export async function runPhase4A6WireUrlSweepTests() {
+  // 1. Canonical sanitizeHttpUrl rules
+  assert.equal(sanitizeHttpUrl('//i.pinimg.com/736x/a.jpg'), 'https://i.pinimg.com/736x/a.jpg');
+  assert.equal(sanitizeHttpUrl('//www.pinterest.co.uk/chef/board/', { allowRelative: true }), 'https://www.pinterest.co.uk/chef/board/');
+  for (const [u, opts] of [
+    ['//evil.example.com/xss.jpg'], ['//pinterest.co.evil.io/x'], ['/\\evil.example.com/x', { allowRelative: true }],
+    ['java&#x09;script:alert(1)'], ['https://example.com/"onclick=alert(1)']
+  ]) {
+    assert.equal(sanitizeHttpUrl(u, opts), '');
   }
+  assert.equal(sanitizeHttpUrl('/ideas/matcha/123/', { allowRelative: true }), '/ideas/matcha/123/');
+
+  const xssCtrl = 'java&#x09;script:alert(1)';
+  const evilProto = '//evil.example.com/xss.png';
+  const goodCdn = '//i.pinimg.com/736x/good.jpg';
+  const goodCdnHttps = 'https://i.pinimg.com/736x/good.jpg';
+  const assertNoDanger = (obj, msg) => assert.equal(/javascript:|evil\.example\.com/i.test(JSON.stringify(obj)), false, msg);
+
+  // 2. serp-dossier-service + displaced-and-tombstones
+  const serpXssSql = createMockSql((q) => {
+    if (/WITH kw_workspaces AS|BOOL_OR\(wid\s*=/i.test(q)) return [{ owned: true, other_workspace_count: 0 }];
+    if (/WITH visible_links/i.test(q)) return [{ owned: true, anchor_ts: '2026-12-01T00:00:00.000Z' }];
+    if (/FROM keyword_serp_positions ksp/i.test(q)) {
+      return [{
+        pin_id: '900000000101', title: 'A &amp; B', destination_url: evilProto, image_url: goodCdn,
+        visual_annotations: [{ name: 'Tag &amp; 1', url: xssCtrl, link: '/ideas/ok/1/' }],
+        annotations: [{ name: 'Disp &amp; 1', url: evilProto, link: '/ideas/ok/2/' }],
+        metadata: { pinner: { username: 'u', image_small_url: xssCtrl } }
+      }];
+    }
+    return [];
+  });
+  const dispOut = await getKeywordDisplacedPins(serpXssSql, 77, { workspaceId: 1 });
+  assert.deepEqual([dispOut.pins[0].image_url, dispOut.pins[0].annotations[0].url, dispOut.pins[0].annotations[0].link], [goodCdnHttps, undefined, '/ideas/ok/2/']);
+
+  // 3. folders-crossover-pins (via buildFolderCrossoverMatrix)
+  const crossoverOut = await buildFolderCrossoverMatrix({
+    sql: createMockSql(() => []), folder: { id: 10, name: 'Test', workspace_id: 1, created_at: new Date().toISOString() },
+    folderKeywords: [{ id: 1, keyword: 'matcha' }], totalKeywords: 1,
+    pinRows: [{
+      pin_id: '900000000102', title: 'Pin &amp; Co', image_url: evilProto, destination_url: xssCtrl,
+      domain: 'example.com', save_count: 200, daily_save_velocity: 10,
+      rankings: [{ keyword_id: 1, keyword: 'matcha', rank_position: 1, is_displaced: false }],
+      visual_annotations: [{ name: 'Matcha', url: xssCtrl, link: '/ideas/matcha/1/' }]
+    }],
+    displacedRows: [], capsuleRows: [], repinWindowRows: []
+  });
+  const cp0 = crossoverOut.all_pins[0];
+  assert.deepEqual([cp0.image_url, cp0.destination_url, cp0.visual_annotations[0].url, cp0.visual_annotations[0].link], ['', '', undefined, '/ideas/matcha/1/']);
+
+  // 4. folders-read (getFolder) & folders-pruning (pruneFolderPins dry-run)
+  const folderReadSql = createMockSql((q) => {
+    if (/top_pin_image/i.test(q)) return [{ folder_item_id: 1, folder_id: 10, keyword_id: 5, keyword: 'tea &amp; cake', top_pin_title: 'Top &amp; Tea', top_pin_image: evilProto }];
+    if (/FROM keyword_folders/i.test(q)) return [{ id: 10, name: 'F1', workspace_id: 1, metadata: {} }];
+    if (/FROM keyword_folder_items i/i.test(q)) {
+      return [{ keyword_id: 5, pin_id: '900000000103', title: 'Prune &amp; Pin', image_url: xssCtrl, save_count: 0, repin_count: 0, daily_save_velocity: 0 }];
+    }
+    return [];
+  });
+  const folderDetail = await getFolder(folderReadSql, 10, { workspaceId: 1 });
+  assert.deepEqual([folderDetail.items[0].keyword, folderDetail.items[0].top_pin_title, folderDetail.items[0].top_pin_image], ['tea & cake', 'Top & Tea', '']);
+  const pruneDry = await pruneFolderPins(folderReadSql, 10, { dry_run: true, max_saves: 10 }, { workspaceId: 1 });
+  assert.deepEqual([pruneDry.sample_pins[0].title, pruneDry.sample_pins[0].image_url], ['Prune & Pin', '']);
+
+  // 5. serp-visual-lens (fetchVisualSearchLens): sanitizes DB cache hit AND subsequent L1 cache hit
+  const lensSql = createMockSql((q) => {
+    if (/FROM pin_visual_search_cache/i.test(q)) {
+      return [{ matches: [{ pin_id: '900000000104', title: 'Lens &amp; Match', image_url: evilProto, destination_url: xssCtrl }], updated_at: new Date().toISOString() }];
+    }
+    if (/FROM universal_master_pins/i.test(q)) {
+      return [{ pin_id: '900000000199', title: 'Seed &amp; Pin', image_url: xssCtrl, domain: 'example.com', save_count: 50 }];
+    }
+    return [];
+  });
+  const lensDbHit = await fetchVisualSearchLens(lensSql, '900000000199', null, null);
+  assert.deepEqual([lensDbHit.seed_pin.title, lensDbHit.seed_pin.image_url, lensDbHit.matches[0].title, lensDbHit.matches[0].image_url, lensDbHit.matches[0].destination_url], ['Seed & Pin', null, 'Lens & Match', '', '']);
+  const lensL1Hit = await fetchVisualSearchLens(lensSql, '900000000199', null, null);
+  assert.deepEqual([lensL1Hit.seed_pin.image_url, lensL1Hit.matches[0].image_url], [null, '']);
+
+  // 6. expansion-engine (listKeywordExpansions)
+  const expReadSql = createMockSql(() => [
+    { id: 1, display_label: 'Iced &amp; Matcha', idea_url: evilProto, image_url: goodCdn, metadata: { board_url: '/ideas/matcha/1/', url: '/rel/not-allowed', link: xssCtrl, idea_url: '/\\evil', image_url: evilProto, thumbnail_url: goodCdn } },
+    { id: 2, display_label: 'Hot Matcha', idea_url: '/ideas/hot-matcha/2/', image_url: xssCtrl, metadata: {} }
+  ]);
+  const expRows = await listKeywordExpansions(expReadSql, { workspaceId: 1 });
+  assert.deepEqual(
+    [expRows[0].display_label, expRows[0].idea_url, expRows[0].image_url, expRows[0].metadata.board_url, expRows[0].metadata.url, expRows[0].metadata.link, expRows[0].metadata.idea_url, expRows[0].metadata.image_url, expRows[0].metadata.thumbnail_url, expRows[1].idea_url, expRows[1].image_url],
+    ['Iced & Matcha', null, goodCdnHttps, '/ideas/matcha/1/', undefined, undefined, undefined, undefined, goodCdnHttps, '/ideas/hot-matcha/2/', null]
+  );
+
+  // 7. unified pin dossier (fetchUniversalPinDossier)
+  const makeProtoDossierSql = (boardUrlVal) => createMockSql((q) => {
+    if (/WITH kw_workspaces AS|BOOL_OR\(wid\s*=/i.test(q)) return [{ owned: true, other_workspace_count: 0 }];
+    if (/WITH visible_links/i.test(q)) return [{ owned: true, anchor_ts: '2026-12-01T00:00:00.000Z' }];
+    if (/FROM universal_master_pins/i.test(q)) {
+      return [{ pin_id: '900111222444', title: 'Proto Test', image_url: goodCdnHttps, destination_url: evilProto, creator_username: '', metadata: { board_url: boardUrlVal } }];
+    }
+    return [];
+  });
+  const dProtoEvil = await fetchUniversalPinDossier({ sql: makeProtoDossierSql(evilProto), pinId: '900111222444', workspaceId: 1, focusedKeywordId: 77 });
+  assert.deepEqual([dProtoEvil.creative.image_url, dProtoEvil.creative.destination_url, dProtoEvil.creative.board_url], [goodCdnHttps, '', null]);
+  const dProtoOk = await fetchUniversalPinDossier({ sql: makeProtoDossierSql('//www.pinterest.com/chef/board/'), pinId: '900111222444', workspaceId: 1, focusedKeywordId: 77 });
+  assert.equal(dProtoOk.creative.board_url, 'https://www.pinterest.com/chef/board/');
+
+  // 8. #82 Regression: listKeywords & getKeywordSERPComparison
+  const kwMetaXssSql = createMockSql((q) => {
+    if (/WITH kw_workspaces AS|BOOL_OR\(wid\s*=/i.test(q)) return [{ owned: true, other_workspace_count: 0 }];
+    if (/WITH paged_keywords/i.test(q)) {
+      return [{ id: 91, keyword: 'autumn recipes', top_pin_title: 'Pie &amp; Cider', top_pin_image: evilProto, metadata: { image_url: xssCtrl, url: evilProto, thumbnail_url: 'javascript:alert(1)', safe_img: 'ok' } }];
+    }
+    return [];
+  });
+  const listSan = await listKeywords(kwMetaXssSql, { workspaceId: 1 });
+  assert.deepEqual([listSan[0].top_pin_title, listSan[0].top_pin_image, listSan[0].metadata.image_url, listSan[0].metadata.url, listSan[0].metadata.thumbnail_url], ['Pie & Cider', '', undefined, undefined, undefined]);
+
+  const cmpSan = await getKeywordSERPComparison(kwMetaXssSql, 91, {
+    id: 91, keyword: 'autumn recipes', top_pin_title: 'Soup &amp; Bread', top_pin_image: xssCtrl,
+    popular_pins: [{ title: 'Pop &amp; Soup', image_url: xssCtrl, link: 'javascript:alert(1)' }],
+    metadata: { image_url: xssCtrl, url: evilProto, last_dropped_pins: [{ image_url: evilProto, destination_url: xssCtrl }] }
+  }, { workspaceId: 1 });
+  assertNoDanger(cmpSan, `SERP comparison must emit 0 dangerous URLs, got: ${JSON.stringify(cmpSan)}`);
+  assert.deepEqual([cmpSan.keyword.top_pin_title, cmpSan.keyword.top_pin_image], ['Soup & Bread', '']);
+
+  // 9. #82 Regression: trends_cache.payload, ideas_pivots, related-interests, collage_images & popular_pins
+  clearInterestVolumeCaches();
+  const cachedTrendsSql = createMockSql((q) => {
+    if (/FROM trends_cache/i.test(q) && /cache_kind\s*=\s*'term_images'/i.test(q)) {
+      return [{ payload: { images: [xssCtrl, evilProto, goodCdn] }, expires_at: new Date(Date.now() + 600_000).toISOString() }];
+    }
+    if (/FROM trends_cache/i.test(q)) {
+      return [{
+        payload: {
+          success: true, term: 'xss trend',
+          ideas_pivots: [{ label: 'Bad &amp; Pivot', full_name: 'Bad Pivot', url: 'javascript:alert(1)', id: 'javascript:alert(1)' }],
+          collage_images: [xssCtrl, evilProto, goodCdn],
+          popular_pins: [{ pin_id: '123456789012', title: 'Bad &amp; Pin', image_url: xssCtrl, link: evilProto }]
+        },
+        expires_at: new Date(Date.now() + 600_000).toISOString()
+      }];
+    }
+    return [];
+  });
+  const trCached = await fetchPinterestTrends('xss trend', 'US', false, { sql: cachedTrendsSql });
+  assertNoDanger(trCached);
+  assert.deepEqual([trCached.ideas_pivots[0].url, trCached.ideas_pivots[0].id, trCached.collage_images], ['', '', [goodCdnHttps]]);
+
+  const popCached = await fetchPinterestTrendsPopularPins(cachedTrendsSql, 'xss trend', 'US', false);
+  assertNoDanger(popCached);
+  assert.deepEqual([popCached.cached, popCached.source, popCached.popular_pins.length, popCached.popular_pins[0].pin_id, popCached.popular_pins[0].image_url, popCached.popular_pins[0].link, popCached.collage_images], [true, 'trends_collage', 1, '', goodCdnHttps, 'https://www.pinterest.com/search/pins/?q=xss%20trend', [goodCdnHttps]]);
+
+  const popLive = await withMockedGlobalFetch(
+    async () => jsonRes({ 'live xss': [xssCtrl, evilProto, goodCdn] }),
+    () => fetchPinterestTrendsPopularPins(null, 'live xss', 'US', true)
+  );
+  assertNoDanger(popLive);
+  assert.deepEqual([popLive.source, popLive.popular_pins.length, popLive.popular_pins[0].pin_id, popLive.popular_pins[0].image_url, popLive.popular_pins[0].link], ['trends_collage', 1, '', goodCdnHttps, 'https://www.pinterest.com/search/pins/?q=live%20xss']);
+
+  clearInterestVolumeCaches();
+  const relIntOut = await withMockedGlobalFetch(
+    async () => jsonRes({
+      resource_response: {
+        data: {
+          id: '777', key: 'matcha', url_name: 'matcha', internal_search_count: 5000,
+          seo_breadcrumbs: [{ name: 'Food' }],
+          seo_related_interests: [{ name: 'Tea', key: 'tea', id: '778', url: 'javascript:alert(1)' }],
+          ideas_klp_pivots: [
+            { pivot_display_text: 'Bad', pivot_full_name: 'Bad Pivot', pivot_url: 'javascript:alert(1)' },
+            { pivot_display_text: 'Good', pivot_full_name: 'Iced Matcha', pivot_url: '/ideas/iced-matcha/779/' }
+          ]
+        }
+      }
+    }),
+    () => fetchKeywordRelatedInterests('matcha', 'both', { force: true })
+  );
+  assertNoDanger(relIntOut);
+  assert.equal(relIntOut.additions.find((a) => a.annotation === 'Iced Matcha')?.link, 'https://www.pinterest.com/ideas/iced-matcha/779/');
 }

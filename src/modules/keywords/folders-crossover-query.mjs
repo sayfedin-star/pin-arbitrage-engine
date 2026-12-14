@@ -2,7 +2,7 @@
  * Server-Driven Campaign Overview Filter, Sort, Pagination & Lean Wire Projection
  * (`src/modules/keywords/folders-crossover-query.mjs`)
  *
- * Pure Layer-4 helper (< 330 LOC) slicing a cached base campaign snapshot in < 2ms
+ * Pure Layer-4 helper (< 400 LOC) slicing a cached base campaign snapshot in < 2ms
  * while enforcing the strict < 65 KiB wire budget for standard 25-pin pages.
  */
 
@@ -11,35 +11,28 @@ import { normalizeTagLemma, STOPWORDS } from './folders-crossover-helpers.mjs';
 
 const VALID_CROSSOVER_WINDOWS = Object.freeze(['24h', '3d', 'all']);
 const VALID_CROSSOVER_SORTS = Object.freeze([
-  'velocity_desc',
-  'repins_24h_desc',
-  'saves_desc',
-  'saves_asc',
-  'pin_age_asc',
-  'pin_age_desc',
-  'folder_age_desc',
-  'folder_age_asc',
-  'rank_asc',
-  'overlap_desc',
-  'title_asc'
+  'velocity_desc', 'repins_24h_desc', 'saves_desc', 'saves_asc',
+  'pin_age_asc', 'pin_age_desc', 'folder_age_desc', 'folder_age_asc',
+  'rank_asc', 'overlap_desc', 'title_asc'
 ]);
 
 const SCOPE_ALIASES = Object.freeze({
   all: 'all',
-  active: 'active_only',
-  active_only: 'active_only',
-  vault: 'vault_only',
-  vault_only: 'vault_only',
-  displaced: 'vault_only',
-  displaced_vault: 'vault_only',
-  tracked: 'tracked_only',
-  tracked_only: 'tracked_only',
-  super: 'super_only',
-  super_only: 'super_only',
-  newborn: 'newborn_only',
-  newborn_only: 'newborn_only',
-  related: 'related_only',
-  related_only: 'related_only'
+  active: 'active_only', active_only: 'active_only',
+  vault: 'vault_only', vault_only: 'vault_only', displaced: 'vault_only', displaced_vault: 'vault_only',
+  tracked: 'tracked_only', tracked_only: 'tracked_only',
+  super: 'super_only', super_only: 'super_only',
+  newborn: 'newborn_only', newborn_only: 'newborn_only',
+  related: 'related_only', related_only: 'related_only'
+});
+
+const SCOPE_PREDICATES = Object.freeze({
+  active_only: (p) => Boolean(p.has_active_rank) && !p.is_deleted,
+  vault_only: (p) => !p.has_active_rank && Boolean(p.has_vault_rank),
+  tracked_only: (p) => !p.has_active_rank && !p.has_vault_rank && Boolean(p.is_tracked_pin),
+  super_only: (p) => Boolean(p.is_super_pin) || (p.overlap_count || 0) >= 2,
+  newborn_only: (p) => Boolean(p.is_newborn_tracked),
+  related_only: (p) => Array.isArray(p.tracked_sources) && p.tracked_sources.includes('related')
 });
 
 const DEFAULT_PAGE_SIZE = 25;
@@ -97,7 +90,6 @@ export function parseCrossoverQueryOptions(rawParams = {}) {
   const page = parsePositiveIntOrDefault(getParam(rawParams, 'page'), 1, { min: 1, max: 10000 });
   const rawPageSize = getParam(rawParams, 'page_size') ?? getParam(rawParams, 'pageSize') ?? getParam(rawParams, 'limit');
   const pageSize = parsePositiveIntOrDefault(rawPageSize, DEFAULT_PAGE_SIZE, { min: 1, max: MAX_PAGE_SIZE });
-
   const q = String(getParam(rawParams, 'q') ?? getParam(rawParams, 'search') ?? '').trim();
 
   const rawTagParam = getParam(rawParams, 'tag') ?? getParam(rawParams, 'tags');
@@ -117,35 +109,15 @@ export function parseCrossoverQueryOptions(rawParams = {}) {
   const linkless = parseBoolParam(getParam(rawParams, 'linkless') ?? getParam(rawParams, 'vacuum') ?? getParam(rawParams, 'only_vacuum_pins'));
 
   const cacheSuffix = [
-    `w=${winStr}`,
-    `sc=${scope.toLowerCase()}`,
-    `so=${sort}`,
-    `p=${page}`,
-    `ps=${pageSize}`,
-    `q=${q.toLowerCase()}`,
-    `t=${tags.map((x) => x.toLowerCase()).sort().join(',')}`,
-    `tm=${tagMode}`,
-    `d=${domain}`,
-    `c=${creator}`,
+    `w=${winStr}`, `sc=${scope.toLowerCase()}`, `so=${sort}`, `p=${page}`, `ps=${pageSize}`,
+    `q=${q.toLowerCase()}`, `t=${tags.map((x) => x.toLowerCase()).sort().join(',')}`,
+    `tm=${tagMode}`, `d=${domain}`, `c=${creator}`,
     `f=${surging24h ? 1 : 0}${fresh14d ? 1 : 0}${youngDomains ? 1 : 0}${linkless ? 1 : 0}`
   ].join('|');
 
   return {
-    window: winStr,
-    scope,
-    sort,
-    page,
-    pageSize,
-    q,
-    tags,
-    tagMode,
-    domain,
-    creator,
-    surging24h,
-    fresh14d,
-    youngDomains,
-    linkless,
-    cacheSuffix
+    window: winStr, scope, sort, page, pageSize, q, tags, tagMode,
+    domain, creator, surging24h, fresh14d, youngDomains, linkless, cacheSuffix
   };
 }
 
@@ -159,20 +131,25 @@ function normTagText(raw) {
   return String(raw || '').toLowerCase().replace(/[^a-z0-9 ]/g, ' ').replace(/ {2,}/g, ' ').trim();
 }
 
+function expandNormalizedTagVariants(raw) {
+  const s = normTagText(raw);
+  if (!s) return [];
+  const variants = [s];
+  const lem = normalizeTagLemma(s);
+  if (lem && lem !== s) variants.push(lem);
+  const stripped = s.split(' ').filter((w) => w.length >= 2 && !STOPWORDS.has(w)).join(' ');
+  if (stripped && stripped !== s) {
+    variants.push(stripped);
+    const strippedLem = normalizeTagLemma(stripped);
+    if (strippedLem && strippedLem !== stripped) variants.push(strippedLem);
+  }
+  return variants;
+}
+
 function buildNormalizedTagSet(pin) {
   const out = new Set();
   for (const va of (Array.isArray(pin?.visual_annotations) ? pin.visual_annotations : [])) {
-    const s = normTagText(vaLabel(va));
-    if (!s) continue;
-    out.add(s);
-    const lem = normalizeTagLemma(s);
-    if (lem) out.add(lem);
-    const stripped = s.split(' ').filter((w) => w.length >= 2 && !STOPWORDS.has(w)).join(' ');
-    if (stripped) {
-      out.add(stripped);
-      const strippedLem = normalizeTagLemma(stripped);
-      if (strippedLem) out.add(strippedLem);
-    }
+    for (const v of expandNormalizedTagVariants(vaLabel(va))) out.add(v);
   }
   return out;
 }
@@ -190,34 +167,20 @@ function pinMatchesTags(pin, reqTags, tagMode) {
     });
   }
   return reqTags.every((raw) => {
-    const t = normTagText(raw);
-    if (!t) return true;
-    const lem = normalizeTagLemma(t);
-    const stripped = t.split(' ').filter((w) => w.length >= 2 && !STOPWORDS.has(w)).join(' ');
-    const strippedLem = stripped ? normalizeTagLemma(stripped) : '';
-    return pinTags.has(t) || Boolean(lem && pinTags.has(lem)) || Boolean(stripped && pinTags.has(stripped)) || Boolean(strippedLem && pinTags.has(strippedLem));
+    const variants = expandNormalizedTagVariants(raw);
+    return variants.length === 0 || variants.some((v) => pinTags.has(v));
   });
 }
 
-function getPinWindowGain(pin, win) {
+function getPinWindowMetric(pin, win, isRepins = false) {
   if (!pin) return null;
   if (win === 'all') {
-    const v = Number(pin.save_count);
+    const v = Number(isRepins ? pin.repin_count : pin.save_count);
     return Number.isFinite(v) ? Math.max(0, Math.round(v)) : null;
   }
-  const raw = win === '3d' ? pin.gains_3d : (pin.effective_velocity ?? pin.delta_saves_24h ?? pin.daily_save_velocity);
-  if (raw === null || raw === undefined || raw === '') return null;
-  const n = Number(raw);
-  return Number.isFinite(n) ? n : null;
-}
-
-function getPinWindowRepins(pin, win) {
-  if (!pin) return null;
-  if (win === 'all') {
-    const v = Number(pin.repin_count);
-    return Number.isFinite(v) ? Math.max(0, Math.round(v)) : null;
-  }
-  const raw = win === '3d' ? pin.repins_gains_3d : (pin.delta_repins_24h ?? pin.daily_repin_velocity);
+  const raw = isRepins
+    ? (win === '3d' ? pin.repins_gains_3d : (pin.delta_repins_24h ?? pin.daily_repin_velocity))
+    : (win === '3d' ? pin.gains_3d : (pin.effective_velocity ?? pin.delta_saves_24h ?? pin.daily_save_velocity));
   if (raw === null || raw === undefined || raw === '') return null;
   const n = Number(raw);
   return Number.isFinite(n) ? n : null;
@@ -230,6 +193,36 @@ function cmpDescNullable(aVal, bVal) {
   if (aNull) return 1;
   if (bNull) return -1;
   return bVal - aVal;
+}
+
+function buildPinComparator(sort, win) {
+  const cmpId = (a, b) => String(a.pin_id).localeCompare(String(b.pin_id));
+  switch (sort) {
+    case 'velocity_desc':
+      return (a, b) => cmpDescNullable(getPinWindowMetric(a, win, false), getPinWindowMetric(b, win, false)) || ((b.save_count || 0) - (a.save_count || 0)) || cmpId(a, b);
+    case 'repins_24h_desc':
+      return (a, b) => cmpDescNullable(getPinWindowMetric(a, win, true), getPinWindowMetric(b, win, true)) || ((b.repin_count || 0) - (a.repin_count || 0));
+    case 'saves_desc':
+      return (a, b) => ((b.save_count || 0) - (a.save_count || 0)) || cmpId(a, b);
+    case 'saves_asc':
+      return (a, b) => ((a.save_count || 0) - (b.save_count || 0)) || cmpId(a, b);
+    case 'pin_age_asc':
+      return (a, b) => (a.pin_age_days != null ? Number(a.pin_age_days) : Infinity) - (b.pin_age_days != null ? Number(b.pin_age_days) : Infinity);
+    case 'pin_age_desc':
+      return (a, b) => (b.pin_age_days != null ? Number(b.pin_age_days) : -Infinity) - (a.pin_age_days != null ? Number(a.pin_age_days) : -Infinity);
+    case 'folder_age_desc':
+      return (a, b) => (b.folder_age_days ?? -1) - (a.folder_age_days ?? -1);
+    case 'folder_age_asc':
+      return (a, b) => (a.folder_age_days ?? Number.MAX_SAFE_INTEGER) - (b.folder_age_days ?? Number.MAX_SAFE_INTEGER);
+    case 'rank_asc':
+      return (a, b) => (a.min_rank ?? 9999) - (b.min_rank ?? 9999) || ((b.save_count || 0) - (a.save_count || 0));
+    case 'overlap_desc':
+      return (a, b) => ((b.overlap_count || 0) - (a.overlap_count || 0)) || cmpDescNullable(getPinWindowMetric(a, win, false), getPinWindowMetric(b, win, false));
+    case 'title_asc':
+      return (a, b) => String(a.title || '').localeCompare(String(b.title || ''));
+    default:
+      return null;
+  }
 }
 
 function projectLeanOverviewPin(pin) {
@@ -314,11 +307,7 @@ function projectLeanWireFolder(folder) {
         keyword: it.keyword || ''
       }))
     : undefined;
-  return {
-    ...rest,
-    ...(leanItems !== undefined ? { items: leanItems } : {}),
-    metadata: leanMeta
-  };
+  return { ...rest, ...(leanItems !== undefined ? { items: leanItems } : {}), metadata: leanMeta };
 }
 
 /**
@@ -329,22 +318,11 @@ export function sliceFolderCrossoverResponse(baseSnapshot, rawQueryOpts = {}) {
     ? rawQueryOpts
     : parseCrossoverQueryOptions(rawQueryOpts);
 
-  const source = Array.isArray(baseSnapshot?.all_pins) ? baseSnapshot.all_pins : [];
-  let filtered = source;
+  let filtered = Array.isArray(baseSnapshot?.all_pins) ? baseSnapshot.all_pins : [];
 
   // 1. Scope selector (7 fixed scopes + dynamic individual campaign keyword)
-  if (opts.scope === 'active_only') {
-    filtered = filtered.filter((p) => Boolean(p.has_active_rank) && !p.is_deleted);
-  } else if (opts.scope === 'vault_only') {
-    filtered = filtered.filter((p) => !p.has_active_rank && Boolean(p.has_vault_rank));
-  } else if (opts.scope === 'tracked_only') {
-    filtered = filtered.filter((p) => !p.has_active_rank && !p.has_vault_rank && Boolean(p.is_tracked_pin));
-  } else if (opts.scope === 'super_only') {
-    filtered = filtered.filter((p) => Boolean(p.is_super_pin) || (p.overlap_count || 0) >= 2);
-  } else if (opts.scope === 'newborn_only') {
-    filtered = filtered.filter((p) => Boolean(p.is_newborn_tracked));
-  } else if (opts.scope === 'related_only') {
-    filtered = filtered.filter((p) => Array.isArray(p.tracked_sources) && p.tracked_sources.includes('related'));
+  if (SCOPE_PREDICATES[opts.scope]) {
+    filtered = filtered.filter(SCOPE_PREDICATES[opts.scope]);
   } else if (opts.scope !== 'all') {
     const targetKw = opts.scope.toLowerCase().trim();
     filtered = filtered.filter((p) =>
@@ -353,39 +331,23 @@ export function sliceFolderCrossoverResponse(baseSnapshot, rawQueryOpts = {}) {
     );
   }
 
-  // 2. Entity filters (domain / creator)
-  if (opts.domain) {
-    filtered = filtered.filter((p) => String(p.domain || '').toLowerCase().includes(opts.domain));
-  }
-  if (opts.creator) {
-    filtered = filtered.filter((p) => String(p.creator_username || 'anonymous').toLowerCase() === opts.creator);
-  }
+  // 2. Entity & visual tag/pattern filters (matched against FULL annotations before wire truncation)
+  if (opts.domain) filtered = filtered.filter((p) => String(p.domain || '').toLowerCase().includes(opts.domain));
+  if (opts.creator) filtered = filtered.filter((p) => String(p.creator_username || 'anonymous').toLowerCase() === opts.creator);
+  if (opts.tags.length > 0) filtered = filtered.filter((p) => pinMatchesTags(p, opts.tags, opts.tagMode));
 
-  // 3. Visual tag / pattern filter (matched against FULL pin annotations before wire truncation)
-  if (opts.tags.length > 0) {
-    filtered = filtered.filter((p) => pinMatchesTags(p, opts.tags, opts.tagMode));
-  }
+  // 3. Combinable 4 quick-signal toggles
+  const isSurging = (p) => Number(p.effective_velocity ?? p.daily_save_velocity ?? 0) > 0 || Number(p.delta_repins_24h || 0) > 0;
+  if (opts.surging24h) filtered = filtered.filter(isSurging);
+  if (opts.fresh14d) filtered = filtered.filter((p) => p.pin_age_days != null && Number(p.pin_age_days) <= 14 && isSurging(p));
+  if (opts.youngDomains) filtered = filtered.filter((p) => Boolean(p.is_breakout_baby_domain));
+  if (opts.linkless) filtered = filtered.filter((p) => Boolean(p.is_vacuum_pin));
 
-  // 4. Combinable 4 quick-signal toggles
-  if (opts.surging24h) {
-    filtered = filtered.filter((p) => Number(p.effective_velocity ?? p.daily_save_velocity ?? 0) > 0 || Number(p.delta_repins_24h || 0) > 0);
-  }
-  if (opts.fresh14d) {
-    filtered = filtered.filter((p) => p.pin_age_days != null && Number(p.pin_age_days) <= 14 && (Number(p.effective_velocity ?? p.daily_save_velocity ?? 0) > 0 || Number(p.delta_repins_24h || 0) > 0));
-  }
-  if (opts.youngDomains) {
-    filtered = filtered.filter((p) => Boolean(p.is_breakout_baby_domain));
-  }
-  if (opts.linkless) {
-    filtered = filtered.filter((p) => Boolean(p.is_vacuum_pin));
-  }
-
-  // 5. Debounced text/ID/URL/@creator/tag search
+  // 4. Debounced text/ID/URL/@creator/tag search
   if (opts.q) {
     const qLower = opts.q.toLowerCase();
     const qNoAt = qLower.replace(/^@+/, '');
-    const idMatch = qLower.match(/(\d{10,30})/);
-    const extractedId = idMatch ? idMatch[1] : '';
+    const extractedId = qLower.match(/(\d{10,30})/)?.[1] || '';
     filtered = filtered.filter((p) =>
       String(p.pin_id || '').toLowerCase().includes(qLower)
       || (extractedId && String(p.pin_id || '') === extractedId)
@@ -398,34 +360,11 @@ export function sliceFolderCrossoverResponse(baseSnapshot, rawQueryOpts = {}) {
     );
   }
 
-  // 6. Full-universe sorting across all 10+ sort modes
+  // 5. Full-universe sorting + Pagination + Lean Wire Projection (< 65 KiB for 25-pin page)
   const sorted = filtered.slice();
-  const win = opts.window;
-  if (opts.sort === 'velocity_desc') {
-    sorted.sort((a, b) => cmpDescNullable(getPinWindowGain(a, win), getPinWindowGain(b, win)) || ((b.save_count || 0) - (a.save_count || 0)) || String(a.pin_id).localeCompare(String(b.pin_id)));
-  } else if (opts.sort === 'repins_24h_desc') {
-    sorted.sort((a, b) => cmpDescNullable(getPinWindowRepins(a, win), getPinWindowRepins(b, win)) || ((b.repin_count || 0) - (a.repin_count || 0)));
-  } else if (opts.sort === 'saves_desc') {
-    sorted.sort((a, b) => ((b.save_count || 0) - (a.save_count || 0)) || String(a.pin_id).localeCompare(String(b.pin_id)));
-  } else if (opts.sort === 'saves_asc') {
-    sorted.sort((a, b) => ((a.save_count || 0) - (b.save_count || 0)) || String(a.pin_id).localeCompare(String(b.pin_id)));
-  } else if (opts.sort === 'pin_age_asc') {
-    sorted.sort((a, b) => (a.pin_age_days != null ? Number(a.pin_age_days) : Infinity) - (b.pin_age_days != null ? Number(b.pin_age_days) : Infinity));
-  } else if (opts.sort === 'pin_age_desc') {
-    sorted.sort((a, b) => (b.pin_age_days != null ? Number(b.pin_age_days) : -Infinity) - (a.pin_age_days != null ? Number(a.pin_age_days) : -Infinity));
-  } else if (opts.sort === 'folder_age_desc') {
-    sorted.sort((a, b) => (b.folder_age_days ?? -1) - (a.folder_age_days ?? -1));
-  } else if (opts.sort === 'folder_age_asc') {
-    sorted.sort((a, b) => (a.folder_age_days ?? Number.MAX_SAFE_INTEGER) - (b.folder_age_days ?? Number.MAX_SAFE_INTEGER));
-  } else if (opts.sort === 'rank_asc') {
-    sorted.sort((a, b) => (a.min_rank ?? 9999) - (b.min_rank ?? 9999) || ((b.save_count || 0) - (a.save_count || 0)));
-  } else if (opts.sort === 'overlap_desc') {
-    sorted.sort((a, b) => ((b.overlap_count || 0) - (a.overlap_count || 0)) || cmpDescNullable(getPinWindowGain(a, win), getPinWindowGain(b, win)));
-  } else if (opts.sort === 'title_asc') {
-    sorted.sort((a, b) => String(a.title || '').localeCompare(String(b.title || '')));
-  }
+  const cmp = buildPinComparator(opts.sort, opts.window);
+  if (cmp) sorted.sort(cmp);
 
-  // 7. Pagination + Lean Wire Projection (< 65 KiB for 25-pin page)
   const totalFiltered = sorted.length;
   const totalPages = Math.max(1, Math.ceil(totalFiltered / opts.pageSize));
   const effectivePage = Math.min(Math.max(1, opts.page), totalPages);
@@ -440,26 +379,14 @@ export function sliceFolderCrossoverResponse(baseSnapshot, rawQueryOpts = {}) {
     summary: baseSnapshot?.summary,
     window: opts.window,
     filters: {
-      scope: opts.scope,
-      sort: opts.sort,
-      q: opts.q,
-      tags: opts.tags,
-      tag_mode: opts.tagMode,
-      domain: opts.domain,
-      creator: opts.creator,
-      surging_24h: opts.surging24h,
-      fresh_14d: opts.fresh14d,
-      young_domains: opts.youngDomains,
-      linkless: opts.linkless
+      scope: opts.scope, sort: opts.sort, q: opts.q, tags: opts.tags, tag_mode: opts.tagMode,
+      domain: opts.domain, creator: opts.creator, surging_24h: opts.surging24h,
+      fresh_14d: opts.fresh14d, young_domains: opts.youngDomains, linkless: opts.linkless
     },
     pagination: {
-      page: effectivePage,
-      page_size: opts.pageSize,
-      total: totalFiltered,
-      total_filtered: totalFiltered,
-      total_pages: totalPages,
-      has_prev: effectivePage > 1,
-      has_next: effectivePage < totalPages
+      page: effectivePage, page_size: opts.pageSize, total: totalFiltered,
+      total_filtered: totalFiltered, total_pages: totalPages,
+      has_prev: effectivePage > 1, has_next: effectivePage < totalPages
     },
     all_pins: pagePins,
     has_super_pins: Boolean(baseSnapshot?.has_super_pins),

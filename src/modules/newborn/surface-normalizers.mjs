@@ -21,7 +21,7 @@ import {
 import { isTrueIdeaPin, hasValidVideoSignal } from '../../domain/pin-format.mjs';
 import { extractAuthenticPinTitle, isAiVisionCaptionTitle } from '../../domain/pin-title-engine.mjs';
 import { extractDomainOfficialUser } from '../../domain/verified-domain-ownership.mjs';
-import { isCommercialOrAdPin } from '../keywords/ad-filter.mjs';
+import { isCommercialOrAdPin } from '../keywords/displaced-helpers.mjs';
 import {
   extractUsernameFromProfileUrl,
   formatPinterestBoardUrl,

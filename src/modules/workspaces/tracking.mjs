@@ -9,7 +9,6 @@
 
 export {
   addCampaignTrackedPins,
-  listCampaignTrackedPins,
   getCampaignTrackedPinsSummary,
   removeCampaignTrackedPin
 } from './campaign-tracking-service.mjs';

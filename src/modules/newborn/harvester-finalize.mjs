@@ -115,24 +115,25 @@ export async function finalizeHarvestPipeline(ctx) {
     finalProgressDetail = `Rate-limited during discovery — salvaged ${funnel.scrolled_pins} scrolled -> ${funnel.matched_repins} matched Re-pins -> ${qualifiedCount} verified Golden Pin${qualifiedCount === 1 ? '' : 's'}.`;
   }
 
+  const summaryFunnel = {
+    ...funnel,
+    db_pre_hydrated: state.dbPreHydratedCount,
+    dismissed_skipped: Number(state.dismissedSkippedCount || 0),
+    already_known_skipped: Number(state.alreadyKnownSkippedCount || 0),
+    verified_winners: qualifiedCount,
+    net_new_pins: netNewPinsCount
+  };
   const finalTelemetry = sanitizeForJsonb({
     router: routerTelemetry,
-    funnel: {
-      ...funnel,
-      db_pre_hydrated: state.dbPreHydratedCount,
-      dismissed_skipped: Number(state.dismissedSkippedCount || 0),
-      already_known_skipped: Number(state.alreadyKnownSkippedCount || 0),
-      verified_winners: qualifiedCount,
-      net_new_pins: netNewPinsCount
-    },
+    funnel: summaryFunnel,
     idea_page: state.runIdeaPage,
     cluster_id: numericClusterId,
     fresh_boards_found: freshBoardsDiscovered.length,
     growing_trends_found: discoveredTrends.length,
     total_scanned_count: funnel.scrolled_pins,
     discarded_in_memory_count: discardedInMemoryCount,
-    dismissed_skipped_count: Number(state.dismissedSkippedCount || 0),
-    already_known_skipped_count: Number(state.alreadyKnownSkippedCount || 0),
+    dismissed_skipped_count: summaryFunnel.dismissed_skipped,
+    already_known_skipped_count: summaryFunnel.already_known_skipped,
     net_new_pins_count: netNewPinsCount,
     rookie_creators_count: rookieCreatorsCount,
     stop_reason: resolvedStopReason,
@@ -249,18 +250,11 @@ export async function finalizeHarvestPipeline(ctx) {
     idea_page: state.runIdeaPage,
     related_pins_status: relatedPinsAutoSeed.related_pins_status,
     related_pins_auto_seed: relatedPinsAutoSeed,
-    funnel: {
-      ...funnel,
-      db_pre_hydrated: state.dbPreHydratedCount,
-      dismissed_skipped: Number(state.dismissedSkippedCount || 0),
-      already_known_skipped: Number(state.alreadyKnownSkippedCount || 0),
-      verified_winners: qualifiedCount,
-      net_new_pins: netNewPinsCount
-    },
+    funnel: summaryFunnel,
     stats: {
       scrolled_pins: funnel.scrolled_pins,
-      dismissed_skipped: Number(state.dismissedSkippedCount || 0),
-      already_known_skipped: Number(state.alreadyKnownSkippedCount || 0),
+      dismissed_skipped: summaryFunnel.dismissed_skipped,
+      already_known_skipped: summaryFunnel.already_known_skipped,
       matched_repins: funnel.matched_repins,
       db_pre_hydrated: state.dbPreHydratedCount,
       hydrated_pins: funnel.hydrated_pins,
@@ -297,20 +291,17 @@ export async function recordHarvestPipelineFailure(err, { sql, runRowId, isShard
         telemetry = jsonb_set(jsonb_set(COALESCE(telemetry, '{}'::jsonb), '{shards}', COALESCE(telemetry->'shards', '{}'::jsonb), true), ARRAY['shards', ${shardKey}], ${jsonbParam(sql, failedShardPayload)}, true)
       WHERE id = ${runRowId};
     `.catch(() => {});
-  } else if (isAbortError(err, signal)) {
-    await sql`
-      UPDATE newborn_runs
-      SET status = 'cancelled', progress_stage = 'cancelled', progress_detail = 'Cancelled by operator.', error_message = NULL,
-          surfaces_used = ${jsonbParam(sql, Array.from(new Set(surfacesExecuted)))}, cookie_mode = ${router.effectiveMode},
-          telemetry = ${jsonbParam(sql, { router: router.getRedactedTelemetry(), funnel: { ...funnel }, stop_reason: 'operator_cancelled' })}, completed_at = NOW()
-      WHERE id = ${runRowId};
-    `.catch(() => {});
   } else {
+    const aborted = isAbortError(err, signal);
+    const status = aborted ? 'cancelled' : 'failed';
+    const detail = aborted ? 'Cancelled by operator.' : safeErrMsg;
+    const errMsg = aborted ? null : safeErrMsg;
+    const extraTelemetry = aborted ? { stop_reason: 'operator_cancelled' } : { error: safeErrMsg };
     await sql`
       UPDATE newborn_runs
-      SET status = 'failed', progress_stage = 'failed', progress_detail = ${safeErrMsg}, error_message = ${safeErrMsg},
+      SET status = ${status}, progress_stage = ${status}, progress_detail = ${detail}, error_message = ${errMsg},
           surfaces_used = ${jsonbParam(sql, Array.from(new Set(surfacesExecuted)))}, cookie_mode = ${router.effectiveMode},
-          telemetry = ${jsonbParam(sql, { router: router.getRedactedTelemetry(), funnel: { ...funnel }, error: safeErrMsg })}, completed_at = NOW()
+          telemetry = ${jsonbParam(sql, { router: router.getRedactedTelemetry(), funnel: { ...funnel }, ...extraTelemetry })}, completed_at = NOW()
       WHERE id = ${runRowId};
     `.catch(() => {});
   }

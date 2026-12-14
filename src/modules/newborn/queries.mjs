@@ -71,63 +71,39 @@ export async function getNewbornOverview(sql, env = {}, { workspaceId = 1, folde
 
   const notDismissedFolderSql = fid !== null ? buildNotDismissedInFolderSql(sql, fid, 'wnp') : sql`TRUE`;
   const notDismissedAnchorSql = fid !== null ? buildNotDismissedInFolderSql(sql, fid, 'wnp_a') : sql`TRUE`;
+  const folderCondWnpSql = fid !== null ? sql`AND wnp.folder_id = ${fid} AND ${notDismissedFolderSql}` : sql``;
+  const folderCondAnchorSql = fid !== null ? sql`AND wnp_a.folder_id = ${fid} AND ${notDismissedAnchorSql}` : sql``;
+  const folderCondCtpSql = fid !== null ? sql`AND ctp.folder_id = ${fid}` : sql``;
+  const watchlistUnionSql = fid !== null
+    ? sql``
+    : sql`UNION SELECT ww.entity_key AS pin_id FROM workspace_watchlist ww WHERE ww.workspace_id = ${wid} AND ww.entity_type = 'pin'`;
 
-  const statsPromise = fid !== null
-    ? sql`
-        SELECT
-          COUNT(*)::int AS total_candidates,
-          COUNT(*) FILTER (WHERE wnp.stage = 'discovered')::int AS discovered_count,
-          COUNT(*) FILTER (WHERE wnp.stage = 'watchlist')::int AS watchlist_count,
-          COUNT(*) FILTER (WHERE wnp.stage = 'promoted')::int AS promoted_count,
-          COUNT(*) FILTER (WHERE wnp.stage = 'discarded')::int AS discarded_count,
-          COUNT(*) FILTER (WHERE wnp.is_golden_pin = TRUE AND wnp.stage <> 'discarded')::int AS golden_pins_count,
-          COUNT(*) FILTER (WHERE ump.is_linkless = TRUE AND wnp.stage <> 'discarded')::int AS linkless_vacuum_count,
-          COUNT(*) FILTER (WHERE wnp.is_rookie_outlier = TRUE AND wnp.stage <> 'discarded')::int AS rookie_outliers_count,
-          COUNT(*) FILTER (WHERE wnp.stage <> 'discarded' AND (wnp.first_surface = 'serp_dual_capture' OR wnp.discovered_surfaces ? 'serp_dual_capture'))::int AS daily_catch_count,
-          COALESCE(ROUND(AVG(wnp.golden_score) FILTER (WHERE wnp.stage <> 'discarded')::numeric, 2), 0)::double precision AS avg_golden_score,
-          (
-            SELECT COUNT(*)::int FROM (
-              SELECT wnp_a.pin_id FROM workspace_newborn_pins wnp_a
-              WHERE wnp_a.workspace_id = ${wid} AND wnp_a.folder_id = ${fid} AND wnp_a.stage <> 'discarded' AND ${notDismissedAnchorSql}
-              UNION
-              SELECT ctp.pin_id FROM campaign_tracked_pins ctp
-              WHERE ctp.workspace_id = ${wid} AND ctp.folder_id = ${fid} AND ctp.source_type = 'newborn' AND ctp.is_active = TRUE
-            ) active_tracked
-          ) AS active_daily_anchors_count
-        FROM workspace_newborn_pins wnp
-        JOIN universal_master_pins ump ON ump.pin_id = wnp.pin_id
-        WHERE wnp.workspace_id = ${wid}
-          AND wnp.folder_id = ${fid}
-          AND ${notDismissedFolderSql};
-      `
-    : sql`
-        SELECT
-          COUNT(*)::int AS total_candidates,
-          COUNT(*) FILTER (WHERE wnp.stage = 'discovered')::int AS discovered_count,
-          COUNT(*) FILTER (WHERE wnp.stage = 'watchlist')::int AS watchlist_count,
-          COUNT(*) FILTER (WHERE wnp.stage = 'promoted')::int AS promoted_count,
-          COUNT(*) FILTER (WHERE wnp.stage = 'discarded')::int AS discarded_count,
-          COUNT(*) FILTER (WHERE wnp.is_golden_pin = TRUE AND wnp.stage <> 'discarded')::int AS golden_pins_count,
-          COUNT(*) FILTER (WHERE ump.is_linkless = TRUE AND wnp.stage <> 'discarded')::int AS linkless_vacuum_count,
-          COUNT(*) FILTER (WHERE wnp.is_rookie_outlier = TRUE AND wnp.stage <> 'discarded')::int AS rookie_outliers_count,
-          COUNT(*) FILTER (WHERE wnp.stage <> 'discarded' AND (wnp.first_surface = 'serp_dual_capture' OR wnp.discovered_surfaces ? 'serp_dual_capture'))::int AS daily_catch_count,
-          COALESCE(ROUND(AVG(wnp.golden_score) FILTER (WHERE wnp.stage <> 'discarded')::numeric, 2), 0)::double precision AS avg_golden_score,
-          (
-            SELECT COUNT(*)::int FROM (
-              SELECT wnp_a.pin_id FROM workspace_newborn_pins wnp_a
-              WHERE wnp_a.workspace_id = ${wid} AND wnp_a.stage <> 'discarded'
-              UNION
-              SELECT ctp.pin_id FROM campaign_tracked_pins ctp
-              WHERE ctp.workspace_id = ${wid} AND ctp.source_type = 'newborn' AND ctp.is_active = TRUE
-              UNION
-              SELECT ww.entity_key AS pin_id FROM workspace_watchlist ww
-              WHERE ww.workspace_id = ${wid} AND ww.entity_type = 'pin'
-            ) active_tracked
-          ) AS active_daily_anchors_count
-        FROM workspace_newborn_pins wnp
-        JOIN universal_master_pins ump ON ump.pin_id = wnp.pin_id
-        WHERE wnp.workspace_id = ${wid};
-      `;
+  const statsPromise = sql`
+    SELECT
+      COUNT(*)::int AS total_candidates,
+      COUNT(*) FILTER (WHERE wnp.stage = 'discovered')::int AS discovered_count,
+      COUNT(*) FILTER (WHERE wnp.stage = 'watchlist')::int AS watchlist_count,
+      COUNT(*) FILTER (WHERE wnp.stage = 'promoted')::int AS promoted_count,
+      COUNT(*) FILTER (WHERE wnp.stage = 'discarded')::int AS discarded_count,
+      COUNT(*) FILTER (WHERE wnp.is_golden_pin = TRUE AND wnp.stage <> 'discarded')::int AS golden_pins_count,
+      COUNT(*) FILTER (WHERE ump.is_linkless = TRUE AND wnp.stage <> 'discarded')::int AS linkless_vacuum_count,
+      COUNT(*) FILTER (WHERE wnp.is_rookie_outlier = TRUE AND wnp.stage <> 'discarded')::int AS rookie_outliers_count,
+      COUNT(*) FILTER (WHERE wnp.stage <> 'discarded' AND (wnp.first_surface = 'serp_dual_capture' OR wnp.discovered_surfaces ? 'serp_dual_capture'))::int AS daily_catch_count,
+      COALESCE(ROUND(AVG(wnp.golden_score) FILTER (WHERE wnp.stage <> 'discarded')::numeric, 2), 0)::double precision AS avg_golden_score,
+      (
+        SELECT COUNT(*)::int FROM (
+          SELECT wnp_a.pin_id FROM workspace_newborn_pins wnp_a
+          WHERE wnp_a.workspace_id = ${wid} AND wnp_a.stage <> 'discarded' ${folderCondAnchorSql}
+          UNION
+          SELECT ctp.pin_id FROM campaign_tracked_pins ctp
+          WHERE ctp.workspace_id = ${wid} ${folderCondCtpSql} AND ctp.source_type = 'newborn' AND ctp.is_active = TRUE
+          ${watchlistUnionSql}
+        ) active_tracked
+      ) AS active_daily_anchors_count
+    FROM workspace_newborn_pins wnp
+    JOIN universal_master_pins ump ON ump.pin_id = wnp.pin_id
+    WHERE wnp.workspace_id = ${wid} ${folderCondWnpSql};
+  `;
 
   const nextSchedulePromise = sql`
     SELECT MIN(newborn_next_hunt_at) AS next_rehunt_at

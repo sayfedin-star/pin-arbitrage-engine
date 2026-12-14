@@ -3,7 +3,7 @@
  *
  * Pure Barrel with explicit named re-exports.
  * Strict DAG (zero cycles):
- *   ad-filter.mjs (leaf), displaced-and-tombstones.mjs (leaf), analytics.mjs, settings.mjs, typeahead.mjs
+ *   displaced-helpers.mjs (leaf), displaced-and-tombstones.mjs (leaf), analytics.mjs, settings.mjs, typeahead.mjs
  *   <- serp-dossier-service.mjs, folders-crud.mjs, serp-crawler.mjs
  *   <- service.mjs (pure Barrel)
  */
@@ -30,7 +30,6 @@ export {
 
 export {
   updateKeywordSettings,
-  addKeyword,
   resolveKeywordBySlug,
   clampSerpQuota
 } from './settings.mjs';

@@ -9,7 +9,6 @@
  */
 
 import { round1 } from './taxonomy-sql-shared.mjs';
-import { buildTokenMeta, isRedundantPairMeta, candDesc, pushBoundedMinHeap } from './scoped-taxonomy-tuples.mjs';
 
 export const MIN_APRIORI_SUPPORT = 2;
 const MAX_L3_BACKBONE = 280;
@@ -19,6 +18,62 @@ const MAX_STORED_PAIRS = 240;
 const MAX_STORED_TRIPLETS = 240;
 const MAX_L3_CANDIDATES = 320;
 const VEL_BOUND_EPS = 1e-9;
+
+function buildTokenMeta(slug) {
+  const parts = slug.split('-').filter(Boolean);
+  return { slug, padded: `-${slug}-`, parts, tokenSet: parts.length > 1 ? new Set(parts) : null };
+}
+
+function isRedundantPairMeta(a, b) {
+  if (a.slug === b.slug || b.padded.includes(a.padded) || a.padded.includes(b.padded)) return true;
+  if (a.parts.length >= 2 && a.parts.length <= b.parts.length && b.tokenSet) {
+    let ok = true;
+    for (let i = 0; i < a.parts.length; i++) if (!b.tokenSet.has(a.parts[i])) { ok = false; break; }
+    if (ok) return true;
+  }
+  if (b.parts.length >= 2 && b.parts.length <= a.parts.length && a.tokenSet) {
+    let ok = true;
+    for (let i = 0; i < b.parts.length; i++) if (!a.tokenSet.has(b.parts[i])) { ok = false; break; }
+    if (ok) return true;
+  }
+  return false;
+}
+
+function candLess(x, y) {
+  if (x.velRank !== y.velRank) return x.velRank < y.velRank;
+  if (x.cnt !== y.cnt) return x.cnt < y.cnt;
+  return x.lift < y.lift;
+}
+
+function candDesc(x, y) {
+  return (y.velRank - x.velRank) || (y.cnt - x.cnt) || (y.lift - x.lift);
+}
+
+function pushBoundedMinHeap(heap, cap, item) {
+  if (heap.length < cap) {
+    heap.push(item);
+    let idx = heap.length - 1;
+    while (idx > 0) {
+      const p = (idx - 1) >> 1;
+      if (!candLess(heap[idx], heap[p])) break;
+      const tmp = heap[p]; heap[p] = heap[idx]; heap[idx] = tmp; idx = p;
+    }
+    return;
+  }
+  if (!candLess(heap[0], item)) return;
+  heap[0] = item;
+  let idx = 0;
+  const len = heap.length;
+  while (true) {
+    let best = idx;
+    const l = (idx << 1) + 1;
+    const r = l + 1;
+    if (l < len && candLess(heap[l], heap[best])) best = l;
+    if (r < len && candLess(heap[r], heap[best])) best = r;
+    if (best === idx) break;
+    const tmp = heap[idx]; heap[idx] = heap[best]; heap[best] = tmp; idx = best;
+  }
+}
 
 function popcount32(x) {
   let v = x >>> 0;

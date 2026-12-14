@@ -21,93 +21,35 @@ export function buildNewbornRunProvenanceExistsSql(
   wid,
   { lowerKeywordSql, keywordIdSql, useRunAliases = false } = {}
 ) {
-  if (useRunAliases) {
-    return sql`EXISTS (
-      SELECT 1
-      FROM newborn_run_candidates nrc
-      JOIN newborn_runs nr ON nr.id = nrc.run_id AND nr.workspace_id = nrc.workspace_id
-      LEFT JOIN newborn_keyword_clusters nkc ON nkc.id = nr.cluster_id AND nkc.workspace_id = nr.workspace_id
-      WHERE nrc.workspace_id = ${wid}
-        AND nrc.pin_id = wnp.pin_id
-        AND (
-          LOWER(BTRIM(COALESCE(nrc.seed_query, ''))) = ${lowerKeywordSql}
-          OR LOWER(BTRIM(COALESCE(nkc.seed_keyword, ''))) = ${lowerKeywordSql}
-          OR EXISTS (
-            SELECT 1 FROM jsonb_array_elements_text(CASE WHEN jsonb_typeof(nrc.matched_queries) = 'array' THEN nrc.matched_queries ELSE '[]'::jsonb END) AS mq(val)
-            WHERE LOWER(BTRIM(mq.val)) = ${lowerKeywordSql}
-          )
-          OR (
-            jsonb_typeof(nr.seed_queries) = 'array' AND jsonb_array_length(nr.seed_queries) = 1
-            AND EXISTS (SELECT 1 FROM jsonb_array_elements_text(nr.seed_queries) AS sq(val) WHERE LOWER(BTRIM(sq.val)) = ${lowerKeywordSql})
-          )
-          OR (
-            jsonb_typeof(nr.selected_keywords) = 'array' AND jsonb_array_length(nr.selected_keywords) = 1
-            AND EXISTS (SELECT 1 FROM jsonb_array_elements_text(nr.selected_keywords) AS sk(val) WHERE LOWER(BTRIM(sk.val)) = ${lowerKeywordSql})
-          )
-          OR (
-            (wnp.source_keyword_id IS NULL OR wnp.source_keyword_id = ${keywordIdSql})
-            AND (
-              NOT (wnp.metadata ? 'root_seed_query')
-              OR COALESCE(BTRIM(wnp.metadata->>'root_seed_query'), '') = ''
-              OR LOWER(BTRIM(wnp.metadata->>'root_seed_query')) = ${lowerKeywordSql}
-            )
-            AND (
-              COALESCE(BTRIM(nrc.seed_query), '') = ''
-              OR (
-                POSITION(${lowerKeywordSql} IN LOWER(BTRIM(nrc.seed_query))) > 0
-                AND NOT EXISTS (
-                  SELECT 1 FROM jsonb_array_elements_text(CASE WHEN jsonb_typeof(nr.seed_queries) = 'array' THEN nr.seed_queries ELSE '[]'::jsonb END) AS sq_o(val)
-                  WHERE LOWER(BTRIM(sq_o.val)) = LOWER(BTRIM(nrc.seed_query)) AND LOWER(BTRIM(sq_o.val)) <> ${lowerKeywordSql}
-                )
-                AND NOT EXISTS (
-                  SELECT 1 FROM jsonb_array_elements_text(CASE WHEN jsonb_typeof(nr.selected_keywords) = 'array' THEN nr.selected_keywords ELSE '[]'::jsonb END) AS sk_o(val)
-                  WHERE LOWER(BTRIM(sk_o.val)) = LOWER(BTRIM(nrc.seed_query)) AND LOWER(BTRIM(sk_o.val)) <> ${lowerKeywordSql}
-                )
-              )
-            )
-            AND NOT EXISTS (
-              SELECT 1 FROM jsonb_array_elements_text(CASE WHEN jsonb_typeof(nrc.matched_queries) = 'array' THEN nrc.matched_queries ELSE '[]'::jsonb END) AS mq_o(val)
-              WHERE LOWER(BTRIM(mq_o.val)) <> ${lowerKeywordSql}
-                AND (
-                  EXISTS (
-                    SELECT 1 FROM jsonb_array_elements_text(CASE WHEN jsonb_typeof(nr.seed_queries) = 'array' THEN nr.seed_queries ELSE '[]'::jsonb END) AS sq_m(val)
-                    WHERE LOWER(BTRIM(sq_m.val)) = LOWER(BTRIM(mq_o.val))
-                  )
-                  OR EXISTS (
-                    SELECT 1 FROM jsonb_array_elements_text(CASE WHEN jsonb_typeof(nr.selected_keywords) = 'array' THEN nr.selected_keywords ELSE '[]'::jsonb END) AS sk_m(val)
-                    WHERE LOWER(BTRIM(sk_m.val)) = LOWER(BTRIM(mq_o.val))
-                  )
-                )
-            )
-            AND (
-              EXISTS (SELECT 1 FROM jsonb_array_elements_text(CASE WHEN jsonb_typeof(nr.seed_queries) = 'array' THEN nr.seed_queries ELSE '[]'::jsonb END) AS sq(val) WHERE LOWER(BTRIM(sq.val)) = ${lowerKeywordSql})
-              OR EXISTS (SELECT 1 FROM jsonb_array_elements_text(CASE WHEN jsonb_typeof(nr.selected_keywords) = 'array' THEN nr.selected_keywords ELSE '[]'::jsonb END) AS sk(val) WHERE LOWER(BTRIM(sk.val)) = ${lowerKeywordSql})
-            )
-          )
-        )
-    )`;
-  }
+  const nrc = useRunAliases ? sql`nrc` : sql`nrc_prov`;
+  const nr = useRunAliases ? sql`nr` : sql`nr_prov`;
+  const nkc = useRunAliases ? sql`nkc` : sql`nkc_prov`;
+  const safeArr = (col) => sql`CASE WHEN jsonb_typeof(${col}) = 'array' THEN ${col} ELSE '[]'::jsonb END`;
+  const mqArr = safeArr(sql`${nrc}.matched_queries`);
+  const sqArr = safeArr(sql`${nr}.seed_queries`);
+  const skArr = safeArr(sql`${nr}.selected_keywords`);
+
   return sql`EXISTS (
     SELECT 1
-    FROM newborn_run_candidates nrc_prov
-    JOIN newborn_runs nr_prov ON nr_prov.id = nrc_prov.run_id AND nr_prov.workspace_id = nrc_prov.workspace_id
-    LEFT JOIN newborn_keyword_clusters nkc_prov ON nkc_prov.id = nr_prov.cluster_id AND nkc_prov.workspace_id = nr_prov.workspace_id
-    WHERE nrc_prov.workspace_id = ${wid}
-      AND nrc_prov.pin_id = wnp.pin_id
+    FROM newborn_run_candidates ${nrc}
+    JOIN newborn_runs ${nr} ON ${nr}.id = ${nrc}.run_id AND ${nr}.workspace_id = ${nrc}.workspace_id
+    LEFT JOIN newborn_keyword_clusters ${nkc} ON ${nkc}.id = ${nr}.cluster_id AND ${nkc}.workspace_id = ${nr}.workspace_id
+    WHERE ${nrc}.workspace_id = ${wid}
+      AND ${nrc}.pin_id = wnp.pin_id
       AND (
-        LOWER(BTRIM(COALESCE(nrc_prov.seed_query, ''))) = ${lowerKeywordSql}
-        OR LOWER(BTRIM(COALESCE(nkc_prov.seed_keyword, ''))) = ${lowerKeywordSql}
+        LOWER(BTRIM(COALESCE(${nrc}.seed_query, ''))) = ${lowerKeywordSql}
+        OR LOWER(BTRIM(COALESCE(${nkc}.seed_keyword, ''))) = ${lowerKeywordSql}
         OR EXISTS (
-          SELECT 1 FROM jsonb_array_elements_text(CASE WHEN jsonb_typeof(nrc_prov.matched_queries) = 'array' THEN nrc_prov.matched_queries ELSE '[]'::jsonb END) AS mq(val)
+          SELECT 1 FROM jsonb_array_elements_text(${mqArr}) AS mq(val)
           WHERE LOWER(BTRIM(mq.val)) = ${lowerKeywordSql}
         )
         OR (
-          jsonb_typeof(nr_prov.seed_queries) = 'array' AND jsonb_array_length(nr_prov.seed_queries) = 1
-          AND EXISTS (SELECT 1 FROM jsonb_array_elements_text(nr_prov.seed_queries) AS sq(val) WHERE LOWER(BTRIM(sq.val)) = ${lowerKeywordSql})
+          jsonb_typeof(${nr}.seed_queries) = 'array' AND jsonb_array_length(${nr}.seed_queries) = 1
+          AND EXISTS (SELECT 1 FROM jsonb_array_elements_text(${nr}.seed_queries) AS sq(val) WHERE LOWER(BTRIM(sq.val)) = ${lowerKeywordSql})
         )
         OR (
-          jsonb_typeof(nr_prov.selected_keywords) = 'array' AND jsonb_array_length(nr_prov.selected_keywords) = 1
-          AND EXISTS (SELECT 1 FROM jsonb_array_elements_text(nr_prov.selected_keywords) AS sk(val) WHERE LOWER(BTRIM(sk.val)) = ${lowerKeywordSql})
+          jsonb_typeof(${nr}.selected_keywords) = 'array' AND jsonb_array_length(${nr}.selected_keywords) = 1
+          AND EXISTS (SELECT 1 FROM jsonb_array_elements_text(${nr}.selected_keywords) AS sk(val) WHERE LOWER(BTRIM(sk.val)) = ${lowerKeywordSql})
         )
         OR (
           (wnp.source_keyword_id IS NULL OR wnp.source_keyword_id = ${keywordIdSql})
@@ -117,36 +59,36 @@ export function buildNewbornRunProvenanceExistsSql(
             OR LOWER(BTRIM(wnp.metadata->>'root_seed_query')) = ${lowerKeywordSql}
           )
           AND (
-            COALESCE(BTRIM(nrc_prov.seed_query), '') = ''
+            COALESCE(BTRIM(${nrc}.seed_query), '') = ''
             OR (
-              POSITION(${lowerKeywordSql} IN LOWER(BTRIM(nrc_prov.seed_query))) > 0
+              POSITION(${lowerKeywordSql} IN LOWER(BTRIM(${nrc}.seed_query))) > 0
               AND NOT EXISTS (
-                SELECT 1 FROM jsonb_array_elements_text(CASE WHEN jsonb_typeof(nr_prov.seed_queries) = 'array' THEN nr_prov.seed_queries ELSE '[]'::jsonb END) AS sq_o(val)
-                WHERE LOWER(BTRIM(sq_o.val)) = LOWER(BTRIM(nrc_prov.seed_query)) AND LOWER(BTRIM(sq_o.val)) <> ${lowerKeywordSql}
+                SELECT 1 FROM jsonb_array_elements_text(${sqArr}) AS sq_o(val)
+                WHERE LOWER(BTRIM(sq_o.val)) = LOWER(BTRIM(${nrc}.seed_query)) AND LOWER(BTRIM(sq_o.val)) <> ${lowerKeywordSql}
               )
               AND NOT EXISTS (
-                SELECT 1 FROM jsonb_array_elements_text(CASE WHEN jsonb_typeof(nr_prov.selected_keywords) = 'array' THEN nr_prov.selected_keywords ELSE '[]'::jsonb END) AS sk_o(val)
-                WHERE LOWER(BTRIM(sk_o.val)) = LOWER(BTRIM(nrc_prov.seed_query)) AND LOWER(BTRIM(sk_o.val)) <> ${lowerKeywordSql}
+                SELECT 1 FROM jsonb_array_elements_text(${skArr}) AS sk_o(val)
+                WHERE LOWER(BTRIM(sk_o.val)) = LOWER(BTRIM(${nrc}.seed_query)) AND LOWER(BTRIM(sk_o.val)) <> ${lowerKeywordSql}
               )
             )
           )
           AND NOT EXISTS (
-            SELECT 1 FROM jsonb_array_elements_text(CASE WHEN jsonb_typeof(nrc_prov.matched_queries) = 'array' THEN nrc_prov.matched_queries ELSE '[]'::jsonb END) AS mq_o(val)
+            SELECT 1 FROM jsonb_array_elements_text(${mqArr}) AS mq_o(val)
             WHERE LOWER(BTRIM(mq_o.val)) <> ${lowerKeywordSql}
               AND (
                 EXISTS (
-                  SELECT 1 FROM jsonb_array_elements_text(CASE WHEN jsonb_typeof(nr_prov.seed_queries) = 'array' THEN nr_prov.seed_queries ELSE '[]'::jsonb END) AS sq_m(val)
+                  SELECT 1 FROM jsonb_array_elements_text(${sqArr}) AS sq_m(val)
                   WHERE LOWER(BTRIM(sq_m.val)) = LOWER(BTRIM(mq_o.val))
                 )
                 OR EXISTS (
-                  SELECT 1 FROM jsonb_array_elements_text(CASE WHEN jsonb_typeof(nr_prov.selected_keywords) = 'array' THEN nr_prov.selected_keywords ELSE '[]'::jsonb END) AS sk_m(val)
+                  SELECT 1 FROM jsonb_array_elements_text(${skArr}) AS sk_m(val)
                   WHERE LOWER(BTRIM(sk_m.val)) = LOWER(BTRIM(mq_o.val))
                 )
               )
           )
           AND (
-            EXISTS (SELECT 1 FROM jsonb_array_elements_text(CASE WHEN jsonb_typeof(nr_prov.seed_queries) = 'array' THEN nr_prov.seed_queries ELSE '[]'::jsonb END) AS sq(val) WHERE LOWER(BTRIM(sq.val)) = ${lowerKeywordSql})
-            OR EXISTS (SELECT 1 FROM jsonb_array_elements_text(CASE WHEN jsonb_typeof(nr_prov.selected_keywords) = 'array' THEN nr_prov.selected_keywords ELSE '[]'::jsonb END) AS sk(val) WHERE LOWER(BTRIM(sk.val)) = ${lowerKeywordSql})
+            EXISTS (SELECT 1 FROM jsonb_array_elements_text(${sqArr}) AS sq(val) WHERE LOWER(BTRIM(sq.val)) = ${lowerKeywordSql})
+            OR EXISTS (SELECT 1 FROM jsonb_array_elements_text(${skArr}) AS sk(val) WHERE LOWER(BTRIM(sk.val)) = ${lowerKeywordSql})
           )
         )
       )

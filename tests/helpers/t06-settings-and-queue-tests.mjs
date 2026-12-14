@@ -69,9 +69,19 @@ import {
   computeEstimatedPinBudget,
   resolveExecutionMode
 } from '../../src/routes/newborn-helpers.mjs';
-import { createMockSql, createMockFetchRouter } from './mock-harness.mjs';
+import { TEST_API_KEY, createMockSql, createMockFetchRouter, makeTestApp } from './mock-harness.mjs';
 
 export const RETIRED_TABLE_RE = /\b(newborn_candidates|newborn_rookie_accounts|newborn_daily_anchors|app_settings|keyword_guided_capsules|seed_guided_search_capsules)\b/i;
+export const TWO_WS = [
+  { id: 1, name: 'Default', slug: 'default', icon: 'briefcase', is_default: true, campaign_count: 0 },
+  { id: 2, name: 'WS2', slug: 'ws-2', icon: 'flame', is_default: false, campaign_count: 0 }
+];
+export const GH_ENV = { GITHUB_TOKEN: 'ghp_tok', GITHUB_REPOSITORY: 'owner/repo' };
+export const wsHeaders = (wid = 2) => ({ 'x-api-key': TEST_API_KEY, 'x-workspace-id': String(wid), 'content-type': 'application/json' });
+export async function withApp(opts, fn) {
+  const app = makeTestApp(opts);
+  try { return await fn(app); } finally { await app.close(); }
+}
 
 export async function runNewbornSettingsAndScoringTests() {
   // 1. Default surface states: Search, Idea Page, Boards, Related Pins ON; Home Feed OFF

@@ -1,9 +1,9 @@
 /**
- * Campaign / Project Folder CRUD & Keyword Linking Service (`< 500 LOC`)
+ * Campaign / Project Folder CRUD & Keyword Linking Service (`< 400 LOC`)
  *
  * Supports nullable `serp_top_n` (`COALESCE(kf.serp_top_n, ws.default_serp_top_n, 25)`) and
  * per-campaign automation switches (`serp_crawl_enabled`, `newborn_crawl_enabled`, `velocity_tracking_enabled`).
- * Re-exports read, creator, domain-pinning, pruning, and liveness helpers from split `< 500 LOC` siblings.
+ * Re-exports read, creator, domain-pinning, pruning, and liveness helpers from split siblings.
  */
 
 import { createHttpError } from '../../http/security-and-response.mjs';
@@ -62,6 +62,38 @@ export {
   getFoldersForKeyword
 } from './folders-pruning.mjs';
 
+const VALID_FOLDER_STATUSES = ['active', 'archived', 'paused', 'completed'];
+
+function assertOptionalString(val, fieldName) {
+  if (val !== undefined && val !== null && typeof val !== 'string') {
+    throw createHttpError(400, `${fieldName} must be a string.`);
+  }
+}
+
+function parseOptionalSerpTopN(raw) {
+  if (raw === null || raw === undefined || raw === '') return null;
+  if (typeof raw !== 'number' && typeof raw !== 'string') {
+    throw createHttpError(400, 'serp_top_n must be a finite number or null.');
+  }
+  const n = Number(raw);
+  if (!Number.isFinite(n)) throw createHttpError(400, 'serp_top_n must be a finite number or null.');
+  return Math.min(100, Math.max(5, Math.round(n)));
+}
+
+function parseAutoTrackSerpCreators(raw) {
+  return (raw === undefined || raw === null || raw === '')
+    ? null
+    : parseNullableCampaignSwitch(raw, 'auto_track_serp_creators');
+}
+
+function extractUniquePositiveIds(rows, key) {
+  return [...new Set(
+    (Array.isArray(rows) ? rows : [])
+      .map((r) => parseStrictPositiveInt(r?.[key]))
+      .filter((n) => n !== null)
+  )];
+}
+
 async function runOptionalNewbornScheduleOp(db, spName, fn) {
   try {
     if (typeof db?.savepoint === 'function') {
@@ -72,6 +104,25 @@ async function runOptionalNewbornScheduleOp(db, spName, fn) {
   } catch (err) {
     console.warn(`[folders-crud] ${spName} warning:`, err?.message || String(err));
   }
+}
+
+function applyTaxonomyMetadataOverride(meta, key, parsed, initialStrip = false) {
+  let strip = Boolean(initialStrip);
+  let nextMeta = meta;
+  if (nextMeta && Object.prototype.hasOwnProperty.call(nextMeta, key) && nextMeta[key] === null) {
+    strip = true;
+    delete nextMeta[key];
+  }
+  if (parsed.provided) {
+    if (parsed.value === null) {
+      strip = true;
+      if (nextMeta) delete nextMeta[key];
+    } else {
+      strip = false;
+      nextMeta = { ...(nextMeta || {}), [key]: parsed.value };
+    }
+  }
+  return { meta: nextMeta, strip };
 }
 
 export async function createFolder(sql, {
@@ -85,52 +136,29 @@ export async function createFolder(sql, {
   if (typeof name !== 'string' || !name.trim()) throw createHttpError(400, 'Folder name is required.');
   const cleanName = name.trim();
   if (cleanName.length > 255) throw createHttpError(400, 'Folder name must be 255 characters or fewer.');
-  if (description !== null && description !== undefined && typeof description !== 'string') throw createHttpError(400, 'description must be a string.');
-  if (icon !== null && icon !== undefined && typeof icon !== 'string') throw createHttpError(400, 'icon must be a string.');
-  if (projectId !== null && projectId !== undefined && typeof projectId !== 'string') throw createHttpError(400, 'project_id must be a string.');
+  assertOptionalString(description, 'description');
+  assertOptionalString(icon, 'icon');
+  assertOptionalString(projectId, 'project_id');
   if (status !== null && status !== undefined && typeof status !== 'string') {
     throw createHttpError(400, 'Invalid folder status. Allowed values: active, archived, paused, completed');
   }
 
   const wid = parsePositiveWorkspaceId(workspaceId) || DEFAULT_WORKSPACE_ID;
-  let cleanSerpTopN = null;
-  if (serp_top_n !== null && serp_top_n !== undefined && serp_top_n !== '') {
-    if (typeof serp_top_n !== 'number' && typeof serp_top_n !== 'string') {
-      throw createHttpError(400, 'serp_top_n must be a finite number or null.');
-    }
-    const rawTopN = Number(serp_top_n);
-    if (!Number.isFinite(rawTopN)) throw createHttpError(400, 'serp_top_n must be a finite number or null.');
-    cleanSerpTopN = Math.min(100, Math.max(5, Math.round(rawTopN)));
-  }
-
+  const cleanSerpTopN = parseOptionalSerpTopN(serp_top_n);
   const cleanSerpCrawl = parseNullableCampaignSwitch(serp_crawl_enabled, 'serp_crawl_enabled') ?? true;
   const cleanNewbornCrawl = parseNullableCampaignSwitch(newborn_crawl_enabled, 'newborn_crawl_enabled') ?? true;
   const cleanVelocityTrack = parseNullableCampaignSwitch(velocity_tracking_enabled, 'velocity_tracking_enabled') ?? true;
   const parsedCadence = parseNullableNewbornCadenceDays(newborn_cadence_days);
   const cleanCadenceDays = parsedCadence.provided ? parsedCadence.value : null;
-  const cleanAutoTrackCreators = auto_track_serp_creators === null || auto_track_serp_creators === ''
-    ? null
-    : parseNullableCampaignSwitch(auto_track_serp_creators, 'auto_track_serp_creators');
+  const cleanAutoTrackCreators = parseAutoTrackSerpCreators(auto_track_serp_creators);
   const cleanColor = sanitizeHexColor(color, '#ec4899');
   const cleanPinGraphRules = sanitizeFolderPinGraphRules(pin_graph_rules);
-  const validStatuses = ['active', 'archived', 'paused', 'completed'];
   const statusStr = String(status ?? 'active').trim().toLowerCase();
-  const cleanStatus = validStatuses.includes(statusStr) ? statusStr : 'active';
-  const parsedTaxRefresh = parseNullableTaxonomyRefreshDays(taxonomy_refresh_days);
-  const parsedTaxIncRel = parseNullableTaxonomyIncludeRelated(taxonomy_scope_include_related);
-  const cleanMetadata = { ...sanitizeFolderMetadataPatch(metadata), status: cleanStatus };
-  if (parsedTaxRefresh.provided) {
-    if (parsedTaxRefresh.value === null) delete cleanMetadata.taxonomy_refresh_days;
-    else cleanMetadata.taxonomy_refresh_days = parsedTaxRefresh.value;
-  } else if (cleanMetadata.taxonomy_refresh_days === null) {
-    delete cleanMetadata.taxonomy_refresh_days;
-  }
-  if (parsedTaxIncRel.provided) {
-    if (parsedTaxIncRel.value === null) delete cleanMetadata.taxonomy_scope_include_related;
-    else cleanMetadata.taxonomy_scope_include_related = parsedTaxIncRel.value;
-  } else if (cleanMetadata.taxonomy_scope_include_related === null) {
-    delete cleanMetadata.taxonomy_scope_include_related;
-  }
+  const cleanStatus = VALID_FOLDER_STATUSES.includes(statusStr) ? statusStr : 'active';
+
+  let cleanMetadata = { ...sanitizeFolderMetadataPatch(metadata), status: cleanStatus };
+  cleanMetadata = applyTaxonomyMetadataOverride(cleanMetadata, 'taxonomy_refresh_days', parseNullableTaxonomyRefreshDays(taxonomy_refresh_days)).meta;
+  cleanMetadata = applyTaxonomyMetadataOverride(cleanMetadata, 'taxonomy_scope_include_related', parseNullableTaxonomyIncludeRelated(taxonomy_scope_include_related)).meta;
 
   const effectiveDays = cleanNewbornCrawl
     ? await resolveEffectiveFolderCadenceDays(sql, { workspaceId: wid, explicitCadenceDays: cleanCadenceDays })
@@ -181,72 +209,35 @@ export async function updateFolder(sql, folderId, {
   if (name !== undefined && (typeof name !== 'string' || !name.trim())) throw createHttpError(400, 'Folder name cannot be empty.');
   const cleanName = name !== undefined ? name.trim() : null;
   if (cleanName !== null && cleanName.length > 255) throw createHttpError(400, 'Folder name must be 255 characters or fewer.');
-  if (description !== undefined && description !== null && typeof description !== 'string') throw createHttpError(400, 'description must be a string.');
-  if (icon !== undefined && icon !== null && typeof icon !== 'string') throw createHttpError(400, 'icon must be a string.');
+  assertOptionalString(description, 'description');
+  assertOptionalString(icon, 'icon');
   const cleanDescription = (description !== undefined && description !== null) ? description.trim() : null;
   const cleanIcon = (icon !== undefined && icon !== null) ? icon.trim() : null;
   const cleanColor = color !== undefined ? sanitizeHexColor(color) : null;
 
   const hasSerpTopN = serp_top_n !== undefined;
-  let cleanSerpTopN = null;
-  if (hasSerpTopN && serp_top_n !== null && serp_top_n !== '') {
-    if (typeof serp_top_n !== 'number' && typeof serp_top_n !== 'string') {
-      throw createHttpError(400, 'serp_top_n must be a finite number or null.');
-    }
-    const n = Number(serp_top_n);
-    if (!Number.isFinite(n)) throw createHttpError(400, 'serp_top_n must be a finite number or null.');
-    cleanSerpTopN = Math.min(100, Math.max(5, Math.round(n)));
-  }
-
+  const cleanSerpTopN = hasSerpTopN ? parseOptionalSerpTopN(serp_top_n) : null;
   const parsedCadence = parseNullableNewbornCadenceDays(newborn_cadence_days);
   const hasCadenceDays = parsedCadence.provided;
   const cleanCadenceDays = parsedCadence.value;
-
   const hasAutoTrackCreators = auto_track_serp_creators !== undefined;
-  const cleanAutoTrackCreators = !hasAutoTrackCreators || auto_track_serp_creators === null || auto_track_serp_creators === ''
-    ? null
-    : parseNullableCampaignSwitch(auto_track_serp_creators, 'auto_track_serp_creators');
+  const cleanAutoTrackCreators = parseAutoTrackSerpCreators(auto_track_serp_creators);
 
   const cleanSerpCrawl = parseNullableCampaignSwitch(serp_crawl_enabled, 'serp_crawl_enabled');
   const cleanNewbornCrawl = parseNullableCampaignSwitch(newborn_crawl_enabled, 'newborn_crawl_enabled');
   const cleanVelocityTrack = parseNullableCampaignSwitch(velocity_tracking_enabled, 'velocity_tracking_enabled');
   const cleanPinGraphRules = pin_graph_rules !== undefined ? sanitizeFolderPinGraphRules(pin_graph_rules) : null;
 
-  let cleanMetadata = metadata !== undefined ? sanitizeFolderMetadataPatch(metadata) : null;
-  let stripTaxonomyRefreshKey = Boolean(reset_taxonomy_refresh_days);
-  let stripTaxonomyIncRelKey = Boolean(reset_taxonomy_scope_include_related);
-  if (cleanMetadata && Object.prototype.hasOwnProperty.call(cleanMetadata, 'taxonomy_refresh_days') && cleanMetadata.taxonomy_refresh_days === null) {
-    stripTaxonomyRefreshKey = true;
-    delete cleanMetadata.taxonomy_refresh_days;
-  }
-  if (cleanMetadata && Object.prototype.hasOwnProperty.call(cleanMetadata, 'taxonomy_scope_include_related') && cleanMetadata.taxonomy_scope_include_related === null) {
-    stripTaxonomyIncRelKey = true;
-    delete cleanMetadata.taxonomy_scope_include_related;
-  }
-  const parsedTaxRefresh = parseNullableTaxonomyRefreshDays(taxonomy_refresh_days);
-  if (parsedTaxRefresh.provided) {
-    if (parsedTaxRefresh.value === null) {
-      stripTaxonomyRefreshKey = true;
-      if (cleanMetadata) delete cleanMetadata.taxonomy_refresh_days;
-    } else {
-      stripTaxonomyRefreshKey = false;
-      cleanMetadata = { ...(cleanMetadata || {}), taxonomy_refresh_days: parsedTaxRefresh.value };
-    }
-  }
-  const parsedTaxIncRel = parseNullableTaxonomyIncludeRelated(taxonomy_scope_include_related);
-  if (parsedTaxIncRel.provided) {
-    if (parsedTaxIncRel.value === null) {
-      stripTaxonomyIncRelKey = true;
-      if (cleanMetadata) delete cleanMetadata.taxonomy_scope_include_related;
-    } else {
-      stripTaxonomyIncRelKey = false;
-      cleanMetadata = { ...(cleanMetadata || {}), taxonomy_scope_include_related: parsedTaxIncRel.value };
-    }
-  }
+  const baseMeta = metadata !== undefined ? sanitizeFolderMetadataPatch(metadata) : null;
+  const taxRefState = applyTaxonomyMetadataOverride(baseMeta, 'taxonomy_refresh_days', parseNullableTaxonomyRefreshDays(taxonomy_refresh_days), reset_taxonomy_refresh_days);
+  const taxIncState = applyTaxonomyMetadataOverride(taxRefState.meta, 'taxonomy_scope_include_related', parseNullableTaxonomyIncludeRelated(taxonomy_scope_include_related), reset_taxonomy_scope_include_related);
+  let cleanMetadata = taxIncState.meta;
+  const stripTaxonomyRefreshKey = taxRefState.strip;
+  const stripTaxonomyIncRelKey = taxIncState.strip;
+
   if (status !== undefined) {
-    const validStatuses = ['active', 'archived', 'paused', 'completed'];
     const normalizedStatus = typeof status === 'string' ? status.trim().toLowerCase() : '';
-    if (!validStatuses.includes(normalizedStatus)) {
+    if (!VALID_FOLDER_STATUSES.includes(normalizedStatus)) {
       throw createHttpError(400, 'Invalid folder status. Allowed values: active, archived, paused, completed');
     }
     cleanMetadata = { ...(cleanMetadata || {}), status: normalizedStatus };
@@ -315,23 +306,14 @@ export async function deleteFolder(sql, folderId, { workspaceId = DEFAULT_WORKSP
   await resolveVerifiedFolder(sql, numericId, wid, verifiedFolder);
 
   const deleted = await runInTx(sql, async (tx) => {
-    const kwRows = await tx`
-      SELECT keyword_id FROM keyword_folder_items WHERE folder_id = ${numericId} AND workspace_id = ${wid};
-    `;
-    const affectedKeywordIds = [...new Set(
-      (Array.isArray(kwRows) ? kwRows : [])
-        .map((r) => parseStrictPositiveInt(r?.keyword_id))
-        .filter((n) => n !== null)
-    )];
-
-    const compRows = await tx`
-      SELECT competitor_id FROM folder_competitor_items WHERE folder_id = ${numericId} AND workspace_id = ${wid};
-    `;
-    const affectedCompetitorIds = [...new Set(
-      (Array.isArray(compRows) ? compRows : [])
-        .map((r) => parseStrictPositiveInt(r?.competitor_id))
-        .filter((n) => n !== null)
-    )];
+    const affectedKeywordIds = extractUniquePositiveIds(
+      await tx`SELECT keyword_id FROM keyword_folder_items WHERE folder_id = ${numericId} AND workspace_id = ${wid};`,
+      'keyword_id'
+    );
+    const affectedCompetitorIds = extractUniquePositiveIds(
+      await tx`SELECT competitor_id FROM folder_competitor_items WHERE folder_id = ${numericId} AND workspace_id = ${wid};`,
+      'competitor_id'
+    );
 
     if (affectedKeywordIds.length > 0) {
       await tx`DELETE FROM keyword_folder_items WHERE folder_id = ${numericId} AND workspace_id = ${wid};`;
@@ -345,22 +327,12 @@ export async function deleteFolder(sql, folderId, { workspaceId = DEFAULT_WORKSP
       WHERE workspace_id = ${wid} AND added_from_folder_id = ${numericId};
     `;
 
-    const rows = await tx`
-      DELETE FROM keyword_folders
-      WHERE id = ${numericId} AND workspace_id = ${wid}
-      RETURNING *;
-    `;
+    const rows = await tx`DELETE FROM keyword_folders WHERE id = ${numericId} AND workspace_id = ${wid} RETURNING *;`;
     const delRow = Array.isArray(rows) ? rows[0] || null : null;
     if (delRow) {
-      if (affectedKeywordIds.length > 0) {
-        await reapOrphanedKeywordsAfterUnlink(tx, affectedKeywordIds, wid);
-      }
-      if (affectedCompetitorIds.length > 0) {
-        await reapOrphanedCreatorsAfterUnlink(tx, affectedCompetitorIds, wid);
-      }
-    }
-    if (delRow && 'metadata' in delRow) {
-      delRow.metadata = normalizeFolderMetadata(delRow.metadata);
+      if (affectedKeywordIds.length > 0) await reapOrphanedKeywordsAfterUnlink(tx, affectedKeywordIds, wid);
+      if (affectedCompetitorIds.length > 0) await reapOrphanedCreatorsAfterUnlink(tx, affectedCompetitorIds, wid);
+      if ('metadata' in delRow) delRow.metadata = normalizeFolderMetadata(delRow.metadata);
     }
     return delRow;
   });
@@ -385,11 +357,7 @@ export async function addKeywordToFolder(sql, folderId, keywordId, notes = '', {
   `;
 
   await runOptionalNewbornScheduleOp(sql, 'sp_add_kw_newborn_sched', (db) =>
-    initializeFolderKeywordNewbornScheduleTx(db, {
-      workspaceId: wid,
-      folderId: fid,
-      keywordIds: [kid]
-    })
+    initializeFolderKeywordNewbornScheduleTx(db, { workspaceId: wid, folderId: fid, keywordIds: [kid] })
   );
 
   await sql`UPDATE keyword_folders SET updated_at = NOW() WHERE id = ${fid} AND workspace_id = ${wid};`;
@@ -438,11 +406,7 @@ export async function batchAddKeywordsToFolder(sql, folderId, keywordIds = [], {
   }
 
   await runOptionalNewbornScheduleOp(sql, 'sp_batch_kw_newborn_sched', (db) =>
-    initializeFolderKeywordNewbornScheduleTx(db, {
-      workspaceId: wid,
-      folderId: fid,
-      keywordIds: validKids
-    })
+    initializeFolderKeywordNewbornScheduleTx(db, { workspaceId: wid, folderId: fid, keywordIds: validKids })
   );
 
   invalidateFolderCache(fid, wid);

@@ -27,6 +27,91 @@ import {
 
 export { resolveTrendsL1InterestId, resolveTrendsLatestAvailableDate, mergeOverlappingTrendRows };
 
+const TRENDS_API_OPTS = Object.freeze({
+  endpointKey: 'trends_api',
+  referer: 'https://trends.pinterest.com/',
+  extraHeaders: { 'x-new-site': 'true' }
+});
+
+function normalizeCountryCode(country) {
+  const up = String(country || '').toUpperCase();
+  return /^[A-Z]{2}$/.test(up) ? up : 'US';
+}
+
+function toPinterestIdeaUrl(rawUrl, fallbackSlug, id) {
+  if (rawUrl && rawUrl.startsWith('http')) return rawUrl;
+  const path = rawUrl && rawUrl.startsWith('/') ? rawUrl : `/ideas/${fallbackSlug}/${id || ''}/`;
+  return `https://www.pinterest.com${path}`;
+}
+
+function extractCountsSeries(rawSeries) {
+  if (!rawSeries) return null;
+  const rawList = Array.isArray(rawSeries)
+    ? rawSeries
+    : (typeof rawSeries === 'object' ? Object.keys(rawSeries).sort().map((k) => rawSeries[k]) : null);
+  if (!rawList || rawList.length < 2) return null;
+  const nums = rawList
+    .map((pt) => Number(pt && typeof pt === 'object' ? (pt.value ?? pt.count ?? pt.normalized_count ?? pt.normalizedCount ?? NaN) : pt))
+    .filter((n) => Number.isFinite(n));
+  return nums.length >= 2 ? nums : null;
+}
+
+function normalizeVolIndex(rawVal, fallbackCounts) {
+  const pick = (v) => (v !== undefined && v !== null && v !== '' && Number.isFinite(Number(v)) ? Math.max(0, Math.min(100, Math.round(Number(v)))) : null);
+  const direct = pick(rawVal);
+  if (direct !== null) return direct;
+  return Array.isArray(fallbackCounts) && fallbackCounts.length > 0 ? pick(fallbackCounts[fallbackCounts.length - 1]) : null;
+}
+
+function parseExactVolume(itemObj) {
+  const raw = itemObj?.exact_volume ?? itemObj?.exactVolume ?? itemObj?.internal_search_count ?? itemObj?.volume ?? null;
+  const n = (raw === null || raw === undefined || raw === '') ? NaN : Number(raw);
+  return Number.isFinite(n) && n > 0 ? Math.round(n) : null;
+}
+
+const TREND_SORTERS = {
+  growing: (a, b, g) => (g(b.weekly_change) - g(a.weekly_change)) || (g(b.monthly_change) - g(a.monthly_change)) || a.term.localeCompare(b.term),
+  monthly: (a, b, g) => (g(b.monthly_change) - g(a.monthly_change)) || (g(b.weekly_change) - g(a.weekly_change)) || a.term.localeCompare(b.term),
+  yearly: (a, b, g) => (g(b.yearly_change) - g(a.yearly_change)) || (g(b.monthly_change) - g(a.monthly_change)) || a.term.localeCompare(b.term),
+  seasonal: (a, b, g) => ((b.seasonality_score ?? -1) - (a.seasonality_score ?? -1)) || (g(b.monthly_change) - g(a.monthly_change)) || a.term.localeCompare(b.term)
+};
+
+function applyForecastSeriesToTrend(tr, seriesEntry) {
+  const metricCounts = extractCountsSeries(
+    seriesEntry?.counts || seriesEntry?.historical || seriesEntry?.time_series || seriesEntry?.timeSeries || seriesEntry?.values
+  );
+  if (metricCounts && (!Array.isArray(tr.counts) || tr.counts.length < 2)) {
+    tr.counts = metricCounts;
+    if (tr.vol_index === null || tr.vol_index === undefined) {
+      tr.vol_index = normalizeVolIndex(seriesEntry?.normalizedCount ?? seriesEntry?.searchCount, metricCounts);
+    }
+    const derived = computeTrendsCurveChanges(metricCounts);
+    for (const [k, gk] of [['weekly_change', 'weekly_growth_pct'], ['monthly_change', 'monthly_growth_pct'], ['yearly_change', 'yearly_growth_pct']]) {
+      if (tr[k] === null && derived[k] !== null) { tr[k] = derived[k]; tr[gk] = derived[k]; }
+    }
+  }
+  const metricExact = parseExactVolume(seriesEntry);
+  if (metricExact !== null && (tr.exact_volume === null || tr.exact_volume === undefined)) tr.exact_volume = metricExact;
+  const predictedArr = Array.isArray(seriesEntry?.predicted) ? seriesEntry.predicted : (Array.isArray(seriesEntry?.predictions) ? seriesEntry.predictions : null);
+  if (!predictedArr || predictedArr.length < 2) return;
+  const ptVal = (pt) => Number(pt?.value ?? pt?.count ?? pt ?? NaN);
+  const firstVal = ptVal(predictedArr[0] ?? 0);
+  const lastVal = ptVal(predictedArr[predictedArr.length - 1] ?? 0);
+  if (Number.isFinite(firstVal) && Number.isFinite(lastVal) && firstVal > 0) {
+    tr.predicted_90d_growth = Math.round(((lastVal - firstVal) / firstVal) * 1000) / 10;
+    tr.has_prediction = true;
+    tr.is_predicted_peak_rising = tr.predicted_90d_growth > 5;
+  }
+  let maxVal = -Infinity;
+  let peakDate = null;
+  for (const pt of predictedArr) {
+    const v = ptVal(pt);
+    if (Number.isFinite(v) && v > maxVal) { maxVal = v; peakDate = safeString(pt?.date || pt?.ds || pt?.week || '') || null; }
+  }
+  if (peakDate && !tr.predicted_peak_date) { tr.predicted_peak_date = peakDate; tr.has_prediction = true; }
+  if (Number.isFinite(firstVal) && firstVal > 0 && maxVal > firstVal * 1.1) { tr.is_predicted_peak_rising = true; tr.has_prediction = true; }
+}
+
 /**
  * Resolves Official Pinterest `Idea Page` Intelligence for any seed keyword with
  * 100% uncapped `related_interests` and `ideas_pivots` arrays.
@@ -39,7 +124,7 @@ export async function resolveIdeaPageIntelligence(term, { router = null, country
   const slug = slugifyInterestTerm(cleanTerm);
   if (!slug) return { found: false, term: cleanTerm, idea_url: null, internal_search_count: 0 };
 
-  const cleanCountry = /^[A-Z]{2}$/.test(String(country || '').toUpperCase()) ? String(country).toUpperCase() : 'US';
+  const cleanCountry = normalizeCountryCode(country);
   const useRouter = Boolean(router && typeof router.requestJson === 'function');
 
   let interestInfo = null;
@@ -52,7 +137,7 @@ export async function resolveIdeaPageIntelligence(term, { router = null, country
 
     const [intRes, prefRes] = await Promise.allSettled([
       router.requestJson(interestUrl, { endpointKey: 'interest_resource', sourceUrl: `/ideas/${slug}/`, handler: 'www/ideas/[interest_url_name]/[interest_id].js' }),
-      router.requestJson(prefixUrl, { endpointKey: 'trends_api', referer: 'https://trends.pinterest.com/', extraHeaders: { 'x-new-site': 'true' } })
+      router.requestJson(prefixUrl, TRENDS_API_OPTS)
     ]);
 
     if (intRes.status === 'fulfilled' && intRes.value?.ok) {
@@ -139,17 +224,13 @@ export async function resolveIdeaPageIntelligence(term, { router = null, country
       name: r.name || r.key,
       key: r.key || r.name,
       id: String(r.id || ''),
-      url: r.url && r.url.startsWith('http')
-        ? r.url
-        : `https://www.pinterest.com${r.url && r.url.startsWith('/') ? r.url : `/ideas/${String(r.key || r.name || '').replace(/\s+/g, '-')}/${r.id || ''}/`}`
+      url: toPinterestIdeaUrl(r.url, String(r.key || r.name || '').replace(/\s+/g, '-'), r.id)
     })),
     ideas_pivots: (interestInfo.ideas_pivots || []).map((p) => ({
       label: p.label,
       full_name: p.full_name,
       id: p.id,
-      url: p.url && p.url.startsWith('http')
-        ? p.url
-        : `https://www.pinterest.com${p.url && p.url.startsWith('/') ? p.url : `/ideas/${String(p.full_name || '').toLowerCase().replace(/\s+/g, '-')}/${p.id || ''}/`}`
+      url: toPinterestIdeaUrl(p.url, String(p.full_name || '').toLowerCase().replace(/\s+/g, '-'), p.id)
     }))
   };
 }
@@ -163,7 +244,7 @@ export async function harvestGrowingTrendsSurface(router, {
   l1Interest = 'all', limit = 50, fetch90dForecast = true, includeTerms = [], excludeTerms = [],
   endDate = null, age = null, gender = null, moments = null
 } = {}) {
-  const cleanCountry = /^[A-Z]{2}$/.test(String(country || '').toUpperCase()) ? String(country).toUpperCase() : 'US';
+  const cleanCountry = normalizeCountryCode(country);
   const cleanTrendType = ['growing', 'seasonal', 'monthly', 'yearly'].includes(String(trendType || '').toLowerCase()) ? String(trendType).toLowerCase() : 'growing';
   const presetCode = TRENDS_PRESET_CODES[cleanTrendType] || '3';
   const seasonalParam = cleanTrendType === 'seasonal' ? '&isSeasonal=true' : '';
@@ -172,10 +253,12 @@ export async function harvestGrowingTrendsSurface(router, {
   const interestParam = resolvedL1Id ? `&l1interests=${encodeURIComponent(resolvedL1Id)}` : '';
   const clampedLimit = Math.max(5, Math.min(100, Number(limit) || 50));
 
-  const includeList = (Array.isArray(includeTerms) ? includeTerms : String(includeTerms || '').split(',')).map((t) => String(t || '').trim().toLowerCase()).filter(Boolean);
-  const excludeList = (Array.isArray(excludeTerms) ? excludeTerms : String(excludeTerms || '').split(',')).map((t) => String(t || '').trim().toLowerCase()).filter(Boolean);
+  const parseTermList = (raw) => (Array.isArray(raw) ? raw : String(raw || '').split(',')).map((t) => String(t || '').trim().toLowerCase()).filter(Boolean);
+  const includeList = parseTermList(includeTerms);
+  const excludeList = parseTermList(excludeTerms);
 
   const filterKey = buildTrendsFilterCacheKey({ trendType: cleanTrendType, l1Interest: cleanInterest, includeList, excludeList, age, gender, moments });
+  const baseRes = { surface: 'growing_trends', trend_type: cleanTrendType, l1_interest: cleanInterest || 'all' };
 
   if (typeof sql === 'function' && !bypassCache && !skipCache) {
     const cached = await getTrendsCacheEntry(sql, { cacheKind: 'top_trends', country: cleanCountry, filterKey });
@@ -183,66 +266,30 @@ export async function harvestGrowingTrendsSurface(router, {
     if (cached.hit && Array.isArray(cached.payload?.trends) && cachedFetchedLimit >= clampedLimit) {
       const sliced = cached.payload.trends.slice(0, clampedLimit);
       return {
-        ok: true, surface: 'growing_trends', trend_type: cleanTrendType, l1_interest: cleanInterest || 'all',
-        latest_available_date: cached.payload.latest_available_date || null, trends: sliced,
-        terms: sliced.map((t) => t.term), pins: Array.isArray(cached.payload.pins) ? cached.payload.pins : [], from_cache: true
+        ok: true, ...baseRes, latest_available_date: cached.payload.latest_available_date || null,
+        trends: sliced, terms: sliced.map((t) => t.term), pins: Array.isArray(cached.payload.pins) ? cached.payload.pins : [], from_cache: true
       };
     }
   }
 
-  const includeParam = includeList.length > 0 ? `&keywordsToInclude=${encodeURIComponent(includeList.join(','))}` : '';
-  const excludeParam = excludeList.length > 0 ? `&keywordsToExclude=${encodeURIComponent(excludeList.join(','))}` : '';
-  const ageParam = age ? `&ageBuckets=${encodeURIComponent(String(age).trim())}` : '';
-  const genderParam = gender ? `&gender=${encodeURIComponent(String(gender).trim())}` : '';
-  const momentsParam = moments ? `&moments=${encodeURIComponent(String(moments).trim())}` : '';
+  const extraParams = [
+    includeList.length > 0 ? `&keywordsToInclude=${encodeURIComponent(includeList.join(','))}` : '',
+    excludeList.length > 0 ? `&keywordsToExclude=${encodeURIComponent(excludeList.join(','))}` : '',
+    age ? `&ageBuckets=${encodeURIComponent(String(age).trim())}` : '',
+    gender ? `&gender=${encodeURIComponent(String(gender).trim())}` : '',
+    moments ? `&moments=${encodeURIComponent(String(moments).trim())}` : ''
+  ].join('');
 
   const latestDate = endDate || await resolveTrendsLatestAvailableDate(router);
-  const listUrl = `https://trends.pinterest.com/top_trends_filtered/?country=${cleanCountry}&trendsPreset=${presetCode}&rankingMethod=${presetCode}${seasonalParam}${interestParam}${includeParam}${excludeParam}${ageParam}${genderParam}${momentsParam}&endDate=${encodeURIComponent(latestDate)}&numTermsToReturn=${clampedLimit}`;
-  const res = await router.requestJson(listUrl, { endpointKey: 'trends_api', referer: 'https://trends.pinterest.com/', extraHeaders: { 'x-new-site': 'true' } });
+  const listUrl = `https://trends.pinterest.com/top_trends_filtered/?country=${cleanCountry}&trendsPreset=${presetCode}&rankingMethod=${presetCode}${seasonalParam}${interestParam}${extraParams}&endDate=${encodeURIComponent(latestDate)}&numTermsToReturn=${clampedLimit}`;
+  const res = await router.requestJson(listUrl, TRENDS_API_OPTS);
 
   if (!res.ok || !res.data) {
-    return {
-      ok: false, surface: 'growing_trends', trend_type: cleanTrendType, l1_interest: cleanInterest || 'all',
-      latest_available_date: latestDate, trends: [], terms: [], pins: [], error: res.error || 'trends_unavailable'
-    };
+    return { ok: false, ...baseRes, latest_available_date: latestDate, trends: [], terms: [], pins: [], error: res.error || 'trends_unavailable' };
   }
 
   const isLiveValuesFormat = Boolean(!Array.isArray(res.data) && Array.isArray(res.data.values));
   const rawTrends = Array.isArray(res.data) ? res.data : (res.data.values || res.data.trends || res.data.results || res.data.data || []);
-
-  const extractCountsSeries = (rawSeries) => {
-    if (!rawSeries) return null;
-    let rawList = null;
-    if (Array.isArray(rawSeries)) {
-      rawList = rawSeries;
-    } else if (typeof rawSeries === 'object') {
-      rawList = Object.keys(rawSeries).sort().map((k) => rawSeries[k]);
-    }
-    if (!rawList || rawList.length < 2) return null;
-    const nums = rawList
-      .map((pt) => Number(pt && typeof pt === 'object' ? (pt.value ?? pt.count ?? pt.normalized_count ?? pt.normalizedCount ?? NaN) : pt))
-      .filter((n) => Number.isFinite(n));
-    return nums.length >= 2 ? nums : null;
-  };
-
-  const normalizeVolIndex = (rawVal, fallbackCounts) => {
-    if (rawVal !== undefined && rawVal !== null && rawVal !== '') {
-      const n = Number(rawVal);
-      if (Number.isFinite(n)) return Math.max(0, Math.min(100, Math.round(n)));
-    }
-    if (Array.isArray(fallbackCounts) && fallbackCounts.length > 0) {
-      const last = Number(fallbackCounts[fallbackCounts.length - 1]);
-      if (Number.isFinite(last)) return Math.max(0, Math.min(100, Math.round(last)));
-    }
-    return null;
-  };
-
-  const parseExactVolume = (itemObj) => {
-    const raw = itemObj?.exact_volume ?? itemObj?.exactVolume ?? itemObj?.internal_search_count ?? itemObj?.volume ?? null;
-    if (raw === null || raw === undefined || raw === '') return null;
-    const n = Number(raw);
-    return Number.isFinite(n) && n > 0 ? Math.round(n) : null;
-  };
 
   const trends = [];
   const pins = [];
@@ -270,23 +317,14 @@ export async function harvestGrowingTrendsSurface(router, {
     const exactVolume = parseExactVolume(item);
 
     trends.push({
-      term,
-      trend_type: cleanTrendType,
+      term, trend_type: cleanTrendType,
       l1_interest: safeString(item.interest || item.category || (cleanInterest !== 'all' ? cleanInterest : '')) || null,
-      weekly_change: weeklyPct,
-      weekly_growth_pct: weeklyPct,
-      monthly_change: monthlyPct,
-      monthly_growth_pct: monthlyPct,
-      yearly_change: yearlyPct,
-      yearly_growth_pct: yearlyPct,
-      seasonality_score: seasonalityScore,
-      search_count: safeSearchCount,
-      vol_index: volIndex,
-      exact_volume: exactVolume,
-      counts: countsSeries,
-      has_prediction: hasPrediction,
-      predicted_90d_growth: predicted90dGrowth,
-      predicted_peak_date: predictedPeakDate,
+      weekly_change: weeklyPct, weekly_growth_pct: weeklyPct,
+      monthly_change: monthlyPct, monthly_growth_pct: monthlyPct,
+      yearly_change: yearlyPct, yearly_growth_pct: yearlyPct,
+      seasonality_score: seasonalityScore, search_count: safeSearchCount, vol_index: volIndex,
+      exact_volume: exactVolume, counts: countsSeries, has_prediction: hasPrediction,
+      predicted_90d_growth: predicted90dGrowth, predicted_peak_date: predictedPeakDate,
       is_predicted_peak_rising: Boolean(predicted90dGrowth !== null && predicted90dGrowth > 5)
     });
 
@@ -303,10 +341,8 @@ export async function harvestGrowingTrendsSurface(router, {
 
   if (isLiveValuesFormat && dedupedTrends.length > 1) {
     const gVal = (v) => (v === null || v === undefined ? -Infinity : Number(v));
-    if (cleanTrendType === 'growing') dedupedTrends.sort((a, b) => (gVal(b.weekly_change) - gVal(a.weekly_change)) || (gVal(b.monthly_change) - gVal(a.monthly_change)) || a.term.localeCompare(b.term));
-    else if (cleanTrendType === 'monthly') dedupedTrends.sort((a, b) => (gVal(b.monthly_change) - gVal(a.monthly_change)) || (gVal(b.weekly_change) - gVal(a.weekly_change)) || a.term.localeCompare(b.term));
-    else if (cleanTrendType === 'yearly') dedupedTrends.sort((a, b) => (gVal(b.yearly_change) - gVal(a.yearly_change)) || (gVal(b.monthly_change) - gVal(a.monthly_change)) || a.term.localeCompare(b.term));
-    else if (cleanTrendType === 'seasonal') dedupedTrends.sort((a, b) => ((b.seasonality_score ?? -1) - (a.seasonality_score ?? -1)) || (gVal(b.monthly_change) - gVal(a.monthly_change)) || a.term.localeCompare(b.term));
+    const sorter = TREND_SORTERS[cleanTrendType];
+    if (sorter) dedupedTrends.sort((a, b) => sorter(a, b, gVal));
   }
 
   const trimmedTrends = dedupedTrends.slice(0, clampedLimit);
@@ -314,66 +350,10 @@ export async function harvestGrowingTrendsSurface(router, {
   if (fetch90dForecast && trimmedTrends.length > 0) {
     const forecastSlice = trimmedTrends.slice(0, 12).map((t) => t.term);
     const metricsUrl = `https://trends.pinterest.com/metrics/?terms=${encodeURIComponent(forecastSlice.join(','))}&country=${cleanCountry}&predicted_days=90`;
-    const metricsRes = await router.requestJson(metricsUrl, { endpointKey: 'trends_api', referer: 'https://trends.pinterest.com/', extraHeaders: { 'x-new-site': 'true' } });
-
+    const metricsRes = await router.requestJson(metricsUrl, TRENDS_API_OPTS);
     if (metricsRes.ok && metricsRes.data && typeof metricsRes.data === 'object') {
       const metricsPayload = metricsRes.data.metrics || metricsRes.data.data || metricsRes.data;
-      for (const tr of trimmedTrends) {
-        const seriesEntry = metricsPayload?.[tr.term];
-        const metricCounts = extractCountsSeries(
-          seriesEntry?.counts || seriesEntry?.historical || seriesEntry?.time_series || seriesEntry?.timeSeries || seriesEntry?.values
-        );
-        if (metricCounts && (!Array.isArray(tr.counts) || tr.counts.length < 2)) {
-          tr.counts = metricCounts;
-          if (tr.vol_index === null || tr.vol_index === undefined) {
-            tr.vol_index = normalizeVolIndex(seriesEntry?.normalizedCount ?? seriesEntry?.searchCount, metricCounts);
-          }
-          const derived = computeTrendsCurveChanges(metricCounts);
-          if (tr.weekly_change === null && derived.weekly_change !== null) {
-            tr.weekly_change = derived.weekly_change;
-            tr.weekly_growth_pct = derived.weekly_change;
-          }
-          if (tr.monthly_change === null && derived.monthly_change !== null) {
-            tr.monthly_change = derived.monthly_change;
-            tr.monthly_growth_pct = derived.monthly_change;
-          }
-          if (tr.yearly_change === null && derived.yearly_change !== null) {
-            tr.yearly_change = derived.yearly_change;
-            tr.yearly_growth_pct = derived.yearly_change;
-          }
-        }
-        const metricExact = parseExactVolume(seriesEntry);
-        if (metricExact !== null && (tr.exact_volume === null || tr.exact_volume === undefined)) {
-          tr.exact_volume = metricExact;
-        }
-        const predictedArr = Array.isArray(seriesEntry?.predicted) ? seriesEntry.predicted : (Array.isArray(seriesEntry?.predictions) ? seriesEntry.predictions : null);
-        if (predictedArr && predictedArr.length >= 2) {
-          const firstVal = Number(predictedArr[0]?.value ?? predictedArr[0]?.count ?? predictedArr[0] ?? 0);
-          const lastVal = Number(predictedArr[predictedArr.length - 1]?.value ?? predictedArr[predictedArr.length - 1]?.count ?? predictedArr[predictedArr.length - 1] ?? 0);
-          if (Number.isFinite(firstVal) && Number.isFinite(lastVal) && firstVal > 0) {
-            tr.predicted_90d_growth = Math.round(((lastVal - firstVal) / firstVal) * 1000) / 10;
-            tr.has_prediction = true;
-            tr.is_predicted_peak_rising = tr.predicted_90d_growth > 5;
-          }
-          let maxVal = -Infinity;
-          let peakDate = null;
-          for (const pt of predictedArr) {
-            const v = Number(pt?.value ?? pt?.count ?? pt ?? NaN);
-            if (Number.isFinite(v) && v > maxVal) {
-              maxVal = v;
-              peakDate = safeString(pt?.date || pt?.ds || pt?.week || '') || null;
-            }
-          }
-          if (peakDate && !tr.predicted_peak_date) {
-            tr.predicted_peak_date = peakDate;
-            tr.has_prediction = true;
-          }
-          if (Number.isFinite(firstVal) && firstVal > 0 && maxVal > firstVal * 1.1) {
-            tr.is_predicted_peak_rising = true;
-            tr.has_prediction = true;
-          }
-        }
-      }
+      for (const tr of trimmedTrends) applyForecastSeriesToTrend(tr, metricsPayload?.[tr.term]);
     }
   }
 
@@ -385,10 +365,7 @@ export async function harvestGrowingTrendsSurface(router, {
     });
   }
 
-  return {
-    ok: true, surface: 'growing_trends', trend_type: cleanTrendType, l1_interest: cleanInterest || 'all',
-    latest_available_date: latestDate, trends: trimmedTrends, terms: trimmedTrends.map((t) => t.term), pins
-  };
+  return { ok: true, ...baseRes, latest_available_date: latestDate, trends: trimmedTrends, terms: trimmedTrends.map((t) => t.term), pins };
 }
 
 /**
@@ -431,33 +408,26 @@ export async function harvestZeroQueryPopularSurface(router, { country = 'US' } 
     collectFromModule(payload);
   }
 
-  if (termsSet.size > 0 || pins.length > 0) {
-    return {
-      ok: true, surface: 'zero_query_popular', terms: Array.from(termsSet),
-      popular_terms: Array.from(popularSet), ideas_for_you_terms: Array.from(ideasForYouSet),
-      pins, used_guest_fallback: false
-    };
-  }
+  const buildPopularResult = (ok, usedFallback) => ({
+    ok, surface: 'zero_query_popular', terms: Array.from(termsSet),
+    popular_terms: Array.from(popularSet), ideas_for_you_terms: Array.from(ideasForYouSet),
+    pins, used_guest_fallback: usedFallback
+  });
 
-  const cleanCountry = /^[A-Z]{2}$/.test(String(country || '').toUpperCase()) ? String(country).toUpperCase() : 'US';
+  if (termsSet.size > 0 || pins.length > 0) return buildPopularResult(true, false);
+
+  const cleanCountry = normalizeCountryCode(country);
   const latestDate = await resolveTrendsLatestAvailableDate(router);
   const fallbackUrl = `https://trends.pinterest.com/top_trends_filtered/?country=${cleanCountry}&trendsPreset=1&rankingMethod=1&endDate=${encodeURIComponent(latestDate)}&numTermsToReturn=15`;
-  const fbRes = await router.requestJson(fallbackUrl, { endpointKey: 'trends_api', referer: 'https://trends.pinterest.com/', extraHeaders: { 'x-new-site': 'true' } });
+  const fbRes = await router.requestJson(fallbackUrl, TRENDS_API_OPTS);
 
   if (fbRes.ok && fbRes.data) {
     const list = Array.isArray(fbRes.data) ? fbRes.data : (fbRes.data.values || fbRes.data.trends || fbRes.data.results || []);
     for (const item of list.slice(0, 15)) {
       const t = safeString(item?.term || item?.keyword || item?.query || '').toLowerCase();
-      if (t) {
-        termsSet.add(t);
-        popularSet.add(t);
-      }
+      if (t) { termsSet.add(t); popularSet.add(t); }
     }
   }
 
-  return {
-    ok: termsSet.size > 0, surface: 'zero_query_popular', terms: Array.from(termsSet),
-    popular_terms: Array.from(popularSet), ideas_for_you_terms: Array.from(ideasForYouSet),
-    pins, used_guest_fallback: true
-  };
+  return buildPopularResult(termsSet.size > 0, true);
 }
