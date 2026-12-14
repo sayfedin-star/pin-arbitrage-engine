@@ -3,49 +3,288 @@
 /**
  * scripts/verify-live-readonly.mjs
  *
- * Strictly Read-Only (ZERO MUTATIONS) Live Production Verifier for PAE v6.
- * - Uses ONLY HTTP GET (never refresh=true, never POST/PUT/PATCH/DELETE).
- * - Optional InstaBox VM diagnostics run strictly read-only commands
- *   (git rev-parse, systemctl is-active, journalctl, and BEGIN READ ONLY; ... ROLLBACK;).
- * - Never prints, logs, or persists API_SECRET_KEY or INSTABOX_API_KEY.
+ * Strictly Read-Only (ZERO MUTATIONS) Dynamic Multi-Workspace Live Verifier for PAE v6 (< 420 LOC).
+ * - Issues strictly HTTP GET and HEAD requests ONLY (never refresh=true, never POST/PUT/PATCH/DELETE).
+ * - Dynamically discovers ALL active workspaces via GET /api/workspaces and sweeps populated
+ *   authenticated workspaces as well as sparse/empty cookie-less workspaces without false failures.
+ * - Verifies SSR studio rendering, inline SSR bootstrap UTF-8 caps & zero secret leakage,
+ *   active-workspace isolation, and Phase 2-4 V6 contracts (Taxonomy, Radar, Domains, Pin Dossier).
  */
 
 import fs from 'node:fs';
 import { pathToFileURL } from 'node:url';
 import {
-  BYTE_BUDGETS,
-  DEAD_SYMBOLS,
-  RETIRED_PULSE_WINDOWS,
-  fetchReadOnly,
-  formatKiB,
-  shaMatches,
-  evaluateHtmlBudgetsAndSymbols,
-  evaluatePulsePayload,
-  evaluateTaxonomyPayload,
-  evaluateCreatorsPayload,
-  evaluateDomainsPayload,
-  evaluateWorkspaceSettingsPayload,
-  selectSecondaryWorkspaceId,
-  selectRepresentativeKeywordId,
-  evaluateCookieWriteOnlyPayload,
-  evaluatePgReadOnlyPayload,
-  formatMarkdownSummary
+  BYTE_BUDGETS, DEAD_SYMBOLS, RETIRED_PULSE_WINDOWS, fetchReadOnly, formatKiB, shaMatches,
+  evaluateHtmlBudgetsAndSymbols, evaluatePulsePayload, evaluateTaxonomyPayload,
+  evaluateCreatorsPayload, evaluateDomainsPayload, evaluateWorkspaceSettingsPayload,
+  selectSecondaryWorkspaceId, selectRepresentativeKeywordId, evaluateCookieWriteOnlyPayload,
+  evaluatePgReadOnlyPayload, formatMarkdownSummary
 } from './lib/verify-live-evaluators.mjs';
+import {
+  V6_BUDGETS, extractActiveWorkspaces, selectRepresentativePinId, evaluateSsrBootstrap,
+  evaluateTaxonomyV6Contract, evaluateTaxonomyRetiredSurfaceRejection, evaluateRadarWindowsContract,
+  evaluateDomainsPageContract, evaluateDomainsV6Contract, evaluateDomainEnrichmentTelemetry,
+  evaluatePinDossierHtmlContract, evaluatePinDossierV6Contract
+} from './lib/verify-live-v6-evaluators.mjs';
 import { runInstaboxReadOnlyChecks } from './lib/verify-live-vm.mjs';
 
 export {
-  shaMatches,
-  evaluateHtmlBudgetsAndSymbols,
-  evaluatePulsePayload,
-  evaluateTaxonomyPayload,
-  evaluateCreatorsPayload,
-  evaluateDomainsPayload,
-  evaluateWorkspaceSettingsPayload,
-  selectSecondaryWorkspaceId,
-  selectRepresentativeKeywordId,
-  evaluateCookieWriteOnlyPayload,
+  shaMatches, evaluateHtmlBudgetsAndSymbols, evaluatePulsePayload, evaluateTaxonomyPayload,
+  evaluateCreatorsPayload, evaluateDomainsPayload, evaluateWorkspaceSettingsPayload,
+  selectSecondaryWorkspaceId, selectRepresentativeKeywordId, evaluateCookieWriteOnlyPayload,
   evaluatePgReadOnlyPayload
 };
+
+const fmtBoot = (b) => `boot=${b.present ? `${b.bytes}B/${b.maxBytes}B` : 'missing'}, ws=${b.bootstrapWorkspaceId ?? 'none'}(dom=${b.renderedActiveWid ?? 'none'}), secrets=${b.secretFindings.join(',') || 'none'}`;
+
+async function verifyWorkspaceSlice({ ws, isPrimary, get, addCheck }) {
+  const wid = ws.id;
+  const tag = `[WS${wid}]`;
+
+  const checkSsr = async ({
+    path: routePath, label, maxHtmlBytes = 0, forbiddenSymbols = [], requiredSubstrings = [],
+    bootstrapCap = V6_BUDGETS.ssrBootstrapStandardMaxBytes, redirect = 'follow', extraHtmlCheck = null
+  }) => {
+    const res = await get(routePath, { workspaceId: wid, redirect });
+    const h = maxHtmlBytes
+      ? evaluateHtmlBudgetsAndSymbols({ path: routePath, html: res.text, maxBytes: maxHtmlBytes, forbiddenSymbols, requiredSubstrings })
+      : { pass: true, kib: formatKiB(res.bytes), foundForbidden: [], missingRequired: [] };
+    const boot = evaluateSsrBootstrap({ html: res.text, route: routePath, maxBytes: bootstrapCap, expectedWorkspaceId: wid });
+    const extra = extraHtmlCheck ? extraHtmlCheck(res.text) : { pass: true, detail: '' };
+    const detail = [
+      `HTTP ${res.status}`, h.kib, fmtBoot(boot),
+      ...(h.foundForbidden.length ? [`forbidden=${h.foundForbidden.join(',')}`] : []),
+      ...(h.missingRequired.length ? [`missing=${h.missingRequired.join(',')}`] : []),
+      ...(extra.detail ? [extra.detail] : [])
+    ].join(', ');
+    addCheck(`${tag} ${label}`, res.status === 200 && h.pass && boot.pass && extra.pass, detail);
+    return res;
+  };
+
+  // 1. Settings & Zone-A Cookie Vault (populated authenticated OR empty cookie-less profile)
+  const wsSettingsRes = await get('/api/workspaces/settings', { workspaceId: wid });
+  const wsSettingsEval = evaluateWorkspaceSettingsPayload(wsSettingsRes.json);
+  addCheck(
+    `${tag} GET /api/workspaces/settings (SSOT defaults & isolation)`,
+    wsSettingsRes.status === 200 && wsSettingsEval.pass && Number(wsSettingsRes.json?.workspace_id) === wid,
+    `HTTP ${wsSettingsRes.status}, ws=${wsSettingsEval.workspaceId}, min_repins=${wsSettingsEval.minRepins}, max_boards=${wsSettingsEval.maxBoards}`
+  );
+
+  const settingsPage = await get('/settings', { workspaceId: wid });
+  const settingsBoot = evaluateSsrBootstrap({ html: settingsPage.text, route: '/settings', expectedWorkspaceId: wid });
+  const cookieApi = await get('/api/workspaces/cookie', { workspaceId: wid });
+  const cookieEval = evaluateCookieWriteOnlyPayload(cookieApi.json);
+  addCheck(
+    `${tag} GET /settings & /api/workspaces/cookie (Zone A Write-Only)`,
+    settingsPage.status === 200 && settingsBoot.pass && cookieApi.status === 200 && cookieEval.pass && Number(cookieApi.json?.workspace_id ?? wid) === wid,
+    `HTML HTTP ${settingsPage.status} (${fmtBoot(settingsBoot)}), API HTTP ${cookieApi.status}, has_cookie=${cookieEval.hasCookie}, mode=${cookieEval.zoneRoutingMode}, leaked=${cookieEval.leakedSecret}`
+  );
+
+  // 2. Workspace Radar (/radar + 24h/3d 200 + retired multi-day windows 400)
+  await checkSsr({
+    path: '/radar', label: 'GET /radar HTML (< 150 KiB, SSR bootstrap <= 3.5 KiB & zero dead tabs)',
+    maxHtmlBytes: BYTE_BUDGETS.radarHtmlMaxBytes, forbiddenSymbols: DEAD_SYMBOLS.radar, requiredSubstrings: ['Rising Pins Studio', '24h', '3d']
+  });
+  const pulse24h = await get('/api/pulse/24h', { workspaceId: wid });
+  const pulse3d = await get('/api/pulse/3d', { workspaceId: wid });
+  const retiredWins = isPrimary ? RETIRED_PULSE_WINDOWS : ['7d', '30d'];
+  const retiredResponses = [];
+  for (const win of retiredWins) {
+    const r = await get(`/api/pulse/${win}`, { workspaceId: wid });
+    retiredResponses.push({ window: win, status: r.status, payload: r.json });
+  }
+  const radarEval = evaluateRadarWindowsContract({
+    validResponses: [
+      { window: '24h', status: pulse24h.status, payload: pulse24h.json, bytes: pulse24h.bytes },
+      { window: '3d', status: pulse3d.status, payload: pulse3d.json, bytes: pulse3d.bytes }
+    ],
+    retiredResponses
+  });
+  addCheck(
+    `${tag} GET /api/pulse/{24h,3d} (200) & retired {${retiredWins.join(',')}} (400)`,
+    radarEval.pass,
+    `valid=[${radarEval.validResults.map((v) => `${v.window}:HTTP${v.status}(${v.kib},n=${v.samples})`).join(', ')}], retired=[${radarEval.retiredResults.map((r) => `${r.window}:HTTP${r.status}`).join(', ')}]`
+  );
+
+  // 3. Discovery Studio (/discover + /api/newborn/launchpad)
+  await checkSsr({
+    path: '/discover', label: 'GET /discover HTML (< 225 KiB, SSR bootstrap <= 7 KiB & zero dead symbols)',
+    maxHtmlBytes: BYTE_BUDGETS.discoverHtmlMaxBytes, forbiddenSymbols: DEAD_SYMBOLS.discover,
+    requiredSubstrings: ['Workspace Defaults'], bootstrapCap: V6_BUDGETS.ssrBootstrapDiscoverMaxBytes
+  });
+  const lpLimits = isPrimary ? [50, 75, 100] : [50];
+  const lpDetails = [];
+  let lpOk = true;
+  for (const lim of lpLimits) {
+    const lp = await get(`/api/newborn/launchpad?limit=${lim}`, { workspaceId: wid });
+    const n = Array.isArray(lp.json?.trends) ? lp.json.trends.length : (Array.isArray(lp.json?.items) ? lp.json.items.length : 0);
+    if (lp.status !== 200 || lp.json?.success === false) lpOk = false;
+    lpDetails.push(`limit=${lim}:HTTP${lp.status}(n=${n})`);
+  }
+  addCheck(`${tag} GET /api/newborn/launchpad (${lpLimits.join('/')} Trends)`, lpOk, lpDetails.join(', '));
+
+  // 4. Discovery-Only Domain Intelligence (4-KPI, 6-Col, Linkless Separation, Non-Fatal Enrichment Telemetry)
+  await checkSsr({
+    path: '/domains', label: 'GET /domains HTML (4-KPI, 6-Col Leaderboard & SSR bootstrap <= 3.5 KiB)',
+    extraHtmlCheck: (html) => {
+      const ev = evaluateDomainsPageContract(html);
+      return { pass: ev.pass, detail: `kpis=${ev.kpiCount}/4, cols=${ev.columnCount}/6${ev.missingControls.length ? `, missing=${ev.missingControls.join(',')}` : ''}` };
+    }
+  });
+  const domainsAllRes = await get('/api/domains?limit=25', { workspaceId: wid });
+  const domainsLinklessRes = await get('/api/domains?domain_type=linkless&limit=25', { workspaceId: wid });
+  const hasLinkless = domainsLinklessRes.status === 200 && Array.isArray(domainsLinklessRes.json?.domains) && domainsLinklessRes.json.domains.length > 0;
+  const linklessDossierRes = hasLinkless ? await get('/api/domains/dossier?domain=uploaded%20by%20user', { workspaceId: wid }) : null;
+  const domV6 = evaluateDomainsV6Contract({
+    allPayload: domainsAllRes.json, linklessPayload: domainsLinklessRes.json, linklessDossierRes, expectedWorkspaceId: wid
+  });
+  addCheck(
+    `${tag} GET /api/domains (4-KPI, 6-Col & Linkless Separation)`,
+    domainsAllRes.status === 200 && domainsLinklessRes.status === 200 && evaluateDomainsPayload(domainsAllRes.json).pass && domV6.pass,
+    `HTTP ${domainsAllRes.status}/${domainsLinklessRes.status}, rows=${domV6.domainsCount}/${domV6.totalRows}, externalKpi=${domV6.externalRankedTotal}, linkless=${domV6.linklessCount}${linklessDossierRes ? `, linklessDossier=HTTP${linklessDossierRes.status}` : ''}`
+  );
+
+  const [whoisStatusRes, adsStatusRes] = await Promise.all([
+    get('/api/domains/enrich-status', { workspaceId: wid }),
+    get('/api/domains/ads-status', { workspaceId: wid })
+  ]);
+  const enrichTelemetry = evaluateDomainEnrichmentTelemetry({ domainsPayload: domainsAllRes.json, whoisStatusRes, adsStatusRes });
+  addCheck(`${tag} Domain Enrichment Rollup Coverage (Diagnostic Telemetry)`, enrichTelemetry.pass, enrichTelemetry.detail, enrichTelemetry.telemetry);
+
+  // 5. Creators & Watchlist
+  const creatorsRes = await get('/api/creators', { workspaceId: wid });
+  const creatorsEval = evaluateCreatorsPayload(creatorsRes.json);
+  addCheck(
+    `${tag} GET /api/creators (Creator Hub & catalog pins)`,
+    creatorsRes.status === 200 && creatorsEval.pass,
+    `HTTP ${creatorsRes.status}, creators=${creatorsEval.competitorsCount}, pins=${creatorsEval.pinsTracked}, audience=${creatorsEval.audience}`
+  );
+  await checkSsr({
+    path: '/creators', label: 'GET /creators HTML (V6 Creator Hub 200 OK)', maxHtmlBytes: 300 * 1024,
+    requiredSubstrings: ['Creators Radar', 'All Creators', '24h Surges', 'Watchlisted'], redirect: 'manual'
+  });
+  const watchlistPage = await get('/watchlist', { workspaceId: wid });
+  const watchlistBoot = evaluateSsrBootstrap({ html: watchlistPage.text, route: '/watchlist', expectedWorkspaceId: wid });
+  const watchlistApi = await get('/api/watchlist', { workspaceId: wid });
+  addCheck(
+    `${tag} GET /watchlist & /api/watchlist`,
+    watchlistPage.status === 200 && watchlistBoot.pass && watchlistApi.status === 200 && Boolean(watchlistApi.json?.success),
+    `HTML HTTP ${watchlistPage.status} (${formatKiB(watchlistPage.bytes)}, ${fmtBoot(watchlistBoot)}), API HTTP ${watchlistApi.status}, items=${Array.isArray(watchlistApi.json?.items) ? watchlistApi.json.items.length : 'n/a'}`
+  );
+
+  // 6. Campaigns, Newborn Candidates & 5-Surface Taxonomy Studio
+  const foldersRes = await get('/api/folders', { workspaceId: wid });
+  const foldersList = Array.isArray(foldersRes.json?.folders) ? foldersRes.json.folders : (Array.isArray(foldersRes.json) ? foldersRes.json : null);
+  const foldersIsolated = Array.isArray(foldersList) && Number(foldersRes.json?.workspace_id ?? wid) === wid && foldersList.every((f) => Number(f?.workspace_id ?? wid) === wid);
+  addCheck(
+    `${tag} GET /api/folders (WS${wid} campaigns list)`,
+    foldersRes.status === 200 && foldersRes.json?.success !== false && foldersIsolated,
+    `HTTP ${foldersRes.status}, campaigns=${Array.isArray(foldersList) ? foldersList.length : -1}`
+  );
+  const targetFolderId = (Array.isArray(foldersList) && Number(foldersList[0]?.id) > 0) ? Number(foldersList[0].id) : null;
+  await checkSsr({
+    path: '/campaigns', label: 'GET /campaigns HTML (< 215 KiB & V6 /settings inheritance)',
+    maxHtmlBytes: BYTE_BUDGETS.foldersHtmlMaxBytes, forbiddenSymbols: DEAD_SYMBOLS.folders, requiredSubstrings: ['Inherited from /settings']
+  });
+  const scopeTargetId = targetFolderId ?? 1;
+  await checkSsr({
+    path: `/campaigns/${scopeTargetId}?scope=newborn`, label: `GET /campaigns/${scopeTargetId}?scope=newborn (Canonical 200 OK)`,
+    maxHtmlBytes: BYTE_BUDGETS.foldersHtmlMaxBytes, forbiddenSymbols: DEAD_SYMBOLS.folders, requiredSubstrings: ['Inherited from /settings']
+  });
+
+  let candidatesRes;
+  if (targetFolderId !== null) {
+    await checkSsr({
+      path: `/campaigns/${targetFolderId}`, label: `GET /campaigns/${targetFolderId} HTML (< 215 KiB & V6 /settings inheritance)`,
+      maxHtmlBytes: BYTE_BUDGETS.foldersHtmlMaxBytes, forbiddenSymbols: DEAD_SYMBOLS.folders, requiredSubstrings: ['Inherited from /settings']
+    });
+    await checkSsr({
+      path: `/campaigns/${targetFolderId}/discover`, label: `GET /campaigns/${targetFolderId}/discover HTML (< 225 KiB & Open in Discovery Studio)`,
+      maxHtmlBytes: BYTE_BUDGETS.discoverHtmlMaxBytes, forbiddenSymbols: DEAD_SYMBOLS.discover,
+      requiredSubstrings: ['Open in Discovery Studio'], bootstrapCap: V6_BUDGETS.ssrBootstrapDiscoverMaxBytes
+    });
+    const taxRes = await get(`/api/folders/${targetFolderId}/taxonomy?surface=all`, { workspaceId: wid });
+    const taxEval = evaluateTaxonomyV6Contract(taxRes.json, taxRes.bytes, { expectedWorkspaceId: wid });
+    const taxRejRes = await get(`/api/folders/${targetFolderId}/taxonomy?surface=creators`, { workspaceId: wid });
+    const taxRej = evaluateTaxonomyRetiredSurfaceRejection(taxRejRes.status, taxRejRes.json);
+    addCheck(
+      `${tag} GET /api/folders/${targetFolderId}/taxonomy (5-Surface, Pairs/Triplets <= 145 KiB & creators->400)`,
+      taxRes.status === 200 && taxEval.pass && taxRej.pass,
+      `all=HTTP${taxRes.status}(${taxEval.kib}, pairs=${taxEval.pairsTotal}, triplets=${taxEval.tripletsTotal}), creators=HTTP${taxRej.status}`
+    );
+    candidatesRes = await get(`/api/newborn/candidates?folder_id=${targetFolderId}&stage=discovered`, { workspaceId: wid });
+    const cands = Array.isArray(candidatesRes.json?.candidates) ? candidatesRes.json.candidates : null;
+    const ownedOk = Array.isArray(cands) && cands.every((c) => Number(c?.workspace_id ?? wid) === wid && (c?.folder_id == null || Number(c.folder_id) === targetFolderId));
+    addCheck(
+      `${tag} GET /api/newborn/candidates?folder_id=${targetFolderId}&stage=discovered (WS${wid} scoped ownership)`,
+      candidatesRes.status === 200 && ownedOk,
+      `HTTP ${candidatesRes.status}, candidates=${cands ? cands.length : -1}, folder_id=${targetFolderId}`
+    );
+  } else {
+    candidatesRes = await get('/api/newborn/candidates?stage=discovered', { workspaceId: wid });
+    const cands = Array.isArray(candidatesRes.json?.candidates) ? candidatesRes.json.candidates : null;
+    addCheck(
+      `${tag} GET /api/newborn/candidates?stage=discovered (Empty Fresh DB WS${wid})`,
+      candidatesRes.status === 200 && Array.isArray(cands) && cands.every((c) => Number(c?.workspace_id ?? wid) === wid),
+      `HTTP ${candidatesRes.status}, candidates=${cands ? cands.length : -1} (0 campaigns; :id probes skipped cleanly)`
+    );
+  }
+
+  // 7. Keywords & Keyword Taxonomy
+  await checkSsr({
+    path: '/keywords/fall-decor', label: 'GET /keywords/:slug HTML (< 245 KiB & zero dead symbols)',
+    maxHtmlBytes: BYTE_BUDGETS.keywordsHtmlMaxBytes, forbiddenSymbols: DEAD_SYMBOLS.keywords
+  });
+  const kwRes = await get('/api/keywords?limit=25', { workspaceId: wid });
+  const targetKeywordId = kwRes.status === 200 ? selectRepresentativeKeywordId(kwRes.json) : null;
+  if (targetKeywordId !== null) {
+    const kwTaxRes = await get(`/api/keywords/${targetKeywordId}/taxonomy?surface=all`, { workspaceId: wid });
+    const kwTaxEval = evaluateTaxonomyV6Contract(kwTaxRes.json, kwTaxRes.bytes, { expectedWorkspaceId: wid });
+    const kwRejRes = await get(`/api/keywords/${targetKeywordId}/taxonomy?surface=creators`, { workspaceId: wid });
+    const kwRej = evaluateTaxonomyRetiredSurfaceRejection(kwRejRes.status, kwRejRes.json);
+    addCheck(
+      `${tag} GET /api/keywords/${targetKeywordId}/taxonomy (5-Surface, Pairs/Triplets <= 145 KiB & creators->400)`,
+      kwTaxRes.status === 200 && kwTaxEval.pass && kwRej.pass,
+      `all=HTTP${kwTaxRes.status}(${kwTaxEval.kib}, pairs=${kwTaxEval.pairsTotal}, triplets=${kwTaxEval.tripletsTotal}), creators=HTTP${kwRej.status}`
+    );
+  } else {
+    addCheck(
+      `${tag} GET /api/keywords/:id/taxonomy (Empty Fresh DB WS${wid})`,
+      kwRes.status === 200 && kwRes.json?.success !== false,
+      `HTTP ${kwRes.status} (0 tracked keywords in WS${wid}; :id taxonomy probe skipped cleanly)`
+    );
+  }
+
+  // 8. Pin Dossier (/pin/:id SSR + live GET /api/pins/:id when a workspace pin exists)
+  const repPinId = selectRepresentativePinId({
+    pulse24h: pulse24h.json, pulse3d: pulse3d.json, candidatesPayload: candidatesRes?.json, watchlistPayload: watchlistApi.json
+  });
+  await checkSsr({
+    path: `/pin/${repPinId || '123456789012'}`, label: 'GET /pin/:id HTML (< 195 KiB, zero x-html & V6 provenance/tombstone markers)',
+    maxHtmlBytes: BYTE_BUDGETS.pinHtmlMaxBytes, forbiddenSymbols: DEAD_SYMBOLS.pin,
+    extraHtmlCheck: (html) => {
+      const ev = evaluatePinDossierHtmlContract(html);
+      return { pass: ev.pass, detail: ev.missingMarkers.length ? `missing=${ev.missingMarkers.join(',')}` : 'markers=ok' };
+    }
+  });
+  if (repPinId !== null) {
+    const pinApiRes = await get(`/api/pins/${repPinId}`, { workspaceId: wid });
+    const pinEval = evaluatePinDossierV6Contract(pinApiRes.json);
+    addCheck(
+      `${tag} GET /api/pins/${repPinId} (V6 Dossier <= 100 annotations, provenance & indicators)`,
+      pinApiRes.status === 200 && pinEval.pass,
+      `HTTP ${pinApiRes.status}, annotations=${pinEval.annotationsCount}, campaigns=${pinEval.campaignsCount}, personal=${pinEval.savedByIsPersonal}, pin404=${pinEval.isDeleted}, creator404=${pinEval.creatorRemoved404}`
+    );
+  } else {
+    addCheck(`${tag} GET /api/pins/:id (Empty Fresh DB WS${wid})`, true, `0 discovered pins in WS${wid}; live dossier API probe skipped cleanly`);
+  }
+
+  return {
+    id: wid, name: ws.name, hasCookie: cookieEval.hasCookie,
+    foldersCount: Array.isArray(foldersList) ? foldersList.length : 0,
+    targetFolderId, targetKeywordId, representativePinId: repPinId, domainEnrichment: enrichTelemetry.coverageState
+  };
+}
 
 export async function runLiveReadOnlyVerification(env = process.env, { fetchImpl = globalThis.fetch } = {}) {
   const baseUrl = String(env.APP_PUBLIC_URL || 'https://app.hymum.com').trim();
@@ -54,35 +293,25 @@ export async function runLiveReadOnlyVerification(env = process.env, { fetchImpl
   const machineId = String(env.INSTABOX_MACHINE_ID || 'm_agq2t32m5xv5joj67rqoze5h4u').trim();
   const expectedSha = String(env.EXPECTED_SHA || '').trim();
   const get = (pathname, opts = {}) => fetchReadOnly(baseUrl, pathname, { apiKey, fetchImpl, ...opts });
-
-  if (!apiKey) {
-    throw new Error('API_SECRET_KEY environment variable is required for Read-Only live HTTP verification.');
-  }
+  if (!apiKey) throw new Error('API_SECRET_KEY environment variable is required for Read-Only live HTTP verification.');
 
   const checks = [];
   const addCheck = (name, pass, detail, data = undefined) => {
     checks.push({ name, pass: Boolean(pass), detail, ...(data !== undefined ? { data } : {}) });
   };
 
-  // 1. /api/health (with gentle read-only wake retry for cold InstaBox VM)
   let health = await get('/api/health');
   for (let attempt = 1; attempt <= 3 && (health.status !== 200 || health.json?.status !== 'healthy'); attempt++) {
-    if (fetchImpl === globalThis.fetch) {
-      await new Promise((r) => setTimeout(r, 4000));
-    }
+    if (fetchImpl === globalThis.fetch) await new Promise((r) => setTimeout(r, 4000));
     health = await get('/api/health');
   }
   const deployedCommit = String(health.json?.commit || '');
-  const healthOk = health.status === 200
-    && health.json?.status === 'healthy'
-    && shaMatches(deployedCommit, expectedSha);
   addCheck(
     'GET /api/health',
-    healthOk,
+    health.status === 200 && health.json?.status === 'healthy' && shaMatches(deployedCommit, expectedSha),
     `HTTP ${health.status}, status=${health.json?.status || 'none'}, commit=${deployedCommit || 'none'}${expectedSha ? ` (expected ${expectedSha.slice(0, 7)})` : ''}`
   );
 
-  // 1b. Self-hosted vendored UI assets (zero CDN dependency)
   const vendorSpecs = [
     { path: '/vendor/tailwind.css', expectedType: 'text/css' },
     { path: '/vendor/alpine.min.js', expectedType: 'javascript' },
@@ -92,361 +321,81 @@ export async function runLiveReadOnlyVerification(env = process.env, { fetchImpl
   let allVendorsOk = true;
   for (const spec of vendorSpecs) {
     const assetRes = await get(spec.path);
-    const ok = assetRes.status === 200
-      && assetRes.bytes > 0
-      && assetRes.contentType.toLowerCase().includes(spec.expectedType);
-    if (!ok) allVendorsOk = false;
+    if (assetRes.status !== 200 || assetRes.bytes <= 0 || !assetRes.contentType.toLowerCase().includes(spec.expectedType)) allVendorsOk = false;
     vendorDetails.push(`${spec.path}:HTTP${assetRes.status}(${formatKiB(assetRes.bytes)})`);
   }
+  const headCssRes = await get('/vendor/tailwind.css', { method: 'HEAD' });
+  if (headCssRes.status !== 200 || !headCssRes.contentType.toLowerCase().includes('text/css')) allVendorsOk = false;
+  vendorDetails.push(`HEAD /vendor/tailwind.css:HTTP${headCssRes.status}`);
   addCheck('GET /vendor/* self-hosted UI assets (200 OK)', allVendorsOk, vendorDetails.join(', '));
 
-  // 2. /radar + /api/pulse/24h & /api/pulse/3d (200) + retired windows (400) + /api/creators + /api/domains
-  const radarPage = await get('/radar');
-  const radarHtmlCheck = evaluateHtmlBudgetsAndSymbols({
-    path: '/radar',
-    html: radarPage.text,
-    maxBytes: BYTE_BUDGETS.radarHtmlMaxBytes,
-    forbiddenSymbols: DEAD_SYMBOLS.radar,
-    requiredSubstrings: ['Rising Pins Studio', '24h', '3d']
-  });
+  const workspacesRes = await get('/api/workspaces');
+  const activeWorkspaces = extractActiveWorkspaces(workspacesRes.json);
+  const wsIds = activeWorkspaces.map((w) => w.id);
   addCheck(
-    'GET /radar HTML (< 150 KiB & zero dead tabs)',
-    radarPage.status === 200 && radarHtmlCheck.pass,
-    `HTTP ${radarPage.status}, ${radarHtmlCheck.kib}, forbidden=${radarHtmlCheck.foundForbidden.join(',') || 'none'}, missing=${radarHtmlCheck.missingRequired.join(',') || 'none'}`
+    'GET /api/workspaces (Dynamic Active Workspaces Discovery)',
+    workspacesRes.status === 200 && workspacesRes.json?.success !== false && activeWorkspaces.length > 0,
+    `HTTP ${workspacesRes.status}, active=[${wsIds.join(',')}]`
   );
+  const sweepTargets = activeWorkspaces.length > 0 ? activeWorkspaces : [{ id: 1, name: 'Default Workspace', slug: 'default', is_default: true }];
 
-  const pulse24h = await get('/api/pulse/24h');
-  const pulse24hEval = evaluatePulsePayload(pulse24h.json, pulse24h.bytes, '24h');
-  addCheck(
-    'GET /api/pulse/24h (200 OK & Budget < 900 KiB)',
-    pulse24h.status === 200 && pulse24hEval.pass,
-    `HTTP ${pulse24h.status}, ${pulse24hEval.kib}, samples=${pulse24hEval.sampleCount}, finiteSaves=${pulse24hEval.finiteSavesCount}, finiteVel=${pulse24hEval.finiteVelocityCount}`
-  );
-
-  const pulse3d = await get('/api/pulse/3d');
-  const pulse3dEval = evaluatePulsePayload(pulse3d.json, pulse3d.bytes, '3d');
-  addCheck(
-    'GET /api/pulse/3d (200 OK & Budget < 900 KiB)',
-    pulse3d.status === 200 && pulse3dEval.pass,
-    `HTTP ${pulse3d.status}, ${pulse3dEval.kib}, samples=${pulse3dEval.sampleCount}, finiteSaves=${pulse3dEval.finiteSavesCount}, finiteVel=${pulse3dEval.finiteVelocityCount}`
-  );
-
-  const retiredWindowDetails = [];
-  let retiredWindowsRejected = true;
-  for (const win of RETIRED_PULSE_WINDOWS) {
-    const res = await get(`/api/pulse/${win}`);
-    if (res.status !== 400) retiredWindowsRejected = false;
-    retiredWindowDetails.push(`${win}:HTTP${res.status}`);
-  }
-  addCheck('GET /api/pulse/{5d,7d,10d,15d,30d} (Retired -> 400)', retiredWindowsRejected, retiredWindowDetails.join(', '));
-
-  const creatorsRes = await get('/api/creators');
-  const creatorsEval = evaluateCreatorsPayload(creatorsRes.json);
-  addCheck(
-    'GET /api/creators (Creator Hub & catalog pins)',
-    creatorsRes.status === 200 && creatorsEval.pass,
-    `HTTP ${creatorsRes.status}, creators=${creatorsEval.competitorsCount}, pins=${creatorsEval.pinsTracked}, audience=${creatorsEval.audience}`
-  );
-
-  const domainsRes = await get('/api/domains?limit=25');
-  const domainsEval = evaluateDomainsPayload(domainsRes.json);
-  addCheck(
-    'GET /api/domains (Domain Radar 24h gain)',
-    domainsRes.status === 200 && domainsEval.pass,
-    `HTTP ${domainsRes.status}, domains=${domainsEval.domainsCount}/${domainsEval.totalDomains}, finiteVel=${domainsEval.withFiniteVelocity}`
-  );
-
-  // 3. /discover + /api/workspaces/settings + /api/newborn/launchpad (50/75/100)
-  const discoverPage = await get('/discover');
-  const discoverHtmlCheck = evaluateHtmlBudgetsAndSymbols({
-    path: '/discover',
-    html: discoverPage.text,
-    maxBytes: BYTE_BUDGETS.discoverHtmlMaxBytes,
-    forbiddenSymbols: DEAD_SYMBOLS.discover,
-    requiredSubstrings: ['Workspace Defaults']
-  });
-  addCheck(
-    'GET /discover HTML (< 225 KiB & zero dead symbols)',
-    discoverPage.status === 200 && discoverHtmlCheck.pass,
-    `HTTP ${discoverPage.status}, ${discoverHtmlCheck.kib}, forbidden=${discoverHtmlCheck.foundForbidden.join(',') || 'none'}, missing=${discoverHtmlCheck.missingRequired.join(',') || 'none'}`
-  );
-
-  const wsSettingsRes = await get('/api/workspaces/settings', { workspaceId: 1 });
-  const wsSettingsEval = evaluateWorkspaceSettingsPayload(wsSettingsRes.json);
-  addCheck(
-    'GET /api/workspaces/settings (SSOT defaults)',
-    wsSettingsRes.status === 200 && wsSettingsEval.pass,
-    `HTTP ${wsSettingsRes.status}, ws=${wsSettingsEval.workspaceId}, min_repins=${wsSettingsEval.minRepins}, max_boards=${wsSettingsEval.maxBoards}`
-  );
-
-  const launchpadDetails = [];
-  let launchpadOk = true;
-  for (const lim of [50, 75, 100]) {
-    const lp = await get(`/api/newborn/launchpad?limit=${lim}`);
-    const trendsCount = Array.isArray(lp.json?.trends)
-      ? lp.json.trends.length
-      : (Array.isArray(lp.json?.items) ? lp.json.items.length : 0);
-    if (lp.status !== 200 || lp.json?.success === false) launchpadOk = false;
-    launchpadDetails.push(`limit=${lim}:HTTP${lp.status}(n=${trendsCount})`);
-  }
-  addCheck('GET /api/newborn/launchpad (50/75/100 Trends)', launchpadOk, launchpadDetails.join(', '));
-
-  // 4. Dynamic WS1 campaign discovery + V6 /campaigns SSR + empty-DB-safe isolation checks
-  const ws1FoldersRes = await get('/api/folders', { workspaceId: 1 });
-  const ws1FoldersList = Array.isArray(ws1FoldersRes.json?.folders)
-    ? ws1FoldersRes.json.folders
-    : (Array.isArray(ws1FoldersRes.json) ? ws1FoldersRes.json : null);
-  addCheck(
-    'GET /api/folders (WS1 campaigns list)',
-    ws1FoldersRes.status === 200 && ws1FoldersRes.json?.success !== false && Array.isArray(ws1FoldersList),
-    `HTTP ${ws1FoldersRes.status}, campaigns=${Array.isArray(ws1FoldersList) ? ws1FoldersList.length : -1}`
-  );
-  const targetFolderId = (Array.isArray(ws1FoldersList) && Number(ws1FoldersList[0]?.id) > 0)
-    ? Number(ws1FoldersList[0].id)
-    : null;
-
-  const campaignsIndex = await get('/campaigns');
-  const campaignsIndexCheck = evaluateHtmlBudgetsAndSymbols({
-    path: '/campaigns',
-    html: campaignsIndex.text,
-    maxBytes: BYTE_BUDGETS.foldersHtmlMaxBytes,
-    forbiddenSymbols: DEAD_SYMBOLS.folders,
-    requiredSubstrings: ['Inherited from /settings']
-  });
-  addCheck(
-    'GET /campaigns HTML (< 215 KiB & V6 /settings inheritance)',
-    campaignsIndex.status === 200 && campaignsIndexCheck.pass,
-    `HTTP ${campaignsIndex.status}, ${campaignsIndexCheck.kib}, forbidden=${campaignsIndexCheck.foundForbidden.join(',') || 'none'}, missing=${campaignsIndexCheck.missingRequired.join(',') || 'none'}`
-  );
-
-  const scopeTargetId = targetFolderId ?? 1;
-  const retiredSsrAliasPaths = [`/campaigns/${scopeTargetId}/inbox`, '/pulse', '/pins/123456789012'];
-  const retiredAliasDetails = [];
-  let retiredAliasesOk = true;
-  for (const aliasPath of retiredSsrAliasPaths) {
-    const aliasRes = await get(aliasPath, { redirect: 'manual' });
-    if (aliasRes.status !== 404) retiredAliasesOk = false;
-    retiredAliasDetails.push(`${aliasPath}:HTTP${aliasRes.status}`);
-  }
-  addCheck(
-    'GET retired SSR aliases (/pulse, /pins/:id, /campaigns/:id/inbox -> 404)',
-    retiredAliasesOk,
-    retiredAliasDetails.join(', ')
-  );
-
-  const canonicalNewbornScope = await get(`/campaigns/${scopeTargetId}?scope=newborn`);
-  const canonicalNewbornCheck = evaluateHtmlBudgetsAndSymbols({
-    path: `/campaigns/${scopeTargetId}?scope=newborn`,
-    html: canonicalNewbornScope.text,
-    maxBytes: BYTE_BUDGETS.foldersHtmlMaxBytes,
-    forbiddenSymbols: DEAD_SYMBOLS.folders,
-    requiredSubstrings: ['Inherited from /settings']
-  });
-  addCheck(
-    `GET /campaigns/${scopeTargetId}?scope=newborn (Canonical 200 OK)`,
-    canonicalNewbornScope.status === 200 && canonicalNewbornCheck.pass,
-    `HTTP ${canonicalNewbornScope.status}, ${canonicalNewbornCheck.kib}, forbidden=${canonicalNewbornCheck.foundForbidden.join(',') || 'none'}`
-  );
-
-  if (targetFolderId !== null) {
-    const campaignDetail = await get(`/campaigns/${targetFolderId}`);
-    const campaignDetailCheck = evaluateHtmlBudgetsAndSymbols({
-      path: `/campaigns/${targetFolderId}`,
-      html: campaignDetail.text,
-      maxBytes: BYTE_BUDGETS.foldersHtmlMaxBytes,
-      forbiddenSymbols: DEAD_SYMBOLS.folders,
-      requiredSubstrings: ['Inherited from /settings']
-    });
-    addCheck(
-      `GET /campaigns/${targetFolderId} HTML (< 215 KiB & V6 /settings inheritance)`,
-      campaignDetail.status === 200 && campaignDetailCheck.pass,
-      `HTTP ${campaignDetail.status}, ${campaignDetailCheck.kib}, forbidden=${campaignDetailCheck.foundForbidden.join(',') || 'none'}, missing=${campaignDetailCheck.missingRequired.join(',') || 'none'}`
-    );
-
-    const taxRes = await get(`/api/folders/${targetFolderId}/taxonomy?surface=all`, { workspaceId: 1 });
-    const taxEval = evaluateTaxonomyPayload(taxRes.json, taxRes.bytes);
-    addCheck(
-      `GET /api/folders/${targetFolderId}/taxonomy (Budget < 150 KiB)`,
-      taxRes.status === 200 && taxEval.pass,
-      `HTTP ${taxRes.status}, ${taxEval.kib}`
-    );
-
-    const campaignDiscover = await get(`/campaigns/${targetFolderId}/discover`);
-    const campaignDiscoverCheck = evaluateHtmlBudgetsAndSymbols({
-      path: `/campaigns/${targetFolderId}/discover`,
-      html: campaignDiscover.text,
-      maxBytes: BYTE_BUDGETS.discoverHtmlMaxBytes,
-      forbiddenSymbols: DEAD_SYMBOLS.discover,
-      requiredSubstrings: ['Open in Discovery Studio']
-    });
-    addCheck(
-      `GET /campaigns/${targetFolderId}/discover HTML (< 225 KiB & Open in Discovery Studio)`,
-      campaignDiscover.status === 200 && campaignDiscoverCheck.pass,
-      `HTTP ${campaignDiscover.status}, ${campaignDiscoverCheck.kib}, forbidden=${campaignDiscoverCheck.foundForbidden.join(',') || 'none'}, missing=${campaignDiscoverCheck.missingRequired.join(',') || 'none'}`
-    );
-
-    const candFolderWs1 = await get(`/api/newborn/candidates?folder_id=${targetFolderId}&stage=discovered`, { workspaceId: 1 });
-    const ws1Candidates = Array.isArray(candFolderWs1.json?.candidates) ? candFolderWs1.json.candidates : null;
-    const ws1FolderOwnershipOk = Array.isArray(ws1Candidates) && ws1Candidates.every((c) => (
-      Number(c?.workspace_id ?? 1) === 1 &&
-      (c?.folder_id === null || c?.folder_id === undefined || Number(c.folder_id) === targetFolderId)
-    ));
-    addCheck(
-      `GET /api/newborn/candidates?folder_id=${targetFolderId}&stage=discovered (WS1 scoped ownership)`,
-      candFolderWs1.status === 200 && ws1FolderOwnershipOk,
-      `HTTP ${candFolderWs1.status}, candidates=${ws1Candidates ? ws1Candidates.length : -1}, folder_id=${targetFolderId}`
-    );
-  } else {
-    const candWs1 = await get('/api/newborn/candidates?stage=discovered', { workspaceId: 1 });
-    const ws1Candidates = Array.isArray(candWs1.json?.candidates) ? candWs1.json.candidates : null;
-    const ws1OwnershipOk = Array.isArray(ws1Candidates)
-      && ws1Candidates.every((c) => Number(c?.workspace_id ?? 1) === 1);
-    addCheck(
-      'GET /api/newborn/candidates?stage=discovered (Empty Fresh DB WS1)',
-      candWs1.status === 200 && ws1OwnershipOk,
-      `HTTP ${candWs1.status}, candidates=${ws1Candidates ? ws1Candidates.length : -1} (0 campaigns; :id detail probes skipped cleanly)`
-    );
+  const workspaceSummaries = [];
+  for (let i = 0; i < sweepTargets.length; i++) {
+    workspaceSummaries.push(await verifyWorkspaceSlice({ ws: sweepTargets[i], isPrimary: i === 0, get, addCheck }));
   }
 
-  const candMalformed = await get('/api/newborn/candidates?folder_id=5.5', { workspaceId: 1 });
-  addCheck(
-    'GET /api/newborn/candidates?folder_id=5.5 (Malformed -> 400)',
-    candMalformed.status === 400,
-    `HTTP ${candMalformed.status} (expected 400)`
-  );
+  const primarySummary = workspaceSummaries[0];
+  const retiredPaths = [`/campaigns/${primarySummary?.targetFolderId ?? 1}/inbox`, '/pulse', '/pins/123456789012'];
+  const retiredDetails = [];
+  let retiredOk = true;
+  for (const p of retiredPaths) {
+    const res = await get(p, { redirect: 'manual' });
+    if (res.status !== 404) retiredOk = false;
+    retiredDetails.push(`${p}:HTTP${res.status}`);
+  }
+  addCheck('GET retired SSR aliases (/pulse, /pins/:id, /campaigns/:id/inbox -> 404)', retiredOk, retiredDetails.join(', '));
 
-  // Discover real workspaces (Read-Only) so cross-workspace checks target an existing non-default workspace ID
-  const workspacesRes = await get('/api/workspaces', { workspaceId: 1 });
-  const wsList = Array.isArray(workspacesRes.json?.workspaces) ? workspacesRes.json.workspaces : [];
-  const wsIds = wsList.map((w) => Number(w?.id)).filter((n) => Number.isInteger(n) && n > 0);
-  const altWsId = selectSecondaryWorkspaceId(workspacesRes.json);
+  const candMalformed = await get('/api/newborn/candidates?folder_id=5.5', { workspaceId: primarySummary?.id ?? 1 });
+  addCheck('GET /api/newborn/candidates?folder_id=5.5 (Malformed -> 400)', candMalformed.status === 400, `HTTP ${candMalformed.status} (expected 400)`);
 
+  const altWsId = sweepTargets.length > 1 ? sweepTargets[1].id : selectSecondaryWorkspaceId(workspacesRes.json);
   if (altWsId) {
-    if (targetFolderId !== null) {
-      const candCrossWs = await get(`/api/newborn/candidates?folder_id=${targetFolderId}`, { workspaceId: altWsId });
+    for (const src of workspaceSummaries) {
+      if (src.targetFolderId === null) continue;
+      const peer = workspaceSummaries.find((w) => w.id !== src.id);
+      if (!peer) continue;
+      const candCrossWs = await get(`/api/newborn/candidates?folder_id=${src.targetFolderId}`, { workspaceId: peer.id });
+      const taxCrossWs = await get(`/api/folders/${src.targetFolderId}/taxonomy?surface=all`, { workspaceId: peer.id });
       addCheck(
-        `GET /api/newborn/candidates?folder_id=${targetFolderId} in WS${altWsId} (Cross-WS -> 404)`,
-        candCrossWs.status === 404,
-        `HTTP ${candCrossWs.status} (expected 404, workspaces=[${wsIds.join(',')}])`
+        `GET /api/newborn/candidates?folder_id=${src.targetFolderId} in WS${peer.id} (Cross-WS -> 404)`,
+        candCrossWs.status === 404 && taxCrossWs.status === 404,
+        `candidates=HTTP${candCrossWs.status}, taxonomy=HTTP${taxCrossWs.status} (expected 404, workspaces=[${wsIds.join(',')}])`
       );
     }
-
-    const candNullAltWs = await get('/api/newborn/candidates', { workspaceId: altWsId });
-    const altNullCount = Array.isArray(candNullAltWs.json?.candidates) ? candNullAltWs.json.candidates.length : -1;
-    const altIsolatedOk = candNullAltWs.status === 200
-      && altNullCount >= 0
-      && (candNullAltWs.json?.candidates || []).every((c) => Number(c?.workspace_id ?? altWsId) === altWsId);
+    const candAlt = await get('/api/newborn/candidates', { workspaceId: altWsId });
+    const altList = Array.isArray(candAlt.json?.candidates) ? candAlt.json.candidates : null;
     addCheck(
       `GET /api/newborn/candidates (WS${altWsId} folder_id=null isolation)`,
-      altIsolatedOk,
-      `HTTP ${candNullAltWs.status}, candidates=${altNullCount} (ws=${altWsId})`
+      candAlt.status === 200 && Array.isArray(altList) && altList.every((c) => Number(c?.workspace_id ?? altWsId) === altWsId),
+      `HTTP ${candAlt.status}, candidates=${altList ? altList.length : -1} (ws=${altWsId})`
     );
   } else {
     const staleFallbackRes = await get('/api/workspaces/settings', { workspaceId: 999999 });
     const resolvedWs = Number(staleFallbackRes.json?.workspace_id || 0);
     addCheck(
       'Cross-Workspace Isolation & Stale-ID Fallback (Single-WS DB)',
-      workspacesRes.status === 200 && staleFallbackRes.status === 200 && resolvedWs === 1,
-      `Only Workspace 1 exists on live DB (ids=[${wsIds.join(',') || '1'}]); stale WS 999999 safely fell back to ws=${resolvedWs} (multi-WS 404 verified by offline tests)`
+      workspacesRes.status === 200 && staleFallbackRes.status === 200 && resolvedWs === (primarySummary?.id ?? 1),
+      `Only Workspace ${primarySummary?.id ?? 1} exists on live DB (ids=[${wsIds.join(',') || '1'}]); stale WS 999999 safely fell back to ws=${resolvedWs}`
     );
   }
 
-  // 5. V6 SSR Budgets (/pin/:id < 195 KiB, /keywords/:slug < 245 KiB), /creators, /watchlist, /settings
-  const pinPage = await get('/pin/123456789012');
-  const pinHtmlCheck = evaluateHtmlBudgetsAndSymbols({
-    path: '/pin/123456789012',
-    html: pinPage.text,
-    maxBytes: BYTE_BUDGETS.pinHtmlMaxBytes,
-    forbiddenSymbols: DEAD_SYMBOLS.pin
-  });
-  addCheck(
-    'GET /pin/:id HTML (< 195 KiB & zero x-html)',
-    pinPage.status === 200 && pinHtmlCheck.pass,
-    `HTTP ${pinPage.status}, ${pinHtmlCheck.kib}, forbidden=${pinHtmlCheck.foundForbidden.join(',') || 'none'}`
-  );
+  await runInstaboxReadOnlyChecks({ instaboxKey, machineId, expectedSha, deployedCommit, addCheck });
 
-  const kwPage = await get('/keywords/fall-decor');
-  const kwHtmlCheck = evaluateHtmlBudgetsAndSymbols({
-    path: '/keywords/fall-decor',
-    html: kwPage.text,
-    maxBytes: BYTE_BUDGETS.keywordsHtmlMaxBytes,
-    forbiddenSymbols: DEAD_SYMBOLS.keywords
-  });
-  addCheck(
-    'GET /keywords/:slug HTML (< 245 KiB & zero dead symbols)',
-    kwPage.status === 200 && kwHtmlCheck.pass,
-    `HTTP ${kwPage.status}, ${kwHtmlCheck.kib}, forbidden=${kwHtmlCheck.foundForbidden.join(',') || 'none'}`
-  );
-
-  const ws1KeywordsRes = await get('/api/keywords?limit=25', { workspaceId: 1 });
-  const targetKeywordId = ws1KeywordsRes.status === 200 ? selectRepresentativeKeywordId(ws1KeywordsRes.json) : null;
-  if (targetKeywordId !== null) {
-    const kwTaxRes = await get(`/api/keywords/${targetKeywordId}/taxonomy?surface=all`, { workspaceId: 1 });
-    const kwTaxEval = evaluateTaxonomyPayload(kwTaxRes.json, kwTaxRes.bytes);
-    addCheck(
-      `GET /api/keywords/${targetKeywordId}/taxonomy (Budget < 150 KiB)`,
-      kwTaxRes.status === 200 && kwTaxEval.pass,
-      `HTTP ${kwTaxRes.status}, ${kwTaxEval.kib}`
-    );
-  } else {
-    addCheck(
-      'GET /api/keywords/:id/taxonomy (Empty Fresh DB WS1)',
-      ws1KeywordsRes.status === 200 && ws1KeywordsRes.json?.success !== false,
-      `HTTP ${ws1KeywordsRes.status} (0 tracked keywords in WS1; :id taxonomy probe skipped cleanly)`
-    );
-  }
-
-  const creatorsPage = await get('/creators', { redirect: 'manual' });
-  const creatorsHtmlCheck = evaluateHtmlBudgetsAndSymbols({
-    path: '/creators',
-    html: creatorsPage.text,
-    maxBytes: 300 * 1024,
-    requiredSubstrings: ['Creators Radar', 'All Creators', '24h Surges', 'Watchlisted']
-  });
-  addCheck(
-    'GET /creators HTML (V6 Creator Hub 200 OK)',
-    creatorsPage.status === 200 && creatorsHtmlCheck.pass,
-    `HTTP ${creatorsPage.status}, ${creatorsHtmlCheck.kib}, missing=${creatorsHtmlCheck.missingRequired.join(',') || 'none'}`
-  );
-
-  const watchlistPage = await get('/watchlist');
-  const watchlistApi = await get('/api/watchlist', { workspaceId: 1 });
-  addCheck(
-    'GET /watchlist & /api/watchlist',
-    watchlistPage.status === 200 && watchlistApi.status === 200 && Boolean(watchlistApi.json?.success),
-    `HTML HTTP ${watchlistPage.status} (${formatKiB(watchlistPage.bytes)}), API HTTP ${watchlistApi.status}, items=${Array.isArray(watchlistApi.json?.items) ? watchlistApi.json.items.length : 'n/a'}`
-  );
-
-  const settingsPage = await get('/settings');
-  const cookieApi = await get('/api/workspaces/cookie', { workspaceId: 1 });
-  const cookieEval = evaluateCookieWriteOnlyPayload(cookieApi.json);
-  addCheck(
-    'GET /settings & /api/workspaces/cookie (Zone A Write-Only)',
-    settingsPage.status === 200 && cookieApi.status === 200 && cookieEval.pass,
-    `HTML HTTP ${settingsPage.status}, API HTTP ${cookieApi.status}, has_cookie=${cookieEval.hasCookie}, preview=${cookieEval.preview || '""'}, leaked=${cookieEval.leakedSecret}`
-  );
-
-  // 6. Optional InstaBox VM Read-Only Checks
-  await runInstaboxReadOnlyChecks({
-    instaboxKey,
-    machineId,
-    expectedSha,
-    deployedCommit,
-    addCheck
-  });
-
-  const allPassed = checks.every((c) => c.pass);
-  const report = {
-    allPassed,
-    target: baseUrl,
-    commit: deployedCommit,
-    timestamp: new Date().toISOString(),
-    passedCount: checks.filter((c) => c.pass).length,
-    totalCount: checks.length,
-    checks
+  return {
+    allPassed: checks.every((c) => c.pass), target: baseUrl, commit: deployedCommit,
+    timestamp: new Date().toISOString(), workspacesChecked: sweepTargets.map((w) => w.id),
+    workspaceSummaries, passedCount: checks.filter((c) => c.pass).length, totalCount: checks.length, checks
   };
-
-  return report;
 }
 
 const isMain = process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href;
@@ -454,9 +403,7 @@ if (isMain) {
   runLiveReadOnlyVerification(process.env)
     .then((report) => {
       console.log(JSON.stringify(report, null, 2));
-      if (process.env.GITHUB_STEP_SUMMARY) {
-        fs.appendFileSync(process.env.GITHUB_STEP_SUMMARY, formatMarkdownSummary(report), 'utf8');
-      }
+      if (process.env.GITHUB_STEP_SUMMARY) fs.appendFileSync(process.env.GITHUB_STEP_SUMMARY, formatMarkdownSummary(report), 'utf8');
       process.exit(report.allPassed ? 0 : 1);
     })
     .catch((err) => {
