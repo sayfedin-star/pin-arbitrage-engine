@@ -6,6 +6,8 @@
  * `linkless_summary`, and Workspace-Scoped `domain_ecosystem` for `GET /api/creators/detail`.
  */
 
+import { roundTo } from '../../utils.mjs';
+import { makeRawSqlFragment as makeRawFrag } from '../../lib/sql-guards.mjs';
 import { liveMasterPinPredicateSql } from '../../lib/live-pin-sql.mjs';
 import { PINTEREST_INTERNAL_DOMAIN_SQL_REGEX, isPinterestInternalDomain } from '../domains/domain-constants.mjs';
 import { isSharedMultiTenantHost } from '../../domain/verified-domain-ownership.mjs';
@@ -19,18 +21,8 @@ function toFiniteNumber(val, fallback = 0) {
   return Number.isFinite(n) ? n : fallback;
 }
 
-function round1(val) {
-  return Number(toFiniteNumber(val, 0).toFixed(1));
-}
-
-function round2(val) {
-  return Number(toFiniteNumber(val, 0).toFixed(2));
-}
-
-function makeRawFrag(sql, text) {
-  if (sql && typeof sql.unsafe === 'function') return sql.unsafe(text);
-  return { __sqlFrag: true, __isSqlFragment: true, text, values: [], strings: [text], raw: [text], args: [], toString: () => text };
-}
+const round1 = (val) => roundTo(val, 1, 0);
+const round2 = (val) => roundTo(val, 2, 0);
 
 function normCreatorExpr(col) {
   return `LOWER(TRIM(BOTH FROM REPLACE(COALESCE(${col}, ''), '@', '')))`;

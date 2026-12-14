@@ -11,7 +11,7 @@
  * - Authentic resolved-to-resolved `Ex-<Network>` guard on monetization info
  */
 
-import { normalizeExternalDomain } from '../../domain/pin-intelligence.mjs';
+import { normalizeExternalDomain } from '../../domain/pin-intelligence-domain.mjs';
 import { isSharedMultiTenantHost } from '../../domain/verified-domain-ownership.mjs';
 import { markWireDecoded } from '../../domain/wire-sanitizer.mjs';
 import { isPinterestInternalDomain } from './domain-constants.mjs';

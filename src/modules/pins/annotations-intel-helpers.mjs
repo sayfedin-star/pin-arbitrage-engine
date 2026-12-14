@@ -8,7 +8,7 @@
 import { parseJsonObject } from '../../utils.mjs';
 import { slugifyInterestTerm } from '../keywords/trends-service.mjs';
 import { decodeHtmlEntities } from '../../domain/normalizers.mjs';
-import { MAX_VISUAL_ANNOTATION_TAGS } from '../../domain/pin-intelligence.mjs';
+import { MAX_VISUAL_ANNOTATION_TAGS } from '../../domain/pin-intelligence-titles.mjs';
 import { sanitizeDestinationUrl } from '../../core/pinterest/pin-metrics.mjs';
 import { isCleanAnnotationName, extractIdeaIdFromUrl } from '../../core/pinterest/pin-formatter-annotations.mjs';
 

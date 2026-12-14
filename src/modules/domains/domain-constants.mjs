@@ -18,7 +18,7 @@ import {
   PLACEHOLDER_DOMAIN_LIST,
   extractCandidateHostname
 } from '../../domain/pin-intelligence-domain.mjs';
-import { assertSafeSqlColumn } from '../../lib/sql-guards.mjs';
+import { assertSafeSqlColumn, makeRawSqlFragment as makeRawFragment } from '../../lib/sql-guards.mjs';
 
 export const PINTEREST_INTERNAL_DOMAIN_SQL_REGEX = PINTEREST_INTERNAL_REGEX_SOURCE;
 export const PINTEREST_INTERNAL_HOST_RE = new RegExp(PINTEREST_INTERNAL_DOMAIN_SQL_REGEX, 'i');
@@ -43,22 +43,6 @@ function assertSafeDomainSqlExpr(exprSql) {
     throw new TypeError(`Invalid SQL expression for domain predicate: ${JSON.stringify(exprSql)}`);
   }
   return expr;
-}
-
-function makeRawFragment(sql, rawSql) {
-  if (sql && typeof sql.unsafe === 'function') {
-    return sql.unsafe(rawSql);
-  }
-  return {
-    __sqlFrag: true,
-    __isSqlFragment: true,
-    text: rawSql,
-    values: [],
-    strings: [rawSql],
-    raw: [rawSql],
-    args: [],
-    toString: () => rawSql
-  };
 }
 
 /**

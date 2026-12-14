@@ -7,7 +7,7 @@
 
 import { escapeSqlWildcards } from '../../utils.mjs';
 import { slugifyInterestTerm } from '../../domain/interest-slug.mjs';
-import { normalizeExternalDomain } from '../../domain/pin-intelligence.mjs';
+import { normalizeExternalDomain } from '../../domain/pin-intelligence-domain.mjs';
 import { decodeHtmlEntities, toSafePrimitiveString } from '../../domain/normalizers.mjs';
 import { decodeWireTextOnce, isWireDecoded, markWireDecoded, sanitizeHttpUrl, sanitizeWireMetadata } from '../../domain/wire-sanitizer.mjs';
 import { isPinTombstoned } from '../../lib/live-pin-sql.mjs';

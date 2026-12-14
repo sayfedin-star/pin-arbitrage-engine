@@ -8,11 +8,13 @@
 import {
   listKeywordPromotedPins,
   fetchVisualSearchLens,
-  getKeywordSERPComparison,
-  resolveKeywordBySlug,
+  getKeywordSERPComparison
+} from '../modules/keywords/serp-dossier-service.mjs';
+import { resolveKeywordBySlug } from '../modules/keywords/settings.mjs';
+import {
   assertKeywordInWorkspace,
   getKeywordDisplacedPins
-} from '../modules/keywords/service.mjs';
+} from '../modules/keywords/displaced-and-tombstones.mjs';
 import {
   getKeywordTaxonomyIntelligence,
   getKeywordTaxonomyPins,

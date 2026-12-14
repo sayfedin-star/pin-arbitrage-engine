@@ -20,7 +20,7 @@ import {
 } from '../../core/pinterest/index.mjs';
 import { isValidPinId } from '../../http/security-and-response.mjs';
 import { decodeHtmlEntities } from '../../domain/normalizers.mjs';
-import { MAX_VISUAL_ANNOTATION_TAGS } from '../../domain/pin-intelligence.mjs';
+import { MAX_VISUAL_ANNOTATION_TAGS } from '../../domain/pin-intelligence-titles.mjs';
 import { extractDomainOfficialUser } from '../../domain/verified-domain-ownership.mjs';
 import { extractPwsInitialProps } from './cookie-router.mjs';
 import {

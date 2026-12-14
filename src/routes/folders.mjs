@@ -20,7 +20,10 @@ import {
   getFoldersForKeyword
 } from '../modules/keywords/folders-crud.mjs';
 import { runModularKeywordIntake } from '../modules/keywords/intake-orchestrator.mjs';
-import { assertKeywordInWorkspace, assertKeywordsInWorkspace } from '../modules/keywords/service.mjs';
+import {
+  assertKeywordInWorkspace,
+  assertKeywordsInWorkspace
+} from '../modules/keywords/displaced-and-tombstones.mjs';
 import { decodeHtmlEntities } from '../domain/normalizers.mjs';
 import { calculateFolderCrossover } from '../modules/keywords/folders-crossover.mjs';
 import { normalizeFolderMetadata } from '../modules/keywords/folders-crossover-helpers.mjs';

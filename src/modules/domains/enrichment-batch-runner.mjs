@@ -9,7 +9,7 @@
 import { sleep, randomJitterMs } from '../../core/pinterest/index.mjs';
 import { chunkArray } from '../../utils.mjs';
 import { parseStrictPositiveInt } from '../../lib/validators.mjs';
-import { normalizeExternalDomain } from '../../domain/pin-intelligence.mjs';
+import { normalizeExternalDomain } from '../../domain/pin-intelligence-domain.mjs';
 import { redactSecrets } from '../../http/security-and-response.mjs';
 import { redactDomain, redactText } from '../../lib/ci-redaction.mjs';
 import { sqlFrag, execComposedSql } from './rollup-workspace-scope.mjs';

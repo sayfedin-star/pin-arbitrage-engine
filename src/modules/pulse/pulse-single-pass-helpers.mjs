@@ -14,6 +14,25 @@ import {
 
 const DAILY_VELOCITY_CAP = 25000;
 const PINTEREST_CEILING_VALUE = 10000001;
+const PULSE_WINDOW_DAYS = Object.freeze({ '24h': 1, '3d': 3 });
+
+/**
+ * Strictly validates a Pulse window parameter (`'24h'` or `'3d'`).
+ * Throws an Error with `status = 400` for any unsupported window (`5d`, `7d`, `10d`, `15d`, `30d`, etc.).
+ */
+export function parseStrictPulseWindow(rawWindow) {
+  if (rawWindow === undefined || rawWindow === null || String(rawWindow).trim() === '') {
+    return { window: '24h', days: 1 };
+  }
+  const key = String(rawWindow).trim().toLowerCase();
+  if (!Object.prototype.hasOwnProperty.call(PULSE_WINDOW_DAYS, key)) {
+    const err = new Error("Unsupported pulse window. Supported windows are '24h' and '3d'.");
+    err.status = 400;
+    err.code = 'BAD_REQUEST';
+    throw err;
+  }
+  return { window: key, days: PULSE_WINDOW_DAYS[key] };
+}
 
 export function buildDay1BlockedExpr(alias, anchorCol) {
   return `(${anchorCol} IS NULL

@@ -6,10 +6,12 @@
  * ZERO COOKIES, ZERO DDL, preserves non-null live velocities/deltas/gains.
  */
 
+import { toIsoOrNull } from '../../utils.mjs';
 import { jsonbParam } from '../../db/client.mjs';
 import { liveMasterPinPredicateSql, isPinTombstoned } from '../../lib/live-pin-sql.mjs';
 import { normalizeCanonicalCreationMethod, toSafePrimitiveString } from '../../domain/normalizers.mjs';
-import { MAX_VISUAL_ANNOTATION_TAGS, normalizeExternalDomain } from '../../domain/pin-intelligence.mjs';
+import { MAX_VISUAL_ANNOTATION_TAGS } from '../../domain/pin-intelligence-titles.mjs';
+import { normalizeExternalDomain } from '../../domain/pin-intelligence-domain.mjs';
 import { extractAuthenticPinTitle, isAiVisionCaptionTitle } from '../../domain/pin-title-engine.mjs';
 import { extractDomainOfficialUser, normalizeDomainOfficialUser } from '../../domain/verified-domain-ownership.mjs';
 import { sanitizeDestinationUrl, sanitizeHttpUrl } from '../../domain/wire-sanitizer.mjs';
@@ -28,7 +30,6 @@ const AI_VISION_SQL_PREFILTER_RE =
 const SNOWFLAKE_RE = /^\d{10,30}$/;
 
 const toNonNegInt = (raw) => (raw !== null && raw !== undefined && raw !== '' && Number.isFinite(Number(raw)) && Number(raw) >= 0 ? Math.round(Number(raw)) : null);
-const toIsoOrNull = (raw) => { if (!raw) return null; const d = raw instanceof Date ? raw : new Date(raw); return Number.isNaN(d.getTime()) ? null : d.toISOString(); };
 const safeHexColor = (raw, fb = '#888888') => (/^#[0-9a-f]{3,8}$/i.test(toSafePrimitiveString(raw).trim()) ? toSafePrimitiveString(raw).trim() : fb);
 const cleanStr = (raw) => toSafePrimitiveString(raw || '').trim() || null;
 
@@ -267,7 +268,7 @@ export async function upsertMasterCatalogNonDestructiveTx(tx, rawRows = [], { dr
           is_hydrated = COALESCE(universal_master_pins.is_hydrated, FALSE) OR COALESCE(EXCLUDED.is_hydrated, FALSE),
           metadata = (CASE WHEN jsonb_typeof(universal_master_pins.metadata) = 'object' THEN universal_master_pins.metadata ELSE '{}'::jsonb END) || (CASE WHEN jsonb_typeof(EXCLUDED.metadata) = 'object' THEN EXCLUDED.metadata ELSE '{}'::jsonb END),
           updated_at = NOW()
-        WHERE ${liveMasterPinPredicateSql(tx, 'universal_master_pins')}
+        WHERE ${liveMasterPinPredicateSql(tx, 'universal_master_pins', { hasVelocityColumn: false })}
           AND ((NULLIF(BTRIM(EXCLUDED.title), '') IS NOT NULL AND (NULLIF(BTRIM(universal_master_pins.title), '') IS NULL OR universal_master_pins.title ~* ${AI_VISION_SQL_PREFILTER_RE} OR BTRIM(universal_master_pins.title) ~* ${PLACEHOLDER_PIN_TITLE_SQL_RE}))
            OR (NULLIF(BTRIM(universal_master_pins.description), '') IS NULL AND NULLIF(BTRIM(EXCLUDED.description), '') IS NOT NULL)
            OR (jsonb_array_length(COALESCE(universal_master_pins.visual_annotations, '[]'::jsonb)) = 0 AND jsonb_array_length(COALESCE(EXCLUDED.visual_annotations, '[]'::jsonb)) > 0)

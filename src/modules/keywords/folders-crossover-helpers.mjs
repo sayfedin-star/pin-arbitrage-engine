@@ -12,9 +12,9 @@ import { isPinTombstoned } from '../../lib/live-pin-sql.mjs';
 import {
   normalizeAnnotationTag,
   isSyntheticGarbageTitle,
-  resolveCanonicalPinTitle,
-  normalizeCleanDomain
-} from '../../domain/pin-intelligence.mjs';
+  resolveCanonicalPinTitle
+} from '../../domain/pin-intelligence-titles.mjs';
+import { normalizeCleanDomain } from '../../domain/pin-intelligence-domain.mjs';
 import { sanitizeWireMetadata } from '../../domain/wire-sanitizer.mjs';
 import { resolveCanonicalPinFormat } from '../../domain/pin-format.mjs';
 

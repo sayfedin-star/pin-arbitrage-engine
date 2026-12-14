@@ -92,7 +92,7 @@ function selectDistinctPivotQueries(interestData, { coveredSet, seedKeys, maxPiv
  * strict `page_size: 25`, `gated` omitted). Tolerates transient low-new duplicate bands by
  * stopping only on `zeroNewStreak >= 2`, `-end-`, bookmark loop, or reaching `targetPins`.
  */
-export async function harvestIdeasLikeThisQuery(
+async function harvestIdeasLikeThisQuery(
   router,
   query,
   {

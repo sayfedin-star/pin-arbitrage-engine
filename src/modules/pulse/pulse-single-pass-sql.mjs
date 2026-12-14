@@ -17,8 +17,8 @@ import { ACTIVE_CAMPAIGN_FOLDER_FILTER_SQL } from '../../lib/sql-guards.mjs';
 import { LIVE_MASTER_PIN_PREDICATE_SQL } from '../../lib/live-pin-sql.mjs';
 import { PINTEREST_INTERNAL_DOMAIN_SQL_REGEX } from '../domains/domain-constants.mjs';
 import { sqlFrag, execComposedSql } from '../domains/rollup-workspace-scope.mjs';
-import { parseStrictPulseWindow } from './pulse-queries-kpis.mjs';
 import {
+  parseStrictPulseWindow,
   RECENT_3D_PDM_CTE_FRAG,
   buildDay1BlockedExpr,
   buildPulseSaveVelocityLateralFrag,
@@ -28,7 +28,7 @@ import {
 } from './pulse-single-pass-helpers.mjs';
 
 const ACTIVE_KF_FRAG = sqlFrag([ACTIVE_CAMPAIGN_FOLDER_FILTER_SQL('kf')]);
-const LIVE_UMP_FRAG = sqlFrag([LIVE_MASTER_PIN_PREDICATE_SQL('ump', { hasVelocityColumn: true })]);
+const LIVE_UMP_FRAG = sqlFrag([LIVE_MASTER_PIN_PREDICATE_SQL('ump')]);
 const SAVE_VEL_24H_FRAG = buildPulseSaveVelocityLateralFrag('lu', 'pa.anchor_date');
 const SAVE_VEL_3D_GAIN_FRAG = buildPulseSaveVelocityLateralFrag('su', 'su.anchor_date', {
   saveVelCol: 'ump_daily_save_velocity',

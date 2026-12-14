@@ -6,9 +6,12 @@
  */
 
 import { isFatalPgSqlError } from '../../src/db/retry.mjs';
-import { winsorize } from '../../src/modules/keywords/service.mjs';
+import { winsorize } from '../../src/modules/keywords/analytics.mjs';
 import { validateIntakeBatchId } from '../../src/modules/keywords/intake-helpers.mjs';
-import { MAX_VISUAL_ANNOTATION_TAGS, sanitizeVisualAnnotations } from '../../src/domain/pin-intelligence.mjs';
+import {
+  MAX_VISUAL_ANNOTATION_TAGS,
+  sanitizeVisualAnnotations
+} from '../../src/domain/pin-intelligence-titles.mjs';
 import { formatOpaqueIdList, redactFolder, redactKeyword } from '../../src/lib/ci-redaction.mjs';
 import { formatLocaleNumber, formatUtcTimestamp, isWildcardTarget, splitCsv } from './fleet-matrix.mjs';
 import {

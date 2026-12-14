@@ -27,10 +27,10 @@ import {
   isAiVisionCaptionTitle,
   cleanPinTitleCandidate,
   extractAuthenticPinTitle,
-  resolveAuthenticPinTitle,
-  resolveCanonicalPinTitle,
-  buildRichPinMetadataPayload
-} from '../src/domain/pin-intelligence.mjs';
+  resolveAuthenticPinTitle
+} from '../src/domain/pin-title-engine.mjs';
+import { resolveCanonicalPinTitle } from '../src/domain/pin-intelligence-titles.mjs';
+import { buildRichPinMetadataPayload } from '../src/domain/pin-intelligence-meta.mjs';
 import {
   workspaceOwnsCrawledGraphSeedSql,
   workspaceCrawledGraphCandidateLinksSql,

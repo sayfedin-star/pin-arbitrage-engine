@@ -4,6 +4,7 @@
  * Annotation + Board-Title + Guided Capsule Crossover Blueprint Synthesis & Matrix Builder (`< 500 LOC`).
  */
 
+import { roundTo } from '../../utils.mjs';
 import { decodeHtmlEntities } from '../../domain/normalizers.mjs';
 import { formatPinterestBoardUrl } from './surface-normalizers-helpers.mjs';
 
@@ -14,9 +15,7 @@ const STOP_WORDS = new Set([
   'pin', 'pins', 'board', 'boards', 'pinterest', 'ideas', 'idea', 'inspiration', 'best'
 ]);
 
-function round2(n) {
-  return Math.round(Number(n) * 100) / 100;
-}
+const round2 = (n) => roundTo(n, 2, 0);
 
 function tokenizeSemanticPhrase(text = '') {
   return String(text || '')

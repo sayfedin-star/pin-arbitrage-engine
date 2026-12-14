@@ -6,14 +6,14 @@
  * (via `./domains-enrichment-routes.mjs`), and `GET /api/pulse/:window` (`24h` | `3d`).
  */
 
-import { normalizeExternalDomain } from '../domain/pin-intelligence.mjs';
+import { normalizeExternalDomain } from '../domain/pin-intelligence-domain.mjs';
 import { domainIntelligenceCache } from '../lib/cache-registry.mjs';
 import { normalizeDomainType } from '../modules/domains/rollup-workspace-scope.mjs';
 import { normalizeSavesAndVelocityFilters } from '../modules/domains/domain-velocity-sentinel.mjs';
 import { listDomainsIntelligenceFast, refreshDomainIntelligenceRollup } from '../modules/domains/rollup-leaderboard-service.mjs';
 import { getDomainDeepDossier } from '../modules/domains/dossier-blueprint-service.mjs';
 import { getGlobal24hPulseService } from '../modules/pulse/service.mjs';
-import { parseStrictPulseWindow } from '../modules/pulse/pulse-queries-kpis.mjs';
+import { parseStrictPulseWindow } from '../modules/pulse/pulse-single-pass-helpers.mjs';
 import { assertFolderInWorkspace } from '../modules/workspaces/context.mjs';
 import { parseStrictPositiveInt } from '../modules/workspaces/entity-lifecycle.mjs';
 import {

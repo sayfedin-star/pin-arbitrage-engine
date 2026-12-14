@@ -21,6 +21,27 @@ export const TEST_PREV_ENCRYPTION_KEY_HEX = 'fedcba9876543210fedcba9876543210fed
 export const TEST_API_KEY = 'pae-test-secret-key-0123456789';
 export const TEST_SHIELD_PIN = '246810';
 
+export const TWO_WORKSPACES_FIXTURE = Object.freeze([
+  Object.freeze({ id: 1, name: 'Default Workspace', slug: 'default', icon: 'briefcase', is_default: true, campaign_count: 1 }),
+  Object.freeze({ id: 2, name: 'Workspace 2', slug: 'ws-2', icon: 'flame', is_default: false, campaign_count: 1 })
+]);
+
+export function okJson(body, status = 200) {
+  return new Response(JSON.stringify(body), {
+    status,
+    headers: { 'content-type': 'application/json' }
+  });
+}
+
+export function makeWsHeaders(wid = 1, extra = {}) {
+  return {
+    'x-api-key': TEST_API_KEY,
+    'x-workspace-id': String(wid),
+    'content-type': 'application/json',
+    ...extra
+  };
+}
+
 /**
  * Loads a fixture file asynchronously from `tests/fixtures/`.
  */

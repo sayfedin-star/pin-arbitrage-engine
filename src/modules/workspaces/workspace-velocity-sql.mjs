@@ -23,14 +23,13 @@
  *   restricted to `/pin/:id` (`candidate_graph_nodes`, `competitor_seed_pins`, passive creator/SERP rows).
  */
 
-import { assertSafeTableAlias } from '../../lib/sql-guards.mjs';
+import { assertSafeTableAlias, makeRawSqlFragment as rawVelocitySql } from '../../lib/sql-guards.mjs';
 import { parsePositiveWorkspaceId } from './settings-helpers.mjs';
 import { workspaceOwnsCrawledGraphSeedSql } from './seed-ownership-sql.mjs';
 import {
   buildWorkspaceDailyVelocityLateralSql,
   buildSaveHydrationJumpPredSql,
-  buildRepinHydrationJumpPredSql,
-  rawVelocitySql
+  buildRepinHydrationJumpPredSql
 } from './workspace-velocity-lateral-sql.mjs';
 
 export {

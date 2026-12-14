@@ -82,7 +82,7 @@ export async function listNewbornCandidates(sql, filters = {}) {
   const notDismissedInFolderSql = folderId !== null
     ? buildNotDismissedInFolderSql(sql, folderId, 'wnp')
     : sql`TRUE`;
-  const liveUmpSql = liveMasterPinPredicateSql(sql, 'ump', { hasVelocityColumn: true });
+  const liveUmpSql = liveMasterPinPredicateSql(sql, 'ump');
   const whereCond = sql`
     wnp.workspace_id = ${wid}
     AND ${liveUmpSql}

@@ -10,7 +10,7 @@ import { getKeywordDisplacedPins } from '../../src/modules/keywords/displaced-an
 import { getKeywordSERPComparison } from '../../src/modules/keywords/serp-dossier-service.mjs';
 import { runModularKeywordIntake } from '../../src/modules/keywords/intake-orchestrator.mjs';
 import { clearInterestVolumeCaches } from '../../src/modules/keywords/trends-service.mjs';
-import { queryActiveSerp, queryCampaignTrackedPins, queryVaultAndVacuum } from '../../src/modules/pulse/pulse-queries.mjs';
+import { querySinglePassBreakoutRadar } from '../../src/modules/pulse/pulse-single-pass-sql.mjs';
 import { mergePinIntoMap } from '../../src/modules/pulse/pulse-normalizers.mjs';
 import { formatPinSummary, assemblePulsePayload } from '../../src/modules/pulse/pulse-payload-builder.mjs';
 import { runKeywordFleetDispatch } from '../../scripts/lib/keyword-fleet-dispatch.mjs';
@@ -48,15 +48,15 @@ export async function runPhase4A2SerpDisplacedXssTests() {
   const dispOut = await getKeywordDisplacedPins(dossierSql, 10);
   assert.deepEqual([dispOut.pins[0].destination_url, dispOut.pins[0].title, dispOut.pins[0].board_name], ['', 'Pasta & Basil®', 'Dinner & Bowls']);
 
-  // 2. pulse-queries.mjs
-  const pulseQuerySql = createMockSql(() => [{
-    pin_id: '950000000002', title: 'Pulse &amp; Glow&#174;', board_name: 'Home &amp; Kitchen',
-    description: 'Quick &amp; Easy', destination_url: xssUrl, domain: 'blog.com', save_count: 250, repin_count: 40, is_hydrated: true
-  }]);
-  const activeQ = await queryActiveSerp(pulseQuerySql, null, 1);
-  assert.deepEqual([activeQ[0].destination_url, activeQ[0].title, activeQ[0].board_name, activeQ[0].description], ['', 'Pulse & Glow®', 'Home & Kitchen', 'Quick & Easy']);
-  assert.equal((await queryCampaignTrackedPins(pulseQuerySql, null, 1))[0].destination_url, '');
-  assert.equal((await queryVaultAndVacuum(pulseQuerySql, null, null, 1)).vaultPins[0].destination_url, '');
+  // 2. pulse-single-pass-sql.mjs
+  const pulseQuerySql = createMockSql((q) => (/SET LOCAL jit/i.test(q) ? [] : [{
+    winning_pins: [{
+      pin_id: '950000000002', title: 'Pulse &amp; Glow&#174;', board_name: 'Home &amp; Kitchen',
+      description: 'Quick &amp; Easy', destination_url: xssUrl, domain: 'blog.com', save_count: 250, repin_count: 40, is_hydrated: true
+    }]
+  }]));
+  const radarOut = await querySinglePassBreakoutRadar(pulseQuerySql, { wid: 1, folderIdNum: null, windowParam: '24h' });
+  assert.deepEqual([radarOut.winningPins[0].destination_url, radarOut.winningPins[0].title, radarOut.winningPins[0].board_name], ['', 'Pulse & Glow®', 'Home & Kitchen']);
 
   // 3. pulse-normalizers.mjs & pulse-payload-builder.mjs
   const pm = new Map();

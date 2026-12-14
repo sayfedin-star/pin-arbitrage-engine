@@ -7,7 +7,7 @@
  * via `L0` `src/domain/pin-title-engine.mjs`.
  */
 
-import { normalizeExternalDomain } from '../../src/domain/pin-intelligence.mjs';
+import { normalizeExternalDomain } from '../../src/domain/pin-intelligence-domain.mjs';
 import { extractAuthenticPinTitle, isAiVisionCaptionTitle } from '../../src/domain/pin-title-engine.mjs';
 import { extractCreatorAndLinkMeta } from '../../src/modules/related-pins/graph-writer.mjs';
 import {

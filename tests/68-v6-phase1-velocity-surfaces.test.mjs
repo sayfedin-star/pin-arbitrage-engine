@@ -37,10 +37,6 @@ import { queryCreatorDetailMetricsAndDomains } from '../src/modules/creators/cre
 import { listCampaignTrackedPins } from '../src/modules/workspaces/campaign-tracking-queries.mjs';
 import { listCreatorTrackedPins } from '../src/modules/creators/tracked-pins-repo-sql.mjs';
 import { searchMultiEntityAutocomplete } from '../src/modules/search/autocomplete-service.mjs';
-import {
-  buildPulseWorkspaceVelocitySql,
-  queryKPIs
-} from '../src/modules/pulse/pulse-queries-kpis.mjs';
 import { querySinglePassBreakoutRadar } from '../src/modules/pulse/pulse-single-pass-sql.mjs';
 import { listCompetitors } from '../src/modules/creators/competitors-crud.mjs';
 import { listNewbornCandidates } from '../src/modules/newborn/queries-candidates.mjs';
@@ -345,21 +341,15 @@ describe('68. V6 Phase 1 Track 5 — Velocity SSOT, Crossover Parity, Creator <5
     const acPinQuery = acSql.calls.find((c) => /FROM paged_pins pp/i.test(c.sql))?.sql || '';
     assert.ok(acPinQuery.indexOf('LIMIT') < acPinQuery.indexOf('ws_pin_anchors AS'), 'S8-7: Cmd+K velocity anchoring must run AFTER LIMIT');
 
-    // S8-8: Pulse 3d multi-stage hydration + no stale 24h fallback + >= 10M+ ceilings + tombstone exclusion
+    // S8-8: Pulse 3d multi-stage hydration + >= 10M+ ceilings + tombstone exclusion
     const pulseSql = createMockSql(() => []);
-    const pulse3d = buildPulseWorkspaceVelocitySql(pulseSql, { wid: 2, pinIdsCteName: 'scoped_pins', windowParam: '3d' });
-    const winGain3dText = pulse3d.winGainExpr.strings.join('');
-    assert.equal(/ws_vel\.daily_save_velocity/i.test(winGain3dText), false, 'S8-8: Pulse 3d winGainExpr must NOT fall back to stale 24h velocity');
-    await queryKPIs(pulseSql, null, 2, '3d');
-    const kpi3dSql = pulseSql.calls[0]?.sql || '';
-    assert.match(kpi3dSql, /LAG\(r3\.save_count\)/i, 'S8-8: Pulse 3d must inspect per-step hydration jumps via LAG()');
-    assert.match(kpi3dSql, /10000001/, 'S8-8: Pulse 3d must guard >= 10,000,001 ceilings');
     await querySinglePassBreakoutRadar(pulseSql, { wid: 2, folderIdNum: null, windowParam: '3d' });
     const selectPulseCalls = pulseSql.calls.filter((c) => !/SET LOCAL jit/i.test(c.sql));
-    assert.ok(selectPulseCalls.length >= 2);
-    for (const c of selectPulseCalls) {
-      assert.match(c.sql, /archived_404/i, 'S8-8/Rule B: Pulse breakout/KPI queries must exclude tombstoned pins');
-    }
+    assert.equal(selectPulseCalls.length, 1);
+    const radar3dSql = selectPulseCalls[0]?.sql || '';
+    assert.match(radar3dSql, /LAG\(r3\.save_count\)/i, 'S8-8: Pulse 3d must inspect per-step hydration jumps via LAG()');
+    assert.match(radar3dSql, /10000001/, 'S8-8: Pulse 3d must guard >= 10,000,001 ceilings');
+    assert.match(radar3dSql, /archived_404/i, 'S8-8/Rule B: Pulse breakout/KPI queries must exclude tombstoned pins');
 
     const compSql = createMockSql(() => []);
     await listCompetitors(compSql, { workspaceId: 2, sort: 'delta_reach_desc' });

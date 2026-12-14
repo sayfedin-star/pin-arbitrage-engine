@@ -10,7 +10,10 @@
 
 import { jsonbParam } from '../../db/client.mjs';
 import { fetchPinFromPinResource } from '../../core/pinterest/index.mjs';
-import { MAX_VISUAL_ANNOTATION_TAGS, sanitizeVisualAnnotations } from '../../domain/pin-intelligence.mjs';
+import {
+  MAX_VISUAL_ANNOTATION_TAGS,
+  sanitizeVisualAnnotations
+} from '../../domain/pin-intelligence-titles.mjs';
 import { buildStage1DeepDnaMetaPatch } from '../workspaces/settings-helpers.mjs';
 import { invalidateWorkspaceCaches } from '../../lib/cache-registry.mjs';
 import { tombstoneMasterPins } from './tombstone.mjs';

@@ -13,14 +13,8 @@
  *   6. `workspace_watchlist` (`entity_type = 'pin'`, `last_swept_at IS NOT NULL` or active `is_paused = FALSE` with crawled `cluster_seeds`)
  */
 
-import { assertSafeSqlColumn, assertSafeTableAlias } from '../../lib/sql-guards.mjs';
+import { assertSafeSqlColumn, assertSafeTableAlias, makeRawSqlFragment as rawSqlRef } from '../../lib/sql-guards.mjs';
 import { DEFAULT_WORKSPACE_ID, parsePositiveWorkspaceId } from './settings-helpers.mjs';
-
-function rawSqlRef(sql, expr) {
-  return (typeof sql === 'function' && typeof sql.unsafe === 'function')
-    ? sql.unsafe(expr)
-    : { __sqlFrag: true, strings: [expr], raw: [expr], args: [], toString: () => expr };
-}
 
 export function buildSqlOrFrag(sql, buildTagged) {
   if (typeof sql === 'function' && typeof sql.unsafe === 'function') {

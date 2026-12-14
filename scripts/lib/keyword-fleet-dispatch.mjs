@@ -7,7 +7,7 @@
  * - Inherits SERP Top-N via `COALESCE(kfi.serp_top_n, kf.serp_top_n, ws.default_serp_top_n, 25)`.
  */
 
-import { clampSerpQuota } from '../../src/modules/keywords/service.mjs';
+import { clampSerpQuota } from '../../src/modules/keywords/settings.mjs';
 import { validateIntakeBatchId } from '../../src/modules/keywords/intake-helpers.mjs';
 import { getWorkspaceSettings } from '../../src/modules/workspaces/context.mjs';
 import {

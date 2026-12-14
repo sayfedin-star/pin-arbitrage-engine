@@ -20,7 +20,7 @@ import { runMigrations } from '../../../scripts/migrate.mjs';
 import { runTelemetryRetentionPruner } from '../../../scripts/lib/retention-pruner.mjs';
 import { encryptSecret, decryptSecret, buildWorkspaceCookieAad } from '../../../src/lib/secret-crypto.mjs';
 import { queryAutocompleteKeywords, queryAutocompleteDomains, queryAutocompletePins } from '../../../src/modules/search/autocomplete-queries.mjs';
-import { queryKPIs } from '../../../src/modules/pulse/pulse-queries-kpis.mjs';
+import { querySinglePassBreakoutRadar } from '../../../src/modules/pulse/pulse-single-pass-sql.mjs';
 import { queryFoldersListWithCounts } from '../../../src/modules/keywords/folders-read-sql.mjs';
 import { listCampaignTrackedPins } from '../../../src/modules/workspaces/campaign-tracking-service.mjs';
 import { listFolderCreatorsWithDiscovery } from '../../../src/modules/keywords/folders-creators-discovery.mjs';
@@ -326,7 +326,7 @@ export async function runPg16LegacyV4PurgeTests(sql) {
     queryAutocompleteKeywords(sql, { wid: 1, norm: normSmoke, lim: 5 }),
     queryAutocompleteDomains(sql, { wid: 1, norm: { raw: 'holiday', matchPattern: '%holiday%', prefixPattern: 'holiday%' }, lim: 5 }),
     queryAutocompletePins(sql, { wid: 1, norm: normSmoke, lim: 5 }),
-    queryKPIs(sql, null, 1, '24h'),
+    querySinglePassBreakoutRadar(sql, { wid: 1, folderIdNum: null, windowParam: '24h' }),
     queryFoldersListWithCounts(sql, { projectId: 'default', wid: 1 }),
     listCampaignTrackedPins(sql, { folderId: smokeFolder.id, workspaceId: 1 }),
     listFolderCreatorsWithDiscovery(sql, smokeFolder.id, { workspaceId: 1 }),

@@ -9,6 +9,7 @@
  *   swallowing real PostgreSQL errors.
  */
 
+import { toTimestampMs as parseTsMs } from '../../utils.mjs';
 import { parseStrictPositiveInt } from '../../lib/validators.mjs';
 import { redactSecrets } from '../../http/security-and-response.mjs';
 
@@ -70,13 +71,8 @@ function isPgProgrammingError(err) {
 }
 
 function toTimestampMs(raw) {
-  if (!raw) return 0;
-  if (raw instanceof Date) {
-    const ms = raw.getTime();
-    return Number.isFinite(ms) ? ms : 0;
-  }
-  const ms = Date.parse(String(raw));
-  return Number.isFinite(ms) ? ms : 0;
+  const ms = parseTsMs(raw);
+  return Number.isFinite(ms) && ms > 0 ? ms : 0;
 }
 
 function toIsoOrNull(raw) {

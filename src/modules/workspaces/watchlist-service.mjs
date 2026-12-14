@@ -9,7 +9,7 @@
  */
 
 import { runInTx } from '../../db/client.mjs';
-import { normalizeExternalDomain } from '../../domain/pin-intelligence.mjs';
+import { normalizeExternalDomain } from '../../domain/pin-intelligence-domain.mjs';
 import {
   decodeHtmlEntities,
   isValidCreatorHandle,

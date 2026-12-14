@@ -6,8 +6,9 @@
  */
 
 import { escapeSqlWildcards } from '../../utils.mjs';
+import { makeRawSqlFragment as makeRawFrag } from '../../lib/sql-guards.mjs';
 import { decodeHtmlEntities } from '../../domain/normalizers.mjs';
-import { normalizeExternalDomain } from '../../domain/pin-intelligence.mjs';
+import { normalizeExternalDomain } from '../../domain/pin-intelligence-domain.mjs';
 import { resolveCreatorVerifiedDomains } from '../../domain/verified-domain-ownership.mjs';
 import { sanitizeStoredCeilingDelta } from '../../core/pinterest/index.mjs';
 import { queryDomainsWithDossierSet } from '../domains/enrichment-scope-sql.mjs';
@@ -30,11 +31,6 @@ export {
 } from './competitors-profile-sync.mjs';
 
 const PINTEREST_CEILING_VALUE = 10000001;
-
-function makeRawFrag(sql, text) {
-  if (sql && typeof sql.unsafe === 'function') return sql.unsafe(text);
-  return { __sqlFrag: true, strings: [text], raw: [text], args: [], toString: () => text };
-}
 
 function buildAliveCreatorPredSql(sql, alias = 'cp') {
   const p = alias ? `${alias}.` : '';

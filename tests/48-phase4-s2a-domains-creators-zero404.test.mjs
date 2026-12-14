@@ -27,7 +27,7 @@ import {
   queryAllowedDomainSet,
   queryIsDomainAllowedInWorkspace
 } from '../src/routes/domains-helpers.mjs';
-import { queryKPIs } from '../src/modules/pulse/pulse-queries-kpis.mjs';
+import { querySinglePassBreakoutRadar } from '../src/modules/pulse/pulse-single-pass-sql.mjs';
 import {
   queryAutocompleteDomains,
   queryAutocompletePins
@@ -105,13 +105,12 @@ describe('48.1 Discovery-Only Domain Intelligence, Stale Rollup Pruning & URL No
     assert.ok(probeCall && probeCall.values.includes('athleticlift.com'), 'Membership probe must normalize full URL to bare host');
     assert.ok(probeCall.sql.includes('workspace_watchlist') && probeCall.sql.includes('folder_pinned_domains'));
 
-    // 5. Pulse KPIs & Autocomplete Domains
+    // 5. Pulse Radar & Autocomplete Domains
     const pulseSql = createMockSql(() => [{ active_domains_24h: 0 }]);
-    await queryKPIs(pulseSql, null, 2, '24h');
-    const dpuStart = pulseSql.calls[0].sql.indexOf('domain_pin_universe AS (');
-    assert.ok(dpuStart > 0, 'Pulse queryKPIs must define domain_pin_universe CTE');
-    const dpuSlice = pulseSql.calls[0].sql.slice(dpuStart);
-    assert.equal(/\bcompetitor_board_pins\b/i.test(dpuSlice), false, 'Pulse domain_pin_universe must exclude competitor_board_pins');
+    await querySinglePassBreakoutRadar(pulseSql, { wid: 2, folderIdNum: null, windowParam: '24h' });
+    const pulseSelect = pulseSql.calls.find((c) => !/SET LOCAL jit/i.test(c.sql));
+    assert.ok(pulseSelect && pulseSelect.sql.includes('base_serp_and_tracked'), 'Pulse single-pass radar must define base_serp_and_tracked CTE');
+    assert.equal(/\bcompetitor_board_pins\b/i.test(pulseSelect.sql), false, 'Pulse radar must exclude competitor_board_pins');
 
     const acSql = createMockSql(() => []);
     await queryAutocompleteDomains(acSql, { wid: 2, norm: { raw: 'ath', matchPattern: '%ath%', prefixPattern: 'ath%' }, lim: 5 });

@@ -12,7 +12,10 @@ import {
   fetchPinHybrid,
   fetchPinsBatchFromPidgets
 } from '../../src/core/pinterest/index.mjs';
-import { MAX_VISUAL_ANNOTATION_TAGS, sanitizeVisualAnnotations } from '../../src/domain/pin-intelligence.mjs';
+import {
+  MAX_VISUAL_ANNOTATION_TAGS,
+  sanitizeVisualAnnotations
+} from '../../src/domain/pin-intelligence-titles.mjs';
 import { buildStage1DeepDnaMetaPatch } from '../../src/modules/workspaces/settings-helpers.mjs';
 import { Semaphore } from '../../src/utils.mjs';
 import {

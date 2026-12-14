@@ -99,7 +99,7 @@ async function queryModeAGlobalSerpPins(phase1bSqlA, {
       WHERE ksp.keyword_id = ANY(${velocityKeywordIds})
         AND (${workspaceIdInput}::int IS NULL OR ksp.workspace_id = ${workspaceIdInput})
         AND ksp.pin_id IS NOT NULL AND ksp.pin_id <> ''
-        AND ${liveMasterPinPredicateSql(phase1bSqlA, 'ump', { hasVelocityColumn: true })}
+        AND ${liveMasterPinPredicateSql(phase1bSqlA, 'ump')}
         AND ${shardModSql(phase1bSqlA, 'ksp.pin_id', workerIndex, workerTotal)}
         AND NOT EXISTS (
           SELECT 1 FROM keyword_ignored_pins kip

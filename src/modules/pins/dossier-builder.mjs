@@ -9,7 +9,7 @@
 
 import { toNullableNonNegNum } from '../../lib/validators.mjs';
 import { isPinTombstoned } from '../../lib/live-pin-sql.mjs';
-import { sanitizeDossierTrajectory } from '../../lib/math.mjs';
+import { sanitizeDossierTrajectory } from '../../lib/math-trajectory.mjs';
 import { normalizePinterestUsername, toSafePrimitiveString } from '../../domain/normalizers.mjs';
 import { isTrueIdeaPin, hasValidVideoSignal } from '../../domain/pin-format.mjs';
 import { isRedundantOrTruncatedSeoDescription } from '../../domain/pin-title-engine.mjs';

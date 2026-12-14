@@ -7,7 +7,7 @@
 
 import { CANONICAL_FINGERPRINT } from './client.mjs';
 import { toSafePrimitiveString } from '../../domain/normalizers.mjs';
-import { normalizeCleanDomain } from '../../domain/pin-intelligence.mjs';
+import { normalizeCleanDomain } from '../../domain/pin-intelligence-domain.mjs';
 
 const safeNum = (v) => (typeof v === 'number' ? v : (typeof v === 'string' && v.trim() !== '' ? Number(v) : NaN));
 

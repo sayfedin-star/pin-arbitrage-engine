@@ -8,7 +8,7 @@
  * downward-closure L2/L3 Apriori mining to `./scoped-taxonomy-apriori-kernels.mjs`.
  */
 
-import { formatTagTitleCase } from '../../domain/pin-intelligence.mjs';
+import { formatTagTitleCase } from '../../domain/pin-intelligence-titles.mjs';
 import { slugifyInterestTerm } from '../../domain/interest-slug.mjs';
 import { decodeHtmlEntities } from '../../domain/normalizers.mjs';
 import { toNullableNumber } from '../../lib/validators.mjs';

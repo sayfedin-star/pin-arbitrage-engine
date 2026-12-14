@@ -67,7 +67,7 @@ export function resolveStage0ExpansionConfig(env = {}, keywordRows = [], effecti
 }
 
 export async function fetchStandaloneVelocityCounts(sql, workspaceId = null) {
-  const liveUmpSql = liveMasterPinPredicateSql(sql, 'ump', { hasVelocityColumn: true });
+  const liveUmpSql = liveMasterPinPredicateSql(sql, 'ump');
   const hasWid = workspaceId !== null;
   const kfWidClause = hasWid ? sql`AND kf.workspace_id = ${workspaceId}` : sql``;
   const wwWidClause = hasWid ? sql`AND ww.workspace_id = ${workspaceId}` : sql``;
@@ -159,7 +159,7 @@ export async function fetchVelocityKeywordsExistingPinCount(sql, { velocityKeywo
     LEFT JOIN universal_master_pins ump ON ump.pin_id = ksp.pin_id
     WHERE ksp.keyword_id = ANY(${cleanIds}::int[])
       AND (${wid}::int IS NULL OR ksp.workspace_id = ${wid}::int)
-      AND ${liveMasterPinPredicateSql(sql, 'ump', { hasVelocityColumn: true })}
+      AND ${liveMasterPinPredicateSql(sql, 'ump')}
       AND NOT EXISTS (
         SELECT 1 FROM keyword_ignored_pins kip
         WHERE kip.workspace_id = ksp.workspace_id
@@ -257,7 +257,7 @@ export async function fetchFolderExistingPinCount(sql, { folderId, workspaceId =
         AND (${wid}::int IS NULL OR wnp.workspace_id = ${wid}::int)
     ) fp
     LEFT JOIN universal_master_pins ump ON ump.pin_id = fp.pin_id
-    WHERE ${liveMasterPinPredicateSql(sql, 'ump', { hasVelocityColumn: true })};
+    WHERE ${liveMasterPinPredicateSql(sql, 'ump')};
   `;
   return Number(rows?.[0]?.total || 0);
 }
@@ -271,7 +271,7 @@ export async function fetchKeywordExistingPinCount(sql, { keywordId, workspaceId
     LEFT JOIN universal_master_pins ump ON ump.pin_id = ksp.pin_id
     WHERE ksp.keyword_id = ${keywordId}
       AND (${wid}::int IS NULL OR ksp.workspace_id = ${wid}::int)
-      AND ${liveMasterPinPredicateSql(sql, 'ump', { hasVelocityColumn: true })};
+      AND ${liveMasterPinPredicateSql(sql, 'ump')};
   `;
   return Number(rows?.[0]?.total || 0);
 }

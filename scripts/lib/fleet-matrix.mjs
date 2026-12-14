@@ -9,6 +9,9 @@
 
 import crypto from 'node:crypto';
 import fs from 'node:fs';
+import { toTimestampMs, toIsoOrNull, roundTo } from '../../src/utils.mjs';
+
+export { toTimestampMs, toIsoOrNull, roundTo };
 
 export const DEFAULT_FLEET_WORKER_TOTAL = 20;
 const COMPACT_MATRIX_ITEM_THRESHOLD = 40;
@@ -19,28 +22,10 @@ export function isPlainObject(val) {
   return Boolean(val && typeof val === 'object' && !Array.isArray(val));
 }
 
-export function toTimestampMs(val) {
-  if (val === null || val === undefined || val === '') return NaN;
-  if (val instanceof Date) return val.getTime();
-  if (typeof val === 'number') return Number.isFinite(val) ? val : NaN;
-  return Date.parse(String(val));
-}
-
-export function toIsoOrNull(val) {
-  const ms = toTimestampMs(val);
-  return Number.isFinite(ms) ? new Date(ms).toISOString() : null;
-}
-
 export function formatUtcTimestamp(val, { timeOnly = false, fallback = 'Pending' } = {}) {
   const iso = toIsoOrNull(val);
   if (!iso) return fallback;
   return timeOnly ? `${iso.slice(11, 16)} UTC` : `${iso.replace('T', ' ').slice(0, 16)} UTC`;
-}
-
-export function roundTo(val, decimals = 2, fallback = 0) {
-  const n = Number(val);
-  if (!Number.isFinite(n)) return fallback;
-  return Number(n.toFixed(decimals));
 }
 
 export function clampInt(val, fallback, min = null, max = null) {

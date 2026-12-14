@@ -11,6 +11,7 @@
  * - Preserves cataloged `404` creator pins with `is_deleted: true` and `NULL` live velocity.
  */
 
+import { makeRawSqlFragment as makeRawFrag } from '../../lib/sql-guards.mjs';
 import { liveMasterPinPredicateSql } from '../../lib/live-pin-sql.mjs';
 import { PINTEREST_INTERNAL_DOMAIN_SQL_REGEX } from '../domains/domain-constants.mjs';
 import { buildCreatorFolderScopeFilterSql } from './creator-detail-helpers.mjs';
@@ -25,11 +26,6 @@ const SNOWFLAKE_PIN_PRED = "ump.pin_id >= '0' AND ump.pin_id < ':'";
 const SMALL_TARGET_PAGE_MAX = 100;
 const buildProductHeuristicSql = (alias) =>
   `(COALESCE(${alias}.is_product, false) OR COALESCE(${alias}.clean_domain ILIKE '%etsy%' OR ${alias}.clean_domain ILIKE '%shopify%' OR ${alias}.clean_domain ILIKE '%amazon%' OR ${alias}.destination_url ILIKE '%/listing/%' OR ${alias}.destination_url ILIKE '%/product/%' OR ${alias}.destination_url ILIKE '%/item/%' OR ${alias}.destination_url ILIKE '%gumroad.com%', false))`;
-
-function makeRawFrag(sql, text) {
-  if (sql && typeof sql.unsafe === 'function') return sql.unsafe(text);
-  return { __sqlFrag: true, __isSqlFragment: true, text, values: [], strings: [text], raw: [text], args: [], toString: () => text };
-}
 
 function buildRankedOnlyFilterSql(sql, wid, rankedOnly) {
   return sql`AND (${rankedOnly} = FALSE OR EXISTS (

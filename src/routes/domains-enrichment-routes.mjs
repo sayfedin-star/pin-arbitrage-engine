@@ -10,7 +10,7 @@
 
 import { jsonbParam } from '../db/client.mjs';
 import { validateSafeExternalUrl } from '../lib/net-guard.mjs';
-import { normalizeExternalDomain } from '../domain/pin-intelligence.mjs';
+import { normalizeExternalDomain } from '../domain/pin-intelligence-domain.mjs';
 import {
   fetchAndCacheDomainAdNetwork,
   enrichMissingAdNetworksBatch,

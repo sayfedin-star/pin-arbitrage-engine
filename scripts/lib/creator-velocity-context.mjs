@@ -14,7 +14,10 @@ import {
 import { activeCreatorFolderFilterSql } from '../../src/lib/sql-guards.mjs';
 import { PINTEREST_CEILING_VALUE } from '../../src/core/pinterest/index.mjs';
 import { ingestPinsBatch } from '../../src/modules/pins/repository.mjs';
-import { MAX_VISUAL_ANNOTATION_TAGS, sanitizeVisualAnnotations } from '../../src/domain/pin-intelligence.mjs';
+import {
+  MAX_VISUAL_ANNOTATION_TAGS,
+  sanitizeVisualAnnotations
+} from '../../src/domain/pin-intelligence-titles.mjs';
 import { normalizePinterestUsername } from '../../src/domain/normalizers.mjs';
 import {
   clampInt,

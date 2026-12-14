@@ -6,13 +6,14 @@
  * monotonically, and enforces strict numeric Snowflake Pin IDs before DB writes.
  */
 
+import { parseStrictPositiveInt } from '../../lib/validators.mjs';
 import { buildCanonicalTombstoneMetadata } from '../../lib/live-pin-sql.mjs';
 import {
   MAX_VISUAL_ANNOTATION_TAGS,
-  buildRichPinMetadataPayload,
   isSyntheticGarbageTitle,
   sanitizeVisualAnnotations
-} from '../../domain/pin-intelligence.mjs';
+} from '../../domain/pin-intelligence-titles.mjs';
+import { buildRichPinMetadataPayload } from '../../domain/pin-intelligence-meta.mjs';
 import {
   qualifyPin,
   decodeHtmlEntities,
@@ -45,11 +46,7 @@ export { safeParseIsoTimestamp, extractCanonicalUmpFields };
 
 const maxMetric = (cur, inc) => (cur != null ? Math.max(Number(cur), inc) : inc);
 const primNum = (v) => ((typeof v === 'number' || typeof v === 'string') && v !== '' && Number.isFinite(Number(v)) ? Number(v) : null);
-const parsePosInt = (v) => {
-  if (typeof v !== 'number' && typeof v !== 'string') return null;
-  const n = Number(v);
-  return Number.isInteger(n) && n > 0 ? n : null;
-};
+const parsePosInt = (v) => parseStrictPositiveInt(v);
 
 const NON_NEG_GAINS = new Set(['delta_saves_24h', 'delta_repins_24h']);
 const GAIN_COLS = ['delta_saves_24h', 'delta_repins_24h', 'gains_5d', 'gains_7d', 'gains_10d', 'gains_15d'];

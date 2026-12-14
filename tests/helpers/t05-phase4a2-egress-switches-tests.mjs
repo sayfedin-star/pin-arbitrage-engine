@@ -227,7 +227,7 @@ export async function runPhase4A2SingleKeywordSwitchParityTests() {
   const flush410Sql = createMockSql(() => []);
   await flushToUnifiedPostgres(syncList410, { id: 1, workspace_id: 2 }, null, { sql: flush410Sql, workspaceId: 2 });
   assert.equal(flush410Sql.calls.some((c) => /INSERT INTO pins_daily_metrics/i.test(c.sql)), false);
-  assert.ok(flush410Sql.calls.some((c) => /UPDATE universal_master_pins/i.test(c.sql) && /archived_404/i.test(c.sql)));
+  assert.ok(flush410Sql.calls.some((c) => /UPDATE universal_master_pins/i.test(c.sql) && /archived_404/i.test(`${c.sql} ${JSON.stringify(c.values)}`)));
 
   const tags45 = Array.from({ length: 45 }, (_, i) => `Botanical Tag ${i + 1}`);
   const prep45 = buildPreparedSerpPins({

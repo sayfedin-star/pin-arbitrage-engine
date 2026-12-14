@@ -415,3 +415,15 @@ export function assertPhase4BV5HtmlHygiene(views) {
     assertNoXShowStringStyleCollisions(html, label);
   }
 }
+
+export function assertRigAlpineBindings(rig, html, label) {
+  return assertAlpineTemplateBindings({
+    html,
+    appInstance: rig.appInstance,
+    win: rig.win,
+    doc: rig.doc,
+    storage: rig.storage,
+    extraScopes: [rig.wsSwitcherApp, rig.cmdPaletteApp],
+    label
+  });
+}

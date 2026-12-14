@@ -11,14 +11,14 @@ import {
   sanitizeCeilingDelta,
   sanitizeStoredCeilingDelta
 } from '../../src/core/pinterest/index.mjs';
+import { calculateDailyVelocity } from '../../src/lib/math-scoring.mjs';
 import {
-  calculateDailyVelocity,
   isRepinHydrationJump,
   isMultiStageHydrationJump,
-  calculateRollingGainsFromSnapshots,
-  evaluateCanonicalHydrationRules,
-  sanitizeDossierTrajectory
-} from '../../src/lib/math.mjs';
+  evaluateCanonicalHydrationRules
+} from '../../src/lib/math-hydration.mjs';
+import { calculateRollingGainsFromSnapshots } from '../../src/lib/math-rolling-gains.mjs';
+import { sanitizeDossierTrajectory } from '../../src/lib/math-trajectory.mjs';
 
 export function runHydrationVelocityConvictionMathTests() {
   assert.throws(() => calculateDailyVelocity(150, 100, 2), TypeError);

@@ -9,6 +9,7 @@ import { jsonbParam } from '../../db/client.mjs';
 import { isFatalPgSqlError } from '../../db/retry.mjs';
 import { slugifyInterestTerm } from '../../domain/interest-slug.mjs';
 import { TtlSingleflightCache } from '../../lib/ttl-cache.mjs';
+import { getSqlInstanceTag } from '../../lib/sql-guards.mjs';
 import {
   registerWorkspaceCache,
   invalidateWorkspaceCaches
@@ -23,16 +24,8 @@ const trendsDbMemoryCache = registerWorkspaceCache(
   new TtlSingleflightCache({ maxEntries: 400, defaultTtlMs: 5 * 60 * 1000 }),
   { scope: 'trends', workspaceScoped: false }
 );
-const sqlClientIds = new WeakMap();
-let nextSqlId = 0;
-
 function getTrendsSqlKey(sql, kind, cc, fk) {
-  let id = sqlClientIds.get(sql);
-  if (!id) {
-    id = ++nextSqlId;
-    sqlClientIds.set(sql, id);
-  }
-  return `${id}:${kind}:${cc}:${fk}`;
+  return `${getSqlInstanceTag(sql)}:${kind}:${cc}:${fk}`;
 }
 
 /**

@@ -11,7 +11,7 @@
 import { escapeSqlWildcards } from '../../utils.mjs';
 import { PINTEREST_INTERNAL_DOMAIN_SQL_REGEX } from '../domains/domain-constants.mjs';
 import { queryDomainsWithDossierSet } from '../domains/enrichment-scope-sql.mjs';
-import { normalizeExternalDomain } from '../../domain/pin-intelligence.mjs';
+import { normalizeExternalDomain } from '../../domain/pin-intelligence-domain.mjs';
 import { decodeHtmlEntities } from '../../domain/normalizers.mjs';
 import {
   SHARED_MULTI_TENANT_HOSTS_SQL_ARRAY,

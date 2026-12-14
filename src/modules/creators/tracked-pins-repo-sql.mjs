@@ -9,6 +9,7 @@
  */
 
 import { escapeSqlWildcards } from '../../utils.mjs';
+import { makeRawSqlFragment as makeRawFrag } from '../../lib/sql-guards.mjs';
 import { parseStrictPositiveInt } from '../../lib/validators.mjs';
 import { liveMasterPinPredicateSql, isPinTombstoned } from '../../lib/live-pin-sql.mjs';
 import { decodeHtmlEntities, toSafePrimitiveString } from '../../domain/normalizers.mjs';
@@ -63,11 +64,6 @@ const sanitizeTrackedDestUrl = (raw) => {
 
 const resolveWorkspaceId = (raw) => parseStrictPositiveInt(raw) ?? 1;
 const resolveOptionalPositiveInt = (raw) => parseStrictPositiveInt(raw);
-
-function makeRawFrag(sql, text) {
-  if (sql && typeof sql.unsafe === 'function') return sql.unsafe(text);
-  return { __sqlFrag: true, strings: [text], raw: [text], args: [], toString: () => text };
-}
 
 /**
  * Lists active tracked creator pins for a workspace (and optional competitor) with decoded metadata.

@@ -12,7 +12,7 @@ import {
   isRepinHydrationJump
 } from '../../lib/math-hydration.mjs';
 import { normalizePinterestUsername, toSafePrimitiveString } from '../../domain/normalizers.mjs';
-import { MAX_VISUAL_ANNOTATION_TAGS } from '../../domain/pin-intelligence.mjs';
+import { MAX_VISUAL_ANNOTATION_TAGS } from '../../domain/pin-intelligence-titles.mjs';
 import { isTrueIdeaPin, hasValidVideoSignal } from '../../domain/pin-format.mjs';
 import {
   decodeWireTextOnce,

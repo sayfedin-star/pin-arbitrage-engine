@@ -19,8 +19,12 @@ import { isTrueIdeaPin } from '../../core/pinterest/pin-formatter-helpers.mjs';
 import { decodeHtmlEntities, extractImageSignature, toSafePrimitiveString } from '../../domain/normalizers.mjs';
 import { extractDomainOfficialUser } from '../../domain/verified-domain-ownership.mjs';
 import { isSyntheticPinTitle, derivePinTitle } from './folders-crossover-helpers.mjs';
-import { calculateDailyVelocity, isRepinHydrationJump } from '../../lib/math.mjs';
-import { MAX_VISUAL_ANNOTATION_TAGS, sanitizeVisualAnnotations } from '../../domain/pin-intelligence.mjs';
+import { calculateDailyVelocity } from '../../lib/math-scoring.mjs';
+import { isRepinHydrationJump } from '../../lib/math-hydration.mjs';
+import {
+  MAX_VISUAL_ANNOTATION_TAGS,
+  sanitizeVisualAnnotations
+} from '../../domain/pin-intelligence-titles.mjs';
 import { extractPinTitle } from './analytics.mjs';
 import { isCommercialOrAdPin } from './displaced-helpers.mjs';
 import { enrichSerpPinsDeepDna } from './serp-crawler-deep-dna.mjs';

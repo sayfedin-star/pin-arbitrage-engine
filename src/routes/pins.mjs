@@ -12,15 +12,14 @@
  * - DELETE /api/pins/:pin_id
  */
 
-import { jsonbParam } from '../db/client.mjs';
-import { buildCanonicalTombstoneMetadata } from '../lib/live-pin-sql.mjs';
+import { tombstoneMasterPins } from '../modules/pins/tombstone.mjs';
 import { fetchUniversalPinDossier } from '../modules/pins/dossier-reader.mjs';
 import { fetchPinAnnotationsIntel } from '../modules/pins/annotations-intel.mjs';
 import { syncPinAcrossAllFourPillars } from '../modules/pins/four-pillar-sync.mjs';
 import { deletePinSnapshotByTarget } from '../modules/pins/snapshot-service.mjs';
 import { resolvePinterestShortlink } from '../core/pinterest/index.mjs';
 import { sanitizeHttpUrl } from '../domain/wire-sanitizer.mjs';
-import { MAX_VISUAL_ANNOTATION_TAGS } from '../domain/pin-intelligence.mjs';
+import { MAX_VISUAL_ANNOTATION_TAGS } from '../domain/pin-intelligence-titles.mjs';
 import { assertPinVisibleWithAnchor } from '../modules/workspaces/ownership-sql.mjs';
 import { parseStrictPositiveInt } from '../modules/workspaces/entity-lifecycle.mjs';
 import { assertKeywordInWorkspace } from '../modules/keywords/displaced-and-tombstones.mjs';
@@ -182,35 +181,11 @@ export async function pinsRoutesPlugin(app) {
           });
         }
         if (!isRepinsMode && (Number(liveOutcome.status) === 404 || Number(liveOutcome.status) === 410)) {
-          const deletedPatch = buildCanonicalTombstoneMetadata({}, new Date().toISOString());
-          await sql`
-            UPDATE universal_master_pins
-            SET
-              daily_save_velocity = NULL, daily_repin_velocity = NULL,
-              delta_saves_24h = NULL, delta_repins_24h = NULL,
-              gains_5d = NULL, gains_7d = NULL, gains_10d = NULL, gains_15d = NULL,
-              metadata = (CASE WHEN jsonb_typeof(metadata) = 'object' THEN metadata ELSE '{}'::jsonb END)
-                || ${jsonbParam(sql, deletedPatch)}
-                || CASE
-                     WHEN jsonb_typeof(metadata) = 'object' AND NULLIF(BTRIM(metadata->>'deleted_at'), '') IS NOT NULL
-                       THEN jsonb_build_object('deleted_at', metadata->>'deleted_at')
-                     ELSE '{}'::jsonb
-                   END,
-              updated_at = NOW()
-            WHERE pin_id = ${pinId};
-          `;
-          await sql`
-            UPDATE keyword_serp_positions
-            SET
-              is_displaced = TRUE,
-              last_known_rank = COALESCE(rank_position, last_known_rank),
-              last_known_guest_rank = COALESCE(guest_rank_position, last_known_guest_rank),
-              rank_position = NULL, guest_rank_position = NULL,
-              displaced_date = COALESCE(displaced_date, NOW()),
-              updated_at = NOW()
-            WHERE pin_id = ${pinId}
-              AND (is_displaced = FALSE OR rank_position IS NOT NULL OR guest_rank_position IS NOT NULL);
-          `;
+          await tombstoneMasterPins(
+            sql,
+            { pin_id: pinId, status: liveOutcome.status, deleted_status: liveOutcome.deleted_status },
+            { displaceSerp: true }
+          );
           await invalidatePinMutationCaches(pinId, effectiveWid, PIN_CACHE_SCOPES);
         }
         return jsonResponse({

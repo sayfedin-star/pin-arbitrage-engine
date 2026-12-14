@@ -246,56 +246,6 @@ async function runWorkspaceProngFanout({
   return outcomes;
 }
 
-export async function notifyPostCrawlFanoutHttp({
-  appPublicUrl, apiSecretKey, workspaceId = null, folderId = null, keywordId = null,
-  source = 'crawler', scopes = null, fetchImpl = fetch, timeoutMs = 15000
-} = {}) {
-  const base = String(appPublicUrl || '').trim().replace(/\/+$/, '');
-  const secret = String(apiSecretKey || '').trim();
-  if (!base || !secret || typeof fetchImpl !== 'function') {
-    return { ok: false, status: 0, body: null, skipped: true };
-  }
-  let targetUrl = '';
-  try {
-    const parsed = new URL(base);
-    if (parsed.protocol !== 'http:' && parsed.protocol !== 'https:') {
-      return { ok: false, status: 0, body: null, skipped: true };
-    }
-    targetUrl = `${base}${POST_CRAWL_FANOUT_PATH}`;
-  } catch (_) {
-    return { ok: false, status: 0, body: null, skipped: true };
-  }
-
-  const payload = {
-    workspace_id: parsePosInt(workspaceId),
-    folder_id: parsePosInt(folderId),
-    keyword_id: parsePosInt(keywordId),
-    source: String(source || 'crawler').trim() || 'crawler',
-    scopes: normalizeFanoutScopes(scopes)
-  };
-  const ms = Number.isFinite(Number(timeoutMs)) && Number(timeoutMs) > 0 ? Math.trunc(Number(timeoutMs)) : 15000;
-  const controller = new AbortController();
-  const timer = setTimeout(() => controller.abort(), ms);
-  timer?.unref?.();
-
-  try {
-    const res = await fetchImpl(targetUrl, {
-      method: 'POST',
-      headers: { 'Content-Type': 'application/json', Accept: 'application/json', 'x-api-key': secret },
-      body: JSON.stringify(payload),
-      signal: controller.signal
-    });
-    let body = null;
-    if (res && typeof res.json === 'function') body = await res.json().catch(() => null);
-    else if (res && typeof res.text === 'function') body = await res.text().catch(() => null);
-    return { ok: Boolean(res?.ok), status: Number(res?.status) || 0, body, skipped: false };
-  } catch (err) {
-    return { ok: false, status: 0, body: { error: redactSecrets(err?.message || String(err)) }, skipped: false };
-  } finally {
-    clearTimeout(timer);
-  }
-}
-
 export async function executePostCrawlFanout({
   sql = null, env = null, workspaceId = null, folderId = null,
   keywordId = null, source = 'crawler', scopes = null,

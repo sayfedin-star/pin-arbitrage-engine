@@ -5,12 +5,9 @@
  * extracted from `src/modules/pins/snapshot-service.mjs` (`< 240 LOC`).
  */
 
-import {
-  detectHydrationJump,
-  isRepinHydrationJump,
-  calculateDailyVelocity,
-  calculateRollingGainsFromSnapshots
-} from '../../lib/math.mjs';
+import { detectHydrationJump, isRepinHydrationJump } from '../../lib/math-hydration.mjs';
+import { calculateDailyVelocity } from '../../lib/math-scoring.mjs';
+import { calculateRollingGainsFromSnapshots } from '../../lib/math-rolling-gains.mjs';
 import { jsonbParam } from '../../db/client.mjs';
 import { isPinTombstoned, liveMasterPinPredicateSql } from '../../lib/live-pin-sql.mjs';
 

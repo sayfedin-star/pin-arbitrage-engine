@@ -14,7 +14,7 @@ import {
   normalizeNewbornSettings,
   evaluateAutomationSchedule,
   getNewbornSettings,
-  updateNewbornSettings
+  stampAutomationRunTimestamp
 } from '../../src/modules/newborn/settings.mjs';
 import * as intelligenceMod from '../../src/modules/newborn/intelligence.mjs';
 import {
@@ -134,7 +134,7 @@ export async function runNewbornSettingsAndScoringTests() {
   const loaded = await getNewbornSettings(settingsSql, { workspaceId: 2 });
   assert.equal(loaded.qualification.max_age_days, 14);
   assert.equal(loaded.qualification.min_repin_count, 35);
-  await updateNewbornSettings(settingsSql, { qualification: { max_age_days: 21 } }, { workspaceId: 2 });
+  await stampAutomationRunTimestamp(settingsSql, 'discovery', '2026-05-01T12:00:00Z', { workspaceId: 2 });
   assert.ok(settingsSql.calls.some((c) => /INSERT INTO workspace_settings/i.test(c.sql) && c.values.includes(2)));
   assert.equal(settingsSql.calls.some((c) => RETIRED_TABLE_RE.test(c.sql)), false);
 

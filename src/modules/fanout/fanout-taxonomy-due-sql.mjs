@@ -61,7 +61,7 @@ export function buildTaxonomyTermsCteSql(sql, { wid, fid, kid, plan }) {
 }
 
 export function buildTaxonomyAnnSlugsCtesSql(sql, { scopePinsSql, annScopeKeys, annScopeDays, plan, tagSlugSql, sampleLimit = null, surface = 'all' }) {
-  const livePinSql = liveMasterPinPredicateSql(sql, 'ump', { hasVelocityColumn: true });
+  const livePinSql = liveMasterPinPredicateSql(sql, 'ump');
   const pinLiveGuardSql = surface === 'active_serp' ? sql` AND ${livePinSql}` : sql``;
   const umpRawAnnSql = rawJsonbAnnotationTermsSql(sql, 'ump.visual_annotations');
   const dvaRawAnnSql = rawJsonbAnnotationTermsSql(sql, 'dva.va');
@@ -141,29 +141,6 @@ export function buildTaxonomyAnnSlugsCtesSql(sql, { scopePinsSql, annScopeKeys, 
     ann_slugs AS MATERIALIZED (
       SELECT tgs.slug_val AS slug, MIN(tgs.eff_days)::int AS eff_days
       FROM tag_slugs tgs WHERE LENGTH(tgs.slug_val) >= 2 GROUP BY tgs.slug_val
-    )`;
-}
-
-/**
- * Pure 0-annotation due-for-scrape pin CTE builder: strictly excludes confirmed 404/410
- * tombstoned pins across ALL surfaces (including Displaced Vault) so background re-scrape
- * queues and "0-Annotation Pins" unscraped counters never waste budget on dead pins.
- */
-export function buildTaxonomyZeroAnnotationDuePinsCteSql(sql, { scopePinsSql }) {
-  const livePinSql = liveMasterPinPredicateSql(sql, 'ump', { hasVelocityColumn: true });
-  const rawAnnSql = rawJsonbAnnotationTermsSql(sql, 'ump.visual_annotations');
-  return sql`
-    scoped_pins AS (${scopePinsSql}),
-    zero_annotation_due_pins AS (
-      SELECT DISTINCT sp.pin_id
-      FROM scoped_pins sp
-      JOIN universal_master_pins ump ON ump.pin_id = sp.pin_id
-      WHERE ump.is_repin IS NOT TRUE
-        AND ${livePinSql}
-        AND NOT EXISTS (
-          SELECT 1 FROM ${rawAnnSql} AS za
-          WHERE za.term IS NOT NULL AND BTRIM(za.term) <> ''
-        )
     )`;
 }
 

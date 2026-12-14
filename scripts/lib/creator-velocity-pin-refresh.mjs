@@ -6,10 +6,14 @@
  * to `./creator-velocity-pin-hydrate.mjs`.
  */
 
-import { isRepinHydrationJump } from '../../src/lib/math.mjs';
+import { isRepinHydrationJump } from '../../src/lib/math-hydration.mjs';
 import { isPinTombstoned, buildCanonicalTombstoneMetadata } from '../../src/lib/live-pin-sql.mjs';
 import { PINTEREST_CEILING_VALUE } from '../../src/core/pinterest/index.mjs';
-import { MAX_VISUAL_ANNOTATION_TAGS, shouldSkipFreshPinEnrichment, sanitizeVisualAnnotations } from '../../src/domain/pin-intelligence.mjs';
+import {
+  MAX_VISUAL_ANNOTATION_TAGS,
+  sanitizeVisualAnnotations
+} from '../../src/domain/pin-intelligence-titles.mjs';
+import { shouldSkipFreshPinEnrichment } from '../../src/domain/pin-intelligence-meta.mjs';
 import {
   isStage1AnnotationCheckSatisfied,
   buildStage1DeepDnaMetaPatch

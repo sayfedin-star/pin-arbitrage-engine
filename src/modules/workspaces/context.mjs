@@ -8,6 +8,7 @@
  */
 
 import { randomBytes } from 'node:crypto';
+import { getSqlInstanceTag as getSqlClientTag } from '../../lib/sql-guards.mjs';
 import {
   workspacesListCache,
   bumpWorkspaceScopeEpoch,
@@ -168,19 +169,6 @@ export function slugifyWorkspaceName(name) {
     .replace(/^-+|-+$/g, '')
     .slice(0, 64);
   return base || 'workspace';
-}
-
-const sqlClientTags = new WeakMap();
-let nextSqlClientTag = 1;
-
-function getSqlClientTag(sql) {
-  if (!sql || (typeof sql !== 'function' && typeof sql !== 'object')) return 0;
-  let tag = sqlClientTags.get(sql);
-  if (!tag) {
-    tag = nextSqlClientTag++;
-    sqlClientTags.set(sql, tag);
-  }
-  return tag;
 }
 
 /**

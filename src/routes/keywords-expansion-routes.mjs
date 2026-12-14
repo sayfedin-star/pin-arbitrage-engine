@@ -6,7 +6,7 @@
  */
 
 import { assertKeywordInWorkspace } from '../modules/keywords/displaced-and-tombstones.mjs';
-import { fetchKeywordTypeahead } from '../modules/keywords/service.mjs';
+import { fetchKeywordTypeahead } from '../modules/keywords/typeahead.mjs';
 import { listKeywordExpansions, routeKeywordExpansions } from '../modules/keywords/expansion-engine.mjs';
 import { runModularKeywordIntake } from '../modules/keywords/intake-orchestrator.mjs';
 import { MAX_INTAKE_KEYWORDS, validateIntakeBatchId } from '../modules/keywords/intake-helpers.mjs';

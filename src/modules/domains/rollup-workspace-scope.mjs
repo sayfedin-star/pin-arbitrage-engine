@@ -148,7 +148,7 @@ function buildPureUrlSlugFromNoSchemeSqlExpr(colExpr = 'su.url_no_scheme') {
   return `COALESCE(NULLIF(RTRIM(CASE WHEN STRPOS(${col}, '/') > 0 THEN SUBSTRING(${col} FROM STRPOS(${col}, '/')) ELSE '' END, '/'), ''), '/')`;
 }
 
-const LIVE_UMP_FRAG = sqlFrag([LIVE_MASTER_PIN_PREDICATE_SQL('ump', { hasVelocityColumn: true })]);
+const LIVE_UMP_FRAG = sqlFrag([LIVE_MASTER_PIN_PREDICATE_SQL('ump')]);
 const FAST_RAW_DOM_FRAG = sqlFrag([buildFastCanonicalDomainSqlExpr('d.raw_clean_domain')]);
 const ELIGIBLE_ED_DOM_FRAG = sqlFrag([eligibleExternalDomainWhereSql('ed.domain')]);
 const URL_NO_SCHEME_FRAG = sqlFrag([buildUrlNoSchemeSqlExpr('ump.destination_url')]);
@@ -226,6 +226,7 @@ function buildProjectedPinSelectSql(scopedSubquery, { wid = null, keywordIdExpr,
     distinct_domains AS MATERIALIZED (
       SELECT d.raw_clean_domain, ed.domain
       FROM (SELECT DISTINCT su.raw_clean_domain FROM scoped_ump su WHERE su.raw_clean_domain IS NOT NULL AND su.raw_clean_domain <> '') d
+      -- Protective OFFSET 0 fence: prevents PostgreSQL from pushing regex normalization below DISTINCT aggregation or duplicating scalar subqueries.
       CROSS JOIN LATERAL (SELECT (${FAST_RAW_DOM_FRAG}) AS domain OFFSET 0) ed
       WHERE ${ELIGIBLE_ED_DOM_FRAG}
     )`;

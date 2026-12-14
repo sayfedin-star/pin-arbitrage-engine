@@ -6,7 +6,7 @@
  */
 
 import { jsonbParam } from '../../src/db/client.mjs';
-import { calculateRollingGainsFromSnapshots } from '../../src/lib/math.mjs';
+import { calculateRollingGainsFromSnapshots } from '../../src/lib/math-rolling-gains.mjs';
 import { toNullableNumber } from '../../src/lib/validators.mjs';
 import { clampInt, toPositiveIntOrNull } from './fleet-matrix.mjs';
 

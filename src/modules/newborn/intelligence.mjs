@@ -6,6 +6,7 @@
  * (Rookie subsystem permanently removed in Phase 4A.)
  */
 
+import { roundTo } from '../../utils.mjs';
 import { deriveIsLinkless } from '../../domain/normalizers.mjs';
 import { isTrueIdeaPin, hasValidVideoSignal } from '../../domain/pin-format.mjs';
 import { DEFAULT_NEWBORN_SETTINGS, normalizeNewbornSettings } from './settings.mjs';
@@ -21,9 +22,7 @@ export {
   buildNewbornCrossoverMatrix
 };
 
-function round2(n) {
-  return Math.round(Number(n) * 100) / 100;
-}
+const round2 = (n) => roundTo(n, 2, 0);
 
 /**
  * Classifies upload provenance into canonical Newborn provenance enums while detecting

@@ -7,7 +7,7 @@
  *   in RT 2 and returning canonical `#19 §6` payload or `{ success: false, error }`.
  */
 
-import { normalizeCleanDomain } from '../../domain/pin-intelligence.mjs';
+import { normalizeCleanDomain } from '../../domain/pin-intelligence-domain.mjs';
 import { sanitizeDestinationUrl, sanitizeHttpUrl } from '../../domain/wire-sanitizer.mjs';
 import { pinDossierCache } from '../../lib/cache-registry.mjs';
 import { resolvePinWorkspaceAnchorDate } from '../workspaces/ownership-sql.mjs';

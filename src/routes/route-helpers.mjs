@@ -15,6 +15,7 @@ import {
   sendPinterestCircuitBreakerResponse
 } from '../http/security-and-response.mjs';
 import { parseStrictPositiveInt } from '../lib/validators.mjs';
+import { getSqlInstanceTag } from '../lib/sql-guards.mjs';
 import {
   DEFAULT_WORKSPACE_ID,
   getWorkspaceSettings,
@@ -32,18 +33,7 @@ export function resolveEffectiveWorkspaceId(workspaceId) {
   return Number.isInteger(n) && n > 0 ? n : DEFAULT_WORKSPACE_ID;
 }
 
-const sqlInstanceTags = new WeakMap();
-let nextSqlInstanceTag = 1;
-
-export function getSqlInstanceTag(sql) {
-  if (!sql || (typeof sql !== 'function' && typeof sql !== 'object')) return 0;
-  let tag = sqlInstanceTags.get(sql);
-  if (!tag) {
-    tag = nextSqlInstanceTag++;
-    sqlInstanceTags.set(sql, tag);
-  }
-  return tag;
-}
+export { getSqlInstanceTag };
 
 export function isAuthenticatedRequest(request) {
   const mode = request?.authMode;

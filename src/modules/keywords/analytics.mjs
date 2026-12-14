@@ -11,9 +11,9 @@ import { parseJsonObject } from '../../utils.mjs';
 import {
   MAX_VISUAL_ANNOTATION_TAGS,
   resolveCanonicalPinTitle,
-  extractCanonicalAnnotations,
-  normalizeCleanDomain
-} from '../../domain/pin-intelligence.mjs';
+  extractCanonicalAnnotations
+} from '../../domain/pin-intelligence-titles.mjs';
+import { normalizeCleanDomain } from '../../domain/pin-intelligence-domain.mjs';
 import {
   resolveLivePinAgeDays,
   buildEmptySerpV6Bento,

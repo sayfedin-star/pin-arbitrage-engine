@@ -22,7 +22,7 @@ async function queryFoldersSummaryCore(sql, { wid, projectId = null, fid = null 
     keywordIdSql: sql`kfi.keyword_id`,
     useRunAliases: false
   });
-  const livePinSql = liveMasterPinPredicateSql(sql, 'ump', { hasVelocityColumn: true });
+  const livePinSql = liveMasterPinPredicateSql(sql, 'ump');
   const notDismissedForFolderSql = sql`
     NOT COALESCE(
       wnp.metadata IS NOT NULL

@@ -28,14 +28,10 @@ import {
   otherWorkspaceCrawledGraphCandidateLinksSql,
   clusterSeedHasAnyOwnerSql
 } from '../src/modules/workspaces/seed-ownership-sql.mjs';
-import { queryCampaignSurfaceCounts } from '../src/modules/keywords/campaign-taxonomy-sql.mjs';
-import { queryKeywordSurfaceCounts, queryKeywordTaxonomyMatchingPins } from '../src/modules/keywords/keyword-taxonomy-sql.mjs';
+import { queryScopedTaxonomyUniverse, queryScopedTaxonomyMatchingPins } from '../src/modules/keywords/scoped-taxonomy-sql.mjs';
 import {
   resolveFullPhraseAndModifierChip,
   computePhrasePinMetrics,
-  isRedundantSubstringTagCombo,
-  selectCampaignBridges,
-  selectKeywordBridges,
   resolveTaxonomyPinProvenance,
   pickBestConstituentTaxonomy
 } from '../src/modules/keywords/campaign-taxonomy-helpers.mjs';
@@ -115,9 +111,9 @@ describe('55.1 — Pillar 1: 6-Path Crawled Graph Seed Ownership Parity & WS3 Fa
 
     // Keyword Studio related + newborn SQL unions use workspace-scoped 6-path ownership
     sql.calls.length = 0;
-    await queryKeywordSurfaceCounts(sql, { kid: 44, wid: 3, lowerKeyword: 'sheet pan dinner' });
-    await queryKeywordTaxonomyMatchingPins(sql, { kid: 44, wid: 3, lowerKeyword: 'sheet pan dinner', surface: 'related', tags: ['dinner'], mode: 'all' });
-    await queryKeywordTaxonomyMatchingPins(sql, { kid: 44, wid: 3, lowerKeyword: 'sheet pan dinner', surface: 'newborn', tags: ['dinner'], mode: 'all' });
+    await queryScopedTaxonomyUniverse(sql, { scope: 'keyword', kid: 44, wid: 3, lowerKeyword: 'sheet pan dinner', surface: 'all' });
+    await queryScopedTaxonomyMatchingPins(sql, { scope: 'keyword', kid: 44, wid: 3, lowerKeyword: 'sheet pan dinner', surface: 'related', tags: ['dinner'], mode: 'all' });
+    await queryScopedTaxonomyMatchingPins(sql, { scope: 'keyword', kid: 44, wid: 3, lowerKeyword: 'sheet pan dinner', surface: 'newborn', tags: ['dinner'], mode: 'all' });
     const joinedKwSql = sql.calls.map((c) => c.sql).join('\n');
     assert.ok(joinedKwSql.includes('candidate_graph_nodes') && joinedKwSql.includes('workspace_newborn_pins'));
     assert.ok(joinedKwSql.includes('campaign_tracked_pins') && joinedKwSql.includes('cluster_seeds'));
@@ -153,7 +149,7 @@ describe('55.2 — Pillar 2: Campaign Header Declutter, Stable campTaxTotalUniqu
 
     // Repin exclusion in campaign surface count SQL
     const sql = createMockSql(() => [{ all_count: 100, active_serp_count: 50, displaced_vault_count: 10, newborn_count: 20, related_count: 20, zero_annotation_pins_count: 0 }]);
-    const counts = await queryCampaignSurfaceCounts(sql, { fid: 12, wid: 1 });
+    const { surfaceCounts: counts } = await queryScopedTaxonomyUniverse(sql, { scope: 'campaign', fid: 12, wid: 1, surface: 'all' });
     assert.equal(counts.all, 100);
     assert.ok(sql.calls.some((c) => /COALESCE\(ump\.is_repin,\s*FALSE\)\s*=\s*FALSE/i.test(c.sql)));
 
@@ -194,19 +190,7 @@ describe('55.3 — Pillar 3: Unified Taxonomy Studio, Full-Phrase Modifiers, 0-O
     ]);
     assert.equal(pm.pin_count, 1, 'Word-boundary slug matching must reject substring false positives');
 
-    // 0-orphan Bridges + redundant substring combo dedup + peak tag taxonomy
-    assert.equal(isRedundantSubstringTagCombo(['dinner', 'easy-dinner']), true);
-    assert.equal(isRedundantSubstringTagCombo(['dinner', 'crockpot']), false);
-    const campBridges = selectCampaignBridges([
-      { slug: 'orphan', pin_count: 1, kw_count: 1, daily_save_velocity: 99 },
-      { slug: 'valid-bridge', pin_count: 3, kw_count: 2, daily_save_velocity: 20 }
-    ]);
-    assert.deepEqual(campBridges.map((b) => b.slug), ['valid-bridge']);
-    const kwBridges = selectKeywordBridges([
-      { slug: 'orphan', pin_count: 1, daily_save_velocity: 99 },
-      { slug: 'anchor', pin_count: 2, daily_save_velocity: 10 }
-    ]);
-    assert.deepEqual(kwBridges.map((b) => b.slug), ['anchor']);
+    // Peak tag taxonomy fallback
     const taxMap = new Map([
       ['dinner', { taxonomy_status: 'mapped', search_volume: 12000, category_tree: 'Food > Dinner', parent_branch: 'Food', display_links: [], is_standalone: false }],
       ['crockpot', { taxonomy_status: 'mapped', search_volume: 45000, category_tree: 'Food > Slow Cooker', parent_branch: 'Food', display_links: [], is_standalone: false }]

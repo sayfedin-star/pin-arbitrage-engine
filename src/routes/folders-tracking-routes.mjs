@@ -14,8 +14,11 @@ import {
   removeCampaignTrackedPin,
   bulkDismissCampaignTrackedPins
 } from '../modules/workspaces/campaign-tracking-service.mjs';
-import { addCampaignPinGraphSeeds } from '../modules/workspaces/pin-graph-seeds-service.mjs';
-import { listCampaignPinGraphSeeds, removeCampaignPinGraphSeed } from '../modules/workspaces/tracking.mjs';
+import {
+  addCampaignPinGraphSeeds,
+  listCampaignPinGraphSeeds,
+  removeCampaignPinGraphSeed
+} from '../modules/workspaces/pin-graph-seeds-service.mjs';
 import { listFolderPromotedPins } from '../modules/keywords/serp-promoted-store.mjs';
 import { triggerManualFolderNewbornHunt } from '../modules/newborn/rehunt-scheduler.mjs';
 import { launchManualRelatedSeedDeep } from '../modules/related-pins/seed-deep-dispatch.mjs';

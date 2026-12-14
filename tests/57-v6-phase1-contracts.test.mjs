@@ -7,7 +7,10 @@
 import { describe, it } from 'node:test';
 import assert from 'node:assert/strict';
 
-import { MAX_VISUAL_ANNOTATION_TAGS, sanitizeVisualAnnotations } from '../src/domain/pin-intelligence.mjs';
+import {
+  MAX_VISUAL_ANNOTATION_TAGS,
+  sanitizeVisualAnnotations
+} from '../src/domain/pin-intelligence-titles.mjs';
 import { SsrfBlockedError, safeExternalFetch, closeSafeExternalFetch } from '../src/lib/net-guard.mjs';
 import {
   crossoverCache, campaignTaxonomyCache, keywordTaxonomyCache, pulseMemoryCache,
@@ -20,7 +23,7 @@ import { TtlSingleflightCache } from '../src/lib/ttl-cache.mjs';
 import { mapEdgePrefixToRegistryScopes } from '../src/http/edge-cache.mjs';
 import { VALID_WORKFLOW_CHOICES, dispatchGitHubWorkflow } from '../src/http/github-workflow.mjs';
 import {
-  POST_CRAWL_FANOUT_PATH, FANOUT_COALESCE_WINDOW_MS, notifyPostCrawlFanoutHttp,
+  POST_CRAWL_FANOUT_PATH, FANOUT_COALESCE_WINDOW_MS,
   executePostCrawlFanout, schedulePostCrawlFanout, _resetFanoutBurstWindowForTest
 } from '../src/modules/fanout/post-crawl-fanout.mjs';
 import { probeCreatorsDue, probeDomainsDue, probeTaxonomyDue } from '../src/modules/fanout/fanout-due-probes.mjs';
@@ -79,25 +82,10 @@ describe('57. V6 Phase 1 Wave 1.0 & Wave 1.2 Shared Contracts', () => {
     _resetCacheEpochsForTest();
   });
 
-  it('4. executes post-crawl fan-out HTTP notification, sync flush, and safeWaitUntil scheduling', async () => {
+  it('4. executes post-crawl fan-out sync flush and safeWaitUntil scheduling', async () => {
     _resetCacheEpochsForTest();
     _resetFanoutBurstWindowForTest();
     assert.equal(POST_CRAWL_FANOUT_PATH, '/api/cache/post-crawl-fanout');
-    assert.deepEqual(await notifyPostCrawlFanoutHttp({ appPublicUrl: '', apiSecretKey: 'secret' }), { ok: false, status: 0, body: null, skipped: true });
-
-    let captured = null;
-    const httpRes = await notifyPostCrawlFanoutHttp({
-      appPublicUrl: 'http://127.0.0.1:3000/', apiSecretKey: 'test-secret-key',
-      workspaceId: 7, folderId: 12, keywordId: 33, source: 'keyword_fleet', scopes: ['keywords', 'folders'],
-      fetchImpl: async (url, init) => {
-        captured = { url, init };
-        return { ok: true, status: 200, json: async () => ({ success: true, flushed: true }) };
-      }
-    });
-    assert.deepEqual([httpRes.ok, httpRes.status, httpRes.skipped], [true, 200, false]);
-    assert.equal(captured.url, 'http://127.0.0.1:3000/api/cache/post-crawl-fanout');
-    assert.equal(captured.init.headers['x-api-key'], 'test-secret-key');
-    assert.deepEqual(JSON.parse(captured.init.body), { workspace_id: 7, folder_id: 12, keyword_id: 33, source: 'keyword_fleet', scopes: ['keywords', 'folders'] });
 
     crossoverCache.set('ws:7:folder:12', { cached: 1 });
     const execRes = await executePostCrawlFanout({ workspaceId: 7, folderId: 12, source: 'unit', scopes: ['folders'] });

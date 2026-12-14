@@ -8,6 +8,7 @@
 import { decodeHtmlEntities } from '../../domain/normalizers.mjs';
 import { sanitizeHttpUrl } from '../../domain/wire-sanitizer.mjs';
 import { foldersListCache, folderDetailCache } from '../../lib/cache-registry.mjs';
+import { getSqlInstanceTag } from '../../lib/sql-guards.mjs';
 import { parseJsonObject } from '../../utils.mjs';
 import { normalizeFolderMetadata } from './folders-crossover-helpers.mjs';
 import {
@@ -84,19 +85,6 @@ export function formatFolderRow(r, wid) {
     ...taxFields,
     metadata: meta
   };
-}
-
-const sqlInstanceTags = new WeakMap();
-let nextSqlInstanceTag = 1;
-
-function getSqlInstanceTag(sql) {
-  if (!sql || (typeof sql !== 'function' && typeof sql !== 'object')) return 0;
-  let tag = sqlInstanceTags.get(sql);
-  if (!tag) {
-    tag = nextSqlInstanceTag++;
-    sqlInstanceTags.set(sql, tag);
-  }
-  return tag;
 }
 
 function projectSlimFolderSelector(f) {

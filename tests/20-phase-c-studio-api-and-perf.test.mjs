@@ -16,7 +16,6 @@ import { assertCompetitorInWorkspace } from '../src/modules/creators/competitors
 import { listCompetitorAccountPins } from '../src/modules/creators/creator-pins-list.mjs';
 import { getTrackedPinsForCreator } from '../src/modules/creators/tracked-pins-service.mjs';
 import { refreshDomainIntelligenceRollup } from '../src/modules/domains/rollup-leaderboard-service.mjs';
-import { queryWinnersAndDomains, queryVaultAndVacuum } from '../src/modules/pulse/pulse-queries.mjs';
 import { getFolder } from '../src/modules/keywords/folders-read.mjs';
 import { listNewbornCandidates } from '../src/modules/newborn/queries-candidates.mjs';
 import { AimdConcurrencyController } from '../src/core/pinterest/index.mjs';
@@ -26,13 +25,10 @@ import { checkPinterestCircuitBreaker, resetPinterestCircuitBreaker } from '../s
 import {
   parseWorkerRuntimeEnv, prehydrateCreatorCatalogWithPidgets, runPhase2TrackedPinsHydration
 } from '../scripts/creator-velocity-crawler.mjs';
-import { TEST_API_KEY, createMockSql, makeTestApp, withMockedGlobalFetch } from './helpers/mock-harness.mjs';
-
-const WORKSPACES_FIXTURE = [
-  { id: 1, name: 'Default Workspace', slug: 'default', icon: 'briefcase', is_default: true, campaign_count: 1 },
-  { id: 2, name: 'Workspace Two', slug: 'ws-2', icon: 'flame', is_default: false, campaign_count: 1 }
-];
-const WS_HEADERS = (wid = 1) => ({ 'x-api-key': TEST_API_KEY, 'x-workspace-id': String(wid), 'content-type': 'application/json' });
+import {
+  TWO_WORKSPACES_FIXTURE as WORKSPACES_FIXTURE, makeWsHeaders as WS_HEADERS,
+  createMockSql, makeTestApp, withMockedGlobalFetch
+} from './helpers/mock-harness.mjs';
 
 describe('20. Phase C — Creator Studio API, Isolation & Latest-Pins Previews', () => {
   it('merges assertCompetitorInWorkspace into 1 query and serves self-sufficient GET /api/creators/detail with inline domains[], linkless_summary, following_count & metrics_only isolation', async () => {
@@ -355,18 +351,6 @@ describe('20. Phase C — Hot-Endpoint SQL Collapses & Fastify v5 Schemas', () =
   });
 
   it('optimizes /api/pulse/24h (shared CTE, single winners query, single-CTE vault/vacuum, PULSE_24H_200_SCHEMA), /api/folders/:id, and listNewbornCandidates', async () => {
-    const winnersSql = createMockSql(() => []);
-    const winnersOut = await queryWinnersAndDomains(winnersSql, 2, null);
-    assert.equal(winnersSql.calls.length, 1, 'queryWinnersAndDomains must execute only the scoped winners query (0 redundant domainRollups queries)');
-    assert.equal(winnersSql.calls.some((c) => /FROM domain_intelligence_rollup/i.test(c.sql)), false);
-    assert.deepEqual(winnersOut.paWinners, []);
-
-    const vvSql = createMockSql(() => [{ vacuum_rows: [{ keyword_id: 5, keyword_text: 'Bread', displaced_24h_count: 2 }], vault_pins: [{ pin_id: '100000000000009', title: 'Sourdough' }] }]);
-    const vv = await queryVaultAndVacuum(vvSql, null, 2);
-    assert.equal(vvSql.calls.length, 1, 'queryVaultAndVacuum must execute in 1 single CTE query');
-    assert.equal(vv.vaultPins.length, 1);
-    assert.equal(vv.vacuumRows.length, 1);
-
     // /api/pulse/24h endpoint wired with PULSE_24H_200_SCHEMA and dead V4 fields removed
     const pulseSql = createMockSql((q) => {
       if (/FROM workspaces w/i.test(q)) return WORKSPACES_FIXTURE;

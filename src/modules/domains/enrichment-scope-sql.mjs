@@ -7,7 +7,7 @@
  */
 
 import { parseStrictPositiveInt } from '../../lib/validators.mjs';
-import { normalizeExternalDomain } from '../../domain/pin-intelligence.mjs';
+import { normalizeExternalDomain } from '../../domain/pin-intelligence-domain.mjs';
 import { TRACKED_CREATOR_PIN_WATCHLIST_GUARD_SQL } from '../../lib/sql-guards.mjs';
 import {
   LIVE_MASTER_PIN_PREDICATE_SQL,
@@ -41,40 +41,39 @@ const LIVE_UMP_FRAG = sqlFrag([LIVE_MASTER_PIN_PREDICATE_SQL('ump')]);
 const UMP_CANON_DOMAIN_FRAG = sqlFrag([canonicalExternalDomainSqlExpr('ump.clean_domain')]);
 const FPD_CANON_DOMAIN_FRAG = sqlFrag([canonicalExternalDomainSqlExpr('fpd.domain')]);
 const WW_CANON_DOMAIN_FRAG = sqlFrag([canonicalExternalDomainSqlExpr('ww.entity_key')]);
-const FAST_UMP_DOMAIN_FRAG = sqlFrag`CASE WHEN ump.clean_domain IS NOT NULL AND ump.clean_domain <> '' AND LEFT(ump.clean_domain, 4) <> 'www.' AND ump.clean_domain ~ '^[a-z0-9][a-z0-9.-]*[a-z0-9]$' THEN ump.clean_domain::text ELSE ${UMP_CANON_DOMAIN_FRAG} END`;
-const FAST_FPD_DOMAIN_FRAG = sqlFrag`CASE WHEN fpd.domain IS NOT NULL AND fpd.domain <> '' AND LEFT(fpd.domain, 4) <> 'www.' AND fpd.domain ~ '^[a-z0-9][a-z0-9.-]*[a-z0-9]$' THEN fpd.domain::text ELSE ${FPD_CANON_DOMAIN_FRAG} END`;
-const FAST_WW_DOMAIN_FRAG = sqlFrag`CASE WHEN ww.entity_key IS NOT NULL AND ww.entity_key <> '' AND LEFT(ww.entity_key, 4) <> 'www.' AND ww.entity_key ~ '^[a-z0-9][a-z0-9.-]*[a-z0-9]$' THEN ww.entity_key::text ELSE ${WW_CANON_DOMAIN_FRAG} END`;
+const buildFastDomainFrag = (colExpr, canonFrag) => {
+  const col = sqlFrag([colExpr]);
+  return sqlFrag`CASE WHEN ${col} IS NOT NULL AND ${col} <> '' AND LEFT(${col}, 4) <> 'www.' AND ${col} ~ '^[a-z0-9][a-z0-9.-]*[a-z0-9]$' THEN ${col}::text ELSE ${canonFrag} END`;
+};
+const FAST_UMP_DOMAIN_FRAG = buildFastDomainFrag('ump.clean_domain', UMP_CANON_DOMAIN_FRAG);
+const FAST_FPD_DOMAIN_FRAG = buildFastDomainFrag('fpd.domain', FPD_CANON_DOMAIN_FRAG);
+const FAST_WW_DOMAIN_FRAG = buildFastDomainFrag('ww.entity_key', WW_CANON_DOMAIN_FRAG);
 const ELIGIBLE_DOMAIN_FRAG = sqlFrag([eligibleExternalDomainWhereSql('domain')]);
+
+function withDomainShardMod(dueFrag, workerIndex = 0, workerTotal = 1) {
+  const wTotal = Math.max(1, Number(workerTotal) || 1);
+  if (wTotal <= 1) return dueFrag;
+  const wIdx = Math.max(0, Math.min(wTotal - 1, Number(workerIndex) || 0));
+  return sqlFrag`(${dueFrag}) AND (ABS(hashtext(sed.domain::text)::bigint) % ${wTotal}) = ${wIdx}`;
+}
 
 /**
  * Shared WHOIS due-eligibility WHERE fragment enforcing a unified 24-hour retry cooldown
  * on unchecked, failed, or privacy-shielded lookups (bypassed only when `forceRefresh` with 5m anti-abuse guard).
  */
 export function buildWhoisDueWhereFrag({ forceRefresh = false, workerIndex = 0, workerTotal = 1 } = {}) {
-  const wTotal = Math.max(1, Number(workerTotal) || 1);
-  const wIdx = Math.max(0, Math.min(wTotal - 1, Number(workerIndex) || 0));
-  const dueFrag = sqlFrag`
-    (
-      (${Boolean(forceRefresh)} = TRUE AND (df.whois_checked_at IS NULL OR df.whois_checked_at <= NOW() - INTERVAL '5 minutes'))
-      OR df.domain IS NULL
-      OR (
-        COALESCE(df.lookup_status, 'pending') NOT IN ('resolved', 'failed')
-        AND COALESCE(df.age_status, 'unchecked') NOT IN ('resolved', 'failed')
-        AND df.age_days IS NULL
-        AND df.domain_created_at IS NULL
-        AND (df.whois_checked_at IS NULL OR df.whois_checked_at <= NOW() - INTERVAL '24 hours')
-      )
-      OR (
-        (df.lookup_status = 'failed' OR df.age_status = 'failed')
-        AND df.age_days IS NULL
-        AND df.domain_created_at IS NULL
-        AND COALESCE(df.whois_checked_at, df.updated_at) <= NOW() - INTERVAL '24 hours'
-        AND (df.whois_checked_at IS NULL OR df.whois_checked_at <= NOW() - INTERVAL '24 hours')
-      )
-    )
-  `;
-  if (wTotal <= 1) return dueFrag;
-  return sqlFrag`(${dueFrag}) AND (ABS(hashtext(sed.domain::text)::bigint) % ${wTotal}) = ${wIdx}`;
+  return withDomainShardMod(sqlFrag`(
+    (${Boolean(forceRefresh)} = TRUE AND (df.whois_checked_at IS NULL OR df.whois_checked_at <= NOW() - INTERVAL '5 minutes'))
+    OR df.domain IS NULL
+    OR (COALESCE(df.lookup_status, 'pending') NOT IN ('resolved', 'failed')
+      AND COALESCE(df.age_status, 'unchecked') NOT IN ('resolved', 'failed')
+      AND df.age_days IS NULL AND df.domain_created_at IS NULL
+      AND (df.whois_checked_at IS NULL OR df.whois_checked_at <= NOW() - INTERVAL '24 hours'))
+    OR ((df.lookup_status = 'failed' OR df.age_status = 'failed')
+      AND df.age_days IS NULL AND df.domain_created_at IS NULL
+      AND COALESCE(df.whois_checked_at, df.updated_at) <= NOW() - INTERVAL '24 hours'
+      AND (df.whois_checked_at IS NULL OR df.whois_checked_at <= NOW() - INTERVAL '24 hours'))
+  )`, workerIndex, workerTotal);
 }
 
 /**
@@ -82,37 +81,23 @@ export function buildWhoisDueWhereFrag({ forceRefresh = false, workerIndex = 0, 
  * on unchecked, failed, or WAF/HTML-shielded lookups and a 14-day refresh cycle on resolved domains.
  */
 export function buildAdsDueWhereFrag({ forceRefresh = false, workerIndex = 0, workerTotal = 1 } = {}) {
-  const wTotal = Math.max(1, Number(workerTotal) || 1);
-  const wIdx = Math.max(0, Math.min(wTotal - 1, Number(workerIndex) || 0));
-  const dueFrag = sqlFrag`
-    (
-      (${Boolean(forceRefresh)} = TRUE AND (df.ads_checked_at IS NULL OR df.ads_checked_at <= NOW() - INTERVAL '5 minutes'))
-      OR df.domain IS NULL
-      OR (
-        (df.ad_network IS NULL OR df.ad_network = 'unchecked')
-        AND (df.ads_checked_at IS NULL OR df.ads_checked_at <= NOW() - INTERVAL '24 hours')
-      )
-      OR (
-        df.ad_network IN ('failed', 'protected')
-        AND COALESCE(df.ads_checked_at, df.updated_at) <= NOW() - INTERVAL '24 hours'
-        AND (df.ads_checked_at IS NULL OR df.ads_checked_at <= NOW() - INTERVAL '24 hours')
-      )
-      OR (
-        df.ad_network IS NOT NULL
-        AND df.ad_network NOT IN ('unchecked', 'failed', 'protected')
-        AND df.ads_checked_at IS NOT NULL
-        AND df.ads_checked_at <= NOW() - INTERVAL '14 days'
-      )
-    )
-  `;
-  if (wTotal <= 1) return dueFrag;
-  return sqlFrag`(${dueFrag}) AND (ABS(hashtext(sed.domain::text)::bigint) % ${wTotal}) = ${wIdx}`;
+  return withDomainShardMod(sqlFrag`(
+    (${Boolean(forceRefresh)} = TRUE AND (df.ads_checked_at IS NULL OR df.ads_checked_at <= NOW() - INTERVAL '5 minutes'))
+    OR df.domain IS NULL
+    OR ((df.ad_network IS NULL OR df.ad_network = 'unchecked')
+      AND (df.ads_checked_at IS NULL OR df.ads_checked_at <= NOW() - INTERVAL '24 hours'))
+    OR (df.ad_network IN ('failed', 'protected')
+      AND COALESCE(df.ads_checked_at, df.updated_at) <= NOW() - INTERVAL '24 hours'
+      AND (df.ads_checked_at IS NULL OR df.ads_checked_at <= NOW() - INTERVAL '24 hours'))
+    OR (df.ad_network IS NOT NULL AND df.ad_network NOT IN ('unchecked', 'failed', 'protected')
+      AND df.ads_checked_at IS NOT NULL AND df.ads_checked_at <= NOW() - INTERVAL '14 days')
+  )`, workerIndex, workerTotal);
 }
 
 const WCTP_WATCHLIST_GUARD_FRAG = sqlFrag([TRACKED_CREATOR_PIN_WATCHLIST_GUARD_SQL({ wctpAlias: 'wctp', cpAlias: 'cp' })]);
 
 function buildUnrolledDomainPinExistsSql(sql, wid) {
-  const livePinSql = liveMasterPinPredicateSql(sql, 'ump', { hasVelocityColumn: true });
+  const livePinSql = liveMasterPinPredicateSql(sql, 'ump');
   const canonFpdSql = canonicalExternalDomainSql(sql, 'fpd.domain');
   const canonWwSql = canonicalExternalDomainSql(sql, 'ww.entity_key');
   return sql`

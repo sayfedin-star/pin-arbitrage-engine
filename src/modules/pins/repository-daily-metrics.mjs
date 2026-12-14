@@ -33,10 +33,10 @@ export function buildPinIngestVelocityCtesSql(tx, rows) {
         SELECT
           rb.*,
           (
-            NOT ${liveMasterPinPredicateSql(tx, 'rb')}
+            NOT ${liveMasterPinPredicateSql(tx, 'rb', { hasVelocityColumn: false })}
             OR (
               ump_prev.pin_id IS NOT NULL
-              AND NOT ${liveMasterPinPredicateSql(tx, 'ump_prev')}
+              AND NOT ${liveMasterPinPredicateSql(tx, 'ump_prev', { hasVelocityColumn: false })}
               AND NOT (rb.was_live_scraped = TRUE AND COALESCE(rb.is_cached_carryover, FALSE) = FALSE)
             )
           ) AS is_confirmed_deleted,
@@ -229,7 +229,7 @@ export function buildUpsertDailyMetricsCteSql(tx) {
         FROM computed_batch cb
         WHERE cb.save_count IS NOT NULL
           AND COALESCE(cb.is_confirmed_deleted, FALSE) = FALSE
-          AND ${liveMasterPinPredicateSql(tx, 'cb')}
+          AND ${liveMasterPinPredicateSql(tx, 'cb', { hasVelocityColumn: false })}
           AND (
             (cb.was_live_scraped = TRUE AND COALESCE(cb.is_cached_carryover, FALSE) = FALSE)
             OR (cb.prev_recorded_date IS NULL

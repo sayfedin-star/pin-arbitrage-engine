@@ -16,7 +16,7 @@ import {
   normalizePinterestUsername,
   toSafePrimitiveString
 } from '../../domain/normalizers.mjs';
-import { normalizeExternalDomain } from '../../domain/pin-intelligence.mjs';
+import { normalizeExternalDomain } from '../../domain/pin-intelligence-domain.mjs';
 import {
   extractDomainOfficialUser,
   isSharedMultiTenantHost,

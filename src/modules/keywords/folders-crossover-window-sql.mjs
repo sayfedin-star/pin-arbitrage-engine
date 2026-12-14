@@ -10,6 +10,7 @@
  *   unconditional `>= 10,000,001` ceiling flags, and tombstone velocity/gain nulling.
  */
 
+import { makeRawSqlFragment as makeRawFrag } from '../../lib/sql-guards.mjs';
 import { LIVE_MASTER_PIN_PREDICATE_SQL } from '../../lib/live-pin-sql.mjs';
 import {
   buildNewbornRunProvenanceExistsSql,
@@ -24,11 +25,6 @@ import {
 const DAILY_CAP = 25000;
 const CEIL = 10000001;
 const WINDOWS = [3];
-
-function makeRawFrag(sql, text) {
-  if (sql && typeof sql.unsafe === 'function') return sql.unsafe(text);
-  return { __sqlFrag: true, strings: [text], raw: [text], args: [], toString: () => text };
-}
 
 function buildBaselineIdxLateralSql() {
   const cols = WINDOWS.map((w) => `
@@ -173,7 +169,7 @@ export async function queryAnchoredPinWindowMetrics(sql, fid, wid) {
     anchorCteName: 'ws_pin_anchors',
     pinIdsAlreadyDistinct: true
   });
-  const isTombstonedFrag = makeRawFrag(sql, `(NOT ${LIVE_MASTER_PIN_PREDICATE_SQL('ump', { hasVelocityColumn: true })})`);
+  const isTombstonedFrag = makeRawFrag(sql, `(NOT ${LIVE_MASTER_PIN_PREDICATE_SQL('ump')})`);
   const baselineIdxLateralFrag = makeRawFrag(sql, buildBaselineIdxLateralSql());
   const baselineWindowUnpackFrag = makeRawFrag(sql, buildBaselineWindowUnpackSql());
   const finalWindowColsFrag = makeRawFrag(sql, buildFinalWindowColsSql());

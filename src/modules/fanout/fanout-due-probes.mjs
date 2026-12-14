@@ -46,7 +46,7 @@ import {
 import { buildNotDismissedInFolderSql } from '../newborn/provenance-sql-helpers.mjs';
 
 const WCTP_WATCHLIST_GUARD_FRAG = sqlFrag([TRACKED_CREATOR_PIN_WATCHLIST_GUARD_SQL({ wctpAlias: 'wctp', cpAlias: 'cp' })]);
-const LIVE_UMP_FRAG = sqlFrag([LIVE_MASTER_PIN_PREDICATE_SQL('ump', { hasVelocityColumn: true })]);
+const LIVE_UMP_FRAG = sqlFrag([LIVE_MASTER_PIN_PREDICATE_SQL('ump')]);
 const ELIGIBLE_ED_DOMAIN_FRAG = sqlFrag([eligibleExternalDomainWhereSql('ed.domain')]);
 const fastDomainFrag = (c, fb) => { const col = sqlFrag([c]); return sqlFrag`CASE WHEN ${col} IS NOT NULL AND ${col} <> '' AND LEFT(${col}, 4) <> 'www.' AND ${col} ~ '^[a-z0-9][a-z0-9.-]*[a-z0-9]$' THEN ${col}::text ELSE ${fb} END`; };
 const FAST_UMP_DOMAIN_FRAG = fastDomainFrag('ump.clean_domain', sqlFrag([canonicalExternalDomainSqlExpr('ump.clean_domain')]));
@@ -100,7 +100,7 @@ export async function probeCreatorsDue(sql, { workspaceId, folderId = null } = {
 
   const validPred = buildValidCreatorHandleWhereSql(sql);
   const duePred = buildCreatorProfileDueWhereSql(sql, { forceRefresh: false });
-  const livePinSql = liveMasterPinPredicateSql(sql, 'ump', { hasVelocityColumn: true });
+  const livePinSql = liveMasterPinPredicateSql(sql, 'ump');
   const surfacePinsSql = buildCreatorSurfacePinsSql(sql, wid, fid);
   const rows = await sql`
     SELECT EXISTS (

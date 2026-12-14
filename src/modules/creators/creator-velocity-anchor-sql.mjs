@@ -19,7 +19,7 @@
  *   pins never leak pre-anchor velocity and repin-only pins never get clobbered.
  */
 
-import { assertSafeTableAlias } from '../../lib/sql-guards.mjs';
+import { assertSafeTableAlias, makeRawSqlFragment as makeRawFrag } from '../../lib/sql-guards.mjs';
 import { LIVE_MASTER_PIN_PREDICATE_SQL } from '../../lib/live-pin-sql.mjs';
 import { parsePositiveWorkspaceId } from '../workspaces/settings-helpers.mjs';
 import {
@@ -30,11 +30,6 @@ import {
 
 const PINTEREST_CEILING_VALUE = 10000001;
 const DAILY_VELOCITY_CAP = 25000;
-
-function makeRawFrag(sql, text) {
-  if (sql && typeof sql.unsafe === 'function') return sql.unsafe(text);
-  return { __sqlFrag: true, strings: [text], raw: [text], args: [], toString: () => text };
-}
 
 /**
  * Parameterized SQL boolean fragment evaluating TRUE iff `workspaceId` has enrolled
@@ -89,7 +84,7 @@ export function buildCreatorPinVelocityGateCtesSql(sql, {
   const safeCte = assertSafeTableAlias(pinIdsCteName);
   const cteRef = makeRawFrag(sql, safeCte);
   const safeWid = parsePositiveWorkspaceId(wid);
-  const liveUmpVaFrag = makeRawFrag(sql, LIVE_MASTER_PIN_PREDICATE_SQL('ump_va', { hasVelocityColumn: true }));
+  const liveUmpVaFrag = makeRawFrag(sql, LIVE_MASTER_PIN_PREDICATE_SQL('ump_va'));
 
   if (safeWid === null) {
     return sql`

@@ -28,7 +28,7 @@ import {
   findPinInTree
 } from '../../src/core/pinterest/pin-formatter.mjs';
 import { fetchPinsBatchFromPidgets } from '../../src/core/pinterest/pin-pidgets.mjs';
-import { resolveCanonicalPinTitle } from '../../src/domain/pin-intelligence.mjs';
+import { resolveCanonicalPinTitle } from '../../src/domain/pin-intelligence-titles.mjs';
 import { buildPreparedSerpPins } from '../../src/modules/keywords/serp-crawler-enrich.mjs';
 import { matchesTargetBoard } from '../../src/domain/board-matcher.mjs';
 import { inspectRuntimeRawJsonbHygiene } from '../../scripts/lib/dag-ast-hygiene.mjs';

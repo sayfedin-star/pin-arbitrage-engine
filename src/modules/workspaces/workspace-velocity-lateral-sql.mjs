@@ -15,24 +15,11 @@
  * - Canonical multi-stage hydration-jump Rules 1-5 & `10,000,001` (`10M+`) both-endpoint suppression.
  */
 
-import { assertSafeSqlColumn, assertSafeTableAlias } from '../../lib/sql-guards.mjs';
+import { assertSafeSqlColumn, assertSafeTableAlias, makeRawSqlFragment as rawVelocitySql } from '../../lib/sql-guards.mjs';
 import { LIVE_MASTER_PIN_PREDICATE_SQL } from '../../lib/live-pin-sql.mjs';
 
 const DAILY_VELOCITY_CAP = 25000;
 const PINTEREST_CEILING_VALUE = 10000001;
-
-export function rawVelocitySql(sql, text) {
-  if (sql && typeof sql.unsafe === 'function') {
-    return sql.unsafe(text);
-  }
-  return {
-    __sqlFrag: true,
-    strings: [text],
-    raw: [text],
-    args: [],
-    toString: () => text
-  };
-}
 
 /**
  * Canonical PostgreSQL boolean predicate for save multi-stage hydration jumps (Rules 1-5).
@@ -124,7 +111,7 @@ export function buildWorkspaceDailyVelocityLateralSql(
   const ceil = PINTEREST_CEILING_VALUE;
   const isTombstonedSql = knownLive
     ? 'FALSE'
-    : `(NOT ${LIVE_MASTER_PIN_PREDICATE_SQL(ump, { hasVelocityColumn: true })})`;
+    : `(NOT ${LIVE_MASTER_PIN_PREDICATE_SQL(ump)})`;
 
   const saveHydrationPred = buildSaveHydrationJumpPredSql({
     curSaves: 'ws_save_lat.cur_saves',

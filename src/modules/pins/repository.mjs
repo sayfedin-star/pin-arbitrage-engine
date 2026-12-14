@@ -320,7 +320,7 @@ export async function ingestPinsBatch(sql, pins = [], accountUsernameOrOptions =
         WHERE (
           COALESCE(EXCLUDED.metadata->>'is_deleted', 'false') = 'true'
           AND (
-            ${liveMasterPinPredicateSql(tx, 'universal_master_pins')}
+            ${liveMasterPinPredicateSql(tx, 'universal_master_pins', { hasVelocityColumn: false })}
             OR universal_master_pins.daily_save_velocity IS NOT NULL OR universal_master_pins.daily_repin_velocity IS NOT NULL
             OR universal_master_pins.delta_saves_24h IS NOT NULL OR universal_master_pins.delta_repins_24h IS NOT NULL
             OR universal_master_pins.gains_5d IS NOT NULL OR universal_master_pins.gains_7d IS NOT NULL
@@ -333,7 +333,7 @@ export async function ingestPinsBatch(sql, pins = [], accountUsernameOrOptions =
         ) OR (
           COALESCE(EXCLUDED.metadata->>'is_deleted', 'false') <> 'true'
           AND (
-            (EXCLUDED.last_scraped_at IS NOT NULL AND NOT ${liveMasterPinPredicateSql(tx, 'universal_master_pins')})
+            (EXCLUDED.last_scraped_at IS NOT NULL AND NOT ${liveMasterPinPredicateSql(tx, 'universal_master_pins', { hasVelocityColumn: false })})
           OR (NULLIF(EXCLUDED.title, '') IS NOT NULL AND EXCLUDED.title IS DISTINCT FROM universal_master_pins.title)
           OR (NULLIF(EXCLUDED.clean_domain, '') IS NOT NULL AND EXCLUDED.clean_domain IS DISTINCT FROM universal_master_pins.clean_domain)
           OR (NULLIF(EXCLUDED.destination_url, '') IS NOT NULL AND EXCLUDED.destination_url IS DISTINCT FROM universal_master_pins.destination_url)

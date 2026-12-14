@@ -9,18 +9,10 @@
  * - Raw JSONB annotation term SQL extractor (`RAW_JSONB_ANNOTATION_TERMS_SQL`, `rawJsonbAnnotationTermsSql`)
  */
 
-import { assertSafeTableAlias, assertSafeSqlColumn } from './sql-guards.mjs';
+import { assertSafeTableAlias, assertSafeSqlColumn, makeRawSqlFragment } from './sql-guards.mjs';
 
 const TOMBSTONED_STATUSES = new Set(['archived_404', 'deleted_404', 'deleted_410']);
 const SAFE_GIN_COL_RE = /^[a-zA-Z_][a-zA-Z0-9_.]*$/;
-
-function makeRawFragment(sql, rawSql) {
-  if (sql && typeof sql.unsafe === 'function') return sql.unsafe(rawSql);
-  return {
-    __sqlFrag: true, __isSqlFragment: true, text: rawSql, values: [],
-    strings: [rawSql], raw: [rawSql], args: [], toString: () => rawSql
-  };
-}
 
 function parseMetadataObject(raw) {
   let obj = raw;
@@ -49,10 +41,11 @@ function isObjectTombstoned(obj) {
 /**
  * Pure PostgreSQL boolean predicate matching non-tombstoned master pin rows.
  * Rejects `'archived_404'`, `'deleted_404'`, `'deleted_410'` identically on BOTH `deleted_status`
- * and `status` (lowercased + trimmed), while preserving `pg_column_size <= 16` and optional
- * `pg_column_size > 1024` PGLZ/TOAST fast-path skips.
+ * and `status` (lowercased + trimmed), while preserving `pg_column_size <= 16` and defaulting
+ * `hasVelocityColumn = true` for `pg_column_size > 1024` PGLZ/TOAST fast-path skips on persisted
+ * `universal_master_pins` reads. Write-time/ingest guards MUST pass `{ hasVelocityColumn: false }`.
  */
-export function LIVE_MASTER_PIN_PREDICATE_SQL(alias = 'ump', { hasVelocityColumn = false } = {}) {
+export function LIVE_MASTER_PIN_PREDICATE_SQL(alias = 'ump', { hasVelocityColumn = true } = {}) {
   const a = assertSafeTableAlias(alias);
   const m = `${a}.metadata`;
   const toastSkip = hasVelocityColumn
@@ -65,7 +58,7 @@ export function LIVE_MASTER_PIN_PREDICATE_SQL(alias = 'ump', { hasVelocityColumn
  * Live `postgres.js` / mock SQL fragment wrapper for `LIVE_MASTER_PIN_PREDICATE_SQL`.
  */
 export function liveMasterPinPredicateSql(sql, alias = 'ump', opts = {}) {
-  return makeRawFragment(sql, LIVE_MASTER_PIN_PREDICATE_SQL(alias, opts));
+  return makeRawSqlFragment(sql, LIVE_MASTER_PIN_PREDICATE_SQL(alias, opts));
 }
 
 /**
@@ -149,7 +142,7 @@ export function visualAnnotationHasTagGinSql(sql, rawTag, colExpr = 'ump.visual_
   }
   const norm = normalizeAnnotationTagForGin(rawTag);
   if (norm === '') {
-    return typeof sql === 'function' ? sql`FALSE` : makeRawFragment(null, 'FALSE');
+    return typeof sql === 'function' ? sql`FALSE` : makeRawSqlFragment(null, 'FALSE');
   }
   if (typeof sql === 'function' && typeof sql.unsafe === 'function') {
     return sql`public.pae_extract_annotation_tags(${sql.unsafe(colExpr)}) @> ARRAY[${norm}]::text[]`;
@@ -175,5 +168,5 @@ export function RAW_JSONB_ANNOTATION_TERMS_SQL(colExpr = 'ump.visual_annotations
  * Live `postgres.js` / mock SQL fragment wrapper for `RAW_JSONB_ANNOTATION_TERMS_SQL`.
  */
 export function rawJsonbAnnotationTermsSql(sql, colExpr = 'ump.visual_annotations') {
-  return makeRawFragment(sql, RAW_JSONB_ANNOTATION_TERMS_SQL(colExpr));
+  return makeRawSqlFragment(sql, RAW_JSONB_ANNOTATION_TERMS_SQL(colExpr));
 }

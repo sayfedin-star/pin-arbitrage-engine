@@ -9,7 +9,7 @@ import { createHttpError } from '../../http/security-and-response.mjs';
 import { runInTx } from '../../db/client.mjs';
 import { invalidateFolderCache } from '../../lib/cache-registry.mjs';
 import { decodeHtmlEntities } from '../../domain/normalizers.mjs';
-import { normalizeExternalDomain } from '../../domain/pin-intelligence.mjs';
+import { normalizeExternalDomain } from '../../domain/pin-intelligence-domain.mjs';
 import { canonicalExternalDomainSql } from '../domains/domain-constants.mjs';
 import { normalizeRollupVelocity } from '../domains/domain-velocity-sentinel.mjs';
 import { sanitizeHttpUrl } from '../../domain/wire-sanitizer.mjs';

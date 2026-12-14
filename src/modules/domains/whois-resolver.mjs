@@ -8,7 +8,7 @@
 
 import { redactSecrets } from '../../http/security-and-response.mjs';
 import { redactDomain, redactText } from '../../lib/ci-redaction.mjs';
-import { normalizeExternalDomain } from '../../domain/pin-intelligence.mjs';
+import { normalizeExternalDomain } from '../../domain/pin-intelligence-domain.mjs';
 import {
   DOMAIN_RETRY_COOLDOWN_MINUTES,
   domainFactsEligibleCteSql

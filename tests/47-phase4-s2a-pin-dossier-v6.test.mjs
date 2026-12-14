@@ -14,7 +14,7 @@ import assert from 'node:assert/strict';
 
 import { slugifyInterestTerm } from '../src/domain/interest-slug.mjs';
 import { buildDominantCategoryTrees } from '../src/modules/pins/dossier-taxonomy.mjs';
-import { trackRelatedPinCandidate } from '../src/modules/pins/related-pin-tracker.mjs';
+import { trackRelatedPinCandidatesBatch } from '../src/modules/pins/related-pin-tracker.mjs';
 import { loadPinRelatedPinsContext } from '../src/modules/pins/dossier-related.mjs';
 import {
   globalPinterestCircuitBreaker, globalTrendsCircuitBreaker,
@@ -26,14 +26,12 @@ import { renderAppSidebar } from '../src/ui/app-sidebar.mjs';
 import { getPinDetailPageHtml } from '../src/ui/pin-details/index.mjs';
 import { PAE_SHELL_TEXT } from '../src/ui/shell-asset.mjs';
 import { getClientJsAsset } from '../src/ui/client-assets.mjs';
-import { TEST_API_KEY, createMockSql, withMockedGlobalFetch, makeTestApp } from './helpers/mock-harness.mjs';
-import { assertAlpineTemplateBindings, instantiateStudioWithShell } from './helpers/ui-shell-alpine-audit.mjs';
+import {
+  TWO_WORKSPACES_FIXTURE as WORKSPACES_FIXTURE, createMockSql, makeTestApp,
+  makeWsHeaders as WS_HEADERS, okJson, withMockedGlobalFetch
+} from './helpers/mock-harness.mjs';
+import { assertRigAlpineBindings, instantiateStudioWithShell } from './helpers/ui-shell-alpine-audit.mjs';
 
-const WORKSPACES_FIXTURE = [
-  { id: 1, name: 'Default', slug: 'default', icon: 'briefcase', is_default: true, campaign_count: 1 },
-  { id: 2, name: 'WS Two', slug: 'ws-2', icon: 'flame', is_default: false, campaign_count: 1 }
-];
-const WS_HEADERS = (wid = 2) => ({ 'x-api-key': TEST_API_KEY, 'x-workspace-id': String(wid), 'content-type': 'application/json' });
 const LOCKED_TOP_KEYS = [
   'campaigns', 'creative', 'creator_summary', 'domain_summary', 'dual_serp',
   'focused_keyword_id', 'newborn_context', 'pin_id', 'related_pins', 'seo', 'success', 'trajectory', 'watchlist'
@@ -86,11 +84,7 @@ describe('47. Phase 4 S2A — Header Uniformity, Corner Controls, Deduplication,
     assert.ok(pinHtml.includes('data-testid="dominant-category-tree"'));
     assert.ok(pinHtml.includes('Extracted Pins') && pinHtml.includes('Fresh Pins') && !pinHtml.includes('Pre-Ranking Recall Pool') && !pinHtml.includes('Commercial Gap'));
 
-    const rig = makePinRig('900000001234');
-    assertAlpineTemplateBindings({
-      html: pinHtml, appInstance: rig.appInstance, win: rig.win, doc: rig.doc,
-      storage: rig.storage, extraScopes: [rig.wsSwitcherApp, rig.cmdPaletteApp], label: 'pin-details-ui (phase4-s2a)'
-    });
+    assertRigAlpineBindings(makePinRig('900000001234'), pinHtml, 'pin-details-ui (phase4-s2a)');
   });
 
   it('verifies Technical Specs popover lifecycle, exact UTC Published timestamp, Zero-404 canonical/domain links, and single-reload sync actions', async () => {
@@ -104,9 +98,9 @@ describe('47. Phase 4 S2A — Header Uniformity, Corner Controls, Deduplication,
       syncReqs.push({ url: u, method, body });
       if (u.endsWith('/sync') && method === 'POST') {
         if (syncStatus === 429) {
-          return new Response(JSON.stringify({ success: false, error: 'PINTEREST_RATE_LIMITED', retry_after: 45 }), { status: 429, headers: { 'content-type': 'application/json' } });
+          return okJson({ success: false, error: 'PINTEREST_RATE_LIMITED', retry_after: 45 }, 429);
         }
-        return new Response(JSON.stringify({
+        return okJson({
           success: true, synced: true, mode: body?.mode || 'deep',
           ...(returnInlineDossier ? {
             dossier: {
@@ -117,28 +111,23 @@ describe('47. Phase 4 S2A — Header Uniformity, Corner Controls, Deduplication,
               dual_serp: { ranking_keywords: [] }, trajectory: { daily_rows: [] }, related_pins: { nodes: [], reverse_edges: [] }, campaigns: []
             }
           } : {})
-        }), { status: 200, headers: { 'content-type': 'application/json' } });
+        });
       }
-      return new Response(JSON.stringify({
+      return okJson({
         success: true, pin_id: '900000001234', watchlist: { is_watchlisted: false, item_id: null },
         creative: { title: 'Reloaded Loaf', save_count: 510, repin_count: 101 },
         seo: {}, creator_summary: {}, domain_summary: { is_linkless: true, has_domain_dossier: false },
         dual_serp: { ranking_keywords: [] }, trajectory: { daily_rows: [] }, related_pins: { nodes: [], reverse_edges: [] }, campaigns: []
-      }), { status: 200, headers: { 'content-type': 'application/json' } });
+      });
     });
 
     const app = rig.appInstance;
     assert.equal(app.techSpecsOpen, false);
-    app.openTechSpecsPopover();
-    assert.equal(app.techSpecsOpen, true);
-    app.closeTechSpecsPopoverIfNotPinned();
-    assert.equal(app.techSpecsOpen, false);
-    app.toggleTechSpecsPopover();
-    assert.equal(app.techSpecsOpen, true);
-    app.closeTechSpecsPopoverIfNotPinned();
-    assert.equal(app.techSpecsOpen, true);
-    app.closeTechSpecsPopover();
-    assert.equal(app.techSpecsOpen, false);
+    app.openTechSpecsPopover(); assert.equal(app.techSpecsOpen, true);
+    app.closeTechSpecsPopoverIfNotPinned(); assert.equal(app.techSpecsOpen, false);
+    app.toggleTechSpecsPopover(); assert.equal(app.techSpecsOpen, true);
+    app.closeTechSpecsPopoverIfNotPinned(); assert.equal(app.techSpecsOpen, true);
+    app.closeTechSpecsPopover(); assert.equal(app.techSpecsOpen, false);
 
     assert.equal(app.formatPublishedUtc('2026-11-25T14:05:33.000Z'), '2026-11-25 14:05 UTC');
     assert.equal(app.formatPublishedUtc('2026-01-03T00:09:00-05:00'), '2026-01-03 05:09 UTC');
@@ -302,10 +291,10 @@ describe('47. Phase 4 S2A — Related Pins Controls (Sort/Filter/Pagination), Ze
     const rig = makePinRig('900000001234', async (url, opts = {}) => {
       const body = opts.body ? JSON.parse(opts.body) : null;
       trackCalls.push({ url: String(url), method: opts.method, body });
-      return new Response(JSON.stringify({
+      return okJson({
         success: true, seed_pin_id: '900000001234', pin_id: body?.candidate_pin_id,
         has_dossier: true, is_watchlisted: true, dossier_url: `/pin/${body?.candidate_pin_id}`
-      }), { status: 200, headers: { 'content-type': 'application/json' } });
+      });
     });
     const app = rig.appInstance;
 
@@ -333,14 +322,10 @@ describe('47. Phase 4 S2A — Related Pins Controls (Sort/Filter/Pagination), Ze
     app.prevRelatedPage();
     assert.equal(app.relatedPage, 1);
 
-    app.relatedSortBy = 'saves';
-    assert.equal(app.getFilteredRelatedNodes()[0].pin_id, String(910000000029));
-    app.relatedSortBy = 'repins';
-    assert.equal(app.getFilteredRelatedNodes()[0].pin_id, String(910000000000));
-    app.relatedSortBy = 'age';
-    assert.equal(app.getFilteredRelatedNodes()[0].pin_id, String(910000000000));
-    app.relatedSortBy = 'velocity';
-    assert.equal(app.getFilteredRelatedNodes()[0].pin_id, String(910000000005));
+    for (const [sortBy, topId] of [['saves', '910000000029'], ['repins', '910000000000'], ['age', '910000000000'], ['velocity', '910000000005']]) {
+      app.relatedSortBy = sortBy;
+      assert.equal(app.getFilteredRelatedNodes()[0].pin_id, topId);
+    }
 
     app.relatedLinkFilter = 'direct';
     assert.equal(app.getFilteredRelatedNodes().every((n) => !n.is_linkless), true);
@@ -369,7 +354,7 @@ describe('47. Phase 4 S2A — Related Pins Controls (Sort/Filter/Pagination), Ze
     const relPageUrls = [];
     const relRig = makePinRig('900000001234', async (url) => {
       relPageUrls.push(String(url));
-      return new Response(JSON.stringify({ success: true, nodes: [{ pin_id: '910000000000' }, { pin_id: '910000000250' }, { pin_id: '910000000251' }] }), { status: 200, headers: { 'content-type': 'application/json' } });
+      return okJson({ success: true, nodes: [{ pin_id: '910000000000' }, { pin_id: '910000000250' }, { pin_id: '910000000251' }] });
     });
     const relApp = relRig.appInstance;
     relApp._applyDossierData({ related_pins: { total_related_pins: 2, nodes: [{ pin_id: '910000000000' }, { pin_id: '910000000001' }] } });
@@ -403,26 +388,27 @@ describe('47. Phase 4 S2A — Related Pins Controls (Sort/Filter/Pagination), Ze
     });
 
     const app = makeTestApp({ sql });
+    const postTrack = (pinId, payload) => app.inject({
+      method: 'POST', url: `/api/pins/${pinId}/related-pins/track`, headers: WS_HEADERS(2), payload: JSON.stringify(payload)
+    });
     try {
-      assert.equal((await app.inject({ method: 'POST', url: '/api/pins/not-a-pin/related-pins/track', headers: WS_HEADERS(2), payload: JSON.stringify({ candidate_pin_id: '900000009999', watchlist_only: true }) })).statusCode, 400);
-      assert.equal((await app.inject({ method: 'POST', url: '/api/pins/900000001234/related-pins/track', headers: WS_HEADERS(2), payload: JSON.stringify({ candidate_pin_id: 'bad', watchlist_only: true }) })).statusCode, 400);
-      assert.equal((await app.inject({ method: 'POST', url: '/api/pins/900000001234/related-pins/track', headers: WS_HEADERS(2), payload: JSON.stringify({ candidate_pin_id: '900000009999' }) })).statusCode, 400);
+      for (const [pid, body] of [['not-a-pin', { candidate_pin_id: '900000009999', watchlist_only: true }], ['900000001234', { candidate_pin_id: 'bad', watchlist_only: true }], ['900000001234', { candidate_pin_id: '900000009999' }]]) {
+        assert.equal((await postTrack(pid, body)).statusCode, 400);
+      }
 
       seedOwned = false;
-      const foreignSeedRes = await app.inject({ method: 'POST', url: '/api/pins/900000001234/related-pins/track', headers: WS_HEADERS(2), payload: JSON.stringify({ candidate_pin_id: '900000009999', watchlist_only: true }) });
-      assert.equal(foreignSeedRes.statusCode, 404);
-      assert.equal(foreignSeedRes.json().error, 'NOT_FOUND');
+      const foreignSeedRes = await postTrack('900000001234', { candidate_pin_id: '900000009999', watchlist_only: true });
+      assert.deepEqual([foreignSeedRes.statusCode, foreignSeedRes.json().error], [404, 'NOT_FOUND']);
 
       seedOwned = true;
       edgeExists = false;
-      const missingEdgeRes = await app.inject({ method: 'POST', url: '/api/pins/900000001234/related-pins/track', headers: WS_HEADERS(2), payload: JSON.stringify({ candidate_pin_id: '900000009999', watchlist_only: true }) });
-      assert.equal(missingEdgeRes.statusCode, 404);
-      assert.equal(missingEdgeRes.json().error, 'NOT_FOUND');
+      const missingEdgeRes = await postTrack('900000001234', { candidate_pin_id: '900000009999', watchlist_only: true });
+      assert.deepEqual([missingEdgeRes.statusCode, missingEdgeRes.json().error], [404, 'NOT_FOUND']);
 
       edgeExists = true;
       sql.calls.length = 0;
       await withMockedGlobalFetch(async () => new Response('upstream unavailable', { status: 503 }), async () => {
-        const okRes = await app.inject({ method: 'POST', url: '/api/pins/900000001234/related-pins/track', headers: WS_HEADERS(2), payload: JSON.stringify({ candidate_pin_id: '900000009999', watchlist_only: true }) });
+        const okRes = await postTrack('900000001234', { candidate_pin_id: '900000009999', watchlist_only: true });
         assert.equal(okRes.statusCode, 200, okRes.body);
         assert.deepEqual(okRes.json(), {
           success: true, seed_pin_id: '900000001234', destination: 'watchlist',
@@ -434,8 +420,8 @@ describe('47. Phase 4 S2A — Related Pins Controls (Sort/Filter/Pagination), Ze
       assert.ok(sql.calls.some((c) => /INSERT INTO universal_master_pins/i.test(c.sql) && /pins_daily_metrics/i.test(c.sql)));
       assert.ok(sql.calls.some((c) => /INSERT INTO workspace_watchlist/i.test(c.sql)));
 
-      const liveTrack = await trackRelatedPinCandidate({
-        sql, seedPinId: '900000001234', candidatePinId: '900000009999', workspaceId: 2, watchlistOnly: true,
+      const liveTrack = await trackRelatedPinCandidatesBatch({
+        sql, seedPinId: '900000001234', candidatePinIds: ['900000009999'], workspaceId: 2, watchlistOnly: true, singleMode: true,
         hydratePinFn: async () => ({ ok: true, pin: { pin_id: '900000009999', title: 'Live Hydrated Rye', save_count: 410, repin_count: 62 } })
       });
       assert.equal(liveTrack.hydrated && liveTrack.has_dossier && liveTrack.is_watchlisted, true);

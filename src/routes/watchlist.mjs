@@ -31,12 +31,12 @@ import {
   listWatchlist,
   upsertWatchlistItem,
   updateWatchlistItem,
-  removeWatchlistItemByEntity
+  removeWatchlistItemByEntity,
+  removeWatchlistItem
 } from '../modules/workspaces/watchlist-service.mjs';
-import { removeWatchlistItem } from '../modules/workspaces/tracking.mjs';
 import { WATCHLIST_GET_200_SCHEMA } from './schemas/hot-responses.mjs';
 import { buildOkResponseSchema } from './schemas/shared-primitives.mjs';
-import { normalizeExternalDomain } from '../domain/pin-intelligence.mjs';
+import { normalizeExternalDomain } from '../domain/pin-intelligence-domain.mjs';
 import { registerWatchlistRelatedRoutes } from './watchlist-related-routes.mjs';
 import { schedulePostCrawlFanout } from '../modules/fanout/post-crawl-fanout.mjs';
 import { resolveEffectiveWorkspaceId } from './route-helpers.mjs';

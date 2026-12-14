@@ -6,14 +6,28 @@
  */
 
 import { fetchPinFromPinResource } from '../../src/core/pinterest/index.mjs';
-import { normalizeExternalDomain } from '../../src/domain/pin-intelligence.mjs';
+import { normalizeExternalDomain } from '../../src/domain/pin-intelligence-domain.mjs';
 import { isPinTombstoned } from '../../src/lib/live-pin-sql.mjs';
 import { extractAuthenticPinTitle, isAiVisionCaptionTitle } from '../../src/domain/pin-title-engine.mjs';
 import { sanitizeDestinationUrl } from '../../src/domain/wire-sanitizer.mjs';
 import { redactSecrets } from '../../src/http/security-and-response.mjs';
 import { buildStage1DeepDnaMetaPatch } from '../../src/modules/workspaces/settings-helpers.mjs';
 import { normalizePinResourceDetails } from '../../src/modules/pins/catalog-hydration.mjs';
+import { resolveCanonicalDeletedStatus } from '../../src/modules/pins/tombstone.mjs';
 import { isPlainObject, roundTo, toTimestampMs } from './fleet-matrix.mjs';
+
+function buildConfirmedDeletedPinResult(pinId, rawOrErr) {
+  const deletedStatus = resolveCanonicalDeletedStatus(rawOrErr);
+  return {
+    pin_id: String(pinId),
+    notFound: true,
+    status: deletedStatus === 'deleted_410' ? 410 : 404,
+    confirmed_deleted: true,
+    is_deleted: true,
+    deleted_status: deletedStatus,
+    pin_resource_checked: true
+  };
+}
 
 function resolveEnrichedTitle(candidate, enriched) {
   const existingEval = extractAuthenticPinTitle(
@@ -78,16 +92,7 @@ export async function fetchPinDetails(pinId, _baseHeaders, options = {}) {
       ...(options.signal ? { signal: options.signal } : {})
     });
     if (isConfirmedDeletedPinResponse(rawRes)) {
-      const deadStatus = Number(rawRes?.status ?? rawRes?.http_status ?? rawRes?.statusCode) === 410 ? 410 : 404;
-      return {
-        pin_id: String(pinId),
-        notFound: true,
-        status: deadStatus,
-        confirmed_deleted: true,
-        is_deleted: true,
-        deleted_status: deadStatus === 410 ? 'deleted_410' : 'archived_404',
-        pin_resource_checked: true
-      };
+      return buildConfirmedDeletedPinResult(pinId, rawRes);
     }
     const formatted = (rawRes && typeof rawRes === 'object' && 'ok' in rawRes)
       ? (rawRes.ok === true ? (rawRes.pin || rawRes.data || null) : null)
@@ -100,16 +105,7 @@ export async function fetchPinDetails(pinId, _baseHeaders, options = {}) {
     }
   } catch (err) {
     if (isConfirmedDeletedPinResponse(null, err)) {
-      const deadStatus = Number(err?.status ?? err?.http_status ?? err?.statusCode) === 410 ? 410 : 404;
-      return {
-        pin_id: String(pinId),
-        notFound: true,
-        status: deadStatus,
-        confirmed_deleted: true,
-        is_deleted: true,
-        deleted_status: deadStatus === 410 ? 'deleted_410' : 'archived_404',
-        pin_resource_checked: true
-      };
+      return buildConfirmedDeletedPinResult(pinId, err);
     }
     console.warn(`[!] fetchPinDetails(${pinId}) warning: ${redactSecrets(err?.message || String(err))}`);
   }

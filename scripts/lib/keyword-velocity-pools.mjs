@@ -210,7 +210,7 @@ export async function fetchCreatorTrackedPinsForWorker(targetSql, opts = {}) {
     LEFT JOIN universal_master_pins ump ON ump.pin_id = wctp.pin_id
     WHERE wctp.is_active = TRUE
       AND wctp.pin_id ~ '^[0-9]{10,30}$'
-      AND ${liveMasterPinPredicateSql(targetSql, 'ump', { hasVelocityColumn: true })}
+      AND ${liveMasterPinPredicateSql(targetSql, 'ump')}
       AND ${trackedCreatorPinWatchlistGuardSql(targetSql, { wctpAlias: 'wctp', cpAlias: 'cp' })}
       AND ${shardModSql(targetSql, 'wctp.pin_id', wIdx, wTotal)}
       AND (${cleanWid}::int IS NULL OR wctp.workspace_id = ${cleanWid})
@@ -241,7 +241,7 @@ export async function fetchFullSweepWatchlistBoardPinsForWorker(targetSql, opts 
       AND ww.sweep_mode = 'full_sweep'
       AND COALESCE(ws.watchlist_daily_metrics_enabled, TRUE) = TRUE
       AND cbp.pin_id ~ '^[0-9]{10,30}$'
-      AND ${liveMasterPinPredicateSql(targetSql, 'ump', { hasVelocityColumn: true })}
+      AND ${liveMasterPinPredicateSql(targetSql, 'ump')}
       AND ${shardModSql(targetSql, 'cbp.pin_id', wIdx, wTotal)}
       AND (${cleanWid}::int IS NULL OR ww.workspace_id = ${cleanWid})
     ORDER BY cbp.pin_id ASC, cbp.updated_at DESC;

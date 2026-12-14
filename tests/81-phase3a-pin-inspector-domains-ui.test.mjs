@@ -23,7 +23,7 @@ import { getKeywordDrawersAndModalsHtml } from '../src/ui/keywords-drawers.mjs';
 import { renderPinDossierAttribution } from '../src/ui/pin-dossier-drawer.mjs';
 import { SHARED_MULTI_TENANT_HOSTS_SQL_ARRAY } from '../src/domain/verified-domain-ownership.mjs';
 import {
-  assertAlpineTemplateBindings,
+  assertRigAlpineBindings,
   assertPhase4BV5HtmlHygiene,
   instantiateStudioWithShell
 } from './helpers/ui-shell-alpine-audit.mjs';
@@ -67,46 +67,14 @@ describe('81.1 — Strict SSR Byte Budgets (< 175 KiB /pin/:id), Hygiene & Alpin
     ]);
 
     const pinRig = makeRig('pin-details', "pinDetailApp('900000001234')", '/pin/900000001234');
-    assertAlpineTemplateBindings({
-      html: pinHtml,
-      appInstance: pinRig.appInstance,
-      win: pinRig.win,
-      doc: pinRig.doc,
-      storage: pinRig.storage,
-      extraScopes: [pinRig.wsSwitcherApp, pinRig.cmdPaletteApp],
-      label: 'phase3a-pin-details'
-    });
+    assertRigAlpineBindings(pinRig, pinHtml, 'phase3a-pin-details');
 
     const domRig = makeRig('domains', 'domainsApp()', '/domains');
-    assertAlpineTemplateBindings({
-      html: domHtml,
-      appInstance: domRig.appInstance,
-      win: domRig.win,
-      doc: domRig.doc,
-      storage: domRig.storage,
-      extraScopes: [domRig.wsSwitcherApp, domRig.cmdPaletteApp],
-      label: 'phase3a-domains-leaderboard'
-    });
-    assertAlpineTemplateBindings({
-      html: domDossierHtml,
-      appInstance: domRig.appInstance,
-      win: domRig.win,
-      doc: domRig.doc,
-      storage: domRig.storage,
-      extraScopes: [domRig.wsSwitcherApp, domRig.cmdPaletteApp],
-      label: 'phase3a-domains-dossier'
-    });
+    assertRigAlpineBindings(domRig, domHtml, 'phase3a-domains-leaderboard');
+    assertRigAlpineBindings(domRig, domDossierHtml, 'phase3a-domains-dossier');
 
     const kwRig = makeRig('keywords', 'keywordStudio()', '/campaigns/1/keywords');
-    assertAlpineTemplateBindings({
-      html: kwHtml,
-      appInstance: kwRig.appInstance,
-      win: kwRig.win,
-      doc: kwRig.doc,
-      storage: kwRig.storage,
-      extraScopes: [kwRig.wsSwitcherApp, kwRig.cmdPaletteApp],
-      label: 'phase3a-keywords-drawers'
-    });
+    assertRigAlpineBindings(kwRig, kwHtml, 'phase3a-keywords-drawers');
   });
 });
 

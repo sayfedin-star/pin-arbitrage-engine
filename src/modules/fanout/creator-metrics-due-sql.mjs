@@ -7,7 +7,7 @@
  */
 
 import { jsonbParam } from '../../db/client.mjs';
-import { assertSafeTableAlias } from '../../lib/sql-guards.mjs';
+import { assertSafeTableAlias, makeRawSqlFragment } from '../../lib/sql-guards.mjs';
 import {
   RESERVED_PINTEREST_HANDLES,
   INVALID_CREATOR_HANDLE_PREFIXES,
@@ -62,7 +62,7 @@ export function creatorNotRemoved404Sql(sql, cpAlias = 'cp') {
     )`;
   }
   const raw = `(COALESCE(${a}.activity_status, 'active') <> 'removed_404' AND COALESCE(${a}.metadata->>'profile_status', '') NOT IN ('removed_404', 'not_found', 'gone'))`;
-  return { __sqlFrag: true, strings: [raw], raw: [raw], args: [], toString: () => raw };
+  return makeRawSqlFragment(null, raw);
 }
 
 /**

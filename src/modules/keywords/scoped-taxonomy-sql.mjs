@@ -13,7 +13,8 @@
  * - Normalized slug-based cold-cache Pin Inspector SQL (0 hyphenated GIN display-label bugs)
  */
 
-import { formatTagTitleCase } from '../../domain/pin-intelligence.mjs';
+import { toIsoOrNull } from '../../utils.mjs';
+import { formatTagTitleCase } from '../../domain/pin-intelligence-titles.mjs';
 import { interestSlugPgExprSql, slugifyInterestTerm } from '../../domain/interest-slug.mjs';
 import { decodeHtmlEntities, toSafePrimitiveString } from '../../domain/normalizers.mjs';
 import { sanitizeDestinationUrl, sanitizeHttpUrl } from '../../domain/wire-sanitizer.mjs';
@@ -56,12 +57,6 @@ function buildUnionForScope(sql, opts, surfaceOverride = 'all') {
   return buildSurfacePinsUnionSql(sql, {
     fid: opts.fid, wid: opts.wid, surface: surfaceOverride, includeRelated: opts.includeRelated !== false
   });
-}
-
-function toIsoOrNull(val) {
-  if (!val) return null;
-  const d = val instanceof Date ? val : new Date(val);
-  return Number.isNaN(d.getTime()) ? null : d.toISOString();
 }
 
 function buildClassifiedPinsCtesSql(sql, { unionSql, includeKwIds = true }) {

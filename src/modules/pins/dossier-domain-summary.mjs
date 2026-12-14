@@ -9,7 +9,7 @@
  */
 
 import { interestSlugPgExprSql } from '../../domain/interest-slug.mjs';
-import { normalizeCleanDomain } from '../../domain/pin-intelligence.mjs';
+import { normalizeCleanDomain } from '../../domain/pin-intelligence-domain.mjs';
 import {
   buildDomainSummaryPayload,
   computeDualAttributionPayload,

@@ -140,7 +140,7 @@ export async function runSingleKeywordPartitionMode({ sql, signal = null, cfg })
     WHERE ksp.keyword_id = ${kwRow.id}
       AND (${workspaceIdInput}::int IS NULL OR ksp.workspace_id = ${workspaceIdInput})
       AND ksp.pin_id IS NOT NULL AND ksp.pin_id <> ''
-      AND ${liveMasterPinPredicateSql(phase1bSqlB, 'ump', { hasVelocityColumn: true })}
+      AND ${liveMasterPinPredicateSql(phase1bSqlB, 'ump')}
       AND ${shardModSql(phase1bSqlB, 'ksp.pin_id', workerIndex, workerTotal)}
       AND NOT EXISTS (
         SELECT 1 FROM keyword_ignored_pins kip

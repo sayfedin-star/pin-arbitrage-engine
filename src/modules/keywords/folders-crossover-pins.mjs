@@ -6,10 +6,7 @@
  */
 
 import { isPinTombstoned } from '../../lib/live-pin-sql.mjs';
-import {
-  MAX_VISUAL_ANNOTATION_TAGS,
-  extractCanonicalAnnotations
-} from '../../domain/pin-intelligence.mjs';
+import { MAX_VISUAL_ANNOTATION_TAGS, extractCanonicalAnnotations } from '../../domain/pin-intelligence-titles.mjs';
 import { decodeHtmlEntities } from '../../domain/normalizers.mjs';
 import { sanitizeHttpUrl } from '../../domain/wire-sanitizer.mjs';
 import { sanitizeVisualAnnotationsWire } from './displaced-and-tombstones.mjs';
@@ -39,23 +36,25 @@ function nullableVelRank(p) {
   return Number.isFinite(n) ? n : -Infinity;
 }
 
+function parsePositiveRank(obj) {
+  const raw = obj?.rank_position ?? obj?.guest_rank_position ?? obj?.last_known_rank ?? obj?.last_known_guest_rank;
+  const n = raw != null && raw !== '' ? Number(raw) : null;
+  return (n != null && Number.isFinite(n) && n >= 1) ? n : null;
+}
+
 function parseRowRankings(row) {
-  const rawRankings = row.rankings;
-  if (Array.isArray(rawRankings) && rawRankings.length > 0) {
-    return rawRankings
-      .map((r) => {
-        const isDisplaced = Boolean(r.is_displaced ?? r.is_vault);
-        const effRankRaw = r.rank_position ?? r.guest_rank_position ?? r.last_known_rank ?? r.last_known_guest_rank;
-        const rawRank = effRankRaw != null && effRankRaw !== '' ? Number(effRankRaw) : null;
-        const rankPos = (rawRank != null && Number.isFinite(rawRank) && rawRank >= 1) ? rawRank : null;
-        return { keyword_id: Number(r.keyword_id), keyword: r.keyword || r.keyword_text || '', rank_position: rankPos, is_displaced: isDisplaced };
-      })
+  if (Array.isArray(row.rankings) && row.rankings.length > 0) {
+    return row.rankings
+      .map((r) => ({
+        keyword_id: Number(r.keyword_id),
+        keyword: r.keyword || r.keyword_text || '',
+        rank_position: parsePositiveRank(r),
+        is_displaced: Boolean(r.is_displaced ?? r.is_vault)
+      }))
       .filter((r) => r.is_displaced || (r.rank_position != null && r.rank_position >= 1));
   }
   const isDisplaced = Boolean(row.is_displaced);
-  const effRowRankRaw = row.rank_position ?? row.guest_rank_position ?? row.last_known_rank ?? row.last_known_guest_rank;
-  const rawRank = effRowRankRaw != null && effRowRankRaw !== '' ? Number(effRowRankRaw) : null;
-  const rankNum = (rawRank != null && Number.isFinite(rawRank) && rawRank >= 1) ? rawRank : null;
+  const rankNum = parsePositiveRank(row);
   if (!isDisplaced && rankNum == null) return [];
   return [{ keyword_id: row.keyword_id, keyword: row.keyword_text, rank_position: rankNum, is_displaced: isDisplaced }];
 }
@@ -64,14 +63,19 @@ function extractVaDedupeKey(va) {
   return String((typeof va === 'object' && va !== null) ? (va.name || va.tag || va.label || va.term || '') : (va || '')).trim().toLowerCase();
 }
 
-function deduplicateCreativeClusterPins(pinsList) {
-  const sorted = (pinsList || []).slice().sort((a, b) => {
-    const aVel = nullableVelRank(a);
-    const bVel = nullableVelRank(b);
-    if (bVel !== aVel) return bVel - aVel;
-    if ((b.save_count || 0) !== (a.save_count || 0)) return (b.save_count || 0) - (a.save_count || 0);
+function comparePinsByVel(a, b, overlapFirst = false) {
+  const diff = nullableVelRank(b) - nullableVelRank(a);
+  if (diff !== 0) return diff;
+  if (overlapFirst && (b.overlap_count || 0) !== (a.overlap_count || 0)) {
     return (b.overlap_count || 0) - (a.overlap_count || 0);
-  });
+  }
+  const saveDiff = (b.save_count || 0) - (a.save_count || 0);
+  if (saveDiff !== 0) return saveDiff;
+  return (b.overlap_count || 0) - (a.overlap_count || 0);
+}
+
+function deduplicateCreativeClusterPins(pinsList) {
+  const sorted = (pinsList || []).slice().sort((a, b) => comparePinsByVel(a, b, false));
 
   const byImg = new Map();
   const byTitleDom = new Map();
@@ -422,19 +426,8 @@ export function buildNormalizedCatalogPins({
     p._canonical_tags = Array.from(rawTags);
   }
 
-  const superPins = allPins
-    .filter((p) => p.is_super_pin)
-    .sort((a, b) => {
-      const aVel = nullableVelRank(a);
-      const bVel = nullableVelRank(b);
-      if (bVel !== aVel) return bVel - aVel;
-      if (b.overlap_count !== a.overlap_count) return b.overlap_count - a.overlap_count;
-      return (b.save_count || 0) - (a.save_count || 0);
-    });
-
-  const topRankedPins = superPins.length > 0
-    ? []
-    : allPins.slice().sort((a, b) => (nullableVelRank(b) - nullableVelRank(a)) || ((b.save_count || 0) - (a.save_count || 0))).slice(0, 30);
+  const superPins = allPins.filter((p) => p.is_super_pin).sort((a, b) => comparePinsByVel(a, b, true));
+  const topRankedPins = superPins.length > 0 ? [] : allPins.slice().sort((a, b) => comparePinsByVel(a, b, false)).slice(0, 30);
 
   const uniqueCreativePins = deduplicateCreativeClusterPins(allPins);
   return { allPins, superPins, topRankedPins, uniqueCreativePins, vacuumPinsCount, hasPerPinRepins };

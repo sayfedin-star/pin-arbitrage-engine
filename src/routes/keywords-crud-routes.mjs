@@ -6,12 +6,12 @@
  */
 
 import { runInTx } from '../db/client.mjs';
+import { listKeywords } from '../modules/keywords/serp-dossier-service.mjs';
 import {
-  listKeywords,
   assertKeywordInWorkspace,
-  ignoreAndRemoveSerpPin,
-  updateKeywordSettings
-} from '../modules/keywords/service.mjs';
+  ignoreAndRemoveSerpPin
+} from '../modules/keywords/displaced-and-tombstones.mjs';
+import { updateKeywordSettings } from '../modules/keywords/settings.mjs';
 import { runModularKeywordIntake } from '../modules/keywords/intake-orchestrator.mjs';
 import { sanitizeKeywordRowWire } from '../modules/keywords/keyword-registration.mjs';
 import { invalidateFolderCache, invalidateGlobalPulseCache } from '../lib/cache-registry.mjs';

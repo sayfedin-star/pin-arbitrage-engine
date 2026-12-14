@@ -5,7 +5,10 @@
  * HTTP outcome classification, and carryover/sync record builders.
  */
 
-import { MAX_VISUAL_ANNOTATION_TAGS, sanitizeVisualAnnotations } from '../../src/domain/pin-intelligence.mjs';
+import {
+  MAX_VISUAL_ANNOTATION_TAGS,
+  sanitizeVisualAnnotations
+} from '../../src/domain/pin-intelligence-titles.mjs';
 import {
   isPinTombstoned,
   buildCanonicalTombstoneMetadata

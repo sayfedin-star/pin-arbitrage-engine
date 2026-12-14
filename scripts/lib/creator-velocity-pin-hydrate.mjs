@@ -10,9 +10,12 @@ import {
   fetchPinsBatchFromPidgets,
   fetchPinFromPinterest
 } from '../../src/core/pinterest/index.mjs';
-import { MAX_VISUAL_ANNOTATION_TAGS, sanitizeVisualAnnotations } from '../../src/domain/pin-intelligence.mjs';
+import {
+  MAX_VISUAL_ANNOTATION_TAGS,
+  sanitizeVisualAnnotations
+} from '../../src/domain/pin-intelligence-titles.mjs';
 import { isPinTombstoned } from '../../src/lib/live-pin-sql.mjs';
-import { resolveCanonicalDeletedStatus } from '../../src/modules/pins/catalog-hydration.mjs';
+import { resolveCanonicalDeletedStatus } from '../../src/modules/pins/tombstone.mjs';
 import { isStage1AnnotationCheckSatisfied } from '../../src/modules/workspaces/settings-helpers.mjs';
 import { extractAuthenticPinTitle } from '../../src/domain/pin-title-engine.mjs';
 import { CREATOR_PIDGETS_DEDUP_WINDOW_MS } from './creator-velocity-context.mjs';

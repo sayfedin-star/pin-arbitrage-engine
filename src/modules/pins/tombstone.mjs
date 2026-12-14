@@ -12,6 +12,7 @@
  */
 
 import { jsonbParam, runInTx } from '../../db/client.mjs';
+import { makeRawSqlFragment } from '../../lib/sql-guards.mjs';
 import { isPinTombstoned, buildCanonicalTombstoneMetadata } from '../../lib/live-pin-sql.mjs';
 
 const SNOWFLAKE_RE = /^\d{10,30}$/;
@@ -29,17 +30,7 @@ const TOMBSTONE_STRIP_KEYS_LITERAL = `ARRAY[${TOMBSTONE_STRIP_METADATA_KEYS.map(
  * keys stripped whenever a master pin is tombstoned (never stripping `annotations_with_links`).
  */
 export function tombstoneStripKeysSql(sql) {
-  if (sql && typeof sql.unsafe === 'function') return sql.unsafe(TOMBSTONE_STRIP_KEYS_LITERAL);
-  return {
-    __sqlFrag: true,
-    __isSqlFragment: true,
-    text: TOMBSTONE_STRIP_KEYS_LITERAL,
-    values: [],
-    strings: [TOMBSTONE_STRIP_KEYS_LITERAL],
-    raw: [TOMBSTONE_STRIP_KEYS_LITERAL],
-    args: [],
-    toString: () => TOMBSTONE_STRIP_KEYS_LITERAL
-  };
+  return makeRawSqlFragment(sql, TOMBSTONE_STRIP_KEYS_LITERAL);
 }
 
 /**
