@@ -7,6 +7,7 @@
  * are strictly removed in favor of unified Discovery & Related Pins routes.
  */
 
+import { isBrowserSessionRequest } from '../http/auth-gate.mjs';
 import { dispatchGitHubWorkflow, validateWorkflowChoiceInputs } from '../http/github-workflow.mjs';
 import { toSafePrimitiveString } from '../domain/normalizers.mjs';
 import { parseStrictPositiveInt } from '../modules/workspaces/entity-lifecycle.mjs';
@@ -183,6 +184,13 @@ export async function newbornRunsRoutesPlugin(app) {
 
   // 4B. POST /api/newborn/scheduled-rehunt/trigger
   app.post('/api/newborn/scheduled-rehunt/trigger', async (request) => {
+    if (request.authMode !== 'api_key' || isBrowserSessionRequest(request)) {
+      return jsonResponse({
+        success: false,
+        error: 'FORBIDDEN',
+        message: 'POST /api/newborn/scheduled-rehunt/trigger requires API-key authentication and cannot be called from a browser session.'
+      }, 403, -1);
+    }
     const { sql, env } = request.paeApi;
     const body = await request.json().catch(() => ({}));
     const rawWid = body?.workspace_id ?? null;

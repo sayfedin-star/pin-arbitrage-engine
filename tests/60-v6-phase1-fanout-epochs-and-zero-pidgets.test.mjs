@@ -362,7 +362,7 @@ describe('60. V6 Phase 1D — Zero-Pidgets Dual-SERP, Unified Fan-Out, Cache Epo
 
     assert.equal(validCases.length, 7);
     assert.deepEqual([...VALID_WORKFLOW_CHOICES['crawler-pipeline.yml'].crawl_mode], ['sharded_boards', 'discovery', 'refresh', 'pulse_only']);
-    assert.deepEqual([...VALID_WORKFLOW_CHOICES['newborn-hunter.yml'].mode], ['auto_cycle', 'discovery', 'watchlist_poll', 'snowball', 'db_run']);
+    assert.deepEqual([...VALID_WORKFLOW_CHOICES['newborn-hunter.yml'].mode], ['auto_cycle', 'discovery', 'db_run']);
     assert.deepEqual([...VALID_WORKFLOW_CHOICES['related-pins-crawler.yml'].mode], ['seed_deep', 'watchlist_pins']);
 
     const envGh = { GITHUB_TOKEN: 'ghp_contract_test_token', GITHUB_REPOSITORY: 'owner/repo' };
