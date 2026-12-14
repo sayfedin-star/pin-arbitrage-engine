@@ -19,6 +19,7 @@ import {
   evaluateDomainsPayload
 } from '../../scripts/verify-live-readonly.mjs';
 import { invalidateEdgeCache } from '../../src/http/security-and-response.mjs';
+import { invalidateWorkspaceCaches } from '../../src/lib/cache-registry.mjs';
 import { runCreatorFleetDispatch } from '../../scripts/creator-fleet.mjs';
 import { runKeywordFleetDispatch } from '../../scripts/lib/keyword-fleet-dispatch.mjs';
 import { PAE_SHELL_TEXT } from '../../src/ui/shell-asset.mjs';
@@ -115,6 +116,7 @@ function makeEmptyV5DbSql() {
 
 function makePopulatedV5DbSql() {
   return createMockSql((q, vals) => {
+    const reqWid = Number(vals.find((v) => v === 1 || v === 2) || 1);
     if (/^\s*SELECT\s+1\b/i.test(q)) return [{ alive: 1 }];
     if (q.includes('FROM workspaces w')) {
       return [
@@ -130,7 +132,7 @@ function makePopulatedV5DbSql() {
     }
     if (q.includes('FROM workspace_settings')) {
       return [{
-        workspace_id: 1,
+        workspace_id: reqWid,
         min_repin_count: 5,
         default_serp_top_n: 20,
         default_country: 'US',
@@ -144,6 +146,38 @@ function makePopulatedV5DbSql() {
         pinterest_cookie_enc: null
       }];
     }
+    if (q.includes('FROM visible_links')) {
+      return reqWid === 1 && vals.includes('1098245059167667976')
+        ? [{ owned: true, anchor_ts: '2026-12-01T00:00:00.000Z' }]
+        : [{ owned: false, anchor_ts: null }];
+    }
+    if (q.includes('FROM universal_master_pins') && vals.includes('1098245059167667976')) {
+      return [{
+        pin_id: '1098245059167667976', title: 'High Protein Dinner Bowl', description: 'Easy dinner bowl',
+        domain: 'proteinchef.example', clean_domain: 'proteinchef.example', destination_url: 'https://proteinchef.example/bowl',
+        is_linkless: false, is_repin: false, is_hydrated: true, is_deleted: false,
+        creator_username: 'chef_monroe', pinner_username: 'chef_monroe',
+        save_count: 180, repin_count: 40, daily_save_velocity: 12.5,
+        visual_annotations: ['High Protein', 'Dinner Bowl', 'Meal Prep'], metadata: {}
+      }];
+    }
+    if (q.includes('domain_intelligence_rollup') && !q.includes('FROM workspace_watchlist')) {
+      if (q.includes('AS checked_domains') || q.includes('AS total_checked')) {
+        return reqWid === 1
+          ? [{ total_domains: 1, checked_domains: 1, total_checked: 1, resolved_domains: 1, failed_domains: 0, unchecked_domains: 0, percent_complete: 100, has_watchlist_restriction: false }]
+          : [{ total_domains: 0, checked_domains: 0, total_checked: 0, resolved_domains: 0, failed_domains: 0, unchecked_domains: 0, percent_complete: 0, has_watchlist_restriction: false }];
+      }
+      if (reqWid !== 1 || q.includes("AND LOWER(r.domain) = 'uploaded by user'")) return [];
+      return [{
+        domain: 'proteinchef.example', clean_domain: 'proteinchef.example',
+        total_pins: 14, unique_urls: 7, pins_per_url: 2.0, active_serp_pins: 6, top3_pins: 2, top10_pins: 4,
+        rank_11_50_pins: 2, displaced_pins: 0, visibility_score: 85, total_saves: 4500, avg_saves: 321, total_repins: 400,
+        daily_saves_velocity: 18.4, avg_velocity: 18.4, accounts_count: 1, sample_accounts: ['chef_monroe'],
+        age_status: 'resolved', ad_network: 'mediavine', ads_txt_status: 'verified',
+        total_filtered_domains: 1, external_ranked_domains: 1, global_top10_slots: 4, top5_global_slots: 4,
+        baby_giants_count: 1, multi_account_domains_count: 0, global_avg_multiplier: 2.0
+      }];
+    }
     if (q.includes('FROM keyword_folders') && q.includes('WHERE id =')) {
       const fid = Number(vals[0]);
       const wid = Number(vals[1] ?? 1);
@@ -151,83 +185,47 @@ function makePopulatedV5DbSql() {
       return [];
     }
     if (q.includes('FROM keyword_folders')) {
-      return [{ id: 7, workspace_id: 1, name: 'Q4 Protein Meals', description: '', color: '#334155', metadata: {}, keyword_count: 2 }];
+      return reqWid === 1
+        ? [{ id: 7, workspace_id: 1, name: 'Q4 Protein Meals', description: '', color: '#334155', metadata: {}, keyword_count: 2 }]
+        : [];
     }
     if (/WITH kw_workspaces AS|BOOL_OR\(wid\s*=/i.test(q)) {
-      return [{ owned: true, other_workspace_count: 0 }];
+      return reqWid === 1 ? [{ owned: true, other_workspace_count: 0 }] : [{ owned: false, other_workspace_count: 1 }];
     }
     if (q.includes('WITH paged_keywords AS')) {
-      return [{ id: 23, keyword: 'christmas cookies', category: 'Food', active_pin_count: 42, is_active: true }];
+      return reqWid === 1 ? [{ id: 23, keyword: 'christmas cookies', category: 'Food', active_pin_count: 42, is_active: true }] : [];
     }
     if (q.includes('FROM tracked_keywords tk') && q.includes('WHERE tk.id =')) {
       return [{ keyword_id: 23, term: 'christmas cookies', canonical_keyword: 'christmas cookies', slug: 'christmas-cookies' }];
     }
     if (q.includes('FROM workspace_newborn_pins')) {
-      const wid = Number(vals.find((v) => v === 1 || v === 2) || 1);
-      if (wid === 2) return [];
+      if (reqWid === 2) return [];
       return [{
-        workspace_id: 1,
-        folder_id: 7,
-        pin_id: '1098245059167667976',
-        stage: 'discovered',
-        save_count: 180,
-        repin_count: 40,
-        daily_save_velocity: 12.5,
-        title: 'High Protein Dinner Bowl',
-        domain: 'proteinchef.example'
+        workspace_id: 1, folder_id: 7, pin_id: '1098245059167667976', stage: 'discovered',
+        save_count: 180, repin_count: 40, daily_save_velocity: 12.5, title: 'High Protein Dinner Bowl', domain: 'proteinchef.example'
       }];
     }
     if (q.includes('FROM workspace_watchlist')) {
-      if (q.includes('GROUP BY entity_type')) {
-        return [{ entity_type: 'creator', cnt: 1 }];
-      }
+      if (reqWid !== 1) return [];
+      if (q.includes('GROUP BY entity_type')) return [{ entity_type: 'creator', cnt: 1 }];
       return [{
-        id: 1,
-        workspace_id: 1,
-        entity_type: 'creator',
-        entity_key: 'chef_monroe',
-        sweep_mode: 'full_sweep',
-        is_paused: false,
-        notes: '',
-        created_at: '2026-12-01T00:00:00.000Z',
-        updated_at: '2026-12-01T00:00:00.000Z',
-        competitor_id: 42,
-        creator_display_name: 'Chef Monroe',
-        creator_monthly_reach: 150000,
-        creator_total_pins: 420,
-        creator_total_boards: 8
+        id: 1, workspace_id: 1, entity_type: 'creator', entity_key: 'chef_monroe', sweep_mode: 'full_sweep',
+        is_paused: false, notes: '', created_at: '2026-12-01T00:00:00.000Z', updated_at: '2026-12-01T00:00:00.000Z',
+        competitor_id: 42, creator_display_name: 'Chef Monroe', creator_monthly_reach: 150000, creator_total_pins: 420, creator_total_boards: 8
       }];
     }
     if (q.includes('FROM competitor_profiles')) {
+      if (reqWid !== 1) return [];
       if (q.includes('COUNT(') && !q.includes('username')) {
         return [{ total: 1, tracked_profiles: 1, pins_tracked: 420, combined_reach: 150000, total_impressions: 320000 }];
       }
       return [{
-        id: 42,
-        username: 'chef_monroe',
-        display_name: 'Chef Monroe',
-        monthly_reach: 150000,
-        profile_views: 320000,
-        total_pins: 420,
-        total_boards: 8,
-        follower_count: 14000,
-        is_active: true
-      }];
-    }
-    if (q.includes('domain_intelligence_rollup')) {
-      return [{
-        domain: 'proteinchef.example',
-        clean_domain: 'proteinchef.example',
-        pin_count: 14,
-        total_saves: 4500,
-        avg_velocity: 18.4,
-        velocity_24h: 18.4,
-        total_saves_24h: 110,
-        delta_saves_24h: 110
+        id: 42, username: 'chef_monroe', display_name: 'Chef Monroe', monthly_reach: 150000,
+        profile_views: 320000, total_pins: 420, total_boards: 8, follower_count: 14000, is_active: true
       }];
     }
     if (q.includes('COUNT(*)') || q.includes('AS total')) {
-      return [{ total: 1, total_domains: 1, cnt: 1, count: 1 }];
+      return reqWid === 1 ? [{ total: 1, total_domains: 1, cnt: 1, count: 1 }] : [{ total: 0, total_domains: 0, cnt: 0, count: 0 }];
     }
     return [];
   });
@@ -250,6 +248,7 @@ export async function runLiveVerifierEmptyAndPopulatedTests() {
   assert.equal(evaluateDomainsPayload({ success: true, domains: null }).pass, false);
 
   // 2. Live verifier against 100% EMPTY fresh V5 DB via app.inject()
+  invalidateWorkspaceCaches();
   await invalidateEdgeCache();
   const emptyApp = makeTestApp({ sql: makeEmptyV5DbSql(), env: { APP_COMMIT_SHA: 'abcdef1234567' } });
   try {
@@ -270,6 +269,7 @@ export async function runLiveVerifierEmptyAndPopulatedTests() {
   }
 
   // 3. Live verifier against POPULATED multi-workspace V5 DB via app.inject()
+  invalidateWorkspaceCaches();
   await invalidateEdgeCache();
   const popApp = makeTestApp({ sql: makePopulatedV5DbSql(), env: { APP_COMMIT_SHA: 'abcdef1234567' } });
   try {
