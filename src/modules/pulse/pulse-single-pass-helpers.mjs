@@ -196,6 +196,20 @@ function buildRecent3dPdmCteFrag() {
   const today = "(NOW() AT TIME ZONE 'UTC')::date";
   const lsDate = "(a3.last_scraped_at AT TIME ZONE 'UTC')::date";
   return sqlFrag([`,
+    pa_recent_pdm_3d_raw AS MATERIALIZED (
+      SELECT
+        pdm3.pin_id, a3.save_count AS ump_save_count, a3.created_at_pinterest,
+        pdm3.recorded_date, pdm3.save_count, pdm3.repin_count, pdm3.is_hydrated
+      FROM live_universe a3
+      JOIN pins_daily_metrics pdm3
+        ON pdm3.pin_id = a3.pin_id
+       AND pdm3.recorded_date >= GREATEST(a3.anchor_date, ${today} - 3)
+       AND pdm3.recorded_date >= ${today} - 3
+       AND pdm3.recorded_date <= ${today}
+       AND pdm3.save_count IS NOT NULL
+      WHERE a3.anchor_date IS NOT NULL
+        AND NOT (a3.last_scraped_at IS NOT NULL AND ${lsDate} <= a3.anchor_date)
+    ),
     pa_recent_pdm_3d AS MATERIALIZED (
       SELECT
         s3.pin_id,
@@ -209,11 +223,11 @@ function buildRecent3dPdmCteFrag() {
         SELECT
           t3.pin_id, MAX(t3.ump_save_count) AS ump_save_count, MAX(t3.created_at_pinterest) AS created_at_pinterest,
           COUNT(*)::int AS row_cnt, MAX(t3.recorded_date) AS cur_date, MIN(t3.recorded_date) AS prev_date,
-          (ARRAY_AGG(t3.save_count ORDER BY t3.recorded_date DESC))[1] AS cur_saves,
-          (ARRAY_AGG(t3.save_count ORDER BY t3.recorded_date ASC))[1] AS prev_saves,
-          (ARRAY_AGG(t3.repin_count ORDER BY t3.recorded_date DESC))[1] AS cur_repins,
-          (ARRAY_AGG(t3.repin_count ORDER BY t3.recorded_date ASC))[1] AS prev_repins,
-          (ARRAY_AGG(t3.is_hydrated ORDER BY t3.recorded_date ASC))[1] AS prev_is_hydrated,
+          MAX(t3.save_count) FILTER (WHERE t3.is_last) AS cur_saves,
+          MAX(t3.save_count) FILTER (WHERE t3.lag_date IS NULL) AS prev_saves,
+          MAX(t3.repin_count) FILTER (WHERE t3.is_last) AS cur_repins,
+          MAX(t3.repin_count) FILTER (WHERE t3.lag_date IS NULL) AS prev_repins,
+          BOOL_OR(t3.is_hydrated) FILTER (WHERE t3.lag_date IS NULL) AS prev_is_hydrated,
           COALESCE(BOOL_OR(t3.save_count >= ${PINTEREST_CEILING_VALUE}), FALSE) AS has_ceil,
           COALESCE(BOOL_OR(t3.step_jump), FALSE) AS has_step_jump
         FROM (
@@ -222,22 +236,15 @@ function buildRecent3dPdmCteFrag() {
             SELECT
               r3.pin_id, r3.ump_save_count, r3.created_at_pinterest, r3.recorded_date, r3.save_count, r3.repin_count, r3.is_hydrated,
               LAG(r3.recorded_date) OVER w3_win AS lag_date, LAG(r3.save_count) OVER w3_win AS lag_saves,
-              LAG(r3.repin_count) OVER w3_win AS lag_repins, LAG(r3.is_hydrated) OVER w3_win AS lag_hyd
-            FROM (
-              SELECT
-                pdm3.pin_id, a3.save_count AS ump_save_count, a3.created_at_pinterest,
-                pdm3.recorded_date, pdm3.save_count, pdm3.repin_count, pdm3.is_hydrated,
-                ROW_NUMBER() OVER (PARTITION BY pdm3.pin_id ORDER BY pdm3.recorded_date DESC) AS rn3
-              FROM pa a3
-              JOIN pins_daily_metrics pdm3
-                ON pdm3.pin_id = a3.pin_id
-               AND pdm3.recorded_date >= GREATEST(a3.anchor_date, ${today} - 3)
-               AND pdm3.recorded_date >= ${today} - 3
-               AND pdm3.save_count IS NOT NULL
-              WHERE a3.anchor_date IS NOT NULL
-                AND NOT (a3.last_scraped_at IS NOT NULL AND ${lsDate} <= a3.anchor_date)
-            ) r3
-            WHERE r3.rn3 <= 4
+              LAG(r3.repin_count) OVER w3_win AS lag_repins, LAG(r3.is_hydrated) OVER w3_win AS lag_hyd,
+              (LEAD(r3.recorded_date) OVER w3_win IS NULL) AS is_last
+            FROM pa_recent_pdm_3d_raw r3
+            JOIN (
+              SELECT pin_id
+              FROM pa_recent_pdm_3d_raw
+              GROUP BY pin_id
+              HAVING COUNT(*) >= 2 AND MAX(save_count) > MIN(save_count)
+            ) c3 ON c3.pin_id = r3.pin_id
             WINDOW w3_win AS (PARTITION BY r3.pin_id ORDER BY r3.recorded_date ASC)
           ) w3
         ) t3

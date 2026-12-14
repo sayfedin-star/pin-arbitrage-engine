@@ -29,16 +29,17 @@ import {
 
 const ACTIVE_KF_FRAG = sqlFrag([ACTIVE_CAMPAIGN_FOLDER_FILTER_SQL('kf')]);
 const LIVE_UMP_FRAG = sqlFrag([LIVE_MASTER_PIN_PREDICATE_SQL('ump')]);
-const SAVE_VEL_24H_FRAG = buildPulseSaveVelocityLateralFrag('lu', 'pa.anchor_date');
-const SAVE_VEL_3D_GAIN_FRAG = buildPulseSaveVelocityLateralFrag('su', 'su.anchor_date', {
-  saveVelCol: 'ump_daily_save_velocity',
-  deltaSavesCol: 'ump_delta_saves_24h'
+const SAVE_VEL_24H_FRAG = buildPulseSaveVelocityLateralFrag('lu', 'lu.anchor_date');
+const SAVE_VEL_3D_GAIN_FRAG = buildPulseSaveVelocityLateralFrag('lu', 'lu.anchor_date');
+const REPIN_DELTA_GAIN_FRAG = buildPulseRepinDeltaLateralFrag('g', 'g.anchor_date', {
+  saveVelCol: 'daily_save_velocity',
+  deltaSavesCol: 'delta_saves_24h'
 });
-const REPIN_DELTA_GAIN_FRAG = buildPulseRepinDeltaLateralFrag('su', 'su.anchor_date', {
-  saveVelCol: 'ump_daily_save_velocity',
-  deltaSavesCol: 'ump_delta_saves_24h'
+const REPIN_DELTA_3D_GAIN_FRAG = buildPulseRepinDeltaLateralFrag('lu', 'lu.anchor_date', {
+  saveVelCol: 'daily_save_velocity',
+  deltaSavesCol: 'delta_saves_24h'
 });
-const DAY1_INLINE_3D_FRAG = sqlFrag([buildDay1BlockedExpr('lu', 'pa.anchor_date')]);
+const DAY1_INLINE_3D_FRAG = sqlFrag([buildDay1BlockedExpr('lu', 'lu.anchor_date')]);
 
 /**
  * Builds the accelerated single-pass Breakout Radar SQL query for `24h` or `3d`.
@@ -62,66 +63,85 @@ export function buildSinglePassBreakoutRadarSql({ wid = 1, folderIdNum = null, w
           WHERE kfi_any.workspace_id = ${safeWid} AND kfi_any.keyword_id = wk.keyword_id
         )` : sqlFrag``;
 
-  const paCteSql = safeFid === null ? sqlFrag`
-    pa AS MATERIALIZED (
-      SELECT
-        lu.pin_id, lu.save_count, lu.created_at_pinterest, lu.last_scraped_at,
-        LEAST(lu.local_anchor_ts, wnp.first_seen_at) AS anchor_ts,
-        (LEAST(lu.local_anchor_ts, wnp.first_seen_at) AT TIME ZONE 'UTC')::date AS anchor_date
-      FROM live_universe lu
-      LEFT JOIN workspace_newborn_pins wnp
-        ON wnp.workspace_id = ${safeWid} AND wnp.pin_id = lu.pin_id AND COALESCE(wnp.stage, '') <> 'discarded'
-      WHERE NOT (
-        lu.first_discovered_at IS NOT NULL AND lu.last_scraped_at IS NOT NULL
-        AND (lu.last_scraped_at AT TIME ZONE 'UTC')::date <= (lu.first_discovered_at AT TIME ZONE 'UTC')::date
-      )
-    )` : sqlFrag`
-    pa AS MATERIALIZED (
-      SELECT
-        lu.pin_id, lu.save_count, lu.created_at_pinterest, lu.last_scraped_at,
-        LEAST(lu.local_anchor_ts, wnp.first_seen_at, ksp_a.min_ts, ctp_a.min_ts) AS anchor_ts,
-        (LEAST(lu.local_anchor_ts, wnp.first_seen_at, ksp_a.min_ts, ctp_a.min_ts) AT TIME ZONE 'UTC')::date AS anchor_date
-      FROM live_universe lu
-      LEFT JOIN workspace_newborn_pins wnp
-        ON wnp.workspace_id = ${safeWid} AND wnp.pin_id = lu.pin_id AND COALESCE(wnp.stage, '') <> 'discarded'
+  const notUmpDay1Sql = sqlFrag`NOT (
+          ump.first_discovered_at IS NOT NULL AND ump.last_scraped_at IS NOT NULL
+          AND (ump.last_scraped_at AT TIME ZONE 'UTC')::date <= (ump.first_discovered_at AT TIME ZONE 'UTC')::date
+        )`;
+
+  const anchorExprSql = safeFid === null
+    ? sqlFrag`CASE WHEN NOT (${notUmpDay1Sql}) THEN NULL::date ELSE (LEAST(b.local_anchor_ts, wnp.first_seen_at) AT TIME ZONE 'UTC')::date END AS anchor_date`
+    : sqlFrag`CASE WHEN NOT (${notUmpDay1Sql}) THEN NULL::date ELSE (LEAST(b.local_anchor_ts, wnp.first_seen_at, ksp_a.min_ts, ctp_a.min_ts) AT TIME ZONE 'UTC')::date END AS anchor_date`;
+
+  const anchorExtraJoinsSql = safeFid === null ? sqlFrag`` : sqlFrag`
       LEFT JOIN LATERAL (
         SELECT MIN(ksp_ws.first_seen_at) AS min_ts
         FROM keyword_serp_positions ksp_ws
-        WHERE ksp_ws.workspace_id = ${safeWid} AND ksp_ws.pin_id = lu.pin_id
+        WHERE (${notUmpDay1Sql}) AND ksp_ws.workspace_id = ${safeWid} AND ksp_ws.pin_id = b.pin_id
           AND NOT EXISTS (SELECT 1 FROM keyword_ignored_pins kip_ws WHERE kip_ws.workspace_id = ${safeWid} AND kip_ws.keyword_id = ksp_ws.keyword_id AND kip_ws.pin_id = ksp_ws.pin_id)
       ) ksp_a ON TRUE
       LEFT JOIN LATERAL (
         SELECT MIN(ctp_ws.added_at) AS min_ts
         FROM campaign_tracked_pins ctp_ws
-        WHERE ctp_ws.workspace_id = ${safeWid} AND ctp_ws.pin_id = lu.pin_id AND ctp_ws.is_active = TRUE
-      ) ctp_a ON TRUE
-      WHERE NOT (
-        lu.first_discovered_at IS NOT NULL AND lu.last_scraped_at IS NOT NULL
-        AND (lu.last_scraped_at AT TIME ZONE 'UTC')::date <= (lu.first_discovered_at AT TIME ZONE 'UTC')::date
-      )
+        WHERE (${notUmpDay1Sql}) AND ctp_ws.workspace_id = ${safeWid} AND ctp_ws.pin_id = b.pin_id AND ctp_ws.is_active = TRUE
+      ) ctp_a ON TRUE`;
+
+  const gainingPinsCteSql = is3d ? sqlFrag`
+    pa_3d_map AS MATERIALIZED (
+      SELECT COALESCE(jsonb_object_agg(pin_id, gains_3d), '{}'::jsonb) AS gains_map
+      FROM pa_recent_pdm_3d
+      WHERE gains_3d > 0
+    ),
+    gaining_pins AS MATERIALIZED (
+      SELECT
+        lu.pin_id, lu.has_active_serp, lu.has_campaign_tracked, lu.has_displaced_serp, lu.is_vault_only,
+        (lu.created_at_pinterest IS NOT NULL AND lu.created_at_pinterest >= NOW() - INTERVAL '30 days') AS is_fresh_30d,
+        (lu.created_at_pinterest IS NOT NULL AND lu.created_at_pinterest >= NOW() - INTERVAL '14 days') AS is_fresh_14d,
+        lu.save_count, lu.repin_count, lu.is_hydrated, lu.is_linkless,
+        lu.clean_domain, lu.domain, lu.destination_url, lu.creator_username, lu.created_at_pinterest,
+        FALSE AS is_day1_blocked,
+        (m3.gains_map ->> lu.pin_id)::bigint AS gains_3d,
+        (m3.gains_map ->> lu.pin_id)::double precision AS ws_win_gain,
+        ws_vel.daily_save_velocity, ws_vel.delta_saves_24h, ws_repin.delta_repins_24h
+      FROM live_universe lu
+      CROSS JOIN pa_3d_map m3
+      ${SAVE_VEL_3D_GAIN_FRAG}
+      ${REPIN_DELTA_3D_GAIN_FRAG}
+      WHERE lu.is_hydrated = TRUE AND NOT (${DAY1_INLINE_3D_FRAG}) AND (m3.gains_map ? lu.pin_id)
+    )` : sqlFrag`
+    gaining_pins AS MATERIALIZED (
+      SELECT
+        g.pin_id, g.has_active_serp, g.has_campaign_tracked, g.has_displaced_serp, g.is_vault_only,
+        (g.created_at_pinterest IS NOT NULL AND g.created_at_pinterest >= NOW() - INTERVAL '30 days') AS is_fresh_30d,
+        (g.created_at_pinterest IS NOT NULL AND g.created_at_pinterest >= NOW() - INTERVAL '14 days') AS is_fresh_14d,
+        g.save_count, g.repin_count, g.is_hydrated, g.is_linkless,
+        g.clean_domain, g.domain, g.destination_url, g.creator_username, g.created_at_pinterest,
+        g.is_day1_blocked, NULL::bigint AS gains_3d, g.ws_win_gain,
+        g.ws_daily_save_velocity AS daily_save_velocity, g.ws_delta_saves_24h AS delta_saves_24h, ws_repin.delta_repins_24h
+      FROM (
+        SELECT
+          lu.pin_id, lu.has_active_serp, lu.has_campaign_tracked, lu.has_displaced_serp, lu.is_vault_only,
+          lu.save_count, lu.repin_count, lu.is_hydrated, lu.is_linkless, lu.clean_domain, lu.domain,
+          lu.destination_url, lu.creator_username, lu.created_at_pinterest, lu.first_discovered_at,
+          lu.last_scraped_at, lu.anchor_date, lu.daily_save_velocity, lu.daily_repin_velocity,
+          lu.delta_saves_24h, lu.delta_repins_24h,
+          ws_vel.is_day1_blocked, ws_vel.daily_save_velocity AS ws_daily_save_velocity,
+          ws_vel.delta_saves_24h AS ws_delta_saves_24h, ws_vel.daily_save_velocity AS ws_win_gain
+        FROM live_universe lu
+        ${SAVE_VEL_24H_FRAG}
+        WHERE lu.is_hydrated = TRUE
+          AND lu.anchor_date IS NOT NULL
+          AND NOT (lu.last_scraped_at IS NOT NULL AND (lu.last_scraped_at AT TIME ZONE 'UTC')::date <= lu.anchor_date)
+          AND (
+            lu.daily_save_velocity > 0
+            OR lu.first_discovered_at IS NULL
+            OR lu.last_scraped_at IS NULL
+            OR lu.anchor_date > (lu.first_discovered_at AT TIME ZONE 'UTC')::date
+            OR (lu.daily_save_velocity IS NULL AND lu.daily_repin_velocity IS NULL AND lu.delta_saves_24h IS NULL AND lu.delta_repins_24h IS NULL)
+          )
+      ) g
+      ${REPIN_DELTA_GAIN_FRAG}
+      WHERE g.ws_win_gain > 0
     )`;
-
-  const scoredVelSelectSql = is3d ? sqlFrag`
-        NULL::double precision AS daily_save_velocity, NULL::bigint AS delta_saves_24h,
-        (${DAY1_INLINE_3D_FRAG}) AS is_day1_blocked,
-        CASE WHEN (${DAY1_INLINE_3D_FRAG}) THEN NULL::bigint ELSE ws_3d.gains_3d END AS gains_3d,
-        CASE WHEN (${DAY1_INLINE_3D_FRAG}) THEN NULL::double precision ELSE ws_3d.gains_3d::double precision END AS ws_win_gain`
-    : sqlFrag`
-        ws_vel.daily_save_velocity, ws_vel.delta_saves_24h, ws_vel.is_day1_blocked,
-        NULL::bigint AS gains_3d, ws_vel.daily_save_velocity AS ws_win_gain`;
-
-  const scoredVelJoinSql = is3d
-    ? sqlFrag`LEFT JOIN pa_recent_pdm_3d ws_3d ON ws_3d.pin_id = lu.pin_id`
-    : SAVE_VEL_24H_FRAG;
-
-  const gainingVelColsSql = is3d
-    ? sqlFrag`ws_vel.daily_save_velocity, ws_vel.delta_saves_24h, ws_repin.delta_repins_24h`
-    : sqlFrag`su.daily_save_velocity, su.delta_saves_24h, ws_repin.delta_repins_24h`;
-
-  const gainingVelJoinSql = is3d
-    ? sqlFrag`${SAVE_VEL_3D_GAIN_FRAG}
-      ${REPIN_DELTA_GAIN_FRAG}`
-    : REPIN_DELTA_GAIN_FRAG;
 
   const query = sqlFrag`
     WITH active_campaigns AS MATERIALIZED (
@@ -143,7 +163,7 @@ export function buildSinglePassBreakoutRadarSql({ wid = 1, folderIdNum = null, w
     active_keywords AS MATERIALIZED (
       SELECT DISTINCT keyword_id FROM active_campaign_kw_items${standaloneKwUnionSql}
     ),
-    kw_folders AS (
+    kw_folders AS MATERIALIZED (
       SELECT acki.keyword_id,
         jsonb_agg(jsonb_build_object('folder_id', acki.folder_id, 'folder_name', acki.folder_name, 'folder_color', acki.folder_color) ORDER BY acki.folder_name ASC) AS folders
       FROM active_campaign_kw_items acki
@@ -201,44 +221,21 @@ export function buildSinglePassBreakoutRadarSql({ wid = 1, folderIdNum = null, w
         ump.save_count, ump.repin_count, ump.is_hydrated, ump.is_linkless, ump.clean_domain, ump.domain,
         ump.destination_url, ump.creator_username, ump.created_at_pinterest, ump.first_discovered_at,
         ump.last_scraped_at, ump.updated_at, ump.daily_save_velocity, ump.daily_repin_velocity,
-        ump.delta_saves_24h, ump.delta_repins_24h
-      FROM base_serp_and_tracked b
-      JOIN universal_master_pins ump ON ump.pin_id = b.pin_id
-      WHERE COALESCE(ump.is_repin, FALSE) = FALSE AND ${LIVE_UMP_FRAG}
-    ),
-    ${paCteSql}${is3d ? RECENT_3D_PDM_CTE_FRAG : sqlFrag``},
-    scored_universe AS MATERIALIZED (
-      SELECT
-        lu.pin_id, lu.has_active_serp, lu.has_campaign_tracked, lu.has_displaced_serp, lu.active_serp_slots,
-        lu.is_vault_only, lu.local_anchor_ts, lu.save_count, lu.repin_count, lu.is_hydrated, lu.is_linkless,
-        lu.clean_domain, lu.domain, lu.destination_url, lu.creator_username, lu.created_at_pinterest,
-        lu.first_discovered_at, lu.last_scraped_at, lu.updated_at,
-        lu.daily_save_velocity AS ump_daily_save_velocity, lu.daily_repin_velocity,
-        lu.delta_saves_24h AS ump_delta_saves_24h, lu.delta_repins_24h,
-        pa.anchor_date,
-        ${scoredVelSelectSql},
-        (lu.is_hydrated = TRUE AND lu.created_at_pinterest IS NOT NULL AND lu.created_at_pinterest >= NOW() - INTERVAL '30 days') AS is_fresh_30d,
-        (lu.is_hydrated = TRUE AND lu.created_at_pinterest IS NOT NULL AND lu.created_at_pinterest >= NOW() - INTERVAL '14 days') AS is_fresh_14d,
+        ump.delta_saves_24h, ump.delta_repins_24h,
+        ${anchorExprSql},
         CASE
-          WHEN lu.clean_domain IS NOT NULL AND lu.clean_domain <> '' THEN LOWER(BTRIM(lu.clean_domain))
-          WHEN lu.clean_domain IS NULL AND COALESCE(lu.is_linkless, FALSE) = TRUE AND COALESCE(lu.is_hydrated, FALSE) = TRUE THEN 'uploaded by user'
+          WHEN ump.clean_domain IS NOT NULL AND ump.clean_domain <> '' THEN LOWER(BTRIM(ump.clean_domain))
+          WHEN ump.clean_domain IS NULL AND COALESCE(ump.is_linkless, FALSE) = TRUE AND COALESCE(ump.is_hydrated, FALSE) = TRUE THEN 'uploaded by user'
           ELSE NULL
         END AS resolved_domain
-      FROM live_universe lu
-      LEFT JOIN pa ON pa.pin_id = lu.pin_id
-      ${scoredVelJoinSql}
-    ),
-    gaining_pins AS MATERIALIZED (
-      SELECT
-        su.pin_id, su.has_active_serp, su.has_campaign_tracked, su.has_displaced_serp, su.is_vault_only,
-        su.is_fresh_30d, su.is_fresh_14d, su.save_count, su.repin_count, su.is_hydrated, su.is_linkless,
-        su.clean_domain, su.domain, su.destination_url, su.creator_username, su.created_at_pinterest,
-        su.is_day1_blocked, su.gains_3d, su.ws_win_gain,
-        ${gainingVelColsSql}
-      FROM scored_universe su
-      ${gainingVelJoinSql}
-      WHERE su.is_hydrated = TRUE AND su.ws_win_gain > 0
-    ),
+      FROM base_serp_and_tracked b
+      JOIN universal_master_pins ump ON ump.pin_id = b.pin_id
+      LEFT JOIN workspace_newborn_pins wnp
+        ON wnp.workspace_id = ${safeWid} AND wnp.pin_id = b.pin_id AND COALESCE(wnp.stage, '') <> 'discarded'
+       AND (${notUmpDay1Sql})${anchorExtraJoinsSql}
+      WHERE COALESCE(ump.is_repin, FALSE) = FALSE AND ${LIVE_UMP_FRAG}
+    )${is3d ? RECENT_3D_PDM_CTE_FRAG : sqlFrag``},
+    ${gainingPinsCteSql},
     winning_pins_base AS MATERIALIZED (
       SELECT *
       FROM (
@@ -254,33 +251,41 @@ export function buildSinglePassBreakoutRadarSql({ wid = 1, folderIdNum = null, w
          OR (ranked_gp.is_fresh_30d AND ranked_gp._rn_fresh <= 150)
          OR (ranked_gp.is_vault_only AND ranked_gp._rn_vault <= 200)
     ),
-    winning_serp_agg AS (
-      SELECT
-        sr.pin_id,
-        jsonb_agg(
-          jsonb_build_object(
-            'keyword_id', sr.keyword_id, 'keyword_text', tk.keyword, 'keyword_slug', tk.canonical_keyword,
-            'keyword_category', COALESCE(NULLIF(tk.category, ''), 'General'),
-            'rank_position', sr.rank_position, 'prev_rank_position', sr.prev_rank_position,
-            'guest_rank_position', sr.guest_rank_position, 'prev_guest_rank_position', sr.prev_guest_rank_position,
-            'last_known_rank', sr.last_known_rank, 'is_displaced', sr.is_displaced,
-            'folders', COALESCE(kwf.folders, '[]'::jsonb)
-          )
-          ORDER BY sr.is_displaced ASC, sr.rank_position ASC NULLS LAST, sr.guest_rank_position ASC NULLS LAST, sr.last_known_rank ASC NULLS LAST, sr.keyword_id ASC
-        ) AS serp_keywords
-      FROM serp_raw sr
-      JOIN winning_pins_base wi ON wi.pin_id = sr.pin_id
-      JOIN tracked_keywords tk ON tk.id = sr.keyword_id
-      LEFT JOIN kw_folders kwf ON kwf.keyword_id = sr.keyword_id
-      GROUP BY sr.pin_id
+    winning_pins_map AS MATERIALIZED (
+      SELECT COALESCE(jsonb_object_agg(pin_id, TRUE), '{}'::jsonb) AS pin_map
+      FROM winning_pins_base
     ),
-    winning_tracked_kw AS (
+    winning_serp_agg AS MATERIALIZED (
+      SELECT COALESCE(jsonb_object_agg(s.pin_id, s.serp_keywords), '{}'::jsonb) AS serp_map
+      FROM (
+        SELECT
+          sr.pin_id,
+          jsonb_agg(
+            jsonb_build_object(
+              'keyword_id', sr.keyword_id, 'keyword_text', tk.keyword, 'keyword_slug', tk.canonical_keyword,
+              'keyword_category', COALESCE(NULLIF(tk.category, ''), 'General'),
+              'rank_position', sr.rank_position, 'prev_rank_position', sr.prev_rank_position,
+              'guest_rank_position', sr.guest_rank_position, 'prev_guest_rank_position', sr.prev_guest_rank_position,
+              'last_known_rank', sr.last_known_rank, 'is_displaced', sr.is_displaced,
+              'folders', COALESCE(kwf.folders, '[]'::jsonb)
+            )
+            ORDER BY sr.is_displaced ASC, sr.rank_position ASC NULLS LAST, sr.guest_rank_position ASC NULLS LAST, sr.last_known_rank ASC NULLS LAST, sr.keyword_id ASC
+          ) AS serp_keywords
+        FROM serp_raw sr
+        CROSS JOIN winning_pins_map wpm
+        JOIN tracked_keywords tk ON tk.id = sr.keyword_id
+        LEFT JOIN kw_folders kwf ON kwf.keyword_id = sr.keyword_id
+        WHERE wpm.pin_map ? sr.pin_id
+        GROUP BY sr.pin_id
+      ) s
+    ),
+    winning_tracked_kw AS MATERIALIZED (
       SELECT
         tr.pin_id, tr.folders AS tracked_folders, tr.tracked_sources,
         tk_m.id::int AS matched_keyword_id, tk_m.keyword AS matched_keyword_text,
         tk_m.canonical_keyword AS matched_keyword_slug, COALESCE(NULLIF(tk_m.category, ''), 'General') AS matched_keyword_category
       FROM tracked_raw tr
-      JOIN winning_pins_base wi ON wi.pin_id = tr.pin_id
+      CROSS JOIN winning_pins_map wpm
       LEFT JOIN LATERAL (
         SELECT tk.id, tk.keyword, tk.canonical_keyword, tk.category
         FROM active_keywords ak
@@ -288,6 +293,7 @@ export function buildSinglePassBreakoutRadarSql({ wid = 1, folderIdNum = null, w
         WHERE tr.seed_query IS NOT NULL AND LOWER(BTRIM(tk.keyword)) = LOWER(BTRIM(tr.seed_query))
         ORDER BY tk.id ASC LIMIT 1
       ) tk_m ON TRUE
+      WHERE wpm.pin_map ? tr.pin_id
     ),
     winning_enriched AS (
       SELECT
@@ -301,28 +307,28 @@ export function buildSinglePassBreakoutRadarSql({ wid = 1, folderIdNum = null, w
         CASE WHEN ump.dominant_color NOT IN ('', '#888888', '#1e1e24', '#000000', '#18181b') THEN ump.dominant_color ELSE NULL END AS dominant_color,
         COALESCE(NULLIF(ump.visual_annotations, '[]'::jsonb), '[]'::jsonb) AS visual_annotations,
         COALESCE(NULLIF(ump.creation_method, ''), NULLIF(ump.metadata->>'creation_method', ''), 'pinterest_platform') AS creation_method,
-        COALESCE(wsa.serp_keywords, '[]'::jsonb) AS serp_keywords,
+        COALESCE(wsa.serp_map -> wpb.pin_id, '[]'::jsonb) AS serp_keywords,
         COALESCE(wtk.tracked_folders, '[]'::jsonb) AS tracked_folders,
         COALESCE(wtk.tracked_sources, ARRAY[]::text[]) AS tracked_sources,
         wtk.matched_keyword_id, COALESCE(wtk.matched_keyword_text, '') AS matched_keyword_text,
         COALESCE(wtk.matched_keyword_slug, '') AS matched_keyword_slug, COALESCE(wtk.matched_keyword_category, '') AS matched_keyword_category
       FROM winning_pins_base wpb
+      CROSS JOIN winning_serp_agg wsa
       JOIN universal_master_pins ump ON ump.pin_id = wpb.pin_id
-      LEFT JOIN winning_serp_agg wsa ON wsa.pin_id = wpb.pin_id
       LEFT JOIN winning_tracked_kw wtk ON wtk.pin_id = wpb.pin_id
     ),
     kpis_cov AS (
       SELECT
-        COUNT(*) FILTER (WHERE su.has_active_serp OR su.has_campaign_tracked)::bigint AS total_active_serp_pins,
-        COALESCE(SUM(su.active_serp_slots), 0)::bigint AS total_active_serp_slots,
+        COUNT(*) FILTER (WHERE lu.has_active_serp OR lu.has_campaign_tracked)::bigint AS total_active_serp_pins,
+        COALESCE(SUM(lu.active_serp_slots), 0)::bigint AS total_active_serp_slots,
         COUNT(*) FILTER (
-          WHERE (su.has_active_serp OR su.has_campaign_tracked) AND su.is_hydrated = TRUE
-            AND (su.last_scraped_at >= NOW() - (${windowDays}::int * INTERVAL '1 day') OR su.updated_at >= NOW() - (${windowDays}::int * INTERVAL '1 day') OR su.local_anchor_ts >= NOW() - (${windowDays}::int * INTERVAL '1 day'))
+          WHERE (lu.has_active_serp OR lu.has_campaign_tracked) AND lu.is_hydrated = TRUE
+            AND (lu.last_scraped_at >= NOW() - (${windowDays}::int * INTERVAL '1 day') OR lu.updated_at >= NOW() - (${windowDays}::int * INTERVAL '1 day') OR lu.local_anchor_ts >= NOW() - (${windowDays}::int * INTERVAL '1 day'))
         )::bigint AS active_pins_24h,
-        COUNT(DISTINCT su.resolved_domain) FILTER (
-          WHERE su.resolved_domain IS NOT NULL AND (su.resolved_domain = 'uploaded by user' OR NOT (POSITION('pin' IN su.resolved_domain) > 0 AND su.resolved_domain ~* ${PINTEREST_INTERNAL_DOMAIN_SQL_REGEX}))
+        COUNT(DISTINCT lu.resolved_domain) FILTER (
+          WHERE lu.resolved_domain IS NOT NULL AND (lu.resolved_domain = 'uploaded by user' OR NOT (POSITION('pin' IN lu.resolved_domain) > 0 AND lu.resolved_domain ~* ${PINTEREST_INTERNAL_DOMAIN_SQL_REGEX}))
         )::bigint AS active_domains_24h
-      FROM scored_universe su
+      FROM live_universe lu
     ),
     kpis_gain AS (
       SELECT
@@ -347,8 +353,8 @@ export function buildSinglePassBreakoutRadarSql({ wid = 1, folderIdNum = null, w
       kg.vault_surge_pins_count, kg.domainless_viral_pins_count, kc.active_domains_24h,
       kg.active_creators_24h, kg.avg_velocity_24h, kg.max_velocity_24h, kg.total_delta_saves_24h,
       COALESCE(
-        (SELECT jsonb_agg(row_to_json(we.*) ORDER BY we.ws_win_gain DESC NULLS LAST, we.save_count DESC NULLS LAST, we.pin_id ASC) FROM winning_enriched we),
-        '[]'::jsonb
+        (SELECT json_agg(we.* ORDER BY we.ws_win_gain DESC NULLS LAST, we.save_count DESC NULLS LAST, we.pin_id ASC) FROM winning_enriched we),
+        '[]'::json
       ) AS winning_pins
     FROM kpis_cov kc
     CROSS JOIN kpis_gain kg;
