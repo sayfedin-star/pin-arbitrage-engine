@@ -417,7 +417,7 @@ export function registerFolderEntitySubroutes(app, { invalidateFolderCrossCaches
         directMaxTermsCap: interactiveCap
       });
       if (res.circuitBreaker) return sendPinterestCircuitBreakerResponse(res.circuitBreaker, reply);
-      if (res.status === 200) await invalidateFolderCrossCaches(workspaceId, own.folderId);
+      if (res.status === 200) await invalidateFolderCrossCaches(workspaceId, own.folderId, { includeTaxonomy: true });
       return jsonResponse(res.payload, res.status, -1);
     } catch (err) {
       return handleScopedHttpError(err, [400, 404, 409, 422]);

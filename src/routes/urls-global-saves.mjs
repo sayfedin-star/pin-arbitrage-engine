@@ -18,8 +18,10 @@ import {
   apiError,
   safeWaitUntil,
   redactSecrets,
-  guardDirectModeCircuitBreaker
+  guardDirectModeCircuitBreaker,
+  invalidateWorkspaceEdgeCache
 } from '../http/security-and-response.mjs';
+import { pinDossierCache } from '../lib/cache-registry.mjs';
 import {
   BATCH_GLOBAL_SAVES_MAX_KEYS,
   _resetBatchGlobalSavesRateLimit,
@@ -93,7 +95,7 @@ export async function urlGlobalSavesRoutesPlugin(app) {
   });
 
   app.post('/api/urls/batch-global-saves', async (request, reply) => {
-    const { sql = null, env = {}, ctx = null } = request.paeApi || {};
+    const { sql = null, env = {}, ctx = null, workspaceId = null } = request.paeApi || {};
     const originCheck = verifySameOriginBrowserOrApiRequest(request, env);
     if (!originCheck.allowed) {
       return apiError('FORBIDDEN', originCheck.reason || 'Cross-origin request rejected.', 403, null, null, reply);
@@ -209,7 +211,19 @@ export async function urlGlobalSavesRoutesPlugin(app) {
     }
 
     if (sql && writeBackEntries.length > 0) {
-      safeWaitUntil(ctx, () => persistUrlGlobalSavesWriteBack(sql, writeBackEntries), 'write_back_batch_global_saves');
+      const parsedWid = Number.isInteger(Number(workspaceId)) && Number(workspaceId) > 0 ? Number(workspaceId) : null;
+      safeWaitUntil(ctx, async () => {
+        const writeBack = await persistUrlGlobalSavesWriteBack(sql, writeBackEntries);
+        if (!writeBack || writeBack.updatedCount <= 0) return;
+        for (const affectedPinId of (writeBack.pinIds || [])) {
+          const pinTail = `:${affectedPinId}`;
+          const pinMid = `:${affectedPinId}:`;
+          pinDossierCache.deleteKeysMatching((k) =>
+            typeof k === 'string' && (k.endsWith(pinTail) || k.includes(pinMid))
+          );
+        }
+        await invalidateWorkspaceEdgeCache(parsedWid, 'pins', 'keywords');
+      }, 'write_back_batch_global_saves');
     }
 
     return apiOk({

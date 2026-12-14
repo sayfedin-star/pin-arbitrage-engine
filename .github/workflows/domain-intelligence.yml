@@ -271,18 +271,16 @@ jobs:
             echo "API_SECRET_KEY secret is not configured — skipping VPS cache invalidation."
             exit 0
           fi
-          for SCOPE in domains pins folders pulse; do
-            PAYLOAD=$(node -e 'process.stdout.write(JSON.stringify({ scope: process.argv[1], event: "domain_intelligence" }));' "$SCOPE")
-            HTTP_CODE=$(curl -s -o /tmp/cache-invalidate.out -w "%{http_code}" --max-time 15 \
-              -X POST "${APP_PUBLIC_URL}/api/cache/invalidate" \
-              -H "x-api-key: $API_SECRET_KEY" \
-              -H "Content-Type: application/json" \
-              -d "$PAYLOAD" || echo "000")
-            echo "VPS global cache invalidation [${SCOPE}] (${APP_PUBLIC_URL}/api/cache/invalidate) returned HTTP ${HTTP_CODE}."
-            if [ "$HTTP_CODE" -lt 200 ] || [ "$HTTP_CODE" -ge 300 ]; then
-              echo "Non-2xx response from cache invalidate [${SCOPE}] (non-fatal): $(head -c 200 /tmp/cache-invalidate.out 2>/dev/null || true)"
-            fi
-          done
+          PAYLOAD=$(node -e 'process.stdout.write(JSON.stringify({ scopes: ["domains", "pins", "folders", "pulse"], event: "domain_intelligence" }));')
+          HTTP_CODE=$(curl -s -o /tmp/cache-invalidate.out -w "%{http_code}" --max-time 15 \
+            -X POST "${APP_PUBLIC_URL}/api/cache/invalidate" \
+            -H "x-api-key: $API_SECRET_KEY" \
+            -H "Content-Type: application/json" \
+            -d "$PAYLOAD" || echo "000")
+          echo "VPS global cache invalidation [domains,pins,folders,pulse] (${APP_PUBLIC_URL}/api/cache/invalidate) returned HTTP ${HTTP_CODE}."
+          if [ "$HTTP_CODE" -lt 200 ] || [ "$HTTP_CODE" -ge 300 ]; then
+            echo "Non-2xx response from cache invalidate (non-fatal): $(head -c 200 /tmp/cache-invalidate.out 2>/dev/null || true)"
+          fi
 
       - name: 6. Safety Cleanup (Zero Orphan cloudflared PIDs)
         if: always()

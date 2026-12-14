@@ -6,6 +6,7 @@
  */
 
 import { TtlSingleflightCache } from '../lib/ttl-cache.mjs';
+import { getEdgePrefixesForScope } from '../lib/cache-epochs.mjs';
 import { registerWorkspaceCache, invalidateWorkspaceCaches } from '../lib/cache-registry.mjs';
 
 const MAX_CACHE_ENTRIES = 512;
@@ -15,8 +16,10 @@ const WS_PREFIX_RE = /^ws:([1-9]\d*):(.*)$/;
 export function mapEdgePrefixToRegistryScopes(prefix) {
   const clean = String(prefix || '').replace(/^ws:\d+:/, '').trim().toLowerCase();
   if (!clean) return null;
-  if (clean.startsWith('workspaces:settings')) return ['workspace_settings'];
-  if (clean.startsWith('workspaces')) return ['workspaces', 'workspace_settings'];
+  if (clean.startsWith('workspaces:settings') || clean === 'workspace_settings' || clean.startsWith('workspace_settings:') || clean === 'settings' || clean.startsWith('settings:')) {
+    return ['workspace_settings'];
+  }
+  if (clean.startsWith('workspaces')) return ['workspaces'];
   if (clean.startsWith('domains')) return ['domains'];
   if (clean.startsWith('creators') || clean.startsWith('pinarchive')) return ['creators'];
   if (clean.startsWith('search:autocomplete') || clean.startsWith('search')) return ['search'];
@@ -43,6 +46,13 @@ function resolveEdgeKeyEpochScopes(key) {
   if (scopes.has('pulse')) { scopes.add('newborn'); scopes.add('domains'); }
   if (scopes.has('newborn')) { scopes.add('workspace_settings'); scopes.add('folders'); }
   if (scopes.has('trends')) scopes.add('taxonomy');
+  if (scopes.has('search')) {
+    scopes.add('creators');
+    scopes.add('domains');
+    scopes.add('keywords');
+    scopes.add('folders');
+    scopes.add('pins');
+  }
   return Array.from(scopes);
 }
 
@@ -142,8 +152,26 @@ export function createEdgeCachePrimitives({ requestContextStorage, redactSecrets
     });
   }
 
+  function evictGlobalEdgePrefix(prefix) {
+    const clean = String(prefix || '').replace(/^ws:\d+:/, '').trim();
+    if (!clean) {
+      edgeCache.invalidate('');
+      return;
+    }
+    edgeCache.invalidate(clean);
+    const mapped = mapEdgePrefixToRegistryScopes(clean);
+    if (Array.isArray(mapped)) {
+      for (const s of mapped) {
+        for (const alias of getEdgePrefixesForScope(s)) {
+          if (alias !== clean) edgeCache.invalidate(alias);
+        }
+      }
+    }
+  }
+
   async function invalidateWorkspaceEdgeCache(workspaceId, ...prefixes) {
-    const wid = Number(workspaceId);
+    const isAllSentinel = typeof workspaceId === 'string' && workspaceId.trim().toLowerCase() === 'all';
+    const wid = isAllSentinel ? NaN : Number(workspaceId);
     if (!Number.isInteger(wid) || wid <= 0) {
       return invalidateEdgeCache(...prefixes);
     }
@@ -165,7 +193,12 @@ export function createEdgeCachePrimitives({ requestContextStorage, redactSecrets
       if (mapped === null) {
         fullWorkspace = true;
       } else {
-        for (const s of mapped) scopes.add(s);
+        for (const s of mapped) {
+          scopes.add(s);
+          for (const alias of getEdgePrefixesForScope(s)) {
+            if (alias !== str) edgeCache.invalidateWorkspace(wid, alias);
+          }
+        }
       }
     }
     if (fullWorkspace) {
@@ -181,11 +214,14 @@ export function createEdgeCachePrimitives({ requestContextStorage, redactSecrets
       invalidateWorkspaceCaches(null);
       return Promise.resolve();
     }
-    const storeWsId = Number(requestContextStorage?.getStore?.()?.workspaceId);
-    const hasActiveWorkspace = Number.isInteger(storeWsId) && storeWsId > 0;
+    const globalScopes = new Set();
+    let fullGlobal = false;
+    const wsBuckets = new Map();
+    const wsFullSet = new Set();
+
     for (const prefix of prefixes) {
       if (prefix === undefined || prefix === null || prefix === '') {
-        invalidateWorkspaceCaches(null);
+        fullGlobal = true;
         continue;
       }
       const str = String(prefix);
@@ -194,26 +230,51 @@ export function createEdgeCachePrimitives({ requestContextStorage, redactSecrets
         const parsedWid = Number(wsMatch[1]);
         const tail = wsMatch[2];
         if (!tail) {
-          invalidateWorkspaceCaches(parsedWid);
+          wsFullSet.add(parsedWid);
         } else {
           edgeCache.invalidateWorkspace(parsedWid, tail);
           const mapped = mapEdgePrefixToRegistryScopes(tail);
           if (mapped === null) {
-            invalidateWorkspaceCaches(parsedWid);
+            wsFullSet.add(parsedWid);
           } else if (Array.isArray(mapped) && mapped.length > 0) {
-            invalidateWorkspaceCaches(parsedWid, { scopes: mapped });
+            if (!wsBuckets.has(parsedWid)) wsBuckets.set(parsedWid, new Set());
+            for (const s of mapped) {
+              wsBuckets.get(parsedWid).add(s);
+              for (const alias of getEdgePrefixesForScope(s)) {
+                if (alias !== tail) edgeCache.invalidateWorkspace(parsedWid, alias);
+              }
+            }
           }
         }
         continue;
       }
-      if (hasActiveWorkspace && !str.startsWith('ws:')) {
-        edgeCache.invalidateWorkspace(storeWsId, str);
-        const mapped = mapEdgePrefixToRegistryScopes(str);
-        if (Array.isArray(mapped) && mapped.length > 0) {
-          invalidateWorkspaceCaches(storeWsId, { scopes: mapped });
-        }
-      } else {
-        edgeCache.invalidate(str);
+      const lowerTrimmed = str.trim().toLowerCase();
+      if (lowerTrimmed === 'all' || lowerTrimmed === 'global' || lowerTrimmed === '*') {
+        fullGlobal = true;
+        continue;
+      }
+      evictGlobalEdgePrefix(str);
+      const mapped = mapEdgePrefixToRegistryScopes(str);
+      if (mapped === null) {
+        fullGlobal = true;
+      } else if (Array.isArray(mapped) && mapped.length > 0) {
+        for (const s of mapped) globalScopes.add(s);
+      }
+    }
+
+    if (fullGlobal) {
+      invalidateWorkspaceCaches(null);
+      return Promise.resolve();
+    }
+    if (globalScopes.size > 0) {
+      invalidateWorkspaceCaches(null, { scopes: globalScopes });
+    }
+    for (const wid of wsFullSet) {
+      invalidateWorkspaceCaches(wid);
+    }
+    for (const [wid, scopes] of wsBuckets.entries()) {
+      if (!wsFullSet.has(wid) && scopes.size > 0) {
+        invalidateWorkspaceCaches(wid, { scopes });
       }
     }
     return Promise.resolve();
