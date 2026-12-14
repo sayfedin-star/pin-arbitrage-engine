@@ -18,9 +18,17 @@ export {
 } from './client-ip.mjs';
 
 export const SESSION_COOKIE_NAME = 'pae_session';
+export const EDGE_SHIELD_COOKIE_NAME = 'pae_shield_auth';
+export const EDGE_AUTH_HEADER_NAME = 'x-pae-edge-auth';
+export const EDGE_AUTH_COOKIE_MARKER = 'cookie';
 export const CSRF_HEADER_NAME = 'x-csrf-token';
 export const CSRF_META_NAME = 'csrf-token';
 export const SESSION_MAX_AGE_SEC = 604800; // 7 days
+
+const BROWSER_SESSION_COOKIE_RE = new RegExp(
+  `(?:^|;)\\s*(?:${EDGE_SHIELD_COOKIE_NAME}|${SESSION_COOKIE_NAME})=`,
+  'i'
+);
 
 const HKDF_SALT = Buffer.from('pae-browser-session-v1', 'utf8');
 const HKDF_INFO_SESSION = Buffer.from('pae-session-cookie-v1', 'utf8');
@@ -84,6 +92,51 @@ function getRequestHeader(request, name) {
   const raw = request.headers[lower] ?? request.headers[name];
   if (Array.isArray(raw)) return raw.join(', ');
   return raw !== undefined && raw !== null ? String(raw) : '';
+}
+
+function readRequestHeaderNormalized(request, name, arrayJoiner = ', ') {
+  const headers = request?.headers;
+  if (!headers) return '';
+  if (typeof Headers !== 'undefined' && headers instanceof Headers) {
+    return String(headers.get(name) ?? '');
+  }
+  const lower = String(name).toLowerCase();
+  let raw = headers[lower] ?? headers[name];
+  if (raw === undefined && typeof headers === 'object') {
+    for (const key of Object.keys(headers)) {
+      if (key.toLowerCase() === lower) {
+        raw = headers[key];
+        break;
+      }
+    }
+  }
+  if (raw !== undefined && raw !== null) {
+    return Array.isArray(raw) ? raw.join(arrayJoiner) : String(raw);
+  }
+  if (typeof headers.get === 'function') {
+    return String(headers.get(name) ?? '');
+  }
+  return '';
+}
+
+/**
+ * Canonical origin browser-session detector shared by machine-only routes.
+ * Returns true if origin auth mode is `'session'`, the edge-auth provenance header
+ * carries `'cookie'`, or incoming cookies include the edge shield or origin session cookie.
+ */
+export function isBrowserSessionRequest(request) {
+  if (!request || typeof request !== 'object') return false;
+  if (request.authMode === 'session' || request.paeAuthMode === 'session') return true;
+  const edgeAuthHeader = readRequestHeaderNormalized(request, EDGE_AUTH_HEADER_NAME, ',');
+  if (
+    edgeAuthHeader
+      .split(',')
+      .some((part) => part.trim().toLowerCase() === EDGE_AUTH_COOKIE_MARKER)
+  ) {
+    return true;
+  }
+  const rawCookieHeader = readRequestHeaderNormalized(request, 'cookie', '; ');
+  return BROWSER_SESSION_COOKIE_RE.test(rawCookieHeader);
 }
 
 function readSecretField(env, keys, allowProcessFallback) {

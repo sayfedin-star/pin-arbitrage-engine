@@ -9,19 +9,9 @@
  */
 
 import { parseStrictPositiveInt } from '../lib/validators.mjs';
+import { isBrowserSessionRequest } from '../http/auth-gate.mjs';
 import { jsonResponse, redactSecrets } from '../http/security-and-response.mjs';
 import { POST_CRAWL_FANOUT_PATH, executePostCrawlFanout } from '../modules/fanout/post-crawl-fanout.mjs';
-
-function isBrowserSessionRequest(request) {
-  const rawCookieHeader = Array.isArray(request.headers?.cookie)
-    ? request.headers.cookie.join('; ')
-    : String(request.headers?.cookie || '');
-  return (
-    request.authMode === 'session'
-    || String(request.headers?.['x-pae-edge-auth'] || '').trim().toLowerCase() === 'cookie'
-    || /(?:^|;\s*)(?:pae_shield_auth|pae_session)=/i.test(rawCookieHeader)
-  );
-}
 
 function parseOptionalPositiveIntField(raw, fieldName, { allowAll = false } = {}) {
   if (raw === undefined || raw === null) return { ok: true, value: null, explicit: false };

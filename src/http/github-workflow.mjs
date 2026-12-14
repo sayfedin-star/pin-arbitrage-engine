@@ -11,7 +11,7 @@ export const VALID_WORKFLOW_CHOICES = Object.freeze({
     crawl_mode: Object.freeze(['sharded_boards', 'discovery', 'refresh', 'pulse_only'])
   }),
   'newborn-hunter.yml': Object.freeze({
-    mode: Object.freeze(['auto_cycle', 'discovery', 'watchlist_poll', 'snowball', 'db_run'])
+    mode: Object.freeze(['auto_cycle', 'discovery', 'db_run'])
   }),
   'related-pins-crawler.yml': Object.freeze({
     mode: Object.freeze(['seed_deep', 'watchlist_pins'])
