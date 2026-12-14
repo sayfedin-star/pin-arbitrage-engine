@@ -15,7 +15,9 @@
  */
 
 import fs from 'node:fs';
+import { isBuiltin } from 'node:module';
 import path from 'node:path';
+import { parseModuleInfo } from './dag-ast-hygiene.mjs';
 
 const MAX_FIRST_PARTY_LOC = 500;
 const SHELL_EXT_RE = /\.sh$/i;
@@ -130,5 +132,109 @@ export function inspectRepositoryFileHygiene(rootDir) {
     locViolations,
     crlfViolations,
     bomViolations
+  };
+}
+
+function collectAstImportSpecifiers(ast) {
+  const staticSpecs = [];
+  const dynamicSpecs = [];
+  for (const node of (ast?.body || [])) {
+    if (
+      (node.type === 'ImportDeclaration' ||
+        node.type === 'ExportNamedDeclaration' ||
+        node.type === 'ExportAllDeclaration') &&
+      node.source?.type === 'Literal' &&
+      typeof node.source.value === 'string'
+    ) {
+      staticSpecs.push(node.source.value);
+    }
+  }
+  const walk = (node) => {
+    if (!node || typeof node !== 'object') return;
+    if (node.type === 'ImportExpression') {
+      const lit = node.source?.type === 'Literal' && typeof node.source.value === 'string'
+        ? node.source.value
+        : '<non-literal>';
+      dynamicSpecs.push(lit);
+    }
+    for (const key of Object.keys(node)) {
+      if (key === 'loc' || key === 'start' || key === 'end') continue;
+      const val = node[key];
+      if (Array.isArray(val)) {
+        for (const child of val) {
+          if (child && typeof child === 'object' && child.type) walk(child);
+        }
+      } else if (val && typeof val === 'object' && val.type) {
+        walk(val);
+      }
+    }
+  };
+  walk(ast);
+  return { staticSpecs, dynamicSpecs };
+}
+
+/**
+ * Computes the transitive ECMAScript module import closure rooted at `entryFilePath`
+ * and reports any bare third-party package specifiers, `node_modules` escapes,
+ * dynamic third-party imports, or missing relative imports.
+ */
+export function inspectStaticImportClosure(entryFilePath, rootDir = process.cwd(), { parsedByFile = null } = {}) {
+  const absRoot = path.resolve(rootDir);
+  const absEntry = path.resolve(absRoot, entryFilePath);
+  const visited = new Set();
+  const visitedFiles = [];
+  const builtinSpecifiers = new Set();
+  const bareThirdPartySpecifiers = [];
+  const dynamicThirdPartySpecifiers = [];
+  const missingRelativeImports = [];
+
+  const visitFile = (fp) => {
+    const resolvedFile = path.resolve(fp);
+    if (visited.has(resolvedFile)) return;
+    visited.add(resolvedFile);
+    const rel = path.relative(absRoot, resolvedFile).replace(/\\/g, '/');
+    visitedFiles.push(rel);
+    const info = parsedByFile?.get(resolvedFile) || parseModuleInfo(resolvedFile);
+    const { staticSpecs, dynamicSpecs } = collectAstImportSpecifiers(info.ast);
+    const dir = path.dirname(resolvedFile);
+
+    const inspectSpecifier = (spec, isDynamic) => {
+      const targetList = isDynamic ? dynamicThirdPartySpecifiers : bareThirdPartySpecifiers;
+      if (spec.startsWith('.')) {
+        const target = path.resolve(dir, spec);
+        if (/(?:^|\/)node_modules(?:\/|$)/i.test(target.replace(/\\/g, '/'))) {
+          targetList.push({ from: rel, specifier: spec });
+          return;
+        }
+        if (!fs.existsSync(target)) {
+          missingRelativeImports.push(`${rel} -> ${spec}`);
+          return;
+        }
+        visitFile(target);
+        return;
+      }
+      if (isBuiltin(spec)) {
+        builtinSpecifiers.add(spec);
+        return;
+      }
+      targetList.push({ from: rel, specifier: spec });
+    };
+
+    for (const spec of staticSpecs) inspectSpecifier(spec, false);
+    for (const spec of dynamicSpecs) inspectSpecifier(spec, true);
+  };
+
+  visitFile(absEntry);
+  return {
+    entry: path.relative(absRoot, absEntry).replace(/\\/g, '/'),
+    visitedFiles,
+    builtinSpecifiers: [...builtinSpecifiers].sort(),
+    bareThirdPartySpecifiers,
+    dynamicThirdPartySpecifiers,
+    missingRelativeImports,
+    ok:
+      bareThirdPartySpecifiers.length === 0 &&
+      dynamicThirdPartySpecifiers.length === 0 &&
+      missingRelativeImports.length === 0
   };
 }

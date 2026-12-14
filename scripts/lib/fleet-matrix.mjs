@@ -264,6 +264,16 @@ export function appendStepSummary(markdown, stepSummaryPath = process.env.GITHUB
   }
 }
 
+export function renderMarkdownTable(headers, rows, alignments = []) {
+  const alignToken = (a) => (a === 'center' ? ':---:' : (a === 'right' ? '---:' : ':---'));
+  const lines = [
+    `| ${headers.join(' | ')} |`,
+    `| ${headers.map((_, i) => alignToken(alignments[i])).join(' | ')} |`,
+    ...rows.map((cells) => `| ${cells.join(' | ')} |`)
+  ];
+  return `${lines.join('\n')}\n`;
+}
+
 /**
  * Renders a unicode terminal progress bar: `[████░░░░] 50.0% (5/10)`
  */

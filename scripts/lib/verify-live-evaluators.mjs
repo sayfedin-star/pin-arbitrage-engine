@@ -5,8 +5,7 @@
  * Markdown summary formatter, and optional InstaBox VM read-only diagnostics runner.
  */
 
-import { roundTo, toPositiveIntOrNull } from './fleet-matrix.mjs';
-import { renderMarkdownTable } from './fleet-runner.mjs';
+import { renderMarkdownTable, roundTo, toPositiveIntOrNull } from './fleet-matrix.mjs';
 
 export const BYTE_BUDGETS = Object.freeze({
   pulse24hMaxBytes: 900 * 1024, // 900 KiB (921,600 B)

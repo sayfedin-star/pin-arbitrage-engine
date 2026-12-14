@@ -29,6 +29,7 @@ import {
   resolveDynamicFleetWorkerCount,
   writeGitHubOutput,
   appendStepSummary,
+  renderMarkdownTable,
   renderProgressBar,
   parseCliFlags,
   parseOptionalWorkspaceId
@@ -46,6 +47,7 @@ export {
   resolveDynamicFleetWorkerCount,
   writeGitHubOutput,
   appendStepSummary,
+  renderMarkdownTable,
   renderProgressBar,
   parseCliFlags,
   parseOptionalWorkspaceId
@@ -232,16 +234,6 @@ export function formatFleetStatusBadge(env = {}) {
   return (stage1Result !== 'success' && stage1Result !== '')
     ? `🟡 **Partial Run (Stage 1 status: ${stage1Result})**`
     : '🟢 **Completed Successfully**';
-}
-
-export function renderMarkdownTable(headers, rows, alignments = []) {
-  const alignToken = (a) => (a === 'center' ? ':---:' : (a === 'right' ? '---:' : ':---'));
-  const lines = [
-    `| ${headers.join(' | ')} |`,
-    `| ${headers.map((_, i) => alignToken(alignments[i])).join(' | ')} |`,
-    ...rows.map((cells) => `| ${cells.join(' | ')} |`)
-  ];
-  return `${lines.join('\n')}\n`;
 }
 
 /**
