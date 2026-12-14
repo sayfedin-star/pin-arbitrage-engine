@@ -17,9 +17,10 @@ import {
 } from '../../src/modules/newborn/fleet-work-units.mjs';
 import { reapStaleNewbornRuns } from '../../src/modules/newborn/run-queue-state.mjs';
 import { parseStrictPositiveInt as parsePositiveInt } from '../../src/lib/validators.mjs';
+import { isPlainObject } from './fleet-matrix.mjs';
 import {
-  writeGitHubOutput,
   appendStepSummary,
+  emitFleetDispatchOutputs,
   DEFAULT_FLEET_WORKER_TOTAL,
   parseOptionalWorkspaceId
 } from './fleet-runner.mjs';
@@ -118,7 +119,7 @@ async function dispatchDbRunMode({ sql, wid, resolvedRunId, resolvedClusterId, p
     : (Array.isArray(runRow.seed_queries) && runRow.seed_queries.length > 0
       ? runRow.seed_queries
       : (parsedArgs.seedQueries || []));
-  const snapshot = runRow.config_snapshot && typeof runRow.config_snapshot === 'object' ? runRow.config_snapshot : {};
+  const snapshot = isPlainObject(runRow.config_snapshot) ? runRow.config_snapshot : {};
   const shardPlan = planNewbornFleetShards({
     runType: runRow.run_type || 'discovery',
     keywords: selectedKw,
@@ -277,20 +278,26 @@ export async function runNewbornFleetDispatch({ sql, parsedArgs, env = process.e
   }
 
   const { matrixTasks: rawMatrixTasks, skipReason, primarySchedule, totalWatchlistCount } = dispatchRes;
-  const { matrixTasks, matrixJson } = enforceCompactNewbornMatrix(rawMatrixTasks);
+  const { matrixTasks } = enforceCompactNewbornMatrix(rawMatrixTasks);
   const outputWorkspaceId = requestedMode === 'db_run'
     ? (targetWorkspaceIds[0] !== undefined ? String(targetWorkspaceIds[0]) : '')
     : (requestedWid !== null ? String(requestedWid) : (targetWorkspaceIds.length === 1 ? String(targetWorkspaceIds[0]) : 'all'));
   const schedule = primarySchedule || evaluateAutomationSchedule({}, new Date(nowMs));
   const watchlistCount = totalWatchlistCount;
 
-  await writeGitHubOutput('effective_mode', requestedMode, githubOutputPath);
-  await writeGitHubOutput('task_count', String(matrixTasks.length), githubOutputPath);
-  await writeGitHubOutput('matrix_tasks', matrixJson, githubOutputPath);
-  await writeGitHubOutput('skip_reason', skipReason, githubOutputPath);
-  await writeGitHubOutput('run_id', resolvedRunId ? String(resolvedRunId) : '', githubOutputPath);
-  await writeGitHubOutput('cluster_id', resolvedClusterId ? String(resolvedClusterId) : '', githubOutputPath);
-  await writeGitHubOutput('workspace_id', outputWorkspaceId, githubOutputPath);
+  await emitFleetDispatchOutputs({
+    mode: requestedMode,
+    modeKey: 'effective_mode',
+    matrixTasks,
+    githubOutputPath,
+    label: 'Newborn Stage-0 matrix_tasks',
+    extraOutputs: {
+      skip_reason: skipReason,
+      run_id: resolvedRunId ? String(resolvedRunId) : '',
+      cluster_id: resolvedClusterId ? String(resolvedClusterId) : '',
+      workspace_id: outputWorkspaceId
+    }
+  });
 
   if (stepSummaryPath) {
     let md = '## Newborn Breakout Hunter — Stage 0 Fleet Dispatcher\n\n';

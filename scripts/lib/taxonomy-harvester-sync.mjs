@@ -5,18 +5,22 @@
  * invalidation helpers extracted from `scripts/lib/taxonomy-harvester-core.mjs`.
  */
 
+import { jsonbParam } from '../../src/db/client.mjs';
+import { interestSlugPgExprSql } from '../../src/domain/interest-slug.mjs';
+import { toSafePrimitiveString } from '../../src/domain/normalizers.mjs';
+import { sanitizeHttpUrl } from '../../src/domain/wire-sanitizer.mjs';
 import { sleepAbortable } from '../../src/utils.mjs';
 import { redactSecrets } from '../../src/http/security-and-response.mjs';
+import { buildCanonicalTaxonomyChain } from '../../src/modules/keywords/taxonomy-service.mjs';
 import {
   getInterestTaxonomyCacheEntries,
   setInterestTaxonomyCacheBatch,
   invalidateTaxonomyCache,
   isPgProgrammingError
 } from '../../src/modules/keywords/trends-cache.mjs';
+import { toPositiveIntOrNull } from './fleet-matrix.mjs';
 import {
   resolveHarvestScopes,
-  syncMappedTaxonomyToDomainTables,
-  syncMappedTaxonomyBatchToDomainTables,
   queryFolderTaxonomyTotals,
   stampFolderTaxonomySyncMetadata
 } from './taxonomy-harvester-queries.mjs';
@@ -34,15 +38,97 @@ export async function flushCacheEntries(writeSql, cacheEntries, batchSize) {
   return written;
 }
 
+function buildDomainSyncPayload({ slug, term, mappedData, workspaceId = null } = {}) {
+  const interestId = toSafePrimitiveString(mappedData?.interest_id || mappedData?.id || '').trim() || null;
+  const rawVol = mappedData?.internal_search_count !== undefined ? mappedData.internal_search_count : mappedData?.search_volume;
+  const parsedVol = (rawVol !== null && rawVol !== undefined && !(typeof rawVol === 'string' && rawVol.trim() === '') && Number.isFinite(Number(rawVol)) && Number(rawVol) >= 0) ? Math.round(Number(rawVol)) : null;
+  const vol = (parsedVol === 0 && mappedData?.has_explicit_volume !== true) ? null : parsedVol;
+  const ideaUrl = sanitizeHttpUrl(toSafePrimitiveString(mappedData?.canonical_url || ''), { pinterestBase: true }) || null;
+  const rawCrumbs = Array.isArray(mappedData?.seo_breadcrumb_links) && mappedData.seo_breadcrumb_links.length > 0 ? mappedData.seo_breadcrumb_links : (Array.isArray(mappedData?.seo_breadcrumbs) ? mappedData.seo_breadcrumbs : []);
+  const chain = buildCanonicalTaxonomyChain(rawCrumbs, { keyword: mappedData?.name || term || '', interestId, searchVolume: vol });
+  const wid = toPositiveIntOrNull(workspaceId);
+  return { slug: String(slug || '').trim(), vol, interestId, ideaUrl, chain, wid };
+}
+
+async function syncMappedTaxonomyBatchToDomainTables(sql, mappedItems = [], { workspaceId = null } = {}) {
+  if (typeof sql !== 'function' || !Array.isArray(mappedItems) || mappedItems.length === 0) return { keywordsUpdated: 0, expansionsUpdated: 0 };
+  const bySlug = new Map();
+  for (const item of mappedItems) {
+    if (!item?.slug || !item?.mappedData) continue;
+    const p = buildDomainSyncPayload({ ...item, workspaceId: item.workspaceId ?? workspaceId });
+    if (p.slug) bySlug.set(p.slug, p);
+  }
+  if (bySlug.size === 0) return { keywordsUpdated: 0, expansionsUpdated: 0 };
+  const sorted = Array.from(bySlug.values()).sort((a, b) => (a.slug < b.slug ? -1 : a.slug > b.slug ? 1 : 0));
+  try {
+    if (sorted.length === 1) {
+      const p = sorted[0];
+      const chainParam = jsonbParam(sql, p.chain);
+      const kwSlugSql = interestSlugPgExprSql(sql, 'keyword');
+      const expSlugSql = interestSlugPgExprSql(sql, 'expanded_term');
+      const [kwRes, expRes] = await Promise.all([
+        sql`UPDATE tracked_keywords
+            SET search_volume = COALESCE(${p.vol}, search_volume), interest_id = COALESCE(${p.interestId}, interest_id),
+                seo_breadcrumbs = CASE WHEN ${p.chain.length > 0} THEN ${chainParam} ELSE seo_breadcrumbs END,
+                taxonomy_checked_at = NOW(), updated_at = NOW()
+            WHERE ${kwSlugSql} = ${p.slug}
+              AND (COALESCE(${p.vol}, search_volume) IS DISTINCT FROM search_volume OR COALESCE(${p.interestId}, interest_id) IS DISTINCT FROM interest_id
+                OR (CASE WHEN ${p.chain.length > 0} THEN ${chainParam} ELSE seo_breadcrumbs END) IS DISTINCT FROM seo_breadcrumbs
+                OR taxonomy_checked_at IS NULL OR taxonomy_checked_at <= NOW() - INTERVAL '15 minutes')
+            RETURNING id;`,
+        sql`UPDATE keyword_expansions
+            SET search_volume = COALESCE(${p.vol}, search_volume), interest_id = COALESCE(${p.interestId}, interest_id),
+                idea_url = COALESCE(${p.ideaUrl}, idea_url), has_taxonomy = TRUE, updated_at = NOW()
+            WHERE ${expSlugSql} = ${p.slug} AND (${p.wid}::int IS NULL OR workspace_id = ${p.wid})
+              AND (COALESCE(${p.vol}, search_volume) IS DISTINCT FROM search_volume OR COALESCE(${p.interestId}, interest_id) IS DISTINCT FROM interest_id
+                OR COALESCE(${p.ideaUrl}, idea_url) IS DISTINCT FROM idea_url OR has_taxonomy IS DISTINCT FROM TRUE)
+            RETURNING id;`
+      ]);
+      return { keywordsUpdated: Array.isArray(kwRes) ? kwRes.length : 0, expansionsUpdated: Array.isArray(expRes) ? expRes.length : 0 };
+    }
+    const kwRows = sorted.map((p) => ({ slug: p.slug, search_volume: p.vol, interest_id: p.interestId, seo_breadcrumbs: p.chain.length > 0 ? p.chain : null }));
+    const expRows = sorted.map((p) => ({ slug: p.slug, search_volume: p.vol, interest_id: p.interestId, idea_url: p.ideaUrl, workspace_id: p.wid }));
+    const kwSlugSql = interestSlugPgExprSql(sql, 'tk.keyword');
+    const expSlugSql = interestSlugPgExprSql(sql, 'ke.expanded_term');
+    const [kwRes, expRes] = await Promise.all([
+      sql`WITH incoming AS (
+            SELECT slug, search_volume, interest_id, seo_breadcrumbs
+            FROM jsonb_to_recordset(${jsonbParam(sql, kwRows)}) AS r(slug text, search_volume bigint, interest_id text, seo_breadcrumbs jsonb)
+          )
+          UPDATE tracked_keywords tk
+          SET search_volume = COALESCE(inc.search_volume, tk.search_volume), interest_id = COALESCE(inc.interest_id, tk.interest_id),
+              seo_breadcrumbs = CASE WHEN inc.seo_breadcrumbs IS NOT NULL AND jsonb_array_length(inc.seo_breadcrumbs) > 0 THEN inc.seo_breadcrumbs ELSE tk.seo_breadcrumbs END,
+              taxonomy_checked_at = NOW(), updated_at = NOW()
+          FROM incoming inc
+          WHERE ${kwSlugSql} = inc.slug
+            AND (COALESCE(inc.search_volume, tk.search_volume) IS DISTINCT FROM tk.search_volume OR COALESCE(inc.interest_id, tk.interest_id) IS DISTINCT FROM tk.interest_id
+              OR (CASE WHEN inc.seo_breadcrumbs IS NOT NULL AND jsonb_array_length(inc.seo_breadcrumbs) > 0 THEN inc.seo_breadcrumbs ELSE tk.seo_breadcrumbs END) IS DISTINCT FROM tk.seo_breadcrumbs
+              OR tk.taxonomy_checked_at IS NULL OR tk.taxonomy_checked_at <= NOW() - INTERVAL '15 minutes')
+          RETURNING tk.id;`,
+      sql`WITH incoming AS (
+            SELECT slug, search_volume, interest_id, idea_url, workspace_id
+            FROM jsonb_to_recordset(${jsonbParam(sql, expRows)}) AS r(slug text, search_volume bigint, interest_id text, idea_url text, workspace_id integer)
+          )
+          UPDATE keyword_expansions ke
+          SET search_volume = COALESCE(inc.search_volume, ke.search_volume), interest_id = COALESCE(inc.interest_id, ke.interest_id),
+              idea_url = COALESCE(inc.idea_url, ke.idea_url), has_taxonomy = TRUE, updated_at = NOW()
+          FROM incoming inc
+          WHERE ${expSlugSql} = inc.slug AND (inc.workspace_id IS NULL OR ke.workspace_id = inc.workspace_id)
+            AND (COALESCE(inc.search_volume, ke.search_volume) IS DISTINCT FROM ke.search_volume OR COALESCE(inc.interest_id, ke.interest_id) IS DISTINCT FROM ke.interest_id
+              OR COALESCE(inc.idea_url, ke.idea_url) IS DISTINCT FROM ke.idea_url OR ke.has_taxonomy IS DISTINCT FROM TRUE)
+          RETURNING ke.id;`
+    ]);
+    return { keywordsUpdated: Array.isArray(kwRes) ? kwRes.length : 0, expansionsUpdated: Array.isArray(expRes) ? expRes.length : 0 };
+  } catch (err) { if (isPgProgrammingError(err)) throw err; return { keywordsUpdated: 0, expansionsUpdated: 0 }; }
+}
+
 export async function flushDomainSyncItems(writeSql, mappedItems, { batchSize, workspaceId }) {
   let keywordsSynced = 0;
   let expansionsSynced = 0;
   const safeChunk = Math.max(1, Math.min(500, Math.trunc(Number(batchSize) || DEFAULT_BATCH_FLUSH_SIZE)));
   for (let i = 0; i < mappedItems.length; i += safeChunk) {
     const slice = mappedItems.slice(i, i + safeChunk);
-    const synced = slice.length === 1
-      ? await syncMappedTaxonomyToDomainTables(writeSql, slice[0])
-      : await syncMappedTaxonomyBatchToDomainTables(writeSql, slice, { workspaceId });
+    const synced = await syncMappedTaxonomyBatchToDomainTables(writeSql, slice, { workspaceId });
     keywordsSynced += Number(synced?.keywordsUpdated || 0);
     expansionsSynced += Number(synced?.expansionsUpdated || 0);
   }

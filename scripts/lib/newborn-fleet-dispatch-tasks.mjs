@@ -13,13 +13,11 @@ import {
 } from '../../src/modules/newborn/fleet-work-units.mjs';
 import {
   DEFAULT_FLEET_WORKER_TOTAL,
-  parseOptionalWorkspaceId
+  parseOptionalWorkspaceId,
+  shouldUseCompactMatrix,
+  enforceBoundedFleetMatrix
 } from './fleet-runner.mjs';
 import { formatOpaqueShardLabel } from '../../src/lib/ci-redaction.mjs';
-
-const COMPACT_NEWBORN_ITEM_THRESHOLD = 40;
-const COMPACT_NEWBORN_MATRIX_BYTES = 220 * 1024;
-const MAX_NEWBORN_MATRIX_BYTES = 256 * 1024;
 
 export async function resolveActiveWorkspaceIds(sql, requestedWorkspaceId = null) {
   if (requestedWorkspaceId !== null && requestedWorkspaceId !== undefined) {
@@ -101,7 +99,7 @@ function appendDiscoveryTasks({
   const discShards = Math.max(1, Math.min(DEFAULT_FLEET_WORKER_TOTAL, shardPlan.effectiveShards || 1));
   const hasInputs = queries.length > 0 || boards.length > 0 || (seedPinIds || []).length > 0;
   const totalInputItems = queries.length + boards.length + (seedPinIds || []).length;
-  const forceCompact = ciRedact || totalInputItems > COMPACT_NEWBORN_ITEM_THRESHOLD;
+  const forceCompact = ciRedact || shouldUseCompactMatrix({ itemCount: totalInputItems });
   const requiresStage1SurfacePlan = (
     shardPlan.strategy === 'multi_dimensional' ||
     shardPlan.strategy === 'seed_assets' ||
@@ -139,25 +137,17 @@ function appendDiscoveryTasks({
 }
 
 export function enforceCompactNewbornMatrix(matrixTasks = []) {
-  const tasks = Array.isArray(matrixTasks) ? matrixTasks : [];
-  let matrixJson = JSON.stringify(tasks);
-  if (Buffer.byteLength(matrixJson, 'utf8') >= COMPACT_NEWBORN_MATRIX_BYTES) {
-    const compacted = tasks.map((t) => ({
+  const { matrixTasks: tasks, matrixJson, compacted } = enforceBoundedFleetMatrix(matrixTasks, {
+    label: 'Newborn Stage-0 matrix_tasks',
+    compactFn: (list) => list.map((t) => ({
       ...t,
       query: '',
       boards: '',
       pin_ids: '',
       slice_inputs: Boolean(t.slice_inputs || t.query || t.boards || t.pin_ids)
-    }));
-    matrixJson = JSON.stringify(compacted);
-    if (Buffer.byteLength(matrixJson, 'utf8') >= MAX_NEWBORN_MATRIX_BYTES) {
-      throw new RangeError(
-        `Newborn Stage-0 matrix_tasks (${Buffer.byteLength(matrixJson, 'utf8')} B) exceeds GitHub Actions 256 KB limit.`
-      );
-    }
-    return { matrixTasks: compacted, matrixJson, compacted: true };
-  }
-  return { matrixTasks: tasks, matrixJson, compacted: false };
+    }))
+  });
+  return { matrixTasks: tasks, matrixJson, compacted };
 }
 
 export function buildWorkspaceFleetTasks({

@@ -51,11 +51,8 @@ jobs:
           key: ${{ runner.os }}-node22-nm-${{ hashFiles('package-lock.json', 'scripts/patch-postgres.mjs') }}
 
       - name: 3. Install dependencies & verify postgres patch
-        run: |
-          if [ "${{ steps.nm-cache.outputs.cache-hit }}" != "true" ]; then
-            npm ci --prefer-offline --no-audit --no-fund
-          fi
-          node scripts/patch-postgres.mjs
+        if: steps.nm-cache.outputs.cache-hit != 'true'
+        run: npm ci --prefer-offline --no-audit --no-fund
 
       - name: 4. Run syntax, template, 0-SCC DAG & ESLint checks (offline)
         env:
@@ -105,11 +102,8 @@ jobs:
           key: ${{ runner.os }}-node22-nm-${{ hashFiles('package-lock.json', 'scripts/patch-postgres.mjs') }}
 
       - name: 3. Install dependencies & verify postgres patch
-        run: |
-          if [ "${{ steps.nm-cache.outputs.cache-hit }}" != "true" ]; then
-            npm ci --prefer-offline --no-audit --no-fund
-          fi
-          node scripts/patch-postgres.mjs
+        if: steps.nm-cache.outputs.cache-hit != 'true'
+        run: npm ci --prefer-offline --no-audit --no-fund
 
       - name: 4. Verify turnkey pre-migration cookie script on empty DB + replay 001_clean_schema.sql (2 passes)
         env:

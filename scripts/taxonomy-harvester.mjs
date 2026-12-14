@@ -2,7 +2,7 @@
 /**
  * scripts/taxonomy-harvester.mjs
  *
- * Volume-Driven Dynamic 1..20 Runner Zero-Cookie Taxonomy Fleet CLI (`< 260 LOC`):
+ * Volume-Driven Dynamic 1..20 Runner Zero-Cookie Taxonomy Fleet CLI:
  * - `--stage0`: Plans due terms (ALL modes, `0` Pinterest HTTP scraping in Stage 0) and emits
  *   a bounded `< 220 KB` gzip+base64 manifest (or DB fallback) + `1..20` standalone (`<= 6` fan-out) shards.
  * - `--from-manifest`: Stage-1 shard worker (`0` discovery SQL when manifest present, `0` DB during HTTP, cache-only write).
@@ -11,6 +11,7 @@
 
 import { createSqlClient } from '../src/db/client.mjs';
 import { setDefaultDispatcher } from '../src/core/pinterest/client.mjs';
+import { clampInt, parseBoolFlag } from './lib/fleet-matrix.mjs';
 import {
   runFleetLifecycle,
   parseCliFlags,
@@ -18,7 +19,8 @@ import {
   resolveWorkerPartition,
   serializeFleetMatrixJson,
   writeGitHubOutput,
-  appendStepSummary
+  appendStepSummary,
+  renderMarkdownTable
 } from './lib/fleet-runner.mjs';
 import { collectShardedGlobalDueTerms } from './lib/taxonomy-harvester-queries.mjs';
 import {
@@ -36,36 +38,19 @@ import {
 
 const VALID_MODES = new Set(['scheduled_due', 'campaign_sync', 'keyword_sync', 'workspace_sync']);
 
-function parseOptionalPosInt(raw) {
+function parseOptionalBoundedInt(raw, minValue, label) {
   if (raw === undefined || raw === null) return null;
   const s = String(raw).trim();
   if (!s) return null;
-  if (!/^\d+$/.test(s)) throw new RangeError(`Expected positive integer, received "${raw}".`);
+  if (!/^\d+$/.test(s)) throw new RangeError(`Expected ${label}, received "${raw}".`);
   const n = Number(s);
-  if (!Number.isSafeInteger(n) || n <= 0) throw new RangeError(`Expected positive integer, received "${raw}".`);
+  if (!Number.isSafeInteger(n) || n < minValue) throw new RangeError(`Expected ${label}, received "${raw}".`);
   return n;
 }
 
-function parseOptionalNonNegInt(raw) {
-  if (raw === undefined || raw === null) return null;
-  const s = String(raw).trim();
-  if (!s) return null;
-  if (!/^\d+$/.test(s)) throw new RangeError(`Expected non-negative integer, received "${raw}".`);
-  const n = Number(s);
-  if (!Number.isSafeInteger(n) || n < 0) throw new RangeError(`Expected non-negative integer, received "${raw}".`);
-  return n;
-}
-
-function parseBoolFlag(raw, fallback = false) {
-  if (raw === undefined || raw === null || raw === '') return fallback;
-  if (typeof raw === 'boolean') return raw;
-  const s = String(raw).trim().toLowerCase();
-  return s === 'true' || s === '1' || s === 'yes';
-}
-
-function resolvePgPoolMax(env = process.env) {
-  return Math.max(1, Math.min(4, Number.parseInt(env?.PG_POOL_MAX || '1', 10) || 1));
-}
+const parseOptionalPosInt = (raw) => parseOptionalBoundedInt(raw, 1, 'positive integer');
+const parseOptionalNonNegInt = (raw) => parseOptionalBoundedInt(raw, 0, 'non-negative integer');
+const resolvePgPoolMax = (env = process.env) => clampInt(env?.PG_POOL_MAX, 1, 1, 4);
 
 async function withShortManagedSql(applicationName, taskFn) {
   const dbUrl = process.env.DATABASE_URL;
@@ -90,6 +75,10 @@ async function emitStage0Outputs({ dueCount, hasDue, ranInline, shardCount, shar
   await writeGitHubOutput('manifest_gz_b64', manifestGzB64 || '');
 }
 
+function appendMetricSummary(heading, rows) {
+  appendStepSummary(`### ${heading}\n\n${renderMarkdownTable(['Metric', 'Value'], rows)}\n`);
+}
+
 async function runStage0({ mode, workspaceId, folderId, keywordId, forceRefresh, maxTerms, triggerSource = '' }) {
   await runFleetLifecycle('taxonomy-harvester-stage0', async () => {
     const collected = await withShortManagedSql('pae-taxonomy-stage0', async (sql) => {
@@ -109,31 +98,32 @@ async function runStage0({ mode, workspaceId, folderId, keywordId, forceRefresh,
       await notifyVpsCacheInvalidate({ workspaceId, folderId });
       await emitStage0Outputs({ dueCount: 0, hasDue: false, ranInline: false, shardCount: 0, shards: [], manifestGzB64: '' });
       console.log(`[taxonomy-harvester:stage0] mode=${mode} due=0 strategy=noop scopes=${collected.scopes.length} skippedManual=${collected.skippedManual}`);
-      appendStepSummary(`### Zero-Cookie Taxonomy Stage 0 (No-Op)\n\n| Metric | Value |\n| --- | --- |\n| Mode | \`${mode}\` |\n| Due Terms | 0 (fresh skipped: ${collected.freshSkipped}) |\n| Strategy | \`noop\` (0 shards) |\n\n`);
+      appendMetricSummary('Zero-Cookie Taxonomy Stage 0 (No-Op)', [
+        ['Mode', `\`${mode}\``],
+        ['Due Terms', `0 (fresh skipped: ${collected.freshSkipped})`],
+        ['Strategy', '`noop` (0 shards)']
+      ]);
       return;
     }
 
     const { manifestGzB64, bytes: manifestBytes, dbFallback } = encodeHarvestManifestBounded(collected.shardDue);
     const capMax = String(triggerSource || process.env.TRIGGER_SOURCE || '').trim().toLowerCase() === 'fanout' ? 6 : 20;
     await emitStage0Outputs({
-      dueCount,
-      hasDue: true,
-      ranInline: false,
-      shardCount: shardPlan.shardCount,
-      shards: shardPlan.shards,
-      manifestGzB64
+      dueCount, hasDue: true, ranInline: false,
+      shardCount: shardPlan.shardCount, shards: shardPlan.shards, manifestGzB64
     });
     console.log(
       `[taxonomy-harvester:stage0] mode=${mode} due=${dueCount} strategy=sharded shards=${shardPlan.shardCount}/${capMax} ` +
       `trigger=${triggerSource || 'standalone'} manifestMode=${dbFallback ? 'db_fallback' : 'gzip_b64'} ` +
       `manifestBytes=${manifestBytes} scopes=${collected.scopes.length} skippedManual=${collected.skippedManual}`
     );
-    appendStepSummary(
-      `### Zero-Cookie Taxonomy Stage 0 (Sharded Fleet Plan)\n\n| Metric | Value |\n| --- | --- |\n` +
-      `| Mode | \`${mode}\` |\n| Active Scopes | ${collected.scopes.length} (skipped manual: ${collected.skippedManual}) |\n` +
-      `| Due Terms | ${dueCount} (fresh skipped: ${collected.freshSkipped}) |\n` +
-      `| Dynamic Shards | ${shardPlan.shardCount} / ${capMax} |\n| Compressed Manifest | ${dbFallback ? 'DB fallback (>= 220 KiB)' : `${(manifestGzB64.length / 1024).toFixed(1)} KiB`} |\n\n`
-    );
+    appendMetricSummary('Zero-Cookie Taxonomy Stage 0 (Sharded Fleet Plan)', [
+      ['Mode', `\`${mode}\``],
+      ['Active Scopes', `${collected.scopes.length} (skipped manual: ${collected.skippedManual})`],
+      ['Due Terms', `${dueCount} (fresh skipped: ${collected.freshSkipped})`],
+      ['Dynamic Shards', `${shardPlan.shardCount} / ${capMax}`],
+      ['Compressed Manifest', dbFallback ? 'DB fallback (>= 220 KiB)' : `${(manifestGzB64.length / 1024).toFixed(1)} KiB`]
+    ]);
   }, { requireDb: false, dbUrl: null, setDefaultDispatcher, worker: { defaultTotal: 1 }, skipStartupJitter: true });
 }
 
@@ -153,25 +143,19 @@ async function runFromManifest({ manifestGzB64, concurrency, partition, mode, wo
       sliceTotal = 1;
     }
     const summary = await harvestTermsFromManifest(manifestSource, {
-      workerIndex: sliceIndex,
-      workerTotal: sliceTotal,
-      concurrency,
-      signal,
+      workerIndex: sliceIndex, workerTotal: sliceTotal, concurrency, signal,
       withWriteSqlFn: async (writeCb) => withShortManagedSql(`pae-taxonomy-s${workerSlot}of${workerTotal}`, writeCb)
     });
     console.log(`[taxonomy-harvester:shard ${workerSlot}/${workerTotal}] Completed:`, JSON.stringify(summary));
-    appendStepSummary(
-      `### Zero-Cookie Taxonomy Shard ${workerSlot}/${workerTotal}\n\n| Metric | Value |\n| --- | --- |\n` +
-      `| Shard Share | ${summary.shard_due_count} / ${summary.manifest_total} (${manifestGzB64 ? '0 discovery SQL' : 'DB fallback slice'}) |\n` +
-      `| Harvested | ${summary.processed} (mapped: ${summary.mapped}, unmapped: ${summary.unmapped}, transient: ${summary.transient_errors}) |\n` +
-      `| Cache Upserted | ${summary.cache_written} (0 domain UPDATEs) |\n` +
-      `| Rate Limited | ${summary.rate_limited ? 'Yes (stopped early safely)' : 'No'} |\n` +
-      `| Duration | ${(summary.duration_ms / 1000).toFixed(1)}s |\n\n`
-    );
+    appendMetricSummary(`Zero-Cookie Taxonomy Shard ${workerSlot}/${workerTotal}`, [
+      ['Shard Share', `${summary.shard_due_count} / ${summary.manifest_total} (${manifestGzB64 ? '0 discovery SQL' : 'DB fallback slice'})`],
+      ['Harvested', `${summary.processed} (mapped: ${summary.mapped}, unmapped: ${summary.unmapped}, transient: ${summary.transient_errors})`],
+      ['Cache Upserted', `${summary.cache_written} (0 domain UPDATEs)`],
+      ['Rate Limited', summary.rate_limited ? 'Yes (stopped early safely)' : 'No'],
+      ['Duration', `${(summary.duration_ms / 1000).toFixed(1)}s`]
+    ]);
   }, {
-    requireDb: false,
-    dbUrl: null,
-    setDefaultDispatcher,
+    requireDb: false, dbUrl: null, setDefaultDispatcher,
     worker: { workerIndex: partition.workerIndex, workerTotal: partition.workerTotal, defaultTotal: 1 }
   });
 }
@@ -185,10 +169,8 @@ async function runFinalize({ manifestGzB64, mode, workspaceId, folderId, keyword
         const recentRows = await sql`
           SELECT filter_key AS slug
           FROM trends_cache
-          WHERE cache_kind = 'interest_taxonomy'
-            AND updated_at >= NOW() - INTERVAL '2 hours'
-          ORDER BY updated_at DESC
-          LIMIT 10000;
+          WHERE cache_kind = 'interest_taxonomy' AND updated_at >= NOW() - INTERVAL '2 hours'
+          ORDER BY updated_at DESC LIMIT 10000;
         `;
         slugs = (recentRows || []).map((r) => String(r.slug || '').trim()).filter(Boolean);
       }
@@ -196,12 +178,12 @@ async function runFinalize({ manifestGzB64, mode, workspaceId, folderId, keyword
     });
     await notifyVpsCacheInvalidate({ workspaceId, folderId });
     console.log('[taxonomy-harvester:finalize] Completed:', JSON.stringify(result));
-    appendStepSummary(
-      `### Zero-Cookie Taxonomy Stage 2 (Consolidated Finalize)\n\n| Metric | Value |\n| --- | --- |\n` +
-      `| Mode | \`${mode}\` |\n| Harvested Slugs Checked | ${result.slugs_checked} |\n` +
-      `| Domain Back-Sync | keywords: ${result.keywords_synced}, expansions: ${result.expansions_synced} |\n` +
-      `| Folders Stamped | ${result.folders_stamped} |\n\n`
-    );
+    appendMetricSummary('Zero-Cookie Taxonomy Stage 2 (Consolidated Finalize)', [
+      ['Mode', `\`${mode}\``],
+      ['Harvested Slugs Checked', result.slugs_checked],
+      ['Domain Back-Sync', `keywords: ${result.keywords_synced}, expansions: ${result.expansions_synced}`],
+      ['Folders Stamped', result.folders_stamped]
+    ]);
   }, { requireDb: false, dbUrl: null, worker: { defaultTotal: 1 }, skipStartupJitter: true });
 }
 
