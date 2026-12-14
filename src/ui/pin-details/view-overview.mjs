@@ -4,21 +4,23 @@
  * (`src/ui/pin-details/view-overview.mjs`, <= 340 LOC)
  */
 
+import { renderPdIcon } from '../shared/svg-icons.mjs';
+
 export function getPinDetailsOverviewHtml() {
   const okChip = 'inline-flex items-center gap-1.5 px-2.5 py-1 rounded-lg bg-emerald-50 text-emerald-700 border border-emerald-200 dark:bg-emerald-950/60 dark:text-emerald-400 dark:border-emerald-900 font-semibold';
   const warnChip = 'inline-flex items-center gap-1.5 px-2.5 py-1 rounded-lg chip-rose text-rose-600 dark:text-rose-400 border font-semibold';
-  const metaChip = 'inline-flex items-center gap-1 px-2.5 py-1 rounded-lg bg-slate-100 text-slate-700 border border-slate-200 dark:bg-slate-800 dark:text-slate-300 dark:border-slate-700 font-mono text-[11px]';
+  const metaChip = 'pae-badge rounded-lg px-2.5 py-1 font-mono text-[11px]';
   const tfOn = 'bg-slate-900 text-white dark:bg-slate-100 dark:text-slate-900 font-semibold shadow-2xs';
-  const tfOff = 'text-slate-600 dark:text-slate-400 hover:text-slate-900 dark:hover:text-white';
+  const tfOff = 'pae-muted hover:text-slate-900 dark:hover:text-white';
   return `
       <!-- Executive Status & Creative Card -->
-      <div class="p-5 sm:p-6 rounded-2xl border border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-900 space-y-4 shadow-xs">
+      <div class="pae-card p-5 sm:p-6 space-y-4">
 
         <!-- Semantic Green/Red Status Chips (Icon + Short Label, Zero-404 Canonical Link) -->
         <div class="flex items-center gap-2 flex-wrap text-xs">
           <template x-if="!dossier?.creative?.is_repin && dossier?.creative?.is_canonical_root !== false">
             <span class="${okChip}">
-              <svg class="w-3.5 h-3.5 shrink-0 pd-ic" aria-hidden="true"><use href="#pd-shield"/></svg>
+              ${renderPdIcon('shield')}
               <span>Original</span>
             </span>
           </template>
@@ -30,43 +32,43 @@ export function getPinDetailsOverviewHtml() {
               class="${warnChip} chip-rose-link transition pd-f"
               :title="canonicalHasDossier() ? ('Open canonical pin #' + canonicalPinId()) : ('Open canonical pin #' + canonicalPinId() + ' on Pinterest')"
             >
-              <svg class="w-3.5 h-3.5 shrink-0 pd-ic" aria-hidden="true"><use href="#pd-repeat"/></svg>
-              <span class="font-mono tabular-nums" x-text="'Repin · #' + canonicalPinId()"></span>
+              ${renderPdIcon('repeat')}
+              <span class="pae-num" x-text="'Repin · #' + canonicalPinId()"></span>
             </a>
           </template>
           <template x-if="(dossier?.creative?.is_repin || dossier?.creative?.is_canonical_root === false) && (isCanonicalRoot() || !canonicalPinId())">
             <span class="${warnChip}">
-              <svg class="w-3.5 h-3.5 shrink-0 pd-ic" aria-hidden="true"><use href="#pd-repeat"/></svg>
+              ${renderPdIcon('repeat')}
               <span>Repin</span>
             </span>
           </template>
 
           <template x-if="!dossier?.creative?.is_linkless && dossier?.creative?.destination_url">
             <span class="${okChip}">
-              <svg class="w-3.5 h-3.5 shrink-0 pd-ic" aria-hidden="true"><use href="#pd-link"/></svg>
+              ${renderPdIcon('link')}
               <span>Direct Link</span>
             </span>
           </template>
           <template x-if="dossier?.creative?.is_linkless || !dossier?.creative?.destination_url">
             <span class="${warnChip}">
-              <svg class="w-3.5 h-3.5 shrink-0 pd-ic" aria-hidden="true"><use href="#pd-unlink"/></svg>
+              ${renderPdIcon('unlink')}
               <span>Linkless</span>
             </span>
           </template>
 
           <template x-if="dossier?.seo?.is_indexed_google">
             <span class="${okChip}">
-              <svg class="w-3.5 h-3.5 shrink-0 pd-ic" aria-hidden="true"><use href="#pd-globe"/></svg>
+              ${renderPdIcon('globe')}
               <span>Google Indexed</span>
             </span>
           </template>
           <template x-if="dossier?.seo && !dossier.seo.is_indexed_google">
             <span class="${warnChip}">
-              <svg class="w-3.5 h-3.5 shrink-0 pd-ic" aria-hidden="true"><use href="#pd-ban"/></svg>
+              ${renderPdIcon('ban')}
               <span x-text="dossier?.seo?.noindex_reason ? ('Noindex · ' + dossier.seo.noindex_reason) : 'Not Indexed'"></span>
             </span>
           </template>
-          <template x-if="dossier?.creative?.is_deleted"><span class="${warnChip}"><svg class="w-3.5 h-3.5 shrink-0 pd-ic" aria-hidden="true"><use href="#pd-ban"/></svg><span>Removed · 404</span></span></template>
+          <template x-if="dossier?.creative?.is_deleted"><span class="${warnChip}">${renderPdIcon('ban')}<span>Removed · 404</span></span></template>
 
           <template x-if="dossier?.creative?.has_ai_disclosure"><span class="${metaChip}"><span>AI Disclosure</span></span></template>
           <template x-if="dossier?.creative?.is_carousel"><span class="${metaChip}"><span>Carousel</span></span></template>
@@ -75,7 +77,7 @@ export function getPinDetailsOverviewHtml() {
 
         <!-- Creative Title & Description -->
         <div class="space-y-2">
-          <h1 class="text-xl sm:text-2xl font-bold tracking-tight text-slate-900 dark:text-slate-100 leading-tight" x-text="decodeText(dossier?.creative?.title || ('Pin #' + pinId))"></h1>
+          <h1 class="text-xl sm:text-2xl font-bold tracking-tight pae-text leading-tight" x-text="decodeText(dossier?.creative?.title || ('Pin #' + pinId))"></h1>
           <template x-if="dossier?.creative?.description">
             <p class="text-sm text-slate-600 dark:text-slate-300 leading-relaxed font-sans font-normal" x-text="decodeText(dossier.creative.description)"></p>
           </template>
@@ -83,13 +85,13 @@ export function getPinDetailsOverviewHtml() {
 
         <!-- SEO Alt-Text Row -->
         <template x-if="dossier?.creative?.alt_text">
-          <div class="p-3.5 rounded-xl border border-slate-200 dark:border-slate-800 bg-slate-50/80 dark:bg-slate-950/60 flex items-start justify-between gap-3 text-xs">
+          <div class="pae-panel p-3.5 flex items-start justify-between gap-3 text-xs">
             <div class="space-y-1 min-w-0">
-              <div class="text-[10px] font-semibold uppercase tracking-wider text-slate-500 dark:text-slate-400">Image Alt-Text</div>
+              <div class="pae-th text-[10px]">Image Alt-Text</div>
               <p class="text-slate-700 dark:text-slate-200 font-sans leading-relaxed text-xs select-all" x-text="decodeText(dossier.creative.alt_text)"></p>
             </div>
-            <button type="button" @click="copyAltText()" class="px-2.5 py-1 rounded-lg border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-900 hover:bg-slate-100 dark:hover:bg-slate-800 text-slate-700 dark:text-slate-200 text-[11px] font-medium shrink-0 inline-flex items-center gap-1 cursor-pointer transition-colors pd-f">
-              <svg class="w-3 h-3 pd-ic" aria-hidden="true"><use href="#pd-copy"/></svg>
+            <button type="button" @click="copyAltText()" class="pae-btn px-2.5 py-1 rounded-lg text-[11px] shrink-0">
+              ${renderPdIcon('copy', 'w-3 h-3')}
               <span>Copy</span>
             </button>
           </div>
@@ -100,11 +102,11 @@ export function getPinDetailsOverviewHtml() {
           <div class="space-y-2 pt-1" data-testid="dominant-category-tree">
             <div class="flex items-center justify-between gap-2 flex-wrap">
               <nav aria-label="Pin category hierarchy breadcrumb" class="flex items-center gap-1 flex-wrap text-[11px]">
-                <span class="text-[10px] font-semibold uppercase tracking-wider text-slate-500 dark:text-slate-400 mr-1">Categories</span>
+                <span class="pae-th text-[10px] mr-1">Categories</span>
                 <button type="button" @click="pinTaxResetFilter()" :aria-current="!pinTaxTreeFilter ? 'page' : null" :class="!pinTaxTreeFilter ? 'bg-slate-900 text-white dark:bg-slate-100 dark:text-slate-900 font-semibold' : 'text-slate-600 dark:text-slate-400 hover:text-slate-900 dark:hover:text-white hover:bg-slate-100 dark:hover:bg-slate-800'" class="px-2 py-0.5 rounded-md transition cursor-pointer pd-f">All Categories</button>
                 <template x-for="crumb in pinTaxBreadcrumbs" :key="crumb.path">
                   <span class="inline-flex items-center gap-1">
-                    <svg class="w-3 h-3 text-slate-400 dark:text-slate-600 shrink-0 pd-ic" aria-hidden="true"><use href="#pd-chev-r"/></svg>
+                    ${renderPdIcon('chev-r', 'w-3 h-3 text-slate-400 dark:text-slate-600 shrink-0')}
                     <button type="button" @click="pinTaxJumpToBreadcrumb(crumb.path)" :aria-current="crumb.isCurrent ? 'page' : null" :class="crumb.isCurrent ? 'bg-slate-900 text-white dark:bg-slate-100 dark:text-slate-900 font-semibold' : 'text-slate-700 dark:text-slate-300 hover:bg-slate-100 dark:hover:bg-slate-800'" class="px-2 py-0.5 rounded-md transition max-w-[180px] truncate cursor-pointer pd-f" x-text="crumb.name"></button>
                   </span>
                 </template>
@@ -116,16 +118,16 @@ export function getPinDetailsOverviewHtml() {
               <template x-for="cap in pinTaxBubbles" :key="cap.path">
                 <button type="button" @click="pinTaxClickBubble(cap)" :aria-pressed="pinTaxTreeFilter === cap.path ? 'true' : 'false'" :title="cap.path" :class="pinTaxTreeFilter === cap.path ? 'bg-slate-900 text-white border-slate-900 dark:bg-slate-100 dark:text-slate-900 dark:border-slate-100' : 'bg-slate-50 dark:bg-slate-950/70 text-slate-800 dark:text-slate-200 border-slate-200 dark:border-slate-700 hover:border-slate-400 dark:hover:border-slate-500 hover:bg-slate-100 dark:hover:bg-slate-800'" class="px-3 py-1.5 rounded-full text-xs border transition inline-flex items-center gap-1.5 cursor-pointer pd-f">
                   <span class="font-semibold truncate max-w-[190px]" x-text="cap.name"></span>
-                  <span class="text-[10.5px] font-mono tabular-nums opacity-75" x-text="formatPinTaxTagCount(cap.tag_count)"></span>
-                  <span class="text-[10.5px] font-mono tabular-nums opacity-75" aria-hidden="true">&middot;</span>
-                  <span class="text-[10.5px] font-mono tabular-nums opacity-85" x-text="formatPinTaxBubbleVol(cap)"></span>
+                  <span class="text-[10.5px] pae-num opacity-75" x-text="formatPinTaxTagCount(cap.tag_count)"></span>
+                  <span class="text-[10.5px] pae-num opacity-75" aria-hidden="true">&middot;</span>
+                  <span class="text-[10.5px] pae-num opacity-85" x-text="formatPinTaxBubbleVol(cap)"></span>
                   <template x-if="(cap.child_count || 0) > 0">
-                    <svg class="w-3 h-3 opacity-60 shrink-0 pd-ic" aria-hidden="true"><use href="#pd-chev-r"/></svg>
+                    ${renderPdIcon('chev-r', 'w-3 h-3 opacity-60 shrink-0')}
                   </template>
                 </button>
               </template>
             </div>
-            <p x-show="pinTaxTreeFilter && pinTaxBubbles.length === 0" class="text-[11px] text-slate-500 dark:text-slate-400">
+            <p x-show="pinTaxTreeFilter && pinTaxBubbles.length === 0" class="text-[11px] pae-muted">
               Leaf category &mdash; filtering Vision Tags and Volume inspection below.
             </p>
           </div>
@@ -135,9 +137,9 @@ export function getPinDetailsOverviewHtml() {
         <div class="space-y-2 pt-1" data-testid="pin-vision-tags-section">
           <div class="flex items-center justify-between gap-2 flex-wrap">
             <div class="flex items-center gap-2 flex-wrap">
-              <span class="text-[10px] font-semibold uppercase tracking-wider text-slate-500 dark:text-slate-400">Vision Tags</span>
-              <span class="inline-flex items-center px-1.5 py-0.5 rounded-md text-[10px] font-mono tabular-nums bg-slate-100 dark:bg-slate-800 border border-slate-200 dark:border-slate-700 text-slate-700 dark:text-slate-300" x-text="pinTaxTreeFilter ? (visibleLiveTags().length + ' / ' + activeLiveTags().length) : activeLiveTags().length"></span>
-              <span data-testid="pin-vision-stage1-status" class="text-[10.5px] font-mono tabular-nums text-slate-500 dark:text-slate-400" x-text="formatVisionTagsStage1Status()"></span>
+              <span class="pae-th text-[10px]">Vision Tags</span>
+              <span class="pae-badge rounded-md px-1.5 text-[10px] pae-num" x-text="pinTaxTreeFilter ? (visibleLiveTags().length + ' / ' + activeLiveTags().length) : activeLiveTags().length"></span>
+              <span data-testid="pin-vision-stage1-status" class="text-[10.5px] pae-num pae-muted" x-text="formatVisionTagsStage1Status()"></span>
             </div>
             <div class="flex items-center gap-1.5 flex-wrap">
               <button
@@ -145,10 +147,10 @@ export function getPinDetailsOverviewHtml() {
                 @click="recheckPinAnnotations()"
                 :disabled="isRecheckingAnnotations"
                 data-testid="pin-recheck-annotations-btn"
-                class="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-lg border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-800 hover:bg-slate-100 dark:hover:bg-slate-700 text-slate-700 dark:text-slate-200 text-[11px] font-semibold transition-colors whitespace-nowrap shrink-0 cursor-pointer disabled:opacity-50 pd-f"
+                class="pae-btn px-2.5 py-1 rounded-lg text-[11px] font-semibold whitespace-nowrap shrink-0 disabled:opacity-50"
                 title="Fetch live Pinterest PinResource visual annotations without altering daily save snapshots"
               >
-                <svg class="w-3 h-3 shrink-0 pd-ic" :class="isRecheckingAnnotations ? 'animate-spin' : ''" aria-hidden="true"><use href="#pd-refresh"/></svg>
+                ${renderPdIcon('refresh', 'w-3 h-3 shrink-0', ':class="isRecheckingAnnotations ? \'animate-spin\' : \'\'"')}
                 <span x-text="isRecheckingAnnotations ? 'Checking...' : (activeLiveTags().length > 0 ? 'Re-check Annotations' : 'Fetch Annotations')"></span>
               </button>
               <template x-if="activeLiveTags().length > 0">
@@ -157,12 +159,12 @@ export function getPinDetailsOverviewHtml() {
                   @click="toggleAnnotationsIntel()"
                   :aria-expanded="annotationsIntelOpen ? 'true' : 'false'"
                   aria-controls="annotations-intel-panel"
-                  class="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-lg border text-[11px] font-semibold transition-colors whitespace-nowrap shrink-0 cursor-pointer pd-f"
-                  :class="annotationsIntelOpen ? 'bg-slate-900 text-white border-slate-900 dark:bg-slate-100 dark:text-slate-900 dark:border-slate-100' : 'bg-slate-50 text-slate-700 border-slate-200 hover:bg-slate-100 dark:bg-slate-800 dark:text-slate-200 dark:border-slate-700 dark:hover:bg-slate-700'"
+                  class="pae-btn px-2.5 py-1 rounded-lg text-[11px] font-semibold whitespace-nowrap shrink-0"
+                  :class="annotationsIntelOpen ? 'bg-slate-900 text-white border-slate-900 dark:bg-slate-100 dark:text-slate-900 dark:border-slate-100' : ''"
                   title="Inspect search volume and taxonomy tree"
                 >
                   <span x-text="'Inspect Volume & Taxonomy (' + visibleLiveTags().length + ')'"></span>
-                  <svg class="w-3.5 h-3.5 transition-transform duration-150 pd-ic" :class="annotationsIntelOpen ? 'rotate-180' : ''" aria-hidden="true"><use href="#pd-chev-d"/></svg>
+                  ${renderPdIcon('chev-d', 'w-3.5 h-3.5 transition-transform duration-150', ':class="annotationsIntelOpen ? \'rotate-180\' : \'\'"')}
                 </button>
               </template>
             </div>
@@ -171,20 +173,20 @@ export function getPinDetailsOverviewHtml() {
           <template x-if="activeLiveTags().length > 0">
             <div class="flex items-center gap-1.5 flex-wrap">
               <template x-for="tag in visibleLiveTags()" :key="tag.name">
-                <span class="px-2 py-0.5 rounded-md text-[11px] font-medium bg-slate-100 dark:bg-slate-800 border border-slate-200 dark:border-slate-700 text-slate-700 dark:text-slate-300" x-text="decodeText(tag.name)"></span>
+                <span class="pae-badge rounded-md" x-text="decodeText(tag.name)"></span>
               </template>
               <template x-if="pinTaxTreeFilter && visibleLiveTags().length === 0">
-                <span class="text-[11px] text-slate-500 dark:text-slate-400">No vision tags matched this category branch.</span>
+                <span class="text-[11px] pae-muted">No vision tags matched this category branch.</span>
               </template>
             </div>
           </template>
           <template x-if="activeLiveTags().length === 0">
-            <div class="p-3 rounded-xl border border-dashed border-slate-200 dark:border-slate-800 bg-slate-50/70 dark:bg-slate-950/50 text-[11px] text-slate-500 dark:text-slate-400 flex items-center justify-between gap-2 flex-wrap">
+            <div class="pae-panel border-dashed p-3 text-[11px] pae-muted flex items-center justify-between gap-2 flex-wrap">
               <span>No Vision Tags recorded yet for this pin. Use Fetch Annotations to run a zero-cookie PinResource check without altering daily save history.</span>
             </div>
           </template>
 
-          <div id="annotations-intel-panel" x-show="annotationsIntelOpen && activeLiveTags().length > 0" class="mt-2 rounded-xl border border-slate-200 dark:border-slate-800 bg-slate-50/70 dark:bg-slate-950/60 overflow-hidden" x-cloak>
+          <div id="annotations-intel-panel" x-show="annotationsIntelOpen && activeLiveTags().length > 0" class="pae-panel mt-2 overflow-hidden" x-cloak>
             <div x-show="annotationsIntelLoading" class="p-3.5 space-y-2.5 animate-pulse" aria-busy="true" aria-label="Loading annotations intelligence">
               <div class="h-4 w-48 rounded bg-slate-200 dark:bg-slate-800"></div>
               <div class="h-8 w-full rounded bg-slate-200/70 dark:bg-slate-800/70"></div>
@@ -193,26 +195,26 @@ export function getPinDetailsOverviewHtml() {
 
             <div x-show="!annotationsIntelLoading && annotationsIntelError" class="p-4 flex items-center justify-between gap-3 text-xs">
               <span class="text-slate-700 dark:text-slate-300 truncate" x-text="annotationsIntelError"></span>
-              <button type="button" @click="loadAnnotationsIntel(true)" class="px-2.5 py-1 rounded-lg border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-900 hover:bg-slate-100 dark:hover:bg-slate-800 text-slate-700 dark:text-slate-200 text-[11px] font-semibold cursor-pointer">Retry</button>
+              <button type="button" @click="loadAnnotationsIntel(true)" class="pae-btn px-2.5 py-1 rounded-lg text-[11px] font-semibold">Retry</button>
             </div>
 
             <div x-show="!annotationsIntelLoading && !annotationsIntelError && annotationsIntelData">
-              <div class="px-3.5 py-2.5 flex items-center justify-between gap-3 flex-wrap border-b border-slate-200 dark:border-slate-800 bg-slate-50 dark:bg-slate-900">
+              <div class="px-3.5 py-2.5 flex items-center justify-between gap-3 flex-wrap border-b pae-border bg-slate-50 dark:bg-slate-900">
                 <div class="flex items-center gap-2 text-xs flex-wrap">
-                  <span class="text-[11px] font-medium text-slate-500 dark:text-slate-400">Total Search Volume</span>
-                  <span class="font-mono tabular-nums font-bold text-sm text-slate-900 dark:text-slate-100" x-text="formatNumber(pinTaxFilteredIntelVolume())"></span>
+                  <span class="text-[11px] font-medium pae-muted">Total Search Volume</span>
+                  <span class="pae-num font-bold text-sm pae-text" x-text="formatNumber(pinTaxFilteredIntelVolume())"></span>
                   <span class="text-slate-400 dark:text-slate-600" aria-hidden="true">·</span>
-                  <span class="font-mono tabular-nums text-[11px] text-slate-500 dark:text-slate-400" x-text="formatAnnotationsIntelSummary()"></span>
+                  <span class="pae-num text-[11px] pae-muted" x-text="formatAnnotationsIntelSummary()"></span>
                 </div>
                 <div class="flex items-center gap-1.5 shrink-0">
-                  <button type="button" @click="copyAllAnnotations()" class="px-2.5 py-1 rounded-lg border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-800 hover:bg-slate-100 dark:hover:bg-slate-700 text-slate-700 dark:text-slate-200 text-[11px] font-medium cursor-pointer">Copy All</button>
-                  <button type="button" @click="loadAnnotationsIntel(true)" :disabled="annotationsIntelLoading" class="px-2 py-1 rounded-lg border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-800 hover:bg-slate-100 dark:hover:bg-slate-700 text-slate-600 dark:text-slate-300 text-[11px] font-medium cursor-pointer disabled:opacity-50">Refresh</button>
+                  <button type="button" @click="copyAllAnnotations()" class="pae-btn px-2.5 py-1 rounded-lg text-[11px]">Copy All</button>
+                  <button type="button" @click="loadAnnotationsIntel(true)" :disabled="annotationsIntelLoading" class="pae-btn px-2 py-1 rounded-lg text-[11px] disabled:opacity-50">Refresh</button>
                 </div>
               </div>
 
               <div class="overflow-x-auto">
                 <table class="w-full text-left text-[11.5px] border-collapse">
-                  <thead class="bg-slate-100/70 dark:bg-slate-900 border-b border-slate-200 dark:border-slate-800 text-[10px] font-semibold uppercase tracking-wider text-slate-500 dark:text-slate-400">
+                  <thead class="bg-slate-100/70 dark:bg-slate-900 border-b pae-border pae-th text-[10px]">
                     <tr>
                       <th class="px-3 py-2 font-semibold whitespace-nowrap">Annotation</th>
                       <th class="px-3 py-2 font-semibold text-right whitespace-nowrap">Search Volume</th>
@@ -223,8 +225,8 @@ export function getPinDetailsOverviewHtml() {
                   <tbody class="divide-y divide-slate-200/70 dark:divide-slate-800 bg-white dark:bg-slate-900">
                     <template x-for="row in filteredAnnotationsIntelRows()" :key="row.annotation + '_' + (row.annotation_id || '')">
                       <tr class="hover:bg-slate-50 dark:hover:bg-slate-800/60 transition-colors">
-                        <td class="px-3 py-2 font-medium text-slate-900 dark:text-slate-100 whitespace-nowrap max-w-[240px] truncate" x-text="decodeText(row.annotation)"></td>
-                        <td class="px-3 py-2 text-right font-mono tabular-nums font-semibold whitespace-nowrap">
+                        <td class="px-3 py-2 font-medium pae-text whitespace-nowrap max-w-[240px] truncate" x-text="decodeText(row.annotation)"></td>
+                        <td class="px-3 py-2 text-right pae-num font-semibold whitespace-nowrap">
                           <span :class="(row.search_volume !== null && row.search_volume !== undefined) ? 'text-slate-900 dark:text-slate-100' : 'text-slate-500 dark:text-slate-400'" x-text="(row.search_volume !== null && row.search_volume !== undefined) ? formatNumber(row.search_volume) : formatPinTaxVolume(row.search_volume, row.taxonomy_status, Boolean(row.is_standalone || row.category_tree_text || (Array.isArray(row.category_tree) && row.category_tree.length) || row.mapped))"></span>
                         </td>
                         <td class="px-3 py-2 text-[11px] text-slate-600 dark:text-slate-300 leading-snug break-words">
@@ -232,22 +234,22 @@ export function getPinDetailsOverviewHtml() {
                             <span x-text="row.category_tree_text || row.category_tree.join(' > ')"></span>
                           </template>
                           <template x-if="!(row.category_tree_text || (Array.isArray(row.category_tree) && row.category_tree.length)) && row.is_standalone">
-                            <a :href="safeUrl(row.standalone_url || row.link)" target="_blank" rel="noopener noreferrer" class="inline-flex items-center gap-1 px-2 py-0.5 rounded-md text-[10px] font-semibold bg-slate-100 dark:bg-slate-800 text-slate-700 dark:text-slate-300 border border-slate-200 dark:border-slate-700 hover:bg-slate-200 dark:hover:bg-slate-700 transition-colors pd-f" title="Standalone Pinterest Interest">Standalone</a>
+                            <a :href="safeUrl(row.standalone_url || row.link)" target="_blank" rel="noopener noreferrer" class="pae-badge rounded-md text-[10px] font-semibold hover:bg-slate-200 dark:hover:bg-slate-700 transition-colors pd-f" title="Standalone Pinterest Interest">Standalone</a>
                           </template>
                           <template x-if="!(row.category_tree_text || (Array.isArray(row.category_tree) && row.category_tree.length)) && !row.is_standalone">
-                            <span class="text-slate-500 dark:text-slate-400">&mdash;</span>
+                            <span class="pae-muted">&mdash;</span>
                           </template>
                         </td>
                         <td class="px-3 py-2 text-right whitespace-nowrap">
                           <a :href="safeUrl(row.link)" target="_blank" rel="noopener noreferrer" class="inline-flex items-center justify-center w-6 h-6 rounded-md text-slate-600 dark:text-slate-300 hover:bg-slate-100 dark:hover:bg-slate-800 transition-colors" :aria-label="'Open ' + row.annotation + ' on Pinterest Ideas'">
-                            <svg class="w-3.5 h-3.5 shrink-0 pd-ic" aria-hidden="true"><use href="#pd-ext"/></svg>
+                            ${renderPdIcon('ext')}
                           </a>
                         </td>
                       </tr>
                     </template>
                     <template x-if="filteredAnnotationsIntelRows().length === 0">
                       <tr>
-                        <td colspan="4" class="px-3 py-4 text-center text-xs text-slate-500 dark:text-slate-400" x-text="pinTaxTreeFilter ? 'No inspected annotations match the selected category branch.' : 'No stored annotations available to inspect for this pin.'"></td>
+                        <td colspan="4" class="px-3 py-4 text-center text-xs pae-muted" x-text="pinTaxTreeFilter ? 'No inspected annotations match the selected category branch.' : 'No stored annotations available to inspect for this pin.'"></td>
                       </tr>
                     </template>
                   </tbody>
@@ -259,46 +261,46 @@ export function getPinDetailsOverviewHtml() {
       </div>
 
       <!-- 5-Cell Integrated Telemetry Ribbon -->
-      <div class="rounded-2xl border border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-900 shadow-xs overflow-hidden">
+      <div class="pae-card overflow-hidden">
         <div class="grid grid-cols-2 lg:grid-cols-5 divide-y lg:divide-y-0 lg:divide-x divide-slate-200 dark:divide-slate-800">
           <div class="p-4 flex flex-col justify-between min-w-0 overflow-hidden">
-            <div class="text-[10.5px] font-semibold uppercase tracking-wider text-slate-500 dark:text-slate-400">Total Saves</div>
+            <div class="pae-th text-[10.5px]">Total Saves</div>
             <div class="mt-2 min-w-0">
-              <div class="text-2xl font-bold font-mono tabular-nums text-slate-900 dark:text-slate-100 truncate" x-text="formatNumber(dossier?.creative?.save_count)"></div>
+              <div class="text-2xl font-bold pae-num pae-text truncate" x-text="formatNumber(dossier?.creative?.save_count)"></div>
               <div class="mt-1">
-                <span class="inline-flex items-center px-1.5 py-0.5 rounded text-[10.5px] font-mono tabular-nums font-semibold" :class="isPositive24hGain() ? 'bg-emerald-50 text-emerald-700 dark:bg-emerald-950/60 dark:text-emerald-400' : 'text-slate-500 dark:text-slate-400 px-0'" x-text="format24hSaveDelta()"></span>
+                <span class="inline-flex items-center px-1.5 py-0.5 rounded text-[10.5px] pae-num font-semibold" :class="isPositive24hGain() ? 'bg-emerald-50 text-emerald-700 dark:bg-emerald-950/60 dark:text-emerald-400' : 'text-slate-500 dark:text-slate-400 px-0'" x-text="format24hSaveDelta()"></span>
               </div>
             </div>
           </div>
           <div class="p-4 flex flex-col justify-between min-w-0 overflow-hidden">
-            <div class="text-[10.5px] font-semibold uppercase tracking-wider text-slate-500 dark:text-slate-400">Daily Velocity</div>
+            <div class="pae-th text-[10.5px]">Daily Velocity</div>
             <div class="mt-2 min-w-0">
               <div class="flex flex-wrap items-baseline gap-1.5 min-w-0">
-                <span class="font-bold font-mono tabular-nums leading-tight max-w-full truncate" :class="(getLive24hVelocityNum() !== null && getLive24hVelocityNum() > 0) ? 'px-1.5 py-0.5 rounded-md bg-emerald-50 text-emerald-700 dark:bg-emerald-950/60 dark:text-emerald-400 text-lg xl:text-xl' : 'text-2xl text-slate-900 dark:text-slate-100'" x-text="formatLive24hVelocity()"></span>
-                <span class="text-[10px] text-slate-500 dark:text-slate-400 font-mono shrink-0" x-text="isSingleDayBaseline() ? 'Day 1' : '24h'"></span>
+                <span class="font-bold pae-num leading-tight max-w-full truncate" :class="(getLive24hVelocityNum() !== null && getLive24hVelocityNum() > 0) ? 'px-1.5 py-0.5 rounded-md bg-emerald-50 text-emerald-700 dark:bg-emerald-950/60 dark:text-emerald-400 text-lg xl:text-xl' : 'text-2xl text-slate-900 dark:text-slate-100'" x-text="formatLive24hVelocity()"></span>
+                <span class="text-[10px] pae-muted font-mono shrink-0" x-text="isSingleDayBaseline() ? 'Day 1' : '24h'"></span>
               </div>
-              <div class="text-[10.5px] text-slate-500 dark:text-slate-400 font-mono tabular-nums mt-1 truncate" x-text="formatLifetimeVelocityCaption()"></div>
+              <div class="text-[10.5px] pae-muted pae-num mt-1 truncate" x-text="formatLifetimeVelocityCaption()"></div>
             </div>
           </div>
           <div class="p-4 flex flex-col justify-between min-w-0 overflow-hidden">
-            <div class="text-[10.5px] font-semibold uppercase tracking-wider text-slate-500 dark:text-slate-400">Total Repins</div>
+            <div class="pae-th text-[10.5px]">Total Repins</div>
             <div class="mt-2 min-w-0">
-              <div class="text-2xl font-bold font-mono tabular-nums text-slate-900 dark:text-slate-100 truncate" x-text="formatNumber(dossier?.creative?.repin_count)"></div>
-              <div class="text-[10.5px] text-slate-500 dark:text-slate-400 font-mono tabular-nums mt-1 truncate" x-text="formatViralityRatio()"></div>
+              <div class="text-2xl font-bold pae-num pae-text truncate" x-text="formatNumber(dossier?.creative?.repin_count)"></div>
+              <div class="text-[10.5px] pae-muted pae-num mt-1 truncate" x-text="formatViralityRatio()"></div>
             </div>
           </div>
           <div class="p-4 flex flex-col justify-between min-w-0 overflow-hidden">
-            <div class="text-[10.5px] font-semibold uppercase tracking-wider text-slate-500 dark:text-slate-400">Best SERP Rank</div>
+            <div class="pae-th text-[10.5px]">Best SERP Rank</div>
             <div class="mt-2 min-w-0">
-              <div class="text-2xl font-bold font-mono tabular-nums text-slate-900 dark:text-slate-100 truncate" x-text="getBestRankDisplay()"></div>
-              <div class="text-[10.5px] text-slate-500 dark:text-slate-400 font-mono tabular-nums mt-1 truncate" x-text="getSerpFootprintSummary()"></div>
+              <div class="text-2xl font-bold pae-num pae-text truncate" x-text="getBestRankDisplay()"></div>
+              <div class="text-[10.5px] pae-muted pae-num mt-1 truncate" x-text="getSerpFootprintSummary()"></div>
             </div>
           </div>
           <div class="col-span-2 lg:col-span-1 p-4 flex flex-col justify-between min-w-0 overflow-hidden">
-            <div class="text-[10.5px] font-semibold uppercase tracking-wider text-slate-500 dark:text-slate-400">Total Engagement</div>
+            <div class="pae-th text-[10.5px]">Total Engagement</div>
             <div class="mt-2 min-w-0">
-              <div class="text-2xl font-bold font-mono tabular-nums text-slate-900 dark:text-slate-100 truncate" x-text="formatNumber(totalEngagementScore())"></div>
-              <div class="text-[10.5px] text-slate-500 dark:text-slate-400 font-mono tabular-nums mt-1 leading-snug">
+              <div class="text-2xl font-bold pae-num pae-text truncate" x-text="formatNumber(totalEngagementScore())"></div>
+              <div class="text-[10.5px] pae-muted pae-num mt-1 leading-snug">
                 <span x-text="formatNumber(totalReactions())"></span> reactions ·
                 <span x-text="formatNumber(totalComments())"></span> comments ·
                 <span x-text="formatNumber(totalShares())"></span> shares
@@ -309,18 +311,18 @@ export function getPinDetailsOverviewHtml() {
       </div>
 
       <!-- Slate Monochrome Performance Trajectory -->
-      <div class="p-5 sm:p-6 rounded-2xl border border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-900 space-y-4 shadow-xs">
+      <div class="pae-card p-5 sm:p-6 space-y-4">
         <div class="flex flex-col sm:flex-row sm:items-center justify-between gap-3">
           <div>
             <div class="text-xs font-semibold uppercase tracking-wider text-slate-700 dark:text-slate-300">Performance Trajectory</div>
-            <div class="text-[11px] text-slate-500 dark:text-slate-400 mt-0.5">Historical daily save progression and velocity across tracked snapshots.</div>
+            <div class="text-[11px] pae-muted mt-0.5">Historical daily save progression and velocity across tracked snapshots.</div>
           </div>
           <div class="flex items-center gap-2 flex-wrap">
-            <div class="flex items-center p-0.5 rounded-xl border border-slate-200 dark:border-slate-800 bg-slate-100 dark:bg-slate-950 text-[11px] font-mono">
+            <div class="flex items-center p-0.5 rounded-xl border pae-border bg-slate-100 dark:bg-slate-950 text-[11px] font-mono">
               <button type="button" @click="chartMetric = 'saves'" class="px-2.5 py-1 rounded-lg transition cursor-pointer pd-f" :class="chartMetric === 'saves' ? '${tfOn}' : '${tfOff}'">Saves</button>
               <button type="button" @click="chartMetric = 'velocity'" class="px-2.5 py-1 rounded-lg transition cursor-pointer pd-f" :class="chartMetric === 'velocity' ? '${tfOn}' : '${tfOff}'">Velocity</button>
             </div>
-            <div class="flex items-center p-0.5 rounded-xl border border-slate-200 dark:border-slate-800 bg-slate-100 dark:bg-slate-950 text-[11px] font-mono">
+            <div class="flex items-center p-0.5 rounded-xl border pae-border bg-slate-100 dark:bg-slate-950 text-[11px] font-mono">
               <template x-for="tf in [['7d','7D'],['15d','15D'],['30d','30D'],['all','ALL']]" :key="tf[0]">
                 <button type="button" @click="chartTimeframe = tf[0]" class="px-2.5 py-1 rounded-lg transition cursor-pointer pd-f" :class="chartTimeframe === tf[0] ? '${tfOn}' : '${tfOff}'" x-text="tf[1]"></button>
               </template>
@@ -328,7 +330,7 @@ export function getPinDetailsOverviewHtml() {
           </div>
         </div>
 
-        <div class="relative w-full h-44 bg-slate-50/70 dark:bg-slate-950/60 rounded-xl border border-slate-200/80 dark:border-slate-800 p-2 flex items-center justify-center overflow-hidden">
+        <div class="pae-panel relative w-full h-44 p-2 flex items-center justify-center overflow-hidden">
           <template x-if="computeChartPoints().length >= 2">
             <div class="relative w-full h-full">
               <svg class="w-full h-full" viewBox="0 0 800 180" preserveAspectRatio="none" aria-label="Pin performance trajectory chart">
@@ -352,18 +354,18 @@ export function getPinDetailsOverviewHtml() {
             </div>
           </template>
           <template x-if="computeChartPoints().length < 2">
-            <div class="text-xs text-slate-500 dark:text-slate-400 font-mono text-center space-y-1.5 py-6">
+            <div class="text-xs pae-muted font-mono text-center space-y-1.5 py-6">
               <div class="flex items-center justify-center gap-1.5 font-semibold text-slate-700 dark:text-slate-300">
-                <svg class="w-4 h-4 text-slate-500 dark:text-slate-400 pd-ic" aria-hidden="true"><use href="#pd-chart"/></svg>
+                ${renderPdIcon('chart', 'w-4 h-4 pae-muted')}
                 <span>Single Snapshot Registered</span>
               </div>
-              <div class="text-[11px] text-slate-500 dark:text-slate-400">Trajectory curve activates as subsequent daily snapshots record progression.</div>
+              <div class="text-[11px] pae-muted">Trajectory curve activates as subsequent daily snapshots record progression.</div>
             </div>
           </template>
           <template x-if="hoveredChartPoint">
-            <div class="absolute z-20 pointer-events-none min-w-[140px] px-2.5 py-1.5 rounded-xl border border-slate-200 dark:border-slate-700 bg-white/95 dark:bg-slate-900/95 backdrop-blur-md shadow-lg text-xs font-mono tabular-nums space-y-0.5" :style="'left: ' + Math.min(72, Math.max(4, (hoveredChartPoint.x / 800) * 100)) + '%; top: 12px;'">
-              <div class="text-slate-500 dark:text-slate-400 font-semibold" x-text="hoveredChartPoint.snapshot?.snapshot_date"></div>
-              <div class="text-slate-900 dark:text-slate-100 font-bold" x-text="formatNumber(hoveredChartPoint.snapshot?.save_count) + ' saves'"></div>
+            <div class="absolute z-20 pointer-events-none min-w-[140px] px-2.5 py-1.5 rounded-xl border border-slate-200 dark:border-slate-700 bg-white/95 dark:bg-slate-900/95 backdrop-blur-md shadow-lg text-xs pae-num space-y-0.5" :style="'left: ' + Math.min(72, Math.max(4, (hoveredChartPoint.x / 800) * 100)) + '%; top: 12px;'">
+              <div class="pae-muted font-semibold" x-text="hoveredChartPoint.snapshot?.snapshot_date"></div>
+              <div class="pae-text font-bold" x-text="formatNumber(hoveredChartPoint.snapshot?.save_count) + ' saves'"></div>
               <div class="text-slate-600 dark:text-slate-300 text-[10.5px]" x-text="'Velocity: ' + formatRowVelocity(hoveredChartPoint.snapshot)"></div>
             </div>
           </template>

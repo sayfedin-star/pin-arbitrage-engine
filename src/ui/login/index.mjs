@@ -29,30 +29,30 @@ ${renderSharedDocumentHead({
 <body class="bg-slate-50 dark:bg-slate-950 text-slate-900 dark:text-slate-100 font-sans antialiased min-h-screen transition-colors duration-200 motion-reduce:transition-none">
   <main id="main-content" class="min-h-screen flex items-center justify-center px-4 py-10">
     <div class="w-full max-w-md space-y-5">
-      <div class="bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-2xl shadow-xs overflow-hidden">
-        <div class="px-6 py-5 border-b border-slate-100 dark:border-slate-800 flex items-center justify-between gap-3">
+      <div class="pae-card overflow-hidden">
+        <div class="px-6 py-5 border-b pae-border flex items-center justify-between gap-3">
           <div class="flex items-center gap-3">
-            <div class="w-9 h-9 rounded-xl bg-slate-100 dark:bg-slate-800 border border-slate-200 dark:border-slate-700 flex items-center justify-center text-slate-900 dark:text-slate-100 shrink-0">
+            <div class="pae-badge w-9 h-9 p-0 rounded-xl justify-center pae-text shrink-0">
               <svg class="w-4 h-4" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
                 <rect x="3" y="11" width="18" height="11" rx="2" ry="2"></rect>
                 <path d="M7 11V7a5 5 0 0 1 10 0v4"></path>
               </svg>
             </div>
             <div>
-              <p class="text-[11px] font-semibold uppercase tracking-wider text-slate-500 dark:text-slate-400">Operator Access</p>
-              <h1 class="text-lg font-bold tracking-tight text-slate-900 dark:text-slate-100 leading-tight">Pin Arbitrage Engine</h1>
+              <p class="pae-th">Operator Access</p>
+              <h1 class="text-lg font-bold tracking-tight pae-text leading-tight">Pin Arbitrage Engine</h1>
             </div>
           </div>
-          <span class="px-2.5 py-1 rounded-lg bg-slate-100 dark:bg-slate-800 border border-slate-200 dark:border-slate-700 text-[11px] font-mono tabular-nums font-medium text-slate-600 dark:text-slate-300">V5</span>
+          <span class="pae-badge rounded-lg px-2.5 py-1 pae-num">V5</span>
         </div>
 
         <form id="pae-login-form" class="p-6 space-y-4" novalidate>
-          <p class="text-[13px] text-slate-600 dark:text-slate-400 leading-relaxed">
+          <p class="text-[13px] pae-muted leading-relaxed">
             Enter your workspace access PIN to start an authenticated browser session.
           </p>
 
           <div class="space-y-1.5">
-            <label for="pae-shield-pin" class="block text-xs font-semibold uppercase tracking-wider text-slate-500 dark:text-slate-400">
+            <label for="pae-shield-pin" class="pae-th block text-xs">
               Access PIN
             </label>
             <input
@@ -64,7 +64,7 @@ ${renderSharedDocumentHead({
               required
               autofocus
               placeholder="Enter PIN"
-              class="w-full px-3.5 py-2.5 rounded-xl bg-slate-50 dark:bg-slate-950 border border-slate-200 dark:border-slate-800 text-slate-900 dark:text-slate-100 font-mono tabular-nums text-sm tracking-widest placeholder:tracking-normal placeholder:font-sans placeholder:text-slate-400 focus:outline-none focus:ring-2 focus:ring-slate-500/30 focus:border-slate-500 transition motion-reduce:transition-none"
+              class="pae-input w-full px-3.5 py-2.5 bg-slate-50 dark:bg-slate-950 pae-num text-sm tracking-widest placeholder:tracking-normal placeholder:font-sans placeholder:text-slate-400 transition motion-reduce:transition-none"
             >
           </div>
 
@@ -72,20 +72,20 @@ ${renderSharedDocumentHead({
             id="pae-login-error"
             role="alert"
             aria-live="polite"
-            class="hidden px-3.5 py-2.5 rounded-xl bg-slate-100 dark:bg-slate-800 border border-slate-300 dark:border-slate-700 text-xs font-medium text-slate-900 dark:text-slate-100"
+            class="pae-panel hidden px-3.5 py-2.5 text-xs font-medium pae-text"
           ></div>
 
           <button
             id="pae-login-submit"
             type="submit"
-            class="w-full px-4 py-2.5 rounded-xl bg-slate-900 hover:bg-slate-800 dark:bg-slate-100 dark:hover:bg-white disabled:opacity-60 disabled:cursor-not-allowed text-white dark:text-slate-900 text-sm font-semibold tracking-tight transition shadow-xs cursor-pointer focus:outline-none focus:ring-2 focus:ring-slate-500/40 focus:ring-offset-2 focus:ring-offset-white dark:focus:ring-offset-slate-900 motion-reduce:transition-none"
+            class="pae-btn-pri w-full px-4 py-2.5 disabled:opacity-60 disabled:cursor-not-allowed text-sm tracking-tight shadow-xs motion-reduce:transition-none"
           >
             Sign in
           </button>
         </form>
       </div>
 
-      <div class="px-2 flex items-center justify-between text-[11px] font-mono tabular-nums text-slate-500 dark:text-slate-400">
+      <div class="px-2 flex items-center justify-between text-[11px] pae-num pae-muted">
         <span>Session TTL: 7d · SameSite=Strict</span>
         <span>CSRF Protected</span>
       </div>

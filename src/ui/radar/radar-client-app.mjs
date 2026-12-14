@@ -34,11 +34,9 @@ export function getRadarClientAppScript() {
 
         return {
           ...base,
-          isDark: (typeof document !== 'undefined' && document.documentElement)
-            ? document.documentElement.classList.contains('dark')
-            : false,
-          isMobileMenuOpen: false,
-          isSidebarCollapsed: (typeof localStorage !== 'undefined' && localStorage.getItem('pae_sidebar_collapsed') === 'true'),
+          ...(window.PAE && typeof window.PAE.readStudioShellState === 'function'
+            ? window.PAE.readStudioShellState()
+            : { isDark: false, isMobileMenuOpen: false, isSidebarCollapsed: false }),
 
           pulseFeedView: 'breakouts',
           scopedFolderId: scopedFolderId,

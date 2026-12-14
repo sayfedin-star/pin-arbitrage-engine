@@ -3,11 +3,13 @@
  * (`src/ui/pin-details/view-related-pins.mjs`, < 320 LOC)
  */
 
-const NUM_IN = 'h-7 w-20 px-2 rounded-lg border border-slate-200 dark:border-slate-700 bg-slate-50 dark:bg-slate-950 text-[11px] font-mono tabular-nums text-slate-900 dark:text-slate-100 placeholder-slate-400 focus:outline-none pd-f';
+import { renderPdIcon } from '../shared/svg-icons.mjs';
+
+const NUM_IN = 'pae-input h-7 w-20 px-2 rounded-lg text-[11px] pae-num placeholder-slate-400';
 const LINK_BTN = 'px-2.5 py-1 rounded-lg transition cursor-pointer pd-f';
 const LINK_ON = 'bg-slate-900 text-white dark:bg-slate-100 dark:text-slate-900 font-semibold';
-const LINK_OFF = 'text-slate-600 dark:text-slate-400 hover:text-slate-900 dark:hover:text-white';
-const PAGE_BTN = 'px-2.5 py-1 rounded-lg border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-900 hover:bg-slate-100 dark:hover:bg-slate-800 text-slate-700 dark:text-slate-200 text-[11px] font-semibold transition cursor-pointer disabled:opacity-40 pd-f';
+const LINK_OFF = 'pae-muted hover:text-slate-900 dark:hover:text-white';
+const PAGE_BTN = 'pae-btn px-2.5 py-1 rounded-lg text-[11px] font-semibold disabled:opacity-40';
 
 export function getPinDetailsRelatedPinsHtml() {
   return `
@@ -28,12 +30,12 @@ export function getPinDetailsRelatedPinsHtml() {
             </div>
             <div class="flex items-center gap-2 flex-wrap shrink-0">
               <template x-if="getRelatedSummary().total_extracted > 0">
-                <button type="button" @click="hydrateRelatedPinsPidgets()" :disabled="relatedHydratingPidgets || isLaunchingRelatedFleet" data-testid="related-hydrate-metrics-btn" class="inline-flex h-9 items-center justify-center gap-1.5 px-3 rounded-xl border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-800 hover:bg-slate-100 dark:hover:bg-slate-700 text-slate-700 dark:text-slate-200 text-xs font-semibold transition cursor-pointer disabled:opacity-50 pd-f" title="Hydrate visible related pins">
-                  <svg class="w-3.5 h-3.5 shrink-0 pd-ic" :class="relatedHydratingPidgets ? 'animate-spin' : ''" aria-hidden="true"><use href="#pd-refresh"/></svg>
+                <button type="button" @click="hydrateRelatedPinsPidgets()" :disabled="relatedHydratingPidgets || isLaunchingRelatedFleet" data-testid="related-hydrate-metrics-btn" class="pae-btn h-9 px-3 font-semibold disabled:opacity-50" title="Hydrate visible related pins">
+                  ${renderPdIcon('refresh', 'w-3.5 h-3.5 shrink-0', ':class="relatedHydratingPidgets ? \'animate-spin\' : \'\'"')}
                   <span x-text="relatedHydratingPidgets ? 'Hydrating...' : 'Hydrate Metrics'"></span>
                 </button>
               </template>
-              <button type="button" @click="launchRelatedFleet()" :disabled="isLaunchingRelatedFleet" class="inline-flex h-9 items-center justify-center gap-1.5 px-3 rounded-xl bg-slate-900 text-white hover:bg-slate-800 dark:bg-slate-100 dark:text-slate-900 dark:hover:bg-white text-xs font-semibold transition cursor-pointer disabled:opacity-50 shrink-0 pd-f">
+              <button type="button" @click="launchRelatedFleet()" :disabled="isLaunchingRelatedFleet" class="pae-btn-pri h-9 px-3 disabled:opacity-50 shrink-0">
                 <i data-lucide="git-branch" class="w-3.5 h-3.5" aria-hidden="true"></i>
                 <span x-text="isLaunchingRelatedFleet ? 'Dispatching...' : 'Launch Related Fleet'"></span>
               </button>
@@ -158,8 +160,8 @@ export function getPinDetailsRelatedPinsHtml() {
                     </template>
                     <option value="none">Personal Watchlist</option>
                   </select>
-                  <button type="button" @click="bulkTrackSelectedRelatedPins()" :disabled="relatedSelectedIds.length === 0 || isBulkTrackingRelated" class="inline-flex h-8 items-center gap-1.5 px-3 rounded-xl bg-slate-900 text-white hover:bg-slate-800 dark:bg-slate-100 dark:text-slate-900 dark:hover:bg-white text-[11.5px] font-semibold transition cursor-pointer disabled:opacity-40 pd-f">
-                    <svg class="w-3.5 h-3.5 shrink-0 pd-ic" aria-hidden="true"><use href="#pd-plus"/></svg>
+                  <button type="button" @click="bulkTrackSelectedRelatedPins()" :disabled="relatedSelectedIds.length === 0 || isBulkTrackingRelated" class="pae-btn-pri h-8 px-3 text-[11.5px] disabled:opacity-40">
+                    ${renderPdIcon('plus')}
                     <span x-text="isBulkTrackingRelated ? 'Tracking Selected...' : (relatedSelectedIds.length > 0 ? ('Track Selected (' + relatedSelectedIds.length + ')') : 'Track Selected')"></span>
                   </button>
                 </div>
@@ -292,14 +294,14 @@ export function getPinDetailsRelatedPinsHtml() {
 export function getPinDetailsCampaignModalHtml() {
   return `
   <!-- Campaign Membership & Related Pin Graph Seed Modal -->
-  <div x-show="v4CampaignModalOpen" @keydown.escape.window="v4CampaignModalOpen = false" class="fixed inset-0 z-50 bg-slate-950/60 backdrop-blur-xs flex items-center justify-center p-4" x-cloak>
+  <div x-show="v4CampaignModalOpen" @keydown.escape.window="v4CampaignModalOpen = false" class="pae-backdrop z-50 flex items-center justify-center p-4" x-cloak>
     <div role="dialog" aria-modal="true" aria-labelledby="pin-campaign-modal-title" @click.away="v4CampaignModalOpen = false" class="pd-card max-w-md w-full p-5 shadow-2xl space-y-4">
       <div class="flex items-center justify-between">
         <div class="flex items-center gap-2">
           <i data-lucide="folder-kanban" class="w-4 h-4 pd-m" aria-hidden="true"></i>
           <h3 id="pin-campaign-modal-title" class="text-sm font-semibold pd-i">Campaign Membership</h3>
         </div>
-        <button type="button" @click="v4CampaignModalOpen = false" class="p-1 rounded-lg pd-m cursor-pointer pd-f" aria-label="Close Campaign Modal"><svg class="w-4 h-4 pd-ic" aria-hidden="true"><use href="#pd-x"/></svg></button>
+        <button type="button" @click="v4CampaignModalOpen = false" class="p-1 rounded-lg pd-m cursor-pointer pd-f" aria-label="Close Campaign Modal">${renderPdIcon('x', 'w-4 h-4')}</button>
       </div>
       <div class="space-y-2">
         <div class="flex items-center justify-between"><span class="pd-lbl font-mono">Workspace Campaigns</span><span class="text-[10px] font-mono pd-m" x-text="uniqueTrackedCampaigns.length + ' assigned'"></span></div>
@@ -308,7 +310,7 @@ export function getPinDetailsCampaignModalHtml() {
             <template x-for="f in v4CampaignFolders" :key="f.id">
               <div class="flex items-center justify-between gap-2 px-3 py-2 rounded-xl border transition" :class="isFolderAssigned(f.id) ? 'border-slate-400 dark:border-slate-600 bg-slate-100/80 dark:bg-slate-800' : 'pd-div pd-well'">
                 <div class="flex items-center gap-2 min-w-0">
-                  <span class="w-4 h-4 rounded flex items-center justify-center border shrink-0" :class="isFolderAssigned(f.id) ? 'pd-pri' : 'pd-div'"><svg x-show="isFolderAssigned(f.id)" class="w-3 h-3 pd-ic" aria-hidden="true"><use href="#pd-check"/></svg></span>
+                  <span class="w-4 h-4 rounded flex items-center justify-center border shrink-0" :class="isFolderAssigned(f.id) ? 'pd-pri' : 'pd-div'">${renderPdIcon('check', 'w-3 h-3', 'x-show="isFolderAssigned(f.id)"')}</span>
                   <a :href="'/campaigns/' + f.id" class="text-xs font-semibold pd-i hover:underline truncate" x-text="decodeText(f.name || ('Campaign #' + f.id))"></a>
                   <template x-if="getFolderMembership(f.id)"><span class="pd-pill font-mono uppercase shrink-0" x-text="formatCampaignSourceBadge(getFolderMembership(f.id))"></span></template>
                 </div>
@@ -340,14 +342,14 @@ export function getPinDetailsCampaignModalHtml() {
 export function getPinDetailsTrackCreatorModalHtml() {
   return `
   <!-- Compact + Track Creator Campaign & Tracking-Mode Dialog -->
-  <div data-testid="pin-track-creator-modal" x-show="trackCreatorModalOpen" @keydown.escape.window="if (trackCreatorModalOpen) closeTrackCreatorModal()" @click="closeTrackCreatorModal()" class="fixed inset-0 z-50 bg-slate-950/60 backdrop-blur-xs flex items-center justify-center p-4" x-cloak>
+  <div data-testid="pin-track-creator-modal" x-show="trackCreatorModalOpen" @keydown.escape.window="if (trackCreatorModalOpen) closeTrackCreatorModal()" @click="closeTrackCreatorModal()" class="pae-backdrop z-50 flex items-center justify-center p-4" x-cloak>
     <div role="dialog" aria-modal="true" aria-labelledby="pin-track-creator-title" @click.stop class="pd-card max-w-sm w-full p-5 shadow-2xl space-y-4">
       <div class="flex items-start justify-between gap-3">
         <div class="min-w-0">
           <h3 id="pin-track-creator-title" class="text-sm font-semibold pd-i">Track Creator in Campaign</h3>
           <p class="text-xs font-mono pd-m truncate mt-0.5" x-text="'@' + trackCreatorHandle + (trackCreatorDomain ? (' · ' + trackCreatorDomain) : '')"></p>
         </div>
-        <button type="button" @click="closeTrackCreatorModal()" aria-label="Close Track Creator dialog" class="p-1 rounded-lg pd-m cursor-pointer pd-f"><svg class="w-4 h-4 pd-ic" aria-hidden="true"><use href="#pd-x"/></svg></button>
+        <button type="button" @click="closeTrackCreatorModal()" aria-label="Close Track Creator dialog" class="p-1 rounded-lg pd-m cursor-pointer pd-f">${renderPdIcon('x', 'w-4 h-4')}</button>
       </div>
       <div class="space-y-3 text-xs">
         <div class="space-y-1">

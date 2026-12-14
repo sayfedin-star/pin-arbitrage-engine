@@ -2,15 +2,15 @@
  * SERP Studio — Tab 1: SERP & Newborn Matrix (3-Tab Toolbar, 5 Scope Filters, Inline Newborn Controls, Table & Cards)
  */
 import { renderPinRowTemplate } from '../pin-row.mjs';
-import { renderUnresolvedGuestGemsPanel } from './serp-studio-overlays.mjs';
-import { renderSerpStudioMatrixCards, renderSerpStudioMatrixFooter } from './serp-studio-matrix-cards.mjs';
+import { renderSvgIcon } from '../shared/svg-icons.mjs';
+import { renderSerpStudioMatrixCards, renderSerpStudioMatrixFooter, renderUnresolvedGuestGemsPanel } from './serp-studio-matrix-cards.mjs';
 
 const CHIP_X = 'inline-flex items-center justify-center w-5 h-5 rounded kw-ico kw-rf';
 const TAB_BTN = 'px-3 py-2 rounded-xl text-xs font-semibold inline-flex items-center gap-2 cursor-pointer kw-rf';
 const SCOPE_BTN = 'px-3 py-1.5 rounded-xl text-xs font-semibold cursor-pointer inline-flex items-center gap-1.5 border kw-rf';
 const NB_PILL = 'px-2.5 py-1 rounded-lg text-[11px] font-medium border kw-rf kw-n';
 const SEL_CLS = 'px-2.5 py-1.5 rounded-xl kw-s kw-t text-xs font-medium cursor-pointer kw-rf';
-const SVG_CAL = '<svg class="w-2.5 h-2.5 shrink-0" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect width="18" height="18" x="3" y="4" rx="2"/><path d="M16 2v4M8 2v4M3 10h18"/></svg>';
+const SVG_CAL = renderSvgIcon('calendar', { className: 'w-2.5 h-2.5 shrink-0' });
 
 export function renderSerpStudioMatrixTab() {
   return `${renderSerpStudioToolbar()}

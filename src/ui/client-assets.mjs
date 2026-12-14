@@ -9,12 +9,52 @@
 import crypto from 'node:crypto';
 import { precompressStaticBuffer } from '../http/compression.mjs';
 import { getAppSidebarClientScriptCode } from './command-palette-client-app.mjs';
-import { getDashboardClientAppScript } from './dashboard/dashboard-client-app.mjs';
-import { getKeywordsClientAppScript } from './keywords/keywords-client-app.mjs';
-import { getFoldersClientAppScript } from './folders/folders-client-app.mjs';
-import { getNewbornClientAppScript } from './newborn/newborn-client-app.mjs';
-import { getDomainsClientAppScript } from './domains/domains-client-app.mjs';
-import { getPinDetailsClientAppScripts } from './pin-details/client-app.mjs';
+import { getTaxonomyStudioClientMembers } from './shared/taxonomy-studio-client.mjs';
+import { getDashboardClientStateMembers } from './dashboard/dashboard-client-state.mjs';
+import { getDashboardClientComputedMembers } from './dashboard/dashboard-client-computed.mjs';
+import { getDashboardClientRouterMembers } from './dashboard/dashboard-client-router.mjs';
+import { getDashboardClientWatchlistMembers } from './dashboard/dashboard-client-watchlist.mjs';
+import { getDashboardClientCreatorsMembers } from './dashboard/dashboard-client-creators.mjs';
+import { getDashboardClientPinsMembers } from './dashboard/dashboard-client-pins.mjs';
+import { getDashboardClientUrlsBoardsMembers } from './dashboard/dashboard-client-boards.mjs';
+import { getDashboardClientCrawlMembers } from './dashboard/dashboard-client-crawl.mjs';
+import { getKeywordsClientStateMembers } from './keywords/keywords-client-state.mjs';
+import { getKeywordsClientDashboardMembers } from './keywords/keywords-client-dashboard.mjs';
+import { getKeywordsClientBulkMembers } from './keywords/keywords-client-bulk.mjs';
+import { getKeywordsClientIntakeMembers } from './keywords/keywords-client-intake.mjs';
+import { getKeywordsClientSerpMembers } from './keywords/keywords-client-serp.mjs';
+import { getKeywordsClientIntelMembers } from './keywords/keywords-client-intel.mjs';
+import { getKeywordsClientInspectorMembers } from './keywords/keywords-client-serp-filters.mjs';
+import { getKeywordsClientStudioV6Members } from './keywords/keywords-client-studio-v6.mjs';
+import { getKeywordsClientNewbornMembers } from './keywords/keywords-client-newborn.mjs';
+import { getKeywordsClientUiHelpersMembers } from './keywords/keywords-client-ui-helpers.mjs';
+import { getFoldersClientCoreMembers } from './folders/folders-client-core.mjs';
+import { getFoldersClientHelperMembers } from './folders/folders-client-helpers.mjs';
+import { getFoldersClientPinsMembers } from './folders/folders-client-pins.mjs';
+import { getFoldersClientDismissMembers, getFoldersClientPromotedMembers } from './folders/folders-client-dismiss.mjs';
+import { getFoldersClientSettingsMembers } from './folders/folders-client-settings.mjs';
+import { getNewbornClientStateJs } from './newborn/newborn-client-state.mjs';
+import { getNewbornClientTrendsJs } from './newborn/newborn-client-trends.mjs';
+import { getNewbornClientTableHelpersJs } from './newborn/newborn-client-table-helpers.mjs';
+import { getNewbornClientClusterJs } from './newborn/newborn-client-cluster.mjs';
+import { getNewbornClientBasketJs } from './newborn/newborn-client-basket.mjs';
+import { getNewbornClientHuntsJs } from './newborn/newborn-client-hunts.mjs';
+import { getNewbornClientResultsJs } from './newborn/newborn-client-results.mjs';
+import { getNewbornClientFormattersJs } from './newborn/newborn-client-formatters.mjs';
+import { getDomainsClientStateMembers } from './domains/domains-client-state.mjs';
+import { getDomainsClientLeaderboardMembers } from './domains/domains-client-leaderboard.mjs';
+import { getDomainsClientEnrichmentMembers } from './domains/domains-client-enrichment.mjs';
+import { getDomainsClientDossierMembers } from './domains/domains-client-dossier.mjs';
+import { getDomainsClientDossierFilterMembers, getDomainsClientActionsMembers } from './domains/domains-client-dossier-filters.mjs';
+import { getDomainsClientCreatorsMembers } from './domains/domains-client-creators.mjs';
+import { getPinDetailsClientStateMembers } from './pin-details/client-state.mjs';
+import { getPinDetailsClientTelemetryMembers } from './pin-details/client-telemetry.mjs';
+import { getPinDetailsClientAttributionMembers } from './pin-details/client-attribution.mjs';
+import { getPinDetailsClientLedgerMembers } from './pin-details/client-ledger.mjs';
+import { getPinDetailsClientActionsMembers } from './pin-details/client-actions.mjs';
+import { getPinDetailsClientWatchlistDeleteMembers } from './pin-details/client-watchlist-delete.mjs';
+import { getPinDetailsClientCampaignsMembers } from './pin-details/client-campaigns.mjs';
+import { getPinDetailsClientRelatedMembers } from './pin-details/client-related.mjs';
 import { getRadarClientAppScript } from './radar/radar-client-app.mjs';
 import { getWatchlistClientAppJs } from './watchlist/watchlist-client-app.mjs';
 import { getSettingsClientAppJs } from './settings/settings-client-app.mjs';
@@ -40,14 +80,208 @@ export function renderPageBootstrapScript(data = {}) {
   return `  <script>window.__PAE_PAGE_DATA__ = ${safeJson};</script>`;
 }
 
+function buildDashboardClientAppScript() {
+  return `    function dashboardApp(initialFolderId) {
+      const _initFolderId = String(
+        initialFolderId !== undefined && initialFolderId !== null && initialFolderId !== ''
+          ? initialFolderId
+          : ((typeof window !== 'undefined' && window.__PAE_PAGE_DATA__ && window.__PAE_PAGE_DATA__.folderId) || '')
+      ).replace(/[^a-zA-Z0-9_-]/g, '').trim();
+
+      const _safeDecode = (raw) => {
+        try { return decodeURIComponent(String(raw || '')); } catch (_) { return String(raw || ''); }
+      };
+
+      return {
+${getDashboardClientStateMembers()},
+
+${getDashboardClientComputedMembers()},
+
+${getDashboardClientRouterMembers()},
+
+${getDashboardClientWatchlistMembers()},
+
+${getDashboardClientCreatorsMembers()},
+
+${getDashboardClientPinsMembers()},
+
+${getDashboardClientUrlsBoardsMembers()},
+
+${getDashboardClientCrawlMembers()}
+      };
+    }
+
+    if (typeof window !== 'undefined') {
+      window.dashboardApp = dashboardApp;
+    }
+`;
+}
+
+function buildKeywordsClientAppScript() {
+  return `    function keywordStudio() {
+      return {
+${getKeywordsClientStateMembers()},
+
+${getKeywordsClientDashboardMembers()},
+
+${getKeywordsClientBulkMembers()},
+
+${getKeywordsClientIntakeMembers()},
+
+${getKeywordsClientSerpMembers()},
+
+${getKeywordsClientIntelMembers()},
+
+${getKeywordsClientInspectorMembers()},
+
+${getKeywordsClientStudioV6Members()},
+
+${getKeywordsClientNewbornMembers()},
+
+${getTaxonomyStudioClientMembers({ context: 'keyword' })},
+
+${getKeywordsClientUiHelpersMembers()}
+      };
+    }
+
+    if (typeof window !== 'undefined') {
+      window.keywordStudio = keywordStudio;
+    }
+`;
+}
+
+function buildFoldersClientAppScript() {
+  return `    function foldersApp(activeFolderId, initialRoom = 'crossover') {
+      const rawRoom = String(initialRoom || '').trim().toLowerCase();
+      const normalizedRoom = rawRoom === 'settings'
+        ? 'settings'
+        : (rawRoom === 'taxonomy'
+          ? 'taxonomy'
+          : ((rawRoom === 'promoted' || rawRoom === 'promoted-ads') ? 'promoted' : 'crossover'));
+      return {
+${getFoldersClientCoreMembers()},
+
+${getFoldersClientHelperMembers()},
+
+${getFoldersClientPinsMembers()},
+
+${getFoldersClientDismissMembers()},
+
+${getTaxonomyStudioClientMembers({ context: 'campaign' })},
+
+${getFoldersClientPromotedMembers()},
+
+${getFoldersClientSettingsMembers()}
+      };
+    }
+
+    if (typeof window !== 'undefined') {
+      window.foldersApp = foldersApp;
+    }
+`;
+}
+
+function buildNewbornClientAppScript() {
+  return `
+    function newbornStudioApp(scopedFolderId = '', initialMode = 'trends') {
+      const resolveTab = (raw, isScoped) => {
+        const clean = String(raw || '').trim().toLowerCase();
+        if (clean === 'trends') return 'trends';
+        if (clean === 'cluster' || clean === 'clusters') return 'cluster';
+        if (clean === 'results' || clean === 'candidates' || clean === 'hunt') return 'results';
+        if (clean === 'history' || clean === 'runs') return 'history';
+        return isScoped ? 'results' : 'trends';
+      };
+
+      return {
+${getNewbornClientStateJs()}
+${getNewbornClientTrendsJs()}
+${getNewbornClientTableHelpersJs()}
+${getNewbornClientClusterJs()}
+${getNewbornClientBasketJs()}
+${getNewbornClientHuntsJs()}
+${getNewbornClientResultsJs()}
+${getNewbornClientFormattersJs()}
+      };
+    }
+`;
+}
+
+function buildDomainsClientAppScript() {
+  return `    function domainsApp(initialDomain = '', scopedFolderId = '') {
+      const _vfMixin = window.PAE.createVisualFeedMixin({ toastMethodName: 'showToast' });
+      return {
+${getDomainsClientStateMembers()},
+
+${getDomainsClientLeaderboardMembers()},
+
+${getDomainsClientEnrichmentMembers()},
+
+${getDomainsClientDossierMembers()},
+
+${getDomainsClientDossierFilterMembers()},
+
+${getDomainsClientCreatorsMembers()},
+
+${getDomainsClientActionsMembers()}
+      };
+    }
+
+    if (typeof window !== 'undefined') {
+      window.domainsApp = domainsApp;
+    }
+`;
+}
+
+function buildPinDetailsClientAppScript() {
+  return `    function pinDetailApp(pinId) {
+      const app = {
+${getPinDetailsClientStateMembers()},
+
+${getPinDetailsClientTelemetryMembers()},
+
+${getPinDetailsClientAttributionMembers()},
+
+${getPinDetailsClientLedgerMembers()},
+
+${getPinDetailsClientActionsMembers()},
+
+${getPinDetailsClientWatchlistDeleteMembers()},
+
+${getPinDetailsClientCampaignsMembers()},
+
+${getPinDetailsClientRelatedMembers()}
+      };
+      const origOpenFeed = app.openCreatorVisualFeed;
+      if (typeof origOpenFeed === 'function') {
+        app.openCreatorVisualFeed = async function(username, contextOrOpts) {
+          const clean = typeof this.cleanHandle === 'function' ? this.cleanHandle(username || '') : String(username || '').replace(/^@+/, '').trim();
+          if (clean && typeof this.isHandlePersonalAccount === 'function' && this.isHandlePersonalAccount(clean)) {
+            if (typeof this.showToast === 'function') {
+              this.showToast('@' + clean + ' is a Personal Account and is excluded from 50-pin preview.', 'warning');
+            }
+            return false;
+          }
+          return origOpenFeed.call(this, username, contextOrOpts);
+        };
+      }
+      return app;
+    }
+
+    if (typeof window !== 'undefined') {
+      window.pinDetailApp = pinDetailApp;
+    }
+`;
+}
+
 const ASSET_PROVIDERS = new Map([
   ['command-palette', () => getAppSidebarClientScriptCode()],
-  ['dashboard', () => getDashboardClientAppScript()],
-  ['keywords', () => getKeywordsClientAppScript()],
-  ['folders', () => getFoldersClientAppScript()],
-  ['newborn', () => getNewbornClientAppScript()],
-  ['domains', () => getDomainsClientAppScript()],
-  ['pin-details', () => getPinDetailsClientAppScripts()],
+  ['dashboard', buildDashboardClientAppScript],
+  ['keywords', buildKeywordsClientAppScript],
+  ['folders', buildFoldersClientAppScript],
+  ['newborn', buildNewbornClientAppScript],
+  ['domains', buildDomainsClientAppScript],
+  ['pin-details', buildPinDetailsClientAppScript],
   ['radar', () => getRadarClientAppScript()],
   ['watchlist', () => getWatchlistClientAppJs()],
   ['settings', () => getSettingsClientAppJs()]

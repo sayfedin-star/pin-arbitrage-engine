@@ -8,11 +8,13 @@
  */
 
 import { getPinDetailsIntelligenceSeoRowHtml } from './view-intelligence-seo.mjs';
+import { renderPdIcon } from '../shared/svg-icons.mjs';
 
 export function getPinDetailsIntelligenceHtml() {
   const redBadge = 'pd-pill chip-rose text-rose-600 dark:text-rose-400 shrink-0';
-  const extIc = '<svg class="w-3 h-3 shrink-0 pd-ic" aria-hidden="true"><use href="#pd-ext"/></svg>';
-  const gridIc = '<svg class="w-3 h-3 shrink-0 pd-ic" aria-hidden="true"><use href="#pd-grid"/></svg>';
+  const extIc = renderPdIcon('ext', 'w-3 h-3 shrink-0');
+  const gridIc = renderPdIcon('grid', 'w-3 h-3 shrink-0');
+  const shieldIc = renderPdIcon('shield', 'w-3 h-3 shrink-0');
   const metricCells = [
     ['Total audience', 'total_audience', 'delta_reach_24h'],
     ['Impressions', 'impressions', 'delta_views_24h'],
@@ -42,7 +44,7 @@ export function getPinDetailsIntelligenceHtml() {
                         <span class="text-sm font-semibold pd-i truncate" x-text="getSavedByDisplayName()"></span>
                         <template x-if="isSavedByPersonalAccount()"><span data-testid="personal-account-badge" class="pd-pill">Personal Account</span></template>
                         <template x-if="isSavedByRemoved404()"><span data-testid="saved-by-removed-404-badge" class="${redBadge}" :title="getSavedByRemovedAt() ? ('Removed ' + formatShortDate(getSavedByRemovedAt())) : 'Account returned 404'" x-text="formatRemoved404Badge(getSavedByRemovedAt())"></span></template>
-                        <template x-if="getOfficialDomainOwner() && !hasDistinctOfficialDomainOwner()"><span class="pd-pill pd-ok"><svg class="w-3 h-3 shrink-0 pd-ic" aria-hidden="true"><use href="#pd-shield"/></svg><span>Official Domain Owner · Claimed</span></span></template>
+                        <template x-if="getOfficialDomainOwner() && !hasDistinctOfficialDomainOwner()"><span class="pd-pill pd-ok">${shieldIc}<span>Official Domain Owner · Claimed</span></span></template>
                         <template x-if="!isSavedByPersonalAccount() && _creatorSummaryMatchesSaver() && dossier?.creator_summary?.is_verified_merchant"><span class="pd-pill">Verified</span></template>
                         <template x-if="!isSavedByPersonalAccount() || isCreatorWatchlisted"><span class="pd-pill font-mono uppercase tracking-wider" :class="dossier?.creator_summary?.watchlist_status === 'full_sweep' ? 'pd-pri' : ''" x-text="formatWatchlistStatusLabel(dossier?.creator_summary?.watchlist_status)"></span></template>
                       </div>
@@ -102,7 +104,7 @@ export function getPinDetailsIntelligenceHtml() {
                   <div data-testid="official-domain-owner-card" class="pd-em p-3 flex items-center justify-between gap-3 flex-wrap">
                     <div class="min-w-0 space-y-1">
                       <div class="flex items-center gap-1.5 flex-wrap">
-                        <span class="pd-pill pd-ok"><svg class="w-3 h-3 shrink-0 pd-ic" aria-hidden="true"><use href="#pd-shield"/></svg><span>Official Domain Owner · Claimed</span></span>
+                        <span class="pd-pill pd-ok">${shieldIc}<span>Official Domain Owner · Claimed</span></span>
                         <template x-if="!getOfficialDomainOwner()?.is_personal_account && getOfficialDomainOwner()?.is_verified_merchant"><span class="pd-pill">Verified Merchant</span></template>
                         <template x-if="getOfficialDomainOwner()?.is_personal_account"><span data-testid="official-owner-personal-badge" class="pd-pill">Personal Account</span></template>
                         <template x-if="isOfficialDomainOwnerRemoved404()"><span data-testid="official-owner-removed-404-badge" class="${redBadge}" :title="getOfficialDomainOwnerRemovedAt() ? ('Removed ' + formatShortDate(getOfficialDomainOwnerRemovedAt())) : 'Account returned 404'" x-text="formatRemoved404Badge(getOfficialDomainOwnerRemovedAt())"></span></template>

@@ -8,38 +8,25 @@
 export function getNewbornClientTableHelpersJs() {
   return `
         buildPaginationItems(currentPage, totalPages) {
-          if (typeof window !== 'undefined' && window.PAE && window.PAE.Table && typeof window.PAE.Table.paeBuildPaginationItems === 'function') {
+          if (typeof window !== 'undefined' && window.PAE?.Table?.paeBuildPaginationItems) {
             return window.PAE.Table.paeBuildPaginationItems(currentPage, totalPages);
           }
           const total = Math.max(1, Math.floor(Number(totalPages) || 1));
-          const cur = Math.max(1, Math.min(total, Math.floor(Number(currentPage) || 1)));
-          if (total <= 7) return Array.from({ length: total }, (_, i) => ({ key: 'p-' + (i + 1), page: i + 1, label: String(i + 1), isEllipsis: false }));
-          const tokens = [1];
-          const start = Math.max(2, cur - 1);
-          const end = Math.min(total - 1, cur + 1);
-          if (start > 2) tokens.push('left');
-          for (let p = start; p <= end; p++) tokens.push(p);
-          if (end < total - 1) tokens.push('right');
-          tokens.push(total);
-          return tokens.map((tok) => (typeof tok === 'number'
-            ? { key: 'p-' + tok, page: tok, label: String(tok), isEllipsis: false }
-            : { key: 'e-' + tok, page: null, label: '...', isEllipsis: true }));
+          return Array.from({ length: total }, (_, i) => ({ key: 'p-' + (i + 1), page: i + 1, label: String(i + 1), isEllipsis: false }));
         },
 
         getSortIndicator(activeCol, activeDir, col) {
-          if (typeof window !== 'undefined' && window.PAE && window.PAE.Table && typeof window.PAE.Table.paeGetSortIndicator === 'function') {
+          if (typeof window !== 'undefined' && window.PAE?.Table?.paeGetSortIndicator) {
             return window.PAE.Table.paeGetSortIndicator(activeCol, activeDir, col);
           }
-          if (activeCol !== col) return '⇅';
-          return activeDir === 'asc' ? '↑' : '↓';
+          return activeCol !== col ? '⇅' : (activeDir === 'asc' ? '↑' : '↓');
         },
 
         getAriaSort(activeCol, activeDir, col) {
-          if (typeof window !== 'undefined' && window.PAE && window.PAE.Table && typeof window.PAE.Table.paeGetAriaSort === 'function') {
+          if (typeof window !== 'undefined' && window.PAE?.Table?.paeGetAriaSort) {
             return window.PAE.Table.paeGetAriaSort(activeCol, activeDir, col);
           }
-          if (activeCol !== col) return 'none';
-          return activeDir === 'asc' ? 'ascending' : 'descending';
+          return activeCol !== col ? 'none' : (activeDir === 'asc' ? 'ascending' : 'descending');
         },
 
         inspectIdeaPillTerm(rawTerm) {
@@ -167,43 +154,24 @@ export function getNewbornClientTableHelpersJs() {
           });
         },
 
-        getTrendsTotalPages() {
-          const total = this.getSortedTrendsFeedItems().length;
-          return typeof this.paeTotalPages === 'function' ? this.paeTotalPages(total, this.trendsPageSize || 10) : Math.max(1, Math.ceil(total / Math.max(1, Number(this.trendsPageSize) || 10)));
-        },
-
-        getSafeTrendsPage() {
-          const totalPages = this.getTrendsTotalPages();
-          return typeof this.paeClampPage === 'function' ? this.paeClampPage(this.trendsPage, totalPages) : Math.min(Math.max(1, Math.floor(Number(this.trendsPage) || 1)), totalPages);
-        },
-
-        getPaginatedTrendsFeedItems() {
-          const sorted = this.getSortedTrendsFeedItems();
+        _trendsPageMeta() {
+          const items = this.getSortedTrendsFeedItems();
           const size = Math.max(1, Number(this.trendsPageSize) || 10);
-          return typeof this.paeSlicePage === 'function' ? this.paeSlicePage(sorted, this.trendsPage, size) : sorted.slice((this.getSafeTrendsPage() - 1) * size, this.getSafeTrendsPage() * size);
+          if (typeof this.paePaginateList === 'function') return this.paePaginateList(items, this.trendsPage, size);
+          const total = items.length;
+          const totalPages = Math.max(1, Math.ceil(total / size));
+          const page = Math.min(Math.max(1, Math.floor(Number(this.trendsPage) || 1)), totalPages);
+          const start = total === 0 ? 0 : (page - 1) * size + 1;
+          return { total, totalPages, page, items: items.slice((page - 1) * size, page * size), rangeText: total === 0 ? 'Showing 0 of 0' : ('Showing ' + start + '–' + Math.min(total, page * size) + ' of ' + total) };
         },
 
-        getTrendsPageRangeText() {
-          const total = this.getSortedTrendsFeedItems().length;
-          const size = Math.max(1, Number(this.trendsPageSize) || 10);
-          if (typeof this.paeFormatPageRange === 'function') return this.paeFormatPageRange(total, this.trendsPage, size);
-          if (total === 0) return 'Showing 0 of 0';
-          const start = (this.getSafeTrendsPage() - 1) * size + 1;
-          return 'Showing ' + start + '–' + Math.min(total, start + size - 1) + ' of ' + total;
-        },
-
-        setTrendsPage(nextPage) {
-          const totalPages = this.getTrendsTotalPages();
-          this.trendsPage = Math.max(1, Math.min(totalPages, Math.floor(Number(nextPage) || 1)));
-        },
-
-        prevTrendsPage() {
-          this.setTrendsPage(this.getSafeTrendsPage() - 1);
-        },
-
-        nextTrendsPage() {
-          this.setTrendsPage(this.getSafeTrendsPage() + 1);
-        },
+        getTrendsTotalPages() { return this._trendsPageMeta().totalPages; },
+        getSafeTrendsPage() { return this._trendsPageMeta().page; },
+        getPaginatedTrendsFeedItems() { return this._trendsPageMeta().items; },
+        getTrendsPageRangeText() { return this._trendsPageMeta().rangeText; },
+        setTrendsPage(nextPage) { this.trendsPage = Math.max(1, Math.min(this.getTrendsTotalPages(), Math.floor(Number(nextPage) || 1))); },
+        prevTrendsPage() { this.setTrendsPage(this.getSafeTrendsPage() - 1); },
+        nextTrendsPage() { this.setTrendsPage(this.getSafeTrendsPage() + 1); },
 
         setTrendsPageSize(nextSize) {
           const n = Number(nextSize);
