@@ -1,275 +1,145 @@
 /**
  * src/routes/schemas/pin-dossier-schema.mjs
  *
- * Layer-5a `fast-json-stringify` JSON Response Schema for `GET /api/pins/:pin_id` (`< 270 LOC`).
- * Zero local imports. Every object and nested object sets `additionalProperties: true`
+ * Layer-5a `fast-json-stringify` JSON Response Schema for `GET /api/pins/:pin_id`.
+ * Every object and nested object sets `additionalProperties: true`
  * and uses nullable union types for optional/nullable DB columns.
  */
 
-const OFFICIAL_DOMAIN_OWNER_SCHEMA = {
-  type: ['object', 'null'],
-  additionalProperties: true,
-  properties: {
-    username: { type: ['string', 'null'] },
-    full_name: { type: ['string', 'null'] },
-    follower_count: { type: ['integer', 'null'] },
-    is_verified_merchant: { type: 'boolean' },
-    is_tracked_in_workspace: { type: 'boolean' },
-    is_tracked: { type: 'boolean' },
-    is_personal_account: { type: 'boolean' },
-    is_removed_404: { type: 'boolean' },
-    removed_at: { type: ['string', 'null'] }
-  }
+import {
+  BOOL,
+  STR,
+  INT,
+  NULLABLE_STR,
+  NULLABLE_NUM,
+  NULLABLE_INT,
+  STR_ARRAY,
+  FLEX_OBJ,
+  OPEN_OBJ_ARRAY,
+  propsOf,
+  openObject,
+  openArrayOf
+} from './shared-primitives.mjs';
+
+const SHARED_OWNER_ACTOR_PROPS = {
+  username: NULLABLE_STR,
+  follower_count: NULLABLE_INT,
+  ...propsOf(BOOL, ['is_verified_merchant', 'is_tracked_in_workspace', 'is_tracked', 'is_personal_account', 'is_removed_404']),
+  removed_at: NULLABLE_STR
 };
 
-const ORIGIN_CREATOR_SCHEMA = {
-  type: ['object', 'null'],
-  additionalProperties: true,
-  properties: {
-    username: { type: ['string', 'null'] },
-    display_name: { type: ['string', 'null'] },
-    profile_url: { type: ['string', 'null'] },
-    avatar_url: { type: ['string', 'null'] },
-    follower_count: { type: ['integer', 'null'] },
-    is_verified_merchant: { type: 'boolean' },
-    is_tracked_in_workspace: { type: 'boolean' },
-    is_tracked: { type: 'boolean' },
-    is_personal_account: { type: 'boolean' },
-    is_removed_404: { type: 'boolean' },
-    removed_at: { type: ['string', 'null'] }
-  }
-};
+const OFFICIAL_DOMAIN_OWNER_SCHEMA = openObject({
+  ...SHARED_OWNER_ACTOR_PROPS,
+  full_name: NULLABLE_STR
+}, { nullable: true });
 
-export const PIN_DOSSIER_200_SCHEMA = {
-  type: 'object',
-  additionalProperties: true,
-  properties: {
-    success: { type: 'boolean' },
-    pin_id: { type: 'string' },
-    focused_keyword_id: { type: ['integer', 'null'] },
-    watchlist: {
-      type: 'object',
-      additionalProperties: true,
-      properties: {
-        is_watchlisted: { type: 'boolean' },
-        item_id: { type: ['integer', 'null'] }
-      }
-    },
-    creative: {
-      type: 'object',
-      additionalProperties: true,
-      properties: {
-        title: { type: ['string', 'null'] },
-        description: { type: ['string', 'null'] },
-        alt_text: { type: ['string', 'null'] },
-        destination_url: { type: ['string', 'null'] },
-        tracked_link: { type: ['string', 'null'] },
-        clean_domain: { type: ['string', 'null'] },
-        is_linkless: { type: 'boolean' },
-        domain_display: { type: ['string', 'null'] },
-        image_url: { type: ['string', 'null'] },
-        dominant_color: { type: ['string', 'null'] },
-        image_dimensions: { type: ['object', 'null'], additionalProperties: true },
-        visual_annotations: { type: 'array', items: { type: 'string' } },
-        visual_annotations_detailed: {
-          type: 'array',
-          items: { type: 'object', additionalProperties: true }
-        },
-        deep_dna_checked_at: { type: ['string', 'null'] },
-        empty_annotation_retried_at: { type: ['string', 'null'] },
-        created_at_pinterest: { type: ['string', 'null'] },
-        first_discovered_at: { type: ['string', 'null'] },
-        first_discovered_pillar: { type: ['string', 'null'] },
-        last_scraped_at: { type: ['string', 'null'] },
-        creation_method: { type: ['string', 'null'] },
-        upload_provenance: { type: ['string', 'null'] },
-        image_signature: { type: ['string', 'null'] },
-        is_repin: { type: 'boolean' },
-        is_canonical_root: { type: 'boolean' },
-        canonical_pin_id: { type: ['string', 'null'] },
-        canonical_has_dossier: { type: 'boolean' },
-        root_pin_id: { type: ['string', 'null'] },
-        root_age_verified: { type: 'boolean' },
-        is_hydrated: { type: 'boolean' },
-        is_video: { type: 'boolean' },
-        is_idea_pin: { type: 'boolean' },
-        is_product: { type: 'boolean' },
-        is_carousel: { type: 'boolean' },
-        has_ai_disclosure: { type: 'boolean' },
-        is_deleted: { type: 'boolean' },
-        deleted_status: { type: ['string', 'null'] },
-        deleted_at: { type: ['string', 'null'] },
-        pinner_username: { type: ['string', 'null'] },
-        origin_creator_username: { type: ['string', 'null'] },
-        board_id: { type: ['string', 'null'] },
-        board_name: { type: ['string', 'null'] },
-        board_url: { type: ['string', 'null'] },
-        board_pin_count: { type: ['integer', 'null'] },
-        board_order_modified_at: { type: ['string', 'null'] },
-        save_count: { type: ['number', 'null'] },
-        repin_count: { type: ['number', 'null'] },
-        comment_count: { type: ['integer', 'null'] },
-        share_count: { type: ['integer', 'null'] },
-        reaction_count: { type: ['integer', 'null'] },
-        reactions: { type: ['object', 'null'], additionalProperties: true },
-        url_global_saves: { type: ['number', 'null'] },
-        daily_save_velocity: { type: ['number', 'null'] },
-        daily_repin_velocity: { type: ['number', 'null'] },
-        delta_saves_24h: { type: ['number', 'null'] },
-        delta_repins_24h: { type: ['number', 'null'] },
-        gains_5d: { type: ['number', 'null'] },
-        gains_7d: { type: ['number', 'null'] },
-        gains_10d: { type: ['number', 'null'] },
-        gains_15d: { type: ['number', 'null'] },
-        is_day1_baseline: { type: 'boolean' }
-      }
-    },
-    seo: {
-      type: 'object',
-      additionalProperties: true,
-      properties: {
-        is_indexed_google: { type: 'boolean' },
-        noindex_reason: { type: ['string', 'null'] },
-        canonical_url: { type: ['string', 'null'] },
-        seo_title: { type: ['string', 'null'] },
-        seo_description: { type: ['string', 'null'] },
-        category_breadcrumbs: { type: 'array', items: { type: ['string', 'object', 'null'], additionalProperties: true } },
-        dominant_category_trees: {
-          type: 'array',
-          items: {
-            type: 'object',
-            additionalProperties: true,
-            properties: {
-              root: { type: 'string' },
-              path: { type: 'array', items: { type: 'string' } },
-              path_text: { type: 'string' },
-              matched_annotations: { type: 'array', items: { type: 'string' } },
-              hit_count: { type: 'integer' },
-              max_search_volume: { type: ['number', 'null'] }
-            }
-          }
-        },
-        pin_category_rows: {
-          type: 'array',
-          items: { type: 'object', additionalProperties: true }
-        },
-        related_interests: { type: 'array' },
-        visual_objects: { type: 'array' }
-      }
-    },
-    creator_summary: {
-      type: 'object',
-      additionalProperties: true,
-      properties: {
-        competitor_id: { type: ['integer', 'null'] },
-        username: { type: ['string', 'null'] },
-        display_name: { type: ['string', 'null'] },
-        profile_url: { type: ['string', 'null'] },
-        avatar_url: { type: ['string', 'null'] },
-        website_url: { type: ['string', 'null'] },
-        website_domain: { type: ['string', 'null'] },
-        bio: { type: ['string', 'null'] },
-        is_verified_merchant: { type: 'boolean' },
-        is_owned: { type: 'boolean' },
-        saved_by_username: { type: ['string', 'null'] },
-        saved_by_is_personal: { type: 'boolean' },
-        saved_by_is_tracked: { type: 'boolean' },
-        origin_creator_username: { type: ['string', 'null'] },
-        has_distinct_origin_creator: { type: 'boolean' },
-        origin_creator: ORIGIN_CREATOR_SCHEMA,
-        official_domain_owner: OFFICIAL_DOMAIN_OWNER_SCHEMA,
-        has_distinct_official_domain_owner: { type: 'boolean' },
-        is_removed_404: { type: 'boolean' },
-        removed_at: { type: ['string', 'null'] },
-        watchlist_status: { type: ['string', 'null'] },
-        is_watchlisted: { type: 'boolean' },
-        is_paused: { type: 'boolean' },
-        is_creator_tracked_pin: { type: 'boolean' },
-        total_audience: { type: ['number', 'null'] },
-        impressions: { type: ['number', 'null'] },
-        follower_count: { type: ['integer', 'null'] },
-        following_count: { type: ['integer', 'null'] },
-        total_pins: { type: ['integer', 'null'] },
-        total_boards: { type: ['integer', 'null'] },
-        workspace_held_pins: { type: ['integer', 'null'] },
-        workspace_tracked_pins: { type: ['integer', 'null'] },
-        delta_reach_24h: { type: ['number', 'null'] },
-        delta_views_24h: { type: ['number', 'null'] },
-        delta_followers_24h: { type: ['integer', 'null'] },
-        delta_pins_24h: { type: ['integer', 'null'] },
-        delta_boards_24h: { type: ['integer', 'null'] },
-        pin_saves_velocity_24h: { type: ['number', 'null'] },
-        pin_saves_gained_24h: { type: ['number', 'null'] },
-        last_synced_at: { type: ['string', 'null'] }
-      }
-    },
-    domain_summary: {
-      type: 'object',
-      additionalProperties: true,
-      properties: {
-        is_linkless: { type: 'boolean' },
-        clean_domain: { type: ['string', 'null'] },
-        display_label: { type: ['string', 'null'] },
-        is_shared_host: { type: 'boolean' },
-        is_watchlisted: { type: 'boolean' },
-        has_domain_dossier: { type: 'boolean' },
-        saved_by_username: { type: ['string', 'null'] },
-        saved_by_is_personal: { type: 'boolean' },
-        saved_by_is_tracked: { type: 'boolean' },
-        official_domain_owner: OFFICIAL_DOMAIN_OWNER_SCHEMA,
-        has_distinct_official_domain_owner: { type: 'boolean' },
-        total_pins: { type: ['integer', 'null'] },
-        active_serp_pins: { type: ['integer', 'null'] },
-        catalog_only_pins: { type: ['integer', 'null'] },
-        daily_saves_velocity: { type: ['number', 'null'] },
-        avg_velocity: { type: ['number', 'null'] },
-        refreshed_at: { type: ['string', 'null'] },
-        facts: { type: ['object', 'null'], additionalProperties: true }
-      }
-    },
-    dual_serp: {
-      type: 'object',
-      additionalProperties: true,
-      properties: {
-        highest_rank: { type: ['integer', 'null'] },
-        active_count: { type: 'integer' },
-        displaced_count: { type: 'integer' },
-        ranking_keywords: {
-          type: 'array',
-          items: { type: 'object', additionalProperties: true }
-        }
-      }
-    },
-    trajectory: {
-      type: 'object',
-      additionalProperties: true,
-      properties: {
-        order: { type: 'string' },
-        is_day1_baseline: { type: 'boolean' },
-        anchor_date: { type: ['string', 'null'] },
-        daily_rows: {
-          type: 'array',
-          items: { type: 'object', additionalProperties: true }
-        }
-      }
-    },
-    related_pins: {
-      type: 'object',
-      additionalProperties: true,
-      properties: {
-        seed_status: { type: ['string', 'null'] },
-        last_crawled_at: { type: ['string', 'null'] },
-        total_related_pins: { type: 'integer' },
-        filtered_total: { type: ['integer', 'null'] },
-        fresh_30d_count: { type: ['integer', 'null'] },
-        launch_url: { type: ['string', 'null'] },
-        summary: { type: ['object', 'null'], additionalProperties: true },
-        arbitrage_summary: { type: ['object', 'null'], additionalProperties: true },
-        nodes: { type: 'array', items: { type: 'object', additionalProperties: true } },
-        reverse_edges: { type: 'array', items: { type: 'object', additionalProperties: true } }
-      }
-    },
-    campaigns: { type: 'array', items: { type: 'object', additionalProperties: true } },
-    newborn_context: { type: ['object', 'null'], additionalProperties: true }
-  }
-};
+const ORIGIN_CREATOR_SCHEMA = openObject({
+  ...SHARED_OWNER_ACTOR_PROPS,
+  ...propsOf(NULLABLE_STR, ['display_name', 'profile_url', 'avatar_url'])
+}, { nullable: true });
+
+export const PIN_DOSSIER_200_SCHEMA = openObject({
+  success: BOOL,
+  pin_id: STR,
+  focused_keyword_id: NULLABLE_INT,
+  watchlist: openObject({
+    is_watchlisted: BOOL,
+    item_id: NULLABLE_INT
+  }),
+  creative: openObject({
+    ...propsOf(NULLABLE_STR, [
+      'title', 'description', 'alt_text', 'destination_url', 'tracked_link',
+      'clean_domain', 'domain_display', 'image_url', 'dominant_color',
+      'deep_dna_checked_at', 'empty_annotation_retried_at', 'created_at_pinterest',
+      'first_discovered_at', 'first_discovered_pillar', 'last_scraped_at',
+      'creation_method', 'upload_provenance', 'image_signature', 'canonical_pin_id',
+      'root_pin_id', 'deleted_status', 'deleted_at', 'pinner_username',
+      'origin_creator_username', 'board_id', 'board_name', 'board_url',
+      'board_order_modified_at'
+    ]),
+    ...propsOf(BOOL, [
+      'is_linkless', 'is_repin', 'is_canonical_root', 'canonical_has_dossier',
+      'root_age_verified', 'is_hydrated', 'is_video', 'is_idea_pin', 'is_product',
+      'is_carousel', 'has_ai_disclosure', 'is_deleted', 'is_day1_baseline'
+    ]),
+    ...propsOf(FLEX_OBJ, ['image_dimensions', 'reactions']),
+    visual_annotations: STR_ARRAY,
+    visual_annotations_detailed: OPEN_OBJ_ARRAY,
+    ...propsOf(NULLABLE_INT, ['board_pin_count', 'comment_count', 'share_count', 'reaction_count']),
+    ...propsOf(NULLABLE_NUM, [
+      'save_count', 'repin_count', 'url_global_saves', 'daily_save_velocity',
+      'daily_repin_velocity', 'delta_saves_24h', 'delta_repins_24h',
+      'gains_5d', 'gains_7d', 'gains_10d', 'gains_15d'
+    ])
+  }),
+  seo: openObject({
+    is_indexed_google: BOOL,
+    ...propsOf(NULLABLE_STR, ['noindex_reason', 'canonical_url', 'seo_title', 'seo_description']),
+    category_breadcrumbs: { type: 'array', items: { type: ['string', 'object', 'null'], additionalProperties: true } },
+    dominant_category_trees: openArrayOf({
+      root: STR,
+      path: STR_ARRAY,
+      path_text: STR,
+      matched_annotations: STR_ARRAY,
+      hit_count: INT,
+      max_search_volume: NULLABLE_NUM
+    }),
+    pin_category_rows: OPEN_OBJ_ARRAY,
+    related_interests: { type: 'array' },
+    visual_objects: { type: 'array' }
+  }),
+  creator_summary: openObject({
+    ...propsOf(NULLABLE_INT, [
+      'competitor_id', 'follower_count', 'following_count', 'total_pins', 'total_boards',
+      'workspace_held_pins', 'workspace_tracked_pins', 'delta_followers_24h',
+      'delta_pins_24h', 'delta_boards_24h'
+    ]),
+    ...propsOf(NULLABLE_STR, [
+      'username', 'display_name', 'profile_url', 'avatar_url', 'website_url',
+      'website_domain', 'bio', 'saved_by_username', 'origin_creator_username',
+      'removed_at', 'watchlist_status', 'last_synced_at'
+    ]),
+    ...propsOf(BOOL, [
+      'is_verified_merchant', 'is_owned', 'saved_by_is_personal', 'saved_by_is_tracked',
+      'has_distinct_origin_creator', 'has_distinct_official_domain_owner',
+      'is_removed_404', 'is_watchlisted', 'is_paused', 'is_creator_tracked_pin'
+    ]),
+    origin_creator: ORIGIN_CREATOR_SCHEMA,
+    official_domain_owner: OFFICIAL_DOMAIN_OWNER_SCHEMA,
+    ...propsOf(NULLABLE_NUM, [
+      'total_audience', 'impressions', 'delta_reach_24h', 'delta_views_24h',
+      'pin_saves_velocity_24h', 'pin_saves_gained_24h'
+    ])
+  }),
+  domain_summary: openObject({
+    ...propsOf(BOOL, [
+      'is_linkless', 'is_shared_host', 'is_watchlisted', 'has_domain_dossier',
+      'saved_by_is_personal', 'saved_by_is_tracked', 'has_distinct_official_domain_owner'
+    ]),
+    ...propsOf(NULLABLE_STR, ['clean_domain', 'display_label', 'saved_by_username', 'refreshed_at']),
+    official_domain_owner: OFFICIAL_DOMAIN_OWNER_SCHEMA,
+    ...propsOf(NULLABLE_INT, ['total_pins', 'active_serp_pins', 'catalog_only_pins']),
+    ...propsOf(NULLABLE_NUM, ['daily_saves_velocity', 'avg_velocity']),
+    facts: FLEX_OBJ
+  }),
+  dual_serp: openObject({
+    highest_rank: NULLABLE_INT,
+    ...propsOf(INT, ['active_count', 'displaced_count']),
+    ranking_keywords: OPEN_OBJ_ARRAY
+  }),
+  trajectory: openObject({
+    order: STR,
+    is_day1_baseline: BOOL,
+    anchor_date: NULLABLE_STR,
+    daily_rows: OPEN_OBJ_ARRAY
+  }),
+  related_pins: openObject({
+    ...propsOf(NULLABLE_STR, ['seed_status', 'last_crawled_at', 'launch_url']),
+    total_related_pins: INT,
+    ...propsOf(NULLABLE_INT, ['filtered_total', 'fresh_30d_count']),
+    ...propsOf(FLEX_OBJ, ['summary', 'arbitrage_summary']),
+    ...propsOf(OPEN_OBJ_ARRAY, ['nodes', 'reverse_edges'])
+  }),
+  campaigns: OPEN_OBJ_ARRAY,
+  newborn_context: FLEX_OBJ
+});

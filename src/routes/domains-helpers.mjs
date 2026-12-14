@@ -24,9 +24,7 @@ function normalizeDomainKey(rawValue) {
   const dec = safeDecodeUriParam(rawValue);
   const clean = (dec.ok ? dec.value : String(rawValue || '')).trim().toLowerCase();
   if (!clean) return '';
-  if (clean === 'uploaded by user' || clean === 'uploaded-by-user' || clean === 'organic') {
-    return 'uploaded by user';
-  }
+  if (clean === 'uploaded by user' || clean === 'uploaded-by-user' || clean === 'organic') return 'uploaded by user';
   const host = clean.replace(/^https?:\/\//, '').split(/[/?#]/)[0].replace(/:\d+$/, '').replace(/\.+$/, '');
   return host.replace(/^www\./, '');
 }
@@ -36,45 +34,32 @@ export function getErrorStatus(err, fallback = 500) {
     const status = Number(candidate);
     if (Number.isInteger(status) && status >= 400 && status < 600) return status;
   }
-  if (isTransientPgConnectionError(err)) return 503;
-  return fallback;
+  return isTransientPgConnectionError(err) ? 503 : fallback;
 }
 
-export async function validateFolderScope(sql, rawFolderId, numericWid) {
-  if (rawFolderId === null || rawFolderId === undefined) return null;
-  const trimmed = String(rawFolderId).trim();
+async function validateScopedEntityId(sql, rawId, numericWid, label, assertFn) {
+  if (rawId === null || rawId === undefined) return null;
+  const trimmed = String(rawId).trim();
   if (!trimmed) return null;
-  const fid = Number(trimmed);
-  if (!Number.isInteger(fid) || fid <= 0) {
-    const err = new Error('Valid numeric folder_id is required.');
+  const parsed = Number(trimmed);
+  if (!Number.isInteger(parsed) || parsed <= 0) {
+    const err = new Error(`Valid numeric ${label} is required.`);
     err.status = 400;
     throw err;
   }
-  await assertFolderInWorkspace(sql, fid, numericWid);
-  return fid;
+  await assertFn(sql, parsed, numericWid);
+  return parsed;
 }
 
-export async function validateKeywordScope(sql, rawKeywordId, numericWid) {
-  if (rawKeywordId === null || rawKeywordId === undefined) return null;
-  const trimmed = String(rawKeywordId).trim();
-  if (!trimmed) return null;
-  const kid = Number(trimmed);
-  if (!Number.isInteger(kid) || kid <= 0) {
-    const err = new Error('Valid numeric keyword_id is required.');
-    err.status = 400;
-    throw err;
-  }
-  await assertKeywordInWorkspace(sql, kid, numericWid);
-  return kid;
-}
+export const validateFolderScope = (sql, rawFolderId, numericWid) =>
+  validateScopedEntityId(sql, rawFolderId, numericWid, 'folder_id', assertFolderInWorkspace);
+
+export const validateKeywordScope = (sql, rawKeywordId, numericWid) =>
+  validateScopedEntityId(sql, rawKeywordId, numericWid, 'keyword_id', assertKeywordInWorkspace);
 
 /**
- * Resolves the exact set of normalized domains owned by `numericWid` across discovery-only V6 surfaces:
- * - Excludes third-party repins (`COALESCE(ump.is_repin, FALSE) = FALSE`)
- * - Excludes creator `competitor_board_pins` full_sweep catalogs (discovery-only Domain Intelligence)
- * - Keeps explicit `workspace_watchlist(entity_type='domain')` & `folder_pinned_domains`
- * - Excludes discarded newborn pins (`stage <> 'discarded'`)
- * - Includes `'uploaded by user'` iff the workspace owns >= 1 hydrated linkless non-repin pin
+ * Resolves the exact set of normalized domains owned by `numericWid` across discovery-only V6 surfaces
+ * (excludes third-party repins and full_sweep creator board catalogs; keeps explicit watchlist & pinned domains).
  */
 export async function queryAllowedDomainSet(sql, numericWid) {
   const runSafe = async (label, promise) => {
@@ -86,21 +71,11 @@ export async function queryAllowedDomainSet(sql, numericWid) {
     }
   };
 
-  const [
-    watchRows,
-    watchPinRows,
-    pinnedRows,
-    trackedRows,
-    serpRows,
-    newbornRows,
-    creatorTrackedRows
-  ] = await Promise.all([
+  const results = await Promise.all([
     runSafe('workspace_watchlist', sql`
       SELECT LOWER(TRIM(entity_key)) AS dom
       FROM workspace_watchlist
-      WHERE workspace_id = ${numericWid}
-        AND entity_type = 'domain'
-        AND entity_key IS NOT NULL;
+      WHERE workspace_id = ${numericWid} AND entity_type = 'domain' AND entity_key IS NOT NULL;
     `),
     runSafe('workspace_watchlist_pins', sql`
       SELECT DISTINCT
@@ -111,16 +86,13 @@ export async function queryAllowedDomainSet(sql, numericWid) {
         END AS dom
       FROM workspace_watchlist ww
       JOIN universal_master_pins ump ON ump.pin_id = ww.entity_key
-      WHERE ww.workspace_id = ${numericWid}
-        AND ww.entity_type = 'pin'
-        AND COALESCE(ump.is_repin, FALSE) = FALSE;
+      WHERE ww.workspace_id = ${numericWid} AND ww.entity_type = 'pin' AND COALESCE(ump.is_repin, FALSE) = FALSE;
     `),
     runSafe('folder_pinned_domains', sql`
       SELECT DISTINCT LOWER(TRIM(fpd.domain)) AS dom
       FROM folder_pinned_domains fpd
       JOIN keyword_folders kf ON kf.id = fpd.folder_id
-      WHERE kf.workspace_id = ${numericWid}
-        AND fpd.domain IS NOT NULL;
+      WHERE kf.workspace_id = ${numericWid} AND fpd.domain IS NOT NULL;
     `),
     runSafe('campaign_tracked_pins', sql`
       SELECT DISTINCT
@@ -131,9 +103,7 @@ export async function queryAllowedDomainSet(sql, numericWid) {
         END AS dom
       FROM campaign_tracked_pins ctp
       JOIN universal_master_pins ump ON ump.pin_id = ctp.pin_id
-      WHERE ctp.workspace_id = ${numericWid}
-        AND ctp.is_active = TRUE
-        AND COALESCE(ump.is_repin, FALSE) = FALSE;
+      WHERE ctp.workspace_id = ${numericWid} AND ctp.is_active = TRUE AND COALESCE(ump.is_repin, FALSE) = FALSE;
     `),
     runSafe('keyword_serp_positions', sql`
       SELECT DISTINCT
@@ -147,20 +117,10 @@ export async function queryAllowedDomainSet(sql, numericWid) {
       WHERE ksp.workspace_id = ${numericWid}
         AND COALESCE(ump.is_repin, FALSE) = FALSE
         AND (
-          EXISTS (
-            SELECT 1 FROM keyword_folder_items kfi
-            JOIN keyword_folders kf ON kf.id = kfi.folder_id
-            WHERE kfi.keyword_id = ksp.keyword_id AND kf.workspace_id = ${numericWid}
-          )
-          OR EXISTS (
-            SELECT 1 FROM workspace_keywords wk
-            WHERE wk.workspace_id = ${numericWid} AND wk.keyword_id = ksp.keyword_id
-          )
+          EXISTS (SELECT 1 FROM keyword_folder_items kfi JOIN keyword_folders kf ON kf.id = kfi.folder_id WHERE kfi.keyword_id = ksp.keyword_id AND kf.workspace_id = ${numericWid})
+          OR EXISTS (SELECT 1 FROM workspace_keywords wk WHERE wk.workspace_id = ${numericWid} AND wk.keyword_id = ksp.keyword_id)
         )
-        AND NOT EXISTS (
-          SELECT 1 FROM keyword_ignored_pins kip
-          WHERE kip.workspace_id = ${numericWid} AND kip.keyword_id = ksp.keyword_id AND kip.pin_id = ksp.pin_id
-        );
+        AND NOT EXISTS (SELECT 1 FROM keyword_ignored_pins kip WHERE kip.workspace_id = ${numericWid} AND kip.keyword_id = ksp.keyword_id AND kip.pin_id = ksp.pin_id);
     `),
     runSafe('workspace_newborn_pins', sql`
       SELECT DISTINCT
@@ -171,9 +131,7 @@ export async function queryAllowedDomainSet(sql, numericWid) {
         END AS dom
       FROM workspace_newborn_pins wnp
       JOIN universal_master_pins ump ON ump.pin_id = wnp.pin_id
-      WHERE wnp.workspace_id = ${numericWid}
-        AND wnp.stage <> 'discarded'
-        AND COALESCE(ump.is_repin, FALSE) = FALSE;
+      WHERE wnp.workspace_id = ${numericWid} AND wnp.stage <> 'discarded' AND COALESCE(ump.is_repin, FALSE) = FALSE;
     `),
     runSafe('workspace_creator_tracked_pins', sql`
       SELECT DISTINCT
@@ -184,14 +142,12 @@ export async function queryAllowedDomainSet(sql, numericWid) {
         END AS dom
       FROM workspace_creator_tracked_pins wctp
       JOIN universal_master_pins ump ON ump.pin_id = wctp.pin_id
-      WHERE wctp.workspace_id = ${numericWid}
-        AND wctp.is_active = TRUE
-        AND COALESCE(ump.is_repin, FALSE) = FALSE;
+      WHERE wctp.workspace_id = ${numericWid} AND wctp.is_active = TRUE AND COALESCE(ump.is_repin, FALSE) = FALSE;
     `)
   ]);
 
   const allowed = new Set();
-  for (const list of [watchRows, watchPinRows, pinnedRows, trackedRows, serpRows, newbornRows, creatorTrackedRows]) {
+  for (const list of results) {
     for (const r of (list || [])) {
       const d = normalizeDomainKey(r?.dom);
       if (d) allowed.add(d);
@@ -214,16 +170,13 @@ export async function queryIsDomainAllowedInWorkspace(sql, numericWid, cleanDoma
     SELECT (
       (${!isOrganic}::boolean AND EXISTS (
         SELECT 1 FROM workspace_watchlist ww
-        WHERE ww.workspace_id = ${numericWid}
-          AND ww.entity_type = 'domain'
-          AND ww.entity_key IS NOT NULL
+        WHERE ww.workspace_id = ${numericWid} AND ww.entity_type = 'domain' AND ww.entity_key IS NOT NULL
           AND LOWER(TRIM(ww.entity_key)) IN (${targetDomain}, ${wwwDomain})
       ))
       OR (${!isOrganic}::boolean AND EXISTS (
         SELECT 1 FROM folder_pinned_domains fpd
         JOIN keyword_folders kf ON kf.id = fpd.folder_id
-        WHERE kf.workspace_id = ${numericWid}
-          AND fpd.domain IS NOT NULL
+        WHERE kf.workspace_id = ${numericWid} AND fpd.domain IS NOT NULL
           AND LOWER(TRIM(fpd.domain)) IN (${targetDomain}, ${wwwDomain})
       ))
       OR EXISTS (
@@ -234,50 +187,19 @@ export async function queryIsDomainAllowedInWorkspace(sql, numericWid, cleanDoma
             OR (${!isOrganic}::boolean AND ump.clean_domain IN (${targetDomain}, ${wwwDomain}))
           )
           AND (
-            EXISTS (
-              SELECT 1 FROM workspace_watchlist ww_p
-              WHERE ww_p.workspace_id = ${numericWid}
-                AND ww_p.entity_type = 'pin'
-                AND ww_p.entity_key = ump.pin_id
-            )
-            OR EXISTS (
-              SELECT 1 FROM campaign_tracked_pins ctp
-              WHERE ctp.workspace_id = ${numericWid}
-                AND ctp.pin_id = ump.pin_id
-                AND ctp.is_active = TRUE
-            )
+            EXISTS (SELECT 1 FROM workspace_watchlist ww_p WHERE ww_p.workspace_id = ${numericWid} AND ww_p.entity_type = 'pin' AND ww_p.entity_key = ump.pin_id)
+            OR EXISTS (SELECT 1 FROM campaign_tracked_pins ctp WHERE ctp.workspace_id = ${numericWid} AND ctp.pin_id = ump.pin_id AND ctp.is_active = TRUE)
             OR EXISTS (
               SELECT 1 FROM keyword_serp_positions ksp
-              WHERE ksp.workspace_id = ${numericWid}
-                AND ksp.pin_id = ump.pin_id
+              WHERE ksp.workspace_id = ${numericWid} AND ksp.pin_id = ump.pin_id
                 AND (
-                  EXISTS (
-                    SELECT 1 FROM keyword_folder_items kfi
-                    JOIN keyword_folders kf ON kf.id = kfi.folder_id
-                    WHERE kfi.keyword_id = ksp.keyword_id AND kf.workspace_id = ${numericWid}
-                  )
-                  OR EXISTS (
-                    SELECT 1 FROM workspace_keywords wk
-                    WHERE wk.workspace_id = ${numericWid} AND wk.keyword_id = ksp.keyword_id
-                  )
+                  EXISTS (SELECT 1 FROM keyword_folder_items kfi JOIN keyword_folders kf ON kf.id = kfi.folder_id WHERE kfi.keyword_id = ksp.keyword_id AND kf.workspace_id = ${numericWid})
+                  OR EXISTS (SELECT 1 FROM workspace_keywords wk WHERE wk.workspace_id = ${numericWid} AND wk.keyword_id = ksp.keyword_id)
                 )
-                AND NOT EXISTS (
-                  SELECT 1 FROM keyword_ignored_pins kip
-                  WHERE kip.workspace_id = ${numericWid} AND kip.keyword_id = ksp.keyword_id AND kip.pin_id = ksp.pin_id
-                )
+                AND NOT EXISTS (SELECT 1 FROM keyword_ignored_pins kip WHERE kip.workspace_id = ${numericWid} AND kip.keyword_id = ksp.keyword_id AND kip.pin_id = ksp.pin_id)
             )
-            OR EXISTS (
-              SELECT 1 FROM workspace_newborn_pins wnp
-              WHERE wnp.workspace_id = ${numericWid}
-                AND wnp.pin_id = ump.pin_id
-                AND wnp.stage <> 'discarded'
-            )
-            OR EXISTS (
-              SELECT 1 FROM workspace_creator_tracked_pins wctp
-              WHERE wctp.workspace_id = ${numericWid}
-                AND wctp.pin_id = ump.pin_id
-                AND wctp.is_active = TRUE
-            )
+            OR EXISTS (SELECT 1 FROM workspace_newborn_pins wnp WHERE wnp.workspace_id = ${numericWid} AND wnp.pin_id = ump.pin_id AND wnp.stage <> 'discarded')
+            OR EXISTS (SELECT 1 FROM workspace_creator_tracked_pins wctp WHERE wctp.workspace_id = ${numericWid} AND wctp.pin_id = ump.pin_id AND wctp.is_active = TRUE)
           )
       )
     ) AS allowed;
@@ -292,15 +214,13 @@ export async function queryPinnedDomainSet(sql, numericWid, validatedFolderId) {
       ? await sql`
           SELECT DISTINCT LOWER(TRIM(fpd.domain)) AS dom
           FROM folder_pinned_domains fpd
-          WHERE fpd.folder_id = ${validatedFolderId}
-            AND fpd.domain IS NOT NULL;
+          WHERE fpd.folder_id = ${validatedFolderId} AND fpd.domain IS NOT NULL;
         `
       : await sql`
           SELECT DISTINCT LOWER(TRIM(fpd.domain)) AS dom
           FROM folder_pinned_domains fpd
           JOIN keyword_folders kf ON kf.id = fpd.folder_id
-          WHERE kf.workspace_id = ${numericWid}
-            AND fpd.domain IS NOT NULL;
+          WHERE kf.workspace_id = ${numericWid} AND fpd.domain IS NOT NULL;
         `;
     const pinned = new Set();
     for (const r of (rows || [])) {

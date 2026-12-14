@@ -30,14 +30,8 @@ import {
   invalidateWorkspaceCaches
 } from '../lib/cache-registry.mjs';
 import { dispatchGitHubWorkflow } from '../http/github-workflow.mjs';
-import {
-  assertFolderInWorkspace,
-  invalidateWorkspaceCache
-} from '../modules/workspaces/context.mjs';
-import {
-  parseStrictPositiveInt,
-  parseStrictPositiveIntList
-} from '../modules/workspaces/entity-lifecycle.mjs';
+import { assertFolderInWorkspace, invalidateWorkspaceCache } from '../modules/workspaces/context.mjs';
+import { parseStrictPositiveInt, parseStrictPositiveIntList } from '../modules/workspaces/entity-lifecycle.mjs';
 import {
   jsonResponse,
   methodNotAllowedResponse,
@@ -46,21 +40,32 @@ import {
   invalidateWorkspaceEdgeCache,
   handleScopedHttpError
 } from '../http/security-and-response.mjs';
-import { API_ERROR_RESPONSES, FOLDER_DETAIL_200_SCHEMA } from './schemas/hot-responses.mjs';
+import { FOLDER_DETAIL_200_SCHEMA } from './schemas/hot-responses.mjs';
+import { buildOkResponseSchema } from './schemas/shared-primitives.mjs';
+import {
+  hasOwn,
+  isBypassCacheQuery,
+  isPlainObj,
+  primStr,
+  rejectForbiddenClientCookie,
+  sendDbUnavailableDegraded
+} from './route-helpers.mjs';
 import { registerFolderEntitySubroutes } from './folders-subroutes.mjs';
 
+const STATIC_FOLDER_SUBPATH_ALLOW = { 'by-keyword': 'GET, HEAD' };
+const RETIRED_FOLDER_SUBPATHS = new Set(['items']);
+const ALLOWED_FOLDER_STATUSES = new Set(['active', 'archived', 'paused', 'completed']);
+const handleFolderScopedErr = (err) => handleScopedHttpError(err, [400, 404, 409]);
+
 function hasFolderTaxonomySettingMutation(body) {
-  if (!body || typeof body !== 'object' || Array.isArray(body)) return false;
-  const meta = body.metadata && typeof body.metadata === 'object' && !Array.isArray(body.metadata) ? body.metadata : null;
+  if (!isPlainObj(body)) return false;
+  const meta = isPlainObj(body.metadata) ? body.metadata : null;
   return Boolean(
     body.taxonomy_scope_include_related !== undefined
     || body.reset_taxonomy_scope_include_related === true
     || body.taxonomy_refresh_days !== undefined
     || body.reset_taxonomy_refresh_days === true
-    || (meta && (
-      Object.prototype.hasOwnProperty.call(meta, 'taxonomy_scope_include_related')
-      || Object.prototype.hasOwnProperty.call(meta, 'taxonomy_refresh_days')
-    ))
+    || (meta && (hasOwn(meta, 'taxonomy_scope_include_related') || hasOwn(meta, 'taxonomy_refresh_days')))
   );
 }
 
@@ -90,11 +95,20 @@ async function invalidateFolderCrossCaches(
   await invalidateGlobalPulseCache(workspaceId, fid).catch(() => {});
 }
 
-function parseNumericFolderId(rawId) {
-  return parseStrictPositiveInt(rawId);
+function resolveFolderPathId(rawParam) {
+  const rawId = String(rawParam || '');
+  const lowerId = rawId.toLowerCase();
+  if (RETIRED_FOLDER_SUBPATHS.has(lowerId)) {
+    return { ok: false, response: jsonResponse({ success: false, error: 'NOT_FOUND', message: 'Route not found.' }, 404) };
+  }
+  const staticAllow = STATIC_FOLDER_SUBPATH_ALLOW[lowerId];
+  if (staticAllow) return { ok: false, response: methodNotAllowedResponse(staticAllow) };
+  const folderId = parseStrictPositiveInt(rawId);
+  if (!folderId) {
+    return { ok: false, response: jsonResponse({ success: false, error: 'BAD_REQUEST', message: 'Valid positive integer folder id is required' }, 400) };
+  }
+  return { ok: true, folderId };
 }
-
-const handleFolderScopedErr = (err) => handleScopedHttpError(err, [400, 404, 409]);
 
 export async function foldersRoutesPlugin(app) {
   // 1. Server-Paginated Campaign Overview & Crossover (v10) on /api/folders/:id/crossover
@@ -107,13 +121,7 @@ export async function foldersRoutesPlugin(app) {
     const refresh = searchParams.get('refresh') === 'true' || searchParams.get('force') === 'true';
     try {
       await assertFolderInWorkspace(sql, folderId, workspaceId);
-      const crossover = await calculateFolderCrossover(sql, folderId, {
-        refresh,
-        env,
-        ctx,
-        workspaceId,
-        searchParams
-      });
+      const crossover = await calculateFolderCrossover(sql, folderId, { refresh, env, ctx, workspaceId, searchParams });
       return jsonResponse({ success: true, crossover }, 200, refresh ? 0 : 30);
     } catch (err) {
       return handleFolderScopedErr(err);
@@ -123,25 +131,23 @@ export async function foldersRoutesPlugin(app) {
   // 2. POST /api/folders/:id/dispatch-audit
   app.post('/api/folders/:id/dispatch-audit', async (request) => {
     const { sql, workspaceId, env } = request.paeApi;
-    const folderId = parseNumericFolderId(request.params?.id);
+    const folderId = parseStrictPositiveInt(request.params?.id);
     if (!folderId) {
       return jsonResponse({ success: false, error: 'BAD_REQUEST', message: 'Valid positive integer folder_id is required' }, 400);
     }
     const folderRow = await assertFolderInWorkspace(sql, folderId, workspaceId);
     const body = await request.json().catch(() => ({}));
     const folderMeta = normalizeFolderMetadata(folderRow?.metadata);
-    const primStr = (v) => (typeof v === 'string' || typeof v === 'number' ? String(v) : '');
     const rawRequestedHarvest = body.enable_serp_harvest ?? folderMeta.enable_serp_harvest;
     const requestedSerpHarvest = (rawRequestedHarvest === undefined || rawRequestedHarvest === null || rawRequestedHarvest === '')
       ? true
       : !(rawRequestedHarvest === false || rawRequestedHarvest === 0 || ['false', '0'].includes(primStr(rawRequestedHarvest).trim().toLowerCase()));
-    const serpEnabled = folderRow?.serp_crawl_enabled !== false;
-    const effectiveSerpEnabled = serpEnabled && requestedSerpHarvest;
+    const effectiveSerpEnabled = folderRow?.serp_crawl_enabled !== false && requestedSerpHarvest;
     const velocityEnabled = folderRow?.velocity_tracking_enabled !== false;
     const isCrawlingPaused = Boolean(
-      (!effectiveSerpEnabled && !velocityEnabled) ||
-      folderMeta.block_fleet || folderMeta.block_gha_fleet || folderMeta.pause_crawlers ||
-      folderMeta.is_crawler_paused || ['paused', 'archived'].includes(primStr(folderMeta.status).toLowerCase())
+      (!effectiveSerpEnabled && !velocityEnabled)
+      || folderMeta.block_fleet || folderMeta.block_gha_fleet || folderMeta.pause_crawlers
+      || folderMeta.is_crawler_paused || ['paused', 'archived'].includes(primStr(folderMeta.status).toLowerCase())
     );
     if (isCrawlingPaused) {
       return jsonResponse({
@@ -150,12 +156,9 @@ export async function foldersRoutesPlugin(app) {
         message: 'Crawling is paused or fleet ingestion is blocked for this campaign. Update Settings & Pruning to resume.'
       }, 409);
     }
-    const rawFolderMaxPins = body.max_pins ?? folderRow?.serp_top_n ?? folderMeta.max_pins ?? '';
-    const rawFolderMaxSerpPins = body.max_serp_pins ?? body.max_pins ?? folderRow?.serp_top_n ?? folderMeta.max_serp_pins ?? folderMeta.max_pins ?? '';
-    const maxPinsInput = primStr(rawFolderMaxPins).trim();
-    const maxSerpPinsInput = primStr(rawFolderMaxSerpPins).trim() || maxPinsInput;
+    const maxPinsInput = primStr(body.max_pins ?? folderRow?.serp_top_n ?? folderMeta.max_pins ?? '').trim();
+    const maxSerpPinsInput = primStr(body.max_serp_pins ?? body.max_pins ?? folderRow?.serp_top_n ?? folderMeta.max_serp_pins ?? folderMeta.max_pins ?? '').trim() || maxPinsInput;
     const maxCatalogInspectInput = primStr(body.max_catalog_inspect || folderMeta.max_catalog_inspect || '0') || '0';
-    const enableSerpHarvestInput = effectiveSerpEnabled ? 'true' : 'false';
 
     const dRes = await dispatchGitHubWorkflow(env, {
       workflowFile: 'keyword-intelligence-velocity.yml',
@@ -169,7 +172,7 @@ export async function foldersRoutesPlugin(app) {
         max_pins: maxPinsInput,
         max_serp_pins: maxSerpPinsInput,
         max_catalog_inspect: maxCatalogInspectInput,
-        enable_serp_harvest: enableSerpHarvestInput
+        enable_serp_harvest: effectiveSerpEnabled ? 'true' : 'false'
       }
     });
     if (!dRes.ok) {
@@ -188,17 +191,12 @@ export async function foldersRoutesPlugin(app) {
   async function assertKeywordsOwnedInWorkspace(sql, rawIds, workspaceId) {
     const parsed = parseStrictPositiveIntList(rawIds);
     if (!parsed.ok) {
-      return {
-        ok: false,
-        response: jsonResponse({ success: false, error: 'BAD_REQUEST', message: 'Valid positive integer keyword_id is required' }, 400)
-      };
+      return { ok: false, response: jsonResponse({ success: false, error: 'BAD_REQUEST', message: 'Valid positive integer keyword_id is required' }, 400) };
     }
     try {
       await assertKeywordsInWorkspace(sql, parsed.ids, workspaceId);
     } catch (err) {
-      if (err?.status === 404 || err?.status === 400) {
-        return { ok: false, response: handleFolderScopedErr(err) };
-      }
+      if (err?.status === 404 || err?.status === 400) return { ok: false, response: handleFolderScopedErr(err) };
       throw err;
     }
     return { ok: true, ids: parsed.ids };
@@ -221,7 +219,7 @@ export async function foldersRoutesPlugin(app) {
 
   app.post('/api/folders/:id/items', async (request, reply) => {
     const { sql, workspaceId, searchParams, env, ctx } = request.paeApi;
-    const folderId = parseNumericFolderId(request.params?.id);
+    const folderId = parseStrictPositiveInt(request.params?.id);
     if (!folderId) return jsonResponse({ success: false, error: 'Valid folder ID is required' }, 400);
     let verifiedFolder;
     try {
@@ -231,12 +229,8 @@ export async function foldersRoutesPlugin(app) {
     }
     const body = await request.json().catch(() => ({}));
     if (Array.isArray(body.keywords)) {
-      if (Object.prototype.hasOwnProperty.call(body, 'cookie')) {
-        return jsonResponse({
-          success: false, error: 'CLIENT_COOKIE_FORBIDDEN',
-          message: 'Raw cookies cannot be passed in request payloads. Configure cookies in Workspace Settings.'
-        }, 400);
-      }
+      const cookieErr = rejectForbiddenClientCookie(body);
+      if (cookieErr) return cookieErr;
       try {
         const intakeResult = await runModularKeywordIntake(sql, {
           ...body,
@@ -252,22 +246,11 @@ export async function foldersRoutesPlugin(app) {
           .filter((id) => Number.isInteger(id) && id > 0);
         const count = createdIds.length;
         await invalidateFolderCrossCaches(workspaceId, folderId);
-        return jsonResponse({
-          ...intakeResult,
-          success: true,
-          keyword_ids: createdIds,
-          added: count,
-          added_count: count
-        });
+        return jsonResponse({ ...intakeResult, success: true, keyword_ids: createdIds, added: count, added_count: count });
       } catch (err) {
-        if (err?.partial_dispatch === true) {
-          await invalidateFolderCrossCaches(workspaceId, folderId);
-        }
+        if (err?.partial_dispatch === true) await invalidateFolderCrossCaches(workspaceId, folderId);
         if ((err?.status ?? err?.statusCode) === 429 && err?.code === 'PINTEREST_RATE_LIMITED') {
-          return sendPinterestCircuitBreakerResponse({
-            remaining_seconds: err.retryAfter,
-            reason: err.reason
-          }, reply);
+          return sendPinterestCircuitBreakerResponse({ remaining_seconds: err.retryAfter, reason: err.reason }, reply);
         }
         return handleScopedHttpError(err, [400, 404, 409, 502, 503]);
       }
@@ -310,26 +293,19 @@ export async function foldersRoutesPlugin(app) {
   });
 
   // 4-8. Entity sub-routes (tracked pins, promoted ads, pin graph seeds, newborn inbox, pruning, creators, domains)
-  registerFolderEntitySubroutes(app, { invalidateFolderCrossCaches, parseNumericFolderId });
+  registerFolderEntitySubroutes(app, { invalidateFolderCrossCaches, parseNumericFolderId: parseStrictPositiveInt });
 
-  // 10. Base Folder CRUD: GET / POST / PUT / PATCH / DELETE on /api/folders & /api/folders/:id
+  // 10. Base Folder CRUD: GET / POST / PATCH / DELETE on /api/folders & /api/folders/:id
   async function handleGetSingleFolder(sql, folderId, workspaceId, searchParams) {
-    if (!sql) {
-      return jsonResponse({
-        success: false, error: 'DB_UNAVAILABLE', degraded: true,
-        message: 'Campaign folder temporarily unavailable while database is waking up. Retry in 3 seconds.'
-      }, 503, 0, { 'Retry-After': '3' });
-    }
-    const refreshFolder = searchParams.get('refresh') === 'true' || searchParams.get('force') === 'true' || searchParams.get('bypass_cache') === '1';
+    const degradedMsg = 'Campaign folder temporarily unavailable while database is waking up. Retry in 3 seconds.';
+    if (!sql) return sendDbUnavailableDegraded(degradedMsg);
+    const refreshFolder = isBypassCacheQuery(searchParams);
     let folder = null;
     try {
       folder = await getFolder(sql, folderId, { workspaceId, bypassCache: refreshFolder });
     } catch (err) {
       console.warn('[Folders Fallback] getFolder failed:', err.message);
-      return jsonResponse({
-        success: false, error: 'DB_UNAVAILABLE', degraded: true,
-        message: 'Campaign folder temporarily unavailable while database is waking up. Retry in 3 seconds.'
-      }, 503, 0, { 'Retry-After': '3' });
+      return sendDbUnavailableDegraded(degradedMsg);
     }
     if (!folder) return jsonResponse({ error: 'Folder not found' }, 404);
     return jsonResponse({ success: true, folder }, 200, refreshFolder ? 0 : 15);
@@ -339,13 +315,13 @@ export async function foldersRoutesPlugin(app) {
     const { sql, workspaceId, searchParams } = request.paeApi;
     if (searchParams.has('id') || searchParams.has('folder_id')) {
       const rawId = searchParams.has('id') ? searchParams.get('id') : searchParams.get('folder_id');
-      const folderId = parseNumericFolderId(rawId);
+      const folderId = parseStrictPositiveInt(rawId);
       if (!folderId) return jsonResponse({ success: false, error: 'BAD_REQUEST', message: 'Valid positive integer folder id is required' }, 400);
       return await handleGetSingleFolder(sql, folderId, workspaceId, searchParams);
     }
     const projectId = searchParams.get('project_id') || 'default';
     const isLite = searchParams.get('lite') === 'true';
-    const bypassCache = searchParams.get('refresh') === 'true' || searchParams.get('force') === 'true' || searchParams.get('bypass_cache') === '1';
+    const bypassCache = isBypassCacheQuery(searchParams);
     try {
       const folders = isLite
         ? await listFoldersLite(sql, { projectId, workspaceId, bypassCache })
@@ -353,46 +329,28 @@ export async function foldersRoutesPlugin(app) {
       return jsonResponse({ success: true, workspace_id: workspaceId, folders: Array.isArray(folders) ? folders : [] }, 200, bypassCache ? 0 : 10);
     } catch (err) {
       console.warn('[Folders Fallback] listFolders failed:', err.message);
-      return jsonResponse({
-        success: false, error: 'DB_UNAVAILABLE', degraded: true,
-        message: 'Folders hub temporarily unavailable while database is waking up. Retry in 3 seconds.'
-      }, 503, 0, { 'Retry-After': '3' });
+      return sendDbUnavailableDegraded('Folders hub temporarily unavailable while database is waking up. Retry in 3 seconds.');
     }
   });
 
-  const STATIC_FOLDER_SUBPATH_ALLOW = { 'by-keyword': 'GET, HEAD' };
-  const RETIRED_FOLDER_SUBPATHS = new Set(['items']);
-
-  app.get('/api/folders/:id', {
-    schema: { response: { 200: FOLDER_DETAIL_200_SCHEMA, ...API_ERROR_RESPONSES } }
-  }, async (request) => {
+  app.get('/api/folders/:id', buildOkResponseSchema(FOLDER_DETAIL_200_SCHEMA), async (request) => {
     const { sql, workspaceId, searchParams } = request.paeApi;
-    const rawId = String(request.params?.id || '');
-    const lowerId = rawId.toLowerCase();
-    if (RETIRED_FOLDER_SUBPATHS.has(lowerId)) return jsonResponse({ success: false, error: 'NOT_FOUND', message: 'Route not found.' }, 404);
-    const staticAllow = STATIC_FOLDER_SUBPATH_ALLOW[lowerId];
-    if (staticAllow) return methodNotAllowedResponse(staticAllow);
-    const folderId = parseNumericFolderId(rawId);
-    if (!folderId) return jsonResponse({ success: false, error: 'BAD_REQUEST', message: 'Valid positive integer folder id is required' }, 400);
-    return await handleGetSingleFolder(sql, folderId, workspaceId, searchParams);
+    const idCheck = resolveFolderPathId(request.params?.id);
+    if (!idCheck.ok) return idCheck.response;
+    return await handleGetSingleFolder(sql, idCheck.folderId, workspaceId, searchParams);
   });
 
   app.post('/api/folders', async (request) => {
     const { sql, workspaceId } = request.paeApi;
     const body = await request.json().catch(() => ({}));
-    if (body.status && (typeof body.status !== 'string' || !['active', 'archived', 'paused', 'completed'].includes(body.status.toLowerCase()))) {
+    if (body.status && (typeof body.status !== 'string' || !ALLOWED_FOLDER_STATUSES.has(body.status.toLowerCase()))) {
       return jsonResponse({ success: false, error: 'Invalid folder status. Allowed values: active, archived, paused, completed' }, 400);
     }
-    const rawTopN = (body.serp_top_n === undefined || body.serp_top_n === null || body.serp_top_n === '')
-      ? null
-      : body.serp_top_n;
-    const rawCadence = (body.newborn_cadence_days === undefined || body.newborn_cadence_days === null || body.newborn_cadence_days === '')
-      ? null
-      : body.newborn_cadence_days;
+    const normalizeNullable = (v) => (v === undefined || v === null || v === '' ? null : v);
     const created = await createFolder(sql, {
       ...body,
-      serp_top_n: rawTopN,
-      newborn_cadence_days: rawCadence,
+      serp_top_n: normalizeNullable(body.serp_top_n),
+      newborn_cadence_days: normalizeNullable(body.newborn_cadence_days),
       workspaceId
     });
     await invalidateFolderCrossCaches(workspaceId, created?.id || null, {
@@ -404,25 +362,19 @@ export async function foldersRoutesPlugin(app) {
 
   app.patch('/api/folders/:id', async (request) => {
     const { sql, workspaceId } = request.paeApi;
-    const rawId = String(request.params?.id || '');
-    const lowerId = rawId.toLowerCase();
-    if (RETIRED_FOLDER_SUBPATHS.has(lowerId)) return jsonResponse({ success: false, error: 'NOT_FOUND', message: 'Route not found.' }, 404);
-    const staticAllow = STATIC_FOLDER_SUBPATH_ALLOW[lowerId];
-    if (staticAllow) return methodNotAllowedResponse(staticAllow);
+    const idCheck = resolveFolderPathId(request.params?.id);
+    if (!idCheck.ok) return idCheck.response;
     const body = await request.json().catch(() => ({}));
-    const targetFolderId = parseStrictPositiveInt(rawId);
-    if (!targetFolderId) return jsonResponse({ success: false, error: 'BAD_REQUEST', message: 'Valid positive integer folder id is required' }, 400);
+    const targetFolderId = idCheck.folderId;
     try {
       await assertFolderInWorkspace(sql, targetFolderId, workspaceId);
     } catch (err) {
       return handleFolderScopedErr(err);
     }
-
     const updatePatch = { ...body, workspaceId };
-    const wantsResetSerpTopN = body.reset_serp_top_n === true || body.serp_top_n === null;
-    if (wantsResetSerpTopN) {
+    if (body.reset_serp_top_n === true || body.serp_top_n === null) {
       updatePatch.serp_top_n = null;
-      updatePatch.metadata = { ...(normalizeFolderMetadata(body.metadata)), serp_top_n_inherited: true };
+      updatePatch.metadata = { ...normalizeFolderMetadata(body.metadata), serp_top_n_inherited: true };
     } else if (body.serp_top_n !== undefined && body.serp_top_n !== '') {
       const baseMeta = normalizeFolderMetadata(body.metadata);
       if (baseMeta.serp_top_n_inherited === undefined) updatePatch.metadata = { ...baseMeta, serp_top_n_inherited: false };
@@ -452,24 +404,16 @@ export async function foldersRoutesPlugin(app) {
   // [INVARIANT: GUARD-ACCIDENTAL-FOLDER-DELETION]
   app.delete('/api/folders/:id', async (request) => {
     const { sql, workspaceId } = request.paeApi;
-    const rawId = String(request.params?.id || '');
-    const lowerId = rawId.toLowerCase();
-    if (RETIRED_FOLDER_SUBPATHS.has(lowerId)) return jsonResponse({ success: false, error: 'NOT_FOUND', message: 'Route not found.' }, 404);
-    const staticAllow = STATIC_FOLDER_SUBPATH_ALLOW[lowerId];
-    if (staticAllow) return methodNotAllowedResponse(staticAllow);
-    const delFolderId = parseStrictPositiveInt(rawId);
-    if (!delFolderId) return jsonResponse({ success: false, error: 'BAD_REQUEST', message: 'Valid positive integer folder id is required' }, 400);
+    const idCheck = resolveFolderPathId(request.params?.id);
+    if (!idCheck.ok) return idCheck.response;
     let verifiedFolder;
     try {
-      verifiedFolder = await assertFolderInWorkspace(sql, delFolderId, workspaceId);
+      verifiedFolder = await assertFolderInWorkspace(sql, idCheck.folderId, workspaceId);
     } catch (err) {
       return handleFolderScopedErr(err);
     }
-    const deleted = await deleteFolder(sql, delFolderId, { workspaceId, verifiedFolder });
-    await invalidateFolderCrossCaches(workspaceId, delFolderId, {
-      includeWorkspaces: true,
-      includeTaxonomy: true
-    });
+    const deleted = await deleteFolder(sql, idCheck.folderId, { workspaceId, verifiedFolder });
+    await invalidateFolderCrossCaches(workspaceId, idCheck.folderId, { includeWorkspaces: true, includeTaxonomy: true });
     return jsonResponse({ success: true, deleted });
   });
 }

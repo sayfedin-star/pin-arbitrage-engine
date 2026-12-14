@@ -1,7 +1,7 @@
 /**
  * src/routes/newborn-candidates-routes.mjs
  *
- * Native Fastify Route Plugin for Newborn Overview, Candidates, Promotions & Clusters (`< 500 LOC`).
+ * Native Fastify Route Plugin for Newborn Overview, Candidates, Promotions & Clusters.
  * Zero rookie subsystem routes or branches.
  */
 
@@ -37,28 +37,44 @@ import {
   resolveNewbornRunInput,
   handleNewbornRouteError
 } from './newborn-helpers.mjs';
+import {
+  getSqlInstanceTag,
+  hasNonPrimitivePinList,
+  hasOwn,
+  isPlainObj,
+  parsePaginationParams,
+  resolveEffectiveWorkspaceId
+} from './route-helpers.mjs';
 
-const sqlInstanceTags = new WeakMap();
-let nextSqlInstanceTag = 1;
-
-function getSqlInstanceTag(sql) {
-  if (!sql || (typeof sql !== 'function' && typeof sql !== 'object')) return 0;
-  let tag = sqlInstanceTags.get(sql);
-  if (!tag) {
-    tag = nextSqlInstanceTag++;
-    sqlInstanceTags.set(sql, tag);
-  }
-  return tag;
+async function bustNewbornMutationCaches(workspaceId) {
+  const effectiveWid = resolveEffectiveWorkspaceId(workspaceId);
+  invalidateWorkspaceCaches(effectiveWid, { scopes: ['folders', 'newborn'] });
+  await invalidateEdgeCache(`ws:${effectiveWid}:newborn`, `ws:${effectiveWid}:folders`).catch(() => {});
 }
 
 export async function newbornCandidatesRoutesPlugin(app) {
+  const guardOwnership = async (sql, searchParams, workspaceId) => {
+    const ownership = await validateNewbornQueryOwnership(sql, searchParams, workspaceId);
+    return ownership.ok ? null : jsonResponse({ success: false, error: ownership.error, message: ownership.message }, ownership.status, -1);
+  };
+
+  const runCandidateAccountsFetch = async (sql, workspaceId, env, pinIds) => {
+    const result = await fetchNewbornCandidateAccounts(sql, pinIds, {
+      workspaceId,
+      routerOptions: { env, ...(typeof env?.NEWBORN_FETCH_IMPL === 'function' ? { fetchImpl: env.NEWBORN_FETCH_IMPL } : {}) },
+      env
+    });
+    if (!result.ok) {
+      return jsonResponse({ success: false, error: result.status === 404 ? 'NOT_FOUND' : 'BAD_REQUEST', message: result.message }, result.status || 400, -1);
+    }
+    return jsonResponse({ success: true, ...result }, 200, -1);
+  };
+
   // 1. GET /api/newborn/overview
   app.get('/api/newborn/overview', async (request) => {
     const { sql, workspaceId, env, searchParams } = request.paeApi;
-    const ownership = await validateNewbornQueryOwnership(sql, searchParams, workspaceId);
-    if (!ownership.ok) {
-      return jsonResponse({ success: false, error: ownership.error, message: ownership.message }, ownership.status, -1);
-    }
+    const errRes = await guardOwnership(sql, searchParams, workspaceId);
+    if (errRes) return errRes;
     const folderId = searchParams.get('folder_id') || null;
     const forceRefresh = hasForceRefreshQuery(request);
     const cacheKey = buildCanonicalCacheKey(`ws:${workspaceId}:newborn:overview`, {
@@ -78,10 +94,9 @@ export async function newbornCandidatesRoutesPlugin(app) {
   // 2. GET /api/newborn/candidates
   app.get('/api/newborn/candidates', async (request) => {
     const { sql, workspaceId, searchParams } = request.paeApi;
-    const ownership = await validateNewbornQueryOwnership(sql, searchParams, workspaceId);
-    if (!ownership.ok) {
-      return jsonResponse({ success: false, error: ownership.error, message: ownership.message }, ownership.status, -1);
-    }
+    const errRes = await guardOwnership(sql, searchParams, workspaceId);
+    if (errRes) return errRes;
+    const { limit, offset } = parsePaginationParams(searchParams, { defaultLimit: 50, maxLimit: 500 });
     const filters = {
       workspace_id: workspaceId,
       run_id: searchParams.get('run_id') || null,
@@ -102,16 +117,13 @@ export async function newbornCandidatesRoutesPlugin(app) {
       annotation: searchParams.get('annotation') || null,
       search: searchParams.get('search') || searchParams.get('q') || '',
       sort: searchParams.get('sort') || 'repins',
-      limit: clampLimit(searchParams.get('limit'), 50, 500),
-      offset: Math.max(0, parseInt(searchParams.get('offset') || '0', 10) || 0)
+      limit,
+      offset
     };
     const cacheKey = buildCanonicalCacheKey(`ws:${workspaceId}:newborn:candidates`, searchParams);
     const bypassCache = Boolean(
-      filters.run_id ||
-      filters.folder_id ||
-      filters.annotation ||
-      (filters.link_filter && filters.link_filter !== 'all') ||
-      filters.linkless_only
+      filters.run_id || filters.folder_id || filters.annotation ||
+      (filters.link_filter && filters.link_filter !== 'all') || filters.linkless_only
     );
     const data = bypassCache
       ? await listNewbornCandidates(sql, filters)
@@ -119,22 +131,13 @@ export async function newbornCandidatesRoutesPlugin(app) {
     return jsonResponse({ success: true, ...data }, 200, 10);
   });
 
-  const hasBadPinIds = (raw) => {
-    const arr = Array.isArray(raw) ? raw : [raw];
-    return arr.some((id) => id !== null && id !== undefined && typeof id !== 'string' && typeof id !== 'number');
-  };
-
-  // 2A-bis. GET /api/newborn/daily-catch (Zero-Cost Daily Page-1 Newborn Catch stream)
+  // 2A-bis. GET /api/newborn/daily-catch
   app.get('/api/newborn/daily-catch', async (request) => {
     const { sql, workspaceId, searchParams } = request.paeApi;
-    const ownership = await validateNewbornQueryOwnership(sql, searchParams, workspaceId);
-    if (!ownership.ok) {
-      return jsonResponse({ success: false, error: ownership.error, message: ownership.message }, ownership.status, -1);
-    }
-    const folderId = searchParams.get('folder_id') || null;
-    const limit = clampLimit(searchParams.get('limit'), 50, 500);
-    const offset = Math.max(0, parseInt(searchParams.get('offset') || '0', 10) || 0);
-    const data = await listNewbornDailyCatch(sql, { workspaceId, folderId, limit, offset });
+    const errRes = await guardOwnership(sql, searchParams, workspaceId);
+    if (errRes) return errRes;
+    const { limit, offset } = parsePaginationParams(searchParams, { defaultLimit: 50, maxLimit: 500 });
+    const data = await listNewbornDailyCatch(sql, { workspaceId, folderId: searchParams.get('folder_id') || null, limit, offset });
     return jsonResponse({ success: true, ...data }, 200, 15);
   });
 
@@ -143,14 +146,12 @@ export async function newbornCandidatesRoutesPlugin(app) {
     const { sql, workspaceId, env } = request.paeApi;
     const body = await request.json();
     const rawPins = body?.pin_ids ?? body?.pinIds ?? (body?.pin_id !== undefined ? [body.pin_id] : []);
-    if (hasBadPinIds(rawPins) || typeof body?.stage !== 'string') {
+    if (hasNonPrimitivePinList(rawPins) || typeof body?.stage !== 'string') {
       return jsonResponse({ success: false, error: 'BAD_REQUEST', message: 'Valid pin_ids and stage string are required.' }, 400, -1);
     }
     try {
       const result = await updateNewbornCandidateStage(sql, rawPins, body.stage, { workspaceId });
-      const effectiveWid = Number.isInteger(Number(workspaceId)) && Number(workspaceId) > 0 ? Number(workspaceId) : 1;
-      invalidateWorkspaceCaches(effectiveWid, { scopes: ['folders', 'newborn'] });
-      await invalidateEdgeCache(`ws:${effectiveWid}:newborn`, `ws:${effectiveWid}:folders`).catch(() => {});
+      await bustNewbornMutationCaches(workspaceId);
       return jsonResponse({ success: true, ...result }, 200, -1);
     } catch (err) {
       return await handleNewbornRouteError(err, env);
@@ -163,22 +164,10 @@ export async function newbornCandidatesRoutesPlugin(app) {
     const body = await request.json().catch(() => ({}));
     try {
       const pinIds = body?.pin_ids ?? body?.pinIds ?? (body?.pin_id !== undefined ? [body.pin_id] : []);
-      if (hasBadPinIds(pinIds)) {
+      if (hasNonPrimitivePinList(pinIds)) {
         return jsonResponse({ success: false, error: 'BAD_REQUEST', message: 'Valid pin_ids are required.' }, 400, -1);
       }
-      const result = await fetchNewbornCandidateAccounts(sql, pinIds, {
-        workspaceId,
-        routerOptions: { env, ...(typeof env?.NEWBORN_FETCH_IMPL === 'function' ? { fetchImpl: env.NEWBORN_FETCH_IMPL } : {}) },
-        env
-      });
-      if (!result.ok) {
-        return jsonResponse({
-          success: false,
-          error: result.status === 404 ? 'NOT_FOUND' : 'BAD_REQUEST',
-          message: result.message
-        }, result.status || 400, -1);
-      }
-      return jsonResponse({ success: true, ...result }, 200, -1);
+      return await runCandidateAccountsFetch(sql, workspaceId, env, pinIds);
     } catch (err) {
       return await handleNewbornRouteError(err, env);
     }
@@ -187,42 +176,25 @@ export async function newbornCandidatesRoutesPlugin(app) {
   // 2D. POST /api/newborn/candidates/:pin_id/fetch-account
   app.post('/api/newborn/candidates/:pin_id/fetch-account', async (request) => {
     const { sql, workspaceId, env } = request.paeApi;
-    const pinId = String(request.params?.pin_id || '').trim();
     try {
-      const result = await fetchNewbornCandidateAccounts(sql, [pinId], {
-        workspaceId,
-        routerOptions: { env, ...(typeof env?.NEWBORN_FETCH_IMPL === 'function' ? { fetchImpl: env.NEWBORN_FETCH_IMPL } : {}) },
-        env
-      });
-      if (!result.ok) {
-        return jsonResponse({
-          success: false,
-          error: result.status === 404 ? 'NOT_FOUND' : 'BAD_REQUEST',
-          message: result.message
-        }, result.status || 400, -1);
-      }
-      return jsonResponse({ success: true, ...result }, 200, -1);
+      return await runCandidateAccountsFetch(sql, workspaceId, env, [String(request.params?.pin_id || '').trim()]);
     } catch (err) {
       return await handleNewbornRouteError(err, env);
     }
   });
 
-  // 2E. PATCH / DELETE /api/newborn/candidates/:pin_id (GET retired — unified onto GET /api/pins/:pin_id)
+  // 2E. PATCH / DELETE /api/newborn/candidates/:pin_id
   app.patch('/api/newborn/candidates/:pin_id', async (request) => {
     const { sql, workspaceId, env } = request.paeApi;
     const pinId = String(request.params?.pin_id || '');
-    if (pinId === 'stage' || pinId === 'fetch-accounts') {
-      return methodNotAllowedResponse('POST, OPTIONS');
-    }
+    if (pinId === 'stage' || pinId === 'fetch-accounts') return methodNotAllowedResponse('POST, OPTIONS');
     const body = await request.json();
     if (typeof body?.stage !== 'string') {
       return jsonResponse({ success: false, error: 'BAD_REQUEST', message: 'Valid stage string is required.' }, 400, -1);
     }
     try {
       const result = await updateNewbornCandidateStage(sql, [pinId], body.stage, { workspaceId });
-      const effectiveWid = Number.isInteger(Number(workspaceId)) && Number(workspaceId) > 0 ? Number(workspaceId) : 1;
-      invalidateWorkspaceCaches(effectiveWid, { scopes: ['folders', 'newborn'] });
-      await invalidateEdgeCache(`ws:${effectiveWid}:newborn`, `ws:${effectiveWid}:folders`).catch(() => {});
+      await bustNewbornMutationCaches(workspaceId);
       return jsonResponse({ success: true, ...result }, 200, -1);
     } catch (err) {
       return await handleNewbornRouteError(err, env);
@@ -232,17 +204,11 @@ export async function newbornCandidatesRoutesPlugin(app) {
   app.delete('/api/newborn/candidates/:pin_id', async (request) => {
     const { sql, workspaceId, searchParams } = request.paeApi;
     const pinId = String(request.params?.pin_id || '');
-    if (pinId === 'stage' || pinId === 'fetch-accounts') {
-      return methodNotAllowedResponse('POST, OPTIONS');
-    }
-    const ownership = await validateNewbornQueryOwnership(sql, searchParams, workspaceId);
-    if (!ownership.ok) {
-      return jsonResponse({ success: false, error: ownership.error, message: ownership.message }, ownership.status, -1);
-    }
+    if (pinId === 'stage' || pinId === 'fetch-accounts') return methodNotAllowedResponse('POST, OPTIONS');
+    const errRes = await guardOwnership(sql, searchParams, workspaceId);
+    if (errRes) return errRes;
     const result = await deleteNewbornCandidate(sql, [pinId], { workspaceId });
-    const effectiveWid = Number.isInteger(Number(workspaceId)) && Number(workspaceId) > 0 ? Number(workspaceId) : 1;
-    invalidateWorkspaceCaches(effectiveWid, { scopes: ['folders', 'newborn'] });
-    await invalidateEdgeCache(`ws:${effectiveWid}:newborn`, `ws:${effectiveWid}:folders`).catch(() => {});
+    await bustNewbornMutationCaches(workspaceId);
     return jsonResponse({ success: true, ...result }, 200, -1);
   });
 
@@ -252,8 +218,7 @@ export async function newbornCandidatesRoutesPlugin(app) {
     const body = await request.json();
     const pinIds = body?.pin_ids ?? body?.pinIds ?? (body?.pin_id !== undefined ? [body.pin_id] : []);
 
-    if (Object.prototype.hasOwnProperty.call(body || {}, 'destinations') && body.destinations !== undefined
-      && (!body.destinations || typeof body.destinations !== 'object' || Array.isArray(body.destinations))) {
+    if (hasOwn(body, 'destinations') && body.destinations !== undefined && !isPlainObj(body.destinations)) {
       return jsonResponse({ success: false, error: 'BAD_REQUEST', message: '"destinations" must be a JSON object.' }, 400, -1);
     }
     let verifiedFolder = null;
@@ -267,37 +232,22 @@ export async function newbornCandidatesRoutesPlugin(app) {
       return await handleNewbornRouteError(err, env);
     }
 
-    if (!Array.isArray(pinIds) || pinIds.length === 0 || hasBadPinIds(pinIds)) {
-      return jsonResponse({
-        success: false,
-        error: 'BAD_REQUEST',
-        message: 'Provide at least one valid "pin_ids" entry to promote.'
-      }, 400, -1);
+    if (!Array.isArray(pinIds) || pinIds.length === 0 || hasNonPrimitivePinList(pinIds)) {
+      return jsonResponse({ success: false, error: 'BAD_REQUEST', message: 'Provide at least one valid "pin_ids" entry to promote.' }, 400, -1);
     }
     const nonStrOpt = (v) => v !== undefined && v !== null && typeof v !== 'string';
     if (nonStrOpt(body?.source) || nonStrOpt(body?.notes) || nonStrOpt(body?.keyword) || nonStrOpt(body?.destinations?.keyword)) {
-      return jsonResponse({
-        success: false,
-        error: 'BAD_REQUEST',
-        message: 'source, notes, and keyword must be strings.'
-      }, 400, -1);
+      return jsonResponse({ success: false, error: 'BAD_REQUEST', message: 'source, notes, and keyword must be strings.' }, 400, -1);
     }
     if (nonStrOpt(body?.execution_mode)) {
-      return jsonResponse({
-        success: false,
-        error: 'BAD_REQUEST',
-        message: 'execution_mode must be a string.'
-      }, 400, -1);
+      return jsonResponse({ success: false, error: 'BAD_REQUEST', message: 'execution_mode must be a string.' }, 400, -1);
     }
-    const explicitExecMode = typeof body?.execution_mode === 'string' && body.execution_mode.trim()
-      ? body.execution_mode.trim()
-      : null;
+    const explicitExecMode = typeof body?.execution_mode === 'string' && body.execution_mode.trim() ? body.execution_mode.trim() : null;
 
     let pinsResult;
     try {
       pinsResult = await promoteNewbornCandidates(sql, {
-        pinIds,
-        workspaceId,
+        pinIds, workspaceId,
         destinations: body?.destinations || {
           promote_to_daily_ssot: body?.promote_to_daily_ssot !== false,
           promote_to_campaign_folder_id: body?.folder_id ?? body?.folderId ?? body?.promote_to_campaign_folder_id ?? null,
@@ -308,30 +258,18 @@ export async function newbornCandidatesRoutesPlugin(app) {
         source: body?.source || 'manual',
         notes: body?.notes || '',
         executionMode: explicitExecMode,
-        env,
-        ctx,
-        verifiedFolder,
+        env, ctx, verifiedFolder,
         runKeywordIntakeFn: runModularKeywordIntake
       });
     } catch (err) {
       const status = err?.status ?? err?.statusCode;
       if (status === 429 && err?.code === 'PINTEREST_RATE_LIMITED') {
-        return jsonResponse({
-          success: false,
-          error: 'PINTEREST_RATE_LIMITED',
-          message: redactSecrets(err.message),
-          retry_after: err.retryAfter
-        }, 429, -1);
+        return jsonResponse({ success: false, error: 'PINTEREST_RATE_LIMITED', message: redactSecrets(err.message), retry_after: err.retryAfter }, 429, -1);
       }
       if (status === 400 || status === 404 || status === 409 || status === 502 || status === 503) {
-        const defaultCode = status === 400 ? 'BAD_REQUEST'
-          : (status === 404 ? 'NOT_FOUND'
-          : (status === 409 ? 'CONFLICT'
-          : (status === 503 ? 'GITHUB_TOKEN_MISSING' : 'GITHUB_DISPATCH_FAILED')));
+        const defaultCode = status === 400 ? 'BAD_REQUEST' : (status === 404 ? 'NOT_FOUND' : (status === 409 ? 'CONFLICT' : (status === 503 ? 'GITHUB_TOKEN_MISSING' : 'GITHUB_DISPATCH_FAILED')));
         return jsonResponse({
-          success: false,
-          error: err.code || defaultCode,
-          message: redactSecrets(err.message),
+          success: false, error: err.code || defaultCode, message: redactSecrets(err.message),
           ...(err.partial_dispatch ? { partial_dispatch: true } : {})
         }, status, -1);
       }
@@ -341,29 +279,24 @@ export async function newbornCandidatesRoutesPlugin(app) {
     if (pinsResult?.status === 404) {
       return jsonResponse({ success: false, error: 'NOT_FOUND', message: pinsResult.message }, 404, -1);
     }
-
-    const effectiveWid = Number.isInteger(Number(workspaceId)) && Number(workspaceId) > 0 ? Number(workspaceId) : 1;
+    const effectiveWid = resolveEffectiveWorkspaceId(workspaceId);
     await Promise.all([
       Promise.resolve(invalidateEdgeCache(`ws:${effectiveWid}:newborn`)).catch(() => {}),
       Promise.resolve(invalidateEdgeCache(`ws:${effectiveWid}:folders`)).catch(() => {})
     ]);
-
-    return jsonResponse({
-      success: true,
-      pins: pinsResult
-    }, 200, -1);
+    return jsonResponse({ success: true, pins: pinsResult }, 200, -1);
   });
 
   // 5A. GET /api/newborn/clusters
   app.get('/api/newborn/clusters', async (request) => {
     const { sql, workspaceId, searchParams } = request.paeApi;
-    const ownership = await validateNewbornQueryOwnership(sql, searchParams, workspaceId);
-    if (!ownership.ok) {
-      return jsonResponse({ success: false, error: ownership.error, message: ownership.message }, ownership.status, -1);
-    }
-    const limit = clampLimit(searchParams.get('limit'), 20, 100);
-    const folderId = searchParams.get('folder_id') || null;
-    const clusters = await listNewbornKeywordClusters(sql, { limit, workspaceId, folderId });
+    const errRes = await guardOwnership(sql, searchParams, workspaceId);
+    if (errRes) return errRes;
+    const clusters = await listNewbornKeywordClusters(sql, {
+      limit: clampLimit(searchParams.get('limit'), 20, 100),
+      workspaceId,
+      folderId: searchParams.get('folder_id') || null
+    });
     return jsonResponse({ success: true, clusters }, 200, 15);
   });
 
@@ -373,24 +306,12 @@ export async function newbornCandidatesRoutesPlugin(app) {
     const rawId = String(request.params?.id || '').trim();
     const clusterId = parseStrictPositiveInt(rawId);
     if (clusterId === null) {
-      return jsonResponse({
-        success: false,
-        error: 'BAD_REQUEST',
-        message: `Invalid cluster ID "${rawId}". Expected a positive integer.`
-      }, 400, -1);
+      return jsonResponse({ success: false, error: 'BAD_REQUEST', message: `Invalid cluster ID "${rawId}". Expected a positive integer.` }, 400, -1);
     }
-    const ownership = await validateNewbornQueryOwnership(sql, searchParams, workspaceId);
-    if (!ownership.ok) {
-      return jsonResponse({ success: false, error: ownership.error, message: ownership.message }, ownership.status, -1);
-    }
+    const errRes = await guardOwnership(sql, searchParams, workspaceId);
+    if (errRes) return errRes;
     const cluster = await getNewbornKeywordClusterById(sql, clusterId, { workspaceId });
-    if (!cluster) {
-      return jsonResponse({
-        success: false,
-        error: 'NOT_FOUND',
-        message: `Keyword cluster #${clusterId} not found.`
-      }, 404, -1);
-    }
+    if (!cluster) return jsonResponse({ success: false, error: 'NOT_FOUND', message: `Keyword cluster #${clusterId} not found.` }, 404, -1);
     return jsonResponse({ success: true, cluster }, 200, 15);
   });
 }

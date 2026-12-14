@@ -1,9 +1,17 @@
 /**
- * Fastify Server Error Handler & Route-Aware 405/404 Not-Found Routing Helper
+ * Fastify Server Error Handler, Route-Aware 405/404 Not-Found Routing, and `/api/health`
+ * (`src/http/server-routing-errors.mjs`)
  */
 
-import { isTransientPgConnectionError } from '../db/client.mjs';
+import fs from 'node:fs';
+import path from 'node:path';
+import { getPoolStats, isTransientPgConnectionError } from '../db/client.mjs';
+import { getWorkspaceCacheRegistryStats } from '../lib/cache-registry.mjs';
+import { isLoopbackIp } from '../lib/validators.mjs';
 import { isReservedKeywordRouteSegment, safeDecodeUriParam } from '../domain/keyword-slug.mjs';
+import { HEALTH_RESPONSE_200_SCHEMA } from '../routes/schemas/hot-responses.mjs';
+import { buildOkResponseSchema } from '../routes/schemas/shared-primitives.mjs';
+import { appendVaryHeader } from './compression.mjs';
 import {
   RESERVED_KEYWORD_SLUGS,
   redactSecrets,
@@ -15,20 +23,91 @@ import {
 const HTTP_METHOD_ORDER = ['GET', 'HEAD', 'POST', 'PUT', 'PATCH', 'DELETE', 'OPTIONS'];
 const ALLOWED_CAMPAIGN_ROOMS = new Set(['keywords', 'creators', 'domains', 'settings', 'discover', 'newborn', 'taxonomy', 'promoted-ads', 'promoted']);
 const BAD_URL_HTML = '<!DOCTYPE html><html lang="en"><head><meta charset="UTF-8"><title>400 Bad Request</title></head><body><h1>400 Bad Request</h1><p>Malformed percent-encoding in request URL.</p></body></html>';
-const RETIRED_FOLDER_ID_SLUGS = new Set(['items']);
-const RETIRED_NEWBORN_RUN_ID_SLUGS = new Set(['clear-empty', 'bulk-delete']);
-const RETIRED_PIN_GRAPH_SEED_SLUGS = new Set(['dispatch']);
-const RETIRED_TRACKED_PIN_SLUGS = new Set(['sync-top-n']);
+const NO_STORE_CACHE = 'private, no-store, no-cache, must-revalidate';
 const STATIC_ASSET_EXT_RE = /\.(?:ico|png|jpe?g|gif|svg|webp|css|js|map|woff2?|ttf|xml|txt|json)$/i;
+const RETIRED_PARAM_SLUGS = {
+  '/api/folders/:id': [2, new Set(['items'])],
+  '/api/newborn/runs/:id': [3, new Set(['clear-empty', 'bulk-delete'])],
+  '/api/folders/:id/pin-graph-seeds/:pinId': [4, new Set(['dispatch'])],
+  '/api/folders/:id/tracked-pins/:pinId': [4, new Set(['sync-top-n'])]
+};
+const ERROR_STATUS_CODES = {
+  400: 'BAD_REQUEST',
+  401: 'UNAUTHORIZED',
+  403: 'FORBIDDEN',
+  404: 'NOT_FOUND',
+  405: 'METHOD_NOT_ALLOWED',
+  413: 'PAYLOAD_TOO_LARGE',
+  415: 'UNSUPPORTED_MEDIA_TYPE',
+  503: 'SERVICE_UNAVAILABLE'
+};
+
+let cachedGitCommitSha = null;
+
+function sendNoStoreReply(reply, status, contentType, payload, extraHeaders = null) {
+  reply
+    .code(status)
+    .header('Content-Type', contentType)
+    .header('Cache-Control', NO_STORE_CACHE)
+    .header('Pragma', 'no-cache');
+  if (extraHeaders) {
+    for (const [k, v] of Object.entries(extraHeaders)) reply.header(k, v);
+  }
+  return reply.send(payload);
+}
+
+function getGitCommitSha(forceRefresh = false, envObj = null) {
+  const envOverride = envObj?.APP_COMMIT_SHA || envObj?.COMMIT_SHA || envObj?.GITHUB_SHA;
+  if (typeof envOverride === 'string' && envOverride.trim()) return envOverride.trim();
+  if (cachedGitCommitSha && !forceRefresh) return cachedGitCommitSha;
+  const procSha = !forceRefresh ? (process.env.COMMIT_SHA || process.env.GITHUB_SHA) : '';
+  if (procSha) {
+    cachedGitCommitSha = procSha.trim();
+    return cachedGitCommitSha;
+  }
+  try {
+    let gitDir = path.resolve(process.cwd(), '.git');
+    if (fs.existsSync(gitDir) && fs.statSync(gitDir).isFile()) {
+      const m = fs.readFileSync(gitDir, 'utf8').match(/^gitdir:\s*(.+)$/im);
+      if (m) gitDir = path.resolve(process.cwd(), m[1].trim());
+    }
+    const gitHeadPath = path.resolve(gitDir, 'HEAD');
+    if (fs.existsSync(gitHeadPath)) {
+      const headRef = fs.readFileSync(gitHeadPath, 'utf8').trim();
+      if (headRef.startsWith('ref: ')) {
+        const refRel = headRef.slice(5);
+        const commonDirFile = path.resolve(gitDir, 'commondir');
+        const commonDir = fs.existsSync(commonDirFile)
+          ? path.resolve(gitDir, fs.readFileSync(commonDirFile, 'utf8').trim())
+          : gitDir;
+        for (const candidate of [path.resolve(gitDir, refRel), path.resolve(commonDir, refRel)]) {
+          if (fs.existsSync(candidate)) {
+            cachedGitCommitSha = fs.readFileSync(candidate, 'utf8').trim();
+            return cachedGitCommitSha;
+          }
+        }
+        const packedRefsPath = path.resolve(commonDir, 'packed-refs');
+        if (fs.existsSync(packedRefsPath)) {
+          for (const line of fs.readFileSync(packedRefsPath, 'utf8').split('\n')) {
+            if (line.endsWith(refRel)) {
+              const [sha] = line.split(' ');
+              if (sha) {
+                cachedGitCommitSha = sha.trim();
+                return cachedGitCommitSha;
+              }
+            }
+          }
+        }
+      }
+      cachedGitCommitSha = headRef;
+      return cachedGitCommitSha;
+    }
+  } catch (_) {}
+  return 'unknown';
+}
 
 function formatAllowHeader(methodSet) {
-  const ordered = [];
-  for (const m of HTTP_METHOD_ORDER) {
-    if (m === 'OPTIONS' || methodSet.has(m)) {
-      ordered.push(m);
-    }
-  }
-  return ordered.join(', ');
+  return HTTP_METHOD_ORDER.filter((m) => m === 'OPTIONS' || methodSet.has(m)).join(', ');
 }
 
 function matchesParamRoutePattern(entry, pathname, reqSegs) {
@@ -45,23 +124,15 @@ function matchesParamRoutePattern(entry, pathname, reqSegs) {
   // Prevent retired/reserved page paths from triggering 405 instead of 404
   if (entry.rawUrl === '/:username' || entry.rawUrl === '/:username/:boardSlug') {
     const firstLower = reqSegs[0].toLowerCase();
-    if (firstLower === 'api' || RESERVED_KEYWORD_SLUGS.has(firstLower) || STATIC_ASSET_EXT_RE.test(pathname)) {
-      return false;
-    }
+    if (firstLower === 'api' || RESERVED_KEYWORD_SLUGS.has(firstLower) || STATIC_ASSET_EXT_RE.test(pathname)) return false;
   } else if (entry.rawUrl === '/keywords/:slug') {
     if (isReservedKeywordRouteSegment(reqSegs[1])) return false;
   } else if (entry.rawUrl === '/campaigns/:folderId/:room') {
     if (!ALLOWED_CAMPAIGN_ROOMS.has(reqSegs[2].toLowerCase())) return false;
-  } else if (entry.rawUrl === '/api/folders/:id') {
-    if (RETIRED_FOLDER_ID_SLUGS.has(reqSegs[2].toLowerCase())) return false;
-  } else if (entry.rawUrl === '/api/newborn/runs/:id') {
-    if (RETIRED_NEWBORN_RUN_ID_SLUGS.has(reqSegs[3].toLowerCase())) return false;
-  } else if (entry.rawUrl === '/api/folders/:id/pin-graph-seeds/:pinId') {
-    if (RETIRED_PIN_GRAPH_SEED_SLUGS.has(reqSegs[4].toLowerCase())) return false;
-  } else if (entry.rawUrl === '/api/folders/:id/tracked-pins/:pinId') {
-    if (RETIRED_TRACKED_PIN_SLUGS.has(reqSegs[4].toLowerCase())) return false;
+  } else {
+    const retiredRule = RETIRED_PARAM_SLUGS[entry.rawUrl];
+    if (retiredRule && retiredRule[1].has(reqSegs[retiredRule[0]].toLowerCase())) return false;
   }
-
   return true;
 }
 
@@ -71,9 +142,7 @@ function matchesParamRoutePattern(entry, pathname, reqSegs) {
  */
 export function registerServerErrorHandler(app) {
   app.addContentTypeParser('application/json', { parseAs: 'string' }, (_req, body, done) => {
-    if (!body || !body.trim()) {
-      return done(null, {});
-    }
+    if (!body || !body.trim()) return done(null, {});
     try {
       done(null, JSON.parse(body));
     } catch (err) {
@@ -92,61 +161,30 @@ export function registerServerErrorHandler(app) {
       const isApiPath = rawPath === '/api' || rawPath.startsWith('/api/');
       const accept = String(request?.headers?.accept || '').toLowerCase();
       if (!isApiPath && accept.includes('text/html') && !accept.includes('application/json')) {
-        return reply
-          .code(400)
-          .header('Content-Type', 'text/html; charset=utf-8')
-          .header('Cache-Control', 'private, no-store, no-cache, must-revalidate')
-          .header('Pragma', 'no-cache')
-          .header('X-Content-Type-Options', 'nosniff')
-          .send(BAD_URL_HTML);
+        return sendNoStoreReply(reply, 400, 'text/html; charset=utf-8', BAD_URL_HTML, { 'X-Content-Type-Options': 'nosniff' });
       }
-      return reply
-        .code(400)
-        .header('Content-Type', 'application/json; charset=utf-8')
-        .header('Cache-Control', 'private, no-store, no-cache, must-revalidate')
-        .header('Pragma', 'no-cache')
-        .send({
-          success: false,
-          error: 'BAD_REQUEST',
-          code: 'INVALID_URL_ENCODING',
-          message: redactSecrets(err?.message || 'Malformed percent-encoding in request URL.')
-        });
+      return sendNoStoreReply(reply, 400, 'application/json; charset=utf-8', {
+        success: false,
+        error: 'BAD_REQUEST',
+        code: 'INVALID_URL_ENCODING',
+        message: redactSecrets(err?.message || 'Malformed percent-encoding in request URL.')
+      });
     }
     if (!isSyntax && !(err?.statusCode || err?.status) && isTransientPgConnectionError(err)) {
-      return reply
-        .code(503)
-        .header('Content-Type', 'application/json; charset=utf-8')
-        .header('Cache-Control', 'private, no-store, no-cache, must-revalidate')
-        .header('Pragma', 'no-cache')
-        .header('Retry-After', '3')
-        .send({
-          success: false,
-          error: 'DB_UNAVAILABLE',
-          degraded: true,
-          message: redactSecrets(err?.message || 'Database temporarily unavailable. Retry in 3 seconds.')
-        });
+      return sendNoStoreReply(reply, 503, 'application/json; charset=utf-8', {
+        success: false,
+        error: 'DB_UNAVAILABLE',
+        degraded: true,
+        message: redactSecrets(err?.message || 'Database temporarily unavailable. Retry in 3 seconds.')
+      }, { 'Retry-After': '3' });
     }
     const status = isSyntax ? 400 : (err?.statusCode || err?.status || 500);
-    const errorCode = status === 400 ? 'BAD_REQUEST'
-      : status === 401 ? 'UNAUTHORIZED'
-      : status === 403 ? 'FORBIDDEN'
-      : status === 404 ? 'NOT_FOUND'
-      : status === 405 ? 'METHOD_NOT_ALLOWED'
-      : status === 409 ? (err?.code || 'CONFLICT')
-      : status === 413 ? 'PAYLOAD_TOO_LARGE'
-      : status === 415 ? 'UNSUPPORTED_MEDIA_TYPE'
-      : status === 503 ? 'SERVICE_UNAVAILABLE'
-      : 'INTERNAL_SERVER_ERROR';
-    return reply
-      .code(status)
-      .header('Content-Type', 'application/json; charset=utf-8')
-      .header('Cache-Control', 'private, no-store, no-cache, must-revalidate')
-      .header('Pragma', 'no-cache')
-      .send({
-        success: false,
-        error: errorCode,
-        message: redactSecrets(err?.message || 'An unexpected internal error occurred')
-      });
+    const errorCode = status === 409 ? (err?.code || 'CONFLICT') : (ERROR_STATUS_CODES[status] || 'INTERNAL_SERVER_ERROR');
+    return sendNoStoreReply(reply, status, 'application/json; charset=utf-8', {
+      success: false,
+      error: errorCode,
+      message: redactSecrets(err?.message || 'An unexpected internal error occurred')
+    });
   });
 }
 
@@ -230,14 +268,83 @@ export function registerRouteMethodTracker(app) {
           }, 404, 0, null, reply);
         }
 
-        return reply
-          .code(404)
-          .header('Content-Type', 'text/plain; charset=utf-8')
-          .header('Cache-Control', 'private, no-store, no-cache, must-revalidate')
-          .header('Pragma', 'no-cache')
-          .header('X-Content-Type-Options', 'nosniff')
-          .send('Page Not Found');
+        return sendNoStoreReply(reply, 404, 'text/plain; charset=utf-8', 'Page Not Found', { 'X-Content-Type-Options': 'nosniff' });
       });
     }
   };
+}
+
+/**
+ * Registers native Fastify `/api/health` (minimal unauth; full diagnostics only when authenticated).
+ */
+export function registerInternalServerRoutes(app, { env, taskQueue, getServerSqlClient, getHttpActivityStats } = {}) {
+  app.get('/api/health', buildOkResponseSchema(HEALTH_RESPONSE_200_SCHEMA), async (request, reply) => {
+    const currentSql = env.SQL_CLIENT || getServerSqlClient(env.DATABASE_URL);
+    let dbStatus = 'disconnected';
+    let dbError = null;
+
+    if (currentSql) {
+      const probeSql = currentSql.noRetry || currentSql;
+      try {
+        await probeSql`SELECT 1 as alive;`;
+        dbStatus = 'connected';
+      } catch (err) {
+        dbError = err?.message || String(err);
+      }
+    }
+
+    const isHealthy = dbStatus === 'connected' || !env.DATABASE_URL;
+    const isAuthenticated = request.authMode === 'api_key' || request.authMode === 'session';
+    const rawActivity = typeof getHttpActivityStats === 'function' ? getHttpActivityStats() : null;
+    const activeHttpRequests = Math.max(0, Math.trunc(Number(rawActivity?.active_http_requests) || 0));
+    const secondsSinceLastRequest = Math.max(0, Math.trunc(Number(rawActivity?.seconds_since_last_request) || 0));
+
+    appendVaryHeader(reply, 'Cookie, Authorization, x-api-key');
+
+    if (!isAuthenticated) {
+      const unauthPayload = {
+        success: isHealthy,
+        status: isHealthy ? 'healthy' : 'degraded',
+        ...(!isHealthy ? { error: 'DB_UNAVAILABLE', message: 'Database connection unavailable.' } : {})
+      };
+      const rawPeerIp = request.raw?.socket?.remoteAddress || request.socket?.remoteAddress || '';
+      const hdrs = request.headers || {};
+      const hasProxyHeader = Boolean(hdrs['cf-ray'] || hdrs['cf-connecting-ip'] || hdrs['x-forwarded-for']);
+      if (isLoopbackIp(rawPeerIp) && isLoopbackIp(request.ip) && !hasProxyHeader) {
+        unauthPayload.commit = getGitCommitSha(false, env);
+        unauthPayload.active_http_requests = activeHttpRequests;
+        unauthPayload.seconds_since_last_request = secondsSinceLastRequest;
+      }
+      return sendNoStoreReply(reply, isHealthy ? 200 : 503, 'application/json', unauthPayload);
+    }
+
+    const poolStats = getPoolStats(currentSql);
+    const payload = {
+      success: isHealthy,
+      status: isHealthy ? 'healthy' : 'degraded',
+      server: 'node_native_pae_server',
+      database: dbStatus,
+      database_pool: poolStats,
+      pool: poolStats,
+      topology: 'unified_postgres',
+      commit: getGitCommitSha(false, env),
+      uptime_seconds: Math.floor(process.uptime()),
+      active_http_requests: activeHttpRequests,
+      seconds_since_last_request: secondsSinceLastRequest,
+      background_queue: {
+        pending: taskQueue.pending,
+        active: taskQueue.active,
+        max_pending: taskQueue.maxPending
+      },
+      cache_registry: getWorkspaceCacheRegistryStats(),
+      timestamp: new Date().toISOString()
+    };
+
+    if (dbError || !isHealthy) {
+      payload.error = 'DB_UNAVAILABLE';
+      payload.message = dbError ? redactSecrets(dbError) : 'Database connection unavailable.';
+    }
+
+    return sendNoStoreReply(reply, isHealthy ? 200 : 503, 'application/json', payload);
+  });
 }
