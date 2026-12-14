@@ -5,6 +5,8 @@
  * retrieval provenance detection, color centroid quantization, and NLP token scoring.
  */
 
+import { roundTo } from './fleet-matrix.mjs';
+
 const STOP_WORDS = new Set([
   'the', 'and', 'for', 'with', 'that', 'this', 'from', 'have', 'are', 'was',
   'were', 'will', 'would', 'can', 'could', 'should', 'about', 'into', 'over',
@@ -131,7 +133,7 @@ export function computeColorCentroids(candidates) {
     .map((c) => ({
       color: c.hex,
       count: c.count,
-      percentage: Number(((c.count / denom) * 100).toFixed(1))
+      percentage: roundTo((c.count / denom) * 100, 1)
     }))
     .sort((a, b) => b.count - a.count)
     .slice(0, 10);
@@ -147,7 +149,7 @@ export function computeHighSaveTokens(candidates) {
     const seenInDoc = new Set();
     const saves = Number(candidate.saves || 0);
     const saveRate = Number(candidate.save_rate || 0);
-    const docWeight = saveRate > 0 ? saveRate : Number((Math.log10(Math.max(saves, 10)) * 20).toFixed(2));
+    const docWeight = saveRate > 0 ? saveRate : roundTo(Math.log10(Math.max(saves, 10)) * 20, 2);
 
     for (const raw of rawTokens) {
       if (raw.length < 3 || /^\d+$/.test(raw) || STOP_WORDS.has(raw)) continue;
@@ -165,7 +167,7 @@ export function computeHighSaveTokens(candidates) {
     .map(([token, data]) => ({
       token,
       tf: data.tf,
-      weighted_score: Number(data.weighted_score.toFixed(2))
+      weighted_score: roundTo(data.weighted_score, 2)
     }))
     .sort((a, b) => b.weighted_score - a.weighted_score)
     .slice(0, 25);

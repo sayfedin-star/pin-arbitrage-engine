@@ -23,13 +23,14 @@
  *    - Zero-cookie profile, boards, and catalog hydration across 20 workers.
  */
 
-import fs from 'node:fs';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { normalizePinterestUsername } from '../src/domain/normalizers.mjs';
 import { setDefaultDispatcher } from '../src/core/pinterest/index.mjs';
 import { redactSecrets } from '../src/http/security-and-response.mjs';
+import { clampInt, parseCsvPositiveInts, toPositiveIntOrNull } from './lib/fleet-matrix.mjs';
 import {
+  appendStepSummary,
   runFleetLifecycle,
   resolveWorkerPartition
 } from './lib/fleet-runner.mjs';
@@ -88,39 +89,21 @@ function parseWorkerRuntimeEnv(env = process.env) {
   const targetAccountInput = normalizePinterestUsername(env.TARGET_ACCOUNT || '');
   const targetAccountsInput = parseTargetAccountsCsv(env.TARGET_ACCOUNT || '');
   const accountIdInput = env.ACCOUNT_ID ? parseInt(env.ACCOUNT_ID, 10) : null;
-  const accountIdsInput = String(env.ACCOUNT_IDS || '')
-    .split(',')
-    .map((s) => parseInt(s.trim(), 10))
-    .filter((n) => Number.isInteger(n) && n > 0);
-  const allAccountIdsInput = String(env.ALL_ACCOUNT_IDS || '')
-    .split(',')
-    .map((s) => parseInt(s.trim(), 10))
-    .filter((n) => Number.isInteger(n) && n > 0);
+  const accountIdsInput = parseCsvPositiveInts(env.ACCOUNT_IDS);
+  const allAccountIdsInput = parseCsvPositiveInts(env.ALL_ACCOUNT_IDS);
   const rawWorkspaceEnv = String(env.WORKSPACE_ID || '').trim();
-  const workspaceIdInput = (rawWorkspaceEnv && rawWorkspaceEnv.toLowerCase() !== 'all' && Number.isInteger(Number(rawWorkspaceEnv)) && Number(rawWorkspaceEnv) > 0)
-    ? Number(rawWorkspaceEnv)
-    : null;
+  const workspaceIdInput = (rawWorkspaceEnv && rawWorkspaceEnv.toLowerCase() !== 'all') ? toPositiveIntOrNull(rawWorkspaceEnv) : null;
   const rawFolderEnv = String(env.FOLDER_ID || '').trim();
-  const folderIdInput = (/^[1-9]\d*$/.test(rawFolderEnv)) ? Number(rawFolderEnv) : null;
+  const folderIdInput = /^[1-9]\d*$/.test(rawFolderEnv) ? Number(rawFolderEnv) : null;
   const crawlMode = String(env.CRAWL_MODE || 'refresh').toLowerCase().trim();
-  const isPulseOnly = crawlMode === 'pulse_only';
-  const maxPagesInput = env.MAX_PAGES ? parseInt(env.MAX_PAGES, 10) : (mode === 'creator_sweep' ? 500 : 1000);
-  const maxPages = isPulseOnly
-    ? 1
-    : (Number.isFinite(maxPagesInput) && maxPagesInput > 0
-      ? Math.min(2000, maxPagesInput)
-      : (mode === 'creator_sweep' ? 500 : 1000));
+  const defaultMaxPages = mode === 'creator_sweep' ? 500 : 1000;
+  const maxPages = crawlMode === 'pulse_only' ? 1 : clampInt(env.MAX_PAGES, defaultMaxPages, 1, 2000);
   const personalBoardsOnly = env.PERSONAL_BOARDS_ONLY !== 'false';
   const targetBoardsInput = String(env.TARGET_BOARDS || '').trim();
   const stepSummaryPath = env.GITHUB_STEP_SUMMARY || null;
-  const rawPhase2MaxPins = parseInt(env.PHASE2_MAX_PINS || '1000', 10);
-  const phase2MaxPins = Number.isFinite(rawPhase2MaxPins) && rawPhase2MaxPins > 0 ? Math.min(5000, rawPhase2MaxPins) : 1000;
-  const rawPhase2MaxDeepFallback = parseInt(env.PHASE2_MAX_DEEP_FALLBACK ?? '100', 10);
-  const phase2MaxDeepFallback = Number.isFinite(rawPhase2MaxDeepFallback) && rawPhase2MaxDeepFallback >= 0
-    ? Math.min(2000, rawPhase2MaxDeepFallback)
-    : 100;
-  const rawPhase2FreshHours = parseInt(env.PHASE2_FRESHNESS_HOURS || '18', 10);
-  const phase2FreshHours = Number.isFinite(rawPhase2FreshHours) && rawPhase2FreshHours > 0 ? rawPhase2FreshHours : 18;
+  const phase2MaxPins = clampInt(env.PHASE2_MAX_PINS, 1000, 1, 5000);
+  const phase2MaxDeepFallback = clampInt(env.PHASE2_MAX_DEEP_FALLBACK, 100, 0, 2000);
+  const phase2FreshHours = clampInt(env.PHASE2_FRESHNESS_HOURS, 18, 1);
 
   return {
     mode, workerIndex, workerTotal, hasExplicitAccountIdsEnv, hasExplicitAllAccountIdsEnv,
@@ -166,9 +149,12 @@ async function run({ sql: dbSql, signal = null, env = process.env } = {}) {
     const batchRes = await runMultiAccountBatchWorker(dbSql, myAccounts, { ...cfg, allBatchAccounts }, { env, signal });
     console.log(`\n✅ Multi-Account Batch Worker #${cfg.workerIndex + 1}/${cfg.workerTotal} Complete: processed=${batchRes.accountsProcessed}/${batchRes.accountsAssigned}, boards=${batchRes.boardsCrawled}, phase2=${batchRes.phase2RefreshedCount || 0}, stamped=${batchRes.stampedCount}.`);
     if (cfg.stepSummaryPath) {
-      try {
-        fs.appendFileSync(cfg.stepSummaryPath, `### 🐝 Multi-Account Batch Worker #${cfg.workerIndex + 1}/${cfg.workerTotal} Summary\n\n- **Assigned Creators Processed**: **${batchRes.accountsProcessed}/${batchRes.accountsAssigned}** (Mode: \`${cfg.crawlMode}\`)\n- **Boards Crawled**: **${batchRes.boardsCrawled}** | **Phase-2 Pins Refreshed**: **${batchRes.phase2RefreshedCount || 0}** | **Watchlist Sweeps Stamped**: **${batchRes.stampedCount}**\n\n`, 'utf8');
-      } catch (_) {}
+      appendStepSummary(
+        `### 🐝 Multi-Account Batch Worker #${cfg.workerIndex + 1}/${cfg.workerTotal} Summary\n\n` +
+        `- **Assigned Creators Processed**: **${batchRes.accountsProcessed}/${batchRes.accountsAssigned}** (Mode: \`${cfg.crawlMode}\`)\n` +
+        `- **Boards Crawled**: **${batchRes.boardsCrawled}** | **Phase-2 Pins Refreshed**: **${batchRes.phase2RefreshedCount || 0}** | **Watchlist Sweeps Stamped**: **${batchRes.stampedCount}**\n\n`,
+        cfg.stepSummaryPath
+      );
     }
     return batchRes;
   }
@@ -212,15 +198,13 @@ async function run({ sql: dbSql, signal = null, env = process.env } = {}) {
   );
 
   if (cfg.stepSummaryPath) {
-    try {
-      let md = `### 🐝 Swarm Worker #${cfg.workerIndex + 1}/${cfg.workerTotal} Summary\n\n`;
-      md += `- **Phase 1A Pulsed Creators**: **${phase1aRes.accountsProcessed}** (Dead 0/0 & 1/1 Pruned: **${phase1aRes.prunedCount}**)\n`;
-      md += `- **Phase 1B Watchlist Full Sweeps**: **${phase1bRes.sweptCount}/${phase1bRes.eligibleCount}** (Stamped: **${phase1bRes.stampedCount}**)\n`;
-      md += `- **Phase 2 Tracked Creator Pins Slice**: **${phase2Res.sliceCount}** pins\n`;
-      md += `- **Refreshed via Pidgets / Fast-Path**: **${phase2Res.refreshedCount}** pins (Pidgets hits: **${phase2Res.pidgetsHitCount}**)\n`;
-      md += `- **Master Pins Synced to PostgreSQL**: **${phase2Res.syncedCount}**\n\n`;
-      fs.appendFileSync(cfg.stepSummaryPath, md, 'utf8');
-    } catch (_) {}
+    let md = `### 🐝 Swarm Worker #${cfg.workerIndex + 1}/${cfg.workerTotal} Summary\n\n`;
+    md += `- **Phase 1A Pulsed Creators**: **${phase1aRes.accountsProcessed}** (Dead 0/0 & 1/1 Pruned: **${phase1aRes.prunedCount}**)\n`;
+    md += `- **Phase 1B Watchlist Full Sweeps**: **${phase1bRes.sweptCount}/${phase1bRes.eligibleCount}** (Stamped: **${phase1bRes.stampedCount}**)\n`;
+    md += `- **Phase 2 Tracked Creator Pins Slice**: **${phase2Res.sliceCount}** pins\n`;
+    md += `- **Refreshed via Pidgets / Fast-Path**: **${phase2Res.refreshedCount}** pins (Pidgets hits: **${phase2Res.pidgetsHitCount}**)\n`;
+    md += `- **Master Pins Synced to PostgreSQL**: **${phase2Res.syncedCount}**\n\n`;
+    appendStepSummary(md, cfg.stepSummaryPath);
   }
 
   return { phase1aRes, phase1bRes, phase2Res };

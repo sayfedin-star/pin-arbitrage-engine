@@ -22,6 +22,7 @@ import {
 import {
   DEFAULT_FLEET_WORKER_TOTAL,
   COMPACT_MATRIX_BYTE_THRESHOLD,
+  isPlainObject,
   shouldUseCompactMatrix,
   serializeFleetMatrixJson,
   resolveWorkerPartition,
@@ -224,4 +225,113 @@ export async function runFleetLifecycle(taskName, taskFn, options = {}) {
     }
     await cleanupResources();
   }
+}
+
+export function formatFleetStatusBadge(env = {}) {
+  const stage1Result = String(env?.STAGE1_RESULT || 'success').toLowerCase().trim();
+  return (stage1Result !== 'success' && stage1Result !== '')
+    ? `🟡 **Partial Run (Stage 1 status: ${stage1Result})**`
+    : '🟢 **Completed Successfully**';
+}
+
+export function renderMarkdownTable(headers, rows, alignments = []) {
+  const alignToken = (a) => (a === 'center' ? ':---:' : (a === 'right' ? '---:' : ':---'));
+  const lines = [
+    `| ${headers.join(' | ')} |`,
+    `| ${headers.map((_, i) => alignToken(alignments[i])).join(' | ')} |`,
+    ...rows.map((cells) => `| ${cells.join(' | ')} |`)
+  ];
+  return `${lines.join('\n')}\n`;
+}
+
+/**
+ * Enforces the 220 KB compact threshold and 256 KB GitHub Actions `$GITHUB_OUTPUT` ceiling,
+ * invoking optional `compactFn(tasks)` once if the serialized payload exceeds `compactThreshold`.
+ */
+export function enforceBoundedFleetMatrix(
+  matrixTasks = [],
+  {
+    compactFn = null,
+    compactThreshold = COMPACT_MATRIX_BYTE_THRESHOLD,
+    maxBytes = 256 * 1024,
+    label = 'matrix_tasks'
+  } = {}
+) {
+  let tasks = Array.isArray(matrixTasks) ? matrixTasks : [];
+  let matrixJson = JSON.stringify(tasks);
+  let compacted = false;
+  if (typeof compactFn === 'function' && Buffer.byteLength(matrixJson, 'utf8') >= compactThreshold) {
+    tasks = compactFn(tasks);
+    matrixJson = JSON.stringify(tasks);
+    compacted = true;
+  }
+  const bytes = Buffer.byteLength(matrixJson, 'utf8');
+  if (bytes >= maxBytes) {
+    throw new RangeError(`${label} payload (${bytes} bytes) exceeds GitHub Actions output limit (${maxBytes} bytes).`);
+  }
+  return { matrixTasks: tasks, matrixJson, bytes, compacted };
+}
+
+/**
+ * Emits standard Stage-0 fleet dispatch outputs (`mode`, `task_count`, `matrix_tasks`,
+ * plus any fleet-specific `extraOutputs`) to `$GITHUB_OUTPUT`.
+ */
+export async function emitFleetDispatchOutputs({
+  mode,
+  matrixTasks = [],
+  githubOutputPath = process.env.GITHUB_OUTPUT || null,
+  modeKey = 'mode',
+  extraOutputs = null,
+  maxBytes = 256 * 1024,
+  label = 'matrix_tasks'
+} = {}) {
+  const tasks = Array.isArray(matrixTasks) ? matrixTasks : [];
+  const { matrixJson, bytes } = serializeFleetMatrixJson(tasks, { maxBytes, label });
+  await writeGitHubOutput(modeKey, mode, githubOutputPath);
+  await writeGitHubOutput('task_count', String(tasks.length), githubOutputPath);
+  await writeGitHubOutput('matrix_tasks', matrixJson, githubOutputPath);
+  if (isPlainObject(extraOutputs)) {
+    for (const [key, val] of Object.entries(extraOutputs)) {
+      await writeGitHubOutput(key, val, githubOutputPath);
+    }
+  }
+  return { matrixJson, bytes };
+}
+
+/**
+ * Parses and validates `--stage=<stage>` CLI arguments for 2-stage fleet orchestrators.
+ */
+export function parseFleetStageArgs(argv = process.argv.slice(2), env = process.env, { validStages, scriptName }) {
+  const { flags } = parseCliFlags(argv);
+  const rawStage = String(flags.stage ?? env?.FLEET_STAGE ?? '').trim().toLowerCase();
+  if (!validStages.includes(rawStage)) {
+    throw new Error(
+      `Invalid or missing --stage="${rawStage}" for ${scriptName}. Expected ${validStages.map((s) => `--stage=${s}`).join(' or ')}.`
+    );
+  }
+  return { stage: rawStage, flags };
+}
+
+/**
+ * Executes a standard 2-stage (`dispatch` / `consolidate`) fleet CLI inside `runFleetLifecycle`,
+ * applying the 120s statement timeout automatically on Stage 2 consolidation runs.
+ */
+export async function runTwoStageFleetCli({
+  prefix,
+  parseArgsFn,
+  dispatchFn,
+  consolidateFn,
+  argv = process.argv.slice(2),
+  options = {}
+}) {
+  const env = options.env || process.env;
+  const { stage } = parseArgsFn(argv, env);
+  const sqlOptions = stage === 'consolidate'
+    ? { connection: { statement_timeout: 120000 } }
+    : undefined;
+  return runFleetLifecycle(
+    `${prefix}-${stage}`,
+    async ({ sql }) => (stage === 'dispatch' ? dispatchFn({ sql, env }) : consolidateFn({ sql, env })),
+    { ...options, sqlOptions: options.sqlOptions ?? sqlOptions }
+  );
 }

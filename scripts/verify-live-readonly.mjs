@@ -3,7 +3,7 @@
 /**
  * scripts/verify-live-readonly.mjs
  *
- * Strictly Read-Only (ZERO MUTATIONS) Dynamic Multi-Workspace Live Verifier for PAE v6 (< 420 LOC).
+ * Strictly Read-Only (ZERO MUTATIONS) Dynamic Multi-Workspace Live Verifier for PAE v6.
  * - Issues strictly HTTP GET and HEAD requests ONLY (never refresh=true, never POST/PUT/PATCH/DELETE).
  * - Dynamically discovers ALL active workspaces via GET /api/workspaces and sweeps populated
  *   authenticated workspaces as well as sparse/empty cookie-less workspaces without false failures.
@@ -11,14 +11,14 @@
  *   active-workspace isolation, and Phase 2-4 V6 contracts (Taxonomy, Radar, Domains, Pin Dossier).
  */
 
-import fs from 'node:fs';
 import { pathToFileURL } from 'node:url';
+import { appendStepSummary } from './lib/fleet-runner.mjs';
 import {
   BYTE_BUDGETS, DEAD_SYMBOLS, RETIRED_PULSE_WINDOWS, fetchReadOnly, formatKiB, shaMatches,
   evaluateHtmlBudgetsAndSymbols, evaluatePulsePayload, evaluateTaxonomyPayload,
   evaluateCreatorsPayload, evaluateDomainsPayload, evaluateWorkspaceSettingsPayload,
   selectSecondaryWorkspaceId, selectRepresentativeKeywordId, evaluateCookieWriteOnlyPayload,
-  evaluatePgReadOnlyPayload, formatMarkdownSummary
+  evaluatePgReadOnlyPayload, formatMarkdownSummary, runInstaboxReadOnlyChecks
 } from './lib/verify-live-evaluators.mjs';
 import {
   V6_BUDGETS, extractActiveWorkspaces, selectRepresentativePinId, evaluateSsrBootstrap,
@@ -26,7 +26,6 @@ import {
   evaluateDomainsPageContract, evaluateDomainsV6Contract, evaluateDomainEnrichmentTelemetry,
   evaluatePinDossierHtmlContract, evaluatePinDossierV6Contract
 } from './lib/verify-live-v6-evaluators.mjs';
-import { runInstaboxReadOnlyChecks } from './lib/verify-live-vm.mjs';
 
 export {
   shaMatches, evaluateHtmlBudgetsAndSymbols, evaluatePulsePayload, evaluateTaxonomyPayload,
@@ -61,7 +60,19 @@ async function verifyWorkspaceSlice({ ws, isPrimary, get, addCheck }) {
     return res;
   };
 
-  // 1. Settings & Zone-A Cookie Vault (populated authenticated OR empty cookie-less profile)
+  const checkTaxonomyEndpoint = async (basePath) => {
+    const taxRes = await get(`${basePath}?surface=all`, { workspaceId: wid });
+    const taxEval = evaluateTaxonomyV6Contract(taxRes.json, taxRes.bytes, { expectedWorkspaceId: wid });
+    const rejRes = await get(`${basePath}?surface=creators`, { workspaceId: wid });
+    const rejEval = evaluateTaxonomyRetiredSurfaceRejection(rejRes.status, rejRes.json);
+    addCheck(
+      `${tag} GET ${basePath} (5-Surface, Pairs/Triplets <= 145 KiB & creators->400)`,
+      taxRes.status === 200 && taxEval.pass && rejEval.pass,
+      `all=HTTP${taxRes.status}(${taxEval.kib}, pairs=${taxEval.pairsTotal}, triplets=${taxEval.tripletsTotal}), creators=HTTP${rejRes.status}`
+    );
+  };
+
+  // 1. Settings & Zone-A Cookie Vault
   const wsSettingsRes = await get('/api/workspaces/settings', { workspaceId: wid });
   const wsSettingsEval = evaluateWorkspaceSettingsPayload(wsSettingsRes.json);
   addCheck(
@@ -123,7 +134,7 @@ async function verifyWorkspaceSlice({ ws, isPrimary, get, addCheck }) {
   }
   addCheck(`${tag} GET /api/newborn/launchpad (${lpLimits.join('/')} Trends)`, lpOk, lpDetails.join(', '));
 
-  // 4. Discovery-Only Domain Intelligence (4-KPI, 6-Col, Linkless Separation, Non-Fatal Enrichment Telemetry)
+  // 4. Discovery-Only Domain Intelligence
   await checkSsr({
     path: '/domains', label: 'GET /domains HTML (4-KPI, 6-Col Leaderboard & SSR bootstrap <= 3.5 KiB)',
     extraHtmlCheck: (html) => {
@@ -203,15 +214,7 @@ async function verifyWorkspaceSlice({ ws, isPrimary, get, addCheck }) {
       maxHtmlBytes: BYTE_BUDGETS.discoverHtmlMaxBytes, forbiddenSymbols: DEAD_SYMBOLS.discover,
       requiredSubstrings: ['Open in Discovery Studio'], bootstrapCap: V6_BUDGETS.ssrBootstrapDiscoverMaxBytes
     });
-    const taxRes = await get(`/api/folders/${targetFolderId}/taxonomy?surface=all`, { workspaceId: wid });
-    const taxEval = evaluateTaxonomyV6Contract(taxRes.json, taxRes.bytes, { expectedWorkspaceId: wid });
-    const taxRejRes = await get(`/api/folders/${targetFolderId}/taxonomy?surface=creators`, { workspaceId: wid });
-    const taxRej = evaluateTaxonomyRetiredSurfaceRejection(taxRejRes.status, taxRejRes.json);
-    addCheck(
-      `${tag} GET /api/folders/${targetFolderId}/taxonomy (5-Surface, Pairs/Triplets <= 145 KiB & creators->400)`,
-      taxRes.status === 200 && taxEval.pass && taxRej.pass,
-      `all=HTTP${taxRes.status}(${taxEval.kib}, pairs=${taxEval.pairsTotal}, triplets=${taxEval.tripletsTotal}), creators=HTTP${taxRej.status}`
-    );
+    await checkTaxonomyEndpoint(`/api/folders/${targetFolderId}/taxonomy`);
     candidatesRes = await get(`/api/newborn/candidates?folder_id=${targetFolderId}&stage=discovered`, { workspaceId: wid });
     const cands = Array.isArray(candidatesRes.json?.candidates) ? candidatesRes.json.candidates : null;
     const ownedOk = Array.isArray(cands) && cands.every((c) => Number(c?.workspace_id ?? wid) === wid && (c?.folder_id == null || Number(c.folder_id) === targetFolderId));
@@ -238,15 +241,7 @@ async function verifyWorkspaceSlice({ ws, isPrimary, get, addCheck }) {
   const kwRes = await get('/api/keywords?limit=25', { workspaceId: wid });
   const targetKeywordId = kwRes.status === 200 ? selectRepresentativeKeywordId(kwRes.json) : null;
   if (targetKeywordId !== null) {
-    const kwTaxRes = await get(`/api/keywords/${targetKeywordId}/taxonomy?surface=all`, { workspaceId: wid });
-    const kwTaxEval = evaluateTaxonomyV6Contract(kwTaxRes.json, kwTaxRes.bytes, { expectedWorkspaceId: wid });
-    const kwRejRes = await get(`/api/keywords/${targetKeywordId}/taxonomy?surface=creators`, { workspaceId: wid });
-    const kwRej = evaluateTaxonomyRetiredSurfaceRejection(kwRejRes.status, kwRejRes.json);
-    addCheck(
-      `${tag} GET /api/keywords/${targetKeywordId}/taxonomy (5-Surface, Pairs/Triplets <= 145 KiB & creators->400)`,
-      kwTaxRes.status === 200 && kwTaxEval.pass && kwRej.pass,
-      `all=HTTP${kwTaxRes.status}(${kwTaxEval.kib}, pairs=${kwTaxEval.pairsTotal}, triplets=${kwTaxEval.tripletsTotal}), creators=HTTP${kwRej.status}`
-    );
+    await checkTaxonomyEndpoint(`/api/keywords/${targetKeywordId}/taxonomy`);
   } else {
     addCheck(
       `${tag} GET /api/keywords/:id/taxonomy (Empty Fresh DB WS${wid})`,
@@ -403,7 +398,7 @@ if (isMain) {
   runLiveReadOnlyVerification(process.env)
     .then((report) => {
       console.log(JSON.stringify(report, null, 2));
-      if (process.env.GITHUB_STEP_SUMMARY) fs.appendFileSync(process.env.GITHUB_STEP_SUMMARY, formatMarkdownSummary(report), 'utf8');
+      appendStepSummary(formatMarkdownSummary(report));
       process.exit(report.allPassed ? 0 : 1);
     })
     .catch((err) => {

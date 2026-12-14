@@ -13,8 +13,8 @@ import { fileURLToPath } from 'node:url';
 import { redactSecrets } from '../src/http/security-and-response.mjs';
 import { redactText } from '../src/lib/ci-redaction.mjs';
 import {
-  runFleetLifecycle,
-  parseCliFlags
+  parseFleetStageArgs,
+  runTwoStageFleetCli
 } from './lib/fleet-runner.mjs';
 import { runKeywordFleetDispatch } from './lib/keyword-fleet-dispatch.mjs';
 import {
@@ -33,39 +33,21 @@ export {
  * Parses and validates `--stage=dispatch|consolidate` CLI arguments.
  */
 export function parseKeywordFleetArgs(argv = process.argv.slice(2), env = process.env) {
-  const { flags } = parseCliFlags(argv);
-  const rawStage = String(flags.stage ?? env?.FLEET_STAGE ?? '').trim().toLowerCase();
-  if (!VALID_KEYWORD_FLEET_STAGES.includes(rawStage)) {
-    throw new Error(
-      `Invalid or missing --stage="${rawStage}" for keyword-fleet.mjs. Expected --stage=dispatch or --stage=consolidate.`
-    );
-  }
-  return {
-    stage: rawStage,
-    flags
-  };
+  return parseFleetStageArgs(argv, env, {
+    validStages: VALID_KEYWORD_FLEET_STAGES,
+    scriptName: 'keyword-fleet.mjs'
+  });
 }
 
 async function runKeywordFleet(argv = process.argv.slice(2), options = {}) {
-  const env = options.env || process.env;
-  const { stage } = parseKeywordFleetArgs(argv, env);
-  const sqlOptions = stage === 'consolidate'
-    ? { connection: { statement_timeout: 120000 } }
-    : undefined;
-
-  return runFleetLifecycle(
-    `keyword-fleet-${stage}`,
-    async ({ sql }) => {
-      if (stage === 'dispatch') {
-        return runKeywordFleetDispatch({ sql, env });
-      }
-      return runKeywordFleetConsolidate({ sql, env });
-    },
-    {
-      ...options,
-      sqlOptions: options.sqlOptions ?? sqlOptions
-    }
-  );
+  return runTwoStageFleetCli({
+    prefix: 'keyword-fleet',
+    parseArgsFn: parseKeywordFleetArgs,
+    dispatchFn: runKeywordFleetDispatch,
+    consolidateFn: runKeywordFleetConsolidate,
+    argv,
+    options
+  });
 }
 
 const isMainModule = process.argv[1] && path.resolve(process.argv[1]) === fileURLToPath(import.meta.url);

@@ -15,14 +15,12 @@ import {
 } from '../../src/lib/sql-guards.mjs';
 import { creatorNotRemoved404Sql } from '../../src/modules/fanout/creator-metrics-due-sql.mjs';
 import { redactCreator } from '../../src/lib/ci-redaction.mjs';
+import { toPositiveIntOrNull } from './fleet-matrix.mjs';
 
 export function parseTargetAccountsCsv(rawTargetAccount = '') {
-  const tokens = Array.isArray(rawTargetAccount)
-    ? rawTargetAccount
-    : String(rawTargetAccount || '').split(',');
   const seen = new Set();
   const handles = [];
-  for (const raw of tokens) {
+  for (const raw of (Array.isArray(rawTargetAccount) ? rawTargetAccount : String(rawTargetAccount || '').split(','))) {
     const clean = normalizePinterestUsername(raw);
     if (!clean || seen.has(clean)) continue;
     seen.add(clean);
@@ -74,23 +72,17 @@ export async function healCreatorCeilings(sql, { includeSnapshots = false } = {}
         UPDATE competitor_history_snapshots chs
         SET
           monthly_reach = CASE
-            WHEN (chs.monthly_reach = 0 AND cp.monthly_reach > 0) THEN cp.monthly_reach
-            WHEN chs.monthly_reach = ${PINTEREST_CEILING_VALUE} AND cp.monthly_reach > ${PINTEREST_CEILING_VALUE} THEN cp.monthly_reach
+            WHEN (chs.monthly_reach = 0 AND cp.monthly_reach > 0)
+              OR (chs.monthly_reach = ${PINTEREST_CEILING_VALUE} AND cp.monthly_reach > ${PINTEREST_CEILING_VALUE}) THEN cp.monthly_reach
             ELSE chs.monthly_reach
           END,
           profile_views = CASE
-            WHEN (chs.profile_views = 0 AND cp.profile_views > 0) THEN cp.profile_views
-            WHEN chs.profile_views = ${PINTEREST_CEILING_VALUE} AND cp.profile_views > ${PINTEREST_CEILING_VALUE} THEN cp.profile_views
+            WHEN (chs.profile_views = 0 AND cp.profile_views > 0)
+              OR (chs.profile_views = ${PINTEREST_CEILING_VALUE} AND cp.profile_views > ${PINTEREST_CEILING_VALUE}) THEN cp.profile_views
             ELSE chs.profile_views
           END,
-          total_pins = CASE
-            WHEN chs.total_pins = 0 AND cp.total_pins > 0 THEN cp.total_pins
-            ELSE chs.total_pins
-          END,
-          total_boards = CASE
-            WHEN chs.total_boards = 0 AND cp.total_boards > 0 THEN cp.total_boards
-            ELSE chs.total_boards
-          END
+          total_pins = CASE WHEN chs.total_pins = 0 AND cp.total_pins > 0 THEN cp.total_pins ELSE chs.total_pins END,
+          total_boards = CASE WHEN chs.total_boards = 0 AND cp.total_boards > 0 THEN cp.total_boards ELSE chs.total_boards END
         FROM competitor_profiles cp
         WHERE chs.competitor_id = cp.id
           AND chs.recorded_date >= ((NOW() AT TIME ZONE 'UTC')::date - 7)
@@ -169,44 +161,21 @@ function buildFullSweepDuePredicateSql(sql, { workspaceId = null, folderId = nul
 }
 
 export async function queryActiveCreatorsForDispatch(sql, { workspaceId = null, folderId = null } = {}) {
-  const cleanFid = Number.isInteger(Number(folderId)) && Number(folderId) > 0 ? Number(folderId) : null;
+  const cleanFid = toPositiveIntOrNull(folderId);
   const fullSweepDueSql = buildFullSweepDuePredicateSql(sql, { workspaceId, folderId: cleanFid });
   const notRemoved404Sql = creatorNotRemoved404Sql(sql, 'cp');
-  if (cleanFid !== null) {
-    return sql`
-      SELECT
-        cp.id,
-        cp.username,
-        CASE WHEN ${fullSweepDueSql} THEN 'full_sweep' ELSE 'metrics_only' END AS sweep_mode,
-        cp.last_synced_at
-      FROM competitor_profiles cp
-      WHERE ${notRemoved404Sql}
-        AND EXISTS (
-          SELECT 1
-          FROM folder_competitor_items fci
-          JOIN keyword_folders kf ON kf.id = fci.folder_id AND kf.workspace_id = fci.workspace_id
-          WHERE fci.competitor_id = cp.id
-            AND fci.folder_id = ${cleanFid}
-            AND fci.is_active = TRUE
-            AND (${workspaceId}::int IS NULL OR kf.workspace_id = ${workspaceId})
-            AND ${activeCreatorFolderFilterSql(sql, 'kf')}
-        )
-      ORDER BY
-        (CASE WHEN ${fullSweepDueSql} THEN 0 ELSE 1 END) ASC,
-        cp.last_synced_at ASC NULLS FIRST,
-        cp.id ASC;
-    `;
-  }
-
-  return sql`
-    SELECT
-      cp.id,
-      cp.username,
-      CASE WHEN ${fullSweepDueSql} THEN 'full_sweep' ELSE 'metrics_only' END AS sweep_mode,
-      cp.last_synced_at
-    FROM competitor_profiles cp
-    WHERE ${notRemoved404Sql}
-      AND (
+  const folderScopeSql = cleanFid !== null
+    ? sql`EXISTS (
+        SELECT 1
+        FROM folder_competitor_items fci
+        JOIN keyword_folders kf ON kf.id = fci.folder_id AND kf.workspace_id = fci.workspace_id
+        WHERE fci.competitor_id = cp.id
+          AND fci.folder_id = ${cleanFid}
+          AND fci.is_active = TRUE
+          AND (${workspaceId}::int IS NULL OR kf.workspace_id = ${workspaceId})
+          AND ${activeCreatorFolderFilterSql(sql, 'kf')}
+      )`
+    : sql`(
         EXISTS (
           SELECT 1 FROM workspace_watchlist ww
           LEFT JOIN workspace_settings ws ON ws.workspace_id = ww.workspace_id
@@ -236,7 +205,17 @@ export async function queryActiveCreatorsForDispatch(sql, { workspaceId = null, 
             )
             AND ${trackedCreatorPinWatchlistGuardSql(sql, { wctpAlias: 'wctp', cpAlias: 'cp' })}
         )
-      )
+      )`;
+
+  return sql`
+    SELECT
+      cp.id,
+      cp.username,
+      CASE WHEN ${fullSweepDueSql} THEN 'full_sweep' ELSE 'metrics_only' END AS sweep_mode,
+      cp.last_synced_at
+    FROM competitor_profiles cp
+    WHERE ${notRemoved404Sql}
+      AND ${folderScopeSql}
     ORDER BY
       (CASE WHEN ${fullSweepDueSql} THEN 0 ELSE 1 END) ASC,
       cp.last_synced_at ASC NULLS FIRST,
@@ -245,7 +224,7 @@ export async function queryActiveCreatorsForDispatch(sql, { workspaceId = null, 
 }
 
 export async function queryDispatchTelemetryCounts(sql, { workspaceId = null, folderId = null } = {}) {
-  const cleanFid = Number.isInteger(Number(folderId)) && Number(folderId) > 0 ? Number(folderId) : null;
+  const cleanFid = toPositiveIntOrNull(folderId);
   const [trackedRow] = await sql`
     SELECT COUNT(DISTINCT wctp.pin_id)::int AS active_tracked_pins
     FROM public.workspace_creator_tracked_pins wctp

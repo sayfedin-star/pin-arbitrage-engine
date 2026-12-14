@@ -19,6 +19,11 @@ import { redactSecrets } from '../src/http/security-and-response.mjs';
 import { redactText } from '../src/lib/ci-redaction.mjs';
 import { parseSmartHuntInput } from '../src/modules/newborn/surface-normalizers.mjs';
 import {
+  isPlainObject,
+  parseBoolFlag,
+  splitCsv
+} from './lib/fleet-matrix.mjs';
+import {
   runFleetLifecycle,
   resolveWorkerPartition,
   parseCliFlags,
@@ -51,24 +56,6 @@ export const VALID_NEWBORN_FLEET_MODES = Object.freeze([
   'db_run',
   'consolidate'
 ]);
-
-function parseBoolFlag(val, fallback = false) {
-  if (val === undefined || val === null || val === '') return fallback;
-  if (typeof val === 'boolean') return val;
-  const lower = String(val).trim().toLowerCase();
-  if (['true', '1', 'yes', 'on'].includes(lower)) return true;
-  if (['false', '0', 'no', 'off'].includes(lower)) return false;
-  return fallback;
-}
-
-function splitCsvInputs(raw) {
-  if (!raw) return [];
-  if (Array.isArray(raw)) return raw.map((x) => String(x || '').trim()).filter(Boolean);
-  return String(raw)
-    .split(',')
-    .map((s) => s.trim())
-    .filter(Boolean);
-}
 
 /**
  * Parses and validates CLI flags + environment configuration for `newborn-fleet.mjs`.
@@ -114,15 +101,15 @@ export function parseNewbornFleetArgs(argv = process.argv.slice(2), env = proces
     shards = parsedShards;
   }
 
-  const seedInputs = splitCsvInputs(rawQuery);
-  const explicitPinIds = splitCsvInputs(rawPins);
+  const seedInputs = splitCsv(rawQuery);
+  const explicitPinIds = splitCsv(rawPins);
   const seedQueries = [];
   const seedPinIds = [...explicitPinIds];
   const seedBoards = [];
   const seenBoardKeys = new Set();
 
   const pushUniqueBoard = (boardObj) => {
-    if (!boardObj || typeof boardObj !== 'object') return;
+    if (!isPlainObject(boardObj)) return;
     const key = String(boardObj.clean_path || boardObj.url || boardObj.board_id || '').trim().toLowerCase();
     if (!key || seenBoardKeys.has(key)) return;
     seenBoardKeys.add(key);
@@ -154,12 +141,12 @@ export function parseNewbornFleetArgs(argv = process.argv.slice(2), env = proces
         if (typeof entry === 'string') {
           const parsed = parseSmartHuntInput(entry);
           if (parsed?.kind === 'board') pushUniqueBoard(parsed.board);
-        } else if (entry && typeof entry === 'object' && (entry.clean_path || entry.url || entry.board_id)) {
+        } else if (isPlainObject(entry) && (entry.clean_path || entry.url || entry.board_id)) {
           pushUniqueBoard(entry);
         }
       }
     } else {
-      for (const item of splitCsvInputs(rawBoards)) {
+      for (const item of splitCsv(rawBoards)) {
         const parsed = parseSmartHuntInput(item);
         if (parsed?.kind === 'board') {
           pushUniqueBoard(parsed.board);

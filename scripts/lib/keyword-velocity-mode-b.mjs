@@ -1,31 +1,25 @@
 /**
  * scripts/lib/keyword-velocity-mode-b.mjs
  *
- * Execution Mode B (`pin_partition`): Single-Keyword Pin-Slice Sharding (`< 210 LOC`).
+ * Execution Mode B (`pin_partition`): Single-Keyword Pin-Slice Sharding.
  * Independently enforces `serp_crawl_enabled` (Phase 1A) and `velocity_tracking_enabled` (Phase 1B)
  * via explicit dispatch env flags or `resolveKeywordCampaignSwitches`.
  */
 
-import fs from 'node:fs';
-import crypto from 'node:crypto';
 import { withDbRetry } from '../../src/db/client.mjs';
-import { isFatalPgSqlError } from '../../src/db/retry.mjs';
 import { sleep } from '../../src/core/pinterest/index.mjs';
 import { liveMasterPinPredicateSql } from '../../src/lib/live-pin-sql.mjs';
 import { shardModSql } from '../../src/lib/sql-guards.mjs';
-import { buildUnifiedSyncList } from './keyword-velocity-guard.mjs';
-import { inspectPinsConcurrently } from './keyword-velocity-inspect.mjs';
-import { runStage1ExpansionSlice } from './keyword-fleet-expansion.mjs';
-import {
-  classifyFatalSerpSqlError,
-  stampPhase1ABarrierToken,
-  runPhase1ASerpHarvestForKeyword
-} from './keyword-velocity-db.mjs';
-import { flushToUnifiedPostgres } from './keyword-velocity-flush.mjs';
+import { redactKeyword } from '../../src/lib/ci-redaction.mjs';
+import { resolveFleetRunToken } from './fleet-matrix.mjs';
+import { appendStepSummary } from './fleet-runner.mjs';
 import { resolveKeywordCampaignSwitches } from './keyword-fleet-dispatch-queries.mjs';
-import { getWorkspaceSettings } from '../../src/modules/workspaces/context.mjs';
-import { redactSecrets } from '../../src/http/security-and-response.mjs';
-import { redactKeyword, redactText } from '../../src/lib/ci-redaction.mjs';
+import {
+  runPhase1ASerpBatch,
+  pollPhase1ABarrier,
+  runStage1ExpansionSafe,
+  inspectAndFlushVelocitySlice
+} from './keyword-velocity-pools.mjs';
 
 export async function runSingleKeywordPartitionMode({ sql, signal = null, cfg }) {
   const {
@@ -66,17 +60,11 @@ export async function runSingleKeywordPartitionMode({ sql, signal = null, cfg })
   const sw = (!hasExplicitKeywordIdsEnv || !hasExplicitAllKeywordIdsEnv)
     ? await resolveKeywordCampaignSwitches(sql, String(kwRow.keyword || '').trim().toLowerCase(), workspaceIdInput)
     : null;
-  const serpAllowed = hasExplicitKeywordIdsEnv
-    ? serpKeywordIdsInput.includes(Number(kwRow.id))
-    : Boolean(sw?.serpAllowed);
+  const serpAllowed = hasExplicitKeywordIdsEnv ? serpKeywordIdsInput.includes(Number(kwRow.id)) : Boolean(sw?.serpAllowed);
   const effectiveSerpHarvest = Boolean(enableSerpHarvest && serpAllowed);
-  const velocityAllowed = hasExplicitAllKeywordIdsEnv
-    ? velocityKeywordIdsInput.includes(Number(kwRow.id))
-    : Boolean(sw?.velocityAllowed);
-
+  const velocityAllowed = hasExplicitAllKeywordIdsEnv ? velocityKeywordIdsInput.includes(Number(kwRow.id)) : Boolean(sw?.velocityAllowed);
   const hasExpansionWork = Boolean(
-    runExpansion &&
-    workspaceIdInput &&
+    runExpansion && workspaceIdInput &&
     (expansionKeywordIdsInput.includes(Number(kwRow.id)) || (!hasExplicitExpansionIdsEnv && workerIndex === 0))
   );
 
@@ -85,57 +73,23 @@ export async function runSingleKeywordPartitionMode({ sql, signal = null, cfg })
     return;
   }
 
-  const runToken = String(
-    process.env.CRAWL_RUN_ID ||
-    (process.env.GITHUB_RUN_ID ? `${process.env.GITHUB_RUN_ID}_${process.env.GITHUB_RUN_ATTEMPT || '1'}` : null) ||
-    `bucket_${Math.floor(Date.now() / 600000)}`
-  );
+  const runToken = resolveFleetRunToken(process.env);
+  const kwRedactCtx = { keywords: kwRow?.keyword ? [kwRow.keyword] : [] };
 
   let phase1aFailedB = false;
   if (effectiveSerpHarvest && !signal?.aborted) {
     if (workerIndex === 0) {
-      const effectiveToken = crypto.randomUUID();
-      let fatalSerpDbErrB = null;
-      const modeBCookieCache = new Map();
-      try {
-        const { crawlRes: res, dynamicMaxTopN, syncRes, syncWarning } = await runPhase1ASerpHarvestForKeyword(sql, kwRow.id, {
-          cookie,
-          explicitMaxSerpPins,
-          leaseToken: effectiveToken,
-          explicitWorkspaceId: workspaceIdInput,
-          cookieCache: modeBCookieCache,
-          resolveWorkspaceCookie: true
-        });
-        if (res && res.success === false && !res.in_progress) {
-          phase1aFailedB = true;
-          console.error(`[Phase 1A] Lead Runner SERP FAILED/SOFT_BLOCKED for Keyword ID ${kwRow.id}: reason=${res.reason || 'zero_organic_results'}, e1_tokens=${res.e1_token_count || 0}, promoted=${res.promoted_count || 0}`);
-        } else {
-          if (syncWarning) console.warn(`[Phase 1A] Keyword ID ${kwRow.id} Top-N campaign sync warning: ${syncWarning}`);
-          const topNSyncMsg = syncRes.campaigns > 0 ? ` | synced ${syncRes.synced} Top-N pin(s) across ${syncRes.campaigns} campaign(s)` : '';
-          const authCount = Number(res?.crawled_pins || 0);
-          const guestCount = Number(res?.guest_pins_count || 0) + Number(res?.unresolved_guest_count || 0);
-          console.log(`[Phase 1A] Lead Runner Dual-SERP ingest complete: auth=${authCount}, guest=${guestCount}, promoted=${res?.promoted_count || 0} ${dynamicMaxTopN !== null ? `(max_serp_top_n=${dynamicMaxTopN})` : ''}${topNSyncMsg}`.trim());
-        }
-      } catch (err) {
-        phase1aFailedB = true;
-        const isFatalSqlError = classifyFatalSerpSqlError(err);
-        console.warn(`[Phase 1A] Lead Runner SERP error (code=${err?.code || 'N/A'}):`, redactSecrets(redactText(err?.message || String(err), { keywords: kwRow?.keyword ? [kwRow.keyword] : [] })));
-        if (isFatalSqlError) fatalSerpDbErrB = err;
-      } finally {
-        try {
-          await stampPhase1ABarrierToken(sql, kwRow.id, runToken, effectiveToken);
-        } catch (barrierErr) {
-          console.warn(`[Worker 0] Phase 1A barrier token update failed: ${redactSecrets(redactText(barrierErr?.message || String(barrierErr)))}`);
-        }
-      }
-      if (fatalSerpDbErrB) throw new Error(`[Phase 1A Fatal DB Error] ${fatalSerpDbErrB.message}`);
+      const batchRes = await runPhase1ASerpBatch(sql, [kwRow.id], {
+        concurrency: 1, runToken, cookie, explicitMaxSerpPins,
+        explicitWorkspaceId: workspaceIdInput, redactCtx: kwRedactCtx, signal
+      });
+      phase1aFailedB = batchRes.allFailed;
     } else if (workerTotal > 1) {
-      const barrierStart = Date.now();
-      const barrierDeadline = barrierStart + 150000;
       const barrierPollSql = sql?.noRetry || sql;
-      while (Date.now() < barrierDeadline && !signal?.aborted) {
-        const pollDelayMs = (Date.now() - barrierStart) < 10_000 ? 500 : 1000;
-        try {
+      await pollPhase1ABarrier({
+        signal,
+        logClear: false,
+        checkPending: async () => {
           const rows = await withDbRetry(() => barrierPollSql`
             SELECT COALESCE(
               CASE WHEN (metadata->'phase1a_runs'->${runToken}->>'completed_at') IS NOT NULL THEN ${runToken} ELSE NULL END,
@@ -143,31 +97,22 @@ export async function runSingleKeywordPartitionMode({ sql, signal = null, cfg })
             ) AS barrier_token
             FROM tracked_keywords WHERE id = ${kwRow.id}
           `, { maxRetries: 2, baseDelayMs: 300, maxDelayMs: 1200 });
-          if (rows?.[0]?.barrier_token === runToken) break;
-        } catch (pollErr) {
-          console.warn(`  [Phase 1A Sync] Transient barrier poll warning: ${redactSecrets(redactText(pollErr?.message || String(pollErr)))}`);
+          return rows?.[0]?.barrier_token === runToken ? 0 : -1;
         }
-        await sleep(pollDelayMs);
-      }
+      });
     }
   }
 
   if (hasExpansionWork && !signal?.aborted) {
-    try {
-      const expRes = await runStage1ExpansionSlice(sql, {
-        expansionKeywords: [kwRow],
-        workspaceId: workspaceIdInput,
-        folderId: null,
-        country: expansionCountry,
-        signal
-      });
-      if (expRes) {
-        console.log(`[Phase 1A-Exp] Worker ${workerIndex + 1}/${workerTotal}: upserted=${expRes.total_upserted} (typeahead=${expRes.typeahead_upserted}, interest=${expRes.interest_upserted}, trends=${expRes.trends_upserted})`);
-      }
-    } catch (expErr) {
-      if (isFatalPgSqlError(expErr)) throw expErr;
-      console.warn(`[Phase 1A-Exp] Worker ${workerIndex + 1}/${workerTotal} expansion warning: ${redactSecrets(redactText(expErr?.message || String(expErr), { keywords: kwRow?.keyword ? [kwRow.keyword] : [] }))}`);
-    }
+    await runStage1ExpansionSafe(sql, {
+      runnerLabel: `Worker ${workerIndex + 1}/${workerTotal}`,
+      redactCtx: kwRedactCtx,
+      expansionKeywords: [kwRow],
+      workspaceId: workspaceIdInput,
+      folderId: null,
+      country: expansionCountry,
+      signal
+    });
   }
 
   if (signal?.aborted) return;
@@ -212,8 +157,7 @@ export async function runSingleKeywordPartitionMode({ sql, signal = null, cfg })
     if (isNumA !== isNumB) return isNumA ? -1 : 1;
     const rA = Number(a.rank_position) || Number(a.guest_rank_position) || Number(a.last_known_rank) || Number(a.last_known_guest_rank) || 9999;
     const rB = Number(b.rank_position) || Number(b.guest_rank_position) || Number(b.last_known_rank) || Number(b.last_known_guest_rank) || 9999;
-    if (rA !== rB) return rA - rB;
-    return String(a.pin_id).localeCompare(String(b.pin_id));
+    return rA !== rB ? rA - rB : String(a.pin_id).localeCompare(String(b.pin_id));
   });
 
   if (maxCatalogInspect > 0) {
@@ -225,31 +169,18 @@ export async function runSingleKeywordPartitionMode({ sql, signal = null, cfg })
     return;
   }
 
-  const wsSettingsB = workspaceIdInput
-    ? await getWorkspaceSettings(sql, workspaceIdInput).catch((err) => {
-        if (isFatalPgSqlError(err)) throw err;
-        console.warn(`[Mode B] Workspace ${workspaceIdInput} settings lookup warning:`, redactSecrets(err?.message || String(err)));
-        return null;
-      })
-    : null;
-  const enrichedList = await inspectPinsConcurrently(allPins, kwRow, `Keyword Slice ${workerIndex + 1}/${workerTotal}`, {
-    signal,
-    emptyAnnotationRetryEnabled: wsSettingsB?.empty_annotation_retry_enabled ?? true,
-    emptyAnnotationRetryDays: wsSettingsB?.empty_annotation_retry_days ?? 7
+  const { enrichedList, unifiedDbSynced, cachedCount, fetchedCount, deadCount } = await inspectAndFlushVelocitySlice({
+    sql, pins: allPins, context: kwRow,
+    sliceLabel: `Keyword Slice ${workerIndex + 1}/${workerTotal}`,
+    workspaceId: workspaceIdInput, logPrefix: '[Mode B]', defaultKeywordId: kwRow.id, signal
   });
-  const unifiedDbSynced = await flushToUnifiedPostgres(buildUnifiedSyncList(allPins, enrichedList, kwRow.id), kwRow, signal, { sql, workspaceId: workspaceIdInput });
   console.log(`\n✅ Slice ${workerIndex + 1}/${workerTotal} Complete: Inspected ${enrichedList.length} pins | Flushed ${unifiedDbSynced} chunk(s) to Unified PostgreSQL.`);
 
   if (stepSummaryPath) {
-    try {
-      const cachedCount = enrichedList.filter((p) => p.from_hydration_cache).length;
-      const fetchedCount = enrichedList.filter((p) => !p.from_hydration_cache).length;
-      const deadCount = enrichedList.filter((p) => p.is_deleted).length;
-      let md = `### 🧩 Runner Slice ${workerIndex + 1}/${workerTotal} Summary\n\n`;
-      md += `- **Keyword**: \`Keyword #${kwRow.id}\`\n`;
-      md += `- **Assigned Slice Pins**: **${allPins.length}** | **Cached**: **${cachedCount}** | **Live**: **${fetchedCount}** | **Dead/404**: **${deadCount}** | **Synced**: **${unifiedDbSynced > 0 ? 'Yes' : 'No'}**\n\n`;
-      fs.appendFileSync(stepSummaryPath, md, 'utf8');
-    } catch (_) {}
+    let md = `### 🧩 Runner Slice ${workerIndex + 1}/${workerTotal} Summary\n\n`;
+    md += `- **Keyword**: \`Keyword #${kwRow.id}\`\n`;
+    md += `- **Assigned Slice Pins**: **${allPins.length}** | **Cached**: **${cachedCount}** | **Live**: **${fetchedCount}** | **Dead/404**: **${deadCount}** | **Synced**: **${unifiedDbSynced > 0 ? 'Yes' : 'No'}**\n\n`;
+    appendStepSummary(md, stepSummaryPath);
   }
 
   if ((phase1aFailedB || (allPins.length > 0 && enrichedList.length === 0)) && !signal?.aborted) process.exitCode = 1;
