@@ -16,9 +16,9 @@ import {
 } from '../../src/modules/creators/competitors-crud.mjs';
 import {
   deriveBrandPreviewAlias,
-  computePinStage,
   getCompetitorDetail
-} from '../../src/modules/creators/creator-analytics.mjs';
+} from '../../src/modules/creators/creator-detail-service.mjs';
+import { computePinStage } from '../../src/modules/creators/creator-pins-list.mjs';
 import { syncCompetitorPins } from '../../src/modules/creators/creator-ingest.mjs';
 import { qualifyPin } from '../../src/domain/normalizers.mjs';
 import { toggleFolderCreatorTracking } from '../../src/modules/keywords/folders-crud.mjs';

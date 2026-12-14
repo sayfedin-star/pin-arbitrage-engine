@@ -12,6 +12,7 @@ import assert from 'node:assert/strict';
 import vm from 'node:vm';
 
 import { recheckPinAnnotationsZeroCookie } from '../../src/modules/pins/annotations-recheck.mjs';
+import { TOMBSTONE_STRIP_METADATA_KEYS, tombstoneMasterPins } from '../../src/modules/pins/tombstone.mjs';
 import { hydrateRelatedPinCandidatesPidgets } from '../../src/modules/pins/related-pin-hydrator.mjs';
 import { loadPinRelatedPinsContext } from '../../src/modules/pins/dossier-related.mjs';
 import {
@@ -52,7 +53,8 @@ export async function runWave2BPinDossierAndRelatedTests() {
       status: 200,
       pin: {
         id: '990011223344',
-        visual_annotations: ['Sheet Pan Dinner', 'Easy Chicken']
+        visual_annotations: ['Sheet Pan Dinner', 'Easy Chicken'],
+        annotations_with_links: [{ name: 'Sheet Pan Dinner', idea_id: '12345', url: '/ideas/sheet-pan-dinner/12345/' }]
       }
     })
   });
@@ -66,6 +68,28 @@ export async function runWave2BPinDossierAndRelatedTests() {
     false,
     'annotation re-check must execute ZERO writes to pins_daily_metrics'
   );
+  const recheckUpdCall = recheckSql.calls.find((c) => /UPDATE\s+universal_master_pins/i.test(c.sql));
+  assert.ok(recheckUpdCall, 'recheck must update universal_master_pins');
+  assert.match(recheckUpdCall.sql, /-\s*'visual_annotations'/i, 'recheck must strip legacy flat visual_annotations from metadata JSONB');
+  const rawMetaPatchVal = recheckUpdCall.values[2];
+  const parsedMetaPatch = JSON.parse(String(rawMetaPatchVal && typeof rawMetaPatchVal === 'object' && 'value' in rawMetaPatchVal ? rawMetaPatchVal.value : rawMetaPatchVal));
+  assert.equal('visual_annotations' in parsedMetaPatch, false, 'recheck metaPatch must NOT duplicate flat visual_annotations into metadata JSONB');
+  assert.equal(parsedMetaPatch.annotations_with_links?.[0]?.idea_id, '12345', 'recheck metaPatch must preserve linked idea annotations');
+  assert.ok(parsedMetaPatch.deep_dna_checked_at, 'recheck metaPatch must stamp deep_dna_checked_at');
+
+  // 1b. Unified tombstoneMasterPins strips dead bloat keys (incl. flat visual_annotations) while strictly preserving annotations_with_links
+  const tombUnitSql = createMockSql(() => [{ cnt: 1 }]);
+  const tombOut = await tombstoneMasterPins(
+    tombUnitSql,
+    { pin_id: '990011223344', status: 410, deleted_at: '2026-10-10T00:00:00.000Z' },
+    { inTransaction: false, displaceSerp: true }
+  );
+  assert.deepEqual([tombOut.tombstonedCount, tombOut.displacedCount, tombOut.deletedStatusByPinId['990011223344']], [1, 1, 'deleted_410']);
+  const tombUpdSql = tombUnitSql.calls.find((c) => /UPDATE\s+universal_master_pins/i.test(c.sql))?.sql || '';
+  for (const bloatKey of TOMBSTONE_STRIP_METADATA_KEYS) {
+    assert.ok(tombUpdSql.includes(`'${bloatKey}'`), `tombstoneMasterPins must strip ${bloatKey} from metadata`);
+  }
+  assert.equal(tombUpdSql.includes('annotations_with_links'), false, 'tombstoneMasterPins must NEVER strip annotations_with_links');
 
   // Upstream failure must NOT stamp deep_dna_checked_at or mutate universal_master_pins
   const failSql = createMockSql(() => []);

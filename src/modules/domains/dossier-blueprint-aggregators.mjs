@@ -15,7 +15,7 @@ import {
   extractCleanSlug,
   unpackVisualAnnotations,
   computePinAgeDays
-} from './dossier-blueprint-analytics.mjs';
+} from './dossier-blueprint-matrices.mjs';
 import { normalizeRollupVelocity } from './domain-velocity-sentinel.mjs';
 
 function bestPositiveRank(authRank, guestRank) {

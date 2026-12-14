@@ -12,7 +12,7 @@ import { normalizeCanonicalCreationMethod } from '../../domain/normalizers.mjs';
 import { buildStage1DeepDnaMetaPatch } from '../workspaces/settings-helpers.mjs';
 import { extractCanonicalUmpFields, safeParseIsoTimestamp } from './ingest-normalizer.mjs';
 import { isConfirmedDeletedPin } from './ingest-normalizer-fields.mjs';
-import { resolveCanonicalDeletedStatus } from './catalog-hydration.mjs';
+import { resolveCanonicalDeletedStatus } from './tombstone.mjs';
 
 export function toIsoDateStr(val) {
   if (!val) return null;

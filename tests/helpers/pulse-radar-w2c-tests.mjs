@@ -206,6 +206,10 @@ export async function runWave2CRadarBehavioralTests() {
   assert.equal(/\bworkspace_watchlist\b/i.test(singlePassSqlText), false, 'Single-pass Radar SQL must have 0 workspace_watchlist references');
   assert.equal(/\bkeyword_serp_promoted_pins\b/i.test(singlePassSqlText), false, 'Single-pass Radar SQL must exclude promoted-only ads');
   assert.equal(/\bcompetitor_board_pins\b|\bworkspace_creator_tracked_pins\b|\bcompetitor_profiles\b/i.test(singlePassSqlText), false, 'Single-pass Radar SQL must exclude creator catalog & breakout tables');
+  assert.equal(/\bvel_eligible\b/i.test(singlePassSqlText), false, 'Accelerated Radar SQL must collapse duplicate vel_eligible scan');
+  assert.equal(/FROM serp_raw sr JOIN live_universe/i.test(singlePassSqlText), false, 'Accelerated Radar SQL must compute active_serp_slots without rescanning serp_raw + live_universe');
+  assert.match(singlePassSqlText, /ROW_NUMBER\(\)\s+OVER\s+w_gain/i, 'Accelerated Radar SQL must rank all 3 lenses in a single window pass');
+  assert.match(singlePassSqlText, /wpb\.clean_domain,\s*wpb\.domain[\s\S]*ump\.visual_annotations/i, 'Accelerated Radar SQL must preserve clean_domain, domain, and full visual_annotations');
   const vaultCall = selectCalls.find((c) => /top_vault\s+AS\s+MATERIALIZED/i.test(c.sql));
   assert.ok(vaultCall, 'queryVaultAndVacuum must emit top_vault CTE');
   assert.equal(/ump\.daily_save_velocity\s*>\s*0/i.test(vaultCall.sql), false, '3d top_vault must NOT apply global positive-24h-velocity pre-filter');

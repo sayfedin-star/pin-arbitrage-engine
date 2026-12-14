@@ -35,7 +35,7 @@ import {
   detectMarketingAngle,
   getDomainDeepDossier
 } from '../../src/modules/domains/dossier-blueprint-service.mjs';
-import { decodeSafeDomainUrl } from '../../src/modules/domains/dossier-blueprint-analytics.mjs';
+import { decodeSafeDomainUrl } from '../../src/modules/domains/dossier-blueprint-matrices.mjs';
 import { consolidateDomainPins } from '../../src/modules/domains/dossier-blueprint-aggregators.mjs';
 import { createMockSql } from './mock-harness.mjs';
 import { EXTERNAL_DOMAINS_MUST_STAY_VISIBLE } from './t08-rollup-idor-tests.mjs';

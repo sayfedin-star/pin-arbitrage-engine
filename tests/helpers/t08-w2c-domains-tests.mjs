@@ -18,7 +18,7 @@ import { fetchAndCacheDomainAge } from '../../src/modules/domains/whois-resolver
 import { fetchAndCacheDomainAdNetwork } from '../../src/modules/domains/ad-network-fetcher.mjs';
 import { buildDomainAggregationCtes } from '../../src/modules/domains/rollup-sql-builders.mjs';
 import { formatDomainsLeaderboardResponse } from '../../src/modules/domains/rollup-filter-format.mjs';
-import { buildVisualDnaProfile } from '../../src/modules/domains/dossier-blueprint-analytics.mjs';
+import { buildVisualDnaProfile } from '../../src/modules/domains/dossier-blueprint-matrices.mjs';
 import { consolidateDomainPins } from '../../src/modules/domains/dossier-blueprint-aggregators.mjs';
 import {
   queryDomainSerpPins,
