@@ -7,14 +7,13 @@
  * and `keyword_serp_positions`, then returns refreshed dossier.
  */
 
-import { jsonbParam } from '../../db/client.mjs';
 import { buildCanonicalTombstoneMetadata } from '../../lib/live-pin-sql.mjs';
 import { normalizeExactPinUrlForCount } from '../../core/pinterest/urls.mjs';
 import { checkPinterestCircuitBreaker } from '../../http/security-and-response.mjs';
 import { reconcileArticleUrlGlobalSaves } from '../../routes/urls-global-saves-guards.mjs';
 import { fetchUniversalPinDossier } from './dossier-reader.mjs';
 import { ingestPinsBatch } from './repository.mjs';
-import { resolveCanonicalDeletedStatus } from './catalog-hydration.mjs';
+import { resolveCanonicalDeletedStatus, tombstoneMasterPins } from './tombstone.mjs';
 import {
   toIsoDateStr,
   prepareFourPillarSyncInput,
@@ -236,33 +235,11 @@ export async function syncPinAcrossAllFourPillars({
     });
 
     if (isConfirmedDeleted) {
-      const tombstonePatch = {
-        is_deleted: true,
-        deleted_status: resolvedDeletedStatus,
-        deleted_at: resolvedDeletedAt
-      };
-      await tx`
-        UPDATE universal_master_pins
-        SET
-          daily_save_velocity = NULL,
-          daily_repin_velocity = NULL,
-          delta_saves_24h = NULL,
-          delta_repins_24h = NULL,
-          gains_5d = NULL,
-          gains_7d = NULL,
-          gains_10d = NULL,
-          gains_15d = NULL,
-          last_scraped_at = NOW(),
-          updated_at = NOW(),
-          metadata = (CASE WHEN jsonb_typeof(metadata) = 'object' THEN metadata ELSE '{}'::jsonb END)
-            || ${jsonbParam(tx, tombstonePatch)}
-            || CASE
-                 WHEN jsonb_typeof(metadata) = 'object' AND NULLIF(BTRIM(metadata->>'deleted_at'), '') IS NOT NULL
-                   THEN jsonb_build_object('deleted_at', metadata->>'deleted_at')
-                 ELSE '{}'::jsonb
-               END
-        WHERE pin_id = ${cleanPinId};
-      `;
+      await tombstoneMasterPins(
+        tx,
+        { pin_id: cleanPinId, deleted_status: resolvedDeletedStatus, deleted_at: resolvedDeletedAt },
+        { inTransaction: true, displaceSerp: false }
+      );
     }
 
     return isConfirmedDeleted ? null : syncVelocityVal;

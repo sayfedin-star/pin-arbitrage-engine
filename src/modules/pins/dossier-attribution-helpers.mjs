@@ -6,6 +6,7 @@
  * legacy `deleted_at` / `unavailable_since` fallback), and `domain_summary` builder.
  */
 
+import { parseJsonObject } from '../../utils.mjs';
 import { toNullableNumber as toNullableNum, toNullableInt } from '../../lib/validators.mjs';
 import { decodeHtmlEntities, normalizePinterestUsername } from '../../domain/normalizers.mjs';
 import { normalizeCleanDomain } from '../../domain/pin-intelligence.mjs';
@@ -16,23 +17,13 @@ import {
 } from '../../domain/verified-domain-ownership.mjs';
 import { decodeWireTextOnce, isWireDecoded } from '../../domain/wire-sanitizer.mjs';
 import { normalizeRollupVelocity } from '../domains/domain-velocity-sentinel.mjs';
-import { repoSafeIsoDate, decodeSafeOptionalImageUrl } from './dossier-normalizers-text.mjs';
+import { repoSafeIsoDate, decodeSafeOptionalImageUrl } from './dossier-normalizers.mjs';
 
 const REMOVED_PROFILE_STATUSES = new Set(['removed_404', 'not_found', 'gone']);
 const EMPTY_TOMBSTONE = Object.freeze({ is_removed_404: false, removed_at: null });
 
 export function parseDualAttrJsonObj(raw) {
-  if (!raw) return null;
-  if (typeof raw === 'object' && !Array.isArray(raw)) return raw;
-  if (typeof raw === 'string') {
-    try {
-      const parsed = JSON.parse(raw);
-      return (parsed && typeof parsed === 'object' && !Array.isArray(parsed)) ? parsed : null;
-    } catch (_) {
-      return null;
-    }
-  }
-  return null;
+  return parseJsonObject(raw, { fallback: null });
 }
 
 function pickFirstValidIso(...candidates) {
@@ -86,12 +77,8 @@ export function resolveCreatorTombstoneStatus(source = null, explicitMeta = null
   return {
     is_removed_404: true,
     removed_at: pickFirstValidIso(
-      src?.removed_at,
-      meta?.removed_at,
-      meta?.deleted_at,
-      meta?.unavailable_since,
-      src?.deleted_at,
-      src?.unavailable_since
+      src?.removed_at, meta?.removed_at, meta?.deleted_at,
+      meta?.unavailable_since, src?.deleted_at, src?.unavailable_since
     )
   };
 }
@@ -105,20 +92,18 @@ export function pickFirstTombstone(...sources) {
   return { ...EMPTY_TOMBSTONE };
 }
 
-export function buildOfficialDomainOwnerObject({
-  username, full_name = '', follower_count = 0, is_verified_merchant = false,
-  is_tracked_in_workspace = false, is_tracked = false, is_personal_account = false,
-  is_removed_404 = false, removed_at = null
-} = {}) {
-  const cleanHandle = normalizePinterestUsername(username);
-  if (!cleanHandle) return null;
+function buildCreatorEntityFlags({
+  is_verified_merchant = false,
+  is_tracked_in_workspace = false,
+  is_tracked = false,
+  is_personal_account = false,
+  is_removed_404 = false,
+  removed_at = null
+}) {
   const isPersonal = Boolean(is_personal_account);
   const isTracked = Boolean(!isPersonal && (is_tracked_in_workspace || is_tracked));
   const isRemoved = Boolean(!isPersonal && is_removed_404);
   return {
-    username: cleanHandle,
-    full_name: String(full_name || '').trim(),
-    follower_count: Math.max(0, Number(follower_count) || 0),
     is_verified_merchant: Boolean(!isPersonal && is_verified_merchant),
     is_tracked_in_workspace: isTracked,
     is_tracked: isTracked,
@@ -128,29 +113,28 @@ export function buildOfficialDomainOwnerObject({
   };
 }
 
-export function buildOriginCreatorObject({
-  username, display_name = null, avatar_url = null, follower_count = null,
-  is_verified_merchant = false, is_tracked_in_workspace = false, is_tracked = false,
-  is_personal_account = false, is_removed_404 = false, removed_at = null
-} = {}) {
-  const cleanHandle = normalizePinterestUsername(username);
+export function buildOfficialDomainOwnerObject(opts = {}) {
+  const cleanHandle = normalizePinterestUsername(opts.username);
   if (!cleanHandle) return null;
-  const isPersonal = Boolean(is_personal_account);
-  const isTracked = Boolean(!isPersonal && (is_tracked_in_workspace || is_tracked));
-  const isRemoved = Boolean(!isPersonal && is_removed_404);
-  const cleanName = typeof display_name === 'string' && display_name.trim() ? display_name.trim() : null;
+  return {
+    username: cleanHandle,
+    full_name: String(opts.full_name || '').trim(),
+    follower_count: Math.max(0, Number(opts.follower_count) || 0),
+    ...buildCreatorEntityFlags(opts)
+  };
+}
+
+export function buildOriginCreatorObject(opts = {}) {
+  const cleanHandle = normalizePinterestUsername(opts.username);
+  if (!cleanHandle) return null;
+  const cleanName = typeof opts.display_name === 'string' && opts.display_name.trim() ? opts.display_name.trim() : null;
   return {
     username: cleanHandle,
     display_name: cleanName,
     profile_url: `https://www.pinterest.com/${cleanHandle}/`,
-    avatar_url: decodeSafeOptionalImageUrl(avatar_url || ''),
-    follower_count: follower_count !== null && follower_count !== undefined ? toNullableInt(follower_count) : null,
-    is_verified_merchant: Boolean(!isPersonal && is_verified_merchant),
-    is_tracked_in_workspace: isTracked,
-    is_tracked: isTracked,
-    is_personal_account: isPersonal,
-    is_removed_404: isRemoved,
-    removed_at: isRemoved ? pickFirstValidIso(removed_at) : null
+    avatar_url: decodeSafeOptionalImageUrl(opts.avatar_url || ''),
+    follower_count: opts.follower_count !== null && opts.follower_count !== undefined ? toNullableInt(opts.follower_count) : null,
+    ...buildCreatorEntityFlags(opts)
   };
 }
 
@@ -290,36 +274,35 @@ function resolveOfficialDomainOwnerPayload({
  * Resolves unified dual attribution (`saved_by_*` vs `origin_creator` vs `official_domain_owner`)
  * across `universal_master_pins`, `trends_cache`, and `competitor_profiles`.
  */
+function pickFirstNormalizedHandle(...candidates) {
+  for (const raw of candidates) {
+    const h = normalizePinterestUsername(raw);
+    if (h) return h;
+  }
+  return null;
+}
+
 export function computeDualAttributionPayload({ pin = null, masterRecord = null, candidateDomain = null, creatorProfile = null } = {}) {
   const mergedMeta = { ...(parseDualAttrJsonObj(pin?.metadata) || {}), ...(parseDualAttrJsonObj(masterRecord?.metadata) || {}) };
-  const precomputed = parseDualAttrJsonObj(pin?._dual_attribution) ||
-    parseDualAttrJsonObj(masterRecord?._dual_attribution) ||
-    parseDualAttrJsonObj(mergedMeta._dual_attribution) ||
-    null;
+  const precomputed = parseDualAttrJsonObj(pin?._dual_attribution)
+    || parseDualAttrJsonObj(masterRecord?._dual_attribution)
+    || parseDualAttrJsonObj(mergedMeta._dual_attribution)
+    || null;
 
   const savedByUsername = (precomputed && Object.prototype.hasOwnProperty.call(precomputed, 'saved_by_username'))
     ? (normalizePinterestUsername(precomputed.saved_by_username) || null)
-    : (
-        normalizePinterestUsername(pin?.pinner_username) ||
-        normalizePinterestUsername(masterRecord?.pinner_username) ||
-        normalizePinterestUsername(mergedMeta?.pinner?.username) ||
-        normalizePinterestUsername(pin?.origin_creator_username) ||
-        normalizePinterestUsername(masterRecord?.origin_creator_username) ||
-        normalizePinterestUsername(mergedMeta?.native_creator?.username) ||
-        normalizePinterestUsername(mergedMeta?.origin_pinner?.username) ||
-        normalizePinterestUsername(pin?.creator_username) ||
-        normalizePinterestUsername(masterRecord?.creator_username) ||
-        null
+    : pickFirstNormalizedHandle(
+        pin?.pinner_username, masterRecord?.pinner_username, mergedMeta?.pinner?.username,
+        pin?.origin_creator_username, masterRecord?.origin_creator_username,
+        mergedMeta?.native_creator?.username, mergedMeta?.origin_pinner?.username,
+        pin?.creator_username, masterRecord?.creator_username
       );
 
   const originCreatorUsername = (precomputed && Object.prototype.hasOwnProperty.call(precomputed, 'origin_creator_username'))
     ? (normalizePinterestUsername(precomputed.origin_creator_username) || null)
-    : (
-        normalizePinterestUsername(pin?.origin_creator_username) ||
-        normalizePinterestUsername(masterRecord?.origin_creator_username) ||
-        normalizePinterestUsername(mergedMeta?.native_creator?.username) ||
-        normalizePinterestUsername(mergedMeta?.origin_pinner?.username) ||
-        null
+    : pickFirstNormalizedHandle(
+        pin?.origin_creator_username, masterRecord?.origin_creator_username,
+        mergedMeta?.native_creator?.username, mergedMeta?.origin_pinner?.username
       );
 
   const profileIsOwned = Boolean(creatorProfile && creatorProfile.id != null);
@@ -339,13 +322,14 @@ export function computeDualAttributionPayload({ pin = null, masterRecord = null,
     : Boolean(pin?.saved_by_is_tracked);
   const savedByIsTracked = Boolean(!savedByIsPersonal && (rawSavedByTracked || Boolean(matchedSaverProfile)));
 
+  const savedByStatus = (pin?.saved_by_activity_status || pin?.saved_by_profile_metadata)
+    ? { activity_status: pin.saved_by_activity_status, metadata: pin.saved_by_profile_metadata }
+    : null;
   const savedByTombstone = savedByIsPersonal
     ? { ...EMPTY_TOMBSTONE }
     : pickFirstTombstone(
         matchedSaverProfile,
-        (pin?.saved_by_activity_status || pin?.saved_by_profile_metadata)
-          ? { activity_status: pin.saved_by_activity_status, metadata: pin.saved_by_profile_metadata }
-          : null,
+        savedByStatus,
         precomputed?.saved_by_is_removed_404 === true
           ? { is_removed_404: true, removed_at: precomputed.saved_by_removed_at }
           : null
@@ -389,14 +373,9 @@ export function buildDomainSummaryPayload({ pin = null, masterRecord = null, saf
   const explicitLinkless = pin?.is_linkless === true || (pin?.is_linkless !== false && masterRecord?.is_linkless === true);
   const candidateDomain = explicitLinkless
     ? null
-    : (
-        normalizeCleanDomain(pin?.clean_domain || '', { strictFqdn: true, excludeInternal: true }) ||
-        normalizeCleanDomain(masterRecord?.clean_domain || '', { strictFqdn: true, excludeInternal: true }) ||
-        normalizeCleanDomain(pin?.domain || '', { strictFqdn: true, excludeInternal: true }) ||
-        normalizeCleanDomain(masterRecord?.domain || '', { strictFqdn: true, excludeInternal: true }) ||
-        normalizeCleanDomain(safeCreativeDestUrl || '', { strictFqdn: true, excludeInternal: true }) ||
-        null
-      );
+    : ([pin?.clean_domain, masterRecord?.clean_domain, pin?.domain, masterRecord?.domain, safeCreativeDestUrl]
+        .map((val) => normalizeCleanDomain(val || '', { strictFqdn: true, excludeInternal: true }))
+        .find(Boolean) || null);
 
   if (explicitLinkless || !candidateDomain) {
     return {
@@ -408,10 +387,10 @@ export function buildDomainSummaryPayload({ pin = null, masterRecord = null, saf
   }
 
   const dualAttr = computeDualAttributionPayload({ pin, masterRecord, candidateDomain, creatorProfile });
-  const hasFacts = Boolean(
-    pin?.df_domain != null || pin?.df_age_days != null || pin?.df_age_years != null ||
-    pin?.df_ad_network != null || pin?.df_lookup_status != null || pin?.df_ads_txt_status != null || pin?.df_domain_created_at != null
-  );
+  const hasFacts = [
+    pin?.df_domain, pin?.df_age_days, pin?.df_age_years, pin?.df_ad_network,
+    pin?.df_lookup_status, pin?.df_ads_txt_status, pin?.df_domain_created_at
+  ].some((v) => v != null);
   const facts = hasFacts
     ? {
         age_days: toNullableInt(pin.df_age_days),

@@ -12,12 +12,12 @@ import assert from 'node:assert/strict';
 import {
   quickPulseCreator,
   runFullSweepCreator
-} from '../../src/modules/creators/creator-analytics.mjs';
+} from '../../src/modules/creators/creator-harvest-and-archive.mjs';
 import {
   normalizeWatchlistEntityKey,
   listWatchlist,
   updateWatchlistItem
-} from '../../src/modules/workspaces/tracking.mjs';
+} from '../../src/modules/workspaces/watchlist-service.mjs';
 import {
   TEST_API_KEY,
   createMockSql,

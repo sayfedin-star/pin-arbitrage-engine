@@ -91,6 +91,15 @@ function formatMetric(num, abbrev = false) {
   return val.toLocaleString();
 }
 
+const OVERVIEW_AGG_SELECT_SQL = `
+  COUNT(*)::int AS total_profiles,
+  COUNT(CASE WHEN is_active = TRUE THEN 1 END)::int AS active_count,
+  COUNT(CASE WHEN is_active = FALSE THEN 1 END)::int AS paused_count,
+  COALESCE(SUM(monthly_reach), 0)::bigint AS total_audience,
+  COALESCE(SUM(profile_views), 0)::bigint AS total_impressions,
+  COALESCE(SUM(monthly_reach), 0)::bigint AS combined_reach,
+  COALESCE(SUM(total_pins), 0)::bigint AS total_pins_tracked`;
+
 /**
  * Get aggregated KPIs across tracked creator profiles (workspace-scoped when workspaceId is provided).
  */
@@ -101,6 +110,7 @@ export async function getCompetitorsOverview(sql, options = {}) {
   const fid = Number.isInteger(Number(rawFid)) && Number(rawFid) > 0 ? Number(rawFid) : null;
   const aliveCpSql = buildAliveCreatorPredSql(sql, 'cp');
   const aliveBareSql = buildAliveCreatorPredSql(sql, '');
+  const overviewAggSql = makeRawFrag(sql, OVERVIEW_AGG_SELECT_SQL);
   try {
     const totalsRes = wid !== null && fid !== null
       ? await sql`
@@ -115,15 +125,7 @@ export async function getCompetitorsOverview(sql, options = {}) {
             JOIN competitor_profiles cp ON cp.id = fci.competitor_id
             WHERE fci.folder_id = ${fid} AND fci.workspace_id = ${wid} AND fci.is_active = TRUE AND ${aliveCpSql}
           )
-          SELECT
-            COUNT(*)::int AS total_profiles,
-            COUNT(CASE WHEN is_active = TRUE THEN 1 END)::int AS active_count,
-            COUNT(CASE WHEN is_active = FALSE THEN 1 END)::int AS paused_count,
-            COALESCE(SUM(monthly_reach), 0)::bigint AS total_audience,
-            COALESCE(SUM(profile_views), 0)::bigint AS total_impressions,
-            COALESCE(SUM(monthly_reach), 0)::bigint AS combined_reach,
-            COALESCE(SUM(total_pins), 0)::bigint AS total_pins_tracked
-          FROM scoped;
+          SELECT ${overviewAggSql} FROM scoped;
         `
       : wid !== null
         ? await sql`
@@ -138,21 +140,11 @@ export async function getCompetitorsOverview(sql, options = {}) {
               FROM competitor_profiles cp
               WHERE ${workspaceOwnsCreatorSql(sql, wid, 'cp')} AND ${aliveCpSql}
             )
-            SELECT
-              COUNT(*)::int AS total_profiles,
-              COUNT(CASE WHEN is_active = TRUE THEN 1 END)::int AS active_count,
-              COUNT(CASE WHEN is_active = FALSE THEN 1 END)::int AS paused_count,
-              COALESCE(SUM(monthly_reach), 0)::bigint AS total_audience,
-              COALESCE(SUM(profile_views), 0)::bigint AS total_impressions,
-              COALESCE(SUM(monthly_reach), 0)::bigint AS combined_reach,
-              COALESCE(SUM(total_pins), 0)::bigint AS total_pins_tracked
-            FROM scoped;
+            SELECT ${overviewAggSql} FROM scoped;
           `
         : await sql`
             SELECT
-              COUNT(*)::int AS total_profiles,
-              COUNT(*)::int AS active_count,
-              0::int AS paused_count,
+              COUNT(*)::int AS total_profiles, COUNT(*)::int AS active_count, 0::int AS paused_count,
               COALESCE(SUM(monthly_reach), 0)::bigint AS total_audience,
               COALESCE(SUM(profile_views), 0)::bigint AS total_impressions,
               COALESCE(SUM(monthly_reach), 0)::bigint AS combined_reach,
@@ -226,26 +218,26 @@ export async function listCompetitors(sql, { search = '', limit = 1000, offset =
     const orderByCpSql = buildCeilingSafeOrderBySql(sql, 'cp');
     const orderByBareSql = buildCeilingSafeOrderBySql(sql, '');
 
+    const cpMetricsHeadSql = makeRawFrag(sql, 'cp.monthly_reach, cp.delta_reach_24h, cp.reach_delta_7d, cp.profile_views, cp.delta_views_24h, cp.views_delta_7d, cp.total_pins, cp.delta_pins_24h, cp.pins_delta_7d');
+    const cpMetricsTailSql = makeRawFrag(sql, 'cp.delta_boards_24h, cp.boards_delta_7d, cp.follower_count, cp.activity_status, cp.last_synced_at, cp.updated_at, cp.created_at');
+    const nonGroupBoardPredSql = makeRawFrag(sql, "COALESCE(LOWER(cb.metadata->>'is_group_board'), 'false') <> 'true' AND COALESCE(LOWER(cb.metadata->>'is_collaborative'), 'false') <> 'true'");
+    const cpSearchWhereSql = sql`(${searchPattern}::text IS NULL OR LOWER(cp.username) LIKE ${searchPattern} ESCAPE '\\' OR LOWER(COALESCE(cp.display_name, '')) LIKE ${searchPattern} ESCAPE '\\')`;
+
     const query = wid !== null && fid !== null
       ? await sql`
           WITH creator_board_counts AS (
-            SELECT
-              cb.competitor_id,
-              COUNT(DISTINCT LOWER(TRIM(cb.name)))::int AS board_count
+            SELECT cb.competitor_id, COUNT(DISTINCT LOWER(TRIM(cb.name)))::int AS board_count
             FROM competitor_boards cb
             WHERE cb.competitor_id IN (
-                SELECT fci_bc.competitor_id
-                FROM folder_competitor_items fci_bc
+                SELECT fci_bc.competitor_id FROM folder_competitor_items fci_bc
                 WHERE fci_bc.folder_id = ${fid} AND fci_bc.workspace_id = ${wid} AND fci_bc.is_active = TRUE
               )
-              AND COALESCE(LOWER(cb.metadata->>'is_group_board'), 'false') <> 'true'
-              AND COALESCE(LOWER(cb.metadata->>'is_collaborative'), 'false') <> 'true'
+              AND ${nonGroupBoardPredSql}
             GROUP BY cb.competitor_id
           )
           SELECT
             cp.id, cp.username, cp.display_name, cp.avatar_url, cp.website_url, cp.metadata,
-            (ww.id IS NOT NULL) AS is_watchlisted,
-            ww.id AS watchlist_id, ww.sweep_mode AS watchlist_sweep_mode,
+            (ww.id IS NOT NULL) AS is_watchlisted, ww.id AS watchlist_id, ww.sweep_mode AS watchlist_sweep_mode,
             COALESCE(ww.is_paused, FALSE) AS watchlist_is_paused,
             CASE WHEN ww.id IS NOT NULL THEN 'watchlist' ELSE COALESCE(NULLIF(BTRIM(fci.source), ''), 'manual') END AS discovery_source,
             COALESCE(NOT ww.is_paused, fci.is_active, TRUE) AS is_active,
@@ -253,59 +245,43 @@ export async function listCompetitors(sql, { search = '', limit = 1000, offset =
             (fci.tracking_mode = 'full_sweep' OR ww.sweep_mode = 'full_sweep') AS has_full_sweep,
             COALESCE(NULLIF(BTRIM(fci.custom_label), ''), '') AS custom_label,
             json_build_array(json_build_object(
-              'folder_id', fci.folder_id,
-              'name', COALESCE(kf.name, ''),
+              'folder_id', fci.folder_id, 'name', COALESCE(kf.name, ''),
               'tracking_mode', COALESCE(fci.tracking_mode, 'metrics_only'),
               'source', COALESCE(NULLIF(BTRIM(fci.source), ''), 'manual')
             )) AS campaigns,
-            cp.monthly_reach, cp.delta_reach_24h, cp.reach_delta_7d,
-            cp.profile_views, cp.delta_views_24h, cp.views_delta_7d,
-            cp.total_pins, cp.delta_pins_24h, cp.pins_delta_7d,
-            CASE
-              WHEN ww.sweep_mode = 'full_sweep' OR fci.tracking_mode = 'full_sweep' THEN
-                COALESCE(NULLIF(cbc.board_count, 0), cp.total_boards, 0)
-              ELSE COALESCE(cp.total_boards, 0)
-            END::int AS total_boards,
-            cp.delta_boards_24h, cp.boards_delta_7d,
-            cp.follower_count, cp.activity_status, cp.last_synced_at, cp.updated_at, cp.created_at
+            ${cpMetricsHeadSql},
+            CASE WHEN ww.sweep_mode = 'full_sweep' OR fci.tracking_mode = 'full_sweep' THEN COALESCE(NULLIF(cbc.board_count, 0), cp.total_boards, 0) ELSE COALESCE(cp.total_boards, 0) END::int AS total_boards,
+            ${cpMetricsTailSql}
           FROM folder_competitor_items fci
           JOIN keyword_folders kf ON kf.id = fci.folder_id AND kf.workspace_id = fci.workspace_id
           JOIN competitor_profiles cp ON cp.id = fci.competitor_id
           LEFT JOIN creator_board_counts cbc ON cbc.competitor_id = cp.id
-          LEFT JOIN workspace_watchlist ww
-            ON ww.workspace_id = ${wid} AND ww.entity_type = 'creator' AND LOWER(ww.entity_key) = LOWER(cp.username)
-          WHERE fci.folder_id = ${fid} AND fci.workspace_id = ${wid} AND fci.is_active = TRUE AND ${aliveCpSql}
-            AND (${searchPattern}::text IS NULL OR LOWER(cp.username) LIKE ${searchPattern} ESCAPE '\\' OR LOWER(COALESCE(cp.display_name, '')) LIKE ${searchPattern} ESCAPE '\\')
+          LEFT JOIN workspace_watchlist ww ON ww.workspace_id = ${wid} AND ww.entity_type = 'creator' AND LOWER(ww.entity_key) = LOWER(cp.username)
+          WHERE fci.folder_id = ${fid} AND fci.workspace_id = ${wid} AND fci.is_active = TRUE AND ${aliveCpSql} AND ${cpSearchWhereSql}
           ${orderByCpSql}
           LIMIT ${lim} OFFSET ${off};
         `
       : wid !== null
         ? await sql`
             WITH ws_owned_creator_ids AS (
-              SELECT fci_bc.competitor_id
-              FROM folder_competitor_items fci_bc
+              SELECT fci_bc.competitor_id FROM folder_competitor_items fci_bc
               JOIN keyword_folders kf_bc ON kf_bc.id = fci_bc.folder_id
               WHERE kf_bc.workspace_id = ${wid} AND fci_bc.is_active = TRUE
               UNION
-              SELECT cp_bc.id AS competitor_id
-              FROM workspace_watchlist ww_bc
+              SELECT cp_bc.id AS competitor_id FROM workspace_watchlist ww_bc
               JOIN competitor_profiles cp_bc ON LOWER(cp_bc.username) = LOWER(ww_bc.entity_key)
               WHERE ww_bc.workspace_id = ${wid} AND ww_bc.entity_type = 'creator'
             ),
             creator_board_counts AS (
-              SELECT
-                cb.competitor_id,
-                COUNT(DISTINCT LOWER(TRIM(cb.name)))::int AS board_count
+              SELECT cb.competitor_id, COUNT(DISTINCT LOWER(TRIM(cb.name)))::int AS board_count
               FROM competitor_boards cb
               JOIN ws_owned_creator_ids woc ON woc.competitor_id = cb.competitor_id
-              WHERE COALESCE(LOWER(cb.metadata->>'is_group_board'), 'false') <> 'true'
-                AND COALESCE(LOWER(cb.metadata->>'is_collaborative'), 'false') <> 'true'
+              WHERE ${nonGroupBoardPredSql}
               GROUP BY cb.competitor_id
             )
             SELECT
               cp.id, cp.username, cp.display_name, cp.avatar_url, cp.website_url, cp.metadata,
-              (ww.id IS NOT NULL) AS is_watchlisted,
-              ww.id AS watchlist_id, ww.sweep_mode AS watchlist_sweep_mode,
+              (ww.id IS NOT NULL) AS is_watchlisted, ww.id AS watchlist_id, ww.sweep_mode AS watchlist_sweep_mode,
               COALESCE(ww.is_paused, FALSE) AS watchlist_is_paused,
               COALESCE(NOT ww.is_paused, fci_agg.any_active, TRUE) AS is_active,
               CASE WHEN ww.sweep_mode = 'full_sweep' OR COALESCE(fci_agg.any_campaign_full_sweep, FALSE) THEN 'full_sweep' ELSE COALESCE(ww.sweep_mode, fci_agg.latest_tracking_mode, 'metrics_only') END AS tracking_mode,
@@ -313,20 +289,12 @@ export async function listCompetitors(sql, { search = '', limit = 1000, offset =
               CASE WHEN ww.id IS NOT NULL THEN 'watchlist' ELSE COALESCE(fci_agg.preferred_source, 'manual') END AS discovery_source,
               COALESCE(fci_agg.latest_custom_label, '') AS custom_label,
               COALESCE(fci_agg.campaigns, '[]'::json) AS campaigns,
-              cp.monthly_reach, cp.delta_reach_24h, cp.reach_delta_7d,
-              cp.profile_views, cp.delta_views_24h, cp.views_delta_7d,
-              cp.total_pins, cp.delta_pins_24h, cp.pins_delta_7d,
-              CASE
-                WHEN ww.sweep_mode = 'full_sweep' OR COALESCE(fci_agg.any_campaign_full_sweep, FALSE) THEN
-                  COALESCE(NULLIF(cbc.board_count, 0), cp.total_boards, 0)
-                ELSE COALESCE(cp.total_boards, 0)
-              END::int AS total_boards,
-              cp.delta_boards_24h, cp.boards_delta_7d,
-              cp.follower_count, cp.activity_status, cp.last_synced_at, cp.updated_at, cp.created_at
+              ${cpMetricsHeadSql},
+              CASE WHEN ww.sweep_mode = 'full_sweep' OR COALESCE(fci_agg.any_campaign_full_sweep, FALSE) THEN COALESCE(NULLIF(cbc.board_count, 0), cp.total_boards, 0) ELSE COALESCE(cp.total_boards, 0) END::int AS total_boards,
+              ${cpMetricsTailSql}
             FROM competitor_profiles cp
             LEFT JOIN creator_board_counts cbc ON cbc.competitor_id = cp.id
-            LEFT JOIN workspace_watchlist ww
-              ON ww.workspace_id = ${wid} AND ww.entity_type = 'creator' AND LOWER(ww.entity_key) = LOWER(cp.username)
+            LEFT JOIN workspace_watchlist ww ON ww.workspace_id = ${wid} AND ww.entity_type = 'creator' AND LOWER(ww.entity_key) = LOWER(cp.username)
             LEFT JOIN (
               SELECT
                 fci.competitor_id,
@@ -336,8 +304,7 @@ export async function listCompetitors(sql, { search = '', limit = 1000, offset =
                 (ARRAY_AGG(NULLIF(BTRIM(fci.source), '') ORDER BY CASE WHEN fci.source = 'manual' THEN 0 ELSE 1 END, fci.added_at DESC))[1] AS preferred_source,
                 (ARRAY_AGG(NULLIF(BTRIM(fci.custom_label), '') ORDER BY fci.added_at DESC))[1] AS latest_custom_label,
                 COALESCE(json_agg(json_build_object(
-                  'folder_id', fci.folder_id,
-                  'name', COALESCE(kf.name, ''),
+                  'folder_id', fci.folder_id, 'name', COALESCE(kf.name, ''),
                   'tracking_mode', COALESCE(fci.tracking_mode, 'metrics_only'),
                   'source', COALESCE(NULLIF(BTRIM(fci.source), ''), 'manual')
                 ) ORDER BY fci.added_at DESC, fci.folder_id ASC), '[]'::json) AS campaigns
@@ -346,8 +313,7 @@ export async function listCompetitors(sql, { search = '', limit = 1000, offset =
               WHERE fci.workspace_id = ${wid} AND fci.is_active = TRUE
               GROUP BY fci.competitor_id
             ) fci_agg ON fci_agg.competitor_id = cp.id
-            WHERE (${searchPattern}::text IS NULL OR LOWER(cp.username) LIKE ${searchPattern} ESCAPE '\\' OR LOWER(COALESCE(cp.display_name, '')) LIKE ${searchPattern} ESCAPE '\\')
-              AND ${workspaceOwnsCreatorSql(sql, wid, 'cp')} AND ${aliveCpSql}
+            WHERE ${cpSearchWhereSql} AND ${workspaceOwnsCreatorSql(sql, wid, 'cp')} AND ${aliveCpSql}
             ${orderByCpSql}
             LIMIT ${lim} OFFSET ${off};
           `
@@ -358,10 +324,8 @@ export async function listCompetitors(sql, { search = '', limit = 1000, offset =
               FALSE AS watchlist_is_paused, 'manual'::text AS discovery_source,
               TRUE AS is_active, 'metrics_only'::text AS tracking_mode, ''::text AS custom_label,
               '[]'::json AS campaigns,
-              monthly_reach, delta_reach_24h, reach_delta_7d,
-              profile_views, delta_views_24h, views_delta_7d,
-              total_pins, delta_pins_24h, pins_delta_7d,
-              total_boards, delta_boards_24h, boards_delta_7d,
+              monthly_reach, delta_reach_24h, reach_delta_7d, profile_views, delta_views_24h, views_delta_7d,
+              total_pins, delta_pins_24h, pins_delta_7d, total_boards, delta_boards_24h, boards_delta_7d,
               follower_count, activity_status, last_synced_at, updated_at, created_at
             FROM competitor_profiles
             WHERE (${searchPattern}::text IS NULL OR LOWER(username) LIKE ${searchPattern} ESCAPE '\\' OR LOWER(COALESCE(display_name, '')) LIKE ${searchPattern} ESCAPE '\\')

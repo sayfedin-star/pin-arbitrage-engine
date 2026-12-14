@@ -18,7 +18,7 @@ import {
   sanitizeCreatorWebsiteUrl,
   normalizeWatchlistMode,
   buildCreatorDetailResponse
-} from './creator-detail-formatters.mjs';
+} from './creator-detail-helpers.mjs';
 import {
   resolveCreatorVerifiedDomainsFromDb,
   fetchActiveWorkspaceCampaignsForCreator
@@ -33,52 +33,54 @@ export function deriveBrandPreviewAlias(domain) {
   return 'preview_' + clean.replace(/[^a-z0-9]+/g, '_').replace(/^_+|_+$/g, '');
 }
 
+async function queryCreatorProfileRow(sql, { byId, value, wid }) {
+  const targetFilterSql = byId ? sql`id = ${value}` : sql`LOWER(username) = ${value}`;
+  if (wid === null) {
+    const [row] = await sql`SELECT * FROM competitor_profiles WHERE ${targetFilterSql} LIMIT 1;`;
+    return row || null;
+  }
+  const watchMatchSql = byId
+    ? sql`LOWER(ww.entity_key) = (SELECT LOWER(t.username) FROM target t LIMIT 1)`
+    : sql`LOWER(ww.entity_key) = ${value}`;
+  const fullSweepExistsSql = sql`EXISTS (
+    SELECT 1 FROM folder_competitor_items fci_fs
+    WHERE fci_fs.workspace_id = ${wid}
+      AND fci_fs.competitor_id = cp.id
+      AND fci_fs.tracking_mode = 'full_sweep'
+      AND fci_fs.is_active = TRUE
+  )`;
+  const [row] = await sql`
+    WITH target AS (SELECT * FROM competitor_profiles WHERE ${targetFilterSql} LIMIT 1),
+    ws_watch AS (
+      SELECT ww.sweep_mode, ww.is_paused
+      FROM workspace_watchlist ww
+      WHERE ww.workspace_id = ${wid} AND ww.entity_type = 'creator' AND ${watchMatchSql}
+      LIMIT 1
+    )
+    SELECT
+      cp.*,
+      ${fullSweepExistsSql} AS _ws_campaign_full_sweep,
+      (COALESCE(wsw.sweep_mode = 'full_sweep', FALSE) OR ${fullSweepExistsSql}) AS _ws_has_full_sweep,
+      (wsw.sweep_mode IS NOT NULL) AS _ws_is_watchlisted,
+      COALESCE(wsw.is_paused, FALSE) AS _ws_is_paused,
+      CASE
+        WHEN wsw.sweep_mode = 'full_sweep' THEN 'full_sweep'
+        WHEN wsw.sweep_mode IS NOT NULL THEN 'metrics_only'
+        ELSE 'not_watched'
+      END AS _ws_watchlist_mode
+    FROM target cp
+    LEFT JOIN ws_watch wsw ON TRUE;
+  `;
+  return row || null;
+}
+
 async function fetchProfileRowForDetail(sql, { numericId, cleanUsername, wid, generateIfEmpty }) {
   let profile = null;
   let resolvedId = numericId;
   let resolvedUsername = cleanUsername;
 
   if (!isNaN(resolvedId)) {
-    const [pById] = wid !== null
-      ? await sql`
-          WITH target AS (SELECT * FROM competitor_profiles WHERE id = ${resolvedId} LIMIT 1),
-          ws_watch AS (
-            SELECT ww.sweep_mode, ww.is_paused
-            FROM workspace_watchlist ww
-            WHERE ww.workspace_id = ${wid} AND ww.entity_type = 'creator'
-              AND LOWER(ww.entity_key) = (SELECT LOWER(t.username) FROM target t LIMIT 1)
-            LIMIT 1
-          )
-          SELECT
-            cp.*,
-            EXISTS (
-              SELECT 1 FROM folder_competitor_items fci_fs
-              WHERE fci_fs.workspace_id = ${wid}
-                AND fci_fs.competitor_id = cp.id
-                AND fci_fs.tracking_mode = 'full_sweep'
-                AND fci_fs.is_active = TRUE
-            ) AS _ws_campaign_full_sweep,
-            (
-              COALESCE(wsw.sweep_mode = 'full_sweep', FALSE)
-              OR EXISTS (
-                SELECT 1 FROM folder_competitor_items fci_fs
-                WHERE fci_fs.workspace_id = ${wid}
-                  AND fci_fs.competitor_id = cp.id
-                  AND fci_fs.tracking_mode = 'full_sweep'
-                  AND fci_fs.is_active = TRUE
-              )
-            ) AS _ws_has_full_sweep,
-            (wsw.sweep_mode IS NOT NULL) AS _ws_is_watchlisted,
-            COALESCE(wsw.is_paused, FALSE) AS _ws_is_paused,
-            CASE
-              WHEN wsw.sweep_mode = 'full_sweep' THEN 'full_sweep'
-              WHEN wsw.sweep_mode IS NOT NULL THEN 'metrics_only'
-              ELSE 'not_watched'
-            END AS _ws_watchlist_mode
-          FROM target cp
-          LEFT JOIN ws_watch wsw ON TRUE;
-        `
-      : await sql`SELECT * FROM competitor_profiles WHERE id = ${resolvedId} LIMIT 1;`;
+    const pById = await queryCreatorProfileRow(sql, { byId: true, value: resolvedId, wid });
     if (pById) {
       const ownedHandle = normalizePinterestUsername(pById.username);
       if (resolvedUsername && ownedHandle && resolvedUsername !== ownedHandle) {
@@ -88,46 +90,7 @@ async function fetchProfileRowForDetail(sql, { numericId, cleanUsername, wid, ge
       resolvedUsername = ownedHandle;
     }
   } else if (resolvedUsername) {
-    const [pByUsername] = wid !== null
-      ? await sql`
-          WITH target AS (SELECT * FROM competitor_profiles WHERE LOWER(username) = ${resolvedUsername} LIMIT 1),
-          ws_watch AS (
-            SELECT ww.sweep_mode, ww.is_paused
-            FROM workspace_watchlist ww
-            WHERE ww.workspace_id = ${wid} AND ww.entity_type = 'creator'
-              AND LOWER(ww.entity_key) = ${resolvedUsername}
-            LIMIT 1
-          )
-          SELECT
-            cp.*,
-            EXISTS (
-              SELECT 1 FROM folder_competitor_items fci_fs
-              WHERE fci_fs.workspace_id = ${wid}
-                AND fci_fs.competitor_id = cp.id
-                AND fci_fs.tracking_mode = 'full_sweep'
-                AND fci_fs.is_active = TRUE
-            ) AS _ws_campaign_full_sweep,
-            (
-              COALESCE(wsw.sweep_mode = 'full_sweep', FALSE)
-              OR EXISTS (
-                SELECT 1 FROM folder_competitor_items fci_fs
-                WHERE fci_fs.workspace_id = ${wid}
-                  AND fci_fs.competitor_id = cp.id
-                  AND fci_fs.tracking_mode = 'full_sweep'
-                  AND fci_fs.is_active = TRUE
-              )
-            ) AS _ws_has_full_sweep,
-            (wsw.sweep_mode IS NOT NULL) AS _ws_is_watchlisted,
-            COALESCE(wsw.is_paused, FALSE) AS _ws_is_paused,
-            CASE
-              WHEN wsw.sweep_mode = 'full_sweep' THEN 'full_sweep'
-              WHEN wsw.sweep_mode IS NOT NULL THEN 'metrics_only'
-              ELSE 'not_watched'
-            END AS _ws_watchlist_mode
-          FROM target cp
-          LEFT JOIN ws_watch wsw ON TRUE;
-        `
-      : await sql`SELECT * FROM competitor_profiles WHERE LOWER(username) = ${resolvedUsername} LIMIT 1;`;
+    const pByUsername = await queryCreatorProfileRow(sql, { byId: false, value: resolvedUsername, wid });
     if (pByUsername) {
       profile = pByUsername;
       resolvedId = profile.id;

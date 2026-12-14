@@ -12,8 +12,7 @@ import {
   normalizeSavesAndVelocityFilters,
   sanitizeAuthenticAdSwitch
 } from './domain-velocity-sentinel.mjs';
-import { resolveCreatorStatusFlags } from './domain-creator-status.mjs';
-import { parseJsonArraySafe } from './domain-official-owners-pure.mjs';
+import { resolveCreatorStatusFlags, parseJsonArraySafe } from './domain-official-owners-pure.mjs';
 import {
   resolveDomainOwnerFields,
   prioritizeSampleAccounts

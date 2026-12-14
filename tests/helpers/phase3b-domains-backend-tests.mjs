@@ -33,7 +33,7 @@ import {
 import { execComposedSql } from '../../src/modules/domains/rollup-workspace-scope.mjs';
 import { getDomainDeepDossier } from '../../src/modules/domains/dossier-blueprint-service.mjs';
 import { fetchDomainRollupFastPath } from '../../src/modules/domains/dossier-facts-enrich.mjs';
-import { buildVisualDnaProfile } from '../../src/modules/domains/dossier-blueprint-analytics.mjs';
+import { buildVisualDnaProfile } from '../../src/modules/domains/dossier-blueprint-matrices.mjs';
 import {
   loadPinMasterAndDomainSummary,
   buildDomainSummaryPayload

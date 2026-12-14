@@ -25,6 +25,11 @@ import {
 import { deleteCompetitor } from '../../src/modules/creators/competitors-seeds-and-admin.mjs';
 import { persistCompetitorSyncArtifacts } from '../../src/modules/creators/competitors-sync-persist.mjs';
 import { getCompetitorDetail } from '../../src/modules/creators/creator-detail-service.mjs';
+import {
+  formatCreatorDetailDomains,
+  queryCreatorDetailMetricsAndDomains
+} from '../../src/modules/creators/creator-detail-domains.mjs';
+import { queryCreatorPinsListRows } from '../../src/modules/creators/creator-pins-list-sql.mjs';
 import { getCompetitorBoards } from '../../src/modules/creators/boards-read-and-detail.mjs';
 import { getTopDestinationUrls } from '../../src/modules/creators/creator-top-urls.mjs';
 import { pruneDeadZeroOneCreators } from '../../src/modules/creators/competitors-seeds-repo.mjs';
@@ -196,6 +201,46 @@ export async function runWave2CCreatorsBehavioralTests() {
   assert.equal(urlsRes.urls.length, 1);
   assert.equal(urlsRes.urls[0].domain, 'amazon.com');
   assert.equal(urlsRes.urls[0].ranked_keywords[0].keyword_slug, 'kitchen-storage-hacks');
+
+  // 6b. Creator-detail domain breakdown preserves genuine Day-1 NULL velocity & 24h delta (never coerces null -> 0)
+  const formattedDoms = formatCreatorDetailDomains({
+    rawDomains: [
+      { domain: 'day1-only.example.com', is_primary: true, pin_count: 5, total_saves: 400, daily_saves_velocity: null, delta_saves_24h: null, is_watchlisted: false },
+      { domain: 'measured-zero.example.com', is_primary: false, pin_count: 2, total_saves: 80, daily_saves_velocity: 0, delta_saves_24h: 0, is_watchlisted: false },
+      { domain: 'rising.example.com', is_primary: false, pin_count: 3, total_saves: 1200, daily_saves_velocity: '12.345', delta_saves_24h: '18.6', is_watchlisted: true }
+    ],
+    totalCatalogPins: 10,
+    linklessPinCount: 0,
+    primaryDomain: 'day1-only.example.com'
+  });
+  const day1Dom = formattedDoms.domains.find((d) => d.domain === 'day1-only.example.com');
+  const zeroDom = formattedDoms.domains.find((d) => d.domain === 'measured-zero.example.com');
+  const risingDom = formattedDoms.domains.find((d) => d.domain === 'rising.example.com');
+  assert.strictEqual(day1Dom.daily_saves_velocity, null, 'Day-1 null daily_saves_velocity must remain null');
+  assert.strictEqual(day1Dom.delta_saves_24h, null, 'Day-1 null delta_saves_24h must remain null');
+  assert.strictEqual(zeroDom.daily_saves_velocity, 0, 'Measured 0 daily_saves_velocity must remain 0');
+  assert.strictEqual(zeroDom.delta_saves_24h, 0, 'Measured 0 delta_saves_24h must remain 0');
+  assert.deepEqual([risingDom.daily_saves_velocity, risingDom.delta_saves_24h], [12.35, 19]);
+
+  const domSqlSpy = createMockSql(() => []);
+  await queryCreatorDetailMetricsAndDomains(domSqlSpy, { compId: 66, normUser: 'metrics_only_user', wid: 2, effectiveFullSweep: true });
+  const domBreakdownSql = domSqlSpy.calls[0]?.sql || '';
+  assert.match(domBreakdownSql, /WHEN COUNT\(c\.daily_save_velocity\) > 0[\s\S]*ELSE NULL::numeric[\s\S]*END AS daily_saves_velocity/i);
+  assert.equal(/COALESCE\(c\.delta_saves_24h,\s*c\.daily_save_velocity,\s*0\)/i.test(domBreakdownSql), false, 'domain_breakdown must not coerce null delta_saves_24h to 0');
+
+  const pinsListSpy = createMockSql(() => []);
+  await queryCreatorPinsListRows(pinsListSpy, {
+    wid: 2, numericId: 66, effectiveFullSweep: true, normCreatorUser: 'metrics_only_user',
+    cleanUsername: 'metrics_only_user', activeScope: 'official', activeLinkState: 'all',
+    searchPattern: null, cleanBoardId: null, boardPattern: null, cleanBoardSlug: null,
+    safeFolderId: null, ranked_only: false, product_only: false, articles_only: false,
+    minSavesNum: null, maxSavesNum: null, minRepinsNum: null, maxRepinsNum: null,
+    minAgeDaysNum: null, maxAgeDaysNum: null, minVelNum: null, qualified_only: false,
+    isHighVelocity: false, isChangedOnly: false, stageFilter: null, sort: 'saves_desc', pLim: 50, offset: 0
+  });
+  const pinsListSqlText = pinsListSpy.calls[0]?.sql || '';
+  assert.match(pinsListSqlText, /FROM competitor_board_pins cbp_i[\s\S]*ORDER BY cbp_i\.board_id ASC LIMIT 1\s*\)\s*cbp_b/i, 'cbp_b lateral must query competitor_board_pins directly without OFFSET 0 wrapper');
+  assert.equal(/FROM competitor_board_pins cbp_i[\s\S]*OFFSET\s+0[\s\S]*cbp_b/i.test(pinsListSqlText), false, 'creator-pins-list-sql must not emit harmful OFFSET 0 fence on lateral board lookup');
 
   // 7. Workspace-scoped (0,0)/(1,1) pruning preserves universal_master_pins 100%
   const pruneSql = createMockSql((q) => {

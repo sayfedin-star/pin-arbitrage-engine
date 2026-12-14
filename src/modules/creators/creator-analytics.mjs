@@ -6,12 +6,10 @@
  */
 
 export {
-  deriveBrandPreviewAlias,
   getCompetitorDetail
 } from './creator-detail-service.mjs';
 
 export {
-  computePinStage,
   listCompetitorAccountPins
 } from './creator-pins-list.mjs';
 
